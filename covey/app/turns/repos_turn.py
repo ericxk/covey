@@ -46,7 +46,7 @@ CHECKOUT_WRITES = "checkout_writes"  # A topic.json repos entry's: the last turn
 READ_WRITES = "read_writes"
 REPO_NOTE_RULE = ("常用路径里这些仓库还没写用途：{names}。这一轮读过它的话，在检查点 repo_purposes 写一句它是做什么的："
                   '[{{"path":"{path}","note":"一句话，至多 60 字，主语是这个目录，只写它是做什么的，不写进度和怎么装"}}]；'
-                  "Covey 放进待审核，主人采纳了才写进常用路径。")
+                  "Covey 放进待审核，用户采纳了才写进常用路径。")
 
 
 def _topic(ctx, job) -> tuple[str, dict]:

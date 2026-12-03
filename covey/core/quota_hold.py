@@ -256,5 +256,5 @@ def send_words(gateway, record, label, model, now=None, catalog=None):
     instead = instead_words(gateway, _catalog(catalog))
     go = ASCII_EDGE.sub(" ", f"换到{instead}") if instead else f"换到不走 {gateway.display} 的模型"
     return (f"没有发给 {label}：它用的 {model} 走 {gateway.display}，{gateway.display} 额度在{clock(record['reset_at'], now)}"
-            f" 恢复（所有模型共用这一份），先换配置：请主人在 {label} 的话题卡上点“🔁 换配置”{go}，"
+            f" 恢复（所有模型共用这一份），先换配置：请用户在 {label} 的话题卡上点“🔁 换配置”{go}，"
             "或者用 project_topic_start 开新话题、选这些线路的模型。")

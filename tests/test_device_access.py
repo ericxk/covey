@@ -422,7 +422,7 @@ OTHER_TOPIC = "0123456789abcdef0123456789abcdef"
 
 
 class DangerTest(ChannelCase):
-    """G4 (主人 D9D2G ``--approved``, T930 设计第 8 节): a dangerous ``run`` or ``job start`` is refused until the owner himself
+    """G4 (用户 D9D2G ``--approved``, T930 设计第 8 节): a dangerous ``run`` or ``job start`` is refused until the owner himself
     answered a question of this topic; ``--approved <答案号>`` is checked against the Bridge's question records."""
 
     def question(self, token, qid="wipe_build", *, topic=TOPIC, party="owner", status="answered", answers=("删吧（推荐）",),
@@ -455,7 +455,7 @@ class DangerTest(ChannelCase):
         ch = self.channel()
         with self.assertRaises(access.Refused) as caught:
             ch.run("gpu1", ["rm", "-rf", "build"], cwd=str(work))
-        self.assertIn("先用问题卡问主人", str(caught.exception))
+        self.assertIn("先用问题卡问用户", str(caught.exception))
         self.assertIn("--approved", str(caught.exception))
         self.assertTrue((work / "build").is_dir())  # Never asked of the device.
         refused = self.audit()[-1]
@@ -468,7 +468,7 @@ class DangerTest(ChannelCase):
         self.assertEqual({key: end["approved"][key] for key in ("answer", "question", "index", "id", "channel", "said", "danger")},
                          {"answer": "wipe_build", "question": "a1b2c3d4e5f60718", "index": 2, "id": "wipe_build", "channel": "card",
                           "said": "删吧（推荐）", "danger": "rm -r（递归删除）"})
-        self.assertIn("主人已同意（wipe_build）", access.trace_text(self.audit()))
+        self.assertIn("用户已同意（wipe_build）", access.trace_text(self.audit()))
 
     def test_the_answer_number_may_be_the_records_token_or_token_and_index(self):
         work = self.build()
@@ -488,11 +488,11 @@ class DangerTest(ChannelCase):
             ("no_such_question", None, "本话题里没有 id 是「no_such_question」的问题"),
             ("c1b2c3d4e5f60718", dict(topic=OTHER_TOPIC), "不是本话题的问题"),
             ("ffffffffffffffff", None, "没有答案号 ffffffffffffffff"),
-            ("lead_said", dict(party="lead"), "不是主人本人答的（负责人答的）"),
-            ("butler_said", dict(party="butler", channel="tool"), "不是主人本人答的（管家答的）"),
-            ("member_said", dict(party=""), "不是主人本人答的（不是主人的人答的）"),
-            ("waiting", dict(status="pending"), "主人还没答"),
-            ("set_aside", dict(status="set_aside", kind="set_aside"), "主人还没答"),
+            ("lead_said", dict(party="lead"), "不是用户本人答的（负责人答的）"),
+            ("butler_said", dict(party="butler", channel="tool"), "不是用户本人答的（管家答的）"),
+            ("member_said", dict(party=""), "不是用户本人答的（不是用户的人答的）"),
+            ("waiting", dict(status="pending"), "用户还没答"),
+            ("set_aside", dict(status="set_aside", kind="set_aside"), "用户还没答"),
             ("feedback", dict(kind="feedback"), "只写了补充说明"),
             ("skipped", dict(answers=["用户选择不回答此题（不表示同意或授权）"]), "选了不回答"),
         ]
@@ -519,7 +519,7 @@ class DangerTest(ChannelCase):
 
     def test_a_dangerous_job_is_refused_too_and_a_read_only_device_refuses_it_before(self):
         ch = self.channel()
-        with self.assertRaisesRegex(access.Refused, "先用问题卡问主人"):
+        with self.assertRaisesRegex(access.Refused, "先用问题卡问用户"):
             ch.job_start("gpu1", sh="sleep 1; systemctl restart nginx")
         self.assertEqual(self.audit()[-1]["danger"], "systemctl restart（停、重启或关掉服务）")
         self.question("f1b2c3d4e5f60718", "restart_it")

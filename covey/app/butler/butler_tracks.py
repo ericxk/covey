@@ -55,7 +55,7 @@ BARE_SECONDS = contract.HOLD_SECONDS  # The words that follow a forward or a fil
 KEEP_SECONDS = 30 * 60  # A track's session after its turn ended well: a reply quoting its answer goes on in it.
 HELD_FILE = "track-held.json"  # In the track's topic folder while its session is kept: {"ended_at", "job_id"}.
 FORK_NOTE = (
-    "这一轮是管家同时在做的几件事之一：主人另外还有事在做，那些事各自回答，不归你。上面会话里没有答完的提问（如果有）"
+    "这一轮是管家同时在做的几件事之一：用户另外还有事在做，那些事各自回答，不归你。上面会话里没有答完的提问（如果有）"
     "也不归你，只处理下面这条新消息。")
 
 

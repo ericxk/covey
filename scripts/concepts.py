@@ -135,7 +135,7 @@ def report(listed: dict, diff: dict, in_freeze: bool) -> str:
         lines.append(f"新的{KINDS[kind]}：{'、'.join(names)}")
     if diff["added"]:
         if in_freeze:
-            lines.append(f"收敛期（到 {until}，AGENTS.md「收敛期」）不加新概念：先问主人；主人同意了，"
+            lines.append(f"收敛期（到 {until}，AGENTS.md「收敛期」）不加新概念：先问用户；用户同意了，"
                          f"在 {LIST.relative_to(REPO)} 的 approved 里每个加一项 {{kind, name, by: 谁在哪批准（T 号或工作包）, why}}。")
         else:
             lines.append("收敛期已过：python3 -B scripts/concepts.py --write 把它们加进清单，和改动一起提交。")

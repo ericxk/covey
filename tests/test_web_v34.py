@@ -72,7 +72,7 @@ class ProjectStopTest(V34Case):
         projects.update(self.state, PID, lambda r: r.update(state=projects.ACTIVE))
         self.runtime.access.is_owner = lambda open_id: False
         ack = self.run_op("project_stop", "op-s5", project=PID)
-        self.assertEqual((ack["state"], ack["message"]), ("failed", "只有主人能停止专项"))
+        self.assertEqual((ack["state"], ack["message"]), ("failed", "只有机器人的使用者能停止专项"))
         self.assertEqual(self.reload()["state"], projects.ACTIVE)
 
 
@@ -88,7 +88,7 @@ class ProjectFinishTest(V34Case):
         ack = self.run_op("project_finish", "op-f1", project=PID)
         self.assertEqual(ack["state"], "done", ack)
         self.assertEqual([(pid, kind) for pid, kind, _ in self.receipts], [(PID, "owner_choice")])
-        self.assertIn("主人在网页上选了收尾", self.receipts[0][2])
+        self.assertIn("用户在网页上选了收尾", self.receipts[0][2])
         self.assertTrue(self.reload().get("owner_at"))  # His word: 整理专项's owner-first gate is passed.
 
     def test_finish_answers_the_pause_put_to_the_owner(self):
@@ -154,7 +154,7 @@ class MemoryUndoTest(V34Case):
         self.assertEqual(self.run_op("memory_undo", "op-u3", TOPIC, job_id="7", entry_id="nope")["message"], "这一轮没有记下这条记忆")
         self.assertEqual(self.run_op("memory_undo", "op-u4", TOPIC, job_id="99", entry_id="e1")["message"], "这个话题里没有任务 #99")
         self.runtime.access.is_owner = lambda open_id: False
-        self.assertEqual(self.run_op("memory_undo", "op-u5", TOPIC, job_id="7", entry_id="e1")["message"], "只有主人能撤销记忆")
+        self.assertEqual(self.run_op("memory_undo", "op-u5", TOPIC, job_id="7", entry_id="e1")["message"], "只有机器人的使用者能撤销记忆")
         self.assertEqual(self.forgot, [])
 
 

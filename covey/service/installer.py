@@ -177,7 +177,7 @@ def parser():
     p.add_argument("--non-interactive", action="store_true", help="不提问（代理地址等）；缺什么就报什么退出")
     p.add_argument("--data-home", help="数据根（默认：COVEY_DATA_HOME，没设时是仓库同级的 <仓库目录名>-data）")
     p.add_argument("--workdir", help="主目录：每个话题从这里启动（默认 <数据根>/home，Covey 新建的普通目录；给了就接管这个目录，不往里写文件）")
-    p.add_argument("--keep-login", action="store_true", help="结束后不删浏览器里主人的网页登录（默认删）")
+    p.add_argument("--keep-login", action="store_true", help="结束后不删浏览器里你的网页登录（默认删）")
     p.add_argument("--browser", action="store_true", help="改用无头浏览器扫一次码完成建应用和授权（默认不用浏览器、直接手机扫码，"
                    "避免无头 Linux 触发条件访问设备认证；若遇条件访问仍会自动切回手机扫码）")
     p.add_argument("--no-browser", action="store_true", help="不用无头浏览器：每个链接画成二维码，手机上依次打开（已是默认，保留以兼容）")

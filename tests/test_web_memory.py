@@ -40,7 +40,7 @@ class ViewTests(StateCase):
         stored["owner"] = [{**row, "pinned": True} if row["id"] == b["id"] else row for row in stored["owner"]]
         principles.path(self.state).write_text(json.dumps(stored, ensure_ascii=False), encoding="utf-8")
         principles.save(self.state, principles.WORKSPACE, "这个仓库的提交说明写英文", workspace="docs")
-        k, _ = knowledge.save(self.state, knowledge.OWNER, "decision", "周报每周一早上发", why="主人定的")
+        k, _ = knowledge.save(self.state, knowledge.OWNER, "decision", "周报每周一早上发", why="用户定的")
         data = web_memory.view(self.state)
         self.assertEqual((data["on"], data["knowledge"], data["learn"], data["default"]), (True, True, False, "project"))
         self.assertEqual(data["workspaces"], ["project", "docs"])
@@ -50,7 +50,7 @@ class ViewTests(StateCase):
         self.assertEqual(rows[0]["key"], f"principle:{b['id']}")  # 常驻 first.
         self.assertTrue(rows[0]["pinned"] and rows[0]["pinnable"] and rows[0]["editable"] and rows[0]["carried"])
         know = next(r for r in rows if r["kind"] == "knowledge")
-        self.assertEqual((know["key"], know["knowledge_kind"], know["why"], know["pinnable"]), (f"knowledge:{k['id']}", "decision", "主人定的", False))
+        self.assertEqual((know["key"], know["knowledge_kind"], know["why"], know["pinnable"]), (f"knowledge:{k['id']}", "decision", "用户定的", False))
         self.assertEqual({r["by"] for r in rows}, {memory.OWNER})
         self.assertGreater(self.group(data)["used"], 0)
         self.assertEqual(self.group(data)["left"], 0)
@@ -75,9 +75,9 @@ class ViewTests(StateCase):
 
 class T852Tests(StateCase):
     def test_a_knowledge_entry_is_pushed_as_its_own_words(self):
-        k, _ = knowledge.save(self.state, knowledge.OWNER, "decision", "周报每周一早上发", why="主人定的")
+        k, _ = knowledge.save(self.state, knowledge.OWNER, "decision", "周报每周一早上发", why="用户定的")
         row = self.group(web_memory.view(self.state))["entries"][0]
-        self.assertEqual((row["text"], row["knowledge_kind"], row["why"]), ("周报每周一早上发", "decision", "主人定的"))
+        self.assertEqual((row["text"], row["knowledge_kind"], row["why"]), ("周报每周一早上发", "decision", "用户定的"))
         self.assertNotIn("原因", row["text"])
         self.assertEqual(row["size"], len("周报每周一早上发"))
         self.assertGreater(row["chars"], row["size"])  # The room a line uses: the number and the speaker around it count too.
@@ -124,7 +124,7 @@ class OpTests(StateCase):
         with self.assertRaisesRegex(ValueError, "页面版本太旧"):
             Ops.memory_edit(self.ops(), self.state, "oc_chat", {}, payload)
         self.assertEqual(principles.entries(self.state), [])
-        with self.assertRaisesRegex(ValueError, "只有主人"):
+        with self.assertRaisesRegex(ValueError, "只有机器人的使用者"):
             Ops.memory_edit(self.ops(owner=False), self.state, "oc_chat", {}, payload)
         with mock.patch.dict(os.environ, {"COVEY_MEMORY": "0"}), self.assertRaisesRegex(ValueError, "记忆功能未开启"):
             Ops.memory_edit(self.ops(), self.state, "oc_chat", {}, payload)

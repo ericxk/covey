@@ -395,7 +395,7 @@ class PageTest(WebCase):
 
     def test_the_owners_alone_without_topic_or_project_and_listed_only_with_the_switch_and_the_butler_on(self):
         self.runtime.owner_open_id = "ou_someone_else"
-        self.assertEqual(self.save({"id": "00000000", "enabled": False}), ("failed", "只有主人能改周期任务"))
+        self.assertEqual(self.save({"id": "00000000", "enabled": False}), ("failed", "只有机器人的使用者能改周期任务"))
         self.runtime.owner_open_id = "ou_owner"
         self.assertEqual(self.sync.ops.run({"kind": "schedule_save", "op_id": "o", "topic_key": "t1", "payload": {}})[0], "failed")
         self.assertEqual(self.sync.ops.run({"kind": "schedule_remove", "op_id": "o4", "payload": {"id": "zz"}})[0], "failed")

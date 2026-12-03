@@ -202,7 +202,7 @@ class ToolSpecsTest(unittest.TestCase):
             self.assertIn("不含路由用语", words, name)
             self.assertNotIn("原话照转", tools[name]["description"] + words, name)
         for name in ("topic_start", "topic_send"):
-            self.assertIn("结论由 Bridge 发给主人，你不用等、也不用转述。", tools[name]["description"])
+            self.assertIn("结论由 Bridge 发给用户，你不用等、也不用转述。", tools[name]["description"])
             self.assertIn("Bridge 会", tools[name]["description"])
         for tool in TOOLS:
             self.assertNotIn("一分钟内", tool["description"], tool["name"])

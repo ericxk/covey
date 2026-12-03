@@ -38,11 +38,11 @@ EPILOG = """\
   {commands}
   git 只能 {git}；find 要带 -maxdepth（≤{depth}）、不能 -exec/-delete；tail 不能 -f；put、job 一律不行。
 危险命令（rm -r、kill/pkill、systemctl/launchctl stop|restart|disable、reboot、docker rm|stop、git push --force、
-git reset --hard、卸载包等，sudo、env、sh -c 里的也算）run 和 job start 都先拦下：先用问题卡问主人（这道题给一个 id），
-主人同意后带 --approved <那道题的 id> 重跑；只认本话题里主人本人的回答。
+git reset --hard、卸载包等，sudo、env、sh -c 里的也算）run 和 job start 都先拦下：先用问题卡问用户（这道题给一个 id），
+用户同意后带 --approved <那道题的 id> 重跑；只认本话题里用户本人的回答。
 退出码：run 的是设备上命令的（超时 124）；3 被护栏拦下；4 设备没有答复；2 命令行写错。
 """
-APPROVED_HELP = "危险命令要主人先答应：本话题问题卡里主人答过的那道题的 id（答案号）"
+APPROVED_HELP = "危险命令要用户先答应：本话题问题卡里用户答过的那道题的 id（答案号）"
 
 
 def parser() -> argparse.ArgumentParser:

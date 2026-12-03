@@ -315,7 +315,7 @@ class HarnessSwitch(CardActionQueue):
             return
         top = bool(raw.get(RELAY))  # A relay card's, at the private chat's top level: answered there.
         if project and not self.topics.runtime.access.is_owner(str(event.get("operator_id") or "")):
-            self.tell(app, target, chat, "只有主人能换专项负责人的配置。", "owner", click)
+            self.tell(app, target, chat, "只有用户能换专项负责人的配置。", "owner", click)
             return
         if not project and not current_binding_card(ctx.state_dir, topic, raw, chat):
             # A 停住了 relay's 换个模型 says so on its own card, redrawn (as its 检查并继续, app/clicks/card_routing.py job_route).

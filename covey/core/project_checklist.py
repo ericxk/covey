@@ -59,7 +59,7 @@ WAITING_ON = (OWNER, "")  # What ``waiting_on`` may be: the owner does the next 
 # before. The tool says ``none`` (core/butler_tool_specs.py): Gemini refuses an empty enum value (T839).
 WAITING_WRITTEN = {OWNER: OWNER, "none": "", "": ""}
 # 等你 read off a gap's words where the lead wrote no ``waiting_on`` (the web page's progressData.ts OWNER_GAP).
-OWNER_GAP = re.compile(r"(只差|等|要|需要)主人")
+OWNER_GAP = re.compile(r"(只差|等|要|需要)用户")
 DONE_COL, DOING_COL, NEXT_COL, OWNER_COL = "done", "doing", "next", "owner"  # ``column``: 做完, 正在做, 将要做, 等你.
 ITEM_ID = re.compile(r"c([1-9][0-9]{0,3})")
 GAP_ID = re.compile(r"g[0-9a-f]{6}")
@@ -68,8 +68,8 @@ GAP_KIND = collab.RECEIPT_GAP
 # pack's 主人在专项里说过的话) or a question he answered himself (ask:<token>, the line the Bridge puts after his answer; the
 # pause card's 收尾 too, app/project/project_loop.py pause_receipt). The lead's tool checks each (app/project/project_tools.py dropped_bases).
 BASIS = re.compile(r"(?<![0-9A-Za-z_])((?:msg|ask):[0-9A-Za-z_\-]{4,128})")
-NO_BASIS = ("{item} 标 dropped 要带主人的依据：evidence 写 msg:<消息 id>（主人在专项里说的话，状态包“主人在专项里说过的话”里的）"
-            "或 ask:<问题 token>（主人本人答过的题，Bridge 写在他的回答后面）；没有依据就用 project_ask 问主人哪些不做了，不要自己定")
+NO_BASIS = ("{item} 标 dropped 要带用户的依据：evidence 写 msg:<消息 id>（用户在专项里说的话，状态包“用户在专项里说过的话”里的）"
+            "或 ask:<问题 token>（用户本人答过的题，Bridge 写在他的回答后面）；没有依据就用 project_ask 问用户哪些不做了，不要自己定")
 
 
 def clean(text, limit=TEXT) -> str:
@@ -102,7 +102,7 @@ def _item(row) -> dict | None:
 NO_TITLE = f"新加的条目要写 title（不超过 {SHORT} 字的短标题，网页上就用它叫这一条）"
 
 
-ASK_LINE = "[Bridge] 这道题是主人本人答的：要据此把目标检查表的条目标 dropped，evidence 写 ask:{token}。"
+ASK_LINE = "[Bridge] 这道题是用户本人答的：要据此把目标检查表的条目标 dropped，evidence 写 ask:{token}。"
 
 
 def ask_line(question) -> str:
@@ -322,7 +322,7 @@ def apply(record, rows=(), close=(), *, receipts=(), job="", now=None, bases=Non
             written = row.get("waiting_on") if row.get("waiting_on") is not None else ""
             waiting = WAITING_WRITTEN.get(written) if isinstance(written, str) else None
             if waiting is None:
-                problems.append(f"{item_id} 的 waiting_on 要是 owner（下一步在主人手上）或 none（不在主人手上）")
+                problems.append(f"{item_id} 的 waiting_on 要是 owner（下一步在用户手上）或 none（不在用户手上）")
                 continue
             item["waiting_on"] = waiting
         if "topic" in row:
@@ -358,12 +358,12 @@ def apply(record, rows=(), close=(), *, receipts=(), job="", now=None, bases=Non
         if item["state"] == BLOCKED and not (item["needs"] or item["gap"]):
             problems.append(f"{item_id} 标 blocked 要写卡在哪（needs 或 gap）")
         if item["state"] == DROPPED and not item["gap"]:
-            problems.append(f"{item_id} 标 dropped 要在 gap 里写为什么不做了（主人怎么说的）")
+            problems.append(f"{item_id} 标 dropped 要在 gap 里写为什么不做了（用户怎么说的）")
         if (item["state"] == DROPPED and bases is not None and before.get(item_id) != DROPPED
                 and not any(ref in bases for ref in bases_of(item["evidence"]))):
             problems.append(NO_BASIS.format(item=item_id))
         if item["waiting_on"] == OWNER and item["state"] not in MET and not item["gap"]:
-            problems.append(f"{item_id} 写了 waiting_on=owner，要在 gap 里写要主人做什么")
+            problems.append(f"{item_id} 写了 waiting_on=owner，要在 gap 里写要用户做什么")
         # 完成时间: when it turns done (kept while it stays done), none once it turns back.
         if item["state"] == DONE:
             if before.get(item_id) != DONE:
@@ -391,7 +391,7 @@ def apply(record, rows=(), close=(), *, receipts=(), job="", now=None, bases=Non
         if gap not in open_gaps:
             problems.append(f"没有没处理的缺口 {gap or '（空）'}（状态包“没处理的协作缺口”里每行开头的是 id）")
         elif not how:
-            problems.append(f"关掉缺口 {gap} 要写 how（怎么处理的：谁补了、证据在哪，或主人说不用补）")
+            problems.append(f"关掉缺口 {gap} 要写 how（怎么处理的：谁补了、证据在哪，或用户说不用补）")
         else:
             shut.append((gap, how))
     if problems:

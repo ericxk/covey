@@ -19,7 +19,7 @@ from covey.cards.doctor_card import doctor_card
 from covey.cards.settings_hub import DOCTOR
 from covey.core.process import service_key
 
-OWNER_ONLY = '⚠️ 仅机器人主人可以看诊断。'
+OWNER_ONLY = '⚠️ 仅机器人的使用者可以看诊断。'
 PERMISSION_LINES = 3
 CUSTOM_LINES = 3  # Of the places Antigravity's custom agents are, kept for the card.
 BASELINE_LINES = 3  # Of what agy's 中途汇报 configuration lacks, kept for the card.

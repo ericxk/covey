@@ -31,7 +31,7 @@ INVITE_SETTING = "invite_url"  # core/extensions.py SETTING_NAMES.
 FOLDER = "stranger-replies"
 ZONE = datetime.timezone(datetime.timedelta(hours=8))  # Asia/Shanghai, as the digest's days.
 LINK = re.compile(r"https?://\S+")
-NO_NAME = "主人"
+NO_NAME = ""  # No name learnt: ``line`` says it without one.
 
 
 def enabled() -> bool:
@@ -52,7 +52,8 @@ def owner_name(state_dir) -> str:
 
 
 def line(name, url) -> str:
-    return f"这是{name}的个人助手，只处理{name}的消息。" + (f"想要一个自己的：{url}" if url else "")
+    head = f"这是{name}的个人助手，只处理{name}的消息。" if name else "这是一个个人助手，只处理它的使用者本人的消息。"
+    return head + (f"想要一个自己的：{url}" if url else "")
 
 
 def day(now=None) -> str:

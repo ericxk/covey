@@ -539,7 +539,7 @@ def _free(rows, meta, text, kind, but="") -> None:
     for row in rows:
         if row["id"] != but and row["kind"] == kind and row["text"] == text:
             if row["deleted"]:
-                raise ValueError("主人删掉过这条专项记忆，不再记回去。")
+                raise ValueError("用户删掉过这条专项记忆，不再记回去。")
             if (meta.get(row["id"]) or {}).get("valid") not in SETTLED:
                 raise ValueError(f"专项记忆里已有一条一样的（{row['id']}）：要合并就用 supersede，by 写它的 id。")
 

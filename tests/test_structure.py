@@ -885,7 +885,7 @@ class ConceptFreezeTest(unittest.TestCase):
         diff = concepts.compare(listed, now)
         self.assertEqual(diff["added"], {"tools": ["new"]})
         self.assertEqual(diff["removed"], {"terms": ["old"]})
-        self.assertIn("先问主人", concepts.report(listed, diff, True))
+        self.assertIn("先问用户", concepts.report(listed, diff, True))
         out, refused = concepts.written(listed, now, True)
         self.assertEqual(refused, ["tools:new"])
         self.assertEqual((out["concepts"]["tools"], out["concepts"]["terms"]), (["old"], []))

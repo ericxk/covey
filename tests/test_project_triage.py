@@ -257,7 +257,7 @@ class EscalateRaceTest(Held):
         def failed(*args, **kwargs):
             raise ValueError("原生问题已失去原执行上下文")
         self.app.questions.submit_answer = failed
-        with self.assertRaisesRegex(ValueError, "转给主人"):
+        with self.assertRaisesRegex(ValueError, "转给用户"):
             flow.answer(self.env, self.app, self.ctx, CHAT, self.reload(), {"0": "新版"}, "lead-r1")
         saved = self.saved()
         self.assertEqual((triage.state(saved), saved["triage"]["by"], saved["display_pending"]), (triage.ESCALATED, "error", True))
@@ -476,14 +476,14 @@ class SweepTest(SweepCase):
         data["triage"]["receipt"] = True  # What an older release kept.
         write_json(self.path, data, ensure_ascii=False)
         project_lead.add_receipt(self.state, PID, "thread_end", "T41 做完了", thread=THREAD)
-        flow.escalate(self.env, self.saved(), "要主人定", by="lead")
+        flow.escalate(self.env, self.saved(), "要用户定", by="lead")
         self.assertEqual(self.receipts(), [])
         self.assertEqual([item["kind"] for item in project_loop.unread(self.state, PID)], ["thread_end"])
 
     def test_a_receipt_a_lead_turn_has_already_is_still_its_own(self):
         flow.sweep(self.env, time.time())
         [taken] = project_lead.take_receipts(self.state, PID, "lead-now")
-        flow.escalate(self.env, self.saved(), "要主人定", by="lead")  # project_escalate in that same turn.
+        flow.escalate(self.env, self.saved(), "要用户定", by="lead")  # project_escalate in that same turn.
         self.assertEqual([item["id"] for item in project_lead.take_receipts(self.state, PID, "lead-now")], [taken["id"]])
 
     def test_an_answer_on_its_way_is_not_cut_off_by_the_time(self):
@@ -628,7 +628,7 @@ class AnswerTest(Held):
 
     def test_an_answer_that_could_not_be_sent_hands_the_question_to_the_owner(self):
         self.failure = ValueError("原生问题已失去原执行上下文")
-        with mock.patch.object(flow, "show", return_value=True) as show, self.assertRaisesRegex(ValueError, "转给主人"):
+        with mock.patch.object(flow, "show", return_value=True) as show, self.assertRaisesRegex(ValueError, "转给用户"):
             self.answer({"0": "新版"})
         self.assertEqual((triage.state(self.saved()), self.saved()["display_pending"]), (triage.ESCALATED, True))
         show.assert_called_once()
@@ -671,7 +671,7 @@ class ToolTest(ToolsCase):
                 ensure_ascii=False)) as submit:
             answer = self.tool("project_answer", thread=self.label, answers={"0": "旧版"}, evidence=[self.owner_ground()])
         self.assertTrue(answer["ok"], answer)
-        self.assertTrue(submit.call_args.args[3]["supplement"].startswith("（负责人替主人答的，依据："), submit.call_args.args[3])
+        self.assertTrue(submit.call_args.args[3]["supplement"].startswith("（负责人替用户答的，依据："), submit.call_args.args[3])
         self.assertEqual(triage.state(read_object(self.path)), triage.ANSWERED)
         self.assertEqual(project_facts.triage_lines(self.reload())[0][1], TOKEN)
 
@@ -1092,7 +1092,7 @@ class PauseInterplayTest(Held):
         # W2-C: the question is the owner's now, its receipt settled: it wakes the lead no more.
         self.assertEqual(len([item for item in project_loop.unread(self.state, PID) if item["kind"] == "question"]), 0)
         [receipt] = [item for item in project_lead.inbox_items(self.state, PID) if item["kind"] == "question"]
-        self.assertTrue(receipt["done"]["why"].startswith("转给主人"))
+        self.assertTrue(receipt["done"]["why"].startswith("转给用户"))
 
     def test_the_loop_is_wired_with_the_stop_and_the_end_of_a_turn_still_gets_all_its_notes(self):
         unified = (Path(project_loop.__file__).parents[1] / "unified.py").read_text()  # app/project/project_loop.py -> app/
@@ -1283,7 +1283,7 @@ class ForwardedAnswerTest(Held):
             answer = project_tools.project_answer(self.env, SimpleNamespace(args={"answers": {"0": "新版"}}, id="r9"))
         self.assertTrue(answer["ok"])
         self.assertIn("还没确认", answer["text"])
-        self.assertNotIn("已替主人答了", answer["text"])
+        self.assertNotIn("已替用户答了", answer["text"])
 
 
 
@@ -1368,7 +1368,7 @@ class UnshownLiveQuestionTest(HeldFixture):
         record = {**self.saved(), "triage": {"state": triage.HELD, "project": PID, "deadline": NOW}}
         self.path.write_text(json.dumps(record))
         with self.shows(False):
-            self.assertFalse(flow.escalate(self.env, record, "要主人定"))
+            self.assertFalse(flow.escalate(self.env, record, "要用户定"))
         job = find_job_record(self.state, self.job.message_id)
         self.assertEqual((job["status"], job["question_delivery_ok"]), ("running", False))
 
@@ -1442,7 +1442,7 @@ class StrandedCheckpointQuestionTest(HeldFixture):
         return find_job_record(self.state, self.job.message_id)
 
     def escalate(self):
-        self.assertFalse(flow.escalate(self.env, self.record, "要主人定"))
+        self.assertFalse(flow.escalate(self.env, self.record, "要用户定"))
 
     def sweep(self, now):
         flow.sweep(self.env, now)
@@ -1510,14 +1510,14 @@ class SourceTableTest(ToolsCase):
 
     # source: (verdict, level of the ground); a refusal's verdict names its reason (``reason``).
     BEFORE = {
-        "主人原话": ("ok", "owner"), "问题卡回答": ("ok", "owner"), "网页写的": ("not_owner", ""), "网页改负责人记的": ("not_owner", ""),
+        "用户原话": ("ok", "owner"), "问题卡回答": ("ok", "owner"), "网页写的": ("not_owner", ""), "网页改负责人记的": ("not_owner", ""),
         "管家写的": ("ok", "owner"), "负责人记的": ("not_owner", ""), "无出处的旧行": ("not_owner", ""), "风格行": ("style", ""),
         "只限当次": ("once", ""), "已办完": ("history", ""), "已作废": ("void", ""), "答别的题": ("other", ""),
     }
     AFTER = {**BEFORE, "网页写的": ("ok", "owner")}
-    ALLOWED = {"网页写的": "网页写的变成主人级"}
+    ALLOWED = {"网页写的": "网页写的变成用户级"}
     REASONS = (("style", "汇报风格"), ("void", "已作废"), ("history", "收起了"),
-               ("once", "只限当次"), ("other", "另一道题"), ("not_owner", "不是主人说的"), ("missing", "不在这个专项的记忆里"))
+               ("once", "只限当次"), ("other", "另一道题"), ("not_owner", "不是用户说的"), ("missing", "不在这个专项的记忆里"))
 
     def setUp(self):
         super().setUp()
@@ -1593,7 +1593,7 @@ class SourceTableTest(ToolsCase):
         other = self.owner_answer("4" * 16, text="主人答：部署到哪个机房？→北京")
         self.asked[other] = "部署到哪个机房？"
         return {
-            "主人原话": ["msg:om_said1"], "问题卡回答": [self.owner_answer("5" * 16)],
+            "用户原话": ["msg:om_said1"], "问题卡回答": [self.owner_answer("5" * 16)],
             "网页写的": [web.code], "网页改负责人记的": [edited.code], "管家写的": [butler.code],
             "负责人记的": [lead_note["id"]], "无出处的旧行": [unsourced["id"]], "风格行": [style["id"]],
             "只限当次": [once], "已办完": [done], "已作废": [voided], "答别的题": [other],
@@ -1623,7 +1623,7 @@ class SourceTableTest(ToolsCase):
         self.assertEqual(set(self.BEFORE), set(self.AFTER))
         differ = {source for source in self.BEFORE if self.BEFORE[source] != self.AFTER[source]}
         self.assertEqual(differ, set(self.ALLOWED))
-        self.assertEqual(set(self.ALLOWED.values()), {"网页写的变成主人级"})
+        self.assertEqual(set(self.ALLOWED.values()), {"网页写的变成用户级"})
         self.assertEqual(self.AFTER["网页写的"], ("ok", "owner"))  # The page's line: the owner's now,
         # and every refusal stays a refusal: nothing judges looser than before but the page's line.
         loosened = {source for source in self.BEFORE if self.BEFORE[source][0] != "ok" and self.AFTER[source][0] == "ok"}

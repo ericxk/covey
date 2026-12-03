@@ -75,7 +75,7 @@ class ButlerRulesTest(unittest.TestCase):
             self.assertEqual(area_rule(), AREA_RULE.replace(PIN_WORDS, ""))
         self.env(**{PINNED_OVERVIEW_ENV: "1"})
         self.assertEqual(area_rule(), AREA_RULE)
-        self.assertIn("进度主人看 Pin。被问到时", butler_rules())
+        self.assertIn("进度用户看 Pin。被问到时", butler_rules())
         self.assertIn("一行说明；被问到时", area_rule({PINNED_OVERVIEW_ENV: "0"}))
         self.assertEqual(area_rule({}), AREA_RULE)  # No key at all: pinned.
 
@@ -118,8 +118,8 @@ class ButlerRulesTest(unittest.TestCase):
         self.assertNotIn(CONVERGE_PROJECT, butler_rules())
 
     def test_the_opening_and_the_last_rule_no_longer_disagree_about_pointing_at_a_card(self):
-        self.assertNotIn("不要让主人去别处看", butler_rules())
-        self.assertIn("确实要主人动手时，用一句话说点哪里", AREA_OPENING[1])
+        self.assertNotIn("不要让用户去别处看", butler_rules())
+        self.assertIn("确实要用户动手时，用一句话说点哪里", AREA_OPENING[1])
         self.assertIn("可以点那张任务卡上的「看看」", AREA_RULE)
 
     def test_the_first_line_is_the_conclusion(self):
@@ -155,7 +155,7 @@ class ButlerRulesTest(unittest.TestCase):
         self.env()
         rules = butler_rules()
         for words in ("当他没看过别处", "T 号放在后面的括号里，如“迁移账单（T432）”", "数字和结论直接写进回复",
-                      "怎么做由你定", "部署、删除、花钱、对外发送、占机器这几类由主人定", "要问时先说你倾向怎么做",
+                      "怎么做由你定", "部署、删除、花钱、对外发送、占机器这几类由用户定", "要问时先说你倾向怎么做",
                       "这一轮结束后你不会自己醒来", "不要说“稍后”“等下”", "派进话题再结束"):
             self.assertIn(words, rules)
         self.assertEqual(rules.count("你不会自己醒来"), 1)

@@ -624,14 +624,14 @@ def show(row: dict, examples: int = EXAMPLES) -> str:
             label = "" if each["place"] == FINISH else f"{each['label']} "
             lines.append(f"- {label}{each['at']} {where_of(each)}，{'、'.join(each['reasons'])}{words}")
     lines += ["", "### 改主意比例", "",
-              f"主人亲自答、带推荐的单选题 {mind['questions']}，选了推荐 {mind['picked']}，改主意 {mind['changed']}（{pct(mind['changed_pct'])}）；"
+              f"你亲自答、带推荐的单选题 {mind['questions']}，选了推荐 {mind['picked']}，改主意 {mind['changed']}（{pct(mind['changed_pct'])}）；"
               f"记录里写了选没选推荐的 {mind['from_record']} 题，其余 {mind['worked_out']} 题按选项标签现算。"]
     for title, table in (("专项", mind["by_project"]), ("题型", mind["by_kind"])):
         lines += ["", f"| {title} | 题 | 选推荐 | 改主意比例 |", "| --- | --- | --- | --- |"]
         lines += [f"| {key} | {each['questions']} | {each['picked']} | {pct(each['changed_pct'])} |" for key, each in table.items()]
     lines += ["", "### 主动问进度", "",
-              f"主人的消息 {ask['messages']} 条（不含答题），问进度 {ask['asked']} 条（{pct(ask['asked_pct'])}）。", "",
-              "| 发在哪 | 主人的消息 | 问进度 | 占比 |", "| --- | --- | --- | --- |"]
+              f"你的消息 {ask['messages']} 条（不含答题），问进度 {ask['asked']} 条（{pct(ask['asked_pct'])}）。", "",
+              "| 发在哪 | 你的消息 | 问进度 | 占比 |", "| --- | --- | --- | --- |"]
     lines += [f"| {place} | {each['messages']} | {each['asked']} | {pct(each['asked_pct'])} |" for place, each in ask["by_place"].items()]
     if ask["by_project"]:
         lines += ["", "专项里问进度（负责人话题和成员话题）：" + "，".join(f"{name} {n}" for name, n in ask["by_project"].items()) + "。"]
@@ -643,7 +643,7 @@ def show(row: dict, examples: int = EXAMPLES) -> str:
 
 
 def main(argv=None) -> int:
-    parser = argparse.ArgumentParser(description="主人那头的三个数：一次收下率、改主意比例、主动问进度（按时间窗，只读）")
+    parser = argparse.ArgumentParser(description="你这头的三个数：一次收下率、改主意比例、主动问进度（按时间窗，只读）")
     parser.add_argument("--state", required=True, help="状态目录（有 jobs/、questions/、topics/ 的那个）")
     parser.add_argument("--window", action="append", default=[], help="SINCE:UNTIL，本地日期、两头都算；可给多个对比")
     parser.add_argument("--json", action="store_true", help="输出 JSON")

@@ -128,7 +128,7 @@ class SaveTest(Case):
         lead = memstore.add(self.state, kind="rule", scope="project", owner_key=PID, text="合并前先跑冒烟", said="summary", by="lead")
         answer = self.save(scope="project", project=PID, text="合并前先跑冒烟", said="以后合并前先跑冒烟", quote="以后合并前先跑冒烟")
         self.assertTrue(answer["ok"], answer)
-        self.assertIn("现在算主人定的", answer["text"])
+        self.assertIn("现在算用户定的", answer["text"])
         [entry] = memstore.entries(self.state, scope="project", owner_key=PID)
         self.assertEqual((entry.ref, entry.code, entry.said), (lead.ref, lead.code, "owner"))  # The same line, his now.
         self.assertEqual(entry.origin.get("quote"), "以后合并前先跑冒烟")
@@ -180,7 +180,7 @@ class ReviseTest(Case):
             with self.subTest(name):
                 answer = self.revise(key=self.entry.code, action="retire", **args)
                 self.assertFalse(answer["ok"])
-                self.assertIn("主人定的规矩", answer["text"])
+                self.assertIn("用户定的规矩", answer["text"])
         self.assertEqual(memstore.find(self.state, self.entry.ref).status, "active")
         lead = memstore.add(self.state, kind="rule", scope="global", text="负责人总结的", said="summary", by="lead")
         self.assertTrue(self.revise(key=lead.code, action="retire", quote="")["ok"])  # Somebody else's: no quote asked.

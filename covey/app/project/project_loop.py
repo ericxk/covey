@@ -117,12 +117,12 @@ MAX_LEFT = 3  # Left-behind looks still stuck: with this many the next waits for
 LEFT_WAIT = 300
 START_WAIT = 20  # After the Bridge starts: its own recovery of interrupted turns goes first.
 HOUR = 3600
-WAKE_TEXT = ("[Bridge 唤醒] 专项状态里的收件箱有新的回执，主人不在场：按回执判断下一步。"
-             "要主人定的事用 project_ask 问他（出问题卡，任何汇报风格都发）；进展用 project_note 标 report，Bridge 按汇报风格把笔记原文发给主人。"
-             "这一轮的回复不发给主人（主人中途插话时才发），要他知道的写进 project_note 或 project_ask。")
+WAKE_TEXT = ("[Bridge 唤醒] 专项状态里的收件箱有新的回执，用户不在场：按回执判断下一步。"
+             "要用户定的事用 project_ask 问他（出问题卡，任何汇报风格都发）；进展用 project_note 标 report，Bridge 按汇报风格把笔记原文发给用户。"
+             "这一轮的回复不发给用户（用户中途插话时才发），要他知道的写进 project_note 或 project_ask。")
 # The first turn of a project the owner started or upgraded himself (``started_by``): he is there and waits for its reply.
-OWNER_START_TEXT = ("[Bridge 唤醒] 主人刚建了这个专项，在等你的第一轮回复：按收件箱里的开工回执（主人的原话）安排下一步，"
-                    "这一轮的回复会发给主人：第一行一句话写怎么拆、先交给了谁，派活一个话题一行。要主人定的事用 project_ask 问他；进展用 project_note 记下。")
+OWNER_START_TEXT = ("[Bridge 唤醒] 用户刚建了这个专项，在等你的第一轮回复：按收件箱里的开工回执（用户的原话）安排下一步，"
+                    "这一轮的回复会发给用户：第一行一句话写怎么拆、先交给了谁，派活一个话题一行。要用户定的事用 project_ask 问他；进展用 project_note 记下。")
 TOKEN_JOBS_KEPT = projects.TOKEN_JOBS_KEPT
 EXECUTING = frozenset({"running", "cancel_requested"})
 COUNTED = ENDED | {"waiting_user"}  # A turn waiting for the owner's answer has used its tokens too.
@@ -132,15 +132,15 @@ RECEIPT_CHARS = 500  # Of a receipt's text: app/project/project_lead.py add_rece
 RETOLD = ("thread", "note")  # The report kinds that would tell a result the owner was sent again; a milestone or finish goes on.
 ALWAYS_WAKE = ("start", "owner_choice", "question")  # The receipts that wake the lead without COVEY_PROJECT_AUTOWAKE=1.
 CHOICE_RECEIPT = {
-    "continue": "主人看了停住的原因（{why}），选了继续：专项已经重新开始，叫醒次数清零。接着按状态包判断下一步。",
-    "finish": "主人看了停住的原因（{why}），选了收尾：这个专项不再开新的话题。请总结做完了什么、还有什么没做完，"
-              "用 project_note 标 report 告诉主人，然后调 project_finish（还有话题在做时它会拒绝，等它们结束再收尾）。",
+    "continue": "用户看了停住的原因（{why}），选了继续：专项已经重新开始，叫醒次数清零。接着按状态包判断下一步。",
+    "finish": "用户看了停住的原因（{why}），选了收尾：这个专项不再开新的话题。请总结做完了什么、还有什么没做完，"
+              "用 project_note 标 report 告诉用户，然后调 project_finish（还有话题在做时它会拒绝，等它们结束再收尾）。",
 }
 # With 协作 on the 收尾 receipt says how the 目标检查表 is left: the owner chose to stop, not that the rest was met. A drop names
 # his word for it (W2-C, core/project_checklist.py BASIS): on the pause card that is his choice (CHOICE_BASIS).
-CHOICE_CHECKLIST = ("目标检查表里没满足的条目标 dropped，gap 写“主人选了收尾，没做完：还差什么”，evidence 写主人的依据；"
+CHOICE_CHECKLIST = ("目标检查表里没满足的条目标 dropped，gap 写“用户选了收尾，没做完：还差什么”，evidence 写用户的依据；"
                     "没处理的协作缺口用 close_gaps 写同样的话。不要把没做完的标成 done。")
-CHOICE_BASIS = "这次的依据是主人在停住卡上选的收尾：evidence 写 {ref}。"
+CHOICE_BASIS = "这次的依据是用户在停住卡上选的收尾：evidence 写 {ref}。"
 BATCH_ENV = "COVEY_PROJECT_BATCH_SECONDS"  # 协作 on: how long ordinary receipts are gathered before they wake the lead.
 BATCH_SECONDS = 20
 BATCH_STRETCH = 4  # The oldest receipt of a batch waits at most this many windows, however many keep coming.
@@ -602,8 +602,8 @@ def silent(delivery) -> bool:
 
 
 REPORT_HEAD = "专项「{name}」负责人："  # What the lead's report notes of a wake-up turn go out under (``report_out``).
-ACTION_WORDS = {"start": "开了话题", "send": "给话题加了话", "stop": "停了话题", "answer": "替主人答了题",
-                "escalate": "把问题转给了主人", "ask": "问了主人", "close_ask": "收起了过时的问题卡"}
+ACTION_WORDS = {"start": "开了话题", "send": "给话题加了话", "stop": "停了话题", "answer": "替用户答了题",
+                "escalate": "把问题转给了用户", "ask": "问了用户", "close_ask": "收起了过时的问题卡"}
 WITH_ACTIONS = ("each_thread", "verbose")  # The styles whose reports say, in a line, what the turn did (``acted``).
 
 
@@ -896,7 +896,7 @@ def heard(state_dir, topic_id, text) -> None:
         if record.get("state") not in (projects.ACTIVE, projects.PAUSED, projects.DONE):
             return
         label = topic_label(Path(state_dir), topic_id) or topic_id[:8]
-        project_lead.add_receipt(state_dir, found.id, "owner_said", f"主人在 {label} 里说：{cut(text, SAID)}", thread=topic_id)
+        project_lead.add_receipt(state_dir, found.id, "owner_said", f"用户在 {label} 里说：{cut(text, SAID)}", thread=topic_id)
         def change(data):
             data["owner_at"] = time.time()
             if projects.folded(data):
@@ -1025,7 +1025,7 @@ def asked_receipt(state_dir, project_id, topic, record) -> dict:
     asked = found.get("questions") if isinstance(found, dict) else None
     titles = [cut(str(item.get("header") or item.get("question") or ""), 60) for item in asked or () if isinstance(item, dict)]
     titles = [title for title in titles if title][:ASKED_TITLES]
-    head = f"{topic_label(Path(state_dir), topic) or topic[:8]} 的任务 #{record.get('job_id')} 在等主人回答"
+    head = f"{topic_label(Path(state_dir), topic) or topic[:8]} 的任务 #{record.get('job_id')} 在等用户回答"
     said = "；".join(titles) or (str(found.get("question") or "").strip() if isinstance(found, dict) else "")
     return project_lead.add_receipt(state_dir, project_id, "asked", head + (f"：{cut(said, 300)}" if said else ""), thread=topic)
 

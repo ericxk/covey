@@ -26,7 +26,7 @@ from covey.feishu.transport import last_failure
 WAITING_STATUS = '等待选择工作区，尚未执行'  # app/submission.py
 UNDELIVERED_STATUS = '启动卡未送达，尚未执行；在本话题再发一条消息会重新显示启动卡'
 # A group member's click on a control only the owner has (app/access.py), said on the card.
-OWNER_ONLY_DIRECTORY = '⚠️ 仅机器人主人可以选择其他目录'
+OWNER_ONLY_DIRECTORY = '⚠️ 仅机器人的使用者可以选择其他目录'
 
 
 def card_token(card):

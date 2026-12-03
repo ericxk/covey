@@ -50,11 +50,11 @@ def _sender_label(item: dict[str, Any], owner: str = "") -> str:
                 sender_id = value
                 break
     if owner and sender_id == owner:
-        return "主人"
+        return "用户"
     if sender_type == "app":
         return f"机器人 ({sender_id[-8:]})" if sender_id else "机器人"
     if owner and sender_id:
-        return f"{sender_type} ({sender_id[-8:]}，非主人)"
+        return f"{sender_type} ({sender_id[-8:]}，非用户本人)"
     return f"{sender_type} ({sender_id[-8:]})" if sender_id else sender_type
 
 

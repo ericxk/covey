@@ -50,7 +50,7 @@ class RulesTest(unittest.TestCase):
         self.assertEqual(lines[0], "这是执行约定（检查点）：")
         self.assertLessEqual(len(lines), 10)
         self.assertTrue(all(line.startswith("- ") for line in lines[1:]))
-        for words in ("- 何时写：", "- 字段：", "- 什么时候问主人", "- 要用户决策时：", "- 用户怎么答：", "- 主人要的是方案"):
+        for words in ("- 何时写：", "- 字段：", "- 什么时候问用户", "- 要用户决策时：", "- 用户怎么答：", "- 用户要的是方案"):
             self.assertEqual(sum(line.startswith(words) for line in lines), 1, words)
         # The JSON is the same: every field it had, under the same name.
         for field in ("phase", "completed", "artifacts", "external_tasks", "next_step", "requires_user", "question",
@@ -78,8 +78,8 @@ class RulesTest(unittest.TestCase):
         for kind in ASK_SHORT.split("、"):
             self.assertIn(kind, ASK_KINDS, kind)
         for words in (ASK_KINDS + "照常问", "AskUserQuestion", "request_user_input", "能自己查清的事先查，不问。",
-                      "能撤回、你有明确推荐的不问", "按推荐直接做", "替主人选了什么", "要改回怎么做", "revert 的提交号",
-                      "没替主人做过这类取舍", "结尾也不追加", "要问的留到最后", "合成一次问"):
+                      "能撤回、你有明确推荐的不问", "按推荐直接做", "替用户选了什么", "要改回怎么做", "revert 的提交号",
+                      "没替用户做过这类取舍", "结尾也不追加", "要问的留到最后", "合成一次问"):
             self.assertIn(words, ASK_RULE, words)
         # T923 §6: no line to copy as it stands (every answer ended "要改成 Y，回一句就行", a reading one too).
         for words in ("回一句就行", "按 X 做了"):
@@ -457,7 +457,7 @@ class AcceptanceTest(unittest.TestCase):
         self.assertIn(DELIVERY_PART, checkpoint_rules())
         self.assertNotIn(ACCEPTANCE_RULE, checkpoint_rules(delivery=False))
         self.assertNotIn(ACCEPTANCE_RULE, CHECKPOINT_RULES)
-        self.assertIn("改了界面或主人说要验收时，另写 acceptance", ACCEPTANCE_RULE)
+        self.assertIn("改了界面或用户说要验收时，另写 acceptance", ACCEPTANCE_RULE)
         for words in ('"what"', '"where"', '"how"', "原样抄", "回复里没说的别编"):
             self.assertIn(words, ACCEPTANCE_RULE)
         self.assertLessEqual(sum(1 for char in ACCEPTANCE_RULE if "一" <= char <= "鿿"), 70)

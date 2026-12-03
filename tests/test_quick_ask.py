@@ -282,7 +282,7 @@ class QueueTest(Case):
         source = enqueue.call_args.kwargs["source"]
         self.assertEqual((turn_source.kind({"turn_source": source}), source["collab"]), (turn_source.ASK, look["id"]))
         self.assertTrue(turn_source.behavior({"turn_source": source}).read_only)
-        for words in ("[Bridge 只读快查]", "#41", "主人的问题：\n进度怎么样了", "阶段：跑 Bench（3/5 步）"):
+        for words in ("[Bridge 只读快查]", "#41", "用户的问题：\n进度怎么样了", "阶段：跑 Bench（3/5 步）"):
             self.assertIn(words, text)
         channel = read_object(self.state / "topics" / target.topic_id / "topic.json")
         self.assertEqual((channel["collab_channel"]["helper"], channel["harness_id"]), (TOPIC, "claude"))

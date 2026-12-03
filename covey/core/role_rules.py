@@ -19,8 +19,8 @@ FOLDER = "rules"
 HISTORY = "history"
 LIMIT = 1500  # Characters of a role's addition: more is refused at a save and cut when read (a file written by hand).
 KEPT = 20
-HEADS = {"butler": "[主人追加的管家做法]", "lead": "[主人追加的负责人做法]"}
-NOTE = "（主人自己加的，每一轮都带；和上面的规则冲突时以上面的为准）"
+HEADS = {"butler": "[用户追加的管家做法]", "lead": "[用户追加的负责人做法]"}
+NOTE = "（用户自己加的，每一轮都带；和上面的规则冲突时以上面的为准）"
 
 
 class Conflict(ValueError):

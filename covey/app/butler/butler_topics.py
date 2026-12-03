@@ -66,7 +66,7 @@ from covey.core.topics import (claim_area_root, load_topic, mark_home, message_t
                                        retired_topic, start_marks, topic_file, topic_files, topic_title, workspace_locked)
 from covey.core.workspaces import RUN_MODES, config_path, load_config, topic_context, touch_workspace
 
-NO_CHAT = "还不知道主人和机器人的私聊（主人还没在私聊里发过消息），没有执行。"
+NO_CHAT = "还不知道用户和机器人的私聊（用户还没在私聊里发过消息），没有执行。"
 
 
 def lead_of(env, request):
@@ -120,8 +120,8 @@ def link_back(env, request, ctx, topic_id, *, text, after=None) -> str:
                               after=after)
     label = topic_label(Path(env.state_dir), back["topic"]) or "发起的话题"
     if found.get("refused"):
-        return f"没能约好做完交回 {label}（{found['refused']}）：回复里告诉主人结论要到这个话题里看"
-    return f"它做完 Bridge 会把结论交回 {label}，{label} 接着合起来交给主人，你不用转述、不用等"
+        return f"没能约好做完交回 {label}（{found['refused']}）：回复里告诉用户结论要到这个话题里看"
+    return f"它做完 Bridge 会把结论交回 {label}，{label} 接着合起来交给用户，你不用转述、不用等"
 
 
 def joined(text, more) -> str:
@@ -189,7 +189,7 @@ def topic_ref(env, chat, name):
         project = projects.topic_project(Path(env.state_dir), found)
         name = (projects.read_record(Path(env.state_dir), project.id) or {}).get("name") if project else ""
         return (f"{text} 是专项{f'「{name}」' if name else ''}的负责人话题，管家不直接动它：要对负责人说话用 project_send；"
-                "要停整个专项，请主人在专项卡上点“停”，或告诉主人。")
+                "要停整个专项，请用户在专项卡上点“停”，或告诉用户。")
     if is_butler_topic(found, chat):
         return "这是管家自己，不是一个话题。"
     if kind := retired_topic(Path(env.state_dir), found):
@@ -199,7 +199,7 @@ def topic_ref(env, chat, name):
                 "或者用 topic_start 开一个新话题。")
     target = env.topics.target(Path(env.state_dir), found, chat)
     if target is None:
-        return f"话题 {text} 不在主人私聊里，或者它用的 Harness 本机器人没有启用。"
+        return f"话题 {text} 不在用户私聊里，或者它用的 Harness 本机器人没有启用。"
     if target[2].get("proxy"):
         return f"{text} 是代答话题，管家不往里转话。"
     return found, target
@@ -316,7 +316,7 @@ def handover_words(text) -> str:
     if not lines or not lines[0].startswith("↪ ") or "转给管家" not in lines[0]:
         return text
     for at, line in enumerate(lines):
-        if line.startswith("主人在 ") and "的原话全文" in line:
+        if line.startswith("用户在 ") and "的原话全文" in line:
             return "\n".join(line[2:] if line.startswith("> ") else line for line in lines[at + 1:]).strip()
     said = [line.split("说：", 1)[1] for line in lines[1:2] if line.startswith("你在 ") and "说：" in line]
     return "\n".join(said).strip()
@@ -612,12 +612,12 @@ def _open(env, request, path, record, chat, prompt, args):
         return reply(False, f"{label or '话题'}已开，但第一轮没有提交：模型配置无法确认（见话题里的说明）。",
                      topic_id=record["topic_id"], label=label, root_message_id=root, started=False)
     named = f"{label}「{title}」" if label else f"「{title}」"
-    where = ("，话题串挂在主人这条提问下面" if record.get("area_root")
-             else "，话题串的根是顶层一张小卡（主人这条提问下面已经有一个话题串）" if record.get("area_taken") else "")
+    where = ("，话题串挂在用户这条提问下面" if record.get("area_root")
+             else "，话题串的根是顶层一张小卡（用户这条提问下面已经有一个话题串）" if record.get("area_taken") else "")
     twins = repo_peers.duplicates(env.state_dir, record["topic_id"], plan.get("workdir"), title)
     on = f"，在设备 {plan['device_title']} 上" if plan.get("device_title") else ""
     text = (f"已开 {named}：直接开工{on}{where}" if plan["start"]
-            else f"已开 {named}：启动卡在话题里，等主人点开始{on}{where}"
+            else f"已开 {named}：启动卡在话题里，等用户点开始{on}{where}"
             + ("（运行方式是独立 worktree，由启动卡创建）" if plan["run_mode"] == "worktree" else "")
             + ("（设备上的工作区只能用原目录运行，设置里的独立 worktree 用不了，启动卡预选了原目录）"
                if plan.get("worktree_wanted") else ""))
@@ -860,7 +860,7 @@ def topic_send(env, request):
         # Its turn waits on a live question (app/runtime.py job_stage): words handed on are never its answer (C2).
         return done(path, record, reply(False, waiting_line(label, job, lead), **data, job_id=job.job_id, waiting=True))
     if job is None and not workspace_locked(ctx):
-        return done(path, record, reply(False, f"{label} 还在等主人点启动卡上的开始，没有转；等它开工后再转。", **data))
+        return done(path, record, reply(False, f"{label} 还在等用户点启动卡上的开始，没有转；等它开工后再转。", **data))
     # 派活时挑带 (app/memory/memory_picks.py): what the call's ``memory`` names, carried from the turn it starts, or the next one.
     picked = carry(env, ctx, request.args.get("memory"), lead, steered=job is not None)
 
@@ -885,7 +885,7 @@ def topic_send(env, request):
                                              "不会重发，别再转一次。", **data, job_id=job.job_id, uncertain=True))
         except SteerRefused as exc:  # Nothing was sent (rule 6).
             return end(reply(False, f"没有送进 {label} 正在跑的任务 #{job.job_id}：{exc}。没有发出；"
-                                             "等这一轮结束后再转，或者告诉主人。", **data, job_id=job.job_id))
+                                             "等这一轮结束后再转，或者告诉用户。", **data, job_id=job.job_id))
         hand_line(env, ctx, chat, request, record, butler_handoff.STEER, owner, text, items, token)
         dispatch_card(env, request, ctx.topic_id, mid=job.message_id, **project_hint(request))
         return end(reply(True, f"已转给 {label}：{steered_words(job, saved)}。",
@@ -901,12 +901,12 @@ def topic_send(env, request):
     if app.workspace_command(ctx, words, chat, mid, "\n".join(attachment_block(items)), note_only=True,
                              **({"source": source} if source else {})):
         if waiting:
-            return end(reply(True, f"已转给 {label}，但没有开下一轮，也没有当成回答：它在等主人回答问题，"
-                                             f"这条作为补充暂存，主人回答时一起带给它（话题里有暂存卡）。{held_next(lead)}",
+            return end(reply(True, f"已转给 {label}，但没有开下一轮，也没有当成回答：它在等用户回答问题，"
+                                             f"这条作为补充暂存，用户回答时一起带给它（话题里有暂存卡）。{held_next(lead)}",
                                              **data, steered=False, held=True))
         if triaged:
             return end(reply(True, f"已转给 {label}，但没有开下一轮，也没有当成回答：它的问题正在分流"
-                                             f"（交给负责人，主人还没看到），这条作为补充暂存，这道题答了时一起带给它。{held_next(lead)}",
+                                             f"（交给负责人，用户还没看到），这条作为补充暂存，这道题答了时一起带给它。{held_next(lead)}",
                                              **data, steered=False, held=True))
         return end(reply(False, f"{label} 没有开下一轮：它的结果或问题卡还没送达，话题里有说明。", **data))
     if not (find_job_record(Path(env.state_dir), mid) or app.runtime.jobs.settling(mid)):
@@ -935,11 +935,11 @@ def waiting_line(label, job, lead) -> str:
     """What the caller of topic_send or project_send is told when the turn there waits on a live question (WAVE12 W2-B):
     nothing went in, and the words are not its answer; the butler answers with question_answer once the owner has said
     it, a project's lead with project_answer or project_escalate when the question was handed to it."""
-    head = f"{label or '它'} 的任务 #{job.job_id} 正停在一道实时问题上等主人回答，这次没有送进去，也没有当成回答。"
+    head = f"{label or '它'} 的任务 #{job.job_id} 正停在一道实时问题上等用户回答，这次没有送进去，也没有当成回答。"
     if lead is not None:
-        return head + ("不要用加话代替回答：问题交给你分流时用 project_answer 替主人答（要有依据）或 project_escalate 转给主人，"
-                       "否则等主人答完这道题再转。")
-    return head + "主人这句话就是在答那道题，就用 question_answer 交上去；不是的话，等它答完这道题再转。"
+        return head + ("不要用加话代替回答：问题交给你分流时用 project_answer 替用户答（要有依据）或 project_escalate 转给用户，"
+                       "否则等用户答完这道题再转。")
+    return head + "用户这句话就是在答那道题，就用 question_answer 交上去；不是的话，等它答完这道题再转。"
 
 
 def held_next(lead) -> str:
@@ -947,9 +947,9 @@ def held_next(lead) -> str:
     (``lead``: lead_of's (id, name), None for the butler) answers or hands on a question the triage gave it, never by sending words; the butler
     waits for the owner, or answers with question_answer once the owner has said the answer himself."""
     if lead is not None:
-        return ("不要再用加话代替回答：问题交给你分流时用 project_answer 替主人答（要有依据）或 project_escalate 转给主人，"
-                "否则等主人自己回答。")
-    return "不要再用加话代替回答：主人说了答案再用 question_answer 交上去，否则等主人在话题里回答。"
+        return ("不要再用加话代替回答：问题交给你分流时用 project_answer 替用户答（要有依据）或 project_escalate 转给用户，"
+                "否则等用户自己回答。")
+    return "不要再用加话代替回答：用户说了答案再用 question_answer 交上去，否则等用户在话题里回答。"
 
 
 # topic_fork ----------------------------------------------------------------------------------------------------

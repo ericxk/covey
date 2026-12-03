@@ -57,7 +57,7 @@ from covey.feishu.cardkit import extract_card_id
 ENDED_WELL = ("done", "waiting_user")
 WEB_WAIT = 120  # Seconds a confirmed send waits for the send tool (a 代答 send or its QR login holding it).
 NOT_SENT = ("validation", "unsupported", "auth", "failed", "launch")
-OWNER_ONLY = "⚠️ 仅机器人主人可以发送或放弃代发草稿。"
+OWNER_ONLY = "⚠️ 仅机器人的使用者可以发送或放弃代发草稿。"
 CHANGED = "⚠️ 卡片刚更新过，草稿已经换了，这次点击没有执行。请看卡上现在的内容再点。"
 EMPTY = "⚠️ 正文是空的，没有发送。"
 TOO_LONG = f"⚠️ 正文超过 {records.TEXT_LIMIT} 字，没有发送。"
@@ -186,7 +186,7 @@ def resolve(profile, to) -> tuple[dict, list, str]:
     """(recipient, candidates, why neither) of a draft's ``to`` with the owner's login ``profile``: a chat by its id; a
     person by e-mail, by an open_id of the owner's app, else by name (several of that name: the candidates to choose)."""
     if not profile:
-        return {}, [], "没有配置主人身份的 lark-cli profile（COVEY_PROXY_PROFILE）"
+        return {}, [], "没有配置用户本人身份的 lark-cli profile（COVEY_PROXY_PROFILE）"
     if to.get("chat_id"):
         try:
             chat = chat_info(profile, to["chat_id"])
@@ -438,7 +438,7 @@ class OwnerSend:
             records.write(ctx.state_dir, record)
             return {"state": "drafted"}, "owner_send_pick", record
         if kind == DROP:
-            moved = records.move(ctx.state_dir, record, "declined", reason="主人点了不发",
+            moved = records.move(ctx.state_dir, record, "declined", reason="用户点了不发",
                                  by=str(event.get("operator_id") or ""))
             return ({"state": "declined"}, "owner_send_drop", moved) if moved else ({"state": status}, "owner_send_stale", record)
         if state == "choose" or not record.get("recipient"):

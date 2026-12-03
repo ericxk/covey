@@ -48,18 +48,18 @@ TARGETS = ("email", "open_id", "chat_id", "name")
 
 # Told to a topic's every turn while 代发 is on (app/proxy/owner_send.py turn_note), after the checkpoint rules.
 RULE = (
-    "以主人身份给别人发飞书消息（通知同事、把结果发给某人）时，不要用 lark-cli、不要申请 send_as_user 授权、也不要只写文件让主人转发："
+    "以用户本人的身份给别人发飞书消息（通知同事、把结果发给某人）时，不要用 lark-cli、不要申请 send_as_user 授权、也不要只写文件让用户转发："
     '在检查点里写 send_as_owner：[{"id":"稳定标识","to":{"email":"对方邮箱"} 或 {"name":"姓名"} 或 {"chat_id":"oc_…"},'
-    '"text":"完整正文（纯文本）","why":"一句话：为什么要以主人身份发"}]，最多 3 条；正文里有密钥、AK 时改写 "text_file":"正文文件的绝对路径"，'
-    "不要把密钥写进检查点。收件人优先写邮箱：@ 消息里的 open_id 是机器人应用的，主人身份查不到。"
-    "本轮结束后话题里会出一张代发草稿卡，主人确认（可改正文）后才以主人身份发出，结果会在话题里说，并在之后的轮次告诉你；"
-    "在回复里说明草稿已备好、等主人在卡上确认，不要说已经发出。正文里不要留【…】、{{…}}、TODO、xx月 这类没填的占位符，卡上会拒绝发送。"
+    '"text":"完整正文（纯文本）","why":"一句话：为什么要以用户本人的身份发"}]，最多 3 条；正文里有密钥、AK 时改写 "text_file":"正文文件的绝对路径"，'
+    "不要把密钥写进检查点。收件人优先写邮箱：@ 消息里的 open_id 是机器人应用的，用户本人的身份查不到。"
+    "本轮结束后话题里会出一张代发草稿卡，用户确认（可改正文）后才以用户本人的身份发出，结果会在话题里说，并在之后的轮次告诉你；"
+    "在回复里说明草稿已备好、等用户在卡上确认，不要说已经发出。正文里不要留【…】、{{…}}、TODO、xx月 这类没填的占位符，卡上会拒绝发送。"
     "改一条还没发的草稿，用它原来的 id 重写；给同一个人的新草稿会替换之前轮次给他、还没发的旧卡。"
-    '不再要发的草稿（主人说不用找他了、计划变了），写 {"id":"原来的 id","withdraw":true} 撤回，主人那张卡会收起；'
+    '不再要发的草稿（用户说不用找他了、计划变了），写 {"id":"原来的 id","withdraw":true} 撤回，用户那张卡会收起；'
     "只从检查点里删掉不算撤回，没写 withdraw 就不要说撤回了。"
 )
 # Said after RULE only with a draft still open (app/proxy/owner_send.py turn_note): without one it pointed at a list that was not there.
-OPEN_HEAD = "还开着、等主人在卡上确认的代发草稿（不要再起一张一样的）："
+OPEN_HEAD = "还开着、等用户在卡上确认的代发草稿（不要再起一张一样的）："
 
 
 # A draft still holding a blank to fill in is not sent as it is (app/proxy/owner_send.py ``decide`` refuses, the card says so). A local
@@ -222,7 +222,7 @@ def recipient_keys(record) -> set[str]:
 
 
 OPEN_WORDS = {
-    "drafted": "卡还开着，等主人确认",
+    "drafted": "卡还开着，等用户确认",
     "unsent": "上次没发出{reason}，卡上可以重新发送",
     "sending": "正在发送",
 }
@@ -247,7 +247,7 @@ def open_lines(state_dir, topic_id: str) -> list[str]:
 
 OUTCOME = {
     "sent": "已发出",
-    "uncertain": "可能已发出，没能确认（不会再自动发，请主人到会话里看）",
+    "uncertain": "可能已发出，没能确认（不会再自动发，请用户到会话里看）",
     "unsent": "没发出",
     "declined": "没发",
 }
@@ -262,7 +262,7 @@ def turn_lines(state_dir, topic_id: str, now: float | None = None) -> list[str]:
             continue
         at = time.strftime("%m-%d %H:%M", time.localtime(float(record["ended_at"])))
         reason = f"（{record['reason']}）" if record.get("status") in ("unsent", "declined") and record.get("reason") else ""
-        edited = "，主人改过正文" if record.get("edited") and record.get("status") == "sent" else ""
+        edited = "，用户改过正文" if record.get("edited") and record.get("status") == "sent" else ""
         lines.append(f"- 草稿 {record.get('ref')}（给 {record.get('to_label') or '对方'}）：{OUTCOME[record['status']]}"
                      f"{reason}{edited}，{at}")
         if len(lines) >= NOTE_MOST:

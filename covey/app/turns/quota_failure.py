@@ -28,7 +28,7 @@ from covey.core import gates, providers, quota, quota_sources
 CODES = ("rate_limited", "server_fault", "quota_exhausted")
 FALLBACK = "claude"  # The Harness ``own_login`` asks of when a caller names none (an older caller's: Claude Code's).
 RECHECK = 30  # Seconds: a snapshot older than this is read again before it decides.
-NO_ACCOUNT = "网关里没有能用的号（都要重新登录、已到期或已暂停），要网关的主人处理；重试不会成功"
+NO_ACCOUNT = "网关里没有能用的号（都要重新登录、已到期或已暂停），要网关的管理员处理；重试不会成功"
 
 
 def clock(at, now) -> str:

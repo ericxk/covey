@@ -59,7 +59,7 @@ def memory_save(env, request):
     if kind not in MEMORY_KINDS or scope not in MEMORY_SCOPES:
         raise ValueError("kind 要是 " + "、".join(MEMORY_KINDS) + " 之一，scope 要是 " + "、".join(MEMORY_SCOPES) + " 之一")
     if scope != "global":
-        return reply(False, "这一版还记不到专项或话题：专项里的事交给它的负责人（project_send），或主人同意后记成通用的。")
+        return reply(False, "这一版还记不到专项或话题：专项里的事交给它的负责人（project_send），或用户同意后记成通用的。")
     repos = [str(name).strip() for name in args.get("repos") or () if str(name).strip()]
     # One repository that is a saved workspace: the older store's workspace scope; any other, 通用.
     legacy = ({"scope": "workspace", "workspace": repos[0]} if len(repos) == 1 and repos[0] in workspace_spaces(env)[0]
@@ -97,7 +97,7 @@ def memory_revise(env, request):
     if key.startswith("k"):
         if action == "retire":
             return butler_knowledge.knowledge_drop(env, with_args(request, {"id": key, "reason": "不再成立"}))
-        return butler_knowledge.knowledge_update(env, with_args(request, {"id": key, "text": text, "reason": "主人要改"}))
+        return butler_knowledge.knowledge_update(env, with_args(request, {"id": key, "text": text, "reason": "用户要改"}))
     if key.startswith("p"):
         item = next((row for row in principles.entries(env.state_dir) if row["id"] == key), None)
         if item is None:

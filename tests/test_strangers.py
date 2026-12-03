@@ -74,7 +74,7 @@ class StrangerTest(GroupFixture, UnifiedCase):
         with mock.patch.dict(os.environ, {strangers.INVITE_ENV: 'not a link'}), \
                 mock.patch.object(extensions, 'setting', side_effect=lambda name, default='': default):
             self.send(direct('m1'))
-        self.assertEqual(self.told(), [('dm-member', '这是主人的个人助手，只处理主人的消息。')])
+        self.assertEqual(self.told(), [('dm-member', '这是一个个人助手，只处理它的使用者本人的消息。')])
 
     def test_the_link_is_the_variables_else_an_extensions_setting(self):
         self.assertIn(strangers.INVITE_SETTING, extensions.SETTING_NAMES)

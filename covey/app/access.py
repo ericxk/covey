@@ -400,7 +400,7 @@ class Access:
         """Who sent a group message, as the line its prompt starts with."""
         sender = str(event.get('sender_id') or '')
         if self.is_owner(sender):
-            return '发送者：主人'
+            return '发送者：用户'
         mentions = event.get('mentions') if isinstance(event.get('mentions'), list) else []
         name = next((str(m.get('name') or '') for m in mentions
                      if isinstance(m, dict) and mention_id(m) == sender and m.get('name')), '')

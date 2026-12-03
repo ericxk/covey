@@ -108,7 +108,7 @@ HOME_STAT_SECONDS = 0.5  # and a look slower than this is left to its thread: th
 PEEKS_KEPT = 20  # The repositories' previews (repo_rules_peek) the ``home_files`` item carries, the latest asked.
 SHOTS_KEPT = 3  # The snapshots' texts (home_snapshot_peek, v55) the ``home_files`` item carries, the latest asked.
 APPLINK = "https://applink.feishu.cn/client/bot/open?appId="
-OWNER_ONLY = "只有机器人主人能改设置"
+OWNER_ONLY = "只有机器人的使用者能改设置"
 GONE = "这个选项已不可用，页面会按最新设置重画"
 READ_ONLY = "这一项网页上只读，请到飞书设置卡上改"
 # 敏感词脱敏 is retired: what a page drawn before it was taken out asks for is refused with this (the rows' kinds as the cards had them).

@@ -354,11 +354,11 @@ class RefuseInTheTurnTest(Case):
         rpc = Rpc()
         saved, calls = self.ask(self.native(leads=True), self.job(), [MERGE], rpc)
         self.assertEqual((rpc.refused, calls), ([], ["dedup", "register"]))
-        self.assertIn(f"主人上次答过：{MERGE['question']}→合进去（{self.old.code}）", question_dedup.lead_line(saved[0]))
+        self.assertIn(f"用户上次答过：{MERGE['question']}→合进去（{self.old.code}）", question_dedup.lead_line(saved[0]))
         self.assertNotIn(question_dedup.EXTRA_KEY, saved[0])
 
     def test_a_done_old_answer_is_the_owners_grey_line_but_never_handed_to_the_lead(self):
-        """T908 4.3: triage's grounds refuse a decision that is done (history), so a lead quoting the code of the 主人上次答过 it
+        """T908 4.3: triage's grounds refuse a decision that is done (history), so a lead quoting the code of the 用户上次答过 it
         was handed had its answer sent back and the question waited three minutes."""
         memstore.settle(self.state, self.old.ref)
         saved, _ = self.ask(self.native(leads=True), self.job(), [MERGE], Rpc())
@@ -367,7 +367,7 @@ class RefuseInTheTurnTest(Case):
         self.assertIn("上次你答过：合进去", mark["line"])  # The card's grey line still says it.
         self.assertEqual(question_dedup.lead_line(saved[0]), "")
         older = {question_dedup.MARK_KEY: {"merge": {key: value for key, value in mark.items() if key != "status"}}}
-        self.assertIn("主人上次答过：", question_dedup.lead_line(older))  # A record saved before the status was kept: as before.
+        self.assertIn("用户上次答过：", question_dedup.lead_line(older))  # A record saved before the status was kept: as before.
 
     def test_the_lead_may_have_it_says_triage_without_writing_anything(self):
         environment(self, **{triage.ENV: "1"})
@@ -591,7 +591,7 @@ class OlderCallersTest(Case):
         decision = answer(self.state, MERGE, "合进去")
         with self.assertRaisesRegex(ValueError, "不能改正文"):
             project_tools.project_memory_revise(env, self.lead_request(op="update", id=decision.code, text="不合"))
-        with self.assertRaisesRegex(ValueError, "主人更新的答复"):
+        with self.assertRaisesRegex(ValueError, "用户更新的答复"):
             project_tools.project_memory_revise(env, self.lead_request(op="supersede", id=decision.code, text="不合"))
         project_tools.project_memory_revise(env, self.lead_request(op="retire", id=decision.code, why="合完了"))
         self.assertEqual(memstore.find(self.state, decision.ref).status, "done")

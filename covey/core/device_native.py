@@ -384,7 +384,7 @@ def note_attached(turn, envs) -> None:
 # ---------------------------------------------------------------- the private home's environments.toml and rules
 
 RULES_FILE = "covey-devices.rules"
-RULE_WHY = ("Covey：在设备上删、停、重启、强推、卸载先用问题卡问主人；主人同意后用 covey device run --approved <那道题的 id> 跑"
+RULE_WHY = ("Covey：在设备上删、停、重启、强推、卸载先用问题卡问用户；用户同意后用 covey device run --approved <那道题的 id> 跑"
             "（Codex 原生快路 G4）")
 _RECURSIVE = ["-r", "-R", "-rf", "-fr", "-Rf", "-fR", "-rF", "-Fr", "-rfv", "-vrf", "--recursive"]
 _SYSTEMCTL = ["stop", "restart", "try-restart", "disable", "mask", "kill", "isolate", "reboot", "poweroff", "halt",

@@ -336,7 +336,7 @@ class ProposalTest(TidyCase):
         self.assertTrue(all(name in made["steps"] for name in upgrades.GATHER_STEPS))
         start = [read_object(path) for path in project_lead.inbox_dir(self.state, made["id"]).glob("*.json")]
         self.assertEqual(start[0]["kind"], "start")
-        self.assertIn("主人同意把这几个已有的话题建成专项", start[0]["text"])
+        self.assertIn("用户同意把这几个已有的话题建成专项", start[0]["text"])
         self.assertEqual(proposals.read_proposal(self.state, record["id"])["state"], proposals.DONE)
         self.assertIn("已建专项「DataLab Prompt 优化」", text(self.patched()))
         self.assertEqual(proposals.prefs(self.state)["accepted_in_row"], 1)
@@ -774,7 +774,7 @@ class FollowTest(TidyCase):
         self.assertEqual(proposals.waiting(self.state), [])
         answer = butler_projects.projects_list(self.env, SimpleNamespace(args={}, id="r1", job_key="main-job"))
         self.assertNotIn("Covey开发机重启后自启修复", answer["text"])
-        self.assertNotIn("等主人定", answer["text"])
+        self.assertNotIn("等用户定", answer["text"])
         self.assertEqual(self.click({"kind": cards.CREATE_KIND, "proposal": record["id"]}, record["card"]["message_id"]),
                          "tidy_decided")  # A click on the card from before builds nothing.
 

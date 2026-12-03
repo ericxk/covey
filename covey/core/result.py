@@ -108,7 +108,7 @@ DETAILS = {
     "workdir_missing": "本话题的工作目录不存在，后端没有启动。恢复该目录后可点“检查并继续”，或在主聊天新开话题选择其他目录。",
     "background_timeout": "回复之后仍有后台任务在运行，已到任务的时间上限，机器人已停止执行进程和这些后台任务。",
     "redaction_failed": "本话题开着敏感词脱敏，但本轮没法脱敏，没有发给模型服务。",
-    "request_hung": "模型请求长时间没有回应，而主人后来的消息在等它：Bridge 停下了这一轮，让那些消息先跑。",
+    "request_hung": "模型请求长时间没有回应，而你后来发的消息在等它：Bridge 停下了这一轮，让那些消息先跑。",
     "read_only_refused": "这一轮只能只读，这个 Harness 做不到只读，后端没有启动。",
 }
 # The whole failure text of Codex and dsh by error code (core/reply_state.failure_text), the Harness that

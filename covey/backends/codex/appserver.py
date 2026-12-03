@@ -53,16 +53,16 @@ QUESTION_TOOL = "request_user_input"  # Its model's question tool (backends/code
 # The words of CODEX_INSTRUCTIONS, chosen by the turn's TOOL_LIMIT (``codex_instructions``, W2-A): a 协作 ask (CONSULT)
 # asks nobody and writes no checkpoint, a project's lead (LEAD) asks with its Bridge tool and has no checkpoint contract
 # (C4, G7), a turn held to READ (nothing sets it since 群成员只读 was taken out) writes no checkpoint.
-ASK_CHECKPOINT = ("你通过飞书话题与用户交互。问不问、问什么照执行约定里“什么时候问主人”：要问的留到最后合成一次问，"
+ASK_CHECKPOINT = ("你通过飞书话题与用户交互。问不问、问什么照执行约定里“什么时候问用户”：要问的留到最后合成一次问，"
                   "按检查点约定写 requires_user=true、question 和可选的 questions；桥接器会先交付完整回复，再创建问题卡片并在回答后续接。")
 ASK_TOOL = (f"{QUESTION_TOOL} 也会出问题卡，但它会停下这一轮、等用户回答才接着做，只在不答就做不下去时用"
             f"（不要使用 {QUESTION_TOOL}_async）。不要把未回答视为同意。提问正文支持长文本；避免在普通最终答案中假装等待工具回答。")
 SUBAGENTS = ("子 agent 仅执行明确的子任务；最终由主任务汇总结果。结束主任务前必须等待所有子 agent 达到最终状态并收集结果，"
              "不能把仍在运行的子 agent 留到下一轮。")
 CODEX_INSTRUCTIONS = ASK_CHECKPOINT + ASK_TOOL + SUBAGENTS
-ASK_LEAD = (f"你通过 Bridge 工具和主人、专项的话题打交道，不写检查点。要主人定的事照负责人规则用 Bridge 工具 {LEAD_ASK_TOOL} 问，"
+ASK_LEAD = (f"你通过 Bridge 工具和用户、专项的话题打交道，不写检查点。要用户定的事照负责人规则用 Bridge 工具 {LEAD_ASK_TOOL} 问，"
             f"不要用 {QUESTION_TOOL}。不要把未回答视为同意。")
-ASK_MEMBER = ("你通过飞书话题与用户交互。这一轮只读，检查点不用写；要主人定的事写在回复里。"
+ASK_MEMBER = ("你通过飞书话题与用户交互。这一轮只读，检查点不用写；要用户定的事写在回复里。"
               f"{QUESTION_TOOL} 会停下这一轮等回答，只在不答就做不下去时用（不要使用 {QUESTION_TOOL}_async）。不要把未回答视为同意。")
 
 
@@ -275,7 +275,7 @@ def device_note(ctx) -> str:
         return ""
     names = "、".join("%s（%s）" % (item["environmentId"], item["cwd"]) for item in found)
     return (f"本话题挂着设备环境：{names}；local 是主目录这台。命令、改文件、看图用 environment_id 选在哪台上做，"
-            "在设备上写、删、重启、部署照常先问主人。超过几分钟的长命令仍用 covey device job（设备环境断线即停，"
+            "在设备上写、删、重启、部署照常先问用户。超过几分钟的长命令仍用 covey device job（设备环境断线即停，"
             "job 由设备端守着）。")
 
 

@@ -51,7 +51,7 @@ from covey.core.text import cut
 
 EXPIRED = 'expired'
 LATEST = 'latest.json'
-OWNER_ONLY = '⚠️ 仅机器人主人可以修改代答设置。'
+OWNER_ONLY = '⚠️ 仅机器人的使用者可以修改代答设置。'
 STALE = '⚠️ 卡片刚更新过，这次点击没有执行：'
 GONE = '白名单里已经没有这一项（可能已被删除），卡片已按最新记录重画。'
 REPLACED = '这个查找结果已被新的查找替换，请按现在的结果操作。'

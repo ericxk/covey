@@ -117,8 +117,8 @@ class SayTest(CollabCase):
         self.assertIn("已经发起过", self.say("op-s4", BUTLER, room=True, text="核对", to=[TOPIC, OTHER])[1])
 
     def test_a_refusal_of_the_start_is_the_failure(self):
-        self.gateway.start_answer = {"refused": "协作只在主人的私聊里发起"}
-        self.assertEqual(self.say("op-s5", BUTLER, room=True, text="核对", to=[TOPIC, OTHER]), ("failed", "协作只在主人的私聊里发起"))
+        self.gateway.start_answer = {"refused": "协作只在用户的私聊里发起"}
+        self.assertEqual(self.say("op-s5", BUTLER, room=True, text="核对", to=[TOPIC, OTHER]), ("failed", "协作只在用户的私聊里发起"))
 
     def test_one_picked_is_the_single_target_as_before(self):
         state, message = self.say("op-s6", TOPIC, room=True, text="你好", to=[TOPIC])
@@ -139,7 +139,7 @@ class SayTest(CollabCase):
             state, message = self.say("op-s9", BUTLER, room=True, text="这件事怎么办", to=[TOPIC, OTHER])
         self.assertEqual((state, message, self.gateway.calls), ("done", "已交给管家", []))
         said = json.loads(self.heard[0]["content"])["text"]
-        self.assertTrue(said.startswith("（主人在网页上点了"), said)
+        self.assertTrue(said.startswith("（用户在网页上点了"), said)
         self.assertTrue(said.endswith("这件事怎么办"), said)
 
     def test_a_quote_of_a_collaboration_asks_each_picked_again(self):
@@ -255,12 +255,12 @@ class PushTest(CollabCase):
 
     def test_an_ask_that_was_not_taken_has_its_reason_and_a_late_answer_its_words(self):
         cid = self.collaboration(integrator=OTHER, helpers=(TOPIC, THIRD), asks=[
-            (TOPIC, [collab.NOT_TAKEN], {"reason": "对方在等主人回答问题"}),
-            (THIRD, [collab.QUEUED, collab.CANCELLED], {"reason": "主人停了这件事", "late": {"text": "迟到的答复", "at": T0 - 5}})])
+            (TOPIC, [collab.NOT_TAKEN], {"reason": "对方在等用户回答问题"}),
+            (THIRD, [collab.QUEUED, collab.CANCELLED], {"reason": "用户停了这件事", "late": {"text": "迟到的答复", "at": T0 - 5}})])
         self.sync.push_once(T0)
         asks = self.items()[cid]["asks"]
         self.assertEqual([(ask["state"], ask["reason"], ask["reply"]) for ask in asks],
-                         [("not_taken", "对方在等主人回答问题", None), ("cancelled", "主人停了这件事", None)])
+                         [("not_taken", "对方在等用户回答问题", None), ("cancelled", "用户停了这件事", None)])
         self.assertEqual(asks[1]["late"], {"text": "迟到的答复", "at": int(T0 - 5)})
 
     def test_only_a_changed_collaboration_goes_again_and_one_that_is_gone_is_deleted(self):

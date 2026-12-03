@@ -50,7 +50,7 @@ from covey.core.trace import stage_notes, with_stage_notes
 from covey.core.trace_store import load_trace
 
 LEAD, OWNER = "lead", "owner"
-NOTE = "（负责人按专项记忆替主人答的）"  # The 补充说明 of an answer the lead gave.
+NOTE = "（负责人按专项记忆替用户答的）"  # The 补充说明 of an answer the lead gave.
 LOG_KEPT = 40  # Rows of a project's 分流记录.
 ROW = 120  # Characters of a row's question and answer.
 RECEIPT = "question"  # The inbox receipt's kind.
@@ -237,7 +237,7 @@ def escalate(env, record, why, *, by="lead", context="", recommend="", if_not=""
         upsert_job_record(state, moved.get("job_key"), question_delivery_ok=False)
     elif not ok:
         upsert_job_record(state, moved.get("job_key"), status="failed", question_delivery_ok=False,
-                          status_message="问题要主人答，但问题控件还没送到；请重新投递")
+                          status_message="问题要用户答，但问题控件还没送到；请重新投递")
     return ok
 
 
@@ -257,7 +257,7 @@ def settle_receipt(state_dir, project_id, record, by) -> None:
         else:
             return
         for receipt_id in ids:
-            project_lead.settle_receipt(state_dir, project_id, receipt_id, f"转给主人（{by}）")
+            project_lead.settle_receipt(state_dir, project_id, receipt_id, f"转给用户（{by}）")
     except (OSError, ValueError, KeyError):
         return
 
@@ -514,7 +514,7 @@ def receipt(state_dir, project, record, now) -> None:
     item = project_lead.add_receipt(state_dir, project["id"], RECEIPT,
                                     f"{label} 的任务 #{record.get('job_id')} 问：{cut(str(first.get('question') or ''), 160)}"
                                     + (f"（{before}）" if before else "")
-                                    + "（交给你：能答就 project_answer，不能就 project_escalate；3 分钟没处理会转给主人）",
+                                    + "（交给你：能答就 project_answer，不能就 project_escalate；3 分钟没处理会转给用户）",
                                     thread=str(record.get("topic_id") or ""), at=now)
     # Its id (W2-C): ``escalate`` settles that receipt once the question is the owner's. A question handed on meanwhile
     # (the record no longer held) has it settled here.
@@ -531,13 +531,13 @@ MESSAGE_ID = re.compile(r"[0-9A-Za-z_\-]{4,128}")
 SPLIT = re.compile(r"[,，、;；\s]+")  # Grounds given as one string (the schema asks for a list).
 GROUNDS_MAX = 6
 GROUND_TEXT = 40  # Characters of a ground's words in the answer's note.
-NO_GROUNDS = ("要写 evidence：你依据的专项记忆条目 id（状态包专项记忆每行开头〔〕里的）或主人原话 msg:<消息 id>；"
-              "没有依据就用 project_escalate 转给主人。")
-ESCALATE = "依据不够就用 project_escalate 转给主人（写清你推荐哪个），不要换个说法再答。"
-NOT_OWNER = ("这些依据都不是主人说的：负责人记的是你整理的口径，（无出处）的旧记录条件可能不全，都不能单独作为替主人答题的依据。"
-             "用 project_escalate 转给主人，写清你推荐哪个、为什么。")
-OTHER_QUESTION = ("这条决定答的是另一道题（和这次问的不是同一件事），不能单独作为替主人答这道题的依据。"
-                  "用 project_escalate 转给主人，写清你推荐哪个、为什么。")
+NO_GROUNDS = ("要写 evidence：你依据的专项记忆条目 id（状态包专项记忆每行开头〔〕里的）或用户原话 msg:<消息 id>；"
+              "没有依据就用 project_escalate 转给用户。")
+ESCALATE = "依据不够就用 project_escalate 转给用户（写清你推荐哪个），不要换个说法再答。"
+NOT_OWNER = ("这些依据都不是用户说的：负责人记的是你整理的口径，（无出处）的旧记录条件可能不全，都不能单独作为替用户答题的依据。"
+             "用 project_escalate 转给用户，写清你推荐哪个、为什么。")
+OTHER_QUESTION = ("这条决定答的是另一道题（和这次问的不是同一件事），不能单独作为替用户答这道题的依据。"
+                  "用 project_escalate 转给用户，写清你推荐哪个、为什么。")
 WHO_SAID = {turn_source.LEVEL_OWNER: "你定的", turn_source.LEVEL_AGENT: "负责人记的"}  # The 补充说明's words (T908 M5).
 
 
@@ -640,7 +640,7 @@ def grounds(env, project, evidence, asked="") -> list:
         if message:
             record = owner_message(env, project, message)
             if not record:
-                problems.append(f"{ref} 不是主人在这个专项里说的话（消息 id 抄状态包“主人在专项里说过的话”里的）")
+                problems.append(f"{ref} 不是用户在这个专项里说的话（消息 id 抄状态包“用户在专项里说过的话”里的）")
                 continue
             found.append({"ref": MSG + message, "kind": "message", "level": turn_source.LEVEL_OWNER, "layer": "", "part": "",
                           "text": cut(record.get("user_text"), 200)})
@@ -687,7 +687,7 @@ def ground_tag(item) -> str:
     old names): 你定的·决定, 主人原话, 负责人记的·资料; the owner's line with no origin 你定的（无出处）, his decision of
     another question 你定的·决定（答的是别的题）."""
     if item["kind"] == "message":
-        return "主人原话"
+        return "用户原话"
     kind = KIND_WORDS.get(item.get("kind3") or "", "")
     if (item.get("said") or (turn_source.PARTY_OWNER if item["level"] == turn_source.LEVEL_OWNER else "")) == turn_source.PARTY_OWNER:
         who = "你定的" + ("" if item["level"] == turn_source.LEVEL_OWNER or item.get("other") else "（无出处）")
@@ -701,7 +701,7 @@ def ground_note(found) -> str:
     check; NOTE without grounds."""
     if not found:
         return NOTE
-    return "（负责人替主人答的，依据：" + "；".join(f"{item.get('code') or item['ref']} {ground_tag(item)}「{cut(item['text'], GROUND_TEXT)}」"
+    return "（负责人替用户答的，依据：" + "；".join(f"{item.get('code') or item['ref']} {ground_tag(item)}「{cut(item['text'], GROUND_TEXT)}」"
                                               for item in found) + "）"
 
 
@@ -720,14 +720,14 @@ def answer(env, app, ctx, chat, project, answers, event_id, found=()) -> dict:
     state = Path(env.state_dir)
     rows = held_questions(state, {ctx.topic_id})
     if not rows:
-        raise ValueError("这个话题现在没有交给你的问题（可能已经转给主人，或超过 3 分钟了）。")
+        raise ValueError("这个话题现在没有交给你的问题（可能已经转给用户，或超过 3 分钟了）。")
     path, record = rows[-1]
     fields = answer_fields(record, answers, ground_note(found))
     now = time.time()
     taken = update_question(path, lambda row: {**row, "display_pending": False, "triage": {**triage.of(row), "answering": now}}
                             if triage.held(row) else None)
     if taken is None:
-        raise ValueError("这个问题已经不在你手上了（转给了主人，或已经有回答）。")
+        raise ValueError("这个问题已经不在你手上了（转给了用户，或已经有回答）。")
     try:
         # The lead's, in the owner's place (WAVE12 C2): never noted as his decision, its continuation ``answer_for``.
         app.questions.submit_answer(ctx, chat, record["token"], fields, event_id,
@@ -736,7 +736,7 @@ def answer(env, app, ctx, chat, project, answers, event_id, found=()) -> dict:
         escalate(env, taken, "负责人的回答没有送出：" + cut(str(exc), 80), by="error")
         if isinstance(exc, AnswerIncomplete):
             raise ValueError(f"没有提交：{exc}") from exc
-        raise ValueError(f"回答没有送出，问题已转给主人：{cut(str(exc), 80)}") from exc
+        raise ValueError(f"回答没有送出，问题已转给用户：{cut(str(exc), 80)}") from exc
     saved = read_object(path)
     if saved.get("status", "pending") == "pending":
         # The task process that asked has the answer in its inbox and has not said it took it: the question stays the lead's

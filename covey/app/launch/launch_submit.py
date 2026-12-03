@@ -34,7 +34,7 @@ from covey.core.statuses import WORKTREE_STATUS
 from covey.app.launch.launch import (CLOSED, LATEST_DEFAULTS, card_selection, chat_defaults_path, form_draft,
                               rebuild_launch_card, selected_effort, stale_form)
 
-OWNER_ONLY_PATH = '仅机器人主人可以填写其他目录，请选择已保存的工作区'  # A group member's, said on the card (app/access.py).
+OWNER_ONLY_PATH = '仅机器人的使用者可以填写其他目录，请选择已保存的工作区'  # A group member's, said on the card (app/access.py).
 RUN_MODE_INVALID = '运行方式只能是原目录或独立 worktree'
 RESTART_ABANDONED = '服务重启时 worktree 尚未创建完成'
 

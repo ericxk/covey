@@ -261,7 +261,7 @@ def render(state, record, live=None) -> str:
 
     def said(counts):
         return "、".join(f"{WORDS[key]} {counts[key]}" for key in WORDS if (counts or {}).get(key)) or "没有等你的事"
-    lines = [f"等主人的账（{state}）"]
+    lines = [f"等你的事（{state}）"]
     chats = record.get("chats") if isinstance(record.get("chats"), dict) else {}
     if not chats:
         lines.append("还没对过账：Bridge 启动后每 %d 秒对一次（COVEY_LEDGER_RECONCILE）" % RECONCILE_EVERY)
@@ -291,7 +291,7 @@ def main(argv=None) -> int:
     import json
     import time
 
-    parser = argparse.ArgumentParser(prog="covey_ledger.py", description="等主人的账：现在数到的、上次对账缺的卡、补发了几次（只读）")
+    parser = argparse.ArgumentParser(prog="covey_ledger.py", description="等你的事：现在数到的、上次对账缺的卡、补发了几次（只读）")
     parser.add_argument("--state-dir", required=True, help="这个部署的状态目录")
     parser.add_argument("--json", action="store_true", help="JSON 输出")
     args = parser.parse_args(argv)

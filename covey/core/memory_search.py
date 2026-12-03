@@ -72,7 +72,7 @@ SYNONYMS = (  # Same meaning, said either way: a query with one finds the others
     ("合入", "合并", "合进"), ("网页", "网页工作台", "前端"), ("卡片", "飞书卡"), ("机器", "设备", "节点", "开发机", "电脑"),
     ("测试", "单测"), ("额度", "配额", "用量"), ("仓库", "代码仓"), ("规矩", "规则", "约定"), ("同事", "别人"),
     ("中文", "汉语"), ("英文", "英语"), ("提交", "commit"), ("分支", "branch"), ("并行", "同时"),
-    ("问主人", "请示", "确认"), ("沙箱", "sandbox"), ("模型", "model"), ("超时", "timeout"), ("重试", "retry"),
+    ("问用户", "请示", "确认"), ("沙箱", "sandbox"), ("模型", "model"), ("超时", "timeout"), ("重试", "retry"),
     ("回滚", "回退"), ("文档", "docs"), ("报告", "结论"), ("搜索", "检索", "查找"), ("截图", "无头浏览器"),
     ("现网", "生产", "线上"), ("只读", "不改", "不动"), ("推送", "push"), ("合并请求", "mr", "pr"),
     ("评审", "review", "复核"), ("负责人", "lead"), ("管家", "butler"), ("话题", "topic"), ("专项", "project"),
@@ -580,7 +580,7 @@ def listing(state_dir, topic_id="", *, owner=False, limit=50) -> list:
 def _common(parser, *, query=False):
     parser.add_argument("--state", required=True, help="这个部署的状态目录")
     parser.add_argument("--topic", default="", help="这一轮的话题 id")
-    parser.add_argument("--owner", action="store_true", help="主人自己的一轮：带上全局的")
+    parser.add_argument("--owner", action="store_true", help="用户自己的一轮：带上全局的")
     parser.add_argument("--json", action="store_true", help="JSON 输出")
     if query:
         parser.add_argument("--workspace", default="", help="旧参数，已不按工作区分，忽略")

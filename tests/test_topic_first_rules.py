@@ -131,7 +131,7 @@ class TopicRulesTest(unittest.TestCase):
             self.assertIn(checkpoint.STEPS_RULE, rules)
         self.assertEqual(topic_rules(), checkpoint.checkpoint_rules(topic_first=True))
         self.assertEqual(topic_rules(resumed=True), checkpoint.checkpoint_rules(images=False, topic_first=True))
-        self.assertEqual(checkpoint.TOPIC_FIRST_RULES.count("什么时候问主人"), 1)  # One rule of asking, not two.
+        self.assertEqual(checkpoint.TOPIC_FIRST_RULES.count("什么时候问用户"), 1)  # One rule of asking, not two.
 
     def test_the_butler_the_lead_and_a_consult_keep_theirs(self):
         self.assertEqual(topic_rules(butler_turn=True), checkpoint.checkpoint_rules(steps=False, delivery=False, images=False))
@@ -149,7 +149,7 @@ class TopicRulesTest(unittest.TestCase):
                       "开工前", "不在做到一半时碎问"):
             self.assertIn(words, high)
         for words in ("实现细节", "命名", "默认值", "几种做法挑一种", "文档和界面文案", "只读调研查多大范围",
-                      "替主人选了什么", "要改回怎么做"):
+                      "替用户选了什么", "要改回怎么做"):
             self.assertIn(words, low)
         self.assertIn("二档", checkpoint.PLAN_TIERS)
         self.assertIn("questions", checkpoint.PLAN_TIERS)
@@ -222,8 +222,8 @@ class ButlerRulesTest(unittest.TestCase):
                                                    prompts.ASKED_RULE + prompts.ASKED_LOOK))
         self.assertIn(prompts.OPEN_RULE, rules)
         rule = prompts.OPEN_RULE
-        for words in ("有终点", "互相咬合", "至少占一种", "几小时到几天", "单独和主人来回", "换一家模型做或审", "隔开",
-                      "换新会话接力", "子 Agent", "到点回来看", "讲措辞、口味、要主人高频微调", "不交给负责人"):
+        for words in ("有终点", "互相咬合", "至少占一种", "几小时到几天", "单独和用户来回", "换一家模型做或审", "隔开",
+                      "换新会话接力", "子 Agent", "到点回来看", "讲措辞、口味、要用户高频微调", "不交给负责人"):
             self.assertIn(words, rule)
         with mock.patch.dict(os.environ, {projects.ENV: "0"}):
             self.assertEqual(prompts.project_rules(), ())
@@ -272,14 +272,14 @@ class LeadRulesTest(unittest.TestCase):
 
     def test_the_lead_rules_are_the_new_version(self):
         rules = project_lead.lead_rules()
-        for words in ("跨线收口", "不转述主人的话", "主人这一轮的原话 Bridge 会附给话题，不用转述", "几百字以内", "开工第一轮先拆线",
+        for words in ("跨线收口", "不转述用户的话", "用户这一轮的原话 Bridge 会附给话题，不用转述", "几百字以内", "开工第一轮先拆线",
                       "怎么咬合", "一张问题卡一次问清", "最多 4 题", "推荐项排第一", "只在这几种时候介入", "影响到别的线",
                       "方案冲突", "整体验收", "按猜错了的代价分三档", "只读的验收话题", "换一家模型", "project_downgrade",
                       "两个以上话题的不能降"):
             self.assertIn(words, rules)
         self.assertNotIn(project_lead.IDENTITY[1], rules)
         self.assertNotIn(project_lead.TOOL_RULES[0], rules)
-        self.assertNotIn("要主人定的事（范围、取舍、部署这一批、要不要停）用 project_ask 问", rules)
+        self.assertNotIn("要用户定的事（范围、取舍、部署这一批、要不要停）用 project_ask 问", rules)
         self.assertIn(project_lead._line(project_lead.TOOL_RULES, "- 部署先看记忆"), rules)  # 部署攒批 stays.
         self.assertIn(project_lead.FINISH_LINE, rules)  # The gate's words stay; the check before the end follows them.
         self.assertTrue(project_lead.WOKEN in rules or project_lead.NOT_WOKEN in rules)

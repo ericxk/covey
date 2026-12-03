@@ -477,7 +477,7 @@ def answer_fields(record, answers, note, owner=False):
     questions = [q for q in record.get("questions") or [] if isinstance(q, dict)]
     free = [str(q.get("question") or "")[:40] for q in questions if not q.get("options")]
     if free and not owner:
-        raise ValueError("这组问题里有自由回答的题（" + "；".join(free) + "），不能代答：改用 topic_send 把主人的话交给话题。")
+        raise ValueError("这组问题里有自由回答的题（" + "；".join(free) + "），不能代答：改用 topic_send 把用户的话交给话题。")
     by_name = {}
     for i, q in enumerate(questions):
         for name in (q.get("id"), q.get("question"), q.get("header")):

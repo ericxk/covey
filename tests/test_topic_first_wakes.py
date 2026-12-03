@@ -267,7 +267,7 @@ class WakeTest(Loop):
     def test_a_topic_taken_in_or_let_go_wakes_nobody(self):
         first_on(self)
         self.receipt("joined", "整理专项把话题归进了这个专项")
-        self.receipt("left", "主人把话题移出了这个专项")
+        self.receipt("left", "用户把话题移出了这个专项")
         self.loop.tick(NOW + 5)
         self.assertEqual(self.queued, [])
         self.assertEqual(len(project_loop.unread(self.state, PID)), 2)  # Kept for the next wake-up.
@@ -351,7 +351,7 @@ class AskedReceiptTest(Case):
         self.ask(questions=[{"id": "q1", "header": "扩几台", "question": "扩几台？"}])
         pending = project_loop.unread(self.state, PID)
         self.assertEqual([item["kind"] for item in pending], ["asked"])
-        self.assertIn("在等主人回答：扩几台", pending[0]["text"])
+        self.assertIn("在等用户回答：扩几台", pending[0]["text"])
         self.assertEqual(project_loop.rousing(self.state, self.reload(), pending), [])
 
     def test_with_the_triage_on_nothing_more(self):

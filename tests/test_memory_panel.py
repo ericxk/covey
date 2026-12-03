@@ -223,7 +223,7 @@ class MemoryTabTests(MemoryCase):
         event = {'event_id': 'ev-x', 'chat_id': 'dm', 'message_id': 'om_s1'}  # Access lets no one else click here at all.
         self.assertEqual(self.hub.memory.click(self.ctx, event, value, False), 'owner_only')
         self.assertEqual([row['key'] for row in memstore.review_items(self.state)], [key])
-        self.assertIn('仅机器人主人可以改记忆', text_of(self.card()))
+        self.assertIn('仅机器人的使用者可以改记忆', text_of(self.card()))
 
     def test_a_memory_that_cannot_be_read_is_a_line_and_the_card_still_draws(self):
         self.web()
@@ -406,4 +406,4 @@ class AboutTabTests(HubCase):
         self.about()
         event = {'event_id': 'ev-o', 'chat_id': 'dm', 'message_id': 'om_s1'}
         self.assertEqual(self.hub.click(self.ctx, event, self.tab('模型'), False), 'owner_only')
-        self.assertIn('仅机器人主人可以看诊断', text_of(self.card()))
+        self.assertIn('仅机器人的使用者可以看诊断', text_of(self.card()))

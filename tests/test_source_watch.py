@@ -116,7 +116,7 @@ class SourceWatchTest(TopicFixture, unittest.TestCase):
         job = self.app.runtime.jobs.queue.get_nowait()
         self.round(detail("om_a", updated=True, update_time="2000", text="改过的问题"))
         self.assertIn("改过的问题", job.prompt_text)
-        self.assertIn("主人编辑了刚才的消息", job.prompt_text)
+        self.assertIn("用户编辑了刚才的消息", job.prompt_text)
         self.round(detail("om_a", updated=True, update_time="2000", text="改过的问题"))
         self.assertEqual(job.prompt_text.count("改过的问题"), 1)  # One edit, one supplement.
 

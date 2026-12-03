@@ -132,7 +132,7 @@ RECOVER_ACTIONS = (failure.CONTINUE, failure.RETRY, failure.DIAGNOSE, failure.SP
 # owner's own words (app/project/project_lead.py OWNER_PREFIXES, app/butler/butler_asks.py, app/collab/collab_flow.py), and a retry or a 看原因 says none.
 RECOVER_PREFIX = "recover-"
 # 收尾 from the page on a project that is on (no pause put to the owner): the lead's ``owner_choice`` receipt, as the pause card's.
-WEB_FINISH = ("主人在网页上选了收尾：这个专项不再开新的话题。请总结做完了什么、还有什么没做完，用 project_note 标 report 告诉主人，"
+WEB_FINISH = ("用户在网页上选了收尾：这个专项不再开新的话题。请总结做完了什么、还有什么没做完，用 project_note 标 report 告诉用户，"
               "然后调 project_finish（还有话题在做时它会拒绝，等它们结束再收尾）。")
 RECOVER_DONE = {failure.DIAGNOSE: "已开始只读排查，定位失败原因（不修改文件、不重跑任务）",
                 failure.SPLIT: "已开始拆小步骤重试"}
@@ -308,7 +308,7 @@ class Ops:
                 self.runtime.log(f"web say queued instead job=#{live.job_id}: {exc}")
         append_history(where.history_path, "user", text, {"message_id": message, "chat_id": chat, **({"sender_id": owner} if owner else {})})
         # A group's topic (data contract v61): its model is told who speaks, as a message in the group starts (app/app.py).
-        prompt = text if chat == self.runtime.access.owner_chat() else "发送者：主人\n\n" + text
+        prompt = text if chat == self.runtime.access.owner_chat() else "发送者：用户\n\n" + text
         queued = app.submission.enqueue_chat_job(where, text, chat, message, prompt_content=prompt, sender_id=owner)
         inbound_ledger.note(state, message, "job" if queued is not None else "not_queued", topic_id=topic,
                             job_id=getattr(queued, "job_id", None), event={"chat_id": chat, "content": text})
@@ -415,7 +415,7 @@ class Ops:
         if route.to == collab.ROUTER:
             from covey.core.butler import butler_topic_id
             names = "、".join(label(key) for key in route.helpers)
-            note = f"（主人在网页上点了 {names}，想请他们办这件事：先找出这件事归谁，再按他的意思办。）\n"
+            note = f"（用户在网页上点了 {names}，想请他们办这件事：先找出这件事归谁，再按他的意思办。）\n"
             return self.tell_butler(chat, row, self.attach(state, butler_topic_id(chat), note + text, web_files.listed(payload.get("files"))))
         ctx = self.collab_ctx(state, chat, route.owner)
         if route.collab:
@@ -454,7 +454,7 @@ class Ops:
         if is_butler_root(topic, chat):
             raise ValueError("管家的配置在设置的「模型」里改")
         if not self.runtime.access.is_owner(self.runtime.owner_open_id or ""):
-            raise ValueError("只有主人能换配置")
+            raise ValueError("只有机器人的使用者能换配置")
         return web_switch.switch(self.env, row.get("op_id"), chat, topic, payload)
 
     def lead_app(self, state, record):
@@ -598,7 +598,7 @@ class Ops:
         ``is_owner``); ``done`` says 已开 T23「…」：直接开工."""
         from covey.app.web import web_launch
         if not self.runtime.access.is_owner(self.runtime.owner_open_id or ""):
-            raise ValueError("只有机器人主人能开话题")
+            raise ValueError("只有机器人的使用者能开话题")
         return web_launch.launch(self.env, row.get("op_id"), chat, payload, fetch=self.fetch)
 
     def opened_topic(self, row) -> str:
@@ -650,7 +650,7 @@ class Ops:
         撤销) puts it back where it was. Only the owner's own topics of his private chat: not the butler's, a project's lead, a 代答
         topic or a retired one. Failed when ``chat`` has LIMIT pinned already."""
         if self.runtime.access.is_owner(self.runtime.owner_open_id or "") is not True:
-            raise ValueError("只有主人能置顶话题")
+            raise ValueError("只有机器人的使用者能置顶话题")
         topic = str(row.get("topic_key") or "")
         pinned = payload.get("pinned")
         if not TOPIC_ID.fullmatch(topic):
@@ -678,7 +678,7 @@ class Ops:
         own title. Only the owner's own topics of his private chat: not the butler's or a project's lead (a project is renamed
         on its card)."""
         if self.runtime.access.is_owner(self.runtime.owner_open_id or "") is not True:
-            raise ValueError("只有主人能给话题改名")
+            raise ValueError("只有机器人的使用者能给话题改名")
         topic = str(row.get("topic_key") or "")
         title = payload.get("title")
         if not TOPIC_ID.fullmatch(topic):
@@ -915,7 +915,7 @@ class Ops:
         if not record or record.get("chat_id") != chat:
             raise ValueError("这个专项不认识，或不在你的私聊里")
         if self.runtime.access.is_owner(self.runtime.owner_open_id or "") is not True:
-            raise ValueError(f"只有主人能{what}专项")
+            raise ValueError(f"只有机器人的使用者能{what}专项")
         return record
 
     def project_stop(self, state, chat, row, payload) -> str:
@@ -987,7 +987,7 @@ class Ops:
         if not job_id.isdigit() or not entry_id:
             raise ValueError("没有任务编号或记忆编号")
         if self.runtime.access.is_owner(self.runtime.owner_open_id or "") is not True:
-            raise ValueError("只有主人能撤销记忆")
+            raise ValueError("只有机器人的使用者能撤销记忆")
         app, ctx = self.topic(state, chat, topic)
         record = next((each for each in topic_job_records(state, topic, chat_id=chat) if str(each.get("job_id")) == job_id), None)
         if record is None:
@@ -1036,7 +1036,7 @@ class Ops:
         if row.get("topic_key") or row.get("project_key"):
             raise ValueError("quota_refresh 不带话题和专项")
         if self.runtime.access.is_owner(self.runtime.owner_open_id or "") is not True:
-            raise ValueError("只有主人能刷新额度")
+            raise ValueError("只有机器人的使用者能刷新额度")
         if not quota_watch.wanted():
             raise ValueError("未配置可用的额度来源")
         refresher = self.quota_refresher
@@ -1051,7 +1051,7 @@ class Ops:
         if not web_memory.enabled():
             raise ValueError("记忆功能未开启")
         if self.runtime.access.is_owner(self.runtime.owner_open_id or "") is not True:
-            raise ValueError("只有主人能改记忆")
+            raise ValueError("只有机器人的使用者能改记忆")
         if payload.get("v") != web_memory.V43:
             raise ValueError("这个页面版本太旧，刷新网页后到「记忆」里改")
         settings = getattr(self, "web_settings", None)
@@ -1086,7 +1086,7 @@ class Ops:
         if isinstance(set_at, bool) or not isinstance(set_at, (int, float)) or set_at != set_at or set_at <= 0:
             raise ValueError("没有预约时刻 set_at")
         if self.runtime.access.is_owner(self.runtime.owner_open_id or "") is not True:
-            raise ValueError("只有主人能取消定时回看")
+            raise ValueError("只有机器人的使用者能取消定时回看")
         self.topic(state, chat, topic)
         found = revisits.read(state, topic) if revisits.enabled() else {}
         if not found or found.get("chat_id") != chat:
@@ -1104,7 +1104,7 @@ class Ops:
         if row.get("topic_key") or row.get("project_key"):
             raise ValueError(f"{kind} 不带话题和专项")
         if self.runtime.access.is_owner(self.runtime.owner_open_id or "") is not True:
-            raise ValueError("只有主人能改周期任务")
+            raise ValueError("只有机器人的使用者能改周期任务")
 
     def schedule_save(self, state, chat, row, payload) -> str:
         """``schedule_save`` (v48): a 周期任务 set (no ``id``) or changed (app/panels/schedules.py save); the item is pushed before the ack."""

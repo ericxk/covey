@@ -319,7 +319,7 @@ class PageTest(WebCase):
     def test_the_operation_is_the_owners_alone_and_takes_neither_topic_nor_project(self):
         self.runtime.owner_open_id = "ou_someone_else"
         state, message = self.sync.ops.run({"kind": "quota_refresh", "op_id": "o1", "payload": {}})
-        self.assertEqual((state, message), ("failed", "只有主人能刷新额度"))
+        self.assertEqual((state, message), ("failed", "只有机器人的使用者能刷新额度"))
         self.runtime.owner_open_id = "ou_owner"
         for key in ("topic_key", "project_key"):
             self.assertEqual(self.sync.ops.run({"kind": "quota_refresh", "op_id": "o2", key: "t1", "payload": {}})[0], "failed")

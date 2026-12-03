@@ -213,7 +213,7 @@ class TopicStartTest(ButlerTopicsCase):
             answer = self.start(harness="dsh", readonly=False)
         self.assertTrue(answer["ok"], answer)
         self.assertFalse(answer["data"]["started"])
-        self.assertTrue(answer["text"].endswith("：启动卡在话题里，等主人点开始（运行方式是独立 worktree，由启动卡创建）"))
+        self.assertTrue(answer["text"].endswith("：启动卡在话题里，等用户点开始（运行方式是独立 worktree，由启动卡创建）"))
         topic = load_topic(self.ctx.state_dir, answer["data"]["topic_id"])
         self.assertNotIn("workspace_locked", topic)
         self.assertNotIn("model", topic)
@@ -344,7 +344,7 @@ DEVICE_SPACES = {"gpu1-proj": "gpu1:/home/me/proj", "gone-proj": "gpu9:/srv/x", 
 
 class DeviceStartTest(ButlerTopicsCase):
     """topic_start on a workspace of a device (``alias:path``, or a saved workspace written so): no topic opens there any
-    more (主人 D2Y4T, app/butler/butler_topics.py device_refusal), the switch on or off. The call is refused by name before anything
+    more (用户 D2Y4T, app/butler/butler_topics.py device_refusal), the switch on or off. The call is refused by name before anything
     is opened (no devices.json read, no device asked) and told to open the topic in the home and use ``covey device``."""
 
     def setUp(self):
@@ -608,17 +608,17 @@ class TopicSendTest(ButlerTopicsCase):
         data, job = self.opened()
         job.execution_started = True
         job.backend_control = SimpleNamespace(steer=mock.Mock(return_value=None), remote=False)
-        answer = self.call("topic_send", topic=data["label"], text="顺便看下前天的", note="主人说的是同一批任务")
+        answer = self.call("topic_send", topic=data["label"], text="顺便看下前天的", note="用户说的是同一批任务")
         self.assertTrue(answer["ok"], answer)
         self.assertTrue(answer["data"]["steered"])
         sent = job.backend_control.steer.call_args.args[0]
-        self.assertTrue(sent.startswith("[Bridge 说明] 管家转来主人的补充"), sent)
-        self.assertIn("任务说明（管家整理）：\n顺便看下前天的\n管家补充：主人说的是同一批任务", sent)
+        self.assertTrue(sent.startswith("[Bridge 说明] 管家转来用户的补充"), sent)
+        self.assertIn("任务说明（管家整理）：\n顺便看下前天的\n管家补充：用户说的是同一批任务", sent)
         # No record of the butler turn: the thread shows the butler's words, never its note.
         self.assertIn("管家转来你的补充：\n顺便看下前天的", self.said())
         # The note stays in the hand-over's record: the butler's card names it (app/butler/butler_reply.py routes).
         records = [json.loads(path.read_text()) for path in (self.ctx.state_dir / "main-thread" / "opened").glob("*.json")]
-        self.assertIn("主人说的是同一批任务", [record.get("note") for record in records])
+        self.assertIn("用户说的是同一批任务", [record.get("note") for record in records])
 
     def queued_behind(self, data):
         """A message of the owner's queued in the topic behind its turn (T551's #5008, "这个咋样了")."""
@@ -808,9 +808,9 @@ class HandoffTest(ButlerTopicsCase):
         sent = job.prompt_text
         self.assertTrue(sent.startswith(f"[Bridge 说明] 你在话题 {data['label']}「查日志」。"), sent)
         self.assertIn("不要再试图开话题或切话题", sent)
-        self.assertIn("由 Bridge 发给主人", sent)
+        self.assertIn("由 Bridge 发给用户", sent)
         self.assertIn("任务说明（管家整理）：\n看看昨晚的失败", sent)
-        self.assertIn(f"主人原话（{self.clock()}）：\n> {self.WORDS}", sent)
+        self.assertIn(f"用户原话（{self.clock()}）：\n> {self.WORDS}", sent)
         # The attachments by the paths the Bridge saved them at, in backquotes, nothing copied into the topic's folder: its
         # model gets the image natively from the butler's.
         self.assertIn(f"- 图片 1: `{self.image.resolve()}`", sent)
@@ -880,7 +880,7 @@ class HandoffTest(ButlerTopicsCase):
         answer = self.call("topic_send", "s1", topic=data["label"], text="看看昨晚的失败", note="截图是任务卡")
         self.assertTrue(answer["ok"], answer)
         sent = job.backend_control.steer.call_args.args[0]
-        self.assertTrue(sent.startswith(f"[Bridge 说明] 管家转来主人 {self.clock()} 的补充"), sent)
+        self.assertTrue(sent.startswith(f"[Bridge 说明] 管家转来用户 {self.clock()} 的补充"), sent)
         self.assertIn(f"你仍在 {data['label']}「查日志」的这一轮里", sent)
         self.assertIn("管家补充：截图是任务卡", sent)
         line = self.said()[before:]
@@ -903,7 +903,7 @@ class HandoffTest(ButlerTopicsCase):
         answer = self.call("topic_send", "n1", topic=data["label"], text="再跑一次", attachments="none")
         self.assertTrue(answer["ok"], answer)
         nxt = self.job("n1")
-        self.assertTrue(nxt.prompt_text.startswith(f"[Bridge 说明] 你在话题 {data['label']}「查日志」。管家把主人"),
+        self.assertTrue(nxt.prompt_text.startswith(f"[Bridge 说明] 你在话题 {data['label']}「查日志」。管家把用户"),
                         nxt.prompt_text)
         self.assertIn("下一轮", nxt.prompt_text)
         self.assertEqual((nxt.user_text, nxt.title), (self.WORDS, "查日志"))
@@ -1024,7 +1024,7 @@ class HandoffTest(ButlerTopicsCase):
                           prompt_text="交给话题查一下\n\n回复上下文：\n- parent_id: `om_q`\n- 被回复消息：昨晚 23:10 的告警")
         self.start("h-q1", attachments="none")
         sent = self.job("h-q1").prompt_text
-        self.assertIn(f"主人原话（{self.clock()}）：\n> 交给话题查一下\n{butler_handoff.MATERIAL_HEAD}\n> 回复上下文：", sent)
+        self.assertIn(f"用户原话（{self.clock()}）：\n> 交给话题查一下\n{butler_handoff.MATERIAL_HEAD}\n> 回复上下文：", sent)
         self.assertIn("> - 被回复消息：昨晚 23:10 的告警", sent)
         self.assertEqual(butler_handoff.quoted_words(sent), "交给话题查一下")
         # Nothing added to his words: the prompt is as it was.
@@ -1070,14 +1070,14 @@ class HandoffTest(ButlerTopicsCase):
         job = self.job("h6")
         sent = job.prompt_text
         b_clock = time.strftime("%H:%M", time.localtime(epoch_seconds(self.AT) + 120))
-        self.assertIn(f"主人原话（{self.clock()}）：\n> {self.WORDS}\n主人随后补充（{b_clock}）：\n> 这张图也交给它", sent)
+        self.assertIn(f"用户原话（{self.clock()}）：\n> {self.WORDS}\n用户随后补充（{b_clock}）：\n> 这张图也交给它", sent)
         self.assertNotIn("被拒的那条", sent)
         self.assertNotIn("开工前并进去的", sent)  # In the turn's request already: its words come from there.
         # Numbered after the first message's: B's picture is 图片 2.
         self.assertIn(f"- 图片 1: `{later.resolve()}`", sent)
         self.assertNotIn(self.image.name, sent)
         self.assertEqual(job.user_text, f"{self.WORDS}\n这张图也交给它\n附件：图片 1 张")
-        self.assertIn(f"管家按主人 {self.clock()}、{b_clock} 在", sent)
+        self.assertIn(f"管家按用户 {self.clock()}、{b_clock} 在", sent)
 
     def test_only_files_saved_in_the_butlers_media_are_carried(self):
         # A1 review: a forwarded message's text goes into the prompt as it is, so a block it carries could name any
@@ -1173,7 +1173,7 @@ class DispatchDetailTest(ButlerTopicsCase):
         record = read_delivery(delivery_path(self.ctx.state_dir, data["topic_id"], mid))
         self.assertTrue(handed(record))
         again = record["requeue"]
-        self.assertTrue(again["prompt"].startswith(f"[Bridge 说明] 你在话题 {data['label']}「查日志」。管家把主人"), again["prompt"])
+        self.assertTrue(again["prompt"].startswith(f"[Bridge 说明] 你在话题 {data['label']}「查日志」。管家把用户"), again["prompt"])
         self.assertIn("下一轮", again["prompt"])
         self.assertEqual((again["title"], again["source"]["kind"], again["source"]["origin"]),
                          ("查日志", "relay", {"message_id": "om_owner_msg"}))
@@ -1246,11 +1246,11 @@ class TopicStopTest(ButlerTopicsCase):
     def test_a_queued_task_is_stopped_and_the_topic_stays(self):
         data = self.start("s0")["data"]
         job = self.job("s0")
-        answer = self.stop(data["topic_id"], why="主人说不用管了")
+        answer = self.stop(data["topic_id"], why="用户说不用管了")
         self.assertTrue(answer["ok"], answer)
         self.assertEqual(answer["data"]["stopped"], 1)
         self.assertTrue(job.cancel_event.is_set())
-        self.assertIn("主人在话题里说一句就接着做", answer["text"])
+        self.assertIn("用户在话题里说一句就接着做", answer["text"])
         self.assertTrue(load_topic(self.ctx.state_dir, data["topic_id"]))  # The topic itself stays.
 
     def test_a_topic_waiting_for_the_owners_answer_is_stopped_and_its_question_put_away(self):
@@ -1258,14 +1258,14 @@ class TopicStopTest(ButlerTopicsCase):
         job = self.job("s0")
         self.app.runtime.unregister_reply_job(job)  # Waiting for the answer: no task runs.
         self.ask(data, job)
-        answer = self.stop(data["topic_id"], why="主人不要这个了")
+        answer = self.stop(data["topic_id"], why="用户不要这个了")
         self.assertTrue(answer["ok"], answer)
         question = json.loads((Path(self.ctx.state_dir) / "questions" / "q1.json").read_text())
         self.assertEqual((question["status"], question["cancel_reason"]), ("cancelled", "butler_stop"))
         record = find_job_record(self.ctx.state_dir, job.message_id)
         self.assertEqual(record["status"], "cancelled")
         self.assertEqual(record["cancel_requested_by"], "word")  # The owner's own stop (core/look.py OWNER_STOPS).
-        self.assertIn("管家按主人的意思停了这个话题：主人不要这个了", record["status_message"])
+        self.assertIn("管家按用户的意思停了这个话题：用户不要这个了", record["status_message"])
         from covey.cards.question_cards import CANCEL_REASONS
         self.assertIn("管家按你的意思停了这个话题", CANCEL_REASONS["butler_stop"])
 
@@ -1337,7 +1337,7 @@ class TopicStopTest(ButlerTopicsCase):
         self.ask(data, job)
         answer = self.stop(data["topic_id"])
         self.assertEqual((answer["data"]["stopped"], answer["data"]["retired"]), (0, 1))
-        self.assertIn("等主人回答的问题收掉 1 道", answer["text"])
+        self.assertIn("等用户回答的问题收掉 1 道", answer["text"])
         self.assertNotIn("请 0 个任务", answer["text"])
 
     def test_the_same_request_again_gets_the_saved_answer_and_stops_nothing_twice(self):
@@ -1389,8 +1389,8 @@ class MemoryPickTest(ButlerTopicsCase):
 
     def test_topic_start_keeps_what_it_may_and_says_what_it_refused(self):
         from covey.core import memstore
-        deploy = self.note("Covey 的专项话题改完、检查过就直接部署到主人本机现网")
-        rule = memstore.add(self.ctx.state_dir, kind="rule", scope="global", text="回复主人用中文", said="owner", by="owner")
+        deploy = self.note("Covey 的专项话题改完、检查过就直接部署到用户本机现网")
+        rule = memstore.add(self.ctx.state_dir, kind="rule", scope="global", text="回复用户用中文", said="owner", by="owner")
         answer = self.start("m1", harness="codex", memory=[deploy.code, rule.code, "R9ZZZZ"])
         self.assertTrue(answer["ok"], answer)
         self.assertIn(f"带上了记忆「{deploy.title}」", answer["text"])
@@ -1407,7 +1407,7 @@ class MemoryPickTest(ButlerTopicsCase):
         self.assertIsNone(self.carried(answer["data"]["topic_id"]))
 
     def test_topic_send_adds_to_what_the_topic_carries_once(self):
-        first, second = self.note("同事的机器只读，不改任何东西"), self.note("以主人身份发消息走代答，先给主人看草稿")
+        first, second = self.note("同事的机器只读，不改任何东西"), self.note("以用户本人的身份发消息走代答，先给用户看草稿")
         data = self.start("open", harness="codex", memory=[first.code])["data"]
         answer = self.call("topic_send", topic=data["label"], text="顺便看下前天的", memory=[second.code, first.code])
         self.assertTrue(answer["ok"], answer)

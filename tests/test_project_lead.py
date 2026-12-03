@@ -111,7 +111,7 @@ class RulesTest(Case):
         self.assertIn("第一行就写结论或去向", base)
         self.assertIn(project_lead.RECEIPT_LINE, base)
         self.assertIn(project_lead.RECEIPT_LINE, project_lead.ANSWER_NOTE)
-        self.assertNotIn("对主人说“T12 出结果会直接发到这里”", base)
+        self.assertNotIn("对用户说“T12 出结果会直接发到这里”", base)
         self.assertIn("第一段是一句单独看得懂的结论", project_lead.PRACTICE)
         self.assertIn("这种汇报可以长", project_lead.PRACTICE)
         from covey.app.butler import butler_handoff, butler_projects
@@ -127,7 +127,7 @@ class RulesTest(Case):
         with mock.patch.dict(os.environ, {projects.ENV: "1", projects.AUTOWAKE_ENV: "0"}):
             rules = project_lead.lead_rules()
         self.assertNotIn(project_lead.WOKEN, rules)
-        self.assertIn("话题有了结果不会叫醒你（没开叫醒负责人）：它的回执留在收件箱，主人下次找你时一起读", rules)
+        self.assertIn("话题有了结果不会叫醒你（没开叫醒负责人）：它的回执留在收件箱，用户下次找你时一起读", rules)
 
         def start(environ):
             return next(tool for tool in butler_tool_specs.lead_tools(environ) if tool["name"] == "project_topic_start")
@@ -148,7 +148,7 @@ class RulesTest(Case):
         # ``readonly`` to set); the summary says what came from whom and what neither answered.
         rules = project_lead.lead_rules()
         self.assertNotIn("readonly", rules)
-        for words in ("主人点名要比较几种做法时", "开两个话题", "写明只出方案、不改代码", "一模一样的任务说明", "一家一个模型",
+        for words in ("用户点名要比较几种做法时", "开两个话题", "写明只出方案、不改代码", "一模一样的任务说明", "一家一个模型",
                       "采纳了哪边的哪部分", "两边都没回答的问题"):
             self.assertIn(words, rules)
 
@@ -163,7 +163,7 @@ class RulesTest(Case):
 
     def test_the_rules_say_the_style_the_record_has(self):
         rules = project_lead.lead_rules({"report": "ask_only", "spawn": "保守"})  # An older record's spawn is read past.
-        self.assertIn("只在需要主人定的时候说", rules)
+        self.assertIn("只在需要用户定的时候说", rules)
         self.assertIn("同时在做的话题不设上限", rules)
         for words in ("同时最多", "派活“", "保守", "多开几个话题"):
             self.assertNotIn(words, rules)
@@ -250,14 +250,14 @@ class PackTest(Case):
         projects.update(self.state, PID, lambda r: r.update(goal=""))
         pack = project_lead.state_pack(self.state, self.reload(), "lead-1", full=True)
         self.assertIn("话题（还没有）", pack)
-        self.assertIn("主人没有写目标", pack)
+        self.assertIn("用户没有写目标", pack)
         self.assertEqual(project_lead.library_index(self.state, PID), [])  # Nothing without COVEY_PROJECT_MEMORY=1.
 
 
 class InboxTest(Case):
     def test_a_turn_takes_the_receipts_once_and_gets_them_again_when_it_is_the_same_turn(self):
         one = project_lead.add_receipt(self.state, PID, "thread_done", "T41 做完了", thread="ab" * 16, at=NOW)
-        two = project_lead.add_receipt(self.state, PID, "owner_said", "主人说先停一下", at=NOW + 5)
+        two = project_lead.add_receipt(self.state, PID, "owner_said", "用户说先停一下", at=NOW + 5)
         taken = project_lead.take_receipts(self.state, PID, "lead-1")
         self.assertEqual([item["id"] for item in taken], [one["id"], two["id"]])
         self.assertEqual([item["taken_by"] for item in taken], ["lead-1", "lead-1"])
@@ -289,18 +289,18 @@ class InboxTest(Case):
 
         self.thread("ab" * 16, "导出旧账单", 41)
         project_lead.add_receipt(self.state, PID, "thread_end", "T41 的任务 #3 做完", thread="ab" * 16, at=NOW)
-        project_lead.add_receipt(self.state, PID, "owner_said", "主人说先停一下", at=NOW + 5)
+        project_lead.add_receipt(self.state, PID, "owner_said", "用户说先停一下", at=NOW + 5)
         project_lead.take_receipts(self.state, PID, "lead-1")
         self.lead_job("lead-1", status="cancelled", cancel_requested_by="card")
         self.assertEqual(project_lead.take_receipts(self.state, PID, "lead-2"), [])
         self.assertEqual(project_loop.unread(self.state, PID), [])  # Nothing wakes the lead for them again.
         pack = project_lead.state_pack(self.state, self.reload(), "lead-2", full=False)
-        self.assertIn("上一轮被主人停了，它拿到的 2 条回执没读完（不会再为它们叫醒你）：", pack)
+        self.assertIn("上一轮被用户停了，它拿到的 2 条回执没读完（不会再为它们叫醒你）：", pack)
         self.assertIn("thread_end（T41）：T41 的任务 #3 做完", pack)
         new = project_lead.add_receipt(self.state, PID, "thread_end", "T41 的任务 #4 做完", thread="ab" * 16, at=NOW + 9)
         self.assertEqual([item["id"] for item in project_loop.unread(self.state, PID)], [new["id"]])  # A new one wakes as ever.
         self.lead_job("lead-2", job_id=2, status="done")
-        self.assertNotIn("上一轮被主人停了", project_lead.state_pack(self.state, self.reload(), "lead-3", full=False))
+        self.assertNotIn("上一轮被用户停了", project_lead.state_pack(self.state, self.reload(), "lead-3", full=False))
 
     def test_a_stop_not_the_owners_gives_the_receipts_back(self):
         for by in ("guard", "lead", ""):
@@ -332,7 +332,7 @@ class InboxTest(Case):
         # full inbox gives the first and the newest with the rest counted (``chosen``): the settled one is neither.
         settled = project_lead.add_receipt(self.state, PID, "question", "T41 在问", at=NOW - 100)
         ends = [project_lead.add_receipt(self.state, PID, "thread_end", f"第 {n} 个", at=NOW + n) for n in range(22)]
-        self.assertTrue(project_lead.settle_receipt(self.state, PID, settled["id"], "转给主人"))
+        self.assertTrue(project_lead.settle_receipt(self.state, PID, settled["id"], "转给用户"))
         peeked = project_lead.peek_receipts(self.state, PID)
         self.assertEqual(([item["id"] for item in peeked], peeked.left), ([item["id"] for item in ends[2:]], 2))
         taken = project_lead.take_receipts(self.state, PID, "lead-1")
@@ -762,7 +762,7 @@ class MemberToolsTest(ToolsCase):
         job = self.job("r1")
         self.assertEqual(job.user_text, "把旧库 2024 年账单导成 csv")  # The card shows the task, not 收件箱：T41 做完了.
         self.assertIn("这是专项「迁移账单」的一个话题", job.prompt_text)
-        self.assertNotIn("主人原话", job.prompt_text)
+        self.assertNotIn("用户原话", job.prompt_text)
         self.assertNotIn("收件箱", job.prompt_text)
         self.assertNotIn("管家", job.prompt_text)
 
@@ -893,7 +893,7 @@ class SendToolsTest(ToolsCase):
         self.assertFalse(answer["ok"], answer)
         self.assertTrue(answer["text"].startswith(
             f"没有发给 {data['label']}：它用的 mygw-personal/gpt-x 走 MyGW，MyGW 额度在{quota_hold.clock(reset)} 恢复"
-            "（所有模型共用这一份），先换配置：请主人在"), answer["text"])
+            "（所有模型共用这一份），先换配置：请用户在"), answer["text"])
         self.assertIsNone(self.job("q1"))
         with mock.patch.object(quota_hold, "time", SimpleNamespace(time=lambda: reset + 1)):
             answer = self.tool("project_topic_send", request_id="q2", thread=data["label"], text="接着做")
@@ -924,8 +924,8 @@ class SendToolsTest(ToolsCase):
         answer = self.tool("project_topic_send", request_id="s1", thread=data["label"], text="接着做")
         self.assertFalse(answer["ok"], answer)
         self.assertEqual(answer["data"]["refused"], "owner_stopped")
-        self.assertIn("是主人亲手停的，负责人不能自己叫醒它", answer["text"])
-        self.assertIn("先用 project_ask 问主人", answer["text"])
+        self.assertIn("是用户亲手停的，负责人不能自己叫醒它", answer["text"])
+        self.assertIn("先用 project_ask 问用户", answer["text"])
         self.assertIsNone(self.job("s1"))
         self.assertNotIn("send", [what for row in self.reload().get("acted") or () for what in row.get("whats") or ()])
         for by in ("word", "web", "recall"):  # His stop word to the butler, his stop on the page, his recall.
@@ -937,7 +937,7 @@ class SendToolsTest(ToolsCase):
             data = self.stopped(by)
             answer = self.tool("project_topic_send", request_id=f"s-{by}", thread=data["label"], text="接着做")
             self.assertTrue(answer["ok"], answer)
-            self.assertNotIn("主人亲手停的", answer["text"])
+            self.assertNotIn("用户亲手停的", answer["text"])
 
     def test_the_lead_hands_it_on_in_a_turn_the_owner_is_in(self):
         """His message in the lead's topic, the butler's project_send of his words, his answer to the lead's question: the
@@ -977,7 +977,7 @@ class SendToolsTest(ToolsCase):
                   cancel_requested_by="card", execution_status="cancelled", timings={"backend_requested": time.time() - 30})
         answer = self.tool("project_topic_send", request_id="s77", thread="T77", text="顺便看下这个")
         self.assertFalse(answer["ok"], answer)
-        self.assertIn("主人亲手停的", answer["text"])
+        self.assertIn("用户亲手停的", answer["text"])
         self.assertIsNone(projects.topic_project(self.state, other))
 
     def test_another_projects_topic_a_topic_taken_out_and_the_lead_are_refused(self):
@@ -1043,7 +1043,7 @@ class OwnerThereTest(ToolsCase):
 
     def assert_the_leads_alone(self, job, task):
         """``job`` (a turn the lead handed on) was handed ``task`` and the lead's note alone: no word or file of the owner's."""
-        for words in (OWNER_WORDS, OWNER_MORE, "主人原话", "主人随后补充", "收到的附件", "附件：", self.image.name):
+        for words in (OWNER_WORDS, OWNER_MORE, "用户原话", "用户随后补充", "收到的附件", "附件：", self.image.name):
             self.assertNotIn(words, job.prompt_text)
             self.assertNotIn(words, job.user_text)
         self.assertIn("任务说明（负责人整理）：\n" + task, job.prompt_text)
@@ -1068,8 +1068,8 @@ class OwnerThereTest(ToolsCase):
             self.assertEqual((record["area_root"], record["area_taken"], record["by"]), ("", False, "lead"))
         self.assertEqual(message_topic(self.state, CHAT, OWNER_REPLY), LEAD)  # His reply is still the lead's.
         # His picture went to neither, as the lead named it for neither: the lead hears so, and how to hand it on.
-        self.assertIn("主人这一轮的附件（图片 1 张）没有转给它；要它看，用 project_topic_send 带上 attachments 补给它", self.answer["text"])
-        self.assertNotIn("主人这条提问下面", self.tool("project_topic_start", request_id="r1", title="记忆 P0 止血",
+        self.assertIn("用户这一轮的附件（图片 1 张）没有转给它；要它看，用 project_topic_send 带上 attachments 补给它", self.answer["text"])
+        self.assertNotIn("用户这条提问下面", self.tool("project_topic_start", request_id="r1", title="记忆 P0 止血",
                                                      prompt="x", workspace="project", readonly=False, why="x")["text"])
 
     def test_the_files_the_lead_names_go_to_the_topic_with_its_task_and_none_of_his_words(self):
@@ -1086,7 +1086,7 @@ class OwnerThereTest(ToolsCase):
         self.assertEqual([item["path"] for item in native_image_attachments(job.prompt_text, media, state_dir=self.state)],
                          [str(carried)])
         self.assertFalse((media / self.image.name).exists())  # Nothing copied into the topic.
-        for words in (OWNER_WORDS, OWNER_MORE, "主人原话"):
+        for words in (OWNER_WORDS, OWNER_MORE, "用户原话"):
             self.assertNotIn(words, job.prompt_text)
         task = "修记忆 P0 的两个 Bug，清现网脏记忆"
         self.assertEqual(job.user_text, task + "\n附件：图片 1 张")
@@ -1125,7 +1125,7 @@ class OwnerThereTest(ToolsCase):
         sent = job.backend_control.steer.call_args.args[0]
         self.assertIn("专项「迁移账单」的负责人给", sent)
         self.assertIn("任务说明（负责人整理）：\n" + reminder, sent)
-        for words in (OWNER_WORDS, OWNER_MORE, "主人原话", "收到的附件"):
+        for words in (OWNER_WORDS, OWNER_MORE, "用户原话", "收到的附件"):
             self.assertNotIn(words, sent)
         record = read_delivery(delivery_path(self.state, data["topic_id"], "main-" + butler_topics_token("s1")))
         self.assertEqual(shown_text(record), reminder)  # The task card's 最新补充 and the history.
@@ -1202,7 +1202,7 @@ class StopToolTest(ToolsCase):
 
     def test_a_queued_task_is_stopped_and_the_topic_stays_in_the_project(self):
         data, job = self.opened()
-        answer = self.tool("project_topic_stop", thread=data["label"], why="主人不要这个了")
+        answer = self.tool("project_topic_stop", thread=data["label"], why="用户不要这个了")
         self.assertTrue(answer["ok"], answer)
         self.assertEqual(answer["data"]["stopped"], 1)
         self.assertTrue(job.cancel_event.is_set())
@@ -1218,7 +1218,7 @@ class StopToolTest(ToolsCase):
         self.assertEqual((question["status"], question["cancel_reason"]), ("cancelled", "lead_stop"))
         record = json.loads((self.state / "jobs" / (job.message_id + ".json")).read_text())
         self.assertEqual(record["status"], "cancelled")
-        self.assertIn("负责人按主人的意思停了这个话题", record["status_message"])
+        self.assertIn("负责人按用户的意思停了这个话题", record["status_message"])
         # It counts as ended now: the project can wind up.
         self.assertEqual(project_lead.live_members(self.state, self.reload()), [])
 
@@ -1276,9 +1276,9 @@ class RecordToolsTest(ToolsCase):
     def test_a_note_goes_on_the_card_and_a_decision_into_the_log(self):
         one = self.tool("project_note", text="导出完成，开始对账", report=True, kind="milestone")
         self.assertTrue(one["ok"])
-        self.assertIn("Bridge 会按风格把这句原文发给主人", one["text"])
+        self.assertIn("Bridge 会按风格把这句原文发给用户", one["text"])
         quiet = self.tool("project_note", text="换了批量大小", kind="note", report=True)
-        self.assertIn("按风格不会打扰主人", quiet["text"])
+        self.assertIn("按风格不会打扰用户", quiet["text"])
         decided = self.tool("project_note", text="先迁 2024 年", decision=True)
         self.assertIn("决定日志", decided["text"])
         record = self.reload()
@@ -1416,7 +1416,7 @@ class RecordToolsTest(ToolsCase):
         self.assertTrue(project_memory.delete(self.state, PID, entry))
         self.assertIn("删掉过", self.refused("project_remember", kind="rule", text="先迁 2024 年"))
         pack = project_lead.state_pack(self.state, self.reload(), "lead-1", full=True)
-        self.assertIn("主人删掉的记忆", pack)
+        self.assertIn("用户删掉的记忆", pack)
         self.assertIn("先迁 2024 年", pack)
         self.assertNotIn("专项记忆：", pack)
 
@@ -1461,20 +1461,20 @@ class RecordToolsTest(ToolsCase):
         for entry in (rule, limit):
             for args in ({"op": "update", "text": "改了"}, {"op": "supersede", "text": "改了"}, {"op": "supersede", "by": mine},
                          {"op": "retire"}):
-                self.assertIn("主人定的规矩", self.refused("project_memory_revise", id=entry["id"], **args))
+                self.assertIn("用户定的规矩", self.refused("project_memory_revise", id=entry["id"], **args))
         self.assertEqual({row["valid"] if "valid" in row else "active" for row in (self.entries()[rule["id"]], self.entries()[limit["id"]])}, {"active"})
 
     def test_the_owners_confirmed_line_is_his_too(self):
         mine = self.remembered(kind="note", text="周五不发版")
         project_memory.fix(self.state, PID, mine, "confirm", origin={"message_id": "om_1"})
-        self.assertIn("主人定的规矩", self.refused("project_memory_revise", op="retire", id=mine))
+        self.assertIn("用户定的规矩", self.refused("project_memory_revise", op="retire", id=mine))
 
     def test_the_owners_answer_keeps_its_words_and_is_replaced_only_by_a_later_one_of_his(self):
         answer, _ = project_memory.add(self.state, PID, "先迁 2024 年", "decision", "owner_answer", now=NOW)
         mine = self.remembered(kind="note", text="先迁 2025 年")
         self.assertIn("不能改正文", self.refused("project_memory_revise", op="update", id=answer["id"], text="先迁 2025 年"))
-        self.assertIn("只能被主人更新的答复替代", self.refused("project_memory_revise", op="supersede", id=answer["id"], text="先迁 2025 年"))
-        self.assertIn("只能被主人更新的答复替代", self.refused("project_memory_revise", op="supersede", id=answer["id"], by=mine))
+        self.assertIn("只能被用户更新的答复替代", self.refused("project_memory_revise", op="supersede", id=answer["id"], text="先迁 2025 年"))
+        self.assertIn("只能被用户更新的答复替代", self.refused("project_memory_revise", op="supersede", id=answer["id"], by=mine))
         later, _ = project_memory.add(self.state, PID, "改成先迁 2025 年", "decision", "owner_answer", now=NOW + 60)
         self.tool("project_memory_revise", op="supersede", id=answer["id"], by=later["id"])
         self.assertEqual((self.entries()[answer["id"]]["valid"], self.entries()[answer["id"]]["superseded_by"]), ("superseded", later["id"]))
@@ -1502,7 +1502,7 @@ class RecordToolsTest(ToolsCase):
 
     def test_the_leads_rules_stop_at_the_projects_room_and_it_is_told_to_merge_or_demote(self):
         most, _ = memory_review.RULE_CAPS["project"]
-        project_memory.add(self.state, PID, "主人的规矩不占负责人的名额", "constraint", "owner")
+        project_memory.add(self.state, PID, "用户的规矩不占负责人的名额", "constraint", "owner")
         for number in range(most):
             self.tool("project_remember", kind="rule", text=f"负责人规矩第{number}条")
         text = self.refused("project_remember", kind="rule", text="再记一条规矩")
@@ -1696,12 +1696,12 @@ class HandoffTest(unittest.TestCase):
             text = butler_handoff.note(kind, label="T41", title="导出", owner=lead)
             self.assertIn("迁移账单", text)
             self.assertNotIn("管家", text)
-            self.assertNotIn("主人在私聊", text)
+            self.assertNotIn("用户在私聊", text)
         self.assertEqual(butler_handoff.thread_head(butler_handoff.NEXT, lead), "负责人转来消息")
         self.assertEqual(butler_handoff.thread_head(butler_handoff.STEER, lead), "负责人转来补充")
         self.assertEqual(butler_handoff.shown(lead, "做这个", ()), "做这个")
         prompt = butler_handoff.handoff_prompt(butler_handoff.START, label="T41", title="导出", task="做这个", owner=lead)
-        self.assertNotIn("主人原话", prompt)
+        self.assertNotIn("用户原话", prompt)
 
     def test_a_leads_topic_is_told_only_what_must_be_asked_not_to_ask_about_every_choice(self):
         # P0-B: the note said "需要主人定的事（选择、部署……）照常提问" and its topics asked about every choice.
@@ -1709,7 +1709,7 @@ class HandoffTest(unittest.TestCase):
         for kind in (butler_handoff.START, butler_handoff.NEXT):
             text = butler_handoff.note(kind, label="T41", title="导出", owner=lead)
             self.assertNotIn("选择、部署", text)
-            self.assertIn(checkpoint.ASK_SHORT + "照常问主人", text)
+            self.assertIn(checkpoint.ASK_SHORT + "照常问用户", text)
             self.assertIn("其余能撤回、有推荐的按推荐做，在结论里写明怎么改回", text)
 
     def test_a_handoff_need_not_say_never_to_ask(self):
@@ -1719,7 +1719,7 @@ class HandoffTest(unittest.TestCase):
         tools = {tool["name"]: tool for tool in (*butler_tool_specs.TOOLS, *butler_tool_specs.PROJECT_TOOLS)}
         for name in ("topic_start", "topic_fork", "project_topic_start"):
             self.assertIn(butler_tool_specs.ASK_NOTE, tools[name]["input_schema"]["properties"]["prompt"]["description"], name)
-        self.assertIn("什么时候问主人话题自己知道，不用写“严禁发问题卡”", project_lead.lead_rules())
+        self.assertIn("什么时候问用户话题自己知道，不用写“严禁发问题卡”", project_lead.lead_rules())
 
     def test_the_butlers_notes_are_as_they_were(self):
         owner = butler_handoff.Asked()
@@ -1826,10 +1826,10 @@ class StorePackTest(Case):
         with mock.patch.dict(os.environ, {"COVEY_MEMORY": "0"}):
             pack = self.pack()
         self.assertIn(project_lead.LEAD_MEMORY_HEAD, pack)
-        self.assertIn("规矩（主人明说以后都照做的）", pack)
+        self.assertIn("规矩（用户明说以后都照做的）", pack)
 
     def test_the_leads_rules_say_to_hand_on_the_decisions_just_made(self):
-        self.assertIn("主人刚拍板的关键决定写进交给话题的话里", project_lead.lead_rules())
+        self.assertIn("用户刚拍板的关键决定写进交给话题的话里", project_lead.lead_rules())
         with mock.patch.dict(os.environ, {"COVEY_PROJECT_TRIAGE": "1", "COVEY_COLLAB": "1"}):
             rules = project_lead.lead_rules(noted=True)
             tools = json.dumps(butler_tool_specs.lead_tools({"COVEY_PROJECT_TRIAGE": "1"}), ensure_ascii=False)
@@ -1856,7 +1856,7 @@ class MemoryPickToolsTest(ToolsCase):
         from covey.app.prompts import PICKED_HEAD
         other = "f6e5d4c3b2a1"
         projects.create(self.state, projects.new_record(chat_id=CHAT, name="别的", project_id=other, now=NOW))
-        deploy = self.note("Covey 的专项话题改完、检查过就直接部署到主人本机现网")
+        deploy = self.note("Covey 的专项话题改完、检查过就直接部署到用户本机现网")
         mine = self.note("迁移账单的预检脚本在 scripts/check.sh", scope="project", owner_key=PID)
         theirs = self.note("别的专项的库只读", scope="project", owner_key=other)
         answer = self.tool("project_topic_start", request_id="m1", title="导出", prompt="导出账单", workspace="project",

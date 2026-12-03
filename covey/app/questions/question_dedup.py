@@ -337,7 +337,7 @@ def lead_line(record) -> str:
     """The old answers a held question's receipt hands the lead (``MARK_KEY``), '' for none. Not a high-risk one, nor a done
     one: app/project/triage.py grounds refuses a decision that is done, so a lead that quoted its code had its answer sent back."""
     marks = record.get(MARK_KEY) if isinstance(record.get(MARK_KEY), dict) else {}
-    lines = [f"主人上次答过：{_cut(mark.get('question'), 60)}→{_cut(mark.get('answer'), 80)}"
+    lines = [f"用户上次答过：{_cut(mark.get('question'), 60)}→{_cut(mark.get('answer'), 80)}"
              + (f"（{mark['code']}）" if mark.get("code") else "") for mark in marks.values()
              if isinstance(mark, dict) and not mark.get("risky") and mark.get("status", "active") == "active"]
     return "；".join(lines)
@@ -348,9 +348,9 @@ def reject_text(pairs) -> str:
     told = []
     for question, hit in pairs:
         when = _when(hit)
-        told.append(f"“{_cut(asked(question), 80)}”主人{('在 ' + when + ' ') if when else '之前'}答过："
+        told.append(f"“{_cut(asked(question), 80)}”用户{('在 ' + when + ' ') if when else '之前'}答过："
                     f"{_cut(hit.question, 80)}→{_cut(hit.answer, 160)}" + (f"（记忆 {hit.code}）" if hit.code else ""))
-    return ("这道题主人答过，没有再发给他。" + "；".join(told) + "。范围和那次一样就照那次的回答做，不要再问；"
+    return ("这道题用户答过，没有再发给他。" + "；".join(told) + "。范围和那次一样就照那次的回答做，不要再问；"
             "范围确实不同，就把题原样再问一次，并在题里写明和那次哪里不一样。")
 
 

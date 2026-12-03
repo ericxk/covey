@@ -200,7 +200,7 @@ class AnswerTest(Case):
         project_context.remember_answer(self.state, MEMBER, record, self.logs.append, owners=True)
         rows = self.decisions()
         self.assertEqual([(row.kind, row.said, row.by) for row in rows], [("decision", "owner", "owner")] * 2)
-        self.assertEqual([row.text for row in rows], ["主人答：按日期还是按租户分区？→按日期", "主人答：先迁哪年？→2023；2024"])
+        self.assertEqual([row.text for row in rows], ["按日期还是按租户分区？→按日期", "先迁哪年？→2023；2024"])
         project_context.remember_answer(self.state, MEMBER, record, owners=True)  # The same answer is not noted twice.
         self.assertEqual(len(self.decisions()), 2)
         self.assertEqual(memory.live(self.state, self.record()), [])  # decisions.jsonl, not the memory's 120 lines.
@@ -243,7 +243,7 @@ class AnswerTest(Case):
         self.assertEqual(self.logs, [f"project memory answer 1 noted as history: it names project {other}'s lines"])
         rows = memory.entries(self.state, self.record())
         carried = core_memory.project_view(rows + project_context.decision_rows(self.state, PID, rows), PID)["kept"]
-        self.assertEqual(len([item for item in carried if item["text"].startswith("主人答：")]), 2)
+        self.assertEqual(len([item for item in carried if "→" in item["text"]]), 2)
 
     def test_only_a_word_like_an_id_reads_the_other_projects_and_a_failed_read_notes_as_before(self):
         plain = {"token": "0123456789abcdef", "questions": [{"id": "a", "question": "按日期还是按租户分区？"}],
@@ -322,7 +322,7 @@ class SubmittedAnswerTest(QuestionFixture, unittest.TestCase):
         self.app.questions.submit_answer(self.ctx_topic, "oc_chat", self.token, {"option_0": "0"}, "answer-1",
                                          by=self.app.runtime.owner_open_id)
         rows = memstore.decisions(self.state, "project", PID)
-        self.assertEqual([(row.kind, row.said, row.text) for row in rows], [("decision", "owner", "主人答：范围？→全部")])
+        self.assertEqual([(row.kind, row.said, row.text) for row in rows], [("decision", "owner", "范围？→全部")])
 
     def test_an_answer_not_known_to_be_the_owners_is_not_noted_as_his(self):
         # W0-1 (T892 P0-1): words a lead or the butler sent the topic, or a group member's answer, are no decision of the owner's.
@@ -337,7 +337,7 @@ class SubmittedAnswerTest(QuestionFixture, unittest.TestCase):
         self.app.questions.submit_answer(self.ctx_topic, "oc_chat", self.token, {"option_0": "0"}, "answer-1",
                                          by=AnswerBy("owner", "card", open_id=self.app.runtime.owner_open_id))
         rows = memstore.decisions(self.state, "project", PID)
-        self.assertEqual([(row.kind, row.said, row.text) for row in rows], [("decision", "owner", "主人答：范围？→全部")])
+        self.assertEqual([(row.kind, row.said, row.text) for row in rows], [("decision", "owner", "范围？→全部")])
 
     def test_an_answer_by_without_the_owners_open_id_is_not_noted_as_his(self):
         from covey.app.answers import AnswerBy
@@ -652,7 +652,7 @@ class CardTest(Case):
         library.add_ref(self.state, PID, "delivery", "提交 a6bc148", name="交付", source="delivery", now=NOW + 1)
         (library.library_dir(self.state, PID) / "手放的.csv").write_text("x")
         rows = project_facts.library_rows(self.state, PID)
-        self.assertEqual([entry[0] for entry in rows], ["交付：提交 a6bc148", "方案.md（主人发的）", "手放的.csv"])
+        self.assertEqual([entry[0] for entry in rows], ["交付：提交 a6bc148", "方案.md（用户发的）", "手放的.csv"])
         self.assertEqual(rows[1][1], row["id"])
         self.assertEqual(len(rows[2]), 1)
         self.assertTrue(library.delete(self.state, PID, row["id"]))

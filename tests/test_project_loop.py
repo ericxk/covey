@@ -303,7 +303,7 @@ class StartPresentTest(Loop):
         self.loop.tick(NOW + 5)
         [(message, text)] = self.queued
         self.assertEqual(text, project_loop.OWNER_START_TEXT)
-        self.assertIn("主人刚建了这个专项，在等你的第一轮回复", text)
+        self.assertIn("用户刚建了这个专项，在等你的第一轮回复", text)
         self.assertIn("派活一个话题一行", text)  # T1086: his first reply leads with how it is split, one line a topic.
         [source] = self.sources
         self.assertEqual(turn_source.origin({"turn_source": source}), {"message_id": "om_owner_start"})
@@ -674,7 +674,7 @@ class LimitTest(Loop):
         self.update(wakes={"count": 1, "streak": 1, "last_at": NOW, "recent": [NOW]})
         self.loop.tick(NOW + 10)
         self.assertEqual(self.woken(), [])
-        self.receipt("owner_choice", "主人看了停住的原因，选了继续", at=NOW + 20)
+        self.receipt("owner_choice", "用户看了停住的原因，选了继续", at=NOW + 20)
         self.loop.tick(NOW + 25)
         self.assertEqual(self.woken(), [f"lead-{PID}-2"])
 
@@ -795,7 +795,7 @@ class LimitTest(Loop):
         self.failed(1)
         self.loop.tick(NOW + 30)
         self.assertEqual(self.woken(), [])
-        self.receipt("owner_choice", "主人看了停住的原因，选了继续", at=NOW + 40)
+        self.receipt("owner_choice", "用户看了停住的原因，选了继续", at=NOW + 40)
         self.loop.tick(NOW + 45)
         self.assertEqual(self.woken(), [f"lead-{PID}-2"])
         self.failed(2, ended=NOW + 60, auto_retry_at=NOW + HOUR)  # That turn failed on the limit too.

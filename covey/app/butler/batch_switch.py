@@ -48,10 +48,10 @@ from covey.feishu.transport import NOT_SENT
 FOLDER = "batch-switch"
 INBOUND = "inbound-messages"
 MOST = 20  # Topics one call may switch.
-NO_CHAT = "还不知道主人和机器人的私聊（主人还没在私聊里发过消息），没有执行。"
-SENT = ("已在私聊发出批量换配置卡：{count} 个话题，主人点「确认更换」后才换，结果写在那张卡上。{skipped}"
-        "告诉主人确认卡在私聊里，别说已经换了。")
-UNCERTAIN_SENT = ("批量换配置卡可能已经发到私聊（飞书没有确认），什么都还没换。告诉主人去私聊找这张卡，找到就点「确认更换」；"
+NO_CHAT = "还不知道用户和机器人的私聊（用户还没在私聊里发过消息），没有执行。"
+SENT = ("已在私聊发出批量换配置卡：{count} 个话题，用户点「确认更换」后才换，结果写在那张卡上。{skipped}"
+        "告诉用户确认卡在私聊里，别说已经换了。")
+UNCERTAIN_SENT = ("批量换配置卡可能已经发到私聊（飞书没有确认），什么都还没换。告诉用户去私聊找这张卡，找到就点「确认更换」；"
                   "找不到就请他再说一次，别说已经换了。")
 # What the tool says when the request's record is there but cannot be read now (core/state.py Unreadable): nothing written.
 UNREADABLE = "批量换配置的记录暂时读不出，什么都没换、也没发卡：稍后再说一次。"
@@ -483,7 +483,7 @@ class BatchSwitch:
 
         found = self.topics.target(Path(ctx.state_dir), row["topic_id"], chat)
         if found is None:
-            return "stale", "话题已不在主人私聊里，或它的 Harness 没有启用"
+            return "stale", "话题已不在用户私聊里，或它的 Harness 没有启用"
         app, topic_ctx, topic = found
         was, to = row["from"], row["to"]
         now = (str(topic.get("harness_id") or ""), str(topic.get("model") or ""), str(topic.get("effort") or ""),
@@ -516,7 +516,7 @@ class BatchSwitch:
         return "done", ""
 
     def tell(self, app, topic_ctx, chat, row) -> None:
-        text = (f"**🔁 已换配置**（主人在私聊的批量换配置卡上确认）\n模型：{row['from']['label']} → {row['to']['label']}\n"
+        text = (f"**🔁 已换配置**（用户在私聊的批量换配置卡上确认）\n模型：{row['from']['label']} → {row['to']['label']}\n"
                 "下一条消息由新会话接手，上下文不断：它拿到交接摘要和最近的问答；更换前的任务卡只能查看。")
         try:
             app.messenger.reply(topic_ctx, chat, text, app.key("batch-switch", f"{row['topic_id'][:16]}-{row['to']['model']}"),

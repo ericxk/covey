@@ -184,7 +184,7 @@ def stop_project(host, ctx, event) -> bool:
     if record.get("state") != projects.ACTIVE:
         return idle()
     try:
-        projects.set_state(ctx.state_dir, record["id"], projects.PAUSED, "主人停止")
+        projects.set_state(ctx.state_dir, record["id"], projects.PAUSED, "用户停止")
     except ValueError:  # Another click or the lead moved it first.
         return idle()
     stopped = stop_tasks(host, ctx, [record["lead_topic_id"], *(record.get("threads") or ())], str(event.get("chat_id") or ""),

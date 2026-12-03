@@ -61,9 +61,9 @@ class RegistrationTest(Clean):
         # 5.9 row 10, the four sentences ClaudePartner gives each subagent, in the owner's words.
         lines = hooks.RULES.split("\n")
         self.assertEqual(lines, ["[子 Agent 守则]",
-                                 "- 你在替主 Agent 干活，不直接对主人说话，也不能发消息和文件。",
+                                 "- 你在替主 Agent 干活，不直接对用户说话，也不能发消息和文件。",
                                  "- 最终回复就是你的全部交付：写清做了什么、结果、没做完的、每个产物的绝对路径。",
-                                 "- 需要主人拍板时，不可逆的事不要猜，用一个能原样转给主人的问题收尾。",
+                                 "- 需要用户拍板时，不可逆的事不要猜，用一个能原样转给用户的问题收尾。",
                                  "- 你之后可能被带着答案叫回来接着做。"])
 
 

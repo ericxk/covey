@@ -267,7 +267,7 @@ class TurnTest(unittest.TestCase):
                 self.assertNotIn("适合飞书的 Markdown", prompt)
                 self.assertNotIn("本任务检查点文件", prompt)
                 if sid is None:
-                    self.assertIn("通过飞书桥接器替主人回复别人（代答）", prompt)
+                    self.assertIn("通过飞书桥接器替用户回复别人（代答）", prompt)
         # Any other topic keeps them.
         write_topic(self.ctx, proxy=None)
         self.assertIn(CHECKPOINT_RULES, self.app().runs.bridge_rules(self.ctx, self.job()))

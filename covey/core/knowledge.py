@@ -518,7 +518,7 @@ def group_markdown(scope, workspace, group) -> str:
 def brief_markdown(all_groups) -> str:
     rows = newest_first(e for _, _, group in all_groups for e in group.values() if e["state"] == CURRENT)
     kept, left = trim(rows)
-    lines = ["# 主人的知识条目（摘要）", "", "> 由 Bridge 生成，不要手改；全文见同目录的 owner.md 和 workspaces/*.md。", ""]
+    lines = ["# 用户的知识条目（摘要）", "", "> 由 Bridge 生成，不要手改；全文见同目录的 owner.md 和 workspaces/*.md。", ""]
     for e in kept:
         lines.append(entry_line(e) + ("" if e["scope"] == OWNER else f" ·{e['workspace']}"))
     if left:

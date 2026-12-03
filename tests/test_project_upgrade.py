@@ -256,7 +256,7 @@ class UpgradeTest(UpCase):
         self.assertEqual((receipt["kind"], receipt["thread"]), ("start", topic))
         self.assertTrue(receipt["text"].startswith("接手一个已在进行的事：话题 T"), receipt["text"])
         self.assertIn("查日志", receipt["text"])
-        self.assertIn("主人要的：", receipt["text"])
+        self.assertIn("用户要的：", receipt["text"])
         self.assertEqual(project["ask"]["text"], LONG)
 
     def test_the_card_goes_on_from_the_dispatch_cards_sequence_and_says_where_it_came_from(self):
@@ -581,8 +581,8 @@ class DirectTest(UpCase):
         self.assertIn(f"{label(taken)}，已经在专项「别的专项」里", answer["text"])
         self.assertIn("T9999，没有找到话题 T9999", answer["text"])
         (receipt,) = self.receipts(pid)
-        self.assertIn(f"已挂进这个专项的话题（主人要收进来的，你接手跟进）：{label(first)}", receipt["text"])
-        self.assertIn("主人要收、但没挂上的：", receipt["text"])
+        self.assertIn(f"已挂进这个专项的话题（用户要收进来的，你接手跟进）：{label(first)}", receipt["text"])
+        self.assertIn("用户要收、但没挂上的：", receipt["text"])
         self.assertEqual(self.start("p7", project=True, topics=["T1"]), answer)  # Once a request.
 
     def test_a_direct_project_without_topics_keeps_the_steps_it_had(self):
@@ -966,9 +966,9 @@ class ToolTest(UpCase):
         self.assertTrue(answer["ok"], answer)
         self.assertTrue(answer["data"]["steered"])
         sent = steer.call_args.args[2]
-        self.assertIn("主人触发的一轮，不是自动唤醒", sent)
+        self.assertIn("用户触发的一轮，不是自动唤醒", sent)
         self.assertIn("先别动订单表，只做用户表", sent)
-        self.assertIn("主人原话：\n> " + LONG, sent)
+        self.assertIn("用户原话：\n> " + LONG, sent)
         app.runtime.unregister_reply_job(job)
         answer = self.call("project_send", "send2", pid="迁", text="那就继续")
         self.assertFalse(answer["ok"])  # No project named that.
@@ -1000,7 +1000,7 @@ class ToolTest(UpCase):
         topic, project = self.upgraded()
         plain, _ = self.plain("a9")
         label = f"T{topic_number(self.state, plain)}"
-        answer = self.call("project_send", "j1", pid=project["id"], text="主人要把它收进来", topics=[label, "T9999"])
+        answer = self.call("project_send", "j1", pid=project["id"], text="用户要把它收进来", topics=[label, "T9999"])
         self.assertTrue(answer["ok"], answer)
         record = projects.read_record(self.state, project["id"])
         self.assertIn(plain, record["threads"])

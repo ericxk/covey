@@ -62,9 +62,9 @@ SHOWN = "⏰ 周期任务「{title}」到点了（{rule}）：{prompt}"
 SHOWN_CHARS = 120
 # What the turn reads: its words (the schedule's prompt, with the background the owner wrote in), how it started, and that
 # the butler routes it as it routes the owner's messages.
-WAKE = ("[Bridge 周期任务] 到了主人设的周期任务「{title}」（{rule}）的时间。这一轮是 Bridge 按时发起的，不是主人刚说的话，"
-        "主人这会儿不一定在看。{late}\n要做的事（主人设这个周期任务时写下的，背景都在里面；之前的对话可能看不到）：\n{prompt}\n"
-        "{pinned}交给谁照管家规则自己判断，和主人发来的消息一样：几秒能答完的自己答；要动手做的开新话题（topic_start）；"
+WAKE = ("[Bridge 周期任务] 到了用户设的周期任务「{title}」（{rule}）的时间。这一轮是 Bridge 按时发起的，不是用户刚说的话，"
+        "用户这会儿不一定在看。{late}\n要做的事（用户设这个周期任务时写下的，背景都在里面；之前的对话可能看不到）：\n{prompt}\n"
+        "{pinned}交给谁照管家规则自己判断，和用户发来的消息一样：几秒能答完的自己答；要动手做的开新话题（topic_start）；"
         "和已有话题是同一件事的交给它（topic_send）；属于某个专项的交给它的负责人（project_send）。"
         "回复里用一句话说这次怎么处理的。")
 PINNED = "设这个周期任务时指定过交给 {label}：它还在、也还是这件事，就交给它（topic_send）。\n"
@@ -73,10 +73,10 @@ MISSED_NOTE = "；之前还错过 {n} 次，没有补"
 BUTLER_OFF = "管家没开，或它的 Harness 用不了"
 # 条件触发: the line and the words of a turn its check started, and what is said when it gave up.
 SHOWN_CHECK = "⚡ 周期任务「{title}」条件满足了（{rule}）：{prompt}"
-WAKE_CHECK = ("[Bridge 周期任务] 主人设的周期任务「{title}」的条件满足了：{rule}，检查命令 {command}，这次的结果：{said}。"
-              "这一轮是 Bridge 按条件发起的，不是主人刚说的话，主人这会儿不一定在看。{pending}\n"
-              "要做的事（主人设这个周期任务时写下的，背景都在里面；之前的对话可能看不到）：\n{prompt}\n"
-              "{pinned}交给谁照管家规则自己判断，和主人发来的消息一样：几秒能答完的自己答；要动手做的开新话题（topic_start）；"
+WAKE_CHECK = ("[Bridge 周期任务] 用户设的周期任务「{title}」的条件满足了：{rule}，检查命令 {command}，这次的结果：{said}。"
+              "这一轮是 Bridge 按条件发起的，不是用户刚说的话，用户这会儿不一定在看。{pending}\n"
+              "要做的事（用户设这个周期任务时写下的，背景都在里面；之前的对话可能看不到）：\n{prompt}\n"
+              "{pinned}交给谁照管家规则自己判断，和用户发来的消息一样：几秒能答完的自己答；要动手做的开新话题（topic_start）；"
               "和已有话题是同一件事的交给它（topic_send）；属于某个专项的交给它的负责人（project_send）。"
               "回复里用一句话说这次怎么处理的。")
 PENDING_NOTE = "条件 {at} 就满足了，那时上一次还没跑完，等它跑完才起这一轮。"
@@ -623,7 +623,7 @@ RUN_WORDS = {"queued": "排上了", "running": "在跑", "done": "做完了", "f
 def schedules_list(env, request):
     chat = env.chat()
     if not chat:
-        return reply(False, "还不知道主人的私聊。")
+        return reply(False, "还不知道用户的私聊。")
     if not records.enabled():
         return reply(False, "周期任务没开（COVEY_SCHEDULES=0）。")
     now, state = time.time(), Path(env.state_dir)
@@ -656,12 +656,12 @@ def schedule_set(env, request):
     an older session passes is not kept: at its time the butler decides who does it."""
     chat = env.chat()
     if not chat:
-        return reply(False, "还不知道主人的私聊。")
+        return reply(False, "还不知道用户的私聊。")
     args, state = request.args, Path(env.state_dir)
     schedule_id = arg_text(args.get("id"))
     try:
         if args.get("remove") is True:
-            return reply(True, remove(state, chat, schedule_id) + "。回复里告诉主人。", id=schedule_id)
+            return reply(True, remove(state, chat, schedule_id) + "。回复里告诉用户。", id=schedule_id)
         payload = {} if not schedule_id else {"id": schedule_id}
         for name in ("title", "prompt"):
             if isinstance(args.get(name), str):
@@ -682,7 +682,7 @@ def schedule_set(env, request):
         said = save(state, chat, payload, by="butler")
     except ValueError as exc:
         return reply(False, str(exc))
-    return reply(True, said + "。回复里告诉主人设好的规则和下一次时间（到点交给你判断怎么做；条件满足时的写清检查命令和怎么算满足），"
+    return reply(True, said + "。回复里告诉用户设好的规则和下一次时间（到点交给你判断怎么做；条件满足时的写清检查命令和怎么算满足），"
                  "网页「周期任务」里能看和改。")
 
 

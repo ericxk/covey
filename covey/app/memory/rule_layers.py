@@ -23,7 +23,7 @@ from covey.core.checkpoint import LEAD_RULE, checkpoint_rules
 # release), mine 你加的 (edited here), memory 记忆 (edited on the 记忆 page).
 COVEY, HOME, ROLE, MINE, MEMORY = "covey", "home", "role", "mine", "memory"
 WORDS = {"butler": "管家", "lead": "负责人", "topic": "话题"}
-LEFT_OUT = "不含主人这条消息、最近话题要点、这一轮挑的资料和 Harness 自己的说明"
+LEFT_OUT = "不含用户这条消息、最近话题要点、这一轮挑的资料和 Harness 自己的说明"
 
 
 def _chars(make) -> int | None:

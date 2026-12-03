@@ -153,7 +153,7 @@ def lead_wanted(env, args, plan):
     why = lead_harness.refusal(env.topics.apps, plan["harness"])
     if why:
         return (f"{why}；这次没开专项。harness、model 在开专项时是负责人用的：负责人跟管家用同一套配置，照默认就不填；"
-                "主人要专项的话题用哪个模型，写进 prompt，负责人开话题时照办。")
+                "用户要专项的话题用哪个模型，写进 prompt，负责人开话题时照办。")
     return {"harness": plan["harness"], "model": plan["model"], "effort": plan["effort"]}
 
 
@@ -499,7 +499,7 @@ class Projects:
             logged = projects.add_member(state, pid, topic).get("joins") or ()
             if not any(isinstance(item, dict) and item.get("topic") == topic for item in logged):
                 direct = (record.get("origin") or {}).get("kind") == "direct"
-                projects.log_join(state, pid, topic, "start" if direct else "tidy", "主人建专项时说要收进来" if direct else "")
+                projects.log_join(state, pid, topic, "start" if direct else "tidy", "用户建专项时说要收进来" if direct else "")
                 tidy = getattr(self.env, "tidy", None)
                 if direct and tidy is not None:
                     tidy.show_joined(topic, pid)  # 已归进「X」 · 移出 on its cards, as a join of 整理专项 has.
@@ -530,15 +530,15 @@ class Projects:
         missed += [f"{topic_label(state, topic) or topic[:6]}（已经在别的专项里）" for topic in origin.get("topics") or ()
                    if topic not in threads]
         if joined:
-            text += "\n已挂进这个专项的话题（主人要收进来的，你接手跟进）：" + "；".join(joined)
+            text += "\n已挂进这个专项的话题（用户要收进来的，你接手跟进）：" + "；".join(joined)
         if missed:
-            text += "\n主人要收、但没挂上的：" + "；".join(missed)
+            text += "\n用户要收、但没挂上的：" + "；".join(missed)
         return text
 
     @staticmethod
     def gathered(state, record) -> str:
         """What the lead of a project 整理专项 made is told: the goal and the topics it takes over, each with where it stands."""
-        parts = [f"主人同意把这几个已有的话题建成专项「{cut(record.get('name'), 30)}」，你接手跟进"]
+        parts = [f"用户同意把这几个已有的话题建成专项「{cut(record.get('name'), 30)}」，你接手跟进"]
         if record.get("goal"):
             parts.append("目标：" + cut(record["goal"], 160))
         parts.extend(topic_line(state, topic) for topic in record.get("threads") or ())
@@ -579,7 +579,7 @@ class Projects:
         label, title = topic_label(state, topic), topic_title(state, topic)
         parts = ["接手一个已在进行的事：话题 " + " ".join(part for part in (label, f"「{cut(title, 30)}」" if title else "") if part)]
         if record.get("goal"):
-            parts.append("主人要的：" + cut(record["goal"], 160))
+            parts.append("用户要的：" + cut(record["goal"], 160))
         job = project_facts.newest_job(state, topic) or {}
         if job:
             parts.append("现在：" + cut(" ".join(part for part in (str(job.get("status") or ""), str(job.get("status_message") or "")) if part), 120))
@@ -648,7 +648,7 @@ class Projects:
             text += ("还没挂上：" if not done else "没挂上（已在别的专项里）：") + "、".join(
                 topic_label(state, topic) or topic[:6] for topic in waiting) + "。"
         if refused:
-            text += "没挂上：" + "；".join(f"{item['ref']}，{item['why']}" for item in refused) + "。把这些告诉主人。"
+            text += "没挂上：" + "；".join(f"{item['ref']}，{item['why']}" for item in refused) + "。把这些告诉用户。"
         return butler_opened.done(path, note, reply(True, text, project_id=pid, lead_topic_id=record.get("lead_topic_id"),
                                                   card=sent, finished=done, joined=joined,
                                                   refused=[item["ref"] for item in refused] + waiting))

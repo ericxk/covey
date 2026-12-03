@@ -166,7 +166,7 @@ def save(state_dir, scope, text, *, workspace="", source=None, now=None) -> tupl
                 return dict(item), False
         if len(group) >= GROUP_LIMIT:
             where = "通用" if scope == OWNER else f"工作区 {workspace} "
-            raise ValueError(f"{where}的原则已有 {GROUP_LIMIT} 条：先问主人删掉哪条（principle_delete），再记新的")
+            raise ValueError(f"{where}的原则已有 {GROUP_LIMIT} 条：先问用户删掉哪条（principle_delete），再记新的")
         item = {"id": _new_id(data), "text": text, "at": utc_now_iso(), "source": dict(source or {})}
         group.append(item)
         _write(state_dir, data, bad, now)

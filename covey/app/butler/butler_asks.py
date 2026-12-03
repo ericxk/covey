@@ -63,31 +63,31 @@ ANSWER = "answer-"  # An answer's continuation: "answer-<question token>" (app/q
 NOT_HIS = ("main-", "lead-")  # The answer events of the butler's question_answer and a lead's project_answer.
 SAME_DAYS = 7
 # Put after the checkpoint file in the owner's own turns of a topic (app/turns/runs.py ``_ask_note``), only where ``offered``.
-RULE = ("要管家办的事：主人这一轮要的事只有管家能办（开专项、把这个话题收进某个专项、另开一个话题、交给别的话题）时，"
-        "不要请他再去对管家说一遍：在检查点写 ask_butler：{\"ask\":\"要管家办什么，用主人的说法写清楚：专项名、目标、"
+RULE = ("要管家办的事：用户这一轮要的事只有管家能办（开专项、把这个话题收进某个专项、另开一个话题、交给别的话题）时，"
+        "不要请他再去对管家说一遍：在检查点写 ask_butler：{\"ask\":\"要管家办什么，用用户的说法写清楚：专项名、目标、"
         "要收进的话题（这个话题算一个）\",\"why\":\"一句：为什么要管家办\"}，回复里说这件事交给管家了。"
-        "本轮结束后 Bridge 把它连同主人这一轮的原话交给管家；管家看得到全部专项和话题，"
-        "开新专项还是归进已有的由它判断，你不用猜有哪些专项。主人只是问要不要开、或这件事你自己能做，就不写。")
+        "本轮结束后 Bridge 把它连同用户这一轮的原话交给管家；管家看得到全部专项和话题，"
+        "开新专项还是归进已有的由它判断，你不用猜有哪些专项。用户只是问要不要开、或这件事你自己能做，就不写。")
 # RULE with 周期任务 on (core/schedules.py enabled): a schedule is the butler's alone (a topic spent half an hour finding a way
 # to set one itself), so the topic hands it on with what the schedule's turn will need, which it alone knows.
 SCHEDULE_RULE = (
-    "要管家办的事：主人这一轮要的事只有管家能办（开专项、把这个话题收进某个专项、另开一个话题、交给别的话题、建或改、停周期任务）时，"
-    "不要请他再去对管家说一遍：在检查点写 ask_butler：{\"ask\":\"要管家办什么，用主人的说法写清楚：专项名、目标、"
+    "要管家办的事：用户这一轮要的事只有管家能办（开专项、把这个话题收进某个专项、另开一个话题、交给别的话题、建或改、停周期任务）时，"
+    "不要请他再去对管家说一遍：在检查点写 ask_butler：{\"ask\":\"要管家办什么，用用户的说法写清楚：专项名、目标、"
     "要收进的话题（这个话题算一个）；周期任务写规则（每天、工作日、每周几或每隔几小时，几点）和每次要做的事\","
-    "\"why\":\"一句：为什么要管家办\",\"background\":\"管家办这件事要知道、主人原话里没有的背景：周期任务到点那一轮看不到这里的对话，"
+    "\"why\":\"一句：为什么要管家办\",\"background\":\"管家办这件事要知道、用户原话里没有的背景：周期任务到点那一轮看不到这里的对话，"
     "写清看哪里、怎么算正常、异常怎么办，结果交回这个话题还是由管家判断\"}，回复里说这件事交给管家了。"
-    "本轮结束后 Bridge 把它连同主人这一轮的原话交给管家；管家看得到全部专项和话题，"
-    "开新专项还是归进已有的由它判断，你不用猜有哪些专项。主人只是问要不要开、或这件事你自己能做，就不写。"
-    "周期任务只有管家能建：主人要按钟点反复做的事（“每天 9 点看一下”“每周五出周报”）这样交给管家，"
+    "本轮结束后 Bridge 把它连同用户这一轮的原话交给管家；管家看得到全部专项和话题，"
+    "开新专项还是归进已有的由它判断，你不用猜有哪些专项。用户只是问要不要开、或这件事你自己能做，就不写。"
+    "周期任务只有管家能建：用户要按钟点反复做的事（“每天 9 点看一下”“每周五出周报”）这样交给管家，"
     "不要用 crontab、Harness 自带的定时工具或后台循环自己搭；只等一次外部结果、或盯到出结果为止的，用到点回来看。")
 # Added to RULE / SCHEDULE_RULE with 协作 on (core/turn_source.py enabled): ``back`` asks that the topics the butler opens or
 # hands it to give their result back here (交回, app/collab/collab_flow.py hand_back), so the topic goes on with it itself (T1142).
 BACK_RULE = ("要别的话题做完把结论交回这里时（换一家模型另开一个话题来做或审、请别的话题查清楚），ask_butler 里再加 "
-             "\"back\":true：管家开话题或交给它之后，Bridge 等它做完把结论交回这个话题，你接着做、合起来交给主人；"
-             "回复里说做完会交回这里，不用让主人去别处找。")
+             "\"back\":true：管家开话题或交给它之后，Bridge 等它做完把结论交回这个话题，你接着做、合起来交给用户；"
+             "回复里说做完会交回这里，不用让用户去别处找。")
 # What the butler's model reads of an ask with ``back`` (``butler_prompt``), with 协作 on.
 BACK_NOTE = ("{label} 要这件事做完把结论交回它：你照常开话题或交给已有话题，那个话题做完 Bridge 会把结论交回 {label}，"
-             "它接着合起来交给主人；你不用转述，也不用等。")
+             "它接着合起来交给用户；你不用转述，也不用等。")
 # The butler's answer to a topic's ask, one line in that topic's thread (``answered``): what became of it is seen where it
 # was asked, not only at the top level.
 ANSWERED_LINE = "↩ 管家回复（{label} 转的事）：{text}"
@@ -242,7 +242,7 @@ def message_text(label, ask, words) -> str:
     return "\n".join((HEAD.format(label=label), *((f"你在 {label} 说：{said}",) if said else ()), f"{label} 的理解：{ask}"))
 
 
-WHOLE_HEAD = "主人在 {label} 的原话全文（含合并转发和引用的消息，上面只是开头）："
+WHOLE_HEAD = "用户在 {label} 的原话全文（含合并转发和引用的消息，上面只是开头）："
 BACKGROUND_HEAD = "{label} 补充的背景（只给你看；建周期任务时写进 prompt，到点那一轮看不到 {label} 的对话）："
 
 
@@ -272,7 +272,7 @@ def butler_prompt(text, label, whole, items=(), background="", back=False) -> st
     if background:
         out += "\n\n" + BACKGROUND_HEAD.format(label=label) + "\n" + background
     if items:
-        out += f"\n\n主人在 {label} 的这条消息带了附件：{summary(items)}（本机路径列在下面，直接读取）\n" \
+        out += f"\n\n用户在 {label} 的这条消息带了附件：{summary(items)}（本机路径列在下面，直接读取）\n" \
                + "\n".join(attachment_block(items))
     if back and turn_source.enabled():
         out += "\n\n" + BACK_NOTE.format(label=label)

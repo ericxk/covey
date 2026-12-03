@@ -183,7 +183,7 @@ class ProxyCommands:
         name among the owner's chats and never created a second time; one Feishu refused is tried again."""
         owner = self.proxy.runtime.owner_open_id or ""
         if not owner:
-            raise RuntimeError("机器人还没有主人，不能建群")
+            raise RuntimeError("还不知道机器人的使用者是谁，不能建群")
         with self.proxy.lock:
             current = records.read_settings(ctx.state_dir)
             if current.get("group_chat_id"):

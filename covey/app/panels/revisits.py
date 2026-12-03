@@ -105,16 +105,16 @@ WAKE = ("[Bridge 叫醒] 到了上一轮约定的回看时间，要看的是：{
         "还要接着等，就再写 revisit。")
 # Added to WAKE for the revisit turn of a record at core/revisits.py MAX_ROUND: no look comes after it.
 LAST = ("\n这是连续自动回看的第 {n} 次，也是最后一次：这一轮结束后不会再自动叫醒，再写 revisit 也不会排上。"
-        "照常回复主人现在的状态；还要接着盯的，在回复里请主人在话题里说一声，他说了就能接着约。")
+        "照常回复用户现在的状态；还要接着盯的，在回复里请用户在话题里说一声，他说了就能接着约。")
 # Put after the checkpoint file in an ordinary topic's turns (app/turns/runs.py _revisit_note), only with the switch on.
 REVISIT_RULE = ("到点回来看：要等外部的事（训练、CI、部署）出结果时，不要在这一轮里反复查：在检查点写 "
                 "revisit：{\"minutes\":30,\"look\":\"回来看什么\"}，回复里说几点回来看，然后结束这一轮，Bridge 到点再叫醒这个话题一次。"
                 "写了 revisit 就交代现状、结束这一轮，不要在同一轮里接着守着：回看从这一轮结束才开始计时。"
-                "被叫醒的那一轮没有变化就写 \"unchanged\": true（不打扰主人）。只有主人明说要定期看时，才在每次看完后再写 revisit。")
+                "被叫醒的那一轮没有变化就写 \"unchanged\": true（不打扰用户）。只有用户明说要定期看时，才在每次看完后再写 revisit。")
 # With 周期任务 on and a butler to hand it to (app/butler/butler_asks.py enabled): where a revisit's row ends and a 周期任务 begins.
-SCHEDULE_HINT = ("盯到出结果为止的（训练、评测跑完）用 revisit 接着约；主人要按钟点长期反复做的（每天 9 点、每周五），"
-                 "不用 revisit 一次次接力：那是周期任务，只有管家能建，在主人亲自发来的那一轮里按“要管家办的事”交给管家，"
-                 "其余的轮在回复里请主人对管家说。")
+SCHEDULE_HINT = ("盯到出结果为止的（训练、评测跑完）用 revisit 接着约；用户要按钟点长期反复做的（每天 9 点、每周五），"
+                 "不用 revisit 一次次接力：那是周期任务，只有管家能建，在用户亲自发来的那一轮里按“要管家办的事”交给管家，"
+                 "其余的轮在回复里请用户对管家说。")
 
 
 # With 条件回看 on, where a check would be taken (``checks_allowed``): after REVISIT_RULE.
@@ -132,7 +132,7 @@ WAKE_ERROR = ("[Bridge 叫醒] 你约的条件检查出错，已经停了，提�
               "多半是命令写错了、目录不对或缺权限。还要接着盯，就修好命令重新写 revisit 的 check，或只写 minutes 按时间回看。")
 FALLBACK = "\n你约的条件到这个时间还没满足（查了 {runs} 次，最后一次 {at}：{said}）。"
 NOTE = "\n上一轮写的 check 没有生效（{note}），这次是按时间回来的。"
-OWNER_AT = "\n主人 {at} 在这个话题里亲自推进过一轮，先看这件事是不是已经处理了。"
+OWNER_AT = "\n用户 {at} 在这个话题里亲自推进过一轮，先看这件事是不是已经处理了。"
 
 
 def revisit_rule(checks_too=False) -> str:
@@ -157,7 +157,7 @@ def checks_allowed(state_dir, topic_id, chat_id) -> str:
         return "条件回看没开"
     try:
         if not chat_id or str(chat_id) != owner_chat(state_dir):
-            return "只有主人私聊里的话题能设"
+            return "只有用户私聊里的话题能设"
         data = load_topic(Path(state_dir), topic_id)
     except (OSError, ValueError):
         return UNREAD

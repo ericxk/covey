@@ -331,7 +331,7 @@ class ReceiverTest(Case):
         self.app.runtime.access.agent_chat = lambda chat, group=None: False
         self.end(self.root_turn(integrator, [{"to": self.label(helper), "question": "?"}]))
         self.assertEqual(records.records(self.state), [])
-        self.assertTrue(any("仅支持在主人私聊中发起协作" in text for text in self.said()))
+        self.assertTrue(any("仅支持在用户私聊中发起协作" in text for text in self.said()))
 
 
 class AnswerTest(Case):
@@ -385,7 +385,7 @@ class AnswerTest(Case):
         self.assertEqual(turn_source.kind(reply), turn_source.REPLY)
         self.assertFalse(turn_source.behavior(reply).owner_words)
         self.assertIn("定的是方案 B", reply.user_text)
-        self.assertIn("主人的原话", reply.user_text)
+        self.assertIn("用户的原话", reply.user_text)
         lines = self.said()[said:]
         self.assertEqual(len([text for text in lines if text.startswith("🤝 已协助")]), 1)
         # Nothing of the ask in the helper's own records; its latest delivery is its own.
@@ -440,7 +440,7 @@ class AnswerTest(Case):
         [reply] = self.queued()
         note = collab_flow.goal_note(context_for_job(self.app.apps["claude"].harness.context, reply), reply)
         self.assertIn("改成要方案 C 的数据", note)
-        self.assertIn("以主人最新的要求为准", note)
+        self.assertIn("以用户最新的要求为准", note)
 
     def test_a_clarification_goes_on_the_same_fork_or_forks_anew_when_the_helper_ran_since(self):
         job = self.asked()

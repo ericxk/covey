@@ -197,11 +197,11 @@ class FlowTest(CheckCase):
         self.owner_chat("oc_other")  # A group's topic, say: its members' turns run as the owner's.
         self.end(self.first, revisit={"minutes": 5, "check": {"run": ["true"]}})
         saved = self.record()
-        self.assertEqual((saved.get("check"), saved["note"]), (None, "只有主人私聊里的话题能设"))
+        self.assertEqual((saved.get("check"), saved["note"]), (None, "只有用户私聊里的话题能设"))
         self.tick()
         self.assertTrue(self.queue().empty())
         self.tick(after=6 * MINUTE)
-        self.assertIn("check 没有生效（只有主人私聊里的话题能设）", self.queue().get_nowait().user_text)
+        self.assertIn("check 没有生效（只有用户私聊里的话题能设）", self.queue().get_nowait().user_text)
 
     def test_a_topic_that_moves_off_the_owners_chat_loses_its_check_but_a_file_not_read_this_moment_does_not(self):
         self.end(self.first, revisit={"minutes": 60, "check": {"run": ["false"]}})
@@ -210,7 +210,7 @@ class FlowTest(CheckCase):
         self.assertEqual((self.record()["check"]["runs"], self.record().get("note")), (0, None))
         self.owner_chat("oc_other")
         self.tick()
-        self.assertEqual((self.record().get("check"), self.record()["note"]), (None, "只有主人私聊里的话题能设"))
+        self.assertEqual((self.record().get("check"), self.record()["note"]), (None, "只有用户私聊里的话题能设"))
         self.assertIn("revisit check refused", "\n".join(self.logs))
 
     def test_a_check_that_is_no_command_is_not_taken(self):

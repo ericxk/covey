@@ -244,7 +244,7 @@ class OpsTest(GroupCase):
         self.web.op("say", 1, "op-s1", GTOPIC, text="再加一张按模型的分布图")
         self.sync.inbox_once()
         self.assertEqual(self.acks()["op-s1"], ("done", "已开下一轮"))
-        self.assertEqual(queued, [(GTOPIC, GROUP, "再加一张按模型的分布图", "发送者：主人\n\n再加一张按模型的分布图", OWNER)])
+        self.assertEqual(queued, [(GTOPIC, GROUP, "再加一张按模型的分布图", "发送者：用户\n\n再加一张按模型的分布图", OWNER)])
 
     def test_a_stop_closes_the_groups_question_saying_the_owner_stopped_it_on_the_page(self):
         self.group_topic(status="waiting_user")
@@ -386,7 +386,7 @@ class WebGroupsTest(unittest.TestCase):
         self.logs = []
         runtime = SimpleNamespace(state_dir=self.state, owner_open_id=OWNER, log=self.logs.append)
         self.access = access_module.Access(runtime, lookup=lambda profile, chat: {"external": False, "name": "评测对齐群"},
-                                           members=lambda profile, chat: [{"id": OWNER, "name": "主人"}])
+                                           members=lambda profile, chat: [{"id": OWNER, "name": "用户"}])
         write_json(self.state / "owner-chat.json", {"owner": OWNER, "chat_id": CHAT})
 
     def test_groups_with_a_record_are_listed_with_what_they_are(self):

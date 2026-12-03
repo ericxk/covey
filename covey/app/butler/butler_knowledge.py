@@ -221,12 +221,12 @@ def _refused(verdict) -> dict:
 
 
 SAVE_KINDS = ("rule", "note")
-UNPROVEN = ("核对不到主人这一轮的原话：quote 要照抄主人这一轮说这件事的一段（一字不改，不是你的转述），照他的原话再记一次。"
+UNPROVEN = ("核对不到用户这一轮的原话：quote 要照抄用户这一轮说这件事的一段（一字不改，不是你的转述），照他的原话再记一次。"
             "没有记。")
-NO_DECISION = "kind 只能是 rule（规矩）或 note（资料）：主人答过的题 Bridge 已记成决定，不用记。没有记。"
+NO_DECISION = "kind 只能是 rule（规矩）或 note（资料）：用户答过的题 Bridge 已记成决定，不用记。没有记。"
 # What the butler tells the owner of a 全局 line that is this machine's environment (core/memory_gate.py LOCAL).
-LOCAL_SAID = ("这条更像本机环境说明，没有记进记忆，放进了工作空间的 AGENTS.md 建议：主人到网页的工作空间看过预览，就能写进主目录的 "
-              "AGENTS.md；他要记进记忆的话，在那里点「改记进记忆」。用一句话这样告诉主人，不用再记一次。")
+LOCAL_SAID = ("这条更像本机环境说明，没有记进记忆，放进了工作空间的 AGENTS.md 建议：用户到网页的工作空间看过预览，就能写进主目录的 "
+              "AGENTS.md；他要记进记忆的话，在那里点「改记进记忆」。用一句话这样告诉用户，不用再记一次。")
 
 
 def memory_save(env, args, request=None):
@@ -258,18 +258,18 @@ def memory_save(env, args, request=None):
     if written.reason == memory_gate.LOCAL:
         return reply(True, LOCAL_SAID, review=written.review, local=True, flags=list(written.flags))
     if written.reason == memory_gate.PENDING:
-        return reply(True, "主人原话没说“所有”“以后都”“处处”，这条放进了待审核，主人采纳后才管全局；只关某个专项或话题的，"
+        return reply(True, "用户原话没说“所有”“以后都”“处处”，这条放进了待审核，用户采纳后才管全局；只关某个专项或话题的，"
                            "改记到那个专项或话题（scope project 或 topic）。", review=written.review, flags=list(written.flags))
     if written.entry is None:
         return _refused(memory_gate.Verdict(False, written.rewrite, written.flags, written.reason))
     entry = written.entry
-    said = {memstore.CONFIRMED: "（原来是负责人记的同一条，现在算主人定的）", memstore.SAME: "（已经记过这一条）"}.get(written.done, "")
+    said = {memstore.CONFIRMED: "（原来是负责人记的同一条，现在算用户定的）", memstore.SAME: "（已经记过这一条）"}.get(written.done, "")
     return reply(True, f"记下了：{entry.title} · {_where(entry)}{said}", code=entry.code, ref=entry.ref,
                  flags=list(written.flags))
 
 
-OWNER_RULE = ("这是主人定的规矩：改、替代或收起它要带主人这一轮说这件事的原话（quote，一字不改，不是你的转述）；"
-              "主人这一轮没说要改它就先问主人。没有改。")
+OWNER_RULE = ("这是用户定的规矩：改、替代或收起它要带用户这一轮说这件事的原话（quote，一字不改，不是你的转述）；"
+              "用户这一轮没说要改它就先问用户。没有改。")
 
 
 def memory_revise(env, args, request=None):

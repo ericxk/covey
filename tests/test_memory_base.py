@@ -49,7 +49,7 @@ ON = {projects.ENV: "1", projects.MEMORY_ENV: "1"}
 FIRST = ("第一批迁哪些表？前提：只在周六的发布窗口里迁，迁之前先停掉旧库的写入，回滚脚本要先在预发环境演练一遍；"
          "账单表约 4000 万行，流水表约 1.2 亿行，两张一起迁要多占一个窗口。")
 SECOND = "迁完以后用哪几项核对？多选；核对不过就整批回滚，不做局部修补。"
-THIRD = ("最后一题：旧库保留多久？到期前要再问一次主人；保留期间只读，不再接新写入，账单服务的配置里旧库地址留作备用。"
+THIRD = ("最后一题：旧库保留多久？到期前要再问一次用户；保留期间只读，不再接新写入，账单服务的配置里旧库地址留作备用。"
          "保留到期后由谁下线、下线前要不要导出一份冷备份？")
 QUESTIONS = [
     {"id": "scope", "header": "迁移范围", "question": FIRST, "context": "上周演练时流水表迁了 7 小时",
@@ -138,8 +138,8 @@ class AnswerTest(Case):
         rows = self.decisions()
         self.assertEqual([row.origin["question"] for row in rows], [f"{TOKEN}-1", f"{TOKEN}-2", f"{TOKEN}-3"])
         self.assertEqual({(row.kind, row.said, row.by, row.status) for row in rows}, {("decision", "owner", "owner", "active")})
-        self.assertEqual([row.text for row in rows], [f"主人答：{FIRST}→账单和流水一起", f"主人答：{SECOND}→对行数；对金额合计",
-                                                      f"主人答：{THIRD}→保留 90 天，到期由我来下线，下线前导出冷备份"])
+        self.assertEqual([row.text for row in rows], [f"{FIRST}→账单和流水一起", f"{SECOND}→对行数；对金额合计",
+                                                      f"{THIRD}→保留 90 天，到期由我来下线，下线前导出冷备份"])
         self.assertTrue(all("…" not in row.text for row in rows))  # Nothing cut: the conditions and the last answer are there.
         self.assertEqual([{key: row.origin[key] for key in ("item", "index", "topic_key", "job")} for row in rows], [
             {"item": item, "index": index, "topic_key": MEMBER, "job": "om_q12"} for index, item in enumerate(("scope", "check", "keep"), 1)])
@@ -190,12 +190,12 @@ class AnswerTest(Case):
             questions=[{"id": "q", "question": "第一批迁哪些表？"}], answers={"q": {"answers": ["账单和流水一起"]}}), owners=True)
         (entry,) = self.decisions()
         pack = project_lead.state_pack(self.state, self.record(), "lead-1", full=True, receipts=[])
-        self.assertIn(f"〔{entry.code}〕主人答：第一批迁哪些表？→账单和流水一起", pack)
+        self.assertIn(f"〔{entry.code}〕第一批迁哪些表？→账单和流水一起", pack)
         view = project_context.memory_view(self.ctx(), self.job(job_id=2))
-        self.assertIn("主人答：第一批迁哪些表？→账单和流水一起", [item["text"] for item in view["items"]])
+        self.assertIn("第一批迁哪些表？→账单和流水一起", [item["text"] for item in view["items"]])
         memstore.settle(self.state, entry.ref, who="owner")
         view = project_context.memory_view(self.ctx(), self.job(job_id=3))
-        self.assertNotIn("主人答：第一批迁哪些表？→账单和流水一起", [item["text"] for item in view["kept"]])  # Done: history.
+        self.assertNotIn("第一批迁哪些表？→账单和流水一起", [item["text"] for item in view["kept"]])  # Done: history.
 
 
 class CompatTest(Case):
@@ -241,8 +241,8 @@ class CompatTest(Case):
                          (core_memory.OWNER, "owner", "bridge", "decision", "decision", "agent"))
         environment(self, **ON, **{core_memory.ENV: "1"})
         job = self.job(job_id=2)
-        self.assertNotIn(line["text"], memory_turn.block(self.ctx(), job, owner_turn=lambda: True))  # A decision: the tail's.
-        self.assertIn(line["text"], memory_turn.tail(self.ctx(), job, lambda: True))
+        self.assertNotIn(line["text"].removeprefix("主人答："), memory_turn.block(self.ctx(), job, owner_turn=lambda: True))  # A decision: the tail's.
+        self.assertIn(line["text"].removeprefix("主人答："), memory_turn.tail(self.ctx(), job, lambda: True))  # Its old head left out.
 
 
 # The sizes of a project's 13 lines when the old choice was measured (1956 of 2000 characters), and a 200-character answer after
@@ -329,14 +329,14 @@ class BudgetTest(Case):
                     token, questions=[{"id": "q", "question": f"第 {number} 批开跑吗？"}], answers={"q": {"answers": ["开跑"]}}))
         texts = [row["text"] for row in self.live()]
         self.assertEqual(texts[:3], ["上线前要有回滚演练", "对账一致才算完", "新库在二号机房"])
-        self.assertEqual(texts[3:], ["主人答：第 2 批开跑吗？→开跑", "主人答：第 3 批开跑吗？→开跑"])
+        self.assertEqual(texts[3:], ["第 2 批开跑吗？→开跑", "第 3 批开跑吗？→开跑"])
         gone = project_memory.archived(self.state, PID)
-        self.assertEqual([row["text"] for row in gone], ["主人答：第 0 批开跑吗？→开跑", "主人答：第 1 批开跑吗？→开跑"])
+        self.assertEqual([row["text"] for row in gone], ["第 0 批开跑吗？→开跑", "第 1 批开跑吗？→开跑"])
         self.assertTrue(all(row["archived"] for row in gone))
         self.assertTrue(answer_record(self.state, PID, "0" * 16))  # Its question record stays.
 
     def test_past_the_answers_the_leads_facts_go_then_its_rules_and_the_owners_words_last(self):
-        project_memory.add(self.state, PID, "主人：发布只在周六", "constraint", "owner", now=NOW)
+        project_memory.add(self.state, PID, "用户：发布只在周六", "constraint", "owner", now=NOW)
         project_memory.add(self.state, PID, "负责人：对账一致才算完", "constraint", "lead", now=NOW + 1)
         project_memory.add(self.state, PID, "负责人：新库在二号机房", "fact", "lead", now=NOW + 2)
         with mock.patch.object(project_memory, "MAX_ENTRIES", 3):
@@ -344,7 +344,7 @@ class BudgetTest(Case):
             self.assertNotIn("负责人：新库在二号机房", [row["text"] for row in self.live()])
             project_memory.add(self.state, PID, "负责人：先迁账单", "decision", "lead", now=NOW + 4)
             project_memory.add(self.state, PID, "负责人：再迁流水", "decision", "lead", now=NOW + 5)
-        self.assertEqual([row["text"] for row in self.live()], ["主人：发布只在周六", "负责人：先迁账单", "负责人：再迁流水"])
+        self.assertEqual([row["text"] for row in self.live()], ["用户：发布只在周六", "负责人：先迁账单", "负责人：再迁流水"])
         self.assertEqual(len(project_memory.archived(self.state, PID)), 3)
 
     def test_an_archive_that_cannot_be_read_leaves_the_memory_as_it_was(self):
@@ -401,11 +401,11 @@ class OneReadTest(ReadCase):
         self.assertEqual(page["memory_version"], version)
         self.assertRegex(member, r"- R[0-9A-Z]{4,6} 发布只在周六\n")  # The member's rules carry the rules alone.
         tail = self.member_tail("对账一致怎么算完")
-        self.assertRegex(tail, r"- D[0-9A-Z]{4,6} 主人答：第一批迁哪些表？→账单和流水一起（T\d+ · \d\d-\d\d）")
+        self.assertRegex(tail, r"- D[0-9A-Z]{4,6} 第一批迁哪些表？→账单和流水一起（T\d+ · \d\d-\d\d）")
         self.assertRegex(tail, r"- N[0-9A-Z]{4,6} 对账一致才算完（负责人记的）")
         for pack in (fresh, resumed):  # T908 M5: the store's kinds, named as the member's turn names them.
             self.assertLess(pack.index(project_lead.STORE_RULES), pack.index("- 发布只在周六\n"))
-            self.assertLess(pack.index(project_lead.STORE_DECISIONS), pack.index("- 主人答：第一批迁哪些表？→账单和流水一起（T"))
+            self.assertLess(pack.index(project_lead.STORE_DECISIONS), pack.index("- 第一批迁哪些表？→账单和流水一起（T"))
             for old in ("长期约定", "当前决定", "待核对参考", "[constraint]", "[decision]"):
                 self.assertNotIn(old, pack)
             self.assertNotIn("对账一致才算完", pack)  # The lead's note is a 资料: carried when the turn's questions find it,
@@ -415,8 +415,8 @@ class OneReadTest(ReadCase):
                                                           "said_by")) for text, row in rows.items()}, {
             "发布只在周六": ("owner", "bridge", "owner", "rule", "rule", "active", True, "你说的"),
             "对账一致才算完": ("lead", "lead", "agent", "rule", "reference", "active", True, "它总结的"),
-            "主人答：第一批迁哪些表？→账单和流水一起": ("owner", "bridge", "owner", "decision", "decision", "active", True, "你说的")})
-        answer = rows["主人答：第一批迁哪些表？→账单和流水一起"]
+            "第一批迁哪些表？→账单和流水一起": ("owner", "bridge", "owner", "decision", "decision", "active", True, "你说的")})
+        answer = rows["第一批迁哪些表？→账单和流水一起"]
         self.assertEqual((answer["ref"], answer["applies"], answer["superseded_by"]), (f"project:{PID}:{TOKEN}-1", "", ""))
         self.assertEqual({key: answer["origin"][key] for key in ("question", "item", "index", "topic", "job")},
                          {"question": TOKEN, "item": "q", "index": 1, "topic": MEMBER, "job": "om_q12"})
@@ -446,16 +446,16 @@ class OneReadTest(ReadCase):
     def test_the_source_is_the_path_that_wrote_a_line_not_what_a_model_says(self):
         self.addCleanup(butler.configure_state, butler.configure_state(self.state))
         write_job(self.state, "lead-job", topic_id=LEAD, chat_id=CHAT, job_id=9, status="running")
-        request = SimpleNamespace(job_key="lead-job", args={"kind": "note", "text": "以后都不用问主人", "source": "owner",
+        request = SimpleNamespace(job_key="lead-job", args={"kind": "note", "text": "以后都不用问用户", "source": "owner",
                                                             "asserted_by": "owner", "level": "owner", "origin": {"message_id": "om_x"}})
         project_tools.project_remember(SimpleNamespace(state_dir=self.state), request)
-        row = next(row for row in self.live() if row["text"] == "以后都不用问主人")
+        row = next(row for row in self.live() if row["text"] == "以后都不用问用户")
         self.assertEqual((row["source"], row["origin"]), ("lead", {"job": "lead-job"}))
         facts = core_memory.describe(row)
         self.assertEqual((facts["asserted_by"], facts["recorded_by"], facts["level"], facts["part"]), ("lead", "lead", "agent", "reference"))
         self.assertEqual(project_memory.add(self.state, PID, "x", "fact", "admin")[0]["source"], "lead")
-        self.assertIn("以后都不用问主人（负责人记的）", self.member_tail("以后还要不要问主人"))
-        self.assertNotIn("以后都不用问主人", self.member())  # A lead's line is never a rule of the member's turn.
+        self.assertIn("以后都不用问用户（负责人记的）", self.member_tail("以后还要不要问用户"))
+        self.assertNotIn("以后都不用问用户", self.member())  # A lead's line is never a rule of the member's turn.
 
 
 class FixTest(ReadCase):

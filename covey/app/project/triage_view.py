@@ -43,7 +43,7 @@ def pack_block(state_dir, project) -> str:
     now, out = time.time(), []
     for _, row in rows:
         left = max(0, int(float(triage.of(row).get("deadline") or 0) - now))
-        out.append(f"- {topic_label(Path(state_dir), row.get('topic_id')) or str(row.get('topic_id'))[:8]}（还剩 {left} 秒转给主人）\n"
+        out.append(f"- {topic_label(Path(state_dir), row.get('topic_id')) or str(row.get('topic_id'))[:8]}（还剩 {left} 秒转给用户）\n"
                    + "\n".join("  " + line for line in question_lines(row)))
-    return ("交给你的话题问题（能依据专项记忆和主人定过的事回答的，用 project_answer 替主人答；答不了用 project_escalate 转给主人）：\n"
+    return ("交给你的话题问题（能依据专项记忆和用户定过的事回答的，用 project_answer 替用户答；答不了用 project_escalate 转给用户）：\n"
             + "\n".join(out))

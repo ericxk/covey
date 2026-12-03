@@ -210,7 +210,7 @@ _QUOTE_MARKS = re.compile(r"^(?:>[ \t]?)+")
 # files are the topic's, not this message's. The block ends at the next one the Bridge writes.
 TOPIC_ROOT_HEAD = "话题起始消息（背景参考）："
 _BLOCK_HEADS = re.compile(r"(?:" + "|".join(re.escape(h) for h in (ATTACHMENTS_HEADER, FAILED_HEADER))
-                          + r"|提及信息[：:]|回复上下文[：:]|消息中有 \d+ 个飞书文档链接|主人原话|主人随后补充|用户在任务开始前补充[：:])")
+                          + r"|提及信息[：:]|回复上下文[：:]|消息中有 \d+ 个飞书文档链接|用户原话|用户随后补充|用户在任务开始前补充[：:])")
 
 
 def inline_attachments(text: str) -> list[ListedAttachment]:

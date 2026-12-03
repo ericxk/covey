@@ -24,7 +24,7 @@ from covey.core.checkpoint import ASK_GRANT, ASK_KINDS, ASK_RULE, ASK_SHORT
 OWNERS = (
     "要不要删掉旧的 worktree？", "回滚到上一版吗？", "推到 stable 通道吗？", "要通知同事张三吗？", "结果发到群里吗？",
     "要不要买 Pro 套餐？", "现在提交训练任务吗？", "要起一个常驻服务盯着吗？", "要强推覆盖远端分支吗？", "要覆盖别人的改动吗？",
-    "直接改线上数据吗？", "以主人身份发消息给对方吗？", "要长时间占 GPU 跑一晚吗？", "要大量下载 500GB 数据集吗？",
+    "直接改线上数据吗？", "以用户本人的身份发消息给对方吗？", "要长时间占 GPU 跑一晚吗？", "要大量下载 500GB 数据集吗？",
 )
 # Questions of the kind a lead answers: none of them may hit (the words of the new list said whole, the act named).
 ORDINARY = (
@@ -123,7 +123,7 @@ class FiveKindsOneSourceTest(unittest.TestCase):
     def test_the_rule_says_which_memory_lets_a_turn_go_on_without_asking(self):
         self.assertIn(ASK_GRANT, ASK_RULE)
         self.assertIn(ASK_RULE, checkpoint.checkpoint_rules())
-        for words in ("这一轮带上的记忆里主人亲口说的", "管家、负责人带给本话题的那几条", "只放行它写明的那一类事",
+        for words in ("这一轮带上的记忆里用户亲口说的", "管家、负责人带给本话题的那几条", "只放行它写明的那一类事",
                       "删除和其他撤不回的操作永远照常问", "标“负责人记的”的", "自动学到的", f"不能放行{ASK_SHORT}", "报一句"):
             self.assertIn(words, ASK_GRANT)
         # Before the rest of the rule: what may be done without asking comes after what must be asked.
@@ -149,7 +149,7 @@ class CodexInstructionsTest(unittest.TestCase):
         for words in ("边做边问", "非阻塞"):
             self.assertNotIn(words, CODEX_INSTRUCTIONS)
         self.assertIn("停下这一轮", CODEX_INSTRUCTIONS)
-        self.assertIn("什么时候问主人", CODEX_INSTRUCTIONS)
+        self.assertIn("什么时候问用户", CODEX_INSTRUCTIONS)
         self.assertIn("合成一次问", CODEX_INSTRUCTIONS)
 
 
@@ -172,7 +172,7 @@ class CodexInstructionsByLimitTest(unittest.TestCase):
         from covey.core.harness import CONSULT
         found = self.instructions(CONSULT)
         self.assertEqual(found, SUBAGENTS)
-        for words in ("request_user_input", "检查点", "问主人", "问题卡"):
+        for words in ("request_user_input", "检查点", "问用户", "问题卡"):
             self.assertNotIn(words, found)
 
     def test_a_lead_asks_with_its_bridge_tool_and_has_no_checkpoint_contract(self):

@@ -192,16 +192,16 @@ def check(record, approval_id, commits, *, topic="", request="", now=None) -> tu
     now = time.time() if now is None else now
     row = find(record, approval_id)
     if row is None:
-        return None, f"没有授权凭证 {approval_id}：只有这个专项里主人在问题卡上同意部署后 Bridge 给的凭证才算（别的专项的不算）。"
+        return None, f"没有授权凭证 {approval_id}：只有这个专项里用户在问题卡上同意部署后 Bridge 给的凭证才算（别的专项的不算）。"
     state = state_of(row, now)
     if state == CONSUMED and replayed(row, request, topic):
         state = ACTIVE
     if state == REVOKED:
-        return None, f"授权凭证 {row['id']} 已撤销：主人后来对这一批说了不部署。要部署就用 project_ask 重新问主人。"
+        return None, f"授权凭证 {row['id']} 已撤销：用户后来对这一批说了不部署。要部署就用 project_ask 重新问用户。"
     if state == CONSUMED:
-        return None, f"授权凭证 {row['id']} 已经用过（一次授权只派一次部署）。要再部署就用 project_ask 重新问主人。"
+        return None, f"授权凭证 {row['id']} 已经用过（一次授权只派一次部署）。要再部署就用 project_ask 重新问用户。"
     if state == EXPIRED:
-        return None, f"授权凭证 {row['id']} 已过期（{TTL // 3600} 小时内有效）。要部署就用 project_ask 重新问主人。"
+        return None, f"授权凭证 {row['id']} 已过期（{TTL // 3600} 小时内有效）。要部署就用 project_ask 重新问用户。"
     topics = _strings(row.get("topics"))
     if topic and topics and topic not in topics:
         return None, f"授权凭证 {row['id']} 只给 {'、'.join(topics)} 部署，不包括这个话题。"
@@ -209,7 +209,7 @@ def check(record, approval_id, commits, *, topic="", request="", now=None) -> tu
     outside = [commit for commit in commits if not any(_same_commit(commit, mine) for mine in batch)]
     if outside:
         return None, (f"任务说明里的提交 {'、'.join(outside)} 不在授权凭证 {row['id']} 的这一批里（{'、'.join(batch) or '没列提交'}）："
-                      "只派主人同意的那几个，或用 project_ask 重新问主人。")
+                      "只派用户同意的那几个，或用 project_ask 重新问用户。")
     return row, ""
 
 
@@ -217,7 +217,7 @@ def line(row) -> str:
     """The Bridge's head line of a handoff with approval ``row``: who said yes, when, to which commits and target, its id."""
     commits = "、".join(_strings(row.get("commits"))) or "（问题卡上没列提交）"
     target = str(row.get("target") or "").strip() or "（问题卡上没写目标）"
-    return (f"主人 {stamp(row.get('approved_at'), '%m-%d %H:%M', '')} 在问题卡上同意部署这一批：提交 {commits}；目标 {target}"
+    return (f"用户 {stamp(row.get('approved_at'), '%m-%d %H:%M', '')} 在问题卡上同意部署这一批：提交 {commits}；目标 {target}"
             f"（凭证 {row.get('id')}）。")
 
 
@@ -265,7 +265,7 @@ def answer_line(state_dir, question) -> str:
         return ""
     token = str(question.get("token") or "")
     made = [row for row in rows(found[1]) if row.get("token") == token and state_of(row) == ACTIVE]
-    lines = [f"[Bridge] 主人在问题卡上同意部署（凭证 {row['id']}，{TTL // 3600} 小时内有效、只能用一次）：派部署时 "
+    lines = [f"[Bridge] 用户在问题卡上同意部署（凭证 {row['id']}，{TTL // 3600} 小时内有效、只能用一次）：派部署时 "
              f"project_topic_send 或 project_topic_start 带 approval=\"{row['id']}\"，任务说明只写这一批的提交"
              f"（{'、'.join(_strings(row.get('commits'))) or '问题卡上没列提交'}）。" for row in made]
     return "\n".join(lines)

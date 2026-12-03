@@ -26,7 +26,7 @@ from covey.core.text import cut
 from covey.core.topics import move_topic_message, topic_label
 
 
-NO_CHAT = "还不知道主人和机器人的私聊（主人还没在私聊里发过消息），没有执行。"
+NO_CHAT = "还不知道用户和机器人的私聊（用户还没在私聊里发过消息），没有执行。"
 OFF_WORDS = "专项没有开（COVEY_PROJECTS）。"
 STATE_WORDS = {projects.ACTIVE: "在做", projects.PAUSED: "停住", projects.DONE: "做完", projects.CANCELLED: "已取消"}
 FOLDED_WORDS = "收起"  # A project paused for being idle (core/projects.py ``folded``): the state the butler hears.
@@ -62,7 +62,7 @@ def projects_list(env, request):
     waiting = []
     if project_proposals.enabled():
         waiting = project_proposals.waiting(state)  # As the 看板 lists them (app/panels/digest.py projects_view).
-    pending = ("；还有 " + str(len(waiting)) + " 个提议等主人定（在看板的专项区）：" + "、".join(
+    pending = ("；还有 " + str(len(waiting)) + " 个提议等用户定（在看板的专项区）：" + "、".join(
         f"「{cut(record.get('name'), 20)}」（{'、'.join(topic_label(state, topic) or topic[:6] for topic in record.get('topics') or ())}）"
         for record in waiting[:6])) if waiting else ""
     if not live and not ended:
@@ -126,12 +126,12 @@ def lead_prompt(name, text, owner, items=()) -> str:
     from covey.app.butler.butler_handoff import NOTE
     from covey.core.attachments import attachment_block
 
-    parts = [f"{NOTE} 主人在私聊里对专项「{name}」说了话，由管家转给你；这是主人触发的一轮，不是自动唤醒，你的回复会由 Bridge "
-             "发给主人，第一行写结论或去向；只是派活、给话题加话，就一个话题一行（交给谁、做什么、结果回到哪里）。按他的意思调整专项：开话题、给话题加话、记决定或改风格就用 project_* 工具。"
+    parts = [f"{NOTE} 用户在私聊里对专项「{name}」说了话，由管家转给你；这是用户触发的一轮，不是自动唤醒，你的回复会由 Bridge "
+             "发给用户，第一行写结论或去向；只是派活、给话题加话，就一个话题一行（交给谁、做什么、结果回到哪里）。按他的意思调整专项：开话题、给话题加话、记决定或改风格就用 project_* 工具。"
              "原话里如果还有别的事（别的专项、别的话题的），管家另有安排，你只管这个专项里说明的这一件。",
              "管家整理的说明：\n" + text]
     if owner.words:  # His words whole, as the butler read them: a forward's messages, the message he quoted (W0-3).
-        parts.append("主人原话：\n" + "\n".join("> " + line for line in owner.model_words.split("\n")))
+        parts.append("用户原话：\n" + "\n".join("> " + line for line in owner.model_words.split("\n")))
     if items:
         parts.append("\n".join(attachment_block(items)))
     return "\n\n".join(parts)
@@ -201,7 +201,7 @@ def _send(env, request, chat, state, text, path, token):
     items = butler_handoff.carry(chosen, owner.roots) if chosen else []
     sent = lead_prompt(name, text, owner, items)
     taken = (f"收进专项的话题：{'、'.join(joined)}（不打断它们）。" if joined else "") + (
-        f"没收进：{'；'.join(unjoined)}。把这些告诉主人。" if unjoined else "")
+        f"没收进：{'；'.join(unjoined)}。把这些告诉用户。" if unjoined else "")
     shown = butler_handoff.shown(owner, text, items)
     data = {"project_id": record["id"], "lead_topic_id": lead}
     # The butler's hand-on (WAVE12 C1): the owner's, with his message, when the butler turn answers one of his.
@@ -239,7 +239,7 @@ def _send(env, request, chat, state, text, path, token):
 
             project_loop.owner_turn(state, lead, chat, mid)
         relayed(state, record["id"], owner, mid, steer=False, log=env.runtime.log)
-    return done(path, note, reply(True, f"已转给专项「{name}」的负责人：它开了新的一轮，结果会由 Bridge 发给主人。{taken}",
+    return done(path, note, reply(True, f"已转给专项「{name}」的负责人：它开了新的一轮，结果会由 Bridge 发给用户。{taken}",
                                 **data, steered=False))
 
 
@@ -297,7 +297,7 @@ def take_topics(env, chat, record, raw) -> tuple:
     for topic in joins:
         label = topic_label(state, topic) or topic[:8]
         try:
-            join_topic(state, record["id"], topic, why="主人让管家收进来", by="butler", log=env.runtime.log)
+            join_topic(state, record["id"], topic, why="用户让管家收进来", by="butler", log=env.runtime.log)
         except (ValueError, KeyError) as exc:
             unjoined.append(f"{label}，{exc}")
             continue

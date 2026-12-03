@@ -48,7 +48,7 @@ def _why_not(entry, code, *, project) -> str:
     if entry.kind == "rule":
         return f"{named(entry, code)}：是规矩，话题每一轮本来就带"
     if entry.kind != "note":
-        return f"{named(entry, code)}：是主人答过的题，在办的话题 Bridge 自己会带"
+        return f"{named(entry, code)}：是用户答过的题，在办的话题 Bridge 自己会带"
     if entry.scope == "project" and project and entry.owner_key == project:
         pass
     elif entry.scope != "global":

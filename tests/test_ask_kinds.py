@@ -1,4 +1,4 @@
-"""照常要问主人的五类事 in one place (core/ask_kinds.py, WAVE12 C3): the names core/checkpoint.py gives every prompt are
+"""照常要问用户的五类事 in one place (core/ask_kinds.py, WAVE12 C3): the names core/checkpoint.py gives every prompt are
 its own, character for character; ``classify`` says what app/questions/question_dedup.py's five classes say; ``question_kind``
 lets a declared kind raise a question to the owner's and never lower one its words make his."""
 from __future__ import annotations
@@ -12,11 +12,11 @@ from support.source_imports import load_time_imports
 # What core/checkpoint.py wrote out before the five moved (b4d687c4): the prompts must not change by a character.
 SHORT_BEFORE = "部署、删除、花钱、对外发送、占机器"
 LONG_BEFORE = ("部署上线和发布、删除和其他撤不回的操作（覆盖别人的改动、改线上数据、强推）、花钱、"
-               "对外发送（以主人身份发消息、发到别人看得到的地方）、占机器（长时间占 GPU 或集群、起长期运行的服务、大量下载或写盘）")
+               "对外发送（以用户本人的身份发消息、发到别人看得到的地方）、占机器（长时间占 GPU 或集群、起长期运行的服务、大量下载或写盘）")
 TEXTS = (
     "部署到现网", "Proceed with deployment now?", "redeploy the service", "推 stable 通道", "release 一个新版本", "发版",
     "删除旧分支", "删掉 worktree", "rm -rf build", "git push --force", "drop table", "回滚到上一代", "覆盖别人的改动",
-    "买 Pro 套餐", "开通付费版", "预算多少", "通知同事一声", "以主人身份发消息", "发邮件给他", "群里说一下",
+    "买 Pro 套餐", "开通付费版", "预算多少", "通知同事一声", "以用户本人的身份发消息", "发邮件给他", "群里说一下",
     "申 8 卡跑 12 小时训练任务", "起常驻服务", "占用 GPU", "大量下载数据集", "长期运行的守护",
     "合进主干", "选哪个样张", "补一个测试", "选方案 A", "perform the form", "dropdown 的样式", "用 grep 查", "",
     "先删除旧分支再部署", "部署后通知同事",

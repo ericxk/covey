@@ -81,7 +81,7 @@ class SearchTest(Fixture, unittest.TestCase):
         self.assertRegex(text, r"#4 · [^\n]* · 结果里也有 · 结果：文档写好了：")
         # Written shortened: a partial match, in a later turn of a topic that had it.
         self.assertRegex(text, r"#5 · [^\n]* · 后续沿用（部分匹配） · 结果：流程文档（wiki WikiToke…）")
-        self.assertRegex(text, r"#6 · [^\n]* · 只是提到 · 主人的话：这是之前话题给的")
+        self.assertRegex(text, r"#6 · [^\n]* · 只是提到 · 用户的话：这是之前话题给的")
         self.assertNotIn("没找到", text)  # The butler's turn.
         self.assertNotIn("d4" * 16, text)
         # Ranked: #1 and #4 score alike, the older first; then T3's mention, then #5 (listed with T2).
@@ -164,7 +164,7 @@ class SearchTest(Fixture, unittest.TestCase):
 
     def test_the_answers_a_checkpoint_keeps_are_the_owners_words(self):
         self.topic("a1" * 16, 1, "t", ("x", "y", {"saved_user_answers": {"answers": {"a": [LINK]}}}, "done"))
-        self.assertRegex(self.call("topics_search", clues=[LINK])["text"], r"#1 · [^\n]* · 只是提到 · 检查点主人的回答：")
+        self.assertRegex(self.call("topics_search", clues=[LINK])["text"], r"#1 · [^\n]* · 只是提到 · 检查点用户的回答：")
 
 
 class WarmTest(Fixture, unittest.TestCase):
@@ -203,14 +203,14 @@ class TopicReadJobTest(Fixture, unittest.TestCase):
                    ("第二轮", "长" * 2000, {"artifacts": [f"/absolute/{i}.md" for i in range(7)], "phase": "写完"}, "done"),
                    ("第三轮", "新", None, "done"))
         text = self.call("topic_read", topic="T2", job="#2")["text"]
-        self.assertIn("主人：第二轮", text)
+        self.assertIn("用户：第二轮", text)
         self.assertNotIn("第一轮", text)
         self.assertNotIn("第三轮", text)
         self.assertIn("长" * 2000, text)  # More of the result than the last turns get.
         self.assertIn("检查点产物（共 7 个）：/absolute/0.md；/absolute/1.md；/absolute/2.md；/absolute/3.md；/absolute/4.md\n",
                       text + "\n")
         both = self.call("topic_read", topic="T2", job="2", turns=2)["text"]
-        self.assertIn("主人：第一轮", both)
+        self.assertIn("用户：第一轮", both)
         self.assertNotIn("第三轮", both)
         self.assertIn("长" * 500 + "…", self.call("topic_read", topic="T2", turns=2)["text"])
         with self.assertRaisesRegex(ValueError, "没有 #9 这一轮；它的轮次是 #1 到 #3"):

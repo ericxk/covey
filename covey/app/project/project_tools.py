@@ -109,12 +109,12 @@ NOTE_PLACE = "写 project_note（专项卡上的进展）；记忆里只放长�
 REMEMBER_KINDS = "kind 要是 rule 或 note（rule 规矩：以后照做的；note 资料：供参考的事实、联系人、做法）。"
 REVISE_ACTIONS = ("update", "supersede", "retire")
 ACTED_KEPT = 40  # The record's ``acted`` rows kept: one a lead turn that handed out, stopped or answered.
-TRIAGE_OFF = "问题分流没有开：负责人不能替主人答题，也不能转交问题；话题里的问题会直接问主人。"
+TRIAGE_OFF = "问题分流没有开：负责人不能替用户答题，也不能转交问题；话题里的问题会直接问用户。"
 CHECKLIST_OFF = "协作没有开（COVEY_COLLAB）：没有目标检查表，收尾照原来的规则。"
 BRIEF_OFF = "协作没有开（COVEY_COLLAB）：没有简报，不能带 background、action、item。"
 FINISH_NEXT = ("现在不能收尾。先安排补齐：project_topic_send 让原话题返工，或 project_topic_start 开新话题；核对过证据再用 project_checklist "
-               "把那一条标 done（写 evidence）；主人说不要了的标 dropped，gap 写主人怎么说的，evidence 写他的依据（msg:<消息 id> 或 "
-               "ask:<问题 token>）；协作缺口处理完用 close_gaps 写怎么处理的。要主人定范围或取舍的，合成一个问题用 project_ask 问他。")
+               "把那一条标 done（写 evidence）；用户说不要了的标 dropped，gap 写用户怎么说的，evidence 写他的依据（msg:<消息 id> 或 "
+               "ask:<问题 token>）；协作缺口处理完用 close_gaps 写怎么处理的。要用户定范围或取舍的，合成一个问题用 project_ask 问他。")
 HANDED = ("start", "send")  # What of ``acted`` is the lead handing out work (``finish_gate``); a stop, an answer or a question is not.
 
 
@@ -136,11 +136,11 @@ def lead(env, request) -> tuple:
 
 
 STATE_NAMES = {projects.PAUSED: "停住", projects.DONE: "做完（已收尾）", projects.CANCELLED: "已取消"}
-DONE_NEXT = ("主人对专项说一句话（负责人话题里、管家转来、网页上）专项就会自动重开；他在专项的某个话题里说话不会重开专项。"
-             "告诉主人这一点和你打算怎么做，不要说做不了。")
-OWNER_FIRST = ("这个专项是整理专项时把已有的话题收进来建的，建好后主人还没对你说过话、你也还没开过或派过话题："
-               "收进来的话题做完不等于专项完成，现在不能收尾。用 project_ask 说清每个话题做到哪、还剩什么、问主人下一步，"
-               "然后结束这一轮，等主人下一步；主人在负责人话题里（或经管家转给你）说过话、或你用 project_topic_start、"
+DONE_NEXT = ("用户对专项说一句话（负责人话题里、管家转来、网页上）专项就会自动重开；他在专项的某个话题里说话不会重开专项。"
+             "告诉用户这一点和你打算怎么做，不要说做不了。")
+OWNER_FIRST = ("这个专项是整理专项时把已有的话题收进来建的，建好后用户还没对你说过话、你也还没开过或派过话题："
+               "收进来的话题做完不等于专项完成，现在不能收尾。用 project_ask 说清每个话题做到哪、还剩什么、问用户下一步，"
+               "然后结束这一轮，等用户下一步；用户在负责人话题里（或经管家转给你）说过话、或你用 project_topic_start、"
                "project_topic_send 派过活之后才能 project_finish。")
 
 
@@ -151,7 +151,7 @@ def ended_words(record, what) -> str:
     if state == projects.DONE:
         return words + DONE_NEXT
     if state == projects.PAUSED:
-        return words + "主人在专项里说话或在停住卡上点继续，专项就会重新开始。"
+        return words + "用户在专项里说话或在停住卡上点继续，专项就会重新开始。"
     return words
 
 
@@ -280,7 +280,7 @@ def approved(env, pid, record, request, topic, words) -> tuple:
 
 def spoke_note(record, row) -> str:
     """The reminder when the owner spoke in the project after he approved ``row`` (it does not refuse)."""
-    return (" 注意：主人在同意之后又在专项里说过话，确认他没改口再派。" if row is not None and project_approvals.spoke_since(record, row)
+    return (" 注意：用户在同意之后又在专项里说过话，确认他没改口再派。" if row is not None and project_approvals.spoke_since(record, row)
             else "")
 
 
@@ -389,9 +389,9 @@ def project_topic_send(env, request):
 
 # T990: the owner stopped a topic himself, and its lead handed it the next turn as if nothing had happened (AgentDock keeps a
 # stop of the user's apart, and its main session never starts such a one again).
-OWNER_STOPPED = ("没有发给 {label}：它最近的任务（#{job}）是主人亲手停的，负责人不能自己叫醒它。要它接着做，先用 project_ask 问主人"
-                 "（写明为什么要接着做、接着做什么）；主人答了以后，在他的回答续接的那一轮里再用 project_topic_send。")
-OWNER_LET_GO = " 它最近的任务是主人亲手停的，这次是按主人的话接着做；回复里说清是哪句话让它接着做的。"
+OWNER_STOPPED = ("没有发给 {label}：它最近的任务（#{job}）是用户亲手停的，负责人不能自己叫醒它。要它接着做，先用 project_ask 问用户"
+                 "（写明为什么要接着做、接着做什么）；用户答了以后，在他的回答续接的那一轮里再用 project_topic_send。")
+OWNER_LET_GO = " 它最近的任务是用户亲手停的，这次是按用户的话接着做；回复里说清是哪句话让它接着做的。"
 
 
 def owner_in(state, job_key) -> bool:
@@ -439,7 +439,7 @@ def files_left(env, request, how) -> str:
     from covey.app.butler.butler_handoff import asked, summary
 
     found = asked(env.state_dir, request.job_key).attachments
-    return f" 主人这一轮的附件（{summary(found)}）没有转给它；要它看，{how}（如 [\"图片 1\"]）。" if found else ""
+    return f" 用户这一轮的附件（{summary(found)}）没有转给它；要它看，{how}（如 [\"图片 1\"]）。" if found else ""
 
 
 def spent_quota(env, topic, data) -> str:
@@ -463,10 +463,10 @@ def take_in(env, chat, pid, topic, text) -> str:
     label = topic_label(state, topic) or topic[:8]
     joins, refused = wanted_topics(env, chat, [topic])
     if refused or joins != [topic]:
-        why = refused[0]["why"] if refused else "不是主人私聊里的普通话题"
+        why = refused[0]["why"] if refused else "不是用户私聊里的普通话题"
         return f"{label} {why}，不能从这里给它加话。"
     if proposals.never_auto(state, topic):
-        return f"{label} 被主人移出过专项，不能从这里收进来；要它做事，请主人自己决定。"
+        return f"{label} 被用户移出过专项，不能从这里收进来；要它做事，请用户自己决定。"
     try:
         join_topic(state, pid, topic, why=f"负责人给它加话：{' '.join(str(text or '').split())[:60]}", by="lead", log=env.runtime.log)
     except (ValueError, KeyError) as exc:
@@ -477,7 +477,7 @@ def take_in(env, chat, pid, topic, text) -> str:
     return ""
 
 
-STOP_NOTE = "负责人按主人的意思停了这个话题"
+STOP_NOTE = "负责人按用户的意思停了这个话题"
 
 
 def stop_topic(env, app, ctx, chat, request, *, by, reason, note) -> tuple:
@@ -552,7 +552,7 @@ def project_topic_stop(env, request):
     stopped, retired, launches, later = stop_topic(env, app, ctx, chat, request, by="lead", reason="lead_stop", note=STOP_NOTE)
     acted(env, pid, request, "stop")
     cards = (f"，没开工的启动卡收掉 {launches} 张" if launches else "") + (f"，排着的自动重试取消 {later} 个" if later else "")
-    return reply(True, f"已停掉 {label}：请 {stopped} 个任务停下（在跑的命令可能要过一会儿才停），等主人回答的问题已收掉{cards}；"
+    return reply(True, f"已停掉 {label}：请 {stopped} 个任务停下（在跑的命令可能要过一会儿才停），等用户回答的问题已收掉{cards}；"
                  "它仍记在专项里、算结束。要接着做，用 project_topic_send。", stopped=stopped, retired=retired, launches=launches,
                  later=later, topic_id=topic)
 
@@ -581,8 +581,8 @@ def project_note(env, request):
             rows.append(row)
             del rows[:-kept]
     projects.update(env.state_dir, pid, change)
-    shown = ("，Bridge 会按风格把这句原文发给主人" if project_lead.reportable(record.get("style"), kind)
-             else "，按风格不会打扰主人") if report else ""
+    shown = ("，Bridge 会按风格把这句原文发给用户" if project_lead.reportable(record.get("style"), kind)
+             else "，按风格不会打扰用户") if report else ""
     return reply(True, f"已记在专项卡上{shown}" + ("；也记进了决定日志" if decision else "") + "。", id=item["id"], report=report)
 
 
@@ -656,7 +656,7 @@ def project_ask(env, request):
     the card is made at its end (app/turns/runs.py). Nothing is sent from here."""
     pid, record = lead(env, request)
     if record.get("state") not in (projects.ACTIVE, projects.PAUSED):
-        raise ValueError(ended_words(record, "问主人"))  # Its card would wait on a project that is over (app/project/project_end.py).
+        raise ValueError(ended_words(record, "问用户"))  # Its card would wait on a project that is over (app/project/project_end.py).
     raw = request.args.get("questions")
     if not isinstance(raw, list) or not raw:
         raise ValueError("questions 不能为空：至少一题")
@@ -677,15 +677,15 @@ def project_ask(env, request):
         if len(questions) > ASK_MAX:
             ids = "、".join(q["id"] for q in merged(older, current))
             raise ValueError(f"连同还没答的（{ids}）一共 {len(questions)} 题，超过 {ASK_MAX} 题：先精简，"
-                             "或用同一个 id 改写旧题；主人已在别处定了、或已经过时的旧卡，先用 project_ask_close 收掉")
+                             "或用同一个 id 改写旧题；用户已在别处定了、或已经过时的旧卡，先用 project_ask_close 收掉")
         question = summary or (cp.get("question") if current else "") or questions[0]["question"]
         cp.update(requires_user=True, origin=ASK_ORIGIN, questions=questions, question=question)
         write_private_text(path, json.dumps(cp, ensure_ascii=False))
     acted(env, pid, request, "ask")
     kept = [q["id"] for q in older if q["id"] in {question["id"] for question in questions}]
-    return reply(True, f"已记下 {len(questions)} 题，这一轮结束时 Bridge 发问题卡给主人（任何汇报风格都发，进“等你”）"
+    return reply(True, f"已记下 {len(questions)} 题，这一轮结束时 Bridge 发问题卡给用户（任何汇报风格都发，进“等你”）"
                  + (f"；还没答的 {'、'.join(kept)} 并进了这张卡，旧卡会收起" if kept else "")
-                 + "。不用在回复里再问一遍；主人答了会接着叫你。", questions=[q["id"] for q in questions])
+                 + "。不用在回复里再问一遍；用户答了会接着叫你。", questions=[q["id"] for q in questions])
 
 def project_ask_close(env, request):
     """Close a card of the lead's own project_ask the owner settled elsewhere (his private chat through the butler, the page,
@@ -698,7 +698,7 @@ def project_ask_close(env, request):
     why = text_of(request.args, "reason", limit=120)
     opened = project_end.lead_asks(env.state_dir, record)
     if not opened:
-        return reply(True, "你没有还在等主人回答的问题卡，没有要收的。", closed=0)
+        return reply(True, "你没有还在等用户回答的问题卡，没有要收的。", closed=0)
     token = str(request.args.get("token") or "").strip().removeprefix("ask:").strip()
     if token:
         target = next((row for row in opened if row.get("token") == token), None)
@@ -718,8 +718,8 @@ def project_ask_close(env, request):
     if not closed:
         return reply(False, f"问题卡 {target['token']} 刚被回答或收起了，没有改。", closed=0)
     acted(env, pid, request, "close_ask")
-    return reply(True, f"已收起问题卡 {target['token']}（{len(target.get('questions') or ())} 题），它不在主人的“等你”里了；"
-                 "这不算主人的回答，也不算同意或授权：还要他定的，用 project_ask 再问。", closed=1, token=target["token"])
+    return reply(True, f"已收起问题卡 {target['token']}（{len(target.get('questions') or ())} 题），它不在用户的“等你”里了；"
+                 "这不算用户的回答，也不算同意或授权：还要他定的，用 project_ask 再问。", closed=1, token=target["token"])
 
 
 def project_goal(env, request):
@@ -758,7 +758,7 @@ def project_remember(env, request):
     state = Path(env.state_dir)
     legacy = "constraint" if kind == "rule" else "fact"
     if any(row["kind"] == legacy and row["text"] == text for row in project_memory.tombstones(state, record)):
-        raise ValueError("主人删掉过这条专项记忆，不再记回去。")
+        raise ValueError("用户删掉过这条专项记忆，不再记回去。")
     if SNAPSHOT.search(text):
         raise ValueError(snapshot_refused())
     return remember_new(state, pid, kind, text, request)
@@ -837,13 +837,13 @@ def revise_refusal(action, entry, other=None) -> str:
     if facts["asserted_by"] != turn_source.PARTY_OWNER:
         return ""
     if facts["layer"] == memory.RULE or entry["kind"] == "constraint":
-        return "这是主人定的规矩（或他明确留下的限制），负责人不能改、替代或作废；要改请问主人，由主人自己在专项卡上改。"
+        return "这是用户定的规矩（或他明确留下的限制），负责人不能改、替代或作废；要改请问用户，由用户自己在专项卡上改。"
     if action == "retire":
         return ""
     if action == "update":
-        return "这是主人的决定，不能改正文；办完了用 retire 收进历史，主人有了新的答复就用 supersede（by 写那条新答复的 id）。"
+        return "这是用户的决定，不能改正文；办完了用 retire 收进历史，用户有了新的答复就用 supersede（by 写那条新答复的 id）。"
     newer = other is not None and memory.describe(other)["asserted_by"] == turn_source.PARTY_OWNER and other.get("at", 0) > entry.get("at", 0)
-    return "" if newer else "这是主人的决定，只能被主人更新的答复替代：by 写那条新答复的 id；负责人自己写的新条不行，请问主人。"
+    return "" if newer else "这是用户的决定，只能被用户更新的答复替代：by 写那条新答复的 id；负责人自己写的新条不行，请问用户。"
 
 
 def memory_key(state, pid, given) -> tuple:
@@ -873,7 +873,7 @@ def revise_decision(state, action, entry, args, origin):
     because = {"job": origin.get("job", "")}
     if action == "update":
         if not mine:
-            raise ValueError("这是主人的决定，不能改正文；办完了用 retire 收进历史，主人有了新的答复就用 supersede（by 写那条新答复的短码）。")
+            raise ValueError("这是用户的决定，不能改正文；办完了用 retire 收进历史，用户有了新的答复就用 supersede（by 写那条新答复的短码）。")
         text = " ".join(str(args.get("text") or "").split())[:memstore.DECISION_CHARS]
         made = memstore.edit(state, entry.ref, text=text or None, who="lead", because=because)
         return reply(True, f"已改专项记忆：{made.text}。", id=made.code)
@@ -882,9 +882,9 @@ def revise_decision(state, action, entry, args, origin):
         return reply(True, f"已把这条专项记忆收进历史，不再每轮带上，仍可查：{made.text}", id=made.code)
     other = memstore.find(state, str(args.get("by") or "").strip()) if args.get("by") else None
     if other is None or other.ref == entry.ref or other.owner_key != entry.owner_key:
-        raise ValueError("决定只能被同一专项里已有的一条替代：by 写那一条的短码" + ("" if mine else "，而且要是主人更新的答复"))
+        raise ValueError("决定只能被同一专项里已有的一条替代：by 写那一条的短码" + ("" if mine else "，而且要是用户更新的答复"))
     if not mine and (other.said != "owner" or other.at <= entry.at):
-        raise ValueError("这是主人的决定，只能被主人更新的答复替代：by 写那条新答复的短码；负责人自己写的新条不行，请问主人。")
+        raise ValueError("这是用户的决定，只能被用户更新的答复替代：by 写那条新答复的短码；负责人自己写的新条不行，请问用户。")
     old = memstore.supersede(state, entry.ref, other.ref, who="lead", because=because)
     return reply(True, f"已用「{other.title}」替代「{old.title}」；旧的收进历史，不再每轮带上，仍可查。", id=other.code,
                  old=old.code, new=False)
@@ -968,7 +968,7 @@ def project_finish(env, request):
     summary = " ".join(written.split())
     live = project_lead.live_members(env.state_dir, record)
     if live:
-        return reply(False, f"还有话题在做或等主人（{'、'.join(live)}），不能收尾：等它们结束，或先处理掉。", live=live)
+        return reply(False, f"还有话题在做或等用户（{'、'.join(live)}），不能收尾：等它们结束，或先处理掉。", live=live)
     unmet, items, gaps = checklist_gate(env.state_dir, record)
     if unmet:
         return reply(False, unmet, gate="checklist", unmet=items, gaps=gaps)
@@ -985,9 +985,9 @@ def project_finish(env, request):
                                  spare=request.job_key, log=getattr(getattr(env, "runtime", None), "log", None))
     dropped = [entry for entry in checklist.items(record) if entry["state"] == checklist.DROPPED] \
         if turn_source.enabled() else []
-    told = ("；目标检查表里主人说不做的：" + "；".join(f"{entry['id']}「{cut(entry['criterion'], 40)}」（{cut(entry['gap'], 40)}）"
+    told = ("；目标检查表里用户说不做的：" + "；".join(f"{entry['id']}「{cut(entry['criterion'], 40)}」（{cut(entry['gap'], 40)}）"
                                               for entry in dropped) + "，汇报里写明") if dropped else ""
-    closed = f"；你问主人还没答的 {len(retired)} 张问题卡已收起" if retired else ""
+    closed = f"；你问用户还没答的 {len(retired)} 张问题卡已收起" if retired else ""
     return reply(True, f"专项已记为完成：{summary}{told}{closed}", state=projects.DONE)
 
 
@@ -1062,7 +1062,7 @@ def dropped_bases(env, record, rows) -> tuple:
 # An item that turned the owner's in this call (core/project_checklist.py waiting_since): the 看板, 手上的事, 早晚汇总 and the web
 # page count 要你处理 from one ledger of cards (docs/ui.md U12), which an item of the checklist is not in. Unasked, the owner
 # never sees it and the project stands still (T961: one waited 41 hours with no topic running, T971).
-OWNER_ASK = ("{ids} 的下一步在主人手上，但看板、飞书和网页的“要你处理”只数问题卡：这一轮就用 project_ask 问他，"
+OWNER_ASK = ("{ids} 的下一步在用户手上，但看板、飞书和网页的“要你处理”只数问题卡：这一轮就用 project_ask 问他，"
              "说清要他做的那一件事（能在卡上答就让他在卡上答），不然他看不到、专项会一直停在这里。")
 
 
@@ -1103,7 +1103,7 @@ def project_checklist(env, request):
         try:
             record = projects.update(state, pid, change)
         except ValueError as exc:
-            told = (f"；这些依据 Bridge 核对不上（不是主人在这个专项里说的话或他本人答过的题）：{'、'.join(unproven)}"
+            told = (f"；这些依据 Bridge 核对不上（不是用户在这个专项里说的话或他本人答过的题）：{'、'.join(unproven)}"
                     if unproven else "")
             return reply(False, f"{what}没有改：{exc}{told}")
     else:
@@ -1144,7 +1144,7 @@ def project_answer(env, request):
     pid, record = lead(env, request)
     if not triage.enabled():
         return reply(False, TRIAGE_OFF)
-    active(record, "替主人答题")
+    active(record, "替用户答题")
     try:
         app, ctx, chat = held_topic(env, request, record)
     except ValueError as exc:
@@ -1152,7 +1152,7 @@ def project_answer(env, request):
     try:
         found = triage_flow.grounds(env, record, request.args.get("evidence"), asked=triage_flow.held_words(env, ctx.topic_id))
     except ValueError as exc:
-        return reply(False, f"没有替主人答：{exc}", refused="evidence")
+        return reply(False, f"没有替用户答：{exc}", refused="evidence")
     try:
         done = triage_flow.answer(env, app, ctx, chat, record, request.args.get("answers"), f"lead-{request.id}", found)
     except ValueError as exc:
@@ -1162,8 +1162,8 @@ def project_answer(env, request):
         return reply(False, f"{done['label']} 的回答已保存，但送达状态未确认：先用 topic_read 核对，别再答一次。", status="uncertain")
     if done["status"] == "pending":
         return reply(True, f"已把回答交给 {done['label']} 的任务进程：{done['line']}。它还没确认收到；"
-                     f"{triage.ANSWERING} 秒内没送到，问题会转给主人（专项卡的分流记录会写）。先别再答一次。", status="pending")
-    return reply(True, f"已替主人答了 {done['line']}（话题照常往下做，记在专项卡的分流记录里，主人不同意会在那个话题里直接说）。",
+                     f"{triage.ANSWERING} 秒内没送到，问题会转给用户（专项卡的分流记录会写）。先别再答一次。", status="pending")
+    return reply(True, f"已替用户答了 {done['line']}（话题照常往下做，记在专项卡的分流记录里，用户不同意会在那个话题里直接说）。",
                  status=done["status"])
 
 
@@ -1183,11 +1183,11 @@ def project_escalate(env, request):
         return reply(False, str(exc))
     rows = triage_flow.held_questions(env.state_dir, {ctx.topic_id})
     if not rows:
-        return reply(False, "这个话题现在没有交给你的问题（可能已经转给主人，或超过 3 分钟了）。")
+        return reply(False, "这个话题现在没有交给你的问题（可能已经转给用户，或超过 3 分钟了）。")
     sent = [triage_flow.escalate(env, row, why, by="lead", **extra) for _, row in rows]
     acted(env, pid, request, "escalate")
     label = topic_label(Path(env.state_dir), ctx.topic_id) or ctx.topic_id[:8]
-    return reply(True, f"已转给主人：{label} 的问题卡" + ("已发出。" if all(sent) else "还没发出去，系统会请主人重新投递。"), sent=all(sent))
+    return reply(True, f"已转给用户：{label} 的问题卡" + ("已发出。" if all(sent) else "还没发出去，系统会请用户重新投递。"), sent=all(sent))
 
 
 TOOLS = {"project_topic_start": project_topic_start, "project_topic_send": project_topic_send,
@@ -1202,8 +1202,8 @@ TOOLS = {"project_topic_start": project_topic_start, "project_topic_send": proje
 # 话题优先 (COVEY_TOPIC_FIRST=1, core/topic_first.py): a lead that finds one line only hands its project back as an ordinary topic.
 DOWNGRADE_MAX = 1  # Topics a project may have (its threads and the one it grew from) when its lead downgrades it.
 DOWNGRADE_WHY = 200
-DOWNGRADE_OFF = "话题优先没有开（COVEY_TOPIC_FIRST）：负责人不能自己把专项降为普通话题；要降，请主人在专项卡上点「不要专项」。"
-DOWNGRADE_NO_CARD = "专项卡还没发出来，Bridge 找不到这个专项的负责人话题，没有降：先照常推进，或请主人在专项卡上点「不要专项」。"
+DOWNGRADE_OFF = "话题优先没有开（COVEY_TOPIC_FIRST）：负责人不能自己把专项降为普通话题；要降，请用户在专项卡上点「不要专项」。"
+DOWNGRADE_NO_CARD = "专项卡还没发出来，Bridge 找不到这个专项的负责人话题，没有降：先照常推进，或请用户在专项卡上点「不要专项」。"
 
 
 def project_downgrade(env, request):
@@ -1246,18 +1246,18 @@ def project_downgrade(env, request):
     if log is not None:
         log(f"project downgraded by its lead project={pid[:8]} topics={len(topics)} job={request.job_key[-12:]}")
     if labels:
-        nxt = (f"{labels[0]} 现在是普通话题，自己做完；你在主人在场的一轮里开它、给它加话的，它的结论照常直接发给主人。"
-               f"回复里一句话告诉主人降了、{labels[0]} 接着做，然后结束这一轮。")
+        nxt = (f"{labels[0]} 现在是普通话题，自己做完；你在用户在场的一轮里开它、给它加话的，它的结论照常直接发给用户。"
+               f"回复里一句话告诉用户降了、{labels[0]} 接着做，然后结束这一轮。")
     else:
-        nxt = "它没有话题，这件事还没交给任何话题：回复里告诉主人，请他对管家说一句由管家开普通话题，然后结束这一轮。"
+        nxt = "它没有话题，这件事还没交给任何话题：回复里告诉用户，请他对管家说一句由管家开普通话题，然后结束这一轮。"
     return reply(True, "专项已降为普通话题，专项卡缩成一行，之后不会再叫醒你。" + nxt, topics=labels, said=said)
 
 
 TOOLS["project_downgrade"] = project_downgrade
 # A wake-up turn the owner is not in (app/project/project_loop.py WAKE_TEXT): a downgrade there would leave its topic's conclusions
 # nowhere he looks (no relay target), so the lead tells him instead, in a report no style keeps back.
-DOWNGRADE_AWAY = ("叫醒你的这一轮主人不在场，没有降级：降了以后这个话题的结论没有地方发给主人。用 project_note（kind 写 milestone、"
-                  "report 为 true）告诉主人这件事只有一条线、建议降为普通话题，主人点专项卡上的「不要专项」就降；或者等主人在场的那一轮再降。")
+DOWNGRADE_AWAY = ("叫醒你的这一轮用户不在场，没有降级：降了以后这个话题的结论没有地方发给用户。用 project_note（kind 写 milestone、"
+                  "report 为 true）告诉用户这件事只有一条线、建议降为普通话题，用户点专项卡上的「不要专项」就降；或者等用户在场的那一轮再降。")
 
 
 def owner_there(state_dir, job_key) -> bool:

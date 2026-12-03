@@ -600,8 +600,8 @@ OWNER_PARTY = "owner"  # core/turn_source.py PARTY_OWNER: a question record's ``
 SKIPPED_START = "用户选择不回答此题"  # How app/answers.py SKIPPED begins: a question left unanswered.
 QUESTION_TOKEN = re.compile(r"[0-9a-f]{16}\Z")
 QUESTION_ENTRY = re.compile(r"([0-9a-f]{16})-([0-9]{1,3})\Z")
-ASK_FIRST = ("这条命令要先问主人（{what}）：先用问题卡问主人，检查点写 requires_user 和 questions，这道题给一个 id，写清要在 "
-             "{alias} 上做什么；主人同意后带 --approved <那道题的 id> 重跑：covey device {op} {alias} --approved <id> …")
+ASK_FIRST = ("这条命令要先问用户（{what}）：先用问题卡问用户，检查点写 requires_user 和 questions，这道题给一个 id，写清要在 "
+             "{alias} 上做什么；用户同意后带 --approved <那道题的 id> 重跑：covey device {op} {alias} --approved <id> …")
 APPROVAL_SAID = 120  # Characters of the owner's answer an audit line keeps.
 
 
@@ -628,7 +628,7 @@ def _approval_records(turn: Turn, given, token) -> list:
     records = [record for _, record in JsonDirectoryStore(folder).query(topic_id=turn.topic)
                if any(isinstance(q, dict) and str(q.get("id") or "") == given for q in record.get("questions") or ())]
     if not records:
-        raise Refused(f"本话题里没有 id 是「{given}」的问题：--approved 写本话题问题卡里那道题的 id，等主人答了再用")
+        raise Refused(f"本话题里没有 id 是「{given}」的问题：--approved 写本话题问题卡里那道题的 id，等用户答了再用")
     return sorted(records, key=lambda item: float(item.get("answered_at") or item.get("created_at") or 0), reverse=True)
 
 
@@ -643,7 +643,7 @@ def approval(turn: Turn, given) -> dict:
     the check is of where the answer came from as the Bridge recorded it, not of a secret."""
     given = str(given or "").strip()
     if turn.task_dir is None or not turn.topic:
-        raise Refused("不在话题的任务里，核对不了主人的回答；要在设备上做这件事，请主人自己 ssh 过去")
+        raise Refused("不在话题的任务里，核对不了用户的回答；要在设备上做这件事，请用户自己 ssh 过去")
     entry = QUESTION_ENTRY.fullmatch(given)
     token = entry.group(1) if entry else given if QUESTION_TOKEN.fullmatch(given) else ""
     why = ""
@@ -656,12 +656,12 @@ def approval(turn: Turn, given) -> dict:
             chosen = [(n, q) for n, q in enumerate(questions, 1) if token or str(q.get("id") or "") == given]
         by = record.get("answer_by") if isinstance(record.get("answer_by"), dict) else {}
         if record.get("status") != "answered":
-            why = why or f"「{given}」主人还没答（问题现在是 {record.get('status') or '未知'}），不能放行"
+            why = why or f"「{given}」用户还没答（问题现在是 {record.get('status') or '未知'}），不能放行"
         elif by.get("party") != OWNER_PARTY:
-            who = {"butler": "管家", "lead": "负责人"}.get(str(by.get("party") or ""), "不是主人的人")
-            why = why or f"「{given}」不是主人本人答的（{who}答的），不能放行；要主人自己答"
+            who = {"butler": "管家", "lead": "负责人"}.get(str(by.get("party") or ""), "不是用户的人")
+            why = why or f"「{given}」不是用户本人答的（{who}答的），不能放行；要用户自己答"
         elif record.get("response_kind") in ("feedback", "set_aside"):
-            why = why or f"主人没有答「{given}」（只写了补充说明或点了不处理），不能放行"
+            why = why or f"用户没有答「{given}」（只写了补充说明或点了不处理），不能放行"
         else:
             for index, question in chosen:
                 words = _answered(record, question)
@@ -670,8 +670,8 @@ def approval(turn: Turn, given) -> dict:
                             "id": str(question.get("id") or ""), "answered_at": record.get("answered_at"),
                             "channel": str(by.get("channel") or ""),
                             "said": redact(" / ".join(words))[:APPROVAL_SAID]}
-            why = why or f"主人没有答「{given}」这道题（选了不回答），不能放行"
-    raise Refused(why or f"答案号 {given} 对不上本话题里主人答过的问题")
+            why = why or f"用户没有答「{given}」这道题（选了不回答），不能放行"
+    raise Refused(why or f"答案号 {given} 对不上本话题里用户答过的问题")
 
 
 # ---------------------------------------------------------------- the audit (G6)
@@ -797,7 +797,7 @@ class Channel:
             try:
                 return {**approval(self.turn, given), "danger": what}
             except Refused as exc:
-                reason = f"这条命令要先问主人（{what}），--approved {str(given)[:40]} 没通过：{exc}"
+                reason = f"这条命令要先问用户（{what}），--approved {str(given)[:40]} 没通过：{exc}"
         self.refused(alias, op, reason, command=shown(argv), danger=what,
                      **({"approved": str(given)[:80]} if given else {}))
         raise Refused(reason)
@@ -1202,7 +1202,7 @@ def trace_text(rows, limit=12) -> str:
         elif op == "job start":
             tail = f"，任务号 {row.get('job')}"
         if isinstance(row.get("approved"), dict):
-            tail += f"，主人已同意（{row['approved'].get('answer')}）"  # G4
+            tail += f"，用户已同意（{row['approved'].get('answer')}）"  # G4
         seconds = f"（{row['seconds']:g} 秒）" if isinstance(row.get("seconds"), (int, float)) else ""
         lines.append(f"{alias}：{op} `{what}`{tail}{seconds}" if what else f"{alias}：{op}{tail}{seconds}")
     more = len(lines) - limit

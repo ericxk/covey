@@ -81,26 +81,26 @@ PENDING = (collab.CHECKING, collab.QUEUED, collab.TAKEN)
 ENDED_WELL = ("done", "waiting_user")
 
 # Put after the checkpoint file in the owner's own turn of a topic that may ask (``turn_note``).
-RULE = ("请别的话题帮忙：主人要你问问别的话题（他点了 T 号），或你需要另一个话题自己会话里的结论时，在检查点写 "
-        "collab_ask：[{\"to\":\"T5\",\"question\":\"要它回答什么，背景写清楚\"}]（主人点名的最多 3 位，没点名的最多 2 位），"
+RULE = ("请别的话题帮忙：用户要你问问别的话题（他点了 T 号），或你需要另一个话题自己会话里的结论时，在检查点写 "
+        "collab_ask：[{\"to\":\"T5\",\"question\":\"要它回答什么，背景写清楚\"}]（用户点名的最多 3 位，没点名的最多 2 位），"
         "回复里说去问了谁。本轮结束后 Bridge 让对方只读地回答（在它会话的只读分叉里，或读它的话题记录和会话轨迹；"
-        "它的会话和手上的事都不动），答复齐了你接着做、把结论交给主人，写明哪些来自谁。能自己查到的不要问。"
-        "问不了的：代答话题、已下线的、在别的设备上跑的、别的专项的（主人没点名时）、所用 Harness 不支持只读咨询的；"
+        "它的会话和手上的事都不动），答复齐了你接着做、把结论交给用户，写明哪些来自谁。能自己查到的不要问。"
+        "问不了的：代答话题、已下线的、在别的设备上跑的、别的专项的（用户没点名时）、所用 Harness 不支持只读咨询的；"
         "要问的都问不了时 Bridge 不发起，只在话题里说一句，也不会叫你接着做，所以回复里先把自己查得到的写全，"
         "不要只留一句“等答复”。")
-REPLY_HEAD = ("[Bridge 协作答复] 你在任务 #{job} 里请别的参与者协助（协作 {short}），{why}。主人不在场：先核对答复，"
-              "再接着做主人要的事，最后把结论交给主人，写明哪些来自谁、依据是什么。")
+REPLY_HEAD = ("[Bridge 协作答复] 你在任务 #{job} 里请别的参与者协助（协作 {short}），{why}。用户不在场：先核对答复，"
+              "再接着做用户要的事，最后把结论交给用户，写明哪些来自谁、依据是什么。")
 REPLY_TAIL = ("还要向同一位问清楚一次（每位最多再问一次），在检查点写 collab_ask：[{{\"to\":\"T5\",\"question\":\"…\"}}]。"
               "{gap}")
 GAP_RULE = "有你自己补不上的缺口（缺材料、冲突、依赖别的话题），在检查点写 collab_gap：\"一句话\"，Bridge 会告诉负责人。"
-GOAL_NOTE = ("注意：你发起这次协作之后，主人在这个话题里又说了话（{rows}）。以主人最新的要求为准：上面的答复是针对之前的问题的，"
+GOAL_NOTE = ("注意：你发起这次协作之后，用户在这个话题里又说了话（{rows}）。以用户最新的要求为准：上面的答复是针对之前的问题的，"
              "只作参考，不能当成新要求的答案。")
 START_LINE = "🤝 协作 {short}：{parts}。答复齐了 {who} 接着做。"
 REFUSED_LINE = "⚠️ 没有发起协作：{reason}"
 # Every helper refused by the checks (``start``): no record, no card, no continuation; REFUSED_LINE says it in its topic.
 ALL_REFUSED = "{reasons}。要问的都问不了，{who} 不会接着汇总；要它自己查，在这个话题里再说一句"
 HELPED_LINE = "🤝 已协助 {asker}：{question}（只读咨询：本话题的会话、记录和手上的事都没有动）"
-STOPPED_REASON = "主人停了这件事"
+STOPPED_REASON = "用户停了这件事"
 EXPIRED_REASON = "到期没有答复"
 QUEUE_EXPIRED = "排队超过 {minutes} 分钟，对方一直在忙"
 FAILED_REASON = "对方这一轮没有完成（{status}）"
@@ -111,15 +111,15 @@ GAVE_UP_REASON = "汇总方接着做没有完成"
 GAVE_UP_LINE = ("⚠️ 协作 {short} 停了：{who} 收到答复后接着汇总的一轮没有完成（{status}，试了 {tries} 次），Bridge 取消了这次协作。"
                 "要接着做，在这个话题里再说一次。")
 # 交回 (``hand_back``): what the integrator's continuation opens with, the lines in the threads, its turns' note meanwhile.
-HAND_BACK_HEAD = ("[Bridge 交回] 你在任务 #{job} 里转给管家、请别的话题去做的事，{why}（协作 {short}）。主人不在场："
-                  "先核对，再接着做主人要的事，把你这边和它们的结论合起来交给主人，写明哪些来自谁、依据是什么。")
+HAND_BACK_HEAD = ("[Bridge 交回] 你在任务 #{job} 里转给管家、请别的话题去做的事，{why}（协作 {short}）。用户不在场："
+                  "先核对，再接着做用户要的事，把你这边和它们的结论合起来交给用户，写明哪些来自谁、依据是什么。")
 HAND_BACK_START = "已请 {who} 去做，做完交回"
-HANDED_BACK_LINE = "↩ 这一轮的结论已交回 {asker}，它会接着合起来交给主人。"
+HANDED_BACK_LINE = "↩ 这一轮的结论已交回 {asker}，它会接着合起来交给用户。"
 NONE_BACK_LINE = ("⚠️ 协作 {short}：{who} 过了 {hours} 小时还没有做完，不再等它交回；它做完的结论在它自己的话题里看，"
                   "要合起来在这个话题里再说一次。")
 NONE_BACK_REASON = "到期没有交回"
 WAITING_NOTE = ("你请别的话题做、做完交回这里的事还没交回：{rows}。它做完 Bridge 会把结论交回这个话题，你接着做；"
-                "主人问起就照这个说，不用让他去别处找。")
+                "用户问起就照这个说，不用让他去别处找。")
 WAITING_ROWS = 3  # Collaborations the note names at most.
 
 
@@ -387,7 +387,7 @@ class Collaboration:
             return {"refused": "这次协作已经结束"}
         asked = records.asks_to(record, helper)
         if not asked:
-            return {"refused": "协作进行中只能向已经请过的协助方澄清；要请新的人，等主人发话"}
+            return {"refused": "协作进行中只能向已经请过的协助方澄清；要请新的人，等用户发话"}
         if any(int(ask.get("number") or 0) > 1 and ask.get("text") == str(question or "")[:records.TEXT_CHARS]
                for ask in asked):
             return {"collab": records.view(record), "again": True}  # The same continuation's end read twice.
@@ -997,7 +997,7 @@ class Collaboration:
         head = HAND_BACK_HEAD if record.get("hand_back") else REPLY_HEAD
         rows = [head.format(job=root.get("job_id") or "?", short=record["id"][:8], why=why)]
         if root.get("words"):
-            rows.append(f"主人的原话（任务 #{root.get('job_id')}）：{root['words']}")
+            rows.append(f"用户的原话（任务 #{root.get('job_id')}）：{root['words']}")
         for ask in mine:
             who = labels.get(ask.get("to"), str(ask.get("to"))[:8])
             which = "澄清" if int(ask.get("number") or 1) > 1 else "做完交回的结论" if collab.topic_ask(ask) else "咨询"

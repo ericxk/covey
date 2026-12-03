@@ -80,13 +80,13 @@ OPENED = 30
 # compaction's time (7,851 token in 85 s), and the snapshot, topics_search and topic_read bring
 # back the rest. A topic's compaction has no instructions.
 COMPACT_INSTRUCTIONS = (
-    "把这段对话压缩成不超过约 2000 token 的摘要。只保留：主人交代、还没做完的事；开过的话题，每个写 T 号、标题和一句话现状；"
-    "还没定的问题，和在等谁回答；主人说过的偏好和定下的做法。丢掉过程细节：工具调用和输出、读过的文件内容、已经做完的步骤、"
+    "把这段对话压缩成不超过约 2000 token 的摘要。只保留：用户交代、还没做完的事；开过的话题，每个写 T 号、标题和一句话现状；"
+    "还没定的问题，和在等谁回答；用户说过的偏好和定下的做法。丢掉过程细节：工具调用和输出、读过的文件内容、已经做完的步骤、"
     "快照里已有的话题列表。之后需要细节时用 topics_search、topic_read 查。")
 GOOD_ENDS = frozenset({"done", "waiting_user", "continued"})  # The turn saw the snapshot it took.
 GROUPS = (("waiting", turn_words.GROUP_NAMES["waiting"]), ("result", turn_words.GROUP_NAMES["result"]),
           ("running", turn_words.GROUP_NAMES["running"]), ("opened", "管家开的话题"))
-NO_RECEIPTS = "最近有结果（没有已读记录，不知道主人看没看）"
+NO_RECEIPTS = "最近有结果（没有已读记录，不知道用户看没看）"
 SUPPLEMENT_UNCERTAIN = "这条补充不确定送到了没有，没有重发。没看到回应的话再发一次。"
 SUPPLEMENT_LOST = "这条补充这一轮没有读到，也没有重发。还需要的话再发一次。"
 # Messages with no words of the owner's own: what Feishu forwards, shares or uploads. Text and post count by their text.
@@ -623,7 +623,7 @@ def snapshot_groups(ctx, chat, now) -> dict:
         label = topic_words(state, topic)[0]
         group = ("waiting" if topic in waiting else "result" if topic in results else "running" if topic in running
                  else "")
-        where = "主人从看板撤下了" if topic in off else turn_words.GROUP_NAMES[group] if group else "没在动"
+        where = "用户从看板撤下了" if topic in off else turn_words.GROUP_NAMES[group] if group else "没在动"
         opened[topic] = line(label, f"{record.get('title') or ''}（{where}）")
     groups = {"waiting": waiting, "result": results, "running": running, "opened": opened}
     if projects.enabled():  # COVEY_PROJECTS=1: the projects on and folded away, so a new matter can be put into one.
@@ -635,7 +635,7 @@ PROJECT_GROUP = ("projects", "专项")
 # The projects a snapshot lists (the ones on first, ``project_rows``): more than another group's ROWS, as a new matter is put
 # into one of them by its line; the rest are in projects_list.
 PROJECT_ROWS = 30
-PROJECT_STATE_WORDS = {"active": "在做", "paused": "停住", "done": "做完，主人再说话会重开"}
+PROJECT_STATE_WORDS = {"active": "在做", "paused": "停住", "done": "做完，用户再说话会重开"}
 DONE_SHOWN = projects.DONE_SHOWN  # core/projects.py: kept importable from here for what patches it.
 PROGRESS_LINE = 160  # Characters of a project's 进度一行 after its line (话题优先 on, ``project_rows``).
 

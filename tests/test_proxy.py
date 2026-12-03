@@ -103,7 +103,7 @@ class RecordTests(unittest.TestCase):
         prompt = records.batch_prompt(PERSON, batch, settings, '主人风格：很短', context='炼化：把人沉淀进 Agent', recent=recent)
         chat = prompt[prompt.index(records.RECENT_HEAD):prompt.index(records.RULES_HEAD)]
         self.assertIn('张三：啥时候开源', chat)
-        self.assertIn('王小明（主人）：下周 / 最近在疯狂炼化', chat)  # The owner's own, on one line.
+        self.assertIn('王小明（本人）：下周 / 最近在疯狂炼化', chat)  # The owner's own, on one line.
         self.assertIn('要更早的聊天', prompt)
         self.assertNotIn('先检索再答', prompt)
         self.assertLess(prompt.index('炼化：把人沉淀进 Agent'), prompt.index('主人风格：很短'))
@@ -1473,7 +1473,7 @@ class FlowTests(ProxyCase):
         self.assertTrue(args and args[0][args[0].index('--order') + 1] == 'desc')
         prompt = enqueue.call_args.kwargs['prompt_content']
         chat = prompt[prompt.index(records.RECENT_HEAD):prompt.index(records.RULES_HEAD)]
-        self.assertLess(chat.index('王小明（主人）：最近在疯狂炼化'), chat.index('张三：接口文档在哪'))  # Oldest first.
+        self.assertLess(chat.index('王小明（本人）：最近在疯狂炼化'), chat.index('张三：接口文档在哪'))  # Oldest first.
         self.assertIn('炼化：把人沉淀进 Agent', prompt)
 
     def test_a_round_that_ended_but_was_not_yet_decided_is_not_sent(self):
@@ -1647,7 +1647,7 @@ class OwnerFirstTests(ProxyCase):
         chat = prompt[prompt.index(records.RECENT_HEAD):prompt.index(records.RULES_HEAD)]
         self.assertIn('王小明（代答）：那就是最好的训练数据了', chat)
         self.assertIn('王小明（代答）：在的', chat)
-        self.assertIn('王小明（主人）：等11月底忙完 搞一波', chat)
+        self.assertIn('王小明（本人）：等11月底忙完 搞一波', chat)
         self.assertIn('不算主人说过的话', chat)
 
     def test_the_owners_projects_are_named_by_the_context_and_found_case_and_spaces_aside(self):

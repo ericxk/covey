@@ -411,11 +411,11 @@ class HandlerTest(unittest.TestCase):
         text = read["text"]
         self.assertTrue(read["ok"])
         self.assertNotIn("第一轮", text)
-        self.assertIn("主人：第二轮", text)
+        self.assertIn("用户：第二轮", text)
         self.assertIn("结论" * 250 + "…", text)
         self.assertIn("检查点阶段：验证", text)
         self.assertIn("检查点下一步：跑测试", text)
-        self.assertIn("检查点：在等主人", text)
+        self.assertIn("检查点：在等用户", text)
         self.assertIn("[ship] 发版：现在发版吗？（单选）", text)
         self.assertIn("    · 不发", text)
         self.assertIn("[why] 为什么？（自由回答，没有选项）", text)
@@ -443,7 +443,7 @@ class HandlerTest(unittest.TestCase):
         with mock.patch.dict(os.environ, {butler_tracks.ENV: "1"}):
             read = self.call("topic_read", topic="管家", job="#41")
             self.assertTrue(read["ok"])
-            self.assertIn("主人：另一路的问题", read["text"])
+            self.assertIn("用户：另一路的问题", read["text"])
             self.assertTrue(("全文" * 1500 + "…") in read["text"])  # JOB_RESULT_CHARS of it.
             self.assertNotIn("答一", read["text"])
             self.assertIn("答一", self.call("topic_read", topic="管家", job="40")["text"])
@@ -812,7 +812,7 @@ class FinishedTaskAnswerTest(AnswerFollowUpFixture, unittest.TestCase):
         self.app.questions.enqueue_continuation.assert_called_once()
         sent = self.app.questions.enqueue_continuation.call_args.args[1]
         self.assertIn("范围？\n一半", sent)
-        self.assertIn(PROXY_NOTE + "主人原话（", sent)
+        self.assertIn(PROXY_NOTE + "用户原话（", sent)
         self.assertIn("要一半就行", sent)
         # The butler's, on the owner's message (WAVE12 C2): kept on the record, its continuation his answer with it.
         self.assertEqual(self.record()["answer_by"], {"party": "butler", "channel": "tool", "message_id": SAID})
@@ -847,14 +847,14 @@ class QuestionAnswerTest(QuestionFixture, unittest.TestCase):
         self.assertTrue(answer["ok"], answer)
         self.assertIn("范围？ → 全部", answer["text"])
         self.assertEqual(self.targets, [(self.job.topic_id, "oc_chat")])
-        note = PROXY_NOTE + "主人原话（" + butler_tools.stamp(NOW - 5, "%H:%M", "") + "）：要一半就行"
+        note = PROXY_NOTE + "用户原话（" + butler_tools.stamp(NOW - 5, "%H:%M", "") + "）：要一半就行"
         self.rpc.answer.assert_called_once_with(17, {"scope": {"answers": ["全部", "补充说明：" + note]}})
         saved = json.loads(self.path.read_text())
         self.assertEqual((saved["status"], saved["supplement"], saved["answer_event"]),
                          ("answered", note, "main-r1"))
         again = self.call(topic="T7", answers={"scope": "全部"})
         self.assertFalse(again["ok"])
-        self.assertIn("没有等主人回答的问题", again["text"])
+        self.assertIn("没有等用户回答的问题", again["text"])
         self.rpc.answer.assert_called_once()
 
     def test_without_the_owners_message_the_butler_answers_nothing(self):
@@ -867,7 +867,7 @@ class QuestionAnswerTest(QuestionFixture, unittest.TestCase):
             with self.subTest(key):
                 answer = self.call(job_key=key, topic="T7", answers={"scope": "全部"})
                 self.assertFalse(answer["ok"])
-                self.assertIn("取不到主人原话", answer["text"])
+                self.assertIn("取不到用户原话", answer["text"])
         self.rpc.answer.assert_not_called()
         self.assertEqual(json.loads(self.path.read_text())["status"], "pending")
 

@@ -57,11 +57,11 @@ LOST_SECONDS = 600  # A look whose turn has no record this long after it was que
 WINDOW_SECONDS = 1800  # A look not answered this long after it was asked has failed: his words are handed on, a late answer dropped.
 KEPT_SECONDS = 7 * 86400
 INBOUND = "inbound-messages"
-HEAD = ("[Bridge 只读快查] 主人在你的话题串里问了一句，你的话题正在跑任务 #{job}，这一轮不打断它。"
+HEAD = ("[Bridge 只读快查] 用户在你的话题串里问了一句，你的话题正在跑任务 #{job}，这一轮不打断它。"
         "这一轮在你自己会话的一个只读分叉里跑：原来的会话、在跑的任务和手上的事都不受影响；"
-        "你的回复会作为只读快查直接发到话题串，不交给在跑的任务。只回答主人问的：先说结论（现在到哪、还要多久、结论是什么），"
+        "你的回复会作为只读快查直接发到话题串，不交给在跑的任务。只回答用户问的：先说结论（现在到哪、还要多久、结论是什么），"
         "再给依据；在跑的任务最新做到哪，以下面 Bridge 读到的实时进展为准，你的会话分叉可能停在这一轮开始之前。")
-QUESTION = "主人的问题：\n{text}"
+QUESTION = "用户的问题：\n{text}"
 LIVE = "Bridge 读到的任务 #{job} 实时进展（{at}）：\n{lines}"
 
 

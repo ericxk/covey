@@ -1239,7 +1239,7 @@ class WebSettingsTest(SettingsCase):
         self.assertEqual(state, "failed")
         self.assertIn("还有任务在排队或执行，请先停止", words)
         with mock.patch.object(self.app.runtime.access, "is_owner", return_value=False):
-            self.assertEqual(self.switch(topic, "op-r6", **base), ("failed", "只有主人能换配置"))
+            self.assertEqual(self.switch(topic, "op-r6", **base), ("failed", "只有机器人的使用者能换配置"))
 
 
 class DevicesPageTest(SettingsCase):
@@ -2161,7 +2161,7 @@ class LockHeldTest(SettingsCase):
         self.assertEqual(self.lines(), [])
 
 class SwitchToDeviceTest(unittest.TestCase):
-    """主人 D2Y4T: an older page's 换配置 that names a workspace on a device moves only a topic already on a device there; a
+    """用户 D2Y4T: an older page's 换配置 that names a workspace on a device moves only a topic already on a device there; a
     topic of this machine is refused (app/web/web_switch.py TO_DEVICE)."""
 
     def place(self, current_device):

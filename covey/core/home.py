@@ -50,7 +50,7 @@ RULE_LINES = {
                 "turn": "本话题产物目录：{}（输出、日志、临时文件都放这里，每次运行在它下面另建子目录）"},
     "shared": {"agents": "`tasks/shared/<工具>/`：确认要跨任务复用的工具，附用法说明。"},
     "no_tmp": {"agents": "不写系统 `/tmp` 和主目录根：临时目录和缓存显式指到本次运行的目录下。"},
-    "scope": {"external": "本话题不用本机的仓库和工作区：只用任务给的材料和外部来源；主人没要求时，不翻本地仓库，也不把结论往本地项目上引。"},
+    "scope": {"external": "本话题不用本机的仓库和工作区：只用任务给的材料和外部来源；用户没要求时，不翻本地仓库，也不把结论往本地项目上引。"},
     "search": {"agents": "不在主目录根或数据目录递归搜索（`rg`、`grep -r`、`find`、`ls -R`、`du`）：先查常用路径，只搜具体的仓库或子目录，"
                          "限深度、设超时（如 `timeout 30s`），跳过数据、依赖和产物目录。",
                "turn": "不要在主目录根递归搜索（rg、grep -r、find、ls -R、du），先查常用路径，只搜具体的仓库或子目录。",
@@ -60,8 +60,10 @@ RULE_LINES = {
     "repo_use": {"agents": "改仓库：`covey repo use <名字> --write`，按话题建（或复用）worktree，在打印的目录里改；只读看：`covey repo use <名字>`。",
                  "turn": "要改仓库：covey repo use <仓库> --write，在它打印的目录里改（按话题建 worktree，不动仓库的主检出；"
                          "常用路径里写着原地改的除外）。只读：covey repo use <仓库>；本话题用到的：covey repo status。",
-                 "external": "主人点名要看本地代码时，先 covey repo use <仓库>（不知道名字用 covey repo list），按它打印的目录和规范读。"},
-    "repo_map": {"turn": "主人明说要记住、改用途或状态、去掉一个常用路径时：covey repo add <路径> [用途]、"
+                 "external": "用户点名要看本地代码时，先 covey repo use <仓库>（不知道名字用 covey repo list），按它打印的目录和规范读。"},
+    "repo_write": {"agents": "写进仓库的东西（代码、注释、文档、提交说明、PR、配置）是给这个仓库的其他人看的：照它的规范和叫法写，不带进对使用者的称呼、话题号、检查点、记忆短码、授权凭证号和本机绝对路径；批准人写名字（或 `git config user.name`）和时间、MR 号，话题号只在提交说明末尾写 `Covey-Topic: T123`。",
+                   "turn": "写进仓库的东西（代码、注释、文档、提交说明、PR、配置）是给这个仓库的其他人看的：照它自己的规范和叫法写，不带进这边的说法：对使用者的称呼、话题号、检查点、记忆短码、授权凭证号、本机绝对路径。要记谁批准的，写名字（不知道就用仓库的 git config user.name）和时间、MR 或提交号；话题号只在提交说明末尾单独一行写 Covey-Topic: T123。Covey 自己的仓库照它的名词表写。"},
+    "repo_map": {"turn": "用户明说要记住、改用途或状态、去掉一个常用路径时：covey repo add <路径> [用途]、"
                          "covey repo set <名字> <用途|可用|只读|冻结>、covey repo remove <名字>（一轮结束后生效，不用另写进记忆）。"},
     "device": {"agents": "去别的机器用 `covey device`：先读那边仓库或目录的规范，只读的设备只看不改。",
                "turn": "要用别的设备：设备和设备上的目录在常用路径末尾，用 covey device（covey device --help 看用法）；只读设备只能看，不能改。"},
@@ -69,14 +71,14 @@ RULE_LINES = {
     "search_more": {"agents": "搜索超时或被截断就缩小范围再搜，不原样重试、不只加长超时；没搜完不说“没有”。"},
     "stop": {"agents": "停命令停整个进程组（`kill -TERM -- -<PGID>`），停完确认没有留下的进程。"},
     "heredoc": {"agents": "写文件用编辑工具或带引号的 heredoc（`<<'EOF'`）：不带引号时，里面的反引号和 `$(…)` 会先被 shell 执行。"},
-    "lessons_memory": {"agents": "个人的长期偏好、协作规矩、放行授权（什么事不用再问）：请主人跟 Covey 说“记住……”，记进记忆。"},
+    "lessons_memory": {"agents": "个人的长期偏好、协作规矩、放行授权（什么事不用再问）：请用户跟 Covey 说“记住……”，记进记忆。"},
     "lessons_home": {"agents": "本机环境：工具装在哪、数据和缓存放哪、目录约定，写进主目录的 AGENTS.md（下面「自己的约定」）。"},
     "lessons_repo": {"agents": "某个仓库的工程坑和约定：写回那个仓库的 `AGENTS.md`。"},
     "lessons_skills": {"agents": "反复用到的流程：做成 Skill 放 `.skills/`。"},
 }
 # The sections of the standard part, each a heading and the keys of RULE_LINES its list says.
 AGENTS_SECTIONS = (("目录分工", ("sessions", "outputs", "shared", "no_tmp")),
-                   ("仓库与设备", ("read_guide", "repo_use", "device")),
+                   ("仓库与设备", ("read_guide", "repo_use", "repo_write", "device")),
                    ("安全与搜索", ("secrets", "search", "search_more", "stop", "heredoc")),
                    ("经验写回哪", ("lessons_memory", "lessons_home", "lessons_repo", "lessons_skills")))
 

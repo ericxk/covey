@@ -31,10 +31,10 @@ PRINCIPLE_ID = re.compile(r"\bp[0-9a-f]{6}\b")
 MEMORY_ID = re.compile(r"\bM\d{2,3}\b")
 CODE = re.compile(r"(?<![0-9A-Za-z])[RDN][0-9A-HJKMNP-TV-Z]{4,6}(?![0-9A-Za-z])")  # core/memstore.py CODE_RE, in a run of words.
 QUOTES = "「」『』“”\"'‘’《》"
-MISSING = ("填了 harness、model 或 effort 就要写 basis：主人这一轮原话里连续的一段，或记忆的短码（R7K2M）、"
-           "记下的原则编号（p1a2b3c）、这一轮带的记忆编号（M12）。主人没点名、原则也没明说这一类事用它时，不要填这几项，用设置里的默认。")
-NOT_FOUND = ("basis「{basis}」在主人这一轮的原话、记下的原则和这一轮带的记忆里都没找到，没有执行。"
-             "写主人原话里连续的一段或编号；原则或记忆只管它说的那类事（如“监视进程这类用 Codex”不管修代码），"
+MISSING = ("填了 harness、model 或 effort 就要写 basis：用户这一轮原话里连续的一段，或记忆的短码（R7K2M）、"
+           "记下的原则编号（p1a2b3c）、这一轮带的记忆编号（M12）。用户没点名、原则也没明说这一类事用它时，不要填这几项，用设置里的默认。")
+NOT_FOUND = ("basis「{basis}」在用户这一轮的原话、记下的原则和这一轮带的记忆里都没找到，没有执行。"
+             "写用户原话里连续的一段或编号；原则或记忆只管它说的那类事（如“监视进程这类用 Codex”不管修代码），"
              "对不上就不要填 harness、model、effort，用设置里的默认。")
 
 

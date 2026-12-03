@@ -66,7 +66,7 @@ def wanted_topics(env, chat, raw):
 
 
 GATHERED_NOTE = ("这些话题是整理时收进来的，它们做完不等于专项完成：这一轮写下目标（project_goal），用 project_note（kind 写 ask）"
-                 "说清每个话题做到哪、还剩什么、问主人下一步，然后等主人，不要收尾")
+                 "说清每个话题做到哪、还剩什么、问用户下一步，然后等用户，不要收尾")
 JOINED, LEFT = "joined", "left"  # The receipts the lead gets.
 
 
@@ -121,6 +121,6 @@ def leave_topic(state, pid, topic, *, why="", went="") -> bool:
     title = cut(topic_title(state, topic), 30)
     named = f"「{title}」" if title else ""
     words = (f"话题{named}{went}，不再归这个专项" if went
-             else f"主人把话题{named}移出了这个专项，以后它不再归进来" + (f"：{cut(why, 120)}" if why else ""))
+             else f"用户把话题{named}移出了这个专项，以后它不再归进来" + (f"：{cut(why, 120)}" if why else ""))
     project_lead.add_receipt(state, pid, LEFT, words, thread=topic)
     return True

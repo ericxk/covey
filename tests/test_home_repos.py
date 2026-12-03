@@ -25,8 +25,8 @@ from covey.core.trace import ToolTrace
 
 TOPIC = "abcdef1234567890"
 # The digests HomeRulesTest freezes: each turn's home block (the prompt cache prefix) and AGENTS.md's standard part.
-TURN_RULES_DIGEST = "23af62873d4d42b6"
-STANDARD_PART_DIGEST = "44c579c8ea4f2b81"  # T1035: v3, a repository's own data directory wins, a search cut short is narrowed, quoted heredoc, 放行授权 go to the memory.
+TURN_RULES_DIGEST = "085da4eb897b760c"
+STANDARD_PART_DIGEST = "d48d13b6087ab9aa"  # T1035: v3, a repository's own data directory wins, a search cut short is narrowed, quoted heredoc, 放行授权 go to the memory.
 
 
 def make_repo(root: Path, rules="# 规范\n只在 worktree 里改。\n") -> Path:
@@ -339,7 +339,7 @@ class MigrateStepsTest(Sandbox):
 
     def test_a_taken_over_home_gets_no_home_json_and_a_map_already_there_is_kept(self):
         make_repo(self.home / "core")
-        repomap.write(self.state, [repomap.Repo(name="mine", path="/absolute/mine", note="主人写的")])
+        repomap.write(self.state, [repomap.Repo(name="mine", path="/absolute/mine", note="用户写的")])
         before = (self.state / "repos.json").read_text()
         summary = self.migrate(workdir=str(self.home))
         self.assertEqual((summary["home_v1"]["written"], summary["repos_v1"]["written"]), (0, 0))
@@ -1073,7 +1073,7 @@ class HomeRulesTest(Sandbox):
             if "agents" in said and key != "home":
                 self.assertIn(f"- {said['agents']}\n", home.RULES)
         self.assertIn(home.RULE_LINES["home"]["agents"], home.RULES)
-        for key in ("search", "read_guide", "repo_use", "repo_map"):
+        for key in ("search", "read_guide", "repo_use", "repo_write", "repo_map"):
             self.assertIn(f"- {home.RULE_LINES[key]['turn']}", home_turn.RULES)
         self.assertEqual(home_turn.EXTERNAL.splitlines(),
                          [home.RULE_LINES[key]["external"] for key in ("scope", "repo_use", "search")])

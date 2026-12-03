@@ -49,14 +49,14 @@ TOKEN = re.compile(r"[A-Za-z0-9]{16,64}")
 SKIPPED = frozenset({"bridge_preflight", "updated_at"})  # The Bridge's own checkpoint fields, not the turn's.
 OWNERS = frozenset({"saved_user_answers"})  # Checkpoint fields with the owner's words: the answers the Bridge keeps.
 CHECKPOINT_NAMES = {"phase": "阶段", "completed": "做完的步骤", "artifacts": "产物", "external_tasks": "外部任务",
-                    "next_step": "下一步", "question": "在问", "questions": "问题", "saved_user_answers": "主人的回答"}
+                    "next_step": "下一步", "question": "在问", "questions": "问题", "saved_user_answers": "用户的回答"}
 FIRST, ALSO, LATER, MENTIONED = "第一次出现", "结果里也有", "后续沿用", "只是提到"
 CLASS_WEIGHT = {FIRST: 3, ALSO: 2, LATER: 1, MENTIONED: 1}
 KEPT = ("topic_id", "job_id", "status", "user_text", "prompt_text", "final_text", "status_message", "checkpoint_path",
         "updated_at", "created_at", "workspace_name")  # Of a job record: what a search reads.
 KIND_NAMES = {"token": "token", "path": "路径", "keyword": "关键词"}
-NOTHING = ("没有命中：话题的记录（主人的话、结果、检查点）里没有这些线索。wiki 链接可先查出它对应的 docx token 再搜，"
-           "也可以读文档，用标题或正文里的词再搜；还找不到就告诉主人没找到来源。")
+NOTHING = ("没有命中：话题的记录（用户的话、结果、检查点）里没有这些线索。wiki 链接可先查出它对应的 docx token 再搜，"
+           "也可以读文档，用标题或正文里的词再搜；还找不到就告诉用户没找到来源。")
 
 _checkpoints = {}  # Checkpoint path -> its fields, kept once the job has ended.
 
@@ -147,7 +147,7 @@ def fields(record):
             if item not in (None, "", [], {}):
                 found.append((name, item if isinstance(item, str) else str(item), key not in OWNERS))
     found.append(("状态", str(record.get("status_message") or ""), True))
-    found.append(("主人的话", str(record.get("user_text") or record.get("prompt_text") or ""), False))
+    found.append(("用户的话", str(record.get("user_text") or record.get("prompt_text") or ""), False))
     return [(where, text, made) for where, text, made in found if text]
 
 
@@ -230,7 +230,7 @@ def hit_line(hit, many):
 def topics_search(env, request):
     chat = env.chat()
     if not chat:
-        return reply(False, "还不知道主人的私聊，没有话题可搜。")
+        return reply(False, "还不知道用户的私聊，没有话题可搜。")
     clues = clues_of(request.args)
     limit = request.args.get("limit") if type(request.args.get("limit")) is int else LIMIT
     limit = max(1, min(MAX_LIMIT, limit))

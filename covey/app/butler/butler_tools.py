@@ -73,7 +73,7 @@ RESULT_CHARS = 500  # Of a result's opening in topic_read.
 JOB_RESULT_CHARS, JOB_TEXT_CHARS = 3000, 1000  # Of the result and the owner's words when topic_read is given a job.
 ARTIFACTS = 5  # Checkpoint artifacts listed per turn in topic_read.
 RECENT_TOPICS = 3  # Per workspace in workspaces_list.
-PROXY_NOTE = "（管家按主人的话代答）"  # On every answer question_answer submits: its 补充说明.
+PROXY_NOTE = "（管家按用户的话代答）"  # On every answer question_answer submits: its 补充说明.
 
 
 class ButlerTools:
@@ -225,7 +225,7 @@ def resolve(env, chat, ref, records=None):
         for topic_id in records:
             if number(env, topic_id) == wanted:
                 return topic_id, records[topic_id]
-        raise ValueError(f"主人的私聊里没有话题 T{wanted}")
+        raise ValueError(f"用户的私聊里没有话题 T{wanted}")
     if ref in records:
         return ref, records[ref]
     if re.fullmatch("[0-9a-f]{16,128}", ref) and topic_data(env, ref).get("chat_id") == chat \
@@ -279,7 +279,7 @@ def topic_row(env, topic_id, records, questions, unseen, now):
 def topics_list(env, request):
     chat = env.chat()
     if not chat:
-        return reply(False, "还不知道主人的私聊，没有话题可列。")
+        return reply(False, "还不知道用户的私聊，没有话题可列。")
     args = request.args
     wanted = ALIASES.get(args.get("group"), args.get("group"))
     wanted = wanted if wanted in (*GROUPS, "all") else "recent"
@@ -342,7 +342,7 @@ def checkpoint_lines(record):
         more = f"（共 {len(artifacts)} 个）" if len(artifacts) > ARTIFACTS else ""
         lines.append(f"  检查点产物{more}：" + "；".join(cut(item, TEXT_CHARS) for item in artifacts[:ARTIFACTS]))
     if checkpoint.get("requires_user"):
-        lines.append("  检查点：在等主人")
+        lines.append("  检查点：在等用户")
     lines += step_lines(checkpoint_steps(checkpoint) or checkpoint_steps({"steps": record.get("steps")}),
                         record.get("step_times"), record.get("status") in RUNNING, time.time())
     delivery = checkpoint_delivery(checkpoint) or checkpoint_delivery({"delivery": record.get("delivery")})
@@ -414,10 +414,10 @@ def butler_records(env, chat):
 def topic_read(env, request):
     chat = env.chat()
     if not chat:
-        return reply(False, "还不知道主人的私聊。")
+        return reply(False, "还不知道用户的私聊。")
     if str(request.args.get("topic") or "").strip() == BUTLER_REF:
         if butler_topics.lead_of(env, request):
-            return reply(False, "负责人读不了管家自己的轮次：要管家那边的事，用 project_ask 问主人。")
+            return reply(False, "负责人读不了管家自己的轮次：要管家那边的事，用 project_ask 问用户。")
         if not request.args.get("job"):
             return reply(False, "读管家自己的轮次要给 job：写“另外几件事这段时间答了什么”里那条后面的编号（如 #8773）。")
         topic_id, records = butler_records(env, chat)
@@ -433,7 +433,7 @@ def topic_read(env, request):
         lines.append("还没有任务。")
     for record in shown:
         lines.append(f"\n#{record.get('job_id')} {record.get('status') or ''} · 更新 {stamp(when(record))}")
-        lines.append("  主人：" + cut(record.get("user_text") or record.get("prompt_text"), text_chars))
+        lines.append("  用户：" + cut(record.get("user_text") or record.get("prompt_text"), text_chars))
         result = str(record.get("final_text") or "").strip()
         if result:
             lines.append("  结果开头：" + (result if len(result) <= result_chars else result[:result_chars] + "…"))
@@ -502,12 +502,12 @@ def workspaces_list(env, request):
 def topic_priority(env, request):
     chat = env.chat()
     if not chat:
-        return reply(False, "还不知道主人的私聊。")
+        return reply(False, "还不知道用户的私聊。")
     topic_id, _ = resolve(env, chat, request.args.get("topic"))
     if request.args.get("remove") is True:  # With the board off too: every reader leaves it out (app/panels/pins.py look).
         pins.dismiss(Path(env.state_dir), chat, [topic_id], time.time())
         return reply(True, f"已把 {label(env, topic_id)} 从看板撤下：它的任务照跑，有新问题或新结果时会自己回来；"
-                           "回复里告诉主人任务照跑。主人要它不再做，用 topic_stop。",
+                           "回复里告诉用户任务照跑。用户要它不再做，用 topic_stop。",
                      topic_id=topic_id, removed=True)
     path = Path(env.state_dir) / PRIORITY
     with resource_lock("board-priority", str(path)):
@@ -522,7 +522,7 @@ def topic_rename(env, request):
     title gives it back its own. Not the butler's own conversation or a project's lead (a project is renamed on its card)."""
     chat = env.chat()
     if not chat:
-        return reply(False, "还不知道主人的私聊。")
+        return reply(False, "还不知道用户的私聊。")
     topic_id, _ = resolve(env, chat, request.args.get("topic"))
     title = request.args.get("title")
     if not isinstance(title, str):
@@ -533,7 +533,7 @@ def topic_rename(env, request):
         return reply(False, "管家和负责人的对话不能改名；专项在专项卡上改名。")
     cleaned = " ".join(title.split())
     if len(cleaned) > topics.TITLE_CHARS:
-        return reply(False, f"名字太长（最多 {topics.TITLE_CHARS} 个字），请主人给个短一点的。")
+        return reply(False, f"名字太长（最多 {topics.TITLE_CHARS} 个字），请用户给个短一点的。")
     changed = topics.set_topic_title(state, topic_id, cleaned)
     name = label(env, topic_id)
     if not cleaned:
@@ -544,7 +544,7 @@ def topic_rename(env, request):
 
 # topic_stop (W0-7, T892): "T412 不用管了" took the topic off the board alone and its task ran on.
 
-STOP_NOTE = "管家按主人的意思停了这个话题"
+STOP_NOTE = "管家按用户的意思停了这个话题"
 
 
 def topic_stop(env, request):
@@ -555,7 +555,7 @@ def topic_stop(env, request):
     A project's topic is its lead's to stop (app/prompts.py PROJECT_RULE): refused with where to take it."""
     chat = env.chat()
     if not chat:
-        return reply(False, "还不知道主人的私聊。")
+        return reply(False, "还不知道用户的私聊。")
     found = butler_topics.find_topic(env, chat, request.args.get("topic"))
     if isinstance(found, str):
         return reply(False, found)
@@ -571,25 +571,25 @@ def topic_stop(env, request):
         record = projects.read_record(env.state_dir, member.id) or {}
         where = f"专项「{record.get('name')}」（{member.id}）" if record.get("name") else f"专项 {member.id}"
         return reply(False, f"{name} 是{where}的话题，管家不直接停它：用 project_send 交给那个专项的负责人，写明停 {name}；"
-                            "负责人会停掉它的任务、收掉它等主人回答的问题。", project_id=member.id)
+                            "负责人会停掉它的任务、收掉它等用户回答的问题。", project_id=member.id)
     stopped, retired, launches, later = project_tools.stop_topic(env, app, ctx, chat, request, by="word",
                                                                  reason="butler_stop", note=STOP_NOTE)
     data = {"topic_id": topic, "stopped": stopped, "retired": retired, "launches": launches, "later": later}
     if not (stopped or retired or launches or later):
-        return done(path, record, reply(True, f"{name} 目前没有在跑的任务、等主人回答的问题、没开工的启动卡或排着的自动重试、到点回来看，"
-                                              "没有要停的；话题没动，回复里照实告诉主人。", **data, nothing=True))
+        return done(path, record, reply(True, f"{name} 目前没有在跑的任务、等用户回答的问题、没开工的启动卡或排着的自动重试、到点回来看，"
+                                              "没有要停的；话题没动，回复里照实告诉用户。", **data, nothing=True))
     parts = [f"请 {stopped} 个任务停下（在跑的命令可能要过一会儿才停）" if stopped else "",
-             f"等主人回答的问题收掉 {retired} 道" if retired else "",
+             f"等用户回答的问题收掉 {retired} 道" if retired else "",
              f"没开工的启动卡收掉 {launches} 张" if launches else "",
              f"排着的自动重试、到点回来看取消 {later} 个" if later else ""]
     return done(path, record, reply(True, f"已停掉 {name}：{'，'.join(p for p in parts if p)}；"
-                                          "话题还在，主人在话题里说一句就接着做。回复里告诉主人这一点。", **data))
+                                          "话题还在，用户在话题里说一句就接着做。回复里告诉用户这一点。", **data))
 
 
 # question_answer.
 
-NO_OWNER_MESSAGE = ("没有代答 {topic}：这一轮不是主人的消息开的（取不到主人原话），不能替主人回答。等主人自己在话题里回答，"
-                    "或主人在私聊里说了答案后再调 question_answer。")
+NO_OWNER_MESSAGE = ("没有代答 {topic}：这一轮不是用户的消息开的（取不到用户原话），不能替用户回答。等用户自己在话题里回答，"
+                    "或用户在私聊里说了答案后再调 question_answer。")
 OWNER_WORDS = 120  # Characters of the owner's words the answer's 补充说明 quotes.
 
 
@@ -600,13 +600,13 @@ def proxy_note(owner) -> str:
     if not words:
         return PROXY_NOTE
     clock = f"（{owner.clock}）" if owner.clock else ""
-    return PROXY_NOTE + f"主人原话{clock}：{words[:OWNER_WORDS]}{'…' if len(words) > OWNER_WORDS else ''}"
+    return PROXY_NOTE + f"用户原话{clock}：{words[:OWNER_WORDS]}{'…' if len(words) > OWNER_WORDS else ''}"
 
 
 def question_answer(env, request):
     chat = env.chat()
     if not chat:
-        return reply(False, "还不知道主人的私聊。")
+        return reply(False, "还不知道用户的私聊。")
     topic_id, _ = resolve(env, chat, request.args.get("topic"))
     if kind := retired_topic(Path(env.state_dir), topic_id):
         what = "已下线的前台话题" if kind == "desk" else "已停用的话题"
@@ -617,7 +617,7 @@ def question_answer(env, request):
     app, ctx, _ = found
     asked = app.questions.pending_questions(ctx, chat)
     if not asked:
-        return reply(False, f"{label(env, topic_id)} 没有等主人回答的问题。")
+        return reply(False, f"{label(env, topic_id)} 没有等用户回答的问题。")
     record = asked[-1]  # The newest: an older one still pending is folded under it once its card shows.
     # The owner's message the butler's turn answers (WAVE12 C2): the answer is his on it, or none is given.
     owner = butler_handoff.asked(env.state_dir, request.job_key) if request.job_key else butler_handoff.Asked()
@@ -642,7 +642,7 @@ def question_answer(env, request):
     if status == "uncertain":
         return reply(False, f"{label(env, topic_id)} 的回答已保存，但送达状态未确认：先用 topic_read 核对，别再答一次。",
                      topic_id=topic_id, status=status)
-    return reply(True, f"已替主人回答 {label(env, topic_id)}：{answered}", topic_id=topic_id, status=status,
+    return reply(True, f"已替用户回答 {label(env, topic_id)}：{answered}", topic_id=topic_id, status=status,
                  older_pending=len(asked) - 1)
 
 

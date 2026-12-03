@@ -32,7 +32,7 @@ class LeadAsksCase(ToolsCase):
         key = f"lead-ask-{token}"
         cp = self.state / "checkpoints" / f"{key}.json"
         cp.parent.mkdir(parents=True, exist_ok=True)
-        cp.write_text(json.dumps({"phase": "等主人", "requires_user": True, "origin": "project_ask"}, ensure_ascii=False))
+        cp.write_text(json.dumps({"phase": "等用户", "requires_user": True, "origin": "project_ask"}, ensure_ascii=False))
         write_job(self.state, key, topic_id=topic, chat_id=CHAT, job_id=job_id, status="waiting_user", message_id=key,
                   backend="claude", harness_id="claude", checkpoint_path=str(cp), execution_status="waiting_user",
                   delivery_ok=True)
@@ -80,7 +80,7 @@ class FinishTest(LeadAsksCase):
 
     def test_an_ended_projects_lead_cannot_ask(self):
         self.tool("project_finish", summary="做完了")
-        self.assertIn("不能问主人", self.refused("project_ask", questions=[{"id": "q", "question": "还要吗？", "kind": "other"}]))
+        self.assertIn("不能问用户", self.refused("project_ask", questions=[{"id": "q", "question": "还要吗？", "kind": "other"}]))
 
     def test_end_refuses_a_state_that_is_no_end_and_leaves_a_project_on_alone(self):
         with self.assertRaises(ValueError):
@@ -240,12 +240,12 @@ class CloseAskTest(LeadAsksCase):
             self.assertIn("目标目录树", pack)
         refused = self.refused("project_ask", questions=[{"id": "q5", "question": "新问题？", "kind": "other"}])
         self.assertIn("project_ask_close", refused)  # Four still waiting: the way out is named.
-        closed = self.tool("project_ask_close", reason="主人已在私聊定了目录树")
+        closed = self.tool("project_ask_close", reason="用户已在私聊定了目录树")
         self.assertTrue(closed["ok"], closed)
         saved = self.question(token)
         self.assertEqual((saved["status"], saved["cancel_reason"], saved["cancel_note"]),
-                         ("cancelled", "lead_closed", "主人已在私聊定了目录树"))
-        self.assertIn("负责人收起了这组问题：主人已在私聊定了目录树", question_cards.settled_title(saved))
+                         ("cancelled", "lead_closed", "用户已在私聊定了目录树"))
+        self.assertIn("负责人收起了这组问题：用户已在私聊定了目录树", question_cards.settled_title(saved))
         self.assertNotIn("answers", saved)
         self.assertEqual(find_job_record(self.state, key)["status"], "continued")
         self.assertEqual(self.waits(), [])

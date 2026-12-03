@@ -80,7 +80,7 @@ VIAS = frozenset({"butler", "lead", "web", "card", "message"})
 # (core/web_sync.py PREFIX; app/butler/butler_asks.py DIRECT says the same).
 DIRECT = ("om_", "web-")
 
-NOT_RUN = "这一轮的来源（{kind}）这个版本不执行，没有按主人的消息跑"
+NOT_RUN = "这一轮的来源（{kind}）这个版本不执行，没有按你的消息跑"
 SWITCH_OFF = "协作没有打开（COVEY_COLLAB），这一轮没有跑"
 NOT_DECLARED = "这个 Harness 没有声明协作要的能力（{names}），这一轮没有跑"
 

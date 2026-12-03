@@ -26,7 +26,7 @@ EXTRA_PATTERNS = tuple(re.compile(pattern, re.IGNORECASE) for pattern in (
 _EXTRA_ASCII = re.compile(r"(?<![A-Za-z0-9])(" + "|".join(sorted(map(re.escape, EXTRA_ASCII), key=len, reverse=True))
                           + r")(?![A-Za-z0-9])", re.IGNORECASE)
 # What a question that declares a kind of the owner's and says none of the words hits with (``hits``).
-DECLARED = {**{kind.key: kind.short for kind in ask_kinds.KINDS}, "owner_asked": "主人点名要定"}
+DECLARED = {**{kind.key: kind.short for kind in ask_kinds.KINDS}, "owner_asked": "用户点名要定"}
 
 
 def _strings(question) -> list:

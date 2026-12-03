@@ -171,8 +171,8 @@ class TurnTest(TurnCase):
         rules = runs.bridge_rules(self.ctx, job)
         self.assertNotIn(MEMORY_HEAD, rules)
         self.assertNotIn(MEMORY_FIX_RULE, rules)
-        self.assertIn("主人的原则", rules)
-        self.assertIn("主人的知识条目", rules)
+        self.assertIn("用户的原则", rules)
+        self.assertIn("用户的知识条目", rules)
         resumed = runs._with_rules(self.ctx, job, "MSG", rules, system=False, fresh=False, rules_session=False)
         self.assertNotIn(MEMORY_HEAD, resumed)
         self.assertIsNone(find_job_record(self.state, "om5"))  # Nothing written either.
@@ -192,8 +192,8 @@ class TurnTest(TurnCase):
         self.assertEqual(rules.count(RULES_HEAD), 1)
         self.assertEqual(rules.count("发版前先跑全量"), 1)
         self.assertNotIn("文档写中文", rules)  # A note is the tail's when the turn's words find it.
-        self.assertNotIn("主人的原则", rules)
-        self.assertNotIn("主人的知识条目", rules)
+        self.assertNotIn("用户的原则", rules)
+        self.assertNotIn("用户的知识条目", rules)
         self.assertNotIn(MEMORY_HEAD, rules)
         self.assertRegex(rules, r"- R[0-9A-Z]{4,6} 发版前先跑全量")
         self.assertLess(rules.index(RULES_HEAD), rules.index(CHECKPOINT_RULES))

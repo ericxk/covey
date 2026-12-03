@@ -261,7 +261,7 @@ class TurnMessagesTest(ButlerTopicsCase):
         two = owner.only(2)
         self.assertEqual((two.words, two.message_id, two.ids), (PDF, "om_b", ("om_b",)))
         self.assertIs(owner.only(3), owner)
-        self.assertEqual(butler_handoff.message_error(3, owner), "message 是这一轮主人的第几条消息：1 到 2（开头那条是 1，补充的接着数）。")
+        self.assertEqual(butler_handoff.message_error(3, owner), "message 是这一轮用户的第几条消息：1 到 2（开头那条是 1，补充的接着数）。")
         self.assertEqual(butler_handoff.message_error("2", owner), "")
 
     def test_messages_merged_before_the_turn_started_count_one_by_one(self):

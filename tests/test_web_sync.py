@@ -2107,13 +2107,13 @@ class ExtrasTest(WebCase):
         self.thread(OTHER, "对账", 8, status="done")
         self.checklist({"id": "c1", "criterion": "新库能写", "topic": OTHER, "needs": [], "evidence": "提交 a1b2c3d", "gap": "",
                         "state": "done", "at": T0, "job": "k-dddd"},
-                       {"id": "c2", "criterion": "对账一致", "topic": "", "needs": ["c1", "x9"], "evidence": "", "gap": "只差主人点头",
+                       {"id": "c2", "criterion": "对账一致", "topic": "", "needs": ["c1", "x9"], "evidence": "", "gap": "只差用户点头",
                         "state": "blocked", "at": T0 + 1, "job": "k-dddd"})
         self.sync.push_once(T0 + 5)
         data = self.web.items("project")[-1]["data"]
         self.assertEqual(data["checklist"], [
             {"id": "c1", "criterion": "新库能写", "topic": OTHER, "needs": [], "evidence": "提交 a1b2c3d", "gap": "", "state": "done", "at": T0},
-            {"id": "c2", "criterion": "对账一致", "topic": "", "needs": ["c1"], "evidence": "", "gap": "只差主人点头", "state": "blocked",
+            {"id": "c2", "criterion": "对账一致", "topic": "", "needs": ["c1"], "evidence": "", "gap": "只差用户点头", "state": "blocked",
              "at": T0 + 1}])
         self.assertIn(OTHER, {item["key"] for item in self.web.items("topic")})
 
@@ -2161,7 +2161,7 @@ class ExtrasTest(WebCase):
                                 "job": "k-lead"}], "next": "a3", "at": T0 + 2, "job": "k-lead"},
             checklist={"items": [{"id": "c1", "criterion": "新库能写", "topic": OTHER, "needs": [], "evidence": "提交 a1b2c3d", "gap": "", "state": "done",
                                   "at": T0, "job": "k-lead", "title": "新库能写", "waiting_on": "", "done_at": T0 + 3, "topics": [TOPIC]},
-                                 {"id": "c2", "criterion": "对账一致", "topic": "", "needs": ["c1"], "evidence": "", "gap": "只差主人点头", "state": "open",
+                                 {"id": "c2", "criterion": "对账一致", "topic": "", "needs": ["c1"], "evidence": "", "gap": "只差用户点头", "state": "open",
                                   "at": T0 + 1, "job": "k-lead"},
                                  {"id": "c3", "criterion": "合入主干", "topic": "", "needs": [], "evidence": "", "gap": "去对账话题说改哪里", "state": "open",
                                   "at": T0 + 2, "job": "k-lead", "waiting_on": "owner", "waiting_since": T0 - 30}],
@@ -2279,7 +2279,7 @@ class LeadTest(WebCase):
         now = self.conversation()
         project_lead.add_receipt(self.state, PID, "thread_end", "T831 的任务 #831 完成：改完了", thread=OTHER, at=now)
         project_lead.add_receipt(self.state, PID, "stalled", "专项还有要做的事", at=now)
-        project_lead.add_receipt(self.state, PID, "owner_said", "主人在 T831 里说：好", thread=OTHER, at=now)
+        project_lead.add_receipt(self.state, PID, "owner_said", "用户在 T831 里说：好", thread=OTHER, at=now)
         self.sync.push_once(T0)
         by = {(item["type"], item["key"]): item["data"] for item in self.web.items()}
         topic = by[("topic", LEAD)]
@@ -2578,7 +2578,7 @@ class ProgressAndAnswersTest(WebCase):
 
 class SpeakerTest(WebCase):
     """Data contract v7: an owner line says who said it (``by``, ``via``) and the words the page shows (``display``), as the
-    cards do (T550, 2026-11-19: the page showed "用户补充回答：", "用户选择不回答此题（不表示同意或授权）" and "【主人编辑了刚才的消息】…"
+    cards do (T550, 2026-11-19: the page showed "用户补充回答：", "用户选择不回答此题（不表示同意或授权）" and "【用户编辑了刚才的消息】…"
     as the owner's words, and the lead's hand-ons and answers as his)."""
 
     def by(self):
@@ -2643,7 +2643,7 @@ class SpeakerTest(WebCase):
         feedback, edited, recalled = self.owner_turns()
         self.assertEqual((feedback["by"], feedback["display"]), ("owner", "没答，补充：问题问偏了"))
         self.assertEqual((edited["by"], edited["display"], edited["edited"]), ("owner", "改成用 B 库", True))
-        self.assertTrue(edited["body"].startswith("【主人编辑了刚才的消息】"))
+        self.assertTrue(edited["body"].startswith("【用户编辑了刚才的消息】"))
         self.assertEqual(recalled["display"], "撤回了刚才那条补充：「先别部署」")
 
     def test_a_hand_on_is_the_leads_or_the_butlers_own_and_the_owners_words_handed_on_are_his(self):

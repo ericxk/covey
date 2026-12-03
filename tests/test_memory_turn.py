@@ -74,7 +74,7 @@ class RulesTest(Case):
         self.assertEqual(turn_tail(self.tail(T1), ""), "")
 
     def test_the_rules_are_the_same_turn_after_turn_whatever_the_words(self):
-        self.rule("回复主人用中文")
+        self.rule("回复用户用中文")
         self.rule("部署前先跑预检", scope="project", owner_key=PID)
         self.decide("这批要不要现在合入？", "现在合入", T1, time.time() - 600)
         first = self.block(T1, "这批合入以后部署吗", job_id=5)
@@ -82,17 +82,17 @@ class RulesTest(Case):
         second = self.block(T1, "看下额度条颜色", job_id=6)
         self.assertEqual(first, second)
         self.assertIn(RULES_HEAD, first)
-        self.assertIn("回复主人用中文", first)
+        self.assertIn("回复用户用中文", first)
         self.assertNotIn("现在合入", first)  # A decision is the tail's, never the rules'.
         self.assertIn("现在合入", self.tail(T1))
 
     def test_global_rules_only_on_the_owners_turn_and_a_proxy_topic_reads_nothing(self):
-        self.rule("回复主人用中文")
+        self.rule("回复用户用中文")
         self.rule("部署前先跑预检", scope="project", owner_key=PID)
-        self.assertIn("回复主人用中文", self.block(T1))
+        self.assertIn("回复用户用中文", self.block(T1))
         memory_turn._plans.clear()
         theirs = self.block(T1, owner=False)
-        self.assertNotIn("回复主人用中文", theirs)
+        self.assertNotIn("回复用户用中文", theirs)
         self.assertIn("部署前先跑预检", theirs)
         with mock.patch.object(memory_turn, "proxy_topic", return_value=True):
             self.assertEqual(self.block(T2), "")
@@ -275,7 +275,7 @@ class OthersTurnTest(Case):
 
 class RecordTest(Case):
     def test_the_record_names_what_was_carried_whole_and_what_only_by_title(self):
-        made = self.rule("回复主人用中文")
+        made = self.rule("回复用户用中文")
         early = self.rule("专项规矩首条：合入后通知负责人", scope="project", owner_key=PID, now=900.0)
         for i in range(10):
             self.rule(f"专项规矩{i}：发布前先验证第{i}项", scope="project", owner_key=PID, now=1000.0 + i)
@@ -301,13 +301,13 @@ class ReadingM5Test(Case):
                     project=projects.project_field(PID, projects.LEAD))
 
     def test_the_leads_topic_reads_global_alone_and_nothing_of_its_project_at_the_tail(self):
-        self.rule("回复主人用中文")
+        self.rule("回复用户用中文")
         self.rule("部署前先跑预检", scope="project", owner_key=PID)
         memstore.add(self.state, kind="note", scope="project", owner_key=PID, text="网关的预检脚本在 scripts/check.sh 里")
         self.decide("网关这批要不要先发预发？", "先发预发", LEAD, time.time() - 60)
         self.assertEqual(memory_turn.lead_project(self.state, LEAD), PID)
         text = self.block(LEAD, "网关预检脚本在哪，要不要先发预发")
-        self.assertIn("回复主人用中文", text)
+        self.assertIn("回复用户用中文", text)
         self.assertNotIn("部署前先跑预检", text)  # The pack's (app/project/project_lead.py store_memory), never twice.
         tail = self.tail(LEAD, "网关预检脚本在哪，要不要先发预发")
         for words in ("先发预发", "scripts/check.sh", "部署前先跑预检"):
@@ -327,16 +327,16 @@ class ReadingM5Test(Case):
         from covey.app import prompts
         from covey.core.checkpoint import ASK_SHORT
 
-        self.rule("回复主人用中文")
+        self.rule("回复用户用中文")
         text = self.block(T1)
         self.assertIn("听范围小的", text.splitlines()[0])
         self.assertIn(ASK_SHORT, prompts.RULES_GUIDE)
-        self.assertIn("要问主人之前，先查一下他答过没有", text)
+        self.assertIn("要问用户之前，先查一下他答过没有", text)
         self.assertLess(len(prompts.RULES_GUIDE), 160)  # Shorter than the 191 characters it had.
 
     def test_the_line_of_titles_is_cut_of_the_leads_alone(self):
-        owners = [self.rule(f"主人定的第{i}条：上线前先在预发跑一遍完整的回归测试{i}" * 3, scope="project", owner_key=PID,
-                            title=f"主人的标题第{i}条很长很长很长很长很长", now=1000.0 + i) for i in range(14)]
+        owners = [self.rule(f"用户定的第{i}条：上线前先在预发跑一遍完整的回归测试{i}" * 3, scope="project", owner_key=PID,
+                            title=f"用户的标题第{i}条很长很长很长很长很长", now=1000.0 + i) for i in range(14)]
         leads = [self.rule(f"负责人记的第{i}条：合入前跑一遍静态检查{i}", scope="project", owner_key=PID, said="summary",
                            title=f"负责人的标题第{i}条也挺长挺长挺长挺长", now=500.0 + i) for i in range(30)]
         text = self.block(T1)
@@ -357,13 +357,13 @@ class ReadingM5Test(Case):
         from covey.app.project import project_lead
 
         bottom = [self.rule(text, scope="project", owner_key=PID, title=title, now=100.0 + n) for n, (title, text) in enumerate((
-            ("不推 stable 通道", "任何时候都不推 stable 通道，stable 由主人自己发"),
-            ("同事机器只读", "同事的机器全程只读，不改任何东西，主人授权的批次除外"),
-            ("删除先问主人", "删除数据、强推、改线上数据之前一律先问主人"),
-            ("部署只到本机现网", "改完检查过就部署到主人本机现网，别人的机器和回滚照常问"),
+            ("不推 stable 通道", "任何时候都不推 stable 通道，stable 由用户自己发"),
+            ("同事机器只读", "同事的机器全程只读，不改任何东西，用户授权的批次除外"),
+            ("删除先问用户", "删除数据、强推、改线上数据之前一律先问用户"),
+            ("部署只到本机现网", "改完检查过就部署到用户本机现网，别人的机器和回滚照常问"),
         ))]
         for i in range(12):
-            self.rule(f"主人后来定的第{i}条：合入前先同步主干再快进合并，测试全过才合" + "并且写清楚" * 4, scope="project",
+            self.rule(f"用户后来定的第{i}条：合入前先同步主干再快进合并，测试全过才合" + "并且写清楚" * 4, scope="project",
                       owner_key=PID, title=f"后来定的第{i}条", now=5000.0 + i)
         for i in range(25):
             self.rule(f"负责人记的第{i}条：派活前先看已有话题，同一件事追加给原话题" * 2, scope="project", owner_key=PID, said="summary",
@@ -407,35 +407,35 @@ class PoolTest(Case):
         return self.block(topic, text, owner=owner)
 
     def test_the_butler_and_the_lead_carry_the_pool_whole_and_no_topic_does(self):
-        self.rule("回复主人用中文")
-        deploy = self.note("Covey 的专项话题改完、检查过就直接部署到主人本机现网")
+        self.rule("回复用户用中文")
+        deploy = self.note("Covey 的专项话题改完、检查过就直接部署到用户本机现网")
         for topic in (self.butler, LEAD):
             with self.subTest(topic=topic[:6]):
                 text = self.fresh(topic)
                 self.assertIn(POOL_HEAD, text)
                 self.assertIn(f"- {deploy.code} Covey 的专项话题改完", text)
-                self.assertLess(text.index("回复主人用中文"), text.index(POOL_HEAD))
+                self.assertLess(text.index("回复用户用中文"), text.index(POOL_HEAD))
                 self.assertLess(text.index(POOL_HEAD), text.index("怎么用："))
                 ids, _ = memory_turn.ids_of(memory_turn.plan(self.ctx(topic), self.job(topic), lambda: True))
                 self.assertIn(deploy.code, [row["n"] for row in ids])
                 # Carried in the rules, never again at the tail.
-                self.assertNotIn("Covey 的专项话题改完", self.tail(topic, "改完部署到主人本机现网"))
+                self.assertNotIn("Covey 的专项话题改完", self.tail(topic, "改完部署到用户本机现网"))
         for topic in (T1, self.plain):
             with self.subTest(topic=topic[:6]):
                 text = self.fresh(topic)
-                self.assertIn("回复主人用中文", text)
+                self.assertIn("回复用户用中文", text)
                 self.assertNotIn(POOL_HEAD, text)
                 self.assertNotIn("Covey 的专项话题改完", text)
         # A group member's turn (not the owner's): neither the 全局 rules nor the pool, the butler's as anyone's.
         theirs = self.fresh(self.butler, owner=False)
-        self.assertNotIn("回复主人用中文", theirs)
+        self.assertNotIn("回复用户用中文", theirs)
         self.assertNotIn(POOL_HEAD, theirs)
 
     def test_the_pool_is_the_same_turn_after_turn_and_only_a_note_changes_it(self):
         self.note("同事的机器只读，不改任何东西")
         first = self.fresh(self.butler, text="部署一下")
         self.assertEqual(first, self.fresh(self.butler, text="去同事机器看日志"))
-        self.note("以主人身份发消息走代答，先给主人看草稿")
+        self.note("以用户本人的身份发消息走代答，先给用户看草稿")
         self.assertNotEqual(first, self.fresh(self.butler))
 
     def test_past_its_room_the_pool_lists_titles_and_takes_nothing_of_the_rules_room(self):
@@ -486,8 +486,8 @@ class PickedTest(Case):
         memory_turn._plans.clear()
 
     def test_the_picked_are_carried_whole_before_the_decisions_and_recorded_as_picked(self):
-        self.rule("回复主人用中文")
-        deploy = self.note("Covey 的专项话题改完、检查过就直接部署到主人本机现网")
+        self.rule("回复用户用中文")
+        deploy = self.note("Covey 的专项话题改完、检查过就直接部署到用户本机现网")
         summary = self.note("网关的预检脚本在 scripts/check.sh", scope="project", owner_key=PID, said="summary")
         self.decide("这批要不要现在合入？", "现在合入", T1, time.time() - 600)
         before = self.block(T1, job_id=5)
@@ -495,7 +495,7 @@ class PickedTest(Case):
         tail = self.tail(T1, "看下额度条颜色")
         head = PICKED_HEAD.format(who="负责人")
         self.assertIn(head, tail)
-        self.assertIn(f"- {deploy.code} Covey 的专项话题改完、检查过就直接部署到主人本机现网\n", tail + "\n")
+        self.assertIn(f"- {deploy.code} Covey 的专项话题改完、检查过就直接部署到用户本机现网\n", tail + "\n")
         self.assertIn(f"- {summary.code} 网关的预检脚本在 scripts/check.sh（负责人记的）", tail)
         self.assertLess(tail.index(head), tail.index("决定（本话题的、本专项在办的）"))
         # The rules are what they were: a pick mid-way changes the tail alone (the cached prefix, rules_sent.version).
@@ -504,11 +504,11 @@ class PickedTest(Case):
         picked = {row["n"]: row["by"] for row in ids if row["by"] == "picked"}
         self.assertEqual(picked, {deploy.code: "picked", summary.code: "picked"})
         # Carried once: the search that finds the same note does not list it again.
-        self.assertEqual(self.tail(T1, "部署到主人本机现网").count(deploy.text), 1)
+        self.assertEqual(self.tail(T1, "部署到用户本机现网").count(deploy.text), 1)
 
     def test_the_butlers_pick_says_so_and_one_put_away_since_is_no_longer_carried(self):
         a = self.note("同事的机器只读，不改任何东西")
-        b = self.note("以主人身份发消息走代答，先给主人看草稿")
+        b = self.note("以用户本人的身份发消息走代答，先给用户看草稿")
         self.pick(T2, [a], by="butler")
         self.pick(T2, [b], by="lead")
         tail = self.tail(T2)
@@ -526,23 +526,23 @@ class ProbeTest(Case):
     turn on a colleague's machine, the 代答 note to one sending as the owner, and none of them to a paper, a gateway's alert or
     a merge that does not deploy (the one the lead has to pick for)."""
 
-    RULES = ("分析需求时先代入主人的视角，想清楚他为什么问、卡在哪里", "写文档和下结论只写实际有的数据，推算出来的数字不写",
-             "回复主人用中文，会话再长也不换成英文", "开工前先查看当前状态，确认现况后再动手", "要主人拍板的决定用问题卡发出")
+    RULES = ("分析需求时先代入用户的视角，想清楚他为什么问、卡在哪里", "写文档和下结论只写实际有的数据，推算出来的数字不写",
+             "回复用户用中文，会话再长也不换成英文", "开工前先查看当前状态，确认现况后再动手", "要用户拍板的决定用问题卡发出")
     NOTES = {
-        "deploy": "Covey 的专项话题改完、检查过（测试和部署前预检通过）就直接部署到主人本机现网，网页有改一起发布",
+        "deploy": "Covey 的专项话题改完、检查过（测试和部署前预检通过）就直接部署到用户本机现网，网页有改一起发布",
         "peer": "同事（小林、小周）的机器全程只读、不改任何东西；同事原话与运行数据只在本地用、不外传",
-        "send": "话题要以主人身份给同事发飞书消息时走 Covey 的代答发送（covey-internal），先给主人看草稿确认再发",
-        "open": "管家开话题（排查、调研、改代码写实现）一律直接开工，不发启动卡等主人点开始",
+        "send": "话题要以用户本人的身份给同事发飞书消息时走 Covey 的代答发送（covey-internal），先给用户看草稿确认再发",
+        "open": "管家开话题（排查、调研、改代码写实现）一律直接开工，不发启动卡等用户点开始",
     }
     CASES = (
         ("解读论文 2611.02440", ["群里发的这个 https://arxiv.org/pdf/2611.02440 帮忙解读一下",
                                "获取并通读论文，系统解读这篇论文的核心问题、方法、关键实验结果与启示"], set(), {"deploy", "peer", "send"}),
         ("解读 Code RL 涨点实验与算法", ["结合飞书文档、实验配置及训练代码库全面解读 3 次 Code RL 涨点实验的算法原理、超参与实现细节"],
          set(), {"deploy", "peer", "send"}),
-        ("负责人与待审核语义收窄", ["按定稿方案实施记忆改造，合入主干并部署主人本机现网", "covey covey-internal"], {"deploy"}, set()),
+        ("负责人与待审核语义收窄", ["按定稿方案实施记忆改造，合入主干并部署用户本机现网", "covey covey-internal"], {"deploy"}, set()),
         ("记忆一种读法与隔离", ["改 memory_turn.py 和 prompts.py，跑全量测试后合进 main", "covey"], set(), {"deploy"}),
         ("排查小林的 Covey 为什么卡住", ["去小林的机器上看看 Covey 日志，找出卡住的原因"], {"peer"}, {"deploy"}),
-        ("通知小周升级", ["以主人身份给小周发条消息，告诉他今晚升级 covey-internal"], {"send"}, set()),
+        ("通知小周升级", ["以用户本人的身份给小周发条消息，告诉他今晚升级 covey-internal"], {"send"}, set()),
         ("开个话题把网关的报警阈值调一下", ["模型网关报警阈值调高"], set(), {"deploy", "peer", "send"}),
     )
 

@@ -23,9 +23,11 @@ from covey.core.text import cut
 BY = ("owner", "butler", "lead")
 NOT_ANSWERED = "没答"
 HANDED = "main-"  # The message ids of the butler's and the leads' hand-ons (app/butler/butler_topics.py, app/butler/butler_projects.py project_send).
-LEAD_NOTE = "（负责人按专项记忆替主人答的）"  # app/project/triage.py NOTE: an answer the lead gave.
-BUTLER_NOTE = "（管家按主人的话代答）"  # app/butler/butler_tools.py PROXY_NOTE: an answer the butler gave on the owner's words.
-FIX = re.compile(r"^（主人纠正负责人替答的那一条：(.*?)）", re.S)  # app/project/triage.py correct: the owner corrects the lead's answer.
+LEAD_NOTE = "（负责人按专项记忆替用户答的）"  # app/project/triage.py NOTE: an answer the lead gave.
+LEAD_NOTES = (LEAD_NOTE, "（负责人按专项记忆替主人答的）")  # With the words of answers given before T1227.
+BUTLER_NOTE = "（管家按用户的话代答）"  # app/butler/butler_tools.py PROXY_NOTE: an answer the butler gave on the owner's words.
+BUTLER_NOTES = (BUTLER_NOTE, "（管家按主人的话代答）")  # With the words of answers given before T1227.
+FIX = re.compile(r"^（(?:用户|主人)纠正负责人替答的那一条：(.*?)）", re.S)  # app/project/triage.py correct: the owner corrects the lead's answer.
 CHOICE_CHARS = 60
 
 
@@ -128,7 +130,9 @@ def answer_view(text, record) -> dict:
             pairs.append({"question": question[:500], "choice": "、".join(given)[:500] or NOT_ANSWERED})
             question = ""
         elif kind == "note":
-            words = words.replace(LEAD_NOTE, "").replace(BUTLER_NOTE, "").strip()
+            for note in LEAD_NOTES + BUTLER_NOTES:
+                words = words.replace(note, "")
+            words = words.strip()
             if words:
                 notes.append(words)
     out = {"by": answered_by(text, record)}
@@ -151,9 +155,9 @@ def answered_by(text, record) -> str:
     the owner; the question record says it when there is one, else the note the answer carries."""
     record = record or {}
     event = str(record.get("answer_event") or "")
-    if triage.state(record) == triage.ANSWERED or event.startswith("lead-") or LEAD_NOTE in text:
+    if triage.state(record) == triage.ANSWERED or event.startswith("lead-") or any(note in text for note in LEAD_NOTES):
         return "lead"
-    if event.startswith(HANDED) or str(record.get("supplement") or "").startswith(BUTLER_NOTE) or BUTLER_NOTE in text:
+    if event.startswith(HANDED) or str(record.get("supplement") or "").startswith(BUTLER_NOTES) or any(note in text for note in BUTLER_NOTES):
         return "butler"
     return "owner"
 

@@ -131,7 +131,7 @@ class PinOpTest(WebCase):
         self.assertEqual(self.pin(6)[0], "failed")
         self.runtime.access.is_owner = lambda open_id: False
         write_topic(self.state, topic_id=TOPIC, chat_id=CHAT, harness_id="claude", topic_number=7)
-        self.assertEqual(self.pin(7), ("failed", "只有主人能置顶话题"))
+        self.assertEqual(self.pin(7), ("failed", "只有机器人的使用者能置顶话题"))
         self.assertEqual(topic_pins.read(self.state, CHAT), {})
 
     def test_the_eleventh_fails_with_what_to_do(self):
@@ -218,7 +218,7 @@ class RenameTest(WebCase):
         self.assertEqual(self.rename(5, "x", topic=BUTLER)[0], "failed")
         self.assertEqual(self.rename(6, "x", topic=LEAD)[0], "failed")
         self.runtime.access.is_owner = lambda open_id: False
-        self.assertEqual(self.rename(7, "别人改"), ("failed", "只有主人能给话题改名"))
+        self.assertEqual(self.rename(7, "别人改"), ("failed", "只有机器人的使用者能给话题改名"))
 
     def test_the_butler_renames_as_the_page_does(self):
         from covey.app.butler import butler_tools

@@ -154,8 +154,8 @@ class PublicDocsTest(unittest.TestCase):
     def test_the_patterns_match_what_they_are_for(self):
         def names(text):
             return [name for name, pattern, _ in NOT_IN_DOCS if pattern.search(text)]
-        self.assertEqual(names("（T574，主人 2026-11-20）"), ["topic number", "date"])
-        self.assertEqual(names("主人 11-19：文字太密"), ["short date"])
+        self.assertEqual(names("（T574，用户 2026-11-20）"), ["topic number", "date"])
+        self.assertEqual(names("用户 11-19：文字太密"), ["short date"])
         for clean in ("放到 T42「标题」里做", "数据约定 v17", "12:31 的问题", "第 3 轮", "#1084", "cli_a1-20", "3/5 步",
                       "Python 3.9", "1.0.12", "75%-90%"):
             self.assertEqual(names(clean), [], clean)
@@ -318,3 +318,39 @@ class RetiredWordsTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class OwnerWordTest(unittest.TestCase):
+    """The user of the bot is 用户 in what a model reads and 你 in what he reads (docs/glossary.md 机器人的使用者): 主人 put
+    the models in a servant's voice and went on into the repositories they wrote. What still says it reads old records or
+    is a card's words chosen on a sample (docs/ui.md 第 12 节)."""
+
+    # Each with why it stays: the head of a decision written before (read and left out), a stop's reason the page knows
+    # by these words, two notes of answers given before (read as they were), the group cards' words (to change on a sample).
+    KEPT = ("主人答", "主人定的", "主人停止", "替主人答的", "管家按主人的话代答", "(?:用户|主人)",
+            "主人在网页上停了这个话题", "主人在网页工作台说")
+
+    def test_no_string_of_the_code_calls_the_user_the_owner(self):
+        import io
+        import tokenize
+        root = Path(__file__).resolve().parent.parent
+        found = []
+        for path in sorted([*root.glob("covey/**/*.py"), *root.glob("bin/*.py"), *root.glob("scripts/*.py")]):
+            source = path.read_text(encoding="utf-8")
+            if "主人" not in source:
+                continue
+            docs = set()
+            for node in ast.walk(ast.parse(source)):
+                if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)) and node.body:
+                    first = node.body[0]
+                    if isinstance(first, ast.Expr) and isinstance(getattr(first, "value", None), ast.Constant):
+                        docs.update(range(first.lineno, first.end_lineno + 1))
+            kinds = (tokenize.STRING, getattr(tokenize, "FSTRING_MIDDLE", tokenize.STRING))
+            for token in tokenize.generate_tokens(io.StringIO(source).readline):
+                if token.type in kinds and token.start[0] not in docs and "主人" in token.string:
+                    words = token.string
+                    for kept in self.KEPT:
+                        words = words.replace(kept, "")
+                    if "主人" in words:
+                        found.append(f"{path.relative_to(root)}:{token.start[0]}: {token.string[:80]}")
+        self.assertFalse(found, "用户（给模型看的）或你（给人看的），不写主人：\n" + "\n".join(found))

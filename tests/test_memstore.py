@@ -145,12 +145,12 @@ class LazyTest(Case):
 class WriteTest(Case):
     def test_add_in_every_scope_lands_in_the_store_every_release_reads_with_the_new_fields_beside(self):
         before = rev_mtime(self.state)
-        g = memstore.add(self.state, kind="rule", scope="global", text="回复主人用中文", title="用中文", why="主人说的", now=NOW)
+        g = memstore.add(self.state, kind="rule", scope="global", text="回复用户用中文", title="用中文", why="用户说的", now=NOW)
         self.assertGreater(rev_mtime(self.state), before)
         p = memstore.add(self.state, kind="note", scope="project", owner_key=PID, text="网页服务在 8080", said="summary",
                          by="lead", repos=("demo-repo",), now=NOW)
         t = memstore.add(self.state, kind="rule", scope="topic", owner_key=TID, text="这个话题不改 demo-repo", now=NOW)
-        self.assertEqual((g.title, g.why, g.scope, g.status), ("用中文", "主人说的", "global", "active"))
+        self.assertEqual((g.title, g.why, g.scope, g.status), ("用中文", "用户说的", "global", "active"))
         self.assertEqual((p.kind, p.said, p.by, p.repos), ("note", "summary", "lead", ("demo-repo",)))
         (line,) = project_memory.live(self.state, projects.read_record(self.state, PID))
         self.assertEqual((line["text"], line["kind"], line["source"]), ("网页服务在 8080", "fact", "lead"))
@@ -159,7 +159,7 @@ class WriteTest(Case):
         self.assertFalse(meta.exists() and set().union(*(json.loads(meta.read_text())["entries"].values()))
                          - set(project_memory.META_KEYS))  # Nothing new in the file an older release rewrites.
         self.assertIn(p.ref.rsplit(":", 1)[1], memstore.sidecar(self.state, "project", PID))
-        self.assertEqual(memstore.add(self.state, kind="rule", scope="global", text="回复主人用中文。", now=NOW), g)  # Same.
+        self.assertEqual(memstore.add(self.state, kind="rule", scope="global", text="回复用户用中文。", now=NOW), g)  # Same.
         self.assertEqual({row["action"] for row in memstore.log_read(self.state)}, {"add"})
         self.assertIn(t.ref, {e.ref for e in memstore.entries(self.state)})
         with self.assertRaises(ValueError):
@@ -258,7 +258,7 @@ class ConfirmLegacyTest(Case):
         self.assertEqual(project_tools.revise_refusal("update", row()), "")  # The lead's own: the lead may change it.
         memstore.confirm(self.state, made.ref, now=NOW + 1)
         self.assertEqual(memory.describe(row())["asserted_by"], turn_source.PARTY_OWNER)
-        self.assertIn("主人定的规矩", project_tools.revise_refusal("update", row()))
+        self.assertIn("用户定的规矩", project_tools.revise_refusal("update", row()))
         memstore._cache.clear()
         again = memstore.find(self.state, made.ref)
         self.assertEqual((again.said, again.kind, again.status), ("owner", "rule", "active"))
@@ -275,7 +275,7 @@ class UnreadableTest(Case):
     file) refuses the write; it was read as {} and written over whole with only the new entry."""
 
     def test_an_unreadable_file_is_not_written_over(self):
-        memstore.add(self.state, kind="rule", scope="global", text="回复主人用中文", now=NOW)
+        memstore.add(self.state, kind="rule", scope="global", text="回复用户用中文", now=NOW)
         path = memstore.global_path(self.state)
         good = path.read_text()
         for broken in ('{"entries": [', "[1, 2]"):
@@ -319,9 +319,9 @@ class UnreadableTest(Case):
 
 class AutoTitleTest(unittest.TestCase):
     def test_half_width_bang_and_semicolon_do_not_end_a_sentence_and_a_short_one_takes_the_next(self):
-        """T870 Wave 3.5 (Fable P1-7): ``主人定（11-23）：!248 合进…`` was titled 主人定（11-23）; the title is what a rule past
+        """T870 Wave 3.5 (Fable P1-7): ``用户定（11-23）：!248 合进…`` was titled 用户定（11-23）; the title is what a rule past
         its room carries and what the page lists."""
-        self.assertEqual(memstore.auto_title("主人定（11-23）：!248 合进主干后再部署。另外一句"), "主人定（11-23）：!248 合进主干后再部署")
+        self.assertEqual(memstore.auto_title("用户定（11-23）：!248 合进主干后再部署。另外一句"), "用户定（11-23）：!248 合进主干后再部署")
         self.assertEqual(memstore.auto_title("a; b; c 都要先跑测试。再说"), "a; b; c 都要先跑测试")
         self.assertEqual(memstore.auto_title("短。也短。第三句话够长了。"), "短。也短。第三句话够长了")
         self.assertEqual(memstore.auto_title("部署前先在预发环境验证。别的"), "部署前先在预发环境验证")

@@ -885,6 +885,11 @@ def _use_device(state, repo, out, write, now) -> dict:
     return out
 
 
+# What goes into a repository is for its other readers (T1227): said again where a topic starts writing one.
+WRITE_NOTE = ("写进这个仓库的东西照它自己的规范和叫法写：不带对使用者的称呼、话题号、检查点、授权凭证号和本机绝对路径；"
+              "批准人写名字和时间、MR 号，话题号只在提交说明末尾写 Covey-Topic: T123。")
+
+
 def _show_use(out) -> str:
     word = KIND_WORDS.get(out.get("kind") or "git", "仓库")
     if out.get("device"):
@@ -905,6 +910,7 @@ def _show_use(out) -> str:
         lines.append(f"在这里读：{out['worktree']}（最新主干的只读 worktree，{read_words(out)}；detached，不要在这里改）")
     elif out.get("worktree") and out["worktree"] != out["path"]:
         lines.append(f"在这里改：{out['worktree']}（{'新建' if out.get('created') else '本话题已有'}的 worktree）")
+        lines.append(WRITE_NOTE)
         if out.get("branch"):
             lines.append(f"分支：{out['branch']}" + (f"（基于 {out['base']}）" if out.get("base") else ""))
     elif out.get("worktree"):
@@ -920,7 +926,7 @@ def _show_use(out) -> str:
     return "\n".join(lines)
 
 
-EDIT_LATER = "一轮结束时 Covey 核对这是主人这一轮的要求后记进常用路径，答案卡底部会有一行回执，主人点「不对」就撤销。"
+EDIT_LATER = "一轮结束时 Covey 核对这是用户这一轮的要求后记进常用路径，答案卡底部会有一行回执，用户点「不对」就撤销。"
 
 
 def asked_edit(context, op, key, words, *, now=None) -> dict:
@@ -932,7 +938,7 @@ def asked_edit(context, op, key, words, *, now=None) -> dict:
     state = context["state"]
     task_dir = topic_repos.task_dir_of(state) if state else None
     if task_dir is None or not task_dir.is_dir():
-        raise RepoError("这个命令要在 Covey 的话题里跑（主人在网页设置里的「工作空间」里也能改）。", code=2)
+        raise RepoError("这个命令要在 Covey 的话题里跑（用户在网页设置里的「工作空间」里也能改）。", code=2)
     now = time.time() if now is None else now
     repos = read(state)
     text = " ".join(" ".join(words).split())
@@ -1115,13 +1121,13 @@ def main(argv=None) -> int:
     use_parser.add_argument("repo")
     use_parser.add_argument("--write", action="store_true", help="要改：建或复用本话题的 worktree")
     sub.add_parser("status", help="本话题用到的仓库")
-    add_parser = sub.add_parser("add", help="主人要记住的路径：一轮结束时记进常用路径")
+    add_parser = sub.add_parser("add", help="用户要记住的路径：一轮结束时记进常用路径")
     add_parser.add_argument("path")
     add_parser.add_argument("note", nargs="*")
-    set_parser = sub.add_parser("set", help="主人要改的用途或状态（可用、只读、冻结）")
+    set_parser = sub.add_parser("set", help="用户要改的用途或状态（可用、只读、冻结）")
     set_parser.add_argument("repo")
     set_parser.add_argument("value", nargs="+")
-    remove_parser = sub.add_parser("remove", help="主人要去掉的常用路径（目录不动）")
+    remove_parser = sub.add_parser("remove", help="用户要去掉的常用路径（目录不动）")
     remove_parser.add_argument("repo")
     prune = sub.add_parser("prune-plan", help="只读：列出可以清理的 worktree")
     prune.add_argument("--legacy", default="", help="另看这个目录下的旧 worktree")

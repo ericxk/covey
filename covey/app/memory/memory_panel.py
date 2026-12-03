@@ -25,7 +25,7 @@ from covey.cards.memory_panel import ACCEPT, DELETE, KINDS, OFFLINE, OPEN, REVIE
 from covey.cards.settings_hub import MEMORY
 from covey.core import memstore
 
-OWNER_ONLY = '⚠️ 仅机器人主人可以改记忆。'
+OWNER_ONLY = '⚠️ 仅机器人的使用者可以改记忆。'
 GONE = '这条已经不在了，卡片按现在的记忆重画了。'
 
 

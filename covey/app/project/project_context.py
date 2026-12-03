@@ -42,7 +42,7 @@ from covey.core.text import cut
 from covey.core.topics import proxy_topic, topic_label
 
 ANSWER_CHARS = 190  # Of an answer that does not fit with its question in one line: what it keeps before the question is cut.
-ANSWER_HEAD = "主人答："
+ANSWER_HEAD = ""  # Was "主人答：" before T1227; the readers take both (app/prompts.py LEGACY_ANSWER_HEAD).
 # What makes an answer no answer (``real``): it asks back (ends with a question mark or 吗、么、呢, sentence marks after it
 # aside) or holds on (starts with 等等、先别). Rules alone, no model: what slips through the owner voids from the search.
 ASKS_BACK = re.compile(r"(?:[?？]|[吗么呢])[\s。.！!~～…]*$")

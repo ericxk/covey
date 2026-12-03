@@ -56,7 +56,7 @@ class OpenTest(AreaCase):
         self.assertEqual(message_topic(self.ctx.state_dir, CHAT, OWNER), data["topic_id"])
         self.assertEqual((job.topic_id, job.reply_to_message_id), (data["topic_id"], OWNER))
         self.assertTrue(reply_in_thread(CHAT, OWNER))
-        self.assertIn("话题串挂在主人这条提问下面", self.start("open")["text"])
+        self.assertIn("话题串挂在用户这条提问下面", self.start("open")["text"])
 
     def test_a_second_topic_on_the_same_question_gets_a_card_root(self):
         first, _ = self.opened("one")
@@ -890,10 +890,10 @@ class RulesTest(AreaCase):
         rules = butler_message("快照", "消息").split("\n\n")[0]
         for stale in ("顶层", "一分钟内", "一张回复卡", "写在你这张卡上"):
             self.assertNotIn(stale, rules)
-        self.assertIn("主人在私聊聊天区发的每条消息是你的一轮", rules)
+        self.assertIn("用户在私聊聊天区发的每条消息是你的一轮", rules)
         self.assertIn("Bridge 把它作为聊天区的一条新消息发出", rules)
         self.assertNotIn("显示在你这张卡上", rules)
-        self.assertIn("主人原话和附件 Bridge 会自动附上", rules)
+        self.assertIn("用户原话和附件 Bridge 会自动附上", rules)
 
     def test_tool_notes_are_in_the_owners_language_everywhere(self):
         """T444 V11: commands' and subtasks' descriptions show on the card's 执行过程. 5.9 row 13: said once in a turn's

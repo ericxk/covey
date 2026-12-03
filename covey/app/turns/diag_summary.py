@@ -39,7 +39,7 @@ FIELD_CHARS = 300  # Of each error field, after redact.
 ANSWER_CHARS = 300  # Of a failed answer's start.
 GIT_SECONDS = 3
 TITLE = "Covey 诊断摘要"
-NOT_OWNER = "只有机器人的主人能复制诊断摘要。"
+NOT_OWNER = "只有机器人的用户能复制诊断摘要。"
 
 
 def masked(value, limit=FIELD_CHARS) -> str:

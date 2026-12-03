@@ -37,8 +37,8 @@ from covey.core.locks import resource_lock
 from covey.core.state import read_object, write_json
 from covey.feishu.cardkit import extract_card_id
 
-OWNER_ONLY = '⚠️ 仅机器人主人可以重新发送代答。'
-SUGGEST_OWNER_ONLY = '⚠️ 仅机器人主人可以按建议回复。'
+OWNER_ONLY = '⚠️ 仅机器人的使用者可以重新发送代答。'
+SUGGEST_OWNER_ONLY = '⚠️ 仅机器人的使用者可以按建议回复。'
 CHANGED = '⚠️ 卡片刚更新过，要发的内容已经换了，这次点击没有执行。请看卡上现在的内容再点。'
 SETTLED = {'superseded': 'void', 'sent': 'sent', 'uncertain': 'uncertain'}
 

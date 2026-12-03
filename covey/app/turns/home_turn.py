@@ -32,7 +32,7 @@ from covey.core.topics import home_start
 
 # The words are core/home.py RULE_LINES', put together here: this block is every topic's prompt cache prefix, so each
 # constant must stay byte for byte what it was (a change here changes the rules of every topic that starts after it).
-RULES = "主目录的规矩：\n" + home.rule_lines("turn", ("search", "read_guide", "repo_use", "repo_map"), bullet="- ")
+RULES = "主目录的规矩：\n" + home.rule_lines("turn", ("search", "read_guide", "repo_use", "repo_write", "repo_map"), bullet="- ")
 # The home block of a topic that keeps off this machine's files (``local``), after its outputs directory's line.
 EXTERNAL = home.rule_lines("external", ("scope", "repo_use", "search"))
 OUTPUTS_LINE = home.RULE_LINES["outputs"]["turn"]

@@ -27,7 +27,7 @@ from covey.cards.settings_hub import NODES
 from covey.core import devices, nodes
 
 SSH_SECONDS = 90
-OWNER_ONLY = '⚠️ 仅机器人主人可以管理设备。'
+OWNER_ONLY = '⚠️ 仅机器人的使用者可以管理设备。'
 
 
 def ssh_args(text):

@@ -74,7 +74,7 @@ class LeadCase(lead_tests.ToolsCase):
 
     def assert_alone(self, job, task=TASK):
         """``job`` was handed the lead's note and ``task`` alone, as before."""
-        for words in (butler_handoff.LEAD_QUOTE, "主人原话", "主人随后补充", WORDS, MORE, BUTLER_WORDS):
+        for words in (butler_handoff.LEAD_QUOTE, "用户原话", "用户随后补充", WORDS, MORE, BUTLER_WORDS):
             self.assertNotIn(words, job.prompt_text)
         self.assertIn("任务说明（负责人整理）：\n" + task, job.prompt_text)
         self.assertEqual(job.user_text, task)
@@ -90,8 +90,8 @@ class OwnerWordsTest(LeadCase):
         with mock.patch.dict(os.environ, ON):
             data, job = self.start()
         self.assert_quoted(job.prompt_text, WORDS, MORE)
-        self.assertIn("主人原话", job.prompt_text)
-        self.assertIn("主人随后补充（", job.prompt_text)
+        self.assertIn("用户原话", job.prompt_text)
+        self.assertIn("用户随后补充（", job.prompt_text)
         self.assertIn(butler_handoff.only_this("负责人"), job.prompt_text)
         # The card, the history and the thread: the lead's task, as before.
         self.assertEqual(job.user_text, TASK)
@@ -154,7 +154,7 @@ class OwnerWordsTest(LeadCase):
                     "at": self.at})
         source = turn_source.stamp(turn_source.RELAY, asserted_by=turn_source.PARTY_OWNER, origin={"message_id": "om_top"},
                                    via="butler")
-        handed = "[Bridge 说明] 主人在私聊里对专项「迁移账单」说了话，由管家转给你。\n\n管家整理的说明：\n先修 P0"
+        handed = "[Bridge 说明] 用户在私聊里对专项「迁移账单」说了话，由管家转给你。\n\n管家整理的说明：\n先修 P0"
         self.lead_turn("main-" + token, prompt=handed, user_text=BUTLER_WORDS, turn_source=source)
         with mock.patch.dict(os.environ, ON):
             _, job = self.start()
@@ -368,7 +368,7 @@ class ReviewFixesTest(LeadCase):
     def test_a_topics_hand_on_to_the_butler_keeps_his_words_not_its_reading(self):
         message = "\n".join(("↪ T12 转给管家", "你在 T12 说：开个专项做报表", "T12 的理解：建一个报表专项"))
         self.assertEqual(butler_topics.handover_words(message), "开个专项做报表")
-        whole = message + "\n\n主人在 T12 的原话全文（含合并转发和引用的消息，上面只是开头）：\n> 第一行\n> 第二行"
+        whole = message + "\n\n用户在 T12 的原话全文（含合并转发和引用的消息，上面只是开头）：\n> 第一行\n> 第二行"
         self.assertEqual(butler_topics.handover_words(whole), "第一行\n第二行")
         self.assertEqual(butler_topics.handover_words("就是一句话"), "就是一句话")
 

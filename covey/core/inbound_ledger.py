@@ -53,7 +53,7 @@ FATES = {
 }
 # Why a message was ignored, as Access.admit says it (app/access.py).
 REASONS = {
-    "not_mentioned": "群里没有 @ 机器人", "group_inactive": "这个群没有对成员开放", "not_owner": "不是主人的消息",
+    "not_mentioned": "群里没有 @ 机器人", "group_inactive": "这个群没有对成员开放", "not_owner": "不是用户的消息",
     "bot_sender": "机器人发的消息", "no_sender": "消息里没有发送人", "bot_identity_unknown": "还不知道机器人自己的身份",
     "pairing_in_group": "配对只能在私聊里做", "empty": "群里只有 @ 机器人、没有内容",
     "no_text": "消息里没有读得出的内容（不支持的消息类型）",
@@ -212,7 +212,7 @@ def where(state_dir, message_id, now=None) -> dict:
         out["says"] = ("收下后没有处理完（Bridge 可能在这中间重启），没有变成任何一轮；请再发一次" if late
                        else "刚收到，正在处理")
         return out
-    out["says"] = "查不到这条消息：不是主人发的、已过 7 天，或是这个版本之前收到的"
+    out["says"] = "查不到这条消息：不是用户发的、已过 7 天，或是这个版本之前收到的"
     return out
 
 
@@ -243,11 +243,11 @@ def render(row) -> str:
 
 
 def main(argv=None) -> int:
-    parser = argparse.ArgumentParser(prog="covey_inbound.py", description="查主人发的消息变成了哪一轮、哪个话题，或为什么没处理")
+    parser = argparse.ArgumentParser(prog="covey_inbound.py", description="查用户发的消息变成了哪一轮、哪个话题，或为什么没处理")
     commands = parser.add_subparsers(dest="command", required=True)
     one = commands.add_parser("where", help="查一条消息的去向")
     one.add_argument("message_id", help="消息 id（飞书的 om_… 或网页的 web-…）")
-    many = commands.add_parser("recent", help="列最近几条主人消息各自的去向")
+    many = commands.add_parser("recent", help="列最近几条用户消息各自的去向")
     many.add_argument("--limit", type=int, default=RECENT, help=f"最多列几条（默认 {RECENT}）")
     for each in (one, many):
         each.add_argument("--state", required=True, help="这个部署的状态目录")

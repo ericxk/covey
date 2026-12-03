@@ -59,9 +59,9 @@ def preview(text) -> str:
     return flat[:PREVIEW] + ("…" if len(flat) > PREVIEW else "")
 
 
-EDIT_HEAD = "【主人编辑了刚才的消息】修改后的全文如下，以它为准；按原文已经做了的部分，需要时调整："
+EDIT_HEAD = "【用户编辑了刚才的消息】修改后的全文如下，以它为准；按原文已经做了的部分，需要时调整："
 ANSWERED_LINE = "你撤回了这条消息，但它已经作为回答提交（或随回答交给了模型），撤回不影响它。"
-RECALL_HEAD = "【主人撤回了刚才那条补充】"  # The web page reads both off a topic's line (app/web/web_said.py).
+RECALL_HEAD = "【用户撤回了刚才那条补充】"  # The web page reads both off a topic's line (app/web/web_said.py).
 
 
 def edited_text(text) -> str:
@@ -307,7 +307,7 @@ class SourceWatch:
         for entry in knowledge.entries(target.state_dir) if key else ():
             if entry.get("by") == "topic" and (entry.get("source") or {}).get("job_key") == key:
                 try:
-                    knowledge.drop(target.state_dir, entry["id"], "主人撤回了记下它的那条消息",
+                    knowledge.drop(target.state_dir, entry["id"], "用户撤回了记下它的那条消息",
                                    source={"job_key": key}, by="topic")
                     dropped += 1
                 except ValueError:

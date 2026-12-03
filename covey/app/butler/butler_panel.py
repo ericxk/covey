@@ -50,7 +50,7 @@ from covey.core.workspaces import config_path
 FOLDER = 'main-thread-panels'
 LOCK = 'main-thread-panel'
 MENU_KEY = 'main_thread_settings'  # The bot menu's event key that opens the 设置 card on this tab.
-OWNER_ONLY = '⚠️ 只有机器人主人能改管家的设置。'
+OWNER_ONLY = '⚠️ 只有机器人的使用者能改管家的设置。'
 GONE = '⚠️ 这个选项已不可用，卡片已按最新设置重画。'
 UNREADABLE_NOTICE = '⚠️ ' + butler_settings.UNREADABLE + '。'
 ASSIST_SCOPE = 'assist'  # The scope of 辅助模型's 供应商, 模型 and 思考预算 rows (ROW_CHANGES).
@@ -488,7 +488,7 @@ def settings_panel(env, request):
     设置 card it sent before is recalled."""
     chat = env.chat()
     if not chat:
-        return reply(False, '主人还没在私聊里给机器人发过消息，设置卡发不出去。')
+        return reply(False, '机器人的使用者还没在私聊里给机器人发过消息，设置卡发不出去。')
     if env.settings is None:
         return reply(False, '设置卡不可用。')
     job = read_job_record(job_file(env.state_dir, request.job_key)) or {}
@@ -498,7 +498,7 @@ def settings_panel(env, request):
     env.settings.open_main(ctx, chat, source, quote=quote)
     if not env.settings.sent(ctx, chat, source):
         return reply(False, '设置卡没有发出去，可以稍后再试一次。')
-    return reply(True, '设置卡已发到私聊，主人在卡上改；你不能改设置。')
+    return reply(True, '设置卡已发到私聊，机器人的使用者在卡上改；你不能改设置。')
 
 
 TOOLS = {"settings_panel": settings_panel}

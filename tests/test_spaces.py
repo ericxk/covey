@@ -132,7 +132,7 @@ class SpacesAccessTests(GroupFixture, UnifiedCase):
         self.assertEqual(len(self.topic_dirs()), 1)
         self.send(group_event('a2', '@Covey 群里也行', ALIAS))
         self.assertEqual(len(self.topic_dirs()), 2)
-        self.assertEqual(self.access.sender_label({'sender_id': ALIAS}), '发送者：主人')
+        self.assertEqual(self.access.sender_label({'sender_id': ALIAS}), '发送者：用户')
 
     def test_an_alias_private_chat_is_not_the_owners_chat(self):
         self.access.spaces = spaces.Settings(owner_accounts=frozenset({ALIAS}))
