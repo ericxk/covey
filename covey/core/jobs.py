@@ -187,6 +187,9 @@ class BridgeReplyJob:
     card_missing: bool = _state(False)
     card_resends: int = _state(0)
     card_resend_after: float = _state(0.0)
+    # The run passed TaskMonitor's long_after (app/clicks/cards.py Cards.end_streaming): its card's streaming ended then,
+    # and a card sent for it from then on (a replacement, one sent again or held back) is sent without.
+    stream_ended: bool = _state(False)
     # A stopped or refused butler turn's card listed its supplements (app/butler/butler_reply.py show_dropped).
     supplements_listed: bool = _state(False)
     # The butler turn's tool reminder the Bridge sends on a Harness that does not send its own (app/clicks/interaction.py

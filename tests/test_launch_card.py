@@ -823,10 +823,14 @@ class StaleLaunchTests(UnifiedCase):
         closed, put = self.close('asked')
         self.assertEqual(closed, ['job #9 waiting_user'])
         # Under the title's row, not beside the title (T995: there it squeezed the title on a phone).
-        self.assertEqual((put.last.method, put.last.path), ('POST', '/open-apis/cardkit/v1/cards/tc/batch_update'))
+        line, preview = put.calls[-2:]
+        self.assertEqual((line.method, line.path), ('POST', '/open-apis/cardkit/v1/cards/tc/batch_update'))
         written = {action['params']['element_id']: json.loads(action['params']['element'])['content']
-                   for action in json.loads(put.last.data['actions'])}
+                   for action in json.loads(line.data['actions'])}
         self.assertEqual(written, {'activity': status_markdown(''), 'activity_more': STALE_NOTE})
+        # Its chat-list preview no longer says 等你 (A7).
+        self.assertEqual((preview.method, preview.path), ('PATCH', '/open-apis/cardkit/v1/cards/tc/settings'))
+        self.assertTrue(json.loads(preview.data['settings'])['config']['summary']['content'].endswith(STALE_NOTE))
         self.assertEqual(find_job_record(self.ctx.state_dir, 'asked')['status'], 'cancelled')
 
     def test_the_closer_knows_the_launch_form_states(self):

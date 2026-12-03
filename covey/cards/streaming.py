@@ -280,6 +280,7 @@ def build_stream_card(
     include_stop_action: bool = False,
     essential: bool = False,
     status: str = "",
+    streaming: bool = True,
 ) -> dict[str, Any]:
     """The task card (the "E" sample): a white title bar of the topic, task and title alone; the
     status, the rest of the status line under it (STATUS_MORE_ID), the grey 输入/输出 box (``io_box``: 输入 in three
@@ -287,7 +288,8 @@ def build_stream_card(
     end), then 执行过程 when the first step comes (inserted after the body), 本轮请求 and 任务详情 as grey blocks, and
     the buttons at the bottom. Every element keeps the ID it had on cards sent before, which keep their order
     (app/clicks/task_card.py StreamingReply.dashboard, io_box). ``status``: the status line to start with, 等待处理 when
-    empty (a queued card's says where its message goes, app/submission.py queued_line).
+    empty (a queued card's says where its message goes, app/submission.py queued_line). ``streaming``: False for a card
+    sent once its run's streaming ended (app/clicks/cards.py Cards.end_streaming), which starts out of streaming mode.
 
     The butler's card is slim (core/butler.py Traits.slim_card): no title
     bar (the quoted message says it, and a sent one never changes), its speaker's row (``speaker_head``: the picture and
@@ -320,7 +322,7 @@ def build_stream_card(
         "schema": "2.0",
         "config": {
             "update_multi": True,
-            "streaming_mode": True,
+            "streaming_mode": streaming,
             "streaming_config": {
                 "print_frequency_ms": {"default": 10, "android": 10, "ios": 10, "pc": 10},
                 "print_step": {"default": 10000, "android": 10000, "ios": 10000, "pc": 10000},

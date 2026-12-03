@@ -18,7 +18,7 @@ from covey.cards.streaming import (CardLook, SAID_ON_WEB, SLIM_DETAILS_ID, STEER
                                    build_stream_card, card_details_text, other_costs)
 from covey.cards.task_figures import FIGURES_ELEMENT_ID, IO_BOX_ID, io_figures, io_lines
 from covey.cards.trace_view import TRACE_COST, TRACE_ELEMENTS
-from covey.core.card_limits import TARGET_NODES, element_count
+from covey.core.card_limits import TARGET_NODES, TARGET_WRITES, WRITE_BURST, element_count
 from covey.cards.task_status import (STATUS_MORE_ID, activity_element, more_element, ran_of, status_elements,
                                               slim_status_markdown, status_markdown, status_rows)
 from covey.core import butler, web_sync
@@ -118,6 +118,15 @@ class StreamingReply:
     # steer_label): once its own task runs, its 补充 supplements that task, and the label says so again
     # (Cards.relabel_steer). '' for every other card, one sent before and once relabelled.
     steer_label: str = ""
+    # Streaming is off on this card (a close took it, StreamingCard.close, or it was sent without, StreamingCard.create):
+    # the preview it shows since. None while it may still stream; a close that would write the same is not sent.
+    closed_summary: str | None = None
+    # The cards this one replaced (StreamingCard.replace_card), disabled since: the run's end turns their streaming off
+    # and gives them its preview, once (``close_replaced``). Not handed to a task runner (no JSON): the run replaces them.
+    replaced: list = field(default_factory=list)
+    # A stop is on this card: 正在停止 on its status line (Cards.show_stopping), or a queued task's 已取消排队
+    # (app/clicks/task_controls.py close_unstarted_job). Its stop, or a second one, says nothing more in words.
+    stop_shown: bool = False
 
     def save_sequence(self, sequence):
         """Keep the job record's card_sequence at least LEASE ahead of what this card has used."""
@@ -138,13 +147,58 @@ def bind_record(progress, state_dir, key):
 SEQUENCE_BEHIND = "300317"  # CardKit's "sequence number compare failed": the write was not applied.
 
 
-def write_live(messenger, profile, progress, method, part, body, *, key, log, **kwargs):
+class WritePace:
+    """A live task card's writes held to TARGET_WRITES a second, WRITE_BURST of them back to back (core/card_limits.py:
+    CardKit takes CARD_WRITES a second to one card): a token bucket, one for each card in each process. A write waits
+    for its token (``take``), never longer than one token's time; an ``urgent`` one (a run's end, a stop, a question)
+    takes what is there and goes at once. A write held back is not dropped: it waits with the card lock held, and what
+    the task's coalesced updates (core/updates.py) get meanwhile goes into their next write, the newest of each kind."""
+
+    def __init__(self, rate=TARGET_WRITES, burst=WRITE_BURST, clock=time.monotonic):
+        self.rate, self.burst, self.clock = rate, burst, clock
+        self.tokens, self.at = float(burst), clock()
+
+    def take(self, urgent=False) -> float:
+        """One write's token: the seconds to wait before it goes, 0.0 for at once."""
+        now = self.clock()
+        self.tokens = min(float(self.burst), self.tokens + (now - self.at) * self.rate)
+        self.at = now
+        if urgent:  # Not owed later: an urgent write never makes the next one wait longer than one token's time.
+            self.tokens = self.tokens - 1 if self.tokens >= 1 else min(self.tokens, 0.0)
+            return 0.0
+        self.tokens -= 1
+        return max(0.0, -self.tokens / self.rate)
+
+
+def pace_of(progress: Any) -> WritePace | None:
+    """The WritePace of the card ``progress``, made at its first write; None for one that keeps no attributes. Not
+    handed to a task runner (no JSON): each process paces its own writes."""
+    kept = getattr(progress, "__dict__", None)
+    if not isinstance(kept, dict):
+        return None
+    pace = kept.get("write_pace")
+    if not isinstance(pace, WritePace):
+        pace = kept["write_pace"] = WritePace()
+    return pace
+
+
+def paced(progress: Any, urgent: bool = False) -> None:
+    """Wait for the next write's turn on ``progress``'s card (``WritePace``). The caller holds the card lock."""
+    pace = pace_of(progress)
+    pause = pace.take(urgent) if pace is not None else 0.0
+    if pause > 0:
+        time.sleep(pause)
+
+
+def write_live(messenger, profile, progress, method, part, body, *, key, log, urgent=False, **kwargs):
     """One write to the live task card ``progress`` (Messenger.write_card's response, None when
-    unconfirmed), its sequence from reserve and its key ``key(sequence)``. Refused with 300317, it was
+    unconfirmed), its sequence from reserve and its key ``key(sequence)``, at the card's pace (``paced``; ``urgent``:
+    at once). Refused with 300317, it was
     not applied: another process wrote the card with a larger sequence since (the bot redrawing it from
     the job record when the next task starts). It is then written once more, with a fresh
     sequence above the record's card_sequence. Any other failure, a timeout too, may have landed and is
     never written again here. The caller holds the card lock."""
+    paced(progress, urgent)
     sequence = reserve(progress)
     payload = messenger.write_card(profile, method, progress.card_id, part, body, sequence=sequence,
                                    key=key(sequence), **kwargs)
@@ -157,6 +211,7 @@ def write_live(messenger, profile, progress, method, part, body, *, key, log, **
         return payload  # Nothing saved is above it: a fresh sequence would be refused the same way.
     log(f"task card write behind another writer's sequence card_id={progress.card_id} "
         f"sequence={sequence}: once more above {progress.sequence}")
+    paced(progress, urgent)
     sequence = reserve(progress)
     return messenger.write_card(profile, method, progress.card_id, part, body, sequence=sequence,
                                 key=key(sequence), **kwargs)
@@ -394,8 +449,9 @@ class StreamingCard:
         return card_look(job, self.idempotency_prefix == "codex-lark", self.group)
 
     def create(self, profile: str | None, job: Any, initial_content: str, *,
-               include_stop_action: bool = True, status: str = "") -> Any | None:
-        """``job``'s task card, its body ``initial_content`` and its status line ``status`` (build_stream_card)."""
+               include_stop_action: bool = True, status: str = "", streaming: bool = True) -> Any | None:
+        """``job``'s task card, its body ``initial_content`` and its status line ``status`` (build_stream_card);
+        ``streaming``: False for one sent once its run's streaming ended (app/clicks/cards.py Cards.end_streaming)."""
         essential = False
         for attempt in range(1, 4):
             card = build_stream_card(
@@ -406,6 +462,7 @@ class StreamingCard:
                 include_stop_action=include_stop_action and str(job.kind or "chat") == "chat",
                 essential=essential,
                 status=status,
+                streaming=streaming,
             )
             payload = self.messenger.create_card(profile, card)
             card_id = extract_card_id(payload or {})
@@ -473,6 +530,10 @@ class StreamingCard:
         more = str((find_element(card, STATUS_MORE_ID) or {}).get("content") or "")
         if more:  # A queued card's 这句话会在 #N 结束后单独执行: the next status write replaces it, even with nothing.
             fields = {"more_text": more, **fields}
+        config = card.get("config", {})
+        summary = config.get("summary", {}).get("content", "")
+        if not config.get("streaming_mode", True):
+            fields = {"closed_summary": summary, **fields}  # Sent without streaming: nothing to turn off.
         return self.progress_factory(
             card_id=card_id,
             message_id=message_id,
@@ -482,7 +543,7 @@ class StreamingCard:
             live_details=details is not None,
             details_text=details or "",
             details_panel=find_element(card, "task_details") is not None,
-            summary=card.get("config", {}).get("summary", {}).get("content", ""),
+            summary=summary,
             dashboard=figures is not None,
             figures_text=dumps(figures) if figures else "",
             status_rows=find_element(card, STATUS_MORE_ID) is not None,
@@ -537,32 +598,33 @@ class StreamingCard:
                 progress.disabled = progress.failed_off = True
             return False
 
-    def update_activity(self, profile: str | None, progress: Any, content: str) -> bool:
+    def update_activity(self, profile: str | None, progress: Any, content: str, *, urgent: bool = False) -> bool:
         """Update a separate status element, never rewriting the answer or panels; ``content`` is the
         producer's plain text, styled here (cards/task_status.py status_markdown). On a card whose line is in
         two parts (``status_rows``) the part beside the tiles alone while the rest is the same (每秒的 已运行),
         else both in one batch. On a card with 已运行 in its 输入/输出 box (``io_card``) what changed of the status,
-        the rest of the line and 输出, 输出 alone most of the time: one write either way (DESIGN-cardio §4)."""
+        the rest of the line and 输出, 输出 alone most of the time: one write either way (DESIGN-cardio §4).
+        ``urgent``: a stop's or a run's end, not held back by the card's pace (``write_live``)."""
         with card_lock(progress):
             if progress.disabled:
                 return False
             if io_card(progress):
-                return self._update_io(profile, progress, content)
+                return self._update_io(profile, progress, content, urgent)
             top, more = status_rows(content) if getattr(progress, "status_rows", False) else (content, None)
             if more is None or more == progress.more_text:
                 styled = slim_status_markdown(top) if getattr(progress, "slim", False) else status_markdown(top)
                 return bool(write_live(self.messenger, profile, progress, "PATCH", "elements/activity",
-                    content_body(styled), log=self.log,
+                    content_body(styled), log=self.log, urgent=urgent,
                     key=lambda seq: self.safe_idempotency_key(f"activity-{progress.message_id}-{seq}"), timeout=10))
             actions = status_actions(content, True)
             if not write_live(self.messenger, profile, progress, "POST", "batch_update", batch_body(actions), log=self.log,
                               key=lambda seq: self.safe_idempotency_key(f"activity-{progress.message_id}-{seq}"),
-                              timeout=10):
+                              urgent=urgent, timeout=10):
                 return False
             took_status(progress, content)
             return True
 
-    def _update_io(self, profile, progress, content):
+    def _update_io(self, profile, progress, content, urgent=False):
         """``update_activity`` on an ``io_card``: the status (``activity``), the rest of the line (STATUS_MORE_ID)
         and 输出 with its 已运行, each when it changed, in one write. The caller holds the card lock."""
         top, more = status_rows(content, True)
@@ -576,10 +638,11 @@ class StreamingCard:
             return self.safe_idempotency_key(f"activity-{progress.message_id}-{seq}")
         if elements == [figures]:
             ok = write_live(self.messenger, profile, progress, "PATCH", f"elements/{FIGURES_ELEMENT_ID}",
-                            content_body(figures["content"]), log=self.log, key=key, timeout=10)
+                            content_body(figures["content"]), log=self.log, key=key, urgent=urgent, timeout=10)
         else:
             ok = write_live(self.messenger, profile, progress, "POST", "batch_update",
-                            batch_body([update(element) for element in elements]), log=self.log, key=key, timeout=10)
+                            batch_body([update(element) for element in elements]), log=self.log, key=key,
+                            urgent=urgent, timeout=10)
         if not ok:
             return False
         progress.top_text, progress.more_text = top, more
@@ -604,27 +667,54 @@ class StreamingCard:
             self.log(f"failed to delete stop action card_id={progress.card_id}")
             return False
 
-    def close(self, profile: str | None, progress: Any) -> None:
+    def close(self, profile: str | None, progress: Any) -> bool:
         """Streaming off, and, when the run left one (``progress.summary``), the chat list's preview of
         the card, in the same write: a sent card's header cannot change in place (only a whole-card PUT
         changes it, and task cards are never replaced whole), but its summary can, and the list shows
-        that instead of the header (topics were hard to tell apart by their questions)."""
+        that instead of the header (topics were hard to tell apart by their questions). Never held back by the
+        card's pace. Nothing is sent when the card shows that preview with its streaming off already
+        (``closed_summary``). A card disabled by failed writes (``failed_off``) is written all the same, else its
+        preview stayed at 在做 or [生成中...]; one closed for good or replaced is not (``close_replaced``). Whether the
+        card shows it."""
         with card_lock(progress):
-            if progress.disabled:
-                return
-            config = {"streaming_mode": False}
-            if getattr(progress, "summary", ""):
-                config["summary"] = {"content": progress.summary}
-            payload = write_live(
-                self.messenger, profile, progress, "PATCH", "settings",
-                settings_body(config), log=self.log,
-                key=lambda seq: self.safe_idempotency_key(
-                    f"{self.idempotency_prefix}-stream-close-{progress.message_id}-{seq}"),
-            )
-            if not payload:
+            if progress.disabled and not getattr(progress, "failed_off", False):
+                return False
+            summary = getattr(progress, "summary", "")
+            if getattr(progress, "closed_summary", None) == summary:
+                return True
+            if not self._write_close(profile, progress, summary):
                 self.log(f"failed to close streaming mode card_id={progress.card_id}")
-            else:  # Logged too: a card a chat list still shows as [生成中...] can then be traced.
-                self.log(f"closed streaming mode card_id={progress.card_id}")
+                return False
+            progress.closed_summary = summary
+            # Logged too: a card a chat list still shows as [生成中...] can then be traced.
+            self.log(f"closed streaming mode card_id={progress.card_id}")
+            return True
+
+    def close_replaced(self, profile: str | None, progress: Any) -> None:
+        """The cards ``progress`` replaced (``replaced``, ``replace_card``): their streaming off and ``progress``'s
+        preview on them, once, at the run's end (Cards.show_outcome). Each is tried once; a failure is only logged."""
+        replaced = getattr(progress, "replaced", None)
+        if not isinstance(replaced, list) or not replaced:
+            return
+        progress.replaced = []
+        summary = getattr(progress, "summary", "")
+        for old in replaced:
+            with card_lock(old):
+                closed = self._write_close(profile, old, summary)
+            self.log(f"{'closed' if closed else 'failed to close'} streaming mode of a replaced card "
+                     f"card_id={old.card_id}")
+
+    def _write_close(self, profile, progress, summary):
+        """``close``'s write: streaming off and ``summary`` (none when ''). The caller holds the card lock."""
+        config = {"streaming_mode": False}
+        if summary:
+            config["summary"] = {"content": summary}
+        return write_live(
+            self.messenger, profile, progress, "PATCH", "settings",
+            settings_body(config), log=self.log, urgent=True,
+            key=lambda seq: self.safe_idempotency_key(
+                f"{self.idempotency_prefix}-stream-close-{progress.message_id}-{seq}"),
+        )
 
     def replace_card(
         self,
@@ -647,18 +737,24 @@ class StreamingCard:
                 **({"reply_to_message_id": job.reply_to_message_id} if job.reply_to_message_id else {}),
             )
             return False
-        if job.progress:
-            with card_lock(job.progress):
-                job.progress.disabled, job.progress.failed_off = True, False
+        old = job.progress
+        if old:
+            with card_lock(old):
+                old.disabled, old.failed_off = True, False
         replacement_job = dataclasses.replace(job, message_id=f"{job.message_id}-replacement-{int(time.time() * 1000)}")
         # replace() leaves init=False fields at their defaults and drops attributes set on the job.
         for name in CARD_FACTS:
             if hasattr(job, name):
                 setattr(replacement_job, name, getattr(job, name))
-        replacement = self.create(profile, replacement_job, content)
+        # Past the run's long_after (app/clicks/cards.py Cards.end_streaming) a replacement starts without streaming.
+        replacement = self.create(profile, replacement_job, content,
+                                  **({"streaming": False} if getattr(job, "stream_ended", False) else {}))
         if replacement:
             bind_record(replacement, getattr(job.progress, "record_dir", ""), getattr(job.progress, "record_key", ""))
             replacement.failures_total = getattr(job.progress, "failures_total", 0)
+            if old:  # The run's end closes the card it replaced too (close_replaced): it may still stream.
+                replacement.replaced = [*(getattr(old, "replaced", None) or ()), old]
+                old.replaced = []
             job.stream_replacements += 1
             job.progress = replacement
             if record_replacement is not None:

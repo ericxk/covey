@@ -121,7 +121,7 @@ def _task_monitor(ctx, job, *, cards, runtime, record_job_state, send_text, pref
         lambda content: cards.update_card_activity(ctx, job, content),
         lambda **fields: record_job_state(ctx, job, "running", "任务执行中", **fields),
         lambda text, key: send_text(ctx, job.chat_id, text, f"{prefix}-question-{job.message_id}-{key}"),
-        runtime.log, lambda: job.progress and cards.close_streaming_reply(ctx, job.progress),
+        runtime.log, lambda: cards.end_streaming(ctx, job),
         starting=STARTING.format(starting) if starting else "",
         state=lambda phase, asking: cards.show_running_summary(ctx, job, phase, asking),
         images=images, history=_earlier_turns(ctx, job, runtime.log),

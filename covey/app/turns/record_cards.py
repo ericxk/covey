@@ -8,14 +8,32 @@ import functools
 
 from covey.app.clicks.task_card import note_element
 from covey.cards.cardkit_actions import batch_body, content_body, element_body, settings_body, update
+from covey.cards.review import compact_text, task_card_summary
 from covey.cards.task_status import (fits_beside, slim_status_markdown, status_elements, status_markdown,
                                     status_rows)
 from covey.core import butler
 from covey.core.card_sequence import file_card, job_card, reserve
 from covey.core.locks import resource_lock
 from covey.core.state import keyed_json_path, read_json
+from covey.core.topics import topic_label
 from covey.feishu.delivery import refused_outright
 from covey.feishu.transport import last_failure
+
+
+RECORD_SUMMARY_CHARS = 40  # The most of a status line written from the record that its card's preview says.
+
+
+def record_summary(state_dir, record, content):
+    """The chat-list preview of a finished job's card whose status line now says ``content``
+    (``RecordCards.set_record_activity``): its topic, else #job, and the line's first line, as task_card_summary puts a
+    run's outcome (T28 ↪ 已回答 → #1181); on the butler's card the line alone, as its own outcome words are
+    (app/clicks/cards.py Cards.say_outcome)."""
+    line = compact_text(str(content or "").split("\n", 1)[0], RECORD_SUMMARY_CHARS)
+    if butler.traits_of(record).slim_card:
+        return line
+    job_id = record.get("job_id")
+    label = topic_label(state_dir, str(record.get("topic_id") or "")) or (f"#{job_id}" if job_id else "")
+    return task_card_summary(label, "", line) if label else line
 
 
 class RecordCards:
@@ -131,16 +149,22 @@ class RecordCards:
         超过 7 天未处理…) goes in two parts as a running card's (``status_rows``), in one write: the sentence under the
         title's row, else on a phone it took the row beside the title (T995). A card without that element (sent before it
         had one) refuses the write and gets the line whole, as before; a write that may have landed is not followed
-        by another (AGENTS.md rule 1)."""
+        by another (AGENTS.md rule 1). Once the line took, the card's chat-list preview says it too (``record_summary``):
+        it said the run's outcome, 等你 over a question answered since or closed."""
         traits = butler.traits_of(record)
+        took = False
         if not traits.slim_card and not fits_beside(content) and status_rows(content)[1]:
             actions = [update(element) for element in status_elements(content, True)]
-            if self._record_part(ctx, record, "record-activity", "POST", "batch_update", batch_body(actions)):
-                return True
-            if not refused_outright(last_failure()):
+            took = self._record_part(ctx, record, "record-activity", "POST", "batch_update", batch_body(actions))
+            if not took and not refused_outright(last_failure()):
                 return False
-        styled = slim_status_markdown(content) if traits.slim_card else status_markdown(content)
-        return self._record_part(ctx, record, "record-activity", "PATCH", "elements/activity", content_body(styled))
+        if not took:
+            styled = slim_status_markdown(content) if traits.slim_card else status_markdown(content)
+            took = self._record_part(ctx, record, "record-activity", "PATCH", "elements/activity", content_body(styled))
+        if took:
+            self._record_part(ctx, record, "record-summary", "PATCH", "settings",
+                              settings_body({"summary": {"content": record_summary(ctx.state_dir, record, content)}}))
+        return took
 
     def replace_record_card(self, ctx, record, card):
         return self._record_write(ctx, record, "record-card",

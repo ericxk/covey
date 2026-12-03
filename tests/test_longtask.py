@@ -43,6 +43,20 @@ class LongTaskTest(unittest.TestCase):
             self.assertNotIn("%", updates[-1])
             self.assertTrue(records[-1]["process_alive"])
 
+    def test_a_run_ends_its_card_s_streaming_once_when_it_passes_long_after(self):
+        # docs/cards.md 停止与结束: 180 s on, the card leaves streaming (app/clicks/cards.py Cards.end_streaming), and
+        # its status line is written every minute or when it changes.
+        with tempfile.TemporaryDirectory() as directory:
+            now, ended, updates = [0.0], [], []
+            monitor = TaskMonitor(make_job(backend_process=SimpleNamespace(poll=lambda: None)),
+                                  Path(directory) / "checkpoint.json", updates.append, lambda **r: None, lambda *a: True,
+                                  lambda _: None, lambda: ended.append(now[0]), clock=lambda: now[0])
+            for seconds in (0, 2, 179, 180, 182, 240, 300):
+                now[0] = seconds
+                monitor.tick()
+            self.assertEqual(ended, [180])
+            self.assertEqual(monitor.long_after, 180)
+
     def test_checkpoint_question_uses_card_without_notice_and_heartbeat_is_not_progress(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "cp.json"

@@ -159,7 +159,11 @@ class TaskControlsTest(TopicFixture, unittest.TestCase):
         job, ctx = self.running_with_card()
         with FakeCardKit() as lark:
             self.app.controls.cancel_reply_job_from_card(ctx, {"job_id": str(job.job_id)}, "oc_chat", "stop")
-        first = lark.calls[0]
+        # A card still streaming (a run younger than 180 s) is taken out of streaming first (A6): a stop does not change
+        # a card in streaming mode. Then the top, in one batch.
+        off, first = lark.calls[:2]
+        self.assertEqual((off.method, off.path), ("PATCH", "/open-apis/cardkit/v1/cards/card-a/settings"))
+        self.assertEqual(json.loads(off.data["settings"]), {"config": {"streaming_mode": False}})
         self.assertEqual((first.method, first.path), ("POST", "/open-apis/cardkit/v1/cards/card-a/batch_update"))
         status, buttons = json.loads(first.data["actions"])
         self.assertEqual(status["action"], "update_element")
@@ -173,11 +177,12 @@ class TaskControlsTest(TopicFixture, unittest.TestCase):
 
     def test_a_card_without_the_action_row_still_shows_stopping_first(self):
         job, ctx = self.running_with_card()
-        with FakeCardKit(side_effect=[None] + [{"code": 0}] * 20) as lark:  # Old card: the batch is refused.
+        # Streaming off, then the batch is refused (an old card).
+        with FakeCardKit(side_effect=[{"code": 0}, None] + [{"code": 0}] * 20) as lark:
             self.app.controls.cancel_reply_job_from_card(ctx, {"job_id": str(job.job_id)}, "oc_chat", "stop")
-        self.assertTrue(lark.calls[1].path.endswith("/elements/activity"))
-        self.assertEqual(json.loads(lark.calls[1].data["partial_element"])["content"], status_markdown(STOPPING))
-        self.assertTrue(lark.calls[2].path.endswith("/elements/action_row"))
+        self.assertTrue(lark.calls[2].path.endswith("/elements/activity"))
+        self.assertEqual(json.loads(lark.calls[2].data["partial_element"])["content"], status_markdown(STOPPING))
+        self.assertTrue(lark.calls[3].path.endswith("/elements/action_row"))
         self.assertFalse([c for c in lark.calls if "📌 阶段" in json.dumps(c.data, ensure_ascii=False)])
 
     def test_a_stop_shown_at_the_top_leaves_the_body_alone(self):
@@ -185,12 +190,13 @@ class TaskControlsTest(TopicFixture, unittest.TestCase):
         job, ctx = self.running_with_card()
         with FakeCardKit() as lark:
             self.app.controls.cancel_reply_job_from_card(ctx, {"job_id": str(job.job_id)}, "oc_chat", "stop")
-        self.assertEqual(len(lark.calls), 1)  # The batch alone: status line and buttons.
+        # Streaming off, then the batch alone: status line and buttons.
+        self.assertEqual([c.path.rsplit("/", 1)[-1] for c in lark.calls], ["settings", "batch_update"])
         self.assertTrue(job.cancel_event.is_set())
 
     def test_a_card_without_the_status_line_says_stopping_in_its_body(self):
         job, ctx = self.running_with_card()
-        with FakeCardKit(side_effect=[None, None] + [{"code": 0}] * 20) as lark:  # No batch, no status line.
+        with FakeCardKit(side_effect=[{"code": 0}, None, None] + [{"code": 0}] * 20) as lark:  # No batch, no status line.
             self.app.controls.cancel_reply_job_from_card(ctx, {"job_id": str(job.job_id)}, "oc_chat", "stop")
         body = [c for c in lark.calls if "📌 阶段：正在停止" in json.dumps(c.data, ensure_ascii=False)]
         self.assertEqual(len(body), 1)
@@ -271,7 +277,8 @@ class TaskControlsTest(TopicFixture, unittest.TestCase):
             self.assertFalse(job.progress.disabled)
             self.assertTrue(self.app.cards.show_outcome(ctx, job, "有结果"))
         self.assertTrue(self.app.cards.body_cut(job))
-        status, _ = json.loads(lark.calls[-1].data["actions"])
+        self.assertTrue(lark.calls[-1].path.endswith("/settings"))  # Streaming off with the preview, after the outcome.
+        status, _ = json.loads(lark.calls[-2].data["actions"])
         self.assertEqual(json.loads(status["params"]["element"])["content"], status_markdown("有结果"))
 
     def test_a_card_disabled_by_failed_writes_still_gets_its_outcome_once(self):
@@ -281,7 +288,9 @@ class TaskControlsTest(TopicFixture, unittest.TestCase):
         with FakeCardKit() as lark:
             self.assertTrue(self.app.cards.show_outcome(ctx, job, "有结果"))
             self.assertTrue(self.app.cards.update_streaming_reply(ctx, job.progress, "↓ 结论", force=True))
-        self.assertEqual([c.path.rsplit("/", 1)[-1] for c in lark.calls], ["batch_update", "answer"])
+        # Its streaming off and its preview with the outcome (A7), here: the close after the delivery skipped a card
+        # disabled again by one more failed write.
+        self.assertEqual([c.path.rsplit("/", 1)[-1] for c in lark.calls], ["batch_update", "settings", "answer"])
         self.assertNotIn("action_row", job.progress.others)  # The row went: the body's room counts it no more.
         # A card closed or replaced stays as it is.
         job, ctx = self.running_with_card()
@@ -415,7 +424,7 @@ class TaskControlsTest(TopicFixture, unittest.TestCase):
         # Stopping: 正在停止… beside the tiles and why under them, with the buttons' removal in the same batch.
         with FakeCardKit() as lark:
             self.app.controls.cancel_reply_job_from_card(ctx, {"job_id": str(job.job_id)}, "oc_chat", "stop")
-        actions = json.loads(lark.calls[0].data["actions"])
+        actions = json.loads(lark.calls[1].data["actions"])  # After streaming off.
         self.assertEqual([(a["action"], a["params"].get("element_id")) for a in actions],
                          [("update_element", "activity"), ("update_element", "activity_more"), ("delete_elements", None)])
         self.assertEqual(json.loads(actions[1]["params"]["element"])["content"], "已收到停止请求，正在中断后台任务。")
@@ -582,7 +591,7 @@ class TaskControlsTest(TopicFixture, unittest.TestCase):
             stopping = len(lark.calls)
             self.assertTrue(self.app.cards.show_outcome(ctx, job, "已停止"))  # Not a monitor tick: not held back.
         end = lark.calls[stopping:]
-        self.assertEqual([c.path.rsplit("/", 1)[-1] for c in end], ["activity"])
+        self.assertEqual([c.path.rsplit("/", 1)[-1] for c in end], ["activity", "settings"])  # The outcome's preview too.
         self.assertEqual(json.loads(end[0].data["partial_element"])["content"], status_markdown("已停止"))
         sequences = [c.data["sequence"] for c in lark.calls]
         self.assertEqual(sequences, sorted(set(sequences)))
@@ -622,9 +631,10 @@ class TaskControlsTest(TopicFixture, unittest.TestCase):
         # The status line has the time, and a turn without records has nothing to unfold (2026-11-02 review).
         self.assertNotIn("用时", panel)
         self.assertNotIn("查看过程记录", panel)
-        # The result's finalize_trace finds the panel ended: only 任务详情 would be left to write, and with nothing
-        # to say (the 输入/输出 box has the figures since 2026-11-09) it is not.
-        self.assertEqual([c.path.rsplit("/", 1)[-1] for c in end[1:]], [])
+        # Then streaming off with the outcome's preview (show_outcome). The result's finalize_trace finds the panel
+        # ended: only 任务详情 would be left to write, and with nothing to say (the 输入/输出 box has the figures since
+        # 2026-11-09) it is not.
+        self.assertEqual([c.path.rsplit("/", 1)[-1] for c in end[1:]], ["settings"])
         sequences = [c.data["sequence"] for c in lark.calls]
         self.assertEqual(sequences, sorted(set(sequences)))
 
@@ -636,7 +646,7 @@ class TaskControlsTest(TopicFixture, unittest.TestCase):
             self.assertTrue(self.app.cards.show_outcome(ctx, job, "已停止", stopped=True))
             end = lark.calls[drawn:]
             self.assertTrue(self.app.cards.finalize_trace(ctx, job, stopped=True))
-        self.assertEqual([c.path.rsplit("/", 1)[-1] for c in end], ["batch_update", "activity"])
+        self.assertEqual([c.path.rsplit("/", 1)[-1] for c in end], ["batch_update", "activity", "settings"])
         self.assertIn("无执行记录", json.dumps(end[0].data, ensure_ascii=False))
         self.assertTrue(job.tool_trace.stopped)
 
@@ -729,7 +739,7 @@ class TaskControlsTest(TopicFixture, unittest.TestCase):
         render = self.app.cards.render_stream_final
         with FakeCardKit(None) as lark:  # An old card without the status line, or CardKit refused both writes.
             self.assertFalse(self.app.cards.show_outcome(ctx, job, "已停止"))
-        self.assertEqual(len(lark.calls), 2)
+        self.assertEqual(len(lark.calls), 3)  # The batch, the status line and the close, each refused.
         stopped = stopped_sentence(job.job_id) + self.NEXT
         self.assertEqual(render(job, stopped, status="cancelled"), "**已停止**\n" + stopped)
         with FakeCardKit():
@@ -753,6 +763,118 @@ class TaskControlsTest(TopicFixture, unittest.TestCase):
         self.assertEqual(json.loads(status["params"]["element"])["content"], status_markdown("⏹ 已取消排队"))
         # No later write blanks it, and the row is not deleted twice.
         self.assertFalse([c for c in lark.calls if c.path.endswith("/elements/activity") or c.method == "DELETE"])
+
+    def said(self):
+        return [str(call.args[2]) for call in self.app.messenger.send_message.call_args_list]
+
+    def test_cancelling_a_queued_task_turns_its_streaming_off_first_and_says_it_on_the_card_alone(self):
+        # A6: the queued card's close came last, after its top, body and buttons were written. A22: "已取消排队任务 #N，其他
+        # 任务继续。" said again what the card says.
+        self.receive("om_a", "one")
+        job = self.app.runtime.jobs.queue.queue[0]
+        job.progress = StreamingReply("card-q", "om_card", sequence=1)
+        self.app.messenger.send_message.reset_mock()
+        with FakeCardKit() as lark:
+            self.app.controls.cancel_reply_job_from_card(self.topic("om_a"), {"job_id": str(job.job_id)}, "oc_chat",
+                                                         "cancel", others=2)
+        first = lark.calls[0]
+        self.assertEqual((first.method, first.path.rsplit("/", 1)[-1]), ("PATCH", "settings"))
+        self.assertFalse(json.loads(first.data["settings"])["config"]["streaming_mode"])
+        # Its preview ends on what became of it (show_outcome), not written again by the last close.
+        previews = [json.loads(c.data["settings"])["config"].get("summary") for c in lark.calls
+                    if c.path.endswith("/settings")]
+        self.assertEqual(previews[-1], {"content": f"{self.app.cards.summary_label(job)} ⏹ 已取消排队"})
+        self.assertEqual(len(previews), 2)
+        # The butler's other tracks, which the reply said, are on the card.
+        self.assertIn("还有 2 件事在做。", json.dumps([c.data for c in lark.calls], ensure_ascii=False))
+        self.assertFalse([text for text in self.said() if "已取消排队任务" in text])
+        self.assertTrue(job.progress.stop_shown)
+
+    def test_a_queued_task_whose_card_took_nothing_is_cancelled_in_words(self):
+        self.receive("om_a", "one")
+        job = self.app.runtime.jobs.queue.queue[0]
+        job.progress = StreamingReply("card-q", "om_card", sequence=1)
+        with FakeCardKit(None):  # Every write refused.
+            self.app.controls.cancel_reply_job_from_card(self.topic("om_a"), {"job_id": str(job.job_id)}, "oc_chat",
+                                                         "cancel")
+        self.assertTrue([text for text in self.said() if f"已取消排队任务 #{job.job_id}" in text])
+
+    def test_a_second_stop_says_nothing_beside_a_card_that_says_it_is_stopping(self):
+        # A22: "任务 #N 已经收到停止请求，正在结束。" under a card that said 正在停止… already.
+        job, ctx = self.running_with_card()
+        with FakeCardKit():
+            self.app.controls.cancel_reply_job_from_card(ctx, {"job_id": str(job.job_id)}, "oc_chat", "stop")
+            self.assertTrue(job.progress.stop_shown)
+            self.app.messenger.send_message.reset_mock()
+            self.app.controls.cancel_reply_job_from_card(ctx, {"job_id": str(job.job_id)}, "oc_chat", "stop-2")
+        self.assertEqual(self.said(), [])
+
+    def test_a_second_stop_is_told_in_words_when_the_card_does_not_say_it(self):
+        job, ctx = self.running_with_card()
+        with FakeCardKit(None):  # The card took none of the stop's writes.
+            self.app.controls.cancel_reply_job_from_card(ctx, {"job_id": str(job.job_id)}, "oc_chat", "stop")
+            self.app.controls.cancel_reply_job_from_card(ctx, {"job_id": str(job.job_id)}, "oc_chat", "stop-2")
+        self.assertFalse(job.progress.stop_shown)
+        self.assertTrue([text for text in self.said() if "已经收到停止请求" in text])
+
+    def test_a_run_past_180_s_ends_its_card_s_streaming_and_a_card_sent_later_starts_without(self):
+        # A6: the 180 s close reached only the card there was then: a replacement, a card sent again or one held back
+        # went out streaming and stayed so until the end or Feishu's own close 10 minutes on.
+        job, ctx = self.running_with_card()
+        with FakeCardKit() as lark:
+            self.app.cards.end_streaming(ctx, job)
+            self.app.cards.end_streaming(ctx, job)  # Out of streaming with that preview: nothing more to send.
+        self.assertTrue(job.stream_ended)
+        self.assertEqual([(c.method, c.path.rsplit("/", 1)[-1]) for c in lark.calls], [("PATCH", "settings")])
+        with FakeCardKit() as lark:  # A stop then changes the top at once.
+            self.assertTrue(self.app.cards.show_stopping(ctx, job))
+        self.assertEqual([c.path.rsplit("/", 1)[-1] for c in lark.calls], ["batch_update"])
+        self.app.cards.streaming = True
+        job.progress = None
+        with FakeCardKit({"code": 0, "data": {"card_id": "card-late"}}, sent=("om_late", False)) as lark:
+            progress = self.app.cards.create_streaming_reply(ctx, job, "执行中")
+        created = json.loads(next(c for c in lark.calls if c.path.endswith("/cards")).data["data"])
+        self.assertFalse(created["config"]["streaming_mode"])
+        self.assertEqual(progress.closed_summary, created["config"]["summary"]["content"])
+
+    def test_the_outcome_closes_the_card_and_the_one_a_replacement_took_over_from(self):
+        # A7: a replaced card was disabled and never closed; a card disabled again after its last writes skipped the
+        # close after the delivery. The outcome's writes close both, with its preview.
+        from covey.app.clicks.task_card import StreamingCard
+        job, ctx = self.running_with_card()
+        old = job.progress
+        with mock.patch.object(StreamingCard, "create",
+                               side_effect=lambda profile, copy, content: StreamingReply("card-b", "om_card_b", sequence=1)):
+            self.assertTrue(self.app.cards.stream.replace_card(ctx.profile, job, "正文", "failed", "test"))
+        with FakeCardKit() as lark:
+            self.assertTrue(self.app.cards.show_outcome(ctx, job, "有结果"))
+            self.app.cards.close_streaming_reply(ctx, job.progress)  # After the delivery: the preview is the same.
+        closed = {"streaming_mode": False, "summary": {"content": f"{self.app.cards.summary_label(job)} 有结果"}}
+        self.assertEqual([(c.path.split("/")[-2], json.loads(c.data["settings"])["config"]) for c in lark.calls
+                          if c.path.endswith("/settings")], [("card-b", closed), ("card-a", closed)])
+        self.assertTrue(old.disabled)
+
+    def test_a_card_s_status_writes_keep_its_pace_and_a_stop_and_the_end_go_at_once(self):
+        # A8: a task card had no write limit of its own (Feishu takes 10 a second on one card).
+        from covey.core.card_limits import WRITE_BURST
+        job, ctx = self.running_with_card()
+        with FakeCardKit() as lark, mock.patch("covey.app.clicks.task_card.time.sleep") as sleep:
+            for second in range(WRITE_BURST + 1):
+                self.assertTrue(self.app.cards.update_card_activity(ctx, job, f"在做 · 已运行 {second} 秒"))
+            self.assertEqual(sleep.call_count, 1)  # The one past the burst waited its turn, and went.
+            self.assertTrue(self.app.cards.show_stopping(ctx, job))
+            self.assertTrue(self.app.cards.show_outcome(ctx, job, "已停止", stopped=True))
+            self.assertEqual(sleep.call_count, 1)
+        self.assertEqual(len([c for c in lark.calls if c.path.endswith("/elements/activity")]), WRITE_BURST + 2)
+
+    def test_a_run_s_monitor_ends_its_card_s_streaming_through_its_cards(self):
+        from covey.app.turns import worker
+        job, ctx = self.running_with_card()
+        cards = mock.Mock()
+        monitor = worker._task_monitor(ctx, job, cards=cards, runtime=mock.Mock(), record_job_state=mock.Mock(),
+                                       send_text=mock.Mock(), prefix="p")
+        monitor.end_stream()
+        cards.end_streaming.assert_called_once_with(ctx, job)
 
     def test_an_answered_question_task_says_so_in_its_status_line_and_keeps_what_it_said(self):
         # Repo review U1: the body ("↓ <the reply's lead>") became "已收到回答 · 后续任务 #6 继续处理。结果见下方任务卡。"
@@ -778,9 +900,13 @@ class TaskControlsTest(TopicFixture, unittest.TestCase):
                     paint = self.app.controls.acknowledge_waiting_answer(ctx, follow_up)
                     self.assertEqual(lark.calls, [])  # S37: the card waits until the continuation is queued.
                     paint()
-                self.assertEqual([(c.method, c.path.rsplit("/", 1)[-1]) for c in lark.calls], [("PATCH", "activity")])
+                self.assertEqual([(c.method, c.path.rsplit("/", 1)[-1]) for c in lark.calls],
+                                 [("PATCH", "activity"), ("PATCH", "settings")])
                 self.assertEqual(json.loads(lark.calls[0].data["partial_element"])["content"],
                                  status_markdown("↪ 已回答 → #6 · 用时 2分22秒"))  # It said ❓ 需要你回答 · 用时 2 分 22 秒.
+                # Its chat-list preview said 等你 (A7): the topic and what the line says.
+                self.assertEqual(json.loads(lark.calls[1].data["settings"]),
+                                 {"config": {"summary": {"content": "T1 ↪ 已回答 → #6 · 用时 2分22秒"}}})
                 self.assertEqual(find_job_record(ctx.state_dir, key)["status"], "continued")
                 (questions / ("b" * 16 + ".json")).unlink(missing_ok=True)
         with FakeCardKit(side_effect=[None, {"code": 0}]) as lark:  # A card without the status line.
@@ -814,7 +940,8 @@ class TaskControlsTest(TopicFixture, unittest.TestCase):
             self.app.runs._checkpoint_note(ctx, job)
         replace.assert_not_called()
         # T995: beside the title on a phone the line squeezed the title to a character a line; it goes under the row.
-        self.assertEqual([(c.method, c.path.rsplit("/", 1)[-1]) for c in lark.calls], [("POST", "batch_update")])
+        self.assertEqual([(c.method, c.path.rsplit("/", 1)[-1]) for c in lark.calls],
+                         [("POST", "batch_update"), ("PATCH", "settings")])  # The preview too.
         written = {action["params"]["element_id"]: json.loads(action["params"]["element"])["content"]
                    for action in json.loads(lark.calls[0].data["actions"])}
         self.assertEqual(written, {"activity": " ", "activity_more": "↪ #6 已接着开始，这组问题没有回答 · 用时 1分01秒"})
@@ -833,16 +960,19 @@ class TaskControlsTest(TopicFixture, unittest.TestCase):
         record = find_job_record(ctx.state_dir, "om_q")
         with FakeCardKit() as lark:
             self.assertTrue(self.app.cards.set_record_activity(ctx, record, STALE_NOTE))
-        self.assertEqual([(c.method, c.path.rsplit("/", 1)[-1]) for c in lark.calls], [("POST", "batch_update")])
+        self.assertEqual([(c.method, c.path.rsplit("/", 1)[-1]) for c in lark.calls],
+                         [("POST", "batch_update"), ("PATCH", "settings")])
         written = {action["params"]["element_id"]: json.loads(action["params"]["element"])["content"]
                    for action in json.loads(lark.calls[0].data["actions"])}
         self.assertEqual(written, {"activity": " ", "activity_more": STALE_NOTE})
+        # The chat-list preview no longer says 等你 over a closed task (A7).
+        self.assertEqual(json.loads(lark.calls[1].data["settings"])["config"]["summary"]["content"], "T1 " + STALE_NOTE)
         # A card sent before it had activity_more: CardKit refuses the batch, and the line goes whole in activity.
-        with FakeCardKit(side_effect=[None, {"code": 0}]) as lark:
+        with FakeCardKit(side_effect=[None, {"code": 0}, {"code": 0}]) as lark:
             with mock.patch("covey.app.turns.record_cards.last_failure", return_value=Failure("api_rejected", code="300309")):
                 self.assertTrue(self.app.cards.set_record_activity(ctx, record, STALE_NOTE))
         self.assertEqual([(c.method, c.path.rsplit("/", 1)[-1]) for c in lark.calls],
-                         [("POST", "batch_update"), ("PATCH", "activity")])
+                         [("POST", "batch_update"), ("PATCH", "activity"), ("PATCH", "settings")])
         self.assertEqual(json.loads(lark.calls[1].data["partial_element"])["content"], status_markdown(STALE_NOTE))
         self.assertLess(lark.calls[0].data["sequence"], lark.calls[1].data["sequence"])
 
@@ -853,7 +983,8 @@ class TaskControlsTest(TopicFixture, unittest.TestCase):
 
         with FakeCardKit() as lark:  # A state and its time fit beside the title: one line, as before.
             self.assertTrue(self.app.cards.set_record_activity(ctx, record, "↪ 已回答 → #6 · 用时 2分22秒"))
-        self.assertEqual([(c.method, c.path.rsplit("/", 1)[-1]) for c in lark.calls], [("PATCH", "activity")])
+        self.assertEqual([(c.method, c.path.rsplit("/", 1)[-1]) for c in lark.calls],
+                         [("PATCH", "activity"), ("PATCH", "settings")])
 
     def test_an_answer_s_continuation_is_queued_before_the_answered_card_is_repainted(self):
         ctx = self.topic("om_q")

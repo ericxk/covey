@@ -109,6 +109,7 @@
 ### 刷新与合并
 
 - 每个任务两个 `CoalescedUpdates`（`core/updates.py`）：`card_updates` 放答案、问题、重试状态，`trace_card_updates` 只放执行过程；同键只留最新，紧急的立即执行；任务结束时两个都关，不论最后一次写卡成败。
+- 任务卡按卡限速（`app/clicks/task_card.py` 的 `WritePace`，数在 `core/card_limits.py`）：飞书一张卡每秒最多写 10 次（`CARD_WRITES`），任务卡每秒最多写 5 次（`TARGET_WRITES`），连着最多 3 次（`WRITE_BURST`）。写任务卡都经 `write_live`，到了上限就在卡片锁里等下一个（最多 0.2 秒），不丢：等的时候两个合并器收到的新内容同键只留最新，下一次一起写。结束、失败、停止和问题的写不等（`Cards._write` 的 `UNPACED`、ID 以 `q_` 开头的问题、`StreamingCard.close`）。每个进程各自计数。
 - 执行过程刷新由 `app/clicks/task_details.py` 的 `TaskDetails`（`queue_trace`、`trace_updates`）做：面板、任务详情的文字（`StreamingReply.live_details`）和“输出”的数字（`card_figures`，存进 `StreamingReply.figures_parts`）放进同一次 `batch_update`，没变的不写。所以运行中 token、速度、上下文只在执行过程有变化时更新，一直在走的是“已运行”。
 - 任务详情不上卡（`task_details_panel` 总是 None）：新卡没有这个面板，`StreamingReply.details_panel` 为假，“底部”锚“本轮请求”（`details_anchor`）；之前发出的卡上有的，留着原来的字，不再写。
 
@@ -127,8 +128,13 @@
 
 ### 停止与结束
 
-- 停止的第一次写卡是 `Cards.show_stopping`：一次 `batch_update` 改状态行并删按钮行；没有按钮行的旧卡或批量写失败时分两次写；状态行写不成时才在正文写“📌 阶段：正在停止”。点了停止以后 `TaskMonitor` 不会用“执行中”盖掉“正在停止…”（`Cards.update_card_activity` 在卡片锁里看 `cancel_requested_at`）。
-- 运行结束时 `TaskMonitor.stop` 不再写卡，worker 用 `Cards.show_outcome(…, timed=True)` 一次 `batch_update`：状态行写结局（`outcome_line`：有结果、已停止、停住了、等你，`cards/task_status.py` 的 `marked` 画成带颜色圆点的状态词）和结束时刻（`Cards._ended_line`），删按钮行，结束执行过程面板，“输出”换成结束的数字。没有按钮行时先写面板再写状态行。之后 `finalize_trace` 只剩任务详情要写，然后才准备和发出结果，状态行不会空着。
+- 流式：任务卡发出时开着流式（`build_stream_card` 的 `streaming_mode`），飞书 10 分钟后自己关，开着时聊天列表的预览可能是“[生成中...]”。Covey 自己关，都经 `StreamingCard.close`（一次 `PATCH settings`：`streaming_mode` 关掉，带上当时的摘要；卡已关了流式、摘要也一样时不再写，`StreamingReply.closed_summary`）：
+  - 一轮跑满 180 秒（`TaskMonitor` 的 `long_after`）时关一次（`Cards.end_streaming`），之后状态行每 60 秒或内容变了才写。此后才发出的卡（替换卡、补发的任务卡、晚发的暂缓卡）记着 `job.stream_ended`，发出时就不开流式。
+  - 停止前先关（`Cards.stop_streaming`）：这一轮还没跑满 180 秒或卡还在排队时，停止的第一次写是关流式，然后才改卡。
+  - 结束时 `show_outcome` 写完结局就关，并写上结局摘要；换成替换卡的旧卡这时也关掉、写上同一个摘要（`close_replaced`，各试一次）。回答发出后 `close_streaming_reply_async` 再关一次，摘要没变就不写。
+- 停止的写卡由 `Cards.show_stopping` 做：先关流式（见上），再一次 `batch_update` 改状态行并删按钮行；没有按钮行的旧卡或批量写失败时分两次写；状态行写不成时才在正文写“📌 阶段：正在停止”。点了停止以后 `TaskMonitor` 不会用“执行中”盖掉“正在停止…”（`Cards.update_card_activity` 在卡片锁里看 `cancel_requested_at`）。
+- 取消排队（`app/clicks/task_controls.py` 的 `close_unstarted_job`）也先关流式，再写顶部“⏹ 已取消排队”、正文和按钮；管家还有别的事在做时正文末尾写“还有 N 件事在做。”。卡上写成了（`StreamingReply.stop_shown`）就不再另回文字；卡上已写着“正在停止”时再点停止只记日志。卡没写成时照旧回文字。
+- 运行结束时 `TaskMonitor.stop` 不再写卡，worker 用 `Cards.show_outcome(…, timed=True)` 一次 `batch_update`：状态行写结局（`outcome_line`：有结果、已停止、停住了、等你，`cards/task_status.py` 的 `marked` 画成带颜色圆点的状态词）和结束时刻（`Cards._ended_line`），删按钮行，结束执行过程面板，“输出”换成结束的数字。没有按钮行时先写面板再写状态行。然后关流式、写结局摘要（见上）。之后 `finalize_trace` 只剩任务详情要写，然后才准备和发出结果，状态行不会空着。
 - 用时是 `core/metrics.py` 的 `run_seconds`（起点 `run_start`，终点 `execution_finished`），写法 `took_text`；答案卡、回带、状态卡和 Pin 用同一个函数。
 - 写成后 `StreamingReply.outcome` 记下结局，`Cards.render_stream_final` 据此让正文不重复结局；没写成时正文以结局开头。
 
@@ -143,7 +149,8 @@
 
 ### 卡片摘要与回答开头
 
-- 话题列表显示最新一条消息的预览，任务卡的 `config.summary` 跟着任务走：`build_stream_card` 发卡时写“🕒 … 排队中”（任务已开始时的替换卡写“⏳ … 执行中”）；检查点阶段或原生问题变化时 `Cards.show_running_summary` 只 `PATCH settings` 的 `summary`；`show_outcome` 写“话题号或 #任务号 · 结局 · 用时”（`task_card_summary`）；`StreamingCard.close` 关流式时带上它。header 发出后只有整卡 `PUT` 能改，任务卡不整卡替换。
+- 话题列表显示最新一条消息的预览，任务卡的 `config.summary` 跟着任务走，话题号（没有时是 #任务号）在前、状态词紧跟（U9）：`build_stream_card` 发卡时写“T28 排队 · 标题”（`queued_summary`；任务已开始时的替换卡写“T28 在做 · 标题”，`running_summary`）；检查点阶段或原生问题变化时 `Cards.show_running_summary` 只 `PATCH settings` 的 `summary`，写“T28 在做 · 阶段”，模型的问题等回答时写“T28 等你”；`show_outcome` 写“T28 有结果 · 用时 3 分 39 秒”（`task_card_summary`：话题号加状态行的结局和用时，取消排队是“T28 ⏹ 已取消排队”）；回答单独发出时 `set_lead_summary` 写同样的话；管家的卡写它自己的结局句（`Cards.say_outcome`）。`StreamingCard.close` 关流式时带上它。header 发出后只有整卡 `PUT` 能改，任务卡不整卡替换。
+- 结束以后按记录补写状态行（`set_record_activity`：“↪ 已回答 → #N”、超过 7 天未处理、换模型重试）时摘要跟着改成“T28 ”加这一行的第一行（`record_summary`，最多 40 字；管家的卡只写这一行），不再停在“等你”。
 - 单独发出的回答也是卡片（`cards/review.py` 的 `answer_card`，摘要由 `answer_summary` 写），见[投递、重投与 outbox](architecture.md#投递重投与-outbox)。
 - 回答单独发出时正文写成“**结论**”下一行开头（`TurnDelivery.delivered_note`；有管家时话题里的答案卡已发在话题串里时正文留空）。
 - 回答开头跳过“## 结论”这类标题（`answer_lead` 的 `GENERIC_HEADINGS`）。
@@ -273,4 +280,4 @@
 - 正文只用整卡预算 `CARD_COST_BUDGET`（300,000）减去其他元素（`StreamingReply.others`，加、改、删元素时随时更新）后剩下的部分，截在行尾并注明已截断（`truncate_card_content`）。截断后 `StreamingReply.cut` 为真，结果另以文件或分段消息完整发出。
 - 执行过程面板自己也有上限，三样都算：JSON 24 KB（`core/trace.py` 的 `TRACE_BYTES`）、115 个节点（`cards/trace_view.py` 的 `TRACE_ELEMENTS`，外壳的 9 个在内：两层列、折叠面板和它的标题与箭头、数字行，另留一个余量）、大小 150,000（`TRACE_COST`）。很多很短的步骤（一个字的进展说明夹着一条条命令）字节不多，按上面的算法却很大：以前 23 KB 的面板要占掉整卡 300,000 里的 211,000，正文只剩三分之一。超了先把最早的几段操作收成计数，再把最早的记录收进“更早的 N 条记录”。正文先写得很长、面板后来才长时（Claude 回复以后后台任务还在跑），面板只用正文和其他部分剩下的（`app/clicks/task_card.py` 的 `panel_room`，至少 20,000），整卡仍在预算内。
 - 正文仍被 200860 拒绝时立刻缩短重写，不计入“连续三次失败停用卡片”；缩到 `MIN_BODY_COST` 仍被拒，说明是卡上其他部分太大，按普通失败计。
-- 卡片因连续三次写入失败停用（`failed_off`）后，运行结束时 `Cards.show_outcome` 再试一次结束时的写入（结局、结果、关闭流式），卡不会停在“执行中”；已关闭或已换成替换卡的卡不再写。
+- 卡片因连续三次写入失败停用（`failed_off`）后，运行结束时 `Cards.show_outcome` 再试一次结束时的写入（结局、关闭流式和摘要、结果），卡不会停在“执行中”；关流式（`StreamingCard.close`）对这样停用的卡照样写一次。已关闭的卡不再写；换成替换卡的旧卡只在结束时关一次流式、写上结局摘要（`close_replaced`），别的不再写。

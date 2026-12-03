@@ -12,6 +12,9 @@ Feishu's limits, and the targets the cards are drawn to (T889, a little kept fre
   to 28,000 characters), so its bytes are never refused here.
 - Rendered size: a CardKit card within CARD_COST_BUDGET by ``card_cost``, an estimate that errs short (every measured
   refusal read at least 358,000): over it is only logged, as is anything over a target.
+- Writes: CardKit takes at most CARD_WRITES (10) writes a second to one card. A live task card is written at most
+  TARGET_WRITES (5) a second, WRITE_BURST of them back to back (app/clicks/task_card.py WritePace); the writes of a run's
+  end, a stop and a question are never held back.
 
 ``check`` refuses only what Feishu surely refuses (WAVE12 §6.1 #9, the first week: the hard limits; the targets are logged).
 """
@@ -25,6 +28,10 @@ from typing import Any
 CARD_NODES, CARD_BYTES = 200, 30_000  # Feishu's hard limits (scripts/cardkit_check.py LIMITS).
 TARGET_NODES, TARGET_BYTES = 195, 29_000  # What the cards are drawn to (cards/question_cards.py, T889).
 NODES_OVER, SIZE_OVER = "300305", "200860"  # Feishu's codes for a card over them (feishu/transport.py CODE_REASONS).
+CARD_WRITES = 10  # Feishu's per-card rate limit: writes a second to one card.
+# What a live task card is written at, under CARD_WRITES with room for the writes that are never held back: a second,
+# and back to back (app/clicks/task_card.py WritePace).
+TARGET_WRITES, WRITE_BURST = 5, 3
 
 # CardKit refuses a card over its size (code 200860, card over max size), and the size is not the card
 # JSON's bytes: each rendered line, paragraph, inline mark and table cell costs as much as 70-600 bytes

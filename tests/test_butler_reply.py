@@ -661,9 +661,14 @@ class SlimCardTest(Case):
                          "<font color='grey'>正在停止 · 已收到</font>")
         fake = SimpleNamespace(_record_part=mock.Mock(return_value=True))
         RecordCards.set_record_activity(fake, self.ctx, {"topic_id": BUTLER, "chat_id": CHAT}, "↪ 已回答 → #8")
-        self.assertEqual(json.loads(fake._record_part.call_args.args[5]["partial_element"])["content"], "↪ 已回答 → #8")
+        line, preview = (call.args[5] for call in fake._record_part.call_args_list)
+        self.assertEqual(json.loads(line["partial_element"])["content"], "↪ 已回答 → #8")
+        # The chat-list preview says it too; the butler's card has its line alone, as its own outcome words.
+        self.assertEqual(json.loads(preview["settings"]), {"config": {"summary": {"content": "↪ 已回答 → #8"}}})
+        fake._record_part.reset_mock()
         RecordCards.set_record_activity(fake, self.ctx, {"topic_id": "a" * 32, "chat_id": CHAT}, "↪ 已回答 → #8")
-        self.assertEqual(json.loads(fake._record_part.call_args.args[5]["partial_element"])["content"], "↪ 已回答 → #8")
+        self.assertEqual(json.loads(fake._record_part.call_args_list[0].args[5]["partial_element"])["content"],
+                         "↪ 已回答 → #8")
 
 
 class PolicyWordingTest(Case):

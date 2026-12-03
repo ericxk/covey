@@ -62,6 +62,9 @@ STOPPING = "正在停止… · 已收到停止请求，正在中断后台任务�
 # this many seconds apart.
 CARD_RESENDS = 3
 CARD_RESEND_EVERY = 60.0
+# The writes of a run's end and of a stop (Cards._write's names), and a question's (its ID starts q_): never held back by
+# the card's pace (app/clicks/task_card.py WritePace).
+UNPACED = frozenset({"job-stopping", "job-outcome", "main-outcome", "result-actions"})
 
 
 def held_steps(job) -> bool:
@@ -151,7 +154,8 @@ class Cards:
             return None
         self.card_facts(ctx, job)
         self.speaker_facts(ctx, job)
-        progress = self.stream.create(ctx.profile, job, initial_content, **({"status": status} if status else {}))
+        progress = self.stream.create(ctx.profile, job, initial_content, **({"status": status} if status else {}),
+                                      **({"streaming": False} if getattr(job, "stream_ended", False) else {}))
         job.card_missing = progress is None  # Sent again while the task runs (resend_missing).
         if progress:
             remember_topic_message(ctx.state_dir, job.topic_id, job.chat_id, progress.message_id)
@@ -214,6 +218,21 @@ class Cards:
 
     def close_streaming_reply(self, ctx: BridgeContext, progress: StreamingReply) -> None:
         self.stream.close(ctx.profile, progress)
+
+    def end_streaming(self, ctx: BridgeContext, job: ReplyJob) -> None:
+        """The run passed TaskMonitor's long_after (core/longtask.py, 180 s): its card's streaming ends now, with the
+        preview it has (StreamingCard.close), and a card sent for it from now on (a replacement, one sent again, one held
+        back) is sent without (``job.stream_ended``). Feishu ends a card's streaming itself only after 10 minutes."""
+        job.stream_ended = True
+        if job.progress:
+            self.close_streaming_reply(ctx, job.progress)
+
+    def stop_streaming(self, ctx: BridgeContext, job: ReplyJob) -> None:
+        """Streaming off on the job's card before a stop writes it, while the card may still stream (``closed_summary``
+        None: its run is younger than TaskMonitor's long_after, or it is queued), with the preview it has: a stop does
+        not change a card in streaming mode. Tried once; the stop's writes go on either way."""
+        if job.progress and getattr(job.progress, "closed_summary", None) is None:
+            self.close_streaming_reply(ctx, job.progress)
 
     def exceeds_stream_card_limit(self, text: str) -> bool:
         return exceeds_stream_card_limit(text, self.stream)
@@ -445,19 +464,23 @@ class Cards:
         return False
 
     def show_stopping(self, ctx: BridgeContext, job: ReplyJob) -> bool:
-        """A stop click's first card write, at the top of the card: the status line says 正在停止…
-        and the action row goes, in one batch. A card without that row (sent before it existed)
-        or a failed batch gets the two writes one after the other. Whether the status line took it:
-        a card without the line needs 正在停止 in its body instead."""
+        """A stop click's first card writes, at the top of the card: its streaming off while it may still stream
+        (``stop_streaming``), then the status line says 正在停止… and the action row goes, in one batch. A card without
+        that row (sent before it existed) or a failed batch gets the two writes one after the other. Whether the status
+        line took it (``stop_shown``: a second stop says nothing more): a card without the line needs 正在停止 in its
+        body instead."""
         if not job.progress:
             return False
         with card_lock(job.progress):
             if job.progress.disabled:
                 return False
+            self.stop_streaming(ctx, job)
             job.progress.outcome = ""
             if self._replace_top(ctx, job, STOPPING, "job-stopping"):
+                job.progress.stop_shown = True
                 return True
-            shown = self.stream.update_activity(ctx.profile, job.progress, STOPPING)
+            shown = job.progress.stop_shown = self.stream.update_activity(ctx.profile, job.progress, STOPPING,
+                                                                          urgent=True)
         self.delete_stop_action(ctx, job)
         return shown
 
@@ -470,7 +493,10 @@ class Cards:
         (``stopped``: the user stopped the task) and a process panel the card shows running ends in that
         batch too: S31 K5 read ✅ 已完成 over 执行过程 · 等待进展 … 正在处理 until the result's write.
         Without the row (a stop click removed it, or the card was sent before it existed) the panel and
-        then the status line are written alone; ``delete_stop_action`` removes older buttons."""
+        then the status line are written alone; ``delete_stop_action`` removes older buttons. Then the card's
+        streaming goes off with its new chat-list preview (StreamingCard.close), and so do the cards it replaced
+        (``close_replaced``): here, where a card disabled by failed writes is written once more (``_revive``), not only
+        when the card closes after the delivery, which a card disabled again skipped (docs/cards.md 停止与结束)."""
         if not job.progress:
             return False
         snapshot = self._end_trace(ctx, job, stopped)
@@ -504,10 +530,12 @@ class Cards:
                     self.details.set_process_panel(ctx, job, panel, figures=figures)
                 elif figures:
                     self.details.write_elements(ctx, job, [], figures)
-                shown = self.stream.update_activity(ctx.profile, job.progress, card_line)
+                shown = self.stream.update_activity(ctx.profile, job.progress, card_line, urgent=True)
             if shown:  # Only a confirmed write: an old card without the line, or a failure, keeps it below.
                 job.progress.outcome = content  # The outcome alone: render_stream_final compares it.
                 job.progress.timed_outcome = line  # With 用时: the chat list's preview (show_lead).
+            self.stream.close(ctx.profile, job.progress)
+            self.stream.close_replaced(ctx.profile, job.progress)
             return shown
 
     @staticmethod
@@ -571,6 +599,8 @@ class Cards:
                            "running-summary") is None:
                 return False
             progress.summary = text
+            if getattr(progress, "closed_summary", None) is not None:
+                progress.closed_summary = text  # Out of streaming already: the card shows this preview now.
             return True
 
     def _revive(self, progress):
@@ -651,9 +681,11 @@ class Cards:
 
     def _write(self, ctx, job, method, part, body, name):
         """One write to the job's live task card, keyed by ``name``, the job and its sequence
-        (task_card.write_live: once more on CardKit's 300317 only). The caller holds the card lock."""
+        (task_card.write_live: once more on CardKit's 300317 only), at the card's pace unless ``name`` is UNPACED or a
+        question's. The caller holds the card lock."""
         return write_live(self.messenger, ctx.profile, job.progress, method, part, body, log=self.runtime.log,
-                          key=lambda sequence: self.voice.key(name, f"{job.message_id}-{sequence}"))
+                          key=lambda sequence: self.voice.key(name, f"{job.message_id}-{sequence}"),
+                          urgent=name in UNPACED or name.startswith("q_"))
 
     def _batch(self, ctx, job, actions, name):
         """``actions`` in one batch on the job's live task card (``_write``). The caller holds the card lock."""
