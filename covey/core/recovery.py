@@ -21,7 +21,7 @@ import dataclasses
 from covey.core.saved_results import withdrawn_unauthorized
 
 RETRY_LABEL = "检查并继续"
-REDELIVER_LABEL = "重新投递结果"
+REDELIVER_LABEL = "重新发送"
 REDELIVER_QUESTION_LABEL = "重新投递问题"
 
 # Recovery.card: what the recovery card says became of the task.

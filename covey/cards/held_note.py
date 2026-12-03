@@ -11,8 +11,8 @@ LABEL = {
     "next_round": "↪ **留作下一轮**：{waiting}回答后单独排队执行",
     "withdrawn": "**已撤回**，这条补充不会发送",
 }
-ANSWER_REQUIRED = "要模型现在就看到它，点“作为问题反馈发送”（问题交回模型重新考虑）；这条消息不算问题的回答。"
-FEEDBACK_LABEL = "作为问题反馈发送"
+ANSWER_REQUIRED = "要模型现在就看到它，点“当反馈发出”（问题交回模型重新考虑）；这条消息不算问题的回答。"
+FEEDBACK_LABEL = "当反馈发出"
 # ANSWER_REQUIRED's one grey line under the buttons, which opens on it (``note_card``).
 ANSWER_GIST = f"怎么处理：要模型现在就看到它，点“{FEEDBACK_LABEL}”"
 

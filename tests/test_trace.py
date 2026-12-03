@@ -130,7 +130,7 @@ class TraceTest(unittest.TestCase):
         self.assertEqual(panel['element_id'], 'process_panel')
         nested = next(e for e in panel['elements'] if e['tag']=='collapsible_panel')
         self.assertIn('检查配置', str(nested))
-        self.assertIn('执行中', nested['header']['title']['content'])
+        self.assertIn('在做', nested['header']['title']['content'])
         self.assertIn('cat config.json', str(panel))
         self.assertIn('子任务 · 检查配置', str(panel))
         self.assertIn('等待子任务', str(panel))
@@ -364,7 +364,7 @@ class NestedLifecycleTest(unittest.TestCase):
         trace.accept("agent_state", closed)
         text = str(trace_panel(trace, True))
         self.assertIn("核对配置 · 已关闭", text)
-        self.assertNotIn("执行中", text)
+        self.assertNotIn("· 在做", text)
         self.assertEqual(trace.children["a"].steps["ls"]["status"], "unconfirmed")
         self.assertFalse(trace.accept("agent_state", {**closed, "status": "running"}))  # Late, not a new run.
         self.assertEqual(trace.agents["a"]["status"], "shutdown")
@@ -430,7 +430,7 @@ class AgentStateTest(unittest.TestCase):
         adapter.child("turn/completed", {"threadId": "a", "turn": {"status": "completed"}}, 102)
         self.assertIn("/root/a · 做完", str(trace_panel(trace, True)))
         adapter.agents({**collab, "tool": "resumeAgent", "agentsStates": {"a": {"status": "running"}}}, 105)
-        self.assertIn("/root/a · 执行中", str(trace_panel(trace, True)))
+        self.assertIn("/root/a · 在做", str(trace_panel(trace, True)))
         self.assertEqual(trace.steps["agent-a"]["started"], 105)
         adapter.child("turn/completed", {"threadId": "a", "turn": {"status": "completed"}}, 107)
         self.assertIn("/root/a · 做完 · 2.0 秒", str(trace_panel(trace, True)))
@@ -504,7 +504,7 @@ class StoppedStepsTest(unittest.TestCase):
 
     def test_a_stopped_card_s_last_operations_say_stopped(self):
         trace = self.trace(public=True)
-        self.assertIn("**执行命令** <font color='grey'>· 执行中", str(trace_panel(trace, True)))
+        self.assertIn("**执行命令** <font color='grey'>· 在做", str(trace_panel(trace, True)))
         trace.finish(stopped=True)
         text = str(trace_panel(trace, False))
         self.assertNotIn("最后几项操作", text)
@@ -526,7 +526,7 @@ class StoppedStepsTest(unittest.TestCase):
                 trace.accept("trace_finished", {})
             snapshot = json.loads(json.dumps(trace.snapshot()))
             for text in (str(trace_panel(trace, False)), str(trace_panel(ToolTrace.restore(snapshot), False))):
-                self.assertNotIn("执行中", text)
+                self.assertNotIn("· 在做", text)
                 for name in ("搜索文件", "tail log", "查日志"):  # Each drawn.
                     self.assertIn(name, text)
                 self.assertIn(shown, text)
@@ -714,8 +714,8 @@ class OperationGroupsTest(unittest.TestCase):
         recent = elements[3]["content"]
         self.assertEqual([recent.count(f"echo b{n}") for n in range(5)], [1] * 5)
         self.assertNotIn("最近操作", str(elements))
-        self.assertIn("<font color='blue'>●</font> **执行命令** <font color='grey'>· 执行中 · ", recent)
-        self.assertRegex(recent, r"\*\*执行命令\*\* <font color='grey'>· 执行中 · (\d\d-\d\d )?\d\d:\d\d:\d\d 开始</font>")
+        self.assertIn("<font color='blue'>●</font> **执行命令** <font color='grey'>· 在做 · ", recent)
+        self.assertRegex(recent, r"\*\*执行命令\*\* <font color='grey'>· 在做 · (\d\d-\d\d )?\d\d:\d\d:\d\d 开始</font>")
         self.assertNotIn("→", recent)  # One time a row: its end, or a running one's start (2026-11-04).
 
     def test_a_checkpoint_write_shows_no_command_and_a_run_of_eight_is_not_folded(self):
@@ -823,7 +823,7 @@ class OperationGroupsTest(unittest.TestCase):
         self.assertEqual(details["elements"][0]["content"], "<font color='grey'>2 步</font>")  # No token line.
         text = json.dumps(details, ensure_ascii=False)
         self.assertIn("<font color='green'>✓</font> **执行命令** <font color='grey'>· 1.2 秒 · ", text)
-        self.assertIn("<font color='blue'>●</font> **执行命令** <font color='grey'>· 执行中 · ", text)
+        self.assertIn("<font color='blue'>●</font> **执行命令** <font color='grey'>· 在做 · ", text)
         self.assertIn("<font color='grey'>wc -l a.py</font>", text)
         self.assertNotIn("最近操作", text)  # The newest operations are at the end where they ran (2026-11-04 15:07).
         trace.accept("tool", {"id": "ls2", "name": "bash", "status": "done", "detail": "ls", "started_at": 1003, "ended_at": 1004})
@@ -1089,7 +1089,7 @@ class TracePaginationTest(unittest.TestCase):
         self.app.messenger.publish_card.assert_not_called()
 
     def test_the_app_says_a_stale_card_s_line_alone_under_the_card(self):
-        # app/app.py card_action_failed: 已失效 alone (app/card_actions.py tell_stale), not "查看执行过程未完成：…".
+        # app/app.py card_action_failed: 已失效 alone (app/card_actions.py tell_stale), not "查看执行过程没办成：…".
         from covey.app.card_actions import STALE_TEXT, StaleCard
         self.app.messenger.send_message = Mock(return_value=True)
         self.app.messenger.reply = Mock()

@@ -42,8 +42,8 @@ from covey.app.turns.redelivery import Redelivery
 
 
 RETRY_REFUSALS = {
-    recovery.GUARDED: "本轮因官方拒绝或降级已停止。停止通知由后台重投，不会重新执行任务。请检查任务内容后提出调整后的要求。",
-    recovery.POLICY_STOPPED: "本轮因官方拒绝或降级已停止，不会重跑原请求。请检查任务内容，在本话题提出调整后的要求。",
+    recovery.GUARDED: "这一轮停住了：被官方安全审查拒了，或模型被降级。停住的通知我会补发，不会重跑这一轮；调整要求后再发一条。",
+    recovery.POLICY_STOPPED: "这一轮停住了：被官方安全审查拒了，或模型被降级。我不会重跑原来的请求；调整要求后在这个话题再发一条。",
     recovery.NATIVE_LOST: "原生问题已失去原执行上下文；不会重新投递问题、发送答案或新建续答任务。",
     recovery.ANSWERED_ONCE: "该回答已提交过，不会重复执行；请检查已有任务状态。",
     recovery.WAIT_CANCELLED: "本轮等待已取消；如需继续，请在本话题发送新的要求。原始回复仍保存在本地记录中。",
@@ -523,7 +523,7 @@ class TaskControls(Redelivery):
             self.messenger.reply(
                 ctx,
                 chat_id,
-                f"任务 #{job.job_id} 已经收到停止请求，正在结束。",
+                f"任务 #{job.job_id} 已经在停了。",
                 self.voice.key("job-stop-duplicate", message_id),
                 voice=self.voice,
             )
@@ -543,7 +543,7 @@ class TaskControls(Redelivery):
             # Who took it out of the queue, kept as a running one's stop is (T990: a lead's or 代答's was read as the owner's).
             job.cancel_requested_by, job.cancel_requested_by_id = self.stopper(action, operator)
             self.record_job_state(ctx, job, "cancelled", RECALLED_QUEUED if recalled else "已取消排队，未执行")
-            self.close_unstarted_job(ctx, job, "原消息已撤回" if recalled else "已取消排队",
+            self.close_unstarted_job(ctx, job, "已停止 · 你撤回了原消息" if recalled else "已停止 · 没开始就撤下了",
                                      "你撤回了这条消息，它不会执行；其他任务继续。" if recalled else "本条消息不会执行；其他任务继续。",
                                      self.voice.key("cancel-queued", message_id))
             butler_reactions.unqueue(self.messenger, ctx.state_dir, ctx.profile, job, self.runtime.log)
@@ -562,7 +562,7 @@ class TaskControls(Redelivery):
         self.record_job_state(ctx, job, "cancel_requested", "原消息已撤回，停止任务" if recalled else "用户点击卡片停止按钮")
         if job.progress:
             if not shown:  # A card without the status line (or a failed write) says it in its body.
-                content = self.cards.render_stream_status(job, "正在停止", ["已收到停止请求，正在中断后台任务。"])
+                content = self.cards.render_stream_status(job, "正在停…", ["收到停止，正在停下后台的任务。"])
                 self.cards.update_job_streaming_reply(
                     ctx,
                     job,

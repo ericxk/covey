@@ -189,7 +189,7 @@ def status_of(state_dir, record, job, now) -> tuple[str, str]:
             "cancelled" if owner else "stopped")
     # The step under way, as the butler's snapshot says it (app/butler/butler.py snapshot_groups), else the phase.
     if status == "cancel_requested" or stopping(record.get("topic_id"), job, now):
-        return RUNNING, "正在停止…"
+        return RUNNING, "正在停…"
     step, doing = step_text(checkpoint_steps({"steps": job.get("steps")}), job.get("step_times"), now)
     phase = str(job.get("phase") or "")
     phase = "" if phase in UNSET_PHASES else phase

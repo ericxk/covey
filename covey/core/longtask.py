@@ -258,7 +258,7 @@ class TaskMonitor:
         if changed:
             self.last_checkpoint = material
             self.phase = str(cp.get("phase") or self.phase)[:300]
-            self.last_event = "阶段记录已更新：" + self.phase
+            self.last_event = "现在：" + self.phase
             self.last_progress = now
             self.checkpoint_at = self.wall()
             self.progress_seen = True

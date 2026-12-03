@@ -882,7 +882,7 @@ def check_question_asked(case, names, cells=CELLS, turns=QUESTION_TURNS):
 def steers_offered(name, backend, ctx):
     """Whether a message queued behind a running turn of ``backend`` is offered as a supplement (app/submission.py)."""
     job = SimpleNamespace(harness_capabilities=backend_capabilities(backend, ctx), steer_target_job_id=0)
-    return "补充当前任务" in queue_hint(job)
+    return "“补充”" in queue_hint(job)
 
 
 class InterruptScenarioTest(unittest.TestCase):

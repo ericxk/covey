@@ -859,7 +859,7 @@ class ClaudeAlignmentTests(unittest.TestCase):
                     continue
                 self.assertEqual(states[-1]["status"], "running")
                 self.assertNotIn("ended_at", states[-1])
-                self.assertIn(" · Count files · 执行中 · ", TraceView(trace.snapshot()).agent_element("a1")["header"]["title"]["content"])
+                self.assertIn(" · Count files · 在做 · ", TraceView(trace.snapshot()).agent_element("a1")["header"]["title"]["content"])
                 adapter.accept({"type": "system", "subtype": "task_notification", "tool_use_id": "a1",
                                 "task_id": "t1", "status": "completed"})
                 self.assertEqual(adapter.agents["a1"]["status"], "completed")

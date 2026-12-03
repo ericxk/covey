@@ -63,10 +63,10 @@ class AnswerCardTests(unittest.TestCase):
         self.assertEqual(open_urls(plain), [])  # No page, no 改.
         with mock.patch("covey.core.web_sync.page_url", return_value=URL):
             linked = cards.memory_element([NOTE], "t1", 7)
-        self.assertEqual(open_urls(linked), [("改", URL + "/settings/memory")])  # A note without its code: the page's 记忆.
+        self.assertEqual(open_urls(linked), [("改一下", URL + "/settings/memory")])  # A note without its code: the page's 记忆.
         with mock.patch("covey.core.web_sync.page_url", return_value=URL):
             coded = cards.memory_element([{**NOTE, "code": "R4K2M"}], "t1", 7)
-        self.assertEqual(open_urls(coded), [("改", URL + "/settings/memory?code=R4K2M")])  # That entry, opened on the page.
+        self.assertEqual(open_urls(coded), [("改一下", URL + "/settings/memory?code=R4K2M")])  # That entry, opened on the page.
         self.assertIn('"kind": "bridge_memory_wrong"', text_of(linked))  # 不对 is the same button as it was.
         self.assertNotIn("升为全局", text_of(linked))
 

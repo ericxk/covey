@@ -101,7 +101,16 @@ def wait_words(seconds) -> str:
 
 # Who stopped a cancelled turn that is not the owner's own (core/jobs.py STOP_SOURCES; core/look.py OWNER_STOPS), as
 # the 看板's 停住了 line says it.
-STOPPED_BY = {"lead": "专项负责人已停止", "guard": "专项已自动暂停", "proxy": "代答已切换批次并停止"}
+STOPPED_BY = {"lead": "负责人停下了它", "guard": "专项停住了，一起停下了它", "proxy": "代答换了一批，停下了它"}
+# The record's status line of a turn someone stopped, by who (``cancel_requested_by``, core/jobs.py STOP_SOURCES): the owner's
+# own (any other source) reads 你停下了这一轮.
+STOP_LINES = {"lead": "负责人停下了这一轮", "guard": "专项停住了，一起停下了这一轮", "proxy": "代答换了一批，停下了这一轮",
+              "member": "群里有人停下了这一轮"}
+
+
+def stop_line(by) -> str:
+    """The status line of a turn stopped by ``by`` (STOP_LINES)."""
+    return STOP_LINES.get(str(by or ""), "你停下了这一轮")
 # The 看板's button that opens a topic's task card, where 检查并继续 and 看看 are (cards/board.py).
 TASK_CARD_ACT = "去任务卡"
 
@@ -165,7 +174,7 @@ def device_unreachable(alias, why) -> str:
 def device_lost_notice(alias, seconds) -> str:
     """The recovery card's text for a turn whose device stayed away past the patience of ``seconds``."""
     after = f"超过 {limit_words(seconds)}" if seconds else "超过设定的耐心值"
-    return f"{alias} 失联{after}，这一轮按中断处理；设备上的进程连上后会停掉。"
+    return f"{alias} 失联{after}，这一轮停住了；设备上的进程连上后会停掉。"
 
 
 def device_stop_pending(alias) -> str:
@@ -175,13 +184,13 @@ def device_stop_pending(alias) -> str:
 
 def device_restarted(alias) -> str:
     """The device lost the task (it restarted, or its supervisor was killed): the turn failed; the session is on the device."""
-    return f"{alias} 重启过，这一轮按失败处理；会话还在设备上，检查并继续会接着做。"
+    return f"{alias} 重启过，这一轮停住了；会话还在设备上，点“检查并继续”会接着做。"
 
 
 def device_hub_restarted(alias) -> str:
     """The turn's task process on the Bridge's machine went away under a turn on the device: the Bridge restarted, or only
     the task process was killed or exited. The record does not tell which (``interrupted_by`` is the same), so the words fit both."""
-    return f"上一轮的任务进程中断过（机器人重启或任务进程退出），{alias} 上这一轮可能还在跑；点检查并继续会先停掉它再接着做。"
+    return f"上一轮的任务进程断过（Covey 重启或任务进程退出），{alias} 上这一轮可能还在跑；点“检查并继续”会先停掉它再接着做。"
 
 
 def device_interrupted(record) -> str:
@@ -198,12 +207,12 @@ def device_interrupted(record) -> str:
 
 def retry_hint():
     """Where a task is tried again: its topic's task card (slash commands are retired)."""
-    return '点击本话题任务卡的重试按钮'
+    return '到这个话题的任务卡上点“检查并继续”'
 
 
 def interrupted_notice(job_id) -> str:
     """The notice of task #``job_id`` left unfinished (a restart, its task runner gone): report_unfinished's text."""
-    return f"任务 #{job_id} 停住了：中途被打断，没有跑完。在原话题{retry_hint()} 检查已有工作后继续。"
+    return f"任务 #{job_id} 停住了：中途被打断，没有跑完。{retry_hint()}，我会先核对做过的再接着做。"
 
 
 def ask_words(record, listed=0) -> str:

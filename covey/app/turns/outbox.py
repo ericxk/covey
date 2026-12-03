@@ -12,7 +12,7 @@ from covey.core.topics import read_topic
 
 
 RETRY_NOTE = "检查并继续：新开一个任务，带上本轮的检查点和结果，先核查已完成的工作再继续，避免重复提交外部任务。"
-REDELIVER_NOTE = "重新投递结果：只重新发送已保存的回复，不重新执行任务。"
+REDELIVER_NOTE = "重新发送：只把保存好的回复再发一次，不重新做。"
 REDELIVER_LABEL = recovery.REDELIVER_LABEL
 AUDIT_REFUSED_NOTE = "飞书内容审核拒收了这条结果，打码后仍未通过；原文保存在本地任务记录，请在本话题继续说明需求"
 PAUSED_REASON = "结果没送到话题"  # The 停住了 at the top level of a result the outbox gave up on (app/butler/butler_relay.py settle_missing).

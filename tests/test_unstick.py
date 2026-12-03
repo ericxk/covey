@@ -118,7 +118,7 @@ class UnstickTests(unittest.TestCase):
         self.assertIn("（12 分钟没有动静），好让你之后发的 2 条消息先跑", found["final_text"])
         record = {"status": "failed", "status_message": found["status_message"], "topic_id": "t"}
         self.assertEqual(failure_code(record), "request_hung")
-        self.assertIn("模型请求长时间无响应", failure_view(record)["title"])
+        self.assertIn("模型请求很久没回应", failure_view(record)["title"])
         del job.hung_stop
         self.assertEqual(_turn_from_exception(JobCancelled("x"), job, False)["status"], "cancelled")  # The owner's.
 

@@ -122,7 +122,7 @@ class Steering(SteerForms, SteerReceiptFlow, SteerInterrupt):
         line = queued_status(queued) if arrival else ""
         with queued.execution_lock:
             if (queued.progress and not queued.execution_started and self.cards.update_job_streaming_reply(
-                    ctx, queued, self.cards.render_stream_status(queued, "排队中", [f"⚠️ {notice}", queue_hint(queued)]),
+                    ctx, queued, self.cards.render_stream_status(queued, "排队", [f"⚠️ {notice}", queue_hint(queued)]),
                     force=True, idempotency_prefix=self.voice.key("queued-notice", mid), allow_replacement=False)):
                 if line:
                     self.cards.update_card_activity(ctx, queued, line)
@@ -232,8 +232,8 @@ class Steering(SteerForms, SteerReceiptFlow, SteerInterrupt):
                     target, raw, text=text or "", notice=f"⚠️ {notice}。"))):
                 self.queued_card_notice(ctx, chat, queued, notice, mid)
             return False
-        note = {"sent": f"已作为补充送入正在执行的任务 #{target.job_id}，不再单独执行",
-                "read": f"已作为补充送入正在执行的任务 #{target.job_id}，不再单独执行",
+        note = {"sent": f"已作为补充交给在做的任务 #{target.job_id}，不再单独做",
+                "read": f"已作为补充交给在做的任务 #{target.job_id}，不再单独做",
                 "held": f"已转为任务 #{target.job_id} 的补充，任务准备好后自动送入；不再单独执行"}.get(
             saved.get("status"), f"已转为任务 #{target.job_id} 的补充，送达未确认；不再单独执行")
         if saved.get("merged"):
@@ -251,7 +251,7 @@ class Steering(SteerForms, SteerReceiptFlow, SteerInterrupt):
             record = find_job_record(ctx.state_dir, queued.message_id)
             if record and queued.progress:
                 self.cards.replace_record_card(ctx, record, closed_card(
-                    f"**#{queued.job_id} {note}**\n送达状态见下方补充卡上的回执。", f"#{queued.job_id} 已转为补充"))
+                    f"**#{queued.job_id} {note}**\n送没送到，看下面的补充卡。", f"#{queued.job_id} 已转为补充"))
             if not self.show_steer_receipt(ctx, saved):
                 self.messenger.reply(ctx, chat, note + "。", self.voice.key("queued-steer-ack", mid), voice=self.voice)
             return True
@@ -357,7 +357,7 @@ class Steering(SteerForms, SteerReceiptFlow, SteerInterrupt):
             raise SteerRefused("任务正在等待回答问题，请先回答")
         control = job.backend_control
         if control is not None and not getattr(control, "supports_steer", True):
-            raise SteerRefused("此后端暂不支持执行中补充，请发送下一轮要求")
+            raise SteerRefused("这个模型做着的时候收不了补充，等这一轮做完再发")
         path = delivery_path(ctx.state_dir, job.topic_id, mid)
         with resource_lock("question", path):
             saved = read_delivery(path)
@@ -366,7 +366,7 @@ class Steering(SteerForms, SteerReceiptFlow, SteerInterrupt):
                 if saved.get("status") in {"sent", "read", "held"} or saved.get("requeue_auto"):
                     return saved  # requeue_auto: a turn of its own already (requeue_lost), the same message again.
                 if saved.get("status") in {"submitting", "uncertain"}:
-                    raise SteerUncertain("这条补充之前已提交，送达还没确认；不会重复发送，可点“检查送达状态”核对")
+                    raise SteerUncertain("这条补充之前已提交，送达还没确认；不会重复发送，可点“查送达状态”核对")
             saved = {"status": "submitting", "text": text, "topic_id": job.topic_id, "chat_id": job.chat_id,
                      "job_id": job.job_id, "job_key": job.message_id, "token": delivery_token(job.topic_id, mid),
                      "mid": mid, "saved_at": time.time(), **({"receipt": receipt} if receipt else {}),
@@ -490,7 +490,7 @@ class Steering(SteerForms, SteerReceiptFlow, SteerInterrupt):
                     continue  # Still starting, or waiting for an answer: nothing is sent until it can take it.
                 control = job.backend_control
                 if not getattr(control, "supports_steer", True):
-                    self.drop_held_steers(ctx, job, "此后端暂不支持执行中补充，这条补充没有发出")
+                    self.drop_held_steers(ctx, job, "这个模型做着的时候收不了补充，这条补充没有发出")
                     return
                 for mid, text in list(job.held_steers.items()):
                     try:

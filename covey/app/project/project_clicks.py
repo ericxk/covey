@@ -194,7 +194,7 @@ def stopped_project(host, ctx, event, record, name, key) -> bool:
 
     def stop():
         stopped = stop_tasks(host, ctx, topics, chat, event_id)
-        say(host, ctx, event, f"已停住专项「{name}」，已请 {stopped} 个任务停下（在跑的命令可能要过一会儿才停）。要继续，引用这张卡回复。",
+        say(host, ctx, event, f"已停止专项「{name}」，{stopped} 个任务正在停（在跑的命令可能要过一会儿才停）。要接着做，引用这张卡说一句。",
             key)
     after_ack(stop)
     return True

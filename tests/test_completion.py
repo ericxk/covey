@@ -116,7 +116,7 @@ class DeliveryTests(unittest.TestCase):
         self.assertEqual(retry_label(record), REDELIVER_LABEL)
         card = json.dumps(recovery_card(record), ensure_ascii=False)
         self.assertIn(REDELIVER_LABEL, card)
-        self.assertIn('不重新执行任务', card)
+        self.assertIn('不重新做', card)
         self.assertNotIn('新开一个任务', card)
         self.assertEqual(retry_label({**record, 'delivery_ok': True}), '检查并继续')
         stopped = {**record, 'checkpoint_question_deferred': True, 'checkpoint_question_stopped': True}

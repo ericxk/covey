@@ -101,7 +101,7 @@ class FollowUpSubmissionTest(TopicFixture, unittest.TestCase):
     """Through the Bridge's entry: the first message's card as before, the follow-up's held, no 已入队 notice."""
 
     def acks(self):
-        return [c for c in self.app.messenger.reply.call_args_list if "任务已入队" in str(c.args[2:3])]
+        return [c for c in self.app.messenger.reply.call_args_list if "收到，轮到就开始" in str(c.args[2:3])]
 
     def test_the_follow_up_is_held_and_says_nothing_until_its_card_or_answer(self):
         self.app.messenger.reply = mock.Mock(return_value=True)

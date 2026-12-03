@@ -407,8 +407,7 @@ def result_note_text(label, follow, pending_kind=""):
                      for line in (FOLLOW_UP_NOTES[name], *((REPORT_NOTE,) if name == "diagnose" else ())))]
     if pending_kind:
         how = "，做法同“检查并继续”" if pending_kind in NOTICED else ""
-        lines.insert(0, f"到点自动重试{how}。现在点“{label}”会立即重试；点“停止自动重试”、在本话题发消息或换配置会取消"
-                        "这次自动重试。")
+        lines.insert(0, f"到点我会自动重试{how}。不想等就点“{label}”；点“停止自动重试”、发新消息或换配置都会取消它。")
     return "\n".join(line for line in lines if line)
 
 

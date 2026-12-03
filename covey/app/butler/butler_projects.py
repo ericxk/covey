@@ -316,7 +316,7 @@ def projects_tidy(env, request):
         return refused
     tidy = getattr(env, "tidy", None)
     if tidy is None or not project_proposals.enabled():
-        return reply(False, "整理专项没有开（COVEY_PROJECT_TIDY）。")
+        return reply(False, "整理专项关着：这个部署没开它。")
     scope = " ".join(str(request.args.get("scope") or "").split())[:40]
     words = tidy.start(origin="butler", scope=scope)
     return reply(words == project_proposals.STARTED_WORDS or words.startswith(project_proposals.BUSY_PREFIX), words, scope=scope)

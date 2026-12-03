@@ -49,7 +49,7 @@ def clock(stamp, *, seconds=False, day_of=None):
 
 def compaction_line(step):
     """A context compaction's line in 执行过程: seen at a glance, not folded among operations."""
-    states = {"running": "执行中", "done": "做完", "failed": "未成功", "unconfirmed": "结束状态未确认", "stopped": "已停止"}
+    states = {"running": "在做", "done": "做完", "failed": "出错", "unconfirmed": "结束状态未确认", "stopped": "已停止"}
     took = f" · 用时 {clock_text(step['elapsed'])}" if "elapsed" in step else ""
     return (f"📦 {clock(step['started'])} · {COMPACT_STEP} · {states.get(step['status'], '状态未知')}{took}"
             + (f"\n{step['detail']}" if step.get("detail") else ""))
@@ -475,7 +475,7 @@ def step_row(s, step_id, owner, owner_id):
     """An operation's row in tool_rows. The A 仪表盘 sample's step line: the mark, the kind in bold, then
     grey how long it took (or its state) and when it started, the exit code; the detail on a grey line under it."""
     facts = [f"{s['elapsed']:g} 秒"] if "elapsed" in s else []
-    facts += [{"unconfirmed": "结束状态未确认", "stopped": "已停止", "running": "执行中"}.get(s["status"], "")]
+    facts += [{"unconfirmed": "结束状态未确认", "stopped": "已停止", "running": "在做"}.get(s["status"], "")]
     # One time: an ended step's end, else its start (a phone's side panel wrapped "13:13:39 → 13:13:39"). The date
     # only when the step did not start today; the group's title names the sub-task.
     facts.append(clock(s["ended"], seconds=True, day_of=s["started"]) if "ended" in s
@@ -567,7 +567,7 @@ class TraceView:
 
     def agent_element(self, sid):
         agent = self.agents[sid]
-        labels = {"running":"执行中", "pendingInit":"等待启动", "completed":"做完", "errored":"出错", "interrupted":"已停止", "shutdown":"已关闭"}
+        labels = {"running":"在做", "pendingInit":"等待启动", "completed":"做完", "errored":"出错", "interrupted":"已停止", "shutdown":"已关闭"}
         status = labels.get(agent["status"], "状态未知")
         if self.ended_at and agent["status"] in {"running", "pendingInit"}:
             status = "已停止" if self.stopped else "结束状态未确认"

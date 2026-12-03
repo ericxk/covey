@@ -78,7 +78,7 @@ TITLE_KINDS = {"读取文件": "查看代码", "查找文件": "查看代码", "
 COMMAND_TITLES = {"执行命令", "后台命令", "启动后台命令"}
 FILE_TITLES = {"读取文件": "读", "修改文件": "改", "写入文件": "写", "edit": "改"}
 AGENT_WORDS = {"running": "开始了", "pendingInit": "开始了", "completed": "做完了", "errored": "出错了",
-               "interrupted": "中断了", "cancelled": "中断了"}
+               "interrupted": "停了", "cancelled": "停了"}
 RUNNING_STATUSES = ("running",)  # A record's status that can be stuck: not queued, stopping or waiting.
 
 

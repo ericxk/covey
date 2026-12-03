@@ -911,7 +911,7 @@ class LaunchFollowUpTests(LaunchCase):
         for app in self.app.apps.values():
             app.cards.create_streaming_reply = mock.Mock(side_effect=OSError('disk'))
         self.lanes.submit({**self.submit_event, 'event_id': 'start'}, self.ctx)
-        self.wait(lambda: any(text.startswith('开始任务暂未完成，请稍后重试') for text in self.said()))
+        self.wait(lambda: any(text.startswith('开始任务还没办成，稍后再点一次') for text in self.said()))
         self.assertEqual(self.queued(), [])
         for app in self.app.apps.values():
             app.cards.create_streaming_reply = mock.Mock(return_value=None)

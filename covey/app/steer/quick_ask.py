@@ -240,7 +240,7 @@ class QuickAsk:
         if job.get("status") not in ENDED:
             return True
         text = self.collab.reply_text(ctx, job) if self.collab is not None else ""
-        why = "" if text else f"这一轮没有答完（{job.get('status') or '未知'}）"
+        why = "" if text else "这一轮停住了，没答完"
         self.finish(ctx, qid, job.get("message_id"), text, why)
         return True
 

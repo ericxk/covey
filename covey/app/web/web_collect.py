@@ -1830,7 +1830,7 @@ class Collector:
                 return "收起", "没有新的事"
             return "停住", projects.REASON_WORDS.get(record.get("state_reason"), str(record.get("state_reason") or ""))
         if any(self.states.get(topic) == "等你" for topic in topics):
-            return "等你", "有问题等你回答"
+            return "等你", "有题等你"
         return "在做", ""
 
 

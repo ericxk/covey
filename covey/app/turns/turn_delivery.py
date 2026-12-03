@@ -11,6 +11,7 @@ from typing import Any
 
 from covey.core.locks import card_lock
 from covey.core.turn_words import retry_hint
+from covey.core.recovery import REDELIVER_LABEL
 from covey.core.checkpoint import QUESTION_ONLY_REPLY, checkpoint_reply_display, read_checkpoint
 from covey.core.diff import append_diff_summary_note, finalize_job_diff
 from covey.core.saved_results import display_saved_reply, saved_delivery_kind, paused_question_delivery_key
@@ -497,8 +498,8 @@ class TurnDelivery(AnswerParts, QuietDelivery):
             record_job_state(ctx, job, turn.status, turn.status_message, notification_delivered=bool(notified))
         if job.progress and turn.status == "failed" and (not delivered or execution_status == "waiting_user"):
             # Best-effort failure labelling is not proof of full result delivery.
-            notice = worded(f"完整结果尚未成功发送，原始回复已保留。请{retry_hint()} 重新投递。" if not delivered
-                            else f"正文已送达，但问题控件未能发送。请{retry_hint()} 重试问题交付。",
+            notice = worded(f"完整结果还没发出去，原来的回复留着；到任务卡上点“{REDELIVER_LABEL}”再发一次。" if not delivered
+                            else f"正文送到了，但问题卡没发出去；{retry_hint()}，再发一次问题卡。",
                             job)
             try:
                 failed_body = notice if standalone_verified else notice + "\n\n" + turn.final_text

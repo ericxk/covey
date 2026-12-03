@@ -116,12 +116,12 @@ class PolicyTests(unittest.TestCase):
         self.assertEqual(answer.outcome.status, "completed")
         self.assertEqual(answer.text, "主任务绕开了被拦的那块")
         self.assertEqual([row["text"] for row in tolerated],
-                         ["子代理「标注第 1 块」在读 chunk01.txt 第 1201–1600 行时被拦（cyber），主任务继续"])
+                         ["子代理「标注第 1 块」在读 chunk01.txt 第 1201–1600 行时被拦（网络安全类），主任务继续"])
         self.assertNotIn("PRIVATE", json.dumps(tolerated, ensure_ascii=False))
         answer, tolerated = run("policy-child-refusal")
         self.assertEqual(answer.outcome.error_code, "policy_refusal")
         self.assertEqual(len(tolerated), 1)
-        self.assertIn("本轮已停止：子代理「标注第 2 块」在读 chunk02.txt 第 1201–1600 行时被拦（cyber）。"
+        self.assertIn("本轮已停止：子代理「标注第 2 块」在读 chunk02.txt 第 1201–1600 行时被拦（网络安全类）。"
                       "这是本任务第 2 次被拦（之前子代理「标注第 1 块」在读 chunk01.txt 第 1201–1600 行时被拦过一次）",
                       answer.outcome.failure_reply(answer.failure_detail))
         self.assertTrue(answer.text.startswith("本轮已停止：子代理「标注第 2 块」"))
@@ -144,7 +144,7 @@ class PolicyTests(unittest.TestCase):
         state.accept(refusal("frontier_llm"))
         ended = state.finish(1, cleanup=False, failure=("timed_out", "settle_timeout"))
         self.assertIn("清理尚未确认", ended.outcome.failure_reply())
-        self.assertIn("frontier_llm", ended.outcome.failure_reply())
+        self.assertIn("前沿模型类", ended.outcome.failure_reply())
         self.assertIsNone(plan(None, None, None, SimpleNamespace(outcome=ended.outcome)))
         self.assertEqual(retry_label({"policy_stop": state.policy_event, "delivery_ok": True}), "")
 

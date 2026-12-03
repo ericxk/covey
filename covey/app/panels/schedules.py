@@ -124,13 +124,13 @@ def unfinished(state, record, now) -> str:
         return f"上一次（{at}）还没开始" if now - float(current.get("fired_at") or 0) < LOST else ""
     status = str(job.get("status") or "")
     if status in NOT_ENDED:
-        return f"上一次（{at}）{'在等你回答' if status == 'waiting_user' else '还没跑完'}"
+        return f"上一次（{at}）{'在等你' if status == 'waiting_user' else '还没跑完'}"
     open_ = handed_on(state, message)
     if not open_:
         return ""
     where = topic_words(state, str(open_[0].get("topic_id") or ""))
     waits = str(open_[0].get("status") or "") == "waiting_user"
-    return f"上一次（{at}）交给 {where} 的那一轮{'在等你回答' if waits else '还没跑完'}"
+    return f"上一次（{at}）交给 {where} 的那一轮{'在等你' if waits else '还没跑完'}"
 
 
 def run_view(state, entry, now, latest=False) -> dict:
@@ -149,18 +149,18 @@ def run_view(state, entry, now, latest=False) -> dict:
         elif status in ("running", "cancel_requested"):
             state_ = "running"
         elif status == "waiting_user":
-            state_, why = "running", "在等你回答"
+            state_, why = "running", "在等你"
         elif status in ("done", "continued"):
             state_ = "done"
             open_ = handed_on(state, entry.get("message")) if latest else []
             if open_:
                 where = topic_words(state, str(open_[0].get("topic_id") or ""))
                 waits = str(open_[0].get("status") or "") == "waiting_user"
-                state_, why = "running", f"交给 {where}{'，在等你回答' if waits else ' 在做'}"
+                state_, why = "running", f"交给 {where}{'，在等你' if waits else ' 在做'}"
         elif status == "cancelled":
             state_ = "stopped"
         else:
-            state_, why = records.FAILED, why or "执行失败"
+            state_, why = records.FAILED, why or "停住了"
     return {"at": entry.get("at"), "fired_at": entry.get("fired_at"), "state": state_, "why": why,
             "late": bool(entry.get("late")), "missed": int(entry.get("missed") or 0),
             "topic_key": str(entry.get("topic_id") or "")}
@@ -617,7 +617,7 @@ class Schedules:
 
 # -- the butler's tools (core/butler_tool_specs.py SCHEDULE_TOOLS) --------------------------------------------------------
 
-RUN_WORDS = {"queued": "排上了", "running": "在跑", "done": "做完了", "failed": "没做成", "stopped": "已停止", "skipped": "跳过了"}
+RUN_WORDS = {"queued": "排上了", "running": "在跑", "done": "做完了", "failed": "停住了", "stopped": "已停止", "skipped": "跳过了"}
 
 
 def schedules_list(env, request):

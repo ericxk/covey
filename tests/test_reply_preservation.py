@@ -166,7 +166,7 @@ class ReplyPreservationTest(unittest.TestCase):
         self.assertFalse(c.record["delivery_ok"])
         self.assertEqual(c.record["status"], "failed")
         self.assertEqual(c.app.cards.finish_result_controls.call_args.args[-1], "failed")
-        self.assertIn("完整结果尚未成功发送", c.tx.cards["result-card"][0]["content"])
+        self.assertIn("完整结果还没发出去", c.tx.cards["result-card"][0]["content"])
         self.assertEqual(c.record["execution_status"], "waiting_user")
         self.assertFalse(any(e[0].startswith("question_") for e in c.tx.events))
         self.assertEqual(c.app.questions.pending_questions(c.ctx, "oc-unit"), [])

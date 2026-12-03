@@ -138,7 +138,7 @@ def verdict(found, now=None) -> str:
     progress = found["progress"]
     last = turn_progress.activity_line(progress, now) or "没有记下的动静"
     if found["detached"] and not found["runner"]:
-        return f"任务进程已经不在了，这一轮不会再往下走（{last}）；任务卡稍后会变成中断，到时可以点「检查并继续」接着做。"
+        return f"任务进程已经不在了，这一轮不会再往下走（{last}）；任务卡稍后会写“停住了”，到时可以点“检查并继续”接着做。"
     commands = [row for row in found["processes"] if row["depth"] >= 2]
     backend = [row for row in found["processes"] if row["depth"] == 1]
     if any(row["busy"] for row in commands):

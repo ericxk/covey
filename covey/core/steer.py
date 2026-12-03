@@ -35,7 +35,7 @@ def refuse_steer(text, *, closing, ready, label, waiting=False):
     if waiting:
         raise SteerRefused("任务正在等待回答问题，请先回答")
     if closing:
-        raise SteerRefused("任务正在收尾，不能再补充；请在本轮结束后发送下一轮要求")
+        raise SteerRefused("这一轮在收尾，收不了补充了；等它做完再发")
     if not ready:
         raise SteerNotReady(f"任务刚开始，{label} 还没准备好接收补充")
 

@@ -186,7 +186,7 @@ class TaskControlsTest(TopicFixture, unittest.TestCase):
         self.assertFalse([c for c in lark.calls if "📌 阶段" in json.dumps(c.data, ensure_ascii=False)])
 
     def test_a_stop_shown_at_the_top_leaves_the_body_alone(self):
-        # S29 client run: "📌 阶段：正在停止" stayed in the body for about 1 s after "⏹ 已停止".
+        # S29 client run: "📌 阶段：正在停…" stayed in the body for about 1 s after "⏹ 已停止".
         job, ctx = self.running_with_card()
         with FakeCardKit() as lark:
             self.app.controls.cancel_reply_job_from_card(ctx, {"job_id": str(job.job_id)}, "oc_chat", "stop")
@@ -198,7 +198,7 @@ class TaskControlsTest(TopicFixture, unittest.TestCase):
         job, ctx = self.running_with_card()
         with FakeCardKit(side_effect=[{"code": 0}, None, None] + [{"code": 0}] * 20) as lark:  # No batch, no status line.
             self.app.controls.cancel_reply_job_from_card(ctx, {"job_id": str(job.job_id)}, "oc_chat", "stop")
-        body = [c for c in lark.calls if "📌 阶段：正在停止" in json.dumps(c.data, ensure_ascii=False)]
+        body = [c for c in lark.calls if "📌 阶段：正在停…" in json.dumps(c.data, ensure_ascii=False)]
         self.assertEqual(len(body), 1)
         self.assertTrue(job.action_controls_removed)
 
@@ -427,7 +427,7 @@ class TaskControlsTest(TopicFixture, unittest.TestCase):
         actions = json.loads(lark.calls[1].data["actions"])  # After streaming off.
         self.assertEqual([(a["action"], a["params"].get("element_id")) for a in actions],
                          [("update_element", "activity"), ("update_element", "activity_more"), ("delete_elements", None)])
-        self.assertEqual(json.loads(actions[1]["params"]["element"])["content"], "已收到停止请求，正在中断后台任务。")
+        self.assertEqual(json.loads(actions[1]["params"]["element"])["content"], "收到停止，正在停下后台的任务。")
 
     @staticmethod
     def outputs(call):
@@ -760,7 +760,7 @@ class TaskControlsTest(TopicFixture, unittest.TestCase):
         writes = [c.path.rsplit("/", 1)[-1] for c in lark.calls]
         self.assertLess(writes.index("batch_update"), writes.index("answer"))  # The top before the body.
         status, _ = json.loads(lark.calls[writes.index("batch_update")].data["actions"])
-        self.assertEqual(json.loads(status["params"]["element"])["content"], status_markdown("⏹ 已取消排队"))
+        self.assertEqual(json.loads(status["params"]["element"])["content"], status_markdown("⏹ 已停止 · 没开始就撤下了"))
         # No later write blanks it, and the row is not deleted twice.
         self.assertFalse([c for c in lark.calls if c.path.endswith("/elements/activity") or c.method == "DELETE"])
 
@@ -783,7 +783,7 @@ class TaskControlsTest(TopicFixture, unittest.TestCase):
         # Its preview ends on what became of it (show_outcome), not written again by the last close.
         previews = [json.loads(c.data["settings"])["config"].get("summary") for c in lark.calls
                     if c.path.endswith("/settings")]
-        self.assertEqual(previews[-1], {"content": f"{self.app.cards.summary_label(job)} ⏹ 已取消排队"})
+        self.assertEqual(previews[-1], {"content": f"{self.app.cards.summary_label(job)} ⏹ 已停止 · 没开始就撤下了"})
         self.assertEqual(len(previews), 2)
         # The butler's other tracks, which the reply said, are on the card.
         self.assertIn("还有 2 件事在做。", json.dumps([c.data for c in lark.calls], ensure_ascii=False))
@@ -800,7 +800,7 @@ class TaskControlsTest(TopicFixture, unittest.TestCase):
         self.assertTrue([text for text in self.said() if f"已取消排队任务 #{job.job_id}" in text])
 
     def test_a_second_stop_says_nothing_beside_a_card_that_says_it_is_stopping(self):
-        # A22: "任务 #N 已经收到停止请求，正在结束。" under a card that said 正在停止… already.
+        # A22: "任务 #N 已经在停了。" under a card that said 正在停止… already.
         job, ctx = self.running_with_card()
         with FakeCardKit():
             self.app.controls.cancel_reply_job_from_card(ctx, {"job_id": str(job.job_id)}, "oc_chat", "stop")
@@ -815,7 +815,7 @@ class TaskControlsTest(TopicFixture, unittest.TestCase):
             self.app.controls.cancel_reply_job_from_card(ctx, {"job_id": str(job.job_id)}, "oc_chat", "stop")
             self.app.controls.cancel_reply_job_from_card(ctx, {"job_id": str(job.job_id)}, "oc_chat", "stop-2")
         self.assertFalse(job.progress.stop_shown)
-        self.assertTrue([text for text in self.said() if "已经收到停止请求" in text])
+        self.assertTrue([text for text in self.said() if "已经在停了" in text])
 
     def test_a_run_past_180_s_ends_its_card_s_streaming_and_a_card_sent_later_starts_without(self):
         # A6: the 180 s close reached only the card there was then: a replacement, a card sent again or one held back
@@ -1106,7 +1106,7 @@ class TaskControlsTest(TopicFixture, unittest.TestCase):
         return ctx, notice, shown.call_args.args[1]
 
     def test_an_unsent_stop_notice_is_no_result_and_the_interrupted_task_continues(self):
-        # T331 #2407: its runner read the container's SIGTERM as 停止. The card offered only 重新投递结果,
+        # T331 #2407: its runner read the container's SIGTERM as 停止. The card offered only 重新发送,
         # which resent the notice and ended the task as stopped; the next click found nothing to retry.
         from covey.app.turns.outbox import retry_label
         ctx, notice, record = self.stopped_while_sending()
@@ -1121,7 +1121,7 @@ class TaskControlsTest(TopicFixture, unittest.TestCase):
         from covey.app.turns.outbox import retry_label
         _, notice, record = self.stopped_while_sending(cancel_requested_by="card")
         self.assertEqual((record["status"], record["final_text"], retry_label(record)),
-                         ("interrupted", notice, "重新投递结果"))
+                         ("interrupted", notice, "重新发送"))
 
     def test_retry_button_rejects_different_topic(self):
         self.receive("om_a", "one")
@@ -1271,7 +1271,7 @@ class TurnBodyTest(unittest.TestCase):
 
 
 class RedeliveryKeyTest(unittest.TestCase):
-    """重新投递结果 on a result that is not a verified reply (a failure text) whose send timed out."""
+    """重新发送 on a result that is not a verified reply (a failure text) whose send timed out."""
 
     def setUp(self):
         from support import make_context

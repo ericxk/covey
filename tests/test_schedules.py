@@ -234,7 +234,7 @@ class FireTest(Case):
         self.assertEqual(saved["runs"][0]["why"], "上一次（昨天 09:00）还没跑完，这一次跳过")
         upsert_job_record(self.state, "om_line", status="waiting_user")
         self.tick("2026-12-02 09:00")
-        self.assertIn("在等你回答", self.record(record)["runs"][0]["why"])
+        self.assertIn("在等你", self.record(record)["runs"][0]["why"])
         upsert_job_record(self.state, "om_line", status="running")  # Answered: it ran on and ended.
         upsert_job_record(self.state, "om_line", status="done")
         self.send_text.return_value = "om_line3"

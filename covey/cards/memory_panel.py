@@ -47,7 +47,7 @@ MEMORY_PATH = "/settings/memory"  # The web page's 记忆, under its 设置 (web
 WORKSPACE_PATH = "/settings/workspace"  # The web page's 工作空间, under its 设置 too (pathsDevices.ts WORKSPACE_TO): the home, paths, devices.
 PROJECT_MEMORY = "/projects/{}/memory"  # A project page's 记忆 tab (B3), where a project's memory is since.
 OFFLINE = "此选项已下线，请前往网页设置「记忆」管理"
-EMPTY = "暂无记忆。在话题中提出长期偏好或约束时，该轮结束后会自动记录。"
+EMPTY = "还没有记忆。在话题里说“以后……”，这一轮结束后我会记下来。"
 
 
 def center_url(code="", scope="") -> str:

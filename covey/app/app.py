@@ -210,7 +210,8 @@ class BridgeApp:
                                      record_job_state=self.record_job_state)
         except Exception as exc:  # noqa: BLE001 - surface unexpected worker failures to the originating topic.
             target = context_for_job(ctx, job)
-            message = f"任务 #{job.job_id} 发生异常（{type(exc).__name__}）；未满足结果发布条件。"
+            self.runtime.log(f"job #{job.job_id} failed unexpectedly: {type(exc).__name__}")
+            message = f"任务 #{job.job_id} 出错了，结果没有发出来。到它的任务卡上点“检查并继续”接着做，或点“看原因”。"
             self.record_job_state(target, job, "failed", message)
             self.messenger.reply(target, job.chat_id, message,
                                  self.key("unexpected",job.message_id), voice=self.voice)
@@ -405,11 +406,11 @@ class BridgeApp:
             tell_stale(self.messenger, ctx.profile, event, self.voice)
             return
         if isinstance(exc, ValueError):
-            self.messenger.reply(ctx, chat_id, f"{label}未完成：{exc}", self.key("action-invalid", source), voice=self.voice)
+            self.messenger.reply(ctx, chat_id, f"{label}没办成：{exc}", self.key("action-invalid", source), voice=self.voice)
             return
         storage_watch.note_failure(exc, "card action " + str(raw.get("kind") or ""))
         self.runtime.log(f"card action failed: {exc}")
-        self.messenger.reply(ctx, chat_id, f"{label}暂未完成，请稍后重试。" + ("回答已保存时请先查看提交状态，避免重复发送。" if raw.get("kind") in ANSWER_KINDS else "已完成的任务结果仍保留。"),
+        self.messenger.reply(ctx, chat_id, f"{label}还没办成，稍后再点一次。" + ("回答已经保存了，先点“查提交状态”，免得重复发送。" if raw.get("kind") in ANSWER_KINDS else "已经做完的结果还在。"),
                              self.key("action-failure", source), voice=self.voice)
 
     def notify_stale_jobs(self, ctx: BridgeContext) -> None:

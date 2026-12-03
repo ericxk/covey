@@ -831,7 +831,7 @@ class SharedResultGateTests(unittest.TestCase):
             self.assertEqual(record["status_message"], STATUS_MESSAGES["rate_limited"])
             text = record["final_text"]
             for token in ("模型服务限流", "token 速率", "额度", "与任务内容无关", "怎么继续",
-                          "在本话题直接发一条消息", "🔁 换配置"):
+                          "在本话题直接发一条消息", "“换配置”"):
                 self.assertIn(token, text)
             self.assertNotIn("原生会话不可续接", text)
             self.assertNotIn("未取得可交付的已验证公开回复", text)
@@ -860,7 +860,7 @@ class SharedResultGateTests(unittest.TestCase):
             self.assertTrue(text.startswith("本轮任务未全部完成。" + BUSY_TEXT), text)
             self.assertIn("60 分钟", text)
             self.assertNotIn("token 速率", text)  # Not the shared "rate or quota" guess.
-            for token in ("怎么继续", "在本话题直接发一条消息", "🔁 换配置"):
+            for token in ("怎么继续", "在本话题直接发一条消息", "“换配置”"):
                 self.assertIn(token, text)
             self.assertNotIn("原生会话不可续接", text)
 
@@ -887,7 +887,7 @@ class SharedResultGateTests(unittest.TestCase):
                 record = find_job_record(ctx.state_dir, job.message_id)
                 self.assertEqual(record["policy_stop"], policy)
                 self.assertEqual(record["auto_retry_state"], "cancelled")
-                self.assertIn("frontier_llm", record["final_text"])
+                self.assertIn("前沿模型类", record["final_text"])
                 self.assertIn("不会自动重试", record["final_text"])
                 self.assertEqual(retry_label(record), "")
                 self.assertFalse(record.get("native_resume_allowed"))

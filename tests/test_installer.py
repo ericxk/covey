@@ -1387,7 +1387,7 @@ class WithoutClaudeTest(InstallerCase):
                 self.assertEqual(self.switches_of(ins), {key: switches.INSTALL.get(key) for key in switches.SHOWCASE})
                 self.assertEqual(json.loads(butler_settings.path(self.state).read_text()), {"harness": butler})
                 self.assertEqual(self.order, [("service-install", False), ("bootstrap", True)])  # Before the first start.
-                self.assertIn(f"Claude Code 没调通：管家用 {title}；专项、整理专项照常开，负责人和小模型判断也用 {title}",
+                self.assertIn(f"Claude Code 没调通：管家用 {title}；专项、整理专项照常开，负责人和辅助模型也用 {title}",
                               self.text())
                 self.assertEqual(butler_settings.load(self.state).butler_harness, butler)
 
@@ -1495,14 +1495,14 @@ class WithoutClaudeTest(InstallerCase):
         command = f"python3 -B bin/covey_service.py set --state-dir {state} {turn_on}"
         text = self.closing(("codex",), installed, butler="codex")
         for words in ("已经开着：管家（Codex）、专项（", "Claude Code 没调通：管家用 Codex，专项的负责人和整理专项、同时做几件事的"
-                      "小模型判断也用它", "装好并登录 Claude Code 以后：重新运行 ./install（它会把 Claude Code 加进启用的 Harness）；"
+                      "辅助模型也用它", "装好并登录 Claude Code 以后：重新运行 ./install（它会把 Claude Code 加进启用的 Harness）；"
                       "想让管家用它，在「设置」→「模型」的管家一段换成 Claude Code", "--preset showcase"):
             self.assertIn(words, text)
         self.assertNotIn("（不含专项）", text)
         self.assertNotIn(command, text)  # 专项 is on: nothing to turn on.
         self.assertNotIn("Claude Code 这次：", text)
         text = self.closing(("codex",), installed, butler="codex", reasons={"claude": "没装（PATH 里没有 claude 命令）"})
-        self.assertIn("小模型判断也用它\n    Claude Code 这次：没装（PATH 里没有 claude 命令）\n装好并登录 Claude Code 以后", text)
+        self.assertIn("辅助模型也用它\n    Claude Code 这次：没装（PATH 里没有 claude 命令）\n装好并登录 Claude Code 以后", text)
         text = self.closing(("agy",), installed)  # No Harness named: the butler follows what works, Antigravity here.
         self.assertIn("已经开着：管家（Antigravity）", text)
         self.assertIn("Claude Code 没调通：管家用 Antigravity", text)

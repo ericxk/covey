@@ -223,7 +223,7 @@ class Ops:
             return FAILED, str(exc)
         except Exception as exc:  # noqa: BLE001 - the page is told, the Bridge goes on
             self.runtime.log(f"web op {kind} failed: {type(exc).__name__}")
-            return FAILED, "操作执行异常，请稍后重试"
+            return FAILED, "这次没办成，可以再点一次；还不行就看诊断"
 
     def chat_for(self, state, chat, kind, row) -> str:
         """The chat the operation ``kind`` on ``row``'s topic runs in: the private chat ``chat``, or the group of a group's topic the page
@@ -565,8 +565,8 @@ class Ops:
         event = PREFIX + str(row.get("op_id"))
         if restore:
             if not app.questions.restore(ctx, chat, token, event):
-                return "这组题已经在等你回答了"
-            return "已撤销：题目重新等你回答"
+                return "这组题已经在等你了"
+            return "已撤销：这组题回到“等你”"
         if not app.questions.set_aside(ctx, chat, token, event, by=self.runtime.owner_open_id or ""):
             return "这组题已经先不管了"
         return "先不管了：每题记为不回答，话题下一轮开始时告诉模型；在那之前可以撤销"
@@ -740,7 +740,7 @@ class Ops:
             # Only an automatic retry or a 到点回来看 left: the stop takes them back, as the butler's and the lead's do.
             if project_tools.put_off(self.env, app, ctx, chat):
                 return "排着的自动重试和到点回来看已撤掉"
-            raise ValueError("这个话题现在没有在做、排队或等你回答的任务")
+            raise ValueError("这个话题现在没有在做、排队或等你的任务")
         said = []
         if job is not None:
             message = PREFIX + str(row.get("op_id"))
@@ -750,10 +750,10 @@ class Ops:
             click = {"chat_id": chat, "message_id": message, "event_id": f"web-stop-{row.get('op_id')}",
                      "operator_id": self.runtime.owner_open_id or "", "action_value": action}
             if runner_ipc.forward_card_action(self.runtime, stop_ctx, click, action):
-                said.append(f"已转给任务进程停止 #{job.job_id}")
+                said.append(f"已请 #{job.job_id} 停下")
             else:
                 app.controls.cancel_reply_job_from_card(stop_ctx, action, chat, message)
-                said.append(f"已请求停止 #{job.job_id}")
+                said.append(f"已请 #{job.job_id} 停下")
             # What runs next all the same: the page waits for #N to stop, not for the topic to be idle (Neon review #6, T1130).
             later = sum(1 for each in self.runtime.jobs.topic_jobs(topic, chat) if each is not job and job_stage(each) == "queued"
                         and not getattr(each, "cancelled_before_start", False))
@@ -764,7 +764,7 @@ class Ops:
             private = chat == self.runtime.access.owner_chat()  # A group's cards say who stopped it (data contract v61).
             binding.retire_open_questions(self.env.topics, app, ctx, chat, reason="web_stop" if private else "web_stop_group",
                                           job_status="cancelled", by="web", message=WEB_STOP_NOTE if private else GROUP_STOP_NOTE)
-            said.append("等你回答的题已收掉")
+            said.append("等你的题已收起")
         if starts and close_open_launches(ctx, chat, getattr(self.env, "messenger", None),
                                           WEB_STOP_NOTE if chat == self.runtime.access.owner_chat() else GROUP_STOP_NOTE):
             said.append("没开工的启动卡已收掉")
@@ -871,7 +871,7 @@ class Ops:
 
         tidy = getattr(self.env, "tidy", None)
         if tidy is None or not project_proposals.enabled():
-            raise ValueError("整理专项没有开（COVEY_PROJECT_TIDY）")
+            raise ValueError("整理专项关着：这个部署没开它")
         words = tidy.start(origin="web", scope=" ".join(str(payload.get("scope") or "").split())[:40])
         if words not in (project_proposals.STARTED_WORDS, project_proposals.WEB_STARTED_WORDS) \
                 and not words.startswith(project_proposals.BUSY_PREFIX):
@@ -886,7 +886,7 @@ class Ops:
 
         tidy = getattr(self.env, "tidy", None)
         if tidy is None or not project_proposals.enabled():
-            raise ValueError("整理专项没有开（COVEY_PROJECT_TIDY）")
+            raise ValueError("整理专项关着：这个部署没开它")
         choice = str(payload.get("choice") or "")
         if choice not in ("ok", "decline"):
             raise ValueError("choice 只能是 ok 或 decline")
@@ -945,7 +945,7 @@ class Ops:
                                                 PREFIX + str(row.get("op_id") or ""), by="project")
         except ValueError:  # No lead topic to stop from (gone): the project is 停住 all the same.
             pass
-        return f"已停止专项「{name}」，正在停止 {stopped} 个相关任务。如需恢复，请点击「继续」"
+        return f"已停止专项「{name}」，{stopped} 个任务正在停。要接着做，点「继续」"
 
     def project_finish(self, state, chat, row, payload) -> str:
         """收尾 of a project from the page: the owner's choice of 收尾 its lead acts on, as on the pause card (``answer_pause`` and the

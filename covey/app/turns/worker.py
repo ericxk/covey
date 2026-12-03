@@ -4,7 +4,7 @@ forms, the card's closing state)."""
 from __future__ import annotations
 
 from covey.core.trace import task_trace
-from covey.core.turn_words import SEED_NEXT, device_restarted, retry_hint
+from covey.core.turn_words import SEED_NEXT, device_restarted, retry_hint, stop_line
 
 import dataclasses
 import datetime as _dt
@@ -344,7 +344,7 @@ def _turn_from_exception(exc, job, settling) -> dict:
         if getattr(job, "cancel_requested_by", "") == RECALLED:
             return {"status": "cancelled", "status_message": "原消息已撤回，任务已停止",
                     "final_text": stopped_sentence(job.job_id) + worded(RECALLED_NOTE, job) + _stop_note(job)}
-        return {"status": "cancelled", "status_message": "用户停止了任务",
+        return {"status": "cancelled", "status_message": stop_line(getattr(job, "cancel_requested_by", "")),
                 "final_text": stopped_sentence(job.job_id) + worded(STOPPED_NOTE, job) + _others_note(job) + _stop_note(job)}
     name = type(exc).__name__
     return {"status": "failed", "status_message": "任务异常（" + name + "）",

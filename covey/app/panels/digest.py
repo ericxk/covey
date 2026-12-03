@@ -336,7 +336,7 @@ def collect(state, chat, slot, since, now, *, board=False, asked=False):
         phase = str(record.get("phase") or "")
         status = record.get("status")
         if status == "cancel_requested":
-            words = "正在停止"
+            words = "正在停…"
         elif phase and phase not in turn_words.UNSET_PHASES:
             words = phase
         else:
@@ -353,7 +353,7 @@ def collect(state, chat, slot, since, now, *, board=False, asked=False):
         moved = found.get("last_activity_at")
         running_rows.append({**row(topic, words, f"已运行 {took_text(ran)}" if ran is not None else ""),
                              "line": f"现在：{phase_of(record)}" if phase_of(record) else
-                             ("正在停止" if status == "cancel_requested" else turn_words.BOARD["queued" if status == "queued" else "running"]),
+                             ("正在停…" if status == "cancel_requested" else turn_words.BOARD["queued" if status == "queued" else "running"]),
                              "meta": [plan, *(figure for figure in figures if "卡住" not in figure),
                                       f"{turn_progress.ago_words(now - moved)}有动静" if moved else "",
                                       f"已跑 {turn_words.wait_words(ran)}" if ran is not None else ""],

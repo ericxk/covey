@@ -236,7 +236,7 @@
 `COVEY_PROJECT_ASK` 开着时，护栏停住专项（`state_reason` 是 `tokens`、`wakes`、`stalled`，见[架构 · 专项](architecture.md#专项)），`ProjectLoop.pause` 在同一次写记录里加一份 `pause_ask`：`{reason, why, at, choice, halted, card}`。`ProjectCards` 看到它，在专项卡所在的位置发一张**停住卡**（`cards/project_card.py` 的 `ask_card`）：
 
 - 卡头专项名 + 红色“停住了”标签（护栏停的算停住了，见 [UI 规范](ui.md#3-状态词表)；橙色只给等你和可能卡住）。
-- `pa_why` 一句话写为什么停（`project_loop.pause_words`）：“token 用到上限 1000 万”（只在设了 `COVEY_PROJECT_BUDGET` 时有，默认没有 token 上限）、“负责人连续 6 轮叫醒都没派活、没提问，也没记进展”、“负责人一小时内有 12 轮叫醒没派活、没提问，也没记进展”、“负责人一小时内叫醒了 60 次”、“负责人 24 小时内自己跑了 120 轮，到了每天 120 轮的上限；点“继续”就从头计数”、“62 分钟没有进展”。
+- `pa_why` 一句话写为什么停（`project_loop.pause_words`）：“token 用到上限 1000 万”（只在设了 `COVEY_PROJECT_BUDGET` 时有，默认没有 token 上限）、“负责人自己跑了 6 轮，都没派活、没提问，也没记进展”、“负责人一小时里自己跑的 12 轮都没派活、没提问，也没记进展”、“负责人一小时里自己跑了 60 轮”、“负责人 24 小时里自己跑了 120 轮，到了每天 120 轮的上限；点“继续”就从头计数”、“62 分钟没有进展”。
 - `pa_note` 写在做的话题怎么样了；三个按钮 `pa_go` 继续、`pa_wrap` 收尾、`pa_stop` 停。
 
 **三个按钮**：`bridge_project_ask_continue`、`bridge_project_ask_finish`（`bot_only`：它们让负责人再跑一轮）、`bridge_project_ask_stop`（不是 `bot_only`，和停止专项一样），`handler` 都是 `controls.project_ask`。点击先在记录锁里记选择（只有专项还因这个原因停着、这张卡是当前这次停住的卡、还没选过才算数；否则回一句“选择已经做过了”“这是之前一次停住的卡”等，什么都不改），再做事：
@@ -495,7 +495,7 @@
 
 用到的地方，都说同一句：
 
-- **专项卡**（`cards/project_card.py` 的 `pj_now`）：“负责人 · 待命”那一行（`pj_lead`）换成这两行，放在头像行下面、灰色数字一行上面；有等你的结论带时，“要你定”已经写在带子上，只画灰字那一行。
+- **专项卡**（`cards/project_card.py` 的 `pj_now`）：“负责人 · 空闲”那一行（`pj_lead`）换成这两行，放在头像行下面、灰色数字一行上面；有等你的结论带时，“要你定”已经写在带子上，只画灰字那一行。
 - **早晚汇总**（`app/panels/digest.py` 的 `progress_view`，`cards/digest.py` 的 `progress_part`）：私聊的汇总在“在做”后面多一组「专项」，每个在做（没停住、没收起）的专项一个话题行（和话题行同一个组件，没有 T 号头像，整行点开专项卡），按 等你 → 停住了 → 可能卡住 → 在做 排，同一档最近有动静的在前；被护栏停住的专项照旧在“停住了”一组里，不在这里重复。话题多的晚上和话题行一起按 `FIT_SHOWN` 少画几行，多出来的写一行灰字名字。这一组不会让汇总单独发出去；卡片发不出去时的 Markdown 里也有这一段。
 - **管家**：快照的“专项”一栏，在做和停住的专项那一行后面接这一句（“现在：…；下一步：…；Covey 将于 23:40 自动回看”，至多 160 字，`app/butler/butler.py` 的 `project_progress`），这一句一变，下一轮快照就重列这一行；`projects_list` 每行用它代替“最近：负责人记的一句”，工具说明跟着改（`core/butler_tool_specs.py` 的 `LIST_NOTE_FIRST`）。管家规则多一条 `app/prompts.py` 的 `PROGRESS_RULE`：用户问专项怎么样了，先照这一行答，不用转给负责人，不为问进度用 `project_send` 叫醒它。
 - **网页**：专项条目多一个可选的 `progress`（数据约定 v49，见[网页 · 专项条目](web.md#专项条目)），网页前端这次没改，下一步再画。

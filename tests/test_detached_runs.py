@@ -1563,7 +1563,7 @@ class BridgeSideTests(UnifiedCase):
         app.steering.steer_queued_job(ctx, "chat", queued, "click-steer")
         responder.join(5)
         self.assertTrue(queued.cancelled_before_start)
-        self.assertIn("已作为补充送入正在执行的任务 #7", str(find_job_record(ctx.state_dir, "more")))
+        self.assertIn("已作为补充交给在做的任务 #7", str(find_job_record(ctx.state_dir, "more")))
         with mock.patch.object(runner_ipc, "ACK_TIMEOUT", 0.3):
             with self.assertRaisesRegex(RuntimeError, "暂未确认送达") as caught:
                 running.backend_control.steer("again", "click-2")
@@ -1715,7 +1715,7 @@ class RunnerTests(UnifiedCase):
 
     def test_a_sigterm_interrupts_the_job_and_leaves_it_to_the_bridge(self):
         # T331 #2407: a container's shutdown SIGTERMs every process. Read as the stop button, the task ended
-        # "已停止" and its card offered only 重新投递结果.
+        # "已停止" and its card offered only 重新发送.
         directory, ctx = self.handoff()
         started, handlers = threading.Event(), {}
 

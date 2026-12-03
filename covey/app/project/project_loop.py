@@ -609,8 +609,8 @@ def silent(delivery) -> bool:
 
 
 REPORT_HEAD = "专项「{name}」负责人："  # What the lead's report notes of a wake-up turn go out under (``report_out``).
-ACTION_WORDS = {"start": "开了话题", "send": "给话题加了话", "stop": "停了话题", "answer": "替用户答了题",
-                "escalate": "把问题转给了用户", "ask": "问了用户", "close_ask": "收起了过时的问题卡"}
+ACTION_WORDS = {"start": "开了话题", "send": "给话题加了话", "stop": "停了话题", "answer": "替你答了题",
+                "escalate": "把问题转给了你", "ask": "问了你", "close_ask": "收起了过时的问题卡"}
 WITH_ACTIONS = ("each_thread", "verbose")  # The styles whose reports say, in a line, what the turn did (``acted``).
 
 
@@ -881,15 +881,15 @@ def pause_words(record, reason, now, idle=0) -> str:
     if reason == "wakes":
         wakes = wakes_of(record)
         if wakes["idle"] >= projects.IDLE_WAKES:
-            return f"负责人连续 {wakes['idle']} 轮叫醒都没派活、没提问，也没记进展"
+            return f"负责人自己跑了 {wakes['idle']} 轮，都没派活、没提问，也没记进展"
         idle_hour = within(wakes["idle_recent"], now)
         if idle_hour >= projects.IDLE_WAKES_HOUR:
-            return f"负责人一小时内有 {idle_hour} 轮叫醒没派活、没提问，也没记进展"
+            return f"负责人一小时里自己跑的 {idle_hour} 轮都没派活、没提问，也没记进展"
         hour = within(wakes["recent"], now)
         if hour < projects.MAX_WAKES_HOUR and within(wakes["day"], now, DAY) >= projects.MAX_WAKES_DAY:
-            return (f"负责人 24 小时内自己跑了 {within(wakes['day'], now, DAY)} 轮，到了每天 {projects.MAX_WAKES_DAY} 轮的上限；"
+            return (f"负责人 24 小时里自己跑了 {within(wakes['day'], now, DAY)} 轮，到了每天 {projects.MAX_WAKES_DAY} 轮的上限；"
                     "点“继续”就从头计数")
-        return f"负责人一小时内叫醒了 {hour} 次"
+        return f"负责人一小时里自己跑了 {hour} 轮"
     return f"{idle_words(idle)}没有进展"
 
 
@@ -1631,7 +1631,7 @@ def backend_down(job) -> bool:
     """Whether nothing of ``job``'s turn ran as its Harness could not start it: its login check or its program failed, or
     its start-up raised (app/turns/job_dispatch.py, core/failure.py STARTUP_FAILED), or its task runner did not start
     (START_FAILED)."""
-    if job.get("status") == "failed" and str(job.get("status_message") or "").startswith(failure.STARTUP_FAILED):
+    if job.get("status") == "failed" and str(job.get("status_message") or "").startswith((failure.STARTUP_FAILED, failure.STARTUP_FAILED_OLD)):
         return True
     return failure.failure_code(job) == failure.START_FAILED
 

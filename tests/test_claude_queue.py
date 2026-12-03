@@ -215,12 +215,12 @@ class QueueStatusTests(unittest.TestCase):
             first, now, stop = rendered[-1].split("\n")
             self.assertTrue(first.startswith("排队 · 已运行 "), first)  # The card colours 排队 as queued.
             self.assertIn(" · 已等 2 分 ", first)
-            self.assertEqual(now, "现在：等空位：gateway-a 3/3 路在跑，前面还有 2 个，轮到就开始（最长等 60 分钟）。")
-            self.assertIn("停止按钮", stop)
+            self.assertEqual(now, "现在：等空位：gateway-a 3/3 个在用，前面还有 2 个，轮到就开始（最长等 60 分钟）。")
+            self.assertIn("点“停止”", stop)
             self.assertFalse(monitor.progress(time.time(), 10 ** 6, 10 ** 6, bool(job.backend_queue))["maybe_stuck"])
             job.backend_queue = {"ahead": 0}
             monitor.tick()
-            self.assertIn("现在：等空位：暂无空位，前面还有 0 个，轮到就开始。", rendered[-1])
+            self.assertIn("现在：等空位：没有空位，前面还有 0 个，轮到就开始。", rendered[-1])
             job.backend_queue = {}
             monitor.tick()
             self.assertNotIn("排队", rendered[-1])

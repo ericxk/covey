@@ -19,7 +19,7 @@ from covey.core.steer import SteerRefused
 from covey.app.turns.detached import update_queued
 
 STEER_CLOSED = "任务已结束，不能再补充"
-STEER_AGAIN = "这条补充已经送进这一轮（{stage}），不用再提交；卡片没刷新时，退出话题再进来就能看到回执。"
+STEER_AGAIN = "这条补充已经送进这一轮（{stage}），不用再提交；卡片没刷新时，退出话题再进来就能看到。"
 
 
 def ended_text(ctx, chat, job_id) -> str:

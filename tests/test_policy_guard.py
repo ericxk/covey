@@ -132,7 +132,7 @@ class ToleratedRefusalLineTests(unittest.TestCase):
             job = make_job(progress=SimpleNamespace(card_id='card_test'))
             key = job.message_id
             upsert_job_record(Path(tmp), key, job_id=job.job_id, backend='claude', status='running')
-            text = '子代理「标注第 1 块」在读 chunk01.txt 第 1201–1600 行时被拦（frontier_llm），主任务继续'
+            text = '子代理「标注第 1 块」在读 chunk01.txt 第 1201–1600 行时被拦（前沿模型类），主任务继续'
             app.interaction.structured_harness_event(ctx, job, 'policy_tolerated', {
                 'event': event('refusal', 'frontier_llm', 'toolu_1', evidence='refusal_stop'),
                 'where': '子代理「标注第 1 块」在读 chunk01.txt 第 1201–1600 行时', 'text': text}, None)
@@ -202,8 +202,8 @@ time.sleep(300)
         self.assertEqual(record['status'], 'cancelled')
         self.assertTrue(record['delivery_ok'])
         self.assertEqual(retry_label(record), '')
-        self.assertIn('frontier_llm', record['final_text'])
-        self.assertIn('本轮已停止：主任务被拦（frontier_llm）。这是本任务第 2 次被拦（之前一个子代理被拦过一次）',
+        self.assertIn('前沿模型类', record['final_text'])
+        self.assertIn('本轮已停止：主任务被拦（前沿模型类）。这是本任务第 2 次被拦（之前一个子代理被拦过一次）',
                       record['final_text'])
         self.assertEqual(self.app.messenger.send_message.call_count, 1)
         self.assertEqual(policy_guard.claim(self.ctx.state_dir, row, record), 'already_stopped')

@@ -5,7 +5,7 @@ from __future__ import annotations
 from covey.cards.elements import card, item, note, text_button
 from covey.core.jobs import JOB_STOP_ACTION_KIND
 
-RECALLED_LINE = "来源消息已撤回：原触发消息已被你撤回"
+RECALLED_LINE = "你撤回了这条消息"
 
 
 def recalled_card(job_id=None, message_id="", by=""):

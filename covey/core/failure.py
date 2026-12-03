@@ -31,9 +31,9 @@ LABELS = {CONTINUE: RETRY_LABEL, RETRY: "现在重试", DIAGNOSE: "看原因", S
 
 # A task's error went wrong at this step (任务异常: one sentence says which).
 BROKE = {
-    "transport_error": "和执行后端的连接断了",
+    "transport_error": "和模型工具的连接断了",
     "process_exit": "执行进程没有正常退出",
-    "protocol_error": "执行后端返回的数据没通过核对",
+    "protocol_error": "模型工具返回的数据没通过核对",
     "storage_failed": "结果没能保存下来",
     "identity_mismatch": "这一轮的回复和任务身份对不上",
     "session_guard": "会话没通过续接检查",
@@ -45,8 +45,8 @@ UNFINISHED = {
     "root_incomplete": "主任务没有正常结束",
     "root_failed": "主任务中途出错",
     "output_missing": "没拿到完整的最终回答",
-    "child_error": "有子任务失败了",
-    "child_aborted": "有子任务中止了",
+    "child_error": "有子任务出错了",
+    "child_aborted": "有子任务停了",
     "child_unknown": "有子任务的结局没法确认",
     "incomplete": "",  # A record from before failure_code: its status line says no more.
 }
@@ -55,7 +55,8 @@ UNFINISHED = {
 START_FAILED = "start_failed"
 # The status line's opening of a turn its Harness never started (app/turns/job_dispatch.py: its login check, its program, its
 # start-up raised); failure_code says "failed" of it.
-STARTUP_FAILED = "后端初始化失败："
+STARTUP_FAILED = "模型工具没启动起来："
+STARTUP_FAILED_OLD = "后端初始化失败："  # compat: the opening of such a line before 2026-12 (a record keeps it).
 PSEUDO = frozenset({"policy", "restart", "interrupted", "incomplete", "failed", "undelivered", START_FAILED})
 # Out of a limit of the run: continue, or the same in smaller steps.
 LIMITS = {
@@ -68,13 +69,13 @@ LIMITS = {
 OWN = {
     "rate_limited": ("上游限流，和任务内容无关", (RETRY, SWITCH_MODEL)),
     "server_fault": ("模型服务临时故障（过载或连接中断），和任务内容无关", (RETRY, SWITCH_MODEL)),
-    "quota_exhausted": ("模型服务的额度用完了，额度恢复前重试不会成功；可以换个模型接着做", (SWITCH_MODEL,)),
-    "model_blocked": ("账号因多次安全拒绝被模型服务暂时拦住了（一般次日解除），重试不会成功；可以换个模型接着做",
+    "quota_exhausted": ("模型服务的额度用完了，额度恢复前重试也没用；可以换个模型接着做", (SWITCH_MODEL,)),
+    "model_blocked": ("账号因多次安全拒绝被模型服务暂时拦住了（一般次日解除），重试也没用；可以换个模型接着做",
                       (SWITCH_MODEL,)),
-    "authentication_error": ("模型服务不认当前的登录或权限，需要重新登录或检查授权", (DIAGNOSE,)),
-    "request_hung": ("模型请求长时间无响应，已自动停止本轮以便继续后续消息；可继续执行或查看原因",
+    "authentication_error": ("模型服务不认现在的登录，要重新登录；网页设置「账号与额度」里能看是哪个号", (DIAGNOSE,)),
+    "request_hung": ("模型请求很久没回应，我停下了这一轮，让后面的消息先跑；可以接着做，或先看原因",
                      (CONTINUE, DIAGNOSE)),
-    "workspace_routing_timeout": ("连不上模型服务（工作区路由超时），可能是网络或代理的问题", (RETRY, DIAGNOSE)),
+    "workspace_routing_timeout": ("连不上模型服务，多半是网络或代理的问题；可以现在重试，还不行就看原因", (RETRY, DIAGNOSE)),
     "workdir_missing": ("本话题的工作目录不在了，这一轮没有开始；恢复目录后可以接着做", (CONTINUE,)),
     # compat: 敏感词脱敏 was taken out (T947); a record from before may still say this.
     "redaction_failed": ("本话题开着敏感词脱敏，这一轮没法脱敏，没有发给模型；问题解决后可以重试", (RETRY,)),
@@ -243,12 +244,12 @@ def failure_view(record, now=None):
             actions = ()  # Another turn now would run beside the retry.
     elif code == "restart":
         later = _later(record, now, "自动接着做", 1)
-        title = "Covey 重启时打断了这一轮" + (f"，{later}" if later else "；可以接着做")
+        title = "Covey 重启时打断了这一轮，已做的保留着" + (f"；{later}" if later else "；可以接着做")
         actions = () if later else (CONTINUE,)
     elif code == "undelivered":
-        title, actions = "这一轮做完了，但结果没能发出去（已保存）；可以重新投递", (CONTINUE,)
+        title, actions = "这一轮做完了，但结果没能发出去（已保存）；可以重新发送", (CONTINUE,)
     elif code == "interrupted":
-        title, actions = "这一轮被打断了；可以接着做，或先看原因", (CONTINUE, DIAGNOSE)
+        title, actions = "这一轮被打断了，已做的保留着；可以接着做，或先看原因", (CONTINUE, DIAGNOSE)
     elif code in OWN:
         title, actions = OWN[code]
         said = str(record.get("failure_detail") or "").strip()
@@ -268,14 +269,14 @@ def failure_view(record, now=None):
     elif code in LIMITS:
         title, actions = LIMITS[code] + "，这一轮停在这里；可以接着做，或拆小再试", (CONTINUE, SPLIT)
     elif code in BROKE:
-        title, actions = f"任务异常：{BROKE[code]}；可以接着做，或先看原因", (CONTINUE, DIAGNOSE)
+        title, actions = f"{BROKE[code]}，已做的保留着；可以接着做，或先看原因", (CONTINUE, DIAGNOSE)
     elif code in UNFINISHED:
         later = _later(record, now, "自动接着做", 1) if code == "settle_timeout" else ""
         title = ("这一轮没做完" + (f"（{UNFINISHED[code]}）" if UNFINISHED[code] else "") + "，已做的部分保留着；"
                  + (later if later else "可以在新会话里接着做，或先看原因"))
         actions = (CONTINUE, DIAGNOSE)
     else:
-        title, actions = "这一轮没有成功；可以接着做，或先看原因", (CONTINUE, DIAGNOSE)
+        title, actions = "这一轮停住了，没查到具体原因；可以接着做，或先看原因", (CONTINUE, DIAGNOSE)
     if not record.get("topic_id"):
         actions = ()
     else:
@@ -326,7 +327,7 @@ def follow_up(name, record, view):
     does the same work in smaller steps, the refused part left for last; 换个模型, once the owner confirmed the switch it
     opened (app/launch/harness_switch.py go_on), does that turn's work on the new binding."""
     number = record.get("job_id")
-    title = (view or {}).get("title") or "这一轮没有成功"
+    title = (view or {}).get("title") or "这一轮停住了"
     detail = (view or {}).get("detail") or ""
     said = f"上一轮（任务 #{number}）的结局：{title}" + (f"\n技术详情：{detail}" if detail else "")
     if name == SWITCH_MODEL:

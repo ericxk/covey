@@ -504,12 +504,12 @@ class RefreshTest(DispatchCase):
         # T525 #4664 (2026-11-18): the task runner's write of cancel_requested waited minutes on a stalled disk, and the
         # card the owner clicked went on saying the job worked.
         self.tick(self.base + 3)
-        self.assertNotIn("正在停止", json.dumps(self.last_card(), ensure_ascii=False))
+        self.assertNotIn("正在停…", json.dumps(self.last_card(), ensure_ascii=False))
         number = dispatch_cards.current_job(self.ctx.state_dir, self.record())["job_id"]
         dispatch_cards.stop_clicked(self.record()["topic_id"], str(number), now=self.base + 4)
         self.tick(self.base + 6)
-        self.assertIn("正在停止", find_element(self.last_card(), "dp_body")["content"])
-        self.set_job(status="cancelled", status_message="用户停止了任务", cancel_requested_by="card")
+        self.assertIn("正在停…", find_element(self.last_card(), "dp_body")["content"])
+        self.set_job(status="cancelled", status_message="你停下了这一轮", cancel_requested_by="card")
         self.tick(self.base + 9)
         self.assertEqual(self.last_card()["header"]["text_tag_list"][0]["text"]["content"], "已停止")
         self.assertFalse(dispatch_cards.stopping(self.record()["topic_id"], {"job_id": number},

@@ -182,7 +182,7 @@ def meta_line(project) -> str:
 
 
 def lead_line(project) -> str:
-    text = f"**负责人** · {literal_text(project.lead_state or '待命')}"
+    text = f"**负责人** · {literal_text(project.lead_state or '空闲')}"
     if project.lead_note:
         text += "\n" + grey(literal_text(clipped(project.lead_note, 120)))
     return text

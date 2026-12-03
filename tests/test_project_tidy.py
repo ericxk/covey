@@ -573,7 +573,7 @@ class SuggestionLayoutTest(TidyCase):
         old = {**record["view"], "rows": [{key: value for key, value in row.items() if key != "item"}]}
         drawn = text(cards.tidy_card(old))
         self.assertIn("要你定的（1 条）", drawn)
-        self.assertIn('"好"', drawn)
+        self.assertIn('"知道了"', drawn)
         self.assertNotIn("band-line", drawn)
 
     def test_the_cards_tag_counts_what_still_waits_and_says_done_once_it_is_all_decided(self):

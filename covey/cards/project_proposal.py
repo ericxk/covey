@@ -387,7 +387,7 @@ def tidy_drawn(view, listed, did_lines):
         for row in rows:
             line = row.get("line") or "" if row.get("md") else literal_text(row.get("line") or "")
             if (row.get("state") or "open") == "open":
-                elements.append(item(md("· " + line), text_button("好", {"kind": OK_KIND, "run": view.get("run", ""),
+                elements.append(item(md("· " + line), text_button("知道了", {"kind": OK_KIND, "run": view.get("run", ""),
                                                                         "proposal": row.get("proposal", "")}, tone="primary"),
                                      text_button("不用", {"kind": DECLINE_KIND, "run": view.get("run", ""),
                                                         "proposal": row.get("proposal", "")})))

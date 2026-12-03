@@ -163,7 +163,7 @@ class UnifiedTests(UnifiedCase):
         self.assertNotIn(job.job_id, self.app.runtime.jobs.by_id)
 
     def test_a_failed_backend_start_says_what_the_error_said_in_the_log_and_on_the_record(self):
-        """T784: "后端初始化失败：ValueError" was all the card and the log had, 40 times."""
+        """T784: "模型工具没启动起来：ValueError" was all the card and the log had, 40 times."""
         self.receive('unstarted', 'initial')
         _, ctx = self.route('unstarted')
         self.app.topics.select_harness(ctx, 'chat', 'claude')
@@ -178,7 +178,7 @@ class UnifiedTests(UnifiedCase):
             self.app.process_reply_job(job, self.ctx)
         record = find_job_record(self.ctx.state_dir, 'unstarted')
         self.assertEqual(record['status'], 'failed')
-        self.assertIn('后端初始化失败：ValueError: 模型后端尚未登录 token=[已隐藏]', json.dumps(record, ensure_ascii=False))
+        self.assertIn('模型工具没启动起来：ValueError: 模型后端尚未登录 token=[已隐藏]', json.dumps(record, ensure_ascii=False))
         line = next(line for line in logs if line.startswith('backend startup failed'))
         self.assertIn('harness=claude: ValueError: 模型后端尚未登录 token=[已隐藏]', line)
         self.assertNotIn('synthetic-secret', ''.join(logs) + json.dumps(record, ensure_ascii=False))

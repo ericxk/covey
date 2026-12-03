@@ -184,7 +184,7 @@ class SettleTest(Case):
         app.handle_event.assert_called_once()
         self.assertIs(app.handle_event.call_args.kwargs["again"], True)
         card = str(self.sent[0]["card"])
-        self.assertIn("没查到：这一轮没有答完（failed）", card)
+        self.assertIn("没查到：这一轮停住了，没答完", card)
         self.assertIn("已把你这句话交给 T518", card)
         self.assertNotIn(cards.HAND_KIND, card)  # Handed on already: no button.
         record = self.record()

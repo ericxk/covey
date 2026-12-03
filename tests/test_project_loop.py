@@ -406,7 +406,7 @@ class GuardTest(Loop):
                            "day": spread})
         self.assertEqual(project_loop.hold(self.reload(), NOW), "wakes")
         self.assertEqual(project_loop.pause_words(self.reload(), "wakes", NOW),
-                         "负责人 24 小时内自己跑了 120 轮，到了每天 120 轮的上限；点“继续”就从头计数")
+                         "负责人 24 小时里自己跑了 120 轮，到了每天 120 轮的上限；点“继续”就从头计数")
         self.receipt()
         self.loop.tick(NOW + 1)
         self.assertEqual((self.reload()["state"], self.reload()["state_reason"]), (projects.PAUSED, "wakes"))
@@ -895,16 +895,16 @@ class PauseAskTest(Loop):
         self.update(wakes={"count": 30, "streak": 30, "last_at": NOW, "recent": [], "idle": 6}, threads=[THREAD])
         self.receipt()
         self.loop.tick(NOW + 5)
-        self.assertEqual(self.reload()["pause_ask"]["why"], "负责人连续 6 轮叫醒都没派活、没提问，也没记进展")
+        self.assertEqual(self.reload()["pause_ask"]["why"], "负责人自己跑了 6 轮，都没派活、没提问，也没记进展")
         self.stop.assert_not_called()
         self.update(state=projects.ACTIVE, state_reason="", pause_ask=None,
                     wakes={"count": 12, "streak": 3, "last_at": NOW, "recent": [NOW] * 12, "idle": 1, "idle_recent": [NOW] * 12})
         self.loop.tick(NOW + 100)
-        self.assertEqual(self.reload()["pause_ask"]["why"], "负责人一小时内有 12 轮叫醒没派活、没提问，也没记进展")
+        self.assertEqual(self.reload()["pause_ask"]["why"], "负责人一小时里自己跑的 12 轮都没派活、没提问，也没记进展")
         self.update(state=projects.ACTIVE, state_reason="", pause_ask=None,
                     wakes={"count": 60, "streak": 3, "last_at": NOW, "recent": [NOW] * 60, "idle": 0, "idle_recent": []})
         self.loop.tick(NOW + 200)
-        self.assertEqual(self.reload()["pause_ask"]["why"], "负责人一小时内叫醒了 60 次")
+        self.assertEqual(self.reload()["pause_ask"]["why"], "负责人一小时里自己跑了 60 轮")
 
     def test_a_stall_pause_says_how_long_nothing_moved(self):
         self.ask_on()
@@ -1943,7 +1943,7 @@ class CardWordsTest(Loop):
             self.assertEqual(facts(self.state, self.reload(), NOW).status, "stopped")  # 停住了 · why, red (P0-3).
             self.assertEqual(facts(self.state, self.reload(), NOW).reason, words)
         self.update(state=projects.PAUSED, state_reason="主人停止")
-        self.assertEqual(facts(self.state, self.reload(), NOW).lead_state, "待命")
+        self.assertEqual(facts(self.state, self.reload(), NOW).lead_state, "空闲")
         self.assertEqual((facts(self.state, self.reload(), NOW).status, facts(self.state, self.reload(), NOW).reason),
                          ("cancelled", ""))  # 已停止: the owner's own stop.
         self.update(state=projects.ACTIVE, state_reason="tokens")

@@ -145,7 +145,7 @@ class CardRouting:
         chat = str(event.get('chat_id') or '')
         self.runtime.log(f'message lost id={message_id[-10:]} told')
         self.messenger.reply(dataclasses.replace(ctx, reply_to_message_id=message_id), chat,
-                             '这条消息收下后没来得及处理就中断了（Bridge 重启过），没有变成任何一轮，请再发一次。',
+                             '这条消息收到后还没处理，Covey 就重启了，它没有开始。请再发一次。',
                              self.voice.key('lost-message', message_id), voice=self.voice)
 
     def tell_click_failed(self, event, ctx, exc):
@@ -191,7 +191,7 @@ class CardRouting:
             self.runtime.owner_open_id = sender
             self.pairing_file.unlink()
         self.messenger.send_message(ctx.profile, event['chat_id'],
-                                    '已绑定你的身份。发送任务后，在该消息下选择模型、推理强度和工作区。',
+                                    '已认出你。直接发要做的事就行。',
                                     self.voice.key('paired', event['message_id']), voice=self.voice)
 
     def handle_card_action_event(self, event, ctx):

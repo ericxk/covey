@@ -123,11 +123,11 @@ def lead_state(state_dir, record, now) -> str:
 
     job = newest_job(state_dir, record.get("lead_topic_id") or "")
     if job is None:
-        return "待命"
+        return "空闲"
     status, body = dc.status_of(state_dir, {"topic_id": record.get("lead_topic_id"), "starts": True}, job, now)
     if status in (dc.RUNNING, dc.WAITING):
         return ("等你 · " if status == dc.WAITING else "") + words(body, 80)
-    return "待命"
+    return "空闲"
 
 
 def lead_note(record) -> str:
@@ -340,7 +340,7 @@ def doing_words(state_dir, record, now, members, doing, revisit) -> str:
     if parts:
         return "，".join(parts)
     lead_now = lead_state(state_dir, record, now)
-    if lead_now != "待命" and not lead_now.startswith("等你"):
+    if lead_now not in ("空闲", "待命") and not lead_now.startswith("等你"):
         return f"负责人 {lead_now.removeprefix('阶段：')}"
     note = newest_note(record)
     if note:

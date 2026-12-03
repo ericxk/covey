@@ -30,28 +30,28 @@ RECOVERY = {
     "rate_limited": ("本轮没有产出回复。\n\n**怎么继续**\n"
                      "- 限流一般几分钟内恢复。稍后在本话题直接发一条消息（例如“继续”）：会开一个新会话，"
                      "带上本话题最近的对话；上一轮做到一半的操作不会自动接着执行，需要时让模型先核对。\n"
-                     "- 着急或额度已用完时，点任务卡上的“🔁 换配置”，换一个模型接着做。"),
+                     "- 着急或额度已用完时，点任务卡上的“换配置”，换一个模型接着做。"),
     "server_fault": ("本轮没有产出回复。\n\n**怎么继续**\n"
                      "- 这类故障一般很快恢复。可以点“现在重试”，或稍后在本话题发一条消息（例如“继续”）：会开一个新会话，"
                      "带上本话题最近的对话；上一轮做到一半的操作不会自动接着执行，需要时让模型先核对。"),
     "quota_exhausted": ("本轮没有产出回复。\n\n**怎么继续**\n"
-                        "- 额度恢复前，重试和“继续”都不会成功，机器人也不会自动重试。\n"
-                        "- 点任务卡上的“🔁 换配置”，换一个模型接着做。"),
+                        "- 额度恢复前，重试和“继续”都没用，我也不会自动重试。\n"
+                        "- 点任务卡上的“换配置”，换一个模型接着做。"),
     "model_blocked": ("本轮没有产出回复。\n\n**怎么继续**\n"
-                      "- 拦截解除前，重试和“继续”都不会成功，机器人也不会自动重试。一般次日解除，"
+                      "- 拦截解除前，重试和“继续”都没用，我也不会自动重试。一般次日解除，"
                       "先发一条简单消息验证。\n"
-                      "- 点任务卡上的“🔁 换配置”，换一个模型接着做。被拒绝的内容照原样再发，换了模型也可能被拒。"),
+                      "- 点任务卡上的“换配置”，换一个模型接着做。被拒绝的内容照原样再发，换了模型也可能被拒。"),
     "background_timeout": ("本轮没有可以发出的完整回复。需要继续时，在本话题发一条消息：会开一个新会话，"
                            "带上本话题最近的对话；被停止的后台任务不会自动重跑。"),
     "redaction_failed": "问题解决后，在本话题再发一条消息即可接着做。",
-    "read_only_refused": "点任务卡上的“🔁 换配置”换到 Claude 或 Codex 的模型，再在本话题发一条消息。",
+    "read_only_refused": "点任务卡上的“换配置”换到 Claude 或 Codex 的模型，再在本话题发一条消息。",
     # Without a policy event (one is POLICY_RECOVERY's): a Codex or Antigravity refusal said only by its error (T872).
     "policy_refusal": ("本轮没有产出回复。\n\n**怎么继续**\n"
-                       "- 同样的内容原样重试或“继续”多半还会被拒，机器人也不会自动重试。\n"
-                       "- 把任务拆小、换个说法再试，或点任务卡上的“🔁 换配置”换一个模型接着做。"),
+                       "- 同样的内容原样重试或“继续”多半还会被拒，我也不会自动重试。\n"
+                       "- 把任务拆小、换个说法再试，或点任务卡上的“换配置”换一个模型接着做。"),
     "model_unavailable": ("本轮没有产出回复。\n\n**怎么继续**\n"
-                          "- 这个模型在当前账号里用不了，重试和“继续”都不会成功，机器人也不会自动重试。\n"
-                          "- 点任务卡上的“🔁 换配置”换一个模型接着做。"),
+                          "- 这个模型在当前账号里用不了，重试和“继续”都没用，我也不会自动重试。\n"
+                          "- 点任务卡上的“换配置”换一个模型接着做。"),
 }
 RECOVERY_DEFAULT = "未取得可交付的已验证公开回复，原生会话不可续接。"
 # The line before a saved reply sent despite the failure, where the default wording misleads.
@@ -70,7 +70,7 @@ STATUS_MESSAGES = {
     "background_timeout": "已到任务的时间上限，后台任务已停止，发出最后一条完整回复",
     "cancelled": "任务已停止，发出停止前最后一条完整回复",
     # Stopped by the Bridge, not the owner: a butler's turn quiet that long while his next words waited (app/unstick.py).
-    "request_hung": "模型请求长时间没有回应，Bridge 停下了这一轮",
+    "request_hung": "模型请求长时间没有回应，我停下了这一轮",
     "policy_refusal": "模型服务的安全审查拒了这一轮，本轮没有产出回复",
     "model_unavailable": "所选模型在当前账号里用不了，本轮没有产出回复",
 }
@@ -78,18 +78,18 @@ INCOMPLETE_STATUS = "本轮执行未全部完成，原生会话不可续接"
 # The detail after a failure's label (ExecutionOutcome.summary: Claude Code and the failure card), by error
 # code; a route's own words for the error replace it.
 DETAILS = {
-    "child_error": "至少一个子任务执行失败。",
+    "child_error": "至少一个子任务停住了。",
     "child_aborted": "至少一个子任务已中止。",
     "child_unknown": "部分子任务的结束状态无法确认。",
     "settle_timeout": "主任务结束后的等待时间已到，子任务或后续处理未全部结束。",
-    "root_failed": "主任务后续执行失败。",
+    "root_failed": "主任务收尾时出错了。",
     "root_incomplete": "主任务的完整结束状态无法确认。",
     "policy_refusal": "模型服务明确拒绝了本轮内容，已停止自动继续。",
     "policy_fallback": "模型服务报告了明确降级，已停止自动继续。",
     "model_unavailable": "所选模型在当前账号里用不了：账号没有它的权限、它已下线，或它不支持所选的思考档位。",
     "cancelled": "执行已取消。",
     "timeout": "任务执行时间已到。",
-    "transport_error": "与执行后端的连接发生异常。",
+    "transport_error": "和模型工具的连接断了。",
     "cleanup_unconfirmed": "执行资源的清理尚未确认。",
     "protocol_error": "执行后端返回的信息未通过核对。",
     "session_guard": "原生会话未满足安全续接条件。",
@@ -108,13 +108,13 @@ DETAILS = {
     "workdir_missing": "本话题的工作目录不存在，后端没有启动。恢复该目录后可点“检查并继续”，或在主聊天新开话题选择其他目录。",
     "background_timeout": "回复之后仍有后台任务在运行，已到任务的时间上限，机器人已停止执行进程和这些后台任务。",
     "redaction_failed": "本话题开着敏感词脱敏，但本轮没法脱敏，没有发给模型服务。",
-    "request_hung": "模型请求长时间没有回应，而你后来发的消息在等它：Bridge 停下了这一轮，让那些消息先跑。",
+    "request_hung": "模型请求长时间没有回应，而你后来发的消息在等它：我停下了这一轮，让那些消息先跑。",
     "read_only_refused": "这一轮只能只读，这个 Harness 做不到只读，后端没有启动。",
 }
 # The whole failure text of Codex and dsh by error code (core/reply_state.failure_text), the Harness that
 # failed named by {label}. The same codes are worded twice for now, in DETAILS and here.
 FAILURES = {
-    "root_failed": "{label} 本轮执行失败，原生会话不可续接。",
+    "root_failed": "{label} 这一轮停住了，原来的会话接不上了。",
     "workspace_routing_timeout": "{label} 连接模型服务超时：工作区路由发现失败，请检查服务网络或代理配置。",
     "authentication_error": "{label} 模型服务拒绝了当前身份或权限，请检查授权。",
     "rate_limited": "{label} 模型服务限流或当前用量额度不足。",

@@ -89,7 +89,7 @@ class CardTests(unittest.TestCase):
             "等你 1", f"等你 T396 你为啥没有pin？ › / 置顶汇总卡 / {hm(NOW - 180)} 问的",  # › : it opens its card.
             "在做 2", f"在做 T395 为啥这么多重复的 / 删除分支在补文档 / {hm(NOW - 39 * 60)} 开始 ｜ Claude Code ｜ "
                     "demo-app",
-            "在做 T391 logid / 排队中 ｜ Codex ｜ DataLab",
+            "在做 T391 logid / 排队 ｜ Codex ｜ DataLab",
             "刚结束 1", f"有结果 T394 群晖公钥 / {hm(NOW - 60)}",
             "更新于 14:40 · 只列这个私聊里的任务"])
         head = card["header"]
@@ -167,7 +167,7 @@ class CardTests(unittest.TestCase):
                  "status": "cancel_requested", "started": NOW - 10, "phase": ""} for n in range(SHOWN + 3)]
         card = overview_card(view(running=rows), NOW)
         lines = texts(card)
-        self.assertEqual(lines[2], "在做 T0 a*b_<x>" + "长" * 22 + "… / 正在停止 / " + hm(NOW - 10) + " 开始")
+        self.assertEqual(lines[2], "在做 T0 a*b_<x>" + "长" * 22 + "… / 正在停… / " + hm(NOW - 10) + " 开始")
         self.assertNotIn("<x>", json.dumps(card, ensure_ascii=False))  # Escaped: no tag of the topic's takes effect.
         self.assertEqual(len(lines), 2 + SHOWN + 1)
         self.assertEqual(lines[-1], "还有 3 件没列出")
@@ -411,7 +411,7 @@ class OverviewTests(OverviewCase):
                 and "badge" not in json.dumps(element) and "T395" in json.dumps(element)]
         self.assertEqual(rows[0]["behaviors"], [{"type": "open_url", "default_url": "https://applink.example/om_task1"}])
         self.assertIn(f"在做 T395 为啥这么多重复的 › / {hm(NOW)} 开始 ｜ Claude Code ｜ demo-app", texts(card))
-        self.assertIn("在做 T396 排着队的 / 排队中 ｜ Claude Code ｜ demo-app", texts(card))  # No card yet: no ›.
+        self.assertIn("在做 T396 排着队的 / 排队 ｜ Claude Code ｜ demo-app", texts(card))  # No card yet: no ›.
         self.job("om_a", 1, status="done")
         self.overview.tick(self.ctx, NOW + 30)
         card = self.card(self.app.messenger.put_card.call_args)
@@ -481,7 +481,7 @@ class OverviewTests(OverviewCase):
         self.job("om_b", 2, phase="第二轮")  # The topic's next turn.
         self.overview.tick(self.ctx, NOW + 30)
         lines = texts(self.card(self.app.messenger.put_card.call_args))
-        self.assertEqual(lines[1:3], ["在做 1", "在做 T395 为啥这么多重复的 / 第二轮 / 排队中 ｜ Claude Code ｜ "
+        self.assertEqual(lines[1:3], ["在做 1", "在做 T395 为啥这么多重复的 / 第二轮 / 排队 ｜ Claude Code ｜ "
                                                 "demo-app"])
         self.assertNotIn("刚结束 1", lines)
 

@@ -21,7 +21,7 @@ SUPPLEMENT = "supplement"  # The card-wide 补充说明 field.
 # says the questions do not fit, gives a new instruction or asks about them first.
 SUBMIT_LABEL = "提交回答"
 SUPPLEMENT_HINT = "补充说明：如新要求、疑问或跳过原因"
-STATUS_LABEL = "查看提交状态"
+STATUS_LABEL = "查提交状态"
 # What a refused click had in the form (app/clicks/interaction.py refuse_on_card), never saved: the card redrawn with the refusal
 # keeps it, so nothing typed is lost (a redrawn card's fields are empty otherwise).
 DRAFT = "draft"
@@ -53,7 +53,7 @@ GENERIC_HEADER = re.compile(r"(补充信息|补充|信息|问题|说明|确认|�
 FOLLOW_UP = turn_words.FOLLOW_UP
 ASK_HEADLINE = 36  # Characters of the question the chat list's 要你定 shows (``ask_headline``); the card has it whole.
 ASK_PART = 16  # Characters of each question 要你定 names when there are several (``ask_headline``).
-RESUME_LABEL = "核查已保存回答并继续"
+RESUME_LABEL = "检查并继续"
 CONTEXT_CHARS = 120  # Characters of a question's background line (``question_context``).
 # The superseded_reason of a question folded once a newer question card of its topic was shown
 # (app/questions/questions.py fold_older_questions); without it, an older duplicate retired once a later
@@ -860,7 +860,7 @@ def settled_line(record):
         if status == "submitting":
             answer += " · 已保存，正在发送"
         elif status == "uncertain":
-            answer += " · 已保存，送达未确认：先点“查看提交状态”核查，不会自动重复发送"
+            answer += " · 已保存，送达未确认：先点“查提交状态”核查，不会自动重复发送"
         elif taken and delivery in FOLLOW_UP:
             answer += f" · #{taken} {FOLLOW_UP[delivery]}"
         elif delivery in ("awaiting_ack", "queued"):

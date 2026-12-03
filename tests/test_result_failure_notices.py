@@ -21,17 +21,17 @@ class FixedFailureNoticeTests(unittest.TestCase):
 
     def test_each_fixed_error_code_has_a_specific_safe_detail_without_rewriting_root(self):
         details = {
-            "child_error": ("子任务", "失败"),
+            "child_error": ("子任务", "停住了"),
             "child_aborted": ("子任务", "中止"),
             "child_unknown": ("子任务", "无法确认"),
             "settle_timeout": ("等待时间", "未全部结束"),
-            "root_failed": ("主任务", "失败"),
+            "root_failed": ("主任务", "出错"),
             "root_incomplete": ("主任务", "无法确认"),
             "policy_refusal": ("明确拒绝", "停止自动继续"),
             "policy_fallback": ("明确降级", "停止自动继续"),
             "cancelled": ("执行已取消",),
             "timeout": ("任务执行时间", "已到"),
-            "transport_error": ("连接", "异常"),
+            "transport_error": ("连接", "断了"),
             "cleanup_unconfirmed": ("清理", "尚未确认"),
             "protocol_error": ("返回的信息", "未通过核对"),
             "session_guard": ("原生会话", "安全续接条件"),
@@ -78,12 +78,12 @@ class FixedFailureNoticeTests(unittest.TestCase):
     def test_a_rate_limit_failure_says_why_and_how_to_go_on_in_plain_words(self):
         reply = ExecutionOutcome("failed", "rate_limited").failure_reply()
         self.assertTrue(reply.startswith("本轮任务未全部完成。模型服务限流：请求或 token 速率超过了上游限制"))
-        for token in ("怎么继续", "几分钟", "在本话题直接发一条消息", "新会话", "🔁 换配置"):
+        for token in ("怎么继续", "几分钟", "在本话题直接发一条消息", "新会话", "“换配置”"):
             self.assertIn(token, reply)
         self.assertNotIn("原生会话不可续接", reply)
         # Other failures keep their wording.
         self.assertEqual(ExecutionOutcome("failed", "root_failed").failure_reply(),
-                         "本轮任务未全部完成。主任务后续执行失败。未取得可交付的已验证公开回复，原生会话不可续接。")
+                         "本轮任务未全部完成。主任务收尾时出错了。未取得可交付的已验证公开回复，原生会话不可续接。")
         self.assertEqual(ExecutionOutcome("completed").failure_reply(), RECOVERY_DEFAULT)
 
     def test_a_background_wait_limit_says_what_was_stopped_and_how_to_go_on(self):

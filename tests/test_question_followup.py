@@ -145,7 +145,7 @@ class AnswerFollowUpTest(AnswerFollowUpFixture, unittest.TestCase):
         self.app.questions.enqueue_continuation = mock.Mock(return_value=None)
         self.click("first")
         self.wait(lambda: self.record()["status"] == "uncertain")
-        self.wait(lambda: any(text.startswith("提交回答未完成：回答已保存，但后续任务未能入队") for text in self.said()))
+        self.wait(lambda: any(text.startswith("提交回答没办成：回答已保存，但后续任务未能入队") for text in self.said()))
         self.click("again")
         self.wait(lambda: any("送达状态未确认" in text for text in self.said()))
         self.assertEqual(self.app.questions.enqueue_continuation.call_count, 1)
@@ -323,7 +323,7 @@ class RestartDuringFollowUpTest(HeldNoteFixture, unittest.TestCase):
         self.assertEqual((self.record()["status"], self.painted), ("uncertain", ["uncertain"]))
         shown = json.dumps(question_element(self.record()), ensure_ascii=False)
         self.assertIn("送达未确认，请先核查，不会自动重复发送", shown)
-        self.assertIn("核查已保存回答并继续", shown)
+        self.assertIn("检查并继续", shown)
         card = self.app.cards.repaint_browse_card.call_args.args[4]  # The note it took says so too.
         self.assertIn("送达状态见问题卡片", text_of(card))
         self.assertNotIn("撤回", json.dumps(card, ensure_ascii=False))
@@ -342,7 +342,7 @@ class RestartDuringFollowUpTest(HeldNoteFixture, unittest.TestCase):
 
 
 class ResumeSavedAnswerTest(HeldNoteFixture, unittest.TestCase):
-    """核查已保存回答并继续 on an answer whose continuation is unconfirmed."""
+    """检查并继续 on an answer whose continuation is unconfirmed."""
 
     def resume(self):
         action = {"kind": "bridge_question_resume", "topic_id": self.ctx_topic.topic_id, "token": self.token}

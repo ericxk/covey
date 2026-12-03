@@ -22,7 +22,9 @@ WAITING_FOR_MODEL = "已提交给模型，等待首个输出"
 # A backend that says when its first model call starts (``model_requests``) is still setting up
 # before it: one SDK took about 8 s. Formatted with the backend's name.
 STARTING = "正在启动 {}…"
-BACKEND_ALIVE = "后端进程仍在运行"
+BACKEND_ALIVE = "还在跑"
+# What to do about a turn that may be stuck, after its line on the card, where 看看 and 停止 are (quiet_note).
+STUCK_NEXT = "：点“看看”查一下，不对就点“停止”"
 # A backend that exited normally: the worker is taking its result, and the outcome follows.
 COLLECTING = "正在整理本轮结果"
 # Progress more recent than this goes without its age on the status line ("最近进展 1 秒前" said nothing).
@@ -140,9 +142,9 @@ def quiet_note(facts):
     """The line under a turn quiet for long: it may be stuck (core/progress.py maybe_stuck, with the 看看 button on its
     card), else, from LONG_QUIET, that it may be waiting for something; '' otherwise."""
     if facts.progress is not None and facts.progress.get("maybe_stuck"):
-        return stuck_words(facts.stuck_after)
+        return stuck_words(facts.stuck_after) + STUCK_NEXT
     if facts.quiet >= LONG_QUIET and not waits_for_command(facts):
-        return "较长时间无新进展，可能正在等待外部任务完成。"
+        return "很久没有新进展，可能在等外部的事做完。"
     return ""
 
 
@@ -169,13 +171,13 @@ def plain_summary(facts):
     """Phase, last progress and process health, for a task without a trace."""
     health = (
         BACKEND_ALIVE if facts.alive is True else COLLECTING if facts.finished
-        else ("后端进程已退出" if facts.alive is False else "未取得后端进程状态")
+        else ("已经退出了" if facts.alive is False else "没查到进程状态")
     )
     summary = (
         f"{head(facts)} · 已运行 {took_text(facts.elapsed)}{estimate_part(facts)}\n阶段：{facts.phase}\n"
         + (f"步骤：{facts.steps}\n" if facts.steps else "") +
         f"最近进展：{duration(facts.quiet)}前 · {facts.last_event}\n"
-        f"最近检查：{facts.checked} · {health}"
+        f"{health}（{facts.checked} 看过）"
     )
     note = quiet_note(facts)
     return summary + ("\n" + note if note else "")
@@ -223,7 +225,7 @@ def trace_summary(facts):
     if note:
         summary += "\n" + note
     if facts.alive is False:
-        summary += "\n后端进程已退出，正在收尾。"
+        summary += "\n在收尾。"
     return summary
 
 
@@ -237,20 +239,20 @@ def retry_summary(retry, elapsed, epoch):
         suffix += f"（已持续 {clock_text(epoch - retry['since'] / 1000)}{limit}）"
     reason = f"上游返回：{safe_text(retry['reason'], 200)}\n" if retry.get("reason") else ""
     return (f"{RUNNING} · 已运行 {took_text(elapsed)} · 模型请求重试第 {int(retry.get('attempt') or 0)} 次\n"
-            f"本次模型请求尚未成功，{suffix}。\n{reason}可使用停止按钮结束等待。")
+            f"这次模型请求还没通，{suffix}。\n{reason}不想等就点“停止”。")
 
 
 def queue_summary(queue, elapsed, epoch):
     """The main task's command waits for a free seat at its gateway: since when, how many seats are taken and how many
     wait before it, and the longest it waits (when the command says)."""
     where = safe_text(queue["name"], 40) + " " if queue.get("name") else ""
-    seats = (f"{where}{int(queue['running'])}/{int(queue['cap'])} 路在跑" if "running" in queue and "cap" in queue
-             else f"{where}暂无空位")
+    seats = (f"{where}{int(queue['running'])}/{int(queue['cap'])} 个在用" if "running" in queue and "cap" in queue
+             else f"{where}没有空位")
     ahead = f"，前面还有 {int(queue['ahead'])} 个" if "ahead" in queue else ""
     waited = f" · 已等 {clock_text(max(0, epoch - queue['since'] / 1000))}" if queue.get("since") else ""
     limit = f"（最长等 {int(queue['limit']) // 60} 分钟）" if queue.get("limit") else ""
     return (f"{BOARD['queued']} · 已运行 {took_text(elapsed)}{waited}\n"
-            f"{NOW}等空位：{seats}{ahead}，轮到就开始{limit}。\n可使用停止按钮结束等待。")
+            f"{NOW}等空位：{seats}{ahead}，轮到就开始{limit}。\n不想等就点“停止”。")
 
 
 def status_summary(facts):

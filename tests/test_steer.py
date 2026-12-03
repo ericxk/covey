@@ -225,16 +225,16 @@ class ReceiptCardTest(unittest.TestCase):
         record = {"status": "read", "job_id": 277, "text": "x", "saved_at": 100.0, "held_at": 100.5, "sent_at": 107.0,
                   "read_at": 112.0, "topic_id": "t", "token": "a" * 64}
         line = history_lines(record)
-        self.assertEqual([line.index(w) for w in ("已保存", "等任务准备好", "后端已接收", "模型已读取")],
-                         sorted(line.index(w) for w in ("已保存", "等任务准备好", "后端已接收", "模型已读取")))
+        self.assertEqual([line.index(w) for w in ("已保存", "等任务准备好", "已送到", "模型已读取")],
+                         sorted(line.index(w) for w in ("已保存", "等任务准备好", "已送到", "模型已读取")))
 
     def test_a_received_supplement_says_the_model_reads_it_once_its_step_ends(self):
-        # Repo review U6: #1052 and #1078 were read 45 minutes after "✓ 后端已接收": both came while a foreground
+        # Repo review U6: #1052 and #1078 were read 45 minutes after "✓ 已送到": both came while a foreground
         # subagent ran, and Claude Code takes queued input in only once the step it is on returns.
         record = {"status": "sent", "job_id": 1190, "text": "x", "saved_at": 1.0, "sent_at": 2.0,
                   "topic_id": "t", "token": "a" * 64}
         card = text_of(receipt_card(record))
-        self.assertIn("**已补充到这一轮** · 后端已接收 · 当前一步结束后读到", card)
+        self.assertIn("**已补充到这一轮** · 已送到 · 做完这一步就读到", card)
         self.assertIn("（命令或子任务）结束后读取", card)
         read = text_of(receipt_card({**record, "status": "read", "read_at": 3.0}))
         self.assertIn("· 模型已读取", read)
@@ -245,7 +245,7 @@ class ReceiptCardTest(unittest.TestCase):
                   "topic_id": "t", "token": "a" * 64}
         card = receipt_card(record, source="来源：#253 排队的消息")
         self.assertIn("**已补充到这一轮**，不再单独排队", text_of(card))
-        self.assertIn("后端已接收", text_of(card))
+        self.assertIn("已送到", text_of(card))
         self.assertNotIn(CHECK_KIND, text_of(card))
         self.assertNotIn("排队中", text_of(card))
         self.assertIn(CHECK_KIND, text_of(receipt_card({**record, "status": "uncertain", "error": "超时"})))
@@ -264,8 +264,8 @@ class ReceiptCardTest(unittest.TestCase):
         self.assertIn(REQUEUE_KIND, card)
         self.assertNotIn(REQUEUE_KIND, text_of(receipt_card({**record, "target_ended": False})))
         self.assertEqual(stage_line(record), "任务已结束，模型没有读到")  # The text reply of a click.
-        self.assertEqual(stage_line({**record, "target_ended": False}), "后端已接收 · 当前一步结束后读到")
-        self.assertEqual(stage_line({**record, "merged": True}), "后端已接收 · 当前一步结束后读到")
+        self.assertEqual(stage_line({**record, "target_ended": False}), "已送到 · 做完这一步就读到")
+        self.assertEqual(stage_line({**record, "merged": True}), "已送到 · 做完这一步就读到")
         unread = {**record, "target_ended": False, "reads": True}
         self.assertIn(CHECK_KIND, text_of(receipt_card(unread)))  # Its task may end outside the worker.
         self.assertNotIn(CHECK_KIND, text_of(receipt_card({**unread, "reads": False})))
@@ -710,10 +710,10 @@ class QueueStatusTest(unittest.TestCase):
         waiting = SimpleNamespace(job_id=1191, execution_started=False, message_id="om_wait", timings={})
         with tempfile.TemporaryDirectory() as state:
             self.assertEqual(queue_status(Path(state), [running], now=began + 83 * 60 + 5),
-                             "排队中 · 排在 #1190 后面 · #1190 已运行 1小时23分（10:05 开始）")
+                             "排队 · 排在 #1190 后面 · #1190 已运行 1小时23分（10:05 开始）")
             self.assertEqual(queue_status(Path(state), [running, waiting], now=began + 30),
-                             "排队中 · 本话题前方 2 个任务 · #1190 已运行 30秒（10:05 开始）")
-            self.assertEqual(queue_status(Path(state), [waiting]), "排队中 · 排在 #1191 后面")  # Not started yet.
+                             "排队 · 这个话题前面还有 2 件 · #1190 已运行 30秒（10:05 开始）")
+            self.assertEqual(queue_status(Path(state), [waiting]), "排队 · 排在 #1191 后面")  # Not started yet.
 
 
 class QueuedReceiptTest(MergeFormClicks, TopicFixture, unittest.TestCase):
@@ -738,9 +738,9 @@ class QueuedReceiptTest(MergeFormClicks, TopicFixture, unittest.TestCase):
 
     def test_no_second_queue_notice_when_the_card_says_it(self):
         sent = " ".join(str(c) for c in self.app.messenger.send_message.call_args_list)
-        self.assertNotIn("尚未传给", sent)
+        self.assertNotIn("还没交给在做的那件", sent)
         status = find_job_record(self.ctx_topic.state_dir, "om_next")["status_message"]
-        self.assertIn("排队中", status)
+        self.assertIn("排队 · ", status)
 
     def test_a_queued_message_for_a_task_still_starting_is_held_then_sent(self):
         self.running.backend_control.steer = mock.Mock(side_effect=[SteerNotReady("任务刚开始"), None])
@@ -1227,7 +1227,7 @@ class QueuedSteerTest(MergeFormClicks, TopicFixture, unittest.TestCase):
         self.assertEqual(create.call_args.kwargs["status"], f"排队 · 这句话会在 #{self.queued.job_id} 结束后单独执行")
         self.assertIn(f"点“现在补给 #{self.queued.job_id}”，这句话马上交给 #{self.queued.job_id}", create.call_args.args[2])
         # U3: how long the task running ahead of it has run, and since when.
-        self.assertIn(f"排队中 · 本话题前方 2 个任务 · #{self.running.job_id} 已运行 2分0", create.call_args.args[2])
+        self.assertIn(f"排队 · 这个话题前面还有 2 件 · #{self.running.job_id} 已运行 2分0", create.call_args.args[2])
         restored = runner_spawn.load_job(json.loads(json.dumps(runner_spawn.dump_job(third))))
         self.assertEqual(restored.steer_target_job_id, self.queued.job_id)
         self.assertEqual(find_job_record(self.ctx_topic.state_dir, third.message_id)["steer_target_job_id"],
@@ -1392,12 +1392,12 @@ class ArrivalSteerTest(TopicFixture, unittest.TestCase):
         self.assertEqual(self.others(), [])
 
     def test_a_task_closing_takes_nothing_and_the_message_stays_queued_saying_why(self):
-        self.control.steer.side_effect = SteerRefused("任务正在收尾，不能再补充；请在本轮结束后发送下一轮要求")
+        self.control.steer.side_effect = SteerRefused("这一轮在收尾，收不了补充了；等它做完再发")
         queued = self.say("om_late", "再加一项")
         self.assertFalse(queued.cancelled_before_start)
         self.assertEqual(self.others(), [queued])
         notice = self.app.cards.update_job_streaming_reply.call_args.args[2]
-        self.assertIn(f"⚠️ 没有补充到 #{self.running.job_id}：任务正在收尾，不能再补充", notice)
+        self.assertIn(f"⚠️ 没有补充到 #{self.running.job_id}：这一轮在收尾，收不了补充了", notice)
         self.assertNotIn("请在本轮结束后", notice)
         self.assertIn(f"点“现在补给 #{self.running.job_id}”", notice)
         self.app.cards.update_card_activity.assert_called_once_with(
@@ -1442,7 +1442,7 @@ class ArrivalSteerTest(TopicFixture, unittest.TestCase):
         self.control.steer.assert_not_called()
         self.assertEqual(self.others(), [queued])
         self.assertEqual(self.drawn["om_next"][1], f"排队 · 这句话会在 #{self.running.job_id} 结束后单独执行")
-        self.assertIn("这条消息排在前面的任务之后执行", self.drawn["om_next"][0])
+        self.assertIn("这条消息排在前面的任务后面", self.drawn["om_next"][0])
 
     def test_a_supplement_that_went_in_puts_a_done_reaction_on_the_owners_message(self):
         self.app.messenger.react = mock.Mock(return_value="rid")

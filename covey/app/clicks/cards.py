@@ -56,7 +56,7 @@ from covey.app.turns.record_cards import RecordCards
 from covey.app.clicks.task_details import TaskDetails
 
 STREAM_CARD_ELEMENT_ID = "answer"
-STOPPING = "正在停止… · 已收到停止请求，正在中断后台任务。"
+STOPPING = "正在停… · 收到停止，正在停下后台的任务。"
 
 # A task card that never went out is sent again from its running task (Cards.resend_missing): this many times,
 # this many seconds apart.

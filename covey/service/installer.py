@@ -12,7 +12,7 @@
                     像网络问题时问一次代理地址；通过后把代理写进服务环境；扩展的安装钩子在这里跑；重跑时这次能用、上次写
                     harnesses.json 时不能用的加进去（install-harnesses.json 记每次的结果）。Claude Code 没调通时（docs/install.md 没有 Claude Code 时）新服务的管家写成
                     调通了的 Codex 或 Antigravity（core/butler_settings.py preset_harness，第一次启动前）；专项、整理专项这些
-                    开关照常写（负责人和小模型判断都能跑在它们上面），--showcase 也一样
+                    开关照常写（负责人和辅助模型都能跑在它们上面），--showcase 也一样
   4 飞书应用        默认手机扫码 3 步（建应用、授权、事件与回调一键订阅）+ Bot OpenAPI 自动注册斜杠命令（feishu/slash_commands.py），
                     无需浏览器和电脑端设备认证；显式加 ``--browser`` 时改用无头浏览器扫一次码（feishu/install_browser.py），
                     遇到浏览器起不来或条件访问拦截自动切回手机扫码
@@ -1399,7 +1399,7 @@ class Installer:
             self.note(f"没能把管家设成 {title}（{exc.strerror or str(exc) or type(exc).__name__}）：装好后在飞书「设置」→「模型」的管家一段换")
             return
         self.note((f"Claude Code 没调通：管家用 {title}" if written else "Claude Code 没调通：管家的 Harness 选过了，照旧")
-                  + f"；专项、整理专项照常开，负责人和小模型判断也用 {title}")
+                  + f"；专项、整理专项照常开，负责人和辅助模型也用 {title}")
 
     def butler_harness(self):
         """The Harness the butler of this app's service runs on: the one its settings name, else Claude Code when it works
@@ -1437,7 +1437,7 @@ class Installer:
             return []
         if butler not in BUTLER_HARNESSES or butler not in self.working:
             return []
-        first = f"Claude Code 没调通：管家用 {title}，专项的负责人和整理专项、同时做几件事的小模型判断也用它" + more
+        first = f"Claude Code 没调通：管家用 {title}，专项的负责人和整理专项、同时做几件事的辅助模型也用它" + more
         then = ("装好并登录 Claude Code 以后：重新运行 ./install（它会把 Claude Code 加进启用的 Harness）；"
                 "想让管家用它，在「设置」→「模型」的管家一段换成 Claude Code")
         why = self.reasons.get("claude")  # What step 3 found (T766: a colleague saw only "没调通" and not why).

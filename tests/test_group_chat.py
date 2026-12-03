@@ -561,7 +561,7 @@ class GroupLaunchTests(GroupFixture, LaunchCase):
         event['operator_id'] = MEMBER
         event['form_value'].update(path=str(directory))
         self.submit(event)
-        self.assertIn('开始任务未完成：仅机器人的使用者可以填写其他目录，请选择已保存的工作区', self.said())
+        self.assertIn('开始任务没办成：仅机器人的使用者可以填写其他目录，请选择已保存的工作区', self.said())
         self.assertNotIn(str(directory), load_config(self.ctx.state_dir, self.work)['workspaces'].values())
         self.assertTrue(self.app.runtime.jobs.queue.empty())
         self.receive('saved', 'first')

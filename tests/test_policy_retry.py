@@ -104,7 +104,7 @@ class PolicyRetryTest(UnifiedCase):
         topic_model = read_topic(self.topic_ctx).get('model')
         self.assertEqual((record['status'], record.get('policy_retry_state'), record.get('policy_retry_model')),
                          ('cancelled', 'pending', 'claude-opus-4-8'))
-        self.assertIn('将因安全拒绝（cyber）换 Opus 4.8 在新会话里自动重试一次本轮请求', record['final_text'])
+        self.assertIn('我会换 Opus 4.8 在新会话里重试一次', record['final_text'])
         self.assertNotIn('不会自动重试', record['final_text'])
         self.assertTrue(record['status_message'].endswith('将换 Opus 4.8 重试。'))
         self.assertEqual(self.queued(), [])  # Nothing until the outbox loop.
@@ -116,10 +116,10 @@ class PolicyRetryTest(UnifiedCase):
         self.assertEqual(context_for_job(self.claude.harness.context, job).options['subagent_model'], 'claude-opus-4-8')
         retry = find_job_record(self.ctx.state_dir, job.message_id)
         self.assertEqual((retry['status_message'], retry['retry_of'], retry['model']),
-                         ('已因安全拒绝（cyber）换 Opus 4.8 重试', record['key'], 'claude-opus-4-8'))
+                         ('被安全审查拒了（网络安全类），已换 Opus 4.8 重试', record['key'], 'claude-opus-4-8'))
         self.assertEqual(after['retried_by'], job.message_id)
         moved = json.dumps(self.claude.cards.replace_record_card.call_args.args[2], ensure_ascii=False)
-        self.assertIn("↪ 已因安全拒绝（cyber）换 Opus 4.8 重试", moved)  # On the task card's row (T666).
+        self.assertIn("↪ 被安全审查拒了（网络安全类），已换 Opus 4.8 重试", moved)  # On the task card's row (T666).
         self.assertNotIn(f"&#35;{job.job_id}", moved)
         self.assertEqual(read_topic(self.topic_ctx).get('model'), topic_model)  # The binding stays.
         self.tick(record)
@@ -145,7 +145,7 @@ class PolicyRetryTest(UnifiedCase):
         self.tick(record)
         [job] = self.queued()
         self.assertEqual(job.model, 'claude-opus-5')
-        self.assertIn('已因安全拒绝（bio）换 Opus 5 重试',
+        self.assertIn('被安全审查拒了（生物安全类），已换 Opus 5 重试',
                       find_job_record(self.ctx.state_dir, job.message_id)['status_message'])
 
     def test_other_categories_and_fallbacks_only_stop(self):
@@ -206,10 +206,10 @@ class PolicyRetryTest(UnifiedCase):
         policy_guard.finish(gateway, self.ctx, intent)
         after = find_job_record(self.ctx.state_dir, record['key'])
         self.assertEqual((after['status'], after['policy_retry_state']), ('cancelled', 'pending'))
-        self.assertIn('换 Opus 5 在新会话里自动重试一次', after['final_text'])
+        self.assertIn('换 Opus 5 在新会话里重试一次', after['final_text'])
         self.assertEqual(after['status_message'], '官方拒绝／降级，任务已停止；将换 Opus 5 重试。')
         notice = self.app.messenger.send_message.call_args_list[-1]
-        self.assertIn('换 Opus 5 在新会话里自动重试一次', json.dumps(notice.args, ensure_ascii=False, default=str))
+        self.assertIn('换 Opus 5 在新会话里重试一次', json.dumps(notice.args, ensure_ascii=False, default=str))
         self.tick(record)
         [job] = self.queued()
         self.assertEqual(job.model, 'claude-opus-5')
@@ -250,7 +250,7 @@ class PolicyRetryTest(UnifiedCase):
                                                                                           retry_after=0)):
             policy_guard.finish(gateway, self.ctx, intent)
         first_text, first_key = self.app.messenger.send_message.call_args.args[2:4]
-        self.assertIn('将因安全拒绝', first_text)
+        self.assertIn('我会换', first_text)
         before = find_job_record(self.ctx.state_dir, record['key'])
         self.assertEqual((before['policy_retry_state'], before['policy_notice_state']), ('pending', 'pending'))
         self.receive('newer', 'another request', root='promised-earlier')
@@ -270,7 +270,7 @@ class PolicyRetryTest(UnifiedCase):
         policy_guard.finish(gateway, self.ctx, intent)
         notice = json.dumps(self.app.messenger.send_message.call_args.args, ensure_ascii=False, default=str)
         self.assertIn('不会自动重试', notice)
-        self.assertNotIn('将因安全拒绝', notice)
+        self.assertNotIn('我会换', notice)
         # The first text surely did not land: the new one goes under a key of its own (a key never carries two
         # texts; the transport would refuse it as idempotency_conflict and the notice would be lost).
         self.assertNotEqual(self.app.messenger.send_message.call_args.args[3], first_key)
@@ -346,7 +346,7 @@ class PolicyRetryTest(UnifiedCase):
         self.assertTrue(after['status_message'].endswith('没有换模型重试：本话题有了新任务。'), after['status_message'])
         self.assertNotIn('将换', after['status_message'])
         self.assertIn('不会自动重试', after['final_text'])
-        self.assertNotIn('将因安全拒绝', after['final_text'])
+        self.assertNotIn('我会换', after['final_text'])
         self.assertTrue(all(not job.policy_retry for job in self.queued()))
 
     def test_a_continuation_of_the_retry_keeps_its_mark_and_never_retries(self):
@@ -408,7 +408,7 @@ class PolicyRetryTest(UnifiedCase):
         policy_guard.finish(gateway, self.ctx, intent)  # As its tick does while card_updated is False.
         self.assertEqual(self.claude.cards.replace_record_card.call_count, 2)
         last = json.dumps(self.claude.cards.replace_record_card.call_args.args[2], ensure_ascii=False)
-        self.assertIn('↪ 已因安全拒绝（cyber）换 Opus 4.8 重试', last)
+        self.assertIn('↪ 被安全审查拒了（网络安全类），已换 Opus 4.8 重试', last)
         self.assertNotIn('检查并继续', last)
         self.assertTrue(json.loads(Path(intent).read_text())['card_updated'])
         self.assertTrue(find_job_record(self.ctx.state_dir, record['key'])['policy_card_updated'])

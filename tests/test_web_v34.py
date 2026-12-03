@@ -52,7 +52,7 @@ class ProjectStopTest(V34Case):
         self.open[LEAD] = [SimpleNamespace(job_id=4, message_id="om_l4")]
         ack = self.run_op("project_stop", "op-s1", project=PID)
         self.assertEqual(ack["state"], "done", ack)
-        self.assertIn("已停止专项「迁移账单」，正在停止 1 个相关任务", ack["message"])
+        self.assertIn("已停止专项「迁移账单」，1 个任务正在停", ack["message"])
         record = self.reload()
         self.assertEqual((record["state"], record["state_reason"]), (projects.PAUSED, projects.OWNER_STOP))
         self.assertEqual([(a["job_id"], a["by"]) for a in self.app.stopped], [("4", "project")])  # 停止专项 as on its card, the owner's.

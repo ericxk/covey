@@ -55,11 +55,11 @@ class ViewTest(unittest.TestCase):
             "unfinished": (failed(failure_code="root_failed"), "这一轮没做完（主任务中途出错），已做的部分保留着；可以在新会话里接着做",
                            ["continue", "diagnose"]),
             "restart": ({"job_id": 7, "topic_id": "topic", "status": "interrupted", "interrupted_by": "restart"},
-                        "Covey 重启时打断了这一轮；可以接着做", ["continue"]),
+                        "Covey 重启时打断了这一轮，已做的保留着；可以接着做", ["continue"]),
             "restart_pending": ({"job_id": 7, "topic_id": "topic", "status": "interrupted", "interrupted_by": "restart",
                                  "auto_retry_state": "pending", "auto_retry_at": now + 60, "auto_retry_attempt": 1,
-                                 "auto_retry_kind": "restarted"}, "Covey 重启时打断了这一轮，约 1 分钟后", []),
-            "error": (failed(failure_code="transport_error"), "任务异常：和执行后端的连接断了", ["continue", "diagnose"]),
+                                 "auto_retry_kind": "restarted"}, "Covey 重启时打断了这一轮，已做的保留着；约 1 分钟后", []),
+            "error": (failed(failure_code="transport_error"), "和模型工具的连接断了，已做的保留着", ["continue", "diagnose"]),
             "timeout": (failed(failure_code="timeout"), "到了任务的时间上限", ["continue", "split"]),
             "policy": ({"job_id": 7, "topic_id": "topic", "status": "cancelled", "policy_stop": POLICY,
                         "failure_detail": "子代理「标注第 1 块」在读 chunk01.txt 第 1201–1600 行时被拦（frontier_llm）。"},
@@ -148,7 +148,7 @@ class ViewTest(unittest.TestCase):
     def test_each_button_is_named_as_the_card_names_it(self):
         self.assertEqual(failure.label(failed(failure_code="timeout"), failure.CONTINUE), "检查并继续")
         undelivered = failed(execution_status="done", delivery_ok=False, final_text="回答")
-        self.assertEqual(failure.label(undelivered, failure.CONTINUE), "重新投递结果")
+        self.assertEqual(failure.label(undelivered, failure.CONTINUE), "重新发送")
         self.assertEqual([failure.label(failed(), name) for name in (failure.RETRY, failure.DIAGNOSE, failure.SPLIT,
                                                                      failure.SWITCH_MODEL)],
                          ["现在重试", "看原因", "拆小再试", "换个模型"])
@@ -168,10 +168,10 @@ class ViewTest(unittest.TestCase):
 
 class CardTest(unittest.TestCase):
     def test_a_failed_card_has_its_old_words_in_details_and_its_next_steps(self):
-        record = failed(failure_code="root_failed", final_text="本轮任务未全部完成。主任务后续执行失败。")
+        record = failed(failure_code="root_failed", final_text="本轮任务未全部完成。主任务收尾时出错了。")
         text = json.dumps(auto_retry.failed_controls("topic", 7, record), ensure_ascii=False)
         self.assertIn("技术详情", text)
-        self.assertIn("主任务后续执行失败", text)
+        self.assertIn("主任务收尾时出错了", text)
         self.assertIn(DIAGNOSE_KIND, text)
         self.assertIn("检查并继续", text)
         limited = json.dumps(auto_retry.failed_controls("topic", 7, failed(failure_code="rate_limited")), ensure_ascii=False)
@@ -242,7 +242,7 @@ class CardTest(unittest.TestCase):
         from covey.app.turns.turn_delivery import TurnDelivery
         turn = SimpleNamespace(status="failed", verified_delivery=None, status_message="本轮执行未全部完成，原生会话不可续接",
                                outcome=SimpleNamespace(error_code="root_failed", policy_event=None), failure_detail="",
-                               final_text="本轮任务未全部完成。主任务后续执行失败。")
+                               final_text="本轮任务未全部完成。主任务收尾时出错了。")
         delivery = SimpleNamespace(job=SimpleNamespace(topic_id="topic", job_id=7, progress=object()), turn=turn, retry=None)
         delivery.failure_fields = lambda: TurnDelivery.failure_fields(delivery)
         self.assertEqual(TurnDelivery.card_text(delivery, turn.final_text),

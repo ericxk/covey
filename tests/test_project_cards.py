@@ -152,7 +152,7 @@ class CardTest(UnifiedCase):
         for name in ("pj_need", "answer_ask", "answer_words", "pj_triage", "pj_mem", "pj_lib", "pj_more", "pj_ended"):
             self.assertNotIn(name, found)
         self.assertEqual(find_element(card, "pj_meta")["content"], "<font color='grey'>话题 0 · 用时 3分00秒</font>")
-        self.assertIn("待命", find_element(card, "pj_lead")["content"])
+        self.assertIn("空闲", find_element(card, "pj_lead")["content"])
 
     def test_threads_at_work_or_waiting_are_rows_those_done_one_shut_fold_and_a_change_of_state_is_a_new_element(self):
         threads = (thread(T1, view.RUNNING), thread(T2, view.DONE, label="T502"), thread(T3, view.WAITING, label="T503"))
@@ -711,7 +711,7 @@ class ButtonTest(CardCase):
         self.assertEqual(projects.pause_tone(self.record()), "cancelled")
         self.assertEqual(sorted((call.args[0].topic_id, call.args[1]["job_id"]) for call in cancel.call_args_list),
                          [(LEAD, "5"), (T1, "6")])
-        self.assertIn("已请 2 个任务停下", self.said())
+        self.assertIn("2 个任务正在停", self.said())
         self.assertTrue(self.claude.controls.project_stop(self.lead_ctx, self.event("bridge_project_stop")))
         self.assertIn("已经是停住的", self.said())  # A second click changes nothing.
         self.assertEqual(cancel.call_count, 2)
@@ -737,7 +737,7 @@ class ButtonTest(CardCase):
         self.assertEqual(cancel.call_count, 2)
         said = [call.args[2] for call in self.claude.messenger.reply.call_args_list]
         self.assertEqual(len(said), 2)
-        self.assertIn("已请 2 个任务停下", said[0])  # In the order of the clicks.
+        self.assertIn("2 个任务正在停", said[0])  # In the order of the clicks.
         self.assertIn("已经是停住的", said[1])
 
     def test_stop_reaches_a_task_in_its_task_runner_as_a_click_on_its_card(self):
@@ -760,7 +760,7 @@ class ButtonTest(CardCase):
         # The runner routes the click by its message: an alias of T1's own, whatever card the job has.
         self.assertEqual(message_topic(self.state, CHAT, click["message_id"]), T1)
         self.assertEqual([call.args[1]["job_id"] for call in cancel.call_args_list], ["5"])  # The lead's, in this Bridge.
-        self.assertIn("已请 2 个任务停下", self.said())
+        self.assertIn("2 个任务正在停", self.said())
 
     def test_supplement_opens_the_leads_running_turns_form_and_says_so_when_it_has_none(self):
         self.assertTrue(self.claude.steering.project_steer(self.lead_ctx, self.event("bridge_project_steer")))
@@ -936,7 +936,7 @@ class AskCardTest(CardCase):
         self.assertEqual(sorted((call.args[0].topic_id, call.args[1]["job_id"]) for call in cancel.call_args_list),
                          [(LEAD, "5"), (T1, "6")])
         self.assertEqual((self.record()["state"], self.record()["state_reason"]), ("paused", projects.OWNER_STOP))
-        self.assertIn("已请 2 个任务停下", self.said())
+        self.assertIn("2 个任务正在停", self.said())
 
     def test_stop_on_the_pause_card_stops_the_tasks_after_the_acknowledgement(self):
         from covey.app.card_lanes import collecting
@@ -955,7 +955,7 @@ class AskCardTest(CardCase):
             for work, _, _ in follow_ups:
                 work()
         self.assertEqual(cancel.call_count, 1)
-        self.assertIn("已请 1 个任务停下", self.said())
+        self.assertIn("1 个任务正在停", self.said())
 
     def test_a_second_click_and_a_click_on_a_card_of_an_earlier_pause_change_nothing_and_say_so(self):
         self.pause()

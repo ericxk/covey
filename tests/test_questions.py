@@ -270,7 +270,7 @@ class QuestionTest(QuestionFixture, unittest.TestCase):
                                                    "action_value": value, "form_value": form}, self.ctx_topic)
                 # Was the decoder's own text, or for a non-object the generic 暂未完成 reply and a log line.
                 self.assertEqual([c.args[2] for c in self.app.messenger.send_message.call_args_list],
-                                 ["提交回答未完成：表单数据无效，请重新提交"])
+                                 ["提交回答没办成：表单数据无效，请重新提交"])
                 self.assertFalse([line for line in self.logs if "card action failed" in line])
                 self.assertEqual(json.loads(self.path.read_text())["status"], "pending")
                 self.rpc.answer.assert_not_called()
@@ -758,7 +758,7 @@ class QuestionCardLookTest(unittest.TestCase):
                                                    "→ 你提了反馈，原问题没有回答 · #1125 又提了问题"),
             "#1084 的 2 道题 · 已回答 → #1111 停住了": ({"delivery_state": "failed"}, "→ 你选了「维持排除 / 没有」 · #1111 停住了"),
             "#1084 的 2 道题 · 回答已保存，送达未确认，请先核查，不会自动重复发送": (
-                {"status": "uncertain"}, "→ 你选了「维持排除 / 没有」 · 已保存，送达未确认：先点“查看提交状态”核查，不会自动重复发送"),
+                {"status": "uncertain"}, "→ 你选了「维持排除 / 没有」 · 已保存，送达未确认：先点“查提交状态”核查，不会自动重复发送"),
             "#1084 的 2 道题 · 已取消 · 话题已换配置，直接在话题里回复新模型即可": (
                 {"status": "cancelled", "cancel_reason": "switched"}, "→ 已取消 · 话题已换配置，直接在话题里回复新模型即可"),
         }
@@ -808,13 +808,13 @@ class QuestionCardLookTest(unittest.TestCase):
                          ["elements"][0]["content"], long["questions"][0]["question"])  # Long: as it is, not in bold.
 
     def test_a_settled_question_keeps_its_buttons_in_view(self):
-        """T647 A4: an answer whose delivery was not confirmed hid 查看提交状态 and 核查已保存回答并继续 in a closed fold."""
+        """T647 A4: an answer whose delivery was not confirmed hid 查提交状态 and 检查并继续 in a closed fold."""
         record = two_questions(status="uncertain", answers={"ws": {"answers": ["维持排除"]}})
         panel, line, rest = settled_parts(question_element(record))
         self.assertEqual(panel["tag"], "collapsible_panel")
         self.assertNotIn("button", json.dumps(panel, ensure_ascii=False))
         labels = [button["text"]["content"] for row in rest for button in walk_dicts(row) if button.get("tag") == "button"]
-        self.assertEqual(labels, [STATUS_LABEL, "核查已保存回答并继续"])
+        self.assertEqual(labels, [STATUS_LABEL, "检查并继续"])
         self.assertIn("送达未确认", line["content"])
         aside = settled_parts(question_element(two_questions(status="set_aside", response_kind="set_aside")))
         self.assertEqual([b["text"]["content"] for row in aside[2] for b in walk_dicts(row) if b.get("tag") == "button"], ["撤销"])
@@ -1010,7 +1010,7 @@ class QuestionContextTest(unittest.TestCase):
 
 class QuestionStatusClickTest(QuestionFixture, unittest.TestCase):
     def test_an_old_cards_status_button_still_shows_the_answer(self):
-        # Cards sent before kept 查看提交状态 after the answer went through; its click still works.
+        # Cards sent before kept 查提交状态 after the answer went through; its click still works.
         self.path.write_text(json.dumps({**self.record, "status": "answered", "delivery_state": "done",
                                          "continuation_job_id": 9, "answers": {"scope": {"answers": ["全部"]}}}))
         event = {"chat_id": "oc_chat", "event_id": "status", "message_id": "om_old_card",
@@ -1469,7 +1469,7 @@ class QuestionCardLifecycleTest(TopicFixture, unittest.TestCase):
                               lambda *a: None, lambda *a: None, lambda: None)
         monitor.tick()
         self.assertIn('模型请求重试第 3 次', rendered[-1])
-        self.assertIn('停止按钮', rendered[-1])
+        self.assertIn('点“停止”', rendered[-1])
         self.assertNotIn('上游返回', rendered[-1])
         job.backend_retry = {**job.backend_retry, 'reason': 'Internal Server Error: unknown error'}
         monitor.tick()
@@ -1702,7 +1702,7 @@ class FoldOlderQuestionTest(TopicFixture, unittest.TestCase):
         fold_older_questions(self.base, list(harnesses) or [self.app.questions])
 
     def test_an_unconfirmed_answer_being_resubmitted_is_never_folded(self):
-        """核查已保存回答并继续 writes it back to pending, then submits it: the outbox loop's fold, on its
+        """检查并继续 writes it back to pending, then submits it: the outbox loop's fold, on its
         own thread, waits for both steps and never folds an answer that may have been delivered."""
         job_file = job_path(self.ctx.state_dir, 'om_1105')
         # By hand: the status set back and nothing else, past upsert_job_record's transitions and stamps.
@@ -1923,7 +1923,7 @@ class FoldOlderQuestionTest(TopicFixture, unittest.TestCase):
         self.assertEqual([e['content'] for e in card['body']['elements'][:2]], [
             f'📝 **这条消息还没发给模型**：{new} 的 2 道题还没答，提交回答时会一起带上',
             f'{old} 的提问已收起，改等 {new} 的 2 道题。'])  # By the time they were asked, no task numbers (T666).
-        # Its buttons act on #1106's questions: 作为问题反馈发送 sends it as their feedback.
+        # Its buttons act on #1106's questions: 当反馈发出 sends it as their feedback.
         with mock.patch.object(self.app.questions, 'submit_question_feedback') as feedback:
             self.app.questions.note_action(self.ctx, 'oc_chat', {'token': note['token'], 'verb': 'feedback'}, 'om_fb')
         self.assertEqual(feedback.call_args.args[:4], (self.ctx, 'oc_chat', self.new_token, '另外看看日志'))

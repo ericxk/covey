@@ -1064,13 +1064,13 @@ class InboxTest(WebCase):
             self.sync.inbox_once()
         self.assertEqual(forward.call_args.args[3]["job_id"], "4")
         # The page waits for #4 to stop, not for the topic to be idle: the receipt says what runs next all the same.
-        self.assertEqual(self.web.acks[-1]["message"], "已转给任务进程停止 #4；后面还有 1 条排着的消息会接着做")
+        self.assertEqual(self.web.acks[-1]["message"], "已请 #4 停下；后面还有 1 条排着的消息会接着做")
         self.jobs[TOPIC] = [queued]
         self.web.op("stop", 2, "op-9", TOPIC)
         with mock.patch("covey.app.runner_ipc.forward_card_action", return_value=True) as forward:
             self.sync.inbox_once()
         self.assertEqual(forward.call_args.args[3]["job_id"], "5")
-        self.assertEqual(self.web.acks[-1]["message"], "已转给任务进程停止 #5")
+        self.assertEqual(self.web.acks[-1]["message"], "已请 #5 停下")
 
     def test_a_settings_change_is_pushed_and_acked_before_the_next_one_in_the_batch_runs(self):
         order = []
@@ -1108,7 +1108,7 @@ class InboxTest(WebCase):
         self.web.op("stop", 1, "op-10", TOPIC)
         self.sync.inbox_once()
         self.assertEqual(self.web.acks[0]["state"], "done")
-        self.assertIn("等你回答的题已收掉", self.web.acks[0]["message"])
+        self.assertIn("等你的题已收起", self.web.acks[0]["message"])
         saved = read_object(self.state / "questions" / f"{TOKEN}.json")
         self.assertEqual((saved["status"], saved.get("cancel_reason")), ("cancelled", "web_stop"))
         self.assertGreaterEqual(saved["cancelled_at"], T0)  # core/store.py SETTLED_STAMPS: the page's report ends its 等你 there.
@@ -1148,7 +1148,7 @@ class InboxTest(WebCase):
         self.wakes("retry-1")
         self.web.op("stop", 1, "op-wake-1", TOPIC)
         self.sync.inbox_once()
-        self.assertIn("等你回答的题已收掉", self.web.acks[-1]["message"])
+        self.assertIn("等你的题已收起", self.web.acks[-1]["message"])
         self.taken_back("retry-1")
 
     def test_stop_of_a_topic_with_only_a_wake_up_left_takes_it_back(self):
@@ -2865,9 +2865,9 @@ class FailureOfTest(unittest.TestCase):
                          (["continue", "diagnose"], {"continue": "检查并继续", "diagnose": "看原因"},
                           {"continue": "recover", "diagnose": "recover"}))
         self.assertNotIn("auto_retry", view)
-        # A result that did not go out: 检查并继续 is 重新投递结果 there, and redelivers it (never the model again).
+        # A result that did not go out: 检查并继续 is 重新发送 there, and redelivers it (never the model again).
         undelivered = web_turns.failure_of(self.failed(execution_status="done", delivery_ok=False, final_text="回答"))
-        self.assertEqual(undelivered["labels"], {"continue": "重新投递结果"})
+        self.assertEqual(undelivered["labels"], {"continue": "重新发送"})
         # 换个模型 is the page's own 换配置 for a topic; the butler's configuration is changed in Feishu only.
         self.assertEqual(web_turns.failure_of(self.failed(failure_code="quota_exhausted"))["how"], {"switch_model": "switch"})
         butler = web_turns.failure_of(self.failed(failure_code="quota_exhausted", topic_id=BUTLER))

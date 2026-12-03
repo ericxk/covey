@@ -108,8 +108,8 @@ def running_kind(row) -> str:
 def running_row(row, now):
     """A running (or queued) task as a 看板 row: its phase, then since when, its estimate, what it runs with."""
     queued = row.get("status") == "queued" or not row.get("started")
-    time_part = "排队中" if queued else f"{when(row['started'], now)} 开始"
-    line = "正在停止" if row.get("status") == "cancel_requested" else row.get("phase") or ""
+    time_part = "排队" if queued else f"{when(row['started'], now)} 开始"
+    line = "正在停…" if row.get("status") == "cancel_requested" else row.get("phase") or ""
     meta = [time_part, *(part for part in row.get("progress") or () if part != STUCK_WORDS), row.get("harness") or "",
             row.get("workspace") or ""]
     return named_row(row, url=row.get("url") or "", line=line, meta=meta)

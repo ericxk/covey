@@ -158,7 +158,7 @@ def recovery_text(record, state, label, cp, *, continued, state_dir):
     elif state == recovery.START_FAILED:
         text += NOT_STARTED  # Why it did not start (the exception's kind) is in 技术详情 (core/failure.py detail).
     elif state == recovery.POLICY_STOP:
-        text += str(record.get("final_text") or "本轮因官方拒绝或降级已停止，请检查任务内容后提出新的要求。")
+        text += str(record.get("final_text") or "这一轮停住了：被官方安全审查拒了，或模型被降级。调整要求后再发一条。")
     else:
         # Why is the bold line's (recovery_card): a turn on a device's words, else core/failure.py's. Under it what the
         # checkpoint says, when its model wrote one: the Bridge's seed (准备处理本轮请求, 检查任务要求与已有状态) and

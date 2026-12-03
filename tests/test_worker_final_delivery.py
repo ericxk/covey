@@ -270,9 +270,9 @@ class ChatFinalDeliveryTest(unittest.TestCase):
         self.assertEqual(status_rows("在做 · 已运行 6 分 19 秒 · 阶段：合入主干\n现在：模型思考或生成回复中"),
                          ("在做 · 已运行 6 分 19 秒", "阶段：合入主干\n现在：模型思考或生成回复中"))
         self.assertEqual(status_rows("有结果 · 20:01 结束"), ("有结果 · 20:01 结束", ""))
-        self.assertEqual(status_rows(STOPPING), ("正在停止…", "已收到停止请求，正在中断后台任务。"))
-        self.assertEqual(status_rows("在做 · 已运行 2 分 05 秒 · 模型请求重试第 3 次\n本次模型请求尚未成功。"),
-                         ("在做 · 已运行 2 分 05 秒", "模型请求重试第 3 次\n本次模型请求尚未成功。"))
+        self.assertEqual(status_rows(STOPPING), ("正在停…", "收到停止，正在停下后台的任务。"))
+        self.assertEqual(status_rows("在做 · 已运行 2 分 05 秒 · 模型请求重试第 3 次\n这次模型请求还没通。"),
+                         ("在做 · 已运行 2 分 05 秒", "模型请求重试第 3 次\n这次模型请求还没通。"))
         for whole in ("等待处理", "↪ 已回答 → #2806", f"## {state_word('result')}", ""):
             self.assertEqual(status_rows(whole), (whole, ""))
         top, more = status_elements("在做 · 已运行 5 秒 · 阶段：读代码\n现在：执行命令", True)
@@ -356,7 +356,7 @@ class ChatFinalDeliveryTest(unittest.TestCase):
             root = Path(tmp)
             harness = FinalDeliveryHarness(root, card_update_ok=True, overflow=False)
             job = make_reply_job("chat", root=root, with_progress=True)
-            job.cancel_event.set()  # Stopped before it started: the top said 正在停止… until now.
+            job.cancel_event.set()  # Stopped before it started: the top said 正在停… until now.
             harness.run(job)
             self.assertEqual(self.outcomes(harness), ["已停止"])
 

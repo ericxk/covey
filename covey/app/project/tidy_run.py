@@ -27,7 +27,7 @@ PROGRESS_GAP = 3.0  # Seconds between two redraws of the card while it reads.
 READS_AT_ONCE = 3
 BUSY_WORDS = proposals.BUSY_PREFIX + "（{done}/{total}）"
 FEW_WORDS = "话题还不多（不到 {} 个），先不整理专项。"
-OFF_WORDS = "整理专项没有开（COVEY_PROJECT_TIDY）。"
+OFF_WORDS = "整理专项关着：这个部署没开它。"
 UNREADABLE_WORDS = {"model_error": "模型返回了错误", "refused": "官方内容安全拦了", "policy_refusal": "官方内容安全拦了",
                     "too_long": "内容太长，一次读不完", "root_failed": "模型返回了错误",
                     "exit_nonzero": "读它的进程出错退出了", "timeout": "读超时了",

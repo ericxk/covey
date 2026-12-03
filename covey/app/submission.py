@@ -164,12 +164,12 @@ def queue_hint(job):
     if gates.allows(job.harness_capabilities, gates.STEER):
         target = job.steer_target_job_id
         if target and not traits_of(job).slim_card:
-            return f"点“{steer_label(job)}”，这句话马上交给 #{target}，不再单独执行；点“停止”取消排队。"
+            return f"点“{steer_label(job)}”，这句话马上交给 #{target}，不再单独做；点“停止”撤下这条。"
         if target:
-            return (f"本条还没执行。点“补充当前任务”打开补充表单（已填好本条，可改），提交后送入 #{target}，"
-                    "本条不再单独执行；点“停止”取消本条排队。")
-        return "这条消息还没传给正在执行的任务。点本卡“补充当前任务”可直接送入；点“停止”取消排队。"
-    return "这条消息排在前面的任务之后执行；点本卡“停止”取消排队。"
+            return (f"这条还没开始。点“现在补给 #{target}”打开补充表单（已填好这条，可改），提交后交给 #{target}，"
+                    "这条不再单独做；点“停止”撤下这条。")
+        return "这条消息还没交给在做的任务。点这张卡上的“补充”直接交过去；点“停止”撤下这条。"
+    return "这条消息排在前面的任务后面；点这张卡上的“停止”撤下它。"
 
 
 def started_at(record):
@@ -192,9 +192,9 @@ def queue_status(state_dir, ahead, now=None):
         own = running.timings if isinstance(getattr(running, "timings", None), dict) else {}
         began = started_at({"timings": {**own, **saved}})
     if len(ahead) == 1:
-        line = f"排队中 · 排在 #{ahead[0].job_id} 后面"
+        line = f"排队 · 排在 #{ahead[0].job_id} 后面"
     else:
-        line = f"排队中 · 本话题前方 {len(ahead)} 个任务"
+        line = f"排队 · 这个话题前面还有 {len(ahead)} 件"
     if began is not None:
         took = took_text(max(0, (time.time() if now is None else now) - began))
         line += f" · #{running.job_id} 已运行 {took}（{time.strftime('%H:%M', time.localtime(began))} 开始）"
@@ -409,8 +409,8 @@ class Submission:
         steering = plan.get("steer", False)  # It goes into the task before it next (Steering.steer_on_arrival).
         held = (getattr(job, "start_held_until", 0) or 0) > time.time()
         status = (queue_status(ctx.state_dir, plan.get("jobs_ahead") or []) if plan.get("jobs_ahead")
-                  else f"排队中 · 本话题前方 {ahead} 个任务" if ahead
-                  else f"排队中 · 并发已满（最多 {capacity_words(job)} 个任务）" if capacity_full
+                  else f"排队 · 这个话题前面还有 {ahead} 件" if ahead
+                  else f"排队 · 同时在做的已满（最多 {capacity_words(job)} 件）" if capacity_full
                   else HOLD_STATUS if held else "已入队")
         # The status line, the card's first: where the message goes (the butler's slim card takes its own from the body).
         line = (steering_line(job) if steering else queued_status(job)) if ahead and not traits_of(job).slim_card else ""
@@ -486,22 +486,22 @@ class Submission:
             # The card should exist: say it is missing and what that costs, not just "queued".
             notice = card_notice
             if ahead:
-                notice += f"\n前面有 {ahead} 个同话题任务，本条排在它们之后。"
+                notice += f"\n这个话题前面还有 {ahead} 件，这条排在它们后面。"
             elif capacity_full:
-                notice += f"\n当前并发名额已满（最多 {capacity_words(job)} 个任务），本条已排队。"
+                notice += f"\n同时在做的已满（最多 {capacity_words(job)} 件），空出位子就开始。"
             self.runtime.log(f"task card missing job=#{job.job_id}")
             self.messenger.reply(ctx, job.chat_id, notice, self.voice.key("ack", job.message_id), voice=self.voice)
         elif ahead:
             self.messenger.reply(
-                ctx, job.chat_id, f"已收到，前面有 {ahead} 个同话题任务。本条消息已排队，尚未传给正在执行的任务。",
+                ctx, job.chat_id, f"收到。这个话题前面还有 {ahead} 件，这条排在它们后面，还没交给在做的那件。",
                 self.voice.key("queue", job.message_id), voice=self.voice)
         elif capacity_full:
             self.messenger.reply(
-                ctx, job.chat_id, f"已收到，当前并发名额已满（最多 {capacity_words(job)} 个任务），本条消息已排队。",
+                ctx, job.chat_id, f"收到。同时在做的已满（最多 {capacity_words(job)} 件），空出位子就开始。",
                 self.voice.key("queue", job.message_id), voice=self.voice)
         else:
             self.messenger.reply(
-                ctx, job.chat_id, "任务已入队，完成后会在本话题回复。", self.voice.key("ack", job.message_id), voice=self.voice)
+                ctx, job.chat_id, "收到，轮到就开始，做完在这里回你。", self.voice.key("ack", job.message_id), voice=self.voice)
 
     def _repaint_answered(self, answered):
         try:

@@ -619,7 +619,7 @@ class AutoRetryTest(UnifiedCase):
         self.assertNotIn('auto_retry_state', stopped)
         saved = self.interrupted('saved', result_retry_policy='saved_delivery_only', verified_reply_state='authorized',
                                  verified_reply_authorized=True, delivery_ok=False, final_text='已完成的回答')
-        self.assertNotIn('auto_retry_state', saved)  # 重新投递结果 is the user's to click.
+        self.assertNotIn('auto_retry_state', saved)  # 重新发送 is the user's to click.
 
     def test_stopping_a_restart_continue_clears_the_cards_preview(self):
         record = self.interrupted()
@@ -656,9 +656,9 @@ class AutoRetryCardTest(unittest.TestCase):
         self.assertEqual((note['tag'], note['expanded']), ('collapsible_panel', False))
         self.assertEqual(note['header']['title']['content'], "<font color='grey'>怎么继续：到点自动重试，不想等就点“检查并继续”</font>")
         self.assertTrue(note['elements'][0]['content'].startswith(
-            "到点自动重试。现在点“检查并继续”会立即重试；点“停止自动重试”、在本话题发消息或换配置会取消这次自动重试。\n检查并继续："))
+            "到点我会自动重试。不想等就点“检查并继续”；点“停止自动重试”、发新消息或换配置都会取消它。\n检查并继续："))
         limit = auto_retry.result_elements('topic', 7, {**record, 'auto_retry_kind': 'rate_limited'})[2]
-        self.assertIn("到点自动重试，做法同“检查并继续”。", limit['elements'][0]['content'])
+        self.assertIn("到点我会自动重试，做法同“检查并继续”。", limit['elements'][0]['content'])
         # The stop click is the Bridge's: never forwarded to a task runner.
         self.assertIn(auto_retry.CANCEL_KIND, ACTIONS)
         self.assertIn(auto_retry.CANCEL_KIND, BOT_ONLY)

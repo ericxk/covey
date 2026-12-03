@@ -603,7 +603,7 @@ def steer_cards():
         "held": {"status": "held", "held_at": FROZEN - 15, "sent_at": None, "error": "任务刚开始"},
         "uncertain": {"status": "uncertain", "error": "飞书超时"},
         "sent_with_reads": {"reads": True},
-        # Unread in a task whose command can be stopped: 已等 N 秒 and 打断它，马上读; then what the stop did.
+        # Unread in a task whose command can be stopped: 已等 N 秒 and 马上读; then what the stop did.
         "unread_stops": {"reads": True, "stops": True, "receipt": {"kind": "job"}},
         "interrupted": {"reads": True, "stops": True, "interrupt_at": FROZEN - 3, "interrupt_by": "click",
                         "interrupt": "已停掉正在跑的命令，模型马上读到", "interrupted": "sleep 600"},
@@ -705,7 +705,7 @@ def recovery_cards():
         "result_actions_auto_retry": result_actions(TOPIC, 431, "检查并继续", stop_kind="bridge_auto_retry_stop"),
         # A failed task card's 技术详情 and next steps (core/failure.py): 检查并继续 and 查原因; a policy stop's 拆小再试.
         "failed_controls": failed_controls(TOPIC, 431, {**record, "status": "failed", "execution_status": "failed",
-                                                        "failure_code": "root_failed", "final_text": "本轮任务未全部完成。主任务后续执行失败。"}),
+                                                        "failure_code": "root_failed", "final_text": "本轮任务未全部完成。主任务收尾时出错了。"}),
         # #36: a used-up quota's 换个模型 and 换个 Harness (app/turns/auto_retry.py other_harness), both the 换配置 click.
         "failed_controls_quota": failed_controls(TOPIC, 431, {**record, "status": "failed", "execution_status": "failed",
                                                               "failure_code": "quota_exhausted"}, other=True),
@@ -1191,7 +1191,7 @@ def status_cards_samples():
         "seen": status_card("T432 · 调研 Mac mini <雷电5>", "done", "13:01 · 2 轮 · 用时 5 分 49 秒", "结论：没找到 *完全* 对口的实测"),
         # 停住了 (red: failed, interrupted, stopped by the lead) and the owner's own stop (已停止, grey).
         "stopped": status_card("T433 · 迁库", "stopped", "13:05 · 3 轮 · 用时 9 分 2 秒", "原因：任务异常（transport_error）"),
-        "cancelled": status_card("T434 · 查日志", "cancelled", "13:07 · 1 轮 · 用时 40 秒", "原因：用户停止了任务"),
+        "cancelled": status_card("T434 · 查日志", "cancelled", "13:07 · 1 轮 · 用时 40 秒", "原因：你停下了这一轮"),
         "bare": status_card("T7", "queued", "第 1 轮", ""),
         # The checkpoint's steps in place of its phase (app/panels/status_cards.py lines).
         "running_steps": status_card("T445 · 检查点里的步骤与交付进度", "running", "第 2 轮 · 14:25 开始 · 第 3/5 步：改卡片",
@@ -1494,7 +1494,7 @@ def overview_cards():
     # Without the board: what stopped and what may be stuck, each a part of its own after 等你 (P0-1, P0-2, B4), and the
     # band's grey line does not say nothing runs while something does (P0-10).
     asking = {**view, "stopped": [{"label": "T397", "title": "迁库", "status": "failed", "at": FROZEN - 900, "tone": "stopped",
-                                   "line": "这一轮没有成功；可以接着做，或先看原因；停在：跑全量",
+                                   "line": "这一轮停住了，没查到具体原因；可以接着做，或先看原因；停在：跑全量",
                                    "url": "https://applink.feishu.cn/t/397"}],
               "running": [{"label": "T398", "title": "跑评测", "harness": "Codex", "workspace": "DataLab", "status": "running",
                            "started": FROZEN - 7200, "phase": "跑评测", "progress": ["可能卡住了"], "stuck": True},
@@ -1542,7 +1542,7 @@ def digest_cards():
             "running": [row("T390", "重构", "跑全量 · 预计还要约 40 分钟", "已运行 1小时5分", "现在：跑全量",
                             ["4/7 步", "预计还要约 40 分钟", "2 分钟前有动静", "已跑 1 小时 5 分钟"], "https://applink.feishu.cn/t/390",
                             card="om_t390", stuck=False)],
-            "done": [row("T394", "群晖公钥", "停住了", "用时 2分10秒", "这一轮没有成功；可以接着做，或先看原因",
+            "done": [row("T394", "群晖公钥", "停住了", "用时 2分10秒", "这一轮停住了，没查到具体原因；可以接着做，或先看原因",
                          ["20:31 停", "下一步：在任务卡上点「检查并继续」"], "https://applink.feishu.cn/t/394c", card="om_t394",
                          status="failed", tone="stopped", seen=False),
                      row("T393", "日志", "做完", "用时 45秒", "日志切到新目录了", ["用时 1 分钟"], "https://applink.feishu.cn/t/393",
@@ -1595,7 +1595,7 @@ def digest_cards():
                             {"topic": "c", "label": "T519", "title": "从追问记录盘点 Covey 痛点", "url": "https://applink.feishu.cn/t/519c",
                              "card": "om_t519", "line": "现在：在审看板", "meta": ["35 分钟前有动静"], "stuck": True}],
                 "done": [{"topic": "d", "label": "T525", "title": "修 Covey开发机重启后自启", "url": "https://applink.feishu.cn/t/525c",
-                          "card": "om_t525", "status": "failed", "line": "这一轮没有成功；可以接着做，或先看原因；停在：等你选插件形态",
+                          "card": "om_t525", "status": "failed", "line": "这一轮停住了，没查到具体原因；可以接着做，或先看原因；停在：等你选插件形态",
                           "meta": ["20:31 停", "下一步：在任务卡上点「检查并继续」"], "seen": False},
                          {"topic": "e", "label": "T528", "title": "提炼两群 AI 高手的认知", "status": "done", "line": "炼化完了",
                           "url": "https://applink.feishu.cn/t/528",
@@ -1643,13 +1643,13 @@ def digest_cards():
             "board_recover": board_card({"waiting": [], "stale": [], "running": [], "stamp": "08:00", "can_dismiss": True,
                                          "web": "https://example.invalid/app/covey",
                                          "done": [{"topic": "c" * 16, "label": "T551", "title": "跑全量", "status": "failed",
-                                                   "tone": "stopped", "line": "这一轮没有成功；可以接着做，或先看原因",
+                                                   "tone": "stopped", "line": "这一轮停住了，没查到具体原因；可以接着做，或先看原因",
                                                    "meta": ["07:40 停"], "url": "https://applink.feishu.cn/t/551c", "card": "om_t551",
                                                    "recover": {"action": "continue", "label": "检查并继续", "job": 41}},
                                                   {"topic": "d" * 16, "label": "T552", "title": "发结论", "status": "failed",
-                                                   "tone": "stopped", "line": "结果没能发出去；可以重新投递",
+                                                   "tone": "stopped", "line": "结果没能发出去；可以重新发送",
                                                    "meta": ["07:41 停"], "url": "https://applink.feishu.cn/t/552c", "card": "om_t552",
-                                                   "recover": {"action": "continue", "label": "重新投递结果", "job": 42}},
+                                                   "recover": {"action": "continue", "label": "重新发送", "job": 42}},
                                                   {"topic": "e" * 16, "label": "T553", "title": "限流", "status": "failed",
                                                    "tone": "stopped", "line": "上游限流，08:10 自动重试",
                                                    "meta": ["07:42 停"], "url": "https://applink.feishu.cn/t/553c", "card": "om_t553"}]},
@@ -1658,7 +1658,7 @@ def digest_cards():
             # owner stopped 已停止; a stopped topic of a live project is listed under 停住了 too (it asks for him).
             "board_halted_project": board_card({"waiting": [], "stale": [], "running": [], "stamp": "08:00",
                                                 "done": [{"topic": "pm", "label": "T541", "title": "改写大表", "status": "failed",
-                                                          "tone": "stopped", "line": "这一轮没有成功；可以接着做，或先看原因",
+                                                          "tone": "stopped", "line": "这一轮停住了，没查到具体原因；可以接着做，或先看原因",
                                                           "url": "https://applink.feishu.cn/t/541c", "card": "om_t541"}],
                                                 "projects": [{"id": "a1b2c3d4e5f6", "name": "把订单库迁到新集群", "goal": "周末前切完",
                                                               "topics": ["pl", "pm"], "waiting": 0, "stopped": 1, "stuck": 0,
@@ -1678,7 +1678,7 @@ def digest_cards():
                              "stuck": n % 2 == 0} for n in range(18)],
                 "done": [{"topic": f"d{n}", "label": f"T{740 + n}", "title": "结束的事" * 3, "url": f"https://applink.feishu.cn/t/d{n}",
                           "card": f"om_d{n}", "status": ("failed", "done", "done", "cancelled")[n % 4],
-                          "tone": ("stopped", "result", "done", "cancelled")[n % 4], "line": "这一轮没有成功；可以接着做，或先看原因",
+                          "tone": ("stopped", "result", "done", "cancelled")[n % 4], "line": "这一轮停住了，没查到具体原因；可以接着做，或先看原因",
                           "meta": ["20:31 停"], "state": "做完", "took": "用时 3分0秒"} for n in range(36)],
                 "projects": [*({"id": f"{n:012x}", "name": f"专项 {n}", "goal": "目标" * 10, "topics": [f"pt{n}"], "waiting": 1,
                                 "stopped": 1, "stuck": 0, "running": 1, "url": f"https://applink.feishu.cn/t/p{n}",
@@ -1798,7 +1798,7 @@ def project_cards():
     many = tuple(pc.Member(f"{index:02x}" * 3 + "0" * 10, pc.DONE if index % 3 else pc.RUNNING, f"T{600 + index}", f"话题 {index}",
                            "做完了", "5分00秒") for index in range(11))
     # A member that failed (停住了, open, why), one the owner stopped (已停止), one that may be stuck (P0-1, T647).
-    ended = (pc.Member("d4e5f6" + "0" * 10, pc.STOPPED, "T504", "改写大表", "这一轮没有成功；可以接着做，或先看原因；停在：第 3 张表",
+    ended = (pc.Member("d4e5f6" + "0" * 10, pc.STOPPED, "T504", "改写大表", "这一轮停住了，没查到具体原因；可以接着做，或先看原因；停在：第 3 张表",
                        "20分00秒", link),
              pc.Member("e5f6a7" + "0" * 10, pc.CANCELLED, "T505", "导出旧数据", "被停止了", "1分00秒", link),
              pc.Member("f6a7b8" + "0" * 10, pc.STUCK, "T506", "核对行数", "第 1/2 步：逐表比对", "40分00秒", link))
