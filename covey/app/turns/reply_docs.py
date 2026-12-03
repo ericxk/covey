@@ -1,9 +1,10 @@
-"""全文文档 (COVEY_REPLY_DOC, off unset): a long reply's whole text in a Feishu cloud document, its card keeping only the
-conclusion, what it asks the owner and a line that opens the document (docs/usage.md 全文文档).
+"""全文文档: a long reply's whole text in a Feishu cloud document, its card keeping only the conclusion, what it asks the
+owner and a line that opens the document (docs/usage.md 全文文档), as the owner chose on the 设置 card's 模型 or the web
+page's: 长回答 (core/butler_settings.py ``reply_doc``).
 
-Off, every card is as it was: the reply whole on it (docs/ui.md U10). On (``1``, or the number of characters a reply
-must pass), a reply over them (``long``), or one of at least TABLE_CHARS with two tables or a table of WIDE columns or
-more, is imported once as a document (``document``: `lark-cli drive +import --type docx`, as the bot) into a folder of
+At 整段显示在卡片上 (``card``, the default) every card is as it was: the reply whole on it (docs/ui.md U10). At 超过 3000 字转成云文档
+(``doc``), a reply over CHARS characters (``long``), or one of at least TABLE_CHARS with two tables or a table of WIDE columns
+or more, is imported once as a document (``document``: `lark-cli drive +import --type docx`, as the bot) into a folder of
 the day under a root folder of the bot's cloud space shared with the owner; a group's document is shared with the group
 too, read only. Its card shows ``brief`` of the reply and the document's line (``shown``); 这一轮中途的汇报 stays under it
 as it was. Each document is kept by the digest of the reply's words (``<state>/reply-docs/<digest>.json``), so the
@@ -17,14 +18,12 @@ import hashlib
 import re
 import time
 
-from covey.core import env as cenv
+from covey.core import butler_settings
 from covey.core.groups import read_group
 from covey.core.rich_md import card_markdown
 from covey.core.state import private_folder, private_staging, read_for_write, read_object, write_json, write_private_text
 
-SWITCH = "COVEY_REPLY_DOC"
-CHARS = 3000  # ``1`` (or on, true, yes): a reply over this many characters, spaces left out, goes to a document.
-LEAST = 500  # A number below this is not taken as the characters (a typo would send every reply to a document).
+CHARS = 3000  # A reply over this many characters, spaces left out, goes to a document (the row's words say it).
 TABLE_CHARS = 800  # A shorter reply stays on its card whatever its tables.
 WIDE = 5  # A table of this many columns or more reads badly on a card.
 SHORT = 16  # An opening of fewer characters (a heading, "结论：") takes the next part in too.
@@ -40,13 +39,13 @@ _HEADING = re.compile(r"^#{1,6}\s+\S")
 _RULE = re.compile(r"^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)+\|?\s*$")
 
 
-def threshold(environ=None) -> int:
-    """The characters a reply must pass to go to a document; 0 when COVEY_REPLY_DOC is off (unset, 0, off, false, no)
-    or not understood."""
-    raw = str(cenv.get(SWITCH, "", environ) or "").strip().lower()
-    if raw in ("1", "on", "true", "yes"):
-        return CHARS
-    return int(raw) if raw.isdigit() and int(raw) >= LEAST else 0
+def threshold(state_dir) -> int:
+    """The characters a reply must pass to go to a document: CHARS while 长回答 says 转成云文档, else 0 (a settings file
+    that cannot be read too: the reply goes whole, as it always did)."""
+    try:
+        return CHARS if butler_settings.load(state_dir).reply_doc == "doc" else 0
+    except Exception:  # noqa: BLE001 - as at the default
+        return 0
 
 
 def size(text) -> int:
@@ -231,14 +230,14 @@ def document(state_dir, profile, text, *, chat_id, title, log, owner=("", "")) -
     return saved["url"], group
 
 
-def shown(state_dir, profile, text, *, chat_id="", title="", log=None, environ=None) -> str:
-    """``text`` as its card shows it: with COVEY_REPLY_DOC on and the reply ``long``, ``brief`` of it and the line of
-    its document (这一轮中途的汇报 after them as before); else, or when the document cannot be had, ``text`` itself."""
+def shown(state_dir, profile, text, *, chat_id="", title="", log=None) -> str:
+    """``text`` as its card shows it: with 长回答 at 转成云文档 and the reply ``long``, ``brief`` of it and the line of its
+    document (这一轮中途的汇报 after them as before); else, or when the document cannot be had, ``text`` itself."""
     from covey.cards.review import split_stages
     from covey.core.trace import STAGE_HEADING
 
-    chars = threshold(environ)
-    if not chars:  # Off: nothing else is read or called.
+    chars = threshold(state_dir)
+    if not chars:  # Whole on the card: nothing else is read or called.
         return text
     log = log or (lambda _line: None)
     text = str(text or "")

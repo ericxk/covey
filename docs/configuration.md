@@ -78,7 +78,6 @@
 | [话题优先](projects.md#话题优先)（开发中） | 想让话题自己闭环、负责人只在几条线互相咬合时才开；先在一个部署上试 | `COVEY_TOPIC_FIRST=1` |
 | [条件回看](usage.md#条件回看)和[周期任务的条件满足时](usage.md#周期任务)（开发中） | 话题等的事、或要“一发生就做”的事能用一条命令判断（训练跑完或挂了、权限生效、文件出现、CI 变色）；检查命令由模型或你写、Bridge 没人看着地按间隔跑，话题的只在用户私聊里的本机话题生效 | `COVEY_REVISIT_CHECKS=1` |
 | [仓库出口检查](#仓库出口检查默认关)（校准中） | 话题会往别的业务仓库写文档和提交；先开着看一段时间的命中日志有没有误报 | `COVEY_REPO_CHECK=1` |
-| [全文文档](#全文文档默认关) | 觉得长回答在卡片上读着累、宽表挤；飞书应用能以机器人身份导入云文档（云空间权限） | `COVEY_REPLY_DOC=1`（或写字数，如 `2000`） |
 
 ### 演示套餐
 
@@ -230,7 +229,6 @@
 | [周期任务](usage.md#周期任务)（默认开） | `COVEY_SCHEDULES=0` 关 | `schedules` 后台线程（没有周期任务时每 30 秒读一次空目录）；管家多 `schedules_list`、`schedule_set` 两个工具；`schedules/` 记录；网页多「周期任务」一页 |
 | [多参与者协作](architecture.md#多参与者协作开发中默认关)（开发中） | `COVEY_COLLAB=1` | `collab` 后台线程（派发、到期、重启对账）；用户在普通话题里的那一轮多一行规则（`collab_ask`）；`collab/` 记录，咨询通道话题目录 `topics/collab-*`；咨询轮只在声明了 `collab` 的 Harness（Claude Code、Codex）上跑 |
 | [话题优先](projects.md#话题优先)（开发中，先在用户的部署上跑） | `COVEY_TOPIC_FIRST=1` | 不多线程；话题每轮的规则多一段（一轮里用子 Agent、提问按错了的代价分三档）；专项的话题也能到点回来看；管家开专项、负责人的规则和派活改成“几条线互相咬合才开专项”；负责人少被叫醒；没设 `COVEY_PROJECT_TRIAGE` 时分流关 |
-| [全文文档](#全文文档默认关) | `COVEY_REPLY_DOC=1` | 不多线程；长回答发出前以机器人身份把全文导入一篇云文档（约几秒），状态目录多 `reply-docs/`，机器人云空间多一个「Covey 全文文档」文件夹（按天分子文件夹）|
 | [仓库出口检查](#仓库出口检查默认关)（校准中） | `COVEY_REPO_CHECK=1` | 不多线程；每轮结果发出前多读这一轮写过的非 Covey 仓库的新增行和新提交说明（每个仓库一次 `git log`）；查到时答案卡底部多一行「仓库检查」、`repo-checks.jsonl` 多几行、话题记录多 `repo_checks`、下一轮提示词末尾多一行 |
 
 ### 代答
@@ -409,15 +407,15 @@
 - **清理**：只读 worktree 每个用到它的话题每轮结束时续期（旁边的 `<提交前 12 位>.used`）；`use` 建新的只读 worktree 时，同一仓库一天没被用过、干净的只读 worktree 用 `git worktree remove`（不加 `--force`）删掉，有改动或未跟踪文件的留着。被删了的，话题的仓库清单会提示重跑 `covey repo use`。按话题分目录的写 worktree 不自动删：话题结束超过一天的，晚间汇总里有一节“话题 worktree”带「清掉」，网页设置的「工作空间」里也能点名删，都不加 `--force`、不删分支（[使用参考 · 早晚汇总](reference.md#早晚汇总)）。`covey repo prune-plan [--legacy <目录>]` 只读，列出每个 worktree 干不干净、合没合进主干、多久没动，以及清理用的命令（干净、已合入、一天没动的才给），不执行。
 - 记忆的同义词表 `<状态目录>/memory/synonyms.json` 可选，和核心自带的通用表合并。
 
-### 全文文档（默认关）
+### 全文文档（设置里选，默认整段显示）
 
-长回答整段上卡时一屏看不完、宽表挤在一起。打开以后，长回答卡上只留结论和要你定的段落，全文放进一篇飞书云文档（`app/turns/reply_docs.py`）。关着时卡片和原来一样，整段显示（[UI 规范 · 拍板记录](ui.md#13-拍板记录) U10）。
+长回答整段上卡时一屏看不完、宽表挤在一起。不是环境变量：每个部署的使用者自己在设置里选「长回答」——飞书设置卡「模型」页最下面的「更多」，或网页设置「模型」页「新话题」下面那一行。默认「整段显示在卡片上」，卡片和原来一样（[UI 规范 · 拍板记录](ui.md#13-拍板记录) U10）；选「超过 3000 字转成云文档」以后，长回答卡上只留结论和要你定的段落，全文放进一篇飞书云文档（`app/turns/reply_docs.py`，存在 `main-thread.json` 的 `reply_doc`，下一条回答起生效）。
 
-- **哪些算长**：去掉空白超过 3000 字（`COVEY_REPLY_DOC=1`；写一个不小于 500 的数就按它，如 `COVEY_REPLY_DOC=2000`），或 800 字以上且有两张表、或有一张 5 列以上的表。代码块里的表不算。
+- **哪些算长**：去掉空白超过 3000 字，或 800 字以上且有两张表、或有一张 5 列以上的表。代码块里的表不算。
 - **卡上留什么**：开头那一段（只是标题、冒号结尾或不到 16 字时再带下一段，超过 600 字在句末截断），加标题里写着“待你确认”“要你定”这类的段落，最后一行「📄 全文在云文档 · 约 N 字 · 几节 · 几张表 · 谁能看　打开全文」。这一轮中途的汇报照旧折在下面；产物、改动、输入/输出不变。话题里的答案卡和私聊顶层的回带都这样，两处链同一篇文档。
-- **文档在哪、谁能看**：机器人身份 `lark-cli drive +import --type docx` 导入机器人云空间的「Covey 全文文档 / 日期」文件夹，根文件夹给用户完全访问；群里的回答另把这个群加成文档的只读协作者。同样的正文只建一篇（`<状态目录>/reply-docs/<摘要>.json`），重新投递照旧链它。
+- **文档在哪、谁能看**：机器人身份 `lark-cli drive +import --type docx` 导入机器人云空间的「Covey 全文文档 / 日期」文件夹，根文件夹给用户完全访问；群里的回答另把这个群加成文档的只读协作者。同样的正文只建一篇（`<状态目录>/reply-docs/<摘要>.json`），重新投递照旧链它。不多线程，每篇导入约几秒。
 - **建不成时**：用户还没私聊过机器人（不知道是谁）、应用没有导入云文档的权限、导入或加权限失败，都只记一行日志，这条回答照旧整段上卡。
-- **打开**：`COVEY_REPLY_DOC=1`（[改开关三步](#改开关三步)）。网页工作台不受影响，照旧显示全文。
+- **网页工作台**不受影响，照旧显示全文。
 - **已知限制**：管家自己的回答、负责人的汇报卡还是整段显示；文档建好后不随话题改动更新。
 
 ### 仓库出口检查（默认关）
@@ -572,7 +570,6 @@ covey device job stop gpu1 job-0123456789                      # 停整个进程
 | `COVEY_DIGEST_TIMES` | `app/panels/digest.py`、`core/app_manifest.py`（菜单「看板」不看它，每个部署都要）、`app/project/tidy_run.py`（`scheduled`：整理专项的定时也按这些时间）、`core/quiet_hours.py`（`COVEY_QUIET_HOURS` 没设时，夜里是最后一个时间到第一个时间） | 空：`09:30,21:30`；写了时间就用写的；`off`（也认 `0`、`no`、`none`、`false`）：不发早晚汇总，整理专项也没有定时的一次 | 否 |
 | `COVEY_REVISIT` | `core/revisits.py`（`enabled`：`app/panels/revisits.py` 的 `revisits` 后台线程、`app/turns/runs.py` 普通话题每轮的规则行、`app/panels/digest.py` 看板的“到点回来看”一组都看它；任务进程里 `app/turns/turn_delivery.py` 据此决定没有变化的那一轮不发） | 开；`0`、`off`、`false`、`no` 关：检查点里的 `revisit` 不读，不写 `revisits/`，和没有这个功能时一样。见[到点回来看](usage.md#到点回来看) | 否 |
 | `COVEY_REVISIT_CHECKS` | `core/revisit_checks.py`（`enabled`：`core/revisits.py` 的 `wanted` 读不读检查点里的 `check`，`app/panels/revisits.py` 的 `checks_allowed`、`watch`、`revisit_rule`，`app/turns/runs.py` 的 `_revisit_note`；`core/schedules.py` 的 `rule_of` 认不认“条件满足时”，`app/panels/schedules.py` 的 `watch`、`view` 的 `limits.check`） | 空：关，检查点里的 `check` 不读，周期任务没有“条件满足时”，和没有这个功能时一样；`1`：开，用户私聊里本机话题的回看可以带一条检查命令，周期任务可以按条件触发。见[条件回看](usage.md#条件回看)、[周期任务](usage.md#周期任务) | 否 |
-| `COVEY_REPLY_DOC` | `app/turns/reply_docs.py`（`threshold`；`app/turns/saved_send.py` 的 `plan` 画答案卡前、`app/butler/relay_send.py` 的 `_made` 画回带前调 `shown`） | 空：关，卡上整段回答；`1`：超过 3000 字的长回答转成全文文档；不小于 500 的数：按这个字数，见[全文文档](#全文文档默认关) | 否 |
 | `COVEY_REPO_CHECK` | `core/repo_check.py`（`enabled`：`app/turns/turn_delivery.py` 的 `repo_check` 一轮结束时查不查，`app/turns/answer_cards.py` 的 `notes` 答案卡带不带那一行，`app/turns/repos_turn.py` 的 `tail` 下一轮提示词带不带） | 空：关，和没有这个功能时一样；`1`：开，见[仓库出口检查](#仓库出口检查默认关) | 否 |
 | `COVEY_SCHEDULES` | `core/schedules.py`（`enabled`：`app/panels/schedules.py` 的 `schedules` 后台线程、`core/butler_tool_specs.py` 的 `listed` 列不列两个工具（`core/butler.py` 的 `mcp_config` 转给工具服务）、`app/web/web_settings.py` 的 `page_ops` 和 `app/web/web_sync.py` 的 `push_schedules`、`app/web/web_ops.py` 的两个操作都看它） | 开；`0`、`off`、`false`、`no` 关：不起线程、不列工具、网页不画入口，`schedules/` 不读不写，和没有这个功能时一样。见[周期任务](usage.md#周期任务) | 否 |
 | `COVEY_TOPIC_FIRST` | `core/topic_first.py`（`enabled`；各处在自己的功能里读它，见[话题优先](projects.md#话题优先)）、`core/butler.py`（`mcp_config` 开着时把它交给管家和负责人的 MCP 服务：`topic_start`、`topic_send` 的 `project` 说明、负责人的 `project_downgrade`，以及分流没设时的默认值） | 空：关，和没有这个功能时一样；`1`：开（话题每轮的规则、专项的话题到点回来看、管家开专项的门槛、负责人的规则和派活、叫醒负责人、分流的默认值） | 否 |

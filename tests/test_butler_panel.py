@@ -338,6 +338,34 @@ class ButlerPanelTests(UnifiedCase):
         self.assertEqual(self.click(self.option(panel_card.TOPIC_HARNESS, 'claude'), event_id='h3'), 1)
         self.assertIn(panel_card.SUBAGENT_NOTE, self.text())  # A new topic on Claude Code again.
 
+    def test_the_reply_doc_row_under_more_is_bot_wide_and_there_on_any_harness(self):
+        """长回答 (app/turns/reply_docs.py): whole on the card by default; 转成云文档 is the owner's choice, kept in the settings."""
+        self.assertEqual(self.settings().reply_doc, 'card')  # No field yet: the default.
+        self.ask()
+        self.part('topic')
+        text = self.text()
+        self.assertIn("<font color='grey'>长回答</font>\u3000整段显示在卡片上", text)
+        self.assertIn(panel_card.REPLY_DOC_NOTE, text)
+        self.assertEqual(self.click(self.option(panel_card.REPLY_DOC, 'doc'), event_id='d1'), 1)
+        self.assertEqual(self.settings().reply_doc, 'doc')
+        self.assertEqual(json.loads(settings.path(self.ctx.state_dir).read_text())['reply_doc'], 'doc')
+        self.assertIn("<font color='grey'>长回答</font>\u3000超过 3000 字转成云文档", self.text())
+        self.click({**self.option(panel_card.REPLY_DOC, 'card'), 'option': 'everything'}, event_id='d2')
+        self.assertEqual(self.settings().reply_doc, 'doc')  # An option no release offers is not written.
+        self.assertEqual(self.click(self.option(panel_card.REPLY_DOC, 'card'), event_id='d3'), 1)
+        self.assertEqual(self.settings().reply_doc, 'card')
+        self.part('butler')  # No Claude Code anywhere: 子 Agent goes, 长回答 stays.
+        self.assertEqual(self.click(self.option(panel_card.HARNESS, 'codex'), event_id='d4'), 1)
+        self.part('topic')
+        self.assertEqual(self.click(self.option(panel_card.TOPIC_HARNESS, 'codex'), event_id='d5'), 1)
+        self.assertNotIn('子 Agent', self.text())
+        self.assertIn(panel_card.REPLY_DOC_NOTE, self.text())
+
+    def test_a_bad_or_missing_reply_doc_field_reads_as_whole_on_the_card(self):
+        for data in ({}, {'reply_doc': 'huge'}, {'reply_doc': 3}):
+            self.assertEqual(settings.from_json(data).reply_doc, 'card', data)
+        self.assertEqual(settings.from_json({'reply_doc': 'doc'}).reply_doc, 'doc')
+
     def test_a_bad_or_missing_subagents_field_reads_as_light(self):
         for data in ({}, {'subagents': 'huge'}, {'subagents': 3}):
             self.assertEqual(settings.from_json(data).subagents, 'light', data)
@@ -366,7 +394,7 @@ class ButlerPanelTests(UnifiedCase):
                 usual = [key for key in shown if key not in panel_card.FOLDED]
                 rare = [key for key in shown if key in panel_card.FOLDED]
                 self.assertEqual(folds, [f'set_{key}_r9999' for key in usual] + [f'more_{part}_r9999']
-                                 + [f'set_{key}_r9999' for key in (*rare, 'subagent')])
+                                 + [f'set_{key}_r9999' for key in (*rare, 'subagent', 'reply_doc')])
                 self.assertEqual([f for f in folds if len(f) > 20], [])
 
     def test_with_projects_on_the_butlers_section_is_the_leads_too(self):

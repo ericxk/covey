@@ -343,7 +343,7 @@
 | `app/turns/record_cards.py` | Writes to a job's card from its record once its own writer has ended (finished, or the job is in another … |
 | `app/turns/recovery_cards.py` | The card of a task that did not end as it should (interrupted, failed, or its result not delivered) and the … |
 | `app/turns/redelivery.py` | Sending a recorded task's saved result or question again, without running the model (检查并继续 on a task whose … |
-| `app/turns/reply_docs.py` | 全文文档 (COVEY_REPLY_DOC, off unset) |
+| `app/turns/reply_docs.py` | 全文文档: a long reply's whole text in a Feishu cloud document, its card keeping only the conclusion, what it … |
 | `app/turns/repos_turn.py` | The repositories' part of a turn |
 | `app/turns/runner.py` | The task runner process: one job of the Bridge, to completion |
 | `app/turns/runner_spawn.py` | Starting a job's task runner, the Bridge side of app/turns/detached.py |

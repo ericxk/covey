@@ -1,5 +1,5 @@
-"""全文文档 (app/turns/reply_docs.py, COVEY_REPLY_DOC): off, every card as it was; on, a long reply's card keeps its
-conclusion and what it asks, and one line opens the whole reply in a cloud document made once."""
+"""全文文档 (app/turns/reply_docs.py, 长回答 on the 设置 page): at its default every card as it was; at 转成云文档, a long
+reply's card keeps its conclusion and what it asks, and one line opens the whole reply in a cloud document made once."""
 from __future__ import annotations
 
 import tempfile
@@ -7,25 +7,35 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+import dataclasses
+
 from covey.app.turns import reply_docs
+from covey.core import butler_settings
 from covey.core.groups import save_group
 from covey.core.state import read_object, write_json
 from covey.core.trace import STAGE_HEADING
 
-ON = {"COVEY_REPLY_DOC": "1"}
+
+
+def choose(state, mode):
+    """长回答 set to ``mode`` (core/butler_settings.py REPLY_DOCS) as the 设置 card saves it."""
+    write_json(butler_settings.path(state), butler_settings.to_json(dataclasses.replace(butler_settings.Settings(), reply_doc=mode)))
 TABLE = "| 做法 | 指标 | 耗时 | P99 | 时长 | 风险 |\n| --- | --- | --- | --- | --- | --- |\n| A | 无 | — | 4.8 s | 100% | 排队 |"
 LONG = ("## 结论\n推荐按 QPS 和排队时长双指标扩缩容。\n\n## 对比\n" + TABLE + "\n\n## 细节\n" + "压测记录与分析。" * 500
         + "\n\n## 待你确认\n- 最小副本数：2 还是 4")
 
 
 class ThresholdTest(unittest.TestCase):
-    def test_off_unset_and_on_with_a_number_of_characters(self):
-        self.assertEqual(reply_docs.threshold({}), 0)
-        self.assertEqual(reply_docs.threshold({"COVEY_REPLY_DOC": "0"}), 0)
-        self.assertEqual(reply_docs.threshold({"COVEY_REPLY_DOC": "off"}), 0)
-        self.assertEqual(reply_docs.threshold(ON), reply_docs.CHARS)
-        self.assertEqual(reply_docs.threshold({"COVEY_REPLY_DOC": "2000"}), 2000)
-        self.assertEqual(reply_docs.threshold({"COVEY_REPLY_DOC": "20"}), 0)  # A typo never sends every reply away.
+    def test_whole_on_the_card_unless_the_setting_says_documents(self):
+        with tempfile.TemporaryDirectory() as temp:
+            state = Path(temp)
+            self.assertEqual(reply_docs.threshold(state), 0)  # No settings file: the default.
+            choose(state, "card")
+            self.assertEqual(reply_docs.threshold(state), 0)
+            choose(state, "doc")
+            self.assertEqual(reply_docs.threshold(state), reply_docs.CHARS)
+            write_json(butler_settings.path(state), {"reply_doc": "everything"})
+            self.assertEqual(reply_docs.threshold(state), 0)  # Unknown: the default.
 
 
 class LongTest(unittest.TestCase):
@@ -72,6 +82,7 @@ class ShownTest(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.state = Path(temp.name)
         write_json(self.state / "owner-chat.json", {"owner": "ou_owner", "chat_id": "oc_owner"})
+        choose(self.state, "doc")
         self.calls = []
         self.count = 0
 
@@ -85,15 +96,16 @@ class ShownTest(unittest.TestCase):
             return {"token": "doc1", "url": "https://x/docx/doc1", "type": "docx"}
         return {}
 
-    def shown(self, text=LONG, chat="oc_owner", environ=ON):
+    def shown(self, text=LONG, chat="oc_owner"):
         with mock.patch("covey.feishu.drive.drive_call", side_effect=self.drive):
-            return reply_docs.shown(self.state, "bot", text, chat_id=chat, title="T7 · 扩缩容", environ=environ)
+            return reply_docs.shown(self.state, "bot", text, chat_id=chat, title="T7 · 扩缩容")
 
     def ops(self):
         return [args[0] for args in self.calls]
 
-    def test_off_nothing_is_called_and_the_reply_is_whole(self):
-        self.assertEqual(self.shown(environ={}), LONG)
+    def test_at_the_default_nothing_is_called_and_the_reply_is_whole(self):
+        choose(self.state, "card")
+        self.assertEqual(self.shown(), LONG)
         self.assertEqual(self.calls, [])
 
     def test_on_the_card_has_the_conclusion_and_the_documents_line(self):
@@ -134,7 +146,7 @@ class ShownTest(unittest.TestCase):
                 raise DriveError("no permission")
             return self.drive(profile, *args, **kwargs)
         with mock.patch("covey.feishu.drive.drive_call", side_effect=refuse):
-            self.assertEqual(reply_docs.shown(self.state, "bot", LONG, chat_id="oc_owner", environ=ON), LONG)
+            self.assertEqual(reply_docs.shown(self.state, "bot", LONG, chat_id="oc_owner"), LONG)
 
     def test_no_document_while_the_owner_is_unknown(self):
         (self.state / "owner-chat.json").unlink()

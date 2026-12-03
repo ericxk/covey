@@ -152,6 +152,7 @@ ACTIONS = {
     "bridge_main_topic_model": CardAction("选择新话题模型"),
     "bridge_main_topic_effort": CardAction("选择新话题思考预算"),
     "bridge_main_subagents": CardAction("选择子 Agent 模型"),
+    "bridge_main_reply_doc": CardAction("选择长回答怎么显示"),
     "bridge_main_assist_harness": CardAction("选择辅助模型"),
     # 辅助模型's 供应商, 模型 and 思考预算 once a Harness is named there (core/butler_settings.py AssistChoice, T924).
     "bridge_main_assist_provider": CardAction("选择辅助模型供应商"),

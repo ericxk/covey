@@ -29,6 +29,10 @@ RUN_MODES = ("direct", "worktree")  # core/workspaces.py RUN_MODES: 原目录, �
 # ; backends/claude/subagents.py): "light" Sonnet, with a read-only Explore on Haiku; "same" Claude Code's own
 # way (each on the turn's model). Bot-wide, under 更多 on the 设置 card's 配置; missing or unknown reads as "light".
 SUBAGENTS = ("light", "same")
+# 长回答 (app/turns/reply_docs.py 全文文档): "card" a reply whole on its card (docs/ui.md U10), "doc" a long one in a cloud
+# document with its conclusion on the card. Bot-wide, under 更多 on the 设置 card's 模型 and on the web page's; missing or
+# unknown reads as "card".
+REPLY_DOCS = ("card", "doc")
 
 
 @dataclasses.dataclass(frozen=True)
@@ -72,6 +76,7 @@ class Settings:
     topic_defaults: TopicDefaults = TopicDefaults()
     workspace_notes: tuple = ()  # (workspace name, one line on what it is for), in the owner's order.
     subagents: str = SUBAGENTS[0]  # SUBAGENTS.
+    reply_doc: str = REPLY_DOCS[0]  # REPLY_DOCS.
     assist: AssistChoice = AssistChoice()  # 辅助模型 (AssistChoice); saved as ``assist``, an older release ignores it.
     # Retired: main-thread.json's desk_topics opened front-desk topics in older releases, frozen since
     # (core/migrate.py desk-retire). It is no longer read, so every topic the butler
@@ -120,6 +125,7 @@ def from_json(data) -> Settings:
         workspace_notes=tuple((str(k), str(v)) for k, v in notes.items() if isinstance(v, str))
         if isinstance(notes, dict) else (),
         subagents=data["subagents"] if data.get("subagents") in SUBAGENTS else base.subagents,
+        reply_doc=data["reply_doc"] if data.get("reply_doc") in REPLY_DOCS else base.reply_doc,
         # Not through _choice: a retired Harness named here stays named (the calls say it is gone), never 自动.
         assist=AssistChoice(harness=_text(assist.get("harness")), off=assist.get("off") is True,
                             **({"model": _text(assist.get("model")), "effort": _text(assist.get("effort"))}

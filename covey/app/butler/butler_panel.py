@@ -33,7 +33,7 @@ from covey.app.menu_panel import MenuPanel, hub_top
 from covey.cards.butler_panel import (ASSIST, ASSIST_EFFORT, ASSIST_MODEL, ASSIST_PROVIDER, COMPACT, EFFORT, HARNESS, KINDS,
                                                     MODE_KINDS, MODE_RETIRED, MODEL, MODEL_FOLLOW,
                                                     NOTE_LENGTH, PAGE_OF, PROVIDER,
-                                                    RETIRED_KINDS, RETIRED_NOTICE, SUBAGENTS,
+                                                    REPLY_DOC, RETIRED_KINDS, RETIRED_NOTICE, SUBAGENTS,
                                                     TOPIC_EFFORT, TOPIC_HARNESS, TOPIC_MODEL, TOPIC_PROVIDER,
                                                     CLAUDE, follow_text,
                                                     LEAD_KINDS, LEAD_RETIRED, MORE_KINDS,
@@ -43,7 +43,7 @@ from covey.cards.launch_config import effort_choices
 from covey.cards.settings_hub import BUTLER, BUTLER_PAGES, CONFIG, OTHER, REPOS, RETIRED, TOPIC, WORKSPACE
 from covey.core import butler, butler_settings, projects
 from covey.core.jobs import job_file, read_job_record
-from covey.core.butler_settings import SUBAGENTS as SUBAGENT_MODES
+from covey.core.butler_settings import REPLY_DOCS, SUBAGENTS as SUBAGENT_MODES
 from covey.core.state import Unreadable, read_object
 from covey.core.workspaces import config_path
 
@@ -73,6 +73,8 @@ WHEN_ASSIST = '辅助模型下一次调用起生效'
 # 子 Agent is bot-wide: every Claude Code turn's claude reads it when it starts (backends/claude/subagents.py), a lead's too
 # with COVEY_PROJECTS=1; a turn on another Harness has none.
 WHEN_SUBAGENTS = '用 Claude Code 的话题和管家下一轮起生效'
+WHEN_REPLY_DOC = '下一条回答起生效'
+SAVED_REPLY_DOC = '已保存：下一条回答起照这个来。'
 WHEN_SUBAGENTS_ROLES = '用 Claude Code 的话题、管家和负责人下一轮起生效'
 SAVED_SUBAGENTS = '已保存：用 Claude Code 的话题和管家下一轮起照这个来。'
 SAVED_SUBAGENTS_ROLES = '已保存：用 Claude Code 的话题、管家和负责人下一轮起照这个来。'
@@ -181,6 +183,8 @@ def takes_effect(kind):
     leads follow too with COVEY_PROJECTS=1, as saved_notice does."""
     if kind == SUBAGENTS:
         return WHEN_SUBAGENTS_ROLES if projects.enabled() else WHEN_SUBAGENTS
+    if kind == REPLY_DOC:
+        return WHEN_REPLY_DOC
     if kind in (ASSIST, ASSIST_PROVIDER, ASSIST_MODEL, ASSIST_EFFORT):
         return WHEN_ASSIST
     scope = ROW_CHANGES.get(kind, (None,))[0]
@@ -197,6 +201,8 @@ def saved_notice(kind):
     rows say the leads follow too with COVEY_PROJECTS=1 (SAVED_ROLES)."""
     if kind == SUBAGENTS:
         return SAVED_SUBAGENTS_ROLES if projects.enabled() else SAVED_SUBAGENTS
+    if kind == REPLY_DOC:
+        return SAVED_REPLY_DOC
     scope = ROW_CHANGES.get(kind, (None,))[0]
     if scope == BUTLER and projects.enabled():
         return SAVED_ROLES_SESSION if kind == HARNESS else SAVED_ROLES
@@ -215,6 +221,8 @@ ROW_CHANGES = {
     # 子 Agent: bot-wide (backends/claude/subagents.py), not a new topic's default, though on that page.
     SUBAGENTS: (TOPIC, lambda rows, choices, option, state_dir: (
         {'subagents': option} if option in SUBAGENT_MODES else None)),
+    # 长回答: bot-wide (app/turns/reply_docs.py), on the same page.
+    REPLY_DOC: (TOPIC, lambda rows, choices, option, state_dir: ({'reply_doc': option} if option in REPLY_DOCS else None)),
     ASSIST_PROVIDER: (ASSIST_SCOPE, pick_provider), ASSIST_MODEL: (ASSIST_SCOPE, pick_model),
     ASSIST_EFFORT: (ASSIST_SCOPE, pick_effort),
 }

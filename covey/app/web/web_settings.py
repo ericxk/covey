@@ -89,7 +89,7 @@ CARD_ONLY = (MEMORY, ABOUT, DOCTOR)  # The 设置 card's tabs the page's data co
 COARSE_SECONDS = 60  # WebSettings.stamps: a file that changes as the bot works moves its stamp once this long.
 NOTE_LENGTH = cards.NOTE_LENGTH
 EDITABLE = frozenset({cards.TOPIC_HARNESS, cards.TOPIC_PROVIDER, cards.TOPIC_MODEL, cards.TOPIC_EFFORT,
-                      cards.SUBAGENTS,
+                      cards.SUBAGENTS, cards.REPLY_DOC,
                       cards.HARNESS, cards.PROVIDER, cards.MODEL, cards.EFFORT, cards.COMPACT,
                       cards.ASSIST,
                       cards.ASSIST_PROVIDER, cards.ASSIST_MODEL, cards.ASSIST_EFFORT})
@@ -973,7 +973,9 @@ class WebSettings:
         found = cards.topic_settings(defaults, choices, panel_rules.workspace_names(ctx.state_dir), LIMIT,
                                      panel.follows(ctx, defaults, choices, chat), LIMIT, panel.fallback(ctx, defaults, choices, chat),
                                      butler=butler.enabled())
-        return {"note": cards.TOPIC_NOTE, "rows": rows_of(found)}
+        # 长回答 (bot-wide, app/turns/reply_docs.py) with them: the page draws a row that is no model's as a line of its own under
+        # 新话题, its tooltip only when it takes effect (more_note is 子 Agent's).
+        return {"note": cards.TOPIC_NOTE, "rows": rows_of([*found, cards.reply_doc_setting(settings)])}
 
     def butler(self, ctx, settings, choices) -> dict:
         """配置's 管家, its rows as the card's section has them (Harness first, 压缩阈值 where it counts); the page may change

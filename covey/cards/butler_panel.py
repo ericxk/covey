@@ -26,7 +26,7 @@ from covey.cards.launch_config import (DEFAULT, Setting, tap, harness_setting, k
                                                 tier_rows)
 from covey.core.menu_choice import butler_harnesses, default_entry, entry_of, models_of, tiers
 from covey.cards.settings_hub import BUTLER, CONFIG, ICONS, TITLES, successor
-from covey.core.butler_settings import COMPACT_TOKENS, SUBAGENTS as SUBAGENT_MODES
+from covey.core.butler_settings import COMPACT_TOKENS, REPLY_DOCS, SUBAGENTS as SUBAGENT_MODES
 from covey.core.workspaces import RUN_MODES
 
 ENABLE = 'bridge_main_enable'  # Retired (MODE_KINDS): an older card's 开启/关闭 of the butler and the mode's 确定改.
@@ -40,6 +40,7 @@ TOPIC_PROVIDER = 'bridge_main_topic_provider'
 TOPIC_MODEL = 'bridge_main_topic_model'
 TOPIC_EFFORT = 'bridge_main_topic_effort'
 SUBAGENTS = 'bridge_main_subagents'
+REPLY_DOC = 'bridge_main_reply_doc'  # 长回答 (core/butler_settings.py REPLY_DOCS), bot-wide.
 # Retired (docs/legacy.md 直接开工): a click on an older card's button says so (RETIRED_NOTICE) and changes nothing.
 START = 'bridge_main_start'
 START_ROW = 'bridge_main_start_row'
@@ -65,7 +66,7 @@ ASSIST_EFFORT = 'bridge_main_assist_effort'
 ASSIST_AUTO, ASSIST_NONE = 'auto', 'none'  # app/assist.py AUTO, NONE: the row's two choices that are not a Harness.
 ASSIST_WORDS = {ASSIST_AUTO: '自动（跟随管家）', ASSIST_NONE: '不用模型（只按规则）'}
 ROWS = frozenset({ASSIST, HARNESS, MODEL, EFFORT, PROVIDER, COMPACT, TOPIC_HARNESS, TOPIC_PROVIDER, TOPIC_MODEL, TOPIC_EFFORT,
-                  SUBAGENTS, ASSIST_PROVIDER, ASSIST_MODEL, ASSIST_EFFORT})  # Settings-list rows: the value's ``option`` is the choice.
+                  SUBAGENTS, REPLY_DOC, ASSIST_PROVIDER, ASSIST_MODEL, ASSIST_EFFORT})  # Settings-list rows: the value's ``option`` is the choice.
 # The 工作区 rows, the 运行方式 row, 保存用途 and 记住的工作区 are not kinds of this card any more (app/card_actions.py
 # WORKSPACE_KINDS): a click on an older card's gets MOVED_CARDS's line before any panel.
 KINDS = ROWS | RETIRED_KINDS | MODE_KINDS | LEAD_KINDS | {SECTION}
@@ -109,6 +110,10 @@ TOPIC_NOTE = '你自己开的、管家开的话题都照这些预选；启动卡
 # takes_effect, and the card's receipt).
 SUBAGENT_NOTE = '主模型派出去分头搜代码、查资料的子 Agent 用哪个模型；改文件和拿主意仍由主模型做。'
 SUBAGENT_LABEL = 'Claude Code 子 Agent'  # Only Claude Code turns have them (backends/claude/subagents.py).
+REPLY_DOC_LABEL = '长回答'
+REPLY_DOC_LABELS = {'card': '整段显示在卡片上', 'doc': '超过 3000 字转成云文档'}  # core/butler_settings.py REPLY_DOCS.
+REPLY_DOC_NOTE = ('长回答：转成云文档时，卡上只留结论和要你定的，最后一行打开全文；群里的文档本群成员能看，'
+                  '私聊的只有你能看。建不成文档时照旧整段显示。')
 # The line under the 管家和负责人 section's rows with COVEY_PROJECTS=1 (app/project/lead_harness.py follow).
 ROLES_NOTE = ('管家和各专项的负责人都用这一套，改了下一轮起生效（换 Harness 等手上那一轮做完、开新会话）；'
               '专项卡上单独「换配置」过的负责人，下次改这里时一起跟上。')
@@ -197,6 +202,12 @@ def subagent_setting(settings):
     """The 子 Agent row (core/butler_settings.py SUBAGENTS), bot-wide: every Claude Code turn's subagents."""
     return Setting('subagent', SUBAGENT_LABEL, SUBAGENTS, settings.subagents,
                    [(mode, SUBAGENT_LABELS[mode]) for mode in SUBAGENT_MODES])
+
+
+def reply_doc_setting(settings):
+    """The 长回答 row (core/butler_settings.py REPLY_DOCS), bot-wide: how every long reply goes out (app/turns/reply_docs.py)."""
+    return Setting('reply_doc', REPLY_DOC_LABEL, REPLY_DOC, settings.reply_doc,
+                   [(mode, REPLY_DOC_LABELS[mode]) for mode in REPLY_DOCS])
 
 
 def assist_setting(assist):
@@ -331,7 +342,7 @@ def config_page(settings, choices, workspaces, limit, follows, models, fallback,
     """配置's body, a section a use (``rows`` draws a section's rows, ``value`` a button's value): 新话题 (topic_settings);
     管家 while ``butler_on`` (the deployment allows the butler, COVEY_BUTLER not 0) or ``lead_on`` (COVEY_PROJECTS=1, a
     project's lead runs on the same): its own rows (butler_setting_list), titled by ``section_title``; 辅助模型 (``assist``: app/assist.py's row
-    data; with the butler off too: the background calls run without it); under 更多 子 Agent. Only the section
+    data; with the butler off too: the background calls run without it); under 更多 子 Agent and 长回答. Only the section
     ``open_`` (SECTIONS) shows its rows, those nobody changes (``folded``) in its 更多 at the end (``more_fold``, open with
     ``more``); each other is its heading with 展开 (SECTION) and a grey line of what it holds (``summary``)."""
     parts = {TOPIC_PART: topic_settings(settings.topic_defaults, choices, workspaces, limit, follows, models, fallback,
@@ -357,8 +368,9 @@ def config_page(settings, choices, workspaces, limit, follows, models, fallback,
             elements.append(note(ROLES_NOTE))
         elif part == ASSIST_PART:
             elements.append(assist_note(assist))
-    if subagents:  # Only while a default role runs on Claude Code (app/butler/butler_panel.py claude_used, T1001).
-        elements += [heading('更多'), *rows([subagent_setting(settings)]), note(SUBAGENT_NOTE)]
+    # 子 Agent only while a default role runs on Claude Code (app/butler/butler_panel.py claude_used, T1001); 长回答 always.
+    elements += [heading('更多'), *rows([*([subagent_setting(settings)] if subagents else []), reply_doc_setting(settings)]),
+                 note('\n'.join([*([SUBAGENT_NOTE] if subagents else []), REPLY_DOC_NOTE]))]
     if butler_on:
         elements.append(note(LOCKED))
     return elements

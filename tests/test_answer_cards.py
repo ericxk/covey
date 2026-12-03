@@ -4,6 +4,7 @@ too long for a card gets a small card after it; the 产物 there are brought up 
 card leaves them out."""
 from __future__ import annotations
 
+import dataclasses
 import json
 import re
 import tempfile
@@ -1029,13 +1030,16 @@ class RedeliveryTest(Case):
         saved = read_object(answer_cards.record_path(self.state, self.key))
         self.assertEqual([entry["where"] for entry in saved["cards"]], ["answer"])  # Kept for the upload.
 
-    def test_with_the_reply_document_on_a_long_answer_goes_again_with_the_same_document(self):
+    def test_with_long_replies_in_documents_a_long_answer_goes_again_with_the_same_document(self):
         # 全文文档 (app/turns/reply_docs.py): the card keeps the conclusion and the link; a redelivery sends the card
         # as kept, the document made once (rule 5: only saved words, nothing drawn anew).
         from covey.app.turns import reply_docs
+        from covey.core import butler_settings
+        write_json(butler_settings.path(self.state),
+                   butler_settings.to_json(dataclasses.replace(butler_settings.Settings(), reply_doc="doc")))
         long = "## 结论\n按 C 做：预热池加排队时长双指标，晚高峰不再排队。\n\n## 细节\n" + "压测记录。" * 800
         made = mock.Mock(return_value=("https://x/docx/doc1", False))
-        with mock.patch.dict("os.environ", {"COVEY_REPLY_DOC": "1"}), mock.patch.object(reply_docs, "document", made):
+        with mock.patch.object(reply_docs, "document", made):
             first = self.first(long)
             words = json.dumps(first[2], ensure_ascii=False)
             self.assertIn("https://x/docx/doc1", words)

@@ -841,6 +841,19 @@ class WebSettingsTest(SettingsCase):
         record = json.loads(pins.record_path(self.ctx.state_dir, "oc_dm").read_text())
         self.assertIn(topic, record["dismissed"])
 
+    def test_the_reply_doc_row_is_a_line_of_new_topics_and_the_page_may_change_it(self):
+        """长回答 (app/turns/reply_docs.py): pushed with 新话题's rows (the page draws a row that is no model's as a line of its own),
+        editable, saved bot-wide with the card's receipt."""
+        rows = {r["kind"]: r for r in self.snap()["config"]["topic"]["rows"]}
+        row = rows[cards.REPLY_DOC]
+        self.assertEqual((row["label"], row["current"], row["editable"]), ("长回答", "card", True))
+        self.assertEqual([o["value"] for o in row["options"]], ["card", "doc"])
+        self.assertEqual(row["when"], butler_panel.WHEN_REPLY_DOC)
+        self.assertEqual(self.op(what="row", kind=cards.REPLY_DOC, option="doc"), ("done", butler_panel.SAVED_REPLY_DOC))
+        self.assertEqual(settings.load(self.ctx.state_dir).reply_doc, "doc")
+        rows = {r["kind"]: r for r in self.snap()["config"]["topic"]["rows"]}
+        self.assertEqual(rows[cards.REPLY_DOC]["current"], "doc")
+
     def test_each_row_says_when_its_change_takes_effect(self):
         """T970: every row of 配置 says ``when`` its change takes effect (the page's grey line under its section), the same thing its
         saved notice says: a new topic's, the butler's (and the leads' with projects on; a Harness after the turn in hand), the

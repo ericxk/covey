@@ -217,7 +217,7 @@ def _made(state_dir, job, target, outcome, profile, log, facts):
     topic = str(target.get("topic_id") or job_field(job, "topic_id"))
     picture = answer_cards.avatar(state_dir, topic, str(target.get("chat_id") or ""), profile, log)  # Its call, outside the lock.
     url = topic_url(state_dir, topic, card, profile)
-    if outcome == DONE_OUTCOME and facts.get("text"):  # 全文文档 (COVEY_REPLY_DOC): the topic's answer card's document.
+    if outcome == DONE_OUTCOME and facts.get("text"):  # 全文文档 (长回答): the topic's answer card's document.
         from covey.app.turns import reply_docs  # A layer above app/butler: imported when used.
 
         facts = {**facts, "text": reply_docs.shown(state_dir, profile, facts["text"], chat_id=str(target.get("chat_id") or ""),
