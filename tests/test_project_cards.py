@@ -445,7 +445,7 @@ class RefreshTest(CardCase):
         projects.set_state(self.state, PID, projects.ACTIVE)
         projects.set_state(self.state, PID, projects.PAUSED, "wakes")  # A guard's: 停住了 and why, in red.
         self.tick(1030.0)
-        self.assertEqual(state_tag(self.put.call_args.args[2]), ("停住了 · 连续唤醒次数到上限", "red"))
+        self.assertEqual(state_tag(self.put.call_args.args[2]), ("停住了 · 自己跑的轮数到了上限", "red"))
 
     def test_a_thread_that_failed_or_was_stopped_by_the_lead_is_停住了_on_the_card(self):
         self.job(T1, 1, "failed", status_message="任务异常（transport_error）")

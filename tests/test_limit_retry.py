@@ -252,8 +252,15 @@ class Planning(unittest.TestCase):
         self.assertEqual(auto_retry.status_line(NOW + 100, 2, "rate_limited"), f"模型服务限流，将于 {at(NOW + 100)} 自动重试")
         self.assertEqual(auto_retry.status_line(NOW + 100, 2, "rate_limited", NOW + 40),
                          f"模型服务限流，预计 {at(NOW + 40)} 恢复，将于 {at(NOW + 100)} 自动重试")
+        # A record from before the chain's limit has no count along the chain: its own kind's count, as before.
         self.assertEqual(auto_retry.status_line(NOW + 100, 2, "server_fault"), f"模型服务临时故障，将于 {at(NOW + 100)} 自动重试（第 2/3 次）")
+        # Its count along the whole chain (core/failure.py chain_words), which no retry that made progress starts over.
+        self.assertEqual(auto_retry.status_line(NOW + 100, 2, "server_fault", total=3),
+                         f"模型服务临时故障，将于 {at(NOW + 100)} 自动重试（已自动重试 2 次，这次是第 3 次，最多 10 次）")
+        self.assertEqual(auto_retry.status_line(NOW + 100, 1, "incomplete", total=3), f"本轮未全部完成，将于 {at(NOW + 100)} 自动检查并继续（第 1/1 次）")
         self.assertEqual(auto_retry.queued_line("rate_limited", 2), "自动重试已入队")
+        self.assertEqual(auto_retry.queued_line("server_fault", 2), "自动重试已入队")
+        self.assertEqual(auto_retry.queued_line("incomplete", 1), "自动检查并继续已入队（第 1/1 次）")
 
 
 class RevisitRetries(unittest.TestCase):

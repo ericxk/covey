@@ -15,6 +15,7 @@ from support.records import write_topic
 from support.cards import text_of
 
 from covey.app.turns import auto_retry
+from covey.core import failure
 from covey.app.harnesses import components
 from covey.core.result import STATUS_MESSAGES
 from covey.app.card_actions import ACTIONS, BOT_ONLY
@@ -68,8 +69,9 @@ class AutoRetryTest(UnifiedCase):
         patcher.start()
         self.addCleanup(patcher.stop)
 
-    def failed_job(self, mid='task', automatic=0, continued=0, timeout=None):
-        """A Claude task in its own topic that ended as the backend's ``ending``: its record."""
+    def failed_job(self, mid='task', automatic=0, continued=0, timeout=None, total=0, since=0.0):
+        """A Claude task in its own topic that ended as the backend's ``ending``: its record. ``total``, ``since``: the
+        chain's automatic retries so far and when the first was planned (auto_retry.CHAIN_RETRIES)."""
         self.receive(mid, 'initial')
         _, ctx = self.route(mid)
         self.app.topics.select_harness(ctx, 'chat', 'claude')
@@ -77,6 +79,7 @@ class AutoRetryTest(UnifiedCase):
         app.submission.start_workspace(ctx, 'chat', ctx.workspace_name)
         job = self.app.runtime.jobs.queue.get_nowait()
         job.auto_retry, job.auto_continue = automatic, continued
+        job.auto_total, job.auto_since = total, since
         if timeout is not None:
             job.timeout = timeout
         app.process_reply_job(job, app.harness.context)
@@ -122,7 +125,8 @@ class AutoRetryTest(UnifiedCase):
                          ('failed', 'pending', 1))
         self.assertGreaterEqual(record['auto_retry_at'], before + 60)
         self.assertLess(record['auto_retry_at'], time.time() + 61)
-        self.assertRegex(record['status_message'], r'^模型服务限流，将于 \d\d:\d\d 自动重试$')
+        self.assertRegex(record['status_message'], r'^模型服务限流，将于 \d\d:\d\d 自动重试（第 1 次，最多 10 次）$')
+        self.assertEqual(record['auto_retry_total'], 1)
         self.assertIn('模型服务限流', record['final_text'])
 
     def test_a_passing_server_fault_is_retried_on_a_short_ladder_of_its_own(self):
@@ -134,13 +138,14 @@ class AutoRetryTest(UnifiedCase):
                          ('pending', 'server_fault', 1))
         self.assertGreaterEqual(record['auto_retry_at'], before + 30)
         self.assertLess(record['auto_retry_at'], time.time() + 31)
-        self.assertRegex(record['status_message'], r'^模型服务临时故障，将于 \d\d:\d\d 自动重试（第 1/3 次）$')
+        # Its count along the whole chain, as a rate limit's: a retry that made progress starts its own 1/3 over.
+        self.assertRegex(record['status_message'], r'^模型服务临时故障，将于 \d\d:\d\d 自动重试（第 1 次，最多 10 次）$')
         self.assertIn('模型服务临时故障', record['final_text'])
         self.tick(record)
         [job] = self.queued()
-        self.assertEqual((job.auto_fault, job.auto_retry), (1, 0))
+        self.assertEqual((job.auto_fault, job.auto_retry, job.auto_total), (1, 0, 1))
         retry = find_job_record(self.ctx.state_dir, job.message_id)
-        self.assertEqual((retry['auto_fault'], retry['status_message']), (1, '自动重试已入队（第 1/3 次）'))
+        self.assertEqual((retry['auto_fault'], retry['auto_total'], retry['status_message']), (1, 1, '自动重试已入队'))
         # A Harness that cannot tell a fault apart (no fault_retry) leaves it as it was.
         self.backend.capabilities = lambda ctx: HarnessCapabilities(rate_limit_retry=True)
         self.assertNotIn('auto_retry_state', self.failed_job('other'))
@@ -154,6 +159,41 @@ class AutoRetryTest(UnifiedCase):
         self.tick(record)
         [job] = self.queued()
         self.assertEqual((job.auto_retry, job.auto_continue, job.auto_fault), (1, 0, 0))
+
+    def test_the_whole_chain_stops_at_its_limit_however_often_progress_starts_the_count_over(self):
+        # A retry that made progress starts the kind's count over, never the chain's: at most CHAIN_RETRIES in all.
+        start = time.time() - 3600
+        with mock.patch.object(auto_retry, 'made_progress', return_value=True):
+            record = self.failed_job('ninth', automatic=4, total=9, since=start)
+        self.assertEqual((record['auto_retry_attempt'], record['auto_retry_total'], record['auto_retry_since']), (1, 10, start))
+        self.assertIn('（已自动重试 9 次，这次是第 10 次，最多 10 次）', record['status_message'])
+        self.assertIn('已自动重试 9 次', failure.failure_view(record, now=time.time())['title'])
+        with mock.patch.object(auto_retry, 'made_progress', return_value=True):
+            record = self.failed_job('tenth', automatic=4, total=10, since=start)
+        self.assertNotIn('auto_retry_state', record)
+        self.assertEqual(record['auto_retry_capped'], 10)
+        title = failure.failure_view(record, now=time.time())['title']
+        self.assertIn('已自动重试 10 次，到了上限（最多 10 次或 24 小时），不再自动重试', title)
+        self.assertEqual(self.queued(), [])
+
+    def test_the_whole_chain_plans_no_retry_past_a_day_from_its_first(self):
+        day = auto_retry.CHAIN_SECONDS
+        record = self.failed_job('old', total=3, since=time.time() - day - 1)
+        self.assertNotIn('auto_retry_state', record)
+        self.assertEqual(record['auto_retry_capped'], 3)
+        record = self.failed_job('edge', total=3, since=time.time() - day + 30)  # Its next rung is 60 s off: past the day.
+        self.assertNotIn('auto_retry_state', record)
+        self.assertEqual(record['auto_retry_capped'], 3)
+        record = self.failed_job('young', total=3, since=time.time() - 3600)
+        self.assertEqual((record['auto_retry_state'], record['auto_retry_total']), ('pending', 4))
+        self.assertNotIn('auto_retry_capped', record)
+
+    def test_a_click_starts_the_whole_chain_over(self):
+        record = {'auto_retry_total': 7, 'auto_retry_since': 1.0, 'auto_retry_kind': 'rate_limited'}
+        self.assertEqual({name: auto_retry.chain_counts(record, 0)[name] for name in (auto_retry.TOTAL, auto_retry.SINCE)},
+                         {auto_retry.TOTAL: 0, auto_retry.SINCE: 0})
+        self.assertEqual({name: auto_retry.chain_counts(record, 2)[name] for name in (auto_retry.TOTAL, auto_retry.SINCE)},
+                         {auto_retry.TOTAL: 7, auto_retry.SINCE: 1.0})
 
     def test_the_due_retry_is_queued_once_as_the_button_does(self):
         record = self.failed_job()
@@ -427,8 +467,9 @@ class AutoRetryTest(UnifiedCase):
         self.tick(second)
         job, third = self.run_queued(RATE_LIMITED)
         self.assertEqual((job.auto_retry, job.auto_continue), (1, 1))  # The continue did not reset the count.
-        self.assertEqual((third['auto_retry_kind'], third['auto_retry_attempt']), ('rate_limited', 2))
-        self.assertNotIn('次）', third['status_message'])  # A ladder a productive retry starts over has no count.
+        self.assertEqual((third['auto_retry_kind'], third['auto_retry_attempt'], third['auto_retry_total']), ('rate_limited', 2, 2))
+        # Not the kind's own count, which a productive retry starts over: the chain's, through the continue.
+        self.assertIn('（已自动重试 1 次，这次是第 2 次，最多 10 次）', third['status_message'])
         self.tick(third)
         job, last = self.run_queued(INCOMPLETE)
         self.assertEqual((job.auto_retry, job.auto_continue), (2, 1))
@@ -441,7 +482,7 @@ class AutoRetryTest(UnifiedCase):
         job, second = self.run_queued(RATE_LIMITED)
         self.assertEqual((job.auto_retry, job.auto_continue), (0, 1))
         self.assertEqual((second['auto_retry_kind'], second['auto_retry_attempt']), ('rate_limited', 1))
-        self.assertNotIn('次）', second['status_message'])
+        self.assertIn('（第 1 次，最多 10 次）', second['status_message'])
         self.tick(second)
         job, third = self.run_queued(INCOMPLETE)
         self.assertEqual((job.auto_retry, job.auto_continue), (1, 1))

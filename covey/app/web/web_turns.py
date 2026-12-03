@@ -282,10 +282,15 @@ def failure_of(record) -> dict | None:
         now = failure.RETRY if failure.RETRY in actions else failure.CONTINUE
         counted = auto_retry.KINDS[kind].counted or not auto_retry.long_ladder()
         at, attempt = record.get("auto_retry_at"), record.get("auto_retry_attempt")
+        # A rate limit's or a server fault's: its place along the whole chain and the chain's limit (auto_retry.CHAIN_RETRIES),
+        # as the title says it (core/failure.py chain_words), so the page does not count a second, shorter way.
+        chain = record.get("auto_retry_total") if auto_retry.chained(kind) else None
+        chain = chain if isinstance(chain, int) and not isinstance(chain, bool) and chain > 0 else None
         out["auto_retry"] = {"state": "pending",
                              "at": round(at) if isinstance(at, (int, float)) and not isinstance(at, bool) else None,
-                             "attempt": attempt if isinstance(attempt, int) and not isinstance(attempt, bool) else None,
-                             "total": len(auto_retry.delays_of(kind)) if counted else None, "kind": kind, "now": now}
+                             "attempt": chain or (attempt if isinstance(attempt, int) and not isinstance(attempt, bool) else None),
+                             "total": auto_retry.CHAIN_RETRIES if chain else len(auto_retry.delays_of(kind)) if counted else None,
+                             "kind": kind, "now": now}
         labels.setdefault(now, failure.LABELS[failure.RETRY] if now == failure.RETRY else failure.label(record, now))
         labels[STOP_AUTO_RETRY] = "停止自动重试"
         how.setdefault(now, RECOVER)

@@ -117,6 +117,7 @@ MAX_LEFT = 3  # Left-behind looks still stuck: with this many the next waits for
 LEFT_WAIT = 300
 START_WAIT = 20  # After the Bridge starts: its own recovery of interrupted turns goes first.
 HOUR = 3600
+DAY = 24 * HOUR  # The daily limit's window (core/projects.py MAX_WAKES_DAY).
 # The reply of a wake-up turn reaches no one (T1261: 六成 of a lead's replies, written as a third person's report, came back
 # as its own context): a few lines of what it did and what it waits for. What the owner is to read goes by project_note.
 WAKE_TEXT = ("[Bridge 唤醒] 收件箱有新回执，用户这一轮不在。按回执决定下一步："
@@ -170,26 +171,28 @@ def _times(given) -> list:
 
 
 def wakes_of(record) -> dict:
-    """The record's ``wakes`` ({count, last_at, streak, recent, idle, idle_recent}) with each missing or invalid part at none:
-    ``streak`` and ``recent`` (when each was queued) count every wake-up, ``idle`` the idle ones in a row and ``idle_recent``
-    when each of them ended (``idle_turn``). A record from before W2-C has no ``idle``: none so far."""
+    """The record's ``wakes`` ({count, last_at, streak, recent, day, idle, idle_recent}) with each missing or invalid part at
+    none: ``streak`` and ``recent`` (when each was queued, the last hour's) count every wake-up, ``day`` the same over the
+    last DAY, ``idle`` the idle ones in a row and ``idle_recent`` when each of them ended (``idle_turn``). A record from
+    before W2-C has no ``idle``, one from before the daily limit no ``day``: none so far."""
     given = record.get("wakes") if isinstance(record.get("wakes"), dict) else {}
     number = lambda value: value if type(value) is int and value >= 0 else 0  # noqa: E731
     return {"count": number(given.get("count")), "streak": number(given.get("streak")), "recent": _times(given.get("recent")),
             "last_at": float(given["last_at"]) if isinstance(given.get("last_at"), (int, float)) else 0.0,
-            "idle": number(given.get("idle")), "idle_recent": _times(given.get("idle_recent"))}
+            "day": _times(given.get("day")), "idle": number(given.get("idle")), "idle_recent": _times(given.get("idle_recent"))}
 
 
 def stepped_in(record) -> dict:
     """``record``'s ``wakes`` once someone stepped in (the owner's turn, his word in a member topic, his choice on a pause
     card): every count of a run of wake-ups starts again, the number of the next wake-up goes on."""
-    return {**wakes_of(record), "streak": 0, "recent": [], "idle": 0, "idle_recent": []}
+    return {**wakes_of(record), "streak": 0, "recent": [], "day": [], "idle": 0, "idle_recent": []}
 
 
 def hold(record, now) -> str:
     """The guard a project is over now ('' for none): ``tokens`` (only with a budget, COVEY_PROJECT_BUDGET), or ``wakes``:
     IDLE_WAKES idle wake-ups in a row, IDLE_WAKES_HOUR in the last hour, or MAX_WAKES_HOUR wake-ups of any kind in the last
-    hour (core/projects.py; W2-C: a lead that hands out work, asks or notes at every wake-up runs on)."""
+    hour, MAX_WAKES_DAY in the last day (core/projects.py; W2-C: a lead that hands out work, asks or notes at every wake-up
+    runs on, up to those two)."""
     floor = record.get("token_floor") if type(record.get("token_floor")) is int else 0
     used = record.get("tokens_used") if type(record.get("tokens_used")) is int else 0
     limit = projects.token_limit()
@@ -197,14 +200,16 @@ def hold(record, now) -> str:
         return "tokens"
     wakes = wakes_of(record)
     if (wakes["idle"] >= projects.IDLE_WAKES or within(wakes["idle_recent"], now) >= projects.IDLE_WAKES_HOUR
-            or within(wakes["recent"], now) >= projects.MAX_WAKES_HOUR):
+            or within(wakes["recent"], now) >= projects.MAX_WAKES_HOUR
+            or within(wakes["day"], now, DAY) >= projects.MAX_WAKES_DAY):
         return "wakes"
     return ""
 
 
-def within(times, now) -> int:
-    """How many of ``times`` are in the hour before ``now``."""
-    return sum(1 for t in times if now - t < HOUR)
+def within(times, now, span=None) -> int:
+    """How many of ``times`` are in the hour (or ``span`` seconds) before ``now``."""
+    span = HOUR if span is None else span
+    return sum(1 for t in times if now - t < span)
 
 
 def busy_turn(record, key) -> bool:
@@ -880,7 +885,11 @@ def pause_words(record, reason, now, idle=0) -> str:
         idle_hour = within(wakes["idle_recent"], now)
         if idle_hour >= projects.IDLE_WAKES_HOUR:
             return f"负责人一小时内有 {idle_hour} 轮叫醒没派活、没提问，也没记进展"
-        return f"负责人一小时内叫醒了 {within(wakes['recent'], now)} 次"
+        hour = within(wakes["recent"], now)
+        if hour < projects.MAX_WAKES_HOUR and within(wakes["day"], now, DAY) >= projects.MAX_WAKES_DAY:
+            return (f"负责人 24 小时内自己跑了 {within(wakes['day'], now, DAY)} 轮，到了每天 {projects.MAX_WAKES_DAY} 轮的上限；"
+                    "点“继续”就从头计数")
+        return f"负责人一小时内叫醒了 {hour} 次"
     return f"{idle_words(idle)}没有进展"
 
 
@@ -1426,7 +1435,8 @@ class ProjectLoop:
         def change(data):
             wakes = wakes_of(data)
             data["wakes"] = {**wakes, "count": wakes["count"] + 1, "streak": wakes["streak"] + 1, "last_at": now,
-                             "recent": [t for t in wakes["recent"] if now - t < HOUR][-projects.MAX_WAKES_HOUR:] + [now]}
+                             "recent": [t for t in wakes["recent"] if now - t < HOUR][-projects.MAX_WAKES_HOUR:] + [now],
+                             "day": [t for t in wakes["day"] if now - t < DAY][-projects.MAX_WAKES_DAY:] + [now]}
             mine.append(data["wakes"]["count"])
         projects.update(self.env.state_dir, pid, change)
         message = projects.wake_id(pid, mine[0])

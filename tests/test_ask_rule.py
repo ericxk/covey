@@ -208,6 +208,24 @@ class WordingTest(unittest.TestCase):
         self.assertNotIn("下面列出", owner_send.RULE)
         self.assertIn("不要再起一张一样的", owner_send.OPEN_HEAD)
 
+    def test_the_chinese_style_line_reaches_a_topic_the_butler_and_a_lead_but_not_a_proxy_topic(self):
+        # docs/ui.md 第 7 节: the models write most of what the owner reads, so they keep the same Chinese style in one line.
+        line = "- " + prompts.STYLE_RULE
+        self.assertLessEqual(len(prompts.STYLE_RULE), 60)
+        for word in ("空格", "全角标点", "“”", "感叹号", "第一人称"):
+            self.assertIn(word, prompts.STYLE_RULE)
+        self.assertNotIn("“成功”", prompts.STYLE_RULE)  # No banned words listed (prompts.WRITING_RULES, T1261).
+        topic = prompts.constraints("claude", waits=prompts.WAIT_REVISIT)
+        member = prompts.constraints("claude", waits=prompts.WAIT_LEAD)
+        lead = prompts.constraints("claude", lead=True)
+        # The butler's turn takes the same constraints through bridge_rules (app/turns/runs.py), its own rules after them.
+        butler = prompts.bridge_rules(backend_name="claude", workspace_name="主目录", workdir=Path("/absolute/home"))
+        for rules in (topic, member, lead, butler):
+            self.assertEqual(rules.count(line), 1)
+        proxy = prompts.bridge_rules(backend_name="claude", workspace_name="主目录", workdir=Path("/absolute/home"), proxy=True)
+        self.assertNotIn(prompts.STYLE_RULE, proxy)
+        self.assertNotIn(prompts.STYLE_RULE, prompts.proxy_constraints("claude"))
+
     def test_the_wait_line_names_the_short_wait_and_says_revisit_only_where_one_is_kept(self):
         # W2-B: a wait past SHORT_WAIT_MINUTES is a revisit only in an ordinary topic with 到点回来看 on (app/turns/runs.py waits_of),
         # the lead's next turn in a project's thread; no other turn is told of either.

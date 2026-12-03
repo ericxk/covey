@@ -155,6 +155,26 @@ def failure_code(record):
     return "incomplete" if line.startswith(INCOMPLETE_STATUS) else "failed"
 
 
+# The whole chain of automatic retries after a rate limit or a passing server fault (app/turns/auto_retry.py LONG_KINDS):
+# at most CHAIN_RETRIES of them, and none planned more than CHAIN_HOURS after the first, however often a retry that made
+# progress starts the kind's own count over.
+CHAIN_RETRIES, CHAIN_HOURS = 10, 24
+
+
+def chain_words(total) -> str:
+    """"（第 1 次，最多 10 次）", then "（已自动重试 2 次，这次是第 3 次，最多 10 次）": the ``total``-th automatic retry of
+    the chain, with the ones before it; "" for none."""
+    if not isinstance(total, int) or isinstance(total, bool) or total < 1:
+        return ""
+    done = f"已自动重试 {total - 1} 次，这次是" if total > 1 else ""
+    return f"（{done}第 {total} 次，最多 {CHAIN_RETRIES} 次）"
+
+
+def capped_words(done) -> str:
+    """What a failed card says when the chain's limit stopped its automatic retries (``auto_retry_capped``)."""
+    return f"已自动重试 {done} 次，到了上限（最多 {CHAIN_RETRIES} 次或 {CHAIN_HOURS} 小时），不再自动重试"
+
+
 def _pending(record):
     """(time, attempt) of ``record``'s pending automatic retry, else None."""
     if record.get("auto_retry_state") != "pending":
@@ -162,9 +182,10 @@ def _pending(record):
     return record.get("auto_retry_at"), record.get("auto_retry_attempt")
 
 
-def _later(record, now, doing, total, cause="限流"):
+def _later(record, now, doing, total, cause="限流", chain=False):
     """"约 3 分钟后（14:05）会自动重试（第 1/2 次）" for a pending automatic retry, else ""; a limit's known reset is said
-    before it (限流预计 16:20 恢复，约 3 分钟后（16:21）会自动重试; ``cause`` 额度 for a spent quota's)."""
+    before it (限流预计 16:20 恢复，约 3 分钟后（16:21）会自动重试; ``cause`` 额度 for a spent quota's). ``chain``: a rate
+    limit's or a server fault's, which counts along the whole chain (``chain_words``) where its record says how far."""
     pending = _pending(record)
     if pending is None:
         return ""
@@ -174,7 +195,9 @@ def _later(record, now, doing, total, cause="限流"):
     if now is not None and isinstance(at, (int, float)) and at > now:
         minutes = f"约 {max(1, math.ceil((at - now) / 60))} 分钟后"
     when = f"{minutes}（{when}）" if minutes and when else minutes or (when + " " if when else "") or "稍后"
-    count = f"（第 {attempt}/{total} 次）" if isinstance(attempt, int) and total else ""
+    chained = record.get("auto_retry_total")
+    count = (chain_words(chained) if chain and chained else
+             f"（第 {attempt}/{total} 次）" if isinstance(attempt, int) and total else "")
     reset = clock(record.get("auto_retry_reset_at")) if record.get("auto_retry_reset_at") else ""
     return f"{cause + '预计 ' + reset + ' 恢复，' if reset else ''}{when}会{doing}{count}"
 
@@ -237,8 +260,11 @@ def failure_view(record, now=None):
             later = _later(record, now, "自动接着做", 0, "额度")
             title += f"；{later}" if later else "" if "换" in title else "；可以换个模型接着做"
         if code in ("rate_limited", "server_fault"):
-            later = _later(record, now, "自动重试", total)
-            title += f"；{later}" if later else "；可以稍后重试，着急可以换个模型"
+            later = _later(record, now, "自动重试", total, chain=True)
+            capped = record.get("auto_retry_capped")
+            title += (f"；{later}" if later else f"；{capped_words(capped)}；可以稍后重试，或换个模型"
+                      if isinstance(capped, int) and not isinstance(capped, bool) and capped > 0
+                      else "；可以稍后重试，着急可以换个模型")
     elif code in LIMITS:
         title, actions = LIMITS[code] + "，这一轮停在这里；可以接着做，或拆小再试", (CONTINUE, SPLIT)
     elif code in BROKE:

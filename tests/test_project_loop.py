@@ -33,6 +33,7 @@ from test_quota_hold import configure, spent_text
 
 THREAD = "b" * 32
 HOUR = 3600
+DAY = 24 * HOUR
 BUDGET = 10_000_000  # The budget the guard tests set (COVEY_PROJECT_BUDGET): without one no project is paused for its tokens.
 
 
@@ -397,6 +398,31 @@ class GuardTest(Loop):
         self.loop.tick(NOW + 100)
         self.assertEqual(self.reload()["state_reason"], "wakes")
 
+    def test_a_hundred_and_twenty_wakes_in_a_day_pause_it_and_say_how_to_go_on(self):
+        # With no token budget (the default) the hourly limit alone let a busy lead run some 1440 turns a day.
+        self.autowake()
+        spread = [NOW - DAY + 600 + i * 600 for i in range(projects.MAX_WAKES_DAY)]  # 120 over the last day, ~6 an hour.
+        self.update(wakes={"count": 120, "streak": 120, "last_at": spread[-1], "recent": [t for t in spread if NOW - t < HOUR],
+                           "day": spread})
+        self.assertEqual(project_loop.hold(self.reload(), NOW), "wakes")
+        self.assertEqual(project_loop.pause_words(self.reload(), "wakes", NOW),
+                         "负责人 24 小时内自己跑了 120 轮，到了每天 120 轮的上限；点“继续”就从头计数")
+        self.receipt()
+        self.loop.tick(NOW + 1)
+        self.assertEqual((self.reload()["state"], self.reload()["state_reason"]), (projects.PAUSED, "wakes"))
+        self.assertEqual(self.queued, [])
+        # A day later the oldest have dropped out of the window; the owner's word starts every count again.
+        self.assertEqual(project_loop.hold(self.reload(), NOW + DAY), "")
+        self.assertEqual(project_loop.stepped_in(self.reload())["day"], [])
+
+    def test_a_wake_up_is_counted_for_the_day_too(self):
+        self.autowake()
+        self.update(wakes={"count": 3, "streak": 3, "last_at": NOW - 2 * DAY, "recent": [], "day": [NOW - 2 * DAY, NOW - 600]})
+        self.receipt()
+        self.loop.tick(NOW + 5)
+        self.assertEqual(len(self.queued), 1)
+        self.assertEqual(project_loop.wakes_of(self.reload())["day"], [NOW - 600, NOW + 5])  # The one older than a day left.
+
     def test_a_lead_that_works_at_every_wake_up_is_not_paused_for_waking_often(self):
         # W2-C: thirty wake-ups in a row (the guard of before) each handing out work: the project runs on.
         self.autowake()
@@ -447,7 +473,7 @@ class GuardTest(Loop):
     def test_a_record_from_before_reads_as_no_idle_wake_up_yet(self):
         record = {"wakes": {"count": 3, "streak": 3, "last_at": NOW, "recent": [NOW]}}
         self.assertEqual(project_loop.wakes_of(record),
-                         {"count": 3, "streak": 3, "recent": [NOW], "last_at": NOW, "idle": 0, "idle_recent": []})
+                         {"count": 3, "streak": 3, "recent": [NOW], "last_at": NOW, "day": [], "idle": 0, "idle_recent": []})
         self.assertEqual(project_loop.hold(record, NOW + 1), "")
 
     def test_the_owners_turn_clears_the_counts_and_starts_a_paused_project(self):
@@ -954,7 +980,7 @@ class PauseAskTest(Loop):
         self.assertIn("owner_at", record)
         [item] = project_loop.unread(self.state, PID)
         self.assertEqual(item["kind"], "owner_choice")
-        self.assertIn("连续唤醒次数到上限", item["text"])
+        self.assertIn("自己跑的轮数到了上限", item["text"])
         self.update(state=projects.PAUSED, state_reason=projects.OWNER_STOP)  # The owner's own stop: not the 看板's 继续.
         self.assertEqual(project_loop.resume(self.state, PID, CHAT), "moved")
         self.assertEqual(self.reload()["state"], projects.PAUSED)
@@ -1911,7 +1937,7 @@ class RelayRaceTest(DeliverCase):
 
 class CardWordsTest(Loop):
     def test_a_paused_project_says_why(self):
-        for reason, words in (("tokens", "token 用完了"), ("wakes", "连续唤醒次数到上限"), ("stalled", "很久没有动静")):
+        for reason, words in (("tokens", "token 用完了"), ("wakes", "自己跑的轮数到了上限"), ("stalled", "很久没有动静")):
             self.update(state=projects.PAUSED, state_reason=reason)
             self.assertEqual(facts(self.state, self.reload(), NOW).lead_state, f"停住了 · {words}")
             self.assertEqual(facts(self.state, self.reload(), NOW).status, "stopped")  # 停住了 · why, red (P0-3).

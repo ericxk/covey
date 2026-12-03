@@ -93,13 +93,16 @@ class TurnDelivery(AnswerParts, QuietDelivery):
     (app/butler/quiet_delivery.py). ``retry_promised``: its text promises a retry on an older model (app/turns/policy_retry.py
     at_stop): the record keeps the result as the card shows it, for the card to take the promise back if it does
     not run. ``ledger``: called like ``relay`` once the result is delivered, to save what a track of the butler
-    answered (app/butler/track_digest.py record; never raises)."""
+    answered (app/butler/track_digest.py record; never raises). ``capped``: the automatic retries the chain made when its
+    limit is what left this failure without one (app/turns/auto_retry.py plan_and_cap), for its record and card."""
 
     def __init__(self, job, ctx, turn, *, prefix, cards, runtime, artifacts, questions, steering,
-                 record_job_state, send_text, retry=None, relay=None, react=None, retry_promised=False, ledger=None):
+                 record_job_state, send_text, retry=None, relay=None, react=None, retry_promised=False, ledger=None,
+                 capped=0):
         self.job, self.ctx, self.turn, self.prefix = job, ctx, turn, prefix
         self.cards, self.runtime, self.artifacts, self.questions, self.steering = cards, runtime, artifacts, questions, steering
         self.record_job_state, self.send_text, self.retry = record_job_state, send_text, retry
+        self.capped = 0 if retry is not None else capped
         self.relay, self.react, self.retry_promised, self.ledger = relay, react, retry_promised, ledger
         self.reacted = False  # A quiet butler turn's end reaction is on the owner's message (butler_reply.handed_quietly).
         self.cut = False  # The card took the result cut short (send): the full text went elsewhere.
@@ -179,7 +182,7 @@ class TurnDelivery(AnswerParts, QuietDelivery):
                              delivery_retry_after=delivery_failure.retry_after if delivery_failure and not delivered else 0,
                              **({"answer_message_id": self.answer_message} if self.answer_message else {}),
                              **({"policy_retry_card": final_card} if self.retry_promised and updated else {}),
-                             **auto_retry.schedule_fields(self.retry))
+                             **auto_retry.schedule_fields(self.retry), **auto_retry.capped_fields(self.capped))
         if standalone_verified and (execution_status != 'waiting_user' or not delivered):
             record_attempt(ctx.state_dir, job_key(job.message_id, job.job_id), delivery_failure, delivered=bool(delivered))
         elif standalone_question and not delivered:
@@ -214,7 +217,8 @@ class TurnDelivery(AnswerParts, QuietDelivery):
             return display_text
         view = failure.failure_view({"status": turn.status, "topic_id": job.topic_id, "job_id": job.job_id,
                                      "status_message": turn.status_message, **self.failure_fields(),
-                                     **auto_retry.schedule_fields(self.retry)}, now=time.time())
+                                     **auto_retry.schedule_fields(self.retry),
+                                     **auto_retry.capped_fields(getattr(self, "capped", 0))}, now=time.time())
         return failure.card_body(view) if view else display_text
 
     def texts(self, snapshot):

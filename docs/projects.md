@@ -236,7 +236,7 @@
 `COVEY_PROJECT_ASK` 开着时，护栏停住专项（`state_reason` 是 `tokens`、`wakes`、`stalled`，见[架构 · 专项](architecture.md#专项)），`ProjectLoop.pause` 在同一次写记录里加一份 `pause_ask`：`{reason, why, at, choice, halted, card}`。`ProjectCards` 看到它，在专项卡所在的位置发一张**停住卡**（`cards/project_card.py` 的 `ask_card`）：
 
 - 卡头专项名 + 红色“停住了”标签（护栏停的算停住了，见 [UI 规范](ui.md#3-状态词表)；橙色只给等你和可能卡住）。
-- `pa_why` 一句话写为什么停（`project_loop.pause_words`）：“token 用到上限 1000 万”（只在设了 `COVEY_PROJECT_BUDGET` 时有，默认没有 token 上限）、“负责人连续 6 轮叫醒都没派活、没提问，也没记进展”、“负责人一小时内有 12 轮叫醒没派活、没提问，也没记进展”、“负责人一小时内叫醒了 60 次”、“62 分钟没有进展”。
+- `pa_why` 一句话写为什么停（`project_loop.pause_words`）：“token 用到上限 1000 万”（只在设了 `COVEY_PROJECT_BUDGET` 时有，默认没有 token 上限）、“负责人连续 6 轮叫醒都没派活、没提问，也没记进展”、“负责人一小时内有 12 轮叫醒没派活、没提问，也没记进展”、“负责人一小时内叫醒了 60 次”、“负责人 24 小时内自己跑了 120 轮，到了每天 120 轮的上限；点“继续”就从头计数”、“62 分钟没有进展”。
 - `pa_note` 写在做的话题怎么样了；三个按钮 `pa_go` 继续、`pa_wrap` 收尾、`pa_stop` 停。
 
 **三个按钮**：`bridge_project_ask_continue`、`bridge_project_ask_finish`（`bot_only`：它们让负责人再跑一轮）、`bridge_project_ask_stop`（不是 `bot_only`，和停止专项一样），`handler` 都是 `controls.project_ask`。点击先在记录锁里记选择（只有专项还因这个原因停着、这张卡是当前这次停住的卡、还没选过才算数；否则回一句“选择已经做过了”“这是之前一次停住的卡”等，什么都不改），再做事：

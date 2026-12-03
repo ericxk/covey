@@ -434,13 +434,16 @@ BUDGET_ENV = "COVEY_PROJECT_BUDGET"  # One project's token budget; none (no ``to
 TOKENS_ENV = "COVEY_PROJECT_TOKENS"
 WAKE_PREFIX = "lead-"  # A wake-up turn's message id is ``lead-<project id>-<n>`` (``wake_id``).
 MAX_WAKES_HOUR = 60  # Wake-ups in the last hour, whoever stepped in or not, idle or not.
+# Wake-ups in the last day (24 hours), however busy each was: with no token budget set (the default) the hourly one alone
+# would let a lead run some 1440 turns a day on its own. The owner's word starts it again, as it does the hourly one.
+MAX_WAKES_DAY = 120
 STALL_SECONDS = 30 * 60  # Idle this long: one reminder; as long again with nothing moving: the project is paused.
 # state_reason of a project a guard stopped, and what the owner's own turn may start again (a click on 停止专项 too).
 GUARD_REASONS = ("tokens", "wakes", "stalled")
 OWNER_STOP = "主人停止"
 IDLE = "idle"  # state_reason of a project folded away for want of work (PAUSED + this; the owner's word or new work opens it again).
 RESUMABLE = (*GUARD_REASONS, OWNER_STOP, IDLE)
-REASON_WORDS = {"tokens": "token 用完了", "wakes": "连续唤醒次数到上限", "stalled": "很久没有动静"}
+REASON_WORDS = {"tokens": "token 用完了", "wakes": "自己跑的轮数到了上限", "stalled": "很久没有动静"}
 
 
 ASK_ENV = "COVEY_PROJECT_ASK"  # On unset: a project a guard paused sends the owner a card (继续 / 收尾 / 停); 0/off: it only shows 停住.

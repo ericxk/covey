@@ -148,6 +148,16 @@ CODES_RULE = ("- 记忆短码（如 R7K2M）、目标检查表和动作的编号
               "（如“按你说的改完就部署”），不写“按 R7K2M”这类短码，也不写内部机制的词。")
 
 
+# How the Chinese of what people read is written (docs/ui.md 第 7 节): the replies of a topic, the
+# butler and a lead go onto cards and the web page as they are, the most words of the whole interface, so the typography
+# Covey's own words keep goes to the models too, in one line of at most STYLE_CHARS characters. Like WRITING_RULES it lists
+# no banned words (T1261: the rules' words are said back). 代答's replies are the owner's own words to other people
+# (proxy_constraints), and keep their own style.
+STYLE_CHARS = 60
+STYLE_RULE = "写给人看的中文：中英文、中文和数字之间留空格，用全角标点和“”，不用感叹号；用第一人称直说。"
+assert len(STYLE_RULE) <= STYLE_CHARS
+
+
 def constraints(backend_name: str, runtime_note: str = "", notes: tuple[str, ...] = (), waits: str = "", *,
                 lead: bool = False) -> str:
     """The bridge's constraints of a turn; ``waits``: what a long wait is in its topic (``long_wait``); ``lead``: a
@@ -163,6 +173,7 @@ def constraints(backend_name: str, runtime_note: str = "", notes: tuple[str, ...
         "- 结论和数字只写查到的、跑出来的，推算的标明是推算；提交成功、排队中、进程还在、HTTP 200 都不算做完。",
         *WRITING_RULES,
         RICH_RULE,
+        "- " + STYLE_RULE,
         f"- 你在飞书桥接器里运行，{runtime_note}。",
         *(() if lead else (WORK_RULE,)),
         "- 不做破坏性操作、不碰密钥、不大范围改文件系统、不从飞书启动长期运行的服务，除非用户最新一条消息明确要求而且风险低。",

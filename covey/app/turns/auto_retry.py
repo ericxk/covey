@@ -13,7 +13,9 @@ app/panels/quota_return.py). Each kind counts its own retries along a chain (the
 ``auto_fault``, ``auto_continue`` and ``auto_resume``; a retry's job carries them on), so they add up and never
 multiply. A retry turn that made progress (``made_progress``) starts the chain's counts again, so a long round is not
 cut off by an old count; MAX_IDLE retries in a row at a reset with no progress stop the chain (the failure card
-stays). COVEY_AUTO_RETRY_LONG=0 gives back the old ladder (two tries, no fault kind, no reset, no jitter). The worker that delivered the failure, or the Bridge that marked the task interrupted (a
+stays). Whatever starts over, a chain's rate-limit and server-fault retries together stop at CHAIN_RETRIES, and none is
+planned more than CHAIN_SECONDS after the chain's first (``auto_total``, ``auto_since`` on the jobs, ``auto_retry_total``,
+``auto_retry_since`` on the record of a pending one); the card then says how many it made (``auto_retry_capped``). COVEY_AUTO_RETRY_LONG=0 gives back the old ladder (two tries, no fault kind, no reset, no jitter). The worker that delivered the failure, or the Bridge that marked the task interrupted (a
 restart found it unfinished, or its task runner got a SIGTERM), writes the schedule into that job's
 record (``auto_retry_state`` "pending", ``auto_retry_at``, ``auto_retry_attempt``, ``auto_retry_kind``;
 none means rate-limited; ``auto_retry_reset_at``, ``auto_retry_progress``, ``auto_retry_idle``);
@@ -61,6 +63,10 @@ LONG_KINDS = (RATE_LIMITED, SERVER_FAULT)  # The kinds a retry that made progres
 NOTICED = (*LONG_KINDS, QUOTA)  # The kinds app/turns/limit_notice.py tells of together.
 AT_RESET = (RATE_LIMITED, QUOTA)  # The kinds a known reset times; QUOTA is retried only at one.
 IDLE = "auto_idle"  # The job field counting the retries in a row that made no progress.
+# The whole chain's limit, whatever starts the kinds' counts over (core/failure.py words it): its LONG_KINDS retries so
+# far (TOTAL) and when the first was planned (SINCE), on the jobs along the chain.
+CHAIN_RETRIES, CHAIN_SECONDS = failure.CHAIN_RETRIES, failure.CHAIN_HOURS * 3600
+TOTAL, SINCE = "auto_total", "auto_since"
 
 
 @dataclasses.dataclass(frozen=True)
@@ -118,7 +124,8 @@ AUTO_RETRY_TRANSITIONS = {
 class Planned(NamedTuple):
     """The automatic retry a finished turn gets. ``reset_at``: the limit's reset it waits for (0: none known);
     ``progress``: the turn made progress, so the chain's counts start over; ``idle``: retries in a row at a reset
-    that made none, this turn's too."""
+    that made none, this turn's too; ``total``, ``since``: the chain's rate-limit and server-fault retries with this one,
+    and when the first was planned (CHAIN_RETRIES, CHAIN_SECONDS), carried unchanged by the other kinds."""
 
     due_at: float
     attempt: int
@@ -126,6 +133,8 @@ class Planned(NamedTuple):
     reset_at: float = 0.0
     progress: bool = False
     idle: int = 0
+    total: int = 0
+    since: float = 0.0
 
 
 def long_ladder() -> bool:
@@ -143,8 +152,17 @@ def jitter() -> float:
     return random.uniform(0, JITTER) if long_ladder() else 0.0
 
 
-def count_words(kind, attempt):
-    """"（第 1/3 次）" for a kind that counts, else ""."""
+def chained(kind) -> bool:
+    """Whether ``kind``'s retries count toward the chain's limit (CHAIN_RETRIES): a rate limit's and a server fault's."""
+    return kind in LONG_KINDS and long_ladder()
+
+
+def count_words(kind, attempt, total=0):
+    """"（第 1/3 次）" for a kind that counts; for one of the chain (``chained``) its count along the whole chain
+    (core/failure.py chain_words: "（已自动重试 2 次，这次是第 3 次，最多 10 次）") when ``total`` is known (a record
+    from before the chain's limit has none: its own kind's count, as before); else ""."""
+    if chained(kind) and total:
+        return failure.chain_words(total)
     spec = KINDS[kind]
     return f"（第 {attempt}/{len(delays_of(kind))} 次）" if spec.counted or not long_ladder() else ""
 
@@ -180,37 +198,52 @@ def clock(at):
     return _dt.datetime.fromtimestamp(at).astimezone().strftime("%H:%M")
 
 
-def status_line(due_at, attempt, kind=RATE_LIMITED, reset_at=0.0, *_):
+def status_line(due_at, attempt, kind=RATE_LIMITED, reset_at=0.0, progress=False, idle=0, total=0, *_):
     """The record's status line while a retry is pending; the topic notice says it too. ``reset_at``: the limit's
-    reset, when it is known. (More arguments are Planned's other fields.)"""
+    reset, when it is known; ``total``: the chain's count (count_words). (The other arguments are Planned's fields.)"""
     spec = KINDS[kind]
     when = f"，预计 {clock(reset_at)} 恢复" if reset_at else ""
-    return f"{spec.reason}{when}，将于 {clock(due_at)} {spec.action}{count_words(kind, attempt)}"
+    return f"{spec.reason}{when}，将于 {clock(due_at)} {spec.action}{count_words(kind, attempt, total)}"
+
+
+def queued_count(kind, attempt):
+    """``count_words`` once the retry is queued: none for a rate limit's or a server fault's, whose place along the whole
+    chain was on the card that planned it, and whose own kind's count starts over after progress."""
+    return "" if chained(kind) else count_words(kind, attempt)
 
 
 def queued_line(kind, attempt):
     """The retry's own task card while it is queued."""
-    return f"{KINDS[kind].action}已入队{count_words(kind, attempt)}"
+    return f"{KINDS[kind].action}已入队{queued_count(kind, attempt)}"
 
 
 def plan(harness, ctx, job, turn, now=None):
     """The Planned retry this finished turn gets, or None: a turn that ended as one of KINDS with no
     reply, on a Harness that declares the kind, that 检查并继续 would queue again, at most
-    len(delays) times of its kind in a chain. A turn under a task timeout is not continued after an
+    len(delays) times of its kind in a chain, and for a rate limit or a server fault within the chain's limit
+    (CHAIN_RETRIES, CHAIN_SECONDS). A turn under a task timeout is not continued after an
     incomplete end: the timeout may be what ended it."""
+    return plan_and_cap(harness, ctx, job, turn, now)[0]
+
+
+def plan_and_cap(harness, ctx, job, turn, now=None):
+    """(``plan``'s Planned or None, the chain's retries so far when the chain's limit is what stopped it, else 0)."""
     outcome = turn.outcome
     if outcome is not None and getattr(outcome, "policy_event", None) is not None:
-        return None  # Even a cleanup/transport failure cannot erase a latched policy stop.
+        return None, 0  # Even a cleanup/transport failure cannot erase a latched policy stop.
     if not turn_source.behavior(job).own_delivery:
-        return None  # A 协作 ask's turn: its collaboration record queues it again (app/collab/collab_flow.py).
+        return None, 0  # A 协作 ask's turn: its collaboration record queues it again (app/collab/collab_flow.py).
     kind = next((name for name, spec in KINDS.items()
                  if outcome is not None and (outcome.status, outcome.error_code) == spec.outcome), None)
     if (kind is None or turn.verified_delivery is not None or not job.topic_id
             or job.cancel_event.is_set() or (kind == INCOMPLETE and (job.timeout or 0) > 0)):
-        return None
+        return None, 0
     now = time.time() if now is None else now
     if not applies(harness, ctx, kind):
-        return None
+        return None, 0
+    total, since = int(getattr(job, TOTAL, 0) or 0), float(getattr(job, SINCE, 0) or 0)
+    if chained(kind) and (total >= CHAIN_RETRIES or (since and now - since >= CHAIN_SECONDS)):
+        return None, total  # The chain's limit, however often progress started the kind's count over.
     spec = KINDS[kind]
     # This turn was itself an automatic retry (of any kind): did it get anywhere?
     retried = any(int(getattr(job, s.count, 0) or 0) for s in KINDS.values())
@@ -219,18 +252,23 @@ def plan(harness, ctx, job, turn, now=None):
     idle = 0 if progress or not retried else int(getattr(job, IDLE, 0) or 0) + 1
     ladder = delays_of(kind)
     if done >= len(ladder):
-        return None
+        return None, 0
     record = find_job_record(ctx.state_dir, job_key(job.message_id, job.job_id)) or {}
     if (has_saved_reply(ctx, record) or record.get("result_retry_policy") == "native_answer_once"
             or record.get("paused_question_delivery") is not None):
-        return None  # 检查并继续 would redeliver or refuse it, not queue it again.
+        return None, 0  # 检查并继续 would redeliver or refuse it, not queue it again.
     reset = limit_reset(turn, now) if kind in AT_RESET and long_ladder() else 0.0
     if kind == QUOTA and not reset:
-        return None  # A spent quota with no reset known, or one further off than MAX_RESET_WAIT: its card says when.
+        return None, 0  # A spent quota with no reset known, or one further off than MAX_RESET_WAIT: its card says when.
     if reset and idle >= MAX_IDLE:
-        return None  # MAX_IDLE retries at a reset that went nowhere: the failure card stays.
+        return None, 0  # MAX_IDLE retries at a reset that went nowhere: the failure card stays.
     due = (max(reset, now) + RESET_AFTER if reset else now + ladder[done]) + jitter()
-    return Planned(due, done + 1, kind, reset, progress, idle)
+    if chained(kind):
+        since = since or now
+        if due - since > CHAIN_SECONDS:
+            return None, total  # It would run past the chain's CHAIN_SECONDS.
+        total += 1
+    return Planned(due, done + 1, kind, reset, progress, idle, total, since), 0
 
 
 def limit_reset(turn, now) -> float:
@@ -258,7 +296,9 @@ def plan_restart(record, now=None):
     done = int(record.get(spec.count) or 0)
     if done >= len(spec.delays):
         return None  # Itself the automatic retry after a restart: a second restart leaves it to the user.
-    return Planned((time.time() if now is None else now) + spec.delays[done] + jitter(), done + 1, RESTARTED)
+    # The chain's count goes on through it (an automatic retry's record has it from when it was queued: chain_counts).
+    return Planned((time.time() if now is None else now) + spec.delays[done] + jitter(), done + 1, RESTARTED,
+                   total=int(record.get(TOTAL) or 0), since=float(record.get(SINCE) or 0))
 
 
 def advance(state_dir, key, old, new, **fields):
@@ -291,10 +331,17 @@ def schedule_fields(planned):
             # Only when set: a record that has none reads as before.
             **({"auto_retry_reset_at": planned.reset_at} if planned.reset_at else {}),
             **({"auto_retry_progress": True} if planned.progress else {}),
-            **({"auto_retry_idle": planned.idle} if planned.idle else {})}
+            **({"auto_retry_idle": planned.idle} if planned.idle else {}),
+            **({"auto_retry_total": planned.total, "auto_retry_since": planned.since} if planned.total else {})}
 
 
-COUNTS = tuple(spec.count for spec in KINDS.values()) + (IDLE,)
+def capped_fields(capped):
+    """The record field that says the chain's limit stopped the automatic retries after ``capped`` of them
+    (``plan_and_cap``; core/failure.py failure_view says it); {} for 0."""
+    return {"auto_retry_capped": int(capped)} if capped else {}
+
+
+COUNTS = tuple(spec.count for spec in KINDS.values()) + (IDLE, TOTAL, SINCE)
 # The counts a ReplyJob takes as arguments; the others are declared state (core/jobs.py), which an older release's job
 # files and runners leave alone.
 INIT_COUNTS = ("auto_retry", "auto_continue", "auto_resume")
@@ -310,6 +357,9 @@ def chain_counts(record, attempt):
               for spec in KINDS.values()}
     counts[KINDS[kind_of(record)].count] = attempt
     counts[IDLE] = int(record.get("auto_retry_idle") or 0)
+    # The chain's limit never starts over: what the pending retry counted, else what the job had (a restart's).
+    counts[TOTAL] = int(record.get("auto_retry_total") or record.get(TOTAL) or 0)
+    counts[SINCE] = float(record.get("auto_retry_since") or record.get(SINCE) or 0)
     return counts
 
 
@@ -386,7 +436,7 @@ def result_elements(topic_id, job_id, record, other=False):
     elements = [actions(topic_id, job_id, bool(kind), record, other), button_note(label, follow, kind)]
     if kind:
         elements.insert(0, retry_status(
-            f"⏳ {status_line(record['auto_retry_at'], record['auto_retry_attempt'], kind, record.get('auto_retry_reset_at') or 0)}"))
+            f"⏳ {status_line(record['auto_retry_at'], record['auto_retry_attempt'], kind, record.get('auto_retry_reset_at') or 0, total=int(record.get('auto_retry_total') or 0))}"))
     return elements
 
 
@@ -532,7 +582,7 @@ def fire(app, ctx, target, record):
     queued = bool(current.get("retried_by"))
     current = advance(ctx.state_dir, key, "submitting", "queued" if queued else "cancelled",
                       auto_retry_note="" if queued else "refused",
-                      status_message=(f"{spec.reason}，已{spec.action}{count_words(kind_of(record), attempt)}"
+                      status_message=(f"{spec.reason}，已{spec.action}{queued_count(kind_of(record), attempt)}"
                                       if queued else spec.failed_status))
     app.runtime.log(f"auto retry of job #{record['job_id']} {'queued' if queued else 'refused'} (attempt {attempt})")
     if not queued and current is not None:

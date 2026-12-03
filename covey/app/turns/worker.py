@@ -437,7 +437,7 @@ def _deliver_turn(job, ctx, turn, snapshot, *, harness, runtime, messenger, card
     later = settle_repos(ctx, job, runtime, later=True, stopped=turn.status == "cancelled")
 
     try:
-        retry = auto_retry.plan(harness, ctx, job, turn)
+        retry, capped = auto_retry.plan_and_cap(harness, ctx, job, turn)
         quota_return.register(ctx, job, turn, retry)  # A spent quota too far off to wait for: told of when it is back.
         promised = None
         try:
@@ -447,7 +447,7 @@ def _deliver_turn(job, ctx, turn, snapshot, *, harness, runtime, messenger, card
             runtime.log(f"policy retry of job #{job.job_id} not scheduled: {type(exc).__name__}")
         delivery = TurnDelivery(job, ctx, turn, prefix=harness.spec.idempotency_prefix, cards=cards, runtime=runtime,
                                 artifacts=artifacts, questions=questions, steering=steering,
-                                record_job_state=record_job_state, send_text=send_text, retry=retry,
+                                record_job_state=record_job_state, send_text=send_text, retry=retry, capped=capped,
                                 relay=functools.partial(butler_relay.after_turn, messenger=messenger, profile=ctx.profile,
                                                         voice=harness.voice),
                                 react=functools.partial(butler_reactions.finish, messenger, ctx.profile, log=runtime.log),
