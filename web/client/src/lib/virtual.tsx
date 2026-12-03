@@ -4,7 +4,7 @@
  * - 每行自己挂 measure（ref）和 data-index，量真实高度（动态高度）；行仍是同一个父元素下的兄弟，`.row + .row` 这类样式照旧；
  * - 少于 min 行不虚拟化（小列表直接画，省得多一层）。
  * 换成别的实现（或退回全画）只改这个文件。 */
-import React, { useLayoutEffect, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useVirtualizer, type Virtualizer } from '@tanstack/react-virtual';
 
 export interface RowProps {
@@ -69,23 +69,38 @@ function Virtual<T>({
     scrollMargin: margin,
     initialRect: { width: 0, height: typeof window === 'undefined' ? 800 : window.innerHeight },
   });
-  // 列表上面的东西变高变矮（总览卡收起、搜索框换行）：重算列表在滚动区里的位置
-  useLayoutEffect(() => {
+  // 列表在滚动区里的位置（scrollMargin）。T1222：以前只在挂上时的 layout effect 里量一次，可滚动区的 ref 挂在父元素上，
+  // React 先跑子组件的 layout effect、后挂父元素的 ref，那时 scroller.current 还是 null，于是一直是 0、也没挂 ResizeObserver：
+  // 虚拟器以为列表从滚动区顶上开始，滚下去后把行画在实际位置下方“列表上面那些东西的高度”处，顶上一大片空白（手机话题页，
+  // 群聊一节上线后上面的组变高，超出 overscan 盖得住的范围）。现在：每次提交后量一次（上面的组随数据变高变矮也跟上），
+  // 挂上后的 passive effect（那时父元素的 ref 已挂好）再量一次；滚动区本身和它里面的每一块（顶栏、上面各组）变大小都重量
+  const ro = useRef<ResizeObserver | null>(null);
+  const watch = (): void => {
     const el: HTMLDivElement | null = box.current;
     const sc: HTMLElement | null = scroller.current;
-    if (!el || !sc) return undefined;
-    const put = (): void => {
-      const m: number = Math.round(offsetIn(el, sc));
-      setMargin((cur: number) => (Math.abs(cur - m) < 1 ? cur : m));
-    };
-    put();
-    if (typeof ResizeObserver === 'undefined') return undefined;
-    const ro = new ResizeObserver(put);
-    const first: Element | null = sc.firstElementChild;
-    if (first) ro.observe(first);
-    ro.observe(sc);
-    return () => ro.disconnect();
-  }, [scroller]);
+    if (!el || !sc) return;
+    const m: number = Math.round(offsetIn(el, sc));
+    setMargin((cur: number) => (Math.abs(cur - m) < 1 ? cur : m));
+    if (typeof ResizeObserver === 'undefined') return;
+    if (!ro.current) {
+      ro.current = new ResizeObserver(() => {
+        const b: HTMLDivElement | null = box.current;
+        const s: HTMLElement | null = scroller.current;
+        if (!b || !s) return;
+        const n: number = Math.round(offsetIn(b, s));
+        setMargin((cur: number) => (Math.abs(cur - n) < 1 ? cur : n));
+      });
+      ro.current.observe(sc);
+    }
+    // 已经在看的元素再 observe 不重复；新出现的一组（如群聊一节）也挂上
+    for (const c of Array.from(sc.children)) ro.current.observe(c);
+  };
+  useLayoutEffect(watch);
+  useEffect(watch, []);
+  useEffect(() => () => {
+    ro.current?.disconnect();
+    ro.current = null;
+  }, []);
   useLayoutEffect(() => {
     onVirtualizer?.(v);
     return () => onVirtualizer?.(null);

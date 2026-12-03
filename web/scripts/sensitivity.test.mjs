@@ -139,6 +139,12 @@ test('接线：Markdown 不订阅快照；同步时刻、游标不进快照缓�
   assert.match(shell, /<NavProgress \/>/u);
   assert.match(read('cv/TopicsPage.tsx'), /<VirtualRows/u);
   assert.match(read('lib/virtual.tsx'), /useVirtualizer/u);
+  // T1222：滚动区的 ref 挂在父元素上，比子组件的 layout effect 晚挂；只在挂上时的 layout effect 里量列表位置会一直是 0，
+  // 手机话题页滚下去顶上一大片空白。挂上后要在 passive effect 里再量，每次提交后也量（上面的组随数据变高变矮）
+  const vr = read('lib/virtual.tsx');
+  assert.match(vr, /useEffect\(watch, \[\]\)/u, '挂上后父元素 ref 已就位时再量列表位置');
+  assert.match(vr, /useLayoutEffect\(watch\)/u, '每次提交后量列表位置');
+  assert.doesNotMatch(vr, /\}, \[scroller\]\);/u, '只按 scroller 这个 ref 对象重跑的 effect 第一次拿到的是 null');
   // 二期：不再用 <Activity>（display:none 拆排版树、切回来 layout effect 全部重挂），改隐藏 class + 冻结挡板 + 两帧解冻
   const ka = read('lib/keepAlive.tsx');
   assert.doesNotMatch(ka, /<Activity/u);
