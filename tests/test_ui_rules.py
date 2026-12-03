@@ -716,7 +716,8 @@ class WorkspacePageTest(unittest.TestCase):
         self.assertIn('id="ws-suggest-path"', page)
         logic = self.read("workspace.ts")
         self.assertIn("export const FOLD_AT = 8;", logic)
-        self.assertIn("export const VAR_WORDS: Record<string, string> = { home: '主目录', date: '日期', no: '话题号', slug: '短名', topic8: '话题8位', run: '这一轮' };", logic)
+        self.assertIn("export const VAR_WORDS: Record<string, string> = { home: '主目录', date: '日期', no: '话题号', slug: '短名', topic8: '话题 8 位', run: '这一轮' };", logic)
+        self.assertIn("const OLD_VAR_WORDS: Record<string, string> = { 话题8位: 'topic8' };", logic)  # 改名前写的 {话题8位} 照样认
         self.assertIn("<DeviceMonitor r={r} range={c.range} now={now} />", self.read("MachineCard.tsx"))
 
     def test_the_agents_md_is_edited_in_place_and_never_overwrites_the_disk(self):
@@ -961,7 +962,9 @@ class AppFeelTest(unittest.TestCase):
         page = (self.WEB_CV / "TopicPage.tsx").read_text(encoding="utf-8")
         self.assertNotIn("setCompact", page)
         self.assertNotIn("onUserScroll", page)
-        self.assertRegex(page, r'lead=\{\s*desktop \? \(\s*<div className="a-ovlead">\s*<TopicOverview topicKey=\{key\} />')
+        # 宽屏是右栏旁的总览卡，768–1023 和手机是手机版总览加进度；两种都是对话最上面的一块，随对话滚走
+        self.assertRegex(page, r'lead=\{\s*desktop && wide \? \(\s*<div className="a-ovlead">\s*<TopicOverview topicKey=\{key\} />')
+        self.assertRegex(page, r'<TopicOverview topicKey=\{key\} mobile />\s*<MobileProgress topicKey=\{key\} />')
 
     def test_a_topic_page_on_a_phone_has_no_tab_bar(self):
         shell = shell_tsx()

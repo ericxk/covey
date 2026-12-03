@@ -597,3 +597,12 @@ test('网页工作台 B4（T1253，用户 12-04 定）：字号收到刻度、�
     }
   }
 });
+
+test('看板首屏不再被字体和额度胶囊挤动（T1253）', () => {
+  const css = read('cv/covey.css');
+  assert.doesNotMatch(css, /font-display:swap/u, '自带字体来得及才用，不在画好以后换字体');
+  assert.equal((css.match(/font-display:optional/gu) ?? []).length, 2);
+  const side = read('cv/Sidebar.tsx');
+  assert.match(side, /const QCAP_KEY = 'side\.qcap';/u);
+  assert.match(side, /\{!capsule && held && !mini \? \(/u, '上次见过胶囊就先按上次那句占着位置');
+});

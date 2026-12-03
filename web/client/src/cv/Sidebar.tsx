@@ -489,12 +489,23 @@ export const SyncDot: React.FC<{ at?: string | null }> = ({ at: given }) => {
 };
 
 /** v42：搜索框下的一行：某个来源额度见底或有号要重新登录；Covey 认 quota_refresh 操作才去取条目；没有就是空串，什么都不画 */
-function useQuotaCapsule(): string {
-  const ops: readonly string[] | undefined = useSettings().data?.data?.ops;
+function useQuotaCapsule(): { capsule: string; held: string } {
+  const settings = useSettings();
+  const ops: readonly string[] | undefined = settings.data?.data?.ops;
   const on: boolean = canDo(ops, 'quota_refresh');
   const q = useQuota(on);
-  return on ? capsuleOf(q.data?.data) : '';
+  const capsule: string = on ? capsuleOf(q.data?.data) : '';
+  // 额度晚到时这一行插在导航上面，把整个侧栏往下推一截（T1253，看板首屏位移）：上次在这台浏览器上见过胶囊，就先按上次那句占着位置（看不见），
+  // 取回来再换成真的；上次没有就照旧不占（多数时候额度没见底，不为它留空）
+  const settled: boolean = (!!settings.data && !on) || q.isFetched || q.isError;
+  const [held] = useState<string>(() => pref(QCAP_KEY, ''));
+  useEffect(() => {
+    if (settled) setPref(QCAP_KEY, capsule);
+  }, [settled, capsule]);
+  return { capsule, held: settled ? '' : held };
 }
+/** 上次见到的额度胶囊那句话（没有是空串），冷启时先按它占位置 */
+const QCAP_KEY = 'side.qcap';
 
 /** v48：侧栏「周期任务」：Covey 认 schedule_save 操作才去取条目，推了而且开着才画 */
 function useSchedulesNav(): boolean {
@@ -569,7 +580,7 @@ const Sidebar: React.FC<{ mini: boolean }> = ({ mini }) => {
   }, [flip]);
   const launchOn: boolean = !!useSettings().data?.data?.launch;
   const upMark: string = useUpgradeMark();
-  const capsule: string = useQuotaCapsule();
+  const { capsule, held } = useQuotaCapsule();
   const schedOn: boolean = useSchedulesNav();
   const { data: tidy } = useTidy();  // 整理专项要你定的建议：算进要你处理（同看板）
   const tidyOn: boolean = !!tidy;
@@ -616,6 +627,9 @@ const Sidebar: React.FC<{ mini: boolean }> = ({ mini }) => {
         </button>
       </div>
       <SideSearch mini={mini} />
+      {!capsule && held && !mini ? (
+        <div className="qcap" aria-hidden="true" style={{ visibility: 'hidden' }}><i /><span>{held}</span><ChevronRight aria-hidden="true" /></div>
+      ) : null}
       {capsule && !mini ? (
         <Link to="/settings/quota" className="qcap" title="账号与额度">
           <i />
