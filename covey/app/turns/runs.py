@@ -789,14 +789,15 @@ class Runs:
     @staticmethod
     def _revisit_note(ctx: BridgeContext, job: ReplyJob, *, system: bool = False) -> str:
         """到点回来看's rule (COVEY_REVISIT=1, a topic that may ask for one: app/panels/revisits.py may_revisit, an ordinary one and with
-        话题优先 on a project's member topic too), '' otherwise and when it is at the system level (``system``: the same
+        话题优先 on a project's member topic too; 条件回看's part where a check would be taken, checks_allowed), '' otherwise and when it is at the system level (``system``: the same
         predicate puts it there, ``_system_notes``)."""
         from covey.app.panels import revisits
 
         topic = job.topic_id or ctx.topic_id
         if system or not revisits.records.enabled() or not revisits.may_revisit(ctx.state_dir, topic, job.chat_id):
             return ""
-        return "\n\n" + revisits.revisit_rule()
+        checks_too = revisits.checks.enabled() and not revisits.checks_allowed(ctx.state_dir, topic, job.chat_id)
+        return "\n\n" + revisits.revisit_rule(checks_too)
 
     def _ask_note(self, ctx: BridgeContext, job: ReplyJob, *, system: bool = False) -> str:
         """话题转交管家's rule (app/butler/butler_asks.py: COVEY_PROJECTS=1 with the butler on, the owner's own turn of a topic

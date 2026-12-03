@@ -703,6 +703,8 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
         for feature in (self.butler, *self.extension_features):
             if hasattr(feature, 'close'):
                 feature.close()
+        if 'revisits' in self.__dict__:  # 条件回看's checks still running (app/panels/revisits.py close).
+            self.revisits.close()
         stop_processes([(sub.stop_label, self.event_procs.get(key)) for key, sub in SUBSCRIPTIONS.items()],
                        self.runtime.log)
         ws_intake.stop()  # The SDK connection of COVEY_EVENT_TRANSPORT=sdk; nothing when this process opened none.

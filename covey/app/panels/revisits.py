@@ -50,15 +50,30 @@ thread, no record, nothing read.
   app/clicks/interaction.py's tool reminder), to say where it stands and end; its 执行过程 gets a line of the Bridge's. Never a
   stop: a turn with real work left finishes it. Only where its revisit would be set (``linger``: the switch on, a topic
   that may ask for one, a turn that delivers its own result) and its Harness takes words mid-turn (``steering``).
+- 条件回看 (core/revisit_checks.py, COVEY_REVISIT_CHECKS, off unless set): a revisit may name a check, one command the Bridge
+  runs every few minutes with no model (``watch``, on this thread's tick: at most WORKERS at once on a small pool, so its
+  marks go through the same record lock as the rest). Taken only for a topic of the owner's private chat that works on this
+  machine (``checks_allowed``): a group's (whose members' turns run as his), a device's or one that keeps off this
+  machine's files gets its revisit with ``note`` instead and is looked at by time. Met, or given up after errors, the
+  record gets ``hit`` and its ``due_at`` becomes now: the turn is queued as at its time (``look``, ``fire``), and its
+  words say what was found (``wake_text``); the minutes asked for are the latest it looks. Its rule is in the turn's
+  rules only where it would be taken (``revisit_rule``). A met or given-up check is not dropped when the owner moves on
+  (``settle``): his turn may not have seen it; its words then say when he was last through the topic (``owner_at``).
+  The Bridge's stop ends the checks still running (``close``, app/unified.py stop_children).
 """
 from __future__ import annotations
 
+import os
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from covey.cards.trace_view import BRIDGE_NOTE
 from covey.core import background
 from covey.core import projects as project_records
+from covey.core import home as homes
+from covey.core import revisit_checks as checks
 from covey.core import revisits as records
 from covey.core import schedules, topic_first, turn_source
 from covey.core.board_read import ended_at, unrun
@@ -67,6 +82,9 @@ from covey.core.checkpoint import read_checkpoint
 from covey.core import gates
 from covey.core.harness import backend_capabilities
 from covey.core.history_storage import append_history
+from covey.core.memory_words import owner_chat
+from covey.core.process import stop_group
+from covey.core.process_env import child_process_env
 from covey.core.jobs import (find_job_record, job_field, job_key, owner_stopped, select_job_records, stopped_by_owner,
                              topic_job_records)
 from covey.core.loops import every
@@ -99,12 +117,54 @@ SCHEDULE_HINT = ("盯到出结果为止的（训练、评测跑完）用 revisit
                  "其余的轮在回复里请主人对管家说。")
 
 
-def revisit_rule() -> str:
+# With 条件回看 on, where a check would be taken (``checks_allowed``): after REVISIT_RULE.
+CHECK_RULE = ("要等的事能用一条命令判断时，revisit 里再写 check，如 "
+              "\"check\":{\"run\":[\"ssh\",\"-o\",\"BatchMode=yes\",\"主机\",\"true\"],\"every\":10}："
+              "Bridge 每 every 分钟（默认 5，最短 1）自己跑一次，不经模型；退出码 0 就马上叫醒你，1 是还没有，"
+              "别的退出码或 30 秒没跑完算出错，连着出错 3 次也叫醒你。要看结果有没有变就加 \"when\":\"changed\"（约下时的结果算看过）。"
+              "run 是参数列表，不经 shell：不写 bash -c、管道、分号、重定向；文件用 [\"test\",\"-e\",路径]，网页用 [\"curl\",\"-fsS\",网址]；"
+              "默认在主目录跑，别处写 \"cwd\":绝对路径。minutes 是兜底：到点还没满足也回来看一次。回复里写清盯的是哪条命令。")
+# A turn of a revisit whose check was met (``wake_text``): what was found, and what to do.
+WAKE_MET = ("[Bridge 叫醒] 你约的条件满足了，提前回来看：{look}\n检查命令：{command}\n它这次的结果：{said}\n"
+            "先看现在的状态，照常回复。还要接着等，就再写 revisit。")
+# A turn of a revisit whose check gave up after errors.
+WAKE_ERROR = ("[Bridge 叫醒] 你约的条件检查出错，已经停了，提前叫醒你：{look}\n检查命令：{command}\n出错：{said}\n"
+              "多半是命令写错了、目录不对或缺权限。还要接着盯，就修好命令重新写 revisit 的 check，或只写 minutes 按时间回看。")
+FALLBACK = "\n你约的条件到这个时间还没满足（查了 {runs} 次，最后一次 {at}：{said}）。"
+NOTE = "\n上一轮写的 check 没有生效（{note}），这次是按时间回来的。"
+OWNER_AT = "\n主人 {at} 在这个话题里亲自推进过一轮，先看这件事是不是已经处理了。"
+
+
+def revisit_rule(checks_too=False) -> str:
     """The rule a turn of a topic that may ask for a revisit carries (app/turns/runs.py _revisit_note): REVISIT_RULE, with
-    SCHEDULE_HINT when a 周期任务 could be asked of the butler instead (COVEY_SCHEDULES on, app/butler/butler_asks.py enabled)."""
+    CHECK_RULE where a check would be taken (``checks_too``: ``checks_allowed`` said yes) and SCHEDULE_HINT when a 周期任务
+    could be asked of the butler instead (COVEY_SCHEDULES on, app/butler/butler_asks.py enabled)."""
     from covey.app.butler import butler_asks
 
-    return REVISIT_RULE + (SCHEDULE_HINT if schedules.enabled() and butler_asks.enabled() else "")
+    return (REVISIT_RULE + (CHECK_RULE if checks_too and checks.enabled() else "")
+            + (SCHEDULE_HINT if schedules.enabled() and butler_asks.enabled() else ""))
+
+
+def checks_allowed(state_dir, topic_id, chat_id) -> str:
+    """'' when a revisit of the topic may have a check (core/revisit_checks.py): 条件回看 on, a topic of the owner's private
+    chat (core/memory_words.py owner_chat: not a group's, whose members' turns run as his) whose topic.json says it works
+    on this machine (an absolute workdir, not a device's ``alias:/path``; not one that keeps off this machine's files,
+    ``origin.local`` false); else why not, in words told to the topic. Never raises."""
+    if not checks.enabled():
+        return "条件回看没开"
+    try:
+        if not chat_id or str(chat_id) != owner_chat(state_dir):
+            return "只有主人私聊里的话题能设"
+        data = load_topic(Path(state_dir), topic_id)
+    except (OSError, ValueError):
+        return "话题记录读不到"
+    origin = data.get("origin") if isinstance(data, dict) else None
+    if isinstance(origin, dict) and origin.get("local") is False:
+        return "不在本机干活的话题不能设"
+    workdir = data.get("workdir") if isinstance(data, dict) else None
+    if not isinstance(workdir, str) or not os.path.isabs(workdir.strip()):
+        return "设备上的话题不能设"
+    return ""
 
 
 def ordinary(state_dir, topic_id, chat_id) -> bool:
@@ -259,6 +319,10 @@ def settle(log, state, record, now=None) -> None:
     want = records.wanted(checkpoint) if status == "done" else None
     now = time.time() if now is None else now
     said, quiet = [], []
+    spec, note = None, ""  # 条件回看: the check asked for, taken (``spec``) or not (``note``, why).
+    if want is not None and "check" in want:
+        refused = want["check"] if isinstance(want["check"], str) else checks_allowed(state, topic, chat)
+        spec, note = (None, refused) if refused else (want["check"], "")
 
     def edit(data):
         mine = revisit_turn and data.get("message") == message
@@ -266,17 +330,27 @@ def settle(log, state, record, now=None) -> None:
             return data or None  # Settled already, replaced or cancelled: not this turn's to change.
         round_ = int(data.get("round") or 0) + 1 if mine else 1
         if want is not None and round_ <= records.MAX_ROUND:
-            said.append(f"revisit set topic={topic[-8:]} minutes={want['minutes']:g} round={round_}")
+            said.append(f"revisit set topic={topic[-8:]} minutes={want['minutes']:g} round={round_}"
+                        + (" check" if spec else "") + (" check refused" if note else ""))
             quiet.extend([True] if mine and records.unchanged(checkpoint) else [])  # The turn ``silent`` kept back.
-            return records.armed(topic, chat, want, by=job_key(message, record.get("job_id")), round_=round_, now=now)
+            # Woken by its check's errors, a check set again waits for ERRORS_MAX of them, not for its first.
+            patient = mine and (data.get("hit") or {}).get("why") == checks.ERROR
+            return records.armed(topic, chat, want, by=job_key(message, record.get("job_id")), round_=round_, now=now,
+                                 check=checks.armed(spec, now, patient=patient) if spec else None, note=note)
         if not mine:
             if data and data.get("state") == records.PENDING and status == "cancelled" and owner_stopped(record):
                 said.append(f"revisit dropped topic={topic[-8:]}: the owner stopped the topic")
                 return None  # He stopped the topic himself: nothing of the Bridge's wakes it (T990).
-            if (data and status == "done" and data.get("state") == records.PENDING and float(data.get("due_at") or 0) <= now
-                    and ended_at(record) > float(data.get("set_at") or 0)):
+            through = (data and status == "done" and data.get("state") == records.PENDING
+                       and ended_at(record) > float(data.get("set_at") or 0))
+            if through and data.get("hit"):
+                # 条件回看: what its check found may be news to the owner's turn; its words say when he was through.
+                return {**data, "owner_at": ended_at(record)}
+            if through and float(data.get("due_at") or 0) <= now:
                 said.append(f"revisit dropped topic={topic[-8:]}: the owner moved on past its time")
                 return None  # Its time passed and the owner has been through the topic himself since: nothing is left to wake.
+            if through and data.get("check"):
+                return {**data, "owner_at": ended_at(record)}  # Its check runs on (it waits on something outside).
             return data or None  # An owner's turn that asked for none: the revisit set before stays (its time is to come).
         said.append(f"revisit ended topic={topic[-8:]} status={status} round={round_ - 1}"
                     + (" (the last one in a row)" if want is not None else ""))
@@ -350,18 +424,44 @@ def board_rows(state_dir, chat_id, clock) -> list:
             continue
         label, title = label_title(state_dir, record["topic_id"], "（话题未知）")
         rows.append({"topic": record["topic_id"], "label": label, "title": title, "at": clock(float(record["due_at"])),
-                     "look": str(record.get("look") or ""), "set_at": record.get("set_at"),
+                     "look": records.shown_look(record), "set_at": record.get("set_at"),
                      "fired": record.get("state") == records.FIRED})
     return rows
 
 
+def wake_text(record) -> str:
+    """What the revisit turn of ``record`` is told: WAKE at its time; with a check, what it found (WAKE_MET, WAKE_ERROR) or,
+    at the time asked for, that it was not met (FALLBACK); with a ``note``, that the check asked for was not taken; with
+    ``owner_at``, when the owner was through the topic since it was set."""
+    look = record.get("look") or "上一轮说要回来看的事"
+    check, hit = record.get("check") or {}, record.get("hit") or {}
+    command = checks.shown(check.get("run"), 200) if check.get("run") else ""
+    if command and hit.get("why") == checks.MET:
+        text = WAKE_MET.format(look=look, command=command, said=hit.get("said") or "（没有输出）")
+    elif command and hit.get("why") == checks.ERROR:
+        text = WAKE_ERROR.format(look=look, command=command, said=hit.get("said") or "（没有说明）")
+    else:
+        text = WAKE.format(look=look)
+        last = check.get("last") or {}
+        if command and int(check.get("runs") or 0) and last.get("at"):
+            text += FALLBACK.format(runs=int(check["runs"]), at=schedules.when(float(last["at"])), said=last.get("said") or "—")
+        elif record.get("note"):
+            text += NOTE.format(note=record["note"])
+    owner_at = record.get("owner_at")
+    if command and isinstance(owner_at, (int, float)) and owner_at > float(record.get("set_at") or 0):
+        text += OWNER_AT.format(at=schedules.when(float(owner_at)))
+    return text
+
+
 class Revisits:
     """The feature object (app/unified.py PARTS ``revisits``): its thread, none with the switch off. ``topics``:
-    app/topics.py Topics (the Harness apps by name)."""
+    app/topics.py Topics (the Harness apps by name). 条件回看's checks run on ``executor`` (WORKERS threads, made when the
+    first is due), each at most once at a time (``in_flight``: its process once started, for ``close``)."""
     name = "revisits"
 
     def __init__(self, runtime, topics) -> None:
         self.runtime, self.topics = runtime, topics
+        self.lock, self.in_flight, self.executor, self.closed = threading.Lock(), {}, None, False
 
     def threads(self):
         return ((self.name, self.run),) if records.enabled() else ()
@@ -382,6 +482,10 @@ class Revisits:
                 if not may_revisit(state, str(record.get("topic_id") or ""), str(record.get("chat_id") or "")):
                     purge(state, record, self.runtime.log)  # A project's topic now: nothing is queued for it.
                     continue
+                if self.watch(ctx, state, record, now):
+                    record = records.read(state, record["topic_id"]) or record  # A check run at once may have been met.
+                    if not record:
+                        continue
                 self.look(state, record, now)
             except Exception as exc:  # noqa: BLE001 - the others are looked at all the same
                 self.runtime.log(f"revisit failed topic={str(record.get('topic_id'))[-8:]}: {type(exc).__name__}")
@@ -402,6 +506,115 @@ class Revisits:
             drop(state, topic, "the owner stopped the topic", self.runtime.log, set_at=record.get("set_at"))
             return  # Its turn ended while no Bridge saw it (``settle`` drops it then): the owner's stop holds all the same.
         self.fire(state, record, now)
+
+    # -- 条件回看 -------------------------------------------------------------------------------------------------------------
+
+    def pool(self):
+        with self.lock:
+            if self.executor is None:
+                self.executor = ThreadPoolExecutor(max_workers=checks.WORKERS, thread_name_prefix="revisit-check")
+            return self.executor
+
+    def watch(self, ctx, state, record, now) -> bool:
+        """The record's check handed to the pool when its time has come (``watching``, its ``next_at``) and it is not
+        running already: whether it was."""
+        if self.closed or not checks.enabled() or not records.watching(record):
+            return False
+        if float(record["check"].get("next_at") or 0) > now:
+            return False
+        key = (record["topic_id"], record.get("set_at"))
+        with self.lock:
+            if key in self.in_flight:
+                return False
+            self.in_flight[key] = None
+        try:
+            self.pool().submit(self.check_one, ctx, state, record, key, now)
+        except RuntimeError:  # The pool is shut down: the Bridge stops.
+            with self.lock:
+                self.in_flight.pop(key, None)
+            return False
+        return True
+
+    def check_one(self, ctx, state, record, key, now) -> None:
+        """One run of the record's check, and what it found written (``found``). Never raises."""
+        topic, chat = record["topic_id"], str(record.get("chat_id") or "")
+        try:
+            refused = checks_allowed(state, topic, chat)
+            if refused:
+                self.refuse(state, record, refused)
+                return
+            data = load_topic(state, topic)
+            check = record["check"]
+            env, home = self.check_env(ctx, data, topic)
+            result = checks.run(check["run"], cwd=check.get("cwd") or home, env=env,
+                                started=lambda process: self.started(key, process))
+            if not self.closed:  # Stopped by the Bridge's stop: not the check's error.
+                self.found(state, record, result, now)
+        except Exception as exc:  # noqa: BLE001 - the next tick tries again
+            self.runtime.log(f"revisit check failed topic={topic[-8:]}: {type(exc).__name__}")
+        finally:
+            with self.lock:
+                self.in_flight.pop(key, None)
+
+    def started(self, key, process) -> None:
+        with self.lock:
+            if key in self.in_flight:
+                self.in_flight[key] = process
+        if self.closed:
+            stop_group(process, grace=1)
+
+    @staticmethod
+    def check_env(ctx, data, topic) -> tuple:
+        """(the environment of a topic's check, its home): what the topic's own commands get (core/process_env.py
+        child_process_env, core/home.py env: ``COVEY_HOME``, ``COVEY_TOPIC``, ``COVEY_STATE``, ``<数据根>/bin`` first on
+        ``PATH``), so a command that worked in its turn works here."""
+        home = homes.started_in(data) or homes.pinned(data) or str(homes.service(ctx))
+        env = child_process_env(Path(home))
+        first = str(homes.bin_dir())
+        rest = [part for part in env.get("PATH", "").split(os.pathsep) if part and part != first]
+        env.update({"COVEY_HOME": home, "COVEY_TOPIC": str(topic), "COVEY_STATE": str(ctx.state_dir),
+                    "PATH": os.pathsep.join([first, *rest])})
+        return env, home
+
+    def found(self, state, record, result, now) -> None:
+        """A run's ``result`` written to the record it was of (the same ``set_at``, still watched): met, or given up after
+        errors, it gets ``hit`` and is due now."""
+        said = []
+
+        def edit(data):
+            if not data or data.get("set_at") != record.get("set_at") or not records.watching(data):
+                return data or None  # Replaced, cancelled or fired meanwhile.
+            check, found, words = checks.judge(data["check"], result, now)
+            data = {**data, "check": check}
+            if found in (checks.MET, checks.ERROR):
+                data["hit"] = {"at": now, "why": found, "said": words}
+                data["due_at"] = min(float(data.get("due_at") or now), now)
+                said.append(f"revisit check {found} topic={record['topic_id'][-8:]} runs={check['runs']}")
+            return data
+        records.change(state, record["topic_id"], edit)
+        for line in said:
+            self.runtime.log(line)
+
+    def refuse(self, state, record, why) -> None:
+        """The record's check taken away (the topic may not have one now: ``checks_allowed``): it is looked at by time."""
+        def edit(data):
+            if not data or data.get("set_at") != record.get("set_at") or not records.watching(data):
+                return data or None
+            data = {key: value for key, value in data.items() if key != "check"}
+            return {**data, "note": why}
+        records.change(state, record["topic_id"], edit)
+        self.runtime.log(f"revisit check refused topic={record['topic_id'][-8:]}: {why}")
+
+    def close(self) -> None:
+        """The Bridge stops (app/unified.py stop_children): no check starts, and the ones running are stopped (not written)."""
+        with self.lock:
+            self.closed = True
+            running = [process for process in self.in_flight.values() if process is not None]
+            executor = self.executor
+        for process in running:
+            stop_group(process, grace=1)
+        if executor is not None:
+            executor.shutdown(wait=False, cancel_futures=True)
 
     def busy(self, state, topic, chat) -> bool:
         """Whether the topic has a turn queued, running or waiting for the owner: the revisit waits for it."""
@@ -454,7 +667,7 @@ class Revisits:
         ctx = app.submission.event_context(app.harness.context, {"chat_id": chat, "message_id": message})
         if ctx.topic_id != topic:
             return False
-        text = WAKE.format(look=record.get("look") or "上一轮说要回来看的事")
+        text = wake_text(record)
         if int(record.get("round") or 0) >= records.MAX_ROUND:
             text += LAST.format(n=records.MAX_ROUND)  # Its own revisit would make one past MAX_ROUND (``settle``).
         append_history(ctx.history_path, "user", text, {"message_id": message})

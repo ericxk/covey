@@ -7,7 +7,11 @@ queued), ``due_at``, ``minutes``, ``look`` (what the turn is to look at), ``set_
 turn that asked for it), ``round`` (1 for one an owner's turn asked for, one more for each revisit turn that asked for
 the next), ``tries`` and, once fired, ``message`` (the revisit turn's message id, ``message_id``) and ``fired_at``. A
 newer request replaces the older one; the owner's 取消 on the 看板 removes it. Off, nothing reads or writes the folder.
-Standard library only.
+
+With 条件回看 on (core/revisit_checks.py) a record may also have ``check`` (the command the Bridge runs until it is met, its
+runs and baseline) or ``note`` (why the one its turn asked for was not taken), and once the check is met or gave up,
+``hit`` ({at, why: met or error, said}: its ``due_at`` is then that time); ``owner_at`` is when an owner's turn of the topic
+ended since it was set. Standard library and core only.
 """
 from __future__ import annotations
 
@@ -15,6 +19,7 @@ import time
 from pathlib import Path
 
 from covey.core import file_cache
+from covey.core import revisit_checks as checks
 from covey.core.process_env import env_flag
 from covey.core.locks import resource_lock
 from covey.core.state import read_object, write_json
@@ -52,7 +57,8 @@ def is_revisit(message) -> bool:
 
 def wanted(checkpoint) -> dict | None:
     """The checkpoint's ``revisit`` as {minutes, look}: minutes a number (or its digits), kept within MIN_MINUTES and
-    MAX_MINUTES; look its words on one line, at most LOOK_CHARS. None without one, or with no number of minutes."""
+    MAX_MINUTES; look its words on one line, at most LOOK_CHARS. None without one, or with no number of minutes. With
+    条件回看 on and a ``check`` in it, also ``check``: core/revisit_checks.py parse's (a dict, or a str saying what is wrong)."""
     raw = checkpoint.get("revisit") if isinstance(checkpoint, dict) else None
     if not isinstance(raw, dict) or isinstance(raw.get("minutes"), bool):
         return None
@@ -63,7 +69,10 @@ def wanted(checkpoint) -> dict | None:
     if minutes != minutes:  # NaN
         return None
     look = " ".join(str(raw.get("look") or "").split())[:LOOK_CHARS]
-    return {"minutes": min(max(minutes, MIN_MINUTES), MAX_MINUTES), "look": look}
+    found = {"minutes": min(max(minutes, MIN_MINUTES), MAX_MINUTES), "look": look}
+    if raw.get("check") is not None and checks.enabled():
+        found["check"] = checks.parse(raw["check"])
+    return found
 
 
 def unchanged(checkpoint) -> bool:
@@ -104,12 +113,47 @@ def change(state_dir, topic_id, edit):
         return new
 
 
-def armed(topic_id, chat_id, want, *, by, round_, now=None) -> dict:
-    """The record of a revisit of ``topic_id`` ``want['minutes']`` from ``now``, asked for by the turn ``by``."""
+def armed(topic_id, chat_id, want, *, by, round_, now=None, check=None, note="") -> dict:
+    """The record of a revisit of ``topic_id`` ``want['minutes']`` from ``now``, asked for by the turn ``by``; with
+    ``check`` (core/revisit_checks.py armed) the command run until then, with ``note`` why the one asked for was not taken."""
     now = time.time() if now is None else now
-    return {"topic_id": topic_id, "chat_id": chat_id, "state": PENDING, "due_at": now + want["minutes"] * 60,
-            "minutes": want["minutes"], "look": want["look"], "set_at": now, "set_by": by, "round": int(round_),
-            "tries": 0}
+    record = {"topic_id": topic_id, "chat_id": chat_id, "state": PENDING, "due_at": now + want["minutes"] * 60,
+              "minutes": want["minutes"], "look": want["look"], "set_at": now, "set_by": by, "round": int(round_),
+              "tries": 0}
+    if check:
+        record["check"] = check
+    if note:
+        record["note"] = str(note)
+    return record
+
+
+def watching(record) -> bool:
+    """Whether the record's check is still to be run: it has one, it is pending and neither met nor given up."""
+    check = record.get("check") if isinstance(record, dict) else None
+    return (isinstance(check, dict) and bool(check.get("run")) and record.get("state") == PENDING
+            and not record.get("hit"))
+
+
+SHOWN_LOOK = 120  # Of the look, where a check's words follow it (the page cuts a row's words at 200).
+
+
+def shown_look(record) -> str:
+    """The record's look as the 看板 and the page show it: with a check, what runs and how often, or what became of it;
+    with a ``note``, that the check asked for was not taken."""
+    look = " ".join(str(record.get("look") or "").split())
+    check, hit, note = record.get("check"), record.get("hit") or {}, str(record.get("note") or "")
+    if isinstance(check, dict) and check.get("run"):
+        look = look[:SHOWN_LOOK]
+        if hit.get("why") == checks.MET:
+            tail = "条件已满足"
+        elif hit.get("why") == checks.ERROR:
+            tail = "条件检查出错已停"
+        else:
+            tail = f"条件满足就提前：每 {check.get('every')} 分钟跑 {checks.shown(check['run'], 60)}"
+        return f"{look}（{tail}）" if look else tail
+    if note:
+        return f"{look[:SHOWN_LOOK]}（条件没生效：{note[:40]}）" if look else f"条件没生效：{note[:40]}"
+    return look
 
 
 def cancel(state_dir, topic_id, set_at) -> bool:
