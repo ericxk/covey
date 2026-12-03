@@ -18,6 +18,7 @@ from covey.core.steer import SteerRefused
 from covey.app.turns.detached import update_queued
 
 STEER_CLOSED = "任务已结束，不能再补充"
+STEER_AGAIN = "这条补充已经送进这一轮（{stage}），不用再提交；卡片没刷新时，退出话题再进来就能看到回执。"
 
 
 class SteerForms:
@@ -144,6 +145,7 @@ class SteerForms:
         later = []  # The task card's note of the supplement, after the form shows its receipt (S37: 0.35 s).
         saved = read_delivery(path)
         saved = reconcile(path, saved) if saved else None
+        again = saved is not None and saved.get("status") != "refused"  # Sent by an earlier submit of this form.
         text = str(fields.get("supplement") or "").strip()
         if saved is None or saved.get("status") == "refused":
             job, stage = self.steer_target(ctx, chat, raw.get("job_id"))
@@ -174,6 +176,12 @@ class SteerForms:
         if not self.cards.repaint_browse_card(ctx, chat, mid, source, receipt_card(saved)):
             self.messenger.reply(ctx, chat, f"补充任务 #{saved['job_id']}：{stage_line(saved)}。",
                                  self.voice.key("steer", delivery_id), voice=self.voice)
+        elif again:
+            # Submitted again: the owner's client still shows the form, not the receipt CardKit took (a phone kept it
+            # for 40 s and two more submits, while the supplement was already in). A line in the thread reaches them
+            # where the card did not; once per form.
+            self.messenger.reply(ctx, chat, worded(STEER_AGAIN.format(stage=stage_line(saved)), traits(ctx.topic_id, chat)),
+                                 self.voice.key("steer-again", delivery_id), voice=self.voice)
         for note in later:
             try:
                 note()

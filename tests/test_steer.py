@@ -421,6 +421,30 @@ class FormSteerTest(TopicFixture, unittest.TestCase):
         self.submit("e3")  # A repeated callback shows the receipt and never resends.
         self.assertEqual(self.control.steer.call_count, 2)
 
+    def test_a_form_submitted_again_says_once_in_the_thread_that_it_went_in(self):
+        # 2026-12-03: a phone kept showing the filled form for 40 s after its receipt was drawn, and the owner submitted
+        # it twice more while the supplement was already in. A repeat sends nothing again and says so in the thread.
+        self.control.steer.side_effect = None
+        self.app.messenger.reply = mock.Mock(return_value=True)
+        self.submit("e1")
+        self.assertEqual(self.status(), "sent")
+        self.app.messenger.reply.assert_not_called()  # The first submit shows its receipt alone.
+        self.submit("e2")
+        self.submit("e3")
+        self.assertEqual(self.control.steer.call_count, 1)
+        self.assertIn("已补充到这一轮", text_of(self.app.messenger.publish_card.call_args.args[3]))
+        texts = [c.args[2] for c in self.app.messenger.reply.call_args_list]
+        self.assertTrue(texts and all("已经送进这一轮" in t and "不用再提交" in t for t in texts), texts)
+        # One key for the form: Feishu sends the line once however often it is submitted.
+        self.assertEqual(len({c.args[3] for c in self.app.messenger.reply.call_args_list}), 1)
+
+    def test_a_refused_supplement_submitted_again_says_nothing_extra(self):
+        self.app.messenger.reply = mock.Mock(return_value=True)
+        self.submit("e1")
+        self.submit("e2")  # Refused first, then delivered: an ordinary first delivery.
+        self.assertEqual(self.status(), "sent")
+        self.app.messenger.reply.assert_not_called()
+
     def test_a_runner_opens_the_form_before_its_backend_starts(self):
         # The task card exists before the runner's job has started: 补充 must not say the task ended.
         self.job.execution_started = False

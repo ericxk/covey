@@ -18,6 +18,7 @@ from covey.app.project import dispatch_cards
 from covey.app.binding import JOB_STARTING, STALE_CARD, stale_job_card
 from covey.app.card_actions import action_value, card_object, click_kind, moved_card_text, tell_stale, ACTIONS
 from covey.cards.launch_config import SUBMIT_PREFIX
+from covey.cards.steer_receipts import CHECK_KIND, INTERRUPT_KIND, WITHDRAW_KIND
 from covey.core import inbound_ledger, job_archive, timing
 from covey.core.harness import BridgeContext
 from covey.core.jobs import JOB_STOP_ACTION_KIND, harness_of
@@ -30,6 +31,9 @@ from covey.feishu.events import with_parent
 from covey.feishu.message_parts import collect_message_parts
 
 STOP_KINDS = (JOB_STOP_ACTION_KIND, dispatch_cards.STOP_KIND)  # The clicks that stop a task (job_route's live_route).
+# The clicks job_route sends by live_route: a stop, and the 补充 form and its receipt's buttons, whose first submit once
+# waited 3 s on that listing while the form looked untouched (重新排队 starts a task: the record decides).
+LIVE_KINDS = STOP_KINDS + ('bridge_steer', CHECK_KIND, WITHDRAW_KIND, INTERRUPT_KIND)
 
 # One empty marker per owner message (and bot menu click) taken in; maintenance drops those a week old.
 INBOUND_DIR = 'inbound-messages'
@@ -281,8 +285,8 @@ class CardRouting:
         return 'handled'
 
     def live_route(self, app, target, event, raw):
-        """A stop (STOP_KINDS) of a job registered in this process (a task runner's own job, or one the Bridge runs itself): its Harness is the
-        job's own (``harness_of``, as app/turns/job_dispatch.py chooses it), so its record is not read. That read lists the whole jobs/
+        """A stop or a 补充 click (LIVE_KINDS) on a job registered in this process (a task runner's own job, or one the
+        Bridge runs itself): its Harness is the job's own (``harness_of``, as app/turns/job_dispatch.py chooses it), so its record is not read. That read lists the whole jobs/
         directory once a minute (core/store.py LIST_SECONDS): 4.1-5.9 s on the network disk, and a task runner's first one comes
         30-60 s after its start, so a stop clicked on any task running a minute or more stopped it only then (T1130). None for any
         other click, or a job not registered here or of another topic: the record decides, as before."""
@@ -338,7 +342,7 @@ class CardRouting:
         job_id = raw.get('job_id')
         if not job_id or not target.topic_id:
             return app, target
-        live = self.live_route(app, target, event, raw) if raw.get('kind') in STOP_KINDS else None
+        live = self.live_route(app, target, event, raw) if raw.get('kind') in LIVE_KINDS else None
         if live is not None:
             return live
         try:

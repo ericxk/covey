@@ -364,5 +364,23 @@ class StopRouteTest(unittest.TestCase):
             store.assert_called_once()
 
 
+    def test_a_supplement_click_on_a_registered_task_reads_no_record_and_requeue_still_does(self):
+        # 2026-12-03: a 补充 form's first submit waited 3 s in its task runner on that listing (scan=jobs:2989) while
+        # the form looked untouched. Its form, receipt buttons and the task card's 补充 now route as a stop does.
+        from covey.cards.steer_receipts import CHECK_KIND, INTERRUPT_KIND, REQUEUE_KIND, WITHDRAW_KIND
+        job = SimpleNamespace(harness_id="maso", topic_id="t1", chat_id="oc_chat")
+        target = SimpleNamespace(topic_id="t1", state_dir=Path("/nonexistent"))
+        event = {"chat_id": "oc_chat", "message_id": "om_form"}
+        for kind in ("bridge_steer", CHECK_KIND, WITHDRAW_KIND, INTERRUPT_KIND):
+            cls, routing, own, now = self.routing(job)
+            with mock.patch("covey.app.clicks.card_routing.directory_store", side_effect=AssertionError("read jobs/")):
+                self.assertEqual(cls.job_route(routing, own, target, event, {"kind": kind, "job_id": "9"}), (own, target))
+        cls, routing, own, now = self.routing(job)
+        with mock.patch("covey.app.clicks.card_routing.directory_store") as store:
+            store.return_value.query.return_value = iter(())
+            self.assertEqual(cls.job_route(routing, now, target, event, {"kind": REQUEUE_KIND, "job_id": "9"}), (now, target))
+        store.assert_called_once()  # 重新排队 starts a task: the record decides, as before.
+
+
 if __name__ == "__main__":
     unittest.main()
