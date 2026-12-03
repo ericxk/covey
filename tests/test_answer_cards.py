@@ -1029,6 +1029,21 @@ class RedeliveryTest(Case):
         saved = read_object(answer_cards.record_path(self.state, self.key))
         self.assertEqual([entry["where"] for entry in saved["cards"]], ["answer"])  # Kept for the upload.
 
+    def test_with_the_reply_document_on_a_long_answer_goes_again_with_the_same_document(self):
+        # 全文文档 (app/turns/reply_docs.py): the card keeps the conclusion and the link; a redelivery sends the card
+        # as kept, the document made once (rule 5: only saved words, nothing drawn anew).
+        from covey.app.turns import reply_docs
+        long = "## 结论\n按 C 做：预热池加排队时长双指标，晚高峰不再排队。\n\n## 细节\n" + "压测记录。" * 800
+        made = mock.Mock(return_value=("https://x/docx/doc1", False))
+        with mock.patch.dict("os.environ", {"COVEY_REPLY_DOC": "1"}), mock.patch.object(reply_docs, "document", made):
+            first = self.first(long)
+            words = json.dumps(first[2], ensure_ascii=False)
+            self.assertIn("https://x/docx/doc1", words)
+            self.assertIn("按 C 做：预热池", words)
+            self.assertNotIn("压测记录", words)
+            self.same(first, self.again())
+        self.assertEqual(made.call_count, 1)
+
     def test_the_butlers_answer_goes_again_to_the_top_level_with_its_you_asked_block(self):
         from covey.core import placement
         top = SimpleNamespace(row=SimpleNamespace(answer=placement.TOP, answer_head=False, plain=False))

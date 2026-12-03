@@ -66,6 +66,7 @@ Covey 里每个概念只有一个中文名和一个英文名。界面、提示�
 | 在跑的一轮里追加的话 | 补充 | supplement（代码 steer） | — | 不变。 |
 | 管家同时在做的几件事 | 同时在做的事（界面：“还有 N 件事在做”） | track | 路、多路、一路 | 代码保留 track，只在内部用。这个功能（开关 `COVEY_BUTLER_TRACKS`）在文档里叫“同时做几件事”。 |
 | 话题写好、用户在卡上确认后以用户身份发给别人的一条飞书消息 | 代发（卡：代发草稿） | owner send（检查点字段 send_as_owner） | — | 和代答共用发送器；代答是替用户回白名单里的人，代发是话题主动发。 |
+| 长回答整段放进的飞书云文档，卡上只留结论、要用户定的和一行链接 | 全文文档 | reply document（`app/turns/reply_docs.py`） | — | 部署开了 `COVEY_REPLY_DOC` 才有，默认关：卡上照旧整段回答。 |
 | 产品 | Covey | Covey | — | |
 | 跑在开发机上的服务进程 | Bridge | Bridge | — | 只在内部、日志和文档里用。 |
 | 任务进程写下的记录、执行过程和检查点，经本机的 socket 直接交给 Bridge 的内存，网页和看板不再从网络盘读回来 | 本机实时通道 | live channel（`core/live_channel.py`） | — | `COVEY_LIVE_CHANNEL=1`，要先设本机运行锁；诊断里这样写。见[本机运行锁 · 本机实时通道](runtime-locks.md#本机实时通道)。 |

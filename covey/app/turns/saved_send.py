@@ -28,7 +28,7 @@ import json
 from pathlib import Path
 
 from covey.core.rich_md import card_markdown, rich
-from covey.app.turns import answer_cards
+from covey.app.turns import answer_cards, reply_docs
 from covey.app.access import Access
 from covey.app.artifacts import answer_files
 from covey.cards.answer_card import tail as answer_tail, topic_head
@@ -105,6 +105,9 @@ def plan(ctx, job_id, status, reply, text, *, key, file, top, tail, head, bare, 
         small = (banded(answer_tail_card([*head, *tail], f"{label} · 产物与详情", TOP_FILE_LEAD if top else TAIL_LEAD,
                                          words=True)) if tail else None)
         return signed(Outgoing(key, top, True, None, small, files, upload_status), authorized)
+    # 全文文档 (COVEY_REPLY_DOC, off unset): a long reply's card keeps its conclusion and a link to the whole of it.
+    text = reply_docs.shown(ctx.state_dir, getattr(ctx, "profile", None), text, chat_id=chat_id,
+                            title=reply_docs.title_of(label, text), log=log)
     built = answer_cards.saved_answer_card(ctx, job_id, status, reply, text, tail, head, bare=bare)
     built = linked(ctx, chat_id, built)
     if fits(built):
