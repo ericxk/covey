@@ -34,7 +34,7 @@
 | 撤回与编辑 | `COVEY_SOURCE_WATCH`（默认开） | 撤回一条已变成任务的消息，任务跟着停；编辑后任务收到改后的内容 | `COVEY_SOURCE_WATCH=0` |
 | [任务在跑时发的话补充给它](usage.md#追问排队与并行) | `COVEY_TOPIC_STEER`（默认开） | 话题里任务在跑时发一句，那张卡变成回执“已补充到 #N，不另开一轮”，你那句话上加一个 ✅ 表情（DONE），不再排成下一轮 | `COVEY_TOPIC_STEER=0`（照旧排成下一轮） |
 | [追问只发答案卡](usage.md#追问排队与并行) | `COVEY_QUICK_ANSWER_SECONDS`（默认 10） | 话题里追问一句、它不用工具几秒内就答完时，串里只有答案卡，没有任务卡 | `COVEY_QUICK_ANSWER_SECONDS=0`（每轮先出任务卡） |
-| [直答话题](usage.md#直答话题) | `COVEY_AGENT_COMMAND`（默认开） | 发 `/agent 要做的事` 单开一个话题：不经管家、不出启动卡和任务卡，你那句话上只有表情（OnIt，做完 DONE，没做完 CrossMark），答案直接回在它下面的话题串里 | `COVEY_AGENT_COMMAND=0`（`/agent …` 照旧是普通消息） |
+| [直答话题](usage.md#直答话题) | `COVEY_AGENT_COMMAND=1`（默认关） | 在机器人所在的会话里发 `/agent 要做的事` 单开一个话题：不经管家、不出启动卡和任务卡，你那句话上只有表情（OnIt，做完 DONE，没做完 CrossMark），答案直接回在它下面的话题串里。扩展以你本人身份在任意会话收 `/agent` 时不要再开它，否则同一句话会被接两次 | 不设或 `0` |
 | [夜里不打扰](usage.md#早晚汇总) | `COVEY_QUIET_HOURS`（没设时按早晚汇总的时间，默认就是 21:30 到 09:30；汇总只有一个时间或关了时没有） | 夜里不严重的机器告警、账号与额度的提醒、定时自动升级升完的那句话攒到早上再发（整理专项的提议卡当场发，只有旧版本夜里扣下的早上补发） | `COVEY_QUIET_HOURS=off` |
 | [连着做完的回带合成一条](butler.md#结论回到顶层) | `COVEY_RELAY_MERGE_SECONDS`（默认 20，要管家开着） | 别的话题还在做时，“完成”的回带等 20 秒，这期间做完的合成一张「N 个话题做完了」 | `COVEY_RELAY_MERGE_SECONDS=0`（每条马上发） |
 | [自动补齐飞书应用](feishu-app.md#自动补齐飞书应用) | `COVEY_APP_CHECK`（默认开） | 应用缺权限、事件或菜单时私聊出现「飞书应用待补」卡 | `COVEY_APP_CHECK=0` |
@@ -218,7 +218,7 @@
 | [欢迎卡](usage.md#第一次使用) | 默认开；`COVEY_WELCOME=0` 关 | 启动时欢迎卡还没发出才有 `welcome` 后台线程，发出后它不再做事 |
 | [限流和临时故障后自动继续](reference.md#自动重试) | 默认开；`COVEY_AUTO_RETRY_LONG=0` 关 | 不多线程；任务记录多 `auto_retry_reset_at`、`auto_retry_progress`、`auto_retry_idle`、`auto_fault`、`auto_idle` |
 | [几个话题同因停下的合并提示](reference.md#自动重试) | 默认开；`COVEY_LIMIT_NOTICE=0` 关 | 不多线程；Bridge 的 outbox 循环里每 20 秒看一眼；`limit-notices/` 记录 |
-| [直答话题](usage.md#直答话题) | 默认开；`COVEY_AGENT_COMMAND=0` 关 | 不多线程；顶层的 `/agent …` 开一个直答话题（`topic.json` 的 `answer_only`），它的话题串里认 `/stop` |
+| [直答话题](usage.md#直答话题) | `COVEY_AGENT_COMMAND=1` 开（默认关） | 不多线程；顶层的 `/agent …` 开一个直答话题（`topic.json` 的 `answer_only`），它的话题串里认 `/stop` |
 | [别人私聊时回一句](usage.md#基本概念) | 默认开；`COVEY_STRANGER_REPLY=0` 关 | 不多线程；别人私聊机器人时每人每天回一句纯文本，记在 `stranger-replies/` |
 | [群里被 @ 时带上前面的聊天](reference.md#群聊) | 默认开；`COVEY_GROUP_CONTEXT=0` 关 | 不多线程；新话题的第一条群消息交给模型前读一次飞书（限时 10 秒，失败只记日志），读到的拼进交给模型的话，不进历史和记忆 |
 | [内存看门狗](operations.md#内存看门狗) | `bin/covey_memguard.py enable` | 独立进程；`memguard` 后台线程转发告警 |
@@ -585,7 +585,7 @@ covey device job stop gpu1 job-0123456789                      # 停整个进程
 | `COVEY_QUIET_HOURS` | `core/quiet_hours.py`（`window`、`quiet`：`app/nodes/node_alerts.py` 的 `deliver_all` 夜里不发不严重的告警，`app/panels/quota_notice.py`、`app/panels/quota_return.py` 夜里不发额度的提醒，`app/panels/auto_upgrade.py` 的 `tell` 夜里不说升级结果，`app/project/tidy_proposals.py` 的 `release` 早上补发旧版本夜里扣下的提议卡；新的提议卡不看它） | 空：按 `COVEY_DIGEST_TIMES` 从最后一个时间到第一个时间（默认的 `09:30,21:30` 是 21:30 到 09:30；只有一个时间或汇总关了时没有夜里）；`HH:MM-HH:MM` 设定时段（Asia/Shanghai，含开始、不含结束）；`off` 或 `0`（或写错）：没有，每张卡马上发（以前的做法） | 否 |
 | `COVEY_RELAY_MERGE_SECONDS` | `app/butler/relay_send.py`（`merge_seconds`、`send_merged`；`app/butler/butler_relay.py` 的 `relay` 只对“完成”的回带用它） | 20：“完成”的回带发出时聊天里还有别的话题的任务在跑、在排队，或已有回带在等，就等这么多秒，期间等着的合成一条「N 个话题做完了」；没有别的在做时照旧马上发。`0`：关，每条马上发（以前的做法）；0 到 45 以外和非整数按 20 | 否 |
 | `COVEY_QUICK_ASK` | `app/steer/quick_ask.py`（`enabled`：`QuickAsk.take`，`app/app.py` 的 `handle_event` 在写话题记录、排队之前调；要 `COVEY_COLLAB=1`） | 开（不设）：话题在跑一轮（已跑满 60 秒）时，用户在它的话题串里发的一句只问进度、现状、结论的话（`core/quick_ask.py` 的 `status_query`：40 字以内、只有一个分句、带“进度”“还要多久”“结论是什么”这类词、不带改、加、删、停、继续、部署这类要它改做什么的词，拿不准一律不算），由一次只读咨询先答在话题串里（“只读快查”卡），不打断在跑的任务、也不把这句话交给它；卡上「交给它补充」再照原样交给它；没答上或卡没发出去时自动照原样交给它。`0`、`off`、`false`、`no`，或协作没开：和原来一样作为补充交给在跑的任务。见[架构 · 忙时快问](architecture.md#忙时快问) | 否 |
-| `COVEY_AGENT_COMMAND` | `core/agent_command.py`（`enabled`：`app/clicks/agent_command.py` 的 `AgentCommand.take` 只在开着时把顶层的 `/agent …` 开成直答话题） | 开：`/agent 要做的事` 开一个直答话题（[使用指南 · 直答话题](usage.md#直答话题)）；`0`、`off`、`false`、`no` 关：`/agent …` 和别的消息一样交给管家或开普通话题。关掉前开的直答话题照旧安静（它的 `topic.json` 记着），话题串里的 `/stop` 照常 | 否 |
+| `COVEY_AGENT_COMMAND` | `core/agent_command.py`（`enabled`：`app/clicks/agent_command.py` 的 `AgentCommand.take` 只在开着时把顶层的 `/agent …` 开成直答话题） | 关：`/agent …` 和别的消息一样交给管家或开普通话题；`1`（`0`、`off`、`false`、`no` 以外的值）开：机器人所在会话里的 `/agent 要做的事` 开一个直答话题（[使用指南 · 直答话题](usage.md#直答话题)）。关掉前开的直答话题照旧安静（它的 `topic.json` 记着），话题串里的 `/stop` 照常 | 否 |
 | `COVEY_QUICK_ANSWER_SECONDS` | `app/submission.py`（`quick_seconds`、`quick_hold`：话题里的追问先不发任务卡，存进任务的 `card_after`；`app/clicks/cards.py` 的 `Cards.reveal` 到点或第一步时发卡，`app/turns/worker.py` 答完时只发答案卡） | 10：话题里的追问（飞书话题串里或网页上说的）最多这么多秒不发任务卡，期间有了第一步（工具调用、进展说明、子任务）或问问题就发；这几秒内只答了话的只发答案卡，见[卡片 · 追问只发答案卡](cards.md#追问只发答案卡)。`0`：关，每轮先出任务卡（以前的做法）；0 到 120 以外和非整数按 10 | 否 |
 | `COVEY_TOPIC_STEER` | `core/deliveries.py`（`topic_steer`：`app/submission.py` 的 `steers_on_arrival` 据此决定话题里的消息进不进在跑的任务，`app/turns/detached.py` 据此在任务进程结束后、Bridge 启动时把没读到的补成新一轮） | 开：话题里任务在跑时发来的消息自动补充给那个任务（和点排队卡上的「现在补给 #N」一样，只送一次），没发出就照旧排成下一轮，确定模型没读到的自动排成新一轮，见[架构 · 补充投递](architecture.md#补充投递)；`0` 关：和原来一样排成下一轮，要补充时点排队卡上的按钮 | 否 |
 | `COVEY_BUTLER_TRACKS`（旧名 COVEY_MAIN_TRACKS、LARK_BRIDGE_MAIN_TRACKS） | `core/butler_tracks.py`（`enabled`；`core/butler.py` 的 `is_butler_topic` 据此把槽 1 到 4 的话题也算管家；`app/butler/butler_tracks.py` 的 `Tracks.enabled` 再加上管家允许、模式是管家 才分流） | 空：开[同时做几件事](butler.md#同时做几件事)：家族里有任务在做时，用户的下一句先按规则（`core/track_route.py`）和小模型分流，并进某件在做的事、停止或新开一件（槽 1 到 4）；`0`、`off`、`false`、`no` 关：消息的走法和没有这个功能时一样 | 否 |

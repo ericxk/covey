@@ -44,9 +44,10 @@ class WordsTest(unittest.TestCase):
                                                     {"tag": "img", "image_key": "img_1"}]]})
         self.assertEqual(agent_command.without_command("看下 /agents"), "看下 /agents")
 
-    def test_the_switch_is_on_unless_turned_off(self):
-        self.assertTrue(agent_command.enabled({}))
+    def test_the_switch_is_off_unless_turned_on(self):
+        self.assertFalse(agent_command.enabled({}))
         self.assertFalse(agent_command.enabled({agent_command.SWITCH: "0"}))
+        self.assertTrue(agent_command.enabled({agent_command.SWITCH: "1"}))
 
     def test_stops_said_in_the_thread(self):
         for text in ("/stop", "/停止", "/停", "停", "停下。", "stop"):
@@ -180,6 +181,12 @@ class PlainPlanTest(unittest.TestCase):
 
 
 class OpenCase(UnifiedCase):
+    def setUp(self):
+        super().setUp()
+        switch = mock.patch.dict(os.environ, {agent_command.SWITCH: "1"})
+        switch.start()
+        self.addCleanup(switch.stop)
+
     def send(self, mid, content, **fields):
         """The owner's message ``mid`` through the Bridge, message details from the event alone."""
         real = enrich_incoming_event
@@ -241,6 +248,7 @@ class OpenTest(OpenCase):
     def test_with_the_switch_off_or_another_word_it_is_an_ordinary_message(self):
         with mock.patch.dict(os.environ, {agent_command.SWITCH: "0"}):
             self.send("om_o1", "/agent 看下日志")
+        self.assertFalse(agent_command.enabled({}))  # Unset is off too.
         self.send("om_o2", "/agents 看下日志")
         for mid in ("om_o1", "om_o2"):
             self.assertFalse(agent_command.answer_only(self.ctx.state_dir, self.topic_of(mid)))

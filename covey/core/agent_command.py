@@ -5,8 +5,9 @@ A 直答话题 has no launch card, no task card and nothing relayed: the message
 DONE or CrossMark) and the answer is a plain Markdown message in its thread (core/placement.py ANSWER_ROLE). A message in
 its thread goes on with the same topic, as quietly. The Bridge's side is app/clicks/agent_command.py.
 
-- ``enabled``: COVEY_AGENT_COMMAND, on unless 0/off/false/no; off, ``/agent …`` is an ordinary message as before. A topic
-  marked before keeps its way whatever the switch says (its topic.json says it).
+- ``enabled``: COVEY_AGENT_COMMAND, off unless set (1); off, ``/agent …`` is an ordinary message as before. A topic
+  marked before keeps its way whatever the switch says (its topic.json says it). An extension may open such topics
+  itself whatever the switch (covey_internal's /agent in any chat).
 - ``request_of``: the words after a leading ``/agent`` ('' for the command alone), None for any other text.
 - ``answer_only``: whether a topic is one (topic.json ``answer_only`` true), one stat a call as core/projects.py
   topic_project reads ``project``; core/topics.py set_answer_only writes it.
@@ -37,8 +38,10 @@ _cache_lock = threading.Lock()
 
 
 def enabled(environ=None) -> bool:
-    """Whether ``/agent …`` opens a 直答话题: COVEY_AGENT_COMMAND unset or anything but 0/off/false/no."""
-    return env_flag(SWITCH, True, environ)
+    """Whether ``/agent …`` in a chat the bot is in opens a 直答话题: COVEY_AGENT_COMMAND set to anything but
+    0/off/false/no. Off unset: a deployment that takes the owner's ``/agent`` in every chat as the owner (an extension's
+    channel) would otherwise take the same message twice."""
+    return env_flag(SWITCH, False, environ)
 
 
 def request_of(text) -> str | None:
