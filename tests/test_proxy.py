@@ -35,7 +35,7 @@ class RecordTests(unittest.TestCase):
         self.assertEqual(records.suggested_reply('他问预算，要你定。\n建议回复：“我看下预算再回你”'), '我看下预算再回你')
         self.assertEqual(records.suggested_reply('原因\n建议回： 好的\n明天给你'), '好的\n明天给你')  # How it wrote one before.
         self.assertEqual(records.suggested_reply('建议回复：先别回\n理由\n建议的回复：好'), '好')  # The last one.
-        self.assertEqual(records.suggested_reply('涉及审批，留给主人'), '')
+        self.assertEqual(records.suggested_reply('涉及审批，留给用户'), '')
         batch = {'messages': [{'time': '2026-10-28 10:00', 'content': '能批吗', 'sender_name': '张三', 'chat_id': 'oc_p2p',
                                'id': 'm1'}]}
         for prompt in (records.batch_prompt(PERSON, batch, {}), records.NO_QUESTION):
@@ -77,17 +77,17 @@ class RecordTests(unittest.TestCase):
         self.assertIn(records.NO_REPLY_MARK, prompt)  # Wrap-ups need no reply (2026-10-27).
         self.assertIn('lark-cli --profile me', prompt)
         self.assertIn('不出问题卡', prompt)  # Never waits for the owner (2026-10-27).
-        self.assertTrue(records.batch_prompt(PERSON, batch, {}, '主人风格：很短').endswith('主人风格：很短'))
+        self.assertTrue(records.batch_prompt(PERSON, batch, {}, '用户风格：很短').endswith('用户风格：很短'))
         # T571: no "a noncommittal line when nothing is found"; asked about the owner's work, it looks it up and says
         # what it found. Then (11-20 22:09) no "the owner is the expert, say something concrete" for small talk: that
         # is left alone, and no plans, stands or projects of the owner's said unasked.
         self.assertNotIn('不表态', prompt)
-        self.assertNotIn('主人就是行家', prompt)
-        self.assertIn('对方直接问主人的事：先查', prompt)
+        self.assertNotIn('用户就是行家', prompt)
+        self.assertIn('对方直接问用户的事：先查', prompt)
         self.assertIn('外行式的反问', prompt)
-        self.assertIn('没问主人事：默认不接', prompt)
-        self.assertIn('不替主人说计划、时间和打算', prompt)
-        self.assertIn('不主动提主人的项目', prompt)
+        self.assertIn('没问用户事：默认不接', prompt)
+        self.assertIn('不替用户说计划、时间和打算', prompt)
+        self.assertIn('不主动提用户的项目', prompt)
         self.assertNotIn(records.RECENT_HEAD, prompt)  # No recent chat read: the model reads the chat itself.
         self.assertIn('先检索再答', prompt)
         # 5.9 row 11: no paths, internal ids or unfilled placeholders; an unsure time or number is left to the owner.
@@ -100,14 +100,14 @@ class RecordTests(unittest.TestCase):
                   records.incoming(item('m2', '下周\n最近在疯狂炼化', sender=OWNER)),
                   records.incoming(item('m3', '开始蒸馏自己了'))]
         settings = {'owner_name': '王小明', 'owner_user_id': OWNER, 'user_profile': 'me'}
-        prompt = records.batch_prompt(PERSON, batch, settings, '主人风格：很短', context='炼化：把人沉淀进 Agent', recent=recent)
+        prompt = records.batch_prompt(PERSON, batch, settings, '用户风格：很短', context='炼化：把人沉淀进 Agent', recent=recent)
         chat = prompt[prompt.index(records.RECENT_HEAD):prompt.index(records.RULES_HEAD)]
         self.assertIn('张三：啥时候开源', chat)
         self.assertIn('王小明（本人）：下周 / 最近在疯狂炼化', chat)  # The owner's own, on one line.
         self.assertIn('要更早的聊天', prompt)
         self.assertNotIn('先检索再答', prompt)
-        self.assertLess(prompt.index('炼化：把人沉淀进 Agent'), prompt.index('主人风格：很短'))
-        self.assertTrue(prompt.endswith('主人风格：很短'))
+        self.assertLess(prompt.index('炼化：把人沉淀进 Agent'), prompt.index('用户风格：很短'))
+        self.assertTrue(prompt.endswith('用户风格：很短'))
         long = records.incoming(item('m4', '长' * 400))
         self.assertEqual(len(records.recent_lines([long], settings)[0].split('：', 1)[1]), records.RECENT_CHARS + 1)
         # A new session's earlier batches: their messages, not their rules again (each batch's prompt has them).
@@ -332,12 +332,12 @@ class FlowTests(ProxyCase):
         self.app.apps['codex'].submission.selection_card.assert_not_called()
 
     def test_a_job_carries_the_owners_style(self):
-        (records.proxy_dir(self.state) / records.STYLE_FILE).write_text('主人风格：很短，不寒暄\n', encoding='utf-8')
+        (records.proxy_dir(self.state) / records.STYLE_FILE).write_text('用户风格：很短，不寒暄\n', encoding='utf-8')
         self.take_in(item('m1', '接口文档在哪'))
         [batch] = self.batches()
         self.proxy.submit(self.ctx, self.settings(), records.read_contacts(self.state)[0], batch)
         [batch] = self.batches()
-        self.assertTrue(self.app.runtime.jobs.by_id[batch['job_id']].prompt_text.endswith('主人风格：很短，不寒暄'))
+        self.assertTrue(self.app.runtime.jobs.by_id[batch['job_id']].prompt_text.endswith('用户风格：很短，不寒暄'))
 
     def test_a_proxy_topics_checkpoint_question_is_dropped_not_asked(self):
         # T185/T186: the model asked the owner whether to send its draft and the reply waited for them.
@@ -861,7 +861,7 @@ class FlowTests(ProxyCase):
             job = mock.Mock(kind='chat', prompt_text='为什么这么回', user_text='为什么这么回', message_id=message_id)
             return app.runs._turn_message(target, job, 'session-1')[1]
         self.run_tick('[不回复]\n涉及排期', {'ok': True})  # Held: the owner's next turn answers it.
-        self.assertIn('这一轮的最终回复会原样以主人的身份发给张三', prompt('om_owner'))
+        self.assertIn('这一轮的最终回复会原样以用户本人的身份发给张三', prompt('om_owner'))
         self.assertIn('第一行只写 [不回复]', prompt('om_owner'))
         self.assertNotIn('（代答：', prompt(batch['mirror_id']))  # A batch's own job has the rules in its prompt.
         self.take_in(item('m2', '算了', position='9'))
@@ -913,7 +913,7 @@ class FlowTests(ProxyCase):
         contact = records.read_contacts(self.state)[0]
         app, _, target = self.proxy.contact_topics.topic_context(self.ctx, self.settings(), contact, 'om_owner1')
         job = mock.Mock(kind='chat', prompt_text='回他：明天下午给你', user_text='回他：明天下午给你', message_id='om_owner1')
-        self.assertIn('这一轮的最终回复会原样以主人的身份发给张三', app.runs._turn_message(target, job, 'session-1')[1])
+        self.assertIn('这一轮的最终回复会原样以用户本人的身份发给张三', app.runs._turn_message(target, job, 'session-1')[1])
         self.turn(batch, 1, 'queued')
         upsert_job_record(self.state, batch['job_key'], status='done')  # Its own reply saved: “好的我看下”.
         replies = {0: '好的我看下', 1: '明天下午给你'}
@@ -1648,7 +1648,7 @@ class OwnerFirstTests(ProxyCase):
         self.assertIn('王小明（代答）：那就是最好的训练数据了', chat)
         self.assertIn('王小明（代答）：在的', chat)
         self.assertIn('王小明（本人）：等11月底忙完 搞一波', chat)
-        self.assertIn('不算主人说过的话', chat)
+        self.assertIn('不算用户说过的话', chat)
 
     def test_the_owners_projects_are_named_by_the_context_and_found_case_and_spaces_aside(self):
         context = ('项目：\n- Covey（以前叫 HarnessBridge、Bridge）：个人 Agent\n- 个人 Agent（Personal Agent）：方向\n'

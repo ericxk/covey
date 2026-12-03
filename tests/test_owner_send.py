@@ -181,7 +181,7 @@ class ClickTests(OwnerSendCase):
         self.assertIn("已以你的身份发给张三", self.app.messenger.send_message.call_args.args[2])
         lines = records.turn_lines(self.state, TOPIC)
         self.assertIn("已发出", lines[0])
-        self.assertIn("主人改过正文", lines[0])
+        self.assertIn("用户改过正文", lines[0])
         # The outcome reaches the topic's next turn; the rule itself only with words that may send (WAVE12 C9).
         note = module.turn_note(self.jctx, self.job)
         self.assertIn("之前的代发草稿：\n" + lines[0], note)
@@ -250,7 +250,7 @@ class ClickTests(OwnerSendCase):
         self.assertEqual(self.click(record, DROP), "owner_send_drop")
         self.assertEqual(records.read(self.state, record["id"])["status"], "declined")
         web_send.assert_not_called()
-        self.assertIn("没发（主人点了不发）", records.turn_lines(self.state, TOPIC)[0])
+        self.assertIn("没发（用户点了不发）", records.turn_lines(self.state, TOPIC)[0])
 
     def test_busy_tool_is_not_sent(self):
         web_send = self.sent_with({"ok": True, "submitted": True})
@@ -322,13 +322,13 @@ class TurnNoteTests(OwnerSendCase):
         # T807 (T825): a turn said it had taken two drafts back while their cards still waited; it was never told of them.
         old = time.time() - 3 * 24 * 3600
         for n, (status, reason) in enumerate((("drafted", ""), ("unsent", "发送工具调用 lark-cli 失败"), ("sending", ""),
-                                              ("declined", "主人点了不发"), ("superseded", ""))):
+                                              ("declined", "用户点了不发"), ("superseded", ""))):
             records.write(self.state, {"id": str(n) * 32, "ref": f"d{n}", "topic_id": TOPIC, "status": status,
                                        "reason": reason, "created_at": old + n, "to_label": "张三", "history": []})
         waiting = records.open_lines(self.state, TOPIC)
         self.assertEqual([line.split("（")[0] for line in waiting], ["- 草稿 d2", "- 草稿 d1", "- 草稿 d0"])
         self.assertIn("上次没发出（发送工具调用 lark-cli 失败），卡上可以重新发送", waiting[1])
-        self.assertIn("卡还开着，等主人确认", waiting[2])
+        self.assertIn("卡还开着，等用户确认", waiting[2])
         note = module.turn_note(self.jctx, self.job)
         self.assertIn(records.OPEN_HEAD + "\n" + "\n".join(waiting), note)
         self.assertIn("不要再起一张一样的", note)
@@ -338,8 +338,8 @@ class TurnNoteTests(OwnerSendCase):
         records.write(self.state, {"id": "a" * 32, "ref": "taken", "topic_id": TOPIC, "status": "drafted", "created_at": 1,
                                    "history": []})
         entries = [{"id": "taken", "to": "ou_x", "text": "收下了"}, {"id": "lost", "to": "ou_x", "text": "那一轮失败了"}]
-        prior = {"phase": "等主人", records.FIELD: entries}
-        self.assertEqual(module.untaken(self.jctx, self.job, prior), {"phase": "等主人", records.FIELD: entries[1:]})
+        prior = {"phase": "等用户", records.FIELD: entries}
+        self.assertEqual(module.untaken(self.jctx, self.job, prior), {"phase": "等用户", records.FIELD: entries[1:]})
         nested = {"status": "failed", "checkpoint": {"phase": "x", records.FIELD: entries[:1]}}
         self.assertEqual(module.untaken(self.jctx, self.job, nested), {"status": "failed", "checkpoint": {"phase": "x"}})
         for same in (None, {"subagents": {}}, {"phase": "x"}, {records.FIELD: entries[1:]}):
@@ -398,7 +398,7 @@ class PileUpTests(OwnerSendCase):
         first = records.read(self.state, records.record_id("om_a", "note"))
         records.move(self.state, records.move(self.state, first, "sending"), "sent")
         dropped = records.read(self.state, records.record_id("om_a", "ask"))
-        records.move(self.state, dropped, "declined", reason="主人点了不发")
+        records.move(self.state, dropped, "declined", reason="用户点了不发")
         self.turn("om_b", [{"id": "note", "to": {"email": "wangwu@example.com"}, "text": "通知"},
                            {"id": "ask", "to": {"email": "lisi@example.com"}, "text": "问一下"}])
         self.assertEqual(records.read(self.state, records.record_id("om_b", "note")), {})
