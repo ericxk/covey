@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { ChevronDown, ChevronRight } from 'lucide-react';
+import { Check, ChevronDown, ChevronRight } from 'lucide-react';
 import type { ReportResponse, SnapshotProject, SnapshotTopic } from '@shared/api.interface';
 import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
 import { metrics, type ProjectMetrics } from './projectData';
@@ -59,7 +59,7 @@ const LaneRow: React.FC<{ l: Lane; w: Window; now: number; desktop: boolean; onO
             </React.Fragment>
           );
         })}
-        {doneAt && doneAt >= w.w0 && doneAt <= w.w1 ? <i className="rtl-ok" style={{ left: `${pct(doneAt)}%` }} title={`${when(doneAt, now)} 做完`}>✓</i> : null}
+        {doneAt && doneAt >= w.w0 && doneAt <= w.w1 ? <i className="rtl-ok" style={{ left: `${pct(doneAt)}%` }} title={`${when(doneAt, now)} 做完`}><Check size={9} strokeWidth={3} aria-hidden="true" /></i> : null}
         {l.due && l.due <= w.w1 + 3600 ? <i className="rtl-due" style={{ left: `${pct(Math.min(l.due, w.w1))}%` }} title={`预计 ${shortWhen(l.due, now)} 做完`} /> : null}
       </div>
       {desktop ? (
@@ -324,7 +324,7 @@ const PlanVsActual: React.FC<{ model: ReportModel; sum: PlanSummary }> = ({ mode
   const plans: Plan[] = model.plans.filter((p: Plan) => p.plan > 0);
   if (!model.plans.length) return null;
   const head = !plans.length ? (
-    <>这 {model.plans.length} 个话题暂无耗时预估数据。</>
+    <>这 {model.plans.length} 个话题还没有耗时预估。</>
   ) : (
     <>
       共预估 {rows.length} 个话题：<b>{sum.within.length} 个在预计内</b>
@@ -438,7 +438,7 @@ export const ProjectTimeline: React.FC<{ p: SnapshotProject; topics: SnapshotTop
       {!rep ? (
         <p className="bo-muted bo-tl-empty">加载中…</p>
       ) : noTopics ? (
-        <p className="bo-muted bo-tl-empty">暂无话题记录，话题开始运行后会在此显示时间轴。</p>
+        <p className="bo-muted bo-tl-empty">还没有话题。话题开始做以后，时间轴会画在这里。</p>
       ) : (
         <div className="card rt-card">
           <div className="rpt-h">

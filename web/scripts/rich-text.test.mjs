@@ -37,7 +37,20 @@ test('外面换的字先写进编辑器；输入框不钉死高度（T1081）：
   // 以前每个按键把编辑区高度量出来写死在 style.height 上（T789 清空后卡在半屏高）；现在只设上限，编辑区随内容自己长高、清空就缩回
   assert.doesNotMatch(composer, /el\.style\.height = `\$\{Math\.min\(el\.scrollHeight/u);
   assert.match(composer, /el\.style\.maxHeight = `\$\{max\}px`;/u);
-  assert.match(composer, /if \(!plain \|\| fieldSizing\) el\.style\.height = '';/u);
-  assert.match(composer, /\}, \[big, desktop, mode, room, att\.items\.length, richReady\]\);/u, '上限不随每个按键重算');
+  assert.match(composer, /if \(liveRich \|\| fieldSizing\) el\.style\.height = '';/u);
+  assert.match(composer, /\}, \[big, desktop, mode, liveRich, room, att\.items\.length, richReady\]\);/u, '上限不随每个按键重算');
   assert.match(composer, /<RichLazy\b/u, '编辑器按需加载，仍是 Composer 画出来的子组件');
+});
+
+test('电脑第一次点输入框不丢焦点（T1253）：编辑器挂上以后才建，加载期间文本框留在原处，挂好再把焦点接过去', () => {
+  // 渲染时就建（immediatelyRender: true）的编辑器会被 useEditor 在 1ms 后当成没挂上销毁：Suspense 显出来那一轮渲染被切片时正好赶上，
+  // 后面再碰就报 view 不可用、commands 读不到，整块退回文本框，第一次点进来的焦点和打的字都丢了
+  assert.match(src, /immediatelyRender: false/u);
+  assert.doesNotMatch(src, /immediatelyRender: true/u);
+  assert.match(src, /cb\.current\.onShown\?\.\(\)/u, '编辑器建好、挂进页面才告诉外面');
+  const composer = readFileSync(new URL('../client/src/cv/Composer.tsx', import.meta.url), 'utf8');
+  assert.doesNotMatch(composer, /fallback=\{textArea\}/u, '不再拿另一个文本框当占位（换了元素，焦点就丢）');
+  assert.match(composer, /\{liveRich \? null : textArea\}/u, '文本框在第一格，编辑器挂好前一直是同一个元素');
+  assert.match(composer, /hidden=\{!richLive\}/u, '编辑器挂好前藏着');
+  assert.match(composer, /document\.activeElement === localRef\.current\) focusRich\.current = true/u, '文本框有焦点才接过去，不抢别处的焦点');
 });

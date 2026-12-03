@@ -76,7 +76,7 @@ export const PathRow: React.FC<{ it: SettingsRepoItem; ops: Ops; now: number; hi
           <div className="rp-f">
             <input className="st-in-t" value={d.note} maxLength={RP.NOTE_MAX} autoFocus placeholder="简述用途" aria-label="用途"
               onChange={(e: React.ChangeEvent<HTMLInputElement>) => setD({ ...d, note: e.target.value })}
-              onKeyDown={(e: React.KeyboardEvent) => { if (e.key === 'Enter') save(); if (e.key === 'Escape') setEdit(false); }} />
+              onKeyDown={(e: React.KeyboardEvent) => { if (e.nativeEvent.isComposing) return; if (e.key === 'Enter') save(); if (e.key === 'Escape') setEdit(false); }} />
             <span className="st-cnt">{Array.from(d.note).length}/{RP.NOTE_MAX}</span>
           </div>
           <div className="rp-f">
@@ -120,7 +120,7 @@ export const PathAdd: React.FC<{ ops: Ops; device: string; devices: SettingsRepo
     setName('');
     setNote('');
   };
-  const onKey = (e: React.KeyboardEvent): void => { if (e.key === 'Enter') add(); if (e.key === 'Escape') onClose(); };
+  const onKey = (e: React.KeyboardEvent): void => { if (e.nativeEvent.isComposing) return; if (e.key === 'Enter') add(); if (e.key === 'Escape') onClose(); };
   return (
     <div className="rp-add pd-form" data-testid="path-add">
       <div className="rp-addrow">

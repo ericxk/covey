@@ -12,6 +12,9 @@ import { TopicBadge } from './RoleAvatar';
 import { codeHref, hrefIn, KIND_WORD, kindOf, searchTitles, type TitleHit } from './memoryCenter';
 import { deviceHref, nodesOf, pathHref, reposOf, searchDevices, searchPaths, type DeviceHit, type PathHit } from './pathsDevices';
 
+/** /api/search 一次给的话题和消息条数（服务端默认 limit） */
+const SEARCH_LIMIT = 30;
+
 const Marked: React.FC<{ text: string; q: string }> = ({ text, q }) => {
   const i: number = q ? text.toLowerCase().indexOf(q.toLowerCase()) : -1;
   if (i < 0) return <>{text}</>;
@@ -48,6 +51,8 @@ const SearchPage: React.FC = () => {
   const pathHits: PathHit[] = searchPaths(reposOf(settings), term, 8);
   const deviceHits: DeviceHit[] = searchDevices(nodesOf(settings), term, 8);
   const total: number = hits.length + (direct ? 1 : 0) + memHits.length + pathHits.length + deviceHits.length;
+  // 服务端一次最多给 30 条话题和消息（/api/search 默认 limit）：到了上限就照实说只列了前 30 条（T1253）
+  const capped: boolean = (data?.length ?? 0) >= SEARCH_LIMIT;
   // 页面上（不在输入框里）按回车：打开直达的那个话题
   useEffect(() => {
     if (!direct) return undefined;
@@ -66,7 +71,7 @@ const SearchPage: React.FC = () => {
   };
   return (
     <div style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}>
-      <Head title="搜索" sub={term ? `“${term}” · ${isFetching && !data ? '搜索中…' : `${total} 条`}` : undefined} back="/topics" />
+      <Head title="搜索" sub={term ? `“${term}” · ${isFetching && !data ? '搜索中…' : `${capped ? '超过 ' : ''}${total} 条`}` : undefined} back="/topics" />
       <div className="scroll">
         <div className="col" style={{ paddingTop: 12 }}>
           {!term ? <p className="t3" style={{ padding: 24, textAlign: 'center' }}>输入关键词搜索话题、对话、记忆、常用路径与设备，或输入 T 号（如 T514）直达话题。</p> : null}
@@ -85,6 +90,7 @@ const SearchPage: React.FC = () => {
             </Link>
           ) : null}
           {data && !total && !isFetching ? <p className="t3" style={{ padding: 24, textAlign: 'center' }}>没有找到。</p> : null}
+          {capped ? <p className="t3" style={{ padding: '4px 0 8px' }}>话题和消息只列了最相关的前 {SEARCH_LIMIT} 条，换个更具体的词能找得更准。</p> : null}
           {memHits.length ? <h3 className="a-ssec">记忆<em>{memHits.length}</em></h3> : null}
           {memHits.map((m: TitleHit) => (
             <Link key={`mem:${m.key}`} to={m.scope ? hrefIn(m.scope, m.code) : codeHref(m.code)} className="old a-shit" data-testid="search-memory-hit">

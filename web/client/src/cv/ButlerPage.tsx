@@ -25,8 +25,8 @@ const ButlerPage: React.FC = () => {
       ) : (
         // 空状态照 docs/ui.md 第 7 节：说真的，说下一步做什么
         <div className="nb-empty">
-          <b>暂无对话</b>
-          <span>在飞书私聊发送消息后，对话记录会显示在这里。</span>
+          <b>还没有和管家的对话</b>
+          <span>在飞书私聊里跟 Covey 说一句要做的事，对话会出现在这里。</span>
         </div>
       )}
     </div>

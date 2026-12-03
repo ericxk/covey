@@ -7,8 +7,9 @@
  * 宽度跟着容器走（电脑、手机一样），没有横向拖动。条目一律写名字（没有短标题时截短完成标准，全文另起一行），不露编号。 */
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
+import { X } from 'lucide-react';
 import type { SnapshotTopic } from '@shared/api.interface';
-import { ACT_CLS, ITEM_ICON, TONE_CLS, lastWord, phaseOf, stepLine, toneWordOf, type ActionView, type Brief, type GEdge } from './briefData';
+import { ACT_CLS, TONE_CLS, lastWord, phaseOf, stepLine, toneWordOf, type ActionView, type Brief, type GEdge } from './briefData';
 import {
   STATE_RANK, STATE_WORD, chainOf, chainSegments, doneOrder, edgeOnChain, flowItem, flowOf, frontierOf, itemState, onChain, quoteItem, relLine,
   type ChainMap, type Flow, type FlowItem, type Focus, type Frontier, type ItemState,
@@ -16,6 +17,7 @@ import {
 import { listTone } from './topicText';
 import { topicHref } from './lib';
 import { byId, cut } from './progressData';
+import { StateIcon } from './StateIcon';
 
 /** 话题的 T 号，带状态色；给了 onPick 就是按钮（点了看它的上下游） */
 export const TChip: React.FC<{ t: SnapshotTopic; onPick?: (f: Focus) => void }> = ({ t, onPick }) => {
@@ -85,7 +87,7 @@ export const FrontierView: React.FC<FlowProps & { onPan: () => void }> = ({ b, p
   return (
     <div className="fd">
       <div className="fd-done">
-        <b>✓ 做完 {done.length}/{b.ctx.items.size}</b>
+        <b><StateIcon k="done" size={12} /> 做完 {done.length}/{b.ctx.items.size}</b>
         {done.length ? (
           <span className="fd-dots">
             {done.map((id: string) => {
@@ -218,7 +220,7 @@ export const FlowView: React.FC<FlowProps> = (props: FlowProps) => {
 const ItemRow: React.FC<{ it: FlowItem; onPick: (f: Focus) => void; current?: boolean }> = ({ it, onPick, current }) => (
   <div className={`bf-it pb-k-${it.kind}${current ? ' cur' : ''}`}>
     <button type="button" className="bf-itn" onClick={() => onPick({ item: it.id })} disabled={current}>
-      <span className="bf-ic">{ITEM_ICON[it.kind]}</span>
+      <span className="bf-ic"><StateIcon k={it.kind} size={11} /></span>
       <span>{it.name}</span>
       <em>{it.word}</em>
     </button>
@@ -247,7 +249,7 @@ export const FlowDrawer: React.FC<{ b: Brief; focus: Focus; onPick: (f: Focus) =
             {t ? <><TChip t={t} /> <b>{t.title}</b><small>{toneWordOf(t)}</small></> : f.item ? <><b>{f.item.name}</b><small>{f.item.word}</small></> : <b>找不到这一项</b>}
           </span>
           {t ? <Link className="btn sm pri" to={topicHref(t)}>打开话题</Link> : null}
-          <button type="button" className="btn sm" onClick={onClose} aria-label="关上">✕</button>
+          <button type="button" className="btn sm" onClick={onClose} aria-label="关上"><X size={14} aria-hidden="true" /></button>
         </header>
         <section className="bf-sec">
           <h4>前置依赖</h4>

@@ -97,3 +97,16 @@ test('换占位字真能重画（T952）：TipTap 的 extension.options 每次�
   assert.doesNotMatch(src, /x\.options\.placeholder = /u);
   assert.match(src, /editor\.view\.dispatch\(editor\.state\.tr\)/u);
 });
+
+test('设置和侧栏里文字输入框的回车先判中文输入法组字（T1253）：选字的回车不提交、不跳', () => {
+  const src = (f) => readFileSync(join(dirname(fileURLToPath(import.meta.url)), '../client/src/cv', f), 'utf8');
+  for (const f of ['PathRows.tsx', 'settings/LegacyTabs.tsx', 'settings/ProxyTab.tsx', 'settings/ConfigTab.tsx']) {
+    for (const m of src(f).matchAll(/onKeyDown=\{\(e: React\.KeyboardEvent[^)]*\) => \{[^}]*e\.key === 'Enter'[^}]*\}/gu)) {
+      assert.match(m[0], /isComposing/u, `${f}：${m[0].slice(0, 80)}`);
+    }
+  }
+  assert.match(src('PathRows.tsx'), /const onKey = \(e: React\.KeyboardEvent\): void => \{ if \(e\.nativeEvent\.isComposing\) return;/u);
+  const side = src('Sidebar.tsx');
+  assert.match(side, /if \(composing\.current\) return undefined;/u, '侧栏搜索组字时不按拼音跳搜索页');
+  assert.match(side, /onCompositionEnd=\{\(\) => \{ composing\.current = false; setSettled/u, '组字结束再跳');
+});

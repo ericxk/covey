@@ -89,13 +89,17 @@ export const RichText = forwardRef<
     onKey?: (e: KeyboardEvent) => boolean;
     /** 光标前正在打 @ 时给出查询词和位置，不在打（或在组字）就是 null（@ 候选跟着它） */
     onTrigger?: (t: Trigger | null) => void;
+    /** 先藏着：外面的文本框还顶着，编辑器挂好（onShown）才换过来 */
+    hidden?: boolean;
+    /** 编辑器建好、挂进页面了 */
+    onShown?: () => void;
   }
->(({ value, onChange, placeholder, onSubmit, sendOnEnter, onFiles, className, onKey, onTrigger }, ref) => {
+>(({ value, onChange, placeholder, onSubmit, sendOnEnter, onFiles, className, onKey, onTrigger, hidden, onShown }, ref) => {
   const last = useRef<string>(value);
   const box = useRef<HTMLDivElement | null>(null);
   // 编辑器只建一次：回调走 ref，拿到的总是最新的
-  const cb = useRef({ onChange, onSubmit, sendOnEnter, onFiles, onKey, onTrigger });
-  cb.current = { onChange, onSubmit, sendOnEnter, onFiles, onKey, onTrigger };
+  const cb = useRef({ onChange, onSubmit, sendOnEnter, onFiles, onKey, onTrigger, onShown });
+  cb.current = { onChange, onSubmit, sendOnEnter, onFiles, onKey, onTrigger, onShown };
   const edRef = useRef<Editor | null>(null);
   // 占位字也走 ref：TipTap 的 extension.options 每次读都是一份新拷贝，改它不会进插件（T952：题后到时输入框还写着旧的占位）
   const hint = useRef<string>(placeholder);
@@ -130,7 +134,9 @@ export const RichText = forwardRef<
     ],
     content: value,
     contentType: 'markdown',
-    immediatelyRender: true,
+    // 挂上以后才建（T1253）：渲染时就建的话，useEditor 在 1ms 后把“还没挂上”的编辑器销毁，按需加载、Suspense 显出来这一轮渲染被切片时
+    // 正好赶上，后面再碰它就报 view 不可用、commands 读不到，整块退回文本框，第一次点进来的焦点和打的字都丢了
+    immediatelyRender: false,
     shouldRerenderOnTransaction: false,
     editorProps: {
       attributes: { class: 'cp-rich prose max-w-none', 'aria-label': placeholder, 'aria-multiline': 'true', role: 'textbox', spellcheck: 'false' },
@@ -196,6 +202,11 @@ export const RichText = forwardRef<
     onBlur: () => cb.current.onTrigger?.(null),
   });
   edRef.current = editor;
+  const live = (): Editor | null => (editor && !editor.isDestroyed ? editor : null);
+  // 编辑器建好、挂进页面了：告诉外面可以换过来了
+  useEffect(() => {
+    if (editor && !editor.isDestroyed) cb.current.onShown?.();
+  }, [editor]);
   // 卸下（换话题、换成文本框）前把最后几个字交出去
   useEffect(() => () => {
     if (timer.current) serialize(edRef.current);
@@ -206,33 +217,36 @@ export const RichText = forwardRef<
   // 这里先把字换掉，量到的才是新字的高。原来写在 useEffect 里（晚于父组件的 layout effect），发完一段长消息后量到的还是旧字的高、
   // 写死在 style.height 上，清空以后不再重算（emitUpdate: false），空输入框卡在近半屏高（T789，用户截图 T774）
   useLayoutEffect(() => {
-    if (!editor || value === last.current) return;
+    if (!editor || editor.isDestroyed || value === last.current) return;
     last.current = value;
     editor.commands.setContent(value, { contentType: 'markdown', emitUpdate: false });
   }, [editor, value]);
   useEffect(() => {
-    if (!editor) return;
+    if (!editor || editor.isDestroyed) return;
     editor.view.dom.setAttribute('aria-label', placeholder);
     editor.view.dispatch(editor.state.tr); // 让占位字重画
   }, [editor, placeholder]);
   useImperativeHandle(ref, () => ({
     flush: () => serialize(editor),
-    focus: () => editor?.commands.focus('end'),
+    focus: () => {
+      live()?.commands.focus('end');
+    },
     box: () => box.current,
     // 在末尾插几个字，和打字一样走 onUpdate（“请人一起看”打一个 @）
     insert: (s: string) => {
-      editor?.chain().focus('end').insertContent(s).run();
+      live()?.chain().focus('end').insertContent(s).run();
     },
     mention: (attrs: MentionAttrs, range?: Trigger) => {
-      if (!editor) return;
+      const ed: Editor | null = live();
+      if (!ed) return;
       const content = [{ type: 'mention', attrs: { ...attrs, avatar: attrs.avatar ?? '' } }, { type: 'text', text: ' ' }];
-      if (range) editor.chain().focus().insertContentAt({ from: range.from, to: range.to }, content).run();
-      else if (focused.current) editor.chain().focus().insertContent(content).run();
-      else editor.chain().focus('end').insertContent(content).run();
+      if (range) ed.chain().focus().insertContentAt({ from: range.from, to: range.to }, content).run();
+      else if (focused.current) ed.chain().focus().insertContent(content).run();
+      else ed.chain().focus('end').insertContent(content).run();
     },
   }), [editor]);
   return (
-    <div ref={box} className={`cp-richbox${className ? ` ${className}` : ''}`} onClick={(e: React.MouseEvent) => e.target === box.current && editor?.commands.focus('end')}>
+    <div ref={box} className={`cp-richbox${className ? ` ${className}` : ''}`} style={hidden ? { display: 'none' } : undefined} onClick={(e: React.MouseEvent) => e.target === box.current && live()?.commands.focus('end')}>
       <EditorContent editor={editor} />
     </div>
   );

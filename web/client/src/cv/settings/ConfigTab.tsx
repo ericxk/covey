@@ -108,7 +108,7 @@ const ExtensionRow: React.FC<{ section: string; row: SettingsExtensionRow; ops: 
           <input className="st-in-t" value={text} maxLength={100} disabled={busy} aria-label={row.label}
             onChange={(e: React.ChangeEvent<HTMLInputElement>) => setText(e.target.value)}
             onBlur={() => save(text.trim())}
-            onKeyDown={(e: React.KeyboardEvent<HTMLInputElement>) => { if (e.key === 'Enter') save(text.trim()); }} />
+            onKeyDown={(e: React.KeyboardEvent<HTMLInputElement>) => { if (e.key === 'Enter' && !e.nativeEvent.isComposing) save(text.trim()); }} />
         )}
         <Receipt s={ops.st[id]} />
       </div>

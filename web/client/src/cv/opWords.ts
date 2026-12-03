@@ -27,21 +27,21 @@ export function opWords(phase: OpPhase, message?: string | null): string {
     case 'sending':
       return '发送中…';
     case 'waiting':
-      return '已发送，等待处理…';
+      return '已发出，等 Covey 处理…';
     case 'done':
       return said || '已执行';
     case 'failed':
-      return `操作失败：${said || '未返回原因'}`;
+      return `没办成：${said || 'Covey 没说原因'}`;
     case 'unsent':
-      return `发送失败：${said || '网络异常'}`;
+      return `没发出去：${said || '连不上网页服务'}`;
     default:
-      return '暂未收到回执，服务恢复后将自动处理';
+      return 'Covey 还没回音：操作留在发件箱里，Covey 回来会接着办';
   }
 }
 
 /** 输入框发的话，气泡里写的几个词：写进网页库了（POST 成功）、Covey 回执后写它的原话 */
 export const SENT_WORD = '✓ 已发出';
-const SENT_TITLE = '消息已提交，服务在线将立即处理，离线时会自动排队';
+const SENT_TITLE = '已写进发件箱：Covey 在线马上办，不在线时回来接着办';
 
 /** 输入框发出去的一句话的气泡：phase 是网页库这一步（sending 还在发、sent 写进去了、failed 没发出去），row 是发件箱那一行，tracked 是跟踪器问到的回执。
  * 回执（办好了）写 Covey 的原话（plainReceipt），不是笼统的“已执行”；tone：wait 还没回音、ok 办好了、bad 没办成 */

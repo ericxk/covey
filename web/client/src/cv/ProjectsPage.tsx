@@ -11,15 +11,16 @@ import { byRecent, isRunningTone, isWaiting, pref, setPref, toneOf, TONE_RANK, t
 import { fmtDur, shortWhen } from './format';
 import { isStopped, listTone } from './topicText';
 import { isHalted, leadOf, projectNote, projectPill, toneCounts } from './projectData';
-import { ACT_CLS, ACT_ICON, ACT_WORD, briefOf, type ActionView, type ActState, type Brief } from './briefData';
+import { ACT_CLS, ACT_WORD, briefOf, type ActionView, type ActState, type Brief } from './briefData';
 import { cut } from './progressData';
 import { TopicBadge } from './RoleAvatar';
 import './projects.css';
 import './brief.css';
+import { StateIcon } from './StateIcon';
 
 /** 动作的状态胶囊（简报卡每个动作一行用）：图标加字，颜色同简报 */
 const ActPill: React.FC<{ state: ActState }> = ({ state }) => (
-  <span className={`pb-pl short pb-s-${ACT_CLS[state]}`}><b aria-hidden="true">{ACT_ICON[state]}</b>{ACT_WORD[state]}</span>
+  <span className={`pb-pl short pb-s-${ACT_CLS[state]}`}><b aria-hidden="true"><StateIcon k={state} size={11} /></b>{ACT_WORD[state]}</span>
 );
 
 /** 专项一览（/projects）：手机底部「专项」标签打开的就是这一页（以前是侧栏抽屉，只有屏幕六成宽、和最近话题混在一起）。
@@ -59,7 +60,7 @@ interface View {
 const BriefBlock: React.FC<{ b: Brief; base: string }> = ({ b, base }) => {
   const foot: string = `${b.members.length} 个话题（${b.liveN} 在做）${b.total ? ` · 检查表 ${b.met}/${b.total} 项` : ''}`;
   if (!b.has) {
-    return b.total ? <Link to={base} className="pb-oc"><div className="pb-ocf">检查表 {b.met}/${b.total} 项 · 暂无简报</div></Link> : null;
+    return b.total ? <Link to={base} className="pb-oc"><div className="pb-ocf">检查表 {b.met}/${b.total} 项 · 还没有简报</div></Link> : null;
   }
   return (
     <Link to={`${base}/brief`} className="pb-oc">
@@ -182,7 +183,7 @@ const ProjectsPage: React.FC = () => {
       <div className="scroll pl-page" style={{ '--tw': topics.reduce((most: number, t: SnapshotTopic) => Math.max(most, t.number ? String(t.number).length + 1 : 0), 4) } as React.CSSProperties}>
         <div className="pl-col">
           {!views.length ? (
-            <p className="pl-empty">{tidyOn ? '暂无专项。向管家交代长期任务会自动建立专项，也可点击右上角「整理」归类现有话题。' : '暂无专项。向管家交代长期任务会自动建立专项。'}</p>
+            <p className="pl-empty">{tidyOn ? '还没有专项。向管家交代长期任务会自动建立专项，也可点击右上角「整理」归类现有话题。' : '还没有专项。向管家交代长期任务会自动建立专项。'}</p>
           ) : null}
           {live.map((x: View) => <ProjectCard key={x.p.key} x={x} now={now} snap={snap} />)}
           {old.length ? (

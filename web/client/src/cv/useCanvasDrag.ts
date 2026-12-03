@@ -11,6 +11,7 @@ import { findItem, findSection, type Found } from './canvasKeys';
 import { itemNode } from './canvasItem';
 import { REFRESH, itemFrom, secFrom, type SecAttrs, sys } from './canvasBase';
 import { failWords, SENT_STALE_MS } from './useCanvasSave';
+import { scrollBehavior } from './scrollMotion';
 
 
 export interface Menu {
@@ -47,7 +48,7 @@ export function useCanvasDrag({ edRef, baseline, parked, away, limit, max, post,
       const f: Found | null = findItem(ed.state.doc, id);
       const dom = f ? (ed.view.nodeDOM(f.pos) as HTMLElement | null) : null;
       if (!dom) return;
-      dom.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      dom.scrollIntoView({ block: 'center', behavior: scrollBehavior() });
       dom.classList.add('flash');
       window.setTimeout(() => dom.classList.remove('flash'), 2200);
     });

@@ -253,8 +253,8 @@ test('页面接线：只有一个「刷新」按钮，没有暂停、只用这�
   assert.match(panel, /kind: 'quota_refresh', payload: \{\}/u);
   assert.match(panel, /useOutboxOp\('quota:refresh'\)/u);
   assert.match(panel, /disabled=\{busy\}/u);
-  for (const word of ['暂停', '只用这个号', '查全部账号', '运维台↗']) {
-    assert.equal(panel.includes(word), word === '运维台↗', word);
+  for (const word of ['暂停', '只用这个号', '查全部账号', '运维台 <ExternalLink']) {
+    assert.equal(panel.includes(word), word === '运维台 <ExternalLink', word);
   }
   assert.equal((panel.match(/<button/gu) ?? []).length, 1);
   assert.match(panel, /rel="noopener noreferrer"/u); // 运维台链接

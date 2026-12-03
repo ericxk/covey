@@ -17,7 +17,7 @@ import { useTick } from './ui';
 import { pref, setPref, topicHref } from './lib';
 import { shortWhen } from './format';
 import { etaText, firstParagraph, progressNote } from './topicText';
-import { ACT_CLS, ACT_ICON, ACT_WORD, briefOf, isDoing, phaseOf, type ActionView, type Brief } from './briefData';
+import { ACT_CLS, ACT_WORD, briefOf, isDoing, phaseOf, type ActionView, type Brief } from './briefData';
 import { named, oneBrief, plainPreview, waited, type LeadRow, type OneBrief, type RunRow, type YouRow } from './briefOne';
 import { actionHint, hintOf, topicHint, type Focus } from './briefLinks';
 import { FlowDrawer, FlowView, TChip } from './BriefFlow';
@@ -26,6 +26,7 @@ import { ProjectTimeline, TIMELINE_ID } from './ProjectReport';
 import { useSay } from './Composer';
 import './brief.css';
 import './briefone.css';
+import { StateIcon } from './StateIcon';
 
 interface Go {
   /** 带着一句话去某个话题的输入框（去那个话题说） */
@@ -45,7 +46,7 @@ const YouRows: React.FC<{ rows: YouRow[]; now: number; go: Go; b: Brief }> = ({ 
       const why: string = r.item ? hintOf(b, [r.item.id]) : r.topic ? topicHint(b, r.topic.key) : '';
       return (
         <div key={r.key} className="bo-row you">
-          <span className="bo-ic">!</span>
+          <span className="bo-ic"><StateIcon k="owner" size={12} /></span>
           <span className="bo-txt"><b>{r.what}</b><small>{r.where}</small>{why ? <small className="bo-why">{why}</small> : null}</span>
           <Since at={r.since} now={now} warn />
           <span className="bo-btns">
@@ -67,7 +68,7 @@ const LeadRows: React.FC<{ rows: LeadRow[]; now: number; go: Go }> = ({ rows, no
   <>
     {rows.map((r: LeadRow) => (
       <div key={r.key} className="bo-row lead">
-        <span className="bo-ic">◐</span>
+        <span className="bo-ic"><StateIcon k="check" size={12} /></span>
         <span className="bo-txt"><b>{r.what}</b>{r.where ? <small>{r.where}</small> : null}</span>
         {r.since ? <span className="bo-since">已等 {waited(now - r.since)}</span> : null}
         <span className="bo-btns"><button type="button" className="btn sm" onClick={() => go.lead(`请核对确认：${r.what}`)}>催负责人</button></span>
@@ -104,7 +105,7 @@ const ActRow: React.FC<{ v: ActionView; now: number; b: Brief; onPick: (f: Focus
   const stale: boolean = !!v.action.note && !!v.action.at && last > v.action.at + 600;
   return (
     <div className={`bo-act pb-s-${ACT_CLS[v.state]}`}>
-      <span className="bo-chip">{ACT_ICON[v.state]} {ACT_WORD[v.state]}</span>
+      <span className="bo-chip"><StateIcon k={v.state} size={11} /> {ACT_WORD[v.state]}</span>
       <span className="bo-txt">
         <b>{v.action.title}</b>
         <small>{named(v.auto, v.items)}</small>

@@ -62,7 +62,7 @@ const SessionsPanel: React.FC = () => {
       {asking ? (
         <div className="st-r">
           <span className="st-l">登出所有浏览器（包括当前这个）？</span>
-          <button type="button" className="st-opt" disabled={busy} onClick={() => void logoutAll()}>确定登出</button>
+          <button type="button" className="st-opt" disabled={busy} onClick={() => void logoutAll()}>登出全部</button>
           <button type="button" className="st-opt" disabled={busy} onClick={() => setAsking(false)}>取消</button>
         </div>
       ) : (

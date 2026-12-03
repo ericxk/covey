@@ -81,6 +81,8 @@
 .cv .mm2-meta span+span::before{content:'·';margin-right:10px;color:var(--line2)}
 .cv .mm2-acts{display:flex;align-items:center;gap:2px;flex:none;opacity:0;transition:opacity .12s}
 .cv .mm2-row:hover .mm2-acts,.cv .mm2-row:focus-within .mm2-acts,.cv .mm2-acts.show{opacity:1}
+/* 触屏宽屏没有悬停：动作一直露着（T1253） */
+@media (hover:none){.cv .mm2-acts{opacity:1}}
 .cv .mm2-sending{font-size:12px;color:var(--t3);margin-right:6px;white-space:nowrap}
 .cv .mm2-receipt{display:flex;align-items:center;gap:5px;margin:6px 0 0;font-size:12.5px}
 .cv .mm2-receipt svg{width:13px;height:13px;flex:none}

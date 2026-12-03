@@ -46,7 +46,7 @@
 .cv .cp-rich li{margin:1px 0}
 .cv .cp-rich li>p{margin:0}
 /* 标题要一眼看得出是标题，不只是加粗：字号逐级放大 */
-.cv .cp-rich h1,.cv .cp-rich h2,.cv .cp-rich h3,.cv .cp-rich h4{font-weight:650;line-height:1.4;margin:6px 0 2px}
+.cv .cp-rich h1,.cv .cp-rich h2,.cv .cp-rich h3,.cv .cp-rich h4{font-weight:600;line-height:1.4;margin:6px 0 2px}
 .cv .cp-rich h1{font-size:1.35em}
 .cv .cp-rich h2{font-size:1.2em}
 .cv .cp-rich h3{font-size:1.08em}
@@ -80,7 +80,7 @@
 .cv .cp-x{width:22px;height:22px;flex:none;display:grid;place-items:center;border:0;border-radius:6px;background:transparent;color:var(--t3);cursor:pointer}
 .cv .cp-x:hover{background:var(--s3);color:var(--t1)}
 .cv .cp-x svg{width:13px;height:13px}
-.cv .cp-bar{position:absolute;left:0;bottom:0;height:2px;background:var(--a1);transition:width .2s}
+.cv .cp-bar{position:absolute;left:0;bottom:0;height:2px;background:var(--a1)}
 
 /* 你说的话：Markdown，换行照写的保留，留白收紧 */
 .cv .mdans.mdsaid{margin:0;padding:0;max-width:none}

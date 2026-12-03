@@ -85,7 +85,7 @@ const WsItem: React.FC<{ it: SettingsWorkspaceItem; page: SettingsWorkspacePage;
               autoFocus
               placeholder="简述用途"
               onChange={(e: React.ChangeEvent<HTMLInputElement>) => setText(e.target.value)}
-              onKeyDown={(e: React.KeyboardEvent) => { if (e.key === 'Enter') save(); if (e.key === 'Escape') setEdit(false); }}
+              onKeyDown={(e: React.KeyboardEvent) => { if (e.nativeEvent.isComposing) return; if (e.key === 'Enter') save(); if (e.key === 'Escape') setEdit(false); }}
             />
             <span className="st-cnt">{Array.from(text).length}/{page.note_length}</span>
             <button type="button" className="btn pri sm" onClick={save}>保存</button>
@@ -121,7 +121,7 @@ const WorkspaceAdd: React.FC<{ p: SettingsWorkspacePage; ops: Ops }> = ({ p, ops
         <div className="st-addr">
           <input className="st-in-t" value={path} maxLength={1000} disabled={busy} placeholder="绝对路径，或 设备别名:路径" aria-label="工作区路径"
             onChange={(e: React.ChangeEvent<HTMLInputElement>) => setPath(e.target.value)}
-            onKeyDown={(e: React.KeyboardEvent) => { if (e.key === 'Enter') add(); }} />
+            onKeyDown={(e: React.KeyboardEvent) => { if (e.key === 'Enter' && !e.nativeEvent.isComposing) add(); }} />
           <button type="button" className="btn pri" disabled={busy || !path.trim()} onClick={add}>添加</button>
         </div>
         {missing > 0 ? (

@@ -203,7 +203,7 @@ test('二期接线：专项详情补齐 compact=1；主题不经外壳重画；�
   assert.match(shell, /\$\{booting \? ' cv-boot' : ''\}/u, '冷启静默期');
   const comp = read('cv/Composer.tsx');
   assert.doesNotMatch(comp, /whenIdle\(\(\) => \{\s*if \(document\.activeElement/u, '不再空闲时自动挂编辑器');
-  assert.match(comp, /onFocus=\{mode === 'lite' && wantRich \? upgradeNow : undefined\}/u);
+  assert.match(comp, /onFocus=\{boxMode === 'lite' && wantRich \? upgradeNow : undefined\}/u);
   assert.doesNotMatch(read('cv/reading.css'), /mask-image\s*:/u);
   assert.doesNotMatch(read('cv/v2.css'), /mask-image\s*:/u);
   assert.doesNotMatch(read('cv/night.css'), /backdrop-filter:blur\(12px\)/u);
@@ -384,7 +384,7 @@ test('对话首屏 8 组（T1081 三期）；“去回答”第 0 帧先画问�
   assert.match(page, /const key: string = topicKeyOf\(loc\.pathname\);/u);
   assert.match(page, /window\.requestAnimationFrame\(\(\) => startTransition\(\(\) => setHoldKey\(''\)\)\)/u, '下一帧低优先级补齐');
   assert.match(page, /hold=\{hold\}/u);
-  assert.match(page, /\{desktop && !hold \? <ProgressRail topicKey=\{key\} \/> : null\}/u);
+  assert.match(page, /\{desktop \? \(hold \? <aside className="a-rail" aria-hidden="true" \/> : <ProgressRail topicKey=\{key\} \/>\) : null\}/u, '第 0 帧右栏先占位（T1253：晚一帧出来会把主栏挤窄）');
   // 纯函数
   assert.equal(topicKeyOf('/topics/t%E4%B8%AD1'), 't中1');
   assert.equal(topicKeyOf('/topics/abc'), 'abc');
@@ -410,7 +410,7 @@ test('对话首屏 8 组（T1081 三期）；“去回答”第 0 帧先画问�
 test('切深浅色不起过渡风暴（T1081 三期）：按钮、标签的颜色过渡只挂悬停和键盘焦点，列表行不挂；保留浅色的字体平滑（T753）', () => {
   const css = read('cv/snappy.css');
   assert.match(css, /\.cv \.btn,\.cv \.chip,\.cv \.tabs a,\.cv \.theme-tg\{transition-property:none\}/u);
-  assert.match(css, /\.cv :is\(\.btn,\.chip,\.tabs a,\.theme-tg\):is\(:hover,:focus-visible\)\{transition-property:color,background-color,border-color,box-shadow,opacity;transition-duration:\.15s\}/u);
+  assert.match(css, /\.cv :is\(\.btn,\.chip,\.tabs a,\.theme-tg\):is\(:hover,:focus-visible\)\{transition-property:color,background-color,border-color,opacity;transition-duration:\.15s\}/u);
   assert.match(css, /\.cv\.cv :is\(\.row,\.a-tp,\.ss-row,\.nb-row,\.nb-trow,\.mi,\.mcv-item\)\{transition:none\}/u);
   assert.match(css, /:active\{transition-duration:0s\}/u, '按下那一刻照旧当场变');
   const hover = css.indexOf(':is(:hover,:focus-visible)');
@@ -525,4 +525,39 @@ test('T1120 F2/F3：点的就是当前这一页用 replace（不多压历史）�
     N.clearIntent();
     delete globalThis.window;
   }
+});
+
+test('网页工作台体检 A 类（T1253）：链接里的状态、字重、动效、悬停兜底、对比度、断网和冷启动、停止钮', () => {
+  // 筛选和页签写进链接，刷新、分享、卡片直达回到同一处
+  assert.match(read('cv/TopicsPage.tsx'), /params\.get\('f'\)/u, '话题列表筛选 ?f=');
+  assert.match(read('cv/TopicOverview.tsx'), /params\.get\('rail'\)/u, '话题页右栏 ?rail=');
+  assert.match(read('cv/UsagePage.tsx'), /params\.get\('by'\)/u, '用量页签 ?by=');
+  // 中文字重只用 400/500/600
+  for (const f of ['cv/badge.css', 'cv/brief.css', 'cv/briefone.css', 'cv/covey.css', 'cv/groups.css', 'cv/sidebar.css', 'cv/composer.css', 'cv/settings.css', 'cv/workspace.css', 'selfhost/selfhost.css']) {
+    assert.doesNotMatch(read(f), /font-weight:\s*(700|650|550|bold)\b|font:\s*700\b/u, f);
+  }
+  // 平滑滚动尊重“减弱动效”；不再 transition:all；等你的点不呼吸（U24）
+  for (const f of CONV.concat(['cv/RoleRules.tsx', 'cv/RoomBits.tsx', 'cv/useCanvasDrag.ts', 'cv/TopicPage.tsx', 'cv/Workspace.tsx', 'cv/TopicOverview.tsx'])) {
+    assert.doesNotMatch(read(f), /behavior: 'smooth'/u, f);
+  }
+  assert.match(read('cv/scrollMotion.ts'), /prefers-reduced-motion: reduce/u);
+  for (const f of ['cv/covey.css', 'cv/settings.css', 'cv/projectmenu.css']) assert.doesNotMatch(read(f), /transition:\s*all/u, f);
+  assert.match(read('cv/covey.css'), /^\.dot\.wait\{--c:var\(--wait\)\}$/mu);
+  // 悬停才出现的入口，键盘和触屏也够得到
+  assert.match(read('cv/covey.css'), /\.mi:focus-within \.wrong/u);
+  assert.match(read('cv/memorycanvas.css'), /\.ProseMirror-focused \.mcv-item\.cur \.mcv-hov\{display:flex/u);
+  assert.match(read('cv/sidebar.css'), /@media \(hover:none\) \{ \.a-tpw \.a-pinb/u);
+  // 对比度和热区补齐在最后加载的 a11y.css
+  assert.match(read('cv/Shell.tsx'), /import '\.\/snappy\.css';\nimport '\.\/a11y\.css';/u);
+  const a11y = read('cv/a11y.css');
+  for (const rule of ['.cv.light{--done:#166534}', '.cv.light .tl-filters em.wait', '::placeholder{color:var(--t3);opacity:1}', 'width:max(100%,24px)', 'width:max(100%,44px)']) assert.ok(a11y.includes(rule), rule);
+  // 断网有提示；冷启动不白屏；读不到数据时说中文、说影响和下一步
+  assert.match(read('cv/Shell.tsx'), /<OfflineBar \/>/u);
+  assert.match(read('cv/Shell.tsx'), /loadErrorText\(error\)/u);
+  assert.doesNotMatch(read('cv/Shell.tsx'), /\{errorText\(error\)\}/u);
+  for (const f of ['index.html', 'selfhost/index.html']) assert.match(readFileSync(join(SRC, '..', f), 'utf8'), /class="boot-ph"/u, f);
+  // 大厅里管家在跑、排队中的话题都能停（同一把锁）
+  const conv = read('cv/Conversation.tsx');
+  assert.match(conv, /const stoppable: boolean = running \|\| queuedNow;/u);
+  assert.match(conv, /onStop=\{stoppable \? stop : undefined\}/u);
 });

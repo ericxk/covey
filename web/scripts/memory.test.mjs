@@ -1,4 +1,4 @@
-// 三层记忆面板（包 E，client/src/cv/memoryLayers.ts）：按长期约定、当前决定、历史记录分组，来源只作标签和筛选，
+// 三层记忆面板（包 E，client/src/cv/memoryLayers.ts）：按规矩、决定、历史记录分组，来源只作标签和筛选，
 // 旧数据没有 layer 时照旧画，纠正动作什么时候能点。跑：npm run test:memory
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -14,7 +14,7 @@ test('旧数据（没有 layer）：不算分层，面板照旧画', () => {
   assert.equal(M.isLayered([...old, m('c', { layer: 'decision' })]), true);
 });
 
-test('三层：长期约定分已确认的规则和待核对参考（只认 level=owner），当前决定，历史记录；没分层的单放', () => {
+test('三层：规矩分已确认的规则和负责人记的（只认 level=owner），决定，历史记录；没分层的单放', () => {
   const list = [
     m('r1', { layer: 'rule', level: 'owner', asserted_by: 'owner', recorded_by: 'bridge', at: 300 }),
     m('r2', { layer: 'rule', level: 'agent', asserted_by: 'lead', recorded_by: 'lead', at: 200 }),
@@ -26,8 +26,8 @@ test('三层：长期约定分已确认的规则和待核对参考（只认 leve
     m('o1', { said_by: '你说的', at: 80 }),
   ];
   const [rule, decision, history, other] = M.layers(list);
-  assert.deepEqual([rule.title, decision.title, history.title, other.title], ['长期约定', '当前决定', '历史记录', '还没分层']);
-  assert.deepEqual(rule.parts.map((p) => [p.title, ids(p.live)]), [['已确认的规则', ['r1']], ['待核对参考', ['r3', 'r2']]]);
+  assert.deepEqual([rule.title, decision.title, history.title, other.title], ['规矩', '决定', '历史记录', '还没分层']);
+  assert.deepEqual(rule.parts.map((p) => [p.title, ids(p.live)]), [['已确认的规则', ['r1']], ['负责人记的', ['r3', 'r2']]]);
   assert.deepEqual([ids(decision.parts[0].live), ids(decision.parts[0].gone)], [['d1'], ['d2']]);
   assert.deepEqual([rule.count, decision.count, history.count, other.count], [3, 1, 1, 1]);
   assert.equal(M.replacedBy(list[4], list).id, 'd1');
@@ -66,8 +66,8 @@ test('包 B 的推送（app/web/web_collect.py memory_row）：按 part 分段�
   ];
   assert.deepEqual(list.map(M.partOf), ['confirmed', 'reference', 'style', 'decision', 'decision_ref', 'history', 'history']);
   const [rule, decision, history] = M.layers(list);
-  assert.deepEqual(rule.parts.map((p) => [p.title, ids(p.live)]), [['已确认的规则', ['r1']], ['待核对参考', ['r2']], ['写法', ['s1']]]);
-  assert.deepEqual(decision.parts.map((p) => [p.title, ids(p.live)]), [['你定的', ['d1']], ['待核对参考', ['d2']]]);
+  assert.deepEqual(rule.parts.map((p) => [p.title, ids(p.live)]), [['已确认的规则', ['r1']], ['负责人记的', ['r2']], ['写法', ['s1']]]);
+  assert.deepEqual(decision.parts.map((p) => [p.title, ids(p.live)]), [['你定的', ['d1']], ['负责人记的', ['d2']]]);
   assert.deepEqual([ids(history.parts[0].live), history.parts[0].gone.length, history.count], [['h1', 'h2'], 0, 2]);
   assert.equal(M.carriedCount(list), 4);
   assert.equal(M.carriedCount([m('x', { layer: 'rule' })]), null);

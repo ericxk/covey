@@ -71,7 +71,7 @@ const NowBlock: React.FC<{ live: SnapshotTopic[] }> = ({ live }) => {
           </Link>
         ))
       ) : (
-        <p className="t3 a-rempty">暂无运行中的话题。</p>
+        <p className="t3 a-rempty">现在没有在做的话题。</p>
       )}
       {rest.length ? (
         all ? (
@@ -153,7 +153,7 @@ const MemBlock: React.FC<{ p: SnapshotProject }> = ({ p }) => {
           <MemRow key={keyOf(m, i)} m={m} open={open === keyOf(m, i)} onToggle={() => setOpen(open === keyOf(m, i) ? null : keyOf(m, i))} onForget={forget} />
         ))
       ) : (
-        <p className="t3 a-rempty">暂无记忆。定下的规矩和约定会记录在这里。</p>
+        <p className="t3 a-rempty">还没有记忆。你定下的规矩和约定会记在这里。</p>
       )}
       {pick.length > MEM_FIRST ? <Fold open={all} total={pick.length} unit="条" onToggle={() => { setAll(!all); if (all) setWho('all'); }} /> : null}
     </div>
@@ -216,7 +216,7 @@ const FileBlock: React.FC<{ p: SnapshotProject }> = ({ p }) => {
       {list.length ? (
         shown.map((f: LibraryItem, i: number) => <FileRow key={`${i}:${f.name}:${String(f.at ?? '')}`} f={f} open={open === i} onToggle={() => setOpen(open === i ? null : i)} />)
       ) : (
-        <p className="t3 a-rempty">暂无文件。话题交付的产物会显示在这里。</p>
+        <p className="t3 a-rempty">还没有文件。话题交付的产物会出现在这里。</p>
       )}
       {list.length > FILE_FIRST ? <Fold open={all} total={list.length} unit="个" onToggle={() => { setAll(!all); setOpen(null); }} /> : null}
     </div>
@@ -233,7 +233,7 @@ const ProjectRail: React.FC<{ p: SnapshotProject; topics: SnapshotTopic[]; mobil
   return (
     <aside className={mobile ? 'a-prail a-prmob' : 'rp a-prail'}>
       {mobile && p.goal ? <div className="a-pgoal"><b>目标</b>{p.goal.replace(/^\s*目标\s*[:：]\s*/u, '')}</div> : null}
-      <div className="rph"><h2>此刻</h2>{live.length ? <><span className="a-rcnt">{live.length} 在做</span><span className="live"><i />实时</span></> : mobile ? <span className="a-rnone">暂无运行中话题</span> : null}</div>
+      <div className="rph"><h2>此刻</h2>{live.length ? <><span className="a-rcnt">{live.length} 在做</span><span className="live"><i />实时</span></> : mobile ? <span className="a-rnone">现在没有在做的话题</span> : null}</div>
       {/* 手机上没有在做的就只占标题这一行，不再单独一块“现在没有话题在跑。” */}
       {mobile && !live.length ? null : <NowBlock live={live} />}
       {/* v31：记忆分了层就按长期约定｜当前决定｜历史记录画；旧数据照旧（MemBlock） */}

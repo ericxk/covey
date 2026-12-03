@@ -117,6 +117,16 @@ export function errorText(e: unknown): string {
   return err?.response?.data?.error?.message ?? err?.message ?? '出错了';
 }
 
+/** 读数据没读到时给人看的一句（T1253）：哪种情况、原文放在括号里，不把英文的请求报错直接摆给人看 */
+export function loadErrorText(e: unknown): string {
+  const err = e as { response?: { status?: number; data?: { error?: { message?: string } } }; message?: string };
+  const status: number | undefined = err?.response?.status;
+  const said: string | undefined = err?.response?.data?.error?.message;
+  if (!err?.response) return '连不上网页服务（网络断了，或网页服务正在重启）';
+  if (status && status >= 500) return `网页服务出错了（${status}${said ? `：${said}` : ''}）`;
+  return `网页服务没给数据（${status ?? '?'}${said ? `：${said}` : ''}）`;
+}
+
 export function ageMs(v: number | string | null | undefined): number | null {
   const d: Date | null = toDate(v);
   return d ? Math.max(0, Date.now() - d.getTime()) : null;

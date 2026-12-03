@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { ChevronDown, ChevronRight, CircleHelp } from 'lucide-react';
+import { Check, ChevronDown, ChevronRight, CircleHelp } from 'lucide-react';
 import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
 import type { OutboxView, QuestionItem, QuestionOption, QuestionView } from '@shared/api.interface';
 import { newOpId } from '@client/src/hooks/use-workbench';
@@ -278,7 +278,7 @@ const Lesser: React.FC<{ on: boolean; label: string; disabled: boolean; onClick:
     style={on ? { borderColor: 'var(--a1)', color: 'var(--t1)', background: 'color-mix(in srgb,var(--a1) 10%,var(--s1))' } : { color: 'var(--t2)' }}
     onClick={onClick}
   >
-    {on ? '✓ ' : ''}
+    {on ? <><Check size={12} aria-hidden="true" />{' '}</> : null}
     {label}
   </button>
 );
@@ -414,12 +414,12 @@ export const QuestionPanel: React.FC<{ form: QuestionForm; text: string; onWrite
           <span role="alertdialog" aria-label="确认停止" style={{ display: 'inline-flex', gap: 6, alignItems: 'center', fontSize: 12 }}>
             确认停止当前话题？
             <button type="button" className="btn" disabled={form.pending} style={{ color: 'var(--fail)' }} onClick={() => { setConfirmStop(false); form.stop(); }}>
-              确定停止
+              停止
             </button>
             <button type="button" className="btn" onClick={() => setConfirmStop(false)}>取消</button>
           </span>
         ) : (
-          <button type="button" className="btn" disabled={locked} style={{ color: 'var(--fail)' }} onClick={() => setConfirmStop(true)}>
+          <button type="button" className="btn" disabled={locked} style={{ color: 'var(--fail-t, var(--fail))' }} onClick={() => setConfirmStop(true)}>
             停止这个话题
           </button>
         )}

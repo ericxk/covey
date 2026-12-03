@@ -82,7 +82,7 @@ export const checkedLine = (d: UpgradeData, now: number): string => (d.checked_a
 export function lastLine(d: UpgradeData, now: number): { text: string; bad: boolean } | null {
   const l = d.last;
   if (!l) return null;
-  const head: string = l.state === 'done' ? '上次更新成功' : l.state === 'partial' ? '上次仅更新了机器人，网页未更新' : '上次更新失败';
+  const head: string = l.state === 'done' ? '上次更新完了' : l.state === 'partial' ? '上次只更新了机器人，网页没更新' : '上次没更新上';
   const when: string = l.at ? `（${ago(l.at, now)}）` : '';
   const msg: string = l.message.trim();
   return { text: `${head}${when}${msg ? `：${msg}` : ''}`, bad: l.state !== 'done' };

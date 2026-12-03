@@ -2,7 +2,7 @@
 
 /* 侧栏「群聊」里一个群的头像位：“#”，和专项头像一样大 */
 .cv .a-side .a-gav { flex:none; display:inline-flex; align-items:center; justify-content:center; width:22px; height:22px; border-radius:6px;
-  background:var(--s3); color:var(--t2); font-weight:700; font-size:13px; line-height:1; }
+  background:var(--s3); color:var(--t2); font-weight:600; font-size:13px; line-height:1; }
 /* 话题行尾：群里同事开的写是谁（用户自己开的不写） */
 .cv .a-tby { flex:none; margin-left:auto; padding-left:6px; font-size:11px; color:var(--t3); white-space:nowrap; }
 .cv .a-tby + .a-blue { margin-left:6px; }
@@ -18,7 +18,7 @@
 
 /* 手机「话题」页「群聊」一节的一个群 */
 .cv .g-av { display:inline-flex; align-items:center; justify-content:center; width:40px; height:28px; border-radius:8px;
-  background:var(--s3); color:var(--t2); font-weight:700; font-size:15px; }
+  background:var(--s3); color:var(--t2); font-weight:600; font-size:15px; }
 
 /* 网页上只能看的群话题：输入框的位置换成一行说明和「在飞书打开」 */
 .cv .g-ro { display:flex; align-items:center; gap:10px; margin:8px 16px 12px; padding:12px 14px; border:1px dashed var(--line2); border-radius:12px;

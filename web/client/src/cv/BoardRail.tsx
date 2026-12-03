@@ -124,12 +124,19 @@ const Usage: React.FC = () => {
   );
 };
 
-export const BoardRail: React.FC<{ st: StatsResponse | undefined; topics: SnapshotTopic[] }> = ({ st, topics }) => (
-  <>
-    <Deliveries st={st} />
-    <RevisitPanel topics={topics} />
-    <Machines />
-    <Quota />
-    <Usage />
-  </>
-);
+/** 右栏几块的数据（统计、设置、用量）各取各的：先到的先画，后到的块插在上面会把下面的整块往下推（看板首屏位移 0.18，T1253）。
+ * 等这三份都取回来（成功或出错都算）再一起画；额度跟着设置里的开关取，它在这几块的最下面一档，不再等它 */
+export const BoardRail: React.FC<{ st: StatsResponse | undefined; topics: SnapshotTopic[] }> = ({ st, topics }) => {
+  const settings = useSettings();
+  const usage = useUsage();
+  if (!st || settings.isLoading || usage.isLoading) return null;
+  return (
+    <>
+      <Deliveries st={st} />
+      <RevisitPanel topics={topics} />
+      <Machines />
+      <Quota />
+      <Usage />
+    </>
+  );
+};

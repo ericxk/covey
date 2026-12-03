@@ -10,7 +10,7 @@ import { stableList } from '@client/src/lib/stable';
 import { hasOlder, withTurnsConfig } from '../data/feedPage';
 import { sendQuiet } from './sendOp';
 import { markSeenSent } from '@client/src/lib/conv-store';
-import { ageMs, errorText, fmtDur, shortWhen } from './format';
+import { ageMs, fmtDur, loadErrorText, shortWhen } from './format';
 import type { LaunchBox } from './launch';
 import { Composer, type ComposerHandle } from './Composer';
 import { ConfigBar } from './ConfigBar';
@@ -36,6 +36,7 @@ import { useFeedScroll } from './useFeedScroll';
 import { groupKey, useFeedWindow } from './useFeedWindow';
 import { useConvRoute } from './useConvRoute';
 import { useConvStop } from './useConvStop';
+import { scrollBehavior } from './scrollMotion';
 /** hold 时画的组（空） */
 const NO_GROUPS: Group[] = [];
 /** 对象的短编号（元素缓存的签名里认“是不是同一个对象”） */
@@ -208,7 +209,10 @@ export const Conversation: React.FC<{
     return !!t && (isRunning(t) || isWaiting(t));
   };
 
-  const { stop, stopping } = useConvStop({ topicKey, room, turns, running, outbox, topic });
+  // 能停的：在跑的一轮（大厅里管家在跑的也算，F-B2），和还在排队的（F-B7，T1253）；停止钮、锁和“正在停…”都是同一套
+  const queuedNow: boolean = !!topic && toneOf(topic) === 'queued';
+  const stoppable: boolean = running || queuedNow;
+  const { stop, stopping } = useConvStop({ topicKey, room, turns, running: stoppable, outbox, topic });
   // 专项页里点开的成员话题也有配置栏（话题页由 TopicPage 给）：和话题页一样能换配置。
   // v36：专项页里只看这位负责人的那部分也有负责人的配置栏（同飞书专项卡上的「换配置」）；忙不忙只看负责人自己（这一路里还有专项话题的轮次）
   const leadBusy: boolean = (!!topic && (isRunning(topic) || toneOf(topic) === 'queued'))
@@ -232,7 +236,8 @@ export const Conversation: React.FC<{
     return (
       <div className="conv" style={{ placeItems: 'center', display: 'grid', textAlign: 'center' }}>
         <div>
-          <p style={{ color: 'var(--fail)' }}>{errorText(error)}</p>
+          <p style={{ color: 'var(--t2)', margin: '0 0 4px' }}>这个话题的对话没读到：{loadErrorText(error)}。</p>
+          <p style={{ color: 'var(--t3)', margin: '0 0 10px' }}>话题本身照常在 Covey 里，点“重试”再读一次。</p>
           <button type="button" className="btn" onClick={() => refetch()}>重试</button>
         </div>
       </div>
@@ -256,7 +261,7 @@ export const Conversation: React.FC<{
     form.nudge();
     window.requestAnimationFrame(() => {
       const panel: HTMLElement | null = document.getElementById('a-question');
-      (panel?.querySelector<HTMLElement>('[data-missing="1"]') ?? panel)?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      (panel?.querySelector<HTMLElement>('[data-missing="1"]') ?? panel)?.scrollIntoView({ block: 'center', behavior: scrollBehavior() });
     });
     if (form.missing) toast.message(`还差 ${form.missing} 题没答：答完，或写一句补充说明再提交`);
     return false;
@@ -463,8 +468,10 @@ export const Conversation: React.FC<{
           {mode !== 'topic' && !asking && !running && !butler && !turns[turns.length - 1]?.failure && ((!!topic && toneOf(topic) === 'stopped') || turns[turns.length - 1]?.status === 'failed') ? (
             <p className="t3" role="note" style={{ fontSize: 12, textAlign: 'center', margin: '10px 0' }}>这一轮没有做完。在下面写一句话，会开始下一轮。</p>
           ) : null}
-          {question ? (
-            <div id="a-question" className={readonly ? 'q-ro' : undefined} aria-disabled={readonly ? true : undefined}>
+          {/* 问题卡和对话一起出来（T1253）：第 0 帧（hold，只画页头和输入框）它先挂在 DOM 里但不显示，轮次没真取到也不画；
+              以前第 0 帧它画在顶上，下一帧对话补进来就被推下去一大截（话题页首屏位移电脑 0.19、手机 0.37） */}
+          {question && (hold || (!!data && !isPlaceholderData)) ? (
+            <div id="a-question" className={readonly ? 'q-ro' : undefined} aria-disabled={readonly ? true : undefined} style={hold ? { visibility: 'hidden' } : undefined}>
               <QuestionSlot topicKey={topicKey} form={form} onWrite={focusComposer} />
             </div>
           ) : null}
@@ -501,7 +508,7 @@ export const Conversation: React.FC<{
         route={route}
         config={config ?? ownConfig}
         sendLabel={answering ? '提交回答' : '发送'}
-        onStop={running && !butler ? stop : undefined}
+        onStop={stoppable ? stop : undefined}
         stopping={stopping}
         extra={extra !== undefined ? extra : topic?.context && !topic.session ? <ContextMeter used={topic.context.used} limit={ctxLimitOk(topic.context) ? topic.context.limit : 0} /> : undefined}
       />}

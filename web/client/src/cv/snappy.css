@@ -7,7 +7,7 @@
 .cv .btn,.cv .chip,.cv .tabs a,.cv .theme-tg{transition-property:none}
 /* 这两样的样式在按需加载的分块里（排在这份后面），选择器加重一档才盖得住 */
 .cv.cv .pj-mbtn,.cv.cv .st-opt{transition-property:none}
-.cv :is(.btn,.chip,.tabs a,.theme-tg):is(:hover,:focus-visible){transition-property:color,background-color,border-color,box-shadow,opacity;transition-duration:.15s}
+.cv :is(.btn,.chip,.tabs a,.theme-tg):is(:hover,:focus-visible){transition-property:color,background-color,border-color,opacity;transition-duration:.15s}
 .cv :is(.pj-mbtn,.st-opt):is(:hover,:focus-visible){transition-property:color,background-color,border-color,opacity;transition-duration:.15s}
 /* 高频列表行（侧栏导航和话题、状态行、看板行、记忆行）不挂底色、字色过渡：悬停当场变，切深浅色不起跑（加重一档，盖住按需加载分块里的） */
 .cv.cv :is(.row,.a-tp,.ss-row,.nb-row,.nb-trow,.mi,.mcv-item){transition:none}

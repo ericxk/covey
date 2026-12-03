@@ -230,7 +230,7 @@ export const ProjectMenu: React.FC<{ p: SnapshotProject }> = ({ p }) => {
                   <span>停止专项及运行中的任务</span>
                 </button>
               ) : null}
-              {!items && !o.said ? <span className="pj-mnone">暂无可用操作</span> : null}
+              {!items && !o.said ? <span className="pj-mnone">这个专项现在没有能做的操作</span> : null}
             </>
           )}
           {o.said ? <span className={`rc-said pj-msaid${o.said.bad ? ' bad' : ''}`} role={o.said.bad ? 'alert' : 'status'}>{o.said.line}</span> : null}

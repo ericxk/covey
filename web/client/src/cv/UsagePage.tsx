@@ -30,7 +30,7 @@ function rangeWords(r: Range, today: string): string {
   return `${mmdd(r.from)} – ${mmdd(r.to)}`;
 }
 
-/** 月历：点一天是这一天，再点一天是这两天之间；「确定」才换 */
+/** 月历：点一天是这一天，再点一天是这两天之间；「用这段日期」才换 */
 const Calendar: React.FC<{ b: Bounds; r: Range; onDone: (r: Range) => void; onClose: () => void }> = ({ b, r, onDone, onClose }) => {
   const [pick, setPick] = useState<{ a: string; z: string | null }>({ a: r.from, z: isOneDay(r) ? null : r.to });
   const [ym, setYm] = useState<[number, number]>([Number(r.to.slice(0, 4)), Number(r.to.slice(5, 7))]);
@@ -64,7 +64,7 @@ const Calendar: React.FC<{ b: Bounds; r: Range; onDone: (r: Range) => void; onCl
       <div className="us-cal-f">
         <span>{lo === hi ? dayWords(lo) : `${mmdd(lo)} – ${mmdd(hi)} · ${days} 天`}</span>
         <button type="button" className="btn sm txt" onClick={onClose}>取消</button>
-        <button type="button" className="btn sm pri" onClick={() => { const next = customRange(lo, hi, b); if (next) onDone(next); }}>确定</button>
+        <button type="button" className="btn sm pri" onClick={() => { const next = customRange(lo, hi, b); if (next) onDone(next); }}>用这段日期</button>
       </div>
     </div>
   );
@@ -132,10 +132,15 @@ const Row: React.FC<{ row: Ranked; max: number; total: number }> = ({ row, max, 
 
 /** 按话题 / 专项 / 模型 / Harness 拆开这几天的 token（页签，记住上次看的） */
 const Breakdown: React.FC<{ d: UsageDetailResponse; days: UsageDetailDay[]; total: number; scope: string }> = ({ d, days, total, scope }) => {
-  const [group, setGroup] = useState<GroupKey>(() => {
-    const saved: string = pref(GROUP_KEY, 'topic');
-    return isGroup(saved) ? saved : 'topic';
-  });
+  // 页签写进链接（?by=，T1253）：刷新、分享回到同一个页签；链接里没写时用这台浏览器上次看的
+  const [params, setParams] = useSearchParams();
+  const linked: string = params.get('by') ?? pref(GROUP_KEY, 'topic');
+  const group: GroupKey = isGroup(linked) ? linked : 'topic';
+  const setGroup = (key: GroupKey): void => {
+    const next: URLSearchParams = new URLSearchParams(params);
+    next.set('by', key);
+    setParams(next, { replace: true });
+  };
   const [all, setAll] = useState<boolean>(false);
   useEffect(() => setAll(false), [group, scope]);
   const g = GROUPS.find((x) => x.key === group) ?? GROUPS[0];
@@ -204,7 +209,8 @@ const Body: React.FC<{ d: UsageDetailResponse; detailed: boolean; u: UsageRespon
     // 月历里只选了今天这一天，就是「今天」那一段（按钮亮着，明天打开还是今天）
     const next: Range = picked.preset === null && isOneDay(picked) && picked.from === today ? presetRange('today', b) : picked;
     if (next.preset !== null) setPref(RANGE_KEY, String(next.preset));
-    setParams(paramsOf(next), { replace: true });
+    const by: string | null = params.get('by');
+    setParams({ ...paramsOf(next), ...(by ? { by } : {}) }, { replace: true });
   };
   const pickDay = (date: string): void => {
     const next: Range | null = customRange(date, date, b);

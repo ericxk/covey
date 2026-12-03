@@ -52,7 +52,7 @@ const Body: React.FC<{ data: SettingsData; tab: string; ops: Ops }> = ({ data, t
   const page = (data as unknown as Record<string, unknown>)[tab];
   const f: string = data.feishu;
   if (isErr(page)) return <ErrorPage error={page.error} />;
-  if (!page) return <ErrorPage error="暂无此页配置数据" />;
+  if (!page) return <ErrorPage error="这一页的配置还没同步过来（Covey 不在线或版本旧），稍后刷新" />;
   switch (tab) {
     case 'config': return <ConfigTab p={page as SettingsConfigPage} proxy={isProxyPage(data.proxy) ? data.proxy : undefined} ops={ops} />;
     // compat(v21 的新话题页、管家页和已下线的群聊页，L4)：旧 Covey 推 topic、main、groups 页时照旧画；retire when 在用的 Covey 都报到 ≥ v22、且都是群聊页下线之后的版本（版本握手），再预告一个版本后删

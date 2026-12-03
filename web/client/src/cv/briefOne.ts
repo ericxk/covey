@@ -98,8 +98,10 @@ export function oneBrief(b: Brief, p: Pick<SnapshotProject, 'key' | 'status' | '
   const order: Record<string, number> = { owner: 0, check: 1, doing: 2, next: 3 };
   const open: ActionView[] = [...openActs].sort((x: ActionView, y: ActionView) => (order[x.state] ?? 9) - (order[y.state] ?? 9) || x.n - y.n);
   const done: ActionView[] = b.actions.filter((v: ActionView) => v.state === 'done');
-  const hold: Hold = you.length ? 'you' : lead.length ? 'lead' : run.length ? 'run' : open.length ? 'idle' : 'done';
-  const holdWords: string = hold === 'you' ? `等你 ${you.length}` : hold === 'lead' ? `待核对 ${lead.length}` : hold === 'run' ? `${run.length} 在做` : hold === 'idle' ? '空闲' : '已做完';
+  // 一个动作都还没有（刚建、没有成员的专项）不是“已做完”（T1253）
+  const empty: boolean = !b.actions.length;
+  const hold: Hold = you.length ? 'you' : lead.length ? 'lead' : run.length ? 'run' : open.length || empty ? 'idle' : 'done';
+  const holdWords: string = hold === 'you' ? `等你 ${you.length}` : hold === 'lead' ? `待核对 ${lead.length}` : hold === 'run' ? `${run.length} 在做` : hold === 'idle' ? (empty ? '还没开始' : '空闲') : '已做完';
   return { you, lead, run, open, done, hold, holdWords };
 }
 

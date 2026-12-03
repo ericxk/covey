@@ -59,6 +59,8 @@
 /* 悬停时行尾的微操作（电脑） */
 .cv .mcv-hov{position:absolute;right:4px;top:3px;display:none;align-items:center;gap:4px;padding:1px 2px 1px 10px;border-radius:7px;
   background:linear-gradient(90deg,transparent,var(--bg) 10px);user-select:none}
+/* 键盘和触屏也够得到（T1253）：编辑时光标所在的那一行，把行尾操作排在正文下面一行（不盖住正在写的字） */
+.cv .ProseMirror-focused .mcv-item.cur .mcv-hov{display:flex;position:static;justify-content:flex-end;padding:2px 0 0;background:none}
 @media (hover:hover){
   .cv .mcv-item:hover .mcv-grip{opacity:.9}
   .cv .mcv-item:hover .mcv-hov{display:flex}
@@ -120,6 +122,7 @@
   .cv .mcv-item{padding:6px 6px 6px 14px}
   .cv .mcv-item+.mcv-item::before{left:14px;right:6px}
   .cv .mcv-grip,.cv .mcv-hov{display:none}
+  .cv .ProseMirror-focused .mcv-item.cur .mcv-hov{display:flex}
   .cv .mcv-item.is-dirty::after,.cv .mcv-item.is-sent::after{left:4px;top:14px}
   .cv .mcv-text{font-size:15px;line-height:24px}
   .cv .mcv-meta{gap:6px 8px;padding-top:6px}

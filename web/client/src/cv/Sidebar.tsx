@@ -431,14 +431,18 @@ const SideSearch: React.FC<{ mini: boolean }> = ({ mini }) => {
     window.addEventListener('keydown', on);
     return () => window.removeEventListener('keydown', on);
   }, []);
+  // 中文输入法组字时不跳（拼音还没选成字，T1253）：组字结束再按最后的字跳
+  const composing = React.useRef<boolean>(false);
+  const [settled, setSettled] = useState<number>(0);
   useEffect(() => {
     const q: string = value.trim();
+    if (composing.current) return undefined;
     const id: number = window.setTimeout(() => {
       if (q) nav(`/search?q=${encodeURIComponent(q)}`, { replace: loc.pathname === '/search' });
     }, 300);
     return () => window.clearTimeout(id);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [value]);
+  }, [value, settled]);
   if (mini) {
     return (
       <div className="search" style={{ justifyContent: 'center', padding: 0 }}>
@@ -453,6 +457,8 @@ const SideSearch: React.FC<{ mini: boolean }> = ({ mini }) => {
         ref={ref}
         value={value}
         onChange={(e: React.ChangeEvent<HTMLInputElement>) => setValue(e.target.value)}
+        onCompositionStart={() => { composing.current = true; }}
+        onCompositionEnd={() => { composing.current = false; setSettled((n: number) => n + 1); }}
         onKeyDown={(e: React.KeyboardEvent<HTMLInputElement>) => {
           if (e.key !== 'Enter' || e.nativeEvent.isComposing) return;
           const t: SnapshotTopic | undefined = direct();

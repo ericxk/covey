@@ -15,6 +15,18 @@ const queryClient = new QueryClient({
 
 type Gate = 'checking' | 'in' | 'out' | 'error';
 
+/** 入口页那份骨架（index.html 的 .boot-ph）接着画：页面已经开了 200ms 以上就直接显示，不再等一次 200ms（不然会闪没了再出） */
+const BootSkeleton: React.FC = () => {
+  let light = false;
+  try { light = window.localStorage.getItem('covey.theme') === 'light'; } catch { /* 读不到就按深色 */ }
+  const now: boolean = typeof performance !== 'undefined' && performance.now() > 200;
+  return (
+    <div className={`boot-ph${light ? ' light' : ''}`} style={now ? { animation: 'none', opacity: 1 } : undefined} aria-busy="true" aria-label="正在打开工作台">
+      <i /><i /><i /><i />
+    </div>
+  );
+};
+
 const Gated: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   // 本地有上一次的快照（data/snapCache.ts）就先当已登录画出来，不等 /api/me 一来一回；/api/me 或后面任何接口回 401 再换成登录页并清掉快照
   const [gate, setGate] = useState<Gate>(() => (hasBoot() ? 'in' : 'checking'));
@@ -43,12 +55,14 @@ const Gated: React.FC<{ children: React.ReactNode }> = ({ children }) => {
       window.removeEventListener(UNAUTHORIZED_EVENT, onOut);
     };
   }, []);
-  if (gate === 'checking') return <div className="sh-page"><div className="sh-box"><p className="sh-faint">读取中…</p></div></div>;
+  // 还在问登录状态：画和入口页同一个骨架（T1253），不是一行“读取中…”
+  if (gate === 'checking') return <BootSkeleton />;
   if (gate === 'error') {
     return (
       <div className="sh-page">
         <div className="sh-box">
-          <h2>连不上服务</h2>
+          <h2>连不上网页服务</h2>
+          <p className="sh-faint">网页进程没有回应，可能正在重启或升级；飞书里的话题照常，不受影响。等几秒点“重试”；一直不行，在飞书设置卡的「诊断」里看网页进程。</p>
           <button type="button" className="sh-btn" onClick={() => window.location.reload()}>重试</button>
         </div>
       </div>

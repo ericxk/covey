@@ -22,6 +22,7 @@ import { headAction, type HeadAction } from './railTabs';
 import { PinButton, useCanPin } from './PinBits';
 import { TitleEdit } from './TitleEdit';
 import { groupLine, READONLY_WORDS, topicAllows } from './groups';
+import { scrollBehavior } from './scrollMotion';
 
 /** v61：群里的话题在网页上不能说话时（ops 里没有 say），输入框换成这一行：为什么，和「在飞书打开」那个群 */
 const ReadOnlyBar: React.FC<{ t: SnapshotTopic }> = ({ t }) => (
@@ -51,8 +52,8 @@ const TopicHead: React.FC<{ t: SnapshotTopic | undefined; workspace: string; fai
   // v61 群里的话题：网页上不能答题、不能检查并继续时（ops），不画这个主按钮
   const shown: HeadAction | null = act && topicAllows(t, act.target === 'question' ? 'answer' : 'recover') ? act : null;
   const go = (): void => {
-    if (act?.target === 'question') document.getElementById('a-question')?.scrollIntoView({ block: 'start', behavior: 'smooth' });
-    else [...document.querySelectorAll('.rc-btns')].pop()?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    if (act?.target === 'question') document.getElementById('a-question')?.scrollIntoView({ block: 'start', behavior: scrollBehavior() });
+    else [...document.querySelectorAll('.rc-btns')].pop()?.scrollIntoView({ block: 'center', behavior: scrollBehavior() });
   };
   return (
     <Head
@@ -145,7 +146,8 @@ const TopicPage: React.FC = () => {
         />
       </div>
       {desktop ? <PaneHandle spec={TOPIC_RAIL} /> : null}
-      {desktop && !hold ? <ProgressRail topicKey={key} /> : null}
+      {/* 第 0 帧（hold）右栏先占好位置（T1253）：晚一帧再出来会把主栏挤窄，整栏内容左右挪（话题页首屏位移 0.11） */}
+      {desktop ? (hold ? <aside className="a-rail" aria-hidden="true" /> : <ProgressRail topicKey={key} />) : null}
     </div>
   );
 };

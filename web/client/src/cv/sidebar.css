@@ -43,7 +43,7 @@
   /* 侧栏一列几十个 T 号（T753）：实心彩块排成一竖条，抢过了标题和右下角的状态点。这里改成同一颜色的浅底彩字，
      颜色还认得出是哪个话题，分量降下来；选中的那个仍是实心底白字 */
   .a-tlogo .a-tbadge:not(.none) { background:color-mix(in srgb, var(--tc) 28%, transparent); color:color-mix(in srgb, var(--tc) 48%, #fff); font-weight:600; }
-  .a-tp.on .a-tlogo .a-tbadge:not(.none) { background:var(--tc); color:#fff; font-weight:700; }
+  .a-tp.on .a-tlogo .a-tbadge:not(.none) { background:var(--tc); color:#fff; font-weight:600; }
   .a-tlogo .dot { position:absolute; right:-3px; bottom:-3px; width:7px; height:7px; margin:0; box-shadow:0 0 0 2px var(--side); }
   .a-tp.dim .a-tbadge { opacity:.55; }
   .a-tspace { visibility:hidden; }
@@ -59,9 +59,9 @@
   .ss-row { display:grid; grid-template-columns:auto minmax(0,1fr) auto; column-gap:8px; row-gap:1px; align-items:center; padding:5px 8px; border-radius:7px; color:var(--t1); text-decoration:none; }
   .ss-row:hover { background:var(--hover); }
   .ss-row.on { background:var(--sel); }
-  .ss-row.on .a-tlogo .a-tbadge:not(.none) { background:var(--tc); color:#fff; font-weight:700; }
+  .ss-row.on .a-tlogo .a-tbadge:not(.none) { background:var(--tc); color:#fff; font-weight:600; }
   .ss-row > .a-tlogo, .ss-row > .ss-av { grid-row:1 / 3; align-self:center; }
-  .ss-av { display:inline-flex; align-items:center; justify-content:center; font-size:10.5px; font-weight:700; width:calc(var(--tw, 4) * 1ch + 9px); }  /* 和 T 号块同字号同宽，圆头像在列内水平+垂直居中 */
+  .ss-av { display:inline-flex; align-items:center; justify-content:center; font-size:10.5px; font-weight:600; width:calc(var(--tw, 4) * 1ch + 9px); }  /* 和 T 号块同字号同宽，圆头像在列内水平+垂直居中 */
   .ss-pic { position:relative; display:inline-flex; align-items:center; justify-content:center; flex:none; }
   .ss-pic .dot { position:absolute; right:-2px; bottom:-2px; width:7px; height:7px; margin:0; box-shadow:0 0 0 2px var(--side); }
   .ss-t { min-width:0; font-size:13px; font-weight:500; line-height:20px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
@@ -86,6 +86,8 @@
   .a-tpw .a-pinb { position:absolute; right:4px; top:3px; display:flex; align-items:center; justify-content:center; width:22px; height:22px; padding:0; border:0; border-radius:6px; background:var(--hover); color:var(--t2); cursor:pointer; opacity:0; pointer-events:none; }
   .a-tpw .a-pinb svg { width:14px; height:14px; }
   .a-tpw:hover .a-pinb, .a-tpw:focus-within .a-pinb { opacity:1; pointer-events:auto; }
+  /* 触屏宽屏（平板横屏有侧栏）没有悬停：图钉一直露着，点得到（T1253） */
+  @media (hover:none) { .a-tpw .a-pinb { opacity:.7; pointer-events:auto; } }
   .a-tpw:hover .a-tp, .a-tpw:focus-within .a-tp { background:var(--hover); }
   .a-tpw .a-pinb:hover { color:var(--t1); }
   .a-tpw .a-pinb:focus-visible { outline:2px solid var(--a1); outline-offset:1px; }

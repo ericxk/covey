@@ -206,7 +206,7 @@ export const CollabReceipt: React.FC<{
       {open ? (
         <div className="cb-rbody">
           {r.asked ? <div className="cb-q"><b>{r.name || '汇总方'} 问：</b>{r.asked}</div> : null}
-          {r.answer ? <Md body={r.answer} dim={false} /> : <p className="t3">暂无答复。</p>}
+          {r.answer ? <Md body={r.answer} dim={false} /> : <p className="t3">还没有答复。</p>}
         </div>
       ) : null}
     </div>

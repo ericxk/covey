@@ -94,7 +94,7 @@ const ContactAdd: React.FC<{ ops: Ops }> = ({ ops }) => {
       <div className="st-addr">
         <input className="st-in-t" type="email" value={text} maxLength={200} disabled={busy} placeholder="输入邮箱添加，如 name@example.com" aria-label="按邮箱添加到白名单"
           onChange={(e: React.ChangeEvent<HTMLInputElement>) => { setText(e.target.value); setBad(false); }}
-          onKeyDown={(e: React.KeyboardEvent) => { if (e.key === 'Enter') add(); }} />
+          onKeyDown={(e: React.KeyboardEvent) => { if (e.key === 'Enter' && !e.nativeEvent.isComposing) add(); }} />
         <button type="button" className="btn pri" disabled={busy || !text.trim()} onClick={add}>添加</button>
       </div>
       {bad ? <p className="st-bad">邮箱格式不对</p> : null}
@@ -161,7 +161,7 @@ export const ProxyTab: React.FC<{ p: SettingsProxyPage; ops: Ops; feishu: string
       <h3 className="st-h">白名单</h3>
       <div className="st-list st-card">
         <ContactAdd ops={ops} />
-        {p.contacts.length ? p.contacts.map((c) => <ContactRow key={c.key} c={c} ops={ops} />) : <div className="st-r st-tr"><span className="st-faint">暂无白名单成员</span></div>}
+        {p.contacts.length ? p.contacts.map((c) => <ContactRow key={c.key} c={c} ops={ops} />) : <div className="st-r st-tr"><span className="st-faint">白名单还是空的：在上面搜联系人加进来</span></div>}
       </div>
     </>
   );

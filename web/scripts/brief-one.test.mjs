@@ -317,7 +317,7 @@ test('页面：脉络默认前沿（做完小点轨 + 全景 › + 前沿卡片 
   assert.match(flow, /export const CompactMap: React\.FC/u);
   assert.match(flow, /const \[pan, setPan\] = useState<boolean>\(false\);/u);
   assert.match(flow, /pan \? <CompactMap \{\.\.\.props\} onBack=\{\(\) => setPan\(false\)\} \/> : <FrontierView \{\.\.\.props\} onPan=\{\(\) => setPan\(true\)\} \/>/u);
-  for (const w of ['✓ 做完 {done.length}/{b.ctx.items.size}', '>全部依赖 ›</button>', '当前重点 · {front.length} 项', '↓ 接下来', '后续 {fr.later.length} 项', '‹ 返回重点', '完成标准：']) assert.ok(flow.includes(w), w);
+  for (const w of ['<StateIcon k="done" size={12} /> 做完 {done.length}/{b.ctx.items.size}', '>全部依赖 ›</button>', '当前重点 · {front.length} 项', '↓ 接下来', '后续 {fr.later.length} 项', '‹ 返回重点', '完成标准：']) assert.ok(flow.includes(w), w);
   assert.equal((flow.match(/useChain\(b, picked\)/gu) || []).length, 2);
   assert.doesNotMatch(flow, /useNavigate|searchParams|location\.search/u);  // 全景不进地址
   assert.doesNotMatch(flow, /第 \$\{l\.depth \+ 1\} 步|flowMap\(/u);       // 不再有「第 N 步」独占行

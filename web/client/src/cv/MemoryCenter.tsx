@@ -604,7 +604,7 @@ export const MemoryCenter: React.FC<{ index: MemoryIndex; sub?: string }> = ({ i
                   <MemoryCanvas ref={canvas} pool={pool} stale={got.stale} index={index} order={order} updated={updated} hidden={searching} onState={onState}
                     scope="global" projects={snapProjects} />
                   {!searching && empty ? (
-                    <p className="mc-empty">{total ? '暂无全局规矩或资料。' : '暂无记忆。'}可在对话中说“以后……”“记住……”，或直接在上方添加。</p>
+                    <p className="mc-empty">{total ? '还没有全局的规矩或资料。' : '还没有记忆。'}在对话里说“以后……”“记住……”就会记进来，也可以直接在上面添加。</p>
                   ) : null}
                   {!searching ? <ProjectIndex rows={rows} topics={topicCount} /> : null}
                   {!searching ? <div className="mc-foot"><button type="button" className="mc-link" onClick={() => setView('log')} data-testid="memory-log-link">记录</button>{todo ? <span className="mc-sub">待审核 {todo}</span> : null}</div> : null}

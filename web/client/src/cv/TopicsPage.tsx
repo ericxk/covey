@@ -81,7 +81,7 @@ const Section: React.FC<{ s: ListSection; now: number; root: React.RefObject<HTM
         row={(r: ListRow, _i: number, p: RowProps | null) => <Row r={r} now={now} p={p} />}
       />
     ) : (
-      <p className="tl-empty">{s.key === 'act' ? '没有要你处理的' : s.key === 'running' ? '现在没有在做的' : s.key === 'found' ? '标题和 T 号里没找到' : '没有'}</p>
+      <p className="tl-empty">{s.key === 'act' ? '没有要你处理的' : s.key === 'running' ? '现在没有在做的' : s.key === 'found' ? '标题和 T 号里没找到' : s.key === 'group' ? '这个群里还没有话题' : '还没有话题。在大厅跟管家说一句要做的事，或在飞书里发给 Covey'}</p>
     )}
   </section>
 );
@@ -96,15 +96,18 @@ const TopicsPage: React.FC = () => {
   const [query, setQuery] = useState<string>('');
   const desktop: boolean = useIsDesktop();
   // v61：/topics?group=<群的 key>：只看这个群的话题（侧栏「群聊」里点群名、手机「群聊」一节点一个群来这里）
-  const [params] = useSearchParams();
+  const [params, setParams] = useSearchParams();
   const group: string = params.get('group') ?? '';
-  const [filter, setFilterState] = useState<TopicFilter>(() => {
-    const saved: string = pref('topics.filter', 'all');
-    return FILTERS.some((f) => f.key === saved) ? (saved as TopicFilter) : 'all';
-  });
+  // 筛选写进链接（?f=，T1253）：刷新、分享、卡片直达都回到同一个筛选；链接里没写时用这台浏览器上次选的
+  const [saved, setSaved] = useState<string>(() => pref('topics.filter', 'all'));
+  const linked: string = params.get('f') ?? saved;
+  const filter: TopicFilter = FILTERS.some((f) => f.key === linked) ? (linked as TopicFilter) : 'all';
   const setFilter = (f: TopicFilter): void => {
     setPref('topics.filter', f);
-    setFilterState(f);
+    setSaved(f);
+    const next: URLSearchParams = new URLSearchParams(params);
+    next.set('f', f);
+    setParams(next, { replace: true });
     scroller.current?.scrollTo({ top: 0 });
   };
   if (!data) return null;

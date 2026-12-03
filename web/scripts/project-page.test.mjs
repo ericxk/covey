@@ -71,7 +71,7 @@ test('复盘 · 时间轴直接在简报里（主人 11-29：时间轴和明细�
   assert.ok(tl.indexOf('<b>时间轴</b>') < tl.indexOf('<TokenTable model='));
   assert.match(tl, /\{rep && model\.rounds\.length \? \(\s*<div className="rgrid bo-tl-more"[^>]*>\s*<TokenTable model=\{model\} desktop=\{desktop\} overs=\{overs\} \/>\s*\{noTopics \? null : <PlanVsActual model=\{model\} sum=\{sum\} \/>\}/u);
   // 没有话题：一行说明，不画空的时间轴卡片
-  assert.match(tl, /noTopics \? \(\s*<p className="bo-muted bo-tl-empty">暂无话题记录/u);
+  assert.match(tl, /noTopics \? \(\s*<p className="bo-muted bo-tl-empty">还没有话题/u);
 });
 
 test('复盘摘要的数：和简报复盘条同一个 retroOf；开张至今按 waited 写到分钟', () => {

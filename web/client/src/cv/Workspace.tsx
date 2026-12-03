@@ -35,6 +35,7 @@ import './settings.css';
 import './repos.css';
 import './memorycenter.css';
 import './workspace.css';
+import { scrollBehavior } from './scrollMotion';
 
 /* 设置左侧目录里的「工作空间」（/settings/workspace，B1 拆出来，B2 照定稿样张 s1、s2、s2b 建成整页，DESIGN 3.1–3.6）：
    页首一句说明 → 换主目录的状态横幅（v54 home.switch）→ 这一轮会带什么（v57，管家 / 负责人 / 话题各约多少字，展开分层，RoleRules.tsx）→
@@ -350,7 +351,7 @@ export const WorkspacePane: React.FC = () => {
     const mine = (): void => { moved = true; };
     window.addEventListener('wheel', mine, { passive: true, once: true });
     window.addEventListener('touchmove', mine, { passive: true, once: true });
-    window.requestAnimationFrame(() => el.scrollIntoView({ block, behavior: 'smooth' }));
+    window.requestAnimationFrame(() => el.scrollIntoView({ block, behavior: scrollBehavior() }));
     window.setTimeout(() => {
       window.removeEventListener('wheel', mine);
       window.removeEventListener('touchmove', mine);
@@ -358,7 +359,8 @@ export const WorkspacePane: React.FC = () => {
     }, 900);
     return undefined;
   }, [target, ready, link.path, link.device, data, review.env.length, review.path.length]);
-  if (q.isLoading) return <p className="mc-empty">读取中…</p>;
+  // 主目录的文件（这一轮会带什么、角色规则、技能和搜索排除都读它）取回来再一起画（T1253）：先画后补，整页被往下推一截（手机切页位移 0.4–0.8）
+  if (q.isLoading || (home && files.isLoading)) return <p className="mc-empty">读取中…</p>;
   if (!data || !(PD.hasPaths(data) || home)) return <p className="mc-empty">尚未同步工作空间数据，请确认服务已升级。</p>;
   const oldHome: string = home ? '' : PD.homeLine(repos);
   return (

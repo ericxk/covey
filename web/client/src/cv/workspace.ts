@@ -50,7 +50,9 @@ export function homeFacts(home: Pick<SettingsHomePage, 'can' | 'free'>, running:
 
 /* ---------- 产物目录模板（home.json） ---------- */
 /** 模板里的变量，页面上写成中文淡色块 */
-export const VAR_WORDS: Record<string, string> = { home: '主目录', date: '日期', no: '话题号', slug: '短名', topic8: '话题8位', run: '这一轮' };
+export const VAR_WORDS: Record<string, string> = { home: '主目录', date: '日期', no: '话题号', slug: '短名', topic8: '话题 8 位', run: '这一轮' };
+/** 改名前的写法（{话题8位}）照样认 */
+const OLD_VAR_WORDS: Record<string, string> = { 话题8位: 'topic8' };
 export const TEMPLATE_VARS: readonly string[] = ['home', 'date', 'no', 'slug', 'topic8', 'run'];
 const TEMPLATE_MAX = 300;
 export interface TplPart { text: string; v?: string }
@@ -106,7 +108,7 @@ export function templateError(value: string, runs: boolean): string {
   if (bad !== undefined) return `不认识变量 {${bad}}，可用的有 ${TEMPLATE_VARS.map((n: string) => `{${VAR_WORDS[n]}}`).join(' ')}`;
   if (names.filter((n: string) => n === 'home').length > 1) return '{主目录} 只能用一次';
   if (v.split('/').some((seg: string, i: number) => i > 0 && (seg === '..' || seg === '.' || (seg === '' && i < v.split('/').length - 1)))) return '路径里不能有 ..、. 或空的一级';
-  if (!names.includes('no') && !names.includes('topic8')) return '要包含 {话题号} 或 {话题8位}，每个话题才有自己的目录';
+  if (!names.includes('no') && !names.includes('topic8')) return '要包含 {话题号} 或 {话题 8 位}，每个话题才有自己的目录';
   if (runs && !v.endsWith('/{run}')) return '产物目录要以 /{这一轮} 结尾';
   if (!runs && names.includes('run')) return '脚本目录不能带 {这一轮}';
   return '';
@@ -115,6 +117,7 @@ export function templateError(value: string, runs: boolean): string {
 export function templateIn(s: string): string {
   let out: string = s;
   for (const [k, w] of Object.entries(VAR_WORDS)) out = out.split(`{${w}}`).join(`{${k}}`);
+  for (const [w, k] of Object.entries(OLD_VAR_WORDS)) out = out.split(`{${w}}`).join(`{${k}}`);
   return out;
 }
 export function templateOut(s: string): string {

@@ -11,13 +11,13 @@ export type LayerKey = 'rule' | 'decision' | 'history' | 'other';
 type PartKey = 'confirmed' | 'reference' | 'style' | 'decision' | 'decision_ref' | 'history' | 'other';
 export type Who = 'all' | 'you' | 'ai';
 
-const LAYER_TITLE: Record<LayerKey, string> = { rule: '长期约定', decision: '当前决定', history: '历史记录', other: '还没分层' };
+const LAYER_TITLE: Record<LayerKey, string> = { rule: '规矩', decision: '决定', history: '历史记录', other: '还没分层' };
 const PART: Record<PartKey, { title: string; hint: string }> = {
   confirmed: { title: '已确认的规则', hint: '你说过、一直照着做的' },
-  reference: { title: '待核对参考', hint: '负责人或话题整理的口径，不是你的原话，用之前先核对' },
+  reference: { title: '负责人记的', hint: '负责人或话题整理的口径，不是你的原话，用之前先核对' },
   style: { title: '写法', hint: '回复和产物的写法' },
   decision: { title: '你定的', hint: '这一批的批准、配置和分工，做完或被替代就退到历史' },
-  decision_ref: { title: '待核对参考', hint: '负责人或话题记下的决定、分工，不是你的原话' },
+  decision_ref: { title: '负责人记的', hint: '负责人或话题记下的决定、分工，不是你的原话' },
   history: { title: '历史记录', hint: '做完、被替代的，和原来的问答，查依据时看' },
   other: { title: '还没分层', hint: '旧的记忆，Covey 还没给它分层' },
 };

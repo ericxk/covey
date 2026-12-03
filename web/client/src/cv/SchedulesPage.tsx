@@ -265,9 +265,9 @@ const Body: React.FC<{ data: SchedulesData; now: number; butlerKey: string | nul
       ) : editing === 'new' ? null : (
         // 空状态照 docs/ui.md 第 7 节：说真的，说下一步做什么
         <div className="nb-empty">
-          <b>暂无周期任务</b>
-          <span>点击「新建」添加定时任务，例如工作日 09:00 汇总昨日待办。</span>
-          <span>到点将自动触发并推送结果；也可在飞书直接告诉管家定时安排。</span>
+          <b>还没有周期任务</b>
+          <span>点「新建」加一条，比如“工作日 09:00 汇总昨天的待办”。</span>
+          <span>也可以在飞书里直接跟管家说，到点我会起一轮、把结果发给你。</span>
         </div>
       )}
       {items.length >= data.limits.count ? <p className="st-note">已达上限（{data.limits.count} 条），请先删除不需要的任务。</p> : null}
@@ -292,7 +292,7 @@ const SchedulesPage: React.FC = () => {
   ) : undefined;
   let body: React.ReactNode;
   if (settings.isLoading || (allowed && q.isLoading)) body = <p className="st-faint">读取中…</p>;
-  else if (!allowed) body = <div className="st-empty"><p>当前服务暂不支持周期任务，请升级后使用</p></div>;
+  else if (!allowed) body = <div className="st-empty"><p>周期任务的数据还没同步过来：Covey 刚启动时稍等几秒再刷新；一直没有，说明这台 Covey 的版本还没有周期任务，在设置「更新」里升级。</p></div>;
   else if (!d) body = <p className="st-faint">加载周期任务失败，30 秒后自动重试</p>;
   else if (!d.on) body = <div className="st-empty"><p>当前服务未开启周期任务</p></div>;
   else body = <Body data={d} now={now} butlerKey={butlerKey} editing={editing} setEditing={setEditing} />;

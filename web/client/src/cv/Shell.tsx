@@ -10,7 +10,8 @@ import { cancelPendingGo, setNavigator, settleIntent, useNavIntentStore, type Na
 import { KeepAlivePool, type KeepSpec } from '@client/src/lib/keepAlive';
 import Board from './Board';
 import { ButlerPage, preloadPages, TopicsPage } from './pages';
-import { errorText } from './format';
+import { loadErrorText } from './format';
+import { OfflineBar } from './OfflineBar';
 import { applyChrome, getUi } from './store';
 import { bootQuietLeft, endBootQuiet } from '@client/src/lib/bootQuiet';
 
@@ -36,6 +37,7 @@ import './feel.css';
 import './mobile.css';
 // 灵敏度（T1081）：按钮当场反馈、动画只动 transform/opacity、导航进度条、分包占位。放在最后
 import './snappy.css';
+import './a11y.css';
 import { SideArea } from './Sidebar';
 import { usePlatformBadge, TabBar } from './TabBar';
 
@@ -214,8 +216,10 @@ const Shell: React.FC = () => {
   if (isError && !data) {
     return (
       <div className={cls}>
-        <div style={{ display: 'grid', placeItems: 'center', height: '100dvh', gap: 12, textAlign: 'center' }}>
-          <p style={{ color: 'var(--fail)' }}>{errorText(error)}</p>
+        <div role="alert" style={{ display: 'grid', placeContent: 'center', justifyItems: 'center', height: '100dvh', gap: 10, padding: 24, textAlign: 'center' }}>
+          <b style={{ fontSize: 16, color: 'var(--t1)' }}>工作台的数据没读到</b>
+          <p style={{ color: 'var(--t2)', maxWidth: 420, margin: 0 }}>{loadErrorText(error)}。看板和话题暂时出不来；飞书里的话题照常，不受影响。</p>
+          <p style={{ color: 'var(--t3)', maxWidth: 420, margin: 0 }}>点“重试”再读一次；一直不行，在飞书设置卡的「诊断」里看服务状态。</p>
           <Button variant="outline" size="sm" onClick={() => refetch()}>
             重试
           </Button>
@@ -229,6 +233,7 @@ const Shell: React.FC = () => {
         {desktop ? <SideArea /> : null}
         <main className="main" ref={pageRef}>
           <NavProgress />
+          <OfflineBar />
           <KeepAlivePool specs={desktop ? KEEP_DESKTOP : KEEP_PHONE} location={loc} how={how} fallback={<Outlet />} />
         </main>
         {desktop || noTabs ? null : <TabBar />}

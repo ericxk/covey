@@ -166,6 +166,11 @@ export const Composer: React.FC<{
   const [richBroken, setRichBroken] = useState<boolean>(false);
   const mode: ComposerMode = source ? 'source' : wantRich && upgraded && !richBroken ? 'rich' : 'lite';
   const plain: boolean = mode !== 'rich';
+  // 编辑器挂好、换过来了没有（T1253）：按需加载的这段时间，文本框一直留在原处（同一个元素，点进去的焦点和打的字都不丢），挂好才换
+  const [richLive, setRichLive] = useState<boolean>(false);
+  const liveRich: boolean = !plain && richLive;
+  // 文本框照哪种规矩显示字：编辑器还没挂好时它顶的是轻量的位置
+  const boxMode: ComposerMode = mode === 'rich' ? 'lite' : mode;
   const setRichPref = (on: boolean): void => {
     setPref(RICH_PREF, on ? '1' : '0');
     setRichPrefState(on ? '1' : '0');
@@ -194,20 +199,19 @@ export const Composer: React.FC<{
   const focusRich = useRef<boolean>(false);
   const upgradeNow = (): void => {
     if (!wantRich || upgraded || source) return;
-    focusRich.current = true;
     setUpgraded(true);
   };
   const focus = (): void => {
-    if (plain) localRef.current?.focus();
-    else rich.current?.focus();
+    if (liveRich) rich.current?.focus();
+    else localRef.current?.focus();
   };
   // 文本框里显示的字：源码模式是草稿原样（记号也照写），轻量模式把记号写成“@名字”（liteText），改了再换回记号（fromLite）
-  const shownText: string = mode === 'lite' ? liteText(text) : text;
+  const shownText: string = boxMode === 'lite' ? liteText(text) : text;
   const fromShown = (v: string, extra: { key: string; label: string }[] = []): string =>
-    (mode === 'lite' ? fromLite(v, [...mentionsIn(text), ...extra]) : v);
+    (boxMode === 'lite' ? fromLite(v, [...mentionsIn(text), ...extra]) : v);
   // 插字：边写边渲染时交给编辑器（走它的 onUpdate），文本框直接改值、光标放到最后
   const insert = (s: string): void => {
-    if (!plain) {
+    if (liveRich) {
       rich.current?.insert(s);
       return;
     }
@@ -219,14 +223,14 @@ export const Composer: React.FC<{
   };
   // 文本框：把“@查询词”（或光标处）换成胶囊（源码模式写记号，轻量模式写“@名字”，草稿里存记号）
   const mention = (attrs: MentionAttrs, range?: Trigger): void => {
-    if (!plain) {
+    if (liveRich) {
       rich.current?.mention(attrs, range);
       return;
     }
     const at: number = localRef.current?.selectionStart ?? shownText.length;
     const from: number = range?.from ?? at;
     const to: number = range?.to ?? at;
-    const put: string = mode === 'lite' ? `@${attrs.label} ` : `${mentionToken(attrs.key, attrs.label)} `;
+    const put: string = boxMode === 'lite' ? `@${attrs.label} ` : `${mentionToken(attrs.key, attrs.label)} `;
     const v: string = shownText.slice(0, from) + put + shownText.slice(to);
     change(fromShown(v, [{ key: attrs.key, label: attrs.label }]));
     route?.onTrigger?.(null);
@@ -252,7 +256,7 @@ export const Composer: React.FC<{
   // 上限按对话区（.conv）实际的高算，不按窗口：飞书里嵌着的页面窗口比看得见的区域高，按窗口算会把底下的按钮栏顶出去（T616 17:30）。
   const [richReady, setRichReady] = useState<number>(0);
   useLayoutEffect(() => {
-    const el: HTMLElement | null = plain ? localRef.current : (rich.current?.box() ?? null);
+    const el: HTMLElement | null = liveRich ? (rich.current?.box() ?? null) : localRef.current;
     if (!el) return;
     const shell: HTMLElement | null = el.closest('.composer, .mcomp');
     const conv: HTMLElement | null = el.closest('.conv');
@@ -273,9 +277,9 @@ export const Composer: React.FC<{
     const max: number = fit(Math.round(vh * (desktop ? 0.4 : 0.3)));
     el.style.maxHeight = `${max}px`;
     el.style.overflowY = 'auto';
-    if (!plain || fieldSizing) el.style.height = '';
+    if (liveRich || fieldSizing) el.style.height = '';
     else fitArea();
-  }, [big, desktop, mode, room, att.items.length, richReady]);
+  }, [big, desktop, mode, liveRich, room, att.items.length, richReady]);
   // 不支持 field-sizing 的浏览器：文本框按帧量一次自己的高（只量这一个框，不再连带读整页的位置）
   const fitArea = useMemo(() => perFrame(() => {
     const ta: HTMLTextAreaElement | null = localRef.current;
@@ -285,24 +289,33 @@ export const Composer: React.FC<{
   }), []);
   useEffect(() => () => fitArea.cancel(), [fitArea]);
   useEffect(() => {
-    if (plain && !fieldSizing) fitArea();
-  }, [shownText, plain, fitArea]);
+    if (!liveRich && !fieldSizing) fitArea();
+  }, [shownText, liveRich, fitArea]);
   useEffect(() => {
-    const conv: Element | null | undefined = (plain ? localRef.current : rich.current?.box())?.closest('.conv');
+    const conv: Element | null | undefined = (liveRich ? rich.current?.box() : localRef.current)?.closest('.conv');
     if (!conv || typeof ResizeObserver === 'undefined') return undefined;
     const ro = new ResizeObserver(() => setRoom(conv.clientHeight));
     ro.observe(conv);
     return () => ro.disconnect();
-  }, [plain, richReady]);
+  }, [liveRich, richReady]);
   // 编辑器挂上了（按需加载完）：重算一次上限、接上对话区的高
   const richRef = useCallback((h: EditHandle | null): void => {
     rich.current = h;
     if (h) setRichReady((n: number) => n + 1);
-    if (h && focusRich.current) {
-      focusRich.current = false;
-      h.focus();
-    }
   }, []);
+  // 编辑器挂好了：文本框正有焦点（点进来、打着字）就把焦点接过去，光标在末尾；换成源码再换回来时也接
+  const richShown = useCallback((): void => {
+    if (typeof document !== 'undefined' && document.activeElement === localRef.current) focusRich.current = true;
+    setRichLive(true);
+  }, []);
+  useEffect(() => {
+    if (plain) setRichLive(false);
+  }, [plain]);
+  useLayoutEffect(() => {
+    if (!liveRich || !focusRich.current) return;
+    focusRich.current = false;
+    rich.current?.focus();
+  }, [liveRich]);
   useLayoutEffect(() => {
     const el: HTMLTextAreaElement | null = localRef.current;
     const c = caret.current;
@@ -325,7 +338,7 @@ export const Composer: React.FC<{
   };
   const submit = (): void => {
     // 编辑器里的字是空闲时才转成 Markdown 的（RichText flush）：发之前先要一份最新的
-    const flushed: string | undefined = !plain ? rich.current?.flush?.() : undefined;
+    const flushed: string | undefined = liveRich ? rich.current?.flush?.() : undefined;
     const text: string = flushed ?? textNow;
     if (box && fresh) {
       if (!att.ready) {
@@ -378,7 +391,7 @@ export const Composer: React.FC<{
       placeholder={placeholder}
       aria-label={placeholder}
       className={`${big ? 'big ' : ''}cp-lite`}
-      data-mode={mode}
+      data-mode={boxMode}
       onChange={(e: React.ChangeEvent<HTMLTextAreaElement>) => {
         change(fromShown(e.target.value));
         // 组字（中文输入法）时不弹候选
@@ -388,28 +401,36 @@ export const Composer: React.FC<{
       onCompositionEnd={route?.onTrigger ? (e: React.CompositionEvent<HTMLTextAreaElement>) => route.onTrigger?.(mentionTrigger(e.currentTarget.value, e.currentTarget.selectionStart ?? 0)) : undefined}
       onKeyDown={onKeyDown}
       onPaste={onPaste}
-      onFocus={mode === 'lite' && wantRich ? upgradeNow : undefined}
-      onPointerDown={mode === 'lite' && wantRich ? upgradeNow : undefined}
+      onFocus={boxMode === 'lite' && wantRich ? upgradeNow : undefined}
+      onPointerDown={boxMode === 'lite' && wantRich ? upgradeNow : undefined}
     />
   );
-  const area = !plain ? (
-    <ErrorBoundary fallback={textArea} onError={() => setRichBroken(true)}>
-    <Suspense fallback={textArea}>
-      <RichLazy
-        ref={richRef}
-        value={text}
-        onChange={change}
-        placeholder={placeholder}
-        onSubmit={submit}
-        sendOnEnter={sendOnEnter}
-        onKey={route?.keys}
-        onTrigger={route?.onTrigger}
-        onFiles={addFiles}
-        className={big ? 'big' : undefined}
-      />
-    </Suspense>
-    </ErrorBoundary>
-  ) : textArea;
+  // 两格的位置始终不变：第一格文本框（编辑器挂好前一直是同一个元素），第二格编辑器（挂好前藏着）
+  const area = (
+    <>
+      {liveRich ? null : textArea}
+      {!plain ? (
+        <ErrorBoundary fallback={null} onError={() => { setRichBroken(true); setRichLive(false); }}>
+          <Suspense fallback={null}>
+            <RichLazy
+              ref={richRef}
+              value={text}
+              onChange={change}
+              placeholder={placeholder}
+              onSubmit={submit}
+              sendOnEnter={sendOnEnter}
+              onKey={route?.keys}
+              onTrigger={route?.onTrigger}
+              onFiles={addFiles}
+              className={big ? 'big' : undefined}
+              hidden={!richLive}
+              onShown={richShown}
+            />
+          </Suspense>
+        </ErrorBoundary>
+      ) : null}
+    </>
+  );
   const plus = (
     <button
       type="button"
@@ -424,7 +445,7 @@ export const Composer: React.FC<{
   );
   const tools = (
     <>
-      <button type="button" className={`cp-ic${source ? ' on' : ''}`} onClick={() => { setSource(!source); if (source) setUpgraded(true); window.requestAnimationFrame(() => (source ? rich.current?.focus() : localRef.current?.focus())); }} aria-pressed={source} aria-label="Markdown 源码" title={source ? '切换到富文本预览' : '查看 Markdown 源码'}>
+      <button type="button" className={`cp-ic${source ? ' on' : ''}`} onClick={() => { setSource(!source); if (source) { setUpgraded(true); focusRich.current = true; } window.requestAnimationFrame(() => (source ? rich.current?.focus() : localRef.current?.focus())); }} aria-pressed={source} aria-label="Markdown 源码" title={source ? '切换到富文本预览' : '查看 Markdown 源码'}>
         <Code2 />
       </button>
       <button type="button" className={`cp-ic${big ? ' on' : ''}`} onClick={toggleBig} aria-pressed={big} aria-label={big ? '收回' : '放大'} title={big ? '收回（Esc）' : '放大编辑'}>

@@ -102,7 +102,7 @@
 .cv .td-fail-go{flex:none}
 .cv .td-solo .td-fail{margin-bottom:0}
 .cv .td-bar{height:4px;margin:0 0 10px;border-radius:2px;background:var(--s3);overflow:hidden}
-.cv .td-bar>i{display:block;height:100%;border-radius:2px;background:var(--run);transition:width .3s var(--ease)}
+.cv .td-bar>i{display:block;height:100%;border-radius:2px;background:var(--run)}
 @media (prefers-reduced-motion:reduce){.cv .td-bar>i{transition:none}}
 @media (max-width:767px){.cv .td-fail-go{height:40px}}
 

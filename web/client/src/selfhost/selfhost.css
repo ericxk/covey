@@ -8,6 +8,6 @@
 .sh-btn:hover { background: #262b34; }
 .sh-primary { background: #3b6cf6; border-color: #3b6cf6; color: #fff; }
 .sh-primary:hover { background: #2f5bd8; }
-.sh-code { margin: 8px 0 16px; font: 700 44px/1.2 ui-monospace, 'SF Mono', 'JetBrains Mono', monospace; letter-spacing: 0.25em; padding-left: 0.25em; }
+.sh-code { margin: 8px 0 16px; font: 600 44px/1.2 ui-monospace, 'SF Mono', 'JetBrains Mono', monospace; letter-spacing: 0.25em; padding-left: 0.25em; }
 /* 只铺在登录页、读取中和连不上的那几屏；登录后的页面用自己的主题（浅色也对） */
 .sh-page { position: fixed; inset: 0; overflow: auto; background: #14171c; }

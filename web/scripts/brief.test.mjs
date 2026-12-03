@@ -389,7 +389,7 @@ test('专项页（T971 第二期，B3 加「记忆」）：「简报」（默认
   const list = src('ProjectsPage.tsx');
   assert.match(list, /briefOf\(p, snap, now\)/u);
   assert.match(list, /<BriefBlock b=\{brief\} base=\{base\} \/>/u);
-  assert.match(list, /暂无简报/u);
+  assert.match(list, /还没有简报/u);
 });
 
 test('/report 跳回简报的复盘 · 时间轴（时间轴直接在简报里了）；页签只亮当前的；手机头部返回去专项列表', () => {

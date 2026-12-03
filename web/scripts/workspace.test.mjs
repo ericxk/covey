@@ -52,7 +52,7 @@ test('折叠：一台超过 8 条时露前 8 条，已冻结的另折成一行�
 
 test('产物目录模板：变量写成中文淡色块、按天还是每轮的例子、校验照 Covey 的规则、只发变了的几项', () => {
   const t = '{home}/misc-tasks/runs/{date}-{slug}-{topic8}/{run}';
-  assert.deepEqual(W.templateParts(t).map((p) => (p.v ? `[${p.text}]` : p.text)).join(''), '[主目录]/misc-tasks/runs/[日期]-[短名]-[话题8位]/[这一轮]');
+  assert.deepEqual(W.templateParts(t).map((p) => (p.v ? `[${p.text}]` : p.text)).join(''), '[主目录]/misc-tasks/runs/[日期]-[短名]-[话题 8 位]/[这一轮]');
   assert.deepEqual(W.templateParts('{home}/{x}/a'), [{ text: '主目录', v: 'home' }, { text: '/{x}/a' }], '不认识的变量原样当字');
   const now = new Date(2026, 10, 29, 14, 32).getTime() / 1000;
   assert.equal(W.templateExample(t, { home: '/absolute/work/', scope: 'topic_day', now }), '/absolute/work/misc-tasks/runs/20261129-login-page-a1b2c3d4/20261129');

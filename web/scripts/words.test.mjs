@@ -39,16 +39,16 @@ test('看板停推时不说“已同步”“暂无待处理”，页底时间�
 });
 
 /* ---------- P1-C2：发件的一套说法 ---------- */
-test('发件状态一套说法：发送中 → 已发送等待处理 → 回执 / 操作失败：原因 / 发送失败：原因；等满不算失败', () => {
+test('发件状态一套说法：发送中 → 已发出，等 Covey 处理 → 回执 / 没办成：原因 / 没发出去：原因；等满不算失败（ui.md 第 7 节）', () => {
   assert.equal(O.opWords('sending'), '发送中…');
-  assert.equal(O.opWords('waiting'), '已发送，等待处理…');
+  assert.equal(O.opWords('waiting'), '已发出，等 Covey 处理…');
   assert.equal(O.opWords('done', '已重新展开'), '已重新展开');
   assert.equal(O.opWords('done'), '已执行');
-  assert.equal(O.opWords('failed', '这一轮已经接着做了（任务 #23），没有再开一次'), '操作失败：这一轮已经接着做了（任务 #23），没有再开一次');
-  assert.equal(O.opWords('unsent', 'Network Error'), '发送失败：Network Error');
+  assert.equal(O.opWords('failed', '这一轮已经接着做了（任务 #23），没有再开一次'), '没办成：这一轮已经接着做了（任务 #23），没有再开一次');
+  assert.equal(O.opWords('unsent', 'Network Error'), '没发出去：Network Error');
   const late = O.opWords('timeout');
   assert.doesNotMatch(late, /失败|没办成|没开看板/u);
-  assert.match(late, /自动处理/u);
+  assert.equal(late, 'Covey 还没回音：操作留在发件箱里，Covey 回来会接着办');
   // 一分钟的等法（节奏在 opTrack.ts 的 pollGap，单测在 scripts/op-track.test.mjs）：发出后气泡写“✓ 已发出”，回执后写 Covey 的原话
 });
 
@@ -57,12 +57,12 @@ test('回执不露开关名（整理专项没开时 Covey 写的 COVEY_PROJECT_T
   assert.equal(O.plainReceipt('没开 (set COVEY_MEMORY=1 first)'), '没开');
   assert.equal(O.plainReceipt('设 COVEY_MEMORY=1 再试'), '设 再试');
   assert.equal(O.plainReceipt('没开看板（手上的事和 Pin），只记在这台设备上'), '没开看板（手上的事和 Pin），无法从看板移除');
-  assert.equal(O.opWords('failed', '整理专项没有开（COVEY_PROJECT_TIDY）'), '操作失败：整理专项没有开');
+  assert.equal(O.opWords('failed', '整理专项没有开（COVEY_PROJECT_TIDY）'), '没办成：整理专项没有开');
 });
 
 test('话题页的动作结果行：同一套说法；换配置、恢复办好时直接写 Covey 的回执', () => {
-  assert.equal(O.opLine({ kind: 'stop', payload: {}, state: 'new', message: '' }), '停止：已发送，等待处理…');
-  assert.equal(O.opLine({ kind: 'forget', payload: {}, state: 'failed', message: '这条已经作废了' }), '作废记忆：操作失败：这条已经作废了');
+  assert.equal(O.opLine({ kind: 'stop', payload: {}, state: 'new', message: '' }), '停止：已发出，等 Covey 处理…');
+  assert.equal(O.opLine({ kind: 'forget', payload: {}, state: 'failed', message: '这条已经作废了' }), '作废记忆：没办成：这条已经作废了');
   assert.equal(O.opLine({ kind: 'recover', payload: { action: 'continue' }, state: 'done', message: '本话题任务已重新入队，任务 #22。' }), '本话题任务已重新入队，任务 #22。');
   assert.equal(O.opLine({ kind: 'answer', payload: { aside: true }, state: 'done', message: '' }), '不处理：已执行');
 });

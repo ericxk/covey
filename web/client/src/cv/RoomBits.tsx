@@ -13,6 +13,7 @@ import type { RoomTurn, RouteView } from './room';
 import { knownKey, mentionInfo, type Candidate, type MentionInfo, type Plan, type QuoteRef } from './collab';
 import './room.css';
 import './collab.css';
+import { scrollBehavior } from './scrollMotion';
 
 /** 点开别处就收起、Esc 收起 */
 function useAway(open: boolean, close: () => void): React.RefObject<HTMLSpanElement> {
@@ -216,16 +217,16 @@ export const QuestionRow = React.memo(function QuestionRow({ t, topic, butler, o
     {butler ? (
       <span className="t3">去飞书答</span>
     ) : onAnswer ? (
-      <button type="button" className="rm-act" onClick={onAnswer}>去答 ›</button>
+      <button type="button" className="rm-act" onClick={onAnswer}>去回答 ›</button>
     ) : (
-      <Link className="rm-act" to={`/topics/${encodeURIComponent(t.topic_key)}`}>去答 ›</Link>
+      <Link className="rm-act" to={`/topics/${encodeURIComponent(t.topic_key)}`}>去回答 ›</Link>
     )}
   </div>
   );
 });
 
 /** 滚到底下的问题面板（Conversation 的 #a-question） */
-export const toQuestion = (): void => document.getElementById('a-question')?.scrollIntoView({ block: 'start', behavior: 'smooth' });
+export const toQuestion = (): void => document.getElementById('a-question')?.scrollIntoView({ block: 'start', behavior: scrollBehavior() });
 
 /** 专项页负责人对话的顶上（T952）：负责人在等你答的题，和话题页总览的“等你 · 要你定”同一条带子；去回答滚到底下的问题面板 */
 export const AskBand: React.FC<{ q: QuestionView }> = ({ q }) => {

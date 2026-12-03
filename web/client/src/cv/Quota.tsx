@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { ChevronRight } from 'lucide-react';
+import { ChevronRight, ExternalLink } from 'lucide-react';
 import type { QuotaAccount, QuotaData, QuotaPool, QuotaSource } from '@shared/api.interface';
 import { newOpId, useQuota } from '@client/src/hooks/use-workbench';
 import { useOutboxOp, type OutboxOp } from './sendOp';
@@ -110,7 +110,7 @@ const SourceBlock: React.FC<{ s: QuotaSource; cols: QuotaCol[]; now: number }> =
           {foldable && warn ? <i className="reddot mq-gdot" aria-label="有号冷却或额度偏低" /> : null}
           {note ? <small title={usableTitle(s) || undefined}>{note}</small> : null}
           {s.link ? (
-            <a className="mq-link qlink" href={s.link} target="_blank" rel="noopener noreferrer" onClick={(e: React.MouseEvent) => e.stopPropagation()}>运维台↗</a>
+            <a className="mq-link qlink" href={s.link} target="_blank" rel="noopener noreferrer" onClick={(e: React.MouseEvent) => e.stopPropagation()}>运维台 <ExternalLink size={12} aria-hidden="true" /></a>
           ) : null}
           {alert ? <small className="mq-why" role="status">{alert}</small> : null}
         </div>

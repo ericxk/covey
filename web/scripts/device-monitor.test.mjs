@@ -43,7 +43,7 @@ test('吃紧：到 80%（和看板右栏「机器」标橙同一条线），旁�
 test('没数的原因：旧节点在 macOS 上不报 CPU', () => {
   assert.match(M.missingWhy('cpu', gauges({ cpu: null })), /暂未上报 CPU/u);
   assert.equal(M.missingWhy('cpu', gauges()), '');
-  assert.equal(M.missingWhy('mem', null), '暂无采样数据');
+  assert.equal(M.missingWhy('mem', null), '刚连上，约 10 秒后出第一次读数');
 });
 
 test('曲线：每 step 一点，null 断开，单点也是一段，末尾接上最新采样', () => {

@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { AlertTriangle, Check, ChevronDown, Clock, Loader2 } from 'lucide-react';
 import type { PlanItem, SnapshotProject, SnapshotTopic, StepView, TopicProgress, TurnFailure, TurnView } from '@shared/api.interface';
 import { useSnapshot, useTurns } from '@client/src/hooks/use-workbench';
@@ -16,6 +16,7 @@ import {
   FALLBACK_FAILURE, ago, askBand, etaText, firstParagraph, firstSentence, groupRounds, isHelperTurn, lastAgent, lastDoneAgent, listTone, progressNote, splitTitle, stopPressing, type Round,
 } from './topicText';
 import { topicAllows } from './groups';
+import { scrollBehavior } from './scrollMotion';
 
 /** 一个话题此刻的进度：v4 的 progress 优先，没有就从 v3 的 plan / steps 和轮次里凑 */
 interface ProgressView {
@@ -192,7 +193,7 @@ export const TopicOverview: React.FC<{ topicKey: string; mobile?: boolean; compa
       <>
         <span>{question.questions.length} 件：{first}{question.questions.length > 1 ? ` 等 ${question.questions.length} 题` : ''}</span>
         {topicAllows(t, 'answer') ? (
-          <button type="button" className="btn pri sm" onClick={() => document.getElementById('a-question')?.scrollIntoView({ block: 'start', behavior: 'smooth' })}>
+          <button type="button" className="btn pri sm" onClick={() => document.getElementById('a-question')?.scrollIntoView({ block: 'start', behavior: scrollBehavior() })}>
             去回答
           </button>
         ) : null}
@@ -250,7 +251,7 @@ export const TopicOverview: React.FC<{ topicKey: string; mobile?: boolean; compa
         {question ? (
           topicAllows(t, 'answer') ? (
             <div className="ov2-act">
-              <button type="button" className="btn pri sm" onClick={() => document.getElementById('a-question')?.scrollIntoView({ block: 'start', behavior: 'smooth' })}>去回答</button>
+              <button type="button" className="btn pri sm" onClick={() => document.getElementById('a-question')?.scrollIntoView({ block: 'start', behavior: scrollBehavior() })}>去回答</button>
             </div>
           ) : null
         ) : wait && v.failed ? <div className="ov2-act">{wait}</div> : null}
@@ -350,12 +351,19 @@ export const ProgressRail: React.FC<{ topicKey: string }> = ({ topicKey }) => {
   const turns: TurnView[] = useMemo(() => data?.turns ?? [], [data?.turns]);
   const files: Deliverable[] = useMemo(() => deliverables(turns), [turns]);
   const changed: ChangeRow[] = useMemo(() => changes(turns), [turns]);
-  const [tab, setTab] = useState<RailTab>(() => {
+  // 页签写进链接（?rail=，T1253）：刷新、分享、卡片直达回到同一个页签；链接里没写时用这台浏览器上次看的
+  const [params, setParams] = useSearchParams();
+  const [saved, setSaved] = useState<RailTab>(() => {
     try { return readTab(window.localStorage.getItem(RAIL_TAB_KEY)); } catch { return 'progress'; }
   });
+  const linked: string | null = params.get('rail');
+  const tab: RailTab = linked ? readTab(linked) : saved;
   const pick = (k: RailTab): void => {
-    setTab(k);
+    setSaved(k);
     try { window.localStorage.setItem(RAIL_TAB_KEY, k); } catch { /* 存不了就只记在这一页 */ }
+    const next: URLSearchParams = new URLSearchParams(params);
+    next.set('rail', k);
+    setParams(next, { replace: true });
   };
   return (
     <aside className="a-rail" aria-label="进度">
