@@ -293,13 +293,13 @@
 .cv .st-qr .st-faint{margin:4px 0 0;font-size:12.5px}
 .cv .st-qr .st-bad{margin:0}
 .cv .st-item-c{flex:none;position:relative;max-width:55%;padding-top:1px;display:flex;align-items:center;gap:8px}
-/* 扩展自己的一节（v64，T1237）：右边一行一个「标签 + 控件」，标签右对齐成一列，控件同上面各行的 260px 下拉；名字和第一行对齐。
+/* 扩展自己的一节（v64，T1237）：右边一行一个「标签 + 控件」，标签右对齐成一列、和控件顶对齐（下面出回执时标签不往下掉），控件同上面各行的 260px 下拉；名字和第一行对齐。
    不用 .st-list 套这几行：它带 container-type:inline-size，在按内容收缩宽度的 .st-item-c 里宽度量成 0，控件全被裁掉 */
 .cv .st-item.top{align-items:flex-start}
 .cv .st-item.top>.st-item-t{padding-top:6px}
-.cv .st-ext{flex:1;min-width:0;display:grid;grid-template-columns:auto minmax(0,260px);align-items:center;gap:8px 12px}
+.cv .st-ext{flex:1;min-width:0;display:grid;grid-template-columns:auto minmax(0,260px);align-items:start;gap:8px 12px}
 .cv .st-ext-r{display:contents}
-.cv .st-ext-l{font-size:13px;line-height:1.4;color:var(--t2);text-align:right;white-space:nowrap}
+.cv .st-ext-l{font-size:13px;line-height:32px;color:var(--t2);text-align:right;white-space:nowrap}
 .cv .st-ext .st-in-t{display:block;width:100%;min-width:0;height:32px;padding:0 12px;background:var(--s1)}
 .cv .st-ext .st-rc{margin-top:4px}
 .cv .st-selc{position:relative;width:260px;max-width:100%}
@@ -336,6 +336,7 @@
   .cv .st-item.top>.st-item-t{padding-top:0}
   .cv .st-ext{grid-template-columns:auto minmax(0,1fr)}
   .cv .st-ext .st-in-t{height:40px;font-size:14px}
+  .cv .st-ext-l{line-height:40px}
   .cv .st-selc,.cv .st-pickw,.cv .st-pick{width:100%}
   .cv .st-selc .st-sel,.cv .st-pick{height:40px;font-size:14px}
   .cv .st-popx{position:fixed;left:12px;right:12px;top:auto;bottom:76px;width:auto;max-height:70vh;overflow:auto}

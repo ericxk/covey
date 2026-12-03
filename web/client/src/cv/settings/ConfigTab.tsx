@@ -87,9 +87,11 @@ const RolesItems: React.FC<{ main?: SettingsConfigPage['main']; lead?: SettingsC
  * 回执在控件下面 */
 const ExtensionRow: React.FC<{ section: string; row: SettingsExtensionRow; ops: Ops }> = ({ section, row, ops }) => {
   const id = `extension:${section}:${row.id}`;
-  const busy: boolean = ops.st[id]?.phase === 'saving';
+  const phase: string | undefined = ops.st[id]?.phase;
+  const busy: boolean = phase === 'saving';
   const [text, setText] = React.useState<string>(row.value);
-  React.useEffect(() => setText(row.value), [row.value]);
+  // 存成以后文字框回到推来的值：Covey 可能改成规范写法（/Agent 存成 /agent），这时 row.value 没变也要回去；没存成时留着写的，好改
+  React.useEffect(() => { if (phase === undefined || phase === 'done') setText(row.value); }, [row.value, phase]);
   const save = (value: string): void => {
     if (value !== row.value) void ops.run(id, { what: 'extension', section, row: row.id, value });
   };
