@@ -269,13 +269,13 @@ test('v63 条件满足时：规则认法、写法、下一次检查；页面草�
   assert.ok(!P.everyWords(lim).some((w) => w.value === 'check'));  // Covey 没开条件检查：不列
   assert.ok(P.everyWords({ ...lim, check: true }).some((w) => w.value === 'check'));
   assert.ok(P.everyWords(lim, 'check').some((w) => w.value === 'check'));  // 正在改的那条本来就是：照列
-  const d = { ...P.draftOf(null), title: '训练挂了就查', prompt: '查 Merlin 上的训练为什么挂', every: 'check', minutes: 10, run: ' ' };
+  const d = { ...P.draftOf(null), title: '训练挂了就查', prompt: '查训练为什么挂', every: 'check', minutes: 10, run: ' ' };
   assert.equal(P.draftProblem(d), '请填写检查命令');
-  const ok = { ...d, run: ' merlin job status 42 --failed ', when: 'changed' };
+  const ok = { ...d, run: ' train-status 42 --failed ', when: 'changed' };
   assert.equal(P.draftProblem(ok), '');
   assert.deepEqual(P.savePayload(ok), {
-    title: '训练挂了就查', prompt: '查 Merlin 上的训练为什么挂', rule: { every: 'check', at: '', days: [], hours: 0, minutes: 10 },
-    check: { run: 'merlin job status 42 --failed', when: 'changed' },
+    title: '训练挂了就查', prompt: '查训练为什么挂', rule: { every: 'check', at: '', days: [], hours: 0, minutes: 10 },
+    check: { run: 'train-status 42 --failed', when: 'changed' },
   });
   assert.ok(!('check' in P.savePayload({ ...ok, every: 'day' })));
   const item = {
