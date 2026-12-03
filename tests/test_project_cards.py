@@ -117,8 +117,8 @@ class CardTest(UnifiedCase):
                    thread("e5f6a7" + "0" * 10, view.STUCK, label="T505"))
         card = view.project_card(project(members=members))
         # What asks first, a row each as the 看板 draws a topic (T657 B6); the ones done or stopped by the owner one shut fold.
-        self.assertEqual(rows(card), ["pt_d4e5f6_w", "pt_b2c3d4_s", "pt_e5f6a7_k"])
-        stopped = text(find_element(card, "pt_b2c3d4_s"))
+        self.assertEqual(rows(card), ["pt_d4e5f6000000_w", "pt_b2c3d4000000_s", "pt_e5f6a7000000_k"])
+        stopped = text(find_element(card, "pt_b2c3d4000000_s"))
         self.assertIn("<font color='red'>**停住了**</font>", stopped)
         self.assertIn("这一轮没有成功", stopped)
         self.assertIn("<font color='white'>**T502**</font>", stopped)  # Its T number's badge.
@@ -133,7 +133,7 @@ class CardTest(UnifiedCase):
                                          lead_note="先迁小表", triage=("答了 一条",), memory=(("m1", "窗口在周六"),),
                                          library=(("方案.md",),), ask_text="迁库", ask_at="09:10", ask_url=URL))
         found = ids(card["body"]["elements"])
-        self.assertEqual(found, ["speaker_row", "answer_words", "pj_need", "pj_meta", "pj_lead", "pt_a1b2c3_r", "pj_triage",
+        self.assertEqual(found, ["speaker_row", "answer_words", "pj_need", "pj_meta", "pj_lead", "pt_a1b2c3000000_r", "pj_triage",
                                  "pj_mem", "pj_lib", "pj_io", "pj_btns", "pj_steer", "pj_switch", "pj_stop", "pj_down"])
         self.assertEqual(len(found), len(set(found)))
         self.assertTrue(all(ELEMENT_ID.match(name) for name in found), found)
@@ -157,15 +157,15 @@ class CardTest(UnifiedCase):
     def test_threads_at_work_or_waiting_are_rows_those_done_one_shut_fold_and_a_change_of_state_is_a_new_element(self):
         threads = (thread(T1, view.RUNNING), thread(T2, view.DONE, label="T502"), thread(T3, view.WAITING, label="T503"))
         card = view.project_card(project(members=threads))
-        self.assertEqual(rows(card), ["pt_c3d4e5_w", "pt_a1b2c3_r"])  # Waiting first.
-        row = find_element(card, "pt_a1b2c3_r")
+        self.assertEqual(rows(card), ["pt_c3d4e5000000_w", "pt_a1b2c3000000_r"])  # Waiting first.
+        row = find_element(card, "pt_a1b2c3000000_r")
         self.assertEqual(row["behaviors"][0]["default_url"], URL)  # The whole row opens its thread.
         self.assertIn("第 2/5 步", text(row))
         fold = find_element(card, "pj_ended")
         self.assertFalse(fold["expanded"])
         self.assertIn(f"[T502]({URL})", text(fold))  # Done last, its T number a link.
         waiting = view.project_card(project(members=(thread(T1, view.WAITING),)))
-        self.assertEqual(rows(waiting), ["pt_a1b2c3_w"])  # The same thread, another state: another id.
+        self.assertEqual(rows(waiting), ["pt_a1b2c3000000_w"])  # The same thread, another state: another id.
         ended = view.project_card(project(members=(thread(T1, view.DONE),)))
         self.assertEqual(rows(ended), [])
         self.assertIn("pj_ended", ids(ended))
@@ -342,7 +342,7 @@ class HarnessLabelTest(CardCase):
         shown = self.facts()
         self.assertEqual(shown.members[0].harness, "Codex")
         self.assertEqual(shown.inputs[0], "Claude Code")  # The box is the lead's.
-        self.assertIn("Codex", text(find_element(view.project_card(shown), "pt_a1b2c3_r")))  # On its row's figures.
+        self.assertIn("Codex", text(find_element(view.project_card(shown), "pt_a1b2c3000000_r")))  # On its row's figures.
 
     def test_a_thread_with_no_job_yet_is_named_by_its_binding(self):
         self.bind(T1, "codex")
@@ -393,7 +393,7 @@ class RefreshTest(CardCase):
         self.tick(1020.0)
         self.assertEqual([call.kwargs["sequence"] for call in self.put.call_args_list], [41, 42])
         self.assertIn("pj_ended", ids(self.put.call_args.args[2]))  # Done: a line of the shut fold, no row.
-        self.assertNotIn("pt_a1b2c3_r", ids(self.put.call_args.args[2]))
+        self.assertNotIn("pt_a1b2c3000000_r", ids(self.put.call_args.args[2]))
         self.assertEqual(len({call.kwargs["key"] for call in self.put.call_args_list}), 2)
 
     def test_the_lead_s_picture_is_had_once_and_is_on_its_speaker_row(self):
@@ -451,8 +451,8 @@ class RefreshTest(CardCase):
         self.job(T1, 1, "failed", status_message="任务异常（transport_error）")
         self.tick(1010.0)
         card = self.put.call_args.args[2]
-        self.assertIsNotNone(find_element(card, "pt_a1b2c3_s"))
-        self.assertIn("<font color='red'>**停住了**</font>", text(find_element(card, "pt_a1b2c3_s")))
+        self.assertIsNotNone(find_element(card, "pt_a1b2c3000000_s"))
+        self.assertIn("<font color='red'>**停住了**</font>", text(find_element(card, "pt_a1b2c3000000_s")))
         self.assertIn("停住了 1", find_element(card, "pj_meta")["content"])
         self.job(T1, 2, "cancelled", cancel_requested_by="card")  # The owner's own stop.
         self.tick(1020.0)

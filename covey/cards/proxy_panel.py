@@ -322,8 +322,9 @@ def source_row(ui, members, pending, opened=False):
     waiting = sum(pending.get(c['key'], 0) for c in members)
     line = (f"**群「{literal(name)}」的成员** {tag(f'{len(members)} 人', 'violet')} "
             + state_tags(len(members) - paused, paused, waiting, counted=True))
-    buttons = [ui.button(SOURCE_PAUSE, '暂停全部', tone='primary', source=chat_id)] if paused < len(members) else []
-    buttons += [ui.button(SOURCE_RESUME, '恢复全部', tone='primary', source=chat_id)] if paused else []
+    # One main button a block (docs/ui.md 6): 同步成员; pausing and resuming are plain ones.
+    buttons = [ui.button(SOURCE_PAUSE, '暂停全部', tone='', source=chat_id)] if paused < len(members) else []
+    buttons += [ui.button(SOURCE_RESUME, '恢复全部', tone='', source=chat_id)] if paused else []
     buttons += [ui.button(SOURCE_REMOVE, '删除全部', tone='danger', source=chat_id),
                 ui.button(MEMBERS, '同步成员', tone='primary', group=chat_id, name=name)]
     toggle = ui.button(SOURCE_OPEN, '收起' if opened else '逐个管理', tone='', source=chat_id)
@@ -368,7 +369,7 @@ def group_buttons(ui, candidate, listed, lookup):
     count = candidate.get('members')
     return [ui.button(ADD, '已添加' if known else '群里@我', tone='primary', disabled=known,
                       candidate=candidate['key'], lookup=lookup['id']),
-            ui.button(MEMBERS, f'全员 {count} 人' if count is not None else '全员', tone='primary',
+            ui.button(MEMBERS, f'全员 {count} 人' if count is not None else '全员', tone='',
                       group=candidate['target'], name=candidate['name'])]
 
 

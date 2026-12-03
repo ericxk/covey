@@ -22,8 +22,9 @@ import time
 
 from covey.app.clicks.task_card import (StreamingCard, StreamingReply, bind_record, body_anchor, bottom_anchor,
                                           already_there, count_update_failure, details_anchor, drop_element, element_held_off, element_refused,
-                                          element_took, io_card, note_element,
-                                          panel_room, status_actions, took_status, under_body, write_live)
+                                          element_took, io_card, nodes_room, note_element,
+                                          panel_nodes, panel_room, status_actions, took_status, under_body, write_live)
+from covey.core.card_limits import element_count
 from covey.app.turns import answer_cards
 from covey.feishu.transport import last_failure
 from covey.app.launch_models import available_models
@@ -608,7 +609,7 @@ class Cards:
         if snapshot is None or job.trace_rendered_panel is None or job.trace_rendered_card != job.progress.card_id:
             return None
         return panel_json(TraceView(ToolTrace.restore(snapshot).snapshot()).panel_model(
-            running=False, cost=panel_room(job.progress)))
+            running=False, cost=panel_room(job.progress), nodes=panel_nodes(job.progress)))
 
     def _replace_top(self, ctx, job, content, name, extra=()):
         """``content`` in the status line and the action row deleted, in one batch with ``extra``
@@ -691,6 +692,13 @@ class Cards:
             details = eid == "task_details"
             held_off = element_held_off(job.progress, eid)
             if held_off:
+                return False
+            room = nodes_room(job.progress, eid) if eid.startswith("q_") else None
+            if room is not None and element_count(element) > room:
+                # A question too big for what the card holds beside its process panel (200 nodes, 300305 past them):
+                # not written, so the caller puts it on a card of its own (app/questions/native_questions.py).
+                self.runtime.log(f"question not put on the task card: {element_count(element)} nodes, {room} left "
+                                 f"card_id={job.progress.card_id}")
                 return False
             if eid in present or (details and getattr(job.progress, "details_panel", True)):
                 result = self._write(ctx, job, "PUT", "elements/" + eid, element_body(element), eid)

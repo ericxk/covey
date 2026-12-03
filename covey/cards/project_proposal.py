@@ -5,8 +5,9 @@ The buttons' kinds are in app/card_actions.py ACTIONS, handled before topic rout
 from __future__ import annotations
 
 from covey.cards import ui
-from covey.cards.elements import (button_row, callback, callback_button, card, collapsible, grey, item, md, note, panel_header,
-                                  plain, section, styled_panel, text_button)
+from covey.cards.elements import (button_row, callback, callback_button, card, collapsible, fits, grey, item, md, note,
+                                  panel_header, plain, section, styled_panel, text_button)
+from covey.core.card_limits import TARGET_BYTES, TARGET_NODES
 from covey.core.text import cut, literal as literal_text
 
 CREATE_KIND = "bridge_tidy_create"  # 建专项
@@ -47,6 +48,12 @@ TIDY_ICON = "folder_outlined"
 TAGS = {"split": "拆出", "create": "新建", "leave": "移出", "join": "归进", "merge": "合并", "rename": "改名", "fold": "收起"}
 VERBS = {"split": "拆出来", "create": "新建", "leave": "移出", "join": "归进", "merge": "合并", "rename": "改名", "fold": "收起"}
 SHOWN_TOPICS = 4  # Up to this many topics listed; more: the first SHOWN_TOPICS - 1, the rest folded (“还有 8 个话题”, never “等”).
+# A card message is refused over 30 KB (core/card_limits.py): a proposal of 40 topics drawn whole was 32 KB, a 整理专项 card of five
+# suggestions of 30 topics each 36 KB. So each is drawn as fully as fits under the targets, one level after another:
+# PROPOSAL_FIT is (topics drawn with their summaries, topics listed a line each in the fold under them), FOLD_FIT the topics a
+# suggestion's fold lists (with the 整理专项 card's 已经做了 lines); what is left out is counted on a line.
+PROPOSAL_FIT = ((8, 30), (4, 12), (2, 0))
+FOLD_FIT = ((12, DID_LINES), (4, 10), (0, 5))
 
 
 def topics_line(labels) -> str:
@@ -72,15 +79,17 @@ def span(row) -> str:
     return " · ".join(parts)
 
 
-def topic_lines(view) -> list:
-    """The topics of a proposal as the owner can tell them and judge: every topic of it, each its T number as a
+def topic_lines(view, shown=PROPOSAL_FIT[0][0], listed=PROPOSAL_FIT[0][1]) -> list:
+    """The topics of a proposal as the owner can tell them and judge: the first ``shown`` of them, each its T number as a
     link that opens it, its title and how long it has gone on, then a summary: what it is doing (its 话题要点's 本质) and
-    where it is now (its latest conclusion). A view kept before rows (labels only) is drawn as before."""
+    where it is now (its latest conclusion); the rest in a fold (还有 N 个话题), ``listed`` of them a line each, the others
+    counted. A view kept before rows (labels only) is drawn as before."""
     rows = view.get("rows")
     if not rows:
         return [md("这几个话题像是一件事：" + literal_text(topics_line(view.get("labels") or ())))]
     lines = [md(f"这 {len(rows)} 个话题像是一件事：" if len(rows) > 1 else "这个话题推了很久，像是一件要长期做的事：")]
-    for row in rows:
+    rest = rows[shown:]
+    for row in rows[:shown]:
         how_long = span(row)
         lines.append(md(f"**{topic_link(row)}** {literal_text(row.get('title') or '（没有标题）')}"
                         + (f" <font color='grey'>· {how_long}</font>" if how_long else "")))
@@ -88,6 +97,11 @@ def topic_lines(view) -> list:
                   ([f"现在：{literal_text(row['now'])}"] if row.get("now") else [])
         if summary:
             lines.append(md("\n".join(summary)))
+    if rest:
+        inside = ([md("\n".join(topic_entry(row) for row in rest[:listed]), size="notation")] if listed else []) + \
+            more_line(len(rest) - listed)
+        lines.append(collapsible("proposal_more", f"还有 {len(rest)} 个话题", inside, quiet=True, border=False,
+                                 padding="0px 0px 0px 0px", icon_position="follow_text"))
     return lines
 
 
@@ -124,8 +138,18 @@ def proposal_card(view):
     标题)] in a view kept before them), name, goal, why, first (the first proposal ever: one sentence of what a project is),
     ask_auto (5 in a row: offer 以后直接建), accepted (the count), state (open, or what came of it), changed (what became of
     its topics since it was sent, while open: app/project/tidy_proposals.py follow), note (the line under it once decided), lesson (a
-    reason form under a 暂不考虑). Open, it ends with the name to change and 建专项 / 不管了 (``name_form``)."""
-    elements = topic_lines(view)
+    reason form under a 暂不考虑). Open, it ends with the name to change and 建专项 / 不管了 (``name_form``). As many topics as
+    fit under the targets (PROPOSAL_FIT)."""
+    for shown, listed in PROPOSAL_FIT:
+        drawn = proposal_drawn(view, shown, listed)
+        if fits(drawn, TARGET_NODES, TARGET_BYTES):
+            break
+    return drawn
+
+
+def proposal_drawn(view, shown, listed):
+    """``proposal_card`` with ``shown`` topics drawn whole and ``listed`` more in the fold (``topic_lines``)."""
+    elements = topic_lines(view, shown, listed)
     if view.get("why"):
         elements.append(note("为什么提：" + literal_text(view["why"])))
     goal = literal_text(view.get("goal") or "")
@@ -206,21 +230,25 @@ def topic_entry(topic) -> str:
     return f"{shown} {literal_text(topic['title'])}" if topic.get("title") else shown
 
 
-def topic_list(topics, fold_id) -> list:
-    """Every topic, one a line: all of them up to SHOWN_TOPICS, else the first few and the rest in a fold (还有 N 个话题)."""
+def topic_list(topics, fold_id, listed=FOLD_FIT[0][0]) -> list:
+    """The topics, one a line: all of them up to SHOWN_TOPICS, else the first few and the rest in a fold (还有 N 个话题), at
+    most ``listed`` of those a line each and the others counted."""
     if not topics:
         return []
     if len(topics) <= SHOWN_TOPICS:
         return [md("\n".join(topic_entry(each) for each in topics), size="notation")]
     head, rest = topics[:SHOWN_TOPICS - 1], topics[SHOWN_TOPICS - 1:]
+    inside = ([md("\n".join(topic_entry(each) for each in rest[:listed]), size="notation")] if listed else []) + \
+        more_line(len(rest) - listed)
     return [md("\n".join(topic_entry(each) for each in head), size="notation"),
-            collapsible(fold_id, f"还有 {len(rest)} 个话题", [md("\n".join(topic_entry(each) for each in rest), size="notation")],
+            collapsible(fold_id, f"还有 {len(rest)} 个话题", inside,
                         quiet=True, border=False, padding="0px 0px 0px 0px", icon_position="follow_text")]
 
 
-def suggestion_block(row, run, index):
+def suggestion_block(row, run, index, listed=FOLD_FIT[0][0]):
     """One suggestion of the 整理专项 card in a thin frame: its tag and what it does in bold, where its topics come from, 原因, 目标,
-    its topics, then its verb and 不用 at the left under them; once decided, what came of it in grey instead of the buttons."""
+    its topics (``listed``: how many its fold lists), then its verb and 不用 at the left under them; once decided, what came of it
+    in grey instead of the buttons."""
     found = row["item"]
     words = suggestion_words(found)
     elements = [md(f"<text_tag color='violet'>{words['tag']}</text_tag> **{literal_text(words['headline'])}**")]
@@ -230,7 +258,7 @@ def suggestion_block(row, run, index):
         elements.append(md("原因：" + literal_text(found["why"])))
     if found.get("goal"):
         elements.append(md(grey("目标：" + literal_text(found["goal"])), size="notation"))
-    elements += topic_list(list(found.get("topics") or ()), f"tidy_more_{index}")
+    elements += topic_list(list(found.get("topics") or ()), f"tidy_more_{index}", listed)
     state = row.get("state") or "open"
     if state == "open" and row.get("note"):  # What changed since it was proposed.
         elements.append(md(grey(literal_text(row["note"])), size="notation"))
@@ -314,8 +342,18 @@ def names_line(names) -> str:
 
 def tidy_card(view):
     """The 整理专项 card. ``view``: run (id), state (running, done, failed), progress {done, total, current} while it runs, why (the
-    failure in words), did [lines done at once], rows [{proposal, line, state, note}] (at most CARD_ROWS), skipped {words},
-    scope (the words it was narrowed to)."""
+    failure in words), did [lines done at once], rows [{proposal, line, state, note}] (at most CARD_ROWS), left (how many more
+    suggestions there were than CARD_ROWS), skipped {words}, scope (the words it was narrowed to). Its folds and lists as long
+    as fit under the targets (FOLD_FIT)."""
+    for listed, did_lines in FOLD_FIT:
+        drawn = tidy_drawn(view, listed, did_lines)
+        if fits(drawn, TARGET_NODES, TARGET_BYTES):
+            break
+    return drawn
+
+
+def tidy_drawn(view, listed, did_lines):
+    """``tidy_card`` with ``listed`` topics in a suggestion's fold and ``did_lines`` lines of 已经做了."""
     state = view.get("state") or "running"
     rows = list(view.get("rows") or ())[:CARD_ROWS]
     elements = []
@@ -331,8 +369,8 @@ def tidy_card(view):
         elements += failed_block(view)
     did = list(view.get("did") or ())
     if did:
-        elements += [section("已经做了")] + [md("· " + literal_text(shortened(line))) for line in did[:DID_LINES]]
-        elements += more_line(len(did) - DID_LINES)
+        elements += [section("已经做了")] + [md("· " + literal_text(shortened(line))) for line in did[:did_lines]]
+        elements += more_line(len(did) - did_lines)
     proposed = [name for name in view.get("proposed") or () if name]
     if proposed:
         # Each new project is a proposal card of its own, with its topics linked and summed up, to change and confirm one by one.
@@ -342,7 +380,7 @@ def tidy_card(view):
         # Each suggestion a block of its own (one long line of a dozen T numbers, the action and its reason mixed and
         # the buttons beside the middle of it, reads as a mess). Rows kept before ``item`` are drawn as before, below.
         elements.insert(0, tidy_band(view, rows))
-        elements += [suggestion_block(row, view.get("run", ""), index) for index, row in enumerate(rows)]
+        elements += [suggestion_block(row, view.get("run", ""), index, listed) for index, row in enumerate(rows)]
     elif rows:
         waiting = undecided(rows)
         elements.append(section(f"要你定的（{waiting} 条）" if waiting else f"本轮建议已全部处理（{len(rows)} 条）"))
@@ -356,6 +394,8 @@ def tidy_card(view):
             else:
                 elements.append(md(f"· {line} <font color='grey'>{literal_text(row.get('note') or OUTCOME.get(row.get('state'), ''))}</font>"))
         # No 全部照办: each one is the owner's own yes. A card sent before keeps its button.
+    if rows and view.get("left"):
+        elements.append(note(f"另有 {view['left']} 条建议没列出，下次整理再提"))
     pending = [name for name in view.get("pending") or () if name]
     if pending:
         # What this 整理 would propose again and still waits for him: named, to decide on the 看板 — never “没有要改的” while they wait.

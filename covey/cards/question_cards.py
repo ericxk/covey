@@ -11,7 +11,7 @@ from covey.cards.review import compact_text, opening
 from covey.cards.ui import BODY_PADDING, BODY_SPACING, banded, peek, receipt, speaker_row, split_ask
 from covey.core import card_limits, look, triage, turn_words, ui_samples
 from covey.core.stale import STALE_NOTE
-from covey.core.text import literal
+from covey.core.text import cut, literal
 
 SKIP_VALUE = "skip"
 SKIP_LABEL = "不回答此题"
@@ -221,21 +221,21 @@ def settled_summary(record):
     folded under a newer question, the questions and where to say more."""
     count = len(record["questions"])
     if folded(record):
-        asked = "\n\n".join("\n".join(filter(None, [question_lead(i, count, q), q["question"]]))
+        asked = "\n\n".join("\n".join(filter(None, [question_lead(i, count, q), q.get("question") or ""]))
                             for i, q in enumerate(record["questions"]))
         return asked + f"\n\n这组问题没有回答。要补充的，写在 #{record.get('superseded_by_job')} 的问题卡上。"
     if record.get("response_kind") == "feedback":
-        asked = "\n".join("- " + q["question"][:300] for q in record["questions"])
+        asked = "\n".join("- " + (q.get("question") or "")[:300] for q in record["questions"])
         return f"原问题：\n{asked}\n\n你的反馈：\n{record['feedback']}\n\n原问题没有被回答，也不表示同意。"
     if record.get("response_kind") == SET_ASIDE:
-        asked = "\n".join("- " + q["question"][:300] for q in record["questions"])
+        asked = "\n".join("- " + (q.get("question") or "")[:300] for q in record["questions"])
         how = {SET_ASIDE: f"从“等你”里撤下了，话题下一轮开始时告诉模型；在那之前点“{RESTORE_LABEL}”，这张卡回到能答的样子。",
                "answered": "已随话题的下一轮告诉模型。"}.get(record["status"], "")
         return f"原问题：\n{asked}\n\n你选了不处理：每题记为不回答（不表示同意或授权）。{how}"
     parts = []
     for i, q in enumerate(record["questions"]):
         answer = "；".join((record.get("answers", {}).get(q["id"]) or {}).get("answers", []))
-        parts.append("\n".join(filter(None, [question_lead(i, count, q), q["question"], "答：" + answer])))
+        parts.append("\n".join(filter(None, [question_lead(i, count, q), q.get("question") or "", "答：" + answer])))
     summary = "\n\n".join(parts)
     return summary + ("\n\n补充说明：\n" + record["supplement"] if record.get("supplement") else "")
 
@@ -390,6 +390,13 @@ BRIEF_HEAD = "题目较多（共 {n} 题），卡片暂无法逐题展示选项"
 BRIEF_HOW = f"把每题的回答写在下面的“补充说明”里（如“1 选 A；2 选 B”），再点“{SUBMIT_LABEL}”"
 BRIEF_WEB = "，或到网页工作台逐题作答"
 BRIEF_CHARS, BRIEF_BYTES = 160, 12_000  # Each question's words in the list; the list, the rest counted as 还有 N 题.
+BRIEF_OPTION = 40  # Characters of an option in the list, its letter before it (the answer is written “1 选 A”: BRIEF_HOW).
+OPTION_CHARS = 100  # Characters of an option on its button or in the dropdown; a longer one ends in "…".
+
+
+def option_letter(index) -> str:
+    """A, B, C … of an option in the BRIEF list (BRIEF_HOW's “1 选 A”); past Z its number."""
+    return chr(ord("A") + index) if index < 26 else str(index + 1)
 
 
 def brief_questions(record):
@@ -406,7 +413,8 @@ def brief_questions(record):
     for i, q in enumerate(questions):
         lead = question_lead(i, count, q) or f"**{i + 1}.**"
         line = f"{lead} {literal(compact_text(q.get('question') or '', BRIEF_CHARS))}"
-        options = " / ".join(str(o.get("label") or "")[:40] for o in q.get("options") or ())
+        options = " / ".join(f"{option_letter(j)}：{cut(o.get('label'), BRIEF_OPTION)}"
+                             for j, o in enumerate(q.get("options") or ()))
         if options:
             line += "\n" + grey("选项：" + literal(options))
         if used + len(line.encode()) > BRIEF_BYTES:
@@ -499,7 +507,7 @@ def _pick_rows(record, options):
                 "form_action_type": "submit", "name": name, "behaviors": [{"type": "callback", "value": {
                     "kind": "bridge_question", "topic_id": record["topic_id"], "token": record["token"], PICK: value}}]}
 
-    labels = [o["label"][:100] for o in options]
+    labels = [cut(o.get("label"), OPTION_CHARS) for o in options]
     rows = pick_rows(labels + [SKIP_LABEL])
     buttons = [pick(f"pick_{j}", label, j, "" if rows else "fill") for j, label in enumerate(labels)]
     buttons.append(pick("pick_skip", SKIP_LABEL, SKIP_VALUE, "" if rows else "default"))
@@ -568,7 +576,8 @@ def _question_fields(i, q, count=1, record=None, draft=None, compact=0):
     if compact:
         return _compact_fields(i, q, count, record, draft, compact)
     lead = question_lead(i, count, q)
-    text = f"**{q['question'].strip()}**" if not lead and short_question(q) else q["question"]
+    words = str(q.get("question") or "")
+    text = f"**{words.strip()}**" if not lead and short_question(q) else words
     for start in range(0, len(text), 6000):
         chunk = text[start : start + 6000]
         elements.append({"tag": "markdown", "content": lead + "\n" + chunk if lead and not start else chunk})
@@ -579,7 +588,7 @@ def _question_fields(i, q, count=1, record=None, draft=None, compact=0):
     # A question with samples says each option's description over its sample (``sample_blocks``), not again here.
     if options and not ui_samples.has(q):
         if any(o.get("description") for o in options):
-            listed = "\n".join(f"- **{o['label']}**" + (f"：{o['description']}" if o.get("description") else "")
+            listed = "\n".join(f"- **{o.get('label') or ''}**" + (f"：{o['description']}" if o.get("description") else "")
                                for o in options)
             elements.append({"tag": "markdown", "content": listed[:6000]})
     if options and record is not None:
@@ -592,7 +601,7 @@ def _question_fields(i, q, count=1, record=None, draft=None, compact=0):
                 "width": "fill",
                 "placeholder": {"tag": "plain_text", "content": "选择选项"},
                 "options": [
-                    {"text": {"tag": "plain_text", "content": o["label"][:100]}, "value": str(j)}
+                    {"text": {"tag": "plain_text", "content": cut(o.get("label"), OPTION_CHARS)}, "value": str(j)}
                     for j, o in enumerate(options)
                 ] + [{"text": {"tag": "plain_text", "content": SKIP_LABEL}, "value": SKIP_VALUE}],
                 **_chosen(draft, f"option_{i}", options, bool(q.get("multiple"))),
@@ -627,7 +636,7 @@ def _compact_fields(i, q, count, record, draft, compact):
         parts.append(grey("背景：" + literal(background)))
     options = q.get("options") or []
     if options and not ui_samples.has(q) and any(o.get("description") for o in options):
-        parts.append("\n".join(f"- **{o['label']}**" + (f"：{o['description']}" if o.get("description") else "")
+        parts.append("\n".join(f"- **{o.get('label') or ''}**" + (f"：{o['description']}" if o.get("description") else "")
                                for o in options)[:3000])
     elements = [{"tag": "markdown", "content": "\n".join(part for part in parts if part)}]
     full = _question_fields(i, {**q, "context": None, "question": ""}, count, record, draft)
@@ -1005,7 +1014,7 @@ def question_feedback_card(record):
         "elements": [
             {"tag": "markdown", "content": "**反馈问题 / 修改要求**\n说明哪些问题不合适，或你想修改什么。"
              "提交后模型会重新评估；这不是对原问题的回答或授权。"},
-            {"tag": "markdown", "content": "当前问题：\n" + "\n".join(q["question"][:200] for q in record["questions"])[:3000]},
+            {"tag": "markdown", "content": "当前问题：\n" + "\n".join((q.get("question") or "")[:200] for q in record["questions"])[:3000]},
             {"tag": "input", "name": "feedback", "input_type": "multiline_text", "rows": 3,
              "width": "fill", "max_length": 1000,
              "placeholder": {"tag": "plain_text", "content": "说明问题、拒绝回答或修改要求（最多 1,000 字符）"}},

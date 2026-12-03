@@ -36,7 +36,7 @@ def reply_hint(label="", words=""):
 def stop_note(label, why=""):
     """The last line of a 停住了 relay (NOTE_ID): "详情在 T439"; after a click that started nothing (the topic had a task at work,
     a result still could not be sent), why, its buttons kept: "没有开始：… · 详情在 T439"."""
-    words = f"详情在 {label}"
+    words = f"详情在 {label or '这个话题'}"
     why = " ".join(str(why or "").split()).rstrip("。")
     return md(grey(literal(f"没有开始：{why} · {words}" if why else words)), element_id=NOTE_ID, size="notation")
 
@@ -55,7 +55,8 @@ def into(url, meta) -> str:
 
 
 def summary(label, words, text):
-    """The card's summary (the chat list's preview): "T41 · 有结果：…"."""
+    """The card's summary (the chat list's preview): "T41 · 有结果：…"; 话题 for a label that is missing."""
+    label = label or "话题"
     return f"{label} · {words}：{redact(text)}" if text else f"{label} · {words}"
 
 

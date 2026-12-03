@@ -18,7 +18,8 @@ from __future__ import annotations
 
 from typing import NamedTuple
 
-from covey.cards.elements import CARD_BYTES, CARD_NODES, fits, fold, grey, md, note, panel_header, styled_panel
+from covey.cards.elements import fits, fold, grey, md, note, panel_header, styled_panel
+from covey.core.card_limits import TARGET_BYTES, TARGET_NODES
 from covey.core.defaults import WORK_MODES
 from covey.core.menu_choice import (budget_options, effort_text, explicit, model_provider, model_tiers, models_of,
                                     offered_models, named_budget, plain_budgets, tiers, work_modes)
@@ -199,11 +200,11 @@ def cut_rows(settings, rows, total):
 
 
 def fitted(draw, total):
-    """The card ``draw(limit)`` draws, its 模型 row listing the most of its ``total`` models that one card holds
-    (cards/elements.py CARD_NODES, CARD_BYTES): ``draw(None)`` where they all fit, else ``limit`` down one at a time,
-    to a single model at the least."""
+    """The card ``draw(limit)`` draws, its 模型 row listing the most of its ``total`` models that one card holds under the
+    targets (core/card_limits.py TARGET_NODES, TARGET_BYTES: drawn at the hard limits, a card of 50 models was 99.6% of them):
+    ``draw(None)`` where they all fit, else ``limit`` down one at a time, to a single model at the least."""
     card, limit = draw(None), total
-    while limit > 1 and not fits(card, CARD_NODES, CARD_BYTES):
+    while limit > 1 and not fits(card, TARGET_NODES, TARGET_BYTES):
         limit -= 1
         card = draw(limit)
     return card

@@ -160,7 +160,9 @@ def speaker(project):
 
 
 def short(topic_id) -> str:
-    return str(topic_id or "")[:6]
+    """The first 12 characters of a topic's id: a member row's element ID (``pt_<these>_<letter>``, 17 characters of the 20
+    Feishu takes). Six collided for two members whose ids began alike, and Feishu refuses a card with a repeated ID (300301)."""
+    return str(topic_id or "")[:12]
 
 
 def count_line(project) -> str:
@@ -350,7 +352,7 @@ def buttons(project) -> list:
 
 
 def summary(project) -> str:
-    return f"{state_words(project)} · {clipped(project.name, HEAD_CHARS)}"
+    return f"{state_words(project)} · {clipped(project.name, HEAD_CHARS) or '专项'}"
 
 
 def project_elements(project, rows, folds) -> list:

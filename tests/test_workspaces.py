@@ -604,7 +604,7 @@ class PickerTests(PickerCase):
         self.assertEqual(labels[:3], ['上一级', '刷新', '搜索'])
         self.assertEqual(labels[3:5], ['进入', '使用'])
         self.assertEqual([b['name'].rsplit(':', 1)[1] for b in row_buttons(card, 'child-00')], ['enter0', 'pick0'])
-        self.assertEqual(labels[-4:], ['上一页', '下一页', '返回', '使用此目录'])
+        self.assertEqual(labels[-4:], ['上一页', '下一页', '使用此目录', '返回'])  # The main button first.
         self.assertEqual(labels.count('使用'), 15)
         self.assertIn('共 45 个子目录', self.text())
         self.assertIn('第 1/3 页', self.text())

@@ -122,7 +122,8 @@ def directory_card(token, view, host=LAUNCH, listed=None, top=()):
                         (md(f'第 {page + 1}/{pages} 页'), None),
                         (button('下一页', f'page{min(page + 1, pages - 1)}', disabled=page == pages - 1), None),
                         flex=None, align='center'))
-    tail.append(row((button(host.back, 'back'), None), (button(host.use, 'use', primary=True, disabled=blocked), 1), flex=None))
+    # The main button first, at the left (Feishu's cards: on a computer the primary one leads), 返回 after it.
+    tail.append(row((button(host.use, 'use', primary=True, disabled=blocked), 1), (button(host.back, 'back'), None), flex=None))
     count = len(rows)
     while len(rows) > 1 and not fits(top + head + rows + tail, NODE_LIMIT, SIZE_LIMIT):
         rows.pop()

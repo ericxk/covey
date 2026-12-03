@@ -81,7 +81,7 @@ def card_title_for_question(question: str, runtime: CardRuntime) -> str:
     """The title after T12 · #196 (the title bar and the chat-list and Pin preview): the request's first 24
     characters, two lines in the topic side panel (36 took three there), written as every card
     writes a title (core/topics.py shown_title: 验收：睡 75 秒, as the answer card and the hand-off say it)."""
-    return shown_title(runtime.compact_text(RECOMMENDED.sub("", question), 24)) or runtime.default_title
+    return shown_title(runtime.compact_text(RECOMMENDED.sub("", question or ""), 24)) or runtime.default_title
 
 
 HEAD_ID = "task_head"
@@ -102,7 +102,7 @@ def task_head(job: Any, heading: str, status: str) -> dict[str, Any]:
     badge = topic_badge(label) if label else None
     # No grey task number after the title (the owner, 2026-11-23: #6047 said nothing to him); the cards that named a
     # task by it (补充, 回执, 暂存的消息) say 这一轮 instead.
-    title = md(f"**{literal(heading)}**", size="normal_v2")
+    title = md(f"**{literal(' '.join(str(heading or '').split()) or '任务')}**", size="normal_v2")
     activity = activity_element(status)
     columns = [{"tag": "column", "width": "auto", "vertical_align": "center", "elements": [badge]}] if badge else []
     if fits_beside(status):
@@ -343,6 +343,8 @@ def build_stream_card(
         # running_summary); a replacement card for a running task says so from the start.
         card["config"]["summary"] = {"content": running_summary(label, heading) if getattr(job, "execution_started", False)
                                      else queued_summary(label, heading)}
+    else:  # No task to name: its title, not the client's own “[卡片]”.
+        card["config"]["summary"] = {"content": heading}
     # The body gets what the card's size leaves it: the rest of the card is counted first.
     answer["content"] = truncate_card_content(content, runtime, sum(other_costs(card, runtime.element_id).values()))
     return card
@@ -363,23 +365,24 @@ def card_details_text(card: dict[str, Any]) -> str | None:
     return None if text is None else text["content"]
 
 
-def other_costs(card: dict[str, Any], body_id: str = "answer") -> dict[str, int]:
+def other_costs(card: dict[str, Any], body_id: str = "answer", measure: Callable[[Any], int] = card_cost) -> dict[str, int]:
     """card_cost of a task card's parts besides its body, by element_id (the header and the card's
-    settings under ``card``): what StreamingReply.others starts from."""
+    settings under ``card``): what StreamingReply.others starts from; ``measure`` element_count: their tagged nodes,
+    what StreamingReply.nodes starts from."""
     elements = card["body"]["elements"]
     details = next((e for e in elements if e.get("element_id") == SLIM_DETAILS_ID), None)
     if details is not None:
         # A slim card's 详情 holds what other cards have at the top level, written by their own IDs: each counted
         # on its own, the fold without them.
         elements = [e for e in elements if e is not details] + list(details["elements"]) + [{**details, "elements": []}]
-    costs = {e.get("element_id") or f"element_{i}": card_cost(e) for i, e in enumerate(elements)
+    costs = {e.get("element_id") or f"element_{i}": measure(e) for i, e in enumerate(elements)
              if e.get("element_id") != body_id}
     figures = find_element(card, FIGURES_ELEMENT_ID)
     holder = next((key for key in (STATUS_BLOCK_ID, IO_BOX_ID) if key in costs), None)
     if figures is not None and FIGURES_ELEMENT_ID not in costs and holder:
         # The tiles inside the status block, or 输出 in the 输入/输出 box, are written on their own
         # (app/clicks/task_details.py card_figures, note_element): counted once.
-        costs[FIGURES_ELEMENT_ID] = card_cost(figures)
+        costs[FIGURES_ELEMENT_ID] = measure(figures)
         costs[holder] -= costs[FIGURES_ELEMENT_ID]
-    costs["card"] = card_cost({key: value for key, value in card.items() if key != "body"})
+    costs["card"] = measure({key: value for key, value in card.items() if key != "body"})
     return costs

@@ -519,6 +519,20 @@ class TidyCardTest(TidyCase):
         self.assertEqual(self.click({"kind": cards.ALL_KIND, "run": "run-2"}, record["message_id"]), "tidy_all")
         self.assertEqual(projects.read_record(self.state, pid)["name"], "回流周报汇报")
 
+    def test_more_suggestions_than_the_card_shows_are_counted_on_it(self):
+        self.filler(3)
+        names, seen = [f"专项{n}" for n in range(7)], []
+        for name in names:
+            seen.append(self.topic(f"{name}的话题"))
+            self.project(name, [seen[-1]])
+        self.verdicts.append({"suggestions": [{"kind": "rename", "project": n + 1, "name": f"新名字{n}", "why": "", "confidence": 0.7}
+                                              for n in range(7)]})
+        self.see(lambda: seen)
+        record = self.tidy.runs.whole(self.ctx, CHAT, "run-7", "test", "")
+        self.assertEqual(len(record["view"]["rows"]), cards.CARD_ROWS)
+        self.assertEqual(record["view"]["left"], 2)  # Not a silent five: the card says two more wait for the next 整理.
+        self.assertIn("另有 2 条建议没列出", text(cards.tidy_card(record["view"])))
+
     def test_one_tidy_at_a_time_and_the_tool_and_the_web_page_say_where_it_is(self):
         self.filler()
         self.tidy.shared.busy.acquire()

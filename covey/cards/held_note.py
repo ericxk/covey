@@ -88,4 +88,4 @@ def feedback_chooser(topic_id, token, pending):
     return card([md("请选择要反馈的一组问题；其他问题保留待答。"), *(
         callback_button(f"反馈第 {i + 1} 组：{q['questions'][0]['question'][:40]}", {
             "kind": NOTE_KIND, "topic_id": topic_id, "token": token, "verb": "feedback", "question_token": q["token"]})
-        for i, q in enumerate(pending))])
+        for i, q in enumerate(pending))], "选一组问题反馈")

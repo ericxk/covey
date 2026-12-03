@@ -17,7 +17,8 @@ from covey.cards.card_cost import CARD_COST_BUDGET, CARD_TOO_BIG, card_cost, tex
 from covey.cards.streaming import (CardLook, SAID_ON_WEB, SLIM_DETAILS_ID, STEER_ELEMENT_ID, STEER_LABEL, STOP_ACTION_ELEMENT_ID,
                                    build_stream_card, card_details_text, other_costs)
 from covey.cards.task_figures import FIGURES_ELEMENT_ID, IO_BOX_ID, io_figures, io_lines
-from covey.cards.trace_view import TRACE_COST
+from covey.cards.trace_view import TRACE_COST, TRACE_ELEMENTS
+from covey.core.card_limits import TARGET_NODES, element_count
 from covey.cards.task_status import (STATUS_MORE_ID, activity_element, more_element, ran_of, status_elements,
                                               slim_status_markdown, status_markdown, status_rows)
 from covey.core import butler, web_sync
@@ -49,6 +50,9 @@ class StreamingReply:
     failed_off: bool = False
     # The card's elements besides the body, by element_id: their card_cost, which the body's room leaves out.
     others: dict = field(default_factory=dict)
+    # The same elements' tagged nodes (core/card_limits.py element_count): what the process panel and a question put on
+    # the card leave each other of the 200 a card holds (``panel_nodes``, ``nodes_room``). Empty on a card kept before it.
+    nodes: dict = field(default_factory=dict)
     # Below the estimate once CardKit refused a body as over its size: the most card_cost the body takes.
     answer_room: int = 0
     cut: bool = False  # The body shown is cut short (truncate_card_content): the full text goes elsewhere.
@@ -191,17 +195,24 @@ def bottom_anchor(progress: Any, panel_shown: bool) -> str:
 
 
 def note_element(progress: Any, element: dict, cost: int | None = None) -> None:
-    """``element`` is on the card now (``cost``: its card_cost, else measured): the body's room leaves it out."""
+    """``element`` is on the card now (``cost``: its card_cost, else measured): the body's room leaves it out, and its
+    nodes are counted (``nodes``) on a card that counts them."""
     others = getattr(progress, "others", None)
     if isinstance(others, dict) and element.get("element_id"):
         others[element["element_id"]] = card_cost(element) if cost is None else cost
+    nodes = getattr(progress, "nodes", None)
+    if isinstance(nodes, dict) and nodes and element.get("element_id"):
+        nodes[element["element_id"]] = element_count(element)
 
 
 def drop_element(progress: Any, element_id: str) -> None:
-    """``element_id`` left the card: the body's room no longer leaves it out."""
+    """``element_id`` left the card: the body's room no longer leaves it out, nor its nodes."""
     others = getattr(progress, "others", None)
     if isinstance(others, dict):
         others.pop(element_id, None)
+    nodes = getattr(progress, "nodes", None)
+    if isinstance(nodes, dict):
+        nodes.pop(element_id, None)
 
 
 def status_actions(content: str, rows: bool, slim: bool = False, io: bool = False) -> list[dict[str, Any]]:
@@ -250,6 +261,29 @@ def panel_room(progress: Any) -> int:
     rest = sum(cost for name, cost in others.items() if name != "process_panel")
     body = text_cost(str(getattr(progress, "last_content", "") or ""))
     return max(PANEL_FLOOR, min(TRACE_COST, CARD_COST_BUDGET - rest - body))
+
+
+PANEL_NODES_FLOOR = 30  # The fewest nodes the process panel keeps however much a question takes: its wrapper and a few rows.
+PANEL_NODES = "process_panel"
+
+
+def nodes_room(progress: Any, *leaving: str) -> int | None:
+    """The tagged nodes left under TARGET_NODES on the card of ``progress`` by its elements but ``leaving`` and the body;
+    None on a card that does not count them (sent before ``nodes``)."""
+    nodes = getattr(progress, "nodes", None)
+    if not isinstance(nodes, dict) or not nodes:
+        return None
+    return TARGET_NODES - 1 - sum(count for name, count in nodes.items() if name not in leaving)
+
+
+def panel_nodes(progress: Any) -> int:
+    """What the process panel may hold of tagged nodes on the card of ``progress``: TRACE_ELEMENTS (cards/trace_view.py),
+    fewer when a question on the card (its form under the body: up to a hundred nodes for eight long questions) leaves
+    less of TARGET_NODES, never under PANEL_NODES_FLOOR. Without it a busy panel and a question of four went past the 200
+    nodes CardKit takes (300305) and every write of the panel failed; a question too big for what the panel left is
+    not put on the card (``Cards.set_task_element``), it goes on a card of its own."""
+    room = nodes_room(progress, PANEL_NODES)
+    return TRACE_ELEMENTS if room is None else max(PANEL_NODES_FLOOR, min(TRACE_ELEMENTS, room))
 
 
 def reserved_cost(progress: Any) -> int:
@@ -444,6 +478,7 @@ class StreamingCard:
             message_id=message_id,
             last_content=body["content"],
             others=other_costs(card, self.element_id),
+            nodes=other_costs(card, self.element_id, element_count),
             live_details=details is not None,
             details_text=details or "",
             details_panel=find_element(card, "task_details") is not None,

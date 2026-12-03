@@ -193,7 +193,7 @@ def usage_card(summary):
                 tiles(("输入", short_count(tokens["input_tokens"]), "含缓存命中"),
                       ("缓存命中", short_count(tokens["cache_read_tokens"]),
                        f"占输入 {share(tokens['cache_read_tokens'], tokens['input_tokens'])}"),
-                      ("输出", short_count(tokens["output_tokens"]), ""))]
+                      ("输出", short_count(tokens["output_tokens"]), ""), flex="bisect")]  # Narrow: two a row, not three squeezed.
     elements.extend(trend(summary.get("daily") or ()) or ())
     elements.append(section("各 Harness"))
     if total:

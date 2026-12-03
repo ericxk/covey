@@ -1133,7 +1133,7 @@ class TopLevelPickTest(QuestionFixture, unittest.TestCase):
         self.assertTrue(rows and all(row.get("flex_mode") != "flow" and len(row["columns"]) == 1 for row in rows))
         self.assertEqual(pick_buttons(question_element({**record, "questions": [{**record["questions"][0],
                                                                                   "options": [{"label": "长" * 150}]}]}))[0]["text"]["content"],
-                         "长" * 100)
+                         "长" * 99 + "…")  # Cut where it does not fit, and says so.
 
     def pick_row_sets(self, labels):
         """The rows of buttons a picks() form with options ``labels`` draws: each row's button names, in order."""

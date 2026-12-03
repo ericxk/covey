@@ -582,13 +582,14 @@ class TraceView:
         title = f"{time.strftime('%H:%M:%S', time.localtime(agent['started_at']))} · {agent['name']} · {status} · {elapsed:.1f} 秒"
         return markdown_panel("sub_" + hashlib.sha256(sid.encode()).hexdigest()[:16], title, content[:2400], size="notation")
 
-    def _elements(self, running, cost=TRACE_COST):
+    def _elements(self, running, cost=TRACE_COST, nodes=TRACE_ELEMENTS):
         """(elements, lines) of the panel, oldest first: the oldest operations' details hidden first when there is
         no room for all (fit_items), then the oldest entries folded (fold_older). ``cost``: the whole panel's CardKit
-        size at most (TRACE_COST, less where the card has less room: app/clicks/task_card.py panel_room)."""
+        size at most (TRACE_COST, less where the card has less room: app/clicks/task_card.py panel_room); ``nodes``: its
+        tagged nodes at most (TRACE_ELEMENTS, fewer where a question on the card takes some: panel_nodes)."""
         chunk_bytes = max(400, min(4000, self.byte_budget - 7500))
         lines, child_elements, notes, tool_rows = self._trace_lines()
-        room = Room(self.byte_budget - 1400, TRACE_ELEMENTS - WRAPPER_NODES, max(0, cost - WRAPPER_COST))
+        room = Room(self.byte_budget - 1400, max(1, min(nodes, TRACE_ELEMENTS) - WRAPPER_NODES), max(0, cost - WRAPPER_COST))
         items = trace_items(lines, child_elements, notes, tool_rows, chunk_bytes)
         hidden = self.total - len(self.steps)
         if hidden:
@@ -600,12 +601,13 @@ class TraceView:
         first = 1 if elements and elements[0].get("element_id") == "trace_older" else 0
         return [short.get(id(e), e) if i > first else e for i, e in enumerate(elements)], lines
 
-    def panel_model(self, running=True, *, timed=False, opened=False, cost=TRACE_COST):
+    def panel_model(self, running=True, *, timed=False, opened=False, cost=TRACE_COST, nodes=TRACE_ELEMENTS):
         """The process panel as data, one page (``fold_older``); cards/trace_updates.py
         ``panel_json`` draws it. ``timed``: an ended turn's state says how long it took, on a card whose status
         line does not (the interrupted task's). ``opened``: drawn open (``PanelModel.expanded``); every other panel
-        is drawn folded, running or ended, and the owner opens it. ``cost``: its CardKit size at most (``_elements``)."""
-        elements, lines = self._elements(running, cost)
+        is drawn folded, running or ended, and the owner opens it. ``cost``, ``nodes``: its CardKit size and tagged
+        nodes at most (``_elements``)."""
+        elements, lines = self._elements(running, cost, nodes)
         # The rows and the time; no token line: the 输入/输出 box has the tokens and the speed, 任务详情 the TTFT
         # (cards/streaming.py task_details_text, by ``ttft_line``), kept
         # current while the turn runs. The time is on the status line (✅ 已完成 · 用时 …), not here as well.

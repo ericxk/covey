@@ -90,7 +90,7 @@ class ManifestTests(unittest.TestCase):
         lacking, full = manifest.missing(SWITCHES, old)
         self.assertEqual(ids(lacking), ["scope:im:chat.tabs:write_only"])
         offer = manifest.offered(lacking, full)
-        self.assertEqual(ids(offer), ["scope:im:chat.tabs:write_only"])  # 免审：不用「连同需审核的一起申请」
+        self.assertEqual(ids(offer), ["scope:im:chat.tabs:write_only"])  # 免审：不用「全部申请」
         self.assertEqual(manifest.plan(offer, remark="r")["scopes"], ["im:chat.tabs:write_only"])
         self.assertEqual(manifest.missing(SWITCHES, FULL), ([], []))  # 补上以后不再缺
 
@@ -567,10 +567,10 @@ class CardTests(unittest.TestCase):
         offer = [n for n in needs if not n["review"]][:3]
         plain = json.dumps(cards.offer_card({"offer": offer}), ensure_ascii=False)
         self.assertIn("扫码自动补齐", plain)
-        self.assertNotIn("连同需审核的一起申请", plain)
+        self.assertNotIn("全部申请", plain)
         both = json.dumps(cards.offer_card({"offer": offer, "review": [n for n in needs if n["review"]]}),
                           ensure_ascii=False)
-        self.assertIn("连同需审核的一起申请", both)
+        self.assertIn("全部申请", both)
         self.assertIn("im:message.group_msg", both)
 
 

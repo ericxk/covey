@@ -45,7 +45,7 @@ from covey.cards import ui
 from covey.cards.elements import (CARD_BYTES, CARD_NODES, collapsible, fits, grey, item, md, note, plain, styled_panel,
                                   text_button)
 from covey.cards.ui import beside as body, link_button, row_button as button, topic_ref
-from covey.cards.overview import DISMISS, dismissed_line, stale_line
+from covey.cards.overview import DISMISS, TITLE_CHARS, dismissed_line, named, stale_line
 from covey.cards.project_proposal import START_KIND, waiting_block as proposal_block
 from covey.core import board_read, look
 from covey.core.text import cut, literal as literal_text
@@ -88,7 +88,9 @@ def heading(key, count):
 
 
 def head_of(row) -> str:
-    return " ".join(part for part in (row.get("label"), row.get("title")) if part) or "话题"
+    """``label title`` of a row, its title cut to TITLE_CHARS as 手上的事 cuts it (a topic not renamed is titled by the first line
+    of its first message, which may be a pasted paragraph: core/topics.py topic_title leaves the cut to its caller)."""
+    return " ".join(part for part in (row.get("label"), cut(row.get("title") or "", TITLE_CHARS)) if part) or "话题"
 
 
 def buttons_row(buttons) -> list:
@@ -117,7 +119,7 @@ def task_card_button(row):
 def blocks(kind, rows, buttons=lambda row: (), shown=SHOWN):
     shown_rows = [block(kind, row, buttons(row)) for row in rows[:shown]]
     if len(rows) > shown:
-        shown_rows.append(note(f"另有 {len(rows) - shown} 个：" + "、".join(row.get("label") or "话题" for row in rows[shown:])))
+        shown_rows.append(note(f"另有 {len(rows) - shown} 个：" + named([row.get("label") or "话题" for row in rows[shown:]])))
     return shown_rows
 
 

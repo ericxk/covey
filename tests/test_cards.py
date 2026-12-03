@@ -783,6 +783,22 @@ class CardSequenceRegressionTests(UnifiedCase):
             self.assertTrue(app.cards.replace_record_card(ctx, find_job_record(ctx.state_dir, 'om_live'), CARD))
         self.assertGreater(self.sequences(recovery)[0], last)
 
+    def test_a_question_too_big_for_what_the_card_has_left_is_not_put_on_it(self):
+        # A question and a busy process panel went past the 200 nodes CardKit takes (300305): the question goes on a card
+        # of its own instead (app/questions/native_questions.py), the panel keeps writing.
+        app, ctx = self.route('om_q')
+        job = BridgeReplyJob(job_id=7, user_text='task', chat_id='chat', message_id='om_q', timeout=0, topic_id=ctx.topic_id)
+        job.progress = StreamingReply('q-card', 'q-msg', nodes={'card': 0, 'task_head': 30, 'process_panel': 115})
+        big = {'tag': 'column_set', 'element_id': 'q_big', 'columns': [
+            {'tag': 'column', 'elements': [{'tag': 'markdown', 'content': str(i)}]} for i in range(30)]}  # 61 nodes, 49 left
+        with FakeCardKit({}) as lark:
+            self.assertFalse(app.cards.set_task_element(ctx, job, big))
+        self.assertEqual(lark.calls, [])
+        small = {'tag': 'markdown', 'element_id': 'q_small', 'content': '一道题'}
+        with FakeCardKit({}) as lark:
+            self.assertTrue(app.cards.set_task_element(ctx, job, small))
+        self.assertEqual(job.progress.nodes['q_small'], 1)
+
     def test_a_runners_write_refused_as_behind_the_bots_redraw_is_written_once_more_above_it(self):
         # #1290, 18:17 on 10-28: the next task started, the bot redrew the old card from its job record,
         # and the runner's artifacts panel 11 s later was refused (300317 sequence number compare failed).

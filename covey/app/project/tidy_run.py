@@ -219,7 +219,7 @@ class Runs:
     def settle(self, ctx, chat, record, suggestions) -> None:
         """What the judge said: the sure joins and the folds done at once, the rest proposals on the card (at most CARD_ROWS)."""
         state, view = Path(ctx.state_dir), record["view"]
-        for made in suggestions:
+        for index, made in enumerate(suggestions):
             kind = made["kind"]
             if kind == proposals.JOIN and made["confidence"] >= proposals.JOIN_SURE and not proposals.never_auto(state, made["topics"][0]):
                 if self.applier.join(ctx, made, chat):
@@ -236,6 +236,10 @@ class Runs:
             if kind == proposals.JOIN:
                 continue  # Not sure enough to do, not worth asking: the next 整理 looks again.
             if len(view["rows"]) >= cards.CARD_ROWS:
+                # The card says how many more there were (the next 整理 makes them again), not a silent 5.
+                view["left"] = sum(1 for rest in suggestions[index:] if rest["kind"] not in (proposals.JOIN, proposals.FOLD)
+                                   and not proposals.declined_like(state, rest["kind"], rest["topics"], rest.get("project") or "",
+                                                                   rest.get("projects") or ()))
                 break
             if proposals.declined_like(state, kind, made["topics"], made.get("project") or "", made.get("projects") or ()):
                 continue

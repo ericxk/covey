@@ -121,6 +121,122 @@ class SamplesWithinTest(unittest.TestCase):
             self.assertIn(words, text)
 
 
+def walk(value):
+    """Every dict in ``value`` at any depth."""
+    if isinstance(value, dict):
+        yield value
+        for item in value.values():
+            yield from walk(item)
+    elif isinstance(value, list):
+        for item in value:
+            yield from walk(item)
+
+
+def within_targets(built) -> bool:
+    return card_limits.check(built, message=True, nodes=card_limits.TARGET_NODES, size=card_limits.TARGET_BYTES) is None
+
+
+def text_of(built) -> str:
+    return json.dumps(built, ensure_ascii=False)
+
+
+class FittedAtTheirLargestTest(unittest.TestCase):
+    """Cards that drew every row they were given (a review of the cards with real builders and extreme data, 2026-12-03):
+    now each draws what fits under the targets and counts the rest."""
+
+    def test_a_proposal_of_many_topics_keeps_within_the_targets_and_counts_the_rest(self):
+        long = "看板改成彩色块字号再大一点并且把等你的问题放到最上面" * 3
+        for n in (40, 150):
+            rows = [{"label": f"T{1000 + i}", "title": f"话题{i}" + long[:20], "link": "https://example.invalid/t",
+                     "essence": long, "now": long, "days": 7.2, "turns": 93} for i in range(n)]
+            choices = [{"topic": f"{i:064x}", "label": f"T{1000 + i}", "title": f"话题{i}", "chosen": True} for i in range(20)]
+            built = tidy_cards.proposal_card({"proposal": "0" * 16, "rows": rows, "choices": choices, "name": "专项",
+                                              "goal": long, "why": long, "first": True, "state": "open"})
+            with self.subTest(topics=n):
+                self.assertTrue(within_targets(built))  # 40 were 31,966 bytes, 150 were 474 nodes.
+                self.assertIn(f"这 {n} 个话题像是一件事", text_of(built))
+                self.assertIn("个话题", text_of(built))
+                self.assertIn("还有", text_of(built))
+        few = [{"label": "T1", "title": "一", "link": "", "essence": "在做的事", "now": "现在", "days": 2, "turns": 3}]
+        self.assertNotIn("proposal_more", text_of(tidy_cards.proposal_card({"proposal": "0" * 16, "rows": few, "name": "专项",
+                                                                             "state": "open"})))
+
+    def test_a_tidy_card_of_suggestions_with_many_topics_keeps_within_the_targets(self):
+        rows = [{"proposal": f"{i:016x}", "state": "open", "line": "x",
+                 "item": {"kind": "join", "name": f"专项{i}", "project": f"项目{i}", "why": "原因" * 20, "goal": "目标" * 20,
+                          "topics": [{"label": f"T{2000 + i * 100 + j}", "title": "话题标题" * 5, "link": "https://example.invalid/t"}
+                                     for j in range(30)]}} for i in range(5)]
+        built = tidy_cards.tidy_card({"run": "r", "state": "done", "rows": rows, "left": 7})
+        self.assertTrue(within_targets(built))  # 36,204 bytes before.
+        self.assertIn("还有 27 个话题", text_of(built))
+        self.assertIn("另有 7 条建议没列出，下次整理再提", text_of(built))  # More than CARD_ROWS: said, not dropped silently.
+        self.assertNotIn("条建议没列出", text_of(tidy_cards.tidy_card({"run": "r", "state": "done", "rows": rows[:1]})))
+
+    def test_board_rows_cut_their_titles_and_name_ten_of_the_rest(self):
+        from covey.cards.board import blocks
+        rows = [{"topic": f"t{i}", "label": f"T{i}", "title": "超长无空格的标题" * 30, "line": "", "url": ""} for i in range(40)]
+        drawn = text_of(blocks("running", rows))
+        self.assertNotIn("超长无空格的标题" * 5, drawn)  # Cut to 30 characters, as 手上的事 cuts it.
+        self.assertIn("另有 32 个：T8、T9、T10、T11、T12、T13、T14、T15、T16、T17等", drawn)
+        self.assertNotIn("T18", drawn)
+
+    def test_the_model_row_is_fitted_to_the_targets(self):
+        from covey.cards.launch_config import fitted
+        sizes = []
+
+        def draw(limit):
+            sizes.append(limit)
+            return card_of_bytes(card_limits.TARGET_BYTES + 500 if limit is None or limit > 3 else card_limits.TARGET_BYTES)
+        self.assertTrue(within_targets(fitted(draw, 10)))
+        self.assertEqual(sizes[-1], 3)
+
+    def test_a_projects_member_rows_with_ids_that_begin_alike_keep_ids_of_their_own(self):
+        from covey.cards import project_card as view
+        ids = {f"pt_{view.short(topic)}_r" for topic in ("abcdef" + "1" * 58, "abcdef" + "2" * 58, "abcdef" + "3" * 58)}
+        self.assertEqual(len(ids), 3)
+        self.assertTrue(all(len(one) <= 20 for one in ids))
+
+    def test_missing_fields_draw_no_none_and_raise_nothing(self):
+        from types import SimpleNamespace
+        from covey.cards.question_cards import question_card
+        from covey.cards.relay_card import DONE, STOPPED, relay_card
+        from covey.cards.status_card import status_card
+        from covey.cards.streaming import task_head
+        record = {"token": "t" * 16, "status": "pending", "topic_id": "a" * 64, "chat_id": "chat", "job_id": 1, "blocking": True,
+                  "questions": [{"id": "q", "header": None, "question": None, "options": [{"label": None}, {"label": "好"}]}]}
+        for built in (question_card(record, "", ""), status_card(None, None, None, None),
+                      relay_card(None, DONE, text="")[0], relay_card(None, STOPPED, reason="")[0],
+                      task_head(SimpleNamespace(topic_label=None, job_id=None), None, None)):
+            drawn = text_of(built)
+            self.assertNotIn("None", drawn)
+            self.assertNotIn("****", drawn)
+
+    def test_options_cut_say_so_and_the_brief_list_letters_them(self):
+        from covey.cards.question_cards import brief_questions, question_element
+        long = "选项很长" * 40
+        record = {"token": "t" * 16, "status": "pending", "topic_id": "a" * 64, "chat_id": "chat", "job_id": 1, "blocking": True,
+                  "questions": [{"id": f"q{i}", "question": "怎么跑？", "options": [{"label": long}, {"label": "B 方案"}]}
+                                for i in range(2)]}
+        listed = text_of(brief_questions(record))
+        self.assertIn("A：" + long[:39] + "…", listed)  # “1 选 A” (BRIEF_HOW) names a letter the list shows.
+        self.assertIn("B：B 方案", listed)
+        dropdown = [o["text"]["content"] for e in question_element(record)["elements"] for o in e.get("options") or ()]
+        self.assertIn(long[:99] + "…", dropdown)
+
+    def test_one_main_button_a_group_row_and_a_summary_on_every_card(self):
+        from covey.cards import proxy_panel
+        members = [{"key": f"k{i}", "paused": i == 0, "source": {"chat_id": "oc_group", "name": "群"}} for i in range(3)]
+        drawn = proxy_panel.source_row(proxy_panel.Controls("t", 1, False), members, {})
+        styles = [e["type"] for e in walk(drawn) if e.get("tag") == "button" and e["text"]["content"] != "逐个管理"]
+        self.assertEqual([style for style in styles if style.startswith("primary")], ["primary_text"])  # 同步成员 alone.
+        from covey.cards.held_note import feedback_chooser
+        from covey.cards.streaming import build_stream_card
+        from support.cards import stream_runtime
+        self.assertEqual(feedback_chooser("a" * 64, "t", [{"token": "q", "questions": [{"question": "哪种？"}]}])
+                         ["config"]["summary"]["content"], "选一组问题反馈")
+        self.assertTrue(build_stream_card("直接回答", "任务", stream_runtime())["config"]["summary"]["content"])
+
+
 class _Lark:
     """Feishu, as the Messenger reaches it: every call kept; ``answer`` what it answers, ``failure`` the failure it leaves."""
 
