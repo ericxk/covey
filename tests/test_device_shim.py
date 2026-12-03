@@ -529,6 +529,13 @@ class CheckpointTest(ShimCase):
     def cp_records(self, task):
         return [r for r in self.journal(task) if r["k"] == "cp"]
 
+    @staticmethod
+    def put(path, data):
+        """Write the checkpoint whole (a poll between write_bytes' truncation and its write reads a short file)."""
+        partial = path.with_name(path.name + ".partial")
+        partial.write_bytes(data)
+        os.replace(partial, path)
+
     def test_a_changed_checkpoint_becomes_a_cp_record_and_the_seed_does_not(self):
         cp = self.home / "cp" / "checkpoint.json"
         self.device.spawn("t1", self.harness("--checkpoint", str(cp)), files=[{"path": str(cp), "text": "seed"}],
@@ -558,13 +565,13 @@ class CheckpointTest(ShimCase):
     def test_a_checkpoint_over_the_limit_is_only_marked_and_binary_goes_through_b64(self):
         cp = self.home / "checkpoint.json"
         self.device.spawn("t1", self.harness(), checkpoint={"path": str(cp), "poll": 0.2})
-        cp.write_bytes(b"\xff\xfe binary")
+        self.put(cp, b"\xff\xfe binary")
         record = self.wait_until(lambda: self.cp_records("t1"), what="the binary cp")[0]
         self.assertEqual(base64.b64decode(record["b64"]), b"\xff\xfe binary")
-        cp.write_bytes(b"x" * (1 << 20))
+        self.put(cp, b"x" * (1 << 20))
         records = self.wait_until(lambda: len(self.cp_records("t1")) >= 2 and self.cp_records("t1"), what="1 MiB")
         self.assertEqual(len(records[1]["d"]), 1 << 20, "exactly the limit is still carried")
-        cp.write_bytes(b"x" * ((1 << 20) + 1))
+        self.put(cp, b"x" * ((1 << 20) + 1))
         records = self.wait_until(lambda: len(self.cp_records("t1")) >= 3 and self.cp_records("t1"), what="over")
         self.assertTrue(records[2]["over"])
         self.assertNotIn("d", records[2])

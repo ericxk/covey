@@ -5,6 +5,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -18,6 +19,13 @@ from covey.core.result import ExecutionOutcome
 from covey.core.process import process_identity
 from covey.app.turns.auto_retry import plan
 from covey.app.turns.outbox import retry_label
+
+
+# The task timeout of a fake-CLI run is a safety net, not what a test checks: it starts when the process is spawned and
+# also covers the fake CLI's Python start-up. On a loaded machine (load 350 on 240 cores) 5 s is not enough and the run
+# ends "timeout" before it reads the refusal. Every scenario here ends by itself or is stopped by the policy stop, so a
+# long limit costs no time when the code is right (a regression fails on its assertion, not by waiting for it).
+WIRE_TIMEOUT = 120
 
 
 def refusal(category="cyber", **extra):
@@ -98,7 +106,8 @@ class PolicyTests(unittest.TestCase):
     def test_the_wire_lets_one_subagent_refusal_through_and_says_who_and_doing_what(self):
         def run(scenario):
             events = []
-            ctx = dataclasses.replace(self.ctx, timeout=5, backend_cmd=[sys.executable, str(CLAUDE_JSONL), scenario])
+            ctx = dataclasses.replace(self.ctx, timeout=WIRE_TIMEOUT,
+                                      backend_cmd=[sys.executable, str(CLAUDE_JSONL), scenario])
             answer = ClaudeBackend().run(RunRequest(ctx, "synthetic", callbacks=RunCallbacks(
                 event=lambda kind, data, control: events.append((kind, data))),
                 inputs=RunInputs(threading.Event(), run_id=RUN)))
@@ -153,7 +162,8 @@ class PolicyTests(unittest.TestCase):
         for scenario in ("policy-refusal", "policy-child-refusal", "policy-fallback", "policy-child-fallback"):
             with self.subTest(scenario=scenario):
                 processes, saved = [], []
-                ctx = dataclasses.replace(self.ctx, timeout=5, backend_cmd=[sys.executable, str(CLAUDE_JSONL), scenario])
+                ctx = dataclasses.replace(self.ctx, timeout=WIRE_TIMEOUT,
+                                          backend_cmd=[sys.executable, str(CLAUDE_JSONL), scenario])
                 answer = ClaudeBackend().run(RunRequest(ctx, "synthetic", callbacks=RunCallbacks(
                     process=processes.append, verified_reply=saved.append), inputs=RunInputs(threading.Event(), run_id=RUN)))
                 self.assertEqual(answer.outcome.status, "cancelled")
@@ -185,14 +195,13 @@ class PolicyTests(unittest.TestCase):
     def test_policy_stop_kills_a_child_that_ignores_term_not_another_task(self):
         other = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"], start_new_session=True)
         try:
-            ctx = dataclasses.replace(self.ctx, timeout=5,
+            ctx = dataclasses.replace(self.ctx, timeout=WIRE_TIMEOUT,
                 backend_cmd=[sys.executable, str(CLAUDE_JSONL), "policy-child-survivor"])
             answer = ClaudeBackend().run(RunRequest(ctx, "synthetic", inputs=RunInputs(threading.Event(), run_id=RUN)))
             self.assertEqual(answer.outcome.error_code, "policy_refusal")
             child = int((ctx.workdir / 'policy-child.pid').read_text())
-            for _ in range(1000):  # Up to 10 s: a loaded machine takes longer than 1 s to reap it.
-                if process_identity(child) is None:
-                    break
+            reaped = time.monotonic() + 60  # A loaded machine takes longer than 1 s (or 10 s) to reap it.
+            while process_identity(child) is not None and time.monotonic() < reaped:
                 threading.Event().wait(0.01)
             self.assertIsNone(process_identity(child))
             self.assertIsNone(other.poll())

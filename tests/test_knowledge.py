@@ -167,14 +167,22 @@ class StoreTest(StateCase):
         self.assertEqual([e["id"] for e in knowledge.entries(self.state)], [entry["id"]])
 
     def test_two_processes_writing_at_once_lose_nothing(self):
-        code = ("import sys; from covey.core import knowledge\n"
+        # Where a writer hangs shows in its stack (faulthandler, well before the wait below gives up), not only "timed
+        # out"; -B: three fresh interpreters writing the same .pyc files into a checkout on network storage is not what
+        # this checks.
+        code = ("import faulthandler, sys; faulthandler.dump_traceback_later(150, exit=True)\n"
+                "from covey.core import knowledge\n"
                 "for i in range(15): knowledge.save(sys.argv[2], 'owner', 'fact', f'{sys.argv[1]}-{i}')\n")
         env = {**os.environ, "PYTHONPATH": str(REPO)}
-        procs = [subprocess.Popen([sys.executable, "-c", code, tag, str(self.state)], env=env, cwd=str(REPO))
-                 for tag in ("a", "b", "c")]
+        procs = [subprocess.Popen([sys.executable, "-B", "-c", code, tag, str(self.state)], env=env, cwd=str(REPO),
+                                  stderr=subprocess.PIPE, text=True) for tag in ("a", "b", "c")]
         for proc in procs:
-            # 60 s ran out once with the machine's load near 440 (2026-11-16); an idle machine needs a few seconds.
-            self.assertEqual(proc.wait(timeout=180), 0)
+            self.addCleanup(proc.kill)
+        for proc in procs:
+            # 60 s ran out once with the machine's load near 440 (2026-11-16), 180 s once with a whole test run stalled
+            # on its network storage (2026-12-03); an idle machine needs well under a second.
+            _, err = proc.communicate(timeout=180)
+            self.assertEqual(proc.returncode, 0, err[-3000:])
         texts = sorted(e["text"] for e in knowledge.entries(self.state))
         self.assertEqual(texts, sorted(f"{t}-{i}" for t in "abc" for i in range(15)))
         self.assertEqual(len((self.state / "knowledge" / "owner.jsonl").read_text().splitlines()), 45)
