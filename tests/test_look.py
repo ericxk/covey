@@ -125,9 +125,10 @@ class ToneTest(unittest.TestCase):
             self.assertEqual(look.tone(status, **kw), want, (status, kw))
 
     def test_who_stopped(self):
-        """The owner's own stops are 已停止; the lead's, the guard's and 代答's are 停住了, as an unknown one is."""
+        """The owner's own stops are 已停止; a group member's (A2), the lead's, the guard's and 代答's are 停住了, as an unknown
+        one is."""
         for by, want in (("card", "cancelled"), ("word", "cancelled"), ("web", "cancelled"), ("project", "cancelled"),
-                         (jobs.RECALLED, "cancelled"),
+                         (jobs.RECALLED, "cancelled"), (jobs.MEMBER, "stopped"),
                          ("lead", "stopped"), ("guard", "stopped"), ("proxy", "stopped"), ("", "stopped")):
             record = {"status": "cancelled", "cancel_requested_by": by}
             self.assertEqual(look.record_tone(record), want, by)
@@ -136,6 +137,20 @@ class ToneTest(unittest.TestCase):
         self.assertEqual(look.record_tone({"status": "cancelled", "merged_into_job_id": 3}), "cancelled")
         self.assertEqual(look.record_tone({"status": "cancelled", "never_started": True, "cancel_requested_by": "lead"}),
                          "stopped")
+        self.assertEqual(look.record_tone({"status": "cancelled", "never_started": True, "cancel_requested_by": jobs.MEMBER,
+                                           "cancel_requested_by_id": "ou_member"}), "stopped")
+
+    def test_a_group_members_stop_is_no_owners_stop_anywhere(self):
+        """A2: a group member's click (MEMBER) is not the owner's stop for any reader of core/jobs.py owner_stopped; a record of
+        an older release's task runner (his click and a member's alike "card", no ``cancel_requested_by_id``) reads as before."""
+        member = {"status": "cancelled", "job_id": 2, "cancel_requested_by": jobs.MEMBER, "cancel_requested_by_id": "ou_member"}
+        older = {"status": "cancelled", "job_id": 2, "cancel_requested_by": "card"}
+        self.assertIn(jobs.MEMBER, jobs.STOP_SOURCES)
+        self.assertNotIn(jobs.MEMBER, look.OWNER_STOPS)
+        self.assertFalse(jobs.owner_stopped(member))
+        self.assertIsNone(jobs.stopped_by_owner([member]))
+        self.assertTrue(jobs.owner_stopped(older))
+        self.assertIs(jobs.stopped_by_owner([older]), older)
 
     def test_pressing(self):
         self.assertEqual(look.pressing({"running": 3, "result": 1, "stopped": 1}), "stopped")

@@ -56,6 +56,74 @@ class TaskControlsTest(TopicFixture, unittest.TestCase):
         from covey.core.jobs import owner_stopped
         self.assertFalse(owner_stopped(record))
 
+    def stop_click(self, ctx, job, operator, kind="task"):
+        """停止 on ``job``'s task card (or its 派发卡, ``kind`` "dispatch") clicked by ``operator``; the job's record after."""
+        from covey.cards.dispatch_card import STOP_KIND
+        from covey.core.jobs import job_stop_action_value
+        value = (job_stop_action_value(job) if kind == "task"
+                 else {"kind": STOP_KIND, "topic_id": ctx.topic_id, "job_id": str(job.job_id)})
+        event = {"chat_id": "oc_chat", "event_id": f"stop-{operator}", "message_id": "om_card", "operator_id": operator,
+                 "action_value": value}
+        with FakeCardKit():
+            self.assertTrue((self.app.controls.stop_action if kind == "task" else self.app.controls.dispatch_stop)(ctx, event))
+        return next(r for r in self.app.harness.topic_records(ctx, "oc_chat") if r["job_id"] == job.job_id)
+
+    def test_a_group_members_stop_is_his_not_the_owners(self):
+        """A2: 停止 clicked by a group member in an open group was kept as "card", the owner's own (已停止, not 停住了),
+        and nothing said who. It is MEMBER now, with who clicked; core/look.py reads it as 停住了."""
+        from covey.core import look
+        from covey.core.jobs import MEMBER, STOP_SOURCES, owner_stopped
+        job, ctx = self.running_with_card()
+        record = self.stop_click(ctx, job, "ou_member")
+        self.assertEqual((job.cancel_requested_by, job.cancel_requested_by_id), (MEMBER, "ou_member"))
+        self.assertEqual((record["status"], record["cancel_requested_by"], record["cancel_requested_by_id"]),
+                         ("cancel_requested", "member", "ou_member"))
+        self.assertIn(MEMBER, STOP_SOURCES)
+        self.assertNotIn(MEMBER, look.OWNER_STOPS)
+        stopped = {**record, "status": "cancelled"}
+        self.assertFalse(owner_stopped(stopped))
+        self.assertEqual(look.record_tone(stopped), "stopped")  # 停住了
+
+    def test_the_owners_stop_click_is_his_as_before(self):
+        """His click, from any of his accounts (app/access.py is_owner), is "card" as before, and adds nothing to the record."""
+        import dataclasses
+        from covey.core import look
+        self.app.runtime.access.spaces = dataclasses.replace(self.app.runtime.access.spaces,
+                                                             owner_accounts=frozenset({"ou_user_alt"}))
+        for n, operator in enumerate(("ou_user", "ou_user_alt")):
+            with self.subTest(operator=operator):
+                self.receive(f"om_o{n}", "one")  # A topic and a record of its own each.
+                job = self.app.runtime.jobs.queue.get_nowait()
+                job.execution_started = True
+                job.progress = StreamingReply(f"card-{n}", f"om_card{n}", sequence=1)
+                ctx = self.topic(f"om_o{n}")
+                record = self.stop_click(ctx, job, operator)
+                self.assertEqual(record["cancel_requested_by"], "card")
+                self.assertNotIn("cancel_requested_by_id", record)
+                self.assertEqual(look.record_tone({**record, "status": "cancelled"}), "cancelled")  # 已停止
+
+    def test_a_group_member_taking_a_queued_task_out_is_not_the_owner(self):
+        from covey.core import look
+        from covey.core.jobs import job_stop_action_value
+        self.receive("om_a", "one")
+        self.receive("om_a2", "two", root="om_a")
+        jobs = list(self.app.runtime.jobs.queue.queue)
+        ctx = self.topic("om_a")
+        event = {"chat_id": "oc_chat", "event_id": "cancel", "message_id": "om_card", "operator_id": "ou_member",
+                 "action_value": job_stop_action_value(jobs[1])}
+        self.assertTrue(self.app.controls.stop_action(ctx, event))
+        self.app.process_reply_job(jobs[1], ctx)
+        record = next(r for r in self.app.harness.topic_records(ctx, "oc_chat") if r["job_id"] == jobs[1].job_id)
+        self.assertEqual((record["status"], record.get("never_started"), record["cancel_requested_by"],
+                          record["cancel_requested_by_id"]), ("cancelled", True, "member", "ou_member"))
+        self.assertEqual(look.record_tone(record), "stopped")
+        self.assertEqual(len(self.backend.calls), 0)
+
+    def test_a_group_members_stop_on_a_dispatch_card_is_his_too(self):
+        job, ctx = self.running_with_card()
+        record = self.stop_click(ctx, job, "ou_member", kind="dispatch")
+        self.assertEqual((record["cancel_requested_by"], record["cancel_requested_by_id"]), ("member", "ou_member"))
+
     def running_with_card(self):
         self.receive("om_a", "one")
         job = self.app.runtime.jobs.queue.get_nowait()

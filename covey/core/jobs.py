@@ -22,6 +22,10 @@ JOB_STOP_ACTION_KIND = "bridge_job_stop"
 # A stop's ``by`` (the click's value) when the owner recalled the message the task came from (app/steer/source_watch.py):
 # its record's cancel_requested_by and the wording of its card say that instead of a click.
 RECALLED = "recall"
+# A stop's source when someone other than the owner clicked 停止 on the task's card or its 派发卡 in an open group
+# (app/access.py is_owner; app/clicks/task_controls.py): not his stop, so 停住了 (core/look.py OWNER_STOPS). The record
+# keeps who clicked as ``cancel_requested_by_id``.
+MEMBER = "member"
 # Timing stages (core/metrics.py) marked once a backend was asked to run the job.
 RUN_STAGES = ("backend_requested", "backend_started")
 
@@ -77,6 +81,9 @@ class BridgeReplyJob:
     cancel_event: threading.Event = field(default_factory=threading.Event, repr=False)
     cancel_requested_at: str = ""
     cancel_requested_by: str = ""
+    # The open_id of the group member whose click stopped it (``cancel_requested_by`` MEMBER); '' for any other stop.
+    # Saved, and in a record, only when set: an older release reads it as nothing.
+    cancel_requested_by_id: str = _state("")
     # How many other tracks of the butler's went on when the stop came (app/clicks/task_controls.py): the stopped text says it.
     stop_others: int = _state(0)
     topic_id: str = ""
@@ -336,10 +343,10 @@ def job_stop_action_value(job: Any) -> dict[str, str]:
 
 
 # Who asked a job to stop, kept as its record's ``cancel_requested_by`` (core/look.py OWNER_STOPS reads it): the
-# owner's click on its card (a click names no one: "card"), his stop word to the butler, his stop on the web page or on
-# a project's card, his recall of the task's message (RECALLED); a project's lead or its budget guard; 代答 stopping a
-# batch it replaces.
-STOP_SOURCES = frozenset({"card", "word", "web", "project", "lead", "guard", "proxy", RECALLED})
+# owner's click on its card ("card"), his stop word to the butler, his stop on the web page or on a project's card, his
+# recall of the task's message (RECALLED); a group member's click on its card (MEMBER); a project's lead or its budget
+# guard; 代答 stopping a batch it replaces.
+STOP_SOURCES = frozenset({"card", "word", "web", "project", "lead", "guard", "proxy", RECALLED, MEMBER})
 
 
 def owner_stopped(record) -> bool:
@@ -347,10 +354,11 @@ def owner_stopped(record) -> bool:
     his (his card's 停止 "card"; his stop word, said to the butler or by the butler for him, ``by`` "word", which a
     stopped topic's question records also carry as ``cancel_reason`` "butler_stop"; his stop on the web page "web", on a
     project's card "project", his recall of the task's message "recall"), or it has none and was taken out of the queue or merged into a running task as a
-    supplement (``never_started``, ``merged_into_job_id``: only his click or his message does that). The lead's, the
-    guard's and 代答's stops (STOP_SOURCES), the Bridge's own (a timeout, a failure, an interruption: none named) and a
-    record that says nothing are not. The one reading of who stopped a task (core/look.py OWNER_STOPS is its table): the
-    butler's relay of a stop (app/butler/butler_relay.py) and the stop notices share it. Never raises."""
+    supplement (``never_started``, ``merged_into_job_id``: only his click or his message does that). A group member's
+    click (MEMBER), the lead's, the guard's and 代答's stops (STOP_SOURCES), the Bridge's own (a timeout, a failure, an
+    interruption: none named) and a record that says nothing are not. The one reading of who stopped a task
+    (core/look.py OWNER_STOPS is its table): the butler's relay of a stop (app/butler/butler_relay.py) and the stop
+    notices share it. Never raises."""
     if not isinstance(record, dict):
         record = {key: getattr(record, key, "") for key in ("cancel_requested_by", "cancel_reason", "never_started",
                                                             "merged_into_job_id")}
@@ -570,6 +578,8 @@ def record_bridge_job_state(
         payload["recent_questions"] = list(recent_questions)
     if getattr(job, "sender_id", ""):
         payload["sender_id"] = job.sender_id
+    if getattr(job, "cancel_requested_by_id", ""):
+        payload["cancel_requested_by_id"] = job.cancel_requested_by_id  # A group member's stop (MEMBER): who clicked.
     if getattr(job, "work_mode", ""):
         payload["work_mode"] = job.work_mode
     if getattr(job, "device", ""):

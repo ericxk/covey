@@ -191,6 +191,7 @@ class AnswerRecordTest(TopicFixture, unittest.TestCase):
             "action_value": {"kind": "bridge_question", "topic_id": self.record["topic_id"], "token": TOKEN},
             "form_value": {"option_0": "1"}})
         self.assertEqual(self.saved()["answer_by"], {"party": "owner", "channel": "card"})
+        self.assertNotIn("answer_by_id", self.saved())  # His own: the record as before (A2).
         self.assertEqual(self.noted[-1]["owners"], True)
         self.assertEqual(self.noted[-1]["settles"], True)
         self.assertEqual(self.noted[-1]["origin"], {"question": TOKEN, "via": "card"})
@@ -199,9 +200,26 @@ class AnswerRecordTest(TopicFixture, unittest.TestCase):
                          ("answer", {"question": TOKEN}, "card"))
         self.assertEqual(find_job_record(self.ctx_topic.state_dir, job.message_id)["turn_source"]["kind"], "answer")
 
+    def test_a_group_members_click_keeps_who_answered(self):
+        """A2: a group member's answer (an AnswerBy of no party) kept nothing of who gave it: the record keeps his open_id
+        (``answer_by_id``), and it is still not the owner's decision."""
+        self.app.interaction.interaction_action(self.ctx_topic, {
+            "chat_id": "oc_chat", "event_id": "ev-click", "message_id": "om_qcard", "operator_id": "ou_member",
+            "action_value": {"kind": "bridge_question", "topic_id": self.record["topic_id"], "token": TOKEN},
+            "form_value": {"option_0": "1"}})
+        saved = self.saved()
+        self.assertEqual((saved["status"], saved["answer_by_id"]), ("answered", "ou_member"))
+        self.assertNotIn("answer_by", saved)
+        self.assertEqual((self.noted[-1]["owners"], self.noted[-1]["settles"]), (False, False))
+
+    def test_an_older_runners_open_id_of_a_member_is_kept_too(self):
+        self.submit("ou_member")  # A task runner of an older release hands the Bridge the open_id alone.
+        self.assertEqual(self.saved()["answer_by_id"], "ou_member")
+
     def test_a_leads_answer_is_never_his_and_goes_on_as_answer_for(self):
         self.submit(AnswerBy("lead", "tool", message_id="lead-r1"))
         self.assertEqual(self.saved()["answer_by"], {"party": "lead", "channel": "tool", "message_id": "lead-r1"})
+        self.assertNotIn("answer_by_id", self.saved())
         self.assertEqual((self.noted[-1]["owners"], self.noted[-1]["settles"]), (False, False))
         [job] = self.follow_up()
         self.assertEqual(job.turn_source["kind"], "answer_for")
@@ -219,6 +237,7 @@ class AnswerRecordTest(TopicFixture, unittest.TestCase):
     def test_an_open_id_alone_goes_on_as_before(self):
         self.submit(OWNER)
         self.assertNotIn("answer_by", self.saved())
+        self.assertNotIn("answer_by_id", self.saved())
         self.assertEqual(self.noted[-1]["owners"], True)  # W0-1: his open_id.
         [job] = self.follow_up()
         self.assertFalse(job.turn_source)  # LEGACY.

@@ -16,6 +16,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Cha
 - 真实模型冒烟的“只读拒写”“中途停止”在一轮报错（连不上模型）或没起进程时判失败，不再只凭文件没写出、状态是停止就算过。
 
 - 「不管了」不再跟飞书自动 Pin 的开关走：`COVEY_PINNED_TOPICS` 或 `COVEY_PINNED_OVERVIEW` 设了 `0` 时，网页看板和话题页的「不管了」、管家的“从看板撤下”照样撤得掉（以前回失败），撤下的话题在网页、菜单「看板」、手上的事、早晚汇总和管家快照里都不算；网页的看板分组（数据约定 v6 的 `board`）也照旧推，按看板卡那时的读法分组。以前关了 Pin 的部署网页退回“三天内停住的都算”，把负责人已接手的专项成员也画成红色「停住了」，又没有入口清掉。飞书卡片上的「不管了」按钮照旧只在两个开关都开着时画。
+- 已开放的群里，群成员点任务卡或派发卡上的停止，记录的 `cancel_requested_by` 记 `member`（原来和用户自己点的一样记 `card`），按“停住了”算，不再显示成用户自己停的“已停止”；任务记录另存点击人的 open_id（`cancel_requested_by_id`），群成员答的题在问题记录里另存 `answer_by_id`。用户自己点的、私聊里的记录和原来一样。
 
 ### Deprecated 弃用
 
@@ -31,6 +32,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Cha
 - The 设置 card's butler compaction threshold reads the menu entries' `compaction` alone: a missing field no longer counts as Claude Code compacting; a Harness the menu does not list shows its declared title.
 - The real-model smoke's read-only and stop cases fail when the turn ended in an error (no model reached) or started no process, instead of passing on a missing file or a cancelled status alone.
 - 不管了 (taking a topic off the board) no longer follows the Feishu auto-pin switches: with `COVEY_PINNED_TOPICS` or `COVEY_PINNED_OVERVIEW` at `0`, the page's 不管了 on the 看板 and a topic page and the butler's remove still take a topic off (they failed before), and every reader (the page, the 看板 card, 手上的事, the digest, the butler's snapshot) leaves it out; the page still gets each topic's board group (data contract v6 `board`), read as the 看板 card reads the board then. Before, such a deployment's page fell back to "every stop of three days", drew a project's members their lead had taken over as red 停住了, and had no way to clear them. The cards' 不管了 buttons are still drawn only with both switches on.
+- In an open group, a member's click on 停止 (task card or 派发卡) records `cancel_requested_by` `member` (it was `card`, as the owner's own click): the task reads 停住了, not the owner's own 已停止. The job record keeps who clicked (`cancel_requested_by_id`), and a member's answer keeps his open_id on the question record (`answer_by_id`). The owner's clicks and private chats record as before.
 
 ### Deprecated (English)
 

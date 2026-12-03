@@ -100,6 +100,22 @@ class LedgerTest(Case):
         self.assertEqual(Collector.asked(self.state, CHAT, self.now, looked).counts(), self.ledger().asks.counts())
 
 
+class WhoStoppedTest(Case):
+    def test_a_group_members_stop_is_the_owners_to_look_at_his_own_is_not(self):
+        """A2: a task a group member stopped (core/jobs.py MEMBER) is 停住了, on the ledger as 要你处理; one the owner stopped
+        himself (his click, "card", as an older release's task runner writes any click) is 已停止, background."""
+        long_ago = self.now - 30 * DAY
+        write_json(self.state / pins.RECORD, {"schema_version": 1, "chat_id": CHAT, "since": long_ago, "keep_since": long_ago,
+                                              "stopped_since": long_ago, "pins": [], "dismissed": {}, "results": {}})
+        self.job(1, "cancelled", cancel_requested_by="member", cancel_requested_by_id="ou_member")
+        self.job(2, "cancelled", cancel_requested_by="card")
+        ledger = self.ledger()
+        rows = {entry.key: entry.state for entry in ledger.entries()}
+        self.assertEqual(rows.get("stop:om_j1"), "stopped")
+        self.assertNotIn("stop:om_j2", rows)
+        self.assertEqual(ledger.counts()["stopped"], 1)
+
+
 class ReconcileTest(Case):
     def setUp(self):
         super().setUp()

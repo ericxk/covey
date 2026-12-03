@@ -182,8 +182,9 @@ class Questions:
         outside the topic's thread (app/butler_reactions.py top_message): DONE on it once the running task took the
         answer, else the continuation's reactions. ``by``: who submitted it, when known: the open_id of a card's click, or
         an AnswerBy (app/answers.py), of which its open_id is read: only the owner's own submit writes the rule its extra
-        question proposes (app/questions/question_dedup.py settle). The record keeps who (``answer_by``, WAVE12 C2) and the turn that
-        carries the answer on is stamped from it (app/answers.py continuation_source)."""
+        question proposes (app/questions/question_dedup.py settle). The record keeps who (``answer_by``, WAVE12 C2; a group member's
+        open_id as ``answer_by_id``, ``member_id``) and the turn that carries the answer on is stamped from it (app/answers.py
+        continuation_source)."""
         by = answer_by(by)
         if forward_answer(self.runtime, ctx, chat, token, fields, event_id, by=open_id_of(by), answer_by=by_fields(by)):
             self._took(ctx, top)  # The task runner that asked the question took the answer.
@@ -261,6 +262,20 @@ class Questions:
         except Exception:  # noqa: BLE001 - not known to be his
             return False
 
+    def member_id(self, by) -> str:
+        """The open_id of who gave the answer ``by`` (an AnswerBy, an open_id, None) when it is not the owner's
+        (app/access.py is_owner): a group member's in an open group, kept on the question's record as ``answer_by_id``
+        (his AnswerBy has no party, so ``answer_by`` keeps nothing of him). '' for the owner's, for one with no open_id
+        (a lead's), or with no access to ask."""
+        by = answer_by(by)
+        access = getattr(self.runtime, "access", None)
+        if by is None or not by.open_id or access is None:
+            return ""
+        try:
+            return "" if access.is_owner(by.open_id) else by.open_id
+        except Exception:  # noqa: BLE001 - not known to be someone else's
+            return ""
+
     @staticmethod
     def owner_clicked(by) -> bool:
         """Whether ``by`` is the owner's own click or web page answer (or, of no known party, an older runner's open_id):
@@ -270,6 +285,7 @@ class Questions:
 
     def _submit_answer(self, ctx, chat, token, fields, event_id, *, top="", by=None):
         path = question_path(ctx, token)
+        member = self.member_id(by)  # A group member's answer: his open_id (``answer_by`` keeps none of him).
         # The card lock first: an answer clicked while its form is still being recorded waits for it.
         with question_card_lock(path), resource_lock("question", path):
             record = scoped_question(ctx, chat, token)
@@ -304,6 +320,7 @@ class Questions:
                      if topic_first.enabled() and given_by.get("party") != PARTY_LEAD else {})
             record = transition_question(path, {"pending"}, status="submitting", answers=answers, answer_event=event_id,
                                          **({"answer_by": given_by} if given_by else {}),
+                                         **({"answer_by_id": member} if member else {}),
                                          **({CHOSE_RECOMMENDED: picks} if picks else {}), **response)
             self.answering.add(token)  # On its way from here: another answer of the same instant is told it lost.
         owners = self.owner_submitted(by)

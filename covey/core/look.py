@@ -82,8 +82,8 @@ WEB = {"surface": "#07080B", "panel": "#0C0E13", "raised": "#12141B", "line": "#
        "ink": "#EDEEF1", "read": "#D0D3DA", "body": "#B3B7C1", "muted": "#7A7F8C", "faint": "#4E535F"}
 
 # core/jobs.py STOP_SOURCES that are the owner's own: his card's 停止, his stop word to the butler, his stop on
-# the web page, his stop of a project on its card, his recall of the task's message. The lead's, the guard's and 代答's
-# are not.
+# the web page, his stop of a project on its card, his recall of the task's message. A group member's click on the
+# card ("member"), the lead's, the guard's and 代答's are not.
 OWNER_STOPS = frozenset({"card", "word", "web", "project", "recall"})
 
 RETIRED = {

@@ -652,8 +652,9 @@ class ButtonTest(DispatchCase):
         with mock.patch.object(codex.controls, "cancel_reply_job_from_card", return_value=True) as cancel:
             self.assertTrue(codex.controls.dispatch_stop(
                 ctx, {"action_value": {"kind": "bridge_dispatch_stop", "topic_id": "topic1", "job_id": "7"},
-                      "chat_id": CHAT, "event_id": "ev1"}))
-        cancel.assert_called_once_with(ctx, {"job_id": "7", "message_id": ""}, CHAT, "ev1")
+                      "chat_id": CHAT, "event_id": "ev1", "operator_id": "ou_member"}))
+        # Who clicked goes with it, as with the job's own button: the record says whose stop it was (A2).
+        cancel.assert_called_once_with(ctx, {"job_id": "7", "message_id": ""}, CHAT, "ev1", operator="ou_member")
 
     def test_supplement_opens_the_jobs_own_form_card(self):
         codex = self.app.apps["codex"]

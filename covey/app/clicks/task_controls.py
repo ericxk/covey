@@ -14,7 +14,7 @@ from covey.core.butler import traits, worded
 from covey.core.checkpoint import read_checkpoint
 from covey.core.harness import BridgeContext
 from covey.core.jobs import BridgeReplyJob as ReplyJob
-from covey.core.jobs import (RECALLED, STOP_SOURCES, carry_device, context_for_job, find_job_record,
+from covey.core.jobs import (MEMBER, RECALLED, STOP_SOURCES, carry_device, context_for_job, find_job_record,
                              parse_job_stop_action_value, upsert_job_record)
 from covey.core.model_settings import recorded_work_mode, strict_recorded_model_settings
 from covey.core.model_policy import retried_line
@@ -412,7 +412,7 @@ class TaskControls(Redelivery):
         if not (action and chat_id):
             return False
         self.cancel_reply_job_from_card(ctx, action, chat_id, str(event.get("event_id") or event.get("message_id") or ""),
-                                        others=int(action.get("others") or 0))
+                                        others=int(action.get("others") or 0), operator=str(event.get("operator_id") or ""))
         return True
 
     def dispatch_stop(self, ctx, event):
@@ -428,8 +428,22 @@ class TaskControls(Redelivery):
         others = str(raw.get("others") or "")  # Counted when the click arrived (app/clicks/card_routing.py count_others).
         also = {"others": int(others)} if others.isdigit() else {}
         self.cancel_reply_job_from_card(ctx, {"job_id": job_id, "message_id": ""}, chat_id,
-                                        str(event.get("event_id") or event.get("message_id") or ""), **also)
+                                        str(event.get("event_id") or event.get("message_id") or ""), **also,
+                                        operator=str(event.get("operator_id") or ""))
         return True
+
+    def stopper(self, action, operator=""):
+        """Who asks a job to stop, for its record (core/jobs.py STOP_SOURCES): (``cancel_requested_by``,
+        ``cancel_requested_by_id``). The action's ``by`` when it names one (the stop word, the page, a project, a lead, the
+        guard, 代答, a recall); else a click on the task's card or its 派发卡 by ``operator``: the owner's (app/access.py
+        is_owner; a stop of no click names nobody) is "card", as before; anyone else's, a group member's in an open group,
+        is MEMBER with his open_id, which core/look.py does not count as the owner's stop."""
+        if action.get("by") in STOP_SOURCES:
+            return action["by"], ""
+        access = getattr(self.runtime, "access", None)
+        if operator and access is not None and not access.is_owner(operator):
+            return MEMBER, operator
+        return "card", ""
 
     def project_stop(self, ctx, event):
         """⏹ 停止专项 on a 专项卡 (cards/project_card.py): see app/project/project_clicks.py stop_project."""
@@ -463,11 +477,13 @@ class TaskControls(Redelivery):
         chat_id: str,
         message_id: str,
         others: int = 0,
+        operator: str = "",
     ) -> bool:
         """The stop of a task by its card or a stop word. ``others``: how many other tracks of the butler are still
         going (多路并行, app/butler/butler_tracks.py), said at the end of the text reply; 0 says nothing of it. An action ``by``
         RECALLED is the owner's recall of the task's message (app/steer/source_watch.py): the card says so, and no text reply
-        goes out (it would quote a message that is gone)."""
+        goes out (it would quote a message that is gone). ``operator``: the open_id of who clicked, '' for a stop of no
+        click; the record says whose stop it was (``stopper``)."""
         also = f"还有 {others} 件事在做。" if others > 0 else ""
         recalled = action.get("by") == RECALLED
         # The page's stop (app/web/web_ops.py Ops.stop) has its own receipt there and the page reads the record: no text in Feishu,
@@ -518,7 +534,7 @@ class TaskControls(Redelivery):
             job.cancel_event.set()
         if queued_cancel:
             # Who took it out of the queue, kept as a running one's stop is (T990: a lead's or 代答's was read as the owner's).
-            job.cancel_requested_by = RECALLED if recalled else action.get("by") if action.get("by") in STOP_SOURCES else "card"
+            job.cancel_requested_by, job.cancel_requested_by_id = self.stopper(action, operator)
             self.record_job_state(ctx, job, "cancelled", RECALLED_QUEUED if recalled else "已取消排队，未执行")
             self.close_unstarted_job(ctx, job, "原消息已撤回" if recalled else "已取消排队",
                                      "你撤回了这条消息，它不会执行；其他任务继续。" if recalled else "本条消息不会执行；其他任务继续。",
@@ -532,7 +548,7 @@ class TaskControls(Redelivery):
             return True
         hard_stop_later(job, self.runtime.log)  # Before any record or card write: those may wait on the disk.
         job.cancel_requested_at = utc_now_iso()
-        job.cancel_requested_by = action.get("by") if action.get("by") in STOP_SOURCES else "card"
+        job.cancel_requested_by, job.cancel_requested_by_id = self.stopper(action, operator)
         # What the user looks at changes first: the status line and the buttons at the top of the card.
         shown = bool(job.progress) and self.cards.show_stopping(ctx, job)
         self.record_job_state(ctx, job, "cancel_requested", "原消息已撤回，停止任务" if recalled else "用户点击卡片停止按钮")
