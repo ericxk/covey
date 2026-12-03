@@ -154,6 +154,7 @@ Bridge 自己停了、或者和飞书断了，它自己说不了话。所以由�
 │  ├─ fold-cards/                  带“这一轮中途的汇报”折叠的回带卡（点正文收起时改写用）
 │  ├─ session_index.jsonl、system-rules-sessions/、native-session-guards/   会话指针与续接保护
 │  ├─ job-diffs/                   每轮的差异报告
+│  ├─ repo-checks.jsonl*           仓库出口检查查到的每一处（`COVEY_REPO_CHECK`，见 configuration.md 仓库出口检查；超过 4 MiB 换到 `.1`）
 │  ├─ artifact-drive/、artifact-deliveries/、artifact-upload/   产物上传到云空间的记录和中转
 │  └─ policy-stops/、policy-inbox/、policy-source*.json   官方拒绝的停止记录（见 policy-stop.md）
 ├─ 卡片与表单

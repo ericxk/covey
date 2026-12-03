@@ -15,7 +15,7 @@ from covey.core.checkpoint import QUESTION_ONLY_REPLY, checkpoint_reply_display,
 from covey.core.diff import append_diff_summary_note, finalize_job_diff
 from covey.core.saved_results import display_saved_reply, saved_delivery_kind, paused_question_delivery_key
 from covey.core.jobs import job_key, quick_held
-from covey.core import background, failure, memory_words, placement, turn_source
+from covey.core import background, failure, memory_words, placement, repo_check, turn_source
 from covey.core.metrics import mark
 from covey.feishu.outgoing_images import prepare_outgoing_markdown_images
 from covey.core.topics import proxy_topic
@@ -237,6 +237,7 @@ class TurnDelivery(AnswerParts, QuietDelivery):
             display_text = topic_links.linkify(display_text, ctx.state_dir, job.chat_id, profile=ctx.profile,
                                                skip=(job.topic_id,))
         display_text = butler_reply.unfollowed(self, display_text)  # #25: put off with no topic to bring it back.
+        diff = None
         if snapshot is not None:
             try:
                 # Local artifacts only: diffs are never published to Feishu automatically.
@@ -245,7 +246,23 @@ class TurnDelivery(AnswerParts, QuietDelivery):
                 display_text = append_diff_summary_note(display_text, diff)
             except Exception as exc:  # noqa: BLE001 - isolate backend and delivery failures per job.
                 runtime.log(f"local diff recording failed: {exc}")
+        display_text = self.repo_check(display_text, diff)
         return display_text, delivery_text, question_omitted
+
+    def repo_check(self, text, diff):
+        """仓库出口检查 (core/repo_check.py, COVEY_REPO_CHECK; off: ``text`` as it was, nothing read): what the turn wrote
+        into the repositories of ``diff`` that are not Covey's own, its line after the diff note (display only; the
+        answer card shows it from the turn's diff.json, app/turns/answer_cards.py notes). Never raises."""
+        if not repo_check.enabled():
+            return text
+        job = self.job
+        try:
+            found = repo_check.after_turn(self.ctx.state_dir, job, diff, getattr(job, "topic_id", "") or self.ctx.topic_id,
+                                          log=self.runtime.log)
+        except Exception as exc:  # noqa: BLE001 - only a hint: the answer goes all the same
+            self.runtime.log(f"repo check of job #{job.job_id} failed: {type(exc).__name__}: {exc}")
+            return text
+        return f"{str(text or '').rstrip()}\n\n{found}" if found else text
 
     def owner_words(self, text):
         """``text`` with its memory short codes as their entries' titles (core/memory_words.py for_chat), in the owner's

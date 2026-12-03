@@ -4,7 +4,9 @@ A turn's diff covers its workdir's repository and, beside it, each repository th
 repository itself written in place): each snapshot is taken before the turn (``capture_job_diff_snapshot`` ``repos``).
 A worktree ``covey repo use --write`` made in the middle of the turn has no snapshot: its diff starts from the commit it
 was made from (the ``base_oid`` of the task's ``runs/<任务键>/repos.json``, core/topic_repos.py). A repository the turn
-wrote to with neither gets its changed files listed by name only, no git diff (``NO_BASE``).
+wrote to with neither gets its changed files listed by name only, no git diff (``NO_BASE``). The result keeps each
+repository it read (``DiffRepo``: its name, root, starting commit and files), and ``new_commits`` gives the messages of
+the commits the turn made in one (core/repo_check.py reads both).
 """
 
 from __future__ import annotations
@@ -15,6 +17,7 @@ import json
 import os
 import re
 import subprocess
+import time
 from pathlib import Path
 from typing import Any
 
@@ -60,6 +63,7 @@ class JobDiffSnapshot:
     skipped_reason: str = ""
     label: str = ""  # The repository's name, its files' prefix, when the turn's diff covers more than its workdir's.
     others: list = dataclasses.field(default_factory=list)  # The snapshots of the topic's other repositories written to.
+    taken_at: float = 0.0  # When it was taken: a commit after ``head_oid`` committed before it is no commit of the turn's.
 
 
 @dataclasses.dataclass
@@ -75,6 +79,18 @@ class JobDiffFile:
 
 
 @dataclasses.dataclass
+class DiffRepo:
+    """One repository a turn's diff read: its name (the snapshot's label, else its root's last part), its root, the
+    commit it started from and when (``new_commits``), and its changed files, each with its path in the repository
+    (those of ``JobDiffResult.files`` are the same objects, their paths prefixed with the name)."""
+    name: str
+    root: Path
+    base_oid: str
+    since: float = 0.0
+    files: list = dataclasses.field(default_factory=list)  # (path in the repository, JobDiffFile)
+
+
+@dataclasses.dataclass
 class JobDiffResult:
     files: list[JobDiffFile]
     artifact_path: str = ""
@@ -82,6 +98,7 @@ class JobDiffResult:
     skipped_reason: str = ""
     truncated_file_count: int = 0
     hidden_file_count: int = 0
+    repos: list = dataclasses.field(default_factory=list)  # DiffRepo of each repository read; never written to diff.json.
 
 
 GIT_SECONDS = 120  # A git call of the diff that takes longer fails (that repository's diff is skipped), the turn goes on.
@@ -302,6 +319,7 @@ def _capture(workdir: Path, limits: DiffLimits | None = None) -> JobDiffSnapshot
             skipped_reason="非 git workspace",
         )
 
+    taken_at = time.time()
     head_oid = _git_head(root)
     status = _status_paths(root)
     baseline: dict[str, BaselineFile] = {}
@@ -316,7 +334,8 @@ def _capture(workdir: Path, limits: DiffLimits | None = None) -> JobDiffSnapshot
             continue
         total_bytes += len(text.encode("utf-8", errors="replace"))
         baseline[rel_path] = BaselineFile(rel_path, content=text, missing=missing)
-    return JobDiffSnapshot(workdir=workdir, git_root=root, head_oid=head_oid, started_status=status, baseline_files=baseline)
+    return JobDiffSnapshot(workdir=workdir, git_root=root, head_oid=head_oid, started_status=status, baseline_files=baseline,
+                           taken_at=taken_at)
 
 
 def _git_diff_path(root: Path, rel_path: str, limits: DiffLimits, *, baseline_ref: str = "HEAD") -> tuple[str, str]:
@@ -452,13 +471,18 @@ def finalize_job_diff(
     if not parts and not unbased:
         return JobDiffResult(files=[], skipped_reason=snapshot.skipped_reason or "非 git workspace")
     files: list[JobDiffFile] = []
+    repos: list[DiffRepo] = []
     for part in parts:
         prefix = f"{part.label}/" if part.label else ""
+        repo = DiffRepo(part.label or part.git_root.name, part.git_root, part.head_oid, part.taken_at)
         for item in _part_files(part, limits):
+            repo.files.append((item.path, item))
             item.path = prefix + item.path
             files.append(item)
+        repos.append(repo)
     files += unbased
     result = _build_diff_result(files, limits)
+    result.repos = repos
     if result.files:
         _write_diff_artifacts(state_dir, job, result, limits)
     return result
@@ -510,9 +534,38 @@ def _made_in_turn(state_dir: Path, job: Any, covered: set) -> list[JobDiffSnapsh
         if root is None or root in covered:
             continue
         covered.add(root)
+        at = request.get("at")
         made.append(JobDiffSnapshot(workdir=Path(worktree), git_root=root, head_oid=base, started_status={},
-                                    baseline_files={}, label=str(request.get("name") or root.name)))
+                                    baseline_files={}, label=str(request.get("name") or root.name),
+                                    taken_at=float(at) if isinstance(at, (int, float)) else 0.0))
     return made
+
+
+COMMITS_MAX = 50  # Of the commits after a repository's starting one, the newest ones read for their messages.
+
+
+def new_commits(repo: DiffRepo, *, limit: int = COMMITS_MAX) -> list[tuple[str, str]]:
+    """(commit id, message) of each commit the turn made in ``repo``: after its starting commit (``git log
+    <base>..HEAD``), newest first, at most ``limit``; one committed before the snapshot was taken (``since``) came in
+    with a rebase or a merge of others' work and is left out. [] without a starting commit, or when git fails."""
+    if not repo.base_oid or not COMMIT_ID.fullmatch(repo.base_oid):
+        return []
+    proc = _run_git(repo.root, ["log", f"-{int(limit)}", "--format=%H%x1f%ct%x1f%B%x1e", f"{repo.base_oid}..HEAD"])
+    if proc.returncode != 0:
+        return []
+    found = []
+    for record in proc.stdout.split("\x1e"):
+        fields = record.strip("\n").split("\x1f", 2)
+        if len(fields) != 3 or not COMMIT_ID.fullmatch(fields[0]):
+            continue
+        try:
+            committed = int(fields[1])
+        except ValueError:
+            continue
+        if repo.since and committed < int(repo.since):
+            continue
+        found.append((fields[0], fields[2].strip()))
+    return found
 
 
 def _unbased(job: Any, workdir: Path, covered: set) -> list[JobDiffFile]:

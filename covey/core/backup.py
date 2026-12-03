@@ -98,6 +98,8 @@ BACKUP_SKIP = {"projects": frozenset({"library"})}
 # part (proxy/) is decided by its parts in the two lists.
 NOT_BACKED_UP = {
     "bridge.pid": "the running Bridge's process number",
+    "repo-checks.jsonl*": "what 仓库出口检查 found in the repositories turns wrote to (core/repo_check.py), and its older "
+                          "file: a log to calibrate its patterns with, read by hand; what it names is in those repositories",
     "upgrade": "the last check and upgrade of 版本与更新 and the daily automatic upgrade (app/panels/self_upgrade.py, app/panels/auto_upgrade.py): "
                "the next check writes them again, and a restored upgrade would read as one under way",
     "home-switch.json": "how the latest change of home went (core/home_switch.py): a restored one under way would be carried "

@@ -26,10 +26,10 @@ from pathlib import Path
 
 from covey.cards.relay_card import HINT_ID
 from covey.cards.answer_card import (ARTIFACTS_ID, MEMORY_ID, NOT_FOUND, acceptance_element, criteria_element,
-                                     input_parts, output_parts)
+                                     input_parts, output_parts, repo_check_element)
 from covey.cards.elements import replace_element
 from covey.cards.review import answer_card, answer_lead, answer_summary, bare_answer_summary
-from covey.core import collab, criteria
+from covey.core import collab, criteria, repo_check
 from covey.core.checkpoint import (checkpoint_acceptance, checkpoint_delivery, delivery_commits, read_checkpoint,
                                    shows_change)
 from covey.core.diff import missing_in_repos
@@ -181,11 +181,13 @@ def notes(state_dir, job) -> list:
     """The parts between an answer's 改动 and its 输入/输出 box (cards/answer_card.py tail's ``notes``): what to check of
     a UI change or a turn the owner asked to accept (the checkpoint's acceptance, ``acceptance_element``, #21), then the
     completion criteria of ``job``'s topic its turn's checkpoint does not mark met (core/criteria.py unmet,
-    ``criteria_element``, #22). [] without either."""
+    ``criteria_element``, #22), then with 仓库出口检查 on (core/repo_check.py) the line of what its turn wrote into a
+    repository that it should not have (``repo_check_element``, from the turn's diff.json). [] without any."""
     path = _field(job, "checkpoint_path")
     cp = read_checkpoint(Path(path)) if path else {}
     items = criteria.read(state_dir, _field(job, "topic_id"))
-    found = (acceptance_element(checkpoint_acceptance(cp)), criteria_element(criteria.unmet(items, cp)) if items else None)
+    found = (acceptance_element(checkpoint_acceptance(cp)), criteria_element(criteria.unmet(items, cp)) if items else None,
+             repo_check_element(repo_check.kept(_field(job, "diff_json_path"))) if repo_check.enabled() else None)
     return [element for element in found if element]
 
 

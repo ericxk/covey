@@ -76,6 +76,7 @@
 | [升级时顺带更新 lark-cli](deploy.md#lark-cli-跟着升级) | 服务用的 `lark-cli` 是 npm 全局装的（`PATH` 找到的第一个在 `npm root -g` 下）；没开时 lark-cli 由你自己升级（网页发布要的新版本除外：网页那步自动更新） | `COVEY_LARK_CLI_UPDATE=1` |
 | [话题优先](projects.md#话题优先)（开发中） | 想让话题自己闭环、负责人只在几条线互相咬合时才开；先在一个部署上试 | `COVEY_TOPIC_FIRST=1` |
 | [条件回看](usage.md#条件回看)和[周期任务的条件满足时](usage.md#周期任务)（开发中） | 话题等的事、或要“一发生就做”的事能用一条命令判断（训练跑完或挂了、权限生效、文件出现、CI 变色）；检查命令由模型或你写、Bridge 没人看着地按间隔跑，话题的只在主人私聊里的本机话题生效 | `COVEY_REVISIT_CHECKS=1` |
+| [仓库出口检查](#仓库出口检查默认关)（校准中） | 话题会往别的业务仓库写文档和提交；先开着看一段时间的命中日志有没有误报 | `COVEY_REPO_CHECK=1` |
 
 ### 演示套餐
 
@@ -226,6 +227,7 @@
 | [周期任务](usage.md#周期任务)（默认开） | `COVEY_SCHEDULES=0` 关 | `schedules` 后台线程（没有周期任务时每 30 秒读一次空目录）；管家多 `schedules_list`、`schedule_set` 两个工具；`schedules/` 记录；网页多「周期任务」一页 |
 | [多参与者协作](architecture.md#多参与者协作开发中默认关)（开发中） | `COVEY_COLLAB=1` | `collab` 后台线程（派发、到期、重启对账）；主人在普通话题里的那一轮多一行规则（`collab_ask`）；`collab/` 记录，咨询通道话题目录 `topics/collab-*`；咨询轮只在声明了 `collab` 的 Harness（Claude Code、Codex）上跑 |
 | [话题优先](projects.md#话题优先)（开发中，先在主人的部署上跑） | `COVEY_TOPIC_FIRST=1` | 不多线程；话题每轮的规则多一段（一轮里用子 Agent、提问按错了的代价分三档）；专项的话题也能到点回来看；管家开专项、负责人的规则和派活改成“几条线互相咬合才开专项”；负责人少被叫醒；没设 `COVEY_PROJECT_TRIAGE` 时分流关 |
+| [仓库出口检查](#仓库出口检查默认关)（校准中） | `COVEY_REPO_CHECK=1` | 不多线程；每轮结果发出前多读这一轮写过的非 Covey 仓库的新增行和新提交说明（每个仓库一次 `git log`）；查到时答案卡底部多一行「仓库检查」、`repo-checks.jsonl` 多几行、话题记录多 `repo_checks`、下一轮提示词末尾多一行 |
 
 ### 代答
 
@@ -403,6 +405,16 @@
 - **清理**：只读 worktree 每个用到它的话题每轮结束时续期（旁边的 `<提交前 12 位>.used`）；`use` 建新的只读 worktree 时，同一仓库一天没被用过、干净的只读 worktree 用 `git worktree remove`（不加 `--force`）删掉，有改动或未跟踪文件的留着。被删了的，话题的仓库清单会提示重跑 `covey repo use`。按话题分目录的写 worktree 不自动删：话题结束超过一天的，晚间汇总里有一节“话题 worktree”带「清掉」，网页设置的「工作空间」里也能点名删，都不加 `--force`、不删分支（[使用参考 · 早晚汇总](reference.md#早晚汇总)）。`covey repo prune-plan [--legacy <目录>]` 只读，列出每个 worktree 干不干净、合没合进主干、多久没动，以及清理用的命令（干净、已合入、一天没动的才给），不执行。
 - 记忆的同义词表 `<状态目录>/memory/synonyms.json` 可选，和核心自带的通用表合并。
 
+### 仓库出口检查（默认关）
+
+话题写进别的仓库的东西是给那个仓库里的其他人看的。这项检查在每一轮结束、结果发出之前，看这一轮写进非 Covey 仓库的内容里有没有混进 Covey 自己的说法（`core/repo_check.py`）。现在只提示、记日志，用来校准误报；不拦提交，也不改写。
+
+- **看哪些**：这一轮改动对比里的仓库（见上一节的「改动对比」），跳过 Covey 自己的仓库（名字是 `covey`、`covey-internal`，或根目录里有 `covey/core/diff.py` 的）。只看这一轮新增的行，和这一轮新建的提交的说明：每个仓库 `git log <快照时的 HEAD>..HEAD`，最新的 50 个，提交时间早于快照的是 rebase 或合并带进来的别人的提交，不算（`core/diff.py` 的 `new_commits`）。代码块（围栏）、引用行（`>`）和 “”「」『』 里的原话不算。
+- **认哪些**：只收很少有别的意思的几类。任何文件和提交说明里：对使用者的旧称呼后面紧跟日期，或“答、定、批准、批复、同意、点头、授权、要求、拍板”；部署授权的凭证号（`凭证 A12`）；`[Bridge 说明`、`[Bridge 唤醒`。文档（`.md`、`.markdown`、`.mdx`、`.rst`、`.txt`、`.adoc` 和 `README` 这类）和提交说明里：记忆里有的短码。文档和提交说明的标题里：话题号（`T123`，小于话题计数才算；提交末尾的 `Covey-Topic:` 行就是写它的地方，不算）。文档里：这台机器上的绝对路径（`/mnt/<x>/…`、`/home/<x>/…`，`/mnt/<x>`、`/home/<x>` 在本机存在才算）。
+- **查到以后**：这一轮的答案卡底部多一行「仓库检查」，写哪个仓库、几处、前 3 处的位置和类型（结果写在任务卡上时接在改动摘要后面；记进这一轮的 `diff.json`，重新投递也带着）；每处一行记进 `<状态目录>/repo-checks.jsonl`（时间、话题、任务、仓库、位置、类型和那一行的前 160 字，超过 4 MiB 换到 `repo-checks.jsonl.1`），`bridge.log` 记一行 `repo check`；同一行放进这个话题下一轮提示词的末尾（话题记录的 `repo_checks`，每轮结束时换成这一轮的结果，没查到就清掉），请它确实写进去了的就改掉，误报不用管。
+- **打开**：`COVEY_REPO_CHECK=1`（[改开关三步](#改开关三步)）。关着时不读这些仓库、不写日志和话题记录，提示词、卡片和原来一样。
+- **已知限制**：这一轮 rebase 进来的别人的文件改动也在改动对比里，会一起被看；飞书回复本身不在这里查，也不替换。
+
 ### 多设备（开发中，默认关）
 
 让话题能去另一台机器（Linux，经 ssh）上看和干活：话题仍从主目录启动，用 `covey device` 在设备上跑命令、取放文件（旧版开在设备上的话题还能续接）。设备上能跑 Claude Code、Codex 和 Antigravity；默认关，真机验收在进行。结构、连接、离线恢复和文件进出见[架构 · 设备](architecture.md#设备多设备默认关)，Harness 在设备上的差别见[Harness 说明](harnesses.md#在设备上运行)。
@@ -545,6 +557,7 @@ covey device job stop gpu1 job-0123456789                      # 停整个进程
 | `COVEY_DIGEST_TIMES` | `app/panels/digest.py`、`core/app_manifest.py`（菜单「看板」不看它，每个部署都要）、`app/project/tidy_run.py`（`scheduled`：整理专项的定时也按这些时间）、`core/quiet_hours.py`（`COVEY_QUIET_HOURS` 没设时，夜里是最后一个时间到第一个时间） | 空：`09:30,21:30`；写了时间就用写的；`off`（也认 `0`、`no`、`none`、`false`）：不发早晚汇总，整理专项也没有定时的一次 | 否 |
 | `COVEY_REVISIT` | `core/revisits.py`（`enabled`：`app/panels/revisits.py` 的 `revisits` 后台线程、`app/turns/runs.py` 普通话题每轮的规则行、`app/panels/digest.py` 看板的“到点回来看”一组都看它；任务进程里 `app/turns/turn_delivery.py` 据此决定没有变化的那一轮不发） | 开；`0`、`off`、`false`、`no` 关：检查点里的 `revisit` 不读，不写 `revisits/`，和没有这个功能时一样。见[到点回来看](usage.md#到点回来看) | 否 |
 | `COVEY_REVISIT_CHECKS` | `core/revisit_checks.py`（`enabled`：`core/revisits.py` 的 `wanted` 读不读检查点里的 `check`，`app/panels/revisits.py` 的 `checks_allowed`、`watch`、`revisit_rule`，`app/turns/runs.py` 的 `_revisit_note`；`core/schedules.py` 的 `rule_of` 认不认“条件满足时”，`app/panels/schedules.py` 的 `watch`、`view` 的 `limits.check`） | 空：关，检查点里的 `check` 不读，周期任务没有“条件满足时”，和没有这个功能时一样；`1`：开，主人私聊里本机话题的回看可以带一条检查命令，周期任务可以按条件触发。见[条件回看](usage.md#条件回看)、[周期任务](usage.md#周期任务) | 否 |
+| `COVEY_REPO_CHECK` | `core/repo_check.py`（`enabled`：`app/turns/turn_delivery.py` 的 `repo_check` 一轮结束时查不查，`app/turns/answer_cards.py` 的 `notes` 答案卡带不带那一行，`app/turns/repos_turn.py` 的 `tail` 下一轮提示词带不带） | 空：关，和没有这个功能时一样；`1`：开，见[仓库出口检查](#仓库出口检查默认关) | 否 |
 | `COVEY_SCHEDULES` | `core/schedules.py`（`enabled`：`app/panels/schedules.py` 的 `schedules` 后台线程、`core/butler_tool_specs.py` 的 `listed` 列不列两个工具（`core/butler.py` 的 `mcp_config` 转给工具服务）、`app/web/web_settings.py` 的 `page_ops` 和 `app/web/web_sync.py` 的 `push_schedules`、`app/web/web_ops.py` 的两个操作都看它） | 开；`0`、`off`、`false`、`no` 关：不起线程、不列工具、网页不画入口，`schedules/` 不读不写，和没有这个功能时一样。见[周期任务](usage.md#周期任务) | 否 |
 | `COVEY_TOPIC_FIRST` | `core/topic_first.py`（`enabled`；各处在自己的功能里读它，见[话题优先](projects.md#话题优先)）、`core/butler.py`（`mcp_config` 开着时把它交给管家和负责人的 MCP 服务：`topic_start`、`topic_send` 的 `project` 说明、负责人的 `project_downgrade`，以及分流没设时的默认值） | 空：关，和没有这个功能时一样；`1`：开（话题每轮的规则、专项的话题到点回来看、管家开专项的门槛、负责人的规则和派活、叫醒负责人、分流的默认值） | 否 |
 | `COVEY_COLLAB` | `core/turn_source.py`（`enabled`：`refusal` 据此决定协作轮跑不跑；问它的有 `app/turns/job_dispatch.py` 的 `refuse_source`，`app/turns/worker.py` 开跑前）、`app/collab/collab_flow.py`（线程、规则行、检查点的 `collab_ask`）、`app/collab/collab_checks.py`（预检）；负责人这一侧也问 `turn_source.enabled`：`app/project/project_lead.py`（协作职责规则、状态包的简报和目标检查表和缺口、记忆条目 id、收件箱分组）、`app/project/project_tools.py`（`project_checklist`、`project_goal` 的背景、`project_topic_start` 和 `project_topic_send` 的 `action`、`item`、`project_finish` 的 `checklist_gate`；`project_answer` 的依据不看它，总是核对）、`app/project/project_loop.py`（回执合批、收尾回执的检查表一句）；`core/butler.py`（`mcp_config` 只在负责人的任务里把它交给 MCP 服务）、`core/butler_tool_specs.py`（`lead_tools`：据此列 `project_checklist`、另几个工具多简报的可选参数；`project_answer` 总要 `evidence`） | 关：不派发协作轮、不起线程、不加规则行，负责人的规则、状态包、工具和收尾都和原来一样；`1`：Bridge、任务进程、后端三方都支持时派发（见[多参与者协作](architecture.md#多参与者协作开发中默认关)），负责人对照目标检查表跟进、写项目简报（见[负责人对照目标跟进](projects.md#负责人对照目标跟进)；替主人答题要写依据，开不开都一样） | 否 |

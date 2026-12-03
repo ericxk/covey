@@ -326,9 +326,10 @@ class OwnerWordTest(unittest.TestCase):
     is a card's words chosen on a sample (docs/ui.md 第 12 节)."""
 
     # Each with why it stays: the head of a decision written before (read and left out), a stop's reason the page knows
-    # by these words, two notes of answers given before (read as they were), the group cards' words (to change on a sample).
+    # by these words, two notes of answers given before (read as they were), the group cards' words (to change on a sample),
+    # the pattern 仓库出口检查 finds the old word by in what a turn wrote into a repository (core/repo_check.py).
     KEPT = ("主人答", "主人定的", "主人停止", "替主人答的", "管家按主人的话代答", "(?:用户|主人)",
-            "主人在网页上停了这个话题", "主人在网页工作台说")
+            "主人在网页上停了这个话题", "主人在网页工作台说", "(?<![物女男])主人")
 
     def test_no_string_of_the_code_calls_the_user_the_owner(self):
         import io

@@ -461,12 +461,25 @@ def criteria_element(rows):
     return {**labelled("完成标准", "\n".join(lines)), "element_id": CRITERIA_ID}
 
 
+REPO_CHECK_ID = "answer_repo_check"
+
+
+def repo_check_element(text):
+    """仓库出口检查's line (core/repo_check.py line: the repositories, how many places and where), on the answer card of
+    the turn that wrote them (REPO_CHECK_ID): grey 仓库检查 in a column, the line beside it, as 完成标准 is. None
+    without one."""
+    if not text:
+        return None
+    return {**labelled("仓库检查", literal_text(text)), "element_id": REPO_CHECK_ID}
+
+
 DETAILS_ID = "relay_details"  # The id the relay's fold had first: one id for the fold on every card.
 # What a part under the answer is called in the fold's title (``details``), by its element id.
 DETAIL_WORDS = {"answer_acceptance": "验收说明", "answer_change": "改动"}
 # The parts the owner must see, never folded (T647 P1-A2: folded in grey small print, they went unseen): a commit the
-# workdir's repository does not have (``check_element``) and the completion criteria not met (``criteria_element``).
-ALERT_IDS = (CHECK_ID, CRITERIA_ID)
+# workdir's repository does not have (``check_element``), the completion criteria not met (``criteria_element``) and
+# what 仓库出口检查 found (``repo_check_element``).
+ALERT_IDS = (CHECK_ID, CRITERIA_ID, REPO_CHECK_ID)
 
 
 def alerts(change=None, notes=()) -> bool:

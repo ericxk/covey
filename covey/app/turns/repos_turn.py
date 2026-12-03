@@ -5,7 +5,8 @@ repositories the topic works with (core/topic_repos.py works_with: not one its s
 were read, a repository's rules inlined (its first
 ``RULES_INLINE_BYTES``) when the butler or the lead declared it and its rules were not read yet, or when the last turn
 wrote to it without reading them, and a reminder when the last turn changed a repository's main checkout instead of
-the topic's worktree. Rules inlined (or printed by ``covey repo use``) whole count as read; a head cut short does not:
+the topic's worktree, and last what 仓库出口检查 found in what the last turn wrote (core/repo_check.py tail, with
+COVEY_REPO_CHECK on). Rules inlined (or printed by ``covey repo use``) whole count as read; a head cut short does not:
 they stay unread, so a turn that then writes the repository without reading them gets them again (T900 W0-4). A
 repository read in the latest main branch's read worktree (core/repomap.py ``read_worktree``) is shown there, with its
 commit and time, and its rules come from it (T900 W0-5); a write into one (the last turn's steps, or changes git shows
@@ -32,7 +33,7 @@ import os
 import time
 
 from covey.app.turns import home_turn
-from covey.core import device_access, home, memory, path_ledger, repomap, topic_repos
+from covey.core import device_access, home, memory, path_ledger, repo_check, repomap, topic_repos
 from covey.core.harness import TOOL_LIMIT
 from covey.core.state import read_json
 from covey.core.topics import home_start, topic_file, update_devices, update_repos
@@ -106,9 +107,10 @@ def tail(ctx, job) -> str:
     if getattr(ctx, "device", ""):
         return ""
     _, data = _topic(ctx, job)
+    checked = repo_check.tail(data)  # What 仓库出口检查 found in the last turn's writes (COVEY_REPO_CHECK), last.
     entries = topic_repos.of_topic(data)
     if not entries:
-        return ""
+        return checked
     mapped = _map(ctx)
     raw = {str(item.get("name")): item for item in data.get("repos") or () if isinstance(item, dict)}
     parts = []
@@ -136,6 +138,8 @@ def tail(ctx, job) -> str:
         why = "上一轮改了它却没读它的规范" if entry.rules_miss else "这个仓库是派活时点名的"
         parts.append(f"{entry.name} 的规范（{name} 开头{'，后面还有，动手前读全文' if cut else ''}；{why}，先照它做）：\n"
                      f"<<<\n{text.rstrip()}\n>>>")
+    if checked:
+        parts.append(checked)
     return "\n\n".join(parts)
 
 
