@@ -1020,6 +1020,29 @@ class WorktreeTests(UnifiedCase):
         self.app.digest.worktrees_cleaned(self.ctx, "om_digest", now=later)  # Once: a second click does nothing.
         self.app.messenger.patch_card.assert_not_called()
 
+    def test_a_click_while_the_cleaning_is_queued_or_runs_is_told_so_and_cleans_nothing_more(self):
+        """A17: 清掉 clicked again while it ran was a log line only."""
+        from covey.app.card_lanes import collecting
+        from covey.cards.digest import WORKTREE_KIND
+
+        event = {"chat_id": CHAT, "message_id": "om_digest", "action_value": {"kind": WORKTREE_KIND}}
+        with mock.patch.object(Digest, "worktrees_cleaned") as cleaned:
+            with collecting() as follow_ups:
+                self.assertEqual(self.app.digest.worktree_click(self.ctx, {**event, "event_id": "c1"}), "digest_worktrees")
+                self.assertEqual(self.app.digest.worktree_click(self.ctx, {**event, "event_id": "c2"}), "digest_worktrees_busy")
+            self.app.messenger.send_message.assert_not_called()  # Said after the acknowledgement.
+            for work, _, _ in follow_ups:
+                work()
+            self.assertEqual(cleaned.call_count, 1)
+            [said] = self.app.messenger.send_message.call_args_list
+            self.assertEqual((said.args[2], said.kwargs["reply_to_message_id"]), (digest.CLEANING, "om_digest"))
+            # Done here: a click again cleans (worktrees_cleaned says it is done already); one marked by a process before a
+            # restart, less than CLEAN_STALE ago, is told so too.
+            self.assertEqual(self.app.digest.worktree_click(self.ctx, {**event, "event_id": "c3"}), "digest_worktrees")
+            write_json(self.state / RECORD, {"sent": {"om_digest": {"view": {"worktrees": {"cleaning": time.time()}}}}})
+            self.app.digest.cleaning.clear()
+            self.assertEqual(self.app.digest.worktree_click(self.ctx, {**event, "event_id": "c4"}), "digest_worktrees_busy")
+
     def test_the_click_is_the_owners_and_routed_to_the_cleaning(self):
         from covey.cards.digest import WORKTREE_KIND
         with mock.patch.object(Digest, "worktrees_cleaned") as cleaned:

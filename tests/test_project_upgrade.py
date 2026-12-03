@@ -16,7 +16,7 @@ from support.butler import switch_on
 from test_dispatch_cards import ASK, ASK_URL, CHAT, DispatchCase
 
 from covey.app.butler import butler_topics
-from covey.app.project import project_cards, project_clicks, project_lead
+from covey.app.project import project_cards, project_clicks, project_end, project_lead
 from covey.app.butler import butler_projects
 from covey.app.project import project_members as members, projects as upgrades
 from covey.cards.elements import find_element
@@ -781,6 +781,33 @@ class DowngradeTest(UpCase):
         self.assertFalse(cancel.called)
         self.assertEqual(self.project_for(self.dispatch)["state"], "cancelled")
         self.assertIn("降回普通话题", self.said())
+
+    def test_the_click_cancels_the_project_and_the_rest_comes_after_the_acknowledgement(self):
+        """不要专项 turns the record back in the click (its lock); the lead's tasks stopped, its questions put away, the threads
+        plain again, the messages moved and the reply all follow the acknowledgement (app/card_lanes.py after_ack)."""
+        from covey.app.card_lanes import collecting
+
+        self.lead_job(5)
+        self.claude.messenger.reply.reset_mock()  # What the upgrade said before.
+        with mock.patch.object(self.claude.controls, "cancel_reply_job_from_card", return_value=True) as cancel, \
+                mock.patch.object(project_end, "put_away", wraps=project_end.put_away) as away:
+            with collecting() as follow_ups:
+                self.assertTrue(self.click())
+            project = self.project_for(self.dispatch)
+            self.assertEqual((project["state"], project["state_reason"]), ("cancelled", "downgraded"))
+            self.assertEqual((cancel.call_count, away.call_count, self.claude.messenger.reply.call_count), (0, 0, 0))
+            self.assertTrue(projects.is_member_topic(self.state, self.topic))  # Not yet.
+            for work, _, _ in follow_ups:
+                work()
+        self.assertEqual((cancel.call_count, away.call_count), (1, 1))
+        self.assertFalse(projects.is_member_topic(self.state, self.topic))
+        self.assertIn("降回普通话题：已请负责人的 1 个任务停下", self.said())
+        with collecting() as follow_ups:  # Turned back already another way: refused in words, after the ack too.
+            projects.update(self.state, self.project["id"], lambda record: record.update(state_reason="other"))
+            self.assertTrue(self.click())
+        self.assertEqual(len(follow_ups), 1)
+        follow_ups[0][0]()
+        self.assertIn("已经取消了", self.said())
 
     def test_a_downgrade_that_stopped_half_way_is_finished_by_the_next_click(self):
         with mock.patch.object(project_clicks, "release", side_effect=RuntimeError("boom")):

@@ -61,18 +61,19 @@ def run_in_background(target, *args):
 SWITCH_WAIT = 3.0
 
 
-def follow_model_switch(ctx, event):
+def follow_model_switch(ctx, event, wait=None):
     """A 开始任务 click on the form a model switch replaces counts for its replacement.
 
     The client can show the old card for a few seconds after the switch, and a
     click can land while the replacement is still being published. The user has
-    already picked the model, so wait briefly for the switch and start from the
-    form it produced. Directory-picker replacements are not followed."""
+    already picked the model, so wait briefly (``wait`` seconds, SWITCH_WAIT unless
+    given) for the switch and start from the form it produced. Directory-picker
+    replacements are not followed."""
     action = event.get('action_name')
     if not isinstance(action, str) or not action.startswith(SUBMIT_PREFIX):
         return event
     token, hops = action[len(SUBMIT_PREFIX):], 0
-    deadline = time.monotonic() + SWITCH_WAIT
+    deadline = time.monotonic() + (SWITCH_WAIT if wait is None else wait)
     while hops < 8 and re.fullmatch('[0-9a-f]{24}', token):
         try:
             record = read_json(ctx.state_dir / 'launch-forms' / (token + '.json'))
@@ -87,7 +88,35 @@ def follow_model_switch(ctx, event):
     return {**event, 'action_name': SUBMIT_PREFIX + token}
 
 
+def switch_pending(ctx, event) -> bool:
+    """Whether the form a 开始任务 click ends up on (``follow_model_switch``, not waiting) still has a model switch being
+    published (``config_pending``): the click then waits for it (``submit_launch_form``)."""
+    action = follow_model_switch(ctx, event, wait=0).get('action_name')
+    if not isinstance(action, str) or not action.startswith(SUBMIT_PREFIX):
+        return False
+    token = action[len(SUBMIT_PREFIX):]
+    if not re.fullmatch('[0-9a-f]{24}', token):
+        return False
+    try:
+        record = read_json(ctx.state_dir / 'launch-forms' / (token + '.json'))
+    except (OSError, ValueError):
+        return False
+    return record.get('status') == 'ready' and bool(record.get('config_pending'))
+
+
 def submit_launch_form(app, ctx, event):
+    if switch_pending(ctx, event):
+        # The model switch the click's form waits for is still being published: the click is acknowledged now and
+        # starts from the form the switch produces once it is out, in the topic's follow-ups, where waiting for it
+        # (``follow_model_switch``, up to SWITCH_WAIT) holds no click. Its refusal is said as the click's.
+        after_ack(functools.partial(start_launch_form, app, ctx, event))
+        return True
+    return start_launch_form(app, ctx, event)
+
+
+def start_launch_form(app, ctx, event):
+    """``submit_launch_form`` once no switch is waited for in the click: the form the click counts for (``follow_model_switch``)
+    started, its cards and the topic's waiting messages after the acknowledgement. False when the click is no 开始任务."""
     event = follow_model_switch(ctx, event)
     outcome = _submit_launch_form(app, ctx, event)
     if not outcome:

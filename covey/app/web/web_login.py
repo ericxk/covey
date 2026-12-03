@@ -12,7 +12,7 @@ chat (cards/web_login.py), and the owner's click on it is told to the page.
   answered but took nothing (the request is over there: expired, decided, or a page without self-hosted login) the card says the
   login is void; when the request failed, the card says why and keeps its buttons, so it can be clicked again. A request past
   ``VALID_SECONDS`` is shown as expired and sends nothing; once decided, a later click (either button) only redraws the result: the
-  page is told once.
+  page is told once. A click while the one before it is still on its way to the page gets one line under the card (BUSY).
 
 Records: <state>/web/logins.json {request_id: {view, message_id, state (sending, failed, pending, approved, denied, void, expired),
 decided_at}}, the newest ``KEPT``.
@@ -34,6 +34,7 @@ FOLDER = web_sync.FOLDER
 RECORD = "logins.json"
 INBOUND = "inbound-messages"
 KEPT = 100
+BUSY = "正在把你的选择告诉网页，网页答复后这张卡会更新，不用再点。"  # A click while the last one's decision is on its way.
 REQUEST_ID = re.compile(r"[0-9A-Za-z_-]{6,64}")
 DECIDED = ("approved", "denied", "void")  # The page was told (or answered that it takes nothing more): a click only redraws.
 
@@ -125,9 +126,13 @@ class WebLogin:
             after_ack(functools.partial(self.messenger.patch_card, ctx.profile, message_id, cards.expired_card(view)))
             return "web_login_expired"
         with self.lock:
-            if request_id in self.busy:
-                return "web_login_busy"
+            busy = request_id in self.busy
             self.busy.add(request_id)
+        if busy:  # Said under the card once acknowledged: the page is told once, by the click before.
+            chat, key = str(event.get("chat_id") or ""), self.voice.safe_key(f"web-login-busy-{event_id}")
+            after_ack(lambda: self.messenger.send_message(ctx.profile, chat, BUSY, key, reply_to_message_id=message_id,
+                                                          voice=self.voice))
+            return "web_login_busy"
         after_ack(functools.partial(self.decide, ctx, message_id, request_id, view, approved))
         return "web_login_allow" if approved else "web_login_deny"
 

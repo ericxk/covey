@@ -109,6 +109,7 @@ BOARD_FAILED = "看板没能发出去，请稍后再点机器人菜单「看板�
 BOARD_SCANNED = 20  # The newest board records ``dismissed`` looks a card up in.
 WORKTREE_SECONDS = 20  # The evening digest waits this long for its worktree count (job records on the network disk can hang).
 CLEAN_STALE = 600  # A 清掉 still marked running after this long (its process gone) may be clicked again.
+CLEANING = "正在清理这些 worktree，删完这张卡会更新，不用再点。"  # 清掉 clicked again while it runs (``worktree_click``).
 
 
 def parse_times(raw, log=lambda _: None):
@@ -483,6 +484,7 @@ class Digest:
         self.link = lambda ctx, chat, text, cards=None: linkify(text, ctx.state_dir, chat, profile=ctx.profile, cards=cards)
         self.menu = MenuPanel(self, BOARD_KIND, BOARD_FOLDER, BOARD_KIND)
         self.memory_tidy = None  # 整理记忆 (app/memory/memory_tidy.py MemoryTidy, COVEY_MEMORY on): the private chat's digest only.
+        self.cleaning, self.cleaning_lock = set(), threading.Lock()  # Cards whose 清掉 is queued or running here.
 
     def menu_items(self):
         """The bot menu's 看板, always (app/unified.py menu)."""
@@ -780,12 +782,47 @@ class Digest:
                            ensure_ascii=False)
 
     def worktree_click(self, ctx, event):
-        """清掉 on the evening digest's 话题 worktree (the owner's): the worktrees cleaned once acknowledged (``worktrees_cleaned``)."""
+        """清掉 on the evening digest's 话题 worktree (the owner's): the worktrees cleaned once acknowledged (``worktrees_cleaned``).
+        Clicked again while that is queued or runs (here, or marked ``cleaning`` less than CLEAN_STALE ago): one line under the
+        card says so (CLEANING), after the acknowledgement, and nothing more is cleaned."""
         message = str(event.get("message_id") or "")
         if not message:
             return "digest_worktrees_ignored"
-        after_ack(lambda: self.worktrees_cleaned(ctx, message))
+        with self.cleaning_lock:
+            busy = message in self.cleaning
+            if not busy:
+                self.cleaning.add(message)
+        if busy or self.marked_cleaning(ctx, message):
+            if not busy:
+                with self.cleaning_lock:
+                    self.cleaning.discard(message)
+            chat, event_id = str(event.get("chat_id") or ""), str(event.get("event_id") or message)
+            after_ack(lambda: self.messenger.send_message(ctx.profile, chat, CLEANING,
+                                                          self.voice.key("digest-cleaning", event_id),
+                                                          reply_to_message_id=message, voice=self.voice))
+            return "digest_worktrees_busy"
+
+        def clean():
+            try:
+                self.worktrees_cleaned(ctx, message)
+            finally:
+                with self.cleaning_lock:
+                    self.cleaning.discard(message)
+        after_ack(clean)
         return "digest_worktrees"
+
+    def marked_cleaning(self, ctx, message_id, now=None) -> bool:
+        """Whether the saved view of the card ``message_id`` says its 清掉 is under way (``cleaning`` less than CLEAN_STALE
+        ago, not ``done``): a process before a restart left it so. Read only."""
+        now = time.time() if now is None else now
+        sent = read_object(self.path(ctx)).get("sent")
+        entry = sent.get(message_id) if isinstance(sent, dict) and isinstance(sent.get(message_id), dict) else {}
+        view = entry.get("view") if isinstance(entry.get("view"), dict) else {}
+        part = view.get("worktrees") if isinstance(view.get("worktrees"), dict) else {}
+        try:
+            return not part.get("done") and now - float(part.get("cleaning") or 0) < CLEAN_STALE
+        except (TypeError, ValueError):
+            return False
 
     def worktrees_cleaned(self, ctx, message_id, now=None):
         """After 清掉: of the worktrees the card ``message_id`` listed, each that still may go (``still_prunable``) removed without

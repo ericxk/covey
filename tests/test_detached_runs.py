@@ -272,17 +272,19 @@ class ReloadTests(unittest.TestCase):
                 self.assertTrue(runner_ipc.forward_card_action(runtime, target, {"chat_id": "chat", "event_id": "e"},
                                                                {"kind": "bridge_job_stop", "job_id": 7}))
             inbox.assert_called_once_with(Path(tmp), {"kind": "card_event", "event": {"chat_id": "chat", "event_id": "e"}})
-            # Another topic's or chat's click on that number, or a runner not alive, reads the records as before.
+            # Another topic's or chat's click on that number, or a runner not alive, reads the records as before: the one of
+            # that number, by its name when the index in memory knows it (JsonDirectoryStore.lookup), not a listing of jobs/.
             for event, target_topic, is_alive in (({"chat_id": "other"}, "t", True), ({"chat_id": "chat"}, "u", True),
                                                   ({"chat_id": "chat"}, "t", False)):
                 with mock.patch.object(runner_ipc, "here", return_value=is_alive), \
                         mock.patch.object(runner_ipc, "alive", return_value=is_alive), \
                         mock.patch.object(runner_ipc, "directory_store") as store:
-                    store.return_value.query.return_value = []
+                    store.return_value.lookup.return_value = []
                     self.assertFalse(runner_ipc.forward_card_action(
                         runtime, SimpleNamespace(state_dir=Path(tmp), topic_id=target_topic), event,
                         {"kind": "bridge_job_stop", "job_id": 7}))
-                    store.return_value.query.assert_called_once()
+                    store.return_value.lookup.assert_called_once()
+                    store.return_value.query.assert_not_called()
 
 
 class HandoffTests(unittest.TestCase):

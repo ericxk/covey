@@ -528,6 +528,44 @@ class QuestionTest(QuestionFixture, unittest.TestCase):
                              {"token": note["token"], "verb": "feedback"}, "duplicate-feedback")
         self.assertEqual(self.rpc.answer.call_count, 1)
 
+    def test_feedback_for_a_task_runner_is_handed_on_after_the_click_is_acknowledged(self):
+        """A4: 提交反馈 waited for the runner's receipt (up to 45 s, runner_ipc.ANSWER_TIMEOUT) inside the click."""
+        from covey.app.card_lanes import collecting
+        from covey.app.questions import questions as module
+
+        with mock.patch.object(module, "answer_runner", return_value=Path("/run")), \
+                mock.patch.object(module, "forward_answer", return_value=True) as forward:
+            with collecting() as follow_ups:
+                self.app.questions.submit_question_feedback(self.ctx_topic, "oc_chat", self.token, "先别执行", "fb-1")
+            forward.assert_not_called()
+            self.assertEqual(len(follow_ups), 1)
+            follow_ups[0][0]()
+        forward.assert_called_once()
+        self.assertEqual(forward.call_args.args[3], self.token)
+        self.assertIn("先别执行", json.dumps(forward.call_args.args[4], ensure_ascii=False))
+        self.rpc.answer.assert_not_called()  # The runner has it, not this process.
+        # No runner has the question: handled in the click, as before (its own slow part follows the ack anyway).
+        with mock.patch.object(module, "forward_answer", return_value=False) as forward, collecting():
+            self.app.questions.submit_question_feedback(self.ctx_topic, "oc_chat", self.token, "先别执行", "fb-2")
+            forward.assert_called_once()
+
+    def test_the_choice_of_a_question_for_a_held_notes_feedback_is_sent_after_the_acknowledgement(self):
+        from covey.app.card_lanes import collecting
+
+        self.app.messenger.publish_card = mock.Mock(return_value=True)
+        other = {**self.record, "token": "b" * 16}
+        self.app.questions.hold_note(self.ctx_topic, "oc_chat", "两组都看看", "om_two", [self.record, other])
+        note = self.app.questions.notes.held_notes(self.ctx_topic, "oc_chat", "held")[0]
+        self.app.messenger.publish_card.reset_mock()
+        with mock.patch.object(self.app.questions, "pending_questions", return_value=[self.record, other]):
+            with collecting() as follow_ups:
+                self.app.questions.note_action(self.ctx_topic, "oc_chat", {"token": note["token"], "verb": "feedback"}, "om_fb")
+            self.app.messenger.publish_card.assert_not_called()  # A new card: after the acknowledgement.
+            for work, _, _ in follow_ups:
+                work()
+        self.app.messenger.publish_card.assert_called_once()
+        self.rpc.answer.assert_not_called()
+
     def test_feedback_after_restart_queues_reconsideration_without_claiming_answers(self):
         self.add_second_question()
         self.job.backend_control = None

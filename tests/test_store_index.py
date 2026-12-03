@@ -186,6 +186,31 @@ class IndexedStorageTest(unittest.TestCase):
                 clock[0] += store_module.LIST_SECONDS
                 self.assertEqual((names()[-1], len(listings)), ('f.json', 3))
 
+    def test_a_lookup_reads_the_records_the_index_names_by_name_and_lists_nothing(self):
+        # A4: a click on a task card read its job's record through a query, whose catch-up lists jobs/ once a minute
+        # (4-6 s on the network disk, T1130), inside the click.
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root) / 'jobs'
+            record = {'topic_id': 't', 'chat_id': 'c', 'job_id': 1, 'status': 'running'}
+            write_private_text(path / 'a.json', json.dumps(record))
+            store, clock, listings = directory_store(path), [100.0], []
+            real_list = type(store)._list
+            with mock.patch('covey.core.store.time.monotonic', lambda: clock[0]), \
+                    mock.patch.object(type(store), '_list', lambda self: listings.append(1) or real_list(self)):
+                self.assertEqual([r['status'] for _, r in store.lookup(job_id=1)], ['running'])  # Nothing known yet: a query.
+                self.assertEqual(len(listings), 1)
+                clock[0] += store_module.LIST_SECONDS + 1  # A query now lists jobs/ again.
+                write_private_text(path / 'a.json', json.dumps({**record, 'status': 'done'}))
+                self.assertEqual([(p.name, r['status']) for p, r in store.lookup(topic_id='t', chat_id='c', job_id=1)],
+                                 [('a.json', 'done')])  # Read again by its name.
+                self.assertEqual(len(listings), 1)
+                self.assertEqual(store.lookup(topic_id='t', job_id=1, chat_id='other'), [])  # Named by nothing: a query.
+                self.assertEqual(len(listings), 2)
+                (path / 'a.json').unlink()  # Archived since: gone by its name, and the query that follows says so too.
+                clock[0] += store_module.LIST_SECONDS + 1
+                self.assertEqual(store.lookup(job_id=1), [])
+                self.assertEqual(len(listings), 3)
+
     def test_a_failed_note_makes_the_next_reader_list_and_the_listing_interval_is_settable(self):
         # T1138: with 9,600 job records a listing of jobs/ took 1-8 s on NFS, its journal 40 ms, and every process
         # listed once a minute. COVEY_LIST_SECONDS lists less often; a writer one of whose notes failed puts RELIST

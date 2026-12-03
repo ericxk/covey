@@ -211,6 +211,51 @@ class SourceWatchTest(TopicFixture, unittest.TestCase):
                                    "by": RECALLED}])
         self.assertFalse(opened_job.cancel_event.is_set())  # Marked, not stopped: the owner's choice.
 
+    def test_the_lines_stop_goes_once_its_task_is_over(self):
+        """A17: the 来源消息已撤回 line kept its 停止 after the task it named had ended; it was never written again."""
+        from covey.core import butler_opened
+        from covey.core.topics import message_topic
+
+        self.receive("om_a", "帮我开个话题")
+        self.app.runtime.jobs.unregister(self.app.runtime.jobs.queue.get_nowait())
+        state = self.topic("om_a").state_dir
+        self.receive("om_t", "the opened topic's task")
+        opened_job = self.app.runtime.jobs.queue.get_nowait()
+        topic = opened_job.topic_id
+        folder = butler_opened.folder(state)
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "req1.json").write_text(json.dumps({"job_key": find_job_record(state, "om_a")["key"], "chat_id": "oc_chat",
+                                                      "topic_id": topic, "plan": {}, "answer": {"ok": True}}))
+        self.app.runtime.sources.drop("om_t")
+
+        def sent(profile, chat, text, key, *, card=None, on_sent=None, on_card=None, **kwargs):
+            for learn in ((on_sent, on_card) if card is not None else ()):
+                if learn is not None:
+                    learn("om_note")
+            return True
+        self.app.messenger.send_message = mock.Mock(side_effect=sent)
+        self.app.messenger.patch_card = mock.Mock(return_value=True)
+        self.round(detail("om_a", deleted=True))
+        self.assertEqual(message_topic(state, "oc_chat", "om_note"), topic)  # Its 停止 routes by the topic's alias.
+        self.watch.settle_notes(self.ctx)
+        self.app.messenger.patch_card.assert_not_called()  # Its task still goes: 停止 stays.
+        self.app.runtime.unregister_reply_job(opened_job)  # Stopped, or done.
+        self.watch.settle_notes(self.ctx)
+        message, card = self.app.messenger.patch_card.call_args.args[1:]
+        self.assertEqual(message, "om_note")
+        self.assertEqual([node for node in walk(card) if node.get("tag") == "button"], [])
+        self.assertIn("话题里没有在做的任务", json.dumps(card, ensure_ascii=False))
+        self.watch.settle_notes(self.ctx)
+        self.assertEqual(self.app.messenger.patch_card.call_count, 1)  # Forgotten once it has no 停止.
+
+    def test_a_line_whose_redraw_fails_is_tried_again_a_few_times(self):
+        self.app.messenger.patch_card = mock.Mock(return_value=False)
+        self.watch.keep_note(self.ctx.state_dir, "om_note", chat="oc_chat", topic_id="t_gone", job_id=99, profile="p")
+        for _ in range(source_watch.NOTE_TRIES + 2):
+            self.watch.settle_notes(self.ctx)
+        self.assertEqual(self.app.messenger.patch_card.call_count, source_watch.NOTE_TRIES)
+        self.assertEqual(json.loads((self.ctx.state_dir / source_watch.NOTES).read_text()), {})
+
     def test_a_recalled_supplement_is_followed_by_one_saying_ignore_it(self):
         self.receive("om_a", "one")
         job = self.app.runtime.jobs.queue.get_nowait()

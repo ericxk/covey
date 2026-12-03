@@ -346,7 +346,9 @@ class CardRouting:
         if live is not None:
             return live
         try:
-            record = next((r for _, r in directory_store(target.state_dir / 'jobs').query(
+            # The job's record read by its name when the records' index in memory has it (JsonDirectoryStore.lookup): not
+            # the listing of jobs/ a query does once a minute, 4-6 s on the network disk, inside the click.
+            record = next((r for _, r in directory_store(target.state_dir / 'jobs').lookup(
                 topic_id=target.topic_id, chat_id=event.get('chat_id'), job_id=int(job_id))), None)
         except (TypeError, ValueError):
             return app, target

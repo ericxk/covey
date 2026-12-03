@@ -33,11 +33,13 @@ MESSAGES = {DONE: "专项已做完，没答的问题已自动收起", CANCELLED:
 ENDS = frozenset({projects.DONE, projects.CANCELLED})
 
 
-def end(state_dir, project_id, to, reason="", *, also=None, topics=None, app=None, ctx=None, spare="", log=None) -> tuple:
+def end(state_dir, project_id, to, reason="", *, also=None, topics=None, app=None, ctx=None, spare="", log=None,
+        away=True) -> tuple:
     """Project ``project_id`` moved to ``to`` (done or cancelled) with ``reason`` (its ``state_reason``), ``also(record)``
     editing the same write (no I/O in it: the record's lock is held), then ``put_away``: (the record, the questions put
     away). ValueError (nothing written, nothing put away) when the record's state machine does not allow it, KeyError when
-    there is no record."""
+    there is no record. ``away`` False: the record moved alone, ``put_away`` left to the caller (whose redraws of cards
+    come after a click is acknowledged: 不要专项, app/project/project_clicks.py turn_back), the questions put away []."""
     if to not in ENDS:
         raise ValueError(f"a project ends done or cancelled, not {to}")
 
@@ -46,6 +48,8 @@ def end(state_dir, project_id, to, reason="", *, also=None, topics=None, app=Non
         if also is not None:
             also(record)
     record = projects.update(state_dir, project_id, change)
+    if not away:
+        return record, []
     return record, put_away(state_dir, record, topics=topics, app=app, ctx=ctx, spare=spare, log=log)
 
 

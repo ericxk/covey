@@ -31,10 +31,15 @@ Only the owner's messages (``om_`` ids: not the web page's), and nothing in a ta
 locks; a read that fails is tried at the next round. The book is kept in ``<state>/source-book.json``
 (core/source_book.py), and each thing done for a message is claimed there before it is done (``SourceBook.claim``,
 ``Watched.stamp``), so a restart replays the round without telling anything twice.
+
+A 来源消息已撤回 line sent with 停止 is kept in ``<state>/source-notes.json`` (NOTES) until the task its 停止 names is
+over or asked to stop: then each round redraws it as it would be drawn now (``settle_notes``), so a 停止 that would stop
+nothing does not stay on it.
 """
 from __future__ import annotations
 
 import dataclasses
+import functools
 import hashlib
 import time
 from pathlib import Path
@@ -46,6 +51,8 @@ from covey.core.source_book import GRACE_SECONDS, MAX_AGE_SECONDS, Watched
 
 SWITCH = "COVEY_SOURCE_WATCH"
 WATCH_SECONDS = 15
+NOTES = "source-notes.json"  # {card message id: {chat_id, topic_id, job_id, profile, at, tries}}: the lines with 停止.
+NOTE_TRIES = 3  # Redraws of one line tried at most (one a round), then it is forgotten as it is.
 PREVIEW = 80  # Characters of the message quoted in a supplement or a line.
 RECALL_ERRORS = ("230011", "recall", "withdrawn")  # Feishu's refusal of a recalled message, should it refuse to read one.
 
@@ -219,6 +226,7 @@ class SourceWatch:
                     self.edited(ctx, item, words)
             except Exception as exc:  # noqa: BLE001 - one message's failure leaves the others to their round
                 self.runtime.log(f"source {what} failed message={item.message_id[-10:]}: {type(exc).__name__}")
+        self.settle_notes(ctx, now)
 
     def note_open(self, ctx, item) -> bool:
         """Whether ``item`` is a held note still held (or kept for the next round): it is read back while it is."""
@@ -370,9 +378,82 @@ class SourceWatch:
             job = live[-1] if live else None
             card = recalled_card(job.job_id if job else None, job.message_id if job else "", RECALLED)
             key = self.voice.safe_key(self.voice.key("source-recalled", f"{item.message_id[-16:]}-{topic[:16]}"))
+            target = dataclasses.replace(base, topic_id=topic)
+            # The topic's own message (its clicks route by the alias, not a read of the message); with 停止, kept until the
+            # task it names is over (``settle_notes``).
+            keep = functools.partial(self.keep_note, state, chat=chat, topic_id=topic, job_id=job.job_id,
+                                     profile=base.profile) if job else None
             self.messenger.send_message(base.profile, chat, RECALLED_LINE, key, reply_to_message_id=root,
-                                        voice=self.voice, card=card)
+                                        voice=self.voice, card=card,
+                                        on_sent=functools.partial(self.messenger.remember, target, chat), on_card=keep)
             self.runtime.log(f"source recall marked topic={topic[:12]} live={len(live)}")
+
+    def keep_note(self, state, message_id, *, chat, topic_id, job_id, profile) -> None:
+        """The 来源消息已撤回 line ``message_id`` was sent with 停止 for task #``job_id``: kept (NOTES) for ``settle_notes``.
+        Written under the file's lock alone, no Feishu call in it (rule 1)."""
+        from covey.core.locks import resource_lock
+        from covey.core.state import update_json
+
+        row = {"chat_id": chat, "topic_id": topic_id, "job_id": int(job_id), "profile": profile, "at": time.time(), "tries": 0}
+        path = Path(state) / NOTES
+        try:
+            with resource_lock("source-notes", str(path)):
+                update_json(path, lambda notes: {**notes, str(message_id): row}, ensure_ascii=False)
+        except OSError as exc:
+            self.runtime.log(f"source recall line not kept: {type(exc).__name__}")
+
+    def settle_notes(self, ctx, now=None) -> None:
+        """Each 来源消息已撤回 line kept with 停止 (``keep_note``) whose task is over (stopped from the line, its own card or
+        anywhere, or ended): redrawn as ``mark_opened`` draws one now, 停止 for the topic's newest task still queued or
+        running, else the line alone (话题里没有在做的任务), and forgotten once it has no 停止 left. The card is replaced outside
+        the lock (Messenger.patch_card, last write wins: the same card again does no harm); one Feishu did not take is tried at
+        the next round, NOTE_TRIES times at most. Never raises: the round goes on."""
+        from covey.cards.source_note import recalled_card
+        from covey.core.jobs import RECALLED
+        from covey.core.locks import resource_lock
+        from covey.core.state import read_object, update_json
+
+        now = time.time() if now is None else now
+        path = Path(ctx.state_dir) / NOTES
+        notes = read_object(path)
+        changed = {}  # message id -> its row now, None: forgotten
+        for message_id, row in notes.items():
+            try:
+                if not isinstance(row, dict) or now - float(row.get("at") or 0) > MAX_AGE_SECONDS:
+                    changed[message_id] = None
+                    continue
+                topic, chat, number = str(row.get("topic_id") or ""), str(row.get("chat_id") or ""), int(row.get("job_id") or 0)
+                named = self.runtime.jobs.find(number)
+                if named is not None and named.topic_id == topic and not self.ended(named):
+                    continue  # Its 停止 still stops something.
+                live = self.runtime.jobs.open_in_topic(topic, chat)
+                job = live[-1] if live else None
+                card = recalled_card(job.job_id if job else None, job.message_id if job else "", RECALLED)
+                if self.messenger.patch_card(row.get("profile"), message_id, card):
+                    changed[message_id] = {**row, "job_id": int(job.job_id), "tries": 0} if job else None
+                    self.runtime.log(f"source recall line redrawn message={message_id[-10:]} live={1 if job else 0}")
+                else:
+                    tries = int(row.get("tries") or 0) + 1
+                    changed[message_id] = {**row, "tries": tries} if tries < NOTE_TRIES else None
+                    self.runtime.log(f"source recall line not redrawn message={message_id[-10:]} tries={tries}")
+            except Exception as exc:  # noqa: BLE001 - one line's failure leaves the others to their round
+                changed[message_id] = None
+                self.runtime.log(f"source recall line dropped message={str(message_id)[-10:]}: {type(exc).__name__}")
+        if not changed:
+            return
+
+        def apply(saved):
+            for message_id, row in changed.items():
+                if row is None:
+                    saved.pop(message_id, None)
+                elif message_id in saved:
+                    saved[message_id] = row
+            return saved
+        try:
+            with resource_lock("source-notes", str(path)):
+                update_json(path, apply, ensure_ascii=False)
+        except OSError as exc:
+            self.runtime.log(f"source recall lines not saved: {type(exc).__name__}")
 
     @staticmethod
     def downstream_of(state, item):

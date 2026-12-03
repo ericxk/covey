@@ -473,8 +473,11 @@ class ClickTests(SetupCase):
         with mock.patch.object(self.setup, "apply", apply):
             self.assertEqual(self.click(cards.START, review=False), "app_setup_start")
             started.wait(5)
+            sent = len(self.messenger.sent)
             self.assertEqual(self.click(cards.START, event="ev2", review=False), "app_setup_busy")
             release.set()
+        # A17: said under the card (it was a log line only).
+        self.assertEqual([text for _, text, _, _ in self.messenger.sent[sent:]], [app_setup.BUSY])
 
 
 CONSOLE = """

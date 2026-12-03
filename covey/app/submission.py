@@ -246,9 +246,14 @@ class Submission:
         ctx = self.models.configured_context(ctx)
         return self.models.configured_context(rootless_context(ctx, topic, self.harness.store.sessions_dir))
 
+    # A follow-up (看原因, 拆小再试) of a task the topic already ran (``follow_up_job``): not queued again.
+    FOLLOWED_AGAIN = {failure.DIAGNOSE: "这一轮已经看过原因（任务 #{}），不再重开；要再看，直接在话题里说。",
+                      failure.SPLIT: "这一轮已经拆小再试过（任务 #{}），不再重开；要再试，直接在话题里说。"}
+
     def follow_up(self, ctx, event):
         """看原因 and 拆小再试 on a task card that did not succeed (core/failure.py actions): a turn of their own in the
-        topic, queued as a message of the owner's would be, after the click is acknowledged."""
+        topic, queued as a message of the owner's would be, after the click is acknowledged; the card's row of buttons then
+        says what was started (``show_follow_up``)."""
         raw = action_value(event)
         name = {DIAGNOSE_KIND: failure.DIAGNOSE, SPLIT_KIND: failure.SPLIT}.get(raw.get("kind"))
         if not name or not ctx.topic_id or raw.get("topic_id") != ctx.topic_id:
@@ -261,9 +266,11 @@ class Submission:
             return True
 
         def run():
-            text = self.queue_follow_up(ctx, chat_id, event_id, job_id, name)
+            text, started = self.follow_up_job(ctx, chat_id, event_id, job_id, name)
             if text:
                 self.messenger.reply(ctx, chat_id, text, self.voice.key("follow-up", event_id), voice=self.voice)
+            elif started is not None:
+                self.show_follow_up(ctx, chat_id, job_id, name, started)
         if raw.get(relay_stops.RELAY):
             # On a stopped relay at the top level: the same follow-up, then its card redrawn in place (app/butler/relay_stops.py).
             after_ack(lambda: relay_stops.clicked(self, ctx, event, raw,
@@ -278,18 +285,40 @@ class Submission:
 
     def follow_up_job(self, ctx, chat_id, message_id, job_id, name):
         """``queue_follow_up``'s words, and the job id of the follow-up it queued (None when it queued none: refused, or the
-        submission said why in the topic itself)."""
+        submission said why in the topic itself). Once a task: a follow-up ``name`` of it the topic has a task of already (its
+        words, ``failure.follow_up``'s) is not queued again (FOLLOWED_AGAIN), whatever copy of the card was clicked."""
         if self.runtime.jobs.topic_jobs(ctx.topic_id, chat_id):
             return "本话题还有运行或排队的任务，完成或停止后再点。", None
-        record = next((r for r in self.harness.topic_records(ctx, chat_id) if r.get("job_id") == job_id), None)
+        records = self.harness.topic_records(ctx, chat_id)
+        record = next((r for r in records if r.get("job_id") == job_id), None)
         view = failure.failure_view(record) if record else None
         if view is None or name not in view["actions"]:
             return "这个任务现在没有这一步可做。", None
         content, prompt = failure.follow_up(name, record, view)
+        earlier = next((r for r in records if r.get("user_text") == content and r.get("job_id") != job_id), None)
+        if earlier is not None:
+            return Submission.FOLLOWED_AGAIN[name].format(earlier.get("job_id") or "?"), None
         # Still the task of whoever sent its message (app/access.py owner_turn), whoever clicked.
         job = self.enqueue_chat_job(ctx, content, chat_id, message_id, prompt_content=prompt,
                                     sender_id=str(record.get("sender_id") or ""))
         return "", (getattr(job, "job_id", None) if job is not None else None)
+
+    def show_follow_up(self, ctx, chat_id, job_id, name, started):
+        """Task #``job_id``'s card once a click on it queued its follow-up ``name`` as task #``started``: its row of buttons
+        (cards/recovery.py result_actions) becomes one grey line of what was started and when (``follow_up_line``), as a
+        stopped relay's area does (app/butler/relay_stops.py STARTED), so the card no longer offers it. Never raises: the
+        follow-up is queued whatever its card says."""
+        from covey.cards.recovery import follow_up_line
+
+        try:
+            record = next((r for r in self.harness.topic_records(ctx, chat_id) if r.get("job_id") == job_id), None)
+            if not (record and record.get("card_id")):
+                return
+            line = follow_up_line(f"↪ {relay_stops.STARTED[name]} · 任务 #{started} · {failure.clock(time.time())}")
+            if not self.cards.update_record_elements(ctx, record, [line]):
+                self.runtime.log(f"follow-up line not written on the card of job #{job_id}")
+        except Exception as exc:  # noqa: BLE001 - the follow-up is queued; its card keeps the buttons
+            self.runtime.log(f"follow-up line not written on the card of job #{job_id}: {type(exc).__name__}")
 
     def submit_topic_job(self, ctx, job, *, steer=False):
         """Decide and register under LOCK; the cards and notices after it, in this topic's order. ``steer``: a

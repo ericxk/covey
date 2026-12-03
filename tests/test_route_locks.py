@@ -359,9 +359,12 @@ class StopRouteTest(unittest.TestCase):
                            SimpleNamespace(harness_id="maso", topic_id="t2", chat_id="oc_chat")), ({"kind": "bridge_job_retry", "job_id": "9"}, job)):
             cls, routing, own, now = self.routing(found)
             with mock.patch("covey.app.clicks.card_routing.directory_store") as store:
-                store.return_value.query.return_value = iter(())
+                store.return_value.lookup.return_value = iter(())
                 self.assertEqual(cls.job_route(routing, now, target, event, raw), (now, target))
             store.assert_called_once()
+            # The one record, by its name (JsonDirectoryStore.lookup): no query, whose catch-up lists jobs/ once a minute.
+            store.return_value.lookup.assert_called_once()
+            store.return_value.query.assert_not_called()
 
 
     def test_a_supplement_click_on_a_registered_task_reads_no_record_and_requeue_still_does(self):

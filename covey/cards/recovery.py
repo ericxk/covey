@@ -79,6 +79,16 @@ def offers_switch(elements) -> bool:
     return f'"kind": "{SWITCH_OPEN}"' in json.dumps(list(elements), ensure_ascii=False)
 
 
+ACTIONS_ID = "result_actions"  # The row ``result_actions`` draws, and what stands in its place (``follow_up_line``).
+
+
+def follow_up_line(words):
+    """The row of a failed task's buttons (``result_actions``) once a click there started its follow-up (看原因, 拆小再试:
+    app/submission.py show_follow_up): ``words``, one grey line in the row's place, as a stopped relay's area becomes one
+    (app/butler/relay_stops.py line)."""
+    return md(grey(words), element_id=ACTIONS_ID, size="notation")
+
+
 def result_actions(topic_id, job_id, label, *, stop_kind="", follow_ups=(), route=None):
     """The row after a failed task's answer: ``label`` (检查并继续, 现在重试, 重新投递结果; "" for none), with
     ``stop_kind`` 停止自动重试, then ``follow_ups`` (FOLLOW_UPS: 看原因, with 复制诊断 after it, 拆小再试; SWITCH_MODEL:
@@ -97,7 +107,7 @@ def result_actions(topic_id, job_id, label, *, stop_kind="", follow_ups=(), rout
             columns.append(column_button(SWITCH_LABEL if name == SWITCH_MODEL else OTHER_LABEL, {
                 "kind": SWITCH_OPEN, **value, "harness_id": route[0], "binding_revision": route[1], GO_ON: True,
                 **({"other": True} if name == OTHER_HARNESS else {})}))
-    return {"tag": "column_set", "element_id": "result_actions", "columns": columns}
+    return {"tag": "column_set", "element_id": ACTIONS_ID, "columns": columns}
 
 
 def failure_details(text):

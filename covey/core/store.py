@@ -258,6 +258,22 @@ class JsonDirectoryStore:
         return [(self.directory / name, copy.deepcopy(record)) for name, record in rows
                 if where is None or self._accepts(where, name, record, log)]
 
+    def lookup(self, **filters):
+        """``query(**filters)`` (no ``where``) without a catch-up when what is in memory already names the records they select
+        (a click's job, app/clicks/card_routing.py job_route): each one it names read again by its name, a stat and a read
+        of a file that changed (as ``_reread``), never the listing of the directory a catch-up does every LIST_SECONDS (4-6 s
+        on the network disk, T1130). As ``query`` when nothing in memory names one (no catch-up yet in this process, a
+        record written since the last one), none it names is there any more, or the store follows the disk (``follow``:
+        ``query`` reads none then)."""
+        with self._held():
+            names = sorted(self._selected(filters)) if filters and self.known and not self.following else []
+        if names:
+            self._fetch([self.directory / name for name in names], again=True)
+            rows, _ = self._rows(filters, None)
+            if rows:
+                return [(self.directory / name, copy.deepcopy(record)) for name, record in rows]
+        return self.query(**filters)
+
     def _rows(self, filters, narrow):
         """((name, the cached record) of each record ``filters`` and ``narrow`` select, in name order; the paths of those
         known only by their fields), from one look at what is in memory: its records are replaced whole, never

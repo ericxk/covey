@@ -25,6 +25,7 @@ import time
 from pathlib import Path
 
 from covey.core import env as cenv
+from covey.app.card_lanes import after_ack
 from covey.cards import app_setup as cards
 from covey.core import app_manifest
 from covey.core.locks import resource_lock
@@ -44,6 +45,7 @@ CHECK_EVERY = 24 * 3600
 CHAT_POLL = 15  # A fresh install has no private chat yet: look for the owner's first message this often.
 RUN_SECONDS = 15 * 60  # One run, QR wait included; its process group is stopped past it.
 INBOUND = "inbound-messages"
+BUSY = "正在补齐，卡片会跟着更新，不用再点。"  # A click while a run is going on (``claim``).
 
 
 def enabled(env=None):
@@ -179,6 +181,10 @@ class AppSetup:
             self.runtime.log("app setup skipped by the owner")
             return "app_setup_skip"
         if not self.busy.acquire(blocking=False):
+            # A run is going on (this card's, a click before): one line under the card once acknowledged, nothing started.
+            chat, key = str(event.get("chat_id") or ""), self.voice.safe_key(f"app-setup-busy-{event_id}")
+            after_ack(lambda: self.messenger.send_message(ctx.profile, chat, BUSY, key, reply_to_message_id=message_id,
+                                                          voice=self.voice))
             return "app_setup_busy"
         threading.Thread(target=self.apply, args=(ctx, message_id, view, bool(raw.get("review"))),
                          name="app-setup-run", daemon=True).start()

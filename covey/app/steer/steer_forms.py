@@ -11,6 +11,7 @@ from covey.cards.steer_receipts import CHECK_KIND, INTERRUPT_KIND, REQUEUE_KIND,
 from covey.core.deliveries import delivery_path, read_delivery, reconcile, topic_steer
 from covey.cards.steer_form import closed_card, steer_form
 from covey.app.card_actions import action_value
+from covey.app.card_lanes import after_ack
 from covey.core.jobs import upsert_job_record
 from covey.core.butler import traits, traits_of, worded
 from covey.core.state import read_json
@@ -19,6 +20,11 @@ from covey.app.turns.detached import update_queued
 
 STEER_CLOSED = "任务已结束，不能再补充"
 STEER_AGAIN = "这条补充已经送进这一轮（{stage}），不用再提交；卡片没刷新时，退出话题再进来就能看到回执。"
+
+
+def ended_text(ctx, chat, job_id) -> str:
+    """Why a 补充 click on task #``job_id`` opens no form: it ended (in the butler's words in its chat)."""
+    return worded(f"任务 #{job_id} 已结束，不能补充；直接在本话题发送消息即可", traits(ctx.topic_id, chat))
 
 
 class SteerForms:
@@ -41,9 +47,16 @@ class SteerForms:
         if stage == "paused":
             raise ValueError(f"任务 #{job.job_id} 正在等待回答，请先回答问题，之后可以再补充")
         if job is None:
-            raise ValueError(worded(f"任务 #{raw.get('job_id')} 已结束，不能补充；直接在本话题发送消息即可",
-                                    traits(ctx.topic_id, chat)))
-        # With nothing ahead, a card that still says 已入队 is the task about to start: it takes the supplement.
+            raise ValueError(ended_text(ctx, chat, raw.get('job_id')))
+        # With nothing ahead, a card that still says 已入队 is the task about to start: it takes the supplement. The form is
+        # a new card, sent once the click is acknowledged (docs/cards.md 卡片动作表与分发).
+        after_ack(lambda: self.send_steer_form(ctx, chat, job, raw, mid))
+
+    def send_steer_form(self, ctx, chat, job, raw, mid):
+        """The 补充 form of ``job`` as a new card, after the click on its 补充 is acknowledged; a task that ended meanwhile is
+        refused as the click would have been (said as the click's failure, app/card_lanes.py reporting), no form sent."""
+        if self.steer_stage(job) == "ended":
+            raise ValueError(ended_text(ctx, chat, job.job_id))
         self.messenger.publish_card(ctx, chat, mid, self.steer_form_card(job, raw), on_sent=job.steer_forms.append, voice=self.voice)
 
     def dispatch_steer(self, ctx, event):

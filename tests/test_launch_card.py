@@ -397,6 +397,24 @@ class LaunchConfigTests(UnifiedCase):
             submit_launch_form(self.child, self.target, self.submit)  # A repeated click starts nothing more.
         self.assertTrue(self.app.runtime.jobs.queue.empty())
 
+    def test_a_start_while_the_switch_is_published_is_acknowledged_at_once_and_starts_its_replacement(self):
+        """A4: the click waited up to SWITCH_WAIT (3 s) for the switch in the click; it waits in its follow-up now."""
+        from covey.app.card_lanes import collecting
+
+        self.prepare()
+        self.picker.dispatch(self.ctx, self.click)
+        self.assertTrue(self.record()['config_pending'])
+        with mock.patch('covey.app.launch.launch_submit.time.sleep', side_effect=AssertionError('waited in the click')), \
+                collecting() as follow_ups:
+            self.assertTrue(submit_launch_form(self.child, self.target, self.submit))
+        self.assertEqual(len(follow_ups), 1)
+        self.assertTrue(self.app.runtime.jobs.queue.empty())
+        self.process()  # The switch is out: the old form is replaced.
+        with FakeCardKit():
+            follow_ups[0][0]()
+        job = self.app.runtime.jobs.queue.get_nowait()
+        self.assertEqual((job.harness_id, job.effort), ('dsh', 'xhigh'))
+
     def test_a_harness_choice_opens_its_first_model_and_the_model_select_lists_only_its_models(self):
         self.prepare()
         click = {**self.click, 'action_value': {'kind': HARNESS_ACTION, 'token': self.token}, 'option': 'dsh'}

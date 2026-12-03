@@ -3,6 +3,9 @@
 Each click is checked first: it must belong to the project's lead topic, the topic the card's message routes to (``click``).
 ``host`` is the component the click came to (its runtime, messenger and voice); app/card_actions.py claims the kinds
 (``controls.project_*``, ``steering.project_steer``) and app/project/project_cards.py is the card these buttons are on.
+A click decides under the record's lock and is acknowledged (docs/cards.md 卡片动作表与分发): the tasks it stops, the messages
+it moves, the cards it redraws and what it says (``say``) come after, in the topic's follow-ups (app/card_lanes.py
+``after_ack``); the card itself follows the record (app/project/project_cards.py tick).
 """
 
 from __future__ import annotations
@@ -12,6 +15,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from covey.app.project import project_end, project_loop
+from covey.app.card_lanes import after_ack
 from covey.app.card_publish import words
 from covey.cards.project_card import ASK_KINDS
 from covey.core import dispatch_records as drecords
@@ -29,13 +33,11 @@ def topic_ctx(state_dir, topic_id):
     return SimpleNamespace(history_path=topic_file(Path(state_dir), topic_id).parent / "history.jsonl")
 
 
-def downgrade(host, ctx, record, *, spare="") -> str:
-    """不要专项: the line said to the owner. The record is cancelled first (``ProjectCards`` then shrinks the card to "⏹ 专项已降为
-    普通话题"); the lead's queued and running tasks are stopped; the threads (and the topic the project grew from) lose their
-    ``project`` field; the card's message, and the lines of the 派发卡 it took in, go back to the topic the project grew from
-    (a direct project's, to its first thread; none when it has none). Every step is safe to repeat, so a click on a project that
-    was turned back half way finishes it. ``host`` is the component the click came to (its runtime, messenger and voice).
-    ``spare``: the key of the lead's job not to stop, the turn whose own project_downgrade this is (app/project/project_tools.py)."""
+def turn_back(ctx, record) -> str:
+    """不要专项's first step, the one a click takes before it is acknowledged: the record cancelled as turned back
+    (``DOWNGRADED``), under its lock (``project_end.end``; the lead's questions are put away by ``downgrade``, after). What to say
+    instead when there is nothing to turn back (done, or cancelled another way, before or since it was read), else '' (turned
+    back now, or by a click before that stopped half way)."""
     state, pid = Path(ctx.state_dir), str(record["id"])
     now = projects.read_record(state, pid) or record
     name = words(now.get("name"), 30) or "专项"
@@ -43,19 +45,34 @@ def downgrade(host, ctx, record, *, spare="") -> str:
         return f"专项「{name}」已经做完，没有要降的。"
     if now.get("state") == projects.CANCELLED and now.get("state_reason") != projects.DOWNGRADED:
         return f"专项「{name}」已经取消了。"
+    if now.get("state") != projects.CANCELLED:
+        try:
+            project_end.end(state, pid, projects.CANCELLED, projects.DOWNGRADED, away=False)
+        except ValueError:  # Done, or cancelled, since it was read.
+            return f"专项「{name}」刚刚已经结束了，没有要降的。"
+    return ""
+
+
+def downgrade(host, ctx, record, *, spare="") -> str:
+    """不要专项: the line said to the owner. The record is cancelled first (``turn_back``; ``ProjectCards`` then shrinks the card
+    to "⏹ 专项已降为普通话题") and the lead's questions to the owner put away (app/project/project_end.py put_away); the lead's
+    queued and running tasks are stopped; the threads (and the topic the project grew from) lose their
+    ``project`` field; the card's message, and the lines of the 派发卡 it took in, go back to the topic the project grew from
+    (a direct project's, to its first thread; none when it has none). Every step is safe to repeat, so a click on a project that
+    was turned back half way finishes it. ``host`` is the component the click came to (its runtime, messenger and voice).
+    ``spare``: the key of the lead's job not to stop, the turn whose own project_downgrade this is (app/project/project_tools.py)."""
+    said = turn_back(ctx, record)
+    if said:
+        return said
+    state, pid = Path(ctx.state_dir), str(record["id"])
+    now = projects.read_record(state, pid) or record
+    name = words(now.get("name"), 30) or "专项"
     chat, lead = str(now.get("chat_id") or ""), str(now.get("lead_topic_id") or "")
     # The lead's questions to the owner are put away with the end (app/project/project_end.py), its cards redrawn by this click's
     # Harness, the lead's: ``host`` is its task controls, ``ctx`` the lead's context (the card's, or project_downgrade's).
     paint = {"app": host, "ctx": ctx} if getattr(host, "questions", None) is not None and ctx.topic_id == lead else {}
     log = getattr(getattr(host, "runtime", None), "log", None)
-    if now.get("state") != projects.CANCELLED:
-        try:
-            now, _ = project_end.end(state, pid, projects.CANCELLED, projects.DOWNGRADED, spare=spare,
-                                     log=log, **paint)
-        except ValueError:  # Done, or cancelled, since it was read.
-            return f"专项「{name}」刚刚已经结束了，没有要降的。"
-    else:  # Turned back half way: what the first click left is put away now.
-        project_end.put_away(state, now, spare=spare, log=log, **paint)
+    project_end.put_away(state, now, spare=spare, log=log, **paint)
     stopped = stop_lead(host, ctx, lead, chat, pid, spare)
     origin = now.get("origin") if isinstance(now.get("origin"), dict) else {}
     topics = [topic for topic in dict.fromkeys([origin.get("topic_id"), *(now.get("threads") or ())])
@@ -160,8 +177,26 @@ def click(ctx, event):
 
 
 def say(host, ctx, event, text, name) -> bool:
+    """``text`` in the topic's thread, once the click is acknowledged (in the topic's follow-ups, after the work queued
+    before it); keyed by the click's event and ``name``. True: the click is claimed."""
     event_id = str(event.get("event_id") or event.get("message_id") or "")
-    host.messenger.reply(ctx, str(event.get("chat_id") or ""), text, host.voice.key(name, event_id), voice=host.voice)
+    after_ack(lambda: host.messenger.reply(ctx, str(event.get("chat_id") or ""), text, host.voice.key(name, event_id),
+                                           voice=host.voice))
+    return True
+
+
+def stopped_project(host, ctx, event, record, name, key) -> bool:
+    """After a click that put the project ``record`` (named ``name``) 停住: the tasks of its lead and its threads that are
+    queued or running asked to stop (``stop_tasks``) and how many said (``key`` the reply's), both once it is acknowledged:
+    a stop for each task, forwarded to its task runner or written on its card, took the click N times as long."""
+    chat, event_id = str(event.get("chat_id") or ""), str(event.get("event_id") or event.get("message_id"))
+    topics = [record["lead_topic_id"], *(record.get("threads") or ())]
+
+    def stop():
+        stopped = stop_tasks(host, ctx, topics, chat, event_id)
+        say(host, ctx, event, f"已停住专项「{name}」，已请 {stopped} 个任务停下（在跑的命令可能要过一会儿才停）。要继续，引用这张卡回复。",
+            key)
+    after_ack(stop)
     return True
 
 
@@ -187,9 +222,7 @@ def stop_project(host, ctx, event) -> bool:
         projects.set_state(ctx.state_dir, record["id"], projects.PAUSED, projects.OWNER_STOP)
     except ValueError:  # Another click or the lead moved it first.
         return idle()
-    stopped = stop_tasks(host, ctx, [record["lead_topic_id"], *(record.get("threads") or ())], str(event.get("chat_id") or ""),
-                         str(event.get("event_id") or event.get("message_id")))
-    return say(host, ctx, event, f"已停住专项「{name}」，已请 {stopped} 个任务停下（在跑的命令可能要过一会儿才停）。要继续，引用这张卡回复。", "project-stop")
+    return stopped_project(host, ctx, event, record, name, "project-stop")
 
 
 ASK_REFUSED = {"none": "专项「{name}」当前未处于待决定的暂停状态。", "answered": "专项「{name}」此次暂停已处理。",
@@ -213,15 +246,18 @@ def ask_choice(host, ctx, event) -> bool:
     if choice != "stop":
         project_loop.pause_receipt(ctx.state_dir, pid, choice, ask)
         return True
-    stopped = stop_tasks(host, ctx, [record["lead_topic_id"], *(record.get("threads") or ())], str(event.get("chat_id") or ""),
-                         str(event.get("event_id") or event.get("message_id")))
-    return say(host, ctx, event, f"已停住专项「{name}」，已请 {stopped} 个任务停下（在跑的命令可能要过一会儿才停）。要继续，引用这张卡回复。",
-               "project-ask-stop")
+    return stopped_project(host, ctx, event, record, name, "project-ask-stop")
 
 
 def downgrade_project(host, ctx, event) -> bool:
+    """不要专项 on a 专项卡: the record turned back in the click (``turn_back``), the rest of ``downgrade`` (the lead's questions
+    put away, its tasks stopped, the threads plain again, the messages moved back) and the line said once it is acknowledged."""
     raw, record = click(ctx, event)
-    return say(host, ctx, event, downgrade(host, ctx, record), "project-down")
+    said = turn_back(ctx, record)
+    if said:
+        return say(host, ctx, event, said, "project-down")
+    after_ack(lambda: say(host, ctx, event, downgrade(host, ctx, record), "project-down"))
+    return True
 
 
 def delete_library(host, ctx, event) -> bool:

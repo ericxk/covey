@@ -238,8 +238,10 @@ def forward_card_action(runtime, target, event: dict, raw: dict) -> bool:
         narrow = {} if job_id is None else {"job_id": int(job_id)}
     except (TypeError, ValueError):
         narrow = {}
-    records = [r for _, r in directory_store(target.state_dir / "jobs").query(
-        topic_id=target.topic_id, chat_id=event.get("chat_id", ""), **narrow)]
+    store = directory_store(target.state_dir / "jobs")
+    # That one read by its name when the index in memory has it (JsonDirectoryStore.lookup), not after a listing of jobs/.
+    found = store.lookup if narrow else store.query
+    records = [r for _, r in found(topic_id=target.topic_id, chat_id=event.get("chat_id", ""), **narrow)]
     timing.mark("fwd_records")
     if job_id is not None:
         matches = [r for r in records if str(r.get("job_id")) == str(job_id)]
@@ -268,6 +270,18 @@ def show_in_runner(runtime, state_dir: Path, record: dict) -> bool | None:
     op = write_inbox(directory, {"kind": SHOW_QUESTION, "token": str(record.get("token") or "")})
     result = await_reply(Path(directory) / ACKS / (op + ".json"), time.monotonic() + SHOW_TIMEOUT)
     return bool(result and result.get("ok"))
+
+
+def answer_runner(runtime, ctx, token) -> Path | None:
+    """The live task runner directory of the job that asked question ``token``, which ``forward_answer`` hands its answer to
+    and waits on (up to ANSWER_TIMEOUT); None when the Bridge answers it (in a runner, no such job, no live runner). Reads
+    the question's record and the run directory only: no wait."""
+    if runtime.in_runner:
+        return None
+    job_id = _question_job_id(ctx.state_dir, token)
+    if job_id is None:
+        return None
+    return runner_for(runtime, ctx.state_dir, job_id=job_id)
 
 
 def forward_answer(runtime, ctx, chat, token, fields, event_id, *, by=None, answer_by=None) -> bool:

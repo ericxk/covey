@@ -457,6 +457,25 @@ class FormSteerTest(TopicFixture, unittest.TestCase):
         self.assertEqual(self.status(), "sent")
         self.assertIn("用户在任务开始前补充：\n加一节对比", self.job.prompt_text)
 
+    def test_the_form_is_sent_after_the_click_is_acknowledged_and_none_for_a_task_ended_meanwhile(self):
+        from covey.app.card_lanes import collecting
+
+        open_form = {"chat_id": "oc_chat", "event_id": "open", "action_value": self.value}
+        with collecting() as follow_ups:
+            self.app.interaction.interaction_action(self.ctx_topic, open_form)
+        self.app.messenger.publish_card.assert_not_called()  # A new card: after the acknowledgement (docs/cards.md).
+        for work, _, _ in follow_ups:
+            work()
+        self.assertIn("提交补充", text_of(self.app.messenger.publish_card.call_args.args[3]))
+        self.app.messenger.publish_card.reset_mock()
+        with collecting() as follow_ups:
+            self.app.interaction.interaction_action(self.ctx_topic, {**open_form, "event_id": "open-2"})
+        self.job.cancel_event.set()  # It ended before the follow-up ran.
+        with self.assertRaisesRegex(ValueError, "已结束，不能补充"):
+            for work, _, _ in follow_ups:
+                work()
+        self.app.messenger.publish_card.assert_not_called()
+
     def test_the_card_of_a_task_about_to_start_takes_a_supplement_into_its_request(self):
         # #279: 补充当前任务 on a card that still said 已入队, with nothing ahead in the topic.
         self.job.execution_started = False

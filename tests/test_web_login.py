@@ -14,6 +14,7 @@ from types import SimpleNamespace
 from covey.app import card_lanes
 from covey.app.card_actions import ACTIONS
 from covey.app.unified import UnifiedBridgeApp
+from covey.app.web import web_login
 from covey.app.web.web_login import WebLogin
 from covey.app.web.web_ops import Ops
 from covey.cards import web_login as cards
@@ -194,6 +195,8 @@ class ClickTests(Case):
         self.assertEqual(outcome, "web_login_allow")
         self.assertEqual((self.requests, self.messenger.patched), ([], []))  # Feishu wants the answer within 3 s.
         self.assertEqual(self.click(event="ev2"), "web_login_busy")  # Its follow-up has not run: a second click waits for it.
+        # A17: said under the card (it was a log line only), and the page is still told once.
+        self.assertEqual([(text, key) for _, text, key, _ in self.messenger.sent[1:]], [(web_login.BUSY, "web-login-busy-ev2")])
         for work, _, _ in follow_ups:
             work()
         self.assertEqual(len(self.requests), 1)

@@ -201,9 +201,9 @@ class HeldNotes:
                 if not pending:
                     raise ValueError("原问题已处理，请在本话题继续说明新要求")
                 # Several forms can be from independent native requests. Let the
-                # user choose the request, never release all of them implicitly.
-                self.messenger.publish_card(ctx, chat, mid, feedback_chooser(ctx.topic_id, token, pending),
-                                            voice=self.voice)
+                # user choose the request, never release all of them implicitly: a new card, once acknowledged.
+                card = feedback_chooser(ctx.topic_id, token, pending)
+                after_ack(lambda: self.messenger.publish_card(ctx, chat, mid, card, voice=self.voice))
                 return
             changed = record
             if record["status"] == "next_round":

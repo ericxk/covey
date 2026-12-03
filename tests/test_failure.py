@@ -279,6 +279,35 @@ class CardTest(unittest.TestCase):
             self.assertTrue(Submission.follow_up(submission, ctx, event))
             submission.messenger.reply.assert_called_once()
 
+    def test_a_follow_up_is_queued_once_and_its_cards_row_says_what_was_started(self):
+        """A17: 看原因 and 拆小再试 left the card as it was, and a click after the follow-up had run queued another round."""
+        from covey.app.submission import Submission
+        records = [failed(failure_code="timeout", card_id="card-7")]
+        submission = SimpleNamespace(
+            runtime=SimpleNamespace(jobs=SimpleNamespace(topic_jobs=lambda topic, chat: []), log=mock.Mock()),
+            harness=SimpleNamespace(topic_records=lambda ctx, chat: list(records)),
+            enqueue_chat_job=lambda ctx, content, chat, mid, **kw: records.append(
+                {"job_id": 8, "topic_id": "topic", "user_text": content, "status": "done"}) or SimpleNamespace(job_id=8),
+            cards=SimpleNamespace(update_record_elements=mock.Mock(return_value=True)),
+            messenger=mock.Mock(), voice=SimpleNamespace(key=lambda *parts: "-".join(parts)))
+        submission.follow_up_job = lambda *args: Submission.follow_up_job(submission, *args)
+        submission.show_follow_up = lambda *args: Submission.show_follow_up(submission, *args)
+        ctx = SimpleNamespace(topic_id="topic")
+        event = {"chat_id": "chat", "event_id": "ev1", "action_value": {"kind": SPLIT_KIND, "topic_id": "topic", "job_id": 7}}
+        with mock.patch("covey.app.submission.after_ack", lambda run: run()):
+            self.assertTrue(Submission.follow_up(submission, ctx, event))
+            submission.messenger.reply.assert_not_called()
+            record, [line] = submission.cards.update_record_elements.call_args.args[1:]
+            self.assertEqual((record["job_id"], line["element_id"]), (7, "result_actions"))  # The row of its buttons.
+            self.assertRegex(line["content"], r"^<font color='grey'>↪ 已开始拆小再试 · 任务 #8 · \d\d:\d\d</font>$")
+            self.assertTrue(Submission.follow_up(submission, ctx, {**event, "event_id": "ev2"}))  # #8 is over: clicked again.
+        self.assertEqual(len(records), 2)  # Not queued again.
+        self.assertIn("已经拆小再试过（任务 #8）", submission.messenger.reply.call_args.args[2])
+        self.assertEqual(submission.cards.update_record_elements.call_count, 1)
+        # Another follow-up of the same task is not the same one: 看原因 is not offered on a timeout either way.
+        self.assertEqual(Submission.follow_up_job(submission, ctx, "chat", "ev3", 7, failure.DIAGNOSE),
+                         ("这个任务现在没有这一步可做。", None))
+
 
 if __name__ == "__main__":
     unittest.main()

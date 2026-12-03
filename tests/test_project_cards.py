@@ -716,6 +716,30 @@ class ButtonTest(CardCase):
         self.assertIn("已经是停住的", self.said())  # A second click changes nothing.
         self.assertEqual(cancel.call_count, 2)
 
+    def test_stop_is_acknowledged_once_the_project_is_paused_and_stops_its_tasks_after(self):
+        """Feishu wants a click answered within 3 s: 停止专项 decides under the record's lock, then the stops (one a task, each a
+        forward or a card write) and the reply run as the click's follow-ups (app/card_lanes.py after_ack)."""
+        from covey.app.card_lanes import collecting
+        from covey.core.jobs import BridgeReplyJob
+
+        for number, topic in ((5, LEAD), (6, T1)):
+            job = BridgeReplyJob(job_id=number, user_text="x", chat_id=CHAT, message_id=f"om_job{number}", timeout=0, topic_id=topic)
+            job.execution_started = True
+            self.app.runtime.jobs.register(job)
+        with mock.patch.object(self.claude.controls, "cancel_reply_job_from_card", return_value=True) as cancel:
+            with collecting() as follow_ups:
+                self.assertTrue(self.claude.controls.project_stop(self.lead_ctx, self.event("bridge_project_stop")))
+                self.assertTrue(self.claude.controls.project_stop(self.lead_ctx, self.event("bridge_project_stop")))
+            self.assertEqual((self.record()["state"], self.record()["state_reason"]), ("paused", projects.OWNER_STOP))
+            self.assertEqual((cancel.call_count, self.claude.messenger.reply.call_count), (0, 0))  # Nothing before the ack.
+            for work, _, _ in follow_ups:
+                work()
+        self.assertEqual(cancel.call_count, 2)
+        said = [call.args[2] for call in self.claude.messenger.reply.call_args_list]
+        self.assertEqual(len(said), 2)
+        self.assertIn("已请 2 个任务停下", said[0])  # In the order of the clicks.
+        self.assertIn("已经是停住的", said[1])
+
     def test_stop_reaches_a_task_in_its_task_runner_as_a_click_on_its_card(self):
         # accept8 (2026-11-16): the stop was set only in the Bridge's copy of the runners' jobs, and their commands ran on.
         from covey.app import runner_ipc
@@ -913,6 +937,25 @@ class AskCardTest(CardCase):
                          [(LEAD, "5"), (T1, "6")])
         self.assertEqual((self.record()["state"], self.record()["state_reason"]), ("paused", projects.OWNER_STOP))
         self.assertIn("已请 2 个任务停下", self.said())
+
+    def test_stop_on_the_pause_card_stops_the_tasks_after_the_acknowledgement(self):
+        from covey.app.card_lanes import collecting
+        from covey.core.jobs import BridgeReplyJob
+
+        self.pause("wakes")
+        self.tick(1010.0)
+        job = BridgeReplyJob(job_id=5, user_text="x", chat_id=CHAT, message_id="om_job5", timeout=0, topic_id=LEAD)
+        job.execution_started = True
+        self.app.runtime.jobs.register(job)
+        with mock.patch.object(self.claude.controls, "cancel_reply_job_from_card", return_value=True) as cancel:
+            with collecting() as follow_ups:
+                self.assertTrue(self.claude.controls.project_ask(self.lead_ctx, self.event("stop")))
+            self.assertEqual(self.record()["state_reason"], projects.OWNER_STOP)  # Decided in the click.
+            self.assertEqual((cancel.call_count, self.claude.messenger.reply.call_count), (0, 0))
+            for work, _, _ in follow_ups:
+                work()
+        self.assertEqual(cancel.call_count, 1)
+        self.assertIn("已请 1 个任务停下", self.said())
 
     def test_a_second_click_and_a_click_on_a_card_of_an_earlier_pause_change_nothing_and_say_so(self):
         self.pause()

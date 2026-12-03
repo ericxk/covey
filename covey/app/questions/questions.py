@@ -46,7 +46,7 @@ from covey.core.history_storage import append_history
 from covey.core.store import directory_store, transition_question, update_question
 from covey.core.statuses import NOT_ENDED, OPEN_QUESTIONS, QUESTION_TRANSITIONS, TERMINAL, merge_job_record
 from covey.app.turns.detached import live_keys
-from covey.app.runner_ipc import forward_answer
+from covey.app.runner_ipc import answer_runner, forward_answer
 
 
 def question_path(ctx, token):
@@ -197,11 +197,21 @@ class Questions:
             butler_reactions.top_took(self.messenger, ctx.profile, top, self.runtime.log)
 
     def submit_question_feedback(self, ctx, chat, token, text, event_id, attachments="", *, top="", by=None):
+        """提交反馈 on a question's feedback form, or 当作反馈 on a held note (clicks both): ``text`` as the feedback answer to
+        question ``token``. Handed to the task runner that asked it (``forward_answer``, whose wait for the runner's receipt
+        is up to ANSWER_TIMEOUT) once the click is acknowledged, in the topic's follow-ups; a refusal then is said as the
+        click's (app/card_lanes.py reporting). Answered here (``submit_answer``, its slow part after the acknowledgement
+        too) when no runner has the question."""
         record = scoped_question(ctx, chat, token)
         fields = question_feedback_fields(record["questions"], text)
         if attachments:
             fields[ATTACHMENTS] = attachments
-        return self.submit_answer(ctx, chat, token, fields, event_id, **({"top": top} if top else {}), by=by)
+        submit = functools.partial(self.submit_answer, ctx, chat, token, fields, event_id, **({"top": top} if top else {}),
+                                   by=by)
+        if answer_runner(self.runtime, ctx, token) is None:
+            return submit()
+        after_ack(submit)
+        return None
 
     def resume_saved_answer(self, ctx, chat, token, mid):
         """核查已保存回答 on a question whose saved answer's delivery is uncertain: submitted again once no
