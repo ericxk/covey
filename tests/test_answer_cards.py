@@ -1031,7 +1031,7 @@ class RedeliveryTest(Case):
 
     def test_the_butlers_answer_goes_again_to_the_top_level_with_its_you_asked_block(self):
         from covey.core import placement
-        top = SimpleNamespace(row=SimpleNamespace(answer=placement.TOP, answer_head=False))
+        top = SimpleNamespace(row=SimpleNamespace(answer=placement.TOP, answer_head=False, plain=False))
         with mock.patch.object(placement, "plan", return_value=top), \
                 mock.patch.object(answer_cards, "ask_link", return_value="https://applink.feishu.cn/x"):
             first = self.first()

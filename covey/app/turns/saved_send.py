@@ -81,7 +81,7 @@ def label_of(ctx, job_id) -> str:
 
 
 def plan(ctx, job_id, status, reply, text, *, key, file, top, tail, head, bare, files, upload_status, chat_id="",
-         log=None, paged=True) -> Outgoing:
+         log=None, paged=True, plain=False) -> Outgoing:
     """The Outgoing of the saved ``reply`` (``text`` as it is delivered) of task #job_id ended ``status``: a message
     with its answer card (cards/review.py answer_card via app/turns/answer_cards.py saved_answer_card, ``tail`` under the
     answer and ``head`` atop it), or a file with a small card after it carrying ``head`` (the owner's words that open
@@ -90,9 +90,16 @@ def plan(ctx, job_id, status, reply, text, *, key, file, top, tail, head, bare, 
     as Markdown with no row, never without ``tail``. The cards' T numbers of the topics of ``chat_id`` are links to them
     (``linked``), each card measured with them in; the text is as it was authorized. ``paged`` False: a release before
     pages sent this reply as Markdown (app/turns/redelivery.py), so again (the same keys never go with other content, rule 6),
-    its ``tail`` on the small card after it."""
+    its ``tail`` on the small card after it. ``plain``: a 直答话题's answer (core/placement.py Row.plain), the reply as
+    Markdown (or the file) whatever its size, as ``paged`` False sends it, and the small card after it only when it shows
+    产物 (``files``): its 输入/输出 alone are not worth a card there. Like the Markdown of ``paged`` False it is drawn again
+    on each redelivery (``kept`` keeps no Outgoing without a card or a file), from the authorized text alone."""
     head, tail = list(head), list(tail)
     label = label_of(ctx, job_id)
+    if plain:
+        small = (banded(answer_tail_card([*head, *tail], f"{label} · 产物与详情", TOP_FILE_LEAD if file and top else TAIL_LEAD,
+                                         words=True)) if files and tail else None)
+        return signed(Outgoing(key, top, file, None, small, files, upload_status), text)
     authorized, text = text, memory_words.for_chat(text, ctx.state_dir, chat_id)  # The card's words; signed as authorized.
     if file:
         small = (banded(answer_tail_card([*head, *tail], f"{label} · 产物与详情", TOP_FILE_LEAD if top else TAIL_LEAD,
@@ -335,7 +342,7 @@ def rebuilt(ctx, record, saved_job, reply, text, *, key, file, bare, harness, ca
     head = heads(top, headed, ask, status_line)
     return plan(ctx, record["job_id"], record.get("execution_status"), reply, text, key=key, file=file, top=top,
                 tail=tail, head=head, bare=bare, files=files, upload_status=status, chat_id=str(record.get("chat_id") or ""),
-                log=log, paged=paged)
+                log=log, paged=paged, plain=row.plain)
 
 
 def send_paused(ctx, where, job, text, key, *, send, artifacts):

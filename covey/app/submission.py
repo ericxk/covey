@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from covey.core import gates
-from covey.core import background, devices, failure, home, placement, timing, turn_source, web_sync
+from covey.core import agent_command, background, devices, failure, home, placement, timing, turn_source, web_sync
 from covey.core import env as cenv
 from covey.core.jobs import BridgeReplyJob, carry_device, find_job_record
 from covey.core.metrics import mark, run_start, took_text
@@ -341,7 +341,10 @@ class Submission:
         job.harness_capabilities = backend_capabilities(self.harness.backend, ctx)
         self.runtime.jobs.register(job)
         return {"ahead": len(ahead), "jobs_ahead": ahead, "capacity_full": capacity_full,
-                "steer": steer and self.steering is not None and steers_on_arrival(job, ahead),
+                # A turn with no task card (core/placement.py Row.task_card NONE: a 直答话题's) has no receipt card for a
+                # 补充 either: a message sent while it runs is its next turn.
+                "steer": (steer and self.steering is not None and steers_on_arrival(job, ahead)
+                          and not placement.cardless(ctx.state_dir, job)),
                 "follow_up": steer}
 
     def publish_submission(self, ctx, job, plan):
@@ -352,9 +355,11 @@ class Submission:
                                  self.voice.key("launch-waiting", job.message_id), voice=self.voice)
             return
         if plan.get("wait"):
-            # A group's new topic starts as its launch card would preselect it, without the card (T987).
+            # A group's new topic starts as its launch card would preselect it, without the card (T987); so does a
+            # 直答话题 (/agent, core/agent_command.py) wherever it is opened.
             access = getattr(self.runtime, "access", None)
-            if (self.topics is not None and access is not None and access.starts_at_once(job.chat_id)
+            if (self.topics is not None and access is not None
+                    and (access.starts_at_once(job.chat_id) or agent_command.answer_only(ctx.state_dir, ctx.topic_id))
                     and start_at_once(self, ctx, job.chat_id, job.message_id)):
                 timing.outcome("started_at_once")
                 return

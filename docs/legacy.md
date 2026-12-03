@@ -17,7 +17,7 @@
 | 后端参数的环境变量（`core/ignored_env.py` 的 `IGNORED_ENV`，扩展的 Harness 另有） | 不再读取，设了会在启动日志提示换成哪个参数；其中两个权限变量设了非默认值会让诊断和部署预检失败，bootstrap 拒绝注册。见下面[不再读取的变量](#不再读取的变量) |
 | 自动加速（`COVEY_FERRY_AUTO_ACCELERATE`） | 不再读这个变量。单独发的“加速”“超频”和别的消息一样，按普通消息或补充处理 |
 | `main-thread.json` 的 `desk_topics`（前台话题布局） | 读到 `true` 也按 `false` 处理，启动时记一行 warning，保存设置时原值留着。以前开的前台话题（登记在 `<state>/main-thread/desk/`）由启动时的迁移 `desk-retire` 冻结，不再接新消息 |
-| 文字命令、斜杠命令 | 以 `/` 开头的消息和以前的命令词（“代答”“本周用量”“管理工作区”“换配置”“停用本群”等）当作普通任务或补充。只有配对口令 `/pair` 还认。应用里残留的原生斜杠命令要在开发者后台删除并发布 |
+| 文字命令、斜杠命令 | 以 `/` 开头的消息和以前的命令词（“代答”“本周用量”“管理工作区”“换配置”“停用本群”等）当作普通任务或补充。只有配对口令 `/pair` 还认；`/agent …` 现在开[直答话题](usage.md#直答话题)。应用里残留的原生斜杠命令要在开发者后台删除并发布 |
 | 旧菜单键 `manage_workspaces`（仓库）、`redaction_dashboard`（脱敏）、`manage_groups`（群聊）（`proxy_settings` 现在又是正式的「代答」项） | 它们的页面在设置卡的页签里；应用菜单里的这三项由「飞书应用待补」的补齐一并去掉（`core/app_manifest.py` 的 `STALE_MENU_KEYS`），客户端缓存的旧菜单点它们，回一句“已移到「设置」卡的「X」页签”（`app/panels/bot_menu.py`）。`main_thread_settings` 照旧能点，打开设置卡的配置页 |
 | 独立的敏感词网页看板（`COVEY_DASHBOARD`、`COVEY_DASHBOARD_URL`，扩展钩子 `dashboard_entry` 和它的 `COVEY_DASHBOARD_ENTRY`） | 不再读这几个变量，清单里留着也照常启动；扩展的 manifest 还写着 `dashboard_entry` 钩子时，`0.2.0` 之后的版本加载这个扩展报错，manifest 里要删掉（[弃用预告](compat.md#弃用预告)）。状态目录里的 `redaction/dashboard-token` 和 `redaction/dashboard-entry.json` 不再用，可以删（`app/panels/bot_menu.py` 还从后者读旧链接卡发去的私聊）。旧链接卡和设置卡上的“换口令”（`bridge_dashboard_rotate`）点了只说敏感词脱敏已下线（见下面的“敏感词脱敏”一行） |
 | 两卡式或 schema 3 之前的旧启动卡、加工作区选择之前的换配置卡、一次只查一个名字时的代答设置卡、执行过程带翻页按钮的旧任务卡、已下架 Harness 的任务卡 | 点了只回“这张卡已失效，请重新发起。”，不改记录、卡面和等着的消息（[旧卡统一回已失效](compat.md#旧话题冻结与旧卡已失效)） |

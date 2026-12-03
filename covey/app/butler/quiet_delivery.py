@@ -1,7 +1,9 @@
 """The quiet butler turn's side of delivering a result (core/placement.py Row.quiet): a turn whose task card has
 not gone out (``bare``) says its failure, refusal or stop in a few words at the chat's top level with its "你问"
-block (``top_notice``), and an answer that could not be sent there too (``undelivered_notice``). ``QuietDelivery``
-is a part of app/turns/turn_delivery.py TurnDelivery, which it reads its job, context, turn and senders from."""
+block (``top_notice``), and an answer that could not be sent there too (``undelivered_notice``). A 直答话题's turn
+(core/placement.py ANSWER_ROLE) is as quiet but says them in its own thread, without the block (``aside`` False), and
+its few words as a message, not a card (``Row.plain``). ``QuietDelivery`` is a part of app/turns/turn_delivery.py
+TurnDelivery, which it reads its job, context, turn and senders from."""
 from __future__ import annotations
 
 import dataclasses
@@ -31,7 +33,11 @@ class QuietDelivery:
         return not self.job.progress and placement.quiet(self.ctx.state_dir, self.job)
 
     def top_ctx(self):
-        """This turn's context sending a new message at the chat's top level, quoting nothing."""
+        """Where a ``bare`` turn says what it says beside its answer: a new message at the chat's top level, quoting
+        nothing (core/placement.py ``aside``: the butler's, a project's lead's), else this turn's own context (a 直答话题's:
+        its thread)."""
+        if not placement.aside(self.ctx.state_dir, self.job):
+            return self.ctx
         return dataclasses.replace(self.ctx, reply_to_message_id="")
 
     def refused(self) -> bool:
@@ -113,7 +119,7 @@ class QuietDelivery:
             elif label:
                 text += "点下面的按钮检查并继续。"
             actions = [result_actions(job.topic_id, job.job_id, label)] if label else []
-            ask = self.ask_block("about")
+            ask = self.ask_block("about") if placement.aside(ctx.state_dir, job) else None
             built = answer_card(optimize_markdown(text, step_headings=False), f"⚠️ 没发出去：{answer_lead(text)}",
                                 actions, [ask] if ask else [])
             if not self.send_text(self.top_ctx(), job.chat_id, text, f"{self.prefix}-undelivered-{job.message_id}",
@@ -136,8 +142,11 @@ class QuietDelivery:
 
     def top_notice(self, text, key) -> bool:
         """``text``, a few words the Bridge wrote (a failure, a refusal, a timeout), as a card at the chat's top level
-        with this turn's "你问" block above it (core/placement.py Row.quiet); whether it went."""
+        with this turn's "你问" block above it (core/placement.py Row.quiet); a 直答话题's as a message in its thread
+        (``top_ctx``, ``Row.plain``). Whether it went."""
         job = self.job
+        if placement.plan(self.ctx.state_dir, job).row.plain:
+            return bool(self.send_text(self.top_ctx(), job.chat_id, text, key))
         ask = self.ask_block("about")
         built = answer_card(optimize_markdown(text, step_headings=False), self.notice_preview(text), (),
                             [ask] if ask else [])

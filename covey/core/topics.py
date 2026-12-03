@@ -168,6 +168,19 @@ def set_topic_project(state_dir, topic_id, project_id, role) -> bool:
     return True
 
 
+def set_answer_only(state_dir, topic_id) -> bool:
+    """Mark ``topic_id`` a 直答话题 (core/agent_command.py: topic.json ``answer_only`` true), leaving the rest of it as it is;
+    whether it changed. Under the same locks as ``set_topic_project``. A missing topic.json raises."""
+    path = topic_file(Path(state_dir), topic_id)
+    with LOCK, _LOCK:
+        data = read_json(path)
+        if data.get("answer_only") is True:
+            return False
+        data["answer_only"] = True
+        write_private_text(path, json.dumps(data, ensure_ascii=False, indent=2) + "\n")
+    return True
+
+
 def set_topic_title(state_dir, topic_id, title) -> bool:
     """The name the owner gives ``topic_id`` (topic.json ``custom_title``, as ``shown_title`` writes it, TITLE_CHARS at most):
     every card, the board, the web page and the butler name it by it from now on (``topic_title``); "" or None takes it

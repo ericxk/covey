@@ -84,7 +84,7 @@
 `core/placement.py`：布局 × 角色 → 格子 `Row`。调用处只读格子；只有这一轮知道的事（开没开话题、多快、是不是用户自己停的）留在调用处。
 
 - **布局**（`layout()`）：管家开着是 `area`（话题挂在提问下面），否则 `topics`。
-- **角色**（`ROLES`）：`butler`（`BUTLER`、`BUTLER_OFF`）、`topic`；专项开着时再有 `lead`（`LEAD`、`LEAD_OFF`）和 `project_member`（读 `topic.json` 的 `project.role`），见[架构 · 专项](architecture.md#专项)。
+- **角色**（`ROLES`）：`butler`（`BUTLER`、`BUTLER_OFF`）、`topic`；专项开着时再有 `lead`（`LEAD`、`LEAD_OFF`）和 `project_member`（读 `topic.json` 的 `project.role`），见[架构 · 专项](architecture.md#专项)；不论布局，`topic.json` 写着 `answer_only` 的话题是 `answer_only`（[直答话题](usage.md#直答话题)，先于专项的角色读）。
 - **位置**：`TOP` 聊天区新消息、不引用任何卡；`THREAD` 上下文的回复目标（话题串）；`NONE` 不发。
 - `plan(state_dir, of)` 返回 `Placement`（`traits`、`layout`、`role`、`row`）。
 
@@ -94,6 +94,7 @@
 | `area` × `topic` | 按 `Traits` | THREAD | 无 | TOP | TOP | 是 | 否 | 是 | 否 | THREAD |
 | `area` × `lead`（专项） | 否 | TOP | 无 | NONE | NONE | 是 | 否 | 否 | 是 | NONE |
 | `area` × `project_member`（专项） | 按 `Traits` | THREAD | 无 | NONE | TOP | 是 | 否 | 是 | 否 | THREAD |
+| 任意布局 × `answer_only`（直答话题） | 否 | THREAD | 无 | NONE | NONE | 否 | 否 | 否 | 是 | NONE |
 | `topics` × 任意 | 否 | THREAD | 无 | NONE | NONE | 否 | 是 | 否 | 否 | THREAD |
 
 专项负责人的**每一轮都不出任务卡**（`area` × `lead` 的 `task_card` 是 NONE，用户定的）：唤醒轮（消息 id 以 `lead-` 开头，`core/projects.py` 的 `is_wake`）、用户引用专项卡或负责人的回答说的（`om_`）、网页上对负责人说的（`web-`）、管家 `project_send` 转来的（`main-`）、回答问题后的续接和它们的重试，都算安静轮，跑多久都不发卡（`Cards.reveal` 不发），负责人在做什么看专项卡的“负责人”一行。只有用户自己的飞书消息有表情（`marked` 只认 `om_`）。唤醒轮的已授权回复默认不发（`TurnDelivery.silent`），除非负责人在这一轮里记了一条按风格该报的 `report` 进展，或这一轮派了活、停了话题、替用户答了或转交了问题（专项记录的 `acted`）；其余的轮，结论是顶层一条新消息，带说话人“专项「名」· 负责人”。没做完（失败、被拒、回答没发出去）的轮在顶层说一句（`app/butler/quiet_delivery.py` 的 `top_notice`、`undelivered_notice`）。管家关着（`topics` 布局）时负责人剩下的部分照旧在话题串里出卡。
@@ -110,6 +111,11 @@
 | `answer_head` | 话题串里的答案卡顶上带状态行，任务卡不写“结论”；只在用户私聊 | `AnswerParts.answer_head`、`headed` |
 | `quiet` | 这一轮不开串 | `placement.quiet`、`marked` |
 | `task_card` | 任务卡（过程卡）发到哪：THREAD 上下文的回复目标（安静轮跑过 `CARD_AFTER` 才发）；NONE 不发，这一格每一轮都算安静轮 | `Cards.reveal`、`placement.quiet`、`placement.cardless`（`TaskControls.requeue`） |
+| `plain` | 已授权回复发成一条 Markdown 消息、不画答案卡；有产物时后面跟一张小卡 | `app/turns/saved_send.py` 的 `plan`（首发 `AnswerParts`、重投 `rebuilt`）、`QuietDelivery.top_notice` |
+
+安静轮除了答案之外说的话（没做完的一句、问题正文、没发出去的提示、恢复卡）去哪由 `placement.aside` 定：答案在顶层（`answer` 是 TOP：管家、负责人）的安静轮也发顶层、不开串；直答话题的答案在话题串里，这些也都在话题串里，不带“你问”块，几句说明是 Markdown 消息、不是卡。
+
+**直答话题**（`answer_only`，[使用指南](usage.md#直答话题)）：`/agent …` 在顶层开出的话题（`app/clicks/agent_command.py`），`topic.json` 写 `answer_only: true`（`core/topics.py` 的 `set_answer_only`），`plan` 按 stat 缓存读它（`core/agent_command.py` 的 `answer_only`），两种布局都是这一行：每一轮都是安静轮、不出任务卡（`task_card` NONE），主人自己的飞书消息挂 OnIt、DONE、CrossMark（`marked`），不回带、问题卡不复制到顶层，答案 `plain`。开新话题时 `app/submission.py` 像群里一样直接开工（`start_at_once`）；没有任务卡也就没有补充回执，后来的话排成下一轮（`reserve_submission` 的 `steer` 看 `placement.cardless`）。
 
 ## “你问”与“你答”块
 

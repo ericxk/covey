@@ -45,7 +45,7 @@ class AnswerParts:
             ctx, job.job_id, turn.status, turn.verified_delivery, delivery_text, key=key,
             file=saved_delivery_kind(turn.verified_delivery, turn.verified_outcome) == "file", top=top, tail=tail,
             head=head, bare=self.bare(), files=files, upload_status=status, chat_id=str(job.chat_id or ""),
-            log=self.runtime.log)
+            log=self.runtime.log, plain=row.plain)
         saved_send.keep(ctx.state_dir, job_key(job.message_id, job.job_id), outgoing, self.runtime.log)
         sent.delivered, self.answer_message = saved_send.send_saved(
             ctx, job, delivery_text, outgoing, send=self.send_text, artifacts=self.artifacts, log=self.runtime.log)
@@ -64,7 +64,8 @@ class AnswerParts:
         refused = last_failure()
         fallback = saved_send.plan(ctx, job.job_id, turn.status, turn.verified_delivery, delivery_text,
                                    key=f"{outgoing.key}-audit-file", file=True, top=outgoing.top, tail=tail, head=head,
-                                   bare=self.bare(), files=files, upload_status=status)
+                                   bare=self.bare(), files=files, upload_status=status,
+                                   plain=placement.plan(ctx.state_dir, job).row.plain)
         delivered, _ = saved_send.send_saved(ctx, job, delivery_text, fallback, send=self.send_text,
                                              artifacts=self.artifacts, log=self.runtime.log)
         if not delivered:

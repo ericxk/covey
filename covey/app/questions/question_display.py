@@ -465,11 +465,11 @@ class QuestionDisplay:
     def ask_block_for(ctx, record, log=None):
         """The "你问" block ({} without one) when ``record``'s standalone card goes to the chat's top level itself, a
         message of its own drawn as the top-level copy (``top_card``): the question of a quiet butler turn whose
-        card has not gone out (core/placement.py Row.quiet), so asking opens no thread and needs no copy
-        (``mirror``); None for any other question."""
+        card has not gone out (core/placement.py Row.quiet, ``aside``), so asking opens no thread and needs no copy
+        (``mirror``); None for any other question (a 直答话题's asks in its thread)."""
         key = str(record.get("job_key") or "")
         job = find_job_record(ctx.state_dir, key) if key else None
-        if not job or not placement.quiet(ctx.state_dir, job) or str(job.get("card_message_id") or "").startswith("om_"):
+        if not job or not placement.aside(ctx.state_dir, job) or str(job.get("card_message_id") or "").startswith("om_"):
             return None
         from covey.app.turns.answer_cards import asked
         try:

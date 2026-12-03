@@ -277,8 +277,10 @@ class PlacementTest(unittest.TestCase):
     def test_every_layout_and_role_has_a_cell(self):
         p = self.placement
         self.assertEqual(set(p.TABLE), {(layout, role) for layout in (p.AREA, p.TOPICS)
-                                        for role in (p.BUTLER_ROLE, p.TOPIC_ROLE, p.LEAD_ROLE, p.MEMBER_ROLE)})
-        # A project's thread is no Traits row's (core/placement.py plan reads its topic.json); the lead is (LEAD).
+                                        for role in (p.BUTLER_ROLE, p.TOPIC_ROLE, p.LEAD_ROLE, p.MEMBER_ROLE,
+                                                     p.ANSWER_ROLE)})
+        # A project's thread and a 直答话题 are no Traits row's (core/placement.py plan reads their topic.json); the lead is
+        # (LEAD).
         self.assertEqual(set(p.ROLES.values()), {p.BUTLER_ROLE, p.TOPIC_ROLE, p.LEAD_ROLE})
 
     def test_the_cells_the_call_sites_read(self):

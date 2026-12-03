@@ -446,7 +446,7 @@ class PlacementTest(Case):
 
     def test_every_layout_and_role_has_a_cell_and_the_two_new_ones_are_the_spec(self):
         p = placement
-        roles = (p.BUTLER_ROLE, p.TOPIC_ROLE, p.LEAD_ROLE, p.MEMBER_ROLE)
+        roles = (p.BUTLER_ROLE, p.TOPIC_ROLE, p.LEAD_ROLE, p.MEMBER_ROLE, p.ANSWER_ROLE)  # 直答话题: test_agent_command.
         self.assertEqual(set(p.TABLE), {(layout, role) for layout in (p.AREA, p.TOPICS) for role in roles})
         self.assertEqual(set(p.ROLES.values()), {p.BUTLER_ROLE, p.TOPIC_ROLE, p.LEAD_ROLE})  # A thread has no Traits row.
         lead, thread = p.TABLE[(p.AREA, p.LEAD_ROLE)], p.TABLE[(p.AREA, p.MEMBER_ROLE)]

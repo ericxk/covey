@@ -165,9 +165,10 @@ class Redelivery:
                 text = current["final_text"]
                 if current.get("delivery_ok") is not True:
                     # Where its first send puts it (app/turns/turn_delivery.py TurnDelivery._question_apart): at the top level
-                    # only for a quiet butler turn that sent no card, a long one as a file where it replies.
+                    # only for a quiet butler turn that sent no card (core/placement.py ``aside``), a long one as a file where
+                    # it replies.
                     replying = dataclasses.replace(ctx, reply_to_message_id=saved_job.reply_to_message_id)
-                    bare = not current.get("card_message_id") and placement.quiet(ctx.state_dir, current)
+                    bare = not current.get("card_message_id") and placement.aside(ctx.state_dir, current)
                     sent = saved_send.send_paused(
                         replying, dataclasses.replace(ctx, reply_to_message_id="") if bare else replying, saved_job,
                         text, paused_question_delivery_key(self.harness.spec.idempotency_prefix, current["key"],

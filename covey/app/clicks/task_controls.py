@@ -195,7 +195,8 @@ class TaskControls(Redelivery):
         """``record``'s card redrawn as its recovery card, else a new one. A quiet butler turn with no card yet
         (core/placement.py Row.quiet: 提问不开串) gets it at the top level, quoting nothing, with its
         你问 block (``TOP_CARD``), and the OnIt on the owner's message comes off (a resume puts it back,
-        ``requeue``). None for a 协作 ask's turn (core/turn_source.py own_delivery): nothing of it is in the chat; its
+        ``requeue``); a 直答话题's, which never has a card (core/placement.py ``aside`` False, ``cardless``), gets it in
+        its thread, its OnIt off the same way. None for a 协作 ask's turn (core/turn_source.py own_delivery): nothing of it is in the chat; its
         collaboration record settles it (app/collab/collab_flow.py)."""
         if not turn_source.behavior(record).own_delivery:
             self.runtime.log(f"no recovery card for the 协作 ask job=#{record.get('job_id')}")
@@ -204,7 +205,7 @@ class TaskControls(Redelivery):
         card = self.asked_card(ctx, record, recovery_card(record, state_dir=ctx.state_dir))
         if self.cards.replace_record_card(ctx, record, card):
             return True
-        top = not record.get("card_message_id") and placement.quiet(ctx.state_dir, record)
+        top = not record.get("card_message_id") and placement.aside(ctx.state_dir, record)
         if top:
             record = {**record, TOP_CARD: True}
             card = self.asked_card(ctx, record, recovery_card(record, state_dir=ctx.state_dir))
@@ -221,7 +222,7 @@ class TaskControls(Redelivery):
             remember_topic_message(ctx.state_dir, record["topic_id"], record["chat_id"], outgoing)
             upsert_job_record(ctx.state_dir, record["key"], card_id=card_id, card_message_id=outgoing,
                               **({TOP_CARD: True} if top else {}))
-        if top and placement.marked(ctx.state_dir, record):
+        if (top or placement.cardless(ctx.state_dir, record)) and placement.marked(ctx.state_dir, record):
             butler_reactions.finish(self.messenger, ctx.profile, _Marked(record), "", self.runtime.log)
         return bool(outgoing)
 

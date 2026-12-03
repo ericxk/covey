@@ -30,6 +30,7 @@ from covey.app.availability import watch as watch_availability
 from covey.app.card_lanes import CardLanes
 from covey.app.clicks.card_routing import INBOUND_DIR, CardRouting
 from covey.app.turns.job_dispatch import JobDispatch
+from covey.app.clicks.agent_command import AgentCommand
 from covey.app.butler.butler import Butler
 from covey.app.harnesses import Harness, components, enabled_names, models_first, retired_enabled
 from covey.app.turns.outbox import run as run_outbox
@@ -153,6 +154,8 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
             self.apps[name] = BridgeApp(harness, runtime=self.runtime, messenger=self.messenger, topics=self.topics)
         self.voice = self.topics.voice
         self.butler = Butler(self.topics)  # 管家 (docs/butler.md).
+        # 直答话题 (docs/usage.md): /agent at a chat's top level, and the messages in such a topic's thread.
+        self.agent_command = AgentCommand(self.runtime, self.topics, self.messenger, self.voice)
         self.owner = ''
         self.expected_app_id = ''
         self.pairing_file = None

@@ -116,6 +116,12 @@ class CardRouting:
                if hasattr(feature, 'handle_event')):
             inbound_ledger.note(ctx.state_dir, message_id, 'extension')
             return
+        agent = getattr(self, 'agent_command', None)
+        if agent is not None:
+            # 直答话题 (app/clicks/agent_command.py): /agent opens one past the butler; its thread's stop and /agent.
+            event = agent.take(ctx, event)
+            if event is None:
+                return
         if self.butler.handle_event(ctx, event, admitted.owner):
             return
         # Every other text is a task, a supplement or a group message.
