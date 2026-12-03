@@ -27,7 +27,7 @@
 | [同时做几件事](butler.md#同时做几件事) | `COVEY_BUTLER_TRACKS` | 管家在做一件事时，你的下一句可以并进去或另起一件，不用等 | `COVEY_BUTLER_TRACKS=0` |
 | [派发卡](#派发卡) | `COVEY_DISPATCH_CARD` | 管家把事转给已有话题后，你的提问下面挂一张实时刷新的卡 | `COVEY_DISPATCH_CARD=0` |
 | 派出的事转成专项 | `COVEY_PROJECT_UPGRADE`（不设是 `butler`；要专项和派发卡开着） | 管家派出去的话题要长期跟进时，能静默转成专项。说明见[专项 · 使用者概览](projects.md#使用者概览) | `COVEY_PROJECT_UPGRADE=off` |
-| [转成专项提醒](projects.md#转成专项提醒) | `COVEY_PROJECT_NUDGE`（要专项开着） | 普通话题在串里越做越大（上下文到 40 万 token、连续 2 轮每轮超过 20 分钟、或从写文档变成改代码建 MR 跑实验）时，话题串里出一张“转成专项？”卡，点「转成专项」才转；一个话题只提醒一次 | `COVEY_PROJECT_NUDGE=0` |
+| [转成专项提醒](projects.md#转成专项提醒) | `COVEY_PROJECT_NUDGE`（要专项开着） | 普通话题在串里越做越大（做了至少 2 轮且上下文到 55 万 token、连续 2 轮每轮超过 30 分钟、或从写文档变成几轮都在改代码建 MR 跑实验；只在用户在场的轮后看，叫醒轮和刚部署的轮不提）时，话题串里出一张“转成专项？”卡，点「转成专项」才转；一个话题只提醒一次 | `COVEY_PROJECT_NUDGE=0` |
 | [管家规则](#管家规则) | `COVEY_BUTLER_RULES` | 管家只快答和分派：几秒能答完的直接答，要查、要跑、要改的派给话题，只告诉你放到哪个 T 号 | `COVEY_BUTLER_RULES=0` |
 | [新话题带上最近话题的要点](#新话题带上最近话题的要点) | `COVEY_WORKSPACE_GISTS`（不设是 3；话题要点要整理专项开着才有） | 新话题第一轮的规则多一块同工作区最近 3 个话题的要点；设置卡「能做什么」有这一行 | `COVEY_WORKSPACE_GISTS=0` |
 | [飞书 SDK 收消息、写卡片](#飞书-sdk-与直连) | `COVEY_EVENT_TRANSPORT=sdk`、`COVEY_CARD_TRANSPORT=sdk`（`./install` 写；服务的 Python 里没有飞书 SDK 时安装器先用 pip 装 `lark-oapi`，装不上就不写，照旧走 lark-cli，最后几行会说） | `bridge.log` 有 `event-websocket`；收下的消息和点击处理完之前记在状态目录的 `event-spool/`，重启、部署时还没处理的下次启动补处理 | 两个都设成 `cli` |
@@ -639,7 +639,7 @@ covey device job stop gpu1 job-0123456789                      # 停整个进程
 | `COVEY_WEB_SELFHOST_PUBLIC_PORT` | `service/web_selfhost.py`（`public_port_of`） | 18443：公网 HTTPS 端口（1 到 65535，其他值按默认），要在防火墙和安全组放行 | 否 |
 | `COVEY_WEB_SELFHOST_BIND` | `service/web_selfhost.py`（`bind_of`） | `0.0.0.0`：公网 HTTPS 监听的地址（IP；只在 IPv6 上听写 `::`；写不成 IP 按默认） | 否 |
 | `COVEY_WEB_SELFHOST_TLS_CERT`、`COVEY_WEB_SELFHOST_TLS_KEY` | `service/web_selfhost.py`（`own_tls`、`spec`） | 空：用网页进程生成的自签证书（`<数据根>/web/tls/`）。两个都写绝对路径（PEM 证书链和私钥）才用自己的证书，只给一个按没给；私钥权限要 600，体检只看权限、不读内容 | 否 |
-| `COVEY_PROJECT_NUDGE` | `app/project/topic_promote.py`（`enabled`：`TopicPromote.after_turn`，`app/turns/detached.py` 的 `after_job` 在一轮结束后调；要 `COVEY_PROJECTS` 开着） | 开（不设）：普通话题一轮结束后满足任一条（这一轮上下文到 40 万 token；最近 2 轮每轮超过 20 分钟；话题起点是看资料、写文档，用户这一轮在串里要改代码、建 MR、部署或跑实验）且没提醒过，在话题串里发一张“转成专项？”卡（一个话题只提醒一次，点不点都不再提）；点「转成专项」把话题收进新专项（同整理专项的建专项），点「不管了」只收卡。`0`、`off`、`false`、`no`：不检查、不发卡。见[专项 · 转成专项提醒](projects.md#转成专项提醒) | 否 |
+| `COVEY_PROJECT_NUDGE` | `app/project/topic_promote.py`（`enabled`：`TopicPromote.after_turn`，`app/turns/detached.py` 的 `after_job` 在一轮结束后调；要 `COVEY_PROJECTS` 开着） | 开（不设）：普通话题一轮用户在场的轮（不是叫醒轮、周期任务、协作，检查点没写已部署）结束后满足任一条（话题做了至少 2 轮且这一轮上下文到 55 万 token；最近 2 轮每轮超过 30 分钟；话题起点是调研、写文档而不是修问题，用户自己有 2 轮在串里要改代码、建 MR 或跑实验）且没提醒过，在话题串里发一张“转成专项？”卡（一个话题只提醒一次，点不点都不再提）；点「转成专项」把话题收进新专项（同整理专项的建专项），点「不管了」只收卡。`0`、`off`、`false`、`no`：不检查、不发卡。见[专项 · 转成专项提醒](projects.md#转成专项提醒) | 否 |
 | `COVEY_PROJECT_TIDY` | `core/project_proposals.py`、`app/project/project_tidy.py`、`app/turns/runs.py`、`core/butler.py`、`core/butler_tool_specs.py`、`app/web/web_sync.py`、`app/butler/butler_panel.py` | 空或 `suggest`：只提议（能归进已有专项的直接归，新建要用户点）；`auto`：新建也直接做；`off`、`0` 或别的值，以及专项关着：关。见[整理专项](#整理专项) | 否 |
 | `COVEY_PROJECT_TIDY_MODEL` | `core/project_proposals.py`（`model`）、`app/project/project_sorter.py`（`ask`） | 空：辅助模型是 Claude Code、设置里又没有模型时，后台活（分流、整理专项、补话题要点、记忆自己长）用 Claude Code 自己的默认模型；写了就用这个模型别名或 id（不带预算）；写错按空 | 否 |
 | `COVEY_PROJECT_TIDY_DAYS` | `core/project_proposals.py`（`number`） | 7：整理看最近几天有过一轮的话题（专项里的话题不论多久都看） | 否 |

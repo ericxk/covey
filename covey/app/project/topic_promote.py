@@ -4,9 +4,14 @@ offered, once, a card there that turns it into a project with one click; nothing
 What the owner says in a topic's thread never reaches the butler, so a topic that started as a document and went on to code,
 merge requests and experiments in its thread grew until it stalled (T1187's report: "在话题串里直接来回，轮数再多也不会转").
 After each turn of an ordinary topic (``after_turn``, app/turns/detached.py after_job, the Bridge's side) any one of these
-offers the card (``reason``): the turn's context at CONTEXT_TOKENS or more; the last LONG_TURNS turns each over LONG_SECONDS;
-the topic started as reading or writing (RESEARCH) and the owner's words of this turn ask for heavy work (HEAVY).
+offers the card (``reason``): the turn's context at CONTEXT_TOKENS or more in a topic that went on (GROWN_TURNS); the last
+LONG_TURNS turns each over LONG_SECONDS; the topic started as reading or writing (RESEARCH, not a fix: FIX) and the owner's
+own words asked for heavy work (HEAVY) in HEAVY_TURNS of its turns, this one among them.
 
+- **Only where the owner is** (``present``): never after a turn the Bridge woke (a revisit, its retries) or one the owner did
+  not start (周期任务, 协作, a lead's); only the owner's own words count for HEAVY (not the butler's, a wake's or an answer's).
+- **Not at a delivery**: a turn whose checkpoint says it deployed (``delivery.deployed``) ends a line of work; the next turn
+  is looked at again (``shipped``).
 - **Once**: the offer is written into the topic's flags (core/project_proposals.py ``change_topic``, key FLAG) before the card
   is sent, outside the lock (rule 1); a card that did not go out is not sent again, and a topic offered once, clicked or not,
   is never offered again.
@@ -26,6 +31,8 @@ from covey.app.project import project_loop
 from covey.app.project.tidy_words import TopicWords
 from covey.cards import topic_promote as cards
 from covey.core import butler, collab, projects, topic_gist, turn_source
+from covey.core import revisits
+from covey.core.checkpoint import read_checkpoint
 from covey.core import project_proposals as proposals
 from covey.core.jobs import find_job_record, never_started, topic_job_records
 from covey.core.metrics import run_seconds
@@ -37,15 +44,24 @@ from covey.core.topics import load_topic, topic_label, topic_title
 
 ENV = "COVEY_PROJECT_NUDGE"  # On unset (0/off: off); only with 专项 on.
 FLAG = "promote"  # The topic's flags (core/project_proposals.py topic_flags): {at, why, message_id, decided, decided_at, project}.
-CONTEXT_TOKENS = 400_000
-LONG_SECONDS = 20 * 60
+CONTEXT_TOKENS = 550_000  # At 400 000 about a third of ordinary topics had the card, most of them one big fix.
+GROWN_TURNS = 2  # The context counts once the topic went on: this many turns the owner was there for.
+LONG_SECONDS = 30 * 60  # At 20 minutes two long turns in a row were a usual fix's, not a topic grown big.
 LONG_TURNS = 2
 INBOUND = "inbound-messages"
-# Where a topic started: reading, looking into or writing something, not changing it.
-RESEARCH = re.compile(r"调研|文档|[Ww]iki|WIKI|报告|总结|梳理|排查|分析|解读|对比|评估|方案|review|Review|看看|了解|写一?份|出一?份")
-# What the owner asks of it now: changing code, a merge request, a deploy, an experiment.
-HEAVY = re.compile(r"改代码|写代码|开发|实现|重构|建\s*MR|提\s*MR|开\s*MR|合入|合进主干|合主干|revert|回滚|部署|上线|发版|跑实验|做实验|"
+# Where a topic started: reading, studying or writing something, not changing it (not 看看, 了解: any request says them).
+RESEARCH = re.compile(r"调研|文档|[Ww]iki|WIKI|报告|总结|梳理|分析|解读|对比|评估|方案|review|Review|写一?份|出一?份")
+# A start about something broken: its fix, merge request and deploy are that same work, not a change of kind.
+FIX = re.compile(r"排查|修复|修一?下|修好|修掉|[Bb]ug|BUG|报错|故障|不生效|没生效|失效|异常|挂了|崩了|不work", re.IGNORECASE)
+# What the owner asks of it later: changing code, a merge request, an experiment. Not merging or deploying alone: what a
+# reading topic wrote is merged and deployed as it is (T1244's 合入、上线 was the end of its own fix).
+HEAVY = re.compile(r"改代码|写代码|开发(?!机)|实现(?!原理|细节|逻辑)|重构|建\s*MR|提\s*MR|开\s*MR|revert|回滚|跑实验|做实验|"
                    r"rollout|训练|跑评测|跑\s*[Bb]ench", re.IGNORECASE)
+HEAVY_TURNS = 2  # The owner's turns, after the first, that asked for heavy work: one ask is a step, two a new line of work.
+# The turns the owner is there for: his own messages, his answers, his requests the butler handed on.
+PRESENT = frozenset({turn_source.LEGACY, turn_source.OWNER, turn_source.ANSWER, turn_source.RELAY})
+OWN = frozenset({turn_source.LEGACY, turn_source.OWNER})  # His own words, as he wrote them in the thread.
+BRIDGE_WORDS = "[Bridge "  # Words the Bridge wrote (a wake, a note), not his.
 
 
 def enabled(environ=None) -> bool:
@@ -61,24 +77,64 @@ def ran(records) -> list:
 
 def heavy_now(start, words) -> bool:
     """Whether a topic that started as ``start`` (its title and first task) is asked for heavy work in ``words`` now: the
-    start reads or writes (RESEARCH) and asks for no heavy work itself, the words do (HEAVY)."""
+    start reads or writes (RESEARCH), is no fix (FIX) and asks for no heavy work itself, the words do (HEAVY)."""
     start, words = str(start or ""), str(words or "")
-    return bool(RESEARCH.search(start)) and not HEAVY.search(start) and bool(HEAVY.search(words))
+    return (bool(RESEARCH.search(start)) and not FIX.search(start) and not HEAVY.search(start)
+            and bool(HEAVY.search(words)))
+
+
+def woken(records, record) -> bool:
+    """Whether ``record``'s turn is one the Bridge woke (a revisit's, app/panels/revisits.py) or a retry of one."""
+    by_key = {str(row[name]): row for row in records for name in ("key", "message_id") if row.get(name)}
+    current = record
+    for _ in range(8):  # An automatic retry's ``retry_of`` is the key of the turn it retries.
+        if revisits.is_revisit(current.get("message_id")):
+            return True
+        current = by_key.get(str(current.get("retry_of") or ""))
+        if current is None:
+            return False
+    return False
+
+
+def present(records, record) -> bool:
+    """Whether the owner was there for ``record``'s turn: his message, answer or handed-on request, not a wake."""
+    return turn_source.kind(record) in PRESENT and not woken(records, record)
+
+
+def own_words(records, record) -> str:
+    """The owner's own words of ``record``'s turn, '' for a turn whose words are not his."""
+    words = str(record.get("user_text") or "")
+    if turn_source.kind(record) not in OWN or woken(records, record) or words.lstrip().startswith(BRIDGE_WORDS):
+        return ""
+    return words
+
+
+def shipped(record) -> bool:
+    """Whether ``record``'s turn says it deployed (its checkpoint's ``delivery.deployed``): a line of work ended there."""
+    path = str(record.get("checkpoint_path") or "")
+    delivery = read_checkpoint(Path(path)).get("delivery") if path else None
+    return isinstance(delivery, dict) and bool(str(delivery.get("deployed") or "").strip())
 
 
 def reason(records, record, start) -> str:
     """Why the topic of ``record`` (its turn that just ended; ``records`` the topic's, ``start`` its title and first task) is
-    offered the card, '' when it is not."""
-    tokens = record.get("context_tokens")
-    if isinstance(tokens, (int, float)) and tokens >= CONTEXT_TOKENS:
-        return f"上下文已到 {round(tokens / 10000)} 万 token"
+    offered the card, '' when it is not: never after a turn the owner was not there for or one that deployed."""
+    if not present(records, record) or shipped(record):
+        return ""
     done = ran(records)
+    tokens = record.get("context_tokens")
+    if (isinstance(tokens, (int, float)) and tokens >= CONTEXT_TOKENS
+            and sum(1 for row in done if present(records, row)) >= GROWN_TURNS):
+        return f"上下文已到 {round(tokens / 10000)} 万 token"
     last = done[-LONG_TURNS:]
     seconds = [run_seconds(row.get("timings")) for row in last]
     if len(last) == LONG_TURNS and all(isinstance(value, (int, float)) and value > LONG_SECONDS for value in seconds):
         return f"连续 {LONG_TURNS} 轮每轮都超过 {LONG_SECONDS // 60} 分钟"
-    if turn_source.kind(record) in (turn_source.LEGACY, turn_source.OWNER) and heavy_now(start, record.get("user_text")):
-        return "起初是看资料、写文档，现在要改代码、建 MR 或跑实验"
+    if heavy_now(start, own_words(records, record)):
+        first = done[0] if done else record
+        asks = [row for row in done if row is not first and heavy_now(start, own_words(records, row))]
+        if len(asks) >= HEAVY_TURNS:
+            return "起初是看资料、写文档，后来几轮都在要改代码、建 MR 或跑实验"
     return ""
 
 
