@@ -708,7 +708,7 @@ class HarnessSwitchTests(UnifiedCase):
         return pairs
 
     def test_an_older_cards_workspace_on_a_device_is_refused_for_a_topic_here(self):
-        """主人 D2Y4T: a topic of this machine is never moved onto a device, whatever an older card offers."""
+        """用户 D2Y4T: a topic of this machine is never moved onto a device, whatever an older card offers."""
         (name, value), _ = self.device_workspaces()
         form, path, _ = self.open_legacy()
         self.click(form, hs.WORKSPACE, name)

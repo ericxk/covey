@@ -33,7 +33,7 @@ tail -n 100 "$STATE_DIR/bridge.log"
 | `./install` 等第一个回答等了 10 分钟（不算安装失败） | 最后一行说停在哪一步：没收到消息看[扫码后机器人没反应](#扫码后机器人没反应)，收到了没回答看[发消息后没有反应](#发消息后没有反应) |
 | 以前好好的，现在发消息没反应 | [发消息后没有反应](#发消息后没有反应) |
 | 机器重启后机器人没回来，或服务起不来 | [服务没有起来](#服务没有起来) |
-| 私聊收到“⚠️ 机器人没起来”“服务管理器…启动不了机器人”或“…收不到飞书消息了” | 前两种看[服务没有起来](#服务没有起来)，后一种看[发消息后没有反应](#发消息后没有反应)；这些消息是 Manager 发的，见[机器人停了会告诉主人](operations.md#机器人停了会告诉主人) |
+| 私聊收到“⚠️ 机器人没起来”“服务管理器…启动不了机器人”或“…收不到飞书消息了” | 前两种看[服务没有起来](#服务没有起来)，后一种看[发消息后没有反应](#发消息后没有反应)；这些消息是 Manager 发的，见[机器人停了会告诉用户](operations.md#机器人停了会告诉用户) |
 | 点卡片按钮没反应 | [点按钮没有反应](#点按钮没有反应) |
 | 启动卡上没有某个 Harness 或模型 | [启动卡里缺少某个 Harness 的模型](#启动卡里缺少某个-harness-的模型) |
 | 模型调不通、报权限或限流 | [模型调用报权限错误](#模型调用报权限错误) |
@@ -58,14 +58,14 @@ tail -n 100 "$STATE_DIR/bridge.log"
 
 - 安装器说“在等你扫完手机第 N 步”：扫完后订阅约半分钟内生效，在那之前机器人收不到消息；也可以重新运行 `./install` 确认。
 - `bridge.log` 最近一次启动后要有 `ready event_key=im.message.receive_v1` 和 `ready event_key=card.action.trigger` 两行。没有：飞书应用的事件订阅、卡片回调或版本发布没做完，私聊里会有「飞书应用待补」卡（见[飞书应用缺权限或菜单](#飞书应用缺权限或菜单)），或重新运行 `./install`。
-- 有这两行但发消息还是没反应：看下一节。扫码的人就是主人，用别的账号发的消息机器人不处理。
+- 有这两行但发消息还是没反应：看下一节。扫码的人就是用户，用别的账号发的消息机器人不处理。
 
 ## 发消息后没有反应
 
 | 先看什么 | 怎么修 |
 | --- | --- |
 | `bridge.log` 最近一次启动后有没有 `ready event_key=im.message.receive_v1` | 没有：看 `consumer exited rc=` 和 doctor 的事件消费者一段；查应用的订阅、权限、发布是否都在同一个应用上 |
-| `bridge.log` 有没有这条消息的 `ignored message … reason=…` | 有：消息被准入挡下。`not_owner` 是发消息的人不是主人（机器人只服务一个人，同事要自己部署；私聊的对方每天第一次会收到一句说明，日志 `stranger told … sent=yes`）；群里 `not_mentioned` 是没有 @ 机器人；`group_inactive` 是这个群没对群成员开放：你没在群里 @ 过机器人、群成员里也没有你（或读不到群成员，10 分钟内不再查），是外部群，或以前在群聊卡上停用过，见[在群里用](usage.md#在群里用) |
+| `bridge.log` 有没有这条消息的 `ignored message … reason=…` | 有：消息被准入挡下。`not_owner` 是发消息的人不是用户（机器人只服务一个人，同事要自己部署；私聊的对方每天第一次会收到一句说明，日志 `stranger told … sent=yes`）；群里 `not_mentioned` 是没有 @ 机器人；`group_inactive` 是这个群没对群成员开放：你没在群里 @ 过机器人、群成员里也没有你（或读不到群成员，10 分钟内不再查），是外部群，或以前在群聊卡上停用过，见[在群里用](usage.md#在群里用) |
 | 有 `timing flow=message` 却没看到卡 | 看同一行的 `outcome` 和后面的 `feishu call … result=`：飞书拒收时有错误码 |
 | `timing flow=message` 过了很久才出现，同一行 `phases` 里 `route:` 几百秒 | 处理消息的线程在等锁，多半是别的线程在 NAS 上挂住的读里攥着它（`py-spy dump --nonblocking --pid <Bridge pid>` 看现场，`/proc/<pid>/task/*/stat` 里 D 状态的线程就是）；后面的消息在队里等着。开着 `COVEY_EVENT_TRANSPORT=sdk` 时，这期间停止或重启也不丢：停时日志记 `event spool: N events … kept for the next start`，下次启动记 `event spool: what the last run took in and did not handle goes first`，见[收下就落盘](architecture.md#事件长连接走-sdk默认关) |
 | 在话题里发消息没有新任务 | 话题里有待答问题或没送达的结果时，消息按回答处理或被拦下，见[回答模型的问题](usage.md#回答模型的问题) |
@@ -83,8 +83,8 @@ tail -n 100 "$STATE_DIR/bridge.log"
 | `<root>/errors/<id>.json` | `state has a live unmanaged PID; stop/adopt its owner explicitly` | 有不归 Manager 管的进程占着状态目录。找到并停掉它，不要只删 `bridge.pid` |
 | `launch` 的输出 | `another managed bridge already owns this profile` | 另一个状态目录用同一 profile 注册并在运行。先停掉它，或换 profile |
 | `launch` 的输出 | `only explicit non-secret ...` / `only non-secret proxy URLs ...` | 终端里有值含换行的变量或带凭据的代理，见[服务清单里的环境变量](configuration.md#服务清单里的环境变量) |
-| `bridge.log` | `owner is not verified; ...` / `pairing record is expired or belongs to another application` | 主人未确定，或配对口令过期、不属于此应用。按[启动机器人](manual-install.md#启动机器人)绑定或重新生成口令 |
-| `bridge.log` | `explicit owner conflicts with the existing bot binding` | `--owner` 与 `bot-identity.json` 里已绑定的主人不同 |
+| `bridge.log` | `owner is not verified; ...` / `pairing record is expired or belongs to another application` | 用户未确定，或配对口令过期、不属于此应用。按[启动机器人](manual-install.md#启动机器人)绑定或重新生成口令 |
+| `bridge.log` | `explicit owner conflicts with the existing bot binding` | `--owner` 与 `bot-identity.json` 里已绑定的用户不同 |
 | `bridge.log` | `state belongs to another Feishu application; ...` / `profile application identity does not match --app-id` | 状态目录属于别的应用（每个应用用自己的状态目录），或 profile 和 `--app-id` 不是同一个应用 |
 
 机器重启后服务没回来：开机自启要单独安装，见[开机恢复](operations.md#开机恢复)。
@@ -102,7 +102,7 @@ tail -n 100 "$STATE_DIR/bridge.log"
 | `handled` | Bridge 已处理。操作被拒绝时，话题里有一条“…未完成：原因”的回复 |
 | `forwarded` | 任务进程还活着，点击整条转给它；去 `runs/<任务键>/runner.log` 找任务进程写的同样一行 |
 | `workspace_manager`、`launch_option`、`directory` | 工作区管理卡、启动卡选项和目录选择，交给各自的后台队列处理 |
-| `not_owner` | 点击者不是机器人绑定的主人，不处理也不回复 |
+| `not_owner` | 点击者不是机器人绑定的用户，不处理也不回复 |
 | `stale_route` | 卡片对应的 Harness 或话题绑定版本已过期，回复“此卡片已过期，请使用本话题最新的任务卡。” |
 | `retired_harness` | 话题绑定的 Harness 已下架，回复下架提示，不执行，见[已下线的功能与旧配置](legacy.md) |
 | `retired_topic` | 话题已冻结（旧版的前台话题），回复一句提示，什么都不做 |
@@ -167,10 +167,10 @@ tail -n 100 "$STATE_DIR/bridge.log"
 | 日志 | 含义 |
 | --- | --- |
 | `proxy took in`、`proxy submitted` | 收进新消息、提交了代答任务 |
-| `proxy skipped batch=…: the owner replied` | 主人已经亲自回了，不跑任务 |
+| `proxy skipped batch=…: the owner replied` | 用户已经亲自回了，不跑任务 |
 | `proxy held batch=… job=#…: <原因>` | 关闭、暂停、过时，这批不发 |
 | `proxy overtaken batch=…`、`proxy stop job=#N batch=…` | 对方的新消息顶掉了在跑的一轮；`proxy batch=… job=#N runs on: …` 是没顶掉的原因 |
-| `proxy passed over batch=… job=#N: the later turn #M …` | 主人在话题里更新的一轮代替了这条回复 |
+| `proxy passed over batch=… job=#N: the later turn #M …` | 用户在话题里更新的一轮代替了这条回复 |
 | `proxy reply check batch=… job=#N hits=… mode=count; sent as before` | 发前检查命中（本机路径、内部编号、像密钥的字符串、没填的占位符），只记、照常发；`mode=hold; held` 是拦下了，话题里有卡。计数在 `<state>/proxy/reply-checks.json` |
 | `proxy send batch=… ok= type= submitted= message_id=`（发送器写的，在扩展里） | 一次发送；`type` 是发送工具的错误类型，`note=` 是已发出但回读没完成 |
 | `proxy batch=… waits: the send tool's login is under way` | 发送工具正在扫码登录 |
@@ -243,7 +243,7 @@ python3 -B scripts/bridge_timing.py --state "$STATE_DIR" --since 19:30   # 可�
 | --- | --- | --- |
 | `flow=message outcome=launch_card` | 新消息 → 启动卡 | `access` 谁被服务、`dedup` 去重、`route` 话题、`enrich`（`detail=fetched`、`parent=fetched` 读了消息详情、被引用的消息；`parent=saved` 用的是话题第一次读到后存下的那份）、`command` 待送达的结果和问题、`records`、`reserve`、`build`、`card_create`、`msg_reply`、`saved` |
 | `flow=message outcome=queued_card` | 话题里追发 → 排队卡 | 同上，之后 `ack_query` 查本话题等回答的任务（有则 `ack_upsert`）、`alias` 卡片别名、`state_write` 写任务记录、`recorded`、`queued` |
-| `flow=menu outcome=<event_key>` | 点机器人菜单 | `dedup`、`chat`（找到主人私聊），之后是那张卡的调用 |
+| `flow=menu outcome=<event_key>` | 点机器人菜单 | `dedup`、`chat`（找到用户私聊），之后是那张卡的调用 |
 | `flow=click kind=bridge_launch_submit` | 开始任务 | `lane` 排到本话题的点击后台线程、`checked`、`bound`、`ack` 点击处理完；之后同时进行：`beside` 之后的 `card_put` 是回执，`followup` 之后是任务卡 |
 | `flow=click outcome=forwarded` | 任务进程还活着时点任务卡（停止、补充等） | `forward` 写进任务进程的收件箱；`runner.log` 里同一 `event` 的 `flow=click … runner=#N` 是任务进程处理它，`inbox_ms` 是在收件箱等了多久 |
 | `flow=job_start job=#N` | 调度器取到任务 → 任务进程启动 | `queued_ms` 排队、`check` 后端检查（Claude 是 `claude auth status`，1–2 秒；5 分钟内通过过就沿用）、`spawned` |

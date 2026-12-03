@@ -90,7 +90,7 @@ export function siteOf(loc: { origin: string; pathname: string }): string {
   return `${loc.origin}${m ? m[0] : ''}`;
 }
 
-/** 登录身份的哈希：/api/me 的 id 和名字（自托管只有一位主人，id 是常量，名字是空） */
+/** 登录身份的哈希：/api/me 的 id 和名字（自托管只有一位用户，id 是常量，名字是空） */
 export const whoOf = (me: { id?: string | null; name?: string | null }): string => hash(`${me.id ?? ''}\u0000${me.name ?? ''}`);
 
 export const keyOf = (site: string, who: string): string => `${SNAP_PREFIX}${hash(`${site}\u0000${who}`)}`;

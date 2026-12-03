@@ -65,7 +65,7 @@ ITEM_ID = re.compile(r"c([1-9][0-9]{0,3})")
 GAP_ID = re.compile(r"g[0-9a-f]{6}")
 GAP_KIND = collab.RECEIPT_GAP
 # The owner's word an item turned ``dropped`` names in its ``evidence`` (W2-C): his message in the project (msg:<id>, the
-# pack's 主人在专项里说过的话) or a question he answered himself (ask:<token>, the line the Bridge puts after his answer; the
+# pack's 用户在专项里说过的话) or a question he answered himself (ask:<token>, the line the Bridge puts after his answer; the
 # pause card's 收尾 too, app/project/project_loop.py pause_receipt). The lead's tool checks each (app/project/project_tools.py dropped_bases).
 BASIS = re.compile(r"(?<![0-9A-Za-z_])((?:msg|ask):[0-9A-Za-z_\-]{4,128})")
 NO_BASIS = ("{item} 标 dropped 要带用户的依据：evidence 写 msg:<消息 id>（用户在专项里说的话，状态包“用户在专项里说过的话”里的）"

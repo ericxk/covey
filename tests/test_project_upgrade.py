@@ -522,7 +522,7 @@ class DirectTest(UpCase):
         self.assertIn("已开专项「迁移订单库」", answer["text"])
 
     def test_a_project_on_a_devices_workspace_is_refused_and_an_older_ones_pack_says_to_use_the_device_from_the_home(self):
-        # 主人 D2Y4T: no project (no topic) opens on a device's workspace any more; one opened there before keeps its lead here,
+        # 用户 D2Y4T: no project (no topic) opens on a device's workspace any more; one opened there before keeps its lead here,
         # and its pack says its new topics start in the home and use the device with covey device.
         (self.root / "devices.json").write_text(json.dumps({"schema": 1, "control_dir": "/dev/shm/covey-ssh-proj", "devices": {
             "gpu1": {"title": "GPU 1", "ssh": {"host": "gpu1.example"}}}}))

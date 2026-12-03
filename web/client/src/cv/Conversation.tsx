@@ -69,7 +69,7 @@ export const Conversation: React.FC<{
   extra?: React.ReactNode;
   /** 话题页：输入框下沿的配置栏（换配置，v20） */
   config?: React.ReactNode;
-  /** 主人自己往下滚（true）或滚回顶上（false）：话题页拿它收起、展开总览。程序滚动（打开时定位、新内容贴底）不算 */
+  /** 用户自己往下滚（true）或滚回顶上（false）：话题页拿它收起、展开总览。程序滚动（打开时定位、新内容贴底）不算 */
   onUserScroll?: (down: boolean) => void;
   /** 大厅：输入框可以切到“开新话题” */
   launch?: LaunchBox | null;

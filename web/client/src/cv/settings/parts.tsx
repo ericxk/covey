@@ -144,7 +144,7 @@ export const ASSIST_LAYOUT: string[][] = [['assist', 'a_provider', 'a_model', 'a
 /** 生效时机（T970）：一组设置下面一行灰字，前面一个小钟；Covey 推了 when 才有（settingsSearch.whenLine 拼这一句） */
 export const Eff: React.FC<{ text: string }> = ({ text }) => (text ? <p className="st-eff"><Clock aria-hidden="true" />{text}</p> : null);
 
-/* ---------- A 版（T970，主人在三版样张里选的：像 Linear、ChatGPT、Open WebUI）：段名在卡片外，卡片里一行一项，
+/* ---------- A 版（T970，用户在三版样张里选的：像 Linear、ChatGPT、Open WebUI）：段名在卡片外，卡片里一行一项，
  * 名字、说明、生效时机在左，控件在右；“谁用哪个模型”一行一颗按钮，点开弹层里是原来的联动格子 ---------- */
 
 /** 卡片里的一行（T1001，借 Magpie）：名字在左、控件在右；说明不挂在行上，放进名字的悬停提示（hint）；生效时机只在保存后的回执

@@ -98,7 +98,7 @@ export function usePinTopic(): (t: SnapshotTopic, pinned: boolean, row?: Element
   return (t: SnapshotTopic, pinned: boolean, row: Element | null = null) => pinOp(qc, t, pinned, undefined, row);
 }
 
-/** 图钉按钮（开关）：已置顶是强调色的实心图钉，没置顶是空心的；不用划掉的图钉（T1173 主人反馈：钉上以后行尾露出划掉的图钉，
+/** 图钉按钮（开关）：已置顶是强调色的实心图钉，没置顶是空心的；不用划掉的图钉（T1173 用户反馈：钉上以后行尾露出划掉的图钉，
  *  看着像“没钉”，看不出哪些钉了）。label：页头那种带字的，写“已置顶”或“置顶”。className 给位置（侧栏行尾 a-pinb、页头 btn sm） */
 export const PinButton: React.FC<{ t: SnapshotTopic; className?: string; label?: boolean }> = ({ t, className, label }) => {
   usePinIntents();

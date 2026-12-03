@@ -59,7 +59,7 @@ export function useConvRoute({ room, topicKey, mode, butler, topic, answering, s
   // 负责人对话（专项页的对话页签、席位台选中的负责人）交给谁是定的：就是 room.lead 这位，不再去成员栏里找（T1122：做完的专项不在成员栏，
   // 找不到时当成大厅没点人，话交给了管家）
   const fixedLead: string = room?.lead?.key ?? '';
-  /** 点到的人（按第一次插入的先后；刷新后从草稿读回时按正文顺序）、主人选的汇总方、引用 */
+  /** 点到的人（按第一次插入的先后；刷新后从草稿读回时按正文顺序）、用户选的汇总方、引用 */
   const [picks, setPicks] = useState<string[]>(() => participants([], getDraft(topicKey)));
   const [chosen, setChosen] = useState<string | null>(null);
   const [quote, setQuote] = useState<QuoteRef | null>(null);

@@ -215,7 +215,7 @@ class AsksTest(unittest.TestCase):
         return view, overview_card(view, self.now)
 
     def test_the_ledger_is_what_every_card_counts(self):
-        """等主人的账 (app/panels/owner_ledger.py): the 看板, 手上的事 and the web page count from it, each thing once with its card."""
+        """等用户的账 (app/panels/owner_ledger.py): the 看板, 手上的事 and the web page count from it, each thing once with its card."""
         from covey.app.panels import owner_ledger
         from covey.app.web.web_collect import Collector
         from covey.core import projects

@@ -1,4 +1,4 @@
-"""等主人的账 (docs/architecture.md 等主人的账): what waits for the owner in a chat, one entry a thing with the card it is
+"""等用户的账 (docs/architecture.md 等用户的账): what waits for the owner in a chat, one entry a thing with the card it is
 opened on, and the record of the Bridge's 对账 (app/panels/owner_ledger.py): when it last looked, what it counted, and the cards
 it found missing from the chat and sent again.
 

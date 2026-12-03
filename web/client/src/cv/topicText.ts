@@ -1,10 +1,10 @@
-/* 话题页（样张 A）用的纯函数：把轮次分成“你问 → 结论”，取结论第一段、第一句，概括主人那句话。 */
+/* 话题页（样张 A）用的纯函数：把轮次分成“你问 → 结论”，取结论第一段、第一句，概括用户那句话。 */
 import type { SnapshotTopic, TopicProgress, TurnAnswer, TurnFailure, TurnView } from '@shared/api.interface';
 import { isRunningTone, toneOf, toneWord, type ToneKey } from './lib';
 import { waitText } from './format';
 import { STOPPING_WORD } from './opWords';
 
-/** 一轮：主人的几句话 + Covey 的回答（还没回答时 agent 为 null）；event 行单独成一组 */
+/** 一轮：用户的几句话 + Covey 的回答（还没回答时 agent 为 null）；event 行单独成一组 */
 export interface Round {
   /** 第几轮（含网页上没载入的更早轮次） */
   n: number;
@@ -19,7 +19,7 @@ export function groupRounds(turns: TurnView[], totalRounds: number): Round[] {
   const out: Round[] = [];
   let owner: TurnView[] = [];
   for (const t of turns) {
-    // v19：主人编辑的那一行已经并进原消息那一行（Covey 给原消息改后的全文），不再单画
+    // v19：用户编辑的那一行已经并进原消息那一行（Covey 给原消息改后的全文），不再单画
     if (t.role === 'owner') {
       if (!t.merged) owner.push(t);
     }
@@ -86,10 +86,10 @@ export function saidLabel(t: TurnView, answer: boolean): string {
 }
 
 const ANSWER_HEAD = '用户补充回答：';
-/** 旧数据：主人回答问题卡那一轮的正文（没有 answers 字段时） */
+/** 旧数据：用户回答问题卡那一轮的正文（没有 answers 字段时） */
 export const isAnswerBody = (body: string): boolean => (body || '').trimStart().startsWith(ANSWER_HEAD) || (body || '').trimStart().startsWith('用户对当前提问的反馈');
 
-/** 这一轮的回答（问题 → 选择）：先看 agent 轮，再看主人那几句 */
+/** 这一轮的回答（问题 → 选择）：先看 agent 轮，再看用户那几句 */
 function roundAnswers(r: Round): TurnAnswer[] | null {
   if (r.agent?.answers?.length) return r.agent.answers;
   for (const o of r.owner) if (o.answers?.length) return o.answers;
@@ -97,7 +97,7 @@ function roundAnswers(r: Round): TurnAnswer[] | null {
 }
 
 const SKIP: readonly string[] = ['没答', '跳过', '不回答', ''];
-/** 左边“你”那一格：主人那句话的一行摘要 */
+/** 左边“你”那一格：用户那句话的一行摘要 */
 /** 左边“你”那一格摘要的是哪一句：有回答问题卡的那句就是它，否则是最后一句（v7 说话人跟着这一句走） */
 function summaryTurn(r: Round): TurnView | undefined {
   return r.owner.find((o: TurnView) => !!o.answers?.length || isAnswerBody(o.body)) ?? r.owner[r.owner.length - 1];

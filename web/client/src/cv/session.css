@@ -1,4 +1,4 @@
-/* 会话体检（SessionChip.tsx，主人选的样张 A）：头部和「成员」同款胶囊，圆环 + 用了多少；点开一行一项。
+/* 会话体检（SessionChip.tsx，用户选的样张 A）：头部和「成员」同款胶囊，圆环 + 用了多少；点开一行一项。
  * 颜色只表示状态（docs/ui.md 2.2）：灰是离线还远，品牌靛是过了七成或下一轮要压缩、新开（加一个点），在做的蓝是正在后台压缩；不用橙。 */
 .sx{position:relative;flex:none;display:inline-flex}
 .sx-btn{display:inline-flex;align-items:center;gap:6px;height:30px;padding:0 10px 0 8px;border:1px solid var(--line2);border-radius:15px;background:var(--s1);color:var(--t2);font-size:12.5px;white-space:nowrap;cursor:pointer;font-variant-numeric:tabular-nums}

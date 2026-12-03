@@ -7,7 +7,7 @@ import { byAsked, isRunningTone, isWaiting, toneOf } from './lib';
 
 /** 一条放在哪一栏：done 做完（含不做了）、doing 正在做、next 将要做、owner 等你 */
 type Col = 'done' | 'doing' | 'next' | 'owner';
-/** 为什么放在那一栏：met 满足、dropped 不做了、owner 缺口说要主人、needs 在等别的条目、blocked 卡住、
+/** 为什么放在那一栏：met 满足、dropped 不做了、owner 缺口说要用户、needs 在等别的条目、blocked 卡住、
  * live 交付话题在跑、ended 交付话题已结束、lost 交付话题不在网页上、ready 可开始 */
 type Why = 'met' | 'dropped' | 'owner' | 'needs' | 'blocked' | 'live' | 'ended' | 'lost' | 'ready';
 
@@ -15,16 +15,16 @@ type Why = 'met' | 'dropped' | 'owner' | 'needs' | 'blocked' | 'live' | 'ended' 
 export const COL_WORD: Record<Col, string> = { done: '做完', doing: '正在做', next: '将要做', owner: '等你' };
 /** 满足了：done 或 dropped（Covey project_checklist.MET，收尾门禁放行的两种） */
 export const isMet = (state: string | undefined): boolean => state === 'done' || state === 'dropped';
-/** 缺口里说下一步在主人手上（没写 waiting_on 时按文字推断）：只差主人、等主人、要主人、需要主人 */
+/** 缺口里说下一步在用户手上（没写 waiting_on 时按文字推断）：只差主人、等主人、要主人、需要主人 */
 export const OWNER_GAP = /(只差|等|要|需要)主人/u;
-/** 一条的下一步在主人手上吗（v41）：负责人写过 waiting_on 就照它（'owner' 是，空串不是）；没写过（旧数据）退回按缺口文字推断。
+/** 一条的下一步在用户手上吗（v41）：负责人写过 waiting_on 就照它（'owner' 是，空串不是）；没写过（旧数据）退回按缺口文字推断。
  * 满足了的不算，调用的地方先排除 */
 export const ownerWaits = (item: Pick<ChecklistItem, 'waiting_on' | 'gap'>): boolean =>
   item.waiting_on === undefined ? OWNER_GAP.test(item.gap) : item.waiting_on === 'owner';
-/** 等你从什么时候算起（T971）：Covey 记的 waiting_since（下一步转到主人手上的时刻，负责人再改这一条也不变）；
+/** 等你从什么时候算起（T971）：Covey 记的 waiting_since（下一步转到用户手上的时刻，负责人再改这一条也不变）；
  * 旧 Covey 不推它时退回条目最后改动的时刻 */
 export const ownerSince = (item: Pick<ChecklistItem, 'waiting_since' | 'at'>): number => item.waiting_since || item.at || 0;
-/** 等你的条目该带主人去哪个话题（T971）：条目挂的话题（topic 和 topics，写的是 key 或 T 号）在快照里只认出一个时就是它；
+/** 等你的条目该带用户去哪个话题（T971）：条目挂的话题（topic 和 topics，写的是 key 或 T 号）在快照里只认出一个时就是它；
  * 一个也认不出或不止一个时 undefined，调用方退回带着这条和负责人说 */
 export function ownerTopic(item: Pick<ChecklistItem, 'topic' | 'topics'>, topics: readonly SnapshotTopic[]): SnapshotTopic | undefined {
   const found = new Map<string, SnapshotTopic>();
@@ -261,7 +261,7 @@ const sec = (at: number | string | undefined): number => {
   return Number.isNaN(ms) ? 0 : ms / 1000;
 };
 
-/** 主人答过的一条决定（专项记忆里 kind=decision、source=owner_answer） */
+/** 用户答过的一条决定（专项记忆里 kind=decision、source=owner_answer） */
 interface Decision {
   id: string;
   at: number;
@@ -327,7 +327,7 @@ export function projectDecisions(memory: readonly MemoryItem[] | undefined, v43:
 /** 哪天：MM-DD（北京时间，同 lib.ts shortWhen，docs/ui.md 第 7 节） */
 const dayOf = (at: number): string =>
   new Date(at * 1000).toLocaleDateString('zh-CN', { timeZone: 'Asia/Shanghai', month: '2-digit', day: '2-digit' }).replace(/\//gu, '-');
-/** 最近里程碑按天归组：新的一天在前，组内新的在前（对应主人文档里的「进度记录」） */
+/** 最近里程碑按天归组：新的一天在前，组内新的在前（对应用户文档里的「进度记录」） */
 export function milestoneDays(notes: readonly ProjectNote[] | undefined): { day: string; rows: ProjectNote[] }[] {
   const out: { day: string; rows: ProjectNote[] }[] = [];
   for (const n of [...(notes ?? [])].sort((a: ProjectNote, b: ProjectNote) => b.at - a.at)) {

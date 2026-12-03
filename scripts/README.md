@@ -31,12 +31,12 @@
 | `privacy_check.py` | 隐私检查：扫要公开的文件里的个人、公司信息，有命中就退出码 1 |
 | `cardkit_check.py` | 把卡片 JSON 用机器人身份在 CardKit 建一遍（不发到任何聊天），检查它能不能被接受 |
 | `card_sketches.py` | 用当前代码的卡片重画 README 和文档里的卡片示意图 |
-| `ui_samples.py` | 改外观前的样张：从卡片金样取现在的样子，照 Bridge 的读法查几版样张、画出主人会收到的问题卡（[UI 规范 · 改外观先选样张](../docs/ui.md#12-改外观先选样张)） |
+| `ui_samples.py` | 改外观前的样张：从卡片金样取现在的样子，照 Bridge 的读法查几版样张、画出用户会收到的问题卡（[UI 规范 · 改外观先选样张](../docs/ui.md#12-改外观先选样张)） |
 | `web_shots.py` | 用演示数据起一个自托管网页，用无头 Chromium 重拍 README 里的网页截图 |
 | `export_look.py` | 把 `covey/core/look.py` 导出成网页读的 `look.json` |
 | `bridge_timing.py` | 从 Bridge 的毫秒计时日志看各条流程的时间花在哪 |
 | `question_stats.py` | 按时间窗统计问题卡、选推荐率和类别，比较改提问规则前后（[运维](../docs/operations.md#问题卡问得多不多)） |
-| `owner_metrics.py` | 按时间窗算一次收下率、改主意比例和主动问进度，比较话题优先前后（[运维](../docs/operations.md#主人那头的三个数)） |
+| `owner_metrics.py` | 按时间窗算一次收下率、改主意比例和主动问进度，比较话题优先前后（[运维](../docs/operations.md#用户那头的三个数)） |
 | `memory_migrate.py` | 记忆迁移：预演、立刻迁一次、各范围条数（[运维](../docs/operations.md#记忆的存储与迁移)） |
 | `track_route_eval.py` | 用带标注的语料评估消息路由的准确度 |
 | `assemble_release.py` | 把核心检出和若干扩展检出拼成一个 release 目录 |

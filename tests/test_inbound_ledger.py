@@ -1,4 +1,4 @@
-"""主人消息的去向 (core/inbound_ledger.py, bin/covey_inbound.py): where a message the owner sent went, read from the job
+"""用户消息的去向 (core/inbound_ledger.py, bin/covey_inbound.py): where a message the owner sent went, read from the job
 records, the supplements' delivery records and the small entry each message keeps in inbound-messages/; the notes written
 as it is decided (never raising), and the owner told of a message taken in and never handled."""
 from __future__ import annotations

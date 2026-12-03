@@ -779,7 +779,7 @@ if __name__ == "__main__":
 
 class AwaitedCase(Case):
     """A project's member topic (COVEY_PROJECTS=1): its turn relays only when its lead handed it on while the owner was there
-    (relay_targets.awaited_target, docs/projects.md 主人在等的结果). T601, 2026-11-20: the lead told the owner "T601 出结果后，我把
+    (relay_targets.awaited_target, docs/projects.md 用户在等的结果). T601, 2026-11-20: the lead told the owner "T601 出结果后，我把
     精简版和报告路径发给你", T601 ended, the lead's wake-up turn reported a ``thread`` note its style (milestones) held back,
     and the owner had to ask "写完了么？"."""
 

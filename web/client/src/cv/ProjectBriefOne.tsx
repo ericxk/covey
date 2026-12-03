@@ -1,8 +1,8 @@
-/* 专项页的「简报」（T971 第二期，主人 11-29 在三版样张里选了 A）：全图、简报、报告并成一页，按持球方分块——
+/* 专项页的「简报」（T971 第二期，用户 11-29 在三版样张里选了 A）：全图、简报、报告并成一页，按持球方分块——
  * 在你手上 / 在负责人手上 / 在跑 / 进展 / 复盘，块里卡得越久越靠前（数据在 briefOne.ts）。
- * 话题之间的联系（主人 11-29 选的）：在你手上、在跑、进展的行里有先后关系的标一句灰字（briefLinks.ts hintOf）；
+ * 话题之间的联系（用户 11-29 选的）：在你手上、在跑、进展的行里有先后关系的标一句灰字（briefLinks.ts hintOf）；
  * 进展里点 T 号、脉络里点条目打开上下游抽屉；进展可切到「脉络」，竖着按先后排（BriefFlow.tsx）。
- * 紧凑：没事的块不画（数在顶上那行），做完的动作收起；进展下面直接是复盘 · 时间轴和两块明细（主人 11-29：不要再点一下才出来，
+ * 紧凑：没事的块不画（数在顶上那行），做完的动作收起；进展下面直接是复盘 · 时间轴和两块明细（用户 11-29：不要再点一下才出来，
  * ProjectReport.tsx ProjectTimeline），在主栏里、右栏负责人面板一路跟着，顶上「时间轴 ↓」一下滚过去；进展的列表 / 脉络记住上次选的；
  * 电脑右栏是负责人小面板（状态、最近一句、直接发出的输入框，发出后就地看它在想和回复）；
  * 手机第一屏把“在负责人手上”“在跑”各收成一行，点开再看，页尾是和负责人说、规矩和文件的入口。 */
@@ -157,7 +157,7 @@ const LeadPanel: React.FC<{ lead: SnapshotTopic; p: SnapshotProject; base: strin
     setText('');
     setSentAt(Math.floor(Date.now() / 1000));
   };
-  // 最近一句是纯文本预览：回复里的 **加粗**、`代码`、标题和列表记号去掉（主人 11-29 看到一排星号）
+  // 最近一句是纯文本预览：回复里的 **加粗**、`代码`、标题和列表记号去掉（用户 11-29 看到一排星号）
   const words: string = plainPreview(reply?.body ? firstParagraph(reply.body) : lead.latest);
   return (
     <aside className="bo-rail">
@@ -227,7 +227,7 @@ export const ProjectBriefOne: React.FC<{ p: SnapshotProject; snap: SnapshotRespo
       {open ? body : null}
     </section>
   );
-  // 在你手上、在负责人手上、在跑：是 0 就不画卡片（顶上那行已经写着数，主人 11-29：省出首屏），有事才画
+  // 在你手上、在负责人手上、在跑：是 0 就不画卡片（顶上那行已经写着数，用户 11-29：省出首屏），有事才画
   const middle: React.ReactNode = desktop ? (
     <>
       {o.lead.length ? <Block title="待负责人核对" n={o.lead.length} tone="lead" empty=""><LeadRows rows={o.lead} now={now} go={go} /></Block> : null}

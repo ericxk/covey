@@ -38,7 +38,7 @@ export interface SideGroup {
   open_url: string;
   left: boolean;
   topics: SnapshotTopic[];
-  /** 要紧的数：等你、停住了（主人开的才算，同要你处理）；在做；同事开的 */
+  /** 要紧的数：等你、停住了（用户开的才算，同要你处理）；在做；同事开的 */
   waiting: number;
   stopped: number;
   running: number;

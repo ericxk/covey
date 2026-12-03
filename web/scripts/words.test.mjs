@@ -174,7 +174,7 @@ test('shortWhen：今天只写时刻；昨天、过了零点、去年的今天�
 });
 
 test('单独显示的时间都走 shortWhen：只写时分的 hhmm 只留给同一天里的刻度和起止', () => {
-  // 主人 12-03 反馈：网页工作台只显示几点几分，不显示几月几号（对话、轮次、看板、右栏、大厅都是）
+  // 用户 12-03 反馈：网页工作台只显示几点几分，不显示几月几号（对话、轮次、看板、右栏、大厅都是）
   const ALLOWED = new Set(['format.ts', 'reportView.ts', 'ProjectReport.tsx']);
   const bad = [];
   const walk = (dir) => {

@@ -37,7 +37,7 @@ export class StatsReads {
     };
   }
 
-  /** 专项报告：这个专项所有话题（含负责人）每一轮的起止、用时、token、预计用时，主人的话（role owner，画成菱形），加问题的提出和回答时间 */
+  /** 专项报告：这个专项所有话题（含负责人）每一轮的起止、用时、token、预计用时，用户的话（role owner，画成菱形），加问题的提出和回答时间 */
   async report(key: string): Promise<ReportResponse> {
     const [turnRes, qRes] = await Promise.all([
       this.db.execute(sql`select t.key as topic_key, t.number, t.title, coalesce(nullif(t.data->>'kind', ''), 'topic') as kind,

@@ -74,7 +74,7 @@ export function oneBrief(b: Brief, p: Pick<SnapshotProject, 'key' | 'status' | '
   if (lq?.questions[0]) you.push({ key: `l:${lq.token}`, kind: 'lead', what: `要你定：${lq.questions[0].question}`, where: '负责人在问', since: lq.asked_at ?? 0 });
   // 停住了的话题：要你决定接着做还是放下。和看板、侧栏、要你处理一个口径（topicText.ts isStopped）：开着看板时只认看板上还挂着的
   // （board 是 stopped；看过 12 小时、点了「不管了」、负责人会被叫醒接手的成员都不算），没开看板时取三天内的。
-  // 不能看话题自己的状态：一轮失败、中断过的话题状态一直是停住，几天前的会全被算成在你手上（主人 11-29 看到一个专项「等你 20」）。
+  // 不能看话题自己的状态：一轮失败、中断过的话题状态一直是停住，几天前的会全被算成在你手上（用户 11-29 看到一个专项「等你 20」）。
   // 已经在等你（有题、在等你）的话题上面按等你收过了，不重复。
   const listed = new Set<string>(you.map((r: YouRow) => r.topic?.key ?? ''));
   for (const t of b.members) {

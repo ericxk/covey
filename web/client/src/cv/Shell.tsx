@@ -170,7 +170,7 @@ const Shell: React.FC = () => {
   useKeyboardFit(!desktop);
   // 不让整页捏合、双击放大（pageMotion.ts）
   useNoZoom();
-  // 手机进了话题页（有返回键的二级页）不画底部标签栏（主人定的）：像进了聊天，输入框贴底，返回键回上一级
+  // 手机进了话题页（有返回键的二级页）不画底部标签栏（用户定的）：像进了聊天，输入框贴底，返回键回上一级
   const noTabs: boolean = !desktop && loc.pathname.startsWith('/topics/');
   // 页面在后台时常驻动画停下（.bg）。深浅色不在这里订阅（换主题由 store.ts 直接切 .cv 的 class，外壳不重画），画 className 时现读一次
   const [bg, setBg] = useState<boolean>(() => typeof document !== 'undefined' && document.visibilityState === 'hidden');

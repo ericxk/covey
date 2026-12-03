@@ -16,7 +16,7 @@ export const flipAnimates = (before: number, added: number, quiet: boolean): boo
 
 const MS = 200;
 
-/** 自己点的那一下引起的挪动（置顶、取消置顶：置顶区多一行、少一行，T1173 主人反馈“钉一下画面抖一下”）：这段时间里的变化只记新位置、
+/** 自己点的那一下引起的挪动（置顶、取消置顶：置顶区多一行、少一行，T1173 用户反馈“钉一下画面抖一下”）：这段时间里的变化只记新位置、
  *  不滑动；点的那一行由调用方留在鼠标底下（PinBits.tsx keepInPlace） */
 let stillUntil = 0;
 export function holdStill(ms: number): void {

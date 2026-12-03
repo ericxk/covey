@@ -301,7 +301,7 @@ def relay_target(state_dir, job):
 
 
 def awaited_target(state_dir, job):
-    """Where a project member's turn the owner waits for relays its conclusion or its stop (docs/projects.md 主人在等的结果):
+    """Where a project member's turn the owner waits for relays its conclusion or its stop (docs/projects.md 用户在等的结果):
     the lead handed it on (project_topic_start, project_topic_send or the supplement it gave, main-thread/opened/) in a turn
     of the lead the owner was in, one that was not a wake-up or one his words went into (``projects.woken``); as ``relay_target`` gives it, quoting
     the lead's card, else what the turn the owner spoke in has (``relay_quote``: the butler's card of a project_send).

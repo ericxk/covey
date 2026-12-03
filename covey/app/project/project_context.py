@@ -8,7 +8,7 @@ COVEY_PROJECTS=1 and COVEY_PROJECT_MEMORY=1; with either off every function here
   voided since the topic's previous turn, the version.
 - ``remember_answer`` (app/questions/questions.py): the owner's answer to a question card becomes decisions (core/memstore.py
   add_decision: the project's decisions.jsonl for a project's topic or lead, the topic's for an ordinary topic), one a question
-  answered ("主人答：question→answer", ``answer_line``; ``question_ref`` the record's token and the question's place, so an answer
+  answered ("question→answer", ``answer_line``; ``question_ref`` the record's token and the question's place, so an answer
   submitted again is not noted twice). Feedback and skipped answers do not, nor the card's own extra question
   (app/questions/question_dedup.py; ``settle`` takes the owner's pick there), nor what is no answer (``real``, rules alone: words typed
   in the topic that are none of the options, or a reply that asks back or holds on). A question that names an entry of another project's memory
@@ -153,7 +153,7 @@ def library_block(ctx, job) -> str:
 
 
 def answer_line(question, answer) -> str:
-    """One answered question as a line of the project's memory, "主人答：<question>→<answer>": both whole when they fit in
+    """One answered question as a line of the project's memory, "<question>→<answer>": both whole when they fit in
     core/project_memory.py ANSWER_TEXT, else the question cut first, the answer keeping at least ``ANSWER_CHARS`` (the whole of
     both stays in the question record kept beside the memory)."""
     question, answer = " ".join(str(question or "").split()), " ".join(str(answer or "").split())

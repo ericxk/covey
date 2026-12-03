@@ -60,7 +60,7 @@ Claude 的明确拒绝或 fallback 会停止当前 Bridge 任务及其本机后�
 
 ### 换旧模型重试一次
 
-按 Anthropic 的建议：Claude 的一轮因类别 `cyber` 的拒绝停止时换 Opus 4.8（`claude-opus-4-8`），因 `bio` 停止时换 Opus 5（`claude-opus-5`），自动重试一次（`app/turns/policy_retry.py`，模型表是 `core/model_policy.py` 的 `FALLBACK_MODELS`）。其他类别、fallback、清理未确认、主人点过停止、本就在那个模型上的，以及管家的一轮，照旧只停止。
+按 Anthropic 的建议：Claude 的一轮因类别 `cyber` 的拒绝停止时换 Opus 4.8（`claude-opus-4-8`），因 `bio` 停止时换 Opus 5（`claude-opus-5`），自动重试一次（`app/turns/policy_retry.py`，模型表是 `core/model_policy.py` 的 `FALLBACK_MODELS`）。其他类别、fallback、清理未确认、用户点过停止、本就在那个模型上的，以及管家的一轮，照旧只停止。
 
 - 两条证据路径在停止确定后都经 `schedule` 决定：记录锁内只在没有 `policy_retry_state` 的记录上写 `pending`，所以重复的停止事件只排一次。停止卡和通知写“将因安全拒绝（cyber）换 Opus 4.8 在新会话里自动重试一次本轮请求”。
 - 只有这个 release 记下的停止才重试：任务进程在停止的那一刻排（`at_stop`），策略守护只排自己这个 release 认领的（停止意图里有 `fallback_retry`）。守护每 2 秒会对通知没发出去的停止再跑一遍 `finish`，更早 release 停的任务（意图里没有这个标记）因此不会在部署后排上重试。

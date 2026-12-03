@@ -10,7 +10,7 @@
 
 - **一键部署到飞书的全栈应用平台**：飞书企业开通了能建全栈应用的平台时用，网址、https 和飞书登录都由平台提供。一条命令建应用、建表、发布，并写好下面的 `web.json`；命令、步骤和出错处理见 [web/README.md 的「部署」](../web/README.md#部署)。
 - **自托管**：没有这样的平台，或想让数据只留在自己机器上时用。网页是本机的一个 Node 进程，由 Manager 拉起；装机时加 `./install --web`（公网直连加 `./install --web-public ADDR`，见[安装](install.md#网页工作台可选)），或照下面的[自托管](#自托管本机上跑网页默认关)手动装。
-- **自己写网页应用**：按下文的[数据契约](#数据契约)，另写一个实现 `/sync/upsert`、`/sync/inbox` 等接口的网页应用，每个主人一份，不和别人共用。
+- **自己写网页应用**：按下文的[数据契约](#数据契约)，另写一个实现 `/sync/upsert`、`/sync/inbox` 等接口的网页应用，每个用户一份，不和别人共用。
 
 一键部署到全栈应用平台还会在你和机器人的私聊顶栏（和 Pin 同一排）自动建一个「工作台」标签，点开在飞书里内嵌打开网页，不跳外部浏览器：脚本以机器人身份调会话标签页接口，机器人的飞书应用要有 `im:chat.tabs:write_only`（已在默认权限清单里，升级后「飞书应用待补」卡会提示补）。还没和机器人私聊过或缺权限时只提示、不影响部署；老部署补建用部署脚本的 `--only-chat-tab`，命令和细节见 [web/README.md 的「部署」](../web/README.md#部署)。「工作台」排在「消息」后面（第 2 位）。想再固定到飞书左侧主导航，要在机器人的开发者后台手工开「网页应用」能力、主页填网页地址并发布版本，步骤见 [web/README.md 的「部署」](../web/README.md#部署)。自托管没有这一步，要的话在飞书里手动给私聊加一个网址标签。
 
@@ -84,7 +84,7 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
 
 自托管的网页用飞书确认登录：在网页上点“用飞书登录”，网页往发件箱写一条 `login` 操作（`op_id` 是 `login-<request_id>`，`payload` 带 `request_id`、4 位对照码 `code`、`browser`、`os`、来源地址 `ip` 和发起时间 `at`，秒）。Covey 取到后在你的私聊发一张「网页登录确认」卡：写明浏览器、系统、来源（本机回环写“本机”，经 Tailscale 或反向代理来的写对方地址；旧网页不带 `ip` 时不写这一行）、对照码和发起时间，按钮「允许」「不是我」；这条操作的回执只说“已发出确认卡”，不代表你同意了。
 
-- 只有主人能点。点了之后 Covey 向网页的 `POST /sync/upsert` 推一条 `login` 条目：`{"type": "login", "key": <request_id>, "rev": <唯一值>, "data": {"decision": "approved" 或 "denied", "decided_at": <秒>}}`，推成功后整卡换成“已允许 · 时间”或“已拒绝 · 时间”；推失败卡上写明原因、按钮还在，可以再点。
+- 只有用户能点。点了之后 Covey 向网页的 `POST /sync/upsert` 推一条 `login` 条目：`{"type": "login", "key": <request_id>, "rev": <唯一值>, "data": {"decision": "approved" 或 "denied", "decided_at": <秒>}}`，推成功后整卡换成“已允许 · 时间”或“已拒绝 · 时间”；推失败卡上写明原因、按钮还在，可以再点。
 - 发起超过 5 分钟再点，卡显示“已过期”，什么也不推；同一个请求只处理一次，已决定后再点只是重画结果。对照码要和网页上显示的一致，不是你发起的就点「不是我」。
 - 点击先应答飞书，推送在应答之后、记录锁之外发。网页回答了却没收下（`upserted` 为 0：网页上这次登录已过期、已处理，或不是自托管的网页）时，卡显示“已失效”，没有登录，也不再推。
 - 确认卡的记录在 `<state>/web/logins.json`（最近 100 条）。
@@ -149,7 +149,7 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
 - **专项页**：三个页签，「简报」（默认，地址就是 `/projects/<专项>`）、「对话」（`/chat`，和负责人说话）和「记忆」（`/memory`）。「记忆」只画这个专项：页首一句说明、搜索框（只搜这个专项）、「＋ 记一条」和保存状态，这个专项的待审核（`memory:global` 的待审核里建议去处是它的），只画这个专项的记忆画布（你定的规矩、负责人记的、专项资料；「挪到…」里能提到全局、挪到别的专项，挪走的那一条从画布上拿掉，提示里能撤销），最下面一节只读的“决定”（问题卡上答过的，要改就再问一次）；`?code=<短码>` 滚到那一条并高亮。它取 `memory:index`、`memory:p:<专项>` 和 `memory:global`（待审核要它），接口和设置里的记忆页一样。全图已下线、并进简报；报告也不再是单独一页，复盘 · 时间轴和明细直接在简报里；头部那排磁贴（话题数、开张至今、token）也去掉了。旧地址照常能开：`/graph`、`/brief`、`/progress` 跳到简报，`/report` 跳到简报并滚到复盘 · 时间轴那块，以前指负责人对话、带 `turn=` 或 `switch=` 的跳到 `/chat`。
 - **简报**（`ProjectBriefOne.tsx`，数据在 `briefOne.ts`）：按“球在谁手上”分块，块里卡得越久越靠前，自上而下：
   - **头部**：一颗小标写球现在主要在谁手上（等你 N、待核对 N、N 在跑、闲着），后面一行各块的数，右边「时间轴 ↓」一下滚到复盘 · 时间轴。在你手上、在负责人手上、在跑是 0 时不画那张卡片（数已经在这一行里），有事才画。
-  - **在你手上**：负责人在目标检查表里标了下一步在主人手上的条目（写了 `waiting_on` 就照它，没写按缺口文字推断）、话题在等你答的题、负责人自己问你的题、停住了的话题（和看板、侧栏一个口径：只算看板上还挂着的停住话题，看过 12 小时、点了「不管了」、负责人会接手的成员都不算；没开飞书 Pin 的部署按看板卡那时的读法算，同样扣掉这些）。每条两行：要你做什么、在哪个动作或话题；右边是已等多久（条目从下一步转到主人手上算起）和一个直达的按钮：条目挂着唯一一个话题时是「去 T… 说」（引用放进那个话题的输入框再过去），不然「和负责人说」；话题的题是「去回答」。
+  - **在你手上**：负责人在目标检查表里标了下一步在用户手上的条目（写了 `waiting_on` 就照它，没写按缺口文字推断）、话题在等你答的题、负责人自己问你的题、停住了的话题（和看板、侧栏一个口径：只算看板上还挂着的停住话题，看过 12 小时、点了「不管了」、负责人会接手的成员都不算；没开飞书 Pin 的部署按看板卡那时的读法算，同样扣掉这些）。每条两行：要你做什么、在哪个动作或话题；右边是已等多久（条目从下一步转到用户手上算起）和一个直达的按钮：条目挂着唯一一个话题时是「去 T… 说」（引用放进那个话题的输入框再过去），不然「和负责人说」；话题的题是「去回答」。
   - **在负责人手上**：动作的话题都结束了、条目还没满足（待核对），写挂了多久和「催负责人」（引用放进负责人对话）；没有话题在跑、也没收尾时也算一件。
   - **在跑**：一行一个话题：第几步、阶段、进展说明，右边已做多久、预计还要多久；这一步比自己平均每步慢很多（≥3 倍且 ≥10 分钟）的标黄、排前。
   - **进展**：没做完的动作按 等你 → 待核对 → 在做 → 将要做 排，每个写自动那行（不露条目编号，写条目名）和负责人那句现状、写于何时；那句比它已经结束的话题旧就标“可能过时”。做完的收成一行“做完 N 个动作 ›”。每个动作下面列它的话题 T 号（带状态色）。
@@ -205,8 +205,8 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
 - **普通话题**：`kind: topic`。另带 `round`（已有几轮）、`started_at`、`context`（最近一轮的）。
 - **状态色**（v5）：`tone` 是 [UI 规范](ui.md#3-状态词表) 的状态 key（waiting、stopped、stuck、result、running、queued、done、cancelled、idle，`core/look.py` 的 `tone`）。网页按它上色、取词，不比较 `state` 的中文字；`state` 照旧。词和颜色由 `scripts/export_look.py` 导出成 `look.json` 给网页；`look.json` 另带 `retired`（v34）：`core/look.py` 的 `RETIRED`，每个状态 key 不再用的说法，网页的退役词单测（`web/scripts/words.test.mjs`）只读它，不照抄。
 - **在看板的哪一组**（v6）：普通话题另带 `board`：看板上的哪一组（waiting、running，结果的 stopped、result、done、cancelled），不在看板上（看过超过 12 小时的结果、点了“不管了”的、更早的）为空串。网页的“要你处理”“停住了”和侧栏红点按它算。飞书 Pin 关着（`COVEY_PINNED_TOPICS` 或 `COVEY_PINNED_OVERVIEW` 设了 `0`）时也带：按菜单「看板」卡那时的读法分组（看板规则取默认，点了“不管了”的照样扣掉），网页和看板卡一个数，负责人会接手的专项成员不画成红色停住卡。旧 Covey 在 Pin 关着时不带这个字段，网页退回“三天内停住的都算”。`board` 是 stopped 的话题正好是 `asks`（v34）数进停住了的那些：专项成员在看板上折进专项的格子、格子显示的是别的话题，或者在看板起算以前停的，只要算进要你处理，`board` 就是 stopped；要你处理不算的停住（负责人会被叫醒去处理的专项成员，见[专项](projects.md)）不是 stopped，网页按“看板已放下”画灰（`app/web/web_collect.py` 的 `board_groups`）。
-- **置顶**（v59）：主人在网页侧栏「置顶」了的普通话题另带 `pinned_at`：什么时候置顶的（秒），置顶区按它从早到晚排，新置顶的排最后。记录在 `<state>/topic-pins.json`（`core/topic_pins.py`，按私聊分，每个私聊最多 10 个）；置顶的话题不管多久没动都照推（完整推送平常只带 30 天内有任务的话题，更早的会从网页删掉）。管家、负责人、代答和已下线的话题不能置顶，也不带这个字段。和飞书私聊里看板自动 Pin 的话题是两回事。
-- **改名**（v60）：主人给普通话题起了名字（网页话题页改名，或跟管家说“T12 改名 …”，记在 topic.json 的 `custom_title`，`core/topics.py` 的 `set_topic_title`，40 字内）时，`title` 就是这个名字，另带 `title_custom: true`；卡片、看板、早晚汇总和管家也都用这个名字。恢复成自动的标题以后不带 `title_custom`。
+- **置顶**（v59）：用户在网页侧栏「置顶」了的普通话题另带 `pinned_at`：什么时候置顶的（秒），置顶区按它从早到晚排，新置顶的排最后。记录在 `<state>/topic-pins.json`（`core/topic_pins.py`，按私聊分，每个私聊最多 10 个）；置顶的话题不管多久没动都照推（完整推送平常只带 30 天内有任务的话题，更早的会从网页删掉）。管家、负责人、代答和已下线的话题不能置顶，也不带这个字段。和飞书私聊里看板自动 Pin 的话题是两回事。
+- **改名**（v60）：用户给普通话题起了名字（网页话题页改名，或跟管家说“T12 改名 …”，记在 topic.json 的 `custom_title`，`core/topics.py` 的 `set_topic_title`，40 字内）时，`title` 就是这个名字，另带 `title_custom: true`；卡片、看板、早晚汇总和管家也都用这个名字。恢复成自动的标题以后不带 `title_custom`。
 - **进度**（v4）：在跑的话题带 `progress`：`{phase, plan_done, plan_total, last_activity_at, last_activity, eta_seconds, slow_step, maybe_stuck}`，和任务卡、看板同一个函数（`core/progress.py`）。
 - **正在停**（v58，可选）：已请求停止、任务还没停下（记录是 `cancel_requested`）时，`progress` 多 `stopping: true`，在跑的那一轮条目也带 `stopping: true`。`tone` 照旧是 running，状态词照旧是“在做”（[状态词表](ui.md#3-状态词表)：`cancel_requested` 算在做）；网页在第二层的小字写“正在停…”：在跑那一轮的“现在”一行、看板和话题总览的进度说明、侧栏在做组的小字，输入框旁的停止钮也写“正在停…”并锁着，不管停止是在网页、飞书卡片还是别的窗口点的。停下以后这一轮不再在跑，`progress` 也不推了。旧网页不认就照旧写“在做”。
   - `last_activity` 是“在跑测试”这样的人话。
@@ -255,7 +255,7 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
 ### 一轮条目
 
 - **配上它的任务**（`app/web/web_pairing.py` 的 `pair`）：回答那一轮带 `job_id`，过程、计划、用量、失败原因都从这条任务记录来。
-  - 回答行写入历史时就带任务号；没带的旧行按顺序配：主人或负责人那条消息的 message_id、答题的 `answer-<token>`；送进正在跑的任务的补充没有自己的任务，回答仍归那个任务。
+  - 回答行写入历史时就带任务号；没带的旧行按顺序配：用户或负责人那条消息的 message_id、答题的 `answer-<token>`；送进正在跑的任务的补充没有自己的任务，回答仍归那个任务。
   - 连着的几条回答（限流自动重试、停止）和其余没配上的，按“这一轮开始之后、任务记录最后写入后 5 分钟以内”找没被别的回答占用的任务。
   - 还配不上的，`bridge.log` 记一行 `web sync topic <话题 id 前 12 位>: N of M answer turns have no task record`（数目变了才记）。
 - **过程和用量**（可选字段，没有就不带）：
@@ -274,7 +274,7 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
   - `criteria`：`[{item, state, evidence?}]`。话题有完成标准（`core/criteria.py`，管家开话题时写的那几条）时每条标准一行，`state` 是检查点标的“满足”“没满足”，没标的是“没查”；话题没定标准、检查点自己写了 `criteria` 时照检查点列。`evidence` 是检查点写的证据（最多 120 字），没写不带。
   - `delivery`：`{commit?, deployed?, verified?}`（`core/checkpoint.py` 的 `checkpoint_delivery`，空的那项不带）。只在答案卡会画“改动”时带（`shows_change`：写了提交号，或这一轮改了工作区的文件、检查点写了交付），调研、报告、问答这类轮次写了也不带。
   - 都没有就不带这两个字段。网页在输入、输出下面画“完成标准”（摘要一行，点开看每一条）和“改动”两行。
-- **答题**（v4）：回答问题卡的那一轮带 `answers`：`[{question, choice}]`，只从问题记录取，不解析正文。答案作为新任务发出去的带在主人那一轮上，交回给还在跑的提问那一轮的带在那一轮的回答上；`choice` 是选中的选项或写的字，多选用“、”连起来，没答的写“没答”。
+- **答题**（v4）：回答问题卡的那一轮带 `answers`：`[{question, choice}]`，只从问题记录取，不解析正文。答案作为新任务发出去的带在用户那一轮上，交回给还在跑的提问那一轮的带在那一轮的回答上；`choice` 是选中的选项或写的字，多选用“、”连起来，没答的写“没答”。
 - **没开工就取消的一轮**：最后那句话的任务从没开工就取消了（启动卡被收起、排队时取消），补一行 `role: agent`、`status: stopped`，正文“没开工，已取消（原因）”。没有这一行时网页会一直写“排队中…”。
 - **等你点开始的一轮**：最后那句话的任务在等你在启动卡上点开始，补一行 `role: agent`、`status: waiting`（`job_id` 是那个任务，`started_at` 是消息进来的时刻），正文第一句“在启动卡上点开始，这一轮才会开工。”，下面是点开始会用的配置和去飞书打开启动卡的链接（「手上的事」读到过那张卡在哪才有；推送不为它去读飞书）。没有这一行时网页写“排队中…”，而话题的 `round` 已经算上了这个任务，网页就把这句话编成下一轮、上面写“再早的 1 轮没有载入”。
 - **没成功的一轮**（v4、v10）：带 `failure`（`{title, detail, actions}`，`core/failure.py` 的 `failure_view`，同任务卡上的那句话和按钮），只在失败、超时、重启打断、官方拒绝、任务进程没能启动时有；`actions` 取 continue、retry、diagnose、split、switch_model。带 `failure` 的回答一轮 `status` 是 `failed`，它的 `body` 是停下时的原话（任务卡的“技术详情”），网页折进技术详情，不当回答画。
@@ -289,7 +289,7 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
   - 编辑作为补充单独进了正在跑的任务的（消息 id `edit-<原消息 id>-<时刻>`），改后的全文放到原消息那一行，编辑这一行带 `merged: true`，网页不再单画（原消息那行不在推的轮次里时照旧单画）。
 - **图片**（v19）：`images` 是 `[{id, w, h, kind, note?, gone?}]`。
   - `kind` 是 `sent`（你那一轮带的图，只认本状态目录 `topics/<话题>/incoming_media/` 下的文件）或 `shown`（任务检查点 `show_images` 推给你看的图，设备上的任务不推），`note` 是检查点里那句说明。
-  - 图片只按编号给：`id` 是原图 SHA-256 的前 32 位，网页从自己的 `/api/images/<id>?v=thumb|full` 取（要登录、只有主人）。本机路径和公开直链都不给网页。
+  - 图片只按编号给：`id` 是原图 SHA-256 的前 32 位，网页从自己的 `/api/images/<id>?v=thumb|full` 取（要登录、只有用户）。本机路径和公开直链都不给网页。
   - 传：每张一次，缩略图（长边 480）和大图（长边 2048）各一份 WebP，每份不超过 700 KB（网页的 `limits.image_bytes` 大于 760 KiB 时放大到它减 64 KiB、最多 3,000,000 字节，v44），POST `/sync/image`（`id`、`v`、`mime`、`w`、`h`、`expires_at`、`data` 是 base64）；传之前 POST `/sync/images/have` 问一次已有的。每轮最多 9 张，原图超过 20 MB 不传；全量线程每一步最多传 8 张、20 秒，网页刚操作过的话题由 `web-touch` 推完就传它的（最多 9 张、8 秒），两条线程同一时间只有一条在传。机器上没有 Pillow 时，这个上限以内的 PNG、JPEG、WebP、GIF 原样传，更大的不传。网页那边字节放平台的文件存储，见[数据约定 v44](#数据约定-v44上限文件存储与连接保护)。传过的记在 `<state>/web/images.json`。网页不收时只把图压后 5 分钟，条目照常推；网页拒收某一张（400、413）就不再传它。
   - 管家、负责人转给话题的那一行：历史里只存原话和“附件：图片 N 张”，图从它开的那个任务的提示词里取。
   - 留多久：消息之后 90 天（`expires_at`，网页每小时清一次过期的）；更早的消息的图不传，条目里 `gone: true`、没有 `id`，网页写“已过期，飞书里还能看”。同一张图（同一个 `id`）又出现在后来的消息里、要留得比网页上记的晚一天以上时，Covey 按后来那条消息的到期再传一次（网页取两者里晚的，`app/web/web_images.py` 的 `lasts`）；网页上已经清掉的，引用等这次重传完再给。
@@ -320,7 +320,7 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
   - `background`：负责人用 `project_goal` 的 `background` 写的背景（至多 300 字的一段话，不是对象）。
   - `actions`：负责人拆的动作，全部都推，含 `dropped` 的（页面不画它们），每个 `{id, title, note, items, topics, state, at}`：`id` 是 `a1`、`a2`……，`title` 至多 30 字，`note` 是负责人写的一句现状（至多 80 字），`items` 是检查表条目 id，`topics` 是话题的 key，`state` 是 `open` 或 `dropped`，`at` 是最后改动的时刻。动作的状态不推，页面按条目和话题现算。
   - `gaps`：没处理的协作缺口，每个 `{id, thread, text, at}`：`id` 是 `g` 加六位（负责人 `close_gaps` 用的那个），`thread` 是汇总方续接的话题的 key（可为空串），`text` 至多 200 字。开了协作才有；缺口一来、一关，这个专项条目就重推（Bridge 看收件箱目录的变动）。
-  - `checklist` 的条目多四个可选键，写过才带：`title`（短标题，至多 24 字）、`waiting_on`（`owner`，或空串：负责人说下一步不在主人手上；没带这个键是没写过，页面照缺口文字推断）、`done_at`（条目转成 done 的时刻，不是 0 才带）、`topics`（也参与这一条的话题的 key，至多 6 个，非空才带；页面把 `topic` 和它去重合起来用）。另有 `waiting_since`（可选，版本不升）：条目的下一步转到主人手上的时刻，不是 0 才带；页面的“已等多久”从它算，没带时用 `at`。
+  - `checklist` 的条目多四个可选键，写过才带：`title`（短标题，至多 24 字）、`waiting_on`（`owner`，或空串：负责人说下一步不在用户手上；没带这个键是没写过，页面照缺口文字推断）、`done_at`（条目转成 done 的时刻，不是 0 才带）、`topics`（也参与这一条的话题的 key，至多 6 个，非空才带；页面把 `topic` 和它去重合起来用）。另有 `waiting_since`（可选，版本不升）：条目的下一步转到用户手上的时刻，不是 0 才带；页面的“已等多久”从它算，没带时用 `at`。
   - 动作、条目、背景或收件箱里的缺口一变，这个专项条目就重推（`web_sync.rev` 随记录变）。
 - `progress`（v49，可选：开着话题优先 `COVEY_TOPIC_FIRST` 才推，做完、收起的专项没有）是专项的进度一行，和专项卡、早晚汇总、管家说的是同一句（`app/project/project_facts.py` 的 `progress_line`，`app/web/web_collect.py` 的 `progress_of`；算法见[专项 · 进度一行](projects.md#进度一行)）：`{state, lead, text, next, revisit_at, revisit, revisit_fired}`。`state` 是画它用的状态（`waiting`、`stopped`、`stuck`、`running`、`cancelled`，`core/look.py` 的 STATES 键）；`lead` 是“要你定”“原因”或“现在”，`text` 是它后面那句（至多 60 字），页面写成“{lead}：{text}”；`next` 是下一步（至多 40 字，没有是空串），写成“下一步：{next}”；`revisit_at` 是成员话题里最早到点的回看（epoch 秒，没有是 0），`revisit` 是 Bridge 按推送那一刻写好的时刻字样（“23:40”，没有是空串），页面写“Covey 将于 {revisit} 自动回看”，`revisit_fired` 为 true 时写“Covey 正在自动回看”；后两段接在下一步后面，用“ ｜ ”隔开，都没有就不画第二行。专项的话题有状态变了这个条目就重建，其余（检查点、回看记录）跟全量对时（约每分钟）。网页前端还没画它（旧网页不读这个键，行为不变）；要画时放在专项页「简报」头部（“球在谁手上”下面）和专项一览每张卡目标那一行下面。
 
@@ -357,7 +357,7 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
   - 网页 `GET /api/home-files` 读它（工作空间页打开时才取）。
 - **key `memory`**（v37，旧版本：现行的「记忆」页读 `memory:*` 键，见[数据约定 v45](#数据约定-v45记忆一页式)；这个 key 只给旧网页，`app/web/web_memory.py` 的 `view`）：旧版网页设置里的「记忆」读它。`COVEY_MEMORY` 开着才有内容，关着推 `{on: false}`（页面收起这一页）。
   - `knowledge`、`learn`：知识条目、候选开没开；`limits`：一条的字数（`text`）、一组最多几条（`group`）、常驻最多几条（`pinned`）、全局和工作区的字数上限（`global`、`workspace`）；`kinds`：知识条目的种类（`value`、`text`）；`default`、`workspaces`：默认工作区和全部工作区的名字（新建时选）。
-  - `groups`：全局一组在前，再是有条目的工作区，按名字。每组 `scope`（global、workspace）、`workspace`、`title`、`used`、`limit`、`left`（下一轮放不下几条），`entries` 常驻的在前、再新的在前。每条 `key`（`principle:<id>`、`knowledge:<id>`、`candidate:<id>`）、`kind`、`text`、`by`（owner 你说的、lead 它总结的）、`pinned`、`pinnable`、`editable`、`carried`（下一轮带不带）、`chars`（占这一组额度的字数，含编号和标注）、`size`（正文自己的字数，和编辑框数的一样）、`at`、`origin`（网页上记的、管家记的、自动学习记的、话题 T83 里记的、晚间候选里记下的……，按 `source` 里真有的字段分）、`quote`（自动学习时主人的原话）、`topic`（写入的话题号）、`edited`（原则在网页上改过的时刻）；知识条目另带 `knowledge_kind`、`why`。`text` 是存下来的纯正文（知识条目不再拼“种类：…（原因：…）”），也是编辑时 `base` 的依据。用量和带不带同 `core/memory.py` 的 `fill`、`select`，和一轮真正读的一样。
+  - `groups`：全局一组在前，再是有条目的工作区，按名字。每组 `scope`（global、workspace）、`workspace`、`title`、`used`、`limit`、`left`（下一轮放不下几条），`entries` 常驻的在前、再新的在前。每条 `key`（`principle:<id>`、`knowledge:<id>`、`candidate:<id>`）、`kind`、`text`、`by`（owner 你说的、lead 它总结的）、`pinned`、`pinnable`、`editable`、`carried`（下一轮带不带）、`chars`（占这一组额度的字数，含编号和标注）、`size`（正文自己的字数，和编辑框数的一样）、`at`、`origin`（网页上记的、管家记的、自动学习记的、话题 T83 里记的、晚间候选里记下的……，按 `source` 里真有的字段分）、`quote`（自动学习时用户的原话）、`topic`（写入的话题号）、`edited`（原则在网页上改过的时刻）；知识条目另带 `knowledge_kind`、`why`。`text` 是存下来的纯正文（知识条目不再拼“种类：…（原因：…）”），也是编辑时 `base` 的依据。用量和带不带同 `core/memory.py` 的 `fill`、`select`，和一轮真正读的一样。
   - `candidates`：开着的候选（`key`、`text`、`workspace`、`carried`、`at`、`error`、`from`），新的在前。`previews`：按工作区（默认的和有条目的，最多 24 个），新话题在那里的一轮会读到的记忆那一段（`text`），带几条（`count`）、多少字（`chars`）、放不下几条（`left`）。
   - 单独一个请求推：记忆的几个文件（原则、知识条目、候选、用量、工作区列表）变了、全量对时、网页改了记忆之后回执之前。比 v37 旧的网页拒收这个 key 时只记日志。
 - **key `asks`**（v34）：“要你处理”的几个数，`{waiting, stopped, stuck}`，和飞书看板、「手上的事」同一个算法（`core/board_read.py` 的 `Asks.counts`：等你含管家、负责人的题和整理专项要你定的建议，停住了含护栏停住的专项，点了“不管了”的不算）。
@@ -382,7 +382,7 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
 - **key `schedules`**（v48，`app/panels/schedules.py` 的 `view`）：网页的「周期任务」读它，见[周期任务](usage.md#周期任务)。有过周期任务才推（一个都没有、也从没推过时不推，页面照 `ops` 画一个空的「周期任务」）；`COVEY_SCHEDULES` 或管家关了推一次 `{on: false}`（推过才推），网页不画入口。
   - `limits`：`title` 标题最多几个字（20）、`prompt` 要做的事最多几个字（2000）、`count` 最多几个（30）、`hours_max` 每隔几小时最多几（12）。没收到这个条目时页面用这几个默认值。
   - 表单不问交给谁：每次到点都交给管家，由它判断。最早一版的页面画过“交给”下拉，那时的字段见下面的 `target`。
-  - `items[]`：开着的按 `next_at` 先后，停着的在后。每个 `{id, title, prompt, target, rule, rule_text, enabled, paused_why, next_at, running, created_at, updated_at, created_by, runs[]}`。`target` 总是 `{key: "butler", label: "管家", gone: false}`，只给第一版的页面画，现在的页面不画。`rule` 是 `{every, at, days, hours}`：`every` 是 `day`、`workday`（周一到周五）、`week`（`days` 里的那几天，1 是周一、7 是周日）、`hours`（每天从 `at` 起每 `hours` 小时到当天结束），`at` 是 `HH:MM`，时间都按 UTC+8；`rule_text` 是它的中文写法（“工作日 09:00”“周末 10:00”“每周一、三、五 18:30”“每天 09:00 起每 2 小时”），页面预览新规则时照同一个算法自己算（`web/shared/schedules.ts`）。`next_at` 是下一次的时刻（秒），停着时是 null；`paused_why` 是不是主人停的那种停用的原因（现在没有这种情况，留给旧记录）；`running` 是上一次起的那一轮、或管家从它交出去的那一轮还没结束。`created_by` 是 `web` 或 `butler`。
+  - `items[]`：开着的按 `next_at` 先后，停着的在后。每个 `{id, title, prompt, target, rule, rule_text, enabled, paused_why, next_at, running, created_at, updated_at, created_by, runs[]}`。`target` 总是 `{key: "butler", label: "管家", gone: false}`，只给第一版的页面画，现在的页面不画。`rule` 是 `{every, at, days, hours}`：`every` 是 `day`、`workday`（周一到周五）、`week`（`days` 里的那几天，1 是周一、7 是周日）、`hours`（每天从 `at` 起每 `hours` 小时到当天结束），`at` 是 `HH:MM`，时间都按 UTC+8；`rule_text` 是它的中文写法（“工作日 09:00”“周末 10:00”“每周一、三、五 18:30”“每天 09:00 起每 2 小时”），页面预览新规则时照同一个算法自己算（`web/shared/schedules.ts`）。`next_at` 是下一次的时刻（秒），停着时是 null；`paused_why` 是不是用户停的那种停用的原因（现在没有这种情况，留给旧记录）；`running` 是上一次起的那一轮、或管家从它交出去的那一轮还没结束。`created_by` 是 `web` 或 `butler`。
   - `runs[]`：最近 10 次，新的在前，`{at, fired_at, state, why, late, missed, topic_key}`。`at` 是本该跑的时刻；`state` 是 `queued`（排上了还没开始）、`running`（在跑；在等你回答时 `why` 写“在等你回答”；最近一次管家那一轮做完了、它交出去的那一轮还没完时也是 `running`，`why` 写“交给 T12 在做”）、`done`、`failed`（`why` 写原因）、`stopped`（已停止）、`skipped`（没起这一轮，`why` 写原因，如“上一次（昨天 09:00）还没跑完，这一次跳过”）；`late` 是补跑（本该那时跑，Covey 停着）；`missed` 是那之前还错过几次没补；`topic_key` 是那一轮在哪个话题（管家的是管家话题的 key）。
   - 单独一个请求推：记录文件变了（每个一次 stat）、每分钟一次（一轮的状态和“下一次”的字样会变）、全量对时、两个操作回执之前。比 v48 旧的网页拒收这个 key 时只记日志（第一次和每第十次）。
 ### 网页发回的操作
@@ -397,7 +397,7 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
 - **`web-touch` 只读动过的话题**：专项和协作记录用最近一次快看读到的（15 秒内、期间没有专项类操作时），只读操作动过的那几个话题。快看每秒读的专项记录和在跑那一轮的过程文件，按文件的 inode、修改时间和大小没变就不重读（专项目录每 60 秒整读一次兜底）。
 - **日志**：每条操作一行 `web op <kind> seq=… wait=…ms queue=…ms run=…ms push=…ms ack=…ms`（不含内容；条目随回执走时末尾多 `items=N`）：`wait` 是网页写下这条到 Covey 取到（两边的钟）、`queue` 是在车道里排队、`run` 是执行、`push` 是回执前推设置或答过的那道题、`ack` 是回执。`web-touch` 把动过的话题推上去时再记一行 `web op <kind> seq=… touch=…ms`：从这条操作做完到它的话题上了网页。
 
-数据约定的字段不变，不加版本号。话题、专项必须属于主人的私聊；不认识的、已结束的回 failed 并写原因，网页按 op_id 显示。唯一的例外是网页显示的群里的话题（[数据约定 v61](#数据约定-v61群里的话题)）：操作在它的群里做。
+数据约定的字段不变，不加版本号。话题、专项必须属于用户的私聊；不认识的、已结束的回 failed 并写原因，网页按 op_id 显示。唯一的例外是网页显示的群里的话题（[数据约定 v61](#数据约定-v61群里的话题)）：操作在它的群里做。
 
 | 操作 | 做什么 |
 | --- | --- |
@@ -408,8 +408,8 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
 | `reopen` | 把收起或被停住的专项重新展开；已结束的回 failed |
 | `forget` | `project_key`、`payload.entry_id`：作废一条专项记忆，同专项卡上的“删”（留墓碑，负责人 30 天内不会再记回去），回 done“已作废：<前 40 字>” |
 | `dismiss`（v15） | `topic_key`：同看板卡的“不管了”，只改看板的记录（`pinned-topics.json` 的 `dismissed`）；飞书 Pin 关着也照样撤下（旧 Covey 这时回 failed） |
-| `topic_pin`（v59） | `topic_key`，`payload` 是 `{pinned, at?}`，只认主人：置顶（`pinned: true`）或取消置顶这个话题；`at` 只在撤销取消置顶时带，放回原来的位置。回执前把话题条目的 `pinned_at` 一起推上去（同 `seen`）。已经置顶了 10 个时回 failed“最多置顶 10 个话题，先取消一个”；管家、负责人、代答、已下线的话题回 failed |
-| `topic_rename`（v60） | `topic_key`，`payload` 是 `{title}`，只认主人：给话题改名，空字符串是恢复成自动的标题；40 字内。回执前把话题条目的 `title`、`title_custom` 一起推上去（同 `seen`）。管家、负责人的对话回 failed（专项在专项卡上改名） |
+| `topic_pin`（v59） | `topic_key`，`payload` 是 `{pinned, at?}`，只认用户：置顶（`pinned: true`）或取消置顶这个话题；`at` 只在撤销取消置顶时带，放回原来的位置。回执前把话题条目的 `pinned_at` 一起推上去（同 `seen`）。已经置顶了 10 个时回 failed“最多置顶 10 个话题，先取消一个”；管家、负责人、代答、已下线的话题回 failed |
+| `topic_rename`（v60） | `topic_key`，`payload` 是 `{title}`，只认用户：给话题改名，空字符串是恢复成自动的标题；40 字内。回执前把话题条目的 `title`、`title_custom` 一起推上去（同 `seen`）。管家、负责人的对话回 failed（专项在专项卡上改名） |
 | `tidy` | `{scope}`：开始一次整理专项，回 done“已开始整理，进度和结果显示在整理面板上”；正在整理时写进度；整理专项没开时回 failed |
 | `tidy_decide`（v16） | `proposal` 是提议 id，`choice` 是 `ok` 或 `decline`：走那张卡自己的点击，卡原地重画成一样的结果；已经定过的回 failed |
 | `launch`（v17） | 开新话题，见下 |
@@ -420,12 +420,12 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
 | `project_stop`（v34） | `project_key`：专项的「停止」，同专项卡的“停止专项”、停住卡的“停”，见下 |
 | `memory_edit`（v43） | 不带 `topic_key`、`project_key`，`payload` 是 `{v: 43, action, …}`：改记忆，见[数据约定 v45](#数据约定-v45记忆一页式)；没有 `v` 的 v37 写法已下线，回 failed |
 | `upgrade`（v39） | 不带 `topic_key`、`project_key`，`payload` 是 `{action}`：`check` 查新版本、`run` 升级，见[版本与更新](#版本与更新)；没配升级器时回 failed |
-| `quota_refresh`（v42） | 不带 `topic_key`、`project_key`，`payload` 空，只认主人：立刻重读所有额度来源、agy 查每个号的 `/usage`，在后台线程里做，回执马上回；Bridge 侧 5 分钟冷却，冷却内只重新推一次现有快照，回执说“刚查过”，见[账号与额度](#账号与额度)；没有可读的来源时回 failed |
-| `schedule_save`（v48） | 不带 `topic_key`、`project_key`，只认主人：建、改、停用、启用一个周期任务，见下 |
-| `schedule_remove`（v48） | 不带 `topic_key`、`project_key`，`payload` 是 `{id}`，只认主人：删一个周期任务，见下 |
+| `quota_refresh`（v42） | 不带 `topic_key`、`project_key`，`payload` 空，只认用户：立刻重读所有额度来源、agy 查每个号的 `/usage`，在后台线程里做，回执马上回；Bridge 侧 5 分钟冷却，冷却内只重新推一次现有快照，回执说“刚查过”，见[账号与额度](#账号与额度)；没有可读的来源时回 failed |
+| `schedule_save`（v48） | 不带 `topic_key`、`project_key`，只认用户：建、改、停用、启用一个周期任务，见下 |
+| `schedule_remove`（v48） | 不带 `topic_key`、`project_key`，`payload` 是 `{id}`，只认用户：删一个周期任务，见下 |
 | `revisit_cancel`（v35） | `topic_key`，`payload` 是 `{set_at}`：取消话题的 Covey 定时回看，同飞书看板的「取消」，见下 |
 | `memory_undo`（v34） | `topic_key`，`payload` 是 `{job_id, entry_id}`：撤销这一轮刚记下的一条记忆，同答案卡上的「不对」，见下 |
-| `login` | 自托管网页的“用飞书登录”：`op_id` 是 `login-<request_id>`，`payload` 是 `{request_id, code, browser, os, ip, at}`；Covey 在私聊发确认卡（[网页登录确认](#网页登录确认)），回执只说卡发出了；主人的决定由 Covey 推 `type` 为 `login` 的条目（`key` 是 `request_id`，`data` 是 `{decision: approved \| denied, decided_at}`）告诉网页 |
+| `login` | 自托管网页的“用飞书登录”：`op_id` 是 `login-<request_id>`，`payload` 是 `{request_id, code, browser, os, ip, at}`；Covey 在私聊发确认卡（[网页登录确认](#网页登录确认)），回执只说卡发出了；用户的决定由 Covey 推 `type` 为 `login` 的条目（`key` 是 `request_id`，`data` 是 `{decision: approved \| denied, decided_at}`）告诉网页 |
 
 **`say`**：
 
@@ -443,7 +443,7 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
 
 **`switch`**（v21）：`topic_key`，`payload` 同 `launch` 去掉 `text`（`model`、`effort`、`work_mode`、`workspace`、`run_mode`）。
 
-- 只认主人；管家回 failed（“管家的配置在设置的「模型」里改”）。换配置换不了机器：带了 `device` 且不是话题现在的设备时回 failed（`DEVICE_FIXED`），不带或空串不算改；旧网页带的 `workspace` 在设备上时，只有本来就在设备上的旧话题能换过去，本机话题回 failed（`TO_DEVICE`，主人 D2Y4T）。模型这几项的校验同 `launch`；工作区或运行方式和现在一样就不动，不一样时同换配置卡的检查（设备、声明的 Harness）。
+- 只认用户；管家回 failed（“管家的配置在设置的「模型」里改”）。换配置换不了机器：带了 `device` 且不是话题现在的设备时回 failed（`DEVICE_FIXED`），不带或空串不算改；旧网页带的 `workspace` 在设备上时，只有本来就在设备上的旧话题能换过去，本机话题回 failed（`TO_DEVICE`，用户 D2Y4T）。模型这几项的校验同 `launch`；工作区或运行方式和现在一样就不动，不一样时同换配置卡的检查（设备、声明的 Harness）。
 - `topic_key` 是专项负责人时（v36，`app/web/web_switch.py`）：模型要能当负责人（`bridge_tools`），否则 failed；工作区和运行方式必须是现在的，否则 failed“负责人的工作区和运行方式不能换”；负责人有一轮在排队或在做时 failed“负责人还有一轮在排队或在做，等它做完再换配置”。换成了：回复专项卡出一条“🔁 已换配置 · 专项「名」的负责人”，回执以“负责人下一轮起由新会话接着做”结尾。
 - 同换配置卡的“确认更换”（`app/binding.py` 的 `switch_topic`）：有任务在排队或在做、什么都没变时回 failed；要新建独立 worktree 的回 failed“新建独立 worktree 要在飞书的换配置卡上做”（建 worktree 要几十秒，收操作的线程不等）。
 - 换成了：飞书话题里出一条和换配置卡一样的“🔁 已换配置”，模型选择记进这个私聊的用量；回执“已换配置：<旧> → <新>；工作区 a → b，下一句话起由新会话接着做”。
@@ -453,33 +453,33 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
 - continue、retry：`TaskControls.retry_topic`。结果或问题保存了没发出去的，只重发保存的那份，不跑模型；其余带着检查点开一轮“检查并继续”。自动重试排着时立即重试，排好的那次随后作废，不会两次都跑。回 done，消息是卡片回的那句（“本话题任务已重新入队，任务 #22。”“保存的结果已重新投递……”）。
 - diagnose、split：卡片的“看原因”“拆小再试”（`Submission.follow_up_job`），回 done“已开一轮只读排查……（任务 #23）”。
 - stop_auto_retry：卡片的“停止自动重试”，回 done“已停止自动重试……”。
-- 回 failed、什么都没做的情形：这一步这条记录现在不让做（不在 `failure.actions` 里，也没有排着的自动重试）、话题还有任务在跑或排队、这一轮已经接着做过（`retried_by`：卡上点过、自动重试跑过、网页点了两次）、话题之后换过配置（同飞书点旧卡）、任务或话题不认识、不在主人私聊里。消息说清为什么。
-- 开出的那一轮消息 id 是 `recover-<op_id>`，不是 `web-`：和飞书点击一样，它不算主人说的话。
+- 回 failed、什么都没做的情形：这一步这条记录现在不让做（不在 `failure.actions` 里，也没有排着的自动重试）、话题还有任务在跑或排队、这一轮已经接着做过（`retried_by`：卡上点过、自动重试跑过、网页点了两次）、话题之后换过配置（同飞书点旧卡）、任务或话题不认识、不在用户私聊里。消息说清为什么。
+- 开出的那一轮消息 id 是 `recover-<op_id>`，不是 `web-`：和飞书点击一样，它不算用户说的话。
 
-**`project_finish`、`project_stop`**（v34，`app/web/web_ops.py`）：发件行带 `project_key`，`payload` 是空的。只认主人（`app/access.py` 的 `is_owner`），专项要在主人私聊里。
+**`project_finish`、`project_stop`**（v34，`app/web/web_ops.py`）：发件行带 `project_key`，`payload` 是空的。只认用户（`app/access.py` 的 `is_owner`），专项要在用户私聊里。
 
 - `project_stop`：在做的专项（`active`）同专项卡的“停止专项”：停住，原因是“主人停止”（看板上灰色“已停止”，不是红色“停住了”）。护栏停住、停住卡还在等你选的，同停住卡上点“停”（`project_loop.answer_pause`）。然后负责人和各成员话题排着、在跑的任务都请停（`project_clicks.stop_tasks`，停止来源是 `project`，同专项卡的停止专项：之后点「继续」，负责人就能把这些话题接着派下去），回 done“已停住专项「X」，已请 N 个任务停下……要继续，点「继续」”。已经做完、停住（停住卡也选过了）的回 failed“……没有要停的”；刚被负责人、护栏或卡片改了状态的回 failed，请你刷新再看。
-- `project_finish`：先过负责人收尾的两道闸，不过就回 failed、什么都不改，原因原样写出：还有成员话题在做或等你（`project_lead.live_members`，写出是哪几个话题）；目标检查表有没满足的项或没处理的协作缺口（`project_tools.checklist_gate`，去掉只说给负责人的那几步）。过了：护栏停住、停住卡在等你选的，同停住卡上点“收尾”（`answer_pause` 和给负责人的回执 `pause_receipt`）；其余（在做、你停的、收起的）当作你说了话（`owner_spoke`：收起的重新展开）并给负责人一条“主人在网页上选了收尾”的回执，由负责人总结做完了什么、还有什么没做完，再调它自己的 `project_finish`（它的闸照样管着）。回 done“已请负责人收尾专项「X」……”。已经做完或取消的回 failed。
+- `project_finish`：先过负责人收尾的两道闸，不过就回 failed、什么都不改，原因原样写出：还有成员话题在做或等你（`project_lead.live_members`，写出是哪几个话题）；目标检查表有没满足的项或没处理的协作缺口（`project_tools.checklist_gate`，去掉只说给负责人的那几步）。过了：护栏停住、停住卡在等你选的，同停住卡上点“收尾”（`answer_pause` 和给负责人的回执 `pause_receipt`）；其余（在做、你停的、收起的）当作你说了话（`owner_spoke`：收起的重新展开）并给负责人一条“用户在网页上选了收尾”的回执，由负责人总结做完了什么、还有什么没做完，再调它自己的 `project_finish`（它的闸照样管着）。回 done“已请负责人收尾专项「X」……”。已经做完或取消的回 failed。
 
 **`memory_edit`**（v37 的写法，没有 `v`）：已下线。旧网页的设置页「记忆」只读，Covey 回 failed“这个页面版本太旧，刷新网页后到「记忆」里改”；改记忆走 v43 的写法。
 
-**`revisit_cancel`**（v35，`app/web/web_ops.py`）：`topic_key` 是话题，`payload.set_at` 是话题的 `revisit.set_at`（这条预约约下的时刻）。只认主人（`app/access.py` 的 `is_owner`），话题要在主人私聊里。照 `core/revisits.py` 的 `cancel` 取消：时刻对得上才删，换了新预约不误删。回执：办好回 done“已取消定时回看”；已经没有了（回看过、取消过）回 done“这条定时回看已经没有了”；预约已换成新的回 failed“这条定时回看已经换成了新的，没有取消”，页面等下一次推送换上新的；Covey 已经在回看（`running`）回 failed“Covey 已经在回看了，这一次取消不了”。办完 Covey 马上重看这个话题（`Collector.touch`），页面不用等下一轮补扫。
+**`revisit_cancel`**（v35，`app/web/web_ops.py`）：`topic_key` 是话题，`payload.set_at` 是话题的 `revisit.set_at`（这条预约约下的时刻）。只认用户（`app/access.py` 的 `is_owner`），话题要在用户私聊里。照 `core/revisits.py` 的 `cancel` 取消：时刻对得上才删，换了新预约不误删。回执：办好回 done“已取消定时回看”；已经没有了（回看过、取消过）回 done“这条定时回看已经没有了”；预约已换成新的回 failed“这条定时回看已经换成了新的，没有取消”，页面等下一次推送换上新的；Covey 已经在回看（`running`）回 failed“Covey 已经在回看了，这一次取消不了”。办完 Covey 马上重看这个话题（`Collector.touch`），页面不用等下一轮补扫。
 
 **`schedule_save`、`schedule_remove`**（v48，`app/web/web_ops.py`，改记录的是 `app/panels/schedules.py` 的 `save`、`remove`，管家的 `schedule_set` 也走它们）：`schedule_save` 的 `payload` 是 `{id?, title?, prompt?, rule?, enabled?}`，别的键回 failed（第一版页面带的 `target` 收下、不保留）。没有 `id` 是新建：`title`（去掉多余空白，超过 20 字截断，不能空）、`prompt`（1 到 2000 字）、`rule`（形状同 `schedules` 条目）都要有，`enabled` 默认 true；管家要开着；超过 30 个回 failed。有 `id`（8 位十六进制）是改：只改带了的字段，改了规则或启用时下一次从现在重算；只带 `enabled` 就是停用、启用。回执：done“已建好：工作日 09:00，下一次 明天 09:00”“已保存：…”“已停用”“已启用，下一次 …”，规则不对、管家没开、找不到这个周期任务都回 failed 并写原因。`schedule_remove`：done“已删除周期任务「标题」”，已经没有了也是 done“这个周期任务已经没有了”。两个都在回执之前推一次 `schedules`。
 
-**`memory_undo`**（v34）：`topic_key` 是那一轮的话题，`payload.job_id` 是那一轮的任务号（一轮条目的 `job_id`），`payload.entry_id` 是 `notes` 里那条“记下了”的 `entry_id`。和答案卡上点「不对」是同一个调用（`app/memory/memory_collect.py` 的 `take_back`）：那条记忆作废，任务记录里那条 note 改成 `undone`，答案卡的那几行原地重画；回 done“已撤销：<前 40 字>”。已经撤销过的回 done“这条记忆已经撤销过了”，什么都不改。不是主人、话题里没有这个任务、这一轮没记下这条的回 failed。
+**`memory_undo`**（v34）：`topic_key` 是那一轮的话题，`payload.job_id` 是那一轮的任务号（一轮条目的 `job_id`），`payload.entry_id` 是 `notes` 里那条“记下了”的 `entry_id`。和答案卡上点「不对」是同一个调用（`app/memory/memory_collect.py` 的 `take_back`）：那条记忆作废，任务记录里那条 note 改成 `undone`，答案卡的那几行原地重画；回 done“已撤销：<前 40 字>”。已经撤销过的回 done“这条记忆已经撤销过了”，什么都不改。不是用户、话题里没有这个任务、这一轮没记下这条的回 failed。
 
 **`stop`**：停这个话题在跑的任务，同卡片上的停止：停的是已经开工的那个（同补充认的任务，`app/runtime.py` 的 `supplement_target_of`），没有开工的才停最新排着的；后面还排着别的消息时，回执里加一句“后面还有 N 条排着的消息会接着做”。网页发起的停止不往飞书发文字（回执在网页上）。话题在等你答题时，那道题一并收掉（原因 `web_stop`，卡上写“你在网页上停了这个话题”，看板上是“已停止”而不是“停住了”）；只有还没点开始的启动卡时把启动卡收掉；排着的自动重试和到点回来看一并撤掉（和管家、负责人停话题一样，`app/project/project_tools.py` 的 `put_off`），免得停了又被叫醒；什么都没有时回 failed。
 
 **`launch`**：`payload` 带 `text`（第一行当标题）、`model`（`launch.models` 的 `key`）、`effort`、`work_mode`、`workspace`、`run_mode`。
 
-- 只认主人；校验同启动卡的“开始任务”，不过回 failed 写原因。
+- 只认用户；校验同启动卡的“开始任务”，不过回 failed 写原因。
 - 开法同管家直接开工的话题：私聊顶层一张话题卡，第一轮就是你写的话；这次选择记成这个私聊的“上次开始任务”，下一张启动卡和网页的预选都跟着变。之后每一轮的结论、等你回答的问题和停住也和管家开的话题一样回到私聊顶层（[结论回到顶层](butler.md#结论回到顶层)）。
 - 独立 worktree 只有启动卡能建：这样的话题出一张按网页选择填好的启动卡，在飞书话题里点开始任务。
 - 每一步记在 `<state>/web/launches/<op_id>.json`，同一条操作再来不会开第二个话题。回执“已开 T23「标题」：直接开工”，网页按 T 号跳过去。
 - 带附件（v25）：`payload.files` 同 `say`。开话题之前先全部取回，放在 `<state>/web/launches/<op_id>.files/`，有一个取不到就回 failed、什么都不开；开好后搬进新话题的 `incoming_media/`，第一轮的话按飞书附件的格式列出它们。
 
-**`settings`**：只认主人（`app/access.py` 的 `is_owner`），写设置走和卡片同一处，回执也是卡片那句。`payload.what`：
+**`settings`**：只认用户（`app/access.py` 的 `is_owner`），写设置走和卡片同一处，回执也是卡片那句。`payload.what`：
 
 - `row`：`kind` 是卡片那一行的 kind、`option` 是选项值。旧页面发来管家的“私聊顶层的消息”（`kind` 为 `bridge_main_mode` 或 `bridge_main_enable`）一律失败，回一句这一项已下线。
 - `untrust`（`key`）：已下线（v24），回 failed“记住的工作区已下线：管家开的话题一律直接开工”。
@@ -487,7 +487,7 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
 - `group`（`group`、`on`）、`free`（`group`、`mode`）：群聊页的停用与启用、免@，已下线，回 failed“群聊设置已下线……”。
 - `workspace_add`（`path`，绝对路径或“设备别名:路径”，查目录最多 5 秒）、`workspace_remove`（`workspace`，只是不再登记，目录和已开的话题不动；默认的那个不能移除）、`workspace_prune`（移除目录确认不存在的）。目录浏览不做。
 - `node_add`（`name`、`title`、`ssh`）：只能经 ssh（不用 ssh 的方式要显示一次性口令，口令不进网页的库）。ssh 在单独的线程里跑，最长 90 秒，结果写进 `<state>/web/node-joins.json`。`node_remove`（`alias`）：同卡片，本机不能移除。`refresh`：什么都不改，只让设置马上重推。
-- `proxy`（`op`）：`enable`、`disable`、`add`（`email`：以主人身份在通讯录按邮箱精确查，正好一个人才加进白名单）、`login`（发送器支持时在网页上扫码登录，二维码和结果写进 `<proxy>/web-login.json`、一秒内推到代答页，不发到聊天；登录结束文件里不再有二维码；不支持的发送器回一句去飞书代答卡）、`row`（`kind`、`option`）、`pause`、`resume`、`remove`（`contact`），和代答卡同一处。按名字查找添加、加群留在飞书。
+- `proxy`（`op`）：`enable`、`disable`、`add`（`email`：以用户身份在通讯录按邮箱精确查，正好一个人才加进白名单）、`login`（发送器支持时在网页上扫码登录，二维码和结果写进 `<proxy>/web-login.json`、一秒内推到代答页，不发到聊天；登录结束文件里不再有二维码；不支持的发送器回一句去飞书代答卡）、`row`（`kind`、`option`）、`pause`、`resume`、`remove`（`contact`），和代答卡同一处。按名字查找添加、加群留在飞书。
 - `home_config`、`home_file_save`、`home_file_restore`、`repo_rules_peek`（v52）：改 `home.json` 的产物目录模板和开关、写主目录的 AGENTS.md 和 `.ignore`、换回一份快照、读本机仓库 AGENTS.md 的前 60 行，见[数据约定 v52](#数据约定-v52主目录块与主目录的文件)。
 - `home_snapshot_peek`（v55）：读主目录 AGENTS.md 或 `.ignore` 的一份快照的全文给「历史」对比，见[数据约定 v52](#数据约定-v52主目录块与主目录的文件)。
 - `home_check`、`home_set`、`home_switch_cancel`（v54）：查一个路径能不能当主目录、换主目录（保存后 Covey 重启一次）、取消还没开始重启的切换或收起已结束的横幅，见[数据约定 v54](#数据约定-v54换主目录)。
@@ -517,7 +517,7 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
 - **Harness 自己的账号池**（v62 `rotates: true`，`app/account_pools.py`，现在是 Antigravity 的 Google 账号）：一个号用完 Harness 自己换下一个。`title` 是这个 Harness 声明的名字，`id`、`kind` 照旧是 `agy`（v42）；页面一直展开、不能折起，组名旁写“N 个号 · 用完自动切换”，用完的号不标红点（要重新登录的照标），画 5 小时和周两列。别的来源没有这个键；旧 Covey 不给时网页按 `kind` 为 `agy` 认。
 - **来源那一行的平均**（网关、外接来源折起来时；网关展开也有）：每列是“这一池现在还能用多少”——能用的号按这一列的剩余，用不了的号（用完、冷却、暂停、要重新登录、到期）按 0，读不到的号（含已重置还没有新读数的）不算，加起来除以算进去的号数；时刻那里写“N 个号平均”，悬停写算式（“（100+44+80+0+73+25）÷ 6 ≈ 54%”）、谁按 0 算、谁没算。两列同一个口径：周额度用完的号不能在 5 小时那列当 100% 算。组名旁“k/n 个能用”悬停列出用不了的号和原因。来源整份太旧时平均也写“—”。表头“5 小时剩余”“周剩余”悬停说这些口径。
 - **侧栏**：只在某个来源 `low`（见底）或有号要重新登录时，侧栏搜索框下多一行，点了到这一页；否则不出现。侧栏收起成窄条时，同样的条件下同一位置是一个带红点的小图标（悬停是那一行的字，点了也到这一页），不占底部「设置」和深浅色图标的位置。设置里的「账号与额度」标签只在 `ops` 有 `quota_refresh`、条目里有来源时出现。
-- **刷新**：Bridge 收到后先看 `<状态目录>/quota/refresh.json`：5 分钟内刚开始过一次就回“刚查过（HH:MM）…”，什么都不重读（回执之前仍重新推一次条目）；否则记下开始时刻，在 `quota-refresh` 线程里两边同时读：一边 `quota_sources.refresh(force=True)`（各来源同时读），一边 `probe_accounts(which="all")`（各个号的 `/usage` 同时查）再写 agy 的快照；回执立刻回“开始重新读取…”。哪一边读完就由这个线程自己把条目推给网页（`push_quota`，不等推送线程下一步），最多等 90 秒（`REFRESH_LIMIT`）就在 `refresh.json` 记结束时刻、条目的 `refresh.busy` 变回 false，还没读完的那边接着读，读到的由推送线程照常推。读的时候页面按钮锁着。同一个 Covey 只有一份冷却。agy 的 `/usage` 是唯一会去问备用号的，所以只在主人点的时候问。
+- **刷新**：Bridge 收到后先看 `<状态目录>/quota/refresh.json`：5 分钟内刚开始过一次就回“刚查过（HH:MM）…”，什么都不重读（回执之前仍重新推一次条目）；否则记下开始时刻，在 `quota-refresh` 线程里两边同时读：一边 `quota_sources.refresh(force=True)`（各来源同时读），一边 `probe_accounts(which="all")`（各个号的 `/usage` 同时查）再写 agy 的快照；回执立刻回“开始重新读取…”。哪一边读完就由这个线程自己把条目推给网页（`push_quota`，不等推送线程下一步），最多等 90 秒（`REFRESH_LIMIT`）就在 `refresh.json` 记结束时刻、条目的 `refresh.busy` 变回 false，还没读完的那边接着读，读到的由推送线程照常推。读的时候页面按钮锁着。同一个 Covey 只有一份冷却。agy 的 `/usage` 是唯一会去问备用号的，所以只在用户点的时候问。
 - **飞书提醒**（`app/panels/quota_notice.py`，`quota_watch` 线程每分钟看一次）：一个来源一个能用的号都没有了（带最早恢复时刻）、有号要重新登录，两种，各说一次，一两句加「去网页看」的链接（`page_url` 加 `/settings/quota`）。说过的记在 `<状态目录>/quota/notices.json`，那件事不成立了就忘掉，再出现算新的；一个状态目录的第一次只记下现状、不说；夜里按 `COVEY_QUIET_HOURS` 不发也不记，早上把还成立的合成一条发。
 
 ### 数据约定 v43：记忆中心与仓库
@@ -527,11 +527,11 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
 - **设置键**：`SETTINGS_KEYS` 仍是原来 7 个（含 `quota`），不动。新增 `MEMORY_KEY_RE`，`isSettingsKey` 在 7 个键之外也认它。键共 6 种：`memory:index`（小键，侧栏角标只轮询它：总数、待审核数、各范围摘要与每键 rev、体检非 0 项、导入摘要、⌘K 用的标题表）、`memory:global`（全局条目、待审核列表、最近 100 条变更记录）、`memory:topics`（近 30 天有记忆的话题的话题范围条目）、`memory:p:<专项 id>`（专项 id 是 `[0-9a-z]{6,32}`）、`memory:import:<页>`（导入候选，每页 ≤200 条，页号 0~999）、`memory:previews`（下一轮预览：最近 20 个话题加“新的普通话题”）。旧键 `memory`（v37 形状）继续推给旧网页。
 - **大小和推送**：最长键 41 字符，`sync_state.name` 是 `varchar(64)`，放得下；每键的值 ≤256 KB，带 `rev`（内容哈希），Bridge 侧 rev 没变不推；用量数字不进条目，只进 `memory:index` 的汇总。专项归档、导入页缩减时，Bridge 对不再存在的键发 `SyncDeleted{type:'settings', key}`，服务端只用 `isSettingsKey` 放行。Bridge 任何记忆写入 touch 一个哨兵 `<状态目录>/memory/.rev`，`web_memory.stamps()` 只 stat 它。
 - **Bridge 侧推送**（`app/web/web_memory.py` 的 `Center`、`app/web/web_sync.py` 的 `push_memory_center`）：数据都从统一存储 `core/memstore.py` 读。pass 线程每步只 stat 哨兵 `memory/.rev`（第一次看时没有就建上，旧存储从此也会 touch 它）；哨兵动了、网页改了记忆（回执前）、或全量补扫时距上次构建满 5 分钟，才重建各键。数据键先推、`memory:index` 最后推（它的 `revs` 指向前面的键），和旧键 `memory` 分开请求，旧网页不受影响。规矩按范围配额（全局 15 条/1,200 字、专项 10 条/1,000 字、话题 5 条/400 字）判 `carried_next`，超额的只标 `over_cap`、不丢；决定的 `in_progress` 现在按“仍是 active”判，M2 合入后以 `app/memory/memory_turn.py` 为准；`memory:previews` 和体检在 M2 有 `memory_turn.preview`、`memory_review.health` 时用它们，没有时 Bridge 自己给基线（预览只带规矩和在办决定，资料留给检索）。Harness 自带记忆的扫描最多 10 分钟一次。服务端拒收新键（旧服务端）时记日志、隔 1 分钟起加倍重试（最长 30 分钟）。记忆关掉时推一份 `on: false` 的 index 并撤回其余键。
-- **`memory_edit` v43 在 Bridge 的落点**（`web_memory.edit_v43`）：add→`memstore.add`/`add_decision`（`by=web`、`said=owner`），edit→`change`，move、promote、archive、restore、void 同名，accept、reject、keep_*、*_all→`core/memory_review.py` 的 `decide`/`decide_all`（M2 合入前走 `web_memory` 的基线：采纳写成主人定的条目、迁移护栏项确认或降成资料、整理组收起、冲突三选一），import→`harness_memory.take`，ignore→`harness_memory.ignore`，undo→`memstore.undo`（基线处理过的待审核会回到待审核）。操作号写成 `w-<op_id>` 当撤销号，网页从 `memory:global.log` 里按条目找到它。
+- **`memory_edit` v43 在 Bridge 的落点**（`web_memory.edit_v43`）：add→`memstore.add`/`add_decision`（`by=web`、`said=owner`），edit→`change`，move、promote、archive、restore、void 同名，accept、reject、keep_*、*_all→`core/memory_review.py` 的 `decide`/`decide_all`（M2 合入前走 `web_memory` 的基线：采纳写成用户定的条目、迁移护栏项确认或降成资料、整理组收起、冲突三选一），import→`harness_memory.take`，ignore→`harness_memory.ignore`，undo→`memstore.undo`（基线处理过的待审核会回到待审核）。操作号写成 `w-<op_id>` 当撤销号，网页从 `memory:global.log` 里按条目找到它。
 - **类型**：`MemoryEntry`（`code` 短码 R/D/N 加 4~6 位 base32；`kind` rule|decision|note；`scope` global|project|topic；`status` active|pending|done|archived|void；`by` 来源；`rev` 是 `memory_edit` 的乐观锁 base）、`MemoryReviewItem`（`type` 8 种：learn、candidate、lead、import、conflict、tidy、class3、migrate）、`MemoryHealth`（只放非 0 项，全 0 是 `{}`）、`MemoryLogItem`（带 `undo_token`）、`MemoryIndex`、`MemoryGlobalData`、`MemoryProjectData`、`MemoryTopicsData`、`MemoryImportPage`、`MemoryPreviewsData`。页签 `MEMORY_TABS` 是 review、rules、decisions、notes、log；「导入」是顶栏入口，不是页签。
 - **操作**：仍用同一个 outbox kind `memory_edit`，不新增 kind。`payload.v === 43` 走新校验，`MemoryEditPayloadV43`：`action` 现在 16 种（add、edit、move、archive、restore、void、accept、reject、accept_all、reject_all、keep_left、keep_right、keep_both、promote、undo、batch；v43 当时还有 import、ignore，v45 去掉，后来加了 batch，见[数据约定 v45](#数据约定-v45记忆一页式)）；`keys` ≤200 个、每个 ≤200 字，`add`、`accept_all`、`reject_all`、`undo` 可为空；`title` ≤40；`text` 按 `kind` 限 200（decision 600）；`why` ≤200；`undo` 要 `undo_token`（≤64）；`add` 要 title、text、kind、scope；`repos` ≤10 个、每个 ≤64。没有 `v` 的按 v37 旧校验，旧的 `memory_fix`、`memory_undo` 照收。
-- **设置操作**：`SETTINGS_WHATS` 追加 `repos_set`（name、note、status active|readonly|frozen、write_mode worktree|inplace）、`repos_add`（path ≤500、name、note）、`repos_remove`（name）、`worktrees_prune`（paths ≤50 个、每个 ≤500，主人点了才删）。旧 `workspace_add/remove/prune` 照收，Bridge 转成 `repos_*`。
-- **启动与换配置**：`launch`、`switch` 的 `workspace`、`run_mode` 改可选，带了照旧校验，不带不报错；新增可选 `repos`（≤10 项，`{name ≤64, mode: read|write}`）。`switch` 带 `repos` 就把话题用到的仓库设成它（按开话题时的规矩校验，已有的保留 worktree，`[]` 是清空），不带不变；只改仓库也算改了配置，不重开会话、`binding_revision` 不变，在跑时同样不能改；负责人的仓库跟着专项，不能换（`app/web/web_switch.py`）。`LaunchData.workspaces`、`run_modes`、`LaunchPreselect.workspace/run_mode` 改可选（新 Covey 不推），新增可选 `devices`（name、dot、harnesses）。主人 D2Y4T 起 Covey 不再推 `devices`，网页也不再画「执行设备」、`launch` 的 payload 一律不带 `device`（旧 Covey 推了也不画）；`launch` 收到 `device`（旧网页）或设备上的 `workspace` 回 failed（`core/devices.py` 的 `START_RETIRED`）。下面是 v43 当时的样子：`devices` 和启动卡的执行设备行一样，第一行是本机（`name` 空串、`title` “本机”、`local` true、`harnesses` 空＝不限），后面是这个聊天能用的设备（带 `title`）；没有能用的设备时整块不推。 后来网页开新话题、换配置不再发 `repos`（面板上没有选仓库的块，话题从主目录开工，用到的仓库由 Covey 在后台记下）；Covey 照旧收带 `repos` 的旧请求，按上面的规矩校验。
+- **设置操作**：`SETTINGS_WHATS` 追加 `repos_set`（name、note、status active|readonly|frozen、write_mode worktree|inplace）、`repos_add`（path ≤500、name、note）、`repos_remove`（name）、`worktrees_prune`（paths ≤50 个、每个 ≤500，用户点了才删）。旧 `workspace_add/remove/prune` 照收，Bridge 转成 `repos_*`。
+- **启动与换配置**：`launch`、`switch` 的 `workspace`、`run_mode` 改可选，带了照旧校验，不带不报错；新增可选 `repos`（≤10 项，`{name ≤64, mode: read|write}`）。`switch` 带 `repos` 就把话题用到的仓库设成它（按开话题时的规矩校验，已有的保留 worktree，`[]` 是清空），不带不变；只改仓库也算改了配置，不重开会话、`binding_revision` 不变，在跑时同样不能改；负责人的仓库跟着专项，不能换（`app/web/web_switch.py`）。`LaunchData.workspaces`、`run_modes`、`LaunchPreselect.workspace/run_mode` 改可选（新 Covey 不推），新增可选 `devices`（name、dot、harnesses）。用户 D2Y4T 起 Covey 不再推 `devices`，网页也不再画「执行设备」、`launch` 的 payload 一律不带 `device`（旧 Covey 推了也不画）；`launch` 收到 `device`（旧网页）或设备上的 `workspace` 回 failed（`core/devices.py` 的 `START_RETIRED`）。下面是 v43 当时的样子：`devices` 和启动卡的执行设备行一样，第一行是本机（`name` 空串、`title` “本机”、`local` true、`harnesses` 空＝不限），后面是这个聊天能用的设备（带 `title`）；没有能用的设备时整块不推。 后来网页开新话题、换配置不再发 `repos`（面板上没有选仓库的块，话题从主目录开工，用到的仓库由 Covey 在后台记下）；Covey 照旧收带 `repos` 的旧请求，按上面的规矩校验。
 - **话题、一轮、设置页**：话题条目可选 `repos`（`TopicRepo`）和 `home_start`，`workspace` 保留只读给旧话题显示；一轮可选 `memory`（`count`、`used`、`codes`）；`SettingsData.repos`（`SettingsReposPage`：主目录、仓库表、可清理的 worktree）与旧 `workspace` 页并存。
 - **兼容规则**：所有新字段都可选；新网页遇到没有新键、没有 `repos` 的旧 Covey，照 v37、v42 的路径画。消费方（`progressData.ts`、`ProjectRail.tsx`、`TopicOverview.tsx`、`ProjectBrief.tsx`、`ProjectProgress.tsx`）在 v43 下改读 `memory:p:*` 里 `kind==='decision'` 的条目，由 WEB 包改，A0 不动；⌘K 搜记忆用 `memory:index.titles`，服务端 `/api/search` 不改。
 
@@ -555,9 +555,9 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
 按对全栈应用平台的实测（单实例 0.5 核、1 GiB 内存，Node 却设了 `--max-old-space-size=3072`；请求体平台硬顶 12 MB、框架默认只收 1mb；开放接口每个密钥约 10 次/秒；连接池 7 条）做的四件事。新字段都可选，旧 Covey、旧网页照旧。
 
 - **请求体上限**：`web/server/main.ts` 把 `bodyLimit` 交给平台的 `configureApp`：环境变量 `BODY_SIZE_LIMIT` 认得出就用它，没设是 `8mb`（平台的硬顶是 12 MB；`workbench.limits.ts`；自托管入口用同一个数）。由它推出一张图（`image_bytes`）和附件一段（`part_bytes`）各最多多少：base64 后整个请求还在上限里，各封顶 4 MiB；上限不超过 1 MiB 时和以前一样（760 KiB、512 KiB）。`/sync/upsert` 和 `/sync/images/have` 的响应带 `limits: {body_bytes, image_bytes, store, heap_limit_mb, rss_mb, mem_limit_mb}`，Covey 照它放大一批和一张图（见[推](#推)）；后三个是 V8 堆上限、此刻常驻、容器上限（MB），看 `NODE_OPTIONS` 的 `--max-old-space-size` 生效没有。
-- **图片和附件放平台的文件存储**（`workbench.blobs.ts`）：新的图片（缩略图、大图各一份）和附件的每段，字节经平台的 `FileService` 存进应用的文件存储（路径 `covey/images/<id>-<thumb|full>.<ext>`、`covey/uploads/<id>/<n>.part`，id 是内容哈希或随机编号），`images` 表只存 `thumb_path`、`full_path`，`upload_parts` 只存 `path`、`bytes`。鉴权和以前一样：不给页面发直链，页面仍只经 `/api/images/:id`（要登录、只有主人）取图，Covey 仍只经 `/sync/upload/part` 取附件；服务端用短时签名地址（签 10 分钟、进程里用 8 分钟，不出进程、不进库）自己去取字节再回出去。文件存储用不了（自托管没有它、平台报错、库里还没有路径列）时照旧存 bytea，连着失败 3 次歇 10 分钟再试，第一次失败记一行日志；`limits.store` 是 `file` 还是 `db`。老的 bytea 行照常读；有路径也有 bytea 的先读文件存储，取不到再读 bytea。
+- **图片和附件放平台的文件存储**（`workbench.blobs.ts`）：新的图片（缩略图、大图各一份）和附件的每段，字节经平台的 `FileService` 存进应用的文件存储（路径 `covey/images/<id>-<thumb|full>.<ext>`、`covey/uploads/<id>/<n>.part`，id 是内容哈希或随机编号），`images` 表只存 `thumb_path`、`full_path`，`upload_parts` 只存 `path`、`bytes`。鉴权和以前一样：不给页面发直链，页面仍只经 `/api/images/:id`（要登录、只有用户）取图，Covey 仍只经 `/sync/upload/part` 取附件；服务端用短时签名地址（签 10 分钟、进程里用 8 分钟，不出进程、不进库）自己去取字节再回出去。文件存储用不了（自托管没有它、平台报错、库里还没有路径列）时照旧存 bytea，连着失败 3 次歇 10 分钟再试，第一次失败记一行日志；`limits.store` 是 `file` 还是 `db`。老的 bytea 行照常读；有路径也有 bytea 的先读文件存储，取不到再读 bytea。
   - 已有的库要先加列：部署脚本目录下的 `migrations/20261127-t876-blobs.sql`（见 [web/README.md 的「部署」](../web/README.md#部署)）（只加列和两个 `_updated_at` 索引、`upload_parts.data` 改可空，不动数据；多环境应用在 dev 执行再 `+db-env-migrate` 到 online）。没加列的库上新网页自动退回 bytea。新建的库 `schema.sql` 里已经有。
-  - **历史回迁**（不自动跑）：`POST /openapi/sync/blobs/backfill {limit≤50, drop}`。`drop` 不是 true 时只复制：把还只在 bytea 里的图存进文件存储、写上路径，bytea 留着（不丢，先读文件存储、取不到读 bytea）；`drop: true` 才在读回核对大小以后清掉 bytea。回 `{copied, dropped, left, errors, store}`。开放接口密钥按路由放行的（不是放开全部 `/openapi/**`），要另外放行这条路由才调得到，Covey 自己从不调它。清 bytea 是改线上已有数据，先备份、问过主人再跑。
+  - **历史回迁**（不自动跑）：`POST /openapi/sync/blobs/backfill {limit≤50, drop}`。`drop` 不是 true 时只复制：把还只在 bytea 里的图存进文件存储、写上路径，bytea 留着（不丢，先读文件存储、取不到读 bytea）；`drop: true` 才在读回核对大小以后清掉 bytea。回 `{copied, dropped, left, errors, store}`。开放接口密钥按路由放行的（不是放开全部 `/openapi/**`），要另外放行这条路由才调得到，Covey 自己从不调它。清 bytea 是改线上已有数据，先备份、问过用户再跑。
   - **冷热清理**：图片消息之后 90 天过期、附件传完 7 天过期，和以前一样每小时跟着上传清一次；现在先删文件存储里的对象，删掉了才删行（删不掉的行留到下一轮，不留下没人引用的文件）。
 - **内存水位**（`workbench.guard.ts` 的 `MemoryGuard`）：常驻占容器上限（读不到用堆上限）70% 以上是 high：取件、回执不再挂着等（马上按库里的回），新图片和新附件回 503 让对方稍后重传；85% 以上是 critical：页面的整份快照、统计、报告、搜索、取图、传附件也回 503（`Retry-After: 5`），增量快照、轮次、发件、回执和 Covey 的推送照常。水位变了记一行 `[workbench] memory …`。平台允许时另在应用环境变量里设 `NODE_OPTIONS=--max-old-space-size=640`，堆先回收、不等被 cgroup 杀；生效没有看 `limits.heap_limit_mb`。
 - **连接池**（`workbench.guard.ts` 的 `Gate`、`gated`）：每条库查询先过闸门，按车道限并发：页面（`/api`）4 条、Covey（`/openapi`）2 条，加起来 6 条，比平台包的 7 条池少一条，谁都占不满、Covey 的推送和回执不会排在几个标签页的整份快照后面；排队每条车道最多 400 个、最久 15 秒，超了回 503。车道由 workbench 模块的中间件按路径设（AsyncLocalStorage）。Covey 一批里同时写 4 条（以前 25 条）。挂着等的请求睡着时不占连接；每条通道各自限挂起数（取件 4、回执 16）；同一时刻挂着等回执的合成一条 `op_id in (...)` 查询（`Batcher`）。`topics`、`turns` 加了 `_updated_at` 索引，快照增量每秒按它找变过的话题，不再全表扫轮次。
@@ -585,7 +585,7 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
   - `edit`：`key`、`base`，再带 `text`、`title`、`why`、`kind` 中的一个或几个，只改带了的。带了新 `text` 没带 `title` 时标题按新正文重起，同时带了 `title` 就用它；`text` 没变时单带 `title` 只改标题；`text` 不能是空的（要删用 `void`）。来源、`said`、`by` 不变；带的都和现在一样时这一处算没变化。
   - `void`：`key`、`base`，软作废，能放回。
   - `move`：`key`、`base`、去处（`scope` 和 `project_key`/`topic_key`），可同时带 `kind`、`text`：一步完成换范围、必带 ↔ 按需和改字（改了字标题按新正文重起；真挪走时不看 `title`、`why`，原因沿用原条目；去处就是原处时按 `edit` 办）。来源、谁定的都留着。短码看去处：去处没有正文相同的同类条目（在用或待审核的）时，挪成去处的一条新条目、保留原短码；去处已有这样一条时并进那一条（用它自己的短码），原条目归档、`superseded_by` 指向它。
-  - `confirm`：`key`、`base`，主人明确把别人记的确认成你定的；`edit`、`move` 带 `confirm: true` 是顺带确认。
+  - `confirm`：`key`、`base`，用户明确把别人记的确认成你定的；`edit`、`move` 带 `confirm: true` 是顺带确认。
 - **先全量校验、再落盘**：每处的条目在不在、`base` 是不是它现在的 `rev`（逐条乐观锁）、字数、类别、去处（专项还在）、同一条不出现两次，全过了才写；有一处不行整批不写，回 failed，话里写原因和那一条的「标题」（短码），网页按短码标出那一行。写到一半撞上别人的改动（校验之后才改的）时，把这一批已写的按撤销码退回，再回 failed。
 - **整批一个撤销码**：整批的每一处都用这次操作的 `w-<op_id>`，`undo` 带它就一次退回整批（新记的作废、改的回到原来的字和标题、删的放回、挪的回原处并拿回短码、并进去处已有那条的把那一条也退回原样、确认的回成别人记的；因此关掉的待审核也回到待审核）。一步里同一条被改过几次时按最早的样子退回；中间被别处改过的整批不退（“这条后来又改过了”）。`memory:global.log` 把同一次网页操作改的几条并成一行（标题写“第一条 等 N 处”，动作相同就写那个动作，不同写改了），一个「撤销」。
 - **回执**：`已保存：新记 1 条、改了 2 条、挪了 1 条、确认 1 条、删了 1 条`（只列有的）；什么都没变回“没有变化”、不给撤销码。回执之前照旧先推记忆各键，网页看到“已保存”时读到的已是新的。
@@ -624,17 +624,17 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
 
 ### 数据约定 v53：记忆分流与 AGENTS.md 建议
 
-本机环境（工具装在哪、数据和缓存放哪、目录约定、端口）不进全局记忆，转成「AGENTS.md 建议」等主人写进主目录的 AGENTS.md（主目录的 AGENTS.md 管这台机器怎么用，记忆管个人偏好和放行授权）。新字段都可选；不加 outbox kind、动作、环境变量和名词。代码在 `core/memory_gate.py`（`local_env`、`authorizes`、`env_row`，`write` 的 `owner_override`）、`core/memory_review.py`（采纳、撤销）、`app/web/web_memory.py`（`edit_v43`、`review_view`、`keys`），服务端校验 `workbench.memory-edit.ts` 的 `checkMemoryEditV43`，类型 `MemoryReviewEnv`、`MemoryTitleScope`。
+本机环境（工具装在哪、数据和缓存放哪、目录约定、端口）不进全局记忆，转成「AGENTS.md 建议」等用户写进主目录的 AGENTS.md（主目录的 AGENTS.md 管这台机器怎么用，记忆管个人偏好和放行授权）。新字段都可选；不加 outbox kind、动作、环境变量和名词。代码在 `core/memory_gate.py`（`local_env`、`authorizes`、`env_row`，`write` 的 `owner_override`）、`core/memory_review.py`（采纳、撤销）、`app/web/web_memory.py`（`edit_v43`、`review_view`、`keys`），服务端校验 `workbench.memory-edit.ts` 的 `checkMemoryEditV43`，类型 `MemoryReviewEnv`、`MemoryTitleScope`。
 
 - **哪些算本机环境**（`local_env`，只看字，不读盘）：绝对路径（至少两层，或 `/tmp`、`/opt` 这类根目录）、`~/`、`$VAR`、`${VAR}`、`*_HOME`、`PATH=`、`localhost:端口` 这类本机地址和“端口 10601”；相对路径要有两层以上且像目录（带 `-`、`_`、`.`，或全小写，或以 `/` 结尾），一层的要和“装在、放在、位于、端口、缓存目录、数据目录、临时目录”同时出现。链接（`https://…`）不算。`A/B`、`部署/删除`、`Claude Code/Codex` 这类不算。
-- **怎么分流**：记忆唯一的写口 `memory_gate.write` 里，只拦 `scope` 是全局的规矩和资料；说的是要主人点头的事、而且字里说了可以不问（`authorizes`：命中五类或闸词，并带“直接”“不用再问”“照常问”这类话）的，带着路径也照旧进记忆。命中时不写，回 `reason: "local"`，同时放一条 `type: "env"` 的待审核（同样的字只放一次）。专项、话题的不拦。记忆自己长另有两道：提示词让小模型把本机环境标成 `kind: "env"`，`refusal` 对它和“管全局又像本机环境”的给出 `local-env`，转成待审核而不是丢掉。管家的 `memory_save` 拿到 `local` 时回主人一句“这条更像本机环境说明，放进了工作空间的 AGENTS.md 建议”。整理记忆每天看一遍全局资料，命中的提一条带 `from_code` 的建议（只提一次，不要就不再提），原条目先不动。
+- **怎么分流**：记忆唯一的写口 `memory_gate.write` 里，只拦 `scope` 是全局的规矩和资料；说的是要用户点头的事、而且字里说了可以不问（`authorizes`：命中五类或闸词，并带“直接”“不用再问”“照常问”这类话）的，带着路径也照旧进记忆。命中时不写，回 `reason: "local"`，同时放一条 `type: "env"` 的待审核（同样的字只放一次）。专项、话题的不拦。记忆自己长另有两道：提示词让小模型把本机环境标成 `kind: "env"`，`refusal` 对它和“管全局又像本机环境”的给出 `local-env`，转成待审核而不是丢掉。管家的 `memory_save` 拿到 `local` 时回用户一句“这条更像本机环境说明，放进了工作空间的 AGENTS.md 建议”。整理记忆每天看一遍全局资料，命中的提一条带 `from_code` 的建议（只提一次，不要就不再提），原条目先不动。
 - **`memory:global.review` 的一条 `type: env`** 多一个 `env`：`{source, line, why?, from_code?, topic?}`。`source` 是 `learn`（记忆自己长）、`collect`（一轮的检查点）、`butler`（管家）、`tidy`（整理记忆）；`line` 是写入 AGENTS.md 的那一行（列表的一项）；`why` 是为什么像本机环境；`from_code` 是已在全局记忆里的那条；`topic` 是出处话题的 T 号。
 - **`memory:index`**：`counts.workspace` 是 `counts.pending` 里归「工作空间」的条数（`path` 常用路径建议和 `env`），记忆自己的角标是 `pending − migrate − workspace`；`titles` 每行多第 5 项 `scope`：`global`、`topics`、`p:<专项 id>`，网页据此把短码直接开到专项页。旧 Covey 没有这两个，网页照旧按 key 推范围。
 - **采纳**：`memory_edit`（`v: 43`）的 `accept` 多一个可选字段 `to`：
   - `agents`（不带 `to` 也是它）：要 `base`（看预览时 AGENTS.md 的 sha，`home_files.agents.sha`），可带改过的 `text`（≤600 字）。Covey 重读磁盘，哈希对不上回 failed“终端里有人改过这份文件，没有覆盖”、什么都不写、条目留在待审核，同时重推 `home_files`。对得上就把这一行追加到「自己的约定」末尾（接管的主目录追加到文件末尾；前面是列表就紧接着，不是就空一行），走 `home_file_save` 同一套写法（写前存快照、CLAUDE.md 照表同步、记一行 `home-files/log.jsonl`）。带 `from_code` 的把原条目作废，原因写“已写进主目录 AGENTS.md”。回执“已采纳：已写进主目录 AGENTS.md（，原来那条记忆作废了）”。主目录没有 AGENTS.md 时回 failed。飞书的设置卡、答案卡上这种待审核只有「不要」（写进去要先看预览）。
-  - `memory`（「改记进记忆」）：以主人的决定为准记成全局一条（可带 `kind`：`rule`、`note`），经 `memory_gate.write` 只跳过本机环境这一道闸，别的闸照旧。整理记忆提的、原条目还在的，原条目留着不动，这一条按“不要”关掉、以后不再提。
+  - `memory`（「改记进记忆」）：以用户的决定为准记成全局一条（可带 `kind`：`rule`、`note`），经 `memory_gate.write` 只跳过本机环境这一道闸，别的闸照旧。整理记忆提的、原条目还在的，原条目留着不动，这一条按“不要”关掉、以后不再提。
   - 「全部采纳」不含这种；「不要」照旧。
-- **撤销**：`undo` 先把 AGENTS.md 换回写进去之前的那份快照（只在文件还是那次写完的样子时；之后又改过的回 failed，告诉主人到 AGENTS.md 的「历史」里换回），再放回作废的条目、把这条放回待审核。
+- **撤销**：`undo` 先把 AGENTS.md 换回写进去之前的那份快照（只在文件还是那次写完的样子时；之后又改过的回 failed，告诉用户到 AGENTS.md 的「历史」里换回），再放回作废的条目、把这条放回待审核。
 - **网页这头**：画在工作空间「主目录的 AGENTS.md」一块顶上（见上面「工作空间」一条）；旧版 Covey 没分时「记忆」页上画成普通一条，一行灰字（和设置卡同一句），按钮是「改记进记忆」和「不要」。
 
 ### 数据约定 v54：换主目录
@@ -648,28 +648,28 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
 
 ### 数据约定 v57：角色规则
 
-网页上看管家、负责人每一轮带的规矩，改主人只给它们加的那几条（「我的追加」，`core/role_rules.py`：`<状态目录>/rules/butler.md`、`lead.md`，每一轮接在角色规则后面，在 system 级规则里，改了下一轮起生效）。代码在 `app/memory/rule_layers.py`（拼 `roles`、数每层多少字）和 `app/web/web_settings.py`（三个操作），服务端形状校验 `workbench.memory-edit.ts` 的 `roleRuleSettingsError`，类型 `web/shared/api.interface.ts` 的 `RoleRules`。都可选：旧 Covey 没有 `roles` 时网页写“还没有同步角色规则”，旧网页不认这三个操作时拒收。
+网页上看管家、负责人每一轮带的规矩，改用户只给它们加的那几条（「我的追加」，`core/role_rules.py`：`<状态目录>/rules/butler.md`、`lead.md`，每一轮接在角色规则后面，在 system 级规则里，改了下一轮起生效）。代码在 `app/memory/rule_layers.py`（拼 `roles`、数每层多少字）和 `app/web/web_settings.py`（三个操作），服务端形状校验 `workbench.memory-edit.ts` 的 `roleRuleSettingsError`，类型 `web/shared/api.interface.ts` 的 `RoleRules`。都可选：旧 Covey 没有 `roles` 时网页写“还没有同步角色规则”，旧网页不认这三个操作时拒收。
 
-- **`home_files.roles`**（`RoleRules`；有主目录才有，跟着 `home_files` 条目推）：`limit`（追加最多多少字，1500）；`butler`、`lead` 各一块：`default`（`text`、`chars`：随版本的默认规则，管家按 Claude Code 的提问工具、负责人按默认风格，不带追加）、`added`（`text` 去掉首尾空白的正文、`chars`、`sha` 正文的 sha256（没有追加是空串）、`said` 这一轮实际多带的字数（含标题行，没有是 0）、`head` 有追加时正文之外多带的字数）、`history`（每次改之前存的，新的在前、最多 20 份：`name` 照 `<角色>-<YYYYmmdd-HHMMSS>.md`、`at`、`chars`、`text`）；`turns`：管家、负责人、话题各一项（`role`、`label`、`total`、`left_out`、`layers`），`layers` 一层一项（`key`、`label`、`kind`、`chars`、`note`），`kind` 是 `covey`（约束和执行约定，只读）、`home`（主目录 AGENTS.md，Harness 启动时自己读）、`role`（角色默认规则，只读）、`mine`（我的追加）、`memory`（全局规矩，话题另加本专项、本话题的）；读不到的一层 `chars` 是 null。字数是约数：不含主人这条消息、最近话题要点、这一轮挑的资料和 Harness 自己的说明。
+- **`home_files.roles`**（`RoleRules`；有主目录才有，跟着 `home_files` 条目推）：`limit`（追加最多多少字，1500）；`butler`、`lead` 各一块：`default`（`text`、`chars`：随版本的默认规则，管家按 Claude Code 的提问工具、负责人按默认风格，不带追加）、`added`（`text` 去掉首尾空白的正文、`chars`、`sha` 正文的 sha256（没有追加是空串）、`said` 这一轮实际多带的字数（含标题行，没有是 0）、`head` 有追加时正文之外多带的字数）、`history`（每次改之前存的，新的在前、最多 20 份：`name` 照 `<角色>-<YYYYmmdd-HHMMSS>.md`、`at`、`chars`、`text`）；`turns`：管家、负责人、话题各一项（`role`、`label`、`total`、`left_out`、`layers`），`layers` 一层一项（`key`、`label`、`kind`、`chars`、`note`），`kind` 是 `covey`（约束和执行约定，只读）、`home`（主目录 AGENTS.md，Harness 启动时自己读）、`role`（角色默认规则，只读）、`mine`（我的追加）、`memory`（全局规矩，话题另加本专项、本话题的）；读不到的一层 `chars` 是 null。字数是约数：不含用户这条消息、最近话题要点、这一轮挑的资料和 Harness 自己的说明。
 - **`role_rule_save`**（`role`：`butler` 或 `lead`、`text`、`base_sha`）：`base_sha` 是页面读到的 `added.sha`，和磁盘上的不一样回 failed“这一段刚在别处改过，没有保存；页面已换成现在的内容”，什么都不写；去掉首尾空白后超过 1500 字回 failed；`text` 空串等于清空。写之前把原来的存进 `rules/history/`（最多 20 份）。回执“已保存负责人的追加（N 字），负责人下一轮起照着做”，没变化回“负责人的追加没有改动”。
 - **`role_rule_reset`**（`role`、`base_sha`）：去掉追加，回到默认规则，去掉前存进历史；本来就没有回“管家本来就是默认规则”。
 - **`role_rule_restore`**（`role`、`name`、`base_sha`）：换回历史里的一份，换之前的存进历史；不是这个角色历史里的回 failed“没有这一版”。
-- 三个操作回执之前推 `home_files`（`PARTS_OF` 是空的，设置快照不用等）；只有主人能发。
+- 三个操作回执之前推 `home_files`（`PARTS_OF` 是空的，设置快照不用等）；只有用户能发。
 
 ### 数据约定 v61：群里的话题
 
-群里 @ 机器人开的话题（主人自己开的，和开放群里同事开的）也上网页（界面见 [UI 拍板 U36](ui.md#13-拍板记录)）。代码在 `app/web/web_sync.py` 的 `group_scope`、`app/web/web_collect.py`（`group_fields`、`read_group_boards`）、`app/web/web_ops.py` 的 `chat_for`、`app/access.py` 的 `web_groups`。
+群里 @ 机器人开的话题（用户自己开的，和开放群里同事开的）也上网页（界面见 [UI 拍板 U36](ui.md#13-拍板记录)）。代码在 `app/web/web_sync.py` 的 `group_scope`、`app/web/web_collect.py`（`group_fields`、`read_group_boards`）、`app/web/web_ops.py` 的 `chat_for`、`app/access.py` 的 `web_groups`。
 
 - **推给谁**：只推给说自己是 v61 或更新的网页（`core/web_sync.py` 的 `GROUPS_FROM`，握手见上文“版本握手”）；没握过手、更旧的网页一条群话题都收不到（不然会被当成私聊话题列出来，点什么都失败）。`web.json` 写了 `"groups": false` 也不推。网页不再显示某个群（配置关了、网页降回旧版、群被移出）时，下一轮全量结束把它的话题删掉。
-- **哪些群**：Covey 留着群记录的每个群（有消息被服务过的群，`groups/`）和设置里的个人群，不含代答群和主人私聊（`Access.web_groups`，最多 30 秒重列一次）。每个群里的话题和私聊的一样选：近 30 天有任务的，加上置顶的。
+- **哪些群**：Covey 留着群记录的每个群（有消息被服务过的群，`groups/`）和设置里的个人群，不含代答群和用户私聊（`Access.web_groups`，最多 30 秒重列一次）。每个群里的话题和私聊的一样选：近 30 天有任务的，加上置顶的。
 - **话题条目多三个字段**（只有群话题有，私聊话题和以前一样）：
-  - `chat`：`{key, space, name, open_url}`。`key` 是群 id 的短哈希（`c_` 加 10 位），网页拿它分组、筛选，原始群 id 只在 `open_url` 里；`space` 是 `team`（开放群）、`external`（外部群，只服务主人）或 `personal`（个人群）；`name` 是群名，不知道时为空串，网页写“群聊”；`open_url` 是在飞书里打开这个群的链接。
+  - `chat`：`{key, space, name, open_url}`。`key` 是群 id 的短哈希（`c_` 加 10 位），网页拿它分组、筛选，原始群 id 只在 `open_url` 里；`space` 是 `team`（开放群）、`external`（外部群，只服务用户）或 `personal`（个人群）；`name` 是群名，不知道时为空串，网页写“群聊”；`open_url` 是在飞书里打开这个群的链接。
   - `started_by`：`{by: "owner"}` 或 `{by: "member", name}`，第一个任务记下的发送者；没记下发送者的老话题没有这个字段。名字不知道时 `name` 是空串，网页写“群成员”。
   - `ops`（可选）：Covey 要限制网页对这个话题能做的操作时才带，是能做的那几个发件 kind；网页按它画按钮，不在里面的不画，没有 `say` 时输入框换成一行说明。现在群话题不带它：网页对它能做的和私聊话题一样（说话、答题、停止、检查并继续、换配置、改名、置顶、记为看过、不管了）。
-- **一轮条目**：群成员说的那一行 `role` 照旧是 `owner`，`by` 是 `member`，另带 `by_name`（不知道为空串）；主人自己的照旧。谁说的看这一行对应任务记下的发送者，老的历史行看行里的。
-- **要你处理**（`asks` 设置条目，键不变）：多一个 `groups: {waiting, stopped, stuck}`，是群里等主人的数，只算主人自己开的群话题（同事开的等同事答）。原来的三个数不变，和飞书看板、「手上的事」一样；没有群话题显示时没有这个键。网页自己的“要你处理”照旧从话题条目数（数的就是能点的那些），把主人开的群话题一起数进去，结论带写“N 件事要你处理（群里 M）”，侧栏「要你处理」旁写“含群里 M”。群话题的 `board`、`unseen`、`tone` 照私聊的读法读它自己的群。
-- **操作**：每个操作都在话题自己的群里做，和主人在群里点卡片、发消息一样（`app/web/web_ops.py` 的 `chat_for`）。说话：在跑就作为补充，不在跑就开下一轮，交给模型的话照群消息的样子以“发送者：主人”开头；这一轮的任务卡在群里，标题下面多一行灰字“主人在网页工作台说”（`cards/streaming.py` 的 `SAID_ON_WEB`，私聊的卡不变），原话在卡上的“本轮请求”里。答题、不处理照问题卡的提交路径，群里的问题卡跟着变。停止：开着的问题卡收起时写“主人在网页上停了这个话题”（问题记录的 `cancel_reason` 是 `web_stop_group`，推给网页时仍是 `web_stop`）。不管了：群没有自己的看板记录（私聊的那份会被写坏），记在群的 `spaces` 记录的 `dismissed` 里，读群的看板时照它跳过。`seen` 记在话题上；`topic_pin` 记在它的群下面（`topic-pins.json` 的 `chats` 里那个群，每个群最多 10 个），网页的置顶区照旧按 `pinned_at` 排。
-- **群名和人名**：主人第一次在群里 @、成员 @ 开放群时，Covey 查群信息本来就拿到群名，记进 `spaces/<sha256(chat_id)>.json`（`core/spaces.py` 的 `note_group`：`title`、`title_at`、`names`，不参与任何判断）；之前就开放的群，全量开始时由一条短线程（`web-groups`）补查：群名没有或满一天的查一次群信息，有发起人名字不知道的查一次群成员（要 `im:chat.members:read`，最多一天一次），失败的一小时后再试。飞书调用都在这条线程里，不在推送的线程里。
+- **一轮条目**：群成员说的那一行 `role` 照旧是 `owner`，`by` 是 `member`，另带 `by_name`（不知道为空串）；用户自己的照旧。谁说的看这一行对应任务记下的发送者，老的历史行看行里的。
+- **要你处理**（`asks` 设置条目，键不变）：多一个 `groups: {waiting, stopped, stuck}`，是群里等用户的数，只算用户自己开的群话题（同事开的等同事答）。原来的三个数不变，和飞书看板、「手上的事」一样；没有群话题显示时没有这个键。网页自己的“要你处理”照旧从话题条目数（数的就是能点的那些），把用户开的群话题一起数进去，结论带写“N 件事要你处理（群里 M）”，侧栏「要你处理」旁写“含群里 M”。群话题的 `board`、`unseen`、`tone` 照私聊的读法读它自己的群。
+- **操作**：每个操作都在话题自己的群里做，和用户在群里点卡片、发消息一样（`app/web/web_ops.py` 的 `chat_for`）。说话：在跑就作为补充，不在跑就开下一轮，交给模型的话照群消息的样子以“发送者：用户”开头；这一轮的任务卡在群里，标题下面多一行灰字“主人在网页工作台说”（`cards/streaming.py` 的 `SAID_ON_WEB`，私聊的卡不变），原话在卡上的“本轮请求”里。答题、不处理照问题卡的提交路径，群里的问题卡跟着变。停止：开着的问题卡收起时写“主人在网页上停了这个话题”（问题记录的 `cancel_reason` 是 `web_stop_group`，推给网页时仍是 `web_stop`）。不管了：群没有自己的看板记录（私聊的那份会被写坏），记在群的 `spaces` 记录的 `dismissed` 里，读群的看板时照它跳过。`seen` 记在话题上；`topic_pin` 记在它的群下面（`topic-pins.json` 的 `chats` 里那个群，每个群最多 10 个），网页的置顶区照旧按 `pinned_at` 排。
+- **群名和人名**：用户第一次在群里 @、成员 @ 开放群时，Covey 查群信息本来就拿到群名，记进 `spaces/<sha256(chat_id)>.json`（`core/spaces.py` 的 `note_group`：`title`、`title_at`、`names`，不参与任何判断）；之前就开放的群，全量开始时由一条短线程（`web-groups`）补查：群名没有或满一天的查一次群信息，有发起人名字不知道的查一次群成员（要 `im:chat.members:read`，最多一天一次），失败的一小时后再试。飞书调用都在这条线程里，不在推送的线程里。
 
 ### 数据约定 v62：Harness 能力契约
 
@@ -699,18 +699,18 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
 
 - **`say` 的三个可选字段**：
   - `payload.to`：点到的参与者（管家、负责人、话题的 `key`）的列表，按点的顺序；网页不从正文里的 @ 或 T 号猜收件人。
-  - `payload.integrator`：主人选的汇总方，是 `to` 里的一位或当前话题；只在和默认不同时带。
+  - `payload.integrator`：用户选的汇总方，是 `to` 里的一位或当前话题；只在和默认不同时带。
   - `payload.quote`：`{topic_key, seq, collab}`，引用的是哪个话题的哪一轮、属于哪次协作。
   - `payload.room` 为真是大厅发的（`topic_key` 是 `route` 的交付归属：交给管家，归口时是管家），否则是话题页（`topic_key` 是这个话题）。
 - **`say` 怎么走**（`app/web/web_ops.py`，交给谁、谁汇总按 `core/collab.py` 的 `route` 定，和飞书一样；`where` 是 `payload.room` 的真假，话题页的 `here` 是 `topic_key`）：
-  - 没有 `to`、没有 `quote.collab`，或 `to` 只有一位且就是 `topic_key`（大厅里只点一位也是）：一字不改，按 `topic_key` 直达，可以是普通话题。大厅里只点了一位、没带 `integrator` 和 `quote`，`route` 给的就是直达这一位，`topic_key` 却是别人时按点的这一位发（网页算错了，主人点的是它；日志写 `web say goes to the one picked`，`Ops.aimed`）。
+  - 没有 `to`、没有 `quote.collab`，或 `to` 只有一位且就是 `topic_key`（大厅里只点一位也是）：一字不改，按 `topic_key` 直达，可以是普通话题。大厅里只点了一位、没带 `integrator` 和 `quote`，`route` 给的就是直达这一位，`topic_key` 却是别人时按点的这一位发（网页算错了，用户点的是它；日志写 `web say goes to the one picked`，`Ops.aimed`）。
   - 话题页里 `to` 只有一位且不是这个话题，而且开关开着、Bridge 有 `collab` 部件：请这一位协助，这个话题汇总。开关没开时仍照 `topic_key` 直达。
-  - 多位，或带 `quote.collab`：开关没开或 Bridge 没有 `collab` 部件，failed。开着时 `route`：`DESK`、`DIRECT` 照原来交给管家或那一位；`ROUTER`（只点了负责人）交给管家，正文前加一句点了谁、请管家先找出归谁；`REFUSED`（协助方超过 3 位）failed，写 `route.reason`，什么都不发；`COLLAB` 且不是引用协作：`Collaboration.start`，根请求的消息 id 是 `web-<op_id>`，来源是主人（`asserted_by` 为 `owner`），`to` 里的人都算主人点名，回执“已发起协作：T3 汇总，问 T5、T7”（同一句话同一组人再来一次说已经发起过）；预检不过（`refused`）原样 failed。
-  - 引用协作（`route.collab`）：点了人就对每位 `clarify`（每位最多 2 次，上一次没答复前不能再问，不过的那位写原因，全不过则 failed）；没点人就把话作为主人的话交给那次协作的汇总方话题（照原来的 `say`）。找不到那次协作，或它不在主人私聊里，failed。
-- **由谁汇总**：点了多位时输入框写“这件事由 T3 汇总 [更换]”。默认是 `route` 给的那位（引用了话题就是它，否则是第一个点到的普通话题），主人换了就带 `integrator`；后面再加人不偷偷改它。只点了负责人又没选时写“由管家归口”。协助方超过 3 位时发起前就提示，不发。
+  - 多位，或带 `quote.collab`：开关没开或 Bridge 没有 `collab` 部件，failed。开着时 `route`：`DESK`、`DIRECT` 照原来交给管家或那一位；`ROUTER`（只点了负责人）交给管家，正文前加一句点了谁、请管家先找出归谁；`REFUSED`（协助方超过 3 位）failed，写 `route.reason`，什么都不发；`COLLAB` 且不是引用协作：`Collaboration.start`，根请求的消息 id 是 `web-<op_id>`，来源是用户（`asserted_by` 为 `owner`），`to` 里的人都算用户点名，回执“已发起协作：T3 汇总，问 T5、T7”（同一句话同一组人再来一次说已经发起过）；预检不过（`refused`）原样 failed。
+  - 引用协作（`route.collab`）：点了人就对每位 `clarify`（每位最多 2 次，上一次没答复前不能再问，不过的那位写原因，全不过则 failed）；没点人就把话作为用户的话交给那次协作的汇总方话题（照原来的 `say`）。找不到那次协作，或它不在用户私聊里，failed。
+- **由谁汇总**：点了多位时输入框写“这件事由 T3 汇总 [更换]”。默认是 `route` 给的那位（引用了话题就是它，否则是第一个点到的普通话题），用户换了就带 `integrator`；后面再加人不偷偷改它。只点了负责人又没选时写“由管家归口”。协助方超过 3 位时发起前就提示，不发。
 - **`stop` 的 `payload.collab`**：`topic_key` 是汇总方；只停这次协作排队和在跑的咨询轮和汇总方还没开跑的续接轮（`Collaboration.stop(by="web")`），汇总方自己的任务和各协助方别的工作不动，迟到的答复只留档。回执写停了几次咨询。已经做完或停过的回“没有要停的”（done）；找不到的 failed。不带 `collab` 的 `stop` 和从前一样。
 - **`memory_fix`**（v31）：已下线，Covey 不再认这个操作（回 failed“不认识的操作”）；网页也不再发（专项、话题记忆面板上的「改条件」「只限当次」「确认长期」已去掉，只留「查看原文」和「不对」），网页服务端不在 `OUTBOX_KINDS` 里、按不认识的操作拒收。专项记忆在网页的「记忆」里改。旧版记下的纠正（`fixes`、`applies`、确认）照常读。
-- **协作条目** `collab`（`key` 是协作 id；`app/web/web_collect.py`，只推主人私聊里的，和别的条目一样按 `rev` 只推变了的，全量对时可删）：
+- **协作条目** `collab`（`key` 是协作 id；`app/web/web_collect.py`，只推用户私聊里的，和别的条目一样按 `rev` 只推变了的，全量对时可删）：
 
   ```text
   {key, root: {message_id, job?, words}, integrator: <话题 id>, helpers: [<话题 id>],
@@ -720,11 +720,11 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
            late: {text, at} | null}]}
   ```
 
-  - `state`、`words`（`ASK_WORDS` 的词）、`reason`（未接手、失败、到期、已取消时的原因）取 `core/collab.py` 和 `collab_records.view`；`from` 为空时填汇总方；`root.words` 是主人发起这次协作的那句话（截 600 字）。
+  - `state`、`words`（`ASK_WORDS` 的词）、`reason`（未接手、失败、到期、已取消时的原因）取 `core/collab.py` 和 `collab_records.view`；`from` 为空时填汇总方；`root.words` 是用户发起这次协作的那句话（截 600 字）。
   - `reply.evidence` 是一条 `{text: 证据级别的词（EVIDENCE_WORDS：原会话分叉、话题记录（无原会话））, topic_key: 协助方, seq?}`；`seq`（`reply.seq` 同）是协助方话题里那一轮的 `seq`，按证据里的任务号（`evidence.job_id`，没有就 `base.job_id`）对到那一轮，对不上（那个话题还没读到、那一轮不在最近 100 轮里）就省略，读到后下一次推补上。
   - 协作记录有变化时，汇总方和协助方的话题在下一次看时重建（标记和回执行才跟上）。
 - **一轮的 `collab`**（`{key, role}`）：
-  - 汇总方续接轮（消息 id `collab-<协作 id>-reply-<n>`，`core/collab.py` 的 `reply_message`）的主人行和回答行带 `role: "integrator"`。主人行是 Bridge 拼的长提示，`body` 和 `display` 都只推“（协作的答复到齐，接着汇总）”。正在跑、停了的续接轮也带。
+  - 汇总方续接轮（消息 id `collab-<协作 id>-reply-<n>`，`core/collab.py` 的 `reply_message`）的用户行和回答行带 `role: "integrator"`。用户行是 Bridge 拼的长提示，`body` 和 `display` 都只推“（协作的答复到齐，接着汇总）”。正在跑、停了的续接轮也带。
   - 协助方话题多一行 `role: "event"`、`collab: {key, role: "helper"}` 的回执，“已协助 T3（看这次协作）”；咨询还排着队或在跑时是“正在协助 T3（…）”、`status` 为 `running`，没有一次答复时是“没能协助 T3（…）”；协助方没接手的（未接手）没有这一行。它的 `key` 是 `<话题>:collab-<协作 id>`，`seq` 是那时（这次协作发起或最后一次咨询结束时）协助方最近一轮的 `seq`，不超过这次推的 `last_seq`，所以不会被“删掉 `seq > last_seq` 的轮次”收走，也不和真实轮次的 key 冲突。它不改协助方的 `unseen`、`tone`、`board`、`round`、`last_seq` 和最近交付。管家的话题没有这一行。
 - **回复这次协作**：引用协作里的一句、或点回执上的“回复这次协作”时带 `quote.collab`，话进那次协作，由它的汇总方接；在协助方的话题里不带引用另说一句，仍是对那个话题自己工作的话。
 - **三层记忆**（旧版本的契约：现行的记忆分规矩、资料、决定三类，见[数据约定 v45](#数据约定-v45记忆一页式)；专项条目的 `memory` 每条，`memory_version` 是一轮读到的记忆的版本，没有记忆时是空串）：
@@ -733,7 +733,7 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
   - `asserted_by`、`recorded_by`、`level`，含义同[来源](architecture.md#参与者交付与来源)；`said_by`（你说的、它总结的）和 `by`（`owner` 或 `lead`）只作来源标签。
   - `applies`：适用范围和条件（一句话，没写是空串）；`valid`：`active`、`done`、`superseded`（另带 `superseded_by`）、`void`。
   - `ref`：`project:<专项 id>:<条目 id>`，和一轮的 `memory_ids` 对得上；`carried`：成员话题的下一轮会不会带它。
-  - `origin`：`at`（记下的时刻），知道的另带 `message_id`（那条消息）或 `question`（那道题的记录）和它的 `item`、`index`，`topic` 和它的 `topic_number`，`job`，主人的原话 `quote`。
+  - `origin`：`at`（记下的时刻），知道的另带 `message_id`（那条消息）或 `question`（那道题的记录）和它的 `item`、`index`，`topic` 和它的 `topic_number`，`job`，用户的原话 `quote`。
   - 话题记忆还没有推。
 
 ### 版本一览

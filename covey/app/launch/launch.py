@@ -187,7 +187,7 @@ def build_launch_card(topics, ctx, *, new_topic=False, draft=None, notice=''):
     # No workspace to choose: a topic starts in the home. A draft that names one is an older card's (a butler's worktree
     # launch, a card sent before the home start): its card keeps the 工作区 and 运行方式 rows and 其他目录….
     legacy = isinstance(draft.get('workspace'), str) and bool(draft['workspace'])
-    # No 执行设备 row and no device's workspace (主人 D2Y4T): a new topic starts here; it uses a device from the home
+    # No 执行设备 row and no device's workspace (用户 D2Y4T): a new topic starts here; it uses a device from the home
     # (``covey device``). An older card's device choice is refused by 开始任务 (app/launch/launch_submit.py).
     place = None
     if legacy:

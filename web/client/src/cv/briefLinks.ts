@@ -1,4 +1,4 @@
-/* 简报里“话题和话题之间的联系”（T971，主人 11-29 选的：行内标因果 + 点话题看上下游 + 可切换的竖向脉络）。
+/* 简报里“话题和话题之间的联系”（T971，用户 11-29 选的：行内标因果 + 点话题看上下游 + 可切换的竖向脉络）。
  * 只从简报的数据（briefData.ts briefOf：检查表条目的 needs、反查的 rev、话题交付哪些条目 deliver、话题挂在哪些动作 byTopic）现算，
  * 不碰页面。页面上一律写条目名、动作名和 T 号，不露 c6、a1 这类编号。单测在 scripts/brief-one.test.mjs。 */
 import type { ChecklistItem, SnapshotTopic } from '@shared/api.interface';
@@ -199,7 +199,7 @@ export const onChain = (t: Trace, id: string): boolean => t.self.has(id) || t.up
 /** 主线上的连线（亮着的）：同任务图 edgeOn */
 export const edgeOnChain = (t: Trace, e: GEdge): boolean => edgeOn(t, e);
 
-/* ---- 脉络 D 前沿优先 + 全景 B（主人 11-29 定，算法照 T1003 样张）：只读简报数据，界面在 BriefFlow.tsx ---- */
+/* ---- 脉络 D 前沿优先 + 全景 B（用户 11-29 定，算法照 T1003 样张）：只读简报数据，界面在 BriefFlow.tsx ---- */
 const allEdges = (b: Brief): GEdge[] => [...b.ctx.items.keys()].flatMap((c: string) => needsOf(b, c).map((n: string) => ({ from: n, to: c })));
 
 /** 传递约简：去掉 a→c 以后从 a 还能走到 c，这条线就是多余的，不画 */

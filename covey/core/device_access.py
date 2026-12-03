@@ -37,7 +37,7 @@ ssh keys only (docs/architecture.md 设备通道). The guards are written here a
   ``settle_devices``) reaps the marks of the runs that never answered; a device that cannot be reached then gets an
   entry in ``pending-reap.json`` (core/device_reap.py), which the devices thread replays.
 
-``job`` (主人 DSAZJ): a command the device program supervises (its ``spawn``: double fork, its own process group, output
+``job`` (用户 DSAZJ): a command the device program supervises (its ``spawn``: double fork, its own process group, output
 in the task's journal), so it outlives the call, the ssh connection and the turn. ``job log`` reads the journal from a byte
 offset and says the next one; ``job stop`` stops the group. A turn the owner stopped stops the jobs it started
 (``reap_turn`` with ``stop_jobs``); any other ending leaves them running.

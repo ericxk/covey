@@ -382,7 +382,7 @@ class WorkerTargetsTest(unittest.TestCase):
         # The butler's workers and menu key, unless the deployment rules it out (docs/butler.md 开不开管家).
         main, ruled_out = ["main-tools", "main-search"], {"COVEY_BUTLER": "0", **off}
         # The Feishu app's check (app/panels/app_setup.py), on unless COVEY_APP_CHECK=0; the owner's recalled or edited messages
-        # (app/steer/source_watch.py), on unless COVEY_SOURCE_WATCH=0; 等主人的账's 对账 (app/panels/owner_ledger.py Reconcile), on
+        # (app/steer/source_watch.py), on unless COVEY_SOURCE_WATCH=0; 等用户的账's 对账 (app/panels/owner_ledger.py Reconcile), on
         # unless COVEY_LEDGER_RECONCILE=0.
         app_setup = ["app-setup", "source-watch", "owner-ledger"]
         # 工作区, 脱敏 and 群聊 are tabs of 设置; their old keys are off the app's menu (core/app_manifest.py STALE_MENU_KEYS) and

@@ -7,7 +7,7 @@ owner's private chat, pushed for the page's chat box (``catalog``), and the page
   preselected model first, then the chat's recent ones), each model with its Harness and provider and their titles, the budgets the
   card offers (core/menu_choice.py plain_budgets: the levels by name), ``start_budget`` (the budget the card
   preselects when that model is chosen: launch_selection with that model as the draft, so the 新话题 page's budget, the chat's usual one
-  and 推荐 come in the card's order), and its work modes (no ``devices``, v43's 执行设备 choice, since 主人 D2Y4T; no
+  and 推荐 come in the card's order), and its work modes (no ``devices``, v43's 执行设备 choice, since 用户 D2Y4T; no
   workspaces or run modes any more: a topic starts in the home); and ``preselect``, what a launch card of the private chat
   preselects now (the 新话题 page, the last 开始任务, the chat's usage). The page applies two rules of the card's: a Harness or provider
   choice keeps the model when it is among that one's models, else takes the first in this order (core/menu_choice.py tier_pick); a
@@ -115,7 +115,7 @@ def catalog(env, ctx, chat) -> dict:
                        # The card's words for each mode (core/defaults.py WORK_MODES: name（what it does）).
                        "work_mode_texts": {mode: "{}（{}）".format(*WORK_MODES[mode]) if mode in WORK_MODES else mode
                                            for mode in entry.get("work_modes") or ()}})
-    # No ``devices`` (v43's 执行设备 choice) any more: a new topic starts in the home (主人 D2Y4T, core/devices.py START_RETIRED).
+    # No ``devices`` (v43's 执行设备 choice) any more: a new topic starts in the home (用户 D2Y4T, core/devices.py START_RETIRED).
     return {"models": models,
             "preselect": {"model": found.model, "effort": plain_budget(ranked.get(found.model) or {}, found.effort), "work_mode": found.work_mode}}
 
@@ -178,7 +178,7 @@ def plan_of(env, ctx, chat, payload) -> dict:
 
     No workspace or run mode in the payload: the topic starts in the home (app/launch/launch_submit.py home_binding). A payload that has
     them (an older page) is checked as before, a worktree going to the launch card; an older page's ``device``, or its workspace
-    on a device, is refused (主人 D2Y4T: core/devices.py START_RETIRED).
+    on a device, is refused (用户 D2Y4T: core/devices.py START_RETIRED).
     The optional ``repos`` are the ones the topic declares (``plan["repos"]``; ``plan["home_start"]`` marks a home start, both
     kept in topic.json by app/butler/butler_topics.py bind_topic)."""
     from covey.app.launch_models import run_choice

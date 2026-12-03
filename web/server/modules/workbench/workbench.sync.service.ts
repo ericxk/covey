@@ -322,7 +322,7 @@ export class WorkbenchSyncService {
     }
   }
 
-  /** 自托管（T653）：主人在飞书点了允许或拒绝。只改还没处理、没过期的请求；妙搭模式没有 login_requests 表，跳过不报错（同 collabs） */
+  /** 自托管（T653）：用户在飞书点了允许或拒绝。只改还没处理、没过期的请求；妙搭模式没有 login_requests 表，跳过不报错（同 collabs） */
   private async loginDecide(id: string, decision: string): Promise<number> {
     if (decision !== 'approved' && decision !== 'denied') throw new BadRequestException('login 的 decision 只能是 approved 或 denied');
     if (this.noLoginTable) return 0;

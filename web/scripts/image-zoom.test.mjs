@@ -1,4 +1,4 @@
-// 看大图的缩放和取图结果（cv/zoom.ts、cv/TurnImages.tsx 的 gotOf）：主人反馈手机上图放不大、刚发的图显示“已过期，网页上只留 90 天”。
+// 看大图的缩放和取图结果（cv/zoom.ts、cv/TurnImages.tsx 的 gotOf）：用户反馈手机上图放不大、刚发的图显示“已过期，网页上只留 90 天”。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { RETRY_MS, gotOf, keep, notLoaded } from '../client/src/cv/imageGot.ts';

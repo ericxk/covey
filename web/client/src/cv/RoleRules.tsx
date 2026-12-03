@@ -22,7 +22,7 @@ import { Confirm } from './settingsOps';
 import { MEMORY_TO } from './pathsDevices';
 import * as R from './roleRules';
 
-/* 工作空间页的「这一轮会带什么」（页首一条）和「角色规则」（主目录 AGENTS.md 下面一块），v57，照主人选的样张 C（2026-12-01）。
+/* 工作空间页的「这一轮会带什么」（页首一条）和「角色规则」（主目录 AGENTS.md 下面一块），v57，照用户选的样张 C（2026-12-01）。
    数据是主目录文件条目 home_files 的 roles：管家、负责人的默认规则（只读，随 Covey 版本）、我的追加（能改、恢复默认、换回历史里的一版）、
    管家 / 负责人 / 话题一轮各带多少字（分层）。改追加发 role_rule_save / role_rule_reset / role_rule_restore，带读到的 sha：终端里改过就不写，
    框里的改动留着，给「换成现在的」和「用我的覆盖」两个选择。纯函数在 roleRules.ts，样式在 workspace.css（ws-turns、ws-rr）。 */

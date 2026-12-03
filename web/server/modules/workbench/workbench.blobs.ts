@@ -2,7 +2,7 @@
  * 图片和附件的字节放哪（T876）：妙搭文件存储，PG 只存路径和元数据；文件存储用不了（自托管、平台报错、旧库还没有路径列）时
  * 照旧放进 bytea 列。纯逻辑，不带 Nest 装饰器：平台的 FileService 由 workbench.module.ts 注入后包成 PlatformBlobs，单测换成假的。
  *
- * 鉴权和现网一致：文件不发直链给浏览器。页面仍只经 /api/images/:id（要登录、只有主人）取图，服务端拿短时签名地址自己去取字节再回给页面；
+ * 鉴权和现网一致：文件不发直链给浏览器。页面仍只经 /api/images/:id（要登录、只有用户）取图，服务端拿短时签名地址自己去取字节再回给页面；
  * Covey 仍只经 /openapi/sync/upload/part 取附件。签名地址只在服务端进程里缓存（比签名的有效期短），不出进程、不进库、不写日志。
  */
 export interface FileMetaLike {
@@ -174,7 +174,7 @@ export function missingColumn(e: unknown): boolean {
   return err?.code === '42703' || err?.cause?.code === '42703';
 }
 
-/** 文件存储里的路径：前缀分图片和附件，id 是内容哈希或随机编号，不含主人的任何信息 */
+/** 文件存储里的路径：前缀分图片和附件，id 是内容哈希或随机编号，不含用户的任何信息 */
 export const imagePath = (id: string, v: 'thumb' | 'full', mime: string): string => `covey/images/${id}-${v}.${extOf(mime)}`;
 export const partPath = (id: string, n: number): string => `covey/uploads/${id}/${n}.part`;
 

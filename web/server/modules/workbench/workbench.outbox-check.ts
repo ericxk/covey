@@ -212,13 +212,13 @@ export function checkOutbox(kind: string, payload: Record<string, unknown>, req:
     return;
   }
   if (kind === 'quota_refresh') {
-    // v42：账号与额度的「刷新」；冷却、只有主人能点由 Covey 定
+    // v42：账号与额度的「刷新」；冷却、只有用户能点由 Covey 定
     const shape = quotaRefreshShape(payload, str(req.topic_key), str(req.project_key));
     if ('error' in shape) throw new BadRequestException(shape.error);
     return;
   }
   if (kind === 'schedule_save') {
-    // v48：建、改、停用、启用一条周期任务；最多几条、话题还在不在、只有主人能改由 Covey 定。存进发件箱的是理过的 payload
+    // v48：建、改、停用、启用一条周期任务；最多几条、话题还在不在、只有用户能改由 Covey 定。存进发件箱的是理过的 payload
     const shape = scheduleSaveShape(payload, str(req.topic_key), str(req.project_key));
     if ('error' in shape) throw new BadRequestException(shape.error);
     for (const k of Object.keys(payload)) delete payload[k];

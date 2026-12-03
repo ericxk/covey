@@ -161,7 +161,7 @@ const TopicRow = React.memo(function TopicRow({ t, active: here, stopped, mini, 
       {/* 夜航 v2：一行一条不折行；T645：行首是话题头像（彩色 T 号，状态点在它右下角），标题左对齐成一条线，行尾不再写 T 号 */}
       <TopicLogo n={t.number} tone={tn} />
       <span className="a-tt">{t.title}</span>
-      {/* v61：群里同事开的话题，行尾写是谁（主人自己开的不写） */}
+      {/* v61：群里同事开的话题，行尾写是谁（用户自己开的不写） */}
       {byMember(t) ? <span className="a-tby">{starterWords(t).replace(/发起$/u, '')}</span> : null}
       {t.unseen ? <i className="a-blue" aria-label="做完还没看" /> : null}
     </Link>
@@ -171,7 +171,7 @@ const TopicRow = React.memo(function TopicRow({ t, active: here, stopped, mini, 
   return pin && t.kind === 'topic' ? <div className={`a-tpw${isPinned(t) ? ' pinned' : ''}`}>{row}<PinButton t={t} className="a-pinb" /></div> : row;
 });
 
-/** 侧栏最上面的「置顶」（v59，T1173；主人定的：在要你处理上面，一行一条）：按置顶先后，超过 PIN_SHOWN 个时其余折成“其余 N 个置顶”，
+/** 侧栏最上面的「置顶」（v59，T1173；用户定的：在要你处理上面，一行一条）：按置顶先后，超过 PIN_SHOWN 个时其余折成“其余 N 个置顶”，
  *  展开与否记在这台浏览器上（同“在做”的展开）。没有置顶的话题时整块不画 */
 const PinnedGroup: React.FC<{ pins: SnapshotTopic[]; isOn: (t: SnapshotTopic) => boolean; stoppedKeys: ReadonlySet<string> }> = ({ pins, isOn, stoppedKeys }) => {
   const [open, setOpen] = useState<boolean>(() => pref('grp.pinned', '0') === '1');

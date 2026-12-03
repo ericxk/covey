@@ -109,7 +109,7 @@ test('页面：电脑右栏的负责人小面板能直接发（useSay），手�
 });
 
 test('停住了跟看板走：开着看板时只认 board=stopped（几天前停过、看板已不挂的不算在你手上），没开看板时只取三天内的', () => {
-  // 主人 11-29 看到一个专项「等你 20」：一轮失败、中断过的话题状态一直是停住，几天前的全被算成在你手上
+  // 用户 11-29 看到一个专项「等你 20」：一轮失败、中断过的话题状态一直是停住，几天前的全被算成在你手上
   const D = 86400;
   const ts = [
     topic('k1', 1, 'stopped', { board: '', updated_at: NOW - 5 * D }),            // 看板放下了（看过 12 小时、点了不管了、负责人接手的成员）
@@ -135,7 +135,7 @@ test('状态词和侧栏一个口径：看板已不挂的旧停住写“已停�
   assert.doesNotMatch(line, /停住了/u);
 });
 
-// 话题之间的联系（主人 11-29 选的：行内标因果 + 点话题看上下游 + 竖向脉络）。条目名故意不带编号，好查界面上不露 c1、a1
+// 话题之间的联系（用户 11-29 选的：行内标因果 + 点话题看上下游 + 竖向脉络）。条目名故意不带编号，好查界面上不露 c1、a1
 const NAMES = { c1: '选池子', c2: '压测', c3: '上线', c4: '值守接回', c5: '写文档', c6: '甲', c7: '乙' };
 function linked({ c1 = 'open', c2 = 'open' } = {}) {
   const ts = [topic('k1', 1, 'done'), topic('k2', 2, 'running'), topic('k3', 3, 'done'), topic('k5', 5, 'done')];
@@ -231,7 +231,7 @@ test('页面：进展有「列表 | 脉络」切换、默认列表；点 T 号�
   assert.match(flow, />打开话题<\/Link>/u);
   assert.match(flow, /<h4>前置依赖<\/h4>[\s\S]*<h4>当前目标<\/h4>[\s\S]*<h4>后续影响<\/h4>/u);
   assert.doesNotMatch(flow, /GBOX|graphOf|width=\{/u);
-  // 压暗的条目底色不透明（盖住后面的连线），只淡化字和边框（主人看到压暗的条目透出后面的线）
+  // 压暗的条目底色不透明（盖住后面的连线），只淡化字和边框（用户看到压暗的条目透出后面的线）
   const css = readFileSync(join(CV, 'briefone.css'), 'utf8');
   assert.match(css, /\.cv \.fd-card\.dim>\*,\.cv \.fm-card\.dim>\*,\.cv \.fm-pill\.dim>\*,\.cv \.fd-chip\.dim>\*\{opacity:\.35\}/u);
   assert.doesNotMatch(css, /\.(?:fd-card|fm-card|fm-pill|fd-chip)\.dim\{[^}]*opacity/u);
@@ -239,7 +239,7 @@ test('页面：进展有「列表 | 脉络」切换、默认列表；点 T 号�
   assert.doesNotMatch(flow, /\{(?:it|x|e)\.id\}<|>\{id\}</u);
 });
 
-// 脉络 D 前沿优先 + 全景 B（主人 11-29 定；算法照 T1003 样张）
+// 脉络 D 前沿优先 + 全景 B（用户 11-29 定；算法照 T1003 样张）
 function shaped(list, actions = [], tps = []) {
   const ts = [...tps, { ...topic('lead', 0, 'done'), kind: 'lead' }];
   const p = { key: 'p1', goal: '', checklist: list, actions };

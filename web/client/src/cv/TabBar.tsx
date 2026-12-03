@@ -9,7 +9,7 @@ import { askCounts, asks, askSum } from './projectData';
 import { HallIcon, useHere, usePending, pendingWords, useUpgradeMark, onBoard, onHall } from './shellNav';
 
 /** 妙搭平台在右下角悬浮的“妙搭生成”（@lark-apaas/client-toolkit 的 Watermark，挂在 #root 下、不在 .cv 里）。
- * 应用里关不掉（主人可以在它的菜单里点“不再显示”）：量出它占了多宽、多高。有标签栏的页，标签栏右边让出宽度；
+ * 应用里关不掉（用户可以在它的菜单里点“不再显示”）：量出它占了多宽、多高。有标签栏的页，标签栏右边让出宽度；
  * 没有标签栏的手机话题页，输入框抬到它上面（不然它正好压在发送键上）；它没了就不让 */
 function badgeBox(): { gap: number; lift: number } {
   const w: number = window.innerWidth;
@@ -40,7 +40,7 @@ export function usePlatformBadge(): { gap: number; lift: number } {
       setBox((cur: { gap: number; lift: number }) => (cur.gap === next.gap && cur.lift === next.lift ? cur : next));
     };
     measure();
-    // 它是页面载入、问过平台以后才挂上的，主人点“不再显示”又会拿掉：盯着 #root 的直接子节点
+    // 它是页面载入、问过平台以后才挂上的，用户点“不再显示”又会拿掉：盯着 #root 的直接子节点
     const root: HTMLElement | null = document.getElementById('root');
     const mo = new MutationObserver(() => window.requestAnimationFrame(measure));
     if (root) mo.observe(root, { childList: true });

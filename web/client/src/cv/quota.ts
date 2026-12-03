@@ -19,7 +19,7 @@ const TZ = 'Asia/Shanghai';
 const STAMP = new Intl.DateTimeFormat('en-US', { timeZone: TZ, month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
 
 /** 一个时刻怎么写：上海时间的几月几号几点几分（11月27日 03:30）。当天、跨天、周窗口一个写法，一眼看清哪天几点
- * （主人 11-27：刷新时刻要写几月几号几点几分）；不看运行它的机器在哪个时区；没有是空串 */
+ * （用户 11-27：刷新时刻要写几月几号几点几分）；不看运行它的机器在哪个时区；没有是空串 */
 export function whenWords(sec: number): string {
   if (!(sec > 0)) return '';
   const part: Record<string, string> = {};
@@ -43,7 +43,7 @@ export interface Cell {
   at: string;
   stale: boolean;
   tight: boolean;
-  /** 号现在用不了（另一个窗口用完、冷却中）：这一格只是窗口本身的读数，灰色，平均里按 0 算（主人 11-29：用完的号别当 100% 算） */
+  /** 号现在用不了（另一个窗口用完、冷却中）：这一格只是窗口本身的读数，灰色，平均里按 0 算（用户 11-29：用完的号别当 100% 算） */
   off: boolean;
   /** 悬停：这个数怎么来的、读数是什么时候的、为什么写“—” */
   title: string;
@@ -202,7 +202,7 @@ export function rowNote(a: QuotaAccount): string {
 /** 号在不在用：agy 只有一个池时，在用的号名字前一个蓝点；两个池时蓝点标在模型名前（poolActive） */
 export const accountActive = (a: QuotaAccount): boolean => a.pools.length === 1 && a.pools[0].active;
 
-/** 来源折成一行时某一列的平均（主人 11-29 定的口径）：每个号算它现在还能用的那份——能用的号按这一列的剩余，
+/** 来源折成一行时某一列的平均（用户 11-29 定的口径）：每个号算它现在还能用的那份——能用的号按这一列的剩余，
  * 用不了的号（用完、冷却、暂停、要重新登录、到期）按 0，读不到的号不算；加起来除以算进去的号数。悬停写出算式和谁按 0 算、谁没算 */
 export function avgCell(source: QuotaSource, kind: QuotaCol, now: number): Cell {
   if (isOld(source, now)) return OLD(source, now);

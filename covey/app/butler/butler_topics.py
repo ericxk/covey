@@ -6,7 +6,7 @@ topic_fork, handlers as app/butler/butler_env.py describes them. Only in the own
   once in the home with the repositories it names (``plan_start``, ``declared_repos``; docs/configuration.md 主目录与常用路径),
   is bound as a fork is and its first turn is submitted; one an older release saved to wait (独立 worktree) waits on its
   launch card, prefilled from ``origin.launch`` in its topic.json (app/launch/launch.py build_launch_card), with the prompt as
-  the waiting turn. An older call's workspace on a device opens nothing (主人 D2Y4T, ``device_refusal``): a topic uses a
+  the waiting turn. An older call's workspace on a device opens nothing (用户 D2Y4T, ``device_refusal``): a topic uses a
   device from the home (``covey device``).
 - ``topic_send`` gives the owner's words to a topic: a supplement to its turn while one runs (app/steer/steering.py
   deliver_steer), else its next turn, headed by the topic's title. A line in the topic's thread says the butler
@@ -343,7 +343,7 @@ def _spoken(owner) -> butler_handoff.Asked:
 
 # topic_start ---------------------------------------------------------------------------------------------------
 
-# A workspace on a device (``gpu1:/home/me/proj``, or the name of a saved one): no topic is opened there any more (主人 D2Y4T,
+# A workspace on a device (``gpu1:/home/me/proj``, or the name of a saved one): no topic is opened there any more (用户 D2Y4T,
 # core/devices.py START_RETIRED), whether 多设备 is on or off. The call is refused before anything is opened and told the way
 # instead: open the topic in the home and use the device from there (``covey device``).
 DEVICE_RETIRED = ("没有开话题：工作区「{workspace}」是设备 {alias} 上的目录。{retired}。开话题时不写 workspace（要用的仓库写进 "
@@ -420,7 +420,7 @@ def plan_start(env, args, settings):
     the run mode 独立 worktree is gone (a repository to change gets its worktree from ``covey repo use --write``). A str
     saying why not. A call's ``redaction`` (an older butler's) is ignored.
 
-    An older call's ``workspace`` on a device (``alias:path``, or a saved workspace written so) opens nothing (主人 D2Y4T,
+    An older call's ``workspace`` on a device (``alias:path``, or a saved workspace written so) opens nothing (用户 D2Y4T,
     ``device_refusal``); the settings' new-topic workspace, which no card sets any more, is not read. Any other ``workspace``
     is one more repository read."""
     defaults = settings.topic_defaults

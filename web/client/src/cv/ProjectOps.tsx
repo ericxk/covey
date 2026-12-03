@@ -151,7 +151,7 @@ export const ProjectOps: React.FC<{ p: SnapshotProject; finishOnly?: boolean; cl
   return wrap ? <div className="pj-opsbar">{body}</div> : body;
 };
 
-/** 专项页标题栏的 ⋯（主人 11-29 定：收尾、停止不再单独占一整行）：点开是个小菜单，里面就是 ProjectOps 那几颗（你自己停的专项还有继续），
+/** 专项页标题栏的 ⋯（用户 11-29 定：收尾、停止不再单独占一整行）：点开是个小菜单，里面就是 ProjectOps 那几颗（你自己停的专项还有继续），
  * 能不能点、停止前的确认、回执都和它一样（同一个 useProjectOps）。点菜单外面、按 Esc 收起；菜单收着时办完的，回执另用 toast 说。
  * 一颗都不能点、也没有回执时不画 ⋯ */
 export const ProjectMenu: React.FC<{ p: SnapshotProject }> = ({ p }) => {

@@ -194,7 +194,7 @@ svg.rot{transform:rotate(90deg)}
 .cv .a-rolder em{font-style:normal}
 /* 页头主按钮（U33）：球在你手上时才有，和「在专项里看」并排 */
 .cv .a-hmeta .a-hact{margin-left:8px}
-.cv .a-hpin{display:inline-flex;align-items:center;gap:4px}.cv .a-hpin svg{width:14px;height:14px}/* 话题改名（v60，T1173，主人选的样张 B）：页头标题点一下就地改 */
+.cv .a-hpin{display:inline-flex;align-items:center;gap:4px}.cv .a-hpin svg{width:14px;height:14px}/* 话题改名（v60，T1173，用户选的样张 B）：页头标题点一下就地改 */
 .cv .rn-name{cursor:text;border-radius:5px;padding:0 2px;margin:0 -2px;transition:background .15s var(--ease)}
 .cv .rn-name:hover,.cv .rn-name:focus-visible{background:var(--hover);outline:none;box-shadow:inset 0 -1px 0 var(--line2)}
 .cv .rn-edit{display:inline-flex;align-items:center;min-width:0;max-width:100%}

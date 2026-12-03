@@ -1138,7 +1138,7 @@ class Collector:
         (``looked``: app/panels/pins.py PinnedTopics, its topics taken off left out); None when it cannot be read. Its ``counts`` are
         the page's numbers (data contract v34 ``asks``) and its 停住了 the topics ``board_groups`` says it of."""
         try:
-            return owner_ledger.of(state, chat, now, looked, proposals=True).asks  # 等主人的账 (app/panels/owner_ledger.py).
+            return owner_ledger.of(state, chat, now, looked, proposals=True).asks  # 等用户的账 (app/panels/owner_ledger.py).
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
             return None
 

@@ -1,5 +1,5 @@
 """网页工作台同步里不碰 Collector 缓存的那部分 (app/web/web_collect.py): 把话题历史的每一行配上它的任务记录 (pair, retried)、
-把答过的问题挂到轮次上 (answered, put_answers, answer_rows)、问题怎样、何时关闭 (question, closed)、关掉的问题怎么跟主人说 (settled_words) 和负责人哪一轮
+把答过的问题挂到轮次上 (answered, put_answers, answer_rows)、问题怎样、何时关闭 (question, closed)、关掉的问题怎么跟用户说 (settled_words) 和负责人哪一轮
 派出了哪些成员 (lead_starts). Pure functions of what the caller read: they read no cache, hold no state and take no lock; the
 one read of the disk they make is lead_starts' (a member's task records), as the method it was had made."""
 from __future__ import annotations

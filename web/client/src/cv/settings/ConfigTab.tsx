@@ -23,7 +23,7 @@ import {
 import { ModelPicker } from './ModelPicker';
 import { proxyMk } from './ProxyTab';
 
-/** 记住的工作区：管家问过“以后这类直接开工吗”、主人同意过的，每项可移除 */
+/** 记住的工作区：管家问过“以后这类直接开工吗”、用户同意过的，每项可移除 */
 const Trusted: React.FC<{ items: { key: string; text: string }[]; ops: Ops }> = ({ items, ops }) => (
   <>
     <h4 className="st-h4">记住的工作区</h4>

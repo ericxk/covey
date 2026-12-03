@@ -200,7 +200,7 @@ class Overview:
         self.profile = getattr(ctx, "profile", None)
         looked = self.pins.look(state, chat, now, read, board=board)
         off = self.pins.dismissed
-        # 等主人的账 (app/panels/owner_ledger.py), the one every reader counts from: 等我 (core/board_read.py waits), the latest
+        # 等用户的账 (app/panels/owner_ledger.py), the one every reader counts from: 等我 (core/board_read.py waits), the latest
         # first: the questions, the butler's and the leads' too, and the tasks waiting for 开始; its topics taken off left
         # out (its look). 要你处理 as the 看板 counts it (core/board_read.py Asks): 等我, the results
         # that stopped, what may be stuck, the projects a guard paused and, in the private chat, 整理专项's proposals.

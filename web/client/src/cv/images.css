@@ -13,7 +13,7 @@
 .ti-more{position:absolute;inset:0;display:grid;place-items:center;background:rgba(0,0,0,.55);color:#fff;font-size:18px;font-weight:600;letter-spacing:.02em}
 .ti-gone{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;width:100%;height:100%;min-height:64px;color:var(--t3);font-size:12px}
 .ti-gone svg{width:18px;height:18px}
-/* 主人发的图（方案 A）：一张按原比例（宽图最宽 360，竖图最宽 200），多张 3 列方块，2、4 张 2 列 */
+/* 用户发的图（方案 A）：一张按原比例（宽图最宽 360，竖图最宽 200），多张 3 列方块，2、4 张 2 列 */
 .tis-a.grid{display:grid;grid-template-columns:repeat(3,112px);gap:6px}
 .tis-a.grid.two{grid-template-columns:repeat(2,140px)}
 .tis-a .sq{aspect-ratio:1}

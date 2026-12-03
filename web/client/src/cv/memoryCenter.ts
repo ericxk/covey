@@ -23,7 +23,7 @@ import { byNew, type Place, mmdd, atOf } from './memoryShared';
 
 export const KIND_WORD: Record<MemoryKind, string> = { rule: '规矩', decision: '决定', note: '资料' };
 
-/** 要主人处理的待审核数：pending 里去掉迁移项（旧 Bridge 没有 counts.migrate 就当 0）。侧栏角标、待审核块的数都用它 */
+/** 要用户处理的待审核数：pending 里去掉迁移项（旧 Bridge 没有 counts.migrate 就当 0）。侧栏角标、待审核块的数都用它 */
 export const todoPending = (c: Pick<MemoryCounts, 'pending' | 'migrate'> | null | undefined): number => {
   const n: number = Math.max(0, Number(c?.pending) || 0);
   const m: number = typeof c?.migrate === 'number' && Number.isFinite(c.migrate) ? Math.max(0, c.migrate) : 0;
@@ -108,7 +108,7 @@ const isShelved = (e: Pick<MemoryEntry, 'kind' | 'status'>): boolean => e.kind !
 const BY_WORD: Record<string, string> = {
   owner: '你定的', lead: '负责人记的', butler: '管家记的', learn: '自动学的', import: '导入的', bridge: 'Covey 记的', web: '你定的',
 };
-/** 谁定的：主人原话是“你定的”，别的写谁记的 */
+/** 谁定的：用户原话是“你定的”，别的写谁记的 */
 const saidWord = (e: Pick<MemoryEntry, 'said' | 'by'>): string => (e.said === 'owner' ? '你定的' : BY_WORD[e.by] ?? '它总结的');
 /** 搜索结果里写它属于哪一组：全局、专项「名」、话题 T12 */
 function groupWord(e: Pick<MemoryEntry, 'scope' | 'project_key' | 'topic_number' | 'topic_key'>, pool: Pick<Pool, 'projects' | 'topics'>): string {
@@ -423,7 +423,7 @@ export const acceptPathOp = (r: Pick<MemoryReviewItem, 'key' | 'path'>, note?: s
 /* AGENTS.md 建议（type env，v53）：一行灰字（和 covey/cards/memory_panel.py ENV_WORDS 同一句）；写入 AGENTS.md 要看预览，在「工作空间」页做，
    这里只有「改记进记忆」和「不要」 */
 export const ENV_WORDS = '像本机环境说明，建议写入主目录的 AGENTS.md：到网页的工作空间里看过预览再写';
-/** 「改记进记忆」：以主人的决定为准记进全局记忆（Covey 只跳过本机环境那一道闸） */
+/** 「改记进记忆」：以用户的决定为准记进全局记忆（Covey 只跳过本机环境那一道闸） */
 export const keepInMemoryOp = (r: Pick<MemoryReviewItem, 'key'>): MemoryEditPayloadV43 => op('accept', [r.key], { to: 'memory' });
 /** 工作空间里「写入 AGENTS.md」（B1）：看预览时 AGENTS.md 的 sha 作 base，Covey 重读磁盘对不上就不写（终端里有人改过） */
 export const writeAgentsOp = (r: Pick<MemoryReviewItem, 'key'>, sha: string): MemoryEditPayloadV43 => op('accept', [r.key], { to: 'agents', base: sha });

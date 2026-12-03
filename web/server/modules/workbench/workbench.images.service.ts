@@ -8,7 +8,7 @@ import { memory } from './workbench.guard';
 import { imageBytes } from './workbench.limits';
 import { IMAGE_BLOBS, WB_DB } from './workbench.tokens';
 
-/** 一轮的图片（Covey 数据约定 v19，T582）：Covey 经 /openapi 传上来，页面只经 /api/images/:id 取（要登录、只有主人）。
+/** 一轮的图片（Covey 数据约定 v19，T582）：Covey 经 /openapi 传上来，页面只经 /api/images/:id 取（要登录、只有用户）。
  *  不发签名直链给页面、不放公开存储；过期（消息之后 90 天）的每小时清一次。
  *  v44（T876）：字节放妙搭文件存储，images 表只存路径（thumb_path、full_path）和元数据；文件存储用不了、库还没有路径列时照旧放 bytea。
  *  老的 bytea 行照常读；有路径也有 bytea 的（回迁复制过、还没清）先读文件存储，取不到再读 bytea。 */

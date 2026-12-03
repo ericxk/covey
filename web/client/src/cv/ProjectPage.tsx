@@ -100,7 +100,7 @@ const ProjectPage: React.FC = () => {
   const base: string = `/projects/${encodeURIComponent(key)}`;
   // compat(旧地址跳转，L8)：旧书签和已发出的飞书卡片、文档里的旧链接跳到新地址；retire when 不再有旧链接在流通（不看 Covey 版本：现版 Covey 生成的都是新地址），目前保留
   if (rest.startsWith('/progress') || rest.startsWith('/brief') || rest.startsWith('/graph')) return <Navigate to={base} replace />;
-  // 时间轴和明细直接在简报里了（主人 11-29：不要再点一下才出来）：旧的 /report 链接跳回简报、滚到复盘 · 时间轴那块
+  // 时间轴和明细直接在简报里了（用户 11-29：不要再点一下才出来）：旧的 /report 链接跳回简报、滚到复盘 · 时间轴那块
   if (rest.startsWith('/report')) return <Navigate to={{ pathname: base, hash: `#${TIMELINE_ID}` }} replace />;
   const q = new URLSearchParams(loc.search);
   if (rest === '' && (q.has('turn') || q.has('switch'))) return <Navigate to={`${base}/chat${loc.search}`} replace />;
@@ -144,7 +144,7 @@ const ProjectPage: React.FC = () => {
           )
         }
       />
-      {/* 收尾、停止收进标题栏的 ⋯（主人 11-29 定），不再单独占一整行；护栏停住的专项照旧是这条停住条（继续、收尾） */}
+      {/* 收尾、停止收进标题栏的 ⋯（用户 11-29 定），不再单独占一整行；护栏停住的专项照旧是这条停住条（继续、收尾） */}
       {halted ? <HaltBar key={p.key} p={p} /> : null}
       {desktop ? null : <ProjectTabs base={base} view={view} mobile />}
       {/* 头部那排磁贴（话题数、开张至今、token……）去掉了（T971）：要紧的在简报的各块里，用时和 token 在报告页 */}

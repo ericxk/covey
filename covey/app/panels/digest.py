@@ -280,7 +280,7 @@ def collect(state, chat, slot, since, now, *, board=False, asked=False):
     jobs = [record for record in read.jobs if board_read.fresh(record, now) and record.get("topic_id") not in off]
     # 等你: 等我 as every reader counts it (core/board_read.py waits): the questions, the butler's and the leads' too,
     # and the tasks waiting for 开始, each with the card it is acted on; those waiting over QUESTION_AGE one line.
-    ledger = owner_ledger.of(state, chat, now, looked, off=off)  # 等主人的账 (app/panels/owner_ledger.py), as every reader.
+    ledger = owner_ledger.of(state, chat, now, looked, off=off)  # 等用户的账 (app/panels/owner_ledger.py), as every reader.
     found = ledger.waits
     asks = ledger.asks if asked else None
 

@@ -8,7 +8,7 @@ question card, the web page's catalog) draws live. GOLDEN_CARDS=update rewrites 
 a failure here means a settled look was changed back. Changing a rule takes the owner's word in that turn, then its row
 in docs/ui.md 13 and its test here (DecisionTableTest keeps the two in step).
 
-The 看板 cards (看板, 手上的事, 早晚汇总) count from the one 等主人 ledger (core/owner_ledger.py, U12 in its own tests); here
+The 看板 cards (看板, 手上的事, 早晚汇总) count from the one 等用户 ledger (core/owner_ledger.py, U12 in its own tests); here
 only how they look (U11).
 """
 from __future__ import annotations
@@ -1285,12 +1285,12 @@ class PinnedSidebarTest(unittest.TestCase):
         css = self.read("sidebar.css")
         self.assertIn(".a-tpw:hover .a-pinb, .a-tpw:focus-within .a-pinb { opacity:1; pointer-events:auto; }", css)
         self.assertIn('<PinButton t={t} className="btn sm a-hpin" label />', self.read("TopicPage.tsx"))
-        # 钉住的行尾常驻实心图钉，不用划掉的图钉（主人 2026-12-02 反馈：看不出哪些钉了）
+        # 钉住的行尾常驻实心图钉，不用划掉的图钉（用户 2026-12-02 反馈：看不出哪些钉了）
         self.assertIn(".a-tpw.pinned .a-pinb { opacity:1; pointer-events:auto;", css)
         bits = self.read("PinBits.tsx")
         self.assertNotIn("PinOff", bits)
         self.assertIn("在侧栏最上面的「置顶」里", bits)
-        # 钉一下侧栏不抖（主人 2026-12-02 反馈）：点的那行留在鼠标底下，这一下的挪动不滑动
+        # 钉一下侧栏不抖（用户 2026-12-02 反馈）：点的那行留在鼠标底下，这一下的挪动不滑动
         self.assertIn("holdStill(STILL_MS);", bits)
         self.assertIn("if (Math.abs(moved) >= 1) box.scrollTop += moved;", bits)
         self.assertIn("bootQuiet() || heldStill()", self.read("flip.ts"))

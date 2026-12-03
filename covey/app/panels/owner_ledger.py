@@ -1,4 +1,4 @@
-"""等主人的账 at the Bridge (docs/architecture.md 等主人的账; core/owner_ledger.py the entries and the record).
+"""等用户的账 at the Bridge (docs/architecture.md 等用户的账; core/owner_ledger.py the entries and the record).
 
 ``of``: the one read every reader of 要你处理 and 有结果 takes them from (手上的事 app/panels/overview.py, the 看板 and the 早晚汇总
 app/panels/digest.py collect, the web page app/web/web_collect.py asked, the butler's snapshot app/butler/butler.py), from the board's look
@@ -38,7 +38,7 @@ WAITING = ("waiting_user", "running", "failed")  # A question's task that may st
 
 @dataclasses.dataclass(frozen=True)
 class Ledger:
-    """等主人的账 of one chat now: ``waits`` (core/board_read.py Waits), ``asks`` (Asks), ``unseen`` (topic -> its result's
+    """等用户的账 of one chat now: ``waits`` (core/board_read.py Waits), ``asks`` (Asks), ``unseen`` (topic -> its result's
     job record), ``unshown`` (the question records whose card never went, newest first)."""
     waits: board_read.Waits
     asks: board_read.Asks

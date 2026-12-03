@@ -19,7 +19,7 @@ test('空的就是空串', () => {
   assert.equal(tidyMarkdown('\n\n'), '');
 });
 
-// T789（主人截图 T774）：发完一段多行长消息，输入框清空了却还卡在近半屏高。Composer 在 useLayoutEffect 里按编辑区的 scrollHeight 定高；
+// T789（用户截图 T774）：发完一段多行长消息，输入框清空了却还卡在近半屏高。Composer 在 useLayoutEffect 里按编辑区的 scrollHeight 定高；
 // RichText 把外面换的字（发出后清空、换话题的草稿）写进编辑器要早于它，才量得到新字的高。React 先跑子组件的 layout effect、再跑父组件的，
 // 所有 layout effect 跑完才跑 useEffect：所以这一步必须是 RichText 里的 useLayoutEffect，RichText 必须是 Composer 画出来的子组件
 /** 包住 marker 的那个 hook 叫什么（marker 前面最近的 useEffect( / useLayoutEffect(） */

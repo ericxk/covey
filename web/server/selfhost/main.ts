@@ -24,7 +24,7 @@ async function bootstrap(): Promise<void> {
   const log = new Logger('Selfhost');
   const cfg = loadConfig();
   const keys = new KeySource();
-  // 自托管下主人是固定的一个人（会话有效就是主人），workbench 控制器里的 mustBeOwner 照旧比这个值
+  // 自托管下用户是固定的一个人（会话有效就是用户），workbench 控制器里的 mustBeOwner 照旧比这个值
   process.env.COVEY_OWNER_USER_ID = OWNER_ID;
   const db = await openDb(cfg);
   const app = await NestFactory.create<NestExpressApplication>(selfhostAppModule(db, cfg.staticDir), { bodyParser: false });

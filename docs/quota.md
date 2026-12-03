@@ -46,7 +46,7 @@
 | `accounts[].available_at` | 否 | 不能用时最早几点能用（epoch 秒）；能用时 null。**能不能用由来源判断**（网关有保留线、保护线、按 Key 限号），Covey 不从百分比推 |
 | `accounts[].active` | 否 | 只对“一次只用一个号”的来源（agy）：当前在用的那个 |
 | `accounts[].expires_at` | 否 | 订阅或一次性号的到期时刻 |
-| `accounts[].login` | 否 | 这个号登录用的邮箱（agy 从自己的 `cli.log` 读，页面上整个写出来）。像邮箱、80 字以内才留，其余丢掉；**这是唯一不脱敏的文字**，别的来源别往里写不该给主人看的东西 |
+| `accounts[].login` | 否 | 这个号登录用的邮箱（agy 从自己的 `cli.log` 读，页面上整个写出来）。像邮箱、80 字以内才留，其余丢掉；**这是唯一不脱敏的文字**，别的来源别往里写不该给用户看的东西 |
 | `accounts[].windows[].kind` | 是 | `5h`、`7d`、`day`、`other`：页面一种一列（`other` 不画），也用来排序；别的写法当 `other` |
 | `accounts[].windows[].label` | 否 | 显示名，最长 12 字，如“Fable 周” |
 | `accounts[].windows[].used` | 是 | 已用比例 0 到 1；**读不到写 null，不要写 0** |
@@ -113,7 +113,7 @@ json.dump({"schema": 1, "title": "Claude · 我的 VPS", "collected_at": time.ti
 
 - **Claude Code 登录背后的号池一个能用的都没有**（插件标了 `claude` 的来源，快照超过 30 秒先真查一次）：
   - 有会自己恢复的号：原因改判为“额度用完”，写“网关里的号额度都用完了，最早 14:20 恢复”，不管网关回的是 429 还是 503。
-  - 都要重新登录、已到期或暂停：写“网关里没有能用的号，要网关的主人处理”，不重试。网关这时回 503，Claude Code 自己会先重试 3 分钟，Covey 不再按“临时故障”加重试。
+  - 都要重新登录、已到期或暂停：写“网关里没有能用的号，要网关的管理员处理”，不重试。网关这时回 503，Claude Code 自己会先重试 3 分钟，Covey 不再按“临时故障”加重试。
 - **网关的 429 说额度用完**（“quota usage limit has been reached”“wait for quota to reset”这类说法，`core/limit_reset.py` 的 `quota_spent`）：没有快照也归“额度用完”；文字里有“(in 9h50m)”就按它算恢复时刻。
 - **agy 每个号的这一组都用完了**：写“2 个号的 Gemini 额度都用完了或要重新登录，最早 17:10 恢复”。
 - 额度用完、知道几点恢复、而且在 6 小时内：恢复后 1 分钟自动接着做（一条链最多 3 次，`app/turns/auto_retry.py` 的 `QUOTA`）。超过 6 小时（多半是周额度）或不知道几点：不自动等，卡上写最早几点恢复、可以换个模型接着做；知道几点恢复的，到点飞书提醒一句（见[页面和提醒](#页面和提醒)）。`COVEY_AUTO_RETRY_LONG=0` 时额度用完照旧不重试。
@@ -165,7 +165,7 @@ json.dump({"schema": 1, "title": "Claude · 我的 VPS", "collected_at": time.ti
 
 **账号目录**
 
-- 每一轮给 agy 拼一个 `HOME`（`<状态目录>/tmp/agy-account-*`，跑完删掉）：真实主目录的每一项都链回原处，只有 `.gemini/antigravity-cli`（登录、缓存、日志、agy 自己的设置）和 `.config/antigravity` 链到账号目录。所以 `.ssh`、git、lark-cli、主人的 GEMINI.md、MCP 服务、hooks、skills 照常；令牌刷新写回账号目录。管家那一轮的私有主目录叠在它上面。
+- 每一轮给 agy 拼一个 `HOME`（`<状态目录>/tmp/agy-account-*`，跑完删掉）：真实主目录的每一项都链回原处，只有 `.gemini/antigravity-cli`（登录、缓存、日志、agy 自己的设置）和 `.config/antigravity` 链到账号目录。所以 `.ssh`、git、lark-cli、用户的 GEMINI.md、MCP 服务、hooks、skills 照常；令牌刷新写回账号目录。管家那一轮的私有主目录叠在它上面。
 - 账号目录的 `antigravity-cli` 里，`conversations`、`brain`、`implicit`、`presence`、`persistent_terminals` 是指向本机原登录那份的链接，对话文件放在一处；哪个会话归哪个号由上面的记录管，不会在别的号上续。账号以前自己存过的这几个目录改名成 `<名字>.own-<时间>` 留在旁边，不删。
 - 设备上的轮次、小模型判断（`ask_once`）和启动卡的模型目录（`agy models`）不经过它，用本机原来的登录。
 

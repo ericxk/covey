@@ -16,7 +16,7 @@ git clone https://github.com/ericxk/covey.git && cd covey
 ./install
 ```
 
-终端里依次出现二维码时，用飞书手机端扫码确认（建应用、授权、订阅事件与回调共 3 步；扫码的人就是机器人的主人，不用填 open_id、不用配对，也不需要打开开发者后台或电脑端设备认证）；菜单项（`/usage`、`/board`、`/settings`）由官方斜杠命令接口自动注册。装好后它请你去飞书私聊机器人发一句话（私聊里会有一张欢迎卡，点卡上的示例也行），并在终端里等到这句话真的有了回答才结束。
+终端里依次出现二维码时，用飞书手机端扫码确认（建应用、授权、订阅事件与回调共 3 步；扫码的人就是机器人的用户，不用填 open_id、不用配对，也不需要打开开发者后台或电脑端设备认证）；菜单项（`/usage`、`/board`、`/settings`）由官方斜杠命令接口自动注册。装好后它请你去飞书私聊机器人发一句话（私聊里会有一张欢迎卡，点卡上的示例也行），并在终端里等到这句话真的有了回答才结束。
 
 ## 它做了什么
 
@@ -79,7 +79,7 @@ bash web/deploy/selfhost/build.sh <数据根>/web/app && python3 -B -m covey.ser
 | `--non-interactive` | 不提问；缺什么就报什么退出；最后也不等第一个回答 |
 | `--data-home DIR` | 数据根（不给时用 `COVEY_DATA_HOME`，再不然是仓库同级的 `<仓库目录名>-data`） |
 | `--workdir DIR` | 主目录，话题从这里启动；给了就接管这个目录，不往里写文件（不给时：重跑沿用上次注册的，第一次装直接新建 `<数据根>/home`） |
-| `--keep-login` | 配合 `--browser` 时，不删浏览器里主人的网页登录（之后补配置可用 `covey_app_setup.py apply --login-from`） |
+| `--keep-login` | 配合 `--browser` 时，不删浏览器里用户的网页登录（之后补配置可用 `covey_app_setup.py apply --login-from`） |
 | `--browser` | 改用无头浏览器扫一次码完成建应用和授权（默认不用浏览器、直接手机扫码；若遇条件访问拦截仍会自动切回手机扫码） |
 | `--no-browser` | 不用无头浏览器：每个链接画成二维码，用手机依次打开（已是默认，保留此选项以兼容旧脚本） |
 | `--no-autostart` | 没有 systemd、launchd 时不往 crontab 加开机自启的一行 |

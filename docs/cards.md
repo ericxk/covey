@@ -99,7 +99,7 @@
 
 `cards/trace_view.py` 的 `TraceView` 只从快照生成元素：
 
-- 面板是带框的折叠面板 `trace_details`，第一行 `trace_metrics`（运行中写“N 步”），然后是 `trace_body`。运行中也收起（`PanelModel.expanded` 只有 `panel_model(opened=True)` 画的为真，测试用它摆出主人点开后的样子）：状态行已经写着“现在：…”。标题运行中固定写“执行过程 · 在做”，结束后写“执行过程 · N 步”：标题只能随整个折叠面板一起换，换了会把用户的展开状态翻回去，所以运行中只按 ID 换里面的元素，结束时标题变了才整块换一次（`incremental_actions` 比的是折叠面板除内容和 `expanded` 以外的部分，`frame`）。`TraceView.panel_model` 返回 `PanelModel`，`panel_json` 由它画出标题和第一行。中断卡 `panel_model(timed=True)` 在步数后加用时。
+- 面板是带框的折叠面板 `trace_details`，第一行 `trace_metrics`（运行中写“N 步”），然后是 `trace_body`。运行中也收起（`PanelModel.expanded` 只有 `panel_model(opened=True)` 画的为真，测试用它摆出用户点开后的样子）：状态行已经写着“现在：…”。标题运行中固定写“执行过程 · 在做”，结束后写“执行过程 · N 步”：标题只能随整个折叠面板一起换，换了会把用户的展开状态翻回去，所以运行中只按 ID 换里面的元素，结束时标题变了才整块换一次（`incremental_actions` 比的是折叠面板除内容和 `expanded` 以外的部分，`frame`）。`TraceView.panel_model` 返回 `PanelModel`，`panel_json` 由它画出标题和第一行。中断卡 `panel_model(timed=True)` 在步数后加用时。
 - 主任务和子任务的条目按开始时间排在一起，分成进展说明、子任务和机器人的行、两条之间的一段操作（`trace_items`）。
 - 一段操作（`run_elements`）不超过 `SHOW_OPERATIONS`（8）项全列，更长的只列最后 `KEEP_OPERATIONS`（3）项，前面的收进 `ops_<哈希>` 折叠；运行中的始终列出。步骤一行：✓ ● ✕、种类、耗时或状态、开始时间、非 0 退出码，下一行灰字摘要。
 - 进展说明是 `note_element`（蓝底）。代码在画的时候还原（`literal_code`，快照里是转义过的文字）；`text_chunks` 优先切在换行、句末、空格，不切开实体；子任务最后一条说明超过 `FOLD_CHARS` 时其余放进折叠；同一子任务连续的条目只在第一条写名字（`assemble`）。
@@ -116,7 +116,7 @@
 
 检查点的可选字段 `steps`、`delivery`（`core/checkpoint.py` 的 `checkpoint_steps`、`checkpoint_delivery`）：
 
-- 写给模型的约定（`core/checkpoint.py` 的 `checkpoint_rules`）：每轮都带 `CHECKPOINT_RULES`（何时写、字段、要主人定时怎么写、恢复和文件），`steps`、`delivery`、`show_images` 三条用到才带（`app/turns/runs.py` 的 `Runs.checkpoint_rules`）：话题新会话的第一条消息全带；续接的轮次在这个话题有一轮列过步骤时带 `steps`，有一轮改过代码（写过 `delivery`，或 Bridge 记到它改了文件）时带 `delivery`，主人这句话说到二维码、截图、登录时带 `show_images`；管家和负责人的轮次三条都不带，主人对管家说到图时这一轮的消息里带 `show_images` 那条（`_images_note`）。Bridge 读这些字段不看规则带没带，检查点的 JSON 不变。
+- 写给模型的约定（`core/checkpoint.py` 的 `checkpoint_rules`）：每轮都带 `CHECKPOINT_RULES`（何时写、字段、要用户定时怎么写、恢复和文件），`steps`、`delivery`、`show_images` 三条用到才带（`app/turns/runs.py` 的 `Runs.checkpoint_rules`）：话题新会话的第一条消息全带；续接的轮次在这个话题有一轮列过步骤时带 `steps`，有一轮改过代码（写过 `delivery`，或 Bridge 记到它改了文件）时带 `delivery`，用户这句话说到二维码、截图、登录时带 `show_images`；管家和负责人的轮次三条都不带，用户对管家说到图时这一轮的消息里带 `show_images` 那条（`_images_note`）。Bridge 读这些字段不看规则带没带，检查点的 JSON 不变。
 - 容错：类型不对的项丢掉，未知状态和第二个 `doing` 当 `todo`，最多 `MAX_STEPS` 步。
 - `clock_steps` 按 Bridge 的时钟记每步第一次 `doing` 和 `done`；有过步骤后 `persist` 带 `steps`、`step_times`，没有过不写这些键。
 - 状态行、状态卡（`app/panels/status_cards.py`）、快照（`app/butler/butler.py`）、`topic_read`（`app/butler/butler_tools.py` 的 `step_lines`）用同一套说法（`step_words`）。
@@ -134,7 +134,7 @@
 
 ### 追问只发答案卡
 
-话题里的追问（`app/submission.py` 的 `quick_hold`：主人在话题串里或网页上（消息 id `web-<op_id>`）发的、话题答过至少一次（`follow_up`）、马上开工的一轮，话题自己的角色，回答单独发在串里，不是代答话题）先不发任务卡，和管家那一轮一样记 `job.card_deferred`，另记 `card_after` 秒（`COVEY_QUICK_ANSWER_SECONDS`，默认 10，0 关）。任务卡什么时候出：
+话题里的追问（`app/submission.py` 的 `quick_hold`：用户在话题串里或网页上（消息 id `web-<op_id>`）发的、话题答过至少一次（`follow_up`）、马上开工的一轮，话题自己的角色，回答单独发在串里，不是代答话题）先不发任务卡，和管家那一轮一样记 `job.card_deferred`，另记 `card_after` 秒（`COVEY_QUICK_ANSWER_SECONDS`，默认 10，0 关）。任务卡什么时候出：
 
 - 状态行每次刷新时（`Cards.reveal`、`held_due`）：跑满 `card_after` 秒，或者执行过程有了第一步（工具调用、进展说明、子任务），当场发卡，已有的步骤随即画上（`queue_trace`）。
 - 模型问问题时先发卡再问（`app/clicks/interaction.py`，`Cards.reveal_held`）。
@@ -179,7 +179,7 @@
 - 表单内容要变时整卡原位替换，经 `app/launch/launch.py` 的 `rebuild_launch_card`：卡锁内先登记新表单（新 token）再 PUT 整卡；只换卡面用 `app/form_cards.py` 的 `replace_form_card`。CardKit 确认后旧表单记 `replaced`（`replaced_by` 指向新表单），旧卡上点“开始任务”按新表单启动；未确认时新表单记 `unpublished`，永不启动。
 - 旧卡统一回已失效：点击时读到的记录不是当前形状（两卡式或 schema 3 之前的启动卡 `app/launch/launch.py` 的 `stale_form`，加工作区选择之前的换配置卡 `cards/switch_form.py` 的 `stale_form`，一次只查一个名字时的代答设置卡 `app/proxy/proxy_panel.py` 的 `stale_view`，带翻页按钮的任务卡，已下架 Harness 的任务卡），只回一句“这张卡已失效，请重新发起。”：控制器自己调 `app/card_actions.py` 的 `tell_stale`，话题里的处理函数抛 `StaleCard`，由 `app/app.py` 的 `card_action_failed` 回这一句（不加“…未完成：”）。不改记录和卡面，`tests/golden/cards.json` 不变（[改名与兼容 · 旧话题冻结与旧卡已失效](compat.md#旧话题冻结与旧卡已失效)）。
 
-不属于任何话题的主人卡片在话题路由之前由 `PANELS` 表处理（见下节第 3 步），kind 都在 `ACTIONS`，除欢迎卡的「发这句」外都不建任务。它们多数由机器人菜单（`app/panels/bot_menu.py`）发到主人私聊；菜单同一项再点、它的卡还是私聊里最新的顶层消息时，卡经自己的记录原地收起或展开（`MenuPanel.toggle`）。回带卡上“这一轮中途的汇报”展开后点正文（`bridge_fold_close`，`app/clicks/fold_close.py`）也在这里认领：Bridge 用发出时记下的卡（`fold-cards/`，同一张卡也在 `answer-cards/` 记着时用那份）在回执之后整卡改写，折叠换下一个 ID（`<element_id>_s<n>`）收起，不建任务。
+不属于任何话题的用户卡片在话题路由之前由 `PANELS` 表处理（见下节第 3 步），kind 都在 `ACTIONS`，除欢迎卡的「发这句」外都不建任务。它们多数由机器人菜单（`app/panels/bot_menu.py`）发到用户私聊；菜单同一项再点、它的卡还是私聊里最新的顶层消息时，卡经自己的记录原地收起或展开（`MenuPanel.toggle`）。回带卡上“这一轮中途的汇报”展开后点正文（`bridge_fold_close`，`app/clicks/fold_close.py`）也在这里认领：Bridge 用发出时记下的卡（`fold-cards/`，同一张卡也在 `answer-cards/` 记着时用那份）在回执之后整卡改写，折叠换下一个 ID（`<element_id>_s<n>`）收起，不建任务。
 
 | 卡 | kind | 处理（outcome 以处理者的名字开头，群成员点了是 `owner_only`） |
 |---|---|---|
@@ -188,22 +188,22 @@
 | 已下线功能的旧按钮（敏感词脱敏的 `bridge_redaction_*`、`bridge_dashboard_rotate`、`bridge_main_redaction`、`bridge_main_topic_redaction`，独立复核；记忆的“升为全局”`bridge_memory_promote`、`bridge_memory_to_global`，旧记忆页的工作区行 `bridge_memory_workspace`，专项卡上删记忆 `bridge_project_mem_del`，早晚汇总的“你反复说的”`bridge_digest_remember`（`MEMORY_RETIRED`）；设置卡的工作区行、运行方式行、保存用途和记住的工作区 `bridge_main_workspace`、`bridge_main_topic_workspace`、`bridge_main_topic_run_mode`、`bridge_main_notes`、`bridge_main_untrust`（`WORKSPACE_KINDS`）；群聊卡和启用确认卡的 `bridge_group_*`（`GROUP_KINDS`，回 `GROUPS_RETIRED`）等） | `MOVED_CARDS` 里的 kind，不在 `ACTIONS` | `card_actions` 在任何面板认领之前只回一句已下线（敏感词脱敏是“敏感词脱敏已下线，这次点击没有改任何设置。”），不改设置、不改记忆、不重画卡片（`extension_missing`）；网页旧页面改工作区那几行同样只回这一句；见[已下线的功能](legacy.md#已下线的功能) |
 | 设置卡 | `bridge_settings_tab`（带 `tab`、`from`、`token`） | `SettingsHub.click`：`settings_tab`、`settings_fold`、`settings_unfold` |
 | 设置卡「记忆」标签（`COVEY_MEMORY` 没关） | `bridge_memory_open`（带 `scope`：`review` 或 `rules`、`page`：翻页）、`bridge_memory_pin`（现在是待审核的“采纳”：`key` 是 `review:…`、`op` 是 `accept`；沿用原 kind，不新增）、`bridge_memory_delete`（待审核的“不要”：`op` 是 `reject`；没网页时规矩的“收起”：`key` 是条目、`op` 是 `ask`、`confirm`、`cancel`）；带 `on` 的 `bridge_memory_pin`（旧记忆页的“常驻”）只接旧卡片的点击，回“这个选项已下线”、不改任何东西；都带 `token`、`revision` | `MemoryPanel.click`：`memory_tab`；同一事件再投递 `duplicate`。采纳、不要走 `web_memory.review_decide`，收起走 `memstore.archive`，都在卡锁之外，整卡重画在应答之后（`after_ack`） |
-| 晚间汇总的“整理记忆”（`COVEY_MEMORY` 没关） | `bridge_digest_memory`（带 `run`、`op`：只有 `undo`；旧卡上的 `confirm`、`wrong` 另带 `project`、`entry`） | `Digest.claim`：`digest_memory`，值不对 `digest_memory_ignored`，旧的 `confirm`、`wrong` 回一句已下线、不改记忆（`digest_memory_retired`）；只认主人。`undo` 应答后撤销这次收起（`memory_tidy.MemoryTidy.decide`），再照汇总卡保存的样子 `patch_card` 重画 |
-| 晚间汇总的“话题 worktree” | `bridge_digest_worktrees`（不带别的字段：删哪些按这张卡存下的 view 里的 `worktrees.paths`） | `Digest.claim`：只认主人，`digest_worktrees`；应答后 `worktrees_cleaned` 逐个核对还能不能删（话题结束超过一天、仍是 worktree 目录），不加 `--force` 删，分支不动，把结果写进存下的 view 再整卡重画；点过的、正在删的（10 分钟内）不再删；没有 `message_id` 时 `digest_worktrees_ignored` |
+| 晚间汇总的“整理记忆”（`COVEY_MEMORY` 没关） | `bridge_digest_memory`（带 `run`、`op`：只有 `undo`；旧卡上的 `confirm`、`wrong` 另带 `project`、`entry`） | `Digest.claim`：`digest_memory`，值不对 `digest_memory_ignored`，旧的 `confirm`、`wrong` 回一句已下线、不改记忆（`digest_memory_retired`）；只认用户。`undo` 应答后撤销这次收起（`memory_tidy.MemoryTidy.decide`），再照汇总卡保存的样子 `patch_card` 重画 |
+| 晚间汇总的“话题 worktree” | `bridge_digest_worktrees`（不带别的字段：删哪些按这张卡存下的 view 里的 `worktrees.paths`） | `Digest.claim`：只认用户，`digest_worktrees`；应答后 `worktrees_cleaned` 逐个核对还能不能删（话题结束超过一天、仍是 worktree 目录），不加 `--force` 删，分支不动，把结果写进存下的 view 再整卡重画；点过的、正在删的（10 分钟内）不再删；没有 `message_id` 时 `digest_worktrees_ignored` |
 | 手上的事 | `bridge_overview_dismiss`（带 `topics`） | `Overview.claim`：只改看板记录，应答后由 `tick` 整卡重画 |
-| 不管了留下的那行灰字（手上的事、看板、早晚汇总）的「撤销」 | `bridge_overview_undismiss`（带 `taken`：{话题: 撤下时的 `at`}，早晚汇总和看板上还带 `from`） | `Overview.claim` → `Overview.undo`：只认主人；`undismiss` 把记录里 `at` 还对得上的话题放回（撤下之后又撤了一次的、问题已答或已收的，什么都不动）；应答后 `tick` 整卡重画，来源卡（`unhanded`：看板整卡按新读数重画，早晚汇总按保存的样子重画）也跟着画 |
-| 答完的问题卡下的「去看板」 | `bridge_board_open` | `Digest.claim`：只认主人；有看板、点的是本聊天的卡时（`board_open`），应答后（`after_ack`）发一张新的看板卡（同菜单的「看板」，点击的 `event_id` 作键）；否则 `board_open_ignored` |
+| 不管了留下的那行灰字（手上的事、看板、早晚汇总）的「撤销」 | `bridge_overview_undismiss`（带 `taken`：{话题: 撤下时的 `at`}，早晚汇总和看板上还带 `from`） | `Overview.claim` → `Overview.undo`：只认用户；`undismiss` 把记录里 `at` 还对得上的话题放回（撤下之后又撤了一次的、问题已答或已收的，什么都不动）；应答后 `tick` 整卡重画，来源卡（`unhanded`：看板整卡按新读数重画，早晚汇总按保存的样子重画）也跟着画 |
+| 答完的问题卡下的「去看板」 | `bridge_board_open` | `Digest.claim`：只认用户；有看板、点的是本聊天的卡时（`board_open`），应答后（`after_ack`）发一张新的看板卡（同菜单的「看板」，点击的 `event_id` 作键）；否则 `board_open_ignored` |
 | 飞书应用待补 | `covey_app_setup`、`bridge_app_setup_skip` | `AppSetup.claim`（表的最后）：`app_setup_start`、`app_setup_busy`、`app_setup_stale` |
-| 欢迎卡（新部署只发一次，`app/panels/welcome.py`） | `bridge_welcome_try`（带 `example`，示例的序号；`bot_only`） | `Welcome.claim`：只认主人（别人点了 `owner_only`）；同一事件再投递 `duplicate`，不是发出的那张卡或序号不对 `welcome_stale`，这句已经点过 `welcome_again`；否则 `welcome_try`：锁内记下这句在发（`tried`），应答后整卡重画成「已发出」，再把这句作为一条文字消息发到私聊顶层，交给 `handle_event` 当作主人的消息处理（有管家是管家的一轮，没有是一个新话题和它的启动卡）；没发出去的这句可以再点，可能已发出的不再发 |
+| 欢迎卡（新部署只发一次，`app/panels/welcome.py`） | `bridge_welcome_try`（带 `example`，示例的序号；`bot_only`） | `Welcome.claim`：只认用户（别人点了 `owner_only`）；同一事件再投递 `duplicate`，不是发出的那张卡或序号不对 `welcome_stale`，这句已经点过 `welcome_again`；否则 `welcome_try`：锁内记下这句在发（`tried`），应答后整卡重画成「已发出」，再把这句作为一条文字消息发到私聊顶层，交给 `handle_event` 当作用户的消息处理（有管家是管家的一轮，没有是一个新话题和它的启动卡）；没发出去的这句可以再点，可能已发出的不再发 |
 
 - 设置卡一张卡一条记录：点击在锁下核对后先应答，再整卡重画成目标标签，sequence 从这条记录取。点当前标签收起（`folded_hub`），再点展开。旧版每个面板一条记录的卡由 `takeover` 接过来，旧记录标成 `moved`。
 - 代答设置卡的慢操作在点击里只记视图，结果在后续里画。
 
 ## 卡片动作表与分发
 
-`app/card_actions.py` 的 `ACTIONS` 是任务卡按钮 kind 和失败提示里的名称（停止、重试、补充及其状态/重新排队/撤回、暂存消息、回答及其核查/状态、执行过程、产物），另有上节的主人卡片。
+`app/card_actions.py` 的 `ACTIONS` 是任务卡按钮 kind 和失败提示里的名称（停止、重试、补充及其状态/重新排队/撤回、暂存消息、回答及其核查/状态、执行过程、产物），另有上节的用户卡片。
 
-- 会建任务的是 `bot_only`：只由 Bridge 处理，从不转发给任务进程。包括重试（`bridge_job_retry`）、重新排队（`bridge_steer_requeue`）、暂存消息（`bridge_note`）、旧问题卡的只发补充说明和先问一句（`bridge_question_skip`、`bridge_question_ask`：都按只写补充说明交回答）、停止自动重试（`bridge_job_retry_cancel`）、看看（`bridge_job_look`，`app/turns/stuck_check.py`：不建任务，但要由 Bridge 从外面看这一轮的任务进程，不能交给可能卡住的它）、复制诊断（`bridge_job_report`，`app/turns/diag_summary.py`：不建任务，读记录回一段诊断摘要，这一轮的任务进程可能已经不在了）。欢迎卡的「发这句」（`bridge_welcome_try`）也是：它在话题路由之前由 `app/panels/welcome.py` 认领，示例作为主人的消息进入私聊，开管家的一轮或一个新话题。
+- 会建任务的是 `bot_only`：只由 Bridge 处理，从不转发给任务进程。包括重试（`bridge_job_retry`）、重新排队（`bridge_steer_requeue`）、暂存消息（`bridge_note`）、旧问题卡的只发补充说明和先问一句（`bridge_question_skip`、`bridge_question_ask`：都按只写补充说明交回答）、停止自动重试（`bridge_job_retry_cancel`）、看看（`bridge_job_look`，`app/turns/stuck_check.py`：不建任务，但要由 Bridge 从外面看这一轮的任务进程，不能交给可能卡住的它）、复制诊断（`bridge_job_report`，`app/turns/diag_summary.py`：不建任务，读记录回一段诊断摘要，这一轮的任务进程可能已经不在了）。欢迎卡的「发这句」（`bridge_welcome_try`）也是：它在话题路由之前由 `app/panels/welcome.py` 认领，示例作为用户的消息进入私聊，开管家的一轮或一个新话题。
 - 卡片事件只有一个消费后台线程，它把点击交给 `app/card_lanes.py` 的分道：同一话题按到达顺序逐个处理，跨话题并行，不在话题里的卡片各占一道。
 - 处理器返回即点击已回执（`card action` 那行的 `elapsed_ms`）。`after_ack` 留下的慢活在本话题的后续道里按序执行（记 `card follow-up`），下一次点击不等它，失败按这次点击的口径回复。不在分道里（文字回答、任务进程、测试）时 `after_ack` 当场执行。停止服务时只跑后续道，`drain` 等已开始的做完或超时。
 - 飞书的卡片回调 3 秒内要应答，所以点击里只做决定和改被点的卡，发新卡、发通知都放进后续。例如开始任务的任务卡（`Submission.release_waiting`；回执在另一条后续道同时写，`after_ack(beside=True)`），重新排队执行（锁内记 `requeue_state=submitting`，后续未完时再点回复“正在重新排队”），开新话题（同一事件重投用同一 token 只开一次）。任务卡总在 `enqueue_reply_job` 之前发出，任务不会在卡片出现前开始。
@@ -211,9 +211,9 @@
 
 `app/clicks/card_routing.py` 的 `handle_card_action_event` 对每次点击在 `bridge.log` 记一行 `card action`（格式见[飞书客户端验收](testing.md#飞书客户端验收)）。分发顺序和 outcome：
 
-1. 操作者不是主人，聊天也不是已激活的群（`Access.allows`，见[谁被服务](architecture.md#谁被服务)）：`not_owner`。
-2. `app/unified.py` 的 `EARLY` 表按事件依次认领（每个控制器的 `claim(ctx, event, raw, owner)` 返回 outcome，不是自己的点击返回 None）：启用的扩展的功能对象（`claim`，`core/extensions.py`）、`workspace_manager`、`launch_option`、`directory`、`harness_switch`、`rewind`。群成员点工作区管理或目录选择是 `owner_only`：控制器在卡上提示“仅机器人主人可以…”。
-3. `action_value` 解析不了：`bad_value`；不是启动表单提交、kind 又不在 `ACTIONS`：`retired`（旧设置卡、菜单卡在此丢弃）；再由 `PANELS` 表按 `action_value` 依次认领（上节的主人卡片），都不经话题路由；卡片消息不在话题别名里且查不到：`unknown_message`。
+1. 操作者不是用户，聊天也不是已激活的群（`Access.allows`，见[谁被服务](architecture.md#谁被服务)）：`not_owner`。
+2. `app/unified.py` 的 `EARLY` 表按事件依次认领（每个控制器的 `claim(ctx, event, raw, owner)` 返回 outcome，不是自己的点击返回 None）：启用的扩展的功能对象（`claim`，`core/extensions.py`）、`workspace_manager`、`launch_option`、`directory`、`harness_switch`、`rewind`。群成员点工作区管理或目录选择是 `owner_only`：控制器在卡上提示“仅机器人的使用者可以…”。
+3. `action_value` 解析不了：`bad_value`；不是启动表单提交、kind 又不在 `ACTIONS`：`retired`（旧设置卡、菜单卡在此丢弃）；再由 `PANELS` 表按 `action_value` 依次认领（上节的用户卡片），都不经话题路由；卡片消息不在话题别名里且查不到：`unknown_message`。
 4. 话题绑定的 Harness 已下架：`retired_harness`。
 5. 按钮 `topic_id` 与卡片所在话题不同：`other_topic`。带 `job_id` 的按钮交给该任务记录的 Harness（换过模型的话题，旧任务的执行过程和产物仍由原 Harness 处理）；它在最近一次换配置之前、kind 又会建任务：`stale_job`；按钮的 `harness_id`/`binding_revision` 与当前绑定不一致：`stale_route`；两者都回复一句说明。
 6. 任务进程活着且不是 Bridge 自己处理的点击：`forwarded`（`app/runner_ipc.py` 的 `forward_card_action`）。
@@ -231,7 +231,7 @@
 | `bridge_revisit_hint` | 答案卡下的「让 Covey 30 分钟后回看」 | 已下线，没有设回看：想让它过一会儿回来看，在这个话题里直接跟 Covey 说（检查点里的 `revisit` 不动） |
 | `bridge_project_triage_wrong`、`bridge_project_triage_fix` | 专项卡“分流记录”里的「不对」和它的表单「提交纠正」 | 已下线，没有改任何东西：要纠正负责人替你答的，到那个专项话题里直接说 |
 
-看板上的四个小按钮不走这条（看板的卡不属于任何话题，它们在 `ACTIONS` 里没有 `handler`，和看板的别的 kind 一样）：`bridge_board_seen`（记为看过）、`bridge_board_revisit_cancel`（取消到点回来看）、`bridge_board_project_go`（继续专项）、`bridge_board_recover`（检查并继续）仍由 `Digest.claim` 认领（`cards/board.py` 的 `RETIRED_KINDS`），只认主人，应答后（`after_ack`）回 `RETIRED_TEXT` 里的一句并按新样子重画看板，什么都不做（`board_retired`）：看过点进话题即可，取消到点回来看和检查并继续到话题或任务卡上做，专项的「继续」在专项卡上。
+看板上的四个小按钮不走这条（看板的卡不属于任何话题，它们在 `ACTIONS` 里没有 `handler`，和看板的别的 kind 一样）：`bridge_board_seen`（记为看过）、`bridge_board_revisit_cancel`（取消到点回来看）、`bridge_board_project_go`（继续专项）、`bridge_board_recover`（检查并继续）仍由 `Digest.claim` 认领（`cards/board.py` 的 `RETIRED_KINDS`），只认用户，应答后（`after_ack`）回 `RETIRED_TEXT` 里的一句并按新样子重画看板，什么都不做（`board_retired`）：看过点进话题即可，取消到点回来看和检查并继续到话题或任务卡上做，专项的「继续」在专项卡上。
 
 设置卡的 `bridge_main_start`、`bridge_main_start_row`（直接开工）不走这条：它们仍由设置卡认领（`app/butler/butler_panel.py`，`RETIRED_KINDS`），回一句“直接开工已下线”并重画，不改设置。记住的工作区（`bridge_main_untrust`）和工作区那几行在 `MOVED_CARDS`，见上表。
 
@@ -255,7 +255,7 @@
 
 ## 添加一个卡片按钮
 
-1. `ACTIONS` 加 kind（`bridge_` 前缀）、名称和认领它的组件方法（`handler`，如 `"controls.stop_action"`：`BridgeApp.handle_card_action_event` 按它分派，没有 kind 的启动表单提交和认领不了的点击再走启动表单、旧卡片提示）；会建新任务的设 `bot_only=True`。话题路由之前就由 Bridge 处理的主人卡片不写 `handler`，在 `app/unified.py` 的 `EARLY` 或 `PANELS` 里登记控制器。
+1. `ACTIONS` 加 kind（`bridge_` 前缀）、名称和认领它的组件方法（`handler`，如 `"controls.stop_action"`：`BridgeApp.handle_card_action_event` 按它分派，没有 kind 的启动表单提交和认领不了的点击再走启动表单、旧卡片提示）；会建新任务的设 `bot_only=True`。话题路由之前就由 Bridge 处理的用户卡片不写 `handler`，在 `app/unified.py` 的 `EARLY` 或 `PANELS` 里登记控制器。
 2. 按钮 `value` 带 `kind` 和 `topic_id`（拒绝跨话题点击），与任务有关的带 `job_id`，与问题有关的带 `token`。按钮用 `cards/elements.py` 的 `topic_button`、`button_row`。
 3. 处理器收 `(ctx, event)`，认领返回 `True`，拒绝抛 `ValueError`；不要自己重发或换键重试。运行中任务的点击在任务进程里执行，只能改本任务的卡和记录；要新任务时用 `Questions.enqueue_continuation` 请 Bridge 入队，或设 `bot_only`。慢活放进 `after_ack`。
 4. 仍在跑的旧 release 任务进程把新 kind 按 `retired` 丢弃，它们结束后新按钮才生效。

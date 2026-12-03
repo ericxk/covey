@@ -40,7 +40,7 @@ import { intParam, numParam } from './workbench.util';
 /** 页面问回执最多挂多久（秒） */
 const OUTBOX_WAIT_MAX = 8;
 
-/** 主人的妙搭 user_id 放环境变量 COVEY_OWNER_USER_ID；没配就谁都不放行 */
+/** 用户的妙搭 user_id 放环境变量 COVEY_OWNER_USER_ID；没配就谁都不放行 */
 function mustBeOwner(req: Request): void {
   const owner: string = process.env.COVEY_OWNER_USER_ID ?? '';
   const uid: string = String(req.userContext?.userId ?? '');
@@ -254,7 +254,7 @@ export class WorkbenchController {
     return this.svc.topic(key);
   }
 
-  /** v19：一轮的图片。只有主人；浏览器只在本机缓存（private），id 是内容哈希所以不变（immutable）。
+  /** v19：一轮的图片。只有用户；浏览器只在本机缓存（private），id 是内容哈希所以不变（immutable）。
    *  过期了 410，网页上没有 404，文件存储这会儿取不到 503（页面照这三种分别写“已过期”“没加载出来”并稍后再取）；出错的回答不缓存 */
   @Get('images/:id')
   async image(@Req() req: Request, @Res() res: Response, @Param('id') id: string, @Query('v') v?: string): Promise<void> {

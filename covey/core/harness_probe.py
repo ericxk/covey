@@ -6,7 +6,7 @@
 
 agy 的探测（只在本机，``command_for`` 不给设备）：没有登录凭据（core/agy_home.py ``signed_in``）就直接算没登录，
 不然 agy 会等一分钟浏览器登录；有就在一个临时 HOME 里问一次（core/agy_home.py ``ScratchHome``），这次的对话和日志
-跟着临时目录删掉，不留在主人的 ~/.gemini 里。
+跟着临时目录删掉，不留在用户的 ~/.gemini 里。
 
 ``probe(name, ...)`` 返回 ``{'ok': bool, 'reason': 'ok'|'not_installed'|'not_logged_in'|'network'|'timeout'|'other',
 'detail': str}``；``detail`` 是截短、抹掉密钥样子字符串的一两行，可以直接给用户看。没有探测方式的 Harness

@@ -283,7 +283,7 @@ test('窄条侧栏（收起）：同一个 capsule 条件，带红点的图标�
   assert.equal(Q.capsuleOf({ at: NOW, read_at: NOW, relogin: [], sources: [source()], refresh: { at: 0, busy: false, cooldown: 300 } }), '');
 });
 
-// 主人 11-29 的截图（T974）：Max-5x-8 周额度用完、不能用，5 小时窗口本身还剩 100%。
+// 用户 11-29 的截图（T974）：Max-5x-8 周额度用完、不能用，5 小时窗口本身还剩 100%。
 // 原来 5 小时平均把它当 100% 算（(100+44+80+100+73+25)/6≈70%），周平均却按 0 算（38%），两列口径不一样。
 const shot = () => {
   const w5 = (left, over = {}) => win('5h', left, { label: '5 小时', ceiling: 0.98, ...over });

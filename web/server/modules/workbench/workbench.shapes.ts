@@ -80,7 +80,7 @@ export function progressOf(v: unknown): TopicProgress | undefined {
   if ('slow_step' in d) p.slow_step = slowStepOf(d.slow_step);
   const command: TopicCommand | undefined = commandOf(d.command);
   if (command) p.command = command;
-  // v41：下一步、在等主人答什么（专项「简报」的 session 行用）
+  // v41：下一步、在等用户答什么（专项「简报」的 session 行用）
   const next: string = clip(d.next_step, 120);
   if (next) p.next_step = next;
   const waiting: string = clip(d.waiting, 160);

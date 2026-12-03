@@ -48,7 +48,7 @@ HANDOVER = "handover"  # A butler turn for an owner's request a topic could not 
 RELAY = "relay"  # 管家转交: the butler hands the owner's request on to a topic (topic_start/send/fork, project_send).
 LEAD = "lead"  # 负责人派活: a project's lead hands work to one of its topics.
 WAKE = "wake"  # 叫醒负责人: the Bridge wakes a project's lead (app/project/project_loop.py).
-ANSWER = "answer"  # 主人作答续接: the continuation of the owner's own answer (or of the butler's, carrying his message).
+ANSWER = "answer"  # 用户作答续接: the continuation of the owner's own answer (or of the butler's, carrying his message).
 ANSWER_FOR = "answer_for"  # 负责人替答续接: the continuation of an answer a lead gave for him (project_answer).
 SCHEDULE = "schedule"  # 周期任务: the Bridge starts a turn of the butler or a topic at a time the owner set (app/panels/schedules.py).
 MALFORMED = "?"  # A field that is not an object, or whose kind is not a string.
@@ -204,7 +204,7 @@ def origin_of(origin) -> dict:
 
 def provenance(asserted_by, recorded_by, origin=None) -> dict:
     """{asserted_by, recorded_by, origin, level}: ``level`` is LEVEL_OWNER only when the owner said it and ``origin`` names
-    where the Bridge took it in (``message_id`` or ``question``); anything else is LEVEL_AGENT, so a model writing "主人同意了"
+    where the Bridge took it in (``message_id`` or ``question``); anything else is LEVEL_AGENT, so a model writing "用户同意了"
     without the owner's message gains nothing. A party outside PARTIES raises ValueError."""
     if asserted_by not in PARTIES or recorded_by not in PARTIES:
         raise ValueError(f"unknown party: {asserted_by!r} / {recorded_by!r}")

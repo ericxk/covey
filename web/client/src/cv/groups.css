@@ -1,9 +1,9 @@
-/* 群里的话题（v61，UI 拍板 U36：主人在两版样张里选了 A）：侧栏「群聊」一节、群名标签、只读的输入区。groups.ts 是算法 */
+/* 群里的话题（v61，UI 拍板 U36：用户在两版样张里选了 A）：侧栏「群聊」一节、群名标签、只读的输入区。groups.ts 是算法 */
 
 /* 侧栏「群聊」里一个群的头像位：“#”，和专项头像一样大 */
 .cv .a-side .a-gav { flex:none; display:inline-flex; align-items:center; justify-content:center; width:22px; height:22px; border-radius:6px;
   background:var(--s3); color:var(--t2); font-weight:700; font-size:13px; line-height:1; }
-/* 话题行尾：群里同事开的写是谁（主人自己开的不写） */
+/* 话题行尾：群里同事开的写是谁（用户自己开的不写） */
 .cv .a-tby { flex:none; margin-left:auto; padding-left:6px; font-size:11px; color:var(--t3); white-space:nowrap; }
 .cv .a-tby + .a-blue { margin-left:6px; }
 /* 侧栏「要你处理」旁：含群里 M */

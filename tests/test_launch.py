@@ -937,7 +937,7 @@ class LaunchFollowUpTests(LaunchCase):
 
 
 class DeviceHarnessLaunchTests(LaunchCase):
-    """主人 D2Y4T: the launch card starts no topic on a device any more. Its 执行设备 row is gone; an older card's device
+    """用户 D2Y4T: the launch card starts no topic on a device any more. Its 执行设备 row is gone; an older card's device
     choice or workspace on a device is refused at 开始任务 with the reason, and nothing is started."""
 
     def setUp(self):
@@ -979,7 +979,7 @@ class DeviceHarnessLaunchTests(LaunchCase):
         return self.launch_form(event['action_name'][len(SUBMIT_PREFIX):])
 
     def test_a_card_has_no_execution_device_row_even_with_devices_on(self):
-        """主人 D2Y4T: the 执行设备 row is gone; a topic starts in the home and uses a device from there (covey device)."""
+        """用户 D2Y4T: the 执行设备 row is gone; a topic starts in the home and uses a device from there (covey device)."""
         self.receive('task', 'hello')
         card, event = self.form('task')
         rows = settings_rows(card)
@@ -1033,7 +1033,7 @@ class DeviceHarnessLaunchTests(LaunchCase):
 
 class WebLaunchTests(LaunchCase):
     """The page's launch (app/web/web_launch.py, data contract v43): no workspace or run mode to pick, a topic starts in the home, never
-    on a device (主人 D2Y4T); an older page's payload that names them is checked as before."""
+    on a device (用户 D2Y4T); an older page's payload that names them is checked as before."""
 
     def setUp(self):
         super().setUp()
@@ -1092,7 +1092,7 @@ class WebLaunchTests(LaunchCase):
         self.assertEqual({m['harness'] for m in models if m['compaction']}, compacting)
 
     def test_the_catalog_has_no_devices_even_with_devices_on(self):
-        """主人 D2Y4T: the page's 执行设备 choice is gone with the launch card's row."""
+        """用户 D2Y4T: the page's 执行设备 choice is gone with the launch card's row."""
         self.with_devices()
         data = self.catalog()
         self.assertNotIn('devices', data)
@@ -1113,7 +1113,7 @@ class WebLaunchTests(LaunchCase):
         self.assertNotIn('repos', plan)
 
     def test_a_payload_naming_a_device_or_a_workspace_on_one_is_refused(self):
-        """An older page's 执行设备 choice, or its workspace on a device: no topic opens there any more (主人 D2Y4T)."""
+        """An older page's 执行设备 choice, or its workspace on a device: no topic opens there any more (用户 D2Y4T)."""
         value = self.with_devices()
         codex = next(m for m in self.catalog()['models'] if m['harness'] == 'codex')
         for device in ('gpu1', 'nowhere'):

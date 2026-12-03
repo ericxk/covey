@@ -204,7 +204,7 @@ def update(state_dir, project_id, change, *, stamp=True) -> dict:
     KeyError for a record that does not exist. A change of ``state`` must be one ``PROJECT_TRANSITIONS`` allows (ValueError,
     nothing written); ``updated_at`` is set on every write, save with ``stamp`` False: the Bridge's bookkeeping (the card's
     sequence and digest, ``update_card``; a marker of the lead's loop; a migration), no move of the project. The web page's
-    「HH:MM 停住」 and order, 等主人的账, 手上的事 and the digests read ``updated_at`` as the project's last move: the card
+    「HH:MM 停住」 and order, 等用户的账, 手上的事 and the digests read ``updated_at`` as the project's last move: the card
     redrawn each minute for its 用时 stamped every project on or paused with the minute (T1205). Nothing is written when
     ``change`` changed nothing. Unreadable (a KeyError too, nothing written) for a record that is there and cannot be read
     now."""
@@ -544,7 +544,7 @@ def wake_turn(job) -> bool:
 
 
 def woken(job) -> bool:
-    """Whether ``job`` (a job or its record) is a wake-up turn the owner was not in (the one read of 主人在场, WAVE12 C5): a
+    """Whether ``job`` (a job or its record) is a wake-up turn the owner was not in (the one read of 用户在场, WAVE12 C5): a
     wake-up (``wake_turn``), none of his words went into it (``OWNER_PRESENT``), and it carries no message of his (a ``wake``
     source's ``origin.message_id``: his own start or upgrade of a project, C5 item 5)."""
     from collections.abc import Mapping

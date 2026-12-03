@@ -1,8 +1,8 @@
 /**
  * 三层记忆的读法（包 E，docs/web.md「协作与三层记忆」，方案 6.4“面板的主轴改为现在怎么用”）：纯函数。
  * - 主轴是长期约定｜当前决定｜历史记录（layer）；每层里再按一轮带它的那一段（part，Covey core/memory.py）分开：
- *   主人的话是已确认的规则、你定的当前决定，别人记的是待核对参考，不冒充主人的要求；风格行单列“写法”。
- * - “你说的 / 它总结的”只作来源标签和筛选：跟着 asserted_by（旧数据看 said_by）；没有出处的主人原话（level 不是 owner）照样说明。
+ *   用户的话是已确认的规则、你定的当前决定，别人记的是待核对参考，不冒充用户的要求；风格行单列“写法”。
+ * - “你说的 / 它总结的”只作来源标签和筛选：跟着 asserted_by（旧数据看 said_by）；没有出处的用户原话（level 不是 owner）照样说明。
  * - 旧数据没有 layer：面板照旧画（isLayered 为 false）；新旧混着的，没分层的放进“还没分层”。没有 part 的按 level 分。
  */
 import type { MemoryApplies, MemoryItem, MemoryOrigin } from '@shared/api.interface';
@@ -33,7 +33,7 @@ export const isLayered = (list: readonly MemoryItem[]): boolean => list.some((m:
 /** 来源等级：有 level 就照它；旧数据退回“你说的”这个标记（旧的 owner、owner_answer、owner_fix 才写它） */
 const levelOf = (m: MemoryItem): 'owner' | 'agent' => (m.level ? (m.level === 'owner' ? 'owner' : 'agent') : m.said_by === '你说的' ? 'owner' : 'agent');
 
-/** 是不是主人的话（来源标签）：跟着 asserted_by，旧数据看 said_by */
+/** 是不是用户的话（来源标签）：跟着 asserted_by，旧数据看 said_by */
 const isOwners = (m: MemoryItem): boolean => (typeof m.asserted_by === 'string' && m.asserted_by ? m.asserted_by === 'owner' : m.said_by === '你说的');
 
 /** 它在哪一段：有 part（Covey 推的）照 part，没有按来源等级；风格行单列 */
@@ -154,7 +154,7 @@ export function originOf(m: MemoryItem): MemoryOrigin | null {
   return o.topic || o.message_id || o.question ? o : null;
 }
 
-/** 主人的原话（出处里带了才有） */
+/** 用户的原话（出处里带了才有） */
 export const quoteOf = (m: MemoryItem): string => (typeof m.origin?.quote === 'string' ? m.origin.quote.trim() : '');
 
 /** 被替代的那条换成了哪条（同一份记忆里找得到才给） */

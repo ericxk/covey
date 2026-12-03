@@ -9,7 +9,7 @@ covey/service/lark_cli_upgrade.py 更新它，那个也只用标准库）。
   1. 建全栈应用（+create），或接着用进度文件里那个
   2. 开数据库（+features / +feature-enable）
   3. 拉应用的代码仓库（+init），把 web/ 覆盖进去，提交并推到 sprint/default
-  4. 建表（schema.sql，主人 ID 用 +user-id-convert 换出来填进去）；多环境的应用在 dev 建好后发布到 online
+  4. 建表（schema.sql，用户 ID 用 +user-id-convert 换出来填进去）；多环境的应用在 dev 建好后发布到 online
   5. 写应用环境变量 COVEY_OWNER_USER_ID（dev 和 online）
   6. 建开放接口密钥（+openapi-key-create），只写进密钥文件（权限 600），不打印
   7. 发布（+release-create / +release-get），拿到线上地址
@@ -232,7 +232,7 @@ def require_release_reason(dry_run: bool = False) -> None:
 
 
 def read_identity(state_dir: str | None) -> dict:
-    """Covey 记的主人和飞书应用（<状态目录>/bot-identity.json 的 owner、app_id）；open_id 按应用区分，只有同一个应用才能直接比。"""
+    """Covey 记的用户和飞书应用（<状态目录>/bot-identity.json 的 owner、app_id）；open_id 按应用区分，只有同一个应用才能直接比。"""
     if not state_dir:
         return {}
     try:

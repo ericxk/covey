@@ -63,18 +63,18 @@ SERVICE_ROOT="$(python3 -B bin/covey_paths.py service-root)"
 | 内存看门狗 | Manager 每 30 秒看一次，已启用而没在运行时拉起 | 见[内存看门狗](#内存看门狗) |
 
 - 一个状态目录同时只能有一个 Bridge（单实例锁）。不要手工再启动一个，也不要删 `bridge.pid` 来绕过检查。
-- Bridge 一直起不来或收不到消息时，Manager 会在私聊里告诉主人，见下文[机器人停了会告诉主人](#机器人停了会告诉主人)。
+- Bridge 一直起不来或收不到消息时，Manager 会在私聊里告诉用户，见下文[机器人停了会告诉用户](#机器人停了会告诉用户)。
 - 一个 lark-cli profile 只能被一份运行中的服务清单占用。另一个状态目录用同一 profile 注册时，`launch` 报 `another managed bridge already owns this profile`。
 
 开了 `COVEY_EVENT_TRANSPORT=sdk`（[配置](configuration.md#飞书-sdk-与直连)）时没有 lark-cli 事件消费者子进程，四类事件由 Bridge 的 `event-websocket` 线程收；`bridge.log` 里的 `ready event_key=` 两行照旧有，事件总线和 `bus.log` 这一层没有。这时 Bridge 启动后一核对完身份就连上（`event websocket connected; events wait for the start to finish`），重启认领那几秒里的点击和消息先收下，认领完再处理，见[启动时先连](architecture.md#事件长连接走-sdk默认关)。停止时还没处理的消息和点击留在 `event-spool/`，下次启动先补处理：日志里停止时是 `event spool: N events taken in and not handled are kept for the next start`，启动时是 `event spool: what the last run took in and did not handle goes first: …`；停止时出现 `writes still queued` 说明盘挂住、有几条没记下来。
 
 **一条消息怎么走。** 消费者读到事件 → Bridge 判断谁被服务、找话题 → 发启动卡或排队卡 → 调度器取到任务，写交接文件、启动任务进程 → 任务进程启动后端、读后端事件、写任务卡、投递结果 → 退出。点击先到 Bridge：任务进程还活着时整条转进它的收件箱，否则由 Bridge 处理。详见[架构与开发说明](architecture.md)。
 
-### 机器人停了会告诉主人
+### 机器人停了会告诉用户
 
 Bridge 自己停了、或者和飞书断了，它自己说不了话。所以由托管它的 Manager 来说（`service/down_notice.py`，开关 `COVEY_DOWN_NOTICE`，默认开）：
 
-| 什么时候 | 主人收到 |
+| 什么时候 | 用户收到 |
 | --- | --- |
 | Manager 连续 3 次启动 Bridge 都失败（`status` 的 `failures` 到 3） | “⚠️ 机器人没起来：服务管理器已经连续 3 次启动它都失败了（最近一次退出码 …）…”，带排查入口 |
 | 同一个启动错误（`<root>/errors/<id>.json`，如工作目录或解释器不在了）让 Bridge 2 分钟起不来；Bridge 进程还在跑时（比如只是状态文件写不进去）不算 | “⚠️ 服务管理器已经 N 分钟启动不了机器人（错误原文）…” |
@@ -83,7 +83,7 @@ Bridge 自己停了、或者和飞书断了，它自己说不了话。所以由�
 
 每个任务在自己的任务进程里跑，Bridge 停了也不停。所以前两种（Bridge 没在跑）的“停了”消息会写“在跑的 N 个任务在自己的进程里，没受影响”；“恢复了”消息写出问题前开始、现在还在跑的那几个（“出问题前开始的 N 个任务在自己的进程里，一直没停，还在跑”）。数的是 `<状态目录>/runs/` 下进程还活着的任务进程（`runner.json` 的 `started_at` 早于出问题的时刻），一个都没有就不写这句。收不到飞书消息的那种不写：任务进程可能也连不上飞书。
 
-- 用的就是这个机器人：Manager 读服务清单里的 profile，以机器人身份（`im +messages-send --user-id … --as bot`）发给 `<状态目录>/bot-identity.json` 里的主人，带服务清单里的 `PATH` 和代理。Bridge 一次都没成功启动过（还没有 `bot-identity.json`）时发不了，`manager.log` 记一行。
+- 用的就是这个机器人：Manager 读服务清单里的 profile，以机器人身份（`im +messages-send --user-id … --as bot`）发给 `<状态目录>/bot-identity.json` 里的用户，带服务清单里的 `PATH` 和代理。Bridge 一次都没成功启动过（还没有 `bot-identity.json`）时发不了，`manager.log` 记一行。
 - 发送在单独的线程里，Manager 的巡检不等它。没发出去的每 2 分钟用同一个幂等键再试（飞书一小时内同一个键只发一次），50 分钟后放弃。发之前先把要发的写进 `<root>/notices/<id>.json`，Manager 中途重启也接着发完，不重复。
 - 冷却：同一个服务的“停了”消息至少隔 1 小时；没收到“停了”就不会收到“恢复了”；`stop` 停掉的服务什么都不说。
 - `manager.log` 里对应的行：`told the owner it is down (crash|error|offline)`、`told the owner it is back (…)`、`the down message to the owner did not go out (…)`。
@@ -100,7 +100,7 @@ Bridge 自己停了、或者和飞书断了，它自己说不了话。所以由�
 │  ├─ services/<id>.json           服务清单；<id> 是状态目录绝对路径的 SHA-256 前 24 位
 │  ├─ status/<id>.json             Manager 观测到的状态：进程身份、代次、失败次数、Bridge 健康快照
 │  ├─ errors/<id>.json             Manager 处理这个服务时正在出的错，处理成功后删除
-│  ├─ notices/<id>.json            告诉主人“机器人停了 / 恢复了”的记录（COVEY_DOWN_NOTICE）
+│  ├─ notices/<id>.json            告诉用户“机器人停了 / 恢复了”的记录（COVEY_DOWN_NOTICE）
 │  ├─ manager.json、manager.log    当前 Manager 的进程身份、Manager 日志
 │  ├─ boot-installation.json       开机注册回执
 │  └─ memory-guard/                内存看门狗的现场、事件和告警
@@ -130,8 +130,8 @@ Bridge 自己停了、或者和飞书断了，它自己说不了话。所以由�
 ├─ 进程与身份
 │  ├─ bridge.pid                   当前 Bridge 进程号（单实例锁）
 │  ├─ bridge.log*、bridge-console.log*   日志，见“日志”一节
-│  ├─ bot-identity.json            应用 ID、owner、profile、机器人自己的 open_id、主人的名字；状态目录和应用一一对应
-│  ├─ owner-chat.json              主人和机器人的私聊（菜单、手上的事、汇总都发在这里）
+│  ├─ bot-identity.json            应用 ID、owner、profile、机器人自己的 open_id、用户的名字；状态目录和应用一一对应
+│  ├─ owner-chat.json              用户和机器人的私聊（菜单、手上的事、汇总都发在这里）
 │  ├─ migrations.json              已做过的旧记录迁移（core/migrate.py）
 │  ├─ maintenance-status.json、backups/   上次维护结果、每日备份；`backups/memory-v2-<时间>/` 是记忆第一次迁移前的原样拷贝
 │  └─ tmp/                         Bridge 和任务进程的 TMPDIR
@@ -165,14 +165,14 @@ Bridge 自己停了、或者和飞书断了，它自己说不了话。所以由�
 │  ├─ model-settings/              话题的模型设置
 │  ├─ menu-panels.json、settings-cards/、group-managers/、main-thread-panels/、weekly-usage-cards/、digest-boards/、dashboard-links/   菜单发出的各张卡
 │  └─ welcome.json                 欢迎卡：发了没有、发在哪、点过哪几句示例（新部署第一次启动时写 pending；那时已有任务、话题或私聊记录的部署写 skipped，永不发）
-├─ 主人的设置
+├─ 用户的设置
 │  ├─ workspace-config.json        工作区列表和默认工作区（旧话题和旧启动卡还读它，新话题不用）
 │  ├─ groups/                      机器人服务过的群：是否外部群、是否对成员开放（旧版本的停用、按群只读照旧读）
-│  ├─ principles.json              主人的原则（旧版写；新版迁进 `memory/global.json` 后只读）
+│  ├─ principles.json              用户的原则（旧版写；新版迁进 `memory/global.json` 后只读）
 │  ├─ knowledge/                   知识条目（`COVEY_KNOWLEDGE` 没关才有）：`owner.jsonl`/`.md`、`workspaces/<工作区>.jsonl`/`.md`、`owner-brief.md`（旧版写；新版迁进 `memory/global.json` 后只读）
 │  ├─ memory/                      记忆（`core/memstore.py`）：全局条目 `global.json`、待审核 `review.json`、旧版 Harness 记忆导入留下的 `imports.json`（不再读写）、变更记录 `log.jsonl`（留 90 天，撤销用）、短码表 `codes.json`、有记忆的话题 `topics.json`、用到的次数 `usage.json`、同类问题静默到哪天 `dedup.json`（问前查重，Bridge 写）、自定义同义词 `synonyms.json`、记忆自己长每周一次要看的听到的 `heard.json`（留 14 天）和它的记录 `weekly.json`、给网页看有没有变的哨兵 `.rev`
 │  ├─ repos.json、home.json        常用路径（原仓库地图，`core/repomap.py`）、主目录的设置（`core/home.py`）
-│  ├─ rules/                       主人追加的管家、负责人做法：`butler.md`、`lead.md`（每轮接在那个角色自己的规则后面），改之前的旧版在 `history/`（各留 20 份；`core/role_rules.py`）
+│  ├─ rules/                       用户追加的管家、负责人做法：`butler.md`、`lead.md`（每轮接在那个角色自己的规则后面），改之前的旧版在 `history/`（各留 20 份；`core/role_rules.py`）
 │  ├─ home-switch.json、home-switch.lock   最近一次换主目录走到哪一步和它的锁（`core/home_switch.py`，见“换主目录”；不进备份）
 │  ├─ path-observations.json        常用路径的观测账本（话题用到、你提到而没登记的路径，`core/path_ledger.py`）
 │  ├─ repos.md                     从常用路径画出来给每轮看的那份（接管已有主目录时放这里，不写进主目录）
@@ -187,7 +187,7 @@ Bridge 自己停了、或者和飞书断了，它自己说不了话。所以由�
 │  ├─ revisits/                    到点回来看（`COVEY_REVISIT`）：每个话题一个，几点回来看、看什么、排出的那一轮
 │  ├─ limit-notices/               几个话题同一原因停下的合并提示（`COVEY_LIMIT_NOTICE`）：每组一个，发没发过
 │  ├─ digest.json                  早晚汇总
-│  ├─ memory-candidates.json       旧版晚间汇总里“你反复说的”候选和主人点的「记下」「不用」（旧版留下，只读兼容：晚间候选已下线，新版不再读写，备份照带）
+│  ├─ memory-candidates.json       旧版晚间汇总里“你反复说的”候选和用户点的「记下」「不用」（旧版留下，只读兼容：晚间候选已下线，新版不再读写，备份照带）
 │  ├─ memory-usage.json、memory-tidy.json、memory-harvest.json   旧版每条记忆最后一次被用到的时间（只读）、每天整理记忆收起了什么（撤销用，`COVEY_MEMORY` 没关）、旧版读过的 Codex 和 Claude Code 自己的记忆
 │  ├─ projects/                    专项（`COVEY_PROJECTS`）：`<专项>.json`；`<专项>/` 里是记忆 `memory.json`（旧版也读写）、它的新字段 `memory-v2.json`、决定记录 `decisions.jsonl`、资料库索引 `library.json` 和复制的文件 `library/`、收件箱 `inbox/`；整理专项的记录 `tidy/`
 │  ├─ owner-send/                  代发的草稿和发送记录
@@ -226,18 +226,18 @@ Bridge 自己停了、或者和飞书断了，它自己说不了话。所以由�
 
 - 第一次先把旧记忆文件原样拷到 `backups/memory-v2-<时间>/`。
 - 旧版的通用原则、通用知识条目在第一次迁移时进 `memory/global.json`（旧编号 `principle:p…`、`knowledge:k…` 记成别名，旧编号照样查得到），只导一次：`0.2.0` 之后，回滚到 `memory_v2` 之前的版本期间它写进 `principles.json`、`knowledge/` 的不再补进来。工作区的原则和知识条目放进待审核 `memory/review.json`（旧版没处理的“你反复说的”候选不再搬进来）。
-- 负责人记的约束和决定（主人没确认过）原来都当参考带。早先的迁移把近 7 天每轮实际带过的当专项规矩带（标“别人总结的”），同时放进待审核；现在不再往待审核里放（负责人记的不排队审），以前放进去的照旧能采纳（算你定的）或不要（保持原样，仍是负责人记的），14 天没处理关成过期、照旧当规矩带。
+- 负责人记的约束和决定（用户没确认过）原来都当参考带。早先的迁移把近 7 天每轮实际带过的当专项规矩带（标“别人总结的”），同时放进待审核；现在不再往待审核里放（负责人记的不排队审），以前放进去的照旧能采纳（算你定的）或不要（保持原样，仍是负责人记的），14 天没处理关成过期、照旧当规矩带。
 
 | 旧来源 | 新的类别 | 谁定的 |
 | --- | --- | --- |
-| 原则 `principles.json` | 规矩 | 主人 |
-| 知识条目：决定、做法 / 坑、事实、待定 | 规矩 / 资料 | 主人 |
-| 专项：主人的话、主人确认过的 | 规矩（主人标“只限当次”的是决定） | 主人 |
+| 原则 `principles.json` | 规矩 | 用户 |
+| 知识条目：决定、做法 / 坑、事实、待定 | 规矩 / 资料 | 用户 |
+| 专项：用户的话、用户确认过的 | 规矩（用户标“只限当次”的是决定） | 用户 |
 | 专项：`project_style` 的风格行（汇报风格：…） | 不算记忆，只有负责人读（和以前一样） | — |
-| 专项：问题卡的回答 | 决定 | 主人 |
+| 专项：问题卡的回答 | 决定 | 用户 |
 | 专项：负责人记的约束、决定 | 资料；早先迁移时近 7 天带过的是规矩 | 别人总结的 |
 | 专项：负责人记的事实、联系人 | 资料 | 别人总结的 |
-| 话题的记忆 | 规矩（话题范围） | 主人 |
+| 话题的记忆 | 规矩（话题范围） | 用户 |
 
 删掉的条目是作废，收进历史（旧版的 `valid` 是 done 或 superseded）的是收起（决定是办完）。
 
@@ -304,7 +304,7 @@ python3 -B bin/covey_workspaces.py --state-dir "$STATE_DIR" prune
 | `restarting` | `service/manager.py` 的 `move_home`：持 `deploy.lock` 先把这份记录写成 `restarting`（带 `previous`：原来的 `workdir`、整条命令、`install.json` 的 `workdir`），再改清单和 `install.json`，代次加一，Manager 换掉 Bridge | 这时又冒出会被打断的事或正在部署：回 `waiting` |
 | `verifying` | 新 Bridge 起来后核对：自己的 `--workdir` 就是新目录、列得出、写得进（写一个探针再删）、`refresh` 得了 | 通过：`done`；不通过：按 `previous` 换回，`rolled_back` |
 
-**自动换回**有两条路，都只换一次（换回后状态就是终态）：新 Bridge 起来了但核验不过，它自己换回；新 Bridge 一直没起来（目录进不去、启动就退出、一直没有健康响应），Manager 每一轮看到这份记录还停在 `restarting` 或 `verifying`、超过清单的 `health_timeout`（没设时 120 秒）还没有这一代 Bridge 的健康响应，就按 `previous` 恢复清单（`settle_home_switch`）。换回后的 Bridge 把 `home.json` 也放回原样。`done`、`rolled_back`、`timeout`、`failed` 各在主人私聊里说一次（`told`）。
+**自动换回**有两条路，都只换一次（换回后状态就是终态）：新 Bridge 起来了但核验不过，它自己换回；新 Bridge 一直没起来（目录进不去、启动就退出、一直没有健康响应），Manager 每一轮看到这份记录还停在 `restarting` 或 `verifying`、超过清单的 `health_timeout`（没设时 120 秒）还没有这一代 Bridge 的健康响应，就按 `previous` 恢复清单（`settle_home_switch`）。换回后的 Bridge 把 `home.json` 也放回原样。`done`、`rolled_back`、`timeout`、`failed` 各在用户私聊里说一次（`told`）。
 
 **之后手工部署**：清单和 `install.json` 已经是新目录，`./install upgrade`、`scripts/upgrade.sh` 都从清单取 `--workdir`，不用改；自己写死 `--workdir` 的 `deploy_bridge.sh` 命令要换成新目录，照抄旧命令会被预检的 `command_diff` 拦下（加 `--allow-command-change` 才会把主目录改回去）。
 
@@ -349,7 +349,7 @@ python3 -B bin/covey_devices.py --state-dir "$STATE_DIR" list                 # 
 
 ### 问题卡问得多不多
 
-改了话题什么时候问主人的规则（[问题与回答 · 什么时候问](architecture.md#什么时候问)）以后，用同一个脚本比改之前和之后各一段时间。只读，不改状态目录：
+改了话题什么时候问用户的规则（[问题与回答 · 什么时候问](architecture.md#什么时候问)）以后，用同一个脚本比改之前和之后各一段时间。只读，不改状态目录：
 
 ```bash
 python3 -B scripts/question_stats.py --state "$STATE_DIR" --window 2026-11-11:2026-11-25 --window 2026-12-01:2026-12-07
@@ -367,14 +367,14 @@ ssh <host> python3 - --state /absolute/path/to/state --window 2026-12-01:2026-12
 | 选推荐率 | 答案带“推荐”的题 ÷ 全部题。可撤回、有推荐的不再问以后，它和“其他”类的题数应该一起降 |
 | 不回答 | 答“不回答此题”的题（点不处理的也算） |
 | 第一轮就问 | 话题第一轮就发的卡，方案还没给就先问的多在这里 |
-| 负责人替答 | 专项负责人分流替主人答掉的卡 |
+| 负责人替答 | 专项负责人分流替用户答掉的卡 |
 | 按类别 | 每道题按标题和题面的词归到部署、删除、花钱、对外发送、占机器（这几类照常问），都不像的是其他；只是粗分，前后用的是同一套词 |
 
 读记录有总时限（`--seconds`，默认 60），网络盘上卡住没读到的记成“未读”另行列出，这时的数偏少。
 
-### 主人那头的三个数
+### 用户那头的三个数
 
-改了话题和负责人怎么干活（[话题优先](projects.md#话题优先)）以后，看活是不是一次就交到主人满意、他要不要改推荐、还要不要追着问进度。同样只读，用法和上一节一样：
+改了话题和负责人怎么干活（[话题优先](projects.md#话题优先)）以后，看活是不是一次就交到用户满意、他要不要改推荐、还要不要追着问进度。同样只读，用法和上一节一样：
 
 ```bash
 python3 -B scripts/owner_metrics.py --state "$STATE_DIR"                                          # 最近 7 天，Markdown
@@ -385,12 +385,12 @@ ssh <host> python3 - --state /absolute/path/to/state < scripts/owner_metrics.py 
 
 | 数 | 怎么算 |
 | --- | --- |
-| 一次收下率 | “说做完”有两种：话题的一轮结束、状态是做完，检查点把话题的完成标准逐条标了满足，或者没有待答的问题、写了交付（`delivery`）；负责人 `project_finish` 收尾。管家、负责人自己的轮和代答话题不算。说做完之后 3 天内、同一处下一次说做完之前，主人在那里说了“不对、重做、返工、不是这个、又坏了”这类话（话题看它自己的串；专项看负责人话题和各成员话题），点了那一轮答案卡上的“不对”，或者收尾后直接去成员话题说话（越过负责人接手），就算没收下。收下率 =（说做完 − 没收下）÷ 说做完；还没满 3 天的另列一个数，它们之后还可能变成没收下 |
-| 改主意比例 | 主人亲自答的（问题记录的 `answer_by` 是主人；旧记录没有这一项的，只排除负责人替答）、带“推荐”选项的单选题，答的不是推荐项的比例。记录里有每题回答的 `recommended` 就用它，没有就看选的选项标签里有没有“推荐”。按专项（题所在话题当时属于哪个专项；不在专项的、管家的单列）和题型（题目声明的 `kind`，没有就按标题和题面的词：部署、删除、花钱、对外、机器，都不像的是其他）各列一张表 |
-| 主动问进度 | 主人自己的消息（飞书消息、网页上的话、补充表单；群里别人的、答问题卡的不算）里有“咋样、怎么样了、如何了、进度、进展、多久、跑完、做完了吗、弄完、出结果、好了没、好了吗、到哪了”的条数，按发在哪分：私聊顶层（管家）、负责人话题、成员话题、普通话题，另按专项数一遍 |
+| 一次收下率 | “说做完”有两种：话题的一轮结束、状态是做完，检查点把话题的完成标准逐条标了满足，或者没有待答的问题、写了交付（`delivery`）；负责人 `project_finish` 收尾。管家、负责人自己的轮和代答话题不算。说做完之后 3 天内、同一处下一次说做完之前，用户在那里说了“不对、重做、返工、不是这个、又坏了”这类话（话题看它自己的串；专项看负责人话题和各成员话题），点了那一轮答案卡上的“不对”，或者收尾后直接去成员话题说话（越过负责人接手），就算没收下。收下率 =（说做完 − 没收下）÷ 说做完；还没满 3 天的另列一个数，它们之后还可能变成没收下 |
+| 改主意比例 | 用户亲自答的（问题记录的 `answer_by` 是用户；旧记录没有这一项的，只排除负责人替答）、带“推荐”选项的单选题，答的不是推荐项的比例。记录里有每题回答的 `recommended` 就用它，没有就看选的选项标签里有没有“推荐”。按专项（题所在话题当时属于哪个专项；不在专项的、管家的单列）和题型（题目声明的 `kind`，没有就按标题和题面的词：部署、删除、花钱、对外、机器，都不像的是其他）各列一张表 |
+| 主动问进度 | 用户自己的消息（飞书消息、网页上的话、补充表单；群里别人的、答问题卡的不算）里有“咋样、怎么样了、如何了、进度、进展、多久、跑完、做完了吗、弄完、出结果、好了没、好了吗、到哪了”的条数，按发在哪分：私聊顶层（管家）、负责人话题、成员话题、普通话题，另按专项数一遍 |
 
-- 词只对主人自己写的那段话：消息后面 Bridge 附上的“回复上下文”、话题起始消息、附件说明不算。词表是脚本开头的常量（`REJECT`、`PROGRESS`），粗分，前后用同一套词；Markdown 里列出没收下和问进度的例子（〔〕里是命中的词），校口径时先看这些例子。
-- 主人在私聊顶层对管家说“T12 不对”不算进 T12（分不清说的是哪个话题）；引用 T12 的卡回复的，消息直接进 T12，算。
+- 词只对用户自己写的那段话：消息后面 Bridge 附上的“回复上下文”、话题起始消息、附件说明不算。词表是脚本开头的常量（`REJECT`、`PROGRESS`），粗分，前后用同一套词；Markdown 里列出没收下和问进度的例子（〔〕里是命中的词），校口径时先看这些例子。
+- 用户在私聊顶层对管家说“T12 不对”不算进 T12（分不清说的是哪个话题）；引用 T12 的卡回复的，消息直接进 T12，算。
 - 只读一层：`jobs/*.json`、`questions/*.json`、`projects/*.json`、`topics/<话题>/topic.json` 和 `history.jsonl`、`owner-chat.json`，外加做完的那一轮检查点（任务记录的 `checkpoint_path`）；最早的时间窗开始前就没改过的文件不打开。总时限 `--seconds`（默认 120），超时没读到的记成“未读”另列，这时的数偏少。
 
 ## 日志
@@ -428,7 +428,7 @@ ssh <host> python3 - --state /absolute/path/to/state < scripts/owner_metrics.py 
 | `launch catalog unavailable` | 模型目录读取失败，见[启动卡里缺少某个 Harness 的模型](troubleshooting.md#启动卡里缺少某个-harness-的模型) |
 | `event bus TCP transport stalled` | 事件总线停滞后被替换，见[自动恢复](troubleshooting.md#自动恢复) |
 | `worker <名称> failed` / `maintenance deferred` | 后台线程异常并重建 / 维护出错推迟 |
-| `<isolate> step <模块>.<函数> failed: OSError: Disk quota exceeded` | 后台循环的一步失败：OSError 带上原因（不带路径），别的异常只写类型。写不进（Disk quota exceeded、No space left on device）另记下来，私聊里告诉主人一次（6 小时内最多一次，`app/panels/storage_alerts.py`），`covey_doctor.py` 也说，见[状态目录写不进](troubleshooting.md#状态目录写不进) |
+| `<isolate> step <模块>.<函数> failed: OSError: Disk quota exceeded` | 后台循环的一步失败：OSError 带上原因（不带路径），别的异常只写类型。写不进（Disk quota exceeded、No space left on device）另记下来，私聊里告诉用户一次（6 小时内最多一次，`app/panels/storage_alerts.py`），`covey_doctor.py` 也说，见[状态目录写不进](troubleshooting.md#状态目录写不进) |
 | `slow <什么> <文件>: N s so far, at <调用栈>[; syscall <系统调用>][; wchan <内核函数>][; kernel at <内核栈>]` / `slow <什么> <文件> ended after N s` | 一次等锁、持锁或读盘超过 2 秒（`core/storage_watch.py`：`LOCK`、记录和卡片的文件锁；记录索引追赶的查目录、列目录、查和读 `.journal`、`.index`，记录的查文件、读记录；`topic.json` 等经 `read_json` 的读文件，`traces/` 过程记录的查文件和读文件，网页同步查话题文件），记一次调用栈（最内层 8 帧都不在 Covey 代码里时，末尾接 `← … ←` 和最近的一帧 Covey 代码）；Linux 上同时记这个线程在内核里卡在哪：正在做的系统调用（`/proc/self/task/<线程>/syscall`，如 `openat`、`getdents64`、`statx`，不是 x86_64 时写编号）、`wchan`（有的内核对睡着的线程也只给 `0`，这时不写）、内核栈（要 `CAP_SYS_ADMIN` 才读得到，读不到就不写）。它结束时再记一行 `ended after`，是一共用了多久。`covey_doctor.py` 说最近 6 小时有几次、最长多久 |
 | `backend startup failed job=#N harness=<名字>: <类型>: <原文>` | 后端启动检查或启动失败，原文经脱敏、截到 160 字；卡上同样写“后端初始化失败：<类型>: <原文>” |
 | `backend startup notice held job=#N: …` | 专项负责人的唤醒轮后端没起来，它前一轮也没起来：不再回“后端暂不可用”、不发恢复卡，巡检隔 1、3、10 分钟再叫醒试（见[架构 · 专项护栏](architecture.md)） |
@@ -462,7 +462,7 @@ Bridge 的 maintenance 后台线程每小时检查一次（`core/maintenance.py`
 | `runs/` 运行目录 | 任务进程已不在、最新文件早于 7 天的删除；任务记录和执行过程保留 |
 | 代答批次 `proxy/batches/` | 只删已结束且 30 天没改动的 |
 | 专项记录 `projects/`（`COVEY_PROJECTS`） | 只删状态是 `done` 或 `cancelled` 且 180 天没改动的，连同它的 `projects/<id>/` 目录（`remove_projects`）；`active`、`paused` 的不动 |
-| 专项的记忆和资料库 `projects/<id>/memory.json`、`library/`（`COVEY_PROJECT_MEMORY`） | 已结束（做完、已取消）的专项，记忆条目写下 180 天后删（含墓碑，风格行留着，`trim_project_memory`；在做和停住的不动）；专项 `done` 且记录 30 天没改动后，资料库的文件删掉、索引留着名字和 sha256（`purge_project_files`）；单个专项的文件超过 200 MiB 时从最旧的删（话题的产物在前，主人发的文件在后）。备份收专项记录、记忆和资料库索引，不收资料库复制的文件 `library/` |
+| 专项的记忆和资料库 `projects/<id>/memory.json`、`library/`（`COVEY_PROJECT_MEMORY`） | 已结束（做完、已取消）的专项，记忆条目写下 180 天后删（含墓碑，风格行留着，`trim_project_memory`；在做和停住的不动）；专项 `done` 且记录 30 天没改动后，资料库的文件删掉、索引留着名字和 sha256（`purge_project_files`）；单个专项的文件超过 200 MiB 时从最旧的删（话题的产物在前，用户发的文件在后）。备份收专项记录、记忆和资料库索引，不收资料库复制的文件 `library/` |
 | 锁文件 `.locks/` | 记录已不存在或 7 天未改动的删除；`cards/.locks/` 里没人持有的都删；开着[本机运行锁](runtime-locks.md)时不扫也不删（锁在那个目录里），日志的 `locks=` 是真删掉的个数 |
 | `job-diffs/` | 超过 30 天的删除；总量超过 200 MiB 时从最旧的删，但只删云空间上传已确认的，一天内写的不删 |
 | 备份 | 最多 7 份、合计不超过 400 MiB，超出时从最旧的删，最新一份总保留；重启打断留下的 `.tmp` 一天后删 |
@@ -472,11 +472,11 @@ Bridge 的 maintenance 后台线程每小时检查一次（`core/maintenance.py`
 
 维护不删除工作区目录或用户产物。
 
-**备份包含**话题（历史、Session 指针、收到的附件）、任务记录、排队任务、执行过程、检查点、问题、暂存的补充与投递记录、已验证结果和产物投递记录、启动卡和工作区管理卡状态、启动卡预选、`model-usage.json`、群记录、模型设置、后端观测，主人的原则 `principles.json`、知识条目 `knowledge/`、记忆 `memory/`、仓库地图 `repos.json`、它的观测账本 `path-observations.json` 和主目录设置 `home.json`、管家设置 `main-thread.json`、主人追加的管家和负责人做法 `rules/`、专项 `projects/`（不含资料库复制的文件）、手上的事和话题看板的记录（`pinned-overview.json`、`pinned-topics.json`、`board-priority.json`、`topic-seen.json`、`status-cards/`）、`digest.json`、私聊顶层告警的记录 `top-notices.json`、欢迎卡的记录 `welcome.json`、记忆的候选和记忆自己长的记录（`memory-candidates.json`、`memory-usage.json`、`memory-tidy.json`、`memory-harvest.json`）、网页工作台的操作记录 `web/`、`owner-chat.json`、`migrations.json`，以及 `workspace-config.json`、`session_index.jsonl`、`bot-identity.json`，还有代答的 `proxy/settings.json`、`proxy/contacts/`、`proxy/style.md`、`proxy/owner-context.md`（清单是 `core/backup.py` 的 `BACKUP_DIRS`、`BACKUP_FILES`）。
+**备份包含**话题（历史、Session 指针、收到的附件）、任务记录、排队任务、执行过程、检查点、问题、暂存的补充与投递记录、已验证结果和产物投递记录、启动卡和工作区管理卡状态、启动卡预选、`model-usage.json`、群记录、模型设置、后端观测，用户的原则 `principles.json`、知识条目 `knowledge/`、记忆 `memory/`、仓库地图 `repos.json`、它的观测账本 `path-observations.json` 和主目录设置 `home.json`、管家设置 `main-thread.json`、用户追加的管家和负责人做法 `rules/`、专项 `projects/`（不含资料库复制的文件）、手上的事和话题看板的记录（`pinned-overview.json`、`pinned-topics.json`、`board-priority.json`、`topic-seen.json`、`status-cards/`）、`digest.json`、私聊顶层告警的记录 `top-notices.json`、欢迎卡的记录 `welcome.json`、记忆的候选和记忆自己长的记录（`memory-candidates.json`、`memory-usage.json`、`memory-tidy.json`、`memory-harvest.json`）、网页工作台的操作记录 `web/`、`owner-chat.json`、`migrations.json`，以及 `workspace-config.json`、`session_index.jsonl`、`bot-identity.json`，还有代答的 `proxy/settings.json`、`proxy/contacts/`、`proxy/style.md`、`proxy/owner-context.md`（清单是 `core/backup.py` 的 `BACKUP_DIRS`、`BACKUP_FILES`）。
 
 开了 `COVEY_WEB_SELFHOST=1`（并且 `COVEY_WEB=1`、`COVEY_WEB_CONFIG` 指向本机回环）时，每日备份还多一个成员 `selfhost-web/pglite.tar.gz`：向网页进程要的数据库导出（PGlite 的 `dumpDataDir`，几 MB，几秒；超过 256 MiB 不收），这一项做得成做不成都记在 `maintenance-status.json` 的 `web_backup`（`at`，`bytes` 或 `skipped`/`error` 的原因），不影响状态目录的备份；外部 Postgres 用 `pg_dump` 备份，不在这里。没开自托管时备份内容和状态文件和原来一样。网页的开放接口密钥文件和 TLS 私钥不进备份。状态目录的恢复（`restore_backup`）不碰 `selfhost-web/`；网页数据库用 `python3 -B -m covey.service.web_selfhost --restore-db <备份包或 pglite.tar.gz>` 恢复，见[网页工作台 · 备份与恢复](web.md#备份与恢复)。
 
-**不包含**凭据（主人的网页端登录 `proxy/web/`、代答发送工具的 `proxy/send-as-user/`、节点的口令）、代答的截图和批次记录、专项资料库复制的文件、工作区源码与产物、各 Harness 自己的会话存储、`runs/`、扩展后端的会话目录（如 `<扩展>-sessions/`）、`job-diffs/`、已发出卡片的表单状态和日志；上面状态目录里的每一项不进备份的原因写在 `core/backup.py` 的 `NOT_BACKED_UP`，新加的状态文件要在那里或备份清单里写明（`tests/test_maintenance.py` 的 `BackupListTest` 核对）。完整的灾难恢复要另外保留这些。备份和归档含对话内容，要保持私有。
+**不包含**凭据（用户的网页端登录 `proxy/web/`、代答发送工具的 `proxy/send-as-user/`、节点的口令）、代答的截图和批次记录、专项资料库复制的文件、工作区源码与产物、各 Harness 自己的会话存储、`runs/`、扩展后端的会话目录（如 `<扩展>-sessions/`）、`job-diffs/`、已发出卡片的表单状态和日志；上面状态目录里的每一项不进备份的原因写在 `core/backup.py` 的 `NOT_BACKED_UP`，新加的状态文件要在那里或备份清单里写明（`tests/test_maintenance.py` 的 `BackupListTest` 核对）。完整的灾难恢复要另外保留这些。备份和归档含对话内容，要保持私有。
 
 ```bash
 python3 -B bin/covey_maintenance.py --state-dir "$STATE_DIR"            # 预览维护计划（JSON）
@@ -536,10 +536,10 @@ python3 -B bin/covey_maintenance.py --restore /absolute/bridge-NNN.tar.gz --dest
 只在 `COVEY_DEVICES=1` 且配了设备时才有。话题从主目录调 `covey device` 去设备上跑命令、取放文件（[配置 · 设备通道](configuration.md#设备通道随多设备开)）：
 
 1. **查某一轮在设备上做了什么**：`runs/<任务键>/devices.jsonl`，一次调用一行（时间 `at`、设备 `device`、操作 `op`、命令 `command`（像密钥的值已遮掉）、目录 `dir`、退出码 `code`、`timed_out`、字节数 `bytes`、耗时 `seconds`；被护栏拦下的是 `refused` 和原因；`run` 有 `phase: start` 和 `phase: end` 两行，只有 `start` 的是 `covey device` 中途被打断了）。不在任务里、在终端手动跑的记在 `<状态目录>/devices/terminal.jsonl`。整个话题用过哪些设备、多少次、起过哪些 `job`：`topic.json` 的 `devices`。运行目录 7 天后随维护删除，话题记录里的汇总留着。
-2. **一轮结束时的收割**：开始了没答复的 `run`，一轮的答案发出后任务进程让那台设备按这一轮的标记收割（收成了不记日志）；主人点停止的一轮，还会停掉这一轮起的 `job`。设备当场连不上，`<状态目录>/devices/<别名>/pending-reap.json` 里多一条键为 `mark-<标记>`、`reason` 为 `turn_end` 的条目，`runner.log` 有一行 `device <别名>: turn end reap not confirmed (…), registered`；`devices` 后台线程每分钟探活，连上后按标记收割并删掉条目（`devices: <别名> reaped N pending`）。
+2. **一轮结束时的收割**：开始了没答复的 `run`，一轮的答案发出后任务进程让那台设备按这一轮的标记收割（收成了不记日志）；用户点停止的一轮，还会停掉这一轮起的 `job`。设备当场连不上，`<状态目录>/devices/<别名>/pending-reap.json` 里多一条键为 `mark-<标记>`、`reason` 为 `turn_end` 的条目，`runner.log` 有一行 `device <别名>: turn end reap not confirmed (…), registered`；`devices` 后台线程每分钟探活，连上后按标记收割并删掉条目（`devices: <别名> reaped N pending`）。
 3. **设备上的标记**：`~/.covey/marks/<hub-id>/<标记>/<pid>.json` 是正在跑的 `run` 的进程组，命令结束就删，标记下最后一条命令结束时目录一起删；残留的说明命令还在跑或那一轮没收割成。每小时一次的 `gc` 清掉已空的标记目录和进程组已不在、一小时没变的记录（Bridge 日志 `devices: <别名> gc removed … N marks`），进程组还在的留着等收割。要手动停：在设备上 `kill -TERM -- -<pgid>`（文件里的 `pgid`），再删掉那个文件；带标记的进程环境里有 `COVEY_DEVICE_MARK=<hub-id>/<标记>`，Linux 上可以 `grep -lza '^COVEY_DEVICE_MARK=' /proc/[0-9]*/environ` 找。`job` 不在这里，在 `~/.covey/tasks/<hub-id>/job-…/`，用 `covey device job stop` 停。
-4. **危险命令被拦**（G4）：`devices.jsonl` 里那行有 `refused`、`danger`（命中的是哪一类）和给过的 `approved`；放行的那行 `approved` 是一个对象，写着主人答的是哪个问题记录（`question`、`index`、`id`）、什么时候、从哪儿答的（`channel`）和答了什么（`said`）。拦错了（误伤普通命令）就改 `core/device_access.py` 的 `danger`；要查某个答案号为什么没过，看 `<状态目录>/questions/<token>.json` 的 `topic_id`、`status`、`answer_by`、`response_kind` 和那道题的 `answers`。
-5. **Codex 原生快路**：挂了设备的一轮在开始时给每台设备写一行 `op: native`（`path` 是设备环境的 cwd），任务卡执行过程显示“<别名>：Codex 原生快路挂着（…）”。这一轮里 Codex 经 exec-server 跑的命令不在 `devices.jsonl` 里：app-server 的命令事件不带 `environmentId`（codex-cli 0.172.0），看 Codex 自己的会话记录。挂设备的轮在 `<状态目录>/codex-devices/<设备组合>/`（如 `gpu1`、`gpu1+mac1`）这份 CODEX_HOME 里跑：除 `environments.toml` 和 `rules/` 外都是指向真实 CODEX_HOME 的软链接，`rules/` 是主人规则文件的副本加 `covey-devices.rules`；每轮开始时刷新，不要手改，也不要删（在里面开过的线程靠它续接）。设备上 exec-server 的 CODEX_HOME 是 `~/.covey/codex-exec`，空的、不登录。连接一断，设备上这一轮起的命令就被 exec-server 停掉，残留的孤儿进程照下一条处理。
+4. **危险命令被拦**（G4）：`devices.jsonl` 里那行有 `refused`、`danger`（命中的是哪一类）和给过的 `approved`；放行的那行 `approved` 是一个对象，写着用户答的是哪个问题记录（`question`、`index`、`id`）、什么时候、从哪儿答的（`channel`）和答了什么（`said`）。拦错了（误伤普通命令）就改 `core/device_access.py` 的 `danger`；要查某个答案号为什么没过，看 `<状态目录>/questions/<token>.json` 的 `topic_id`、`status`、`answer_by`、`response_kind` 和那道题的 `answers`。
+5. **Codex 原生快路**：挂了设备的一轮在开始时给每台设备写一行 `op: native`（`path` 是设备环境的 cwd），任务卡执行过程显示“<别名>：Codex 原生快路挂着（…）”。这一轮里 Codex 经 exec-server 跑的命令不在 `devices.jsonl` 里：app-server 的命令事件不带 `environmentId`（codex-cli 0.172.0），看 Codex 自己的会话记录。挂设备的轮在 `<状态目录>/codex-devices/<设备组合>/`（如 `gpu1`、`gpu1+mac1`）这份 CODEX_HOME 里跑：除 `environments.toml` 和 `rules/` 外都是指向真实 CODEX_HOME 的软链接，`rules/` 是用户规则文件的副本加 `covey-devices.rules`；每轮开始时刷新，不要手改，也不要删（在里面开过的线程靠它续接）。设备上 exec-server 的 CODEX_HOME 是 `~/.covey/codex-exec`，空的、不登录。连接一断，设备上这一轮起的命令就被 exec-server 停掉，残留的孤儿进程照下一条处理。
 6. **怎么关**：服务清单里去掉 `COVEY_DEVICES=1`（或设成 `0`）后重新注册，设备和设备通道一起关；只想让某台设备不能写，在网页设置里的「工作空间」把它切成只读（`access: read`，Codex 原生快路下一轮就不挂它）；从 `devices.json` 去掉一台设备，`covey device` 就不认它了（改文件不用重启，下一次调用就读到）。
 7. **回滚**：设备通道只加文件和字段（`device-turn.json`、`devices.jsonl`、`topic.json` 的 `devices`、`pending-reap.json` 的 `mark-` 条目、设备上的 `~/.covey/marks/`），旧 release 不读也不删它们，回滚就是部署上一版。回滚后旧 release 的 devices 线程把 `mark-` 条目当任务键去问，设备端答没有这个任务，条目就被删掉（只是不再收割那几条命令）。设备上还在跑的命令跑到自己的 `--timeout` 为止。原生快路另加的 `topic.json` 的 `device_envs`、`profile.json` 的 `exec_server` 和 `<状态目录>/codex-devices/` 也一样：旧 release 不传 `environments`，话题回到只用 `covey device`，在设备 home 里开过的线程照常在真实 CODEX_HOME 续接（会话文件本来就在那里）。回滚后旧 release 的 devices 线程把 `mark-` 条目当任务键去问，设备端答没有这个任务，条目就被删掉（只是不再收割那几条命令）。设备上还在跑的命令跑到自己的 `--timeout` 为止。
 
@@ -566,7 +566,7 @@ python3 -B bin/covey_maintenance.py --restore /absolute/bridge-NNN.tar.gz --dest
 - **阈值**：不设时按容器内存上限算，终止线 3.5%（至少 1 GiB），告警线 14% / 28% / 56%；读不到上限时用 8 GiB 和 32 / 64 / 128 GiB。`--search-kill-mib`、`--alert-levels-mib` 写死。
 - **rg 上限**（`rg_guard`，默认关闭，`enable --rg-guard on`）：把 Codex 自带的 `codex-path/rg` 换成 sh 包装，原程序移到同目录 `.real/rg`。包装设 4 GiB 地址空间上限和 1 字节 core 限制后 `exec` 原程序，失控的遍历几秒内自己退出（SIGABRT，退出码 134，`memory allocation of N bytes failed`）。`RG_GUARD_AS_MIB` 临时改上限（0 不限），`RG_GUARD_TIMEOUT` 加墙钟上限。Codex 重装会放回原程序，看门狗每 60 秒检查，文件稳定 120 秒后重新包装（每小时最多 3 次）。
 - **现场**：进程状态与内存分类、各后台线程的 state/wchan/当前系统调用、前 256 个 fd、cwd、脱敏后的命令行、祖先进程链、任务标记、容器 cgroup 计数和 PSI。环境变量只读 `COVEY_TASK_DIR` 这一项。发信号前重新核对 PID 和启动时间；PID 1、看门狗自己和它的监督进程从不处理。
-- **告警**：每条写进数据目录的 `alerts.jsonl` 和 `outbox/`。Bridge 每 5 秒取 `outbox/`：进程带本机器人某个任务的标记，发到那个任务的话题并注明任务号；没有标记的发到主人私聊（还不知道私聊时等着，超过一天丢弃）；别的机器人的任务留给它。每小时最多 6 条。
+- **告警**：每条写进数据目录的 `alerts.jsonl` 和 `outbox/`。Bridge 每 5 秒取 `outbox/`：进程带本机器人某个任务的标记，发到那个任务的话题并注明任务号；没有标记的发到用户私聊（还不知道私聊时等着，超过一天丢弃）；别的机器人的任务留给它。每小时最多 6 条。
 
 ```bash
 python3 -B bin/covey_memguard.py status                    # 监督进程、工作进程、心跳、rg 包装状态（只走本地 socket）

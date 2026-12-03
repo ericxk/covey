@@ -1,4 +1,4 @@
-// 置顶（v59，client/src/data/topicPins.ts）：主人在网页侧栏钉住的话题，按置顶先后排；先显示结果（opTrack.optimisticTopic），
+// 置顶（v59，client/src/data/topicPins.ts）：用户在网页侧栏钉住的话题，按置顶先后排；先显示结果（opTrack.optimisticTopic），
 // 首屏缓存留下置顶的（snapCache.pickTopics），手机「话题」页最上面一节置顶（topicsList.topicsView）。跑：npm run test:pins
 import { test } from 'node:test';
 import assert from 'node:assert/strict';

@@ -343,7 +343,7 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
             self.collab.quick = self.quick_ask
             for app in self.apps.values():
                 app.quick_ask = self.quick_ask.take
-            # 等主人的账's 对账 (app/panels/owner_ledger.py): one thread unless COVEY_LEDGER_RECONCILE=0, sending again a card the
+            # 等用户的账's 对账 (app/panels/owner_ledger.py): one thread unless COVEY_LEDGER_RECONCILE=0, sending again a card the
             # ledger has and the chat lacks.
             self.owner_ledger = OwnerLedger(self.runtime, self.butler_env)
             # 账号与额度 (app/panels/quota_watch.py): one thread that keeps the quota snapshots current, none with nothing to read.

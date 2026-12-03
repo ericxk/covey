@@ -3,7 +3,7 @@
 ``covey_doctor.py`` prints these lines instead of its JSON when its output is a terminal (or with ``--summary``); a pipe, a
 script and ``--json`` get the JSON as before. ``lines(report, ...)``: a title, the conclusion (都正常, or how many parts need a
 look), one row a part (the Manager, each service of the root, its switches, how long Claude Code keeps sessions, what it
-set up that this release no longer uses, its devices, the self-hosted page, 等主人的账 and its 补发, agy's 中途汇报 rule and nudge
+set up that this release no longer uses, its devices, the self-hosted page, 等用户的账 and its 补发, agy's 中途汇报 rule and nudge
 hook, how far it is behind and its daily automatic upgrade, the bots of the root in each other's way, start at boot, each
 Harness's last probe), each fault or warning followed by ``下一步：`` and a command to run, the services' ``todo`` lines under
 ``要你补的：`` (only said, no mark and no count), and where the full report is. A row's mark: ``✓`` fine, ``✗`` a fault, ``!`` to know, ``·`` only said.
@@ -251,7 +251,7 @@ LEDGER_WORDS = (("waiting", "等你"), ("stopped", "停住了"), ("stuck", "可�
 
 
 def ledger_rows(ledger, state_arg="") -> list:
-    """等主人的账's rows (service/doctor.py ledger_row): what it counted at the last 对账, the cards not in the chat, and the
+    """等用户的账's rows (service/doctor.py ledger_row): what it counted at the last 对账, the cards not in the chat, and the
     tries at sending them again; [] before any 对账."""
     if not ledger:
         return []

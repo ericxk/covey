@@ -158,7 +158,7 @@ LEDGER_WORDS = (("waiting", "等你"), ("stopped", "停住了"), ("stuck", "可�
 
 
 def ledger_row(found) -> tuple:
-    """等主人的账 (``owner_ledger`` of the summary, app/panels/owner_ledger.py): what it counted at the last 对账, and the cards it
+    """等用户的账 (``owner_ledger`` of the summary, app/panels/owner_ledger.py): what it counted at the last 对账, and the cards it
     sent again; to know (orange) while a card is missing from the chat or a try did not go out."""
     counts = found.get("counts") if isinstance(found.get("counts"), dict) else {}
     said = "、".join(f"{words} {int(counts.get(key) or 0)}" for key, words in LEDGER_WORDS if counts.get(key)) or "暂无待处理"

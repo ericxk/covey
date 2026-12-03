@@ -6,8 +6,8 @@ import type { TurnImage } from '@shared/api.interface';
 import { RETRY_MS, gotOf, keep, notLoaded, type Got } from './imageGot';
 import { ZoomStage, type ZoomHandle } from './ZoomStage';
 
-/** 一轮带的图片（Covey 数据约定 v19）：主人发的图（sent）、任务用 show_images 推给主人的图（shown）。
- *  图片只走本应用的 /api/images/:id（要登录、只有主人），页面拿不到本机路径，也没有公开直链。
+/** 一轮带的图片（Covey 数据约定 v19）：用户发的图（sent）、任务用 show_images 推给用户的图（shown）。
+ *  图片只走本应用的 /api/images/:id（要登录、只有用户），页面拿不到本机路径，也没有公开直链。
  *  /api 每个请求都要带 CSRF 头，<img src> 带不上（现网 403），所以和别的接口一样用 axios 取成 blob，再给 <img> 一个 blob: 地址。 */
 type Size = 'thumb' | 'full';
 
@@ -119,7 +119,7 @@ const Tile: React.FC<{ img: DrawnImage; cls: string; style?: React.CSSProperties
   );
 };
 
-/** 主人消息里的图（sent），主人 11-20 选的方案 A：一张按原比例（宽图最宽 360、竖图最宽 200）；2、4 张两列方块；
+/** 用户消息里的图（sent），用户 11-20 选的方案 A：一张按原比例（宽图最宽 360、竖图最宽 200）；2、4 张两列方块；
  *  其余三列方块，超过 6 张第 6 格写 +N，点开都能翻到 */
 export const SentImages: React.FC<{ images: DrawnImage[] }> = ({ images }) => {
   const [at, setAt] = useState<number | null>(null);
@@ -156,7 +156,7 @@ const figSize = (img: TurnImage): React.CSSProperties => {
   return { width: `${Math.round(200 * r)}px`, ['--r' as string]: String(r) } as React.CSSProperties;
 };
 
-/** 任务推给主人看的图（shown）：每张带它的一句说明，排在回答下面 */
+/** 任务推给用户看的图（shown）：每张带它的一句说明，排在回答下面 */
 export const ShownImages: React.FC<{ images: TurnImage[] }> = ({ images }) => {
   const [at, setAt] = useState<number | null>(null);
   return (

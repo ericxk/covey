@@ -2,7 +2,7 @@
  * 全是纯函数，不碰页面，全在网页上现算：动作的状态、“自动”那一行、位置和影响都不存、不进提示词。
  *
  * 动作状态的规则（和 Covey core/project_actions.py state 一套，按顺序判断）：
- *   条目的下一步在主人手上，或有话题在等主人 → 等你；有话题在跑 → 在做；条目都满足 → 做完；
+ *   条目的下一步在用户手上，或有话题在等用户 → 等你；有话题在跑 → 在做；条目都满足 → 做完；
  *   条目没满足、话题都结束了 → 待核对；还没有话题 → 将要做。
  * 动作没有条目时不算“做完”：话题都结束了是待核对，还没有话题是将要做。 */
 import type { BriefAction, ChecklistItem, ProjectGap, SnapshotProject, SnapshotResponse, SnapshotTopic } from '@shared/api.interface';
@@ -35,7 +35,7 @@ export function itemKind(it: ChecklistItem): ItemKind {
 }
 /** 页面和任务图上叫它的名字：负责人写的短标题，没有就用完成标准 */
 /** 条目的短名：有短标题（title）就用它；没有时从完成标准里取第一个 ：:，,（(；;。 之前的部分，超过 16 字截成 15 字加“…”
- *  （主人 11-29 定的兜底：负责人另外必须写不超过 14 字的短标题）。完整的完成标准在前沿卡片第二行和上下游抽屉里 */
+ *  （用户 11-29 定的兜底：负责人另外必须写不超过 14 字的短标题）。完整的完成标准在前沿卡片第二行和上下游抽屉里 */
 const NAME_CUT = /[：:，,（(；;。]/u;
 const NAME_MAX = 16;
 function shortCriterion(criterion: string): string {
@@ -59,11 +59,11 @@ export const nextStepOf = (t: SnapshotTopic): string => {
   const n: string = clean(t.progress?.next_step);
   return !n || PLACEHOLDER.includes(n) || n.startsWith('无') ? '' : n;
 };
-/** 话题此刻在等主人：状态是等你、有题没答、或检查点写了 requires_user */
+/** 话题此刻在等用户：状态是等你、有题没答、或检查点写了 requires_user */
 export const waitsOwner = (t: SnapshotTopic, asked: ReadonlySet<string>): boolean => toneOf(t) === 'waiting' || asked.has(t.key) || !!clean(t.progress?.waiting);
 /** 话题在跑（含可能卡住）或排着队 */
 export const isDoing = (t: SnapshotTopic): boolean => isRunningTone(toneOf(t)) || toneOf(t) === 'queued';
-/** 话题没结束：在跑、排队或在等主人 */
+/** 话题没结束：在跑、排队或在等用户 */
 const isLive = (t: SnapshotTopic, asked: ReadonlySet<string>): boolean => isDoing(t) || waitsOwner(t, asked);
 /** 第几步：在跑的带那一步的标题，别的只写第几步（网页拿不到结束话题的步骤标题） */
 export function stepLine(t: SnapshotTopic): string {

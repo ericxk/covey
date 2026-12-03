@@ -134,7 +134,7 @@ export interface PlanInput {
   here: string | null;
   /** 点到的人，按点的顺序 */
   picks: string[];
-  /** 主人选的汇总方（点了[更换]，或后来加了人时留住的那位）；没有是 null */
+  /** 用户选的汇总方（点了[更换]，或后来加了人时留住的那位）；没有是 null */
   integrator: string | null;
   quote: QuoteRef | null;
   snap: SnapshotResponse | undefined;
@@ -200,8 +200,8 @@ export function boxInput(
 }
 
 /**
- * 发出前最后一道：输入框认定了对谁说（fixedTo），算出来的发件行却交给别人，又不是协作（回复或发起协作时交给汇总方，是主人点的），
- * 就拦下不发，返回写给主人的原因；放行是空串。宁可让主人看到“没发出”，也不把对负责人说的话悄悄交给管家（T1122）。
+ * 发出前最后一道：输入框认定了对谁说（fixedTo），算出来的发件行却交给别人，又不是协作（回复或发起协作时交给汇总方，是用户点的），
+ * 就拦下不发，返回写给用户的原因；放行是空串。宁可让用户看到“没发出”，也不把对负责人说的话悄悄交给管家（T1122）。
  */
 export function strayed(fixed: string | null, p: Plan, snap: SnapshotResponse | undefined, butler: string | null): string {
   if (!fixed || p.route?.to === COLLAB || p.topicKey === fixed) return '';
@@ -263,7 +263,7 @@ export function plan(input: PlanInput): Plan {
   } else if (r.to === DESK && named) {
     line = '交给管家';
   }
-  // payload.integrator：主人选了、而且和不选时 route 给的不一样才带（回复协作时由那次协作的汇总方接，不带）
+  // payload.integrator：用户选了、而且和不选时 route 给的不一样才带（回复协作时由那次协作的汇总方接，不带）
   let integrator: string | null = null;
   if (input.integrator && !r.collab) {
     const plain: Route | null = routeOf(input, null);
@@ -492,7 +492,7 @@ export function groupTurns(rows: TurnView[]): Group[] {
   let n = 0;
   for (const t of rows) {
     const synth: string | undefined = (t as RoomTurn).synth;
-    // v19：主人编辑的那一行已经并进原消息那一行，不再单画
+    // v19：用户编辑的那一行已经并进原消息那一行，不再单画
     if (t.role === 'owner') {
       if (!t.merged) owner.push(t);
     } else if (t.role === 'event') {

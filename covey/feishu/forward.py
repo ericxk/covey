@@ -32,8 +32,8 @@ def _body_content(item: dict[str, Any]) -> str:
 
 
 def _sender_label(item: dict[str, Any], owner: str = "") -> str:
-    """Who sent ``item``; with ``owner`` known (a group topic), the owner is 主人 and anyone else
-    is marked 非主人."""
+    """Who sent ``item``; with ``owner`` known (a group topic), the owner is 用户 and anyone else
+    is marked 非用户本人."""
     sender = item.get("sender")
     if not isinstance(sender, dict):
         return "unknown"

@@ -309,7 +309,7 @@ class StartPresentTest(Loop):
         self.assertEqual(turn_source.origin({"turn_source": source}), {"message_id": "om_owner_start"})
         self.assertEqual(turn_source.level({"turn_source": source}), turn_source.LEVEL_AGENT)  # His message, not his words.
         job = SimpleNamespace(message_id=message, job_id=1, turn_source=source)
-        self.assertFalse(project_loop.woken(self.state, job))  # 主人在场: its reply is sent.
+        self.assertFalse(project_loop.woken(self.state, job))  # 用户在场: its reply is sent.
         turn = SimpleNamespace(status="done", verified_delivery=object(), verified_outcome=SimpleNamespace(status="completed"))
 
         def delivery(job):

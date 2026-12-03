@@ -1,4 +1,4 @@
-"""The owner's principles (docs/butler.md 主人的原则): long-standing rules and preferences the owner stated once,
+"""The owner's principles (docs/butler.md 用户的原则): long-standing rules and preferences the owner stated once,
 so that every topic's turn and the butler's read them again (app/prompts.py principles_block) and the owner
 need not repeat "按照之前的设计理念". The butler records them with its tools (app/butler/butler_tools.py principle_save,
 principle_delete, principles_list); the 设置 card's 记忆 tab (app/memory/memory_panel.py, COVEY_MEMORY=1) shows them,

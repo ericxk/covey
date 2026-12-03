@@ -1,4 +1,4 @@
-/** 置顶（v59）：主人在网页侧栏钉住的话题。纯函数，单测在 scripts/topic-pins.test.mjs。
+/** 置顶（v59）：用户在网页侧栏钉住的话题。纯函数，单测在 scripts/topic-pins.test.mjs。
  *  只有普通话题（kind=topic）能置顶，Covey 推来的话题条目带 pinned_at（什么时候置顶的，秒）；置顶区按它从早到晚排，
  *  新置顶的排最后、已有的不挪。Covey 那边每个私聊最多 PIN_LIMIT 个（core/topic_pins.py LIMIT），侧栏超过 PIN_SHOWN 个时其余折起来。 */
 import type { SnapshotTopic } from '@shared/api.interface';

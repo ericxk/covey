@@ -64,7 +64,7 @@ export function isLoginRoute(method: string, path: string): boolean {
   return method === 'GET' && /^\/api\/auth\/login-requests\/[^/]+\/?$/iu.test(path);
 }
 
-/** /api/*：非 GET 要带 x-covey-csrf: 1；除登录接口外都要有效会话，有效就把主人填进 req.userContext */
+/** /api/*：非 GET 要带 x-covey-csrf: 1；除登录接口外都要有效会话，有效就把用户填进 req.userContext */
 export function apiGuard(auth: AuthService): RequestHandler {
   return (req: Request, res: Response, next: NextFunction) => {
     if (!isApiPath(req.path)) return next();

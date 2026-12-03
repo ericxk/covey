@@ -55,7 +55,7 @@ when something happened since it last looked, and the mechanical checks that sto
   awaited_target): a wake-up turn that read only such receipts (its relay read when the lead reports: on its way, sent or
   maybe sent, ``receipt_told``; and consults' ``collab_answered`` ones, which are the integrator's to deliver) sends none of
   its ``thread`` or ``note`` notes (``told_already``): one result, told once; one whose relay failed is the report's to tell.
-- 主人在场 (WAVE12 C5) is read in one place: ``woken`` (core/projects.py woken on the job and on its record, ``present``):
+- 用户在场 (WAVE12 C5) is read in one place: ``woken`` (core/projects.py woken on the job and on its record, ``present``):
   a wake-up is one by its ``wake`` source (or, queued before the stamp, its message id), and the owner is in it once a
   supplement of his is about to go into it (``owner_steered``, written before the supplement is sent and taken back when it
   surely did not go, P1-8) or its source carries his message.
@@ -530,7 +530,7 @@ def present(state_dir, job) -> bool:
 
 def woken(state_dir, job) -> bool:
     """Whether ``job`` is a lead's wake-up turn the owner was not in (``projects.woken``, with its record read: ``present``):
-    the one read of 主人在场 (WAVE12 C5) for ``silent``, app/web/web_collect.py and, on the record, app/butler/relay_targets.py."""
+    the one read of 用户在场 (WAVE12 C5) for ``silent``, app/web/web_collect.py and, on the record, app/butler/relay_targets.py."""
     return projects.woken(job) and not present(state_dir, job)
 
 
@@ -1019,7 +1019,7 @@ def end_receipt(state_dir, project_id, topic, key, record, whole) -> dict:
 def asked_receipt(state_dir, project_id, topic, record) -> dict:
     """话题优先 with 专项的问题分流 off (core/triage.py enabled): the member turn ``record`` ended waiting for the owner's answer,
     its question cards went to the owner straight; an ``asked`` receipt (QUIET_KINDS: it wakes no one) tells the lead what was
-    asked, "T12 的任务 #41 在等主人回答：<the questions' titles>", for its next wake-up to weigh against the other lines."""
+    asked, "T12 的任务 #41 在等用户回答：<the questions' titles>", for its next wake-up to weigh against the other lines."""
     checkpoint = str(record.get("checkpoint_path") or "")
     found = read_checkpoint(Path(checkpoint)) if checkpoint else {}
     asked = found.get("questions") if isinstance(found, dict) else None

@@ -129,7 +129,7 @@ const TopicPage: React.FC = () => {
           config={hold ? null : config}
           hold={hold}
           readonly={t && !topicAllows(t, 'say') ? <ReadOnlyBar t={t} /> : undefined}
-          // 总览卡是对话最上面的一块，随对话滚走（主人定的）：以前电脑上往下滚它就收起，对话区跟着窜，滚 40px 内容动 156px
+          // 总览卡是对话最上面的一块，随对话滚走（用户定的）：以前电脑上往下滚它就收起，对话区跟着窜，滚 40px 内容动 156px
           lead={
             desktop ? (
               <div className="a-ovlead">

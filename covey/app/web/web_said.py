@@ -1,5 +1,5 @@
 """Who said a topic's owner line and the words the web page shows for it (docs/web.md, data contract v11 ``by``
-and ``display``). A topic's history keeps each line as its model was sent it: the Bridge's headings ("用户补充回答：", "【主人
+and ``display``). A topic's history keeps each line as its model was sent it: the Bridge's headings ("用户补充回答：", "【用户
 编辑了刚才的消息】……") and lines the owner never wrote (work the butler or a project's lead handed on in its own words, an answer
 the butler or the lead gave for him) read there as his. The page shows them as the cards do: who said it, and the words.
 

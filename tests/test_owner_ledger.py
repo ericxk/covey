@@ -1,4 +1,4 @@
-"""等主人的账 (app/panels/owner_ledger.py, core/owner_ledger.py; docs/architecture.md 等主人的账): one ledger every reader counts from,
+"""等用户的账 (app/panels/owner_ledger.py, core/owner_ledger.py; docs/architecture.md 等用户的账): one ledger every reader counts from,
 each thing once with the card it is opened on; a question whose card never went is on it without a card and counted
 nowhere until 对账 sends its card again, each try counted first and its outcome after, at most TRIES; the 诊断 and
 covey_ledger.py say how many tries went out (the owner, 2026-11-25: 结论、要我定的、停住了的都要在私聊里有张卡, 补发次数可查)."""

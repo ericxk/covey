@@ -684,7 +684,7 @@ KIND_WORDS = {"rule": "规矩", "decision": "决定", "note": "资料"}
 
 def ground_tag(item) -> str:
     """Who said a ground and what it is, in the words every reader of the memory has (T908 M5: none of the three parts'
-    old names): 你定的·决定, 主人原话, 负责人记的·资料; the owner's line with no origin 你定的（无出处）, his decision of
+    old names): 你定的·决定, 用户原话, 负责人记的·资料; the owner's line with no origin 你定的（无出处）, his decision of
     another question 你定的·决定（答的是别的题）."""
     if item["kind"] == "message":
         return "用户原话"

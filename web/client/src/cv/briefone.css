@@ -1,4 +1,4 @@
-/* 专项页的「简报」（T971 第二期，主人选的 A 版，ProjectBriefOne.tsx）：颜色只用 token，深浅两种模式同一套 */
+/* 专项页的「简报」（T971 第二期，用户选的 A 版，ProjectBriefOne.tsx）：颜色只用 token，深浅两种模式同一套 */
 .cv .bo-page{flex:1;min-height:0;overflow:auto;padding:12px 20px 32px;display:flex;flex-direction:column;gap:14px}
 .cv .bo{display:flex;gap:18px;align-items:flex-start}
 .cv .bo-main{flex:1;min-width:0;display:flex;flex-direction:column;gap:12px;max-width:980px}
@@ -87,7 +87,7 @@
 .cv .bf-t{font:500 11.5px/1.5 var(--mono,ui-monospace,monospace);padding:0 6px;border-radius:6px;color:var(--c);background:color-mix(in srgb,var(--c) 14%,transparent);border:1px solid color-mix(in srgb,var(--c) 28%,transparent);white-space:nowrap}
 .cv button.bf-t{cursor:pointer}
 .cv button.bf-t:hover{background:color-mix(in srgb,var(--c) 24%,transparent)}
-/* 脉络：D 前沿优先 + 全景 B（主人 11-29 定，BriefFlow.tsx）：没做完的醒目，做完的低对比；颜色只用主题变量 */
+/* 脉络：D 前沿优先 + 全景 B（用户 11-29 定，BriefFlow.tsx）：没做完的醒目，做完的低对比；颜色只用主题变量 */
 .cv .bf-none{padding:4px 0}
 .cv .bf-ic{flex:none;width:18px;height:18px;border-radius:50%;display:inline-grid;place-items:center;font-size:11px;color:var(--c);background:color-mix(in srgb,var(--c) 16%,transparent)}
 .cv .st-run{--c:var(--run)}

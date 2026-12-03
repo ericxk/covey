@@ -507,8 +507,8 @@ def quoted_words(text) -> str:
 
 
 def quote_lines(owner: Asked) -> list:
-    """The lines that quote the owner's words of ``owner``: each message whole, as the butler read it (W0-3), headed 主人原话 or
-    主人随后补充 and its time, what came with his words set apart under MATERIAL_HEAD, MATERIAL_NOTE first when any did (W0-3
+    """The lines that quote the owner's words of ``owner``: each message whole, as the butler read it (W0-3), headed 用户原话 or
+    用户随后补充 and its time, what came with his words set apart under MATERIAL_HEAD, MATERIAL_NOTE first when any did (W0-3
     P1-4); a supplement of attachments only left out (they are in the attachments block)."""
     quoted, parted = [], []
     for index, (words, at) in enumerate(owner.quoted):

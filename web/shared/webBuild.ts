@@ -10,7 +10,7 @@
  */
 export const WEB_BUILD_META = 'covey-web-build';
 export const WEB_BUILD_HEADER = 'X-Covey-Web-Build';
-/** 旧页面发来的话被拦下时写给主人的 */
+/** 旧页面发来的话被拦下时写给用户的 */
 export const STALE_WORDS = '网页已经发了新版本，这一页还是旧的：这句没有发出，刷新页面后再发一次';
 
 const BUILD_RE = /^\d{10,16}$/u;
@@ -37,5 +37,5 @@ export function buildOfHtml(html: string): number {
 /** 这一页比服务端带的旧：两边都认得、服务端的更新。服务端的旧（发版时新旧实例并存一会儿）不算 */
 export const behind = (page: number, served: number): boolean => page > 0 && served > page;
 
-/** 发件时服务端看页面带来的构建时刻（请求头）：比自己带的旧就拦，返回写给主人的原因；不拦是空串 */
+/** 发件时服务端看页面带来的构建时刻（请求头）：比自己带的旧就拦，返回写给用户的原因；不拦是空串 */
 export const staleRefusal = (header: unknown, served: number): string => (behind(buildOf(header), served) ? STALE_WORDS : '');

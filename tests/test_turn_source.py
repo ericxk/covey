@@ -117,7 +117,7 @@ class ProvenanceTest(unittest.TestCase):
         level = lambda *args: turn_source.provenance(*args)["level"]  # noqa: E731
         self.assertEqual(level("owner", "bridge", {"message_id": "om_1"}), turn_source.LEVEL_OWNER)
         self.assertEqual(level("owner", "bridge", {"question": "q_1"}), turn_source.LEVEL_OWNER)
-        self.assertEqual(level("owner", "lead", None), turn_source.LEVEL_AGENT)  # "主人同意了" with nothing to show.
+        self.assertEqual(level("owner", "lead", None), turn_source.LEVEL_AGENT)  # "用户同意了" with nothing to show.
         self.assertEqual(level("owner", "lead", {"topic": "t3"}), turn_source.LEVEL_AGENT)
         self.assertEqual(level("lead", "lead", {"message_id": "om_1"}), turn_source.LEVEL_AGENT)
         made = turn_source.provenance("owner", "lead", {"message_id": "om_1", "extra": "x", "topic": "t3"})
@@ -216,7 +216,7 @@ class NewKindsTest(unittest.TestCase):
         cases = (
             (stamped("relay", "owner", {"message_id": "om_9"}), "owner"),  # The owner's words carried in the hand-on.
             (stamped("relay", "butler", {"message_id": "om_9"}), "agent"),
-            (stamped("relay", "owner", {"topic": "t3"}), "agent"),  # "主人说了" with nothing the Bridge took in.
+            (stamped("relay", "owner", {"topic": "t3"}), "agent"),  # "用户说了" with nothing the Bridge took in.
             (stamped("lead", "lead", {"topic": "t1"}), "agent"),
             (stamped("wake", "bridge"), "agent"),
             (stamped("answer", "owner", {"question": "0123456789abcdef"}), "owner"),

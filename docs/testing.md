@@ -141,7 +141,7 @@ GOLDEN_CARDS=update python3 -B -m unittest discover -s tests -p test_card_golden
 git diff --stat tests/golden/cards.json
 ```
 
-主人拍板的 UI 规则（[UI 规范 · 拍板记录](ui.md#13-拍板记录)）由 `tests/test_ui_rules.py` 读这份金样逐条核对，`MATRIX` 给每条规则按入口（管家、负责人、话题、专项的话题、网页开的话题）列出查哪些样本；重写金样不会让它通过，它不过就是把定好的样子改回去了。改外观之前的样张用 `scripts/ui_samples.py` 做和查（[改外观先选样张](ui.md#12-改外观先选样张)）。
+用户拍板的 UI 规则（[UI 规范 · 拍板记录](ui.md#13-拍板记录)）由 `tests/test_ui_rules.py` 读这份金样逐条核对，`MATRIX` 给每条规则按入口（管家、负责人、话题、专项的话题、网页开的话题）列出查哪些样本；重写金样不会让它通过，它不过就是把定好的样子改回去了。改外观之前的样张用 `scripts/ui_samples.py` 做和查（[改外观先选样张](ui.md#12-改外观先选样张)）。
 
 金样只覆盖这组样本。改到样本没画的分支（新卡片、新状态、新按钮、超预算才走的折叠和截断）时先补样本，并临时改一处文案确认测试会失败。样本只用假的 open_id、群和消息 ID，路径写 `/absolute/...`。
 
@@ -339,7 +339,7 @@ python3 -B scripts/cross_release.py compare /absolute/runs/cross-<提交>   # �
 
 ### 飞书网页端的验收工具
 
-在网页飞书上看卡片、点按钮的验收工具，用主人在代答里登录过的网页端 profile（`<state>/proxy/web`，只由下面的浏览器服务打开，别的工具要用先复制一份）；代答发送本身不经过它。
+在网页飞书上看卡片、点按钮的验收工具，用用户在代答里登录过的网页端 profile（`<state>/proxy/web`，只由下面的浏览器服务打开，别的工具要用先复制一份）；代答发送本身不经过它。
 
 ### 网页端
 
@@ -352,7 +352,7 @@ python3 -B scripts/cross_release.py compare /absolute/runs/cross-<提交>   # �
 - 单实例锁 `service.lock`，本机 socket `web.sock`（0600，目录 0700），日志 `service.log`。连续 `IDLE_SECONDS`（30 分钟，`--idle` 可改）没有命令就退出。
 - 每条命令一行 JSON，回答最后一行 `"done": true`：`ping`（随时立即回）、`stop` 和 `accept_*`；其余命令按到达顺序一条条跑。旧的 `send`、`login`、`status` 一律 `refused`。
 - **停靠**（`park`，`accept_close` 时）：换成新标签页加载会话列表，免得打开的会话把对方消息标成已读；列表 `STUCK_SECONDS` 不出来就 `reset` 再试，还不行停到 `PARK`。`accept_open` 遇到还在加载的停靠页先等（`WARM_SECONDS`）。
-- **验收页面**：`bin/covey_feishu_web.py accept open|post|text|click|fill|scroll|shot|close --home <state>/proxy/web [--title …] [--text …] [--at 名字] [--dy 像素] [--out PNG] [--start PYTHON]`（或 `web_service.accept`），一行 JSON 结果。`click`、`fill` 作用在最后 `NEWEST_ROWS` 行里最新的那张卡，主列表没有时用右侧打开的话题面板。`open`、`post`、`click`、`fill`、`scroll` 先核对会话标题在 `accept_chats()` 里（`COVEY_ACCEPT_CHATS` 逗号分隔的会话标题），不在就拒绝；没设这个变量时一律拒绝。只把专门用来验收的群和测试机器人的私聊写进去：打开会话会把消息标成主人已读。
+- **验收页面**：`bin/covey_feishu_web.py accept open|post|text|click|fill|scroll|shot|close --home <state>/proxy/web [--title …] [--text …] [--at 名字] [--dy 像素] [--out PNG] [--start PYTHON]`（或 `web_service.accept`），一行 JSON 结果。`click`、`fill` 作用在最后 `NEWEST_ROWS` 行里最新的那张卡，主列表没有时用右侧打开的话题面板。`open`、`post`、`click`、`fill`、`scroll` 先核对会话标题在 `accept_chats()` 里（`COVEY_ACCEPT_CHATS` 逗号分隔的会话标题），不在就拒绝；没设这个变量时一律拒绝。只把专门用来验收的群和测试机器人的私聊写进去：打开会话会把消息标成用户已读。
 
 ## 发布记录要求
 

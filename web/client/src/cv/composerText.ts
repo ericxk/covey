@@ -134,7 +134,7 @@ interface EnterKey {
  * - 收着时（sendOnEnter）：Enter 发送；Shift / Ctrl / ⌘ / Alt + Enter 换行。
  * - 放大后、触屏手机上：几种 Enter 都换行，只有发送钮发。
  * 换行都是另起一段（列表里续下一项、空项结束列表、代码块里换行），和以前的 Enter 一样：下一行行首打“- ”“1. ”“# ”照样变样子。
- * 以前 Shift+Enter 是段内的软换行，软换行后面打的“* ”不在段首，不变列表（T761 主人贴图后那条就是这样）。
+ * 以前 Shift+Enter 是段内的软换行，软换行后面打的“* ”不在段首，不变列表（T761 用户贴图后那条就是这样）。
  * 'send' 发送；'break' 换行；null 不是 Enter，或在组字（中文输入法选字时的回车，Safari 上是 keyCode 229），交给编辑器。
  */
 export function enterAction(e: EnterKey, sendOnEnter: boolean): 'send' | 'break' | null {

@@ -84,7 +84,7 @@ export const SegBar: React.FC<{ done: number; total: number; state: SegState; cl
 };
 
 /** 话题页顶上的总览：目标、现在到哪、最新结论、等你的事（拿不到的那行不画）。
- * compact：主人往下滚时收成一行（状态 + 现在到哪），点开再展开 */
+ * compact：用户往下滚时收成一行（状态 + 现在到哪），点开再展开 */
 export const TopicOverview: React.FC<{ topicKey: string; mobile?: boolean; compact?: boolean; onExpand?: () => void }> = ({ topicKey, mobile, compact, onExpand }) => {
   const v: ProgressView = useProgressView(topicKey);
   const { data } = useTurns(topicKey);

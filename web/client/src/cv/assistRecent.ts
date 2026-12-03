@@ -6,7 +6,7 @@ import { ago } from './topicText';
 /** 没调模型的原因（core/assist.py NOT_ASKED）：设置里选了不用、选的用不了、刚失败过、被冷却 */
 const NOT_ASKED: Set<string> = new Set(['none', 'not_allowed', 'no_backend', 'broken', 'cooling', 'refusal_gate', 'not_one_shot', 'unusable', 'not_enabled']);
 
-/** 过一会儿就好、而且有兜底的没成（core/assist.py PASSING）：橙字，写成“超时，按新开处理”，不当成要主人处理的错 */
+/** 过一会儿就好、而且有兜底的没成（core/assist.py PASSING）：橙字，写成“超时，按新开处理”，不当成要用户处理的错 */
 const PASSING: Record<string, string> = { timeout: '超时', rate_limited: '限流', server_fault: '服务临时故障', request_hung: '请求无响应' };
 /** 各功能没成时的兜底（分流按新开一件，整理专项等下一次，自动记记忆本轮跳过） */
 const FALLBACK: Record<string, string> = { track: '按新开处理', tidy: '下次再整理', learn: '本轮跳过' };
@@ -27,7 +27,7 @@ export interface RecentLine {
   why: string;
   /** 耗时 */
   took: string;
-  /** 时间（“3 分钟前”，主人点的加“· 你点的”） */
+  /** 时间（“3 分钟前”，用户点的加“· 你点的”） */
   when: string;
 }
 

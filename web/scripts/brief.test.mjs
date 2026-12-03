@@ -39,7 +39,7 @@ test('五种动作状态：等你 > 在做 > 做完 > 待核对 > 将要做，�
         action('a4', { items: ['c3'], topics: ['k3'] }), // 有话题在跑：在做
         action('a5', { items: ['c4'], topics: ['k3'] }), // 条目的缺口说只差主人（没写 waiting_on）：等你
         action('a6', { items: ['c5'], topics: ['k5'] }), // 条目都满足，可是有话题在跑：在做
-        action('a7', { items: ['c5'], topics: ['k6'] }), // 条目都满足，可是有话题在等主人：等你
+        action('a7', { items: ['c5'], topics: ['k6'] }), // 条目都满足，可是有话题在等用户：等你
       ],
     },
     [topic(1, 'done'), topic(2, 'done'), topic(3, 'running'), topic(4, 'done'), topic(5, 'queued'), topic(6, 'waiting')],
@@ -57,7 +57,7 @@ test('等你的几个来源：话题有题没答、检查点写了在等主人�
   assert.equal(owner([t(1, { progress: { waiting: '要不要换模型？' } })]), 'owner');
   const of = (it) => stateOf(brief({ checklist: [it], actions: [action('a1', { items: [it.id], topics: ['k1'] })] }, [t(1)]), 'a1');
   assert.equal(of(item('c1', { gap: '只差主人操作' })), 'owner'); // 没写过 waiting_on：按缺口文字
-  assert.equal(of(item('c1', { gap: '只差主人操作', waiting_on: '' })), 'check'); // 写过空串：不在主人手上
+  assert.equal(of(item('c1', { gap: '只差主人操作', waiting_on: '' })), 'check'); // 写过空串：不在用户手上
   assert.equal(of(item('c1', { gap: '等 T74 回来', waiting_on: 'owner' })), 'owner'); // 写了 owner：不看文字
   assert.equal(of(item('c1', { gap: '只差主人操作', waiting_on: 'owner', state: 'done' })), 'done'); // 满足了的不算
   assert.equal(G.ownerWaits({ gap: '要主人点头' }), true);

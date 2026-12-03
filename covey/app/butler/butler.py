@@ -389,7 +389,7 @@ class Butler:
             self.tracks.noted("merged", chat, message, ctx=ctx, app=app)
         elif message.startswith("om_"):
             # Joined the turn under way with no task card or reply to say so: the message itself does (THUMBSUP, as a
-            # merged one of 同时做几件事 has; docs/usage.md 主人消息的去向). A failure is a log line.
+            # merged one of 同时做几件事 has; docs/architecture.md 用户消息的去向). A failure is a log line.
             butler_reactions.put(app.messenger, ctx.profile, message, butler_reactions.MERGED, "joined", self.runtime.log)
         return True
 

@@ -13,7 +13,7 @@ export const isOutboxKind = (v: string): v is OutboxKind =>
   (OUTBOX_KINDS as readonly string[]).includes(v);
 
 /** collab（v31）：一次协作（多参与者的往返），见 CollabView。
- * login（自托管，T653）：主人在飞书对一个网页登录请求点了允许或拒绝，key 是请求 id，data 是 `{decision: 'approved' | 'denied', decided_at}`；妙搭模式没有这张表，收到就跳过 */
+ * login（自托管，T653）：用户在飞书对一个网页登录请求点了允许或拒绝，key 是请求 id，data 是 `{decision: 'approved' | 'denied', decided_at}`；妙搭模式没有这张表，收到就跳过 */
 export const SYNC_TYPES = ['project', 'topic', 'turn', 'question', 'settings', 'collab', 'login'] as const;
 export type SyncType = (typeof SYNC_TYPES)[number];
 export const isSyncType = (v: string): v is SyncType =>
@@ -25,10 +25,10 @@ export type MemoryLayer = (typeof MEMORY_LAYERS)[number];
 /** 一条记忆现在还算不算数：active 有效、done 做完、superseded 被替代（带 superseded_by）、void 作废 */
 export const MEMORY_VALID = ['active', 'done', 'superseded', 'void'] as const;
 export type MemoryValid = (typeof MEMORY_VALID)[number];
-/** 来源方（Covey core/turn_source.py 的 PARTIES）；level 只由 Bridge 按真实入口写：owner 是主人原话且出处是 Bridge 收进来的，其余 agent */
+/** 来源方（Covey core/turn_source.py 的 PARTIES）；level 只由 Bridge 按真实入口写：owner 是用户原话且出处是 Bridge 收进来的，其余 agent */
 export type MemoryParty = 'owner' | 'butler' | 'lead' | 'topic' | 'bridge';
 /** 一条记忆的出处：旧数据只有 at（记下的时刻）；v31（Covey app/web/web_collect.py memory_row）知道的另带 message_id（那条消息）
- * 或 question（那道题的记录）和它的 item、index，topic 和它的 topic_number，job，主人的原话 quote */
+ * 或 question（那道题的记录）和它的 item、index，topic 和它的 topic_number，job，用户的原话 quote */
 export interface MemoryOrigin {
   topic_number?: number;
   at?: number | string;
@@ -44,7 +44,7 @@ export interface MemoryOrigin {
 }
 /** 适用范围和条件：Covey 推的是一句话（空串是没写）；也认分开写的几项（范围、什么时候、例外） */
 export type MemoryApplies = string | { scope?: string; when?: string; except?: string; [k: string]: unknown };
-/** 一轮带它的那一段（Covey core/memory.py 的 PARTS）：主人的话在它那一层（rule 长期约定、decision 当前决定），别人记的是 reference 待核对参考；历史记录和风格行没有 */
+/** 一轮带它的那一段（Covey core/memory.py 的 PARTS）：用户的话在它那一层（rule 长期约定、decision 当前决定），别人记的是 reference 待核对参考；历史记录和风格行没有 */
 export type MemoryPart = 'rule' | 'decision' | 'reference';
 export interface MemoryItem {
   id?: string;
@@ -286,7 +286,7 @@ export interface TopicProgress {
   command?: TopicCommand;
   /** v41：检查点里的下一步，≤120 字（专项「简报」里 session 行的“下一步”） */
   next_step?: string;
-  /** v41：检查点 requires_user 时的 question，≤160 字：话题在等主人答什么 */
+  /** v41：检查点 requires_user 时的 question，≤160 字：话题在等用户答什么 */
   waiting?: string;
   /** v58：已请求停止、任务还没停下（记录是 cancel_requested）：网页把“在做”写成“正在停…”；停下后这一轮不再推 progress */
   stopping?: boolean;
@@ -379,7 +379,7 @@ export interface CollabAsk {
   /** 已结束（取消、到期）后才到的答复：只留档，不唤醒 */
   late?: { text: string; at?: number } | null;
 }
-/** 根请求：主人发起这次协作的那句话（消息 id；网页发的是 web-<op_id>），可另带任务键 */
+/** 根请求：用户发起这次协作的那句话（消息 id；网页发的是 web-<op_id>），可另带任务键 */
 export interface CollabRoot {
   message_id?: string;
   job?: string;
@@ -397,9 +397,9 @@ export interface CollabView {
   asks: CollabAsk[];
 }
 
-/** v7：主人那一轮是谁说的（你、专项负责人、管家）；v61：群里的话题里同事说的是 member，名字在 by_name */
+/** v7：用户那一轮是谁说的（你、专项负责人、管家）；v61：群里的话题里同事说的是 member，名字在 by_name */
 export type TurnBy = 'owner' | 'lead' | 'butler' | 'member';
-/** v19：一轮带的一张图。id 是内容哈希，图从 /api/images/:id 取（要登录、只有主人）；sent 主人发的，shown 任务推给主人看的（show_images，带 note）；gone 是网页上已过期 */
+/** v19：一轮带的一张图。id 是内容哈希，图从 /api/images/:id 取（要登录、只有用户）；sent 用户发的，shown 任务推给用户看的（show_images，带 note）；gone 是网页上已过期 */
 export interface TurnImage {
   id: string;
   w?: number;
@@ -423,13 +423,13 @@ export interface TurnView {
   stopping?: boolean;
   /** v31 新增，可选：这一轮属于哪次协作、是汇总方还是协助方 */
   collab?: TurnCollab;
-  /** v31 新增，可选：这一轮主人那句话的消息 id（记忆的“查看原文”按它找） */
+  /** v31 新增，可选：这一轮用户那句话的消息 id（记忆的“查看原文”按它找） */
   message_id?: string;
   /** v27 新增，可选：这一轮用的 Harness、供应商、模型、思考、工作区 */
   ran_with?: TurnRanWith;
   /** v19 新增，可选：这一轮的图 */
   images?: TurnImage[];
-  /** v19：主人对上一条消息的编辑，改后的全文已经放在原消息那一行（display、edited），这一行不再单画 */
+  /** v19：用户对上一条消息的编辑，改后的全文已经放在原消息那一行（display、edited），这一行不再单画 */
   merged?: boolean;
   /** v7 新增，可选：谁说的；via 是把你的原话转来的一方 */
   by?: TurnBy;
@@ -592,14 +592,14 @@ export interface ChecklistItem {
   gap: string;
   state: ChecklistState;
   at: number;
-  /** v41，都可选（旧 Covey 不推）：title 是 ≤24 字的短标题；waiting_on 写过才有，'owner' 是下一步在主人手上、空串是写过“不在主人手上”
+  /** v41，都可选（旧 Covey 不推）：title 是 ≤24 字的短标题；waiting_on 写过才有，'owner' 是下一步在用户手上、空串是写过“不在用户手上”
    * （没有这个键就退回按缺口文字推断）；done_at 是转成 done 的时刻（秒，非 0 才有）；topics 是参与这一条的几个话题（key 或 T 号，
    * 不含 topic 自己时 topic 仍是主要的那个） */
   title?: string;
   waiting_on?: string;
   done_at?: number;
   topics?: string[];
-  /** T971：下一步转到主人手上的时刻（秒，非 0 才有；负责人再改这一条也不变），“已等多久”从它算；旧 Covey 不推时用 at */
+  /** T971：下一步转到用户手上的时刻（秒，非 0 才有；负责人再改这一条也不变），“已等多久”从它算；旧 Covey 不推时用 at */
   waiting_since?: number;
 }
 /** v40：专项记录里的一条进展或决定：kind 是 milestone、finish（里程碑），决定日志里多是 note */
@@ -660,9 +660,9 @@ export interface SnapshotTopic {
   owner_send?: OwnerSendDraft[];
   /** v47 会话体检：管家（kind=butler）和负责人（kind=lead）的会话离压缩或新开还有多远；跑过一轮才有（covey app/web/web_session.py） */
   session?: SessionHealth;
-  /** v59：主人在网页侧栏「置顶」了它（秒，什么时候置顶的；置顶区按它从早到晚排）。只有普通话题（kind=topic）有，没置顶不带 */
+  /** v59：用户在网页侧栏「置顶」了它（秒，什么时候置顶的；置顶区按它从早到晚排）。只有普通话题（kind=topic）有，没置顶不带 */
   pinned_at?: number;
-  /** v60：title 是主人起的名字（网页改名、跟管家说“T12 改名 …”）；没有就是自动的标题（开头那句话或管家起的） */
+  /** v60：title 是用户起的名字（网页改名、跟管家说“T12 改名 …”）；没有就是自动的标题（开头那句话或管家起的） */
   title_custom?: boolean;
   /** v61：群里 @ 机器人开的话题在哪个群（私聊的话题没有）。key 是群 id 的短哈希，分组、筛选用；原始群 id 只在 open_url 里 */
   chat?: TopicChat;
@@ -683,7 +683,7 @@ export interface SnapshotTopic {
 export const HARNESS_ACTIONS = ['steer', 'questions', 'rewind', 'compact', 'fork', 'consult', 'butler', 'lead', 'read_only', 'handoff', 'subagents', 'ask_once', 'images', 'stop_commands', 'policy', 'quota', 'retry_rate_limited', 'retry_server_fault', 'retry_incomplete'] as const;
 export type HarnessAction = (typeof HARNESS_ACTIONS)[number];
 
-/** v61：话题所在的群。space：team 开放群、external 外部群（只服务主人）、personal 个人群；name 不知道时为空串（网页写“群聊”）；
+/** v61：话题所在的群。space：team 开放群、external 外部群（只服务用户）、personal 个人群；name 不知道时为空串（网页写“群聊”）；
  *  open_url 在飞书里打开这个群；left 是机器人已经不在群里 */
 export interface TopicChat {
   key: string;
@@ -693,7 +693,7 @@ export interface TopicChat {
   left?: boolean;
 }
 
-/** v61：群里的话题谁开的：主人自己，或某位同事（name 不知道时为空串，网页写“群成员”） */
+/** v61：群里的话题谁开的：用户自己，或某位同事（name 不知道时为空串，网页写“群成员”） */
 export interface TopicStarter {
   by: 'owner' | 'member';
   name?: string;
@@ -851,7 +851,7 @@ export interface SearchHit {
   /** 标题命中时为 null */
   seq: number | null;
   role: string | null;
-  /** v7：主人那一轮是谁说的 */
+  /** v7：用户那一轮是谁说的 */
   by?: string | null;
   snippet: string;
   at: number;
@@ -1201,7 +1201,7 @@ export interface SettingsAssistRecent {
   ms: number;
   /** 秒 */
   at: number;
-  /** 主人点的（✨ 整理） */
+  /** 用户点的（✨ 整理） */
   manual: boolean;
 }
 export interface SettingsConfigAssist extends SettingsConfigSection {
@@ -1429,7 +1429,7 @@ export interface SayQuote {
   collab?: string;
 }
 /** outbox kind=say 的 payload；有附件时 text 可以为空。
- * v31：to 是点到的参与者（管家、负责人、话题的 key，按点的顺序；网页不从正文里的 @ 或 T 号猜）；integrator 是主人选的汇总方
+ * v31：to 是点到的参与者（管家、负责人、话题的 key，按点的顺序；网页不从正文里的 @ 或 T 号猜）；integrator 是用户选的汇总方
  * （to 里的一位或当前话题，只在和 route 的默认不同时带）；quote 是结构化引用。交给谁、谁汇总由 Covey 按 core/collab.py 的 route 定 */
 export interface SayPayload {
   text: string;
@@ -1690,7 +1690,7 @@ export interface MainMemoryEntry {
   chars: number;
   /** 正文自己的字数（和编辑框里数的一样）；旧版 Covey 不推，页面按 text 数 */
   size?: number;
-  /** 从哪句话学来的：主人的原话（自动学习才有），没有是空串 */
+  /** 从哪句话学来的：用户的原话（自动学习才有），没有是空串 */
   quote?: string;
   /** 在哪个话题写的（T83；晚间候选转正是几个话题），说不清是空串 */
   topic?: string;
@@ -1994,7 +1994,7 @@ export interface ScheduleItem {
   /** v63：条件满足时的检查命令（rule.every 是 check 才有） */
   check?: ScheduleCheck;
   enabled: boolean;
-  /** 不是主人停的原因，主人停的是空串 */
+  /** 不是用户停的原因，用户停的是空串 */
   paused_why: string;
   /** 下一次（秒）；停着是 null */
   next_at: number | null;
@@ -2090,7 +2090,7 @@ export interface MemoryReviewItem {
   type: MemoryReviewType;
   title: string; text: string; quote?: string;
   from?: { topic_key?: string; topic_number?: number };
-  suggest: { kind: MemoryKind; scope: MemoryScope; project_key?: string; grant?: string };  // grant：放行类，涉及要主人点头的哪类事
+  suggest: { kind: MemoryKind; scope: MemoryScope; project_key?: string; grant?: string };  // grant：放行类，涉及要用户点头的哪类事
   conflict_with?: string;
   items?: MemoryEntry[];    // 推断全局：先在原处照做的那一条；迁移项：带过来的那一条；archive（v56）：建议收起的那几条
   created_at: number;
@@ -2100,7 +2100,7 @@ export interface MemoryReviewItem {
   env?: MemoryReviewEnv;
 }
 /** AGENTS.md 建议（v53，Covey core/memory_gate.py local_env）：像本机环境说明（路径、工具装在哪、环境变量、端口）的全局一条，不进记忆，
- *  等主人在工作空间里写进主目录的 AGENTS.md。source：learn 记忆自己长、collect 一轮的检查点、butler 管家的 memory_save、tidy 整理记忆
+ *  等用户在工作空间里写进主目录的 AGENTS.md。source：learn 记忆自己长、collect 一轮的检查点、butler 管家的 memory_save、tidy 整理记忆
  *  （这条本来在全局记忆里，采纳后那条作废）。line 是写进去的那一行（追加在「自己的约定」末尾，接管的主目录追加在文件末尾）；
  *  topic 是出处话题的 T 号。采纳：memory_edit accept 带 to: 'agents' 和 base（看预览时 AGENTS.md 的 sha，home_files.agents.sha），
  *  text 可改；「改记进记忆」：accept 带 to: 'memory'（可带 kind）；不要：reject。全部采纳不含它 */
@@ -2154,7 +2154,7 @@ export const MEMORY_EDIT_ACTIONS_V43 = [
 export const MEMORY_BATCH_ACTIONS = ['add', 'edit', 'void', 'move', 'confirm'] as const;
 /** batch 的一处：add 带 kind（rule、note）、scope 和 project_key/topic_key、text（不带 title，Covey 按正文起）；
  *  edit、void、move、confirm 带 key 和 base（条目 rev，逐条乐观锁）；edit 带 text 和/或 kind（只带 text 时标题跟着重起，来源、谁定的不变）；
- *  move 带去处，可同时带 kind、text；confirm: true 是顺带确认成你定的（只在主人明确这么做时带） */
+ *  move 带去处，可同时带 kind、text；confirm: true 是顺带确认成你定的（只在用户明确这么做时带） */
 export interface MemoryBatchOp {
   action: (typeof MEMORY_BATCH_ACTIONS)[number];
   key?: string; base?: string;
@@ -2285,7 +2285,7 @@ export interface HomeFiles {
 /** v57：有「我的追加」的两种角色 */
 export const RULE_ROLES = ['butler', 'lead'] as const;
 export type RuleRole = (typeof RULE_ROLES)[number];
-/** v57：一个角色的规则。default 是随 Covey 版本的默认规则（只读）；added 是主人追加的（sha 是正文的 sha256，没有追加是空串；
+/** v57：一个角色的规则。default 是随 Covey 版本的默认规则（只读）；added 是用户追加的（sha 是正文的 sha256，没有追加是空串；
  * said 是这一轮实际多带的字数，含标题行，没有是 0；head 是有追加时正文之外多带的字数，页面算草稿字数用）；
  * history 是每次改之前存的一份，最新在前，最多 20 份 */
 export interface RoleRuleBlock {
@@ -2297,7 +2297,7 @@ export interface RoleRuleBlock {
  * memory 是记忆里的规矩；chars 读不到是 null */
 export type RuleLayerKind = 'covey' | 'home' | 'role' | 'mine' | 'memory';
 export interface RuleLayer { key: string; label: string; kind: RuleLayerKind; chars: number | null; note: string }
-/** v57：管家、负责人、话题的一轮各带多少字（约数：不含主人这条消息这类每轮不同的，left_out 写着） */
+/** v57：管家、负责人、话题的一轮各带多少字（约数：不含用户这条消息这类每轮不同的，left_out 写着） */
 export interface RuleTurn { role: RuleRole | 'topic'; label: string; total: number; layers: RuleLayer[]; left_out: string }
 export interface RoleRules { limit: number; butler: RoleRuleBlock; lead: RoleRuleBlock; turns: RuleTurn[] }
 /** v55：一份快照的全文（最多 256 KB，cut 是还有没读的） */

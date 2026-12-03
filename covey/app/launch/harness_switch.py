@@ -5,7 +5,7 @@ Task and question cards offer 🔁 换配置, which opens the switch card (cards
 still moves the topic: ``place``). Confirming a new model, budget, work mode or place
 rebinds the topic under a new binding revision; a new place (an old card's) is another configured workspace or the other
 run mode, a worktree made then from the workspace's current commit (the old one stays); a workspace on a device only for a
-topic already on one (主人 D2Y4T: TO_DEVICE). Pending questions of the old binding are cancelled, and cards of earlier jobs can
+topic already on one (用户 D2Y4T: TO_DEVICE). Pending questions of the old binding are cancelled, and cards of earlier jobs can
 no longer start jobs.
 
 A click from a relay card at the private chat's top level (cards/topic_actions.py RELAY: a 做完了 relay's 换配置, a 停住了
@@ -62,7 +62,7 @@ SELECTS = frozenset({HARNESS, PROVIDER, MODEL, BUDGET, WORK_MODE, WORKSPACE, RUN
 # mark what differs from the topic and 确认更换 is greyed out while nothing does (a budget alone left it grey).
 RECORDED = frozenset({BUDGET, WORK_MODE, WORKSPACE, RUN_MODE})
 KINDS = frozenset({OPEN, CONFIRM, CANCEL, PAGE} | SELECTS)
-# An older card's workspace on a device for a topic here (主人 D2Y4T): refused, as the page's 换配置 refuses it (app/web/web_switch.py).
+# An older card's workspace on a device for a topic here (用户 D2Y4T): refused, as the page's 换配置 refuses it (app/web/web_switch.py).
 TO_DEVICE = "换配置不能把话题换到设备上：执行设备入口已下线，话题配置没有改变；要用别的设备，在话题里用 covey device"
 REBUILD_FAILED = "选项没有刷新成功，卡片上的选项可能还是之前的。请重新选一次，再点确认更换。"
 NO_OTHER_HARNESS = "现在没有别的 Harness 能接着做（没启用、刚报过限流或额度用完）；可以稍后再试，或点「换个模型」。"
@@ -456,7 +456,7 @@ class HarnessSwitch(CardActionQueue):
                     place = self.place(target, record)
                 if isinstance(place, dict) and devices.is_device_value(place.get("workdir") or ""):
                     if not devices.is_device_value(str(topic.get("workdir") or "")):
-                        # An older card's workspace on a device (主人 D2Y4T): only a topic already on one moves there.
+                        # An older card's workspace on a device (用户 D2Y4T): only a topic already on one moves there.
                         raise ValueError(TO_DEVICE)
                     alias = place["workdir"].split(":", 1)[0]
                     if not self.topics.runtime.access.allows_device(chat, alias):

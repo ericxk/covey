@@ -2,9 +2,9 @@
 --
 -- 谁能看：
 --   service_role（应用服务端：Covey 经开放接口推数据、取发件箱，网页 /api 背后的系统账号）全权；
---   登录用户只认主人：app.user_id 等于主人的妙搭用户 ID（<OWNER_UID>，部署时由 deploy.py 用
---   lark-cli apps +user-id-convert 换出来填进去）。只有 outbox（网页发出去的话）和附件两张表主人能写，
---   其余主人只能读；不给 anon，不给别的登录用户。
+--   登录的人只认用户本人：app.user_id 等于用户的妙搭用户 ID（<OWNER_UID>，部署时由 deploy.py 用
+--   lark-cli apps +user-id-convert 换出来填进去）。只有 outbox（网页发出去的话）和附件两张表用户能写，
+--   其余的表用户本人只能读；不给 anon，也不给别的登录账号。
 -- 平台约定：每张表带四个审计列（_created_at、_created_by、_updated_at、_updated_by）；表名不带 schema 前缀；
 --   +db-execute 只在第一句是 BEGIN 时把整段当一个事务，所以 deploy.py 执行前会去掉整行注释，并检查首句是 BEGIN、末句是 COMMIT。
 -- 重复执行安全：表和索引用 IF NOT EXISTS，策略先 DROP POLICY IF EXISTS 再建。

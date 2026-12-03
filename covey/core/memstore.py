@@ -82,7 +82,7 @@ VOID_DAYS = 30  # A void decision's events go from decisions.jsonl after this (c
 _SNAP = ("title", "text", "why", "kind", "said", "status", "superseded_by", "repos")
 _ID = re.compile(r"^[0-9A-Za-z][0-9A-Za-z_\-]{0,80}$")
 _SENTENCE = re.compile(r"[。！？?；\n]")  # Not the half-width ! and ; (``!248``, ``a; b``: inside a sentence).
-TITLE_MIN = 8  # A first sentence shorter than this (主人定（11-23）) takes the next one too.
+TITLE_MIN = 8  # A first sentence shorter than this (用户定（11-23）) takes the next one too.
 
 
 @dataclass(frozen=True)

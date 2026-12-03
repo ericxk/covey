@@ -227,7 +227,7 @@ function topicExtras(r: SnapTopicRow): Partial<SnapshotTopic> {
   if (r.tone) out.tone = r.tone;
   if (typeof r.board === 'string') out.board = r.board;
   if (r.joined_at !== null && r.joined_at !== undefined && Number(r.joined_at) > 0) out.joined_at = Number(r.joined_at);
-  // v60 改名：title 是主人起的名字
+  // v60 改名：title 是用户起的名字
   if ((r.kind === 'topic' || !r.kind) && r.title_custom === true) out.title_custom = true;
   // v59 置顶：只有普通话题有
   if ((r.kind === 'topic' || !r.kind) && r.pinned_at !== null && r.pinned_at !== undefined && Number(r.pinned_at) > 0) out.pinned_at = Number(r.pinned_at);
@@ -281,7 +281,7 @@ function turnExtras(d: Record<string, unknown>): Partial<TurnView> {
   return out;
 }
 
-/** 一轮属于哪次协作（v31）：属于哪次协作（collab）、主人那句话的消息 id（记忆的“查看原文”按它找） */
+/** 一轮属于哪次协作（v31）：属于哪次协作（collab）、用户那句话的消息 id（记忆的“查看原文”按它找） */
 function turnCollab(d: Record<string, unknown>): Partial<TurnView> {
   const out: Partial<TurnView> = {};
   const collab = turnCollabOf(d.collab);

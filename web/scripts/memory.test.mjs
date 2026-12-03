@@ -18,7 +18,7 @@ test('三层：长期约定分已确认的规则和待核对参考（只认 leve
   const list = [
     m('r1', { layer: 'rule', level: 'owner', asserted_by: 'owner', recorded_by: 'bridge', at: 300 }),
     m('r2', { layer: 'rule', level: 'agent', asserted_by: 'lead', recorded_by: 'lead', at: 200 }),
-    // 模型说“主人同意了”也换不来 owner：level 是 agent 就是待核对
+    // 模型说“用户同意了”也换不来 owner：level 是 agent 就是待核对
     m('r3', { layer: 'rule', level: 'agent', asserted_by: 'owner', recorded_by: 'lead', at: 250 }),
     m('d1', { layer: 'decision', level: 'owner', at: 150 }),
     m('d2', { layer: 'decision', level: 'owner', valid: 'superseded', superseded_by: 'd1', at: 120 }),

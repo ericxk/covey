@@ -36,7 +36,7 @@ const Row: React.FC<{ row: HealthRow }> = ({ row }) => (
 );
 
 /**
- * 会话体检（数据约定 v47，主人在三版样张里选的 A）：管家页和专项「对话」头部一颗胶囊，圆环加用了多少；
+ * 会话体检（数据约定 v47，用户在三版样张里选的 A）：管家页和专项「对话」头部一颗胶囊，圆环加用了多少；
  * 点开一行一项：上下文、压缩、会话、下一轮。Covey 没推 session（旧版本、还没跑过一轮）时不画。
  */
 export const SessionChip: React.FC<{ topic: SnapshotTopic | undefined }> = ({ topic }) => {

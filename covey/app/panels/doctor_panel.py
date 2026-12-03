@@ -83,7 +83,7 @@ def summarize(report, key, now) -> dict:
                                **({'check': {key: check.get(key) for key in CHECK_FIELDS}} if check else {}),
                                **({'auto': {key: auto.get(key) for key in AUTO_FIELDS if key in auto}} if auto else {})}
         ledger = mine.get('owner_ledger') if isinstance(mine.get('owner_ledger'), dict) else None
-        if ledger:  # 等主人的账 and its 补发 (service/doctor.py ledger_row), plain values only.
+        if ledger:  # 等用户的账 and its 补发 (service/doctor.py ledger_row), plain values only.
             data['owner_ledger'] = {'checked_at': ledger.get('checked_at'), 'counts': dict(ledger.get('counts') or {}),
                                     'missing': len(ledger.get('missing') or ()), 'tries': int(ledger.get('tries') or 0),
                                     'ok': int(ledger.get('ok') or 0), 'failed': int(ledger.get('failed') or 0)}

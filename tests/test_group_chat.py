@@ -178,7 +178,7 @@ class GroupMessageTests(GroupFixture, UnifiedCase):
                'sender': {'sender_type': 'app', 'id': 'cli_app'}}
         text = render_replied_message_context({'parent_id': 'p'}, {'data': {'items': [bot]}},
                                               media_dir=Path(self.tmp.name), owner_id='owner')
-        self.assertIn('发送者 机器人 (cli_app)', text)  # Not "非主人": it is the bot's own message.
+        self.assertIn('发送者 机器人 (cli_app)', text)  # Not "非用户本人": it is the bot's own message.
 
     def test_an_external_group_stays_the_owners(self):
         self.chat = {'external': True}

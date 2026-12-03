@@ -1,6 +1,6 @@
 """The background moves no business time (T1155, T1205): a job record's ``updated_at`` is what the web page's 30-day window and
 its order, the 看板's 3-day read and 手上的事 take for the job's last move, a project record's for the project's (the page's
-「HH:MM 停住」, 等主人的账, the digests). The daily maintenance, the start's migrations and repairs, the Bridge's card bookkeeping
+「HH:MM 停住」, 等用户的账, the digests). The daily maintenance, the start's migrations and repairs, the Bridge's card bookkeeping
 and the closers of what nobody acts on write records without stamping it (core/jobs.py housekeep_job_record, core/projects.py
 update's ``stamp``): compressing a month-old checkpoint once stamped 923 jobs and put 84 old topics back on the page; every
 restart stamped the jobs whose question card never showed; the project card's 用时, redrawn each minute, stamped every project

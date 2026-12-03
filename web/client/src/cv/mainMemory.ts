@@ -117,7 +117,7 @@ export function whenWords(at: number, now: number = Date.now() / 1000): string {
   return `${d.getFullYear()}/${d.getMonth() + 1}/${d.getDate()}`;
 }
 
-/** 页面级回执：办好的操作回给主人的一句话，条目可能已经从列表里消失，所以挂在列表上方 */
+/** 页面级回执：办好的操作回给用户的一句话，条目可能已经从列表里消失，所以挂在列表上方 */
 export interface Notice {
   id: number;
   message: string;

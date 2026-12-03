@@ -782,7 +782,7 @@ def shared_rules(environ=None) -> tuple[str, ...]:
     return BUTLER_RULES + SHARED_RULES[2:]
 
 
-# "进度主人看 Pin" is said only where there is a Pin to look at: 手上的事 (COVEY_PINNED_OVERVIEW=1, app/panels/overview.py),
+# "进度用户看 Pin" is said only where there is a Pin to look at: 手上的事 (COVEY_PINNED_OVERVIEW=1, app/panels/overview.py),
 # which a new install does not switch on (``area_rule``).
 PIN_WORDS = "进度用户看 Pin。"
 PINNED_OVERVIEW_ENV = "COVEY_PINNED_OVERVIEW"  # app/panels/overview.py ENV: that module imports the app, this one must not.
@@ -796,7 +796,7 @@ assert PIN_WORDS in AREA_RULE
 
 
 def area_rule(environ=None) -> str:
-    """AREA_RULE, without its "进度主人看 Pin" when 手上的事 is not pinned (COVEY_PINNED_OVERVIEW off; read on every
+    """AREA_RULE, without its "进度用户看 Pin" when 手上的事 is not pinned (COVEY_PINNED_OVERVIEW off; read on every
     call): an owner without the Pin was sent to look at one."""
     pinned = env_flag(PINNED_OVERVIEW_ENV, True, environ)
     return AREA_RULE if pinned else AREA_RULE.replace(PIN_WORDS, "")

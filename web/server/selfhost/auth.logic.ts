@@ -158,7 +158,7 @@ export function isSecureRequest(req: { secure?: boolean; coveyPublic?: boolean }
   return Boolean(req.secure || req.coveyPublic);
 }
 
-/** 存库和给主人看的来源 IP：去掉 IPv4 映射前缀（::ffff:127.0.0.1 → 127.0.0.1），最长 64 字 */
+/** 存库和给用户看的来源 IP：去掉 IPv4 映射前缀（::ffff:127.0.0.1 → 127.0.0.1），最长 64 字 */
 export function plainIp(addr: string | undefined): string {
   return String(addr ?? '').replace(/^::ffff:(?=\d+\.\d+\.\d+\.\d+$)/iu, '').slice(0, 64);
 }

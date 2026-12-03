@@ -304,7 +304,7 @@ test('同一件事在页面上有几处按钮（停住的一轮、右栏总览�
 });
 
 test('交过的题等新状态时，题面照话题的发件行锁住：刷新、换页面回来、另一个窗口都不让再点一次（T837）', () => {
-  // 11-26 T732：回答 18:17 交给了任务，网页 3 分半后才收到新状态；页面重开后题又能点，主人点了“不处理”，回“这题你已经答过了”
+  // 11-26 T732：回答 18:17 交给了任务，网页 3 分半后才收到新状态；页面重开后题又能点，用户点了“不处理”，回“这题你已经答过了”
   const op = (seq, payload, state) => ({ seq, op_id: `op-${seq}`, kind: 'answer', topic_key: 't', project_key: null, payload, state, message: '', created_at: '' });
   const ans = op(257, { token: 'tk', answers: { q1: '你自己点呗' }, note: '' }, 'done');
   assert.equal(K.priorAnswer([ans], 'tk'), ans);

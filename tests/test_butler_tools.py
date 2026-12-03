@@ -469,7 +469,7 @@ class HandlerTest(unittest.TestCase):
         self.assertEqual(lines, ["bridge（默认） · /w/bridge · 用途：Bridge 仓库 · 最近：T1 修首页", "misc · /w/misc"])
 
     def test_workspaces_list_says_a_workspace_on_a_device_opens_no_topic(self):
-        # COVEY_DEVICES=1: what topic_start refuses (主人 D2Y4T, app/butler/butler_topics.py device_refusal), said up front.
+        # COVEY_DEVICES=1: what topic_start refuses (用户 D2Y4T, app/butler/butler_topics.py device_refusal), said up front.
         (self.state / "devices.json").write_text(json.dumps({"schema": 1, "control_dir": "/dev/shm/covey-ssh-tools", "devices": {
             "gpu1": {"title": "GPU 1", "ssh": {"host": "gpu1.example"}, "harnesses": ["claude", "agy"]},
             "team1": {"ssh": {"host": "team1.example"}, "spaces": ["team"]}}}))

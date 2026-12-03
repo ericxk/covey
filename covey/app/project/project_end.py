@@ -11,7 +11,7 @@ owner often decides elsewhere (his private chat, the page, a document): nothing 
 reader (app/panels/owner_ledger.py) kept it for days after the project was over (T1043).
 
 ``sweep``: the same for an ended project that still has some (asked under a release before this one, or a Bridge stopped
-between the two steps), from the 等主人的账's 对账 (app/panels/owner_ledger.py Reconcile, its first look 90 s after a start). Nothing is
+between the two steps), from the 等用户的账's 对账 (app/panels/owner_ledger.py Reconcile, its first look 90 s after a start). Nothing is
 read or changed with COVEY_PROJECTS off. Only the Bridge calls these: they redraw cards of other tasks (AGENTS rule 8)."""
 from __future__ import annotations
 

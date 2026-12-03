@@ -1,4 +1,4 @@
-"""主人消息的去向 (docs/architecture.md 主人消息的去向): where each message the owner sent went, as one read.
+"""用户消息的去向 (docs/architecture.md 用户消息的去向): where each message the owner sent went, as one read.
 
 A message that becomes a turn is found by its id in the job records (the job key is the message id); one that went into
 a running task is found by its job record's ``merged_into_job_id`` or its supplement's delivery record. What no such record

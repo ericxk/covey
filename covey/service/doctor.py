@@ -139,7 +139,7 @@ def devices_row(state_dir):
 
 
 def ledger_row(state_dir):
-    """等主人的账 as the Bridge's last 对账 left it (core/owner_ledger.py summary: its counts, the cards missing from the chat,
+    """等用户的账 as the Bridge's last 对账 left it (core/owner_ledger.py summary: its counts, the cards missing from the chat,
     the tries at sending them again and how many went out); None before any 对账, so the report is the same as before.
     Read only, never makes the service degraded."""
     from covey.core import owner_ledger
@@ -441,7 +441,7 @@ def diagnose(root, *, check_events=True, probe=False):
         if (found := web_selfhost_row(manifest)) is not None:
             row['web_selfhost'] = found  # Like devices: said, never makes the service degraded.
         if (found := ledger_row(manifest['state_dir'])) is not None:
-            row['owner_ledger'] = found  # 等主人的账 and its 补发: said, never makes the service degraded.
+            row['owner_ledger'] = found  # 等用户的账 and its 补发: said, never makes the service degraded.
         if (found := agy_row(manifest)) is not None:
             row['agy_accounts'] = found  # Antigravity 多账号: said, never makes the service degraded.
         if (found := upgrade_row(manifest, root)) is not None:

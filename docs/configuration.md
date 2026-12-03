@@ -21,7 +21,7 @@
 | [记忆自己长](#记忆) | `COVEY_MEMORY_LEARN`（要 `COVEY_MEMORY` 开着） | 你自己的一轮里说了“以后、别再、记住”这类话，一轮结束后 Bridge 用辅助模型读一遍你的话，长期要求记下（答案卡上一行“记下了”带“不对”；处处适用的先在当地生效、同时进待审核问管不管全局，涉及部署、删除这类事的采纳前不生效）；每轮的记忆块末尾多一行查记忆的命令 | `COVEY_MEMORY_LEARN=0`（`COVEY_MEMORY=0` 时也跟着关） |
 | [知识条目](#知识条目与历史搜索) | `COVEY_KNOWLEDGE` | 管家“记一下”的规则和查以前做过的事的顺序；`COVEY_MEMORY=0` 时话题自己读写知识条目；汇总多“新记的知识”一节 | `COVEY_KNOWLEDGE=0` |
 | [专项的进阶](projects.md#使用者概览) | `COVEY_PROJECT_AUTOWAKE`、`COVEY_PROJECT_ASK`、`COVEY_PROJECT_MEMORY`、`COVEY_PROJECT_TRIAGE`（都要专项开着） | 依次是：话题一轮结束就叫醒负责人（负责人多跑几轮，多花些 token）；专项停住时发卡问你继续、收尾还是停；专项有自己的记忆和资料库；话题的选择题先给负责人分流 | 各设成 `0` |
-| [等你的事补卡](architecture.md#等主人的账) | `COVEY_LEDGER_RECONCILE`（默认每 300 秒） | 要你回答的问题卡没发出去时，几分钟内自动补发到它的话题（最多 3 次）；补发了几次、发出几次见设置卡「诊断」和 `bin/covey_ledger.py` | `COVEY_LEDGER_RECONCILE=0`（只记账不补发也不起线程） |
+| [等你的事补卡](architecture.md#等用户的账) | `COVEY_LEDGER_RECONCILE`（默认每 300 秒） | 要你回答的问题卡没发出去时，几分钟内自动补发到它的话题（最多 3 次）；补发了几次、发出几次见设置卡「诊断」和 `bin/covey_ledger.py` | `COVEY_LEDGER_RECONCILE=0`（只记账不补发也不起线程） |
 | [早晚汇总](#早晚汇总) | `COVEY_DIGEST_TIMES`（不设是 `09:30,21:30`，按 Asia/Shanghai） | 到点在私聊发汇总卡；菜单「看板」随时点开看现在等你、停住、在做的事；整理专项的定时、晚间的记忆整理也按这两个时间 | `COVEY_DIGEST_TIMES=off`（也认 `0`、`no`、`none`、`false`；菜单「看板」照旧在） |
 | [手上的事与话题看板](#手上的事与话题看板) | `COVEY_PINNED_OVERVIEW`、`COVEY_PINNED_TOPICS`（话题自动 Pin 要「手上的事」也开着） | 私聊置顶一张「手上的事」；话题自动把等你、在做、有结果的话题 Pin 上。要应用有置顶权限和“消息已读”事件，缺了「飞书应用待补」卡会提示 | 各设成 `0` |
 | [同时做几件事](butler.md#同时做几件事) | `COVEY_BUTLER_TRACKS` | 管家在做一件事时，你的下一句可以并进去或另起一件，不用等 | `COVEY_BUTLER_TRACKS=0` |
@@ -45,9 +45,9 @@
 | [账号与额度](quota.md) | `COVEY_QUOTA`（默认开） | 扩展给了额度来源、数据根有 `quota-sources.json` 或配了两个以上 agy 号时，Bridge 每分钟看一次额度来源，快照存在状态目录 `quota/`；号池用完时失败卡写清几点恢复，6 小时内到点自动接着做 | `COVEY_QUOTA=0`（不读额度来源、不问网关，失败卡照旧） |
 | [别人私聊时回一句](usage.md#基本概念) | `COVEY_STRANGER_REPLY`（默认开） | 让同事私聊你的机器人：他收到“这是你的个人助手，只处理你的消息”，同一个人每天最多一次；设了 `COVEY_INVITE_URL` 时后面带上安装说明的链接 | `COVEY_STRANGER_REPLY=0`（照旧不回） |
 | [群里被 @ 时带上前面的聊天](reference.md#群聊) | `COVEY_GROUP_CONTEXT`（默认开） | 群里 @ 机器人开新话题时，这条消息之前的几条群聊（话题串里的、或群里最近的）一并交给模型；群里最近的要应用有 `im:message.group_msg`，没有时只记一行日志、不带 | `COVEY_GROUP_CONTEXT=0`（和以前一样只有这一条和被回复的那条） |
-| [机器人停了告诉你](operations.md#机器人停了会告诉主人) | `COVEY_DOWN_NOTICE`（默认开） | Manager 连续 3 次拉不起机器人、启动出错持续 2 分钟，或机器人 10 分钟收不到飞书消息时，私聊里收到一条“⚠️ 机器人没起来…”，好了再收到一条“✅ 机器人恢复了” | `COVEY_DOWN_NOTICE=0` |
+| [机器人停了告诉你](operations.md#机器人停了会告诉用户) | `COVEY_DOWN_NOTICE`（默认开） | Manager 连续 3 次拉不起机器人、启动出错持续 2 分钟，或机器人 10 分钟收不到飞书消息时，私聊里收到一条“⚠️ 机器人没起来…”，好了再收到一条“✅ 机器人恢复了” | `COVEY_DOWN_NOTICE=0` |
 | 菜单「看板」 | 没有开关 | 机器人菜单里一直有「看板」，应用里还没有这一项时「飞书应用待补」卡会补上（见[看板](usage.md#看板)） | 不能关 |
-| [代发](proxy.md#代发) | `COVEY_OWNER_SEND`（默认开） | 只在有代答发送器时才有：话题能起草“以主人身份发出”的消息，主人在卡上确认后发 | `COVEY_OWNER_SEND=0` |
+| [代发](proxy.md#代发) | `COVEY_OWNER_SEND`（默认开） | 只在有代答发送器时才有：话题能起草“以用户身份发出”的消息，用户在卡上确认后发 | `COVEY_OWNER_SEND=0` |
 | [代答发前检查](proxy.md#发前闸门)（只记） | `COVEY_PROXY_REPLY_CHECK`（默认 `count`） | 只在有代答发送器时才有：回复里有本机路径、内部编号、像密钥的字符串、没填的占位符时，`bridge.log` 有 `proxy reply check`，`<state>/proxy/reply-checks.json` 计数；回复照常发。设 `hold` 才拦 | `COVEY_PROXY_REPLY_CHECK=off` |
 
 ### 推荐打开
@@ -63,7 +63,7 @@
 
 | 功能 | 要准备什么 | 开关 |
 | --- | --- | --- |
-| [代答](#代答) | 带发送器的扩展（核心没有发送器）、主人本人登录的 lark-cli profile | `COVEY_PROXY_PROFILE`，见[代答 · 前置条件与怎么开](proxy.md#前置条件与怎么开) |
+| [代答](#代答) | 带发送器的扩展（核心没有发送器）、用户本人登录的 lark-cli profile | `COVEY_PROXY_PROFILE`，见[代答 · 前置条件与怎么开](proxy.md#前置条件与怎么开) |
 | [网页工作台](web.md) | 自托管：Node 22 以上和 npm，装的时候加 `./install --web`（[安装 · 网页工作台](install.md#网页工作台可选)）；或一个配套的网页应用和它的开放接口密钥 | `COVEY_WEB=1`、`COVEY_WEB_CONFIG`；自托管再加 `COVEY_WEB_SELFHOST=1`、`COVEY_WEB_SELFHOST_DIR`、`COVEY_WEB_SELFHOST_PORT`，公网直连再加 `COVEY_WEB_SELFHOST_PUBLIC`、`COVEY_WEB_SELFHOST_PUBLIC_PORT`、`COVEY_WEB_SELFHOST_BIND` |
 | [多设备](#多设备开发中默认关)（开发中） | 能 ssh 过去的其他机器、`devices.json` | `COVEY_DEVICES=1` |
 | [节点与机器状况](#节点与机器状况默认关) | 一个设备能连进来的监听地址 | `COVEY_NODE_LISTEN` |
@@ -75,7 +75,7 @@
 | [定时自动升级](deploy.md#定时自动升级) | 有 `upgrade.json`（机器人的状态目录里，或数据根里；扩展的 `./install`、核心在 git 检出里的 `./install` 装好或升级好后写） | `COVEY_AUTO_UPGRADE=05:00`（每天几点，按 Asia/Shanghai） |
 | [升级时顺带更新 lark-cli](deploy.md#lark-cli-跟着升级) | 服务用的 `lark-cli` 是 npm 全局装的（`PATH` 找到的第一个在 `npm root -g` 下）；没开时 lark-cli 由你自己升级（网页发布要的新版本除外：网页那步自动更新） | `COVEY_LARK_CLI_UPDATE=1` |
 | [话题优先](projects.md#话题优先)（开发中） | 想让话题自己闭环、负责人只在几条线互相咬合时才开；先在一个部署上试 | `COVEY_TOPIC_FIRST=1` |
-| [条件回看](usage.md#条件回看)和[周期任务的条件满足时](usage.md#周期任务)（开发中） | 话题等的事、或要“一发生就做”的事能用一条命令判断（训练跑完或挂了、权限生效、文件出现、CI 变色）；检查命令由模型或你写、Bridge 没人看着地按间隔跑，话题的只在主人私聊里的本机话题生效 | `COVEY_REVISIT_CHECKS=1` |
+| [条件回看](usage.md#条件回看)和[周期任务的条件满足时](usage.md#周期任务)（开发中） | 话题等的事、或要“一发生就做”的事能用一条命令判断（训练跑完或挂了、权限生效、文件出现、CI 变色）；检查命令由模型或你写、Bridge 没人看着地按间隔跑，话题的只在用户私聊里的本机话题生效 | `COVEY_REVISIT_CHECKS=1` |
 | [仓库出口检查](#仓库出口检查默认关)（校准中） | 话题会往别的业务仓库写文档和提交；先开着看一段时间的命中日志有没有误报 | `COVEY_REPO_CHECK=1` |
 
 ### 演示套餐
@@ -121,7 +121,7 @@
 | `harnesses.json`（`--harness-config`） | 其余 Harness 的参数和模型顺序 | 改文件后重启（`restart` 或重新注册） |
 | `devices.json`（`$COVEY_DATA_HOME/devices.json`，或 `COVEY_DEVICES_FILE` 指的文件） | 多设备（开发中，默认关）：每台设备怎么 ssh、能跑哪些 Harness、给任务的环境和谁能用；`COVEY_DEVICES=1` 才读 | 改文件后重启 |
 | 服务清单里的环境变量 | 可选功能的开关、Harness 的环境（`PATH`、`CODEX_HOME`、代理等） | `covey_service.py set`（[改开关三步](#改开关三步)），或在终端里设好后重新注册，见下文 |
-| 状态目录里的设置文件 | 主人在飞书里改的设置：工作区列表、管家和新话题的配置、代答等 | 在飞书的设置卡上改，实时生效 |
+| 状态目录里的设置文件 | 用户在飞书里改的设置：工作区列表、管家和新话题的配置、代答等 | 在飞书的设置卡上改，实时生效 |
 
 服务清单不保存 App Secret、访问令牌和 Harness 凭据。它们留在 lark-cli 和各 CLI 自己的配置里。
 
@@ -146,23 +146,23 @@
 
 ## 空间（`spaces`）
 
-私聊和每个绑定的群都是一个“空间”（`core/spaces.py`）：**个人空间**只有主人（和主人的其他账号），私聊是默认的个人空间；**团队空间**是已激活的群，同事 @ 机器人开话题；**代答空间**是代答用的群。`harnesses.json` 的 `spaces` 段设置这些，没有这一段时行为和没有空间概念之前完全一样。
+私聊和每个绑定的群都是一个“空间”（`core/spaces.py`）：**个人空间**只有用户（和用户的其他账号），私聊是默认的个人空间；**团队空间**是已激活的群，同事 @ 机器人开话题；**代答空间**是代答用的群。`harnesses.json` 的 `spaces` 段设置这些，没有这一段时行为和没有空间概念之前完全一样。
 
 ```json
 {"spaces": {
-  "owner_accounts": ["ou_<主人的另一个账号>"],
+  "owner_accounts": ["ou_<用户的另一个账号>"],
   "notify_space": "oc_<通知发到的群或私聊>",
   "allow_team_spaces": false,
-  "personal_groups": ["oc_<主人自己的项目群>"]
+  "personal_groups": ["oc_<用户自己的项目群>"]
 }}
 ```
 
 | 字段 | 默认 | 作用 |
 | --- | --- | --- |
-| `owner_accounts` | `[]` | 主人在这个应用里的其他 open_id；每个都按主人处理（消息、点击、菜单、已读）。记录里仍只有一个 `owner_open_id`；只有主人本人的私聊算“主人私聊”，另一个账号的私聊按普通私聊处理 |
-| `notify_space` | `""`（主人私聊） | Bridge 自己发的通知去哪个 chat：早晚汇总、手上的事和话题看板、已读事件对应的聊天、没有任务可回的内存看门狗告警、应用待补卡、代答登录提示（扩展）。设了以后，它们对应的话题也按这个 chat 算 |
-| `allow_team_spaces` | `true` | `false`：没有群对群成员开放，群里只服务主人。`true` 时主人在群里 @ 过、或群成员 @ 时群成员里有主人，群就对群成员开放（见[在群里用](usage.md#在群里用)） |
-| `personal_groups` | `[]` | chat_id 列表：这些群是主人的个人空间，只服务主人（含 `owner_accounts`），不会被激活。个人群和私聊一样有自己的管家、置顶菜单卡（用量、看板、设置）、手上的事、话题看板和早晚汇总；主人在群里不用 @ 机器人（要应用有 `im:message.group_msg` 权限，没有时仍要 @） |
+| `owner_accounts` | `[]` | 用户在这个应用里的其他 open_id；每个都按用户处理（消息、点击、菜单、已读）。记录里仍只有一个 `owner_open_id`；只有用户本人的私聊算“用户私聊”，另一个账号的私聊按普通私聊处理 |
+| `notify_space` | `""`（用户私聊） | Bridge 自己发的通知去哪个 chat：早晚汇总、手上的事和话题看板、已读事件对应的聊天、没有任务可回的内存看门狗告警、应用待补卡、代答登录提示（扩展）。设了以后，它们对应的话题也按这个 chat 算 |
+| `allow_team_spaces` | `true` | `false`：没有群对群成员开放，群里只服务用户。`true` 时用户在群里 @ 过、或群成员 @ 时群成员里有用户，群就对群成员开放（见[在群里用](usage.md#在群里用)） |
+| `personal_groups` | `[]` | chat_id 列表：这些群是用户的个人空间，只服务用户（含 `owner_accounts`），不会被激活。个人群和私聊一样有自己的管家、置顶菜单卡（用量、看板、设置）、手上的事、话题看板和早晚汇总；用户在群里不用 @ 机器人（要应用有 `im:message.group_msg` 权限，没有时仍要 @） |
 
 - `owner_accounts` 里的账号私聊机器人时也走管家，点机器人菜单回在它自己的私聊里。
 - `notify_space` 是个人群时，它的看板就是默认那一份。
@@ -198,14 +198,14 @@
 | [手上的事与话题看板](#手上的事与话题看板)（默认开） | `COVEY_PINNED_OVERVIEW=0`、`COVEY_PINNED_TOPICS=0` 关 | `overview` 后台线程；Pin 话题时多一个已读事件消费者 |
 | [早晚汇总](#早晚汇总)（默认开） | `COVEY_DIGEST_TIMES`；`off` 关 | `digest` 后台线程；菜单「看板」不管它开不开都有 |
 | [知识条目与历史搜索](#知识条目与历史搜索) | `COVEY_KNOWLEDGE`（默认开，`0` 关）；`COVEY_HISTORY_CMD=/absolute/path/to/搜索命令` | 设了 `COVEY_HISTORY_CMD` 时管家多 `history_search` 工具、规则多一行查历史的命令；旧会话调旧名 `knowledge_*` 工具照常执行 |
-| [记忆](#记忆)（默认开） | `COVEY_MEMORY=0` 关 | 每轮规则里多一块“记忆”；一轮结束后记下主人的长期要求，答案卡底部露一行和“不对”按钮；设置卡多「记忆」标签；`memory-tidy` 后台线程每天整理一次资料和决定 |
-| [记忆自己长](#记忆)（默认开） | `COVEY_MEMORY_LEARN=0` 关（要 `COVEY_MEMORY` 开着，`COVEY_MEMORY=0` 时也关） | 主人的一轮结束、原话里有触发词时起一个短线程（`memory-learn`，一次一轮）用小模型读他的话；没有触发词的那一轮把像纠偏的至多 2 行记进 `memory/heard.json`；整理记忆的线程每周顺带问两次辅助模型（每周一次）；每轮的记忆块多一行查记忆的命令 |
+| [记忆](#记忆)（默认开） | `COVEY_MEMORY=0` 关 | 每轮规则里多一块“记忆”；一轮结束后记下用户的长期要求，答案卡底部露一行和“不对”按钮；设置卡多「记忆」标签；`memory-tidy` 后台线程每天整理一次资料和决定 |
+| [记忆自己长](#记忆)（默认开） | `COVEY_MEMORY_LEARN=0` 关（要 `COVEY_MEMORY` 开着，`COVEY_MEMORY=0` 时也关） | 用户的一轮结束、原话里有触发词时起一个短线程（`memory-learn`，一次一轮）用小模型读他的话；没有触发词的那一轮把像纠偏的至多 2 行记进 `memory/heard.json`；整理记忆的线程每周顺带问两次辅助模型（每周一次）；每轮的记忆块多一行查记忆的命令 |
 | [新话题带上最近话题的要点](#新话题带上最近话题的要点)（默认开） | `COVEY_WORKSPACE_GISTS=0` 关 | 不多线程；新会话的规则多一块同工作区最近话题的要点 |
 | [管家](#管家) | 默认允许；`COVEY_BUTLER=0` 不允许 | `main-tools`、`main-search` 后台线程；设置卡「模型」页多管家一段 |
 | [管家规则](#管家规则)（默认开） | `COVEY_BUTLER_RULES=0` 关 | 不多线程，只换管家规则的两条 |
 | [专项](projects.md)（默认开） | `COVEY_PROJECTS=0` 关 | `projects/` 记录、负责人话题和它的 `project_*` 工具、看板并格；进阶开关见[开关速查](#默认已开) |
 | [整理专项](#整理专项)（默认开） | `COVEY_PROJECT_TIDY`：`suggest`（不设）、`auto`；`off` 关（要专项开着） | `project_tidy` 后台线程；管家多 `projects_tidy`，看板卡多「整理专项」，提议卡、整理专项卡 |
-| [专项停住后问主人](projects.md#专项停住后问主人)（默认开） | `COVEY_PROJECT_ASK=0` 关（要专项开着） | 专项被护栏停住时多发一张卡：继续 / 收尾 / 停 |
+| [专项停住后问用户](projects.md#专项停住后问用户)（默认开） | `COVEY_PROJECT_ASK=0` 关（要专项开着） | 专项被护栏停住时多发一张卡：继续 / 收尾 / 停 |
 | [同时做几件事](butler.md#同时做几件事)（默认开） | `COVEY_BUTLER_TRACKS=0` 关 | 管家消息的分流（规则定不了时问一次辅助模型，不留待命进程） |
 | [网页工作台](web.md) | `COVEY_WEB=1` 加 `COVEY_WEB_CONFIG=/absolute/path/to/web.json` | `web-push`、`web-pass`、`web-inbox`、`web-touch`、`web-reread` 后台线程：把专项、话题、一轮、问题推给网页应用，取回网页上的操作 |
 | [派发卡](#派发卡)（默认开） | `COVEY_DISPATCH_CARD=0` 关 | `dispatch_cards` 后台线程；管家转给已有话题后提问下面挂一张活卡片 |
@@ -223,22 +223,22 @@
 | [本机运行锁](runtime-locks.md) | `COVEY_LOCK_ROOT` | 同机多个服务共用的锁 |
 | [本机实时通道](runtime-locks.md#本机实时通道) | `COVEY_LIVE_CHANNEL=1`（要先设 `COVEY_LOCK_ROOT`） | Bridge 多 `live-channel`、`file-cache` 线程和每个记录目录一个 `store-follow-*` 线程，锁根里多一个 socket 文件；网页同步和手上的事读的小文件从内存给；任务进程每轮多一个 `live-checkpoint` 线程 |
 | [到点回来看](usage.md#到点回来看)（默认开） | `COVEY_REVISIT=0` 关 | `revisits` 后台线程；普通话题每轮多一行规则；`revisits/` 记录；看板多“到点回来看”一组 |
-| [条件回看](usage.md#条件回看)和周期任务的条件满足时（开发中） | `COVEY_REVISIT_CHECKS=1` | 不多后台线程：检查由 `revisits`、`schedules` 线程排，各最多 2 个 `revisit-check`、`schedule-check` 线程同时跑；主人私聊里本机话题的回看规则多一段；`revisits/` 记录多 `check`、`hit`、`note`、`owner_at`，`schedules/` 记录多 `check`；网页周期任务表单多“条件满足时” |
+| [条件回看](usage.md#条件回看)和周期任务的条件满足时（开发中） | `COVEY_REVISIT_CHECKS=1` | 不多后台线程：检查由 `revisits`、`schedules` 线程排，各最多 2 个 `revisit-check`、`schedule-check` 线程同时跑；用户私聊里本机话题的回看规则多一段；`revisits/` 记录多 `check`、`hit`、`note`、`owner_at`，`schedules/` 记录多 `check`；网页周期任务表单多“条件满足时” |
 | [周期任务](usage.md#周期任务)（默认开） | `COVEY_SCHEDULES=0` 关 | `schedules` 后台线程（没有周期任务时每 30 秒读一次空目录）；管家多 `schedules_list`、`schedule_set` 两个工具；`schedules/` 记录；网页多「周期任务」一页 |
-| [多参与者协作](architecture.md#多参与者协作开发中默认关)（开发中） | `COVEY_COLLAB=1` | `collab` 后台线程（派发、到期、重启对账）；主人在普通话题里的那一轮多一行规则（`collab_ask`）；`collab/` 记录，咨询通道话题目录 `topics/collab-*`；咨询轮只在声明了 `collab` 的 Harness（Claude Code、Codex）上跑 |
-| [话题优先](projects.md#话题优先)（开发中，先在主人的部署上跑） | `COVEY_TOPIC_FIRST=1` | 不多线程；话题每轮的规则多一段（一轮里用子 Agent、提问按错了的代价分三档）；专项的话题也能到点回来看；管家开专项、负责人的规则和派活改成“几条线互相咬合才开专项”；负责人少被叫醒；没设 `COVEY_PROJECT_TRIAGE` 时分流关 |
+| [多参与者协作](architecture.md#多参与者协作开发中默认关)（开发中） | `COVEY_COLLAB=1` | `collab` 后台线程（派发、到期、重启对账）；用户在普通话题里的那一轮多一行规则（`collab_ask`）；`collab/` 记录，咨询通道话题目录 `topics/collab-*`；咨询轮只在声明了 `collab` 的 Harness（Claude Code、Codex）上跑 |
+| [话题优先](projects.md#话题优先)（开发中，先在用户的部署上跑） | `COVEY_TOPIC_FIRST=1` | 不多线程；话题每轮的规则多一段（一轮里用子 Agent、提问按错了的代价分三档）；专项的话题也能到点回来看；管家开专项、负责人的规则和派活改成“几条线互相咬合才开专项”；负责人少被叫醒；没设 `COVEY_PROJECT_TRIAGE` 时分流关 |
 | [仓库出口检查](#仓库出口检查默认关)（校准中） | `COVEY_REPO_CHECK=1` | 不多线程；每轮结果发出前多读这一轮写过的非 Covey 仓库的新增行和新提交说明（每个仓库一次 `git log`）；查到时答案卡底部多一行「仓库检查」、`repo-checks.jsonl` 多几行、话题记录多 `repo_checks`、下一轮提示词末尾多一行 |
 
 ### 代答
 
 [代答](usage.md#代答)要两样东西（实现见[代答](proxy.md)）：
 
-- `COVEY_PROXY_PROFILE`：带主人本人登录的 lark-cli profile，要有 `im:message.p2p_msg:get_as_user`、`im:message.group_msg:get_as_user`、`search:message`、`contact:user:search` 和 `offline_access`。用户 token 的刷新期是 7 天；轮询每分钟都在用它，正常会一直续上，代答关掉超过 7 天会过期。过期后 `lark-cli --profile <它> auth login` 重新授权。第一次授权：`lark-cli --profile <它> auth login --scope "im:message.p2p_msg:get_as_user im:message.group_msg:get_as_user search:message contact:user:search offline_access"`，用主人自己的飞书账号确认；可以就用 `./install` 建的那个 profile（它已有主人的登录，补上这些权限即可）。权限要先在应用的权限管理里开通，「飞书应用待补」卡不管这些。
+- `COVEY_PROXY_PROFILE`：带用户本人登录的 lark-cli profile，要有 `im:message.p2p_msg:get_as_user`、`im:message.group_msg:get_as_user`、`search:message`、`contact:user:search` 和 `offline_access`。user token 的刷新期是 7 天；轮询每分钟都在用它，正常会一直续上，代答关掉超过 7 天会过期。过期后 `lark-cli --profile <它> auth login` 重新授权。第一次授权：`lark-cli --profile <它> auth login --scope "im:message.p2p_msg:get_as_user im:message.group_msg:get_as_user search:message contact:user:search offline_access"`，用用户自己的飞书账号确认；可以就用 `./install` 建的那个 profile（它已有用户的登录，补上这些权限即可）。权限要先在应用的权限管理里开通，「飞书应用待补」卡不管这些。
 - 发送器（扩展钩子 `proxy_sender`，见[发送器](proxy.md#发送器)）：没有发送器就没有代答入口。发送器的安装与配置见提供它的扩展的 README；开代答的完整步骤见[代答 · 前置条件与怎么开](proxy.md#前置条件与怎么开)。
 
-代发（[话题以主人身份发消息](proxy.md#代发)）跟着发送器：有发送器就开，`COVEY_OWNER_SEND=0` 关掉。它用同一个 `COVEY_PROXY_PROFILE` 找收件人，另要 `contact:user:search`。
+代发（[话题以用户身份发消息](proxy.md#代发)）跟着发送器：有发送器就开，`COVEY_OWNER_SEND=0` 关掉。它用同一个 `COVEY_PROXY_PROFILE` 找收件人，另要 `contact:user:search`。
 
-验收页面（`bin/covey_feishu_web.py serve|accept`，见[浏览器服务](testing.md#浏览器服务)）另用一个装了 Playwright 的 Python，例如 `$COVEY_DATA_HOME/proxy-web/venv/bin/python`，代答发送不用它。主人的网页端登录只留 `<state>/proxy/web/profile`（0700）一份，不进备份：
+验收页面（`bin/covey_feishu_web.py serve|accept`，见[浏览器服务](testing.md#浏览器服务)）另用一个装了 Playwright 的 Python，例如 `$COVEY_DATA_HOME/proxy-web/venv/bin/python`，代答发送不用它。用户的网页端登录只留 `<state>/proxy/web/profile`（0700）一份，不进备份：
 
 - 别的工具要用就复制一份到自己的运行目录，不要直接打开它（同一个 profile 只能有一个 Chromium）。
 - 复制前确认 `<state>/proxy/batches/` 里没有 `status` 为 `sending` 的批次，并排除 `Cache`、`Code Cache`、`Service Worker`、`GPUCache`、`Dawn*Cache`、`IndexedDB`、`Singleton*`。
@@ -250,9 +250,9 @@
 
 ### 手上的事与话题看板
 
-- `COVEY_PINNED_OVERVIEW`：默认开，在主人私聊里置顶一张「手上的事」汇总卡（见[手上的事](usage.md#手上的事)）。设 `0`、`off`、`false`、`no` 才关，`1` 也照样是开。主人的私聊取 `<state>/owner-chat.json`（主人最近一次私聊机器人时记下），还没有就不发。卡片记录在 `<state>/pinned-overview.json`。置顶用 `im pins create`，机器人发消息的权限就够。日志：`pinned overview sent|pinned|retired …`，失败是 `pinned overview not sent|pin failed|update failed`。
+- `COVEY_PINNED_OVERVIEW`：默认开，在用户私聊里置顶一张「手上的事」汇总卡（见[手上的事](usage.md#手上的事)）。设 `0`、`off`、`false`、`no` 才关，`1` 也照样是开。用户的私聊取 `<state>/owner-chat.json`（用户最近一次私聊机器人时记下），还没有就不发。卡片记录在 `<state>/pinned-overview.json`。置顶用 `im pins create`，机器人发消息的权限就够。日志：`pinned overview sent|pinned|retired …`，失败是 `pinned overview not sent|pin failed|update failed`。
 - `COVEY_PINNED_TOPICS`：默认开，在「手上的事」上面自动 Pin 话题（见[话题看板](reference.md#看板自动-pin-话题)）。关的取值同上，而且要 `COVEY_PINNED_OVERVIEW` 也开着：由「手上的事」的后台线程管，它那张卡置顶之后才开始 Pin。最多 10 个话题（`app/panels/pins.py` 的 `MAX_PINS`），顺序变了才动，最多每 60 秒一轮。私聊的 `im pins list` 读不到东西，Bridge 只信自己的记录 `<state>/pinned-topics.json`。`<state>/board-priority.json`（话题 → 时间）让话题在本组排最前，由管家的工具写。看板从不撤回消息。日志：`pinned board pin|unpin|move|dismissed message=… topic=… group=…`，失败是 `pinned board failed op=… failures=N`。
-- 已读事件：`COVEY_PINNED_TOPICS` 开着时 Bridge 多起一个消费者 `lark-cli event consume im.message.message_read_v1`（后台线程 `topic-seen`，`app/panels/topic_seen.py`）。只认主人读的消息；每条在主人私聊的话题别名里查，查到的话题记下最近一次读到的时间，写进 `<state>/topic-seen.json`（90 天没读的和超出 2000 个的较早话题删掉）。开发者后台要订阅「消息已读」事件，应用要有 `im:message` 和 `im:message:readonly`（「飞书应用待补」卡会提示补齐）；缺了消费者打印 `missing_scope` 后退出，每 300 秒重试，其余功能照常，健康检查不看它。
+- 已读事件：`COVEY_PINNED_TOPICS` 开着时 Bridge 多起一个消费者 `lark-cli event consume im.message.message_read_v1`（后台线程 `topic-seen`，`app/panels/topic_seen.py`）。只认用户读的消息；每条在用户私聊的话题别名里查，查到的话题记下最近一次读到的时间，写进 `<state>/topic-seen.json`（90 天没读的和超出 2000 个的较早话题删掉）。开发者后台要订阅「消息已读」事件，应用要有 `im:message` 和 `im:message:readonly`（「飞书应用待补」卡会提示补齐）；缺了消费者打印 `missing_scope` 后退出，每 300 秒重试，其余功能照常，健康检查不看它。
 
 关掉：按[改开关三步](#改开关三步)设成 `0`。已置顶的卡和已 Pin 的话题留在原处，在私聊的 Pin 页里手动取消；记录文件留着不再更新，只有「不管了」照旧写进它的 `dismissed`。
 
@@ -260,7 +260,7 @@
 
 ### 早晚汇总
 
-`COVEY_DIGEST_TIMES`：逗号分隔的 HH:MM，按 Asia/Shanghai，重复的只算一次，写错的跳过并记日志；不设或空是 `09:30,21:30`，写了时间就用写的。每到一个时间点，Bridge 在主人私聊的顶层发一张汇总卡（`app/panels/digest.py`、`cards/digest.py`；用户看到什么见[早晚汇总](usage.md#早晚汇总)）。设成 `off`（也认 `0`、`no`、`none`、`false`）就不发汇总、不起后台线程；菜单「看板」不管汇总开不开都有。
+`COVEY_DIGEST_TIMES`：逗号分隔的 HH:MM，按 Asia/Shanghai，重复的只算一次，写错的跳过并记日志；不设或空是 `09:30,21:30`，写了时间就用写的。每到一个时间点，Bridge 在用户私聊的顶层发一张汇总卡（`app/panels/digest.py`、`cards/digest.py`；用户看到什么见[早晚汇总](usage.md#早晚汇总)）。设成 `off`（也认 `0`、`no`、`none`、`false`）就不发汇总、不起后台线程；菜单「看板」不管汇总开不开都有。
 
 - 记录在 `<state>/digest.json`：最后发出的时间点 `last_slot`、发送中的 `pending`、最近 6 张发出的卡 `sent`。一个时间点只发一次：Bridge 在时间点停着、60 分钟内起来就补发一次，超过就跳过。卡先存再发；没确认的 60 秒后用同一个幂等键再发，最多 3 次。
 - 数据从记录读（`questions/`、`jobs/` 的索引），不持记录锁、不调模型，管家话题不列。
@@ -273,8 +273,8 @@
 
 `COVEY_PROJECT_TIDY`（要专项开着；用户看到什么见[整理专项](usage.md#整理专项)，机制见[专项 · 整理专项](projects.md#整理专项)）：
 
-- `suggest`（只提议）：每轮结束时话题自己的模型更新话题要点；到早晚汇总的时间点（`COVEY_DIGEST_TIMES`）或主人手动叫时整理一次（没写要点的话题在这时先补上）。没有实时归并：新话题、新专项该收进来的话题，都等下一次整理。能归进已有专项、把握很高的直接归，收起没事的专项也直接做；新建、合并、拆开、改名都发卡问，主人点了才做。
-- `auto`：再加新建专项也直接做（专项卡上留「不要专项」撤回）。主人在提议卡上点了「以后直接建」，效果和 `auto` 一样。
+- `suggest`（只提议）：每轮结束时话题自己的模型更新话题要点；到早晚汇总的时间点（`COVEY_DIGEST_TIMES`）或用户手动叫时整理一次（没写要点的话题在这时先补上）。没有实时归并：新话题、新专项该收进来的话题，都等下一次整理。能归进已有专项、把握很高的直接归，收起没事的专项也直接做；新建、合并、拆开、改名都发卡问，用户点了才做。
+- `auto`：再加新建专项也直接做（专项卡上留「不要专项」撤回）。用户在提议卡上点了「以后直接建」，效果和 `auto` 一样。
 - 不设或空：同 `suggest`。
 - `off`、`0` 或别的值，以及专项关着：关。没有后台线程、管家没有 `projects_tidy`、设置卡没有这一行、每轮的消息里没有话题要点那段，行为和原来一样。
 
@@ -295,7 +295,7 @@
 - 关掉：按[改开关三步](#改开关三步)设成 `0`；已经写下的记忆留着，整理记忆也不再跑。
 - 日志：`memory lines written=N of M job=#…`、`memory lines ignored reason=… job=#…`、`memory lines failed job=#…`、`memory line refused by the gate reason=… job=#…`。
 - `COVEY_MEMORY_LEARN`：记忆自己长，默认开，设 `0`、`off`、`false`、`no` 才关；要 `COVEY_MEMORY` 开着，`COVEY_MEMORY=0` 时它也跟着关（[管家 · 记忆自己长](butler.md#记忆自己长)）。新装的和升级上来、清单里没设过它的服务都开着；关着时以下都没有，记忆和上面写的一字不差。
-  - 每轮之后（`app/memory/memory_learn.py`）：主人自己的一轮正常结束，他原话里有纠正的字眼，就由 Bridge 用[辅助模型](#辅助模型)（最多 180 秒，回复发出后在后台读，不耽误你；一次只问一轮）读一遍，引用核对过的长期要求这样记：只对这件事的当场记到专项或话题，答案卡上一行“记下了”带“不对”；通用的、某个工作区的先放进待审核（`memory/review.json`，类型 `learn`，带他的原话），采纳后才成条目，答案卡上写“待审核”（同一条已在待审核里或处理过就不再写）。不读：代答话题、负责人的话题、管家转交的轮次、协作轮。这时规则里不再有“以后/别再”那句检查点约定；辅助模型选了“不用模型”时这一遍读不了，那句检查点约定照旧带上。
+  - 每轮之后（`app/memory/memory_learn.py`）：用户自己的一轮正常结束，他原话里有纠正的字眼，就由 Bridge 用[辅助模型](#辅助模型)（最多 180 秒，回复发出后在后台读，不耽误你；一次只问一轮）读一遍，引用核对过的长期要求这样记：只对这件事的当场记到专项或话题，答案卡上一行“记下了”带“不对”；通用的、某个工作区的先放进待审核（`memory/review.json`，类型 `learn`，带他的原话），采纳后才成条目，答案卡上写“待审核”（同一条已在待审核里或处理过就不再写）。不读：代答话题、负责人的话题、管家转交的轮次、协作轮。这时规则里不再有“以后/别再”那句检查点约定；辅助模型选了“不用模型”时这一遍读不了，那句检查点约定照旧带上。
   - 整理记忆不要这个开关（见上）；以前的“被新回答替代”和“新约定”（含「确认长期」「不对」）已下线。
   - 每周一次（`app/memory/memory_weekly.py`）：没有触发词的你自己的一轮，像纠偏的至多 2 行记进 `<state>/memory/heard.json`（14 天）；整理记忆的线程每 7 天用[辅助模型](#辅助模型)看一次（各最多 240 秒），把你在 2 个以上话题、2 天以上、至少 3 次说的同一个要求，和已记下的里重复、过时、相反、AGENTS.md 里已有的，各至多 2 条放进待审核，采纳前什么都不改。细节见[管家 · 记忆自己长](butler.md#记忆自己长)。
   - 别处学到的（Harness 记忆导入）已下线：晚间不再读各 Harness 的记忆文件，网页上没有导入入口；`<state>/memory/imports.json` 原样留着，不再读写。
@@ -308,7 +308,7 @@
 
 - **自动（跟随管家）**，默认：候选按这个顺序排，只取设置里出现过的 Harness：管家或专项开着（`COVEY_BUTLER` 不是 `0`，或 `COVEY_PROJECTS=1`：负责人和管家用同一套）时管家的 Harness，再是新话题默认里点名的 Harness；这些都没点名时用 Bridge 默认的 Harness。跟着谁就连它的模型、思考预算和供应商一起跟（管家是 Antigravity 的 `gemini-4-neon`、`xhigh`，后台活就都用它、`xhigh`，不悄悄换低一档；管家在 Codex 的某个网关模型上，后台活也走那个网关；`ultra`、`ultracode` 这类编排档按它的思考预算 `xhigh` 问，一问一答用不上编排；跟的设置没写模型时模型和预算都用 Harness 自己的）。过滤掉不能一问一答的（DeepSeek Harness 和扩展里没声明 `ask_once` 的 Harness）、现在用不了的（可用性检查的最近一次结果和最近一轮的失败，只读内存不读盘）、Antigravity 没登录或多账号都被挡住的、正在熔断的，用剩下的第一个。
 - **点名一个 Harness**：只用它，和上面几节一样再选供应商、模型、思考预算（选 Harness 时先填上它的第一个模型和那个模型的推荐档，能改）。它没启用、用不了、在熔断，这次就不调模型，各功能走自己的退路，原因写清（“设置里选的 Codex 现在用不了（登录失效）”），**绝不换到别的 Harness**。点名的 Harness 下线了也照旧显示点名，不悄悄改回自动。
-- **不用模型（只按规则）**：后台活一律不调模型：分流按新开一件；整理专项没有只按规则的整理，定时整理不跑（不再每天发一张注定失败的卡），你手动点的整理卡写为什么；记忆自己长开着时，主人说“以后/别再”由话题自己在检查点里记（和不开记忆自己长时一样）。
+- **不用模型（只按规则）**：后台活一律不调模型：分流按新开一件；整理专项没有只按规则的整理，定时整理不跑（不再每天发一张注定失败的卡），你手动点的整理卡写为什么；记忆自己长开着时，用户说“以后/别再”由话题自己在检查点里记（和不开记忆自己长时一样）。
 
 任务卡上的「看看」、晚间汇总的候选和整理记忆本来就只按规则，不调模型；实时归并、巡逻（“我本来想找你的事”）和分流的待命进程已下线（见 [legacy.md](legacy.md)）。
 
@@ -324,7 +324,7 @@
 - 被官方内容安全拦了：不换下一家（同样的内容不再发给你的另一个账号）。整理判断这类整批的，这条通道对这一项 **6 小时内不再送**，卡上说明并给「换辅助模型」；补一个话题的要点、记忆自己长这类单条的，只记这一条。同一条通道一天被拦到 3 次，当天后台不再找它。
 - 你改了辅助模型，熔断和冷却立即清空。
 
-熔断、冷却、当天被拦次数（按通道记在 `lanes` 里；旧版本按 Harness 记的 `breakers`、`cooling`、`refusals` 照旧读，到期为止对这个 Harness 的每条通道都算数，不再新写）和每项后台活的最近一次（功能、用了谁、模型、网关、结果、原因码、耗时、时间，不存原话）加锁写在 `<state>/assist-state.json`，重启不丢；网页设置页的“后台活最近一次”读它，它一变就推（`app/web/web_settings.py` 的 `stamps`）。这张表只有三行：分流、整理专项（补话题要点记在这一行）、记忆自己长（`app/assist.py` 的 `SHOWN`）；旧版本记下的其他行不再列出。首次导入卡上的「全部导入」（[安装 · 首次导入](install.md#首次导入)）也走辅助模型，是主人点的，不受熔断和当天次数拦，记在 `assist-state.json` 但不在这张表里。
+熔断、冷却、当天被拦次数（按通道记在 `lanes` 里；旧版本按 Harness 记的 `breakers`、`cooling`、`refusals` 照旧读，到期为止对这个 Harness 的每条通道都算数，不再新写）和每项后台活的最近一次（功能、用了谁、模型、网关、结果、原因码、耗时、时间，不存原话）加锁写在 `<state>/assist-state.json`，重启不丢；网页设置页的“后台活最近一次”读它，它一变就推（`app/web/web_settings.py` 的 `stamps`）。这张表只有三行：分流、整理专项（补话题要点记在这一行）、记忆自己长（`app/assist.py` 的 `SHOWN`）；旧版本记下的其他行不再列出。首次导入卡上的「全部导入」（[安装 · 首次导入](install.md#首次导入)）也走辅助模型，是用户点的，不受熔断和当天次数拦，记在 `assist-state.json` 但不在这张表里。
 
 **说了不用就不用**：所有后台活只能经 `app/assist.py`（`tests/test_structure.py` 的 `AssistExitTest` 封住直接调 `track_judge` 的 `ask`/`judge` 和后端的 `ask_once`）；起进程前出口再按当时的设置核一遍，不在允许的范围里就拒绝并记一行 `assist refused harness=… feature=…`；`tests/test_assist.py` 一格一格核对 Harness × 设置 × 功能，点名 Codex 和不用模型时 Claude Code 起进程的次数是 0。
 
@@ -341,16 +341,16 @@
 `COVEY_WORKSPACE_GISTS`（不设或空是 3，`1` 到 `10` 照写的数，`0` 或其他值是关）：一个话题的新会话开始时，规则里多一块“工作区 X 最近几个话题的要点”，是同一个聊天、同一个工作区里最近有过任务的这么多个别的话题的[话题要点](projects.md#整理专项)（本质和现在的目标，每个话题一行），让新话题知道这个工作区最近在忙什么（`app/launch/workspace_gists.py`，块的开头一句在 `app/prompts.py` 的 `WORKSPACE_GISTS_HEAD`）。
 
 - 只给新会话的规则，续接的轮次不带，所以一个会话的规则不会跟着别的话题变。
-- 只在主人自己的一轮、普通话题里带；管家的话题、代答话题不带。只看同一个聊天的话题：群里的话题不会读到私聊的要点，反过来也一样。
+- 只在用户自己的一轮、普通话题里带；管家的话题、代答话题不带。只看同一个聊天的话题：群里的话题不会读到私聊的要点，反过来也一样。
 - 话题要点是整理专项（`COVEY_PROJECT_TIDY`）开着时每轮写的；没有要点的话题跳过，所以整理专项关着时这一块总是空的。只看最近 14 天有过任务的话题。
 - 设成 `0`：规则和没有这个功能时逐字相同。设置卡「诊断」页下半的“能做什么”里有这一行。
 
 ### 知识条目与历史搜索
 
-两个变量互相独立：知识条目默认开，历史搜索要指一个命令（`./install` 新装的服务默认指向自带的本机历史检索，见[安装 · 首次导入](install.md#首次导入)）。关着（`COVEY_KNOWLEDGE=0` 或没设 `COVEY_HISTORY_CMD`）时不建目录、不改规则和提示词、管家的工具清单里没有对应的工具、汇总里没有这一节。设计和实现见[管家 · 知识库](butler.md#知识库)，主人怎么用见[使用指南 · 知识条目](usage.md#知识条目)。
+两个变量互相独立：知识条目默认开，历史搜索要指一个命令（`./install` 新装的服务默认指向自带的本机历史检索，见[安装 · 首次导入](install.md#首次导入)）。关着（`COVEY_KNOWLEDGE=0` 或没设 `COVEY_HISTORY_CMD`）时不建目录、不改规则和提示词、管家的工具清单里没有对应的工具、汇总里没有这一节。设计和实现见[管家 · 知识库](butler.md#知识库)，用户怎么用见[使用指南 · 知识条目](usage.md#知识条目)。
 
-- `COVEY_KNOWLEDGE`：默认开，设 `0`、`off`、`false`、`no` 才关。记录在 `<state>/knowledge/`；管家的知识条目工具已换成一直列着的记忆工具（`memory_save`、`memory_revise`、`memory_search`，[butler.md 工具清单](butler.md#工具清单)），这个开关不再增减工具。它现在还管：管家“记一下”的规则和查以前做过的事的顺序；旧会话调旧名 `knowledge_*` 工具时照常执行（转给记忆工具）；晚间汇总的“新记的知识”一节；记忆（`COVEY_MEMORY`）关着时，话题读写知识条目——新会话带上条目、续接的会话只补上一轮之后新增或改动的，主人明确说“记一下 / 记住 / 记下来”时 Bridge 在那一轮结束后把检查点的 `remember` 记下来（记忆开着时归记忆的那一条检查点规则，记成资料）；网页设置页 v37「记忆」条目里的知识条目。
-- `COVEY_HISTORY_CMD=/absolute/path/to/kb-history`：历史搜索命令的**绝对路径**（相对路径等于没设）。设了以后，主人自己的话题规则里多一行“要查以前做过的事用 `<命令> search <一句话>`”，管家多 `history_search`（跑 `<命令> search [--workspace W] [--since Nd] -- <一句话>`，自己的进程组里最多等 70 秒，超时整组杀，输出最多 20 KB）。自带的一个是 `covey history`（`core/history_index.py`：本机 Claude Code、Codex 会话的全文检索，首次导入时建，新装的服务默认用它的包装脚本 `<状态目录>/history/covey-history`）；也可以换成自己的命令。
+- `COVEY_KNOWLEDGE`：默认开，设 `0`、`off`、`false`、`no` 才关。记录在 `<state>/knowledge/`；管家的知识条目工具已换成一直列着的记忆工具（`memory_save`、`memory_revise`、`memory_search`，[butler.md 工具清单](butler.md#工具清单)），这个开关不再增减工具。它现在还管：管家“记一下”的规则和查以前做过的事的顺序；旧会话调旧名 `knowledge_*` 工具时照常执行（转给记忆工具）；晚间汇总的“新记的知识”一节；记忆（`COVEY_MEMORY`）关着时，话题读写知识条目——新会话带上条目、续接的会话只补上一轮之后新增或改动的，用户明确说“记一下 / 记住 / 记下来”时 Bridge 在那一轮结束后把检查点的 `remember` 记下来（记忆开着时归记忆的那一条检查点规则，记成资料）；网页设置页 v37「记忆」条目里的知识条目。
+- `COVEY_HISTORY_CMD=/absolute/path/to/kb-history`：历史搜索命令的**绝对路径**（相对路径等于没设）。设了以后，用户自己的话题规则里多一行“要查以前做过的事用 `<命令> search <一句话>`”，管家多 `history_search`（跑 `<命令> search [--workspace W] [--since Nd] -- <一句话>`，自己的进程组里最多等 70 秒，超时整组杀，输出最多 20 KB）。自带的一个是 `covey history`（`core/history_index.py`：本机 Claude Code、Codex 会话的全文检索，首次导入时建，新装的服务默认用它的包装脚本 `<状态目录>/history/covey-history`）；也可以换成自己的命令。
 - 关掉：按[改开关三步](#改开关三步)设成 `0`；已经写下的 `knowledge/` 留着。
 - 日志：`knowledge remember written=N job=#…`、`knowledge remember ignored reason=… job=#…`、`knowledge remember failed job=#…`；管家工具的 `main tool name=knowledge_save …`。
 
@@ -366,22 +366,22 @@
 
 ### 管家工具预算
 
-`COVEY_BUTLER_TOOL_BUDGET`：默认不设，管家照旧只在自己调满 6 次工具时提醒一次。设成正整数 N 时，管家自己的一轮（主会话和[同时做几件事](butler.md#同时做几件事)的各路，不含负责人）最多调 N 次干活的工具：跑命令、读写文件、搜索、联网、派子 Agent；Bridge 的工具和别的 MCP 服务的工具不算。第 N+1 次起被拦下，拦的话要它把剩下的交给话题、对主人说一句放到了哪；已经查到、够答的直接答。这样管家的一轮短，你的下一句大多直接进管家自己的会话，不用另起一路。
+`COVEY_BUTLER_TOOL_BUDGET`：默认不设，管家照旧只在自己调满 6 次工具时提醒一次。设成正整数 N 时，管家自己的一轮（主会话和[同时做几件事](butler.md#同时做几件事)的各路，不含负责人）最多调 N 次干活的工具：跑命令、读写文件、搜索、联网、派子 Agent；Bridge 的工具和别的 MCP 服务的工具不算。第 N+1 次起被拦下，拦的话要它把剩下的交给话题、对用户说一句放到了哪；已经查到、够答的直接答。这样管家的一轮短，你的下一句大多直接进管家自己的会话，不用另起一路。
 
 - **谁来拦**：Claude Code 用它的 PreToolUse hook（`backends/claude/hooks.py`）；Antigravity 用这一轮私有 HOME 里的 `~/.gemini/config/hooks.json`：你自己的钩子原样保留，再加一个 PreToolUse 命令（`backends/agy/budget_hook.py`，agy 1.5.20 实测）。你的 `hooks.json` 不是纯 JSON 对象时，这一轮不加预算，你的钩子照旧。Codex 没有按次数拦一次调用的钩子，改成在第 N 次提醒；DeepSeek Harness 两样都没有。
-- **不限的时候**：主人这句话说了“你直接做”“别开话题”“就在这儿做”。
+- **不限的时候**：用户这句话说了“你直接做”“别开话题”“就在这儿做”。
 - **打开和关掉**：按[改开关三步](#改开关三步)设或去掉 `COVEY_BUTLER_TOOL_BUDGET`。参考：ClaudePartner 定的是 3 次。
 
 ### 管家规则
 
-`COVEY_BUTLER_RULES`：默认开，设 `0`、`off`、`false`、`no` 才关。管家的规则里，“只读的、一两分钟能做完的自己做完直接答”和“可能超过一两分钟的交给话题”这两条换成管家规则：几秒能答完的直接答，要查、要跑、要改、预计超过半分钟的用 `topic_start`、`topic_send` 派给话题，对主人只说一句放到哪个 T 号、大概多久。主人明确说“你直接做”时例外。`topic_start` 的工具说明也换成同样的说法（Bridge 把变量交给管家会话里的 MCP 服务，由它列工具）。其余规则一条不动；设成 `0` 时每轮提示词和工具说明都回到只读的自己做完、超过一两分钟交给话题的老说法（`tests/golden/butler_prompt.txt`）。规则全文和旧会话什么时候用上新规则，见[管家 · 管家规则](butler.md#管家规则)。
+`COVEY_BUTLER_RULES`：默认开，设 `0`、`off`、`false`、`no` 才关。管家的规则里，“只读的、一两分钟能做完的自己做完直接答”和“可能超过一两分钟的交给话题”这两条换成管家规则：几秒能答完的直接答，要查、要跑、要改、预计超过半分钟的用 `topic_start`、`topic_send` 派给话题，对用户只说一句放到哪个 T 号、大概多久。用户明确说“你直接做”时例外。`topic_start` 的工具说明也换成同样的说法（Bridge 把变量交给管家会话里的 MCP 服务，由它列工具）。其余规则一条不动；设成 `0` 时每轮提示词和工具说明都回到只读的自己做完、超过一两分钟交给话题的老说法（`tests/golden/butler_prompt.txt`）。规则全文和旧会话什么时候用上新规则，见[管家 · 管家规则](butler.md#管家规则)。
 
 - 关掉按[改开关三步](#改开关三步)做：设 `COVEY_BUTLER_RULES=0`。
 - 不影响话题的规则、工具清单（只换 `topic_start` 的说明）和卡片；跑过 `CARD_AFTER`（90 秒）才出卡的兜底照旧，没有另设变量。
 
 ### 派发卡
 
-`COVEY_DISPATCH_CARD`：默认开，设 `0`、`off`、`false`、`no` 才关。管家用 `topic_send` 把一件事转给已有话题后，在主人那条提问下面发一张**活卡片**（回复到提问、进它的串，聊天区顶层只留管家的回答；`topic_start`、`topic_fork` 开新话题时不发：话题串挂在提问下面，或它的话题卡就在顶层；带 `project` 的转交照旧发在顶层，顶上“你问”块链到提问）：卡头是话题的 T 号和标题加状态（在做、等你、做完、失败、已停），一行灰字写开始时间和用时，折叠面板“进度”写工作区和当前步骤，下面是输入/输出灰框，按钮是补充、停止、打开话题。`dispatch_cards` 后台线程每秒读一次话题的任务记录，内容变了且离上次写超过 2.5 秒才整卡刷新一次。话题的结论回带发出后，卡缩成一行“✅ 做完 · 看结论 ›”（链到聊天区的结论），之后不再刷新。说明见[管家 · 派发卡](butler.md#派发卡)。
+`COVEY_DISPATCH_CARD`：默认开，设 `0`、`off`、`false`、`no` 才关。管家用 `topic_send` 把一件事转给已有话题后，在用户那条提问下面发一张**活卡片**（回复到提问、进它的串，聊天区顶层只留管家的回答；`topic_start`、`topic_fork` 开新话题时不发：话题串挂在提问下面，或它的话题卡就在顶层；带 `project` 的转交照旧发在顶层，顶上“你问”块链到提问）：卡头是话题的 T 号和标题加状态（在做、等你、做完、失败、已停），一行灰字写开始时间和用时，折叠面板“进度”写工作区和当前步骤，下面是输入/输出灰框，按钮是补充、停止、打开话题。`dispatch_cards` 后台线程每秒读一次话题的任务记录，内容变了且离上次写超过 2.5 秒才整卡刷新一次。话题的结论回带发出后，卡缩成一行“✅ 做完 · 看结论 ›”（链到聊天区的结论），之后不再刷新。说明见[管家 · 派发卡](butler.md#派发卡)。
 
 - 关掉按[改开关三步](#改开关三步)做：设 `COVEY_DISPATCH_CARD=0`；关着时不起后台线程、不发这张卡，话题的任务卡、回带和小卡（`hook_card`）和原来一样。
 - 记录在 `<state>/main-thread/dispatch/`，7 天没动的由维护删。
@@ -394,9 +394,9 @@
 - **换主目录**（网页设置的「工作空间」，数据约定 v54；`app/launch/home_switch.py`）：只在 Bridge 由 Manager 托管、服务清单的命令里有 `--workdir` 时能换（`home.can.switch`），手工起的 Bridge 网页上只读，照旧 `./install --workdir <目录>`。先 `home_check` 查路径（上一条的 `check_home`），再 `home_set` 选「Covey 新建」（目录不存在、空的或已有 `.covey-home`）或「接管」（原文件不动；可勾「在 AGENTS.md 开头加上 Covey 标准段」，加之前旧内容先存进 `<状态目录>/home-files/` 的快照，加完和新装的一样是标准段加“自己的约定”一节、原来的内容在这一节下面，之后随 Covey 升级），可顺手改 `home.json` 的四项。保存后 Covey 只等重启会打断的事（`service/manager.py` 的 `restart_refusals`：没有自己任务进程的任务、启动卡在建 worktree、代答批次在发送），每 30 秒看一次、最多 10 分钟，在自己任务进程里跑的话题不等；然后改清单、重启一次。服务清单的 `workdir` 和命令里的 `--workdir`、数据根 `install.json` 的 `workdir` 只经 `service/manager.py` 的 `move_home` 一起改（`covey_service.py set` 不收主目录），重跑 `./install` 不会改回旧的。在跑的话题由新 Bridge 接回、在原目录跑完；之后新开的从新目录开工；管家、它的并行线和各专项负责人这类不从主目录开工的长会话，换的那一刻还在旧主目录的，记下 `pinned_home`，之后 `COVEY_HOME` 和搜索 hook 跟着它们自己的目录和会话走（`core/home.py` 的 `pinned`）。新目录起不来会自动换回，细节和手工换回见[运维 · 换主目录](operations.md#换主目录)。
 - **规范的标准段**：`AGENTS.md`、`CLAUDE.md` 里 `<!-- covey-home-rules:begin v<版本>… -->` 到 `<!-- covey-home-rules:end -->` 之间是 Covey 的，段外（默认的“自己的约定”一节）是你的。开始标记写着标准段的版本（`core/home.py` 的 `RULES_VERSION`，正文一改就加一；以前没写版本的旧标记算 0），找标记只认前缀，新旧版本互相都能换。Bridge 每次启动和重跑 `./install` 时对 Covey 新建的主目录做一次 `refresh`：标准段换成这一版的，段外一字不动；还和旧版 5 条模板逐字一样的整份换成新版；没有这两行标记、已经手改过的不动；缺的文件（如旧主目录没有的 `tasks/README.md`）补上，已有的不覆盖。接管的主目录只看 `AGENTS.md`、`CLAUDE.md`：是普通文件、标记恰好一对的（你自己加了标准段）同样换成这一版的标准段、权限位不变，别的一个字不写。内容没变就不写。标准段和每轮系统规则里“主目录的规矩”的原文都在 `core/home.py` 的 `RULE_LINES`（按条存，每条分标准段、本机话题、外部话题三处的说法），两边都从它拼；每轮那段是 Prompt 缓存的前缀，`tests/test_home_repos.py` 冻结了它的摘要。标准段里点名的两个目录（脚本和交接说明的 `tasks/sessions`、复用工具的 `tasks/shared`）按这个部署 `home.json` 的脚本目录模板写（`core/home.py` 的 `standard_part`：模板里第一个变量之前的目录，和它旁边的 `shared`；如模板 `{home}/misc-tasks/sessions/…` 写成 `misc-tasks/sessions`、`misc-tasks/shared`），用默认模板或没有 `home.json` 时文字和摘要都不变。
 - **`<状态目录>/home.json`**：话题产物目录和会话目录的模板（`runs_template`、`sessions_template`，变量 `{home} {date} {no} {slug} {topic8} {run}`）、`run_scope`（`topic_day` 同一话题同一天共用一个运行目录，`turn` 每轮一个）、`cache_env`（`true` 时 Harness 进程的 `TMPDIR`、`XDG_CACHE_HOME`、`PIP_CACHE_DIR`、`UV_CACHE_DIR`、`npm_config_cache` 指到运行目录的 `tmp/`、`cache/`，写不进就不设，不悄悄退回 `/tmp`）。有这个文件时话题规则里才写“本话题产物目录”；Covey 新建的主目录第一次启动时写默认值，接管的目录不写（产物放哪由它自己的 `AGENTS.md` 说）。网页上也能改这四项（设置操作 `home_config`，模板先校验，接管的目录点了才新建这个文件，见 [web.md 数据约定 v52](web.md#数据约定-v52主目录块与主目录的文件)）；主目录的 AGENTS.md 和 `.ignore` 也能在网页上直接改，每次保存前比内容哈希、接管的目录先存快照到 `<状态目录>/home-files/`。
-- **常用路径** `<状态目录>/repos.json`（`core/repomap.py`，唯一来源）：每一条的名字、路径、类型（`kind`：`git` 是仓库，没写的旧条目也是；`dir` 是没有 `.git` 的普通目录，比如放脚本的目录，只能原地改）、在哪台机器（本机的写绝对路径；[设备](#多设备开发中默认关)上的写 `别名:/绝对路径`，`device` 是别名，只能原地改，本机从不碰它）、用途、状态（`active`；`readonly`、`frozen` 不能改）、写入方式（`worktree` 按话题建 worktree，`inplace` 原地改；Covey 新建的主目录默认 `inplace`，接管的默认 `worktree`）、默认分支、规范文件（目录可以是 `README.md`：网页加目录时，它没有 `AGENTS.md`、`CLAUDE.md` 但有 `README.md` 就记它）。设备上的条目，不认它的旧版本（回滚一档）读不到也不误用：它的路径不以 `/` 开头，旧版本当它是“读不懂的条目”原样写回。第一次启动从旧的工作区列表（`workspace-config.json`，用途取 `main-thread.json` 的 `workspace_notes`，写着“冻结”的记成 `frozen`）和主目录下一层的 git 仓库（`.git` 是目录的；`.git` 是文件的是 worktree，不列）生成，旧文件保留。之后常用路径只在主人说了才变：话题里主人明说要记住、改用途或状态、去掉一个路径（`covey repo add|set|remove`，下面一条）、对管家说（`repos_edit`）、点答案卡上的「记下」或待审核里的「采纳」、网页设置里的「工作空间」里改。话题读过、写过而常用路径里没有的仓库，一轮结束时只记进观测账本 `<状态目录>/path-observations.json`（`core/path_ledger.py`：每个路径见过的话题（至多 8 个）、最近一次、读写和被你提到几次、类型、最后一次的任务；至多 200 条，60 天没再见到的下次写时去掉），不进常用路径（以前写过就补进来，话题的草稿和夹具也进去了）。话题用到常用路径里还没写用途的仓库时（开着记忆、能用本机文件的话题），这一轮的仓库段点出这些仓库，请它读过之后在检查点按固定格式交一句：`repo_purposes`，`[{"path": "<仓库绝对路径>", "note": "一句话，至多 60 字，只写它是做什么的"}]`（`app/turns/repos_turn.py` 的 `REPO_NOTE_RULE`）；一轮结束时 Bridge 只收这个话题用到的、常用路径里没写用途的本机仓库（写 worktree 的路径也记到仓库上），正文压成一行、至多 200 字，像密钥的不收，记进观测账本的 `purposes`（`app/launch/path_notes.py` 的 `purposes`）；整理记忆提「补用途」时先用这一句，没有才从 README 取，你采纳了才写进常用路径；一个仓库有了这一句，后面的轮次就不再请话题写。账本不收主目录本身和它的上级、数据根、主目录的运行和会话目录根（按 `home.json` 的两个模板算，Covey 新建的主目录是 `tasks/runs`、`tasks/sessions`，`core/topic_repos.py` 的 `skip_roots`）、worktree、`/tmp` 这类临时目录、`exclude` 里的、已登记的（和它下面的）和你说过「不用」的（`core/path_memory.py` 的 `eligible`）。常用路径还是空的时，一轮结束后你提到或话题用到一个这样的项目，答案卡底部多一行“发现新仓库 foo，要记进记忆里的常用路径吗？”和「记下」「不用」（不发问题卡；一个部署一共至多 2 次，同一路径只提一次；「不用」记进账本的忽略名单，以后不提也不推）。每天的[整理记忆](butler.md#记忆)顺带看一眼：账本里 2 个以上话题用过或写过的、登记了却没写用途而它的说明文件写了一句的、目录已经不在或 60 天没话题用（也不是 60 天内刚加）的，各至多 5 条进待审核，你「采纳」才改，设备上的条目不看、不加设备、不改可写。没写用途时补的那一句取自目录顶层的 `README.md`（`# 名字：一句话` 标题的后半句，或第一段的第一句），再是 `AGENTS.md`、`CLAUDE.md` 里说“这个仓库是……”的一句（每个至多读 4 KB，不读别的文件，像密钥的一行不取，没有就空着，`core/path_memory.py` 的 `describe`）。`repos.md` 由它渲染、不要手改：Covey 新建的主目录放主目录里，文件头写这个主目录；接管的放 `<状态目录>/repos.md`，文件头不写主目录（换过主目录后新旧两个主目录的话题共用这一份，写了会被轮流改来改去；主目录在每轮规则里已有）；表里每条写设备（本机或别名）和类型（仓库或目录），多设备开着时末尾再列「常用设备」（别名、名字、用途、可写还是只读；没有 ssh 的写“只能看状况，不能执行”）。它是 Harness 按需读的文件，不在一轮开头的系统规则里，名单变了不影响 Prompt 缓存。常用路径只经 `core/repomap.py` 的 `update` 写（文件锁 `repos.json.lock`；新版本写的键和读不懂的条目原样保留，读不出来的文件不覆盖），设置页每次改完立刻重新渲染 `repos.md`。
+- **常用路径** `<状态目录>/repos.json`（`core/repomap.py`，唯一来源）：每一条的名字、路径、类型（`kind`：`git` 是仓库，没写的旧条目也是；`dir` 是没有 `.git` 的普通目录，比如放脚本的目录，只能原地改）、在哪台机器（本机的写绝对路径；[设备](#多设备开发中默认关)上的写 `别名:/绝对路径`，`device` 是别名，只能原地改，本机从不碰它）、用途、状态（`active`；`readonly`、`frozen` 不能改）、写入方式（`worktree` 按话题建 worktree，`inplace` 原地改；Covey 新建的主目录默认 `inplace`，接管的默认 `worktree`）、默认分支、规范文件（目录可以是 `README.md`：网页加目录时，它没有 `AGENTS.md`、`CLAUDE.md` 但有 `README.md` 就记它）。设备上的条目，不认它的旧版本（回滚一档）读不到也不误用：它的路径不以 `/` 开头，旧版本当它是“读不懂的条目”原样写回。第一次启动从旧的工作区列表（`workspace-config.json`，用途取 `main-thread.json` 的 `workspace_notes`，写着“冻结”的记成 `frozen`）和主目录下一层的 git 仓库（`.git` 是目录的；`.git` 是文件的是 worktree，不列）生成，旧文件保留。之后常用路径只在用户说了才变：话题里用户明说要记住、改用途或状态、去掉一个路径（`covey repo add|set|remove`，下面一条）、对管家说（`repos_edit`）、点答案卡上的「记下」或待审核里的「采纳」、网页设置里的「工作空间」里改。话题读过、写过而常用路径里没有的仓库，一轮结束时只记进观测账本 `<状态目录>/path-observations.json`（`core/path_ledger.py`：每个路径见过的话题（至多 8 个）、最近一次、读写和被你提到几次、类型、最后一次的任务；至多 200 条，60 天没再见到的下次写时去掉），不进常用路径（以前写过就补进来，话题的草稿和夹具也进去了）。话题用到常用路径里还没写用途的仓库时（开着记忆、能用本机文件的话题），这一轮的仓库段点出这些仓库，请它读过之后在检查点按固定格式交一句：`repo_purposes`，`[{"path": "<仓库绝对路径>", "note": "一句话，至多 60 字，只写它是做什么的"}]`（`app/turns/repos_turn.py` 的 `REPO_NOTE_RULE`）；一轮结束时 Bridge 只收这个话题用到的、常用路径里没写用途的本机仓库（写 worktree 的路径也记到仓库上），正文压成一行、至多 200 字，像密钥的不收，记进观测账本的 `purposes`（`app/launch/path_notes.py` 的 `purposes`）；整理记忆提「补用途」时先用这一句，没有才从 README 取，你采纳了才写进常用路径；一个仓库有了这一句，后面的轮次就不再请话题写。账本不收主目录本身和它的上级、数据根、主目录的运行和会话目录根（按 `home.json` 的两个模板算，Covey 新建的主目录是 `tasks/runs`、`tasks/sessions`，`core/topic_repos.py` 的 `skip_roots`）、worktree、`/tmp` 这类临时目录、`exclude` 里的、已登记的（和它下面的）和你说过「不用」的（`core/path_memory.py` 的 `eligible`）。常用路径还是空的时，一轮结束后你提到或话题用到一个这样的项目，答案卡底部多一行“发现新仓库 foo，要记进记忆里的常用路径吗？”和「记下」「不用」（不发问题卡；一个部署一共至多 2 次，同一路径只提一次；「不用」记进账本的忽略名单，以后不提也不推）。每天的[整理记忆](butler.md#记忆)顺带看一眼：账本里 2 个以上话题用过或写过的、登记了却没写用途而它的说明文件写了一句的、目录已经不在或 60 天没话题用（也不是 60 天内刚加）的，各至多 5 条进待审核，你「采纳」才改，设备上的条目不看、不加设备、不改可写。没写用途时补的那一句取自目录顶层的 `README.md`（`# 名字：一句话` 标题的后半句，或第一段的第一句），再是 `AGENTS.md`、`CLAUDE.md` 里说“这个仓库是……”的一句（每个至多读 4 KB，不读别的文件，像密钥的一行不取，没有就空着，`core/path_memory.py` 的 `describe`）。`repos.md` 由它渲染、不要手改：Covey 新建的主目录放主目录里，文件头写这个主目录；接管的放 `<状态目录>/repos.md`，文件头不写主目录（换过主目录后新旧两个主目录的话题共用这一份，写了会被轮流改来改去；主目录在每轮规则里已有）；表里每条写设备（本机或别名）和类型（仓库或目录），多设备开着时末尾再列「常用设备」（别名、名字、用途、可写还是只读；没有 ssh 的写“只能看状况，不能执行”）。它是 Harness 按需读的文件，不在一轮开头的系统规则里，名单变了不影响 Prompt 缓存。常用路径只经 `core/repomap.py` 的 `update` 写（文件锁 `repos.json.lock`；新版本写的键和读不懂的条目原样保留，读不出来的文件不覆盖），设置页每次改完立刻重新渲染 `repos.md`。
 - **环境变量**：每个 Harness 进程（本机的，设备上的不给）都有 `COVEY_HOME`（本话题的主目录：从主目录启动的话题是开工时的那个）、`COVEY_TOPIC`（话题 id）、`COVEY_STATE`（状态目录），`PATH` 最前面是 `<数据根>/bin`；任务目录沿用 `COVEY_TASK_DIR`。`<数据根>/bin/covey` 是转发壳（`covey repo …` 到 `bin/covey_repo.py`，`covey memory …` 到 `bin/covey_memory.py`，`covey device …` 到 `bin/covey_device.py`，见[设备通道](#设备通道随多设备开)），安装和每次部署（`scripts/deploy_bridge.sh`）时写成指向新 release。同一个目录里还有 `rg`、`find`、`fd`、`du`、`tree`、`grep`、`ls` 的搜索垫片（不限深度地递归搜整个主目录时拒绝，其余原样执行真程序），和 `covey` 一起写，规则见 [Harness · 执行权限](harnesses.md#执行权限)。
-- **`covey repo`**：`list`（常用路径，标出本话题用到的）、`use <名字|路径> [--write]`、`status`（本话题用到的仓库、目录、分支、没提交的改动）、`add <路径> [用途]`、`set <名字> <用途|可用|只读|冻结>`、`remove <名字>`、`prune-plan [--legacy <目录>]`，都可加 `--json`。`add`、`set`、`remove` 是主人明说要改常用路径时用的：当场核对（目录在不在、是不是别的仓库的 worktree、名字在不在常用路径里），写进本任务 `runs/<任务键>/repos.json` 的 `edits`（和 `use` 的 `requests` 分开，旧版本不当它是 `use`）；一轮结束、确认是主人自己这一轮的话（结束得好、他的话、他的私聊、不是代答话题）后，Bridge 才改常用路径（`app/launch/path_notes.py`、`core/path_memory.py`），答案卡底部一行回执“已记下常用路径：foo（推荐服务）”，带「不对」（这条没被改过就撤销）和开了网页时的「去记忆页」（`/memory/paths?path=foo`）。仓库里的子目录记成这个仓库（至多往上 3 层找 `.git`）；设备上的路径写 `别名:/绝对路径`，那台设备要已在设备名单里，设备本身的可写、只读不在这里改。一轮至多 3 条。`use` 打印目录和它的规范文件开头（`AGENTS.md`/`CLAUDE.md`，或这一条记的规范文件，至多 4 KB），只写本任务的 `runs/<任务键>/repos.json`（`core/run_dir.py` 的 `REPOS`），一轮结束时 Bridge 把它并进话题记录。规范被截到 4 KB 时不算读过（`rules_cut`），话题里仍记“未读”。目录（`dir`）不建 worktree，`--write` 就是原地改（和 `inplace` 的仓库一样进 Codex 的可写根）。设备上的路径：打印它在哪台设备上、本机读不到；规范开头经设备端小程序的 `get` 取（至多 4 KB、8 秒，多设备没开或连不上时写明没取到）；`--write` 只登记（话题记录里那一条带 `device`，本机的改动对比、可写根都不算它），设备是只读（`access: read`）时拒绝。
+- **`covey repo`**：`list`（常用路径，标出本话题用到的）、`use <名字|路径> [--write]`、`status`（本话题用到的仓库、目录、分支、没提交的改动）、`add <路径> [用途]`、`set <名字> <用途|可用|只读|冻结>`、`remove <名字>`、`prune-plan [--legacy <目录>]`，都可加 `--json`。`add`、`set`、`remove` 是用户明说要改常用路径时用的：当场核对（目录在不在、是不是别的仓库的 worktree、名字在不在常用路径里），写进本任务 `runs/<任务键>/repos.json` 的 `edits`（和 `use` 的 `requests` 分开，旧版本不当它是 `use`）；一轮结束、确认是用户自己这一轮的话（结束得好、他的话、他的私聊、不是代答话题）后，Bridge 才改常用路径（`app/launch/path_notes.py`、`core/path_memory.py`），答案卡底部一行回执“已记下常用路径：foo（推荐服务）”，带「不对」（这条没被改过就撤销）和开了网页时的「去记忆页」（`/memory/paths?path=foo`）。仓库里的子目录记成这个仓库（至多往上 3 层找 `.git`）；设备上的路径写 `别名:/绝对路径`，那台设备要已在设备名单里，设备本身的可写、只读不在这里改。一轮至多 3 条。`use` 打印目录和它的规范文件开头（`AGENTS.md`/`CLAUDE.md`，或这一条记的规范文件，至多 4 KB），只写本任务的 `runs/<任务键>/repos.json`（`core/run_dir.py` 的 `REPOS`），一轮结束时 Bridge 把它并进话题记录。规范被截到 4 KB 时不算读过（`rules_cut`），话题里仍记“未读”。目录（`dir`）不建 worktree，`--write` 就是原地改（和 `inplace` 的仓库一样进 Codex 的可写根）。设备上的路径：打印它在哪台设备上、本机读不到；规范开头经设备端小程序的 `get` 取（至多 4 KB、8 秒，多设备没开或连不上时写明没取到）；`--write` 只登记（话题记录里那一条带 `device`，本机的改动对比、可写根都不算它），设备是只读（`access: read`）时拒绝。
 - **worktree**：`use --write` 在 `<数据根>/worktrees/T<号>-<话题 id 前 8 位>/<仓库>/` 建或复用本话题的 worktree，分支 `topic/T<号>-<id8>`，从远端主干开（`git fetch` 至多 20 秒，取不到用本地主干），同一话题同一仓库加锁，不会建两次；`git worktree add` 中途失败时删掉它刚建的分支。基线提交（`base_oid`）记进 `repos.json`，这一轮的改动对比从它算。`inplace` 的仓库不建 worktree，直接在仓库里改；`readonly`、`frozen` 的仓库 `--write` 被拒。
 - **只读用仓库**：不带 `--write` 的 `use` 不读主检出（它可能落后主干几十个提交），而是先 `git fetch`，在 `<数据根>/worktrees/_read/<仓库>/<提交前 12 位>/` 建或复用 `origin/<主干>` 的 detached 只读 worktree，打印它的路径、提交号和提交时间，规范开头也从它取；同一提交各话题共用。fetch 没成功时用本机上次取到的 `origin/<主干>`，写明“可能落后，未能确认是最新主干”；建不了（如 Codex 只读沙箱里还没有这个提交的只读 worktree）时读仓库目录本身，同样写明。没有 `origin` 的仓库和 `inplace` 的仓库照旧读仓库目录。话题记录里只读条目带这个 worktree，每轮的仓库清单写出它的提交号和时间；本话题已在改的仓库，只读不会换掉它自己的 worktree。
 - **每轮提示**：从主目录启动的话题，系统规则里是主目录、常用路径文件 `repos.md` 的位置和主目录的规矩（话题内不变，能命中缓存）；每轮在消息末尾列本话题用到的仓库和规范读没读（`app/turns/repos_turn.py`）：派活时点名的、`covey repo use` 过的、写过的；只读过的照旧记在话题记录里，但不列（工作区要点按同样的口径找相关话题，`core/topic_repos.py` 的 `works_with`）。外部话题（`local: false`）的系统规则只有产物目录和外部版的规矩（[管家 · 外部话题](butler.md#外部话题)）。管家或负责人点名的仓库，第一轮就把规范开头（至多 4 KB）放进消息；某一轮改了一个仓库却没读它的规范，下一轮也放。放进去的是全文才算读过；只放了开头的仍记“未读”，不会每轮重放，之后写了它却还没读，下一轮再放；改到了仓库的主检出（不是本话题的 worktree），下一轮提醒改用 worktree。之前开的话题不列仓库清单，但后两条照样有（它自己 `workdir` 所在的仓库除外：那是它原来的工作方式）。一轮的结果发出之前，Bridge 把它用到的仓库并进话题记录，下一轮读得到。
@@ -447,7 +447,7 @@
 | `harnesses` | 这台设备上要用的 Harness：`claude`、`codex`、`agy` 的子集（`core/roster.py` 里 `devices` 为真的，扩展的 Harness 也看这一列），不写时是 `claude`、`codex`。`dsh` 不能写，配置报错时点名（原因见 [Harness 说明](harnesses.md#在设备上运行)） |
 | `env` | 只写要覆盖设备环境档案的变量（比如这台机器出网要的代理）。值里不能带 `user:密码@` |
 | `login_shell` | `true` 时自检再用登录 shell 取一次环境变量（`.bashrc` 里设的代理）。默认 `false` |
-| `spaces` | 谁可以用这台设备：`owner_private`（默认，主人私聊）、`personal_groups`、`team`（显式写才开）。代答群和没绑定的群永远不能用；`covey device` 也按它拦 |
+| `spaces` | 谁可以用这台设备：`owner_private`（默认，用户私聊）、`personal_groups`、`team`（显式写才开）。代答群和没绑定的群永远不能用；`covey device` 也按它拦 |
 
 **网页管理**（网页工作台设置里「工作空间」的「常用设备」，开着多设备或有监控节点就有；一台远端机器都没有时收成一行「＋ 添加远端设备」）：一台机器一行，`devices.json` 和监控节点（下一节）按别名并在一起：名字、用途、可写或只读、ssh 和 Bridge 上次经 ssh 连没连上（`<状态目录>/devices/<别名>/health.json`）、节点在不在线和最近一次样本（CPU、内存、磁盘画成三张监控图，近 1 小时或近 24 小时，读 `<状态目录>/nodes/<别名>/minutes/`）、最近一次体检。能添加（填了 ssh 先体检，过了才写进 `devices.json`，默认只读；不填 ssh 就是只看状况的机器）、改名字和用途和 ssh、切可写或只读、移除（只从 `devices.json` 去掉，`<状态目录>/devices/<别名>/` 的记录留着，同名的监控节点一起撤销）、体检、经 ssh 装监控节点。网页不收密码和私钥。`devices.json` 只经 `core/devices.py` 的 `update` 写：文件锁 `devices.json.lock`、整份校验后一次写回，没动到的键和条目原样保留，校验不过或读不出来时不写。**体检**是自检的前三步（ssh BatchMode 5 秒、推设备端小程序、`hello`），不查 Harness，结果记进 `profile.json` 的 `check`（`steps: 3`），设备原来的环境档案不动。在同一段的「常用路径」可以选一台设备、填它上面的绝对路径（或直接填 `别名:/绝对路径`）加常用路径：由那台设备查（至多 5 秒），有 `.git` 记成仓库，没有记成目录。飞书设置卡的「设备」页只多一行名单摘要和“去网页管理”，不在卡上改。
 
@@ -483,18 +483,18 @@ covey device job status gpu1 job-0123456789
 covey device job stop gpu1 job-0123456789                      # 停整个进程组
 ```
 
-- **谁能用哪台**（名单）：只认 `devices.json` 里带 `ssh` 的别名；没有 `ssh` 的只能看状况，`list` 里写明“不能执行”。设备的 `spaces` 决定哪些聊天能用：一轮开始时 Bridge 把这一轮聊天的空间（谁被服务照旧只经 `app/access.py`）写进 `runs/<任务键>/device-turn.json`，`covey device` 拿它和设备的 `spaces` 比；代答群和没开启的群什么都不能做。没有这个文件的任务（旧 release 起的任务进程）一律拒绝。不在任务里（终端里手动跑，没有 `COVEY_TASK_DIR`）按主人私聊算。
+- **谁能用哪台**（名单）：只认 `devices.json` 里带 `ssh` 的别名；没有 `ssh` 的只能看状况，`list` 里写明“不能执行”。设备的 `spaces` 决定哪些聊天能用：一轮开始时 Bridge 把这一轮聊天的空间（谁被服务照旧只经 `app/access.py`）写进 `runs/<任务键>/device-turn.json`，`covey device` 拿它和设备的 `spaces` 比；代答群和没开启的群什么都不能做。没有这个文件的任务（旧 release 起的任务进程）一律拒绝。不在任务里（终端里手动跑，没有 `COVEY_TASK_DIR`）按用户私聊算。
 - **只读设备**（`access` 不是 `write`，网页新加的设备默认就是）：只能 `list`、`ls`、`stat`、`get` 和一条只读命令；`put`、`job` 和 `sh -c` 一律拒绝。只读命令是固定的一张表（`covey device --help` 列全）：`ls`、`cat`、`head`、`tail`（不带 `-f`）、`wc`、`stat`、`file`、`find`（要带 `-maxdepth`，不超过 4，不能 `-exec`、`-delete`）、`git status/log/diff/show/branch/rev-parse/ls-files/describe/blame/shortlog`（不能 `--output`，`branch` 只能列）、`ps`、`df`、`free`、`uptime`、`uname`、`nvidia-smi`（只能查）、`du`、`grep`、`rg`、`diff` 等，按 argv 跑、不经 shell。
 - **只读的轮次**：专项负责人的轮（以及咨询轮、代答话题的轮）对所有设备都按只读设备处理，`get` 也只能取到本话题产物目录下。
 - **钥匙和登录不出也不进**：`get`、`put` 不碰 `.ssh`、`.gnupg`、`.aws`、`.kube`、`.docker`、`.codex`、`.claude`、`.gemini`、`.git`、`.env*`、`auth.json`、`credentials.json`、`.netrc`、私钥和证书文件这类路径，只读命令的参数也不能指向它们。设备上的命令的环境从设备的环境档案加 `devices.json` 的 `env` 开始，Bridge 的 `LARK_*`、`FEISHU_*`、`COVEY_*` 和名字像令牌、密码、密钥的变量一律不给；ssh 客户端的环境也去掉这些。
 - **`run`**：退出码就是设备上命令的；超时（设备端按进程组杀掉）退出 124；输出 stdout 和 stderr 合计至多 1 MiB，多了截断并在末尾写明。退出码非 0、超时、截断时 stderr 末尾多一行 `[covey device] …` 说明。危险命令见下一条。
-- **危险命令要主人先答应**（G4，`run` 和 `job start` 都管）：删目录（`rm -r`、`find -delete`）、杀进程（`kill`、`pkill`、`killall`）、停或重启服务（`systemctl`、`launchctl`、`service` 的 stop、restart、disable 等）、关机重启、格式化或擦盘、删停容器（`docker rm/stop/kill/prune`、`compose down`）、`kubectl delete`、`git push --force`（含 `-f`、`--force-with-lease`、`+分支`、删远端分支）、`git reset --hard`、`git clean -f`、`git branch -D`、`crontab -r`、卸载或重装包，包在 `sudo`、`env`、`timeout`、`xargs`、`nohup` 里、写在 `sh -c '…'`、`bash -lc`、`eval`、`ssh 主机 '…'` 里的也算。命中就退出 3，提示先用问题卡问主人（检查点写 `requires_user` 和 `questions`，这道题给一个 `id`），主人同意后带 `--approved <那道题的 id>` 重跑（也可以写问题记录号或 `记录号-第几题`）。Bridge 核对这是本话题里主人本人答过的题：别的话题的、管家或负责人代答的、群成员答的、还没答的、只写了补充说明或点了不处理的、选了“不回答此题”的都不放行。放行时审计那行记下依据（`approved`），任务卡执行过程写“主人已同意（答案号）”。终端里（不在任务中）没有话题可核对，危险命令一律拒绝，要做就直接 ssh 过去。只读设备和只读轮先被只读规则拦下，带答案号也不行。`make clean`、自己写的脚本这类看不出里面做什么的命令不拦，照规则文字该问的仍要先问。
+- **危险命令要用户先答应**（G4，`run` 和 `job start` 都管）：删目录（`rm -r`、`find -delete`）、杀进程（`kill`、`pkill`、`killall`）、停或重启服务（`systemctl`、`launchctl`、`service` 的 stop、restart、disable 等）、关机重启、格式化或擦盘、删停容器（`docker rm/stop/kill/prune`、`compose down`）、`kubectl delete`、`git push --force`（含 `-f`、`--force-with-lease`、`+分支`、删远端分支）、`git reset --hard`、`git clean -f`、`git branch -D`、`crontab -r`、卸载或重装包，包在 `sudo`、`env`、`timeout`、`xargs`、`nohup` 里、写在 `sh -c '…'`、`bash -lc`、`eval`、`ssh 主机 '…'` 里的也算。命中就退出 3，提示先用问题卡问用户（检查点写 `requires_user` 和 `questions`，这道题给一个 `id`），用户同意后带 `--approved <那道题的 id>` 重跑（也可以写问题记录号或 `记录号-第几题`）。Bridge 核对这是本话题里用户本人答过的题：别的话题的、管家或负责人代答的、群成员答的、还没答的、只写了补充说明或点了不处理的、选了“不回答此题”的都不放行。放行时审计那行记下依据（`approved`），任务卡执行过程写“用户已同意（答案号）”。终端里（不在任务中）没有话题可核对，危险命令一律拒绝，要做就直接 ssh 过去。只读设备和只读轮先被只读规则拦下，带答案号也不行。`make clean`、自己写的脚本这类看不出里面做什么的命令不拦，照规则文字该问的仍要先问。
 - **改设备上的文件**：`get` 到本机（默认 `<本话题产物目录>/devices/<别名>/<文件名>`，也可以给本机路径），用 Harness 自己的编辑工具改，再 `put` 回去。`put` 只给可写设备；设备上已经有这个文件时，只有本话题取回（或放过）它、而且它的 sha256 和那时一样才覆盖，变了就拒绝、让你重新 `get`；这个话题从没取回过的已有文件要加 `--write` 才整个覆盖。单个文件至多 64 MiB，权限沿用设备上原来的。
 - **Codex 原生快路**：Codex 话题用过一台可写、装了和 Hub 同版 codex 的设备后，从下一轮起把它挂成 Codex 自己的执行环境，命令和改文件直接落在设备上（[Harness · Codex 原生快路](harnesses.md#codex-原生快路)）。不另加开关：和设备通道一起开着；设备上装同版的 codex CLI（不用登录），在网页设置「设备」页点一次体检（或 `bin/covey_devices.py check`）记下 `exec-server` 握手。挂过哪些设备记在话题的 `topic.json` 的 `device_envs`；话题不想再挂，删掉这个字段，或把设备切成只读。
-- **长任务**（`job`）：交给设备端小程序守着（它自己的进程组，stdin 是 `/dev/null`，stdout 和 stderr 进任务的 journal），断线、`covey device` 退出、这一轮结束都不停；`job log` 从字节偏移补读，每次至多 1 MiB，末尾写下一次的偏移和是否已结束。主人点停止结束的一轮，会停掉这一轮起的 `job`；其他结束方式（做完、失败、中断）不停。
+- **长任务**（`job`）：交给设备端小程序守着（它自己的进程组，stdin 是 `/dev/null`，stdout 和 stderr 进任务的 journal），断线、`covey device` 退出、这一轮结束都不停；`job log` 从字节偏移补读，每次至多 1 MiB，末尾写下一次的偏移和是否已结束。用户点停止结束的一轮，会停掉这一轮起的 `job`；其他结束方式（做完、失败、中断）不停。
 - **一轮结束时的清理**：`run` 带着这一轮的标记，设备记下它的进程组；`covey device` 被打断（比如 Harness 自己的命令超时杀了它）而设备上的命令还在跑的，一轮结束、答案发出后 Bridge 让设备按标记收割；设备当场连不上就登记进 `pending-reap.json`，后台每分钟重试（见[运维 · 设备通道的审计与收割](operations.md#设备通道的审计与收割)）。
 - **审计**：每次调用（含被拒的）追加一行到 `runs/<任务键>/devices.jsonl`：时间、设备、操作、命令（遮掉像密钥的值，至多 400 字）、目录、退出码、字节数、耗时。一轮结束时 Bridge 把它并进话题记录 `topic.json` 的 `devices`（每台设备一条：首末次时间、次数、各操作次数、起过的任务号、取回或放过的文件的 sha256），任务卡的执行过程里多一条「设备」，列最近 12 次调用（「gpu1：run `make test`，退出 0（3.2 秒）」）。
-- **每轮提示**：本机话题的主目录段多一句固定的话（“要用别的设备：设备和设备上的目录在常用路径末尾，用 covey device……只读设备只能看，不能改。”），设备名单本身在 `repos.md` 末尾的「常用设备」表里按需读，名单变了系统规则不变，缓存不破。外部话题（`local: false`）不加这一句、不提设备；主人点名要用时命令照样能用，护栏一样。
+- **每轮提示**：本机话题的主目录段多一句固定的话（“要用别的设备：设备和设备上的目录在常用路径末尾，用 covey device……只读设备只能看，不能改。”），设备名单本身在 `repos.md` 末尾的「常用设备」表里按需读，名单变了系统规则不变，缓存不破。外部话题（`local: false`）不加这一句、不提设备；用户点名要用时命令照样能用，护栏一样。
 - **退出码**：`run` 是设备上命令的（超时 124）；3 被护栏拦下（原因在 stderr 的 `[covey device]` 行，给模型看的中文）；4 设备没有答复或出错；2 命令行写错。加 `--json` 打一个 JSON 对象。
 - **只读轮的设备工具**：shell 够不着 `covey device` 的只读轮（Codex 的只读沙箱；Antigravity、Claude Code 的负责人轮没有 shell）改用 `bridge_workspace` 服务里的 `device_list`、`device_ls`、`device_stat`、`device_get`，护栏和审计同上，由 Bridge 自己挂（不用另配）；外部话题、没有这一轮聊天能用的设备时不挂，见 [Harness · 设备通道](harnesses.md#设备通道)。
 - **已知限制**：设备上不建 worktree、不做改动对比；文件目录不能整个 `get`（先在设备上打包）；只读轮的工具只能看（列目录、查属性、读文本或取回），跑只读命令（`nvidia-smi`、`ps`、`git log`）还得用有 shell 的轮次。
@@ -553,17 +553,17 @@ covey device job stop gpu1 job-0123456789                      # 停整个进程
 | `TMPDIR` | `service/browser_setup.py`（监视浏览器下载有没有进展的临时目录；`./install` 设成 `<数据根>/tmp`） | `<数据根>/tmp` | 否 |
 | `ANTHROPIC_BASE_URL` | `backends/claude/upstream.py`（`--gateway-status` 和本机中继的上游地址）、`core/same_account.py`（Claude Code 自己的登录去哪：和某个模型网关是同一账号时菜单只列一次） | 空 | 否 |
 | `ANTHROPIC_AUTH_TOKEN`、`ANTHROPIC_API_KEY` | `core/same_account.py`（只取摘要比对 Claude Code 自己的登录和模型网关是不是同一把密钥，不存、不显示） | 空 | 否 |
-| `COVEY_PINNED_OVERVIEW` | `app/panels/overview.py`（`app/panels/pins.py` 的 `laid` 也读：两个开关都开时看板记录的规则才算数；`app/prompts.py` 的 `area_rule` 也读：开着才在管家规则里说“进度主人看 Pin”） | 开；`0`、`off`、`false`、`no` 关 | 否 |
+| `COVEY_PINNED_OVERVIEW` | `app/panels/overview.py`（`app/panels/pins.py` 的 `laid` 也读：两个开关都开时看板记录的规则才算数；`app/prompts.py` 的 `area_rule` 也读：开着才在管家规则里说“进度用户看 Pin”） | 开；`0`、`off`、`false`、`no` 关 | 否 |
 | `COVEY_DIGEST_TIMES` | `app/panels/digest.py`、`core/app_manifest.py`（菜单「看板」不看它，每个部署都要）、`app/project/tidy_run.py`（`scheduled`：整理专项的定时也按这些时间）、`core/quiet_hours.py`（`COVEY_QUIET_HOURS` 没设时，夜里是最后一个时间到第一个时间） | 空：`09:30,21:30`；写了时间就用写的；`off`（也认 `0`、`no`、`none`、`false`）：不发早晚汇总，整理专项也没有定时的一次 | 否 |
 | `COVEY_REVISIT` | `core/revisits.py`（`enabled`：`app/panels/revisits.py` 的 `revisits` 后台线程、`app/turns/runs.py` 普通话题每轮的规则行、`app/panels/digest.py` 看板的“到点回来看”一组都看它；任务进程里 `app/turns/turn_delivery.py` 据此决定没有变化的那一轮不发） | 开；`0`、`off`、`false`、`no` 关：检查点里的 `revisit` 不读，不写 `revisits/`，和没有这个功能时一样。见[到点回来看](usage.md#到点回来看) | 否 |
-| `COVEY_REVISIT_CHECKS` | `core/revisit_checks.py`（`enabled`：`core/revisits.py` 的 `wanted` 读不读检查点里的 `check`，`app/panels/revisits.py` 的 `checks_allowed`、`watch`、`revisit_rule`，`app/turns/runs.py` 的 `_revisit_note`；`core/schedules.py` 的 `rule_of` 认不认“条件满足时”，`app/panels/schedules.py` 的 `watch`、`view` 的 `limits.check`） | 空：关，检查点里的 `check` 不读，周期任务没有“条件满足时”，和没有这个功能时一样；`1`：开，主人私聊里本机话题的回看可以带一条检查命令，周期任务可以按条件触发。见[条件回看](usage.md#条件回看)、[周期任务](usage.md#周期任务) | 否 |
+| `COVEY_REVISIT_CHECKS` | `core/revisit_checks.py`（`enabled`：`core/revisits.py` 的 `wanted` 读不读检查点里的 `check`，`app/panels/revisits.py` 的 `checks_allowed`、`watch`、`revisit_rule`，`app/turns/runs.py` 的 `_revisit_note`；`core/schedules.py` 的 `rule_of` 认不认“条件满足时”，`app/panels/schedules.py` 的 `watch`、`view` 的 `limits.check`） | 空：关，检查点里的 `check` 不读，周期任务没有“条件满足时”，和没有这个功能时一样；`1`：开，用户私聊里本机话题的回看可以带一条检查命令，周期任务可以按条件触发。见[条件回看](usage.md#条件回看)、[周期任务](usage.md#周期任务) | 否 |
 | `COVEY_REPO_CHECK` | `core/repo_check.py`（`enabled`：`app/turns/turn_delivery.py` 的 `repo_check` 一轮结束时查不查，`app/turns/answer_cards.py` 的 `notes` 答案卡带不带那一行，`app/turns/repos_turn.py` 的 `tail` 下一轮提示词带不带） | 空：关，和没有这个功能时一样；`1`：开，见[仓库出口检查](#仓库出口检查默认关) | 否 |
 | `COVEY_SCHEDULES` | `core/schedules.py`（`enabled`：`app/panels/schedules.py` 的 `schedules` 后台线程、`core/butler_tool_specs.py` 的 `listed` 列不列两个工具（`core/butler.py` 的 `mcp_config` 转给工具服务）、`app/web/web_settings.py` 的 `page_ops` 和 `app/web/web_sync.py` 的 `push_schedules`、`app/web/web_ops.py` 的两个操作都看它） | 开；`0`、`off`、`false`、`no` 关：不起线程、不列工具、网页不画入口，`schedules/` 不读不写，和没有这个功能时一样。见[周期任务](usage.md#周期任务) | 否 |
 | `COVEY_TOPIC_FIRST` | `core/topic_first.py`（`enabled`；各处在自己的功能里读它，见[话题优先](projects.md#话题优先)）、`core/butler.py`（`mcp_config` 开着时把它交给管家和负责人的 MCP 服务：`topic_start`、`topic_send` 的 `project` 说明、负责人的 `project_downgrade`，以及分流没设时的默认值） | 空：关，和没有这个功能时一样；`1`：开（话题每轮的规则、专项的话题到点回来看、管家开专项的门槛、负责人的规则和派活、叫醒负责人、分流的默认值） | 否 |
-| `COVEY_COLLAB` | `core/turn_source.py`（`enabled`：`refusal` 据此决定协作轮跑不跑；问它的有 `app/turns/job_dispatch.py` 的 `refuse_source`，`app/turns/worker.py` 开跑前）、`app/collab/collab_flow.py`（线程、规则行、检查点的 `collab_ask`）、`app/collab/collab_checks.py`（预检）；负责人这一侧也问 `turn_source.enabled`：`app/project/project_lead.py`（协作职责规则、状态包的简报和目标检查表和缺口、记忆条目 id、收件箱分组）、`app/project/project_tools.py`（`project_checklist`、`project_goal` 的背景、`project_topic_start` 和 `project_topic_send` 的 `action`、`item`、`project_finish` 的 `checklist_gate`；`project_answer` 的依据不看它，总是核对）、`app/project/project_loop.py`（回执合批、收尾回执的检查表一句）；`core/butler.py`（`mcp_config` 只在负责人的任务里把它交给 MCP 服务）、`core/butler_tool_specs.py`（`lead_tools`：据此列 `project_checklist`、另几个工具多简报的可选参数；`project_answer` 总要 `evidence`） | 关：不派发协作轮、不起线程、不加规则行，负责人的规则、状态包、工具和收尾都和原来一样；`1`：Bridge、任务进程、后端三方都支持时派发（见[多参与者协作](architecture.md#多参与者协作开发中默认关)），负责人对照目标检查表跟进、写项目简报（见[负责人对照目标跟进](projects.md#负责人对照目标跟进)；替主人答题要写依据，开不开都一样） | 否 |
+| `COVEY_COLLAB` | `core/turn_source.py`（`enabled`：`refusal` 据此决定协作轮跑不跑；问它的有 `app/turns/job_dispatch.py` 的 `refuse_source`，`app/turns/worker.py` 开跑前）、`app/collab/collab_flow.py`（线程、规则行、检查点的 `collab_ask`）、`app/collab/collab_checks.py`（预检）；负责人这一侧也问 `turn_source.enabled`：`app/project/project_lead.py`（协作职责规则、状态包的简报和目标检查表和缺口、记忆条目 id、收件箱分组）、`app/project/project_tools.py`（`project_checklist`、`project_goal` 的背景、`project_topic_start` 和 `project_topic_send` 的 `action`、`item`、`project_finish` 的 `checklist_gate`；`project_answer` 的依据不看它，总是核对）、`app/project/project_loop.py`（回执合批、收尾回执的检查表一句）；`core/butler.py`（`mcp_config` 只在负责人的任务里把它交给 MCP 服务）、`core/butler_tool_specs.py`（`lead_tools`：据此列 `project_checklist`、另几个工具多简报的可选参数；`project_answer` 总要 `evidence`） | 关：不派发协作轮、不起线程、不加规则行，负责人的规则、状态包、工具和收尾都和原来一样；`1`：Bridge、任务进程、后端三方都支持时派发（见[多参与者协作](architecture.md#多参与者协作开发中默认关)），负责人对照目标检查表跟进、写项目简报（见[负责人对照目标跟进](projects.md#负责人对照目标跟进)；替用户答题要写依据，开不开都一样） | 否 |
 | `COVEY_COLLAB_QUEUE_SECONDS` | `core/collab_records.py`（`queue_seconds`：一次咨询等接收方空出来的时限） | 600 | 否 |
 | `COVEY_COLLAB_WINDOW_SECONDS` | `core/collab_records.py`（`window_seconds`：一次协作的整个时限，到了没答复的咨询到期） | 1800 | 否 |
-| `COVEY_PROJECT_BATCH_SECONDS` | `app/project/project_loop.py`（`batch_seconds`：`ProjectLoop.look` 的 `settling`） | 20：开了 `COVEY_COLLAB` 时，话题结束这类普通回执攒这么多秒再叫醒负责人（最新一条到了这么久没有新的才叫，最早一条最多等 4 倍），几个话题前后脚结束只叫醒一次；开工、主人在停住卡上的选择、扣住的问题、协作缺口马上叫醒。`0` 不攒；`COVEY_COLLAB` 关着时不读，和原来一样到下一次查看就叫醒 | 否 |
+| `COVEY_PROJECT_BATCH_SECONDS` | `app/project/project_loop.py`（`batch_seconds`：`ProjectLoop.look` 的 `settling`） | 20：开了 `COVEY_COLLAB` 时，话题结束这类普通回执攒这么多秒再叫醒负责人（最新一条到了这么久没有新的才叫，最早一条最多等 4 倍），几个话题前后脚结束只叫醒一次；开工、用户在停住卡上的选择、扣住的问题、协作缺口马上叫醒。`0` 不攒；`COVEY_COLLAB` 关着时不读，和原来一样到下一次查看就叫醒 | 否 |
 | `COVEY_KNOWLEDGE` | `core/knowledge.py`（`enabled`）、`core/butler.py`（不再传给管家的 MCP 服务） | 空：开；`0`、`off`、`false`、`no` 关：上面“知识条目与历史搜索”一节说的几处都不开，旧名 `knowledge_*` 工具回一句没开 | 否 |
 | `COVEY_HISTORY_CMD` | `core/knowledge.py`（`history_cmd`）、`core/butler.py`（`mcp_config` 同上）、`core/butler_tool_specs.py`（`listed`：据此列 `history_search`）、`service/installer.py`（`history_command`：新服务没设时指向本机历史检索的包装脚本 `<状态目录>/history/covey-history`，[首次导入](install.md#首次导入)；`--no-import` 不设） | 空：没有历史搜索；要绝对路径 | 否 |
 | `COVEY_EXTENSIONS` | `core/extensions.py` | 空：读仓库根和数据根的 `extensions/enabled`；设成空串表示一个都不要。逗号分隔的 Python 包名，见[扩展](architecture.md#扩展) | 否 |
@@ -578,17 +578,17 @@ covey device job stop gpu1 job-0123456789                      # 停整个进程
 | `COVEY_BUTLER_RULES`（旧名 COVEY_MAIN_BUTLER、LARK_BRIDGE_MAIN_BUTLER） | `app/prompts.py`（`butler_on`）、`core/butler.py`（`mcp_config` 交给管家的 MCP 服务）、`core/butler_tool_specs.py`（`listed`：MCP 服务据此换 `topic_start` 的工具说明） | 空：开，管家规则的前两条是管家规则（只快答和分派），`topic_start` 的工具说明同步；`0`、`off`、`false`、`no` 关：回到只读的自己做完、超过一两分钟交给话题的老说法 | 否 |
 | `COVEY_DISPATCH_CARD`（旧名 COVEY_MAIN_DISPATCH_CARD、LARK_BRIDGE_MAIN_DISPATCH_CARD） | `app/project/dispatch_cards.py`（`enabled`；`app/butler/butler_topics.py` 的 `dispatch_card` 和 `app/butler/relay_send.py` 的 `dispatch_note` 据此调用，`threads()` 据此起 `dispatch_cards` 后台线程） | 空：开，管家转给已有话题后在提问的串里发一张活卡片，刷新到结论回带后缩成一行（开新话题不发）；`0`、`off`、`false`、`no` 关 | 否 |
 | `COVEY_STEER_URGENT_SECONDS` | `app/steer/steer_interrupt.py`（`urgent_seconds`，任务进程和 Bridge 都读） | `20`：急的补充（带“马上”“立刻”“停”“过期”这类词）送达这么多秒还没被读到，就停掉模型正在等的那条命令（推送、部署这类不停）；模型在等的只是测试、合入队列或 sleep 时，任何补充都这样停，见[架构 · 补充投递](architecture.md#补充投递)；`0` 关自动打断，回执卡上的“打断它，马上读”照常 | 否 |
-| `COVEY_LEDGER_RECONCILE` | `app/panels/owner_ledger.py`（`every`：`threads()` 据此起 `owner-ledger` 后台线程，两次对账之间的秒数） | 300：每 5 分钟对一次账，把没到聊天里的问题卡补发（最多 3 次，见[架构 · 等主人的账](architecture.md#等主人的账)）；`0` 关：不起线程、不写 `owner-ledger.json`，各处计数和原来一样 | 否 |
-| `COVEY_SOURCE_WATCH` | `app/steer/source_watch.py`（`enabled`：`note` 据此登记主人的消息，`threads()` 据此起 `source-watch` 后台线程） | 开：主人撤回或编辑了变成任务或补充的消息，任务随之停下或收到改后的内容（见[架构 · 撤回与编辑](architecture.md#撤回与编辑)）；`0` 关：不读回消息，和原来一样按收到时的原文做 | 否 |
+| `COVEY_LEDGER_RECONCILE` | `app/panels/owner_ledger.py`（`every`：`threads()` 据此起 `owner-ledger` 后台线程，两次对账之间的秒数） | 300：每 5 分钟对一次账，把没到聊天里的问题卡补发（最多 3 次，见[架构 · 等用户的账](architecture.md#等用户的账)）；`0` 关：不起线程、不写 `owner-ledger.json`，各处计数和原来一样 | 否 |
+| `COVEY_SOURCE_WATCH` | `app/steer/source_watch.py`（`enabled`：`note` 据此登记用户的消息，`threads()` 据此起 `source-watch` 后台线程） | 开：用户撤回或编辑了变成任务或补充的消息，任务随之停下或收到改后的内容（见[架构 · 撤回与编辑](architecture.md#撤回与编辑)）；`0` 关：不读回消息，和原来一样按收到时的原文做 | 否 |
 | `COVEY_QUIET_HOURS` | `core/quiet_hours.py`（`window`、`quiet`：`app/nodes/node_alerts.py` 的 `deliver_all` 夜里不发不严重的告警，`app/panels/quota_notice.py`、`app/panels/quota_return.py` 夜里不发额度的提醒，`app/panels/auto_upgrade.py` 的 `tell` 夜里不说升级结果，`app/project/tidy_proposals.py` 的 `release` 早上补发旧版本夜里扣下的提议卡；新的提议卡不看它） | 空：按 `COVEY_DIGEST_TIMES` 从最后一个时间到第一个时间（默认的 `09:30,21:30` 是 21:30 到 09:30；只有一个时间或汇总关了时没有夜里）；`HH:MM-HH:MM` 设定时段（Asia/Shanghai，含开始、不含结束）；`off` 或 `0`（或写错）：没有，每张卡马上发（以前的做法） | 否 |
 | `COVEY_RELAY_MERGE_SECONDS` | `app/butler/relay_send.py`（`merge_seconds`、`send_merged`；`app/butler/butler_relay.py` 的 `relay` 只对“完成”的回带用它） | 20：“完成”的回带发出时聊天里还有别的话题的任务在跑、在排队，或已有回带在等，就等这么多秒，期间等着的合成一条「N 个话题做完了」；没有别的在做时照旧马上发。`0`：关，每条马上发（以前的做法）；0 到 45 以外和非整数按 20 | 否 |
-| `COVEY_QUICK_ASK` | `app/steer/quick_ask.py`（`enabled`：`QuickAsk.take`，`app/app.py` 的 `handle_event` 在写话题记录、排队之前调；要 `COVEY_COLLAB=1`） | 开（不设）：话题在跑一轮（已跑满 60 秒）时，主人在它的话题串里发的一句只问进度、现状、结论的话（`core/quick_ask.py` 的 `status_query`：40 字以内、只有一个分句、带“进度”“还要多久”“结论是什么”这类词、不带改、加、删、停、继续、部署这类要它改做什么的词，拿不准一律不算），由一次只读咨询先答在话题串里（“只读快查”卡），不打断在跑的任务、也不把这句话交给它；卡上「交给它补充」再照原样交给它；没答上或卡没发出去时自动照原样交给它。`0`、`off`、`false`、`no`，或协作没开：和原来一样作为补充交给在跑的任务。见[架构 · 忙时快问](architecture.md#忙时快问) | 否 |
+| `COVEY_QUICK_ASK` | `app/steer/quick_ask.py`（`enabled`：`QuickAsk.take`，`app/app.py` 的 `handle_event` 在写话题记录、排队之前调；要 `COVEY_COLLAB=1`） | 开（不设）：话题在跑一轮（已跑满 60 秒）时，用户在它的话题串里发的一句只问进度、现状、结论的话（`core/quick_ask.py` 的 `status_query`：40 字以内、只有一个分句、带“进度”“还要多久”“结论是什么”这类词、不带改、加、删、停、继续、部署这类要它改做什么的词，拿不准一律不算），由一次只读咨询先答在话题串里（“只读快查”卡），不打断在跑的任务、也不把这句话交给它；卡上「交给它补充」再照原样交给它；没答上或卡没发出去时自动照原样交给它。`0`、`off`、`false`、`no`，或协作没开：和原来一样作为补充交给在跑的任务。见[架构 · 忙时快问](architecture.md#忙时快问) | 否 |
 | `COVEY_QUICK_ANSWER_SECONDS` | `app/submission.py`（`quick_seconds`、`quick_hold`：话题里的追问先不发任务卡，存进任务的 `card_after`；`app/clicks/cards.py` 的 `Cards.reveal` 到点或第一步时发卡，`app/turns/worker.py` 答完时只发答案卡） | 10：话题里的追问（飞书话题串里或网页上说的）最多这么多秒不发任务卡，期间有了第一步（工具调用、进展说明、子任务）或问问题就发；这几秒内只答了话的只发答案卡，见[卡片 · 追问只发答案卡](cards.md#追问只发答案卡)。`0`：关，每轮先出任务卡（以前的做法）；0 到 120 以外和非整数按 10 | 否 |
 | `COVEY_TOPIC_STEER` | `core/deliveries.py`（`topic_steer`：`app/submission.py` 的 `steers_on_arrival` 据此决定话题里的消息进不进在跑的任务，`app/turns/detached.py` 据此在任务进程结束后、Bridge 启动时把没读到的补成新一轮） | 开：话题里任务在跑时发来的消息自动补充给那个任务（和点排队卡上的「现在补给 #N」一样，只送一次），没发出就照旧排成下一轮，确定模型没读到的自动排成新一轮，见[架构 · 补充投递](architecture.md#补充投递)；`0` 关：和原来一样排成下一轮，要补充时点排队卡上的按钮 | 否 |
-| `COVEY_BUTLER_TRACKS`（旧名 COVEY_MAIN_TRACKS、LARK_BRIDGE_MAIN_TRACKS） | `core/butler_tracks.py`（`enabled`；`core/butler.py` 的 `is_butler_topic` 据此把槽 1 到 4 的话题也算管家；`app/butler/butler_tracks.py` 的 `Tracks.enabled` 再加上管家允许、模式是管家 才分流） | 空：开[同时做几件事](butler.md#同时做几件事)：家族里有任务在做时，主人的下一句先按规则（`core/track_route.py`）和小模型分流，并进某件在做的事、停止或新开一件（槽 1 到 4）；`0`、`off`、`false`、`no` 关：消息的走法和没有这个功能时一样 | 否 |
+| `COVEY_BUTLER_TRACKS`（旧名 COVEY_MAIN_TRACKS、LARK_BRIDGE_MAIN_TRACKS） | `core/butler_tracks.py`（`enabled`；`core/butler.py` 的 `is_butler_topic` 据此把槽 1 到 4 的话题也算管家；`app/butler/butler_tracks.py` 的 `Tracks.enabled` 再加上管家允许、模式是管家 才分流） | 空：开[同时做几件事](butler.md#同时做几件事)：家族里有任务在做时，用户的下一句先按规则（`core/track_route.py`）和小模型分流，并进某件在做的事、停止或新开一件（槽 1 到 4）；`0`、`off`、`false`、`no` 关：消息的走法和没有这个功能时一样 | 否 |
 | `COVEY_PROJECTS` | `core/projects.py`、`core/butler.py`、`core/placement.py`、`core/board_read.py`、`core/butler_tool_specs.py` | 空：开专项和负责人的运行（入口是管家直接开，和 `COVEY_PROJECT_UPGRADE` 的转成专项）；`0`、`off`、`false`、`no` 关：谓词全为假，放置表和看板和没有专项时一样，不建记录。见[架构 · 专项](architecture.md#专项) | 否 |
-| `COVEY_BUTLER_HUNG_MINUTES` | `app/butler/unstick.py`（`hung_seconds`，任务进程和 Bridge 都读） | `10`：管家或负责人的一轮这么多分钟没有任何动静（不在等命令、等回答、请求重试或排队等空位），而主人后来的话还在等它（没读到的补充、同一路排着的消息）时，停下这一轮（记失败、可检查并继续），后来的话接着跑；没动静满 3 分钟时先在每条等着的消息下说一句它在等哪一轮。`0` 关掉停下，只说那一句。0 到 1440 | 否 |
-| `COVEY_BUTLER_TOOL_BUDGET` | `app/prompts.py`（`tool_budget`；`app/butler/butler.py` 的 `butler_turn` 放进这一轮的 `tool_budget`，`backends/claude/hooks.py` 的 PreToolUse、`backends/agy/budget_hook.py` 的 hooks.json 命令照它拦） | 空：不拦，管家自己调满 6 次工具时提醒一次，和以前一样；正整数 N：[管家工具预算](#管家工具预算)，管家自己的一轮最多调 N 次干活的工具，第 N+1 次起被拦下、要它交给话题（Claude Code、Antigravity）；拦不住的 Harness（Codex）改在第 N 次提醒；主人说“你直接做”的那一轮不限 | 否 |
+| `COVEY_BUTLER_HUNG_MINUTES` | `app/butler/unstick.py`（`hung_seconds`，任务进程和 Bridge 都读） | `10`：管家或负责人的一轮这么多分钟没有任何动静（不在等命令、等回答、请求重试或排队等空位），而用户后来的话还在等它（没读到的补充、同一路排着的消息）时，停下这一轮（记失败、可检查并继续），后来的话接着跑；没动静满 3 分钟时先在每条等着的消息下说一句它在等哪一轮。`0` 关掉停下，只说那一句。0 到 1440 | 否 |
+| `COVEY_BUTLER_TOOL_BUDGET` | `app/prompts.py`（`tool_budget`；`app/butler/butler.py` 的 `butler_turn` 放进这一轮的 `tool_budget`，`backends/claude/hooks.py` 的 PreToolUse、`backends/agy/budget_hook.py` 的 hooks.json 命令照它拦） | 空：不拦，管家自己调满 6 次工具时提醒一次，和以前一样；正整数 N：[管家工具预算](#管家工具预算)，管家自己的一轮最多调 N 次干活的工具，第 N+1 次起被拦下、要它交给话题（Claude Code、Antigravity）；拦不住的 Harness（Codex）改在第 N 次提醒；用户说“你直接做”的那一轮不限 | 否 |
 | `COVEY_BUTLER_TRACKS_MAX`（旧名 COVEY_MAIN_TRACKS_MAX、LARK_BRIDGE_MAIN_TRACKS_MAX） | `core/butler_tracks.py`（`limit`） | 3：同时在跑的件数上限，取值限制在 2 到 4，读不出来按 3 | 否 |
 | `COVEY_BUTLER`（旧名 COVEY_MAIN_THREAD、LARK_BRIDGE_MAIN_THREAD） | `core/butler.py` | 有管家；`0` 没有 | 否 |
 | `COVEY_TRACK_JUDGE` | `app/butler/track_judge.py`（同时做几件事里，规则没能定的新消息交给小模型判断是并进哪件在做的事还是新开一件；`app/butler/butler_tracks.py` 的 `Tracks.decide` 调用，`COVEY_BUTLER_TRACKS` 开着才会问） | `claude`（默认，名字沿用旧的）：问[辅助模型](#辅助模型)选的那个；`off` 不问，直接新开；`cmd:/absolute/path` 用自己的命令（标准输入一段 JSON，标准输出一行 JSON）。超时、出错、拿不准都按新开一件 | 否 |
@@ -604,17 +604,17 @@ covey device job stop gpu1 job-0123456789                      # 停整个进程
 | `COVEY_BUTLER_STATE`（旧名 COVEY_MAIN_STATE、LARK_BRIDGE_MAIN_STATE） | `core/butler_mcp.py`、（管家任务的 MCP 配置写进去，告诉工具服务 Bridge 的状态目录） | 无；缺了每次调用都回错误 | 否 |
 | `COVEY_BUTLER_JOB`（旧名 COVEY_MAIN_JOB、LARK_BRIDGE_MAIN_JOB） | `core/butler_mcp.py`（管家任务的任务键，Bridge 据此核对调用） | 无；缺了每次调用都回错误 | 否 |
 | `COVEY_PROJECT_LEAD` | `core/butler.py`（`mcp_config`：只在专项负责人的任务里把专项 id 写进 MCP 配置，要专项开着）、`core/butler_tool_specs.py`（`listed`：MCP 服务据此只列负责人的工具） | 无；设了就列 `topic_read`、`topics_search`、`repos_list` 加 `project_*`，其余管家工具都不列 | 否 |
-| `COVEY_PROJECT_AUTOWAKE` | `core/projects.py`（`autowake_enabled`，要专项开着）、`app/project/project_loop.py`（`ProjectLoop` 据此决定哪些回执唤醒负责人、要不要查停滞，关着时不叫醒谁的专项照常空闲收起）、`core/butler.py`（`mcp_config` 把它交给负责人的 MCP 服务）、`core/butler_tool_specs.py`（`lead_tools`：没开时 `project_topic_start` 的说明写话题结束不会叫醒负责人） | 空：开，话题一轮结束、主人在专项的话题里说话、停滞提醒也唤醒负责人，并开停滞检查；`0`、`off`、`false`、`no` 关：只有开工（`start`）、主人在停住卡上的选择和扣住的问题这几种回执唤醒负责人（`project_loop.ALWAYS_WAKE`）。见[架构 · 专项](architecture.md#专项) | 否 |
-| `COVEY_PROJECT_MEMORY` | `core/projects.py`（`memory_enabled`，要专项开着）、`app/project/project_context.py`（专项的话题开工带上记忆和资料库索引、主人答专项的问题卡记一条决定、主人发给负责人的文件和各话题的产物、交付进资料库）、`app/project/project_lead.py`（`library_index`：状态包的资料库）、`app/turns/runs.py`（`bridge_rules`、`_with_rules` 取专项块） | 空：开，专项的话题开工带上专项记忆和资料库索引，主人的回答记成决定，主人发的文件和话题的产物进资料库；`0`、`off`、`false`、`no` 关：专项的话题开工不多带东西、不自动记、不收资料库。见[专项记忆与资料库](projects.md#专项记忆与资料库) | 否 |
-| `COVEY_MEMORY` | `core/memory.py`（`enabled`）；用它的：`app/memory/memory_turn.py`（每轮那一块“记忆”）、`app/memory/memory_collect.py`（话题一轮结束后核对 `memory`、`memory_void`）、`app/turns/runs.py`、`app/memory/knowledge_turn.py`、`app/project/project_context.py`、`app/memory/memory_tidy.py` 和 `app/panels/digest.py`（整理记忆，每天一次） | 空：开，全局、专项、话题的规矩、资料和决定拼成一块“记忆”，主人说的长期要求一轮结束后记下，每天按规则整理一次资料和决定；`0`、`off`、`false`、`no` 关：规则、续接提醒和答案卡与没有这个功能时逐字相同。见[记忆](#记忆) | 否 |
-| `COVEY_MEMORY_LEARN` | `core/memory.py`（`learning`，要 `COVEY_MEMORY` 开着）；用它的：`app/memory/memory_turn.py`（带上候选、查记忆的命令；辅助模型不是“不用模型”时不带“以后/别再”那句）、`app/memory/memory_learn.py`（每轮之后读主人的话、记用到的编号）、`app/memory/memory_panel.py` | 不设（或空、`1`）：开，记忆自己长，见[记忆](#记忆)；`0`、`off`、`false`、`no`：关，记忆和没有它时一样 | 否 |
-| `COVEY_WORKSPACE_GISTS` | `app/launch/workspace_gists.py`（`count`；`app/turns/runs.py` 的 `Runs.bridge_rules` 只在新会话的规则里放这一块）、`app/panels/about_panel.py`（设置卡「诊断」页下半“能做什么”的那一行） | 空：3；`1` 到 `10`：同一聊天、同一工作区新开的话题，第一轮的规则带上这个工作区最近这么多个别的话题的[话题要点](projects.md#整理专项)（要点要整理专项开着才会写）；只在主人自己的一轮、普通话题里带；`0` 或别的值：关，规则和没有这个功能时逐字相同。见[新话题带上最近话题的要点](#新话题带上最近话题的要点) | 否 |
-| `COVEY_PROJECT_TRIAGE` | `core/triage.py`（`enabled`，要专项开着）、`core/butler.py`（`mcp_config` 把它交给负责人的 MCP 服务，没设而 `COVEY_TOPIC_FIRST` 开着时交 `0`：`triage.handed_value`）、`core/butler_tool_specs.py`（`lead_tools`）、`app/project/triage.py`、`app/project/project_loop.py`（`ProjectLoop.tick` 扫扣住的问题） | 空：开，选择题先交给负责人，3 分钟内它能替主人答的就答，其余才发问题卡；没设时：`COVEY_TOPIC_FIRST` 开着就是关（[派活带原话和分流](projects.md#派活带原话和分流)）；`0`、`off`、`false`、`no` 关：专项的话题的问题直接发给主人。见[专项的问题分流](projects.md#专项的问题分流) | 否 |
+| `COVEY_PROJECT_AUTOWAKE` | `core/projects.py`（`autowake_enabled`，要专项开着）、`app/project/project_loop.py`（`ProjectLoop` 据此决定哪些回执唤醒负责人、要不要查停滞，关着时不叫醒谁的专项照常空闲收起）、`core/butler.py`（`mcp_config` 把它交给负责人的 MCP 服务）、`core/butler_tool_specs.py`（`lead_tools`：没开时 `project_topic_start` 的说明写话题结束不会叫醒负责人） | 空：开，话题一轮结束、用户在专项的话题里说话、停滞提醒也唤醒负责人，并开停滞检查；`0`、`off`、`false`、`no` 关：只有开工（`start`）、用户在停住卡上的选择和扣住的问题这几种回执唤醒负责人（`project_loop.ALWAYS_WAKE`）。见[架构 · 专项](architecture.md#专项) | 否 |
+| `COVEY_PROJECT_MEMORY` | `core/projects.py`（`memory_enabled`，要专项开着）、`app/project/project_context.py`（专项的话题开工带上记忆和资料库索引、用户答专项的问题卡记一条决定、用户发给负责人的文件和各话题的产物、交付进资料库）、`app/project/project_lead.py`（`library_index`：状态包的资料库）、`app/turns/runs.py`（`bridge_rules`、`_with_rules` 取专项块） | 空：开，专项的话题开工带上专项记忆和资料库索引，用户的回答记成决定，用户发的文件和话题的产物进资料库；`0`、`off`、`false`、`no` 关：专项的话题开工不多带东西、不自动记、不收资料库。见[专项记忆与资料库](projects.md#专项记忆与资料库) | 否 |
+| `COVEY_MEMORY` | `core/memory.py`（`enabled`）；用它的：`app/memory/memory_turn.py`（每轮那一块“记忆”）、`app/memory/memory_collect.py`（话题一轮结束后核对 `memory`、`memory_void`）、`app/turns/runs.py`、`app/memory/knowledge_turn.py`、`app/project/project_context.py`、`app/memory/memory_tidy.py` 和 `app/panels/digest.py`（整理记忆，每天一次） | 空：开，全局、专项、话题的规矩、资料和决定拼成一块“记忆”，用户说的长期要求一轮结束后记下，每天按规则整理一次资料和决定；`0`、`off`、`false`、`no` 关：规则、续接提醒和答案卡与没有这个功能时逐字相同。见[记忆](#记忆) | 否 |
+| `COVEY_MEMORY_LEARN` | `core/memory.py`（`learning`，要 `COVEY_MEMORY` 开着）；用它的：`app/memory/memory_turn.py`（带上候选、查记忆的命令；辅助模型不是“不用模型”时不带“以后/别再”那句）、`app/memory/memory_learn.py`（每轮之后读用户的话、记用到的编号）、`app/memory/memory_panel.py` | 不设（或空、`1`）：开，记忆自己长，见[记忆](#记忆)；`0`、`off`、`false`、`no`：关，记忆和没有它时一样 | 否 |
+| `COVEY_WORKSPACE_GISTS` | `app/launch/workspace_gists.py`（`count`；`app/turns/runs.py` 的 `Runs.bridge_rules` 只在新会话的规则里放这一块）、`app/panels/about_panel.py`（设置卡「诊断」页下半“能做什么”的那一行） | 空：3；`1` 到 `10`：同一聊天、同一工作区新开的话题，第一轮的规则带上这个工作区最近这么多个别的话题的[话题要点](projects.md#整理专项)（要点要整理专项开着才会写）；只在用户自己的一轮、普通话题里带；`0` 或别的值：关，规则和没有这个功能时逐字相同。见[新话题带上最近话题的要点](#新话题带上最近话题的要点) | 否 |
+| `COVEY_PROJECT_TRIAGE` | `core/triage.py`（`enabled`，要专项开着）、`core/butler.py`（`mcp_config` 把它交给负责人的 MCP 服务，没设而 `COVEY_TOPIC_FIRST` 开着时交 `0`：`triage.handed_value`）、`core/butler_tool_specs.py`（`lead_tools`）、`app/project/triage.py`、`app/project/project_loop.py`（`ProjectLoop.tick` 扫扣住的问题） | 空：开，选择题先交给负责人，3 分钟内它能替用户答的就答，其余才发问题卡；没设时：`COVEY_TOPIC_FIRST` 开着就是关（[派活带原话和分流](projects.md#派活带原话和分流)）；`0`、`off`、`false`、`no` 关：专项的话题的问题直接发给用户。见[专项的问题分流](projects.md#专项的问题分流) | 否 |
 | `COVEY_PROJECT_BUDGET` | `core/projects.py`（`token_limit`）、`app/project/project_loop.py`（`hold`） | 空：没有上限，专项不会因为 token 停住；正整数：一个专项的 token 合计（负责人和各话题，缓存算在输入里）到了就停住（`state_reason` 是 `tokens`） | 否 |
 | `COVEY_PROJECT_TOKENS` | `core/projects.py`（`token_limit`） | `COVEY_PROJECT_BUDGET` 的旧名，它没设时才读。名字里有 TOKEN，服务清单把它当成密钥不保存，重新 `launch` 带不进去：要设上限用 `COVEY_PROJECT_BUDGET` | 否 |
 | `COVEY_PROJECT_ASK` | `core/projects.py`（`ask_enabled`，要专项开着）、`app/project/project_loop.py`（`ProjectLoop.pause`）、`app/project/project_cards.py`（`ProjectCards.ask`、`ask_choice`） | 空：开，护栏停住的专项再发一张卡问 继续 / 收尾 / 停；`0`、`off`、`false`、`no` 关：只在专项卡上写“停住 · 原因” | 否 |
 | `COVEY_PROJECT_STALL_SECONDS` | `core/projects.py`（`stall_seconds`）、`app/project/project_loop.py`（`ProjectLoop.stall`） | 1800：专项有负责人能推动的事却这么多秒没进展，提醒负责人一次，再过同样久就停住 | 否 |
-| `COVEY_PROJECT_IDLE_DAYS` | `core/projects.py`（`idle_days`）、`app/project/project_loop.py`（`ProjectLoop.rest`）、`app/project/project_cards.py`（`ProjectCards.fold`） | 7：专项没有要做的事、主人也这么多天没提它，就收起（专项卡缩成一行）；主人对它说话或管家交给它新的事时自动展开。可以写小数 | 否 |
+| `COVEY_PROJECT_IDLE_DAYS` | `core/projects.py`（`idle_days`）、`app/project/project_loop.py`（`ProjectLoop.rest`）、`app/project/project_cards.py`（`ProjectCards.fold`） | 7：专项没有要做的事、用户也这么多天没提它，就收起（专项卡缩成一行）；用户对它说话或管家交给它新的事时自动展开。可以写小数 | 否 |
 | `COVEY_PROGRESS_STUCK_MINUTES` | `core/progress.py`（`stuck_seconds`）、`core/longtask.py`（`TaskMonitor`） | 30：在跑的一轮这么多分钟没有任何动静就算“可能卡住了”：任务卡状态行、看板、汇总里这么写，状态行下出「看看」按钮。1 到 1440 | 否 |
 | `COVEY_WEB` | `core/web_sync.py`（`enabled`）、`core/web_backup.py`（`snapshot`）、`app/web/web_sync.py`（`WebSync.threads`）、`app/launch/home_switch.py`（`HomeSwitch.threads`：开着才有换主目录的线程，记录在时也有） | 空：关。`1`：开网页工作台同步，`web-push`、`web-pass`、`web-inbox`、`web-touch`、`web-reread` 五条线程（网页操作另在各自车道的短线程里做）；要同时设 `COVEY_WEB_CONFIG` | 否 |
 | `COVEY_WEB_CONFIG` | `core/web_sync.py`（`load_config`）、`core/web_backup.py`（`snapshot`）、`app/web/web_push_client.py`（`config_stamp`：文件变了才重读） | 空。指向一个 JSON：`base_url`（`https://`，或本机回环的 `http://127.0.0.1:端口`、`http://localhost`、`http://[::1]` 供自托管用，其他 `http://` 拒绝）、`key_file`（只从这个文件读密钥）、`push_seconds`（默认 1）、`poll_seconds`（默认 0.5）、`direct`（可选，`true` 时连网页不走环境变量里的 https 代理）；文件缺了或写错只记一行失败、退避重试 | 否 |
@@ -625,22 +625,22 @@ covey device job stop gpu1 job-0123456789                      # 停整个进程
 | `COVEY_WEB_SELFHOST_PUBLIC_PORT` | `service/web_selfhost.py`（`public_port_of`） | 18443：公网 HTTPS 端口（1 到 65535，其他值按默认），要在防火墙和安全组放行 | 否 |
 | `COVEY_WEB_SELFHOST_BIND` | `service/web_selfhost.py`（`bind_of`） | `0.0.0.0`：公网 HTTPS 监听的地址（IP；只在 IPv6 上听写 `::`；写不成 IP 按默认） | 否 |
 | `COVEY_WEB_SELFHOST_TLS_CERT`、`COVEY_WEB_SELFHOST_TLS_KEY` | `service/web_selfhost.py`（`own_tls`、`spec`） | 空：用网页进程生成的自签证书（`<数据根>/web/tls/`）。两个都写绝对路径（PEM 证书链和私钥）才用自己的证书，只给一个按没给；私钥权限要 600，体检只看权限、不读内容 | 否 |
-| `COVEY_PROJECT_NUDGE` | `app/project/topic_promote.py`（`enabled`：`TopicPromote.after_turn`，`app/turns/detached.py` 的 `after_job` 在一轮结束后调；要 `COVEY_PROJECTS` 开着） | 开（不设）：普通话题一轮结束后满足任一条（这一轮上下文到 40 万 token；最近 2 轮每轮超过 20 分钟；话题起点是看资料、写文档，主人这一轮在串里要改代码、建 MR、部署或跑实验）且没提醒过，在话题串里发一张“转成专项？”卡（一个话题只提醒一次，点不点都不再提）；点「转成专项」把话题收进新专项（同整理专项的建专项），点「不管了」只收卡。`0`、`off`、`false`、`no`：不检查、不发卡。见[专项 · 转成专项提醒](projects.md#转成专项提醒) | 否 |
-| `COVEY_PROJECT_TIDY` | `core/project_proposals.py`、`app/project/project_tidy.py`、`app/turns/runs.py`、`core/butler.py`、`core/butler_tool_specs.py`、`app/web/web_sync.py`、`app/butler/butler_panel.py` | 空或 `suggest`：只提议（能归进已有专项的直接归，新建要主人点）；`auto`：新建也直接做；`off`、`0` 或别的值，以及专项关着：关。见[整理专项](#整理专项) | 否 |
+| `COVEY_PROJECT_NUDGE` | `app/project/topic_promote.py`（`enabled`：`TopicPromote.after_turn`，`app/turns/detached.py` 的 `after_job` 在一轮结束后调；要 `COVEY_PROJECTS` 开着） | 开（不设）：普通话题一轮结束后满足任一条（这一轮上下文到 40 万 token；最近 2 轮每轮超过 20 分钟；话题起点是看资料、写文档，用户这一轮在串里要改代码、建 MR、部署或跑实验）且没提醒过，在话题串里发一张“转成专项？”卡（一个话题只提醒一次，点不点都不再提）；点「转成专项」把话题收进新专项（同整理专项的建专项），点「不管了」只收卡。`0`、`off`、`false`、`no`：不检查、不发卡。见[专项 · 转成专项提醒](projects.md#转成专项提醒) | 否 |
+| `COVEY_PROJECT_TIDY` | `core/project_proposals.py`、`app/project/project_tidy.py`、`app/turns/runs.py`、`core/butler.py`、`core/butler_tool_specs.py`、`app/web/web_sync.py`、`app/butler/butler_panel.py` | 空或 `suggest`：只提议（能归进已有专项的直接归，新建要用户点）；`auto`：新建也直接做；`off`、`0` 或别的值，以及专项关着：关。见[整理专项](#整理专项) | 否 |
 | `COVEY_PROJECT_TIDY_MODEL` | `core/project_proposals.py`（`model`）、`app/project/project_sorter.py`（`ask`） | 空：辅助模型是 Claude Code、设置里又没有模型时，后台活（分流、整理专项、补话题要点、记忆自己长）用 Claude Code 自己的默认模型；写了就用这个模型别名或 id（不带预算）；写错按空 | 否 |
 | `COVEY_PROJECT_TIDY_DAYS` | `core/project_proposals.py`（`number`） | 7：整理看最近几天有过一轮的话题（专项里的话题不论多久都看） | 否 |
 | `COVEY_PROJECT_TIDY_MIN_TOPICS` | `core/project_proposals.py`（`number`）、`app/project/tidy_run.py`（`start`） | 5：聊天里的话题少于这个数时不整理（定时、手动都不） | 否 |
 | `COVEY_PROJECT_TIDY_JUDGE_SECONDS` | `core/project_proposals.py`（`number`）、`app/project/project_sorter.py`（`judge`） | 1200：一次判断调用的硬上限，秒；超了这次判断作废，什么都不改 | 否 |
 | `COVEY_PROJECT_TIDY_READ_SECONDS` | `core/project_proposals.py`（`number`）、`app/project/project_sorter.py`（`backfill`） | 300：补一个老话题的要点那次调用的上限，秒；超了只跳过这个话题 | 否 |
-| `COVEY_PROJECT_UPGRADE` | `app/project/projects.py`（`mode`：升级、`Projects.consider`；要 `COVEY_PROJECTS=1` 和 `COVEY_DISPATCH_CARD=1`） | 空或 `butler`：管家转话时带了 `project`，派发卡就静默转成专项（`word` 是旧值，同 `butler`）；`auto`：再加该话题来回到第 3 轮（管家开这个话题算第 1 轮；只在管家 `topic_send` 发出派发卡时数，`butler_topics.dispatch_card` 调 `Projects.consider`，主人在话题串里直接来回不触发）；`off` 或别的值：不转成专项。同时最多 50 个活专项，满了先收起最久没动静的一个（[专项可长可短](projects.md#专项可长可短)） | 否 |
+| `COVEY_PROJECT_UPGRADE` | `app/project/projects.py`（`mode`：升级、`Projects.consider`；要 `COVEY_PROJECTS=1` 和 `COVEY_DISPATCH_CARD=1`） | 空或 `butler`：管家转话时带了 `project`，派发卡就静默转成专项（`word` 是旧值，同 `butler`）；`auto`：再加该话题来回到第 3 轮（管家开这个话题算第 1 轮；只在管家 `topic_send` 发出派发卡时数，`butler_topics.dispatch_card` 调 `Projects.consider`，用户在话题串里直接来回不触发）；`off` 或别的值：不转成专项。同时最多 50 个活专项，满了先收起最久没动静的一个（[专项可长可短](projects.md#专项可长可短)） | 否 |
 | `COVEY_PINNED_TOPICS` | `core/topic_seen.py`（看板 `app/panels/pins.py` 和已读消费者 `app/panels/topic_seen.py` 都经它） | 开；`0`、`off`、`false`、`no` 关（还要 `COVEY_PINNED_OVERVIEW` 开着） | 否 |
 | `COVEY_PROXY_PROFILE` | `app/proxy/proxy.py` | 空：代答不可用 | 否 |
 | `COVEY_PROXY_GROUP_NAME` | `app/proxy/proxy.py` | `代答`：第一次开启代答时新建的群叫这个名字；已建的群按群 ID 找，名字照旧 | 否 |
 | `COVEY_PROXY_REPLY_CHECK` | `core/proxy.py`（`reply_check_mode`；`app/proxy/proxy.py` 的 `check_reply` 经它） | `count`：代答回复的发前检查只记命中、照常发；`hold`：命中的不发，留给你看；`off` 或 `0`：不查 | 否 |
-| `COVEY_OWNER_SEND` | `app/proxy/owner_send.py`（`enabled`） | 开（有代答发送器时）：话题以主人身份发消息走代发草稿卡；`0` 关，见[代发](proxy.md#代发) | 否 |
+| `COVEY_OWNER_SEND` | `app/proxy/owner_send.py`（`enabled`） | 开（有代答发送器时）：话题以用户身份发消息走代发草稿卡；`0` 关，见[代发](proxy.md#代发) | 否 |
 | `COVEY_APP_CHECK` | `app/panels/app_setup.py` | 开：检查飞书应用、缺了发卡；`0` 关 | 否 |
 | `COVEY_AVATARS` | `feishu/avatars.py`（`image_key`） | 开：私聊卡片的头像行放管家和负责人的头像（第一次用时上传到飞书，`image_key` 记在状态目录的 `avatars.json`）；`0` 关：不上传、卡上只有名字（测试套件默认关）。话题的头像是它的 T 号（卡片里画的，不是图片），不受这个开关影响 | 否 |
-| `COVEY_WELCOME` | `app/panels/welcome.py`（`enabled`：`settle` 据此写 `welcome.json`，`threads()` 据此起 `welcome` 后台线程） | 开：新部署第一次启动后在主人私聊发一张欢迎卡，每个部署只发一次（之前已有任务、话题或私聊记录的部署不发）；`0` 关：不写记录、不起线程、不发，和原来一样 | 否 |
+| `COVEY_WELCOME` | `app/panels/welcome.py`（`enabled`：`settle` 据此写 `welcome.json`，`threads()` 据此起 `welcome` 后台线程） | 开：新部署第一次启动后在用户私聊发一张欢迎卡，每个部署只发一次（之前已有任务、话题或私聊记录的部署不发）；`0` 关：不写记录、不起线程、不发，和原来一样 | 否 |
 | `COVEY_AUTO_RETRY_LONG` | `app/turns/auto_retry.py`（`long_ladder`：`plan` 排自动重试时据此选等待时间表、是否有临时故障一类、是否读恢复时间、是否加随机、做了实事是否清零；`applies`、`status_line` 也看它） | 开（默认，只有 `0` 关）：限流 60 秒到 1 小时共六次、临时故障 30 秒到 5 分钟共三次、读得到恢复时间就等到那时、每次另加 0–30 秒随机；`0`：和原来一样，限流 60、180 秒两次，临时故障不重试，没有随机 | 否 |
 | `COVEY_MAX_WORKERS` | `core/scheduler.py`（`worker_limit`：Bridge 起调度器时读一次；`app/submission.py` 排队时据它说“并发已满（最多 N 个任务）”） | 32：最多同时跑这么多个任务（每个话题一次一个），其中 2 个只留给管家和专项负责人那一轮，普通话题最多占其余的；写大于 0 的整数改它（最多 512），机器小就调低；改了要重新注册服务才生效 | 否 |
 | `COVEY_LIMIT_NOTICE` | `app/turns/limit_notice.py`（`enabled`：`tick` 在 Bridge 的 outbox 循环里据此决定看不看记录、发不发提示） | 开（默认，只有 `0` 关）：私聊里几个话题同一原因停下、各自排好自动重试时发一条合并提示；`0`：不读记录、不发，和原来一样 | 否 |
@@ -648,7 +648,7 @@ covey device job stop gpu1 job-0123456789                      # 停整个进程
 | `COVEY_STRANGER_REPLY` | `app/panels/strangers.py`（`enabled`） | 开：别人私聊机器人时回一句纯文本“这是某某的个人助手，只处理某某的消息”，每人每天最多一次；`0` 关：和原来一样不回，只记一行 `ignored message … reason=not_owner` | 否 |
 | `COVEY_INVITE_URL` | `app/panels/strangers.py`（`invite_url`） | 扩展的 `invite_url`，都没有时空：那句话不带链接。设了 http(s) 地址时末尾加“想要一个自己的：<地址>”，一般指向安装说明 | 否 |
 | `COVEY_GROUP_CONTEXT` | `app/panels/group_context.py`（`enabled`；`app/app.py` 的 `handle_event` 据此决定读不读） | 开（默认，只有 `0`、`off`、`false`、`no` 关）：群里 @ 机器人开新话题时，把这条之前的群聊（最多 10 条、每条 300 字、共 2500 字）放在话题串里或群里最近的消息里一并交给模型；`0` 关：和原来一样只有“发送者”一行、这条消息和被回复的那条 | 否（读群里最近的消息要应用开通 `im:message.group_msg`，没有时自动不带；话题串里的不要新权限） |
-| `COVEY_DOWN_NOTICE` | `service/down_notice.py`（`enabled`：Manager 每轮从各服务清单的环境里读，`service/manager.py` 的 `tell`） | 开：Bridge 连续 3 次没能启动、同一个启动错误持续 2 分钟，或运行中 10 分钟收不到飞书消息时，Manager 用这个服务的 lark-cli profile 以机器人身份给主人发一条文字消息，恢复（正常运行 5 分钟）后再发一条；同一个服务的“停了”消息至少隔 1 小时；`0` 关：Manager 不读、不写、不发，和原来一样。见[运维 · 机器人停了会告诉主人](operations.md#机器人停了会告诉主人) | 否 |
+| `COVEY_DOWN_NOTICE` | `service/down_notice.py`（`enabled`：Manager 每轮从各服务清单的环境里读，`service/manager.py` 的 `tell`） | 开：Bridge 连续 3 次没能启动、同一个启动错误持续 2 分钟，或运行中 10 分钟收不到飞书消息时，Manager 用这个服务的 lark-cli profile 以机器人身份给用户发一条文字消息，恢复（正常运行 5 分钟）后再发一条；同一个服务的“停了”消息至少隔 1 小时；`0` 关：Manager 不读、不写、不发，和原来一样。见[运维 · 机器人停了会告诉用户](operations.md#机器人停了会告诉用户) | 否 |
 | `COVEY_PLAYWRIGHT_PYTHON` | `feishu/app_config.py`（`playwright_python`：自动补齐用的解释器） | `<数据根>/proxy-web/venv/bin/python` | 否 |
 | `COVEY_CONSOLE_URL` | `app/panels/app_setup.py`（交给 `feishu/app_console.py` 的 `--console`） | `https://open.feishu.cn`（登录后跟着跳到租户的域名） | 否 |
 | `COVEY_LIST_SECONDS` | `core/store.py`（`LIST_SECONDS`、`INDEX_SECONDS`、`MARK_MISSES`） | 不设：60 秒，和原来一样。设了（秒）：`jobs/`、`questions/`、`held-notes/` 的记录索引在变更日志 `.journal` 正常时，多久还整目录列一次兜底；Bridge 保存 `.index` 的间隔取它的一半（不少于 30 秒）；某个进程写变更日志失败时，它下一次成功写入前先补一行 `!`，读到这一行的进程马上整目录列一次。手工改了这几个目录里的记录：往那个目录的 `.journal` 追加一行 `!`，或者等这么久 | 否 |
@@ -663,7 +663,7 @@ covey device job stop gpu1 job-0123456789                      # 停整个进程
 | `COVEY_TOPIC` | `core/repomap.py`（`bin/covey_repo.py`）、`core/device_access.py`（`covey device` 的任务标记） | Bridge 给每个本机的 Harness 进程设成这一轮的话题 id，`covey repo` 据此找本话题的 worktree 目录和用到的仓库，不要手设 | 否 |
 | `CODEX_HOME` | `core/paths.py`（`codex_home`，Codex 的会话目录从它取）、`core/agent_history.py`（首次导入读用户自己的 Codex 会话）、`core/model_settings.py`、`backends/codex/consult.py`（协作咨询轮的私有 home 从它链接）、`core/same_account.py`（读它的 config.toml / settings.json，看自己的登录和哪个模型网关是同一账号） | `~/.codex` | 否 |
 | `COVEY_SYSTEM_RULES` | `app/memory/rules_sent.py`（`enabled`：`app/turns/runs.py` 据此把桥接规则放到 Harness 的系统级，`app/butler/butler.py`、`app/project/project_lead.py` 的管家、负责人规则跟着走） | 开：声明了 `system_instructions` 的 Harness（现在四个核心 Harness 都是）规则放系统级，见[续接轮的规则](architecture.md#续接轮的规则)；`0` 关：规则放用户消息，和原来一样 | 否 |
-| `COVEY_CLAUDE_HOOKS` | `backends/claude/hooks.py`（`enabled`：`TurnHooks.registration` 据此在每轮 Claude Code 的 initialize 里注册 SDK hook） | 开：子 Agent（Explore 除外）开工时收到守则（`SubagentStart`），子 Agent 调 `mcp__bridge__*` 被拒（`PreToolUse`），管家这一轮自己调满 6 次非 Bridge 工具时提醒一次交给话题（`PostToolUse`，主人说了“你直接做”的那一轮没有）；`0` 关：不注册，每轮和原来一样 | 否 |
+| `COVEY_CLAUDE_HOOKS` | `backends/claude/hooks.py`（`enabled`：`TurnHooks.registration` 据此在每轮 Claude Code 的 initialize 里注册 SDK hook） | 开：子 Agent（Explore 除外）开工时收到守则（`SubagentStart`），子 Agent 调 `mcp__bridge__*` 被拒（`PreToolUse`），管家这一轮自己调满 6 次非 Bridge 工具时提醒一次交给话题（`PostToolUse`，用户说了“你直接做”的那一轮没有）；`0` 关：不注册，每轮和原来一样 | 否 |
 | `CLAUDE_CONFIG_DIR` | `backends/claude/sessions.py`、`backends/claude/upstream.py`、`backends/claude/argv.py`（外部话题排除主目录说明文件时，不排除这个目录下用户自己的 CLAUDE.md）、`core/maintenance_rules.py`、`core/claude_retention.py`（只读它的 `settings.json`，诊断页和 `./install` 提示会话保留几天）、`core/agent_history.py`（首次导入读用户自己的 Claude Code 会话）、`core/same_account.py`（读它的 config.toml / settings.json，看自己的登录和哪个模型网关是同一账号） | `~/.claude` | 否 |
 | `CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY`、`CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING` | `backends/claude/bridge.py`（Bridge 的环境里设了就用它的值，否则给 claude 子进程设成 `1`） | `1` | 否 |
 | `DSH_HOME` | `backends/dsh/bridge.py` | `~/.dsh` | 否 |
@@ -707,10 +707,10 @@ Bridge 的参数：默认 Harness（Codex）和 Bridge 自己的写在服务命�
 | `--json` | `service/plugins.py`（`bin/covey_plugins.py`） | `list` 的 JSON 输出；子命令 `list`、`enable`、`disable`、`doctor` 见[扩展](architecture.md#扩展)的「装和卸」 | 否 |
 | `--state`、`--topic`、`--workspace`、`--owner`、`--limit`、`--json` | `core/memory_search.py`（`bin/covey_memory.py search`，记忆自己长的查记忆） | 状态目录（必填）、这一轮的话题、按哪个工作区查（默认话题自己的）、带上全局的、最多几条（8）、JSON 输出 | 否 |
 | `--json`、`--write`、`--legacy` | `core/repomap.py`（`bin/covey_repo.py`：子命令 `list`、`use <仓库>`、`status`、`prune-plan`） | `--json` JSON 输出（放在子命令前后都行）；`--write` 是 `use` 的：要改这个仓库（建或复用本话题的 worktree）；`--legacy` 是 `prune-plan` 的：另看一个目录下一层的旧 worktree，见[主目录与常用路径](#主目录与常用路径) | 否 |
-| `--state-dir`、`--json` | `app/panels/owner_ledger.py`（`bin/covey_ledger.py`：等主人的账，只读） | 状态目录（必填）；`--json` JSON 输出。见[架构 · 等主人的账](architecture.md#等主人的账) | 否 |
-| `--state`、`--limit`、`--json` | `core/inbound_ledger.py`（`bin/covey_inbound.py`，查主人消息的去向） | 状态目录（必填）、`recent` 最多列几条（10）、JSON 输出；子命令 `where <消息 id>`、`recent` | 否 |
+| `--state-dir`、`--json` | `app/panels/owner_ledger.py`（`bin/covey_ledger.py`：等用户的账，只读） | 状态目录（必填）；`--json` JSON 输出。见[架构 · 等用户的账](architecture.md#等用户的账) | 否 |
+| `--state`、`--limit`、`--json` | `core/inbound_ledger.py`（`bin/covey_inbound.py`，查用户消息的去向） | 状态目录（必填）、`recent` 最多列几条（10）、JSON 输出；子命令 `where <消息 id>`、`recent` | 否 |
 | `--state-dir`、`--no-probe`、`--json` | `service/device_check.py`（`bin/covey_devices.py`） | 见 `--help`；见[多设备](#多设备开发中默认关)的「自检」 | 否 |
-| `--json`、`--write`、`--dir`、`--timeout`、`--approved` | `core/device_cli.py`（`bin/covey_device.py`：子命令 `list`、`run`、`ls`、`stat`、`get`、`put`、`job`（`start`、`log`、`status`、`stop`）） | `--json` 打一个 JSON 对象；`--write` 是 `put` 的：设备上已有、这个话题又没取回过的文件确定整个覆盖；`--dir` 是 `run` 和 `job start` 的：设备上的工作目录（默认设备的家目录）；`--timeout` 是 `run` 的：最多等几秒（默认 120，1 到 3600），超时按进程组杀掉、退出 124；`--approved` 是 `run` 和 `job start` 的：主人回答的问题号，危险命令先被拦下，主人在问题卡上同意后带它重跑，只认本话题里主人本人的回答，也记进审计（见[设备通道](#设备通道随多设备开)的“危险命令要主人先答应”）。见[设备通道](#设备通道随多设备开) | 否 |
+| `--json`、`--write`、`--dir`、`--timeout`、`--approved` | `core/device_cli.py`（`bin/covey_device.py`：子命令 `list`、`run`、`ls`、`stat`、`get`、`put`、`job`（`start`、`log`、`status`、`stop`）） | `--json` 打一个 JSON 对象；`--write` 是 `put` 的：设备上已有、这个话题又没取回过的文件确定整个覆盖；`--dir` 是 `run` 和 `job start` 的：设备上的工作目录（默认设备的家目录）；`--timeout` 是 `run` 的：最多等几秒（默认 120，1 到 3600），超时按进程组杀掉、退出 124；`--approved` 是 `run` 和 `job start` 的：用户回答的问题号，危险命令先被拦下，用户在问题卡上同意后带它重跑，只认本话题里用户本人的回答，也记进审计（见[设备通道](#设备通道随多设备开)的“危险命令要用户先答应”）。见[设备通道](#设备通道随多设备开) | 否 |
 | `--root`、`--extra-root` | `backends/codex/workspace_reader.py` | 见 `--help`（不给 `--root` 时只有设备工具，要带 `--state`、`--run-dir`） | 否 |
 | `--state`、`--run-dir` | `backends/codex/workspace_reader.py`：只读轮的设备工具（`core/device_tools.py`），给了这两个才多 `device_list`、`device_ls`、`device_stat`、`device_get`，Bridge 自己传，见 [Harness · 设备通道](harnesses.md#设备通道) | 空：没有设备工具 | 否 |
 | `--mode`、`--notes`、`--home` | `backends/claude/tool_guard.py`（`bin/covey_tool_guard.py`：Claude Code 的 PreToolUse 钩子，Bridge 自己写进那一轮的 `--settings`。`--mode proxy` 是代答话题的，`--notes` 是联系人的笔记目录；`--mode home-search` 是从主目录启动的一轮的，`--home` 是主目录，只拦目标是主目录根（或它的上级）又没限深度的递归搜索，`cd <仓库> && rg`、具体子目录、`find -maxdepth` 照常跑，自己出错时放行；`--mode shim <命令名> <参数…>` 是 `<数据根>/bin` 里的搜索垫片问的（主目录取 `$COVEY_HOME`，规则同上，拒绝退出码 3，由垫片转成 2，出错一律放行）） | `proxy`；`--notes` 空：编辑工具哪里都不能写 | 否 |

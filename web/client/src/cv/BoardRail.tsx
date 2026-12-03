@@ -13,7 +13,7 @@ import { DEVICES_AT, WORKSPACE_TO } from './pathsDevices';
 import { pctText } from './deviceMonitor';
 import './boardrail.css';
 
-/* 看板右栏（T973 第二版，主人选的样张 A「交付优先」）：最近交付 → Covey 定时回看 → 机器 → 额度 → 用量一行。
+/* 看板右栏（T973 第二版，用户选的样张 A「交付优先」）：最近交付 → Covey 定时回看 → 机器 → 额度 → 用量一行。
  * 每块是一张浅底圆角卡，一事项一行，时刻和百分比右对齐成一列；颜色只给状态（已上线、偏紧、用完、吃紧），没数据的块整块不画。
  * 做法参考 Persona 的 Overview（Tasks in progress、Computers）和 Collie 的小本本（今日产物、下一条定时），见 docs/ui.md 5.2。 */
 

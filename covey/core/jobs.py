@@ -608,7 +608,7 @@ def never_started(record: dict[str, Any]) -> bool:
 
 def stopped_by_owner(records) -> dict[str, Any] | None:
     """The latest task of one topic's job ``records`` when the owner stopped it himself (``owner_stopped``), else None: the
-    one reading of 主人停的话题, which nothing of the Bridge's or an agent's wakes on its own (T990: a project's lead hands it
+    one reading of 用户停的话题, which nothing of the Bridge's or an agent's wakes on its own (T990: a project's lead hands it
     no work, app/project/project_tools.py project_topic_send; 协作 does not ask it, app/collab/collab_checks.py receiver_now; its 到点回来看
     does not fire, app/panels/revisits.py). Whoever started the task (the owner, the butler, a lead) does not matter, who stopped it
     does. The topic's tasks are those ended or being stopped that a backend ran, and those cancelled while queued that say

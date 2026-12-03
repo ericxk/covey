@@ -247,7 +247,7 @@
 .cv .st-eff svg{flex:none;width:12px;height:12px}
 .cv .st-sec .st-eff+.st-note{margin-top:2px}
 
-/* A 版（T970，主人选的；像 Linear、ChatGPT、Open WebUI）：左侧分类（搜索框在上面）+ 右侧内容；段名在卡片外，卡片里一行一项：
+/* A 版（T970，用户选的；像 Linear、ChatGPT、Open WebUI）：左侧分类（搜索框在上面）+ 右侧内容；段名在卡片外，卡片里一行一项：
    名字在左（T1001：说明进悬停提示，生效时机只在回执和弹层里），控件在右，行间细线，只有一层框；“谁用哪个模型”一颗按钮，点开弹层里是联动格子 */
 .cv .st-in.st-a{max-width:1080px;display:grid;grid-template-columns:200px minmax(0,1fr);column-gap:40px;align-items:start;padding-top:24px}
 .cv .st-a>.st-empty,.cv .st-a>.st-faint{grid-column:1/-1}

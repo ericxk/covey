@@ -108,7 +108,7 @@ class DecodeTest(DeviceCase):
 
 class LegacyDeviceTopicTest(DeviceCase):
     def test_a_topic_on_a_device_from_before_d2y4t_still_continues_there(self):
-        """主人 D2Y4T retired the entries that start a topic on a device, not what runs one there: a topic bound to a device
+        """用户 D2Y4T retired the entries that start a topic on a device, not what runs one there: a topic bound to a device
         before keeps its device on its next message, the default workspace back on this machine or not."""
         configured(self, "gpu1:/home/me/proj")
         first = topic_context(self.ctx, {"chat_id": "oc_c", "message_id": "om_1"}, lambda _: self.root)

@@ -49,7 +49,7 @@ export interface Asks {
 
 export function asks(snap: Pick<SnapshotResponse, 'topics' | 'projects' | 'questions'>, now: number, tidy?: Pick<TidyData, 'proposals'> | null): Asks {
   const qKeys = new Set<string>(snap.questions.filter((q) => q.state === 'open').map((q) => q.topic_key));
-  // v61：群里同事开的话题不算（同事的题同事答），主人自己在群里开的照常算
+  // v61：群里同事开的话题不算（同事的题同事答），用户自己在群里开的照常算
   const waits = (t: SnapshotTopic): boolean => (isWaiting(t) || qKeys.has(t.key)) && !byMember(t);
   const topics: SnapshotTopic[] = snap.topics.filter((t: SnapshotTopic) => t.kind === 'topic' && !byMember(t));
   return {

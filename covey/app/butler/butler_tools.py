@@ -462,7 +462,7 @@ def workspace_spaces(env):
 
 
 def device_note(env, value) -> str:
-    """What workspaces_list says of a workspace on a device (``gpu1:/home/me/proj``): no topic opens there any more (主人
+    """What workspaces_list says of a workspace on a device (``gpu1:/home/me/proj``): no topic opens there any more (用户
     D2Y4T, app/butler/butler_topics.py device_refusal), the device is used from the home; '' for any other workspace (and for every
     one with the switch off)."""
     if not devices.is_device_value(value):

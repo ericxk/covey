@@ -9,7 +9,7 @@ before).
   that day (rule 1: nothing is sent twice). Maintenance drops the markers after 7 days (core/maintenance_rules.py
   Temporary).
 - What: ``line``, one plain text message at the top of that private chat. The owner's name as his login in the Bridge's
-  profile gave it at the start (bot-identity.json ``owner_name``, app/unified.py init_target), else 主人; the link from
+  profile gave it at the start (bot-identity.json ``owner_name``, app/unified.py init_target), else no name (``line`` then says 它的使用者本人); the link from
   COVEY_INVITE_URL, else from an enabled extension's ``invite_url`` setting (core/extensions.py), else none. Only an
   http(s) address counts as a link.
 """

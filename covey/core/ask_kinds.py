@@ -1,4 +1,4 @@
-"""照常要问主人的五类事 (部署、删除、花钱、对外发送、占机器) in one place: their short and long names, the words that say a text
+"""照常要问用户的五类事 (部署、删除、花钱、对外发送、占机器) in one place: their short and long names, the words that say a text
 is of one of them, and the kind of a checkpoint question with the rule that a declared kind never lowers what its words say.
 
 - ``KINDS``: one ``AskKind`` each, in the order the prompts name them. ``SHORT`` and ``LONG`` are core/checkpoint.py's
