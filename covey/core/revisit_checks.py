@@ -9,6 +9,10 @@ The check a topic writes, ``revisit.check`` in its checkpoint: ``{"run": [argv],
 output) is met: what was there when it was set counts as seen. ``every`` is kept within EVERY_MIN and EVERY_MAX minutes;
 ``cwd`` (absolute) defaults to the topic's home.
 
+A 周期任务 may have a check too (core/schedules.py ``check_of``, app/panels/schedules.py): its time comes each time the result
+turns met, not once (``edge``): with ``ok`` when exit 0 follows a run that was not, with ``changed`` when the result differs
+from the one before; what is there when it is set counts as seen.
+
 ``parse`` reads the checkpoint's field (a dict, or a str that says what is wrong); ``armed`` is the record's ``check`` the
 first time (run at once: a command that cannot start is known within a tick, and ``changed`` gets its baseline);
 ``judge`` turns one run into what the record keeps; ``run`` runs it: a session of its own, stdin closed, stdout and stderr
@@ -118,6 +122,34 @@ def judge(check, result, now) -> tuple:
         found = MET if digest != check.get("base") else NOT_YET
     else:
         found = MET if code == 0 else NOT_YET
+    new["last"] = {"at": now, "found": found, "said": words}
+    return new, found, words
+
+
+def edge(check, result, now) -> tuple:
+    """(``check`` of a 周期任务 after the run ``result``, what it found: MET (it turned met: a new one), NOT_YET or ERROR (ERRORS_MAX
+    errors in a row), its words). Its first run that is not an error is the baseline (``met``, ``base``), never MET. MET's
+    ``check`` takes the new result as seen; one that cannot be acted on now keeps the old (``met``, ``base``) to find it
+    again at the next run."""
+    code, out, why = result.get("code"), result.get("out") or b"", result.get("why") or ""
+    words = why or said(out) or f"退出码 {code}"
+    new = {**check, "runs": int(check.get("runs") or 0) + 1}
+    changed = check.get("when") == CHANGED
+    if code is None or (not changed and code not in (0, 1)):
+        if code is not None:
+            words = f"退出码 {code}：{said(out) or '没有输出'}"
+        errors = int(check.get("errors") or 0) + 1
+        new.update(errors=errors, last={"at": now, "found": ERROR, "said": words})
+        return new, (ERROR if errors >= ERRORS_MAX else NOT_YET), words
+    new["errors"] = 0
+    if changed:
+        digest = hashlib.sha256(f"{code}\0".encode() + out).hexdigest()[:16]
+        found = MET if check.get("base") not in (None, digest) else NOT_YET
+        new["base"] = digest
+    else:
+        met = code == 0
+        found = MET if met and check.get("met") is False else NOT_YET
+        new["met"] = met
     new["last"] = {"at": now, "found": found, "said": words}
     return new, found, words
 

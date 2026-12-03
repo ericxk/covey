@@ -103,7 +103,7 @@ test('表单：新建从工作日 09:00 起、不问交给谁（到点管家判�
   assert.deepEqual(P.draftRule({ ...hours, every: 'week' }).days, [1, 5]);
   // 改一条：从它现在的样子起
   const item = { id: 'ab12cd34', title: '周报', prompt: '写周报', target: { key: TOPIC, label: 'T12 看 CI' }, rule: rule({ every: 'week', days: [5], at: '17:00' }), rule_text: '每周五 17:00', enabled: true, paused_why: '', next_at: null, running: false, created_at: 1, updated_at: 1, created_by: 'web', runs: [] };
-  assert.deepEqual(P.draftOf(item), { title: '周报', prompt: '写周报', every: 'week', at: '17:00', days: [5], hours: 2, enabled: true });
+  assert.deepEqual(P.draftOf(item), { title: '周报', prompt: '写周报', every: 'week', at: '17:00', days: [5], hours: 2, enabled: true, minutes: 5, run: '', when: 'ok' });
   assert.equal('target' in P.savePayload(P.draftOf(item), item.id), false); // 旧数据的 target 不再发回去
 });
 
@@ -256,4 +256,54 @@ test('页面：表单提示写背景、有实时预览；侧栏在看板后面�
   assert.match(shell, /<CalendarClock className="ic" \/>/u); // 线条图标，同看板
   const app = readFileSync(join(CV, '..', 'app.tsx'), 'utf8');
   assert.match(app, /<Route path="schedules" element=\{<SchedulesPage \/>\} \/>/u);
+});
+
+test('v63 条件满足时：规则认法、写法、下一次检查；页面草稿、校验、发件和一条的字', () => {
+  assert.deepEqual(R.ruleOf({ every: 'check', minutes: 5, at: '09:00' }), { every: 'check', at: '', days: [], hours: 0, minutes: 5 });
+  for (const bad of [0, 1441, 2.5, '5', undefined]) assert.match(R.ruleOf({ every: 'check', minutes: bad }), /检查间隔/u, String(bad));
+  const check = R.ruleOf({ every: 'check', minutes: 10 });
+  assert.equal(R.ruleText(check), '条件满足时（每 10 分钟查一次）');
+  assert.equal(R.nextAfter(check, 1000), 1600);
+  assert.match(P.previewLine(check, at('2026-12-03 14:00')).text, /从不满足变成满足才执行/u);
+  const lim = { title: 20, prompt: 2000, count: 30, hours_max: 12 };
+  assert.ok(!P.everyWords(lim).some((w) => w.value === 'check'));  // Covey 没开条件检查：不列
+  assert.ok(P.everyWords({ ...lim, check: true }).some((w) => w.value === 'check'));
+  assert.ok(P.everyWords(lim, 'check').some((w) => w.value === 'check'));  // 正在改的那条本来就是：照列
+  const d = { ...P.draftOf(null), title: '训练挂了就查', prompt: '查 Merlin 上的训练为什么挂', every: 'check', minutes: 10, run: ' ' };
+  assert.equal(P.draftProblem(d), '请填写检查命令');
+  const ok = { ...d, run: ' merlin job status 42 --failed ', when: 'changed' };
+  assert.equal(P.draftProblem(ok), '');
+  assert.deepEqual(P.savePayload(ok), {
+    title: '训练挂了就查', prompt: '查 Merlin 上的训练为什么挂', rule: { every: 'check', at: '', days: [], hours: 0, minutes: 10 },
+    check: { run: 'merlin job status 42 --failed', when: 'changed' },
+  });
+  assert.ok(!('check' in P.savePayload({ ...ok, every: 'day' })));
+  const item = {
+    id: 'abcd1234', title: 't', prompt: 'p', rule: check, rule_text: '条件满足时（每 10 分钟查一次）', enabled: true, paused_why: '',
+    next_at: at('2026-12-03 14:10'), running: false, created_at: 1, updated_at: 1, created_by: 'web', runs: [],
+    check: { run: ['gh', 'pr', 'checks', '1'], run_text: 'gh pr checks 1', when: 'ok', cwd: '', errors: 0, last: null },
+  };
+  assert.equal(P.itemLine(item, at('2026-12-03 14:05')), '条件满足时（每 10 分钟查一次） · 还没查过');
+  item.check.last = { at: at('2026-12-03 14:00'), found: 'not', said: '' };
+  assert.equal(P.itemLine(item, at('2026-12-03 14:05')), '条件满足时（每 10 分钟查一次） · 最近一次 今天 14:00 还没满足');
+  const back = P.draftOf(item);
+  assert.deepEqual([back.every, back.minutes, back.run, back.when], ['check', 10, 'gh pr checks 1', 'ok']);
+});
+
+test('v63 服务端：推来的检查命令理成页面的形状，发件 schedule_save 的 check 核形状', () => {
+  const data = S.schedulesOf({
+    on: true, limits: { title: 20, prompt: 2000, count: 30, hours_max: 12, check: true },
+    items: [{ id: 'abcd1234', title: 't', prompt: 'p', rule: { every: 'check', at: '', days: [], hours: 0, minutes: 5 }, rule_text: '', enabled: true,
+      check: { run: ['test', '-e', '/x', 3], run_text: 'test -e /x', when: 'changed', cwd: '', errors: 1, last: { at: 100, found: 'weird', said: 'x' } } }],
+  });
+  assert.equal(data.limits.check, true);
+  const [item] = data.items;
+  assert.equal(item.rule_text, '条件满足时（每 5 分钟查一次）');
+  assert.deepEqual(item.check, { run: ['test', '-e', '/x'], run_text: 'test -e /x', when: 'changed', cwd: '', errors: 1, last: { at: 100, found: 'not', said: 'x' } });
+  const base = { title: 't', prompt: 'p', rule: { every: 'check', minutes: 5 } };
+  const good = S.scheduleSaveShape({ ...base, check: { run: ' gh pr checks 1 ' } }, '', '');
+  assert.deepEqual(good.payload.check, { run: 'gh pr checks 1', when: 'ok' });
+  for (const check of [{}, { run: '' }, { run: 'x'.repeat(1001) }, { run: [] }, { run: [1] }, { run: 'x', when: 'exit' }, { run: 'x', cwd: 'rel' }]) {
+    assert.ok('error' in S.scheduleSaveShape({ ...base, check }, '', ''), JSON.stringify(check));
+  }
 });

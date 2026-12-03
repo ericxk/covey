@@ -4,7 +4,7 @@
 /** 这份网页（服务端和页面同一个构建）实现到的数据约定版本，同 docs/web.md「数据约定的版本」表的最新一行。
  * 服务端在 /openapi/sync/upsert、/openapi/sync/inbox 的响应里带上 contract（T1165，版本握手的第一步）：Covey 读到就记下对面是哪一版，
  * 退役旧约定的兼容分支前先看在用的网页都到了哪一版；旧服务端没有这个键，Covey 当它是不知道版本的旧网页。数据约定升版本时这里一起改 */
-export const CONTRACT_VERSION = 62;
+export const CONTRACT_VERSION = 63;
 
 /** memory_fix（v31）已下线：Covey 早就不认（T908），网页也不再发（T1161），服务端按不认识的 kind 拒收；upgrade（v39）：检查更新、全部更新，见 UpgradePayload；quota_refresh（v42）：账号与额度的「刷新」，不带 topic_key、project_key，payload 空；topic_pin（v59）：网页侧栏的「置顶」，见 TopicPinPayload；topic_rename（v60）：给话题改名，见 TopicRenamePayload；v43：记忆中心与仓库（`memory:*` 键、MemoryEditPayloadV43、repos_* 设置操作、启动与换配置的 repos），全是可选字段，旧 Covey 不推新键时与 v42 行为相同 */
 export const OUTBOX_KINDS = ['say', 'answer', 'stop', 'reopen', 'seen', 'forget', 'tidy', 'tidy_decide', 'settings', 'dismiss', 'launch', 'switch', 'recover', 'project_finish', 'project_stop', 'memory_undo', 'revisit_cancel', 'memory_edit', 'upgrade', 'quota_refresh', 'schedule_save', 'schedule_remove', 'topic_pin', 'topic_rename'] as const;
@@ -1933,16 +1933,30 @@ export interface QuotaResponse {
 /* ===== v48：周期任务（docs/web.md 数据约定 v48）。到点 Covey 自己发起一轮交给管家，由管家判断自己答、开话题、交给已有话题或专项负责人；
  * 规则的中文写法和下一次时刻在 shared/schedules.ts（两边一样算），旧 Covey 不推 schedules、ops 里没有 schedule_save 时页面不画入口 ===== */
 
-/** 规则的种类：每天、工作日（周一到周五）、每周几、每天从 at 起每隔几小时 */
-export const SCHEDULE_EVERY = ['day', 'workday', 'week', 'hours'] as const;
+/** 规则的种类：每天、工作日（周一到周五）、每周几、每天从 at 起每隔几小时；v63 加 check：条件满足时（每隔几分钟跑一次检查命令） */
+export const SCHEDULE_EVERY = ['day', 'workday', 'week', 'hours', 'check'] as const;
 export type ScheduleEvery = (typeof SCHEDULE_EVERY)[number];
-/** 一条规则：时间一律按 UTC+8；days 只有 week 有（1 周一 … 7 周日，升序），别的是 []；hours 只有 hours 有（1–12），别的是 0 */
+/** 一条规则：时间一律按 UTC+8；days 只有 week 有（1 周一 … 7 周日，升序），别的是 []；hours 只有 hours 有（1–12），别的是 0；
+ * check 的 at 是空串、minutes 是检查间隔（1–1440 分钟） */
 export interface ScheduleRule {
   every: ScheduleEvery;
-  /** HH:MM，两位数补零 */
+  /** HH:MM，两位数补零；check 是空串 */
   at: string;
   days: number[];
   hours: number;
+  /** v63：只有 check 有 */
+  minutes?: number;
+}
+/** v63：条件满足时的检查命令。run 是参数列表（不经 shell），run_text 是它照 shell 写法拼成的一行；when：ok 退出码 0 算满足，
+ * changed 结果变了算满足；last 是最近一次检查（还没查过是 null） */
+export interface ScheduleCheck {
+  run: string[];
+  run_text: string;
+  when: 'ok' | 'changed';
+  cwd: string;
+  /** 连着出错几次（到 3 次 Covey 停用它） */
+  errors: number;
+  last: { at: number; found: 'met' | 'not' | 'error'; said: string } | null;
 }
 /** 一次到点的结果：queued 排上了还没开始、running 在跑或等你回答、done 做完了、failed 没做成、stopped 已停止、skipped 没排（why 写原因） */
 export const SCHEDULE_RUN_STATES = ['queued', 'running', 'done', 'failed', 'stopped', 'skipped'] as const;
@@ -1977,6 +1991,8 @@ export interface ScheduleItem {
   /** 形状不对时是 null（页面照写 rule_text，编辑时从默认规则起） */
   rule: ScheduleRule | null;
   rule_text: string;
+  /** v63：条件满足时的检查命令（rule.every 是 check 才有） */
+  check?: ScheduleCheck;
   enabled: boolean;
   /** 不是主人停的原因，主人停的是空串 */
   paused_why: string;
@@ -1996,6 +2012,8 @@ export interface ScheduleLimits {
   prompt: number;
   count: number;
   hours_max: number;
+  /** v63：Covey 开着条件检查（COVEY_REVISIT_CHECKS），表单能选“条件满足时” */
+  check?: boolean;
 }
 /** settings 条目 schedules：on 为 false（COVEY_SCHEDULES=0）时页面不画入口。一条都没有、也从没推过时 Covey 不推这个条目，
  * 页面照空列表画（limits 用 shared/schedules.ts 的 SCHEDULE_LIMITS）。表单不问交给谁：到点由管家判断 */

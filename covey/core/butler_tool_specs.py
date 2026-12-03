@@ -138,18 +138,27 @@ SCHEDULE_TOOLS = (
                     "到点那一轮看不到现在的对话：prompt 里把背景写全（为什么做、看哪里、怎么算做完、做完怎么交给主人），"
                     "用主人的说法，不写本机路径。上一次还没跑完的，这一次跳过；Covey 停着时错过的只补最近一次。"
                     "给 id 是改：只改给了的字段；enabled false 停用、true 启用；remove true 删掉（主人说删才删）。"
+                    "主人要的是“某件事一发生就做”（训练挂了、CI 红了、文件出现、某个网页变了），而且一条命令能判断时，"
+                    "every 写 check：Bridge 每 minutes 分钟跑一次 run（不经 shell，参数列表），从不满足变成满足"
+                    "（退出码 0，或 when changed 时结果变了）就起你一轮；设下时的结果算看过，每小时最多触发 6 次。"
                     "回复里告诉主人规则（中文）和下一次时间，网页「周期任务」里能看、改、停。",
      "input_schema": {"type": "object", "properties": {
          "id": {"type": "string", "description": "改、停、删时填：schedules_list 里的 id；新建不填"},
          "title": {"type": "string", "description": "标题，说是哪件事：中文，20 字以内"},
          "prompt": {"type": "string", "description": "到点要做的事和全部背景（最多 2000 字）：到点那一轮看不到现在的对话"},
-         "every": {"type": "string", "enum": ["day", "workday", "week", "hours"],
+         "every": {"type": "string", "enum": ["day", "workday", "week", "hours", "check"],
                    "description": "day 每天，workday 工作日（周一到周五，不认节假日），week 每周的某几天（填 days），"
-                                  "hours 每天从 at 起每隔几小时（填 hours）"},
+                                  "hours 每天从 at 起每隔几小时（填 hours），check 条件满足时（填 run、minutes，不填 at）"},
          "at": {"type": "string", "description": "几点，HH:MM（北京时间），如 09:00"},
          "days": {"type": "array", "items": {"type": "integer", "minimum": 1, "maximum": 7},
                   "description": "every 是 week 时填：星期几，1 是周一，7 是周日"},
          "hours": {"type": "integer", "minimum": 1, "maximum": 12, "description": "every 是 hours 时填：每隔几小时"},
+         "minutes": {"type": "integer", "minimum": 1, "maximum": 1440, "description": "every 是 check 时填：每隔几分钟查一次，默认 5"},
+         "run": {"type": "array", "items": {"type": "string"},
+                 "description": "every 是 check 时填：检查命令和参数，如 [\"gh\",\"pr\",\"checks\",\"123\"]；不经 shell，"
+                                "不写 bash -c、管道、分号；退出码 0 算满足，1 算还没有"},
+         "when": {"type": "string", "enum": ["ok", "changed"], "description": "every 是 check 时：ok 退出码 0 算满足（默认），changed 结果变了算满足"},
+         "cwd": {"type": "string", "description": "every 是 check 时可填：在哪个目录跑（绝对路径），默认主目录"},
          "enabled": {"type": "boolean", "description": "false 停用，true 启用"},
          "remove": {"type": "boolean", "description": "true：删掉这个周期任务（要给 id）"}}}},
 )

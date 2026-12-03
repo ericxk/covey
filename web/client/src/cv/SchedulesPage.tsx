@@ -8,8 +8,11 @@ import { useOutboxOp, type OpResult, type OutboxOp } from './sendOp';
 import { Pill, useTick, Counter } from './ui';
 import { canDo } from './webOps';
 import {
-  EVERY_WORDS,
+  CHECK_HINT,
+  CHECK_MINUTE_CHOICES,
   PROMPT_HINT,
+  WHEN_WORDS,
+  everyWords,
   canAdd,
   dataOf,
   draftOf,
@@ -30,7 +33,7 @@ import './schedules.css';
 
 /* 周期任务（数据约定 v48）：到点 Covey 自己发起一轮交给管家，由管家判断自己答、开新话题、交给已有话题还是专项负责人，
  * 所以表单不问交给谁。一条一行：标题、规则和下一次、开关；点「编辑」就地换成表单，「新建」的表单在列表上面。
- * 能不能建由 Covey 定，页面只照它的回执说。 */
+ * 能不能建由 Covey 定，页面只照它的回执说。v63 多一种“条件满足时”：每隔几分钟跑一条检查命令，从不满足变成满足时发起。 */
 
 const DAYS = [1, 2, 3, 4, 5, 6, 7];
 const DAY_WORD = '一二三四五六日';
@@ -78,9 +81,19 @@ const Editor: React.FC<{ data: SchedulesData; item: ScheduleItem | null; now: nu
         <span className="sc-lab">执行时间</span>
         <div className="sc-when">
           <select className="mc-sel" value={d.every} disabled={op.busy} aria-label="多久一次" onChange={(e: React.ChangeEvent<HTMLSelectElement>) => set({ every: e.target.value as Draft['every'] })}>
-            {EVERY_WORDS.map((w) => <option key={w.value} value={w.value}>{w.label}</option>)}
+            {everyWords(lim, item?.rule?.every).map((w) => <option key={w.value} value={w.value}>{w.label}</option>)}
           </select>
-          <input className="sc-time" type="time" step={60} value={d.at} disabled={op.busy} aria-label="几点" onChange={(e: React.ChangeEvent<HTMLInputElement>) => set({ at: e.target.value })} />
+          {d.every === 'check' ? (
+            <>
+              <span className="sc-word">每</span>
+              <select className="mc-sel" value={d.minutes} disabled={op.busy} aria-label="每隔几分钟查一次" onChange={(e: React.ChangeEvent<HTMLSelectElement>) => set({ minutes: Number(e.target.value) })}>
+                {[...new Set([...CHECK_MINUTE_CHOICES, d.minutes])].sort((a: number, b: number) => a - b).map((n: number) => <option key={n} value={n}>{n}</option>)}
+              </select>
+              <span className="sc-word">分钟查一次</span>
+            </>
+          ) : (
+            <input className="sc-time" type="time" step={60} value={d.at} disabled={op.busy} aria-label="几点" onChange={(e: React.ChangeEvent<HTMLInputElement>) => set({ at: e.target.value })} />
+          )}
           {d.every === 'hours' ? (
             <>
               <span className="sc-word">起每</span>
@@ -104,11 +117,27 @@ const Editor: React.FC<{ data: SchedulesData; item: ScheduleItem | null; now: nu
           </div>
         </div>
       ) : null}
+      {d.every === 'check' ? (
+        <div className="sc-row top">
+          <span className="sc-lab">检查命令</span>
+          <div className="sc-grow">
+            <label className="mc-field">
+              <input value={d.run} disabled={op.busy} placeholder="例如：gh pr checks 123" aria-label="检查命令" spellCheck={false} onChange={(e: React.ChangeEvent<HTMLInputElement>) => set({ run: e.target.value })} />
+            </label>
+            <div className="sc-when">
+              <select className="mc-sel" value={d.when} disabled={op.busy} aria-label="怎么算满足" onChange={(e: React.ChangeEvent<HTMLSelectElement>) => set({ when: e.target.value as Draft['when'] })}>
+                {WHEN_WORDS.map((w) => <option key={w.value} value={w.value}>{w.label}</option>)}
+              </select>
+            </div>
+            <p className="sc-hint">{CHECK_HINT}</p>
+          </div>
+        </div>
+      ) : null}
       <div className="sc-row">
         <span className="sc-lab" />
         <span className={`sc-pv${preview.bad ? ' bad' : ''}`} role="status" data-testid="schedule-preview">
           {preview.text}
-          {preview.bad ? null : <span className="sc-tz">按北京时间</span>}
+          {preview.bad || d.every === 'check' ? null : <span className="sc-tz">按北京时间</span>}
         </span>
       </div>
       <div className="sc-row top">
@@ -182,6 +211,7 @@ const Item: React.FC<{ item: ScheduleItem; now: number; butlerKey: string | null
           <div className="sc-l2">
             <span>{itemLine(item, now)}</span>
           </div>
+          {item.check ? <div className="sc-l3 sc-cmd" title={item.check.run_text}><code>{item.check.run_text}</code></div> : null}
           {prompt ? <div className="sc-l3" title={item.prompt}>{prompt}</div> : null}
         </div>
         <Switch on={item.enabled} busy={op.busy} onFlip={flip} />

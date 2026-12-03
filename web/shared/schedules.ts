@@ -11,6 +11,9 @@ const LOOK_DAYS = 8;
 export const DAY_NAMES = '一二三四五六日';
 /** 每隔几小时最多几小时；标题、要做的事最多几个字；最多几条（和 Covey 推的 limits 一样，没推时用它） */
 export const SCHEDULE_LIMITS = { title: 20, prompt: 2000, count: 30, hours_max: 12 } as const;
+/** v63：条件满足时的检查间隔（分钟）范围、默认值，检查命令最多几个字（和 Covey 的 core/revisit_checks.py 一样） */
+export const CHECK_MINUTES = { min: 1, max: 1440, default: 5 } as const;
+export const CHECK_RUN_CHARS = 1000;
 const AT_RE = /^([01]\d|2[0-3]):([0-5]\d)$/u;
 
 /**
@@ -21,6 +24,13 @@ export function ruleOf(raw: unknown, hoursMax: number = SCHEDULE_LIMITS.hours_ma
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return '请设置完整的执行时间规则';
   const r = raw as Record<string, unknown>;
   const every: unknown = r.every;
+  if (every === 'check') {
+    const m: unknown = r.minutes;
+    if (typeof m !== 'number' || !Number.isInteger(m) || m < CHECK_MINUTES.min || m > CHECK_MINUTES.max) {
+      return `检查间隔需为 ${CHECK_MINUTES.min}–${CHECK_MINUTES.max} 的整数分钟`;
+    }
+    return { every: 'check', at: '', days: [], hours: 0, minutes: m };
+  }
   if (typeof every !== 'string' || !(SCHEDULE_EVERY as readonly string[]).includes(every)) return '执行频率仅支持每天、工作日、每周或间隔小时';
   let at: string = typeof r.at === 'string' ? r.at.trim() : '';
   if (at.length === 4 && at[1] === ':') at = `0${at}`;
@@ -47,6 +57,7 @@ const sameDays = (a: readonly number[], b: readonly number[]): boolean => a.leng
 /** 规则的中文写法：每天 09:00、工作日 09:00、周末 10:00、每周一、三、五 18:30、每天 09:00 起每 2 小时 */
 export function ruleText(rule: ScheduleRule): string {
   const { every, at, days } = rule;
+  if (every === 'check') return `条件满足时（每 ${rule.minutes ?? CHECK_MINUTES.default} 分钟查一次）`;
   if (every === 'hours') return `每天 ${at} 起每 ${rule.hours} 小时`;
   if (every === 'workday' || (every === 'week' && sameDays(days, [1, 2, 3, 4, 5]))) return `工作日 ${at}`;
   if (every === 'day' || (every === 'week' && days.length === 7)) return `每天 ${at}`;
@@ -83,6 +94,7 @@ function timesOn(rule: ScheduleRule, start: number): number[] {
 
 /** 严格晚于 t（秒）的第一次；从 t 那天起看 8 天，找不到（规则不对）是 null */
 export function nextAfter(rule: ScheduleRule, t: number): number | null {
+  if (rule.every === 'check') return t + (rule.minutes ?? CHECK_MINUTES.default) * 60;
   const first: number = dayStart(t);
   for (let k = 0; k < LOOK_DAYS; k += 1) {
     for (const at of timesOn(rule, first + k * DAY)) if (at > t) return at;

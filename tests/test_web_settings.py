@@ -82,7 +82,7 @@ class WebSettingsTest(SettingsCase):
         # Data contract v34: the operations this Covey does, so the page shows 收尾、停止 and 不对 only where they are done.
         self.assertTrue({"project_finish", "project_stop", "memory_undo", "recover"} <= set(data["ops"]))
         # The handshake: the data contract version this Covey speaks (docs/compat.md 弃用预告).
-        self.assertEqual(data["contract"], 62)
+        self.assertEqual(data["contract"], 63)
         self.assertNotIn("nodes", data)
         config = data["config"]
         self.assertEqual([config[part]["title"] for part in ("topic", "main")], ["新话题", "管家"])

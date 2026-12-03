@@ -2,6 +2,7 @@
  * 发件 schedule_save、schedule_remove 的 payload 校验（能不能建、话题还在不在、最多几条由 Covey 定）。纯函数，单测在 scripts/schedules.test.mjs。 */
 import {
   SCHEDULE_RUN_STATES,
+  type ScheduleCheck,
   type ScheduleItem,
   type ScheduleLimits,
   type ScheduleRule,
@@ -10,7 +11,7 @@ import {
   type SchedulesData,
   type ScheduleTarget,
 } from '@shared/api.interface';
-import { SCHEDULE_LIMITS, ruleOf, ruleText } from '@shared/schedules';
+import { CHECK_RUN_CHARS, SCHEDULE_LIMITS, ruleOf, ruleText } from '@shared/schedules';
 import { count, isObj, obj, seconds, str } from './workbench.util';
 
 /** 按字（码点）截前 n 个：和 workbench.util.ts 的 cut（按 UTF-16 单元）不同，规则、标题里的汉字和表情不截半个 */
@@ -26,8 +27,8 @@ const MAX = { items: 60, runs: 20 } as const;
 
 function limitsOf(v: unknown): ScheduleLimits {
   const l: Record<string, unknown> = obj(v);
-  const pick = (k: keyof ScheduleLimits): number => (count(l[k]) > 0 ? count(l[k]) : SCHEDULE_LIMITS[k]);
-  return { title: pick('title'), prompt: pick('prompt'), count: pick('count'), hours_max: pick('hours_max') };
+  const pick = (k: keyof typeof SCHEDULE_LIMITS): number => (count(l[k]) > 0 ? count(l[k]) : SCHEDULE_LIMITS[k]);
+  return { title: pick('title'), prompt: pick('prompt'), count: pick('count'), hours_max: pick('hours_max'), ...(l.check === true ? { check: true } : {}) };
 }
 
 function targetOf(v: unknown): ScheduleTarget | null {
@@ -57,6 +58,30 @@ function runOf(v: unknown): ScheduleRun | null {
   };
 }
 
+const CHECK_FOUND = ['met', 'not', 'error'] as const;
+/** 参数列表最多几项（同 Covey 的 core/revisit_checks.py） */
+const CHECK_ARGS_MAX = 32;
+
+/** v63：条件满足时的检查命令；形状不对是 null（页面照写 rule_text） */
+export function checkOf(v: unknown): ScheduleCheck | null {
+  if (!isObj(v)) return null;
+  const c: Record<string, unknown> = obj(v);
+  const run: string[] = (Array.isArray(c.run) ? c.run : []).filter((x: unknown): x is string => typeof x === 'string').slice(0, CHECK_ARGS_MAX);
+  if (!run.length) return null;
+  const last: Record<string, unknown> = obj(c.last);
+  const found: string = str(last.found);
+  return {
+    run,
+    run_text: cut(c.run_text, 300) || run.join(' '),
+    when: c.when === 'changed' ? 'changed' : 'ok',
+    cwd: cut(c.cwd, 500),
+    errors: count(c.errors),
+    last: seconds(last.at)
+      ? { at: seconds(last.at), found: (CHECK_FOUND as readonly string[]).includes(found) ? (found as (typeof CHECK_FOUND)[number]) : 'not', said: cut(last.said, 300) }
+      : null,
+  };
+}
+
 function itemOf(v: unknown, hoursMax: number): ScheduleItem | null {
   if (!isObj(v)) return null;
   const d: Record<string, unknown> = obj(v);
@@ -66,6 +91,7 @@ function itemOf(v: unknown, hoursMax: number): ScheduleItem | null {
   const got: ScheduleRule | string = ruleOf(d.rule, hoursMax);
   const rule: ScheduleRule | null = typeof got === 'string' ? null : got;
   const enabled: boolean = d.enabled === true;
+  const check: ScheduleCheck | null = rule?.every === 'check' ? checkOf(d.check) : null;
   return {
     id,
     title: cut(d.title, 40),
@@ -73,6 +99,7 @@ function itemOf(v: unknown, hoursMax: number): ScheduleItem | null {
     ...(target ? { target } : {}),
     rule,
     rule_text: cut(d.rule_text, 60) || (rule ? ruleText(rule) : ''),
+    ...(check ? { check } : {}),
     enabled,
     paused_why: cut(d.paused_why, 200),
     next_at: enabled && seconds(d.next_at) ? seconds(d.next_at) : null,
@@ -98,7 +125,7 @@ export function schedulesOf(v: unknown): SchedulesData | undefined {
   return { on: true, limits, items };
 }
 
-const SAVE_KEYS = ['id', 'title', 'prompt', 'target', 'rule', 'enabled'] as const;
+const SAVE_KEYS = ['id', 'title', 'prompt', 'target', 'rule', 'enabled', 'check'] as const;
 
 /**
  * v48：发件 schedule_save：不带 topic_key、project_key。没有 id 是新建，title、prompt、rule 都要有（enabled 默认开）；不问交给谁
@@ -146,6 +173,17 @@ export function scheduleSaveShape(
   if (has('enabled')) {
     if (typeof payload.enabled !== 'boolean') return { error: 'enabled 要是布尔' };
     out.enabled = payload.enabled;
+  }
+  if (has('check')) {
+    // v63：条件满足时的检查命令：run 是一行命令（Covey 照 shell 的写法拆成参数，不经 shell 跑）或参数列表；能不能跑由 Covey 定
+    const c: Record<string, unknown> = obj(payload.check);
+    const run: unknown = c.run;
+    const line: boolean = typeof run === 'string' && run.trim().length > 0 && chars(run) <= CHECK_RUN_CHARS;
+    const list: boolean = Array.isArray(run) && run.length > 0 && run.length <= CHECK_ARGS_MAX && run.every((x: unknown) => typeof x === 'string');
+    if (!line && !list) return { error: `检查命令要是 1–${CHECK_RUN_CHARS} 字的一行命令` };
+    if (c.when !== undefined && c.when !== 'ok' && c.when !== 'changed') return { error: '怎么算满足只能是 ok 或 changed' };
+    if (c.cwd !== undefined && (typeof c.cwd !== 'string' || (c.cwd !== '' && !c.cwd.startsWith('/')))) return { error: '目录要是绝对路径' };
+    out.check = { run: typeof run === 'string' ? run.trim() : run, when: c.when ?? 'ok', ...(typeof c.cwd === 'string' && c.cwd ? { cwd: c.cwd } : {}) };
   }
   return { payload: out };
 }

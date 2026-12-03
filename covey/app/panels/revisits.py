@@ -432,6 +432,19 @@ def board_rows(state_dir, chat_id, clock) -> list:
     return rows
 
 
+def check_env(ctx, data, topic) -> tuple:
+    """(the environment of a check run for ``topic``, its home): what the topic's own commands get (core/process_env.py
+    child_process_env, core/home.py env: ``COVEY_HOME``, ``COVEY_TOPIC``, ``COVEY_STATE``, ``<数据根>/bin`` first on ``PATH``),
+    so a command that worked in its turn works here. ``data`` is its topic.json ({} for the butler's: the deployment's home)."""
+    home = homes.started_in(data) or homes.pinned(data) or str(homes.service(ctx))
+    env = child_process_env(Path(home))
+    first = str(homes.bin_dir())
+    rest = [part for part in env.get("PATH", "").split(os.pathsep) if part and part != first]
+    env.update({"COVEY_HOME": home, "COVEY_TOPIC": str(topic), "COVEY_STATE": str(ctx.state_dir),
+                "PATH": os.pathsep.join([first, *rest])})
+    return env, home
+
+
 def wake_text(record) -> str:
     """What the revisit turn of ``record`` is told: WAKE at its time; with a check, what it found (WAKE_MET, WAKE_ERROR) or,
     at the time asked for, that it was not met (FALLBACK); with a ``note``, that the check asked for was not taken; with
@@ -571,18 +584,7 @@ class Revisits:
         if self.closed:
             stop_group(process, grace=1)
 
-    @staticmethod
-    def check_env(ctx, data, topic) -> tuple:
-        """(the environment of a topic's check, its home): what the topic's own commands get (core/process_env.py
-        child_process_env, core/home.py env: ``COVEY_HOME``, ``COVEY_TOPIC``, ``COVEY_STATE``, ``<数据根>/bin`` first on
-        ``PATH``), so a command that worked in its turn works here."""
-        home = homes.started_in(data) or homes.pinned(data) or str(homes.service(ctx))
-        env = child_process_env(Path(home))
-        first = str(homes.bin_dir())
-        rest = [part for part in env.get("PATH", "").split(os.pathsep) if part and part != first]
-        env.update({"COVEY_HOME": home, "COVEY_TOPIC": str(topic), "COVEY_STATE": str(ctx.state_dir),
-                    "PATH": os.pathsep.join([first, *rest])})
-        return env, home
+    check_env = staticmethod(lambda ctx, data, topic: check_env(ctx, data, topic))
 
     def found(self, state, record, result, now) -> None:
         """A run's ``result`` written to the record it was of (the same ``set_at``, still watched): met, or given up after

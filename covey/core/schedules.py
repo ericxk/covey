@@ -4,7 +4,9 @@ turn of the butler with it, which decides who does it (app/panels/schedules.py).
 
 A rule is ``{"every": "day"|"workday"|"week"|"hours", "at": "HH:MM", "days": [1..7], "hours": N}`` in UTC+8 (core/quiet_hours.py
 ZONE, no summer time): ``days`` (1 Monday … 7 Sunday) only for ``week``, ``hours`` (1..HOURS_MAX) only for ``hours``, which is
-every N hours of each day from ``at`` to the day's end. ``workday`` is Monday to Friday; no public holiday is known. ``text``
+every N hours of each day from ``at`` to the day's end. With 条件检查 on (core/revisit_checks.py, COVEY_REVISIT_CHECKS) a rule may
+also be ``{"every": "check", "at": "", "days": [], "hours": 0, "minutes": N}``: every N minutes the record's ``check`` (a command,
+``check_of``) is run, and its time comes when the command's result turns met (app/panels/schedules.py). ``workday`` is Monday to Friday; no public holiday is known. ``text``
 says a rule in words (工作日 09:00), ``next_after`` finds its next time, ``latest`` its last one so far, and web/client's
 schedules.ts says and finds the same.
 
@@ -25,6 +27,7 @@ import secrets
 import time
 from pathlib import Path
 
+from covey.core import revisit_checks as checks
 from covey.core.locks import resource_lock
 from covey.core.process_env import env_flag
 from covey.core.quiet_hours import ZONE
@@ -33,6 +36,7 @@ from covey.core.state import read_for_write, read_object, write_json
 SWITCH = "COVEY_SCHEDULES"
 FOLDER = "schedules"
 EVERY = ("day", "workday", "week", "hours")
+CHECK = "check"  # The rule of a schedule whose time is its check's (core/revisit_checks.py), with the switch on.
 HOURS_MAX = 12
 TITLE_CHARS, PROMPT_CHARS, COUNT = 20, 2000, 30
 RUNS_KEPT = 20
@@ -57,6 +61,11 @@ def rule_of(raw) -> dict | str:
     if not isinstance(raw, dict):
         return "请设置完整的执行时间规则"
     every = raw.get("every")
+    if every == CHECK and checks.enabled():
+        minutes = raw.get("minutes")
+        if isinstance(minutes, bool) or not isinstance(minutes, int) or not checks.EVERY_MIN <= minutes <= checks.EVERY_MAX:
+            return f"检查间隔需为 {checks.EVERY_MIN}–{checks.EVERY_MAX} 的整数分钟"
+        return {"every": CHECK, "at": "", "days": [], "hours": 0, "minutes": minutes}
     if every not in EVERY:
         return "执行频率仅支持每天、工作日、每周或间隔小时"
     at = str(raw.get("at") or "").strip()
@@ -82,6 +91,8 @@ def rule_of(raw) -> dict | str:
 def text(rule) -> str:
     """The rule in words: 每天 09:00, 工作日 09:00, 周末 10:00, 每周一、三、五 18:30, 每天 09:00 起每 2 小时."""
     every, at = rule["every"], rule["at"]
+    if every == CHECK:
+        return f"条件满足时（每 {rule.get('minutes')} 分钟查一次）"
     if every == "hours":
         return f"每天 {at} 起每 {rule['hours']} 小时"
     if every == "workday" or (every == "week" and rule["days"] == [1, 2, 3, 4, 5]):
@@ -116,7 +127,9 @@ def _times(rule, day):
 
 
 def next_after(rule, after) -> float:
-    """The rule's first time later than ``after`` (seconds)."""
+    """The rule's first time later than ``after`` (seconds); a check's next run."""
+    if rule.get("every") == CHECK:
+        return after + int(rule.get("minutes") or checks.EVERY_DEFAULT) * 60
     day = datetime.datetime.fromtimestamp(after, ZONE).date()
     for offset in range(LOOK_DAYS):
         for at in _times(rule, day + datetime.timedelta(days=offset)):
@@ -126,7 +139,9 @@ def next_after(rule, after) -> float:
 
 
 def latest(rule, now) -> float | None:
-    """The rule's last time at or before ``now``, None without one in the week before."""
+    """The rule's last time at or before ``now``, None without one in the week before (or for a check's)."""
+    if rule.get("every") == CHECK:
+        return None
     day = datetime.datetime.fromtimestamp(now, ZONE).date()
     for offset in range(LOOK_DAYS):
         found = [at for at in _times(rule, day - datetime.timedelta(days=offset)) if at <= now]
@@ -219,11 +234,43 @@ def change(state_dir, schedule_id, edit):
         return new
 
 
-def made(chat_id, title, prompt, rule, *, by, now, enabled_=True) -> dict:
-    """A new schedule's record, its first time after ``now``."""
-    return {"id": new_id(), "chat_id": chat_id, "title": title, "prompt": prompt, "rule": rule,
-            "enabled": bool(enabled_), "paused_why": "", "next_at": next_after(rule, now) if enabled_ else None,
-            "created_at": now, "created_by": by, "updated_at": now, "current": {}, "runs": []}
+# What a check's line means when the page or a tool sends it as one string: split as a shell would, but never run by one.
+SHELL_WORDS = frozenset({"|", "||", "&", "&&", ";", ";;", ">", ">>", "<", "<<", "2>", "2>&1", "&>", "$(", "`"})
+
+
+def check_of(raw, minutes) -> dict | str:
+    """A schedule's ``check`` from what the page or the butler sent (``{"run": [argv] | "a b c", "when", "cwd"}``) for a rule
+    of ``minutes``: {run, when, cwd, every} and what it has found (none yet); a str that says what is wrong otherwise. A
+    string ``run`` is split as a shell would split it (shlex), and one with a shell's operator in it is refused: it is run as
+    one command, never through a shell."""
+    import shlex
+
+    if not isinstance(raw, dict):
+        return "请填写检查命令"
+    run = raw.get("run")
+    if isinstance(run, str):
+        try:
+            run = shlex.split(run)
+        except ValueError:
+            return "检查命令的引号没配对"
+        if any(word in SHELL_WORDS or word.startswith(("$(", "`")) for word in run):
+            return "检查命令不经 shell：不能有管道、分号、&&、重定向，写成一条命令和它的参数"
+    found = checks.parse({"run": run, "every": minutes, "when": raw.get("when", checks.OK), "cwd": raw.get("cwd") or ""})
+    if isinstance(found, str):
+        return found
+    return {**found, "runs": 0, "errors": 0, "met": None, "base": None, "last": {}, "pending": 0}
+
+
+def made(chat_id, title, prompt, rule, *, by, now, enabled_=True, check=None) -> dict:
+    """A new schedule's record, its first time after ``now``; with ``check`` (``check_of``, a rule of CHECK) its first run
+    at once, which takes what is there as seen."""
+    first = (now if check else next_after(rule, now)) if enabled_ else None
+    record = {"id": new_id(), "chat_id": chat_id, "title": title, "prompt": prompt, "rule": rule,
+              "enabled": bool(enabled_), "paused_why": "", "next_at": first,
+              "created_at": now, "created_by": by, "updated_at": now, "current": {}, "runs": []}
+    if check:
+        record["check"] = check
+    return record
 
 
 def kept(runs, entry) -> list:

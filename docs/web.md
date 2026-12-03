@@ -683,6 +683,16 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
 - **开新话题的菜单**：`launch.models[]` 多 `compaction`。
 - **兼容**：都是可选字段。旧 Covey 不推时网页照旧：名字按 `harness` 认 Claude Code、Codex、Antigravity（`lib.ts` 的 `harnessName`），额度按 `kind` 为 `agy` 认账号池，补充不提示；这两处兜底带 `compat` 注释，在用的 Covey 都报到 v62 以后再预告一个版本删。旧网页不认新字段，照旧。
 
+### 数据约定 v63：周期任务的条件满足时
+
+周期任务多一种规则“条件满足时”（Covey 开着 `COVEY_REVISIT_CHECKS` 时才有，见[使用指南 · 周期任务](usage.md#周期任务)）：每隔几分钟跑一条检查命令，从不满足变成满足时起管家一轮。代码在 `core/schedules.py`（`CHECK`、`check_of`）、`app/panels/schedules.py`（`check_view`、`found`）；网页在 `web/shared/schedules.ts`、`web/client/src/cv/schedules.ts`、`SchedulesPage.tsx`、`web/server/modules/workbench/workbench.schedules.ts`（`checkOf`）。
+
+- **规则**：`rule.every` 多 `check`，这时 `at` 是空串、`days` 是 `[]`、`hours` 是 0，多 `minutes`（检查间隔，1–1440 分钟）；`rule_text` 写“条件满足时（每 5 分钟查一次）”，`next_at` 是下一次检查的时刻。
+- **条目**：`rule.every` 是 `check` 的条目多 `check`：`{run, run_text, when, cwd, errors, last}`，`run` 是参数列表（不经 shell），`run_text` 是照 shell 写法拼成的一行，`when` 是 `ok`（退出码 0 算满足）或 `changed`（结果变了算满足），`errors` 是连着出错几次，`last` 是最近一次检查 `{at, found: met|not|error, said}`，没查过是 `{}`（网页服务端理成 `null`）。连着出错 3 次 Covey 停用它，`paused_why` 写原因。
+- **limits**：多 `check`（布尔）：Covey 开着条件检查时为真，表单才列“条件满足时”；正在改的那一条本来就是的照列。
+- **发件 `schedule_save`**：多可选的 `check`：`{run, when, cwd}`，`run` 是一行命令（Covey 照 shell 的写法拆成参数，有管道、分号、`&&`、重定向的不收）或参数列表，`when` 默认 `ok`，`cwd` 是绝对路径；规则是 `check` 时新建必带，改一条不带就沿用原来的命令；规则不是 `check` 时带了 Covey 回失败。网页服务端只核形状（一行 1–1000 字或 1–32 个字符串，`when`、`cwd` 的取值），能不能跑由 Covey 定。
+- **兼容**：都是可选字段。旧网页认不出 `check` 规则，照写 `rule_text`；旧 Covey 不推 `limits.check`，表单不列这一种。
+
 ### 协作与三层记忆（契约，开发中）
 
 本节已实现（数据约定 v31），开关 `COVEY_COLLAB`（规则见[多参与者协作](architecture.md#多参与者协作开发中默认关)）。旧网页不认的字段和条目忽略；没带这些字段的操作和 v30 一样。**开关没开时**：不读 `collab/`，不推 `collab` 条目，一轮不带 `collab`，已推过的 `collab` 条目在下一次全量对时删掉；`say` 带了新字段也照单目标处理，要多选或引用协作的回 failed“协作没有打开（COVEY_COLLAB）”，`stop` 带了 `collab` 回 failed，**绝不**退成普通停止（那会停掉汇总方在跑的任务）。
@@ -789,5 +799,6 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
 | v60 | 改名：话题条目多 `title_custom`（[改名](#话题条目)），发件多 `topic_rename`；网页按设置的 `ops` 里有没有 `topic_rename` 决定能不能改名，可选 |
 | v61 | 群里的话题：话题条目多 `chat`、`started_by`、`ops`，一轮的 `by` 多 `member` 和 `by_name`，`asks` 多 `groups`（[数据约定 v61](#数据约定-v61群里的话题)）；Covey 只推给说自己是 v61 的网页，网页按话题的 `ops` 画按钮，可选 |
 | v62 | Harness 能力契约（[数据约定 v62](#数据约定-v62harness-能力契约)）：话题条目多 `harness_title`、`actions`，额度来源多 `rotates`，`launch.models` 多 `compaction`；网页按 `actions` 决定交互（在做时没有 `steer` 明说会排到下一轮），不按 Harness 的名字猜，可选 |
+| v63 | 周期任务的条件满足时（[数据约定 v63](#数据约定-v63周期任务的条件满足时)）：规则多 `check`（`minutes`），条目多 `check`，`limits` 多 `check`，发件 `schedule_save` 多 `check`；可选 |
 
 敏感词脱敏下线后版本不升：上表里 v14（`terms`）、v15（脱敏记录）、v36（负责人换配置的脱敏）提到的脱敏字段，以及 `config`、`ran_with`、`launch.models`、`switch`、`launch` 里的 `redaction`，新版 Covey 不再推、不再要求；网页两头都容忍旧数据里还带着它们，`settings` 的 `redaction`、`terms` 两种改动回“敏感词脱敏已下线”被拒。

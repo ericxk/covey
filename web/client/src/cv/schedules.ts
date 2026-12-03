@@ -1,17 +1,30 @@
 /* 周期任务页（数据约定 v48）的纯函数：时刻怎么写、表单的草稿和校验、每一条和每一次结果写什么。规则的中文写法和下一次时刻
  * 在 shared/schedules.ts（和 Covey 一样算），这里只管页面上的字。单测在 scripts/schedules.test.mjs。 */
-import type { ScheduleEvery, ScheduleItem, ScheduleLimits, ScheduleRule, ScheduleRun, SchedulesData, SchedulesResponse } from '@shared/api.interface';
-import { DAY_NAMES, SCHEDULE_LIMITS, ZONE_SECONDS, dayStart, nextAfter, ruleOf, ruleText, weekdayOf } from '@shared/schedules';
+import type { ScheduleCheck, ScheduleEvery, ScheduleItem, ScheduleLimits, ScheduleRule, ScheduleRun, SchedulesData, SchedulesResponse } from '@shared/api.interface';
+import { CHECK_MINUTES, CHECK_RUN_CHARS, DAY_NAMES, SCHEDULE_LIMITS, ZONE_SECONDS, dayStart, nextAfter, ruleOf, ruleText, weekdayOf } from '@shared/schedules';
 import { canDo } from './webOps';
 
 export { nextAfter, ruleOf, ruleText };
 
-/** 表单里的四种规则和它们的叫法（下拉的先后） */
+/** 表单里的几种规则和它们的叫法（下拉的先后）；v63 的“条件满足时”只在 Covey 说能用（limits.check）时列 */
 export const EVERY_WORDS: { value: ScheduleEvery; label: string }[] = [
   { value: 'workday', label: '工作日' },
   { value: 'day', label: '每天' },
   { value: 'week', label: '每周几' },
   { value: 'hours', label: '每隔几小时' },
+  { value: 'check', label: '条件满足时' },
+];
+/** 下拉里列哪几种：Covey 没开条件检查时不列“条件满足时”（正在改的那条本来就是的照列） */
+export const everyWords = (lim: ScheduleLimits, current?: ScheduleEvery): { value: ScheduleEvery; label: string }[] =>
+  EVERY_WORDS.filter((w) => w.value !== 'check' || lim.check === true || current === 'check');
+/** 检查间隔的几个选项（分钟） */
+export const CHECK_MINUTE_CHOICES: number[] = [1, 2, 5, 10, 15, 30, 60, 120, 240];
+/** 检查命令下面那一行 */
+export const CHECK_HINT = '一条命令和它的参数，不经 shell（不能用管道、分号、&&、重定向）；在 Covey 的主目录跑，30 秒内要跑完。文件用 test -e 路径，网页用 curl -fsS 网址。';
+/** 怎么算满足 */
+export const WHEN_WORDS: { value: ScheduleCheck['when']; label: string }[] = [
+  { value: 'ok', label: '退出码 0 算满足' },
+  { value: 'changed', label: '结果变了算满足' },
 ];
 
 /** 要做的事下面那一行：到点那一轮看不到现在的对话 */
@@ -34,6 +47,7 @@ export function whenWords(at: number, now: number): string {
 /** 规则下面的实时预览：工作日 09:00 · 下一次 11-30 周一 09:00；规则不对是那句说哪里不对的话（bad 为真） */
 export function previewLine(rule: ScheduleRule | string, now: number): { text: string; bad: boolean } {
   if (typeof rule === 'string') return { text: rule, bad: true };
+  if (rule.every === 'check') return { text: `${ruleText(rule)} · 设下时先查一次，记下眼下的结果；之后从不满足变成满足才执行，每小时最多 6 次`, bad: false };
   const next: number | null = nextAfter(rule, now);
   return { text: next === null ? ruleText(rule) : `${ruleText(rule)} · 下一次 ${whenWords(next, now)}`, bad: false };
 }
@@ -47,26 +61,36 @@ export interface Draft {
   days: number[];
   hours: number;
   enabled: boolean;
+  /** v63：条件满足时的检查间隔（分钟）、命令（一行）、怎么算满足 */
+  minutes: number;
+  run: string;
+  when: ScheduleCheck['when'];
 }
 
 /** 新建从这里起：工作日 09:00；改一条从它现在的样子起。交给谁不选：到点由管家判断（自己答、开话题、交给已有话题或专项负责人） */
 export function draftOf(item: ScheduleItem | null): Draft {
-  if (!item) return { title: '', prompt: '', every: 'workday', at: '09:00', days: [1], hours: 2, enabled: true };
+  const fresh = { minutes: CHECK_MINUTES.default, run: '', when: 'ok' as const };
+  if (!item) return { title: '', prompt: '', every: 'workday', at: '09:00', days: [1], hours: 2, enabled: true, ...fresh };
   const r: ScheduleRule | null = item.rule;
   return {
     title: item.title,
     prompt: item.prompt,
     every: r?.every ?? 'workday',
-    at: r?.at ?? '09:00',
+    at: r?.at || '09:00',
     days: r?.every === 'week' && r.days.length ? r.days : [1],
     hours: r?.every === 'hours' && r.hours ? r.hours : 2,
     enabled: item.enabled,
+    minutes: r?.every === 'check' && r.minutes ? r.minutes : fresh.minutes,
+    run: item.check?.run_text ?? '',
+    when: item.check?.when ?? 'ok',
   };
 }
 
 /** 草稿的规则（照 Covey 的认法）：认不了是一句说哪里不对的话 */
 export const draftRule = (d: Draft, hoursMax: number = SCHEDULE_LIMITS.hours_max): ScheduleRule | string =>
-  ruleOf({ every: d.every, at: d.at, ...(d.every === 'week' ? { days: d.days } : {}), ...(d.every === 'hours' ? { hours: d.hours } : {}) }, hoursMax);
+  d.every === 'check'
+    ? ruleOf({ every: 'check', minutes: d.minutes }, hoursMax)
+    : ruleOf({ every: d.every, at: d.at, ...(d.every === 'week' ? { days: d.days } : {}), ...(d.every === 'hours' ? { hours: d.hours } : {}) }, hoursMax);
 
 /** 草稿还差什么（按表单从上到下），都齐了是空串 */
 export function draftProblem(d: Draft, lim: ScheduleLimits = SCHEDULE_LIMITS): string {
@@ -75,6 +99,11 @@ export function draftProblem(d: Draft, lim: ScheduleLimits = SCHEDULE_LIMITS): s
   if (chars(title) > lim.title) return `标题最多 ${lim.title} 字`;
   const rule: ScheduleRule | string = draftRule(d, lim.hours_max);
   if (typeof rule === 'string') return rule;
+  if (d.every === 'check') {
+    const run: string = d.run.trim();
+    if (!run) return '请填写检查命令';
+    if (chars(run) > CHECK_RUN_CHARS) return `检查命令最多 ${CHECK_RUN_CHARS} 字`;
+  }
   const prompt: string = d.prompt.trim();
   if (!prompt) return '请填写要做的事';
   if (chars(prompt) > lim.prompt) return `要做的事最多 ${lim.prompt} 字`;
@@ -89,12 +118,22 @@ export function savePayload(d: Draft, id?: string): Record<string, unknown> {
     title: d.title.trim(),
     prompt: d.prompt.trim(),
     rule: typeof rule === 'string' ? null : rule,
+    ...(d.every === 'check' ? { check: { run: d.run.trim(), when: d.when } } : {}),
   };
+}
+
+/** 条件满足时的一条，最近一次检查怎么写：还没查过；14:30 还没满足；14:30 满足了；14:30 出错：原因 */
+export function checkLine(check: ScheduleCheck | undefined, now: number): string {
+  const last = check?.last;
+  if (!last) return '还没查过';
+  const word: string = last.found === 'met' ? '满足了' : last.found === 'error' ? `出错：${last.said}` : '还没满足';
+  return `最近一次 ${whenWords(last.at, now)} ${word}`;
 }
 
 /** 一条的第二行：开着写规则和下一次；停着写“已停用”，Covey 自己停的写原因 */
 export function itemLine(item: ScheduleItem, now: number): string {
   if (!item.enabled) return item.paused_why ? `已停用 · ${item.paused_why}` : `已停用 · ${item.rule_text}`;
+  if (item.rule?.every === 'check') return `${item.rule_text} · ${checkLine(item.check, now)}`;
   return item.next_at ? `${item.rule_text} · 下一次 ${whenWords(item.next_at, now)}` : item.rule_text;
 }
 

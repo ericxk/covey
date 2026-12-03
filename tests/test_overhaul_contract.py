@@ -28,7 +28,7 @@ from covey.app.questions import question_dedup
 from covey.app.prompts import turn_tail
 from covey.backends.claude.bridge import CLAUDE_SPEC
 from covey.backends.claude.sessions import ClaudeSessionStore
-from covey.core import (gates, home, home_files, home_switch, memory_rank, memstore, quota, repomap, role_rules, run_dir, schedules,
+from covey.core import (gates, home, home_files, home_switch, memory_rank, memstore, quota, repomap, revisit_checks, role_rules, run_dir, schedules,
                         topic_repos, web_sync)
 from covey.core.jobs import BridgeReplyJob as ReplyJob
 
@@ -160,7 +160,10 @@ class WebSyncContractTest(unittest.TestCase):
         limits = dict(re.findall(r"(\w+): (\d+)", re.search(r"SCHEDULE_LIMITS = \{(.*?)\}", SCHEDULES_TS.read_text(encoding="utf-8")).group(1)))
         self.assertEqual({k: int(v) for k, v in limits.items()},
                          {"title": schedules.TITLE_CHARS, "prompt": schedules.PROMPT_CHARS, "count": schedules.COUNT, "hours_max": schedules.HOURS_MAX})
-        self.assertEqual(list(schedules.EVERY), ts_array("SCHEDULE_EVERY"))
+        self.assertEqual([*schedules.EVERY, schedules.CHECK], ts_array("SCHEDULE_EVERY"))  # v63: 条件满足时.
+        check_minutes = dict(re.findall(r"(\w+): (\d+)", re.search(r"CHECK_MINUTES = \{(.*?)\}", SCHEDULES_TS.read_text(encoding="utf-8")).group(1)))
+        self.assertEqual({k: int(v) for k, v in check_minutes.items()},
+                         {"min": revisit_checks.EVERY_MIN, "max": revisit_checks.EVERY_MAX, "default": revisit_checks.EVERY_DEFAULT})
         self.assertEqual(list(quota.STATES), ts_array("QUOTA_STATES"))
         self.assertEqual(list(quota.SOURCE_KINDS), ts_array("QUOTA_KINDS"))
         self.assertEqual(list(home_switch.STATES), ts_array("HOME_SWITCH_STATES"))
