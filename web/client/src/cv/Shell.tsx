@@ -12,7 +12,7 @@ import Board from './Board';
 import { ButlerPage, preloadPages, TopicsPage } from './pages';
 import { loadErrorText } from './format';
 import { OfflineBar } from './OfflineBar';
-import { applyChrome, getUi } from './store';
+import { applyChrome, getUi, useCollapsed } from './store';
 import { bootQuietLeft, endBootQuiet } from '@client/src/lib/bootQuiet';
 
 import { useKeyboardFit, useNoZoom, usePageMotion } from './pageMotion';
@@ -115,6 +115,8 @@ const KEEP_PHONE: readonly KeepSpec[] = [...KEEP_DESKTOP, { path: '/topics', mat
 const Shell: React.FC = () => {
   const desktop: boolean = useIsDesktop();
   const wide: boolean = useIsWide();
+  // 首屏骨架的侧栏和成品一样宽（T1253）：收起的、768–1023 的窄电脑外壳是图标宽，不先画 256px 再缩回去（整个主栏左右挪一下）
+  const sideMini: boolean = useCollapsed() || !wide;
   const { isLoading, isError, error, refetch, data } = useSnapshot();
   useSnapshotCache();
   // 发版之前打开、没刷新的旧页面：切走时自动刷新（旧页面按旧规则算话交给谁，修过的串台会再出现）
@@ -193,7 +195,7 @@ const Shell: React.FC = () => {
       <div className={cls} data-testid="first-load">
         <div className="app">
           {desktop ? (
-            <div className="side" style={{ gap: 12, paddingTop: 16 }}>
+            <div className={`side${sideMini ? ' mini' : ''}`} style={{ gap: 12, paddingTop: 16 }}>
               <Skeleton className="h-6 w-24 animate-none" />
               <Skeleton className="h-8 w-full animate-none" />
               <Skeleton className="h-7 w-full animate-none" />

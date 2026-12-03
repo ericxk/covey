@@ -5,7 +5,7 @@
 .cv.light .tl-filters em.wait,.cv.light.m .nb-tabs em{color:#fff}
 
 /* 侧栏分组的计数（品牌色底白字）：底色压深一档（3.21:1 → 约 4.9:1） */
-.cv .ss-h.act > b{background:color-mix(in srgb,var(--a1) 78%,#000)}
+.cv.cv .a-side .ss-h.act > b{background:color-mix(in srgb,var(--a1) 78%,#000)}
 
 /* 浅色的绿：有结果、推荐、做完、正常这些浅绿底上的绿字（3.9–4.5:1 → 5.5:1 以上） */
 .cv.light{--done:#166534}
@@ -15,9 +15,10 @@
 .cv:not(.light){--fail-t:#f6656a}
 .cv .stopb{color:var(--fail-t,var(--fail))}
 
-/* 侧栏 T 号的浅底彩字：浅色里彩字掺白太淡（最低 2.37:1），浅色改掺黑 */
-.cv.light .a-tlogo .a-tbadge:not(.none){color:color-mix(in srgb,var(--tc) 72%,#000)}
-.cv.light .a-tp.on .a-tlogo .a-tbadge:not(.none){color:#fff}
+/* 侧栏 T 号的浅底彩字（sidebar.css 的半透明底）：浅色里彩字掺白太淡（最低 2.37:1），浅色改掺黑；选中那行是实心底白字，照旧。
+   别处的 T 号是实心深底白字（v3.css），不在这条里 */
+.cv.cv.light .a-side .a-tlogo .a-tbadge:not(.none){color:color-mix(in srgb,var(--tc) 72%,#000)}
+.cv.cv.light .a-side :is(.a-tp,.ss-row).on .a-tlogo .a-tbadge:not(.none){color:#fff}
 
 /* 记忆的“规矩”标签：浅色里靛字配靛色浅底 4.36:1，字压深一档 */
 .cv.light .mc-rtag.rule{color:color-mix(in srgb,var(--a1) 82%,#000)}
@@ -26,7 +27,7 @@
 .cv .rtl-ok{color:#06281a}
 
 /* 失联设备的监控图：整排变淡连字也淡到 2.4:1；只淡曲线，字照常 */
-.cv .dm.stale{opacity:1}
+.cv.cv .dm.stale{opacity:1}
 .cv .dm.stale svg{opacity:.55}
 
 /* 输入框的占位字：统一用次要灰（深 #9A9AA3、浅 #5F5C55，在各自底上 6:1 左右）；原来手机输入框 2.15:1、搜索框 3.2:1 */
@@ -35,12 +36,14 @@
 /* 点击热区（第 6 条：电脑 ≥24px、手机 ≥44px）：小按钮、文字链接加一层透明的 ::after，把能点的范围撑到够大，看上去不变。
    position 用 :where 写（不占权重）：自己本来就绝对定位的（置顶钉）照旧。
    对话跳转刻度（.jr-t）不撑：刻度排得密，撑大就互相盖住；它是对话的缩略导航，对话本身照样能滚到。 */
-:where(.cv) :where(.afoot-copy,.afoot-more,.afoot-crit,.brief-more,.lx-edit,.st-link,.a-secl,.a-chev,.br-more,.rm-act,.rm-qbtn,.mdk-copy,.bf-t,.rtl-nm,.ml-head,.nb-tno,.a-lnk,.us-all,.td-x,.sc-sw,.st-switch,.a-gname,.nb-actt,.nr-t,.btn,.mm-btn,.sx-btn,.chip,.fold,.cp-ic,.st-opt,.pj-mbtn,.us-seg button,.lx-switch button,.tl-clear,.tl-filters button,.cfg-btn,.side .brand > button){position:relative}
-.cv :is(.afoot-copy,.afoot-more,.afoot-crit,.brief-more,.lx-edit,.st-link,.a-secl,.a-chev,.a-pinb,.br-more,.rm-act,.rm-qbtn,.mdk-copy,.bf-t,.rtl-nm,.ml-head,.nb-tno,.a-lnk,.us-all,.td-x,.sc-sw,.st-switch,.a-gname,.nb-actt,.nr-t,.btn,.mm-btn,.sx-btn,.chip,.fold,.cp-ic,.st-opt,.pj-mbtn,.us-seg button,.lx-switch button,.tl-clear,.tl-filters button,.cfg-btn,.side .brand > button)::after{
+:where(.cv) :where(.afoot-copy,.afoot-more,.afoot-crit,.brief-more,.lx-edit,.st-link,.a-secl,.a-chev,.br-more,.rm-act,.rm-qbtn,.mdk-copy,.bf-t,.rtl-nm,.ml-head,.nb-tno,.a-lnk,.us-all,.td-x,.sc-sw,.st-switch,.a-gname,.nb-actt,.nr-t,.btn,.mm-btn,.sx-btn,.chip,.fold,.cp-ic,.st-opt,.pj-mbtn,.us-seg button,.lx-switch button,.tl-clear,.tl-filters button,.cfg-btn,.side .brand > button,.rm-invite,.bo-jump,.bo-more,.rn-name,.us-tabs button,.rtl-seg a,.bo-blk h3 a,.qc button){position:relative}
+.cv :is(.afoot-copy,.afoot-more,.afoot-crit,.brief-more,.lx-edit,.st-link,.a-secl,.a-chev,.a-pinb,.br-more,.rm-act,.rm-qbtn,.mdk-copy,.bf-t,.rtl-nm,.ml-head,.nb-tno,.a-lnk,.us-all,.td-x,.sc-sw,.st-switch,.a-gname,.nb-actt,.nr-t,.btn,.mm-btn,.sx-btn,.chip,.fold,.cp-ic,.st-opt,.pj-mbtn,.us-seg button,.lx-switch button,.tl-clear,.tl-filters button,.cfg-btn,.side .brand > button,.rm-invite,.bo-jump,.bo-more,.rn-name,.us-tabs button,.rtl-seg a,.bo-blk h3 a,.qc button)::after{
   content:"";position:absolute;inset:auto;left:50%;top:50%;width:max(100%,24px);height:max(100%,24px);transform:translate(-50%,-50%)}
 .cv .feed-older-btn{min-height:24px}
+/* 侧栏搜索：整块 label 都能点，输入框撑满它的高（量出来不再只有 19px） */
+.cv .side .search input{align-self:stretch}
 @media (pointer:coarse){
-  .cv :is(.afoot-copy,.afoot-more,.afoot-crit,.brief-more,.lx-edit,.st-link,.a-secl,.a-chev,.a-pinb,.br-more,.rm-act,.rm-qbtn,.mdk-copy,.bf-t,.rtl-nm,.ml-head,.nb-tno,.a-lnk,.us-all,.td-x,.sc-sw,.st-switch,.a-gname,.nb-actt,.nr-t,.btn,.mm-btn,.sx-btn,.chip,.fold,.cp-ic,.st-opt,.pj-mbtn,.us-seg button,.lx-switch button,.tl-clear,.tl-filters button,.cfg-btn,.side .brand > button)::after{width:max(100%,44px);height:max(100%,44px)}
+  .cv :is(.afoot-copy,.afoot-more,.afoot-crit,.brief-more,.lx-edit,.st-link,.a-secl,.a-chev,.a-pinb,.br-more,.rm-act,.rm-qbtn,.mdk-copy,.bf-t,.rtl-nm,.ml-head,.nb-tno,.a-lnk,.us-all,.td-x,.sc-sw,.st-switch,.a-gname,.nb-actt,.nr-t,.btn,.mm-btn,.sx-btn,.chip,.fold,.cp-ic,.st-opt,.pj-mbtn,.us-seg button,.lx-switch button,.tl-clear,.tl-filters button,.cfg-btn,.side .brand > button,.rm-invite,.bo-jump,.bo-more,.rn-name,.us-tabs button,.rtl-seg a,.bo-blk h3 a,.qc button)::after{width:max(100%,44px);height:max(100%,44px)}
   .cv .feed-older-btn{min-height:44px}
 }
 

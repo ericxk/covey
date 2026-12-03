@@ -257,7 +257,16 @@ const Board: React.FC = () => {
   // 768–1023 的电脑外壳右栏挪到主栏下面（T1253），和手机同一处
   const wide: boolean = useIsWide();
   const { data: st } = useStats();
-  const tidy = useTidy().data;
+  const tidyQ = useTidy();
+  const tidy = tidyQ.data;
+  // “整理专项”那块和它下面几块等整理的数据取回来（或等满 1.5 秒）再一起画（T1253）：先画下面的行，整理面板晚到插在上面，
+  // 整块往下推（平板首屏位移 0.6）
+  const [tidyLate, setTidyLate] = useState<boolean>(false);
+  useEffect(() => {
+    const id: number = window.setTimeout(() => setTidyLate(true), 1500);
+    return () => window.clearTimeout(id);
+  }, []);
+  const belowReady: boolean = tidyQ.isFetched || tidyQ.isError || tidyLate;
   const now: number = useTick(30000);
   // 新来一件事、一个话题做完时，卡和行滑到新位置，不是一下跳过去（flip.ts）
   // 手机不做 FLIP（T1081 二期：点去回答时还要再等它 200 毫秒的动画，且手机看板一屏装不下几张卡）
@@ -339,6 +348,7 @@ const Board: React.FC = () => {
               {stuck.map((t: SnapshotTopic) => <ActCard key={t.key} t={t} tone="stuck" snap={snap} />)}
             </div>
           ) : null}
+          {belowReady ? <>
           <TidyPanel />
           {/* 顺序照 docs/ui.md 5.1：要你处理（含等你在飞书确认的代发）→ 告诉你一声（有结果没看）→ 背景（在做）。
               在做排最后：十几个在做时它占满一屏，排在前面会把代发和有结果挤出首屏（T973） */}
@@ -356,6 +366,7 @@ const Board: React.FC = () => {
             </>
           ) : null}
           {!desktop || !wide ? <div className="nb-mrail">{rail}</div> : null}
+          </> : null}
           {!topics.length ? (
             <div className="nb-empty">
               <b>还没有话题</b>
