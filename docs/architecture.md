@@ -599,6 +599,7 @@ cancelled、superseded：终态
 - **对账**（`Reconcile`，`owner-ledger` 后台线程，`COVEY_LEDGER_RECONCILE` 秒一次，默认 300，`0` 不起线程）：对用户私聊和每个个人群做一次账，把计数和缺卡写进 `<state>/owner-ledger.json`。缺的卡用它自己的 Harness 再发一次（`app/project/triage.py` 的 `show`：在跑的问题交给任务进程发，检查点问题由 Bridge 发，并补顶层副本），发出去后把因为卡没到而记成失败的任务改回等回答（`mend`）。三种不归对账发：交给用户但卡没到的分流问题，归 `app/project/triage.py` 的定时扫；要先送结果的，归 outbox；任务已经不再等它的，归过期关闭。
 - **补发只做有限次**：每次先在记录里记一次尝试，再在锁外发；发完记结果（发出 / 没发出和原因），持记录锁时不发飞书请求（规则 1、2）。同一张卡最多 `TRIES`（3）次，两次之间隔 `RESEND_EVERY`（600 秒）；发出过的不再发。记录只有 Bridge 写，保留最近 200 条尝试，`totals` 一直累计。
 - **查**：设置卡「诊断」和 `covey_doctor.py` 的摘要多一行“等你的事”，有缺卡、补发没发出时标橙（`service/doctor.py` 的 `ledger_row`）；`python3 -B bin/covey_ledger.py --state-dir <状态目录> [--json]` 只读列出按记录现在数到的每件事、上次对账缺的卡和每次补发。
+- **补发看得出来**：每次补发前，问题记录写上第几次（`resent`），补发出去的问题卡在头像行下多一行灰字“补发 · 这张卡上次没发出去，我又发了一次”；补了 `TRIES`（3）次都没发出、卡还缺着的，看板在“等你”下面写一行“有 N 件等你的事，我补发了 3 次卡都没发出去：T12…”（`core/owner_ledger.py` 的 `gave_up`，看板视图的 `unsent`）。
 
 ## 代答
 

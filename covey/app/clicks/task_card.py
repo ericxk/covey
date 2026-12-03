@@ -404,8 +404,10 @@ def card_failure_notice(job: Any) -> str:
     reason = ""
     if failure is not None:
         reason = "（飞书返回 " + " ".join(filter(None, [failure.code or failure.category, failure.detail[:80]])) + "）"
-    return (f"任务 #{job.job_id} 已收到，但任务卡没有发出去{reason}。任务照常执行，执行中会再补发任务卡，"
-            "结果会单独发回本话题；补发成功之前，无法在飞书里停止它、查看执行过程或回答它的提问。")
+    url = web_sync.page_url()
+    web = f"\n要停可以在网页上停：{url}" if url else ""  # The page stops it whatever its card (app/web/web_ops.py Ops.stop).
+    return (f"任务 #{job.job_id} 已收到，但任务卡没有发出去{reason}。任务照常执行，我会再补发任务卡，结果会单独发回本话题。"
+            f"补发之前，飞书里停不了它、看不到执行过程，也答不了它的提问。{web}")
 
 
 def card_look(job: Any, steers: bool = False, group: Callable[[str], bool] | None = None) -> CardLook:

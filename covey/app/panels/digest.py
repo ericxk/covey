@@ -71,6 +71,7 @@ from covey.app.panels.overview import dismissable
 from covey.app.panels.pins import board_look, kept, laid, record_path, taken_off as taken_off_now
 from covey.app import topic_links, worktrees
 from covey.app.panels import owner_ledger, revisits
+from covey.core import owner_ledger as ledger_record
 from covey.app.project import project_facts
 from covey.app.topic_links import link_for, linkify
 from covey.app.form_cards import settle
@@ -400,6 +401,13 @@ def collect(state, chat, slot, since, now, *, board=False, asked=False):
                      "tone": look.record_tone(record, seen=topic not in unseen)})
     view = {"slot": slot, "since": since, "waiting": waiting, "stale": stale, "running": running_rows, "done": done,
             "older": older, "dismissable": bool(board and stale)}
+    # What 对账 gave up sending (F-B14): nothing else says it, as a missing card is in no count (core/owner_ledger.py gave_up).
+    try:
+        unsent = [label_title(state, topic, "")[0] or "话题" for topic in ledger_record.gave_up(ledger_record.read(state), chat)]
+    except (OSError, ValueError):
+        unsent = []
+    if unsent:
+        view["unsent"] = unsent
     new = knowledge_view(state, since, slot)
     return {**view, **({"knowledge": new} if new else {})}
 

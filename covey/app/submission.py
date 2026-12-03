@@ -22,7 +22,7 @@ from covey.core.butler import HOLD_STATUS, traits_of
 from covey.core.state import write_json
 from covey.core.turn_words import BOARD
 from covey.core.history_storage import recent_history
-from covey.core.topics import START_AT_ONCE, bind_topic, proxy_topic, read_topic, rootless_context, workspace_locked
+from covey.core.topics import START_AT_ONCE, bind_topic, proxy_topic, read_topic, rootless_context, topic_label, workspace_locked
 from covey.core.locks import LOCK, topic_lock
 from covey.core.workspaces import load_config, resolve_selection, topic_context, touch_workspace
 from covey.app import butler_reactions
@@ -128,6 +128,23 @@ def web_hold(ctx, job) -> float:
     if where.role not in (placement.TOPIC_ROLE, placement.MEMBER_ROLE) or where.row.answer != placement.THREAD:
         return 0
     return WEB_HOLD
+
+
+HOLDING_SHOWN = 5  # How many of the topics that hold the slots a full house's line names (``holding_words``).
+
+
+def holding_words(state_dir, holding, board=False) -> str:
+    """A full house's line (F-B8): which topics hold the slots, their T numbers (the butler's and unnumbered ones counted),
+    and, in the chat the 看板 is in (``board``), where to see what they do; '' when none is known."""
+    if not holding:
+        return ""
+    labels = [topic_label(state_dir, topic) for _, topic in holding]
+    named = [label for label in labels if label]
+    parts = (["、".join(named[:HOLDING_SHOWN]) + (f" 等 {len(named)} 个话题" if len(named) > HOLDING_SHOWN else "")]
+             if named else [])
+    if len(labels) > len(named):
+        parts.append(f"管家或负责人的 {len(labels) - len(named)} 件")  # Their topics have no T number.
+    return f"占着位子的：{'，'.join(parts)}。有一个做完，我就开始这条" + ("；要看它们在做什么，去看板。" if board else "。")
 
 
 def capacity_words(job) -> int:
@@ -377,15 +394,26 @@ class Submission:
         limit = worker_limit()
         topics = (self.runtime.jobs.topic_count(), self.runtime.jobs.topic_count(lambda each: not keeps_slot(each)))
         capacity_full = not room_for(job, topics, limit)
+        # Who holds the slots this job waits for (F-B8): the topics room_for counted, its own share's for a topic's job.
+        holding = (self.runtime.jobs.topics_holding(None if keeps_slot(job) else (lambda each: not keeps_slot(each)))
+                   if capacity_full else [])
         from covey.core.harness import backend_capabilities
         job.harness_capabilities = backend_capabilities(self.harness.backend, ctx)
         self.runtime.jobs.register(job)
-        return {"ahead": len(ahead), "jobs_ahead": ahead, "capacity_full": capacity_full,
+        return {"ahead": len(ahead), "jobs_ahead": ahead, "capacity_full": capacity_full, "holding": holding,
                 # A turn with no task card (core/placement.py Row.task_card NONE: a 直答话题's) has no receipt card for a
                 # 补充 either: a message sent while it runs is its next turn.
                 "steer": (steer and self.steering is not None and steers_on_arrival(job, ahead)
                           and not placement.cardless(ctx.state_dir, job)),
                 "follow_up": steer}
+
+    def board_here(self, chat_id) -> bool:
+        """Whether ``chat_id`` is where the 看板 is (access.notify_chat): a reply there may say 去看板."""
+        access = getattr(self.runtime, "access", None)
+        try:
+            return access is not None and chat_id == access.notify_chat()
+        except Exception:  # noqa: BLE001 - only the hint is left out
+            return False
 
     def publish_submission(self, ctx, job, plan):
         if plan.get("wait") == "launching":
@@ -406,6 +434,7 @@ class Submission:
             self.selection_card(ctx, job.chat_id, job.message_id)
             return
         ahead, capacity_full = plan["ahead"], plan["capacity_full"]
+        full_line = holding_words(ctx.state_dir, plan.get("holding") or (), self.board_here(job.chat_id)) if capacity_full and not ahead else ""
         steering = plan.get("steer", False)  # It goes into the task before it next (Steering.steer_on_arrival).
         held = (getattr(job, "start_held_until", 0) or 0) > time.time()
         status = (queue_status(ctx.state_dir, plan.get("jobs_ahead") or []) if plan.get("jobs_ahead")
@@ -440,7 +469,8 @@ class Submission:
                     self.runtime.log(f"held card facts unavailable job=#{job.job_id}: {type(exc).__name__}")
             # Being sent into the task before it, the card says no more than where it waits: its receipt follows.
             job.progress = None if job.card_deferred else self.cards.create_streaming_reply(
-                ctx, job, render_stream_status(job, status, [queue_hint(job)] if ahead and not steering else []),
+                ctx, job, render_stream_status(job, status, [queue_hint(job)] if ahead and not steering
+                                               else [full_line] if full_line else []),
                 **({"status": line} if line else {}))
             card_notice = ""
             if not job.progress and self.cards.streaming and not job.card_deferred:
@@ -488,7 +518,7 @@ class Submission:
             if ahead:
                 notice += f"\n这个话题前面还有 {ahead} 件，这条排在它们后面。"
             elif capacity_full:
-                notice += f"\n同时在做的已满（最多 {capacity_words(job)} 件），空出位子就开始。"
+                notice += f"\n同时在做的已满（最多 {capacity_words(job)} 件），空出位子就开始。" + (f"\n{full_line}" if full_line else "")
             self.runtime.log(f"task card missing job=#{job.job_id}")
             self.messenger.reply(ctx, job.chat_id, notice, self.voice.key("ack", job.message_id), voice=self.voice)
         elif ahead:
@@ -497,7 +527,7 @@ class Submission:
                 self.voice.key("queue", job.message_id), voice=self.voice)
         elif capacity_full:
             self.messenger.reply(
-                ctx, job.chat_id, f"收到。同时在做的已满（最多 {capacity_words(job)} 件），空出位子就开始。",
+                ctx, job.chat_id, f"收到。同时在做的已满（最多 {capacity_words(job)} 件），空出位子就开始。" + (f"\n{full_line}" if full_line else ""),
                 self.voice.key("queue", job.message_id), voice=self.voice)
         else:
             self.messenger.reply(

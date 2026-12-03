@@ -336,7 +336,7 @@ class TaskCardFallbackTests(unittest.TestCase):
         self.assertEqual(len(cards), 2)
         notice = task_card.card_failure_notice(sample_job())
         self.assertIn("任务 #431 已收到，但任务卡没有发出去（飞书返回 300301 ErrMsg: elementID format error）", notice)
-        self.assertIn("无法在飞书里停止它", notice)
+        self.assertIn("飞书里停不了它", notice)
 
     def test_a_card_accepted_first_time_is_unchanged(self):
         progress, cards, _ = self.create(["card_full"])
@@ -498,7 +498,10 @@ class TaskCardReplyFallbackTests(unittest.TestCase):
         self.assertIn("2200", job.last_card_error)
         self.assertIn("230002", job.last_card_error)
         notice = task_card.card_failure_notice(job)
-        self.assertIn("执行中会再补发任务卡", notice)
+        self.assertIn("我会再补发任务卡", notice)
+        self.assertNotIn("网页", notice)  # No web page configured: nothing about it.
+        with mock.patch("covey.core.web_sync.page_url", return_value="https://covey.example.test"):
+            self.assertIn("要停可以在网页上停：https://covey.example.test", task_card.card_failure_notice(job))  # F-B13
 
 
 class TaskCardResendTests(unittest.TestCase):

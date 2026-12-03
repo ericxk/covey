@@ -108,6 +108,28 @@ def due(record, key, now) -> bool:
             and now - float(found.get("last_at") or 0) >= RESEND_EVERY)
 
 
+def tries_of(record, key) -> int:
+    """How often 对账 tried the card of ``key`` so far (``trying`` counted this one before the send)."""
+    found = (record.get("resends") or {}).get(key) if isinstance(record.get("resends"), dict) else None
+    return int(found.get("tries") or 0) if isinstance(found, dict) else 0
+
+
+def gave_up(record, chat) -> list:
+    """The topics of ``chat``'s entries still missing their card that 对账 tried TRIES times without sending (F-B14), as
+    each resend says it: the 看板 tells of them, as nothing else does (``counts`` leaves a missing card out)."""
+    resends = record.get("resends") if isinstance(record.get("resends"), dict) else {}
+    chats = record.get("chats") if isinstance(record.get("chats"), dict) else {}
+    missing = (chats.get(chat) or {}).get("missing") if isinstance(chats.get(chat), dict) else None
+    topics = []
+    for key in missing if isinstance(missing, list) else ():
+        found = resends.get(key)
+        if isinstance(found, dict) and not found.get("ok") and int(found.get("tries") or 0) >= TRIES:
+            topic = str(found.get("topic") or "")
+            if topic and topic not in topics:
+                topics.append(topic)
+    return topics
+
+
 def looked(state_dir, chat, entries, now) -> dict:
     """The record with what 对账 found in ``chat`` now: its counts and the keys of the entries missing a card."""
     missing = [entry.key for entry in entries if entry.missing]

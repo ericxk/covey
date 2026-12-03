@@ -376,6 +376,8 @@ def question_cards():
     # In its topic's thread (app/questions/question_display.py standalone_card): the topic's row on top, as every card of a topic
     # has it (the owner, 2026-11-22), the first question right under it (T666); answered, the row's tag says so.
     cards["card_in_thread"] = question_card(question_record(), "T70", "改看板的 Pin 目标")
+    # A card 对账 sent again (F-B14): its 补发 line under the row.
+    cards["card_resent"] = question_card(question_record(resent=2), "T70", "改看板的 Pin 目标")
     cards["card_in_thread_answered"] = question_card(question_record("answered", continuation_job_id=432), "T70",
                                                      "改看板的 Pin 目标")
     # 还有 N 件等你 under a card the owner settled (``others_waiting``, never saved): with 去看板, and without it.
@@ -1624,6 +1626,9 @@ def digest_cards():
                              {"name": "旧的上线收尾", "goal": "", "topics": ["u"], "waiting": 0, "running": 0, "stopped": 0,
                               "folded": True, "url": "https://applink.feishu.cn/t/650"}]}),
             "board_empty": board_card({"waiting": [], "stale": [], "running": [], "done": [], "stamp": "08:00"}),
+            # 对账 gave up sending two cards (F-B14): one grey line under 等你.
+            "board_unsent": board_card({"waiting": [], "stale": [], "running": [], "done": [], "stamp": "08:00",
+                                        "unsent": ["T12", "T15"]}),
             # Nothing to list, told apart (T604 #53): the owner never had a topic; a record from 08:00 drawn later.
             "board_first_use": board_card({"waiting": [], "stale": [], "running": [], "done": [], "stamp": "08:00",
                                            "at": FROZEN, "first_use": True}),

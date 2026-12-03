@@ -173,6 +173,11 @@ class JobRegistry:
         with self.lock:
             return len({topic_key(j) for j in self.by_id.values() if where is None or where(j)})
 
+    def topics_holding(self, where=None) -> list:
+        """The topics ``topic_count`` counts, as (chat_id, topic_id), the first registered first: who holds the slots."""
+        with self.lock:
+            return list(dict.fromkeys(topic_key(j) for j in self.by_id.values() if where is None or where(j)))
+
     def busy(self) -> bool:
         with self.lock:
             return bool(self.by_id or self.finishing)

@@ -238,7 +238,7 @@ RETIRED_TEXT = {
     "bridge_turn_export": "📥 下载请求与结果已下线，这次点击没有打包任何东西。",
     "bridge_revisit_hint": "「让 Covey 30 分钟后回看」已下线，没有设回看：想让它过一会儿回来看，在这个话题里直接跟 Covey 说。",
     "bridge_board_seen": "看板上的「记为看过」已下线，没有记任何东西：点进话题看一眼就算看过，或在网页上记为看过。",
-    "bridge_board_revisit_cancel": "看板上的「取消到点回来看」已下线，没有取消：想取消，到那个话题里跟 Covey 说一声。",
+    "bridge_board_revisit_cancel": "看板上的「取消到点回来看」已下线，没有取消：想取消，到网页上取消，或跟管家说停掉那个话题。",
     "bridge_board_project_go": "看板上的「继续专项」已下线，没有继续：到专项卡（专项话题里那张）上点「继续」。",
     "bridge_board_recover": "看板上的「检查并继续」已下线，没有重试：到那个话题的任务卡上点「检查并继续」或「现在重试」。",
     "bridge_project_triage_wrong": "分流记录里的「不对」已下线，没有改任何东西：要纠正负责人替你答的，到那个专项话题里直接说。",

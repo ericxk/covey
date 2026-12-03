@@ -161,6 +161,12 @@ class ReconcileTest(Case):
                          (records.TRIES, False))
         self.assertEqual(record["totals"], {"tries": records.TRIES, "failed": records.TRIES})
         self.mend.assert_not_called()
+        # F-B14: 对账 gave up on it; the 看板 says so (core/owner_ledger.py gave_up) while its card is still missing.
+        self.assertEqual(records.tries_of(record, "question:q4"), records.TRIES)
+        self.assertEqual(records.gave_up(record, CHAT), [record["resends"]["question:q4"]["topic"]])
+        self.assertEqual(records.gave_up(record, "oc_other"), [])
+        # Each try marked the question record first, so the card it drew said 补发 (cards/question_cards.py RESENT).
+        self.assertEqual(json.loads((self.state / "questions" / "q4.json").read_text())["resent"], records.TRIES)
 
     def test_a_send_that_raised_counts_as_not_sent_with_its_reason(self):
         self.show.side_effect = OSError("disk")

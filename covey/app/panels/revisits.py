@@ -418,7 +418,8 @@ def quiet_turn(state_dir, record) -> bool:
 
 def board_rows(state_dir, chat_id, clock) -> list:
     """The 看板's rows (cards/board.py revisit_blocks): each revisit of ``chat_id``, the soonest first, as {topic, label,
-    title, at (``clock`` of its due time), look, set_at, fired}; [] with the switch off."""
+    title, at (``clock`` of its due time), look, set_at, fired, round}; [] with the switch off. ``round``: which look in a row
+    it is (core/revisits.py, the one coming or under way; 0 for a record from before it was kept)."""
     if not records.enabled():
         return []
     rows = []
@@ -428,7 +429,7 @@ def board_rows(state_dir, chat_id, clock) -> list:
         label, title = label_title(state_dir, record["topic_id"], "（话题未知）")
         rows.append({"topic": record["topic_id"], "label": label, "title": title, "at": clock(float(record["due_at"])),
                      "look": records.shown_look(record), "set_at": record.get("set_at"),
-                     "fired": record.get("state") == records.FIRED})
+                     "fired": record.get("state") == records.FIRED, "round": int(record.get("round") or 0)})
     return rows
 
 

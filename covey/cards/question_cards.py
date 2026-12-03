@@ -139,7 +139,7 @@ def question_element(record, tags="", *, headed=False, compact=0):
         return triage_element(record)
     if record.get("display_pending") or (record.get("body_delivery_required") and not record.get("body_delivery_confirmed")):
         return {"tag": "markdown", "element_id": "q_" + token,
-                "content": "完整结果或问题控件尚未送达，请使用本话题任务卡的重试按钮，重新投递后再回答。"}
+                "content": "完整结果或问题卡还没发到：到这个话题的任务卡上点“重新发送”，发到以后再回答。"}
     if record.get("status") in {"cancelled", "uncertain", "submitting", "answered", SET_ASIDE}:
         return settled_element(record)
     return _question_form(with_dedup(record), token, tags, headed, compact)
@@ -425,6 +425,16 @@ def brief_questions(record):
     return md("\n".join(lines))
 
 
+# A card 对账 sent again (app/panels/owner_ledger.py Reconcile.resend, F-B14): which try, on the question record; none on
+# the first card.
+RESENT = "resent"
+
+
+def resent_words(n) -> str:
+    """The grey line of a card sent again: 补发 and, past the first try, which one."""
+    return "补发 · 这张卡上次没发出去，我又发了一次" + (f"（第 {n} 次）" if n > 1 else "")
+
+
 def _question_form(record, token, tags="", headed=False, compact=0):
     """The open form: its first question right under the card's row (``headed``) or under one bold line that says whose
     it is, each question's fields, 补充说明, the buttons, then how to answer as one grey line that opens
@@ -439,6 +449,8 @@ def _question_form(record, token, tags="", headed=False, compact=0):
     else:
         elements = [{"tag": "markdown",
                      "content": f"**{tags + ' · ' if tags else ''}{look.word('waiting')} · {waiting_state(record)}**"}]
+    if isinstance(record.get(RESENT), int) and record[RESENT] > 0:
+        elements.append(note(resent_words(record[RESENT])))
     if triage.state(record) == triage.ESCALATED and triage.of(record).get("why"):
         elements.extend(lead_notes(record))
     draft = record.get(DRAFT) if isinstance(record.get(DRAFT), dict) else {}

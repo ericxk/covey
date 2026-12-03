@@ -261,6 +261,17 @@ def project_line(project):
     return md((f"[{name}]({project['url']})" if project.get("url") else name) + " " + grey("· " + word), size="normal_v2")
 
 
+# How a 到点回来看 is called off, under its group: the page's 取消, or the butler's topic_stop (its put_off); the board's own
+# 取消 was taken off (T898).
+REVISIT_CANCEL = "要取消，到网页上取消，或跟管家说停掉那个话题。"
+
+
+def unsent_words(labels) -> str:
+    """A line of the cards 对账 sent again three times without one going out (core/owner_ledger.py gave_up, F-B14)."""
+    shown = "、".join(labels[:SHOWN]) + (f" 等 {len(labels)} 个" if len(labels) > SHOWN else "")
+    return f"有 {len(labels)} 件等你的事，我补发了 3 次卡都没发出去：{shown}。到那个话题里看，或去网页看。"
+
+
 def revisit_blocks(rows, shown=SHOWN):
     """到点回来看 (app/panels/revisits.py board_rows): each topic that asked to be looked at again, when and what;
     one whose turn is queued already says it is being looked at."""
@@ -268,10 +279,13 @@ def revisit_blocks(rows, shown=SHOWN):
               "icon": {"tag": "standard_icon", "token": "time_outlined", "color": "grey"}}]
     for row in rows[:shown]:
         what = f"：{row['look']}" if row.get("look") else ""
-        line = f"Covey 正在自动回看{what}" if row.get("fired") else f"Covey 将于 {row.get('at') or ''} 自动回看{what}"
+        nth = f"（第 {row['round']} 次）" if isinstance(row.get("round"), int) and row["round"] > 0 else ""
+        line = (f"Covey 正在自动回看{what}" if row.get("fired") else f"Covey 将于 {row.get('at') or ''} 自动回看{what}") + nth
         drawn.append(ui.topic_row("running" if row.get("fired") else "queued", head_of(row), line, url=row.get("url") or ""))
     if len(rows) > shown:
         drawn.append(note(f"另有 {len(rows) - shown} 个：" + "、".join(row.get("label") or "话题" for row in rows[shown:])))
+    if rows:
+        drawn.append(note(REVISIT_CANCEL))
     return drawn
 
 
@@ -349,6 +363,8 @@ def _drawn(view, now, shown, notice=""):
     if notice:
         elements.append(ui.receipt(literal_text(notice)))
     elements += waiting_part(view, found, shown)
+    if view.get("unsent"):
+        elements.append(note(unsent_words(view["unsent"])))
     if found["stopped"]:
         elements.append(heading("stopped", len(found["stopped"])))
         elements += blocks("stopped", found["stopped"], lambda row: task_card_button(row) + ([button("不管了", tone="text", value={

@@ -206,6 +206,7 @@ class Reconcile:
             return False
         ok, why = False, ""
         try:
+            mark_resent(state, record, owner_ledger.tries_of(owner_ledger.read(state), entry.key))
             ok = bool(triage_flow.show(self.env, record))
             why = "" if ok else "卡没发出去"
             if ok:
@@ -216,6 +217,21 @@ class Reconcile:
         self.runtime.log(f"owner ledger resend key={entry.key[:24]} topic={entry.topic[-8:]} ok={ok}"
                          + (f" why={why[:60]}" if why else ""))
         return ok
+
+
+def mark_resent(state, record, tries) -> None:
+    """The question ``record``'s card is a resend (its ``tries``-th): the record says so before the card is drawn, so the card
+    has its 补发 line (cards/question_cards.py RESENT). Under the record's lock, before any send; never raises."""
+    from covey.app.project.triage import question_path
+    from covey.cards.question_cards import RESENT
+    from covey.core.store import update_question
+
+    if not tries or not record.get("token"):
+        return
+    try:
+        update_question(question_path(state, record["token"]), lambda data: {**data, RESENT: int(tries)})
+    except (OSError, ValueError, KeyError):
+        pass  # The card goes out without the line.
 
 
 WORDS = {"waiting": "等你", "stopped": "停住了", "stuck": "可能卡住", "result": "有结果"}
