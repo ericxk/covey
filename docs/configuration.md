@@ -78,6 +78,7 @@
 | [话题优先](projects.md#话题优先)（开发中） | 想让话题自己闭环、负责人只在几条线互相咬合时才开；先在一个部署上试 | `COVEY_TOPIC_FIRST=1` |
 | [条件回看](usage.md#条件回看)和[周期任务的条件满足时](usage.md#周期任务)（开发中） | 话题等的事、或要“一发生就做”的事能用一条命令判断（训练跑完或挂了、权限生效、文件出现、CI 变色）；检查命令由模型或你写、Bridge 没人看着地按间隔跑，话题的只在用户私聊里的本机话题生效 | `COVEY_REVISIT_CHECKS=1` |
 | [仓库出口检查](#仓库出口检查默认关)（校准中） | 话题会往别的业务仓库写文档和提交；先开着看一段时间的命中日志有没有误报 | `COVEY_REPO_CHECK=1` |
+| [仓库出口检查 · 提交前拦](#仓库出口检查默认关)（校准中） | 提示版跑过一段时间、命中日志里没有误报 | `COVEY_REPO_GUARD=1` |
 
 ### 演示套餐
 
@@ -230,6 +231,7 @@
 | [多参与者协作](architecture.md#多参与者协作开发中默认关)（开发中） | `COVEY_COLLAB=1` | `collab` 后台线程（派发、到期、重启对账）；用户在普通话题里的那一轮多一行规则（`collab_ask`）；`collab/` 记录，咨询通道话题目录 `topics/collab-*`；咨询轮只在声明了 `collab` 的 Harness（Claude Code、Codex）上跑 |
 | [话题优先](projects.md#话题优先)（开发中，先在用户的部署上跑） | `COVEY_TOPIC_FIRST=1` | 不多线程；话题每轮的规则多一段（一轮里用子 Agent、提问按错了的代价分三档）；专项的话题也能到点回来看；管家开专项、负责人的规则和派活改成“几条线互相咬合才开专项”；负责人少被叫醒；没设 `COVEY_PROJECT_TRIAGE` 时分流关 |
 | [仓库出口检查](#仓库出口检查默认关)（校准中） | `COVEY_REPO_CHECK=1` | 不多线程；每轮结果发出前多读这一轮写过的非 Covey 仓库的新增行和新提交说明（每个仓库一次 `git log`）；查到时答案卡底部多一行「仓库检查」、`repo-checks.jsonl` 多几行、话题记录多 `repo_checks`、下一轮提示词末尾多一行 |
+| [仓库出口检查 · 提交前拦](#仓库出口检查默认关)（校准中） | `COVEY_REPO_GUARD=1` | 不多线程；`<数据根>/bin/git` 垫片（每次部署都写，开关关着时只转给真的 git）在非 Covey 仓库里 `git commit` 前多起一次 Python 查这次要提交的内容，查到就不提交 |
 
 ### 代答
 
@@ -420,13 +422,15 @@
 
 ### 仓库出口检查（默认关）
 
-话题写进别的仓库的东西是给那个仓库里的其他人看的。这项检查在每一轮结束、结果发出之前，看这一轮写进非 Covey 仓库的内容里有没有混进 Covey 自己的说法（`core/repo_check.py`）。现在只提示、记日志，用来校准误报；不拦提交，也不改写。
+话题写进别的仓库的东西是给那个仓库里的其他人看的。这项检查看话题写进非 Covey 仓库的内容里有没有混进 Covey 自己的说法，分两层：每一轮结束、结果发出之前查这一轮写了什么，只提示（`COVEY_REPO_CHECK`，`core/repo_check.py`）；`git commit` 之前查这次要提交什么，查到就不提交（`COVEY_REPO_GUARD`，`core/git_guard.py`）。两层用同一套规则（`core/repo_words.py`），都不改写内容。先开提示，看日志没有误报了再开拦截。
 
-- **看哪些**：这一轮改动对比里的仓库（见上一节的「改动对比」），跳过 Covey 自己的仓库（名字是 `covey`、`covey-internal`，或根目录里有 `covey/core/diff.py` 的）。只看这一轮新增的行，和这一轮新建的提交的说明：每个仓库 `git log <快照时的 HEAD>..HEAD`，最新的 50 个，提交时间早于快照的是 rebase 或合并带进来的别人的提交，不算（`core/diff.py` 的 `new_commits`）。代码块（围栏）、引用行（`>`）和 “”「」『』 里的原话不算。
 - **认哪些**：只收很少有别的意思的几类。任何文件和提交说明里：对使用者的旧称呼后面紧跟日期，或“答、定、批准、批复、同意、点头、授权、要求、拍板”；部署授权的凭证号（`凭证 A12`）；`[Bridge 说明`、`[Bridge 唤醒`。文档（`.md`、`.markdown`、`.mdx`、`.rst`、`.txt`、`.adoc` 和 `README` 这类）和提交说明里：记忆里有的短码。文档和提交说明的标题里：话题号（`T123`，小于话题计数才算；提交末尾的 `Covey-Topic:` 行就是写它的地方，不算）。文档里：这台机器上的绝对路径（`/mnt/<x>/…`、`/home/<x>/…`，`/mnt/<x>`、`/home/<x>` 在本机存在才算）。
-- **查到以后**：这一轮的答案卡底部多一行「仓库检查」，写哪个仓库、几处、前 3 处的位置和类型（结果写在任务卡上时接在改动摘要后面；记进这一轮的 `diff.json`，重新投递也带着）；每处一行记进 `<状态目录>/repo-checks.jsonl`（时间、话题、任务、仓库、位置、类型和那一行的前 160 字，超过 4 MiB 换到 `repo-checks.jsonl.1`），`bridge.log` 记一行 `repo check`；同一行放进这个话题下一轮提示词的末尾（话题记录的 `repo_checks`，每轮结束时换成这一轮的结果，没查到就清掉），请它确实写进去了的就改掉，误报不用管。
-- **打开**：`COVEY_REPO_CHECK=1`（[改开关三步](#改开关三步)）。关着时不读这些仓库、不写日志和话题记录，提示词、卡片和原来一样。
-- **已知限制**：这一轮 rebase 进来的别人的文件改动也在改动对比里，会一起被看；飞书回复本身不在这里查，也不替换。
+- **不看哪些**：Covey 自己的仓库（名字是 `covey`、`covey-internal`，worktree 按它主检出的名字算，或根目录里有 `covey/core/diff.py` 的）。引用别人原话的地方：代码块（围栏）、`>` 开头的行、文档里一行中间 ` > ` 之后的部分（`- 日期「问题」 > 原话` 这种逐条摘录），以及 “”「」『』 里的字（套着的也算；没合上的算到行尾）。记录类文件（`.jsonl`、`.ndjson`、`.csv`、`.tsv`、`.log`，原始语料、导出数据），以及仓库在 `.gitattributes` 里标了 `linguist-generated` 或 `linguist-vendored` 的文件（生成的、别处搬来的）：要让检查跳过某个目录，在那个仓库里加一行如 `raw/** linguist-generated`。
+- **一轮结束时的提示**：看这一轮改动对比里的仓库（见上一节的「改动对比」），只算这一轮自己写的：还没提交的新增行，和这一轮在这个检出里提交的（`HEAD` 的 reflog 里快照之后的 `commit`、`rebase (pick)`、`cherry-pick` 这类，`core/diff.py` 的 `own_commits`；新增行用 `git blame` 认出处，`line_commits`）。`pull`、`merge`、`rebase` 到主干时带进来的别人的提交不算，哪怕是刚推上去的。提交说明也一样，只看这一轮自己的提交（最新 50 个，不含合并提交）。同一个仓库、同一个文件（或提交说明）、同一行字，14 天内日志里已经有了的不再报（rebase 会把这一轮之前的提交重放一遍）。reflog 读不出来时退回旧做法：改动对比里的新增行都算，提交只看快照之后提交的。
+- **查到以后**：这一轮的答案卡底部多一行「仓库检查」，写哪个仓库、几处、前 3 处的位置和类型（结果写在任务卡上时接在改动摘要后面；记进这一轮的 `diff.json`，重新投递也带着）；每处一行记进 `<状态目录>/repo-checks.jsonl`（时间、话题、任务、仓库、位置、文件、类型和那一行的前 160 字，超过 4 MiB 换到 `repo-checks.jsonl.1`），`bridge.log` 记一行 `repo check`；同一行放进这个话题下一轮提示词的末尾（话题记录的 `repo_checks`，每轮结束时换成这一轮的结果，没查到就清掉），请它确实写进去了的就改掉，误报不用管。
+- **提交前拦**：`<数据根>/bin/git` 是 Covey 的 git 垫片（`core/home.py` 的 `GIT_SHIM_TEXT`，和搜索垫片一样每次部署写一遍、在每个本机 Harness 进程的 `PATH` 最前面；`bin` 里已有不是 Covey 写的 `git` 不覆盖）。开关关着、不是 Harness 进程（没有 `COVEY_HOME`）、不是 `git commit` 时，它在 sh 里直接转给真的 git。开着时先查这次要提交的新增行（`git diff --cached`；带 `-a` 或路径时是 `git diff HEAD` 的那些）和 `-m`、`-F <文件>` 给的提交说明；合并提交和 `-p` 交互提交只查说明。查到就在标准错误输出列出位置、类型和那一行，写明该怎么改，退出码 1，不提交；查的过程出错一律放行。确实是误报（逐字引用的原话、示例）时，那一条命令前加 `COVEY_REPO_GUARD_SKIP=1` 跳过。
+- **打开**：`COVEY_REPO_CHECK=1`、`COVEY_REPO_GUARD=1`（[改开关三步](#改开关三步)），两个各管各的。都关着时不读这些仓库、不写日志和话题记录，提示词、卡片和原来一样，`git` 照常。
+- **已知限制**：文件里的新增行仍按改动对比找，提交出处靠 `git blame`，被改写过的行（冲突解决、整行替换）算到改写它的那次提交；飞书回复本身不在这里查，也不替换。
 
 ### 多设备（开发中，默认关）
 
@@ -571,6 +575,8 @@ covey device job stop gpu1 job-0123456789                      # 停整个进程
 | `COVEY_REVISIT` | `core/revisits.py`（`enabled`：`app/panels/revisits.py` 的 `revisits` 后台线程、`app/turns/runs.py` 普通话题每轮的规则行、`app/panels/digest.py` 看板的“到点回来看”一组都看它；任务进程里 `app/turns/turn_delivery.py` 据此决定没有变化的那一轮不发） | 开；`0`、`off`、`false`、`no` 关：检查点里的 `revisit` 不读，不写 `revisits/`，和没有这个功能时一样。见[到点回来看](usage.md#到点回来看) | 否 |
 | `COVEY_REVISIT_CHECKS` | `core/revisit_checks.py`（`enabled`：`core/revisits.py` 的 `wanted` 读不读检查点里的 `check`，`app/panels/revisits.py` 的 `checks_allowed`、`watch`、`revisit_rule`，`app/turns/runs.py` 的 `_revisit_note`；`core/schedules.py` 的 `rule_of` 认不认“条件满足时”，`app/panels/schedules.py` 的 `watch`、`view` 的 `limits.check`） | 空：关，检查点里的 `check` 不读，周期任务没有“条件满足时”，和没有这个功能时一样；`1`：开，用户私聊里本机话题的回看可以带一条检查命令，周期任务可以按条件触发。见[条件回看](usage.md#条件回看)、[周期任务](usage.md#周期任务) | 否 |
 | `COVEY_REPO_CHECK` | `core/repo_check.py`（`enabled`：`app/turns/turn_delivery.py` 的 `repo_check` 一轮结束时查不查，`app/turns/answer_cards.py` 的 `notes` 答案卡带不带那一行，`app/turns/repos_turn.py` 的 `tail` 下一轮提示词带不带） | 空：关，和没有这个功能时一样；`1`：开，见[仓库出口检查](#仓库出口检查默认关) | 否 |
+| `COVEY_REPO_GUARD` | `core/home.py`（`GIT_SHIM_TEXT`：`<数据根>/bin/git` 垫片据此决定 `git commit` 前查不查）、`core/git_guard.py`（`main`，`bin/covey_git_guard.py`） | 空：关，垫片直接转给真的 git；`1`：开，非 Covey 仓库里 `git commit` 前查一次，查到 Covey 的内部说法就不提交。见[仓库出口检查](#仓库出口检查默认关) | 否 |
+| `COVEY_REPO_GUARD_SKIP` | `core/home.py`（`GIT_SHIM_TEXT`）、`core/git_guard.py`（`main`） | 空：照常查；设成 `1` 的那一条 `git commit` 不查（拦截开着时给误报用的出口，写在命令前面：`COVEY_REPO_GUARD_SKIP=1 git commit …`），不要设进服务清单 | 否 |
 | `COVEY_SCHEDULES` | `core/schedules.py`（`enabled`：`app/panels/schedules.py` 的 `schedules` 后台线程、`core/butler_tool_specs.py` 的 `listed` 列不列两个工具（`core/butler.py` 的 `mcp_config` 转给工具服务）、`app/web/web_settings.py` 的 `page_ops` 和 `app/web/web_sync.py` 的 `push_schedules`、`app/web/web_ops.py` 的两个操作都看它） | 开；`0`、`off`、`false`、`no` 关：不起线程、不列工具、网页不画入口，`schedules/` 不读不写，和没有这个功能时一样。见[周期任务](usage.md#周期任务) | 否 |
 | `COVEY_TOPIC_FIRST` | `core/topic_first.py`（`enabled`；各处在自己的功能里读它，见[话题优先](projects.md#话题优先)）、`core/butler.py`（`mcp_config` 开着时把它交给管家和负责人的 MCP 服务：`topic_start`、`topic_send` 的 `project` 说明、负责人的 `project_downgrade`，以及分流没设时的默认值） | 空：关，和没有这个功能时一样；`1`：开（话题每轮的规则、专项的话题到点回来看、管家开专项的门槛、负责人的规则和派活、叫醒负责人、分流的默认值） | 否 |
 | `COVEY_COLLAB` | `core/turn_source.py`（`enabled`：`refusal` 据此决定协作轮跑不跑；问它的有 `app/turns/job_dispatch.py` 的 `refuse_source`，`app/turns/worker.py` 开跑前）、`app/collab/collab_flow.py`（线程、规则行、检查点的 `collab_ask`）、`app/collab/collab_checks.py`（预检）；负责人这一侧也问 `turn_source.enabled`：`app/project/project_lead.py`（协作职责规则、状态包的简报和目标检查表和缺口、记忆条目 id、收件箱分组）、`app/project/project_tools.py`（`project_checklist`、`project_goal` 的背景、`project_topic_start` 和 `project_topic_send` 的 `action`、`item`、`project_finish` 的 `checklist_gate`；`project_answer` 的依据不看它，总是核对）、`app/project/project_loop.py`（回执合批、收尾回执的检查表一句）；`core/butler.py`（`mcp_config` 只在负责人的任务里把它交给 MCP 服务）、`core/butler_tool_specs.py`（`lead_tools`：据此列 `project_checklist`、另几个工具多简报的可选参数；`project_answer` 总要 `evidence`） | 关：不派发协作轮、不起线程、不加规则行，负责人的规则、状态包、工具和收尾都和原来一样；`1`：Bridge、任务进程、后端三方都支持时派发（见[多参与者协作](architecture.md#多参与者协作开发中默认关)），负责人对照目标检查表跟进、写项目简报（见[负责人对照目标跟进](projects.md#负责人对照目标跟进)；替用户答题要写依据，开不开都一样） | 否 |
@@ -672,7 +678,7 @@ covey device job stop gpu1 job-0123456789                      # 停整个进程
 | `COVEY_REQUIRED_MOUNT` | `service/manager.py` | 开机守护设置，不要手设 | 否 |
 | `COVEY_RUNNER_PYTHONPATH` | `app/turns/runner.py` | Bridge 交给任务进程，不要手设 | 否 |
 | `COVEY_TASK_DIR` | `app/turns/leftovers.py`、`core/device_link.py`、`core/topic_repos.py`（`covey repo use` 写本任务的 `repos.json`，Codex 的可写根）、`core/device_access.py`（`covey device` 读这一轮的 `device-turn.json`、写 `devices.jsonl`） | 任务进程给本轮命令设置，不要手设 | 否 |
-| `COVEY_STATE` | `core/repomap.py`（`bin/covey_repo.py` 找常用路径和话题记录）、`core/device_access.py`（`covey device` 找设备记录；空时拒绝） | Bridge 给每个本机的 Harness 进程设成状态目录（`core/home.py` 的 `env`），不要手设；空时 `covey repo list` 说常用路径是空的，见[主目录与常用路径](#主目录与常用路径) | 否 |
+| `COVEY_STATE` | `core/repomap.py`（`bin/covey_repo.py` 找常用路径和话题记录）、`core/device_access.py`（`covey device` 找设备记录；空时拒绝）、`core/git_guard.py`（git 垫片的提交前检查读记忆短码表和话题计数；空时不查短码和话题号） | Bridge 给每个本机的 Harness 进程设成状态目录（`core/home.py` 的 `env`），不要手设；空时 `covey repo list` 说常用路径是空的，见[主目录与常用路径](#主目录与常用路径) | 否 |
 | `COVEY_HOME` | `core/repomap.py`（`bin/covey_repo.py`：相对路径从这里算）、`core/home_search.py`（搜索垫片：主目录取 `$COVEY_HOME`） | Bridge 给每个本机的 Harness 进程设成主目录（服务的 `--workdir`），不要手设，见[主目录与常用路径](#主目录与常用路径) | 否 |
 | `COVEY_TOPIC` | `core/repomap.py`（`bin/covey_repo.py`）、`core/device_access.py`（`covey device` 的任务标记） | Bridge 给每个本机的 Harness 进程设成这一轮的话题 id，`covey repo` 据此找本话题的 worktree 目录和用到的仓库，不要手设 | 否 |
 | `CODEX_HOME` | `core/paths.py`（`codex_home`，Codex 的会话目录从它取）、`core/agent_history.py`（首次导入读用户自己的 Codex 会话）、`core/model_settings.py`、`backends/codex/consult.py`（协作咨询轮的私有 home 从它链接）、`core/same_account.py`（读它的 config.toml / settings.json，看自己的登录和哪个模型网关是同一账号） | `~/.codex` | 否 |

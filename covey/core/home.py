@@ -33,6 +33,8 @@ SEED_MARK = ".covey-home"  # In a home Covey made (seed_home); a taken-over dire
 SHIM = "covey"  # <数据根>/bin/covey: ``covey repo …``, ``covey memory …``, ``covey device …`` and ``covey history …`` (ensure_shim).
 SEARCH_SHIMS = ("rg", "find", "fd", "du", "tree", "grep", "ls")  # <数据根>/bin/<name>: the search shims (SEARCH_SHIM_TEXT).
 SHIM_MARK = "Covey 的搜索垫片"  # In every search shim: ensure_shim never overwrites a file without it.
+GIT_SHIM = "git"  # <数据根>/bin/git: 仓库出口检查's commit guard (GIT_SHIM_TEXT, core/git_guard.py).
+GIT_SHIM_MARK = "Covey 的 git 垫片"  # In the git shim: ensure_shim never overwrites a ``git`` without it.
 SLUG_CHARS = 24
 # Each rule of working from the home, word for word, by key and by where it is said: ``agents`` its line in the home's
 # AGENTS.md standard part (RULES), ``turn`` its line in each turn's home block of a topic that uses this machine and
@@ -647,6 +649,47 @@ real "$@"
 """
 
 
+# The git shim: with COVEY_REPO_GUARD on (and COVEY_REPO_GUARD_SKIP not), a Harness process's ``git commit`` asks
+# core/git_guard.py first and is not run when it says no (3); anything else runs the real git at once, in sh alone.
+GIT_SHIM_TEXT = """#!/bin/sh
+# Covey 的 git 垫片（Covey 生成，升级时重写）：Harness 进程的 PATH 里，这个目录在最前。
+# 开了 COVEY_REPO_GUARD 时，git commit 之前查这次要提交的新增行和提交说明，有 Covey 的内部说法就不提交；
+# 别的命令、开关关着、判定出错、解释器起不来，一律原样执行真的 git。
+shimdir=${0%/*}
+git=
+oifs=$IFS
+IFS=:
+for d in $PATH; do
+  [ -n "$d" ] || d=.
+  [ "$d" = "$shimdir" ] && continue
+  [ -f "$d/git" ] && [ -x "$d/git" ] || continue
+  [ "$d/git" -ef "$0" ] && continue
+  git=$d/git
+  break
+done
+IFS=$oifs
+[ -n "$git" ] || { echo "git: command not found" >&2; exit 127; }
+[ -n "$COVEY_HOME" ] || exec "$git" "$@"
+case "${COVEY_REPO_GUARD:-$LARK_BRIDGE_REPO_GUARD}" in ""|0|[Oo][Ff][Ff]|[Ff][Aa][Ll][Ss][Ee]|[Nn][Oo]) exec "$git" "$@" ;; esac
+case "${COVEY_REPO_GUARD_SKIP:-$LARK_BRIDGE_REPO_GUARD_SKIP}" in ""|0|[Oo][Ff][Ff]|[Ff][Aa][Ll][Ss][Ee]|[Nn][Oo]) ;; *) exec "$git" "$@" ;; esac
+sub=
+next=0
+for a; do
+  if [ "$next" = 1 ]; then next=0; continue; fi
+  case "$a" in
+    -C|-c|--git-dir|--work-tree|--namespace|--config-env|--super-prefix) next=1 ;;
+    -*) ;;
+    *) sub=$a; break ;;
+  esac
+done
+[ "$sub" = commit ] || exec "$git" "$@"
+[ -f "{bin}/covey_git_guard.py" ] || exec "$git" "$@"
+"{python}" -I -S -B "{bin}/covey_git_guard.py" --git "$git" -- "$@"
+[ "$?" = 3 ] && exit 1
+exec "$git" "$@"
+"""
+
+
 def bin_dir(root=None) -> Path:
     """``<数据根>/bin``: the ``covey`` command (``ensure_shim``), first on every Harness process's ``PATH``."""
     return Path(root or data_home()) / "bin"
@@ -661,16 +704,22 @@ def search_shim_text(tool_bin=None, python=None) -> str:
     return SEARCH_SHIM_TEXT.replace("{python}", python or _python()).replace("{bin}", str(tool_bin or BIN_DIR))
 
 
+def git_shim_text(tool_bin=None, python=None) -> str:
+    return GIT_SHIM_TEXT.replace("{python}", python or _python()).replace("{bin}", str(tool_bin or BIN_DIR))
+
+
 def _python() -> str:
     import sys
     return sys.executable or "python3"
 
 
 def ensure_shim(root=None, *, tool_bin=None, force=False) -> Path | None:
-    """Write ``<数据根>/bin/covey`` (``SHIM_TEXT``) and the search shims (``SEARCH_SHIMS``, ``SEARCH_SHIM_TEXT``) naming
-    this release's bin/ when one is missing, names a bin/ that is gone, or ``force`` (a deploy points them at the new
-    release). A file in bin/ without ``SHIM_MARK`` that is not ``covey`` is never overwritten. The ``covey`` path; None
-    when it cannot be written (a search shim that cannot be is skipped: the search is then just not guarded)."""
+    """Write ``<数据根>/bin/covey`` (``SHIM_TEXT``), the search shims (``SEARCH_SHIMS``, ``SEARCH_SHIM_TEXT``) and the
+    git shim (``GIT_SHIM``, ``GIT_SHIM_TEXT``: it does nothing but run the real git unless COVEY_REPO_GUARD is on)
+    naming this release's bin/ when one is missing, names a bin/ that is gone, or ``force`` (a deploy points them at the
+    new release). A file in bin/ without ``SHIM_MARK`` (``GIT_SHIM_MARK``) that is not ``covey`` is never overwritten.
+    The ``covey`` path; None when it cannot be written (a shim that cannot be is skipped: that check is then just not
+    made)."""
     tool_bin = Path(tool_bin or BIN_DIR)
     target = bin_dir(root) / SHIM
     try:
@@ -683,6 +732,11 @@ def ensure_shim(root=None, *, tool_bin=None, force=False) -> Path | None:
                         mark=SHIM_MARK)
         except OSError:
             continue
+    try:
+        _write_shim(target.parent / GIT_SHIM, git_shim_text(tool_bin), tool_bin, "covey_git_guard.py", force,
+                    mark=GIT_SHIM_MARK)
+    except OSError:
+        pass
     return target
 
 

@@ -1,84 +1,43 @@
 """仓库出口检查: what a turn wrote into repositories that are not Covey's own, read for Covey's inside words.
 
 COVEY_REPO_CHECK, off unless set (docs/configuration.md 仓库出口检查). Once a turn has ended, what it wrote into the
-repositories it changed that are not Covey's own (``OWN``) is read. Only what the turn added is read: the added lines of its diff (core/diff.py ``DiffRepo``) and the messages of the
-commits it made (core/diff.py ``new_commits``); a fenced code block, a quoted line (``>``) and the words in “…” 「…」 『…』
-are left out, they quote what someone said or wrote.
+repositories it changed that are not Covey's own is read with the patterns of core/repo_words.py (what counts, what
+quotes someone and is left out, which files are not read).
 
-What counts (``KINDS``), only what is hardly ever meant otherwise:
+Only what the turn itself wrote counts. A line its diff adds (core/diff.py ``DiffRepo``) counts when it is not committed
+yet or came from a commit the turn made in that checkout (core/diff.py ``own_commits``: its HEAD reflog since the
+snapshot, ``line_commits``: git blame of the lines found): what a pull, a rebase onto the main branch or a merge brought
+in is others' work, however new to the checkout. The same goes for commit messages (``new_commits`` with ``own``). A
+place already in ``LOG`` within SEEN_DAYS (the same repository, file and words) is not said again: a rebase replays
+the turn's earlier commits as new ones.
 
-- in any file and any commit message: the old word for the bot's user followed by a date or a word of answering or
-  approving (``OWNER``), a deploy grant's id (``GRANT``: 凭证 A12), the head of a Bridge note (``BRIDGE``);
-- in a document (``is_doc``) and a commit message: a memory short code the store has (``MEMORY``);
-- in a document and a commit's subject: a topic's T number (``TOPIC``, below the topics' counter; the ``Covey-Topic:``
-  line of a commit is where it belongs);
-- in a document: an absolute path of this machine (``PATH``: /mnt/<x> or /home/<x> that is here).
-
-Nothing is blocked or rewritten. What was found (``after_turn``) is one line under the turn's answer
-(app/turns/answer_cards.py notes, kept in the turn's diff.json for a redelivery; on a task card after the diff note), a
-row for each place in ``LOG`` and one line in the Bridge log, and at the tail of the topic's next turn (``tail``, from
-topic.json ``KEY``, replaced at the end of each turn with the switch on). A week of these says whether the patterns are
-precise enough to stop a commit with. Standard library and core only; ``after_turn`` raises only what its caller logs."""
+Nothing is blocked or rewritten here (the commit guard is core/git_guard.py, COVEY_REPO_GUARD). What was found
+(``after_turn``) is one line under the turn's answer (app/turns/answer_cards.py notes, kept in the turn's diff.json for
+a redelivery; on a task card after the diff note), a row for each place in ``LOG`` and one line in the Bridge log, and
+at the tail of the topic's next turn (``tail``, from topic.json ``KEY``, replaced at the end of each turn with the
+switch on). Standard library and core only; ``after_turn`` raises only what its caller logs."""
 from __future__ import annotations
 
-import dataclasses
 import json
 import os
-import re
 import time
 from pathlib import Path
 
-from covey.core import memstore
-from covey.core.diff import new_commits
+from covey.core.diff import NO_COMMIT, line_commits, new_commits, own_commits
 from covey.core.jobs import job_key
 from covey.core.logs import append_private_text
 from covey.core.process_env import env_flag
+from covey.core.repo_words import KINDS, Hit, Scan, file_hits, is_own, marked, message_hits
 from covey.core.state import Unreadable, read_object, update_json
 from covey.core.topics import update_repos
 
 SWITCH = "COVEY_REPO_CHECK"
-OWN = frozenset({"covey", "covey-internal"})  # Covey's own repositories (core and extension): their words are its own.
 LOG = "repo-checks.jsonl"  # <state>/repo-checks.jsonl: a row for each place found.
 LOG_MAX_BYTES = 4 * 1024 * 1024  # Past it the log goes to repo-checks.jsonl.1 (one older file).
+SEEN_DAYS = 14  # A place logged this recently is not said again.
 KEY = "repo_checks"  # topic.json: [{detail, job, at}] of the topic's last turn that found something, for its next turn.
 DIFF_KEY = "repo_check"  # diff.json: {line} of the turn, for its answer card.
 SHOWN = 3  # Places named for each repository in the line.
-TEXT_CHARS = 160  # Of a line found, kept in the log.
-DOC_SUFFIXES = (".md", ".markdown", ".mdx", ".rst", ".txt", ".adoc")
-DOC_NAMES = ("README", "CHANGELOG", "NOTES", "TODO", "BACKLOG")
-
-# What the owner and a model read for each kind of words found.
-KINDS = {
-    "owner": "对使用者的旧称呼",
-    "grant": "授权凭证号",
-    "bridge": "Bridge 说明的开头",
-    "memory": "记忆短码",
-    "topic": "话题号",
-    "path": "本机绝对路径",
-}
-
-_OLD = r"(?<![物女男])主人"  # The old word, not in 宠物主人, 女主人, 男主人.
-_DATE = r"\d{4}[-/.年]\d{1,2}|\d{1,2}[-/月]\d{1,2}|\d{1,2}:\d{2}"
-_SAID = r"答|定|批准|批复|同意|点头|授权|要求|拍板"
-OWNER = re.compile(_OLD + r"\s*(?:已经|已|亲自|本人)?\s*(?:" + _DATE + "|" + _SAID + ")")
-GRANT = re.compile(r"凭证\s*[:：]?\s*A\d{1,6}(?![0-9A-Za-z])")
-BRIDGE = re.compile(r"\[Bridge (?:说明|唤醒)")
-_NEAR = r"0-9A-Za-z_/\\\-#=?&@%$+~\"'"  # core/memory_words.py: what makes a code part of a path, an address or a name.
-MEMORY = re.compile(rf"(?<![{_NEAR}.:])([RDN][0-9A-HJKMNP-TV-Z]{{4,6}})(?![{_NEAR}])(?!:\S)(?!\.[0-9A-Za-z])")
-TOPIC = re.compile(r"(?<![0-9A-Za-z_/#.\-])T(\d{3,6})(?![0-9A-Za-z_])(?![·・.\-][0-9A-Za-z])")
-PATH = re.compile(r"(?<![0-9A-Za-z_.~/\-])/(mnt|home)/([^\s/'\"`<>()（）\[\]{}，。；、]+)")
-_QUOTED = re.compile(r"“[^”\n]*”|「[^」\n]*」|『[^』\n]*』")
-_FENCE = re.compile(r"^\s*(`{3,}|~{3,})")
-_TRAILER = re.compile(r"^\s*(?:Covey-Topic|Co-Authored-By|Signed-off-by)\s*:", re.I)
-_HUNK = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@")
-
-
-@dataclasses.dataclass(frozen=True)
-class Hit:
-    repo: str
-    where: str  # "docs/a.md:12", or "提交 1a2b3c4d 标题" / "提交 1a2b3c4d 说明".
-    kinds: tuple
-    text: str
 
 
 def enabled() -> bool:
@@ -86,150 +45,75 @@ def enabled() -> bool:
     return env_flag(SWITCH, False)
 
 
-def is_own(name: str, root=None) -> bool:
-    """Whether the repository is Covey's own: its name (``OWN``), or its root holding Covey's core."""
-    if str(name or "") in OWN:
-        return True
-    try:
-        return root is not None and (Path(root) / "covey" / "core" / "diff.py").is_file()
-    except OSError:
-        return False
-
-
-def is_doc(path: str) -> bool:
-    """Whether ``path`` is a document: its words are read as prose (memory codes, T numbers, this machine's paths)."""
-    name = os.path.basename(str(path or ""))
-    return name.lower().endswith(DOC_SUFFIXES) or name.upper() in DOC_NAMES
-
-
-def added_lines(diff_text: str) -> list[tuple[int, str]]:
-    """(line number in the new file, its text) of each line a unified diff adds."""
-    found, number, inside = [], 0, False
-    for raw in str(diff_text or "").splitlines():
-        head = _HUNK.match(raw)
-        if head:
-            number, inside = int(head.group(1)), True
+def _own_lines(repo, hits, own) -> list[Hit]:
+    """Those of one repository's file ``hits`` the turn wrote: not committed yet, or from one of its ``own`` commits
+    (None: the reflog could not say, then every line its diff adds counts, as before)."""
+    if own is None or not hits:
+        return hits
+    by_path: dict = {}
+    for hit in hits:
+        by_path.setdefault(hit.path, []).append(hit)
+    kept = []
+    for path, found in by_path.items():
+        origins = line_commits(repo.root, path, [hit.line for hit in found])
+        if origins is None:
+            kept += found  # Git cannot tell: say it rather than miss it.
             continue
-        if not inside or raw.startswith("\\"):
-            continue
-        if raw.startswith("+"):
-            found.append((number, raw[1:]))
-            number += 1
-        elif raw.startswith(" ") or raw == "":
-            number += 1
-        elif not raw.startswith("-"):
-            inside = False  # The header of what follows, not a line of this hunk.
-    return found
-
-
-def fenced(lines) -> set:
-    """The 1-based numbers of ``lines`` inside a fenced code block, its fences too."""
-    inside, mark, found = False, "", set()
-    for number, text in enumerate(lines, 1):
-        fence = _FENCE.match(text)
-        if inside:
-            found.add(number)
-            if fence and fence.group(1)[0] == mark[0] and len(fence.group(1)) >= len(mark):
-                inside = False
-        elif fence:
-            inside, mark = True, fence.group(1)
-            found.add(number)
-    return found
-
-
-def _quote_line(text: str) -> bool:
-    return text.lstrip().startswith(">")
-
-
-class _Scan:
-    """The kinds of words one line holds, with what the state says once read: the memory's codes and the topics' counter."""
-
-    def __init__(self, state_dir):
-        self.state_dir = Path(state_dir)
-        self._codes = None
-        self._next = None
-        self._here = {}
-
-    def codes(self) -> dict:
-        if self._codes is None:
-            try:
-                found = memstore.codes(self.state_dir).get("codes")
-            except Exception:  # noqa: BLE001 - an unreadable store names no code
-                found = None
-            self._codes = found if isinstance(found, dict) else {}
-        return self._codes
-
-    def next_number(self) -> int:
-        if self._next is None:
-            value = read_object(self.state_dir / "topics" / "counter.json").get("next")
-            self._next = value if type(value) is int else 0
-        return self._next
-
-    def here(self, top: str, name: str) -> bool:
-        key = f"/{top}/{name}"
-        if key not in self._here:
-            try:
-                self._here[key] = os.path.isdir(key)
-            except OSError:
-                self._here[key] = False
-        return self._here[key]
-
-    def kinds(self, text: str, *, doc: bool = False, message: bool = False, subject: bool = False) -> tuple:
-        text = _QUOTED.sub("", text)
-        found = [kind for kind, pattern in (("owner", OWNER), ("grant", GRANT), ("bridge", BRIDGE)) if pattern.search(text)]
-        prose = doc or message
-        if prose and any(code in self.codes() for code in MEMORY.findall(text)):
-            found.append("memory")
-        if (doc or subject) and any(0 < int(number) < self.next_number() for number in TOPIC.findall(text)):
-            found.append("topic")
-        if doc and any(self.here(top, name) for top, name in PATH.findall(text)):
-            found.append("path")
-        return tuple(found)
-
-
-def _file_hits(scan: _Scan, repo, rel: str, item) -> list[Hit]:
-    if not item.diff_text or item.hidden_reason:
-        return []
-    doc = is_doc(rel)
-    found = []
-    for number, text in added_lines(item.diff_text):
-        kinds = () if doc and _quote_line(text) else scan.kinds(text, doc=doc)
-        if kinds:
-            found.append((number, text, kinds))
-    if found and doc:
-        try:
-            skip = fenced((Path(repo.root) / rel).read_text(encoding="utf-8", errors="replace").splitlines())
-        except OSError:
-            skip = set()
-        found = [row for row in found if row[0] not in skip]
-    return [Hit(repo.name, f"{rel}:{number}", kinds, text.strip()[:TEXT_CHARS]) for number, text, kinds in found]
-
-
-def _message_hits(scan: _Scan, repo, oid: str, message: str) -> list[Hit]:
-    lines = str(message or "").splitlines()
-    skip = fenced(lines)
-    hits = []
-    for index, text in enumerate(lines):
-        if index + 1 in skip or _quote_line(text) or _TRAILER.match(text):
-            continue
-        kinds = scan.kinds(text, message=True, subject=index == 0)
-        if kinds:
-            hits.append(Hit(repo.name, f"提交 {oid[:8]} {'标题' if index == 0 else '说明'}", kinds, text.strip()[:TEXT_CHARS]))
-    return hits
+        kept += [hit for hit in found if origins.get(hit.line) in (NO_COMMIT, None) or origins[hit.line] in own]
+    return kept
 
 
 def check(diff, state_dir) -> list[Hit]:
-    """What ``diff`` (core/diff.py JobDiffResult) found in the repositories it read that are not Covey's own: one Hit for
-    each line found, its kinds together."""
-    scan, hits = _Scan(state_dir), []
+    """What ``diff`` (core/diff.py JobDiffResult) found that the turn wrote into the repositories it read that are not
+    Covey's own: one Hit for each line found, its kinds together."""
+    scan, hits = Scan(state_dir), []
     for repo in getattr(diff, "repos", None) or ():
         if is_own(repo.name, repo.root):
             continue
+        found = []
         for rel, item in repo.files:
-            hits += _file_hits(scan, repo, rel, item)
-        for oid, message in new_commits(repo):
-            hits += _message_hits(scan, repo, oid, message)
+            if item.diff_text and not item.hidden_reason:
+                found += file_hits(scan, repo.name, rel, item.diff_text, content=_reader(repo.root, rel))
+        if found:
+            generated = marked(repo.root, sorted({hit.path for hit in found}))
+            found = [hit for hit in found if hit.path not in generated]
+        own = own_commits(repo)
+        hits += _own_lines(repo, found, own)
+        for oid, message in new_commits(repo, own=own):
+            hits += message_hits(scan, repo.name, f"提交 {oid[:8]}", message)
     return hits
+
+
+def _reader(root, rel):
+    return lambda: (Path(root) / rel).read_text(encoding="utf-8", errors="replace").splitlines()
+
+
+def _key(hit) -> tuple:
+    return (hit.repo, hit.path or "提交", hit.text)
+
+
+def unseen(state_dir, hits, *, now: float) -> list[Hit]:
+    """``hits`` without the places ``LOG`` (and its older file) has from the last SEEN_DAYS: the same repository, file
+    (or commit message) and words."""
+    if not hits:
+        return hits
+    seen, since = set(), now - SEEN_DAYS * 86400
+    for path in (Path(state_dir) / f"{LOG}.1", Path(state_dir) / LOG):
+        try:
+            text = path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        for row in text.splitlines():
+            try:
+                item = json.loads(row)
+            except ValueError:
+                continue
+            if not isinstance(item, dict) or float(item.get("at") or 0) < since:
+                continue
+            where = str(item.get("where") or "")
+            path_of = str(item.get("path") or (where.rsplit(":", 1)[0] if ":" in where else "提交"))
+            seen.add((str(item.get("repo") or ""), path_of, str(item.get("text") or "")))
+    return [hit for hit in hits if _key(hit) not in seen]
 
 
 def detail(hits) -> str:
@@ -270,7 +154,8 @@ def _record(state_dir, hits, *, topic: str, job: str, now: float) -> None:
     except OSError:
         pass
     rows = "".join(json.dumps({"at": round(now, 3), "topic": topic, "job": job, "repo": hit.repo, "where": hit.where,
-                               "kinds": list(hit.kinds), "text": hit.text}, ensure_ascii=False) + "\n" for hit in hits)
+                               "path": hit.path or "提交", "kinds": list(hit.kinds), "text": hit.text},
+                              ensure_ascii=False) + "\n" for hit in hits)
     append_private_text(path, rows)
 
 
@@ -303,7 +188,7 @@ def after_turn(state_dir, job, diff, topic: str, *, log=None, now: float | None 
     topic's next turn is given the line (topic.json ``KEY``, emptied when nothing was found). The line; '' when nothing
     was found."""
     now = time.time() if now is None else now
-    hits = check(diff, state_dir) if diff is not None else []
+    hits = unseen(state_dir, check(diff, state_dir), now=now) if diff is not None else []
     key = job_key(str(getattr(job, "message_id", "") or ""), getattr(job, "job_id", ""))
     text = line(hits)
     if hits:

@@ -222,6 +222,7 @@ ENTRIES = {
     "covey_feishu_web.py": "covey.feishu.web_client",
     "covey_workspace_reader.py": "covey.backends.codex.workspace_reader",
     "covey_tool_guard.py": "covey.backends.claude.tool_guard",
+    "covey_git_guard.py": "covey.core.git_guard",
 }
 
 

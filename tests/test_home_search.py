@@ -293,7 +293,12 @@ class SearchShimTests(unittest.TestCase):
         self.assertTrue(done.stdout.startswith(f'REAL {name}'), done.stdout)
 
     def test_the_shims_are_written_for_the_search_commands_and_are_valid_sh(self):
-        self.assertEqual(sorted(path.name for path in self.bin.iterdir()), sorted(['covey', *covey_home.SEARCH_SHIMS]))
+        self.assertEqual(sorted(path.name for path in self.bin.iterdir()),
+                         sorted(['covey', covey_home.GIT_SHIM, *covey_home.SEARCH_SHIMS]))
+        git = self.bin / covey_home.GIT_SHIM  # The git shim (tests/test_repo_check.py runs it).
+        self.assertTrue(git.stat().st_mode & 0o100)
+        self.assertEqual(subprocess.run(['/bin/sh', '-n', str(git)], capture_output=True).returncode, 0)
+        self.assertIn(f'"{SHIM_BIN}/covey_git_guard.py"', git.read_text())
         for name in covey_home.SEARCH_SHIMS:
             shim = self.bin / name
             self.assertTrue(shim.stat().st_mode & 0o100, name)

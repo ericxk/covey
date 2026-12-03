@@ -542,15 +542,66 @@ def _made_in_turn(state_dir: Path, job: Any, covered: set) -> list[JobDiffSnapsh
 
 
 COMMITS_MAX = 50  # Of the commits after a repository's starting one, the newest ones read for their messages.
+REFLOG_MAX = 200  # Of a checkout's HEAD reflog, the newest entries read for the commits the turn made.
+# How a reflog entry of HEAD begins when the commit it points at was made in that checkout (by hand or replayed from one
+# made there: a rebase's pick, a cherry-pick), not taken from elsewhere (a pull, a merge, a checkout, a reset).
+MADE_HERE = ("commit:", "commit (amend):", "commit (initial):", "rebase (pick):", "rebase (reword):", "rebase (edit):",
+             "rebase (squash):", "rebase (fixup):", "rebase -i (pick):", "rebase -i (reword):", "rebase -i (squash):",
+             "rebase -i (fixup):", "cherry-pick:", "revert:")
+_REFLOG_AT = re.compile(r"@\{(\d+)\}$")
+NO_COMMIT = "0" * 40  # git blame's commit of a line not committed yet.
 
 
-def new_commits(repo: DiffRepo, *, limit: int = COMMITS_MAX) -> list[tuple[str, str]]:
+def own_commits(repo: DiffRepo) -> set[str] | None:
+    """The commits the turn made in ``repo``'s checkout: its HEAD reflog's entries since the snapshot (``since``) that
+    say a commit was made there (``MADE_HERE``), never one a pull, a merge or a checkout brought from another
+    branch, however recent. None when the reflog cannot be read, or says nothing though HEAD moved."""
+    proc = _run_git(repo.root, ["reflog", "show", f"-{REFLOG_MAX}", "--date=unix", "--format=%H%x1f%gd%x1f%gs", "HEAD"])
+    if proc.returncode != 0:
+        return None
+    found, read = set(), False
+    for row in proc.stdout.splitlines():
+        fields = row.split("\x1f", 2)
+        at = _REFLOG_AT.search(fields[1]) if len(fields) == 3 else None
+        if at is None or not COMMIT_ID.fullmatch(fields[0]):
+            continue
+        if repo.since and int(at.group(1)) < int(repo.since):
+            break  # Newest first: the rest is older than the turn.
+        read = True
+        if fields[2].startswith(MADE_HERE):
+            found.add(fields[0])
+    if not read and repo.base_oid and _git_head(repo.root) != repo.base_oid:
+        return None
+    return found
+
+
+def line_commits(root: Path, rel_path: str, numbers) -> dict[int, str] | None:
+    """The commit each of the lines ``numbers`` of the file ``rel_path`` as it is now came from (``git blame``;
+    NO_COMMIT for one not committed yet). None when git cannot tell."""
+    numbers = sorted({int(number) for number in numbers if int(number) > 0})
+    if not numbers:
+        return {}
+    ranges = [arg for number in numbers for arg in ("-L", f"{number},{number}")]
+    proc = _run_git(Path(root), ["blame", "--porcelain", *ranges, "--", rel_path])
+    if proc.returncode != 0:
+        return None
+    found = {}
+    for row in proc.stdout.splitlines():
+        head = re.match(r"^([0-9a-f]{40}) \d+ (\d+)(?: \d+)?$", row)
+        if head:
+            found[int(head.group(2))] = head.group(1)
+    return found
+
+
+def new_commits(repo: DiffRepo, *, limit: int = COMMITS_MAX, own=None) -> list[tuple[str, str]]:
     """(commit id, message) of each commit the turn made in ``repo``: after its starting commit (``git log
-    <base>..HEAD``), newest first, at most ``limit``; one committed before the snapshot was taken (``since``) came in
-    with a rebase or a merge of others' work and is left out. [] without a starting commit, or when git fails."""
+    <base>..HEAD``), newest first, at most ``limit``, not a merge; with ``own`` (``own_commits``) only those, else
+    those committed since the snapshot was taken (``since``: one older came in with a rebase or a merge of others'
+    work). [] without a starting commit, or when git fails."""
     if not repo.base_oid or not COMMIT_ID.fullmatch(repo.base_oid):
         return []
-    proc = _run_git(repo.root, ["log", f"-{int(limit)}", "--format=%H%x1f%ct%x1f%B%x1e", f"{repo.base_oid}..HEAD"])
+    proc = _run_git(repo.root, ["log", f"-{int(limit)}", "--no-merges", "--format=%H%x1f%ct%x1f%B%x1e",
+                                f"{repo.base_oid}..HEAD"])
     if proc.returncode != 0:
         return []
     found = []
@@ -562,7 +613,10 @@ def new_commits(repo: DiffRepo, *, limit: int = COMMITS_MAX) -> list[tuple[str, 
             committed = int(fields[1])
         except ValueError:
             continue
-        if repo.since and committed < int(repo.since):
+        if own is not None:
+            if fields[0] not in own:
+                continue
+        elif repo.since and committed < int(repo.since):
             continue
         found.append((fields[0], fields[2].strip()))
     return found
