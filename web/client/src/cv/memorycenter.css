@@ -5,7 +5,7 @@
 .cv .mc .sp{flex:1}
 /* 嵌在设置页右边（「记忆」「工作空间」都在设置左侧目录里）：宽度、边距跟设置页的内容区，不另留页边 */
 .cv .mc.mc-embed{max-width:none;margin:0;padding:0 0 32px}
-.cv .mc .mono{font-family:var(--mono);font-size:11.5px;color:var(--t2)}
+.cv .mc .mono{font-family:var(--mono);font-size:12px;color:var(--t2)}
 
 /* 搜索结果分两组时的小标题 */
 .cv .mc-rh{padding:10px 2px 2px;color:var(--t2);font-weight:500}
@@ -22,19 +22,19 @@
 .cv .mc-btn:disabled{opacity:.5;cursor:not-allowed}
 .cv .mc-btn.pri{background:var(--a1);border-color:var(--a1);color:#fff}
 .cv .mc-btn.ghost{background:none}
-.cv .mc-n{display:inline-grid;place-items:center;min-width:18px;height:18px;padding:0 5px;border-radius:9px;background:var(--s3);color:var(--t1);font:500 11px/1 var(--mono);font-style:normal;white-space:nowrap;flex-shrink:0}
+.cv .mc-n{display:inline-grid;place-items:center;min-width:18px;height:18px;padding:0 4px;border-radius:9px;background:var(--s3);color:var(--t1);font:500 11px/1 var(--mono);font-style:normal;white-space:nowrap;flex-shrink:0}
 .cv .mc-n.wait{background:color-mix(in srgb,var(--wait) 20%,transparent);color:var(--wait)}
 .cv .mc-ic{display:grid;place-items:center;width:28px;height:28px;flex:none;border:0;border-radius:7px;background:none;color:var(--t2);cursor:pointer}
 .cv .mc-ic svg{width:15px;height:15px}
 .cv .mc-ic:hover{background:var(--hover);color:var(--t1)}
-.cv .mc-link{display:inline-flex;align-items:center;gap:2px;border:0;background:none;padding:4px 2px;color:var(--t2);font-size:12.5px;cursor:pointer;white-space:nowrap}
+.cv .mc-link{display:inline-flex;align-items:center;gap:2px;border:0;background:none;padding:4px 2px;color:var(--t2);font-size:12px;cursor:pointer;white-space:nowrap}
 .cv .mc-link:hover:not(:disabled){color:var(--t1)}
 .cv .mc-link:disabled{opacity:.45;cursor:not-allowed}
 .cv .mc-link svg{width:13px;height:13px;transition:transform .15s}
 .cv .mc-link svg.rot{transform:rotate(90deg)}
 .cv :is(.mc-btn,.mc-link,.mc-ic,.mc-act,.mc-main,.mc-gh):focus-visible{outline:2px solid var(--a1);outline-offset:1px}
 
-.cv .mc-focus,.cv .mc-notice{display:flex;align-items:center;gap:8px;padding:6px 10px;border-radius:8px;background:var(--s2);font-size:12.5px;color:var(--t1)}
+.cv .mc-focus,.cv .mc-notice{display:flex;align-items:center;gap:8px;padding:6px 10px;border-radius:8px;background:var(--s2);font-size:12px;color:var(--t1)}
 .cv .mc-notice svg{width:14px;height:14px;color:var(--ok, var(--a1))}
 .cv .mc-notice span:first-of-type,.cv .mc-focus span{flex:1;min-width:0}
 /* 一条：点一行就地展开，操作在展开的正文下面 */
@@ -54,7 +54,7 @@
 .cv .mc-meta.wrap{white-space:normal;overflow-wrap:anywhere}
 .cv .mc-off{flex-shrink:0;white-space:nowrap;font-size:11px;line-height:18px;padding:0 6px;border-radius:5px;background:var(--s3);color:var(--t2)}
 .cv .mc-acts{display:flex;align-items:center;flex-wrap:wrap;gap:4px;padding-top:4px;flex-shrink:0}
-.cv .mc-act{height:32px;padding:0 10px;border:1px solid var(--line2);border-radius:7px;background:none;color:var(--t1);font-size:12.5px;cursor:pointer;white-space:nowrap}
+.cv .mc-act{height:32px;padding:0 10px;border:1px solid var(--line2);border-radius:7px;background:none;color:var(--t1);font-size:12px;cursor:pointer;white-space:nowrap}
 .cv .mc-act:hover:not(:disabled){background:var(--hover)}
 .cv .mc-act:disabled{opacity:.5;cursor:not-allowed}
 .cv .mc-act.danger{color:var(--fail)}
@@ -63,7 +63,7 @@
 .cv .mc-body a,.cv .mc-rv a{color:var(--t1);text-decoration:underline;text-underline-offset:2px}
 .cv .mc-text{margin:0 0 6px;font-size:14px;line-height:22px;color:var(--t1);white-space:pre-wrap;overflow-wrap:anywhere}
 .cv .mc-sub{margin:0;font-size:12px;line-height:18px;color:var(--t2);overflow-wrap:anywhere}
-.cv .mc-empty{margin:0;padding:18px 4px;font-size:13px;color:var(--t2)}
+.cv .mc-empty{margin:0;padding:16px 4px;font-size:13px;color:var(--t2)}
 .cv .mc-rc{padding:0 4px 8px;font-size:12px;color:var(--t2)}
 .cv .mc-rc.bad{color:var(--fail)}
 .cv .mc-move{padding:0 4px 8px}
@@ -77,7 +77,7 @@
 .cv .mc-gh svg.rot{transform:rotate(90deg)}
 .cv .mc-gt{flex:1 1 0;min-width:0;font-size:14px;line-height:20px;font-weight:600;overflow-wrap:anywhere}
 .cv .mc-over{flex:none;font-size:12px;color:var(--t2)}
-.cv .mc-head{padding:6px 2px 2px;color:var(--t2);font-size:12.5px;line-height:18px}
+.cv .mc-head{padding:6px 2px 2px;color:var(--t2);font-size:12px;line-height:18px}
 .cv .mc-sec{padding-top:2px}
 .cv .mc-sec>.mc-list{padding-left:6px}
 .cv .mc-foot{display:flex;align-items:center;gap:12px;padding:10px 2px 0;border-top:1px solid var(--line)}
@@ -89,7 +89,7 @@
 /* 编辑框 */
 .cv .mc-ed{display:flex;flex-direction:column;gap:8px;padding:10px;margin:4px 0 8px;border:1px solid var(--line2);border-radius:10px;background:var(--s1)}
 .cv .mc-field{position:relative;display:flex;align-items:center;gap:6px;min-width:0}
-.cv .mc-field input,.cv .mc-field textarea{flex:1;min-width:0;padding:7px 10px;border:1px solid var(--line2);border-radius:8px;background:var(--bg);color:var(--t1);font:inherit;font-size:13.5px;line-height:1.6;outline:0}
+.cv .mc-field input,.cv .mc-field textarea{flex:1;min-width:0;padding:8px 10px;border:1px solid var(--line2);border-radius:8px;background:var(--bg);color:var(--t1);font:inherit;font-size:14px;line-height:1.6;outline:0}
 .cv .mc-field textarea{resize:vertical;min-height:72px}
 .cv .mc-field.area{align-items:flex-end}
 .cv .mc-field :is(input,textarea):focus{border-color:color-mix(in srgb,var(--a1) 60%,transparent)}
@@ -101,14 +101,14 @@
 /* 待审核 */
 .cv .mc-rv{display:flex;flex-direction:column;gap:4px;padding:12px 4px;border-top:1px solid var(--line)}
 .cv .mc-rv:first-child{border-top:0}
-.cv .mc-quote{display:block;max-width:100%;padding:0;border:0;background:none;text-align:left;font-size:12.5px;line-height:18px;color:var(--t2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;cursor:pointer}
+.cv .mc-quote{display:block;max-width:100%;padding:0;border:0;background:none;text-align:left;font-size:12px;line-height:18px;color:var(--t2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;cursor:pointer}
 .cv .mc-quote.open{white-space:normal;overflow-wrap:anywhere}
 .cv .mc-rv-acts{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding-top:4px}
 .cv .mc-pair{display:grid;grid-template-columns:1fr 1fr;gap:8px;padding:4px 0}
 .cv .mc-pair>div{display:flex;flex-direction:column;gap:2px;padding:8px 10px;border:1px solid var(--line);border-radius:8px;min-width:0}
-.cv .mc-pair b{font-size:13.5px;font-weight:500;color:var(--t1);overflow-wrap:anywhere}
-.cv .mc-pair p{margin:0;font-size:12.5px;line-height:18px;color:var(--t2);overflow-wrap:anywhere}
-.cv .mc-tidy{list-style:none;margin:0;padding:0 0 0 2px;display:flex;flex-direction:column;gap:2px;font-size:12.5px;color:var(--t1)}
+.cv .mc-pair b{font-size:14px;font-weight:500;color:var(--t1);overflow-wrap:anywhere}
+.cv .mc-pair p{margin:0;font-size:12px;line-height:18px;color:var(--t2);overflow-wrap:anywhere}
+.cv .mc-tidy{list-style:none;margin:0;padding:0 0 0 2px;display:flex;flex-direction:column;gap:2px;font-size:12px;color:var(--t1)}
 .cv .mc-tidy .mono{margin-right:6px}
 /* 搜索结果里折起的“上次你答过”、整理记忆给常用路径的建议（T994） */
 .cv .mc-more{align-self:flex-start;margin:4px 2px 0}
@@ -122,7 +122,7 @@
 .cv .ml-head span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .cv .ml-head svg{width:13px;height:13px;flex:none}
 .cv .ml-head:hover{color:var(--t1)}
-.cv .ml-row{display:flex;align-items:baseline;gap:6px;min-width:0;padding:3px 0;font-size:13px;line-height:20px;color:var(--t1);text-decoration:none}
+.cv .ml-row{display:flex;align-items:baseline;gap:6px;min-width:0;padding:4px 0;font-size:13px;line-height:20px;color:var(--t1);text-decoration:none}
 .cv .ml-row:hover .ml-t{text-decoration:underline}
 .cv .ml-t{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 
@@ -141,7 +141,7 @@
 .cv .mc-rtag.note{background:var(--s3);color:var(--t2)}
 
 /* B3：设置里画布下面的「专项记忆」索引：一个专项一行（头像、名字、条数、最近改动 · 打开 ›），没有记忆的变淡 */
-.cv .mc-pidx{margin-top:14px;border-top:1px solid var(--line);padding-top:6px}
+.cv .mc-pidx{margin-top:12px;border-top:1px solid var(--line);padding-top:6px}
 .cv .mc-pidx-h{display:flex;align-items:center;gap:8px;width:100%;min-height:40px;padding:4px 2px;border:0;background:none;color:var(--t1);font:inherit;text-align:left;cursor:pointer}
 .cv .mc-pidx-h>svg{width:14px;height:14px;color:var(--t2);flex:none;transform:rotate(-90deg);transition:transform .15s}
 .cv .mc-pidx-h>svg.open{transform:none}
@@ -154,7 +154,7 @@
 .cv .mc-pidx-row:hover{background:var(--hover)}
 .cv .mc-pidx-row:focus-visible{outline:2px solid var(--a1);outline-offset:-2px}
 .cv .mc-pidx-av{flex:none;display:inline-flex}
-.cv .mc-pidx-name{font-size:13.5px;font-weight:500;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:0 1 auto}
+.cv .mc-pidx-name{font-size:14px;font-weight:500;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:0 1 auto}
 .cv .mc-pidx-n{font-size:12px;color:var(--t2);white-space:nowrap;flex-shrink:0}
 .cv .mc-pidx-at{margin-left:auto;display:inline-flex;align-items:center;gap:2px;font-size:12px;color:var(--t2);white-space:nowrap;flex-shrink:0}
 .cv .mc-pidx-at svg{width:13px;height:13px}
@@ -170,29 +170,29 @@
 .cv .pm-drow{position:relative;padding:0 8px 0 24px;border-radius:8px}
 .cv .pm-drow+.pm-drow::before{content:'';position:absolute;left:24px;right:8px;top:0;height:1px;background:var(--line)}
 .cv .pm-drow.hit{background:color-mix(in srgb,var(--a1) 9%,transparent)}
-.cv .pm-dt{display:flex;align-items:baseline;gap:8px;width:100%;min-height:32px;padding:5px 0;border:0;background:none;color:var(--t1);font:inherit;font-size:14px;line-height:22px;text-align:left;cursor:pointer;overflow-wrap:anywhere}
+.cv .pm-dt{display:flex;align-items:baseline;gap:8px;width:100%;min-height:32px;padding:4px 0;border:0;background:none;color:var(--t1);font:inherit;font-size:14px;line-height:22px;text-align:left;cursor:pointer;overflow-wrap:anywhere}
 .cv .pm-dt:focus-visible{outline:2px solid var(--a1);outline-offset:1px}
 .cv .pm-dt .mc-off{margin-left:auto}
 .cv .pm-dsub{margin:0;padding:0 0 8px;font-size:12px;line-height:18px;color:var(--t2);overflow-wrap:anywhere}
 .cv .pm-dsub a{color:var(--t1);text-decoration:underline;text-underline-offset:2px}
 
 @media (max-width:640px){
-  .cv .mc.pm{padding:8px 14px 48px}
+  .cv .mc.pm{padding:8px 12px 48px}
   .cv .mc-pidx-row{flex-wrap:wrap;gap:4px 10px;min-height:48px}
-  .cv .mc-pidx-n{order:3;flex-basis:100%;padding-left:30px}
+  .cv .mc-pidx-n{order:3;flex-basis:100%;padding-left:28px}
   /* 专项名长时只截它自己，时间和「打开」留在同一行（B3 线上手机端名字一长时间就被挤到下一行） */
   .cv .mc-pidx-name{flex:1 1 0}
   .cv .mc-pidx-r{display:none}
-  .cv .pm-drow{padding-left:14px}
+  .cv .pm-drow{padding-left:12px}
   .cv .pm-drow+.pm-drow::before{left:14px}
   .cv .pm-dt{min-height:40px}
   .cv .mc{padding:0 12px 40px;gap:8px}
   .cv .mc.mc-embed{padding:0 0 32px}
   .cv .mc-top{gap:6px}
-  .cv .mc-sel{flex:1 1 40%;max-width:none;height:40px;padding-right:30px}
+  .cv .mc-sel{flex:1 1 40%;max-width:none;height:40px;padding-right:28px}
   .cv .mc-search{flex:1 1 50%;height:40px}
   .cv .mc-search input{height:100%;min-height:40px}
-  .cv .mc-btn{height:40px;justify-content:center;padding:0 12px;font-size:12.5px;gap:4px}
+  .cv .mc-btn{height:40px;justify-content:center;padding:0 12px;font-size:12px;gap:4px}
   .cv .mc-act,.cv .mc-ic{min-height:40px;min-width:40px}
   .cv .mc-link{min-height:40px;min-width:40px;display:inline-flex;align-items:center;justify-content:center}
   .cv .ml-head,.cv .ml-row{min-height:40px;align-items:center}

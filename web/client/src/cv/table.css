@@ -4,7 +4,7 @@
 .mdt{position:relative;margin:4px 0 10px;max-width:100%}
 .mdt-scroll{overflow-x:auto;overflow-y:hidden;overscroll-behavior-x:contain;border:1px solid var(--line);border-radius:10px;scrollbar-width:thin}
 .mdt table,.mdt-body table{display:table;width:max-content;min-width:100%;max-width:none;margin:0;border:0;border-collapse:separate;border-spacing:0;font-size:13px;line-height:1.55}
-.mdt :is(th,td),.mdt-body :is(th,td){border:0;border-bottom:1px solid var(--line);padding:5px 10px;vertical-align:top;text-align:left}
+.mdt :is(th,td),.mdt-body :is(th,td){border:0;border-bottom:1px solid var(--line);padding:4px 10px;vertical-align:top;text-align:left}
 .mdt :is(th,td)+:is(th,td),.mdt-body :is(th,td)+:is(th,td){border-left:1px solid var(--line)}
 .mdt tbody tr:last-child td,.mdt-body tbody tr:last-child td{border-bottom:0}
 /* 表头和短单元格不折行（“有问题”不再被拆成竖排）；长文字列到 28em 才折行 */

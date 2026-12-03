@@ -8,9 +8,9 @@
 .cv .pj-mi{display:flex;flex-direction:column;align-items:flex-start;gap:2px;width:100%;padding:8px 10px;border-radius:8px;text-align:left;color:var(--t1);background:transparent;border:0;cursor:pointer}
 .cv .pj-mi:hover:not(:disabled),.cv .pj-mi:focus-visible{background:var(--hover)}
 .cv .pj-mi:disabled{opacity:.5;cursor:default}
-.cv .pj-mi b{display:inline-flex;align-items:center;gap:5px;font-size:13px;font-weight:600}
+.cv .pj-mi b{display:inline-flex;align-items:center;gap:4px;font-size:13px;font-weight:600}
 .cv .pj-mi b svg{width:13px;height:13px}
-.cv .pj-mi span{font-size:11.5px;line-height:1.5;color:var(--t3)}
+.cv .pj-mi span{font-size:12px;line-height:1.5;color:var(--t3)}
 .cv .pj-mi.stop b{color:var(--fail)}
 .cv .pj-pop .pj-confirm{padding:8px 10px;gap:8px}
 .cv .pj-pop .pj-cq{flex-basis:100%;line-height:1.5}
@@ -19,9 +19,9 @@
 .cv .mtop .pj-mbtn{width:36px;height:36px}
 
 /* 简报里复盘 · 时间轴的标题行：复盘摘要（口径同 briefOne.ts retroOf） */
-.cv .rpt-sum{display:flex;align-items:center;gap:6px 16px;flex-wrap:wrap;flex:none;font-size:13px;color:var(--t2);background:var(--s1);border:1px solid var(--line);border-radius:12px;padding:8px 14px}
+.cv .rpt-sum{display:flex;align-items:center;gap:6px 16px;flex-wrap:wrap;flex:none;font-size:13px;color:var(--t2);background:var(--s1);border:1px solid var(--line);border-radius:12px;padding:8px 12px}
 .cv .rpt-sum b{color:var(--t1);font-size:14px}
 .cv .rpt-sum .rpt-sum-t{color:var(--t1);font-weight:600}
 @media (max-width:767px){
-  .cv .rpt-sum{gap:4px 12px;padding:8px 12px;font-size:12.5px}
+  .cv .rpt-sum{gap:4px 12px;padding:8px 12px;font-size:12px}
 }

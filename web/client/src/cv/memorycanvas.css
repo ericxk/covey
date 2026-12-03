@@ -13,15 +13,15 @@
 .cv .mcv-sec:first-child .mcv-gh{border-top:0;padding-top:4px}
 .cv .mcv-gt{flex:0 1 auto;min-width:0;font-size:14px;line-height:20px;font-weight:600;overflow-wrap:anywhere}
 .cv .mcv-gn{flex-shrink:0;white-space:nowrap;font-size:12px;color:var(--t2)}
-.cv .mcv-chev{flex:none;width:6px;height:6px;margin:0 3px 2px 2px;border-right:1.5px solid var(--t2);border-bottom:1.5px solid var(--t2);transform:rotate(-45deg);transition:transform .15s}
-.cv .mcv-chev.open{transform:rotate(45deg);margin-bottom:5px}
+.cv .mcv-chev{flex:none;width:6px;height:6px;margin:0 4px 2px 2px;border-right:1.5px solid var(--t2);border-bottom:1.5px solid var(--t2);transform:rotate(-45deg);transition:transform .15s}
+.cv .mcv-chev.open{transform:rotate(45deg);margin-bottom:4px}
 .cv .mcv-sec.gclosed:not(.first){display:none}
 .cv .mcv-sec.gclosed :is(.mcv-shead,.mcv-items,.mcv-foot,.mcv-shelfbox){display:none}
 
 /* 节：全局 · 每一轮都带 · 5 条 … */
-.cv .mcv-sh{display:flex;align-items:baseline;gap:4px 8px;flex-wrap:wrap;width:100%;min-height:30px;padding:8px 2px 2px;border:0;background:none;color:var(--t2);font:inherit;font-size:12.5px;line-height:18px;text-align:left;cursor:pointer;box-sizing:border-box}
+.cv .mcv-sh{display:flex;align-items:baseline;gap:4px 8px;flex-wrap:wrap;width:100%;min-height:30px;padding:8px 2px 2px;border:0;background:none;color:var(--t2);font:inherit;font-size:12px;line-height:18px;text-align:left;cursor:pointer;box-sizing:border-box}
 .cv .mcv-sh .mcv-chev{align-self:center;margin-bottom:0;width:5px;height:5px}
-.cv .mcv-sh .mcv-chev.open{margin-bottom:3px}
+.cv .mcv-sh .mcv-chev.open{margin-bottom:4px}
 .cv .mcv-sh:hover .mcv-st{color:var(--t1)}
 .cv .mcv-st{font-weight:500;white-space:nowrap;flex-shrink:0}
 .cv .mcv-hint{font-size:12px;color:var(--t2);min-width:0;overflow-wrap:anywhere}
@@ -29,7 +29,7 @@
 .cv .mcv-items{display:flex;flex-direction:column}
 
 /* 一条 */
-.cv .mcv-item{position:relative;display:flex;flex-direction:column;padding:5px 8px 5px 24px;border-radius:8px;transition:background .15s}
+.cv .mcv-item{position:relative;display:flex;flex-direction:column;padding:4px 8px 4px 24px;border-radius:8px;transition:background .15s}
 .cv .mcv-item+.mcv-item::before{content:'';position:absolute;left:24px;right:8px;top:0;height:1px;background:var(--line);pointer-events:none}
 /* 光标在的那一条（编辑器聚焦时）：淡底，下面一行操作 */
 .cv .ProseMirror-focused .mcv-item.cur{background:color-mix(in srgb,var(--a1) 6%,transparent)}
@@ -86,12 +86,12 @@
 
 /* 每节末尾一行「＋ 记一条」 */
 .cv .mcv-foot{display:flex;padding:0 0 2px}
-.cv .mcv-add{border:0;background:none;padding:3px 8px 3px 24px;min-height:26px;color:var(--t2);font:inherit;font-size:12.5px;cursor:pointer;white-space:nowrap;border-radius:6px;opacity:.75}
+.cv .mcv-add{border:0;background:none;padding:4px 8px 4px 24px;min-height:26px;color:var(--t2);font:inherit;font-size:12px;cursor:pointer;white-space:nowrap;border-radius:6px;opacity:.75}
 .cv .mcv-add:hover{opacity:1;color:var(--t1)}
 
 /* 每组最后：已收起 N 条（放回） */
 .cv .mcv-shelfbox:empty{display:none}
-.cv .mcv-shelf summary{list-style:none;cursor:pointer;padding:4px 2px 4px 24px;color:var(--t2);font-size:12.5px;white-space:nowrap}
+.cv .mcv-shelf summary{list-style:none;cursor:pointer;padding:4px 2px 4px 24px;color:var(--t2);font-size:12px;white-space:nowrap}
 .cv .mcv-shelf summary::-webkit-details-marker{display:none}
 .cv .mcv-shelf summary::before{content:'›';display:inline-block;margin-right:6px;transition:transform .15s}
 .cv .mcv-shelf[open] summary::before{transform:rotate(90deg)}
@@ -119,7 +119,7 @@
 .cv .mc-save-t{min-width:0;overflow-wrap:anywhere}
 
 @media (max-width:640px){
-  .cv .mcv-item{padding:6px 6px 6px 14px}
+  .cv .mcv-item{padding:6px 6px 6px 12px}
   .cv .mcv-item+.mcv-item::before{left:14px;right:6px}
   .cv .mcv-grip,.cv .mcv-hov{display:none}
   .cv .ProseMirror-focused .mcv-item.cur .mcv-hov{display:flex}
@@ -128,12 +128,12 @@
   .cv .mcv-meta{gap:6px 8px;padding-top:6px}
   .cv .mcv-mini{height:40px;min-width:40px;padding:0 12px;font-size:13px}
   .cv .mcv-gh,.cv .mcv-sh{min-height:40px}
-  .cv .mcv-add{min-height:40px;padding-left:14px}
-  .cv .mcv-shelf summary{padding:10px 2px 10px 14px}
-  .cv .mcv-shelf li{padding-left:14px}
+  .cv .mcv-add{min-height:40px;padding-left:12px}
+  .cv .mcv-shelf summary{padding:10px 2px 10px 12px}
+  .cv .mcv-shelf li{padding-left:12px}
   .cv .mcv-menu{left:8px!important;right:8px;top:auto!important;bottom:8px;width:auto;max-height:60vh}
   .cv .mcv-menu button{min-height:44px}
-  .cv .mc-save{font-size:12.5px}
+  .cv .mc-save{font-size:12px}
   .cv .mc-save .mc-link{min-height:32px;padding:0 6px}
 }
 @media (prefers-reduced-motion:reduce){

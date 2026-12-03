@@ -8,22 +8,22 @@
 .mdans .prose>:first-child{margin-top:0}
 .mdans .prose>:last-child{margin-bottom:0}
 /* 标题比正文大，上空大、下空小，跟着它的那段 */
-.mdans h1,.mdans h2{font-size:17.5px;font-weight:600;line-height:1.45;margin:22px 0 8px}
-.mdans h3{font-size:15px;font-weight:600;line-height:1.5;margin:14px 0 6px}
+.mdans h1,.mdans h2{font-size:18px;font-weight:600;line-height:1.45;margin:20px 0 8px}
+.mdans h3{font-size:15px;font-weight:600;line-height:1.5;margin:12px 0 6px}
 .mdans h4,.mdans h5,.mdans h6{font-size:14px;font-weight:600;line-height:1.55;margin:12px 0 4px}
 .mdans ul,.mdans ol{margin:2px 0 10px;padding-left:20px}
-.mdans li{margin:3px 0;line-height:1.65}
+.mdans li{margin:4px 0;line-height:1.65}
 .mdans li>p{margin:0}
 .mdans li>ul,.mdans li>ol{margin:4px 0}
-.mdans code{font-size:12.5px}
-.mdans pre{font-size:12.5px;line-height:1.55;margin:4px 0 10px;padding:8px 10px}
+.mdans code{font-size:12px}
+.mdans pre{font-size:12px;line-height:1.55;margin:4px 0 10px;padding:8px 10px}
 /* 表格见 table.css（横向滚动框、放大弹层） */
 .mdans blockquote{margin:4px 0 10px}
 
 /* 话题页的一轮：轮次行 → 回答表格（灰，左边一条线）→ 正文（不套框）→ 过程行 */
 .a-blk{background:transparent;border:0;border-left:2px solid var(--line2);border-radius:0;padding:2px 0 2px 12px}
 .a-blk .a-qa{font-size:13px}
-.a-blk .a-qa td{padding:5px 8px;line-height:1.55}
+.a-blk .a-qa td{padding:4px 8px;line-height:1.55}
 .a-blk .a-qa td.q{color:var(--t3)}
 .a-blk .a-qa td.a{color:var(--t2)}
 
@@ -47,10 +47,10 @@
 /* ---------- 你说的话（T621）：靠右、品牌色底，和 Covey 的回答一眼分开 ---------- */
 /* 大厅的气泡和话题页展开一轮里的“你说”用同一种底色、边线和字号（T623） */
 .cv{--said-bg:color-mix(in srgb,var(--a1) 10%,var(--s1));--said-line:color-mix(in srgb,var(--a1) 30%,transparent)}
-.cv .feed .um{width:fit-content;max-width:min(86%,640px);min-width:min(200px,86%);margin:40px 0 12px auto;padding:7px 12px;
+.cv .feed .um{width:fit-content;max-width:min(86%,640px);min-width:min(200px,86%);margin:40px 0 12px auto;padding:8px 12px;
   background:var(--said-bg);border:1px solid var(--said-line);
   border-radius:12px 12px 4px 12px;box-shadow:none;color:var(--t1);font-size:14px}
-.cv .feed .um .tm{align-self:flex-end;font-size:11.5px;line-height:1.6}
+.cv .feed .um .tm{align-self:flex-end;font-size:12px;line-height:1.6}
 .cv .feed .um .a-who{color:var(--accent-t)}
 /* 话题页展开一轮里“你说”的那段：左边一道品牌色，底色、边线、字号和大厅的气泡一样 */
 @media (max-width:767px){.cv .feed .um{max-width:92%;min-width:0}}
@@ -72,7 +72,7 @@
 
 /* ---------- T623 21:44：分界线、问答之间、回答底栏 ---------- */
 /* Markdown 分界线：排版插件默认上下各 3em，太空；收成一条发丝线、上下 14px */
-.cv .mdans hr{margin:14px 0;border:0;border-top:1px solid var(--line)}
+.cv .mdans hr{margin:12px 0;border:0;border-top:1px solid var(--line)}
 /* 你说的话开始新的一问：和上面那条回答隔开 40px（T645：28px 还是密）；连着说的几句之间不隔这么远 */
 .cv .feed .um + .um{margin-top:6px}
 /* 一条回答：离上面你那句 12px；后面再跟一条回答、一行结论或问题时隔 24px（外边距会合并，取两边大的那个） */
@@ -82,10 +82,10 @@
 .cv .afoot{display:flex;flex-direction:column;align-items:flex-start;gap:2px;margin:8px 0 0;font-size:12px;line-height:20px;color:var(--t3)}
 .cv .afoot-row{display:flex;align-items:flex-start;gap:0 8px;min-width:0;max-width:100%}
 .cv .afoot-row>b{flex:none;font-weight:500;color:var(--t2)}
-.cv .afoot-bits{display:inline-flex;flex-wrap:wrap;align-items:center;gap:0 21px;min-width:0;overflow:hidden}
+.cv .afoot-bits{display:inline-flex;flex-wrap:wrap;align-items:center;gap:0 20px;min-width:0;overflow:hidden}
 /* 每项前一道细竖线，画在前面的空里；折到下一行的那项，竖线落在框外被裁掉，行首不会多出一道 */
 .cv .afoot-bits>span{position:relative}
-.cv .afoot-bits>span::before{content:"";position:absolute;left:-11px;top:50%;width:1px;height:11px;margin-top:-5px;background:var(--line2)}
+.cv .afoot-bits>span::before{content:"";position:absolute;left:-11px;top:50%;width:1px;height:11px;margin-top:-4px;background:var(--line2)}
 .cv .afoot-copy{flex:none;display:inline-flex;align-items:center;gap:4px;height:20px;padding:0 6px;margin-left:-8px;border:0;border-radius:6px;background:none;color:var(--t3);cursor:pointer;font-size:12px}
 .cv .afoot-copy:focus-visible{outline:2px solid var(--accent-t);outline-offset:-2px}
 .cv .afoot-row>.afoot-copy:first-child{margin-left:-6px}
@@ -101,7 +101,7 @@
 .cv .afiles-h .afiles-ic{width:12px;height:12px;color:var(--t3);flex:none}
 .cv .afiles-t{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .cv .afiles-bad{flex:none;color:var(--st-stopped)}
-.cv .afiles-list{list-style:none;margin:6px 0 0 5px;padding:0 0 0 14px;border-left:2px solid var(--line2);display:flex;flex-direction:column;gap:2px;font-size:13px;line-height:20px}
+.cv .afiles-list{list-style:none;margin:6px 0 0 4px;padding:0 0 0 12px;border-left:2px solid var(--line2);display:flex;flex-direction:column;gap:2px;font-size:13px;line-height:20px}
 .cv .afiles-list li{display:flex;align-items:center;gap:8px;min-height:26px;min-width:0}
 .cv .afiles-fi{width:14px;height:14px;flex:none;color:var(--accent-t)}
 .cv .afiles-list a{display:inline-flex;align-items:center;gap:4px;min-width:0;color:var(--t1);text-decoration:none}
@@ -112,7 +112,7 @@
 .cv .afiles-sz{flex:none;font-size:12px;color:var(--t3)}
 .cv .afiles-err{min-width:0;font-size:12px;color:var(--st-stopped);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 /* 在跑的一轮折成一行（T753，chatTurn.tsx livefold）：转圈、N 步、本轮用时、现在在做哪一步，点开是瀑布图 */
-.cv .fold.livefold{display:flex;width:100%;height:auto;min-height:36px;padding:7px 12px;gap:10px;border-radius:12px;background:var(--s2);box-shadow:none;color:var(--t2);font-size:13px;text-align:left}
+.cv .fold.livefold{display:flex;width:100%;height:auto;min-height:36px;padding:8px 12px;gap:10px;border-radius:12px;background:var(--s2);box-shadow:none;color:var(--t2);font-size:13px;text-align:left}
 .cv .fold.livefold:hover{background:var(--s3)}
 .cv .livefold b{font-weight:600;color:var(--t1);flex:none}
 .cv .livefold .lf-t{font:12px var(--mono);color:var(--t3);flex:none}

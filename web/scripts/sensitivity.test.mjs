@@ -576,3 +576,24 @@ test('网页工作台 B1–B3（T1253，用户 12-04 定）：窄电脑外壳、
   for (const rule of ['.cv.cv,.cv.cv.light{--glow:0}', '.cv.cv .send{box-shadow:none}', '.cv.cv .qc{box-shadow:none}', '.cv.cv .composer::before{display:none}', '.cv.cv .nb-act{border-left:1px solid var(--line)}']) assert.ok(plain.includes(rule), rule);
   assert.match(read('cv/v2.css'), /background-clip:text/u, '看板结论数字的渐变照旧（ui.md 2.3）');
 });
+
+test('网页工作台 B4（T1253，用户 12-04 定）：字号收到刻度、间距 4 的倍数（2/6/10 是半档，1px 是对齐微调）', async () => {
+  const { readdirSync } = await import('node:fs');
+  const files = [...readdirSync(join(SRC, 'cv')).filter((f) => f.endsWith('.css') && f !== 'look.gen.css').map((f) => `cv/${f}`),
+    ...readdirSync(join(SRC, 'selfhost')).filter((f) => f.endsWith('.css')).map((f) => `selfhost/${f}`)];
+  const sizes = new Set([11, 12, 13, 14, 15, 16, 18, 20, 28, 44, 48, 72]);
+  for (const f of files) {
+    const css = read(f);
+    for (const m of css.matchAll(/font-size:\s*(\d+(?:\.\d+)?)px|font:\s*\d{3}\s+(\d+(?:\.\d+)?)px/gu)) {
+      const px = Number(m[1] ?? m[2]);
+      assert.ok(sizes.has(px), `${f}：字号 ${px}px 不在刻度里`);
+    }
+    for (const m of css.matchAll(/(?<![\w-])(?:padding|margin|gap|row-gap|column-gap)(?:-[a-z-]+)?\s*:\s*([^;{}]+)/gu)) {
+      const val = m[1].replace(/(?:calc|var|min|max|clamp)\([^()]*(?:\([^()]*\)[^()]*)*\)/gu, '');
+      for (const n of val.matchAll(/(?<![\w.])-?(\d+(?:\.\d+)?)px\b/gu)) {
+        const px = Number(n[1]);
+        assert.ok(px !== Math.trunc(px) || [0, 1, 2, 6, 10].includes(px) || px % 4 === 0, `${f}：间距 ${px}px（${m[0].slice(0, 60)}）`);
+      }
+    }
+  }
+});

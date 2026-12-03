@@ -7,12 +7,12 @@
   .a-nav.on { font-weight:600; }
   .a-nav .ic { width:20px; height:20px; }
   .a-avatar { flex:none; display:block; object-fit:cover; border-radius:50%; }
-  .a-avatar-empty { color:var(--t3); padding:3px; }
+  .a-avatar-empty { color:var(--t3); padding:4px; }
   .a-project-avatar { position:relative; display:inline-flex; flex:none; }
   .a-project-avatar i { position:absolute; right:-1px; bottom:-1px; width:6px; height:6px; border-radius:50%; background:var(--c); box-shadow:0 0 0 2px var(--side); }
   .a-badge { font-size:11px; font-weight:400; }
 
-  .sec { padding:20px 8px 7px; font-size:11px; font-weight:500; letter-spacing:.06em; color:var(--t3); }
+  .sec { padding:20px 8px 8px; font-size:11px; font-weight:500; letter-spacing:.06em; color:var(--t3); }
   .sec > span:first-child { font-size:11px; }
   .sec > span:last-child:not(:first-child), .a-secn { font:11px/18px var(--mono); letter-spacing:0; color:var(--t3); }
   .a-secn { margin-left:6px; }
@@ -21,7 +21,7 @@
   .a-gname { display:flex; align-items:center; gap:8px; padding-top:0; font-size:14px; font-weight:600; line-height:22px; color:var(--t1); }
   .a-gtitle { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   .a-cnt { margin-top:0; align-self:center; }
-  .a-grpb { margin-left:35px; padding-bottom:6px; }
+  .a-grpb { margin-left:36px; padding-bottom:6px; }
   .a-old > .a-grph .a-gname { font-size:12px; font-weight:500; color:var(--t3); }
   .a-archive { margin-top:10px; padding-top:4px; border-top:1px solid var(--line); }
   .a-archive-toggle { display:flex; align-items:center; gap:6px; width:100%; padding:8px; border:0; border-radius:6px; background:none; color:var(--t3); font:500 11px/18px var(--font); cursor:pointer; text-align:left; }
@@ -39,7 +39,7 @@
   /* 话题头像（T645）：行首自己颜色上的 T 号，18px 高，行高还是 28px；同一侧栏里一样宽（--tw 是最长号码的字数，Shell.tsx 算），
      标题对成一条线；状态点在右下角（同专项头像），灰色的状态不画；空闲、已停止的话题头像淡一些 */
   .a-tlogo { position:relative; flex:none; display:inline-flex; }
-  .a-tlogo .a-tbadge { height:18px; min-width:calc(var(--tw, 4) * 1ch + 9px); padding:0 4px; border-radius:5px; font-size:10.5px; }
+  .a-tlogo .a-tbadge { height:18px; min-width:calc(var(--tw, 4) * 1ch + 9px); padding:0 4px; border-radius:5px; font-size:11px; }
   /* 侧栏一列几十个 T 号（T753）：实心彩块排成一竖条，抢过了标题和右下角的状态点。这里改成同一颜色的浅底彩字，
      颜色还认得出是哪个话题，分量降下来；选中的那个仍是实心底白字 */
   .a-tlogo .a-tbadge:not(.none) { background:color-mix(in srgb, var(--tc) 28%, transparent); color:color-mix(in srgb, var(--tc) 48%, #fff); font-weight:600; }
@@ -48,7 +48,7 @@
   .a-tp.dim .a-tbadge { opacity:.55; }
   .a-tspace { visibility:hidden; }
   .a-more { display:flex; align-items:center; gap:8px; padding-left:8px; }
-  &.mini .a-tlogo .a-tbadge { min-width:0; padding:0 3px; font-size:9.5px; }
+  &.mini .a-tlogo .a-tbadge { min-width:0; padding:0 4px; font-size:11px; }
   .sidelink { font-size:12px; font-weight:500; }
 
   /* 状态分组（T753，StatusGroups.tsx）：要你处理 / 在做两组在专项上面；每行两行字，右边等了多久或第几步 */
@@ -56,18 +56,18 @@
   .ss-h { text-decoration:none; }
   .ss-h > b { font:600 11px/18px var(--mono); color:var(--t3); letter-spacing:0; }
   .ss-h.act > b { min-width:18px; padding:0 6px; border-radius:99px; background:var(--a1); color:#fff; text-align:center; }
-  .ss-row { display:grid; grid-template-columns:auto minmax(0,1fr) auto; column-gap:8px; row-gap:1px; align-items:center; padding:5px 8px; border-radius:7px; color:var(--t1); text-decoration:none; }
+  .ss-row { display:grid; grid-template-columns:auto minmax(0,1fr) auto; column-gap:8px; row-gap:1px; align-items:center; padding:4px 8px; border-radius:7px; color:var(--t1); text-decoration:none; }
   .ss-row:hover { background:var(--hover); }
   .ss-row.on { background:var(--sel); }
   .ss-row.on .a-tlogo .a-tbadge:not(.none) { background:var(--tc); color:#fff; font-weight:600; }
   .ss-row > .a-tlogo, .ss-row > .ss-av { grid-row:1 / 3; align-self:center; }
-  .ss-av { display:inline-flex; align-items:center; justify-content:center; font-size:10.5px; font-weight:600; width:calc(var(--tw, 4) * 1ch + 9px); }  /* 和 T 号块同字号同宽，圆头像在列内水平+垂直居中 */
+  .ss-av { display:inline-flex; align-items:center; justify-content:center; font-size:11px; font-weight:600; width:calc(var(--tw, 4) * 1ch + 9px); }  /* 和 T 号块同字号同宽，圆头像在列内水平+垂直居中 */
   .ss-pic { position:relative; display:inline-flex; align-items:center; justify-content:center; flex:none; }
   .ss-pic .dot { position:absolute; right:-2px; bottom:-2px; width:7px; height:7px; margin:0; box-shadow:0 0 0 2px var(--side); }
   .ss-t { min-width:0; font-size:13px; font-weight:500; line-height:20px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
   .ss-m { font:11px/20px var(--mono); color:var(--t3); white-space:nowrap; }
-  .ss-s { grid-column:2 / 4; min-width:0; font-size:11.5px; line-height:16px; color:var(--t3); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
-  .ss-more { display:block; padding:2px 8px 4px calc(var(--tw, 4) * 1ch + 25px); font-size:11.5px; color:var(--t3); text-decoration:none; }
+  .ss-s { grid-column:2 / 4; min-width:0; font-size:12px; line-height:16px; color:var(--t3); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .ss-more { display:block; padding:2px 8px 4px calc(var(--tw, 4) * 1ch + 25px); font-size:12px; color:var(--t3); text-decoration:none; }
   a.ss-more:hover { color:var(--t1); }
   /* 在做多出来的（T768）：点开列全、再点收起；后面灰字是折起来的 T 号，放不下截掉 */
   button.ss-more { display:flex; align-items:center; gap:6px; width:100%; min-width:0; margin:0; border:0; background:none; font-family:inherit; text-align:left; cursor:pointer; }
@@ -92,7 +92,7 @@
   .a-tpw .a-pinb:hover { color:var(--t1); }
   .a-tpw .a-pinb:focus-visible { outline:2px solid var(--a1); outline-offset:1px; }
   /* 钉住的：图钉常驻、强调色、实心，标题给它让出位置 */
-  .a-tpw.pinned .a-tp { padding-right:30px; }
+  .a-tpw.pinned .a-tp { padding-right:28px; }
   .a-tpw.pinned .a-pinb { opacity:1; pointer-events:auto; background:transparent; color:var(--a1); }
   .a-tpw.pinned:hover .a-pinb, .a-tpw.pinned:focus-within .a-pinb { background:var(--hover); color:var(--a1); }
   .a-pinb .pin-on { fill:currentColor; }

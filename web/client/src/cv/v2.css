@@ -42,7 +42,7 @@ b,strong{font-weight:600}
 .a-cnt.wait{background:none;color:var(--st-waiting)}
 
 /* ---------- 看板结论带：唯一有底色和大字的一块；“炫”只在带子里面（顶沿高光、右侧淡出的细网格） ---------- */
-.nb-band{border:0;border-radius:16px;padding:26px 32px 22px;margin-bottom:16px;background:var(--band-bg);box-shadow:var(--band-edge);position:relative;overflow:hidden}
+.nb-band{border:0;border-radius:16px;padding:24px 32px 20px;margin-bottom:16px;background:var(--band-bg);box-shadow:var(--band-edge);position:relative;overflow:hidden}
 .nb-band::after{content:"";position:absolute;inset:0;pointer-events:none;
   background-image:linear-gradient(var(--band-grid) 1px,transparent 1px),linear-gradient(90deg,var(--band-grid) 1px,transparent 1px);background-size:32px 32px;
   /* 右侧的细网格：以前整块套 mask-image 往左淡出（大横幅离屏遮罩，点进看板那一帧很贵）；现在网格只铺右半边，起头一段由面板色压淡，不用遮罩 */
@@ -62,11 +62,11 @@ b,strong{font-weight:600}
 .nb-counts em i{width:6px;height:6px;border-radius:50%;background:var(--c)}
 .nb-counts .zero b,.nb-counts .zero em{color:var(--t4)}
 .nb-counts .zero em i{opacity:.35}
-.nb-band .nb-seg{margin-top:18px}
-.nb-band .nb-segbar{height:3px;gap:3px;background:transparent}
+.nb-band .nb-seg{margin-top:16px}
+.nb-band .nb-segbar{height:3px;gap:4px;background:transparent}
 .nb-band .nb-segbar i{position:relative;overflow:hidden;border-radius:2px}
 /* 在做的那段色条不再挂无限扫光（T1081 二期：常驻动画让桌面、手机看板静置时每秒约 60 次样式重算）：色条本身就说明在做 */
-.nb-todo{background:rgba(0,0,0,.18);margin-top:14px}
+.nb-todo{background:rgba(0,0,0,.18);margin-top:12px}
 &.light .nb-todo{background:rgba(255,255,255,.6)}
 
 /* 整理专项的标签退成灰（一行、收起、知道了的样式在 tidy.css） */
@@ -80,7 +80,7 @@ b,strong{font-weight:600}
 /* 在做、有结果：一张表，不是一摞卡 */
 .nb-sh{font-size:14px;font-weight:600;margin:8px 0 6px}
 .nb-rows{gap:0;margin-bottom:28px;border-top:1px solid var(--line)}
-.nb-trow{display:grid;grid-template-columns:6px 44px minmax(0,1fr) auto auto 36px;align-items:center;column-gap:14px;min-height:60px;padding:8px 12px;border-bottom:1px solid var(--line);cursor:pointer;transition:background .15s}
+.nb-trow{display:grid;grid-template-columns:6px 44px minmax(0,1fr) auto auto 36px;align-items:center;column-gap:12px;min-height:60px;padding:8px 12px;border-bottom:1px solid var(--line);cursor:pointer;transition:background .15s}
 .nb-trow:hover{background:var(--hover)}
 .nb-trow .nb-tno{font-size:12px;color:var(--t4)}
 .nb-tt{min-width:0}
@@ -92,7 +92,7 @@ b,strong{font-weight:600}
 .nb-row{border:0;border-bottom:1px solid var(--line);border-radius:0;background:transparent;padding:12px}
 .nb-row:hover{background:var(--hover)}
 .nb-rowt{font-weight:500}
-.nb-steps{display:inline-flex;gap:3px}
+.nb-steps{display:inline-flex;gap:4px}
 .nb-steps i{width:14px;height:4px;border-radius:2px;background:var(--line2)}
 .nb-steps i.on{background:var(--step-done)}
 .nb-steps i.cur{background:var(--c)}
@@ -109,7 +109,7 @@ b,strong{font-weight:600}
 .ov2{border:0;background:none;padding:0;box-shadow:none}
 .ov2-goal{margin:0 0 8px;font-size:12px;color:var(--t3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .ov2-goal span{color:var(--t4);margin-right:8px}
-.ov2-band{position:relative;overflow:hidden;border-radius:14px;padding:14px 22px 12px;background:var(--band-bg);box-shadow:var(--band-edge)}
+.ov2-band{position:relative;overflow:hidden;border-radius:14px;padding:12px 20px 12px;background:var(--band-bg);box-shadow:var(--band-edge)}
 .ov2-band::after{content:"";position:absolute;inset:0;pointer-events:none;
   background-image:linear-gradient(var(--band-grid) 1px,transparent 1px),linear-gradient(90deg,var(--band-grid) 1px,transparent 1px);background-size:32px 32px;
   left:52%;background-image:linear-gradient(90deg,var(--lk-panel) 0,transparent 120px),linear-gradient(var(--band-grid) 1px,transparent 1px),linear-gradient(90deg,var(--band-grid) 1px,transparent 1px);background-size:100% 100%,32px 32px,32px 32px;opacity:.85}
@@ -120,7 +120,7 @@ b,strong{font-weight:600}
 .ov2-rest{margin:0;max-width:680px;font-size:13px;line-height:22px;color:var(--t2);display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
 .ov2-act{margin-top:10px;display:flex;flex-wrap:wrap;align-items:center;gap:8px}
 .ov2-act .a-wb{display:flex;gap:8px;flex-wrap:wrap}
-.ov2-now{display:flex;align-items:baseline;gap:8px;margin-top:10px;padding-top:9px;border-top:1px solid rgba(124,131,255,.14);font-size:13px;color:var(--t2);min-width:0}
+.ov2-now{display:flex;align-items:baseline;gap:8px;margin-top:10px;padding-top:8px;border-top:1px solid rgba(124,131,255,.14);font-size:13px;color:var(--t2);min-width:0}
 .ov2-now .dot{align-self:center;flex:none}
 .ov2-nowl{color:var(--t3);flex:none}
 .ov2-nowt{min-width:0}
@@ -143,8 +143,8 @@ b,strong{font-weight:600}
 }
 
 @media (max-width:767px){
-  .cv .nb-band{padding:18px 18px 16px}
-  .cv .nb-main{flex-direction:column;align-items:stretch;gap:14px}
+  .cv .nb-band{padding:16px 16px 16px}
+  .cv .nb-main{flex-direction:column;align-items:stretch;gap:12px}
   .cv .nb-n{font-size:48px;line-height:52px}
   .cv .nb-w{font-size:20px;line-height:28px}
   .cv .nb-counts{justify-content:space-between;gap:8px}
@@ -159,5 +159,5 @@ b,strong{font-weight:600}
 .cv .a-rproj{border:0;background:transparent;padding:4px 0;box-shadow:none}
 .cv .a-rproj b{font-weight:500}
 .cv .ov2-now{align-items:flex-start}
-.cv .ov2-now .dot{align-self:auto;margin-top:7px}
-.cv .ov2-now .dot.tone-running{width:11px;height:11px;margin-top:5px}
+.cv .ov2-now .dot{align-self:auto;margin-top:8px}
+.cv .ov2-now .dot.tone-running{width:11px;height:11px;margin-top:4px}

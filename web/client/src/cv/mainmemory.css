@@ -1,6 +1,6 @@
 /* 设置页「记忆」（v37，MainMemory.tsx）。颜色只用 token，深浅色一套；正文 14/24 好扫读，界面字 13、注释 12（docs/ui.md 2.3）。
    橙色只给“等你定的”：待你确认的候选、放不下要你决定的那一组（docs/ui.md 2.2）。 */
-.cv .mm2{display:flex;flex-direction:column;gap:14px;padding-bottom:40px}
+.cv .mm2{display:flex;flex-direction:column;gap:12px;padding-bottom:40px}
 .cv .mm2-top{position:sticky;top:0;z-index:5;display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:10px 0;background:var(--bg)}
 .cv .mm2-search{display:flex;align-items:center;gap:8px;flex:1 1 260px;min-width:0;height:34px;padding:0 10px;border:1px solid var(--line2);border-radius:9px;background:var(--s1)}
 .cv .mm2-search:focus-within{border-color:color-mix(in srgb,var(--a1) 60%,transparent);box-shadow:0 0 0 3px color-mix(in srgb,var(--a1) 14%,transparent)}
@@ -10,11 +10,11 @@
 .cv .mm2-x:hover{background:var(--hover);color:var(--t1)}
 .cv .mm2-x svg{width:13px;height:13px}
 .cv .mm2-chips{display:flex;gap:6px;flex-wrap:wrap}
-.cv .mm2-chips button{display:inline-flex;align-items:center;gap:5px;height:28px;padding:0 10px;border:1px solid var(--line2);border-radius:14px;background:none;color:var(--t2);font-size:12.5px;cursor:pointer;white-space:nowrap}
+.cv .mm2-chips button{display:inline-flex;align-items:center;gap:4px;height:28px;padding:0 10px;border:1px solid var(--line2);border-radius:14px;background:none;color:var(--t2);font-size:12px;cursor:pointer;white-space:nowrap}
 .cv .mm2-chips button em{font-style:normal;font-size:11px;color:var(--t3);font-variant-numeric:tabular-nums}
 .cv .mm2-chips button:hover{color:var(--t1);border-color:var(--t3)}
 .cv .mm2-chips button.on{background:color-mix(in srgb,var(--a1) 16%,transparent);border-color:color-mix(in srgb,var(--a1) 45%,transparent);color:var(--t1);font-weight:500}
-.cv .mm2-intro{margin:0;color:var(--t3);font-size:12.5px;line-height:1.7}
+.cv .mm2-intro{margin:0;color:var(--t3);font-size:12px;line-height:1.7}
 .cv .mm2-intro b{color:var(--t2);font-weight:500}
 
 /* 按钮 */
@@ -49,9 +49,9 @@
 .cv .room-near .mm2-bar i{background:var(--t2)}
 .cv :is(.room-full,.room-over) .mm2-bar i{background:var(--wait)}
 .cv .mm2-rn{font:12px var(--mono);color:var(--t3);white-space:nowrap}
-.cv .mm2-roomline{margin:0;padding:8px 16px;font-size:12.5px;line-height:1.6;color:var(--t2);background:var(--s2);border-bottom:1px solid var(--line)}
+.cv .mm2-roomline{margin:0;padding:8px 16px;font-size:12px;line-height:1.6;color:var(--t2);background:var(--s2);border-bottom:1px solid var(--line)}
 .cv .mm2-roomline.full,.cv .mm2-roomline.over{color:var(--wait)}
-.cv .mm2-empty{margin:0;padding:14px 16px;font-size:12.5px;color:var(--t3)}
+.cv .mm2-empty{margin:0;padding:12px 16px;font-size:12px;color:var(--t3)}
 .cv .mm2-dot{display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--wait)}
 
 /* 一条 */
@@ -63,7 +63,7 @@
 .cv .mm2-row.out .mm2-text{color:var(--t3)}
 .cv .mm2-main{flex:1;min-width:0}
 .cv .mm2-tags{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:4px}
-.cv .mm2-tag{display:inline-flex;align-items:center;gap:3px;height:19px;padding:0 7px;border-radius:5px;background:var(--s3);color:var(--t2);font-size:11.5px;white-space:nowrap;flex-shrink:0}
+.cv .mm2-tag{display:inline-flex;align-items:center;gap:4px;height:19px;padding:0 8px;border-radius:5px;background:var(--s3);color:var(--t2);font-size:12px;white-space:nowrap;flex-shrink:0}
 .cv .mm2-tag svg{width:11px;height:11px}
 .cv .mm2-tag.pin{background:color-mix(in srgb,var(--a1) 16%,transparent);color:var(--t1);font-weight:500}
 .cv .mm2-tag.knowledge{background:none;box-shadow:inset 0 0 0 1px var(--line2)}
@@ -71,9 +71,9 @@
 .cv .mm2-tag.out{background:none;color:var(--wait);box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--wait) 45%,transparent)}
 .cv .mm2-text{margin:0;font-size:14px;line-height:1.7;color:var(--t1);overflow-wrap:anywhere;white-space:pre-wrap}
 .cv .mm2-text mark,.cv .mm2-why mark{background:color-mix(in srgb,var(--a1) 28%,transparent);color:inherit;border-radius:3px;padding:0 1px}
-.cv .mm2-why{margin:2px 0 0;font-size:12.5px;line-height:1.6;color:var(--t2)}
-.cv .mm2-quote{margin:3px 0 0;font-size:12.5px;line-height:1.6;color:var(--t2);overflow-wrap:anywhere}
-.cv .mm2-notice{display:flex;align-items:center;gap:8px;padding:9px 12px;border-radius:10px;border:1px solid color-mix(in srgb,var(--done) 35%,transparent);background:color-mix(in srgb,var(--done) 9%,var(--s1));color:var(--t1);font-size:13px;line-height:1.5}
+.cv .mm2-why{margin:2px 0 0;font-size:12px;line-height:1.6;color:var(--t2)}
+.cv .mm2-quote{margin:4px 0 0;font-size:12px;line-height:1.6;color:var(--t2);overflow-wrap:anywhere}
+.cv .mm2-notice{display:flex;align-items:center;gap:8px;padding:8px 12px;border-radius:10px;border:1px solid color-mix(in srgb,var(--done) 35%,transparent);background:color-mix(in srgb,var(--done) 9%,var(--s1));color:var(--t1);font-size:13px;line-height:1.5}
 .cv .mm2-notice svg{width:15px;height:15px;flex:none;color:var(--done)}
 .cv .mm2-notice span{flex:1;min-width:0;overflow-wrap:anywhere}
 .cv .mm2-meta{display:flex;flex-wrap:wrap;gap:0 10px;margin-top:4px;font-size:12px;color:var(--t3)}
@@ -84,22 +84,22 @@
 /* 触屏宽屏没有悬停：动作一直露着（T1253） */
 @media (hover:none){.cv .mm2-acts{opacity:1}}
 .cv .mm2-sending{font-size:12px;color:var(--t3);margin-right:6px;white-space:nowrap}
-.cv .mm2-receipt{display:flex;align-items:center;gap:5px;margin:6px 0 0;font-size:12.5px}
+.cv .mm2-receipt{display:flex;align-items:center;gap:4px;margin:6px 0 0;font-size:12px}
 .cv .mm2-receipt svg{width:13px;height:13px;flex:none}
 .cv .mm2-receipt.done{color:var(--done)}
 .cv .mm2-receipt.failed{color:var(--fail)}
-.cv .mm2-confirm{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin-top:8px;padding:8px 10px;border-radius:8px;background:color-mix(in srgb,var(--fail) 8%,var(--s1));border:1px solid color-mix(in srgb,var(--fail) 30%,transparent);font-size:12.5px;color:var(--t1)}
+.cv .mm2-confirm{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin-top:8px;padding:8px 10px;border-radius:8px;background:color-mix(in srgb,var(--fail) 8%,var(--s1));border:1px solid color-mix(in srgb,var(--fail) 30%,transparent);font-size:12px;color:var(--t1)}
 .cv .mm2-cands .mm2-row{align-items:center}
 
 /* 编辑框（新建和原地改） */
-.cv .mm2-editor{display:flex;flex-direction:column;gap:10px;padding:14px 16px;border:1px solid color-mix(in srgb,var(--a1) 40%,var(--line2));border-radius:12px;background:var(--s1);box-shadow:0 0 0 3px color-mix(in srgb,var(--a1) 10%,transparent)}
-.cv .mm2-row.editing .mm2-editor{padding:12px 14px}
+.cv .mm2-editor{display:flex;flex-direction:column;gap:10px;padding:12px 16px;border:1px solid color-mix(in srgb,var(--a1) 40%,var(--line2));border-radius:12px;background:var(--s1);box-shadow:0 0 0 3px color-mix(in srgb,var(--a1) 10%,transparent)}
+.cv .mm2-row.editing .mm2-editor{padding:12px 12px}
 .cv .mm2-ed-title{font-size:14px;font-weight:600;color:var(--t1)}
 .cv .mm2-ed-row{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
 .cv .mm2-seg{display:inline-flex;border:1px solid var(--line2);border-radius:8px;overflow:hidden}
 .cv .mm2-seg button{height:28px;padding:0 12px;border:0;background:none;color:var(--t2);font-size:13px;cursor:pointer}
 .cv .mm2-seg button.on{background:color-mix(in srgb,var(--a1) 18%,transparent);color:var(--t1);font-weight:500}
-.cv .mm2-field{display:inline-flex;align-items:center;gap:6px;font-size:12.5px;color:var(--t3);min-width:0}
+.cv .mm2-field{display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--t3);min-width:0}
 .cv .mm2-field.grow{flex:1 1 220px}
 .cv .mm2-field select,.cv .mm2-field input{height:30px;min-width:0;padding:0 8px;border:1px solid var(--line2);border-radius:7px;background:var(--s2);color:var(--t1);font-size:13px}
 .cv .mm2-field.grow input{flex:1}
@@ -111,14 +111,14 @@
 .cv .mm2-count.near{color:var(--t1)}
 .cv .mm2-count.over{color:var(--fail);font-weight:600}
 .cv .mm2-dirty{font-size:12px;color:var(--wait)}
-.cv .mm2-err{font-size:12.5px;color:var(--fail)}
-.cv .mm2-guard{display:flex;align-items:center;flex-wrap:wrap;gap:8px;padding:8px 10px;border-radius:8px;background:color-mix(in srgb,var(--wait) 10%,var(--s1));border:1px solid color-mix(in srgb,var(--wait) 35%,transparent);font-size:12.5px;color:var(--t1)}
+.cv .mm2-err{font-size:12px;color:var(--fail)}
+.cv .mm2-guard{display:flex;align-items:center;flex-wrap:wrap;gap:8px;padding:8px 10px;border-radius:8px;background:color-mix(in srgb,var(--wait) 10%,var(--s1));border:1px solid color-mix(in srgb,var(--wait) 35%,transparent);font-size:12px;color:var(--t1)}
 
 /* 下一轮预览 */
-.cv .mm2-pv-sum{display:flex;align-items:center;gap:10px;margin:0;padding:10px 16px 0;font-size:12.5px;color:var(--t2)}
+.cv .mm2-pv-sum{display:flex;align-items:center;gap:10px;margin:0;padding:10px 16px 0;font-size:12px;color:var(--t2)}
 .cv .mm2-pv-sum .warn{color:var(--wait);font-weight:500}
 .cv .mm2-pv-sum button{margin-left:auto}
-.cv .mm2-pv{margin:10px 16px 16px;max-height:320px;overflow:auto;padding:12px 14px;border-radius:9px;background:var(--s2);border:1px solid var(--line);color:var(--t2);font:13px/1.75 var(--font);white-space:pre-wrap;overflow-wrap:anywhere}
+.cv .mm2-pv{margin:10px 16px 16px;max-height:320px;overflow:auto;padding:12px 12px;border-radius:9px;background:var(--s2);border:1px solid var(--line);color:var(--t2);font:13px/1.75 var(--font);white-space:pre-wrap;overflow-wrap:anywhere}
 
 /* 手机：动作一直露着，筛选和新建换行 */
 @media (max-width:767px){

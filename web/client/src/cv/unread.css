@@ -1,5 +1,5 @@
 /* 大厅的未读分界线和“↓ N 条未读”按钮（T992，Conversation.tsx、unread.ts）。颜色用主色（靛），不用橙：橙只说等你和可能卡住（docs/ui.md 2.2） */
-.cv .unread-line{display:flex;align-items:center;gap:12px;margin:14px 0 12px;color:var(--accent-t);font-size:12px;line-height:18px}
+.cv .unread-line{display:flex;align-items:center;gap:12px;margin:12px 0 12px;color:var(--accent-t);font-size:12px;line-height:18px}
 .cv .unread-line::before,.cv .unread-line::after{content:"";flex:1;height:1px;background:var(--a1);opacity:.5}
 .cv .to-latest.to-unread{background:var(--a1);border-color:var(--a1);color:#fff}
 .cv .to-latest.to-unread:hover{filter:brightness(1.08)}

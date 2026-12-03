@@ -25,7 +25,7 @@
 & .hd h1{font-size:15px}
 
 /* ---------- 话题页的结论带：浅灰底简报，大字；不再是靛蓝渐变 + 网格 + 描边 ---------- */
-& .ov2-band{background:var(--s2);box-shadow:none;border-radius:16px;padding:18px 22px 14px}
+& .ov2-band{background:var(--s2);box-shadow:none;border-radius:16px;padding:16px 20px 12px}
 & .ov2-band::before,& .ov2-band::after{display:none}
 & .ov2-head{font-size:20px;line-height:1.45;letter-spacing:-.01em}
 & .ov2-l1{color:var(--t3)}
@@ -34,7 +34,7 @@
 /* ---------- 回答：窄栏、大字、不套框；你说的话是浅灰圆角块，不画边 ---------- */
 & .feed .col{max-width:740px}
 & .a-ovwrap{max-width:780px}
-& .feed .um{background:var(--s2);border:0;box-shadow:none;border-radius:16px;padding:9px 15px}
+& .feed .um{background:var(--s2);border:0;box-shadow:none;border-radius:16px;padding:8px 16px}
 & .fold:not(.livefold){background:none;box-shadow:none;padding:0 6px;color:var(--t3)}
 & .hint{display:none}
 

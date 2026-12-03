@@ -11,7 +11,7 @@
 .mdc-w{font-weight:600;flex:none}
 .mdc-t{font-weight:600;min-width:0;overflow-wrap:anywhere}
 .mdc-b{margin-top:4px}
-.mdc-b .prose{font-size:14.5px}
+.mdc-b .prose{font-size:14px}
 
 /* 折叠块：一行灰字标题带小箭头，点开后正文左边一条发丝线；开着的状态浏览器自己记 */
 .mdd{margin:0}
@@ -28,16 +28,16 @@
 /* 指标条：等宽小格，格与格之间一条发丝线（用阴影画，行首、首行的被裁掉），四个以内一行；手机上两列 */
 .mdm{--n:4;display:grid;grid-template-columns:repeat(var(--n),minmax(0,1fr));margin:0;overflow:hidden}
 .mdm[data-n="1"]{--n:1}.mdm[data-n="2"]{--n:2}.mdm[data-n="3"]{--n:3}
-.mdm-i{min-width:0;padding:6px 14px;box-shadow:-1px 0 0 var(--line),0 -1px 0 var(--line)}
+.mdm-i{min-width:0;padding:6px 12px;box-shadow:-1px 0 0 var(--line),0 -1px 0 var(--line)}
 .mdm dt{font-size:12px;line-height:1.5;color:var(--t3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.mdm-v{margin:2px 0 0;font-size:22px;font-weight:600;line-height:1.25;color:var(--t1);font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
-.mdm-d{margin:3px 0 0;font-size:12px;line-height:1.45;color:var(--t3);overflow-wrap:anywhere}
+.mdm-v{margin:2px 0 0;font-size:20px;font-weight:600;line-height:1.25;color:var(--t1);font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.mdm-d{margin:4px 0 0;font-size:12px;line-height:1.45;color:var(--t3);overflow-wrap:anywhere}
 
 /* 代码块：上面一行是语言和复制，代码不再另套框；diff 一行一色 */
 .mdans .mdk{margin:4px 0 10px;border-radius:8px;background:var(--s3);overflow:hidden}
-.mdk-h{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:3px 4px 0 10px;font:11px/22px var(--mono);color:var(--t3)}
+.mdk-h{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:4px 4px 0 10px;font:11px/22px var(--mono);color:var(--t3)}
 .mdk-h .mdk-l{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-transform:lowercase}
-.mdans .mdk .mdk-pre{margin:0;padding:2px 10px 9px;border-radius:0;background:transparent}
+.mdans .mdk .mdk-pre{margin:0;padding:2px 10px 8px;border-radius:0;background:transparent}
 .mdk-copy,.mdt-copy{display:inline-flex;align-items:center;gap:4px;height:22px;padding:0 6px;border:0;border-radius:5px;background:transparent;
   color:var(--t3);font:11px/1 var(--font);cursor:pointer;white-space:nowrap;flex-shrink:0}
 .mdk-copy:hover,.mdt-copy:hover{color:var(--t1);background:var(--hover)}
@@ -78,7 +78,7 @@
 
 /* 任务清单：不要圆点，方框代替复选框，做完的打勾 */
 .mdans .contains-task-list{list-style:none;padding-left:2px}
-.mdans .contains-task-list .contains-task-list{padding-left:22px}
+.mdans .contains-task-list .contains-task-list{padding-left:20px}
 .mdans .task-list-item{list-style:none}
 .mdans .task-list-item::marker{content:none}
 .mdans .task-list-item>input[type=checkbox]{appearance:none;-webkit-appearance:none;position:relative;width:14px;height:14px;margin:0 8px 0 0;

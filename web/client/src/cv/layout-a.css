@@ -5,10 +5,10 @@
 svg.spin{animation:spin-l 120s linear infinite}
 svg.rot{transform:rotate(90deg)}
 .a-faint,.a-mute{color:var(--t3)}
-.a-note{color:var(--t3);font-size:12.5px;padding:6px 2px}
+.a-note{color:var(--t3);font-size:12px;padding:6px 2px}
 .a-stuck{color:var(--wait)}
-.a-errt{color:var(--fail);font-size:12.5px}
-.a-okt{color:var(--done);font-size:12.5px}
+.a-errt{color:var(--fail);font-size:12px}
+.a-okt{color:var(--done);font-size:12px}
 .btn.a-ghost{background:none;border-color:transparent;color:var(--t2)}
 .btn.a-ghost:hover{color:var(--t1);border-color:var(--line2)}
 .btn:disabled{opacity:.55;cursor:default}
@@ -22,7 +22,7 @@ svg.rot{transform:rotate(90deg)}
 .a-hmeta{display:flex;align-items:center;gap:10px;color:var(--t3);font-size:12px;white-space:nowrap;min-width:0}
 .a-hmeta>span:first-child{overflow:hidden;text-overflow:ellipsis}
 .a-rail{width:300px;flex:none;border-left:1px solid var(--line);background:var(--side);padding:16px 20px;overflow-y:auto;font-size:13px}
-.a-rail h3{font-size:12.5px;color:var(--t3);margin:22px 0 8px;font-weight:400;display:flex;gap:8px;align-items:baseline}
+.a-rail h3{font-size:12px;color:var(--t3);margin:20px 0 8px;font-weight:400;display:flex;gap:8px;align-items:baseline}
 .a-rail h3:first-child{margin-top:0}
 .a-rail h3 em{font-style:normal;font-size:12px;margin-left:auto}
 
@@ -41,17 +41,17 @@ svg.rot{transform:rotate(90deg)}
 /* ---------- 话题总览 ---------- */
 .a-ovwrap{flex:none;width:100%;max-width:800px;margin:0 auto;padding:12px 20px 0}
 .a-ov{border:1px solid var(--line2);border-radius:12px;background:var(--s1);overflow:hidden}
-.a-ol{color:var(--t3);font-size:12.5px;padding-top:1px;white-space:nowrap}
-.a-sub{display:flex;gap:6px 14px;margin-top:3px;font-size:12.5px;color:var(--t2);flex-wrap:wrap;align-items:center}
-.a-sub>span{display:inline-flex;align-items:center;gap:5px}
+.a-ol{color:var(--t3);font-size:12px;padding-top:1px;white-space:nowrap}
+.a-sub{display:flex;gap:6px 12px;margin-top:4px;font-size:12px;color:var(--t2);flex-wrap:wrap;align-items:center}
+.a-sub>span{display:inline-flex;align-items:center;gap:4px}
 .a-sub svg{width:13px;height:13px;color:var(--t3)}
 .a-step{background:var(--s3);padding:0 8px;border-radius:99px;color:var(--t1);font-weight:600;line-height:20px}
-.a-lnk{color:var(--accent-t);font-size:12.5px;white-space:nowrap;cursor:pointer;margin-left:6px}
+.a-lnk{color:var(--accent-t);font-size:12px;white-space:nowrap;cursor:pointer;margin-left:6px}
 .a-lnk:hover{text-decoration:underline}
 .a-wb{display:flex;gap:6px;flex:none}
 
 /* 往下滚时收成一行：状态 + 现在到哪，点开再展开 */
-.a-ovmini{display:flex;align-items:center;gap:10px;width:100%;padding:7px 14px;background:none;border:0;cursor:pointer;text-align:left;color:var(--t1);font-size:13px;min-width:0}
+.a-ovmini{display:flex;align-items:center;gap:10px;width:100%;padding:8px 12px;background:none;border:0;cursor:pointer;text-align:left;color:var(--t1);font-size:13px;min-width:0}
 .a-ovmini:hover{background:var(--hover)}
 .a-ovmini .a-ol{padding-top:0}
 .a-ovmini .a-om{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -63,7 +63,7 @@ svg.rot{transform:rotate(90deg)}
 .a-fail{display:flex;gap:12px;align-items:flex-start;background:color-mix(in srgb,var(--fail) 7%,transparent);border:1px solid color-mix(in srgb,var(--fail) 32%,transparent);border-radius:10px;padding:10px 12px;flex-wrap:wrap}
 .a-fic{color:var(--fail);margin-top:2px}
 .a-ft{flex:1;min-width:200px}
-.a-ft b{font-size:13.5px;line-height:1.5}
+.a-ft b{font-size:14px;line-height:1.5}
 .a-ft details{margin-top:2px}
 .a-ft summary{color:var(--t3);font-size:12px;cursor:pointer;list-style:none}
 .a-ft summary::before{content:"▸ "}
@@ -72,13 +72,13 @@ svg.rot{transform:rotate(90deg)}
 .a-fb{display:flex;gap:8px;flex-wrap:wrap}
 .a-blk{border:1px solid var(--line);border-radius:10px;padding:8px 6px 4px;background:var(--s1)}
 .a-bl{font-size:12px;color:var(--t3);margin:0 4px 4px;display:flex;align-items:center;gap:8px}
-.a-qa{width:100%;border-collapse:collapse;font-size:12.5px}
+.a-qa{width:100%;border-collapse:collapse;font-size:12px}
 .a-qa th{font-weight:400;font-size:12px;color:var(--t3);text-align:left;padding:2px 8px}
-.a-qa td{padding:5px 8px;border-top:1px solid var(--line);vertical-align:top;line-height:1.5}
+.a-qa td{padding:4px 8px;border-top:1px solid var(--line);vertical-align:top;line-height:1.5}
 .a-qa td.q{color:var(--t2);width:46%}
 .a-qq{display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
 .wfax{font-size:11px}
-.a-qa td.ar{width:18px;padding:5px 0;color:var(--t3)}
+.a-qa td.ar{width:18px;padding:4px 0;color:var(--t3)}
 .a-qa td.a{color:var(--t1)}
 .a-qa td.a.skip{color:var(--t3)}
 .a-saytx{white-space:pre-wrap;overflow-wrap:anywhere;color:var(--t2);font-size:13px;line-height:1.6}
@@ -91,7 +91,7 @@ svg.rot{transform:rotate(90deg)}
 .a-rbig{display:flex;flex-direction:column;margin-bottom:10px}
 .a-rbig b{font-size:20px;line-height:1.3}
 .a-rbig span{color:var(--t2);font-size:13px}
-.a-seg{display:flex;gap:3px}
+.a-seg{display:flex;gap:4px}
 .a-seg i{flex:1;height:4px;border-radius:2px;background:var(--line2)}
 .a-seg i.on{background:var(--done)}
 .a-seg i.cur{background:var(--run)}
@@ -109,25 +109,25 @@ svg.rot{transform:rotate(90deg)}
 .a-st.cur .a-smk,.a-st.cur .a-sn em{color:var(--run)}
 .a-st.fail .a-smk,.a-st.fail .a-sn em{color:var(--fail)}
 .a-st.todo .a-sn{color:var(--t3)}
-.a-rproj{border:1px solid var(--line);border-radius:10px;padding:9px 12px;background:var(--s1);display:flex;flex-direction:column;font-size:13px}
+.a-rproj{border:1px solid var(--line);border-radius:10px;padding:8px 12px;background:var(--s1);display:flex;flex-direction:column;font-size:13px}
 .a-rproj:hover{border-color:var(--line2)}
 .a-rproj span{color:var(--t3);font-size:12px}
 
 /* ---------- 看板 ---------- */
-.a-scroll{flex:1;min-height:0;overflow-y:auto;padding:14px 24px 24px}
+.a-scroll{flex:1;min-height:0;overflow-y:auto;padding:12px 24px 24px}
 .a-tidy{margin-left:auto;display:flex;align-items:center;gap:10px;font-weight:400;min-width:0}
-.a-tidy>span{font-size:12.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:420px}
-.a-chip{display:inline-flex;align-items:center;gap:5px;font-size:12px;padding:0 8px;border-radius:99px;border:1px solid var(--line2);line-height:18px}
+.a-tidy>span{font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:420px}
+.a-chip{display:inline-flex;align-items:center;gap:4px;font-size:12px;padding:0 8px;border-radius:99px;border:1px solid var(--line2);line-height:18px}
 .a-chip .dot{width:6px;height:6px}
 .a-chip.wait{color:var(--wait);border-color:color-mix(in srgb,var(--wait) 35%,transparent)}
 .a-chip.fail{color:var(--fail);border-color:color-mix(in srgb,var(--fail) 38%,transparent)}
 .a-chip.run{color:var(--run);border-color:color-mix(in srgb,var(--run) 38%,transparent)}
 
 /* ---------- 侧栏：按专项分组 ---------- */
-.a-badge{font-style:normal;font-size:11.5px;padding:0 7px;border-radius:99px;line-height:18px}
+.a-badge{font-style:normal;font-size:12px;padding:0 8px;border-radius:99px;line-height:18px}
 .a-badge.wait{color:var(--wait);background:color-mix(in srgb,var(--wait) 13%,transparent)}
 .a-badge.run{color:var(--run);background:color-mix(in srgb,var(--run) 13%,transparent)}
-.a-tp{display:flex;gap:7px;align-items:flex-start;padding:4px 8px 4px 10px;border-radius:7px;color:var(--t2);font-size:12.5px;line-height:1.4;transition:background .15s var(--ease)}
+.a-tp{display:flex;gap:8px;align-items:flex-start;padding:4px 8px 4px 10px;border-radius:7px;color:var(--t2);font-size:12px;line-height:1.4;transition:background .15s var(--ease)}
 .a-tp:hover{background:var(--hover)}
 .a-tp.on{background:var(--sel);color:var(--t1)}
 .a-tp .dot{margin-top:6px;width:7px;height:7px}
@@ -136,7 +136,7 @@ svg.rot{transform:rotate(90deg)}
 .a-tp.dim{color:var(--t3)}
 .a-blue{width:6px;height:6px;border-radius:50%;background:var(--a1);flex:none;margin-top:6px;box-shadow:0 0 8px var(--a1)}
 .a-grp{margin:1px 0}
-.a-grph{display:flex;align-items:flex-start;gap:4px;padding:3px 6px 3px 0;border-radius:7px}
+.a-grph{display:flex;align-items:flex-start;gap:4px;padding:4px 6px 4px 0;border-radius:7px}
 .a-grph.on{background:var(--sel)}
 /* 标题行右侧的负责人入口：负责人在做或等你时右上角一个状态点 */
 .a-grph:hover{background:var(--hover)}
@@ -147,22 +147,22 @@ svg.rot{transform:rotate(90deg)}
 .a-gname.on{color:var(--accent-t)}
 /* 只有“更早的专项”“未编号”这两个组名是灰的；更早的专项里面的专项名和上面的一样 */
 .a-grp.a-old>.a-grph .a-gname{color:var(--t3)}
-.a-cnt{font-style:normal;font-size:11.5px;min-width:18px;text-align:center;border-radius:99px;padding:0 6px;line-height:17px;color:var(--t3);background:var(--hover);margin-top:3px;flex:none}
+.a-cnt{font-style:normal;font-size:12px;min-width:18px;text-align:center;border-radius:99px;padding:0 6px;line-height:17px;color:var(--t3);background:var(--hover);margin-top:4px;flex:none}
 .a-cnt.wait{color:var(--wait);background:color-mix(in srgb,var(--wait) 13%,transparent)}
 .a-cnt.run{color:var(--run);background:color-mix(in srgb,var(--run) 13%,transparent)}
 .a-grpb{padding:0 0 4px}
 /* 专项下的话题（夜航 v2）：一行一条，层级靠专项名下面的一条竖线 */
-.a-grpb{margin-left:15px;padding-left:6px;border-left:1px solid var(--line)}
-.a-grpb>.a-more{padding-left:23px}
-.a-more{display:block;width:100%;text-align:left;padding:3px 10px 3px 47px;font-size:12px;color:var(--t3);background:none;border:0;cursor:pointer}
+.a-grpb{margin-left:16px;padding-left:6px;border-left:1px solid var(--line)}
+.a-grpb>.a-more{padding-left:24px}
+.a-more{display:block;width:100%;text-align:left;padding:4px 10px 4px 48px;font-size:12px;color:var(--t3);background:none;border:0;cursor:pointer}
 .a-more:hover{color:var(--t1)}
 /* 最近话题底部的“还有 N 个”：和话题标题对齐，滚到附近自己接着画 */
-.a-more.a-loadmore{padding-left:22px}
+.a-more.a-loadmore{padding-left:20px}
 .a-side .sec{align-items:baseline;gap:8px}
-.a-side .sec>span:last-child{font-size:11.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.a-side .sec>span:last-child{font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .a-side .a-sech{align-items:center}
 .a-side .a-sech>span:first-child{font-size:12px}
-.a-secn{font:400 11.5px var(--mono);color:var(--t3);margin-left:6px}
+.a-secn{font:400 12px var(--mono);color:var(--t3);margin-left:6px}
 
 /* ---------- 手机 ---------- */
 &.m .a-scroll{padding:10px 12px 72px}
@@ -178,18 +178,18 @@ svg.rot{transform:rotate(90deg)}
 }
 
 /* 话题页右栏的分段页签（U33，样张 B）：进度 / 交付物 / 改动，宽度不变；页签上的数是交付物几个文件、改动几轮 */
-.cv .a-rtabs{display:flex;gap:2px;padding:3px;margin:0 0 14px;border-radius:9px;background:var(--s2);box-shadow:0 0 0 1px var(--line)}
-.cv .a-rtabs button{flex:1;display:inline-flex;align-items:center;justify-content:center;gap:4px;height:28px;padding:0;border:0;border-radius:7px;background:none;color:var(--t3);font:inherit;font-size:12.5px;cursor:pointer}
+.cv .a-rtabs{display:flex;gap:2px;padding:4px;margin:0 0 12px;border-radius:9px;background:var(--s2);box-shadow:0 0 0 1px var(--line)}
+.cv .a-rtabs button{flex:1;display:inline-flex;align-items:center;justify-content:center;gap:4px;height:28px;padding:0;border:0;border-radius:7px;background:none;color:var(--t3);font:inherit;font-size:12px;cursor:pointer}
 .cv .a-rtabs button.on{background:var(--s1);color:var(--t1);font-weight:600;box-shadow:0 0 0 1px var(--line2)}
-.cv .a-rtabs button i{font-style:normal;font-size:11.5px;color:var(--t4)}
+.cv .a-rtabs button i{font-style:normal;font-size:12px;color:var(--t4)}
 .cv .a-rtabs button:focus-visible{outline:2px solid var(--a1);outline-offset:-2px}
 .cv .a-rfiles{list-style:none;margin:0;padding:0}
-.cv .a-rfiles li{display:flex;flex-direction:column;gap:2px;padding:9px 2px;border-bottom:1px solid var(--line);min-width:0}
+.cv .a-rfiles li{display:flex;flex-direction:column;gap:2px;padding:8px 2px;border-bottom:1px solid var(--line);min-width:0}
 .cv .a-rfiles li b{font-size:13px;font-weight:600;color:var(--t1);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .cv .a-rfiles li a{color:inherit;text-decoration:none}
 .cv .a-rfiles li a:hover b,.cv .a-rolder a:hover{color:var(--a1)}
 .cv .a-rfiles li>span{font-size:12px;color:var(--t3)}
-.cv .a-rolder{display:flex;gap:8px;font:400 11.5px var(--mono);color:var(--t4)}
+.cv .a-rolder{display:flex;gap:8px;font:400 12px var(--mono);color:var(--t4)}
 .cv .a-rolder a{color:var(--t3);text-decoration:none}
 .cv .a-rolder em{font-style:normal}
 /* 页头主按钮（U33）：球在你手上时才有，和「在专项里看」并排 */

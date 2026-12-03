@@ -4,7 +4,7 @@
 .sh-box h2 { font-size: 18px; margin: 0 0 12px; }
 .sh-faint { color: #8b919c; }
 .sh-warn { color: #e6a23c; }
-.sh-btn { display: inline-block; margin-top: 12px; padding: 8px 18px; border: 1px solid #3a3f4a; border-radius: 8px; background: #1c2027; color: inherit; font: inherit; cursor: pointer; text-decoration: none; }
+.sh-btn { display: inline-block; margin-top: 12px; padding: 8px 16px; border: 1px solid #3a3f4a; border-radius: 8px; background: #1c2027; color: inherit; font: inherit; cursor: pointer; text-decoration: none; }
 .sh-btn:hover { background: #262b34; }
 .sh-primary { background: #3b6cf6; border-color: #3b6cf6; color: #fff; }
 .sh-primary:hover { background: #2f5bd8; }

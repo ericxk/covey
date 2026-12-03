@@ -56,7 +56,7 @@ html.cv-on{touch-action:pan-x pan-y}
 
 /* 8. 冷启动骨架：手机是顶栏 + 几块卡片 + 标签栏，和成品同样的位置（以前手机上也画电脑侧栏） */
 .cv .boot{display:grid;gap:12px;padding:12px}
-.cv:not(.m) .boot{padding:22px 28px}
+.cv:not(.m) .boot{padding:20px 28px}
 
 @media (prefers-reduced-motion:reduce){
   .cv :is(.st-scrim,.feed-wait){animation:none}

@@ -40,7 +40,7 @@
 .cv .cp-rich>*{margin:0}
 .cv .cp-rich p{margin:0}
 .cv .cp-rich p+p,.cv .cp-rich p+ul,.cv .cp-rich p+ol,.cv .cp-rich ul+p,.cv .cp-rich ol+p{margin-top:4px}
-.cv .cp-rich ul,.cv .cp-rich ol{margin:2px 0;padding-left:22px}
+.cv .cp-rich ul,.cv .cp-rich ol{margin:2px 0;padding-left:20px}
 .cv .cp-rich ul{list-style:disc}
 .cv .cp-rich ol{list-style:decimal}
 .cv .cp-rich li{margin:1px 0}
@@ -58,7 +58,7 @@
 .cv .cp-rich hr{border:0;border-top:1px solid var(--line2);margin:8px 0}
 .cv .cp-rich ul[data-type="taskList"]{list-style:none;padding-left:2px}
 .cv .cp-rich ul[data-type="taskList"] li{display:flex;align-items:flex-start;gap:6px}
-.cv .cp-rich ul[data-type="taskList"] li>label{flex:none;margin-top:3px}
+.cv .cp-rich ul[data-type="taskList"] li>label{flex:none;margin-top:4px}
 .cv .cp-rich ul[data-type="taskList"] li>div{flex:1;min-width:0}
 .cv .cp-rich p.is-editor-empty:first-child::before{content:attr(data-placeholder);float:left;height:0;color:var(--t3);pointer-events:none}
 
@@ -66,7 +66,7 @@
 .cv .cp-atts{display:flex;flex-wrap:wrap;gap:8px;padding:2px 0 8px}
 .cv .mcatts{margin:0 10px 6px}
 .cv .mcatts .cp-atts{padding:0}
-.cv .cp-att{position:relative;display:flex;align-items:center;gap:8px;max-width:240px;padding:5px 6px 5px 5px;border-radius:10px;border:1px solid var(--line2);background:var(--s2);overflow:hidden}
+.cv .cp-att{position:relative;display:flex;align-items:center;gap:8px;max-width:240px;padding:4px 6px 4px 4px;border-radius:10px;border:1px solid var(--line2);background:var(--s2);overflow:hidden}
 .cv .cp-att.bad{border-color:color-mix(in srgb,var(--fail) 55%,transparent)}
 .cv .cp-open{flex:none;padding:0;border:0;background:transparent;border-radius:7px;cursor:zoom-in;line-height:0}
 .cv .cp-open:focus-visible{outline:2px solid var(--a1);outline-offset:1px}
@@ -100,14 +100,14 @@
 /* 配置栏：点开换配置。面板浮在输入框上面，和输入框一样宽 */
 .cv .cfg{min-width:0;display:inline-flex}
 .cv .cfg-ro{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.cv .cfg-btn{display:inline-flex;align-items:center;gap:4px;min-width:0;max-width:100%;padding:3px 8px;border-radius:8px;border:1px solid transparent;background:transparent;color:var(--t3);font-size:12px;cursor:pointer}
+.cv .cfg-btn{display:inline-flex;align-items:center;gap:4px;min-width:0;max-width:100%;padding:4px 8px;border-radius:8px;border:1px solid transparent;background:transparent;color:var(--t3);font-size:12px;cursor:pointer}
 .cv .cfg-btn:hover,.cv .cfg-btn.on{border-color:var(--line2);background:var(--s2);color:var(--t1)}
 .cv .cfg-btn svg{width:14px;height:14px;flex:none}
 .cv .cfg-tx{display:flex;min-width:0;overflow:hidden;white-space:nowrap}
 /* 放不下时先截前一段（主目录 x / 仓库 a、b），Harness 和模型名那段留全；只有它自己都放不下才截它（T1156） */
 .cv .cfg-where{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis}
 .cv .cfg-eng{flex:0 0 auto;max-width:100%;overflow:hidden;text-overflow:ellipsis}
-.cv .cfg-pop{position:absolute;left:0;right:0;bottom:calc(100% + 8px);z-index:30;max-height:min(70vh,620px);overflow-y:auto;border-radius:12px;border:1px solid var(--line2);background:var(--s1);box-shadow:0 18px 48px -12px rgba(0,0,0,.55);padding:10px 14px 0}
+.cv .cfg-pop{position:absolute;left:0;right:0;bottom:calc(100% + 8px);z-index:30;max-height:min(70vh,620px);overflow-y:auto;border-radius:12px;border:1px solid var(--line2);background:var(--s1);box-shadow:0 18px 48px -12px rgba(0,0,0,.55);padding:10px 12px 0}
 .cv .cfg-head{display:flex;align-items:baseline;gap:10px;padding:0 0 6px;font-size:13px;color:var(--t1)}
 .cv .cfg-head .t3{font-size:12px}
 .cv .cfg-pop .lx-panel{padding:0;border:0;background:transparent}
@@ -137,13 +137,13 @@
 .cv.light .cfg-pop.sheet{box-shadow:0 -12px 40px -12px rgba(20,25,45,.28)}
 @media (min-width:560px){.cv .cfg-pop.sheet{border-width:1px 1px 0}}
 .cv .cfg-pop.sheet .cfg-head{padding:0 2px 12px;font-size:16px}
-.cv .cfg-pop.sheet .cfg-head .t3{font-size:12.5px}
+.cv .cfg-pop.sheet .cfg-head .t3{font-size:12px}
 .cv .cfg-pop.sheet .st-gr.cfg{gap:8px;padding-top:0}
 .cv .cfg-pop.sheet .st-gr.cfg>.st-cell{min-height:46px;padding:0 4px 0 12px;border-radius:10px}
 .cv .cfg-pop.sheet .st-gr.cfg>.st-cell .lx-l{font-size:13px}
 .cv .cfg-pop.sheet .st-gr.cfg>.st-cell .st-sel,.cv .cfg-pop.sheet .st-gr.cfg>.st-cell .st-one{height:44px;line-height:44px;font-size:16px}
 .cv .cfg-pop.sheet .cfg-foot{margin-top:4px;padding:10px 0 calc(12px + env(safe-area-inset-bottom));gap:10px}
-.cv .cfg-pop.sheet .cfg-note{font-size:12.5px}
+.cv .cfg-pop.sheet .cfg-note{font-size:12px}
 .cv .cfg-pop.sheet .cfg-foot .btn{flex:1 1 0;justify-content:center;height:42px;font-size:14px;border-radius:10px}
 
 /* 勾选清单：只画勾选框，不再画圆点 */
@@ -152,8 +152,8 @@
 .cv .mdsaid ul.contains-task-list{padding-left:4px}
 .cv .mdsaid li.task-list-item input{margin:0 6px 0 0;vertical-align:-2px}
 /* 输入框上沿的运行胶囊（T753，Conversation.tsx LivePill）：话题在跑时居中一颗，写它此刻在干什么 */
-.cv .livepill{display:flex;align-items:center;gap:8px;width:fit-content;max-width:min(100% - 40px,640px);margin:0 auto 8px;padding:5px 12px 5px 10px;border-radius:99px;
-  background:var(--s1);box-shadow:0 0 0 1px var(--line2),0 4px 14px -8px rgba(20,25,45,.25);font-size:12.5px;color:var(--t2);flex:none}
+.cv .livepill{display:flex;align-items:center;gap:8px;width:fit-content;max-width:min(100% - 40px,640px);margin:0 auto 8px;padding:4px 12px 4px 10px;border-radius:99px;
+  background:var(--s1);box-shadow:0 0 0 1px var(--line2),0 4px 14px -8px rgba(20,25,45,.25);font-size:12px;color:var(--t2);flex:none}
 .cv .livepill span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .cv .livepill .dot{flex:none;margin:0}
 .cv .livepill .dot.tone-running{width:11px;height:11px}

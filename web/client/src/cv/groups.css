@@ -21,7 +21,7 @@
   background:var(--s3); color:var(--t2); font-weight:600; font-size:15px; }
 
 /* 网页上只能看的群话题：输入框的位置换成一行说明和「在飞书打开」 */
-.cv .g-ro { display:flex; align-items:center; gap:10px; margin:8px 16px 12px; padding:12px 14px; border:1px dashed var(--line2); border-radius:12px;
+.cv .g-ro { display:flex; align-items:center; gap:10px; margin:8px 16px 12px; padding:12px 12px; border:1px dashed var(--line2); border-radius:12px;
   color:var(--t2); font-size:13px; line-height:20px; }
 .cv .g-ro > span { flex:1; min-width:0; }
 /* 问题卡照样画、点不动：选项和按钮变灰，标题后写“（在群里回答）” */

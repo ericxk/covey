@@ -2,34 +2,34 @@
 .cv .mq-top{display:flex;align-items:baseline;gap:10px;margin:0 2px 10px}
 .cv .mq-top .st-h{margin:0}
 .cv .mq-top .upd{margin-left:auto;font-size:12px;color:var(--t3);display:flex;gap:6px;align-items:center}
-.cv .mq-alert{display:flex;align-items:center;gap:8px;padding:9px 14px;margin:0 0 12px;border-radius:10px;font-size:13px;color:var(--fail);background:color-mix(in srgb,var(--fail) 9%,transparent);border:1px solid color-mix(in srgb,var(--fail) 28%,transparent)}
+.cv .mq-alert{display:flex;align-items:center;gap:8px;padding:8px 12px;margin:0 0 12px;border-radius:10px;font-size:13px;color:var(--fail);background:color-mix(in srgb,var(--fail) 9%,transparent);border:1px solid color-mix(in srgb,var(--fail) 28%,transparent)}
 .cv .mq-alert i{width:7px;height:7px;border-radius:50%;background:var(--fail);flex:none}
 .cv .mq{border:1px solid var(--line);border-radius:12px;background:var(--s1);overflow:hidden;container-type:inline-size}
 /* 只有日窗口的来源另起一张表（tablesOf）：列和上面那张对齐，表和表之间空一点 */
 .cv .mq + .mq{margin-top:12px}
-.cv .mq-row{display:grid;grid-template-columns:minmax(150px,1.1fr) minmax(0,1fr) minmax(0,1fr);gap:0 28px;align-items:center;padding:9px 16px;border-top:1px solid var(--line)}
-.cv .mq-head{padding:7px 16px;border-top:0;font-size:12px;color:var(--t3);background:var(--s2)}
+.cv .mq-row{display:grid;grid-template-columns:minmax(150px,1.1fr) minmax(0,1fr) minmax(0,1fr);gap:0 28px;align-items:center;padding:8px 16px;border-top:1px solid var(--line)}
+.cv .mq-head{padding:8px 16px;border-top:0;font-size:12px;color:var(--t3);background:var(--s2)}
 .cv .mq-grp{background:var(--s2);font-size:13px}
 .cv .mq-grp b{font-weight:600;color:var(--t1)}
 .cv .mq-grp small{color:var(--t3);font-size:12px;margin-left:6px;font-weight:400}
 /* 表窄时组名一行放不下：组名、“7/8 个能用”、运维台↗ 各自整块换行，不从字中间断开 */
 .cv .mq-grp .mq-name{flex-wrap:wrap;row-gap:2px}
 .cv .mq-grp .mq-name b,.cv .mq-grp .mq-name small,.cv .mq-link{white-space:nowrap}
-.cv .mq-name{display:flex;align-items:center;gap:7px;font-size:13.5px;color:var(--t1);min-width:0}
+.cv .mq-name{display:flex;align-items:center;gap:8px;font-size:14px;color:var(--t1);min-width:0}
 .cv .mq-name > span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .cv .mq-name .dot{width:7px;height:7px;border-radius:50%;background:var(--a1,#3b6cf6);flex:none}
 .cv .mq-name .nodot{width:7px;flex:none}
 .cv .mq-name .reddot,.cv .mq-gdot{width:7px;height:7px;border-radius:50%;background:var(--fail);flex:none}
 .cv .mq-gdot{margin-left:6px}
 /* 组名下一行：来源读不到时的原因（读数停在几点 · 为什么），占满一行，红字 */
-.cv .mq-grp small.mq-why{flex-basis:100%;margin-left:19px;color:var(--fail);white-space:normal}
+.cv .mq-grp small.mq-why{flex-basis:100%;margin-left:20px;color:var(--fail);white-space:normal}
 /* 第 3 列是时刻：最长的“12月31日 15:02 恢复”一行放得下；表窄到放不下时（下面的 @container 720px）时刻换到条下面一行 */
 .cv .mq-c{display:grid;grid-template-columns:42px minmax(40px,1fr) 118px;align-items:center;gap:0 10px;font-size:13px;min-width:0}
 .cv .mq-c .n{font-variant-numeric:tabular-nums;color:var(--t1);font-weight:500}
 .cv .mq-c .t{font-size:12px;color:var(--t3);white-space:nowrap;font-variant-numeric:tabular-nums}
 .cv .mq-c.tight .n,.cv .mq-c.out .n{color:var(--fail)}
 .cv .mq-c.stale .n,.cv .mq-c.none .n,.cv .mq-c.off .n{color:var(--t3);font-weight:400}
-.cv .mq-c .pool{font-size:11.5px;color:var(--t3);grid-column:1/-1;display:flex;align-items:center;gap:5px}
+.cv .mq-c .pool{font-size:12px;color:var(--t3);grid-column:1/-1;display:flex;align-items:center;gap:4px}
 .cv .mq-pdot{width:6px;height:6px;border-radius:50%;background:var(--a1,#3b6cf6);display:inline-block}
 .cv .mq-two{display:grid;gap:4px}
 .cv .mq-row.login .msg{grid-column:2/-1;font-size:13px;color:var(--fail)}
@@ -72,7 +72,7 @@
   .cv .mq-c .t{grid-column:2}
 }
 @media (max-width:767px){
-  .cv .mq-row{grid-template-columns:1fr 1fr;gap:6px 14px;padding:10px 12px}
+  .cv .mq-row{grid-template-columns:1fr 1fr;gap:6px 12px;padding:10px 12px}
   .cv .mq-row>.mq-name{grid-column:1/-1}
   .cv .mq-head{display:none}
   .cv .mq-c{grid-template-columns:auto 1fr;gap:2px 8px}

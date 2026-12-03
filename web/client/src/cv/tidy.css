@@ -1,5 +1,5 @@
 /* 整理专项的建议（T572 一条一块，T628 能收起、定好的一行一条）。颜色只用 token：要你定的字用等你的橙，没做成用停住了的红，其余灰和正文 */
-.cv .td-panel{margin-bottom:22px}
+.cv .td-panel{margin-bottom:20px}
 .cv .td-run{font-size:12px;font-weight:400;letter-spacing:0;color:var(--t3)}
 .cv .st-failed{color:var(--st-stopped)}
 .cv .td-list{display:flex;flex-direction:column;gap:10px}
@@ -11,12 +11,12 @@
 .cv .td-title{font-size:15px;font-weight:600;color:var(--t1);line-height:1.45;min-width:0;overflow-wrap:anywhere}
 .cv .td-from,.td-goal{font-size:12px;color:var(--t3);line-height:1.5;margin:0}
 .cv .td-why{font-size:13px;color:var(--t2);line-height:1.5;margin:0}
-.cv .td-topics{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:3px}
+.cv .td-topics{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:4px}
 .cv .td-topics li{display:flex;gap:8px;align-items:baseline;font-size:13px;line-height:1.5;min-width:0}
 .cv .td-topics .nb-tno{flex:none;min-width:34px;color:var(--a1)}
 .cv .td-topics .nb-tno:hover{text-decoration:underline}
 .cv .td-tt{color:var(--t2);min-width:0;overflow-wrap:anywhere}
-.cv .td-more{display:inline-flex;align-items:center;gap:3px;padding:0;border:0;background:none;color:var(--t3);font-size:12px;line-height:1.5;text-align:left;cursor:pointer}
+.cv .td-more{display:inline-flex;align-items:center;gap:4px;padding:0;border:0;background:none;color:var(--t3);font-size:12px;line-height:1.5;text-align:left;cursor:pointer}
 .cv .td-more:hover{color:var(--t1)}
 .cv .td-more svg{width:12px;height:12px}
 .cv .td-btns{display:flex;gap:8px;align-items:center}
@@ -24,7 +24,7 @@
 .cv .td-settled.st-failed{color:var(--st-stopped)}
 
 /* 要你定的：一条一块 */
-.cv .td-a{border:1px solid var(--line);border-radius:12px;background:var(--s2);padding:12px 14px;display:flex;flex-direction:column;align-items:flex-start;gap:6px;min-width:0}
+.cv .td-a{border:1px solid var(--line);border-radius:12px;background:var(--s2);padding:12px 12px;display:flex;flex-direction:column;align-items:flex-start;gap:6px;min-width:0}
 .cv .td-a>*{max-width:100%}
 .cv .td-a .td-topics{margin-top:2px}
 .cv .td-a .td-btns,.td-a .td-settled{margin-top:4px}
@@ -32,14 +32,14 @@
 /* 标题栏右边：知道了、收起（文字按钮，不抢结论带） */
 .cv .td-panel .nb-ph{gap:8px}
 .cv .td-acts{margin-left:auto;display:flex;align-items:center;gap:2px}
-.cv .td-act,.cv .td-x{display:inline-flex;align-items:center;gap:3px;height:26px;padding:0 8px;border:0;border-radius:6px;background:none;
+.cv .td-act,.cv .td-x{display:inline-flex;align-items:center;gap:4px;height:26px;padding:0 8px;border:0;border-radius:6px;background:none;
   color:var(--t3);font-size:12px;font-weight:400;letter-spacing:0;cursor:pointer;white-space:nowrap}
 .cv .td-act:hover,.cv .td-x:hover{color:var(--t1);background:var(--hover)}
 .cv .td-act svg{width:13px;height:13px}
 
 /* 收成一行：点左边展开，右边「知道了」收走 */
 .cv .td-line{display:flex;align-items:stretch;width:100%;height:40px;margin:0 0 24px;border:1px solid var(--line);border-radius:10px;overflow:hidden}
-.cv .td-lm{flex:1;min-width:0;display:flex;align-items:center;gap:10px;padding:0 12px 0 14px;border:0;background:none;color:var(--t2);font-size:13px;text-align:left;cursor:pointer}
+.cv .td-lm{flex:1;min-width:0;display:flex;align-items:center;gap:10px;padding:0 12px 0 12px;border:0;background:none;color:var(--t2);font-size:13px;text-align:left;cursor:pointer}
 .cv .td-lm:hover,.cv .td-line .td-x:hover{background:var(--hover)}
 .cv .td-lm b{font-weight:500;color:var(--t1);min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .cv .td-state{color:var(--t3);font-size:12px;white-space:nowrap;flex:none}
@@ -47,9 +47,9 @@
 .cv .td-cnt{color:var(--t3);font-size:12px}
 .cv .td-mn{display:none}
 .cv .td-cnt.st-failed{color:var(--st-stopped)}
-.cv .td-open{margin-left:auto;display:inline-flex;align-items:center;gap:3px;color:var(--t3);font-size:12px}
+.cv .td-open{margin-left:auto;display:inline-flex;align-items:center;gap:4px;color:var(--t3);font-size:12px}
 .cv .td-open svg{width:13px;height:13px}
-.cv .td-line .td-x{height:auto;border-radius:0;padding:0 14px;border-left:1px solid var(--line)}
+.cv .td-line .td-x{height:auto;border-radius:0;padding:0 12px;border-left:1px solid var(--line)}
 
 /* 定好的：一行一条，点开看原因和话题；右边留一格放「去专项」，结果词上下对齐 */
 .cv .td-rows{display:flex;flex-direction:column;margin-top:8px}
@@ -73,7 +73,7 @@
 .cv .td-detail>*{max-width:100%}
 
 /* 有要你定的时：定好的收进“已定 N 条” */
-.cv .td-tuck{display:inline-flex;align-items:center;gap:3px;margin-top:10px;padding:4px 0;border:0;background:none;color:var(--t3);font-size:12px;cursor:pointer}
+.cv .td-tuck{display:inline-flex;align-items:center;gap:4px;margin-top:10px;padding:4px 0;border:0;background:none;color:var(--t3);font-size:12px;cursor:pointer}
 .cv .td-tuck:hover{color:var(--t1)}
 .cv .td-tuck svg{width:13px;height:13px;transition:transform .15s}
 .cv .td-tuck.open svg{transform:rotate(180deg)}
@@ -81,7 +81,7 @@
 
 /* 手机：按钮至少 40px 高（ui.md 8）；一行里先让出标题，几个话题不写 */
 @media (max-width:767px){
-  .cv .td-btns .btn{height:40px;padding:0 14px;font-size:13px}
+  .cv .td-btns .btn{height:40px;padding:0 12px;font-size:13px}
   .cv .td-title{font-size:14px}
   .cv .td-more,.cv .td-tuck{min-height:32px}
   .cv .td-act{height:40px}
@@ -95,9 +95,9 @@
 }
 
 /* T884：最近一次没整理成（红字原因、下一步、去设置）和正在整理的进度条 */
-.cv .td-fail{display:flex;flex-wrap:wrap;align-items:center;gap:4px 12px;margin:0 0 10px;padding:10px 14px;border:1px solid color-mix(in srgb,var(--st-stopped) 40%,var(--line));
+.cv .td-fail{display:flex;flex-wrap:wrap;align-items:center;gap:4px 12px;margin:0 0 10px;padding:10px 12px;border:1px solid color-mix(in srgb,var(--st-stopped) 40%,var(--line));
   border-radius:12px;background:color-mix(in srgb,var(--st-stopped) 7%,var(--s1))}
-.cv .td-fail-w{flex:1 1 100%;margin:0;font-size:13.5px;line-height:1.5;color:var(--st-stopped);overflow-wrap:anywhere}
+.cv .td-fail-w{flex:1 1 100%;margin:0;font-size:14px;line-height:1.5;color:var(--st-stopped);overflow-wrap:anywhere}
 .cv .td-fail-n{flex:1 1 auto;margin:0;font-size:12px;line-height:1.5;color:var(--t3)}
 .cv .td-fail-go{flex:none}
 .cv .td-solo .td-fail{margin-bottom:0}
@@ -108,7 +108,7 @@
 
 /* 侧栏「专项」标题行的「整理」（TidyButton compact，T973）：贴着右边的专项数，和小节标题一样小、一样灰，悬停才变深；没发出、没办成时字变红 */
 .cv .sec>.a-tidy.compact{margin-left:auto;flex:none;align-self:center;font:inherit;letter-spacing:0}
-.cv .a-tidy.compact .btn{height:20px;min-width:0;padding:0 4px;gap:3px;border:0;background:none;font-size:11.5px;font-weight:400;letter-spacing:0;color:var(--t3)}
+.cv .a-tidy.compact .btn{height:20px;min-width:0;padding:0 4px;gap:4px;border:0;background:none;font-size:12px;font-weight:400;letter-spacing:0;color:var(--t3)}
 .cv .a-tidy.compact .btn:hover:not(:disabled){color:var(--t1);background:var(--hover)}
 .cv .a-tidy.compact .btn svg{width:12px;height:12px}
 .cv .a-tidy.compact .btn.a-errt{color:var(--fail)}

@@ -7,19 +7,19 @@
 .cv .sc-item{display:flex;flex-direction:column;gap:6px;padding:12px 16px;border-top:1px solid var(--line)}
 .cv .sc-item:first-child{border-top:0}
 .cv .sc-head{display:flex;align-items:flex-start;gap:12px;min-width:0}
-.cv .sc-main{flex:1;min-width:0;display:flex;flex-direction:column;gap:3px}
+.cv .sc-main{flex:1;min-width:0;display:flex;flex-direction:column;gap:4px}
 .cv .sc-l1{display:flex;align-items:center;gap:8px;min-width:0}
 .cv .sc-t{min-width:0;font-size:14px;font-weight:600;color:var(--t1);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.cv .sc-l2{display:flex;align-items:baseline;flex-wrap:wrap;gap:0 6px;font-size:12.5px;line-height:1.5;color:var(--t2)}
-.cv .sc-l3{font-size:12.5px;line-height:1.5;color:var(--t3);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.cv .sc-l2{display:flex;align-items:baseline;flex-wrap:wrap;gap:0 6px;font-size:12px;line-height:1.5;color:var(--t2)}
+.cv .sc-l3{font-size:12px;line-height:1.5;color:var(--t3);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .cv .sc-cmd code{font-family:var(--mono);font-size:12px;color:var(--t2)}
 .cv .sc-item.off .sc-t,.cv .sc-item.off .sc-l2{color:var(--t3)}
 .cv .sc-acts{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
 .cv .sc-gap{flex:1}
-.cv .sc-none{font-size:12.5px;color:var(--t3)}
+.cv .sc-none{font-size:12px;color:var(--t3)}
 .cv .sc-del{color:var(--fail)}
 .cv .sc-del:hover:not(:disabled){color:var(--fail);text-decoration:underline}
-.cv .sc-ask{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:8px 10px;border:1px solid color-mix(in srgb,var(--fail) 35%,transparent);border-radius:8px;font-size:12.5px;color:var(--t1)}
+.cv .sc-ask{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:8px 10px;border:1px solid color-mix(in srgb,var(--fail) 35%,transparent);border-radius:8px;font-size:12px;color:var(--t1)}
 .cv .sc-ask>span{flex:1;min-width:0}
 .cv .mc-btn.sc-danger{color:var(--fail);border-color:color-mix(in srgb,var(--fail) 40%,transparent);background:transparent}
 
@@ -34,7 +34,7 @@
 
 /* 最近几次 */
 .cv .sc-runs{list-style:none;margin:2px 0 0;padding:6px 0 0;border-top:1px dashed var(--line);display:flex;flex-direction:column;gap:2px}
-.cv .sc-runs li{display:flex;align-items:baseline;gap:10px;min-width:0;font-size:12.5px;line-height:1.6}
+.cv .sc-runs li{display:flex;align-items:baseline;gap:10px;min-width:0;font-size:12px;line-height:1.6}
 .cv .sc-runs .w{flex:none;width:128px;font-family:var(--mono);font-size:12px;color:var(--t2)}
 .cv .sc-runs .s{flex:1;min-width:0;color:var(--t1);overflow-wrap:anywhere}
 .cv .sc-runs .s.ok{color:var(--done)}
@@ -43,7 +43,7 @@
 .cv .sc-runs .s.faint{color:var(--t3)}
 
 /* 表单 */
-.cv .sc-ed{margin:0 0 12px;padding:14px 16px;gap:10px}
+.cv .sc-ed{margin:0 0 12px;padding:12px 16px;gap:10px}
 .cv .sc-list .sc-ed{margin:0;border:0;border-top:1px solid var(--line);border-radius:0}
 .cv .sc-list .sc-ed:first-child{border-top:0}
 .cv .sc-row{display:grid;grid-template-columns:72px minmax(0,1fr);align-items:center;gap:6px 12px}
