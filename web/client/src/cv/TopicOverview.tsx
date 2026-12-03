@@ -17,6 +17,7 @@ import {
 } from './topicText';
 import { topicAllows } from './groups';
 import { scrollBehavior } from './scrollMotion';
+import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
 
 /** 一个话题此刻的进度：v4 的 progress 优先，没有就从 v3 的 plan / steps 和轮次里凑 */
 interface ProgressView {
@@ -92,6 +93,8 @@ export const TopicOverview: React.FC<{ topicKey: string; mobile?: boolean; compa
   const nav = useNavigate();
   const now: number = useTick(30000);
   const board: boolean = useBoardOn();
+  // 电脑外壳的页头右上角已经有“去回答”（U33）：总览卡不再放第二个（T1253，一屏一个重点）；手机页头没有，照旧放
+  const headGo: boolean = useIsDesktop();
   const t: SnapshotTopic | undefined = v.topic;
   if (!t) return null;
   const p: TopicProgress | undefined = v.progress;
@@ -192,7 +195,7 @@ export const TopicOverview: React.FC<{ topicKey: string; mobile?: boolean; compa
     wait = (
       <>
         <span>{question.questions.length} 件：{first}{question.questions.length > 1 ? ` 等 ${question.questions.length} 题` : ''}</span>
-        {topicAllows(t, 'answer') ? (
+        {topicAllows(t, 'answer') && !headGo ? (
           <button type="button" className="btn pri sm" onClick={() => document.getElementById('a-question')?.scrollIntoView({ block: 'start', behavior: scrollBehavior() })}>
             去回答
           </button>
@@ -249,7 +252,7 @@ export const TopicOverview: React.FC<{ topicKey: string; mobile?: boolean; compa
         {rest ? <p className="ov2-rest">{rest}</p> : null}
         {/* v61：网页上不能答的话题（群里的话题，ops 里没有 answer）不画「去回答」 */}
         {question ? (
-          topicAllows(t, 'answer') ? (
+          topicAllows(t, 'answer') && !headGo ? (
             <div className="ov2-act">
               <button type="button" className="btn pri sm" onClick={() => document.getElementById('a-question')?.scrollIntoView({ block: 'start', behavior: scrollBehavior() })}>去回答</button>
             </div>
@@ -390,8 +393,9 @@ export const ProgressRail: React.FC<{ topicKey: string }> = ({ topicKey }) => {
       ) : (
         <div className="a-rbig">
           {/* 停住的跟看板走：点过不管了、看板不列了是灰的已停止，和页头、结论带一个说法 */}
-          <b>{v.live ? '在做' : t ? toneWord(listTone(t)) : ''}</b>
-          {v.live?.started_at ? <span>本轮已跑 {fmtDur(now - v.live.started_at, false)}</span> : eta ? <span>预计{eta}</span> : null}
+          {/* 在做时不再写“在做”两个字（页头胶囊和输入框上沿的运行胶囊已经说了，T1253）：大字写这一轮跑了多久 */}
+          <b>{v.live ? (v.live.started_at ? `本轮已跑 ${fmtDur(now - v.live.started_at, false)}` : '刚开始') : t ? toneWord(listTone(t)) : ''}</b>
+          {!v.live && eta ? <span>预计{eta}</span> : null}
         </div>
       )}
       {note.text ? <p className={note.stuck ? 'a-stuck' : 'a-slow'}>{note.text}</p> : null}

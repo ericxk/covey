@@ -2,7 +2,7 @@ import React, { startTransition, useEffect, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { Share2 } from 'lucide-react';
 import type { SnapshotTopic, TurnView } from '@shared/api.interface';
-import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
+import { useIsDesktop, useIsWide } from '@client/src/hooks/use-breakpoint';
 import { useSnapshot, useTurns } from '@client/src/hooks/use-workbench';
 import { shortTime } from './format';
 import { ConfigBar } from './ConfigBar';
@@ -84,6 +84,8 @@ const TopicHead: React.FC<{ t: SnapshotTopic | undefined; workspace: string; fai
 const TopicPage: React.FC = () => {
   const loc = useLocation();
   const key: string = topicKeyOf(loc.pathname);
+  // 768–1023 的电脑外壳没有右栏：进度和总览照手机放在对话最上面（T1253）
+  const wide: boolean = useIsWide();
   const desktop: boolean = useIsDesktop();
   const { data: snap } = useSnapshot();
   const { data } = useTurns(key);
@@ -132,7 +134,7 @@ const TopicPage: React.FC = () => {
           readonly={t && !topicAllows(t, 'say') ? <ReadOnlyBar t={t} /> : undefined}
           // 总览卡是对话最上面的一块，随对话滚走（用户定的）：以前电脑上往下滚它就收起，对话区跟着窜，滚 40px 内容动 156px
           lead={
-            desktop ? (
+            desktop && wide ? (
               <div className="a-ovlead">
                 <TopicOverview topicKey={key} />
               </div>
@@ -145,9 +147,9 @@ const TopicPage: React.FC = () => {
           }
         />
       </div>
-      {desktop ? <PaneHandle spec={TOPIC_RAIL} /> : null}
+      {desktop && wide ? <PaneHandle spec={TOPIC_RAIL} /> : null}
       {/* 第 0 帧（hold）右栏先占好位置（T1253）：晚一帧再出来会把主栏挤窄，整栏内容左右挪（话题页首屏位移 0.11） */}
-      {desktop ? (hold ? <aside className="a-rail" aria-hidden="true" /> : <ProgressRail topicKey={key} />) : null}
+      {desktop && wide ? (hold ? <aside className="a-rail" aria-hidden="true" /> : <ProgressRail topicKey={key} />) : null}
     </div>
   );
 };

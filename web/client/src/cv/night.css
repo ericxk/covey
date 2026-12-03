@@ -55,7 +55,7 @@
 .nb-legend i{width:6px;height:6px;border-radius:50%;background:var(--c)}
 
 /* 要你处理的卡：状态色只在左边一道细边和胶囊上 */
-.nb-actgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:12px;margin-bottom:22px}
+.nb-actgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:12px;margin-bottom:22px}
 .nb-act{position:relative;border:1px solid var(--line);border-left:2px solid var(--c);border-radius:12px;background:var(--s1);padding:12px 14px;display:flex;flex-direction:column;gap:5px;min-width:0;animation:nb-slidein .35s var(--ease) both}
 .nb-acth{display:flex;align-items:center;gap:8px}
 .nb-acth .nb-meta{margin-left:auto}
@@ -95,7 +95,7 @@
 
 @keyframes nb-slidein{from{opacity:0;transform:translateY(-6px)}to{opacity:1;transform:none}}
 
-/* 768–1023px：右栏挪到主栏下面（由 Board 渲染进 .nb-mrail）；这个宽度走手机布局，没有侧栏 */
+/* 768–1023px：右栏挪到主栏下面（由 Board 渲染进 .nb-mrail）；这个宽度侧栏只有图标、没有底部标签栏（T1253） */
 @media (max-width:1023px){
   .cv .nb-scroll{padding:14px 16px 24px}
   .cv .nb-mrail{display:grid;grid-template-columns:1fr 1fr;gap:12px}

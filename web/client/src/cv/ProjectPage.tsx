@@ -2,7 +2,7 @@ import React from 'react';
 import { Link, Navigate, useLocation, useParams } from 'react-router-dom';
 import { Play } from 'lucide-react';
 import type { SnapshotProject, SnapshotTopic } from '@shared/api.interface';
-import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
+import { useIsDesktop, useIsWide } from '@client/src/hooks/use-breakpoint';
 import { newOpId, useReport, useSnapshot } from '@client/src/hooks/use-workbench';
 import { dayKey, shortWhen } from './format';
 import { Conversation } from './Conversation';
@@ -91,6 +91,8 @@ const ProjectPage: React.FC = () => {
   const { key = '' } = useParams();
   const loc = useLocation();
   const desktop: boolean = useIsDesktop();
+  // 768–1023 没有右栏：规矩、资料和文件照手机从简报页尾进（T1253）
+  const wide: boolean = useIsWide();
   const { data: snap } = useSnapshot();
   const { data: rep } = useReport(key);
   const p: SnapshotProject | undefined = snap?.projects.find((x: SnapshotProject) => x.key === key);
@@ -114,7 +116,7 @@ const ProjectPage: React.FC = () => {
   const topics: SnapshotTopic[] = ownTopics(snap, p);
   const lead: SnapshotTopic | undefined = leadOf(snap, p);
   // 电脑上右栏常驻，“记忆与文件”只是对话；没有负责人那一路时也没有右栏
-  const view: View = asked === 'rail' && (desktop || !lead) ? 'chat' : asked;
+  const view: View = asked === 'rail' && ((desktop && wide) || !lead) ? 'chat' : asked;
   const halted: boolean = isHalted(p);
   const m: ProjectMetrics = metrics(rep, p, topics);
   // 专项的胶囊：话题里最急的那件（话题按列表的颜色读，和专项一览、侧栏一致）；都不急时是专项自己的状态，灰色
@@ -174,8 +176,8 @@ const ProjectPage: React.FC = () => {
               }
               placeholder="对负责人说…"
             />
-            {desktop ? <PaneHandle spec={PROJECT_RAIL} /> : null}
-            {desktop ? <ProjectRail p={p} topics={topics} /> : null}
+            {desktop && wide ? <PaneHandle spec={PROJECT_RAIL} /> : null}
+            {desktop && wide ? <ProjectRail p={p} topics={topics} /> : null}
           </>
         ) : (
           <Fallback topics={topics} sel={selTopic} desktop={desktop} />

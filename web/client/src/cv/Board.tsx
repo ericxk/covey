@@ -3,7 +3,7 @@ import { Link, useNavigate } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import { Play } from 'lucide-react';
 import type { QuestionView, SnapshotProject, SnapshotResponse, SnapshotTopic, StatsResponse, UsageDay } from '@shared/api.interface';
-import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
+import { useIsDesktop, useIsWide } from '@client/src/hooks/use-breakpoint';
 import { hoverPrefetch, newOpId, useSettings, useSnapshot, useStats, useTidy, useUsage } from '@client/src/hooks/use-workbench';
 import { useSyncedAt } from '@client/src/lib/syncMeta';
 import { intentButton } from '@client/src/lib/navIntent';
@@ -254,6 +254,8 @@ const Board: React.FC = () => {
   const { data: snap } = useSnapshot();
   // 同步时刻单独订阅（lib/syncMeta.ts）：Covey 每推一批它就变，不再带着整份快照换新
   const syncedAtIso: string | null = useSyncedAt();
+  // 768–1023 的电脑外壳右栏挪到主栏下面（T1253），和手机同一处
+  const wide: boolean = useIsWide();
   const { data: st } = useStats();
   const tidy = useTidy().data;
   const now: number = useTick(30000);
@@ -353,7 +355,7 @@ const Board: React.FC = () => {
               <div className="nb-rows">{running.map((t: SnapshotTopic) => <RunRow key={t.key} t={t} />)}</div>
             </>
           ) : null}
-          {!desktop ? <div className="nb-mrail">{rail}</div> : null}
+          {!desktop || !wide ? <div className="nb-mrail">{rail}</div> : null}
           {!topics.length ? (
             <div className="nb-empty">
               <b>还没有话题</b>
@@ -363,8 +365,8 @@ const Board: React.FC = () => {
           <Updated at={syncedAtIso} />
         </div>
       </div>
-      {desktop ? <PaneHandle spec={BOARD_RAIL} /> : null}
-      {desktop ? <aside className="nb-rail" ref={flipRail}>{rail}</aside> : null}
+      {desktop && wide ? <PaneHandle spec={BOARD_RAIL} /> : null}
+      {desktop && wide ? <aside className="nb-rail" ref={flipRail}>{rail}</aside> : null}
     </div>
   );
 };

@@ -384,7 +384,7 @@ test('对话首屏 8 组（T1081 三期）；“去回答”第 0 帧先画问�
   assert.match(page, /const key: string = topicKeyOf\(loc\.pathname\);/u);
   assert.match(page, /window\.requestAnimationFrame\(\(\) => startTransition\(\(\) => setHoldKey\(''\)\)\)/u, '下一帧低优先级补齐');
   assert.match(page, /hold=\{hold\}/u);
-  assert.match(page, /\{desktop \? \(hold \? <aside className="a-rail" aria-hidden="true" \/> : <ProgressRail topicKey=\{key\} \/>\) : null\}/u, '第 0 帧右栏先占位（T1253：晚一帧出来会把主栏挤窄）');
+  assert.match(page, /\{desktop && wide \? \(hold \? <aside className="a-rail" aria-hidden="true" \/> : <ProgressRail topicKey=\{key\} \/>\) : null\}/u, '第 0 帧右栏先占位（T1253：晚一帧出来会把主栏挤窄）');
   // 纯函数
   assert.equal(topicKeyOf('/topics/t%E4%B8%AD1'), 't中1');
   assert.equal(topicKeyOf('/topics/abc'), 'abc');
@@ -560,4 +560,19 @@ test('网页工作台体检 A 类（T1253）：链接里的状态、字重、动
   const conv = read('cv/Conversation.tsx');
   assert.match(conv, /const stoppable: boolean = running \|\| queuedNow;/u);
   assert.match(conv, /onStop=\{stoppable \? stop : undefined\}/u);
+});
+
+test('网页工作台 B1–B3（T1253，用户 12-04 定）：窄电脑外壳、话题页一个重点、去光晕和竖条（看板渐变数字保留）', () => {
+  const bp = read('hooks/use-breakpoint.ts');
+  assert.match(bp, /const DESKTOP = '\(min-width: 768px\)'/u, '≥768 走电脑外壳，底部标签栏只给更窄的');
+  assert.match(bp, /const WIDE = '\(min-width: 1024px\)'/u);
+  assert.match(read('cv/Sidebar.tsx'), /const collapsed: boolean = userCollapsed \|\| !wide;/u, '768–1023 侧栏只有图标');
+  assert.match(read('cv/Board.tsx'), /\{!desktop \|\| !wide \? <div className="nb-mrail">\{rail\}<\/div> : null\}/u, '右栏挪到主栏下面');
+  assert.match(read('cv/night.css'), /\.nb-actgrid\{display:grid;grid-template-columns:repeat\(auto-fit,minmax\(300px,1fr\)\)/u, '卡片不留空列');
+  assert.match(read('cv/TopicOverview.tsx'), /topicAllows\(t, 'answer'\) && !headGo/u, '电脑页头有去回答，总览卡不再放');
+  assert.match(read('cv/chatTurn.tsx'), /\{live && \(roomKey \|\| brief\) \? <Pill tone="running" \/> : null\}/u, '话题页的轮次不再标在做');
+  assert.match(read('cv/Shell.tsx'), /import '\.\/a11y\.css';\nimport '\.\/plain\.css';/u);
+  const plain = read('cv/plain.css');
+  for (const rule of ['.cv.cv,.cv.cv.light{--glow:0}', '.cv.cv .send{box-shadow:none}', '.cv.cv .qc{box-shadow:none}', '.cv.cv .composer::before{display:none}', '.cv.cv .nb-act{border-left:1px solid var(--line)}']) assert.ok(plain.includes(rule), rule);
+  assert.match(read('cv/v2.css'), /background-clip:text/u, '看板结论数字的渐变照旧（ui.md 2.3）');
 });

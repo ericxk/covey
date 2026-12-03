@@ -157,7 +157,8 @@ export const AgentTurn = React.memo(function AgentTurn({ turn, hl, who, avatar, 
         {avatar ?? <span className="avc">{who.slice(0, 1)}</span>}
         <b>{who}</b>
         <span>{shortWhen(turn.ended_at || turn.started_at)}</span>
-        {live ? <Pill tone="running" /> : null}
+        {/* 话题页里在做由页头胶囊和运行胶囊说（T1253）；大厅、负责人对话里一行行是不同的人在做，照旧标 */}
+        {live && (roomKey || brief) ? <Pill tone="running" /> : null}
         {onQuote && !live ? <QuoteButton onClick={onQuote} /> : null}
       </div>
       {chip ? (
@@ -205,8 +206,8 @@ export const AgentTurn = React.memo(function AgentTurn({ turn, hl, who, avatar, 
       {turn.images?.length ? <ShownImages images={turn.images} /> : null}
       {live && !cur ? (
         <div className="typing">
-          <span className="dots"><i /><i /><i /></span>
-          {turn.stopping ? STOPPING_WORD : turn.steps?.length ? '正在做' : '在做…'}
+          <span className="dots" role="img" aria-label="在做"><i /><i /><i /></span>
+          {turn.stopping ? STOPPING_WORD : roomKey || brief ? (turn.steps?.length ? '正在做' : '在做…') : null}
         </div>
       ) : null}
       {turn.notes?.length ? <Notes notes={turn.notes} topicKey={turn.topic_key ?? topicKey} jobId={turn.job_id} /> : null}

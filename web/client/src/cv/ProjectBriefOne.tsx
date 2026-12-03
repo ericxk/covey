@@ -9,7 +9,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import type { MemoryIndex, ReportResponse, SnapshotProject, SnapshotResponse, SnapshotTopic, TurnView } from '@shared/api.interface';
-import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
+import { useIsDesktop, useIsWide } from '@client/src/hooks/use-breakpoint';
 import { useMemoryIndex, useTurns, useProjectFull } from '@client/src/hooks/use-workbench';
 import { getDraft, setDraft } from '@client/src/lib/conv-store';
 import { TopicBadge } from './RoleAvatar';
@@ -192,6 +192,7 @@ const LeadPanel: React.FC<{ lead: SnapshotTopic; p: SnapshotProject; base: strin
 };
 
 export const ProjectBriefOne: React.FC<{ p: SnapshotProject; snap: SnapshotResponse; lead: SnapshotTopic | undefined; base: string; rep?: ReportResponse; topics: SnapshotTopic[] }> = ({ p, snap, lead, base, rep, topics }) => {
+  const wide: boolean = useIsWide();
   const desktop: boolean = useIsDesktop();
   const now: number = useTick(30000);
   const nav = useNavigate();
@@ -274,7 +275,7 @@ export const ProjectBriefOne: React.FC<{ p: SnapshotProject; snap: SnapshotRespo
             )}
           </section>
           {/* 手机：和负责人说、规矩和文件的入口在进展下面、时间轴前面（不压在时间轴和两张明细最底下） */}
-          {desktop ? null : (
+          {desktop && wide ? null : (
             <div className="bo-foot">
               <Link className="bo-say" to={`${base}/chat`}>对负责人说一句…</Link>
               {lead ? <Link className="bo-more" to={`${base}/rail`}>规矩、资料和文件 ›</Link> : null}

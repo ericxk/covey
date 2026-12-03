@@ -3,7 +3,7 @@ import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Outlet, useLocation, useNavigate, useNavigationType, useMatch } from 'react-router-dom';
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
-import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
+import { useIsDesktop, useIsWide } from '@client/src/hooks/use-breakpoint';
 import { useSnapshotCache } from '@client/src/hooks/use-snapshot-cache';
 import { abortPrefetch, setPollPath, snapshotFetched, topicOfPath, useSnapshot, useWarmup } from '@client/src/hooks/use-workbench';
 import { cancelPendingGo, setNavigator, settleIntent, useNavIntentStore, type NavIntent, type NavOpts } from '@client/src/lib/navIntent';
@@ -38,6 +38,7 @@ import './mobile.css';
 // 灵敏度（T1081）：按钮当场反馈、动画只动 transform/opacity、导航进度条、分包占位。放在最后
 import './snappy.css';
 import './a11y.css';
+import './plain.css';
 import { SideArea } from './Sidebar';
 import { usePlatformBadge, TabBar } from './TabBar';
 
@@ -113,6 +114,7 @@ const KEEP_PHONE: readonly KeepSpec[] = [...KEEP_DESKTOP, { path: '/topics', mat
 
 const Shell: React.FC = () => {
   const desktop: boolean = useIsDesktop();
+  const wide: boolean = useIsWide();
   const { isLoading, isError, error, refetch, data } = useSnapshot();
   useSnapshotCache();
   // 发版之前打开、没刷新的旧页面：切走时自动刷新（旧页面按旧规则算话交给谁，修过的串台会再出现）
@@ -181,7 +183,7 @@ const Shell: React.FC = () => {
     document.addEventListener('visibilitychange', on);
     return () => document.removeEventListener('visibilitychange', on);
   }, []);
-  const cls: string = `cv${getUi().light ? ' light' : ''}${desktop ? '' : ' m'}${noTabs ? ' notabs' : ''}${booting ? ' cv-boot' : ''}${bg ? ' bg' : ''}`;
+  const cls: string = `cv${getUi().light ? ' light' : ''}${desktop ? '' : ' m'}${desktop && !wide ? ' narrow' : ''}${noTabs ? ' notabs' : ''}${booting ? ' cv-boot' : ''}${bg ? ' bg' : ''}`;
   // 没有标签栏时平台角标会压在输入框的发送键上：把输入框抬到它上面（feel.css 的 --badge-lift）
   const badge = usePlatformBadge();
   const lift: React.CSSProperties | undefined = noTabs && badge.lift ? ({ '--badge-lift': `${badge.lift}px` } as React.CSSProperties) : undefined;

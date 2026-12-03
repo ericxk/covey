@@ -33,6 +33,7 @@ import { isPinned, pinnedTopics, pinsShown, withPinIntents, type PinIntent } fro
 import { settingsTo } from './pathsDevices';
 import { HallIcon, useHere, usePending, pendingWords, useUpgradeMark, onBoard, onHall } from './shellNav';
 import { byMember, groupCount, groupTo, sideGroups, starterWords, type SideGroup } from './groups';
+import { useIsWide } from '@client/src/hooks/use-breakpoint';
 
 /** 侧栏话题行右下角画状态点的状态：要你处理、告诉你一声和在做的；做完、空闲、排队、已停止不画（灰点不带信息） */
 const LOUD: ReadonlySet<ToneKey> = new Set<ToneKey>(['waiting', 'stopped', 'stuck', 'result', 'running']);
@@ -732,7 +733,10 @@ const Sidebar: React.FC<{ mini: boolean }> = ({ mini }) => {
 
 /** 电脑侧栏和拖宽的把手：单独订阅“侧栏收起”，收起展开只重画这一块，不带着整个外壳（T1081 二期） */
 export const SideArea: React.FC = () => {
-  const collapsed: boolean = useCollapsed();
+  // 768–1023（平板竖屏、飞书桌面窄窗）侧栏只有图标（T1253），宽屏照旧按你收没收起
+  const userCollapsed: boolean = useCollapsed();
+  const wide: boolean = useIsWide();
+  const collapsed: boolean = userCollapsed || !wide;
   return (
     <>
       <Sidebar mini={collapsed} />
