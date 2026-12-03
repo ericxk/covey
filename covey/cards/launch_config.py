@@ -285,7 +285,7 @@ def summary_block(choice, lines):
 
 def device_setting(key, kind, current, options):
     """A 执行设备 row: 本机, then each device (alias, title) of ``options``."""
-    return Setting(key, '执行设备', kind, current, [('', LOCAL), *options])
+    return Setting(key, '设备', kind, current, [('', LOCAL), *options])
 
 
 def launch_form_card(token, *, model, choices, effort, workspace=None, names=(), run_mode='direct', topic_tag='', notice='',
@@ -321,7 +321,7 @@ def launch_form_card(token, *, model, choices, effort, workspace=None, names=(),
         facts = [f'思考预算 {effort_text(choice, effort)}', *(['工作模式 {}（{}）'.format(*WORK_MODES[mode])] if mode else []),
                  *([f'工作区 {workspace}' + (f' · 设备 {devices[workspace]}' if workspace in devices else ''),
                     RUN_MODES['direct'] + '运行' if run_mode == 'direct' else RUN_MODES['worktree']] if legacy else
-                   [f'执行设备 {dict(device_options).get(device, device)}'] if device else [])]
+                   [f'设备 {dict(device_options).get(device, device)}'] if device else [])]
         summary = summary_block(choice, facts) if choice else md('模型目录准备中，请稍后重新打开配置。')
         adjust = fold('launch_adjust', md(grey(ADJUST_TITLE if legacy else HOME_ADJUST_TITLE)), rows, expanded=bool(expanded or page), background='grey-50',
                       padding='0px 12px 0px 12px', spacing='0px')

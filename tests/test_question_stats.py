@@ -76,6 +76,27 @@ class QuestionStatsTest(unittest.TestCase):
         self.assertEqual((second["cards"], second["questions"], second["picked_recommended"], second["turns"]), (1, 1, 0, 1))
         self.assertEqual(found["unread"], {"questions": 0, "jobs": 0})
 
+    def test_the_recommended_mark_is_the_cores_and_not_a_substring(self):
+        # G9: the script's copy of core/look.py RECOMMENDED_MARK (it runs where only python3 is), the same pattern and flags.
+        from covey.core import look
+        self.assertEqual((stats.RECOMMENDED_MARK.pattern, stats.RECOMMENDED_MARK.flags),
+                         (look.RECOMMENDED_MARK.pattern, look.RECOMMENDED_MARK.flags))
+        card = {"questions": [question("a", "方案", "哪个？", "A (Recommended)", "B"), question("b", "方案", "哪个？", "不推荐 A", "B")],
+                "answers": {"a": {"answers": ["A (Recommended)"]}, "b": {"answers": ["推荐我自己写的"]}}}
+        self.assertEqual([row[1:3] for row in stats.items(card)], [(True, True), (False, False)])
+
+    def test_what_the_asking_rules_say_is_counted_to_look_at(self):
+        # G10: only looked at, never refused.
+        marked = {"id": "m", "header": "名字", "question": "叫什么？",
+                  "options": [{"label": "tidy（推荐）", "description": "不选的代价：要改三处"}, {"label": "sorter"}]}
+        late = {"id": "l", "header": "顺序", "question": "先做哪件？", "options": [{"label": "先 B"}, {"label": "先 A（推荐）"}]}
+        deploy = {"id": "d", "header": "部署", "question": "现在部署吗？", "options": [{"label": "部署"}, {"label": "推荐先不"}]}
+        seen = stats.observe([{"questions": [marked, late, deploy], "answers": {"m": {"answers": ["tidy（推荐）"]},
+                                                                                "l": {"answers": ["先 B"]}}}])
+        self.assertEqual((seen["questions"], seen["other"], seen["single"], seen["single_marked"]), (3, 2, 3, 2))
+        self.assertEqual((seen["mark_not_first"], seen["mark_no_cost"], seen["sloppy_mark"]), (1, 1, 1))
+        self.assertEqual((seen["answered_option"], seen["picked_mark"]), (2, 1))
+
     def test_a_day_without_turns_or_cards_says_so_and_the_text_reads(self):
         found = self.run_json("2026-11-11:2026-11-11")["windows"][0]
         self.assertEqual((found["cards"], found["turns"], found["cards_per_100_turns"], found["picked_recommended_pct"]),

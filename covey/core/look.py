@@ -23,7 +23,19 @@ own (cards/board.py LOOKS), so that it can move here without a change (tests/tes
 Standard library only, importing nothing of the Bridge's."""
 from __future__ import annotations
 
+import re
 from typing import NamedTuple
+
+# An option's 推荐 mark (core/checkpoint.py: “（推荐）” at the end of its label; a Harness's own question writes
+# "(Recommended)"): one pattern for every reader of it (the card's title, the answers' record, the lead's context, the memory,
+# scripts/question_stats.py and scripts/owner_metrics.py, which copy it and are checked against it). Not in ``export`` yet: the
+# page's copy (web/client/src/cv/look.json) takes it with the page's next change.
+RECOMMENDED_MARK = re.compile(r"[（(]\s*(?:推荐|recommended)\s*[）)]", re.IGNORECASE)
+
+
+def strip_recommended(text) -> str:
+    """``text`` without its 推荐 marks and the blanks before them (a title, an answer kept in the memory)."""
+    return re.sub(r"\s*" + RECOMMENDED_MARK.pattern, "", str(text or ""), flags=re.IGNORECASE)
 
 # What a state asks of the owner: ACT 要你处理, TELL 告诉你一声, BACK 背景.
 ACT, TELL, BACK = "act", "tell", "back"

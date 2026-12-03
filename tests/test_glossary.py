@@ -29,7 +29,7 @@ from unittest import mock
 from covey.app.butler import butler_handoff, butler_projects, butler_tracks
 from covey.app.project import project_lead, project_loop
 from covey.app import prompts
-from covey.core import butler_tool_specs, look, track_ledger
+from covey.core import butler_tool_specs, glossary_words, look, track_ledger
 
 REPO = Path(__file__).resolve().parent.parent
 GOLDEN = REPO / "tests" / "golden" / "cards.json"
@@ -39,8 +39,8 @@ PACKED = GOLDEN.with_name("cards.json.xz")
 # the Bridge's own threads, which the docs call 后台线程 and the interface never mentions. ``一路`` and ``多路`` are not words
 # of a path (同一路径, 多路径).
 # 长期约定, 当前决定, 待核对参考 (the memory's older parts), 记忆中心 and 仓库地图 went with the memory's and the repo map's new words.
-RETIRED = re.compile("主线程|线程|话题区|长活|快事|路在做|一路(?!径)|多路(?!径)|Personal Agent|由快事升级|派发活卡片|专项整理|话题摘要|约好回来看|该回来看了"
-                     "|长期约定|当前决定|待核对参考|记忆中心|仓库地图")
+# Read from the glossary itself (core/glossary_words.py, G1): a word it retires is caught the day it is added there.
+RETIRED = glossary_words.retired_words()
 
 # The status words docs/glossary.md 状态词 retired (要换掉的说法, core/look.py RETIRED), each as a word of its own: not inside a
 # longer one (完成标准, 发送失败, 打断). They are checked where a state is said and the module is clean of them: the global
@@ -52,22 +52,20 @@ RETIRED = re.compile("主线程|线程|话题区|长活|快事|路在做|一路(
 STATUS_WORDS = sorted({re.sub(r"[^一-鿿]", "", word) for words in look.RETIRED.values() for word in words} - {""},
                       key=len, reverse=True)
 STATUS_RETIRED = re.compile(r"(?<![一-鿿])(" + "|".join(STATUS_WORDS) + r")(?![一-鿿])")
-STATUS_MODULES = ("covey/cards/board.py", "covey/cards/overview.py", "covey/cards/project_card.py", "covey/cards/status_card.py",
-                  "covey/cards/dispatch_card.py", "covey/app/panels/digest.py", "covey/app/panels/overview.py", "covey/app/panels/pins.py",
-                  "covey/app/project/project_facts.py", "covey/app/panels/status_cards.py", "covey/app/project/dispatch_cards.py",
-                  "covey/core/board_read.py",
-                  # B8's second batch.
-                  "covey/cards/trace_view.py", "covey/cards/streaming.py", "covey/cards/task_status.py", "covey/core/status_line.py",
-                  "covey/core/checkpoint.py", "covey/core/turn_words.py", "covey/core/progress.py", "covey/core/text.py",
-                  "covey/core/failure.py", "covey/app/turns/job_dispatch.py", "covey/app/turns/recovery_cards.py", "covey/cards/recovery.py",
-                  "covey/app/turns/diag_summary.py", "covey/app/turns/subagent_recovery.py", "covey/app/butler/butler_search.py",
-                  "covey/core/butler_mcp.py", "covey/core/track_ledger.py", "covey/core/collab.py", "covey/backends/claude/handoff.py",
-                  "covey/cards/question_cards.py", "covey/app/questions/question_display.py", "covey/cards/answer_card.py",
-                  "covey/cards/review.py", "covey/app/butler/butler_reply.py", "covey/app/launch/switch_handoff.py", "covey/app/launch/harness_switch.py",
-                  "covey/cards/switch_form.py", "covey/app/panels/about_panel.py", "covey/cards/about_panel.py",
-                  "covey/app/memory/memory_panel.py", "covey/cards/memory_panel.py", "covey/app/memory/memory_collect.py")
-STATUS_SAMPLES = ("digest.board", "overview.", "project.", "status_card.", "task.", "trace.", "main_task.", "question.",
-                  "recovery.", "switch.", "settings.about", "settings.memory")
+# G2: every module of covey/ is checked (a new one too), every golden sample; what keeps such a word is listed with why.
+# A dict's keys (an older record's words, read) and a re pattern's text (words matched, never shown) are not what anyone reads.
+COMMAND_ERROR = "an error a command or a check gave, as it gave it (docs/glossary.md 状态词)"
+STATUS_EXEMPT = (  # (path, a piece of the literal, why)
+    ("covey/core/look.py", "", "RETIRED: the table of the words the surfaces no longer say, itself"),
+    ("covey/app/harnesses.py", "失败", COMMAND_ERROR),
+    ("covey/app/web/web_panels.py", "失败", COMMAND_ERROR),
+    ("covey/backends/agy/bridge.py", "失败", COMMAND_ERROR),
+    ("covey/backends/claude/upstream.py", "失败", COMMAND_ERROR),
+    ("covey/core/diff.py", "失败", COMMAND_ERROR),
+    ("covey/core/repomap.py", "失败", COMMAND_ERROR),
+    ("covey/core/workspaces.py", "失败", COMMAND_ERROR),
+    ("covey/service/installer.py", "完成", "the installer's own lines in the terminal (完成。去飞书私聊…), not a state of a topic"),
+)
 
 # (path, the literal as it is written, why it keeps the old word)
 ALLOWED = (
@@ -81,6 +79,19 @@ ALLOWED = (
      "RETIRED: the same"),
     ("covey/core/track_route.py", "新开一路",
      "ALONE_WORDS: words the owner may type to say a message is its own (matched, never shown); old spellings still count"),
+    # docs/glossary.md 设备: 执行设备 is said only where its old entry says it is gone.
+    ("covey/app/butler/butler_tools.py", "执行设备入口已下线", "the note that the old entry is gone (glossary 设备)"),
+    ("covey/app/launch/harness_switch.py", "执行设备入口已下线", "the same"),
+    ("covey/app/project/project_lead.py", "执行设备入口已下线", "the same"),
+    ("covey/app/web/web_switch.py", "执行设备入口已下线", "the same"),
+    ("covey/core/devices.py", "执行设备入口已下线", "the same"),
+    ("covey/core/device_access.py", "删掉定时任务", "the system's crontab, not the owner's 周期任务"),
+    ("covey/core/glossary_words.py", "", "how each retired word is matched: the table of the words itself"),
+)
+# Golden samples whose fixture is the owner's own words (a question he typed), not Covey's: (sample, words, why).
+GOLDEN_ALLOWED = (
+    ("task.answer_card_asked", "私聊区", "the owner's own question in the fixture"),
+    ("task.question_copy_asked", "私聊区", "the same"),
 )
 
 # Switches that list every optional tool and rule.
@@ -109,9 +120,24 @@ def tool_texts(tools):
         yield from strings(tool.get("input_schema", {}))
 
 
-def literals(path: Path):
-    """(line, text) of the string literals of a module outside docstrings."""
+def shown_literals(path: Path):
+    """``literals`` but a dict's keys and the pattern of a re call (re.compile, re.search …): not what anyone reads."""
     tree = ast.parse(path.read_text(encoding="utf-8"))
+    hidden = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Dict):
+            hidden.update(id(key) for key in node.keys if key is not None)
+        elif (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and isinstance(node.func.value, ast.Name)
+              and node.func.value.id == "re" and node.args):
+            hidden.update(id(part) for part in ast.walk(node.args[0]))
+    for line, text, node in literals(path, nodes=True, tree=tree):
+        if id(node) not in hidden:
+            yield line, text
+
+
+def literals(path: Path, nodes=False, tree=None):
+    """(line, text) of the string literals of a module outside docstrings (``nodes``: and the node, of ``tree`` when given)."""
+    tree = tree or ast.parse(path.read_text(encoding="utf-8"))
     docstrings = set()
     for node in ast.walk(tree):
         if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)) and node.body:
@@ -120,7 +146,7 @@ def literals(path: Path):
                 docstrings.add(id(first.value))
     for node in ast.walk(tree):
         if isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in docstrings:
-            yield node.lineno, node.value
+            yield (node.lineno, node.value, node) if nodes else (node.lineno, node.value)
 
 
 # What a public doc does not say, outside fenced code blocks and inline code: (name, pattern, what to write instead).
@@ -188,7 +214,7 @@ class RetiredWordsTest(unittest.TestCase):
         self.addCleanup(patcher.stop)
 
     def test_the_words_themselves_are_matched(self):
-        for word in ("主线程", "线程", "话题区", "长活", "快事", "还有 3 路在做", "并行的一路", "多路并行", "Personal Agent",
+        for word in ("主线程", "线程", "话题区", "长活", "快事", "还有 3 路在做", "并行的一路", "多路并行", "切到 Personal Agent 模式",
                      "由快事升级（你说了长活）", "派发活卡片", "长期约定", "当前决定", "待核对参考", "网页记忆中心", "仓库地图"):
             self.assertIsNotNone(RETIRED.search(word), word)
         for word in ("管家", "话题", "专项的话题", "后台", "同一路径", "还有 3 件事在做", "由管家转成专项", "规矩", "决定", "负责人记的",
@@ -201,7 +227,21 @@ class RetiredWordsTest(unittest.TestCase):
         samples = json.loads(text)
         self.assertGreater(len(samples), 100)
         for name, card in samples.items():
-            self.assertClean(strings(card), f"golden sample {name}")
+            kept = [words for sample, words, _ in GOLDEN_ALLOWED if sample == name]
+            self.assertClean([text for text in strings(card) if not any(words in text for words in kept)],
+                             f"golden sample {name}")
+
+    def test_the_words_are_read_from_the_glossary(self):
+        """G1: the retired words are the glossary's 不再用 column, each qualified one decided in CONTEXT."""
+        entries = glossary_words.parse(glossary_words.default_path().read_text(encoding="utf-8"))
+        self.assertGreaterEqual(len(entries), 45)
+        self.assertLessEqual({"线程", "定时任务", "小模型判断", "执行设备", "长期约定"}, {entry.word for entry in entries})
+        self.assertEqual(glossary_words.undecided(entries), [], "a retired word with a qualifier: say in CONTEXT how it is matched")
+        self.assertFalse(set(glossary_words.CONTEXT) - {entry.word for entry in entries}, "CONTEXT names a word the glossary dropped")
+        for word in ("定时任务", "小模型判断", "执行设备", "在 cron 里跑", "私聊区的卡", "并行的一路", "由快事升级成专项"):
+            self.assertIsNotNone(RETIRED.search(word), word)
+        for word in ("私聊里发一句", "升级到新版本", "主人答", "同一路径", "crontab 里", "main thread lock", "迁移数据"):
+            self.assertIsNone(RETIRED.search(word), word)
 
     # (b)
     def test_the_butlers_rules_in_full_use_no_retired_word(self):
@@ -301,14 +341,24 @@ class RetiredWordsTest(unittest.TestCase):
         for word in ("完成标准", "发送失败", "停住了", "已停止", "做完", "等你", "要你定：推哪几个？", "被停止了", "重启打断"):
             self.assertIsNone(STATUS_RETIRED.search(word), word)
         text = GOLDEN.read_text(encoding="utf-8") if GOLDEN.exists() else lzma.decompress(PACKED.read_bytes()).decode("utf-8")
-        samples = {name: card for name, card in json.loads(text).items() if name.startswith(STATUS_SAMPLES)}
-        self.assertGreater(len(samples), 250)
+        samples = json.loads(text)
+        self.assertGreater(len(samples), 400)
         found = [f"{name}: {match.group()!r} in {text[max(0, match.start() - 20):match.end() + 20]!r}"
                  for name, card in samples.items() for text in strings(card) for match in STATUS_RETIRED.finditer(text)]
         self.assertEqual(found, [], "golden samples of the global cards with a status word docs/glossary.md retired")
-        found = [f"{relative}:{line}: {match.group()!r} in {text[:60]!r}" for relative in STATUS_MODULES
-                 for line, text in literals(REPO / relative) for match in STATUS_RETIRED.finditer(text)]
-        self.assertEqual(found, [], "string literals of the global cards with a status word docs/glossary.md retired")
+        found, used = [], set()
+        for path in sorted((REPO / "covey").rglob("*.py")):
+            relative = path.relative_to(REPO).as_posix()
+            for line, text in shown_literals(path):
+                for match in STATUS_RETIRED.finditer(text):
+                    kept = [entry for entry in STATUS_EXEMPT if entry[0] == relative and entry[1] in text]
+                    if kept:
+                        used.update(entry[:2] for entry in kept)
+                    else:
+                        found.append(f"{relative}:{line}: {match.group()!r} in {text[:60]!r}")
+        self.assertEqual(found, [], "string literals with a status word docs/glossary.md retired: say it as core/look.py "
+                                    "STATES does, or list it in STATUS_EXEMPT with why")
+        self.assertEqual({entry[:2] for entry in STATUS_EXEMPT}, used, "a STATUS_EXEMPT entry no longer matches anything: remove it")
 
     def test_the_glossary_is_in_the_repo_and_the_agents_file_points_to_it(self):
         self.assertTrue((REPO / "docs" / "glossary.md").is_file())
@@ -331,7 +381,8 @@ class OwnerWordTest(unittest.TestCase):
     # OWNER_GAP), the group cards' words (to change on a sample), the pattern 仓库出口检查 finds the old word by in what a
     # turn wrote into a repository (core/repo_check.py).
     KEPT = ("主人答", "主人定的", "主人停止", "替主人答的", "管家按主人的话代答", "(?:用户|主人)",
-            "主人在网页上停了这个话题", "主人在网页工作台说", "(?<![物女男])主人")
+            "主人在网页上停了这个话题", "主人在网页工作台说", "(?<![物女男])主人",
+            '"主人"')  # core/glossary_words.py CONTEXT: how the retired word itself is matched (by this test).
 
     def test_no_string_of_the_code_calls_the_user_the_owner(self):
         import io

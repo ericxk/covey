@@ -32,7 +32,7 @@ from pathlib import Path
 from covey.app.questions import question_dedup
 from covey.app.answers import MESSAGE, SKIPPED
 from covey.app.prompts import project_block, project_memory_lines
-from covey.core import board_read
+from covey.core import board_read, look
 from covey.core import memory as core_memory
 from covey.core import memory_usage, memstore, project_library, project_memory, projects, triage
 from covey.core.attachments import ATTACHMENTS_HEADER, parse_attachment_block
@@ -47,7 +47,7 @@ ANSWER_HEAD = ""  # Was "主人答：" before T1227; the readers take both (app/
 # aside) or holds on (starts with 等等、先别). Rules alone, no model: what slips through the owner voids from the search.
 ASKS_BACK = re.compile(r"(?:[?？]|[吗么呢])[\s。.！!~～…]*$")
 HOLDS_ON = re.compile(r"^[\s，,。.、：:]*(?:等等|先别)")
-RECOMMENDED = re.compile(r"[（(]\s*推荐\s*[）)]")  # An option's own mark, not part of what it says.
+RECOMMENDED = look.RECOMMENDED_MARK  # An option's own mark, not part of what it says.
 _MARKS = re.compile(r"[\s，,。.！!、；;：:（）()【】\[\]“”\"'‘’~～…]+")
 ARTIFACTS_PER_TURN = 8
 FILES_PER_MESSAGE = 5

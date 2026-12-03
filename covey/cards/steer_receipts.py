@@ -175,7 +175,7 @@ def receipt_card(record, *, source=""):
                        + ("点「重新排队」，或" if record.get("requeue") else "") + "直接在本话题重新发送。")
     elif unread_now(record):
         details.append("模型将在当前步骤（命令或子任务）结束后读取补充，长命令运行时需等待其结束。"
-                       + ("点击「打断它，马上读」会提前停止当前命令（不终止本轮），让模型立即读取；推送、部署类命令不会被打断。"
+                       + ("点“马上读”会提前停下当前这条命令（不停这一轮），让模型马上读到；推送、部署类命令不会被打断。"
                           if INTERRUPT in offers(record) else "")
                        + ("紧急补充（含“马上”“立刻”“停”“过期”等词）送达 20 秒未读到时将自动打断。"
                           if record.get("stops") else ""))

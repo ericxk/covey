@@ -38,6 +38,14 @@ def single(qid, header, *labels, kind=None):
             **({"kind": kind} if kind else {})}
 
 
+class RecommendedMarkTest(unittest.TestCase):
+    def test_the_mark_is_the_cores(self):
+        # G9: the script's copy of covey/core/look.py RECOMMENDED_MARK (covey/app/answers.py reads the core's), the same.
+        from covey.core import look
+        self.assertEqual((metrics.RECOMMENDED.pattern, metrics.RECOMMENDED.flags),
+                         (look.RECOMMENDED_MARK.pattern, look.RECOMMENDED_MARK.flags))
+
+
 class OwnerMetricsTest(unittest.TestCase):
     def setUp(self):
         self.state = Path(tempfile.mkdtemp())

@@ -113,6 +113,47 @@ class TableTest(unittest.TestCase):
                          "web/client/src/cv/look.json is stale: python3 -B scripts/export_look.py --out web/client/src/cv/look.json")
 
 
+class RecommendedMarkTest(unittest.TestCase):
+    """G9: an option's 推荐 mark is read with one pattern, look.RECOMMENDED_MARK; no module writes its own."""
+
+    # (path, a piece of the literal, why it is not the mark)
+    OTHERS = (
+        ("covey/core/look.py", "", "the pattern itself"),
+        ("covey/app/questions/question_dedup.py", "按推荐", "the owner's words 按推荐 in an answer, not an option's mark"),
+        ("covey/core/menu_choice.py", "推荐", "the 推荐 · of a thinking budget in the settings"),
+        ("covey/app/memory/memory_weekly.py", "（推荐）", "_NOT_HIS: a line that is an option's words is not the owner's (a match, not a strip)"),
+    )
+
+    def test_one_pattern(self):
+        import ast
+        repo = Path(__file__).resolve().parent.parent
+        found, used = [], set()
+        for path in sorted([*(repo / "covey").rglob("*.py"), *(repo / "scripts").glob("*.py")]):
+            relative = path.relative_to(repo).as_posix()
+            if relative in ("scripts/question_stats.py", "scripts/owner_metrics.py"):
+                continue  # Copies the tests compare with the core's (tests/test_question_stats.py, tests/test_owner_metrics.py).
+            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+                if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                        and node.func.attr in ("compile", "sub", "search", "match", "findall", "fullmatch", "replace")):
+                    continue
+                for arg in node.args[:1]:
+                    if isinstance(arg, ast.Constant) and isinstance(arg.value, str) and re.search("推荐|recommended", arg.value, re.I):
+                        kept = [entry for entry in self.OTHERS if entry[0] == relative and entry[1] in arg.value]
+                        if kept:
+                            used.update(entry[:2] for entry in kept)
+                        else:
+                            found.append(f"{relative}:{node.lineno}: {arg.value[:40]!r}")
+        self.assertEqual(found, [], "read an option's 推荐 mark with covey/core/look.py RECOMMENDED_MARK or strip_recommended")
+        self.assertEqual({entry[:2] for entry in self.OTHERS}, used, "an OTHERS entry matches nothing any more: remove it")
+
+    def test_the_mark_and_not_its_lookalikes(self):
+        for label in ("A（推荐）", "A (Recommended)", "A （ 推荐 ）", "Default (recommended)", "A（推荐）：理由"):
+            self.assertIsNotNone(look.RECOMMENDED_MARK.search(label), label)
+        for label in ("不推荐", "A（不推荐）", "推荐方案 A", "A（推荐方案）", "推荐：A"):
+            self.assertIsNone(look.RECOMMENDED_MARK.search(label), label)
+        self.assertEqual(look.strip_recommended("A（推荐）：理由"), "A：理由")
+
+
 class ToneTest(unittest.TestCase):
     def test_statuses(self):
         cases = [("waiting_user", {}, "waiting"), ("waiting_workspace", {}, "waiting"), ("queued", {}, "queued"),

@@ -26,7 +26,7 @@ FOLLOW_UPS = {"diagnose": ("看原因", DIAGNOSE_KIND), "split": ("拆小再试"
 # error to copy to whoever helps; no turn starts.
 REPORT_KIND, REPORT_LABEL = "bridge_job_report", "复制诊断"
 REPORT_NOTE = "复制诊断：在话题中生成脱敏诊断摘要（含版本、任务号、最近进度、重试与错误信息），便于排障。"
-FOLLOW_UP_NOTES = {"diagnose": "看原因：开一轮只读排查，看看这一轮为什么没成功，不改文件、不重跑。",
+FOLLOW_UP_NOTES = {"diagnose": "看原因：开一轮只读排查，看看这一轮为什么停住了，不改文件、不重跑。",
                    "split": "拆小再试：把这件事拆成更小的几步重新做，被拦下的那块先跳过。",
                    "switch_model": "换个模型：打开换配置，换一个模型接着做这件事。",
                    "other_harness": "换个 Harness：打开换配置，预选一个现在能用的别的 Harness，你确认后才换，接着做这件事。"}

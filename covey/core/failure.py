@@ -87,7 +87,7 @@ OWN = {
     # policy event is "policy" instead): the same words would be refused again (T872).
     "policy_refusal": ("模型安全策略拒绝了本轮请求；原样重试通常仍会被拒，建议拆小再试或更换模型",
                        (SPLIT, SWITCH_MODEL)),
-    "model_unavailable": ("所选模型在当前账号里用不了（没有权限、已下线或不支持所选档位），重试不会成功；换个模型接着做",
+    "model_unavailable": ("所选模型在当前账号里用不了（没有权限、已下线或不支持所选档位），重试也没用；换个模型接着做",
                           (SWITCH_MODEL,)),
 }
 SAID_CHARS = 300  # Of a Harness's own words for a failure (``said_of``), on the card.
@@ -336,7 +336,7 @@ def follow_up(name, record, view):
                 "先核对上一轮已经做完的部分（交接摘要、检查点、输出和文件），不重复做；再接着做剩下的。"
                 "上一轮被安全策略拦下的那块，换个做法完成；还是做不了就跳过，最后告诉用户跳过了什么、为什么。")
     if name == DIAGNOSE:
-        return (f"看原因：任务 #{number} 为什么没成功",
+        return (f"看原因：任务 #{number} 为什么停住了",
                 f"用户点了「看原因」，想知道上一轮为什么没成功。\n\n{said}\n\n"
                 "这是一轮只读排查：看日志、进程、检查点、输出和相关文件找原因；不要改文件，不要重跑上一轮的工作，"
                 "不要提交、停止或重启任何任务和服务。最后用几句话说清：哪一步出的错、为什么、下一步建议怎么做"

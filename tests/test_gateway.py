@@ -307,7 +307,7 @@ class CodexAcmeTests(AcmeTestCase):
         self.assertEqual([note["retry"] for note in notes], [{"attempt": 1, "reason": "上游限流（429）"},
                                                              {"attempt": 2, "reason": "上游限流（429）"},
                                                              {"attempt": 3, "reason": "模型服务暂时不可用"},
-                                                             {"attempt": 4, "reason": "模型服务额度已用完，" + back + " 恢复，重试不会成功，可点停止"}])
+                                                             {"attempt": 4, "reason": "模型服务额度已用完，" + back + " 恢复，重试也没用，可以点“停止”"}])
         config = dict(rpc.requests)["thread/start"]["config"]
         self.assertEqual(config["model_providers.acme.stream_max_retries"], 10)
         base = config["model_providers.acme.base_url"]

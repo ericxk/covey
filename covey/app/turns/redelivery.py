@@ -34,7 +34,7 @@ def delivery_context(ctx, record, saved_job):
 
 
 REDELIVERED_STATUS = "结果已重新投递"
-REDELIVERY_UNCONFIRMED = "结果可能已经送达，但飞书没有确认；请先查看本话题。再点“重新投递结果”只会重发同一条，不会多发一份。"
+REDELIVERY_UNCONFIRMED = "结果可能已经送达，但飞书没有确认；请先查看本话题。再点“重新发送”只会重发同一条，不会多发一份。"
 # A card its first send tried, which was not kept to send again as it was (Redelivery.saved_outgoing).
 TRIED_NOT_KEPT = "这条结果之前已经发过一次，可能已经送达；请先查看本话题。不会另发一张卡，也不会重新执行任务。"
 

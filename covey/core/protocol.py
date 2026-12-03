@@ -75,7 +75,7 @@ def quota_reason(message):
         when = datetime.datetime.fromisoformat(found[1].replace("Z", "+00:00")).astimezone() if found else None
     except ValueError:
         when = None
-    return "模型服务额度已用完" + (f"，{when:%m-%d %H:%M} 恢复" if when else "") + "，重试不会成功，可点停止"
+    return "模型服务额度已用完" + (f"，{when:%m-%d %H:%M} 恢复" if when else "") + "，重试也没用，可以点“停止”"
 
 
 def retry_reason(code, message):

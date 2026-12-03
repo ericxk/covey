@@ -130,7 +130,7 @@ def failure_words(ctx, code, words, reset, now) -> str:
     if code == "model_unavailable":
         return f"Antigravity 不认 {model}（账号没有它的权限、它已下线，或不支持所选档位）"
     if code == "quota_exhausted" and reset:
-        return f"Antigravity 的 {model} 额度用完了，{clock(reset, now)} 恢复；恢复前重试不会成功，可以换个模型接着做"
+        return f"Antigravity 的 {model} 额度用完了，{clock(reset, now)} 恢复；恢复前重试也没用，可以换个模型接着做"
     return ""
 
 

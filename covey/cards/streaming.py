@@ -8,10 +8,10 @@ CardRuntime is what they read of it).
 
 from __future__ import annotations
 
-import re
 from typing import Any, Callable, NamedTuple, Protocol
 
 from covey.core.defaults import work_mode_tag
+from covey.core import look
 from covey.core.jobs import job_stop_action_value
 from covey.core.text import safe_text
 from covey.core.topics import shown_title
@@ -74,14 +74,13 @@ SLIM_DETAILS_ID = "slim_details"
 SLIM_DETAILS_TITLE = "详情"
 # An option's recommendation mark, which an answer's title carried as the answer ("远端旧分支 →
 # 删两个已合并的（推荐）; 本…").
-RECOMMENDED = re.compile(r"\s*(?:（推荐）|\(推荐\)|\(Recommended\))")
 
 
 def card_title_for_question(question: str, runtime: CardRuntime) -> str:
     """The title after T12 · #196 (the title bar and the chat-list and Pin preview): the request's first 24
     characters, two lines in the topic side panel (36 took three there), written as every card
     writes a title (core/topics.py shown_title: 验收：睡 75 秒, as the answer card and the hand-off say it)."""
-    return shown_title(runtime.compact_text(RECOMMENDED.sub("", question or ""), 24)) or runtime.default_title
+    return shown_title(runtime.compact_text(look.strip_recommended(question), 24)) or runtime.default_title
 
 
 HEAD_ID = "task_head"

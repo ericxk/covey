@@ -19,6 +19,7 @@ from covey.app.questions.held_notes import note_parts
 from covey.app.questions.question_dedup import EXTRA_ANSWERS, extra_answers
 from covey.cards.question_cards import GENERIC_HEADER, SKIP_LABEL, SKIP_VALUE, SUBMIT_LABEL, SUPPLEMENT, single_choice
 from covey.cards.review import compact_text
+from covey.core import look
 
 
 class AnswerIncomplete(ValueError):
@@ -256,7 +257,7 @@ def submitted_answer(record, fields):
 CHOSE_RECOMMENDED = "chose_recommended"
 # An option's 推荐 mark (core/checkpoint.py ASK_RULE: “（推荐）” at the end of its label; a Harness's own question may say
 # "(Recommended)").
-RECOMMENDED_MARK = re.compile(r"[（(]\s*(?:推荐|recommended)\s*[）)]", re.IGNORECASE)
+RECOMMENDED_MARK = look.RECOMMENDED_MARK
 
 
 def chose_recommended(questions, answers) -> dict:

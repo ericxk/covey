@@ -26,7 +26,7 @@ import re
 from pathlib import Path
 from typing import NamedTuple
 
-from covey.core import memory, memstore, web_sync
+from covey.core import look, memory, memstore, web_sync
 from covey.core.state import read_object
 
 OWNER_CHAT = "owner-chat.json"  # app/access.py OWNER_CHAT: the owner's private chat with the bot.
@@ -57,7 +57,6 @@ _POINTS = re.compile(r"按照|按|参见|详见|另见|见|依据|依照|根据|
                      r"主人答|你答过|你定的|主人定的|以及|和|与|及|[、/:：·\s]")
 _TITLED = "「“『《"  # A code followed by one of these is followed by its title already.
 _OPENED = {"「": "」", "“": "”", "『": "』"}
-_RECOMMENDED = re.compile(r"\s*[（(]推荐[）)]\s*$")
 
 
 class Shown(NamedTuple):
@@ -102,7 +101,7 @@ def title_of(entry) -> str:
         words = " ".join(str(entry.text or "").split())
         words = words[len("主人答："):] if words.startswith("主人答：") else words
         asked, arrow, answer = words.partition("→")
-        answer = _RECOMMENDED.sub("", answer).strip()
+        answer = look.strip_recommended(answer).strip()
         words = answer if len(answer) >= ANSWER_MIN else (f"{asked.strip()}→{answer}" if arrow and answer else asked)
         return words.strip() or str(entry.title or "")
     return str(entry.title or "") or memstore.auto_title(entry.text)

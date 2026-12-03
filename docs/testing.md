@@ -32,6 +32,12 @@ python3 -B -m unittest discover -s tests -p test_steer.py        # 不经地图�
 - 卡片 JSON 能否被 CardKit 接受：`scripts/cardkit_check.py --profile <机器人 profile> <样例名|文件>` 只建卡、不发消息（`--dry-run` 只量大小和节点数）。
 - `tests/` 不是包，只用 `discover -s tests`；测试模块互不导入，共用的在 `tests/support/`；本地测试不调模型、不发飞书、不继承 Bridge 的环境变量。
 
+### 文案的自动检查
+
+- `tests/test_glossary.py`：名词表“不再用”一列由 `covey/core/glossary_words.py` 从 `docs/glossary.md` 直接读出（带限定语的旧词在它的 `CONTEXT` 里写怎么查；名词表新加了带限定语的旧词又没写，测试会失败）；状态词默认扫 `covey/` 全部模块和全部卡片样本，字典的键和 `re` 的模式不算，留着旧词的写进 `STATUS_EXEMPT` 并写原因。扩展的测试也能 `from covey.core import glossary_words` 用同一份词。
+- `tests/test_copy.py`：在卡片样本上查 [UI 规范第 6、7 节](ui.md#6-按钮)：正文里让人点的按钮名（点“X”）是现在有的按钮；中文旁边用全角标点和“”，中英文、中文和数字之间留空格（窄位时长除外）；不写“成功”“请注意”、感叹号和营销词；自己的按钮 2 到 5 个汉字、不叫“确定”“好”。每条豁免都写原因，用不上的豁免会让测试失败。
+- `tests/test_look.py` 的 `RecommendedMarkTest`：选项的“推荐”标记只用 `core/look.py` 的 `RECOMMENDED_MARK` 认；`scripts/question_stats.py`、`scripts/owner_metrics.py` 各留一份同样的正则（它们只靠 python3 跑），测试核对两边一样。网页那份等网页下次改动时从 `look.json` 导出。
+
 ### 批量合入
 
 同一台机器上几个话题并行改这个仓库时，各自 rebase、各自在最新 `main` 上跑全量再推，会一直追着 `main` 跑：别人一合入，地图就过期，又得再来一遍全量。`scripts/land.py` 把合入收成一处：

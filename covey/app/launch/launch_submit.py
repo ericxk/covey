@@ -187,7 +187,7 @@ def _submit_launch_form(app, ctx, event):
         selection, run_mode, device = _launch_workspace(record, fields)
         if device:
             # An older card's 执行设备 row (D2Y4T): no new topic starts on a device; its other choices are kept on the card.
-            raise ValueError(devices.START_RETIRED + '；任务尚未启动，执行设备选回「本机」再点开始')
+            raise ValueError(devices.START_RETIRED + '；任务还没开始，把设备选回「本机」再点开始')
         if str(fields.get('path') or '').strip() and not app.runtime.access.is_owner(event.get('operator_id', '')):
             raise ValueError(OWNER_ONLY_PATH)  # A typed path is added to the saved workspaces.
         # Validate all user choices before changing a route or queue.
@@ -300,7 +300,7 @@ def _launch_workspace(record, fields):
         raise ValueError('请选择工作区')
     device = defaults.get('device') or ''
     if not isinstance(device, str):
-        raise ValueError('执行设备无效')
+        raise ValueError('这台设备不在设备名单里')
     # Cards published before the field existed submit without it.
     run_mode = fields.get('run_mode') or defaults.get('run_mode') or 'direct'
     if not isinstance(run_mode, str) or run_mode not in RUN_MODES:

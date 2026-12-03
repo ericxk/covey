@@ -92,7 +92,7 @@ def refusal(ctx, capabilities, title) -> str:
     if found != READ or gates.allows(capabilities, gates.READ_ONLY, ctx):
         return ""
     return (f"这一轮只能只读，{title} 做不到只读，这一轮没有启动。"
-            "可以点“🔁 换配置”换到 Claude 或 Codex 的模型再发一次。")
+            "可以点“换配置”换到 Claude 或 Codex 的模型再发一次。")
 
 
 def note(ctx) -> str:

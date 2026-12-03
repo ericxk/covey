@@ -157,7 +157,7 @@ class ViewTest(unittest.TestCase):
         record = failed(failure_code="timeout")
         view = failure.failure_view(record)
         shown, prompt = failure.follow_up(failure.DIAGNOSE, record, view)
-        self.assertEqual(shown, "看原因：任务 #7 为什么没成功")
+        self.assertEqual(shown, "看原因：任务 #7 为什么停住了")
         self.assertIn("只读排查", prompt)
         self.assertIn("不要改文件", prompt)
         self.assertIn(view["title"], prompt)

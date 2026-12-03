@@ -32,7 +32,7 @@ from types import SimpleNamespace
 WORKTREE_ON_CARD = "新建独立 worktree 需在飞书端操作"
 LEAD_PLACE = "负责人的工作区和运行方式不能换：只能换 Harness、模型和思考预算"
 LEAD_REPOS = "负责人用的仓库跟着专项（只读），不能在这里换"
-DEVICE_FIXED = "换配置不能换执行设备，话题留在原来的机器上；要用别的设备，在话题里用 covey device"
+DEVICE_FIXED = "换配置不能换设备，话题留在原来的机器上；要用别的设备，在话题里用 covey device"
 # A topic here moved onto a device's workspace by an older page's 换配置 (用户 D2Y4T): only a topic already on a device may still
 # switch to one; any other is refused so (core/devices.py START_RETIRED).
 TO_DEVICE = "换配置不能把话题换到设备上：执行设备入口已下线；要用别的设备，在话题里用 covey device"

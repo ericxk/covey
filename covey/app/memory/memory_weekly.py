@@ -38,7 +38,7 @@ from pathlib import Path
 from covey.app import assist
 from covey.app.butler import track_judge
 from covey.app.butler.track_judge import Failed
-from covey.core import ask_kinds, memory, memory_gate, memstore, projects
+from covey.core import ask_kinds, look, memory, memory_gate, memstore, projects
 from covey.core.file_lock import file_lock
 from covey.core.state import read_for_write, read_object, write_json
 from covey.core.text import cut
@@ -364,7 +364,7 @@ def declined(state_dir) -> list:
     for entry in memstore.entries(state_dir, scope="", kinds=("decision",), statuses=("active", "done", "archived")):
         question, sep, answer = str(entry.text or "").partition("→")
         question = question.removeprefix("主人答：").strip()
-        answer = answer.replace("（推荐）", "").strip()
+        answer = look.strip_recommended(answer).strip()
         if sep and _ASKED_TO_KEEP.search(question) and _SAID_NO.match(answer):
             quoted = _QUOTED.findall(question)
             found.append(cut(max(quoted, key=len) if quoted else question, KNOWN_TEXT))

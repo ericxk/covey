@@ -39,7 +39,11 @@ KINDS = (
     ("占机器", re.compile(r"GPU|显卡|卡时|集群|占用|占机器|长期运行|常驻|配额", re.I)),
 )
 OTHER = "其他"
-RECOMMENDED = "推荐"
+# An option's 推荐 mark, as covey/core/look.py RECOMMENDED_MARK says it (tests/test_question_stats.py checks they agree): this
+# script runs where only python3 is, so it does not import covey. "不推荐" or "推荐方案 A" is not the mark.
+RECOMMENDED_MARK = re.compile(r"[（(]\s*(?:推荐|recommended)\s*[）)]", re.IGNORECASE)
+# What a recommended option's description says of not taking it (core/checkpoint.py): rough, only looked at.
+COST = re.compile(r"代价|否则|不选|若不|如果不|风险|会导致|不然")
 SKIPPED = "不回答此题"
 LEAD_ANSWERED = "answered_by_lead"  # core/triage.py ANSWERED.
 
@@ -125,9 +129,44 @@ def items(card: dict):
             continue
         answer = answers.get(question.get("id"))
         given = [str(each) for each in (answer.get("answers") or () if isinstance(answer, dict) else ())]
-        offered = any(RECOMMENDED in str((option or {}).get("label") or "") for option in question.get("options") or ()
-                      if isinstance(option, dict))
-        yield kind(question), offered, any(RECOMMENDED in each for each in given), any(SKIPPED in each for each in given)
+        marked = {str(option.get("label") or "") for option in question.get("options") or ()
+                  if isinstance(option, dict) and RECOMMENDED_MARK.search(str(option.get("label") or ""))}
+        yield kind(question), bool(marked), any(each in marked for each in given), any(SKIPPED in each for each in given)
+
+
+def observe(cards: list[dict]) -> dict:
+    """What the asking rules say (core/checkpoint.py), counted to look at, never to refuse: questions outside the five kinds
+    that are asked (OTHER), single choices with exactly one 推荐 (first, with a description that says what not taking it
+    costs), picked when answered with an option, and the cards over four questions."""
+    n = Counter()
+    for card in cards:
+        questions = [question for question in card.get("questions") or () if isinstance(question, dict)]
+        answers = card.get("answers") if isinstance(card.get("answers"), dict) else {}
+        n["cards"] += 1
+        n["cards_over_4"] += len(questions) > 4
+        for question in questions:
+            n["questions"] += 1
+            n["other"] += kind(question) == OTHER
+            if question.get("multiple"):
+                continue
+            options = [option for option in question.get("options") or () if isinstance(option, dict)]
+            labels = [str(option.get("label") or "") for option in options]
+            marks = [index for index, label in enumerate(labels) if RECOMMENDED_MARK.search(label)]
+            n["single"] += 1
+            n["single_marked"] += len(marks) == 1
+            n["sloppy_mark"] += any("推荐" in label and not RECOMMENDED_MARK.search(label) and "不推荐" not in label
+                                    for label in labels)
+            if len(marks) != 1:
+                continue
+            n["mark_not_first"] += marks[0] != 0
+            said = str(options[marks[0]].get("description") or "").strip()
+            n["mark_no_cost"] += not COST.search(said)
+            answer = answers.get(question.get("id"))
+            given = [str(each) for each in (answer.get("answers") or () if isinstance(answer, dict) else ())]
+            if len(given) == 1 and given[0] in labels:
+                n["answered_option"] += 1
+                n["picked_mark"] += given[0] == labels[marks[0]]
+    return dict(n)
 
 
 def first_jobs(jobs: list[dict]) -> set:
@@ -171,6 +210,7 @@ def stats(cards: list[dict], jobs: list[dict], since: str, until: str, firsts: s
         "first_turn_cards": first, "first_turn_pct": share(first, len(cards)),
         "kinds": {name: {"questions": count[name], "picked_recommended": picked[name], "skipped": skipped[name]}
                   for name in [*(name for name, _ in KINDS), OTHER]},
+        "observed": observe(cards),
     }
 
 
@@ -185,6 +225,14 @@ def show(row: dict) -> str:
              f"  第一轮就问的卡 {row['first_turn_cards']}（{pct(row['first_turn_pct'])}），负责人替答的卡 {row['lead_answered_cards']}",
              "  按类别（题 / 选推荐 / 不回答）：" + "，".join(
                  f"{name} {each['questions']}/{each['picked_recommended']}/{each['skipped']}" for name, each in row["kinds"].items())]
+    seen = row.get("observed") or {}
+    if seen.get("questions"):
+        def part(a, b):
+            return f"{seen.get(a, 0)}/{seen.get(b, 0)}（{pct(round(100 * seen.get(a, 0) / seen[b], 1) if seen.get(b) else None)}）"
+        lines.append(f"  观测（不拦）：五类之外的题 {part('other', 'questions')}，单选带推荐 {part('single_marked', 'single')}，"
+                     f"用选项作答时选了推荐 {part('picked_mark', 'answered_option')}，推荐不在第一项 {seen.get('mark_not_first', 0)}，"
+                     f"推荐项没写不选的代价 {seen.get('mark_no_cost', 0)}，推荐写法不规范 {seen.get('sloppy_mark', 0)}，"
+                     f"超过 4 题的卡 {seen.get('cards_over_4', 0)}")
     return "\n".join(lines)
 
 
