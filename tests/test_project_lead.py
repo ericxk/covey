@@ -1710,7 +1710,7 @@ class HandoffTest(unittest.TestCase):
             text = butler_handoff.note(kind, label="T41", title="导出", owner=lead)
             self.assertNotIn("选择、部署", text)
             self.assertIn(checkpoint.ASK_SHORT + "照常问用户", text)
-            self.assertIn("其余能撤回、有推荐的按推荐做，在结论里写明怎么改回", text)
+            self.assertIn("其余能撤回、有推荐的按推荐做，影响外部行为或默认值的在结论里顺带写明怎么改回", text)
 
     def test_a_handoff_need_not_say_never_to_ask(self):
         # P0-B: handoffs had to say "never ask" themselves. The butler's and the lead's tools that open a topic say the
@@ -1719,7 +1719,7 @@ class HandoffTest(unittest.TestCase):
         tools = {tool["name"]: tool for tool in (*butler_tool_specs.TOOLS, *butler_tool_specs.PROJECT_TOOLS)}
         for name in ("topic_start", "topic_fork", "project_topic_start"):
             self.assertIn(butler_tool_specs.ASK_NOTE, tools[name]["input_schema"]["properties"]["prompt"]["description"], name)
-        self.assertIn("什么时候问用户话题自己知道，不用写“严禁发问题卡”", project_lead.lead_rules())
+        self.assertIn("什么时候问用户话题自己知道，不用写“别问用户”", project_lead.lead_rules())
 
     def test_the_butlers_notes_are_as_they_were(self):
         owner = butler_handoff.Asked()
@@ -1829,7 +1829,7 @@ class StorePackTest(Case):
         self.assertIn("规矩（用户明说以后都照做的）", pack)
 
     def test_the_leads_rules_say_to_hand_on_the_decisions_just_made(self):
-        self.assertIn("用户刚拍板的关键决定写进交给话题的话里", project_lead.lead_rules())
+        self.assertIn("用户刚定的关键决定写进交给话题的话里", project_lead.lead_rules())
         with mock.patch.dict(os.environ, {"COVEY_PROJECT_TRIAGE": "1", "COVEY_COLLAB": "1"}):
             rules = project_lead.lead_rules(noted=True)
             tools = json.dumps(butler_tool_specs.lead_tools({"COVEY_PROJECT_TRIAGE": "1"}), ensure_ascii=False)

@@ -357,3 +357,81 @@ class OwnerWordTest(unittest.TestCase):
                     if "主人" in words:
                         found.append(f"{path.relative_to(root)}:{token.start[0]}: {token.string[:80]}")
         self.assertFalse(found, "用户（给模型看的）或你（给人看的），不写主人：\n" + "\n".join(found))
+
+
+class RuleWritingTest(unittest.TestCase):
+    """How the rules ask a reply, a report and a handoff to read (docs/architecture.md 什么时候问, docs/projects.md 派活说明和汇报
+    笔记): by what each is for, not as a layout to fill in, and in words the rules do not keep jargon of their own in (a model
+    says back what its rules say: 口径 in 7 places of them, in 13 % of the replies)."""
+
+    # The rules' own words that replies took up. A word the owner may say himself, quoted (“收口”), is what to look for.
+    ECHOED = re.compile("收口|闭环|口径|终态|回读")
+    OLD_LAYOUT = ("短小节", "一眼能扫完", "每项一行", "排成一眼")
+
+    def texts(self):
+        from covey.core import checkpoint, topic_first
+        for switch in ("0", "1"):
+            for extra in ({}, {"COVEY_PROJECT_TRIAGE": "1", "COVEY_COLLAB": "1"}):
+                with mock.patch.dict(os.environ, {topic_first.SWITCH: switch, "COVEY_PROJECTS": "1", **extra}):
+                    yield f"lead rules {switch} {sorted(extra)}", project_lead.lead_rules(noted=True)
+                    yield f"butler rules {switch} {sorted(extra)}", prompts.butler_rules()
+        yield "constraints", prompts.constraints("Claude Code")
+        yield "lead constraints", prompts.constraints("Claude Code", lead=True)
+        yield "reminders", prompts.RESUME_REMINDERS
+        yield "checkpoint", checkpoint.checkpoint_rules()
+        yield "checkpoint topic first", checkpoint.checkpoint_rules(topic_first=True)
+        yield "wake-up", project_loop.WAKE_TEXT
+        yield "owner start", project_loop.OWNER_START_TEXT
+        yield "handoff", butler_handoff.lead_note(butler_handoff.START, "T12", "迁移账单", "话题")
+        for tools in ((*butler_tool_specs.TOOLS, *butler_tool_specs.PROJECT_TOOLS, *butler_tool_specs.TRIAGE_TOOLS,
+                       *butler_tool_specs.BUTLER_PROJECT_TOOLS), butler_tool_specs.lead_tools()):
+            yield from (("tool", text) for text in tool_texts(tools))
+
+    def test_the_rules_keep_none_of_the_words_replies_echo(self):
+        found = [f"{where}: …{text[max(0, m.start() - 20):m.end() + 10]}…" for where, text in self.texts()
+                 for m in self.ECHOED.finditer(text) if text[max(0, m.start() - 1):m.start()] != "“"]
+        self.assertFalse(found, "\n".join(found))
+
+    def test_a_reply_reads_by_what_it_is_for_not_by_a_layout(self):
+        rules = prompts.constraints("Claude Code")
+        for where, text in (("constraints", rules), ("reminders", prompts.RESUME_REMINDERS),
+                            ("lead", project_lead.lead_rules())):
+            for words in self.OLD_LAYOUT:
+                self.assertNotIn(words, text, where)
+        notes = "".join(tool_texts(butler_tool_specs.lead_tools()))  # A report note's own words (project_note).
+        for words in self.OLD_LAYOUT:
+            self.assertNotIn(words, notes)
+        self.assertIn("几件并列的事才分行", notes)
+        for line in prompts.WRITING_RULES:
+            self.assertIn(line, rules)
+        joined = "".join(prompts.WRITING_RULES)
+        for words in ("第一句写结论", "短段落", "少用加粗和英文标识符", "并列才用列表", "短回答不加标题", "例：不写", "过程簿记",
+                      "只取里面的事实和数字"):
+            self.assertIn(words, joined)
+        self.assertIn("第一句写结论", prompts.RESUME_REMINDERS)
+        self.assertTrue(prompts.RICH_RULE.startswith("- 只有长的交付和几种方案的对比才用"))
+
+    def test_a_wake_up_turn_writes_a_few_lines_of_what_it_did(self):
+        for text in (project_loop.WAKE_TEXT, project_lead.lead_rules()):
+            self.assertIn("只写几行调度记录", text)
+            self.assertIn("调了什么、在等什么", text)
+        self.assertIn("不写给人看的汇报", project_loop.WAKE_TEXT)
+        self.assertIn("project_note 标 report", project_loop.WAKE_TEXT)
+
+    def test_a_handoff_says_four_things_plainly(self):
+        from covey.core import topic_first
+        for switch in ("0", "1"):
+            with mock.patch.dict(os.environ, {topic_first.SWITCH: switch}):
+                rules = project_lead.lead_rules()
+            for part in (prompts.HANDOFF_FOUR, prompts.HANDOFF_PLAIN, prompts.HANDOFF_EXAMPLE):
+                self.assertIn(part, rules, switch)
+        for words in ("要做成什么", "已知什么", "边界", "怎么算做完"):
+            self.assertIn(words, prompts.HANDOFF_FOUR)
+        for words in ("施压", "“方案定为 B”", "只取里面的事实和数字"):
+            self.assertIn(words, prompts.HANDOFF_PLAIN)
+        good = prompts.HANDOFF_EXAMPLE.rsplit("，写“", 1)[1]
+        for words in ("严禁", "务必", "立即", "拍板", "红线", "**"):
+            self.assertNotIn(words, good)
+        self.assertIn(prompts.HANDOFF_PLAIN, prompts.SHARED_RULES[2])  # The butler's handoffs too.
+        self.assertIn("第一句写结论或要他定的事", project_lead.REPORT_RULE)
+        self.assertIn(project_lead.REPORT_RULE, project_lead.lead_rules())

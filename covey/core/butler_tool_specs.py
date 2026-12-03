@@ -169,7 +169,7 @@ TOOLS = (
                     "在问什么或最后一句、更新时间。问进度、找相关话题、决定要不要转交时先用它；每条消息开头的快照已经有概况。",
      "input_schema": {"type": "object", "properties": {
          "group": {"type": "string", "enum": ["waiting", "result", "running", "recent", "all"],
-                   "description": "waiting 等你，result 有结果没看（和看板同一口径：停住的、停止的也算，没看过的不论多久都在），"
+                   "description": "waiting 等你，result 有结果没看（和看板算法一样：停住的、停止的也算，没看过的不论多久都在），"
                                   "running 在做，recent 最近 3 天动过的（默认），all 全部"},
          "query": {"type": "string", "description": "按 T 号、标题（首条消息的第一行）、工作区过滤；"
                                                     "按链接、路径、内容找是哪个话题做的，用 topics_search"},
@@ -420,11 +420,11 @@ PROJECT_TOOLS = (
          "thread": THREAD, "why": {"type": "string", "description": "可选，一句话：用户为什么要停"}}}},
     {"name": "project_note",
      "description": "在专项卡上记一条进展（最多 600 字）。report 为 true 的要告诉用户：Bridge 按风格把原文发给他（里程碑和完成、"
-                    "话题结束、或详细时才发），照 Markdown 显示：第一行一句话写结论，细节另起行，几件事写成短列表（每项一行），"
-                    "不挤成一段，不写标题和表格。kind：milestone 里程碑，thread 话题的结果，note 一般进展。要用户定的事用 project_ask。"
+                    "话题结束、或详细时才发），照 Markdown 显示：第一句写结论或要他定的事，接着用平常话写清楚，"
+                    "几件并列的事才分行，不写标题和表格。kind：milestone 里程碑，thread 话题的结果，note 一般进展。要用户定的事用 project_ask。"
                     "decision 为 true 时也记进决定日志（之后每一轮都看到最近 10 条）。别每步都记。",
      "input_schema": {"type": "object", "required": ["text"], "properties": {
-         "text": {"type": "string", "description": "最多 600 字（" + ZI_RULE + "）：第一行写结论，细节可以另起行、写成短列表"},
+         "text": {"type": "string", "description": "最多 600 字（" + ZI_RULE + "）：第一句写结论，几件并列的事才分行"},
          "report": {"type": "boolean", "description": "要告诉用户为 true；默认 false，只放在卡上"},
          "kind": {"type": "string", "enum": ["milestone", "thread", "note"], "description": "默认 note"},
          "decision": {"type": "boolean", "description": "这是一条定下来的决定为 true"}}}},
@@ -443,7 +443,7 @@ PROJECT_TOOLS = (
          "title": {"type": "string", "description": "可选，标题，40 字内"},
          "text": {"type": "string", "description": "一句话，200 字内"}}}},
     {"name": "project_memory_revise",
-     "description": "改专项记忆里已有的一条（id 是专项记忆每行开头〔〕里的）：口径变了、记错了、两条说的是一件事，都用它，"
+     "description": "改专项记忆里已有的一条（id 是专项记忆每行开头〔〕里的）：内容变了、记错了、两条说的是一件事，都用它，"
                     "不要再追加一条“XXX 作废”。op：update 改这条的正文或种类（改之前的原文留在修改记录里）；"
                     "supersede 用新的替代旧的（text 写新条，或 by 写已有的一条的 id 来合并重复），旧的收进历史、不再每轮带上；"
                     "retire 这条不再成立或已办完，收进历史。不能改、替代或作废用户定的规矩和他留下的限制（要改请问用户）；"

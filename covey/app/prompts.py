@@ -50,11 +50,27 @@ def search_rules() -> tuple[str, ...]:
 
 
 # 富文本块 (core/rich_md.py, docs/ui.md 富文本块): what the cards and the web page draw beyond Markdown, in the first
-# message's rules only (a resumed turn's reminder does not repeat it).
-RICH_RULE = ("- 卡片和网页工作台还认这几种写法，只在能让风险、对比、长明细一眼看清时用，短回答照常写："
+# message's rules only (a resumed turn's reminder does not repeat it). Named for long deliveries and comparisons alone
+# (T1261): listed as a menu, they were reached for in replies of any length.
+RICH_RULE = ("- 只有长的交付和几种方案的对比才用卡片和网页工作台认的这几种块，其余回答不用："
              "`> [!NOTE]`、`[!TIP]`、`[!IMPORTANT]`、`[!WARNING]`、`[!CAUTION]` 开头的提示框（同一行可跟标题，一条回答最多两个）；"
              "单独成行的 `<details>`、`<summary>标题</summary>` 到 `</details>`，收起十几行以上的次要明细（日志、完整清单），"
              "结论不放进去；`- [ ]`、`- [x]` 清单；`metrics` 围栏的指标条（每行 `标签 | 数值 | 变化`，只放实测有的数）。块里不再套块。")
+
+
+# How a reply reads, by what it is for (T1261, in place of "短小节、列表、编号步骤" and "排成一眼能扫完的结构": replies took
+# them as a template, 九成 of a project's topics' replies bold and in lists). A short pair of a real reply before and after
+# shows it; no list of banned words (it lengthens the rules and is copied too), and the rules keep none of their own jargon.
+WRITING_RULES = (
+    "- 第一句写结论，或要用户定的事。",
+    "- 解释概念、同步进展时用日常说法写成短段落，少用加粗和英文标识符，不造词，不用压缩的简称；"
+    "排查和交付时文件名、命令照常写，命令、日志、路径、diff 和代码片段放进代码块。",
+    "- 几样东西并列才用列表，有先后的步骤才编号；短回答不加标题。"
+    "例：不写“已核对 `T949` 回执：首批 **`576 / 576`** 路增量双审已 100% 零缺漏落盘”，写“第一批 576 条双审都写完了，没有缺的”。",
+    "- 不加装饰性的话和防御性的免责（“需要说明的是”“仅供参考”），真影响结论的前提在那条结论旁说一次；"
+    "结尾不写“已按规则执行”“未改动其他配置”这类过程簿记。",
+    "- 接着旧文档、旧报告写时，只取里面的事实和数字，不沿用它的写法和用词。",
+)
 
 
 # For a backend without a system channel the rules are only in a fresh session's message;
@@ -62,7 +78,7 @@ RICH_RULE = ("- 卡片和网页工作台还认这几种写法，只在能让风�
 RESUME_HEAD = (
     "接着这个话题（会话）做，要追问就在这个话题里问。",
     "报告留在本地，用户要求发布时才发。",
-    "只回复要发回飞书的消息正文，用适合飞书的 Markdown：短小节、列表、编号步骤，需要时用代码块。",
+    "只回复要发回飞书的消息正文：第一句写结论或要用户定的事，日常说法写成短段落，并列的才用列表，命令和代码放代码块。",
     "要确认之前，先把用户要的方案和决策背景写完整，不要缩成一句提问。",
 )
 RESUME_REMINDERS = "\n".join((*RESUME_HEAD, SEARCH_RULE, LANGUAGE_RULE))
@@ -144,10 +160,9 @@ def constraints(backend_name: str, runtime_note: str = "", notes: tuple[str, ...
         "这个桥接器的约束：",
         "- 只回复要发回飞书的消息正文。",
         "- 详略跟着请求走：用户要的完整方案、证据和决策背景都写全，不写空话。",
-        "- 结论和数字只按终态证据写：查到的、跑出来的才写，推算的标明是推算；提交成功、排队中、进程还在、HTTP 200 都不算做完。",
-        "- 用适合飞书的 Markdown：短小节、列表、编号步骤；命令、日志、路径、diff 和代码片段放进代码块。",
+        "- 结论和数字只写查到的、跑出来的，推算的标明是推算；提交成功、排队中、进程还在、HTTP 200 都不算做完。",
+        *WRITING_RULES,
         RICH_RULE,
-        "- 不写大段文字，排成一眼能扫完的结构；不加装饰性的话。",
         f"- 你在飞书桥接器里运行，{runtime_note}。",
         *(() if lead else (WORK_RULE,)),
         "- 不做破坏性操作、不碰密钥、不大范围改文件系统、不从飞书启动长期运行的服务，除非用户最新一条消息明确要求而且风险低。",
@@ -246,7 +261,7 @@ PROJECT_LIBRARY_HEAD = "专项资料库（用户给专项的文件，和专项�
 PROJECT_PART_HEADS = {
     core_memory.RULE: "规矩（用户明说以后都照做的）：",
     core_memory.DECISION: "决定（用户答过的问题，一题一条，只管那道题问的范围；换了批次、目标或扩大范围要重新问）：",
-    core_memory.REFERENCE: "负责人记的（负责人整理的口径，不是用户原话；和用户的话冲突时让路，不能单独作为替用户答题的依据）：",
+    core_memory.REFERENCE: "负责人记的（负责人整理的，不是用户原话；和用户的话冲突时让路，不能单独作为替用户答题的依据）：",
 }
 VOIDED_HEAD = "上一轮之后作废、不再适用的（之前带过，现在不要再照着做）："
 LEFT_PARTS = "专项记忆里这一轮放不下、没有带上的：{parts}（都还在专项记忆里）。"
@@ -375,7 +390,7 @@ MEMORY_RULES = (
 MEMORY_LAYER_RULES = (  # With a project's lines in the block: what its three parts are (core/memory.py PARTS).
     "专项的记忆分三段：“规矩”是用户明说以后都照做的；“决定”是用户答过的问题，一题一条，只管那道题问的范围"
     "（哪一版、哪一批、什么目标），同一范围里照着做、重试不用再问，换了批次、目标或扩大了范围，不能当作用户已经同意，照常问；"
-    "“负责人记的”是负责人整理的口径。",
+    "“负责人记的”是负责人整理的，不是用户原话。",
     "标“负责人记的”的可以照着做，但它不是用户的原话：和用户的话、规矩、决定冲突时让路，也不能单独作为替用户答题、"
     "或做要用户点头的事的依据。",
 )
@@ -690,6 +705,14 @@ AREA_OPENING = (
     # Nothing wakes the butler after its turn (ClaudePartner's "never say later unless something brings you back").
     "- 这一轮结束后你不会自己醒来。没有在跑的话题会把结果带回来时，不要说“稍后”“等下”；没当场答完的事，派进话题再结束。",
 )
+# How the butler and a lead write a handoff (T1261): a lead's said what to do in pressing words ("严禁……立即开展严格只读的终验",
+# "供用户拍板") and the topic took the lead for its reader. The four parts of a lead's (HANDOFF_FOUR), in plain words; a decision
+# handed on as itself; of an old report or document only its facts and figures, not its wording (the jargon goes on otherwise).
+HANDOFF_FOUR = "要做成什么、已知什么（定下的决定、查到的事实和数字）、边界（范围、别碰什么）、怎么算做完"
+HANDOFF_PLAIN = ("不写“严禁”“务必”“立即”“供拍板”这类施压的话。传下去的决定直接写决定本身，如“方案定为 B”，不写“用户已拍板 B”。"
+                 "引用或接着之前的报告、文档写时，只取里面的事实和数字，不沿用它的写法和用词。")
+HANDOFF_EXAMPLE = ("例：不写“用户已正式批复：**批准 1 次 32 卡 Spot 隔离短窗实测**，请立即开工，严格遵守以下红线”，"
+                   "写“测一次 32 卡 Spot（已批，最多 90 分钟），只动隔离服务，到时间没测完也先退卡；做完的标准：测出吞吐和错误率，卡已退回”。")
 # 派活门槛 (core/butler_tool_specs.py DISPATCH_OWN, DISPATCH_BUTLER): what goes to a topic, in topic_start's words.
 DISPATCH_HEAD = f"其余的事都交给话题去做，不要在自己这一轮里做：{DISPATCH_OWN}。"
 SHARED_RULES = (
@@ -700,6 +723,7 @@ SHARED_RULES = (
     "用 topic_send 追加，在跑的作为补充，停了的开下一轮。下面说的工具都是 Bridge 工具（MCP 服务 bridge 的工具，名字是 mcp__bridge__<工具名> 或 mcp_bridge_<工具名>）。",
     "- 用 topic_start、topic_send、topic_fork 交给话题时，写干净的任务说明：用户原话和附件 Bridge 会自动附上，"
     "你不用抄，也不要写路由的话、不要抄附件的本机路径。"
+    "用平常话写清要做成什么、已知什么、边界，用户说了怎么算做完的也写上；" + HANDOFF_PLAIN +
     "规矩块里全局“相关时才带”的那几条话题看不到：和这件事相关、要话题照做的，把短码填进 memory，Bridge 按原文带给它。",
     "- 一句话里有几件独立的事，就开几个话题。话题都从主目录开工，不用选工作区；要改代码的，把用到的仓库写进 repos（repos_list 里的名字，要改的写 write），拿不准就问用户。",
     "- 两个以上话题都可能是这件事时不要猜：" + ASK_PICK.format(tool=ASK_TOOL) + "，选项是候选话题（T 号和标题）和“另开”。"
@@ -742,11 +766,11 @@ CONVERGE_RULE = ("用户要把一件事“收口”“收敛”“汇总一下�
 # thread until it stalled. With 专项 on, a matter of several lines, or the owner asking for all of it brought together, goes
 # into a project (one there already, else a new one); a single line still goes to the topic at it. Said after CONVERGE_RULE
 # (``shared_rules``), so the rules with 专项 off stay as they were.
-CONVERGE_PROJECT = ("这件事本身是几条线（几个话题各做一块、最后要合起来验收），或用户要的是全局统筹、多线收口时，收进专项，"
+CONVERGE_PROJECT = ("这件事本身是几条线（几个话题各做一块、最后要合起来验收），或用户要的是全局统筹、把几条线合起来时，收进专项，"
                     "不要挑一个普通话题当主线、把几条线塞给它：快照或 projects_list 里已有做这件事的专项，用 project_send 交给它，"
                     "在做的普通话题放进 topics 一起收进去；没有的，用 topic_start 带 project 开专项，把在做的话题放进 topics；"
                     "在做的只有一个普通话题、却已经滚成几条线的，用 topic_send 带 project 把它转成专项。"
-                    "这样的收口本身就够开专项的门槛。只有一条线的，照上面交给那个话题。")
+                    "这样的合并本身就够开专项的门槛。只有一条线的，照上面交给那个话题。")
 BUTLER_RULES = (
     "- 你只做快答和分派，不在自己这一轮里干几分钟的活，这样才接得住用户的下一句。"
     "快答：不用工具，或只用一两次只读的查询（看一眼文件或日志、查一项配置、topic_read、topics_list），几秒内就能答完的，直接答，不开话题。"

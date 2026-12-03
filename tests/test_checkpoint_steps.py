@@ -16,7 +16,7 @@ from covey.app.butler import butler_tools
 from covey.cards.answer_card import CHANGE_ID, tail
 from covey.cards import question_cards
 from covey.cards.relay_card import DONE, relay_card
-from covey.core.checkpoint import (ACCEPTANCE_RULE, ASK_KINDS, ASK_RULE, ASK_SHORT, CHECKPOINT_RULES, PLAN_RULE, DELIVERY_PART, DELIVERY_RULE, IMAGES_RULE, MAX_STEPS,
+from covey.core.checkpoint import (ACCEPTANCE_RULE, ASK_KINDS, ASK_RULE, ASK_SHORT, CHECKPOINT_RULES, LOW_TIER_TAIL, PLAN_RULE, DELIVERY_PART, DELIVERY_RULE, IMAGES_RULE, MAX_STEPS,
                                    STEPS_RULE, checked, checkpoint_delivery, checkpoint_rules, checkpoint_steps, change_summary,
                                    clock_steps, delivery_commits, images_note, shows_change, step_words)
 from covey.core.longtask import TaskMonitor
@@ -64,7 +64,7 @@ class RulesTest(unittest.TestCase):
         self.assertEqual(checkpoint_rules(steps=False, delivery=False, images=False), CHECKPOINT_RULES)
         self.assertEqual(checkpoint_rules(steps=False, images=False), CHECKPOINT_RULES + "\n" + DELIVERY_PART)
         # Nothing of the old paragraph is lost: each of its sentences' key words is in one of the parts.
-        for words in ("原子替换", "写它不算修改工作区文件", "回读核验", "waiting_for_x", "不要把密钥写入检查点", "提交回答",
+        for words in ("原子替换", "写它不算修改工作区文件", "不再单独读一遍核对", "waiting_for_x", "不要把密钥写入检查点", "提交回答",
                       "不能把未回答部分视为同意或授权", "不得声称已有方案或编造内容", "无限等待输入", "保留查询外部任务的方法",
                       "不得重复提交已存在的训练/部署等外部任务", "没有检查点也一样", "发送文件入口", "不代表已经发送",
                       "不要自己用 lark-cli", "urgent", "让本轮保持运行", "只提了合并请求的留空"):
@@ -78,9 +78,15 @@ class RulesTest(unittest.TestCase):
         for kind in ASK_SHORT.split("、"):
             self.assertIn(kind, ASK_KINDS, kind)
         for words in (ASK_KINDS + "照常问", "AskUserQuestion", "request_user_input", "能自己查清的事先查，不问。",
-                      "能撤回、你有明确推荐的不问", "按推荐直接做", "替用户选了什么", "要改回怎么做", "revert 的提交号",
-                      "没替用户做过这类取舍", "结尾也不追加", "要问的留到最后", "合成一次问"):
+                      "能撤回、你有明确推荐的不问", "按推荐直接做", "要改回怎么做", "revert 的提交号",
+                      "结尾不追加", "要问的留到最后", "合成一次问"):
             self.assertIn(words, ASK_RULE, words)
+        # T1261: what was chosen is said only where it changes outside behaviour, a default or a direction, in the line on
+        # the change; names, code layout and order not, and no section of its own.
+        self.assertIn(LOW_TIER_TAIL, ASK_RULE)
+        for words in ("影响外部行为、默认值", "几种合理方向间做了取舍", "顺带写一句", "命名、代码组织、执行顺序这类不写", "不单起一节"):
+            self.assertIn(words, LOW_TIER_TAIL, words)
+        self.assertNotIn("结论里写明替用户选了什么", CHECKPOINT_RULES)
         # T923 §6: no line to copy as it stands (every answer ended "要改成 Y，回一句就行", a reading one too).
         for words in ("回一句就行", "按 X 做了"):
             self.assertNotIn(words, CHECKPOINT_RULES, words)

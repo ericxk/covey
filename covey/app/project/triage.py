@@ -534,7 +534,7 @@ GROUND_TEXT = 40  # Characters of a ground's words in the answer's note.
 NO_GROUNDS = ("要写 evidence：你依据的专项记忆条目 id（状态包专项记忆每行开头〔〕里的）或用户原话 msg:<消息 id>；"
               "没有依据就用 project_escalate 转给用户。")
 ESCALATE = "依据不够就用 project_escalate 转给用户（写清你推荐哪个），不要换个说法再答。"
-NOT_OWNER = ("这些依据都不是用户说的：负责人记的是你整理的口径，（无出处）的旧记录条件可能不全，都不能单独作为替用户答题的依据。"
+NOT_OWNER = ("这些依据都不是用户说的：负责人记的是你整理的、不是用户原话，（无出处）的旧记录条件可能不全，都不能单独作为替用户答题的依据。"
              "用 project_escalate 转给用户，写清你推荐哪个、为什么。")
 OTHER_QUESTION = ("这条决定答的是另一道题（和这次问的不是同一件事），不能单独作为替用户答这道题的依据。"
                   "用 project_escalate 转给用户，写清你推荐哪个、为什么。")

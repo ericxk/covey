@@ -107,7 +107,7 @@ class ButlerRulesTest(unittest.TestCase):
         self.env(**{BUTLER_RULES_ENV: "1", "COVEY_PROJECTS": "1"})
         rules = butler_rules()
         self.assertIn(CONVERGE_RULE + CONVERGE_PROJECT, rules)  # Right after the rule it qualifies, on the same line.
-        for words in ("几条线", "全局统筹、多线收口", "收进专项", "不要挑一个普通话题当主线", "project_send 交给它",
+        for words in ("几条线", "全局统筹、把几条线合起来", "收进专项", "不要挑一个普通话题当主线", "project_send 交给它",
                       "放进 topics", "topic_start 带 project 开专项", "topic_send 带 project 把它转成专项",
                       "只有一条线的，照上面交给那个话题"):
             self.assertIn(words, CONVERGE_PROJECT)

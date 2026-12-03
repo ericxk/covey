@@ -117,9 +117,11 @@ MAX_LEFT = 3  # Left-behind looks still stuck: with this many the next waits for
 LEFT_WAIT = 300
 START_WAIT = 20  # After the Bridge starts: its own recovery of interrupted turns goes first.
 HOUR = 3600
-WAKE_TEXT = ("[Bridge 唤醒] 专项状态里的收件箱有新的回执，用户不在场：按回执判断下一步。"
-             "要用户定的事用 project_ask 问他（出问题卡，任何汇报风格都发）；进展用 project_note 标 report，Bridge 按汇报风格把笔记原文发给用户。"
-             "这一轮的回复不发给用户（用户中途插话时才发），要他知道的写进 project_note 或 project_ask。")
+# The reply of a wake-up turn reaches no one (T1261: 六成 of a lead's replies, written as a third person's report, came back
+# as its own context): a few lines of what it did and what it waits for. What the owner is to read goes by project_note.
+WAKE_TEXT = ("[Bridge 唤醒] 收件箱有新回执，用户这一轮不在。按回执决定下一步："
+             "要用户定的用 project_ask（出问题卡，任何汇报风格都发），要告诉用户的用 project_note 标 report（Bridge 按汇报风格把原文发给他）。"
+             "这一轮的回复不发给用户，只写几行调度记录：调了什么、在等什么，不写给人看的汇报；用户中途插话时回复会发给他，照常对他说。")
 # The first turn of a project the owner started or upgraded himself (``started_by``): he is there and waits for its reply.
 OWNER_START_TEXT = ("[Bridge 唤醒] 用户刚建了这个专项，在等你的第一轮回复：按收件箱里的开工回执（用户的原话）安排下一步，"
                     "这一轮的回复会发给用户：第一行一句话写怎么拆、先交给了谁，派活一个话题一行。要用户定的事用 project_ask 问他；进展用 project_note 记下。")

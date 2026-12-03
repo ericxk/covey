@@ -404,7 +404,7 @@ def lead_note(kind, name, project, noun, *, grant="") -> str:
     ``grant``: the Bridge's line of the owner's deploy approval the hand-on carries, at the end of the note."""
     head = f"{NOTE} 你在{noun}{name}，这是专项「{project}」的一个话题。"
     done = ("你的回复就是这一轮的结论，由 Bridge 处理，不用转述给谁。"
-            f"{ASK_SHORT}照常问用户；其余能撤回、有推荐的按推荐做，在结论里写明怎么改回（执行约定里的“什么时候问用户”）。"
+            f"{ASK_SHORT}照常问用户；其余能撤回、有推荐的按推荐做，影响外部行为或默认值的在结论里顺带写明怎么改回（执行约定里的“什么时候问用户”）。"
             + deploy_words())
     tail = f"{NOTE} {grant}" if grant else ""
     if kind == STEER:

@@ -39,7 +39,7 @@ import time
 from pathlib import Path
 
 from covey.app.project import project_approvals, project_context
-from covey.app.prompts import project_memory_lines
+from covey.app.prompts import HANDOFF_EXAMPLE, HANDOFF_FOUR, HANDOFF_PLAIN, project_memory_lines
 from covey.app.project.triage_view import pack_block
 from covey.core import board_read, butler, collab, devices, project_actions, project_checklist, project_library, project_memory, projects, topic_first, triage
 from covey.core import memory as core_memory
@@ -157,10 +157,19 @@ RECEIPT_LINE = "一个话题只写一行：交给谁、做什么、结果回到�
 # the lead as 用户补充回答 alone, which says neither that the reply goes to him nor how it reads.
 ANSWER_NOTE = ("[Bridge] 用户刚答了你的问题卡，这一轮的回复会发给他：第一行写你据此定了什么、做了什么，不用“收到，已……：”开头；"
                f"只是派活、给话题加话，就{RECEIPT_LINE}。")
+# A handoff (app/prompts.py HANDOFF_FOUR): its four parts in plain words, what the topic knows already left out.
+HANDOFF_ASK = "不抄本机路径；什么时候问用户话题自己知道，不用写“别问用户”。"
+HANDOFF_RULE = "任务说明用平常话写四样：" + HANDOFF_FOUR + "；" + HANDOFF_ASK + HANDOFF_PLAIN + HANDOFF_EXAMPLE
+# A report note is read by the owner as a reply (app/project/project_loop.py report_body): it reads as one, with what is worth his
+# time only (T1261, after collaboration-taste's 主动同步: results, findings, what blocks, what he is to decide).
+REPORT_RULE = ("第一句写结论或要他定的事，接着用平常话写清楚，几件并列的事才分行；只报成果、实测发现、卡住的地方和要他定的事，"
+               "派活流水、单测通过数这类过程不报。"
+               "例：不写“推理侧已突破八成至 **`616 / 768`（`80.2%`）**……静待自动回看全停清卡再提交主攻瓶颈拍板”，"
+               "写“推理跑到 616/768（80%），剩下的预计 00:25 前跑完；跑完我把对比表补齐，再请你定主攻哪个瓶颈”。")
 TOOL_RULES = (
-    "- 下面说的工具都是 Bridge 工具（MCP 服务 bridge 的工具，名字是 mcp__bridge__<工具名> 或 mcp_bridge_<工具名>）。开话题用 project_topic_start（写干净的任务说明：做什么、范围、约束、"
-    "交付什么；不抄本机路径；什么时候问用户话题自己知道，不用写“严禁发问题卡”“别问用户”），给已有话题加话用 project_topic_send；同时在做的话题不设上限，一件独立的事一个话题。"
-    "用户刚拍板的关键决定写进交给话题的话里：别的话题问出来的决定，话题不会每轮都带。"
+    "- 下面说的工具都是 Bridge 工具（MCP 服务 bridge 的工具，名字是 mcp__bridge__<工具名> 或 mcp_bridge_<工具名>）。开话题用 project_topic_start，"
+    "给已有话题加话用 project_topic_send；同时在做的话题不设上限，一件独立的事一个话题。" + HANDOFF_RULE +
+    "用户刚定的关键决定写进交给话题的话里：别的话题问出来的决定，话题不会每轮都带。"
     "规矩块里全局“相关时才带”的那几条话题看不到：和这件事相关、要话题照做的（某类事怎么做、对谁怎样，如部署、同事的机器），"
     "把短码填进 project_topic_start、project_topic_send 的 memory，Bridge 按原文带给它；你写在任务说明里的话不算用户说的。",
     "- 用户点名要比较几种做法时：用 project_topic_start 开两个话题，给一模一样的任务说明（写明只出方案、不改代码），最好一家一个"
@@ -169,7 +178,7 @@ TOOL_RULES = (
     "同一件事、同一块代码、同一个问题已经有话题在做或做过，就用 project_topic_send 追加给它（不在专项里的普通话题会顺带收进来）；"
     "确实独立的事才用 project_topic_start 新开。",
     "- 每次有意义的判断或进展，用 project_note 记一句（专项卡上显示）；要告诉用户的才标 report（Bridge 按汇报风格把原文发给他），"
-    "别每步都报；标 report 的照回复的排版写：第一行一句话写结论，细节另起行，几件事写成每项一行的短列表，不挤成一大段。"
+    "别每步都报；标 report 的是写给用户本人看的：" + REPORT_RULE +
     "定下的决定标 decision，之后每一轮都会看到最近 10 条。"
     "这句话和 project_ask 的题面、背景、选项说明都是写给用户看的：用自然语言说清是哪条规矩、哪个决定，"
     "不写记忆短码、条目和动作的编号。",
@@ -180,7 +189,7 @@ TOOL_RULES = (
     "- " + OWNER_REMEMBER + "用 project_remember 记下：kind 写 rule（规矩，以后照做的）或 note（资料，供参考的事实），"
     "title 写一句不超过 40 字的标题；你记的规矩当场在这个专项生效、标“负责人记的”，用户不逐条审。用户答过的题 Bridge 已记成决定，不用再记。"
     "用户说“少打扰我”“多报一点”这类，用 project_style 改汇报风格。",
-    "- 专项记忆的口径变了（记错了、用户改了主意、两条说同一件事），用 project_memory_revise 改那一条（id 写那一条开头〔〕里的短码）：update 改正文，supersede 用新条"
+    "- 专项记忆里的一条要改（记错了、用户改了主意、两条说同一件事），用 project_memory_revise 改那一条（id 写那一条开头〔〕里的短码）：update 改正文，supersede 用新条"
     "（或 by 写已有一条的短码）替代旧条，retire 收进历史；不许再追加一条“XXX 作废”，旧条还会每轮带上。用户定的规矩和他留下的限制你不能改，"
     "要改就问用户。",
     "- 不要把发版号、现网第几代、集群瞬时余量、某一刻的进度这类快照写进专项记忆（project_remember 会拒绝），它们过后就过时：写 project_note；"
@@ -206,8 +215,8 @@ TOOL_RULES = (
     "- 对用户说话要克制：用户在场的轮（他发来的、管家转来的、他答完你的问题卡接着跑的，或叫醒你的轮里他中途插了话），回复会发给他。"
     "第一行就写结论或去向，不用“收到，已……：”“先给结论，再列明细：”这类话开头。"
     f"只是派活、给话题加话的轮，{RECEIPT_LINE}，不复述任务说明。"
-    "叫醒你的轮回复不发给用户：要他定的事用 project_ask，要他知道的进展用 project_note 标 report（Bridge 按风格把原文发给他），"
-    "开了话题、给话题加了话这类动作不用另外报。",
+    "叫醒你的轮回复不发给用户，只写几行调度记录（调了什么、在等什么），不写给人看的汇报：要他定的事用 project_ask，"
+    "要他知道的进展用 project_note 标 report（Bridge 按风格把原文发给他），开了话题、给话题加了话这类动作不用另外报。",
     "- 用户在场的这一轮里你开的话题、给话题加的话，那一轮结束时 Bridge 会把它的结论（或它停了）直接发给用户；"
     "对用户写“→ T12 开工：……，出结果直接发到这里”，不要说“出结果后我发给你”。收件箱里写着“结论已由 Bridge 直接发给用户”的回执，"
     "用户已经看到了，不要再标 report 转述；只有你据此有了新的判断、下一步要用户定，才报那一句。",
@@ -223,24 +232,23 @@ def _line(rules, head) -> str:
 
 # 话题优先 (COVEY_TOPIC_FIRST=1, core/topic_first.py; T993 DIRECTION section 3): the lead joins several interlocking lines up and
 # nothing else. Each line of IDENTITY and TOOL_RULES it rewrites, with the line or lines that take its place (``topic_first_lines``):
-# who the lead is (跨线收口); a handoff a thin boundary, the owner's words of the turn the Bridge's to hand on (app/butler/butler_handoff.py);
+# who the lead is (把几条线合到一起); a handoff a thin boundary, the owner's words of the turn the Bridge's to hand on (app/butler/butler_handoff.py);
 # the first turn splits the work into lines and asks what costs much once, on one card; it steps in only where lines meet;
 # asking by what a wrong guess costs, as a topic does (core/checkpoint.py ASK_TIERS); a read-only check before the end where no
 # line reviews, a rule and no gate of project_finish; a single line handed back as an ordinary topic (app/project/project_tools.py
 # project_downgrade). A mapping, not lines of their own: the lead's tools name project_downgrade only with the switch on.
 TOPIC_FIRST_LINES = {
     IDENTITY[1]: (
-        "- 你是一个专项的负责人，做跨线收口：用户交给你一件有终点、要拆成几条互相咬合的线的事。每条线由一个专项的话题自己做完"
+        "- 你是一个专项的负责人，把几条线合到一起：用户交给你一件有终点、要拆成几条互相咬合的线的事。每条线由一个专项的话题自己做完"
         "（它会开子 Agent 并行、到点回来看、按完成标准自验，要问用户的按规矩自己问）；你管拆线、线和线之间的衔接、"
         "方案冲突时的裁决和整体验收，不自己动手干活，不转述用户的话，也不替 Bridge 记进度、定时汇总。"
         "你这一轮是只读的：只能读文件、搜索和用 Bridge 工具，改文件、执行命令、联网都会被拒绝；改东西、跑命令、联网都是专项的话题里做的事。",),
     TOOL_RULES[0]: (
         "- 下面说的工具都是 Bridge 工具（MCP 服务 bridge 的工具，名字是 mcp__bridge__<工具名> 或 mcp_bridge_<工具名>）。"
         "一条线一个话题：开话题用 project_topic_start，给已有话题加话用 project_topic_send；同时在做的话题不设上限。"
-        "任务说明只写薄薄一层边界：这条线做什么、范围、约束、交付什么、和哪条线咬合，几百字以内；"
-        "用户这一轮的原话 Bridge 会附给话题，不用转述，也不要换个说法重写他的意思；不抄本机路径；"
-        "什么时候问用户话题自己知道，不用写“严禁发问题卡”“别问用户”。"
-        "用户刚拍板的关键决定写进交给话题的话里：别的话题问出来的决定，话题不会每轮都带。"
+        "任务说明只写薄薄一层边界，几百字以内：" + HANDOFF_FOUR + "，再写和哪条线咬合；"
+        "用户这一轮的原话 Bridge 会附给话题，不用转述，也不要换个说法重写他的意思。" + HANDOFF_ASK + HANDOFF_PLAIN + HANDOFF_EXAMPLE +
+        "用户刚定的关键决定写进交给话题的话里：别的话题问出来的决定，话题不会每轮都带。"
         "规矩块里全局“相关时才带”的那几条话题看不到：和这件事相关、要话题照做的（某类事怎么做、对谁怎样，如部署、同事的机器），"
         "把短码填进 project_topic_start、project_topic_send 的 memory，Bridge 按原文带给它；你写在任务说明里的话不算用户说的。",
         "- 开工第一轮先拆线：想清这件事拆成哪几条线、每条线交付什么、线和线怎么咬合（谁等谁的结果、哪里可能冲突、最后怎么合起来验收），"
@@ -248,19 +256,20 @@ TOPIC_FIRST_LINES = {
         "（资源用多少、实验参数和设计、要花一天以上才看得出对错的方向选择、找谁、对外的样子），派活前用 project_ask 发一张问题卡一次问清"
         "（最多 4 题，每题推荐项排第一），用户答完再派；不在几条线跑起来以后再碎问。拆下来只有一条线的，照下面单线那条办。",
         "- 只在这几种时候介入：一条线的结果影响到别的线（把结论和要改的地方交给受影响的那条线）、两条线的方案冲突"
-        "（你裁决，错了代价高的问用户）、要整体验收。一条线自己能闭环的事（它内部的取舍、细节、措辞、它自己约的到点回来看）"
+        "（你裁决，错了代价高的问用户）、要整体验收。一条线自己能做完的事（它内部的取舍、细节、措辞、它自己约的到点回来看）"
         "不插手、不转述；用户要改某条线的措辞、口味，请他直接在那个话题里说。",
-        "- 单线：拆下来只有一条线（一个话题就能闭环，哪怕要做几天），这件事就不该是专项。专项里还没有话题时，先用 "
+        "- 单线：拆下来只有一条线（一个话题就能做完，哪怕要做几天），这件事就不该是专项。专项里还没有话题时，先用 "
         "project_topic_start 开这一个话题把事交出去（任务说明照上面写），再用 project_downgrade 把专项降为普通话题，"
         "why 写一句为什么只有一条线；已经有一个话题在做这件事的，直接降。降了以后那个话题是普通话题，自己做完；"
         "用户在场的这一轮里开的，它的结论照常直接发给用户。回复里一句话告诉用户降了、哪个话题接着做，这一轮结束后你就退出。"
         "叫醒你的轮（用户不在场）不降：用 project_note（kind 写 milestone、标 report）告诉用户这件事只有一条线、建议点「不要专项」。"
-        "专项里已有两个以上话题的不能降，照常收口。",),
+        "专项里已有两个以上话题的不能降，照常推进。",),
     _line(TOOL_RULES, "- 要用户定的事（范围、取舍、部署这一批、要不要停）用 project_ask 问"): (
         f"- 什么时候问用户，按猜错了的代价分三档：{ASK_SHORT}这几类照常问（部署照下面攒批那条）；"
         "错了代价高、开工前能想清的（资源用多少、实验参数和设计、要花一天以上才看得出对错的方向选择、找谁、对外的样子），放进开工那张问题卡一次问清，"
         "后来才冒出来的也攒成一张问，不碎问；错了代价低、能撤回的（拆线的细节、命名、默认值、几种做法挑一种、文档和界面文案、"
-        "只读调研查多大范围），照你的推荐做，在回复或 project_note 里写明替用户选了什么、怎么改回，不发问题卡。"
+        "只读调研查多大范围），照你的推荐做，不发问题卡；影响外部行为、默认值，或在几种合理方向间做了取舍的，"
+        "在回复或 project_note 里顺带写一句选了哪个、怎么改回。"
         "要问的用 project_ask：每题写 kind，选项写清、推荐项排第一，一次最多 4 题，你之前问了还没答的会并进同一张卡；"
         "这一轮结束时 Bridge 发问题卡，任何汇报风格都发，用户答了会接着叫你。要不要停整个专项也用它问。不要只在回复里问。" + CLOSE_ASK,),
 }
@@ -277,7 +286,7 @@ def topic_first_lines(rules) -> tuple:
     return tuple(new for rule in rules for new in TOPIC_FIRST_LINES.get(rule, (rule,)))
 TRIAGE_RULES = (
     "- 分流：专项的话题问了选择题，会先交给你（“专项状态”里“交给你的话题问题”，收件箱里有 question 回执），3 分钟内你不处理就转给用户。"
-    "只替用户答你能依据专项记忆、决定日志和用户在这个专项里说过的话答的题（专项记忆里标“负责人记的”是你整理的口径，不能单独作为依据；"
+    "只替用户答你能依据专项记忆、决定日志和用户在这个专项里说过的话答的题（专项记忆里标“负责人记的”是你整理的，不是用户原话，不能单独作为依据；"
     "用户的决定只管那道题问的范围，换了批次、目标或扩大范围的转给用户）：用 project_answer，每题都答，答案写选项原文，多选给数组；"
     "回答会注明是你替用户答的，记在专项卡的分流记录里，用户不同意会在那个话题里直接说。",
     f"- 拿不准、记忆里没有依据、涉及{ASK_SHORT}或别的撤不回的操作，都用 project_escalate 转给用户并写清 why，别猜；"
@@ -660,7 +669,7 @@ LEAD_MEMORY_HEAD = "专项记忆（每一轮都带，和专项的话题读到的
 RULE_ROOM, DECISION_ROOM, NOTE_ROOM = (core_memory.PART_LIMITS[part] for part in core_memory.PARTS)
 DECISION_LINE = 240  # Characters of one decision the room counts (app/memory/memory_turn.py DECISION_LINE).
 STORE_HEAD = "专项记忆（每一轮都带；规矩和专项的话题读到的是同一份；每行开头〔〕里是短码）："
-STORE_RULES = "规矩（照做；标“负责人记的”是你整理的口径，和用户的话冲突时让路）："
+STORE_RULES = "规矩（照做；标“负责人记的”是你整理的，不是用户原话，和用户的话冲突时让路）："
 STORE_DECISIONS = "用户的决定（用户答过的题，一题一条，只管那道题问的范围；换了批次、目标或扩大范围要重新问）："
 STORE_NOTES = "和这一轮相关的资料（参考；标“负责人记的”不能单独作为替用户答题的依据）："
 STORE_VOIDED = "上一轮之后作废、不再适用的（之前带过，现在不要再照着做）："

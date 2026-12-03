@@ -149,7 +149,7 @@ class TopicRulesTest(unittest.TestCase):
                       "开工前", "不在做到一半时碎问"):
             self.assertIn(words, high)
         for words in ("实现细节", "命名", "默认值", "几种做法挑一种", "文档和界面文案", "只读调研查多大范围",
-                      "替用户选了什么", "要改回怎么做"):
+                      "影响外部行为", "要改回怎么做", "不单起一节"):
             self.assertIn(words, low)
         self.assertIn("二档", checkpoint.PLAN_TIERS)
         self.assertIn("questions", checkpoint.PLAN_TIERS)
@@ -272,7 +272,7 @@ class LeadRulesTest(unittest.TestCase):
 
     def test_the_lead_rules_are_the_new_version(self):
         rules = project_lead.lead_rules()
-        for words in ("跨线收口", "不转述用户的话", "用户这一轮的原话 Bridge 会附给话题，不用转述", "几百字以内", "开工第一轮先拆线",
+        for words in ("把几条线合到一起", "不转述用户的话", "用户这一轮的原话 Bridge 会附给话题，不用转述", "几百字以内", "开工第一轮先拆线",
                       "怎么咬合", "一张问题卡一次问清", "最多 4 题", "推荐项排第一", "只在这几种时候介入", "影响到别的线",
                       "方案冲突", "整体验收", "按猜错了的代价分三档", "只读的验收话题", "换一家模型", "project_downgrade",
                       "两个以上话题的不能降"):

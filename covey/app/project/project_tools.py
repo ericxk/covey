@@ -1232,7 +1232,7 @@ def project_downgrade(env, request):
     labels = [topic_label(state, topic) or topic[:8] for topic in topics]
     if len(topics) > DOWNGRADE_MAX:
         return reply(False, f"专项里有 {len(topics)} 个话题（{'、'.join(labels)}），不是只有一条线，不能降为普通话题："
-                     "照常收口。", topics=labels)
+                     "照常推进。", topics=labels)
     found = lead_harness.target(env.topics, state, record.get("lead_topic_id"), str(record.get("chat_id") or ""), pid)
     if found is None:
         return reply(False, DOWNGRADE_NO_CARD)
