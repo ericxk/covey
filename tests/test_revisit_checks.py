@@ -203,6 +203,16 @@ class FlowTest(CheckCase):
         self.tick(after=6 * MINUTE)
         self.assertIn("check 没有生效（只有主人私聊里的话题能设）", self.queue().get_nowait().user_text)
 
+    def test_a_topic_that_moves_off_the_owners_chat_loses_its_check_but_a_file_not_read_this_moment_does_not(self):
+        self.end(self.first, revisit={"minutes": 60, "check": {"run": ["false"]}})
+        (self.state / "owner-chat.json").unlink()
+        self.tick()
+        self.assertEqual((self.record()["check"]["runs"], self.record().get("note")), (0, None))
+        self.owner_chat("oc_other")
+        self.tick()
+        self.assertEqual((self.record().get("check"), self.record()["note"]), (None, "只有主人私聊里的话题能设"))
+        self.assertIn("revisit check refused", "\n".join(self.logs))
+
     def test_a_check_that_is_no_command_is_not_taken(self):
         self.end(self.first, revisit={"minutes": 5, "check": {"run": ["bash", "-c", "test -e /x && echo ok"]}})
         self.assertIn("shell", self.record()["note"])

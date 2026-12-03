@@ -145,6 +145,9 @@ def revisit_rule(checks_too=False) -> str:
             + (SCHEDULE_HINT if schedules.enabled() and butler_asks.enabled() else ""))
 
 
+UNREAD = "话题记录读不到"  # ``checks_allowed``'s one reason that may pass: a check that runs is not taken away for it.
+
+
 def checks_allowed(state_dir, topic_id, chat_id) -> str:
     """'' when a revisit of the topic may have a check (core/revisit_checks.py): 条件回看 on, a topic of the owner's private
     chat (core/memory_words.py owner_chat: not a group's, whose members' turns run as his) whose topic.json says it works
@@ -157,7 +160,7 @@ def checks_allowed(state_dir, topic_id, chat_id) -> str:
             return "只有主人私聊里的话题能设"
         data = load_topic(Path(state_dir), topic_id)
     except (OSError, ValueError):
-        return "话题记录读不到"
+        return UNREAD
     origin = data.get("origin") if isinstance(data, dict) else None
     if isinstance(origin, dict) and origin.get("local") is False:
         return "不在本机干活的话题不能设"
@@ -539,14 +542,19 @@ class Revisits:
         """One run of the record's check, and what it found written (``found``). Never raises."""
         topic, chat = record["topic_id"], str(record.get("chat_id") or "")
         try:
+            if not owner_chat(state):
+                return  # Not known this moment (owner-chat.json unreadable): the next tick tries again.
             refused = checks_allowed(state, topic, chat)
+            if refused == UNREAD:
+                return
             if refused:
                 self.refuse(state, record, refused)
                 return
             data = load_topic(state, topic)
             check = record["check"]
             env, home = self.check_env(ctx, data, topic)
-            result = checks.run(check["run"], cwd=check.get("cwd") or home, env=env,
+            cwd = check.get("cwd") or home
+            result = checks.run(check["run"], cwd=cwd, env={**env, "PWD": cwd},
                                 started=lambda process: self.started(key, process))
             if not self.closed:  # Stopped by the Bridge's stop: not the check's error.
                 self.found(state, record, result, now)
