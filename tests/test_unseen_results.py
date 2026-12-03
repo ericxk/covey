@@ -123,8 +123,9 @@ class OneSetTest(unittest.TestCase):
                                                                        "main-1", self.now))
         self.assertEqual(answer["data"]["total"], 3)
 
-    def test_with_the_board_off_an_old_records_topics_taken_off_filter_nothing(self):
-        # r4 review P4: a deployment that had the board on and turned it off reads 有结果未看 as one without it would.
+    def test_with_the_board_off_the_topics_taken_off_stay_off(self):
+        # 不管了 is the owner's word on a topic, not a rule of the pins: a deployment without the board (COVEY_PINNED_TOPICS=0,
+        # the page's and the butler's 不管了 still work) leaves out what its record took off, as one with the board does.
         with mock.patch.object(pins, "laid", return_value=False):
             before, off = pins.board_results(self.state, CHAT, self.now)
         self.assertIn(self.topics[6], before)
@@ -133,7 +134,9 @@ class OneSetTest(unittest.TestCase):
         record["dismissed"] = {self.topics[6]: {"group": "result", "at": self.now}}
         write_json(self.state / pins.RECORD, record)
         with mock.patch.object(pins, "laid", return_value=False):
-            self.assertEqual(pins.board_results(self.state, CHAT, self.now), (before, {}))
+            unseen, off = pins.board_results(self.state, CHAT, self.now)
+        self.assertEqual(unseen, {topic: row for topic, row in before.items() if topic != self.topics[6]})
+        self.assertIn(self.topics[6], off)
         with mock.patch.dict(os.environ, ON):  # The board on: taken off.
             unseen, off = pins.board_results(self.state, CHAT, self.now)
         self.assertNotIn(self.topics[6], unseen)

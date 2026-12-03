@@ -504,9 +504,7 @@ def topic_priority(env, request):
     if not chat:
         return reply(False, "还不知道主人的私聊。")
     topic_id, _ = resolve(env, chat, request.args.get("topic"))
-    if request.args.get("remove") is True:
-        if not pins.enabled():
-            return reply(False, "看板没开，没有可撤的。")
+    if request.args.get("remove") is True:  # With the board off too: every reader leaves it out (app/panels/pins.py look).
         pins.dismiss(Path(env.state_dir), chat, [topic_id], time.time())
         return reply(True, f"已把 {label(env, topic_id)} 从看板撤下：它的任务照跑，有新问题或新结果时会自己回来；"
                            "回复里告诉主人任务照跑。主人要它不再做，用 topic_stop。",

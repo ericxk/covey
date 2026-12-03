@@ -1226,9 +1226,8 @@ class TurnTest(ButlerUnifiedCase):
         self.assertNotIn('T7', prompt)
         self.assertIn('T8 topic 8', prompt)
         for off in ({PINNED_TOPICS_ENV: '0'}, {PINNED_TOPICS_ENV: '1', pins.OVERVIEW_ENV: '0'}):
-            with self.subTest(off), mock.patch.dict(os.environ, off):  # The board off: its record is not read.
-                self.assertEqual(set(session.snapshot_groups(self.ctx, CHAT, time.time())['running']),
-                                 {'a' * 32, 'b' * 32})
+            with self.subTest(off), mock.patch.dict(os.environ, off):  # The board off: what was taken off stays off.
+                self.assertEqual(set(session.snapshot_groups(self.ctx, CHAT, time.time())['running']), {'b' * 32})
 
     def test_a_running_topic_says_which_step_and_for_how_long(self):
         now = time.time()

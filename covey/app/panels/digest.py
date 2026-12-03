@@ -20,8 +20,9 @@ each topic is the same topic row, opening its card: ``url``, read before the car
   private chat with 整理专项 on, its proposals waiting for his 好 (``pending``, listed under 等你).
 - 专项 (话题优先 on, core/topic_first.py; ``progress_view``): in the owner's private chat each project at work with its 进度一行
   (app/project/project_facts.py progress_line), after 在做; it never makes a card be sent.
-With 手上的事 and the board on (overview.dismissable), the topics the owner took off the board (pins.taken_off: the
-board's own reading of its record) are in none of it, and the line of old questions has 手上的事's button
+The topics the owner took off the board (pins.taken_off: the board's own reading of its record, kept with the board off
+too: the page's and the butler's 不管了) are in none of it. With 手上的事 and the board on (overview.dismissable) the line of
+old questions has 手上的事's button
 这些都不用回答了 (cards/overview.py stale_line, its value's ``from`` "digest"). Its click is 手上的事's
 (app/panels/overview.py claim: the owner's only, the topics taken off, 手上的事 redrawn), which hands it on once
 acknowledged (Overview.handed, app/unified.py): ``dismissed`` redraws this card from the view saved when it was
@@ -265,8 +266,9 @@ def topic_label(state, topic_id):
 def collect(state, chat, slot, since, now, *, board=False, asked=False):
     """The three parts' rows for ``chat`` (``view`` of cards/digest.py without links): {label, title, state,
     took, seen, topic}, a 等你 row's ``kind`` and ``card`` too, ``older`` (the 做完 rows of results not seen that ended
-    before ``since``), and ``stale``, 等我 waiting over QUESTION_AGE (core/board_read.py waits); ``board``: 手上的事
-    and the board are on (overview.dismissable), the topics taken off left out and the stale line's button shown.
+    before ``since``), and ``stale``, 等我 waiting over QUESTION_AGE (core/board_read.py waits), the topics taken off the
+    board left out (app/panels/pins.py taken_off: kept with the board off too); ``board``: 手上的事 and the board are on
+    (overview.dismissable), the stale line's button shown.
     ``asked``: for the 看板, which lists 要你处理 as 手上的事 counts it (core/board_read.py Asks): every topic whose result
     stopped however long ago it ended and no stop besides, and as 可能卡住 the running ones it names, so its band counts
     what 手上的事's says."""
@@ -275,7 +277,6 @@ def collect(state, chat, slot, since, now, *, board=False, asked=False):
     read = board_read.read(state, chat, now, keep=kept(state, chat) if laid() else ())
     looked = board_look(state, chat, now, read)  # 有结果未看, as the board has it (core/board_read.py), and 要你处理.
     unseen, off = looked.unseen, looked.dismissed
-    off = off if board else {}
     jobs = [record for record in read.jobs if board_read.fresh(record, now) and record.get("topic_id") not in off]
     # 等你: 等我 as every reader counts it (core/board_read.py waits): the questions, the butler's and the leads' too,
     # and the tasks waiting for 开始, each with the card it is acted on; those waiting over QUESTION_AGE one line.

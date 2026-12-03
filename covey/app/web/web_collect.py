@@ -176,7 +176,7 @@ class Shared:
         self.states = {}  # topic id -> its state word, from its last build (a project's 等你 reads it).
         self.unpaired = {}  # topic id -> its answer turns with no task record, as last logged (count_unpaired).
         self.unseen = set()
-        self.board = None  # topic id -> its group on the board (``board_groups``); None without the board (COVEY_PINNED_TOPICS unset).
+        self.board = None  # topic id -> its group on the board (``board_groups``), with the board off too (its rules' defaults).
         self.asks = None  # 要你处理 as every card counts it ({waiting, stopped, stuck}, core/board_read.py Asks.counts), data contract v34.
         # 群里的话题 (data contract v61): topic id -> the group it is in, as the looks found it (Collector.chat_for); 要你处理 of the
         # groups' topics the owner started ({waiting, stopped, stuck}, ``read_group_boards``), None while no group is shown; and
@@ -430,13 +430,16 @@ class Collector:
         return records, [butler_topic_id(chat), *self.leads]
 
     def read_board(self, state, chat, now) -> None:
-        """The board's reading (app/panels/pins.py): which results the owner has not seen, each topic's group, 要你处理."""
+        """The board's reading (app/panels/pins.py): which results the owner has not seen, each topic's group, 要你处理. Without
+        the board laid (COVEY_PINNED_TOPICS or COVEY_PINNED_OVERVIEW off) it is read as the 看板 card reads it then (``board``
+        False: the rules' defaults, the topics taken off still left out), so the page's 停住了 is the card's: 2026-12-03 the
+        page drew every stop of three days red (a project's members its lead had stopped too) while the card said none."""
         read = board_read.read(state, chat, now, keep=pins.kept(state, chat) if pins.laid() else ())
         looked = pins.PinnedTopics(None, None)
         looked.look(state, chat, now, read, board=pins.laid())
         self.unseen = set(looked.unseen)
         asked = self.asked(state, chat, now, looked)
-        self.board = board_groups(looked.rows, looked.dismissed, asked) if pins.laid() else None
+        self.board = board_groups(looked.rows, looked.dismissed, asked)
         self.asks = dict(asked.counts()) if asked is not None else None
         self.read_group_boards(state, now)
         self.board_due, self.shared.board_at = False, now

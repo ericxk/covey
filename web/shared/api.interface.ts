@@ -647,7 +647,7 @@ export interface SnapshotTopic {
    * 网页按它上色、取词；旧 Bridge 推的数据没有它，退回看 state */
   tone?: string;
   /** v6：它在 Covey 看板上的哪一组（同 tone 的 key；空串＝不在看板上：看过 12 小时的结果、点了“不管了”的）。
-   * “要你处理”里的停住了和侧栏红点按它算，和看板一致；没开看板的 Bridge 不推它，退回看 tone */
+   * “要你处理”里的停住了和侧栏红点按它算，和看板一致；2026-12-03 起关了飞书 Pin 的 Covey 也推，更早的不推时退回看 tone */
   board?: string;
   /** v13：成员话题什么时候进的专项（秒）。专项报告只算它进来以后结束的轮次，和专项卡的 token 同一个口径；没有就从专项开始算 */
   joined_at?: number;

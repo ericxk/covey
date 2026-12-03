@@ -568,16 +568,14 @@ def progress_words(record, jobs, now) -> list:
 
 def snapshot_groups(ctx, chat, now) -> dict:
     """Each group's rows, topic id -> its line, as a turn should read them; the butler's own topic in none, nor
-    one the owner took off the board (app/panels/pins.py dismissed, read only with the board on). The indexes are read once
+    one the owner took off the board (app/panels/pins.py dismissed, with the board off too). The indexes are read once
     (core/board_read.py read): ``waiting`` 等我 as every reader counts it (core/board_read.py waits: the questions,
     the butler's and the leads' too, and the tasks waiting for 开始, however old), the running jobs as 手上的事 lists
     them (app/panels/overview.py view), the results not seen (``result``, 有结果未看) the board's (app/panels/pins.py board_results:
-    core/board_read.py unseen, however old), and with the board on its look's taken off."""
+    core/board_read.py unseen, however old), and its look's taken off."""
     state = ctx.state_dir
-    board = pins.PinnedTopics.enabled()
     read = board_read.read(state, chat, now, keep=pins.kept(state, chat) if pins.laid() else ())
     unseen, off = pins.board_results(state, chat, now, read)
-    off = off if board else {}
     waiting, running = {}, {}
     # 等我 as every reader counts it (core/board_read.py waits): the 看板 and 手上的事 list the same, however old.
     for wait in board_read.waits(state, chat, now, off=off).all:

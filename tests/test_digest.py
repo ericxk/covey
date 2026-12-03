@@ -229,10 +229,12 @@ class CollectTests(Records, unittest.TestCase):
             self.question("q-ask2", "ask", now - 30)
             self.assertEqual([row["label"] for row in collect(self.state, CHAT, now, now - 3600, now,
                                                               board=True)["waiting"]], ["T421"])
-        # 手上的事 or the board off: nothing is taken off (手上的事 does not filter either).
+        # 手上的事 or the board off: what was taken off stays off (the page's and the butler's 不管了 work without the board);
+        # only the line's button is not drawn.
         view = collect(self.state, CHAT, now, now - 3600, now)
-        self.assertEqual(sorted(row["topic"] for row in view["stale"]), ["kept", "old"])
-        self.assertEqual([row["label"] for row in view["running"]], ["T423"])
+        self.assertEqual(sorted(row["topic"] for row in view["stale"]), ["kept"])
+        self.assertEqual(view["running"], [])
+        self.assertFalse(view["dismissable"])
 
 
 class FakeMessenger:

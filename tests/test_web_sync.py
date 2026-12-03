@@ -1506,11 +1506,25 @@ class BoardGroupTest(WebCase):
         asks = next(item["data"] for item in self.web.items("settings") if item["key"] == web_sync.ASKS_KEY)
         self.assertEqual((asks["stopped"], data["board"]), (1, "stopped"))
 
-    def test_without_the_board_there_is_no_board_field(self):
-        os.environ["COVEY_PINNED_OVERVIEW"] = "0"
-        self.topic()
-        self.sync.push_once(T0)
-        self.assertNotIn("board", self.web.items("topic")[-1]["data"])
+    def test_without_the_feishu_pins_the_board_field_is_read_as_the_card_reads_it_and_dismiss_clears_a_stop(self):
+        """2026-12-03: a deployment with COVEY_PINNED_TOPICS=0 pushed no ``board``, so the page drew every stop of three days red
+        (a project's members their lead had taken over too) while the 看板 card said none, and its 不管了 answered failed. Now the
+        board is read as the card reads it without the pins (its rules' defaults) and 不管了 takes the stop off as with them."""
+        from covey.core import topic_seen
+        os.environ[topic_seen.PINNED_TOPICS_ENV] = "0"
+        data = self.stopped(seen=False)
+        self.assertEqual((data["tone"], data["board"]), ("stopped", "stopped"))
+        asks = next(item["data"] for item in self.web.items("settings") if item["key"] == web_sync.ASKS_KEY)
+        self.assertEqual(asks["stopped"], 1)
+        self.web.op("dismiss", 1, "op-d", TOPIC)
+        self.sync.inbox_once()
+        self.assertEqual({row["op_id"]: (row["state"], row["message"]) for row in self.web.acks}["op-d"], ("done", "已从看板拿掉"))
+        self.sync.collector.touch(TOPIC)
+        self.sync.push_once(T0 + 300)
+        data = next(item for item in reversed(self.web.items("topic")) if item["key"] == TOPIC)["data"]
+        self.assertEqual(data["board"], "")  # Off 要你处理 on the page: drawn as one the board let go.
+        asks = [item["data"] for item in self.web.items("settings") if item["key"] == web_sync.ASKS_KEY][-1]
+        self.assertEqual(asks["stopped"], 0)
 
 
 class SeenTest(WebCase):

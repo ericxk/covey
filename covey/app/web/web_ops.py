@@ -612,9 +612,8 @@ class Ops:
 
     def dismiss(self, state, chat, row, payload) -> str:
         """不管了 on the page: the topic taken off the board as 不管了 on the 看板 card does it (app/panels/pins.py ``dismiss``, the
-        board's record; no job or question changes), so the 看板, 手上的事 and the next push (``board`` "") all leave it. Without the
-        board (app/panels/overview.py ``dismissable``) it is ``failed``: the page keeps it on this device only."""
-        from covey.app.panels.overview import dismissable
+        board's record; no job or question changes), so the 看板, 手上的事 and the next push (``board`` "") all leave it. With the
+        board off too (COVEY_PINNED_TOPICS=0): every reader leaves out what the record took off (app/panels/pins.py look)."""
         from covey.app.panels.pins import dismiss
         topic = str(row.get("topic_key") or "")
         if not TOPIC_ID.fullmatch(topic):
@@ -622,8 +621,6 @@ class Ops:
         data = read_object(topic_file(state, topic))
         if not data or data.get("chat_id") != chat:
             raise ValueError("这个话题不认识，或不在你的私聊里")
-        if not dismissable():
-            raise ValueError("没开看板（手上的事和 Pin），只记在这台设备上")
         if chat != self.runtime.access.owner_chat():
             # A group's topic (data contract v61): a group keeps no board record of its own (app/panels/pins.py record_path would
             # be the private chat's), so it is kept in the group's record, which the page's reading of the group's board leaves out.

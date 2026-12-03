@@ -396,8 +396,10 @@ class PinnedTopics:
         ``chat``; ``dismissed`` is then the topics taken off, ``unseen`` its results not seen yet
         (core/board_read.py unseen). ``read``: core/board_read.py read already done for ``chat`` at ``now``, used
         when its ``keep`` is the record's (``kept``), else read again. ``board`` False: as a deployment without the
-        board would have it (board_read.Rules defaults: the record's rules, results and topics taken off unused), for
-        ``board_results``."""
+        board would have it (board_read.Rules defaults: the record's rules and results unused), for
+        ``board_results``. The topics taken off (``dismissed``) are the record's either way: 不管了 is the owner's word on a
+        topic (the page's, the butler's, a card's), not a rule of the pins, so a deployment without the board keeps it too
+        (2026-12-03: with COVEY_PINNED_TOPICS=0 nothing could take a stopped topic off the page)."""
         record = read_object(record_path(state, chat))
         ours = record.get("chat_id") == chat
         if self.since is None:
@@ -422,8 +424,8 @@ class PinnedTopics:
         self.results = {row["topic"]: {"at": row["at"], "seen": row["seen"]} for row in self.rows
                         if row["group"] == "result"}
         self.asking = frozenset(row.get("topic_id") for row in questions if row.get("topic_id"))
-        # An old record's topics taken off filter nothing once the board is off (r4 review P4).
-        self.dismissed = active_dismissed(record.get("dismissed") if board and ours else None, self.rows, self.asking)
+        # Taken off whether or not the board is laid; one brought back by a newer question or result is not (``active_dismissed``).
+        self.dismissed = active_dismissed(record.get("dismissed") if ours else None, self.rows, self.asking)
         self.unseen = board_read.unseen(found, self.dismissed)
         pins = record.get("pins") if ours and isinstance(record.get("pins"), list) else []
         return self.rows, {pin.get("topic_id") for pin in pins if isinstance(pin, dict) and pin.get("message_id")}

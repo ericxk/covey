@@ -86,15 +86,17 @@ def board_row_tone(row, unseen) -> str:
 
 
 def dismissable():
-    """Whether 这些都不用回答了 takes effect (``Overview.claim``): 手上的事 and the pinned board both on."""
+    """Whether the cards draw 这些都不用回答了 and their 不管了 click takes effect (``Overview.claim``): 手上的事 and the pinned
+    board both on. What was taken off is left out by every reader either way (app/panels/pins.py PinnedTopics.look); the
+    page's 不管了 and the butler's take a topic off without the board too."""
     return Overview.enabled() and PinnedTopics.enabled()
 
 
 def waiting_count(state, chat, now, *, proposals=False) -> int:
     """How many things wait for the owner in ``chat``, counted as the 看板 and 手上的事 count them: core/board_read.py
-    waits with the topics taken off the board left out while the board is on (app/panels/digest.py collect), its ``count``, and
+    waits with the topics taken off the board left out (app/panels/digest.py collect), its ``count``, and
     with ``proposals`` (the owner's private chat) 整理专项's proposals waiting for his 好 (core/board_read.py Asks.proposals)."""
-    found = board_read.waits(state, chat, now, off=taken_off(state, chat, now) if dismissable() else ()).count()
+    found = board_read.waits(state, chat, now, off=taken_off(state, chat, now)).count()
     return found + (len(board_read.waiting_proposals(state)) if proposals else 0)
 
 
@@ -191,16 +193,16 @@ class Overview:
         state = ctx.state_dir
         board = self.pins.enabled()
         # The indexes read once (core/board_read.py), and judged as the board judges them (PinnedTopics.look: with the
-        # board on, its record's rules, results and topics taken off; else its rules' defaults). The butler
+        # board on, its record's rules and results, else its rules' defaults; its topics taken off either way). The butler
         #  (app/butler/butler.py) talks at the chat's top level: not listed; what it asks the owner waits under 等你 all the
         # same, under its speaker (board_read.waits, docs/ui.md 5.3).
         read = board_read.read(state, chat, now, keep=kept(state, chat) if board else ())
         self.profile = getattr(ctx, "profile", None)
         looked = self.pins.look(state, chat, now, read, board=board)
-        off = self.pins.dismissed if board else {}
+        off = self.pins.dismissed
         # 等主人的账 (app/panels/owner_ledger.py), the one every reader counts from: 等我 (core/board_read.py waits), the latest
-        # first: the questions, the butler's and the leads' too, and the tasks waiting for 开始; with the board on, its
-        # topics taken off left out (its look). 要你处理 as the 看板 counts it (core/board_read.py Asks): 等我, the results
+        # first: the questions, the butler's and the leads' too, and the tasks waiting for 开始; its topics taken off left
+        # out (its look). 要你处理 as the 看板 counts it (core/board_read.py Asks): 等我, the results
         # that stopped, what may be stuck, the projects a guard paused and, in the private chat, 整理专项's proposals.
         ledger = owner_ledger.of(state, chat, now, self.pins, proposals=self.private(chat), off=off)
         found, asks = ledger.waits, ledger.asks

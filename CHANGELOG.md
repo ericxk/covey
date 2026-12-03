@@ -15,6 +15,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Cha
 - 设置卡上管家的压缩阈值只看菜单项的 `compaction`，缺字段不再按 Claude Code 当作会压缩；菜单里没有的 Harness 显示它声明的名字。
 - 真实模型冒烟的“只读拒写”“中途停止”在一轮报错（连不上模型）或没起进程时判失败，不再只凭文件没写出、状态是停止就算过。
 
+- 「不管了」不再跟飞书自动 Pin 的开关走：`COVEY_PINNED_TOPICS` 或 `COVEY_PINNED_OVERVIEW` 设了 `0` 时，网页看板和话题页的「不管了」、管家的“从看板撤下”照样撤得掉（以前回失败），撤下的话题在网页、菜单「看板」、手上的事、早晚汇总和管家快照里都不算；网页的看板分组（数据约定 v6 的 `board`）也照旧推，按看板卡那时的读法分组。以前关了 Pin 的部署网页退回“三天内停住的都算”，把负责人已接手的专项成员也画成红色「停住了」，又没有入口清掉。飞书卡片上的「不管了」按钮照旧只在两个开关都开着时画。
+
 ### Deprecated 弃用
 
 - 能力位的旧名（`questions`、`steering`、`collab`、`system_instructions`、`system_refresh`、三个 `*_retry`、`command_stop`、`nudges`、`image_bytes`、`image_frame`）、manifest 的 `live_questions`/`paused_questions`、`HarnessSpec.refuses_questions`：再留一个版本，见 docs/compat.md 的「弃用预告」。
@@ -28,6 +30,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Cha
 - Web data contract v62 (the Harness capability contract): a topic item carries `harness_title` (its Harness's declared title) and `actions` (what the gate table allows for its model and device), a Harness's account pool in 账号与额度 carries `rotates` and the Harness's title, a launch model carries `compaction`; the page names, draws and gates by them, and says a message will wait for the next turn when the running topic's Harness takes no supplement, instead of guessing by the Harness's name. An older Covey's data reads as before.
 - The 设置 card's butler compaction threshold reads the menu entries' `compaction` alone: a missing field no longer counts as Claude Code compacting; a Harness the menu does not list shows its declared title.
 - The real-model smoke's read-only and stop cases fail when the turn ended in an error (no model reached) or started no process, instead of passing on a missing file or a cancelled status alone.
+- 不管了 (taking a topic off the board) no longer follows the Feishu auto-pin switches: with `COVEY_PINNED_TOPICS` or `COVEY_PINNED_OVERVIEW` at `0`, the page's 不管了 on the 看板 and a topic page and the butler's remove still take a topic off (they failed before), and every reader (the page, the 看板 card, 手上的事, the digest, the butler's snapshot) leaves it out; the page still gets each topic's board group (data contract v6 `board`), read as the 看板 card reads the board then. Before, such a deployment's page fell back to "every stop of three days", drew a project's members their lead had taken over as red 停住了, and had no way to clear them. The cards' 不管了 buttons are still drawn only with both switches on.
 
 ### Deprecated (English)
 

@@ -252,7 +252,9 @@
 - `COVEY_PINNED_TOPICS`：默认开，在「手上的事」上面自动 Pin 话题（见[话题看板](reference.md#看板自动-pin-话题)）。关的取值同上，而且要 `COVEY_PINNED_OVERVIEW` 也开着：由「手上的事」的后台线程管，它那张卡置顶之后才开始 Pin。最多 10 个话题（`app/panels/pins.py` 的 `MAX_PINS`），顺序变了才动，最多每 60 秒一轮。私聊的 `im pins list` 读不到东西，Bridge 只信自己的记录 `<state>/pinned-topics.json`。`<state>/board-priority.json`（话题 → 时间）让话题在本组排最前，由管家的工具写。看板从不撤回消息。日志：`pinned board pin|unpin|move|dismissed message=… topic=… group=…`，失败是 `pinned board failed op=… failures=N`。
 - 已读事件：`COVEY_PINNED_TOPICS` 开着时 Bridge 多起一个消费者 `lark-cli event consume im.message.message_read_v1`（后台线程 `topic-seen`，`app/panels/topic_seen.py`）。只认主人读的消息；每条在主人私聊的话题别名里查，查到的话题记下最近一次读到的时间，写进 `<state>/topic-seen.json`（90 天没读的和超出 2000 个的较早话题删掉）。开发者后台要订阅「消息已读」事件，应用要有 `im:message` 和 `im:message:readonly`（「飞书应用待补」卡会提示补齐）；缺了消费者打印 `missing_scope` 后退出，每 300 秒重试，其余功能照常，健康检查不看它。
 
-关掉：按[改开关三步](#改开关三步)设成 `0`。已置顶的卡和已 Pin 的话题留在原处，在私聊的 Pin 页里手动取消；记录文件留着不再更新。
+关掉：按[改开关三步](#改开关三步)设成 `0`。已置顶的卡和已 Pin 的话题留在原处，在私聊的 Pin 页里手动取消；记录文件留着不再更新，只有「不管了」照旧写进它的 `dismissed`。
+
+「不管了」（把话题从看板撤下）不跟这两个开关走：关了以后，网页上的「不管了」、跟管家说“T12 不用管了”照样能撤，撤下的话题在网页、菜单「看板」、「手上的事」、早晚汇总和管家的快照里都不算，有了新问题或新结果会自己回来；网页的看板分组也照旧推（按看板卡那时的读法）。飞书卡片上的「不管了」按钮仍只在两个都开着时画。
 
 ### 早晚汇总
 

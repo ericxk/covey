@@ -500,11 +500,8 @@ class HandlerTest(unittest.TestCase):
         from covey.app.panels import pins
         from covey.core.topic_seen import PINNED_TOPICS_ENV
         self.topic("a1" * 16, 1, "修首页", jobs=[(1, {"status": "done"})])
+        # The Feishu pins off as on: the topic is taken off all the same (every reader leaves it out, app/panels/pins.py look).
         with mock.patch.dict(os.environ, {PINNED_TOPICS_ENV: "0"}):
-            answer = self.call("topic_priority", topic="t1", remove=True)
-        self.assertFalse(answer["ok"])  # No board: nothing to take off.
-        self.assertFalse((self.state / pins.RECORD).exists())
-        with mock.patch.dict(os.environ, {PINNED_TOPICS_ENV: "1"}):
             answer = self.call("topic_priority", topic="t1", remove=True)
         self.assertTrue(answer["ok"], answer)
         self.assertIn("从看板撤下", answer["text"])

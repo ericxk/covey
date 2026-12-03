@@ -125,7 +125,7 @@ export const RecoverActions: React.FC<{
 
 /**
  * 「不管了」（T647 P1-C3：以前话题页的“先放着”只记在这台浏览器上，现在和看板卡一样告诉 Covey）：发 dismiss，Covey 把话题从看板拿掉
- * （同飞书看板卡上的不管了），推回来 board 为空，看板、侧栏、话题页的要你处理一起少一件。只在开着看板时有用，调用方按 boardOn 决定画不画。
+ * （同飞书看板卡上的不管了），推回来 board 为空，看板、侧栏、话题页的要你处理一起少一件。Covey 推 board 时才有用，调用方按 boardOn 决定画不画。
  * 点了以后按钮收起，原地写 Covey 的回执；没回音照 opWords 说，不当成失败。
  */
 export const DismissButton: React.FC<{ topicKey: string; className?: string }> = ({ topicKey, className }) => {
@@ -149,7 +149,7 @@ export const DismissButton: React.FC<{ topicKey: string; className?: string }> =
   );
 };
 
-/** 开着看板（话题带 board）：只有这时「不管了」才画（没开看板时 Covey 拿不掉，飞书里也只有看板卡上有不管了） */
+/** 话题带 board：只有这时「不管了」才画（2026-12-03 起关了飞书 Pin 的 Covey 也带、也拿得掉；更早的不带时拿不掉） */
 export function useBoardOn(): boolean {
   const { data } = useSnapshot();
   return boardOn(data?.topics ?? []);

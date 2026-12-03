@@ -149,7 +149,7 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
 - **专项页**：三个页签，「简报」（默认，地址就是 `/projects/<专项>`）、「对话」（`/chat`，和负责人说话）和「记忆」（`/memory`）。「记忆」只画这个专项：页首一句说明、搜索框（只搜这个专项）、「＋ 记一条」和保存状态，这个专项的待审核（`memory:global` 的待审核里建议去处是它的），只画这个专项的记忆画布（你定的规矩、负责人记的、专项资料；「挪到…」里能提到全局、挪到别的专项，挪走的那一条从画布上拿掉，提示里能撤销），最下面一节只读的“决定”（问题卡上答过的，要改就再问一次）；`?code=<短码>` 滚到那一条并高亮。它取 `memory:index`、`memory:p:<专项>` 和 `memory:global`（待审核要它），接口和设置里的记忆页一样。全图已下线、并进简报；报告也不再是单独一页，复盘 · 时间轴和明细直接在简报里；头部那排磁贴（话题数、开张至今、token）也去掉了。旧地址照常能开：`/graph`、`/brief`、`/progress` 跳到简报，`/report` 跳到简报并滚到复盘 · 时间轴那块，以前指负责人对话、带 `turn=` 或 `switch=` 的跳到 `/chat`。
 - **简报**（`ProjectBriefOne.tsx`，数据在 `briefOne.ts`）：按“球在谁手上”分块，块里卡得越久越靠前，自上而下：
   - **头部**：一颗小标写球现在主要在谁手上（等你 N、待核对 N、N 在跑、闲着），后面一行各块的数，右边「时间轴 ↓」一下滚到复盘 · 时间轴。在你手上、在负责人手上、在跑是 0 时不画那张卡片（数已经在这一行里），有事才画。
-  - **在你手上**：负责人在目标检查表里标了下一步在主人手上的条目（写了 `waiting_on` 就照它，没写按缺口文字推断）、话题在等你答的题、负责人自己问你的题、停住了的话题（和看板、侧栏一个口径：开着看板时只算看板上还挂着的停住话题，看过 12 小时、点了「不管了」、负责人会接手的成员都不算；没开看板时取三天内的）。每条两行：要你做什么、在哪个动作或话题；右边是已等多久（条目从下一步转到主人手上算起）和一个直达的按钮：条目挂着唯一一个话题时是「去 T… 说」（引用放进那个话题的输入框再过去），不然「和负责人说」；话题的题是「去回答」。
+  - **在你手上**：负责人在目标检查表里标了下一步在主人手上的条目（写了 `waiting_on` 就照它，没写按缺口文字推断）、话题在等你答的题、负责人自己问你的题、停住了的话题（和看板、侧栏一个口径：只算看板上还挂着的停住话题，看过 12 小时、点了「不管了」、负责人会接手的成员都不算；没开飞书 Pin 的部署按看板卡那时的读法算，同样扣掉这些）。每条两行：要你做什么、在哪个动作或话题；右边是已等多久（条目从下一步转到主人手上算起）和一个直达的按钮：条目挂着唯一一个话题时是「去 T… 说」（引用放进那个话题的输入框再过去），不然「和负责人说」；话题的题是「去回答」。
   - **在负责人手上**：动作的话题都结束了、条目还没满足（待核对），写挂了多久和「催负责人」（引用放进负责人对话）；没有话题在跑、也没收尾时也算一件。
   - **在跑**：一行一个话题：第几步、阶段、进展说明，右边已做多久、预计还要多久；这一步比自己平均每步慢很多（≥3 倍且 ≥10 分钟）的标黄、排前。
   - **进展**：没做完的动作按 等你 → 待核对 → 在做 → 将要做 排，每个写自动那行（不露条目编号，写条目名）和负责人那句现状、写于何时；那句比它已经结束的话题旧就标“可能过时”。做完的收成一行“做完 N 个动作 ›”。每个动作下面列它的话题 T 号（带状态色）。
@@ -204,7 +204,7 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
 
 - **普通话题**：`kind: topic`。另带 `round`（已有几轮）、`started_at`、`context`（最近一轮的）。
 - **状态色**（v5）：`tone` 是 [UI 规范](ui.md#3-状态词表) 的状态 key（waiting、stopped、stuck、result、running、queued、done、cancelled、idle，`core/look.py` 的 `tone`）。网页按它上色、取词，不比较 `state` 的中文字；`state` 照旧。词和颜色由 `scripts/export_look.py` 导出成 `look.json` 给网页；`look.json` 另带 `retired`（v34）：`core/look.py` 的 `RETIRED`，每个状态 key 不再用的说法，网页的退役词单测（`web/scripts/words.test.mjs`）只读它，不照抄。
-- **在看板的哪一组**（v6）：看板开着（`COVEY_PINNED_TOPICS` 和 `COVEY_PINNED_OVERVIEW` 都没关）时，普通话题另带 `board`：看板上的哪一组（waiting、running，结果的 stopped、result、done、cancelled），不在看板上（看过超过 12 小时的结果、点了“不管了”的、更早的）为空串。网页的“要你处理”“停住了”和侧栏红点按它算；没开看板时不带这个字段。`board` 是 stopped 的话题正好是 `asks`（v34）数进停住了的那些：专项成员在看板上折进专项的格子、格子显示的是别的话题，或者在看板起算以前停的，只要算进要你处理，`board` 就是 stopped；要你处理不算的停住（负责人会被叫醒去处理的专项成员，见[专项](projects.md)）不是 stopped，网页按“看板已放下”画灰（`app/web/web_collect.py` 的 `board_groups`）。
+- **在看板的哪一组**（v6）：普通话题另带 `board`：看板上的哪一组（waiting、running，结果的 stopped、result、done、cancelled），不在看板上（看过超过 12 小时的结果、点了“不管了”的、更早的）为空串。网页的“要你处理”“停住了”和侧栏红点按它算。飞书 Pin 关着（`COVEY_PINNED_TOPICS` 或 `COVEY_PINNED_OVERVIEW` 设了 `0`）时也带：按菜单「看板」卡那时的读法分组（看板规则取默认，点了“不管了”的照样扣掉），网页和看板卡一个数，负责人会接手的专项成员不画成红色停住卡。旧 Covey 在 Pin 关着时不带这个字段，网页退回“三天内停住的都算”。`board` 是 stopped 的话题正好是 `asks`（v34）数进停住了的那些：专项成员在看板上折进专项的格子、格子显示的是别的话题，或者在看板起算以前停的，只要算进要你处理，`board` 就是 stopped；要你处理不算的停住（负责人会被叫醒去处理的专项成员，见[专项](projects.md)）不是 stopped，网页按“看板已放下”画灰（`app/web/web_collect.py` 的 `board_groups`）。
 - **置顶**（v59）：主人在网页侧栏「置顶」了的普通话题另带 `pinned_at`：什么时候置顶的（秒），置顶区按它从早到晚排，新置顶的排最后。记录在 `<state>/topic-pins.json`（`core/topic_pins.py`，按私聊分，每个私聊最多 10 个）；置顶的话题不管多久没动都照推（完整推送平常只带 30 天内有任务的话题，更早的会从网页删掉）。管家、负责人、代答和已下线的话题不能置顶，也不带这个字段。和飞书私聊里看板自动 Pin 的话题是两回事。
 - **改名**（v60）：主人给普通话题起了名字（网页话题页改名，或跟管家说“T12 改名 …”，记在 topic.json 的 `custom_title`，`core/topics.py` 的 `set_topic_title`，40 字内）时，`title` 就是这个名字，另带 `title_custom: true`；卡片、看板、早晚汇总和管家也都用这个名字。恢复成自动的标题以后不带 `title_custom`。
 - **进度**（v4）：在跑的话题带 `progress`：`{phase, plan_done, plan_total, last_activity_at, last_activity, eta_seconds, slow_step, maybe_stuck}`，和任务卡、看板同一个函数（`core/progress.py`）。
@@ -407,7 +407,7 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
 | `stop` | 停这个话题，见下 |
 | `reopen` | 把收起或被停住的专项重新展开；已结束的回 failed |
 | `forget` | `project_key`、`payload.entry_id`：作废一条专项记忆，同专项卡上的“删”（留墓碑，负责人 30 天内不会再记回去），回 done“已作废：<前 40 字>” |
-| `dismiss`（v15） | `topic_key`：同看板卡的“不管了”，只改看板的记录；没开看板时回 failed |
+| `dismiss`（v15） | `topic_key`：同看板卡的“不管了”，只改看板的记录（`pinned-topics.json` 的 `dismissed`）；飞书 Pin 关着也照样撤下（旧 Covey 这时回 failed） |
 | `topic_pin`（v59） | `topic_key`，`payload` 是 `{pinned, at?}`，只认主人：置顶（`pinned: true`）或取消置顶这个话题；`at` 只在撤销取消置顶时带，放回原来的位置。回执前把话题条目的 `pinned_at` 一起推上去（同 `seen`）。已经置顶了 10 个时回 failed“最多置顶 10 个话题，先取消一个”；管家、负责人、代答、已下线的话题回 failed |
 | `topic_rename`（v60） | `topic_key`，`payload` 是 `{title}`，只认主人：给话题改名，空字符串是恢复成自动的标题；40 字内。回执前把话题条目的 `title`、`title_custom` 一起推上去（同 `seen`）。管家、负责人的对话回 failed（专项在专项卡上改名） |
 | `tidy` | `{scope}`：开始一次整理专项，回 done“已开始整理，进度和结果显示在整理面板上”；正在整理时写进度；整理专项没开时回 failed |
