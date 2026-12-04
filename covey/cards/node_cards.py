@@ -1,6 +1,6 @@
-"""The cards of nodes (节点, core/nodes.py): an alert (⚠️ testbox 内存紧张, what was seen, since when, who used the most
+"""The cards of nodes (节点, core/nodes.py): an alert (testbox 内存紧张, what was seen, since when, who used the most
 memory; for a disk who wrote the most, how fast it grew and its biggest places) and the same card redrawn in place
-once it clears (✅ … 已恢复 · 持续 25 分钟); ``alert_text`` is the Markdown sent when Feishu refuses the card. Times are the machine's local time, as on every card.
+once it clears (… 已恢复 · 持续 25 分钟); ``alert_text`` is the Markdown sent when Feishu refuses the card. Times are the machine's local time, as on every card.
 
 ``machine_lines`` says one node's state in a line or two, for the 设备 tab (app/nodes/node_panel.py) and the butler.
 """
@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import time
 
+from covey.cards import ui
 from covey.cards.elements import md, note, panel_header, styled_panel
 from covey.core.text import safe_text
 
@@ -158,21 +159,21 @@ def sections(event, tasks):
 
 
 def alert_card(event, name, tasks):
-    head = panel_header("robot_outlined", f"⚠️ {title_of(event, name)}", color="red")
+    head = panel_header("robot_outlined", title_of(event, name), color="red")
     elements = [md(safe_text(what(event), 300)), note(f"从 {since(event.get('at') or time.time())} 起")]
     for title, lines, grey in sections(event, tasks):
         elements.append(md("\n".join([title] + [f"- {line}" for line in lines])))
         if grey:
             elements.append(note(grey))
-    return styled_panel(head, elements, f"⚠️ {title_of(event, name)}")
+    return styled_panel(head, elements, title_of(event, name))
 
 
 def cleared_card(event, name, tasks, cleared_at):
     since = event.get("at") or cleared_at
-    head = panel_header("robot_outlined", f"✅ {title_of(event, name)} · 已恢复", color="green")
-    elements = [md(f"✅ 已恢复 · 持续 {lasted(cleared_at - since)}（{clock(since)}–{clock(cleared_at)}）"),
+    head = panel_header("robot_outlined", f"{title_of(event, name)} · 已恢复", color="green")
+    elements = [md(f"{ui.state_word('result')} 已恢复 · 持续 {lasted(cleared_at - since)}（{clock(since)}–{clock(cleared_at)}）"),
                 note(safe_text(what(event), 300))]
-    return styled_panel(head, elements, f"✅ {title_of(event, name)} · 已恢复")
+    return styled_panel(head, elements, f"{title_of(event, name)} · 已恢复")
 
 
 def alert_text(event, name, tasks):
@@ -180,6 +181,17 @@ def alert_text(event, name, tasks):
     for title, rows, grey in sections(event, tasks):
         lines += [title] + [f"- {row}" for row in rows] + ([grey] if grey else [])
     return "\n".join(lines)
+
+
+# A machine line's leading marker (``machine_lines``, also read by app/web/web_panels.py node_row) and the state whose dot
+# the card draws in its place (docs/ui.md 3): healthy 有结果's green, tight 可能卡住's orange, lost 停住了's red, never seen grey.
+MACHINE_DOTS = {"🟢": "result", "🟠": "stuck", "🔴": "stopped", "⚪": "idle"}
+
+
+def dotted(line):
+    """``line`` (``machine_lines``) with its leading emoji as the colored dot of its state (cards/ui.py dot), for a card."""
+    mark, _, rest = str(line).partition(" ")
+    return f"{ui.dot(MACHINE_DOTS[mark])} {rest}" if mark in MACHINE_DOTS else str(line)
 
 
 def percent(value):

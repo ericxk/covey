@@ -36,10 +36,10 @@ STATES = {
     "drafted": ("✉️ 代发草稿：确认后以你的身份发出", True),
     "choose": ("✉️ 代发草稿：先选收件人", False),
     "unresolved": ("✉️ 代发草稿：没找到收件人", False),
-    "sending": ("⏳ 正在以你的身份发送…", False),
-    "sent": ("✅ 已以你的身份发出", False),
-    "uncertain": ("⚠️ 可能已发出，没能确认", False),
-    "unsent": ("⚠️ 没发出", True),
+    "sending": ("正在以你的身份发送…", False),
+    "sent": ("已以你的身份发出", False),
+    "uncertain": ("可能已发出，没能确认", False),
+    "unsent": ("没发出", True),
     "declined": ("这条不发了", False),
     "superseded": ("这条草稿已被新的草稿替换", False),
 }
@@ -66,7 +66,7 @@ def top_card(label, to_label, url=""):
                         f"有一条以你的身份发给{to_label or '别人'}的草稿，等你确认", [(TOP_TAG, "orange")], color="orange")
     link = md(f"[到话题里看 ›]({url})" if url else "在话题里的这张草稿上确认", size="notation")
     return card([link], f"{label + ' · ' if label else ''}代发草稿等你确认", default_width=True, update_multi=True,
-                padding="6px 14px 12px 14px", header=head)
+                padding="6px 12px 12px 12px", header=head)
 
 
 def masked(text) -> str:

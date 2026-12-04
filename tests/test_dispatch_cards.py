@@ -114,19 +114,19 @@ class CardTest(UnifiedCase):
 
     def test_the_single_line_says_what_ended_and_opens_the_conclusion_only_for_a_finished_job(self):
         done = view.settled_card(view.DONE, ASK, url=URL, label="T453")
-        self.assertIn("✅ 做完 · 结论在下方", json.dumps(done, ensure_ascii=False))
+        self.assertIn("做完 · 结论在下方", json.dumps(done, ensure_ascii=False))
         # In the question's thread the conclusion is not below it: 看结论, and the topic's title in place of his words.
         threaded = json.dumps(view.settled_card(view.DONE, ASK, url=URL, label="T453", threaded=True, title="比对快照"),
                               ensure_ascii=False)
-        self.assertIn("✅ 做完 · 看结论", threaded)
+        self.assertIn("做完 · 看结论", threaded)
         self.assertIn("T453 · 比对快照", threaded)
         self.assertNotIn("结论在下方", threaded)
         self.assertEqual(find_element(done, "dp_line")["behaviors"], [{"type": "open_url", "default_url": URL}])
         self.assertEqual(done["config"]["width_mode"], "compact")
         failed = view.settled_card(view.FAILED, ASK, reason="后端退出", label="T453")
-        self.assertIn("⚠️ 停住了 · 后端退出", json.dumps(failed, ensure_ascii=False))
+        self.assertIn("停住了 · 后端退出", json.dumps(failed, ensure_ascii=False))
         self.assertNotIn("behaviors", find_element(failed, "dp_line"))
-        self.assertIn("⏹ 已停止", json.dumps(view.settled_card(view.STOPPED, ASK), ensure_ascii=False))
+        self.assertIn("已停止", json.dumps(view.settled_card(view.STOPPED, ASK), ensure_ascii=False))
         for built in (done, failed):
             self.assertNotIn("dp_thread", ids(built))
             self.assertNotIn("dp_btns", ids(built))
@@ -570,7 +570,7 @@ class SettleTest(DispatchCase):
         self.settle()
         card = self.last_card()
         self.assertEqual(ids(card), ["dp_line"])
-        self.assertIn("✅ 做完 · 看结论", json.dumps(card, ensure_ascii=False))  # The card is in his question's thread.
+        self.assertIn("做完 · 看结论", json.dumps(card, ensure_ascii=False))  # The card is in his question's thread.
         self.assertIn("applink.feishu.cn/client/chat/open?openChatId=oc_owner_dm&position=88",
                       find_element(card, "dp_line")["behaviors"][0]["default_url"])
         record = self.record()
@@ -584,13 +584,13 @@ class SettleTest(DispatchCase):
         self.set_job(status="failed", status_message="后端退出")
         self.settle(outcome="stopped")
         text = json.dumps(self.last_card(), ensure_ascii=False)
-        self.assertIn("⚠️ 停住了 · 后端退出", text)
+        self.assertIn("停住了 · 后端退出", text)
         self.assertNotIn("behaviors", find_element(self.last_card(), "dp_line"))
 
     def test_a_job_the_owner_stopped_himself_settles_as_stopped(self):
         self.set_job(status="cancelled")
         self.settle(outcome="stopped", state="skipped", reason="owner_stop")
-        self.assertIn("⏹ 已停止", json.dumps(self.last_card(), ensure_ascii=False))
+        self.assertIn("已停止", json.dumps(self.last_card(), ensure_ascii=False))
         self.assertEqual(self.record()["state"], "settled")
 
     def test_a_relay_that_did_not_go_out_leaves_the_card_as_it_is(self):

@@ -6,6 +6,7 @@ browser works; ``result_card`` after the official read-back; ``skipped_card`` af
 """
 from __future__ import annotations
 
+from covey.cards import ui
 from covey.cards.elements import item, md, note, panel_header, section, styled_panel, tag, text_button
 
 ICON = "setting_outlined"
@@ -16,7 +17,8 @@ GROUPS = (("bot", "机器人"), ("event", "事件与回调"), ("callback", "事�
           ("menu_enable", "菜单"), ("menu", "菜单"), ("menu_remove", "菜单"))
 STEP_WORDS = (("login", "扫码登录开发者后台"), ("read", "读取后台配置"), ("manifest", "写入权限与事件"),
               ("menu", "写入菜单"), ("version", "发布新版本"), ("check", "核对线上版本"))
-MARKS = {"done": "✅", "doing": "⏳", "skipped": "➖", "failed": "❌", "todo": "▫️"}
+# A step's state as its coloured dot (cards/ui.py dot; docs/ui.md 3): done is 有结果' green, doing 在做, failed 停住了, the rest grey.
+MARKS = {"done": "result", "doing": "running", "skipped": "idle", "failed": "stopped", "todo": "queued"}
 
 
 def panel(head, elements, summary):
@@ -87,7 +89,8 @@ def offer_text(view):
 
 
 def step_lines(steps):
-    return "\n".join(f"{MARKS.get(steps.get(key, 'todo'), '▫️')} {words}" for key, words in STEP_WORDS)
+    return "\n".join(f"{ui.dot(MARKS.get(steps.get(key, 'todo'), 'queued'))} {words}"
+                     + ("（跳过）" if steps.get(key) == "skipped" else "") for key, words in STEP_WORDS)
 
 
 def progress_card(view):
@@ -103,12 +106,12 @@ def progress_card(view):
 
 
 def result_card(view):
-    """After the read-back: each need ✅ or ❌, where it stopped, the version."""
+    """After the read-back: each step as a dot in its state's colour, where it stopped, the version."""
     ok = not view.get("failed") and not view.get("still")
     elements = []
     if view.get("failed"):
         failed = view["failed"]
-        elements.append(md(f"❌ 卡在「{failed['words']}」：{failed['detail']}"))
+        elements.append(md(f"{ui.state_word('stopped')} 卡在「{failed['words']}」：{failed['detail']}"))
         if failed.get("changed"):
             elements.append(note("这之前已经改了：" + "、".join(CHANGED.get(c, c) for c in failed["changed"])
                                  + "；没发布的改动下次补齐时一起发布。"))

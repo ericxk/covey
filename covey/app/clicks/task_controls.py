@@ -628,7 +628,7 @@ class TaskControls(Redelivery):
             if isinstance(others, int) and others > 0:
                 line += f"还有 {others} 件事在做。"  # As app/turns/worker.py _others_note says it.
             self.cards.leave_streaming(ctx, job)
-            shown = self.cards.show_outcome(ctx, job, "⏹ " + status, stopped=True)  # The top first, with the buttons' removal.
+            shown = self.cards.show_outcome(ctx, job, status, stopped=True)  # The top first, with the buttons' removal.
             shown = self.cards.update_job_streaming_reply(ctx, job, self.cards.render_stream_status(job, status, [line]),
                 force=True, idempotency_prefix=key, allow_replacement=False) or shown
             job.progress.stop_shown = shown

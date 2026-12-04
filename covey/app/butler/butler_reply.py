@@ -36,7 +36,7 @@ REPLY_FOLD = "main_reply_words"  # A card element id: cards already sent patch i
 WAITS_START = "等你点开始"  # A topic opened with its launch card waiting for the owner (``routes``).
 DROPPED = "main_dropped"  # CardKit: letters, digits and _, a letter first, at most 20.
 PREVIEW = 40
-OUTCOME_LEAD = 30  # Characters of the reply's lead after "✅ 已答：" (``outcome_words``).
+OUTCOME_LEAD = 30  # Characters of the reply's lead after "已答：" (``outcome_words``).
 LISTED = 10
 ROUTED = "↪ "  # A slim card's topic line leads with it.
 
@@ -103,7 +103,7 @@ def routes(state_dir, job_key, slim=False) -> list[str]:
 def outcome_words(state_dir, key, reply_text="", lead=False) -> str:
     """What the butler job ``key`` did, said on its card's status line and in the chat list's preview:
     "↪ 开了 T44「标题」", "↪ 交给 T42 接着做", "↪ 补充给 T44（它正在跑）", "↪ 分叉出 T45「标题」",
-    "↪ 拆成 2 件" for more than one topic, else "✅ 已答：" and the reply's lead; "" with neither. A project's lead's turn
+    "↪ 拆成 2 件" for more than one topic, else "已答：" and the reply's lead; "" with neither. A project's lead's turn
     (``lead``) that opened or handed on to no thread says the note it recorded or that it finished the project first
     (app/project/project_lead.py outcome_line)."""
     said = []
@@ -131,7 +131,7 @@ def outcome_words(state_dir, key, reply_text="", lead=False) -> str:
     # The words under a heading first: "## 结论" alone says nothing of the answer.
     words = "\n".join(line for line in str(reply_text or "").splitlines() if not line.lstrip().startswith("#"))
     lead = answer_lead(words, OUTCOME_LEAD) or answer_lead(reply_text, OUTCOME_LEAD)
-    return f"✅ 已答：{lead}" if lead else ""
+    return f"已答：{lead}" if lead else ""
 
 
 def say_outcome(delivery) -> bool:

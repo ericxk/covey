@@ -774,7 +774,8 @@ class DowngradeTest(UpCase):
         self.assertTrue(self.click())
         self.put.reset_mock()
         self.writer.tick(self.ctx, time.time() + 5)
-        self.assertIn("⏹ 专项已降为普通话题", text(self.put.call_args.args[2]))
+        self.assertIn("专项已降为普通话题", text(self.put.call_args.args[2]))
+        self.assertNotIn("⏹", text(self.put.call_args.args[2]))
         self.assertTrue(self.project_for(self.dispatch)["card"]["closed"])
         with mock.patch.object(self.claude.controls, "cancel_reply_job_from_card") as cancel:
             self.assertTrue(self.click())
@@ -824,7 +825,8 @@ class DowngradeTest(UpCase):
         self.put.reset_mock()
         self.writer.tick(self.ctx, time.time() + 5)
         card = self.put.call_args.args[2]
-        self.assertIn("⏹ 专项已降为普通话题", text(card))
+        self.assertIn("专项已降为普通话题", text(card))
+        self.assertNotIn("⏹", text(card))
         [button] = [b for b in card["body"]["elements"][0]["elements"][0]["columns"][1]["elements"]]
         self.assertEqual((button["text"]["content"], button["behaviors"][0]["value"]["kind"]), ("撤销", "bridge_project_undo"))
 

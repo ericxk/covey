@@ -34,7 +34,7 @@ LINE_WIDTH = 30
 
 def tagged(head: str) -> str:
     """A status line's first word (core/turn_words.py TONES) as its state's coloured tag (cards/ui.py state_pill), the
-    way the answer card's row says a state; any other words as they are (an older card's ✅ 已完成, a device's line)."""
+    way the answer card's row says a state; any other words as they are (an older card's line led by an emoji, a device's line)."""
     return state_pill(TONES[head]) if head in TONES else head
 
 
@@ -99,14 +99,14 @@ def slim_activity_element(content: str = "等待处理") -> dict[str, Any]:
 
 def slim_start(content: str) -> tuple[str, str]:
     """A slim card's first (status line, body) from the body it is created with: a queued card's body
-    (cards/review.py render_stream_status: **执行进度**, 📌 阶段：…, its notes) goes in the status line, its
+    (cards/review.py render_stream_status: **执行进度**, 阶段：…, its notes) goes in the status line, its
     stage first and its notes after it; any other body stays the body."""
     lines = [line for line in str(content or "").split("\n") if line.strip()]
-    if not lines or lines[0] != "**执行进度**" or len(lines) < 2 or not lines[1].startswith("📌 阶段："):
+    if not lines or lines[0] != "**执行进度**" or len(lines) < 2 or not lines[1].startswith("阶段："):
         return "等待处理", content
-    stage = lines[1].removeprefix("📌 阶段：")
-    notes = [line.removeprefix("- ").strip() for line in lines[2:] if line.strip() != "📡 执行进度："]
-    return "\n".join(["⏳ " + stage, *notes]), ""
+    stage = lines[1].removeprefix("阶段：")
+    notes = [line.removeprefix("- ").strip() for line in lines[2:] if line.strip() != "执行进度："]
+    return "\n".join([stage, *notes]), ""
 
 
 def status_rows(text: str, io: bool = False) -> tuple[str, str]:

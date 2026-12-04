@@ -238,7 +238,7 @@ BOT_ONLY = frozenset(kind for kind, action in ACTIONS.items() if action.bot_only
 # What a click on a retired button gets instead (app/clicks/task_controls.py retired_action).
 RETIRED_TEXT = {
     "bridge_fork": "💬 侧聊和 🔀 分叉已下线：要从这个话题分出新话题，在私聊里跟管家说。",
-    "bridge_compact": "📦 压缩上下文已下线：会话快到模型窗口时，Claude Code 会自己压缩。",
+    "bridge_compact": "压缩上下文已下线：会话快到模型窗口时，Claude Code 会自己压缩。",
     "bridge_turn_export": "📥 下载请求与结果已下线，这次点击没有打包任何东西。",
     "bridge_revisit_hint": "「让 Covey 30 分钟后回看」已下线，没有设回看：想让它过一会儿回来看，在这个话题里直接跟 Covey 说。",
     "bridge_board_seen": "看板上的「记为看过」已下线，没有记任何东西：点进话题看一眼就算看过，或在网页上记为看过。",

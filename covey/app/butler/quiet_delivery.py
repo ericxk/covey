@@ -140,8 +140,8 @@ class QuietDelivery:
         """The chat list's preview of a ``top_notice``: how the turn ended (as its reaction says it,
         app/butler_reactions.py: a refusal is a failure, not a stop) and the notice's lead, no task number."""
         status = self.turn.status
-        head = ("❌ 被拒" if self.refused() else "⏹ 已停止" if status == "cancelled"
-                else "⚠️ 没做完" if status in {"failed", "timed_out"} else "")
+        head = ("被拒" if self.refused() else "已停止" if status == "cancelled"
+                else "没做完" if status in {"failed", "timed_out"} else "")
         rest = text.strip().removeprefix(UNFINISHED).strip()
         lead = answer_lead(rest) if rest else ""
         if not head:

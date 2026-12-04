@@ -87,8 +87,9 @@ def directory_card(token, view, host=LAUNCH, listed=None, top=()):
     # The folder's own name first, the full path below it in small grey print: a long path does not push
     # the list down, and the name is what tells two places apart.
     folder = os.path.basename(path.rstrip('/')) or '/'
-    head = [md('📂 **' + literal(folder) + '**' + (" <font color='grey'>· 已在列表" + (
+    head = [{**md('**' + literal(folder) + '**' + (" <font color='grey'>· 已在列表" + (
         '' if here == folder else '：' + literal(here)) + '</font>' if here else '')),
+             'icon': {'tag': 'standard_icon', 'token': 'folder_outlined', 'color': 'blue'}},
             md(literal(path if not view.get('device') else f"设备 {view.get('device_title') or view['device']}"
                        f"（{view['device']}）· {path}"), size='notation')]
     if view.get('notice'):
@@ -107,12 +108,14 @@ def directory_card(token, view, host=LAUNCH, listed=None, top=()):
         # result shows where it is below its name.
         known = os.path.normpath(os.path.join(path, entry['name'])) in listed
         parent, _, base = entry['name'].rpartition('/')
-        text = ('🔗 ' if entry['link'] else '📁 ') + '**' + literal(label(base)) + '**'
+        text = '**' + literal(label(base)) + '**' + (" <font color='grey'>· 链接</font>" if entry['link'] else '')
         if known:
             text += " <font color='grey'>· 已在列表</font>"
         if parent:
             text += "\n<font color='grey'>" + literal(label(parent)) + '</font>'
-        rows.append(row((md(text), 1), (link('进入', f'enter{index}'), None),
+        # A folder's grey line icon, the one the 工作区 and 看板 cards draw for a folder (not an emoji).
+        rows.append(row(({**md(text), 'icon': {'tag': 'standard_icon', 'token': 'folder_outlined', 'color': 'grey'}}, 1),
+                        (link('进入', f'enter{index}'), None),
                         (link(host.pick, f'pick{index}', 'primary'), None), flex=None, align='center'))
     if not rows and not blocked:
         rows.append(md('没有匹配的目录' if view.get('results') else '没有子目录', size='notation'))

@@ -20,7 +20,7 @@ from __future__ import annotations
 from covey.cards import ui
 from covey.core.text import literal
 from covey.cards.elements import (CARD_BYTES, CARD_NODES, collapsible, fits, grey, md, note, panel_header,
-                                            section, shown_width, styled_panel)
+                                            section, shown_width, styled_panel, unframed)
 from covey.cards.launch_config import (DEFAULT, Setting, tap, harness_setting, known,
                                                 setting_line, setting_row, settings_block,
                                                 tier_rows)
@@ -313,7 +313,7 @@ def folded(setting):
 def more_fold(part, settings_, rows, expanded=False, stamp=''):
     """A section's 更多: a closed fold titled with what it holds, '更多：供应商', its rows inside (``rows`` draws them);
     its ID takes the revision (``stamp``) as the rows' do, so a redraw draws it as ``expanded`` says."""
-    return collapsible(f'more_{part}_{stamp}' if stamp else f'more_{part}', '更多：' + '、'.join(dict.fromkeys(s.label for s in settings_)), rows(settings_),
+    return collapsible(f'more_{part}_{stamp}' if stamp else f'more_{part}', '更多：' + '、'.join(dict.fromkeys(s.label for s in settings_)), unframed(rows(settings_)),
                        expanded=expanded, quiet=True)
 
 

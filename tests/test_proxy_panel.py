@@ -196,11 +196,11 @@ class PanelTests(ProxyCase):
         [acknowledged] = seen
         self.assertRegex(acknowledged[-1], r'^card action kind=bridge_proxy_enable .* outcome=proxy_panel ')
         busy, result = self.puts()[1].card, self.puts()[2].card
-        self.assertIn('⏳ 正在开启代答…', json.dumps(busy, ensure_ascii=False))
+        self.assertIn('正在开启代答…', json.dumps(busy, ensure_ascii=False))
         self.assertEqual({k for k, _, _, e in controls(busy) if e['tag'] == 'button' and not e['disabled']}, {panel.REFRESH})
         self.assertTrue(records.read_settings(self.state)['enabled'])
         self.assertIn('代答已开启', json.dumps(result, ensure_ascii=False))
-        self.assertNotIn('⏳', self.text())
+        self.assertNotIn('正在开启代答', self.text())
         self.assertEqual([call.data['sequence'] for call in self.puts()], [1, 2, 3])
         self.assertEqual(len({call.data['uuid'] for call in self.puts()}), 3)
         self.assertEqual(self.proxy.panel.working, {})
@@ -432,7 +432,7 @@ class PanelTests(ProxyCase):
         with self.search(fail=RuntimeError('token expired')):
             self.click(panel.FIND, query='张三')
         self.assertIn('⚠️ 查找联系人未完成：token expired', self.text())
-        self.assertNotIn('⏳', self.text())
+        self.assertNotIn('正在查找', self.text())
 
     def members(self, users, bots=1, total=None):
         return {'oc_team': {'users': [{'member_id': u, 'name': name} for u, name in users], 'bots': [{}] * bots,
@@ -912,7 +912,7 @@ class ResendTests(ProxyCase):
         self.assertFalse(any('没有代你回复' in note for note in self.notes()))  # The card, not a line of text.
         [create] = [call for call in self.lark.calls if call.method == 'POST']
         text = json.dumps(create.created, ensure_ascii=False)
-        for said in ('⏸ 没有代你回复', f"原因和建议见上面 #{batch['reply_job_id']} 的回答", '建议回复：\\n我看下预算再回你'):
+        for said in ('没有代你回复', f"原因和建议见上面 #{batch['reply_job_id']} 的回答", '建议回复：\\n我看下预算再回你'):
             self.assertIn(said, text)
         self.assertNotIn('这要你定', text)  # The reason stays in the answer above.
         [(kind, label, _, button)] = controls(create.created)
@@ -926,13 +926,13 @@ class ResendTests(ProxyCase):
         from covey.cards.proxy_resend import SUGGEST
         batch = self.declined()
         self.assertEqual(self.click(batch, kind=SUGGEST), 'proxy_resend')
-        self.assertIn('⏳ 正在发送…', self.shown())
+        self.assertIn('正在发送…', self.shown())
         self.assertEqual(self.buttons(), [('按建议回复', True)])
         self.assertIn(f"proxy resend requested batch={batch['id'][:8]} (the suggested reply)", self.logs)
         sent = self.run_tick('模型没有再跑', {'ok': True, 'submitted': True})
         self.assertEqual(sent.call_args.args[4], '我看下预算再回你')  # The existing send: page, check, read-back.
         self.assertEqual(self.now(batch)['status'], 'sent')
-        self.assertIn('✅ 已发出', self.shown())
+        self.assertIn('已发出', self.shown())
         self.assertEqual(self.buttons(), [])
 
     def test_a_suggestion_only_the_owner_sends_and_one_overtaken_is_void(self):
@@ -979,7 +979,7 @@ class ResendTests(ProxyCase):
                  '网页端 14708，接口 14709；会话最新一条消息的位置对不上：网页端 14708，接口 14709'}
         card = resend_card({'state': 'failed'}, batch, '钱七')
         first = card['body']['elements'][0]
-        self.assertEqual(first['content'], '**⚠️ 代答没有发出**\n没发出：网页端的「钱七」会话和接口对不上（试了 2 个同名会话、3 次），钱七没收到。')
+        self.assertEqual(first['content'], '**代答没有发出**\n没发出：网页端的「钱七」会话和接口对不上（试了 2 个同名会话、3 次），钱七没收到。')
         [folded] = [e for e in walk(card) if e.get('tag') == 'collapsible_panel']
         self.assertEqual((folded['expanded'], folded['header']['title']['content']), (False, '详情'))
         self.assertEqual(json.dumps(card, ensure_ascii=False).count('14708'), 1)  # Only in the details.
@@ -1004,7 +1004,7 @@ class ResendTests(ProxyCase):
         sent = self.run_tick('模型没有再跑', {'ok': True, 'submitted': True})
         self.assertEqual(sent.call_args.args[4], '收到 哥')  # The saved reply, as it is.
         self.assertEqual((self.now(batch)['status'], self.now(batch)['sent_message_id']), ('sent', 'om_sent'))
-        self.assertIn('✅ 已发出', self.shown())
+        self.assertIn('已发出', self.shown())
         self.assertIn('收到 哥', self.shown())
         self.assertEqual(self.buttons(), [])
         self.assertEqual(len(self.notes()), before)  # Said on the card the owner clicked.

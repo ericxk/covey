@@ -449,10 +449,10 @@ def line_block(words, text, url="", undo=None):
 
 
 def settled_card(name, *, url="", reason="", undo=None):
-    """What the card of a project that is done becomes: one grey line, "✅ 做完 · 结论在下方 ›" opening the conclusion at
+    """What the card of a project that is done becomes: one grey line, "做完 · 结论在下方 ›" opening the conclusion at
     ``url``. ``reason``: said instead for a project that ended some other way (stopped, no longer a project); no link.
     ``undo``: the value of 撤销 (``undo_value``) while a downgraded project can still be brought back."""
-    words = f"✅ {look.word(DONE)} · 结论在下方" + ("　›" if url else "") if not reason else f"⏹ {reason}"
+    words = f"{look.word(DONE)} · 结论在下方" + ("　›" if url else "") if not reason else reason
     text = clipped(name, HEAD_CHARS) or "专项"
     return line_block(words, text, url if not reason else "", undo=undo if reason else None)
 
@@ -465,7 +465,7 @@ def undo_value(project_id, lead_topic) -> dict:
 def idle_card(name, days):
     """What the card of a project folded away for being idle becomes (state_reason ``idle``): one grey line, "收起 · 7 天没有新的事", and
     that new work opens it again. Not final: the next look draws the whole card once the project is active again."""
-    return line_block(f"💤 收起 · {days:g} 天没有新的事", f"{clipped(name, HEAD_CHARS) or '专项'} · 有新的事会自动展开")
+    return line_block(f"收起 · {days:g} 天没有新的事", f"{clipped(name, HEAD_CHARS) or '专项'} · 有新的事会自动展开")
 
 
 def moved_card(name, url=""):
@@ -493,7 +493,7 @@ def ask_card(name, why, *, project_id, lead_topic, note=""):
     return styled_panel(head, elements, f"{stopped.word} · {clipped(name, HEAD_CHARS)}：{clipped(why, 40)}")
 
 
-ASKED_MARKS = {"continue": "▶️ 你选了继续", "finish": "🏁 你选了收尾", "stop": "⏹ 你选了停"}
+ASKED_MARKS = {"continue": "你选了继续", "finish": "你选了收尾", "stop": "你选了停"}
 
 
 def asked_card(name, why, choice=""):

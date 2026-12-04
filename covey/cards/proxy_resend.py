@@ -15,13 +15,13 @@ SUGGEST = 'bridge_proxy_suggest'  # 按建议回复: the first send of a decline
 SHOWN = 1500  # Characters of the reply the card shows.
 # What the card says, by the state of the batch's send: (heading, whether the button is there).
 STATES = {
-    'declined': ('⏸ 没有代你回复', True),
-    'sending': ('⏳ 正在发送…', True),  # After 按建议回复: its button drawn off.
-    'failed': ('⚠️ 代答没有发出', True),
-    'again': ('⚠️ 还是没发出', True),
-    'resending': ('⏳ 正在重新发送…', True),  # Its button drawn off.
-    'sent': ('✅ 已发出', False),
-    'uncertain': ('⚠️ 可能已发出，没能确认', False),
+    'declined': ('没有代你回复', True),
+    'sending': ('正在发送…', True),  # After 按建议回复: its button drawn off.
+    'failed': ('代答没有发出', True),
+    'again': ('还是没发出', True),
+    'resending': ('正在重新发送…', True),  # Its button drawn off.
+    'sent': ('已发出', False),
+    'uncertain': ('可能已发出，没能确认', False),
     'void': ('对方有新消息，这条已作废', False),
     'dropped': ('这条不再发', False),
 }

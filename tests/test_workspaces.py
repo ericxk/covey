@@ -597,7 +597,8 @@ class PickerTests(PickerCase):
         card = self.current_card()
         self.assertEqual(card['header']['title']['content'], '选择工作区目录')
         form = card['body']['elements'][0]['elements']
-        self.assertEqual(form[0]['content'], "📂 **project** <font color='grey'>· 已在列表</font>")  # Listed as project.
+        self.assertEqual(form[0]['content'], "**project** <font color='grey'>· 已在列表</font>")  # Listed as project.
+        self.assertEqual(form[0]['icon'], {'tag': 'standard_icon', 'token': 'folder_outlined', 'color': 'blue'})
         self.assertEqual(form[1]['content'], literal(self.work))
         self.assertEqual(find(card, 'input', 'query')['placeholder']['content'], SEARCH_PLACEHOLDER)
         labels = [b['text']['content'] for b in walk(form) if b.get('tag') == 'button']
@@ -637,8 +638,8 @@ class PickerTests(PickerCase):
                          ['Alpha', 'alpha-link', 'x/alpha-deep', 'x/y/alpha3'])
         self.assertIn('搜索“ALPHA”：4 个结果', self.text())
         self.assertEqual(find(self.current_card(), 'input', 'query')['default_value'], 'ALPHA')
-        self.assertIn(f'🔗 **{literal("alpha-link")}**', self.text())
-        self.assertIn("📁 **alpha3**\\n<font color='grey'>x/y</font>", self.text())  # Where a deeper result is.
+        self.assertIn(f"**{literal('alpha-link')}** <font color='grey'>· 链接</font>", self.text())
+        self.assertIn("**alpha3**\\n<font color='grey'>x/y</font>", self.text())  # Where a deeper result is.
         self.assertIn('清除搜索', self.text())
         self.press('search', query='.hid')
         self.assertEqual([e['name'] for e in self.record()['picker']['entries']], ['.hid'])

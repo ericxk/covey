@@ -1520,9 +1520,9 @@ def outcome_line(state_dir, key) -> str:
     found = projects.topic_project(state_dir, str(job.get("topic_id") or ""))
     record = projects.read_record(state_dir, found.id) if found is not None else {}
     if record.get("state") == projects.DONE and record.get("state_job") == key:
-        return "🏁 专项完成：" + cut(str(record.get("state_reason") or ""), 30)
+        return "专项完成：" + cut(str(record.get("state_reason") or ""), 30)
     notes = [row for row in record.get("notes") or () if isinstance(row, dict) and row.get("job") == key]
-    return "📌 记进展：" + cut(str(notes[-1].get("text") or ""), 30) if notes else ""
+    return "记进展：" + cut(str(notes[-1].get("text") or ""), 30) if notes else ""
 
 
 # What a 协作 consult of the lead reads (app/collab/collab_channel.py): the pack, nothing taken.

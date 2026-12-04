@@ -650,7 +650,7 @@ class AutoRetryCardTest(unittest.TestCase):
         record = {'auto_retry_state': 'pending', 'auto_retry_at': due, 'auto_retry_attempt': 1,
                   'auto_retry_kind': 'incomplete'}
         status, _, note = auto_retry.result_elements('topic', 7, record)
-        self.assertEqual(status['content'], f"⏳ {auto_retry.status_line(due, 1, 'incomplete')}")
+        self.assertEqual(status['content'], f"{auto_retry.status_line(due, 1, 'incomplete')}")
         self.assertIn('自动检查并继续（第 1/1 次）', status['content'])
         # What the buttons do, and what cancels the retry: one grey line under them that opens on it (T666).
         self.assertEqual((note['tag'], note['expanded']), ('collapsible_panel', False))

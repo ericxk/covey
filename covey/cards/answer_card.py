@@ -25,7 +25,7 @@ from __future__ import annotations
 import re
 import time
 
-from covey.cards.elements import card, chevron, collapsible, fold, grey, item, json_size, md, text_button
+from covey.cards.elements import card, chevron, collapsible, fold, grey, item, json_size, md, text_button, unframed
 from covey.core.checkpoint import change_summary, delivery_commits, short_commit
 from covey.cards.ui import ASK_ID, ASK_META
 from covey.cards.facts import context_text, start_text, token_total, usage_figures
@@ -505,7 +505,7 @@ def details(parts) -> list:
         word = title or DETAIL_WORDS.get(str(part.get("element_id") or ""), "")
         if word and word not in words:
             words.append(word)
-    return [*shown, collapsible(DETAILS_ID, " · ".join(words or ["更多"]) + "（点开看）", parts, quiet=True, spacing="6px")]
+    return [*shown, collapsible(DETAILS_ID, " · ".join(words or ["更多"]) + "（点开看）", unframed(parts), quiet=True, spacing="6px")]
 
 
 def tail(files=None, inputs=(), outputs=(), link="", change=None, notes=(), buttons=()):

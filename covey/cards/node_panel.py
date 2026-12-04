@@ -1,6 +1,6 @@
 """The 设置 card's 设备 tab (app/nodes/node_panel.py): every node with its state now, adding a device, removing one.
 
-One layer: the Hub's address on top; a row a node (cards/node_cards.py ``machine_lines``: 🟢 gpu1 · CPU 12% · 内存 41% ·
+One layer: the Hub's address on top; a row a node (cards/node_cards.py ``machine_lines``: a dot, gpu1 · CPU 12% · 内存 41% ·
 盘 87%, the grey line under it), the hub's own first, then the devices, each but the hub's with 移除 (two steps: 移除,
 then 确认移除 or 取消); then 添加设备: a form with the device's name, an optional title and an optional ssh address.
 添加 without an ssh address shows the one line to run on the device (``command``, 30 minutes); with one, the Hub runs
@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from covey.cards.elements import callback_button, item, md, note, panel_header, plain, styled_panel, text_button
 from covey.cards import ui
+from covey.cards.node_cards import dotted
 from covey.core.text import safe_text
 
 TITLE = '设备'
@@ -54,7 +55,7 @@ def node_panel_card(token, view, data, *, top=()):
                            text_button('取消', value(REMOVE, alias=row['alias'], op='cancel'))]
             else:
                 buttons = [text_button('移除', value(REMOVE, alias=row['alias'], op='ask'), tone='danger')]
-        elements.append(item(md(row['line']), *buttons))
+        elements.append(item(md(dotted(row['line'])), *buttons))
         if row['grey']:
             elements.append(note(row['grey']))
     if not data['rows']:

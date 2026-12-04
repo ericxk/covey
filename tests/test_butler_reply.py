@@ -428,8 +428,8 @@ class OutcomeWordsTest(DeliverCase):
         return butler_reply.outcome_words(self.state, self.key, reply)
 
     def test_an_answer_says_its_lead_after_its_heading(self):
-        self.assertEqual(self.words(), "✅ 已答：两种做法都行，先用第一种")
-        self.assertEqual(self.words("**好**"), "✅ 已答：好")
+        self.assertEqual(self.words(), "已答：两种做法都行，先用第一种")
+        self.assertEqual(self.words("**好**"), "已答：好")
         self.assertEqual(self.words(""), "")
 
     def test_each_kind_of_hand_on_and_more_than_one(self):
@@ -448,7 +448,7 @@ class OutcomeWordsTest(DeliverCase):
         job = self.job()
         cards = self.cards()
         self.deliver(job, cards)
-        cards.say_outcome.assert_called_once_with(self.ctx, job, "✅ 已答：两种做法都行，先用第一种")
+        cards.say_outcome.assert_called_once_with(self.ctx, job, "已答：两种做法都行，先用第一种")
 
     def test_desk_topics_left_true_too(self):
         write_json(self.state / "main-thread.json", {"desk_topics": True})  # Retired 2026-11-09: as without it.
@@ -502,7 +502,7 @@ class SupplementPreviewTest(Case):
 class SlimCardTest(Case):
     """The butler's slim task card (cards/streaming.py build_stream_card, app/clicks/task_card.py StreamingReply.slim)."""
 
-    def build(self, topic=BUTLER, content="**执行进度**\n📌 阶段：已入队"):
+    def build(self, topic=BUTLER, content="**执行进度**\n阶段：已入队"):
         from covey.cards.streaming import build_stream_card
         from support.cards import sample_job, stream_runtime
         job = sample_job(topic_id=topic, chat_id=CHAT, topic_label="")
@@ -516,7 +516,7 @@ class SlimCardTest(Case):
         answer, activity, details = card["body"]["elements"]
         self.assertEqual((answer["element_id"], answer["content"]), ("answer", ""))
         self.assertEqual(activity["element_id"], "activity")
-        self.assertEqual(activity["content"], "⏳ 已入队")  # The queued stage, no ## heading.
+        self.assertEqual(activity["content"], "已入队")  # The queued stage, no ## heading.
         self.assertEqual(details["element_id"], SLIM_DETAILS_ID)
         self.assertEqual(details["tag"], "collapsible_panel")
         self.assertFalse(details["expanded"])
@@ -545,13 +545,13 @@ class SlimCardTest(Case):
         from covey.cards.ui import BODY_PADDING, BODY_SPACING, ROW_ID
         from support.cards import sample_job, stream_runtime
         job = sample_job(topic_id=BUTLER, chat_id=CHAT, topic_label="", card_speaker={"who": "管家", "avatar": "img_v3_b"})
-        card = build_stream_card("**执行进度**\n📌 阶段：已入队", "任务", stream_runtime(), job=job, include_stop_action=True)
+        card = build_stream_card("**执行进度**\n阶段：已入队", "任务", stream_runtime(), job=job, include_stop_action=True)
         head, answer, activity, details = card["body"]["elements"]
         self.assertEqual((head["element_id"], head["tag"]), (ROW_ID, "column_set"))  # No interactive_container: no link.
         picture, words = head["columns"]
         self.assertEqual(picture["elements"][0]["img_key"], "img_v3_b")
         self.assertEqual(words["elements"][0]["content"], "**管家**")
-        self.assertEqual([answer["element_id"], activity["element_id"], activity["content"]], ["answer", "activity", "⏳ 已入队"])
+        self.assertEqual([answer["element_id"], activity["element_id"], activity["content"]], ["answer", "activity", "已入队"])
         self.assertEqual(details["element_id"], "slim_details")
         self.assertEqual((card["body"]["padding"], card["body"]["vertical_spacing"]), (BODY_PADDING, BODY_SPACING))
         job.card_speaker = {"who": "专项「迁移账单」· 负责人", "avatar": ""}  # No picture: the name alone.
@@ -559,7 +559,7 @@ class SlimCardTest(Case):
         self.assertEqual((head["element_id"], head["content"]), (ROW_ID, "**迁移账单 · 负责人**"))
         # No speaker known (a card sent before had no row): as before; a topic's card keeps its title row.
         job.card_speaker = None
-        self.assertEqual(build_stream_card(" ", "任务", stream_runtime(), job=job)["body"]["padding"], "6px 14px 12px 14px")
+        self.assertEqual(build_stream_card(" ", "任务", stream_runtime(), job=job)["body"]["padding"], "6px 12px 12px 12px")
         topic = sample_job(topic_id="a" * 32, chat_id=CHAT, card_speaker={"who": "管家", "avatar": ""})
         self.assertEqual(build_stream_card(" ", "任务", stream_runtime(), job=topic)["body"]["elements"][0]["element_id"],
                          "task_head")
@@ -608,7 +608,7 @@ class SlimCardTest(Case):
         stream = StreamingCard("t", "t", "answer", lambda **kw: created.update(kw) or StreamingReply(**kw),
                                lambda _: None, lambda s: s, lambda *a: True, lambda s, n: s[:n], messenger,
                                lambda *a, **k: ("om_card", False))
-        progress = stream.create(None, sample_job(topic_id=BUTLER, chat_id=CHAT, topic_label=""), "**执行进度**\n📌 阶段：已入队")
+        progress = stream.create(None, sample_job(topic_id=BUTLER, chat_id=CHAT, topic_label=""), "**执行进度**\n阶段：已入队")
         self.assertTrue(progress.slim)
         self.assertTrue(progress.dashboard)
         self.assertTrue(progress.io_box)

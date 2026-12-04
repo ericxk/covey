@@ -59,7 +59,7 @@ def turn_back(ctx, record) -> str:
 
 def downgrade(host, ctx, record, *, spare="") -> str:
     """不要专项: the line said to the owner. The record is cancelled first (``turn_back``; ``ProjectCards`` then shrinks the card
-    to "⏹ 专项已降为普通话题") and the lead's questions to the owner put away (app/project/project_end.py put_away); the lead's
+    to "专项已降为普通话题") and the lead's questions to the owner put away (app/project/project_end.py put_away); the lead's
     queued and running tasks are stopped; the threads (and the topic the project grew from) lose their
     ``project`` field; the card's message, and the lines of the 派发卡 it took in, go back to the topic the project grew from
     (a direct project's, to its first thread; none when it has none). Every step is safe to repeat, so a click on a project that

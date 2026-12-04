@@ -183,7 +183,7 @@ class TaskControlsTest(TopicFixture, unittest.TestCase):
         self.assertTrue(lark.calls[2].path.endswith("/elements/activity"))
         self.assertEqual(json.loads(lark.calls[2].data["partial_element"])["content"], status_markdown(STOPPING))
         self.assertTrue(lark.calls[3].path.endswith("/elements/action_row"))
-        self.assertFalse([c for c in lark.calls if "📌 阶段" in json.dumps(c.data, ensure_ascii=False)])
+        self.assertFalse([c for c in lark.calls if "阶段：正在停" in json.dumps(c.data, ensure_ascii=False)])
 
     def test_a_stop_shown_at_the_top_leaves_the_body_alone(self):
         # S29 client run: "📌 阶段：正在停…" stayed in the body for about 1 s after "⏹ 已停止".
@@ -207,7 +207,7 @@ class TaskControlsTest(TopicFixture, unittest.TestCase):
         job, ctx = self.running_with_card()
         with FakeCardKit(side_effect=[{"code": 0}, None, None] + [{"code": 0}] * 20) as lark:  # No batch, no status line.
             self.app.controls.cancel_reply_job_from_card(ctx, {"job_id": str(job.job_id)}, "oc_chat", "stop")
-        body = [c for c in lark.calls if "📌 阶段：正在停…" in json.dumps(c.data, ensure_ascii=False)]
+        body = [c for c in lark.calls if "阶段：正在停…" in json.dumps(c.data, ensure_ascii=False)]
         self.assertEqual(len(body), 1)
         self.assertTrue(job.action_controls_removed)
 
@@ -769,7 +769,7 @@ class TaskControlsTest(TopicFixture, unittest.TestCase):
         writes = [c.path.rsplit("/", 1)[-1] for c in lark.calls]
         self.assertLess(writes.index("batch_update"), writes.index("answer"))  # The top before the body.
         status, _ = json.loads(lark.calls[writes.index("batch_update")].data["actions"])
-        self.assertEqual(json.loads(status["params"]["element"])["content"], status_markdown("⏹ 已停止 · 没开始就撤下了"))
+        self.assertEqual(json.loads(status["params"]["element"])["content"], status_markdown("已停止 · 没开始就撤下了"))
         # No later write blanks it, and the row is not deleted twice.
         self.assertFalse([c for c in lark.calls if c.path.endswith("/elements/activity") or c.method == "DELETE"])
 
@@ -792,7 +792,7 @@ class TaskControlsTest(TopicFixture, unittest.TestCase):
         # Its preview ends on what became of it (show_outcome), not written again by the last close.
         previews = [json.loads(c.data["settings"])["config"].get("summary") for c in lark.calls
                     if c.path.endswith("/settings")]
-        self.assertEqual(previews[-1], {"content": f"{self.app.cards.summary_label(job)} ⏹ 已停止 · 没开始就撤下了"})
+        self.assertEqual(previews[-1], {"content": f"{self.app.cards.summary_label(job)} 已停止 · 没开始就撤下了"})
         self.assertEqual(len(previews), 2)
         # The butler's other tracks, which the reply said, are on the card.
         self.assertIn("还有 2 件事在做。", json.dumps([c.data for c in lark.calls], ensure_ascii=False))

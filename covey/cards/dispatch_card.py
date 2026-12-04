@@ -43,7 +43,6 @@ RUNNING, WAITING, DONE, FAILED, STOPPED = (look.word("running"), look.word("wait
 # status -> (tag colour, header icon: one the other cards use, '' for none, whether the 话题 fold is open).
 LOOKS = {RUNNING: ("blue", "waiting_outlined", True), WAITING: ("orange", "chat_outlined", True),
          DONE: ("green", "yes_outlined", False), FAILED: ("red", "", False), STOPPED: ("neutral", "", False)}
-LINE_MARKS = {DONE: "✅", FAILED: "⚠️", STOPPED: "⏹"}
 
 
 @dataclass(frozen=True)
@@ -149,14 +148,13 @@ def dispatch_card(dispatch):
 
 def settled_card(status, request, *, url="", reason="", label="", threaded=False, title=""):
     """What a card becomes once its conclusion went out (docs/butler-internals.md 派发卡 · 结论沉底): one grey line,
-    "✅ 做完 · 结论在下方 ›" opening the conclusion at ``url`` (in the owner's question's thread, ``threaded``: "看结论 ›",
+    "做完 · 结论在下方 ›" opening the conclusion at ``url`` (in the owner's question's thread, ``threaded``: "看结论 ›",
     the conclusion being at the chat's top level, and the topic's ``title`` in place of his request); for 停住了 and 已停止
     the line says why (``reason``) and opens nothing. No fold, no buttons."""
-    mark = LINE_MARKS.get(status, "")
     if status == DONE:
-        words = f"{mark} {status} · " + ("看结论" if threaded else "结论在下方") + ("　›" if url else "")
+        words = f"{status} · " + ("看结论" if threaded else "结论在下方") + ("　›" if url else "")
     else:
-        words = f"{mark} {status}" + (f" · {reason}" if reason else "")
+        words = status + (f" · {reason}" if reason else "")
     text = " · ".join(part for part in (label, head_words(title if threaded and title else request)) if part)
     block = {"tag": "interactive_container", "element_id": "dp_line", "width": "fill", "padding": "6px 10px 6px 10px",
              "corner_radius": "6px", "background_style": "grey-50", "vertical_spacing": "2px",

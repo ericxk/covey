@@ -306,7 +306,7 @@ class DeliverTest(DeliverCase):
         self.assertEqual(top[0].args[2], reply)
         notice = top[1].args[2]
         self.assertEqual(notice, "这一轮没做完。回答已经单独发在聊天区，这里不重复。")
-        self.assertEqual(top[1].kwargs["card"]["config"]["summary"]["content"], "⚠️ 没做完：回答已经单独发在聊天区，这里不重复")
+        self.assertEqual(top[1].kwargs["card"]["config"]["summary"]["content"], "没做完：回答已经单独发在聊天区，这里不重复")
         self.assertNotIn("A 比 B", json.dumps(top[1].kwargs["card"], ensure_ascii=False))
         self.assertEqual(top[1].kwargs["card"]["body"]["elements"][0], ASK)
 
@@ -327,7 +327,7 @@ class DeliverTest(DeliverCase):
         self.assertEqual(call.args[0].reply_to_message_id, "")
         self.assertEqual(call.args[2], REFUSAL.splitlines()[0])
         self.assertEqual(call.kwargs["card"]["body"]["elements"][0], ASK)
-        self.assertTrue(call.kwargs["card"]["config"]["summary"]["content"].startswith("❌ 被拒："))  # Not ⏹.
+        self.assertTrue(call.kwargs["card"]["config"]["summary"]["content"].startswith("被拒："))  # Not 已停止.
         self.assertNotIn("#7", call.kwargs["card"]["config"]["summary"]["content"])
         self.assertEqual(self.emojis(), [butler_reactions.FAILED])
 
@@ -335,7 +335,7 @@ class DeliverTest(DeliverCase):
         self.deliver(self.job(), status="failed", reply="", verified=False)
         call = self.send_text.call_args
         self.assertEqual(call.args[2], "这一轮没做完。")
-        self.assertEqual(call.kwargs["card"]["config"]["summary"]["content"], "⚠️ 没做完")
+        self.assertEqual(call.kwargs["card"]["config"]["summary"]["content"], "没做完")
 
     def test_its_own_question_card_at_the_top_level_has_no_task_number(self):
         from covey.cards.question_cards import question_card

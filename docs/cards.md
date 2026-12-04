@@ -74,6 +74,12 @@
 - 话题里各卡的按钮都用 `cards/elements.py` 的 `button_look`（带边框、`small`、宽度跟着文字）；菜单面板用 `text_button`。停止按钮不带 `confirm`（见[卡片的客户端限制](#卡片的客户端限制)）。
 - 管家的分档卡（`Traits.slim_card`，`StreamingReply.slim`）：没有标题栏；第一行是说话人的头像行（`speaker_head`，元素 ID `speaker_row`：头像和“**管家**”，不是链接、不写灰字，固定不变，状态在下面的状态行；正文间距、内边距和别的头像行卡一样），然后是正文、一行状态（`slim_status_markdown`）、默认收起的“详情”（`SLIM_DETAILS_ID`），输入/输出、本轮请求和按钮行在“详情”里，ID 照旧；重试行、补充和问题紧跟正文（`under_body`）。说话人取不到时没有头像行，间距照旧。专项负责人也是分档卡，但话题区里它从不发任务卡（[放置表](butler-internals.md#放置表)的 `task_card`）。详见[管家](butler.md)的“分档卡”。
 
+### 状态标记、边框和内边距
+
+- 卡片模板自己画的状态标记不用彩色 emoji（✅ ⏳ 📌 🟠 🔴 📁 📦 ❌ 📡 ⏹）：状态说成状态词（`core/look.py` 的 `STATES`，带颜色的标签或 `cards/ui.py` 的 `state_word`）或带颜色的圆点（`ui.dot`），文件夹用 `folder_outlined` 图标；聊天列表摘要是纯文本，只用状态词。`tests/test_polish_marks.py` 扫 `covey/cards/` 核对。回答正文里模型写的 emoji、提示框的类型图标不动。
+- 带框折叠里不再套带框折叠：答案卡的 `relay_details` 里的产物和改动、设置卡「更多」里的格子、执行过程里的子任务折叠，外层留边框，里层去掉边框只留缩进（`cards/elements.py` 的 `unframed`）。
+- 卡片正文和标题栏的左右内边距都是 12px（`styled_panel` 的 `6px 12px 12px 12px`，标题栏 `10px 12px 0px 12px`，头像行卡 `10px 12px 10px 12px`）；上下按各类卡的节奏，元素间距不动。
+
 ### 状态行
 
 - 文字由产生方写成纯文本（`TaskMonitor`、`outcome_line`、`STOPPING`，记录里存的也是它），写卡时经 `status_markdown` 排版：第一行的状态词成带底色的标签（`tagged`，`state_pill`），后面的时间灰字，下面几行小灰字；以 `##` 开头的（旧卡的样子）原样不动。`status_rows` 把文字切成 `activity` 和 `activity_more` 两部分。
@@ -87,14 +93,14 @@
 - 可能卡住（最近动静已过 `COVEY_PROGRESS_STUCK_MINUTES` 分钟，默认 30；等回答、模型请求重试、排队等空位时不算，最新一步是一条还在跑的命令时也不算，见下一条）：状态行最后一行写 `stuck_words`，代替“较长时间没有新进展”；`TaskMonitor` 的 `stuck` 回调在它变化时调一次 `Cards.show_stuck`：在 `activity_more`（老卡在 `activity`）后面插入 `stuck_look` 按钮行（`cards/task_status.py` 的 `look_element`，kind `bridge_job_look`），有了新动静或这一轮结束（`delete_stop_action`）时删掉；每个方向只试一次。
 - 在等命令（`progress` 的 `command`，网页的进度里也有，没有时不带这个键）：最新一步（整棵执行过程树里最新的）是一条还在跑的命令（执行命令、后台命令）时，这一轮不算可能卡住，不管跑多久：状态行首词仍是蓝色的“在做”，“现在：”行末写 `command_words`“在等一条命令跑完 · 已 38 分钟”（跑满一分钟起，代替“N 分钟前在跑…”和“较长时间没有新进展”），没有看看按钮；看板、手上的事、置顶、快照写“在等一条命令跑完”（跑满卡住的分钟数起，不写分钟，免得每分钟重画）。`TaskMonitor` 从执行过程算出命令开始的时刻，写进任务记录的 `command_since`（命令不再是最新一步时清空一次），读记录的地方照它判断。判断有边：Bridge 已知后端进程退出（记录的 `process_alive` 为假）而命令的结束没记下来时不再算，任务记录的 `health_checked_at` 超过 `COMMAND_FRESH`（10 分钟）没更新（任务进程不在了）时也不算，这两种情况回到 30 分钟的规矩；一轮结束执行过程把还在跑的步骤收成“结束状态未确认”。别的安静的一轮照旧 30 分钟。
 - 回复已经给了、后台任务让任务开着（`core/progress.py` 的 `background_tasks`；Claude 后端）：执行过程里还在跑的后台命令（“后台命令”）和后台子任务（`agent_state` 的 `background` 为真，Claude Code 自己放到后台的也算：`backends/claude/events.py` 在发现时补发一次状态），且没有前台的工具步骤、没有模型在等的子任务、执行过程没结束时，“现在：”行下面多一行灰字 `background_words`：“还在等后台 2 个：跑全量测试、等 CI”（描述是模型给命令写的说明或子任务的描述，不写命令本身，每个最多 `BACKGROUND_CHARS` 字、转义；没写说明的命令按种类说“跑测试”，都没有时只写个数；最多点名 `BACKGROUND_NAMED` 个，多的写“还在等后台：A、B、C 等 5 个”）。不是橙色，结束了就没有。`TaskMonitor` 把描述放进 `Facts.background`。
-- 排队中取消写“⏹ 已停止 · 没开始就撤下了”；回答过的提问任务，状态行随正文改为“↪ 已收到回答”。
+- 排队中取消写“已停止 · 没开始就撤下了”（状态词变标签，不带图标字符）；回答过的提问任务，状态行随正文改为“↪ 已收到回答”。
 - 有在做的一步（检查点的 `steps`，见下文）时，状态行用它代替阶段（`step_text`）。
 
 ### 执行过程
 
 - `core/trace.py` 的 `ToolTrace.accept` 把事件聚合进快照并返回是否有变化：结束的步骤不被重放的开始事件改回运行中，`output_tokens` 只增不减。
 - worker 把本任务的检查点路径交给 `ToolTrace.checkpoint`：命令里含这个路径（Codex `commandExecution`、Claude `Bash`），或文件工具的路径正好是它（Claude `Write`/`Edit`、Codex 只改这一个文件的 `fileChange`）的步骤记成“更新检查点”，不存命令内容。
-- `ToolTrace.finish` 把仍在运行的步骤记为 `unconfirmed`；任务被停止时快照另记 `stopped`，这些步骤画成 ⏹ 已停止（存的状态不变）。
+- `ToolTrace.finish` 把仍在运行的步骤记为 `unconfirmed`；任务被停止时快照另记 `stopped`，这些步骤画成“已停止”（步骤前的标记是 ■，存的状态不变）。
 - `core/trace_store.py` 存 `traces/<任务键>.jsonl`，每行只写变化，另一进程写过的文件接着追加；维护把已结束 30 天的压缩成 `.jsonl.gz`（`compress_trace`），`load_trace` 两种都读，之后再写时另起一个以整行快照开头的 `.jsonl`。
 
 `cards/trace_view.py` 的 `TraceView` 只从快照生成元素：
@@ -132,7 +138,7 @@
   - 运行中的摘要（排队、在做、等你）由 `Cards.show_running_summary` 随阶段改。结束时 `show_outcome` 写完结局就写上结局摘要；换成替换卡的旧卡这时也写上同一个摘要（`close_replaced`，各试一次）。回答发出后 `close_streaming_reply_async` 再写一次，摘要没变就不写。
   - 旧版本发出的卡（`closed_summary` 是 `None`，可能还开着流式，飞书 10 分钟后自己关）：`Cards.leave_streaming` 在一轮跑满 180 秒（`TaskMonitor` 的 `long_after`，状态行此后每 60 秒或内容变了才写）和停止前各关一次，结束时的摘要写入顺带关掉。部署前发出的卡跑完就没有了，这一支只为部署时还在跑的任务留着。
 - 停止的写卡由 `Cards.show_stopping` 做：一次 `batch_update` 改状态行并删按钮行；没有按钮行的旧卡或批量写失败时分两次写；状态行写不成时才在正文写“📌 阶段：正在停止”。点了停止以后 `TaskMonitor` 不会用“执行中”盖掉“正在停…”（`Cards.update_card_activity` 在卡片锁里看 `cancel_requested_at`）。
-- 取消排队（`app/clicks/task_controls.py` 的 `close_unstarted_job`）写顶部“⏹ 已停止 · 没开始就撤下了”、正文和按钮；管家还有别的事在做时正文末尾写“还有 N 件事在做。”。卡上写成了（`StreamingReply.stop_shown`）就不再另回文字；卡上已写着“正在停止”时再点停止只记日志。卡没写成时照旧回文字。
+- 取消排队（`app/clicks/task_controls.py` 的 `close_unstarted_job`）写顶部“已停止 · 没开始就撤下了”、正文和按钮；管家还有别的事在做时正文末尾写“还有 N 件事在做。”。卡上写成了（`StreamingReply.stop_shown`）就不再另回文字；卡上已写着“正在停止”时再点停止只记日志。卡没写成时照旧回文字。
 - 运行结束时 `TaskMonitor.stop` 不再写卡，worker 用 `Cards.show_outcome(…, timed=True)` 一次 `batch_update`：状态行写结局（`outcome_line`：有结果、已停止、停住了、等你，`cards/task_status.py` 的 `marked` 画成带颜色圆点的状态词）和结束时刻（`Cards._ended_line`），删按钮行，结束执行过程面板，“输出”换成结束的数字。没有按钮行时先写面板再写状态行。然后写结局摘要（见上）。群里点的停止，状态行下面另起一行灰字写谁点的和几点（`Cards._stopped_by`，“张三 · 14:05”，网页上停的是“李四 · 14:05 · 在网页上”，名字取 `core/by_line.py`：用户的名字是启动时记下的 `bot-identity.json`，群成员的是群记录里已有的名字，取不到写“群成员”）；私聊不写，状态词不动。之后 `finalize_trace` 只剩任务详情要写，然后才准备和发出结果，状态行不会空着。
 - 用时是 `core/metrics.py` 的 `run_seconds`（起点 `run_start`，终点 `execution_finished`），写法 `took_text`；答案卡、回带、状态卡和 Pin 用同一个函数。
 - 写成后 `StreamingReply.outcome` 记下结局，`Cards.render_stream_final` 据此让正文不重复结局；没写成时正文以结局开头。
@@ -148,7 +154,7 @@
 
 ### 卡片摘要与回答开头
 
-- 话题列表显示最新一条消息的预览，任务卡的 `config.summary` 跟着任务走，话题号（没有时是 #任务号）在前、状态词紧跟（U9）：`build_stream_card` 发卡时写“T28 排队 · 标题”（`queued_summary`；任务已开始时的替换卡写“T28 在做 · 标题”，`running_summary`）；检查点阶段或原生问题变化时 `Cards.show_running_summary` 只 `PATCH settings` 的 `summary`，写“T28 在做 · 阶段”，模型的问题等回答时写“T28 等你”；`show_outcome` 写“T28 有结果 · 用时 3 分 39 秒”（`task_card_summary`：话题号加状态行的结局和用时，取消排队是“T28 ⏹ 已停止 · 没开始就撤下了”）；回答单独发出时 `set_lead_summary` 写同样的话；管家的卡写它自己的结局句（`Cards.say_outcome`）。`StreamingCard.close` 只在摘要变了时写它。header 发出后只有整卡 `PUT` 能改，任务卡不整卡替换。
+- 话题列表显示最新一条消息的预览，任务卡的 `config.summary` 跟着任务走，话题号（没有时是 #任务号）在前、状态词紧跟（U9）：`build_stream_card` 发卡时写“T28 排队 · 标题”（`queued_summary`；任务已开始时的替换卡写“T28 在做 · 标题”，`running_summary`）；检查点阶段或原生问题变化时 `Cards.show_running_summary` 只 `PATCH settings` 的 `summary`，写“T28 在做 · 阶段”，模型的问题等回答时写“T28 等你”；`show_outcome` 写“T28 有结果 · 用时 3 分 39 秒”（`task_card_summary`：话题号加状态行的结局和用时，取消排队是“T28 已停止 · 没开始就撤下了”）；回答单独发出时 `set_lead_summary` 写同样的话；管家的卡写它自己的结局句（`Cards.say_outcome`）。`StreamingCard.close` 只在摘要变了时写它。header 发出后只有整卡 `PUT` 能改，任务卡不整卡替换。
 - 结束以后按记录补写状态行（`set_record_activity`：“↪ 已回答 → #N”、超过 7 天未处理、换模型重试）时摘要跟着改成“T28 ”加这一行的第一行（`record_summary`，最多 40 字；管家的卡只写这一行），不再停在“等你”。
 - 单独发出的回答也是卡片（`cards/review.py` 的 `answer_card`，摘要由 `answer_summary` 写），见[投递、重投与 outbox](architecture.md#投递重投与-outbox)。
 - 回答单独发出时正文写成“**结论**”下一行开头（`TurnDelivery.delivered_note`；有管家时话题里的答案卡已发在话题串里时正文留空）。
@@ -238,7 +244,7 @@
 | kind | 原按钮 | 回复 |
 |---|---|---|
 | `bridge_fork` | 💬 侧聊、🔀 分叉 | 要从这个话题分出新话题，在私聊里跟管家说 |
-| `bridge_compact` | 📦 压缩上下文 | 会话快到模型窗口时，Claude Code 会自己压缩 |
+| `bridge_compact` | 压缩上下文 | 会话快到模型窗口时，Claude Code 会自己压缩 |
 | `bridge_turn_export` | 📥 下载请求与结果 | 下载请求与结果已下线，这次点击没有打包任何东西 |
 | `bridge_revisit_hint` | 答案卡下的「让 Covey 30 分钟后回看」 | 已下线，没有设回看：想让它过一会儿回来看，在这个话题里直接跟 Covey 说（检查点里的 `revisit` 不动） |
 | `bridge_project_triage_wrong`、`bridge_project_triage_fix` | 专项卡“分流记录”里的「不对」和它的表单「提交纠正」 | 已下线，没有改任何东西：要纠正负责人替你答的，到那个专项话题里直接说 |

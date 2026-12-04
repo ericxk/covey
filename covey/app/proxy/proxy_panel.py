@@ -266,26 +266,26 @@ class ProxyPanel:
         if kind == ENABLE:
             if proxy.settings(ctx).get('enabled'):
                 raise Refused('代答已经是开启的。')
-            return '⏳ 正在开启代答…', functools.partial(self.enable, ctx)
+            return '正在开启代答…', functools.partial(self.enable, ctx)
         if kind == FIND:
             query = self.query(event)
             if not query or not proxy.settings(ctx).get('user_profile'):
                 return None
             view['query'] = query
-            return f'⏳ 正在查找“{cut(query, 30, beyond=True)}”…', functools.partial(self.find, ctx, query)
+            return f'正在查找“{cut(query, 30, beyond=True)}”…', functools.partial(self.find, ctx, query)
         if kind == MEMBERS:
             chat_id, name = value.get('group'), value.get('name')
             if not isinstance(chat_id, str) or not chat_id.startswith('oc_') or not isinstance(name, str):
                 raise Refused('这个群的信息不全，请重新查找。')
             if not proxy.settings(ctx).get('user_profile'):
                 return None
-            return f'⏳ 正在读取群「{cut(name, 30, beyond=True)}」的成员…', functools.partial(self.members, ctx, chat_id, name)
+            return f'正在读取群「{cut(name, 30, beyond=True)}」的成员…', functools.partial(self.members, ctx, chat_id, name)
         if kind == MEMBERS_ADD:
             members = view.get('members')
             if not members or value.get('pending') != members.get('id'):
                 raise Refused('这个确认已失效，请重新点“加入全体成员”。')
             view['members'] = None  # A second 确认 finds nothing to confirm.
-            return f"⏳ 正在添加群「{cut(members['name'], 30, beyond=True)}」的 {len(members['add'])} 人…", \
+            return f"正在添加群「{cut(members['name'], 30, beyond=True)}」的 {len(members['add'])} 人…", \
                 functools.partial(self.add_members, ctx, members)
         return None
 

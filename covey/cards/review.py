@@ -248,11 +248,11 @@ def render_stream_status(
     *,
     queue_depth: int = 0,
 ) -> str:
-    lines = [f"📌 阶段：{status}"]
+    lines = [f"阶段：{status}"]
     if queue_depth:
         lines.append(f"队列剩余：约 {queue_depth} 个任务")
     if events:
-        lines.extend(["", "📡 执行进度：", *render_stream_progress_lines(events, max_chars=STREAM_PROGRESS_STATUS_MAX_CHARS)])
+        lines.extend(["", "执行进度：", *render_stream_progress_lines(events, max_chars=STREAM_PROGRESS_STATUS_MAX_CHARS)])
     return render_stream_card_content("执行进度", lines)
 
 

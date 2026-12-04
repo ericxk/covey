@@ -22,7 +22,7 @@ from covey.cards.trace import cut_escaped, literal_code
 
 NOTE_TITLES = {"进展说明", "子任务说明"}
 # A step's mark in 执行过程: done green, running blue, failed red; the others as they are.
-STEP_MARKS = {"running": "●", "done": "✓", "failed": "✕", "unconfirmed": "?", "stopped": "⏹", "note": "•"}
+STEP_MARKS = {"running": "●", "done": "✓", "failed": "✕", "unconfirmed": "?", "stopped": "■", "note": "•"}
 STEP_COLORS = {"done": "green", "running": "blue", "failed": "red"}
 # BRIDGE_NOTE (core/trace.py), app/turns/detached.py: "机器人 HH:MM 重启过，任务未中断。", a line of its own, not an operation.
 # A sub-task's last note longer than this shows its start; the rest folds (a final report
@@ -51,7 +51,7 @@ def compaction_line(step):
     """A context compaction's line in 执行过程: seen at a glance, not folded among operations."""
     states = {"running": "在做", "done": "做完", "failed": "出错", "unconfirmed": "结束状态未确认", "stopped": "已停止"}
     took = f" · 用时 {clock_text(step['elapsed'])}" if "elapsed" in step else ""
-    return (f"📦 {clock(step['started'])} · {COMPACT_STEP} · {states.get(step['status'], '状态未知')}{took}"
+    return (f"{clock(step['started'])} · {COMPACT_STEP} · {states.get(step['status'], '状态未知')}{took}"
             + (f"\n{step['detail']}" if step.get("detail") else ""))
 
 
@@ -580,7 +580,7 @@ class TraceView:
             content = (CHILD_STEPS_BELOW if self.children.get(sid, {}).get("steps")
                        else CHILD_NO_EVENTS)
         title = f"{time.strftime('%H:%M:%S', time.localtime(agent['started_at']))} · {agent['name']} · {status} · {elapsed:.1f} 秒"
-        return markdown_panel("sub_" + hashlib.sha256(sid.encode()).hexdigest()[:16], title, content[:2400], size="notation")
+        return markdown_panel("sub_" + hashlib.sha256(sid.encode()).hexdigest()[:16], title, content[:2400], size="notation", border=False)
 
     def _elements(self, running, cost=TRACE_COST, nodes=TRACE_ELEMENTS):
         """(elements, lines) of the panel, oldest first: the oldest operations' details hidden first when there is

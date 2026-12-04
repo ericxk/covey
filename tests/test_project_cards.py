@@ -224,12 +224,13 @@ class CardTest(UnifiedCase):
 
     def test_the_lines_a_card_shrinks_to(self):
         done = view.settled_card("迁库", url=URL)
-        self.assertIn("✅ 做完 · 结论在下方　›", text(done))
+        self.assertIn("做完 · 结论在下方　›", text(done))
         self.assertEqual(find_element(done, "pj_line")["behaviors"], [{"type": "open_url", "default_url": URL}])
         self.assertEqual(done["config"]["width_mode"], "compact")
         self.assertNotIn("behaviors", find_element(view.settled_card("迁库"), "pj_line"))
         stopped = view.settled_card("迁库", reason="专项已降为普通话题", url=URL)
-        self.assertIn("⏹ 专项已降为普通话题", text(stopped))
+        self.assertIn("专项已降为普通话题", text(stopped))
+        self.assertNotIn("⏹", text(stopped))
         self.assertNotIn("behaviors", find_element(stopped, "pj_line"))
         moved = view.moved_card("迁库", URL)
         self.assertIn("已移到新卡　›", text(moved))
@@ -653,7 +654,8 @@ class SettleTest(CardCase):
     def test_a_project_that_was_cancelled_says_so(self):
         projects.set_state(self.state, PID, projects.CANCELLED, "降级")
         self.tick(1010.0)
-        self.assertIn("⏹ 专项已降为普通话题", text(self.put.call_args.args[2]))
+        self.assertIn("专项已降为普通话题", text(self.put.call_args.args[2]))
+        self.assertNotIn("⏹", text(self.put.call_args.args[2]))
         self.assertTrue(self.record()["card"]["closed"])
 
 

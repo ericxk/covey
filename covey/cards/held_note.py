@@ -52,12 +52,12 @@ def note_card(record):
         kind = "问题反馈" if record.get("response_kind") == "feedback" else "回答"
         # Without a job the answer that took it is still being sent, or its delivery is unconfirmed.
         head = (f"✓ **已随{kind}一起提交**" if record.get("job_id")
-                else f"⏳ **已随{kind}一起发送**，送达状态见问题卡片；不会重复发送")
+                else f"**已随{kind}一起发送**，送达状态见问题卡片；不会重复发送")
     elif status == "queued":
         head = ("✓ **已排成下一轮**，在回答之后执行" if record.get("job_id")
-                else "⏳ **已提交单独排队**，送达未确认；不会重复发送")
+                else "**已提交单独排队**，送达未确认；不会重复发送")
     elif status == "steered":
-        head = ("⏳ **已作为补充送入这一轮**，送达未确认" if record.get("unconfirmed")
+        head = ("**已作为补充送入这一轮**，送达未确认" if record.get("unconfirmed")
                 else "✓ **已补充到这一轮**，紧跟在回答之后")
     else:
         head = LABEL.get(status, status).replace("{waiting}", waiting_text(record))

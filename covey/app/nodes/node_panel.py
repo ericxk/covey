@@ -175,7 +175,7 @@ class NodePanel:
             notice = self.ssh_join(alias, args, command)
             self.redraw(ctx, path, event, {'notice': notice, 'adding': None})
 
-        return {'adding': None, 'notice': f'⏳ 正在经 ssh 登上 {alias} 安装节点（最多 {SSH_SECONDS} 秒）…'}, join
+        return {'adding': None, 'notice': f'正在经 ssh 登上 {alias} 安装节点（最多 {SSH_SECONDS} 秒）…'}, join
 
     def ssh_join(self, alias, args, command):
         try:

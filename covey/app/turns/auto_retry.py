@@ -435,7 +435,7 @@ def result_elements(topic_id, job_id, record, other=False):
     elements = [actions(topic_id, job_id, bool(kind), record, other), button_note(label, follow, kind)]
     if kind:
         elements.insert(0, retry_status(
-            f"⏳ {status_line(record['auto_retry_at'], record['auto_retry_attempt'], kind, record.get('auto_retry_reset_at') or 0, total=int(record.get('auto_retry_total') or 0))}"))
+            f"{status_line(record['auto_retry_at'], record['auto_retry_attempt'], kind, record.get('auto_retry_reset_at') or 0, total=int(record.get('auto_retry_total') or 0))}"))
     return elements
 
 

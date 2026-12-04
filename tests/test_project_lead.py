@@ -1658,20 +1658,20 @@ class OutcomeTest(ToolsCase):
         self.assertRegex(self.line(), r"^↪ 开了 T\d+「导出旧账单」")
 
     def test_else_the_note_it_recorded_the_finish_or_the_reply(self):
-        self.assertEqual(self.line("好的，我先看一下情况再决定"), "✅ 已答：好的，我先看一下情况再决定")
+        self.assertEqual(self.line("好的，我先看一下情况再决定"), "已答：好的，我先看一下情况再决定")
         self.tool("project_note", text="导出完成，开始对账")
-        self.assertEqual(self.line("好的"), "📌 记进展：导出完成，开始对账")
+        self.assertEqual(self.line("好的"), "记进展：导出完成，开始对账")
         self.tool("project_finish", summary="账单迁完")
-        self.assertEqual(self.line("好的"), "🏁 专项完成：账单迁完")
+        self.assertEqual(self.line("好的"), "专项完成：账单迁完")
 
     def test_a_note_of_several_lines_is_one_line_here(self):
         # T1101: the note keeps its lines for the owner's report; the line on the lead's turn presses them.
         self.tool("project_note", text="导出完成\n1. 开始对账\n2. 明早迁第二批")
-        self.assertEqual(self.line("好的"), "📌 记进展：导出完成 1. 开始对账 2. 明早迁第二批")
+        self.assertEqual(self.line("好的"), "记进展：导出完成 1. 开始对账 2. 明早迁第二批")
 
     def test_the_butlers_line_never_looks_for_a_project(self):
         self.tool("project_note", text="一句")
-        self.assertEqual(butler_reply.outcome_words(self.state, "lead-job", "好的"), "✅ 已答：好的")
+        self.assertEqual(butler_reply.outcome_words(self.state, "lead-job", "好的"), "已答：好的")
 
     def test_say_outcome_takes_the_lead_role_and_not_a_topic(self):
         said = []
@@ -1683,7 +1683,7 @@ class OutcomeTest(ToolsCase):
         with mock.patch.object(butler_reply.placement, "layout", return_value=butler_reply.placement.AREA), \
                 mock.patch.object(butler_reply, "job_key", return_value="lead-job"):
             self.assertTrue(butler_reply.say_outcome(delivery))
-        self.assertEqual(said, ["📌 记进展：一句"])
+        self.assertEqual(said, ["记进展：一句"])
         job.topic_id = "ab" * 16
         with mock.patch.object(butler_reply.placement, "layout", return_value=butler_reply.placement.AREA):
             self.assertFalse(butler_reply.say_outcome(delivery))

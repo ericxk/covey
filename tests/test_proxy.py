@@ -512,7 +512,7 @@ class FlowTests(ProxyCase):
         # The owner's turn sent it: said in the topic as always, and the card no longer offers its button.
         self.assertIn('✅ 已代你回复', self.notes()[-1])
         put = [call for call in self.lark.calls if call.method == 'PUT'][-1]
-        self.assertIn('✅ 已发出', json.dumps(put.card, ensure_ascii=False))
+        self.assertIn('已发出', json.dumps(put.card, ensure_ascii=False))
         self.assertEqual(controls(put.card), [])
 
     def test_a_model_chosen_on_the_card_moves_idle_contact_topics_over(self):

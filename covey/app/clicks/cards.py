@@ -487,7 +487,7 @@ class Cards:
                      timed: bool = False) -> bool:
         """The run ended: ``content`` (its outcome, ``outcome_line``) takes the status line's place and
         the action row goes, in one batch, so the top of the card never goes blank while the result
-        is prepared below. ``timed``: the outcome is followed by how long the run took (✅ 已完成 · 用时
+        is prepared below. ``timed``: the outcome is followed by how long the run took (已完成 · 用时
         1小时47分, not only as 总耗时 6460.3 秒 lower down). The trace ends here
         (``stopped``: the user stopped the task) and a process panel the card shows running ends in that
         batch too: S31 K5 read ✅ 已完成 over 执行过程 · 等待进展 … 正在处理 until the result's write.
