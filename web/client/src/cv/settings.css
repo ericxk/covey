@@ -341,3 +341,10 @@
   .cv .st-selc .st-sel,.cv .st-pick{height:40px;font-size:14px}
   .cv .st-popx{position:fixed;left:12px;right:12px;top:auto;bottom:76px;width:auto;max-height:70vh;overflow:auto}
 }
+
+/* 设置「能做什么」（AboutTab.tsx，只读）：没开的用浅一档的字色变淡，不用透明度（对比度要够） */
+.cv .ab-meta{margin-left:8px;font-weight:400;color:var(--t3);font-size:12px;font-variant-numeric:tabular-nums}
+.cv .ab-f.off .st-item-l{color:var(--t2);font-weight:400}
+.cv .ab-f code{font-size:12px;padding:0 4px;border-radius:4px;background:var(--s3);color:var(--t2);overflow-wrap:anywhere}
+.cv .ab-f.off code{color:var(--t3)}
+.cv .ab-cmd{margin:8px 0 0;padding:8px 12px;border-radius:8px;background:var(--s2);border:1px solid var(--line);color:var(--t2);font-size:12px;line-height:1.55;white-space:pre-wrap;overflow-wrap:anywhere}

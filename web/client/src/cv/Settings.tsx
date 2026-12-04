@@ -21,6 +21,8 @@ import { UpgradePanel } from './Upgrade';
 import { QuotaPanel } from './Quota';
 import { QUOTA_TAB, capsuleOf, quotaOn } from './quota';
 import { UPGRADE_TAB, upgradeMark, upgradeOn } from './upgrade';
+import { ABOUT_TAB, aboutOf } from './about';
+import { AboutTab } from './settings/AboutTab';
 import { canDo } from './webOps';
 import { Head } from './Shell';
 import * as RP from './reposPage';
@@ -101,7 +103,10 @@ const SettingsPage: React.FC = () => {
   const quotaShown: boolean = quotaOn(snap?.data.ops, qt.data);
   const withUsage: { key: string; label: string }[] = snap ? [...base, USAGE_TAB] : base;
   const withQuota: { key: string; label: string }[] = quotaShown ? [...withUsage, QUOTA_TAB] : withUsage;
-  const tabs: { key: string; label: string }[] = upgradeShown ? [...withQuota, UPGRADE_TAB] : withQuota;
+  const withUpgrade: { key: string; label: string }[] = upgradeShown ? [...withQuota, UPGRADE_TAB] : withQuota;
+  // 「能做什么」（只读，飞书设置卡点进来）：Covey 推了 about 才列在最后；没推时目录里不列，直接打开 /settings/about 写一句还没同步
+  const about = aboutOf(snap?.data);
+  const tabs: { key: string; label: string }[] = about ? [...withUpgrade, ABOUT_TAB] : withUpgrade;
   const qMark: boolean = quotaShown && !!capsuleOf(qt.data?.data);
   const mark: boolean = !!upgradeMark(up.data?.data);
   const first: string | undefined = tabs[0]?.key;
@@ -122,7 +127,7 @@ const SettingsPage: React.FC = () => {
   if (sub && tab !== MEMORY_TAB.key) return <Navigate to={withSearch(`/settings/${tab}`, loc.search)} replace />;
   const waiting: boolean = (tab === MEMORY_TAB.key && mem.mode === 'loading') || (tab === UPGRADE_TAB.key && upgradable && up.isLoading) || (tab === QUOTA_TAB.key && quotable && (qt.isLoading || (qt.isError && !qt.data)));
   // 手机（T1022）：/settings 是设置首页（一类一行的列表），不跳到第一类
-  if (snap && first && !waiting && (desktop ? !tab || !tabs.some((t) => t.key === tab) : !!tab && !tabs.some((t) => t.key === tab))) {
+  if (snap && first && !waiting && tab !== ABOUT_TAB.key && (desktop ? !tab || !tabs.some((t) => t.key === tab) : !!tab && !tabs.some((t) => t.key === tab))) {
     return <Navigate to={desktop ? `/settings/${first}` : '/settings'} replace />;
   }
   if (!desktop && !tab) {
@@ -148,7 +153,7 @@ const SettingsPage: React.FC = () => {
     );
   }
   // 手机的分类页：页头写这一类、带返回键回设置首页；没有左边那列分类，内容里不再重复一个大标题（st-ph 在 mobile.css 里收起）
-  const label: string = tabs.find((t) => t.key === tab)?.label ?? '设置';
+  const label: string = tabs.find((t) => t.key === tab)?.label ?? (tab === ABOUT_TAB.key ? ABOUT_TAB.label : '设置');
   return (
     <div style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}>
       {desktop ? <Head title="设置" /> : <Head title={label} back="/settings" />}
@@ -191,6 +196,11 @@ const SettingsPage: React.FC = () => {
                     <>
                       <h2 className="st-ph">{USAGE_TAB.label}</h2>
                       <UsagePanel />
+                    </>
+                  ) : tab === ABOUT_TAB.key ? (
+                    <>
+                      <h2 className="st-ph">{ABOUT_TAB.label}</h2>
+                      <AboutTab about={about} />
                     </>
                   ) : tab === UPGRADE_TAB.key ? <UpgradePanel /> : tab === QUOTA_TAB.key ? <QuotaPanel /> : (
                     <>

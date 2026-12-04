@@ -1527,6 +1527,33 @@ export interface SettingsData {
   proxy?: SettingsProxyPage | SettingsError;
   /** v52：主目录块（不是设置卡的标签）；旧 Covey 不推 */
   home?: SettingsHomePage | SettingsError;
+  /** 设置页「能做什么」（只读）：同飞书设置卡这一部分的 view（covey/cards/about_panel.py）；旧 Covey 不推 */
+  about?: SettingsAbout;
+}
+/** 「能做什么」的一项可选功能 */
+export interface SettingsAboutFeature {
+  name: string;
+  /** 分组的 key（SettingsAbout.groups 里的第一项） */
+  group: string;
+  /** 它能做什么，一句话 */
+  good: string;
+  on: boolean;
+  /** 现在的样子（开着时的那一句） */
+  line: string;
+  /** 打开它要设的开关（服务清单里的环境变量） */
+  switch: string;
+}
+/** 设置页「能做什么」：这台机器、能用的 Harness、用不了的和原因、按组的功能、扩展、状态目录 */
+export interface SettingsAbout {
+  host: string;
+  harnesses: string[];
+  /** 用不了的：[名字, 原因] */
+  down: [string, string][];
+  /** 功能分组：[key, 组名]，按这个先后画 */
+  groups: [string, string][];
+  features: SettingsAboutFeature[];
+  extensions: string[];
+  state_dir: string;
 }
 /** GET /api/settings：sync_state 里 name='settings' 的那一行；没收到过是 null */
 export interface SettingsResponse {

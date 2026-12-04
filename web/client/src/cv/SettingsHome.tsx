@@ -1,6 +1,6 @@
 import React from 'react';
 import { Link } from 'react-router-dom';
-import { BarChart3, Bot, BookMarked, CalendarClock, ChevronRight, Download, FolderTree, Gauge, MessageSquareReply, Moon, Settings2, Sun } from 'lucide-react';
+import { BarChart3, Bot, BookMarked, CalendarClock, ChevronRight, Download, FolderTree, Gauge, Info, MessageSquareReply, Moon, Settings2, Sun } from 'lucide-react';
 import { setLight, useUi } from './store';
 
 /** 手机的设置首页（T1022）：像手机系统的设置，一类一行，点进去是带返回键的一页（/settings/<类>）；不再是顶上一排横着滑的分类加下面的内容。
@@ -14,6 +14,7 @@ const ICONS: Record<string, React.FC<{ 'aria-hidden'?: boolean }>> = {
   usage: BarChart3,
   quota: Gauge,
   upgrade: Download,
+  about: Info,
 };
 
 interface HomeMarks {

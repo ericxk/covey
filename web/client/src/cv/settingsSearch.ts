@@ -4,6 +4,7 @@ import type {
   SettingsConfigPage, SettingsData, SettingsError, SettingsGroupItem, SettingsGroupsPage, SettingsHomePage, SettingsNodesPage, SettingsProxyContact, SettingsProxyPage,
   SettingsReposPage, SettingsRow,
 } from '@shared/api.interface';
+import { ABOUT_TAB, ABOUT_TO, aboutOf } from './about';
 
 /** 一段怎么画：几种格子（同配置页各段的 layout）、一项一行、群、白名单、代答开关 */
 type GroupLook = 'topic' | 'main' | 'lead' | 'assist' | 'proxy' | 'line' | 'groups' | 'contacts' | 'proxy-switch' | 'links';
@@ -25,6 +26,8 @@ export interface SearchGroup {
   look: GroupLook;
   /** 这一段的说明（只用来匹配：段名或说明命中，整段列出） */
   note: string;
+  /** links 段里每行跳转那一下写什么，缺省“去<分类名>” */
+  go?: string;
   items: SearchItem[];
 }
 
@@ -81,6 +84,20 @@ export function searchGroups(data: SettingsData, tabs: ReadonlyArray<{ key: stri
       kind: 'contact' as const, key: c.key, contact: c, hay: norm([c.name, c.kind, c.from ?? '', c.paused ? '已暂停' : ''].join(' ')),
     }));
     if (people.length) out.push({ id: 'proxy:contacts', tab: 'proxy', tabLabel: pxLabel, title: '白名单', look: 'contacts', note: '暂停 恢复 移除', items: people });
+  }
+  // 「能做什么」（只读）：Harness、用不了的、每项功能、扩展各一行，点了去那一页；搜“能做什么”“扩展”“Harness”整段列出
+  const aboutLabel: string | null = label(ABOUT_TAB.key);
+  const about = aboutOf(data);
+  if (aboutLabel && about) {
+    const items: SearchItem[] = [];
+    const add = (key: string, lab: string, value: string): void => {
+      items.push({ kind: 'link', key: `about:${key}`, label: lab, value, to: ABOUT_TO, hay: norm([lab, value].join(' ')) });
+    };
+    add('harnesses', '能用的 Harness', about.harnesses.join('、'));
+    for (const [name, why] of about.down) add(`down:${name}`, name, `用不了：${why}`);
+    for (const f of about.features) add(`f:${f.name}`, f.name, `${f.on ? '开着' : '没开'}${f.good ? ` · ${f.good}` : ''}`);
+    if (about.extensions.length) add('extensions', '扩展', about.extensions.join('、'));
+    out.push({ id: 'about:all', tab: ABOUT_TAB.key, tabLabel: aboutLabel, title: 'Harness、功能和扩展', look: 'links', go: '看详情', note: '能做什么 功能 能力 可选功能 开关 扩展 Harness 这台机器', items });
   }
   return out;
 }

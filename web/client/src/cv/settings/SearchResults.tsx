@@ -49,7 +49,11 @@ const FoundGroup: React.FC<{ g: SearchGroup; ops: Ops; moreNote: string }> = ({ 
     body = (
       <div className="st-list st-card">
         {g.items.flatMap((it: SearchItem) => (it.kind === 'link' ? [
-          <Item key={it.key} label={it.label} desc={it.value}><Link className="st-link" to={it.to} data-testid="settings-workspace-hit">去工作空间</Link></Item>,
+          <Item key={it.key} label={it.label} desc={it.value}>
+            {g.tab === 'workspace'
+              ? <Link className="st-link" to={it.to} data-testid="settings-workspace-hit">{g.go ?? `去${g.tabLabel}`}</Link>
+              : <Link className="st-link" to={it.to} data-testid={`settings-${g.tab}-hit`}>{g.go ?? `去${g.tabLabel}`}</Link>}
+          </Item>,
         ] : []))}
       </div>
     );
