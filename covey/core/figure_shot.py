@@ -1,7 +1,7 @@
 """The screenshots of ``covey figure render`` (core/figure.py), run alone by the interpreter that has Playwright
 (core/browser_env.py playwright_python) with ``-I``: standard library and Playwright only, nothing of covey.
 
-It reads one job from stdin, ``{"pages": [{"html", "png"}], "width", "scale", "timeout_ms"}``, and writes one answer to
+It reads one job from stdin, ``{"pages": [{"html", "png"}], "width", "scale", "timeout_ms", "executable"}``, and writes one answer to
 stdout, ``{"pages": [{"png", "ok", "error", "warnings"}]}``. Each page is the figure's whole document, served from an
 origin no network has (ORIGIN); every other request (another host, a file: URL) is refused, so a figure draws nothing
 but what it holds and reads no file of the machine. Its fonts are the machine's (fontconfig: FONTCONFIG_FILE names the
@@ -70,7 +70,10 @@ def main() -> int:
     pages = {str(n): page["html"] for n, page in enumerate(job["pages"])}
     out = []
     with sync_playwright() as play:
-        browser = play.chromium.launch()
+        executable = job.get("executable") or ""  # A Chrome or Chromium the machine has (COVEY_BROWSER_EXECUTABLE).
+        # Routing takes every request but a WebSocket: no host name resolves, so none of them reaches anywhere either.
+        browser = play.chromium.launch(args=["--host-resolver-rules=MAP * ~NOTFOUND"],
+                                       **({"executable_path": executable} if executable else {}))
         try:
             context = browser.new_context(viewport={"width": int(job["width"]) + 40, "height": 900},
                                           device_scale_factor=float(job["scale"]), accept_downloads=False,

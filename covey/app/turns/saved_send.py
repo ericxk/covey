@@ -36,6 +36,7 @@ from covey.cards.answer_card import tail as answer_tail, topic_head
 from covey.cards.answer_card import tail_card as answer_tail_card
 from covey.cards.elements import md
 from covey.cards.pages import MAX_PAGES, fits
+from covey.cards.rich_body import has_figure
 from covey.cards.ui import banded
 from covey.core import memory_words, placement
 from covey.core.jobs import job_key
@@ -104,8 +105,6 @@ def plan(ctx, job_id, status, reply, text, *, key, file, top, tail, head, bare, 
                                          words=True)) if files and tail else None)
         return signed(Outgoing(key, top, file, None, small, files, upload_status), text)
     authorized, text = text, memory_words.for_chat(text, ctx.state_dir, chat_id)  # The card's words; signed as authorized.
-    if not file:  # A figure's pictures go up first: the card draws their keys (feishu/outgoing_images.py).
-        text = figure_images(text, getattr(ctx, "profile", None))
     if file:
         small = (banded(answer_tail_card([*head, *tail], f"{label} · 产物与详情", TOP_FILE_LEAD if top else TAIL_LEAD,
                                          words=True)) if tail else None)
@@ -113,6 +112,7 @@ def plan(ctx, job_id, status, reply, text, *, key, file, top, tail, head, bare, 
     # 全文文档 (长回答 on the 设置 page): a long reply's card keeps its conclusion and a link to the whole of it.
     text = reply_docs.shown(ctx.state_dir, getattr(ctx, "profile", None), text, chat_id=chat_id,
                             title=reply_docs.title_of(label, text), log=log)
+    text = figure_images(text, getattr(ctx, "profile", None))  # A figure's pictures up first: the card draws their keys.
     built = answer_cards.saved_answer_card(ctx, job_id, status, reply, text, tail, head, bare=bare)
     built = linked(ctx, chat_id, built)
     if fits(built):
@@ -238,6 +238,9 @@ def send_saved(ctx, job, text, outgoing, *, send, artifacts, log):
         kept_cards.remember(ctx.state_dir, message, outgoing.answer, key)  # Kept only when a click changes it.
         if sent and outgoing.files and not apart:
             answer_cards.register(ctx.state_dir, key, "answer", sent[0], outgoing.answer, outgoing.status)
+        elif message and not apart and has_figure(outgoing.answer):
+            # Listed too, so its memory lines (put_memory) and a figure's click (app/clicks/figure_flip.py) write one card.
+            answer_cards.register(ctx.state_dir, key, answer_cards.FIGURE, message, outgoing.answer)
     if delivered and outgoing.tail is not None:
         # A file, or cards that could not hold them too: its 产物 and 输入/输出 follow on a small card.
         label = label_of(where, job.job_id)

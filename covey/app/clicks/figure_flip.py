@@ -37,17 +37,17 @@ def _picture(node, picture_id):
     return next((found for child in nodes if (found := _picture(child, picture_id)) is not None), None)
 
 
-def flipped(card, picture_id, key) -> dict | None:
-    """``card`` with the figure ``picture_id`` showing the picture ``key`` and that state's button chosen; None when the
-    card has no such figure or no button of it carries ``key``."""
+def flipped(card, picture_id, key, index) -> dict | None:
+    """``card`` with the figure ``picture_id`` showing the picture ``key`` and its state ``index``'s button chosen (two
+    states may show one picture); None when the card has no such figure or no button of it is that state."""
     card = copy.deepcopy(card)
     picture = _picture(card, picture_id)
     buttons = [button for button in figure_buttons(card) if _value(button).get("fig") == picture_id]
-    if picture is None or not any(_value(button).get("key") == key for button in buttons):
+    if picture is None or not any(_value(button).get("i") == index and _value(button).get("key") == key for button in buttons):
         return None
     picture["img_key"] = key
     for button in buttons:
-        button["type"] = STATE_TYPES[_value(button).get("key") == key]
+        button["type"] = STATE_TYPES[_value(button).get("i") == index]
     return card
 
 
@@ -68,10 +68,11 @@ class FigureFlip:
         message_id = str(event.get("message_id") or "")
         if not message_id:
             return "figure_stale"
-        after_ack(functools.partial(self.flip, ctx, message_id, str(raw.get("fig") or ""), str(raw.get("key") or "")))
+        index = raw.get("i") if isinstance(raw.get("i"), int) else -1
+        after_ack(functools.partial(self.flip, ctx, message_id, str(raw.get("fig") or ""), str(raw.get("key") or ""), index))
         return "figure_flip"
 
-    def flip(self, ctx, message_id, picture_id, key) -> None:
+    def flip(self, ctx, message_id, picture_id, key, index) -> None:
         """Write the card ``message_id`` again with its figure ``picture_id`` showing ``key``. Never raises: the card keeps
         the picture it shows."""
         try:
@@ -82,7 +83,7 @@ class FigureFlip:
                 return
             job = str(saved.get("key") or "")
             kept = answer_cards.kept_card(ctx.state_dir, job, message_id) if job else None
-            card = flipped(kept if kept is not None else saved.get("card"), picture_id, key)
+            card = flipped(kept if kept is not None else saved.get("card"), picture_id, key, index)
             if card is None:
                 return
             if not answer_cards.patched(self.messenger, ctx.profile, message_id, card):

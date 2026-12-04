@@ -23,6 +23,7 @@ from pathlib import Path
 from html import escape  # Not xml.sax.saxutils: it imports urllib.request, which a task runner does not load.
 
 from covey.core import browser_env
+from covey.core import env as cenv
 from covey.core.process_env import env_flag
 from covey.core.rich_md import MAX_STATES
 
@@ -103,7 +104,9 @@ def fontconfig(folder) -> Path:
             '  <include ignore_missing="yes">/etc/fonts/fonts.conf</include>\n'
             f"  <dir>{escape(str(folder))}</dir>\n  <cachedir>{escape(str(home / 'cache'))}</cachedir>\n</fontconfig>\n")
     if not conf.is_file() or conf.read_text(encoding="utf-8") != text:
-        conf.write_text(text, encoding="utf-8")
+        fresh = home / f"fonts.conf.{os.getpid()}"  # Two renders at once never read half a file.
+        fresh.write_text(text, encoding="utf-8")
+        os.replace(fresh, conf)
     return conf
 
 
@@ -143,13 +146,17 @@ def shoot(pages, conf, python, timeout) -> list:
     browser_env.apply(env)
     if conf is not None:
         env["FONTCONFIG_FILE"] = str(conf)
-    job = json.dumps({"pages": pages, "width": WIDTH, "scale": SCALE, "timeout_ms": PAGE_MS})
+    executable = cenv.get(browser_env.EXECUTABLE, "", env)  # A Chrome or Chromium the machine has (./install found it).
+    job = json.dumps({"pages": pages, "width": WIDTH, "scale": SCALE, "timeout_ms": PAGE_MS, "executable": executable})
     process = subprocess.Popen([python, "-I", str(SHOT)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                stderr=subprocess.PIPE, text=True, env=env, start_new_session=True)
     try:
         out, err = process.communicate(job, timeout=timeout)
     except subprocess.TimeoutExpired:
-        os.killpg(process.pid, signal.SIGKILL)
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass  # Ended on its own just now.
         process.communicate()
         raise FigureError(f"出图超过 {timeout} 秒没完成（图里的脚本可能死循环了），已停掉") from None
     if process.returncode != 0:

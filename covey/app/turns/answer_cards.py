@@ -41,6 +41,8 @@ from covey.feishu.message_request import optimize_markdown
 from covey.feishu.transport import last_failure
 
 FOLDER = "answer-cards"
+# An answer card listed for its figure's buttons alone (app/turns/saved_send.py send_saved): it shows no 产物.
+FIGURE = "figure"
 SCHEMA = 1
 COPY = "question"  # ``where`` of a 话题区 question's top-level copy (app/questions/question_display.py mirror).
 PATCH_WAITS = (2, 5)  # Seconds before a 产物 write Feishu refused as too frequent is tried again (``patched``).

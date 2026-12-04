@@ -178,15 +178,17 @@ export const ShownImages: React.FC<{ images: TurnImage[] }> = ({ images }) => {
  *  画选中那一档的大图（宽到 360，按原比例），多档时上面一排分段按钮，本页切换、不发请求；说明在下面，点图看大图（能翻到别的档）。
  *  不是 img: 的图（本机路径、飞书的图片 key）网页取不到，不画那一档 */
 export const FigureImages: React.FC<{ caption: string; states: [string, string][]; pick: number }> = ({ caption, states, pick }) => {
-  const shown: DrawnImage[] = states
-    .filter(([, picture]: [string, string]) => picture.startsWith('img:'))
-    .map(([label, picture]: [string, string]): DrawnImage => ({ id: picture.slice(4), note: label ? `${label} · ${caption}` : caption }));
-  const labels: string[] = states.filter(([, picture]: [string, string]) => picture.startsWith('img:')).map(([label]: [string, string]) => label);
-  const first: number = Math.max(0, labels.indexOf(states[pick]?.[0] ?? ''));
-  const [at, setAt] = useState<number>(first);
+  const kept: number[] = states.map((_: [string, string], i: number) => i).filter((i: number) => states[i][1].startsWith('img:'));
+  const shown: DrawnImage[] = kept.map((i: number): DrawnImage => {
+    const [label, picture] = states[i];
+    return { id: picture.slice(4), note: label ? `${label} · ${caption}` : caption };
+  });
+  const labels: string[] = kept.map((i: number) => states[i][0]);
+  const [chosen, setAt] = useState<number>(Math.max(0, kept.indexOf(pick)));
   const [open, setOpen] = useState<number | null>(null);
   const [ref, near] = useNear<HTMLButtonElement>();
-  const img: DrawnImage | undefined = shown[Math.min(at, shown.length - 1)];
+  const at: number = Math.min(chosen, Math.max(0, shown.length - 1)); // 快照里少了几档时不越界
+  const img: DrawnImage | undefined = shown[at];
   const [got, again] = useImage(img?.id, 'full', near && !!img);
   if (!img) return <p className="mdf-cap">{caption}</p>;
   return (

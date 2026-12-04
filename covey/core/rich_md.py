@@ -318,6 +318,16 @@ def metric_line(item) -> str:
     return f"{label}：**{value}**" + (f"  <font color='grey'>{delta}</font>" if delta else "")
 
 
+def figure_captions(text) -> str:
+    """``text`` with each figure as its caption: where no picture can go (a 云文档, a reply sent as a file)."""
+    text = str(text or "")
+    if "figure" not in text.lower():
+        return text
+    for block in [block for block in blocks(text) if block.kind == FIGURE]:
+        text = text.replace(block.source, block.caption, 1)
+    return text
+
+
 def figure_markdown(block) -> str:
     """A figure in one card Markdown text (no buttons there): the picture of its first state when it is an uploaded key
     (a local path on a card is a broken picture), its caption grey under it."""

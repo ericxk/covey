@@ -1439,7 +1439,7 @@ class Collector:
             owner = row.get("role") == "user"
             if owner:
                 row = self.owner_row(row, topic, at, job)
-            body = row.get("display_content") if owner and row.get("display_content") else self.figure_words(row.get("content"), topic, at)
+            body = (row.get("display_content") or row.get("content")) if owner else self.figure_words(row.get("content"), topic, at)
             data = {"role": "owner" if owner else "agent", "body": web_sync.clip(body), "status": "done", "job_id": "",
                     "started_at": at, "ended_at": at, "artifacts": []}
             if owner:
@@ -1475,7 +1475,7 @@ class Collector:
         local picture by its id (``img:<id>``; it goes up as a turn's images do, web_images.WebImages.refs, the page fetching it
         again until it is there), for a page that draws figures; for an older page, or one without images, a figure is its
         caption and a line that it shows on Feishu. No local path reaches the page; a picture that is no local file (an
-        uploaded Feishu key) is left out."""
+        uploaded Feishu key) or one past the days the page keeps images is left out."""
         text = str(text or "")
         if "figure" not in text.lower():
             return text
@@ -1486,7 +1486,9 @@ class Collector:
                 ident = self.images.known(path) if path.is_absolute() else None
                 if ident is None or ident in self.images.bad:
                     continue
-                self.images.refs([(path, label)], "figure", topic, at, self.now)  # Sent with the turns' images.
+                sent = self.images.refs([(path, label)], "figure", topic, at, self.now)  # Sent with the turns' images.
+                if sent and sent[0].get("gone"):
+                    continue  # Older than the page keeps an image (web_images.KEEP_DAYS): never fetched again.
                 rows.append((label, f"img:{ident}", n == block.pick))
             if rows and not any(first for _, _, first in rows):
                 rows[0] = (*rows[0][:2], True)

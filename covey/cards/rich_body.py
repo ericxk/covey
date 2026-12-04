@@ -49,7 +49,7 @@ def figure(block, picture_id) -> list:
              "scale_type": "fit_horizontal", "transparent": True, "preview": True}
     if len(states) == 1:
         return [image, caption]
-    buttons = [state_button(label, {"kind": FIGURE_KIND, "fig": picture_id, "key": key}, n == pick)
+    buttons = [state_button(label, {"kind": FIGURE_KIND, "fig": picture_id, "key": key, "i": n}, n == pick)
                for n, (label, key) in enumerate(states)]
     return [image, button_row(buttons), caption]
 
@@ -110,7 +110,8 @@ def elements(text, element_id="", polish=str) -> list:
         if block.kind == CALLOUT:
             out.append(callout(block, polish))
         elif block.kind == DETAILS:
-            inner = elements(block.body, polish=polish) or [md(" ")]
+            # Its own ID under the fold's: two folds' figures never share one (cards/rich_body.py figure).
+            inner = elements(block.body, fold_id(element_id, folds), polish=polish) or [md(" ")]
             out.append(collapsible(fold_id(element_id, folds), rich_md.plain(block.title) or rich_md.DETAILS_WORD,
                                    inner, expanded=block.open))
             folds += 1

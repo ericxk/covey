@@ -137,17 +137,23 @@ class ShotTest(unittest.TestCase):
                 mock.patch.dict(os.environ, {"FONTCONFIG_FILE": "/etc/fonts/fonts.conf"}):
             return figure.render(path, "探测", data_root=self.dir, **kw)
 
+    # What the probe reaches shows as tiny words, which the render warns about: no warning, nothing reached.
+    PROBE = ('<div class="fig"><div id="o">start</div><img id="im" src="{img}"></div><script>'
+             "const leak = () => {{ const x = document.createElement('span'); x.style.fontSize = '5px'; x.textContent = 'leak';"
+             " document.getElementById('o').append(x); }};"
+             "fetch('{url}').then(leak, () => {{}}); new WebSocket('wss://example.com/').onopen = leak;"
+             "document.getElementById('im').onload = leak;</script>")
+
     def test_a_figure_is_drawn_without_files_or_network(self):
-        body = ('<div class="fig"><div id="o">start</div><img id="im" src="file:///etc/hostname"></div><script>'
-                "const o = document.getElementById('o'); const say = s => o.dataset.seen = (o.dataset.seen || '') + s;"
-                "fetch('file:///etc/hostname').then(() => say('F')).catch(() => say('f'));"
-                "fetch('https://example.com/').then(() => say('N')).catch(() => say('n'));"
-                "document.getElementById('im').onload = () => say('I'); document.getElementById('im').onerror = () => say('i');"
-                "</script>")
-        shown, _ = self.shoot(body)
+        shown, warnings = self.shoot(self.PROBE.format(img="file:///etc/hostname", url="https://example.com/"))
         png = self.dir / "probe.png"
         self.assertTrue(png.read_bytes().startswith(b"\x89PNG"))
         self.assertIn(str(png), shown)
+        self.assertEqual(warnings, [])
+        for img, url in (("file:///etc/hostname", "file:///etc/hostname"), ("https://example.com/x.png", "data:,x")):
+            with self.subTest(url=url):
+                _, warnings = self.shoot(self.PROBE.format(img=img, url=url))
+                self.assertEqual(warnings, [] if url.startswith("file") else ["probe.png：1 处文字小于 11px（手机上看不清）"])  # data: is the control.
 
     def test_a_script_that_never_ends_is_stopped(self):
         with mock.patch.object(figure, "PAGE_MS", 2000), self.assertRaises(figure.FigureError) as caught:
@@ -193,7 +199,7 @@ class CardTest(unittest.TestCase):
         buttons = rich_body.figure_buttons(elements)
         self.assertEqual([b["text"]["content"] for b in buttons], ["1", "32", "一二三四五六七…"])  # Not uploaded: no button.
         self.assertEqual([b["type"] for b in buttons], ["text", "text", "primary"])
-        self.assertEqual(buttons[0]["behaviors"][0]["value"], {"kind": "bridge_figure", "fig": "ans_g0", "key": "img_a"})
+        self.assertEqual(buttons[0]["behaviors"][0]["value"], {"kind": "bridge_figure", "fig": "ans_g0", "key": "img_a", "i": 0})
         self.assertIn("batch size 和算术强度", elements[-2]["content"])
         self.assertEqual(sum(1 for e in walk(elements) if e.get("tag") == "button" and e.get("type") == "primary"), 1)
 
@@ -225,12 +231,24 @@ class FlipTest(unittest.TestCase):
     def test_flipped_shows_the_picture_and_chooses_its_button(self):
         card = self.card()
         picture_id = next(e for e in walk(card) if e.get("tag") == "img")["element_id"]
-        done = figure_flip.flipped(card, picture_id, "img_c")
+        done = figure_flip.flipped(card, picture_id, "img_c", 2)
         self.assertEqual(next(e for e in walk(done) if e.get("tag") == "img")["img_key"], "img_c")
         self.assertEqual([b["type"] for b in rich_body.figure_buttons(done)], ["text", "text", "primary"])
         self.assertEqual(next(e for e in walk(card) if e.get("tag") == "img")["img_key"], "img_b")  # Its input untouched.
-        self.assertIsNone(figure_flip.flipped(card, picture_id, "img_other"))
-        self.assertIsNone(figure_flip.flipped(card, "nope_g0", "img_c"))
+        self.assertIsNone(figure_flip.flipped(card, picture_id, "img_other", 2))
+        self.assertIsNone(figure_flip.flipped(card, picture_id, "img_c", 0))  # Not that state's picture.
+        self.assertIsNone(figure_flip.flipped(card, "nope_g0", "img_c", 2))
+        same = answer_card(figure_text("1 | img_a", "2 | img_a"), "摘要")  # Two states, one picture: one button chosen.
+        same_id = next(e for e in walk(same) if e.get("tag") == "img")["element_id"]
+        self.assertEqual([b["type"] for b in rich_body.figure_buttons(figure_flip.flipped(same, same_id, "img_a", 1))],
+                         ["text", "primary"])
+
+    def test_figures_in_two_folds_never_share_an_id(self):
+        text = "\n\n".join(f"<details>\n<summary>第 {n} 段</summary>\n\n" + figure_text("1 | img_a", "2 | img_b") + "\n\n</details>"
+                           for n in (1, 2))
+        ids = [e["element_id"] for e in walk(rich_body.elements(text, "ans")) if e.get("tag") == "img"]
+        self.assertEqual(len(ids), 2)
+        self.assertEqual(len(set(ids)), 2)
 
     def test_a_click_writes_the_kept_card_again_and_keeps_it(self):
         card = self.card()
@@ -241,7 +259,7 @@ class FlipTest(unittest.TestCase):
             messenger.patch_card.return_value = True
             feature = figure_flip.FigureFlip(SimpleNamespace(log=lambda *_: None), messenger)
             ctx = SimpleNamespace(state_dir=state, profile="p")
-            raw = {"kind": "bridge_figure", "fig": picture_id, "key": "img_a"}
+            raw = {"kind": "bridge_figure", "fig": picture_id, "key": "img_a", "i": 0}
             self.assertIsNone(feature.claim(ctx, {}, {"kind": "other"}, True))
             self.assertEqual(feature.claim(ctx, {"message_id": "om_1"}, raw, False), "owner_only")
             self.assertEqual(feature.claim(ctx, {}, raw, True), "figure_stale")
@@ -260,6 +278,67 @@ class FlipTest(unittest.TestCase):
                                   if e.get("tag") == "img")["img_key"], "img_a")
 
 
+class SharedCardTest(unittest.TestCase):
+    """An answer card with a figure and no 产物 is listed (app/turns/saved_send.py send_saved), so its memory lines
+    (answer_cards.put_memory) and a click on its figure write one card, neither taking back the other's."""
+
+    def test_memory_lines_and_a_flip_keep_each_other(self):
+        from covey.app.turns import saved_send
+
+        card = answer_card(figure_text("1 | img_a", "2 | img_b"), "摘要")
+        picture_id = next(e for e in walk(card) if e.get("tag") == "img")["element_id"]
+        with tempfile.TemporaryDirectory() as directory:
+            state = Path(directory)
+            ctx = SimpleNamespace(state_dir=state, reply_to_message_id="om_ask")
+            job = SimpleNamespace(message_id="om_ask", job_id=3, chat_id="oc_1")
+            outgoing = saved_send.Outgoing("k", False, False, card, None, False, None)
+
+            def send(where, chat, text, key, card=None, on_card=None):
+                on_card("om_answer")
+                return True
+
+            saved_send.send_saved(ctx, job, "答案", outgoing, send=send, artifacts=None, log=lambda *_: None)
+            key = saved_send.job_key("om_ask", 3)
+            messenger = mock.Mock()
+            messenger.patch_card.return_value = True
+            line = {"tag": "markdown", "element_id": answer_cards.MEMORY_ID, "content": "记下了"}
+            self.assertEqual(answer_cards.put_memory(state, "p", messenger, key, line, print, "om_answer"), 1)
+            feature = figure_flip.FigureFlip(SimpleNamespace(log=print), messenger)
+            feature.flip(SimpleNamespace(state_dir=state, profile="p"), "om_answer", picture_id, "img_a", 0)
+            flipped = messenger.patch_card.call_args.args[2]
+            self.assertIn("记下了", json.dumps(flipped, ensure_ascii=False))  # The flip kept the memory lines.
+            self.assertEqual(answer_cards.put_memory(state, "p", messenger, key, line, print, "om_answer"), 1)
+            again = messenger.patch_card.call_args.args[2]
+            self.assertEqual(next(e for e in walk(again) if e.get("tag") == "img")["img_key"], "img_a")  # And they the flip.
+            self.assertFalse(answer_cards.holds_files(state, key))  # Listed for its figure, it shows no 产物.
+
+    def test_the_card_carries_the_keys_and_is_signed_with_the_text_as_authorized(self):
+        from covey.app.turns import saved_send
+
+        text = figure_text("1 | /local/a.png", "2 | /local/b.png")
+        with tempfile.TemporaryDirectory() as directory:
+            ctx = SimpleNamespace(state_dir=Path(directory), topic_id="e" * 32, profile="p")
+            with mock.patch.object(saved_send, "figure_images", side_effect=lambda t, _: t.replace("/local/a.png", "img_a")
+                                   .replace("/local/b.png", "img_b")), \
+                    mock.patch("covey.app.turns.answer_cards.saved_answer_card",
+                               side_effect=lambda ctx, job_id, status, reply, words, *rest, **kw: answer_card(words, "摘要")):
+                out = saved_send.plan(ctx, 7, "done", None, text, key="k1", file=False, top=False, tail=[], head=[],
+                                      bare=False, files=False, upload_status=None)
+        self.assertEqual(rich_body.figure_buttons(out.answer)[1]["behaviors"][0]["value"]["key"], "img_b")
+        self.assertEqual(out.digest, saved_send.digest_of(out, text))  # Signed with the reply as authorized.
+
+    def test_a_document_or_a_file_says_a_figure_s_caption(self):
+        text = figure_text("1 | /local/a.png", "2 | img_b")
+        self.assertEqual(rich_md.figure_captions(text), "讲一句。\n\nbatch size 和算术强度\n\n后面一句。")
+        from covey.app.turns import reply_docs
+
+        with mock.patch.object(reply_docs, "threshold", return_value=10), mock.patch.object(reply_docs, "long", return_value=True), \
+                mock.patch.object(reply_docs, "document", return_value=("https://doc", "")) as made, \
+                mock.patch.object(reply_docs, "_owner", return_value=""):
+            reply_docs.shown("/nowhere", "p", text)
+        self.assertNotIn("figure", made.call_args.args[2])
+
+
 class WebTest(unittest.TestCase):
     """What the page gets of a figure (app/web/web_collect.py figure_words, data contract v65)."""
 
@@ -276,6 +355,7 @@ class WebTest(unittest.TestCase):
             b.write_bytes(b"b")
             images = mock.Mock(bad={})
             images.known.side_effect = lambda path: {a: "aa" * 16, b: "bb" * 16}.get(path)
+            images.refs.return_value = []  # Not on the page yet: it goes up, the page fetches it again until it is there.
             text = figure_text(f"1 | {a}", f"2 | {b} | 默认", "3 | img_feishu")
             out = self.words(text, True, images)
             self.assertNotIn(directory, out)
@@ -283,6 +363,16 @@ class WebTest(unittest.TestCase):
             self.assertEqual(found.states, (("1", "img:" + "aa" * 16), ("2", "img:" + "bb" * 16)))  # A Feishu key: left out.
             self.assertEqual(found.pick, 1)
             self.assertEqual([call.args[1] for call in images.refs.call_args_list], ["figure", "figure"])  # Sent as images.
+
+    def test_a_picture_past_the_days_the_page_keeps_is_left_out(self):
+        with tempfile.TemporaryDirectory() as directory:
+            a = Path(directory) / "a.png"
+            a.write_bytes(b"a")
+            images = mock.Mock(bad={})
+            images.known.return_value = "aa" * 16
+            images.refs.return_value = [{"id": "", "kind": "figure", "gone": True}]
+            out = self.words(figure_text(f"1 | {a}", f"2 | {a}"), True, images)
+        self.assertIn("（这里有一张图解，在飞书里看）", out)
 
     def test_an_older_page_gets_the_caption_and_where_to_see_it(self):
         with tempfile.TemporaryDirectory() as directory:

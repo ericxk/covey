@@ -18,6 +18,7 @@ import hashlib
 import re
 import time
 
+from covey.core import rich_md
 from covey.core import butler_settings
 from covey.core.groups import read_group
 from covey.core.rich_md import card_markdown
@@ -245,8 +246,8 @@ def shown(state_dir, profile, text, *, chat_id="", title="", log=None) -> str:
     if not long(main, chars):
         return text
     try:
-        url, group = document(state_dir, profile, main, chat_id=chat_id, title=title or "全文", log=log,
-                              owner=_owner(state_dir))
+        url, group = document(state_dir, profile, rich_md.figure_captions(main), chat_id=chat_id, title=title or "全文",
+                              log=log, owner=_owner(state_dir))  # A document draws no figure (core/rich_md.py): its caption.
     except Exception as exc:  # noqa: BLE001 - the reply whole on its card, as off
         log(f"reply document failed: {type(exc).__name__}: {str(exc)[:200]}")
         return text
