@@ -63,8 +63,8 @@ RULE_LINES = {
                  "turn": "要改仓库：covey repo use <仓库> --write，在它打印的目录里改（按话题建 worktree，不动仓库的主检出；"
                          "常用路径里写着原地改的除外）。只读：covey repo use <仓库>；本话题用到的：covey repo status。",
                  "external": "用户点名要看本地代码时，先 covey repo use <仓库>（不知道名字用 covey repo list），按它打印的目录和规范读。"},
-    "repo_write": {"agents": "写进仓库的东西（代码、注释、文档、提交说明、PR、配置）是给这个仓库的其他人看的：照它的规范和叫法写，不带进对使用者的称呼、话题号、检查点、记忆短码、授权凭证号和本机绝对路径；批准人写名字（或 `git config user.name`）和时间、MR 号，话题号只在提交说明末尾写 `Covey-Topic: T123`。",
-                   "turn": "写进仓库的东西（代码、注释、文档、提交说明、PR、配置）是给这个仓库的其他人看的：照它自己的规范和叫法写，不带进这边的说法：对使用者的称呼、话题号、检查点、记忆短码、授权凭证号、本机绝对路径。要记谁批准的，写名字（不知道就用仓库的 git config user.name）和时间、MR 或提交号；话题号只在提交说明末尾单独一行写 Covey-Topic: T123。Covey 自己的仓库照它的名词表写。"},
+    "repo_write": {"agents": "写进仓库的东西（代码、注释、文档、提交说明、MR/PR、配置）是给这个仓库的其他人看的：照它的规范和叫法写，用平实直白的中文讲清改动和原因，业界通用英文术语直接保留英文（如 `sidecar`），不逐词硬译也不拼四到七字生造压缩词；不带进对使用者的称呼、话题号、检查点、记忆短码、授权凭证号和本机绝对路径，批准人写名字（或 `git config user.name`）和时间、MR 号，话题号只在提交说明末尾写 `Covey-Topic: T123`。",
+                   "turn": "写进仓库的东西（代码、注释、文档、提交说明、MR/PR、配置）是给这个仓库的其他人看的：照它自己的规范和叫法写，用平实直白的中文讲清改动和原因，业界通用英文术语直接保留英文（如 sidecar），不逐词硬译也不拼四到七字生造压缩词；不带进这边的说法：对使用者的称呼、话题号、检查点、记忆短码、授权凭证号、本机绝对路径。要记谁批准的，写名字（不知道就用仓库的 git config user.name）和时间、MR 或提交号；话题号只在提交说明末尾单独一行写 Covey-Topic: T123。Covey 自己的仓库照它的名词表写。"},
     "repo_map": {"turn": "用户明说要记住、改用途或状态、去掉一个常用路径时：covey repo add <路径> [用途]、"
                          "covey repo set <名字> <用途|可用|只读|冻结>、covey repo remove <名字>（一轮结束后生效，不用另写进记忆）。"},
     "device": {"agents": "去别的机器用 `covey device`：先读那边仓库或目录的规范，只读的设备只看不改。",
@@ -104,8 +104,8 @@ def rule_lines(where: str, keys, *, bullet: str = "") -> str:
 # says the same thing for the memory: change one, look at the other). v3 (T1035, from what the deployments had written in
 # their own AGENTS.md and memories): a repository's or the owner's own data directory wins over the outputs line, a search
 # cut short is narrowed and never said to have found nothing, files are written with a quoted heredoc, and 放行授权 go to
-# the memory.
-RULES_VERSION = 4
+# the memory. v4: coding taste rules. v5: plain-language rule for repo writes (commits, MR/PR, comments, docs).
+RULES_VERSION = 5
 RULES_BEGIN = "<!-- covey-home-rules:begin"
 RULES_END = "<!-- covey-home-rules:end -->"
 RULES_MARK = re.compile(re.escape(RULES_BEGIN) + r"(?: v(\d{1,6}))?")

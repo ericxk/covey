@@ -354,18 +354,29 @@ _DETAIL_RE = re.compile(r"(?<![0-9A-Za-z])[0-9a-f]{7,40}(?![0-9A-Za-z])|[vV#!]?\
 _TOPIC_REF_RE = re.compile(r"(?<![0-9A-Za-z])T\d+")  # "明细在 T12" is what the report is asked to say: not counted.
 _LINK_RE = re.compile(r"\]\([^)\s]*\)|https?://\S+")
 # "零" before a failure word squeezes "nothing failed" into a slogan; 清零、零碎、零点 and the like are not matched.
-_HYPE_RE = re.compile(r"零(失败|报错|错误|抢占|漂移|丢失|缺漏|异常|中断|告警|超时|回退|触碰|误报|故障)")
-PLAIN_WORDS = {"现网": "线上", "裂脑": "多机冲突", "回读": "读回来核对", "主检出": "本地主分支", "收口": "收尾", "终态": "跑完"}
+_HYPE_RE = re.compile(r"零(失败|报错|错误|抢占|漂移|丢失|缺漏|异常|中断|告警|超时|回退|触碰|误报|故障|污染|偏差|占卡|生产变更|改动)")
+PLAIN_WORDS = {
+    "现网": "线上", "裂脑": "多机冲突", "回读": "读回来核对", "主检出": "本地主分支",
+    "收口": "收尾", "终态": "跑完", "口径": "标准或做法", "边车": "sidecar",
+    "首验": "首次验证", "终验": "最终验收", "兜底": "备选方案", "落盘": "存好文件",
+}
 _PLAIN_RE = re.compile("|".join(PLAIN_WORDS))
+
+
+def plain_word_swaps(text) -> list[str]:
+    """Everyday-speech replacements for stiff jargon or literal translations in ``text`` (ignoring code and quotes)."""
+    body = _FENCE_RE.sub(lambda match: "\n" * match.group(0).count("\n"), str(text or ""))
+    words = _QUOTED_RE.sub(" ", _INLINE_CODE_RE.sub(" ", body))
+    swaps = [f"“{match.group(0)}”写“没有{match.group(1)}”" for match in _HYPE_RE.finditer(words)]
+    swaps += [f"“{match.group(0)}”写“{PLAIN_WORDS[match.group(0)]}”" for match in _PLAIN_RE.finditer(words)]
+    return list(dict.fromkeys(swaps))
 
 
 def report_fix(text) -> str:
     """What a report the owner is to read has to change before it is kept, in a sentence or two the lead can act on at once;
     '' when it reads as a short sync. Code and quoted words are left alone, as in ``_bad_tone_words``."""
     body = _FENCE_RE.sub(lambda match: "\n" * match.group(0).count("\n"), str(text or ""))
-    words = _QUOTED_RE.sub(" ", _INLINE_CODE_RE.sub(" ", body))
-    swaps = [f"“{match.group(0)}”写“没有{match.group(1)}”" for match in _HYPE_RE.finditer(words)]
-    swaps += [f"“{match.group(0)}”写“{PLAIN_WORDS[match.group(0)]}”" for match in _PLAIN_RE.finditer(words)]
+    swaps = plain_word_swaps(body)
     counted = _TOPIC_REF_RE.sub(" ", _LINK_RE.sub(" ", _QUOTED_RE.sub(" ", _INLINE_CODE_RE.sub(" 0 ", body))))
     rows, details, brackets = [], 0, 0
     for at, (line, seen) in enumerate(zip(counted.split("\n"), body.split("\n")), 1):
@@ -379,7 +390,7 @@ def report_fix(text) -> str:
         parts.append(f"这条塞了太多细账（{where}）。主动发给用户的只写结论、关键变化和下一步：结论单独一行，下面两三条短列表，"
                      "每条一句话；部署号、合约号、各档测试数和括号注释留在话题里，写一句“明细在 T12”。")
     if swaps:
-        parts.append("换成日常说法：" + "，".join(dict.fromkeys(swaps)) + "。")
+        parts.append("换成日常说法：" + "，".join(swaps) + "。")
     return "".join(parts)
 
 
@@ -1043,6 +1054,11 @@ def project_finish(env, request):
     # The finish note keeps the summary's lines, as project_note's does; the record's state_reason (the 专项卡's line, the
     # reopened summary) and this reply have it on one line.
     written = text_of(request.args, "summary", limit=project_lead.NOTE_TEXT, strict=True, lines=True)
+    bad, swaps = _bad_tone_words((written,), check_pressure=False), plain_word_swaps(written)
+    if bad or swaps:
+        said = f"正文带有禁用的旧称呼或黑话（{'、'.join(bad)}），请改成平实的日常中文。" if bad else ""
+        swap_hint = f"换成日常说法：{'，'.join(swaps)}。" if swaps else ""
+        return reply(False, f"没有收尾：{said}{swap_hint}改好再调一次。", refused="tone")
     summary = " ".join(written.split())
     live = project_lead.live_members(env.state_dir, record)
     if live:

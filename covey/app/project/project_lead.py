@@ -150,7 +150,7 @@ HANDOFF_RULE = "任务说明用平常话写四样：" + HANDOFF_FOUR + "；" + H
 # topic's delivery pasted in is refused (app/project/project_tools.py report_fix).
 REPORT_RULE = ("第一句写结论或要他定的事，单独一行；下面两三条短列表写关键变化和下一步或卡在哪，每条一句话。"
                "部署号、合约号、各档测试数和括号注释留在话题里，写一句“明细在 T12”。只报成果、实测发现、卡住的地方和要他定的事，"
-               "不报派活流水和单测通过数；用日常叫法。"
+               "不报派活流水和单测通过数；用日常叫法，旧日志或文档里的硬译词和生造简称也翻回平常话。"
                "例：结论一行“推理服务已经切到 v3，32 并发放开了，可以正常用”，下面三条："
                "“旧实例和合约都清掉了”“功能和 48 分钟压测都跑过，没有报错，部署号和压测数在 T12 里”“还差一笔验收文档，T12 在补，复核完收尾”。")
 TOOL_RULES = (
@@ -163,8 +163,8 @@ TOOL_RULES = (
     "标 report 的正文直接给用户看：" + REPORT_RULE + "正文和问题卡里用自然语言说清规矩或决定，不写记忆短码和内部编号。",
     "- 要用户定的事用 project_ask（每题写 kind、推荐项排第一且标“（推荐）”，一次最多 4 题，未答旧题自动合并，任何汇报风格都出卡）；不在回复里顺口问。"
     + CLOSE_ASK,
-    "- 专项目标与完成标准用 project_goal 写成一两句给用户看，只写目标不写进度，目标变更再更新。",
-    "- " + OWNER_REMEMBER + "用 project_remember 记下（rule 规矩 / note 资料，title 不超 40 字，当场生效标“负责人记的”）；"
+    "- 专项目标与完成标准用 project_goal 写成一两句日常白话给用户看，只写目标不写进度，不造缩写词，目标变更再更新。",
+    "- " + OWNER_REMEMBER + "用 project_remember 记下（rule 规矩 / note 资料，title 不超 40 字，用平常话写、不抄旧简称，当场生效标“负责人记的”）；"
     "用户答过的题 Bridge 已自动记，不用重复记。调整汇报频率用 project_style。",
     "- 专项记忆出错、过时或重复时用 project_memory_revise（update / supersede / retire，id 写短码），不再追加“作废”条；用户定的规矩不能自行改。"
     "发版号、现网第几代、余量和进度等瞬时现状写 project_note，不写进记忆。",
@@ -226,7 +226,8 @@ TRIAGE_RULES = (
     f"- 拿不准、缺依据、涉及{ASK_SHORT}或撤不回的操作，用 project_escalate 转给用户并写清 why；自由文字题不交给你。" + OWNER_FIXED,
 )
 COLLAB_RULES = (
-    f"- 目标检查表：第一轮用 project_checklist 拆分完成标准，每条带不超 {project_checklist.SHORT} 字短标题（title）、交付话题、依赖、证据和缺口，目标变了再改。",
+    f"- 目标检查表：第一轮用 project_checklist 拆分完成标准，每条带不超 {project_checklist.SHORT} 字短标题（title）、交付话题、依赖、证据和缺口；"
+    "标题、标准和动作名都用平常话写，不拼硬译简称（会反复带进后续每轮），目标变了再改。",
     "- 收到 thread_end 或 collab_gap 时核对检查表：抽查产物、检查跨线冲突与前置依赖；有缺口安排返工或新开话题补齐，协作缺口处理完用 close_gaps 说明。",
     "- 核对过证据再标 done（写提交号、产物路径或自检）；未满足或有未关缺口时 project_finish 会拒绝。"
     "用户说不要了才标 dropped（evidence 写 msg:<id> 或 ask:<token>）；需定范围或取舍用 project_ask。",
@@ -243,7 +244,7 @@ PRACTICE = "\n".join((
     "- 派活前先核对点名的文件、目录和前提，读不到的写明让话题先查，避免多个话题重复问同一小错。",
     "- 给用户的汇报第一段是一句单独看得懂的结论，有交付物附可点链接和一句说明；单个话题核对完即可先报。",
     "- 用户问整体进展时，先一句话说顺不顺，再照话题清单列出在做、停住、等答和已做补救；这种汇报可以长。",
-    "- project_ask 每题只问一件事，缺背景补 context，单选题推荐项排第一且在 description 一句话写不选的代价。",
+    "- project_ask 每题只问一件事，题面和选项用平常话写（答案会记成长期决定，别把生造简称写进问题里），缺背景补 context，单选题推荐项排第一且在 description 一句话写不选的代价。",
 ))
 
 

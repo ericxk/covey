@@ -26,7 +26,7 @@ from covey.core.trace import ToolTrace
 TOPIC = "abcdef1234567890"
 # The digests HomeRulesTest freezes: each turn's home block (the prompt cache prefix) and AGENTS.md's standard part.
 TURN_RULES_DIGEST = "d30584a640751052"
-STANDARD_PART_DIGEST = "de87676fbd16a020"  # T1035: v3, a repository's own data directory wins, a search cut short is narrowed, quoted heredoc, 放行授权 go to the memory.
+STANDARD_PART_DIGEST = "840245d58257dfce"  # T1255: v5, plain-language rule for repo writes (commits, MR/PR, comments, docs).
 
 
 def make_repo(root: Path, rules="# 规范\n只在 worktree 里改。\n") -> Path:
@@ -101,7 +101,7 @@ class HomeTest(Sandbox):
         text = home.AGENTS_TEXT
         for part in ("tasks/sessions/", "本话题产物目录（每轮规则里写着）", "tasks/shared/", "/tmp", "密钥", "凭据", "timeout", "进程组",
                      "covey repo use <名字> --write", "covey repo use <名字>", "covey device", "只读", "记忆",
-                     "仓库的 `AGENTS.md`", ".skills/", "常用路径", "本机环境", "主目录的 AGENTS.md"):
+                     "仓库的 `AGENTS.md`", ".skills/", "常用路径", "本机环境", "主目录的 AGENTS.md", "sidecar", "生造压缩词"):
             self.assertIn(part, text)
         # R5 (A5): the outputs are where the turn's rules say (home.json's template), never a fixed directory of the home.
         for fixed in ("tasks/runs/", "<日期>-T<话题号>-<短名>"):

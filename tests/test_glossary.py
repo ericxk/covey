@@ -416,7 +416,8 @@ class RuleWritingTest(unittest.TestCase):
     says back what its rules say: 口径 in 7 places of them, in 13 % of the replies)."""
 
     # The rules' own words that replies took up. A word the owner may say himself, quoted (“收口”), is what to look for.
-    ECHOED = re.compile("收口|闭环|口径|终态|回读|摸底|墙钟|收官|零缺漏|拆线|咬合|攒批|状态包|主任务回复|问题控件|落盘|兜底|闪断|阻断|快闸")
+    ECHOED = re.compile("收口|闭环|口径|终态|回读|摸底|墙钟|收官|零缺漏|拆线|咬合|攒批|状态包|主任务回复|问题控件|落盘|兜底|闪断|阻断|快闸"
+                        "|边车|幽灵背离|幽灵缺口|机队护栏|新鲜隔离|首验|终验")
     OLD_LAYOUT = ("短小节", "一眼能扫完", "每项一行", "排成一眼")
 
     def texts(self):
@@ -459,10 +460,12 @@ class RuleWritingTest(unittest.TestCase):
             self.assertIn(line, rules)
         joined = "".join(prompts.WRITING_RULES)
         for words in ("第一句写结论", "单独成行", "短列表", "不加粗小标题", "不堆加粗", "只取里面的事实和数字",
-                      "7 到 8 位短号", "本机绝对路径", "宽对齐表", "引用块", "“第一轮快测”", "“几组方案”", "“拦下来”", "“线上”"):
+                      "7 到 8 位短号", "本机绝对路径", "宽对齐表", "引用块", "“第一轮快测”", "“几组方案”", "“拦下来”", "“线上”",
+                      "MR/PR", "sidecar", "四到七字生造词"):
             self.assertIn(words, joined)
         # The words to avoid are named by the report check (project_tools.report_fix), never in the rules a model copies.
-        for words in ("现网", "裂脑", "零报错", "快闸", "三臂", "闪断", "阻断", "落盘", "兜底"):
+        for words in ("现网", "裂脑", "零报错", "快闸", "三臂", "闪断", "阻断", "落盘", "兜底",
+                      "边车", "幽灵背离", "机队护栏", "新鲜隔离", "首验", "终验"):
             self.assertNotIn(words, joined)
             self.assertNotIn(words, project_lead.REPORT_RULE)
         for words in ("单独一行", "两三条短列表", "明细在 T12"):
@@ -491,8 +494,10 @@ class RuleWritingTest(unittest.TestCase):
                 self.assertIn(part, rules, switch)
         for words in ("要做成什么", "已知什么", "边界", "怎么算做完"):
             self.assertIn(words, prompts.HANDOFF_FOUR)
-        for words in ("施压", "“方案定为 B”", "只取事实和数字"):
+        for words in ("施压", "“方案定为 B”", "只取事实和数字", "翻回平常话"):
             self.assertIn(words, prompts.HANDOFF_PLAIN)
+        with mock.patch.dict(os.environ, {"COVEY_COLLAB": "1"}):
+            self.assertIn("不拼硬译简称", project_lead.lead_rules())
         for words in ("严禁", "务必", "立即", "拍板", "红线", "**"):
             self.assertNotIn(words, prompts.HANDOFF_PLAIN)
             self.assertNotIn(words, prompts.HANDOFF_EXAMPLE)

@@ -2034,6 +2034,19 @@ class ToneGuardTest(ToolsCase):
         ok_report = self.tool("project_note", text="T1255 已把 `run.py` 改好，提交 `a1b2c3d4`，单测 42 例全过。", report=True)
         self.assertTrue(ok_report["ok"])
 
+    def test_project_finish_rejects_jargon_and_literal_calques(self):
+        bad = self.tool(
+            "project_finish",
+            summary="已按 0 节点待命口径完成收尾，单机边车首验通过，本机主检出零生产变更并兜底落盘。",
+        )
+        self.assertFalse(bad["ok"])
+        self.assertEqual(bad["data"].get("refused"), "tone")
+        for expected in ("“口径”写“标准或做法”", "“边车”写“sidecar”", "“首验”写“首次验证”",
+                         "“主检出”写“本地主分支”", "“零生产变更”写“没有生产变更”", "“兜底”写“备选方案”", "“落盘”写“存好文件”"):
+            self.assertIn(expected, bad["text"])
+        ok = self.tool("project_finish", summary="模型已按 0 节点待命配好，单机 sidecar 首次验证通过，本地主分支文档已存好。")
+        self.assertTrue(ok["ok"], ok)
+
 
 class ReportShapeTest(ToolsCase):
     """A report the owner reads (project_note, report=True) says the result, what changed and what is next; the ids, figures
