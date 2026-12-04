@@ -174,6 +174,46 @@ export const ShownImages: React.FC<{ images: TurnImage[] }> = ({ images }) => {
   );
 };
 
+/** 回答里的图解（富文本块 figure，Covey 数据约定 v65）：Covey 把每一档的图换成编号 img:<编号> 推来，图同样只走 /api/images/:id。
+ *  画选中那一档的大图（宽到 360，按原比例），多档时上面一排分段按钮，本页切换、不发请求；说明在下面，点图看大图（能翻到别的档）。
+ *  不是 img: 的图（本机路径、飞书的图片 key）网页取不到，不画那一档 */
+export const FigureImages: React.FC<{ caption: string; states: [string, string][]; pick: number }> = ({ caption, states, pick }) => {
+  const shown: DrawnImage[] = states
+    .filter(([, picture]: [string, string]) => picture.startsWith('img:'))
+    .map(([label, picture]: [string, string]): DrawnImage => ({ id: picture.slice(4), note: label ? `${label} · ${caption}` : caption }));
+  const labels: string[] = states.filter(([, picture]: [string, string]) => picture.startsWith('img:')).map(([label]: [string, string]) => label);
+  const first: number = Math.max(0, labels.indexOf(states[pick]?.[0] ?? ''));
+  const [at, setAt] = useState<number>(first);
+  const [open, setOpen] = useState<number | null>(null);
+  const [ref, near] = useNear<HTMLButtonElement>();
+  const img: DrawnImage | undefined = shown[Math.min(at, shown.length - 1)];
+  const [got, again] = useImage(img?.id, 'full', near && !!img);
+  if (!img) return <p className="mdf-cap">{caption}</p>;
+  return (
+    <figure className="mdf">
+      {shown.length > 1 ? (
+        <div className="mdf-seg" role="tablist" aria-label="切换图解">
+          {labels.map((label: string, i: number) => (
+            <button key={i} type="button" role="tab" aria-selected={i === at} className={i === at ? 'on' : undefined} onClick={() => setAt(i)}>
+              {label}
+            </button>
+          ))}
+        </div>
+      ) : null}
+      <button ref={ref} type="button" className="mdf-img" onClick={() => { if (notLoaded(got)) again(); setOpen(at); }}
+        aria-label={`看大图：${img.note}`} title={notLoaded(got) ? '没加载出来，点开再试' : undefined}>
+        {got === 'gone' ? <Gone /> : notLoaded(got) ? (
+          <span className="ti-gone"><ImageOff />没加载出来</span>
+        ) : got && typeof got === 'object' ? (
+          <img src={got.url} alt={caption} decoding="async" draggable={false} />
+        ) : <span className="mdf-wait" />}
+      </button>
+      <figcaption className="mdf-cap">{caption}</figcaption>
+      {open !== null ? <Lightbox images={shown} at={open} onAt={(i: number) => { setOpen(i); setAt(i); }} onClose={() => setOpen(null)} /> : null}
+    </figure>
+  );
+};
+
 /** 看大图：全屏遮罩，左右切换（← → 键、两侧按钮、下方缩略条、手机上左右滑），Esc 或点空白处关；
  *  能放大（ZoomStage）：手机双指捏合、双击，电脑双击、滚轮，顶栏的放大钮，键盘 + - 0；放大后拖着看 */
 const Lightbox: React.FC<{ images: DrawnImage[]; at: number; onAt: (i: number) => void; onClose: () => void }> = ({ images, at, onAt, onClose }) => {

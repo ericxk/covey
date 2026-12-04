@@ -94,3 +94,13 @@
   .cv .mdt-copy{display:none}
 }
 @media (hover:none) and (min-width:768px){.cv .mdt-copy{opacity:1}}
+
+/* 图解（figure）：Covey 出好的图，宽到 360 按原比例；多档时上面一排分段按钮，选中的那档描边加深、字加粗（不用橙、红），说明小灰字在下面 */
+.mdf{margin:0;max-width:360px;display:flex;flex-direction:column;gap:8px}
+.mdf-seg{display:flex;flex-wrap:wrap;gap:4px}
+.mdf-seg button{font:inherit;font-size:12px;line-height:1;padding:6px 10px;border-radius:8px;border:1px solid var(--line);background:transparent;color:var(--t2);cursor:pointer}
+.mdf-seg button.on{border-color:var(--t3);color:var(--t1);font-weight:600}
+.mdf-img{display:block;width:100%;padding:0;border:0;background:transparent;cursor:zoom-in;text-align:left}
+.mdf-img img{display:block;width:100%;height:auto;border-radius:14px}
+.mdf-wait{display:block;width:100%;aspect-ratio:4/5;border-radius:14px;background:var(--line)}
+.mdf-cap{margin:0;font-size:12px;line-height:1.5;color:var(--t2)}

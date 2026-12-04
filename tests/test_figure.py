@@ -260,6 +260,40 @@ class FlipTest(unittest.TestCase):
                                   if e.get("tag") == "img")["img_key"], "img_a")
 
 
+class WebTest(unittest.TestCase):
+    """What the page gets of a figure (app/web/web_collect.py figure_words, data contract v65)."""
+
+    def words(self, text, page_figures, images):
+        from covey.app.web.web_collect import Collector
+
+        me = SimpleNamespace(shared=SimpleNamespace(page_figures=page_figures), images=images, now=100.0)
+        return Collector.figure_words(me, text, "topic-1", 50)
+
+    def test_a_page_that_draws_figures_gets_each_picture_by_its_id_and_no_path(self):
+        with tempfile.TemporaryDirectory() as directory:
+            a, b = Path(directory) / "a.png", Path(directory) / "b.png"
+            a.write_bytes(b"a")
+            b.write_bytes(b"b")
+            images = mock.Mock(bad={})
+            images.known.side_effect = lambda path: {a: "aa" * 16, b: "bb" * 16}.get(path)
+            text = figure_text(f"1 | {a}", f"2 | {b} | 默认", "3 | img_feishu")
+            out = self.words(text, True, images)
+            self.assertNotIn(directory, out)
+            found = [x for x in rich_md.blocks(out) if x.kind == rich_md.FIGURE][0]
+            self.assertEqual(found.states, (("1", "img:" + "aa" * 16), ("2", "img:" + "bb" * 16)))  # A Feishu key: left out.
+            self.assertEqual(found.pick, 1)
+            self.assertEqual([call.args[1] for call in images.refs.call_args_list], ["figure", "figure"])  # Sent as images.
+
+    def test_an_older_page_gets_the_caption_and_where_to_see_it(self):
+        with tempfile.TemporaryDirectory() as directory:
+            text = figure_text(f"1 | {directory}/a.png", f"2 | {directory}/b.png")
+            for page_figures, images in ((False, mock.Mock(bad={})), (True, None)):
+                out = self.words(text, page_figures, images)
+                self.assertNotIn(directory, out)
+                self.assertIn("batch size 和算术强度\n\n（这里有一张图解，在飞书里看）", out)
+        self.assertEqual(self.words("没有图解", True, None), "没有图解")
+
+
 class PromptTest(unittest.TestCase):
     def test_the_rule_is_there_only_when_figures_are_on(self):
         with mock.patch.dict(os.environ, {}, clear=False):
