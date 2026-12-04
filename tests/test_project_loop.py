@@ -1650,7 +1650,7 @@ class SilentTest(DeliverCase):
         self.assertEqual(text, "专项「迁移账单」负责人：\n" + note)
         card = self.send_text.call_args.kwargs["card"]
         shown = "".join(element.get("content", "") for element in card["body"]["elements"] if element.get("element_id") == "answer_reply")
-        self.assertIn("对账一致。\n1. 导入去掉旧字段", shown)
+        self.assertIn("对账一致。\n\n1. 导入去掉旧字段", shown)
         self.assertIn("做第二批\n\n**要留意**", shown)
         self.assertEqual(card["config"]["summary"]["content"], "专项「迁移账单」负责人：第一批迁完，对账一致")
 
