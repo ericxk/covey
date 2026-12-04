@@ -67,8 +67,25 @@ class ReplyTasteStatsTest(unittest.TestCase):
             code = stats.main(["--state", str(self.state), "--days", "7"])
         self.assertEqual(code, 0)
         self.assertIn("近 7 天回复 AI 味观测基线", text_out.getvalue())
+        self.assertIn("硬译=", text_out.getvalue())
         self.assertIn("长段=", text_out.getvalue())
         self.assertIn("折叠=", text_out.getvalue())
+
+    def test_detects_calque_and_stiff_two_char_jargon_without_false_positives(self):
+        stiff = ("阶段 1 快闸已推进到 123 / 180，整体运行平稳。\n"
+                 "- 网关累计 9,707 次 HTTP 200 零报错；此前 2 次网络闪断已重跑，另有 1 路纯重构臂超时。\n"
+                 "- 按已落盘快照看，三臂的召回阻断分别为 3/17、5/17、2/17；到点还没完我会 20:06 兜底回来看。")
+        plain = ("第一轮快测已经跑到 123 / 180，剩下的还在正常跑。\n\n"
+                 "- 网关 9,707 次请求都没有报错；中途沙箱网络断了 2 次，已经自动重跑，另外纯重构那组有 1 条超时。\n"
+                 "- 从已经存好的 123 条结果看，三组方案被拦下来的情况分别是 3/17、5/17、2/17；到 20:06 如果还没结束我会再回来看一次。\n"
+                 "- 机械臂测试和 `gate1.done.json` 文件里的 `arm` 参数不算问题。")
+        m_stiff = stats.measure_reply({"user_text": "看下进度", "final_text": stiff})
+        m_plain = stats.measure_reply({"user_text": "看下进度", "final_text": plain})
+        self.assertTrue(m_stiff["calque"])
+        self.assertFalse(m_plain["calque"])
+        self.assertFalse(m_plain["jargon"])
+        self.assertFalse(m_plain["bold_list"])
+        self.assertFalse(m_plain["long_para"])
 
     def test_measures_readability_indicators(self):
         self.write_job(

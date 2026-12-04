@@ -123,7 +123,7 @@ CHECK_RULE = ("要等的事能用一条命令判断时，revisit 里再写 check
               "Bridge 每 every 分钟（默认 5，最短 1）自己跑一次，不经模型；退出码 0 就马上叫醒你，1 是还没有，"
               "别的退出码或 30 秒没跑完算出错，连着出错 3 次也叫醒你。要看结果有没有变就加 \"when\":\"changed\"（约下时的结果算看过）。"
               "run 是参数列表，不经 shell：不写 bash -c、管道、分号、重定向；文件用 [\"test\",\"-e\",路径]，网页用 [\"curl\",\"-fsS\",网址]；"
-              "默认在主目录跑，别处写 \"cwd\":绝对路径。minutes 是兜底：到点还没满足也回来看一次。回复里写清盯的是哪条命令。")
+              "默认在主目录跑，别处写 \"cwd\":绝对路径。到 minutes 分钟还没满足，也会回来看一次。回复里写清盯的是哪条命令。")
 # A turn of a revisit whose check was met (``wake_text``): what was found, and what to do.
 WAKE_MET = ("[Bridge 叫醒] 你约的条件满足了，提前回来看：{look}\n检查命令：{command}\n它这次的结果：{said}\n"
             "先看现在的状态，照常回复。还要接着等，就再写 revisit。")

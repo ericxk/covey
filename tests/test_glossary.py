@@ -416,7 +416,7 @@ class RuleWritingTest(unittest.TestCase):
     says back what its rules say: 口径 in 7 places of them, in 13 % of the replies)."""
 
     # The rules' own words that replies took up. A word the owner may say himself, quoted (“收口”), is what to look for.
-    ECHOED = re.compile("收口|闭环|口径|终态|回读|摸底|墙钟|收官|零缺漏|拆线|咬合|攒批|状态包|主任务回复|问题控件")
+    ECHOED = re.compile("收口|闭环|口径|终态|回读|摸底|墙钟|收官|零缺漏|拆线|咬合|攒批|状态包|主任务回复|问题控件|落盘|兜底|闪断|阻断|快闸")
     OLD_LAYOUT = ("短小节", "一眼能扫完", "每项一行", "排成一眼")
 
     def texts(self):
@@ -431,6 +431,8 @@ class RuleWritingTest(unittest.TestCase):
         yield "reminders", prompts.RESUME_REMINDERS
         yield "checkpoint", checkpoint.checkpoint_rules()
         yield "checkpoint topic first", checkpoint.checkpoint_rules(topic_first=True)
+        from covey.app.panels import revisits
+        yield "revisit check rule", revisits.REVISIT_RULE + revisits.CHECK_RULE + revisits.SCHEDULE_HINT
         yield "wake-up", project_loop.WAKE_TEXT
         yield "owner start", project_loop.OWNER_START_TEXT
         yield "handoff", butler_handoff.lead_note(butler_handoff.START, "T12", "迁移账单", "话题")
@@ -457,10 +459,10 @@ class RuleWritingTest(unittest.TestCase):
             self.assertIn(line, rules)
         joined = "".join(prompts.WRITING_RULES)
         for words in ("第一句写结论", "单独成行", "短列表", "不加粗小标题", "不堆加粗", "只取里面的事实和数字",
-                      "7 到 8 位短号", "本机绝对路径", "宽对齐表", "引用块", "“线上”"):
+                      "7 到 8 位短号", "本机绝对路径", "宽对齐表", "引用块", "“第一轮快测”", "“几组方案”", "“拦下来”", "“线上”"):
             self.assertIn(words, joined)
         # The words to avoid are named by the report check (project_tools.report_fix), never in the rules a model copies.
-        for words in ("现网", "裂脑", "零报错"):
+        for words in ("现网", "裂脑", "零报错", "快闸", "三臂", "闪断", "阻断", "落盘", "兜底"):
             self.assertNotIn(words, joined)
             self.assertNotIn(words, project_lead.REPORT_RULE)
         for words in ("单独一行", "两三条短列表", "明细在 T12"):
@@ -468,6 +470,7 @@ class RuleWritingTest(unittest.TestCase):
         for bad in ("已核对", "零缺漏", "需要说明的是", "仅供参考", "已按规则执行"):
             self.assertNotIn(bad, joined)
         self.assertIn("第一句写结论", prompts.RESUME_REMINDERS)
+        self.assertIn("用日常口语", prompts.RESUME_REMINDERS)
         self.assertIn("<details>", prompts.RESUME_REMINDERS)
         self.assertIn("<details>", prompts.RICH_RULE)
         self.assertIn("只在长交付或方案对比时用", prompts.RICH_RULE)

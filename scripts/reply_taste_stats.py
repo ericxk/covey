@@ -18,6 +18,12 @@ FENCE_RE = re.compile(r"```.*?```|~~~.*?~~~", re.S)
 INLINE_RE = re.compile(r"`[^`\n]+`")
 LINK_RE = re.compile(r"!?\[[^\]]*\]\([^)]*\)|https?://\S+")
 JARGON_RE = re.compile(r"收口|闭环|口径|终态|摸底|墙钟|收官|零缺漏|回读|体检|抓手|赋能|拉齐")
+CALQUE_RE = re.compile(
+    r"快闸|慢闸|门闸"
+    r"|(?:单|双|三|四|五|全量|基线|对照|实验|重构|改动|处理|测试)臂"
+    r"|闪断|阻断|落盘|兜底|整体运行平稳|运行平稳"
+    r"|零报错|零异常|零失败|零回归|零告警|零冲突"
+)
 BOLD_LIST_RE = re.compile(r"^\s*[-*]\s+\*\*[^*\n]+\*\*[：:]", re.M)
 BOOKKEEPING_RE = re.compile(r"已按规则|未改动其他|零改动|全程未|需要说明的是|仅供参考|特此说明")
 OLD_ADDRESS_RE = re.compile(r"(?<![物女男])主人")
@@ -28,7 +34,7 @@ LIST_ITEM_RE = re.compile(r"^\s*(?:[-*]|\d+[.)])\s+")
 BLOCK_START_RE = re.compile(r"^\s*(?:[-*]|\d+[.)]|#|>\s|<details|\|)")
 FULL_SHA_RE = re.compile(r"(?<![0-9a-f/_=:-])[0-9a-f]{40}(?![0-9a-f/_=:-])")
 RAW_ABS_PATH_RE = re.compile(r"(?<![\w.~:/-])/(?:[^\s/'\"|;&<>()`$]+/){3,}[^\s/'\"|;&<>()`$]*")
-METRICS = ("jargon", "bold_list", "bookkeeping", "multi_paren", "old_address", "english_drift",
+METRICS = ("jargon", "calque", "bold_list", "bookkeeping", "multi_paren", "old_address", "english_drift",
            "long_para", "long_item", "details", "raw_path_sha")
 
 
@@ -123,6 +129,7 @@ def measure_reply(record: dict) -> dict:
     return {
         "chars": len(reply),
         "jargon": bool(JARGON_RE.search(prose)),
+        "calque": bool(CALQUE_RE.search(prose)),
         "bold_list": bool(BOLD_LIST_RE.search(reply)),
         "bookkeeping": bool(BOOKKEEPING_RE.search(prose)),
         "multi_paren": multi_paren,
@@ -184,7 +191,7 @@ def analyze(jobs: list[dict], since: float) -> dict:
 def render_table(report: dict, days: int) -> str:
     def row(label: str, s: dict) -> str:
         return (f"  {label:22s} n={s['replies']:4d} avg={s['avg_chars']:4d}字 "
-                f"黑话={s['jargon_pct']:4.1f}% 粗冒列表={s['bold_list_pct']:4.1f}% "
+                f"黑话={s['jargon_pct']:4.1f}% 硬译={s['calque_pct']:4.1f}% 粗冒列表={s['bold_list_pct']:4.1f}% "
                 f"簿记={s['bookkeeping_pct']:4.1f}% 多括号={s['multi_paren_pct']:4.1f}% "
                 f"旧称呼={s['old_address_pct']:4.1f}% 英文漂移={s['english_drift_pct']:4.1f}% "
                 f"长段={s['long_para_pct']:4.1f}% 长条={s['long_item_pct']:4.1f}% "
