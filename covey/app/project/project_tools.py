@@ -121,20 +121,20 @@ HANDED = ("start", "send")  # What of ``acted`` is the lead handing out work (``
 
 
 def lead(env, request) -> tuple:
-    """(project id, its record) of the project whose lead's job made ``request``; ValueError when there is none: the
-    switch is off, the job is not a lead's, or its record cannot be read."""
+    """(project id, its record) of the project whose lead's job made ``request`` (its lead topic's, or the lead's seat in a
+    讨论组: core/butler.py lead_project); ValueError when there is none: the switch is off, the job is not a lead's, or its
+    record cannot be read."""
     if not projects.enabled():
         raise ValueError("专项没有开")
     state = Path(env.state_dir)
     job = find_job_record(state, request.job_key) or {}
-    topic = str(job.get("topic_id") or "")
-    if not topic or not butler.is_lead(topic, job.get("chat_id")):
+    pid = butler.lead_project(str(job.get("topic_id") or ""), job.get("chat_id"))
+    if not pid:
         raise ValueError("只有专项的负责人能用这个工具")
-    found = projects.topic_project(state, topic)
-    record = projects.read_record(state, found.id) if found is not None else {}
+    record = projects.read_record(state, pid)
     if not record:
         raise ValueError("读不到这个专项的记录")
-    return found.id, record
+    return pid, record
 
 
 STATE_NAMES = {projects.PAUSED: "停住", projects.DONE: "做完（已收尾）", projects.CANCELLED: "已取消"}

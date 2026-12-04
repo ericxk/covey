@@ -166,7 +166,7 @@ class Hit:
 
 
 def turns_of(env, chat):
-    """Each turn of the owner's topics but the butler's (and a 咨询通道's, no topic of his), oldest first: its KEPT
+    """Each turn of the owner's topics but the butler's (and a 咨询通道's or a 讨论组 seat's, no topic of his), oldest first: its KEPT
     fields, taken from the jobs/ cache as the query looks (``where``, which only reads; returning False, so no whole
     record is copied)."""
     kept = []
@@ -174,7 +174,7 @@ def turns_of(env, chat):
     def keep(record):
         topic_id = record.get("topic_id")
         if (isinstance(topic_id, str) and topic_id and not butler.is_butler_topic(topic_id, chat)
-                and not collab.is_channel(topic_id)):
+                and not collab.is_channel(topic_id) and butler.seat_of(topic_id) is None):
             kept.append({key: record.get(key) for key in KEPT})
         return False
     directory_store(jobs_dir(env.state_dir)).query(keep, chat_id=chat)

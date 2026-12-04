@@ -29,7 +29,8 @@ BUTLER_ROLE, TOPIC_ROLE, LEAD_ROLE, MEMBER_ROLE = "butler", "topic", "lead", "pr
 ANSWER_ROLE = "answer_only"  # A 直答话题 (core/agent_command.py): a topic by its Traits, this by its topic.json.
 ROUTES = "routes"  # When an answer is its task card's body (``answer_on_card``).
 # Traits.name → role: the butler's topic is the butler whether its session runs (BUTLER) or not (BUTLER_OFF).
-ROLES = {"butler": BUTLER_ROLE, "butler_off": BUTLER_ROLE, "topic": TOPIC_ROLE, "lead": LEAD_ROLE, "lead_off": LEAD_ROLE}
+ROLES = {"butler": BUTLER_ROLE, "butler_off": BUTLER_ROLE, "topic": TOPIC_ROLE, "seat": TOPIC_ROLE, "lead": LEAD_ROLE,
+         "lead_off": LEAD_ROLE}
 # MEMBER_ROLE and ANSWER_ROLE are no Traits row's: each is a topic (TOPIC) by its Traits, what it is by its topic.json (``plan``).
 
 

@@ -1393,6 +1393,33 @@ def lead_turn(ctx, job, prompt, session_id, log, release, now=None):
     return ctx, "\n\n".join(part for part in (rules, pack, note, prompt) if part)
 
 
+def seat_turn(ctx, job, prompt, log, release):
+    """(context, message) of a 讨论组 seat's turn (core/butler.py SEAT): it speaks as its member, in a session of its own
+    for that discussion (app/discussions/seats.py). A lead's seat is held to reading (``held``) with its project's tools
+    (project_* to look at progress and hand out work without going back to the private chat) and the lead's rules ahead of
+    the seat's message where they are not at the system level; no state pack: what the seat reads is the discussion's.
+    The butler's seat has the butler's tools. A seat whose project record is gone is held to reading with no tools."""
+    seat = butler.seat_of(job.topic_id)
+    if seat is None:
+        return ctx, prompt
+    key = job_key(job.message_id, job.job_id)
+    if not seat.lead:
+        config = butler.mcp_config(release, ctx.state_dir, key, sys.executable)
+        return dataclasses.replace(ctx, options={**ctx.options, "mcp_config": config}), prompt
+    record = projects.read_record(ctx.state_dir, seat.lead)
+    if not record:
+        log(f"seat turn without a project record job=#{job.job_id}")
+        return held(ctx), prompt
+    config = butler.mcp_config(release, ctx.state_dir, key, sys.executable, lead=record["id"])
+    ctx = held(dataclasses.replace(ctx, options={**ctx.options, "mcp_config": config}))
+    from covey.app.memory import rules_sent
+
+    if job.kind != "chat" or rules_sent.at_system(job):
+        return ctx, prompt
+    rules = lead_rules(record.get("style"), noted=_noted(ctx), state_dir=ctx.state_dir, profile=projects.lead_profile(record))
+    return ctx, "\n\n".join(part for part in (rules, prompt) if part)
+
+
 def turn_words(ctx, job) -> str:
     """The owner's own words of the lead's turn ``job`` (app/memory/memory_turn.py owner_words), what the pack's 资料 are looked up by
     besides the questions handed to the lead; '' for a turn whose words are not his (a wake-up's)."""

@@ -5,6 +5,7 @@ app/discussions/claims.py with app/discussions/engine.py (the three layers end t
 silence, a replay that asks no model, 改派) and the switches."""
 from __future__ import annotations
 
+import dataclasses
 import json
 import os
 import tempfile
@@ -263,6 +264,18 @@ class RoomSpeakerTest(Case):
         self.assertEqual(speaker.name(record["id"]), "负责人（网关）")
 
 
+@dataclasses.dataclass(frozen=True)
+class _CtxData:
+    state_dir: Path
+    options: dict
+    topic_id: str
+
+
+def _Ctx(ns):
+    """A context dataclasses.replace can copy, as BridgeContext is."""
+    return _CtxData(ns.state_dir, dict(ns.options), ns.topic_id)
+
+
 class SeatsTest(Case):
     def setUp(self):
         super().setUp()
@@ -290,6 +303,49 @@ class SeatsTest(Case):
         lone = discussions.create(self.state, title="t", chat_id=CHAT, members=[discussions.BUTLER_KEY], now=NOW)
         self.assertEqual(seats.open_seat(self.state, lone, discussions.BUTLER_KEY), "")  # No binding, no default.
         self.assertTrue(seats.open_seat(self.state, lone, discussions.BUTLER_KEY, default="claude"))
+
+    def test_a_seat_is_shown_in_its_discussion_only_and_speaks_as_its_member(self):
+        """Hidden from the lists, the board and the questions 要你处理 counts; a lead's seat is held to reading with its
+        project's tools, the butler's has the butler's; each in a session of its own (its own topic)."""
+        from covey.app.project import project_lead
+        from covey.core import board_read, butler, harness
+        seat = seats.open_seat(self.state, self.discussion, self.key, now=NOW)
+        butler_seat = seats.open_seat(self.state, self.discussion, discussions.BUTLER_KEY, default="claude", now=NOW)
+        plain = "f" * 32
+        write_json(topic_file(self.state, plain), {"topic_id": plain, "chat_id": CHAT})
+        for topic in (seat, plain):
+            upsert_job_record(self.state, f"om_{topic[:6]}", topic_id=topic, chat_id=CHAT, job_id=1, status="done",
+                              kind="chat")
+        (self.state / "questions").mkdir(exist_ok=True)
+        write_json(self.state / "questions" / "q1.json", {"token": "q1", "topic_id": seat, "chat_id": CHAT,
+                                                           "status": "pending", "created_at": NOW})
+        previous = butler.configure_state(self.state)
+        self.addCleanup(butler.configure_state, previous)
+        with mock.patch.dict(os.environ, {"COVEY_PROJECTS": "1"}):
+            self.assertIs(butler.traits(seat, CHAT), butler.SEAT)
+            self.assertFalse(butler.traits(seat, CHAT).listed)
+            self.assertIs(butler.traits(plain, CHAT), butler.TOPIC)
+            self.assertEqual(set(board_read.topic_jobs(self.state, CHAT)), {plain})
+            self.assertEqual(board_read.topic_questions(self.state, CHAT), {})
+            self.assertEqual(butler.lead_project(seat, CHAT), self.key)
+            self.assertEqual(butler.lead_project(seat, "oc_other"), "")  # A seat speaks in its discussion's chat only.
+            self.assertEqual(butler.lead_project(butler_seat, CHAT), "")
+            self.assertEqual(butler.lead_project(plain, CHAT), "")
+            ctx = SimpleNamespace(state_dir=self.state, options={}, topic_id=seat)
+            job = SimpleNamespace(topic_id=seat, chat_id=CHAT, message_id="om_x", job_id=2, kind="chat",
+                                  rules_plan=None)
+            with mock.patch("covey.app.memory.rules_sent.at_system", return_value=False):
+                ran, text = project_lead.seat_turn(_Ctx(ctx), job, "讨论组里的话", self.logs.append, Path("/absolute/r"))
+            env = ran.options["mcp_config"]["mcpServers"][butler.MCP_SERVER]["env"]
+            self.assertEqual((ran.options[harness.TOOL_LIMIT], env[butler.LEAD_ENV]), (harness.LEAD, self.key))
+            self.assertTrue(text.endswith("讨论组里的话"))
+            self.assertNotEqual(text, "讨论组里的话")  # The lead's rules ahead of it.
+            job = SimpleNamespace(topic_id=butler_seat, chat_id=CHAT, message_id="om_y", job_id=3, kind="chat")
+            ran, text = project_lead.seat_turn(_Ctx(ctx), job, "问管家", self.logs.append, Path("/absolute/r"))
+            env = ran.options["mcp_config"]["mcpServers"][butler.MCP_SERVER]["env"]
+            self.assertNotIn(harness.TOOL_LIMIT, ran.options)
+            self.assertNotIn(butler.LEAD_ENV, env)
+            self.assertEqual(text, "问管家")
 
     def test_what_a_seat_reads(self):
         profile = discussions.profile_of(self.state, self.key)

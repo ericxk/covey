@@ -24,7 +24,7 @@ from covey.core.state import read_for_write, read_json, read_object, write_json
 from covey.core.text import cut
 from covey.core.topics import remember_topic_message, topic_file
 
-FIELD = "discussion_seat"  # A seat's topic.json: {discussion, member, opened_at}.
+FIELD = discussions.SEAT_FIELD
 HEAD = ("[Bridge 讨论组] 你在讨论组「{title}」里，以「{name}」的身份发言。{scope}{persona}"
         "这里只用这个讨论组里的上下文：你在私聊里和用户说过的话、别的专项的私密记忆都不在这里，也不要往这里搬。")
 SCOPE = "你负责：{scope}。"

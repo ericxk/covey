@@ -108,17 +108,24 @@ class RecordTest(Case):
 
 
 class ProfileTest(Case):
-    def test_a_lead_s_profile_is_its_leader_profile_else_its_project_s_name_and_goal(self):
+    def test_a_lead_s_profile_is_its_lead_profile_else_its_project_s_name_and_goal(self):
         plain = self.project("网关", goal="把网关做稳")
         custom = self.project("网页", goal="旧目标", profile={"name": "小网", "scope": "网页工作台", "persona": "直接",
-                                                          "avatar": "🙂", "standing": "长期"})
+                                                          "avatar": "G-3", "standing": True})
         self.assertEqual(discussions.profile_of(self.state, plain),
-                         discussions.Profile(plain, "网关", "把网关做稳", "", "", ""))
+                         discussions.Profile(plain, "网关", "把网关做稳", "", "", False))
         found = discussions.profile_of(self.state, custom)
         self.assertEqual((found.name, found.scope, found.persona, found.avatar, found.standing),
-                         ("小网", "网页工作台", "直接", "🙂", "长期"))
+                         ("小网", "网页工作台", "直接", "G-3", True))
         self.assertEqual(discussions.profile_of(self.state, discussions.BUTLER_KEY).name, "管家")
         self.assertEqual(discussions.profile_of(self.state, "abcdef123456").name, "abcdef12")  # No record.
+
+    def test_read_through_core_projects_lead_profile_so_a_hand_written_bad_value_reads_as_projects_does(self):
+        odd = self.project("网页", goal="目标", profile={"name": "「坏」", "avatar": "🙂", "standing": "长期"})
+        found = discussions.profile_of(self.state, odd)
+        record = projects.read_record(self.state, odd)
+        self.assertEqual((found.avatar, found.standing), (projects.lead_profile(record).avatar, False))
+        self.assertEqual(found.name, "网页")  # A name lead_profile refuses falls back to the project's.
 
 
 class SeatTest(unittest.TestCase):
@@ -129,6 +136,31 @@ class SeatTest(unittest.TestCase):
         self.assertEqual(discussions.seat_id(one, "aaaaaa"), discussions.seat_id(one, "aaaaaa"))
         self.assertNotIn(projects.lead_topic_id(CHAT, "aaaaaa"), seats)
         self.assertTrue(projects.TOPIC_RE.fullmatch(discussions.seat_id(one, "aaaaaa")))
+
+
+class SeatOfTest(Case):
+    def write(self, topic, data):
+        path = self.state / "topics" / topic / "topic.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(data))
+
+    def test_a_seat_s_topic_names_its_discussion_and_member_and_nothing_else_is_one(self):
+        made, (a,) = self.discussion("A")
+        seat = discussions.seat_id(made.id, a)
+        self.write(seat, {"topic_id": seat, "chat_id": CHAT,
+                          discussions.SEAT_FIELD: {"discussion": made.id, "member": a, "opened_at": NOW}})
+        self.assertEqual(discussions.seat_of(self.state, seat), discussions.Seat(made.id, a, CHAT))
+        self.assertEqual(discussions.seat_of(self.state, seat).lead, a)
+        butler = discussions.seat_id(made.id, discussions.BUTLER_KEY)
+        self.write(butler, {"chat_id": CHAT, discussions.SEAT_FIELD: {"discussion": made.id, "member": "butler"}})
+        self.assertEqual(discussions.seat_of(self.state, butler).lead, "")
+        copied = "c" * 32  # A seat's field copied into another topic is no seat.
+        self.write(copied, {"chat_id": CHAT, discussions.SEAT_FIELD: {"discussion": made.id, "member": a}})
+        self.assertIsNone(discussions.seat_of(self.state, copied))
+        plain = "d" * 32
+        self.write(plain, {"chat_id": CHAT})
+        for topic in (plain, "e" * 32, "../x", "", None):
+            self.assertIsNone(discussions.seat_of(self.state, topic))
 
 
 class MessagesTest(Case):

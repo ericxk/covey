@@ -14,7 +14,7 @@ from covey.app import topic_links
 from covey.cards import project_proposal as cards
 from covey.core import project_proposals as proposals
 from covey.core import projects, topic_gist
-from covey.core.butler import is_butler_topic
+from covey.core.butler import is_butler_topic, seat_of
 from covey.core.checkpoint import read_checkpoint
 from covey.core.jobs import jobs_dir, topic_job_records
 from covey.core.state import epoch_seconds
@@ -107,7 +107,8 @@ def recent_topics(state, chat, now, *, scope="", records=()) -> list:
     latest = {}
     for _, record in directory_store(jobs_dir(state)).query(chat_id=chat):
         topic = record.get("topic_id")
-        if not isinstance(topic, str) or not projects.TOPIC_RE.fullmatch(topic) or is_butler_topic(topic, chat):
+        if (not isinstance(topic, str) or not projects.TOPIC_RE.fullmatch(topic) or is_butler_topic(topic, chat)
+                or seat_of(topic) is not None):  # A 讨论组 seat is its discussion's, never sorted into a project.
             continue
         stamp = epoch_seconds(record.get("updated_at")) or 0
         latest[topic] = max(latest.get(topic, 0), stamp)

@@ -168,7 +168,10 @@ class ButlerTools:
         """None for a call the Bridge runs, else its answer."""
         chat = self.env.chat()
         record = read_job_record(job_path(self.env.state_dir, request.job_key)) if request.job_key else None
-        if (not chat or not record or not butler.is_butler_topic(record.get("topic_id"), chat)
+        topic = record.get("topic_id") if record else ""
+        # A 讨论组 seat runs as its member: the butler's tools for the butler's, its project's for a lead's (core/butler.py SEAT).
+        seat = butler.seat_of(topic) if record else None
+        if (not chat or not record or not (butler.is_butler_topic(topic, chat) or seat is not None and seat.chat_id == chat)
                 or record.get("status") not in RUNNING):
             return reply(False, REFUSED)
         if request.tool not in self.handlers:

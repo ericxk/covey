@@ -46,7 +46,7 @@ from covey.core.jobs import BridgeReplyJob as ReplyJob
 from covey.core.jobs import upsert_job_record
 from covey.core import memory
 from covey.core import principles as owner_principles
-from covey.core.butler import is_butler_topic, is_lead, traits
+from covey.core.butler import SEAT, is_butler_topic, is_lead, seat_of, traits
 from covey.core.metrics import mark
 from covey.core.proxy import brief_history, owner_turn_note
 from covey.core.result import ERROR_CODES, ExecutionOutcome
@@ -251,17 +251,25 @@ class Runs:
 
     @staticmethod
     def lead_turn(ctx: BridgeContext, job: ReplyJob | None) -> bool:
-        """Whether ``job``'s turn is a project's lead's (its turn held to LEAD, or its topic the lead topic): it keeps no
-        checkpoint (WAVE12 C4), it asks with project_ask and tells with project_note."""
+        """Whether ``job``'s turn is a project's lead's (its turn held to LEAD, its topic the lead topic, or a lead's seat
+        in a 讨论组): it keeps no checkpoint (WAVE12 C4), it asks with project_ask and tells with project_note."""
         if ctx.options.get(TOOL_LIMIT) == LEAD:
             return True
-        return job is not None and is_lead(job.topic_id or ctx.topic_id, job.chat_id)
+        if job is None:
+            return False
+        topic = job.topic_id or ctx.topic_id
+        seat = seat_of(topic)
+        return is_lead(topic, job.chat_id) or seat is not None and bool(seat.lead)
 
     @staticmethod
     def slim(ctx: BridgeContext, job: ReplyJob | None) -> bool:
-        """Whether ``job``'s turn is the butler's or a lead's (Traits.own_turn): it answers and dispatches, so its
-        checkpoint contract has no steps, delivery or images (``checkpoint_rules``). No job: a topic's."""
-        return job is not None and traits(job.topic_id or ctx.topic_id, job.chat_id).own_turn
+        """Whether ``job``'s turn is the butler's or a lead's (Traits.own_turn, or a 讨论组 seat, which speaks as one of
+        them): it answers and dispatches, so its checkpoint contract has no steps, delivery or images
+        (``checkpoint_rules``). No job: a topic's."""
+        if job is None:
+            return False
+        row = traits(job.topic_id or ctx.topic_id, job.chat_id)
+        return row.own_turn or row is SEAT
 
     def checkpoint_rules(self, ctx: BridgeContext, job: ReplyJob | None, *, resumed: bool = False) -> str:
         """The checkpoint contract of ``job``'s turn (core/checkpoint.py checkpoint_rules, 5.9 row 7): the part every turn

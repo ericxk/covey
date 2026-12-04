@@ -53,7 +53,7 @@ from covey.app.project.tidy_web import WebSide
 from covey.app.project.tidy_words import TopicWords
 from covey.core import project_proposals as proposals
 from covey.core import projects, topic_gist
-from covey.core.butler import is_butler_topic
+from covey.core.butler import is_butler_topic, seat_of
 from covey.core.checkpoint import checkpoint_gist, read_checkpoint
 from covey.core.jobs import job_key, select_job_records
 from covey.core.loops import every
@@ -130,7 +130,7 @@ class ProjectTidy:
                 continue
             keys.append(key)
             topic = str(record.get("topic_id") or "")
-            if not projects.TOPIC_RE.fullmatch(topic) or is_butler_topic(topic, chat):
+            if not projects.TOPIC_RE.fullmatch(topic) or is_butler_topic(topic, chat) or seat_of(topic) is not None:
                 continue
             try:
                 self.saw(state, topic, record, now)

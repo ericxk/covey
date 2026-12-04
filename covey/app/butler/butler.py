@@ -408,6 +408,8 @@ def butler_turn(ctx, job, prompt, session_id, compaction, log, harness=None):
     needed): no compaction, no idle compaction to stop, the snapshot whole and not saved (the butler's own record
     of what it read stays), and a new session starts as a fork of the butler's (``track_start``)."""
     traits = contract.traits_of(job)
+    if traits is contract.SEAT:  # A 讨论组 seat (app/project/project_lead.py seat_turn): its member's tools, its own session.
+        return project_lead.seat_turn(ctx, job, prompt, log, RELEASE)
     if not traits.own_turn:
         return ctx, prompt
     if traits is contract.LEAD:  # A project's lead (app/project/project_lead.py): its own rules, state pack and tools.

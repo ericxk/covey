@@ -21,7 +21,7 @@ from pathlib import Path
 
 from covey.core.roster import BUTLER_ORDER
 from covey.core import env as cenv
-from covey.core import butler_tracks, collab, metrics, projects, topic_first, triage
+from covey.core import butler_tracks, collab, discussions, metrics, projects, topic_first, triage
 
 ENV = "COVEY_BUTLER"
 MCP_SERVER = "bridge"  # The MCP server's name in the butler's session: its tools are mcp__bridge__<tool> in Claude Code.
@@ -90,6 +90,24 @@ def is_lead(topic_id, chat_id) -> bool:
     return bool(topic_id) and _state is not None and projects.is_lead_topic(_state, topic_id, str(chat_id or "") or None)
 
 
+def seat_of(topic_id):
+    """The 讨论组 seat ``topic_id`` is (core/discussions.py Seat, read from the state directory ``configure_state`` set),
+    None for any other topic and in a process with no state directory."""
+    return discussions.seat_of(_state, topic_id) if topic_id and _state is not None else None
+
+
+def lead_project(topic_id, chat_id) -> str:
+    """The project whose lead speaks in ``topic_id``: its lead topic's (``is_lead``), or a lead's seat in a 讨论组 whose
+    chat is ``chat_id`` (a seat speaks as its lead, with its project's tools); '' for any other topic or COVEY_PROJECTS off."""
+    if not topic_id or _state is None or not projects.enabled():
+        return ""
+    if is_lead(topic_id, chat_id):
+        found = projects.topic_project(_state, topic_id)
+        return found.id if found is not None else ""
+    seat = seat_of(topic_id)
+    return seat.lead if seat is not None and (not chat_id or seat.chat_id == str(chat_id)) else ""
+
+
 def is_butler_root(topic_id, chat_id) -> bool:
     """Whether ``topic_id`` is slot 0, the butler's own topic (butler_topic_id), the switch of the tracks aside:
     the one whose session the tracks fork, whose snapshot and settings are the butler's."""
@@ -156,6 +174,12 @@ LEAD_OFF = dataclasses.replace(LEAD, name="lead_off", own_turn=False, answers_in
 # board, no relay, no card names it (its turn has no task card either: core/turn_source.py own_delivery).
 CHANNEL = dataclasses.replace(TOPIC, name="channel", switch_config=False, rewind=False, card_target=False, numbered=False,
                               listed=False, relays=False, has_thread=False)
+# A 讨论组's seat (core/discussions.py seat_of): a member's own session in one discussion, shown in that discussion only:
+# no T number, not on the board, the lists, the summaries or 整理专项, no relay, no thread. Its turn's task card stays a
+# topic's (its buttons work); a lead's seat is held to reading with its project's tools, the butler's has the butler's
+# (app/project/project_lead.py seat_turn).
+SEAT = dataclasses.replace(TOPIC, name="seat", switch_config=False, rewind=False, numbered=False, listed=False,
+                           relays=False, has_thread=False)
 
 
 _state = None  # The process's state directory (``configure_state``): whose records ``is_lead`` reads; None: none.
@@ -178,11 +202,14 @@ def run_seconds(job):
 def traits(topic_id, chat_id) -> Traits:
     """The row of ``topic_id`` in ``chat_id``: BUTLER, BUTLER_OFF with the butler off (``enabled``: COVEY_BUTLER=0),
     TOPIC for every other (an old front-desk topic too: retired, core/topics.py retired_topic; a
-    project's thread too). A project's lead topic is LEAD, LEAD_OFF with the butler off; a 咨询通道 is CHANNEL."""
+    project's thread too). A project's lead topic is LEAD, LEAD_OFF with the butler off; a 咨询通道 is CHANNEL, a 讨论组's
+    seat SEAT."""
     if not topic_id:
         return TOPIC
     if collab.is_channel(topic_id):
         return CHANNEL
+    if seat_of(topic_id) is not None:
+        return SEAT
     if is_lead(topic_id, chat_id):
         return LEAD if enabled() else LEAD_OFF
     if not is_butler_topic(topic_id, chat_id):

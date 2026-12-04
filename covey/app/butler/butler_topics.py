@@ -75,11 +75,8 @@ def lead_of(env, request):
     if not projects.enabled():
         return None
     job = find_job_record(Path(env.state_dir), request.job_key) or {}
-    topic = str(job.get("topic_id") or "")
-    if not topic or not butler.is_lead(topic, job.get("chat_id")):
-        return None
-    found = projects.topic_project(Path(env.state_dir), topic)
-    return (found.id, projects.read_record(Path(env.state_dir), found.id).get("name") or "") if found else None
+    pid = butler.lead_project(str(job.get("topic_id") or ""), job.get("chat_id"))  # A lead's seat in a 讨论组 too.
+    return (pid, projects.read_record(Path(env.state_dir), pid).get("name") or "") if pid else None
 
 
 def source_of(env, request, owner) -> dict | None:
