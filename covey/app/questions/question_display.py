@@ -24,9 +24,9 @@ from covey.app.card_lanes import clicked_message
 from covey.core.card_sequence import file_card, reserve
 from covey.core.locks import resource_lock
 from covey.cards.pages import fits
-from covey.cards.question_cards import (BY_LINE, OTHERS, SET_ASIDE, answer_notice_card, mirror_fit, output_pages, question_card,
-                                        question_element, triage_element)
-from covey.core import butler, by_line, memory_words, placement, triage
+from covey.cards.question_cards import (BY_LINE, OTHERS, SET_ASIDE, WEB_URL, answer_notice_card, mirror_fit, output_pages,
+                                        question_card, question_element, triage_element)
+from covey.core import butler, by_line, memory_words, placement, triage, web_sync
 from covey.core.turn_source import PARTY_OWNER
 from covey.core.jobs import find_job_record
 from covey.core.state import read_object, write_private_text
@@ -42,8 +42,15 @@ def owner_view(ctx, record):
     codes in its words are their entries' titles; the ids and the options' labels, which an answer is matched by, as they
     are. The record itself is never changed."""
     view = memory_words.question_view(record, ctx.state_dir)
+    extra = {}
     line = settled_by(ctx.state_dir, record)
-    return {**view, BY_LINE: line} if line else view
+    if line:
+        extra[BY_LINE] = line
+    if not butler.is_butler_topic(record.get("topic_id"), record.get("chat_id")):
+        url = web_sync.page_url()
+        if url:
+            extra[WEB_URL] = url
+    return {**view, **extra} if extra else view
 
 
 def settled_by(state_dir, record) -> str:
@@ -498,7 +505,8 @@ class QuestionDisplay:
         (``mirror``); None for any other question (a 直答话题's asks in its thread)."""
         key = str(record.get("job_key") or "")
         job = find_job_record(ctx.state_dir, key) if key else None
-        if not job or not placement.aside(ctx.state_dir, job) or str(job.get("card_message_id") or "").startswith("om_"):
+        if (not job or not placement.aside(ctx.state_dir, job)
+                or (not placement.cardless(ctx.state_dir, job) and str(job.get("card_message_id") or "").startswith("om_"))):
             return None
         from covey.app.turns.answer_cards import asked
         try:

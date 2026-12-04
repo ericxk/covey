@@ -21,7 +21,7 @@ from covey.app.turns import answer_cards
 from covey.app.butler.relay_targets import ask_for, turn_card
 from covey.cards.answer_card import ARTIFACTS_ID, tail as answer_tail, tail_card
 from covey.cards.elements import grey, replace_element
-from covey.cards.pages import MAX_PAGES, Paged, fits
+from covey.cards.pages import MAX_PAGES, Page, Paged, fits
 from covey.cards.relay_card import (DONE as DONE_OUTCOME, HINT_ID, STOPPED as STOPPED_OUTCOME, WAITING as WAITING_OUTCOME,
                                     merged_card, relay_card, relay_pages, reply_hint, summary)
 from covey.cards.review import FOLD_ID, answer_lead
@@ -332,6 +332,7 @@ def _send(state_dir, taken, key, target, outcome, send, made, profile, log):
         answer_cards.register(state_dir, key, "relay", sent[-1], built, facts.get("files_status"))
     keys = [record["job_key"] for _, record in taken]
     for _, record in taken:
+        record.pop("solo", None)
         record.update(state="sent" if ok else FAILED if how == NOT_SENT else "uncertain",
                       message_id=sent[0] if sent else "", error=error, sent_at=time.time())
         if record["state"] == FAILED:
@@ -440,6 +441,41 @@ def with_files(made, files_now):
     return redrawn, text, links, {**facts, "files": panel, "files_status": status}
 
 
+SOLO_FACTS = ("ask", "inputs", "outputs", "files", "files_status", "change", "delivery", "notes", "buttons", "text")
+
+
+def _pack_solo(made) -> dict:
+    """JSON-serializable snapshot of a single relay's ``_made`` result, stored inside a PENDING record until sent."""
+    built, text, links, facts = made
+    packed_facts = {k: facts[k] for k in SOLO_FACTS if k in facts and facts[k] is not None}
+    if isinstance(built, Paged):
+        return {"paged": True,
+                "pages": [{"card": page.card, "text": page.text} for page in built.pages],
+                "alone": bool(built.alone), "after": list(built.after),
+                "text": text, "links": links, "facts": packed_facts}
+    return {"paged": False, "card": built, "text": text, "links": links, "facts": packed_facts}
+
+
+def _unpack_solo(data):
+    """Restore ``_made``'s tuple from a PENDING record's ``solo`` field; None when absent or malformed."""
+    if not isinstance(data, dict):
+        return None
+    text = str(data.get("text") or "")
+    links = data.get("links") if isinstance(data.get("links"), dict) else {}
+    facts = data.get("facts") if isinstance(data.get("facts"), dict) else {}
+    if data.get("paged"):
+        raw_pages = data.get("pages")
+        if not isinstance(raw_pages, list) or not raw_pages:
+            return None
+        pages = tuple(Page(p["card"], str(p.get("text") or ""))
+                      for p in raw_pages if isinstance(p, dict) and isinstance(p.get("card"), dict))
+        if not pages:
+            return None
+        return Paged(pages, bool(data.get("alone")), tuple(data.get("after") or ())), text, links, facts
+    card = data.get("card")
+    return (card, text, links, facts) if isinstance(card, dict) else None
+
+
 def send_merged(state_dir, job, path, key, target, send, profile=None, log=None, *, seconds, title="", refresh=None,
                 files_now=None, **facts):
     """A 做完了 relay (DONE) that may go out with others of its chat (docs/butler.md 结论回到顶层): ``send_once``'s, sent at
@@ -473,7 +509,8 @@ def send_merged(state_dir, job, path, key, target, send, profile=None, log=None,
                                                "lead": answer_lead(facts.get("text") or "", HEADLINE_CHARS),
                                                "topic_id": target.get("topic_id") or job_field(job, "topic_id"),
                                                "card": made[2].get(str(target.get("topic_id") or job_field(job, "topic_id")), ""),
-                                               **({"files": files} if files else {})})
+                                               **({"files": files} if files else {})},
+                          solo=_pack_solo(made))
             waiting[chat] = [*queued, key]
             write_json(Path(state_dir) / WAITING, waiting, ensure_ascii=False, indent=1)
         write_json(path, record, ensure_ascii=False, indent=1)
@@ -500,16 +537,35 @@ def send_merged(state_dir, job, path, key, target, send, profile=None, log=None,
 
 
 def merged_fit(state_dir, chat, rows, links, profile=None):
-    """(card, text) of the 做完了 relays ``rows`` as one card (cards/relay_card.py merged_card), its T numbers links
-    (``linked``; ``links``, each topic's card): as many rows as one card holds (cards/pages.py fits), the rest on one grey
-    line under them. Many at once passed a card's bytes from about 19 rows and CardKit's 200 nodes from 29 (T889)."""
-    shown = len(rows)
-    while True:
-        built, text = merged_card(rows[:shown], more=rows[shown:])
-        built, text = linked(state_dir, chat, built, text, profile, cards=links)
-        if shown <= 1 or fits(built):
-            return built, text
-        shown -= 1
+    """(card or Paged, text) of the 做完了 relays ``rows`` (cards/relay_card.py merged_card), its T numbers links
+    (``linked``; ``links``, each topic's card): one card when all fit, else paged across at most MAX_PAGES cards so each
+    topic keeps its clickable row; only rows past MAX_PAGES go on the last card's one-line summary (MERGED_MORE)."""
+    built, text = merged_card(rows)
+    built, text = linked(state_dir, chat, built, text, profile, cards=links)
+    if len(rows) <= 1 or fits(built):
+        return built, text
+    chunks, rest, total = [], list(rows), len(rows)
+    while rest and len(chunks) < MAX_PAGES:
+        last_allowed = len(chunks) == MAX_PAGES - 1
+        shown = len(rest)
+        while True:
+            more = rest[shown:] if last_allowed else ()
+            probe, _ = merged_card(rest[:shown], more=more, page=f"{MAX_PAGES}/{MAX_PAGES}", total=total)
+            probe, _ = linked(state_dir, chat, probe, "", profile, cards=links)
+            if shown <= 1 or fits(probe):
+                break
+            shown -= 1
+        chunks.append((rest[:shown], more))
+        rest = [] if last_allowed else rest[shown:]
+    if len(chunks) == 1:
+        one_card, one_text = merged_card(chunks[0][0], more=chunks[0][1])
+        return linked(state_dir, chat, one_card, one_text, profile, cards=links)
+    pages = []
+    for index, (part, more) in enumerate(chunks, 1):
+        page_card, page_text = merged_card(part, more=more, page=f"{index}/{len(chunks)}", total=total)
+        page_card, page_text = linked(state_dir, chat, page_card, page_text, profile, cards=links)
+        pages.append(Page(page_card, page_text))
+    return Paged(tuple(pages)), text
 
 
 def take(state_dir, chat, path, key, target, send, made, profile=None, log=None):
@@ -563,15 +619,20 @@ def take_left(state_dir, key, send, profile=None, log=None):
     target, chat = own.get("target"), own.get("chat_id")
     if not isinstance(target, dict) or not target.get("chat_id") or chat != target.get("chat_id"):
         return PENDING  # From a release that kept no target: it goes with the chat's next merged relay.
-    item = own.get("item") if isinstance(own.get("item"), dict) else {"label": target.get("label") or ""}
-    links = {item["topic_id"]: item.get("card") or ""} if item.get("topic_id") else {}
-    from covey.app.topic_links import links_for
+    solo = _unpack_solo(own.get("solo"))
+    if solo is not None:
+        made = solo
+    else:
+        item = own.get("item") if isinstance(own.get("item"), dict) else {"label": target.get("label") or ""}
+        links = {item["topic_id"]: item.get("card") or ""} if item.get("topic_id") else {}
+        from covey.app.topic_links import links_for
 
-    urls = links_for(state_dir, links, cards=links, profile=profile) if links else {}
-    built, text = merged_fit(state_dir, chat, [{**item, "url": urls.get(item.get("topic_id") or "", "")}], links, profile)
+        urls = links_for(state_dir, links, cards=links, profile=profile) if links else {}
+        built, text = merged_fit(state_dir, chat, [{**item, "url": urls.get(item.get("topic_id") or "", "")}], links, profile)
+        made = (built, text, links, {})
     if log is not None:
         log(f"main relay pending taken job={str(key)[-10:]}: its task runner has exited")
-    return take(state_dir, chat, path, key, target, send, (built, text, links, {}), profile, log)
+    return take(state_dir, chat, path, key, target, send, made, profile, log)
 
 
 def flush_stale(state_dir, send, profile=None, log=None, *, now=None):

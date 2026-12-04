@@ -38,6 +38,7 @@ from covey.app.card_actions import ACTIONS, StaleCard, action_label, action_valu
 from covey.cards.question_cards import SKIP_ALL_KIND
 from covey.app.card_lanes import reporting
 from covey.cards.launch_config import SUBMIT_PREFIX
+from covey.cards.relay_card import STOPPED as RELAY_STOPPED
 from covey.app.clicks.cards import Cards
 from covey.app.butler.compaction import Compaction
 from covey.core.turn_words import interrupted_notice
@@ -64,10 +65,10 @@ from covey.app.panels import group_context
 from covey.app.project import project_context, project_loop
 from covey.app.nodes import devices as device_turns
 from covey.app.steer import source_watch
-from covey.core import device_reap, inbound_ledger, storage_watch, turn_words
+from covey.core import device_reap, inbound_ledger, placement, storage_watch, turn_words
 from covey.core.run_dir import run_dir
 from covey.core.jobs import BridgeReplyJob as ReplyJob
-from covey.core.jobs import context_for_job, record_bridge_job_state, recover_stale_jobs
+from covey.core.jobs import context_for_job, find_job_record, job_key, record_bridge_job_state, recover_stale_jobs
 from covey.core import timing
 from covey.core.metrics import mark
 from covey.core.model_settings import ModelSettings
@@ -213,8 +214,15 @@ class BridgeApp:
             self.runtime.log(f"job #{job.job_id} failed unexpectedly: {type(exc).__name__}")
             message = f"任务 #{job.job_id} 出错了，结果没有发出来。到它的任务卡上点“检查并继续”接着做，或点“看原因”。"
             self.record_job_state(target, job, "failed", message)
-            self.messenger.reply(target, job.chat_id, message,
-                                 self.key("unexpected",job.message_id), voice=self.voice)
+            reply_ctx = (dataclasses.replace(target, reply_to_message_id="")
+                         if placement.aside(target.state_dir, job)
+                         and (placement.cardless(target.state_dir, job)
+                              or not str(getattr(job, "card_message_id", "") or "").startswith("om_"))
+                         else target)
+            self.messenger.reply(reply_ctx, job.chat_id, message,
+                                 self.key("unexpected", job.message_id), voice=self.voice)
+            self.controls.settle_relay(target, find_job_record(target.state_dir, job_key(job.message_id, job.job_id)) or {},
+                                       RELAY_STOPPED, message)
         finally:
             # The process panel's updater too: only a successful final card write closes it, and
             # a task runner waits for every leftover updater thread before it exits.

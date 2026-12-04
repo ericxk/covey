@@ -377,9 +377,10 @@ class CardTest(unittest.TestCase):
 
 
     def test_too_many_for_one_card_the_last_go_on_one_line(self):
-        """T889: 30 topics ending in one window took the card past Feishu's 30 KB and CardKit's 200 nodes."""
+        """30 topics split across paged merged cards so every topic keeps a clickable row; overflow past MAX_PAGES falls
+        back to MERGED_MORE on the last page."""
         from covey.cards.elements import element_count
-        from covey.cards.pages import PAGE_NODES, fits
+        from covey.cards.pages import MAX_PAGES, PAGE_NODES, Paged, fits
         from covey.cards.relay_card import MERGED_MORE
         rows = [{"label": f"T{n}", "title": f"第 {n} 个话题", "lead": "做完了，结论在话题里" * 3, "files": 2,
                  "url": f"https://applink.feishu.cn/client/thread/open?open_chat_id=oc_{n:040d}&open_thread_id=omt_{n:040d}"}
@@ -388,14 +389,37 @@ class CardTest(unittest.TestCase):
         self.assertFalse(fits(whole))
         with mock.patch.object(relay_send, "linked", side_effect=lambda state, chat, built, text, profile, cards=None: (built, text)):
             built, text = relay_send.merged_fit("/absolute/state", "oc_x", rows, {}, None)
-        self.assertTrue(fits(built))
-        self.assertLessEqual(element_count(built), PAGE_NODES)
-        shown = json.dumps(built, ensure_ascii=False)
-        self.assertIn("30 个话题做完了", shown)
-        left = [row["label"] for row in rows if f"**{row['label']}**" not in shown]
-        self.assertTrue(left)
-        self.assertIn(MERGED_MORE.format(n=len(left), labels="、".join(left)), shown)
+        self.assertIsInstance(built, Paged)
+        self.assertGreater(len(built.pages), 1)
+        self.assertLessEqual(len(built.pages), MAX_PAGES)
+        all_shown = ""
+        for idx, page in enumerate(built.pages, 1):
+            self.assertTrue(fits(page.card))
+            self.assertLessEqual(element_count(page.card), PAGE_NODES)
+            page_json = json.dumps(page.card, ensure_ascii=False)
+            self.assertIn("30 个话题做完了", page_json)
+            self.assertIn(f"{idx}/{len(built.pages)}", page_json)
+            all_shown += page_json
+        for row in rows:
+            self.assertIn(f"**{row['label']}**", all_shown)
         self.assertEqual(text.count("\n- T"), 30)  # The Markdown, sent when the card is refused, lists them all.
+
+        # Past MAX_PAGES cards, the excess rows go on the last card's MERGED_MORE line.
+        huge = [{"label": f"T{n}", "title": f"第 {n} 个话题", "lead": "做完了，结论在话题里" * 3, "files": 2,
+                 "url": f"https://applink.feishu.cn/client/thread/open?open_chat_id=oc_{n:040d}&open_thread_id=omt_{n:040d}"}
+                for n in range(100, 230)]
+        with mock.patch.object(relay_send, "linked", side_effect=lambda state, chat, built, text, profile, cards=None: (built, text)):
+            paged_huge, _ = relay_send.merged_fit("/absolute/state", "oc_x", huge, {}, None)
+        self.assertIsInstance(paged_huge, Paged)
+        self.assertEqual(len(paged_huge.pages), MAX_PAGES)
+        for page in paged_huge.pages:
+            self.assertTrue(fits(page.card))
+            self.assertLessEqual(element_count(page.card), PAGE_NODES)
+        last_json = json.dumps(paged_huge.pages[-1].card, ensure_ascii=False)
+        shown_all = "".join(json.dumps(p.card, ensure_ascii=False) for p in paged_huge.pages)
+        left = [row["label"] for row in huge if f"**{row['label']}**" not in shown_all]
+        self.assertTrue(left)
+        self.assertIn(MERGED_MORE.format(n=len(left), labels="、".join(left)), last_json)
 
 
     def test_a_card_over_its_nodes_does_not_fit_however_small(self):

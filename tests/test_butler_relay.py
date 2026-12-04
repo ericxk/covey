@@ -107,9 +107,33 @@ class TargetTest(Case):
         upsert_job_record(self.state, job_key("main-t1", 9), auto_retry_state="cancelled")
         self.assertIsNone(relay_target(self.state, self.job(message_id="om_retry", job_id=12)))
 
-    def test_without_the_owners_message_there_is_nowhere_to_quote(self):
+    def test_without_the_owners_message_it_still_relays_at_top_level(self):
+        # Top-level relays and question copies send with reply_to="", so a missing quote never drops delivery.
         self.opened("t1", plan={"start": True}, job_key="gone")
-        self.assertIsNone(relay_target(self.state, self.job()))
+        target = relay_target(self.state, self.job())
+        self.assertIsNotNone(target)
+        self.assertEqual((CHAT, "", "start", "t1"), (target["chat_id"], target["reply_to"], target["kind"], target["token"]))
+        # A quiet butler turn from the web room has no card_message_id and no Feishu owner message: initial turn and
+        # follow-up turns both still resolve to a top-level target.
+        web_key = job_key("web-butler-1", 50)
+        upsert_job_record(self.state, web_key, job_id=50, message_id="web-butler-1", chat_id=CHAT, topic_id=BUTLER,
+                          card_message_id="", answer_message_id="om_butler_ans", status="done")
+        self.opened("w1", at=5.0, plan={"start": True}, topic_id=TOPIC, job_key=web_key,
+                    answer={"ok": True, "data": {"topic_id": TOPIC}})
+        first = relay_target(self.state, self.job(message_id="main-w1", job_id=51))
+        self.assertEqual((CHAT, "", "start", "w1"), (first["chat_id"], first["reply_to"], first["kind"], first["token"]))
+        follow = relay_targets.area_target(self.state, TOPIC, CHAT)
+        self.assertEqual((CHAT, "", "follow", "w1"), (follow["chat_id"], follow["reply_to"], follow["kind"], follow["token"]))
+
+    def test_moved_out_topic_without_ledger_or_quote_still_relays(self):
+        # A topic moved out of a project keeps origin.kind="main" pointing at a wake-up lead job with no quote; once the
+        # 7-day opened ledger is gone, area_target still resolves it so follow-ups and question copies reach top level.
+        moved = "ef" * 16
+        self.topic(moved, topic_id=moved, topic_number=415, chat_id=CHAT,
+                   origin={"kind": "main", "request": "req-moved", "job_key": "lead-a1b2c3d4e5f6-3"})
+        target = relay_targets.area_target(self.state, moved, CHAT)
+        self.assertIsNotNone(target)
+        self.assertEqual((CHAT, "", "follow", "T415"), (target["chat_id"], target["reply_to"], target["kind"], target["label"]))
 
     def test_a_topic_the_owner_opened_on_the_web_page_relays_every_turn_quoting_its_topic_card(self):
         """T762 (the owner, 2026-11-25: T753回复的内容没发到私聊区): a topic opened on the web page has its topic card
@@ -883,6 +907,12 @@ class AwaitedWithoutFeishuMessageTest(AwaitedCase):
         self.assertIsNone(relay_targets.awaited_target(self.state, self.job()))
         stopped = relay_targets.awaited_target(self.state, self.job(), outcome="stopped")
         self.assertEqual("om_project_card", stopped["reply_to"])
+        # Even before the project card is sent, an abnormal stop on a wake-up member turn still surfaces to top level.
+        projects.update_card(self.state, self.PID, card_id="", message_id="")
+        self.assertIsNone(relay_targets.awaited_target(self.state, self.job()))
+        stopped_no_card = relay_targets.awaited_target(self.state, self.job(), outcome="stopped")
+        self.assertIsNotNone(stopped_no_card)
+        self.assertEqual((CHAT, ""), (stopped_no_card["chat_id"], stopped_no_card["reply_to"]))
 
 
 OWNER_WORDS = "刚发的这个仓库能不能帮上产线？仓库评估的负责人来看吧"
@@ -1153,6 +1183,67 @@ class AskedOutsideTest(AskedOutsideCase):
         # Sent on a Harness that reports no reads: taken.
         self.steered(13, "om_codex", 32, "sent")
         self.assertEqual("om_codex", relay_targets.awaited_target(self.state, running)["reply_to"])
+
+    def test_member_owner_answer_and_web_followup_relay_while_lead_answer_does_not(self):
+        from covey.core import triage, turn_source
+
+        # Stamped owner answer (card / web / butler carrying owner message) relays to top level.
+        owner_ans = turn_source.stamp(turn_source.ANSWER, origin={"question": "q1"})
+        upsert_job_record(self.state, job_key("answer-q1", 40), job_id=40, message_id="answer-q1", chat_id=CHAT,
+                          topic_id=TOPIC, status="done", turn_source=owner_ans, user_text="选方案 A")
+        target = relay_targets.awaited_target(self.state, self.job("answer-q1", 40))
+        self.assertEqual((CHAT, "", "follow"), (target["chat_id"], target["reply_to"], target["kind"]))
+
+        # Stamped lead answer_for (level=agent) does not relay.
+        lead_ans = turn_source.stamp(turn_source.ANSWER_FOR, origin={"question": "q2"})
+        upsert_job_record(self.state, job_key("answer-q2", 41), job_id=41, message_id="answer-q2", chat_id=CHAT,
+                          topic_id=TOPIC, status="done", turn_source=lead_ans)
+        self.assertIsNone(relay_targets.awaited_target(self.state, self.job("answer-q2", 41)))
+
+        # Legacy unstamped answer: owner and butler main- answer relay; lead- / triage.ANSWERED do not.
+        write_json(self.state / "questions" / "qleg.json", {"token": "qleg", "status": "answered", "answer_event": "main-r1"})
+        upsert_job_record(self.state, job_key("answer-qleg", 42), job_id=42, message_id="answer-qleg", chat_id=CHAT,
+                          topic_id=TOPIC, status="done")
+        self.assertIsNotNone(relay_targets.awaited_target(self.state, self.job("answer-qleg", 42)))
+        write_json(self.state / "questions" / "qlead.json",
+                   {"token": "qlead", "status": "answered", "triage": {"state": triage.ANSWERED, "by": "lead"}})
+        upsert_job_record(self.state, job_key("answer-qlead", 43), job_id=43, message_id="answer-qlead", chat_id=CHAT,
+                          topic_id=TOPIC, status="done")
+        self.assertIsNone(relay_targets.awaited_target(self.state, self.job("answer-qlead", 43)))
+
+        # Web follow-up directly on a member topic relays, and an auto-retry restores the original record for ask_for.
+        upsert_job_record(self.state, job_key("web-op77", 44), job_id=44, message_id="web-op77", chat_id=CHAT,
+                          topic_id=TOPIC, status="done", user_text="网页追问一下进度", auto_retry_state="queued")
+        self.assertIsNotNone(relay_targets.awaited_target(self.state, self.job("web-op77", 44)))
+        upsert_job_record(self.state, job_key("auto-retry-44-1", 45), job_id=45, message_id="auto-retry-44-1",
+                          chat_id=CHAT, topic_id=TOPIC, status="done", retry_of=job_key("web-op77", 44))
+        retry_job = self.job("auto-retry-44-1", 45)
+        retry_target = relay_targets.awaited_target(self.state, retry_job)
+        self.assertIsNotNone(retry_target)
+        with mock.patch.object(relay_targets.answer_cards, "asked", return_value={"tag": "ask"}) as asked:
+            relay_targets.ask_for(self.state, retry_job, retry_target)
+        self.assertEqual(44, asked.call_args.args[1]["job_id"])
+
+    def test_member_web_supplement_and_revisit_stop(self):
+        from covey.core.deliveries import QUEUED_STEER, delivery_path, save_delivery
+
+        # Web supplement merged into a running member turn sets reply_to="" (never "None").
+        upsert_job_record(self.state, job_key("om_in_thread", 50), job_id=50, message_id="om_in_thread", chat_id=CHAT,
+                          topic_id=TOPIC, status="done")
+        upsert_job_record(self.state, job_key("web-steer1", 51), job_id=51, message_id="web-steer1", chat_id=CHAT,
+                          topic_id=TOPIC, status="cancelled", merged_into_job_id=50, user_text="网页补充要求")
+        save_delivery(delivery_path(self.state, TOPIC, QUEUED_STEER + "web-steer1"),
+                      {"status": "read", "topic_id": TOPIC, "chat_id": CHAT, "job_id": 50})
+        target = relay_targets.awaited_target(self.state, self.job("om_in_thread", 50))
+        self.assertEqual(("", "steer", job_key("web-steer1", 51)), (target["reply_to"], target["kind"], target["main_key"]))
+
+        # Revisit on a member topic relays only on abnormal stop, never on normal completion.
+        revisit_mid = "revisit-abababababab-1700000000-0"
+        upsert_job_record(self.state, job_key(revisit_mid, 52), job_id=52, message_id=revisit_mid, chat_id=CHAT,
+                          topic_id=TOPIC, status="failed")
+        self.assertIsNone(relay_targets.awaited_target(self.state, self.job(revisit_mid, 52)))
+        stopped = relay_targets.awaited_target(self.state, self.job(revisit_mid, 52), outcome="stopped")
+        self.assertEqual((CHAT, "", "follow"), (stopped["chat_id"], stopped["reply_to"], stopped["kind"]))
 
     def test_a_turn_the_lead_handed_on_still_relays_as_it_did(self):
         self.lead_turn("main-lead1")

@@ -431,6 +431,7 @@ COMPACT_HINTS = {2: f"怎么回答：逐题选择，选项都不合适的写在�
 BRIEF_HEAD = "题目较多（共 {n} 题），卡片暂无法逐题展示选项"
 BRIEF_HOW = f"把每题的回答写在下面的“补充说明”里（如“1 选 A；2 选 B”），再点“{SUBMIT_LABEL}”"
 BRIEF_WEB = "，或到网页工作台逐题作答"
+WEB_URL = "web_url"  # Transient display field set by question_display when the web page URL is configured.
 BRIEF_CHARS, BRIEF_BYTES = 160, 12_000  # Each question's words in the list; the list, the rest counted as 还有 N 题.
 BRIEF_OPTION = 40  # Characters of an option in the list, its letter before it (the answer is written “1 选 A”: BRIEF_HOW).
 OPTION_CHARS = 100  # Characters of an option on its button or in the dropdown; a longer one ends in "…".
@@ -449,8 +450,13 @@ def brief_questions(record):
     questions = record["questions"]
     count = len(questions)
     # The butler's own questions are answered in Feishu only (docs/web.md 答题).
-    web = "" if is_butler_topic(record.get("topic_id"), record.get("chat_id")) else BRIEF_WEB
-    lines = [f"**{BRIEF_HEAD.format(n=count)}**", grey(BRIEF_HOW + web + "。")]
+    allow_web = not is_butler_topic(record.get("topic_id"), record.get("chat_id"))
+    web_url = str(record.get(WEB_URL) or "").strip() if allow_web else ""
+    if web_url:
+        how_line = grey(BRIEF_HOW + "，或到") + f"[网页工作台]({web_url})" + grey("逐题作答。")
+    else:
+        how_line = grey(BRIEF_HOW + (BRIEF_WEB if allow_web else "") + "。")
+    lines = [f"**{BRIEF_HEAD.format(n=count)}**", how_line]
     used = sum(len(line.encode()) for line in lines)
     for i, q in enumerate(questions):
         lead = question_lead(i, count, q) or f"**{i + 1}.**"
@@ -460,7 +466,11 @@ def brief_questions(record):
         if options:
             line += "\n" + grey("选项：" + literal(options))
         if used + len(line.encode()) > BRIEF_BYTES:
-            lines.append(grey(f"还有 {count - i} 题没有列出" + ("，到网页工作台看全部" if web else "")))
+            if web_url:
+                more_line = grey(f"还有 {count - i} 题没有列出，到") + f"[网页工作台]({web_url})" + grey("看全部")
+            else:
+                more_line = grey(f"还有 {count - i} 题没有列出" + ("，到网页工作台看全部" if allow_web else ""))
+            lines.append(more_line)
             break
         lines.append(line)
         used += len(line.encode())

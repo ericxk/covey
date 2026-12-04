@@ -15,7 +15,7 @@ import re
 from covey.cards import ui
 from covey.cards.elements import button_row, callback, card, md, note, panel_header, plain
 from covey.core.owner_send import digest, placeholders
-from covey.core.text import literal
+from covey.core.text import cut, literal
 
 SEND = "bridge_owner_send"
 DROP = "bridge_owner_send_drop"
@@ -60,13 +60,24 @@ BARS = {
 TOP_TAG = "要你确认"
 
 
-def top_card(label, to_label, url=""):
-    """The small card at the chat's top level when a draft waits in its topic (app/proxy/owner_send.py top_line): the topic's
-    T number and 代发草稿 in the title bar, an orange 要你确认 tag, whom it goes to, and the way to the topic."""
-    head = panel_header("chat_outlined", " ".join(part for part in (str(label or "").strip(), "代发草稿") if part),
-                        f"有一条以你的身份发给{to_label or '别人'}的草稿，等你确认", [(TOP_TAG, "orange")], color="orange")
-    link = md(f"[到话题里看 ›]({url})" if url else "在话题里的这张草稿上确认", size="notation")
-    return card([link], f"{label + ' · ' if label else ''}代发草稿等你确认", default_width=True, update_multi=True,
+def top_card(label, to_label, url="", *, state="drafted", reason=""):
+    """The small card at the chat's top level for a draft in its topic (app/proxy/owner_send.py top_line, refresh_top):
+    the topic's T number and 代发草稿 in the title bar, its status tag, whom it goes to, and the way to the topic."""
+    title = " ".join(part for part in (str(label or "").strip(), "代发草稿") if part)
+    who = to_label or "别人"
+    if state == "drafted":
+        head = panel_header("chat_outlined", title, f"有一条以你的身份发给{who}的草稿，等你确认", [(TOP_TAG, "orange")],
+                            color="orange")
+        link = md(f"[到话题里看 ›]({url})" if url else "在话题里的这张草稿上确认", size="notation")
+        return card([link], f"{label + ' · ' if label else ''}代发草稿等你确认", default_width=True, update_multi=True,
+                    padding="6px 12px 12px 12px", header=head, forward=False)
+    sub, tag, color = BARS.get(state, BARS["drafted"])
+    summary_word = {"choose": "等你选收件人", "unresolved": "没找到收件人", "sent": "已发出", "unsent": "没发出",
+                    "uncertain": "没能确认", "declined": "已取消", "superseded": "已替换"}.get(state, tag)
+    why = f"（{literal(cut(str(reason), 60))}）" if reason and state in ("unresolved", "unsent", "uncertain") else ""
+    head = panel_header("chat_outlined", title, f"发给{who}：{sub}{why}", [(tag, color)], color=color)
+    link = md(f"[到话题里看 ›]({url})" if url else "在话题里的这张草稿上查看", size="notation")
+    return card([link], f"{label + ' · ' if label else ''}代发草稿{summary_word}", default_width=True, update_multi=True,
                 padding="6px 12px 12px 12px", header=head, forward=False)
 
 

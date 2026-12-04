@@ -222,10 +222,14 @@ class TaskControls(Redelivery):
             self.runtime.log(f"no recovery card for the 协作 ask job=#{record.get('job_id')}")
             return True
         self.top_stopped(ctx, record)  # A message quoted from outside the topic's thread: its OnIt never stays.
+        cardless = placement.cardless(ctx.state_dir, record)
+        aside = placement.aside(ctx.state_dir, record)
         card = self.asked_card(ctx, record, recovery_card(record, state_dir=ctx.state_dir))
-        if self.cards.replace_record_card(ctx, record, card):
+        # A lead turn whose progress card was revealed inside its thread has no top-level card yet: send one recovery
+        # card at the top level and repoint the record to it so retries repaint it in place instead of leaving a stale copy.
+        if not (cardless and aside and not record.get(TOP_CARD)) and self.cards.replace_record_card(ctx, record, card):
             return True
-        top = not record.get("card_message_id") and placement.aside(ctx.state_dir, record)
+        top = (not record.get("card_message_id") or cardless) and aside
         if top:
             record = {**record, TOP_CARD: True}
             card = self.asked_card(ctx, record, recovery_card(record, state_dir=ctx.state_dir))

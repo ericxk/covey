@@ -420,7 +420,7 @@ PROJECT_TOOLS = (
     {"name": "project_note",
      "description": "在专项卡上记一条进展（最多 600 字）。report 为 true 的要告诉用户：Bridge 按风格把原文发给他（里程碑和完成、"
                     "话题结束、或详细时才发），照 Markdown 显示，按规则里汇报那条写，不写标题和表格；"
-                    "塞满编号、括号或内部叫法的会被退回，照提示改好再记。kind：milestone 里程碑，thread 话题的结果，note 一般进展。要用户定的事用 project_ask。"
+                    "塞满编号、括号或内部叫法的会被退回，改好再记。kind：milestone 里程碑，thread 单话题结果（防重复），note 一般进展。要用户定用 project_ask。"
                     "decision 为 true 时也记进决定日志（之后每一轮都看到最近 10 条）。别每步都记。",
      "input_schema": {"type": "object", "required": ["text"], "properties": {
          "text": {"type": "string", "description": "最多 600 字（" + ZI_RULE + "）：结论一行，下面两三条短列表"},

@@ -156,6 +156,10 @@ class CollectTests(OwnerSendCase):
         self.assertEqual(record["status"], "declined")
         self.assertEqual(record["view"]["state"], "unresolved")
         self.assertIn("没查到", record["reason"])
+        top = self.app.messenger.send_message.call_args
+        self.assertIn("没找到收件人", top.args[2])
+        self.assertIn("没找到收件人", json.dumps(top.kwargs["card"], ensure_ascii=False))
+        self.assertFalse(top.kwargs.get("reply_to_message_id"))
 
     def test_off_without_switch(self):
         self.finished([{"to": "x@example.com", "text": "hi"}])
@@ -465,6 +469,73 @@ class PileUpTests(OwnerSendCase):
         with mock.patch("covey.app.proxy.proxy_commands.user_cli", lark([])):
             self.owner.collect(SimpleNamespace(message_id="om_d", job_id=9, topic_id=TOPIC, chat_id="oc_owner"), self.ctx)
         self.assertEqual(self.waiting(), ["note"])
+
+
+class TopRefreshTests(OwnerSendCase):
+    """The top-level notice card tracks settled draft outcomes in place via patch_card, skips transient sending, and
+    leaves legacy records without top_message_id untouched."""
+
+    def setUp(self):
+        super().setUp()
+        self.app.messenger.patch_card = mock.Mock(return_value=True)
+
+    def patched_cards(self):
+        return [(call.args[1], json.dumps(call.args[2], ensure_ascii=False))
+                for call in self.app.messenger.patch_card.call_args_list]
+
+    def test_top_card_refreshes_on_settled_states_and_skips_sending(self):
+        web_send = mock.Mock(return_value={"ok": True, "submitted": True, "message_id": "om_x"})
+        self.enterContext(mock.patch.object(self.proxy.web, "web_send", web_send))
+        record = self.draft()
+        self.assertEqual(record["top_message_id"], "om_line")
+        self.assertEqual(self.click(record, SEND, box="AK 开好了", text=records.digest("AK 开好了")), "owner_send")
+        patches = self.patched_cards()
+        # Only settled "sent" is patched; transient "sending" is skipped so late writes cannot clobber settled state.
+        self.assertEqual(len(patches), 1)
+        self.assertEqual(patches[0][0], "om_line")
+        self.assertIn("已发出", patches[0][1])
+        self.assertNotIn("发送中", patches[0][1])
+
+    def test_top_card_refreshes_on_drop_unsent_uncertain_and_supersede(self):
+        # Drop -> declined.
+        record = self.draft()
+        self.click(record, DROP)
+        self.app.messenger.patch_card.assert_not_called()
+        self.assertEqual(self.click(record, DROP, confirm=True), "owner_send_drop")
+        self.assertIn("不发了", self.patched_cards()[-1][1])
+
+        # Unsent -> red tag; then uncertain -> no resend tag.
+        web_send = mock.Mock(return_value={"ok": False, "submitted": False, "type": "auth", "error": "登录已失效"})
+        self.enterContext(mock.patch.object(self.proxy.web, "web_send", web_send))
+        self.finished([{"id": "d2", "to": {"email": "zhangsan@example.com"}, "text": "第二条"}], key="om_j2")
+        with mock.patch("covey.app.proxy.proxy_commands.user_cli", lark([ZHANG])):
+            self.owner.collect(SimpleNamespace(message_id="om_j2", job_id=10, topic_id=TOPIC, chat_id="oc_owner"), self.ctx)
+        rec2 = records.read(self.state, records.record_id("om_j2", "d2"))
+        self.assertEqual(rec2["top_message_id"], "om_line")
+        with mock.patch.object(self.proxy.web_login, "login_gone"):
+            self.click(rec2, SEND, box="第二条", text=records.digest("第二条"))
+        self.assertIn("没发出", self.patched_cards()[-1][1])
+
+        web_send.return_value = {"ok": False, "submitted": True, "type": "timeout", "error": "超时"}
+        with mock.patch.object(self.proxy.web, "read_back", return_value={}):
+            self.click(records.read(self.state, rec2["id"]), SEND, box="第二条", text=records.digest("第二条"))
+        self.assertIn("没能确认", self.patched_cards()[-1][1])
+
+        # Supersede and legacy record without top_message_id.
+        self.finished([{"id": "d3", "to": {"email": "zhangsan@example.com"}, "text": "旧版"}], key="om_j3")
+        with mock.patch("covey.app.proxy.proxy_commands.user_cli", lark([ZHANG])):
+            self.owner.collect(SimpleNamespace(message_id="om_j3", job_id=11, topic_id=TOPIC, chat_id="oc_owner"), self.ctx)
+        rec3 = records.read(self.state, records.record_id("om_j3", "d3"))
+        self.finished([{"id": "d3", "to": {"email": "zhangsan@example.com"}, "text": "新版"}], key="om_j4")
+        with mock.patch("covey.app.proxy.proxy_commands.user_cli", lark([ZHANG])):
+            self.owner.collect(SimpleNamespace(message_id="om_j4", job_id=12, topic_id=TOPIC, chat_id="oc_owner"), self.ctx)
+        self.assertIn("已替换", self.patched_cards()[-1][1])
+        self.assertEqual(records.read(self.state, rec3["id"])["status"], "superseded")
+
+        # Legacy record without top_message_id skips patch_card cleanly.
+        before = self.app.messenger.patch_card.call_count
+        self.owner.refresh_top(self.ctx, {"id": "0" * 32, "topic_id": TOPIC}, "declined")
+        self.assertEqual(self.app.messenger.patch_card.call_count, before)
 
 
 if __name__ == "__main__":

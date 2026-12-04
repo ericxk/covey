@@ -72,6 +72,7 @@ ASK_GONE = "⚠️ 先问一句没有问：写这条草稿的话题找不到了�
 WITHDRAWN = "话题撤回了这条草稿"
 WITHDRAWN_NOTICE = "话题撤回了这条草稿，不发了。"
 REPEATS = ("drafted", "unsent", "sending", "sent", "uncertain")  # An older draft of the same id and text: no second card.
+TOP_SETTLED = frozenset({"sent", "unsent", "uncertain", "declined", "superseded"})  # Settled states repainted on the top card.
 
 
 def enabled() -> bool:
@@ -273,6 +274,8 @@ class OwnerSend:
                                               **({"hide": True} if (moved.get("view") or {}).get("hide") else {})})
             self.proxy.runtime.log(f"owner send withdrawn draft={older['id'][:8]} job=#{job_record.get('job_id')} "
                                    f"{'ok' if moved else 'stale'}")
+            if moved:
+                self.refresh_top(ctx, moved, "declined")
 
     def supersede(self, ctx, record, older, reason) -> None:
         """``older``, still waiting for the owner, superseded by ``record``: its card redrawn."""
@@ -283,6 +286,7 @@ class OwnerSend:
                                           **({"hide": True} if (moved.get("view") or {}).get("hide") else {})})
         if moved:
             self.proxy.runtime.log(f"owner send superseded draft={older['id'][:8]} by={record['id'][:8]}")
+            self.refresh_top(ctx, moved, "superseded")
 
     @staticmethod
     def repeated(state_dir, topic, job_key, draft) -> dict:
@@ -360,26 +364,58 @@ class OwnerSend:
                 if (older.get("status") in records.OPEN and older.get("job_key") != record.get("job_key")
                         and older.get("ref") not in kept and mine & records.recipient_keys(older)):
                     self.supersede(ctx, record, older, f"话题给{record.get('to_label') or '对方'}写了新的草稿")
-        if message_id and state != "unresolved":
-            self.top_line(ctx, record)
+        if message_id:
+            self.top_line(ctx, record, state=state)
 
-    def top_line(self, ctx, record) -> None:
-        """A line at the chat's top level: a draft waits in the topic for the owner (M500: what the owner decides is not a
-        sentence inside a thread). Never raises."""
+    def top_line(self, ctx, record, state="drafted") -> None:
+        """A small card at the chat's top level for a draft in its topic; remembers ``top_message_id`` under the
+        record lock so settled states can refresh it in place (``refresh_top``). Never raises."""
         try:
-            line = " · ".join(p for p in (record.get("topic_label"), f"有一条以你的身份发给{record.get('to_label') or '别人'}的草稿等你确认") if p)
+            who = record.get("to_label") or "别人"
+            if state == "unresolved":
+                line = " · ".join(p for p in (record.get("topic_label"), f"代发草稿没找到收件人（{who}），没有发出") if p)
+            else:
+                line = " · ".join(p for p in (record.get("topic_label"), f"有一条以你的身份发给{who}的草稿等你确认") if p)
             from covey.app.topic_links import topic_thread_link
 
             url = topic_thread_link(ctx.state_dir, record["topic_id"], profile=ctx.profile)[0]
             if url:
                 line += f"（[到话题里看 ›]({url})）"
             top = dataclasses.replace(ctx, reply_to_message_id="")
-            small = top_card(record.get("topic_label"), record.get("to_label"), url)  # A card; the line if it is refused.
-            self.proxy.messenger.send_message(top.profile, record["chat_id"], line,
-                                              self.proxy.voice.key("owner-send-top", record["id"]), voice=self.proxy.voice,
-                                              card=small)
+            small = top_card(record.get("topic_label"), record.get("to_label"), url,
+                             state=state, reason=record.get("reason") or "")  # A card; the line if it is refused.
+            sent = []
+            returned = self.proxy.messenger.send_message(
+                top.profile, record["chat_id"], line,
+                self.proxy.voice.key("owner-send-top", record["id"]), voice=self.proxy.voice,
+                card=small, on_sent=sent.append)
+            top_mid = sent[0] if sent else (returned if isinstance(returned, str) and returned.startswith("om_") else "")
+            if top_mid:
+                with self.lock(ctx, record["id"]):
+                    current = records.read(ctx.state_dir, record["id"])
+                    if current:
+                        records.write(ctx.state_dir, {**current, "top_message_id": top_mid})
         except Exception as exc:  # noqa: BLE001 - the card is in the topic
             self.proxy.runtime.log(f"owner send top line failed draft={record['id'][:8]}: {type(exc).__name__}")
+
+    def refresh_top(self, ctx, record, state) -> None:
+        """Patch the top-level notice card in place once ``record`` reaches a settled state (skipping transient states
+        so a late write cannot overwrite a settled outcome). Called outside ``self.lock``; never raises."""
+        if state not in TOP_SETTLED or not isinstance(record, dict):
+            return
+        top_mid = str(record.get("top_message_id") or "")
+        if not top_mid:
+            return
+        try:
+            from covey.app.topic_links import topic_thread_link
+
+            url = topic_thread_link(ctx.state_dir, record["topic_id"], profile=ctx.profile)[0]
+            small = top_card(record.get("topic_label"), record.get("to_label"), url,
+                             state=state, reason=record.get("reason") or "")
+            if not self.proxy.messenger.patch_card(ctx.profile, top_mid, small):
+                self.proxy.runtime.log(f"owner send top refresh not applied draft={record['id'][:8]} state={state}")
+        except Exception as exc:  # noqa: BLE001 - the card in the topic is already updated
+            self.proxy.runtime.log(f"owner send top refresh failed draft={record['id'][:8]}: {type(exc).__name__}")
 
     # The card ----------------------------------------------------------------------------------------------
 
@@ -421,6 +457,8 @@ class OwnerSend:
         if outcome == "owner_send":
             self.proxy.runtime.log(f"owner send confirmed draft={draft_id[:8]} edited={bool(record.get('edited'))}")
             after_ack(functools.partial(self.send, ctx, draft_id))
+        elif outcome == "owner_send_drop":
+            self.refresh_top(ctx, record, "declined")
         return outcome
 
     def decide(self, ctx, record, value, event, shown):
@@ -539,6 +577,7 @@ class OwnerSend:
         proxy.runtime.log(f"owner send draft={draft_id[:8]} status={status} type={result.get('type')} "
                           f"message_id={fields.get('message_id') or None}")
         if moved:
+            self.refresh_top(ctx, moved, status)
             self.say(ctx, moved)
 
     def say(self, ctx, record) -> None:

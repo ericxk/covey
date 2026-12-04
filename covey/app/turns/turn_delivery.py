@@ -397,9 +397,9 @@ class TurnDelivery(AnswerParts, QuietDelivery):
                         ctx, job, turn.final_text, delivery_text, key=f"{prefix}-original-result-{job.message_id}",
                         send=send_text, artifacts=artifacts, log=runtime.log, paint=paint)
                 try:
-                    send_text(ctx, job.chat_id, worded(f"任务 #{job.job_id} 的问题卡未能发送；原始回复已保留，请{retry_hint()} 重新投递。",
-                                                       job),
-                                     f"{prefix}-question-delivery-failed-{job.message_id}")
+                    send_text(self.top_ctx() if self.bare() else ctx, job.chat_id,
+                              worded(f"任务 #{job.job_id} 的问题卡未能发送；原始回复已保留，请{retry_hint()} 重新投递。", job),
+                              f"{prefix}-question-delivery-failed-{job.message_id}")
                 except Exception as exc:
                     runtime.log(f"question delivery notice failed: {exc}")
             record_job_state(ctx, job, turn.status, turn.status_message, delivery_ok=bool(delivered),

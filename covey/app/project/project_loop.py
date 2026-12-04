@@ -133,7 +133,7 @@ RECEIPT_ENDS = ("done", "failed", "cancelled")  # What a member's receipt says; 
 SAID = 600  # Characters of the owner's words in an ``owner_said`` receipt.
 RECEIPT_CHARS = project_lead.RECEIPT_CHARS  # Shared receipt budget so full-text paths are never chopped off.
 END_SUMMARY_CHARS = 600  # Characters of a member's summary kept in a ``thread_end`` receipt.
-RETOLD = ("thread", "note")  # The report kinds that would tell a result the owner was sent again; a milestone or finish goes on.
+RETOLD = ("thread",)  # Only single-topic completion recaps are suppressed when the relay already told the owner.
 ALWAYS_WAKE = ("start", "owner_choice", "question")  # The receipts that wake the lead without COVEY_PROJECT_AUTOWAKE=1.
 CHOICE_RECEIPT = {
     "continue": "用户看了停住的原因（{why}），选了继续：专项已经重新开始，叫醒次数清零。接着按专项状态判断下一步。",

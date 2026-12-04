@@ -1159,7 +1159,7 @@ class RetellTest(Case):
         project_lead.add_receipt(self.state, PID, collab.RECEIPT_ANSWERED, "T41 请 T55 协助：已答复：一致", thread=THREAD)
         self.assertFalse(self.wake_reported("thread"))
         self.assertTrue(project_loop.told_already(self.state, PID, f"lead-{PID}-1"))
-        self.assertFalse(self.wake_reported("note"))
+        self.assertTrue(self.wake_reported("note"))  # Under verbose, general notes go through.
         self.assertTrue(self.wake_reported("milestone"))  # Its own judgment goes.
         # Work handed out no longer sends anything of its own (W1-A C4: report notes and questions are the channels).
         self.assertFalse(self.wake_reported("thread", acted=True))

@@ -606,6 +606,42 @@ class WebRowTest(HarnessCellsCase):
                 self.assertIsNotNone(target)
                 self.assertEqual((target["chat_id"], target["reply_to"], target["kind"]), (self.chat, f"om_root_{name}", "follow"))
 
+    def test_a_topic_opened_by_a_quiet_web_butler_turn_or_moved_out_relays_on_every_harness(self):
+        from covey.core import butler_opened
+        from covey.core.jobs import job_key
+
+        for index, name in enumerate(CORE_HARNESSES, 1):
+            with self.subTest(harness=name):
+                # Topic opened by a quiet butler turn from the web room (no card_message_id, only answer_message_id).
+                bkey = job_key(f"web-butler-{name}", 100 + index)
+                write_job(self.state, bkey, job_id=100 + index, message_id=f"web-butler-{name}", chat_id=self.chat,
+                          topic_id=butler_topic_id(self.chat), card_message_id="", answer_message_id=f"om_ans_{name}",
+                          status="done")
+                topic = f"web-quiet-{name}"
+                write_topic(self.state, topic_id=topic, chat_id=self.chat, harness_id=name, topic_number=10 + index,
+                            root_id=f"om_root_q_{name}",
+                            origin={"kind": "main", "request": f"req-{name}", "job_key": bkey, "at": 1.0})
+                tok = butler_opened.request_token(SimpleNamespace(id=f"req-{name}"))
+                write_json(self.state / "main-thread" / "opened" / f"{tok}.json",
+                           {"job_key": bkey, "chat_id": self.chat, "topic_id": topic, "plan": {"start": True},
+                            "answer": {"ok": True, "data": {"topic_id": topic}}, "at": 1.0})
+                job = SimpleNamespace(message_id=f"main-{tok}", job_id=200 + index, topic_id=topic, chat_id=self.chat)
+                first = relay_targets.relay_target(self.state, job)
+                follow = relay_targets.area_target(self.state, topic, self.chat)
+                self.assertIsNotNone(first)
+                self.assertIsNotNone(follow)
+                self.assertEqual((first["chat_id"], first["reply_to"]), (self.chat, ""))
+                self.assertEqual((follow["chat_id"], follow["reply_to"]), (self.chat, ""))
+
+                # Topic moved out of a project keeps origin.kind="main" with a wake-up job_key and no opened ledger.
+                moved = f"moved-out-{name}"
+                write_topic(self.state, topic_id=moved, chat_id=self.chat, harness_id=name, topic_number=30 + index,
+                            root_id=f"om_root_m_{name}",
+                            origin={"kind": "main", "request": f"req-m-{name}", "job_key": "lead-a1b2c3d4e5f6-3"})
+                moved_target = relay_targets.area_target(self.state, moved, self.chat)
+                self.assertIsNotNone(moved_target)
+                self.assertEqual((moved_target["chat_id"], moved_target["reply_to"]), (self.chat, ""))
+
 
 class AnswerRowTest(HarnessCellsCase):
     """答题入口 × Harness (WAVE12 W1-B, C2): the five ways an answer comes in (the owner's message in the topic, his click,

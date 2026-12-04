@@ -1335,8 +1335,11 @@ class ReceiptTest(Case):
         note = {"id": "n1", "at": NOW, "text": "报告出了", "report": True, "kind": "thread", "job": wake}
         projects.update(self.state, PID, lambda record: record.update(style=style, notes=[note]))
         self.assertFalse(project_loop.reported(self.state, LEAD, wake))
-        # A milestone of it is the lead's own judgment: it goes.
+        # A milestone or a verbose general note is the lead's own judgment: both go through.
         projects.update(self.state, PID, lambda record: record.update(notes=[{**note, "kind": "milestone"}]))
+        self.assertTrue(project_loop.reported(self.state, LEAD, wake))
+        projects.update(self.state, PID, lambda record: record.update(
+            style={"report": "verbose"}, notes=[{**note, "kind": "note"}]))
         self.assertTrue(project_loop.reported(self.state, LEAD, wake))
 
     def test_a_result_not_sent_to_the_owner_is_the_leads_to_tell_as_before(self):
@@ -1739,6 +1742,7 @@ class SilentTest(DeliverCase):
         [call] = self.send_text.call_args_list
         self.assertIn("问题卡未能发送", call.args[2])
         self.assertEqual(call.args[3], f"p-question-delivery-failed-{job.message_id}")
+        self.assertEqual(call.args[0].reply_to_message_id, "")  # Quiet/bare turn notices go to top level.
         last = delivery.record_job_state.call_args_list[-1]
         self.assertEqual((last.args[2], last.kwargs["question_delivery_ok"]), ("failed", False))
         self.assertIn("问题卡发送失败", last.args[3])

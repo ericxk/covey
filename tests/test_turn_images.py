@@ -160,6 +160,42 @@ class SendTest(Case):
         self.images()({FIELD: [str(self.image)]})
         self.assertTrue(any("turn image failed" in line for line in self.logs))
 
+    def test_waiting_user_promotes_at_most_one_confirmation_image_to_top_level(self):
+        from covey.core import butler
+
+        second = self.root / "extra.png"
+        second.write_bytes(PNG + b" 2")
+        prev = butler.configure_state(self.ctx.state_dir)
+        self.addCleanup(butler.configure_state, prev)
+        with mock.patch.dict(os.environ, {butler.ENV: "1"}):
+            # Case 1: already sent to thread mid-turn, then final=True with requires_user promotes first image top-only.
+            sender = self.images(message="om_wait_1")
+            sender({FIELD: [{"path": str(self.image), "note": "确认图 1"}, {"path": str(second), "note": "确认图 2"}]})
+            self.assertEqual(self.sent(), [
+                ("om_topic_root", "note: 确认图 1"), ("om_topic_root", "qr.png"),
+                ("om_topic_root", "note: 确认图 2"), ("om_topic_root", "extra.png"),
+            ])
+            sender({FIELD: [{"path": str(self.image), "note": "确认图 1"}, {"path": str(second), "note": "确认图 2"}],
+                    "requires_user": True}, final=True)
+            top_sends = [item for item in self.sent() if item[0] == ""]
+            self.assertEqual([what for _, what in top_sends if not what.startswith("note: ")], ["qr.png"])
+            self.assertEqual(len([item for item in self.sent() if item[0] == "om_topic_root"]), 4)
+
+            # Case 2: fresh images first seen at final=True + requires_user promote only the first to top level.
+            self.messenger.reset_mock()
+            fresh_sender = self.images(message="om_wait_2")
+            fresh_sender({FIELD: [str(self.image), str(second)], "requires_user": True}, final=True)
+            top_fresh = [what for where, what in self.sent() if where == "" and not what.startswith("note: ")]
+            thread_fresh = [what for where, what in self.sent() if where == "om_topic_root" and not what.startswith("note: ")]
+            self.assertEqual(top_fresh, ["qr.png"])
+            self.assertEqual(thread_fresh, ["qr.png", "extra.png"])
+
+        # Case 3: with butler off (question_copy == NONE), no top-level promotion occurs.
+        self.messenger.reset_mock()
+        with mock.patch.dict(os.environ, {butler.ENV: "0"}):
+            self.images(message="om_wait_3")({FIELD: [str(self.image)], "requires_user": True}, final=True)
+            self.assertEqual([where for where, _ in self.sent() if where == ""], [])
+
 
 class MonitorTest(Case):
     def monitor(self, checkpoint, images):

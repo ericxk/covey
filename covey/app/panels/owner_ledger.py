@@ -22,11 +22,12 @@ from __future__ import annotations
 import dataclasses
 from pathlib import Path
 
-from covey.core import board_read, owner_ledger, triage
+from covey.core import board_read, owner_ledger, placement, triage
 from covey.core import env as cenv
 from covey.core.jobs import find_job_record
-from covey.core.owner_ledger import PROJECT, PROPOSAL, QUESTION, RESULT, START, STOP, STUCK, Entry
+from covey.core.owner_ledger import MIRROR, PROJECT, PROPOSAL, QUESTION, RESULT, START, STOP, STUCK, Entry
 from covey.core.store import directory_store
+from covey.core.text import cut
 
 SWITCH = "COVEY_LEDGER_RECONCILE"  # Seconds between two 对账 (unset: RECONCILE_EVERY; 0: none).
 RECONCILE_EVERY = 300
@@ -126,6 +127,34 @@ def unshown(state, chat, now) -> list:
     return sorted(found, key=lambda row: float(row.get("created_at") or 0), reverse=True)
 
 
+def unmirrored(state, chat, now) -> list:
+    """Pending questions of ``chat`` whose thread card went out (``board_read.asks``) but whose top-level copy was never
+    tried yet (empty ``mirror_state``, not ``at_top``, no ``mirror_message_id``), within GRACE..MISSING_AGE, whose
+    placement asks for a top-level copy and has a target. Kept apart from ``Ledger.entries()`` so board counts and
+    ``missing`` stay untouched; never raises."""
+    from covey.app.butler.relay_targets import area_target
+
+    try:
+        rows = directory_store(Path(state) / "questions").query(chat_id=chat, status="pending")
+    except (OSError, ValueError):
+        return []
+    found = []
+    for _, row in rows:
+        at = row.get("created_at")
+        topic = str(row.get("topic_id") or "")
+        if (not board_read.asks(row) or not topic or not isinstance(at, (int, float))
+                or not GRACE <= now - at <= MISSING_AGE or triage.state(row) in (triage.HELD, triage.ANSWERED)
+                or any(row.get(key) for key in ("at_top", "mirror_message_id", "mirror_state"))):
+            continue
+        place = placement.plan(state, {"topic_id": topic, "chat_id": chat})
+        if place.row.question_copy != placement.TOP:
+            continue
+        if place.traits.relays and place.role != placement.MEMBER_ROLE and not area_target(state, topic, chat):
+            continue
+        found.append(row)
+    return sorted(found, key=lambda row: float(row.get("created_at") or 0), reverse=True)
+
+
 def ours(state, record) -> str:
     """Why 对账 does not send ``record``'s card itself ('' when it does): one app/project/triage.py's sweep sends again (handed on
     to the owner, escalated), one whose turn's result must go first (core/board_read.py asks: the outbox sends that), or
@@ -197,6 +226,38 @@ class Reconcile:
                 if why or not owner_ledger.due(record, entry.key, now):
                     continue
                 self.resend(state, chat, entry, found, now)
+            for found in unmirrored(state, chat, now):
+                entry = Entry(MIRROR, str(found.get("token") or ""), str(found.get("topic_id") or ""),
+                              float(found.get("created_at") or 0), "", True)
+                job = find_job_record(state, found.get("job_key")) if found.get("job_key") else None
+                if (job is not None and job.get("status") not in WAITING) or not owner_ledger.due(record, entry.key, now):
+                    continue
+                self.resend_mirror(state, chat, entry, found, now)
+
+    def resend_mirror(self, state, chat, entry, record, now) -> bool:
+        """Top-level copy of ``record`` sent when its thread card went out without a copy; counted first under
+        ``mirror:<token>`` so retries stay bounded without colliding with ``question:<token>``. Never raises."""
+        topics = getattr(self.env, "topics", None)
+        if topics is None or not owner_ledger.trying(state, chat, entry, now):
+            return False
+        ok, why = False, ""
+        try:
+            topic = str(record.get("topic_id") or "")
+            found = topics.target(state, topic, chat)
+            if found is None:
+                why = "话题不可达"
+            else:
+                app, qctx, _ = found
+                qctx = dataclasses.replace(qctx, topic_id=topic)
+                job = find_job_record(state, record.get("job_key")) if record.get("job_key") else None
+                ok = bool(app.questions.display.mirror(qctx, record, "", job=job))
+                why = "" if ok else "副本卡没发出去"
+        except Exception as exc:  # noqa: BLE001 - the next 对账 tries again
+            why = f"{type(exc).__name__}: {cut(str(exc), 80)}"
+        owner_ledger.tried(state, entry, ok, why)
+        self.runtime.log(f"owner ledger mirror key={cut(entry.key, 24)} topic={entry.topic[-8:]} ok={ok}"
+                         + (f" why={cut(why, 60)}" if why else ""))
+        return ok
 
     def resend(self, state, chat, entry, record, now) -> bool:
         """``record``'s card sent again (app/project/triage.py show), the try counted first; whether it went out. Never raises."""

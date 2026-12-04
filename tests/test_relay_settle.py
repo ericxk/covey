@@ -246,18 +246,37 @@ class TakeLeftTest(SettleCase):
         return start.call_args.args[1]  # The window's thread, which died with its runner.
 
     def test_the_bridge_sends_a_relay_its_exited_runner_left_pending(self):
+        import json
+
         self.pending()
+        self.assertIn("solo", self.saved())
         send = self.send()
         self.assertEqual("sent", take_left(self.state, self.job(), send=send, profile=None, log=None))
         self.assertEqual(1, send.call_count)
         chat, text, key, reply_to, card, _ = send.call_args.args
         self.assertEqual((CHAT, KEY), (chat, key))
-        self.assertIn("T410", text)
+        self.assertEqual(REPLY, text)
+        dumped = json.dumps(card, ensure_ascii=False)
+        self.assertIn("T410", dumped)
+        self.assertIn("回复这张卡，就是接着跟 T410 说", dumped)
+        self.assertNotIn("1 个话题做完了", dumped)
         self.assertEqual("sent", self.saved()["state"])
+        self.assertNotIn("solo", self.saved())
         self.assertNotIn(KEY, read_object(self.state / relay_send.WAITING).get(CHAT, []))
         # Once: a second take sends nothing, and the window's thread, had it lived, would send nothing either.
         self.assertEqual("sent", take_left(self.state, self.job(), send=send, profile=None, log=None))
         self.assertEqual(1, send.call_count)
+
+    def test_a_legacy_pending_relay_without_solo_falls_back_to_one_row_merged_card(self):
+        self.pending()
+        path = relay_send.relay_path(self.state, KEY)
+        legacy = read_object(path)
+        legacy.pop("solo", None)
+        write_json(path, legacy, ensure_ascii=False)
+        send = self.send()
+        self.assertEqual("sent", take_left(self.state, self.job(), send=send, profile=None, log=None))
+        self.assertEqual(1, send.call_count)
+        self.assertIn("T410", send.call_args.args[1])
 
     def test_the_window_that_did_run_leaves_nothing_to_take(self):
         window = self.pending()
@@ -274,6 +293,53 @@ class TakeLeftTest(SettleCase):
         send = self.send()
         self.assertIsNone(take_left(self.state, self.job(), send=send, profile=None, log=None))
         send.assert_not_called()
+
+
+class UnexpectedFailureRelayTest(SettleCase):
+    """BridgeApp.process_reply_job unexpected failure settles the top-level stopped relay and avoids opening a thread
+    under the owner's message on quiet/cardless turns."""
+
+    def test_unexpected_exception_settles_top_relay_and_replies_at_top_for_quiet_butler(self):
+        import dataclasses
+        from covey.app.app import BridgeApp
+        from covey.core.butler import butler_topic_id
+        from support import make_context, make_job
+
+        ctx = make_context(self.root, state_dir=self.state, reply_to_message_id="om_owner_msg")
+        # Build a minimal BridgeApp-like namespace and call the unbound process_reply_job directly.
+        recorded = self.record(status="running")
+        job = make_job(job_id=9, message_id="main-t1", chat_id=CHAT, topic_id=TOPIC, reply_to_message_id="om_x")
+        fake_app = SimpleNamespace(
+            harness=mock.Mock(),
+            runtime=SimpleNamespace(log=mock.Mock(), unregister_reply_job=mock.Mock()),
+            messenger=SimpleNamespace(reply=mock.Mock()),
+            cards=mock.Mock(),
+            sessions=mock.Mock(),
+            runs=mock.Mock(),
+            artifacts=mock.Mock(),
+            questions=mock.Mock(),
+            steering=SimpleNamespace(settle_held_at_end=mock.Mock()),
+            controls=SimpleNamespace(settle_relay=mock.Mock()),
+            voice=mock.Mock(),
+            key=lambda tag, mid: f"{tag}-{mid}",
+            record_job_state=mock.Mock(),
+        )
+        with mock.patch("covey.app.app.process_bridge_reply_job", side_effect=RuntimeError("boom")):
+            BridgeApp.process_reply_job(fake_app, job, ctx)
+        fake_app.controls.settle_relay.assert_called_once()
+        settle_args = fake_app.controls.settle_relay.call_args.args
+        self.assertEqual(settle_args[1]["key"], recorded["key"])
+        self.assertEqual(settle_args[2], STOPPED)
+        self.assertIn("出错了", settle_args[3])
+
+        # For a quiet butler turn without a card, messenger.reply goes to top-level (reply_to_message_id="").
+        fake_app.messenger.reply.reset_mock()
+        butler_job = make_job(job_id=10, message_id="om_owner_msg", chat_id=CHAT,
+                              topic_id=butler_topic_id(CHAT), reply_to_message_id="om_owner_msg")
+        butler_ctx = dataclasses.replace(ctx, topic_id=butler_topic_id(CHAT), reply_to_message_id="om_owner_msg")
+        with mock.patch("covey.app.app.process_bridge_reply_job", side_effect=RuntimeError("boom")):
+            BridgeApp.process_reply_job(fake_app, butler_job, butler_ctx)
+        self.assertEqual(fake_app.messenger.reply.call_args.args[0].reply_to_message_id, "")
 
 
 if __name__ == "__main__":

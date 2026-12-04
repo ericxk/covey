@@ -151,7 +151,7 @@ def files_words(count) -> str:
     return f"产物 {count} 个" if isinstance(count, int) and not isinstance(count, bool) and count > 0 else ""
 
 
-def merged_card(items, avatar="", more=()):
+def merged_card(items, avatar="", more=(), *, page="", total=0):
     """(card, text): 做完了 relays that came close together (app/butler/relay_send.py send_merged) as one card, the Markdown when
     the card is refused. ``items``: each relay's {label (T41), title, lead (its reply's first line), url (that opens
     its topic, when known), files (how many 产物, when any)}, in the order they came. The speaker's row (``avatar``, a
@@ -162,7 +162,7 @@ def merged_card(items, avatar="", more=()):
     (app/butler/relay_send.py take), their T numbers on one grey line under the blocks (MERGED_MORE); counted in the row and
     listed in the Markdown all the same."""
     shown, items = len(items), [*items, *more]
-    count = len(items)
+    count = total or len(items)
     rows = []
     for item in items[:shown]:
         label, title, url = str(item.get("label") or ""), literal(item.get("title") or ""), str(item.get("url") or "")
@@ -178,9 +178,10 @@ def merged_card(items, avatar="", more=()):
         rows.append(row)
     if more:
         rows.append(note(MERGED_MORE.format(n=len(more), labels="、".join(str(item.get("label") or "话题") for item in more))))
-    head = speaker_row({"who": f"{count} 个话题做完了", "says": MERGED_SUBTITLE}, outcome="result", avatar=avatar)
+    head = speaker_row({"who": f"{count} 个话题做完了", "says": MERGED_SUBTITLE}, outcome="result", avatar=avatar, page=page)
     labels = "、".join(str(item.get("label") or "话题") for item in items)
-    built = banded(card([head, *rows, reply_hint(words=MERGED_HINT)], summary(f"{count} 个话题", look.word("result"), labels),
+    lead = summary(f"{count} 个话题", look.word("result"), labels)
+    built = banded(card([head, *rows, reply_hint(words=MERGED_HINT)], f"{lead}（{page}）" if page else lead,
                         update_multi=True, padding=BODY_PADDING, spacing=BODY_SPACING))
     lines = [f"**{count} 个话题做完了**"] + [
         "- " + " ".join(part for part in (str(item.get("label") or ""), str(item.get("title") or "")) if part)

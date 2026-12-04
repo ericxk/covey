@@ -186,5 +186,44 @@ class TalkInThreadTest(ThreadCase):
             self.assertEqual(target.topic_id, LEAD)
 
 
+class LeadTopDeliveryTest(ThreadCase):
+    """Under COVEY_LEAD_THREAD=1, a lead turn's revealed progress card lives in the lead thread, so its question card
+    and recovery card still go directly to the chat top level instead of hanging under the owner's message."""
+
+    def test_revealed_lead_card_still_places_question_and_recovery_card_at_top_level(self):
+        from covey.app.clicks.task_controls import TOP_CARD
+        from covey.app.questions.question_display import QuestionDisplay
+        from covey.core.jobs import find_job_record
+
+        enter_context(self, mock.patch.dict(os.environ, ON))
+        write_job(self.state, "om_lead_turn", topic_id=LEAD, chat_id=CHAT, job_id=12, status="failed",
+                  message_id="om_lead_turn", reply_to_message_id="om_lead_turn",
+                  card_id="card-in-thread", card_message_id="om_card_in_thread", user_text="查一下专项进展")
+
+        # QuestionDisplay.ask_block_for does not treat the revealed lead-thread card as an in-thread card.
+        ask = QuestionDisplay.ask_block_for(self.ctx, {"job_key": "om_lead_turn", "topic_id": LEAD, "chat_id": CHAT})
+        self.assertIsNotNone(ask)
+
+        # TaskControls.show_recovery_card skips repainting the thread card, sends one top-level card, and repoints the
+        # record to it; a second call repaints that top-level card in place.
+        claude = self.app.apps["claude"]
+        replace = enter_context(self, mock.patch.object(claude.cards, "replace_record_card", return_value=True))
+        create_send = enter_context(self, mock.patch.object(
+            claude.messenger, "create_and_send_card", return_value=("card-top-1", "om_top_recover")))
+        record = find_job_record(self.state, "om_lead_turn")
+        self.assertTrue(claude.controls.show_recovery_card(self.ctx, record))
+        replace.assert_not_called()
+        create_send.assert_called_once()
+        self.assertEqual(create_send.call_args.kwargs.get("reply_to_message_id"), "")
+        self.assertIs(create_send.call_args.kwargs.get("in_thread"), False)
+        updated = find_job_record(self.state, "om_lead_turn")
+        self.assertEqual((updated["card_id"], updated["card_message_id"], updated.get(TOP_CARD)),
+                         ("card-top-1", "om_top_recover", True))
+        # Calling show_recovery_card again now repaints the top-level recovery card in place.
+        self.assertTrue(claude.controls.show_recovery_card(self.ctx, updated))
+        replace.assert_called_once()
+        self.assertEqual(create_send.call_count, 1)
+
+
 if __name__ == "__main__":
     unittest.main()

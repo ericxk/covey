@@ -25,7 +25,7 @@ from pathlib import Path
 
 from covey.app.nodes import device_files
 from covey.app.artifact_policy import device_policy
-from covey.core import background
+from covey.core import background, placement
 from covey.core.jobs import find_job_record, job_key, upsert_job_record
 from covey.core.butler import is_butler_topic
 from covey.core.topics import topic_label
@@ -90,6 +90,7 @@ class TurnImages:
         self.wall = wall
         self.key = job_key(job.message_id, job.job_id)
         self.sent = None  # Read from the job record at the first checkpoint (``_sent``).
+        self.sent_top = set()  # Digests already sent to the top level during this turn (in-memory only).
         self.lock = threading.Lock()
         # The last reading: its checkpoint, the digests of the files it found, and when a device's were looked at.
         self.last, self.seen, self.looked = None, set(), float("-inf")
@@ -117,23 +118,43 @@ class TurnImages:
                 self.looked = now
             # On a device ``show_images`` names files of the device: looked at there, in one ``stat`` through the shim.
             found = self.remote_wanted(checkpoint) if device else wanted(checkpoint)
+            # When a turn ends waiting for user input and its question copies to the top level, promote at most one
+            # confirmation image to the top level as well so the owner sees it right beside the question card.
+            promote = (final and isinstance(checkpoint, dict) and checkpoint.get("requires_user") is True
+                       and placement.plan(self.ctx.state_dir,
+                                          {"topic_id": self.job.topic_id, "chat_id": self.job.chat_id}).row.question_copy
+                       == placement.TOP)
+            main = is_butler_topic(str(self.job.topic_id or ""), str(self.job.chat_id or ""))
+            promoted = False
             before, self.seen = self.seen, set()
             for path, note, urgent in found:
                 mark = digest(path)
                 self.seen.add(mark)
                 if not fresh and mark not in before and now - modified(path) < SETTLE:
                     continue  # Maybe still being written: the next reading takes it if it is the same then.
+                top_only = False
                 with self.lock:
                     sent = self._sent()
                     if mark in sent:
-                        continue
-                    sent.add(mark)
-                    shown = sorted(sent)
-                try:
-                    upsert_job_record(self.ctx.state_dir, self.key, **{SHOWN: shown})
-                except OSError as exc:
-                    self.log(f"shown image not recorded job=#{self.job.job_id}: {type(exc).__name__}")
-                background.start(background.CARD_UPDATES, self.send, path, note, urgent, mark)
+                        if not (promote and not promoted and not urgent and not main and mark not in self.sent_top):
+                            continue
+                        self.sent_top.add(mark)
+                        promoted = True
+                        top_only = True
+                    else:
+                        sent.add(mark)
+                        shown = sorted(sent)
+                        if promote and not promoted and not urgent and not main and mark not in self.sent_top:
+                            urgent = True
+                            promoted = True
+                        if urgent or main:
+                            self.sent_top.add(mark)
+                if not top_only:
+                    try:
+                        upsert_job_record(self.ctx.state_dir, self.key, **{SHOWN: shown})
+                    except OSError as exc:
+                        self.log(f"shown image not recorded job=#{self.job.job_id}: {type(exc).__name__}")
+                background.start(background.CARD_UPDATES, self.send, path, note, urgent, mark, top_only)
         except Exception as exc:  # noqa: BLE001 - the turn goes on; its 产物 still list the file
             self.log(f"images not sent job=#{self.job.job_id}: {type(exc).__name__}")
 
@@ -142,9 +163,10 @@ class TurnImages:
         return device_files.wanted_images(self.ctx, checkpoint, device_policy(), field=FIELD, suffixes=IMAGE_SUFFIXES,
                                           most=MOST, max_bytes=MAX_BYTES, note_chars=NOTE_CHARS)
 
-    def send(self, path, note, urgent, mark) -> None:
-        """One image: in the turn's thread (a topic's), then at the top level when it is urgent, the thread send
-        failed or the turn is the butler's. Each step's outcome is one log line. Never raises."""
+    def send(self, path, note, urgent, mark, top_only=False) -> None:
+        """One image: in the turn's thread (a topic's), then at the top level when it is urgent, promoted for a
+        waiting question (``top_only`` when its thread copy went earlier), the thread send failed or the turn is
+        the butler's. Each step's outcome is one log line. Never raises."""
         ctx, job, voice = self.ctx, self.job, self.voice
         chat, topic = str(job.chat_id or ""), str(job.topic_id or "")
         main = is_butler_topic(topic, chat)
@@ -153,13 +175,15 @@ class TurnImages:
             if isinstance(path, device_files.RemoteImage):  # The hub's copy of the device's file is what is sent.
                 path = Path(path.fetch(ctx.state_dir, self.key))
             thread = ""
-            if not main:
+            if not main and not top_only:
                 self.messenger.send_message(ctx.profile, chat, note or "图片", f"{base}-note", voice=voice,
                                             reply_to_message_id=ctx.reply_to_message_id)
                 thread = self.messenger.send_image(ctx.profile, chat, path, f"{base}-thread", voice=voice,
                                                    reply_to_message_id=ctx.reply_to_message_id)
             top = ""
-            if main or urgent or not thread:
+            if main or urgent or top_only or not thread:
+                with self.lock:
+                    self.sent_top.add(mark)
                 label = topic_label(Path(ctx.state_dir), topic) if not main else ""
                 url = self.thread_link(topic) if label else ""
                 line = " · ".join(part for part in (label, note or "图片") if part)

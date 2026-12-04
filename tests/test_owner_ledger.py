@@ -200,6 +200,52 @@ class ReconcileTest(Case):
         with mock.patch.dict(os.environ, {owner_ledger.SWITCH: "120"}):
             self.assertEqual(owner_ledger.every(), 120)
 
+    def test_unmirrored_question_gets_top_level_copy_under_separate_key_without_changing_counts(self):
+        from covey.core import butler
+
+        # Enable butler mode for this chat and give topic 1 a web origin so it expects a top-level copy.
+        prev = butler.configure_state(self.state)
+        self.addCleanup(butler.configure_state, prev)
+        self.enterContext(mock.patch.dict(os.environ, {butler.ENV: "1"}))
+        self.job(1, "waiting_user")
+        write_topic(self.state, topic_id=self.topics[1], chat_id=CHAT, topic_number=1, harness_id="claude",
+                    root_id="om_root_1", origin={"kind": "web", "request": "web-op1"})
+        self.question(1, "q1", self.now - 600, display_pending=False, question_message_id="om_q1")
+        # Another question already marked uncertain must never be retried (rule 1).
+        self.job(2, "waiting_user")
+        write_topic(self.state, topic_id=self.topics[2], chat_id=CHAT, topic_number=2, harness_id="claude",
+                    root_id="om_root_2", origin={"kind": "web", "request": "web-op2"})
+        self.question(2, "q2", self.now - 600, display_pending=False, question_message_id="om_q2",
+                      mirror_state="uncertain")
+        # Direct-open topic with no area_target is skipped instead of spinning retries.
+        self.job(3, "waiting_user")
+        write_topic(self.state, topic_id=self.topics[3], chat_id=CHAT, topic_number=3, harness_id="claude",
+                    root_id="om_root_3", origin={"kind": "launch"})
+        self.question(3, "q3", self.now - 600, display_pending=False, question_message_id="om_q3")
+        # Even if question:q1 already succeeded in resends, mirror:q1 still runs under its own key.
+        records.update(self.state, lambda rec: {**rec, "resends": {
+            "question:q1": {"what": "question", "topic": self.topics[1], "chat": CHAT, "tries": 1,
+                            "first_at": self.now - 1200, "last_at": self.now - 1200, "ok": True, "why": ""}}})
+
+        from support import make_context
+
+        mirror_fn = mock.Mock(return_value="om_mirror_1")
+        fake_app = SimpleNamespace(questions=SimpleNamespace(display=SimpleNamespace(mirror=mirror_fn)))
+        fake_ctx = make_context(self.state.parent, state_dir=self.state, topic_id=self.topics[1])
+        self.env.topics = SimpleNamespace(target=mock.Mock(return_value=(fake_app, fake_ctx, None)))
+        # Ensure entries() and missing() do NOT include mirror:q1.
+        self.assertNotIn("mirror:q1", [e.key for e in self.ledger().entries()])
+
+        self.reconcile.tick(SimpleNamespace(state_dir=self.state), self.now)
+        mirror_fn.assert_called_once()
+        self.assertEqual(mirror_fn.call_args.args[1]["token"], "q1")
+        self.assertEqual(mirror_fn.call_args.args[2], "")
+        saved = self.record()
+        self.assertNotIn("mirror:q1", saved["chats"][CHAT]["missing"])
+        self.assertEqual(saved["resends"]["mirror:q1"]["ok"], True)
+        self.assertNotIn("mirror:q2", saved["resends"])
+        self.assertNotIn("mirror:q3", saved["resends"])
+
 
 class DiagnosisTest(Case):
     def test_nothing_before_any_reconcile(self):

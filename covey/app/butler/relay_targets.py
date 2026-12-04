@@ -14,8 +14,9 @@ from types import SimpleNamespace
 
 from covey.app.turns import answer_cards
 from covey.cards.relay_card import WAITING
-from covey.core import butler_opened, placement, projects, turn_source
+from covey.core import butler_opened, placement, projects, revisits, triage, turn_source, web_sync
 from covey.core.jobs import find_job_record, job_field, job_key, topic_job_records
+from covey.core.state import read_object
 from covey.core.store import directory_store
 from covey.core.topics import load_topic, topic_label, topic_origin
 
@@ -238,10 +239,9 @@ def area_target(state_dir, topic_id, chat=""):
     if best is None:
         # The ledger has nothing of it (cleared after 7 days): the request that opened it, from its origin.
         started = _origin_record(state_dir, topic_id)
-        reply_to = _quote_of(state_dir, started[2]) if started else ""
-        if reply_to:
+        if started is not None:
             token, _, record = started
-            return {"chat_id": str(chat), "reply_to": reply_to,
+            return {"chat_id": str(chat), "reply_to": _quote_of(state_dir, record),
                     "label": topic_label(Path(state_dir), topic_id) or "话题", "token": token, "kind": "follow",
                     "topic_id": topic_id, "main_key": record["job_key"]}
         web = web_root(state_dir, topic_id, chat)
@@ -251,8 +251,6 @@ def area_target(state_dir, topic_id, chat=""):
         return {"chat_id": opened_in or str(chat), "reply_to": root, "label": topic_label(Path(state_dir), topic_id)
                 or "话题", "token": request, "kind": "follow", "topic_id": topic_id, "main_key": ""}
     reply_to = relay_quote(state_dir, best[1].get("job_key"))
-    if not reply_to:
-        return None
     return {"chat_id": str(best[1].get("chat_id") or chat), "reply_to": reply_to,
             "label": topic_label(Path(state_dir), topic_id) or "话题", "token": best[0], "kind": "follow",
             "topic_id": topic_id, "main_key": str(best[1].get("job_key") or "")}
@@ -270,6 +268,10 @@ def ask_for(state_dir, job, target, profile=None, *, at="", log=None, doing="abo
         record = None
         if target.get("kind") != "follow" and target.get("main_key"):
             record = _asker(state_dir, target["main_key"])
+        elif target.get("kind") == "follow":
+            orig_mid, orig_jid = _origin_job(state_dir, job)
+            if orig_mid != str(job_field(job, "message_id")):
+                record = find_job_record(Path(state_dir), job_key(orig_mid, orig_jid))
         from covey.app.turns.answer_cards import turn_messages
 
         return answer_cards.asked(state_dir, record or job, profile=profile, log=log, doing=doing,
@@ -293,8 +295,6 @@ def relay_target(state_dir, job):
         return area_target(state_dir, topic_id, chat)
     token, kind, record = found
     reply_to = _quote_of(state_dir, record)
-    if not reply_to:
-        return None
     label = topic_label(Path(state_dir), topic_id) or "话题"
     return {"chat_id": str(record.get("chat_id") or chat), "reply_to": reply_to, "label": label, "token": token,
             "kind": kind, "topic_id": topic_id, "main_key": str(record.get("job_key") or "")}
@@ -309,12 +309,13 @@ def awaited_target(state_dir, job, outcome=""):
     answer to that turn, and before the lead has answered, the project's card: such a turn is his as much as one he
     spoke in Feishu, and its result is never dropped for want of a message to quote.
     For an abnormal stop (``outcome == 'stopped'``), a turn handed out by a lead's wake-up also surfaces to the top level
-    quoting the project's card so stalled member topics are never silent.
+    so stalled member topics are never silent.
     Else a turn he asked for himself from outside the topic's thread (``asked_outside``)."""
     topic_id, chat = str(job_field(job, "topic_id")), str(job_field(job, "chat_id"))
     if not projects.enabled() or not projects.is_member_topic(state_dir, topic_id):
         return None
-    return _lead_handed(state_dir, job, topic_id, chat, outcome=outcome) or asked_outside(state_dir, job, topic_id, chat)
+    return (_lead_handed(state_dir, job, topic_id, chat, outcome=outcome)
+            or asked_outside(state_dir, job, topic_id, chat, outcome=outcome))
 
 
 def _lead_handed(state_dir, job, topic_id, chat, *, outcome=""):
@@ -341,35 +342,63 @@ def _lead_handed(state_dir, job, topic_id, chat, *, outcome=""):
         answer = str(lead_job.get("answer_message_id") or "")
         reply_to = answer if answer.startswith("om_") else ""
     if not reply_to:
-        # The lead has not answered yet, or a wake-up's turn stopped: the project's card, so the result still gets there.
+        # The lead has not answered yet, or a wake-up's turn stopped: the project's card when available.
         project_ref = projects.topic_project(state_dir, lead_topic)
         project = projects.read_record(state_dir, project_ref.id) if project_ref is not None else {}
         reply_to = projects.card_message(project)
     if not reply_to:
-        return None
+        # Without a quote or project card, still relay unless the hand-on chain itself never reached a real turn in this
+        # chat (e.g. a broken loop or a cross-chat parent stopped ``_handed_up`` mid-chain).
+        asker = _asker(state_dir, lead_key)
+        if asker is None or origin_message(state_dir, asker).startswith(PREFIX):
+            return None
     return {"chat_id": target_chat, "reply_to": reply_to,
             "label": topic_label(Path(state_dir), topic_id) or "话题", "token": token, "kind": kind,
             "topic_id": topic_id, "main_key": lead_key}
 
 
-def asked_outside(state_dir, job, topic_id, chat):
-    """``awaited_target`` of a member's turn the owner asked for from outside the topic's thread (T812, 2026-11-26: he
-    quoted T824's relay at the top level and asked again, #7397 answered in T824's thread, its message got DONE, and the
-    top level heard nothing): his message quoting a card of the topic there (引用直达) started it (its ``top_message``,
-    app/butler_reactions.py, or that of the turn its automatic retry chain started from), kind "follow", whose "你问" is the
-    turn's own words; or such a message went into it as a supplement and the task took it (``_steered_outside``), kind
-    "steer", whose "你问" is that message's. Either quotes his message. None for a turn he started in the thread, as the
-    member's row has it."""
+def _owner_direct_outside(state_dir, message_id, record) -> bool:
+    """Whether a member topic's turn ``record`` (origin ``message_id``) was pushed directly by the owner from outside the
+    topic's Feishu thread: his answer to a question card (including the butler answering on his behalf with his message,
+    not a lead's ``answer_for``), or a message he sent on the web page. A message typed directly inside the topic thread
+    returns False."""
+    if turn_source.of(record) is not None:
+        if turn_source.kind(record) == turn_source.ANSWER and turn_source.level(record) == turn_source.LEVEL_OWNER:
+            return True
+        return (web_sync.is_web_message(message_id) and turn_source.behavior(record).own_delivery
+                and turn_source.level(record) == turn_source.LEVEL_OWNER)
+    if web_sync.is_web_message(message_id):
+        return True
+    if message_id.startswith("answer-"):
+        token = message_id.removeprefix("answer-")
+        if not token or "/" in token or token.startswith("."):
+            return False
+        question = read_object(Path(state_dir) / "questions" / (token + ".json"))
+        return (bool(question) and triage.state(question) != triage.ANSWERED
+                and not str(question.get("answer_event") or "").startswith("lead-"))
+    return False
+
+
+def asked_outside(state_dir, job, topic_id, chat, *, outcome=""):
+    """``awaited_target`` of a member's turn the owner asked for from outside the topic's thread: his message quoting a
+    card of the topic at the top level (``_top_of``), his own answer to a question card or web follow-up
+    (``_owner_direct_outside``), an abnormal stop on a scheduled revisit (``revisits.is_revisit``), or a top-level quote /
+    web supplement taken into a running task (``_steered_outside``). None for a turn started directly inside the thread."""
     label = topic_label(Path(state_dir), topic_id) or "话题"
     top = _top_of(state_dir, job)
     if top:
         return {"chat_id": chat, "reply_to": top, "label": label, "token": "", "kind": "follow", "topic_id": topic_id,
                 "main_key": ""}
+    orig_mid, orig_jid = _origin_job(state_dir, job)
+    orig_rec = find_job_record(Path(state_dir), job_key(orig_mid, orig_jid)) or job
+    if _owner_direct_outside(state_dir, orig_mid, orig_rec) or (outcome == "stopped" and revisits.is_revisit(orig_mid)):
+        return {"chat_id": chat, "reply_to": "", "label": label, "token": "", "kind": "follow", "topic_id": topic_id,
+                "main_key": ""}
     steered = _steered_outside(state_dir, job, topic_id, chat)
     if steered is None:
         return None
-    return {"chat_id": chat, "reply_to": str(steered.get("top_message")), "label": label, "token": "", "kind": "steer",
-            "topic_id": topic_id, "main_key": str(steered.get("key") or "")}
+    return {"chat_id": chat, "reply_to": str(steered.get("top_message") or ""), "label": label, "token": "",
+            "kind": "steer", "topic_id": topic_id, "main_key": str(steered.get("key") or "")}
 
 
 def _top_of(state_dir, job) -> str:
@@ -400,7 +429,9 @@ def _steered_outside(state_dir, job, topic_id, chat):
         return None
     found = None
     for record in topic_job_records(Path(state_dir), topic_id, chat_id=chat, status="cancelled"):
-        if str(record.get("merged_into_job_id") or "") != job_id or not top_of(record):
+        outside = (bool(top_of(record))
+                   or (web_sync.is_web_message(record.get("message_id")) and turn_source.behavior(record).own_delivery))
+        if str(record.get("merged_into_job_id") or "") != job_id or not outside:
             continue
         delivery = read_delivery(delivery_path(Path(state_dir), topic_id, QUEUED_STEER + str(record.get("message_id") or "")))
         if (not isinstance(delivery, dict) or delivery.get("status") not in ("sent", "read") or unread(delivery)
