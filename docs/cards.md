@@ -214,7 +214,7 @@
 - 卡片事件只有一个消费后台线程，它把点击交给 `app/card_lanes.py` 的分道：同一话题按到达顺序逐个处理，跨话题并行，不在话题里的卡片各占一道。
 - 处理器返回即点击已回执（`card action` 那行的 `elapsed_ms`）。`after_ack` 留下的慢活在本话题的后续道里按序执行（记 `card follow-up`），下一次点击不等它，失败按这次点击的口径回复。不在分道里（文字回答、任务进程、测试）时 `after_ack` 当场执行。停止服务时只跑后续道，`drain` 等已开始的做完或超时。
 - 飞书的卡片回调 3 秒内要应答，所以点击里只做决定和改被点的卡，发新卡、发通知都放进后续。例如开始任务的任务卡（`Submission.release_waiting`；回执在另一条后续道同时写，`after_ack(beside=True)`），重新排队执行（锁内记 `requeue_state=submitting`，后续未完时再点回复“正在重新排队”），开新话题（同一事件重投用同一 token 只开一次）。任务卡总在 `enqueue_reply_job` 之前发出，任务不会在卡片出现前开始。
-  - 停止专项、停住卡的“停”：点击里在记录锁内改状态（`projects.set_state`、`project_loop.answer_pause`），逐个停任务和回话在后续（`app/project/project_clicks.py` 的 `stopped_project`）；不要专项：点击里只把记录转成取消（`turn_back`，`project_end.end(away=False)`），收问题卡、停负责人的任务、话题变回普通话题、搬消息和回话在后续（`downgrade`）。专项卡由 `ProjectCards.tick` 跟着记录重画。专项卡上的回话（`project_clicks.say`）都在后续。
+  - 停止专项、停住卡的“停”：点击里在记录锁内改状态（`projects.set_state`、`project_loop.answer_pause`），逐个停任务和回话在后续（`app/project/project_clicks.py` 的 `stopped_project`）；不要专项：点击里只把记录转成取消（`turn_back`，`project_end.end(away=False)`，同一次写入记下撤销要用的 `undo`），收问题卡、停负责人的任务、话题变回普通话题、搬消息和回话在后续（`downgrade`）；降级后卡上的撤销（`bridge_project_undo`）也是点击里只改记录（`projects.revive`：回到停住），补回话题的专项字段、改回消息路由和回话在后续（`restore`）；专项资料库的删除（`bridge_project_lib_del`）分两步，点击里只改记录的 `lib_confirm`（问或取消），点确认删除才删（删除在点击里，回话在后续）。专项卡由 `ProjectCards.tick` 跟着记录重画。专项卡上的回话（`project_clicks.say`）都在后续。
   - Bridge 自己处理的“补充”（排队中的任务、派发卡和专项卡的补充）发的表单卡、暂存消息“当反馈发出”有几组题时发的选择卡，都在后续发；后续时任务已结束的，按点击的口径回“任务 #N 已结束，不能补充……”，不发表单。
   - 问题卡“提交反馈”、暂存消息“当反馈发出”：问题所在任务的任务进程还活着（`runner_ipc.answer_runner`）时，交给它并等它确认（`forward_answer`，最长 `ANSWER_TIMEOUT`）放在后续；没有任务进程时照旧在点击里交。
   - 开始任务：点的那张启动卡还在等换模型发布（`config_pending`）时，点击立即应答，等发布（最长 `SWITCH_WAIT`）再按换出来的那张启动的事放进后续（`launch_submit.switch_pending`）。
@@ -263,6 +263,8 @@
 - 不要单独替换表单里的一个组件，表单内容要变时整卡替换（来由）。
 - 同一张卡上兄弟元素刷新时，客户端可能清掉表单里没提交的输入，所以实时问题的表单发在独立问题卡上。
 - 卡片在确认框打开时重画，“确定”不会到达机器人，所以会重画的卡上的按钮不用 `confirm`。
+- 带按钮的话题行（`cards/ui.py` 的 `topic_row`、`beside`，看板、手上的事、早晚汇总）：外层 `column_set` 的 `flex_mode` 是 `stretch`，文字列 `weighted`、按钮列 `auto`；电脑上按钮在右，窄屏（侧栏约 300px、手机）飞书把两列按顺序各占一整行，按钮换到文字下面，文字列占满宽度。没有按钮的行不变（`none`）。窄屏的阈值只有真机能证明。
+- 一组按钮最多露 3 个有框的，其余降成文字按钮（`type: text`），行用 `flex_mode: flow`、列 `auto`（宽度随字，窄屏折行，不用等宽的 `weighted` 列：300px 宽四个等宽列会伸出卡边）：专项卡（`pj_btns`、`pj_btns_more`）、恢复卡（`cards/recovery.py` 的 `result_actions`，复制诊断总是文字按钮）。按钮的 kind 和回调值不因样子而变。
 - 这些只有真实客户端能证明：改卡片表单或回调时按[飞书客户端验收](testing.md#飞书客户端验收)验证，卡片 JSON 有变化时在发布记录里标“客户端待验”。
 - `tests/golden/cards.json`（`test_card_golden`，各种卡片的固定样本）只要有 diff，就是卡片 JSON 变了，按上一条做客户端验收；失败信息列出变了的样本和第一处不同的位置。它只覆盖固定的样本：没有 diff 不等于卡片没变，改了哪个构造函数还要自己看那张卡；样本没画到的分支（新卡片、新状态、新按钮）先补样本。
 

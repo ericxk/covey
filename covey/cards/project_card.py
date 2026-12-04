@@ -24,14 +24,15 @@ lead's speaker row, as the lead's answers have (cards/ui.py speaker_row, docs/ui
   its state's dot and word, its title, what it does or why it stopped, its Harness and 用时; the whole row opens its
   thread); ``s`` is the state's letter. At most the step's count (``FIT_STEPS``), the rest one grey line ``pj_more``;
 - ``pj_ended``: the members done or stopped by the owner (做完, 已停止), one fold, a line each (its T number a link);
-- ``pj_triage``, ``pj_lib``: the 分流记录 and 资料库 folds (closed), drawn only with rows; each row of the second has a 删
+- ``pj_triage``, ``pj_lib``: the 分流记录 and 资料库 folds (closed), drawn only with rows; each row of the second has a 删除
   button, and a row of the first that the lead answered for the owner a 不对 button (``triage_rows``);
 - ``pj_mem``: 专项记忆 as one grey line of counts (规矩 · 决定 · 资料, 待审核 when some wait) and, with the web page on, the link to
   the web page's 记忆; no rows and no 删 button here (managing the memory is the page's; the older card's 删 gets app/card_actions.py
   MOVED_CARDS's line);
 - ``pj_io``: the grey 输入/输出 box (cards/answer_card.py ``box``);
-- ``pj_btns``: 补充 (``pj_steer``), 换配置 (``pj_switch``: the lead's Harness, model and budget, app/launch/harness_switch.py's card
-  with the project named, ``SWITCH_LEAD``), 停止专项 (``pj_stop``, while the project is at work), 不要专项 (``pj_down``).
+- ``pj_btns``: at most three bordered buttons: 补充 (``pj_steer``), 换配置 (``pj_switch``: the lead's Harness, model and budget, app/launch/harness_switch.py's card
+  with the project named, ``SWITCH_LEAD``), 停止专项 (``pj_stop``, while the project is at work); ``pj_btns_more`` under it: 不要专项 (``pj_down``) as a text
+  button (and 换配置 with it when 停这一轮 makes four). A 资料库 row's 删除 asks first (``library_confirm``: 确认删除 / 取消 in the row's place).
 
 Two cards of the project's own more, with COVEY_PROJECT_ASK=1 (``ask_card``, ``asked_card``): the one a guard's pause sends the owner,
 a message of its own where the project's card is (``pa_why`` the reason in a sentence, ``pa_note``, ``pa_btns``: 继续 ``pa_go``,
@@ -63,12 +64,15 @@ ROW_CHARS = 90
 CORRECTED = "（已纠正）"  # The end of a 分流记录 line the owner corrected (app/project/project_facts.py triage_lines), kept when it is clipped.
 STEER_KIND, STOP_KIND, DOWN_KIND = "bridge_project_steer", "bridge_project_stop", "bridge_project_downgrade"
 LIB_DEL_KIND = "bridge_project_lib_del"
+# The steps of deleting a library row, in its click's ``step``: 删除 asks, 确认删除 deletes, 取消 puts the row back as it was.
+LIB_ASK, LIB_YES, LIB_NO = "ask", "yes", "no"
+UNDO_KIND = "bridge_project_undo"  # 撤销 on the line a downgraded project's card became (app/project/project_clicks.py undo_downgrade).
 # 停这一轮 while the lead runs a turn: only that turn stops, the project and its threads go on (app/project/project_clicks.py).
 STOP_TURN_KIND = "bridge_project_stop_turn"
 SWITCH_LEAD = "project_id"  # In 换配置's value (app/launch/harness_switch.py LEAD): the project whose lead it changes.
 # The pause card's buttons (choice -> kind): app/project/project_loop.py CHOICES.
 ASK_KINDS = {"continue": "bridge_project_ask_continue", "finish": "bridge_project_ask_finish", "stop": "bridge_project_ask_stop"}
-KINDS = frozenset({STEER_KIND, STOP_KIND, STOP_TURN_KIND, DOWN_KIND, LIB_DEL_KIND, *ASK_KINDS.values()})
+KINDS = frozenset({STEER_KIND, STOP_KIND, STOP_TURN_KIND, DOWN_KIND, LIB_DEL_KIND, UNDO_KIND, *ASK_KINDS.values()})
 # A project's state and a member's, as core/look.py STATES keys: the words and colours are the table's (docs/ui.md 2.2,
 # 3). A project a guard paused is STOPPED (停住了 and why, ``Project.reason``), one the owner stopped CANCELLED (已停止);
 # a member STUCK may be stuck (core/progress.py maybe_stuck).
@@ -123,6 +127,7 @@ class Project:
     memory_counts: tuple = ()  # (rules, waiting for review) of the project's memory (core/memstore.py); () when not read.
     memory_url: str = ""  # The web page's 记忆 at this project's group (app/web/web_memory.py center_url); '' without the web page.
     library: tuple = ()
+    library_confirm: str = ""  # The key (``library`` row's entry id, else its file name) of the row whose 删除 waits for 确认删除.
     inputs: tuple = ()
     outputs: tuple = ()
     ask_text: str = ""
@@ -332,28 +337,49 @@ def memory_line(project) -> dict | None:
 
 
 def library_rows(project) -> list:
-    return [item(md(literal_text(clipped(name, ROW_CHARS)), size="normal_v2"),
-                 text_button("删除", {"kind": LIB_DEL_KIND, "project_id": project.project_id, "topic_id": project.lead_topic,
-                                    "name": str(rest[0] if rest else name)}, tone="danger"))
-            for (name, *rest) in project.library]
+    """A row of the 资料库 each: its name and a 删除 button; the row whose 删除 was clicked (``library_confirm``) asks first, in
+    its place: 删除「名」？ and 确认删除 (red border, never a main button) / 取消 under it. The button's value says the step
+    (``LIB_ASK``, ``LIB_YES``, ``LIB_NO``); a 删除 on a card sent before has none and asks too (app/project/project_clicks.py)."""
+    rows = []
+    for (name, *rest) in project.library:
+        key = str(rest[0] if rest else name)
+        value = {"kind": LIB_DEL_KIND, "project_id": project.project_id, "topic_id": project.lead_topic, "name": key}
+        if project.library_confirm and project.library_confirm == key:
+            rows.append(ui.container([
+                md(f"**删除「{literal_text(clipped(name, ROW_CHARS))}」？**\n" + grey("删除后不能恢复"), size="normal_v2"),
+                button_row([topic_button("确认删除", tone="danger", value={**value, "step": LIB_YES}),
+                            topic_button("取消", value={**value, "step": LIB_NO})])], spacing="4px"))
+        else:
+            rows.append(item(md(literal_text(clipped(name, ROW_CHARS)), size="normal_v2"),
+                             text_button("删除", {**value, "step": LIB_ASK}, tone="danger")))
+    return rows
+
+
+MAIN_BUTTONS = 3  # Bordered buttons of the card's row; 不要专项 (and 换配置 when 停这一轮 makes it four) go under them as text (docs/ui.md 6).
 
 
 def buttons(project) -> list:
     """补充 and 换配置 (the lead's Harness, model and budget: 换配置's own kind, the project named, SWITCH_LEAD) until the project
     is done, 停这一轮 while the lead runs a turn, 停止专项 while it is at work, 不要专项 until it is done: the lead's topic id and the project's id are what a click
-    carries (the click routes to the lead's topic, which the card's message belongs to)."""
+    carries (the click routes to the lead's topic, which the card's message belongs to). At most MAIN_BUTTONS bordered
+    buttons in the first row (``pj_btns``); 不要专项, which ends the project, is a text button on a row of its own under it
+    (``pj_btns_more``), where 换配置 joins it when the lead's turn running makes four."""
     if project.status == DONE:
         return []
     value = {"project_id": project.project_id, "topic_id": project.lead_topic}
-    row = [topic_button("补充", element_id="pj_steer", value={"kind": STEER_KIND, **value}),
-           topic_button("换配置", element_id="pj_switch", value={"kind": SWITCH_OPEN, "topic_id": project.lead_topic,
-                                                                 SWITCH_LEAD: project.project_id})]
+    steer = topic_button("补充", element_id="pj_steer", value={"kind": STEER_KIND, **value})
+    switch = topic_button("换配置", element_id="pj_switch", value={"kind": SWITCH_OPEN, "topic_id": project.lead_topic,
+                                                                 SWITCH_LEAD: project.project_id})
+    row = [steer, switch]
     if project.status in AT_WORK and project.lead_running:
         row.append(topic_button("停这一轮", element_id="pj_stop_turn", value={"kind": STOP_TURN_KIND, **value}))
     if project.status in AT_WORK:
         row.append(topic_button("停止专项", element_id="pj_stop", tone="danger", value={"kind": STOP_KIND, **value}))
-    row.append(topic_button("不要专项", element_id="pj_down", value={"kind": DOWN_KIND, **value}))
-    return [button_row(row, "pj_btns")]
+    quiet = [topic_button("不要专项", element_id="pj_down", value={"kind": DOWN_KIND, **value})]
+    if len(row) > MAIN_BUTTONS:
+        row.remove(switch)
+        quiet.insert(0, switch)
+    return [button_row(row, "pj_btns"), button_row([{**one, "type": "text"} for one in quiet], "pj_btns_more")]
 
 
 def summary(project) -> str:
@@ -392,10 +418,13 @@ def project_card(project):
                           spacing=ui.BODY_SPACING))
 
 
-def line_block(words, text, url=""):
+def line_block(words, text, url="", undo=None):
+    """One grey line card: ``words`` bold, ``text`` under it; ``url``: what a click on it opens. ``undo``: the value of a 撤销
+    button at the end of the first line (callback, a text button), for the line a downgraded project's card became."""
+    first = md(f"**{literal_text(words)}**", size="normal_v2")
     block = {"tag": "interactive_container", "element_id": "pj_line", "width": "fill", "padding": "6px 10px 6px 10px",
              "corner_radius": "6px", "background_style": "grey-50", "vertical_spacing": "2px",
-             "elements": [md(f"**{literal_text(words)}**", size="normal_v2"), note(literal_text(text))]}
+             "elements": [item(first, text_button("撤销", undo)) if undo else first, note(literal_text(text))]}
     if url:
         block["behaviors"] = [{"type": "open_url", "default_url": url}]
     built = card([block], f"{words} · {text}", update_multi=True)
@@ -403,12 +432,18 @@ def line_block(words, text, url=""):
     return built
 
 
-def settled_card(name, *, url="", reason=""):
+def settled_card(name, *, url="", reason="", undo=None):
     """What the card of a project that is done becomes: one grey line, "✅ 做完 · 结论在下方 ›" opening the conclusion at
-    ``url``. ``reason``: said instead for a project that ended some other way (stopped, no longer a project); no link."""
+    ``url``. ``reason``: said instead for a project that ended some other way (stopped, no longer a project); no link.
+    ``undo``: the value of 撤销 (``undo_value``) while a downgraded project can still be brought back."""
     words = f"✅ {look.word(DONE)} · 结论在下方" + ("　›" if url else "") if not reason else f"⏹ {reason}"
     text = clipped(name, HEAD_CHARS) or "专项"
-    return line_block(words, text, url if not reason else "")
+    return line_block(words, text, url if not reason else "", undo=undo if reason else None)
+
+
+def undo_value(project_id, lead_topic) -> dict:
+    """What a click on 撤销 carries: the project (app/project/project_clicks.py undo_downgrade finds the rest in its record)."""
+    return {"kind": UNDO_KIND, "project_id": project_id, "topic_id": lead_topic}
 
 
 def idle_card(name, days):

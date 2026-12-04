@@ -134,7 +134,7 @@ class CardTest(UnifiedCase):
                                          library=(("方案.md",),), ask_text="迁库", ask_at="09:10", ask_url=URL))
         found = ids(card["body"]["elements"])
         self.assertEqual(found, ["speaker_row", "answer_words", "pj_need", "pj_meta", "pj_lead", "pt_a1b2c3000000_r", "pj_triage",
-                                 "pj_mem", "pj_lib", "pj_io", "pj_btns", "pj_steer", "pj_switch", "pj_stop", "pj_down"])
+                                 "pj_mem", "pj_lib", "pj_io", "pj_btns", "pj_steer", "pj_switch", "pj_stop", "pj_btns_more", "pj_down"])
         self.assertEqual(len(found), len(set(found)))
         self.assertTrue(all(ELEMENT_ID.match(name) for name in found), found)
         self.assertNotIn('"tag": "input"', text(card))
@@ -734,7 +734,8 @@ class ButtonTest(CardCase):
     def test_stop_this_turn_is_on_the_card_only_while_the_lead_runs_a_turn(self):
         card = view.Project(project_id="p1", lead_topic=LEAD, name="迁移", status="running", lead_running=True)
         labels = re.findall(r"'content': '([^']+)'", str(view.buttons(card)))
-        self.assertEqual(labels, ["补充", "换配置", "停这一轮", "停止专项", "不要专项"])
+        # Three bordered buttons at most: 换配置 goes down with 不要专项 (cards/project_card.py MAIN_BUTTONS).
+        self.assertEqual(labels, ["补充", "停这一轮", "停止专项", "换配置", "不要专项"])
         self.assertIn("bridge_project_stop_turn", str(view.buttons(card)))
         idle = view.Project(project_id="p1", lead_topic=LEAD, name="迁移", status="running")
         self.assertNotIn("停这一轮", str(view.buttons(idle)))
@@ -811,11 +812,83 @@ class ButtonTest(CardCase):
             (folder / "library" / name).write_text("x")
         (folder / "outside.txt").write_text("keep")
         self.assertTrue(self.claude.controls.project_lib_del(self.lead_ctx, self.event("bridge_project_lib_del", name="方案.md")))
+        self.assertEqual(len(list((folder / "library").iterdir())), 2)  # 删除 asks first (LibraryConfirmTest).
+        self.assertTrue(self.claude.controls.project_lib_del(self.lead_ctx, self.event("bridge_project_lib_del", name="方案.md", step="yes")))
         self.assertEqual(sorted(path.name for path in (folder / "library").iterdir()), ["表清单.csv"])
         for name in ("../outside.txt", "/etc/passwd", ".hidden", "不在.md"):
             self.assertTrue(self.claude.controls.project_lib_del(self.lead_ctx, self.event("bridge_project_lib_del", name=name)))
             self.assertIn("已经不在了", self.said())
         self.assertTrue((folder / "outside.txt").exists())
+
+
+class LibraryConfirmTest(CardCase):
+    """删除 on a 资料库 row asks first (docs/ui.md 6): the row turns into a question with 确认删除 (red border) and 取消; only 确认删除 deletes."""
+
+    def setUp(self):
+        super().setUp()
+        self.claude = self.app.apps["claude"]
+        self.lead_ctx = dataclasses.replace(self.ctx, topic_id=LEAD)
+        self.claude.messenger.reply = mock.Mock(return_value=True)
+        self.folder = projects.folder(self.state) / PID
+        (self.folder / "library").mkdir(parents=True)
+        for name in ("方案.md", "表清单.csv"):
+            (self.folder / "library" / name).write_text("x")
+
+    def event(self, kind, **value):
+        return {"operator_id": "ou_owner", "chat_id": CHAT, "message_id": "om_card0", "event_id": "ev1",
+                "action_value": {"kind": kind, "project_id": PID, "topic_id": LEAD, **value}}
+
+    def said(self):
+        return self.claude.messenger.reply.call_args.args[2]
+
+    def files(self):
+        return sorted(path.name for path in (self.folder / "library").iterdir())
+
+    def click(self, name="方案.md", **value):
+        return self.claude.controls.project_lib_del(self.lead_ctx, self.event("bridge_project_lib_del", name=name, **value))
+
+    def library_card(self):
+        view_ = project_facts.facts(self.state, self.record(), 2000.0, {})
+        return view.project_card(view_)
+
+    def test_the_first_click_only_asks_and_the_card_draws_the_question_in_the_rows_place(self):
+        self.assertTrue(self.click())  # Also what a button of a card sent before sends: no ``step``.
+        self.assertEqual(self.files(), ["方案.md", "表清单.csv"])
+        self.assertEqual(self.record()["lib_confirm"]["name"], "方案.md")
+        self.claude.messenger.reply.assert_not_called()
+        card = self.library_card()
+        shown = html.unescape(text(find_element(card, "pj_lib")))
+        self.assertIn("删除「方案.md」？", shown)
+        buttons = {button["text"]["content"]: button for button in iter_buttons(find_element(card, "pj_lib"))}
+        self.assertEqual(sorted(buttons), ["删除", "取消", "确认删除"])  # The other row keeps its 删除.
+        self.assertEqual(buttons["确认删除"]["type"], "danger")
+        self.assertEqual(buttons["确认删除"]["value"]["step"], "yes")
+        self.assertEqual(buttons["取消"]["value"]["step"], "no")
+        self.assertEqual(buttons["删除"]["behaviors"][0]["value"]["step"], "ask")
+        self.assertNotIn("confirm", shown)  # No Feishu pop-up.
+
+    def test_cancel_puts_the_row_back_and_nothing_is_deleted(self):
+        self.click()
+        self.assertTrue(self.click(step="no"))
+        self.assertNotIn("lib_confirm", self.record())
+        self.assertEqual(self.files(), ["方案.md", "表清单.csv"])
+        self.assertNotIn("确认删除", text(self.library_card()))
+
+    def test_only_the_confirm_deletes_and_it_deletes_the_row_asked_about(self):
+        self.click()
+        self.click(name="表清单.csv", step="yes")  # Not the row asked about: it asks about that one instead.
+        self.assertEqual(self.files(), ["方案.md", "表清单.csv"])
+        self.assertEqual(self.record()["lib_confirm"]["name"], "表清单.csv")
+        self.assertTrue(self.click(name="表清单.csv", step="yes"))
+        self.assertEqual(self.files(), ["方案.md"])
+        self.assertNotIn("lib_confirm", self.record())
+        self.assertIn("已删掉资料", self.said())
+
+    def test_a_confirm_without_a_question_asks_and_a_row_that_is_gone_says_so(self):
+        self.click(step="yes")
+        self.assertEqual(self.files(), ["方案.md", "表清单.csv"])
+        self.click(name="不在.md")
+        self.assertIn("已经不在了", self.said())
 
 
 class AskCardTest(CardCase):

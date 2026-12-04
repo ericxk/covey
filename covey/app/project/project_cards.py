@@ -34,7 +34,9 @@ from pathlib import Path
 from covey.app.turns.answer_cards import avatar as avatar_of
 from covey.app.card_publish import digest_of, message_url, publish, safely, titles_of
 from covey.app.project.project_facts import facts, pending_question
-from covey.cards.project_card import ask_card, asked_card, idle_card, moved_card, project_card, settled_card
+from covey.app.project import project_end
+from covey.cards.project_card import (ask_card, asked_card, idle_card, moved_card, project_card, settled_card,
+                                      undo_value)
 from covey.core import projects
 from covey.core.card_sequence import CardHandle, reserve
 from covey.core.jobs import job_path, read_job_record
@@ -348,7 +350,9 @@ class ProjectCards:
                 return
             if conclusion:
                 url = self.message_url(ctx, record, conclusion)
-        built = settled_card(record.get("name"), url=url, reason=reason)
+        # A project turned back keeps its 撤销 on the line until UNDO_DAYS are over (a click after that says so).
+        undo = undo_value(pid, str(record.get("lead_topic_id") or "")) if project_end.undo_open(record, now) else None
+        built = settled_card(record.get("name"), url=url, reason=reason, undo=undo)
         if self.write(ctx, record, card, seen, built, now):
             projects.update_card(ctx.state_dir, pid, closed=True, settled_at=now, digest=digest_of(built))
 

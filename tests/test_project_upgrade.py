@@ -809,6 +809,102 @@ class DowngradeTest(UpCase):
         follow_ups[0][0]()
         self.assertIn("已经取消了", self.said())
 
+    def undo(self, as_topic=None, operator="owner", **value):
+        """A click on 撤销 of the line the card became: the card's message belongs to the topic the project grew from by then."""
+        event = {"operator_id": operator, "chat_id": CHAT, "message_id": self.dispatch["card_message_id"], "event_id": "ev-undo",
+                 "action_value": {"kind": "bridge_project_undo", "project_id": self.project["id"], "topic_id": self.lead, **value}}
+        return self.claude.controls.project_undo(dataclasses.replace(self.ctx, topic_id=as_topic or self.topic), event)
+
+    def test_the_line_the_card_became_has_an_undo_button_for_seven_days(self):
+        self.assertTrue(self.click())
+        saved = self.project_for(self.dispatch)["undo"]
+        self.assertEqual((saved["was"]["state"], round(saved["until"] - saved["at"]), saved["back"]), ("active", 7 * 86400, self.topic))
+        self.assertEqual([row["topic"] for row in saved["topics"]], [self.topic])
+        self.assertIn(self.dispatch["card_message_id"], [row["message"] for row in saved["messages"]])
+        self.put.reset_mock()
+        self.writer.tick(self.ctx, time.time() + 5)
+        card = self.put.call_args.args[2]
+        self.assertIn("⏹ 专项已降为普通话题", text(card))
+        [button] = [b for b in card["body"]["elements"][0]["elements"][0]["columns"][1]["elements"]]
+        self.assertEqual((button["text"]["content"], button["behaviors"][0]["value"]["kind"]), ("撤销", "bridge_project_undo"))
+
+    def test_undo_brings_the_project_back_paused_with_its_topics_and_the_cards_routes(self):
+        from covey.app.card_lanes import collecting
+
+        before = (message_topic(self.state, CHAT, self.dispatch["card_message_id"]), routed_topic(self.state, CHAT, self.dispatch["card_message_id"]))
+        self.assertTrue(self.click())
+        self.writer.tick(self.ctx, time.time() + 5)
+        self.assertTrue(self.project_for(self.dispatch)["card"]["closed"])
+        with collecting() as follow_ups:
+            self.assertTrue(self.undo())
+            record = self.project_for(self.dispatch)  # In the click only the record changes.
+            self.assertEqual((record["state"], record["state_reason"]), ("paused", projects.OWNER_STOP))
+            self.assertTrue(record["undo"]["used_at"])
+            self.assertFalse(record["card"]["closed"])  # The card is drawn whole again.
+            self.assertFalse(projects.is_member_topic(self.state, self.topic))
+            for work, _, _ in follow_ups:
+                work()
+        self.assertTrue(projects.is_member_topic(self.state, self.topic))
+        self.assertEqual(projects.topic_project(self.state, self.topic).id, self.project["id"])
+        self.assertEqual((message_topic(self.state, CHAT, self.dispatch["card_message_id"]),
+                          routed_topic(self.state, CHAT, self.dispatch["card_message_id"])), before)
+        self.assertIn("已撤销：专项「", self.said())
+        self.assertIn("1 个话题重新归进专项", self.said())
+        self.put.reset_mock()
+        self.writer.tick(self.ctx, time.time() + 20)
+        self.assertIn("speaker_row", text(self.put.call_args.args[2]))  # The whole card, not the line.
+
+    def test_undo_is_the_owners_and_only_once_and_only_within_the_days(self):
+        self.assertTrue(self.click())
+        self.assertTrue(self.undo(operator="ou_stranger"))
+        self.assertIn("只有你本人", self.said())
+        self.assertEqual(self.project_for(self.dispatch)["state"], "cancelled")
+        projects.update(self.state, self.project["id"], lambda data: data["undo"].update(until=time.time() - 1))
+        self.assertTrue(self.undo())
+        self.assertIn("已过期", self.said())
+        self.assertEqual(self.project_for(self.dispatch)["state"], "cancelled")
+        projects.update(self.state, self.project["id"], lambda data: data["undo"].update(until=time.time() + 100))
+        self.assertTrue(self.undo())
+        self.assertEqual(self.project_for(self.dispatch)["state"], "paused")
+        self.assertTrue(self.undo())
+        self.assertIn("已经撤销过了", self.said())
+
+    def test_undo_leaves_a_topic_that_joined_another_project_and_a_card_moved_since(self):
+        self.assertTrue(self.click())
+        from covey.core.topics import move_topic_message, set_topic_project
+
+        set_topic_project(self.state, self.topic, "0f9e8d7c6b5a", "thread")
+        move_topic_message(self.state, "ee" * 16, CHAT, self.dispatch["card_message_id"])
+        self.assertTrue(self.undo(as_topic=self.topic))
+        self.assertEqual(projects.topic_project(self.state, self.topic).id, "0f9e8d7c6b5a")
+        self.assertEqual(message_topic(self.state, CHAT, self.dispatch["card_message_id"]), "ee" * 16)
+        self.assertIn("没能归回专项的话题", self.said())
+
+    def test_a_project_turned_back_by_an_older_release_has_nothing_to_undo_with(self):
+        self.assertTrue(self.click())
+        projects.update(self.state, self.project["id"], lambda data: data.pop("undo"))
+        self.assertTrue(self.undo())
+        self.assertIn("撤销不了", self.said())
+        self.assertEqual(self.project_for(self.dispatch)["state"], "cancelled")
+
+    def test_a_project_not_turned_back_cannot_be_undone_and_another_projects_click_is_refused(self):
+        self.assertTrue(self.undo(as_topic=self.lead))
+        self.assertIn("没有要撤销的", self.said())
+        self.assertEqual(self.project_for(self.dispatch)["state"], "active")
+        with self.assertRaises(ValueError):
+            self.undo(as_topic="ab" * 16)
+
+    def test_the_second_half_of_a_downgrade_that_an_undo_overtook_does_not_turn_it_back_again(self):
+        from covey.app.card_lanes import collecting
+
+        with collecting() as follow_ups:
+            self.assertTrue(self.click())
+            self.assertTrue(self.undo(as_topic=self.lead))
+            for work, _, _ in follow_ups:
+                work()
+        self.assertEqual(self.project_for(self.dispatch)["state"], "paused")
+        self.assertTrue(projects.is_member_topic(self.state, self.topic))
+
     def test_a_downgrade_that_stopped_half_way_is_finished_by_the_next_click(self):
         with mock.patch.object(project_clicks, "release", side_effect=RuntimeError("boom")):
             with self.assertRaises(RuntimeError):

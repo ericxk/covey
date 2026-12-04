@@ -468,10 +468,17 @@ def facts(state_dir, record, now, titles=None, links=None, avatar="") -> Project
                    lead_running=record.get("state") == projects.ACTIVE and lead_running(state_dir, record, now),
                    triage=triage_lines(record), joins=join_lines(state_dir, record), memory=listed[0], memory_total=listed[1],
                    memory_counts=memory_counts(state_dir, pid), memory_url=memory_url(pid), library=library_rows(state_dir, pid),
+                   library_confirm=lib_confirm(record),
                    inputs=inputs, outputs=tuple(answer_card.output_lines(parts, answer_card.RUNNING_LINES)),
                    ask_text=str(ask.get("text") or ""), ask_at=str(ask.get("at") or ""), ask_url=str(ask.get("url") or ""),
                    origin_note=origin_words((record.get("origin") or {}).get("note") if isinstance(record.get("origin"), dict) else ""),
                    progress=progress_line(state_dir, record, now, members, stand) or None)
+
+
+def lib_confirm(record) -> str:
+    """The name of the library row waiting for the owner's 确认删除 (``lib_confirm`` in the record, set by a click on its 删除), '' for none."""
+    found = record.get("lib_confirm")
+    return str(found.get("name") or "") if isinstance(found, dict) else ""
 
 
 def origin_words(note) -> str:

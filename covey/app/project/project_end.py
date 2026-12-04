@@ -16,6 +16,7 @@ read or changed with COVEY_PROJECTS off. Only the Bridge calls these: they redra
 from __future__ import annotations
 
 import dataclasses
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -31,6 +32,7 @@ DONE, CANCELLED, MERGED = "project_done", "project_cancelled", "project_merged" 
 MESSAGES = {DONE: "专项已做完，没答的问题已自动收起", CANCELLED: "专项已结束，没答的问题已自动收起",
             MERGED: "专项已并进别的专项，没答的问题已自动收起"}  # The waiting turns' status_message.
 ENDS = frozenset({projects.DONE, projects.CANCELLED})
+UNDO_DAYS = 7  # How long after 不要专项 its 撤销 works (``begin_undo``): the card's button stays, a click after it says 已过期.
 
 
 def end(state_dir, project_id, to, reason="", *, also=None, topics=None, app=None, ctx=None, spare="", log=None,
@@ -51,6 +53,26 @@ def end(state_dir, project_id, to, reason="", *, also=None, topics=None, app=Non
     if not away:
         return record, []
     return record, put_away(state_dir, record, topics=topics, app=app, ctx=ctx, spare=spare, log=log)
+
+
+def begin_undo(record, prior, now=None) -> None:
+    """Edit ``record`` in place (``end``'s ``also``, so in the write that cancels it as turned back): what 撤销 needs to bring it back,
+    ``undo``: ``at`` and ``until`` (the click and UNDO_DAYS after it), ``was`` (the state and reason before, ``prior``: a
+    (state, reason) pair), and the lists the later steps of 不要专项 fill (``topics`` the project fields it took out of
+    topic.json, ``messages`` the cards' routes it moved, ``back`` the topic they went to: app/project/project_clicks.py
+    ``downgrade``). A project turned back before is forgotten by the new one."""
+    at = time.time() if now is None else now
+    record["undo"] = {"at": round(at, 3), "until": round(at + UNDO_DAYS * 86400, 3),
+                      "was": {"state": str(prior[0] or ""), "state_reason": str(prior[1] or "")},
+                      "topics": [], "messages": [], "back": ""}
+
+
+def undo_open(record, now=None) -> bool:
+    """Whether ``record`` is a project turned back that 撤销 can still bring back: not used yet and before ``until``."""
+    undo = record.get("undo") if isinstance(record.get("undo"), dict) else {}
+    stamp = time.time() if now is None else now
+    return (record.get("state") == projects.CANCELLED and record.get("state_reason") == projects.DOWNGRADED
+            and bool(undo) and not undo.get("used_at") and stamp <= float(undo.get("until") or 0))
 
 
 def cause(record) -> str:

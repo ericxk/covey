@@ -75,6 +75,10 @@ ACTIONS = {
     "bridge_project_stop_turn": CardAction("停负责人这一轮", handler="controls.project_stop_turn"),
     "bridge_project_downgrade": CardAction("不要专项", handler="controls.project_downgrade"),
     "bridge_project_lib_del": CardAction("删专项资料", handler="controls.project_lib_del"),
+    # 撤销 on the line a turned back project's card became: the owner's own click brings the project back (app/project/project_clicks.py
+    # undo_downgrade); the record changes in the click, the rest follows it. The card's message belongs to the topic the project grew
+    # from by then. Starts no task.
+    "bridge_project_undo": CardAction("撤销不要专项", handler="controls.project_undo"),
     # 不对 on a row of the 分流记录 and its form's 提交纠正 (taken off the cards, T898): a click on an older card says where.
     "bridge_project_triage_wrong": CardAction("纠正分流", bot_only=True, handler=RETIRED),
     "bridge_project_triage_fix": CardAction("提交纠正", bot_only=True, handler=RETIRED),

@@ -359,6 +359,7 @@
    "bridge_project_stop_turn",
    "bridge_project_triage_fix",
    "bridge_project_triage_wrong",
+   "bridge_project_undo",
    "bridge_proxy_add",
    "bridge_proxy_add_all",
    "bridge_proxy_budget",

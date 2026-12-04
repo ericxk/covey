@@ -228,6 +228,26 @@ def update(state_dir, project_id, change, *, stamp=True) -> dict:
         return record
 
 
+def revive(state_dir, project_id, change) -> dict:
+    """The one way back out of ``cancelled``: a project the owner turned back (state_reason ``downgraded``) paused again, the
+    owner's stop its reason (撤销 on the card it became, app/project/project_clicks.py undo_downgrade). ``change(record)`` edits
+    the record in the same write (no I/O in it: the lock is held) and may raise ValueError to refuse; it is not called
+    for any other record. KeyError for a record that does not exist, ValueError (nothing written) for one that was not turned back.
+    The state machine (``PROJECT_TRANSITIONS``) is not changed: no other cancelled project moves."""
+    path = record_path(state_dir, project_id)
+    with _lock(path):
+        record = _for_write(path)
+        if record.get("id") != project_id:
+            raise KeyError(project_id)
+        if record.get("state") != CANCELLED or record.get("state_reason") != DOWNGRADED:
+            raise ValueError("project was not turned back")
+        change(record)
+        record["state"], record["state_reason"] = PAUSED, OWNER_STOP
+        record["updated_at"] = time.time()
+        write_json(path, record, ensure_ascii=False, indent=2)
+        return record
+
+
 def set_state(state_dir, project_id, to, reason="") -> dict:
     """``update`` of the state alone: ``to`` with ``reason`` (kept in ``state_reason``)."""
     def change(record):

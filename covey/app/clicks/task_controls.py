@@ -490,6 +490,11 @@ class TaskControls(Redelivery):
         from covey.app.project import project_clicks
         return project_clicks.downgrade_project(self, ctx, event)
 
+    def project_undo(self, ctx, event):
+        """撤销 on the line a 不要专项 made of a 专项卡: see app/project/project_clicks.py undo_downgrade."""
+        from covey.app.project import project_clicks
+        return project_clicks.undo_downgrade(self, ctx, event)
+
     def project_lib_del(self, ctx, event):
         """删 on a row of a 专项卡's 资料库."""
         from covey.app.project import project_clicks
