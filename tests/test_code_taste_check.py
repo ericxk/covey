@@ -132,6 +132,73 @@ class CodeTasteCheckTest(unittest.TestCase):
                 return d.get("a") or d.get("b")  # taste: ignore[TASTE002]
         """))
 
+    def test_incremental_changed_lines_catches_body_and_multiline_edits_without_old_signature_noise(self):
+        # Editing only the body of except/stub/helper still flags TASTE001/TASTE008/TASTE018.
+        self.assertIn("TASTE001", self.codes("covey/inc_exc.py", """
+            def f():
+                try:
+                    return 1
+                except Exception:
+                    return None
+        """, changed_lines={5}))
+        self.assertIn("TASTE008", self.codes("covey/inc_stub.py", """
+            def old_stub(x):
+                return None
+        """, changed_lines={2}))
+        self.assertIn("TASTE018", self.codes("covey/inc_helper.py", """
+            def _tiny(x):
+                return x + 1
+            def main(v):
+                return _tiny(v)
+        """, changed_lines={2}))
+
+        # Multiline signature edits trigger TASTE004/TASTE019, while editing the body of an old function does not.
+        sig_code = """
+            def legacy(
+                a,
+                *,
+                b=1,
+            ):
+                return a + b
+        """
+        self.assertIn("TASTE004", self.codes("covey/inc_sig.py", sig_code, changed_lines={4}))
+        self.assertNotIn("TASTE004", self.codes("covey/inc_sig.py", sig_code, changed_lines={6}))
+
+        many_code = """
+            def huge(
+                a, b, c, d, e,
+                f, g, h, i, j, k,
+            ):
+                return a
+        """
+        self.assertIn("TASTE019", self.codes("covey/inc_many.py", many_code, changed_lines={3}))
+        self.assertNotIn("TASTE019", self.codes("covey/inc_many.py", many_code, changed_lines={5}))
+
+        # Multiline BoolOp continuation line triggers TASTE002.
+        self.assertIn("TASTE002", self.codes("covey/inc_or.py", """
+            def f(d):
+                return (
+                    d.get("a")
+                    or d.get("b")
+                )
+        """, changed_lines={4}))
+
+        # Adding frozen=True decorator triggers TASTE003 on existing mutable field.
+        self.assertIn("TASTE003", self.codes("covey/inc_dc.py", """
+            from dataclasses import dataclass, field
+            @dataclass(frozen=True)
+            class Box:
+                items: list[str] = field(default_factory=list)
+        """, changed_lines={2}))
+
+        # Multiline slice continuation line triggers TASTE017 when no truncation cue is present.
+        self.assertIn("TASTE017", self.codes("covey/inc_slice.py", """
+            def f(s):
+                return s[
+                    :40
+                ]
+        """, changed_lines={3}))
+
 
 if __name__ == "__main__":
     unittest.main()

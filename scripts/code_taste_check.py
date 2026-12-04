@@ -185,6 +185,12 @@ def _has_abstract_or_overload(node: ast.FunctionDef | ast.AsyncFunctionDef) -> b
     return False
 
 
+def _sig_end(node: ast.FunctionDef | ast.AsyncFunctionDef) -> int:
+    if node.body and node.body[0].lineno > node.lineno:
+        return node.body[0].lineno - 1
+    return node.lineno
+
+
 def check_file(path: Path, root: Path, changed_lines: set[int] | None = None) -> list[Finding]:
     rel = _rel(path, root)
     try:
@@ -195,9 +201,13 @@ def check_file(path: Path, root: Path, changed_lines: set[int] | None = None) ->
     lines = source.splitlines()
     found: list[Finding] = []
 
-    def emit(lineno: int, code: str, severity: str, message: str) -> None:
-        if changed_lines is not None and lineno not in changed_lines:
-            return
+    def emit(lineno: int, code: str, severity: str, message: str,
+             end_lineno: int | None = None, extra_lines: set[int] | tuple[int, ...] = ()) -> None:
+        if changed_lines is not None:
+            stop = max(lineno, end_lineno or lineno)
+            if (not any(ln in changed_lines for ln in range(lineno, stop + 1))
+                    and not any(ln in changed_lines for ln in extra_lines)):
+                return
         if _ignored(lines, lineno, code):
             return
         found.append(Finding(rel, lineno, code, severity, message))
@@ -215,16 +225,19 @@ def check_file(path: Path, root: Path, changed_lines: set[int] | None = None) ->
             args = node.args
             n_params = len(args.posonlyargs) + len(args.args) + len(args.kwonlyargs)
             if n_params > 10:
-                emit(node.lineno, "TASTE019", "error", f"top-level function '{node.name}' has {n_params} parameters (>10)")
+                emit(node.lineno, "TASTE019", "error", f"top-level function '{node.name}' has {n_params} parameters (>10)",
+                     end_lineno=_sig_end(node))
             if not _has_abstract_or_overload(node) and _is_stub_body(node.body):
-                emit(node.lineno, "TASTE008", "warning", f"top-level stub function '{node.name}' only returns None/pass")
+                emit(node.lineno, "TASTE008", "warning", f"top-level stub function '{node.name}' only returns None/pass",
+                     end_lineno=node.end_lineno)
             if node.name.startswith("_") and not node.name.startswith("__"):
                 body = node.body
                 if body and isinstance(body[0], ast.Expr) and isinstance(body[0].value, ast.Constant) and isinstance(body[0].value.value, str):
                     body = body[1:]
                 span = (body[-1].end_lineno - body[0].lineno + 1) if body else 0
                 if 0 < span <= 3 and name_uses.get(node.name, 0) == 1:
-                    emit(node.lineno, "TASTE018", "error", f"single-call <=3-line private helper '{node.name}' should be inlined")
+                    emit(node.lineno, "TASTE018", "error", f"single-call <=3-line private helper '{node.name}' should be inlined",
+                         end_lineno=node.end_lineno)
 
     in_cards = "/cards/" in f"/{rel}" or rel.startswith("cards/")
     sys_path_exempt = any(rel.startswith(prefix) or rel == prefix for prefix in SYS_PATH_EXEMPT)
@@ -235,7 +248,8 @@ def check_file(path: Path, root: Path, changed_lines: set[int] | None = None) ->
             if is_broad and _is_swallow_body(node.body) and not _has_log_call(node.body):
                 line_text = lines[node.lineno - 1] if 0 < node.lineno <= len(lines) else ""
                 if "noqa: BLE001" not in line_text:
-                    emit(node.lineno, "TASTE001", "error", "unlogged silent broad except Exception")
+                    emit(node.lineno, "TASTE001", "error", "unlogged silent broad except Exception",
+                         end_lineno=node.end_lineno)
 
         elif isinstance(node, ast.BoolOp) and isinstance(node.op, ast.Or):
             non_env_gets = sum(
@@ -244,20 +258,28 @@ def check_file(path: Path, root: Path, changed_lines: set[int] | None = None) ->
                 and v.func.attr == "get" and not _is_env_target(v.func.value)
             )
             if non_env_gets >= 2:
-                emit(node.lineno, "TASTE002", "error", "multi-alias .get() or .get() fallback on non-env mapping")
+                emit(node.lineno, "TASTE002", "error", "multi-alias .get() or .get() fallback on non-env mapping",
+                     end_lineno=node.end_lineno)
 
         elif isinstance(node, ast.ClassDef):
             if _is_frozen_dataclass(node):
+                frozen_lines = {
+                    ln for dec in node.decorator_list
+                    for ln in range(dec.lineno, (dec.end_lineno or dec.lineno) + 1)
+                }
                 for stmt in node.body:
                     if isinstance(stmt, ast.AnnAssign) and (_is_mutable_annotation(stmt.annotation) or _is_mutable_factory(stmt.value)):
-                        emit(stmt.lineno, "TASTE003", "error", "frozen dataclass has mutable list/dict/set field")
+                        emit(stmt.lineno, "TASTE003", "error", "frozen dataclass has mutable list/dict/set field",
+                             end_lineno=stmt.end_lineno, extra_lines=frozen_lines)
                     if isinstance(stmt, ast.AnnAssign) and _is_optional_callable(stmt.annotation):
-                        emit(stmt.lineno, "TASTE010", "warning", "dataclass field holds optional Callable hook")
+                        emit(stmt.lineno, "TASTE010", "warning", "dataclass field holds optional Callable hook",
+                             end_lineno=stmt.end_lineno)
             for stmt in node.body:
                 if isinstance(stmt, ast.FunctionDef) and stmt.name == "__init__":
                     for arg in (*stmt.args.args[1:], *stmt.args.kwonlyargs):
                         if _is_optional_callable(arg.annotation):
-                            emit(arg.lineno, "TASTE010", "warning", f"__init__ parameter '{arg.arg}' is an optional Callable hook")
+                            emit(arg.lineno, "TASTE010", "warning", f"__init__ parameter '{arg.arg}' is an optional Callable hook",
+                                 end_lineno=arg.end_lineno)
 
         elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             args = node.args
@@ -265,20 +287,24 @@ def check_file(path: Path, root: Path, changed_lines: set[int] | None = None) ->
                 regular = [a for a in (*args.posonlyargs, *args.args) if a.arg not in ("self", "cls")]
                 total = len(regular) + len(args.kwonlyargs)
                 if total <= 3:
-                    emit(node.lineno, "TASTE004", "warning", f"bare '*' on '{node.name}' with only {total} parameters")
+                    emit(node.lineno, "TASTE004", "warning", f"bare '*' on '{node.name}' with only {total} parameters",
+                         end_lineno=_sig_end(node))
 
         elif isinstance(node, ast.Call) and not sys_path_exempt:
             if (isinstance(node.func, ast.Attribute) and node.func.attr in ("insert", "append")
                     and isinstance(node.func.value, ast.Attribute) and node.func.value.attr == "path"
                     and isinstance(node.func.value.value, ast.Name) and node.func.value.value.id == "sys"):
-                emit(node.lineno, "TASTE005", "error", "runtime sys.path mutation outside entrypoints")
+                emit(node.lineno, "TASTE005", "error", "runtime sys.path mutation outside entrypoints",
+                     end_lineno=node.end_lineno)
 
         elif isinstance(node, ast.Subscript) and not in_cards and isinstance(node.slice, ast.Slice):
             sl = node.slice
             if sl.lower is None and isinstance(sl.upper, ast.Constant) and isinstance(sl.upper.value, int) and sl.upper.value > 16:
-                line_text = lines[node.lineno - 1] if 0 < node.lineno <= len(lines) else ""
-                if not any(cue in line_text for cue in TRUNC_CUES):
-                    emit(node.lineno, "TASTE017", "warning", f"slice [:{sl.upper.value}] without explicit truncation indicator")
+                stop = min(len(lines), node.end_lineno or node.lineno)
+                span_text = "\n".join(lines[max(0, node.lineno - 1):stop])
+                if not any(cue in span_text for cue in TRUNC_CUES):
+                    emit(node.lineno, "TASTE017", "warning", f"slice [:{sl.upper.value}] without explicit truncation indicator",
+                         end_lineno=node.end_lineno)
 
     return found
 

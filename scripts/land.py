@@ -38,6 +38,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 import time
@@ -56,6 +57,25 @@ HOOK = "covey.land-hook"
 # by these (a topic number or a date in a public doc, a path or an address the privacy check knows), each after a whole
 # batch's full run (T1174). A clone without them (a test's) skips the gate.
 GATE = ("test_glossary", "test_privacy_check", "test_copy")
+WEB_CORE_TESTS = (
+    "sensitivity.test.mjs",
+    "short-tags.test.mjs",
+    "scheme1.test.mjs",
+    "words.test.mjs",
+    "search.test.mjs",
+    "quick-switch.test.mjs",
+    "settings-search.test.mjs",
+    "memory-center.test.mjs",
+    "workspace.test.mjs",
+)
+WEB_ZERO_DEP_TESTS = (
+    "quick-switch.test.mjs",
+    "settings-search.test.mjs",
+    "workspace.test.mjs",
+    "project-page.test.mjs",
+    "device-monitor.test.mjs",
+    "progress.test.mjs",
+)
 GATE_SECONDS = 300
 # unittest's lines as test_map.py prints them: "FAIL: name (test_x.Case.test_y)", and a module whose child process
 # ended without its report "ERROR: test_x (exit code 3)".
@@ -409,7 +429,9 @@ def gate(cwd=None) -> None:
     root = Path(git("rev-parse", "--show-toplevel", cwd=cwd).strip())
     names = [name for name in GATE if (root / "tests" / f"{name}.py").is_file()]
     taste_script = root / "scripts" / "code_taste_check.py"
-    if not names and not taste_script.is_file():
+    web_dir = root / "web"
+    web_changed = bool(git("diff", "--name-only", f"{REMOTE}/{MAIN}...HEAD", "--", "web", cwd=cwd, check=False).strip())
+    if not names and not taste_script.is_file() and not (web_changed and (web_dir / "scripts").is_dir()):
         return
     env = _core_only_env({"PYTHONPATH": os.pathsep.join(filter(None, [str(root), os.environ.get("PYTHONPATH")]))})
     runs = [subprocess.Popen([sys.executable, "-B", "-m", "unittest", name], cwd=root / "tests", env=env,
@@ -431,7 +453,7 @@ def gate(cwd=None) -> None:
     if taste_script.is_file():
         ran_names.append("code_taste_check")
         try:
-            taste = subprocess.run([sys.executable, "-B", str(taste_script), "--base", f"{REMOTE}/{MAIN}"],
+            taste = subprocess.run([sys.executable, "-B", str(taste_script), "--base", f"{REMOTE}/{MAIN}", "--strict"],
                                    cwd=root, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True,
                                    timeout=GATE_SECONDS)
         except subprocess.TimeoutExpired:
@@ -440,6 +462,37 @@ def gate(cwd=None) -> None:
             if taste.returncode != 0:
                 lines = [line for line in (taste.stdout + taste.stderr).splitlines() if line.strip()]
                 failed.append("code_taste_check: " + "; ".join(lines[:5]))
+    if web_changed and (web_dir / "scripts").is_dir() and shutil.which("node"):
+        gen_look = web_dir / "scripts" / "gen-look.mjs"
+        if gen_look.is_file():
+            ran_names.append("web_gen_look")
+            try:
+                look = subprocess.run(["node", str(gen_look), "--check"], cwd=web_dir, stdin=subprocess.DEVNULL,
+                                      capture_output=True, text=True, timeout=GATE_SECONDS)
+            except subprocess.TimeoutExpired:
+                failed.append(f"web_gen_look: no result in {GATE_SECONDS} s")
+            else:
+                if look.returncode != 0:
+                    lines = [line for line in (look.stdout + look.stderr).splitlines() if line.strip()]
+                    failed.append("web_gen_look: " + "; ".join(lines[:5]))
+        has_deps = (web_dir / "node_modules").is_dir()
+        candidates = WEB_CORE_TESTS if has_deps else WEB_ZERO_DEP_TESTS
+        web_tests = [f"scripts/{name}" for name in candidates if (web_dir / "scripts" / name).is_file()]
+        if web_tests:
+            ran_names.append("web_core_tests")
+            alias = web_dir / "scripts" / "alias.mjs"
+            cmd = ["node", *(["--import", "./scripts/alias.mjs"] if alias.is_file() else []), "--test", *web_tests]
+            try:
+                wt = subprocess.run(cmd, cwd=web_dir, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                                    timeout=GATE_SECONDS)
+            except subprocess.TimeoutExpired:
+                failed.append(f"web_core_tests: no result in {GATE_SECONDS} s")
+            else:
+                if wt.returncode != 0:
+                    lines = [line for line in (wt.stdout + wt.stderr).splitlines() if line.strip()]
+                    failed.append("web_core_tests: " + "; ".join(lines[:5]))
+            if not has_deps:
+                print("note: web/node_modules missing; ran zero-dependency web checks only", flush=True)
     if failed:
         raise LandError("the hand-in checks failed, nothing was queued (run them with `python3 -B scripts/test_map.py run "
                         "--why ... " + " ".join(f"tests/{name}.py" for name in names) + "`, fix, commit, hand in again): "
