@@ -354,7 +354,7 @@ class AboutTabTests(HubCase):
         self.assertEqual({v['kind'] for _, v in values(self.card())}, {TAB})
 
     def test_with_the_web_page_each_group_is_a_sentence_and_the_switches_are_the_web_pages(self):
-        """T1254: a sentence a group (all on, or how many and which are not), no COVEY_* name in the text, a button to the web page's
+        """U39: a sentence a group (all on, or how many and which are not), no COVEY_* name in the text, a button to the web page's
         能做什么; without the page the whole list stays."""
         with mock.patch('covey.core.web_sync.page_url', return_value='https://page.example/app'), \
                 mock.patch.dict(os.environ, {'COVEY_DIGEST_TIMES': 'off', 'COVEY_MEMORY': '0'}):

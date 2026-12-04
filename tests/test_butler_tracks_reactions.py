@@ -159,7 +159,7 @@ class QueuedTest(ReactionsCase):
         self.assertEqual(self.marks("om_3"), [("list", "om_3", "OneSecond"), ("unreact", "om_3", "r-q"), ("react", "om_3", "OnIt")])
 
     def test_a_queued_message_gets_one_line_naming_the_task_it_waits_behind_and_none_when_its_turn_starts(self):
-        # F-B4 (docs/ui.md U28): the line under the owner's message is the only words; the reaction does the rest.
+        # docs/ui.md U28: the line under the owner's message is the only words; the reaction does the rest.
         with mock.patch.dict(os.environ, {butler_tracks.MAX_ENV: "2"}):
             self.send("om_1", LONG)
             self.run_job("om_1")

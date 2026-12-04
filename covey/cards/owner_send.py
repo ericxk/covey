@@ -5,7 +5,7 @@ question about the draft, and changes nothing here (T604 #13). Several people fo
 Then what came of it, the button back when it certainly did not go out (重新发送). Every value carries its kind and the
 draft's id; 发送 also the digest of the text drawn, so a click on an older drawing is told apart.
 
-不发送 asks in place (T1254): the click draws the card again with ``view['confirm']``, the buttons' line replaced by the question,
+不发送 asks in place (U38): the click draws the card again with ``view['confirm']``, the buttons' line replaced by the question,
 确认不发 (red border, not the main button) and 取消 (the same kind with ``cancel``); only 确认不发 (``confirm``) drops the draft. A click
 on an older card's 不发送 asks too. The card carries ``enable_forward: false``: a draft is the owner's alone."""
 from __future__ import annotations

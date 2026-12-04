@@ -256,7 +256,7 @@ class ClickTests(OwnerSendCase):
         self.assertEqual(web_send.call_count, 1)
 
     def test_drop_asks_in_place_first_and_only_the_confirmation_drops(self):
-        # T1254: 不发送 turns its row into a question with 确认不发 (red border, not the main button) and 取消; nothing is dropped yet.
+        # U38: 不发送 turns its row into a question with 确认不发 (red border, not the main button) and 取消; nothing is dropped yet.
         record = self.draft()
         self.assertEqual(self.click(record, DROP), "owner_send_drop_ask")
         self.assertEqual(records.read(self.state, record["id"])["status"], "drafted")

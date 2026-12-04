@@ -439,7 +439,7 @@ class ButlerPanelTests(UnifiedCase):
             self.ctx, {}, {'kind': panel_card.LEAD_HARNESS, 'option': 'codex', 'token': 't', 'revision': 1}), {})
 
     def test_with_the_web_page_the_card_keeps_model_and_budget_and_sends_the_rest_there(self):
-        """T1254 (U14, U15 on the card): 管家和负责人's 模型 and 思考预算 stay, the other sections and 更多 are the web page's, a grey
+        """U14, U15, U39 on the card: 管家和负责人's 模型 and 思考预算 stay, the other sections and 更多 are the web page's, a grey
         line and a button go there; an older card's click on a row that left the card still acts."""
         settings.update(self.ctx.state_dir, model='claude-model', effort='high')
         with mock.patch('covey.core.web_sync.page_url', return_value='https://page.example/app'):

@@ -1,4 +1,4 @@
-"""The second batch of card polish for the flow cards (B5 B6 B7 B8 B12 F-B4 and 打开网页): a group's cards say who did it and when
+"""Card flow rules (docs/ui.md U4, U10, U28, U39, U40): a group's cards say who did it and when
 (core/by_line.py), a group of more than four questions is one card in pages, a single question of more than eight options is a
 dropdown, the task card is sent out of streaming mode, a reply past MAX_PAGES cards keeps its conclusion on one card, and the
 task card has 打开网页 when the web page is set. The supplement's and the butler's queue lines are in test_steer.py and

@@ -13,7 +13,7 @@ draws it again from the deployment as it is then. ``view`` (app/panels/about_pan
 - ``extensions``: the enabled extension packages' names; ``state_dir``: the service's, for the command;
 - no ``notice``: the 诊断 card has the refusal line.
 
-With the web page's address (``url``, cards/settings_hub.py web_url) the part is short (T1254): the machine, a sentence a group
+With the web page's address (``url``, cards/settings_hub.py web_url, U39) the part is short: the machine, a sentence a group
 (all on, or how many are and which are not) and a button to the web page's 能做什么, where each feature, what it does and its
 switch are. Without it (``url`` empty) the whole list above stays, as it was.
 """

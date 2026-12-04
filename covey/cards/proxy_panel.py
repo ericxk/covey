@@ -11,7 +11,7 @@ members after a confirmation; gone from the card once something is added); last,
 card's settings rows (Harness, 供应商, 模型, 思考预算; no select) under a heading that names it. Every control's value
 carries its kind, the panel's token and the revision drawn.
 
-With the web page's address (``web``, cards/settings_hub.py web_url, T1254) the card keeps what is done in a hurry: the status line,
+With the web page's address (``web``, cards/settings_hub.py web_url, U39) the card keeps what is done in a hurry: the status line,
 关闭代答, 去登录 and 刷新, 最近 and the last RECENT_ROWS of the whitelist with 暂停 and 删除; adding, searching, a group's members
 and the model rows are the web page's 代答 (a grey line says so and a button goes there). A delete asks in place in either look
 (``view['confirm']``: {kind, key} of the one asked, drawn in the row by ``asking``): the row becomes a question with 确认删除 (red

@@ -102,7 +102,7 @@ class PagedTest(unittest.TestCase):
                             element_id=ANSWER_ID, tail=list(tail_elements))
 
     def test_each_card_fits_once_serialized_json_even_for_quote_heavy_text(self):
-        # Live IM probe (A10): Feishu does not count the double-escaped request string against 30 KB,
+        # Live IM probe (docs/ui.md U40): Feishu does not count the double-escaped request string against 30 KB,
         # so pagination and card_limits.check share the once-serialized json_size measure.
         text = '"x": "y",\n' * 6000
         cut = pages.paged(text, self.draw())

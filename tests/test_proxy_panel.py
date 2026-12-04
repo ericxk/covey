@@ -64,7 +64,7 @@ class PanelTests(ProxyCase):
         return self.app._handle_card_action_event(self.click_event(kind, **options), self.ctx)
 
     def confirmed(self, kind, **options):
-        """A delete as the card takes it now (T1254): 删除 or 删除全部 asks in its row, 确认删除 does it; the outcome of the second."""
+        """A delete as the card takes it now (U38): 删除 or 删除全部 asks in its row, 确认删除 does it; the outcome of the second."""
         self.click(kind, **options)
         return self.click(kind, confirm=True, **options)
 
@@ -656,7 +656,7 @@ class PanelTests(ProxyCase):
         self.click(panel.PAUSE, contact='p2p:ou_zhang')
         self.assertIn(GONE, self.text())
 
-    # -- T1254: the card with the web page, and a delete that asks in its row ---------------------------------------------------
+    # -- U38 / U39: the card with the web page, and a delete that asks in its row ------------------------------------------------
 
     WEB = 'https://page.example/app'
 

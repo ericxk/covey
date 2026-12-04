@@ -1237,7 +1237,7 @@ class CardPublishTest(TopicFixture, unittest.TestCase):
 
 
 class ForwardTest(unittest.TestCase):
-    """T1254 (B13): the cards that carry a login, a draft or a reply meant for the owner alone cannot be forwarded; no other card says so."""
+    """docs/ui.md U40: the cards that carry a login, a draft or a reply meant for the owner alone cannot be forwarded; no other card says so."""
 
     def test_the_sensitive_cards_say_enable_forward_false_in_every_state(self):
         import test_card_golden as golden

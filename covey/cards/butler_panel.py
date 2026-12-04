@@ -337,7 +337,7 @@ def closed_section(part, line, click, title=''):
                border=True)
 
 
-# With the web page (``web``, cards/settings_hub.py web_url) 配置 keeps two rows, the ones changed in passing, and sends the rest there (T1254).
+# With the web page (``web``, cards/settings_hub.py web_url) 配置 keeps two rows, the ones changed in passing, and sends the rest there (U39).
 WEB_KEYS = ('model', 'effort')
 WEB_NOTE = '新话题、辅助模型、供应商、子 Agent 等其余设置，在网页里改。'
 

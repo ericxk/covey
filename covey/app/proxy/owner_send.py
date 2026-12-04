@@ -438,7 +438,7 @@ class OwnerSend:
             records.write(ctx.state_dir, record)
             return {"state": "drafted"}, "owner_send_pick", record
         if kind == DROP and not (value.get("confirm") and shown.get("confirm")):
-            # 不发送 asks in place (T1254), also from an older card; 取消 draws the card as it was. Only 确认不发 on a card that
+            # 不发送 asks in place (U38), also from an older card; 取消 draws the card as it was. Only 确认不发 on a card that
             # asked drops it: nothing is dropped here.
             return {"state": state, **({} if value.get("cancel") else {"confirm": True})}, \
                 "owner_send_keep" if value.get("cancel") else "owner_send_drop_ask", record

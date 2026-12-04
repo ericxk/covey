@@ -9,7 +9,7 @@ from typing import Any
 
 from covey.cards.elements import CARD_NODES, card, element_count, json_size, md
 from covey.cards.ui import BODY_PADDING, BODY_SPACING, alongside_line, banded, labelled, role_of, speaker_row, split_ask
-from covey.core import card_limits, rich_md, turn_words
+from covey.core import rich_md, turn_words
 from covey.core.text import local_links, redact
 
 STREAM_PROGRESS_STATUS_MAX_CHARS = 22000
