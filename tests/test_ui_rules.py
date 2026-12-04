@@ -465,20 +465,20 @@ class MoreFoldTest(unittest.TestCase):
 
 
 class WebSettingsLayoutTest(unittest.TestCase):
-    """U16: the web page's 设置 is the A look the owner chose (T970): its categories down the left (模型, 工作空间, 记忆, …) with the search box above them,
-    one width; a setting a row in a card (its name on the left, its control on the right; one frame, none in another); T1001: 「模型」
-    (once 配置) is one card, a row a role (新话题, 子 Agent only while Claude Code is used, 管家和负责人 with 压缩阈值 in its popover,
-    代答, 辅助模型 with its latest outcome always open under it), a button each that opens their linked choices; no line of words
-    under a row (its words are the name's tooltip); 代答 has its switch, its login and the whitelist with an e-mail box on top; no tab
-    has 去飞书改 (read off the page's source, as the page's own tests do)."""
+    """U16: the web page's 设置 uses a flat independent top bar (back to workspace, horizontal category tabs 模型/工作空间/记忆/代答/用量/账号与额度/更新,
+    search box and theme toggle on the right, single-column width with a uniform page heading on every tab); a setting a row in a card
+    (its name on the left, its control on the right; one frame, none in another); 「模型」 is one card, a row a role (新话题, 子 Agent only
+    while Claude Code is used, 管家和负责人 with 压缩阈值 in its popover, 代答, 辅助模型 with its latest outcome always open under it),
+    a button each that opens their linked choices; no line of words under a row (its words are the name's tooltip); 代答 has its switch,
+    its login and the whitelist with an e-mail box on top; no tab has 去飞书改 (read off the page's source, as the page's own tests do)."""
 
     def setUp(self):
         cv = REPO / "web" / "client" / "src" / "cv"
         self.tsx = settings_tsx()
         self.css = (cv / "settings.css").read_text(encoding="utf-8")
 
-    def test_categories_on_the_left_one_width(self):
-        """Settings uses a flat top bar with back-to-workspace, horizontal category tabs, and a single-column width (no double sidebar)."""
+    def test_flat_topbar_and_single_column_width(self):
+        """Settings uses a flat top bar with back-to-workspace, horizontal category tabs, topbar search, theme toggle, and page headings."""
         self.assertIn('<div className="st-in st-a st-flat">', self.tsx)
         logic = (REPO / "web" / "client" / "src" / "cv" / "pathsDevices.ts").read_text(encoding="utf-8")
         self.assertIn("return [...covTabs.slice(0, 1), ...mid, ...covTabs.slice(1)];", logic)
@@ -486,6 +486,12 @@ class WebSettingsLayoutTest(unittest.TestCase):
         self.assertIn('<header className="st-topbar"', self.tsx)
         self.assertIn('<nav className="st-flattabs" aria-label="设置分类">', self.tsx)
         self.assertIn('data-testid="settings-back"', self.tsx)
+        self.assertIn('<div className="st-topsearch">', self.tsx)
+        self.assertIn("<ThemeToggle />", self.tsx)
+        for heading in ("{WORKSPACE_TAB.label}", "{MEMORY_TAB.label}", "{USAGE_TAB.label}", "{ABOUT_TAB.label}",
+                        "{UPGRADE_TAB.label}", "{QUOTA_TAB.label}"):
+            with self.subTest(heading=heading):
+                self.assertIn(f'<h2 className="st-ph">{heading}</h2>', self.tsx)
         self.assertNotIn("' wide'", self.tsx)
         self.assertNotIn(".st-in.wide", self.css)
 
@@ -527,20 +533,25 @@ class WebSettingsLayoutTest(unittest.TestCase):
 
 
 class WebSettingsSearchTest(unittest.TestCase):
-    """U20: the web page's 设置 has a search box above its categories that lists the settings found across them, each section as
-    it is drawn, the categories counting what they hold. T1001: when a change takes effect is said once, in the receipt of the save
-    and at the foot of a model button's popover, and in the name's tooltip of a row of its own; no grey line under each row."""
+    """U20: the web page's 设置 has a search box on the right of its flat top bar that lists the settings found across tabs, each section as
+    it is drawn, the top-bar tabs counting what they hold and dimming empty ones. When a change takes effect is said once, in the receipt
+    of the save and at the foot of a model button's popover, and in the name's tooltip of a row of its own; no grey line under each row."""
 
     def setUp(self):
         cv = REPO / "web" / "client" / "src" / "cv"
         self.tsx = settings_tsx()
         self.css = (cv / "settings.css").read_text(encoding="utf-8")
+        self.scheme1 = (cv / "scheme1.css").read_text(encoding="utf-8")
 
     def test_search_box_results_and_counts(self):
+        self.assertIn('<div className="st-topsearch">', self.tsx)
         self.assertIn("<SearchBox q={query} onChange={setQuery} />", self.tsx)
         self.assertRegex(self.tsx, r"\{searching \? <SearchResults found=\{found\}")
         self.assertIn('<span className="st-tabn">{counts[t.key]}</span>', self.tsx)
-        self.assertRegex(self.css, r"\.cv \.st-side\{position:sticky")
+        self.assertIn("searching && !counts[t.key] ? 'dim' : ''", self.tsx)
+        for selector in (".cv .st-topbar {", ".cv .st-flattabs {", ".cv .st-topsearch {", ".cv .st-flattab.dim {"):
+            with self.subTest(selector=selector):
+                self.assertIn(selector, self.scheme1)
 
     def test_when_said_once_not_under_each_row(self):
         for line in ("const topicEff: string = whenLine(topicModel);", "const mainEff: string = whenLine(mainModel);",
@@ -693,13 +704,13 @@ class MemoryPathsTest(unittest.TestCase):
 
 
 class WorkspacePageTest(unittest.TestCase):
-    """U26: 设置's 工作空间 (/settings/workspace) as the owner's chosen samples s1, s2, s2b have it: its line of grey words, the
-    change of home's banner, then 主目录 (the template's variables in Chinese, 「更改…」's drawer: 520px on the right, 92% from
-    the bottom on a phone, the check item by item, the two cards, the restart warning above the buttons, 路径不对，先改路径), the home's
-    AGENTS.md (its 建议 on top, written only after their preview; the document edited in place and saved as you stop, the blocks not
-    touched kept byte for byte, the standard part folded and read only, a terminal's change never overwritten: 看对比 / 改用磁盘上的版本 /
-    在磁盘版基础上合并; 历史), 技能和搜索排除, 本机与设备 (one card a machine, 本机 first, the monitor charts, the paths under it, folded
-    past 8, the frozen on a line, the ones of no listed device on a card of their own); 设置's search finds its parts."""
+    """U26: 设置's 工作空间 (/settings/workspace) highlights high-frequency sections first: intro line, change-of-home banner,
+    主目录 (template variables in Chinese, 「更改…」 drawer 520px right / 92vh phone with live check and restart warning),
+    本机与设备 (one card per machine, 本机 first, single-line live CPU/mem/disk metrics with monitor charts folded by default,
+    paths folded past 8, frozen on a line, unlisted devices on their own card), 主目录的 AGENTS.md (suggestions on top written
+    only after preview, standard part collapsed to a slim read-only bar, edited in place without overwriting terminal edits,
+    history & rollback), and a bottom default-collapsed 高级配置与调试 section (prompt sizes, role rules, skills and ignore,
+    auto-expanded on ?at=); 设置's search finds its parts."""
 
     WEB_CV = REPO / "web" / "client" / "src" / "cv"
 
@@ -712,17 +723,27 @@ class WorkspacePageTest(unittest.TestCase):
                  'data-testid="workspace-advanced"', "<TurnSummary ", "<RoleRulesBlock ", "<SkillsIgnore "]
         at = [page.index(part) for part in order]
         self.assertEqual(at, sorted(at))
+        self.assertIn("const [advOpen, setAdvOpen] = useState<boolean>(wantsAdvanced);", page)
+        self.assertIn('data-testid="workspace-advanced-toggle"', page)
+        self.assertIn("{advOpen ? (", page)
         self.assertIn("pool.review.filter(isWorkspaceReview).sort((a, b) => b.created_at - a.created_at)", page)
         self.assertIn('id="ws-suggest-path"', page)
         logic = self.read("workspace.ts")
         self.assertIn("export const FOLD_AT = 8;", logic)
         self.assertIn("export const VAR_WORDS: Record<string, string> = { home: '主目录', date: '日期', no: '话题号', slug: '短名', topic8: '话题 8 位', run: '这一轮' };", logic)
         self.assertIn("const OLD_VAR_WORDS: Record<string, string> = { 话题8位: 'topic8' };", logic)  # 改名前写的 {话题8位} 照样认
-        self.assertIn("<DeviceMonitor r={r} range={c.range} now={now} />", self.read("MachineCard.tsx"))
+        card = self.read("MachineCard.tsx")
+        self.assertIn("const [chartsOpen, setChartsOpen] = useState<boolean>(false);", card)
+        self.assertIn('data-testid="machine-metrics-row"', card)
+        self.assertIn('data-testid="machine-monitor-toggle"', card)
+        self.assertIn("{chartsOpen ? <div className=\"ws-mon\"><DeviceMonitor r={r} range={c.range} now={now} /></div> : null}", card)
 
     def test_the_agents_md_is_edited_in_place_and_never_overwrites_the_disk(self):
         # The home's document and what was split out of it (T1171): the AGENTS.md card, the history, the operations.
-        doc = "\n".join(self.read(name) for name in ("HomeDoc.tsx", "EnvCard.tsx", "HomeHistory.tsx", "homeOps.ts"))
+        home_doc = self.read("HomeDoc.tsx")
+        self.assertIn('className="ws-std-slim" data-testid="home-doc-rules"', home_doc)
+        self.assertIn("const [rulesOpen, setRulesOpen] = useState<boolean>(false);", home_doc)
+        doc = "\n".join((home_doc, *(self.read(name) for name in ("EnvCard.tsx", "HomeHistory.tsx", "homeOps.ts"))))
         self.assertIn('id="ws-suggest-env"', doc)
         # 写入 AGENTS.md: a preview first, then 确认写入 with the sha it previewed.
         self.assertIn("writeAgentsOp(r, agents.sha)", doc)
@@ -887,6 +908,14 @@ class MemoryCanvasTest(unittest.TestCase):
             with self.subTest(gone=gone):
                 self.assertNotIn(gone, page)
         self.assertIn("canvas.current?.reveal(", page)  # A hit of the search, ?code=: the line on the canvas.
+        # 待确认默认收成顶部可折叠轻条，且界面正文不露 5 位内部短码
+        self.assertIn('data-testid="memory-review-strip"', page)
+        self.assertIn('data-testid="memory-review-toggle"', page)
+        self.assertIn("defaultOpen = false", page)
+        self.assertIn("const [open, setOpen] = useState<boolean>(defaultOpen);", page)
+        for name in ("MemoryCenter.tsx", "MemoryCanvas.tsx", "ProjectMemory.tsx"):
+            with self.subTest(file=name):
+                self.assertNotRegex(self.read(name), r">\{[^}]*\.code\}<")
 
     def test_sections_by_scope_and_one_line_an_entry(self):
         logic = self.read("memoryCanvas.ts")
@@ -1268,10 +1297,9 @@ class RailTabsTest(unittest.TestCase):
         self.assertIn('className="btn pri sm a-hact"', self.read("TopicPage.tsx"))
 
 class PinnedSidebarTest(unittest.TestCase):
-    """U34: 置顶 on the web sidebar as the owner's chosen sample B has it (2026-12-02): a section of its own above 要你处理, one line a
-    topic as 最近话题's rows, in the order they were pinned, more than 5 folded; the pin at a row's end shown on hover or focus, and
-    always, filled, on a pinned topic's row in every list (never a crossed-out pin); a pin button with words on a topic's page; 置顶
-    atop the phone's 话题 page."""
+    """U34: 置顶 on the web sidebar under quick status filters and above the persistent project tree, one line a topic in pinned order
+    with drag reorder and dropzones, more than 5 folded; pin button shown on hover/focus and always filled on pinned rows; smooth drag
+    ordering across projects/subtopics/loose topics; top 6-slot LRU WorkTabBar; project links default to 对话 (chat) with no 简报优先 switch."""
 
     WEB_CV = REPO / "web" / "client" / "src" / "cv"
 
@@ -1284,28 +1312,44 @@ class PinnedSidebarTest(unittest.TestCase):
         self.assertLess(pinned, shell.index('id="side-projects"', pinned), "置顶在专项树上面")
         self.assertIn("<TopicRow key={t.key} t={t} active={isOn(t)} stopped={stoppedKeys.has(t.key)} pin bright />", shell)
         self.assertIn('<PinButton t={t} className="a-pinb" />', shell)
+        for drag_anchor in ('data-testid="side-quick-filters"', 'data-testid="side-pin-dropzone"',
+                            'data-testid="side-loose-dropzone"', 'data-testid="side-drop-into-pill"',
+                            "saveProjectOrder(", "savePinOrder(", "saveTopicOrder("):
+            with self.subTest(drag_anchor=drag_anchor):
+                self.assertIn(drag_anchor, shell)
         pins = (REPO / "web" / "client" / "src" / "data" / "topicPins.ts").read_text(encoding="utf-8")
         self.assertIn("export const PIN_SHOWN = 5;", pins)
         self.assertIn("(a.pinned_at as number) - (b.pinned_at as number)", pins)
         css = self.read("sidebar.css")
         self.assertIn(".a-tpw:hover .a-pinb, .a-tpw:focus-within .a-pinb { opacity:1; pointer-events:auto; }", css)
         self.assertIn('<PinButton t={t} className="btn sm a-hpin" label />', self.read("TopicPage.tsx"))
-        # 钉住的行尾常驻实心图钉，不用划掉的图钉（用户 2026-12-02 反馈：看不出哪些钉了）
+        # 钉住的行尾常驻实心图钉，不用划掉的图钉
         self.assertIn(".a-tpw.pinned .a-pinb { opacity:1; pointer-events:auto;", css)
         bits = self.read("PinBits.tsx")
         self.assertNotIn("PinOff", bits)
         self.assertIn("在侧栏最上面的「置顶」里", bits)
-        # 钉一下侧栏不抖（用户 2026-12-02 反馈）：点的那行留在鼠标底下，这一下的挪动不滑动
+        # 钉一下侧栏不抖：点的那行留在鼠标底下，这一下的挪动不滑动
         self.assertIn("holdStill(STILL_MS);", bits)
         self.assertIn("if (Math.abs(moved) >= 1) box.scrollTop += moved;", bits)
         self.assertIn("bootQuiet() || heldStill()", self.read("flip.ts"))
         self.assertIn("if (pins.length) sections.push({ key: 'pinned', label: '置顶', rows: pins.map(recentRow) });", self.read("topicsList.ts"))
+        # 专项默认进负责人对话（无「简报优先」开关），顶栏挂载工作标签栏
+        project_page = self.read("ProjectPage.tsx")
+        self.assertIn("['chat', '', '对话']", project_page)
+        self.assertNotIn("project-default-view-toggle", project_page)
+        self.assertNotIn("简报优先", project_page)
+        settings = settings_tsx()
+        self.assertNotIn("settings-project-default-view", settings)
+        self.assertNotIn("简报优先", settings)
+        app_shell = shell_tsx()
+        self.assertIn("import { WorkTabBar } from './WorkTabBar';", app_shell)
+        self.assertIn("<WorkTabBar />", app_shell)
 
 
 class RenameTest(unittest.TestCase):
-    """U35: renaming a topic as the owner's chosen sample B has it (2026-12-02): its title on the topic page turns into an input in
-    place (Enter saves, Esc cancels, blur saves, empty gives back its own title); a right click on a sidebar row opens 改名 (that
-    row only), 置顶／取消置顶, 在新标签页打开 and 复制链接."""
+    """U35: renaming a topic or project in place: the title on the topic page turns into an input in place (Enter saves, Esc cancels,
+    blur saves, empty gives back its own title); sidebar rows support double-click, inline rename button, and right-click menu
+    (改名 on that row only, 置顶／取消置顶, 在新标签页打开 and 复制链接), and project rows support inline rename."""
 
     WEB_CV = REPO / "web" / "client" / "src" / "cv"
 
@@ -1326,6 +1370,10 @@ class RenameTest(unittest.TestCase):
         side = self.read("Sidebar.tsx")
         self.assertIn("onContextMenu={menuOn ? (e: React.MouseEvent) => onRowMenu(t, e, rid) : undefined}", side)
         self.assertIn("const editing: boolean = useRenaming(rid);", side)
+        for quick in ("onDoubleClick={canRename ?", 'data-testid="side-rename-btn"',
+                      'data-testid="side-project-rename-btn"', "<ProjectRenameInput "):
+            with self.subTest(quick=quick):
+                self.assertIn(quick, side)
 
 
 class GroupTopicsTest(unittest.TestCase):
@@ -1400,16 +1448,30 @@ class DecisionTableTest(unittest.TestCase):
     def test_each_rule_names_tests_that_are_there(self):
         for number, cell in decisions():
             named = re.findall(r"`(test_\w+)\.(\w+)`", cell)
+            web_tests = re.findall(r"`(web/scripts/[\w-]+\.test\.mjs)`", cell)
             with self.subTest(rule=number):
-                self.assertTrue(named, f"{number} 没写谁核对")
+                self.assertTrue(named or web_tests, f"{number} 没写谁核对")
             for module, name in named:
                 with self.subTest(rule=number, test=f"{module}.{name}"):
                     source = (REPO / "tests" / f"{module}.py").read_text(encoding="utf-8")
                     self.assertRegex(source, rf"(?m)^class {name}\b", f"{number} 写的 {module}.{name} 不存在")
+            for rel in web_tests:
+                with self.subTest(rule=number, web_test=rel):
+                    self.assertTrue((REPO / rel).is_file(), f"{number} 写的 {rel} 不存在")
 
     def test_this_module_s_rules_are_the_table_s(self):
         here = {number: re.findall(r"`test_ui_rules\.(\w+)`", cell) for number, cell in decisions()}
         self.assertEqual({number: names[0] for number, names in here.items() if names}, RULES)
+        known = set(RULES.values())
+        for number, names in here.items():
+            for name in names:
+                with self.subTest(rule=number, cls=name):
+                    self.assertIn(name, globals(), f"{number} 写的 test_ui_rules.{name} 不存在")
+                    self.assertIn(name, known, f"{number} 写的 test_ui_rules.{name} 未登记在 RULES")
+        defined = {name for name, obj in globals().items()
+                   if isinstance(obj, type) and obj.__module__ == __name__ and issubclass(obj, unittest.TestCase)
+                   and name not in {"DecisionTableTest", "MatrixTest"}}
+        self.assertEqual(defined, known, "test_ui_rules.py 中的规则测试类与 RULES 不一致")
         for number, name in RULES.items():
             with self.subTest(rule=number):
                 self.assertIn(number, (globals()[name].__doc__ or "").split(":")[0])

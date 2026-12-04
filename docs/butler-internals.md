@@ -115,7 +115,7 @@
 
 安静轮除了答案之外说的话（没做完的一句、问题正文、没发出去的提示、恢复卡）去哪由 `placement.aside` 定：答案在顶层（`answer` 是 TOP：管家、负责人）的安静轮也发顶层、不开串；直答话题的答案在话题串里，这些也都在话题串里，不带“你问”块，几句说明是 Markdown 消息、不是卡。
 
-**直答话题**（`answer_only`，[使用指南](usage.md#直答话题)）：`/agent …` 在顶层开出的话题（`app/clicks/agent_command.py`），`topic.json` 写 `answer_only: true`（`core/topics.py` 的 `set_answer_only`），`plan` 按 stat 缓存读它（`core/agent_command.py` 的 `answer_only`），两种布局都是这一行：每一轮都是安静轮、不出任务卡（`task_card` NONE），主人自己的飞书消息挂 OnIt、DONE、CrossMark（`marked`），不回带、问题卡不复制到顶层，答案 `plain`。开新话题时 `app/submission.py` 像群里一样直接开工（`start_at_once`）；没有任务卡也就没有补充回执，后来的话排成下一轮（`reserve_submission` 的 `steer` 看 `placement.cardless`）。
+**直答话题**（`answer_only`，[使用指南](usage.md#直答话题)）：`/agent …` 在顶层开出的话题（`app/clicks/agent_command.py`），`topic.json` 写 `answer_only: true`（`core/topics.py` 的 `set_answer_only`），`plan` 按 stat 缓存读它（`core/agent_command.py` 的 `answer_only`），两种布局都是这一行：每一轮都是安静轮、不出任务卡（`task_card` NONE），用户自己的飞书消息挂 OnIt、DONE、CrossMark（`marked`），不回带、问题卡不复制到顶层，答案 `plain`。开新话题时 `app/submission.py` 像群里一样直接开工（`start_at_once`）；没有任务卡也就没有补充回执，后来的话排成下一轮（`reserve_submission` 的 `steer` 看 `placement.cardless`）。
 
 ## “你问”与“你答”块
 
