@@ -90,6 +90,9 @@ RULE = ("请别的话题帮忙：用户要你问问别的话题（他点了 T �
         "不要只留一句“等答复”。")
 REPLY_HEAD = ("[Bridge 协作答复] 你在任务 #{job} 里请别的参与者协助（协作 {short}），{why}。用户不在场：先核对答复，"
               "再接着做用户要的事，最后把结论交给用户，写明哪些来自谁、依据是什么。")
+# A collaboration the owner started himself (the web page's @ of several): no task of the integrator's asked for it.
+OWNER_REPLY_HEAD = ("[Bridge 协作答复] 用户点名请你和别的参与者一起办这件事、由你汇总（协作 {short}），{why}。用户不在场："
+                    "先核对答复，再接着做用户要的事，最后把结论交给用户，写明哪些来自谁、依据是什么。")
 REPLY_TAIL = ("还要向同一位问清楚一次（每位最多再问一次），在检查点写 collab_ask：[{{\"to\":\"T5\",\"question\":\"…\"}}]。"
               "{gap}")
 GAP_RULE = "有你自己补不上的缺口（缺材料、冲突、依赖别的话题），在检查点写 collab_gap：\"一句话\"，Bridge 会告诉负责人。"
@@ -994,10 +997,11 @@ class Collaboration:
         answered = sum(1 for ask in mine if ask.get("state") in (collab.REPLIED, collab.READ))
         why = ("答复齐了" if answered == len(mine) else f"{answered} 位答复了，其余没有答复（原因见下）")
         root = record.get("root") or {}
-        head = HAND_BACK_HEAD if record.get("hand_back") else REPLY_HEAD
-        rows = [head.format(job=root.get("job_id") or "?", short=record["id"][:8], why=why)]
+        job = int(root.get("job_id") or 0)
+        head = HAND_BACK_HEAD if record.get("hand_back") else REPLY_HEAD if job else OWNER_REPLY_HEAD
+        rows = [head.format(job=job, short=record["id"][:8], why=why)]
         if root.get("words"):
-            rows.append(f"用户的原话（任务 #{root.get('job_id')}）：{root['words']}")
+            rows.append(f"用户的原话（任务 #{job}）：{root['words']}" if job else f"用户的原话：{root['words']}")
         for ask in mine:
             who = labels.get(ask.get("to"), str(ask.get("to"))[:8])
             which = "澄清" if int(ask.get("number") or 1) > 1 else "做完交回的结论" if collab.topic_ask(ask) else "咨询"

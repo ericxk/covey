@@ -231,6 +231,8 @@
 | [条件回看](usage.md#条件回看)和周期任务的条件满足时（开发中） | `COVEY_REVISIT_CHECKS=1` | 不多后台线程：检查由 `revisits`、`schedules` 线程排，各最多 2 个 `revisit-check`、`schedule-check` 线程同时跑；用户私聊里本机话题的回看规则多一段；`revisits/` 记录多 `check`、`hit`、`note`、`owner_at`，`schedules/` 记录多 `check`；网页周期任务表单多“条件满足时” |
 | [周期任务](usage.md#周期任务)（默认开） | `COVEY_SCHEDULES=0` 关 | `schedules` 后台线程（没有周期任务时每 30 秒读一次空目录）；管家多 `schedules_list`、`schedule_set` 两个工具；`schedules/` 记录；网页多「周期任务」一页 |
 | [多参与者协作](architecture.md#多参与者协作开发中默认关)（开发中） | `COVEY_COLLAB=1` | `collab` 后台线程（派发、到期、重启对账）；用户在普通话题里的那一轮多一行规则（`collab_ask`）；`collab/` 记录，咨询通道话题目录 `topics/collab-*`；咨询轮只在声明了 `collab` 的 Harness（Claude Code、Codex）上跑 |
+| [讨论组与认领](architecture.md#讨论组与认领开发中默认关)（开发中） | `COVEY_DISCUSSIONS=1` | `discussions` 后台线程（每 5 秒推一次接力）；有消息要路由时才起的 `discussion-lane-*` 线程（最多 2 个）；`discussions/` 记录，每位成员在每个讨论组一个话题目录；辅助模型多「认领路由」一项（轻模型、独立计数） |
+| [接力](architecture.md#接力)（开发中） | `COVEY_BATON=1` | 和讨论组共用 `discussions` 后台线程；网页大厅只 @ 了几位负责人时，由各位依次接手，不再交给管家归口；`discussions/batons/`、`discussions/rounds/` 记录 |
 | [话题优先](projects.md#话题优先)（开发中，先在用户的部署上跑） | `COVEY_TOPIC_FIRST=1` | 不多线程；话题每轮的规则多一段（一轮里用子 Agent、提问按错了的代价分三档）；专项的话题也能到点回来看；管家开专项、负责人的规则和派活改成“几条线互相咬合才开专项”；负责人少被叫醒；没设 `COVEY_PROJECT_TRIAGE` 时分流关 |
 | [仓库出口检查](#仓库出口检查默认关)（校准中） | `COVEY_REPO_CHECK=1` | 不多线程；每轮结果发出前多读这一轮写过的非 Covey 仓库的新增行和新提交说明（每个仓库一次 `git log`）；查到时答案卡底部多一行「仓库检查」、`repo-checks.jsonl` 多几行、话题记录多 `repo_checks`、下一轮提示词末尾多一行 |
 | [仓库出口检查 · 提交前拦](#仓库出口检查默认关)（校准中） | `COVEY_REPO_GUARD=1` | 不多线程；`<数据根>/bin/git` 垫片（每次部署都写，开关关着时只转给真的 git）在非 Covey 仓库里 `git commit` 前多起一次 Python 查这次要提交的内容，查到就不提交 |
@@ -330,7 +332,9 @@
 - 被官方内容安全拦了：不换下一家（同样的内容不再发给你的另一个账号）。整理判断这类整批的，这条通道对这一项 **6 小时内不再送**，卡上说明并给「换辅助模型」；补一个话题的要点、记忆自己长这类单条的，只记这一条。同一条通道一天被拦到 3 次，当天后台不再找它。
 - 你改了辅助模型，熔断和冷却立即清空。
 
-熔断、冷却、当天被拦次数（按通道记在 `lanes` 里；旧版本按 Harness 记的 `breakers`、`cooling`、`refusals` 照旧读，到期为止对这个 Harness 的每条通道都算数，不再新写）和每项后台活的最近一次（功能、用了谁、模型、网关、结果、原因码、耗时、时间，不存原话）加锁写在 `<state>/assist-state.json`，重启不丢；网页设置页的“后台活最近一次”读它，它一变就推（`app/web/web_settings.py` 的 `stamps`）。这张表只有三行：分流、整理专项（补话题要点记在这一行）、记忆自己长（`app/assist.py` 的 `SHOWN`）；旧版本记下的其他行不再列出。首次导入卡上的「全部导入」（[安装 · 首次导入](install.md#首次导入)）也走辅助模型，是用户点的，不受熔断和当天次数拦，记在 `assist-state.json` 但不在这张表里。
+**认领路由**（`claim`，只在[讨论组](architecture.md#认领)开着时有）和上面几项不一样：它用 Harness 的轻模型（`COVEY_CLAIM_MODEL`，没设时 Claude Code 用 `haiku`，别的 Harness 用自己的默认模型，都不带思考预算），熔断、冷却和当天被拦次数记在它自己的池里（通道的键后面多一段 `|claim`），群里的话被拦了也不连累分流、整理专项和记忆自己长，反过来也一样。它最多等 8 秒，失败一律交给讨论组的牵头人。
+
+熔断、冷却、当天被拦次数（按通道记在 `lanes` 里；旧版本按 Harness 记的 `breakers`、`cooling`、`refusals` 照旧读，到期为止对这个 Harness 的每条通道都算数，不再新写）和每项后台活的最近一次（功能、用了谁、模型、网关、结果、原因码、耗时、时间，不存原话）加锁写在 `<state>/assist-state.json`，重启不丢；网页设置页的“后台活最近一次”读它，它一变就推（`app/web/web_settings.py` 的 `stamps`）。这张表最多四行：分流、整理专项（补话题要点记在这一行）、记忆自己长，以及调用过的认领路由（`app/assist.py` 的 `SHOWN`）；旧版本记下的其他行不再列出。首次导入卡上的「全部导入」（[安装 · 首次导入](install.md#首次导入)）也走辅助模型，是用户点的，不受熔断和当天次数拦，记在 `assist-state.json` 但不在这张表里。
 
 **说了不用就不用**：所有后台活只能经 `app/assist.py`（`tests/test_structure.py` 的 `AssistExitTest` 封住直接调 `track_judge` 的 `ask`/`judge` 和后端的 `ask_once`）；起进程前出口再按当时的设置核一遍，不在允许的范围里就拒绝并记一行 `assist refused harness=… feature=…`；`tests/test_assist.py` 一格一格核对 Harness × 设置 × 功能，点名 Codex 和不用模型时 Claude Code 起进程的次数是 0。
 
@@ -584,6 +588,9 @@ covey device job stop gpu1 job-0123456789                      # 停整个进程
 | `COVEY_COLLAB` | `core/turn_source.py`（`enabled`：`refusal` 据此决定协作轮跑不跑；问它的有 `app/turns/job_dispatch.py` 的 `refuse_source`，`app/turns/worker.py` 开跑前）、`app/collab/collab_flow.py`（线程、规则行、检查点的 `collab_ask`）、`app/collab/collab_checks.py`（预检）；负责人这一侧也问 `turn_source.enabled`：`app/project/project_lead.py`（协作职责规则、状态包的简报和目标检查表和缺口、记忆条目 id、收件箱分组）、`app/project/project_tools.py`（`project_checklist`、`project_goal` 的背景、`project_topic_start` 和 `project_topic_send` 的 `action`、`item`、`project_finish` 的 `checklist_gate`；`project_answer` 的依据不看它，总是核对）、`app/project/project_loop.py`（回执合批、收尾回执的检查表一句）；`core/butler.py`（`mcp_config` 只在负责人的任务里把它交给 MCP 服务）、`core/butler_tool_specs.py`（`lead_tools`：据此列 `project_checklist`、另几个工具多简报的可选参数；`project_answer` 总要 `evidence`） | 关：不派发协作轮、不起线程、不加规则行，负责人的规则、状态包、工具和收尾都和原来一样；`1`：Bridge、任务进程、后端三方都支持时派发（见[多参与者协作](architecture.md#多参与者协作开发中默认关)），负责人对照目标检查表跟进、写项目简报（见[负责人对照目标跟进](projects.md#负责人对照目标跟进)；替用户答题要写依据，开不开都一样） | 否 |
 | `COVEY_COLLAB_QUEUE_SECONDS` | `core/collab_records.py`（`queue_seconds`：一次咨询等接收方空出来的时限） | 600 | 否 |
 | `COVEY_COLLAB_WINDOW_SECONDS` | `core/collab_records.py`（`window_seconds`：一次协作的整个时限，到了没答复的咨询到期） | 1800 | 否 |
+| `COVEY_DISCUSSIONS` | `core/discussions.py`（`enabled`：讨论组的记录和操作、认领、席位）、`app/discussions/engine.py`（`threads`、`hear`、`speaker_for`） | 关：没有讨论组，不起线程，`Discussions` 的操作都拒绝；`1`：开[讨论组与认领](architecture.md#讨论组与认领开发中默认关) | 否 |
+| `COVEY_BATON` | `app/collab/baton.py`（`enabled`）、`app/discussions/engine.py`（`threads`、`room_baton`、`speaker_for`） | 关：网页大厅只 @ 了几位负责人时照原来交给管家归口一次；`1`：按 @ 的顺序依次接手（[接力](architecture.md#接力)） | 否 |
+| `COVEY_CLAIM_MODEL` | `app/assist.py`（`light_model`：认领路由用的模型） | 空：Claude Code 用 `haiku`，别的 Harness 用自己的默认模型；`claude:<模型>,codex:<模型>` 按 Harness 分别写，只写一个模型 id 时对哪个 Harness 都用它 | 否 |
 | `COVEY_PROJECT_BATCH_SECONDS` | `app/project/project_loop.py`（`batch_seconds`：`ProjectLoop.look` 的 `settling`） | 20：开了 `COVEY_COLLAB` 时，话题结束这类普通回执攒这么多秒再叫醒负责人（最新一条到了这么久没有新的才叫，最早一条最多等 4 倍），几个话题前后脚结束只叫醒一次；开工、用户在停住卡上的选择、扣住的问题、协作缺口马上叫醒。`0` 不攒；`COVEY_COLLAB` 关着时不读，和原来一样到下一次查看就叫醒 | 否 |
 | `COVEY_KNOWLEDGE` | `core/knowledge.py`（`enabled`）、`core/butler.py`（不再传给管家的 MCP 服务） | 空：开；`0`、`off`、`false`、`no` 关：上面“知识条目与历史搜索”一节说的几处都不开，旧名 `knowledge_*` 工具回一句没开 | 否 |
 | `COVEY_HISTORY_CMD` | `core/knowledge.py`（`history_cmd`）、`core/butler.py`（`mcp_config` 同上）、`core/butler_tool_specs.py`（`listed`：据此列 `history_search`）、`service/installer.py`（`history_command`：新服务没设时指向本机历史检索的包装脚本 `<状态目录>/history/covey-history`，[首次导入](install.md#首次导入)；`--no-import` 不设） | 空：没有历史搜索；要绝对路径 | 否 |

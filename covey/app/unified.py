@@ -140,7 +140,7 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
              'topic_seen', 'app_setup', 'dispatch_cards', 'project_cards', 'project_talk', 'lead_mentions', 'projects', 'project_tidy',
              'topic_promote',
              'project_loop', 'devices', 'nodes', 'web_sync', 'web_login', 'source_watch', 'extension_features', 'features', 'menu', 'group_menu', 'group_boards',
-             'welcome', 'revisits', 'schedules', 'collab', 'quick_ask', 'fold_close', 'owner_ledger', 'quota_watch', 'batch_switch',
+             'welcome', 'revisits', 'schedules', 'collab', 'discussions', 'quick_ask', 'fold_close', 'owner_ledger', 'quota_watch', 'batch_switch',
              'first_import')
 
     def __init__(self, *, script_path, component_factory=components, task_runner=False):
@@ -351,6 +351,11 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
             from covey.app.steer.quick_ask import QuickAsk
             self.quick_ask = QuickAsk(self.runtime, self.topics, self.messenger, self.voice, self.collab)
             self.collab.quick = self.quick_ask
+            # 讨论组 and 接力 (app/discussions/engine.py), COVEY_DISCUSSIONS=1 or COVEY_BATON=1: the thread that moves each 接力 on,
+            # and the API the web page and Feishu's messages call; with both off it has no thread and nothing calls it.
+            from covey.app.discussions.engine import Discussions
+            self.discussions = Discussions(self.runtime, self.topics, self.messenger, self.voice)
+            self.butler_env.discussions = self.discussions
             for app in self.apps.values():
                 app.quick_ask = self.quick_ask.take
             # 等用户的账's 对账 (app/panels/owner_ledger.py): one thread unless COVEY_LEDGER_RECONCILE=0, sending again a card the
@@ -365,7 +370,8 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
                         self.welcome, self.first_import,
                         self.dispatch_cards, self.project_cards, self.projects, self.project_tidy,
                         self.project_loop, self.devices, self.nodes, self.web_sync, self.source_watch,
-                        self.revisits, self.schedules, self.collab, self.owner_ledger, self.quota_watch, *self.extension_features)
+                        self.revisits, self.schedules, self.collab, self.discussions, self.owner_ledger, self.quota_watch,
+                        *self.extension_features)
             # The bot menu's items (app/panels/bot_menu.py): each answers in the owner's private chat, its card
             # replacing the one it sent before, or folding and unfolding it while it is the newest (``menu_folds()``).
             self.menu = BotMenu(self.runtime, INBOUND_DIR,

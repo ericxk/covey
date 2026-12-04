@@ -5,9 +5,11 @@ keeps the record. Standard library and core/ only: a task runner (app/launch/swi
 The record, written under its lock (``change``), never with the owner's words or a model's answer. What a failure leaves is
 kept for its lane (``Lane``: the Harness, the model the call ran on and the model gateway it went through, WAVE12 W2-D 包 D),
 so one lane's trouble never stops another's (Claude Code's Haiku and its 整理 model, Codex on its own login and through a
-gateway):
+gateway). A feature that keeps its own pool (POOLED: 认领路由 in a 讨论组, app/assist.py CLAIM) has lanes of its own
+(``Lane.pool``): its breaks, coolings and refusals of the day never stop the shared features' calls (分流, 整理专项, 记忆),
+nor theirs its own, on the same Harness and model:
 
-- ``lanes``: {"harness|model|gateway": {harness, model, gateway, broken, cooling, refusals, tried}}:
+- ``lanes``: {"harness|model|gateway[|pool]": {harness, model, gateway, pool?, broken, cooling, refusals, tried}}:
   - ``broken`` {code, model, at, until}: a background call failed on the environment (BREAKS: a login, a spent quota, a CLI
     that did not start, a lost connection, a model the account cannot use); the automatic calls leave that lane alone until
     ``until`` (BREAK_SECONDS). A timeout never breaks; a success clears it.
@@ -46,6 +48,9 @@ DAILY_REFUSALS = 3
 CACHE_SECONDS = 5.0  # How long a process trusts its own copy (``read``) before it reads the file again.
 RECENT_GAP = 60.0  # A feature's ``recent`` row is written again within this only when its outcome changed.
 TRY_SECONDS = 60  # A call the owner asked for goes past a lane's break, cooling or gate at most once this long (``tried``).
+# The features whose lanes are a pool of their own (``pool_of``): what people said in a group may be refused often, and a
+# light model may break, without holding the shared features (分流, 整理专项, 记忆) on the same Harness and model.
+POOLED = frozenset({"claim"})
 
 # The reasons of one background call (core/harness.py AskFailed's, app/butler/track_judge.py Failed's), by what they mean.
 # The environment of the Harness: the next call would fail the same; the automatic calls leave it for BREAK_SECONDS.
@@ -105,14 +110,20 @@ def path(state_dir) -> Path:
 @dataclasses.dataclass(frozen=True)
 class Lane:
     """Where a background call goes: the Harness, the model id it runs on ('' its own default) and the model gateway it goes
-    through ('' none: the Harness's own login)."""
+    through ('' none: the Harness's own login); ``pool``: a feature's own count ('' the shared one)."""
     harness: str
     model: str = ""
     gateway: str = ""
+    pool: str = ""
 
     @property
     def key(self) -> str:
-        return f"{self.harness}|{self.model}|{self.gateway}"
+        return f"{self.harness}|{self.model}|{self.gateway}" + (f"|{self.pool}" if self.pool else "")
+
+
+def pool_of(feature) -> str:
+    """The pool of ``feature``'s lanes: its own name for a POOLED one, '' (the shared one) for the others."""
+    return feature if feature in POOLED else ""
 
 
 def lane_of(value) -> Lane:
@@ -191,8 +202,9 @@ def _until(row, now) -> bool:
 
 
 def _lanes(data, harness) -> list:
-    """The rows of ``data``'s lanes of ``harness``."""
-    return [row for row in (data.get("lanes") or {}).values() if isinstance(row, dict) and row.get("harness") == harness]
+    """The rows of ``data``'s shared lanes of ``harness`` (a feature's own pool is not the Harness's)."""
+    return [row for row in (data.get("lanes") or {}).values()
+            if isinstance(row, dict) and row.get("harness") == harness and not row.get("pool")]
 
 
 def _lane(data, lane) -> dict:
@@ -220,7 +232,7 @@ def broken(data, lane, now=None) -> dict | None:
     row = _lane(data, lane).get("broken")
     if _until(row, now):
         return {**row, "model": row.get("model") or lane.model}
-    old = (data.get("breakers") or {}).get(lane.harness)
+    old = None if lane.pool else (data.get("breakers") or {}).get(lane.harness)
     return old if _until(old, now) else None
 
 
@@ -234,6 +246,8 @@ def cooling(data, lane, feature, now=None) -> dict | None:
         own = (row.get("cooling") or {}).get(feature)
         if _until(own, now):
             return own
+    if isinstance(lane, Lane) and lane.pool:
+        return None
     old = (data.get("cooling") or {}).get(f"{harness}:{feature}")
     return old if _until(old, now) else None
 
@@ -250,7 +264,7 @@ def refusals_today(data, lane, now=None) -> int:
         if isinstance(own, dict) and own.get("day") == day and type(own.get("count")) is int:
             count += own["count"]
     refusals = data.get("refusals") or {}
-    if refusals.get("day") == day:
+    if refusals.get("day") == day and not (isinstance(lane, Lane) and lane.pool):
         count += int((refusals.get("counts") or {}).get(harness) or 0)
     return count
 
@@ -289,7 +303,8 @@ def _own(data, lane) -> dict:
     """``lane``'s row in ``data``, made when it has none."""
     row = data["lanes"].get(lane.key)
     if not isinstance(row, dict):
-        row = data["lanes"][lane.key] = {"harness": lane.harness, "model": lane.model, "gateway": lane.gateway}
+        row = data["lanes"][lane.key] = {"harness": lane.harness, "model": lane.model, "gateway": lane.gateway,
+                                         **({"pool": lane.pool} if lane.pool else {})}
     return row
 
 
@@ -313,13 +328,13 @@ def _live(row, now, day) -> bool:
 
 
 def settle(state_dir, *, feature, harness, model="", gateway="", code="", ms=0, manual=False, batch=False, now=None) -> dict:
-    """One call's outcome kept (``code`` '' for an answer) for its lane (``harness``, ``model``, ``gateway``): its ``recent``
-    row, a break for an environment failure (BREAKS), a cooling and the day's count for a refusal (a batch feature's
-    cooling; an item's refusal only counts), a success clearing its lane's break (and its Harness's old one). The record
-    after."""
+    """One call's outcome kept (``code`` '' for an answer) for its lane (``harness``, ``model``, ``gateway`` and the feature's
+    pool, ``pool_of``): its ``recent`` row, a break for an environment failure (BREAKS), a cooling and the day's count for a
+    refusal (a batch feature's cooling; an item's refusal only counts), a success clearing its lane's break (and, in the
+    shared pool, its Harness's old one). The record after."""
     now = time.time() if now is None else now
     kind = kind_of(code)
-    lane = Lane(str(harness or ""), str(model or ""), str(gateway or ""))
+    lane = Lane(str(harness or ""), str(model or ""), str(gateway or ""), pool_of(feature))
 
     def edit(data):
         changed = False
@@ -334,7 +349,7 @@ def settle(state_dir, *, feature, harness, model="", gateway="", code="", ms=0, 
             if _lane(data, lane).get("broken"):
                 _lane(data, lane).pop("broken", None)
                 changed = True
-            if harness in data["breakers"]:
+            if harness in data["breakers"] and not lane.pool:
                 data["breakers"].pop(harness, None)
                 changed = True
         if harness and kind == "break":

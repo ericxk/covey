@@ -42,6 +42,7 @@
 | 整理专项与话题要点（`COVEY_PROJECT_TIDY`） | `app/project/project_tidy.py`（`ProjectTidy` 协调器：`__init__` 里组装下面各部件，自己管线程和话题要点收集；部件不继承、只调更下面的）、`app/project/tidy_facts.py`（记录读写的纯函数，最底层）、`app/project/tidy_state.py`（共享状态 `busy`/`progress`/`counted`/`handed`）、`app/project/tidy_words.py`（话题在卡上的字样与链接）、`app/project/tidy_apply.py`（照办：建、归进、移出、合并、拆、收起）、`app/project/tidy_proposals.py`（提议新专项、提议卡与跟着归并更新）、`app/project/tidy_run.py`（定时/手动整理与整理卡）、`app/project/tidy_clicks.py`（卡片点击，`claim` 是入口）、`app/project/tidy_web.py`（网页面板）、`app/project/project_sorter.py`（小模型读什么、补要点）、`core/topic_gist.py`（话题要点）、`core/project_proposals.py`（提议与用户的决定）、`cards/project_proposal.py`、`app/project/projects.py` 的 `gather`、`app/project/project_members.py` 的 `join_topic`/`leave_topic` | [projects.md](docs/projects.md#整理专项)、[配置](docs/configuration.md#整理专项) |
 | 专项（默认开，`COVEY_PROJECTS=0` 关）：负责人、专项卡、问题分流、停住后问用户、满额腾位置、话题转给管家、负责人用哪个 Harness | `core/projects.py`、`app/project/project_lead.py`、`app/project/lead_harness.py`（负责人的 Harness、模型和预算：新建时选、专项卡与网页换配置）、`app/project/project_tools.py`、`app/project/project_loop.py`（`make_room`）、`app/butler/butler_asks.py`、`app/project/project_cards.py`、`cards/project_card.py`、`app/project/triage.py`、`core/project_memory.py`、`core/project_library.py` | [projects.md](docs/projects.md)、[架构 · 专项](docs/architecture.md#专项) |
 | 多参与者协作（`COVEY_COLLAB`，开发中）：轮次来源、交付归属、协作的状态表；执行闭环（发起、咨询通道、派发、落账、续接、到期、停止、对账）和咨询轮的硬只读 | `core/turn_source.py`（来源、行为表 `behavior`、`refusal`、来源等级 `provenance`）、`core/collab.py`（`route`、状态表、限额、幂等键、通道和消息 id）；来源闸在 `app/turns/job_dispatch.py` 的 `refuse_source` 和 `app/turns/worker.py` 开跑前；`core/collab_records.py`（记录）、`app/collab/collab_flow.py`（`Collaboration`：线程、检查点的 `collab_ask`、`start`/`clarify`/`stop`）、`app/collab/collab_checks.py`（预检）、`app/collab/collab_channel.py`（通道、分叉、咨询轮的文字）；硬只读 `CONSULT`：`app/turns/tool_limits.py`、`backends/claude/argv.py`、`backends/codex/consult.py` | [多参与者协作](docs/architecture.md#多参与者协作开发中默认关)、[执行闭环](docs/architecture.md#执行闭环) |
+| 讨论组与认领（`COVEY_DISCUSSIONS`，开发中）、同时 @ 几位负责人依次接手（接力，`COVEY_BATON`，开发中）：讨论组的成员、牵头人、各自的会话和补前文；三层认领（规则、认领路由、牵头人回退）和按消息 id 落盘的决定；每轮硬上限、暂停和一键停止 | `core/discussions.py`（记录、`seat_id`、`catchup`、`profile_of`）、`core/discussion_claim.py`（`by_rule`、`router_input`、`parse_router`、`routed`、`keep`、`reassign`）、`core/discussion_rounds.py`（`check`、`spoke`、上限）、`core/baton.py`（接力的状态和每一段）；`app/discussions/engine.py`（`Discussions`：操作、`hear`、`reassign`、`stop_chain`、`room_baton`、线程）、`app/discussions/claims.py`（认领路由）、`app/discussions/lanes.py`（按讨论组分道）、`app/discussions/seats.py`（席位和它读的话）、`app/collab/baton.py`（`Baton`、`RoomSpeaker`）；辅助模型的 `CLAIM`（`app/assist.py` 的 `light_model`，`core/assist.py` 的 `Lane.pool`）；`core/collab.py` 的 `route(baton=)` | [讨论组与认领](docs/architecture.md#讨论组与认领开发中默认关)、[配置 · 辅助模型](docs/configuration.md#辅助模型) |
 | 负责人对照目标跟进（`COVEY_COLLAB`，开发中）：目标检查表和收尾门禁、项目简报（背景、动作）、回执合批、不重复转述、咨询轮计进专项预算、替用户答题的依据校验 | `core/project_checklist.py`（条目、协作缺口、`unmet`、`apply`）、`core/project_actions.py`（动作、`state`、`attach`）、`app/project/project_tools.py`（`project_checklist`、`checklist_gate`、`project_answer`、`project_goal` 的背景、开话题带 `action`/`item`）、`app/project/triage.py`（`grounds`）、`app/project/project_lead.py`（`COLLAB_RULES`、`brief_block`、`checklist_block`、`inbox_block`）、`app/project/project_loop.py`（`settling`、`told_already`、`consult_tokens`） | [负责人对照目标跟进](docs/projects.md#负责人对照目标跟进)、[分流的依据](docs/projects.md#分流的依据) |
 | 网页工作台（`COVEY_WEB=1`） | `core/web_sync.py`、`app/web/web_sync.py`、`app/web/web_collect.py`、`app/web/web_ops.py`、`app/web/web_settings.py`；换配置 `app/web/web_switch.py`，附件 `app/web/web_files.py`，管家和负责人的会话体检 `app/web/web_session.py`；网页登录确认卡 `app/web/web_login.py`、`cards/web_login.py`；自托管网页进程 `service/web_selfhost.py`（Manager 的 `ensure_selfhost`） | [web.md](docs/web.md) |
 | 到点回来看（默认开，`COVEY_REVISIT=0` 关）：话题约好几点再看一次，到点 Bridge 排一轮；条件回看（`COVEY_REVISIT_CHECKS=1`）：再带一条检查命令，Bridge 隔几分钟自己跑、满足就提前叫醒 | `app/panels/revisits.py`（线程、`after_runner`、`silent`、看板的行；条件回看的 `checks_allowed`、`watch`、`found`、`wake_text`、`close`）、`core/revisits.py`（记录）、`core/revisit_checks.py`（检查的写法、判断、跑命令）、`cards/board.py` 的 `revisit_blocks` | [到点回来看](docs/usage.md#到点回来看)、[条件回看](docs/usage.md#条件回看) |
@@ -169,10 +170,20 @@
 
 | 文件 | 管什么 |
 | --- | --- |
+| `app/collab/baton.py` | 接力 at the Bridge: the members a message went to speak in turn, each on its own and in its own session, the … |
 | `app/collab/collab_cards.py` | 协作卡 at the Bridge (docs/architecture.md 多参与者协作 · 两端, COVEY_COLLAB=1 |
 | `app/collab/collab_channel.py` | 咨询通道: where a collaboration's ask runs |
 | `app/collab/collab_checks.py` | 协作的预检: whether a collaboration may start, who its participants are, and each helper as it is now |
 | `app/collab/collab_flow.py` | 协作的执行闭环 (docs/architecture.md 多参与者协作, COVEY_COLLAB=1 |
+
+### app/discussions
+
+| 文件 | 管什么 |
+| --- | --- |
+| `app/discussions/claims.py` | 认领路由 at the Bridge: the second and third layers of core/ discussion_claim.py for a message the rules left open |
+| `app/discussions/engine.py` | 讨论组 at the Bridge (docs/architecture.md 讨论组与认领, COVEY_DISCUSSIONS=1 |
+| `app/discussions/lanes.py` | The 讨论组's lanes: a call of the 认领路由 takes seconds (a process of the 辅助模型 starts each time), so it never runs … |
+| `app/discussions/seats.py` | Where a member speaks in a 讨论组 |
 
 ### app/launch
 
@@ -460,6 +471,7 @@
 | `core/avatars.py` | The avatars of the private chat's cards: which picture a speaker has, and the image keys Feishu gave them |
 | `core/background.py` | The work a task runner finishes before it exits |
 | `core/backup.py` | The daily backup of a state directory |
+| `core/baton.py` | 接力: the members a message went to speak one after another, each on its own, the next one reading what the one … |
 | `core/board_read.py` | What the owner's private chat's topics are doing, as the records say it |
 | `core/browser_env.py` | Where the headless browser lives and how it starts |
 | `core/butler.py` | The butler (管家): the owner's private chat with the bot, at its top level, talks to one long-lived Claude Code … |
@@ -491,6 +503,9 @@
 | `core/device_transport.py` | The hub's side of the device shim's wire protocol |
 | `core/devices.py` | Devices: other machines (Linux over ssh) a topic can work on instead of this one |
 | `core/diff.py` | Per-job workspace diff capture for shared Harness bridge jobs |
+| `core/discussion_claim.py` | 认领 in a 讨论组: which member answers a message, decided once a message and kept |
+| `core/discussion_rounds.py` | The hard limits that keep members from talking among themselves without end, counted by machine, never left … |
+| `core/discussions.py` | 讨论组: the owner puts several projects' leads (and, if he wants, the butler) into one conversation |
 | `core/dispatch_records.py` | The records of the 派发卡 |
 | `core/dropped_config.py` | What a deployment configured that this release no longer uses (T786 |
 | `core/env.py` | Environment variable names: `COVEY_<X>` is the name, `LARK_BRIDGE_<X>` the old one that still works |
