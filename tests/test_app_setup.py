@@ -403,6 +403,19 @@ class CheckTests(SetupCase):
         self.assertEqual(record["lacking"], [])
         self.assertTrue(record["slash"]["ok"])
 
+    def test_retired_menu_and_slash_records_deleted_and_sends_no_card(self):
+        self.slash_sync.return_value = {
+            "ok": True, "error": "", "detail": "", "wanted": ["p"],
+            "synced": [], "unchanged": ["p"], "deleted": ["usage", "board", "proxy", "settings"], "failed": [],
+        }
+        self.online = {**FULL, "menu_enable": False, "menu_keys": []}
+        self.assertEqual(manifest.missing({**SWITCHES, "COVEY_MENU_SLASH_COMMANDS": "0"}, self.online), ([], []))
+        self.assertIsNone(self.setup.check(self.ctx))
+        self.assertEqual(self.messenger.sent, [])
+        record = read_object(self.state / "app-setup" / "state.json")
+        self.assertEqual(record["lacking"], [])
+        self.assertEqual(record["slash"]["deleted"], ["usage", "board", "proxy", "settings"])
+
     def test_no_card_for_a_reviewed_scope_alone_or_without_the_chat(self):
         self.online = FULL
         with with_reviewed():

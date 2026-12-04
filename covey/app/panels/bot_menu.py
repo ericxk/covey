@@ -203,6 +203,8 @@ class BotMenu:
             return False
         if admitted.group and key not in GROUP_SLASH_KEYS:
             return False
+        if key in app_manifest.MENU_SLASH_KEYS and not app_manifest.menu_slash_enabled():
+            return False
         if key == 'project_talk_picker' and not projects.enabled():
             return False
         if key not in self.actions:

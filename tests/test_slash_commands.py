@@ -32,6 +32,13 @@ class ManifestSlashTests(unittest.TestCase):
         with mock.patch.object(app_manifest, "proxy_sender", return_value=True):
             self.assertEqual([c.command for c in app_manifest.slash_commands({})],
                              ["usage", "board", "proxy", "settings", "p"])
+            self.assertEqual(app_manifest.retired_slash_commands({}), ())
+            for off in ("0", "off", "false", "no"):
+                env = {"COVEY_MENU_SLASH_COMMANDS": off}
+                self.assertEqual([c.command for c in app_manifest.slash_commands(env)], ["p"])
+                self.assertEqual([c.command for c in app_manifest.retired_slash_commands(env)],
+                                 ["usage", "board", "proxy", "settings"])
+            self.assertEqual(app_manifest.slash_commands({"COVEY_MENU_SLASH_COMMANDS": "0", "COVEY_PROJECTS": "0"}), ())
 
     def test_slash_key_matches_exact_commands_and_aliases_only(self):
         cases = {
@@ -135,6 +142,50 @@ class SlashSyncTests(unittest.TestCase):
         self.assertEqual((r1["ok"], r1["error"]), (False, "no_scope"))
         self.assertEqual((r2["ok"], r2["error"]), (False, "unsupported"))
 
+    def test_sync_with_menu_slash_off_deletes_legacy_four_and_preserves_p_dynamic_and_custom(self):
+        specs = {s.command: s for s in app_manifest.SLASH_COMMANDS}
+        online = [
+            self._item(specs["usage"]),
+            self._item(specs["board"]),
+            self._item(specs["proxy"]),
+            self._item(specs["settings"]),
+            {"command_id": "cmd_dyn", "command": "p_demo_1234", "description": {"default_value": "找 演示 负责人"}},
+            {"command_id": "cmd_custom", "command": "custom", "description": {"default_value": "用户自定义"}},
+        ]
+        deleted_ids = []
+        created = []
+
+        def runner(argv, **kwargs):
+            if "+slash-command-list" in argv:
+                return subprocess.CompletedProcess(argv, 0, json.dumps({"ok": True, "data": {"items": list(online)}}), "")
+            if "+slash-command-create" in argv:
+                cmd = argv[argv.index("--command") + 1]
+                created.append(cmd)
+                online.append(self._item(specs[cmd]))
+                return subprocess.CompletedProcess(
+                    argv, 0, json.dumps({"ok": True, "data": {"command_id": "cmd_" + cmd, "command": cmd}}), "")
+            if "+slash-command-delete" in argv:
+                cid = argv[argv.index("--command-id") + 1]
+                deleted_ids.append(cid)
+                online[:] = [row for row in online if row.get("command_id") != cid]
+                return subprocess.CompletedProcess(argv, 0, json.dumps({"ok": True, "data": {"command_id": cid}}), "")
+            raise AssertionError(f"unexpected argv: {argv}")
+
+        env = {"COVEY_MENU_SLASH_COMMANDS": "0", "COVEY_PROJECTS": "1"}
+        with mock.patch.object(app_manifest, "proxy_sender", return_value=True):
+            first = slash_commands.sync("covey", env, runner=runner)
+            second = slash_commands.sync("covey", env, runner=runner)
+
+        self.assertTrue(first["ok"])
+        self.assertEqual(first["wanted"], ["p"])
+        self.assertEqual(first["synced"], ["p"])
+        self.assertEqual(first["deleted"], ["usage", "board", "proxy", "settings"])
+        self.assertEqual(created, ["p"])
+        self.assertEqual(deleted_ids, ["cmd_usage", "cmd_board", "cmd_proxy", "cmd_settings"])
+        self.assertEqual([row["command"] for row in online], ["p_demo_1234", "custom", "p"])
+        self.assertTrue(second["ok"])
+        self.assertEqual((second["synced"], second["unchanged"], second["deleted"]), ([], ["p"], []))
+
 
 class SlashRoutingTests(UnifiedCase):
     def setUp(self):
@@ -198,6 +249,18 @@ class SlashRoutingTests(UnifiedCase):
         self.assertEqual(self.menu_calls, [])
         self.assertEqual(self.butler_calls, ["m1"])
 
+    def test_menu_slash_off_stops_legacy_four_but_keeps_project_picker(self):
+        self.app.menu.actions["project_talk_picker"] = (
+            lambda ctx, chat, source, shown: (self.menu_calls.append(("project_talk_picker", chat, source)),
+                                              shown(next(self.sent_ids)))
+        )
+        with mock.patch.dict("os.environ", {"COVEY_MENU_SLASH_COMMANDS": "0", "COVEY_PROJECTS": "1"}):
+            for idx, text in enumerate(("/usage", "/board", "/proxy", "/settings", "/设置"), start=1):
+                self.send(text, mid=f"m_off_{idx}")
+            self.send("/p", mid="m_p")
+        self.assertEqual(self.menu_calls, [("project_talk_picker", "oc_dm", "m_p")])
+        self.assertEqual(self.butler_calls, ["m_off_1", "m_off_2", "m_off_3", "m_off_4", "m_off_5"])
+
     def test_stranger_and_team_group_never_open_menu_while_personal_group_opens_safe_subset(self):
         # Stranger in DM is refused by access.admit.
         self.send("/settings", mid="m_stranger", sender="ou_stranger")
@@ -255,6 +318,19 @@ class AppCheckSlashTests(unittest.TestCase):
         report = json.loads(out.getvalue())
         self.assertEqual(report["offer"], [])
         self.assertEqual(report["slash_missing"], ["usage"])
+
+    def test_apply_prints_deleted_retired_slash_commands(self):
+        args = SimpleNamespace(profile="covey", app_id="cli_x", review=False, python="", login_from="", work="")
+        synced = {"ok": True, "error": "", "detail": "", "wanted": ["p"],
+                  "synced": [], "unchanged": ["p"], "deleted": ["usage", "board"], "failed": []}
+        out = io.StringIO()
+        with mock.patch.object(slash_commands, "sync", return_value=synced), \
+                mock.patch.object(app_check, "survey", return_value=({"version": "1.0.2"}, [], [])), \
+                redirect_stdout(out):
+            code = app_check.apply(args)
+        self.assertEqual(code, app_check.NOTHING)
+        self.assertIn("斜杠命令已移除：/usage、/board", out.getvalue())
+        self.assertNotIn("没有要补的", out.getvalue())
 
 
 if __name__ == "__main__":

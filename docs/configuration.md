@@ -682,6 +682,7 @@ covey device job stop gpu1 job-0123456789                      # 停整个进程
 | `COVEY_PROXY_REPLY_CHECK` | `core/proxy.py`（`reply_check_mode`；`app/proxy/proxy.py` 的 `check_reply` 经它） | `count`：代答回复的发前检查只记命中、照常发；`hold`：命中的不发，留给你看；`off` 或 `0`：不查 | 否 |
 | `COVEY_OWNER_SEND` | `app/proxy/owner_send.py`（`enabled`） | 开（有代答发送器时）：话题以用户身份发消息走代发草稿卡；`0` 关，见[代发](proxy.md#代发) | 否 |
 | `COVEY_APP_CHECK` | `app/panels/app_setup.py` | 开：检查飞书应用、缺了发卡；`0` 关 | 否 |
+| `COVEY_MENU_SLASH_COMMANDS` | `core/app_manifest.py`（`menu_slash_enabled`、`slash_commands`、`retired_slash_commands`）、`feishu/slash_commands.py`（`sync`）、`app/panels/bot_menu.py`（`handle_slash`） | 开：保留并同步 4 个旧菜单斜杠命令（`/usage`、`/board`、`/proxy`、`/settings`）；`0`、`off`、`false`、`no` 关：停用并在同步时清理线上这 4 个旧命令，同时保留 `/p` 与活跃专项动态斜杠命令 | 否 |
 | `COVEY_AVATARS` | `feishu/avatars.py`（`image_key`） | 开：私聊卡片的头像行放管家和负责人的头像（第一次用时上传到飞书，`image_key` 记在状态目录的 `avatars.json`）；`0` 关：不上传、卡上只有名字（测试套件默认关）。话题的头像是它的 T 号（卡片里画的，不是图片），不受这个开关影响 | 否 |
 | `COVEY_WELCOME` | `app/panels/welcome.py`（`enabled`：`settle` 据此写 `welcome.json`，`threads()` 据此起 `welcome` 后台线程） | 开：新部署第一次启动后在用户私聊发一张欢迎卡，每个部署只发一次（之前已有任务、话题或私聊记录的部署不发）；`0` 关：不写记录、不起线程、不发，和原来一样 | 否 |
 | `COVEY_AUTO_RETRY_LONG` | `app/turns/auto_retry.py`（`long_ladder`：`plan` 排自动重试时据此选等待时间表、是否有临时故障一类、是否读恢复时间、是否加随机、做了实事是否清零；`applies`、`status_line` 也看它） | 开（默认，只有 `0` 关）：限流 60 秒到 1 小时共六次、临时故障 30 秒到 5 分钟共三次、读得到恢复时间就等到那时、每次另加 0–30 秒随机；`0`：和原来一样，限流 60、180 秒两次，临时故障不重试，没有随机 | 否 |

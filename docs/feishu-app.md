@@ -46,12 +46,14 @@
 
 | 斜杠命令 | 中文别名 | 对应菜单键 | 什么时候注册 |
 | --- | --- | --- | --- |
-| `/usage` | `/用量` | `weekly_usage` | 总要 |
-| `/board` | `/看板` | `digest_board` | 每个部署都要 |
-| `/proxy` | `/代答` | `proxy_settings` | 启用的扩展有代答发送器 |
-| `/settings` | `/设置` | `bridge_settings` | 总要 |
+| `/usage` | `/用量` | `weekly_usage` | `COVEY_MENU_SLASH_COMMANDS` 没关时（默认开） |
+| `/board` | `/看板` | `digest_board` | `COVEY_MENU_SLASH_COMMANDS` 没关时（默认开） |
+| `/proxy` | `/代答` | `proxy_settings` | `COVEY_MENU_SLASH_COMMANDS` 没关且启用的扩展有代答发送器 |
+| `/settings` | `/设置` | `bridge_settings` | `COVEY_MENU_SLASH_COMMANDS` 没关时（默认开） |
 | `/p` | `/负责人`（别名 `/lead`、`/专项`） | `project_talk_picker` | `COVEY_PROJECTS` 开启时（默认开） |
 | `/p_<...>`（动态 Top 5） | —（中文专项名在描述中显示） | `project:<id>` | `COVEY_PROJECTS` 开启且 `COVEY_PROJECT_SLASH_TOP > 0` 时由后台节流增量同步，只增删自身受管命令，不触碰其他命令 |
+
+- 已经切到网页工作台看用量、看板、代答和设置的部署，可设 `COVEY_MENU_SLASH_COMMANDS=0`：同步时会删掉线上的这 4 个旧菜单命令并停用它们的斜杠拦截，不影响 `/p` 与动态专项命令，也不会触发「飞书应用待补」卡。
 
 - **平台边界**：飞书斜杠命令接口单应用上限 100 条；`command` 仅允许 `^[a-z][a-z0-9_-]{0,31}$`（不支持中文、大写和数字开头，支持单字符 `/p`），中文专项名写在 `description` 与 `i18n.zh_cn`（上限 100 字符）；图标需使用官方允许列表（如 `skill_outlined`、`chat_outlined`、`robot_outlined`）；客户端 `/` 面板有约 5 分钟本地缓存，动态命令通过末尾内嵌专项短 ID 避免缓存期跨专项错发。
 

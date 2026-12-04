@@ -125,9 +125,11 @@ class AppSetup:
             return None
         slash = (self.sync_slash or slash_commands.sync)(ctx.profile)
         slash_summary = {"ok": bool(slash.get("ok")), "synced": list(slash.get("synced") or ()),
-                         "unchanged": list(slash.get("unchanged") or ()), "error": str(slash.get("error") or "")}
+                         "unchanged": list(slash.get("unchanged") or ()),
+                         "deleted": list(slash.get("deleted") or ()), "error": str(slash.get("error") or "")}
         self.runtime.log(f"app setup slash ok={slash_summary['ok']} synced={len(slash_summary['synced'])} "
-                         f"unchanged={len(slash_summary['unchanged'])} error={slash_summary['error'] or '-'}")
+                         f"unchanged={len(slash_summary['unchanged'])} deleted={len(slash_summary['deleted'])} "
+                         f"error={slash_summary['error'] or '-'}")
         online, lacking, full = survey(ctx.profile, app_id)
         offer = app_manifest.offered(lacking, full)
         review = [n for n in lacking if n.review]

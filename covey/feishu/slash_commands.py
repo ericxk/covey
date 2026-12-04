@@ -175,8 +175,8 @@ def sync_dynamic(profile, desired_specs, managed_commands, *, fixed_names=(), ru
 
 
 def _error_result(wanted, error, detail):
-    return {"ok": False, "error": error, "detail": str(detail)[:200], "wanted": [s.command for s in wanted],
-            "synced": [], "unchanged": [], "failed": []}
+    return {"ok": False, "error": error, "detail": cut(str(detail), 200), "wanted": [s.command for s in wanted],
+            "synced": [], "unchanged": [], "deleted": [], "failed": []}
 
 
 def missing(profile, env=None, *, runner=None):
@@ -195,8 +195,10 @@ def missing(profile, env=None, *, runner=None):
 
 
 def sync(profile, env=None, *, runner=None):
-    """Idempotently register/update this deployment's Covey slash commands. Never raises; never removes other commands."""
+    """Idempotently register/update wanted Covey slash commands and remove retired legacy menu ones. Never raises;
+    never removes unrelated or dynamic project commands."""
     wanted = app_manifest.slash_commands(env)
+    retired = app_manifest.retired_slash_commands(env)
     try:
         current = list_commands(profile, runner=runner)
     except ApiError as exc:
@@ -208,7 +210,8 @@ def sync(profile, env=None, *, runner=None):
         return _error_result(wanted, "failed", detail)
 
     by_name = {str(item.get("command") or ""): item for item in current if item.get("command")}
-    synced, unchanged, failed = [], [], []
+    wanted_names = {spec.command for spec in wanted}
+    synced, unchanged, deleted, failed = [], [], [], []
     scope_missing = False
     for spec in wanted:
         existing = by_name.get(spec.command)
@@ -221,14 +224,34 @@ def sync(profile, env=None, *, runner=None):
         except ApiError as exc:
             if exc.scope:
                 scope_missing = True
-            failed.append((spec.command, str(exc)[:200]))
+            failed.append((spec.command, cut(str(exc), 200)))
         except UnsupportedError as exc:
             return _error_result(wanted, "unsupported", exc)
         except (CliFailed, ValueError, OSError, subprocess.SubprocessError) as exc:
             detail = exc.reason() if isinstance(exc, CliFailed) else f"{type(exc).__name__}: {exc}"
-            failed.append((spec.command, detail[:200]))
+            failed.append((spec.command, cut(detail, 200)))
+
+    for spec in retired:
+        if spec.command in wanted_names or spec.command not in by_name:
+            continue
+        cid = str(by_name[spec.command].get("command_id") or "")
+        if not cid:
+            continue
+        try:
+            delete_command(profile, cid, runner=runner)
+            deleted.append(spec.command)
+        except ApiError as exc:
+            if exc.scope:
+                scope_missing = True
+            failed.append((spec.command, cut(str(exc), 200)))
+        except UnsupportedError as exc:
+            return _error_result(wanted, "unsupported", exc)
+        except (CliFailed, ValueError, OSError, subprocess.SubprocessError) as exc:
+            detail = exc.reason() if isinstance(exc, CliFailed) else f"{type(exc).__name__}: {exc}"
+            failed.append((spec.command, cut(detail, 200)))
 
     error = "no_scope" if scope_missing else ("failed" if failed else "")
-    detail = "; ".join(f"/{cmd}: {msg}" for cmd, msg in failed[:4])
-    return {"ok": not failed, "error": error, "detail": detail[:200],
-            "wanted": [s.command for s in wanted], "synced": synced, "unchanged": unchanged, "failed": failed}
+    detail = cut("; ".join(f"/{cmd}: {msg}" for cmd, msg in failed[:4]), 200)
+    return {"ok": not failed, "error": error, "detail": detail,
+            "wanted": [s.command for s in wanted], "synced": synced, "unchanged": unchanged,
+            "deleted": deleted, "failed": failed}

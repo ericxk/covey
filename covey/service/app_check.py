@@ -106,7 +106,9 @@ def apply(args):
     slash = slash_commands.sync(args.profile)
     if slash.get("synced"):
         print("斜杠命令已注册：" + "、".join(f"/{name}" for name in slash["synced"]))
-    elif not slash.get("ok") and slash.get("error"):
+    if slash.get("deleted"):
+        print("斜杠命令已移除：" + "、".join(f"/{name}" for name in slash["deleted"]))
+    if not slash.get("ok") and slash.get("error"):
         print(f"斜杠命令未同步（{slash['error']}）：{slash.get('detail') or ''}")
     online, lacking, full = survey(args.profile, args.app_id)
     if online.get("error") and online.get("error") != "no_self_manage":
@@ -114,7 +116,7 @@ def apply(args):
         return UNREADABLE
     offer = app_manifest.offered(lacking, full, review=args.review)
     if not offer:
-        if not slash.get("synced"):
+        if not slash.get("synced") and not slash.get("deleted"):
             print("没有要补的。")
         return NOTHING if slash.get("ok") else SOMETHING
     python = args.python or playwright_python()
