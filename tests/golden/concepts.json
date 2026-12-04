@@ -42,6 +42,8 @@
    "--dy",
    "--effort",
    "--extra-root",
+   "--group-kill-mib",
+   "--group-protect",
    "--groups",
    "--harness",
    "--harness-config",

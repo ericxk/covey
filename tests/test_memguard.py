@@ -12,6 +12,7 @@ from pathlib import Path
 import shutil
 import signal
 import subprocess
+import sys
 import tempfile
 import time
 from types import SimpleNamespace
@@ -112,6 +113,73 @@ class RuleTests(GuardCase):
         self.assertEqual(memguard.thresholds(cfg, 1 << 62), (8192, [32768, 65536, 131072]))  # No limit.
         cfg.update(search_kill_mib=8192, alert_levels_mib=[65536, 32768])
         self.assertEqual(memguard.thresholds(cfg, 16 << 30), (8192, [32768, 65536]))
+        self.assertEqual(memguard.group_threshold_mib(cfg, 230 << 30), 65945)
+        self.assertEqual(memguard.group_threshold_mib(cfg, 16 << 30), 4587)
+        self.assertEqual(memguard.group_threshold_mib(cfg, 1 << 62), 65536)
+        cfg['group_kill_mib'] = 32768
+        self.assertEqual(memguard.group_threshold_mib(cfg, 230 << 30), 32768)
+
+    def test_group_rss_reaps_small_target_swarm_while_preserving_whitelisted_process(self):
+        git_bin = Path(self.bin.name) / 'mgt-git'
+        git_bin.symlink_to(sys.executable)
+        config, data = self.config(
+            only_comms=['mgt-git'],
+            search_names=['mgt-rg'],
+            search_kill_mib=500,
+            group_kill_mib=80,
+            group_min_procs=3,
+            group_target_comms=['mgt-git'],
+            group_protected_cmd_patterns=['keep_resident_marker'],
+            group_cooldown_seconds=60,
+            container_alert_ratio=2.0,
+        )
+        marked = {**os.environ, memguard.TASK_DIR_ENV: '/state/runs/om_swarm'}
+        swarm = [self.start([str(git_bin), '-c', HOLD, '35', '60'], marked) for _ in range(3)]
+        protected_code = HOLD + '  # keep_resident_marker'
+        guarded = self.start([str(git_bin), '-c', protected_code, '35', '60'])
+        time.sleep(0.8)
+
+        beat = self.run_worker(config, 3)
+
+        self.assertEqual(beat['errors'], 0, beat.get('last_error'))
+        for p in swarm:
+            self.assertEqual(p.wait(5), -signal.SIGKILL)
+        self.assertIsNone(guarded.poll(), 'whitelisted process must never be killed by group_rss')
+        kills = [e for e in read_jsonl(data / 'events.jsonl') if e['rule'] == 'group_rss']
+        self.assertEqual(len(kills), 1)
+        self.assertEqual((kills[0]['group_by'], kills[0]['group_key'], kills[0]['killed'], kills[0]['skipped_protected']),
+                         ('comm', 'mgt-git', 3, 1))
+        alerts = [json.loads(p.read_text()) for p in (data / 'outbox').glob('*.json')
+                  if json.loads(p.read_text())['rule'] == 'group_rss']
+        self.assertEqual(len(alerts), 1)
+        self.assertEqual(alerts[0]['task_dir'], '/state/runs/om_swarm')
+        self.assertIn('已按进程群终止失控小进程群', alerts[0]['text'])
+        self.assertIn('跳过 1 个白名单进程', alerts[0]['text'])
+
+    def test_group_rss_alerts_only_on_non_target_swarm_below_emergency_ratio(self):
+        worker_bin = Path(self.bin.name) / 'mgt-worker'
+        worker_bin.symlink_to(sys.executable)
+        config, data = self.config(
+            only_comms=['mgt-worker'],
+            search_names=['mgt-rg'],
+            search_kill_mib=500,
+            group_kill_mib=80,
+            group_min_procs=3,
+            group_target_comms=['mgt-git'],
+            group_emergency_container_ratio=2.0,
+            container_alert_ratio=2.0,
+        )
+        swarm = [self.start([str(worker_bin), '-c', HOLD, '35', '60']) for _ in range(3)]
+        time.sleep(0.8)
+
+        beat = self.run_worker(config, 2.5)
+
+        self.assertEqual(beat['errors'], 0, beat.get('last_error'))
+        for p in swarm:
+            self.assertIsNone(p.poll(), 'non-target swarm below emergency container ratio must only alert')
+        evs = [e for e in read_jsonl(data / 'events.jsonl') if e['rule'] == 'group_rss']
+        self.assertEqual(len(evs), 1)
+        self.assertEqual((evs[0]['kind'], evs[0]['result'], evs[0]['killed']), ('alert', 'alert_only', 0))
 
 
 def plain_rg():

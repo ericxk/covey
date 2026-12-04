@@ -558,19 +558,20 @@ python3 -B bin/covey_maintenance.py --restore /absolute/bridge-NNN.tar.gz --dest
 | --- | --- | --- |
 | `search_rss` | 搜索工具（rg、grep、find、fd、ag、ack、ugrep、tree、du、locate 等）RSS 超过终止线 | 抓现场后 SIGKILL |
 | `orphan` | 搜索工具已被 PID 1 收养、运行超过 120 秒，且 stdout 是没有读端的管道 | 抓现场后 SIGKILL；`find -exec/-delete` 等不处理 |
+| `group_rss` | 同名（`comm`）或同进程组（`pgrp`）达到至少 8 个进程且合计 RSS 超过聚合阈值（默认容器上限 28%，无上限 64 GiB） | 跳过受保护白名单后，命中目标群（`git`、`git-upload-pack`、`pytest` 及搜索工具）或容器匿名内存 ≥ 85% 时抓现场按群 SIGKILL 并汇总单条告警；其余非目标群低于 85% 时只抓现场告警 |
 | `big_process` | 其他进程越过告警线 | 只抓现场和告警，从不发信号 |
-| `container` | 容器匿名内存超过 80%（回落到 70% 以下后再次生效） | 告警，列出占用最多的进程 |
+| `container` | 容器匿名内存超过 80%（回落到 70% 以下后再次生效） | 告警，列出占用最多的进程与按进程名汇总的进程群 |
 | `long_search` | 搜索工具运行超过 2 小时 | 只告警 |
 
-- **会终止进程的两条默认关闭**：`kill_enabled` 为 false 时它们只抓现场和告警。`enable --kill on` 打开。
-- **阈值**：不设时按容器内存上限算，终止线 3.5%（至少 1 GiB），告警线 14% / 28% / 56%；读不到上限时用 8 GiB 和 32 / 64 / 128 GiB。`--search-kill-mib`、`--alert-levels-mib` 写死。
+- **会终止进程的规则默认关闭**：`kill_enabled` 为 false 时它们只抓现场和告警。`enable --kill on` 打开。
+- **阈值与白名单**：不设时按容器内存上限算，单进程搜索终止线 3.5%（至少 1 GiB），进程群聚合终止线 28%（至少 4 GiB），告警线 14% / 28% / 56%；读不到上限时用 8 GiB、64 GiB 和 32 / 64 / 128 GiB。`--search-kill-mib`、`--group-kill-mib`、`--alert-levels-mib` 写死；`--group-protect` 追加逗号分隔的受保护常驻守护命令行子串白名单（内置始终保护 `covey_bridge.py`、`covey_service.py`、`memguard.py` 及 `tmux`/`sshd`/shell 等基础进程）。
 - **rg 上限**（`rg_guard`，默认关闭，`enable --rg-guard on`）：把 Codex 自带的 `codex-path/rg` 换成 sh 包装，原程序移到同目录 `.real/rg`。包装设 4 GiB 地址空间上限和 1 字节 core 限制后 `exec` 原程序，失控的遍历几秒内自己退出（SIGABRT，退出码 134，`memory allocation of N bytes failed`）。`RG_GUARD_AS_MIB` 临时改上限（0 不限），`RG_GUARD_TIMEOUT` 加墙钟上限。Codex 重装会放回原程序，看门狗每 60 秒检查，文件稳定 120 秒后重新包装（每小时最多 3 次）。
 - **现场**：进程状态与内存分类、各后台线程的 state/wchan/当前系统调用、前 256 个 fd、cwd、脱敏后的命令行、祖先进程链、任务标记、容器 cgroup 计数和 PSI。环境变量只读 `COVEY_TASK_DIR` 这一项。发信号前重新核对 PID 和启动时间；PID 1、看门狗自己和它的监督进程从不处理。
 - **告警**：每条写进数据目录的 `alerts.jsonl` 和 `outbox/`。Bridge 每 5 秒取 `outbox/`：进程带本机器人某个任务的标记，发到那个任务的话题并注明任务号；没有标记的发到用户私聊（还不知道私聊时等着，超过一天丢弃）；别的机器人的任务留给它。每小时最多 6 条。
 
 ```bash
 python3 -B bin/covey_memguard.py status                    # 监督进程、工作进程、心跳、rg 包装状态（只走本地 socket）
-python3 -B bin/covey_memguard.py enable [--kill on|off] [--rg-guard on|off] [--search-kill-mib N] [--alert-levels-mib A,B,C] [--dry-run]
+python3 -B bin/covey_memguard.py enable [--kill on|off] [--rg-guard on|off] [--search-kill-mib N] [--group-kill-mib N] [--group-protect A,B] [--alert-levels-mib A,B,C] [--dry-run]
 python3 -B bin/covey_memguard.py disable                   # 停止并禁用，Manager 不再拉起；文件和数据保留
 python3 -B bin/covey_memguard.py uninstall                 # 停止并删除本地副本和配置
 python3 -B bin/covey_memguard.py rg-guard status|install|uninstall   # uninstall 把原程序放回原处
