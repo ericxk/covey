@@ -1,228 +1,452 @@
-import React from 'react';
-import { Bot, Circle, FileText, Globe, Lightbulb, Pencil, Search, Terminal } from 'lucide-react';
-import type { StepView } from '@shared/api.interface';
+import React, { useEffect, useMemo, useState } from 'react';
+import { Bot, ChevronDown, ChevronRight, Circle, FileText, Globe, Lightbulb, Pencil, Search, Terminal } from 'lucide-react';
+import type { StepView, TurnProgressNote } from '@shared/api.interface';
 import { STEP_CLS } from './lib';
-import { fmtShort } from './format';
-import { useTick } from './ui';
+import { fmtDur, shortWhen } from './format';
+import { Md } from './Md';
+import { Dot, useTick } from './ui';
+import {
+  PILL_SLOW_TAG_SEC,
+  SLOW_STEP_SEC,
+  buildProcessModel,
+  filterChaptersSlow,
+  fmtStepDur,
+  sliceChapters,
+  slicePlainSteps,
+  stepParts,
+  type ProcessChapter,
+  type ProcessStepItem,
+} from './processStream';
+
+export { stepParts } from './processStream';
 
 const ICON: Record<string, React.ReactNode> = {
-  read: <FileText />, edit: <Pencil />, command: <Terminal />, search: <Search />, subagent: <Bot />, think: <Lightbulb />, web: <Globe />, other: <Circle />,
+  read: <FileText />,
+  edit: <Pencil />,
+  command: <Terminal />,
+  search: <Search />,
+  subagent: <Bot />,
+  think: <Lightbulb />,
+  web: <Globe />,
+  other: <Circle />,
 };
-/** 图例：按条形的颜色分，只列这一轮出现过的 */
-const LEGEND: [string, string, string][] = [
-  ['读', 'read', '#4d7cff'], ['改', 'write', '#2fb88a'], ['命令', 'bash', '#e09b2d'], ['子任务', 'sub', '#a06bff'], ['网页', 'web', '#26b5c9'],
-  ['思考', 'think', '#6b7186'], ['其他', '', 'var(--stop)'],
-];
-/** 图标已经说了是什么的标题：行里只写内容（“执行命令：ls” 只写 “ls”） */
-const SAID_BY_ICON: Set<string> = new Set(['读取文件', '修改文件', '写入文件', '执行命令', '查找文件', '搜索文件', '读取网页', '搜索网页', '分配子任务', '子任务']);
-/** 这些标题不写进名字，改成名字后的小标签（“后台命令：正式部署阶段 2（后台）” 写成 “正式部署阶段 2 [后台]”） */
-const AS_TAG: Record<string, string> = { 后台命令: '后台', 启动后台命令: '后台', 更新检查点: '检查点', 浏览目录: '目录' };
-const NICE: number[] = [1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600, 7200, 14400];
-/** 超过这么多步，把短的合成一行 */
-const ROWS = 15;
 
-const axisLabel = (s: number): string => (s === 0 ? '0' : s % 3600 === 0 ? `${s / 3600} 小时` : s >= 60 ? `${Math.round(s / 60)} 分` : `${s} 秒`);
-/** 旧版 Covey 推的是卡片用的转义文本（&amp;、COVEY\_CORE）；服务端已还原实体，这里再还原一次反斜杠和漏网的实体 */
-const plain = (s: string): string =>
-  s
-    .replace(/\\([`*_[\]\\])/gu, '$1')
-    .replace(/&lt;/gu, '<')
-    .replace(/&gt;/gu, '>')
-    .replace(/&quot;/gu, '"')
-    .replace(/&#x27;|&#39;/gu, "'")
-    .replace(/&amp;/gu, '&')
-    .replace(/&[#a-z0-9]{2,6}$/iu, '…'); // 旧版截到 80 字时可能截在实体中间（“&amp”）
-const clock = (sec: number | null): string =>
+const clockSec = (sec: number | null): string =>
   sec ? new Date(sec * 1000).toLocaleTimeString('zh-CN', { hour12: false, timeZone: 'Asia/Shanghai' }) : '';
 
-interface StepParts {
-  /** 行里写的名字 */
-  name: string;
-  /** 名字后的小标签：后台、检查点 */
-  tag: string;
-  /** 步骤标题：执行命令、读取文件 */
-  verb: string;
-  /** 点开才显示的：命令，或完整路径、完整名字 */
-  more: string;
-}
+const barToneClass = (item: ProcessStepItem): string => {
+  if (item.failed) return ' fail';
+  if (item.slow) return ' slow';
+  const cls: string = STEP_CLS[item.step.kind] ?? '';
+  return cls ? ` ${cls}` : '';
+};
 
-/** 一行写什么：标题变成图标或小标签，名字只写目的，命令和完整路径放到点开以后（Covey v18 推 detail；旧版从 label 的“目的 · 命令”拆） */
-function stepParts(s: StepView): StepParts {
-  const label: string = plain(s.label);
-  const m: RegExpMatchArray | null = s.kind === 'other' ? null : label.match(/^([^：·\s]{2,8})：(.*)$/su);
-  const verb: string = m ? m[1] : '';
-  let rest: string = m ? m[2] : label;
-  let more: string = s.detail ? plain(s.detail) : '';
-  const cut: number = rest.indexOf(' · ');
-  if (cut > 0) {
-    more = more || rest.slice(cut + 3);
-    rest = rest.slice(0, cut);
-  }
-  const tag: string = AS_TAG[verb] ?? '';
-  let name: string = (m && !SAID_BY_ICON.has(verb) && !tag ? `${verb}：${rest}` : rest).trim();
-  if (tag === '后台') name = name.replace(/\s*[（(]后台[)）]$/u, '');
-  if (/^\/\S+$/u.test(name)) {
-    const parts: string[] = name.split('/').filter(Boolean);
-    if (parts.length > 2) {
-      more = more || name;
-      name = `…/${parts.slice(-2).join('/')}`;
-    }
-  }
-  return { name: name || label, tag, verb, more };
-}
+const StepRow: React.FC<{
+  item: ProcessStepItem;
+  maxDur: number;
+  expanded: boolean;
+  onToggle: () => void;
+}> = ({ item, maxDur, expanded, onToggle }) => {
+  const { step, parts, dur, running, slow, failed } = item;
+  const pct: number = Math.max(4, Math.min(100, (dur / Math.max(maxDur, 1)) * 100));
+  const durLabel: string = running ? `已跑 ${Math.max(1, Math.round(dur))} 秒` : failed ? '出错' : fmtStepDur(dur);
+  const fullName: string = parts.name.startsWith('…/') && parts.more ? parts.more : parts.name;
+  const extraCmd: string = parts.more && !(parts.name.startsWith('…/') && parts.more) ? parts.more : '';
+  return (
+    <div className="ps-sitem">
+      <button
+        type="button"
+        className={`ps-srow${running ? ' is-live' : ''}${failed ? ' fail' : ''}${expanded ? ' on' : ''}`}
+        aria-expanded={expanded}
+        onClick={onToggle}
+      >
+        <span className="ps-sico" aria-hidden="true">
+          {running ? <Dot tone="running" /> : (ICON[step.kind] ?? ICON.other)}
+        </span>
+        <span className="ps-sname">
+          {parts.name}
+          {parts.tag ? <span className="ps-stag">{parts.tag}</span> : null}
+        </span>
+        <span className="ps-sbar" aria-hidden="true">
+          <i className={`ps-sbar-fill${barToneClass(item)}${running ? ' is-live' : ''}`} style={{ width: `${pct.toFixed(1)}%` }} />
+        </span>
+        <span className={`ps-sdur${slow ? ' slow' : ''}${failed ? ' fail' : ''}`}>{durLabel}</span>
+      </button>
+      {expanded ? (
+        <div className="ps-sdet">
+          {fullName !== parts.name ? <div className="ps-sdet-n">{fullName}</div> : null}
+          {extraCmd ? <code className="ps-sdet-c">{extraCmd}</code> : null}
+          <div className="ps-sdet-m">
+            {step.started_at ? `${clockSec(step.started_at)} → ${running ? '现在' : clockSec(step.ended_at)}` : '时刻未知'}
+            <span className="sep">｜</span>
+            {running ? `已运行 ${fmtStepDur(dur)}` : `耗时 ${fmtStepDur(dur)}`}
+            {parts.verb ? (
+              <>
+                <span className="sep">｜</span>
+                {parts.verb}
+              </>
+            ) : null}
+            {failed ? (
+              <>
+                <span className="sep">｜</span>
+                <span className="ps-sdet-f">出错</span>
+              </>
+            ) : null}
+          </div>
+        </div>
+      ) : null}
+    </div>
+  );
+};
 
-/** 一行的纯文字（合并行的悬停提示等） */
-function stepText(s: StepView): string {
-  return stepParts(s).name;
-}
-
-interface Row {
-  s: StepView;
-  st: number;
-  en: number;
-  run: boolean;
+export interface ProcessStreamProps {
+  steps?: StepView[];
+  totalSteps?: number;
+  progressNotes?: TurnProgressNote[];
+  liveBody?: string;
+  live: boolean;
+  brief?: boolean;
+  startedAt?: number | null;
+  elapsed?: number | null;
+  liveHeadline?: string;
+  liveWaitSub?: string;
+  stuck?: boolean;
+  /** 是否允许顶栏整体折叠成一行（运行态启用；已完成轮次由外层按钮控制显隐时设为 false） */
+  collapsible?: boolean;
+  footer?: React.ReactNode;
 }
 
 /**
- * 过程瀑布：每步一行，在跑的条带扫光，“现在”线随时间走；步骤多时把短的合成一行。
- * 宽屏左列随宽度走、名字最多两行；窄屏（<768px）名字占一整行、下面一条细时间轴（covey.css .wfg-wrap）。
- * 点一行展开完整名字、命令、开始和结束时间、用时。
+ * 方案 1「叙事主线交织流」（对标 Claude Extended Thinking + Perplexity Steps）：
+ * - 整块收窄至 660px 舒适阅读宽度，彻底淘汰空旷横向甘特与 280px 固定高度嵌套滚框；
+ * - 中文进展为主时间线章节，每段触发的 1–3 个工具收成轻胶囊挂在对应章节下方，点击原地展开全宽步骤行与 64px 耗时微条；
+ * - 无中文进展的纯工具轮次自动呈现为 660px 收窄紧凑全宽步骤流，支持按需筛选 ≥5 秒慢步骤与点击查看原命令。
  */
-export const Waterfall: React.FC<{ steps: StepView[]; live: boolean; rows?: number }> = ({ steps, live, rows = ROWS }) => {
+export const ProcessStream: React.FC<ProcessStreamProps> = ({
+  steps,
+  totalSteps,
+  progressNotes,
+  liveBody,
+  live,
+  brief,
+  startedAt,
+  elapsed,
+  liveHeadline,
+  liveWaitSub,
+  stuck,
+  collapsible = false,
+  footer,
+}) => {
   const now: number = useTick(live ? 1000 : 3600000);
-  const [open, setOpen] = React.useState<string>('');
-  const shown: StepView[] = steps.filter((s: StepView) => s.started_at);
-  if (!shown.length) return null;
-  const t0: number = Math.min(...shown.map((s: StepView) => s.started_at ?? now));
-  const all: Row[] = shown.map((s: StepView) => {
-    const run: boolean = s.status === 'running';
-    const st: number = (s.started_at ?? t0) - t0;
-    const en: number = Math.max(st, (s.ended_at ?? (run ? now : (s.started_at ?? t0))) - t0);
-    return { s, st, en, run };
-  });
-  const tEnd: number = Math.max(...all.map((r: Row) => r.en), live ? now - t0 : 0);
-  const span: number = Math.max(tEnd, 8);
-  const step: number = NICE.find((n: number) => span / n <= 6) ?? 14400;
-  const ticks: number[] = [];
-  for (let v = 0; v <= span; v += step) ticks.push(v);
-  const pct = (v: number): number => Math.min(100, Math.max(0, (v / span) * 100));
+  const model = useMemo(
+    () =>
+      buildProcessModel({
+        steps,
+        totalSteps,
+        progressNotes,
+        liveBody,
+        live,
+        startedAt,
+        elapsed,
+        now,
+      }),
+    [steps, totalSteps, progressNotes, liveBody, live, startedAt, elapsed, now],
+  );
 
-  // 在跑的、失败的、子任务一定单列；其余按时长从长到短补满 rows 行，剩下的合成一行
-  let kept: Row[] = all;
-  let folded: Row[] = [];
-  if (all.length > rows) {
-    const must = (r: Row): boolean => r.run || r.s.status === 'failed' || r.s.kind === 'subagent';
-    const room: number = Math.max(0, rows - 1 - all.filter(must).length);
-    const longest: Set<Row> = new Set(all.filter((r: Row) => !must(r)).sort((a: Row, b: Row) => b.en - b.st - (a.en - a.st)).slice(0, room));
-    kept = all.filter((r: Row) => must(r) || longest.has(r));
-    folded = all.filter((r: Row) => !must(r) && !longest.has(r));
-  }
-  const foldedSec: number = folded.reduce((n: number, r: Row) => n + (r.en - r.st), 0);
-  const kinds: Set<string> = new Set(all.map((r: Row) => STEP_CLS[r.s.kind] ?? ''));
-  const grid = (): React.ReactNode => ticks.map((v: number) => <i key={v} className="gl" style={{ left: `${pct(v)}%` }} />);
-  const bar = (r: Row, extra = ''): React.ReactNode => (
-    <i
-      key={r.s.id ?? `${r.st}`}
-      className={`bb ${STEP_CLS[r.s.kind] ?? ''}${r.run ? ' live' : ''}${r.s.status === 'failed' ? ' fail' : ''}${extra}`}
-      title={extra ? `${stepText(r.s)} · ${fmtShort(r.en - r.st)}` : undefined}
-      style={{ left: `${pct(r.st)}%`, width: `${Math.max(pct(r.en) - pct(r.st), 0.6)}%`, ...(r.s.status === 'failed' ? { background: 'var(--fail)' } : null) }}
-    />
+  const hasNarrative: boolean = model.mode === 'narrative' && model.chapters.some((c: ProcessChapter) => !!c.text);
+  const [cardOpen, setCardOpen] = useState<boolean>(() => !collapsible || hasNarrative);
+  const [userToggledCard, setUserToggledCard] = useState<boolean>(false);
+  const [earlierOpen, setEarlierOpen] = useState<boolean>(false);
+  const [slowOnly, setSlowOnly] = useState<boolean>(false);
+  const [allToolsOpen, setAllToolsOpen] = useState<boolean>(false);
+  const [chOpenMap, setChOpenMap] = useState<Record<string, boolean>>({});
+  const [openStepKey, setOpenStepKey] = useState<string>('');
+
+  // 运行中刚出现第一条中文进展时，如用户未手动收起，自动平滑露出最新叙事流
+  useEffect(() => {
+    if (collapsible && live && hasNarrative && !userToggledCard) {
+      setCardOpen(true);
+    }
+  }, [collapsible, live, hasNarrative, userToggledCard]);
+
+  // 慢步骤归零时自动关闭慢步骤筛选
+  useEffect(() => {
+    if (slowOnly && model.slowCount === 0) setSlowOnly(false);
+  }, [slowOnly, model.slowCount]);
+
+  const filteredChapters: ProcessChapter[] = useMemo(
+    () => filterChaptersSlow(model.chapters, slowOnly),
+    [model.chapters, slowOnly],
   );
-  const detail = (r: Row, p: StepParts): React.ReactNode => (
-    <div className="wfd">
-      <div className="wfd-n">{p.name.startsWith('…/') && p.more ? p.more : p.name}</div>
-      {p.more && !(p.name.startsWith('…/') && p.more) ? <code className="wfd-c">{p.more}</code> : null}
-      <div className="wfd-m">
-        {clock(r.s.started_at)} → {r.run ? '现在' : clock(r.s.ended_at)}
-        <span className="sep">｜</span>
-        {r.run ? `已运行 ${fmtShort(r.en - r.st)}` : `耗时 ${fmtShort(r.en - r.st)}`}
-        {p.verb ? (
-          <>
-            <span className="sep">｜</span>
-            {p.verb}
-          </>
-        ) : null}
-        {r.s.status === 'failed' ? (
-          <>
-            <span className="sep">｜</span>
-            <span className="wfd-f">出错</span>
-          </>
-        ) : null}
-      </div>
-    </div>
+  const chapterSlice = useMemo(
+    () => sliceChapters(filteredChapters, { live, brief, expandedEarlier: earlierOpen, slowOnly }),
+    [filteredChapters, live, brief, earlierOpen, slowOnly],
   );
+
+  const plainFilteredSteps: ProcessStepItem[] = useMemo(
+    () => (slowOnly ? model.steps.filter((s: ProcessStepItem) => s.slow || s.failed || s.running) : model.steps),
+    [model.steps, slowOnly],
+  );
+  const plainSlice = useMemo(
+    () => slicePlainSteps(plainFilteredSteps, { expandedEarlier: earlierOpen, slowOnly }),
+    [plainFilteredSteps, earlierOpen, slowOnly],
+  );
+
+  const hasCollapsibleToolGroups: boolean = model.mode === 'narrative' && model.chapters.some((c: ProcessChapter) => c.steps.length > 0);
+  const totalSecLabel: string = model.totalSec > 0 ? fmtDur(model.totalSec) : '';
+  const splitLabel: string = !live && model.shownSteps > 0
+    ? (model.thinkSec !== null
+      ? `工具 ${fmtDur(model.toolSec)} · 思考 ${fmtDur(model.thinkSec)}`
+      : `工具 ${fmtDur(model.toolSec)}`)
+    : '';
+  const toggleCard = (): void => {
+    if (!collapsible) return;
+    setUserToggledCard(true);
+    setCardOpen((v: boolean) => !v);
+  };
+  const toggleChapterTools = (id: string, currentlyOpen: boolean): void => {
+    setChOpenMap((prev: Record<string, boolean>) => ({ ...prev, [id]: !currentlyOpen }));
+  };
+
+  const canExpandBody: boolean = model.chapters.length > 0 || model.steps.length > 0 || !!footer;
+
   return (
-    <div className="wfg-wrap" style={{ position: 'relative' }}>
-      <div className={`wfax${ticks.length > 4 ? ' dense' : ''}`}>
-        <div />
-        <div>
-          {ticks.map((v: number, i: number) => (
-            <span key={v} className={pct(v) > 94 ? 'end' : v === 0 ? 'zero' : i % 2 ? 'odd' : undefined} style={{ left: `${pct(v)}%` }}>{axisLabel(v)}</span>
-          ))}
-        </div>
-      </div>
-      <div className="wfrows">
-        {kept.map((r: Row, i: number) => {
-          const key: string = r.s.id ?? String(i);
-          const on: boolean = open === key;
-          const p: StepParts = stepParts(r.s);
-          const toggle = (): void => setOpen(on ? '' : key);
-          return (
-            <React.Fragment key={key}>
-              <div
-                className={`wfg pick${on ? ' on' : ''}`}
-                role="button"
-                tabIndex={0}
-                aria-expanded={on}
-                onClick={toggle}
-                onKeyDown={(e: React.KeyboardEvent) => {
-                  if (e.key === 'Enter' || e.key === ' ') {
-                    e.preventDefault();
-                    toggle();
-                  }
+    <div
+      className={`ps-card${live ? ' is-live' : ''}${stuck ? ' stuck' : ''}${!cardOpen ? ' folded' : ''}`}
+      data-testid={live ? 'live-process-card' : 'process-stream-card'}
+    >
+      <div className="ps-head">
+        {collapsible && canExpandBody ? (
+          <button
+            type="button"
+            className="ps-head-main"
+            onClick={toggleCard}
+            aria-expanded={cardOpen}
+            title={cardOpen ? '收起过程' : '展开过程'}
+          >
+            <Dot tone={live ? (stuck ? 'stuck' : 'running') : 'done'} />
+            {model.totalSteps > 0 ? <b>{model.totalSteps} 步</b> : <b>过程</b>}
+            {totalSecLabel ? <span className="ps-dur">{totalSecLabel}</span> : null}
+            {!cardOpen && liveHeadline ? <span className="ps-now">{liveHeadline}</span> : null}
+            {liveWaitSub ? <span className={`ps-wait${stuck ? ' stuck' : ''}`}>{liveWaitSub}</span> : null}
+            {!live && splitLabel ? <span className="ps-split">{splitLabel}</span> : null}
+          </button>
+        ) : (
+          <div className="ps-head-main static">
+            <Dot tone={live ? (stuck ? 'stuck' : 'running') : 'done'} />
+            {model.totalSteps > 0 ? <b>{model.totalSteps} 步</b> : <b>过程</b>}
+            {totalSecLabel ? <span className="ps-dur">{totalSecLabel}</span> : null}
+            {live && liveHeadline && !hasNarrative ? <span className="ps-now">{liveHeadline}</span> : null}
+            {liveWaitSub ? <span className={`ps-wait${stuck ? ' stuck' : ''}`}>{liveWaitSub}</span> : null}
+            {!live && splitLabel ? <span className="ps-split">{splitLabel}</span> : null}
+          </div>
+        )}
+        {cardOpen && (model.slowCount > 0 || hasCollapsibleToolGroups) ? (
+          <div className="ps-actions">
+            {model.slowCount > 0 ? (
+              <button
+                type="button"
+                className={`ps-chip${slowOnly ? ' active' : ''}`}
+                aria-pressed={slowOnly}
+                data-testid="process-slow-filter"
+                onClick={() => setSlowOnly((v: boolean) => !v)}
+              >
+                仅慢步骤 (&gt;{SLOW_STEP_SEC} 秒)
+              </button>
+            ) : null}
+            {hasCollapsibleToolGroups ? (
+              <button
+                type="button"
+                className={`ps-chip${allToolsOpen ? ' active' : ''}`}
+                aria-pressed={allToolsOpen}
+                data-testid="process-all-tools-toggle"
+                onClick={() => {
+                  const next = !allToolsOpen;
+                  setAllToolsOpen(next);
+                  setChOpenMap({});
                 }}
               >
-                <div className={`lb${r.run ? ' live' : ''}`}>
-                  {ICON[r.s.kind] ?? ICON.other}
-                  <span className="tx">{p.name}</span>
-                  {p.tag ? <span className="wft">{p.tag}</span> : null}
-                  <em>{r.run ? '运行中' : fmtShort(r.en - r.st)}</em>
-                </div>
-                <div className="wfa">
-                  {grid()}
-                  {bar(r)}
-                </div>
+                {allToolsOpen ? '收起工具' : '全部工具'}
+              </button>
+            ) : null}
+          </div>
+        ) : null}
+        {collapsible && canExpandBody ? (
+          <button
+            type="button"
+            className="ps-chev"
+            onClick={toggleCard}
+            aria-label={cardOpen ? '收起过程' : '展开过程'}
+            aria-expanded={cardOpen}
+          >
+            {cardOpen ? <ChevronDown /> : <ChevronRight />}
+          </button>
+        ) : null}
+      </div>
+
+      {cardOpen && canExpandBody ? (
+        <div className="ps-body" data-testid={live ? 'live-progress-notes' : 'process-stream-body'}>
+          {model.truncated ? (
+            <div className="wf-trunc" data-testid="steps-truncated-note">
+              仅展示最近 {model.shownSteps} 步（共 {model.totalSteps} 步）
+            </div>
+          ) : null}
+
+          {model.mode === 'narrative' ? (
+            <div className="ps-stream">
+              {chapterSlice.earlierCount > 0 ? (
+                <button
+                  type="button"
+                  className="ps-fold-btn"
+                  aria-expanded={earlierOpen}
+                  data-testid="live-progress-toggle"
+                  onClick={() => setEarlierOpen(true)}
+                >
+                  <ChevronRight />
+                  展开较早 {chapterSlice.earlierCount} 段进展
+                  {chapterSlice.earlierSteps > 0 ? `（含 ${chapterSlice.earlierSteps} 个步骤）` : ''}
+                </button>
+              ) : earlierOpen && !slowOnly && filteredChapters.length > (live ? (brief ? 1 : 2) : 8) ? (
+                <button
+                  type="button"
+                  className="ps-fold-btn"
+                  aria-expanded={true}
+                  data-testid="live-progress-toggle"
+                  onClick={() => setEarlierOpen(false)}
+                >
+                  <ChevronDown />
+                  收起较早进展
+                </button>
+              ) : null}
+
+              {chapterSlice.shown.length ? (
+                chapterSlice.shown.map((ch: ProcessChapter, idx: number) => {
+                  const isLast: boolean = idx === chapterSlice.shown.length - 1;
+                  const isLiveChapter: boolean = live && (ch.hasRunning || isLast);
+                  const manualState: boolean | undefined = chOpenMap[ch.id];
+                  const defaultExpanded: boolean = allToolsOpen || slowOnly || (live && ch.hasRunning);
+                  const toolsExpanded: boolean = manualState !== undefined ? manualState : defaultExpanded;
+                  const firstKind: string = ch.steps[0]?.step.kind ?? 'command';
+                  const timeStr: string = shortWhen(ch.at);
+                  return (
+                    <div
+                      key={ch.id}
+                      className={`ps-ch${isLiveChapter ? ' live-ch' : isLast ? ' latest' : ''}`}
+                    >
+                      <span className="ps-rail" aria-hidden="true">
+                        {live && ch.hasRunning ? <Dot tone="running" /> : <i className="ps-dot" />}
+                        {!isLast ? <span className="ps-line" /> : null}
+                      </span>
+                      <div className="ps-ch-body">
+                        {ch.text ? (
+                          <div className="ps-ch-content">
+                            {timeStr ? <span className="ps-clock">{timeStr}</span> : null}
+                            <div className="ps-ch-md">
+                              <Md body={ch.text} dim={false} />
+                            </div>
+                          </div>
+                        ) : null}
+                        {ch.steps.length ? (
+                          toolsExpanded ? (
+                            <div className="ps-tbox" data-testid="process-tool-box">
+                              <button
+                                type="button"
+                                className="ps-tbox-hd"
+                                aria-expanded={true}
+                                onClick={() => toggleChapterTools(ch.id, true)}
+                              >
+                                <ChevronDown />
+                                <span>
+                                  {ch.lead ? '先执行' : '本段执行'} {ch.steps.length} 个工具 · 合计 {fmtStepDur(ch.toolSec)}
+                                </span>
+                              </button>
+                              <div className="ps-slist">
+                                {ch.steps.map((item: ProcessStepItem) => (
+                                  <StepRow
+                                    key={item.key}
+                                    item={item}
+                                    maxDur={model.maxStepDur}
+                                    expanded={openStepKey === item.key}
+                                    onToggle={() => setOpenStepKey((cur: string) => (cur === item.key ? '' : item.key))}
+                                  />
+                                ))}
+                              </div>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              className="ps-tpill"
+                              aria-expanded={false}
+                              data-testid="process-tool-pill"
+                              onClick={() => toggleChapterTools(ch.id, false)}
+                            >
+                              <span className="ps-tpill-ico" aria-hidden="true">{ICON[firstKind] ?? ICON.command}</span>
+                              <span>
+                                {ch.lead ? '前置工具' : '工具'} {ch.steps.length} · {fmtStepDur(ch.toolSec)}
+                              </span>
+                              {ch.hasFailed ? <span className="ps-fail-tag">含出错</span> : null}
+                              {!ch.hasFailed && ch.slowestSec >= PILL_SLOW_TAG_SEC ? (
+                                <span className="ps-slow-tag">含慢步骤 {fmtStepDur(ch.slowestSec)}</span>
+                              ) : null}
+                              <ChevronRight />
+                            </button>
+                          )
+                        ) : null}
+                      </div>
+                    </div>
+                  );
+                })
+              ) : (
+                <div className="ps-empty">本轮没有符合筛选条件的步骤</div>
+              )}
+            </div>
+          ) : (
+            <div className="ps-plain">
+              {plainSlice.earlierCount > 0 ? (
+                <button
+                  type="button"
+                  className="ps-fold-btn"
+                  aria-expanded={earlierOpen}
+                  data-testid="live-progress-toggle"
+                  onClick={() => setEarlierOpen(true)}
+                >
+                  <ChevronRight />
+                  展开较早 {plainSlice.earlierCount} 步（共 {plainFilteredSteps.length} 步）
+                </button>
+              ) : earlierOpen && !slowOnly && plainFilteredSteps.length > 12 ? (
+                <button
+                  type="button"
+                  className="ps-fold-btn"
+                  aria-expanded={true}
+                  data-testid="live-progress-toggle"
+                  onClick={() => setEarlierOpen(false)}
+                >
+                  <ChevronDown />
+                  收起较早步骤
+                </button>
+              ) : null}
+              <div className="ps-slist">
+                {plainSlice.shown.map((item: ProcessStepItem) => (
+                  <StepRow
+                    key={item.key}
+                    item={item}
+                    maxDur={model.maxStepDur}
+                    expanded={openStepKey === item.key}
+                    onToggle={() => setOpenStepKey((cur: string) => (cur === item.key ? '' : item.key))}
+                  />
+                ))}
               </div>
-              {on ? detail(r, p) : null}
-            </React.Fragment>
-          );
-        })}
-        {folded.length ? (
-          <div className="wfg wfmore">
-            <div className="lb" title="较短步骤已合并显示">
-              <span className="tx">另有 {folded.length} 个短步骤</span>
-              <em>共 {fmtShort(foldedSec)}</em>
             </div>
-            <div className="wfa">
-              {grid()}
-              {folded.map((r: Row) => bar(r, ' mini'))}
-            </div>
-          </div>
-        ) : null}
-        {live ? (
-          <div className="wfnow">
-            <i className="nowl" style={{ left: `${pct(now - t0)}%`, top: 0 }} />
-          </div>
-        ) : null}
-      </div>
-      <div className="lgd">
-        {LEGEND.filter(([, c]: [string, string, string]) => kinds.has(c)).map(([n, c, col]: [string, string, string]) => (
-          <span key={c || 'other'} style={{ ['--cc' as string]: col }}>
-            <i />
-            {n}
-          </span>
-        ))}
-      </div>
+          )}
+
+          {footer ? <div className="ps-foot">{footer}</div> : null}
+        </div>
+      ) : null}
     </div>
   );
 };
+
+/** 兼容入口：保留旧导出名，内部直接走方案 1 收窄全宽步骤流（不再渲染横向大甘特） */
+export const Waterfall: React.FC<{ steps: StepView[]; live: boolean; rows?: number }> = ({ steps, live }) => (
+  <ProcessStream steps={steps} live={live} collapsible={false} />
+);

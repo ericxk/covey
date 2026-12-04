@@ -38,7 +38,7 @@ import { outboxOf } from './workbench.outbox';
 import { REV_SQL, syncedOf } from './workbench.rev';
 import {
   actionsOf, answersOf, asksOf, backgroundOf, chatOf, checklistOf, configOf, criteriaOf, deliveryOf, failureOf, gapsOf, gistOf, harnessActionsOf, opsOf, ownerSendOf, progressOf,
-  projectNotesOf, revisitOf, sessionOf, starterOf, wakeOf,
+  projectNotesOf, progressNotesOf, revisitOf, sessionOf, starterOf, wakeOf,
 } from './workbench.shapes';
 import { arr, asRows, jsonRows, missingTable, num, obj, oneLine, safeJson, setHash, str, unescapeHtml } from './workbench.util';
 
@@ -378,6 +378,8 @@ export function turnView(r: TurnRow): TurnView {
     ...(typeof d.total_steps === 'number' && Number.isFinite(d.total_steps) && d.total_steps > 0
       ? { total_steps: Math.round(d.total_steps) }
       : {}),
+    // v69：一轮执行过程中的带时间戳中文进展说明（叙事主线交织流）
+    ...(progressNotesOf(d.progress_notes) ? { progress_notes: progressNotesOf(d.progress_notes) } : {}),
     ...(Array.isArray(d.plan) ? { plan: arr<PlanItem>(d.plan) } : {}),
     ...(d.usage && typeof d.usage === 'object' ? { usage: obj(d.usage) } : {}),
     ...(typeof d.seconds === 'number' ? { seconds: d.seconds } : {}),

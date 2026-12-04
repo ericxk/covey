@@ -261,7 +261,7 @@ class ContractTest(WebCase):
         return [line for line in self.logs if line.startswith("web contract:")]
 
     def test_the_contract_this_covey_speaks_and_how_an_answer_says_one(self):
-        self.assertEqual(web_sync.CONTRACT_VERSION, 68)
+        self.assertEqual(web_sync.CONTRACT_VERSION, 69)
         self.assertEqual([web_sync.contract_of(answer) for answer in (
             {"contract": 58}, {"contract": 61}, {}, {"contract": "58"}, {"contract": 0}, {"contract": True}, None, [])],
             [58, 61, None, None, None, None, None, None])
@@ -272,13 +272,13 @@ class ContractTest(WebCase):
         self.web.contract = 58
         self.sync.inbox_once()
         self.sync.inbox_once()
-        self.assertEqual(self.contract_lines(), ["web contract: page reports v58 (this Bridge v68)"])
+        self.assertEqual(self.contract_lines(), ["web contract: page reports v58 (this Bridge v69)"])
         self.web.contract = 59
         self.sync.inbox_once()
         self.web.contract = None  # A page without it again (an older one behind the same address): the last one heard is kept.
         self.sync.inbox_once()
-        self.assertEqual(self.contract_lines(), ["web contract: page reports v58 (this Bridge v68)",
-                                                 "web contract: page reports v59 (this Bridge v68)"])
+        self.assertEqual(self.contract_lines(), ["web contract: page reports v58 (this Bridge v69)",
+                                                 "web contract: page reports v59 (this Bridge v69)"])
         self.assertEqual(self.sync.page_contract, 59)
 
 
@@ -1882,6 +1882,15 @@ class ExtrasTest(WebCase):
         self.assertIn("已完成 251 步里的前两批回归", body)
         self.assertNotIn("不应混入正文", body)
         self.assertNotIn("&amp;", body)
+        # v69: timestamped progress_notes rides on both live and ended turns, skipping non-progress notes.
+        pnotes = self.web.items("turn")[-1]["data"].get("progress_notes")
+        self.assertEqual(
+            pnotes,
+            [
+                {"id": "n1", "at": round(float(T0 + 1), 3), "text": '检查 A & B -> C 并核对 "配置"'},
+                {"id": "n2", "at": round(float(T0 + 3), 3), "text": "已完成 251 步里的前两批回归"},
+            ],
+        )
         # When 108 long notes exceed budget, newest notes from the tail are preserved with an omitted count header.
         many = [f"第 {i} 条进展说明：" + ("数据验证通过。" * 8) for i in range(1, 109)]
         clipped = live_notes_body(many, limit=600)
@@ -1889,6 +1898,17 @@ class ExtrasTest(WebCase):
         self.assertTrue(clipped.startswith("（已省略较早 "))
         self.assertIn("第 108 条进展说明", clipped)
         self.assertNotIn("第 1 条进展说明", clipped)
+        # progress_notes_of caps to PROGRESS_NOTES_KEPT and keeps newest entries in chronological order.
+        big_snap = {
+            "steps": {f"n{i}": {"title": "进展说明", "detail": f"第 {i} 条进展", "status": "note", "started": T0 + i} for i in range(1, 55)},
+            "step_order": [f"n{i}" for i in range(1, 55)],
+        }
+        kept_notes = web_turns.progress_notes_of(big_snap)
+        self.assertEqual(len(kept_notes), web_turns.PROGRESS_NOTES_KEPT)
+        self.assertEqual((kept_notes[0]["id"], kept_notes[-1]["id"]), ("n15", "n54"))
+        # Ended turn with trace also carries progress_notes; expired turn drops it along with steps.
+        ended_extra = web_turns.extras(self.state, {"key": "k-ended"}, False, T0 + 100, snapshot)
+        self.assertEqual(len(ended_extra["progress_notes"]), 2)
 
     def test_waiting_user_with_assistant_reply_does_not_emit_duplicate_live_turn(self):
         """A waiting_user turn whose final answer is already in history.jsonl must stay one unified turn

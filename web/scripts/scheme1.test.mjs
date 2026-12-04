@@ -247,8 +247,10 @@ test('专项页对话优先（无冗余开关与对话态停 report）、侧栏�
   assert.match(sh, /dynamic=\{dynamicKeep\}/u);
   assert.match(sh, /<ProjectAvatarPicker \/>/u);
   const ct = readCv('chatTurn.tsx');
-  assert.match(ct, /data-testid="live-progress-notes"/u);
-  assert.match(ct, /data-testid="steps-truncated-note"/u);
+  const wf = readCv('Waterfall.tsx');
+  assert.match(ct, /<ProcessStream\b/u);
+  assert.match(wf, /live-progress-notes/u);
+  assert.match(wf, /data-testid="steps-truncated-note"/u);
 });
 
 test('运行态进展说明分块与总步数截断统计（v66）', async () => {
@@ -358,4 +360,103 @@ test('负责人对话运行态接通 liveTopic 与快轮询，且侧栏/标签�
   assert.doesNotMatch(sideSpin[0], /border:\s*0/u);
   assert.match(css, /\.cv\.cv \.a-side \.a-project-avatar i\.tone-running[\s\S]*animation:\s*spin-l/u);
   assert.match(css, /\.cv \.wt-link \.dot\.tone-running[\s\S]*animation:\s*spin-l/u);
+});
+
+test('方案 1 叙事主线交织流（v69）：时间交织归组、慢步骤筛选、超长折叠、旧快照回退与无嵌套滚框守卫', async () => {
+  const PS = await import('../client/src/cv/processStream.ts');
+  const S = await import('../server/modules/workbench/workbench.shapes.ts');
+
+  // 1. 服务端 progressNotesOf 外边界校验：过滤空项、裁剪 40 条、无效 at 归 null
+  assert.equal(S.progressNotesOf(undefined), undefined);
+  assert.equal(S.progressNotesOf([{ id: 'x', text: '   ' }]), undefined);
+  const cleaned = S.progressNotesOf([
+    { id: 'n1', at: 1000.5, text: ' 先看日志 ' },
+    { id: '', at: 'bad', text: '继续排查' },
+    'invalid',
+  ]);
+  assert.deepEqual(cleaned, [
+    { id: 'n1', at: 1000.5, text: '先看日志' },
+    { id: 'pn-2', at: null, text: '继续排查' },
+  ]);
+
+  // 2. 带时间戳 progress_notes 与 steps 因果交织（含前置工具段 + 慢步骤 23.5 秒）
+  const T0 = 1796390000;
+  const steps = [
+    { id: 's0', kind: 'read', label: '读取文件：/a/b/c.py', started_at: T0 - 20, ended_at: T0 - 19.5, status: 'done' },
+    { id: 's1', kind: 'command', label: '执行命令：检查本机状态', detail: 'ps aux', started_at: T0 + 1, ended_at: T0 + 1.2, status: 'done' },
+    { id: 's2', kind: 'command', label: '执行命令：检索飞书群', detail: 'python3 search.py', started_at: T0 + 26, ended_at: T0 + 49.5, status: 'done' },
+    { id: 's3', kind: 'command', label: '执行命令：实测冷启动', started_at: T0 + 60, ended_at: null, status: 'running' },
+  ];
+  const pnotes = [
+    { id: 'n1', at: T0, text: '先查开机自启方案' },
+    { id: 'n2', at: T0 + 25, text: '查到本机重启线索，继续检索飞书群' },
+    { id: 'n3', at: T0 + 58, text: '现在做纯本机冷启动实测' },
+  ];
+  const m = PS.buildProcessModel({
+    steps,
+    progressNotes: pnotes,
+    live: true,
+    startedAt: T0 - 20,
+    elapsed: 94,
+    now: T0 + 74,
+  });
+  assert.equal(m.mode, 'narrative');
+  assert.equal(m.chapters.length, 4); // 1 前置工具段 + 3 进展章节
+  assert.equal(m.chapters[0].lead, true);
+  assert.deepEqual(m.chapters[0].steps.map((x) => x.key), ['s0']);
+  assert.deepEqual(m.chapters[1].steps.map((x) => x.key), ['s1']);
+  assert.deepEqual(m.chapters[2].steps.map((x) => x.key), ['s2']);
+  assert.equal(m.chapters[2].slowestSec, 23.5);
+  assert.equal(m.chapters[3].hasRunning, true);
+  assert.equal(m.slowCount, 1);
+
+  // 3. 仅慢步骤筛选：只保留含 ≥5 秒慢步骤或运行中的章节
+  const slowChs = PS.filterChaptersSlow(m.chapters, true);
+  assert.deepEqual(slowChs.map((c) => c.id), ['n2', 'n3']);
+  assert.equal(PS.fmtStepDur(23.5), '23.5 秒');
+  assert.equal(PS.fmtStepDur(14.0), '14 秒');
+  assert.equal(PS.fmtStepDur(0.2), '0.2 秒');
+
+  // 4. 超长 24 段进展折叠：结束态默认展最近 4 段，展开后全展（无嵌套滚框）
+  const manyChs = Array.from({ length: 24 }, (_, i) => ({
+    id: `c${i}`, at: T0 + i * 10, text: `第 ${i + 1} 段`, steps: [{ key: `k${i}` }],
+    toolSec: 1, slowestSec: 1, hasRunning: false, hasSlow: false, hasFailed: false,
+  }));
+  const slDone = PS.sliceChapters(manyChs, { live: false, expandedEarlier: false, slowOnly: false });
+  assert.equal(slDone.shown.length, 4);
+  assert.equal(slDone.earlierCount, 20);
+  assert.equal(slDone.earlierSteps, 20);
+  const slAll = PS.sliceChapters(manyChs, { live: false, expandedEarlier: true, slowOnly: false });
+  assert.equal(slAll.shown.length, 24);
+  assert.equal(slAll.earlierCount, 0);
+
+  // 5. 向后兼容：旧运行态无 progress_notes 时从 liveBody 拆章节；无进展纯工具进 steps-only
+  const legacyLive = PS.buildProcessModel({
+    steps: steps.slice(1, 3),
+    liveBody: '第一段中文进展\n\n第二段中文进展',
+    live: true,
+    elapsed: 60,
+    now: T0 + 60,
+  });
+  assert.equal(legacyLive.mode, 'narrative');
+  assert.equal(legacyLive.chapters.length, 2);
+  assert.equal(legacyLive.chapters[1].steps.length, 2);
+
+  const toolsOnly = PS.buildProcessModel({
+    steps: steps.slice(0, 3),
+    live: false,
+    elapsed: 60,
+    now: T0 + 60,
+  });
+  assert.equal(toolsOnly.mode, 'steps-only');
+  assert.equal(toolsOnly.steps.length, 3);
+
+  // 6. 样式硬约束防回归：收窄 660px，彻底消灭 280px 嵌套滚动框，且不与 covey.css 的 .live inline-flex 冲突
+  const css = readCv('scheme1.css');
+  const wf = readCv('Waterfall.tsx');
+  assert.match(css, /\.cv \.ps-card[\s\S]*?max-width:\s*660px/u);
+  assert.doesNotMatch(css, /max-height:\s*280px/u);
+  assert.doesNotMatch(css, /\.live-tl\.expanded/u);
+  assert.doesNotMatch(wf, /ps-card\$\{[^}]*'\s*live'/u);
+  assert.doesNotMatch(wf, /ps-srow\$\{[^}]*'\s*live'/u);
 });

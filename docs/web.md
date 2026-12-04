@@ -851,5 +851,6 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
 | v66 | 跨专项拖放归属、专项就地改名、更换头像与运行态总步数：发件多 `topic_move`（`{project_key: string \| null}`）、`project_rename`（`{title}`，上限 `PROJECT_TITLE_MAX = 60`）与 `project_avatar`（`{avatar}`，枚举同 `PROJECT_AVATARS`）；轮次 `turn` 超过 80 步截断时多可选 `total_steps` 记录真实总步数（未截断或旧快照省略，前端回退 `steps.length`），且运行中 `body` 按最新优先保留已提交的进展说明并在网页直接展示；网页按设置的 `ops` 里有没有对应项决定是否开启，均可选 |
 | v67 | 智能 UI（[数据约定 v67](#数据约定-v67智能-ui)）：回答正文原样带 `ui` 块，网页原生组件实时重算；旧网页与超长正文降级为标题、说明与默认指标 |
 | v68 | 搜索、历史话题目录与负责人调度（[数据约定 v68](#数据约定-v68搜索历史话题目录与负责人调度)）：`/api/search?v=2` 按会话聚合；`settings` 多键 `topic_archive`（只推给说了 v68 的网页）；发件多 `topic_fetch`；负责人没对外汇报的唤醒轮是一行事件带 `wake`，可选 |
+| v69 | 叙事主线交织执行过程：轮次 `turn` 多可选字段 `progress_notes`（`[{id, at, text}]`，受最近 40 条与 20 KB 上限约束，过期轮次随 `steps` 同步省略），前端在运行态与回顾态按 `at` 时间戳将 `steps` 交织挂载到对应中文进展章节下，无该字段时自动向后兼容旧快照 |
 
 敏感词脱敏下线后版本不升：上表里 v14（`terms`）、v15（脱敏记录）、v36（负责人换配置的脱敏）提到的脱敏字段，以及 `config`、`ran_with`、`launch.models`、`switch`、`launch` 里的 `redaction`，新版 Covey 不再推、不再要求；网页两头都容忍旧数据里还带着它们，`settings` 的 `redaction`、`terms` 两种改动回“敏感词脱敏已下线”被拒。

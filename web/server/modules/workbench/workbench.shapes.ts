@@ -35,9 +35,29 @@ import {
   type TurnAnswer,
   type TurnAutoRetry,
   type TurnFailure,
+  type TurnProgressNote,
   type TurnWake,
 } from '@shared/api.interface';
 import { finite, isObj, obj, str } from './workbench.util';
+
+/** v69：一轮执行过程中的中文进展说明 [{id, at, text}]；形状不对或为空时返回 undefined */
+export function progressNotesOf(v: unknown): TurnProgressNote[] | undefined {
+  if (!Array.isArray(v) || !v.length) return undefined;
+  const out: TurnProgressNote[] = [];
+  for (const item of v.slice(-40)) {
+    if (!isObj(item)) continue;
+    const o: Record<string, unknown> = obj(item);
+    const text: string = str(o.text).trim().slice(0, 1500);
+    if (!text) continue;
+    const atVal: number | undefined = finite(o.at);
+    out.push({
+      id: str(o.id).trim().slice(0, 80) || `pn-${out.length + 1}`,
+      at: atVal !== undefined && atVal > 0 ? atVal : null,
+      text,
+    });
+  }
+  return out.length ? out : undefined;
+}
 
 /** v68：负责人没对外汇报的唤醒轮（event 行）的 wake：为什么醒、调度记录原文；不是对象就没有 */
 export function wakeOf(v: unknown): TurnWake | undefined {

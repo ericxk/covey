@@ -1423,8 +1423,8 @@ class Collector:
                     turn["artifacts"] = files
             if job is not None:
                 extra = self.ended_extras(state, job) if seq > total - EXTRA_TURNS else self.ended_figures(state, job)
-                if "steps" in extra and steps_expired(turn, self.now):
-                    extra = {key: value for key, value in extra.items() if key not in ("steps", "total_steps")}  # Not the cached dict: others read it.
+                if ("steps" in extra or "progress_notes" in extra) and steps_expired(turn, self.now):
+                    extra = {key: value for key, value in extra.items() if key not in ("steps", "total_steps", "progress_notes")}  # Not the cached dict: others read it.
                 turn.update(extra)
                 self.fold_usage(state, turn, before.get(id(job)) or ())
                 # The memory notes are written after the turn has ended (app/memory/memory_collect.py), maybe within the same

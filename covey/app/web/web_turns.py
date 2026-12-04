@@ -46,6 +46,10 @@ from covey.core.text import COMMAND_TITLES, command_core, command_purpose
 from covey.core.trace_store import load_trace
 
 STEPS_KEPT = 80
+PROGRESS_NOTES_KEPT = 40
+PROGRESS_NOTE_CHARS = 1500
+PROGRESS_NOTES_BYTES = 20_000
+PROGRESS_NOTE_TITLE = "进展说明"
 RUNNING_STEP = 10  # Seconds: the 用时 of a running turn moves by this much.
 LABEL_CHARS = 80
 CHECKPOINT_TITLE = "更新检查点"  # core/trace.py CHECKPOINT_STEP: a command that writes the task's checkpoint.
@@ -108,6 +112,46 @@ def steps_of(snapshot) -> list:
     out, as it is the same subtask (one started in the background ends that call in a tenth of a second), not
     子任务：子任务 at 0 and 分配子任务：Agent at 0.1 s."""
     return _all_steps(snapshot)[-STEPS_KEPT:]
+
+
+def progress_notes_of(snapshot) -> list:
+    """Timestamped progress notes of the snapshot, oldest first (data contract v69 ``progress_notes``).
+
+    Keeps the newest notes within ``PROGRESS_NOTES_KEPT`` and ``PROGRESS_NOTES_BYTES`` so long turns stay bounded while
+    preserving the exact ``started`` timestamp needed to interleave each note with the tool calls it triggered."""
+    snapshot = snapshot if isinstance(snapshot, dict) else {}
+    steps = snapshot.get("steps")
+    if not isinstance(steps, dict):
+        return []
+    order = [key for key in (snapshot.get("step_order") or list(steps)) if key in steps]
+    rows = []
+    for key in order:
+        step = steps[key]
+        if not isinstance(step, dict):
+            continue
+        if step.get("status") != "note" or step.get("title") != PROGRESS_NOTE_TITLE:
+            continue
+        raw = html.unescape(str(step.get("detail") or "")).strip()
+        if not raw:
+            continue
+        if len(raw) > PROGRESS_NOTE_CHARS:
+            raw = raw[:PROGRESS_NOTE_CHARS - 1].rstrip() + "…"
+        started = step.get("started")
+        at = round(float(started), 3) if isinstance(started, (int, float)) and not isinstance(started, bool) else None
+        rows.append({"id": str(key), "at": at, "text": raw})
+    if not rows:
+        return []
+    rows = rows[-PROGRESS_NOTES_KEPT:]
+    kept = []
+    used = 0
+    for row in reversed(rows):
+        size = len(row["text"].encode("utf-8")) + 48
+        if kept and used + size > PROGRESS_NOTES_BYTES:
+            break
+        kept.append(row)
+        used += size
+    kept.reverse()
+    return kept
 
 
 def plain_words(text) -> str:
@@ -397,6 +441,9 @@ def extras(state, record, running, now=None, snapshot=None) -> dict:
             out["steps"] = steps
             if total_steps > len(steps):
                 out["total_steps"] = total_steps
+        pnotes = progress_notes_of(snapshot)
+        if pnotes:
+            out["progress_notes"] = pnotes
         if plan and not running and record.get("status") not in WAITS:
             # The turn has ended: a step its checkpoint left ``doing`` was not done, and nothing does it now.
             plan = [{**step, "state": "todo"} if step.get("state") == "doing" else step for step in plan]

@@ -6,9 +6,9 @@ import { answerBrief, routeBreaks } from './answerBrief';
 import { ArtifactFold } from './ArtifactFold';
 import { Md } from './Md';
 import { QuoteButton } from './RoomBits';
-import { Waterfall } from './Waterfall';
-import { Dot, Pill, useTick } from './ui';
-import { ctxLimitOk, splitLiveProgress, turnStats, turnTotalSteps } from './lib';
+import { ProcessStream } from './Waterfall';
+import { Pill, useTick } from './ui';
+import { ctxLimitOk, turnStats } from './lib';
 import { fmtDur, fmtTok, fmtWindow, shortWhen } from './format';
 import { isAnswerBody, progressNote, saidLabel, shownText } from './topicText';
 import { Notes, StartedChips } from './turnBits';
@@ -144,19 +144,14 @@ export const AgentTurn = React.memo(function AgentTurn({ turn, hl, who, avatar, 
   const now: number = useTick(live ? 1000 : 3600000);
   const [open, setOpen] = useState<boolean>(false);
   const [whole, setWhole] = useState<boolean>(false);
-  const [notesOpen, setNotesOpen] = useState<boolean>(false);
   const folded = useMemo(() => (brief ? answerBrief(turn.body) : null), [brief, turn.body]);
-  const liveNotes = useMemo(
-    () => (live && turn.body && !hideBody ? splitLiveProgress(turn.body, brief ? 1 : 2) : null),
-    [live, turn.body, hideBody, brief],
-  );
   const st = turnStats(turn);
-  const totalSteps: number = turnTotalSteps(turn);
   const elapsed: number | null = live && turn.started_at ? now - turn.started_at : (st?.seconds ?? turn.seconds ?? null);
   const hasFigs: boolean = !!(turn.usage || turn.speed || turn.context);
-  const chip: boolean = !live && !!(st || hasFigs);
-  // 在跑的一轮也默认折成一行（T753，学 Linear、Cursor：过程是细节，要看再展开），跑完的一轮折成“工具 N · 用时”
-  const showFall: boolean = open && (!!turn.steps?.length || hasFigs);
+  const hasProgressNotes: boolean = !!(turn.progress_notes && turn.progress_notes.length);
+  const hasLiveNotes: boolean = live && !hideBody && (hasProgressNotes || !!turn.body?.trim());
+  const chip: boolean = !live && !!(st || hasFigs || hasProgressNotes);
+  const showProcess: boolean = open && (!!turn.steps?.length || hasFigs || hasProgressNotes);
   const cur: StepView | undefined = live && turn.steps?.length ? ([...turn.steps].reverse().find((s: StepView) => s.status === 'running') ?? turn.steps[turn.steps.length - 1]) : undefined;
   const liveNote = live && liveTopic ? progressNote(liveTopic.progress, now) : null;
   const liveHeadline: string = turn.stopping
@@ -165,10 +160,7 @@ export const AgentTurn = React.memo(function AgentTurn({ turn, hl, who, avatar, 
       ? cur.label
       : liveNote?.text || liveTopic?.progress?.phase || '正在做';
   const liveWaitSub: string = !turn.stopping && cur && liveNote?.text && liveNote.text !== cur.label ? liveNote.text : '';
-  const hasLiveCard: boolean = live && (!!cur || !!(liveNotes && liveNotes.blocks.length) || !!liveWaitSub || !!liveNote?.text);
-  const shownLiveBlocks: string[] = liveNotes
-    ? (notesOpen || !liveNotes.earlier.length ? liveNotes.blocks : liveNotes.recent)
-    : [];
+  const hasLiveCard: boolean = live && (!!cur || hasLiveNotes || !!liveWaitSub || !!liveNote?.text || hasFigs);
   const ring: React.CSSProperties = hl ? { boxShadow: JUMP_RING, borderRadius: 10 } : {};
   return (
     <div className="msg" data-seq={turn.seq} data-room-key={roomKey} style={ring}>
@@ -183,100 +175,38 @@ export const AgentTurn = React.memo(function AgentTurn({ turn, hl, who, avatar, 
       {chip ? (
         <button type="button" className="fold" onClick={() => setOpen(!open)} aria-expanded={open} style={{ border: 0, cursor: 'pointer' }}>
           {open ? <ChevronDown /> : <ChevronRight />}
-          {st ? <>工具 {st.tools}{st.thinks ? ` · 思考 ${st.thinks}` : ''}</> : '过程'}
+          {st ? <>工具 {st.tools}{st.thinks ? ` · 思考 ${st.thinks}` : ''}</> : hasProgressNotes ? `进展 ${turn.progress_notes!.length}` : '过程'}
           {elapsed ? ` · ${fmtDur(elapsed)}` : ''}
         </button>
       ) : null}
       {hasLiveCard ? (
-        <div className={`live-card${liveNote?.stuck ? ' stuck' : ''}`} data-testid="live-process-card">
-          {cur || hasFigs ? (
-            <button
-              type="button"
-              className="fold livefold live-head"
-              onClick={() => setOpen(!open)}
-              aria-expanded={open}
-              title={open ? '收起过程' : '展开过程'}
-            >
-              <Dot tone={liveNote?.stuck ? 'stuck' : 'running'} />
-              {totalSteps > 0 ? <b>{totalSteps} 步</b> : null}
-              {elapsed ? <span className="lf-t">{fmtDur(elapsed)}</span> : null}
-              <span className="lf-now">{liveHeadline}</span>
-              {liveWaitSub ? <span className={`live-wait${liveNote?.stuck ? ' stuck' : ''}`}>{liveWaitSub}</span> : null}
-              {open ? <ChevronDown /> : <ChevronRight />}
-            </button>
-          ) : (
-            <div className="live-head live-head-static">
-              <Dot tone={liveNote?.stuck ? 'stuck' : 'running'} />
-              {elapsed ? <span className="lf-t">{fmtDur(elapsed)}</span> : null}
-              <span className="lf-now">{liveHeadline}</span>
-            </div>
-          )}
-          {showFall ? (
-            <div className="wfc live-fall">
-              <div className="wh">
-                <b>过程</b>
-                <span className="t3">{live ? `本轮 ${fmtDur(elapsed)}` : ''}</span>
-                <span className="sp" />
-                {st ? <span className="t3">工具 {st.tools}{st.thinks ? ` · 思考 ${st.thinks}` : ''}</span> : null}
-              </div>
-              {st?.truncated ? (
-                <div className="wf-trunc" data-testid="steps-truncated-note">
-                  仅展示最近 {st.shown} 步（共 {st.total} 步）
-                </div>
-              ) : null}
-              {turn.steps?.length ? <Waterfall steps={turn.steps} live={live} /> : null}
-            </div>
-          ) : null}
-          {liveNotes && liveNotes.blocks.length ? (
-            <div className="live-notes" data-testid="live-progress-notes">
-              {liveNotes.earlier.length ? (
-                <button
-                  type="button"
-                  className="live-notes-toggle"
-                  aria-expanded={notesOpen}
-                  data-testid="live-progress-toggle"
-                  onClick={() => setNotesOpen(!notesOpen)}
-                >
-                  {notesOpen ? <ChevronDown /> : <ChevronRight />}
-                  {notesOpen ? `收起较早 ${liveNotes.earlier.length} 条进展` : `展开较早 ${liveNotes.earlier.length} 条进展（共 ${liveNotes.blocks.length} 条）`}
-                </button>
-              ) : null}
-              <div className={notesOpen && liveNotes.earlier.length ? 'live-tl expanded' : 'live-tl'}>
-                {shownLiveBlocks.map((block: string, idx: number) => {
-                  const isLatest: boolean = idx === shownLiveBlocks.length - 1;
-                  return (
-                    <div key={`${idx}-${block.slice(0, 24)}`} className={`ln-item${isLatest ? ' latest' : ''}`}>
-                      <span className="ln-rail" aria-hidden="true">
-                        <i className="ln-dot" />
-                        {idx < shownLiveBlocks.length - 1 ? <span className="ln-line" /> : null}
-                      </span>
-                      <div className="ln-body">
-                        <Md body={block} dim={false} />
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-          ) : null}
-        </div>
+        <ProcessStream
+          steps={turn.steps}
+          totalSteps={turn.total_steps}
+          progressNotes={turn.progress_notes}
+          liveBody={!hideBody ? turn.body : ''}
+          live={true}
+          brief={brief}
+          startedAt={turn.started_at}
+          elapsed={elapsed}
+          liveHeadline={liveHeadline}
+          liveWaitSub={liveWaitSub}
+          stuck={!!liveNote?.stuck}
+          collapsible={true}
+        />
       ) : null}
-      {!live && showFall ? (
-        <div className="wfc">
-          <div className="wh">
-            <b>过程</b>
-            <span className="t3" />
-            <span className="sp" />
-            {st ? <span className="t3">工具 {st.tools}{st.thinks ? ` · 思考 ${st.thinks}` : ''}</span> : null}
-          </div>
-          {st?.truncated ? (
-            <div className="wf-trunc" data-testid="steps-truncated-note">
-              仅展示最近 {st.shown} 步（共 {st.total} 步）
-            </div>
-          ) : null}
-          {turn.steps?.length ? <Waterfall steps={turn.steps} live={false} /> : null}
-          <Figures turn={turn} />
-        </div>
+      {!live && showProcess ? (
+        <ProcessStream
+          steps={turn.steps}
+          totalSteps={turn.total_steps}
+          progressNotes={turn.progress_notes}
+          live={false}
+          brief={brief}
+          startedAt={turn.started_at}
+          elapsed={elapsed}
+          collapsible={false}
+          footer={<Figures turn={turn} />}
+        />
       ) : null}
       {turn.body && !live && !hideBody ? <Md body={brief ? routeBreaks(folded && !whole ? folded.head : turn.body) : turn.body} dim={false} /> : null}
       {folded && !live && !hideBody ? (
