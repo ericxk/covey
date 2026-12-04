@@ -81,6 +81,17 @@ def memory_enabled() -> bool:
     return enabled() and env_flag(MEMORY_ENV, True)
 
 
+# Off unset (1: on): the thread under a project's 专项卡 shows what its lead hands its topics and the task card of a lead's turn
+# the owner is in (docs/projects.md 负责人话题串, app/project/lead_thread.py, core/placement.py thread_card).
+THREAD_ENV = "COVEY_LEAD_THREAD"
+
+
+def thread_enabled() -> bool:
+    """Whether 专项 (``enabled``) and COVEY_LEAD_THREAD are on (read on every call). Off, a lead says nothing in its card's
+    thread and none of its turns has a task card, as before."""
+    return enabled() and env_flag(THREAD_ENV, False)
+
+
 def valid_id(project_id) -> bool:
     return isinstance(project_id, str) and ID_RE.fullmatch(project_id) is not None
 

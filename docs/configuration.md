@@ -81,6 +81,7 @@
 | [仓库出口检查 · 提交前拦](#仓库出口检查默认关)（校准中） | 提示版跑过一段时间、命中日志里没有误报 | `COVEY_REPO_GUARD=1` |
 | [图解](#图解默认关) | 机器上有 Playwright 的 Python 和中文字体；想让话题讲机制、讲参数影响时在回答里画图、多档的能在卡片上切换 | `COVEY_FIGURES=1` |
 | [智能 UI](#智能-ui默认关) | 想让话题在回答里放交互界面（组件树），对比数据、调参数时飞书卡片和网页当场重算 | `COVEY_UI=1` |
+| [负责人话题串](projects.md#负责人话题串) | 想在飞书里直接看负责人给各话题派了什么、在串里和它说话（要专项开着） | `COVEY_LEAD_THREAD=1` |
 
 ### 演示套餐
 
@@ -210,6 +211,7 @@
 | [专项](projects.md)（默认开） | `COVEY_PROJECTS=0` 关 | `projects/` 记录、负责人话题和它的 `project_*` 工具、看板并格；进阶开关见[开关速查](#默认已开) |
 | [整理专项](#整理专项)（默认开） | `COVEY_PROJECT_TIDY`：`suggest`（不设）、`auto`；`off` 关（要专项开着） | `project_tidy` 后台线程；管家多 `projects_tidy`，看板卡多「整理专项」，提议卡、整理专项卡 |
 | [专项停住后问用户](projects.md#专项停住后问用户)（默认开） | `COVEY_PROJECT_ASK=0` 关（要专项开着） | 专项被护栏停住时多发一张卡：继续 / 收尾 / 停 |
+| [负责人话题串](projects.md#负责人话题串)（默认关） | `COVEY_LEAD_THREAD=1` 开（要专项开着） | 不多线程；专项卡下面的话题串里多负责人的派活记录，你在场那几轮的任务卡也发在这里 |
 | [同时做几件事](butler.md#同时做几件事)（默认开） | `COVEY_BUTLER_TRACKS=0` 关 | 管家消息的分流（规则定不了时问一次辅助模型，不留待命进程） |
 | [网页工作台](web.md) | `COVEY_WEB=1` 加 `COVEY_WEB_CONFIG=/absolute/path/to/web.json` | `web-push`、`web-pass`、`web-inbox`、`web-touch`、`web-reread` 后台线程：把专项、话题、一轮、问题推给网页应用，取回网页上的操作 |
 | [派发卡](#派发卡)（默认开） | `COVEY_DISPATCH_CARD=0` 关 | `dispatch_cards` 后台线程；管家转给已有话题后提问下面挂一张活卡片 |
@@ -655,6 +657,7 @@ covey device job stop gpu1 job-0123456789                      # 停整个进程
 | `COVEY_PROJECT_BUDGET` | `core/projects.py`（`token_limit`）、`app/project/project_loop.py`（`hold`） | 空：没有上限，专项不会因为 token 停住；正整数：一个专项的 token 合计（负责人和各话题，缓存算在输入里）到了就停住（`state_reason` 是 `tokens`） | 否 |
 | `COVEY_PROJECT_TOKENS` | `core/projects.py`（`token_limit`） | `COVEY_PROJECT_BUDGET` 的旧名，它没设时才读。名字里有 TOKEN，服务清单把它当成密钥不保存，重新 `launch` 带不进去：要设上限用 `COVEY_PROJECT_BUDGET` | 否 |
 | `COVEY_PROJECT_ASK` | `core/projects.py`（`ask_enabled`，要专项开着）、`app/project/project_loop.py`（`ProjectLoop.pause`）、`app/project/project_cards.py`（`ProjectCards.ask`、`ask_choice`） | 空：开，护栏停住的专项再发一张卡问 继续 / 收尾 / 停；`0`、`off`、`false`、`no` 关：只在专项卡上写“停住 · 原因” | 否 |
+| `COVEY_LEAD_THREAD` | `core/projects.py`（`thread_enabled`，要专项开着）、`app/project/lead_thread.py`（`handed`：`app/project/project_tools.py` 的 `project_topic_start`、`project_topic_send`、`project_topic_stop` 成功后调）、`core/placement.py`（`thread_card`：`app/clicks/cards.py` 的 `Cards.reveal`） | 不设：关，负责人不在专项卡的话题串里说话、哪一轮都没有任务卡，和原来一样；`1`：负责人每次开话题、给话题加话、停话题，在专项卡的话题串里记一条（任务说明原文，超过 1500 字的截断并注明全文在哪个话题），用户在场的轮跑过 90 秒后任务卡也发在这个串里，叫醒轮不发，见[专项 · 负责人话题串](projects.md#负责人话题串) | 否 |
 | `COVEY_PROJECT_STALL_SECONDS` | `core/projects.py`（`stall_seconds`）、`app/project/project_loop.py`（`ProjectLoop.stall`） | 1800：专项有负责人能推动的事却这么多秒没进展，提醒负责人一次，再过同样久就停住 | 否 |
 | `COVEY_PROJECT_IDLE_DAYS` | `core/projects.py`（`idle_days`）、`app/project/project_loop.py`（`ProjectLoop.rest`）、`app/project/project_cards.py`（`ProjectCards.fold`） | 7：专项没有要做的事、用户也这么多天没提它，就收起（专项卡缩成一行）；用户对它说话或管家交给它新的事时自动展开。可以写小数 | 否 |
 | `COVEY_PROJECT_SLASH_TOP` | `core/project_slash.py`（`top_limit`）、`app/project/project_slash.py`（`ProjectSlash.threads`、`sync_dynamic`） | 5：后台增量同步到飞书官方 `/` 面板的最近活跃专项条数（0 到 10，设 `0`/`off`/`false`/`no` 仅关闭动态专项同步，保留固定 `/p` 命令）；`COVEY_PROJECTS` 关闭时始终为 0 | 否 |

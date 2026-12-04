@@ -31,8 +31,15 @@ from covey.feishu.delivery import refused_outright
 from covey.feishu.transport import last_failure
 
 # What the task card is drawn with besides the job's own fields, set when its first card is made
-# (app/clicks/cards.py create_streaming_reply); a replacement card is drawn with the same.
-CARD_FACTS = ("harness_capabilities", "topic_label", "model_label", "workspace_label", "input_parts", "card_speaker")
+# (app/clicks/cards.py create_streaming_reply), and where it goes (``card_target``); a replacement card is drawn and sent the same.
+CARD_FACTS = ("harness_capabilities", "topic_label", "model_label", "workspace_label", "input_parts", "card_speaker",
+              "card_reply_to")
+
+
+def card_target(job) -> str:
+    """The message ``job``'s task card replies to: a project's lead's 专项卡 when the card goes in that card's thread
+    (``card_reply_to``, app/clicks/cards.py reveal, COVEY_LEAD_THREAD), else the message the turn answers."""
+    return getattr(job, "card_reply_to", "") or job.reply_to_message_id
 
 
 @dataclass
@@ -494,7 +501,7 @@ class StreamingCard:
                 job.chat_id,
                 card_id,
                 key,
-                reply_to_message_id=job.reply_to_message_id,
+                reply_to_message_id=card_target(job),
             )
             if message_id:
                 return self._progress(card, card_id, message_id)
@@ -505,16 +512,16 @@ class StreamingCard:
         return None
 
     def _send_elsewhere(self, profile, job, card_id, key) -> str:
-        """The card ``card_id`` once its reply to ``job.reply_to_message_id`` was refused outright (a definite
+        """The card ``card_id`` once its reply to ``card_target(job)`` was refused outright (a definite
         failure, never one that may have landed, rule 1): in reply once more under a key of its own (Feishu's
         2200 "Something went wrong" has refused a card and taken a text reply to the same message a second later), then at the chat's top level. Each failure is the job's ``last_card_error``
         (its record keeps it); the message ID, '' when none went out."""
         failure = last_failure()
-        if not job.reply_to_message_id or not refused_outright(failure):
+        if not card_target(job) or not refused_outright(failure):
             job.last_card_error = card_error(failure, "")
             return ""
         refused = card_error(failure, "")
-        for suffix, target, where in (("again", job.reply_to_message_id, "回复重发"),
+        for suffix, target, where in (("again", card_target(job), "回复重发"),
                                       ("top", "", "改发到会话顶层")):
             message_id, _ = self.send_card(profile, job.chat_id, card_id, f"{key}-{suffix}",
                                            reply_to_message_id=target)
@@ -743,7 +750,7 @@ class StreamingCard:
                 job.chat_id,
                 f"{reason}；已达到替换卡上限，后续改用普通消息兜底。任务仍在后台继续执行，完成后会直接发送结果。",
                 f"{idempotency_prefix}-card-fallback-limit-{job.message_id}-{int(time.time() * 1000)}",
-                **({"reply_to_message_id": job.reply_to_message_id} if job.reply_to_message_id else {}),
+                **({"reply_to_message_id": card_target(job)} if card_target(job) else {}),
             )
             return False
         old = job.progress
@@ -773,7 +780,7 @@ class StreamingCard:
             job.chat_id,
             f"{reason}；创建替换卡失败，已切换为普通消息兜底。任务仍在后台继续执行，完成后会直接发送结果。",
             f"{idempotency_prefix}-card-fallback-{job.message_id}-{int(time.time() * 1000)}",
-            **({"reply_to_message_id": job.reply_to_message_id} if job.reply_to_message_id else {}),
+            **({"reply_to_message_id": card_target(job)} if card_target(job) else {}),
         )
         return False
 

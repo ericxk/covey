@@ -365,7 +365,8 @@ class Cards:
         (``held_due``): a butler turn's (core/placement.py Row.quiet) once the turn has run butler.CARD_AFTER seconds,
         a topic's follow-up's (``job.card_after``, app/submission.py quick_hold) once it has run that long or made its
         first step; the job record gets its address (stop clicks, recovery and the board find it there). Tried once;
-        not for a turn stopping or delivering, never for a project's lead's (Row.task_card)."""
+        not for a turn stopping or delivering, nor for a project's lead's (Row.task_card) but with COVEY_LEAD_THREAD a turn
+        of it the owner is in, whose card goes in its 专项卡's thread (core/placement.py thread_card)."""
         if not getattr(job, "card_deferred", False) or job.cancel_requested_at or job.answer_finalized:
             return False
         if not turn_source.behavior(job).own_delivery:
@@ -373,7 +374,11 @@ class Cards:
         if not held_due(job):
             return False
         if placement.cardless(ctx.state_dir, job):
-            return False  # A lead's turn, whoever started it (core/placement.py Row.task_card): its 专项卡 says what it does.
+            # A lead's turn, whoever started it (core/placement.py Row.task_card): its 专项卡 says what it does, and the
+            # card's thread shows the turn's own card only when the owner is in it and COVEY_LEAD_THREAD is on.
+            job.card_reply_to = placement.thread_card(ctx.state_dir, job)
+            if not job.card_reply_to:
+                return False
         return self._send_held(ctx, job, content)
 
     def reveal_held(self, ctx: BridgeContext, job: ReplyJob, why: str) -> bool:

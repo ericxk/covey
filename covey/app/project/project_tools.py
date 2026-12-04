@@ -68,7 +68,7 @@ import time
 from pathlib import Path
 
 from covey.app.butler import butler_topics
-from covey.app.project import project_approvals, project_end, project_lead, triage as triage_flow
+from covey.app.project import lead_thread, project_approvals, project_end, project_lead, triage as triage_flow
 from covey.app.butler.butler_handoff import choice_error
 from covey.app.butler.butler_env import reply
 from covey.core import ask_kinds, butler, memory, memory_gate, memstore, project_actions, project_memory, projects, quota_hold, triage
@@ -416,6 +416,7 @@ def project_topic_start(env, request):
                   + files_left(env, request, "用 project_topic_send 带上 attachments 补给它")
                   + used_note(env, pid, record, row, topic, request)}
         acted(env, pid, request, "start")
+        lead_thread.handed(env, pid, request, topic, "start")
     return answer if answer.get("ok") else {**answer, "text": "没有开出话题：" + answer["text"]}
 
 
@@ -468,6 +469,7 @@ def project_topic_send(env, request):
                   + used_note(env, pid, record, row, topic, request)
                   + (OWNER_LET_GO if stopped is not None else "")}
         acted(env, pid, request, "send")
+        lead_thread.handed(env, pid, request, topic, "send")
     return answer
 
 
@@ -635,6 +637,7 @@ def project_topic_stop(env, request):
         return reply(False, f"{label} 不是这个专项的话题，不能从这里停它。")
     stopped, retired, launches, later = stop_topic(env, app, ctx, chat, request, by="lead", reason="lead_stop", note=STOP_NOTE)
     acted(env, pid, request, "stop")
+    lead_thread.handed(env, pid, request, topic, "stop")
     cards = (f"，没开工的启动卡收掉 {launches} 张" if launches else "") + (f"，排着的自动重试取消 {later} 个" if later else "")
     return reply(True, f"已停掉 {label}：请 {stopped} 个任务停下（在跑的命令可能要过一会儿才停），等用户回答的问题已收掉{cards}；"
                  "它仍记在专项里、算结束。要接着做，用 project_topic_send。", stopped=stopped, retired=retired, launches=launches,

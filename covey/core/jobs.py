@@ -135,6 +135,9 @@ class BridgeReplyJob:
     # (core/placement.py Row.quiet; app/clicks/cards.py Cards.reveal), a project's lead's for good (Row.task_card); False once
     # it has one, or for any other job. Saved: the task runner sends the card.
     card_deferred: bool = _state(False)
+    # The 专项卡 a project's lead's held card replies to, in that card's thread, once the task runner sends it for a turn the
+    # owner is in (COVEY_LEAD_THREAD, core/placement.py thread_card; app/clicks/task_card.py card_target). '' for every other job.
+    card_reply_to: str = _state("")
     # A topic's follow-up whose card is held back as well (app/submission.py quick_hold, docs/cards.md 追问只发答案卡):
     # until it has run this many seconds, made its first step or asks (app/clicks/cards.py Cards.reveal); one that answers
     # before sends only its answer card (``quick_held``). 0 for every other job (a held butler turn waits

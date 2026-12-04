@@ -19,7 +19,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass
 
-from covey.core import agent_command, butler, projects, web_sync
+from covey.core import agent_command, butler, projects, turn_source, web_sync
 from covey.core.jobs import job_field
 from covey.core.butler import Traits
 
@@ -190,6 +190,23 @@ def cardless(state_dir, job) -> bool:
         return plan(state_dir, job).row.task_card == NONE
     except Exception:  # noqa: BLE001 - as before: its card
         return False
+
+
+def thread_card(state_dir, job) -> str:
+    """The 专项卡 message whose thread takes the held task card of ``job`` (a job, or its record), with COVEY_LEAD_THREAD on
+    (docs/projects.md 负责人话题串): a project's lead's turn the owner is in (core/turn_source.py ``level``: his message, his
+    words on the web page, the butler's project_send of them, the continuation of his answer), never a wake-up of its own
+    (``projects.WAKE_PREFIX``). '' for every other turn, with the switch off, or while the project has no card: the turn stays
+    ``cardless`` as before. Never raises."""
+    try:
+        if not projects.thread_enabled() or plan(state_dir, job).role != LEAD_ROLE:
+            return ""
+        if owner_message(job).startswith(projects.WAKE_PREFIX) or turn_source.level(job) != turn_source.LEVEL_OWNER:
+            return ""
+        found = projects.topic_project(state_dir, _topic_of(job))
+        return projects.card_message(projects.read_record(state_dir, found.id)) if found is not None else ""
+    except Exception:  # noqa: BLE001 - as before: no card
+        return ""
 
 
 def aside(state_dir, job) -> bool:

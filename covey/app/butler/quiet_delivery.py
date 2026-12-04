@@ -33,9 +33,11 @@ class QuietDelivery:
     """TurnDelivery's methods for a quiet butler turn (``bare``) and its top-level notices."""
 
     def bare(self) -> bool:
-        """A quiet butler turn (core/placement.py Row.quiet) whose card has not gone out: nothing of it may reply
-        to the owner's message, which would open its thread."""
-        return not self.job.progress and placement.quiet(self.ctx.state_dir, self.job)
+        """A quiet butler turn (core/placement.py Row.quiet) whose card has not gone out, or a project's lead's whose card
+        went in its 专项卡's thread (``card_reply_to``, COVEY_LEAD_THREAD): nothing of it may reply to the owner's message,
+        which would open its thread; it says what it says beside its answer where it did with no card."""
+        return ((not self.job.progress or bool(getattr(self.job, "card_reply_to", "")))
+                and placement.quiet(self.ctx.state_dir, self.job))
 
     def top_ctx(self):
         """Where a ``bare`` turn says what it says beside its answer: a new message at the chat's top level, quoting
