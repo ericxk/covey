@@ -42,6 +42,7 @@ from covey.cards.butler_panel import (ASSIST, ASSIST_EFFORT, ASSIST_MODEL, ASSIS
 from covey.cards.launch_config import effort_choices
 from covey.cards.settings_hub import BUTLER, BUTLER_PAGES, CONFIG, OTHER, REPOS, RETIRED, TOPIC, WORKSPACE, web_url
 from covey.core import butler, butler_settings, projects
+from covey.core.providers import provider_of
 from covey.core.jobs import job_file, read_job_record
 from covey.core.butler_settings import REPLY_DOCS, SUBAGENTS as SUBAGENT_MODES
 from covey.core.state import Unreadable, read_object
@@ -242,6 +243,15 @@ def assist_pick(saved, picked, choices):
                                effort=budget_effort(entry, plain_budget(entry, saved.effort)) if entry else '')
 
 
+def _native_claude(model):
+    """Whether ``model`` on Claude Code runs on Anthropic's own tiers (where Sonnet/Haiku subagents apply),
+    rather than an external prefixed provider."""
+    if not model:
+        return True
+    provider = provider_of(CLAUDE, model)
+    return provider is None or not provider.prefix or provider.own_login
+
+
 class ButlerPanel:
     def __init__(self, topics):
         """``topics`` (app/topics.py Topics) gives the model catalog's apps and the messenger and voice."""
@@ -285,16 +295,23 @@ class ButlerPanel:
                                       titles={name: app.harness.spec.title for name, app in self.topics.apps.items()})
 
     def claude_used(self, ctx, settings, choices, chat=''):
-        """Whether 子 Agent (bot-wide, only Claude Code turns have them: backends/claude/subagents.py) is worth a row on 配置 (T1001):
-        the butler and the leads run on Claude Code (``settings`` drawn, app/butler_harness.py), or a new topic does (its own
-        Harness or, none chosen, the one it follows now). True when the new topic's cannot be told: shown as before."""
-        if (butler.enabled() or projects.enabled()) and settings.butler_harness == CLAUDE:
+        """Whether 子 Agent (bot-wide, only native Claude Code models have Sonnet/Haiku subagents:
+        backends/claude/subagents.py) is worth a row on 配置 (T1001): the butler and the leads run on a native
+        Claude Code model (``settings`` drawn, app/butler_harness.py), or a new topic does (its own Harness/model
+        or, empty, the one it resolves to now). External prefixed providers (whose turns pin subagents to the
+        turn's own model rather than Sonnet/Haiku) do not show it. True when the new topic's cannot be told."""
+        if (butler.enabled() or projects.enabled()) and settings.butler_harness == CLAUDE and _native_claude(settings.model):
             return True
         defaults = settings.topic_defaults
         if defaults.harness:
-            return defaults.harness == CLAUDE
+            if defaults.harness != CLAUDE:
+                return False
+            if defaults.model:
+                return _native_claude(defaults.model)
+            found = self.resolved(ctx, defaults, choices, chat)
+            return found is None or _native_claude(found.get('model') or '')
         found = self.resolved(ctx, defaults, choices, chat)
-        return found is None or found.get('harness') == CLAUDE
+        return found is None or (found.get('harness') == CLAUDE and _native_claude(found.get('model') or ''))
 
     def assist_row(self, ctx, settings):
         """辅助模型's row on 配置 (app/assist.py): its choices, the one saved, what it runs on now."""

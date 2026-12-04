@@ -349,6 +349,35 @@ class ButlerPanelTests(UnifiedCase):
         self.assertEqual(self.click(self.option(panel_card.TOPIC_HARNESS, 'claude'), event_id='h3'), 1)
         self.assertIn(panel_card.SUBAGENT_NOTE, self.text())  # A new topic on Claude Code again.
 
+    def test_the_subagents_row_is_hidden_when_claude_only_runs_external_prefixed_providers(self):
+        """External prefixed Claude providers pin subagents to their own model, so Sonnet/Haiku options do not apply."""
+        from covey.core import providers as providers_mod
+        ext = providers_mod.Provider('ext-claude', 'claude', 'Ext', 'ext/', 'Ext key')
+        own = providers_mod.Provider('own-claude', 'claude', 'Own', 'own/', 'Own key', own_login=True)
+        with mock.patch.object(providers_mod, 'providers', return_value=(*providers_mod.CORE_PROVIDERS, ext, own)):
+            choices = available_models(self.app.topics, self.ctx)
+            # Butler on codex, new topic on external prefixed Claude model -> hidden.
+            settings.update(self.ctx.state_dir, harness='codex', model='codex-model',
+                            topic_defaults=settings.TopicDefaults(harness='claude', model='ext/neon'))
+            self.ask()
+            self.part('topic')
+            self.assertNotIn('子 Agent', self.text())
+            self.assertNotIn(panel_card.SUBAGENT_NOTE, self.text())
+            # Butler itself on external prefixed Claude model, new topic on codex -> hidden.
+            settings.update(self.ctx.state_dir, harness='claude', model='ext/neon',
+                            topic_defaults=settings.TopicDefaults(harness='codex', model='codex-model'))
+            self.ask('r2')
+            self.part('topic')
+            self.assertNotIn('子 Agent', self.text())
+            # Switching new topic to an own-login Claude provider or native Claude model -> shown again.
+            bp = panel.ButlerPanel(self.app.topics)
+            drawn_own = settings.Settings(harness='codex', model='codex-model',
+                                          topic_defaults=settings.TopicDefaults(harness='claude', model='own/opus'))
+            self.assertTrue(bp.claude_used(self.ctx, drawn_own, choices, 'dm'))
+            drawn_native = settings.Settings(harness='codex', model='codex-model',
+                                             topic_defaults=settings.TopicDefaults(harness='claude', model='claude-model'))
+            self.assertTrue(bp.claude_used(self.ctx, drawn_native, choices, 'dm'))
+
     def test_the_reply_doc_row_under_more_is_bot_wide_and_there_on_any_harness(self):
         """长回答 (app/turns/reply_docs.py): whole on the card by default; 转成云文档 is the owner's choice, kept in the settings."""
         self.assertEqual(self.settings().reply_doc, 'card')  # No field yet: the default.
