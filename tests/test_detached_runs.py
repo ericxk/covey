@@ -1837,7 +1837,8 @@ class InterruptedTurnTests(UnifiedCase):
 
     def turn(self, mid, run):
         """A Claude task in its own topic whose backend does ``run(request, job)``: its record."""
-        self.receive(mid, "initial")
+        with mock.patch("covey.app.submission.start_at_once", return_value=False):
+            self.receive(mid, "initial")
         _, ctx = self.route(mid)
         self.app.topics.select_harness(ctx, "chat", "claude")
         app, self.topic_ctx = self.route(mid)

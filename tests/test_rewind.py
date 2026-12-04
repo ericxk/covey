@@ -219,7 +219,8 @@ class RewindTests(UnifiedCase):
 
     def setUp(self):
         super().setUp()
-        self.receive("src", "first question")
+        with mock.patch("covey.app.submission.start_at_once", return_value=False):
+            self.receive("src", "first question")
         _, self.source = self.route("src")
         data = read_topic(self.source)
         data.update(harness_id="claude", model="claude-model", effort="high", model_settings_snapshot=True,

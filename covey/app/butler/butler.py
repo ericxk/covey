@@ -201,18 +201,30 @@ class Butler:
             # A reply to a project lead's answer: the lead's (引用直达), as a quote of its 专项卡 is. The lead is of the
             # butler's family (core/butler.py is_butler_topic), so it stayed here and reached the butler.
             return None
-        # A reply to a message no topic knows opens a topic, as ever: its own, under it (core/topics.py _place, T1056), not
+        # A reply to a message no topic knows opens a topic, as ever: its own, under it (core/topics.py _place), not
         # one in the quoted message's thread; to one of the butler's stays here, and to
         # 手上的事, an 早晚汇总 or an alert sent at the top level (no topic's: the Bridge's own, app/panels/pins.py panel_message) too.
-        if (not is_butler_topic(known[0], chat)) if known else (
-                any(above) and not pins.panel_message(ctx.state_dir, chat, above[0])):
+        message = str(event.get("message_id") or "")
+        if known:
+            if not is_butler_topic(known[0], chat):
+                return None
+        elif any(above) and not pins.panel_message(ctx.state_dir, chat, above[0]):
+            self.runtime.log(
+                f"butler skipped message={message[-10:]} reason=unknown_quote "
+                f"parent={above[0][-10:]} root={above[1][-10:]} thread={above[2][-10:]}"
+            )
             return None
-        app = self.harness_app(ctx.state_dir)[1]
+        name, app = self.harness_app(ctx.state_dir)
         if app is None:
+            self.runtime.log(f"butler skipped message={message[-10:]} reason=harness_missing harness={name}")
             return None
         try:
             app.harness.refuse_while_unavailable()
-        except RuntimeError:
+        except RuntimeError as exc:
+            self.runtime.log(
+                f"butler skipped message={message[-10:]} reason=harness_unavailable "
+                f"harness={name} error={cut(str(exc), 120)}"
+            )
             return None
         return app
 

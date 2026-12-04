@@ -370,17 +370,18 @@ def _bind_topic(app, ctx, plan, directory, *, on_bound=None):
         raise ValueError(result)
 
 
-def start_at_once(app, ctx, chat_id, message_id) -> bool:
-    """A group's new topic (app/access.py starts_at_once) started as its launch card would preselect it, with no card: the
-    @ gets its answer, nobody clicks 开始任务 (T987). The topic starts in the home with the preselected model, budget and
-    work mode (``card_selection``: the chat's last 开始任务, the 新话题 page, the chat's usual budget), its waiting
-    messages are queued (``_bind_topic``) and the choice is kept as the chat's last 开始任务 (``remember_launch``). False,
-    with nothing changed, where the card has to ask: no menu yet, no budget to preselect, a draft of the butler's, a topic
-    bound or launching already. ``app``: what has the Bridge's ``topics`` and ``runtime`` (app/submission.py Submission,
-    whose publish_submission calls it holding the topic lock)."""
+def start_at_once(app, ctx, chat_id, message_id, *, allow_draft=False) -> bool:
+    """Start a new topic as its launch card would preselect it, without the card (app/access.py starts_at_once).
+    The topic starts in the home with the preselected model, budget and work mode (``card_selection``: the chat's last
+    开始任务, the 新话题 page, the chat's usual budget), its waiting messages are queued (``_bind_topic``) and the choice
+    is kept as the chat's last 开始任务 (``remember_launch``). False, with nothing changed, where the card has to ask:
+    no menu yet, no budget to preselect, a saved launch draft (unless ``allow_draft`` is True, as when the butler's
+    topic_send unsticks a waiting topic), or a topic bound or launching already. ``app``: what has the Bridge's
+    ``topics`` and ``runtime`` (app/submission.py Submission, whose publish_submission calls it holding the topic lock)."""
     started = time.monotonic()
     topic = read_topic(ctx)
-    if (route_locked(ctx) or workspace_locked(ctx) or topic.get('launching') or (topic.get('origin') or {}).get('launch')
+    if (route_locked(ctx) or workspace_locked(ctx) or topic.get('launching')
+            or (not allow_draft and (topic.get('origin') or {}).get('launch'))
             or not _waiting_jobs(ctx, chat_id)):
         return False
     selection = card_selection(app.topics, ctx, chat_id, {'device': ''})

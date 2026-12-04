@@ -417,8 +417,8 @@ class Submission:
                                  self.voice.key("launch-waiting", job.message_id), voice=self.voice)
             return
         if plan.get("wait"):
-            # A group's new topic starts as its launch card would preselect it, without the card (T987); so does a
-            # 直答话题 (/agent, core/agent_command.py) wherever it is opened.
+            # Every new topic starts as its launch card would preselect it, without the card; the launch card is shown
+            # only when nothing can be preselected (or an older worktree draft awaits confirmation).
             access = getattr(self.runtime, "access", None)
             if (self.topics is not None and access is not None
                     and (access.starts_at_once(job.chat_id) or starts_unasked(ctx))

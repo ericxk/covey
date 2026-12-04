@@ -280,7 +280,7 @@ class LaunchCardTests(LaunchCardCase):
             publish_launch_cards(child.topics, child.voice, target,'chat','later')
         job=find_job_record(self.ctx.state_dir,'task')
         self.assertEqual((job['status'],job['status_message'],job['launch_delivery_error']),
-                         ('waiting_workspace','等待选择工作区，尚未执行',''))
+                         ('waiting_workspace','等待在启动卡上点开始，尚未执行',''))
 
     def retire(self, **changes):
         """Turn the published form into one an older release left behind: two cards, or before schema 3."""
@@ -798,7 +798,8 @@ class StaleLaunchTests(UnifiedCase):
 
     def test_a_newer_message_waiting_on_the_card_keeps_the_topic_open(self):
         _, token, _ = self.remembered_launch_card()
-        self.receive('later', 'more', root='task')
+        with mock.patch('covey.app.submission.start_at_once', return_value=False):
+            self.receive('later', 'more', root='task')
         closed, put = self.close('task')
         self.assertEqual((closed, len(put.calls)), ([], 0))
         self.assertEqual(self.launch_form(token)['status'], 'ready')

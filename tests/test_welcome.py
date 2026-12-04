@@ -169,13 +169,14 @@ class CardTest(unittest.TestCase):
         self.assertEqual(buttons(card), [(cards.TRY, {"kind": cards.KIND, "example": n}, False) for n in range(3)])
         self.assertEqual(card["config"]["summary"]["content"], "欢迎使用 Covey · 有事直接在这里说")
 
-    def test_without_the_butler_it_says_why_how_to_get_it_and_that_a_launch_card_comes(self):
+    def test_without_the_butler_it_says_why_how_to_get_it_and_that_topics_start_at_once(self):
         for why in (cards.NO_CLAUDE, cards.OFF, cards.DOWN):
             with self.subTest(why=why):
                 words = texts(cards.welcome_card({**VIEW, "butler": why}))
                 reason, how = cards.BUTLER_WORDS[why]
-                for part in ("每条消息开一个话题", "「开始任务」", "要管家", literal(reason), literal(how)):
+                for part in ("每条消息开一个话题", "按默认配置直接开工", "「换配置」", "要管家", literal(reason), literal(how)):
                     self.assertIn(part, words)
+                self.assertNotIn("启动卡", words)
                 self.assertNotIn("表情", words)
         self.assertIn("安装并登录 Claude Code", texts(cards.welcome_card({**VIEW, "butler": cards.NO_CLAUDE})))
 
@@ -345,8 +346,8 @@ class SendTest(WelcomeCase):
 
 
 class ClickTest(WelcomeCase):
-    def test_a_click_posts_the_example_and_it_opens_a_topic_with_its_launch_card(self):
-        with mock.patch.dict(os.environ, {butler.ENV: "0"}):  # No butler: every message opens a topic.
+    def test_a_click_posts_the_example_and_it_opens_a_topic_that_starts_at_once(self):
+        with mock.patch.dict(os.environ, {butler.ENV: "0"}):  # No butler: every message opens a topic and starts at once.
             self.sent()
             self.assertEqual(self.record()["view"]["butler"], cards.OFF)
             self.assertEqual(self.click(1), "welcome_try")
@@ -354,11 +355,11 @@ class ClickTest(WelcomeCase):
         profile, chat, words, key = self.app.messenger.send_text.call_args.args
         self.assertEqual((chat, words), (CHAT, text))
         record = read_job_record(job_path(self.state, "om_ex1"))  # The posted message is the owner's message.
-        self.assertEqual((record["status"], record["user_text"], record["sender_id"]), ("waiting_workspace", text, "owner"))
+        self.assertEqual((record["status"], record["user_text"], record["sender_id"]), ("queued", text, "owner"))
         topic = message_topic(self.state, CHAT, "om_ex1")
         self.assertTrue(topic)
-        launch = next(app for app in self.app.apps.values() if app.submission.selection_card.called)
-        self.assertEqual(launch.submission.selection_card.call_args.args[2], "om_ex1")
+        self.assertEqual(sum(app.submission.selection_card.call_count for app in self.app.apps.values()), 0)
+        self.assertEqual(self.app.runtime.jobs.queue.get_nowait().message_id, "om_ex1")
         self.assertEqual(self.record()["tried"]["1"]["state"], cards.SENT)
         redrawn = self.app.messenger.put_card.call_args
         self.assertEqual(redrawn.kwargs["sequence"], 1)

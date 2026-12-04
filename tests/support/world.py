@@ -252,7 +252,8 @@ class UnifiedCase(unittest.TestCase):
         the card, its token and its record path."""
         from covey.app.launch.launch import build_launch_card, card_token, remember_launch_card
 
-        self.receive(mid, 'pending')
+        with mock.patch('covey.app.submission.start_at_once', return_value=False):
+            self.receive(mid, 'pending')
         self.child, self.target = self.route(mid)
         card = build_launch_card(self.child.topics, self.target)
         remember_launch_card(self.target, card, 'cid', 'mid', **remember)
@@ -266,6 +267,9 @@ class LaunchCase(UnifiedCase):
     def setUp(self):
         super().setUp()
         FakeCardKit().start(self)
+        patcher = mock.patch('covey.app.submission.start_at_once', return_value=False)
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def form(self, mid, *, new_topic=False, draft=None):
         from covey.app.launch.launch import build_launch_card, card_token, remember_launch_card
@@ -320,6 +324,12 @@ class LaunchCase(UnifiedCase):
 class LaunchCardCase(UnifiedCase):
     """A launch card published through the real publisher, with its model picker."""
 
+    def setUp(self):
+        super().setUp()
+        patcher = mock.patch('covey.app.submission.start_at_once', return_value=False)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     def prepare_card(self):
         from covey.app.launch.launch import publish_launch_cards
         from covey.cards.launch_config import SUBMIT_PREFIX
@@ -364,6 +374,12 @@ class LaunchCardCase(UnifiedCase):
 
 class PickerCase(UnifiedCase):
     """A remembered launch card with its directory picker open."""
+
+    def setUp(self):
+        super().setUp()
+        patcher = mock.patch('covey.app.submission.start_at_once', return_value=False)
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def prepare(self, *, new_topic=False):
         from covey.app.launch.launch import build_launch_card, card_token, remember_launch_card

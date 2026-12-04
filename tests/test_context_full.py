@@ -5,6 +5,7 @@ from __future__ import annotations
 import dataclasses
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from support.world import UnifiedCase
 from test_auto_retry import Failing
@@ -48,7 +49,8 @@ class WiredTest(UnifiedCase):
 
     def started(self, **fields):
         """A topic's first task ended with ``fields`` on its record: (its context, a next job of the topic)."""
-        self.receive("task", "initial")
+        with mock.patch("covey.app.submission.start_at_once", return_value=False):
+            self.receive("task", "initial")
         _, ctx = self.route("task")
         self.app.topics.select_harness(ctx, "chat", "claude")
         app, ctx = self.route("task")

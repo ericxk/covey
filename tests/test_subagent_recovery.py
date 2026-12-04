@@ -188,7 +188,8 @@ class WiredTest(UnifiedCase):
         self.claude.cards.update_record_elements = mock.Mock(return_value=True)
 
     def failed(self, mid="task"):
-        self.receive(mid, "initial")
+        with mock.patch("covey.app.submission.start_at_once", return_value=False):
+            self.receive(mid, "initial")
         _, ctx = self.route(mid)
         self.app.topics.select_harness(ctx, "chat", "claude")
         app, ctx = self.route(mid)

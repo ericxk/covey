@@ -194,7 +194,8 @@ class WiredTest(UnifiedCase):
     def test_the_line_is_in_the_turn_s_message_only_when_there_is_one(self):
         claude = self.app.apps["claude"]
         claude.harness.backend = Failing()
-        self.receive("task", "initial")
+        with mock.patch("covey.app.submission.start_at_once", return_value=False):
+            self.receive("task", "initial")
         _, ctx = self.route("task")
         self.app.topics.select_harness(ctx, "chat", "claude")
         app, ctx = self.route("task")

@@ -374,10 +374,9 @@ class MenuTests(UnifiedCase):
         self.app.handle_event({'chat_id': 'group', 'chat_type': 'group', 'sender_type': 'user',
                                'sender_id': 'owner', 'message_id': 'g1', 'content': '@_user_1 本周用量',
                                'mentions': [{'id': 'ou_bot', 'key': '@_user_1', 'name': 'Covey'}]}, self.ctx)
-        # The private chat's text asks for the launch card; the group's starts at once on its preselection (T987: no
-        # launch card in a group; this test's messenger sends no task card, which the Bridge says).
-        self.assertEqual(sum(app.submission.selection_card.call_count for app in self.app.apps.values()), 1)
-        self.assertEqual([text[:5] for text in self.said()], ['任务 #2'])
+        # Both the private chat and the group start at once on their preselection with no launch card.
+        self.assertEqual(sum(app.submission.selection_card.call_count for app in self.app.apps.values()), 0)
+        self.assertEqual([text[:5] for text in self.said()], ['任务 #1', '任务 #2'])
 
 
 if __name__ == "__main__":

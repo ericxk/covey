@@ -46,7 +46,8 @@ class EnabledHarnessTests(UnifiedCase):
         self.app, self.ctx, self.argv = self.configured_bridge(list(names))
 
     def queued(self, mid='task'):
-        self.receive(mid, 'initial')
+        with mock.patch('covey.app.submission.start_at_once', return_value=False):
+            self.receive(mid, 'initial')
         child, target = self.route(mid)
         child.submission.start_workspace(target, 'chat', target.workspace_name)
         return child, target, self.app.runtime.jobs.queue.get_nowait()

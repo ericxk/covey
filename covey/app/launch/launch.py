@@ -23,7 +23,7 @@ from covey.core.topics import load_topic, read_topic, topic_label
 from covey.feishu.transport import last_failure
 
 # A waiting message whose launch card was not delivered (publish_launch_cards).
-WAITING_STATUS = '等待选择工作区，尚未执行'  # app/submission.py
+WAITING_STATUS = '等待在启动卡上点开始，尚未执行'  # app/submission.py
 UNDELIVERED_STATUS = '启动卡未送达，尚未执行；在本话题再发一条消息会重新显示启动卡'
 # A group member's click on a control only the owner has (app/access.py), said on the card.
 OWNER_ONLY_DIRECTORY = '⚠️ 仅机器人的使用者可以选择其他目录'

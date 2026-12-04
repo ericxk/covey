@@ -72,7 +72,8 @@ class PolicyRetryTest(UnifiedCase):
     def stopped(self, mid='task', category='cyber', kind='refusal'):
         """A Claude task in its own topic stopped by a refusal of ``category``: its record."""
         self.backend.category, self.backend.kind = category, kind
-        self.receive(mid, 'scan my own server for open ports')
+        with mock.patch('covey.app.submission.start_at_once', return_value=False):
+            self.receive(mid, 'scan my own server for open ports')
         _, ctx = self.route(mid)
         self.app.topics.select_harness(ctx, 'chat', 'claude')
         app, ctx = self.route(mid)

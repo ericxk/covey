@@ -292,7 +292,8 @@ class CardIdTests(unittest.TestCase):
 
 class LaunchCardIdTests(UnifiedCase):
     def test_the_launch_card_has_valid_ids(self):
-        self.receive("om_launch", "task")
+        with mock.patch("covey.app.submission.start_at_once", return_value=False):
+            self.receive("om_launch", "task")
         app, ctx = self.route("om_launch")
         ids = element_ids(build_launch_card(app.topics, ctx))
         self.assertTrue(ids)

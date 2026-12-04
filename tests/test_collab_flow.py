@@ -48,7 +48,8 @@ class Case(UnifiedCase):
 
     def topic(self, mid, *, status="done", session=True):
         """A topic of the owner's private chat on Claude Code whose first turn ended ``status``: its id."""
-        self.receive(mid, "initial " + mid)
+        with mock.patch("covey.app.submission.start_at_once", return_value=False):
+            self.receive(mid, "initial " + mid)
         _, ctx = self.route(mid)
         self.app.topics.select_harness(ctx, "chat", "claude")
         app, ctx = self.route(mid)
@@ -252,7 +253,8 @@ class ReceiverTest(Case):
         ask = self.ask(stopped, integrator)
         self.assertEqual(ask["state"], collab.NOT_TAKEN)
         self.assertIn("已被手动停止", ask["reason"])
-        self.receive("om_new", "还没开始")
+        with mock.patch("covey.app.submission.start_at_once", return_value=False):
+            self.receive("om_new", "还没开始")
         _, ctx = self.route("om_new")
         self.assertEqual(checks.receiver_now(self.app.runtime, self.state, "chat", ctx.topic_id), checks.NEVER_RAN)
 

@@ -72,7 +72,7 @@ def welcome_card(view) -> dict:
     if butler:
         why, how = BUTLER_WORDS.get(butler, BUTLER_WORDS[NO_CLAUDE])
         band = ui.conclusion_band("装好了", "**每条消息开一个话题**", literal(why), below=[ui.todo_bar(how, label="要管家")])
-        line = "每条消息下面开一个话题，先出启动卡，点「开始任务」才开工。"
+        line = "每条消息下面开一个话题，按默认配置直接开工；要换模型在任务卡上点「换配置」。"
     else:
         band = ui.conclusion_band("装好了", "**有事直接在这里说**", "管家先接住每句话：能直接答的就答，要查、要跑、要改的开话题去做")
         line = "你的话下面出现表情，就是收到了；有东西要给你看时才发卡片。"

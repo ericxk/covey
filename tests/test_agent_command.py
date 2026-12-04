@@ -252,7 +252,9 @@ class OpenTest(OpenCase):
         self.send("om_o2", "/agents 看下日志")
         for mid in ("om_o1", "om_o2"):
             self.assertFalse(agent_command.answer_only(self.ctx.state_dir, self.topic_of(mid)))
-        self.assertEqual(self.launch_cards(), 2)
+        self.assertEqual(self.launch_cards(), 0)
+        self.assertEqual(self.cards_made(), 2)
+        self.assertEqual([job.message_id for job in self.queued()], ["om_o1", "om_o2"])
 
     def test_a_message_in_its_thread_goes_on_quietly_without_the_command(self):
         self.send("om_a1", "/agent 提炼下今天的大事")

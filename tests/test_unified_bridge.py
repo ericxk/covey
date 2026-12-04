@@ -124,7 +124,8 @@ class UnifiedTests(UnifiedCase):
         jobs = []
         for index, name in enumerate(self.app.apps):
             mid = f'topic-{index}'
-            self.receive(mid, 'initial')
+            with mock.patch('covey.app.submission.start_at_once', return_value=False):
+                self.receive(mid, 'initial')
             _, ctx = self.route(mid)
             self.app.topics.select_harness(ctx, 'chat', name)
             app, ctx = self.route(mid)
@@ -145,12 +146,7 @@ class UnifiedTests(UnifiedCase):
         self.assertEqual(self.app.harnesses['codex'].backend.__class__.__name__, 'CodexBackend')
 
     def test_a_job_stopped_in_the_queue_gets_no_unavailable_notice_at_dequeue(self):
-        self.receive('stopped', 'initial')
-        _, ctx = self.route('stopped')
-        self.app.topics.select_harness(ctx, 'chat', 'claude')
-        app, ctx = self.route('stopped')
-        app.submission.start_workspace(ctx, 'chat', ctx.workspace_name)
-        job = self.app.runtime.jobs.queue.get_nowait()
+        app, ctx, job = self.queued_job('stopped')
         app.controls.cancel_reply_job_from_card(ctx, {'job_id': str(job.job_id)}, 'chat', 'stop-click')
         said = len(self.said())
         with mock.patch('covey.app.turns.job_dispatch.check_or_raise', side_effect=RuntimeError('down')) as check, \
@@ -164,12 +160,7 @@ class UnifiedTests(UnifiedCase):
 
     def test_a_failed_backend_start_says_what_the_error_said_in_the_log_and_on_the_record(self):
         """T784: "模型工具没启动起来：ValueError" was all the card and the log had, 40 times."""
-        self.receive('unstarted', 'initial')
-        _, ctx = self.route('unstarted')
-        self.app.topics.select_harness(ctx, 'chat', 'claude')
-        app, ctx = self.route('unstarted')
-        app.submission.start_workspace(ctx, 'chat', ctx.workspace_name)
-        job = self.app.runtime.jobs.queue.get_nowait()
+        app, _, job = self.queued_job('unstarted')
         logs = []
         self.app.runtime.log_sink = logs.append
         with mock.patch('covey.app.turns.job_dispatch.check_or_raise',
@@ -186,12 +177,7 @@ class UnifiedTests(UnifiedCase):
     def test_a_lead_wake_up_that_does_not_start_after_one_that_did_not_either_tells_the_owner_nothing(self):
         """T99: a lead woken every 10 s, its login check failing each time, told the owner 后端暂不可用 with a recovery
         card each time. The first is told (above); the loop's tries after it (app/project/project_loop.py quiet_start) are not."""
-        self.receive('again', 'initial')
-        _, ctx = self.route('again')
-        self.app.topics.select_harness(ctx, 'chat', 'claude')
-        app, ctx = self.route('again')
-        app.submission.start_workspace(ctx, 'chat', ctx.workspace_name)
-        job = self.app.runtime.jobs.queue.get_nowait()
+        app, _, job = self.queued_job('again')
         logs, said = [], len(self.said())
         self.app.runtime.log_sink = logs.append
         with mock.patch('covey.app.turns.job_dispatch.check_or_raise', side_effect=ValueError('模型后端尚未登录')), \
@@ -206,12 +192,7 @@ class UnifiedTests(UnifiedCase):
         self.assertTrue(any(line.startswith(f'backend startup notice held job=#{job.job_id}') for line in logs))
 
     def test_a_task_runner_does_not_repeat_its_bridges_backend_check(self):
-        self.receive('checked', 'initial')
-        _, ctx = self.route('checked')
-        self.app.topics.select_harness(ctx, 'chat', 'claude')
-        app, ctx = self.route('checked')
-        app.submission.start_workspace(ctx, 'chat', ctx.workspace_name)
-        job = self.app.runtime.jobs.queue.get_nowait()
+        _, _, job = self.queued_job('checked')
         for runner, checks in ((None, 1), (object(), 0)):  # The Bridge checks it; its task runner then runs it unchecked.
             self.app.runtime.runner = runner
             with mock.patch('covey.app.turns.job_dispatch.check_or_raise') as check, \
@@ -222,7 +203,8 @@ class UnifiedTests(UnifiedCase):
 
     def queued_job(self, mid):
         """The claude topic of message ``mid`` started: its queued job, taken off the scheduler's queue."""
-        self.receive(mid, 'initial')
+        with mock.patch('covey.app.submission.start_at_once', return_value=False):
+            self.receive(mid, 'initial')
         _, ctx = self.route(mid)
         self.app.topics.select_harness(ctx, 'chat', 'claude')
         app, ctx = self.route(mid)
@@ -327,8 +309,6 @@ class UnifiedTests(UnifiedCase):
     def test_only_a_job_that_runs_next_has_its_task_runner_started_before_its_card(self):
         with mock.patch('covey.app.submission.prestart_runner') as prestart:
             self.receive('next', 'task')
-            app, ctx = self.route('next')
-            app.submission.start_workspace(ctx, 'chat', ctx.workspace_name)
             self.receive('next-2', '再补一句', root='next')  # Queued behind the first: no runner yet.
         self.assertEqual([call.args[1].message_id for call in prestart.call_args_list], ['next'])
 
@@ -356,14 +336,13 @@ class UnifiedTests(UnifiedCase):
 
     def test_queued_task_cannot_switch_in_place(self):
         self.receive('queued', 'task')
-        app, ctx = self.route('queued')
-        app.submission.start_workspace(ctx, 'chat', ctx.workspace_name)
+        _, ctx = self.route('queued')
         job = self.app.runtime.jobs.queue.get_nowait()
         original = read_topic(ctx)
         with self.assertRaisesRegex(ValueError, '本话题已开始'):
             self.app.topics.select_harness(ctx, 'chat', 'dsh')
         self.app.apps['dsh'].submission.selection_card.assert_not_called()
-        self.assertEqual(job.harness_id, 'codex')
+        self.assertEqual(job.harness_id, original['harness_id'])
         self.assertEqual(read_topic(ctx), original)
 
     def test_task_card_controls_reach_the_topic_app(self):
@@ -398,20 +377,21 @@ class UnifiedTests(UnifiedCase):
         with mock.patch('covey.app.app.enrich_incoming_event') as enrich:
             restarted.handle_event(self.event('twice'), self.ctx)
             enrich.assert_not_called()
-        app.submission.selection_card.assert_called_once()
+        app.submission.selection_card.assert_not_called()
+        self.assertEqual(self.app.runtime.jobs.queue.qsize(), 1)
         self.assertEqual(sum('duplicate message id=twice' in line for line in self.logs), 2)
 
     def test_a_message_that_starts_with_a_path_is_a_task_not_a_command(self):
         # 2026-10-26: "/mnt/.../ 这个数据有多少条" was dropped as a retired command, with no topic.
         self.receive('path', '/mnt/data/run/\n这个数据有多少条')
         app, ctx = self.route('path')
-        app.submission.selection_card.assert_called_once()
+        app.submission.selection_card.assert_not_called()
+        self.assertEqual(find_job_record(self.ctx.state_dir, 'path')['status'], 'queued')
         self.receive('path-reply', '/mnt/data/run/b.jsonl 也看看', root='path')
         self.assertNotIn('命令入口已关闭', '\n'.join(self.said()))
         self.assertIn('/mnt/data/run/b.jsonl 也看看', ctx.history_path.read_text())
-        cards = app.submission.selection_card.call_count  # Each message before 开始任务 gets its card.
-        self.receive('slash', '/new')  # No slash command is recognised any more: a new topic.
-        self.assertEqual(app.submission.selection_card.call_count, cards + 1)
+        self.receive('slash', '/new')  # No slash command is recognised any more: a new topic that starts at once.
+        self.assertEqual(find_job_record(self.ctx.state_dir, 'slash')['status'], 'queued')
 
     def test_legacy_topic_gets_original_backend_and_session(self):
         app, ctx = self.route('legacy')
@@ -466,7 +446,8 @@ class UnifiedTests(UnifiedCase):
         for name in ('codex', 'claude', 'dsh', 'agy'):
             project = self.root / name
             project.mkdir()
-            self.receive(name, 'task')
+            with mock.patch('covey.app.submission.start_at_once', return_value=False):
+                self.receive(name, 'task')
             _, ctx = self.route(name)
             self.app.topics.select_harness(ctx, 'chat', name)
             app, ctx = self.route(name)
@@ -496,7 +477,8 @@ class UnifiedTests(UnifiedCase):
     def test_a_harness_picked_on_the_launch_card_keeps_the_expanded_message(self):
         # A forward, attachment or quote shows short on the cards; the model gets it expanded.
         expanded = '合并转发消息，共 2 条记录。\n\n[1] 我改不了\n\n[2] 居然提示我没权限'
-        self.receive('forward', expanded, display='[合并转发 2 条]')
+        with mock.patch('covey.app.submission.start_at_once', return_value=False):
+            self.receive('forward', expanded, display='[合并转发 2 条]')
         _, ctx = self.route('forward')
         self.app.topics.select_harness(ctx, 'chat', 'claude')
         app, ctx = self.route('forward')

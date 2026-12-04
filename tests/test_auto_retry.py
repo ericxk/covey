@@ -72,7 +72,8 @@ class AutoRetryTest(UnifiedCase):
     def failed_job(self, mid='task', automatic=0, continued=0, timeout=None, total=0, since=0.0):
         """A Claude task in its own topic that ended as the backend's ``ending``: its record. ``total``, ``since``: the
         chain's automatic retries so far and when the first was planned (auto_retry.CHAIN_RETRIES)."""
-        self.receive(mid, 'initial')
+        with mock.patch('covey.app.submission.start_at_once', return_value=False):
+            self.receive(mid, 'initial')
         _, ctx = self.route(mid)
         self.app.topics.select_harness(ctx, 'chat', 'claude')
         app, ctx = self.route(mid)
@@ -322,7 +323,8 @@ class AutoRetryTest(UnifiedCase):
             mid = f'codex-failed-{number}'
             # A thread of its own: one an earlier turn here claimed is protected (core/session_guard.py).
             sid = f'22222222-2222-4222-8222-{number:012d}'
-            self.receive(mid, 'initial')
+            with mock.patch('covey.app.submission.start_at_once', return_value=False):
+                self.receive(mid, 'initial')
             _, ctx = self.route(mid)
             self.app.topics.select_harness(ctx, 'chat', 'codex')
             app, ctx = self.route(mid)
@@ -529,7 +531,8 @@ class AutoRetryTest(UnifiedCase):
     def interrupted(self, mid='task', harness='claude', **fields):
         """A ``harness`` task in its own topic that was running when its Bridge stopped, as a restart leaves it
         (2026-11-02 22:09): its record once the next Bridge's start marked it interrupted."""
-        self.receive(mid, 'initial')
+        with mock.patch('covey.app.submission.start_at_once', return_value=False):
+            self.receive(mid, 'initial')
         _, ctx = self.route(mid)
         self.app.topics.select_harness(ctx, 'chat', harness)
         app, self.topic_ctx = self.route(mid)

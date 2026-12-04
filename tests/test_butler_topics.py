@@ -706,15 +706,49 @@ class TopicSendTest(ButlerTopicsCase):
         self.assertFalse(answer["ok"])
         self.assertIsNone(self.job("send-u"))
 
-    def test_a_topic_waiting_on_its_launch_card_is_not_sent_to(self):
-        # A plan an older release saved for 独立 worktree (the launch card starts it): no new topic waits so any more.
+    def test_a_topic_waiting_on_its_launch_card_is_auto_started_and_sent_to(self):
+        from covey.app.launch.launch import CLOSED, build_launch_card, card_token, remember_launch_card
+
         plan_start = butler_topics.plan_start
         with mock.patch.object(butler_topics, "plan_start",
                                side_effect=lambda *a, **k: {**plan_start(*a, **k), "run_mode": "worktree"}):
-            data = self.start(readonly=False)["data"]
-        answer = self.call("topic_send", topic=data["label"], text="再加一条")
+            data = self.start("open-wt", readonly=False)["data"]
+        app, target, _ = self.app.topics.target(self.ctx.state_dir, data["topic_id"], CHAT)
+        card = build_launch_card(app.topics, target)
+        token = card_token(card)
+        remember_launch_card(target, card, "cid-wt", "mid-wt")
+        answer = self.call("topic_send", "send-wt", topic=data["label"], text="再加一条")
+        self.assertTrue(answer["ok"], answer)
+        self.assertTrue(answer["data"]["started"])
+        self.assertIn("已按预选配置替", answer["text"])
+        topic = load_topic(self.ctx.state_dir, data["topic_id"])
+        self.assertTrue(topic.get("workspace_locked"))
+        self.assertTrue(topic.get("home_start"))
+        self.assertEqual(self.launch_form(token)["status"], CLOSED)
+        started_job = self.job("open-wt")
+        self.assertIsNotNone(started_job)
+        self.assertIn("再加一条", started_job.prompt_text)
+
+    def test_a_topic_waiting_on_its_launch_card_refuses_when_auto_start_unavailable(self):
+        plan_start = butler_topics.plan_start
+        with mock.patch.object(butler_topics, "plan_start",
+                               side_effect=lambda *a, **k: {**plan_start(*a, **k), "run_mode": "worktree"}):
+            data = self.start("open-nomenu", readonly=False)["data"]
+        for path in (self.ctx.state_dir / "launch-models").glob("*.json"):
+            path.unlink()
+        answer = self.call("topic_send", "send-nomenu", topic=data["label"], text="再加一条")
         self.assertFalse(answer["ok"])
         self.assertIn("启动卡", answer["text"])
+
+    def test_a_topic_creating_worktree_refuses_topic_send(self):
+        plan_start = butler_topics.plan_start
+        with mock.patch.object(butler_topics, "plan_start",
+                               side_effect=lambda *a, **k: {**plan_start(*a, **k), "run_mode": "worktree"}):
+            data = self.start("open-creating", readonly=False)["data"]
+        with mock.patch("covey.app.launch.launch_submit.launch_in_progress", return_value="tok123"):
+            answer = self.call("topic_send", "send-creating", topic=data["label"], text="再加一条")
+        self.assertFalse(answer["ok"])
+        self.assertIn("worktree", answer["text"])
 
     def test_an_unknown_topic_is_refused(self):
         self.assertIn("没有找到话题 T999", self.call("topic_send", topic="T999", text="x")["text"])

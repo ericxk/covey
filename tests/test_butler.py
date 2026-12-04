@@ -227,8 +227,21 @@ class RoutingTest(ButlerUnifiedCase):
         self.assertFalse((self.state / 'topics' / BUTLER).exists())
 
     def test_claude_code_unavailable_opens_a_topic_as_ever(self):
+        self.app.runtime.access.remember_owner_chat(CHAT)
         self.app.apps['claude'].harness.startup_failure = (time.monotonic(), 'down')
         self.assertIsNone(self.app.butler.app_for(self.ctx, self.event('om_1'), True))
+        self.assertTrue(any('butler skipped' in line and 'reason=harness_unavailable' in line for line in self.logs))
+
+    def test_app_for_logs_when_skipping_for_unknown_quote_or_missing_harness(self):
+        self.send('om_seed')
+        self.assertIsNone(self.app.butler.app_for(
+            self.ctx, {**self.event('om_q'), 'parent_id': 'om_unknown'}, True))
+        self.assertTrue(any('butler skipped' in line and 'reason=unknown_quote' in line and 'om_unknown' in line
+                            for line in self.logs))
+        self.settings(harness='missing')
+        self.assertIsNone(self.app.butler.app_for(self.ctx, self.event('om_m'), True))
+        self.assertTrue(any('butler skipped' in line and 'reason=harness_missing' in line and 'harness=missing' in line
+                            for line in self.logs))
 
     def test_the_topic_follows_the_settings(self):
         self.send('om_1')
@@ -1062,10 +1075,10 @@ class BridgeToolNudgeTest(ButlerUnifiedCase):
 class SwitchOffHoldTest(ButlerUnifiedCase):
     switch = '0'
 
-    def test_a_forward_opens_a_topic_as_ever(self):
+    def test_a_forward_opens_a_topic_and_starts_at_once(self):
         self.send('om_1', '{}', message_type='interactive')
         self.assertEqual(self.butler_jobs(), [])
-        self.assertEqual(self.record('om_1')['status'], 'waiting_workspace')
+        self.assertEqual(self.record('om_1')['status'], 'queued')
 
 
 class TurnTest(ButlerUnifiedCase):

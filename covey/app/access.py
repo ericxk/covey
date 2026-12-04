@@ -19,8 +19,8 @@
 - Card clicks: the owner, or anyone in an active group. The workspace manager, the
   directory picker (and a typed launch path) and pairing stay the owner's everywhere
   (``is_owner``); their controllers refuse others on the card.
-- A topic a message opens in a group (``starts_at_once``: not a personal group, not the proxy's) starts with what its
-  launch card would preselect, without the card (app/launch/launch_submit.py start_at_once): the @ gets its answer.
+- A topic a message opens (``starts_at_once``) starts with what its launch card would preselect, without the card
+  (app/launch/launch_submit.py start_at_once); the launch card stays only as the fallback when nothing can be preselected.
 
 - Spaces (core/spaces.py, the ``spaces`` section of harnesses.json): ``owner_accounts`` are more open_ids that are the
   owner wherever ``is_owner`` decides (the records keep the one ``owner_open_id``; only that account's direct message
@@ -556,8 +556,6 @@ class Access:
 
     def starts_at_once(self, chat_id) -> bool:
         """Whether a topic a message opens in ``chat_id`` starts with what its launch card would preselect, without the
-        card (app/launch/launch_submit.py start_at_once): a group the Bridge keeps a record of (every group a message was served
-        in), but a personal group and the proxy's, which go the private chat's way."""
-        chat_id = str(chat_id or '')
-        return (bool(self.group(chat_id)) and chat_id not in self.spaces.personal_groups
-                and not self.proxy_chat(chat_id))
+        card (app/launch/launch_submit.py start_at_once): every chat (direct chats with or without the butler, personal
+        groups, team groups and proxy groups); the card is only the fallback when nothing can be preselected."""
+        return bool(str(chat_id or ''))

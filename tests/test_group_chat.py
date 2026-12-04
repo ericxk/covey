@@ -381,15 +381,26 @@ class GroupStartTests(GroupFixture, UnifiedCase):
         self.assertEqual(find_job_record(self.ctx.state_dir, 'o1')['status'], 'waiting_workspace')
         self.assertTrue(any('topic not started at once' in line for line in self.logs))
 
-    def test_a_direct_chat_and_the_proxys_group_still_show_the_card(self):
-        self.receive('d1', '看下日志')  # The owner's private chat: no group record.
+    def test_direct_chat_personal_group_and_proxys_group_also_start_at_once(self):
+        from covey.app.launch.launch import WAITING_STATUS
+        from covey.core import spaces
+
+        self.app.runtime.access.spaces = spaces.Settings(personal_groups=frozenset({'personal'}))
+        self.receive('d1', '看下日志')  # The owner's private chat (no butler).
+        self.send(group_event('pg1', '@Covey 看下日志', chat='personal'))
         write_settings(self.ctx.state_dir, {'group_chat_id': 'proxy'})
         self.activate('proxy')
         self.send(group_event('p1', '@Covey 看下日志', chat='proxy'))
         calls = sum(app.submission.selection_card.call_count for app in self.app.apps.values())
-        self.assertEqual(calls, 2)
-        self.assertEqual({find_job_record(self.ctx.state_dir, mid)['status'] for mid in ('d1', 'p1')},
-                         {'waiting_workspace'})
+        self.assertEqual(calls, 0)
+        for mid in ('d1', 'pg1', 'p1'):
+            self.assertNotEqual(find_job_record(self.ctx.state_dir, mid)['status'], 'waiting_workspace')
+        for path in (self.ctx.state_dir / 'launch-models').glob('*.json'):
+            path.unlink()  # No menu yet: direct chat falls back to launch card with updated waiting copy.
+        self.receive('d2', '兜底看下日志')
+        fallback = find_job_record(self.ctx.state_dir, 'd2')
+        self.assertEqual((fallback['status'], fallback['status_message']), ('waiting_workspace', WAITING_STATUS))
+        self.assertNotIn('工作区', fallback['status_message'])
 
     def test_a_members_turn_is_never_read_only_whatever_the_switch_or_an_older_record_says(self):
         from covey.app.turns import tool_limits

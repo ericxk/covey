@@ -169,16 +169,14 @@ class TextTests(ProxyCase):
         with owner_cli() as cli:
             self.receive('m-add', '代答 添加 李四')
         cli.assert_not_called()
-        app, _ = self.route('m-add')
-        app.submission.selection_card.assert_called_once()  # A new topic's launch card: a task, not a command.
+        self.assertEqual(find_job_record(self.state, 'm-add')['status'], 'queued')
         self.assertEqual([c['target'] for c in records.read_contacts(self.state)], ['ou_zhang'])
 
     def test_the_old_commands_are_tasks(self):
         for index, text in enumerate(('代答', '代答 暂停 张三', '代答 删除 1', '代答 关闭')):
             self.receive(f'm-old{index}', text)
-            app, _ = self.route(f'm-old{index}')
-            app.submission.selection_card.assert_called()
-        self.app.messenger.send_message.assert_not_called()
+            self.assertEqual(find_job_record(self.state, f'm-old{index}')['status'], 'queued')
+        self.assertEqual(self.notices(), [])
         self.assertEqual([c.get('paused') for c in records.read_contacts(self.state)], [False])
         self.assertTrue(records.read_settings(self.state).get('enabled'))
 
@@ -281,8 +279,7 @@ class TextTests(ProxyCase):
 
     def test_other_messages_still_start_tasks(self):
         self.receive('m-task', '代答功能有个 bug')
-        app, _ = self.route('m-task')
-        app.submission.selection_card.assert_called_once()  # A new topic's launch card: a task, not a command.
+        self.assertEqual(find_job_record(self.state, 'm-task')['status'], 'queued')
 
 
 class FlowTests(ProxyCase):

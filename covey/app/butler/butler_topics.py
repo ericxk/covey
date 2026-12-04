@@ -958,10 +958,27 @@ def topic_send(env, request):
     if job is not None and app.steering.steer_stage(job) == "paused":
         # Its turn waits on a live question (app/runtime.py job_stage): words handed on are never its answer (C2).
         return done(path, record, reply(False, waiting_line(label, job, lead), **data, job_id=job.job_id, waiting=True))
+    auto_started = False
     if job is None and not workspace_locked(ctx):
-        return done(path, record, reply(False, f"{label} 还在等用户点启动卡上的开始，没有转；等它开工后再转。", **data))
+        from covey.app.launch.launch import close_open_launches
+        from covey.app.launch.launch_submit import launch_in_progress, start_at_once
+
+        if launch_in_progress(ctx):
+            return done(path, record, reply(False, f"{label} 正在创建独立 worktree，完成后会自动开始；等它开工后再转。", **data))
+        if topic_job_records(Path(env.state_dir), ctx.topic_id, chat_id=chat, status="waiting_workspace"):
+            with topic_lock(ctx):
+                auto_started = start_at_once(app.submission, ctx, chat, mid, allow_draft=True)
+            if not auto_started:
+                return done(path, record, reply(False, f"{label} 还在等用户点启动卡上的开始，暂时无法自动开工，没有转；请先在启动卡上点开始后再转。", **data))
+            close_open_launches(ctx, chat, env.messenger, "已由管家按默认配置开工", title="已开始")
+            refreshed = find_topic(env, chat, ctx.topic_id)
+            if not isinstance(refreshed, str):
+                app, ctx, topic = refreshed
+            job = live_turn(app, ctx, chat)
+            data["started"] = True
     # 派活时挑带 (app/memory/memory_picks.py): what the call's ``memory`` names, carried from the turn it starts, or the next one.
     picked = carry(env, ctx, request.args.get("memory"), lead, steered=job is not None)
+    started_prefix = f"已按预选配置替 {label} 开工，" if auto_started else ""
 
     def end(answer):
         if answer.get("ok"):  # Handed on: it may be the topic whose result goes back to the asking one (交回).
@@ -980,14 +997,14 @@ def topic_send(env, request):
             saved = app.steering.deliver_steer(ctx, job, steer, mid, shown=butler_handoff.shown(owner, text, items),
                                                requeue=again)
         except SteerUncertain as exc:
-            return end(reply(False, f"补充可能已送到 {label} 的任务 #{job.job_id}，送达没有确认（{exc}）；"
+            return end(reply(False, f"{started_prefix}补充可能已送到 {label} 的任务 #{job.job_id}，送达没有确认（{exc}）；"
                                              "不会重发，别再转一次。", **data, job_id=job.job_id, uncertain=True))
         except SteerRefused as exc:  # Nothing was sent (rule 6).
-            return end(reply(False, f"没有送进 {label} 正在跑的任务 #{job.job_id}：{exc}。没有发出；"
+            return end(reply(False, f"{started_prefix}没有送进 {label} 正在跑的任务 #{job.job_id}：{exc}。没有发出；"
                                              "等这一轮结束后再转，或者告诉用户。", **data, job_id=job.job_id))
         hand_line(env, ctx, chat, request, record, butler_handoff.STEER, owner, text, items, token)
         dispatch_card(env, request, ctx.topic_id, mid=job.message_id, **project_hint(request))
-        return end(reply(True, f"已转给 {label}：{steered_words(job, saved)}。",
+        return end(reply(True, f"{started_prefix}已转给 {label}：{steered_words(job, saved)}。",
                                          **data, job_id=job.job_id, steered=True))
     hand_line(env, ctx, chat, request, record, butler_handoff.NEXT, owner, text, items, token)
     # A topic waiting on its question keeps these words for the owner's answer (a held note, never the answer: W0-1, the
@@ -1000,14 +1017,14 @@ def topic_send(env, request):
     if app.workspace_command(ctx, words, chat, mid, "\n".join(attachment_block(items)), note_only=True,
                              **({"source": source} if source else {})):
         if waiting:
-            return end(reply(True, f"已转给 {label}，但没有开下一轮，也没有当成回答：它在等用户回答问题，"
+            return end(reply(True, f"{started_prefix}已转给 {label}，但没有开下一轮，也没有当成回答：它在等用户回答问题，"
                                              f"这条作为补充暂存，用户回答时一起带给它（话题里有暂存卡）。{held_next(lead)}",
                                              **data, steered=False, held=True))
         if triaged:
-            return end(reply(True, f"已转给 {label}，但没有开下一轮，也没有当成回答：它的问题正在分流"
+            return end(reply(True, f"{started_prefix}已转给 {label}，但没有开下一轮，也没有当成回答：它的问题正在分流"
                                              f"（交给负责人，用户还没看到），这条作为补充暂存，这道题答了时一起带给它。{held_next(lead)}",
                                              **data, steered=False, held=True))
-        return end(reply(False, f"{label} 没有开下一轮：它的结果或问题卡还没送达，话题里有说明。", **data))
+        return end(reply(False, f"{started_prefix}{label} 没有开下一轮：它的结果或问题卡还没送达，话题里有说明。", **data))
     if not (find_job_record(Path(env.state_dir), mid) or app.runtime.jobs.settling(mid)):
         content = butler_handoff.shown(owner, text, items)
         append_history(ctx.history_path, "user", content, {"message_id": mid})
@@ -1016,9 +1033,11 @@ def topic_send(env, request):
         # Its card is headed by the topic's title, not the owner's words about where it goes.
         if app.submission.enqueue_chat_job(ctx, content, chat, mid, prompt_content=sent, title=title,
                                            **({"source": source} if source else {})) is None:
-            return end(reply(False, f"{label} 的下一轮没有提交：模型配置无法确认。", **data))
+            return end(reply(False, f"{started_prefix}{label} 的下一轮没有提交：模型配置无法确认。", **data))
+        if not workspace_locked(ctx):
+            return end(reply(False, f"{label} 还在等启动卡上的开始，暂时无法自动开工；消息已留在话题里，请先在启动卡上点开始。", **data))
     dispatch_card(env, request, ctx.topic_id, **project_hint(request))
-    return end(reply(True, f"已转给 {label}：它已经停了，开了下一轮。", **data, steered=False))
+    return end(reply(True, f"{started_prefix}已转给 {label}：它已经停了，开了下一轮。", **data, steered=False))
 
 
 def next_turn(*, text, prompt, title, source, address="") -> dict:

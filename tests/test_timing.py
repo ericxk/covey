@@ -164,10 +164,11 @@ class LiveFlowsTest(unittest.TestCase):
         return found()[-1]
 
     def launch(self):
-        """A new message's launch card, then 开始任务 on it: the started topic's first job."""
+        """A fallback launch card (when start_at_once cannot run), then 开始任务 on it: the started topic's first job."""
         from covey.cards.launch_config import SUBMIT_PREFIX
 
-        self.receive(self.message("om_task", TASK_TEXT))
+        with mock.patch("covey.app.submission.start_at_once", return_value=False):
+            self.receive(self.message("om_task", TASK_TEXT))
         path = next((self.ctx.state_dir / "launch-forms").glob("*.json"))
         record = json.loads(path.read_text())
         self.click({"operator_id": "owner", "chat_id": "chat", "message_id": record["message_id"],
@@ -177,7 +178,8 @@ class LiveFlowsTest(unittest.TestCase):
         return self.flow_line("click", kind="bridge_launch_submit")
 
     def test_a_new_message_reads_off_one_line_to_its_launch_card(self):
-        self.receive(self.message("om_task", TASK_TEXT))
+        with mock.patch("covey.app.submission.start_at_once", return_value=False):
+            self.receive(self.message("om_task", TASK_TEXT))
         [line] = self.sink.flows("message")
         values = fields(line)
         self.assertEqual((values["outcome"], values["chat"], values["message"], values["calls"]),

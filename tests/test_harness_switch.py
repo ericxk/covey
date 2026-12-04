@@ -67,7 +67,8 @@ class HarnessSwitchTests(UnifiedCase):
         patcher = mock.patch.object(CodexBackend, 'handoff_summary', autospec=True, return_value=('', '测试里不写'))
         patcher.start()
         self.addCleanup(patcher.stop)
-        self.receive('src', 'first question')
+        with mock.patch('covey.app.submission.start_at_once', return_value=False):
+            self.receive('src', 'first question')
         _, self.source = self.route('src')
         data = read_topic(self.source)
         data.update(harness_id='codex', model='codex-model', effort='high', model_settings_snapshot=True,

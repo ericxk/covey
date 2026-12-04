@@ -24,7 +24,8 @@ from covey.core.topics import read_topic  # noqa: E402
 class ForkTests(UnifiedCase):
     def setUp(self):
         super().setUp()
-        self.receive('src', 'first question')
+        with mock.patch('covey.app.submission.start_at_once', return_value=False):
+            self.receive('src', 'first question')
         self.app_, self.source = self.route('src')
         data = read_topic(self.source)
         data.update(harness_id='codex', model='codex-model', effort='high', model_settings_snapshot=True,
@@ -266,7 +267,8 @@ class CompactionTests(UnifiedCase):
 
     def setUp(self):
         super().setUp()
-        self.receive('src', 'first question')
+        with mock.patch('covey.app.submission.start_at_once', return_value=False):
+            self.receive('src', 'first question')
         _, source = self.route('src')
         data = read_topic(source)
         data.update(harness_id='claude', model='claude-model', effort='high', model_settings_snapshot=True,
