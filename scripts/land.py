@@ -189,13 +189,23 @@ def assemble(state: Path, entries: list[dict], base: str, cwd) -> tuple[Path, li
 # --- checks ---------------------------------------------------------------------------------------------------------
 
 
+def _core_only_env(extra=None) -> dict[str, str]:
+    env = {k: v for k, v in os.environ.items() if k not in ("COVEY_EXTENSIONS", "LARK_BRIDGE_EXTENSIONS")}
+    env["COVEY_EXTENSIONS"] = ""
+    if extra:
+        env.update(extra)
+    return env
+
+
 def suite(batch: Path, why: str, paths=(), diff=None) -> tuple[bool, set[str], str]:
     """The batch's tests -> (passed, the failed test ids, the output's tail). No paths: the full suite, ``build``
     when the map is stale; paths: those test modules (``run --force``); diff: the modules the changes since that
     commit select (``run --diff``)."""
+    env = _core_only_env()
+
     def run(*args):
         done = subprocess.run([sys.executable, "-B", "scripts/test_map.py", *args, "--why", why], cwd=batch,
-                              capture_output=True, text=True)
+                              env=env, capture_output=True, text=True)
         return done.returncode, done.stdout + done.stderr
 
     if diff:
@@ -401,7 +411,7 @@ def gate(cwd=None) -> None:
     taste_script = root / "scripts" / "code_taste_check.py"
     if not names and not taste_script.is_file():
         return
-    env = {**os.environ, "PYTHONPATH": os.pathsep.join(filter(None, [str(root), os.environ.get("PYTHONPATH")]))}
+    env = _core_only_env({"PYTHONPATH": os.pathsep.join(filter(None, [str(root), os.environ.get("PYTHONPATH")]))})
     runs = [subprocess.Popen([sys.executable, "-B", "-m", "unittest", name], cwd=root / "tests", env=env,
                              stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
             for name in names]
