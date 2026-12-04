@@ -222,14 +222,10 @@
   padding: 16px 20px;
 }
 
-/* 清理侧栏和密集列表里的实心彩色 T 号块，改用冷静等宽 T 号；同时明确保留对话消息头、移动页头与大厅引用中的话题头像底色，
-   绝不让延迟加载的 room.css / unify.css 里的白字掉在透明底上变成隐形 */
-.cv.cv :is(.a-side, .nb-board, .pl-row, .rps, .a-shit, .a-sdirect, .v34-row, .hd .l1) .a-tbadge,
-.cv.cv :is(.a-side, .nb-board, .pl-row, .rps, .a-shit, .a-sdirect, .v34-row, .hd .l1) .a-tbadge:not(.none),
-.cv.cv .a-side .a-tlogo .a-tbadge:not(.none),
-.cv.cv.light .a-side .a-tlogo .a-tbadge:not(.none),
-.cv.cv .a-side .a-tp.on .a-tlogo .a-tbadge:not(.none),
-.cv.cv.light .a-side .a-tp.on .a-tlogo .a-tbadge:not(.none) {
+/* 清理密集列表里的实心彩色 T 号块；侧栏话题行恢复确定性 --tc 浅底彩字胶囊（选中态实心白字），
+   同时明确保留对话消息头、移动页头与大厅引用中的话题头像底色，绝不让白字掉在透明底上变成隐形 */
+.cv.cv :is(.nb-board, .pl-row, .rps, .a-shit, .a-sdirect, .v34-row, .hd .l1) .a-tbadge,
+.cv.cv :is(.nb-board, .pl-row, .rps, .a-shit, .a-sdirect, .v34-row, .hd .l1) .a-tbadge:not(.none) {
   background: transparent;
   color: var(--t3);
   border: 0;
@@ -242,6 +238,43 @@
   line-height: 1.2;
   padding: 0;
   box-shadow: none;
+}
+
+/* 侧栏话题 Txxx 彩色小胶囊：复用飞书卡片与对话页头同一套确定性色板（--tc），浅底彩字不抢标题、选中态实心白字 */
+.cv.cv .a-side .a-tlogo .a-tbadge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  height: 18px;
+  min-width: calc(var(--tw, 4) * 1ch + 10px);
+  padding: 0 5px;
+  border-radius: 5px;
+  font-family: var(--mono);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
+  letter-spacing: -0.02em;
+  background: var(--s3);
+  color: var(--t2);
+  border: 1px solid var(--line);
+  box-shadow: none;
+}
+
+.cv.cv .a-side .a-tlogo .a-tbadge:not(.none) {
+  background: color-mix(in srgb, var(--tc, var(--a1)) 26%, transparent);
+  color: color-mix(in srgb, var(--tc, var(--a1)) 52%, #ffffff);
+  border-color: color-mix(in srgb, var(--tc, var(--a1)) 34%, transparent);
+}
+
+.cv.cv.light .a-side .a-tlogo .a-tbadge:not(.none) {
+  background: color-mix(in srgb, var(--tc, var(--a1)) 14%, transparent);
+  color: color-mix(in srgb, var(--tc, var(--a1)) 76%, #000000);
+  border-color: color-mix(in srgb, var(--tc, var(--a1)) 24%, transparent);
+}
+
+.cv.cv .a-side .a-tp.dim .a-tlogo .a-tbadge:not(.none) {
+  opacity: 0.72;
 }
 
 /* 对话消息头、移动话题顶栏与大厅引用/胶囊：话题 T 号作为真实头像清晰可见（权重高于按需加载的 room.css / unify.css） */
@@ -310,8 +343,11 @@
 
 .cv.cv .a-side .a-tp.on .a-tlogo .a-tbadge:not(.none),
 .cv.cv.light .a-side .a-tp.on .a-tlogo .a-tbadge:not(.none) {
-  color: var(--t1);
+  background: var(--tc, var(--a1));
+  color: #ffffff;
+  border-color: transparent;
   font-weight: 600;
+  opacity: 1;
 }
 
 .cv.cv .a-tlogo,
@@ -319,7 +355,7 @@
   position: static;
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   min-width: auto;
   height: auto;
   flex: none;
@@ -346,12 +382,25 @@
   border: 0;
 }
 
+.cv.cv .side.mini .a-tlogo {
+  position: relative;
+  gap: 0;
+}
+
+.cv.cv .side.mini .a-tlogo .dot {
+  position: absolute;
+  right: -2px;
+  bottom: -2px;
+  width: 6px;
+  height: 6px;
+  box-shadow: 0 0 0 1.5px var(--side);
+}
+
 .cv.cv .side.mini .a-tlogo .a-tbadge:not(.none) {
   font-size: 11px;
-  padding: 2px 4px;
-  background: var(--s2);
-  border: 1px solid var(--line);
-  color: var(--t2);
+  min-width: 0;
+  padding: 0 2px;
+  letter-spacing: -0.05em;
 }
 
 /* 状态胶囊干净配色 */
@@ -1788,11 +1837,97 @@
   }
 }
 
-/* 运行态进展说明（chatTurn.tsx）：默认露出最新几条已提交进展，条目较多时折叠展开且不撑爆版面 */
-.cv .live-notes {
+/* 运行态一体化轻量过程卡（chatTurn.tsx）：把步骤栏、等待提示与时间线进展流合进同一张柔和卡片，
+   降低过程信息视觉权重，行内代码使用中性浅灰胶囊，不再喧宾夺主 */
+.cv .live-card {
   margin-top: 8px;
-  padding: 2px 0 2px 12px;
-  border-left: 2px solid color-mix(in srgb, var(--a1) 40%, transparent);
+  border-radius: 10px;
+  background: var(--s2);
+  border: 1px solid var(--line);
+  overflow: hidden;
+}
+
+.cv .live-card.stuck {
+  border-color: color-mix(in srgb, var(--wait) 42%, var(--line));
+}
+
+.cv.cv .live-card > .live-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+  margin: 0;
+  padding: 8px 12px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--t2);
+  font-size: 13px;
+  line-height: 1.4;
+  text-align: left;
+  cursor: pointer;
+}
+
+.cv.cv .live-card > .live-head-static {
+  cursor: default;
+}
+
+.cv.cv .live-card > button.live-head:hover {
+  background: var(--hover);
+}
+
+.cv.cv .live-card > .live-head b {
+  color: var(--t1);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.cv.cv .live-card > .live-head .lf-t {
+  color: var(--t3);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.cv.cv .live-card > .live-head .lf-now {
+  flex: 1;
+  min-width: 0;
+  color: var(--t2);
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cv .live-wait {
+  flex: none;
+  max-width: 240px;
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: var(--s3);
+  color: var(--t3);
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cv .live-wait.stuck {
+  background: var(--wait-bg);
+  color: var(--wait);
+}
+
+.cv.cv .live-card > .live-fall {
+  margin: 0;
+  border: 0;
+  border-top: 1px solid var(--line);
+  border-radius: 0;
+  background: var(--s1);
+}
+
+.cv .live-notes {
+  border-top: 1px solid var(--line);
+  padding: 8px 12px 10px;
   display: flex;
   flex-direction: column;
   gap: 6px;
@@ -1803,19 +1938,20 @@
   align-items: center;
   gap: 4px;
   align-self: flex-start;
-  padding: 2px 8px;
-  border: 1px solid var(--line);
+  padding: 2px 6px;
+  margin-left: -4px;
+  border: 0;
   border-radius: 6px;
-  background: var(--s2);
-  color: var(--t2);
+  background: transparent;
+  color: var(--t3);
   font-size: 12px;
-  line-height: 1.5;
+  line-height: 1.4;
   cursor: pointer;
 }
 
 .cv .live-notes-toggle:hover {
   background: var(--hover);
-  color: var(--t1);
+  color: var(--t2);
 }
 
 .cv .live-notes-toggle svg {
@@ -1825,15 +1961,128 @@
   flex: none;
 }
 
-.cv .live-notes-body {
-  color: var(--t2);
-  font-size: 14px;
+.cv .live-tl {
+  display: flex;
+  flex-direction: column;
 }
 
-.cv .live-notes-body.expanded {
-  max-height: 440px;
+.cv .live-tl.expanded {
+  max-height: 280px;
   overflow-y: auto;
-  padding-right: 8px;
+  padding-right: 6px;
+}
+
+.cv .ln-item {
+  display: grid;
+  grid-template-columns: 12px minmax(0, 1fr);
+  column-gap: 8px;
+  align-items: stretch;
+}
+
+.cv .ln-rail {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding-top: 7px;
+}
+
+.cv .ln-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--line2);
+  flex: none;
+}
+
+.cv .ln-item.latest .ln-dot {
+  background: color-mix(in srgb, var(--t2) 68%, var(--a1));
+}
+
+.cv .ln-line {
+  flex: 1;
+  width: 1px;
+  min-height: 10px;
+  margin: 3px 0;
+  background: var(--line);
+}
+
+.cv .ln-body {
+  min-width: 0;
+  padding-bottom: 6px;
+}
+
+.cv .ln-item:last-child .ln-body {
+  padding-bottom: 0;
+}
+
+.cv.cv .ln-body .mdans {
+  margin: 0;
+  padding: 0;
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--t3);
+}
+
+.cv.cv .ln-body .mdans .prose {
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--t3);
+}
+
+.cv.cv .ln-body .mdans :is(p, li, td, th, span, h1, h2, h3, h4, h5) {
+  font-size: inherit;
+  line-height: 1.55;
+  color: var(--t3);
+}
+
+.cv.cv .ln-item.latest .ln-body .mdans,
+.cv.cv .ln-item.latest .ln-body .mdans .prose,
+.cv.cv .ln-item.latest .ln-body .mdans :is(p, li, td, th, span, h1, h2, h3, h4, h5) {
+  color: var(--t2);
+}
+
+.cv.cv .ln-body .mdans p {
+  margin: 0 0 4px;
+}
+
+.cv.cv .ln-body .mdans p:last-child {
+  margin-bottom: 0;
+}
+
+.cv.cv .ln-body .mdans strong {
+  color: var(--t2);
+  font-weight: 500;
+}
+
+.cv.cv .ln-body .mdans :not(pre) > code {
+  background: var(--s3);
+  color: var(--t2);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  padding: 0 4px;
+  font-size: 12px;
+  font-weight: 400;
+}
+
+.cv.cv .ln-body .mdans pre {
+  margin: 4px 0;
+  padding: 6px 8px;
+  font-size: 12px;
+  background: var(--s1);
+  border: 1px solid var(--line);
+}
+
+.cv.cv .ln-body .mdans pre code {
+  background: transparent;
+  border: 0;
+  padding: 0;
+  color: var(--t2);
+}
+
+@media (max-width: 760px) {
+  .cv .live-wait {
+    display: none;
+  }
 }
 
 .cv .wf-trunc {

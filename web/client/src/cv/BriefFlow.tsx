@@ -7,12 +7,12 @@
  * 宽度跟着容器走（电脑、手机一样），没有横向拖动。条目一律写名字（没有短标题时截短完成标准，全文另起一行），不露编号。 */
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { X } from 'lucide-react';
+import { ChevronDown, ChevronRight, X } from 'lucide-react';
 import type { SnapshotTopic } from '@shared/api.interface';
 import { ACT_CLS, TONE_CLS, lastWord, phaseOf, stepLine, toneWordOf, type ActionView, type Brief, type GEdge } from './briefData';
 import {
-  STATE_RANK, STATE_WORD, chainOf, chainSegments, doneOrder, edgeOnChain, flowItem, flowOf, frontierOf, itemState, onChain, quoteItem, relLine,
-  type ChainMap, type Flow, type FlowItem, type Focus, type Frontier, type ItemState,
+  STATE_RANK, STATE_WORD, chainOf, doneOrder, edgeOnChain, flowComponents, flowItem, flowOf, frontierOf, itemState, onChain, quoteItem, relLine,
+  type Flow, type FlowComponent, type FlowGraph, type FlowItem, type Focus, type Frontier, type ItemState,
 } from './briefLinks';
 import { listTone } from './topicText';
 import { topicHref } from './lib';
@@ -126,73 +126,188 @@ export const FrontierView: React.FC<FlowProps & { onPan: () => void }> = ({ b, p
   );
 };
 
-/** 全景 B：按深度一行一行不硬折行（宽层横向平滑滚动），多条出入边按对方横坐标排序分散落点防交叉打架；做完的低对比极浅细线，未完成关键路径与悬停上下游高亮 */
-export const CompactMap: React.FC<FlowProps & { onBack: () => void }> = ({ b, picked, onPick, onBack }) => {
-  const { chain, hoverOf } = useChain(b, picked);
-  const cm: ChainMap = useMemo(() => chainSegments(b), [b]);
+/** 正交圆角汇流折线（左出右进）：垂直总干线合流，拐角用平滑圆弧 */
+function orthoBusPath(x1: number, y1: number, busX: number, x2: number, y2: number): string {
+  if (Math.abs(y2 - y1) < 1.5) return `M${x1.toFixed(1)},${y1.toFixed(1)} L${x2.toFixed(1)},${y2.toFixed(1)}`;
+  const r: number = Math.min(8, Math.abs(busX - x1) * 0.48, Math.abs(x2 - busX) * 0.48, Math.abs(y2 - y1) * 0.48);
+  const sy: number = y2 > y1 ? 1 : -1;
+  return [
+    `M${x1.toFixed(1)},${y1.toFixed(1)}`,
+    `L${(busX - r).toFixed(1)},${y1.toFixed(1)}`,
+    `Q${busX.toFixed(1)},${y1.toFixed(1)} ${busX.toFixed(1)},${(y1 + sy * r).toFixed(1)}`,
+    `L${busX.toFixed(1)},${(y2 - sy * r).toFixed(1)}`,
+    `Q${busX.toFixed(1)},${y2.toFixed(1)} ${(busX + r).toFixed(1)},${y2.toFixed(1)}`,
+    `L${x2.toFixed(1)},${y2.toFixed(1)}`,
+  ].join(' ');
+}
+
+/** 跨列边的底沿正交绕行折线：从源右出，经底部预留通道平滑绕到目标左侧，不斜穿中间卡片 */
+function orthoDetourPath(x1: number, y1: number, outX: number, laneY: number, inX: number, x2: number, y2: number): string {
+  const r1: number = Math.min(7, Math.abs(outX - x1) * 0.48, Math.abs(laneY - y1) * 0.48);
+  const r2: number = Math.min(7, Math.abs(inX - outX) * 0.48, Math.abs(laneY - y1) * 0.48, Math.abs(laneY - y2) * 0.48);
+  const r3: number = Math.min(7, Math.abs(x2 - inX) * 0.48, Math.abs(laneY - y2) * 0.48);
+  const sy1: number = laneY > y1 ? 1 : -1;
+  const sy2: number = y2 > laneY ? 1 : -1;
+  return [
+    `M${x1.toFixed(1)},${y1.toFixed(1)}`,
+    `L${(outX - r1).toFixed(1)},${y1.toFixed(1)}`,
+    `Q${outX.toFixed(1)},${y1.toFixed(1)} ${outX.toFixed(1)},${(y1 + sy1 * r1).toFixed(1)}`,
+    `L${outX.toFixed(1)},${(laneY - sy1 * r2).toFixed(1)}`,
+    `Q${outX.toFixed(1)},${laneY.toFixed(1)} ${(outX + r2).toFixed(1)},${laneY.toFixed(1)}`,
+    `L${(inX - r2).toFixed(1)},${laneY.toFixed(1)}`,
+    `Q${inX.toFixed(1)},${laneY.toFixed(1)} ${inX.toFixed(1)},${(laneY + sy2 * r2).toFixed(1)}`,
+    `L${inX.toFixed(1)},${(y2 - sy2 * r3).toFixed(1)}`,
+    `Q${inX.toFixed(1)},${y2.toFixed(1)} ${(inX + r3).toFixed(1)},${y2.toFixed(1)}`,
+    `L${x2.toFixed(1)},${y2.toFixed(1)}`,
+  ].join(' ');
+}
+
+interface PortDot {
+  key: string;
+  x: number;
+  y: number;
+  cls: string;
+}
+
+/** 单个连通子图：桌面自适应多列阶段排布（带正交汇流总干线），窄屏或超深链自动转为纵向阶段堆叠，零横向滚动 */
+const ComponentGraph: React.FC<{
+  comp: FlowComponent;
+  b: Brief;
+  chain: ReturnType<typeof chainOf> | null;
+  containerW: number;
+  onPick: (f: Focus) => void;
+  hoverOf: (id: string) => { onMouseEnter: () => void; onMouseLeave: () => void };
+}> = ({ comp, b, chain, containerW, onPick, hoverOf }) => {
   const box = useRef<HTMLDivElement>(null);
   const nodes = useRef(new Map<string, HTMLElement>());
   const [lines, setLines] = useState<Line[]>([]);
+  const [dots, setDots] = useState<PortDot[]>([]);
   const [svgSize, setSvgSize] = useState<{ w: number; h: number }>({ w: 0, h: 0 });
-  const finished = (id: string): boolean => ['done', 'gone'].includes(itemState(b, id));
+  const finished = useCallback((id: string): boolean => ['done', 'gone'].includes(itemState(b, id)), [b]);
+  const cols: string[][] = comp.columns;
+  const colIndex = useMemo(() => {
+    const m = new Map<string, number>();
+    cols.forEach((col: string[], ci: number) => col.forEach((id: string) => m.set(id, ci)));
+    return m;
+  }, [cols]);
+
+  // 根据实测容器宽度与阶段数自动选排布：绝不撑爆容器，也不把节点挤扁
+  const isWideGrid: boolean =
+    cols.length <= 1
+      ? true
+      : cols.length === 2
+        ? containerW >= 360
+        : cols.length === 3
+          ? containerW >= 480
+          : cols.length === 4
+            ? containerW >= 660
+            : false;
+
+  const hasDetour: boolean = useMemo(
+    () => comp.edges.some((e: GEdge) => (colIndex.get(e.to) ?? 0) - (colIndex.get(e.from) ?? 0) >= 2),
+    [comp.edges, colIndex],
+  );
+
+  const lineCls = useCallback(
+    (e: GEdge): string => {
+      if (chain) return edgeOnChain(chain, e) ? 'on' : 'dim';
+      // 仅真正未满足且阻塞下游的边高亮；已做完的前置即使指向未完成目标也降噪为细灰线
+      return !finished(e.from) && !finished(e.to) ? 'block' : 'done';
+    },
+    [chain, finished],
+  );
+
   const measure = useCallback((): void => {
     const root: HTMLDivElement | null = box.current;
-    if (!root) return;
+    if (!root || !isWideGrid) {
+      setLines([]);
+      setDots([]);
+      return;
+    }
     const r: DOMRect = root.getBoundingClientRect();
-    const w: number = Math.max(root.scrollWidth, Math.ceil(r.width));
-    const h: number = Math.max(root.scrollHeight, Math.ceil(r.height));
+    const w: number = Math.ceil(r.width);
+    const h: number = Math.ceil(r.height);
     setSvgSize((cur) => (cur.w === w && cur.h === h ? cur : { w, h }));
 
-    interface RawEdge {
+    interface MeasuredEdge {
       e: GEdge;
-      p: DOMRect;
-      q: DOMRect;
-      px: number;
-      qx: number;
+      fromCol: number;
+      toCol: number;
+      x1: number;
+      y1: number;
+      x2: number;
+      y2: number;
     }
-    const raw: RawEdge[] = [];
-    const outMap = new Map<string, RawEdge[]>();
-    const inMap = new Map<string, RawEdge[]>();
-    for (const e of cm.edges) {
+    const measured: MeasuredEdge[] = [];
+    let maxNodeBottom = 0;
+    for (const id of comp.nodes) {
+      const nodeEl: HTMLElement | undefined = nodes.current.get(id);
+      if (nodeEl) maxNodeBottom = Math.max(maxNodeBottom, nodeEl.getBoundingClientRect().bottom - r.top);
+    }
+    for (const e of comp.edges) {
       const a: HTMLElement | undefined = nodes.current.get(e.from);
       const z: HTMLElement | undefined = nodes.current.get(e.to);
       if (!a || !z) continue;
       const p: DOMRect = a.getBoundingClientRect();
       const q: DOMRect = z.getBoundingClientRect();
-      if (q.top <= p.bottom + 2) continue;
-      const item: RawEdge = { e, p, q, px: p.left + p.width / 2, qx: q.left + q.width / 2 };
-      raw.push(item);
-      const outs: RawEdge[] = outMap.get(e.from) ?? [];
-      outs.push(item);
-      outMap.set(e.from, outs);
-      const ins: RawEdge[] = inMap.get(e.to) ?? [];
-      ins.push(item);
-      inMap.set(e.to, ins);
+      if (q.left <= p.right + 2) continue;
+      measured.push({
+        e,
+        fromCol: colIndex.get(e.from) ?? 0,
+        toCol: colIndex.get(e.to) ?? 0,
+        x1: p.right - r.left,
+        y1: p.top + p.height / 2 - r.top,
+        x2: q.left - r.left,
+        y2: q.top + q.height / 2 - r.top,
+      });
     }
-    // 同一节点的多条出边/入边按对方横坐标从左到右排开，落在节点中段 22%–78% 宽度内，避免多根蓝线糊成一团或交叉打架
-    for (const list of outMap.values()) list.sort((a: RawEdge, c: RawEdge) => a.qx - c.qx);
-    for (const list of inMap.values()) list.sort((a: RawEdge, c: RawEdge) => a.px - c.px);
-    const portX = (rect: DOMRect, idx: number, total: number): number => {
-      if (total <= 1) return rect.left + rect.width / 2 - r.left;
-      const frac: number = 0.22 + (0.56 * (idx + 0.5)) / total;
-      return rect.left + rect.width * frac - r.left;
-    };
-    const out: Line[] = raw.map((item: RawEdge) => {
-      const outs: RawEdge[] = outMap.get(item.e.from) ?? [item];
-      const ins: RawEdge[] = inMap.get(item.e.to) ?? [item];
-      const x1: number = portX(item.p, outs.indexOf(item), outs.length);
-      const y1: number = item.p.bottom - r.top + 1;
-      const x2: number = portX(item.q, ins.indexOf(item), ins.length);
-      const y2: number = item.q.top - r.top - 1;
-      const dy: number = Math.max(18, y2 - y1);
-      const k: number = Math.min(dy * 0.52, Math.max(16, dy * 0.45));
-      return {
-        e: item.e,
-        d: `M${x1.toFixed(1)},${y1.toFixed(1)} C${x1.toFixed(1)},${(y1 + k).toFixed(1)} ${x2.toFixed(1)},${(y2 - k).toFixed(1)} ${x2.toFixed(1)},${y2.toFixed(1)}`,
-      };
-    });
+
+    // 相邻列边按目标节点分汇流总干线（同一目标共用一根 busX，多目标在列缝内微幅分道防重叠）
+    const gutterTargets = new Map<number, string[]>();
+    for (const m of measured) {
+      if (m.toCol - m.fromCol !== 1) continue;
+      const list: string[] = gutterTargets.get(m.fromCol) ?? [];
+      if (!list.includes(m.e.to)) list.push(m.e.to);
+      gutterTargets.set(m.fromCol, list);
+    }
+    // 按目标纵坐标从上到下稳定排序分道
+    for (const list of gutterTargets.values()) {
+      list.sort((a: string, z: string) => {
+        const ra = nodes.current.get(a)?.getBoundingClientRect();
+        const rz = nodes.current.get(z)?.getBoundingClientRect();
+        return (ra?.top ?? 0) - (rz?.top ?? 0);
+      });
+    }
+
+    let detourIdx = 0;
+    const out: Line[] = [];
+    const targetDot = new Map<string, { x: number; y: number; rank: number; cls: string }>();
+    const rankOf = (cls: string): number => (cls === 'on' ? 3 : cls === 'block' ? 2 : cls === 'done' ? 1 : 0);
+
+    for (const m of measured) {
+      let d: string;
+      if (m.toCol - m.fromCol === 1) {
+        const targets: string[] = gutterTargets.get(m.fromCol) ?? [m.e.to];
+        const tIdx: number = targets.indexOf(m.e.to);
+        const gutterMid: number = (m.x1 + m.x2) / 2;
+        const spread: number = targets.length > 1 ? ((tIdx - (targets.length - 1) / 2) * Math.min(8, (m.x2 - m.x1 - 12) / targets.length)) : 0;
+        const busX: number = gutterMid + spread;
+        d = orthoBusPath(m.x1, m.y1, busX, m.x2 - 1, m.y2);
+      } else {
+        const laneY: number = maxNodeBottom + 10 + detourIdx * 8;
+        detourIdx += 1;
+        d = orthoDetourPath(m.x1, m.y1, m.x1 + 12, laneY, m.x2 - 12, m.x2 - 1, m.y2);
+      }
+      out.push({ e: m.e, d });
+      const cls: string = lineCls(m.e);
+      const rk: number = rankOf(cls);
+      const prev = targetDot.get(m.e.to);
+      if (!prev || rk > prev.rank) targetDot.set(m.e.to, { x: m.x2 - 1, y: m.y2, rank: rk, cls });
+    }
     setLines(out);
-  }, [cm]);
+    setDots([...targetDot.entries()].map(([key, v]) => ({ key, x: v.x, y: v.y, cls: v.cls })));
+  }, [comp, colIndex, isWideGrid, lineCls]);
+
   useLayoutEffect(() => {
     measure();
     const raf: number = window.requestAnimationFrame(measure);
@@ -205,52 +320,207 @@ export const CompactMap: React.FC<FlowProps & { onBack: () => void }> = ({ b, pi
       ro.disconnect();
     };
   }, [measure]);
-  const ref = (id: string) => (el: HTMLElement | null) => { if (el) nodes.current.set(id, el); else nodes.current.delete(id); };
-  const el = (id: string): React.ReactNode => {
+
+  const ref = (id: string) => (el: HTMLElement | null) => {
+    if (el) nodes.current.set(id, el);
+    else nodes.current.delete(id);
+  };
+
+  const renderNode = (id: string): React.ReactNode => {
     const it: FlowItem = flowItem(b, id);
     const st: ItemState = itemState(b, id);
     const dim: string = chain && !onChain(chain, id) ? ' dim' : '';
     if (finished(id)) {
-      return <span key={id} ref={ref(id)} className={`fm-pill ${st}${dim}`} title={`${it.name} · ${it.word}`} {...pickProps(id, onPick)} {...hoverOf(id)}><i /><span className="lbl">{it.name}</span></span>;
+      return (
+        <div key={id} ref={ref(id)} className={`fm-pill ${st}${dim}`} title={`${it.name} · ${it.word}`} {...pickProps(id, onPick)} {...hoverOf(id)}>
+          <i />
+          <span className="lbl">{it.name}</span>
+        </div>
+      );
     }
     return (
-      <span key={id} ref={ref(id)} className={`fm-card st-${st}${dim}${chain?.self.has(id) ? ' on' : ''}`} title={it.criterion} {...pickProps(id, onPick)} {...hoverOf(id)}>
-        <span className="fd-st">●</span><span className="lbl">{it.name}</span>
+      <div key={id} ref={ref(id)} className={`fm-card st-${st}${dim}${chain?.self.has(id) ? ' on' : ''}`} title={it.criterion} {...pickProps(id, onPick)} {...hoverOf(id)}>
+        <div className="fm-card-top">
+          <i className="fm-dot" aria-hidden="true" />
+          <span className="lbl">{it.name}</span>
+        </div>
+        <div className="fm-card-meta">
+          {it.topics.slice(0, 2).map((t: SnapshotTopic) => <TChip key={t.key} t={t} onPick={onPick} />)}
+          <small>{STATE_WORD[st]}</small>
+        </div>
+      </div>
+    );
+  };
+
+  const renderColumnNodes = (ids: string[]): React.ReactNode => {
+    const activeIds: string[] = ids.filter((id: string) => !finished(id));
+    const doneIds: string[] = ids.filter((id: string) => finished(id));
+    if (!activeIds.length || !doneIds.length) return ids.map(renderNode);
+    return (
+      <>
+        {activeIds.map(renderNode)}
+        <div className="fm-col-sep"><span>已满足前置</span></div>
+        {doneIds.map(renderNode)}
+      </>
+    );
+  };
+
+  if (!isWideGrid) {
+    return (
+      <div className="fm-stack" data-testid="brief-flow-stack">
+        {cols.map((ids: string[], ci: number) => (
+          <div key={ci} className="fm-stage">
+            <div className="fm-stage-rail" aria-hidden="true">
+              <span className={`fm-stage-dot${ids.some((id: string) => !finished(id)) ? ' active' : ''}`} />
+              {ci < cols.length - 1 ? <span className="fm-stage-line" /> : null}
+            </div>
+            <div className="fm-stage-body">
+              {renderColumnNodes(ids)}
+            </div>
+          </div>
+        ))}
+      </div>
+    );
+  }
+
+  const colTemplate: string = cols
+    .map((ids: string[]) => (ids.some((id: string) => !finished(id)) ? 'minmax(0, 1.15fr)' : 'minmax(0, 0.82fr)'))
+    .join(' ');
+  const lineRank = (cls: string): number => (cls === 'on' ? 3 : cls === 'block' ? 2 : cls === 'done' ? 1 : 0);
+  const sortedLines = [...lines].sort((a: Line, c: Line) => lineRank(lineCls(a.e)) - lineRank(lineCls(c.e)));
+
+  return (
+    <div
+      className={`fm-grid${hasDetour ? ' has-detour' : ''}`}
+      ref={box}
+      style={{ gridTemplateColumns: colTemplate }}
+      data-testid="brief-flow-grid"
+    >
+      <svg className="fm-lines" width={svgSize.w || undefined} height={svgSize.h || undefined} aria-hidden="true">
+        {sortedLines.map(({ e, d }: Line) => <path key={`${e.from}>${e.to}`} d={d} className={lineCls(e)} />)}
+        {dots.map((pt: PortDot) => <circle key={pt.key} cx={pt.x} cy={pt.y} r={2.2} className={`fm-pt ${pt.cls}`} />)}
+      </svg>
+      {cols.map((ids: string[], ci: number) => (
+        <div key={ci} className="fm-col">
+          {renderColumnNodes(ids)}
+        </div>
+      ))}
+    </div>
+  );
+};
+
+/** 全部依赖图：按连通子图分组，活跃链路置顶、已完成历史子图默认收拢；桌面多列正交汇流、窄屏纵向阶段树，彻底消除横向滚动与长距离乱线 */
+export const CompactMap: React.FC<FlowProps & { onBack: () => void }> = ({ b, picked, onPick, onBack }) => {
+  const { chain, hoverOf } = useChain(b, picked);
+  const fg: FlowGraph = useMemo(() => flowComponents(b), [b]);
+  const wrapRef = useRef<HTMLDivElement>(null);
+  const [containerW, setContainerW] = useState<number>(800);
+  const [showHistory, setShowHistory] = useState<boolean>(false);
+
+  useLayoutEffect(() => {
+    const el: HTMLDivElement | null = wrapRef.current;
+    if (!el) return undefined;
+    const sync = (): void => {
+      const w: number = Math.floor(el.getBoundingClientRect().width);
+      if (w > 0) setContainerW((cur: number) => (Math.abs(cur - w) <= 2 ? cur : w));
+    };
+    sync();
+    if (typeof ResizeObserver === 'undefined') return undefined;
+    const ro = new ResizeObserver(sync);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
+  const finished = (id: string): boolean => ['done', 'gone'].includes(itemState(b, id));
+  const nDone: number = [...b.ctx.items.keys()].filter(finished).length;
+  const hasLinked: boolean = fg.active.length > 0 || fg.done.length > 0;
+  // 全部条目都已完成时自动展开历史子图，不留空白
+  const historyOpen: boolean = fg.active.length === 0 || showHistory;
+
+  const renderLooseItem = (id: string): React.ReactNode => {
+    const it: FlowItem = flowItem(b, id);
+    const st: ItemState = itemState(b, id);
+    const dim: string = chain && !onChain(chain, id) ? ' dim' : '';
+    if (finished(id)) {
+      return (
+        <span key={id} className={`fm-pill ${st}${dim}`} title={`${it.name} · ${it.word}`} {...pickProps(id, onPick)} {...hoverOf(id)}>
+          <i />
+          <span className="lbl">{it.name}</span>
+        </span>
+      );
+    }
+    return (
+      <span key={id} className={`fm-card fm-card-inline st-${st}${dim}${chain?.self.has(id) ? ' on' : ''}`} title={it.criterion} {...pickProps(id, onPick)} {...hoverOf(id)}>
+        <i className="fm-dot" aria-hidden="true" />
+        <span className="lbl">{it.name}</span>
         {it.topics.slice(0, 2).map((t: SnapshotTopic) => <TChip key={t.key} t={t} onPick={onPick} />)}
         <small>{STATE_WORD[st]}</small>
       </span>
     );
   };
-  const nDone: number = [...b.ctx.items.keys()].filter(finished).length;
-  const lineCls = (e: GEdge): string => (chain ? (edgeOnChain(chain, e) ? 'on' : 'dim') : !finished(e.from) || !finished(e.to) ? 'hot' : 'done');
-  const lineRank = (cls: string): number => (cls === 'on' ? 3 : cls === 'hot' ? 2 : cls === 'done' ? 1 : 0);
-  const sortedLines = [...lines].sort((a: Line, c: Line) => lineRank(lineCls(a.e)) - lineRank(lineCls(c.e)));
+
   return (
-    <div className="fm">
+    <div className="fm" ref={wrapRef} data-testid="brief-flow-map">
       <div className="fd-done">
         <button type="button" className="fd-back" onClick={onBack}>‹ 返回重点</button>
         <b>全部依赖 · 做完 {nDone}/{b.ctx.items.size}</b>
       </div>
-      {cm.rows.length ? null : <div className="bo-muted bf-none">暂未配置前后依赖</div>}
-      <div className="fm-scroll" data-testid="brief-flow-scroll">
-        <div className="fm-map" ref={box} data-testid="brief-flow-map">
-          <svg className="fm-lines" width={svgSize.w || undefined} height={svgSize.h || undefined} aria-hidden="true">
-            {sortedLines.map(({ e, d }: Line) => <path key={`${e.from}>${e.to}`} d={d} className={lineCls(e)} />)}
-          </svg>
-          {cm.rows.map((segs: string[][], i: number) => (
-            <div key={i} className="fm-row">
-              {segs.map((seg: string[]) => (
-                <span key={seg[0]} className="fm-seg">
-                  {seg.map((id: string, k: number) => <React.Fragment key={id}>{k ? <span className="fm-arr">→</span> : null}{el(id)}</React.Fragment>)}
-                </span>
+      {hasLinked ? null : <div className="bo-muted bf-none">暂未配置前后依赖</div>}
+      {fg.active.map((comp: FlowComponent) => (
+        <ComponentGraph
+          key={comp.key}
+          comp={comp}
+          b={b}
+          chain={chain}
+          containerW={containerW}
+          onPick={onPick}
+          hoverOf={hoverOf}
+        />
+      ))}
+      {fg.looseActive.length ? (
+        <div className="fm-loose fm-loose-active">
+          <span className="fm-loosehd">独立在做</span>
+          {fg.looseActive.map(renderLooseItem)}
+        </div>
+      ) : null}
+      {fg.done.length ? (
+        <div className="fm-hist" data-testid="brief-flow-history">
+          {fg.active.length > 0 ? (
+            <button
+              type="button"
+              className="fm-hist-toggle"
+              aria-expanded={historyOpen}
+              data-testid="brief-flow-history-toggle"
+              onClick={() => setShowHistory((v: boolean) => !v)}
+            >
+              {historyOpen ? <ChevronDown size={13} aria-hidden="true" /> : <ChevronRight size={13} aria-hidden="true" />}
+              <span>已做完的历史依赖</span>
+              <em>{fg.doneItemCount} 项{fg.done.length > 1 ? ` · ${fg.done.length} 组` : ''}</em>
+            </button>
+          ) : null}
+          {historyOpen ? (
+            <div className="fm-hist-body">
+              {fg.done.map((comp: FlowComponent) => (
+                <ComponentGraph
+                  key={comp.key}
+                  comp={comp}
+                  b={b}
+                  chain={chain}
+                  containerW={containerW}
+                  onPick={onPick}
+                  hoverOf={hoverOf}
+                />
               ))}
             </div>
-          ))}
-          {cm.loose.length ? (
-            <div className="fm-row fm-loose">{cm.rows.length ? <span className="fm-loosehd">没有先后的</span> : null}{cm.loose.map(el)}</div>
           ) : null}
         </div>
-      </div>
+      ) : null}
+      {fg.looseDone.length ? (
+        <div className="fm-loose" data-testid="brief-flow-loose">
+          <span className="fm-loosehd">没有先后的</span>
+          {fg.looseDone.map(renderLooseItem)}
+        </div>
+      ) : null}
     </div>
   );
 };

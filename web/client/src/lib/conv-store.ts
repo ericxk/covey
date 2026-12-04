@@ -1,16 +1,111 @@
 import { useSyncExternalStore } from 'react';
 import { createSubscribers } from '@client/src/lib/subscribers';
 
-/** 每个对话在页面里的小状态：滚动位置、草稿、刚发出还没回来的话。切换对话不丢；草稿另存进 localStorage。 */
+/** 每个对话在页面里的小状态：滚动位置、草稿、刚发出还没回来的话。切换对话、重载与保活切回都不丢；草稿与滚动位置另存进 localStorage。 */
 
-interface ScrollState {
+export interface ScrollState {
   top: number;
   bottom: boolean;
+  /** 离开时向上展开过的末屏窗口大小（仅历史位置持久化，刷新后恢复同窗口与同位置） */
+  win?: number;
+  /** 最近写入时间戳（ms），用于本地 LRU 淘汰 */
+  at?: number;
 }
+const SCROLL_KEY = 'covey.scroll.v1';
+const SCROLL_MAX = 120;
+const SCROLL_WIN_MAX = 200;
 const scrolls = new Map<string, ScrollState>();
-export const getScroll = (key: string): ScrollState | undefined => scrolls.get(key);
-export const setScroll = (key: string, s: ScrollState): void => {
-  scrolls.set(key, s);
+const feedWins = new Map<string, number>();
+let scrollLoaded = false;
+let scrollSaveTimer = 0;
+
+function ensureScrollLoaded(): void {
+  if (scrollLoaded) return;
+  scrollLoaded = true;
+  if (typeof window === 'undefined' || !window.localStorage) return;
+  try {
+    const raw: string | null = window.localStorage.getItem(SCROLL_KEY);
+    if (!raw) return;
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return;
+    const entries: [string, ScrollState][] = [];
+    for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+      if (!v || typeof v !== 'object') continue;
+      const rec = v as { top?: unknown; bottom?: unknown; win?: unknown; at?: unknown };
+      if (typeof rec.top !== 'number' || !Number.isFinite(rec.top) || typeof rec.bottom !== 'boolean') continue;
+      const win: number | undefined = typeof rec.win === 'number' && Number.isFinite(rec.win) && rec.win > 8
+        ? Math.min(Math.round(rec.win), SCROLL_WIN_MAX)
+        : undefined;
+      entries.push([k, {
+        top: Math.max(0, rec.top),
+        bottom: rec.bottom,
+        ...(win !== undefined ? { win } : {}),
+        at: typeof rec.at === 'number' ? rec.at : 0,
+      }]);
+    }
+    entries.sort((a, b) => (a[1].at ?? 0) - (b[1].at ?? 0));
+    for (const [k, s] of entries.slice(-SCROLL_MAX)) scrolls.set(k, s);
+  } catch {
+    // 忽略损坏的本地缓存
+  }
+}
+
+export function flushScroll(): void {
+  if (typeof window === 'undefined' || !window.localStorage) return;
+  if (scrollSaveTimer) {
+    window.clearTimeout(scrollSaveTimer);
+    scrollSaveTimer = 0;
+  }
+  try {
+    const out: Record<string, ScrollState> = {};
+    for (const [k, s] of scrolls.entries()) out[k] = s;
+    window.localStorage.setItem(SCROLL_KEY, JSON.stringify(out));
+  } catch {
+    // 存储配额满或隐私模式时静默退回内存态
+  }
+}
+
+if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+  window.addEventListener('pagehide', flushScroll);
+}
+
+export const getFeedWin = (key: string): number | undefined => {
+  const mem: number | undefined = feedWins.get(key);
+  if (mem !== undefined) return mem;
+  const s: ScrollState | undefined = getScroll(key);
+  return s && !s.bottom && s.win ? s.win : undefined;
+};
+export const setFeedWin = (key: string, n: number): void => {
+  feedWins.set(key, Math.min(Math.max(1, Math.round(n)), SCROLL_WIN_MAX));
+};
+
+export const getScroll = (key: string): ScrollState | undefined => {
+  ensureScrollLoaded();
+  return scrolls.get(key);
+};
+export const setScroll = (key: string, s: ScrollState, immediate = false): void => {
+  ensureScrollLoaded();
+  scrolls.delete(key);
+  const winRaw: number | undefined = !s.bottom ? (s.win ?? feedWins.get(key)) : undefined;
+  const win: number | undefined = winRaw && winRaw > 8 ? Math.min(Math.round(winRaw), SCROLL_WIN_MAX) : undefined;
+  scrolls.set(key, {
+    top: Math.max(0, Math.round(s.top)),
+    bottom: s.bottom,
+    ...(win !== undefined ? { win } : {}),
+    at: Date.now(),
+  });
+  while (scrolls.size > SCROLL_MAX) {
+    const oldest: string | undefined = scrolls.keys().next().value;
+    if (!oldest) break;
+    scrolls.delete(oldest);
+  }
+  if (immediate) {
+    flushScroll();
+    return;
+  }
+  if (typeof window !== 'undefined' && !scrollSaveTimer) {
+    scrollSaveTimer = window.setTimeout(flushScroll, 180);
+  }
 };
 
 /** 草稿（T616）：内存里一份，另存进 localStorage，切换对话、刷新页面、关了再开都在；发出去或清空就删。

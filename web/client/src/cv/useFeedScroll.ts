@@ -2,7 +2,7 @@ import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 're
 import type { QuestionView, TurnView } from '@shared/api.interface';
 import { perFrame } from '@client/src/lib/idle';
 import { usePaneActive } from '@client/src/lib/keepAlive';
-import { getScroll, setScroll } from '@client/src/lib/conv-store';
+import { flushScroll, getScroll, setScroll } from '@client/src/lib/conv-store';
 import * as F from './scrollFollow';
 import * as U from './unread';
 import type { RoomTurn } from './room';
@@ -16,12 +16,16 @@ const UNREAD_TOP = 48;
  * 对话的滚动区（从 Conversation.tsx 搬出来，T1171）：跟随到底和总览收起（scrollFollow.ts）、打开时的定位、「回到最新」、
  * 大厅的未读位置和分界线（unread.ts），以及哪些滚动算你自己滚的（滚轮、触摸、按键、按下滚动条）。
  */
-export function useFeedScroll({ topicKey, mode, desktop, hold, loaded, turns, question, running, room, butler, roomTurns, rq, errorNoData, onUserScroll }: {
+export function useFeedScroll({ topicKey, mode, desktop, hold, loaded, dataReady = loaded, hasExplicitTarget = false, turns, question, running, room, butler, roomTurns, rq, errorNoData, onUserScroll }: {
   topicKey: string;
   mode: 'topic' | 'chat';
   desktop: boolean;
   hold: boolean;
   loaded: boolean;
+  /** 真实轮次/大厅数据已经到位（区别于首帧 data===undefined 时 isPlaceholderData 为 false），避免在空容器上提前标记 restored */
+  dataReady?: boolean;
+  /** 地址里带显式定位参数（?seq= / ?turn= / ?collab=）时让位于目标定位，不强行贴底或覆写位置 */
+  hasExplicitTarget?: boolean;
   turns: TurnView[];
   question: QuestionView | null;
   running: boolean;
@@ -40,7 +44,16 @@ export function useFeedScroll({ topicKey, mode, desktop, hold, loaded, turns, qu
   // 问题卡露在可视区里时「回到最新」不画（scrollFollow.ts questionInView）：窄屏话题页按钮会压住问题卡上沿
   const [askSeen, setAskSeen] = useState<boolean>(false);
   const restored = useRef<boolean>(false);
+  const restoredKey = useRef<string>(topicKey);
+  /** 恢复历史阅读位置时，若内容（Markdown/图片/末屏窗口）还在撑高，记住目标 scrollTop 等容器够高后落到位 */
+  const pendingTop = useRef<number | null>(null);
   const userAt = useRef<number>(0);
+  if (restoredKey.current !== topicKey) {
+    restoredKey.current = topicKey;
+    restored.current = false;
+    pendingTop.current = null;
+    userAt.current = 0;
+  }
   // 大厅的未读位置（T992，cv/unread.ts）：只在大厅（不是专项页里的负责人对话）。read 是推到哪儿了，anchor 是分界线认的位置（回到这一页、切回标签页时取 read，之后留着不动）
   const hall: boolean = !!room && !room.lead && butler;
   const [read, setRead] = useState<U.ReadMark | null>(() => (hall ? U.loadMark() : null));
@@ -48,31 +61,87 @@ export function useFeedScroll({ topicKey, mode, desktop, hold, loaded, turns, qu
   const [lineBelow, setLineBelow] = useState<boolean>(false);
   const readRef = useRef<U.ReadMark | null>(read);
   readRef.current = read;
-  // 保活池里藏起来（切到别的底栏页）也算“没在看”：已读不往前推，回来时照“离开一阵再回来”画分界线（T1081）
+  // 保活池里藏起来（切到别的底栏页或工作标签）也算“没在看”：已读不往前推，回来时照“离开一阵再回来”画分界线并核验滚动位置
   const paneActive: boolean = usePaneActive();
   const visible: boolean = usePageVisible() && paneActive;
+  const isLayoutReady = (el: HTMLElement): boolean => el.clientHeight > 0 && !el.closest('.kp-off');
+  const setOwnTop = (el: HTMLElement, target: number, follow: boolean): void => {
+    el.scrollTop = target;
+    fs.current = { ...F.start(follow, el.scrollTop), ownTop: el.scrollTop > 0 ? el.scrollTop : null };
+  };
 
+  // 打开会话时的首次定位：等真实数据到位且容器可见再落位（保留显式 ?seq/?turn/?collab 优先）；
+  // 有历史非底位置就恢复原位，否则（首次打开或上次停在底端）直达最新底部
   useLayoutEffect(() => {
     const el: HTMLDivElement | null = box.current;
-    if (!el || !loaded || restored.current || hold) return;
+    if (!el || !loaded || !dataReady || restored.current || hold || !paneActive || !isLayoutReady(el)) return;
     restored.current = true;
+    if (hasExplicitTarget) {
+      pendingTop.current = null;
+      fs.current = F.start(false, el.scrollTop);
+      return;
+    }
     const s = getScroll(topicKey);
     if (s && !s.bottom) {
-      el.scrollTop = s.top;
-      fs.current = F.start(false, el.scrollTop);
-    } else if (mode === 'topic' && !desktop) {
-      // 手机：先看总览和最近几轮
-      el.scrollTop = 0;
-      fs.current = F.start(el.scrollHeight - el.clientHeight < F.NEAR_BOTTOM, 0);
+      const maxTop: number = Math.max(0, el.scrollHeight - el.clientHeight);
+      setOwnTop(el, Math.min(s.top, maxTop), false);
+      pendingTop.current = maxTop >= s.top - 4 ? null : s.top;
     } else {
-      el.scrollTop = el.scrollHeight;
-      fs.current = F.start(true, el.scrollTop);
+      pendingTop.current = null;
+      setOwnTop(el, el.scrollHeight, true);
       landOnUnread(el);
     }
-    // 打开时的定位是程序的：它的滚动事件不算你滚的（还在 0 就不会有滚动事件）
-    if (el.scrollTop > 0) fs.current = { ...fs.current, ownTop: el.scrollTop, lastTop: el.scrollTop };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [loaded, topicKey, hold]);
+  }, [loaded, dataReady, topicKey, hold, paneActive, hasExplicitTarget]);
+
+  // KeepAlivePool 切走隐藏前保存当前阅读位置，切回激活后核验并恢复（防 content-visibility/display 隐藏重置 scrollTop 或切走期间有新消息未贴底）
+  const activeBefore = useRef<boolean>(paneActive);
+  useLayoutEffect(() => {
+    const el: HTMLDivElement | null = box.current;
+    const prev: boolean = activeBefore.current;
+    activeBefore.current = paneActive;
+    if (prev === paneActive) return undefined;
+    if (!paneActive) {
+      if (el && restored.current && el.clientHeight > 0) {
+        const bottom: boolean = fs.current.follow || F.distance(metrics(el)) < F.NEAR_BOTTOM;
+        setScroll(topicKey, { top: el.scrollTop, bottom }, true);
+      } else {
+        flushScroll();
+      }
+      return undefined;
+    }
+    if (!el || !restored.current || hasExplicitTarget) return undefined;
+    const restoreOnReveal = (): void => {
+      const curEl: HTMLDivElement | null = box.current;
+      if (!curEl || !isLayoutReady(curEl)) return;
+      const saved = getScroll(topicKey);
+      if (saved && !saved.bottom) {
+        const maxTop: number = Math.max(0, curEl.scrollHeight - curEl.clientHeight);
+        const want: number = Math.min(saved.top, maxTop);
+        if (Math.abs(curEl.scrollTop - want) > 2) setOwnTop(curEl, want, false);
+        pendingTop.current = maxTop >= saved.top - 4 ? null : saved.top;
+      } else if (!saved || saved.bottom || fs.current.follow) {
+        setOwnTop(curEl, curEl.scrollHeight, true);
+      }
+      syncLatest();
+    };
+    restoreOnReveal();
+    const raf: number = window.requestAnimationFrame(restoreOnReveal);
+    return () => window.cancelAnimationFrame(raf);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [paneActive, topicKey, hasExplicitTarget]);
+
+  // 卸载时落盘滚动位置，确保超出保活池上限卸下再重开或刷新页面仍回到离开位置
+  useEffect(() => () => {
+    const el: HTMLDivElement | null = box.current;
+    if (el && restored.current && el.clientHeight > 0 && !el.closest('.kp-off')) {
+      const bottom: boolean = fs.current.follow || F.distance(metrics(el)) < F.NEAR_BOTTOM;
+      setScroll(topicKey, { top: el.scrollTop, bottom }, true);
+    } else {
+      flushScroll();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [topicKey]);
 
   // 刚发出的气泡在 PendingList 里，它一长高 ResizeObserver 就会贴底，这里不用再看它
   const lastTurn = turns[turns.length - 1];
@@ -184,14 +253,22 @@ export function useFeedScroll({ topicKey, mode, desktop, hold, loaded, turns, qu
     if (userAt.current === 0 && fs.current.follow && landOnUnread(el)) syncLatest();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [hall, rq.isFetchedAfterMount, loaded]);
-  // 滚动区或内容的高度变了（图片载入、总览收起展开、展开一轮）：跟随时贴底；刚点过里面的东西就不拉，不在底部附近就停止跟随
+  // 滚动区或内容的高度变了（图片载入、Markdown 渲染、展开一轮）：跟随时贴底；历史位置尚在等高度撑开时补落到位；刚点过展开按钮就不拉
   const clickAt = useRef<number>(0);
   useEffect(() => {
     const el: HTMLDivElement | null = box.current;
     if (!el || typeof ResizeObserver === 'undefined') return;
     const ro = new ResizeObserver(() => {
-      if (Date.now() - clickAt.current < 1000) fs.current = F.clickedResize(fs.current, metrics(el));
-      else pull();
+      if (!paneActive || !isLayoutReady(el)) return;
+      if (pendingTop.current !== null && userAt.current === 0) {
+        const maxTop: number = Math.max(0, el.scrollHeight - el.clientHeight);
+        setOwnTop(el, Math.min(pendingTop.current, maxTop), false);
+        if (maxTop >= pendingTop.current - 4) pendingTop.current = null;
+      } else if (Date.now() - clickAt.current < 1000) {
+        fs.current = F.clickedResize(fs.current, metrics(el));
+      } else {
+        pull();
+      }
       syncLatest();
     });
     ro.observe(el);
@@ -199,7 +276,7 @@ export function useFeedScroll({ topicKey, mode, desktop, hold, loaded, turns, qu
     if (col) ro.observe(col);
     return () => ro.disconnect();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [loaded, errorNoData]);
+  }, [loaded, dataReady, errorNoData, paneActive]);
 
   // 你的滚动：最近 800ms 里有滚轮、触摸、按键或按下（滚动条），才算你滚的；程序自己的滚动由 ownTop 认出来
   const touchY = useRef<number | null>(null);
@@ -210,6 +287,7 @@ export function useFeedScroll({ topicKey, mode, desktop, hold, loaded, turns, qu
   };
   const touched = (): void => {
     userAt.current = Date.now();
+    pendingTop.current = null;
   };
   const towards = (dir: 'up' | 'down'): void => {
     const el: HTMLDivElement | null = box.current;
@@ -239,15 +317,16 @@ export function useFeedScroll({ topicKey, mode, desktop, hold, loaded, turns, qu
     if (dir) towards(dir);
     else touched();
   };
-  const onPointerDown = (): void => {
+  const onPointerDown = (e: React.PointerEvent): void => {
     touched();
-    clickAt.current = Date.now();
+    const target = e.target as HTMLElement | null;
+    if (target?.closest('button, summary, details, [role="button"], a')) clickAt.current = Date.now();
   };
   const onScroll = (): void => {
     const el: HTMLDivElement | null = box.current;
-    if (!el) return;
+    if (!el || !restored.current || !paneActive || !isLayoutReady(el)) return;
     apply(F.scrolled(fs.current, metrics(el), Date.now() - userAt.current < 800));
-    const bottom: boolean = F.distance(metrics(el)) < F.NEAR_BOTTOM;
+    const bottom: boolean = fs.current.follow || F.distance(metrics(el)) < F.NEAR_BOTTOM;
     setScroll(topicKey, { top: el.scrollTop, bottom });
   };
   const toUnread = (): void => {
@@ -255,6 +334,7 @@ export function useFeedScroll({ topicKey, mode, desktop, hold, loaded, turns, qu
     const at: number | null = el ? linePos(el) : null;
     if (!el || at === null) return toLatest();
     // 滚到第一条未读，不标已读（再点“回到最新”才读到最新）
+    pendingTop.current = null;
     fs.current = F.unfollow(fs.current);
     const reduce: boolean = typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     el.scrollTo({ top: Math.max(0, at - UNREAD_TOP), behavior: reduce ? 'auto' : 'smooth' });
@@ -262,8 +342,10 @@ export function useFeedScroll({ topicKey, mode, desktop, hold, loaded, turns, qu
   const toLatest = (): void => {
     const el: HTMLDivElement | null = box.current;
     if (!el) return;
+    pendingTop.current = null;
     fs.current = F.home(fs.current);
     setLatest(false);
+    setScroll(topicKey, { top: el.scrollHeight, bottom: true }, true);
     const reduce: boolean = typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     el.scrollTo({ top: el.scrollHeight, behavior: reduce ? 'auto' : 'smooth' });
   };

@@ -133,7 +133,8 @@ export const Conversation: React.FC<{
   const turns: TurnView[] = useMemo(() => (isPlaceholderData ? [] : (data?.turns ?? [])), [data, isPlaceholderData]);
   const outbox: OutboxView[] = data?.outbox ?? [];
   const maxSeq: number = turns.length ? turns[turns.length - 1].seq : 0;
-  const running: boolean = turns.some((t: TurnView) => t.status === 'running') || (!!topic && isRunning(topic));
+  const hasRunningTurn: boolean = turns.some((t: TurnView) => t.status === 'running');
+  const running: boolean = hasRunningTurn || (!!topic && isRunning(topic));
   // 轮次还没取到（或是上一个话题的占位）时，问题先用快照里这个话题开着的那张（T1081 三期：“去回答”第 0 帧就能画问题卡、点答）
   const snapAsk: QuestionView | null = useMemo(
     () => (mode === 'topic' && !butler ? (snap?.questions.find((q: QuestionView) => q.topic_key === topicKey && q.state === 'open') ?? null) : null),
@@ -142,6 +143,11 @@ export const Conversation: React.FC<{
   // 第 0 帧只画问题卡时先用快照里的题（T1120 F4：冷启从本地恢复的轮次缓存里可能是答过的旧题或空的）
   const question: QuestionView | null = pickQuestion({ hold, turnsReady: !!data && !isPlaceholderData, fromTurns: data?.question, fromSnap: snapAsk });
   const loaded: boolean = !isPlaceholderData;
+  const dataReady: boolean = !isPlaceholderData && (room ? rq.data !== undefined : tq.data !== undefined);
+  const hasExplicitTarget: boolean = useMemo(() => {
+    const params = new URLSearchParams(location.search);
+    return params.has('seq') || params.has('turn') || params.has('collab');
+  }, [location.search]);
   // 底部输入框写的字（有题在等时它就是回答）不放在这里（T1081）：草稿在 lib/composerStore.ts，输入框和问题面板各自订阅，
   // 打一个字不再整段对话重画；这里要用时现读（getDraft）
   const input = useRef<ComposerHandle>(null);
@@ -155,7 +161,7 @@ export const Conversation: React.FC<{
   }, [butler, topic?.unseen, topic?.kind, topicKey, qc]);
 
   const { box, askSeen, userAt, hall, anchor, paneActive, fs, syncLatest, unread, lineKey, stage, onScroll: scrolled, onWheel, onTouchStart, onTouchMove, onKeyDown, onPointerDown, toUnread, toLatest } = useFeedScroll({
-    topicKey, mode, desktop, hold, loaded, turns, question, running, room, butler, roomTurns, rq, errorNoData: isError && !data, onUserScroll,
+    topicKey, mode, desktop, hold, loaded, dataReady, hasExplicitTarget, turns, question, running, room, butler, roomTurns, rq, errorNoData: isError && !data, onUserScroll,
   });
 
   // 分组：你说的几句 + 回答（cv/collab.ts groupTurns）。话题页先放进协作往返和协助方的回执（topicRows；没有协作时原样）
@@ -429,6 +435,7 @@ export const Conversation: React.FC<{
                     })() : undefined}
                     hideBody={!!g.agent && stopWords(g.agent)}
                     topicKey={topicKey}
+                    liveTopic={g.agent?.status === 'running' ? topic : undefined}
                   />
                 ) : room && rt && g.agent && speaker(rt, snap, butlerKey).kind === 'topic' ? (
                   <>
@@ -512,7 +519,8 @@ export const Conversation: React.FC<{
         </button>
       ) : null}
       </div>
-      {running && topic && !butler ? <LivePill topic={topic} /> : null}
+      {/* 运行中的状态已收进对话底部一体化过程卡；仅当尚未出现运行轮次或用户上翻看历史时保留底部轻提示胶囊 */}
+      {running && topic && !butler && (!hasRunningTurn || stage === 'latest') ? <LivePill topic={topic} /> : null}
       {topic && byMember(topic) && !readonly ? (
         <div className="g-member-note" role="note" data-testid="group-member-note">
           <span>该群话题由 {starterWords(topic).replace(/发起$/u, '')} 发起，网页发出的回复与操作会同步到群聊</span>

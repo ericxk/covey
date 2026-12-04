@@ -377,7 +377,7 @@ test('对话首屏 8 组（T1081 三期）；“去回答”第 0 帧先画问�
   assert.match(conv, /chatMarks\(groups\)/u, '刻度栏按取到的全部组算（首屏只画 8 组，刻度栏不缩）');
   assert.match(conv, /if \(el && el\.clientHeight > 0 && !el\.closest\('\.kp-off'\) && el\.scrollHeight <= el\.clientHeight \+ 4\) setWin\(\(w: number\) => Math\.max\(w, groups\.length - start\) \+ FEED_WINDOW_FIRST\);/u, '8 组撑不满一屏时下一帧再挂一段；藏着的页不量（量出来是 0）');
   assert.match(conv, /if \(hold \|\| !loaded \|\| start <= 0 \|\| !paneActive\) return undefined;/u);
-  assert.match(conv, /if \(!el \|\| !loaded \|\| restored\.current \|\| hold\) return;/u, '打开时的定位等放开再做');
+  assert.match(conv, /if \(!el \|\| !loaded \|\| !dataReady \|\| restored\.current \|\| hold \|\| !paneActive \|\| !isLayoutReady\(el\)\) return;/u, '打开时的定位等数据与放开后再做');
   assert.match(conv, /const question: QuestionView \| null = pickQuestion\(\{ hold, turnsReady: !!data && !isPlaceholderData, fromTurns: data\?\.question, fromSnap: snapAsk \}\);/u, '轮次没到先用快照里的题（hold 帧也先用快照里的，T1120 F4）');
   const page = read('cv/TopicPage.tsx');
   assert.doesNotMatch(page, /useParams/u, '藏在保活池里时 useParams 会变空：按冻住的位置取 key');

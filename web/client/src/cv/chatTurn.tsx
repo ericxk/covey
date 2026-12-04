@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { ChevronDown, ChevronRight } from 'lucide-react';
-import type { StepView, TurnAnswer, TurnImage, TurnView } from '@shared/api.interface';
+import type { SnapshotTopic, StepView, TurnAnswer, TurnImage, TurnView } from '@shared/api.interface';
 import { AnswerFoot } from './AnswerFoot';
 import { answerBrief, routeBreaks } from './answerBrief';
 import { ArtifactFold } from './ArtifactFold';
@@ -10,7 +10,7 @@ import { Waterfall } from './Waterfall';
 import { Dot, Pill, useTick } from './ui';
 import { ctxLimitOk, splitLiveProgress, turnStats, turnTotalSteps } from './lib';
 import { fmtDur, fmtTok, fmtWindow, shortWhen } from './format';
-import { isAnswerBody, saidLabel, shownText } from './topicText';
+import { isAnswerBody, progressNote, saidLabel, shownText } from './topicText';
 import { Notes, StartedChips } from './turnBits';
 import { STOPPING_WORD } from './opWords';
 import { SentImages, ShownImages, withoutImageLine, type DrawnImage } from './TurnImages';
@@ -120,7 +120,7 @@ const Figures: React.FC<{ turn: TurnView }> = ({ turn }) => {
 };
 
 /** 回答的那一轮：谁、几点 → 工具（点开是过程）→ 正文 → 图、说明、开的话题、产物 → 没做完时的那一块 */
-export const AgentTurn = React.memo(function AgentTurn({ turn, hl, who, avatar, fail, hideBody, onQuote, roomKey, topicKey, brief }: {
+export const AgentTurn = React.memo(function AgentTurn({ turn, hl, who, avatar, fail, hideBody, onQuote, roomKey, topicKey, brief, liveTopic }: {
   turn: TurnView;
   hl: boolean;
   who: string;
@@ -137,6 +137,8 @@ export const AgentTurn = React.memo(function AgentTurn({ turn, hl, who, avatar, 
   topicKey?: string;
   /** 大厅和专项页的负责人对话（T1086，U30）：长回答先只给第一段，「展开全文 · N 字」看全文 */
   brief?: boolean;
+  /** 运行中所属话题快照：把底部等待提示收进同一张轻量过程卡里，消除三层割裂 */
+  liveTopic?: SnapshotTopic;
 }) {
   const live: boolean = turn.status === 'running';
   const now: number = useTick(live ? 1000 : 3600000);
@@ -145,7 +147,7 @@ export const AgentTurn = React.memo(function AgentTurn({ turn, hl, who, avatar, 
   const [notesOpen, setNotesOpen] = useState<boolean>(false);
   const folded = useMemo(() => (brief ? answerBrief(turn.body) : null), [brief, turn.body]);
   const liveNotes = useMemo(
-    () => (live && turn.body && !hideBody ? splitLiveProgress(turn.body, brief ? 2 : 3) : null),
+    () => (live && turn.body && !hideBody ? splitLiveProgress(turn.body, brief ? 1 : 2) : null),
     [live, turn.body, hideBody, brief],
   );
   const st = turnStats(turn);
@@ -156,6 +158,17 @@ export const AgentTurn = React.memo(function AgentTurn({ turn, hl, who, avatar, 
   // 在跑的一轮也默认折成一行（T753，学 Linear、Cursor：过程是细节，要看再展开），跑完的一轮折成“工具 N · 用时”
   const showFall: boolean = open && (!!turn.steps?.length || hasFigs);
   const cur: StepView | undefined = live && turn.steps?.length ? ([...turn.steps].reverse().find((s: StepView) => s.status === 'running') ?? turn.steps[turn.steps.length - 1]) : undefined;
+  const liveNote = live && liveTopic ? progressNote(liveTopic.progress, now) : null;
+  const liveHeadline: string = turn.stopping
+    ? STOPPING_WORD
+    : cur
+      ? cur.label
+      : liveNote?.text || liveTopic?.progress?.phase || '正在做';
+  const liveWaitSub: string = !turn.stopping && cur && liveNote?.text && liveNote.text !== cur.label ? liveNote.text : '';
+  const hasLiveCard: boolean = live && (!!cur || !!(liveNotes && liveNotes.blocks.length) || !!liveWaitSub || !!liveNote?.text);
+  const shownLiveBlocks: string[] = liveNotes
+    ? (notesOpen || !liveNotes.earlier.length ? liveNotes.blocks : liveNotes.recent)
+    : [];
   const ring: React.CSSProperties = hl ? { boxShadow: JUMP_RING, borderRadius: 10 } : {};
   return (
     <div className="msg" data-seq={turn.seq} data-room-key={roomKey} style={ring}>
@@ -163,7 +176,7 @@ export const AgentTurn = React.memo(function AgentTurn({ turn, hl, who, avatar, 
         {avatar ?? <span className="avc">{who.slice(0, 1)}</span>}
         <b>{who}</b>
         <span>{shortWhen(turn.ended_at || turn.started_at)}</span>
-        {/* 话题页里在做由页头胶囊和运行胶囊说（T1253）；大厅、负责人对话里一行行是不同的人在做，照旧标 */}
+        {/* 话题页里在做由页头胶囊和过程卡说（T1253）；大厅、负责人对话里一行行是不同的人在做，照旧标 */}
         {live && (roomKey || brief) ? <Pill tone="running" /> : null}
         {onQuote && !live ? <QuoteButton onClick={onQuote} /> : null}
       </div>
@@ -174,20 +187,85 @@ export const AgentTurn = React.memo(function AgentTurn({ turn, hl, who, avatar, 
           {elapsed ? ` · ${fmtDur(elapsed)}` : ''}
         </button>
       ) : null}
-      {cur ? (
-        <button type="button" className="fold livefold" onClick={() => setOpen(!open)} aria-expanded={open} title={open ? '收起过程' : '展开过程'}>
-          <Dot tone="running" />
-          <b>{totalSteps} 步</b>
-          {elapsed ? <span className="lf-t">{fmtDur(elapsed)}</span> : null}
-          <span className="lf-now">{turn.stopping ? STOPPING_WORD : `现在：${cur.label}`}</span>
-          {open ? <ChevronDown /> : <ChevronRight />}
-        </button>
+      {hasLiveCard ? (
+        <div className={`live-card${liveNote?.stuck ? ' stuck' : ''}`} data-testid="live-process-card">
+          {cur || hasFigs ? (
+            <button
+              type="button"
+              className="fold livefold live-head"
+              onClick={() => setOpen(!open)}
+              aria-expanded={open}
+              title={open ? '收起过程' : '展开过程'}
+            >
+              <Dot tone={liveNote?.stuck ? 'stuck' : 'running'} />
+              {totalSteps > 0 ? <b>{totalSteps} 步</b> : null}
+              {elapsed ? <span className="lf-t">{fmtDur(elapsed)}</span> : null}
+              <span className="lf-now">{liveHeadline}</span>
+              {liveWaitSub ? <span className={`live-wait${liveNote?.stuck ? ' stuck' : ''}`}>{liveWaitSub}</span> : null}
+              {open ? <ChevronDown /> : <ChevronRight />}
+            </button>
+          ) : (
+            <div className="live-head live-head-static">
+              <Dot tone={liveNote?.stuck ? 'stuck' : 'running'} />
+              {elapsed ? <span className="lf-t">{fmtDur(elapsed)}</span> : null}
+              <span className="lf-now">{liveHeadline}</span>
+            </div>
+          )}
+          {showFall ? (
+            <div className="wfc live-fall">
+              <div className="wh">
+                <b>过程</b>
+                <span className="t3">{live ? `本轮 ${fmtDur(elapsed)}` : ''}</span>
+                <span className="sp" />
+                {st ? <span className="t3">工具 {st.tools}{st.thinks ? ` · 思考 ${st.thinks}` : ''}</span> : null}
+              </div>
+              {st?.truncated ? (
+                <div className="wf-trunc" data-testid="steps-truncated-note">
+                  仅展示最近 {st.shown} 步（共 {st.total} 步）
+                </div>
+              ) : null}
+              {turn.steps?.length ? <Waterfall steps={turn.steps} live={live} /> : null}
+            </div>
+          ) : null}
+          {liveNotes && liveNotes.blocks.length ? (
+            <div className="live-notes" data-testid="live-progress-notes">
+              {liveNotes.earlier.length ? (
+                <button
+                  type="button"
+                  className="live-notes-toggle"
+                  aria-expanded={notesOpen}
+                  data-testid="live-progress-toggle"
+                  onClick={() => setNotesOpen(!notesOpen)}
+                >
+                  {notesOpen ? <ChevronDown /> : <ChevronRight />}
+                  {notesOpen ? `收起较早 ${liveNotes.earlier.length} 条进展` : `展开较早 ${liveNotes.earlier.length} 条进展（共 ${liveNotes.blocks.length} 条）`}
+                </button>
+              ) : null}
+              <div className={notesOpen && liveNotes.earlier.length ? 'live-tl expanded' : 'live-tl'}>
+                {shownLiveBlocks.map((block: string, idx: number) => {
+                  const isLatest: boolean = idx === shownLiveBlocks.length - 1;
+                  return (
+                    <div key={`${idx}-${block.slice(0, 24)}`} className={`ln-item${isLatest ? ' latest' : ''}`}>
+                      <span className="ln-rail" aria-hidden="true">
+                        <i className="ln-dot" />
+                        {idx < shownLiveBlocks.length - 1 ? <span className="ln-line" /> : null}
+                      </span>
+                      <div className="ln-body">
+                        <Md body={block} dim={false} />
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          ) : null}
+        </div>
       ) : null}
-      {showFall ? (
+      {!live && showFall ? (
         <div className="wfc">
           <div className="wh">
             <b>过程</b>
-            <span className="t3">{live ? `本轮 ${fmtDur(elapsed)}` : ''}</span>
+            <span className="t3" />
             <span className="sp" />
             {st ? <span className="t3">工具 {st.tools}{st.thinks ? ` · 思考 ${st.thinks}` : ''}</span> : null}
           </div>
@@ -196,28 +274,8 @@ export const AgentTurn = React.memo(function AgentTurn({ turn, hl, who, avatar, 
               仅展示最近 {st.shown} 步（共 {st.total} 步）
             </div>
           ) : null}
-          {turn.steps?.length ? <Waterfall steps={turn.steps} live={live} /> : null}
-          {live ? null : <Figures turn={turn} />}
-        </div>
-      ) : null}
-      {/* 运行中展示模型已提交的中文进展说明（后端只把完整的进展说明块写入 turn.body）；条目较多时默认露出最新几条并支持展开 */}
-      {liveNotes && liveNotes.blocks.length ? (
-        <div className="live-notes" data-testid="live-progress-notes">
-          {liveNotes.earlier.length ? (
-            <button
-              type="button"
-              className="live-notes-toggle"
-              aria-expanded={notesOpen}
-              data-testid="live-progress-toggle"
-              onClick={() => setNotesOpen(!notesOpen)}
-            >
-              {notesOpen ? <ChevronDown /> : <ChevronRight />}
-              {notesOpen ? `收起较早 ${liveNotes.earlier.length} 条进展` : `展开较早 ${liveNotes.earlier.length} 条进展（共 ${liveNotes.blocks.length} 条）`}
-            </button>
-          ) : null}
-          <div className={notesOpen && liveNotes.earlier.length ? 'live-notes-body expanded' : 'live-notes-body'}>
-            <Md body={(notesOpen || !liveNotes.earlier.length ? liveNotes.blocks : liveNotes.recent).join('\n\n')} dim={false} />
-          </div>
+          {turn.steps?.length ? <Waterfall steps={turn.steps} live={false} /> : null}
+          <Figures turn={turn} />
         </div>
       ) : null}
       {turn.body && !live && !hideBody ? <Md body={brief ? routeBreaks(folded && !whole ? folded.head : turn.body) : turn.body} dim={false} /> : null}
@@ -234,7 +292,7 @@ export const AgentTurn = React.memo(function AgentTurn({ turn, hl, who, avatar, 
         <AnswerFoot turn={turn} copy={{ text: [turn.failure?.title ?? '', turn.failure?.detail ?? turn.body].filter(Boolean).join('\n'), label: '复制停住的原因' }} />
       ) : null}
       {turn.images?.length ? <ShownImages images={turn.images} /> : null}
-      {live && !cur ? (
+      {live && !hasLiveCard ? (
         <div className="typing">
           <span className="dots" role="img" aria-label="在做"><i /><i /><i /></span>
           {turn.stopping ? STOPPING_WORD : roomKey || brief ? (turn.steps?.length ? '正在做' : '在做…') : null}
@@ -249,7 +307,7 @@ export const AgentTurn = React.memo(function AgentTurn({ turn, hl, who, avatar, 
 });
 
 /** 一轮：你说的几句（气泡）和回答 */
-export const ChatRound = React.memo(function ChatRound({ owner, agent, hl, who, avatar, fail, hideBody, topicKey }: {
+export const ChatRound = React.memo(function ChatRound({ owner, agent, hl, who, avatar, fail, hideBody, topicKey, liveTopic }: {
   owner: TurnView[];
   agent: TurnView | null;
   hl: number | null;
@@ -258,13 +316,14 @@ export const ChatRound = React.memo(function ChatRound({ owner, agent, hl, who, 
   fail?: React.ReactNode;
   hideBody?: boolean;
   topicKey?: string;
+  liveTopic?: SnapshotTopic;
 }) {
   return (
     <>
       {owner.map((o: TurnView) => (
         <OwnerBubble key={o.key} o={o} answers={agent?.answers} hl={hl === o.seq} />
       ))}
-      {agent ? <AgentTurn turn={agent} hl={hl === agent.seq} who={who} avatar={avatar} fail={fail} hideBody={hideBody} topicKey={topicKey} /> : null}
+      {agent ? <AgentTurn turn={agent} hl={hl === agent.seq} who={who} avatar={avatar} fail={fail} hideBody={hideBody} topicKey={topicKey} liveTopic={liveTopic} /> : null}
     </>
   );
 });

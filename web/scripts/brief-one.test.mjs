@@ -324,3 +324,48 @@ test('页面：脉络默认前沿（做完小点轨 + 全景 › + 前沿卡片 
   const css = readFileSync(join(CV, 'briefone.css'), 'utf8');
   for (const v of ['#', 'rgb(']) assert.ok(!css.slice(css.indexOf('/* 脉络：D 前沿优先'), css.indexOf('/* 上下游抽屉 */')).includes(v), `脉络样式只用主题变量：${v}`);
 });
+
+test('脉络全部依赖连通子图与 ALAP 靠右阶段列（真实 17 条拓扑）：活跃子图前置、6 条已完成独立子图归入历史折叠、5 条直接前置贴紧终审不跨列', () => {
+  const b = shaped([
+    // 6 条已完成历史独立子图
+    it('c1', [], { state: 'done' }),
+    it('c2', [], { state: 'done' }),
+    it('c3', [], { state: 'done' }),
+    it('c4', ['c1', 'c2', 'c3'], { state: 'done' }),
+    it('c5', ['c1'], { state: 'done' }),
+    it('c6', ['c2', 'c3', 'c4'], { state: 'done' }),
+    // 8 条活跃依赖子图（主链 c9->c13->c14->c7 + 4 条直接汇入 c7，含 3 条已满足前置与 1 条未完成前置）
+    it('c9', [], { state: 'done' }),
+    it('c12', [], { state: 'done' }),
+    it('c13', ['c9']),
+    it('c14', ['c13']),
+    it('c15', [], { state: 'done' }),
+    it('c16', [], { state: 'done' }),
+    it('c17', []),
+    it('c7', ['c12', 'c13', 'c14', 'c15', 'c16', 'c17']),
+    // 3 条无先后已完成项
+    it('c8', [], { state: 'done' }),
+    it('c10', [], { state: 'done' }),
+    it('c11', [], { state: 'done' }),
+  ]);
+  const fg = K.flowComponents(b);
+  assert.equal(fg.active.length, 1);
+  assert.equal(fg.done.length, 1);
+  assert.equal(fg.doneItemCount, 6);
+  assert.deepEqual(fg.looseActive, []);
+  assert.deepEqual(fg.looseDone, ['c8', 'c10', 'c11']);
+  // 活跃子图按 ALAP 分 4 列：c9 | c13 | [未完成 c14/c17 在前，已满足 c12/c15/c16 在后] | c7
+  const cols = fg.active[0].columns;
+  assert.equal(cols.length, 4);
+  assert.deepEqual(cols[0], ['c9']);
+  assert.deepEqual(cols[1], ['c13']);
+  assert.deepEqual(cols[2].slice(0, 2), ['c14', 'c17']);
+  assert.deepEqual(cols[2].slice(2).sort(), ['c12', 'c15', 'c16']);
+  assert.deepEqual(cols[3], ['c7']);
+  // 活跃子图全部边跨度均为 1（零跨列飞线）
+  const colOf = new Map();
+  cols.forEach((col, i) => col.forEach((id) => colOf.set(id, i)));
+  for (const e of fg.active[0].edges) {
+    assert.equal(colOf.get(e.to) - colOf.get(e.from), 1, `边 ${e.from}->${e.to} 不应跨列`);
+  }
+});

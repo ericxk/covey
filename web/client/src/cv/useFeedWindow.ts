@@ -3,6 +3,7 @@ import type { TurnView } from '@shared/api.interface';
 import type { QueryClient } from '@tanstack/react-query';
 import type { Location } from 'react-router-dom';
 import { loadOlderRoom, loadOlderTurns } from '@client/src/hooks/use-workbench';
+import { getFeedWin, setFeedWin } from '@client/src/lib/conv-store';
 import * as F from './scrollFollow';
 import * as U from './unread';
 import type { RoomTurn } from './room';
@@ -21,8 +22,6 @@ const FEED_WINDOW_PHONE_FIRST = 4;
 /** 电脑第一帧画最后这么多组，下一帧扩到 FEED_WINDOW */
 const FEED_WINDOW_FIRST = 8;
 const FEED_STEP = 30;
-/** 每个对话上次画到多大的窗口（回到这个话题时按它画，记下的滚动位置才对得上） */
-const winOf = new Map<string, number>();
 /** 一组的稳定 key（分组每次重算都是新对象，按它找回上一次的同一组） */
 export const groupKey = (g: Group): string => (g.agent ? g.agent.key : `o:${g.owner[0]?.key ?? ''}`);
 
@@ -54,7 +53,7 @@ export function useFeedWindow({ topicKey, desktop, groups, hall, anchor, roomTur
   setHl: (seq: number | null) => void;
 }) {
   // -- 末屏窗口化（T1081）：只画最后 win 组，往上翻到顶再挂上更早的一段（更早的没取过就按 K2/K3 分段取）----------------------
-  const saved: number | undefined = winOf.get(topicKey);
+  const saved: number | undefined = getFeedWin(topicKey);
   const [win, setWinState] = useState<number>(() => saved ?? (desktop ? FEED_WINDOW_FIRST : FEED_WINDOW_PHONE_FIRST));
   // 第一帧画得少，画完下一帧扩到电脑 40 组、手机 16 组（记过窗口的话题照记下的画）
   useEffect(() => {
@@ -65,7 +64,7 @@ export function useFeedWindow({ topicKey, desktop, groups, hall, anchor, roomTur
   }, []);
   const setWin = (f: number | ((w: number) => number)): void => setWinState((w: number) => {
     const n: number = typeof f === 'function' ? f(w) : f;
-    winOf.set(topicKey, n);
+    setFeedWin(topicKey, n);
     return n;
   });
   // 大厅第一次进来停在未读分界线上：分界线所在的那组要在窗口里
@@ -101,12 +100,13 @@ export function useFeedWindow({ topicKey, desktop, groups, hall, anchor, roomTur
       }, 1500);
     });
   };
-  // 你翻在上面看历史时新来了几组：窗口跟着变大，起点不动（不然最上面那组被卸掉，眼前的内容往上跳）
+  // 你翻在上面看历史时新来了几组：窗口跟着变大，起点不动（不然最上面那组被卸掉，眼前的内容往上跳；首屏异步数据到达 prev===0 不算新消息）
   const lenWas = useRef<number>(groups.length);
   useLayoutEffect(() => {
-    const d: number = groups.length - lenWas.current;
+    const prev: number = lenWas.current;
+    const d: number = groups.length - prev;
     lenWas.current = groups.length;
-    if (d > 0 && start > 0 && !fs.current.follow) setWin((w: number) => w + d);
+    if (prev > 0 && d > 0 && start > 0 && !fs.current.follow) setWin((w: number) => w + d);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [groups.length]);
   const firstShown: string = shown[0] ? groupKey(shown[0]) : '';
@@ -132,16 +132,20 @@ export function useFeedWindow({ topicKey, desktop, groups, hall, anchor, roomTur
   }, [hold, loaded, start, groups.length, paneActive]);
   const earlierRef = useRef<() => void>(earlier);
   earlierRef.current = earlier;
+  const paneActiveRef = useRef<boolean>(paneActive);
+  paneActiveRef.current = paneActive;
   useEffect(() => {
+    if (!paneActive) return undefined;
     const el: HTMLDivElement | null = olderRef.current;
     const root: HTMLDivElement | null = box.current;
     if (!el || !root || typeof IntersectionObserver === 'undefined') return undefined;
     const io = new IntersectionObserver((es: IntersectionObserverEntry[]) => {
+      if (!paneActiveRef.current || root.closest('.kp-off')) return;
       if (es.some((e: IntersectionObserverEntry) => e.isIntersecting) && Date.now() - userAt.current < 1500) earlierRef.current();
     }, { root, rootMargin: '200px 0px 0px 0px' });
     io.observe(el);
     return () => io.disconnect();
-  }, [canEarlier, firstShown]);
+  }, [canEarlier, firstShown, paneActive]);
 
   // 刻度导航（JumpRail）点的跳转：和链接里的 ?seq= 走同一条路（展开那一轮、滚过去、闪一下），不改地址；换了地址就以地址为准
   const [jump, setJump] = useState<{ seq: number; id: number; at: string } | null>(null);

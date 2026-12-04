@@ -334,3 +334,155 @@ export function chainSegments(b: Brief): ChainMap {
       .sort((x: string, y: string) => Number(met(b, x)) - Number(met(b, y)) || actOf(x) - actOf(y) || byId(x, y)),
   };
 }
+
+/** 连通子图与 ALAP 阶段列（全部依赖图用）：把直接前置贴到下游紧邻的左一列，消灭跨列长弧；
+ *  活跃子图（含未完成项）排最前，已全部做完的历史独立子图归入 done 默认折叠收起。 */
+export interface FlowComponent {
+  key: string;
+  active: boolean;
+  nodes: string[];
+  columns: string[][];
+  edges: GEdge[];
+}
+export interface FlowGraph {
+  active: FlowComponent[];
+  done: FlowComponent[];
+  doneItemCount: number;
+  looseActive: string[];
+  looseDone: string[];
+  removed: number;
+}
+export function flowComponents(b: Brief): FlowGraph {
+  const edges: GEdge[] = reducedEdges(b);
+  const linked = new Set<string>(edges.flatMap((e: GEdge) => [e.from, e.to]));
+  const actOf = (c: string): number => b.actions.find((v: ActionView) => v.action.items.includes(c))?.n ?? Number.MAX_SAFE_INTEGER;
+  const nodeSort = (x: string, y: string): number =>
+    Number(met(b, x)) - Number(met(b, y)) || STATE_RANK[itemState(b, x)] - STATE_RANK[itemState(b, y)] || actOf(x) - actOf(y) || byId(x, y);
+
+  // 无向邻接表分弱连通分量
+  const adj = new Map<string, string[]>();
+  for (const id of linked) adj.set(id, []);
+  for (const e of edges) {
+    adj.get(e.from)?.push(e.to);
+    adj.get(e.to)?.push(e.from);
+  }
+  const seen = new Set<string>();
+  const comps: FlowComponent[] = [];
+  for (const seed of [...linked].sort(byId)) {
+    if (seen.has(seed)) continue;
+    const compNodes: string[] = [];
+    const stack: string[] = [seed];
+    seen.add(seed);
+    while (stack.length) {
+      const cur = stack.pop() as string;
+      compNodes.push(cur);
+      for (const nxt of adj.get(cur) ?? []) {
+        if (!seen.has(nxt)) {
+          seen.add(nxt);
+          stack.push(nxt);
+        }
+      }
+    }
+    const compSet = new Set<string>(compNodes);
+    const compEdges: GEdge[] = edges.filter((e: GEdge) => compSet.has(e.from) && compSet.has(e.to));
+    const ins = new Map<string, string[]>();
+    const outs = new Map<string, string[]>();
+    for (const id of compNodes) {
+      ins.set(id, []);
+      outs.set(id, []);
+    }
+    for (const e of compEdges) {
+      outs.get(e.from)?.push(e.to);
+      ins.get(e.to)?.push(e.from);
+    }
+    // 1. ASAP（最长入链）
+    const asap = new Map<string, number>();
+    const visA = new Set<string>();
+    const calcAsap = (id: string): number => {
+      const known: number | undefined = asap.get(id);
+      if (known !== undefined) return known;
+      if (visA.has(id)) return 0;
+      visA.add(id);
+      const parents: string[] = ins.get(id) ?? [];
+      const d: number = parents.length ? Math.max(...parents.map((p: string) => calcAsap(p) + 1)) : 0;
+      visA.delete(id);
+      asap.set(id, d);
+      return d;
+    };
+    let maxCol = 0;
+    for (const id of compNodes) maxCol = Math.max(maxCol, calcAsap(id));
+
+    // 2. ALAP（靠右对齐到下游紧邻列，把汇聚前置集中到目标节点左一列）
+    const alap = new Map<string, number>();
+    const visB = new Set<string>();
+    const calcAlap = (id: string): number => {
+      const known: number | undefined = alap.get(id);
+      if (known !== undefined) return known;
+      if (visB.has(id)) return asap.get(id) ?? 0;
+      visB.add(id);
+      const children: string[] = outs.get(id) ?? [];
+      const d: number = children.length
+        ? Math.max(asap.get(id) ?? 0, Math.min(...children.map((ch: string) => calcAlap(ch) - 1)))
+        : maxCol;
+      visB.delete(id);
+      alap.set(id, d);
+      return d;
+    };
+    for (const id of compNodes) calcAlap(id);
+
+    const byCol = new Map<number, string[]>();
+    for (const id of compNodes) {
+      const c: number = alap.get(id) ?? 0;
+      byCol.set(c, [...(byCol.get(c) ?? []), id]);
+    }
+    // 逐列按活跃优先 + 上游重心顺序排开：把从左一列延续过来的主链拉成笔直水平脊线，减少折返交叉
+    const rowPos = new Map<string, number>();
+    const columns: string[][] = [...byCol.entries()]
+      .sort(([a], [z]) => a - z)
+      .map(([, ids]) => {
+        const bary = (id: string): number => {
+          const ps: string[] = (ins.get(id) ?? []).filter((p: string) => rowPos.has(p));
+          if (!ps.length) return Number.POSITIVE_INFINITY;
+          return ps.reduce((sum: number, p: string) => sum + (rowPos.get(p) ?? 0), 0) / ps.length;
+        };
+        const sorted: string[] = [...ids].sort((x: string, y: string) => {
+          const metDiff: number = Number(met(b, x)) - Number(met(b, y));
+          if (metDiff) return metDiff;
+          const bx: number = bary(x);
+          const by: number = bary(y);
+          if (bx !== by) return bx - by;
+          return nodeSort(x, y);
+        });
+        sorted.forEach((id: string, idx: number) => rowPos.set(id, idx));
+        return sorted;
+      });
+    const sortedNodes: string[] = [...compNodes].sort(nodeSort);
+    comps.push({
+      key: sortedNodes[0] ?? seed,
+      active: compNodes.some((id: string) => !met(b, id)),
+      nodes: sortedNodes,
+      columns,
+      edges: compEdges,
+    });
+  }
+
+  const urgency = (comp: FlowComponent): number => {
+    const open = comp.nodes.filter((id: string) => !met(b, id));
+    return open.length ? Math.min(...open.map((id: string) => STATE_RANK[itemState(b, id)])) : 99;
+  };
+  const firstAct = (comp: FlowComponent): number => Math.min(...comp.nodes.map(actOf));
+  const compSort = (a: FlowComponent, z: FlowComponent): number =>
+    urgency(a) - urgency(z) || firstAct(a) - firstAct(z) || z.nodes.length - a.nodes.length || byId(a.key, z.key);
+
+  const active: FlowComponent[] = comps.filter((c: FlowComponent) => c.active).sort(compSort);
+  const done: FlowComponent[] = comps.filter((c: FlowComponent) => !c.active).sort(compSort);
+  const looseAll: string[] = [...b.ctx.items.keys()].filter((c: string) => !linked.has(c)).sort(nodeSort);
+  return {
+    active,
+    done,
+    doneItemCount: done.reduce((sum: number, c: FlowComponent) => sum + c.nodes.length, 0),
+    looseActive: looseAll.filter((id: string) => !met(b, id)),
+    looseDone: looseAll.filter((id: string) => met(b, id)),
+    removed: allEdges(b).length - edges.length,
+  };
+}
