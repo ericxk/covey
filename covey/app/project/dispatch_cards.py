@@ -32,7 +32,7 @@ from covey.cards.dispatch_card import (DONE, FAILED, RUNNING, STEER_KIND, STOP_K
 from covey.core import butler_opened
 from covey.core import dispatch_records as records
 from covey.core.process_env import env_flag
-from covey.core import board_read, look, projects
+from covey.core import board_read, by_line, look, projects
 from covey.core.card_sequence import file_card, reserve
 from covey.core.checkpoint import checkpoint_steps
 from covey.core.jobs import find_job_record, topic_job_records
@@ -218,6 +218,15 @@ def figures(state_dir, record, job, status, now, took, titles) -> tuple[tuple, t
     return tuple(inputs), tuple(answer_card.output_lines(parts, lines))
 
 
+def stopped_by(state_dir, record, job, status) -> str:
+    """In a group, who stopped the card's job and when (core/by_line.py), from the click its record keeps; '' otherwise."""
+    source = str((job or {}).get("cancel_requested_by") or "")
+    if status not in (STOPPED, FAILED) or source not in ("card", "member", "web"):
+        return ""
+    return by_line.line(Path(state_dir), str(record.get("chat_id") or ""), str(job.get("cancel_requested_by_id") or ""),
+                        job.get("cancel_requested_at"), by_line.WEB if source == "web" else "")
+
+
 def facts(state_dir, record, now, titles, url="") -> Dispatch:
     """What the card of ``record`` says now."""
     topic = str(record.get("topic_id") or "")
@@ -237,7 +246,7 @@ def facts(state_dir, record, now, titles, url="") -> Dispatch:
                     took=took, body=body, inputs=inputs, outputs=outputs,
                     job_id=str(job_number(job)) if job is not None and job_number(job) else "", url=url,
                     ask_at=str(record.get("ask_at") or ""), ask_url=str(record.get("ask_url") or ""),
-                    threaded=bool(record.get("in_thread")))
+                    threaded=bool(record.get("in_thread")), by=stopped_by(state_dir, record, job, status))
 
 
 # Sending the card ---------------------------------------------------------------------------------------------------

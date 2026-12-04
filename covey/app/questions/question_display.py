@@ -24,9 +24,10 @@ from covey.app.card_lanes import clicked_message
 from covey.core.card_sequence import file_card, reserve
 from covey.core.locks import resource_lock
 from covey.cards.pages import fits
-from covey.cards.question_cards import (OTHERS, SET_ASIDE, answer_notice_card, mirror_fit, output_pages, question_card,
+from covey.cards.question_cards import (BY_LINE, OTHERS, SET_ASIDE, answer_notice_card, mirror_fit, output_pages, question_card,
                                         question_element, triage_element)
-from covey.core import butler, memory_words, placement, triage
+from covey.core import butler, by_line, memory_words, placement, triage
+from covey.core.turn_source import PARTY_OWNER
 from covey.core.jobs import find_job_record
 from covey.core.state import read_object, write_private_text
 from covey.core.store import update_question
@@ -40,7 +41,28 @@ def owner_view(ctx, record):
     """``record`` as its cards draw it (core/memory_words.py question_view): in the owner's private chat the memory short
     codes in its words are their entries' titles; the ids and the options' labels, which an answer is matched by, as they
     are. The record itself is never changed."""
-    return memory_words.question_view(record, ctx.state_dir)
+    view = memory_words.question_view(record, ctx.state_dir)
+    line = settled_by(ctx.state_dir, record)
+    return {**view, BY_LINE: line} if line else view
+
+
+def settled_by(state_dir, record) -> str:
+    """Who settled question ``record`` and when, "张三 · 14:05" (core/by_line.py), for a group's card to write in grey under
+    what came of it; '' in a private chat, for a question still open, and for one a lead or the butler answered (the card says
+    so itself). An answer from the web page says "在网页上" after the time; a topic the page stopped, the same."""
+    status, chat = record.get("status"), str(record.get("chat_id") or "")
+    if status == "cancelled":
+        return (by_line.line(state_dir, chat, "", record.get("cancelled_at"), by_line.WEB)
+                if record.get("cancel_reason") == "web_stop_group" else "")
+    by = record.get("answer_by") if isinstance(record.get("answer_by"), dict) else {}
+    if status == SET_ASIDE or record.get("response_kind") == SET_ASIDE:
+        return by_line.line(state_dir, chat, str(record.get("set_aside_by") or ""), record.get("set_aside_at"))
+    if status not in ("submitting", "uncertain", "answered"):
+        return ""
+    if by.get("party") not in (None, "", PARTY_OWNER) and not record.get("answer_by_id"):
+        return ""
+    return by_line.line(state_dir, chat, str(record.get("answer_by_id") or ""), record.get("answered_at"),
+                        by_line.WEB if by.get("channel") == "web" else "")
 
 
 def standalone_card(ctx, record):

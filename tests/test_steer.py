@@ -1276,7 +1276,8 @@ class QueuedSteerTest(MergeFormClicks, TopicFixture, unittest.TestCase):
 class ArrivalSteerTest(TopicFixture, unittest.TestCase):
     """COVEY_TOPIC_STEER (on by default): a message sent in a topic while its task runs goes into that task the way a
     click on its queued card's 补充 sends it (app/steer/steering.py steer_on_arrival): the message itself, one delivery
-    record, the card the receipt; what sends nothing leaves it queued as the next round, the card saying why."""
+    record, DONE on the message and 已补充 on the task's card (no card of its own, B7); what sends nothing leaves it queued as
+    the next round, a card of its own saying why and 没送到 on the task's."""
 
     def setUp(self):
         super().setUp()
@@ -1296,6 +1297,17 @@ class ArrivalSteerTest(TopicFixture, unittest.TestCase):
         self.app.cards.update_job_streaming_reply = mock.Mock(return_value=True)
         self.app.cards.update_card_activity = mock.Mock(return_value=True)
         self.app.cards.set_task_element = mock.Mock(return_value=True)
+        self.running.progress = SimpleNamespace(card_id="card-run", message_id="msg-run", sequence=1, disabled=False)
+
+    def line_on_task(self):
+        """The 最新补充 line the running task's card was given last."""
+        calls = [c for c in self.app.cards.set_task_element.call_args_list if c.args[2].get("element_id") == "latest_request"]
+        return calls[-1].args[2]["content"] if calls else ""
+
+    def said(self):
+        """What was sent to the topic since the first task was acknowledged."""
+        return [str(c.args[2]) for c in self.app.messenger.send_message.call_args_list
+                if "轮到就开始" not in str(c.args[2])]
 
     def card(self, ctx, job, content, **kwargs):
         self.drawn[job.message_id] = (content, kwargs.get("status", ""))
@@ -1330,12 +1342,11 @@ class ArrivalSteerTest(TopicFixture, unittest.TestCase):
         self.control.steer.assert_called_once_with("等一下，别改那个文件", "queued-steer-om_next")
         self.assertTrue(queued.cancelled_before_start)
         self.assertEqual(self.others(), [])
-        # Its card said where it was going, then became the receipt: into #N, no round of its own.
-        self.assertEqual(self.drawn["om_next"][1], f"正在补充到 #{self.running.job_id}")
-        self.assertNotIn("现在补给", self.drawn["om_next"][0])
-        receipt = self.receipt()
-        self.assertIn("已补充到这一轮**，不另开一轮", receipt)
-        self.assertIn(f"来源：#{self.running.job_id} 在做时发到话题里的消息，自动作为补充交给它", receipt)
+        # B7: no card of its own and no receipt card (DONE on the message says it went in), the task's card says 已补充.
+        self.assertNotIn("om_next", self.drawn)
+        self.app.cards.replace_record_card.assert_not_called()
+        self.assertEqual(self.said(), [])
+        self.assertIn("已补充 · 等一下，别改那个文件", self.line_on_task())
         record = find_job_record(self.ctx_topic.state_dir, "om_next")
         self.assertEqual((record["status"], record["merged_into_job_id"]), ("cancelled", self.running.job_id))
         delivery = self.delivery("om_next")
@@ -1396,12 +1407,14 @@ class ArrivalSteerTest(TopicFixture, unittest.TestCase):
         queued = self.say("om_late", "再加一项")
         self.assertFalse(queued.cancelled_before_start)
         self.assertEqual(self.others(), [queued])
-        notice = self.app.cards.update_job_streaming_reply.call_args.args[2]
+        # Not in: now it gets its card, which says why, and the task's card says 没送到 (B7).
+        notice, status = self.drawn["om_late"]
         self.assertIn(f"⚠️ 没有补充到 #{self.running.job_id}：这一轮在收尾，收不了补充了", notice)
         self.assertNotIn("请在本轮结束后", notice)
         self.assertIn(f"点“现在补给 #{self.running.job_id}”", notice)
-        self.app.cards.update_card_activity.assert_called_once_with(
-            mock.ANY, queued, f"排队 · 这句话会在 #{self.running.job_id} 结束后单独执行")
+        self.assertEqual(status, f"排队 · 这句话会在 #{self.running.job_id} 结束后单独执行")
+        self.assertEqual(queued.progress.card_id, "card-om_late")
+        self.assertIn("没送到 · 再加一项：没有补充到", self.line_on_task())
         self.assertEqual(self.delivery("om_late")["status"], "refused")
         self.ended()  # Nothing was sent: it is the next round already, never queued a second time.
         self.assertEqual(self.others(), [queued])
@@ -1414,7 +1427,8 @@ class ArrivalSteerTest(TopicFixture, unittest.TestCase):
         queued = self.say("om_wait", "先这样")
         self.control.steer.assert_not_called()
         self.assertEqual(self.others(), [queued])
-        self.assertIn(f"没有补充到 #{self.running.job_id}：它在等回答", self.app.cards.update_job_streaming_reply.call_args.args[2])
+        self.assertIn(f"没有补充到 #{self.running.job_id}：它在等回答", self.drawn["om_wait"][0])
+        self.assertIn("没送到", self.line_on_task())
         self.assertIsNone(self.delivery("om_wait"))
 
     def test_a_task_whose_answer_is_final_takes_nothing_and_the_message_runs_next(self):
@@ -1422,9 +1436,8 @@ class ArrivalSteerTest(TopicFixture, unittest.TestCase):
         queued = self.say("om_after", "再看一下")
         self.control.steer.assert_not_called()
         self.assertEqual(self.others(), [queued])
-        self.assertIn(f"没有补充到 #{self.running.job_id}：它已经结束", self.app.cards.update_job_streaming_reply.call_args.args[2])
-        self.app.cards.update_card_activity.assert_called_once_with(
-            mock.ANY, queued, f"排队 · 这句话会在 #{self.running.job_id} 结束后单独执行")
+        self.assertIn(f"没有补充到 #{self.running.job_id}：它已经结束", self.drawn["om_after"][0])
+        self.assertEqual(self.drawn["om_after"][1], f"排队 · 这句话会在 #{self.running.job_id} 结束后单独执行")
 
     def test_with_the_switch_off_it_is_queued_as_before(self):
         with mock.patch.dict(os.environ, {"COVEY_TOPIC_STEER": "0"}):
@@ -1448,14 +1461,15 @@ class ArrivalSteerTest(TopicFixture, unittest.TestCase):
         self.app.messenger.react = mock.Mock(return_value="rid")
         self.say("om_next", "等一下，别改那个文件")
         self.app.messenger.react.assert_called_once_with(self.ctx.profile, "om_next", "DONE")
-        self.assertIn("已补充到", self.receipt())  # The receipt card stays.
+        self.assertNotIn("om_next", self.drawn)  # DONE is the whole receipt.
+        self.app.cards.replace_record_card.assert_not_called()
 
     def test_a_reaction_that_fails_leaves_the_supplement_in_and_its_receipt(self):
         self.app.messenger.react = mock.Mock(side_effect=RuntimeError("feishu down"))
         queued = self.say("om_next", "x")
         self.assertTrue(queued.cancelled_before_start)
         self.assertEqual(self.delivery("om_next")["status"], "sent")
-        self.assertIn("已补充到", self.receipt())
+        self.assertIn("已补充", self.line_on_task())  # The task's card still says it.
 
     def test_no_reaction_when_it_was_refused(self):
         self.app.messenger.react = mock.Mock(return_value="rid")
@@ -1476,7 +1490,22 @@ class ArrivalSteerTest(TopicFixture, unittest.TestCase):
         self.running.backend_control = None  # Started, its backend not up yet: held.
         self.say("om_held", "c")
         self.assertEqual(self.delivery("om_held")["status"], "held")
-        self.app.messenger.react.assert_not_called()
+        # Waiting for its task: OneSecond, not DONE (``settle_steer`` puts DONE on once it is in).
+        self.app.messenger.react.assert_called_once_with("unit", "om_held", "OneSecond")
+
+    def test_a_held_one_gets_done_on_its_message_once_it_is_in(self):
+        # B7: no card of its own, so OneSecond (held) turns into DONE (sent) on the message itself.
+        self.app.messenger.react = mock.Mock(return_value="rid")
+        self.app.messenger.reaction_ids = mock.Mock(return_value=["r1"])
+        self.app.messenger.unreact = mock.Mock(return_value=True)
+        self.running.backend_control = None
+        self.say("om_held", "c")
+        self.assertNotIn("om_held", self.drawn)
+        with self.synchronous():
+            self.app.steering.settle_steer(self.ctx_topic, self.running, "queued-steer-om_held", status="sent", error="")
+        self.assertEqual([c.args[1:] for c in self.app.messenger.react.call_args_list],
+                         [("om_held", "OneSecond"), ("om_held", "DONE")])
+        self.app.messenger.unreact.assert_called_once_with(self.ctx.profile, "om_held", "r1")
 
     def test_an_unconfirmed_one_never_runs_again_and_keeps_its_check(self):
         self.control.steer.side_effect = RuntimeError("connection lost")
@@ -1484,7 +1513,9 @@ class ArrivalSteerTest(TopicFixture, unittest.TestCase):
         self.assertTrue(queued.cancelled_before_start)
         delivery = self.delivery("om_next")
         self.assertEqual(delivery["status"], "uncertain")
-        self.assertIn(CHECK_KIND, self.receipt())
+        self.assertNotIn("om_next", self.drawn)
+        self.assertEqual(self.said(), ["这条补充送达没有确认，不会自动重发。需要的话再说一次。"])
+        self.assertIn("未确认", self.line_on_task())
         self.ended()
         self.assertEqual(self.others(), [])  # Rule 6: it may have arrived, so it is never queued by itself.
 
@@ -1497,9 +1528,7 @@ class ArrivalSteerTest(TopicFixture, unittest.TestCase):
                          ("等一下，别改那个文件", "等一下，别改那个文件", "ou_user", self.running.topic_id))
         delivery = self.delivery("om_next")
         self.assertEqual((delivery["requeue_state"], delivery["requeued_job_id"]), ("queued", again.job_id))
-        receipt = self.receipt()
-        self.assertIn("上一轮结束前没有读到这条补充**，已排成新一轮", receipt)
-        self.assertNotIn(REQUEUE_KIND, receipt)
+        self.assertEqual(self.said(), [])  # Its own turn's card is the sign (B7: no receipt card to repaint).
         # Once: the end again, the Bridge after a runner, a restart, a click queue nothing more.
         self.ended()
         detached.queue_lost(self.app, self.running, self.ctx)
@@ -1513,8 +1542,8 @@ class ArrivalSteerTest(TopicFixture, unittest.TestCase):
         self.say("om_next", "等一下")
         self.running.cancel_event.set()  # The owner stopped the turn and what came with it.
         self.ended()
-        self.assertEqual(self.others(), [])
-        self.assertIn(REQUEUE_KIND, self.receipt())  # 重新排队 is offered, nothing queued by itself.
+        self.assertEqual(self.others(), [])  # Nothing queued by itself.
+        self.assertEqual(self.said(), ["这条补充没有送到：任务已结束，模型没有读到。需要的话再说一次。"])
         self.assertNotIn("requeue_next", self.delivery("om_next"))
 
     def test_one_held_until_the_task_could_take_it_becomes_the_next_round_when_it_ends_first(self):
@@ -1528,7 +1557,6 @@ class ArrivalSteerTest(TopicFixture, unittest.TestCase):
         again, = self.others()
         self.assertEqual(again.user_text, "先别动配置")
         self.assertEqual(self.delivery("om_next")["requeued_job_id"], again.job_id)
-        self.assertIn("上一轮没有收到这条补充**，已排成新一轮", self.receipt())
 
     def test_a_task_runner_marks_it_and_its_bridge_queues_it(self):
         self.say("om_next", "等一下")
@@ -1538,8 +1566,7 @@ class ArrivalSteerTest(TopicFixture, unittest.TestCase):
         self.assertTrue(self.delivery("om_next")["requeue_next"])
         # Its own mark: a release before it reads every requeue_auto as the butler's.
         self.assertNotIn("requeue_auto", self.delivery("om_next"))
-        self.assertIn("正在排成新一轮", self.receipt())
-        self.assertNotIn(REQUEUE_KIND, self.receipt())
+        self.assertEqual(self.said(), [])  # On its way to a round of its own: nothing to say.
         with mock.patch.dict(os.environ, {"COVEY_TOPIC_STEER": "0"}):
             detached.queue_lost(self.app, self.running, self.ctx)  # Off: the Bridge reads none of them.
         self.assertEqual(self.others(), [])

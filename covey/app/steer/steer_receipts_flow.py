@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import time
 
-from covey.cards.steer_receipts import INTERRUPT_KIND, REQUEUE_KIND, receipt_card, stage_line
+from covey.cards.steer_receipts import INTERRUPT_KIND, REQUEUE_KIND, receipt_card, requeuing, stage_line
 from covey.core.deliveries import REQUEUE, offers, on_arrival, read_delivery, reconcile, update_delivery
 from covey.core.jobs import find_job_record
 from covey.core.statuses import RUNNING
@@ -38,6 +38,8 @@ class SteerReceiptFlow:
             card_record = find_job_record(ctx.state_dir, str(receipt.get("key") or ""))
             if not card_record:
                 return False
+            if on_arrival(record) and not card_record.get("card_id"):
+                return self._cardless_receipt(ctx, record)  # It went in with no card of its own (B7).
             source = (f"来源：#{record.get('job_id')} 在做时发到话题里的消息，自动作为补充交给它，不另开一轮。"
                       if on_arrival(record) else f"来源：#{card_record['job_id']} 排队的消息，已转为补充，不再单独执行。")
             return self.cards.replace_record_card(ctx, card_record, receipt_card(record, source=source))
@@ -45,6 +47,23 @@ class SteerReceiptFlow:
             return self.cards.repaint_browse_card(ctx, record.get("chat_id", ""), f"steer-receipt-{time.time_ns()}",
                                             receipt["source"], receipt_card(record))
         return False
+
+    def _cardless_receipt(self, ctx, record):
+        """The receipt of a topic's message that went into its task as it arrived and has no card (app/submission.py
+        publish_submission: DONE on the message says it went in): said in one line under the thread only when it did
+        not stay in, never when it was read, is on its way to a round of its own (its card says so) or was queued as one.
+        Whether the record needs no card any more."""
+        status = record.get("status")
+        lost = status in {"refused", "uncertain"} or (status == "sent" and record.get("target_ended")
+                                                      and not record.get("merged"))
+        if not lost or record.get("requeued_job_id") or requeuing(record):
+            return True
+        said = ("这条补充送达没有确认，不会自动重发" if status == "uncertain"
+                else f"这条补充没有送到：{stage_line(record)}")
+        self.messenger.reply(ctx, record.get("chat_id", ""), f"{said}。需要的话再说一次。",
+                             self.voice.key("steer-cardless", f"{record.get('token') or ''}-{status}"),
+                             voice=self.voice)
+        return True
 
     def withdraw_steer(self, ctx, chat, raw, mid):
         token = str(raw.get("token") or "")

@@ -19,8 +19,8 @@ from covey.app.clicks import fold_close
 from covey.app.turns import answer_cards
 from covey.app.butler.relay_targets import ask_for, turn_card
 from covey.cards.answer_card import ARTIFACTS_ID, tail as answer_tail, tail_card
-from covey.cards.elements import replace_element
-from covey.cards.pages import Paged, fits
+from covey.cards.elements import grey, replace_element
+from covey.cards.pages import MAX_PAGES, Paged, fits
 from covey.cards.relay_card import (DONE as DONE_OUTCOME, HINT_ID, STOPPED as STOPPED_OUTCOME, WAITING as WAITING_OUTCOME,
                                     merged_card, relay_card, relay_pages, reply_hint, summary)
 from covey.cards.review import FOLD_ID, answer_lead
@@ -231,7 +231,29 @@ def _made(state_dir, job, target, outcome, profile, log, facts):
         built = relay_pages(target["label"], url=url, avatar=picture,
                             link=lambda words: linked(state_dir, chat, None, words, profile, cards=links)[1],
                             finish=lambda page: linked(state_dir, chat, page, "", profile, cards=links)[0], **facts)
+        if len(built.pages) > MAX_PAGES:
+            # Past MAX_PAGES cards (docs/ui.md U10, B12): one card with the reply's conclusion and where the whole of it is, the
+            # file its topic's answer went as (a reply this long is over app/turns saved_results FILE_BYTES).
+            facts = {**facts, "text": capped(facts["text"])}
+            built, text = linked(state_dir, chat, *relay_card(target["label"], outcome, url=url, avatar=picture, **facts),
+                                 profile, cards=links)
+            if not fits(built):
+                built = relay_pages(target["label"], url=url, avatar=picture,
+                                    link=lambda words: linked(state_dir, chat, None, words, profile, cards=links)[1],
+                                    finish=lambda page: linked(state_dir, chat, page, "", profile, cards=links)[0], **facts)
     return built, text, links, facts
+
+
+FULL_IN_FILE = "全文见话题里的文件"
+
+
+def capped(text) -> str:
+    """The conclusion of a reply too long for MAX_PAGES cards: its opening part and the parts that ask the owner something
+    (app/turns/reply_docs.py brief), else its first characters, and a grey line saying where the whole is."""
+    from covey.app.turns import reply_docs  # A layer above app/butler: imported when used.
+
+    shown = reply_docs.brief(text) or str(text)[:reply_docs.OPENING]
+    return shown.rstrip() + "\n\n" + grey(FULL_IN_FILE)
 
 
 def owner_facts(state_dir, chat, facts) -> dict:

@@ -169,12 +169,6 @@ def queued_status(job) -> str:
     return f"{BOARD['queued']} · {line}" if line else ""
 
 
-def steering_line(job) -> str:
-    """The status line of a queued card whose message is being sent into the task before it (``steers_on_arrival``):
-    its receipt or, should nothing go, ``queued_line`` follows within seconds."""
-    return f"正在补充到 #{job.steer_target_job_id}"
-
-
 def queue_hint(job):
     """What a queued card says its message waits for and what its buttons do. The butler's slim card keeps its words
     (its 补充 stays 补充, cards/streaming.py steer_label)."""
@@ -442,7 +436,7 @@ class Submission:
                   else f"排队 · 同时在做的已满（最多 {capacity_words(job)} 件）" if capacity_full
                   else HOLD_STATUS if held else "已入队")
         # The status line, the card's first: where the message goes (the butler's slim card takes its own from the body).
-        line = (steering_line(job) if steering else queued_status(job)) if ahead and not traits_of(job).slim_card else ""
+        line = queued_status(job) if ahead and not traits_of(job).slim_card else ""
         # A held one may wait longer than a prestarted runner waits for its handoff.
         if not ahead and not capacity_full and not held:
             # It runs next: its task runner starts while its card and record are written (S35).
@@ -468,12 +462,16 @@ class Submission:
                 except Exception as exc:  # noqa: BLE001 - the answer card falls back to the job's own fields
                     self.runtime.log(f"held card facts unavailable job=#{job.job_id}: {type(exc).__name__}")
             # Being sent into the task before it, the card says no more than where it waits: its receipt follows.
-            job.progress = None if job.card_deferred else self.cards.create_streaming_reply(
+            # A message that goes into the task before it gets no card (B7): DONE on it says it went in, the task's card
+            # says "已补充"; one that did not go in gets its card then (Steering._card_for_unsent), or when it starts.
+            job.progress = None if job.card_deferred or steering else self.cards.create_streaming_reply(
                 ctx, job, render_stream_status(job, status, [queue_hint(job)] if ahead and not steering
                                                else [full_line] if full_line else []),
                 **({"status": line} if line else {}))
+            if steering:
+                job.card_missing = True
             card_notice = ""
-            if not job.progress and self.cards.streaming and not job.card_deferred:
+            if not job.progress and self.cards.streaming and not job.card_deferred and not steering:
                 # Read the failure now: later calls on this thread replace it.
                 card_notice = card_failure_notice(job)
             answered = self.controls.acknowledge_waiting_answer(ctx, job)

@@ -167,8 +167,8 @@ class CloseTest(unittest.TestCase):
             progress.summary = 'T1 有结果 · 用时 3 分'
             self.assertTrue(stream.close(None, progress))
         self.assertEqual([json.loads(call.data['settings'])['config'] for call in lark.calls],
-                         [{'streaming_mode': False, 'summary': {'content': 'T1 在做 · 改代码'}},
-                          {'streaming_mode': False, 'summary': {'content': 'T1 有结果 · 用时 3 分'}}])
+                         [{'streaming_mode': False, 'summary': {'content': 'T1 在做 · 改代码'}},  # A card sent before B8.
+                          {'summary': {'content': 'T1 有结果 · 用时 3 分'}}])
         progress.failed_off = False  # Closed for good (app/turns/turn_delivery.py close_streaming_reply_async).
         progress.summary = 'T1 已停止'
         with FakeCardKit() as lark:
@@ -204,13 +204,35 @@ class CloseTest(unittest.TestCase):
         self.assertEqual([(call.path.split('/')[-2], json.loads(call.data['settings'])['config']) for call in lark.calls],
                          [('card-new', closed), ('card-old', closed)])
 
-    def test_a_replacement_after_the_run_s_streaming_ended_is_sent_without(self):
+    def test_a_card_sent_out_of_streaming_mode_closes_with_its_preview_alone(self):
+        # B8: a new card is born with ``closed_summary`` (its sent preview): a close writes only a preview that changed,
+        # and never turns streaming off; a replaced card gets the run's preview the same way.
         stream = stream_card()
-        job = BridgeReplyJob(job_id=1, user_text='x', chat_id='c', message_id='m', timeout=0,
-                             progress=StreamingReply('card-old', 'm'))
-        job.stream_ended = True  # Its run passed 180 s (app/clicks/cards.py Cards.end_streaming).
-        sent = []
-        with mock.patch.object(StreamingCard, 'create',
-                               side_effect=lambda *a, **k: sent.append(k) or StreamingReply('card-new', 'm2')):
-            self.assertTrue(stream.replace_card(None, job, 'D', 'failed', 'test'))
-        self.assertEqual(sent, [{'streaming': False}])
+        born = StreamingReply('card-n', 'm', summary='T1 在做 · x', closed_summary='T1 在做 · x')
+        old = StreamingReply('card-o', 'm', summary='T1 在做 · x', closed_summary='T1 在做 · x')
+        born.replaced = [old]
+        with FakeCardKit() as lark:
+            self.assertTrue(stream.close(None, born))  # Same preview as sent: nothing to write.
+            stream.close_replaced(None, born)
+        self.assertEqual(lark.calls, [])
+        born.summary = old.summary = 'T1 有结果 · 用时 1 分'
+        born.replaced = [old]
+        with FakeCardKit() as lark:
+            self.assertTrue(stream.close(None, born))
+            stream.close_replaced(None, born)
+        self.assertEqual([json.loads(call.data['settings'])['config'] for call in lark.calls],
+                         [{'summary': {'content': 'T1 有结果 · 用时 1 分'}}] * 2)
+        with FakeCardKit() as lark:  # No preview at all and nothing to turn off: no empty write.
+            self.assertTrue(stream.close(None, StreamingReply('card-e', 'm', closed_summary='x')))
+        self.assertEqual(lark.calls, [])
+
+    def test_a_created_card_is_recorded_as_out_of_streaming_mode(self):
+        messenger = mock.Mock(create_card=mock.Mock(return_value={'data': {'card_id': 'card-n'}}))
+        stream = StreamingCard('test', 'test', 'answer', StreamingReply, lambda *a: None, lambda x: x,
+                               mock.Mock(return_value=True), lambda s, n: s, messenger,
+                               lambda *a, **k: ('om_n', False), card_limit=10000, update_interval=0)
+        job = BridgeReplyJob(job_id=1, user_text='x', chat_id='c', message_id='m', timeout=0)
+        progress = stream.create(None, job, '正文')
+        self.assertEqual(progress.closed_summary, progress.summary)
+        self.assertTrue(progress.summary)
+        self.assertIs(messenger.create_card.call_args.args[1]['config']['streaming_mode'], False)

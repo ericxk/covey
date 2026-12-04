@@ -568,7 +568,7 @@ class TaskControls(Redelivery):
             job.stop_others = others
         if not job.execution_started:
             # A queued card leaves streaming before anything writes it (its cancelled state's repaint does, below).
-            self.cards.stop_streaming(ctx, job)
+            self.cards.leave_streaming(ctx, job)
         with job.execution_lock:
             queued_cancel = not job.execution_started
             if queued_cancel:
@@ -620,15 +620,15 @@ class TaskControls(Redelivery):
 
     def close_unstarted_job(self, ctx: BridgeContext, job: ReplyJob, status: str, line: str, key: str) -> None:
         """Finish the card of a queued job that will never run and drop its registration: its streaming off first, as
-        a stop's first write (Cards.stop_streaming), then its top, body and controls. The body says how many other
+        a stop's first write (Cards.leave_streaming), then its top, body and controls. The body says how many other
         tracks of the butler's go on (``stop_others``), as a stopped turn's text does; once the top or the body took it,
         the card says it all (``stop_shown``) and the stop needs no words beside it."""
         if job.progress:
             others = getattr(job, "stop_others", 0)
             if isinstance(others, int) and others > 0:
                 line += f"还有 {others} 件事在做。"  # As app/turns/worker.py _others_note says it.
-            self.cards.stop_streaming(ctx, job)
-            shown = self.cards.show_outcome(ctx, job, "⏹ " + status)  # The top first, with the buttons' removal.
+            self.cards.leave_streaming(ctx, job)
+            shown = self.cards.show_outcome(ctx, job, "⏹ " + status, stopped=True)  # The top first, with the buttons' removal.
             shown = self.cards.update_job_streaming_reply(ctx, job, self.cards.render_stream_status(job, status, [line]),
                 force=True, idempotency_prefix=key, allow_replacement=False) or shown
             job.progress.stop_shown = shown

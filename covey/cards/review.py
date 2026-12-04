@@ -321,17 +321,17 @@ def render_stream_final(job: Any, final_text: str, *, status: str = "done", answ
 outcome_line = turn_words.outcome_line  # The task card's status line once its run ended.
 
 
-# A card message's request is at most 30 KB, with its content escaped once more: room for that.
+# A card message is bounded by its once-serialized JSON (core/card_limits.py CARD_BYTES = 30 KB; live IM probe confirmed
+# Feishu does not count the double-escaped request string against 30 KB). SENT_BYTES stays for older imports only.
 ANSWER_CARD_BYTES = 25_000
-SENT_BYTES = 29_000  # A card's JSON escaped once more, as a message request carries it, under Feishu's 30 KB.
+SENT_BYTES = 29_000
 PAGE_NODES = CARD_NODES - 10  # Tagged nodes a card may have, a few kept free (CardKit refuses one over 200: 300305).
 
 
 def one_card(built) -> bool:
-    """Whether one card message can carry ``built``: ANSWER_CARD_BYTES of JSON, SENT_BYTES as the request carries it and
-    PAGE_NODES tagged nodes (cards/pages.py fits, which adds CardKit's rendered size for a card it creates)."""
-    return (isinstance(built, dict) and json_size(built) <= ANSWER_CARD_BYTES
-            and card_limits.sent_size(built) <= SENT_BYTES and element_count(built) <= PAGE_NODES)
+    """Whether one card message can carry ``built``: ANSWER_CARD_BYTES of once-serialized JSON and PAGE_NODES tagged nodes
+    (cards/pages.py fits, which adds CardKit's rendered size for a card it creates)."""
+    return isinstance(built, dict) and json_size(built) <= ANSWER_CARD_BYTES and element_count(built) <= PAGE_NODES
 
 
 def answer_summary(label: str, status: str, lead: str) -> str:

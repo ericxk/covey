@@ -107,7 +107,7 @@ from covey.app.panels import quota_watch, schedules, self_upgrade
 from covey.app.web import web_files, web_memory, web_quota
 from covey.app.web.web_settings import WebSettings
 from covey.app.web.web_turns import STOP_AUTO_RETRY
-from covey.core import board_read, inbound_ledger, collab, collab_records, failure, home_files, memstore, project_memory, projects, revisits, triage, turn_source, web_sync
+from covey.core import board_read, by_line, inbound_ledger, collab, collab_records, failure, home_files, memstore, project_memory, projects, revisits, triage, turn_source, web_sync
 from covey.core import spaces, topic_pins
 from covey.core.attachments import message_words
 from covey.core.butler import is_butler_root
@@ -122,7 +122,15 @@ from covey.feishu.events import REPLY_CONTEXT
 DONE, FAILED = "done", "failed"
 SAY_CHARS = 20000
 WEB_STOP_NOTE = "你在网页上停了这个话题"
-GROUP_STOP_NOTE = "主人在网页上停了这个话题"  # The same in a group's topic (data contract v61): the group reads the cards, not the owner.
+GROUP_STOP_NOTE = "在网页上停了这个话题"  # The same in a group's topic (data contract v61): the group reads the cards, not the owner; who and when follow it (``stop_note``).
+
+
+def stop_note(state_dir, chat, private) -> str:
+    """What the page's stop says on a card: 你在网页上停了这个话题 in the owner's private chat, in a group's topic who stopped it
+    and when after it ("在网页上停了这个话题：李四 · 14:05", core/by_line.py: the owner's name as the Bridge has it)."""
+    if private:
+        return WEB_STOP_NOTE
+    return f"{GROUP_STOP_NOTE}：{by_line.text(by_line.person(state_dir, chat), time.time())}"
 PREFIX = web_sync.PREFIX  # The message id of the owner's words from the page: ``web-<op_id>``.
 TOPIC_ID = re.compile(r"[0-9a-f]{16,128}")
 TOKEN = re.compile(r"[0-9A-Za-z_-]{6,128}")
@@ -763,10 +771,10 @@ class Ops:
             from covey.app import binding
             private = chat == self.runtime.access.owner_chat()  # A group's cards say who stopped it (data contract v61).
             binding.retire_open_questions(self.env.topics, app, ctx, chat, reason="web_stop" if private else "web_stop_group",
-                                          job_status="cancelled", by="web", message=WEB_STOP_NOTE if private else GROUP_STOP_NOTE)
+                                          job_status="cancelled", by="web", message=stop_note(state, chat, private))
             said.append("等你的题已收起")
         if starts and close_open_launches(ctx, chat, getattr(self.env, "messenger", None),
-                                          WEB_STOP_NOTE if chat == self.runtime.access.owner_chat() else GROUP_STOP_NOTE):
+                                          stop_note(state, chat, chat == self.runtime.access.owner_chat())):
             said.append("没开工的启动卡已收掉")
         # What would wake it later goes with the stop, as the butler's topic_stop and the lead's project_topic_stop take it
         # (app/project/project_tools.py put_off, T990): with it left, the owner's stop on the page was undone by a retry.

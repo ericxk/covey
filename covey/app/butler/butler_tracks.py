@@ -33,6 +33,7 @@ from pathlib import Path
 
 from covey.app import assist, butler_reactions, runner_ipc
 from covey.app.butler import track_judge
+from covey.cards.ui import alongside_words
 from covey.core import butler_tracks as core
 from covey.core import butler as contract
 from covey.core import inbound_ledger, turn_source
@@ -261,6 +262,18 @@ class Tracks:
         move_topic_message(ctx.state_dir, topic, chat, message)
         return app.submission.event_context(app.harness.context, {"chat_id": chat, "message_id": message})
 
+    def say_behind(self, ctx, app, chat, message, number, request) -> None:
+        """The line under the queued owner ``message`` that says which task it waits behind. A failure is a log line."""
+        words = alongside_words([[number, request[:ALONGSIDE_WORDS]]])
+        if not words:
+            return
+        voice = app.harness.voice
+        try:
+            app.messenger.reply(dataclasses.replace(ctx, reply_to_message_id=message), chat, f"排在 {words} 后面",
+                                voice.key("track-queued", message), voice=voice)
+        except Exception as exc:  # noqa: BLE001 - the reaction says it waits
+            self.runtime.log(f"track queue line not sent message={message[-10:]}: {type(exc).__name__}")
+
     # -- the actions ---------------------------------------------------------------------------------------------------
 
     def handle(self, ctx, app, event, chat, message, *, bare, text) -> bool:
@@ -338,7 +351,7 @@ class Tracks:
         step_ctx = self.enter(ctx, app, chat, message, slot, free=free, keep=keep)
         self.remember_bare(chat, slot, bare, now)
         if not free:
-            self.noted("queued", chat, message, ctx=ctx, app=app)
+            self.noted("queued", chat, message, ctx=ctx, app=app, behind=behind_of(entries, slot))
         if decision.text:  # Rule 3: it was merged into a task before; the owner wants it answered on its own.
             self.noted("alone", chat, quoted_id(event), ctx=ctx, app=app)
             event = {**event, "message_type": "text", "content": json.dumps({"text": decision.text}, ensure_ascii=False)}
@@ -366,11 +379,12 @@ class Tracks:
     def fresh(self, ctx, app, chat, message, bare, now):
         """The context of ``message`` as a track of its own, for a supplement that was refused: ``Butler.supplement``
         gives it back to the submission. Slots read again: the task that refused may have ended."""
-        slot, free = self.pick_slot(ctx, chat, self.entries(ctx, chat, now), app.harness, now)
+        entries = self.entries(ctx, chat, now)
+        slot, free = self.pick_slot(ctx, chat, entries, app.harness, now)
         step_ctx = self.enter(ctx, app, chat, message, slot, free=free)
         self.remember_bare(chat, slot, bare, now)
         if not free:
-            self.noted("queued", chat, message, ctx=ctx, app=app)
+            self.noted("queued", chat, message, ctx=ctx, app=app, behind=behind_of(entries, slot))
         return step_ctx
 
     def remember_bare(self, chat, slot, bare, now) -> None:
@@ -379,20 +393,33 @@ class Tracks:
         elif chat in self.bare and now - self.bare[chat][1] > BARE_SECONDS:
             self.bare.pop(chat, None)
 
-    def noted(self, kind, chat, message, *, ctx=None, app=None) -> None:
+    def noted(self, kind, chat, message, *, ctx=None, app=None, behind=None) -> None:
         """The reactions on the owner's ``message`` (app/butler_reactions.py), none of them held up by a failure and none
         under a lock: ``kind`` "queued" (it waits behind a track's tasks: 排队中), "merged" (it joined a task: 并进, which
         stays) or "alone" (``message`` is a merged one the owner quoted to have it answered on its own: 并进 off). Without
-        ``ctx`` and ``app`` (where the state and the messenger are), or with the switch off, nothing."""
+        ``ctx`` and ``app`` (where the state and the messenger are), or with the switch off, nothing. ``behind``: the task a
+        queued message waits behind, (its number, its request): the message also gets one line under it, "排在 #8772「…」后面"
+        (docs/ui.md U28), the only words of it; its turn starting adds none (the reaction goes from OneSecond to OnIt)."""
         if ctx is None or app is None or not message or not self.enabled():
             return
         messenger, log = app.messenger, self.runtime.log
         if kind == "queued":
             butler_reactions.queue(messenger, ctx.state_dir, ctx.profile, chat, message, log)
+            if behind:
+                self.say_behind(ctx, app, chat, message, *behind)
         elif kind == "merged":
             butler_reactions.merge(messenger, ctx.state_dir, ctx.profile, chat, message, log)
         elif kind == "alone":
             butler_reactions.split(messenger, ctx.profile, message, log)
+
+
+def behind_of(entries, slot):
+    """(number, request) of the newest task under way on track ``slot`` (not one waiting for an answer), which a message that
+    queues on it waits behind; None when there is none."""
+    rows = [entry.live for entry in entries if entry.live.track == slot and entry.live.phase != route.PAUSED
+            and entry.live.number > 0]
+    last = max(rows, key=lambda live: live.number, default=None)
+    return (last.number, last.request) if last else None
 
 
 def unasked(decision) -> route.Decision:

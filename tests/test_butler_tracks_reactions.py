@@ -158,6 +158,23 @@ class QueuedTest(ReactionsCase):
         butler_reactions.begin(self.fake, self.state, "p", self.job_of("om_3"), self.app.runtime.log)
         self.assertEqual(self.marks("om_3"), [("list", "om_3", "OneSecond"), ("unreact", "om_3", "r-q"), ("react", "om_3", "OnIt")])
 
+    def test_a_queued_message_gets_one_line_naming_the_task_it_waits_behind_and_none_when_its_turn_starts(self):
+        # F-B4 (docs/ui.md U28): the line under the owner's message is the only words; the reaction does the rest.
+        with mock.patch.dict(os.environ, {butler_tracks.MAX_ENV: "2"}):
+            self.send("om_1", LONG)
+            self.run_job("om_1")
+            self.send("om_2", SECOND)
+            self.run_job("om_2")
+            self.app.messenger.send_message.reset_mock()
+            self.send("om_3", THIRD)
+        said = [str(c.args[2]) for c in self.app.messenger.send_message.call_args_list if "排在" in str(c.args[2])]
+        first = self.job_of("om_1")
+        self.assertEqual(said, [f"排在 #{first.job_id}「{LONG[:24]}…」 后面"])
+        self.app.messenger.send_message.reset_mock()
+        self.fake.listed[("om_3", "OneSecond")] = ["r-q"]
+        butler_reactions.begin(self.fake, self.state, "p", self.job_of("om_3"), self.app.runtime.log)
+        self.app.messenger.send_message.assert_not_called()  # Its turn starts: reactions only.
+
     def test_a_message_that_starts_at_once_is_onit_alone(self):
         self.send("om_1", LONG)
         self.assertEqual(self.marks("om_1"), [("react", "om_1", "OnIt")])

@@ -36,7 +36,7 @@ from covey.cards.review import (compact_text, outcome_line, render_stream_final,
                                          running_summary, task_card_summary)
 from covey.cards.elements import grey
 from covey.cards.task_status import ACTIVITY_ELEMENT_ID, LOOK_ID, STATUS_MORE_ID, look_element
-from covey.core import butler, placement, turn_source
+from covey.core import butler, by_line, placement, turn_source, web_sync
 from covey.cards.streaming import (ACTION_ROW_ELEMENT_ID, SIDE_CHAT_ELEMENT_ID, STEER_ELEMENT_ID, answer_element,
                                    card_title_for_question, steer_button)
 from covey.cards.card_cost import exceeds_stream_card_limit
@@ -45,7 +45,7 @@ from covey.cards.trace_updates import incremental_actions, panel_json
 from covey.core import gates
 from covey.core.harness import BridgeContext, backend_capabilities
 from covey.core.jobs import BridgeReplyJob as ReplyJob
-from covey.core.jobs import RUN_STAGES, find_job_record, job_key, quick_held, upsert_job_record
+from covey.core.jobs import MEMBER, RUN_STAGES, find_job_record, job_key, quick_held, upsert_job_record
 from covey.core.locks import card_lock
 from covey.core.metrics import run_seconds, run_start, took_text
 from covey.core.topics import remember_topic_message, topic_file, topic_label
@@ -132,14 +132,22 @@ class Cards:
             compact_text=compact_text,
             messenger=messenger,
             send_card=functools.partial(messenger.send_card, voice=self.voice),
-            group=self.web_group,
+            said=self.said_line,
         )
         self.details = TaskDetails(self)
         self.records = RecordCards(self)
 
+    def said_line(self, job: ReplyJob) -> str:
+        """The grey line under the row of a group's task card for a turn the owner typed on the web page, where the group's
+        readers cannot see his words: who and when ("李四 · 14:05 · 在网页上", core/by_line.py); '' for any other turn."""
+        if not (web_sync.is_web_message(str(getattr(job, "message_id", "") or "")) and self.web_group(job.chat_id)):
+            return ""
+        return by_line.text(by_line.person(self.runtime.state_dir, job.chat_id), (getattr(job, "timings", None) or {}).get("received"),
+                            by_line.WEB)
+
     def web_group(self, chat_id: str) -> bool:
         """Whether ``chat_id`` is a group whose topics the web page shows (app/access.py web_groups, kept a while there): a
-        turn typed on the page in one says so on its card (cards/streaming.py SAID_ON_WEB). False without an access."""
+        turn typed on the page in one says so on its card (``said_line``). False without an access."""
         access = getattr(self.runtime, "access", None)
         try:
             return bool(chat_id) and hasattr(access, "web_groups") and chat_id in access.web_groups()
@@ -154,8 +162,7 @@ class Cards:
             return None
         self.card_facts(ctx, job)
         self.speaker_facts(ctx, job)
-        progress = self.stream.create(ctx.profile, job, initial_content, **({"status": status} if status else {}),
-                                      **({"streaming": False} if getattr(job, "stream_ended", False) else {}))
+        progress = self.stream.create(ctx.profile, job, initial_content, **({"status": status} if status else {}))
         job.card_missing = progress is None  # Sent again while the task runs (resend_missing).
         if progress:
             remember_topic_message(ctx.state_dir, job.topic_id, job.chat_id, progress.message_id)
@@ -219,18 +226,10 @@ class Cards:
     def close_streaming_reply(self, ctx: BridgeContext, progress: StreamingReply) -> None:
         self.stream.close(ctx.profile, progress)
 
-    def end_streaming(self, ctx: BridgeContext, job: ReplyJob) -> None:
-        """The run passed TaskMonitor's long_after (core/longtask.py, 180 s): its card's streaming ends now, with the
-        preview it has (StreamingCard.close), and a card sent for it from now on (a replacement, one sent again, one held
-        back) is sent without (``job.stream_ended``). Feishu ends a card's streaming itself only after 10 minutes."""
-        job.stream_ended = True
-        if job.progress:
-            self.close_streaming_reply(ctx, job.progress)
-
-    def stop_streaming(self, ctx: BridgeContext, job: ReplyJob) -> None:
-        """Streaming off on the job's card before a stop writes it, while the card may still stream (``closed_summary``
-        None: its run is younger than TaskMonitor's long_after, or it is queued), with the preview it has: a stop does
-        not change a card in streaming mode. Tried once; the stop's writes go on either way."""
+    def leave_streaming(self, ctx: BridgeContext, job: ReplyJob) -> None:
+        """Streaming off on the job's card, with the preview it has, for a card sent before cards were sent out of streaming
+        mode (``closed_summary`` None; cards/streaming.py build_stream_card): it may still stream, and a stop does not
+        change a card in streaming mode. Nothing for a card made now. Tried once; the writes after it go on either way."""
         if job.progress and getattr(job.progress, "closed_summary", None) is None:
             self.close_streaming_reply(ctx, job.progress)
 
@@ -464,8 +463,8 @@ class Cards:
         return False
 
     def show_stopping(self, ctx: BridgeContext, job: ReplyJob) -> bool:
-        """A stop click's first card writes, at the top of the card: its streaming off while it may still stream
-        (``stop_streaming``), then the status line says 正在停止… and the action row goes, in one batch. A card without
+        """A stop click's first card writes, at the top of the card: its streaming off when the card is an old one that
+        may still stream (``leave_streaming``), then the status line says 正在停止… and the action row goes, in one batch. A card without
         that row (sent before it existed) or a failed batch gets the two writes one after the other. Whether the status
         line took it (``stop_shown``: a second stop says nothing more): a card without the line needs 正在停止 in its
         body instead."""
@@ -474,7 +473,7 @@ class Cards:
         with card_lock(job.progress):
             if job.progress.disabled:
                 return False
-            self.stop_streaming(ctx, job)
+            self.leave_streaming(ctx, job)
             job.progress.outcome = ""
             if self._replace_top(ctx, job, STOPPING, "job-stopping"):
                 job.progress.stop_shown = True
@@ -505,6 +504,8 @@ class Cards:
         if timed:
             line += f" · 用时 {took_text(took)}" if took is not None else ""
             card_line = self._ended_line(job, content, snapshot) or line
+        if stopped and (by := self._stopped_by(ctx, job)):
+            card_line += "\n" + by  # A group's card: who stopped it and when, a grey line under the state.
         with card_lock(job.progress):
             # The chat list's preview from now on, written when the card closes (StreamingCard.close): every
             # outcome, not only a reply sent beside the card (worker show_lead), or the topic's row kept saying
@@ -537,6 +538,17 @@ class Cards:
             self.stream.close(ctx.profile, job.progress)
             self.stream.close_replaced(ctx.profile, job.progress)
             return shown
+
+    @staticmethod
+    def _stopped_by(ctx, job) -> str:
+        """In a group, who stopped ``job`` and when ("张三 · 14:05", "李四 · 14:05 · 在网页上", core/by_line.py), from the
+        click the job's record keeps (``cancel_requested_by``, ``cancel_requested_by_id``); '' in a direct chat and for a stop
+        nobody clicked (the guard's, a lead's, 代答's, a recall: the status line says whose)."""
+        source = str(getattr(job, "cancel_requested_by", "") or "")
+        if source not in ("card", MEMBER, "web"):
+            return ""
+        return by_line.line(ctx.state_dir, job.chat_id, str(getattr(job, "cancel_requested_by_id", "") or ""),
+                            getattr(job, "cancel_requested_at", ""), by_line.WEB if source == "web" else "")
 
     @staticmethod
     def _ended_line(job, content, snapshot):

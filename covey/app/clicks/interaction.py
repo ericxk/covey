@@ -18,7 +18,7 @@ from covey.core.trace import CONTEXT_FIELDS, task_trace
 from covey.core.turn_words import retry_hint
 from covey.core.jobs import job_key, quick_held, upsert_job_record
 from covey.core.locks import card_lock
-from covey.cards.question_cards import (ASK_KIND, DRAFT, PICK, RESTORE_KIND, SET_ASIDE_KIND, SET_ASIDE_SETTLED, SKIP_ALL_KIND, folded,
+from covey.cards.question_cards import (ASK_KIND, DRAFT, FORM_FIELDS, PICK, RESTORE_KIND, SET_ASIDE_KIND, SET_ASIDE_SETTLED, SKIP_ALL_KIND, folded,
                                         folded_refusal, question_feedback_card)
 from covey.app.card_lanes import after_ack
 from covey.app.questions import provenance
@@ -503,6 +503,14 @@ class Interaction:
                     after_ack(lambda: self.cards.repaint_browse_card(ctx, chat, mid, event["message_id"], clicked_card(
                         event, ctx, scoped_question(ctx, chat, raw["token"]), self.questions.copy_card)))
                 return True
+            if "page" in raw and type(raw["page"]) is int:  # 下一页 / 上一页 of a group on several pages.
+                try:
+                    self.questions.turn_page(ctx, chat, token, fields, raw["page"])
+                except QuestionFolded:
+                    self.show_folded(ctx, chat, event, token, mid)
+                return True
+            if isinstance(record.get(FORM_FIELDS), dict):  # The earlier pages' fields go with the last page's.
+                fields = {**record[FORM_FIELDS], **fields}
             submitted = fields
             try:
                 if PICK in raw:  # An option's button on a top-level copy: that option is the answer.

@@ -484,7 +484,9 @@ class CapacityTest(TracksCase):
             self.run_job("om_2")
             with mock.patch.object(self.main.tracks, "noted") as noted:
                 self.send("om_3", "再来一个问题，帮我看一下日志里的报错")
-            noted.assert_any_call("queued", CHAT, "om_3", ctx=mock.ANY, app=mock.ANY)
+            noted.assert_any_call("queued", CHAT, "om_3", ctx=mock.ANY, app=mock.ANY, behind=mock.ANY)
+            behind = [c for c in noted.call_args_list if c.args[2:3] == ("om_3",)][0].kwargs["behind"]
+            self.assertEqual(behind[0], self.job_of("om_1").job_id)  # The task on the track it queues behind (F-B4).
             self.assertEqual(self.slot_of("om_3"), 0)  # One each: the lowest slot.
             self.send("om_4", "又一个新的问题，现在磁盘还剩多少空间呢")
             self.assertEqual(self.slot_of("om_4"), 1)  # Slot 0 has two now.

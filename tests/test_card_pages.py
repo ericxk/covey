@@ -101,16 +101,22 @@ class PagedTest(unittest.TestCase):
         return pages.drawer(summary, row=lambda page: {"tag": "markdown", "element_id": ROW_ID, "content": f"T1 {page}"},
                             element_id=ANSWER_ID, tail=list(tail_elements))
 
-    def test_each_card_fits_a_message_even_of_a_text_escaped_twice(self):
-        # Quotes and line breaks take more bytes each time the card's JSON is escaped (Feishu takes 30 KB in all).
+    def test_each_card_fits_once_serialized_json_even_for_quote_heavy_text(self):
+        # Live IM probe (A10): Feishu does not count the double-escaped request string against 30 KB,
+        # so pagination and card_limits.check share the once-serialized json_size measure.
         text = '"x": "y",\n' * 6000
         cut = pages.paged(text, self.draw())
         self.assertGreater(len(cut.pages), 2)
         for page in cut.pages:
             self.assertTrue(pages.fits(page.card))
             self.assertLessEqual(json_size(page.card), ANSWER_CARD_BYTES)
-            self.assertLessEqual(pages.sent_size(page.card), pages.SENT_BYTES)
         self.assertEqual("\n".join(page.text for page in cut.pages), text.rstrip("\n").rstrip())
+        # A single quote-heavy card under 25 KB JSON but >30 KB double-escaped fits in one card (no unnecessary split).
+        from covey.cards.elements import card, md
+        quote_card = card([md('"' * 11500)])
+        self.assertLessEqual(json_size(quote_card), ANSWER_CARD_BYTES)
+        self.assertGreater(pages.sent_size(quote_card), 30_000)
+        self.assertTrue(pages.fits(quote_card))
 
     def test_what_follows_goes_under_the_last_card_else_on_its_own(self):
         small = [{"tag": "markdown", "element_id": FACTS_ID, "content": "输入 ｜ 输出"}]

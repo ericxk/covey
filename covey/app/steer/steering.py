@@ -120,7 +120,13 @@ class Steering(SteerForms, SteerReceiptFlow, SteerInterrupt):
         it arrived (``steer_on_arrival``) gets back its status line, where it said it was being sent
         (app/submission.py queued_status)."""
         line = queued_status(queued) if arrival else ""
+        if arrival:
+            self.note_unsent_request(ctx, queued, notice)  # The task it was for says so too (B7).
         with queued.execution_lock:
+            if (arrival and not queued.progress and not (queued.execution_started or queued.cancelled_before_start
+                                                          or queued.cancel_event.is_set())
+                    and self._card_for_unsent(ctx, queued, notice, line)):
+                return  # A message that arrived with no card of its own gets one now: it is the next round, and says why.
             if (queued.progress and not queued.execution_started and self.cards.update_job_streaming_reply(
                     ctx, queued, self.cards.render_stream_status(queued, "排队", [f"⚠️ {notice}", queue_hint(queued)]),
                     force=True, idempotency_prefix=self.voice.key("queued-notice", mid), allow_replacement=False)):
@@ -131,6 +137,23 @@ class Steering(SteerForms, SteerReceiptFlow, SteerInterrupt):
         line = queued_line(queued) if arrival else ""
         self.messenger.reply(ctx, chat, notice + (f"；{line}" if line else "") + "。", self.voice.key("queued-notice", mid),
                              voice=self.voice)
+
+    def _card_for_unsent(self, ctx, queued, notice, line) -> bool:
+        """The queued card of a message that arrived with none (app/submission.py publish_submission sends none for one that
+        goes into the task before it) once it did not go in: it stays queued as the next round, its status line and
+        ``notice`` saying so. Whether the card went out; the caller holds the execution lock."""
+        progress = self.cards.create_streaming_reply(
+            ctx, queued, self.cards.render_stream_status(queued, "排队", [f"⚠️ {notice}", queue_hint(queued)]),
+            **({"status": line} if line else {}))
+        if not progress:
+            return False
+        queued.progress = progress
+        try:
+            self.record_job_state(ctx, queued, "queued", line or "已入队")  # Its record names the card now.
+            update_queued(ctx.state_dir, queued)
+        except Exception as exc:  # noqa: BLE001 - the card is out; the next state write saves its address
+            self.runtime.log(f"unsent supplement's card not recorded job=#{queued.job_id}: {type(exc).__name__}")
+        return True
 
     def steer_on_arrival(self, ctx, chat, queued, mid):
         """A topic's message, just queued behind the task it is bound to while that task runs (COVEY_TOPIC_STEER,
@@ -157,12 +180,17 @@ class Steering(SteerForms, SteerReceiptFlow, SteerInterrupt):
         return taken
 
     def acknowledge_arrival(self, ctx, queued, mid) -> bool:
-        """DONE on the owner's message once its supplement is in the running task (delivery sent or read), as a receipt
-        beside the card: nothing for a held, refused or uncertain one. Called with no lock held; a failure is a log
+        """DONE on the owner's message once its supplement is in the running task (delivery sent or read), the whole of its
+        receipt (a message that goes into the task before it gets no card of its own; the task's card says "已补充",
+        ``note_latest_request``); OneSecond while a held one waits for its task; nothing for a refused or uncertain one,
+        which gets its card (``_card_for_unsent``). Called with no lock held; a failure is a log
         line, the supplement is in either way."""
         if getattr(queued, "top_message", ""):
             return False  # A message quoted from outside the topic's thread: steer_queued_job said it (top_steered).
         saved = read_delivery(delivery_path(ctx.state_dir, queued.topic_id, QUEUED_STEER + mid)) or {}
+        if saved.get("status") == "held":  # The task is starting: the message waits, DONE comes once it is in (settle_steer).
+            return butler_reactions.put(self.messenger, ctx.profile, mid, butler_reactions.QUEUED, "supplement held",
+                                        self.runtime.log)
         if saved.get("status") not in ("sent", "read"):
             return False
         try:
@@ -246,6 +274,13 @@ class Steering(SteerForms, SteerReceiptFlow, SteerInterrupt):
             # Its card is in the topic's thread: the message itself says it went in (or waits to).
             butler_reactions.top_steered(self.messenger, ctx.profile, queued.top_message, saved.get("status"),
                                          self.runtime.log, auto=auto)
+        if auto and not queued.progress:
+            # No card was sent for it (publish_submission): its message says it went in (DONE), the task's card too. One
+            # that may have gone in or waits is said once, in a line (an unconfirmed one is not "没送到" on the task's card).
+            if saved.get("status") == "uncertain":
+                self.note_unsent_request(ctx, queued, "送达未确认", state="未确认")
+                self.show_steer_receipt(ctx, saved)
+            return True
         if form:
             # The receipt is on the form; the queued card says where its message went.
             record = find_job_record(ctx.state_dir, queued.message_id)
@@ -297,9 +332,25 @@ class Steering(SteerForms, SteerReceiptFlow, SteerInterrupt):
         preview = " ".join(shown_preview(record if record else text).split())
         preview = preview[:80] + ("…" if len(preview) > 80 else "")
         at = time.strftime('%H:%M', time.localtime(float((record or {}).get("sent_at") or time.time())))
-        self.cards.set_task_element(ctx, job, latest_request(f"📝 **最新补充** {at} · {literal(preview)}"
+        self.cards.set_task_element(ctx, job, latest_request(f"📝 **最新补充** {at} · 已补充 · {literal(preview)}"
                                                              + (f" · {after}" if after else "")),
                                     before="current_question")
+
+    def note_unsent_request(self, ctx, queued, why, state="没送到"):
+        """The card of the task a message was meant to supplement says it did not get there (``state``, 没送到, with ``why``): the
+        message stays queued as the next round, its own card says the same. A supplement that goes in later replaces the
+        line (``note_latest_request``). Nothing when that task is gone or has no card; never raises."""
+        try:
+            target = self.runtime.jobs.find(int(queued.steer_target_job_id or 0))
+            if target is None or not target.progress or target.topic_id != queued.topic_id:
+                return
+            preview = " ".join(str(queued.user_text or "").split())
+            preview = preview[:80] + ("…" if len(preview) > 80 else "")
+            at = time.strftime("%H:%M")
+            self.cards.set_task_element(ctx, target, latest_request(
+                f"📝 **最新补充** {at} · {state} · {literal(preview)}：{literal(str(why))}"), before="current_question")
+        except Exception as exc:  # noqa: BLE001 - the queued message's own card says it
+            self.runtime.log(f"unsent supplement not shown on its task job=#{queued.job_id}: {type(exc).__name__}")
 
     def deliver_steer(self, ctx, job, text, mid, *, record_history=True, receipt=None, requeue=None, later=None,
                       shown="", asked="", internal=False):
@@ -520,6 +571,10 @@ class Steering(SteerForms, SteerReceiptFlow, SteerInterrupt):
         if top:
             # Held for its task (排队中 on the message): sent, or not (a turn of its own puts its reactions on after this).
             butler_reactions.top_settled(self.messenger, ctx.profile, top, record.get("status"), self.runtime.log)
+        elif record and on_arrival(record) and str(record["receipt"].get("key") or "").startswith("om_"):
+            # A topic's message that went in as it arrived has no card of its own (B7): its reactions are its receipt.
+            butler_reactions.top_settled(self.messenger, ctx.profile, str(record["receipt"]["key"]),
+                                         record.get("status"), self.runtime.log)
         if record and record.get("receipt"):
             if record.get("status") == "refused" and on_arrival(record):
                 # Taken off the queue as it arrived, then never sent: a round of its own, marked before it is shown.

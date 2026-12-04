@@ -258,7 +258,9 @@ class OpsTest(GroupCase):
         saved = read_object(self.state / "questions" / "tokg00000012.json")
         self.assertEqual((saved["status"], saved.get("cancel_reason")), ("cancelled", "web_stop_group"))
         from covey.cards.question_cards import cancel_reason_text
-        self.assertEqual(cancel_reason_text(saved), "主人在网页上停了这个话题")
+        self.assertEqual(cancel_reason_text(saved), "在网页上停了这个话题")  # F-B15: no 主人; who and when is the card's grey line.
+        from covey.app.questions.question_display import settled_by
+        self.assertRegex(settled_by(self.state, saved), r"^(用户|.+) · \d\d:\d\d · 在网页上$")
 
     def test_an_answer_goes_to_the_groups_question(self):
         self.group_topic(status="waiting_user")
@@ -422,8 +424,8 @@ if __name__ == "__main__":
 
 
 class SaidOnWebCardTest(unittest.TestCase):
-    """The task card of a turn the owner typed on the web page in a group's topic says so under its row (DYVDF: 主人在网页工作台说);
-    a turn typed in Feishu, and every turn of the private chat, has no such line (its card as before)."""
+    """The task card of a turn the owner typed on the web page in a group's topic says so under its row (who and when, "李四 · 14:05 ·
+    在网页上", F-B15; it said 主人在网页工作台说); a turn typed in Feishu, and every turn of the private chat, has no such line."""
 
     def card(self, message_id, chat):
         from covey.app.clicks.task_card import card_look
@@ -431,13 +433,14 @@ class SaidOnWebCardTest(unittest.TestCase):
         job = SimpleNamespace(job_id=3, message_id=message_id, chat_id=chat, topic_id="e" * 32, user_text="再加一张图", title="",
                               harness_id="claude", kind="chat", topic_label="T12")
         runtime = SimpleNamespace(idempotency_prefix="claude-lark", default_title="Claude Code", element_id="body", card_limit=28000,
-                                  compact_text=lambda text, n: text[:n], look=lambda j: card_look(j, False, lambda c: c == GROUP))
+                                  compact_text=lambda text, n: text[:n], look=lambda j: card_look(j, False, lambda j: "李四 · 14:05 · 在网页上" if j.chat_id == GROUP and j.message_id.startswith("web-") else ""))
         card = build_stream_card("在做", "再加一张图", runtime, job=job)
         return [e for e in card["body"]["elements"] if e.get("element_id") == SAID_ELEMENT_ID]
 
     def test_only_a_web_turn_in_a_group_says_whose_words(self):
         said = self.card("web-op-1", GROUP)
         self.assertEqual(len(said), 1)
-        self.assertIn("主人在网页工作台说", said[0]["content"])
+        self.assertIn("李四 · 14:05 · 在网页上", said[0]["content"])
+        self.assertNotIn("主人", said[0]["content"])
         self.assertEqual(self.card("om_x1", GROUP), [])
         self.assertEqual(self.card("web-op-2", CHAT), [])

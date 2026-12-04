@@ -14,7 +14,7 @@ from typing import Any
 from covey.cards.cardkit_actions import batch_body, content_body, dumps, settings_body, update
 from covey.cards.elements import find_element
 from covey.cards.card_cost import CARD_COST_BUDGET, CARD_TOO_BIG, card_cost, text_cost, truncate_card_content
-from covey.cards.streaming import (CardLook, SAID_ON_WEB, SLIM_DETAILS_ID, STEER_ELEMENT_ID, STEER_LABEL, STOP_ACTION_ELEMENT_ID,
+from covey.cards.streaming import (CardLook, SLIM_DETAILS_ID, STEER_ELEMENT_ID, STEER_LABEL, STOP_ACTION_ELEMENT_ID,
                                    build_stream_card, card_details_text, other_costs)
 from covey.cards.task_figures import FIGURES_ELEMENT_ID, IO_BOX_ID, io_figures, io_lines
 from covey.cards.trace_view import TRACE_COST, TRACE_ELEMENTS
@@ -118,11 +118,13 @@ class StreamingReply:
     # steer_label): once its own task runs, its 补充 supplements that task, and the label says so again
     # (Cards.relabel_steer). '' for every other card, one sent before and once relabelled.
     steer_label: str = ""
-    # Streaming is off on this card (a close took it, StreamingCard.close, or it was sent without, StreamingCard.create):
-    # the preview it shows since. None while it may still stream; a close that would write the same is not sent.
+    # The chat-list preview this card shows with streaming off: set when it is made (a card is sent out of streaming mode,
+    # cards/streaming.py build_stream_card) and with each preview written since. None only on a card sent before that
+    # change, which may still stream: its close turns streaming off (StreamingCard.close); a close that would write the
+    # same preview is not sent.
     closed_summary: str | None = None
-    # The cards this one replaced (StreamingCard.replace_card), disabled since: the run's end turns their streaming off
-    # and gives them its preview, once (``close_replaced``). Not handed to a task runner (no JSON): the run replaces them.
+    # The cards this one replaced (StreamingCard.replace_card), disabled since: the run's end gives them its preview, once
+    # (``close_replaced``). Not handed to a task runner (no JSON): the run replaces them.
     replaced: list = field(default_factory=list)
     # A stop is on this card: 正在停止 on its status line (Cards.show_stopping), or a queued task's 已取消排队
     # (app/clicks/task_controls.py close_unstarted_job). Its stop, or a second one, says nothing more in words.
@@ -215,6 +217,14 @@ def write_live(messenger, profile, progress, method, part, body, *, key, log, ur
     sequence = reserve(progress)
     return messenger.write_card(profile, method, progress.card_id, part, body, sequence=sequence,
                                 key=key(sequence), **kwargs)
+
+
+def close_due(progress: Any, summary: str) -> bool:
+    """Whether ``StreamingCard.close`` has anything to write on ``progress``'s card: its preview is not ``summary`` yet
+    (nothing to write when there is none), or it may still stream (``closed_summary`` None: sent before cards left
+    streaming mode)."""
+    shown = getattr(progress, "closed_summary", None)
+    return shown is None or (bool(summary) and shown != summary)
 
 
 def body_anchor(progress: Any) -> str:
@@ -410,19 +420,18 @@ def card_failure_notice(job: Any) -> str:
             f"补发之前，飞书里停不了它、看不到执行过程，也答不了它的提问。{web}")
 
 
-def card_look(job: Any, steers: bool = False, group: Callable[[str], bool] | None = None) -> CardLook:
+def card_look(job: Any, steers: bool = False, said: Callable[[Any], str] | None = None) -> CardLook:
     """How ``job``'s task card is drawn (cards/streaming.py build_stream_card): 补充 when its Harness steers (its
     recorded capabilities, else ``steers``: a Codex job recorded without them), 换配置 for a job with a Harness
     in a topic that offers it (none on the butler), the butler's slim look (core/butler.py
-    Traits), and SAID_ON_WEB for the owner's words typed on the web page (core/web_sync.py is_web_message) in a chat
-    ``group`` says is a group the page shows: its readers in the group see the card, not the words' message."""
+    Traits), and the line ``said`` gives (app/clicks/cards.py Cards.said_line: who and when) for the owner's words typed on
+    the web page in a group the page shows: its readers in the group see the card, not the words' message."""
     traits = butler.traits_of(job)
-    said = (SAID_ON_WEB if group is not None and web_sync.is_web_message(str(getattr(job, "message_id", "") or ""))
-            and group(str(getattr(job, "chat_id", "") or "")) else "")
+    line = said(job) if said is not None else ""
     caps = getattr(job, "harness_capabilities", None)
     return CardLook(steer=gates.allows(caps, gates.STEER) if caps is not None else steers,
                     switch=bool(getattr(job, "harness_id", "")) and traits.switch_config,
-                    slim=traits.slim_card, said=said)
+                    slim=traits.slim_card, said=line)
 
 
 @dataclass(frozen=True)
@@ -440,20 +449,19 @@ class StreamingCard:
     messenger: Any  # the Messenger: CardKit writes
     send_card: Callable[..., Any]  # Messenger.send_card in the Harness's voice: one card message
     card_limit: int = 28000  # The most characters of a body before it is cut.
-    # Whether a chat is a group the web page shows (app/access.py web_groups): its web-typed turns' cards say SAID_ON_WEB. None: never.
-    group: Callable[[str], bool] | None = None
+    # The grey line a group's card says of a turn typed on the web page (app/clicks/cards.py Cards.said_line); None: never.
+    said: Callable[[Any], str] | None = None
     update_interval: float = 1.0  # Seconds between two unforced body writes.
     replacement_limit: int = 1  # Replacement cards a job may get before it goes on in text.
     overflow_suffix: str = "\n\n[内容较长，卡片内已截断；完整内容会以 Markdown 文件发到本话题，文件发送失败时改为分段消息。]"
 
     def look(self, job: Any) -> CardLook:
         """``job``'s card_look; a job recorded without capabilities steers when this is Codex's ("codex-lark")."""
-        return card_look(job, self.idempotency_prefix == "codex-lark", self.group)
+        return card_look(job, self.idempotency_prefix == "codex-lark", self.said)
 
     def create(self, profile: str | None, job: Any, initial_content: str, *,
-               include_stop_action: bool = True, status: str = "", streaming: bool = True) -> Any | None:
-        """``job``'s task card, its body ``initial_content`` and its status line ``status`` (build_stream_card);
-        ``streaming``: False for one sent once its run's streaming ended (app/clicks/cards.py Cards.end_streaming)."""
+               include_stop_action: bool = True, status: str = "") -> Any | None:
+        """``job``'s task card, its body ``initial_content`` and its status line ``status`` (build_stream_card)."""
         essential = False
         for attempt in range(1, 4):
             card = build_stream_card(
@@ -464,7 +472,6 @@ class StreamingCard:
                 include_stop_action=include_stop_action and str(job.kind or "chat") == "chat",
                 essential=essential,
                 status=status,
-                streaming=streaming,
             )
             payload = self.messenger.create_card(profile, card)
             card_id = extract_card_id(payload or {})
@@ -535,7 +542,7 @@ class StreamingCard:
         config = card.get("config", {})
         summary = config.get("summary", {}).get("content", "")
         if not config.get("streaming_mode", True):
-            fields = {"closed_summary": summary, **fields}  # Sent without streaming: nothing to turn off.
+            fields = {"closed_summary": summary, **fields}  # Sent out of streaming mode: nothing to turn off.
         return self.progress_factory(
             card_id=card_id,
             message_id=message_id,
@@ -670,19 +677,18 @@ class StreamingCard:
             return False
 
     def close(self, profile: str | None, progress: Any) -> bool:
-        """Streaming off, and, when the run left one (``progress.summary``), the chat list's preview of
-        the card, in the same write: a sent card's header cannot change in place (only a whole-card PUT
-        changes it, and task cards are never replaced whole), but its summary can, and the list shows
-        that instead of the header (topics were hard to tell apart by their questions). Never held back by the
-        card's pace. Nothing is sent when the card shows that preview with its streaming off already
+        """The chat list's preview of the card when the run left one (``progress.summary``): a sent card's header
+        cannot change in place (only a whole-card PUT changes it, and task cards are never replaced whole), but its
+        summary can, and the list shows that instead of the header (topics were hard to tell apart by their questions).
+        Also streaming off on a card sent before cards left streaming mode on (``closed_summary`` None), in the same
+        write. Never held back by the card's pace. Nothing is sent when the card shows that preview already
         (``closed_summary``). A card disabled by failed writes (``failed_off``) is written all the same, else its
-        preview stayed at 在做 or [生成中...]; one closed for good or replaced is not (``close_replaced``). Whether the
-        card shows it."""
+        preview stayed at 在做; one closed for good or replaced is not (``close_replaced``). Whether the card shows it."""
         with card_lock(progress):
             if progress.disabled and not getattr(progress, "failed_off", False):
                 return False
             summary = getattr(progress, "summary", "")
-            if getattr(progress, "closed_summary", None) == summary:
+            if not close_due(progress, summary):
                 return True
             if not self._write_close(profile, progress, summary):
                 self.log(f"failed to close streaming mode card_id={progress.card_id}")
@@ -693,8 +699,9 @@ class StreamingCard:
             return True
 
     def close_replaced(self, profile: str | None, progress: Any) -> None:
-        """The cards ``progress`` replaced (``replaced``, ``replace_card``): their streaming off and ``progress``'s
-        preview on them, once, at the run's end (Cards.show_outcome). Each is tried once; a failure is only logged."""
+        """The cards ``progress`` replaced (``replaced``, ``replace_card``): ``progress``'s preview on them (and streaming
+        off on one sent before cards left it), once, at the run's end (Cards.show_outcome). Each is tried once; a failure
+        is only logged."""
         replaced = getattr(progress, "replaced", None)
         if not isinstance(replaced, list) or not replaced:
             return
@@ -702,13 +709,13 @@ class StreamingCard:
         summary = getattr(progress, "summary", "")
         for old in replaced:
             with card_lock(old):
-                closed = self._write_close(profile, old, summary)
-            self.log(f"{'closed' if closed else 'failed to close'} streaming mode of a replaced card "
-                     f"card_id={old.card_id}")
+                closed = not close_due(old, summary) or self._write_close(profile, old, summary)
+            self.log(f"{'closed' if closed else 'failed to close'} a replaced card card_id={old.card_id}")
 
     def _write_close(self, profile, progress, summary):
-        """``close``'s write: streaming off and ``summary`` (none when ''). The caller holds the card lock."""
-        config = {"streaming_mode": False}
+        """``close``'s write: ``summary`` (none when ''), and streaming off for a card that may still stream
+        (``closed_summary`` None: sent before). The caller holds the card lock."""
+        config = {"streaming_mode": False} if getattr(progress, "closed_summary", None) is None else {}
         if summary:
             config["summary"] = {"content": summary}
         return write_live(
@@ -748,13 +755,11 @@ class StreamingCard:
         for name in CARD_FACTS:
             if hasattr(job, name):
                 setattr(replacement_job, name, getattr(job, name))
-        # Past the run's long_after (app/clicks/cards.py Cards.end_streaming) a replacement starts without streaming.
-        replacement = self.create(profile, replacement_job, content,
-                                  **({"streaming": False} if getattr(job, "stream_ended", False) else {}))
+        replacement = self.create(profile, replacement_job, content)
         if replacement:
             bind_record(replacement, getattr(job.progress, "record_dir", ""), getattr(job.progress, "record_key", ""))
             replacement.failures_total = getattr(job.progress, "failures_total", 0)
-            if old:  # The run's end closes the card it replaced too (close_replaced): it may still stream.
+            if old:  # The run's end gives the card it replaced its preview too (close_replaced).
                 replacement.replaced = [*(getattr(old, "replaced", None) or ()), old]
                 old.replaced = []
             job.stream_replacements += 1

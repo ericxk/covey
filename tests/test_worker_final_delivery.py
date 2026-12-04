@@ -70,7 +70,9 @@ class ChatFinalDeliveryTest(unittest.TestCase):
         self.assertIn("07-06 01:12:39", text)
         self.assertIn("已折叠中间", text)
 
-    def test_stream_card_prints_updates_in_one_large_step(self) -> None:
+    def test_a_task_card_is_sent_out_of_streaming_mode(self) -> None:
+        # B8: every write to the card is a plain element update, so there is no streaming to turn off before a stop or at
+        # the run's end, and the chat list shows its summary from the start.
         runtime = StreamingCard(
             idempotency_prefix="unit",
             default_title="Unit",
@@ -88,9 +90,9 @@ class ChatFinalDeliveryTest(unittest.TestCase):
         )
         card = build_stream_card("处理中", "question", runtime)
 
-        config = card["config"]["streaming_config"]
-        self.assertEqual(config["print_frequency_ms"]["default"], 10)
-        self.assertEqual(config["print_step"]["default"], 10000)
+        self.assertIs(card["config"]["streaming_mode"], False)
+        self.assertNotIn("streaming_config", card["config"])
+        self.assertTrue(card["config"]["summary"]["content"])
 
     def test_stream_card_omits_process_panel_until_final(self) -> None:
         runtime = StreamingCard(

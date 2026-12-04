@@ -29,8 +29,9 @@ from covey.core import background, project_checklist, topic_first, triage, turn_
 from covey.core.locks import resource_lock
 from covey.core.run_dir import run_dir, runner_alive
 from covey.cards.elements import md
-from covey.cards.question_cards import (FOLDED, SET_ASIDE, SET_ASIDE_ANSWER, SET_ASIDE_HELD, SET_ASIDE_SETTLED,
-                                        answer_notice_card, aside_offered, folded, folded_refusal)
+from covey.cards.question_cards import (FIELD_PREFIXES, FOLDED, FORM_FIELDS, FORM_PAGE, SET_ASIDE, SET_ASIDE_ANSWER,
+                                        SET_ASIDE_HELD, SET_ASIDE_SETTLED, SUPPLEMENT, answer_notice_card, aside_offered,
+                                        folded, folded_refusal, page_count, with_dedup)
 from covey.app.answers import (ATTACHMENTS, CARD, CHOSE_RECOMMENDED, WEB, answer_by, answer_message, answer_title, by_fields,
                                chose_recommended, continuation_source, from_fields, open_id_of, question_feedback_fields,
                                set_aside_answers, set_aside_message, submitted_answer, via_of)
@@ -329,6 +330,7 @@ class Questions:
             picks = (chose_recommended(record["questions"], answers)
                      if topic_first.enabled() and given_by.get("party") != PARTY_LEAD else {})
             record = transition_question(path, {"pending"}, status="submitting", answers=answers, answer_event=event_id,
+                                         answered_at=time.time(),  # For the group card's "张三 · 14:05" (core/by_line.py).
                                          **({"answer_by": given_by} if given_by else {}),
                                          **({"answer_by_id": member} if member else {}),
                                          **({CHOSE_RECOMMENDED: picks} if picks else {}), **response)
@@ -533,6 +535,30 @@ class Questions:
         append_history(ctx.history_path, "user", text, {"message_id": message_id})
         return self.enqueue_chat_job(ctx, shown, chat, message_id, prompt_content=text, recovery_context=prior,
                                      title=title, sender_id=sender, steer=True)
+
+    def turn_page(self, ctx, chat, token, fields, page):
+        """下一页 or 上一页 on a group of questions that is on several pages (cards/question_cards.py PAGE_SIZE): what the page's
+        form held (``fields``, kept by the questions' numbers in their names) is saved on the record beside the earlier pages'
+        (FORM_FIELDS) and the page asked for is the one every card of the group shows from now (FORM_PAGE), repainted. The
+        record's status never moves: one question, one answer, sent whole by 提交回答 on the last page. A question settled meanwhile
+        gets its card redrawn instead. Whether the page turned."""
+        path = question_path(ctx, token)
+        with question_card_lock(path):
+            record = scoped_question(ctx, chat, token)
+            if record.get("status") != "pending" or folded(record):
+                self.paint_question_state(ctx, record)
+                return False
+            kept = {name: value for name, value in fields.items() if isinstance(name, str)
+                    and (name == SUPPLEMENT or name.startswith(FIELD_PREFIXES))}
+            page = max(0, min(page_count(len(with_dedup(record)["questions"])) - 1, page))
+            record = update_question(path, lambda current: {**current, FORM_PAGE: page, FORM_FIELDS: {
+                **(current.get(FORM_FIELDS) if isinstance(current.get(FORM_FIELDS), dict) else {}), **kept}},
+                                     expected={"pending"})
+            if record is None:
+                self.paint_question_state(ctx, scoped_question(ctx, chat, token))
+                return False
+            self.paint_question_state(ctx, record)
+        return True
 
     def set_aside(self, ctx, chat, token, event_id, *, by=""):
         """不处理 on question ``token``'s form (T604 #15): every question 不回答此题 with nothing added (as a 补充说明 alone

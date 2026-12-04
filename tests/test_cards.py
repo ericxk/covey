@@ -352,7 +352,7 @@ class TaskCardFallbackTests(unittest.TestCase):
         self.assertEqual(cards[0]["config"]["summary"]["content"], progress["summary"])
         running = build_stream_card("", sample_job().user_text, stream_runtime(), job=sample_job(execution_started=True))
         self.assertEqual(running["config"]["summary"]["content"], f"T70 在做 · {title}")
-        self.assertTrue(running["config"]["streaming_mode"])
+        self.assertIs(running["config"]["streaming_mode"], False)  # B8: no card is sent streaming.
 
     def test_a_new_card_has_no_task_details(self):
         # The owner, 2026-11-22: 任务详情就没必要了. Not even with something to say (a timeout): a card has 本轮请求 and
@@ -950,7 +950,7 @@ class LeadFirstTests(UnifiedCase):
             app.cards.close_streaming_reply(ctx, job.progress)
         plain, summed = (json.loads(call.data['settings']) for call in lark.calls)
         self.assertEqual(plain, {'config': {'streaming_mode': False}})
-        self.assertEqual(summed, {'config': {'streaming_mode': False, 'summary': {'content': '✅ T298 · 界面验收结果（只读）'}}})
+        self.assertEqual(summed, {'config': {'summary': {'content': '✅ T298 · 界面验收结果（只读）'}}})  # Streaming is off by now.
         self.assertEqual({(call.method, call.path.rsplit('/', 1)[-1]) for call in lark.calls}, {('PATCH', 'settings')})
 
 

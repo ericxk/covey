@@ -6,10 +6,12 @@ Feishu's limits, and the targets the cards are drawn to (T889, a little kept fre
 
 - Tagged nodes: at most CARD_NODES (200, every ``plain_text`` counted) on any card, a card message or a CardKit card;
   CardKit refuses more with 300305 (NODES_OVER). Drawn to TARGET_NODES (195).
-- JSON bytes: a card message (an IM ``messages patch`` or send carrying the card itself) at most CARD_BYTES (30 KB); Feishu
-  refuses more (SIZE_OVER). Drawn to TARGET_BYTES (29 KB). A CardKit card has no such bound: it is refused (200860) by the
-  size it renders at, not by its bytes (40,000 characters of Chinese prose, 117 KB, were taken; a task card's body is up
-  to 28,000 characters), so its bytes are never refused here.
+- JSON bytes: a card message (an IM ``messages patch`` or send carrying the card itself) at most CARD_BYTES (30 KB,
+  measured as its once-serialized UTF-8 JSON ``json_size``; probed against live IM sends: a quote-heavy card of 24,000 B
+  JSON / 37,526 B escaped again and a 31,000 B plain card were both accepted, so Feishu does not count the double-escaped
+  request string against 30 KB); Feishu refuses more (SIZE_OVER). Drawn to TARGET_BYTES (29 KB). A CardKit card has no
+  such bound: it is refused (200860) by the size it renders at, not by its bytes (40,000 characters of Chinese prose,
+  117 KB, were taken; a task card's body is up to 28,000 characters), so its bytes are never refused here.
 - Rendered size: a CardKit card within CARD_COST_BUDGET by ``card_cost``, an estimate that errs short (every measured
   refusal read at least 358,000): over it is only logged, as is anything over a target.
 - Writes: CardKit takes at most CARD_WRITES (10) writes a second to one card. A live task card is written at most
@@ -62,7 +64,8 @@ def json_size(value) -> int:
 
 
 def sent_size(built) -> int:
-    """The bytes of ``built`` as a message request carries it: its JSON, escaped again as a string."""
+    """The bytes of ``built`` escaped again as a JSON string. Kept for diagnostics and older callers; IM card limits
+    and pagination measure ``json_size`` (once-serialized UTF-8 JSON), matching Feishu's actual check."""
     return len(json.dumps(json.dumps(built, ensure_ascii=False), ensure_ascii=False).encode("utf-8"))
 
 

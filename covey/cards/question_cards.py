@@ -43,6 +43,19 @@ SET_ASIDE_ANSWER = f"这组问题已暂不处理并移出待办；如需回答�
 # 还有 N 件等你 under a card whose question the owner just settled (``others_row``): ``OTHERS`` is set on the record, never
 # saved (app/questions/question_display.py ``paint``): {"n": what still waits for him as the 看板 counts it, "board": 去看板 offered}.
 OTHERS = "others_waiting"
+# In a group, who settled the question and when ("张三 · 14:05", core/by_line.py), set on the record the card is drawn from, never
+# saved (app/questions/question_display.py ``owner_view``): the card writes it in grey under what came of the question and
+# leaves "你" out of that line (docs/ui.md 5.2 问题卡). Absent in a private chat, which says 你.
+BY_LINE = "by_line"
+# A group of more than PAGE_SIZE questions is one card in pages of PAGE_SIZE, "1/2": each page draws its questions as buttons or dropdowns
+# as a short group does, 下一页 / 上一页 are form buttons that carry what was filled in. The record keeps the page it shows
+# (FORM_PAGE) and what the earlier pages had (FORM_FIELDS; a field's name carries its question's number, so the pages' fields
+# merge as they are): never its status, so the question's states and its one answer are as for any group (app/questions/
+# questions.py turn_page; 提交回答 on the last page sends them all). Two cards in the topic and at the top level show the same page.
+PAGE_SIZE = 4
+FORM_PAGE, FORM_FIELDS = "form_page", "form_fields"
+FIELD_PREFIXES = ("option_", "answer_", "skip_")
+PICK_OPTIONS = 8  # A single question with more options than this is a dropdown, not a button each (B6): 31 buttons were a long scroll.
 # A top-level card's single-choice question (``top_level_card``) shows each option as a submit button, so one tap
 # answers (a dropdown took four steps and 600 px, and iOS's picker could not be cancelled).
 # Its callback value's PICK is the option's index, or SKIP_VALUE for 不回答此题 (app/answers.py picked_fields).
@@ -170,7 +183,7 @@ def with_dedup(record) -> dict:
 CANCEL_REASONS = {"switched": "话题已换配置，直接在话题里回复新模型即可", "rewound": "这一轮已回退，问题作废",
                   "stale": STALE_NOTE, "lead_stop": "负责人按你的意思停了这个话题",
                   "web_stop": "你在网页上停了这个话题", "butler_stop": "管家按你的意思停了这个话题",
-                  "web_stop_group": "主人在网页上停了这个话题",  # A group's topic (docs/web.md 数据约定 v61): the group reads it.
+                  "web_stop_group": "在网页上停了这个话题",  # A group's topic (docs/web.md 数据约定 v61): the group reads it; BY_LINE names who.
                   # A project's end puts away what its lead asked (app/project/project_end.py); the lead closes one settled elsewhere.
                   "project_done": "专项已做完，问题自动收起", "project_cancelled": "专项已结束，问题自动收起",
                   "project_merged": "专项已并进别的专项，问题自动收起",
@@ -192,15 +205,16 @@ def settled_title(record):
     what it was). The chat list's preview of its card and the grey line inside its fold (``settled_peek``); the ❓ it
     led with went with the old folded panel (T647 A4)."""
     count = len(record["questions"])
+    you = _you(record)
     title = f"#{record['job_id']} 的" + ("提问" if count == 1 else f" {count} 道题")
     status, delivery = record["status"], record.get("delivery_state", "delivered")
     if folded(record):
         return title + f" · 已收起 → #{record.get('superseded_by_job')} 又提了问题"
     if status == SET_ASIDE:
-        return title + " · 你选了不处理 · 话题下一轮开始前可以撤销"
+        return title + f" · {you}选了不处理 · 话题下一轮开始前可以撤销"
     if status == "answered" and record.get("response_kind") == SET_ASIDE:
         taken = record.get("continuation_job_id")
-        return title + " · 你选了不处理" + (f" → 随 #{taken} 告诉了模型" if taken else "")
+        return title + f" · {you}选了不处理" + (f" → 随 #{taken} 告诉了模型" if taken else "")
     if status == "cancelled":
         reason = cancel_reason_text(record)
         return title + " · 已取消" + (" · " + reason if reason else "")
@@ -209,11 +223,24 @@ def settled_title(record):
         return title + f" · {answer}已保存，正在发送"
     if status == "uncertain":
         return title + f" · {answer}已保存，送达未确认，请先核查，不会自动重复发送"
-    title += " · 你提了反馈" if answer == "反馈" else " · 已回答"
+    title += f" · {you}提了反馈" if answer == "反馈" else " · 已回答"
     if delivery in FOLLOW_UP:
         follow_up = f"#{record['continuation_job_id']}" if record.get("continuation_job_id") else "后续任务"
         return title + f" → {follow_up} {FOLLOW_UP[delivery]}"
     return title + {"awaiting_ack": "，等待模型确认收到", "queued": "，等待继续执行"}.get(delivery, "")
+
+
+def _you(record) -> str:
+    """"你" in what a settled question says of who settled it: not in a group, where the grey line under it names them
+    (``by_row``, BY_LINE)."""
+    return "" if record.get(BY_LINE) else "你"
+
+
+def by_row(record):
+    """The grey line under what came of a settled question that names who settled it and when (BY_LINE), a group's card
+    only: [] without it."""
+    line = record.get(BY_LINE)
+    return [{"tag": "markdown", "content": grey(literal(str(line))), "text_size": "notation"}] if line else []
 
 
 def settled_summary(record):
@@ -263,7 +290,7 @@ def settled_element(record):
     (``settled_peek``), what came of it in a grey line under them (``settled_line``) and the buttons it keeps
     (``settled_buttons``). One element by the question's ID (q_<token>), so a task card's question is replaced in
     place as before."""
-    parts = [settled_peek(record), *[line for line in (settled_line(record),) if line]]
+    parts = [settled_peek(record), *[line for line in (settled_line(record),) if line], *by_row(record)]
     buttons = settled_buttons(record)
     if buttons:
         parts.append(button_row(buttons))
@@ -298,10 +325,22 @@ def aside_offered(record):
 
 
 def picks(record):
-    """Whether ``record``'s form shows its options as buttons: a single_choice question, on a topic's card as on its
-    top-level copy (``top_level_card``). Several questions or a multiple choice keep the dropdown. The topic's cards
-    kept it until colleagues answered there too (T604; the owner had said 话题里的卡先不动)."""
-    return single_choice(record["questions"])
+    """Whether ``record``'s form shows its options as buttons: a single_choice question of at most PICK_OPTIONS options,
+    on a topic's card as on its top-level copy (``top_level_card``). Several questions, a multiple choice or more options
+    keep the dropdown (a click on an option button of a card sent before still answers it, ``single_choice``). The topic's
+    cards kept it until colleagues answered there too (T604; the owner had said 话题里的卡先不动)."""
+    return single_choice(record["questions"]) and len(record["questions"][0].get("options") or ()) <= PICK_OPTIONS
+
+
+def page_count(count) -> int:
+    """The pages a group of ``count`` questions is drawn on: one up to PAGE_SIZE questions, else PAGE_SIZE to a page."""
+    return -(-count // PAGE_SIZE) if count > PAGE_SIZE else 1
+
+
+def current_page(record, count) -> int:
+    """The page of ``record``'s form being shown (FORM_PAGE), within its pages; 0 for a group on one."""
+    page = record.get(FORM_PAGE)
+    return max(0, min(page_count(count) - 1, page)) if type(page) is int else 0
 
 
 HELP_ID = "qh_"  # 怎么回答, the form's last line (``answer_help``), by the question's token.
@@ -313,6 +352,8 @@ def answer_hint(record):
     be written. Not between the card's row and the first question: there it pushed the questions off the first screen
     (the owner, 2026-11-23)."""
     questions = record["questions"]
+    if page_count(len(questions)) > 1:
+        return f"怎么回答：逐页选择或填写，翻到最后一页点“{SUBMIT_LABEL}”"
     if len(questions) > 1:
         return f"怎么回答：逐题选择或填写，最后点“{SUBMIT_LABEL}”"
     if picks(record):
@@ -444,6 +485,8 @@ def _question_form(record, token, tags="", headed=False, compact=0):
     band that said the card's row and the first question's header again (the owner, 2026-11-23)."""
     count = len(record["questions"])
     buttons = picks(record)
+    pages, page = page_count(count), current_page(record, count)
+    shown = range(page * PAGE_SIZE, min(count, (page + 1) * PAGE_SIZE)) if pages > 1 else range(count)
     if headed:  # The row says whose it is and 等你; "等你回答后继续" said nothing more.
         elements = [] if record["blocking"] else [note(waiting_state(record))]
     else:
@@ -453,34 +496,47 @@ def _question_form(record, token, tags="", headed=False, compact=0):
         elements.append(note(resent_words(record[RESENT])))
     if triage.state(record) == triage.ESCALATED and triage.of(record).get("why"):
         elements.extend(lead_notes(record))
-    draft = record.get(DRAFT) if isinstance(record.get(DRAFT), dict) else {}
+    draft = {**(record.get(FORM_FIELDS) if isinstance(record.get(FORM_FIELDS), dict) else {}),
+             **(record.get(DRAFT) if isinstance(record.get(DRAFT), dict) else {})}
+    if pages > 1:
+        elements.append(note(f"{page + 1}/{pages} · 共 {count} 题，每页 {PAGE_SIZE} 题"))
     if compact >= BRIEF:
         elements.append(brief_questions(record))
-    for i, q in enumerate(record["questions"] if compact < BRIEF else ()):
-        elements.extend(_question_fields(i, q, count, record if buttons else None, draft, compact))
-    # One place for anything beyond the answers, so no answer box doubles as a note.
-    elements.append({"tag": "markdown", "content": "**补充说明**（可选）"})
-    elements.append({"tag": "input", "name": SUPPLEMENT, "input_type": "multiline_text", "rows": 2,
-                     "auto_resize": True, "max_rows": 5, "width": "fill", "max_length": 1000,
-                     "placeholder": {"tag": "plain_text", "content": SUPPLEMENT_HINT}, **_typed(draft, SUPPLEMENT)})
-    elements.append(_send_row(record, token))
+    for i in shown if compact < BRIEF else ():
+        elements.extend(_question_fields(i, record["questions"][i], count, record if buttons else None, draft, compact))
+    if page == pages - 1:
+        # One place for anything beyond the answers, so no answer box doubles as a note.
+        elements.append({"tag": "markdown", "content": "**补充说明**（可选）"})
+        elements.append({"tag": "input", "name": SUPPLEMENT, "input_type": "multiline_text", "rows": 2,
+                         "auto_resize": True, "max_rows": 5, "width": "fill", "max_length": 1000,
+                         "placeholder": {"tag": "plain_text", "content": SUPPLEMENT_HINT}, **_typed(draft, SUPPLEMENT)})
+    elements.append(_send_row(record, token, page, pages))
     elements.append(answer_help(record, compact))
     return {"tag": "form", "element_id": "q_" + token, "name": "question_form_" + token, "elements": elements}
 
 
-def _send_row(record, token):
+def _send_row(record, token, page=0, pages=1):
     """The form's buttons (T631: five read as too many): 提交回答, the one submit, and beside it, when the form offers it
     (``aside_offered``), 不处理 as a bordered button of the same width, which sends no field. A card sent before keeps
-    its 只发补充说明 and 先问一句 (SKIP_ALL_KIND, ASK_KIND) or 问题不合适 / 修改要求, which still opens the feedback card."""
+    its 只发补充说明 and 先问一句 (SKIP_ALL_KIND, ASK_KIND) or 问题不合适 / 修改要求, which still opens the feedback card.
+    On a page of a group of several (``pages`` > 1): 上一页 and 下一页 beside them, form buttons that carry the page's fields
+    to the page named (``turn_page``), 提交回答 on the last page only; 不处理 sets the whole group aside, as it does on one page."""
     value = {"topic_id": record["topic_id"], "token": token}
+
+    def go(label, to, name, tone="default"):
+        return {"tag": "button", "text": plain(label), "type": tone, "width": "fill", "form_action_type": "submit",
+                "name": name, "behaviors": callback({"kind": "bridge_question", **value, "page": to})}
     submit = {"tag": "button", "text": plain(SUBMIT_LABEL), "type": "primary_filled", "width": "fill",
               "form_action_type": "submit", "name": "submit", "behaviors": callback({"kind": "bridge_question", **value})}
-    if not aside_offered(record):
-        return submit
-    aside = {"tag": "button", "text": plain(SET_ASIDE_LABEL), "type": "default", "width": "fill", "name": "set_aside",
-             "behaviors": callback({"kind": SET_ASIDE_KIND, **value})}
+    buttons = [*([go("上一页", page - 1, "page_back")] if page > 0 else []),
+               go("下一页", page + 1, "page_next", "primary_filled") if page < pages - 1 else submit]
+    if aside_offered(record):
+        buttons.append({"tag": "button", "text": plain(SET_ASIDE_LABEL), "type": "default", "width": "fill",
+                        "name": "set_aside", "behaviors": callback({"kind": SET_ASIDE_KIND, **value})})
+    if len(buttons) == 1:
+        return buttons[0]
     return {"tag": "column_set", "flex_mode": "none", "horizontal_spacing": "8px", "columns": [
-        {"tag": "column", "width": "weighted", "weight": 1, "elements": [button]} for button in (submit, aside)]}
+        {"tag": "column", "width": "weighted", "weight": 1, "elements": [button]} for button in buttons]}
 
 
 # How a picks() card lays out its buttons (pick_rows), by their labels' shown_width (a CJK character two). The owner,
@@ -858,17 +914,17 @@ def settled_line(record):
         reason = cancel_reason_text(record)
         answer = "已取消" + (" · " + reason if reason else "")
     elif status == SET_ASIDE:
-        answer = "你选了不处理 · 话题下一轮开始前可以撤销"
+        answer = f"{_you(record)}选了不处理 · 话题下一轮开始前可以撤销"
     elif record.get("response_kind") == SET_ASIDE:
-        answer = "你选了不处理" + (f" · 随 #{taken} 告诉了模型" if taken else "")
+        answer = f"{_you(record)}选了不处理" + (f" · 随 #{taken} 告诉了模型" if taken else "")
     else:
         if feedback:
-            answer = "你提了反馈，原问题没有回答"
+            answer = f"{_you(record)}提了反馈，原问题没有回答"
         else:
             given = [" ".join("；".join((record.get("answers", {}).get(q["id"]) or {}).get("answers", [])).split())
                      for q in record["questions"]]
             words = " / ".join(part for part in given if part)
-            answer = f"你选了「{compact_text(words, ANSWER_LINE_CHARS)}」" if words else "已回答"
+            answer = f"{_you(record)}选了「{compact_text(words, ANSWER_LINE_CHARS)}」" if words else "已回答"
         if status == "submitting":
             answer += " · 已保存，正在发送"
         elif status == "uncertain":

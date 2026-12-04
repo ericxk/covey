@@ -10,15 +10,17 @@ from __future__ import annotations
 
 from typing import Any, Callable, NamedTuple, Protocol
 
+from urllib.parse import quote
+
 from covey.core.defaults import work_mode_tag
-from covey.core import look
+from covey.core import look, web_sync
 from covey.core.jobs import job_stop_action_value
 from covey.core.text import safe_text
 from covey.core.topics import shown_title
 from covey.cards.elements import button_row, find_element, fold, grey, markdown_panel, md, topic_button
 from covey.cards.review import question_preview, queued_summary, running_summary
 from covey.cards.topic_actions import switch_button
-from covey.cards.ui import BODY_PADDING, BODY_SPACING, ROW_ID, banded, speaker_row, topic_badge
+from covey.cards.ui import BODY_PADDING, BODY_SPACING, ROW_ID, banded, link_button, speaker_row, topic_badge
 from covey.core.text import literal
 from covey.cards.card_cost import card_cost, truncate_card_content
 from covey.cards.task_figures import FIGURES_ELEMENT_ID, IO_BOX_ID, STATUS_BLOCK_ID, io_box
@@ -32,8 +34,8 @@ from covey.core.trace import has_subtasks, turn_usage
 class CardLook(NamedTuple):
     """How a job's task card is drawn, worked out by app/clicks/task_card.py card_look: ``steer``, its 补充 button (the
     Harness steers); ``switch``, its 换配置 button; ``slim``, the butler's slim card; ``said``, a grey line under its row
-    saying whose words the turn answers where its readers cannot see them (SAID_ON_WEB: the owner's words typed on the web
-    page in a group's topic, docs/web.md 数据约定 v61), '' for every other turn."""
+    saying whose words the turn answers where its readers cannot see them (who and when, "李四 · 14:05 · 在网页上": the
+    owner's words typed on the web page in a group's topic, docs/web.md 数据约定 v61), '' for every other turn."""
 
     steer: bool = False
     switch: bool = False
@@ -41,7 +43,6 @@ class CardLook(NamedTuple):
     said: str = ""
 
 
-SAID_ON_WEB = "主人在网页工作台说"  # CardLook.said of a group's turn the owner started on the web page (docs/web.md 数据约定 v61).
 SAID_ELEMENT_ID = "said_line"
 
 
@@ -245,17 +246,30 @@ def steer_button(job: Any, label: str = STEER_LABEL) -> dict[str, Any]:
         "kind": "bridge_steer", "topic_id": getattr(job, "topic_id", ""), "job_id": job.job_id})
 
 
+WEB_LABEL, WEB_BUTTON_ID = "打开网页", "running_web"
+
+
+def topic_page_url(topic_id: str) -> str:
+    """The web page's page for topic ``topic_id`` (``/topics/<topic_id>``: the page's key of a topic is its full id, web/client
+    cv/Board.tsx topicPath); '' without the web page (core/web_sync.py page_url) or without a topic."""
+    url = web_sync.page_url()
+    if not url or not topic_id or "?" in url or "#" in url:
+        return ""
+    return url.rstrip("/") + "/topics/" + quote(str(topic_id), safe="")
+
+
 def build_stop_action_row(job: Any, include_steer: bool = False, *, essential: bool = False,
-                          switch: bool = False, label: str = STEER_LABEL) -> list[dict[str, Any]]:
+                          switch: bool = False, label: str = STEER_LABEL, web: str = "") -> list[dict[str, Any]]:
     """The job's buttons (bordered, button_look) in a row that wraps (flow, each column as wide as its label,
-    so none is cut in a topic's side panel), at the bottom of the card. 停止 ends the task, so it comes
-    last, in red. It has no ``confirm``: the client sends nothing on 确定 once the card was redrawn while its
-    dialog was open (a running card's status line redraws every few seconds, and a
-    real 停止 → 确定 never reached the Bridge; a probe card redrawn under an open dialog did the same). An
-    `essential` row has only 停止: the card to fall back on when CardKit rejects the full one. ``switch``: with
-    换配置 (CardLook.switch). ``label``: the 补充 button's (``steer_label``). The element IDs and values are those of
-    every card before (the status line was under the row in older releases; it is in the status block at the top
-    now)."""
+    so none is cut in a topic's side panel), at the bottom of the card. At most three bordered buttons stay in the
+    row (补充, 换配置, 停止); 停止 ends the task, so it comes last among bordered ones, in red. It has no ``confirm``:
+    the client sends nothing on 确定 once the card was redrawn while its dialog was open (a running card's status
+    line redraws every few seconds, and a real 停止 → 确定 never reached the Bridge; a probe card redrawn under an
+    open dialog did the same). An `essential` row has only 停止: the card to fall back on when CardKit rejects the
+    full one. ``switch``: with 换配置 (CardLook.switch). ``label``: the 补充 button's (``steer_label``). ``web``: the
+    topic's page on the web (``topic_page_url``): 打开网页 as a text button after 停止 (none for an ``essential`` row).
+    The element IDs and values are those of every card before (the status line was under the row in older releases;
+    it is in the status block at the top now)."""
     buttons = []
     if essential:
         include_steer = False
@@ -267,6 +281,8 @@ def build_stop_action_row(job: Any, include_steer: bool = False, *, essential: b
         buttons.append(button)
     buttons.append(topic_button("停止", element_id=STOP_ACTION_ELEMENT_ID, tone="danger",
                                 value=job_stop_action_value(job)))
+    if web and not essential:
+        buttons.append({**link_button(WEB_LABEL, web), "element_id": WEB_BUTTON_ID})
     return [button_row(buttons, ACTION_ROW_ELEMENT_ID)]
 
 
@@ -279,7 +295,6 @@ def build_stream_card(
     include_stop_action: bool = False,
     essential: bool = False,
     status: str = "",
-    streaming: bool = True,
 ) -> dict[str, Any]:
     """The task card (the "E" sample): a white title bar of the topic, task and title alone; the
     status, the rest of the status line under it (STATUS_MORE_ID), the grey 输入/输出 box (``io_box``: 输入 in three
@@ -287,8 +302,10 @@ def build_stream_card(
     end), then 执行过程 when the first step comes (inserted after the body), 本轮请求 and 任务详情 as grey blocks, and
     the buttons at the bottom. Every element keeps the ID it had on cards sent before, which keep their order
     (app/clicks/task_card.py StreamingReply.dashboard, io_box). ``status``: the status line to start with, 等待处理 when
-    empty (a queued card's says where its message goes, app/submission.py queued_line). ``streaming``: False for a card
-    sent once its run's streaming ended (app/clicks/cards.py Cards.end_streaming), which starts out of streaming mode.
+    empty (a queued card's says where its message goes, app/submission.py queued_line). The card is sent out of
+    streaming mode (``streaming_mode`` false): every write to it is a plain element update (PATCH, batch_update), none of
+    them the streaming text API, so nothing is turned off before a stop or at the run's end, and the chat list
+    shows its ``config.summary`` from the start, never "[生成中...]".
 
     The butler's card is slim (core/butler.py Traits.slim_card): no title
     bar (the quoted message says it, and a sent one never changes), its speaker's row (``speaker_head``: the picture and
@@ -304,7 +321,9 @@ def build_stream_card(
         request = build_collapsible_markdown_panel("current_question", "本轮请求",
                                                    question_preview(job.user_text, max_lines=40, max_chars=4000))
         buttons = (build_stop_action_row(job, look.steer, essential=essential, switch=look.switch,
-                                         label=steer_label(job, slim)) if include_stop_action else [])
+                                         label=steer_label(job, slim),
+                                         web="" if slim else topic_page_url(getattr(job, "topic_id", "")))
+                   if include_stop_action else [])
         if slim:
             line, content = slim_start(content)  # The slim card's line comes from its body, not ``status``.
             elements = [e for e in (speaker_head(job), answer, slim_activity_element(line),
@@ -321,12 +340,7 @@ def build_stream_card(
         "schema": "2.0",
         "config": {
             "update_multi": True,
-            "streaming_mode": streaming,
-            "streaming_config": {
-                "print_frequency_ms": {"default": 10, "android": 10, "ios": 10, "pc": 10},
-                "print_step": {"default": 10000, "android": 10000, "ios": 10000, "pc": 10000},
-                "print_strategy": "fast",
-            },
+            "streaming_mode": False,
         },
         "body": {
             # A slim card with its speaker's row is spaced as every card that opens with one (docs/ui.md 5.3).

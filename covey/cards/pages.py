@@ -9,8 +9,8 @@ words that open (cards/answer_card.py words_fold) under the first one's row; wha
 (``Paged.alone``: the caller sends that one, cards/answer_card.py tail_card). A card with no row says which it is on a
 grey line first ("分 3 张发 · 1/3").
 
-``fits``: a card one message can carry: at most ANSWER_CARD_BYTES of JSON and at most SENT_BYTES once that JSON is
-escaped again, as the request carries it (Feishu takes 30 KB); a CardKit card (``cardkit``) also within what CardKit
+``fits``: a card one message can carry: at most ANSWER_CARD_BYTES of once-serialized JSON (aligned with
+core/card_limits.py ``check``, which measures ``json_size``); a CardKit card (``cardkit``) also within what CardKit
 renders (cards/card_cost.py). ``split`` cuts after a paragraph, else after a line, else in a line after a sentence's
 end, else where the room ends, never inside inline code, a link or a tag; a code block cut in two is closed on one card
 and opened again on the next, a table goes on under its header row again. ``answer_pages``: cards/review.py
@@ -37,6 +37,9 @@ SENTENCE = 0.6  # A line is cut after its last sentence end when that leaves the
 MIN_ROOM = 2000  # Bytes of text a card takes whatever else it carries, so a text always ends.
 TRIES, SHRINK = 4, 0.85  # Cards that do not fit once finished: cut again, each card's room this much smaller.
 MANY = 99  # The page mark measured before the count is known: "1/99" is as long as most.
+# A reply that takes more cards than this is not sent on them all (B12): its card keeps the conclusion and says the whole of it
+# is the file the topic's own answer went as (app/butler/relay_send.py ``_made``). 300 KB of answer was 16 cards in a row.
+MAX_PAGES = 5
 
 
 @dataclasses.dataclass(frozen=True)
@@ -56,9 +59,8 @@ sent_size = card_limits.sent_size  # The bytes of a card as a message request ca
 
 
 def fits(built, *, cardkit=False) -> bool:
-    """Whether one card message can carry ``built``: ANSWER_CARD_BYTES of JSON and SENT_BYTES as the request carries
-    it, PAGE_NODES tagged nodes; ``cardkit``: a card CardKit creates (a question's copy), within its rendered size too
-    (cards/card_cost.py)."""
+    """Whether one card message can carry ``built``: ANSWER_CARD_BYTES of once-serialized JSON and PAGE_NODES tagged
+    nodes; ``cardkit``: a card CardKit creates (a question's copy), within its rendered size too (cards/card_cost.py)."""
     if not one_card(built):
         return False
     if cardkit:
@@ -218,7 +220,9 @@ def paged(text, draw, *, finish=None, reserve=False) -> Paged:
 
         def room(n, scale=scale):
             used = first if n == 1 else other
-            return (int((ANSWER_CARD_BYTES - used[0] - MARGIN) * scale), int((SENT_BYTES - used[1] - MARGIN) * scale))
+            once = int((ANSWER_CARD_BYTES - used[0] - MARGIN) * scale)
+            # Only once-serialized JSON bytes bound a card message (core/card_limits.py); keep the pair shape for split().
+            return (once, max(once * 4, MIN_ROOM))
         parts = split(text, room)
         total = len(parts)
         cards = [finish(draw(part, n, total, reserve and n == total)) for n, part in enumerate(parts, 1)]

@@ -13,6 +13,7 @@ Top to bottom, element IDs (CardKit takes at most 20 characters, rule 9) in the 
 - the header: the owner's request (in the thread: the topic's T number and title), its first ``HEAD_CHARS`` characters,
   and the state as a tag (在做, 等你, 做完, 停住了, 已停止: core/look.py STATES' words);
 - ``dp_meta``: one grey line, "T53 · 12:41 起 · 用时 2分05秒" (in the thread without the T number, which heads the card);
+- ``dp_by``, in a group once the job was stopped by a click: one grey line, who and when, "张三 · 14:05" (core/by_line.py);
 - ``dp_thread``: the fold 话题 (open while the job works or waits on the owner, closed once it ended), its title line the
   topic's T number, title and workspace (in the thread: 进度 and the workspace); inside it ``dp_body`` (the stage or step
   the job is at) and ``dp_notes``;
@@ -68,6 +69,7 @@ class Dispatch:
     ask_url: str = ""
     who: str = ""  # Its topic as the speaker of the "你问" line (core/look.py speaker): "T48 查登录页的报错".
     threaded: bool = False  # A reply in the thread of the owner's question (the record's ``in_thread``).
+    by: str = ""  # A group's card of a stopped job: who stopped it and when, "张三 · 14:05" (core/by_line.py).
 
 
 def head_words(request) -> str:
@@ -138,6 +140,7 @@ def dispatch_card(dispatch):
                                                                who=dispatch.who, doing=doing, meta=False)
     elements = [ask,
                 md(grey(literal_text(meta_line(dispatch))), element_id="dp_meta", size="notation"),
+                md(grey(literal_text(dispatch.by)), element_id="dp_by", size="notation") if dispatch.by else None,
                 collapsible("dp_thread", thread_title(dispatch), inside, expanded=opened, size="normal_v2"),
                 answer_card.box("dp_io", answer_card.input_lines(dispatch.inputs), list(dispatch.outputs)),
                 *buttons(dispatch)]

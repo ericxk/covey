@@ -564,10 +564,9 @@ def proxy_cards():
 def queued_cards(run):
     """A topic's queued card with a task before it (app/submission.py queued_status, queue_hint; cards/streaming.py
     steer_label): 排队 beside its title, where the message goes under the row (T995) and its 补充 the task it sends
-    it into (现在补给 #430); one being sent into that task as it arrived says so until its receipt (steering_line); one that stayed queued
-    says why in one line; a Harness that takes no supplements (dsh) has no 补充.
+    it into (现在补给 #430); one that stayed queued says why in one line (a message that goes into the task before it gets no card, B7); a Harness that takes no supplements (dsh) has no 补充.
     """
-    from covey.app.submission import queue_hint, queued_status, steering_line
+    from covey.app.submission import queue_hint, queued_status
     from covey.cards.review import render_stream_status
     from covey.cards.streaming import build_stream_card
     from covey.core.harness import HarnessCapabilities
@@ -579,8 +578,6 @@ def queued_cards(run):
     return {
         "queued_behind": build_stream_card(render_stream_status(queued, stage, [queue_hint(queued)]), "任务", run,
                                            job=queued, include_stop_action=True, status=queued_status(queued)),
-        "queued_steering": build_stream_card(render_stream_status(queued, stage), "任务", run, job=queued,
-                                             include_stop_action=True, status=steering_line(queued)),
         "queued_refused_text": render_stream_status(queued, "排队中", [
             "⚠️ 没有补充到 #430：任务正在收尾，不能再补充", queue_hint(queued)]),
         "queued_behind_no_steer": build_stream_card(render_stream_status(plain, stage, [queue_hint(plain)]), "任务",
@@ -653,7 +650,8 @@ def steer_cards():
            for name, fields in arrivals.items()},
         **{f"receipt_{name}": receipt_card({**receipt, **fields}) for name, fields in receipts.items()},
         "stage_lines": {name: stage_line({**receipt, **fields}) for name, fields in receipts.items()},
-        "latest_request": latest_request("📝 **最新补充** 19:00 · 再补充一点"),
+        "latest_request": latest_request("📝 **最新补充** 19:00 · 已补充 · 再补充一点"),
+        "latest_request_unsent": latest_request("📝 **最新补充** 19:00 · 没送到 · 再补充一点：任务正在等回答"),
         "feedback_chooser": feedback_chooser(TOPIC, "d" * 24, [question_record(), question_record(token="e" * 16)]),
         "held_note": note_card({"status": "held", "job_id": 431, "text": "这条先暂存", "topic_id": TOPIC,
                                 "token": "d" * 24}),

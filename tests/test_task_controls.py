@@ -826,25 +826,30 @@ class TaskControlsTest(TopicFixture, unittest.TestCase):
         self.assertFalse(job.progress.stop_shown)
         self.assertTrue([text for text in self.said() if "已经在停了" in text])
 
-    def test_a_run_past_180_s_ends_its_card_s_streaming_and_a_card_sent_later_starts_without(self):
-        # A6: the 180 s close reached only the card there was then: a replacement, a card sent again or one held back
-        # went out streaming and stayed so until the end or Feishu's own close 10 minutes on.
+    def test_a_card_sent_before_cards_left_streaming_mode_is_taken_out_of_it_once_and_a_new_one_never_needs_it(self):
+        # B8: a card is sent with streaming off, so a stop and a run's end have nothing to turn off. A card sent by the
+        # release before (``closed_summary`` None) still gets it, once, at the 180 s mark or a stop.
         job, ctx = self.running_with_card()
         with FakeCardKit() as lark:
-            self.app.cards.end_streaming(ctx, job)
-            self.app.cards.end_streaming(ctx, job)  # Out of streaming with that preview: nothing more to send.
-        self.assertTrue(job.stream_ended)
+            self.app.cards.leave_streaming(ctx, job)
+            self.app.cards.leave_streaming(ctx, job)  # Out of streaming with that preview: nothing more to send.
         self.assertEqual([(c.method, c.path.rsplit("/", 1)[-1]) for c in lark.calls], [("PATCH", "settings")])
         with FakeCardKit() as lark:  # A stop then changes the top at once.
             self.assertTrue(self.app.cards.show_stopping(ctx, job))
         self.assertEqual([c.path.rsplit("/", 1)[-1] for c in lark.calls], ["batch_update"])
         self.app.cards.streaming = True
         job.progress = None
+        job.action_controls_removed = False
         with FakeCardKit({"code": 0, "data": {"card_id": "card-late"}}, sent=("om_late", False)) as lark:
             progress = self.app.cards.create_streaming_reply(ctx, job, "执行中")
+        job.progress = progress
         created = json.loads(next(c for c in lark.calls if c.path.endswith("/cards")).data["data"])
         self.assertFalse(created["config"]["streaming_mode"])
         self.assertEqual(progress.closed_summary, created["config"]["summary"]["content"])
+        with FakeCardKit() as lark:  # Nothing to turn off on it: neither the 180 s mark nor a stop writes settings first.
+            self.app.cards.leave_streaming(ctx, job)
+            self.assertTrue(self.app.cards.show_stopping(ctx, job))
+        self.assertEqual([c.path.rsplit("/", 1)[-1] for c in lark.calls], ["batch_update"])
 
     def test_the_outcome_closes_the_card_and_the_one_a_replacement_took_over_from(self):
         # A7: a replaced card was disabled and never closed; a card disabled again after its last writes skipped the
@@ -883,7 +888,7 @@ class TaskControlsTest(TopicFixture, unittest.TestCase):
         monitor = worker._task_monitor(ctx, job, cards=cards, runtime=mock.Mock(), record_job_state=mock.Mock(),
                                        send_text=mock.Mock(), prefix="p")
         monitor.end_stream()
-        cards.end_streaming.assert_called_once_with(ctx, job)
+        cards.leave_streaming.assert_called_once_with(ctx, job)
 
     def test_an_answered_question_task_says_so_in_its_status_line_and_keeps_what_it_said(self):
         # Repo review U1: the body ("↓ <the reply's lead>") became "已收到回答 · 后续任务 #6 继续处理。结果见下方任务卡。"
