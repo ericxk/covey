@@ -205,7 +205,7 @@
 | 手上的事 | `bridge_overview_dismiss`（带 `topics`） | `Overview.claim`：只改看板记录，应答后由 `tick` 整卡重画 |
 | 不管了留下的那行灰字（手上的事、看板、早晚汇总）的「撤销」 | `bridge_overview_undismiss`（带 `taken`：{话题: 撤下时的 `at`}，早晚汇总和看板上还带 `from`） | `Overview.claim` → `Overview.undo`：只认用户；`undismiss` 把记录里 `at` 还对得上的话题放回（撤下之后又撤了一次的、问题已答或已收的，什么都不动）；应答后 `tick` 整卡重画，来源卡（`unhanded`：看板整卡按新读数重画，早晚汇总按保存的样子重画）也跟着画 |
 | 答完的问题卡下的「去看板」 | `bridge_board_open` | `Digest.claim`：只认用户；有看板、点的是本聊天的卡时（`board_open`），应答后（`after_ack`）发一张新的看板卡（同菜单的「看板」，点击的 `event_id` 作键）；否则 `board_open_ignored` |
-| 看板、手上的事、负责人汇报/回答/恢复卡、整理结果卡上的「找负责人 / 发消息」及提交表单 | `bridge_project_talk`、`bridge_project_talk_send`（`bot_only`，带 `project_id`） | `ProjectTalk.claim`（`app/project/project_talk.py`）：只认用户且核对本聊天；点入口应答后在聊天顶层发一张直达对话表单卡（不裂入子串、路由到负责人话题）；提交后若负责人在跑则直接补充（带结束补排兜底），空闲/停住/收起/做完则以 `turn_source.OWNER`（`via="card"`）直接开新一轮并原卡重画回执 |
+| 看板、手上的事、负责人汇报/回答/恢复卡、整理结果卡上的「找负责人 / 发消息」及提交表单、`/p` 专项直达选人卡 | `bridge_project_talk`、`bridge_project_talk_send`、`bridge_project_slash_*`（`bot_only`，带 `project_id`） | `ProjectTalk.claim`（`app/project/project_talk.py`）与 `ProjectSlash.claim`（`app/project/project_slash.py`）：只认用户且核对本聊天；点入口应答后在聊天顶层发一张直达对话表单卡或 `/p` 选人/撞名卡（均 `update_multi`、不裂入子串、路由到负责人话题）；提交后若负责人在跑则直接补充（带结束补排兜底），空闲/停住/收起/做完则以 `turn_source.OWNER`（`via="card"`）直接开新一轮，并通过 `browse-cards/` 记录在 `resource_lock("card", card_id)` 下 `reserve(file_card(...))` 调 `put_card` 原卡替换（无 CardKit 映射时回退 `patch_card` 或幂等纯文本提示） |
 | 飞书应用待补 | `covey_app_setup`、`bridge_app_setup_skip` | `AppSetup.claim`（表的最后）：`app_setup_start`、`app_setup_busy`（正在补时再点：应答后在卡下回一句“正在补齐……”，`BUSY`）、`app_setup_stale` |
 | 欢迎卡（新部署只发一次，`app/panels/welcome.py`） | `bridge_welcome_try`（带 `example`，示例的序号；`bot_only`） | `Welcome.claim`：只认用户（别人点了 `owner_only`）；同一事件再投递 `duplicate`，不是发出的那张卡或序号不对 `welcome_stale`，这句已经点过 `welcome_again`；否则 `welcome_try`：锁内记下这句在发（`tried`），应答后整卡重画成「已发出」，再把这句作为一条文字消息发到私聊顶层，交给 `handle_event` 当作用户的消息处理（有管家是管家的一轮，没有是一个新话题和它的启动卡）；没发出去的这句可以再点，可能已发出的不再发 |
 
@@ -271,7 +271,7 @@
 - 卡片在确认框打开时重画，“确定”不会到达机器人，所以会重画的卡上的按钮不用 `confirm`。
 - 带按钮的话题行（`cards/ui.py` 的 `topic_row`、`beside`，看板、手上的事、早晚汇总）：外层 `column_set` 的 `flex_mode` 是 `stretch`，文字列 `weighted`、按钮列 `auto`；电脑上按钮在右，窄屏（侧栏约 300px、手机）飞书把两列按顺序各占一整行，按钮换到文字下面，文字列占满宽度。没有按钮的行不变（`none`）。窄屏的阈值只有真机能证明。
 - 一组按钮最多露 3 个有框的，其余降成文字按钮（`type: text`），行用 `flex_mode: flow`、列 `auto`（宽度随字，窄屏折行，不用等宽的 `weighted` 列：300px 宽四个等宽列会伸出卡边）：专项卡（`pj_btns`、`pj_btns_more`）、恢复卡（`cards/recovery.py` 的 `result_actions`，复制诊断总是文字按钮）。按钮的 kind 和回调值不因样子而变。
-- 说话人卡片（答案卡、回带卡、问题卡、专项卡）和任务卡省去 `header` 块，改由正文首行的头像行或标题行呈现身份与状态；这类无页头的卡片 2.0 结构不兼容 `<7.20` 旧版飞书客户端（见 [UI 规范 U2、U3、U45](ui.md#13-拍板记录)）。
+- 说话人卡、任务卡、状态卡、恢复卡、补充/直达表单、代答重发卡、`/p` 结果卡等无 `header` 的卡片 2.0 结构，改由正文首行的头像行或标题行呈现身份与状态；这类无页头 2.0 卡片不兼容 `<7.20` 旧版飞书客户端（见 [UI 规范 U2、U3、U45](ui.md#13-拍板记录)）。
 - 这些只有真实客户端能证明：改卡片表单或回调时按[飞书客户端验收](testing.md#飞书客户端验收)验证，卡片 JSON 有变化时在发布记录里标“客户端待验”。
 - `tests/golden/cards.json`（`test_card_golden`，各种卡片的固定样本）只要有 diff，就是卡片 JSON 变了，按上一条做客户端验收；失败信息列出变了的样本和第一处不同的位置。它只覆盖固定的样本：没有 diff 不等于卡片没变，改了哪个构造函数还要自己看那张卡；样本没画到的分支（新卡片、新状态、新按钮）先补样本。
 
@@ -289,7 +289,7 @@
 
 - 任务卡首次创建被 CardKit 拒绝时，`StreamingCard.create` 去掉可选按钮只留“停止”重建一次，其他元素与完整卡相同；仍失败时在话题里说明（[任务卡没出来](reference.md#任务卡没出来)），日志记 `task card missing`。
 - 飞书接口失败都记一行 `delivery failed`（类别、错误码、操作、是否可重试、次数和截断的说明），不记请求内容。
-- 写卡出口预检（`core/card_limits.py` 的 `check`，`feishu/messenger.py` 的 `refused`）：`patch_card`、`create_card`、`put_card`、`write_card` 发出前都量一次。超过飞书硬上限的不发请求、直接按飞书会回的失败返回（`Failure`，错误码 300305 / 200860，`reason` 照常说清），日志记 `card refused before sending`：任何卡超过 200 个带 tag 的节点；卡片消息（IM 改卡）的 JSON 超过 30 KB。CardKit 的卡不按字节拦（它按渲染大小拒收，任务卡正文最多 28,000 字），只在渲染估算超过 `CARD_COST_BUDGET` 时记日志。超过目标值（195 个节点、29 KB）但没到硬上限的只记 `card over its target`（每种写法每分钟最多一行），不拦。
+- 写卡出口预检（`core/card_limits.py` 的 `check`，`feishu/messenger.py` 的 `refused`）：`patch_card`、`create_card`、`put_card`、`write_card` 以及带卡片体的 `send_message` 发出前都量一次。超过飞书硬上限的不发请求（`send_message` 在 Markdown 模式下预检命中 `refused(..., step="message", message=True)` 时记录日志并自动回退为普通 Markdown 文本，其余写卡直接返回 `Failure`，错误码 300305 / 200860，`reason` 照常说清），日志记 `card refused before sending`：任何卡超过 200 个带 tag 的节点；卡片消息（IM 发卡/改卡）的 JSON 超过 30 KB。CardKit 的卡不按字节拦（它按渲染大小拒收，任务卡正文最多 28,000 字），只在渲染估算超过 `CARD_COST_BUDGET` 时记日志。超过目标值（195 个节点、29 KB）但没到硬上限的只记 `card over its target`（每种写法每分钟最多一行），不拦。IM 改卡返回 `230031`（`CARD_EXPIRED`）时，说明卡片已超过 14 天无法更新，提示前往网页工作台查看。
 - 改卡失败（`Messenger.patch_or_tell`）：整卡替换没成时在这张卡下面回一行，写清哪张卡没更新（确定没发出的写“没更新”，可能已生效的写“可能没更新”）和原因（`transport.reason`），同一张卡只说一次（进程内记着、发送键按卡固定），这一行自己不再触发改卡提示。改卡的结果不许丢：`tests/test_structure.py` 的 `CardWriteTest`（门禁 G3）拦裸调用或赋给 `_` 的 `.patch_card(` / `.put_card(`。
 - 卡片大小：CardKit 拒绝过大的卡（`200860 card over max size`），按渲染后的行、段落、行内标记和表格单元格算，不按字节：几千行短行会被拒，几万字的一段中文不会。`card_cost` 按字节加每行、每个标记、每个单元格的开销估算，实测的拒绝点都在 358,000 以上。
 - 正文只用整卡预算 `CARD_COST_BUDGET`（300,000）减去其他元素（`StreamingReply.others`，加、改、删元素时随时更新）后剩下的部分，截在行尾并注明已截断（`truncate_card_content`）。截断后 `StreamingReply.cut` 为真，结果另以文件或分段消息完整发出。

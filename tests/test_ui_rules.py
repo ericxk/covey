@@ -465,7 +465,7 @@ class MoreFoldTest(unittest.TestCase):
 
 
 class WebSettingsLayoutTest(unittest.TestCase):
-    """U16: the web page's 设置 uses a flat independent top bar (back to workspace, horizontal category tabs 模型/工作空间/记忆/代答/用量/账号与额度/更新,
+    """U14/U16: the web page's 设置 uses a flat independent top bar (back to workspace, horizontal category tabs 模型/工作空间/记忆/代答/用量/账号与额度/更新,
     search box and theme toggle on the right, single-column width with a uniform page heading on every tab); a setting a row in a card
     (its name on the left, its control on the right; one frame, none in another); 「模型」 is one card, a row a role (新话题, 子 Agent only
     while Claude Code is used, 管家和负责人 with 压缩阈值 in its popover, 代答, 辅助模型 with its latest outcome always open under it),
@@ -1000,7 +1000,13 @@ class AppFeelTest(unittest.TestCase):
     def test_a_topic_page_on_a_phone_has_no_tab_bar(self):
         shell = shell_tsx()
         self.assertIn("const noTabs: boolean = !desktop && loc.pathname.startsWith('/topics/');", shell)
+        self.assertIn("const hideTabs: boolean = noTabs || (!desktop && hidePhoneTabs(loc.pathname));", shell)
         self.assertIn("{desktop || noTabs ? null : <TabBar />}", shell)
+        self.assertIn("export const hidePhoneTabs = (pathname: string): boolean => "
+                      "pathname.startsWith('/topics/') || pathname.startsWith('/projects/');",
+                      (self.WEB_CV / "pageMotion.ts").read_text(encoding="utf-8"))
+        self.assertIn("if (hidePhoneTabs(loc.pathname)) return null;",
+                      (self.WEB_CV / "TabBar.tsx").read_text(encoding="utf-8"))
         self.assertIn(".cv.m.notabs .mcomp{margin-bottom:calc(8px + env(safe-area-inset-bottom) + var(--badge-lift, 0px))}",
                       (self.WEB_CV / "feel.css").read_text(encoding="utf-8"))
 
@@ -1416,11 +1422,51 @@ class GroupTopicsTest(unittest.TestCase):
         self.assertIn("{readonly ?? <Composer", self.read("Conversation.tsx"))
 
 
+class WebColourRulesTest(unittest.TestCase):
+    """U8: web stylesheets never put red text on a solid red background, keep white text on danger buttons,
+    and never paint page headers with a red background."""
+
+    WEB_CV = REPO / "web" / "client" / "src" / "cv"
+    RED_TOKEN = re.compile(r"var\(--fail\)|#(?:f2555a|ef4444|dc2626)\b", re.IGNORECASE)
+    SOFT_TINT = re.compile(r"color-mix\(|rgba?\(", re.IGNORECASE)
+    HEADER_SEL = re.compile(r"(?:^|[,\s])(?:\.hd|\.mtop|\.st-topbar)(?:$|[,\s{:.])")
+
+    def test_web_css_avoids_red_text_on_solid_red_and_red_page_headers(self):
+        offending = []
+        red_headers = []
+        for css_path in sorted(self.WEB_CV.glob("*.css")):
+            raw = re.sub(r"/\*.*?\*/", "", css_path.read_text(encoding="utf-8"), flags=re.S)
+            for match in re.finditer(r"([^{}@;]+)\{([^{}]*)\}", raw):
+                selector = " ".join(match.group(1).split())
+                body = match.group(2)
+                color_vals, bg_vals = [], []
+                for decl in body.split(";"):
+                    if ":" not in decl:
+                        continue
+                    prop, val = (part.strip() for part in decl.split(":", 1))
+                    if prop == "color":
+                        color_vals.append(val)
+                    elif prop in ("background", "background-color"):
+                        bg_vals.append(val)
+                solid_red_bg = any(self.RED_TOKEN.search(v) and not self.SOFT_TINT.search(v) for v in bg_vals)
+                red_fg = any(self.RED_TOKEN.search(v) for v in color_vals)
+                if solid_red_bg and red_fg:
+                    offending.append(f"{css_path.name}: {selector}")
+                if self.HEADER_SEL.search(selector) and any(self.RED_TOKEN.search(v) for v in bg_vals):
+                    red_headers.append(f"{css_path.name}: {selector}")
+        self.assertEqual(offending, [], f"红底配红字规则: {offending}")
+        self.assertEqual(red_headers, [], f"红色页头规则: {red_headers}")
+
+    def test_danger_button_uses_white_text_on_red_background(self):
+        css = (self.WEB_CV / "mainmemory.css").read_text(encoding="utf-8")
+        self.assertIn(".cv .mm2-btn.danger{background:var(--fail);border-color:var(--fail);color:#fff}", css)
+
+
 RULES = {"U1": "BandTest", "U2": "HeaderTest", "U3": "SpeakerRowTest", "U4": "QuestionButtonsTest", "U5": "ModelChoiceTest",
-         "U6": "ButtonWordsTest", "U11": "BoardBandTest", "U13": "TidyFailedTest", "U14": "AssistSectionTest",
-         "U15": "MoreFoldTest", "U16": "WebSettingsLayoutTest", "U17": "IconsTest", "U18": "MemoryPathsTest",
-         "U19": "LaunchNoReposTest", "U20": "WebSettingsSearchTest", "U21": "SessionChipTest", "U22": "ProgressLineTest",
-         "U23": "MemoryCanvasTest", "U24": "AppFeelTest",
+         "U6": "ButtonWordsTest", "U8": "WebColourRulesTest", "U11": "BoardBandTest", "U13": "TidyFailedTest",
+         "U14": ("AssistSectionTest", "WebSettingsLayoutTest"), "U15": "MoreFoldTest", "U16": "WebSettingsLayoutTest", "U17": "IconsTest",
+         "U18": "MemoryPathsTest", "U19": "LaunchNoReposTest", "U20": "WebSettingsSearchTest", "U21": "SessionChipTest",
+         "U22": "ProgressLineTest", "U23": "MemoryCanvasTest", "U24": "AppFeelTest",
          "U25": "AppFrameTest", "U26": "WorkspacePageTest", "U27": "PhoneNavTest", "U28": "AlongsideTest",
          "U29": "DayQuotaTableTest", "U30": "HallBriefTest", "U31": "RoleRulesPageTest",
          "U32": "QuietLookTest", "U33": "RailTabsTest", "U34": "PinnedSidebarTest", "U35": "RenameTest",
@@ -1460,9 +1506,10 @@ class DecisionTableTest(unittest.TestCase):
                     self.assertTrue((REPO / rel).is_file(), f"{number} 写的 {rel} 不存在")
 
     def test_this_module_s_rules_are_the_table_s(self):
-        here = {number: re.findall(r"`test_ui_rules\.(\w+)`", cell) for number, cell in decisions()}
-        self.assertEqual({number: names[0] for number, names in here.items() if names}, RULES)
-        known = set(RULES.values())
+        here = {number: tuple(re.findall(r"`test_ui_rules\.(\w+)`", cell)) for number, cell in decisions()}
+        expected = {number: ((val,) if isinstance(val, str) else tuple(val)) for number, val in RULES.items()}
+        self.assertEqual({number: names for number, names in here.items() if names}, expected)
+        known = {name for names in expected.values() for name in names}
         for number, names in here.items():
             for name in names:
                 with self.subTest(rule=number, cls=name):
@@ -1472,9 +1519,10 @@ class DecisionTableTest(unittest.TestCase):
                    if isinstance(obj, type) and obj.__module__ == __name__ and issubclass(obj, unittest.TestCase)
                    and name not in {"DecisionTableTest", "MatrixTest"}}
         self.assertEqual(defined, known, "test_ui_rules.py 中的规则测试类与 RULES 不一致")
-        for number, name in RULES.items():
-            with self.subTest(rule=number):
-                self.assertIn(number, (globals()[name].__doc__ or "").split(":")[0])
+        for number, names in expected.items():
+            for name in names:
+                with self.subTest(rule=number, cls=name):
+                    self.assertIn(number, (globals()[name].__doc__ or "").split(":")[0])
 
 
 if __name__ == "__main__":

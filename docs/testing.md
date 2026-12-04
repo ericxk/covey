@@ -34,10 +34,10 @@ python3 -B -m unittest discover -s tests -p test_steer.py        # 不经地图�
 
 ### 文案的自动检查
 
-- `tests/test_glossary.py`：名词表“不再用”一列由 `covey/core/glossary_words.py` 从 `docs/glossary.md` 直接读出（带限定语的旧词在它的 `CONTEXT` 里写怎么查；名词表新加了带限定语的旧词又没写，测试会失败）；状态词默认扫 `covey/` 全部模块和全部卡片样本，字典的键和 `re` 的模式不算，留着旧词的写进 `STATUS_EXEMPT` 并写原因。扩展的测试也能 `from covey.core import glossary_words` 用同一份词。
+- `tests/test_glossary.py`：名词表“不再用”一列由 `covey/core/glossary_words.py` 从 `docs/glossary.md` 直接读出（带限定语的旧词在它的 `CONTEXT` 里写怎么查；名词表新加了带限定语的旧词又没写，测试会失败）；状态词默认扫 `covey/` 全部模块和全部卡片样本，字典的键和 `re` 的模式不算，留着旧词的写进 `STATUS_EXEMPT` 并写原因；`RuleWritingTest` 另查核心提示词、规则、工具说明与模型可见模块字面量，防止内部黑话与硬译词回流。扩展的测试也能 `from covey.core import glossary_words` 用同一份词。
 - `tests/test_copy.py`：在卡片样本上查 [UI 规范第 6、7 节](ui.md#6-按钮)：正文里让人点的按钮名（点“X”）是现在有的按钮；中文旁边用全角标点和“”，中英文、中文和数字之间留空格（窄位时长除外）；不写“成功”“请注意”、感叹号和营销词；自己的按钮 2 到 5 个汉字、不叫“确定”“好”。每条豁免都写原因，用不上的豁免会让测试失败。
 - `tests/test_look.py` 的 `RecommendedMarkTest`：选项的“推荐”标记只用 `core/look.py` 的 `RECOMMENDED_MARK` 认；`scripts/question_stats.py`、`scripts/owner_metrics.py` 各留一份同样的正则（它们只靠 python3 跑），测试核对两边一样。网页那份等网页下次改动时从 `look.json` 导出。
-- `scripts/code_taste_check.py`：基于 AST 与增量变更行的代码品味检查（禁止静默吞错、无提示静默截断、单调用短助手、业务类测试替身钩子、`except Exception: return None`、内部提示词黑话等）；GitHub CI（`.github/workflows/ci.yml`）与 `scripts/land.py` 入队门禁均启用 `--strict`，新增或改动的行命中即拦。
+- `scripts/code_taste_check.py`：基于 AST 与增量变更（含纯删除 hunk 与私有助手调用次数降至 1 次的回归）的代码品味检查（禁止静默吞错、无提示静默截断、单调用短助手、业务类测试替身钩子、`except Exception: return None`、内部提示词黑话等）；GitHub CI（`.github/workflows/ci.yml`）与 `scripts/land.py` 入队及批合入门禁均启用 `--strict`，命中即拦。
 - `scripts/reply_taste_stats.py`：统计本地真实对话记录中管家、负责人、唤醒轮与话题四类角色的黑话、硬译与排版问题，以及专项沉淀状态，用于定期复盘和前后对照（不进测试门禁，手动运行）。
 
 ### 批量合入
@@ -50,14 +50,14 @@ python3 -B scripts/land.py wait [名字]             # 没等到就接着等（�
 python3 -B scripts/land.py status                  # 队列、正在跑的一批、最近的结果
 ```
 
-- **交卷之前**：分支上提交好（`tests/test_map.json` 的改动不用提交），只跑过本改动相关的测试（`run`）。分支里不要有合并提交，要同步就 rebase。`submit` 入队前先在这个 worktree 里并行跑几个十几秒的模块（`land.py` 的 `GATE`：`test_glossary`、`test_privacy_check`，公开文档里的话题号和日期、隐私检查拦下的路径和地址），接着跑 `scripts/code_taste_check.py --strict` 增量代码品味门禁；若本次分支改动了 `web/` 下的文件，还会自动追加前端核心门禁（`gen-look.mjs --check` 与核心 `.test.mjs` 用例）。任一项没过就不入队、说出失败的用例，修好提交再交；以前这类问题要等整批全量红了才打回。
+- **交卷之前**：分支上提交好（`tests/test_map.json` 的改动不用提交），只跑过本改动相关的测试（`run`）。分支里不要有合并提交，要同步就 rebase。`submit` 入队前先在这个 worktree 里并行跑几个十几秒的模块（`land.py` 的 `GATE`：`test_glossary`、`test_privacy_check`、`test_copy`，公开文档里的话题号和日期、隐私检查拦下的路径和地址、卡片文案规范），接着跑 `scripts/code_taste_check.py --strict` 增量代码品味门禁；若本次分支改动了 `web/` 下的文件，还会自动追加前端核心门禁（`gen-look.mjs --check`、核心 `.test.mjs` 用例与 `npm run lint`，缺失本地 `web/node_modules` 时按 `package-lock.json` 哈希自动临时软链复用共享 `node_modules` 并在结束时清理，确实找不到时直接报错给出 `npm ci` 命令，不再静默降级跳过）。`drive()` 批合入前以及推 `main` 遇到文件重叠重跑时，也会对整批重跑 `code_taste_check --strict` 与条件前端门禁，失败时按分支前缀二分定位并打回带错分支。任一项没过就不入队、只打印实际失败项的复现命令，修好提交再交；以前这类问题要等整批全量红了才打回。
 - **队列**在这个克隆共用的 git 目录里（`git rev-parse --git-common-dir` 下的 `covey-land/`，交的提交在 `refs/land/<名字>`），同一克隆的各 worktree 都看得见；成批之前什么都不推。
 - **一批**：同一时刻只有一个驱动（`submit` 发现没有就在后台起一个，队列空了它自己退出）。它把排队的分支按交卷先后 cherry-pick 到最新的 `origin/main` 上，在自己的 worktree（`covey-land/batch`）里整批跑一次全量（地图过期时跑 `build`，地图随这一批刷新一次），失败的模块照 `test_map.py` 的规矩重跑一次。只改地图的提交不带进来，只在地图上冲突时用 `main` 的。
 - **绿了**快进推 `main`。这期间 `main` 被别人推过、推不上去时，把这一批搬到新的 `main` 上再推（结果里 `moved_onto_newer_main`，这一批的地图提交留给下一批）；新来的提交也改了这一批改的文件时，先在新 `main` 上跑这一批改动选出的测试（`run --diff`）。搬的时候冲突，或者这些测试没过，就从头再成一批。
 - **红了**：先在 `main` 上单独跑失败的模块，`main` 自己也红的算 `main` 的（写进结果的 `mains_own`），这一批照样合入。其余的只跑失败的模块、按分支二分，找出第一个带进失败的分支打回（`kicked`，结果里写着失败的测试），其余重新成批；在那个分支上再跑不出来的失败算负载下的偶发（结果里的 `flaky`），这一批照样合入。和 `main` 或前面的分支冲突的分支也打回（结果里写着冲突的文件）。
 - **合入以后**：话题的分支和 `main` 上的提交号不同（是 cherry-pick 上去的），接着改之前 `git fetch && git rebase origin/main`，已经合入的提交会被 rebase 自动去掉。
 - **等结果**：`submit`、`wait` 都在前台跑（命令超时给到 600 秒）；没等到（退出码 3）就再前台跑一次 `wait`，不要用 `sleep` 加 `status` 反复查。
-- **合入后的钩子**（默认关）：`git config covey.land-hook '<命令>'`（存在这个克隆共用的 `.git/config` 里，各 worktree 都生效）设了时，每批合入之后驱动在后台起一次这条命令（工作目录是克隆的主检出，输出追加到 `covey-land/hook.log`），起不来只在 `driver.log` 记一行，不影响合入。命令里的 `{commit}` 换成 `main` 的新提交，`{batch}` 换成这一批的分支名（逗号分隔），`{tested}` 换成 `1`（全量正是在这个提交上跑过的）或 `0`（全量红过但照样合入，或者搬到了更新的 `main` 上）。用途举例：扩展的安装器跟着 `main` 自动钉版本并上线本机。`git config --unset covey.land-hook` 关掉。
+- **合入后的钩子**（默认关）：`git config covey.land-hook '<命令>'`（存在这个克隆共用的 `.git/config` 里，各 worktree 都生效）设了时，每批合入之后驱动在后台起一次这条命令（工作目录是主仓库目录，输出追加到 `covey-land/hook.log`），起不来只在 `driver.log` 记一行，不影响合入。命令里的 `{commit}` 换成 `main` 的新提交，`{batch}` 换成这一批的分支名（逗号分隔），`{tested}` 换成 `1`（全量正是在这个提交上跑过的）或 `0`（全量红过但照样合入，或者搬到了更新的 `main` 上）。用途举例：扩展的安装器跟着 `main` 自动钉版本并上线本机。`git config --unset covey.land-hook` 关掉。
 
 ### 按改动范围挑测试
 
@@ -313,7 +313,7 @@ python3 -B scripts/cross_release.py compare /absolute/runs/cross-<提交>   # �
 
 ### GitHub 上的 CI
 
-`.github/workflows/ci.yml` 在推 `main` 和 PR 时用 Python 3.10、3.11、3.12 各跑一遍静态检查、隐私检查、文档链接和 `run --full`。
+`.github/workflows/ci.yml` 在推 `main` 和 PR 时运行两类任务：Python 侧用 Python 3.10、3.11、3.12、3.13 矩阵各跑一遍静态检查、隐私检查、文档链接、`scripts/code_taste_check.py --strict`（按校验过的真实 base commit 做增量比对）和 `run --full`；前端 `web` 任务用 Node 22 跑 `npm ci`、`npm run lint`、全部 `test:*`、`gen-look.mjs --check`、`npm run check:deploy` 及托管/自托管两种构建。
 
 - 时区设成 `Asia/Shanghai`，和跑 Covey 的机器一样；测试里写死的日期、时刻按 UTC+8 写。新测试仍别依赖机器时区：代码按固定 +08:00 算的（如早晚汇总的时刻）就用同一个时区算期望值，按本机时间算的就在测试里固定 `TZ`。
 - 测试里的时间串按线上写法 `+08:00` 带冒号；`%z` 写出的 `+0800` 在 3.10 的 `fromisoformat` 上读不出。
