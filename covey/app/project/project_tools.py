@@ -340,6 +340,49 @@ def _bad_tone_words(texts, check_pressure: bool = False) -> list[str]:
     return hits
 
 
+# A report (project_note, report=True) goes to the owner as the lead's own words, so it says the result, what changed and what
+# is next. Leads squeezed a member topic's long delivery into one: line after line of deployment and contract ids, figures of
+# each load test and parentheses inside parentheses, in the words of the repositories and logs ("现网", "零报错"). Such a
+# report is refused with where it is dense and the everyday words to use; the details stay in the topic it came from.
+REPORT_LINE_ZI = 90  # A line longer than this, holding REPORT_LINE_DETAILS ids and figures or REPORT_LINE_BRACKETS parentheses,
+REPORT_LINE_DETAILS = 8  # reads as a topic's figures pasted in, not as a sentence.
+REPORT_LINE_BRACKETS = 3
+REPORT_DETAILS = 20  # A report as a whole: this many ids and figures, or this many parentheses, however its lines are cut.
+REPORT_BRACKETS = 5
+# One id or figure: a commit hash, a number with its separators (10,559, 616/768, 08:00, 87.70%), a version, #24378, !565.
+_DETAIL_RE = re.compile(r"(?<![0-9A-Za-z])[0-9a-f]{7,40}(?![0-9A-Za-z])|[vV#!]?\d+(?:[.,/:：-]\d+)*%?")
+_TOPIC_REF_RE = re.compile(r"(?<![0-9A-Za-z])T\d+")  # "明细在 T12" is what the report is asked to say: not counted.
+_LINK_RE = re.compile(r"\]\([^)\s]*\)|https?://\S+")
+# "零" before a failure word squeezes "nothing failed" into a slogan; 清零、零碎、零点 and the like are not matched.
+_HYPE_RE = re.compile(r"零(失败|报错|错误|抢占|漂移|丢失|缺漏|异常|中断|告警|超时|回退|触碰|误报|故障)")
+PLAIN_WORDS = {"现网": "线上", "裂脑": "多机冲突", "回读": "读回来核对", "主检出": "本地主分支", "收口": "收尾", "终态": "跑完"}
+_PLAIN_RE = re.compile("|".join(PLAIN_WORDS))
+
+
+def report_fix(text) -> str:
+    """What a report the owner is to read has to change before it is kept, in a sentence or two the lead can act on at once;
+    '' when it reads as a short sync. Code and quoted words are left alone, as in ``_bad_tone_words``."""
+    body = _FENCE_RE.sub(lambda match: "\n" * match.group(0).count("\n"), str(text or ""))
+    words = _QUOTED_RE.sub(" ", _INLINE_CODE_RE.sub(" ", body))
+    swaps = [f"“{match.group(0)}”写“没有{match.group(1)}”" for match in _HYPE_RE.finditer(words)]
+    swaps += [f"“{match.group(0)}”写“{PLAIN_WORDS[match.group(0)]}”" for match in _PLAIN_RE.finditer(words)]
+    counted = _TOPIC_REF_RE.sub(" ", _LINK_RE.sub(" ", _QUOTED_RE.sub(" ", _INLINE_CODE_RE.sub(" 0 ", body))))
+    rows, details, brackets = [], 0, 0
+    for at, (line, seen) in enumerate(zip(counted.split("\n"), body.split("\n")), 1):
+        found, opened = len(_DETAIL_RE.findall(line)), line.count("（") + line.count("(")
+        details, brackets = details + found, brackets + opened
+        if zi_count(seen) > REPORT_LINE_ZI and (found >= REPORT_LINE_DETAILS or opened >= REPORT_LINE_BRACKETS):
+            rows.append(f"第 {at} 行 {zi_count(seen)} 字里有 {found} 个编号和数字、{opened} 组括号")
+    parts = []
+    if rows or details >= REPORT_DETAILS or brackets >= REPORT_BRACKETS:
+        where = "；".join(rows) or f"整条有 {details} 个编号和数字、{brackets} 组括号"
+        parts.append(f"这条塞了太多细账（{where}）。主动发给用户的只写结论、关键变化和下一步：结论单独一行，下面两三条短列表，"
+                     "每条一句话；部署号、合约号、各档测试数和括号注释留在话题里，写一句“明细在 T12”。")
+    if swaps:
+        parts.append("换成日常说法：" + "，".join(dict.fromkeys(swaps)) + "。")
+    return "".join(parts)
+
+
 def project_topic_start(env, request):
     pid, record = lead(env, request)
     active(record, "开新话题")
@@ -600,10 +643,10 @@ def project_note(env, request):
     # line presses it there (project_facts.newest_note, project_lead.outcome_line, the decision log's copy below).
     text = text_of(args, limit=project_lead.NOTE_TEXT, strict=True, lines=True)
     if report:
-        bad = _bad_tone_words((text,), check_pressure=False)
-        if bad:
-            return reply(False, f"没有记下汇报：正文带有禁用的旧称呼或黑话（{'、'.join(bad)}），请改成平实的日常中文再发。",
-                         refused="tone")
+        bad, fix = _bad_tone_words((text,), check_pressure=False), report_fix(text)
+        if bad or fix:
+            said = f"正文带有禁用的旧称呼或黑话（{'、'.join(bad)}），请改成平实的日常中文。" if bad else ""
+            return reply(False, f"没有记下汇报：{said}{fix}改好再调一次。", refused="tone")
     item = project_lead.entry(text, limit=None, lines=True, report=report, kind=kind, job=request.job_key)  # Held by text_of.
 
     def change(data):

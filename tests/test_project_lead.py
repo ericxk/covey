@@ -1291,7 +1291,7 @@ class RecordToolsTest(ToolsCase):
         self.assertGreater(len(dense), project_lead.TEXT)
         self.assertLessEqual(len(dense), project_lead.NOTE_TEXT)
         exact = "测" * project_lead.NOTE_TEXT
-        self.assertTrue(self.tool("project_note", text=dense, report=True, kind="milestone", decision=True)["ok"])
+        self.assertTrue(self.tool("project_note", text=dense, kind="milestone", decision=True)["ok"])  # Not a report: see ReportShapeTest.
         self.assertTrue(self.tool("project_note", text=exact, report=True, kind="milestone")["ok"])
         over = self.refused("project_note", text="超" * (project_lead.NOTE_TEXT + 1), report=True, kind="milestone")
         self.assertIn(f"最多 {project_lead.NOTE_TEXT} 字", over)
@@ -1315,7 +1315,7 @@ class RecordToolsTest(ToolsCase):
                            *(f"- 导入 run-{n:03d}: 224 -> 135 rows, 10,559 ok, see /data/bill/run-{n:03d}/report.md" for n in range(12))))
         self.assertGreater(len(dense), project_lead.NOTE_TEXT)
         self.assertLessEqual(zi_count(dense), project_lead.NOTE_TEXT)
-        self.assertTrue(self.tool("project_note", text=dense, report=True, kind="milestone")["ok"])
+        self.assertTrue(self.tool("project_note", text=dense, kind="milestone")["ok"])  # Not a report: see ReportShapeTest.
         self.assertEqual(self.reload()["notes"][-1]["text"], dense)  # Whole, not cut at 600 characters.
         head = "第一批迁完，对账一致。"
         long_line = "- 导入(1a2b3c4d)去掉旧字段，" + "空值对平" * 160
@@ -2027,3 +2027,55 @@ class ToneGuardTest(ToolsCase):
         self.assertEqual(project_tools._bad_tone_words((clean,), check_pressure=True), [])
         ok_report = self.tool("project_note", text="T1255 已把 `run.py` 改好，提交 `a1b2c3d4`，单测 42 例全过。", report=True)
         self.assertTrue(ok_report["ok"])
+
+
+class ReportShapeTest(ToolsCase):
+    """A report the owner reads (project_note, report=True) says the result, what changed and what is next; the ids, figures
+    and parentheses of a member topic's delivery stay in that topic. One written as the delivery pasted in, or in the words
+    of the repositories and logs, is refused with where it is dense and the everyday words to use."""
+
+    # Shaped as a lead's report the owner found unreadable: each line a dump of ids, figures and parentheses.
+    DENSE = ("推理服务现网已完成旧 v2 清理归零，新的 2×16 整机 v3（镜像 1.0.0.18 + 分段图 + 防裂脑）已切回试跑网关，全套验收通过。\n\n"
+             "- 现网与旧资源清理：旧 4×8 部署 31234567 与合约 20001 已双回读归零；新 2×16 整机 32 卡组（部署 31234999、合约 20002，"
+             "到期 12-07 08:00）经 v1414 满准入 32 生效，32/32 网关实例健康、漂移 0 error，别的业务未受影响。\n"
+             "- 实测验收结果：直连 7/7、经网关功能全过；半准入 c=16 热身 155/155 零失败（吞吐 6,401.9、前缀命中 87.70%）；"
+             "满准入 c=32 48 分钟爬坡 431/431 零报错零抢占（前缀命中 91.17%、并发打满 32.0）。\n\n"
+             "抽查发现主检出尚落后最后一笔文档合并（!565），已让 T12 补齐。")
+    # The same news as the owner asked for it: a line of result, then two or three short items.
+    PLAIN = ("推理服务线上已经切到 v3，32 并发放开了，现在可以正常用。\n"
+             "- 旧的 4×8 实例和合约都清理掉了，新版本带上了分段图和避免多机冲突的修复\n"
+             "- 试跑网关上的功能和 48 分钟压测都跑过了，没有报错和抢占，别的业务没受影响（具体部署号和压测数在 T12 里）\n"
+             "- 本地仓库还差最后那笔验收文档没拉齐，我已经让 T12 补上了，复核完就收尾")
+
+    def test_a_report_pasted_from_a_delivery_is_refused_with_where_and_what_to_say(self):
+        answer = self.tool("project_note", text=self.DENSE, report=True, kind="milestone")
+        self.assertFalse(answer["ok"])
+        self.assertEqual(answer["data"].get("refused"), "tone")
+        text = answer["text"]
+        self.assertRegex(text, r"第 3 行 \d+ 字里有 \d+ 个编号和数字、\d+ 组括号")
+        self.assertRegex(text, r"第 4 行 \d+ 字里有")
+        self.assertNotIn("第 1 行", text)  # The result line is a sentence.
+        for words in ("结论单独一行", "两三条短列表", "明细在 T12", "“零失败”写“没有失败”", "“零报错”写“没有报错”",
+                      "“现网”写“线上”", "“裂脑”写“多机冲突”", "“主检出”写“本地主分支”", "改好再调一次"):
+            self.assertIn(words, text)
+        self.assertNotIn("notes", self.reload())  # Nothing kept of a refused report.
+        # The same text as a note on the card only is kept: the owner does not read it as a message.
+        self.assertTrue(self.tool("project_note", text=self.DENSE, kind="note")["ok"])
+
+    def test_a_report_dense_only_as_a_whole_is_refused_too(self):
+        rows = "\n".join(f"- 第 {n} 批：{n * 101} 条、{n * 7}% 、{n}/{n + 2}" for n in range(1, 8))
+        text = project_tools.report_fix("第一批迁完。\n" + rows)
+        self.assertIn("整条有", text)
+        self.assertIn("明细在 T12", text)
+
+    def test_short_syncs_and_everyday_words_go_through(self):
+        for text in (self.PLAIN,
+                     "推理跑到 616/768（80%），剩下的预计 00:25 前跑完；跑完我补齐对比表，再请你定先攻哪个瓶颈",
+                     "T12 已把 `run.py` 改好，提交 `a1b2c3d4`，单测 42 例全过。",
+                     "计数器已经清零，零碎的告警也收拾掉了，零点前会再跑一轮。",
+                     "用户原话里提到“现网”和“零报错”，我按线上环境理解。",
+                     "第一批 576 条双审都写完了，没有缺的。\n- 第二批 T153 在跑，预计 18:00 前出结果\n- 有 3 条源数据缺字段，名单在 T153 里",
+                     "日志里是这样写的：\n```\n现网 35792627 drift 0 error，回读 1/1 2/2 3/3 4/4 5/5 6/6 7/7 8/8\n```\n意思是线上没有漂移。"):
+            self.assertEqual(project_tools.report_fix(text), "", text)
+            self.assertTrue(self.tool("project_note", text=text, report=True)["ok"], text)
+

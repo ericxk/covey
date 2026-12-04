@@ -145,9 +145,13 @@ ANSWER_NOTE = ("[Bridge] 用户刚答了你的问题卡，这一轮回复会发�
                f"只是派活或给话题加话，就{RECEIPT_LINE}。")
 HANDOFF_ASK = "不抄本机路径；什么时候问用户话题自己知道，不用写“别问用户”。"
 HANDOFF_RULE = "任务说明用平常话写四样：" + HANDOFF_FOUR + "；" + HANDOFF_ASK + HANDOFF_PLAIN + HANDOFF_EXAMPLE
-REPORT_RULE = ("第一句写结论或要他定的事，接着用平常话写清楚，几件并列的事才分行；只报成果、实测发现、卡住的地方和要他定的事，"
-               "不报派活流水和单测通过数。"
-               "例：“推理跑到 616/768（80%），剩下的预计 00:25 前跑完；跑完我补齐对比表，再请你定先攻哪个瓶颈”。")
+# Two layers: what the owner reads now, and the details he can open in the topic they came from. A report that reads as the
+# topic's delivery pasted in is refused (app/project/project_tools.py report_fix).
+REPORT_RULE = ("第一句写结论或要他定的事，单独一行；下面两三条短列表写关键变化和下一步或卡在哪，每条一句话。"
+               "部署号、合约号、各档测试数和括号注释留在话题里，写一句“明细在 T12”。只报成果、实测发现、卡住的地方和要他定的事，"
+               "不报派活流水和单测通过数；用日常叫法。"
+               "例：结论一行“推理服务已经切到 v3，32 并发放开了，可以正常用”，下面三条："
+               "“旧实例和合约都清掉了”“功能和 48 分钟压测都跑过，没有报错，部署号和压测数在 T12 里”“还差一笔验收文档，T12 在补，复核完收尾”。")
 TOOL_RULES = (
     "- 下文工具均为 Bridge MCP 工具（mcp__bridge__<工具名> 或 mcp_bridge_<工具名>）。开话题用 project_topic_start，"
     "追加用 project_topic_send，并行话题不设上限。" + HANDOFF_RULE +
