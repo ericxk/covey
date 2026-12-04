@@ -1,7 +1,7 @@
 // 切页的方向（T1002 第二期，cv/pageMotion.ts 的 motionOf）：手机进出二级页左右推、一级页之间瞬切（T1081），电脑只淡入，同一页换页签不动。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { FADE_MS, FRAMES, hidePhoneTabs, keyboardFitState, motionOf, PUSH_MS } from '../client/src/cv/pageMotion.ts';
+import { FADE_MS, FRAMES, hidePhoneTabs, keyboardFitState, motionOf, nextKeyboardBaseline, PUSH_MS } from '../client/src/cv/pageMotion.ts';
 import { composerMaxHeight } from '../client/src/cv/composerText.ts';
 
 const T = '/topics/abc';
@@ -72,18 +72,35 @@ test('手机二级聊天页隐藏底栏（话题页与专项详情页，不含 /
   assert.equal(hidePhoneTabs('/butler'), false);
   assert.equal(hidePhoneTabs('/'), false);
 
-  // 软键盘弹起、收起、捏合缩放
+  // 软键盘弹起、收起、捏合缩放（iOS visualViewport 缩小）
   assert.deepEqual(keyboardFitState(true, 844, { height: 420, offsetTop: 18, scale: 1 }), { open: true, height: '420px', top: '18px' });
   assert.deepEqual(keyboardFitState(false, 844, { height: 420, offsetTop: 0, scale: 1 }), { open: false, height: '', top: '' });
   assert.deepEqual(keyboardFitState(true, 844, { height: 820, offsetTop: 0, scale: 1 }), { open: false, height: '', top: '' });
   assert.deepEqual(keyboardFitState(true, 844, { height: 420, offsetTop: 0, scale: 1.5 }), { open: false, height: '', top: '' });
 
-  // 手机软键盘弹起时（如语音输入法仅剩 360px 可视区），编辑区限高被收紧在约 4-5 行（≤132px）内不挤垮对话区
+  // Android adjustResize：innerHeight 与 visualViewport.height 同步缩小（差值为 0），依赖无键盘基线识别
+  const b0 = nextKeyboardBaseline(null, 390, 844, 844, true);
+  assert.deepEqual(b0, { width: 390, height: 844 });
+  const bResize = nextKeyboardBaseline(b0, 390, 430, 430, false);
+  assert.equal(bResize.height, 844, '同宽度下软键盘挤矮不冲掉基线高度');
+  assert.deepEqual(keyboardFitState(true, 430, { height: 430, offsetTop: 0, scale: 1 }, bResize.height), { open: true, height: '430px', top: '0px' });
+  assert.deepEqual(keyboardFitState(true, 780, { height: 780, offsetTop: 0, scale: 1 }, bResize.height), { open: false, height: '', top: '' }, '地址栏收放 64px 不误判键盘');
+  // 屏幕旋转到横屏（宽度变化 > 40px）：重置基线为横屏高度，避免误把横屏当键盘
+  const bLand = nextKeyboardBaseline(b0, 844, 390, 390, false);
+  assert.deepEqual(bLand, { width: 844, height: 390 });
+  assert.deepEqual(keyboardFitState(true, 390, { height: 390, offsetTop: 0, scale: 1 }, bLand.height), { open: false, height: '', top: '' });
+
+  // 手机软键盘弹起时（含 iOS visualViewport 与 Android adjustResize kbOpen=true），编辑区限高收紧到 48–132px
   const kbH = composerMaxHeight({
     desktop: false, big: false, innerHeight: 844, visualHeight: 360, convHeight: 300,
     chromeHeight: 68, belowHeight: 40, elTop: 160, inConv: true,
   });
   assert.ok(kbH >= 48 && kbH <= 132, `键盘态输入区限高 ${kbH}px 应在 48–132px 内`);
+  const androidKbH = composerMaxHeight({
+    desktop: false, big: false, innerHeight: 430, visualHeight: 430, convHeight: 378,
+    chromeHeight: 68, belowHeight: 40, elTop: 220, inConv: true, kbOpen: true,
+  });
+  assert.ok(androidKbH >= 48 && androidKbH <= 132, `Android adjustResize 键盘态限高 ${androidKbH}px 应在 48–132px 内`);
   const normalH = composerMaxHeight({
     desktop: true, big: false, innerHeight: 900, visualHeight: 900, convHeight: 800,
     chromeHeight: 80, belowHeight: 40, elTop: 500, inConv: true,

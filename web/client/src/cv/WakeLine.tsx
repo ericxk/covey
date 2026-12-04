@@ -16,7 +16,7 @@ export const WakeLine: React.FC<{ t: TurnView; now: number; hl?: boolean }> = ({
   const line: string = t.body.replace(/^负责人调度：/u, '');
   const why: string = (t.wake?.why ?? '').trim();
   return (
-    <div className={`wk${open ? ' open' : ''}${hl ? ' hl' : ''}`} data-seq={t.seq} data-testid="lead-wake">
+    <div className={`wk${open ? ' open' : ''}${hl ? ' hl' : ''}`} data-seq={t.seq} data-topic-key={t.topic_key || undefined} data-testid="lead-wake">
       <button type="button" className="wk-row" aria-expanded={open} onClick={() => setOpen((v: boolean) => !v)}>
         <ChevronRight className="wk-chev" aria-hidden="true" />
         <span className="wk-tag">调度</span>

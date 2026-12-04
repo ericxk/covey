@@ -146,6 +146,7 @@ export function chatMarks(groups: Group[]): Mark[] {
       const by: boolean = !!(o.by && o.by !== 'owner') || !!o.via;
       out.push({
         seq: o.seq,
+        topicKey: o.topic_key,
         title: said || (o.images?.length ? '（图片）' : '（空）'),
         body: reply,
         meta: `${by ? `${saidLabel(o, !!o.answers?.length)} · ` : ''}${shortWhen(o.started_at)}`,

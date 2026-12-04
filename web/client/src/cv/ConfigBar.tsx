@@ -143,7 +143,14 @@ export const ConfigBar: React.FC<{
   const where: string = repoLabel(topic?.repos) || ((config?.workspace ?? workspace) ? `${all && isRepoMode(all) ? '主目录' : '工作区'} ${config?.workspace ?? workspace}` : '');
   const engine: string = model ? `${model.harness_title} · ${topic?.model_name || model.label}` : engineText(topic);
   const label: string = [where, engine].filter(Boolean).join(' · ');
-  if (!all || !data || !config || !base || (topic && !topicAllows(topic, 'switch'))) return <span className="t3 cfg-ro" style={{ fontSize: 12 }}>{label}</span>;
+  if (!all || !data || !config || !base || (topic && !topicAllows(topic, 'switch'))) {
+    return (
+      <span className="t3 cfg-ro" style={{ fontSize: 12 }} title={label}>
+        {where && engine ? <span className="cfg-where">{where} · </span> : null}
+        <span className="cfg-eng">{engine || where}</span>
+      </span>
+    );
+  }
 
   const cur: SwitchSel = sel ?? base;
   const changed: string[] = changedFields(base, cur);

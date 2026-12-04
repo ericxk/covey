@@ -15,7 +15,7 @@ const PAD_BOTTOM = 56;
 export const JumpRail: React.FC<{
   marks: Mark[];
   feed: React.RefObject<HTMLDivElement | null>;
-  onJump: (seq: number) => void;
+  onJump: (seq: number, topicKey?: string) => void;
 }> = ({ marks, feed, onJump }) => {
   const [boxH, setBoxH] = useState<number>(0);
   const [active, setActive] = useState<number>(marks.length - 1);
@@ -26,7 +26,7 @@ export const JumpRail: React.FC<{
   const [held, setHeld] = useState<{ top: number; g: number } | null>(null);
   const card = useRef<HTMLDivElement>(null);
   const btns = useRef<(HTMLButtonElement | null)[]>([]);
-  const seqKey: string = marks.map((m: Mark) => m.seq).join(',');
+  const seqKey: string = marks.map((m: Mark) => `${m.topicKey ?? ''}:${m.seq}`).join(',');
 
   // 眼前这条：滚动时（每帧最多一次）和内容变了时重算
   useEffect(() => {
@@ -36,12 +36,21 @@ export const JumpRail: React.FC<{
     const measure = (): void => {
       raf = 0;
       const base: number = el.getBoundingClientRect().top - el.scrollTop;
-      const at = new Map<number, number>();
+      const atByTopic = new Map<string, number>();
+      const atBySeq = new Map<number, number>();
       el.querySelectorAll<HTMLElement>('[data-seq]').forEach((x: HTMLElement) => {
         const s = Number(x.dataset.seq);
-        if (!at.has(s)) at.set(s, x.getBoundingClientRect().top - base);
+        const top: number = x.getBoundingClientRect().top - base;
+        if (!atBySeq.has(s)) atBySeq.set(s, top);
+        const tk: string | undefined = x.dataset.topicKey;
+        if (tk) {
+          const k = `${tk}:${s}`;
+          if (!atByTopic.has(k)) atByTopic.set(k, top);
+        }
       });
-      const tops: (number | null)[] = marks.map((m: Mark) => at.get(m.seq) ?? null);
+      const tops: (number | null)[] = marks.map((m: Mark) => (
+        m.topicKey ? (atByTopic.get(`${m.topicKey}:${m.seq}`) ?? atBySeq.get(m.seq) ?? null) : (atBySeq.get(m.seq) ?? null)
+      ));
       setActive(activeIndex(tops, { top: el.scrollTop, client: el.clientHeight, height: el.scrollHeight }));
       setBoxH(el.clientHeight);
     };
@@ -76,7 +85,7 @@ export const JumpRail: React.FC<{
 
   const go = (i: number): void => {
     const x: Mark | undefined = marks[i];
-    if (x) onJump(x.seq);
+    if (x) onJump(x.seq, x.topicKey);
   };
   const at = (e: React.PointerEvent | React.MouseEvent, prev: number | null): number =>
     pickIndex(e.clientY - e.currentTarget.getBoundingClientRect().top, g, marks.length, prev);
@@ -112,7 +121,7 @@ export const JumpRail: React.FC<{
         {marks.map((x: Mark, i: number) => (
           <button
             type="button"
-            key={x.seq}
+            key={`${x.topicKey ?? ''}:${x.seq}`}
             data-i={i}
             ref={(b: HTMLButtonElement | null) => { btns.current[i] = b; }}
             className={`jr-t${i === cur ? ' on' : ''}${i === shown ? ' hv' : ''}${x.quiet ? ' quiet' : ''}`}

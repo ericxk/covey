@@ -607,9 +607,9 @@ const ProjectGroup: React.FC<{
           <Link
             to={base}
             className={`a-gname${onProject ? ' on' : ''}`}
-            title={`${p.title}（点开直达负责人对话${canProjectRename && onProject ? '，双击可改名' : ''}）${p.goal ? `\n${p.goal}` : ''}`}
+            title={`${p.title}（点开直达负责人对话${canProjectRename && loc.pathname === base ? '，双击可改名' : ''}）${p.goal ? `\n${p.goal}` : ''}`}
             {...hoverProject(qc, p.key)}
-            onDoubleClick={canProjectRename && onProject ? (e: React.MouseEvent) => { e.preventDefault(); e.stopPropagation(); startRename(rid); } : undefined}
+            onDoubleClick={canProjectRename && loc.pathname === base ? (e: React.MouseEvent) => { e.preventDefault(); e.stopPropagation(); startRename(rid); } : undefined}
           >
             <span className="a-project-avatar" title={leadBusy && lead ? `负责人 · ${toneWord(toneOf(lead))}` : '负责人'}>
               <RoleAvatar name={p.avatar} />

@@ -570,7 +570,7 @@ test('网页工作台体检 A 类（T1253）：链接里的状态、字重、动
   assert.match(conv, /onStop=\{stoppable \? stop : undefined\}/u);
 });
 
-test('网页工作台 B1–B3（T1253，用户 12-04 定）：窄电脑外壳、话题页一个重点、去光晕和竖条（看板渐变数字保留）', () => {
+test('网页工作台 B1–B3（T1253，用户 12-04 定）：窄电脑外壳、话题页一个重点、去光晕和竖条', () => {
   const bp = read('hooks/use-breakpoint.ts');
   assert.match(bp, /const DESKTOP = '\(min-width: 768px\)'/u, '≥768 走电脑外壳，底部标签栏只给更窄的');
   assert.match(bp, /const WIDE = '\(min-width: 1024px\)'/u);
@@ -582,7 +582,7 @@ test('网页工作台 B1–B3（T1253，用户 12-04 定）：窄电脑外壳、
   assert.match(read('cv/Shell.tsx'), /import '\.\/a11y\.css';\nimport '\.\/plain\.css';/u);
   const plain = read('cv/plain.css');
   for (const rule of ['.cv.cv,.cv.cv.light{--glow:0}', '.cv.cv .send{box-shadow:none}', '.cv.cv .qc{box-shadow:none}', '.cv.cv .composer::before{display:none}', '.cv.cv .nb-act{border-left:1px solid var(--line)}']) assert.ok(plain.includes(rule), rule);
-  assert.match(read('cv/v2.css'), /background-clip:text/u, '看板结论数字的渐变照旧（ui.md 2.3）');
+  assert.doesNotMatch(read('cv/scheme1.css'), /background-clip:\s*text/u, '方案 1 看板结论数字已去掉渐变');
 });
 
 test('网页工作台 B4（T1253，用户 12-04 定）：字号收到刻度、间距 4 的倍数（2/6/10 是半档，1px 是对齐微调）', async () => {
@@ -600,7 +600,7 @@ test('网页工作台 B4（T1253，用户 12-04 定）：字号收到刻度、�
       const val = m[1].replace(/(?:calc|var|min|max|clamp)\([^()]*(?:\([^()]*\)[^()]*)*\)/gu, '');
       for (const n of val.matchAll(/(?<![\w.])-?(\d+(?:\.\d+)?)px\b/gu)) {
         const px = Number(n[1]);
-        assert.ok(px !== Math.trunc(px) || [0, 1, 2, 6, 10].includes(px) || px % 4 === 0, `${f}：间距 ${px}px（${m[0].slice(0, 60)}）`);
+        assert.ok(Number.isInteger(px) && ([0, 1, 2, 6, 10].includes(px) || px % 4 === 0), `${f}：间距 ${px}px（${m[0].slice(0, 60)}）`);
       }
     }
   }

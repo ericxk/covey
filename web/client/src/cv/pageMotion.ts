@@ -99,31 +99,75 @@ export interface KeyboardFitView {
   scale: number;
 }
 
+export interface KeyboardBaseline {
+  width: number;
+  height: number;
+}
+
 export interface KeyboardFitResult {
   open: boolean;
   height: string;
   top: string;
 }
 
-/** 根据可视视口推算软键盘是否弹起以及工作台应锁定的高和上沿（纯函数，供单测） */
-export function keyboardFitState(typing: boolean, innerHeight: number, vv: KeyboardFitView): KeyboardFitResult {
-  const open: boolean = typing && Math.abs(vv.scale - 1) < 0.01 && innerHeight - vv.height > 80;
+/**
+ * 维护无键盘基线高度（按视口宽度分桶，兼容屏幕旋转与分屏）：
+ * - 宽度变化超过 40px（横竖屏旋转、左右分屏）时重置基线，避免误把横屏矮视口当成键盘；
+ * - 同宽度下保留见过的最大高度（仅在未打字稳定后才允许下调），同时兜住 Android adjustResize 偶发早于 focusin 的一帧。
+ */
+export function nextKeyboardBaseline(
+  cur: KeyboardBaseline | null,
+  innerWidth: number,
+  innerHeight: number,
+  vvHeight: number,
+  allowShrink = false,
+): KeyboardBaseline {
+  const h: number = Math.max(innerHeight, vvHeight);
+  if (!cur || Math.abs(cur.width - innerWidth) > 40) {
+    return { width: innerWidth, height: h };
+  }
+  return { width: innerWidth, height: allowShrink ? h : Math.max(cur.height, h) };
+}
+
+/** 根据可视视口与无键盘基线推算软键盘是否弹起（兼容 iOS visualViewport 与 Android adjustResize；纯函数，供单测） */
+export function keyboardFitState(
+  typing: boolean,
+  innerHeight: number,
+  vv: KeyboardFitView,
+  baselineHeight?: number,
+): KeyboardFitResult {
+  if (!typing || Math.abs(vv.scale - 1) >= 0.01) return { open: false, height: '', top: '' };
+  const vvShrink: number = innerHeight - vv.height;
+  const resizeShrink: number = baselineHeight && baselineHeight > 0 ? baselineHeight - vv.height : 0;
+  const open: boolean = vvShrink > 80 || resizeShrink > 120;
   if (!open) return { open: false, height: '', top: '' };
   return { open: true, height: `${Math.round(vv.height)}px`, top: `${Math.round(Math.max(0, vv.offsetTop))}px` };
 }
 
-/** 键盘开着时工作台对齐可视区（只在手机布局）：同步挂 kb-open 类收起大厅等一级页底部导航栏，收起后恢复 */
+/** 键盘开着时工作台对齐可视区（只在手机布局）：兼容 iOS 与 Android adjustResize，同步挂 kb-open 收起底栏与次级导航 */
 export function useKeyboardFit(phone: boolean): void {
   useEffect(() => {
+    if (!phone) return undefined;
     const vv: VisualViewport | null | undefined = window.visualViewport;
-    if (!phone || !vv) return undefined;
     // 写在工作台（.cv）上，不写 html 根（T1081：根上的变量一变，整棵树都要重算样式）；一帧最多写一次，值没变不写
     const host = (): HTMLElement | null => document.querySelector<HTMLElement>('.cv');
+    const readView = (): KeyboardFitView => (
+      vv ? { height: vv.height, offsetTop: vv.offsetTop, scale: vv.scale } : { height: window.innerHeight, offsetTop: 0, scale: 1 }
+    );
+    let baseline: KeyboardBaseline | null = nextKeyboardBaseline(null, window.innerWidth, window.innerHeight, readView().height, true);
     let last = '';
+    let kbWas = false;
     let raf = 0;
+    let settleTimer = 0;
+    const notifyKb = (nextOpen: boolean): void => {
+      if (nextOpen === kbWas) return;
+      kbWas = nextOpen;
+      window.dispatchEvent(new Event('cv-kb'));
+    };
     const clear = (): void => {
       const el: HTMLElement | null = host();
       el?.classList.remove('kb-open');
+      notifyKb(false);
       if (!last) return;
       last = '';
       el?.style.removeProperty('--app-h');
@@ -131,8 +175,23 @@ export function useKeyboardFit(phone: boolean): void {
     };
     const apply = (): void => {
       raf = 0;
+      const view: KeyboardFitView = readView();
       const typing: boolean = !!document.activeElement?.matches?.(EDITABLE);
-      const st: KeyboardFitResult = keyboardFitState(typing, window.innerHeight, vv);
+      baseline = nextKeyboardBaseline(baseline, window.innerWidth, window.innerHeight, view.height, false);
+      if (settleTimer) {
+        window.clearTimeout(settleTimer);
+        settleTimer = 0;
+      }
+      // 未打字且视口变矮并稳定 400ms（例如竖屏分屏拖动）：同步下调基线，避免后续接外接键盘误判
+      if (!typing && baseline.height - Math.max(window.innerHeight, view.height) > 40) {
+        settleTimer = window.setTimeout(() => {
+          settleTimer = 0;
+          if (document.activeElement?.matches?.(EDITABLE)) return;
+          const v: KeyboardFitView = readView();
+          baseline = nextKeyboardBaseline(baseline, window.innerWidth, window.innerHeight, v.height, true);
+        }, 400);
+      }
+      const st: KeyboardFitResult = keyboardFitState(typing, window.innerHeight, view, baseline.height);
       if (!st.open) {
         clear();
         return;
@@ -141,6 +200,7 @@ export function useKeyboardFit(phone: boolean): void {
       const el: HTMLElement | null = host();
       if (!el) return;
       el.classList.add('kb-open');
+      notifyKb(true);
       if (next === last) return;
       last = next;
       el.style.setProperty('--app-h', st.height);
@@ -149,17 +209,20 @@ export function useKeyboardFit(phone: boolean): void {
     const fit = (): void => {
       if (!raf) raf = window.requestAnimationFrame(apply);
     };
-    vv.addEventListener('resize', fit);
-    vv.addEventListener('scroll', fit);
+    vv?.addEventListener('resize', fit);
+    vv?.addEventListener('scroll', fit);
+    window.addEventListener('resize', fit);
     document.addEventListener('focusin', fit);
     document.addEventListener('focusout', fit);
     fit();
     return () => {
-      vv.removeEventListener('resize', fit);
-      vv.removeEventListener('scroll', fit);
+      vv?.removeEventListener('resize', fit);
+      vv?.removeEventListener('scroll', fit);
+      window.removeEventListener('resize', fit);
       document.removeEventListener('focusin', fit);
       document.removeEventListener('focusout', fit);
       if (raf) window.cancelAnimationFrame(raf);
+      if (settleTimer) window.clearTimeout(settleTimer);
       clear();
     };
   }, [phone]);

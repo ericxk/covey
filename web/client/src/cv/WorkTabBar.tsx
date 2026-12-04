@@ -20,6 +20,7 @@ import {
   closeOtherWorkTabs,
   closeRightWorkTabs,
   closeWorkTab,
+  isEditableElement,
   isMacPlatform,
   isSettingsPath,
   isTabHintTrigger,
@@ -127,7 +128,12 @@ export const WorkTabBar: React.FC = () => {
         setAltHeld(false);
         return;
       }
-      if (isTabHintTrigger(e)) setAltHeld(true);
+      const editing: boolean = isEditableElement(e.target) || isEditableElement(document.activeElement);
+      if (editing) {
+        setAltHeld(false);
+        return;
+      }
+      if (isTabHintTrigger(e, editing)) setAltHeld(true);
       else if (e.ctrlKey || e.metaKey || e.shiftKey) setAltHeld(false);
     };
     const onUp = (e: KeyboardEvent): void => {

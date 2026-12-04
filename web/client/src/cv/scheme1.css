@@ -323,8 +323,13 @@
   min-width: 46px;
 }
 
-.cv.cv .a-side .a-tp.dim .a-tlogo .a-tbadge:not(.none) {
-  opacity: 0.72;
+/* 静默/已取消话题行（.dim）：去掉半透明压暗，改回中性灰底高对比（深浅色均 ≥ 8:1，与 a11y.css 对齐） */
+.cv.cv .a-side .a-tp.dim .a-tlogo .a-tbadge:not(.none),
+.cv.cv.light .a-side .a-tp.dim .a-tlogo .a-tbadge:not(.none) {
+  opacity: 1;
+  background: var(--s3);
+  color: var(--t2);
+  border-color: var(--line);
 }
 
 /* 对话消息头、移动话题顶栏与大厅引用/胶囊：话题 T 号作为真实头像清晰可见（权重高于按需加载的 room.css / unify.css） */
@@ -807,7 +812,6 @@
   border: 0;
   cursor: pointer;
   flex: none;
-  opacity: 0.7;
 }
 
 .cv .wt-x svg {
@@ -818,7 +822,6 @@
 .cv .wt-x:hover {
   background: var(--hover);
   color: var(--t1);
-  opacity: 1;
 }
 
 .cv .wt-kbd-hint {
@@ -832,6 +835,7 @@
   color: var(--t3);
   font-family: var(--mono);
   font-size: 11px;
+  font-weight: 500;
   line-height: 20px;
   display: inline-flex;
   align-items: center;
@@ -842,7 +846,6 @@
   background: var(--accent-bg);
   border-color: color-mix(in srgb, var(--a1) 45%, var(--line2));
   color: var(--a1);
-  font-weight: 600;
 }
 
 @media (max-width: 960px) {

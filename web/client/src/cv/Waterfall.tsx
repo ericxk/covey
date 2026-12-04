@@ -118,9 +118,9 @@ export interface ProcessStreamProps {
 
 /**
  * 方案 1「叙事主线交织流」（对标 Claude Extended Thinking + Perplexity Steps）：
- * - 整块收窄至 660px 舒适阅读宽度，彻底淘汰空旷横向甘特与 280px 固定高度嵌套滚框；
+ * - 整块对齐 740px 对话阅读列宽，彻底淘汰空旷横向甘特与 280px 固定高度嵌套滚框；
  * - 中文进展为主时间线章节，每段触发的 1–3 个工具收成轻胶囊挂在对应章节下方，点击原地展开全宽步骤行与 64px 耗时微条；
- * - 无中文进展的纯工具轮次自动呈现为 660px 收窄紧凑全宽步骤流，支持按需筛选 ≥5 秒慢步骤与点击查看原命令。
+ * - 无中文进展的纯工具轮次自动呈现为 740px 全宽紧凑步骤流，支持按需筛选 >5 秒慢步骤与点击查看原命令。
  */
 export const ProcessStream: React.FC<ProcessStreamProps> = ({
   steps,
@@ -184,7 +184,7 @@ export const ProcessStream: React.FC<ProcessStreamProps> = ({
   );
 
   const plainFilteredSteps: ProcessStepItem[] = useMemo(
-    () => (slowOnly ? model.steps.filter((s: ProcessStepItem) => s.slow || s.failed || s.running) : model.steps),
+    () => (slowOnly ? model.steps.filter((s: ProcessStepItem) => s.slow || s.running) : model.steps),
     [model.steps, slowOnly],
   );
   const plainSlice = useMemo(

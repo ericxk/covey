@@ -64,7 +64,7 @@ export const OwnerBubble = React.memo(function OwnerBubble({ o, answers, hl, rou
     ? local.length === o.images.length ? o.images.map((img: TurnImage, i: number): DrawnImage => (img.gone ? img : { ...img, src: local[i].src })) : o.images
     : local.length ? local : undefined;
   return (
-    <div className={`um${imgs?.length ? ' has-img' : ''}${qa ? ' has-qa' : ''}`} data-seq={o.seq} style={hl ? { boxShadow: JUMP_RING } : undefined}>
+    <div className={`um${imgs?.length ? ' has-img' : ''}${qa ? ' has-qa' : ''}`} data-seq={o.seq} data-topic-key={o.topic_key || undefined} style={hl ? { boxShadow: JUMP_RING } : undefined}>
       <div className="um-tx">
         {label ? (
           <span className="a-who">
@@ -163,7 +163,7 @@ export const AgentTurn = React.memo(function AgentTurn({ turn, hl, who, avatar, 
   const hasLiveCard: boolean = live && (!!cur || hasLiveNotes || !!liveWaitSub || !!liveNote?.text || hasFigs);
   const ring: React.CSSProperties = hl ? { boxShadow: JUMP_RING, borderRadius: 10 } : {};
   return (
-    <div className="msg" data-seq={turn.seq} data-room-key={roomKey} style={ring}>
+    <div className="msg" data-seq={turn.seq} data-topic-key={turn.topic_key || topicKey || undefined} data-room-key={roomKey} style={ring}>
       <div className="who">
         {avatar ?? <span className="avc">{who.slice(0, 1)}</span>}
         <b>{who}</b>

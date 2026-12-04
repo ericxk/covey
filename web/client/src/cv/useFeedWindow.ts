@@ -25,6 +25,26 @@ const FEED_STEP = 30;
 /** 一组的稳定 key（分组每次重算都是新对象，按它找回上一次的同一组） */
 export const groupKey = (g: Group): string => (g.agent ? g.agent.key : `o:${g.owner[0]?.key ?? ''}`);
 
+export interface HlTarget {
+  seq: number;
+  topicKey?: string;
+}
+
+/** 高亮判定：大厅/负责人页混排多说话人时同时校验 topic_key，单话题页按 seq 匹配 */
+export function isHlMatch(hl: HlTarget | null, turn: { seq: number; topic_key?: string }): boolean {
+  if (!hl || hl.seq !== turn.seq) return false;
+  return !hl.topicKey || turn.topic_key === hl.topicKey;
+}
+
+function findSeqElement(root: HTMLElement | null, seq: number, topicKey: string | null): Element | null {
+  if (!root) return null;
+  if (!topicKey) return root.querySelector(`[data-seq="${seq}"]`);
+  for (const node of root.querySelectorAll(`[data-seq="${seq}"]`)) {
+    if (node.getAttribute('data-topic-key') === topicKey) return node;
+  }
+  return null;
+}
+
 /**
  * 对话的末屏窗口（从 Conversation.tsx 搬出来，T1171）：只画最后几组、往上翻再挂上更早的一段（更早的没取过就按 K2/K3 分段取），
  * 以及按 ?seq=、?turn=、刻度栏、?collab= 定位到那一轮（不在窗口里就先把窗口放到它）。
@@ -50,7 +70,7 @@ export function useFeedWindow({ topicKey, desktop, groups, hall, anchor, roomTur
   turns: TurnView[];
   location: Location;
   syncLatest: () => void;
-  setHl: (seq: number | null) => void;
+  setHl: (target: HlTarget | null) => void;
 }) {
   // -- 末屏窗口化（T1081）：只画最后 win 组，往上翻到顶再挂上更早的一段（更早的没取过就按 K2/K3 分段取）----------------------
   const saved: number | undefined = getFeedWin(topicKey);
@@ -148,32 +168,38 @@ export function useFeedWindow({ topicKey, desktop, groups, hall, anchor, roomTur
   }, [canEarlier, firstShown, paneActive]);
 
   // 刻度导航（JumpRail）点的跳转：和链接里的 ?seq= 走同一条路（展开那一轮、滚过去、闪一下），不改地址；换了地址就以地址为准
-  const [jump, setJump] = useState<{ seq: number; id: number; at: string } | null>(null);
+  const [jump, setJump] = useState<{ seq: number; topicKey?: string; id: number; at: string } | null>(null);
   const jumpNow: boolean = !!jump && jump.at === location.key;
-  const wantSeq: number | null = (() => {
-    if (jump && jumpNow) return jump.seq;
+  const wantTarget: HlTarget | null = (() => {
+    if (jump && jumpNow) return { seq: jump.seq, topicKey: jump.topicKey || (room ? topicKey : undefined) };
     const params = new URLSearchParams(location.search);
     const turnKey: string | null = params.get('turn');
     if (turnKey) {
       const hit: TurnView | undefined = turns.find((t: TurnView) => t.key === turnKey);
-      if (hit) return hit.seq;
+      if (hit) return { seq: hit.seq, topicKey: room ? (hit.topic_key || topicKey) : undefined };
     }
     const v: string | null = params.get('seq');
-    return v && Number.isFinite(Number(v)) ? Number(v) : null;
+    if (v && Number.isFinite(Number(v))) {
+      return { seq: Number(v), topicKey: room ? topicKey : undefined };
+    }
+    return null;
   })();
+  const wantSeq: number | null = wantTarget?.seq ?? null;
+  const wantTopicKey: string | null = wantTarget?.topicKey ?? null;
   const doneFor = useRef<string>('');
   const roomFetchedFor = useRef<string>('');
   useEffect(() => {
     // 第 0 帧只画问题卡（hold）时对话还没画：先不定位，也不记成定位过；hold 在依赖里，放开那一下再来（T1120 F1）
     if (wantSeq === null || hold || !loaded) return;
-    const id = `${location.key}:${wantSeq}:${jumpNow ? jump?.id : ''}`;
+    const id = `${location.key}:${wantTopicKey ?? ''}:${wantSeq}:${jumpNow ? jump?.id : ''}`;
     if (doneFor.current === id) return;
-    const el: Element | null | undefined = box.current?.querySelector(`[data-seq="${wantSeq}"]`);
+    const el: Element | null = findSeqElement(box.current, wantSeq, wantTopicKey);
     // 不在画出来的那一段（末屏窗口化）：在更早的组里就把窗口放到它；还没取到就往前取到它（K2/K3），取到了再来
-    const matchTurn = (t: TurnView): boolean => t.seq === wantSeq && (!room || t.topic_key === topicKey);
+    const matchTurn = (t: TurnView): boolean => t.seq === wantSeq && (!wantTopicKey || t.topic_key === wantTopicKey);
     const gi: number = el ? -1 : groups.findIndex((g: Group) => g.owner.some(matchTurn) || (!!g.agent && matchTurn(g.agent)));
+    const fetchTopicKey: string = wantTopicKey ?? topicKey;
     const canFetchRoom: boolean = !!room && older && !!roomTurns.length && roomFetchedFor.current !== id
-      && !roomTurns.some((t: RoomTurn) => t.topic_key === topicKey && t.seq === wantSeq);
+      && !roomTurns.some((t: RoomTurn) => t.topic_key === fetchTopicKey && t.seq === wantSeq);
     const canFetchTopic: boolean = !room && older && !!turns.length && wantSeq < turns[0].seq;
     const act: LocateAction = locateAction({ hold, loaded, found: !!el, groupIndex: gi, start, canFetchOlder: canFetchTopic || canFetchRoom });
     if (act === 'expand') setWin(groups.length - gi + 2);
@@ -181,7 +207,7 @@ export function useFeedWindow({ topicKey, desktop, groups, hall, anchor, roomTur
     else if (act === 'fetch') {
       if (room) {
         roomFetchedFor.current = id;
-        void loadOlderRoom(qc, roomProject, { topicKey, seq: wantSeq });
+        void loadOlderRoom(qc, roomProject, { topicKey: fetchTopicKey, seq: wantSeq });
       } else {
         void loadOlderTurns(qc, topicKey, wantSeq);
       }
@@ -194,9 +220,10 @@ export function useFeedWindow({ topicKey, desktop, groups, hall, anchor, roomTur
     el.scrollIntoView({ block: tall ? 'start' : 'center' });
     fs.current = F.unfollow(fs.current);
     syncLatest();
-    setHl(wantSeq);
+    setHl({ seq: wantSeq, topicKey: wantTopicKey ?? undefined });
     const t: number = window.setTimeout(() => setHl(null), 3000);
     return () => window.clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [wantSeq, loaded, turns, roomTurns, location.key, jump, start, hold]);
 
   // 链接里的 ?collab=：滚到那次协作的往返（或回执），展开、闪一下

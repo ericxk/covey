@@ -4,6 +4,8 @@
 export interface Mark {
   /** 跳过去时找的 data-seq */
   seq: number;
+  /** 大厅/负责人页混排多说话人时限定目标 topic_key，防止同序号串跳 */
+  topicKey?: string;
   /** 卡片标题：你说的那句（话题页是这一轮的概括） */
   title: string;
   /** 卡片正文：它怎么答的，取开头 */

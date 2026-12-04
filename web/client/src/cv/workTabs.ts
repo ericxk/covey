@@ -315,9 +315,19 @@ export function tabShortcutBadge(idx: number, total: number): string {
   return '';
 }
 
-/** 仅按住 Option（macOS）/ Alt（Win/Linux）且未在中文输入法组字、未叠加 Cmd/Ctrl/Shift 时显示标签编号角标 */
-export function isTabHintTrigger(e: TabShortcutKeyEvent): boolean {
-  if (e.isComposing) return false;
+/** 判断事件目标或当前焦点是否处于文本编辑控件内（避免 macOS 输入框 Option+方向键跳词误亮顶栏标签角标） */
+export function isEditableElement(target: EventTarget | null): boolean {
+  if (!target || typeof target !== 'object') return false;
+  const el = target as { tagName?: string; isContentEditable?: boolean; closest?: (sel: string) => Element | null };
+  const tag: string = (el.tagName ?? '').toUpperCase();
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
+  if (el.isContentEditable) return true;
+  return !!el.closest?.('[contenteditable="true"], [contenteditable=""], [role="textbox"]');
+}
+
+/** 仅按住 Option（macOS）/ Alt（Win/Linux）且未在编辑输入、未在中文输入法组字、未叠加 Cmd/Ctrl/Shift 时显示标签编号角标 */
+export function isTabHintTrigger(e: TabShortcutKeyEvent, editing = false): boolean {
+  if (editing || e.isComposing) return false;
   if (e.ctrlKey || e.metaKey || e.shiftKey) return false;
   return e.key === 'Alt' || e.altKey;
 }

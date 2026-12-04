@@ -549,4 +549,20 @@ test('顶部标签栏 Option/Alt +1..+9 角标、拖拽防误切、?fetch=1 豁�
   assert.match(readCv('Sidebar.tsx'), /<span>停住了<\/span>/u);
   assert.match(readCv('Sidebar.tsx'), /a-pin-drop-float/u);
   assert.match(readCv('Sidebar.tsx'), /a-loose-pill/u);
+
+  // 7. 终轮复审 5 项缺陷与 5 处打磨守卫
+  assert.equal(WT.isTabHintTrigger({ key: 'Alt', altKey: true, ctrlKey: false, metaKey: false, shiftKey: false }, true), false, '输入框聚焦时 Option 跳词不触发顶栏标签角标');
+  assert.equal(WT.isEditableElement({ tagName: 'TEXTAREA' }), true);
+  assert.equal(WT.isEditableElement({ tagName: 'DIV', isContentEditable: true }), true);
+  assert.equal(WT.isEditableElement({ tagName: 'BUTTON', isContentEditable: false }), false);
+  const fw = readCv('useFeedWindow.ts');
+  assert.match(fw, /getAttribute\('data-topic-key'\) === topicKey/u);
+  assert.match(readCv('Conversation.tsx'), /hl=\{isHlMatch\(hl, rt\)\}/u);
+  assert.match(readCv('Waterfall.tsx'), /model\.steps\.filter\(\(s: ProcessStepItem\) => s\.slow \|\| s\.running\)/u);
+  assert.match(readCv('mobile.css'), /\.mcomp-bar \.mcfg \.cfg-busy-note\{display:none\}/u);
+  assert.match(readCv('Sidebar.tsx'), /onDoubleClick=\{canProjectRename && loc\.pathname === base \?/u);
+  const s1css = readCv('scheme1.css');
+  assert.doesNotMatch(s1css, /\.a-tp\.dim \.a-tlogo \.a-tbadge:not\(\.none\)[\s\S]{0,60}opacity:\s*0\.72/u);
+  assert.doesNotMatch(s1css, /\.cv \.wt-x\s*\{[^}]*opacity:\s*0\.7/u);
+  assert.doesNotMatch(s1css, /\.cv \.wt-kbd-hint\.on\s*\{[^}]*font-weight:\s*600/u);
 });

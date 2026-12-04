@@ -35,7 +35,7 @@ import { groupTurns, knownKey, mentionInfo, receiptOf, roomCollabs, topicRows, t
 import { UnreadLine, LivePill, ContextMeter, PendingList, QuestionSlot, chatMarks } from './ConvBits';
 
 import { useFeedScroll } from './useFeedScroll';
-import { groupKey, useFeedWindow } from './useFeedWindow';
+import { groupKey, isHlMatch, useFeedWindow, type HlTarget } from './useFeedWindow';
 import { useConvRoute } from './useConvRoute';
 import { useConvStop } from './useConvStop';
 import { scrollBehavior } from './scrollMotion';
@@ -115,7 +115,7 @@ export const Conversation: React.FC<{
   const error: Error | null = room ? rq.error : tq.error;
   const refetch = room ? rq.refetch : tq.refetch;
   const location = useLocation();
-  const [hl, setHl] = useState<number | null>(null);
+  const [hl, setHl] = useState<HlTarget | null>(null);
   const [expanded, setExpanded] = useState<Set<number>>(new Set());
   const qc = useQueryClient();
   const elCache = useRef<Map<string, React.ReactElement>>(new Map());
@@ -380,20 +380,20 @@ export const Conversation: React.FC<{
               );
             }
             if (g.agent && g.agent.role === 'event' && g.agent.wake) {
-              return <React.Fragment key={g.agent.key}>{daySep}<WakeLine t={g.agent} now={now} hl={hl === g.agent.seq} /></React.Fragment>;
+              return <React.Fragment key={g.agent.key}>{daySep}<WakeLine t={g.agent} now={now} hl={isHlMatch(hl, g.agent)} /></React.Fragment>;
             }
             if (g.agent && g.agent.role === 'event') {
               return (
                 <React.Fragment key={g.agent.key}>
                   {daySep}
-                  <div className="mem" data-seq={g.agent.seq} style={{ justifyContent: 'center', margin: '8px 0' }}>
+                  <div className="mem" data-seq={g.agent.seq} data-topic-key={g.agent.topic_key || undefined} style={{ justifyContent: 'center', margin: '8px 0' }}>
                     <span>{g.agent.body}</span>
                     <span className="t3">{shortWhen(g.agent.started_at ?? g.agent.ended_at, now)}</span>
                   </div>
                 </React.Fragment>
               );
             }
-            const folded: boolean = !!g.agent && g.n <= foldBelow && !expanded.has(g.n) && hl !== g.agent.seq;
+            const folded: boolean = !!g.agent && g.n <= foldBelow && !expanded.has(g.n) && !isHlMatch(hl, g.agent);
             if (folded && g.agent) {
               const first: string = g.agent.body.replace(/[#>*`|_-]+/gu, ' ').replace(/\s+/gu, ' ').trim().slice(0, 60);
               return (
@@ -403,6 +403,7 @@ export const Conversation: React.FC<{
                     type="button"
                     className="old"
                     data-seq={g.agent.seq}
+                    data-topic-key={g.agent.topic_key || undefined}
                     style={{ display: 'block', width: '100%', textAlign: 'left', cursor: 'pointer' }}
                     aria-expanded="false"
                     onClick={() => setExpanded((cur: Set<number>) => new Set([...cur, g.n]))}
@@ -425,7 +426,7 @@ export const Conversation: React.FC<{
                   <ChatRound
                     owner={g.owner}
                     agent={g.agent}
-                    hl={hl}
+                    hl={hl?.seq ?? null}
                     who={topicWho}
                     avatar={faceEl(topicFace)}
                     fail={g.agent && g.agent.status === 'failed' ? (() => {
@@ -444,12 +445,12 @@ export const Conversation: React.FC<{
                 ) : room && rt && g.agent && speaker(rt, snap, butlerKey).kind === 'topic' ? (
                   <>
                     {line}
-                    <RelayTurn t={rt} topic={topicMap.get(rt.topic_key)} hl={hl === rt.seq} onQuote={quoteFn(rt)} />
+                    <RelayTurn t={rt} topic={topicMap.get(rt.topic_key)} hl={isHlMatch(hl, rt)} onQuote={quoteFn(rt)} />
                   </>
                 ) : room ? (
                   <>
                     {g.owner.map((o: TurnView) => (
-                      <OwnerBubble key={o.key} o={o} answers={g.agent?.answers} hl={hl === o.seq} route={routeEl(o as RoomTurn)} />
+                      <OwnerBubble key={o.key} o={o} answers={g.agent?.answers} hl={isHlMatch(hl, o)} route={routeEl(o as RoomTurn)} />
                     ))}
                     {line}
                     {g.agent && rt ? (() => {
@@ -461,7 +462,7 @@ export const Conversation: React.FC<{
                       return (
                         <AgentTurn
                           turn={ag}
-                          hl={hl === ag.seq}
+                          hl={isHlMatch(hl, rt)}
                           who={sp.name}
                           avatar={faceEl(sp)}
                           onQuote={quoteFn(rt)}
@@ -487,7 +488,7 @@ export const Conversation: React.FC<{
                     })() : null}
                   </>
                 ) : (
-                  <ChatRound owner={g.owner} agent={g.agent} hl={hl} who={who} />
+                  <ChatRound owner={g.owner} agent={g.agent} hl={hl?.seq ?? null} who={who} />
                 )}
               </React.Fragment>
             );
@@ -511,7 +512,7 @@ export const Conversation: React.FC<{
         </div>
       </div>
       {marks.length > 1 ? (
-        <JumpRail marks={marks} feed={box} onJump={(seq: number) => setJump((j) => ({ seq, id: (j?.id ?? 0) + 1, at: location.key }))} />
+        <JumpRail marks={marks} feed={box} onJump={(seq: number, tk?: string) => setJump((j) => ({ seq, topicKey: tk, id: (j?.id ?? 0) + 1, at: location.key }))} />
       ) : null}
       {sel ? <SelectionQuote at={{ x: sel.x, y: sel.y }} onClick={() => quoteOf(sel.turn, sel.text)} /> : null}
       {askSeen ? null : stage === 'unread' ? (

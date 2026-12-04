@@ -276,6 +276,7 @@ export const Composer: React.FC<{
       belowHeight: below,
       elTop: el.getBoundingClientRect().top,
       inConv: !!conv,
+      kbOpen: !!el.closest('.cv.kb-open'),
     });
     if (big) {
       el.style.maxHeight = '';
@@ -309,9 +310,13 @@ export const Composer: React.FC<{
     if (conv && ro) ro.observe(conv);
     const vv: VisualViewport | null | undefined = typeof window !== 'undefined' ? window.visualViewport : undefined;
     vv?.addEventListener('resize', bump);
+    window.addEventListener('resize', bump);
+    window.addEventListener('cv-kb', bump);
     return () => {
       ro?.disconnect();
       vv?.removeEventListener('resize', bump);
+      window.removeEventListener('resize', bump);
+      window.removeEventListener('cv-kb', bump);
     };
   }, [liveRich, richReady]);
   // 编辑器挂上了（按需加载完）：重算一次上限、接上对话区的高

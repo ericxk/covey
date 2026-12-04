@@ -20,17 +20,18 @@
 .cv.m.kb-open .mcomp{margin-bottom:6px}
 .cv.cv .mcomp:focus-within{border-color:color-mix(in srgb,var(--a1) 55%,var(--line2))}
 .cv.cv .mcomp .in{width:100%;min-height:40px;padding:10px 12px 4px;border:0;border-radius:0;background:transparent;box-shadow:none;display:block;color:var(--t1)}
-.cv.cv .mcomp .mcomp-bar{display:flex;align-items:center;gap:4px;padding:4px 8px 6px;min-width:0}
+.cv.cv .mcomp .mcomp-bar{display:flex;align-items:center;gap:8px;padding:4px 8px 6px;min-width:0}
 .cv.cv .mcomp .mcomp-bar .sp{flex:1;min-width:4px}
-.cv.cv .mcomp .mcomp-bar .pl{width:32px;height:32px;border-radius:8px;background:transparent;box-shadow:none;color:var(--t2);display:inline-flex;align-items:center;justify-content:center;flex:none;cursor:pointer}
+.cv.cv .mcomp .mcomp-bar .pl{width:36px;height:36px;border-radius:8px;background:transparent;box-shadow:none;color:var(--t2);display:inline-flex;align-items:center;justify-content:center;flex:none;cursor:pointer}
 .cv.cv .mcomp .mcomp-bar .pl:hover:not(:disabled){background:var(--hover);color:var(--t1)}
 .cv.cv .mcomp .mcomp-bar .pl svg{width:16px;height:16px}
-.cv.cv .mcomp .mcomp-bar .mcfg{margin:0;flex:0 1 auto;min-width:0;max-width:56%}
-.cv.cv .mcomp .mcomp-bar .mcfg .cfg-btn{height:28px;padding:0 8px;gap:4px;border-color:var(--line);border-radius:999px;background:var(--s1);color:var(--t2);font-size:12px;max-width:100%}
+.cv.cv .mcomp .mcomp-bar .mcfg{margin:0;flex:0 1 auto;min-width:0}
+.cv.cv .mcomp .mcomp-bar .mcfg .cfg-btn{height:30px;padding:0 8px;gap:4px;border-color:var(--line);border-radius:999px;background:var(--s1);color:var(--t2);font-size:12px;max-width:100%}
 .cv.cv .mcomp .mcomp-bar .mcfg .cfg-where{display:none}
-.cv.cv .mcomp .mcomp-bar .mcfg .cfg-ro{line-height:28px;font-size:12px}
-.cv.cv .mcomp .mcomp-bar .stopb{height:32px;padding:0 10px;border-radius:999px;flex:none}
-.cv.cv .mcomp .mcomp-bar .send{width:32px;height:32px;border-radius:50%;flex:none}
+.cv.cv .mcomp .mcomp-bar .mcfg .cfg-busy-note{display:none}
+.cv.cv .mcomp .mcomp-bar .mcfg .cfg-ro{line-height:30px;font-size:12px}
+.cv.cv .mcomp .mcomp-bar .stopb{height:36px;padding:0 10px;border-radius:999px;flex:none}
+.cv.cv .mcomp .mcomp-bar .send{width:36px;height:36px;border-radius:50%;flex:none}
 .cv.cv .mcomp .mcomp-bar .send svg{width:16px;height:16px}
 
 /* 2. 手机页头的胶囊：「成员」只留图标和人数，标题和副标题多让出地方 */
@@ -51,10 +52,8 @@
 /* 4. 触屏上的小文字按钮（白名单的暂停、移除这类）：点区至少 40px 高 */
 @media (pointer:coarse){
   .cv.m .st-link{min-height:40px;padding:0 6px}
-  /* 用量页的分段按钮（今天 / 7 天…、token / 话题 / 任务）、回答下的「复制」、输入区的「交给管家 / 开新话题」：手指点得准 */
+  /* 用量页的分段按钮（今天 / 7 天…、token / 话题 / 任务）、输入区的「交给管家 / 开新话题」：手指点得准（.afoot-copy 热区由 a11y.css 统一扩到 44px） */
   .cv.m .us-seg button{min-height:34px;padding:0 12px}
-  .cv.m .afoot-copy{position:relative}
-  .cv.m .afoot-copy::after{content:"";position:absolute;inset:-6px -4px}
   .cv.m .lx-switch button{min-height:32px;padding:0 12px}
 }
 
