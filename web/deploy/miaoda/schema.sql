@@ -48,6 +48,8 @@ CREATE INDEX IF NOT EXISTS idx_topics_project_key ON topics(project_key);
 CREATE INDEX IF NOT EXISTS idx_topics_state ON topics(state);
 -- 快照增量（?since=）按它找变过的话题，页面开着时每秒一次（T876）
 CREATE INDEX IF NOT EXISTS idx_topics_touched ON topics(_updated_at);
+-- 搜索按话题号找（T514、纯数字 514，数据约定 v68）
+CREATE INDEX IF NOT EXISTS idx_topics_number ON topics(number);
 
 CREATE TABLE IF NOT EXISTS turns (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),

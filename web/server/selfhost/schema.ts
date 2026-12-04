@@ -22,6 +22,8 @@ export const SCHEMA: string[] = [
   'CREATE INDEX IF NOT EXISTS idx_topics_state ON topics(state)',
   // 快照增量（?since=）按它找变过的话题（同妙搭 schema.sql，T1082 补齐）
   'CREATE INDEX IF NOT EXISTS idx_topics_touched ON topics(_updated_at)',
+  // 搜索按话题号找（T514、纯数字 514，v68）
+  'CREATE INDEX IF NOT EXISTS idx_topics_number ON topics(number)',
   `CREATE TABLE IF NOT EXISTS turns (
     key varchar(160) PRIMARY KEY, topic_key varchar(128) NOT NULL, seq integer NOT NULL DEFAULT 0,
     role varchar(16) NOT NULL DEFAULT 'agent', status varchar(16) NOT NULL DEFAULT 'done', body text NOT NULL DEFAULT '',

@@ -45,6 +45,7 @@ import { usePlatformBadge, TabBar } from './TabBar';
 import { WorkTabBar } from './WorkTabBar';
 import { isSettingsPath, parseWorkRoute, tabId, useWorkTabs, type WorkTab } from './workTabs';
 import { ProjectAvatarPicker } from './ProjectAvatarPicker';
+import { QuickSwitch } from './QuickSwitch';
 
 // 两侧栏拖过的宽度（T741）：模块载入时就放上，首屏按记下的宽度画
 try {
@@ -264,6 +265,7 @@ const Shell: React.FC = () => {
         {desktop || noTabs ? null : <TabBar />}
       </div>
       <ProjectAvatarPicker />
+      <QuickSwitch />
     </div>
   );
 };

@@ -20,6 +20,7 @@ import { PinButton, useCanPin } from './PinBits';
 import { TitleEdit } from './TitleEdit';
 import { byMember, groupLine, isLeftGroup, readonlyWords, starterWords, topicAllows } from './groups';
 import { scrollBehavior } from './scrollMotion';
+import { ArchiveFetch, fetchWanted } from './ArchiveFetch';
 
 /** 网页上只能看的话题（如机器人已不在该群）：说明原因，仍支持置顶、改名与记为看过 */
 const ReadOnlyBar: React.FC<{ t: SnapshotTopic }> = ({ t }) => (
@@ -150,9 +151,20 @@ const TopicPage: React.FC = () => {
   const drawerCount: string = t?.progress?.plan_total
     ? `${t.progress.plan_done ?? 0}/${t.progress.plan_total}`
     : '';
+  // 超过 30 天、网页上没有的话题（搜索里点了带 ?fetch=1 来）：先取回，有了再画对话
+  if (!t && fetchWanted(loc.search)) {
+    return (
+      <div className="a-topic">
+        <div className="a-center">
+          <ArchiveFetch topicKey={key} here={false} />
+        </div>
+      </div>
+    );
+  }
   return (
     <div className="a-topic">
       <div className="a-center">
+        {t && fetchWanted(loc.search) ? <ArchiveFetch topicKey={key} here /> : null}
         <TopicHead t={t} workspace={workspace} failed={failed} drawerCount={drawerCount} onOpenDrawer={() => setDrawerOpen(true)} />
         <Conversation
           key={key}

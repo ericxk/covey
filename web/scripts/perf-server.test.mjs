@@ -363,7 +363,8 @@ test('定档（K4）：发件和问回执总是交互；X-Covey-Intent 认 user/
   assert.equal(requestPrio('page', 'GET', '/api/snapshot', undefined, undefined), 1);
   assert.equal(requestPrio('page', 'GET', '/api/snapshot', 'whatever', undefined), 1);
   assert.equal(requestPrio('page', 'GET', '/api/stats', undefined, undefined), 2);
-  assert.equal(requestPrio('page', 'GET', '/api/search', undefined, undefined), 2);
+  assert.equal(requestPrio('page', 'GET', '/api/search', undefined, undefined), 1, '搜索（v68）和别的页面请求同档');
+  assert.equal(requestPrio('page', 'GET', '/api/search', 'user', undefined), 0, '⌘K 边打边搜按交互');
   assert.equal(requestPrio('page', 'GET', '/api/stats', 'user', undefined), 0, '点了的统计按交互');
   assert.equal(requestPrio('sync', 'GET', '/openapi/sync/inbox', undefined, undefined), 0);
   assert.equal(requestPrio('sync', 'POST', '/app/app_x/openapi/sync/ack', 'prefetch', '999999'), 0);

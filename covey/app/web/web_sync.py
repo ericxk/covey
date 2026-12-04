@@ -55,13 +55,17 @@ from covey.app.web import web_files, web_images, web_memory, web_pairing, web_qu
 from covey.app.web.web_collect import Collector, Shared
 from covey.app.web.web_ops import TOKEN, Ops
 from covey.app.web.web_push_client import Client, WebError
-from covey.core import avatars, board_read, file_cache, projects, spaces, store, topic_pins, web_sync
+from covey.core import avatars, board_read, file_cache, projects, spaces, store, topic_gist, topic_pins, web_sync
+from covey.core.butler import butler_topic_id
 from covey.core.topics import custom_title, topic_file, topic_title
 from covey.core.loops import Stuck, Worker
 from covey.core.state import epoch_seconds, read_object, write_json
 
 FULL_SECONDS = web_sync.FULL_SECONDS  # A full pass starts this long after the last one ended (its own thread reads it a slice a step).
 DETAIL_SECONDS = 300.0  # 用量明细 is pushed at most this often (push_usage_detail): the biggest item, read from every job record.
+# 历史话题目录 (push_archive, data contract v68): the newest ARCHIVE_MOST of the topics a pass left off the page, some 150 bytes each.
+ARCHIVE_MOST = 3000
+ARCHIVE_ESSENCE_CHARS = 80
 # 群里的话题 (data contract v61, ``group_scope``): the groups shown and their views are read again at most this often; a group's name is
 # asked of Feishu again after GROUP_NAME_SECONDS, its members (the names of who started its topics) at most that often, and a lookup
 # that failed is tried again after GROUP_RETRY_SECONDS. All of it in a short thread of its own (web-groups, ``refresh_groups``).
@@ -286,6 +290,8 @@ class WebSync:
         self.quota_stamps, self.quota_lock, self.quota_failed = None, threading.Lock(), 0  # The 账号与额度 item (push_quota).
         self.detail_at, self.detail_lock, self.detail_failed = 0.0, threading.Lock(), 0  # The 用量明细 item (push_usage_detail).
         self.schedules_stamps, self.schedules_lock, self.schedules_failed = None, threading.Lock(), 0  # The 周期任务 item (push_schedules).
+        # The 历史话题目录 item (push_archive): what it was built from, failures in a row, each old topic's row by its last job's time.
+        self.archive_stamp, self.archive_failed, self.archive_rows = None, 0, {}
         # The 主目录的文件 item (push_home_files, v52): what it was built from, its lock, failures in a row, a thread of the pass's under way.
         self.home_files_stamps, self.home_files_lock, self.home_files_failed = None, threading.Lock(), 0
         self.home_files_running, self.home_warmed = False, False
@@ -1204,6 +1210,8 @@ class WebSync:
         self.push_usage_detail(now, full=full)
         passer.mark("schedules")
         self.push_schedules(chat, full=full)
+        passer.mark("archive")
+        self.push_archive(chat, passer.archived)
         passer.mark("home_files")
         self.home_files_due(full=full)
         passer.mark("images")
@@ -1789,6 +1797,54 @@ class WebSync:
             return 0
         finally:
             self.home_files_lock.release()
+
+    def push_archive(self, chat, archived) -> int:
+        """The ``settings`` item ``topic_archive`` (历史话题目录, data contract v68): the topics the full pass leaves off the page
+        (``archived``: older than TOPIC_DAYS, not pinned nor fetched back, Collector.collect_pass), newest first, ARCHIVE_MOST at most
+        (``cut`` how many more): its key, T number, title, project and the essence of its gist, for the page's search to find a T number
+        whose topic is gone and fetch it back (topic_fetch). Built when the topics left off or their last jobs moved; each topic's row
+        read once a last job (its topic.json, gist and project record). Only to a page that says contract ARCHIVE_FROM or newer (an
+        older one refuses the key and the batch with it). How many went."""
+        state = getattr(self.env, "state_dir", None)
+        if not state or not chat or not self.page_says(web_sync.ARCHIVE_FROM):
+            return 0
+        stamp = web_sync.rev(sorted(archived.items()))
+        if stamp == self.archive_stamp:
+            return 0
+        butler, names, rows = butler_topic_id(chat), {}, {}
+        newest = sorted(((at, topic) for topic, at in archived.items() if topic != butler), reverse=True)
+        for at, topic in newest[:ARCHIVE_MOST]:
+            kept = self.archive_rows.get(topic)
+            if kept is not None and kept[0] == at:
+                rows[topic] = kept
+                continue
+            label, title = board_read.topic_label(state, topic)
+            found = projects.topic_project(state, topic)
+            if found is not None and found.id not in names:
+                names[found.id] = str(projects.read_record(state, found.id).get("name") or "")
+            project = names[found.id] if found is not None else ""
+            if found is not None and found.role == projects.LEAD:
+                title = f"{project or '专项'} · 负责人"
+            essence = str(topic_gist.read(state, topic).get("essence") or "")
+            rows[topic] = (at, {"key": topic, "number": int(label[1:]) if label[1:].isdigit() else None, "title": title,
+                                "project": project, "at": at,
+                                "essence": essence if len(essence) <= ARCHIVE_ESSENCE_CHARS else essence[:ARCHIVE_ESSENCE_CHARS - 1] + "…"})
+        self.archive_rows = rows
+        data = {"topics": [rows[topic][1] for _, topic in newest[:ARCHIVE_MOST]], "cut": max(0, len(newest) - ARCHIVE_MOST)}
+        each = web_sync.item("settings", web_sync.ARCHIVE_KEY, data)
+        if self.sent.get((each["type"], each["key"])) == each["rev"]:
+            self.archive_stamp = stamp
+            return 0
+        try:
+            self.upsert({"items": [each], "deleted": []})
+        except Exception as exc:  # noqa: BLE001 - logged; the next pass tries again
+            self.archive_failed += 1
+            if self.archive_failed == 1 or self.archive_failed % 10 == 0:
+                self.runtime.log(f"web topic archive not pushed ({self.archive_failed}): {type(exc).__name__}: {self.why(exc)}")
+            return 0
+        self.archive_failed, self.archive_stamp = 0, stamp
+        self.sent[(each["type"], each["key"])] = each["rev"]
+        return 1
 
     def push_schedules(self, chat, full=False) -> int:
         """The ``settings`` item ``schedules`` (周期任务, app/panels/schedules.py view, data contract v48), posted on its own as ``push_quota`` is:

@@ -10,6 +10,7 @@ import type {
   ProjectDetailResponse,
   ReportResponse,
   SearchHit,
+  SearchResult,
   SettingsResponse,
   TidyResponse,
   StatsResponse,
@@ -214,15 +215,21 @@ export class WorkbenchController {
     return respond<ReportResponse>(req, res, () => this.svc.report(key), { etag: true });
   }
 
+  /** v68：带 v=2 是按会话聚合的 SearchResult；不带的旧页面照旧拿平铺的 SearchHit[]。页面关掉这次请求后不再起后面的查询 */
   @Get('search')
   search(
     @Req() req: Request,
     @Res({ passthrough: true }) res: Response,
     @Query('q') q?: string,
     @Query('limit') limit?: string,
-  ): Promise<SearchHit[]> {
+    @Query('v') v?: string,
+  ): Promise<SearchHit[] | SearchResult> {
     mustBeOwner(req);
-    return timed(res, () => this.svc.search(q ?? '', Number(limit) || 30));
+    const text: string = String(q ?? '');
+    if (v !== '2') return timed(res, () => this.svc.searchLegacy(text, Number(limit) || 30));
+    let closed = false;
+    res.once('close', () => { closed = true; });
+    return timed(res, () => this.svc.search(text, () => closed));
   }
 
   /** v31：记忆的“查看原文”：那道题或那条消息在哪个话题的哪一轮 */

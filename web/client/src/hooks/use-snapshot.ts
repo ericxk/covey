@@ -1,7 +1,7 @@
 import { keepPreviousData, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { useEffect, useMemo, useSyncExternalStore } from 'react';
-import type { ReportResponse, SearchHit, StatsResponse, UsageDetailResponse, UsageResponse, SnapshotResponse, SnapshotTopic } from '@shared/api.interface';
-import { fetchMe, fetchReport, fetchSearch, fetchStats, fetchSnapshot, fetchUsage, fetchUsageDetail, type Intent } from '@client/src/api/workbench';
+import type { ReportResponse, SearchResult, StatsResponse, UsageDetailResponse, UsageResponse, SnapshotResponse, SnapshotTopic } from '@shared/api.interface';
+import { fetchMe, fetchReport, fetchSearchResult, fetchStats, fetchSnapshot, fetchUsage, fetchUsageDetail, type Intent } from '@client/src/api/workbench';
 import { isSnapshotUnchanged, type SnapshotReply, type SnapshotWire } from '@shared/api.interface';
 import { bootEntry } from '@client/src/data/snapCache';
 import {
@@ -220,10 +220,11 @@ export function useTopicByNumber(): Map<number, SnapshotTopic> {
   }, [topics]);
 }
 
-export const useSearch = (q: string) =>
-  useQuery<SearchHit[]>({
-    queryKey: ['search', q],
-    queryFn: () => fetchSearch(q),
+/** v68：按会话聚合的搜索（搜索页、⌘K 共用一份缓存）；换了词时上一次的请求取消 */
+export const useSearchResult = (q: string) =>
+  useQuery<SearchResult>({
+    queryKey: ['search2', q.trim()],
+    queryFn: ({ signal }) => fetchSearchResult(q.trim(), signal),
     enabled: q.trim().length > 0,
     placeholderData: keepPreviousData,
     staleTime: 10000,

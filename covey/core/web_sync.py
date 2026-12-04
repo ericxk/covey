@@ -1,6 +1,6 @@
-"""网页工作台同步的数据 (docs/web.md, COVEY_WEB=1): the config, the four kinds of items pushed to the web page, and the
-ledger of the operations fetched from it. Pure functions and one small file; no request is made here (app/web/web_sync.py asks, app/web/web_ops.py
-does what the page asked for).
+"""网页工作台同步的数据 (docs/web.md, COVEY_WEB=1): the config, the four kinds of items pushed to the web page, the
+ledger of the operations fetched from it and the topics the page fetched back (``fetched``). Pure functions and two small files; no
+request is made here (app/web/web_sync.py asks, app/web/web_ops.py does what the page asked for).
 
 - ``COVEY_WEB_CONFIG`` names a JSON {base_url, key_file, push_seconds, poll_seconds, page_url}: the key is read from ``key_file`` alone and
   never stored in the config object's repr, a log line or a record. ``page_url`` (optional): the address the owner opens the page at,
@@ -32,14 +32,16 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from covey.core import env as cenv, file_cache
-from covey.core.state import read_object, write_json
+from covey.core.locks import resource_lock
+from covey.core.state import read_for_write, read_object, write_json
 
 ENV = "COVEY_WEB"  # ``1``: on; anything else, unset too: off.
-# The data contract this Covey speaks (docs/web.md 数据约定 v66: ``topic_move`` moves a topic across projects or out to independent;
-# ``project_rename`` / ``project_avatar`` edit projects from the page; ``total_steps`` preserves true step count past 80): pushed as ``contract`` in the ``settings`` item (app/web/web_settings.py);
+# The data contract this Covey speaks (docs/web.md 数据约定 v68: the ``topic_archive`` settings item lists the topics older than
+# TOPIC_DAYS the page no longer has, for its search; ``topic_fetch`` brings one of them back to the page; a lead's wake-up turn that told
+# the owner nothing is a folded event line with ``wake``): pushed as ``contract`` in the ``settings`` item (app/web/web_settings.py);
 # a page's /sync answer may carry its own (``contract_of``), which app/web/web_sync.py logs when first heard and when it moves. The old
 # contracts' branches (``retire when`` in app/web_*.py and here) go once the pages in use say a new enough one (docs/compat.md 弃用预告).
-CONTRACT_VERSION = 67
+CONTRACT_VERSION = 68
 # 群里的话题 (docs/web.md 数据约定 v61): the topics of the groups the Bridge serves go to a page that says this contract or a
 # newer one (``contract_of``), never to an older page (it would list them as the private chat's and every operation on them would
 # fail), and only while the config does not say ``"groups": false``. The page does on such a topic all it does on one of the chat's
@@ -52,6 +54,9 @@ FIGURES_FROM = 65
 # 智能 UI (docs/web.md 数据约定 v67): a reply's ui blocks go to a page that says this contract or a newer one as they are
 # (web/client/src/cv/UiBlock.tsx draws them); an older page gets each as its words (app/web/web_collect.py ui_words).
 UI_FROM = 67
+# 历史话题目录 (docs/web.md 数据约定 v68): the ``topic_archive`` settings item goes to a page that says this contract or a newer one
+# (``contract_of``), never to an older page (it refuses a settings key it does not know, and the whole batch with it).
+ARCHIVE_FROM = 68
 # A group the bot has left (``chat.left``): only local read/organization ops stay allowed on the page.
 LEFT_GROUP_OPS = ("seen", "dismiss", "topic_pin", "topic_rename")
 CONFIG_ENV = "COVEY_WEB_CONFIG"  # The JSON file of the config.
@@ -73,7 +78,7 @@ LEDGER_KEPT = 2000
 KINDS = ("say", "answer", "stop", "reopen", "seen", "forget", "tidy", "settings", "dismiss", "tidy_decide", "launch", "switch",
          "recover", "login", "project_finish", "project_stop", "memory_undo", "revisit_cancel", "memory_edit", "upgrade",
          "quota_refresh", "schedule_save", "schedule_remove", "topic_pin", "topic_rename", "topic_move", "project_rename",
-         "project_avatar")
+         "project_avatar", "topic_fetch")
 TYPES = ("project", "topic", "turn", "question", "settings", "collab")
 SETTINGS_KEY = "settings"  # The one ``settings`` item's key (app/web/web_settings.py).
 USAGE_KEY = "usage"  # The ``settings`` item of 本周用量 as the bot menu's card counts it (app/web/web_settings.py usage).
@@ -87,12 +92,16 @@ USAGE_DETAIL_KEY = "usage_detail"  # The ``settings`` item of 用量明细, the 
 # The ``settings`` item of 主目录的文件: AGENTS.md's text, its snapshots and the repositories' previews, never in the 设置 item
 # (app/web/web_settings.py home_files, v52), pushed when its hash moved.
 HOME_FILES_KEY = "home_files"
+# The ``settings`` item of 历史话题目录: the topics older than TOPIC_DAYS the page no longer has (app/web/web_sync.py push_archive, v68).
+ARCHIVE_KEY = "topic_archive"
 SETTINGS_KEYS = (SETTINGS_KEY, USAGE_KEY, TIDY_KEY, ASKS_KEY, MEMORY_KEY, UPGRADE_KEY, QUOTA_KEY,
-                 SCHEDULES_KEY, USAGE_DETAIL_KEY, HOME_FILES_KEY)  # web/shared/api.interface.ts SETTINGS_KEYS.
+                 SCHEDULES_KEY, USAGE_DETAIL_KEY, HOME_FILES_KEY, ARCHIVE_KEY)  # web/shared/api.interface.ts SETTINGS_KEYS.
 # Data contract v43: the memory center's keys (web/shared/api.interface.ts MEMORY_KEY_RE, tests/golden/web_memory_v43.json), pushed by
 # app/web/web_sync.py push_memory_center (app/web/web_memory.py Center).
 MEMORY_KEY_RE = re.compile(r"^memory:(index|global|previews|topics|p:[0-9a-z]{6,32}|import:\d{1,3})$")
 PREFIX = "web-"  # The message id of the owner's words from the page: ``web-<op_id>``. Feishu has no such message.
+FETCHED = "fetched.json"  # <state>/web/fetched.json: {topic_id: at}, the old topics the page fetched back (``topic_fetch``, v68).
+FETCH_DAYS = 7  # A topic fetched back stays on the page this long after its last fetch, however long it has been quiet.
 
 
 def is_web_message(message_id) -> bool:
@@ -355,3 +364,29 @@ class Ledger:
             for name in old[:len(self.ops) - LEDGER_KEPT]:
                 self.ops.pop(name, None)
         write_json(self.path, {"ops": self.ops}, ensure_ascii=False)
+
+
+# -- the topics fetched back (topic_fetch, v68) ---------------------------------------------------------------------------------
+
+def fetched_path(state_dir) -> Path:
+    return Path(state_dir) / FOLDER / FETCHED
+
+
+def fetched(state_dir, now) -> dict:
+    """{topic_id: at} of the old topics the page fetched back within FETCH_DAYS of ``now``; {} when none or the file cannot be read."""
+    found = read_object(fetched_path(state_dir)) if state_dir else {}
+    return {topic: float(at) for topic, at in found.items()
+            if isinstance(topic, str) and topic and isinstance(at, (int, float)) and not isinstance(at, bool)
+            and at >= now - FETCH_DAYS * 86400}
+
+
+def fetch(state_dir, topic, now) -> bool:
+    """Notes ``topic`` as fetched back at ``now`` (the older ones dropped) under its lock; whether it was not noted already."""
+    path = fetched_path(state_dir)
+    with resource_lock("web-fetched", str(path)):
+        kept = {name: at for name, at in read_for_write(path).items()
+                if isinstance(at, (int, float)) and not isinstance(at, bool) and at >= now - FETCH_DAYS * 86400}
+        new = topic not in kept
+        kept[topic] = float(now)
+        write_json(path, kept, ensure_ascii=False)
+    return new

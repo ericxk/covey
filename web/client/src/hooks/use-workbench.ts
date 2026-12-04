@@ -4,7 +4,7 @@
  * 几处共用的查询键、轮询间隔和小工具 query-shared。
  */
 export { POLL_MS, SLOW_POLL_MS, SNAPSHOT_KEY, turnsKey, ROOM_KEY, roomKey, HOVER_INTENT_MS, newOpId, projectKey } from './query-shared';
-export { useMe, useCompactSnap, snapshotFetched, seedBootMeta, fetchSnapshotMerged, setPollPath, useSnapshot, useTopicByNumber, useSearch, useStats, useUsage, useUsageDetail, useReport } from './use-snapshot';
+export { useMe, useCompactSnap, snapshotFetched, seedBootMeta, fetchSnapshotMerged, setPollPath, useSnapshot, useTopicByNumber, useSearchResult, useStats, useUsage, useUsageDetail, useReport } from './use-snapshot';
 export { afterOf, keepCursor, fetchMerged, useTurns, loadOlderTurns, useRoomTurns, loadOlderRoom } from './use-turns';
 export { topicOfPath, prefetchTurns, hoverPrefetch, useWarmup, abortPrefetch, WARM_STALE_MS } from './use-prefetch';
 export { SETTINGS_KEY, useSettings, TIDY_KEY, MEMORY_KEY, useTidy, useMemory, MEMORY_INDEX_KEY, useMemoryIndex, useMemoryMode, useMemoryKey, UPGRADE_KEY, useUpgrade, QUOTA_KEY, useQuota, SCHEDULES_KEY, useSchedules, HOME_FILES_KEY, useMemoryKeys, useWebOps } from './use-settings-data';

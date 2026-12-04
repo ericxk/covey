@@ -1,0 +1,248 @@
+/* ⌘K 快速切换（QuickSwitch.tsx）：居中一个框，底色、细线、字重分层，不用渐变和光晕；选中的一行只换底色 */
+.cv .qs-scrim {
+  position: fixed;
+  inset: 0;
+  z-index: 1200;
+  display: flex;
+  justify-content: center;
+  align-items: flex-start;
+  padding: 12vh 16px 16px;
+  background: rgba(4, 5, 8, 0.55);
+}
+
+.cv.light .qs-scrim {
+  background: rgba(20, 25, 45, 0.22);
+}
+
+.cv .qs {
+  display: flex;
+  flex-direction: column;
+  width: min(640px, 100%);
+  max-height: min(72dvh, 640px);
+  overflow: hidden;
+  border: 1px solid var(--line2);
+  border-radius: 12px;
+  background: var(--s1);
+  box-shadow: 0 16px 48px rgba(0, 0, 0, 0.4);
+  animation: qs-in 0.12s ease-out;
+}
+
+.cv.light .qs {
+  box-shadow: 0 16px 48px rgba(20, 25, 45, 0.16);
+}
+
+@keyframes qs-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cv .qs {
+    animation: none;
+  }
+}
+
+.cv .qs-in {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 52px;
+  padding: 0 16px;
+  border-bottom: 1px solid var(--line);
+  flex: none;
+}
+
+.cv .qs-in > svg {
+  width: 18px;
+  height: 18px;
+  color: var(--t3);
+  flex: none;
+}
+
+.cv .qs-in input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: var(--t1);
+  font: inherit;
+  font-size: 16px;
+}
+
+.cv .qs-in input::placeholder {
+  color: var(--t3);
+}
+
+.cv .qs kbd {
+  display: inline-flex;
+  align-items: center;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 4px;
+  border: 1px solid var(--line2);
+  border-radius: 4px;
+  color: var(--t3);
+  font: 12px/1 var(--mono);
+  justify-content: center;
+}
+
+.cv .qs-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 4px 8px 8px;
+}
+
+.cv .qs-h {
+  padding: 12px 8px 4px;
+  color: var(--t3);
+  font-size: 12px;
+}
+
+.cv .qs-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 40px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  color: var(--t2);
+  cursor: pointer;
+}
+
+.cv .qs-row.on {
+  background: var(--sel);
+}
+
+.cv .qs-row.all {
+  margin-top: 4px;
+  color: var(--accent-t);
+}
+
+.cv .qs-ic {
+  display: inline-flex;
+  justify-content: center;
+  width: 40px;
+  flex: none;
+}
+
+.cv .qs-ic > svg {
+  width: 16px;
+  height: 16px;
+  color: var(--t3);
+}
+
+.cv .qs-t {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.cv .qs-t b,
+.cv .qs-t em {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cv .qs-t b {
+  color: var(--t1);
+  font-weight: 500;
+  font-size: 14px;
+}
+
+.cv .qs-row.all .qs-t b {
+  color: inherit;
+}
+
+.cv .qs-t em {
+  color: var(--t3);
+  font-style: normal;
+  font-size: 12px;
+}
+
+.cv .qs-m {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--t3);
+  font-size: 12px;
+  white-space: nowrap;
+  flex: none;
+}
+
+.cv .qs-fetch {
+  padding: 0 6px;
+  border: 1px solid var(--line2);
+  border-radius: 4px;
+  line-height: 18px;
+}
+
+.cv .qs-go {
+  width: 14px;
+  height: 14px;
+  color: var(--t3);
+  flex: none;
+}
+
+.cv .qs-empty {
+  margin: 0;
+  padding: 24px 8px;
+  color: var(--t3);
+  text-align: center;
+}
+
+.cv .qs-foot {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  min-height: 36px;
+  padding: 0 16px;
+  border-top: 1px solid var(--line);
+  color: var(--t3);
+  font-size: 12px;
+  flex: none;
+}
+
+.cv .qs-foot > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.cv .qs-foot .qs-state {
+  margin-left: auto;
+}
+
+.cv .qs-foot .qs-state svg {
+  width: 12px;
+  height: 12px;
+}
+
+@media (max-width: 767px) {
+  .cv .qs-scrim {
+    padding: 8px;
+  }
+
+  .cv .qs {
+    max-height: calc(100dvh - 16px);
+  }
+
+  .cv .qs-row {
+    min-height: 48px;
+  }
+
+  .cv .qs-foot > span:not(.qs-state) {
+    display: none;
+  }
+}

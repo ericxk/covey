@@ -514,7 +514,8 @@ class DeployTest(unittest.TestCase):
         self.assertEqual(sql.count("CREATE POLICY"), 20)
         self.assertNotIn("anon", sql)
         # T1082：新建的库一步到位，带上现网已有的 (topic_key, seq) 复合索引和两个新索引
-        for name in ("idx_turns_topic_seq", "idx_projects_touched", "idx_turns_relayed", "idx_topics_touched", "idx_turns_touched"):
+        for name in ("idx_turns_topic_seq", "idx_projects_touched", "idx_turns_relayed", "idx_topics_touched", "idx_turns_touched",
+                     "idx_topics_number"):
             self.assertIn(f"CREATE INDEX IF NOT EXISTS {name} ", sql)
         with self.assertRaises(deploy.StepFailed):
             deploy.render_schema("1' OR '1'='1")
@@ -563,7 +564,8 @@ class MigrationTest(unittest.TestCase):
 
     def test_selfhost_schema_has_the_same_indexes(self):
         selfhost = (deploy.WEB / "server" / "selfhost" / "schema.ts").read_text(encoding="utf-8")
-        for name in ("idx_topics_touched", "idx_turns_touched", "idx_projects_touched", "idx_turns_relayed", "idx_collabs_touched"):
+        for name in ("idx_topics_touched", "idx_turns_touched", "idx_projects_touched", "idx_turns_relayed", "idx_collabs_touched",
+                     "idx_topics_number"):
             self.assertIn(f"CREATE INDEX IF NOT EXISTS {name} ", selfhost)
 
 

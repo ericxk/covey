@@ -65,6 +65,9 @@ function collabIn(keys: string[]): Frag {
     then data->'helpers' else '[]'::jsonb end) h(k) where h.k in (${keyList(keys)})))`;
 }
 
+/** 专项页的负责人对话取哪些行：不要事件行（派出了、做完了这类回执页面不画），只留负责人调度那一行（v68：没对外汇报的唤醒轮，data.wake 是对象） */
+const LEAD_ROW: Frag = sql.raw(`(u.role <> 'event' or jsonb_typeof(u.data->'wake') = 'object')`);
+
 /** 大厅的读：门面类（workbench.query.service.ts）转过来 */
 export class RoomReads {
   constructor(private readonly db: Executes) {}
@@ -75,7 +78,7 @@ export class RoomReads {
    * 取最新的 limit 条（只带 before 时 40 条），before（秒）是只取比它早的；响应带 has_more。都不带和以前一样（各类各取一段）。
    * 发到私聊的话题结论只看 relayed_at 是数的行（部分索引 idx_turns_relayed 只收这些，增量取时不再整表扫）。
    * project（T1144）：专项页的负责人对话，只取这个专项的那部分（RoomScope）：管家只取交给这位负责人的那几轮，负责人只取它自己
-   * （不带事件行，页面也不画），话题结论只取专项里的话题，发件、协作也只留这几位的；分页和增量都只在这部分里算，没带 limit、before 也按分页取 */
+   * （不带事件行，页面也不画；v68 的负责人调度那一行除外，LEAD_ROW），话题结论只取专项里的话题，发件、协作也只留这几位的；分页和增量都只在这部分里算，没带 limit、before 也按分页取 */
   async room(after: string | null, page: PageOptions = {}, project: string | null = null): Promise<RoomResponse> {
     const since = after && !Number.isNaN(Date.parse(after)) ? new Date(after).toISOString() : null;
     const [butlerRes, scope] = await Promise.all([
@@ -102,7 +105,7 @@ export class RoomReads {
     const [mine, leads, relayed, outRes, collabRes] = await Promise.all([
       butlerTurns(),
       scope
-        ? this.db.execute(sql`select ${cols} from turns u where u.topic_key = ${scope.lead} and u.role <> 'event' ${fresh}
+        ? this.db.execute(sql`select ${cols} from turns u where u.topic_key = ${scope.lead} and ${LEAD_ROW} ${fresh}
             order by u.seq desc limit ${ROOM_LEAD}`)
         : this.db.execute(sql`select * from (select ${cols}, row_number() over (partition by u.topic_key order by u.seq desc) as rn
             from turns u where u.topic_key in (select key from topics where data->>'kind' = 'lead') ${fresh}) x where x.rn <= ${ROOM_LEAD}`),
@@ -169,7 +172,7 @@ export class RoomReads {
           parts.push(sql`(select u.key, ${ROOM_AT} as room_at from ${butlerToLead(butler, scope.lead)} where true${olderThan}${at}
             order by ${ROOM_AT} desc, u.key desc limit ${cap})`);
         }
-        parts.push(sql`(select u.key, ${ROOM_AT} as room_at from turns u where u.topic_key = ${scope.lead} and u.role <> 'event'${olderThan}${at}
+        parts.push(sql`(select u.key, ${ROOM_AT} as room_at from turns u where u.topic_key = ${scope.lead} and ${LEAD_ROW}${olderThan}${at}
           order by ${ROOM_AT} desc, u.key desc limit ${cap})`);
       }
       const mine: Frag = scope ? sql` and ${inKeys(sql`u.topic_key`, scope.topics)}` : sql``;

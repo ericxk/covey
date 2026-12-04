@@ -12,6 +12,7 @@ import { byNumberDesc, byRecent, isRunning, isWaiting, pref, setPref, steadyAt, 
 import { Avatar, Dot, useTick } from './ui';
 import { RoleAvatar, TopicBadge } from './RoleAvatar';
 import { setCollapsed, useCollapsed } from './store';
+import { openQuickSwitch } from './QuickSwitch';
 import { ThemeToggle } from './ThemeToggle';
 import { listTone } from './topicText';
 import brandMark from './brand/covey.svg';
@@ -762,8 +763,7 @@ const SideSearch: React.FC<{
   mini: boolean;
   value: string;
   onChange: (v: string) => void;
-  onExpand?: () => void;
-}> = ({ mini, value, onChange, onExpand }) => {
+}> = ({ mini, value, onChange }) => {
   const nav = useNavigate();
   const loc = useLocation();
   const ref = React.useRef<HTMLInputElement>(null);
@@ -778,24 +778,10 @@ const SideSearch: React.FC<{
     const n: number | null = topicNumberOf(q);
     return n === null ? undefined : data?.topics.find((t: SnapshotTopic) => t.kind === 'topic' && t.number === n);
   };
-  useEffect(() => {
-    const on = (e: KeyboardEvent): void => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
-        e.preventDefault();
-        if (mini && onExpand) {
-          onExpand();
-          window.requestAnimationFrame(() => ref.current?.focus());
-        } else {
-          ref.current?.focus();
-        }
-      }
-    };
-    window.addEventListener('keydown', on);
-    return () => window.removeEventListener('keydown', on);
-  }, [mini, onExpand]);
+  // ⌘K 是全站的快速切换（QuickSwitch.tsx）；这个框只在侧栏里即时筛
   if (mini) {
     return (
-      <button type="button" className="search" aria-label="展开并搜索" title="展开侧栏搜索（⌘K）" onClick={onExpand} style={{ justifyContent: 'center', padding: 0, cursor: 'pointer' }}>
+      <button type="button" className="search" aria-label="快速切换" title="快速切换（⌘K）" onClick={openQuickSwitch} style={{ justifyContent: 'center', padding: 0, cursor: 'pointer' }}>
         <Search />
       </button>
     );
@@ -847,7 +833,7 @@ const SideSearch: React.FC<{
           <X aria-hidden="true" />
         </button>
       ) : (
-        <span className="kbd">⌘K</span>
+        <button type="button" className="kbd" onClick={(e: React.MouseEvent) => { e.preventDefault(); openQuickSwitch(); }} title="快速切换：搜话题、专项、对话正文" aria-label="打开快速切换">⌘K</button>
       )}
     </label>
   );
@@ -930,7 +916,7 @@ function sideView(data: SnapshotResponse, now: number, tidy: Parameters<typeof a
   return { topics, qKeys, logoChars, a, act, stoppedKeys, waitingCount, stoppedCount, resultCount, running, groups, live, old, hot, numbered, unnumbered, looseHot, pins, chats };
 }
 
-const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; onToggle: () => void; onExpand?: () => void }> = ({ mini, narrowOpen = false, onToggle, onExpand }) => {
+const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; onToggle: () => void }> = ({ mini, narrowOpen = false, onToggle }) => {
   const qc = useQueryClient();
   const pend = usePending();
   const pending: number = pend.total;
@@ -1198,7 +1184,7 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; onToggle: () => v
           <PanelLeft />
         </button>
       </div>
-      <SideSearch mini={mini} value={treeQuery} onChange={setTreeQuery} onExpand={onExpand} />
+      <SideSearch mini={mini} value={treeQuery} onChange={setTreeQuery} />
       {!mini ? (
         <div className="qf-bar" role="group" aria-label="状态筛选" data-testid="side-quick-filters">
           <button type="button" className={`qf-btn${filter === 'all' ? ' on' : ''}`} aria-pressed={filter === 'all'} onClick={() => pickFilter('all')}>
@@ -1458,14 +1444,10 @@ export const SideArea: React.FC = () => {
     if (!wide) setNarrowOpen((v: boolean) => !v);
     else setCollapsed(!userCollapsed);
   };
-  const onExpand = (): void => {
-    if (!wide) setNarrowOpen(true);
-    else setCollapsed(false);
-  };
   return (
     <>
       {!wide && narrowOpen ? <div className="side-narrow-scrim" aria-hidden="true" onClick={() => setNarrowOpen(false)} /> : null}
-      <Sidebar mini={mini} narrowOpen={!wide && narrowOpen} onToggle={onToggle} onExpand={onExpand} />
+      <Sidebar mini={mini} narrowOpen={!wide && narrowOpen} onToggle={onToggle} />
       {collapsed ? null : <PaneHandle spec={SIDE_PANE} />}
     </>
   );

@@ -15,9 +15,10 @@ import { BLOB_PATH_COLUMNS, IMAGE_BLOBS, UPLOAD_BLOBS, WB_DB } from './workbench
 
 const log = new Logger('Workbench');
 
-/** 内存到了 critical（workbench.guard.ts）时先让出来的页面请求：整份快照、统计、报告、搜索、取图、传附件。
- *  别的（增量快照、轮次、发件、回执、Covey 的推送和取件）照常，页面不至于整个打不开 */
-const HEAVY = /\/api\/(snapshot$|stats$|search$|images\/|uploads|projects\/[^/]+\/report$)/u;
+/** 内存到了 critical（workbench.guard.ts）时先让出来的页面请求：整份快照、统计、报告、取图、传附件。
+ *  别的（增量快照、轮次、发件、回执、搜索、Covey 的推送和取件）照常，页面不至于整个打不开。搜索（v68）回的是至多几十个会话、
+ *  每个几段一百来字的摘录，进程里占不了多少，扫表在库里：不再因为内存紧就 503（以前打字搜一下常碰上） */
+const HEAVY = /\/api\/(snapshot$|stats$|images\/|uploads|projects\/[^/]+\/report$)/u;
 
 /** 每个请求进自己的车道（库查询的闸门按车道限并发）和档（K4：交互的先排，预取、统计让路，见 requestPrio）；
  *  内存 critical 时重请求回 503。这个请求在闸门和库里花的时间记在它自己的 ReqCost 里，控制器写进 Server-Timing */

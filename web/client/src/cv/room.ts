@@ -93,17 +93,20 @@ interface Build {
   outbox: OutboxView[];
   snap: SnapshotResponse | undefined;
   butler: string | null;
+  /** 专项页的负责人对话（v68）：负责人没对外汇报的唤醒轮（role=event 带 wake）画成折叠的一行；大厅里不画，免得各专项的调度刷屏 */
+  wakes?: boolean;
 }
 
 /**
  * 排成一条线：
  * - 管家：全部轮次；你说的那句后面写交给了谁（取它后面紧跟的那条管家回答的 handed）。
- * - 负责人：它的回答；你直接对它说的（不经管家）也在，写“→ X 负责人”；经管家转来的那句和管家那边是同一句，不再画；回执行（role=event）不画。
+ * - 负责人：它的回答；你直接对它说的（不经管家）也在，写“→ X 负责人”；经管家转来的那句和管家那边是同一句，不再画；回执行（role=event）不画，
+ *   只有专项页（wakes）画负责人调度那一行（v68，带 wake 的 event）。
  * - 普通话题：只有结论发到私聊的那一轮。
  * - 补上：专项建好（负责人加入）、专项做完或降级（负责人离开）、等你回答的问题、引用转给话题的那句话（发件箱里的）。
  * 时刻相同按话题内的 seq；最后从 1 重新编号（刻度、跳转、刚发出的气泡都按它）。
  */
-export function buildRoom({ turns, outbox, snap, butler }: Build): RoomTurn[] {
+export function buildRoom({ turns, outbox, snap, butler, wakes = false }: Build): RoomTurn[] {
   const leads = new Map<string, SnapshotProject>();
   for (const p of snap?.projects ?? []) if (p.lead_topic_key) leads.set(p.lead_topic_key, p);
   const topics = new Map<string, SnapshotTopic>((snap?.topics ?? []).map((t: SnapshotTopic) => [t.key, t]));
@@ -128,7 +131,7 @@ export function buildRoom({ turns, outbox, snap, butler }: Build): RoomTurn[] {
         }
         out.push(row);
       } else if (lead) {
-        if (t.role === 'event') return;
+        if (t.role === 'event' && !(wakes && t.wake)) return;
         if (t.role === 'owner') {
           if (t.via === 'butler' || (t.by && t.by !== 'owner')) return;
           row.route = `→ ${leadName(lead.title)}`;

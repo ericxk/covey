@@ -4,10 +4,10 @@
 /** 这份网页（服务端和页面同一个构建）实现到的数据约定版本，同 docs/web.md「数据约定的版本」表的最新一行。
  * 服务端在 /openapi/sync/upsert、/openapi/sync/inbox 的响应里带上 contract（T1165，版本握手的第一步）：Covey 读到就记下对面是哪一版，
  * 退役旧约定的兼容分支前先看在用的网页都到了哪一版；旧服务端没有这个键，Covey 当它是不知道版本的旧网页。数据约定升版本时这里一起改 */
-export const CONTRACT_VERSION = 67;
+export const CONTRACT_VERSION = 68;
 
-/** memory_fix（v31）已下线：Covey 早就不认（T908），网页也不再发（T1161），服务端按不认识的 kind 拒收；upgrade（v39）：检查更新、全部更新，见 UpgradePayload；quota_refresh（v42）：账号与额度的「刷新」，不带 topic_key、project_key，payload 空；topic_pin（v59）：网页侧栏的「置顶」，见 TopicPinPayload；topic_rename（v60）：给话题改名，见 TopicRenamePayload；topic_move（v66）：跨专项调整话题归属或移出专项，见 TopicMovePayload；project_rename（v66）：给专项改名，见 ProjectRenamePayload；project_avatar（v66）：更换专项负责人头像，见 ProjectAvatarPayload；v43：记忆中心与仓库（`memory:*` 键、MemoryEditPayloadV43、repos_* 设置操作、启动与换配置的 repos），全是可选字段，旧 Covey 不推新键时与 v42 行为相同 */
-export const OUTBOX_KINDS = ['say', 'answer', 'stop', 'reopen', 'seen', 'forget', 'tidy', 'tidy_decide', 'settings', 'dismiss', 'launch', 'switch', 'recover', 'project_finish', 'project_stop', 'memory_undo', 'revisit_cancel', 'memory_edit', 'upgrade', 'quota_refresh', 'schedule_save', 'schedule_remove', 'topic_pin', 'topic_rename', 'topic_move', 'project_rename', 'project_avatar'] as const;
+/** memory_fix（v31）已下线：Covey 早就不认（T908），网页也不再发（T1161），服务端按不认识的 kind 拒收；upgrade（v39）：检查更新、全部更新，见 UpgradePayload；quota_refresh（v42）：账号与额度的「刷新」，不带 topic_key、project_key，payload 空；topic_pin（v59）：网页侧栏的「置顶」，见 TopicPinPayload；topic_rename（v60）：给话题改名，见 TopicRenamePayload；topic_move（v66）：跨专项调整话题归属或移出专项，见 TopicMovePayload；project_rename（v66）：给专项改名，见 ProjectRenamePayload；project_avatar（v66）：更换专项负责人头像，见 ProjectAvatarPayload；topic_fetch（v68）：把超过 30 天、网页上已经没有的话题取回网页，要 topic_key、payload 空；v43：记忆中心与仓库（`memory:*` 键、MemoryEditPayloadV43、repos_* 设置操作、启动与换配置的 repos），全是可选字段，旧 Covey 不推新键时与 v42 行为相同 */
+export const OUTBOX_KINDS = ['say', 'answer', 'stop', 'reopen', 'seen', 'forget', 'tidy', 'tidy_decide', 'settings', 'dismiss', 'launch', 'switch', 'recover', 'project_finish', 'project_stop', 'memory_undo', 'revisit_cancel', 'memory_edit', 'upgrade', 'quota_refresh', 'schedule_save', 'schedule_remove', 'topic_pin', 'topic_rename', 'topic_move', 'project_rename', 'project_avatar', 'topic_fetch'] as const;
 export type OutboxKind = (typeof OUTBOX_KINDS)[number];
 export const isOutboxKind = (v: string): v is OutboxKind =>
   (OUTBOX_KINDS as readonly string[]).includes(v);
@@ -239,6 +239,11 @@ export interface TurnNote {
   scope?: string;
   entry_id?: string;
 }
+/** v68：负责人被 Bridge 叫醒、没对外汇报的一轮：why 是为什么醒（“收件箱有新回执”），text 是它写的调度记录（最多 1200 字，多了带省略号） */
+export interface TurnWake {
+  why: string;
+  text: string;
+}
 export interface StartedTopic {
   key: string;
   number: number;
@@ -454,6 +459,8 @@ export interface TurnView {
   context?: ContextUse;
   notes?: TurnNote[];
   started_topics?: StartedTopic[];
+  /** v68：负责人没对外汇报的一轮唤醒（role 是 event）：body 是一行摘要，这里是为什么醒、调度记录原文（展开才看） */
+  wake?: TurnWake;
   /** v23：管家这一轮把你的话交给了谁（开的、转的话题，转给的负责人） */
   handed?: HandedTarget[];
   /** v23：普通话题这一轮的结论发到私聊顶层的时刻（秒） */
@@ -881,6 +888,76 @@ export interface SearchHit {
   by?: string | null;
   snippet: string;
   at: number;
+}
+
+/* ---- v68：按会话聚合的搜索（GET /api/search?v=2）。不带 v=2 的旧页面照旧拿 SearchHit[] ---- */
+
+/** 话题这一级哪里中了：号、标题、要点、专项名、群名 */
+export type SearchField = 'number' | 'title' | 'gist' | 'project' | 'chat';
+/** 一个会话里命中的一轮：最新的几轮，snippet 是命中处前后一段 */
+export interface SearchTurnHit {
+  seq: number;
+  role: string;
+  by: string | null;
+  snippet: string;
+  at: number;
+}
+/** 一个会话（话题、负责人、管家）一组：count 是这个会话里命中的轮数，hits 是最新的至多 SEARCH_TURNS_SHOWN 轮 */
+export interface SearchGroup {
+  topic_key: string;
+  number: number | null;
+  title: string;
+  kind: TopicKind;
+  project_key: string | null;
+  fields: SearchField[];
+  count: number;
+  hits: SearchTurnHit[];
+  at: number;
+}
+/** 专项名或目标命中 */
+export interface SearchProjectHit {
+  key: string;
+  title: string;
+  goal: string;
+  status: string;
+  fields: Array<'title' | 'goal'>;
+  at: number;
+}
+/** 历史话题目录里命中的（超过 30 天、网页上没有对话了）：打开时发 topic_fetch 取回 */
+export interface SearchArchiveHit {
+  key: string;
+  number: number | null;
+  title: string;
+  project: string;
+  essence: string;
+  at: number;
+}
+export interface SearchResult {
+  /** 认下的词（小写），页面拿它高亮 */
+  terms: string[];
+  groups: SearchGroup[];
+  projects: SearchProjectHit[];
+  archived: SearchArchiveHit[];
+  /** 会话多于 SEARCH_GROUPS_MOST 个、只给了最新的那些 */
+  more: boolean;
+}
+export const SEARCH_GROUPS_MOST = 40;
+export const SEARCH_TURNS_SHOWN = 3;
+export const SEARCH_PROJECTS_MOST = 12;
+export const SEARCH_ARCHIVE_MOST = 20;
+
+/** v68：历史话题目录（settings 条目 topic_archive）：Covey 不再推的老话题，一行一个，新的在前；cut 是超出上限没放进来的个数 */
+export interface TopicArchiveRow {
+  key: string;
+  number: number | null;
+  title: string;
+  project: string;
+  essence: string;
+  at: number;
+}
+export interface TopicArchive {
+  topics: TopicArchiveRow[];
+  cut: number;
 }
 
 /* ---- v3：统计与报告 ---- */
@@ -1613,8 +1690,9 @@ export type SettingsOp<W extends SettingsWhat, P = Record<never, never>> = { wha
 export const PROXY_OPS = ['enable', 'disable', 'add', 'login', 'row', 'pause', 'resume', 'remove'] as const;
 /** 同步条目 type=settings 的 key；settings 是设置快照，usage 是本周用量（v15），tidy 是整理专项的建议（v16），asks 是要你处理（v34），
  * memory 是主记忆（v37），upgrade 是版本与更新（v39），quota 是账号与额度（v42），schedules 是周期任务（v48），usage_detail 是用量明细（v51），
- * home_files 是主目录的文件（v52：AGENTS.md 全文、快照、仓库预览，不进设置快照） */
-export const SETTINGS_KEYS = ['settings', 'usage', 'tidy', 'asks', 'memory', 'upgrade', 'quota', 'schedules', 'usage_detail', 'home_files'] as const;
+ * home_files 是主目录的文件（v52：AGENTS.md 全文、快照、仓库预览，不进设置快照），topic_archive 是历史话题目录（v68：超过 30 天、
+ * 网页上已经删掉的话题，只有号、标题、专项和要点，搜索用，见 TopicArchive） */
+export const SETTINGS_KEYS = ['settings', 'usage', 'tidy', 'asks', 'memory', 'upgrade', 'quota', 'schedules', 'usage_detail', 'home_files', 'topic_archive'] as const;
 /** v43 记忆中心的键（≤41 字符，sync_state.name 是 varchar(64)）：
  *  memory:index    小键（侧栏角标只轮询它）：总数、待审核数、各范围摘要与每键 rev（v45 起没有体检、导入摘要、配额）
  *  memory:global   全局条目 + 待审核列表 + 最近 100 条变更记录

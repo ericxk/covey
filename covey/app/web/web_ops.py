@@ -25,6 +25,8 @@ KINDS) as the owner's own and says (state, message) for the ack.
   the topic item's ``title`` and ``title_custom`` go up with the ack (app/web/web_sync.py PATCHES).
 - ``topic_pin`` (v59): the owner pins (``pinned`` true) or unpins one of his topics on the page's sidebar (core/topic_pins.py; ``at``
   puts back where an unpin took it from); the topic item's ``pinned_at`` goes up with the ack (app/web/web_sync.py PATCHES).
+- ``topic_fetch`` (v68): one of the owner's topics older than TOPIC_DAYS the page found in its 历史话题目录 comes back to the page
+  (core/web_sync.py fetch: kept there FETCH_DAYS as a pinned one is); the touch builds and pushes it at once.
 - ``answer``: the question's own submit path (app/questions/questions.py submit_answer) with the fields of app/answers.py answer_fields as the owner's
   own answer (``owner``: a question without options takes the text written, ``{"skip": true}`` is 不回答此题, and with ``note`` a question
   left out is 不回答此题, as 提交回答 has it since v29). ``skip`` true, and ``ask`` true from a page before v29: the ``note`` alone, which it
@@ -233,7 +235,7 @@ class Ops:
                        "schedule_remove": self.schedule_remove,
                        "topic_pin": self.topic_pin, "topic_rename": self.topic_rename,
                        "topic_move": self.topic_move, "project_rename": self.project_rename,
-                       "project_avatar": self.project_avatar}.get(kind)
+                       "project_avatar": self.project_avatar, "topic_fetch": self.topic_fetch}.get(kind)
             if handler is None:
                 raise ValueError(f"不认识的操作：{kind[:20]}")
             chat = self.runtime.access.owner_chat()
@@ -734,6 +736,24 @@ class Ops:
         if pinned:
             return "已置顶" if changed else "已经置顶了"
         return "已取消置顶" if changed else "本来就没置顶"
+
+    # -- topic_fetch -------------------------------------------------------------------------------------------------------
+
+    def topic_fetch(self, state, chat, row, payload) -> str:
+        """取回 on the page (v68): the owner's topic older than TOPIC_DAYS, which the page lists only in its 历史话题目录, is kept on the
+        page FETCH_DAYS from now (core/web_sync.py fetch) and built at once (the op's touch, app/web/web_sync.py). Only a topic of
+        ``chat`` (his private chat, or the group it is in) that is not a 代答 one."""
+        if self.runtime.access.is_owner(self.runtime.owner_open_id or "") is not True:
+            raise ValueError("只有机器人的使用者能取回话题")
+        topic = str(row.get("topic_key") or "")
+        if not TOPIC_ID.fullmatch(topic):
+            raise ValueError("没有话题编号")
+        data = read_object(topic_file(state, topic))
+        if not data or data.get("chat_id") != chat:
+            raise ValueError("这个话题不认识，或不在你的私聊里")
+        if data.get("proxy"):
+            raise ValueError("代答的话题不在网页上")
+        return "已取回网页，稍等就能看到它的对话" if web_sync.fetch(state, topic, time.time()) else "已经取回过了，正在刷新它的对话"
 
     # -- topic_rename ------------------------------------------------------------------------------------------------------
 

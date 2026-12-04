@@ -9,7 +9,9 @@ import type {
   ProjectDetailResponse,
   ReportResponse,
   RoomResponse,
+  SearchGroup,
   SearchHit,
+  SearchResult,
   SettingsResponse,
   StatsResponse,
   TidyResponse,
@@ -105,9 +107,25 @@ export async function fetchRoom(after: string | null, o: ReqOpts & { limit?: num
   return res.data as RoomWire;
 }
 
-export async function fetchSearch(q: string): Promise<SearchHit[]> {
-  const res = await axiosForBackend({ url: '/api/search', method: 'GET', params: { q, limit: 30 } });
-  return res.data as SearchHit[];
+/** v68：按会话聚合的搜索（?v=2）。是打字时要的，按交互排（意图 user）；signal 在换了词时取消上一次。
+ *  万一碰上还没升级的服务端（回的是旧的平铺数组），照旧拼成一会话一组 */
+export async function fetchSearchResult(q: string, signal?: AbortSignal): Promise<SearchResult> {
+  const res = await axiosForBackend({ url: '/api/search', method: 'GET', params: { q, v: 2 }, ...extra({ intent: 'user', signal }) });
+  const data: unknown = res.data;
+  if (!Array.isArray(data)) return data as SearchResult;
+  const groups = new Map<string, SearchGroup>();
+  for (const h of data as SearchHit[]) {
+    const g: SearchGroup = groups.get(h.topic_key) ?? {
+      topic_key: h.topic_key, number: h.number, title: h.title, kind: h.kind, project_key: h.project_key, fields: [], count: 0, hits: [], at: h.at,
+    };
+    if (h.seq === null) g.fields = ['title'];
+    else {
+      g.count += 1;
+      if (g.hits.length < 3) g.hits.push({ seq: h.seq, role: h.role ?? '', by: h.by ?? null, snippet: h.snippet, at: h.at });
+    }
+    groups.set(h.topic_key, g);
+  }
+  return { terms: [], groups: [...groups.values()], projects: [], archived: [], more: false };
 }
 
 export async function fetchProject(key: string, o: ReqOpts = {}): Promise<ProjectDetailResponse> {

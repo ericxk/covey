@@ -39,6 +39,7 @@ import { groupKey, useFeedWindow } from './useFeedWindow';
 import { useConvRoute } from './useConvRoute';
 import { useConvStop } from './useConvStop';
 import { scrollBehavior } from './scrollMotion';
+import { WakeLine } from './WakeLine';
 /** hold 时画的组（空） */
 const NO_GROUPS: Group[] = [];
 /** 对象的短编号（元素缓存的签名里认“是不是同一个对象”） */
@@ -96,7 +97,7 @@ export const Conversation: React.FC<{
     if (!room || !rq.data) return [];
     const who: string | null = rq.data.butler_key ?? snap?.butler_key ?? null;
     // v31：协作往返跟在发起它的那句话后面（cv/collab.ts roomCollabs）
-    const all: RoomTurn[] = roomCollabs(buildRoom({ turns: rq.data.turns, outbox: rq.data.outbox, snap, butler: who }), rq.data.collabs ?? NO_COLLABS, snap, who);
+    const all: RoomTurn[] = roomCollabs(buildRoom({ turns: rq.data.turns, outbox: rq.data.outbox, snap, butler: who, wakes: !!room.lead }), rq.data.collabs ?? NO_COLLABS, snap, who);
     const out: RoomTurn[] = room.lead ? onlyLead(all, room.lead.key, room.lead.project, snap, rq.data.butler_key ?? null) : all;
     const st: RoomTurn[] = stableList(prevRoom.current, out, (t: RoomTurn) => t.key, 3);
     prevRoom.current = st;
@@ -377,6 +378,9 @@ export const Conversation: React.FC<{
                   <QuestionRow t={rt} topic={topicMap.get(rt.topic_key)} butler={rt.topic_key === butlerKey} onAnswer={here ? toQuestion : undefined} />
                 </React.Fragment>
               );
+            }
+            if (g.agent && g.agent.role === 'event' && g.agent.wake) {
+              return <React.Fragment key={g.agent.key}>{daySep}<WakeLine t={g.agent} now={now} /></React.Fragment>;
             }
             if (g.agent && g.agent.role === 'event') {
               return (

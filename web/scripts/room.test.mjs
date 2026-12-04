@@ -115,3 +115,17 @@ test('专项页的负责人对话接上了负责人自己的题：顶上“等�
   // 负责人在等你时输入框不写“写你的回答”：不引用问题卡对它说的话是它新的一轮，题照旧等着（和飞书一样）
   assert.match(src, /waiting && !butler && topic\?\.kind !== 'lead' \? '写你的回答'/u);
 });
+
+test('负责人调度（v68）：专项页的负责人对话画带 wake 的那一行，别的回执行不画；大厅里都不画', () => {
+  const turns = [
+    turn(L, 1, 'agent', 100),
+    turn(L, 2, 'event', 110, { body: '负责人调度：核验 T9 交付', wake: { why: '收件箱有新回执', text: '核验 T9 交付' } }),
+    turn(L, 3, 'event', 120, { body: 'T9 做完了' }),
+  ];
+  const mine = (rows) => rows.filter((r) => r.topic_key === L && !r.synth);
+  const project = R.buildRoom({ turns, outbox: [], snap, butler: B, wakes: true });
+  assert.deepEqual(mine(project).map((r) => r.role), ['agent', 'event']);
+  assert.equal(mine(project)[1].wake.why, '收件箱有新回执');
+  const hall = R.buildRoom({ turns, outbox: [], snap, butler: B });
+  assert.deepEqual(mine(hall).map((r) => r.role), ['agent'], '大厅只有负责人的回答');
+});

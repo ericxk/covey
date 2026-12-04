@@ -102,6 +102,7 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
 ## 网页上能做什么
 
 - **看**：每个专项（目标、话题、记忆、资料库、报告）、每个话题（状态、每一轮的你说和它答、执行过程、计划、用量、失败原因、图片），管家和专项负责人的对话也各是一个话题。状态色、“要你处理”“停住了”的算法和飞书的看板一致；Covey 推了 `asks`（v34）时，看板、侧栏和手机标签栏上“要你处理”的数就用它，和飞书看板、「手上的事」同一个数。
+- **搜索与快速切换**（数据约定 v68）：任何页按 ⌘K（Windows 上 Ctrl+K），或点侧栏搜索框右边的 ⌘K，屏幕中间出一个框：打字时先在本地秒出话题（T 号、纯数字、标题、要点、专项名、群名）、专项（名字、目标）、常用页面和记忆标题，停笔约 0.2 秒再问服务端补对话正文里提到的会话和超过 30 天的话题；↑↓ 选、回车打开（话题、专项进顶部的标签页）、⌘回车去搜索页看全部、Esc 关。没打字时列置顶、等你和在做、最近的话题和常用页面。侧栏的搜索框照旧只在侧栏里即时筛，回车去搜索页。搜索页（`/search?q=`）按会话聚合：一个话题（负责人、管家的对话也算一个会话）一张，写哪里中了、命中几处、最近一次，下面最新的三处能直接点到那一轮；专项、超过 30 天的话题（点了先取回，见 v68）、记忆、常用路径、设备各一组。空格分开的几个词都要中（大小写不分）：`T12 报错` 是 T12 里说到报错的地方，`12` 既认话题号也认正文里的 12。
   - 管家、负责人和话题页的一轮画法一样：你说的话靠右、带浅色底（答题的那句是“问题 → 选择”的表），回答上面一行是谁和几点，再一颗“工具 N · 用时”点开看过程；回答下面默认只有一行：用时、复制和「详情」；点「详情」才是这一轮的输入（Harness、供应商、模型、思考、工作区）、带了几条记忆和输出（速度、token、缓存命中），改动和完成标准是结论、照常露在外面（U32）；话题页没有单独的“第 N 轮”列表，上面只多一块总览。电脑上对话区左边有一列刻度，一句你说的话一条，鼠标停上去看那句和回答的开头，点一下跳到卡片上的那句（手抖挪过一两像素不换，按下松开不在同一条上也算数；鼠标在刻度上时来了新一轮，刻度也不整体挪），也能用上下键和回车；找话题里的话用左上角的搜索。
 - **大厅**：你、管家和各专项的负责人在一条时间线上，和飞书私聊顶层一样：管家的回答、负责人对你说的话、话题做完发到私聊的结论（收成一行，点开看全文）、等你回答的问题、专项建好和结束。顶上一排是成员：管家一直在，每个没结束的专项多一位负责人。 管家、负责人超过 400 字的回答默认只给第一段，「展开全文 · N 字」看全文（`cv/answerBrief.ts`，[U30](ui.md#13-拍板记录)）。
   - 不 @ 时这句话交给管家，由它判断自己答、开话题还是转给负责人；输入 @ 选一位负责人就直接交给它。你那句话下面写着最后交给了谁（“→ 管家 → T12”）；交错了就 @ 对的人再说一句。
@@ -412,6 +413,7 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
 | `topic_rename`（v60） | `topic_key`，`payload` 是 `{title}`，只认用户：给话题改名，空字符串是恢复成自动的标题；40 字内。回执前把话题条目的 `title`、`title_custom` 一起推上去（同 `seen`）。管家、负责人的对话回 failed（专项用 `project_rename` 改名） |
 | `topic_move`（v66） | `topic_key`，`payload` 是 `{project_key}`（目标专项 id 或 `null`/空串移出为独立话题），只认用户且开启专项：把私聊普通话题归入专项、跨专项转移或移出专项。先校验源/目标专项均未结束再变更；移出时记录防自动吸回标记，移入时清除该标记。回执前随 K5 推送更新后的话题与受影响专项条目；管家、负责人、群聊、代答、已下线话题及已结束专项回 failed |
 | `project_rename`（v66） | `project_key`，`payload` 是 `{title}`（非空、60 字内），只认用户且开启专项：给专项就地改名，同时写入 `name_by: "owner"` 避免被整理专项覆盖且不改 `updated_at`。回执前随 K5 推送更新后的专项条目并刷新记忆中心与整理面板标题缓存；已取消专项或空名称回 failed |
+| `topic_fetch`（v68） | `topic_key`，`payload` 空：把超过 30 天、网页上已经没有的话题（[历史话题目录](#数据约定-v68搜索历史话题目录与负责人调度)里的）取回网页，记进 `<state>/web/fetched.json`，之后 7 天（`FETCH_DAYS`）全量一遍不删它，像置顶的一样；操作的 touch 马上构建并推上去。只认用户、你私聊里的话题，代答的话题回 failed |
 | `project_avatar`（v66） | `project_key`，`payload` 是 `{avatar}`（须来自 `PROJECT_AVATARS` / `avatars.POOL`），只认用户且开启专项：为专项负责人更换头像并写入 `<state>/avatars.json`，网页与飞书卡片共享同一份映射；回执前随 K5 推送更新后的专项条目；已取消专项或非法头像名回 failed |
 | `tidy` | `{scope}`：开始一次整理专项，回 done“已开始整理，进度和结果显示在整理面板上”；正在整理时写进度；整理专项没开时回 failed |
 | `tidy_decide`（v16） | `proposal` 是提议 id，`choice` 是 `ok` 或 `decline`：走那张卡自己的点击，卡原地重画成一样的结果；已经定过的回 failed |
@@ -562,7 +564,7 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
   - 已有的库要先加列：部署脚本目录下的 `migrations/20261127-t876-blobs.sql`（见 [web/README.md 的「部署」](../web/README.md#部署)）（只加列和两个 `_updated_at` 索引、`upload_parts.data` 改可空，不动数据；多环境应用在 dev 执行再 `+db-env-migrate` 到 online）。没加列的库上新网页自动退回 bytea。新建的库 `schema.sql` 里已经有。
   - **历史回迁**（不自动跑）：`POST /openapi/sync/blobs/backfill {limit≤50, drop}`。`drop` 不是 true 时只复制：把还只在 bytea 里的图存进文件存储、写上路径，bytea 留着（不丢，先读文件存储、取不到读 bytea）；`drop: true` 才在读回核对大小以后清掉 bytea。回 `{copied, dropped, left, errors, store}`。开放接口密钥按路由放行的（不是放开全部 `/openapi/**`），要另外放行这条路由才调得到，Covey 自己从不调它。清 bytea 是改线上已有数据，先备份、问过用户再跑。
   - **冷热清理**：图片消息之后 90 天过期、附件传完 7 天过期，和以前一样每小时跟着上传清一次；现在先删文件存储里的对象，删掉了才删行（删不掉的行留到下一轮，不留下没人引用的文件）。
-- **内存水位**（`workbench.guard.ts` 的 `MemoryGuard`）：常驻占容器上限（读不到用堆上限）70% 以上是 high：取件、回执不再挂着等（马上按库里的回），新图片和新附件回 503 让对方稍后重传；85% 以上是 critical：页面的整份快照、统计、报告、搜索、取图、传附件也回 503（`Retry-After: 5`），增量快照、轮次、发件、回执和 Covey 的推送照常。水位变了记一行 `[workbench] memory …`。平台允许时另在应用环境变量里设 `NODE_OPTIONS=--max-old-space-size=640`，堆先回收、不等被 cgroup 杀；生效没有看 `limits.heap_limit_mb`。
+- **内存水位**（`workbench.guard.ts` 的 `MemoryGuard`）：常驻占容器上限（读不到用堆上限）70% 以上是 high：取件、回执不再挂着等（马上按库里的回），新图片和新附件回 503 让对方稍后重传；85% 以上是 critical：页面的整份快照、统计、报告、取图、传附件也回 503（搜索 v68 起不在里面：回的东西小，扫表在库里）（`Retry-After: 5`），增量快照、轮次、发件、回执和 Covey 的推送照常。水位变了记一行 `[workbench] memory …`。平台允许时另在应用环境变量里设 `NODE_OPTIONS=--max-old-space-size=640`，堆先回收、不等被 cgroup 杀；生效没有看 `limits.heap_limit_mb`。
 - **连接池**（`workbench.guard.ts` 的 `Gate`、`gated`）：每条库查询先过闸门，按车道限并发：页面（`/api`）4 条、Covey（`/openapi`）2 条，加起来 6 条，比平台包的 7 条池少一条，谁都占不满、Covey 的推送和回执不会排在几个标签页的整份快照后面；排队每条车道最多 400 个、最久 15 秒，超了回 503。车道由 workbench 模块的中间件按路径设（AsyncLocalStorage）。Covey 一批里同时写 4 条（以前 25 条）。挂着等的请求睡着时不占连接；每条通道各自限挂起数（取件 4、回执 16）；同一时刻挂着等回执的合成一条 `op_id in (...)` 查询（`Batcher`）。`topics`、`turns` 加了 `_updated_at` 索引，快照增量每秒按它找变过的话题，不再全表扫轮次。
 
 ### 数据约定 v45：记忆一页式
@@ -685,6 +687,14 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
 - **账号与额度**：Harness 自己的账号池多 `rotates: true`，`title` 取那个 Harness 声明的名字（见[账号与额度](#账号与额度)）。
 - **开新话题的菜单**：`launch.models[]` 多 `compaction`。
 - **兼容**：都是可选字段。旧 Covey 不推时网页照旧：名字按 `harness` 认 Claude Code、Codex、Antigravity（`lib.ts` 的 `harnessName`），额度按 `kind` 为 `agy` 认账号池，补充不提示；这两处兜底带 `compat` 注释，在用的 Covey 都报到 v62 以后再预告一个版本删。旧网页不认新字段，照旧。
+
+### 数据约定 v68：搜索、历史话题目录与负责人调度
+
+- **搜索**（`GET /api/search?q=&v=2`，`web/server/modules/workbench/workbench.search.ts`）：拆词同 `web/shared/search.ts`（NFKC、小写、空格分开、最多 6 个词；`T12`、`#12` 只认话题号，正文里照字面找 `t12`；纯数字既认号也照字面）。一轮算中：至少一个词在这一轮正文里，其余的词在正文或这个话题的标题、号、专项名、群名里；只有用户那一轮读 `data.display`（改过的话），别的轮次只读 `body`（不展开 Agent 轮次很大的 `data`）。一个话题算中：每个词都中号、标题、要点、专项名或群名，且至少一个词中在话题自己身上。回 `SearchResult`：`groups`（一个会话一组：`fields` 话题这一级哪里中了，`count` 命中几轮，`hits` 最新 3 轮的 `seq`、`role`、`by`、命中处前后 120 字），号对上的话题排最前，再是话题级命中的，再是只有正文命中的，同一档新的在前，最多 40 个（`more` 说还有）；`projects`（名字、目标，写成 T 号时不找）；`archived`（历史话题目录里中的，网页上还在的不重复列）。请求带 `X-Covey-Intent: user` 时按交互排（不带是普通档，不再是最低档），内存紧（critical）时也不回 503。不带 `v=2` 的旧页面照旧拿平铺的 `SearchHit[]`。库里多一个索引 `idx_topics_number`（`schema.sql`、自托管 `schema.ts`；老库的迁移 `migrations/20261204-topic-number-index.sql`，topics 只有近 30 天的一千来行，不急着跑）。
+- **历史话题目录**（`settings` 条目 `topic_archive`，`app/web/web_sync.py` 的 `push_archive`）：全量一遍开头留下的话题之外（超过 `TOPIC_DAYS` 天、没置顶、没取回），按最后一次任务时间新的在前，最多 3000 个（`cut` 是没放下的个数）：`{key, number, title, project, essence, at}`，负责人的写“专项名 · 负责人”，管家的不进。这些话题没变就不重推。旧网页不认这个键、会整批拒收，所以只推给说了 v68 及以上的网页（`core/web_sync.py` 的 `ARCHIVE_FROM`）。
+- **取回**（发件 `topic_fetch`）：网页上点历史话题去 `/topics/<key>?fetch=1`，话题页先发 `topic_fetch`、写“正在取回”，等快照里有了它再画对话、去掉 `fetch`；Covey 记进 `<state>/web/fetched.json`（`core/web_sync.py` 的 `fetch`、`fetched`），`FETCH_DAYS`（7）天里全量一遍留着它、结束时也不删。
+- **负责人调度**：负责人被 Bridge 叫醒、回复没对外汇报的那一轮（以前整轮不推，网页上像负责人停了）推成一行事件：`role: event`，`body` 是“负责人调度：”加调度记录的头一句（60 字，多了带省略号），`wake` 是 `{why, text}`（为什么醒，调度记录原文，最多 1200 字，多了带省略号），这一轮派出的话题在 `started_topics` 上（不再另起一行“负责人派出了…”）。网页画成一行淡字，点开看原文和派出的话题（`WakeLine.tsx`）；旧网页只画 `body` 那一行。
+- **兼容**：新字段、新键、新操作都可选；旧 Covey 不推目录时搜索没有 `archived`，网页设置的 `ops` 里没有 `topic_fetch` 时取回那一块写“这个 Covey 还不能把老话题取回网页”。
 
 ### 数据约定 v67：智能 UI
 
@@ -840,5 +850,6 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
 | v65 | 图解（[数据约定 v65](#数据约定-v65图解)）：回答正文里 `figure` 块的图片写成 `img:<id>`，网页画图和分段切换；旧网页收到说明加一行提示 |
 | v66 | 跨专项拖放归属、专项就地改名、更换头像与运行态总步数：发件多 `topic_move`（`{project_key: string \| null}`）、`project_rename`（`{title}`，上限 `PROJECT_TITLE_MAX = 60`）与 `project_avatar`（`{avatar}`，枚举同 `PROJECT_AVATARS`）；轮次 `turn` 超过 80 步截断时多可选 `total_steps` 记录真实总步数（未截断或旧快照省略，前端回退 `steps.length`），且运行中 `body` 按最新优先保留已提交的进展说明并在网页直接展示；网页按设置的 `ops` 里有没有对应项决定是否开启，均可选 |
 | v67 | 智能 UI（[数据约定 v67](#数据约定-v67智能-ui)）：回答正文原样带 `ui` 块，网页原生组件实时重算；旧网页与超长正文降级为标题、说明与默认指标 |
+| v68 | 搜索、历史话题目录与负责人调度（[数据约定 v68](#数据约定-v68搜索历史话题目录与负责人调度)）：`/api/search?v=2` 按会话聚合；`settings` 多键 `topic_archive`（只推给说了 v68 的网页）；发件多 `topic_fetch`；负责人没对外汇报的唤醒轮是一行事件带 `wake`，可选 |
 
 敏感词脱敏下线后版本不升：上表里 v14（`terms`）、v15（脱敏记录）、v36（负责人换配置的脱敏）提到的脱敏字段，以及 `config`、`ran_with`、`launch.models`、`switch`、`launch` 里的 `redaction`，新版 Covey 不再推、不再要求；网页两头都容忍旧数据里还带着它们，`settings` 的 `redaction`、`terms` 两种改动回“敏感词脱敏已下线”被拒。

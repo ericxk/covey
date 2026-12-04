@@ -38,7 +38,7 @@ import { outboxOf } from './workbench.outbox';
 import { REV_SQL, syncedOf } from './workbench.rev';
 import {
   actionsOf, answersOf, asksOf, backgroundOf, chatOf, checklistOf, configOf, criteriaOf, deliveryOf, failureOf, gapsOf, gistOf, harnessActionsOf, opsOf, ownerSendOf, progressOf,
-  projectNotesOf, revisitOf, sessionOf, starterOf,
+  projectNotesOf, revisitOf, sessionOf, starterOf, wakeOf,
 } from './workbench.shapes';
 import { arr, asRows, jsonRows, missingTable, num, obj, oneLine, safeJson, setHash, str, unescapeHtml } from './workbench.util';
 
@@ -388,6 +388,8 @@ export function turnView(r: TurnRow): TurnView {
       ? { started_topics: arr<NonNullable<TurnView['started_topics']>[number]>(d.started_topics) }
       : {}),
     ...(Array.isArray(d.images) ? { images: turnImages(d.images) } : {}),
+    // v68：负责人没对外汇报的唤醒轮（event 行）：为什么醒、调度记录原文
+    ...(wakeOf(d.wake) ? { wake: wakeOf(d.wake) } : {}),
     // v58：在跑的这一轮已请求停止、还没停下
     ...(d.stopping === true ? { stopping: true } : {}),
     ...turnExtras(d),

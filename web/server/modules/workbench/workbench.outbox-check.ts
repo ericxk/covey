@@ -347,6 +347,12 @@ export function checkOutbox(kind: string, payload: Record<string, unknown>, req:
     payload.avatar = shape.avatar;
     return;
   }
+  if (kind === 'topic_fetch') {
+    // v68：把历史话题目录里的老话题取回网页；话题网页上本来就没有，是不是你的由 Covey 核
+    if (!str(req.topic_key) || str(req.project_key)) throw new BadRequestException('topic_fetch 要 topic_key、不带 project_key');
+    if (Object.keys(payload).length) throw new BadRequestException('topic_fetch 的 payload 要是空的');
+    return;
+  }
   if (kind === 'dismiss') {
     if (!str(req.topic_key)) throw new BadRequestException('dismiss 要 topic_key');
     if (Object.keys(payload).length) throw new BadRequestException('dismiss 的 payload 要是空的');

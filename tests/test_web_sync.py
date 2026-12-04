@@ -261,7 +261,7 @@ class ContractTest(WebCase):
         return [line for line in self.logs if line.startswith("web contract:")]
 
     def test_the_contract_this_covey_speaks_and_how_an_answer_says_one(self):
-        self.assertEqual(web_sync.CONTRACT_VERSION, 67)
+        self.assertEqual(web_sync.CONTRACT_VERSION, 68)
         self.assertEqual([web_sync.contract_of(answer) for answer in (
             {"contract": 58}, {"contract": 61}, {}, {"contract": "58"}, {"contract": 0}, {"contract": True}, None, [])],
             [58, 61, None, None, None, None, None, None])
@@ -272,13 +272,13 @@ class ContractTest(WebCase):
         self.web.contract = 58
         self.sync.inbox_once()
         self.sync.inbox_once()
-        self.assertEqual(self.contract_lines(), ["web contract: page reports v58 (this Bridge v67)"])
+        self.assertEqual(self.contract_lines(), ["web contract: page reports v58 (this Bridge v68)"])
         self.web.contract = 59
         self.sync.inbox_once()
         self.web.contract = None  # A page without it again (an older one behind the same address): the last one heard is kept.
         self.sync.inbox_once()
-        self.assertEqual(self.contract_lines(), ["web contract: page reports v58 (this Bridge v67)",
-                                                 "web contract: page reports v59 (this Bridge v67)"])
+        self.assertEqual(self.contract_lines(), ["web contract: page reports v58 (this Bridge v68)",
+                                                 "web contract: page reports v59 (this Bridge v68)"])
         self.assertEqual(self.sync.page_contract, 59)
 
 
@@ -2400,8 +2400,11 @@ class LeadTest(WebCase):
         self.assertEqual([(turn["role"], turn["body"]) for turn in turns if turn["role"] != "event"],
                          [("owner", "把页面改版做了"), ("agent", "好，我先拆一下")])
         events = [turn for turn in turns if turn["role"] == "event"]
-        self.assertEqual(sorted(turn["body"] for turn in events), ["T831 做完了", "负责人派出了 T831 页面改版"])
-        started = next(turn for turn in events if turn.get("started_topics"))["started_topics"]
+        # Data contract v68: the wake-up turn that told the owner nothing is one folded line, its 调度记录 and what it started on it.
+        self.assertEqual(sorted(turn["body"] for turn in events), ["T831 做完了", "负责人调度：已派出 T831"])
+        folded = next(turn for turn in events if turn.get("wake"))
+        self.assertEqual(folded["wake"], {"why": "收件箱有新回执", "text": "已派出 T831"})
+        started = folded["started_topics"]
         self.assertEqual(started, [{"key": OTHER, "number": 831, "title": "页面改版", "harness": "claude"}])
         self.assertEqual([turn["seq"] for turn in turns], list(range(1, len(turns) + 1)))
         self.assertNotIn(("topic", OTHER + "x"), by)
@@ -2415,6 +2418,33 @@ class LeadTest(WebCase):
         agent = next(item["data"] for item in self.web.items("turn") if item["data"]["body"] == "已派出 T831")
         self.assertEqual([row["number"] for row in agent["started_topics"]], [831])
         self.assertFalse([item for item in self.web.items("turn") if item["data"]["role"] == "event" and "派出" in item["data"]["body"]])
+
+    def test_a_quiet_wake_up_turn_is_one_folded_line_with_its_record(self):
+        """Data contract v68: the lead's wake-up turns that told the owner nothing are no longer left out (the page looked as if the lead
+        had stopped): each is one event line, 负责人调度 and the first words of its 调度记录, cut to WAKE_LINE_CHARS; ``wake`` carries why it
+        woke and the record (WAKE_TEXT_CHARS at most, an ellipsis when cut). An empty reply says so."""
+        now = self.conversation()
+        record = "调度记录：\n- 核验 T1287 交付：" + "查" * 80 + "\n- 等 T1294 回执"
+        self.lead_job("lead-w2", job_id=12, status="done", message_id=projects.wake_id(PID, 2), timings={"backend_started": now - 30})
+        self.lead_job("lead-w3", job_id=13, status="done", message_id=projects.wake_id(PID, 3), timings={"backend_started": now - 20})
+        self.lead_job("lead-w4", job_id=14, status="done", message_id=projects.wake_id(PID, 4), timings={"backend_started": now - 10})
+        self.history(("user", project_lead_wake(), projects.wake_id(PID, 2)), ("assistant", record, ""),
+                     ("user", project_lead_wake(), projects.wake_id(PID, 3)), ("assistant", "", ""),
+                     ("user", project_lead_wake(), projects.wake_id(PID, 4)), ("assistant", "长" * 1500, ""))
+        self.sync.push_once(T0)
+        turns = sorted((item["data"] for item in self.web.items("turn") if item["data"]["topic_key"] == LEAD), key=lambda turn: turn["seq"])
+        folds = [turn for turn in turns if turn.get("wake")]
+        self.assertEqual(len(folds), 4)
+        first = folds[1]
+        self.assertTrue(first["body"].startswith("负责人调度：核验 T1287 交付："), first["body"])
+        self.assertEqual(len(first["body"]), len("负责人调度：") + app_collect.WAKE_LINE_CHARS)
+        self.assertTrue(first["body"].endswith("…"))
+        self.assertEqual(first["wake"]["why"], "收件箱有新回执")
+        self.assertTrue(first["wake"]["text"].startswith("- 核验 T1287") and first["wake"]["text"].endswith("- 等 T1294 回执"))
+        self.assertEqual(folds[2]["body"], "负责人调度：看了一眼收件箱，没有动作")
+        self.assertEqual(len(folds[3]["wake"]["text"]), app_collect.WAKE_TEXT_CHARS + 1)
+        self.assertTrue(folds[3]["wake"]["text"].endswith("…"))
+        self.assertEqual([turn["role"] for turn in turns if turn["role"] == "agent"], ["agent"], "only the answer to the owner's words")
 
     def test_one_build_of_the_lead_reads_its_projects_record_once_not_once_a_wake_up_turn(self):
         """2026-11-28 T959: asked once a wake-up turn, project_loop.reported read the busy lead's 120 KB record 195 times a build,
@@ -2433,8 +2463,10 @@ class LeadTest(WebCase):
         with mock.patch.object(projects, "read_object", side_effect=counted):
             self.sync.toucher.collect_touched(CHAT, [LEAD], T0)
         self.assertLessEqual(len(reads), 2)  # read_projects' read of every record, and none a turn.
-        bodies = [item["data"]["body"] for _, _, mine in self.sync.toucher.groups for item in mine if item["type"] == "turn"]
-        self.assertNotIn("第 3 次看了一下", bodies)  # A wake-up reply not meant for the owner stays out, as before.
+        turns = [item["data"] for _, _, mine in self.sync.toucher.groups for item in mine if item["type"] == "turn"]
+        # A wake-up reply not meant for the owner is not an answer: a folded line of its own (data contract v68).
+        self.assertNotIn("第 3 次看了一下", [turn["body"] for turn in turns if turn["role"] == "agent"])
+        self.assertIn("负责人调度：第 3 次看了一下", [turn["body"] for turn in turns if turn["role"] == "event"])
 
     def test_a_lead_is_not_pushed_without_projects_and_not_before_it_has_spoken(self):
         self.sync.push_once(T0)

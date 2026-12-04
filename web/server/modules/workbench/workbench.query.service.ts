@@ -1,7 +1,7 @@
 /**
  * 页面侧全部读写的门面：控制器只认它（workbench.controller.ts）。各块在自己的文件里，这里转过去：
  * 快照和话题轮次 workbench.snapshot.ts，大厅 workbench.room.ts，统计和报告 workbench.stats.ts，发件箱 workbench.outbox.ts
- * （形状校验 workbench.outbox-check.ts），设置类条目 workbench.settings-read.ts。这里自己只留旧的大厅、专项、话题接口，定位原文和搜索。
+ * （形状校验 workbench.outbox-check.ts），设置类条目 workbench.settings-read.ts，搜索 workbench.search.ts。这里自己只留旧的大厅、专项、话题接口和定位原文。
  */
 import { Injectable, Inject, NotFoundException } from '@nestjs/common';
 import { sql } from 'drizzle-orm';
@@ -24,6 +24,7 @@ import {
   type RoomResponse,
   type SchedulesResponse,
   type SearchHit,
+  type SearchResult,
   type SettingsResponse,
   type SnapshotReply,
   type StatsResponse,
@@ -41,6 +42,7 @@ import {
 import type { Executes } from './workbench.guard';
 import { OutboxStore, outboxOf } from './workbench.outbox';
 import { RoomReads } from './workbench.room';
+import { SearchReads } from './workbench.search';
 import { SettingsReads } from './workbench.settings-read';
 import {
   LATEST_OWN, questionView, SnapshotReads, type PageOptions, type ProjectRow, type QuestionRow, type SnapshotOptions, type TurnRow,
@@ -62,21 +64,7 @@ interface TopicRow {
   latest_role: string | null;
   latest_status: string | null;
 }
-interface SearchRow {
-  topic_key: string;
-  number: number | null;
-  title: string;
-  kind: string;
-  project_key: string | null;
-  seq: number | null;
-  role: string | null;
-  by: string | null;
-  snippet: string;
-  at: number;
-}
 
-/** v7：一轮给人看的正文（去掉内部前缀的 display，没有就是 body）；先 `|| ''` 见 workbench.snapshot.ts 里 snapTopicsSql 的说明 */
-const SHOWN = sql.raw(`(coalesce(nullif(u.data->>'display', ''), u.body) || '')`);
 
 const TOPIC_SELECT = sql`select t.key, t.number, t.title, t.project_key, t.state, t.unseen, t.updated_at, t.data,
   l.body as latest, l.role as latest_role, l.status as latest_status
@@ -91,6 +79,7 @@ export class WorkbenchQueryService {
   private readonly figures: StatsReads;
   private readonly outbox: OutboxStore;
   private readonly entries: SettingsReads;
+  private readonly finder: SearchReads;
 
   constructor(@Inject(WB_DB) private readonly db: Executes) {
     this.snaps = new SnapshotReads(db);
@@ -98,6 +87,7 @@ export class WorkbenchQueryService {
     this.figures = new StatsReads(db);
     this.outbox = new OutboxStore(db);
     this.entries = new SettingsReads(db);
+    this.finder = new SearchReads(db);
   }
 
   private brief(r: TopicRow): TopicBrief {
@@ -279,54 +269,14 @@ export class WorkbenchQueryService {
     return { topic_key: topicKey, kind, project_key: t.project_key || null, seq, turn_key: turnKey };
   }
 
-  /** 在话题标题和轮次正文里不分大小写找（用 position 而不是 ILIKE，免得转义 % _） */
-  async search(q: string, limit: number): Promise<SearchHit[]> {
-    const needle: string = q.trim().toLowerCase();
-    if (!needle) return [];
-    const n: number = Math.min(Math.max(Math.floor(limit) || 30, 1), 100);
-    const [bodyRes, titleRes] = await Promise.all([
-      this.db.execute(sql`select t.key as topic_key, t.number, t.title, coalesce(nullif(t.data->>'kind', ''), 'topic') as kind,
-          t.project_key, u.seq, u.role, u.data->>'by' as by,
-          substring(${SHOWN} from greatest(position(${needle} in lower(${SHOWN})) - 40, 1) for 100) as snippet,
-          coalesce(case when jsonb_typeof(u.data->'ended_at') = 'number' then (u.data->>'ended_at')::float8 end,
-            case when jsonb_typeof(u.data->'started_at') = 'number' then (u.data->>'started_at')::float8 end,
-            extract(epoch from u._updated_at)) as at
-        from turns u join topics t on t.key = u.topic_key
-        where position(${needle} in lower(${SHOWN})) > 0
-        order by at desc limit ${n}`),
-      this.db.execute(sql`select t.key as topic_key, t.number, t.title, coalesce(nullif(t.data->>'kind', ''), 'topic') as kind,
-          t.project_key, null::int as seq, null::text as role, null::text as by, t.title as snippet, t.updated_at as at
-        from topics t where position(${needle} in lower(t.title)) > 0
-        order by t.updated_at desc limit ${n}`),
-    ]);
-    // 搜的是 T 号（T514）：那个话题本身排第一；其余按标题命中的话题在前、消息在后，各自按时间新到旧
-    const tNum: RegExpMatchArray | null = /^t\s*(\d{1,6})$/u.exec(needle);
-    const numberRows: SearchRow[] = tNum
-      ? asRows<SearchRow>(
-          await this.db.execute(sql`select t.key as topic_key, t.number, t.title, coalesce(nullif(t.data->>'kind', ''), 'topic') as kind,
-              t.project_key, null::int as seq, null::text as role, t.title as snippet, t.updated_at as at
-            from topics t where t.number = ${Number(tNum[1])} and coalesce(nullif(t.data->>'kind', ''), 'topic') = 'topic'
-            order by t.updated_at desc limit 1`),
-        )
-      : [];
-    const byAt = (a: SearchRow, b: SearchRow): number => num(b.at) - num(a.at);
-    const seen = new Set<string>(numberRows.map((r: SearchRow) => r.topic_key));
-    const titles: SearchRow[] = asRows<SearchRow>(titleRes).filter((r: SearchRow) => !seen.has(r.topic_key)).sort(byAt);
-    const rows: SearchRow[] = [...numberRows, ...titles, ...asRows<SearchRow>(bodyRes).sort(byAt)];
-    return rows.slice(0, n).map(
-      (r: SearchRow): SearchHit => ({
-        topic_key: r.topic_key,
-        number: r.number,
-        title: r.title,
-        kind: r.kind === 'butler' ? 'butler' : r.kind === 'lead' ? 'lead' : 'topic',
-        project_key: r.project_key || null,
-        seq: r.seq,
-        role: r.role,
-        by: r.by ?? null,
-        snippet: r.snippet.replace(/\s+/gu, ' ').trim(),
-        at: num(r.at),
-      }),
-    );
+  /** v68：按会话聚合的搜索（workbench.search.ts）；aborted 为真时不再起后面的查询 */
+  search(q: string, aborted: () => boolean = () => false): Promise<SearchResult> {
+    return this.finder.search(q, aborted);
+  }
+
+  /** 旧页面（不带 v=2）的平铺结果 */
+  searchLegacy(q: string, limit: number): Promise<SearchHit[]> {
+    return this.finder.legacy(q, limit);
   }
 
   /* ---- 转给各块 ---- */

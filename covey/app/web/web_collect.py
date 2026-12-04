@@ -104,6 +104,12 @@ HISTORY_KEPT = 512  # Topics whose history lines are kept (Collector.rows).
 EXTRA_KEPT = 1024  # Ended turns whose process and plan are kept (Collector.ended_extras): up to 80 steps each, so not every one a pass reads.
 FILES_GOING, FILES_SETTLED = 15.0, 300.0  # Seconds a turn's 产物 are kept before they are read again: while one goes up, and after.
 RECEIPTS_KEPT = 200  # The newest receipts of a project's inbox that are looked at.
+# A lead's wake-up turn that told the owner nothing (data contract v68): one folded event line on the page, never left out. The line
+# says the first words of its 调度记录 (WAKE_LINE_CHARS at most); opened, why it woke and the record (WAKE_TEXT_CHARS at most).
+WAKE_HEAD = "[Bridge 唤醒]"
+WAKE_LINE_CHARS = 60
+WAKE_TEXT_CHARS = 1200
+WAKE_RECORD_HEAD = re.compile(r"^\s*(调度记录|调度|记录)\s*[:：]\s*")
 EDIT_PREFIX = "edit-"  # The message id of the owner's edit sent into a running task (app/steer/source_watch.py): edit-<message id>-<stamp>.
 UNSTARTED_WORDS = "没开工，已取消"  # The line under the owner's words whose task was cancelled before it started (its record's reason after it).
 # The line under the owner's words whose task waits for 开始 on its launch card (``start_turn``); the page puts 等你： before it.
@@ -348,6 +354,24 @@ class Shared:
         return alive
 
 
+
+def wake_entry(woke, said, at, started) -> dict:
+    """The folded event line of a lead's wake-up turn that told the owner nothing (data contract v68): ``body`` one line (负责人调度：
+    the first words of its 调度记录, or the topics it started), ``wake`` why it woke (the words after WAKE_HEAD up to the first stop)
+    and the record itself, cut to WAKE_TEXT_CHARS with an ellipsis. A page older than v68 shows the body alone, one short line."""
+    why = re.split(r"[，。,.:：；;\n]", woke.replace(WAKE_HEAD, "", 1).strip(), maxsplit=1)[0].strip() if woke else ""
+    text = WAKE_RECORD_HEAD.sub("", said.strip(), count=1).strip()
+    first = next((line for line in (re.sub(r"^[#>*\-\s]+|[*`]", "", each).strip() for each in text.splitlines()) if line), "")
+    if not first and started:
+        first = "派出了 " + "、".join((f"T{each['number']} " if each.get("number") else "") + str(each.get("title") or "") for each in started)
+    line = first if len(first) <= WAKE_LINE_CHARS else first[:WAKE_LINE_CHARS - 1] + "…"
+    data = {"role": "event", "body": "负责人调度：" + (line or "看了一眼收件箱，没有动作"), "status": "done", "job_id": "",
+            "started_at": at, "ended_at": at, "artifacts": [],
+            "wake": {"why": why or "Bridge 唤醒", "text": text if len(text) <= WAKE_TEXT_CHARS else text[:WAKE_TEXT_CHARS] + "…"}}
+    if started:
+        data["started_topics"] = started
+    return data
+
 class Collector:
     """The items of the owner's chat from the records (see the module's reading rules). One thread uses it: the quick look's
     (``collect_hot``) or the pass's (``collect_pass``); WebSync.push_once runs one of each in turn. What two collectors share is
@@ -393,6 +417,11 @@ class Collector:
         # and the 代发 drafts by topic (``folder``: path -> (the folder's stamp, when listed, what was made of it)).
         self.look_rev, self.later, self.drafts, self.folders = "", {}, {}, {}
         self.pinned = {}  # This look's 置顶 of the chat (core/topic_pins.py read): topic id -> when it was pinned.
+        # The old topics the page fetched back (topic_fetch, v68; core/web_sync.py fetched): kept on the page as the pinned ones are.
+        self.fetched = {}
+        # The topics a full pass left off the page (older than TOPIC_DAYS, not pinned nor fetched): topic id -> its last job's time,
+        # for the 历史话题目录 (app/web/web_sync.py push_archive). Set when a pass starts.
+        self.archived = {}
 
     # What the two collectors share, as attributes of each.
     stuck = property(lambda self: self.shared.stuck, lambda self, value: setattr(self.shared, "stuck", value))
@@ -741,9 +770,13 @@ class Collector:
                 with self.shared.lock:
                     self.shared.chat_of.update({topic: group for topic in found})
                 jobs.update({topic: records_ for topic, records_ in found.items() if topic not in jobs})
-            # A pinned topic stays on the page however long it has been quiet (置顶, core/topic_pins.py): not only the TOPIC_DAYS ones.
+            # A pinned topic stays on the page however long it has been quiet (置顶, core/topic_pins.py): not only the TOPIC_DAYS ones;
+            # so does one the page fetched back from the 历史话题目录 (topic_fetch, core/web_sync.py fetched).
             self.pass_left = [topic for topic, records_ in jobs.items()
-                              if topic in skip or topic in self.pinned or self.recent(records_, now)]
+                              if topic in skip or topic in self.pinned or topic in self.fetched or self.recent(records_, now)]
+            kept = set(self.pass_left)
+            self.archived = {topic: max((epoch_seconds(record.get("updated_at")) or 0 for record in records_), default=0)
+                             for topic, records_ in jobs.items() if topic not in kept}
             # The topics only that pass looks at: once it ends they are forgotten as pushed, so the next pass does not delete them.
             self.backfill_extra = {("topic", topic) for topic in jobs if topic not in self.pass_left} if backfill else set()
             self.pass_left += [key for _, key in sorted(self.backfill_extra)]
@@ -767,7 +800,7 @@ class Collector:
         if self.pass_done and not self.retired:
             with self.shared.lock:
                 # A topic left out (its read stuck) is still on the page, and so is one the quick look builds: not deleted.
-                seen = self.shared.pass_seen | {("topic", topic) for topic in out | skip}
+                seen = self.shared.pass_seen | {("topic", topic) for topic in out | skip | set(self.fetched)}
                 deleted += [{"type": kind, "key": key} for kind, key in sorted(self.shared.pushed_topics - seen)]
                 self.shared.pushed_topics = seen - self.backfill_extra
                 for topic in [topic for topic in self.shared.prints if ("topic", topic) not in self.shared.pushed_topics]:
@@ -792,6 +825,7 @@ class Collector:
             self.pinned = topic_pins.read(state, chat)
             for group in self.scope:  # A group's topic is pinned under its group (Ops.run gives the op that chat).
                 self.pinned.update(topic_pins.read(state, group))
+            self.fetched = web_sync.fetched(state, time.time())
         from covey.core import project_proposals
 
         self.look_rev = web_sync.rev([projects.enabled(), project_proposals.enabled(), revisits.enabled(), owner_send.enabled(),
@@ -1584,15 +1618,18 @@ class Collector:
 
     def lead_entries(self, state, topic, project, rows, records, wakes, answered=None, questions=()) -> list:
         """The lead's conversation: the owner's words and the lead's answers, as ``entries``; a wake-up turn (the Bridge's, not the owner's
-        words) is left out, with its answer unless the lead meant it for the owner (project_loop.reported), and what it started is a line of
-        the page's own (role event); so is a member's end (the inbox's ``thread_end`` receipt). All in the order they happened."""
-        out, shown, waking = [], set(), False
+        words) is not his words: its answer is the lead's when the lead meant it for the owner (project_loop.reported), else one folded
+        line of the page's own (role event, ``wake``: why it woke and its 调度记录, with the topics it started), so the page shows the
+        lead at work without the record filling it (data contract v68). What a wake-up turn nobody sees started is a line of its own (role
+        event); so is a member's end (the inbox's ``thread_end`` receipt). All in the order they happened."""
+        out, shown, waking, woke = [], set(), False, ""
         running = {job_key(job.get("message_id"), job.get("job_id")) for job in records if job.get("status") in RUNNING or job.get("status") == "waiting_user"}
         reported = self.reported_by(state, topic, project)
         for row, job, asked in web_pairing.pair(rows, records, questions):
             at = epoch_seconds(row.get("time")) or 0
             if row.get("role") == "user":
                 waking = projects.is_wake(row.get("message_id"))
+                woke = str(row.get("content") or "") if waking else ""
                 if not waking:
                     row = self.owner_row(row, topic, at, job)
                     data = {"role": "owner", "body": web_sync.clip(row.get("display_content") or row.get("content")), "status": "done",
@@ -1606,6 +1643,10 @@ class Collector:
             key = job_key(job.get("message_id"), job.get("job_id")) if job is not None else ""
             if waking and (job is None or projects.woken(job) and not reported(key)):
                 waking = False
+                started = (wakes.get(key) or []) if key else []
+                if key:
+                    shown.add(key)  # What it started rides on its line, not a line of its own.
+                out.append((at, wake_entry(woke, str(row.get("content") or ""), at, started), None))
                 continue
             waking = False
             if key:

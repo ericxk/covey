@@ -1,46 +1,85 @@
-import React, { useEffect } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
-import { ArrowRight } from 'lucide-react';
-import type { SearchHit, SnapshotTopic } from '@shared/api.interface';
-import { hoverPrefetch, useMemoryIndex, useSearch, useSettings, useSnapshot } from '@client/src/hooks/use-workbench';
-import { shortTime } from './format';
+import { ArrowRight, History, Search as SearchIcon, X } from 'lucide-react';
+import type { SearchArchiveHit, SearchGroup, SearchProjectHit, SearchTurnHit, SnapshotProject, SnapshotTopic } from '@shared/api.interface';
+import { SEARCH_GROUPS_MOST } from '@shared/api.interface';
+import { searchTerms, type SearchTerm } from '@shared/search';
+import { hoverPrefetch, useMemoryIndex, useSearchResult, useSettings, useSnapshot } from '@client/src/hooks/use-workbench';
+import { shortWhen } from './format';
 import { Head } from './Shell';
 import { Dot } from './ui';
-import { toneOf, toneWord, topicNumberOf } from './lib';
+import { toneOf, toneWord } from './lib';
 import { TopicBadge } from './RoleAvatar';
+import { Marked } from './Marked';
+import { archivePath, convPath, daysAgo } from './quickSwitch';
 import { codeHref, hrefIn, KIND_WORD, kindOf, searchTitles, type TitleHit } from './memoryCenter';
 import { deviceHref, nodesOf, pathHref, reposOf, searchDevices, searchPaths, type DeviceHit, type PathHit } from './pathsDevices';
+import './search.css';
 
-/** /api/search 一次给的话题和消息条数（服务端默认 limit） */
-const SEARCH_LIMIT = 30;
+/** 一轮是谁说的：你、负责人或管家替你说的；Agent 的回答不写 */
+const whoSaid = (h: SearchTurnHit): string => (h.role !== 'owner' ? '' : h.by === 'lead' ? '负责人' : h.by === 'butler' ? '管家' : '你');
 
-const Marked: React.FC<{ text: string; q: string }> = ({ text, q }) => {
-  const i: number = q ? text.toLowerCase().indexOf(q.toLowerCase()) : -1;
-  if (i < 0) return <>{text}</>;
-  // 命中的字用品牌色淡底（橙色只说等你和可能卡住，docs/ui.md 2.2）
-  return <>{text.slice(0, i)}<mark className="a-hit">{text.slice(i, i + q.length)}</mark>{text.slice(i + q.length)}</>;
+const FIELD_WORD: Record<string, string> = { number: '号', title: '标题', gist: '要点', project: '专项名', chat: '群名' };
+
+/** 一个会话一张：头一行是谁、哪里中了、命中几处、最近一次；下面最新的几处，每处点了到那一轮 */
+const GroupCard: React.FC<{ g: SearchGroup; terms: SearchTerm[]; topic?: SnapshotTopic; project?: SnapshotProject; now: number }> = ({ g, terms, topic, project, now }) => {
+  const qc = useQueryClient();
+  const title: string = g.kind === 'lead' ? `${project?.title ?? '专项'} · 负责人对话` : g.kind === 'butler' ? '大厅 · 管家' : g.title;
+  const tone = topic ? toneOf(topic) : null;
+  const where: string = g.fields.filter((f) => f !== 'number').map((f) => FIELD_WORD[f]).join('、');
+  const more: number = g.count - g.hits.length;
+  return (
+    <section className="sr-g" data-testid="search-group">
+      <Link to={convPath(g.kind, g.topic_key, g.project_key)} className="sr-gh" {...(g.kind === 'topic' ? hoverPrefetch(qc, g.topic_key) : {})}>
+        {g.kind === 'topic' ? <TopicBadge number={g.number} /> : null}
+        <b><Marked text={title} terms={terms} /></b>
+        {g.kind === 'topic' && project ? <span className="sr-tag"><Marked text={project.title} terms={terms} /></span> : null}
+        {tone ? <span className="sr-st"><Dot tone={tone} />{toneWord(tone)}</span> : null}
+        <span className="sr-meta">
+          {where ? `${where}命中` : ''}
+          {where && g.count ? ' · ' : ''}
+          {g.count ? `${g.count} 处` : ''}
+          {g.at ? ` · ${shortWhen(g.at, now)}` : ''}
+        </span>
+      </Link>
+      {g.hits.map((h: SearchTurnHit) => (
+        <Link key={h.seq} to={convPath(g.kind, g.topic_key, g.project_key, h.seq)} className="sr-hit" data-testid="search-hit">
+          <span className="sr-who">{whoSaid(h) || '回答'}<em>{shortWhen(h.at, now)}</em></span>
+          <span className="sr-snip"><Marked text={h.snippet.replace(/[*`#>]+/gu, '')} terms={terms} /></span>
+        </Link>
+      ))}
+      {more > 0 ? (
+        <Link to={convPath(g.kind, g.topic_key, g.project_key, g.hits[g.hits.length - 1]?.seq ?? null)} className="sr-more">
+          还有 {more} 处，打开对话往前翻
+        </Link>
+      ) : null}
+    </section>
+  );
 };
 
-const hitPath = (h: SearchHit): string => {
-  const base: string = h.kind === 'butler' ? '/butler' : `/topics/${encodeURIComponent(h.topic_key)}`;
-  return h.seq === null ? base : `${base}?seq=${h.seq}`;
-};
-
-/** 搜索：T 号直达那个话题；标题命中的话题排在前面，消息在后面。每条都是真实链接，能新标签打开 */
+/** 搜索：按会话聚合（数据约定 v68）。T 号直达；话题和负责人、管家的对话一个会话一张，写命中几处、最新几处能直接点到那一轮；
+ *  专项名和目标、超过 30 天的话题（点了取回）、记忆、常用路径、设备各一组。每条都是真实链接，能新标签打开 */
 const SearchPage: React.FC = () => {
-  const [params] = useSearchParams();
+  const [params, setParams] = useSearchParams();
   const term: string = (params.get('q') ?? '').trim();
-  const { data, isFetching } = useSearch(term);
+  const [draft, setDraft] = useState<string>(term);
+  const composing = useRef<boolean>(false);
+  useEffect(() => setDraft(term), [term]);
+  const terms: SearchTerm[] = useMemo(() => searchTerms(term), [term]);
+  const { data, isFetching, isError } = useSearchResult(term);
   const { data: snap } = useSnapshot();
   const nav = useNavigate();
   const qc = useQueryClient();
-  const num: number | null = topicNumberOf(term);
+  const topics = new Map<string, SnapshotTopic>((snap?.topics ?? []).map((t: SnapshotTopic) => [t.key, t]));
+  const projectMap = new Map<string, SnapshotProject>((snap?.projects ?? []).map((p: SnapshotProject) => [p.key, p]));
+  // 只有一个号、快照里有这个话题：直达（回车打开）；只在历史目录里：直达写“取回并打开”
+  const num: number | null = terms.length === 1 ? terms[0].number : null;
   const direct: SnapshotTopic | undefined = num === null ? undefined : snap?.topics.find((t: SnapshotTopic) => t.kind === 'topic' && t.number === num);
-  const byKey = new Map<string, SnapshotTopic>((snap?.topics ?? []).map((t: SnapshotTopic) => [t.key, t]));
-  const hits: SearchHit[] = (data ?? []).filter((h: SearchHit) => !(direct && h.seq === null && h.topic_key === direct.key));
-  const topicHits: SearchHit[] = hits.filter((h: SearchHit) => h.seq === null);
-  const msgHits: SearchHit[] = hits.filter((h: SearchHit) => h.seq !== null);
+  const oldDirect: SearchArchiveHit | undefined = num === null || direct ? undefined : data?.archived.find((r: SearchArchiveHit) => r.number === num);
+  const groups: SearchGroup[] = (data?.groups ?? []).filter((g: SearchGroup) => !(direct && g.topic_key === direct.key && !g.count));
+  const archived: SearchArchiveHit[] = (data?.archived ?? []).filter((r: SearchArchiveHit) => r !== oldDirect);
+  const projectHits: SearchProjectHit[] = data?.projects ?? [];
   // v43：记忆的标题表在 memory:index 里（侧栏一直在取），客户端直接筛，不等服务端；B1：按标题表的范围（v53 的第 5 项）跳，
   // 全局和话题的去设置的「记忆」，专项的去那个专项页的「记忆」页签
   const memIdx = useMemoryIndex().data?.data;
@@ -50,53 +89,108 @@ const SearchPage: React.FC = () => {
   const settings = useSettings().data?.data;
   const pathHits: PathHit[] = searchPaths(reposOf(settings), term, 8);
   const deviceHits: DeviceHit[] = searchDevices(nodesOf(settings), term, 8);
-  const total: number = hits.length + (direct ? 1 : 0) + memHits.length + pathHits.length + deviceHits.length;
-  // 服务端一次最多给 30 条话题和消息（/api/search 默认 limit）：到了上限就照实说只列了前 30 条（T1253）
-  const capped: boolean = (data?.length ?? 0) >= SEARCH_LIMIT;
+  const hits: number = groups.reduce((n: number, g: SearchGroup) => n + g.count, 0);
+  const total: number = groups.length + projectHits.length + archived.length + memHits.length + pathHits.length + deviceHits.length + (direct || oldDirect ? 1 : 0);
+  const directTo: string | null = direct ? `/topics/${encodeURIComponent(direct.key)}` : oldDirect ? archivePath(oldDirect.key) : null;
   // 页面上（不在输入框里）按回车：打开直达的那个话题
   useEffect(() => {
-    if (!direct) return undefined;
+    if (!directTo) return undefined;
     const on = (e: KeyboardEvent): void => {
       const tag: string = (e.target as HTMLElement | null)?.tagName ?? '';
-      if (e.key === 'Enter' && tag !== 'INPUT' && tag !== 'TEXTAREA' && tag !== 'A' && tag !== 'BUTTON') nav(`/topics/${encodeURIComponent(direct.key)}`);
+      if (e.key === 'Enter' && tag !== 'INPUT' && tag !== 'TEXTAREA' && tag !== 'A' && tag !== 'BUTTON') nav(directTo);
     };
     window.addEventListener('keydown', on);
     return () => window.removeEventListener('keydown', on);
-  }, [direct, nav]);
-  const state = (key: string): React.ReactNode => {
-    const t: SnapshotTopic | undefined = byKey.get(key);
-    if (!t) return null;
-    const tn = toneOf(t);
-    return <span className="a-sst"><Dot tone={tn} />{toneWord(tn)}</span>;
+  }, [directTo, nav]);
+  const submit = (v: string): void => {
+    const q: string = v.trim();
+    setParams(q ? { q } : {}, { replace: true });
   };
+  const now: number = Date.now() / 1000;
+  const sub: string | undefined = term
+    ? `“${term}” · ${isFetching && !data ? '搜索中…' : `${groups.length}${data?.more ? '+' : ''} 个会话${hits ? `、${hits} 处` : ''}${projectHits.length ? ` · ${projectHits.length} 个专项` : ''}`}`
+    : undefined;
   return (
     <div style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}>
-      <Head title="搜索" sub={term ? `“${term}” · ${isFetching && !data ? '搜索中…' : `${capped ? '超过 ' : ''}${total} 条`}` : undefined} back="/topics" />
+      <Head title="搜索" sub={sub} back="/topics" />
       <div className="scroll">
-        <div className="col" style={{ paddingTop: 12 }}>
-          {!term ? <p className="t3" style={{ padding: 24, textAlign: 'center' }}>输入关键词搜索话题、对话、记忆、常用路径与设备，或输入 T 号（如 T514）直达话题。</p> : null}
+        <div className="col sr" style={{ paddingTop: 12 }}>
+          <label className="sr-in">
+            <SearchIcon aria-hidden="true" />
+            <input
+              value={draft}
+              autoFocus={!term}
+              placeholder="搜话题、专项、T 号或对话里的话，空格分开几个词"
+              aria-label="搜索"
+              onCompositionStart={() => { composing.current = true; }}
+              onCompositionEnd={() => { composing.current = false; }}
+              onChange={(e: React.ChangeEvent<HTMLInputElement>) => setDraft(e.target.value)}
+              onKeyDown={(e: React.KeyboardEvent<HTMLInputElement>) => {
+                if (e.key === 'Enter' && !e.nativeEvent.isComposing && !composing.current) submit(draft);
+              }}
+            />
+            {draft ? (
+              <button type="button" aria-label="清空" onClick={() => { setDraft(''); submit(''); }}>
+                <X aria-hidden="true" />
+              </button>
+            ) : null}
+          </label>
+          {!term ? <p className="t3 sr-tip">按会话列出：话题、负责人和管家的对话里说过的话，专项名和目标，超过 30 天的话题，记忆、常用路径与设备。输入 T 号（如 T514）直达；几个词用空格分开，要都中。</p> : null}
           {direct ? (
-            <Link
-              to={`/topics/${encodeURIComponent(direct.key)}`}
-              className="a-sdirect"
-              {...hoverPrefetch(qc, direct.key)}
-            >
+            <Link to={directTo ?? '/'} className="a-sdirect" {...hoverPrefetch(qc, direct.key)}>
               <span className="a-sdl">打开</span>
               <TopicBadge number={direct.number} />
               <b>{direct.title}</b>
-              {state(direct.key)}
+              <span className="a-sst"><Dot tone={toneOf(direct)} />{toneWord(toneOf(direct))}</span>
+              <ArrowRight />
+              <span className="a-sdk">回车</span>
+            </Link>
+          ) : oldDirect ? (
+            <Link to={directTo ?? '/'} className="a-sdirect" data-testid="search-archive-direct">
+              <span className="a-sdl">取回并打开</span>
+              <TopicBadge number={oldDirect.number} />
+              <b>{oldDirect.title}</b>
+              <span className="a-sst">{daysAgo(oldDirect.at, now)}</span>
               <ArrowRight />
               <span className="a-sdk">回车</span>
             </Link>
           ) : null}
-          {data && !total && !isFetching ? <p className="t3" style={{ padding: 24, textAlign: 'center' }}>没有找到。</p> : null}
-          {capped ? <p className="t3" style={{ padding: '4px 0 8px' }}>话题和消息只列了最相关的前 {SEARCH_LIMIT} 条，换个更具体的词能找得更准。</p> : null}
+          {isError && !data ? <p className="t3 sr-tip">对话正文没搜到：服务端这会儿没答上来。本地的话题和专项在 ⌘K 里照样能找，过一会儿再搜一次。</p> : null}
+          {data && !total && !isFetching ? <p className="t3 sr-tip">没有找到。少写一个词，或换个说法再试。</p> : null}
+          {groups.length ? <h3 className="a-ssec">会话<em>{groups.length}{data?.more ? '+' : ''}</em></h3> : null}
+          {groups.map((g: SearchGroup) => (
+            <GroupCard key={g.topic_key} g={g} terms={terms} topic={topics.get(g.topic_key)} project={g.project_key ? projectMap.get(g.project_key) : undefined} now={now} />
+          ))}
+          {data?.more ? <p className="t3 sr-tip">只列了最近的 {SEARCH_GROUPS_MOST} 个会话，多写一个词能找得更准。</p> : null}
+          {projectHits.length ? <h3 className="a-ssec">专项<em>{projectHits.length}</em></h3> : null}
+          {projectHits.map((p: SearchProjectHit) => (
+            <Link key={`p:${p.key}`} to={`/projects/${encodeURIComponent(p.key)}`} className="old a-shit" data-testid="search-project-hit">
+              <div className="tl1">
+                <span className="a-sst">{p.status}</span>
+                <b><Marked text={p.title} terms={terms} /></b>
+                <span>{shortWhen(p.at, now)}</span>
+              </div>
+              {p.goal ? <p><Marked text={p.goal} terms={terms} /></p> : null}
+            </Link>
+          ))}
+          {archived.length ? <h3 className="a-ssec">超过 30 天的话题<em>{archived.length}</em></h3> : null}
+          {archived.map((r: SearchArchiveHit) => (
+            <Link key={`a:${r.key}`} to={archivePath(r.key)} className="old a-shit" data-testid="search-archive-hit">
+              <div className="tl1">
+                <TopicBadge number={r.number} />
+                <b><Marked text={r.title} terms={terms} /></b>
+                <span className="sr-fetch"><History aria-hidden="true" />取回</span>
+                <span>{daysAgo(r.at, now)}</span>
+              </div>
+              {r.project || r.essence ? <p><Marked text={[r.project, r.essence].filter(Boolean).join(' · ')} terms={terms} /></p> : null}
+            </Link>
+          ))}
           {memHits.length ? <h3 className="a-ssec">记忆<em>{memHits.length}</em></h3> : null}
           {memHits.map((m: TitleHit) => (
             <Link key={`mem:${m.key}`} to={m.scope ? hrefIn(m.scope, m.code) : codeHref(m.code)} className="old a-shit" data-testid="search-memory-hit">
               <div className="tl1">
                 <span className="a-sst">{KIND_WORD[kindOf(m)]}</span>
-                <b><Marked text={m.title} q={term} /></b>
+                <b><Marked text={m.title} terms={terms} /></b>
               </div>
             </Link>
           ))}
@@ -105,7 +199,7 @@ const SearchPage: React.FC = () => {
             <Link key={`path:${h.name}`} to={pathHref(h.name)} className="old a-shit" data-testid="search-path-hit">
               <div className="tl1">
                 <span className="a-sst">路径</span>
-                <b><Marked text={h.name} q={term} /></b>
+                <b><Marked text={h.name} terms={terms} /></b>
               </div>
               <p>{h.line}</p>
             </Link>
@@ -115,31 +209,9 @@ const SearchPage: React.FC = () => {
             <Link key={`device:${h.alias}`} to={deviceHref(h.alias)} className="old a-shit" data-testid="search-device-hit">
               <div className="tl1">
                 <span className="a-sst">设备</span>
-                <b><Marked text={h.title} q={term} /></b>
+                <b><Marked text={h.title} terms={terms} /></b>
               </div>
               {h.line ? <p>{h.line}</p> : null}
-            </Link>
-          ))}
-          {topicHits.length ? <h3 className="a-ssec">话题<em>{topicHits.length}</em></h3> : null}
-          {topicHits.map((h: SearchHit, i: number) => (
-            <Link key={`t:${h.topic_key}:${i}`} to={hitPath(h)} className="old a-shit" {...hoverPrefetch(qc, h.topic_key)}>
-              <div className="tl1">
-                {h.number ? <TopicBadge number={h.number} /> : null}
-                <b><Marked text={h.title} q={term} /></b>
-                {state(h.topic_key)}
-                <span>{shortTime(h.at)}</span>
-              </div>
-            </Link>
-          ))}
-          {msgHits.length && (topicHits.length || direct) ? <h3 className="a-ssec">对话里提到<em>{msgHits.length}</em></h3> : null}
-          {msgHits.map((h: SearchHit, i: number) => (
-            <Link key={`m:${h.topic_key}:${h.seq}:${i}`} to={hitPath(h)} className="old a-shit" {...hoverPrefetch(qc, h.topic_key)}>
-              <div className="tl1">
-                {h.number ? <TopicBadge number={h.number} /> : null}
-                <b>{h.title}</b>
-                <span>{shortTime(h.at)}</span>
-              </div>
-              <p>{h.role === 'owner' ? (h.by === 'lead' ? '负责人：' : h.by === 'butler' ? '管家：' : '你：') : ''}<Marked text={h.snippet.replace(/[*`#>]+/gu, '')} q={term} /></p>
             </Link>
           ))}
         </div>

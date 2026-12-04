@@ -145,7 +145,8 @@ export function laneOfPath(path: string): Lane {
 export const BULK_UPSERT_BYTES = 128 * 1024;
 
 /**
- * 一个请求排第几档（K4）。page：发件和问回执总是 0；有 X-Covey-Intent 时 user 0、poll 1、prefetch 2；没有时统计、搜索 2，其余 1。
+ * 一个请求排第几档（K4）。page：发件和问回执总是 0；有 X-Covey-Intent 时 user 0、poll 1、prefetch 2；没有时统计 2，其余 1
+ * （搜索 v68 起和别的页面请求一样是 1：⌘K 里边打边搜的页面带 user，是 0）。
  * sync：取件、回执 0；推送不超过 BULK_UPSERT_BYTES 是 0，超了（或不知道多大）是 2；传图、取附件 1，搬历史图片 2；
  * Covey 也可以带 X-Covey-Intent（同 page 的三种）。
  */
@@ -157,7 +158,7 @@ export function requestPrio(lane: Lane, method: string, path: string, intent: un
   if (lane === 'page') {
     if ((m === 'POST' && /\/api\/outbox$/u.test(p)) || (m === 'GET' && /\/api\/outbox\/[^/]+$/u.test(p))) return PRIO_INTERACTIVE;
     if (byIntent !== null) return byIntent;
-    return /\/api\/(stats|search)$/u.test(p) ? PRIO_LOW : PRIO_NORMAL;
+    return /\/api\/stats$/u.test(p) ? PRIO_LOW : PRIO_NORMAL;
   }
   if (/\/openapi\/sync\/(inbox|ack)$/u.test(p)) return PRIO_INTERACTIVE;
   if (byIntent !== null) return byIntent;

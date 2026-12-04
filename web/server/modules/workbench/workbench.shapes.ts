@@ -35,8 +35,16 @@ import {
   type TurnAnswer,
   type TurnAutoRetry,
   type TurnFailure,
+  type TurnWake,
 } from '@shared/api.interface';
 import { finite, isObj, obj, str } from './workbench.util';
+
+/** v68：负责人没对外汇报的唤醒轮（event 行）的 wake：为什么醒、调度记录原文；不是对象就没有 */
+export function wakeOf(v: unknown): TurnWake | undefined {
+  if (!isObj(v)) return undefined;
+  const o: Record<string, unknown> = obj(v);
+  return { why: str(o.why), text: str(o.text) };
+}
 
 export function gistOf(v: unknown): TopicGist | undefined {
   if (!isObj(v)) return undefined;
