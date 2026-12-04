@@ -232,7 +232,7 @@ def _made(state_dir, job, target, outcome, profile, log, facts):
                             link=lambda words: linked(state_dir, chat, None, words, profile, cards=links)[1],
                             finish=lambda page: linked(state_dir, chat, page, "", profile, cards=links)[0], **facts)
         if len(built.pages) > MAX_PAGES:
-            # Past MAX_PAGES cards (docs/ui.md U10, B12): one card with the reply's conclusion and where the whole of it is, the
+            # Past MAX_PAGES cards (docs/ui.md U10): one card with the reply's conclusion and where the whole of it is, the
             # file its topic's answer went as (a reply this long is over app/turns saved_results FILE_BYTES).
             facts = {**facts, "text": capped(facts["text"])}
             built, text = linked(state_dir, chat, *relay_card(target["label"], outcome, url=url, avatar=picture, **facts),

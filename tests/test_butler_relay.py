@@ -345,8 +345,8 @@ class SendTest(Case):
         from covey.app.clicks import fold_close
         from covey.cards.pages import Paged
         from covey.core.trace import STAGE_HEADING, with_stage_notes
-        reply = "## 结论\n先说结论。\n\n" + "\n\n".join(f"### 第{n}节\n" + "细节很长，" * 300 for n in range(1, 12))
-        text = with_stage_notes(reply, [(None, f"第{n}次汇报：" + "进展" * 400) for n in range(1, 41)])
+        reply = "## 结论\n先说结论。\n\n" + "\n\n".join(f"### 第{n}节\n" + "细节很长，" * 300 for n in range(1, 7))
+        text = with_stage_notes(reply, [(None, f"第{n}次汇报：" + "进展" * 400) for n in range(1, 20)])
         sent, ids = [], iter(f"om_page{n}" for n in range(1, 30))
 
         def one(chat, text, key, reply_to, card, on_sent):

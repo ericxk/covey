@@ -485,7 +485,8 @@ def _question_form(record, token, tags="", headed=False, compact=0):
     band that said the card's row and the first question's header again (the owner, 2026-11-23)."""
     count = len(record["questions"])
     buttons = picks(record)
-    pages, page = page_count(count), current_page(record, count)
+    pages = 1 if compact >= BRIEF else page_count(count)
+    page = 0 if compact >= BRIEF else current_page(record, count)
     shown = range(page * PAGE_SIZE, min(count, (page + 1) * PAGE_SIZE)) if pages > 1 else range(count)
     if headed:  # The row says whose it is and 等你; "等你回答后继续" said nothing more.
         elements = [] if record["blocking"] else [note(waiting_state(record))]

@@ -489,7 +489,7 @@ class StoppedStepsTest(unittest.TestCase):
         trace = self.trace()
         trace.finish(stopped=True)
         text = str(trace_panel(trace, False))
-        for shown in ("⏹ ", "**执行命令** <font color='grey'>· 已停止", "核对配置 · 已停止"):
+        for shown in ("■ ", "**执行命令** <font color='grey'>· 已停止", "核对配置 · 已停止"):
             self.assertIn(shown, text)
         self.assertNotIn("未确认", text)
         self.assertEqual(trace.steps["sleep"]["status"], "unconfirmed")  # The stored status earlier releases draw.

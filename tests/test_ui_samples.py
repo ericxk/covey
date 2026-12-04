@@ -221,11 +221,15 @@ class CardBudgetTest(unittest.TestCase):
     """CardKit refuses a card over 200 tagged nodes (300305): T884's top-level copy was 201 with its row and 产物
     uploading, the samples having been counted against the card in the topic only (2026-11-27, T889)."""
 
-    def assert_within(self, card):
+    def assert_within(self, card, *, paged=False):
         from covey.cards.question_cards import CARD_BYTES, CARD_NODES, SUBMIT_LABEL
         self.assertLessEqual(ui_samples.nodes(card), CARD_NODES)
         self.assertLessEqual(ui_samples.size(card), CARD_BYTES)
-        self.assertIn(f'"content": "{SUBMIT_LABEL}"', json.dumps(card, ensure_ascii=False))  # Still answerable.
+        dumped = json.dumps(card, ensure_ascii=False)
+        if paged:
+            self.assertIn('"content": "下一页"', dumped)
+        else:
+            self.assertIn(f'"content": "{SUBMIT_LABEL}"', dumped)  # Still answerable.
 
     ask = staticmethod(lambda: __import__("covey.cards.answer_card", fromlist=["ask_block"]).ask_block(
         "选哪一版", at="16:54", url="https://example.invalid/t884", who="T884 辅助模型", doing="waiting"))
@@ -258,38 +262,43 @@ class CardBudgetTest(unittest.TestCase):
 
     def test_every_sample_left_out_goes_on_one_line(self):
         from covey.cards.question_cards import SAMPLE_LEFT_OUT, SAMPLES_HEAD, SAMPLES_LEFT_OUT, question_fit
-        # Twelve questions of five options, the first four with samples: even without their bodies the sample blocks
-        # (a rule, a label, a note each) would pass the card.
+        # Sixteen questions of five options with samples (80 sample blocks): even without their bodies the sample blocks
+        # (a rule, a label, a note each = 240+ nodes) pass one card, so they collapse to one line while the form stays paged.
         questions = [{"id": f"q{n}", "question": f"第 {n} 题？", "context": "这题改什么",
-                      "options": [sized(chr(65 + j), n * 10 + j, 60) if n < 4 else {"label": chr(65 + j)}
-                                  for j in range(5)]} for n in range(12)]
+                      "options": [sized(chr(65 + j), n * 10 + j, 20) for j in range(5)]} for n in range(16)]
         fit = question_fit(record(questions), "T9", "很多题")
         text = json.dumps(fit.card, ensure_ascii=False)
-        self.assert_within(fit.card)
+        self.assert_within(fit.card, paged=True)
         self.assertFalse(fit.whole)
-        self.assertIn(SAMPLES_LEFT_OUT.format(n=20), text)
+        self.assertIn(SAMPLES_LEFT_OUT.format(n=80), text)
         self.assertNotIn(SAMPLE_LEFT_OUT, text)
-        self.assertNotIn(SAMPLES_HEAD.format(n=20), text)
+        self.assertNotIn(SAMPLES_HEAD.format(n=80), text)
         self.assertIn("A 的说明", text)  # Each option's words, in the one line's list.
 
     def test_many_questions_are_drawn_smaller_then_listed(self):
-        from covey.cards.question_cards import BRIEF_HEAD, BRIEF_WEB, SUPPLEMENT, question_card
-        def asked(count, **fields):
-            return record([{"id": f"q{n}", "header": f"第{n}项", "question": f"第 {n} 题怎么办？", "context": "背景",
-                            "options": [{"label": f"选项{j}", "description": "说明"} for j in range(6)]}
+        from covey.cards.question_cards import BRIEF_HEAD, BRIEF_WEB, FORM_PAGE, SUPPLEMENT, question_card
+        def asked(count, *, body="怎么办？", desc="说明", **fields):
+            return record([{"id": f"q{n}", "header": f"第{n}项", "question": f"第 {n} 题{body}", "context": "背景",
+                            "options": [{"label": f"选项{j}", "description": desc} for j in range(6)]}
                            for n in range(count)], **fields)
-        smaller = question_card(asked(14), "T9", "很多题")
-        self.assert_within(smaller)
-        self.assertIn('"name": "option_13"', json.dumps(smaller, ensure_ascii=False))  # Every question's dropdown.
-        listed = question_card(asked(40), "T9", "很多题")
+        # 14 questions fit comfortably in 4-per-page cards (page 1 has 0..3 + 下一页, last page has 12..13 + 提交回答).
+        first_page = question_card(asked(14), "T9", "很多题")
+        self.assert_within(first_page, paged=True)
+        self.assertIn('"name": "option_3"', json.dumps(first_page, ensure_ascii=False))
+        last_page = question_card(asked(14, **{FORM_PAGE: 3}), "T9", "很多题")
+        self.assert_within(last_page)
+        self.assertIn('"name": "option_13"', json.dumps(last_page, ensure_ascii=False))
+        # A 4-question page whose own text + descriptions exceed CARD_BYTES falls back to BRIEF with 提交回答 and 补充说明.
+        huge = asked(8, body="很长的题干说明。" * 350, desc="很长的选项说明。" * 60)
+        listed = question_card(huge, "T9", "很多题")
         text = json.dumps(listed, ensure_ascii=False)
         self.assert_within(listed)
-        self.assertIn(BRIEF_HEAD.format(n=40), text)
+        self.assertIn(BRIEF_HEAD.format(n=8), text)
         self.assertIn(BRIEF_WEB, text)
         self.assertIn(f'"name": "{SUPPLEMENT}"', text)
-        self.assertIn("第 39 题怎么办", text)
+        self.assertIn("第 7 题", text)
         with mock.patch("covey.core.butler.is_butler_topic", return_value=True):
-            butler_own = question_card(asked(40), "T9", "很多题")
+            butler_own = question_card(huge, "T9", "很多题")
         self.assertNotIn(BRIEF_WEB, json.dumps(butler_own, ensure_ascii=False))  # The butler's: answered in Feishu only.
 
     def test_settled_and_repainted_the_card_stays_within(self):
