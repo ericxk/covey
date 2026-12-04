@@ -211,7 +211,9 @@ export const FigureImages: React.FC<{ caption: string; states: [string, string][
         ) : <span className="mdf-wait" />}
       </button>
       <figcaption className="mdf-cap">{caption}</figcaption>
-      {open !== null ? <Lightbox images={shown} at={open} onAt={(i: number) => { setOpen(i); setAt(i); }} onClose={() => setOpen(null)} /> : null}
+      {open !== null ? (
+        <Lightbox images={shown} at={Math.min(open, shown.length - 1)} onAt={(i: number) => { setOpen(i); setAt(i); }} onClose={() => setOpen(null)} />
+      ) : null}
     </figure>
   );
 };

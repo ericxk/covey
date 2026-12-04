@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import dataclasses
+import hashlib
 import json
 import os
 import re
@@ -40,6 +41,27 @@ SANS = '"Noto Sans SC", "Noto Sans CJK SC", "Source Han Sans SC", "PingFang SC",
 MONO = '"JetBrains Mono", "DejaVu Sans Mono", "Noto Sans Mono", ui-monospace, monospace'
 THEMES = ("light", "dark")
 WHOLE_PAGE = re.compile(r"<\s*(!doctype|html|head|body)\b", re.IGNORECASE)
+
+
+def mark_of(png) -> Path:
+    """The file beside ``png`` that says ``covey figure`` drew it: the sha256 of its bytes."""
+    png = Path(png)
+    return png.with_name(f".{png.name}.figure")
+
+
+def digest(path) -> str:
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+def made(path) -> bool:
+    """Whether ``path`` is a picture ``covey figure`` drew and nobody changed since (its ``mark_of`` holds its sha256):
+    the only local file a figure uploads (feishu/outgoing_images.py figure_images, app/web/web_collect.py figure_words),
+    so a figure cannot carry another file of the machine to Feishu or the page."""
+    path = Path(path)
+    try:
+        return path.is_absolute() and path.is_file() and mark_of(path).read_text(encoding="utf-8").strip() == digest(path)
+    except (OSError, UnicodeDecodeError):
+        return False
 
 
 def enabled() -> bool:
@@ -201,6 +223,10 @@ def render(fragment, caption, vary="", default="", theme="light", data_root=None
     failed = [row["error"] for row in found if not row.get("ok")]
     if failed:
         raise FigureError("\n".join(failed))
+    for state in states:  # What a figure may upload (``made``).
+        if not state.png.is_file():
+            raise FigureError(f"出图的浏览器说出好了，却没有 {state.png}")
+        mark_of(state.png).write_text(digest(state.png) + "\n", encoding="utf-8")
     warnings = [f"{state.label or state.png.name}：{warning}" for state, row in zip(states, found)
                 for warning in row.get("warnings") or ()]
     return block(caption, states, pick), warnings

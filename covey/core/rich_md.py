@@ -318,12 +318,25 @@ def metric_line(item) -> str:
     return f"{label}：**{value}**" + (f"  <font color='grey'>{delta}</font>" if delta else "")
 
 
-def figure_captions(text) -> str:
-    """``text`` with each figure as its caption: where no picture can go (a 云文档, a reply sent as a file)."""
+def figures(text) -> list:
+    """The figures of ``text``: at its top level and in its details (cards/rich_body.py draws both). Each ``source`` is
+    as ``text`` holds it, so a figure is changed in place by replacing it."""
     text = str(text or "")
     if "figure" not in text.lower():
-        return text
-    for block in [block for block in blocks(text) if block.kind == FIGURE]:
+        return []
+    found = []
+    for block in blocks(text):
+        if block.kind == FIGURE:
+            found.append(block)
+        elif block.kind == DETAILS:
+            found.extend(inner for inner in blocks(block.body) if inner.kind == FIGURE)
+    return found
+
+
+def figure_captions(text) -> str:
+    """``text`` with each figure as its caption: where no picture can go (a 云文档, a reply sent as a file, a summary)."""
+    text = str(text or "")
+    for block in figures(text):
         text = text.replace(block.source, block.caption, 1)
     return text
 

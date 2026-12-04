@@ -26,6 +26,7 @@ from covey.cards.relay_card import (DONE as DONE_OUTCOME, HINT_ID, STOPPED as ST
                                     merged_card, relay_card, relay_pages, reply_hint, summary)
 from covey.cards.review import FOLD_ID, answer_lead
 from covey.core import background, butler
+from covey.core import rich_md
 from covey.core.failure import HEADLINE_CHARS
 from covey.core.jobs import job_field
 from covey.core.locks import resource_lock
@@ -255,7 +256,7 @@ def capped(text) -> str:
     (app/turns/reply_docs.py brief), else its first characters, and a grey line saying where the whole is."""
     from covey.app.turns import reply_docs  # A layer above app/butler: imported when used.
 
-    shown = reply_docs.brief(text) or str(text)[:reply_docs.OPENING]
+    shown = reply_docs.brief(text) or rich_md.figure_captions(str(text))[:reply_docs.OPENING]
     return shown.rstrip() + "\n\n" + grey(FULL_IN_FILE)
 
 

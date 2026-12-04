@@ -139,7 +139,7 @@ def brief(text) -> str:
     """What the card of a reply that went to a document says of it: its opening part (the next one too when the opening
     is only a heading or a few words), cut after OPENING characters, and every part whose heading asks the owner
     (ASKS), in the reply's order."""
-    found = parts(text)
+    found = parts(rich_md.figure_captions(text))  # A figure is its caption here: a cut never halves one.
     if not found:
         return ""
     opening = [0]

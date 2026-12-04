@@ -72,7 +72,10 @@ def main() -> int:
     with sync_playwright() as play:
         executable = job.get("executable") or ""  # A Chrome or Chromium the machine has (COVEY_BROWSER_EXECUTABLE).
         # Routing takes every request but a WebSocket: no host name resolves, so none of them reaches anywhere either.
-        browser = play.chromium.launch(args=["--host-resolver-rules=MAP * ~NOTFOUND"],
+        # A proxy that is not there takes what an address goes to (an IP's WebSocket, loopback too), WebRTC no UDP of its own.
+        browser = play.chromium.launch(args=["--host-resolver-rules=MAP * ~NOTFOUND", "--proxy-server=http://127.0.0.1:9",
+                                             "--proxy-bypass-list=<-loopback>",
+                                             "--force-webrtc-ip-handling-policy=disable_non_proxied_udp"],
                                        **({"executable_path": executable} if executable else {}))
         try:
             context = browser.new_context(viewport={"width": int(job["width"]) + 40, "height": 900},

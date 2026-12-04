@@ -29,6 +29,12 @@ def figure_text(*rows, caption="batch size 和算术强度"):
     return "讲一句。\n\n" + "\n".join([FENCE + "figure", caption, *rows, FENCE]) + "\n\n后面一句。"
 
 
+def drawn(*paths):
+    """Mark ``paths`` as ``covey figure`` drew them (core/figure.py made)."""
+    for path in paths:
+        figure.mark_of(path).write_text(figure.digest(path))
+
+
 def walk(node):
     if isinstance(node, dict):
         yield node
@@ -94,6 +100,8 @@ class RenderArgsTest(unittest.TestCase):
 
         def shoot(found, conf, python, timeout):
             pages.extend(found)
+            for page in found:
+                Path(page["png"]).write_bytes(b"\x89PNG")
             return [{"png": page["png"], "ok": True, "warnings": ["1 处文字小于 11px"] if n == 0 else []}
                     for n, page in enumerate(found)]
 
@@ -110,6 +118,7 @@ class RenderArgsTest(unittest.TestCase):
         self.assertEqual(warnings, ["1：1 处文字小于 11px"])
         self.assertTrue(shown.startswith(FENCE + "figure\n说明\n1 | "))
         self.assertIn(" | 默认", shown.splitlines()[3])
+        self.assertTrue(figure.made(self.dir / "batch-1.png"))
         with mock.patch.object(browser_env, "playwright_python", return_value="/bin/true"), \
                 mock.patch.object(figure, "shoot", return_value=[{"png": "x", "ok": False, "error": "图里的脚本报错：boom"}]), \
                 self.assertRaises(figure.FigureError) as caught:
@@ -148,6 +157,7 @@ class ShotTest(unittest.TestCase):
         shown, warnings = self.shoot(self.PROBE.format(img="file:///etc/hostname", url="https://example.com/"))
         png = self.dir / "probe.png"
         self.assertTrue(png.read_bytes().startswith(b"\x89PNG"))
+        self.assertTrue(figure.made(png))  # Marked as drawn: the one picture a figure uploads.
         self.assertIn(str(png), shown)
         self.assertEqual(warnings, [])
         for img, url in (("file:///etc/hostname", "file:///etc/hostname"), ("https://example.com/x.png", "data:,x")):
@@ -169,10 +179,12 @@ class ShotTest(unittest.TestCase):
 class UploadTest(unittest.TestCase):
     def test_local_pictures_go_up_once_a_failed_state_is_left_out_none_left_is_the_caption(self):
         with tempfile.TemporaryDirectory() as directory:
-            a, b = Path(directory) / "a.png", Path(directory) / "b.png"
+            a, b, c = Path(directory) / "a.png", Path(directory) / "b.png", Path(directory) / "c.png"
             a.write_bytes(b"a")
             b.write_bytes(b"b")
-            text = figure_text(f"1 | {a}", f"2 | {b} | 默认", f"3 | {a}", f"4 | {directory}/gone.png")
+            c.write_bytes(b"c")  # Not drawn by covey figure: never goes up.
+            drawn(a, b)
+            text = figure_text(f"1 | {a}", f"2 | {b} | 默认", f"3 | {a}", f"4 | {directory}/gone.png", f"5 | {c}")
             with mock.patch.object(outgoing_images, "upload_image", side_effect=lambda p, _: "img_a" if p == a else None) as up:
                 out = outgoing_images.figure_images(text, "p")
             self.assertEqual(up.call_count, 2)  # a once, b once; gone.png is no file.
@@ -183,6 +195,32 @@ class UploadTest(unittest.TestCase):
             with mock.patch.object(outgoing_images, "upload_image", return_value=None):
                 self.assertEqual(outgoing_images.figure_images(text, "p"), "讲一句。\n\nbatch size 和算术强度\n\n后面一句。")
         self.assertEqual(outgoing_images.figure_images("没有图解", "p"), "没有图解")
+
+    def test_a_picture_is_made_only_as_covey_figure_left_it(self):
+        with tempfile.TemporaryDirectory() as directory:
+            a = Path(directory) / "a.png"
+            a.write_bytes(b"a")
+            self.assertFalse(figure.made(a))
+            drawn(a)
+            self.assertTrue(figure.made(a))
+            a.write_bytes(b"changed")
+            self.assertFalse(figure.made(a))
+            self.assertFalse(figure.made(Path("a.png")))  # Not absolute.
+
+    def test_a_figure_in_a_fold_goes_up_too_and_a_summary_says_its_caption(self):
+        with tempfile.TemporaryDirectory() as directory:
+            a = Path(directory) / "a.png"
+            a.write_bytes(b"a")
+            drawn(a)
+            text = "<details>\n<summary>细节</summary>\n\n" + figure_text(f"1 | {a}", f"2 | {a}") + "\n\n</details>"
+            with mock.patch.object(outgoing_images, "upload_image", return_value="img_a"):
+                out = outgoing_images.figure_images(text, "p")
+            self.assertNotIn(directory, out)
+            self.assertIn("1 | img_a", out)
+            self.assertNotIn("figure", rich_md.figure_captions(text))
+        from covey.app.turns import reply_docs
+
+        self.assertNotIn("figure", reply_docs.brief(figure_text("1 | img_a", "2 | img_b")))
 
     def test_the_task_card_path_uploads_figures_too(self):
         with mock.patch.object(outgoing_images, "figure_images", return_value="改过") as done:
@@ -350,17 +388,19 @@ class WebTest(unittest.TestCase):
 
     def test_a_page_that_draws_figures_gets_each_picture_by_its_id_and_no_path(self):
         with tempfile.TemporaryDirectory() as directory:
-            a, b = Path(directory) / "a.png", Path(directory) / "b.png"
+            a, b, c = Path(directory) / "a.png", Path(directory) / "b.png", Path(directory) / "c.png"
             a.write_bytes(b"a")
             b.write_bytes(b"b")
+            c.write_bytes(b"c")
+            drawn(a, b)
             images = mock.Mock(bad={})
             images.known.side_effect = lambda path: {a: "aa" * 16, b: "bb" * 16}.get(path)
             images.refs.return_value = []  # Not on the page yet: it goes up, the page fetches it again until it is there.
-            text = figure_text(f"1 | {a}", f"2 | {b} | 默认", "3 | img_feishu")
+            text = figure_text(f"1 | {a}", f"2 | {b} | 默认", "3 | img_feishu", f"4 | {c}")
             out = self.words(text, True, images)
             self.assertNotIn(directory, out)
             found = [x for x in rich_md.blocks(out) if x.kind == rich_md.FIGURE][0]
-            self.assertEqual(found.states, (("1", "img:" + "aa" * 16), ("2", "img:" + "bb" * 16)))  # A Feishu key: left out.
+            self.assertEqual(found.states, (("1", "img:" + "aa" * 16), ("2", "img:" + "bb" * 16)))  # A Feishu key, c: left out.
             self.assertEqual(found.pick, 1)
             self.assertEqual([call.args[1] for call in images.refs.call_args_list], ["figure", "figure"])  # Sent as images.
 
@@ -368,6 +408,7 @@ class WebTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             a = Path(directory) / "a.png"
             a.write_bytes(b"a")
+            drawn(a)
             images = mock.Mock(bad={})
             images.known.return_value = "aa" * 16
             images.refs.return_value = [{"id": "", "kind": "figure", "gone": True}]

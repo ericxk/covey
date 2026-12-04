@@ -34,6 +34,7 @@ from covey.core.metrics import run_start, timings_of
 from covey.core.model_names import model_name
 from covey.core.state import epoch_seconds, read_object
 from covey.core import rich_md
+from covey.core.figure import made as figure_made
 from covey.core.text import local_links
 from covey.core.statuses import ENDED, NOT_ENDED, OPEN_QUESTIONS, RUNNING
 from covey.core.store import directory_store
@@ -1474,16 +1475,14 @@ class Collector:
         """An agent's words ``text`` as the page draws its figures (core/rich_md.py figure, data contract FIGURES_FROM): each
         local picture by its id (``img:<id>``; it goes up as a turn's images do, web_images.WebImages.refs, the page fetching it
         again until it is there), for a page that draws figures; for an older page, or one without images, a figure is its
-        caption and a line that it shows on Feishu. No local path reaches the page; a picture that is no local file (an
-        uploaded Feishu key) or one past the days the page keeps images is left out."""
+        caption and a line that it shows on Feishu. No local path reaches the page; a picture ``covey figure`` did not draw
+        (core/figure.py made; an uploaded Feishu key too) or one past the days the page keeps images is left out."""
         text = str(text or "")
-        if "figure" not in text.lower():
-            return text
-        for block in [block for block in rich_md.blocks(text) if block.kind == rich_md.FIGURE]:
+        for block in rich_md.figures(text):
             rows = []
             for n, (label, picture) in enumerate(block.states if self.shared.page_figures and self.images is not None else ()):
                 path = Path(picture)
-                ident = self.images.known(path) if path.is_absolute() else None
+                ident = self.images.known(path) if figure_made(path) else None  # Only what ``covey figure`` drew.
                 if ident is None or ident in self.images.bad:
                     continue
                 sent = self.images.refs([(path, label)], "figure", topic, at, self.now)  # Sent with the turns' images.
