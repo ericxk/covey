@@ -97,7 +97,6 @@ const SearchPage: React.FC = () => {
               <div className="tl1">
                 <span className="a-sst">{KIND_WORD[kindOf(m)]}</span>
                 <b><Marked text={m.title} q={term} /></b>
-                <span>{m.code}</span>
               </div>
             </Link>
           ))}

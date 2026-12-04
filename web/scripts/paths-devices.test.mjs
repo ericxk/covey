@@ -194,7 +194,7 @@ test('页面：设置左侧目录模型下面是工作空间、记忆，各挂�
   const mc = src('MemoryCenter.tsx');
   for (const gone of ['SegBar', '<PathsDevices', '去路径与设备', 'segs']) assert.ok(!mc.includes(gone), gone);
   assert.match(mc, /PD\.searchPaths\(repos, q\)/u);
-  assert.match(mc, /<ReviewBlock rows=\{reviewRows\} ctx=\{ctx\} elsewhere=\{elsewhere\} \/>/u);
+  assert.match(mc, /<ReviewBlock rows=\{reviewRows\} ctx=\{ctx\} elsewhere=\{elsewhere\} defaultOpen=\{link\.review\} \/>/u);
   assert.ok(mc.includes('data-testid="memory-review-elsewhere"'));
   assert.ok(!mc.includes('<Head'), '嵌在设置页里，不另画页头');
   assert.ok(mc.includes('mc mc-embed'));

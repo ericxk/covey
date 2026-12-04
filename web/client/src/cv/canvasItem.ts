@@ -96,7 +96,6 @@ class ItemView implements NodeView {
       parts.push(button('mcv-mini', '挪到…', 'move'));
       if (meta.said !== 'owner' && meta.key && !meta.confirm) parts.push(button('mcv-mini', '确认是你定的', 'confirm'));
       parts.push(button('mcv-mini danger', '删', 'del', '删掉这一条'));
-      if (meta.code) parts.push(el('span', 'mcv-code mono', meta.code));
     }
     this.meta.replaceChildren(...parts);
   }

@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { Check, ChevronDown, ChevronRight, CircleHelp } from 'lucide-react';
+import { toast } from 'sonner';
 import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
 import type { OutboxView, QuestionItem, QuestionOption, QuestionView } from '@shared/api.interface';
 import { newOpId } from '@client/src/hooks/use-workbench';
@@ -26,7 +27,7 @@ type QuestionAct = 'answer' | 'aside' | 'restore' | 'stop';
 
 /** 发出一条动作；结果（已发出 → 已执行 / 失败）由对话里的 OpStatus 从 outbox 行读出，这里只管发。发请求本身失败时写进 error。 */
 function useAnswer(topicKey: string): {
-  send: (q: QuestionView, answers: Record<string, AnswerValue>, note?: string) => void;
+  send: (q: QuestionView, answers: Record<string, AnswerValue>, note?: string, skipAll?: boolean) => void;
   aside: (q: QuestionView) => void;
   restore: (q: QuestionView) => void;
   stop: () => void;
@@ -61,8 +62,8 @@ function useAnswer(topicKey: string): {
     opId,
     posted: !!opId && postedId === opId,
     act,
-    send: (q: QuestionView, answers: Record<string, AnswerValue>, note = ''): void =>
-      fire('answer', { token: q.token, answers, note: note.trim() }),
+    send: (q: QuestionView, answers: Record<string, AnswerValue>, note = '', skipAll = false): void =>
+      fire('answer', { token: q.token, ...(skipAll ? { skip: true } : {}), answers, note: note.trim() }),
     aside: (q: QuestionView): void => fire('aside', { token: q.token, aside: true }),
     restore: (q: QuestionView): void => fire('restore', { token: q.token, restore: true }),
     stop: (): void => fire('stop', {}),
@@ -105,6 +106,8 @@ export interface QuestionForm {
   /** 还没处理的题数（几道题时；底部输入框的字不算） */
   missing: number;
   submit: (text: string) => void;
+  /** 跳过全部题目，只发底部补充说明 */
+  submitSkipAll: (text: string) => void;
   aside: () => void;
   restore: () => void;
   stop: () => void;
@@ -209,9 +212,21 @@ export function useQuestionForm(topicKey: string, question: QuestionView | null,
         fire(() => ans.send(question, answers, note));
         return;
       }
-      // 写了补充说明：没处理的题明说“不回答此题”（Covey v20 就认，v29 不写也算）
+      // 写了补充说明：没处理的题明说“不回答此题”；若全部题目都是跳过且有补充说明，同时带顶层 skip: true 对齐后端幂等判断
       for (const q of items) answers[q.id] = answered(q) ? value(q) : { skip: true };
-      fire(() => ans.send(question, answers, note));
+      const allSkipped: boolean = items.every((q: QuestionItem) => {
+        const v: AnswerValue = answers[q.id];
+        return typeof v === 'object' && !Array.isArray(v) && v.skip === true;
+      });
+      fire(() => ans.send(question, answers, note, allSkipped && note.length > 0));
+    },
+    submitSkipAll: (text: string): void => {
+      if (!question || !items.length) return;
+      const note: string = text.trim();
+      if (!note) return;
+      const answers: Record<string, AnswerValue> = {};
+      for (const q of items) answers[q.id] = { skip: true };
+      fire(() => ans.send(question, answers, note, true));
     },
     aside: (): void => {
       if (!question) return;
@@ -253,12 +268,12 @@ export function composerWords(form: QuestionForm, text: string): { placeholder: 
   }
   const written: boolean = text.trim().length > 0;
   return {
-    placeholder: '补充说明（可选）',
+    placeholder: `上方有 ${q.questions.length} 道题待答 · 写补充说明可直接跳过提交`,
     hint: !form.missing
       ? written ? `${SEND_KEY} 提交回答及补充说明` : enter
       : written
         ? `${SEND_KEY} 提交（其余 ${form.missing} 题记为跳过）`
-        : `还有 ${form.missing} 题未选 · 填写补充说明也可提交`,
+        : `还有 ${form.missing} 题未选 · 填写补充说明也可跳过提交`,
   };
 }
 
@@ -284,15 +299,15 @@ const Lesser: React.FC<{ on: boolean; label: string; disabled: boolean; onClick:
   </button>
 );
 
-/** 话题页里的问题面板：编号选项、推荐标、背景，每题可以自己写或不回答；底下是提交回答、不处理和停止这个话题。 */
-export const QuestionPanel: React.FC<{ form: QuestionForm; text: string; onWrite: () => void }> = ({ form, text, onWrite }) => {
+/** 话题页里的问题面板：编号选项、推荐标、背景，每题可以自己写或不回答；底下是提交回答、跳过只发补充说明、不处理和停止这个话题。 */
+export const QuestionPanel: React.FC<{ form: QuestionForm; text: string; onWrite: () => void; readonly?: boolean }> = ({ form, text, onWrite, readonly = false }) => {
   const desktop: boolean = useIsDesktop();
   const [folded, setFolded] = useState<boolean>(false);
   const [confirmStop, setConfirmStop] = useState<boolean>(false);
   const question: QuestionView | null = form.question;
   if (!question) return null;
   if (question.state !== 'open') return <AsidePanel form={form} />;
-  const locked: boolean = form.locked;
+  const locked: boolean = form.locked || readonly;
   const can: boolean = form.complete(text) && !locked;
   if (folded) {
     return (
@@ -405,6 +420,24 @@ export const QuestionPanel: React.FC<{ form: QuestionForm; text: string; onWrite
         <button type="button" className="btn pri" disabled={!can} onClick={() => form.submit(text)}>
           提交回答
         </button>
+        {!form.single && !readonly ? (
+          <button
+            type="button"
+            className="btn"
+            disabled={locked}
+            data-testid="question-skip-all"
+            onClick={() => {
+              if (text.trim()) {
+                form.submitSkipAll(text);
+              } else {
+                onWrite();
+                toast.message('请在下方输入框写补充说明后按回车提交，上方题目将记为跳过');
+              }
+            }}
+          >
+            跳过题目，只发补充说明
+          </button>
+        ) : null}
         {question.extras ? (
           <button type="button" className="btn" disabled={locked} onClick={() => form.aside()} title={ASIDE_TIP}>
             不处理

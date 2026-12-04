@@ -147,14 +147,18 @@ test('按钮回执：办成了不再写一遍（结果在顶上和红字里）�
   for (const phase of ['sending', 'waiting', 'failed', 'unsent', 'timeout']) assert.equal(U.receiptShown(phase), true);
 });
 
-test('上次更新的结果：做完、只更新了机器人、没更新成；后两种标红', () => {
+test('上次更新的结果：做完为 ok、部分更新为 warn（不标红）、没更新成为 bad 标红', () => {
   assert.equal(U.lastLine(view(), NOW), null);
   const at = NOW - 600;
-  assert.deepEqual(U.lastLine(view({ last: { state: 'done', message: '升级好了', at } }), NOW), { text: '上次更新完了（10 分钟前）：升级好了', bad: false });
+  assert.deepEqual(U.lastLine(view({ last: { state: 'done', message: '升级好了', at } }), NOW), { text: '上次更新完了（10 分钟前）：升级好了', bad: false, tone: 'ok' });
   const part = U.lastLine(view({ last: { state: 'partial', message: '妙搭发布在等审批', at } }), NOW);
-  assert.equal(part.bad, true);
-  assert.match(part.text, /^上次只更新了机器人，网页没更新（10 分钟前）：妙搭发布在等审批$/u);
-  assert.equal(U.lastLine(view({ last: { state: 'failed', message: '', at: 0 } }), NOW).text, '上次没更新上');
+  assert.equal(part.bad, false);
+  assert.equal(part.tone, 'warn');
+  assert.match(part.text, /^上次只更新了机器人，网页未同步更新（10 分钟前）：妙搭发布在等审批$/u);
+  const fail = U.lastLine(view({ last: { state: 'failed', message: '', at: 0 } }), NOW);
+  assert.equal(fail.bad, true);
+  assert.equal(fail.tone, 'bad');
+  assert.equal(fail.text, '上次没更新上');
   assert.equal(U.checkedLine(view(), NOW), '上次检查 2 分钟前');
   assert.equal(U.checkedLine(view({ checked_at: 0 }), NOW), '');
   assert.equal(U.moreChanges(view()), 11);

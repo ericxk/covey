@@ -237,8 +237,8 @@ test('历史：一行一份快照（新的在前、最多 30 份），配上存�
 test('页面源码：拆成 Workspace、HomeDrawer、HomeDoc、MachineCard、PathRows；监控图原样复用；文档块编辑器用 TipTap 的 Markdown；历史按需读快照', () => {
   const ws = src('Workspace.tsx');
   for (const have of ['<HomeBlock ', '<HomeDocBlock ', '<SkillsIgnore ', '<MachinesBlock ', '<SwitchBanner ', '<HomeDrawer ', 'W.targetOf(link', 'W.wantsDrawer(sp)', '<RangeSwitch ']) assert.ok(ws.includes(have), have);
-  const order = ['<SwitchBanner ', '<HomeBlock ', '<HomeDocBlock ', '<SkillsIgnore ', '<MachinesBlock '].map((x) => ws.indexOf(x));
-  assert.deepEqual(order, [...order].sort((a, b) => a - b), '从上到下：横幅、主目录、AGENTS.md、技能和搜索排除、本机与设备');
+  const order = ['<SwitchBanner ', '<HomeBlock ', '<MachinesBlock ', '<HomeDocBlock ', '<SkillsIgnore '].map((x) => ws.indexOf(x));
+  assert.deepEqual(order, [...order].sort((a, b) => a - b), '从上到下：横幅、主目录、本机与设备、AGENTS.md、高级区内的技能和搜索排除');
   const mc = src('MachineCard.tsx');
   assert.ok(mc.includes('<DeviceMonitor r={r} range={c.range} now={now} />') && mc.includes('W.NO_MONITOR') && mc.includes('DM.RANGE_KEY'));
   // 主目录文档拆出写入 AGENTS.md 的卡、历史对比和发件小工具（T1171）：接起来读
@@ -312,9 +312,9 @@ test('这一轮会带什么：每层的标记和字数写法；历史一行', ()
   assert.equal(W.targetOf({ path: '', device: '', at: 'turns' }, { env: false, path: false }), 'ws-turns');
 });
 
-test('页面源码：页首「这一轮会带什么」在横幅下、主目录上；「角色规则」紧跟 AGENTS.md；改追加带读到的 sha', () => {
+test('页面源码：主目录、本机与设备、AGENTS.md 在首屏，提示词字数与角色规则收在高级折叠区；改追加带读到的 sha', () => {
   const ws = src('Workspace.tsx');
-  const order = ['<SwitchBanner ', '<TurnSummary ', '<HomeBlock ', '<HomeDocBlock ', '<RoleRulesBlock ', '<SkillsIgnore '].map((x) => ws.indexOf(x));
+  const order = ['<SwitchBanner ', '<HomeBlock ', '<MachinesBlock ', '<HomeDocBlock ', 'data-testid="workspace-advanced"', '<TurnSummary ', '<RoleRulesBlock ', '<SkillsIgnore '].map((x) => ws.indexOf(x));
   assert.ok(order.every((i) => i > 0));
   assert.deepEqual(order, [...order].sort((a, b) => a - b));
   const rr = src('RoleRules.tsx');

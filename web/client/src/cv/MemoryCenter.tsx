@@ -16,7 +16,7 @@ import type {
   MemoryTopicsData,
   SnapshotProject,
 } from '@shared/api.interface';
-import { newOpId, useMemoryIndex, useMemoryKeys, useMemoryMode, useSettings, useSnapshot } from '@client/src/hooks/use-workbench';
+import { MEMORY_KEY, newOpId, useMemoryIndex, useMemoryKeys, useMemoryMode, useSettings, useSnapshot } from '@client/src/hooks/use-workbench';
 import { shortTime } from './format';
 import { pref, setPref } from './lib';
 import { RoleAvatar } from './RoleAvatar';
@@ -146,9 +146,8 @@ const EntryRow: React.FC<{ e: MemoryEntry; ctx: Ctx; meta?: string; shelf?: bool
           {from || e.origin?.topic_key ? (
             <p className="mc-sub">
               出处：{e.origin?.topic_key ? <Link to={`/topics/${encodeURIComponent(e.origin.topic_key)}`}>{from || '话题'}</Link> : from}
-              <span className="mono"> · {e.code}</span>
             </p>
-          ) : <p className="mc-sub mono">{e.code}</p>}
+          ) : null}
           <div className="mc-acts">
             {shelf ? <button type="button" className="mc-act" disabled={busy} onClick={() => void ctx.run(e.key, restoreOp(e), '已放回')}>放回</button> : null}
             {decision ? <button type="button" className="mc-act danger" disabled={busy} onClick={() => void ctx.run(e.key, voidOp(e), '已作废这条决定')}>作废</button> : null}
@@ -160,9 +159,8 @@ const EntryRow: React.FC<{ e: MemoryEntry; ctx: Ctx; meta?: string; shelf?: bool
   );
 };
 
-/** 搜索结果的一行（记忆中心和专项页「记忆」共用，T1171 合并）：决定和收起的画成条目行，在用的点了回到画布上那一条（locate）；
- *  withCode：标题表里的命中（还没取到条目的）后面带短码（记忆中心带，专项页不带） */
-export const hitRowOf = (ctx: Ctx, locate: (h: SearchHit) => void, withCode: boolean) => (h: SearchHit): React.ReactNode => {
+/** 搜索结果的一行（记忆中心和专项页「记忆」共用）：决定和收起的画成条目行，在用的点了回到画布上那一条（locate），不向界面暴露内部短码 */
+export const hitRowOf = (ctx: Ctx, locate: (h: SearchHit) => void, _withCode: boolean) => (h: SearchHit): React.ReactNode => {
   if (h.entry && (h.entry.kind === 'decision' || h.entry.status !== 'active')) {
     return <EntryRow key={h.key} e={h.entry} ctx={ctx} meta={h.line} shelf={h.entry.kind !== 'decision'} />;
   }
@@ -170,7 +168,7 @@ export const hitRowOf = (ctx: Ctx, locate: (h: SearchHit) => void, withCode: boo
     <li key={h.key} className="mc-row">
       <button type="button" className="mc-main" onClick={() => locate(h)} data-testid="memory-hit">
         <span className="mc-t1"><span className="mc-title wrap">{h.entry ? displayText(h.entry) : h.title}</span></span>
-        <span className="mc-meta">{h.line}{withCode ? (h.entry ? '' : ` · ${h.code}`) : null}</span>
+        <span className="mc-meta">{h.line}</span>
       </button>
     </li>
   );
@@ -253,7 +251,7 @@ const PlainReviewCard: React.FC<{ r: MemoryReviewItem; ctx: Ctx }> = ({ r, ctx }
       {titleShown(r) && r.text ? <p className="mc-text">{r.text}</p> : null}
       {r.quote ? <p className="mc-sub">你的原话：“{r.quote}”</p> : null}
       {r.items?.length ? (
-        <ul className="mc-tidy">{r.items.map((e: MemoryEntry) => <li key={e.key}><span className="mono">{e.code}</span>{e.title}</li>)}</ul>
+        <ul className="mc-tidy">{r.items.map((e: MemoryEntry) => <li key={e.key}>{e.title}</li>)}</ul>
       ) : null}
       {source}
       <div className="mc-rv-acts">
@@ -284,20 +282,40 @@ const MigrateGroup: React.FC<{ g: ReviewGroup; ctx: Ctx }> = ({ g, ctx }) => {
   );
 };
 
-/** 待审核块。elsewhere：另有几条在「工作空间」（常用路径建议、AGENTS.md 建议，B1），有就写一句带链接 */
-export const ReviewBlock: React.FC<{ rows: MemoryReviewItem[]; ctx: Ctx; elsewhere?: number }> = ({ rows: all, ctx, elsewhere = 0 }) => {
+/** 待审核块：默认折叠为顶部轻提示条，不抢占首屏在用记忆视图；点击展开逐条处理，访问 /settings/memory/review 时自动展开 */
+export const ReviewBlock: React.FC<{ rows: MemoryReviewItem[]; ctx: Ctx; elsewhere?: number; defaultOpen?: boolean }> = ({ rows: all, ctx, elsewhere = 0, defaultOpen = false }) => {
   const { todo, groups } = useMemo(() => reviewSplit(all, ctx.pool), [all, ctx.pool]);
-  if (!todo.length && !groups.length && !elsewhere) return null;
+  const [open, setOpen] = useState<boolean>(defaultOpen);
+  useEffect(() => {
+    if (defaultOpen) setOpen(true);
+  }, [defaultOpen]);
+  const totalHere: number = todo.length + groups.reduce((s: number, g: ReviewGroup) => s + g.rows.length, 0);
+  if (!totalHere && !elsewhere) return null;
   return (
     <section className="mc-review" id="mc-review" data-testid="memory-review">
-      {todo.length ? <h3 className="mc-h">待审核 · {todo.length}</h3> : null}
-      {elsewhere ? (
-        <p className="mc-sub mc-elsewhere" data-testid="memory-review-elsewhere">
-          另有 {elsewhere} 条在工作空间（常用路径建议、AGENTS.md 建议）<Link className="mc-link" to={PD.atHref('suggest')}>去工作空间 ›</Link>
-        </p>
+      <div className="mc-rv-strip" data-testid="memory-review-strip">
+        <div className="mc-rv-strip-l">
+          <span>{totalHere ? `有 ${totalHere} 条待确认记忆建议` : `另有 ${elsewhere} 条路径或环境建议待确认`}</span>
+          {totalHere && elsewhere ? (
+            <Link className="mc-link" to={PD.atHref('suggest')} data-testid="memory-review-elsewhere">另有 {elsewhere} 条在工作空间 ›</Link>
+          ) : !totalHere && elsewhere ? (
+            <Link className="mc-link" to={PD.atHref('suggest')} data-testid="memory-review-elsewhere">去工作空间处理 ›</Link>
+          ) : null}
+        </div>
+        {totalHere ? (
+          <div className="mc-rv-strip-r">
+            <button type="button" className="btn sm" aria-expanded={open} onClick={() => setOpen((v: boolean) => !v)} data-testid="memory-review-toggle">
+              {open ? '收起建议' : '展开逐条处理'}
+            </button>
+          </div>
+        ) : null}
+      </div>
+      {open && totalHere ? (
+        <>
+          {todo.length ? <ul className="mc-list">{todo.map((r: MemoryReviewItem) => <ReviewCard key={r.key} r={r} ctx={ctx} />)}</ul> : null}
+          {groups.length ? <div className="mc-grps" aria-label="迁移时带过来的">{groups.map((g: ReviewGroup) => <MigrateGroup key={g.key} g={g} ctx={ctx} />)}</div> : null}
+        </>
       ) : null}
-      {todo.length ? <ul className="mc-list">{todo.map((r: MemoryReviewItem) => <ReviewCard key={r.key} r={r} ctx={ctx} />)}</ul> : null}
-      {groups.length ? <div className="mc-grps" aria-label="迁移时带过来的">{groups.map((g: ReviewGroup) => <MigrateGroup key={g.key} g={g} ctx={ctx} />)}</div> : null}
     </section>
   );
 };
@@ -334,8 +352,16 @@ const LogView: React.FC<{ rows: MemoryLogItem[]; ctx: Ctx }> = ({ rows, ctx }) =
   );
 };
 
-/* ---------- 发操作、回执和一行页面提示（设置里的记忆页、专项页的记忆页签共用） ---------- */
+/* ---------- 发操作、回执、乐观更新与一行页面提示（设置里的记忆页、专项页的记忆页签共用） ---------- */
+const REVIEW_ACTIONS: ReadonlySet<string> = new Set(['accept', 'reject', 'keep_left', 'keep_right', 'keep_both']);
+const ENTRY_STATUS_OPT: Readonly<Record<string, MemoryEntry['status']>> = {
+  archive: 'archived',
+  void: 'void',
+  restore: 'active',
+};
+
 export function useMemoryActions(pool: Pool): { receipts: Record<string, Receipt>; run: Ctx['run']; notice: React.ReactNode } {
+  const qc = useQueryClient();
   const send = useMemoryOp();
   const [receipts, setReceipts] = useState<Record<string, Receipt>>({});
   const [notice, setNotice] = useState<{ id: number; text: string; undo?: string } | null>(null);
@@ -343,9 +369,46 @@ export function useMemoryActions(pool: Pool): { receipts: Record<string, Receipt
   useEffect(() => () => window.clearTimeout(timer.current), []);
   const run = useCallback(async (id: string, payload: MemoryEditPayloadV43, done?: string): Promise<boolean> => {
     setReceipts((r) => ({ ...r, [id]: { phase: 'sending', message: '' } }));
+    // 前端乐观更新：采纳/拒绝/裁决待审核条或收起/作废/放回条目时立即反映在缓存，失败或超时自动回滚并提示原因
+    const backups: Array<{ key: readonly unknown[]; prev: unknown }> = [];
+    const targetKeys = new Set<string>(payload.keys ?? []);
+    if (targetKeys.size && (REVIEW_ACTIONS.has(payload.action) || payload.action in ENTRY_STATUS_OPT)) {
+      const queries = qc.getQueriesData<unknown>({ queryKey: MEMORY_KEY });
+      for (const [qk, prev] of queries) {
+        if (!prev || typeof prev !== 'object') continue;
+        const wrapped = prev as { data?: Record<string, unknown> };
+        const d = wrapped.data;
+        if (!d || typeof d !== 'object') continue;
+        if (REVIEW_ACTIONS.has(payload.action) && Array.isArray(d.review)) {
+          const revArr = d.review as MemoryReviewItem[];
+          const nextRev = revArr.filter((x: MemoryReviewItem) => !targetKeys.has(x.key));
+          if (nextRev.length !== revArr.length) {
+            backups.push({ key: qk, prev });
+            qc.setQueryData(qk, { ...wrapped, data: { ...d, review: nextRev } });
+          }
+        } else if (payload.action in ENTRY_STATUS_OPT && Array.isArray(d.entries)) {
+          const nextStatus: MemoryEntry['status'] = ENTRY_STATUS_OPT[payload.action];
+          const entries = d.entries as MemoryEntry[];
+          let touched = false;
+          const nextEntries = entries.map((e: MemoryEntry) => {
+            if (!targetKeys.has(e.key) || e.status === nextStatus) return e;
+            touched = true;
+            return { ...e, status: nextStatus };
+          });
+          if (touched) {
+            backups.push({ key: qk, prev });
+            qc.setQueryData(qk, { ...wrapped, data: { ...d, entries: nextEntries } });
+          }
+        }
+      }
+    }
     const res: OpResult = await send(payload);
     const ok: boolean = res.phase === 'done';
     const message: string = ok ? res.message || done || '已保存' : failWords(res);
+    if (!ok && backups.length) {
+      for (const b of backups) qc.setQueryData(b.key, b.prev);
+      toast.error(message || '操作未生效，已恢复原状');
+    }
     setReceipts((r) => ({ ...r, [id]: { phase: ok ? 'done' : 'failed', message } }));
     // 撤销条已经关了，回执只在别处画：撤销失败（“这条后来又改过了”）用页面提示告诉用户
     if (!ok && id.startsWith('undo:')) toast.error(`撤销失败：${message}`);
@@ -364,7 +427,7 @@ export function useMemoryActions(pool: Pool): { receipts: Record<string, Receipt
       }
     }
     return ok;
-  }, [send]);
+  }, [qc, send]);
   const undoFor = (key: string | undefined): string => {
     if (!key) return '';
     const l: MemoryLogItem | undefined = [...pool.log].sort((a, b) => b.at - a.at).find((x: MemoryLogItem) => x.refs.includes(key) && !!x.undo_token);
@@ -598,7 +661,7 @@ export const MemoryCenter: React.FC<{ index: MemoryIndex; sub?: string }> = ({ i
                   ) : null}
                   {!shown.length && !pathHits.length ? <p className="mc-empty">没有搜到“{q}”</p> : null}
                 </section>
-              ) : <ReviewBlock rows={reviewRows} ctx={ctx} elsewhere={elsewhere} />}
+              ) : <ReviewBlock rows={reviewRows} ctx={ctx} elsewhere={elsewhere} defaultOpen={link.review} />}
               {!loading ? (
                 <>
                   <MemoryCanvas ref={canvas} pool={pool} stale={got.stale} index={index} order={order} updated={updated} hidden={searching} onState={onState}

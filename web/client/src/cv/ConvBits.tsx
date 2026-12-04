@@ -131,9 +131,9 @@ export const PendingList: React.FC<{ topicKey: string; turns: TurnView[]; outbox
 });
 
 /** 问题面板：读底部输入框的字（有题在等时它就是回答），单独订阅草稿，打字时只有它和输入框跟着变 */
-export const QuestionSlot: React.FC<{ topicKey: string; form: QuestionForm; onWrite: () => void }> = ({ topicKey, form, onWrite }) => {
+export const QuestionSlot: React.FC<{ topicKey: string; form: QuestionForm; onWrite: () => void; readonly?: boolean }> = ({ topicKey, form, onWrite, readonly = false }) => {
   const text: string = useDraft(topicKey);
-  return <QuestionPanel key={form.question?.token ?? ''} form={form} text={text} onWrite={onWrite} />;
+  return <QuestionPanel key={form.question?.token ?? ''} form={form} text={text} onWrite={onWrite} readonly={readonly} />;
 };
 
 /** 聊天样式（管家、负责人）的刻度：你说的每一句；卡片正文是紧跟着的那条回答 */

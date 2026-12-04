@@ -203,19 +203,21 @@ export const TopicOverview: React.FC<{ topicKey: string; mobile?: boolean; compa
       </>
     );
   } else if (v.failed && v.last) {
-    // v33：按钮照 failure 的 labels、how、auto_retry 画，点了发 recover（同飞书任务卡上的同名按钮），点完原地写 Covey 的回执；
-    // 「不管了」告诉 Covey 从看板拿掉（P1-C3，以前的“先放着”只记在本机）
+    // 遵循 T1274 权限：不允许恢复（如已退群）时不渲染恢复按钮，只留「不管了」
     const f: TurnFailure = v.last.failure ?? FALLBACK_FAILURE;
-    wait = (
+    const dismissEl = pressing && board && t.kind === 'topic' && topicAllows(t, 'dismiss')
+      ? <DismissButton topicKey={topicKey} className="btn sm a-ghost" />
+      : null;
+    wait = topicAllows(t, 'recover') ? (
       <RecoverActions
         className="a-wb"
         failure={f}
         topicKey={topicKey}
         jobId={v.last.job_id}
-        canSwitch={t.kind === 'topic'}
-        extra={pressing && board && t.kind === 'topic' ? <DismissButton topicKey={topicKey} className="btn sm a-ghost" /> : null}
+        canSwitch={t.kind === 'topic' && topicAllows(t, 'switch')}
+        extra={dismissEl}
       />
-    );
+    ) : dismissEl;
   }
 
   // 夜航 v2：顶部不再是三行表，而是一条结论带——一句大字（要你定的题、停住的原因或最新结论的第一句），

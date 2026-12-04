@@ -78,14 +78,45 @@ export const canCheck = (d: UpgradeData): boolean => !d.running && !d.checking;
 /** 上次检查的那一行灰字；没查过是空串 */
 export const checkedLine = (d: UpgradeData, now: number): string => (d.checked_at ? `上次检查 ${ago(d.checked_at, now)}` : '');
 
-/** 上次从网页点的升级：结果说法和要不要标红；没有是 null */
-export function lastLine(d: UpgradeData, now: number): { text: string; bad: boolean } | null {
+/** 上次从网页点的升级：结果说法、等级和要不要标红；正常结束与中性状态一律不标红 */
+export function lastLine(d: UpgradeData, now: number): { text: string; bad: boolean; tone: 'ok' | 'warn' | 'bad' } | null {
   const l = d.last;
   if (!l) return null;
-  const head: string = l.state === 'done' ? '上次更新完了' : l.state === 'partial' ? '上次只更新了机器人，网页没更新' : '上次没更新上';
+  const st: string = (l.state || '').trim().toLowerCase();
   const when: string = l.at ? `（${ago(l.at, now)}）` : '';
   const msg: string = l.message.trim();
-  return { text: `${head}${when}${msg ? `：${msg}` : ''}`, bad: l.state !== 'done' };
+  if (st === 'done' || st === 'ok' || st === 'success') {
+    return { text: `上次更新完了${when}${msg ? `：${msg}` : ''}`, bad: false, tone: 'ok' };
+  }
+  if (st === 'current' || st === 'up_to_date' || st === 'noop' || st === 'skipped') {
+    return { text: `已是最新版本，无需更新${when}${msg ? `：${msg}` : ''}`, bad: false, tone: 'ok' };
+  }
+  if (st === 'partial') {
+    const head: string = d.web?.manual ? '上次已更新机器人，网页需手动更新' : '上次只更新了机器人，网页未同步更新';
+    return { text: `${head}${when}${msg ? `：${msg}` : ''}`, bad: false, tone: 'warn' };
+  }
+  return { text: `上次没更新上${when}${msg ? `：${msg}` : ''}`, bad: true, tone: 'bad' };
+}
+
+/** 把原始提交列表归类成一句人话摘要，避免首屏直接铺满原始 git log */
+export function summarizeChanges(d: Pick<UpgradeData, 'changes' | 'count'>): string {
+  const total: number = Math.max(d.count, d.changes.length);
+  if (!total) return '';
+  let webN = 0;
+  let coreN = 0;
+  let extN = 0;
+  for (const c of d.changes) {
+    const subj: string = c.subject || '';
+    if (/网页|工作台|web|界面|UI/iu.test(subj)) webN += 1;
+    if (c.repo === 'covey-internal') extN += 1;
+    else coreN += 1;
+  }
+  const parts: string[] = [];
+  if (coreN && extN) parts.push(`核心 ${coreN} 项 · 扩展 ${extN} 项`);
+  else if (coreN) parts.push(`核心 ${coreN} 项`);
+  else if (extN) parts.push(`扩展 ${extN} 项`);
+  if (webN) parts.push(`含网页工作台改动 ${webN} 项`);
+  return `共 ${total} 项更新${parts.length ? `（${parts.join('，')}）` : ''}`;
 }
 
 /** 列出来的之外还有几个新提交（count 是两个库合计） */

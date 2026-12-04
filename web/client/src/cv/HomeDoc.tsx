@@ -438,19 +438,21 @@ export const HomeDocBlock: React.FC<{ home: SettingsHomePage; envRows: MemoryRev
       <div className={`ws-doc${editable ? '' : ' ro'}`}>
         {ownMode && parts ? (
           <>
-            <div className={`ws-std${rulesOpen ? ' open' : ''}`} data-testid="home-doc-rules">
-              <Lock aria-hidden="true" />
-              <div className="m">
-                <div className="t">
-                  Covey 标准段
-                  <span className="pill tone-queued">第 {rulesV} 版 · 随 Covey 升级更新{latest && latest > rulesV ? `（第 ${latest} 版在下次启动时换上）` : ''}</span>
-                </div>
-                <div className="d">{H.headsLine(parts.heads)}</div>
-                {rulesOpen ? <div className="ws-std-body"><Md body={parts.rules.replace(/^<!--[^\n]*-->\n?/gmu, '')} /></div> : null}
-              </div>
-              <button type="button" className="st-link" onClick={() => setRulesOpen(!rulesOpen)}>{rulesOpen ? '收起' : '展开'}</button>
+            <div className="ws-std-slim" data-testid="home-doc-rules">
+              <span className="ws-std-slim-t">
+                <Lock aria-hidden="true" />
+                <span>Covey 标准段 · 第 {rulesV} 版（随升级自动维护{latest && latest > rulesV ? `，第 ${latest} 版将在下次启动更新` : ''}）</span>
+              </span>
+              <span className="ws-faint">{H.headsLine(parts.heads)} · 自己的约定 · Covey 升级时保留</span>
+              <button type="button" className="st-link" aria-expanded={rulesOpen} onClick={() => setRulesOpen(!rulesOpen)}>
+                {rulesOpen ? '收起标准段' : '查看标准段'}
+              </button>
             </div>
-            <div className="ws-cut">自己的约定 · Covey 升级时保留</div>
+            {rulesOpen ? (
+              <div className="ws-std-drawer">
+                <Md body={parts.rules.replace(/^<!--[^\n]*-->\n?/gmu, '')} />
+              </div>
+            ) : null}
           </>
         ) : null}
         {agents?.error ? <p className="ws-hint">AGENTS.md {agents.error}</p> : null}
@@ -462,7 +464,7 @@ export const HomeDocBlock: React.FC<{ home: SettingsHomePage; envRows: MemoryRev
           {editable ? <button type="button" className="st-link" onClick={() => ed.current?.addSection()}><Plus aria-hidden="true" />添加一节</button> : null}
           {phase === 'dirty' && !held ? <button type="button" className="st-link" onClick={() => void save(true)}>立即保存</button> : null}
           {phase === 'failed' ? <button type="button" className="st-link" onClick={() => void save(true)}>重试</button> : null}
-          <span className="mono ws-end">{[home.agents?.sha ? `sha ${home.agents.sha.slice(0, 6)}` : '', sizeKb, ownMode ? '' : home.kind === 'adopted' ? '整份由你维护' : ''].filter(Boolean).join(' · ')}</span>
+          <span className="mono ws-end">{[sizeKb, ownMode ? '标准段随升级维护' : home.kind === 'adopted' ? '整份由你维护' : ''].filter(Boolean).join(' · ')}</span>
         </div>
       </div>
     </section>

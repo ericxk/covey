@@ -63,7 +63,7 @@ export const AnswerFoot: React.FC<{
   const memText: string = mem ? `带了 ${memCount} 条记忆${mem.used.length ? ` · 用到 ${mem.used.length} 条` : ''}` : '';
   const memItem = (r: TurnMemoryRow, i: number): React.ReactNode => (
     <span key={`${r.code}-${i}`}>
-      {r.code ? <Link to={codeHref(r.code)}><span className="st">{r.code}</span>{r.title}</Link> : r.title}
+      {r.code ? <Link to={codeHref(r.code)}>{r.title || '查看这条记忆'}</Link> : r.title}
     </span>
   );
   const memRow: React.ReactNode = mem && memRows ? (

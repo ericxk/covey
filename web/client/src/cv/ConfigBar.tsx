@@ -13,6 +13,7 @@ import { sendOp, type OpResult } from './sendOp';
 import { onOpenSwitch, type OpenWhy } from './switchOpen';
 import { popPlace, POP_GAP, type PopPlace } from './popPlace';
 import { changedFields, fromConfig, leadData, switchBlock, type SwitchSel } from './switchConfig';
+import { topicAllows } from './groups';
 import './launch.css';
 import './composer.css';
 
@@ -31,7 +32,13 @@ const leadNext = (): string => '将在负责人下一轮生效（开启新会话
  * 专项负责人（kind=lead，Covey v36 起带 config）也用它，同飞书专项卡上的「换配置」：只列能当负责人的模型（bridge_tools），
  * 不画工作区、运行方式（payload 照带现在的值），从负责人下一轮起生效。管家不用它（管家的配置在设置的「配置」里）。
  */
-export const ConfigBar: React.FC<{ topic: SnapshotTopic | undefined; workspace: string; busy: boolean }> = ({ topic, workspace, busy }) => {
+export const ConfigBar: React.FC<{
+  topic: SnapshotTopic | undefined;
+  workspace: string;
+  busy: boolean;
+  onStop?: () => void;
+  stopping?: boolean;
+}> = ({ topic, workspace, busy, onStop, stopping = false }) => {
   const { data: settings } = useSettings();
   const all: LaunchData | undefined = settings?.data?.launch;
   const lead: boolean = topic?.kind === 'lead';
@@ -136,7 +143,7 @@ export const ConfigBar: React.FC<{ topic: SnapshotTopic | undefined; workspace: 
   const where: string = repoLabel(topic?.repos) || ((config?.workspace ?? workspace) ? `${all && isRepoMode(all) ? '主目录' : '工作区'} ${config?.workspace ?? workspace}` : '');
   const engine: string = model ? `${model.harness_title} · ${topic?.model_name || model.label}` : engineText(topic);
   const label: string = [where, engine].filter(Boolean).join(' · ');
-  if (!all || !data || !config || !base) return <span className="t3 cfg-ro" style={{ fontSize: 12 }}>{label}</span>;
+  if (!all || !data || !config || !base || (topic && !topicAllows(topic, 'switch'))) return <span className="t3 cfg-ro" style={{ fontSize: 12 }}>{label}</span>;
 
   const cur: SwitchSel = sel ?? base;
   const changed: string[] = changedFields(base, cur);
@@ -212,12 +219,20 @@ export const ConfigBar: React.FC<{ topic: SnapshotTopic | undefined; workspace: 
   );
   return (
     <span className="cfg" ref={wrap}>
-      <button type="button" className={`cfg-btn${open ? ' on' : ''}`} onClick={toggle} aria-expanded={open} title={lead ? '更换负责人配置' : '更换话题配置'} data-testid="config-bar">
-        {/* 两段（T1156）：放不下时先截“主目录 x / 仓库 a、b”，Harness 和模型名留全（手机上原来截成“… Gemini 4 Ne…”） */}
+      <button
+        type="button"
+        className={`cfg-btn${open ? ' on' : ''}`}
+        onClick={toggle}
+        aria-expanded={open}
+        title={busy ? (lead ? '负责人运行中，请等待本轮结束' : '运行中暂不可换配置，请先停止当前任务') : lead ? '更换负责人配置' : '更换话题配置'}
+        data-testid="config-bar"
+      >
+        {/* 两段（T1156）：放不下时先截“主目录 x / 仓库 a、b”，Harness 和模型名留全 */}
         <span className="cfg-tx" title={label}>
           {where && engine ? <span className="cfg-where">{where} · </span> : null}
           <span className="cfg-eng">{engine || where}</span>
         </span>
+        {busy ? <span className="cfg-busy-note" data-testid="config-busy-note">运行中暂不可换</span> : null}
         {open ? <ChevronUp /> : <ChevronDown />}
       </button>
       {open && sheet ? <div className="cfg-scrim" aria-hidden="true" onClick={() => phase !== 'sending' && setOpen(false)} /> : null}
@@ -232,6 +247,16 @@ export const ConfigBar: React.FC<{ topic: SnapshotTopic | undefined; workspace: 
             <b>{forModel ? (lead ? '给负责人换个模型' : '换个模型') : lead ? '换负责人的配置' : '换配置'}</b>
             <span className="t3">{forModel ? '其余配置不变' : '下一轮生效'}</span>
           </div>
+          {busy ? (
+            <div className="cfg-busy-bar" role="status" data-testid="config-busy-bar">
+              <span>{lead ? '负责人运行中，请等待本轮结束后再换配置' : '运行中暂不可换配置，请先停止当前任务'}</span>
+              {!lead && onStop ? (
+                <button type="button" className="btn sm" disabled={stopping} onClick={onStop} data-testid="config-stop-first">
+                  {stopping ? '正在停…' : '先停止再换'}
+                </button>
+              ) : null}
+            </div>
+          ) : null}
           <LaunchPanel box={box} className="flat" foot={foot} />
         </div>
       ) : null}

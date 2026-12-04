@@ -20,7 +20,7 @@ export const getUi = (): UiState => state;
 export const useCollapsed = (): boolean => useSyncExternalStore(subscribe, () => state.collapsed);
 
 /** 浏览器顶栏、状态栏和页面外沿跟着主题（T1002）：theme-color、color-scheme、html 底色 */
-const CHROME_BG: Record<'light' | 'dark', string> = { light: '#ffffff', dark: '#07080b' };
+const CHROME_BG: Record<'light' | 'dark', string> = { light: '#ffffff', dark: '#0e1013' };
 export function applyChrome(light: boolean): void {
   if (typeof document === 'undefined') return;
   const bg: string = light ? CHROME_BG.light : CHROME_BG.dark;

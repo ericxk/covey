@@ -1,19 +1,16 @@
 import React, { startTransition, useEffect, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
-import { Share2 } from 'lucide-react';
+import { PanelRight, Share2, X } from 'lucide-react';
 import type { SnapshotTopic, TurnView } from '@shared/api.interface';
 import { useIsDesktop, useIsWide } from '@client/src/hooks/use-breakpoint';
 import { useSnapshot, useTurns } from '@client/src/hooks/use-workbench';
 import { shortTime } from './format';
-import { ConfigBar } from './ConfigBar';
 import { Conversation } from './Conversation';
 import { Head } from './Shell';
 import { Pill } from './ui';
-import { engineText, harnessTitle, isRunning, isWaiting, toneOf, toneWord, type ToneKey } from './lib';
+import { engineText, harnessTitle, isRunning, isWaiting, toneWord, type ToneKey } from './lib';
 import { MobileProgress, ProgressRail, TopicOverview } from './TopicOverview';
-import { PaneHandle } from './PaneHandle';
 import { repoLabel } from './launchRepos';
-import { TOPIC_RAIL } from './panes';
 import { TopicBadge } from './RoleAvatar';
 import { withTurnsConfig } from '../data/feedPage';
 import { lastAgent, listTone, stopPressing } from './topicText';
@@ -21,47 +18,61 @@ import { enterHold, hasOpenAsk, topicKeyOf } from './topicSlot';
 import { headAction, type HeadAction } from './railTabs';
 import { PinButton, useCanPin } from './PinBits';
 import { TitleEdit } from './TitleEdit';
-import { groupLine, READONLY_WORDS, topicAllows } from './groups';
+import { byMember, groupLine, isLeftGroup, readonlyWords, starterWords, topicAllows } from './groups';
 import { scrollBehavior } from './scrollMotion';
 
-/** v61：群里的话题在网页上不能说话时（ops 里没有 say），输入框换成这一行：为什么，和「在飞书打开」那个群 */
+/** 网页上只能看的话题（如机器人已不在该群）：说明原因，仍支持置顶、改名与记为看过 */
 const ReadOnlyBar: React.FC<{ t: SnapshotTopic }> = ({ t }) => (
-  <div className="g-ro" role="note">
-    <span>{READONLY_WORDS}</span>
-    {t.chat?.open_url ? <a className="btn sm" href={t.chat.open_url} target="_blank" rel="noreferrer">在飞书打开</a> : null}
+  <div className="g-ro" role="note" data-testid="topic-readonly-bar">
+    <span>{readonlyWords(t)}</span>
+    {t.chat?.open_url ? (
+      <a className="btn sm" href={t.chat.open_url} target="_blank" rel="noreferrer">
+        {isLeftGroup(t) ? '打开原群查看' : '在飞书打开'}
+      </a>
+    ) : null}
   </div>
 );
 
-/** 页头：T 号、标题、状态和轮次；右边一行小字（Harness · 模型 · 工作区 · 几号起）。token 总数这类挪进每轮的“过程” */
-const TopicHead: React.FC<{ t: SnapshotTopic | undefined; workspace: string; failed: boolean }> = ({ t, workspace, failed }) => {
+/** 页头：T 号、标题、状态和轮次；右侧精简元信息、专项入口、按需「进度与产物」抽屉钮和主按钮 */
+const TopicHead: React.FC<{
+  t: SnapshotTopic | undefined;
+  workspace: string;
+  failed: boolean;
+  drawerCount: string;
+  onOpenDrawer: () => void;
+}> = ({ t, workspace, failed, drawerCount, onOpenDrawer }) => {
   const nav = useNavigate();
   const desktop: boolean = useIsDesktop();
   const canPin: boolean = useCanPin();
   if (!t) return <Head title="话题" back="/" />;
-  // 置顶（v59）：普通话题才有；电脑放在右边那行小字里、主按钮左边，手机放在页头右边
-  const pin = canPin && t.kind === 'topic' ? <PinButton t={t} className="btn sm a-hpin" label /> : null;
-  // 停住的跟看板走：看板不列了（看过、点了不管了）就是灰的“已停止”，不再是红的“停住了”（T550 P1-4）
+  // 置顶（v59）：普通话题且允许置顶时显示
+  const pin = canPin && t.kind === 'topic' && topicAllows(t, 'topic_pin') ? <PinButton t={t} className="btn sm a-hpin" label /> : null;
+  // 停住的跟看板走：看板不列了（看过、点了不管了）就是灰的“已停止”，不再是红的“停住了”
   const tn: ToneKey = failed && !isRunning(t) && !isWaiting(t) ? (stopPressing(t) ? 'stopped' : 'cancelled') : listTone(t);
   const word: string = toneWord(tn);
   const stateText: string = t.round ? `${word} · 第 ${t.round} 轮` : word;
   const started: string = t.started_at ? `${shortTime(t.started_at).split(' ')[0]} 起` : '';
-  // v61：群里的话题先写“# 群名 · 谁发起”
   const meta: string = [groupLine(t), engineText(t), repoLabel(t.repos) || workspace, started].filter(Boolean).join(' · ');
-  // 页头主按钮（U33）：球在你手上时才有，点了滚到要做的那一处
   const act: HeadAction | null = headAction(tn);
-  // v61 群里的话题：网页上不能答题、不能检查并继续时（ops），不画这个主按钮
   const shown: HeadAction | null = act && topicAllows(t, act.target === 'question' ? 'answer' : 'recover') ? act : null;
   const go = (): void => {
     if (act?.target === 'question') document.getElementById('a-question')?.scrollIntoView({ block: 'start', behavior: scrollBehavior() });
     else [...document.querySelectorAll('.rc-btns')].pop()?.scrollIntoView({ block: 'center', behavior: scrollBehavior() });
   };
+  const badgeEl: React.ReactNode = (
+    <>
+      <Pill tone={tn} text={desktop ? stateText : word} />
+      {byMember(t) ? <span className="tag" data-testid="topic-member-tag">{starterWords(t)}</span> : null}
+      {isLeftGroup(t) ? <span className="tag" data-testid="topic-left-tag">已退群</span> : null}
+    </>
+  );
   return (
     <Head
       title={desktop || !t.number ? <TitleEdit t={t} /> : <><TopicBadge number={t.number} /><TitleEdit t={t} /></>}
       sub={desktop ? undefined : t.chat ? `${groupLine(t)} · ${stateText}` : stateText}
       back={desktop ? undefined : t.project_key ? `/projects/${encodeURIComponent(t.project_key)}` : '/'}
       tags={t.number && desktop ? <TopicBadge number={t.number} /> : undefined}
-      badge={<Pill tone={tn} text={desktop ? stateText : word} />}
+      badge={badgeEl}
       right={
         desktop ? (
           <span className="a-hmeta">
@@ -73,6 +84,11 @@ const TopicHead: React.FC<{ t: SnapshotTopic | undefined; workspace: string; fai
             ) : null}
             {t.chat?.open_url ? <a className="btn sm" href={t.chat.open_url} target="_blank" rel="noreferrer">在飞书打开</a> : null}
             {pin}
+            <button type="button" className="btn sm tdr-btn" onClick={onOpenDrawer} data-testid="topic-drawer-open">
+              <PanelRight aria-hidden="true" />
+              <span>进度与产物</span>
+              {drawerCount ? <span className="tdr-n">{drawerCount}</span> : null}
+            </button>
             {shown ? <button type="button" className="btn pri sm a-hact" onClick={go}>{shown.label}</button> : null}
           </span>
         ) : pin ?? undefined
@@ -106,6 +122,20 @@ const TopicPage: React.FC = () => {
     const id: number = window.requestAnimationFrame(() => startTransition(() => setHoldKey('')));
     return () => window.cancelAnimationFrame(id);
   }, [hold]);
+  // 方案 1：话题页不再常驻右侧 300px 进度栏挤压对话；改为按需滑出抽屉，带 ?rail= 参数时自动展开
+  const hasRailParam: boolean = new URLSearchParams(loc.search).has('rail');
+  const [drawerOpen, setDrawerOpen] = useState<boolean>(hasRailParam);
+  useEffect(() => {
+    if (hasRailParam) setDrawerOpen(true);
+  }, [hasRailParam, key]);
+  useEffect(() => {
+    if (!drawerOpen) return undefined;
+    const onEsc = (e: KeyboardEvent): void => {
+      if (e.key === 'Escape') setDrawerOpen(false);
+    };
+    window.addEventListener('keydown', onEsc);
+    return () => window.removeEventListener('keydown', onEsc);
+  }, [drawerOpen]);
   // 精简快照里归档话题没有 config：退回轮次接口回的完整 topic.config（换配置栏照旧有东西画）
   const t: SnapshotTopic | undefined = withTurnsConfig(snap?.topics.find((x: SnapshotTopic) => x.key === key), data?.topic);
   const turns: TurnView[] = data?.turns ?? [];
@@ -117,22 +147,21 @@ const TopicPage: React.FC = () => {
   const placeholder: string = running
     ? desktop ? `补充说明，${hn}${/[A-Za-z0-9]$/u.test(hn) ? ' ' : ''}将在本轮看到` : '补充说明…'
     : desktop ? `发消息给 ${hn}，开启新一轮` : '发消息…';
-  // 输入框下沿的配置栏：有 config（v20）时点开能换配置；在做或排队时面板里不能确认
-  const busy: boolean = running || (!!t && toneOf(t) === 'queued');
-  const config = <ConfigBar topic={t} workspace={workspace} busy={busy} />;
+  const drawerCount: string = t?.progress?.plan_total
+    ? `${t.progress.plan_done ?? 0}/${t.progress.plan_total}`
+    : '';
   return (
     <div className="a-topic">
       <div className="a-center">
-        <TopicHead t={t} workspace={workspace} failed={failed} />
+        <TopicHead t={t} workspace={workspace} failed={failed} drawerCount={drawerCount} onOpenDrawer={() => setDrawerOpen(true)} />
         <Conversation
           key={key}
           topicKey={key}
           mode="topic"
           placeholder={placeholder}
-          config={hold ? null : config}
           hold={hold}
           readonly={t && !topicAllows(t, 'say') ? <ReadOnlyBar t={t} /> : undefined}
-          // 总览卡是对话最上面的一块，随对话滚走（用户定的）：以前电脑上往下滚它就收起，对话区跟着窜，滚 40px 内容动 156px
+          // 总览卡是对话最上面的一块，随对话滚走
           lead={
             desktop && wide ? (
               <div className="a-ovlead">
@@ -147,9 +176,19 @@ const TopicPage: React.FC = () => {
           }
         />
       </div>
-      {desktop && wide ? <PaneHandle spec={TOPIC_RAIL} /> : null}
-      {/* 第 0 帧（hold）右栏先占好位置（T1253）：晚一帧再出来会把主栏挤窄，整栏内容左右挪（话题页首屏位移 0.11） */}
-      {desktop && wide ? (hold ? <aside className="a-rail" aria-hidden="true" /> : <ProgressRail topicKey={key} />) : null}
+      {desktop && drawerOpen ? (
+        <div className="tdr-mask" role="presentation" onClick={(e: React.MouseEvent) => { if (e.target === e.currentTarget) setDrawerOpen(false); }}>
+          <div className="tdr-drawer" role="dialog" aria-label="进度与产物" data-testid="topic-drawer">
+            <div className="tdr-head">
+              <b>进度与产物</b>
+              <button type="button" className="tdr-close" aria-label="关闭抽屉" onClick={() => setDrawerOpen(false)}>
+                <X aria-hidden="true" />
+              </button>
+            </div>
+            <ProgressRail topicKey={key} />
+          </div>
+        </div>
+      ) : null}
     </div>
   );
 };

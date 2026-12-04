@@ -233,7 +233,7 @@ test('什么时候改回：没办成要；等满了没回音要；组件卸了�
 test('发件跟踪接上乐观更新：trackOp 先放、回执后按 shouldUndo 改回；seen 走 sendQuiet（看板、话题页都换了）', () => {
   const so = read('cv/sendOp.ts');
   assert.match(so, /const mark: Optimistic \| null = putOptimistic\(qc, body\);/u);
-  assert.match(so, /if \(mark && shouldUndo\(r\.phase, !!o\.gone\?\.\(\)\)\) dropOptimistic\(qc, mark\);/u);
+  assert.match(so, /if \(mark && shouldUndo\(r\.phase, !!o\.gone\?\.\(\)\)\) \{\s*dropOptimistic\(qc, mark\);/u);
   assert.match(so, /export function sendQuiet\(qc: QueryClient, body: OutboxRequest\): void/u);
   for (const f of ['cv/Board.tsx', 'cv/Conversation.tsx']) {
     const src = read(f);

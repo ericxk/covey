@@ -15,6 +15,7 @@ import {
   noPaths,
   receiptShown,
   runState,
+  summarizeChanges,
   upgradeHeadline,
   versionLine,
   webLine,
@@ -95,17 +96,20 @@ export const UpgradePanel: React.FC = () => {
   const now: number = useTick(30000);
   const run: OutboxOp = useOutboxOp('upgrade:run');
   const check: OutboxOp = useOutboxOp('upgrade:check');
+  const [showRaw, setShowRaw] = useState<boolean>(false);
   const d: UpgradeData | undefined = q.data?.data;
   if (!d) return <p className="st-faint">{q.isLoading ? '读取中…' : '尚未同步版本信息'}</p>;
   const web: string = webLine(d);
   const last = lastLine(d, now);
   const checked: string = checkedLine(d, now);
   const more: number = moreChanges(d);
+  const summary: string = summarizeChanges(d);
   const said: string = receiptShown(run.phase) ? run.line : receiptShown(check.phase) ? check.line : '';
   const saidBad: boolean = run.phase === 'failed' || run.phase === 'unsent' || check.phase === 'failed' || check.phase === 'unsent';
+  const webKindText: string = d.web ? (d.web.kind === 'miaoda' ? '妙搭网页' : d.web.kind === 'selfhost' ? '自托管网页' : '网页工作台') : '未启用网页同步';
+  const webStatusText: string = web || (d.web ? (d.web.manual ? '需手动更新' : '已是最新版本') : '当前仅更新机器人');
   return (
     <>
-      <h3 className="st-h">版本与更新</h3>
       <div className="st-list">
         <div className="st-r up-head">
           <div className="up-hl">
@@ -117,7 +121,7 @@ export const UpgradePanel: React.FC = () => {
           <Buttons d={d} run={run} check={check} />
           {said ? <div className={`st-rc${saidBad ? ' bad' : ''}`} role={saidBad ? 'alert' : 'status'}>{said}</div> : null}
           {d.error ? <div className="st-rc bad">上次检查失败：{noPaths(d.error)}</div> : null}
-          {d.blocked ? <div className="st-rc bad">{blockedLine(d)}</div> : null}
+          {d.blocked ? <div className="up-warn" role="status">{blockedLine(d)}</div> : null}
         </div>
         {d.running ? (
           <div className="st-r up-run">
@@ -127,29 +131,57 @@ export const UpgradePanel: React.FC = () => {
             </div>
           </div>
         ) : null}
-        {web ? (
-          <div className="st-r">
-            <div className="st-l">网页</div>
-            <div className="up-v"><span className="st-usev">{web}</span></div>
-          </div>
-        ) : null}
         {last ? (
           <div className="st-r">
             <div className="st-l">上次更新</div>
             <div className="up-v">
-              <span className={last.bad ? 'up-bad' : 'st-usev'}>{last.text}</span>
+              <span className={last.bad ? 'up-bad' : last.tone === 'warn' ? 'st-warn' : 'st-usev'} data-testid="upgrade-last-line">{last.text}</span>
               <Tail lines={d.last?.tail ?? []} log={d.last?.log ?? ''} />
             </div>
           </div>
         ) : null}
       </div>
+
+      <div className="up-comps" data-testid="upgrade-components">
+        <div className="up-comp">
+          <div className="up-comp-h">
+            <span>机器人服务</span>
+            <span className={`pill ${d.running ? 'tone-running' : d.available && d.bridge ? 'tone-waiting' : 'tone-result'}`}>
+              {d.running ? '更新中' : d.available && d.bridge ? '有新版本' : '已是最新'}
+            </span>
+          </div>
+          <div className="up-comp-v">{versionLine(d).replace(/-/g, '\u2011')}</div>
+          <div className="up-comp-s">{d.available && d.bridge ? '更新时将重启数秒，运行中的任务不会中断' : '当前运行版本正常'}</div>
+        </div>
+        <div className="up-comp">
+          <div className="up-comp-h">
+            <span>网页工作台</span>
+            <span className={`pill ${d.web && !d.web.current && d.available ? 'tone-waiting' : 'tone-result'}`}>
+              {d.web ? (d.web.current || !d.available ? '已是最新' : d.web.manual ? '手动更新' : '可同步更新') : '独立维护'}
+            </span>
+          </div>
+          <div className="up-comp-v">{webKindText}</div>
+          <div className="up-comp-s">{webStatusText}</div>
+        </div>
+      </div>
+
       {d.changes.length ? (
         <>
-          <h3 className="st-h">更新内容</h3>
-          <ul className="st-list up-list">
-            {d.changes.map((c: UpgradeChange) => <ChangeRow key={`${c.repo}:${c.sha}`} c={c} />)}
-          </ul>
-          {more ? <p className="st-note">还有 {more} 个更早的提交没列出</p> : null}
+          <div className="up-summary" data-testid="upgrade-summary">
+            <span className="up-summary-t">{summary}</span>
+            <button type="button" className="st-link" aria-expanded={showRaw} onClick={() => setShowRaw((v: boolean) => !v)} data-testid="upgrade-raw-toggle">
+              {showRaw ? <ChevronDown /> : <ChevronRight />}
+              {showRaw ? '收起原始提交记录' : `查看原始提交记录（${d.changes.length} 条）`}
+            </button>
+          </div>
+          {showRaw ? (
+            <>
+              <ul className="st-list up-list" data-testid="upgrade-raw-list">
+                {d.changes.map((c: UpgradeChange) => <ChangeRow key={`${c.repo}:${c.sha}`} c={c} />)}
+              </ul>
+              {more ? <p className="st-note">还有 {more} 个更早的提交没列出</p> : null}
+            </>
+          ) : null}
         </>
       ) : null}
     </>

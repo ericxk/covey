@@ -209,6 +209,6 @@ test('服务端只收数组，按类型过滤：state 只认 open、done、block
 
 test('专项页：第一期的三栏和 v41 的简报都换成一页简报（T971），三栏组件不再有', () => {
   const page = readFileSync(join(CV, 'ProjectPage.tsx'), 'utf8');
-  assert.match(page, /\['brief', '', '简报'\]/u);
+  assert.match(page, /\['brief', defaultView === 'brief' \? '' : '\/brief', '简报'\]/u);
   assert.doesNotMatch(page, /ProjectProgress/u);
 });

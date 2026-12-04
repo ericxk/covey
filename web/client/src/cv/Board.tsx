@@ -16,7 +16,7 @@ import { BRAND, STATES } from './look.gen';
 import { TidyPanel } from './Tidy';
 import { etaText, FALLBACK_FAILURE, progressNote, splitTitle } from './topicText';
 import { askCounts, asks, askSum, groupShare, haltWords, isHalted, type Asks } from './projectData';
-import { byMember, groupTag, starterWords } from './groups';
+import { byMember, groupTag, isLeftGroup, starterWords, topicAllows } from './groups';
 import { DismissButton, RecoverActions, useBoardOn } from './RecoverBits';
 import { RoleAvatar, TopicBadge } from './RoleAvatar';
 import { PaneHandle } from './PaneHandle';
@@ -40,9 +40,9 @@ const Who: React.FC<{ t: SnapshotTopic; p: SnapshotProject | undefined }> = ({ t
   </>
 );
 
-/** v61：群里的话题标题后面的小标签“# 群名”（同事开的再写是谁） */
+/** v61：群里的话题标题后面的小标签“# 群名”（同事开的再写是谁，退群标明已退群） */
 const GroupTag: React.FC<{ t: SnapshotTopic }> = ({ t }) =>
-  t.chat ? <span className="g-tag">{[groupTag(t), byMember(t) ? starterWords(t) : ''].filter(Boolean).join(' · ')}</span> : null;
+  t.chat ? <span className="g-tag">{[groupTag(t), byMember(t) ? starterWords(t) : '', isLeftGroup(t) ? '已退群' : ''].filter(Boolean).join(' · ')}</span> : null;
 
 /** 话题、管家、负责人的“要你处理”卡：等你、停住了、可能卡住。一张卡最多一个主按钮。
  * 等你：管家的题只能在飞书里答（Covey 不收网页替管家答），负责人的题在它的话题页答；停住了：按钮照 v33 的 failure 画，点了发 recover */
@@ -57,7 +57,10 @@ const ActCard: React.FC<{ t: SnapshotTopic; tone: ToneKey; snap: SnapshotRespons
   const p: SnapshotProject | undefined = snap.projects.find((x: SnapshotProject) => x.key === t.project_key);
   const item = q?.questions[0];
   const butler: boolean = t.kind === 'butler';
-  const quick: boolean = tone === 'waiting' && !butler && !!q && quickAnswerable(q) && (item?.options.length ?? 0) <= 3;
+  const canAnswer: boolean = topicAllows(t, 'answer');
+  const canRecover: boolean = topicAllows(t, 'recover');
+  const canSwitch: boolean = t.kind === 'topic' && topicAllows(t, 'switch');
+  const quick: boolean = tone === 'waiting' && !butler && canAnswer && !!q && quickAnswerable(q) && (item?.options.length ?? 0) <= 3;
   const f = t.latest_failure;
   const since: string = waitText(Math.max(60, now - t.updated_at));
   let line: React.ReactNode;
@@ -98,13 +101,13 @@ const ActCard: React.FC<{ t: SnapshotTopic; tone: ToneKey; snap: SnapshotRespons
           {quickOp.line ? <span className={`rc-said${quickOp.phase === 'failed' || quickOp.phase === 'unsent' ? ' bad' : ''}`} role={quickOp.phase === 'failed' || quickOp.phase === 'unsent' ? 'alert' : 'status'}>{quickOp.line}</span> : null}
         </div>
       ) : null}
-      {tone === 'stopped' ? (
+      {tone === 'stopped' && canRecover ? (
         <RecoverActions
           className="nb-btns"
           failure={f ?? FALLBACK_FAILURE}
           topicKey={t.key}
           jobId={t.latest_job_id}
-          canSwitch={t.kind === 'topic'}
+          canSwitch={canSwitch}
           noJob={open}
           // 换个模型：进话题页，输入框下沿的换配置面板直接展开（?switch=1）
           onSwitch={() => { void nav(`${topicPath(t)}?switch=1`); }}
@@ -112,22 +115,33 @@ const ActCard: React.FC<{ t: SnapshotTopic; tone: ToneKey; snap: SnapshotRespons
         />
       ) : (
         <div className="nb-btns">
-          {tone === 'waiting' ? (
+          {tone === 'stopped' ? (
+            <>
+              {dismissBtn}
+              <button type="button" className="btn sm" {...intentButton(where, open)}>打开查看</button>
+            </>
+          ) : tone === 'waiting' ? (
             butler ? (
               <>
                 {feishu ? <a className="btn sm pri" href={feishu} target="_blank" rel="noopener noreferrer">去飞书回答</a> : null}
                 <button type="button" className={`btn sm${feishu ? '' : ' pri'}`} {...intentButton(where, open)}>打开大厅</button>
               </>
-            ) : (
+            ) : canAnswer ? (
               <>
                 {quick ? null : <button type="button" className="btn sm pri" {...intentButton(where, open)}>去回答</button>}
                 <button type="button" className="btn sm" {...intentButton(where, open)}>打开话题</button>
               </>
+            ) : (
+              <button type="button" className="btn sm" {...intentButton(where, open)}>打开查看</button>
             )
           ) : (
             <button type="button" className="btn sm pri" {...intentButton(where, open)}>打开话题</button>
           )}
-          <span className="nb-meta nb-proj">{p && t.kind === 'topic' ? p.title : ''}</span>
+          {p && t.kind === 'topic' ? (
+            <Link to={`/projects/${encodeURIComponent(p.key)}`} className="nb-meta nb-proj nb-proj-link" title={`和「${p.title}」负责人对话`}>{p.title}</Link>
+          ) : (
+            <span className="nb-meta nb-proj" />
+          )}
         </div>
       )}
     </article>
@@ -154,7 +168,7 @@ const HaltCard: React.FC<{ p: SnapshotProject }> = ({ p }) => {
           </button>
         )}
         {op.phase === 'done' ? null : <ProjectOps p={p} finishOnly toastDone />}
-        <button type="button" className="btn sm" onClick={() => void nav(base)}>打开专项</button>
+        <button type="button" className="btn sm" onClick={() => void nav(base)}>和负责人说</button>
         <span className="nb-meta nb-proj">专项</span>
       </div>
       {op.line ? <div className={`nb-meta${op.phase === 'failed' || op.phase === 'unsent' ? ' a-errt' : ''}`}>{op.line}</div> : null}

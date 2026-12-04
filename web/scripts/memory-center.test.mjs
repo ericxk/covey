@@ -177,20 +177,20 @@ test('组里：你定的规矩直接列，其余收进折叠小节；组标题�
   ];
   const [g, pj] = C.buildGroups(synth(entries), ['aaaaaa']);
   assert.equal(g.title, '全局 · 4 条', '全局组数规矩和资料');
-  assert.equal(g.head, '每一轮都带 · 3 条', '全局的规矩一段：每一轮都带');
+  assert.equal(g.head, '长期规矩 · 3 条', '全局的规矩一段：长期规矩');
   assert.deepEqual(g.rules.map((e) => e.code), ['R2', 'R1'], '你定的直接列，新的在前');
-  assert.deepEqual(g.sections.map((s) => s.title), ['自动学的 1 条', '相关时才带 · 1 条', '已收起 2 条']);
-  assert.deepEqual(g.sections.map((s) => !!s.open), [false, true, false], '全局的“相关时才带”默认展开，别的折叠');
+  assert.deepEqual(g.sections.map((s) => s.title), ['自动学的 1 条', '工作资料 · 1 条', '已收起 2 条']);
+  assert.deepEqual(g.sections.map((s) => !!s.open), [false, true, false], '全局的“工作资料”默认展开，别的折叠');
   assert.equal(g.sections[2].shelf, true);
   assert.deepEqual(g.sections[2].rows.map((e) => e.code).sort(), ['N2', 'R9'], '已收起 = 归档和作废的规矩、资料');
   assert.equal(pj.title, '专项「演示服务」 · 你定的 1 条 · 负责人记的 2 条');
-  assert.deepEqual(pj.sections.map((s) => s.title), ['负责人记的 2 条 · 只在这个专项照做', '资料 1 条（相关时才带）', '已收起 1 条']);
-  assert.equal(pj.head, '', '专项组没有“每一轮都带”这一行');
+  assert.deepEqual(pj.sections.map((s) => s.title), ['负责人记的 2 条 · 只在这个专项照做', '工作资料 1 条', '已收起 1 条']);
+  assert.equal(pj.head, '', '专项组没有“长期规矩”这一行');
   assert.equal(pj.sections.some((s) => s.open), false, '专项的资料照旧折叠');
-  // 规矩切成资料后短码不变（R6M64）：按 kind 归进“相关时才带”，不按首字母
+  // 规矩切成资料后短码不变（R6M64）：按 kind 归进“工作资料”，不按首字母
   const [g2] = C.buildGroups(synth([E('R6M64', { kind: 'note' }), E('RXWZZ')]));
   assert.deepEqual([g2.head, g2.rules.map((e) => e.code), g2.sections.map((s) => s.rows.map((e) => e.code))],
-    ['每一轮都带 · 1 条', ['RXWZZ'], [['R6M64']]]);
+    ['长期规矩 · 1 条', ['RXWZZ'], [['R6M64']]]);
   const only = C.buildGroups(synth([E('N1', { kind: 'note' })]))[0];
   assert.deepEqual([only.title, only.head], ['全局 · 1 条', ''], '没有规矩时不写“每一轮都带”那一行');
   assert.deepEqual([pj.owner, pj.others, pj.total], [1, 2, 3]);

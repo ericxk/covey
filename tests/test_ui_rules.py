@@ -478,16 +478,16 @@ class WebSettingsLayoutTest(unittest.TestCase):
         self.css = (cv / "settings.css").read_text(encoding="utf-8")
 
     def test_categories_on_the_left_one_width(self):
-        """B1: 模型 · 工作空间 · 记忆, then the rest as Covey sends them (web/client/src/cv/pathsDevices.ts settingsTabs)."""
-        self.assertIn('<div className="st-in st-a">', self.tsx)
+        """Settings uses a flat top bar with back-to-workspace, horizontal category tabs, and a single-column width (no double sidebar)."""
+        self.assertIn('<div className="st-in st-a st-flat">', self.tsx)
         logic = (REPO / "web" / "client" / "src" / "cv" / "pathsDevices.ts").read_text(encoding="utf-8")
         self.assertIn("return [...covTabs.slice(0, 1), ...mid, ...covTabs.slice(1)];", logic)
         self.assertIn("const mid: SettingsTab[] = [...(on.workspace && !oldWorkspace ? [WORKSPACE_TAB] : []), ...(on.memory ? [MEMORY_TAB] : [])];", logic)
-        self.assertIn('<aside className="st-side">', self.tsx)
-        self.assertIn('<nav className="st-nav" aria-label="设置分类">', self.tsx)
+        self.assertIn('<header className="st-topbar"', self.tsx)
+        self.assertIn('<nav className="st-flattabs" aria-label="设置分类">', self.tsx)
+        self.assertIn('data-testid="settings-back"', self.tsx)
         self.assertNotIn("' wide'", self.tsx)
         self.assertNotIn(".st-in.wide", self.css)
-        self.assertRegex(self.css, r"\.cv \.st-in\.st-a\{max-width:\d+px;display:grid;grid-template-columns:200px")
 
     def test_one_card_a_role_a_row(self):
         """T1001: no 用哪个模型 / 后台活 sections; 子 Agent right under 新话题 (it is which model a Claude Code turn's subagents run
@@ -708,8 +708,8 @@ class WorkspacePageTest(unittest.TestCase):
 
     def test_its_parts_in_order(self):
         page = self.read("Workspace.tsx")
-        order = ['data-testid="workspace-intro"', "<SwitchBanner ", "<TurnSummary ", "<HomeBlock ", "<HomeDocBlock ", "<RoleRulesBlock ",
-                 "<SkillsIgnore ", "<MachinesBlock "]
+        order = ['data-testid="workspace-intro"', "<SwitchBanner ", "<HomeBlock ", "<MachinesBlock ", "<HomeDocBlock ",
+                 'data-testid="workspace-advanced"', "<TurnSummary ", "<RoleRulesBlock ", "<SkillsIgnore "]
         at = [page.index(part) for part in order]
         self.assertEqual(at, sorted(at))
         self.assertIn("pool.review.filter(isWorkspaceReview).sort((a, b) => b.created_at - a.created_at)", page)
@@ -890,7 +890,7 @@ class MemoryCanvasTest(unittest.TestCase):
 
     def test_sections_by_scope_and_one_line_an_entry(self):
         logic = self.read("memoryCanvas.ts")
-        for title in ("'全局 · 每一轮都带'", "'全局 · 相关时才带'", "'你定的规矩'", "'负责人记的'", "'专项资料'", "'话题的规矩'"):
+        for title in ("'全局 · 长期规矩'", "'全局 · 工作资料'", "'你定的规矩'", "'负责人记的'", "'专项资料'", "'话题的规矩'"):
             with self.subTest(title=title):
                 self.assertIn(title, logic)
         self.assertIn("return text ? `${t}：${text}` : t;", logic)  # 标题：正文 when the title says what the words do not.
@@ -934,7 +934,9 @@ class MemoryCanvasTest(unittest.TestCase):
         self.assertIn("scope={scope}", page)
         self.assertIn('data-testid="project-decisions"', page)
         tabs = self.read("ProjectPage.tsx")
-        self.assertIn("[['brief', '', '简报'], ['chat', '/chat', '对话'], ['memory', '/memory', '记忆']]", tabs)
+        self.assertIn("['chat', defaultView === 'chat' ? '' : '/chat', '对话']", tabs)
+        self.assertIn("['brief', defaultView === 'brief' ? '' : '/brief', '简报']", tabs)
+        self.assertIn("['memory', '/memory', '记忆']", tabs)
         self.assertIn("<ProjectMemory key={p.key} p={p} />", tabs)
         # The canvas and its hooks split out of it (T1171), read as one.
         canvas = "\n".join(self.read(name) for name in ("MemoryCanvas.tsx", "useCanvasSave.ts", "useCanvasSections.ts", "useCanvasMerge.ts",
@@ -1066,7 +1068,7 @@ class PhoneNavTest(unittest.TestCase):
 
     def test_new_topics_start_in_the_hall(self):
         self.assertIn('if (hall && box) return <Navigate to="/butler" replace />;', self.read("NewTopic.tsx"))
-        self.assertIn("{launchOn && !data.butler_key ? (", shell_tsx())
+        self.assertIn("{launchOn && !data.butler_key ? <SideNew mini={mini} /> : null}", shell_tsx())
 
     def test_settings_home_is_a_list(self):
         tsx = settings_tsx()
@@ -1191,7 +1193,7 @@ class RoleRulesPageTest(unittest.TestCase):
 
     def test_the_head_line_and_the_block_where_the_owner_chose_them(self):
         page = self.read("Workspace.tsx")
-        order = ["<SwitchBanner ", "<TurnSummary ", "<HomeBlock ", "<HomeDocBlock ", "<RoleRulesBlock ", "<SkillsIgnore "]
+        order = ["<SwitchBanner ", "<HomeBlock ", "<MachinesBlock ", "<HomeDocBlock ", 'data-testid="workspace-advanced"', "<TurnSummary ", "<RoleRulesBlock ", "<SkillsIgnore "]
         at = [page.index(part) for part in order]
         self.assertEqual(at, sorted(at))
         self.assertIn("rules: 'ws-rules', turns: 'ws-turns'", self.read("workspace.ts"))
@@ -1210,7 +1212,7 @@ class RoleRulesPageTest(unittest.TestCase):
 
     def test_the_addition_is_edited_safely(self):
         view = self.read("RoleRules.tsx")
-        for words in ("`ws-std${open ? ' open' : ''}`", "只读 · 随 Covey 版本更新", "展开看", "我的追加", "你加的", "R.impact(rules, role, text)",
+        for words in ('className="ws-std-slim"', "只读 · 随 Covey 版本更新", "展开看", "我的追加", "你加的", "R.impact(rules, role, text)",
                       "恢复默认", "<Confirm text={`清空", "换回这一版", "换成现在的", "用我的覆盖", "base_sha: base", 'role="radiogroup"'):
             with self.subTest(words=words):
                 self.assertIn(words, view)
@@ -1279,7 +1281,7 @@ class PinnedSidebarTest(unittest.TestCase):
     def test_the_section_the_rows_and_the_buttons(self):
         shell = self.read("Sidebar.tsx")
         pinned = shell.index("{pins.length ? <PinnedGroup pins={pins}")
-        self.assertLess(pinned, shell.index("<StatusGroups a={a}"), "置顶在要你处理上面")
+        self.assertLess(pinned, shell.index('id="side-projects"', pinned), "置顶在专项树上面")
         self.assertIn("<TopicRow key={t.key} t={t} active={isOn(t)} stopped={stoppedKeys.has(t.key)} pin bright />", shell)
         self.assertIn('<PinButton t={t} className="a-pinb" />', shell)
         pins = (REPO / "web" / "client" / "src" / "data" / "topicPins.ts").read_text(encoding="utf-8")
@@ -1362,7 +1364,7 @@ class GroupTopicsTest(unittest.TestCase):
         self.assertIn("[groupLine(t), engineText(t)", page)
         self.assertIn(">在飞书打开</a>", page)
         self.assertIn("readonly={t && !topicAllows(t, 'say') ? <ReadOnlyBar t={t} /> : undefined}", page)
-        self.assertIn("群里的话题现在在网页上只能看；回答、停止和接着说请到飞书群里", self.read("groups.ts"))
+        self.assertIn("机器人已不在该群，这个话题现在只能看和整理（置顶、改名、记为看过）", self.read("groups.ts"))
         self.assertIn("{readonly ?? <Composer", self.read("Conversation.tsx"))
 
 

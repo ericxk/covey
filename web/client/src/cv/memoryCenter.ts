@@ -164,9 +164,9 @@ interface MemGroup {
 }
 /** 组标题后面的灰字：“N 条只带标题”，0 不写 */
 export const overLine = (n: number): string => (n > 0 ? `${n} 条只带标题` : '');
-/** 全局组的两段：规矩每一轮都带；资料（管家层池子）相关时才带，管家和负责人每轮看得到，派活时挑给话题 */
-const everyTurn = (n: number): string => `每一轮都带 · ${n} 条`;
-const whenRelated = (n: number): string => `相关时才带 · ${n} 条`;
+/** 全局组的两段：长期规矩持续生效；工作资料由管家与负责人按需带入 */
+const everyTurn = (n: number): string => `长期规矩 · ${n} 条`;
+const whenRelated = (n: number): string => `工作资料 · ${n} 条`;
 export function groupTitle(g: Pick<MemGroup, 'kind' | 'name' | 'total' | 'owner' | 'others'> & { notes?: number }): string {
   if (g.kind === 'global') return `全局 · ${g.total + (g.notes ?? 0)} 条`;
   if (g.kind === 'topics') return `话题 · ${g.total} 条`;
@@ -195,7 +195,7 @@ function build(key: string, kind: MemGroup['kind'], name: string, mine: MemoryEn
   if (notes.length) {
     sections.push(kind === 'global'
       ? { key: 'notes', title: whenRelated(notes.length), rows: notes, said: true, open: true }
-      : { key: 'notes', title: `资料 ${notes.length} 条（相关时才带）`, rows: notes, said: true });
+      : { key: 'notes', title: `工作资料 ${notes.length} 条`, rows: notes, said: true });
   }
   if (shelf.length) sections.push({ key: 'shelved', title: `已收起 ${shelf.length} 条`, rows: shelf, shelf: true, said: true });
   const head: string = kind === 'global' && rules.length ? everyTurn(rules.length) : '';

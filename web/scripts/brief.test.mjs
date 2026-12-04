@@ -378,12 +378,14 @@ test('服务端：检查表条目的 title、waiting_on、done_at、topics 有�
   assert.equal(S.progressOf({ next_step: '字'.repeat(200) }).next_step.length, 120);
 });
 
-test('专项页（T971 第二期，B3 加「记忆」）：「简报」（默认）、「对话」和「记忆」三个页签；/graph、/brief、/progress 跳到简报，旧的带 turn、switch 的对话链接跳到 /chat；总览每个专项一张简报卡', () => {
+test('专项页（对话优先 + 偏好可切简报）：「对话」「简报」「记忆」三个页签；/progress、/graph 跳到 /brief，/report 跳到 /brief#bo-timeline，/chat 与 ?turn/?switch 进对话；总览每个专项一张简报卡', () => {
   const page = src('ProjectPage.tsx');
-  assert.match(page, /\[\['brief', '', '简报'\], \['chat', '\/chat', '对话'\], \['memory', '\/memory', '记忆'\]\]/u);
+  assert.match(page, /\['chat', defaultView === 'chat' \? '' : '\/chat', '对话'\]/u);
+  assert.match(page, /\['brief', defaultView === 'brief' \? '' : '\/brief', '简报'\]/u);
+  assert.match(page, /\['memory', '\/memory', '记忆'\]/u);
   assert.match(page, /rest\.startsWith\('\/memory'\)\s*\? 'memory'/u);
-  assert.match(page, /if \(rest\.startsWith\('\/progress'\) \|\| rest\.startsWith\('\/brief'\) \|\| rest\.startsWith\('\/graph'\)\) return <Navigate to=\{base\} replace \/>/u);
-  assert.match(page, /q\.has\('turn'\) \|\| q\.has\('switch'\)\)\) return <Navigate to=\{`\$\{base\}\/chat\$\{loc\.search\}`\} replace \/>/u);
+  assert.match(page, /if \(rest\.startsWith\('\/progress'\) \|\| rest\.startsWith\('\/graph'\)\) return <Navigate to=\{`\$\{base\}\/brief`\} replace \/>/u);
+  assert.match(page, /const forceChat: boolean = rest === '' && \(q\.has\('turn'\) \|\| q\.has\('switch'\)\);/u);
   assert.match(page, /<ProjectBriefOne key=\{p\.key\}/u);
   assert.doesNotMatch(page, /ProjectGraph|MetricStrip|'全图'|'报告'/u);
   const list = src('ProjectsPage.tsx');
@@ -394,7 +396,7 @@ test('专项页（T971 第二期，B3 加「记忆」）：「简报」（默认
 
 test('/report 跳回简报的复盘 · 时间轴（时间轴直接在简报里了）；页签只亮当前的；手机头部返回去专项列表', () => {
   const page = src('ProjectPage.tsx');
-  assert.match(page, /if \(rest\.startsWith\('\/report'\)\) return <Navigate to=\{\{ pathname: base, hash: `#\$\{TIMELINE_ID\}` \}\} replace \/>;/u);
+  assert.match(page, /if \(rest\.startsWith\('\/report'\)\) return <Navigate to=\{\{ pathname: `\$\{base\}\/brief`, hash: `#\$\{TIMELINE_ID\}` \}\} replace \/>;/u);
   assert.match(page, /type View = 'chat' \| 'brief' \| 'rail' \| 'memory';/u);
   assert.match(page, /const on = \(v: View\): string => \(view === v \? 'on' : ''\);/u);
   assert.match(page, /back=\{desktop \? undefined : '\/projects'\}/u);

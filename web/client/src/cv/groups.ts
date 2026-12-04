@@ -24,11 +24,18 @@ export function starterWords(t: Pick<SnapshotTopic, 'chat' | 'started_by'>): str
 /** 话题页页头那一截：“# 群名 · 张三发起” */
 export const groupLine = (t: Pick<SnapshotTopic, 'chat' | 'started_by'>): string => [groupTag(t), starterWords(t)].filter(Boolean).join(' · ');
 
-/** 网页对这个话题能不能做 kind（发件的 kind）：话题没给 ops（私聊的、旧 Covey）就是都能做 */
+/** 机器人已经不在该群：网页仅允许看和本地整理（置顶、改名、记为看过） */
+export const isLeftGroup = (t: Pick<SnapshotTopic, 'chat'> | undefined | null): boolean => !!t?.chat?.left;
+
+/** 网页对这个话题能不能做 kind（发件的 kind）：话题没给 ops（私聊、活跃群话题、旧 Covey）就是都能做 */
 export const topicAllows = (t: Pick<SnapshotTopic, 'ops'> | undefined | null, kind: string): boolean => !t?.ops || t.ops.includes(kind);
 
-/** 群里的话题在网页上不能说话（ops 里没有 say）时输入框换成的那句 */
-export const READONLY_WORDS = '群里的话题现在在网页上只能看；回答、停止和接着说请到飞书群里';
+/** 退群话题在网页上不能发言时输入框换成的那句 */
+export const READONLY_WORDS = '机器人已不在该群，这个话题现在只能看和整理（置顶、改名、记为看过）';
+
+/** 按话题类型生成只读原因说明 */
+export const readonlyWords = (t: Pick<SnapshotTopic, 'chat'> | undefined | null): string =>
+  isLeftGroup(t) ? READONLY_WORDS : '当前话题在网页上暂只支持查看和整理';
 
 /** 侧栏、手机话题页「群聊」一节的一个群 */
 export interface SideGroup {

@@ -8,7 +8,7 @@
  *     直到看到预期的新状态（你的那一轮出现了、问题收起了、话题停了…）。
  * 取数一律“上一次还没回来就跳过”（cancelRefetch: false，在 sendOp.ts 的 pull 里）：CUA 第一版每 300 毫秒取整份快照并取消在途请求，
  * 单次取数一超过 300 毫秒就永远落不了地，反而慢到 11–14 秒。 */
-import type { OutboxRequest, OutboxView, RoomResponse, SnapshotResponse, SnapshotTopic, TurnsResponse } from '@shared/api.interface';
+import type { OutboxRequest, OutboxView, QuestionView, RoomResponse, SnapshotResponse, SnapshotTopic, TurnsResponse } from '@shared/api.interface';
 import { OP_WAIT_MS } from './opWords';
 
 /** 带给服务端的 wait（秒）：新服务端最多挂这么久等回执，旧服务端不认、马上回 */
@@ -167,9 +167,13 @@ export function expectation(body: Pick<OutboxRequest, 'op_id' | 'kind' | 'topic_
 /* ---------- 乐观更新（T876）：写进发件箱以后、Covey 回执之前，先在快照缓存里改掉这个话题 ---------- */
 
 /**
- * 只做两种低风险的、新状态网页自己就知道的：seen（记为看过：unseen 置 false，“有结果没看”的 tone 换成 done，同 Covey 推来的）、
- * dismiss（不管了：board 置空串，从看板拿掉，同 Covey 推来的）、topic_pin（v59 置顶：pinned_at 写上或去掉；撤销带回原来的 at）。别的不改缓存：say 有输入框自己的回显，answer 有题面的锁
- * （priorAnswer），stop、recover、launch 的新状态只有 Covey 知道。不用改（已经看过、不在看板上、没开看板）是 null。
+ * 前端乐观更新（Covey 回执前先在快照缓存里反映结果，失败或超时自动回滚）：
+ * - seen（记为看过）：unseen 置 false，result → done
+ * - dismiss（不管了）：board 置空串
+ * - topic_pin（置顶/取消置顶）：写上或移除 pinned_at
+ * - topic_rename（改名）：立即写入新标题
+ * - stop（停止）：立即标 progress.stopping = true
+ * - answer（答题/暂不处理）：立即更新等待状态（并配合 applyOptimistic 移除快照里的待答问题）
  */
 export function optimisticTopic(body: Pick<OutboxRequest, 'kind'> & Partial<Pick<OutboxRequest, 'payload'>>, t: SnapshotTopic, now: number = Date.now() / 1000): SnapshotTopic | null {
   if (body.kind === 'seen') {
@@ -200,40 +204,76 @@ export function optimisticTopic(body: Pick<OutboxRequest, 'kind'> & Partial<Pick
     }
     return { ...t, pinned_at: typeof p.at === 'number' && p.at > 0 ? p.at : now };
   }
+  if (body.kind === 'stop') {
+    if (body.payload?.collab) return null;
+    if (t.progress?.stopping || !LIVE_TONES.has(t.tone ?? '')) return null;
+    return { ...t, progress: { ...(t.progress ?? {}), stopping: true } };
+  }
+  if (body.kind === 'answer') {
+    const p: Record<string, unknown> = (body.payload ?? {}) as Record<string, unknown>;
+    if (p.restore === true || t.tone !== 'waiting') return null;
+    return { ...t, tone: p.aside === true ? 'idle' : 'running' };
+  }
   return null;
 }
 
-/** 记下的一次乐观改动：哪个话题、放进去的对象、原来的对象（改回用） */
+/** 记下的一次乐观改动：哪个话题、放进去的对象、原来的对象，以及被乐观移除的待答问题（改回用） */
 export interface Optimistic {
   key: string;
-  placed: SnapshotTopic;
-  was: SnapshotTopic;
+  placed: SnapshotTopic | null;
+  was: SnapshotTopic | null;
+  removedQuestion?: QuestionView;
 }
 
 /** 把乐观的改动放进快照：返回新快照和记下的改动；不用改、缓存里没有快照或没有这个话题是 null */
 export function applyOptimistic(snap: SnapshotResponse | undefined, body: Pick<OutboxRequest, 'kind' | 'topic_key'> & Partial<Pick<OutboxRequest, 'payload'>>): { snap: SnapshotResponse; mark: Optimistic } | null {
   if (!snap || !body.topic_key) return null;
   const i: number = snap.topics.findIndex((t: SnapshotTopic) => t.key === body.topic_key);
-  if (i < 0) return null;
-  const was: SnapshotTopic = snap.topics[i];
-  const placed: SnapshotTopic | null = optimisticTopic(body, was);
-  if (!placed) return null;
-  const topics: SnapshotTopic[] = snap.topics.slice();
-  topics[i] = placed;
-  return { snap: { ...snap, topics }, mark: { key: body.topic_key, placed, was } };
+  const was: SnapshotTopic | null = i >= 0 ? snap.topics[i] : null;
+  const placed: SnapshotTopic | null = was ? optimisticTopic(body, was) : null;
+  let removedQuestion: QuestionView | undefined;
+  let nextQuestions: QuestionView[] | undefined;
+  if (body.kind === 'answer' && body.payload?.restore !== true) {
+    const token: unknown = body.payload?.token;
+    if (typeof token === 'string' && token) {
+      const q: QuestionView | undefined = snap.questions.find((x: QuestionView) => x.token === token);
+      if (q) {
+        removedQuestion = q;
+        nextQuestions = snap.questions.filter((x: QuestionView) => x.token !== token);
+      }
+    }
+  }
+  if (!placed && !removedQuestion) return null;
+  const topics: SnapshotTopic[] = placed && i >= 0 ? snap.topics.slice() : snap.topics;
+  if (placed && i >= 0) topics[i] = placed;
+  return {
+    snap: { ...snap, topics, ...(nextQuestions ? { questions: nextQuestions } : {}) },
+    mark: { key: body.topic_key, placed, was, ...(removedQuestion ? { removedQuestion } : {}) },
+  };
 }
 
 /**
- * 改回（回执没办成、或等满了没回音）：缓存里这个话题还是放进去的那个对象才换回原来的；这期间 Covey 推来了它的新状态
- * （增量把它换掉了）、或取过一份整份，就以推来的为准，返回 null 不改
+ * 改回（回执没办成、或等满了没回音）：缓存里这个话题还是放进去的那个对象才换回原来的；
+ * 同时补回被乐观移除的待答问题（若尚不在当前列表里）。
  */
 export function undoOptimistic(snap: SnapshotResponse | undefined, mark: Optimistic): SnapshotResponse | null {
   if (!snap) return null;
-  const i: number = snap.topics.findIndex((t: SnapshotTopic) => t === mark.placed);
-  if (i < 0) return null;
-  const topics: SnapshotTopic[] = snap.topics.slice();
-  topics[i] = mark.was;
-  return { ...snap, topics };
+  let changed = false;
+  let topics: SnapshotTopic[] = snap.topics;
+  if (mark.placed && mark.was) {
+    const i: number = snap.topics.findIndex((t: SnapshotTopic) => t === mark.placed);
+    if (i >= 0) {
+      topics = snap.topics.slice();
+      topics[i] = mark.was;
+      changed = true;
+    }
+  }
+  let questions: QuestionView[] = snap.questions;
+  if (mark.removedQuestion && !snap.questions.some((q: QuestionView) => q.token === mark.removedQuestion?.token)) {
+    questions = [mark.removedQuestion, ...snap.questions];
+    changed = true;
+  }
+  return changed ? { ...snap, topics, questions } : null;
 }
 
 /** 回执以后要不要改回：没办成要；等满了没回音也要（Covey 没收下，看板照它原来的样子），但组件卸了才停问的那种不算 */

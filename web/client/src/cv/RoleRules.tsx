@@ -126,15 +126,19 @@ const RoleEditor: React.FC<{ role: RuleRole; rules: RoleRules; hidden: boolean }
   const rows: number = Math.min(16, Math.max(4, text.split('\n').length + 1));
   return (
     <div className="ws-rr" hidden={hidden} data-testid={`role-rules-${role}`}>
-      <div className={`ws-std${open ? ' open' : ''}`} data-testid={`role-default-${role}`}>
-        <Lock aria-hidden="true" />
-        <div className="m">
-          <div className="t">{word}规则（默认）<span className="pill tone-queued">只读 · 随 Covey 版本更新</span></div>
-          <div className="d">{R.num(b.default.chars)} 字 · {R.ROLE_REACH[role]}</div>
-          {open ? <pre className="ws-rr-pre">{b.default.text}</pre> : null}
-        </div>
-        <button type="button" className="st-link" onClick={() => setOpen(!open)}>{open ? '收起' : '展开看'}</button>
+      <div className="ws-std-slim" data-testid={`role-default-${role}`}>
+        <span className="ws-std-slim-t">
+          <Lock aria-hidden="true" />
+          <span>{word}规则（默认） · 只读 · 随 Covey 版本更新</span>
+        </span>
+        <span className="ws-faint">{R.num(b.default.chars)} 字 · {R.ROLE_REACH[role]}</span>
+        <button type="button" className="st-link" aria-expanded={open} onClick={() => setOpen(!open)}>{open ? '收起' : '展开看'}</button>
       </div>
+      {open ? (
+        <div className="ws-std-drawer">
+          <pre className="ws-rr-pre">{b.default.text}</pre>
+        </div>
+      ) : null}
       <div className="ws-rr-mine" data-testid={`role-mine-${role}`}>
         <div className="ws-rr-h">
           <b>我的追加</b>

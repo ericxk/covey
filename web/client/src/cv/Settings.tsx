@@ -1,6 +1,7 @@
 /** 设置页的页壳：目录、搜索、按页签分发（各页签和零件在 settings/ 里，T1171）。 */
 import React, { Suspense, lazy, useMemo, useState } from 'react';
-import { Navigate, NavLink, useLocation, useParams } from 'react-router-dom';
+import { Link, Navigate, NavLink, useLocation, useParams } from 'react-router-dom';
+import { ArrowLeft } from 'lucide-react';
 import type {
   SettingsConfigPage,
   SettingsData,
@@ -11,9 +12,12 @@ import type {
   SettingsTopicPage,
   SettingsWorkspacePage,
 } from '@shared/api.interface';
-import { useMemoryMode, useQuota, useSchedules, useSettings, useUpgrade } from '@client/src/hooks/use-workbench';
+import { useMemoryMode, useQuota, useSchedules, useSettings, useSnapshot, useUpgrade } from '@client/src/hooks/use-workbench';
 import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
 import { SettingsHome } from './SettingsHome';
+import { ThemeToggle } from './ThemeToggle';
+import { parseWorkRoute, useLastWorkPath } from './workTabs';
+import { setProjectDefaultView, useProjectDefaultView, type ProjectDefaultView } from './sidePrefs';
 import { schedulesOn } from './schedules';
 import { MainMemory } from './MainMemory';
 import { UsagePanel } from './UsagePage';
@@ -75,6 +79,46 @@ const Body: React.FC<{ data: SettingsData; tab: string; ops: Ops }> = ({ data, t
 /** 「用量」（T1001：从看板右栏的用量卡挪进设置，排在代答后、账号与额度前）：数据不在 settings 条目里，自己取；/usage 跳过来 */
 const USAGE_TAB = { key: 'usage', label: '用量' };
 
+/** 个人界面偏好（仅存本地浏览器，不改动服务端契约）：控制进专项默认先看负责人对话还是先看简报 */
+const ProjectViewPrefCard: React.FC = () => {
+  const pref: ProjectDefaultView = useProjectDefaultView();
+  return (
+    <section className="st-sec" data-testid="settings-project-default-view">
+      <h3 className="st-h">界面偏好</h3>
+      <div className="st-list st-card">
+        <div className="st-item">
+          <div className="st-item-t">
+            <div className="st-item-l" title="点左侧专项树、看板或工作标签进入专项时默认打开的视图；随时可在专项页顶栏切换">进专项默认打开</div>
+            <div className="st-item-d">按习惯选择直接进入负责人对话，或先看专项简报概览</div>
+          </div>
+          <div className="st-item-c">
+            <div className="st-opts" role="radiogroup" aria-label="进专项默认打开">
+              <button
+                type="button"
+                role="radio"
+                aria-checked={pref === 'chat'}
+                className={`st-opt${pref === 'chat' ? ' on' : ''}`}
+                onClick={() => setProjectDefaultView('chat')}
+              >
+                对话优先（默认）
+              </button>
+              <button
+                type="button"
+                role="radio"
+                aria-checked={pref === 'brief'}
+                className={`st-opt${pref === 'brief' ? ' on' : ''}`}
+                onClick={() => setProjectDefaultView('brief')}
+              >
+                简报优先
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+  );
+};
+
 const SettingsPage: React.FC = () => {
   const { tab, sub } = useParams<{ tab: string; sub?: string }>();
   const loc = useLocation();
@@ -106,11 +150,31 @@ const SettingsPage: React.FC = () => {
   const withUpgrade: { key: string; label: string }[] = upgradeShown ? [...withQuota, UPGRADE_TAB] : withQuota;
   // 「能做什么」（只读，飞书设置卡点进来）：Covey 推了 about 才列在最后；没推时目录里不列，直接打开 /settings/about 写一句还没同步
   const about = aboutOf(snap?.data);
-  const tabs: { key: string; label: string }[] = about ? [...withUpgrade, ABOUT_TAB] : withUpgrade;
+  const rawTabs: { key: string; label: string }[] = about ? [...withUpgrade, ABOUT_TAB] : withUpgrade;
+  const seenTabKeys = new Set<string>();
+  const tabs: { key: string; label: string }[] = rawTabs.filter((t) => {
+    if (seenTabKeys.has(t.key)) return false;
+    seenTabKeys.add(t.key);
+    return true;
+  });
   const qMark: boolean = quotaShown && !!capsuleOf(qt.data?.data);
   const mark: boolean = !!upgradeMark(up.data?.data);
   const first: string | undefined = tabs[0]?.key;
   const desktop: boolean = useIsDesktop();
+  const lastWork: string = useLastWorkPath();
+  const { data: workSnap } = useSnapshot();
+  const backLabel: string = useMemo(() => {
+    const parsed = parseWorkRoute(lastWork.split('?')[0]);
+    if (parsed?.type === 'topic') {
+      const t = workSnap?.topics.find((x) => x.key === parsed.key);
+      return t?.number ? `返回 T${t.number}` : '返回刚才的话题';
+    }
+    if (parsed?.type === 'project') {
+      const p = workSnap?.projects.find((x) => x.key === parsed.key);
+      return p ? `返回 ${p.title}` : '返回刚才的专项';
+    }
+    return '返回工作区';
+  }, [lastWork, workSnap]);
   // 周期任务（v48）：手机没有侧栏，从设置首页进（T1022）
   const schedOn: boolean = schedulesOn(snap?.data.ops, useSchedules(canDo(snap?.data.ops, 'schedule_save')).data);
   const searchable: SearchGroup[] = useMemo(() => (snap ? searchGroups(snap.data, tabs) : []), [snap, tabs]);
@@ -152,65 +216,85 @@ const SettingsPage: React.FC = () => {
       </div>
     );
   }
-  // 手机的分类页：页头写这一类、带返回键回设置首页；没有左边那列分类，内容里不再重复一个大标题（st-ph 在 mobile.css 里收起）
+  // 电脑端使用方案 1 扁平单层顶栏（返回刚才的工作区 + 水平分类标签 + 搜索），彻底消除双侧栏嵌套
   const label: string = tabs.find((t) => t.key === tab)?.label ?? (tab === ABOUT_TAB.key ? ABOUT_TAB.label : '设置');
   return (
     <div style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}>
-      {desktop ? <Head title="设置" /> : <Head title={label} back="/settings" />}
+      {desktop ? (
+        <header className="st-topbar" data-testid="settings-topbar">
+          <Link to={lastWork} className="st-back" title={`回到 ${lastWork}`} data-testid="settings-back">
+            <ArrowLeft aria-hidden="true" />
+            <span>{backLabel}</span>
+          </Link>
+          <nav className="st-flattabs" aria-label="设置分类">
+            {tabs.map((t) => (
+              <NavLink
+                key={t.key}
+                to={`/settings/${t.key}`}
+                onClick={() => setQuery('')}
+                className={({ isActive }) => ['st-flattab', isActive && !searching ? 'on' : '', searching && !counts[t.key] ? 'dim' : ''].filter(Boolean).join(' ')}
+              >
+                <span>{t.label}</span>
+                {searching && counts[t.key] ? <span className="st-tabn">{counts[t.key]}</span> : null}
+                {t.key === WORKSPACE_TAB.key && !oldWorkspace && wsPending && !searching ? <em className="a-badge wait" title={`有 ${wsPending} 条常用路径或 AGENTS.md 建议待处理`} data-testid="settings-workspace-pending">{wsPending}</em> : null}
+                {t.key === MEMORY_TAB.key && pending && !searching ? <em className="a-badge wait" title={`有 ${pending} 条记忆待审核`} data-testid="settings-memory-pending">{pending}</em> : null}
+                {t.key === UPGRADE_TAB.key && mark ? <i className="up-tabdot" aria-label="有新版本" /> : null}
+                {t.key === QUOTA_TAB.key && qMark ? <i className="q-tabdot" aria-label="有账号待处理" /> : null}
+              </NavLink>
+            ))}
+          </nav>
+          <div className="st-topsearch">
+            <SearchBox q={query} onChange={setQuery} />
+          </div>
+          <ThemeToggle />
+        </header>
+      ) : (
+        <Head title={label} back="/settings" />
+      )}
       <div className="st-wrap">
-        {/* T970 A 版：左侧分类（搜索框在上面）+ 右侧内容，各页同一个宽度 */}
-        <div className="st-in st-a">
+        <div className="st-in st-a st-flat">
           {q.isLoading ? <p className="st-faint">读取中…</p> : snap ? (
-            <>
-              {desktop ? (
-              <aside className="st-side">
-                <SearchBox q={query} onChange={setQuery} />
-                <nav className="st-nav" aria-label="设置分类">
-                  {tabs.map((t) => (
-                    <NavLink key={t.key} to={`/settings/${t.key}`} onClick={() => setQuery('')}
-                      className={({ isActive }) => ['st-nv', isActive && !searching ? 'on' : '', searching && !counts[t.key] ? 'dim' : ''].filter(Boolean).join(' ')}>
-                      <span className="st-nv-t">{t.label}</span>
-                      {searching && counts[t.key] ? <span className="st-tabn">{counts[t.key]}</span> : null}
-                      {t.key === WORKSPACE_TAB.key && !oldWorkspace && wsPending && !searching ? <em className="a-badge wait" title={`有 ${wsPending} 条常用路径或 AGENTS.md 建议待处理`} data-testid="settings-workspace-pending">{wsPending}</em> : null}
-                      {t.key === MEMORY_TAB.key && pending && !searching ? <em className="a-badge wait" title={`有 ${pending} 条记忆待审核`} data-testid="settings-memory-pending">{pending}</em> : null}
-                      {t.key === UPGRADE_TAB.key && mark ? <i className="up-tabdot" aria-label="有新版本" /> : null}
-                      {t.key === QUOTA_TAB.key && qMark ? <i className="q-tabdot" aria-label="有账号待处理" /> : null}
-                    </NavLink>
-                  ))}
-                </nav>
-              </aside>
-              ) : null}
-              <div className="st-body">
-                {searching ? <SearchResults found={found} q={query} ops={ops} moreNote={moreNote} />
-                  : tab === WORKSPACE_TAB.key && !oldWorkspace ? (
-                    <>
-                      <h2 className="st-ph">{WORKSPACE_TAB.label}</h2>
-                      <WorkspacePane />
-                    </>
-                  ) : tab === MEMORY_TAB.key ? (
-                    <>
-                      <h2 className="st-ph">{MEMORY_TAB.label}</h2>
-                      {mem.mode === 'v37' ? <MainMemory /> : <MemoryPane sub={sub} />}
-                    </>
-                  ) : tab === USAGE_TAB.key ? (
-                    <>
-                      <h2 className="st-ph">{USAGE_TAB.label}</h2>
-                      <UsagePanel />
-                    </>
-                  ) : tab === ABOUT_TAB.key ? (
-                    <>
-                      <h2 className="st-ph">{ABOUT_TAB.label}</h2>
-                      <AboutTab about={about} />
-                    </>
-                  ) : tab === UPGRADE_TAB.key ? <UpgradePanel /> : tab === QUOTA_TAB.key ? <QuotaPanel /> : (
-                    <>
-                      <h2 className="st-ph">{tabs.find((t) => t.key === tab)?.label ?? ''}</h2>
-                      <Body data={snap.data} tab={tab ?? ''} ops={ops} />
-                    </>
-                  )}
-                {SessionsPanel && tab === 'config' && !searching ? <Suspense fallback={null}><SessionsPanel /></Suspense> : null}
-              </div>
-            </>
+            <div className="st-body">
+              {searching ? <SearchResults found={found} q={query} ops={ops} moreNote={moreNote} />
+                : tab === WORKSPACE_TAB.key && !oldWorkspace ? (
+                  <>
+                    <h2 className="st-ph">{WORKSPACE_TAB.label}</h2>
+                    <WorkspacePane />
+                  </>
+                ) : tab === MEMORY_TAB.key ? (
+                  <>
+                    <h2 className="st-ph">{MEMORY_TAB.label}</h2>
+                    {mem.mode === 'v37' ? <MainMemory /> : <MemoryPane sub={sub} />}
+                  </>
+                ) : tab === USAGE_TAB.key ? (
+                  <>
+                    <h2 className="st-ph">{USAGE_TAB.label}</h2>
+                    <UsagePanel />
+                  </>
+                ) : tab === ABOUT_TAB.key ? (
+                  <>
+                    <h2 className="st-ph">{ABOUT_TAB.label}</h2>
+                    <AboutTab about={about} />
+                  </>
+                ) : tab === UPGRADE_TAB.key ? (
+                  <>
+                    <h2 className="st-ph">{UPGRADE_TAB.label}</h2>
+                    <UpgradePanel />
+                  </>
+                ) : tab === QUOTA_TAB.key ? (
+                  <>
+                    <h2 className="st-ph">{QUOTA_TAB.label}</h2>
+                    <QuotaPanel />
+                  </>
+                ) : (
+                  <>
+                    <h2 className="st-ph">{tabs.find((t) => t.key === tab)?.label ?? ''}</h2>
+                    <Body data={snap.data} tab={tab ?? ''} ops={ops} />
+                  </>
+                )}
+              {tab === 'config' && !searching ? <ProjectViewPrefCard /> : null}
+              {SessionsPanel && tab === 'config' && !searching ? <Suspense fallback={null}><SessionsPanel /></Suspense> : null}
+            </div>
           ) : (
             <div className="st-empty">
               <p>尚未同步设置数据，请确认服务已升级并运行</p>

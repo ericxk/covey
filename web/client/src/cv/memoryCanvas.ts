@@ -236,8 +236,8 @@ export function buildCanvas(pool: Pool, order: string[] = [], updated: Record<st
     out.push({
       key: 'global', kind: 'global', name: '全局', title: '全局', open: true, shelf: g.filter(shelved),
       sections: [
-        sec('g:rule', 'global', 'rule', { scope: 'global' }, '', '全局 · 每一轮都带', '', g.filter((e) => live(e) && e.kind === 'rule'), pool),
-        sec('g:note', 'global', 'note', { scope: 'global' }, '', '全局 · 相关时才带', '管家按需带入', g.filter((e) => live(e) && e.kind === 'note'), pool),
+        sec('g:rule', 'global', 'rule', { scope: 'global' }, '', '全局 · 长期规矩', '', g.filter((e) => live(e) && e.kind === 'rule'), pool),
+        sec('g:note', 'global', 'note', { scope: 'global' }, '', '全局 · 工作资料', '管家按需带入', g.filter((e) => live(e) && e.kind === 'note'), pool),
       ],
     });
   }
@@ -588,7 +588,7 @@ export interface Dest {
 export const subWord = (scope: CanvasScope): string => (scope.startsWith('p:') ? '挪到别的专项…' : '挪进专项…');
 /** 挪走以后提示里写的去处 */
 export function awayWord(d: Pick<Dest, 'section' | 'label'>): string {
-  if (d.section.startsWith('g:')) return d.section === 'g:note' ? '全局 · 相关时才带' : '全局 · 每一轮都带';
+  if (d.section.startsWith('g:')) return d.section === 'g:note' ? '全局 · 工作资料' : '全局 · 长期规矩';
   return `专项「${d.label}」`;
 }
 /**
@@ -606,7 +606,7 @@ export function destinations(groups: Pick<CanvasGroup, 'key' | 'kind' | 'name' |
     const only: string = scope.startsWith('p:') ? scope : '';
     const out: Dest[] = only
       ? [{ section: `${only}:rule`, label: '你定的规矩' }, { section: `${only}:note`, label: '专项资料' }, { section: kind === 'note' ? 'g:note' : 'g:rule', label: '提到全局', away: true }]
-      : [{ section: 'g:rule', label: '全局 · 每一轮都带' }, { section: 'g:note', label: '全局 · 相关时才带' }];
+      : [{ section: 'g:rule', label: '全局 · 长期规矩' }, { section: 'g:note', label: '全局 · 工作资料' }];
     if (!only) out.push(...topicDests(pool));
     const seen = new Set<string>(only ? [only] : []);
     for (const s of scopes) {
@@ -616,7 +616,7 @@ export function destinations(groups: Pick<CanvasGroup, 'key' | 'kind' | 'name' |
     }
     return out;
   }
-  const out: Dest[] = [{ section: 'g:rule', label: '全局 · 每一轮都带' }, { section: 'g:note', label: '全局 · 相关时才带' }];
+  const out: Dest[] = [{ section: 'g:rule', label: '全局 · 长期规矩' }, { section: 'g:note', label: '全局 · 工作资料' }];
   const seen = new Set<string>();
   for (const g of groups) {
     if (g.kind !== 'project') continue;

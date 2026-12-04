@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { ChevronRight, Plus } from 'lucide-react';
+import { ChevronDown, ChevronRight, Plus } from 'lucide-react';
 import type { HomeFiles, SettingsDeviceRow, SettingsNodesPage, SettingsReposPage } from '@shared/api.interface';
 import { Confirm, Receipt, type Ops, type Phase } from './settingsOps';
 import { ago } from './topicText';
@@ -76,6 +76,7 @@ export const MachineCard: React.FC<{ m: W.Machine; c: MachineCtx }> = ({ m, c })
   const [adding, setAdding] = useState<boolean>(false);
   const [open, setOpen] = useState<boolean>(false);
   const [frozenOpen, setFrozenOpen] = useState<boolean>(false);
+  const [chartsOpen, setChartsOpen] = useState<boolean>(false);
   const [d, setD] = useState<DV.EditDraft>(r ? DV.editDraftOf(r) : { title: '', note: '', ssh: '' });
   const alias: string = r?.alias ?? m.alias;
   const cid = `device:check:${alias}`;
@@ -147,7 +148,31 @@ export const MachineCard: React.FC<{ m: W.Machine; c: MachineCtx }> = ({ m, c })
         <Receipt s={ops.st[`device:access:${alias}`]} />
       </div>
       {m.orphan ? null : charted && r ? (
-        <div className="ws-mon"><DeviceMonitor r={r} range={c.range} now={now} /></div>
+        <>
+          <div className="ws-metrics-row" data-testid="machine-metrics-row">
+            {DM.METRICS.map((mt) => {
+              const val: number | null = DM.valueOf(r.node?.now ?? null, mt.key);
+              const tight: boolean = r.node?.dot !== 'down' && DM.tight(mt.key, val);
+              return (
+                <span key={mt.key} className={`ws-metric-chip${tight ? ' tight' : ''}`}>
+                  <span>{mt.label}</span>
+                  <span>{DM.pctText(val)}</span>
+                </span>
+              );
+            })}
+            <button
+              type="button"
+              className="st-link ws-end"
+              aria-expanded={chartsOpen}
+              onClick={() => setChartsOpen((v: boolean) => !v)}
+              data-testid="machine-monitor-toggle"
+            >
+              {chartsOpen ? <ChevronDown aria-hidden="true" /> : <ChevronRight aria-hidden="true" />}
+              {chartsOpen ? '收起趋势图' : '展开趋势图'}
+            </button>
+          </div>
+          {chartsOpen ? <div className="ws-mon"><DeviceMonitor r={r} range={c.range} now={now} /></div> : null}
+        </>
       ) : (
         <div className="ws-nomon" data-testid="machine-no-monitor">
           <span>{W.NO_MONITOR}</span>

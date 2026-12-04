@@ -10,7 +10,9 @@ import { stableList } from '@client/src/lib/stable';
 import { hasOlder, withTurnsConfig } from '../data/feedPage';
 import { sendQuiet } from './sendOp';
 import { markSeenSent } from '@client/src/lib/conv-store';
-import { ageMs, fmtDur, loadErrorText, shortWhen } from './format';
+import { ageMs, dateDividerLabel, dayKey, fmtDur, loadErrorText, shortWhen } from './format';
+import { byMember, starterWords, topicAllows } from './groups';
+import { useTick } from './ui';
 import type { LaunchBox } from './launch';
 import { Composer, type ComposerHandle } from './Composer';
 import { ConfigBar } from './ConfigBar';
@@ -212,13 +214,13 @@ export const Conversation: React.FC<{
   // 能停的：在跑的一轮（大厅里管家在跑的也算，F-B2），和还在排队的（F-B7，T1253）；停止钮、锁和“正在停…”都是同一套
   const queuedNow: boolean = !!topic && toneOf(topic) === 'queued';
   const stoppable: boolean = running || queuedNow;
+  const now: number = useTick(60000);
   const { stop, stopping } = useConvStop({ topicKey, room, turns, running: stoppable, outbox, topic });
-  // 专项页里点开的成员话题也有配置栏（话题页由 TopicPage 给）：和话题页一样能换配置。
-  // v36：专项页里只看这位负责人的那部分也有负责人的配置栏（同飞书专项卡上的「换配置」）；忙不忙只看负责人自己（这一路里还有专项话题的轮次）
+  // 专项页里点开的成员话题也有配置栏（话题页由 TopicPage 给）：和话题页一样能换配置，并透传停止入口给运行中提示条
   const leadBusy: boolean = (!!topic && (isRunning(topic) || toneOf(topic) === 'queued'))
     || roomTurns.some((t: RoomTurn) => t.topic_key === topicKey && t.status === 'running');
   const ownConfig: React.ReactNode = mode === 'topic' && !butler && topic?.kind === 'topic'
-    ? <ConfigBar topic={topic} workspace={data?.topic.workspace ?? ''} busy={running || toneOf(topic) === 'queued'} />
+    ? <ConfigBar topic={topic} workspace={data?.topic.workspace ?? ''} busy={running || toneOf(topic) === 'queued'} onStop={stoppable ? stop : undefined} stopping={stopping} />
     : room?.lead && !butler && topic?.kind === 'lead'
       ? <ConfigBar topic={topic} workspace={tq.data?.topic.workspace ?? ''} busy={leadBusy} />
       : undefined;
@@ -332,26 +334,39 @@ export const Conversation: React.FC<{
               </button>
             </div>
           ) : null}
-          {(hold ? NO_GROUPS : shown).map((g: Group, si: number) => {
+          {(hold ? NO_GROUPS : shown).map((g: Group, si: number, list: Group[]) => {
             const gi: number = si + start;
             const rt = g.agent as RoomTurn | null;
+            const groupAt = (x: Group): number | null => x.owner[0]?.started_at ?? x.agent?.started_at ?? x.agent?.ended_at ?? null;
+            const ts: number | null = groupAt(g);
+            const curDay: string = ts ? dayKey(ts) : '';
+            const prevTs: number | null = si > 0 ? groupAt(list[si - 1]) : null;
+            const prevDay: string = prevTs ? dayKey(prevTs) : '';
+            const showDateSep: boolean = !!curDay && ((si > 0 && curDay !== prevDay) || (si === 0 && curDay !== dayKey(now)));
+            const daySep: React.ReactNode = showDateSep && ts ? (
+              <div className="daysep" role="separator" data-testid="conv-daysep">{dateDividerLabel(ts, now)}</div>
+            ) : null;
             // 大厅：第一条未读前的分界线
             const line: React.ReactNode = lineKey && g.agent?.key === lineKey ? <UnreadLine /> : null;
             if (rt?.synth === 'collab') {
-              return <CollabBlock key={rt.key} c={collabMap.get(rt.ref ?? '')} seq={rt.seq} snap={snap} butler={butlerKey} focus={focusCollab === rt.ref} onQuote={putQuote} />;
+              return <React.Fragment key={rt.key}>{daySep}<CollabBlock c={collabMap.get(rt.ref ?? '')} seq={rt.seq} snap={snap} butler={butlerKey} focus={focusCollab === rt.ref} onQuote={putQuote} /></React.Fragment>;
             }
             if (rt?.synth === 'receipt') {
               const c: CollabView | undefined = collabMap.get(rt.ref ?? '');
               return (
-                <CollabReceipt key={rt.key} r={receiptOf(rt, c, topicKey, snap, butlerKey)} rows={rt.rows ?? []} c={c} snap={snap} butler={butlerKey} onReply={() => replyCollab(rt, c)} />
+                <React.Fragment key={rt.key}>
+                  {daySep}
+                  <CollabReceipt r={receiptOf(rt, c, topicKey, snap, butlerKey)} rows={rt.rows ?? []} c={c} snap={snap} butler={butlerKey} onReply={() => replyCollab(rt, c)} />
+                </React.Fragment>
               );
             }
-            if (room && rt?.synth === 'project') return <ProjectEvent key={rt.key} t={rt} />;
+            if (room && rt?.synth === 'project') return <React.Fragment key={rt.key}>{daySep}<ProjectEvent t={rt} /></React.Fragment>;
             if (room && rt?.synth === 'question') {
               // 负责人自己的题就在这页底下（T952）：去答滚过去
               const here: boolean = !!asking && rt.topic_key === room.lead?.key;
               return (
                 <React.Fragment key={rt.key}>
+                  {daySep}
                   {line}
                   <QuestionRow t={rt} topic={topicMap.get(rt.topic_key)} butler={rt.topic_key === butlerKey} onAnswer={here ? toQuestion : undefined} />
                 </React.Fragment>
@@ -359,37 +374,43 @@ export const Conversation: React.FC<{
             }
             if (g.agent && g.agent.role === 'event') {
               return (
-                <div className="mem" key={g.agent.key} data-seq={g.agent.seq} style={{ justifyContent: 'center', margin: '8px 0' }}>
-                  <span>{g.agent.body}</span>
-                  <span className="t3">{shortWhen(g.agent.started_at ?? g.agent.ended_at)}</span>
-                </div>
+                <React.Fragment key={g.agent.key}>
+                  {daySep}
+                  <div className="mem" data-seq={g.agent.seq} style={{ justifyContent: 'center', margin: '8px 0' }}>
+                    <span>{g.agent.body}</span>
+                    <span className="t3">{shortWhen(g.agent.started_at ?? g.agent.ended_at, now)}</span>
+                  </div>
+                </React.Fragment>
               );
             }
             const folded: boolean = !!g.agent && g.n <= foldBelow && !expanded.has(g.n) && hl !== g.agent.seq;
             if (folded && g.agent) {
               const first: string = g.agent.body.replace(/[#>*`|_-]+/gu, ' ').replace(/\s+/gu, ' ').trim().slice(0, 60);
               return (
-                <button
-                  type="button"
-                  key={g.agent.key}
-                  className="old"
-                  data-seq={g.agent.seq}
-                  style={{ display: 'block', width: '100%', textAlign: 'left', cursor: 'pointer' }}
-                  aria-expanded="false"
-                  onClick={() => setExpanded((cur: Set<number>) => new Set([...cur, g.n]))}
-                >
-                  <span className="tl1">
-                    <ChevronRight style={{ width: 14 }} />
-                    <b style={{ color: 'var(--t1)' }}>第 {g.n} 轮</b>
-                    <span style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: 'var(--t2)' }}>{first}</span>
-                    <span>{g.agent.seconds ? fmtDur(g.agent.seconds, false) : ''}</span>
-                    <span>{shortWhen(g.agent.started_at)}</span>
-                  </span>
-                </button>
+                <React.Fragment key={g.agent.key}>
+                  {daySep}
+                  <button
+                    type="button"
+                    className="old"
+                    data-seq={g.agent.seq}
+                    style={{ display: 'block', width: '100%', textAlign: 'left', cursor: 'pointer' }}
+                    aria-expanded="false"
+                    onClick={() => setExpanded((cur: Set<number>) => new Set([...cur, g.n]))}
+                  >
+                    <span className="tl1">
+                      <ChevronRight style={{ width: 14 }} />
+                      <b style={{ color: 'var(--t1)' }}>第 {g.n} 轮</b>
+                      <span style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: 'var(--t2)' }}>{first}</span>
+                      <span>{g.agent.seconds ? fmtDur(g.agent.seconds, false) : ''}</span>
+                      <span>{shortWhen(g.agent.started_at, now)}</span>
+                    </span>
+                  </button>
+                </React.Fragment>
               );
             }
             return (
               <React.Fragment key={g.agent?.key ?? `o${gi}`}>
+                {daySep}
                 {mode === 'topic' ? (
                   <ChatRound
                     owner={g.owner}
@@ -399,9 +420,9 @@ export const Conversation: React.FC<{
                     avatar={faceEl(topicFace)}
                     fail={g.agent && g.agent.status === 'failed' ? (() => {
                       const ag: TurnView = g.agent;
-                      const actionable: boolean = ag.seq === lastAgentSeq && !running && !asking;
+                      const actionable: boolean = ag.seq === lastAgentSeq && !running && !asking && topicAllows(topic, 'recover');
                       const pressing: boolean = !topic || stopPressing(topic);
-                      const canSwitch: boolean = topic?.kind === 'topic';
+                      const canSwitch: boolean = topic?.kind === 'topic' && topicAllows(topic, 'switch');
                       return keep(`tf|${oid(ag)}|${topicKey}|${actionable ? 1 : 0}|${pressing ? 1 : 0}|${canSwitch ? 1 : 0}`, () => (
                         <FailBox failure={ag.failure} turn={ag} topicKey={topicKey} actionable={actionable} pressing={pressing} canSwitch={canSwitch} />
                       ));
@@ -472,7 +493,7 @@ export const Conversation: React.FC<{
               以前第 0 帧它画在顶上，下一帧对话补进来就被推下去一大截（话题页首屏位移电脑 0.19、手机 0.37） */}
           {question && (hold || (!!data && !isPlaceholderData)) ? (
             <div id="a-question" className={readonly ? 'q-ro' : undefined} aria-disabled={readonly ? true : undefined} style={hold ? { visibility: 'hidden' } : undefined}>
-              <QuestionSlot topicKey={topicKey} form={form} onWrite={focusComposer} />
+              <QuestionSlot topicKey={topicKey} form={form} onWrite={focusComposer} readonly={!!readonly} />
             </div>
           ) : null}
         </div>
@@ -492,6 +513,11 @@ export const Conversation: React.FC<{
       ) : null}
       </div>
       {running && topic && !butler ? <LivePill topic={topic} /> : null}
+      {topic && byMember(topic) && !readonly ? (
+        <div className="g-member-note" role="note" data-testid="group-member-note">
+          <span>该群话题由 {starterWords(topic).replace(/发起$/u, '')} 发起，网页发出的回复与操作会同步到群聊</span>
+        </div>
+      ) : null}
       {/* 话题在等你、题还没画出来时，话题里的一句话就是那道题的回答；负责人不是（和飞书一样，不引用问题卡的话是它新的一轮，题照旧等着；T952） */}
       {readonly ?? <Composer
         key={topicKey}
@@ -506,7 +532,7 @@ export const Conversation: React.FC<{
         canSubmitFor={answering ? (t: string) => form.complete(t) : undefined}
         launch={launch}
         route={route}
-        config={config ?? ownConfig}
+        config={hold ? null : (config ?? ownConfig)}
         sendLabel={answering ? '提交回答' : '发送'}
         onStop={stoppable ? stop : undefined}
         stopping={stopping}

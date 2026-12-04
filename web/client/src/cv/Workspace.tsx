@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
-import { Copy, Folder, History, Plus } from 'lucide-react';
+import { ChevronDown, ChevronRight, Copy, Folder, History, Plus } from 'lucide-react';
 import { useQueryClient } from '@tanstack/react-query';
 import type {
   HomeFiles,
@@ -328,6 +328,12 @@ export const WorkspacePane: React.FC = () => {
   const roles = files.data?.data?.roles ?? null;
   const running: number = useMemo(() => (snap.data?.topics ?? []).filter((t: SnapshotTopic) => t.kind === 'topic' && isRunning(t)).length, [snap.data]);
   const [drawer, setDrawer] = useState<string | null>(null);
+  // 高级调试与角色规则（Prompt 字数、角色规则、技能与 .ignore）默认折叠，不占首屏；深链跳到 turns/rules/skills 时自动展开
+  const wantsAdvanced: boolean = link.at === 'turns' || link.at === 'rules' || link.at === 'skills';
+  const [advOpen, setAdvOpen] = useState<boolean>(wantsAdvanced);
+  useEffect(() => {
+    if (wantsAdvanced) setAdvOpen(true);
+  }, [wantsAdvanced]);
   // ?change=home：打开抽屉一次，地址上去掉它（关了不再弹）
   useEffect(() => {
     if (!home || !W.wantsDrawer(sp)) return;
@@ -366,19 +372,38 @@ export const WorkspacePane: React.FC = () => {
   return (
     <div className="mc mc-embed ws" data-testid="workspace">
       <p className="mc-intro" data-testid="workspace-intro">
-        设置 Covey 从哪个目录启动话题、能用哪些机器和路径。你的偏好和授权在<Link to={PD.MEMORY_TO}>「记忆」</Link>里。
+        管理主目录、可用设备与环境约定。个人偏好与授权在<Link to={PD.MEMORY_TO}>「记忆」</Link>里。
       </p>
       {review.notice}
       {home ? <SwitchBanner home={home} ops={ops} onRetry={(to: string) => setDrawer(to)} /> : null}
-      {home && roles ? <TurnSummary rules={roles} /> : null}
       {home ? <HomeBlock home={home} ops={ops} running={running} onChange={() => setDrawer('')} /> : oldHome ? (
         <div className="pd-home" id="ws-home" data-testid="paths-home"><span className="pd-k">主目录</span><b className="pd-hv">{oldHome}</b></div>
       ) : null}
-      {home ? <HomeDocBlock home={home} envRows={review.env} ctx={review.ctx} /> : null}
-      {home ? <RoleRulesBlock rules={roles} loading={files.isLoading} /> : null}
-      {home ? <SkillsIgnore home={home} ops={ops} files={files.data?.data ?? null} /> : null}
       <MachinesBlock nodes={nodes} nodesErr={PD.errorOf(data.nodes)} repos={repos} reposErr={PD.errorOf(data.repos)} ops={ops} link={link}
         review={review} peeks={files.data?.data.peek ?? {}} />
+      {home ? <HomeDocBlock home={home} envRows={review.env} ctx={review.ctx} /> : null}
+      {home ? (
+        <section className="ws-adv" data-testid="workspace-advanced">
+          <button
+            type="button"
+            className="ws-adv-toggle"
+            aria-expanded={advOpen}
+            onClick={() => setAdvOpen((v: boolean) => !v)}
+            data-testid="workspace-advanced-toggle"
+          >
+            {advOpen ? <ChevronDown aria-hidden="true" /> : <ChevronRight aria-hidden="true" />}
+            <span>高级配置与调试</span>
+            <span className="ws-adv-sub">角色规则 · 提示词字数 · 技能与搜索排除</span>
+          </button>
+          {advOpen ? (
+            <div className="ws-adv-body">
+              {roles ? <TurnSummary rules={roles} /> : null}
+              <RoleRulesBlock rules={roles} loading={files.isLoading} />
+              <SkillsIgnore home={home} ops={ops} files={files.data?.data ?? null} />
+            </div>
+          ) : null}
+        </section>
+      ) : null}
       {drawer !== null && home ? <HomeDrawer home={home} running={running} start={drawer} onClose={() => setDrawer(null)} /> : null}
     </div>
   );

@@ -54,7 +54,6 @@ const Decisions: React.FC<{ rows: MemoryEntry[]; focus: string }> = ({ rows, foc
                   <p className="pm-dsub">
                     {e.why ? <>为什么：{e.why} · </> : null}
                     出处：{e.origin?.topic_key ? <Link to={`/topics/${encodeURIComponent(e.origin.topic_key)}`}>{from || '话题'}</Link> : from || '问题卡'}
-                    <span className="mono"> · {e.code}</span>
                   </p>
                 ) : null}
               </li>

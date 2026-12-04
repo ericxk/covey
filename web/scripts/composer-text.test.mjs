@@ -107,6 +107,7 @@ test('设置和侧栏里文字输入框的回车先判中文输入法组字（T1
   }
   assert.match(src('PathRows.tsx'), /const onKey = \(e: React\.KeyboardEvent\): void => \{ if \(e\.nativeEvent\.isComposing\) return;/u);
   const side = src('Sidebar.tsx');
-  assert.match(side, /if \(composing\.current\) return undefined;/u, '侧栏搜索组字时不按拼音跳搜索页');
-  assert.match(side, /onCompositionEnd=\{\(\) => \{ composing\.current = false; setSettled/u, '组字结束再跳');
+  assert.match(side, /if \(!composing\.current\) onChange\(v\);/u, '侧栏实时筛树组字时不按拼音抖动');
+  assert.match(side, /onCompositionEnd=\{\(e: React\.CompositionEvent<HTMLInputElement>\) => \{\s*composing\.current = false;/u, '组字结束再提交筛选');
+  assert.match(side, /if \(e\.key !== 'Enter' \|\| e\.nativeEvent\.isComposing \|\| composing\.current\) return;/u, '侧栏搜索组字时回车不跳转');
 });

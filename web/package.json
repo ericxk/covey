@@ -104,7 +104,8 @@
     "test:selfhost-api": "npm run build:selfhost:server && node --test scripts/selfhost-api.test.mjs",
     "test:groups": "node --import ./scripts/alias.mjs --test scripts/groups.test.mjs",
     "test:harness": "node --import ./scripts/alias.mjs --test scripts/harness-actions.test.mjs",
-    "test:about": "node --import ./scripts/alias.mjs --test scripts/about.test.mjs"
+    "test:about": "node --import ./scripts/alias.mjs --test scripts/about.test.mjs",
+    "test:scheme1": "node --import ./scripts/alias.mjs --test scripts/scheme1.test.mjs"
   },
   "dependencies": {
     "@electric-sql/pglite": "^0.5.17",

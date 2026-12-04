@@ -61,6 +61,16 @@ export function shortWhen(sec: number | null | undefined, now: number = nowSec()
   return dayKey(sec) === dayKey(now) ? hhmm(sec) : `${mmdd(sec)} ${hhmm(sec)}`;
 }
 
+/** 对话流里的跨天日期分隔线（按上海自然日）：今天 12-04 / 昨天 12-03 / 11-28 / 2025-12-31 */
+export function dateDividerLabel(sec: number | null | undefined, now: number = nowSec()): string {
+  if (!sec) return '';
+  const d: string = dayKey(sec);
+  const today: string = dayKey(now);
+  if (d === today) return `今天 ${mmdd(sec)}`;
+  if (d === dayKey(now - 86400)) return `昨天 ${mmdd(sec)}`;
+  return d.slice(0, 4) === today.slice(0, 4) ? mmdd(sec) : d;
+}
+
 /** 网页超过这么久没收到 Covey 的同步，就说“N 分钟没同步”（docs/ui.md 第 7 节：3 分钟，灰字，不用橙色） */
 const STALE_MS = 3 * 60 * 1000;
 

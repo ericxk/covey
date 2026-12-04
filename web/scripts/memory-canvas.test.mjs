@@ -42,7 +42,7 @@ test('分节：全局两节，专项按最近活跃排、前两个展开，你�
   const gs = V.buildCanvas({ ...p, entries: [...p.entries, lead] }, ['demo01'], {});
   assert.deepEqual(gs.map((g) => g.key), ['global', 'p:demo01', 'topics']);
   const [g, pj, t] = gs;
-  assert.deepEqual(g.sections.map((s) => s.title), ['全局 · 每一轮都带', '全局 · 相关时才带']);
+  assert.deepEqual(g.sections.map((s) => s.title), ['全局 · 长期规矩', '全局 · 工作资料']);
   assert.equal(g.sections[0].items.length, 1);
   assert.equal(g.sections[1].items.length, 1);
   assert.deepEqual(pj.sections.map((s) => s.id), ['p:demo01:rule', 'p:demo01:lead', 'p:demo01:note']);
@@ -349,7 +349,7 @@ test('范围：「挪到…」的去处跟着页面走——专项页是本专�
   assert.ok(gd.filter((d) => d.sub).every((d) => d.away));
   assert.equal(V.subWord('p:demo01'), '挪到别的专项…');
   assert.equal(V.subWord('global'), '挪进专项…');
-  assert.equal(V.awayWord({ section: 'g:note', label: '提到全局' }), '全局 · 相关时才带');
+  assert.equal(V.awayWord({ section: 'g:note', label: '提到全局' }), '全局 · 工作资料');
   assert.equal(V.awayWord({ section: 'p:zz9zz9:rule', label: '别的专项' }), '专项「别的专项」');
   assert.deepEqual(V.sectionPlace('p:zz9zz9:note'), { kind: 'note', place: { scope: 'project', project_key: 'zz9zz9' } });
   assert.deepEqual(V.sectionPlace('t:rule'), { kind: 'rule', place: null });

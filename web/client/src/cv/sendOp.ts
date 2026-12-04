@@ -148,7 +148,12 @@ export async function trackOp(qc: QueryClient, body: OutboxRequest, o: { gone?: 
   const r = await trackReceipt(deps, body.op_id, o.quiet
     ? { ms: o.ms ?? QUIET_MS, gone: o.gone, waitSec: QUIET_WAIT_S, gap: quietGap }
     : { ms: o.ms, gone: o.gone });
-  if (mark && shouldUndo(r.phase, !!o.gone?.())) dropOptimistic(qc, mark);
+  if (mark && shouldUndo(r.phase, !!o.gone?.())) {
+    dropOptimistic(qc, mark);
+    if (!o.quiet && r.phase === 'failed' && (body.kind === 'stop' || body.kind === 'answer')) {
+      toast.error(opWords('failed', r.message));
+    }
+  }
   if (r.phase === 'timeout') {
     patchTracked(body.op_id, { phase: 'timeout', settled: true });
     return { phase: 'timeout', message: '' };

@@ -39,8 +39,11 @@ import './mobile.css';
 import './snappy.css';
 import './a11y.css';
 import './plain.css';
+import './scheme1.css';
 import { SideArea } from './Sidebar';
 import { usePlatformBadge, TabBar } from './TabBar';
+import { WorkTabBar } from './WorkTabBar';
+import { isSettingsPath } from './workTabs';
 
 // 两侧栏拖过的宽度（T741）：模块载入时就放上，首屏按记下的宽度画
 try {
@@ -231,11 +234,14 @@ const Shell: React.FC = () => {
       </div>
     );
   }
+  const inSettings: boolean = isSettingsPath(loc.pathname);
+  const showSide: boolean = desktop && !inSettings;
   return (
     <div className={cls} style={lift}>
       <div className="app">
-        {desktop ? <SideArea /> : null}
+        {showSide ? <SideArea /> : null}
         <main className="main" ref={pageRef}>
+          {showSide ? <WorkTabBar /> : null}
           <NavProgress />
           <OfflineBar />
           <KeepAlivePool specs={desktop ? KEEP_DESKTOP : KEEP_PHONE} location={loc} how={how} fallback={<Outlet />} />

@@ -40,6 +40,11 @@ export function closeMenu(): void {
   menu = null;
   emit();
 }
+export function startRename(rid: string): void {
+  menu = null;
+  renaming = rid;
+  emit();
+}
 export function stopRename(): void {
   renaming = '';
   emit();

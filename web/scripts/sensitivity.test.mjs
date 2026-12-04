@@ -384,7 +384,7 @@ test('对话首屏 8 组（T1081 三期）；“去回答”第 0 帧先画问�
   assert.match(page, /const key: string = topicKeyOf\(loc\.pathname\);/u);
   assert.match(page, /window\.requestAnimationFrame\(\(\) => startTransition\(\(\) => setHoldKey\(''\)\)\)/u, '下一帧低优先级补齐');
   assert.match(page, /hold=\{hold\}/u);
-  assert.match(page, /\{desktop && wide \? \(hold \? <aside className="a-rail" aria-hidden="true" \/> : <ProgressRail topicKey=\{key\} \/>\) : null\}/u, '第 0 帧右栏先占位（T1253：晚一帧出来会把主栏挤窄）');
+  assert.match(page, /data-testid="topic-drawer"[\s\S]*?<ProgressRail topicKey=\{key\} \/>/u, '话题页右栏改为按需抽屉，首屏不挤占正文宽度');
   // 纯函数
   assert.equal(topicKeyOf('/topics/t%E4%B8%AD1'), 't中1');
   assert.equal(topicKeyOf('/topics/abc'), 'abc');

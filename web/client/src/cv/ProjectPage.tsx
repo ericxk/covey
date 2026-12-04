@@ -1,6 +1,7 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { Link, Navigate, useLocation, useParams } from 'react-router-dom';
-import { Play } from 'lucide-react';
+import { FolderOpen, Play, X } from 'lucide-react';
+import { toast } from 'sonner';
 import type { SnapshotProject, SnapshotTopic } from '@shared/api.interface';
 import { useIsDesktop, useIsWide } from '@client/src/hooks/use-breakpoint';
 import { newOpId, useReport, useSnapshot } from '@client/src/hooks/use-workbench';
@@ -10,8 +11,6 @@ import { SessionChip } from './SessionChip';
 import ProjectBriefOne from './ProjectBriefOne';
 import ProjectRail from './ProjectRail';
 import ProjectMemory from './ProjectMemory';
-import { PaneHandle } from './PaneHandle';
-import { PROJECT_RAIL } from './panes';
 import { TIMELINE_ID } from './ProjectReport';
 import { Head } from './Shell';
 import { Pill } from './ui';
@@ -19,6 +18,7 @@ import { haltWords, isHalted, leadOf, metrics, ownTopics, projectNote, projectPi
 import { TopicBadge } from './RoleAvatar';
 import { ProjectMenu, ProjectOps } from './ProjectOps';
 import { useOutboxOp } from './sendOp';
+import { setProjectDefaultView, useProjectDefaultView, type ProjectDefaultView } from './sidePrefs';
 import './recover.css';
 import './mproj.css';
 import { byUpdated, isRunning, isWaiting, toneOf } from './lib';
@@ -27,18 +27,23 @@ import './projects.css';
 import './projectmenu.css';
 
 
-/** 专项页（T971 第二期）：「简报」（默认，/projects/<key>）、「对话」（/chat）和「记忆」（/memory，B3：这个专项的规矩、资料和决定，
- * 就地改；?code= 滚到那一条并高亮，ProjectMemory.tsx）三个页签。全图下线、并进简报；复盘 · 时间轴和明细也直接
- * 在简报里（进展下面，ProjectReport.tsx ProjectTimeline）；rail：手机上负责人对话的右栏（此刻、规矩、文件），从简报页尾进。
- * 旧地址：/graph、/brief、/progress 跳到简报，/report 跳到简报的时间轴那块；不带子路径却带 turn= 或 switch= 的（以前指对话）跳到 /chat */
+/** 专项页（对话优先 + 可选简报偏好）：打开 /projects/<key> 默认直接进入负责人「对话」（用户也可一键设为默认进「简报」），
+ * 顶栏可随时在「对话」「简报」「记忆」间切换；子话题清单、规矩与文件收进按需右滑抽屉（手机走 /rail）。
+ * 旧地址 /progress、/graph 跳去 /brief，/report 跳去 /brief#bo-timeline，/chat 始终进入负责人对话。 */
 type View = 'chat' | 'brief' | 'rail' | 'memory';
 
-const ProjectTabs: React.FC<{ base: string; view: View; mobile?: boolean }> = ({ base, view, mobile }) => {
-  const items: [View, string, string][] = [['brief', '', '简报'], ['chat', '/chat', '对话'], ['memory', '/memory', '记忆']];
+const ProjectTabs: React.FC<{ base: string; view: View; defaultView: ProjectDefaultView; mobile?: boolean }> = ({ base, view, defaultView, mobile }) => {
+  const items: [View, string, string][] = [
+    ['chat', defaultView === 'chat' ? '' : '/chat', '对话'],
+    ['brief', defaultView === 'brief' ? '' : '/brief', '简报'],
+    ['memory', '/memory', '记忆'],
+  ];
   const on = (v: View): string => (view === v ? 'on' : '');
   return (
     <div className={mobile ? 'mseg' : 'tabs'}>
-      {items.map(([v, path, label]) => <Link key={v} to={`${base}${path}`} className={on(v)}>{label}</Link>)}
+      {items.map(([v, path, label]) => (
+        <Link key={v} to={`${base}${path}`} className={on(v)} data-testid={`project-tab-${v}`}>{label}</Link>
+      ))}
     </div>
   );
 };
@@ -91,38 +96,58 @@ const ProjectPage: React.FC = () => {
   const { key = '' } = useParams();
   const loc = useLocation();
   const desktop: boolean = useIsDesktop();
-  // 768–1023 没有右栏：规矩、资料和文件照手机从简报页尾进（T1253）
   const wide: boolean = useIsWide();
+  const defaultView: ProjectDefaultView = useProjectDefaultView();
+  const [drawerOpen, setDrawerOpen] = useState<boolean>(false);
   const { data: snap } = useSnapshot();
   const { data: rep } = useReport(key);
+
+  useEffect(() => {
+    setDrawerOpen(false);
+  }, [key]);
+
+  useEffect(() => {
+    if (!drawerOpen) return undefined;
+    const onKey = (e: KeyboardEvent): void => {
+      if (e.key === 'Escape') setDrawerOpen(false);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [drawerOpen]);
+
   const p: SnapshotProject | undefined = snap?.projects.find((x: SnapshotProject) => x.key === key);
   if (!snap) return null;
   if (!p) return <Navigate to="/" replace />;
   const rest: string = loc.pathname.slice(`/projects/${encodeURIComponent(key)}`.length);
   const base: string = `/projects/${encodeURIComponent(key)}`;
-  // compat(旧地址跳转，L8)：旧书签和已发出的飞书卡片、文档里的旧链接跳到新地址；retire when 不再有旧链接在流通（不看 Covey 版本：现版 Covey 生成的都是新地址），目前保留
-  if (rest.startsWith('/progress') || rest.startsWith('/brief') || rest.startsWith('/graph')) return <Navigate to={base} replace />;
-  // 时间轴和明细直接在简报里了（用户 11-29：不要再点一下才出来）：旧的 /report 链接跳回简报、滚到复盘 · 时间轴那块
-  if (rest.startsWith('/report')) return <Navigate to={{ pathname: base, hash: `#${TIMELINE_ID}` }} replace />;
+  // compat(旧地址跳转，L8)：旧书签和已发出的飞书卡片、文档里的旧链接跳到简报或对话；/chat 始终进对话，/brief 始终进简报
+  if (rest.startsWith('/progress') || rest.startsWith('/graph')) return <Navigate to={`${base}/brief`} replace />;
+  if (rest.startsWith('/report')) return <Navigate to={{ pathname: `${base}/brief`, hash: `#${TIMELINE_ID}` }} replace />;
   const q = new URLSearchParams(loc.search);
-  if (rest === '' && (q.has('turn') || q.has('switch'))) return <Navigate to={`${base}/chat${loc.search}`} replace />;
-  const asked: View = rest.startsWith('/chat') || rest.startsWith('/t/')
+  const forceChat: boolean = rest === '' && (q.has('turn') || q.has('switch'));
+  const asked: View = forceChat || rest.startsWith('/chat') || rest.startsWith('/t/')
     ? 'chat'
-    : rest.startsWith('/rail')
+    : rest.startsWith('/brief')
+      ? 'brief'
+      : rest.startsWith('/rail')
         ? 'rail'
         : rest.startsWith('/memory')
-            ? 'memory'
-            : 'brief';
+          ? 'memory'
+          : defaultView;
   const topics: SnapshotTopic[] = ownTopics(snap, p);
   const lead: SnapshotTopic | undefined = leadOf(snap, p);
-  // 电脑上右栏常驻，“记忆与文件”只是对话；没有负责人那一路时也没有右栏
   const view: View = asked === 'rail' && ((desktop && wide) || !lead) ? 'chat' : asked;
   const halted: boolean = isHalted(p);
   const m: ProjectMetrics = metrics(rep, p, topics);
-  // 专项的胶囊：话题里最急的那件（话题按列表的颜色读，和专项一览、侧栏一致）；都不急时是专项自己的状态，灰色
   const { tone: pillTone, text: pillText } = projectPill(p, topics.map(listTone), lead);
   const started: string = m.startedAt ? `${dayKey(m.startedAt) === dayKey(Date.now() / 1000) ? '今天 ' : ''}${shortWhen(m.startedAt)} 起` : '';
   const selTopic: string | undefined = rest.startsWith('/t/') ? decodeURIComponent(rest.slice(3)) : undefined;
+  const toggleDefaultView = (): void => {
+    const next: ProjectDefaultView = defaultView === 'chat' ? 'brief' : 'chat';
+    setProjectDefaultView(next);
+    toast.success(next === 'chat' ? '已设为进专项默认打开「负责人对话」' : '已设为进专项默认打开「简报」');
+  };
+  const briefTo: string = defaultView === 'brief' ? base : `${base}/brief`;
   return (
     <>
       <Head
@@ -137,8 +162,30 @@ const ProjectPage: React.FC = () => {
             <>
               {p.counts.running ? <span className="t2 short" style={{ fontSize: 12 }}>{p.counts.running} 在做</span> : null}
               {started ? <span className="tag t">{started}</span> : null}
-              <span style={{ width: 12 }} />
-              <ProjectTabs base={base} view={view} />
+              <span style={{ width: 8 }} />
+              <ProjectTabs base={base} view={view} defaultView={defaultView} />
+              <button
+                type="button"
+                className="btn sm pj-def-btn"
+                onClick={toggleDefaultView}
+                title={`进专项默认打开：${defaultView === 'chat' ? '对话优先' : '简报优先'}，点一下切换`}
+                data-testid="project-default-view-toggle"
+              >
+                默认：{defaultView === 'chat' ? '对话' : '简报'}
+              </button>
+              {view === 'chat' && lead ? (
+                <button
+                  type="button"
+                  className="btn sm tdr-btn"
+                  onClick={() => setDrawerOpen(true)}
+                  title="查看本专项的子话题、规矩与文件"
+                  data-testid="project-drawer-open"
+                >
+                  <FolderOpen aria-hidden="true" />
+                  <span>话题与文件</span>
+                  {topics.length ? <span className="tdr-n">{topics.length}</span> : null}
+                </button>
+              ) : null}
               {halted ? null : <ProjectMenu key={p.key} p={p} />}
             </>
           ) : halted ? undefined : (
@@ -146,22 +193,18 @@ const ProjectPage: React.FC = () => {
           )
         }
       />
-      {/* 收尾、停止收进标题栏的 ⋯（用户 11-29 定），不再单独占一整行；护栏停住的专项照旧是这条停住条（继续、收尾） */}
+      {/* 收尾、停止收进标题栏的 ⋯，不再单独占一整行；护栏停住的专项照旧是这条停住条（继续、收尾） */}
       {halted ? <HaltBar key={p.key} p={p} /> : null}
-      {desktop ? null : <ProjectTabs base={base} view={view} mobile />}
-      {/* 头部那排磁贴（话题数、开张至今、token……）去掉了（T971）：要紧的在简报的各块里，用时和 token 在报告页 */}
+      {desktop ? null : <ProjectTabs base={base} view={view} defaultView={defaultView} mobile />}
       <div style={{ display: 'flex', flex: 1, minHeight: 0, marginTop: view === 'brief' ? 8 : 0 }}>
         {view === 'brief' ? (
-          // 按专项重建（T971）：在地址栏或链接里换专项时，不沿用上一个专项的滚动位置和展开的块
           <ProjectBriefOne key={p.key} p={p} snap={snap} lead={lead} base={base} rep={rep} topics={topics} />
         ) : view === 'rail' ? (
           <ProjectRail p={p} topics={topics} mobile />
         ) : view === 'memory' ? (
-          // 换专项时整个重建：不沿用上一个专项的画布、搜索和滚动位置
           <ProjectMemory key={p.key} p={p} />
         ) : lead ? (
           <>
-            {/* 手机上输入框旁还有加号、停止和发送，长占位折成两行把输入框撑高：只留前半句 */}
             <Conversation
               key={lead.key}
               topicKey={lead.key}
@@ -170,14 +213,28 @@ const ProjectPage: React.FC = () => {
               room={{ lead: { key: lead.key, project: p.key } }}
               head={
                 <div className="rm-lead-head">
-                  <Link className="t3 rm-lead-note" to="/butler">前往大厅 ›</Link>
+                  <span className="rm-lead-links">
+                    <Link className="t3 rm-lead-note" to={briefTo}>查看简报 ›</Link>
+                    <Link className="t3 rm-lead-note" to="/butler">前往大厅 ›</Link>
+                  </span>
                   <SessionChip topic={lead} />
                 </div>
               }
               placeholder="对负责人说…"
             />
-            {desktop && wide ? <PaneHandle spec={PROJECT_RAIL} /> : null}
-            {desktop && wide ? <ProjectRail p={p} topics={topics} /> : null}
+            {desktop && drawerOpen ? (
+              <div className="tdr-mask" role="presentation" onClick={(e: React.MouseEvent) => { if (e.target === e.currentTarget) setDrawerOpen(false); }}>
+                <div className="tdr-drawer" role="dialog" aria-label="话题与文件" data-testid="project-drawer">
+                  <div className="tdr-head">
+                    <b>话题与文件</b>
+                    <button type="button" className="tdr-close" aria-label="关闭抽屉" onClick={() => setDrawerOpen(false)}>
+                      <X aria-hidden="true" />
+                    </button>
+                  </div>
+                  <ProjectRail p={p} topics={topics} />
+                </div>
+              </div>
+            ) : null}
           </>
         ) : (
           <Fallback topics={topics} sel={selTopic} desktop={desktop} />

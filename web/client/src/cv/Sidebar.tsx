@@ -1,13 +1,13 @@
 /** 电脑的侧栏（从 Shell.tsx 搬出来，T1171）：新话题、大厅、看板、周期任务、设置几个入口，专项分组和话题行、搜索、同步点，以及收起的窄条。 */
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { createContext, useContext, useEffect, useMemo, useState } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
-import { CalendarClock, ChevronRight, Gauge, LayoutDashboard, PanelLeft, Plus, Search, Settings } from 'lucide-react';
+import { CalendarClock, ChevronRight, Gauge, LayoutDashboard, PanelLeft, Pencil, Plus, Search, Settings, X } from 'lucide-react';
 import type { SnapshotProject, SnapshotResponse, SnapshotTopic } from '@shared/api.interface';
 import { hoverPrefetch, hoverProject, useSettings, useSnapshot, useTidy, useQuota, useSchedules } from '@client/src/hooks/use-workbench';
 import { intentProps, useNavOn } from '@client/src/lib/navIntent';
 import { useSyncedAt } from '@client/src/lib/syncMeta';
-import { ageMs } from './format';
+import { ageMs, shortWhen } from './format';
 import { byNumberDesc, byRecent, isRunning, isWaiting, pref, setPref, steadyAt, toneOf, toneWord, topicNumberOf, type ToneKey } from './lib';
 import { Avatar, Dot, useTick } from './ui';
 import { RoleAvatar, TopicBadge } from './RoleAvatar';
@@ -17,7 +17,6 @@ import { listTone } from './topicText';
 import brandMark from './brand/covey.svg';
 import { askCounts, asks, askSum, haltWords, isHalted, stoppedSet, type Asks } from './projectData';
 import { PaneHandle } from './PaneHandle';
-import { StatusGroups } from './StatusGroups';
 import { TidyButton } from './Tidy';
 import { useHeld } from './sideHold';
 import { useFlip } from './flip';
@@ -25,15 +24,61 @@ import { SIDE_PANE } from './panes';
 import { capsuleOf } from './quota';
 import { schedulesOn } from './schedules';
 import { canDo } from './webOps';
-import { PinButton, useCanPin, usePinIntents } from './PinBits';
-import { SideMenu, onRowMenu, stopRename, useRenaming, useSideMenuOn } from './SideMenu';
-import { RenameInput, useRenameIntents } from './TitleEdit';
+import { PinButton, useCanPin, usePinIntents, usePinTopic } from './PinBits';
+import { SideMenu, onRowMenu, startRename, stopRename, useRenaming, useSideMenuOn } from './SideMenu';
+import { RenameInput, useCanRename, useRenameIntents } from './TitleEdit';
+import {
+  applySavedOrder,
+  reorderKeys,
+  savePinOrder,
+  saveProjectOrder,
+  saveTopicOrder,
+  useSideOrder,
+  type DropEdge,
+  type SideDragItem,
+} from './sidePrefs';
 import { withRenameIntents, type RenameIntent } from '@client/src/data/topicRename';
 import { isPinned, pinnedTopics, pinsShown, withPinIntents, type PinIntent } from '@client/src/data/topicPins';
 import { settingsTo } from './pathsDevices';
 import { HallIcon, useHere, usePending, pendingWords, useUpgradeMark, onBoard, onHall } from './shellNav';
 import { byMember, groupCount, groupTo, sideGroups, starterWords, type SideGroup } from './groups';
 import { useIsWide } from '@client/src/hooks/use-breakpoint';
+
+type SideFilter = 'all' | 'waiting' | 'stopped' | 'result' | 'running';
+
+type TopicZoneInfo = {
+  zone: 'pinned' | 'project' | 'loose';
+  projectKey?: string;
+  keys: readonly string[];
+  draggable: boolean;
+};
+
+type SideDropTarget = {
+  kind: 'project' | 'topic' | 'pinzone';
+  key: string;
+  zone?: 'pinned' | 'project' | 'loose';
+  edge?: DropEdge;
+};
+
+interface SideDragContextValue {
+  item: SideDragItem | null;
+  topic: SnapshotTopic | null;
+  over: SideDropTarget | null;
+  begin: (item: SideDragItem, topic?: SnapshotTopic | null) => void;
+  hover: (target: SideDropTarget | null) => void;
+  end: () => void;
+  dropOnProject: (targetKey: string, edge: DropEdge) => void;
+  dropOnTopic: (targetTopic: SnapshotTopic, targetZone: TopicZoneInfo, edge: DropEdge) => void;
+  dropOnPinZone: () => void;
+}
+
+const SideDragCtx = createContext<SideDragContextValue | null>(null);
+const TopicZoneCtx = createContext<TopicZoneInfo | null>(null);
+
+const calcEdge = (e: React.DragEvent): DropEdge => {
+  const r: DOMRect = e.currentTarget.getBoundingClientRect();
+  return e.clientY < r.top + r.height / 2 ? 'before' : 'after';
+};
 
 /** 侧栏话题行右下角画状态点的状态：要你处理、告诉你一声和在做的；做完、空闲、排队、已停止不画（灰点不带信息） */
 const LOUD: ReadonlySet<ToneKey> = new Set<ToneKey>(['waiting', 'stopped', 'stuck', 'result', 'running']);
@@ -121,7 +166,9 @@ const SideSettings: React.FC<{ mini: boolean; href: string; pending: number; wor
 
 /** 侧栏里一个话题：一行一条。最近话题能有几百行、快照两秒一刷：没变的话题（快照里同一个对象）不重画 */
 /** pin：行尾悬停（或键盘停到）露出图钉，置顶、取消置顶（v59，PinBits.tsx）；bright：置顶区里的行，静着、做完的也不发灰（长期话题静着是常态） */
-const TopicRow = React.memo(function TopicRow({ t, active: here, stopped, mini, pin, bright }: { t: SnapshotTopic; active: boolean; stopped?: boolean; mini?: boolean; pin?: boolean; bright?: boolean }) {
+const TopicRow = React.memo(function TopicRow({ t, active: here, stopped, mini, pin, bright, now }: {
+  t: SnapshotTopic; active: boolean; stopped?: boolean; mini?: boolean; pin?: boolean; bright?: boolean; now?: number;
+}) {
   const qc = useQueryClient();
   const tn: ToneKey = stopped ? 'stopped' : listTone(t);
   const name: string = `${t.number ? `T${t.number} ` : ''}${t.title}`;
@@ -130,6 +177,9 @@ const TopicRow = React.memo(function TopicRow({ t, active: here, stopped, mini, 
   const active: boolean = useNavOn((p: string) => p === to, here ? to : '');
   // 右键菜单（SideMenu.tsx）：改名就在这一行改，置顶、新标签页、复制链接
   const menuOn: boolean = useSideMenuOn() && !mini && t.kind === 'topic';
+  const canRename: boolean = useCanRename() && !mini && t.kind === 'topic';
+  const zoneInfo: TopicZoneInfo | null = useContext(TopicZoneCtx);
+  const drag: SideDragContextValue | null = useContext(SideDragCtx);
   const rid: string = React.useId();
   const editing: boolean = useRenaming(rid);
   if (editing && !mini) {
@@ -149,45 +199,126 @@ const TopicRow = React.memo(function TopicRow({ t, active: here, stopped, mini, 
       </Link>
     );
   }
+  const when: string = t.updated_at ? shortWhen(t.updated_at, now) : '';
+  const canDrag: boolean = !!zoneInfo?.draggable && !!drag && t.kind === 'topic';
+  const isDragging: boolean = drag?.item?.kind === 'topic' && drag.item.key === t.key && drag.item.zone === zoneInfo?.zone;
+  const isOver: boolean = drag?.over?.kind === 'topic' && drag.over.key === t.key && drag.over.zone === zoneInfo?.zone;
+  const edgeCls: string = isOver && drag?.over?.edge ? ` drag-${drag.over.edge}` : '';
+  const allowDrop = (): boolean => {
+    if (!canDrag || !drag?.item || drag.item.kind !== 'topic' || !zoneInfo) return false;
+    if (drag.item.key === t.key && drag.item.zone === zoneInfo.zone) return false;
+    // 同区拖拽排序；或跨区拖入置顶 / 从置顶拖出取消置顶
+    if (drag.item.zone === zoneInfo.zone) {
+      return zoneInfo.zone !== 'project' || drag.item.projectKey === zoneInfo.projectKey;
+    }
+    return zoneInfo.zone === 'pinned' || drag.item.zone === 'pinned';
+  };
   const row = (
     <Link
       to={to}
       className={`a-tp${active ? ' on' : ''}${t.unseen ? ' unseen' : ''}${!bright && (tn === 'cancelled' || tn === 'idle') ? ' dim' : ''}`}
-      title={name}
+      title={canRename ? `${name}（双击改名）` : name}
       aria-label={t.unseen ? `${name}（做完还没看）` : name}
       {...hoverPrefetch(qc, t.key)}
       {...intentProps(to)}
       onContextMenu={menuOn ? (e: React.MouseEvent) => onRowMenu(t, e, rid) : undefined}
+      onDoubleClick={canRename ? (e: React.MouseEvent) => { e.preventDefault(); e.stopPropagation(); startRename(rid); } : undefined}
     >
-      {/* 夜航 v2：一行一条不折行；T645：行首是话题头像（彩色 T 号，状态点在它右下角），标题左对齐成一条线，行尾不再写 T 号 */}
       <TopicLogo n={t.number} tone={tn} />
       <span className="a-tt">{t.title}</span>
       {/* v61：群里同事开的话题，行尾写是谁（用户自己开的不写） */}
-      {byMember(t) ? <span className="a-tby">{starterWords(t).replace(/发起$/u, '')}</span> : null}
+      {byMember(t) ? <span className="a-tby">{starterWords(t).replace(/发起$/u, '')}</span> : when ? <span className="a-tmeta">{when}</span> : null}
       {t.unseen ? <i className="a-blue" aria-label="做完还没看" /> : null}
     </Link>
   );
-  // 链接里不能套按钮：图钉是链接的兄弟，叠在行尾的固定位置，悬停、键盘停到这一行时才露出来，不挤标题
-  // 钉住的（pinned）图钉常驻、强调色，在哪个列表里都看得出来；没钉的悬停才露出
-  return pin && t.kind === 'topic' ? <div className={`a-tpw${isPinned(t) ? ' pinned' : ''}`}>{row}<PinButton t={t} className="a-pinb" /></div> : row;
+  const actions: boolean = (pin || canRename) && t.kind === 'topic';
+  if (!actions && !canDrag) return row;
+  return (
+    <div
+      className={`a-tpw${isPinned(t) ? ' pinned' : ''}${isDragging ? ' dragging' : ''}${edgeCls}`}
+      data-topic-key={t.key}
+      draggable={canDrag}
+      onDragStart={canDrag && zoneInfo && drag ? (e: React.DragEvent) => {
+        e.dataTransfer.effectAllowed = 'move';
+        e.dataTransfer.setData('text/plain', t.key);
+        drag.begin({ kind: 'topic', key: t.key, zone: zoneInfo.zone, projectKey: zoneInfo.projectKey }, t);
+      } : undefined}
+      onDragOver={canDrag && zoneInfo && drag ? (e: React.DragEvent) => {
+        if (!allowDrop()) return;
+        e.preventDefault();
+        e.dataTransfer.dropEffect = 'move';
+        drag.hover({ kind: 'topic', key: t.key, zone: zoneInfo.zone, edge: calcEdge(e) });
+      } : undefined}
+      onDrop={canDrag && zoneInfo && drag ? (e: React.DragEvent) => {
+        if (!allowDrop()) return;
+        e.preventDefault();
+        e.stopPropagation();
+        drag.dropOnTopic(t, zoneInfo, calcEdge(e));
+      } : undefined}
+      onDragEnd={canDrag && drag ? () => drag.end() : undefined}
+    >
+      {row}
+      {canRename ? (
+        <button
+          type="button"
+          className="a-editb"
+          aria-label="改名"
+          title="改名（或双击）"
+          data-testid="side-rename-btn"
+          onClick={(e: React.MouseEvent) => {
+            e.preventDefault();
+            e.stopPropagation();
+            startRename(rid);
+          }}
+        >
+          <Pencil aria-hidden="true" />
+        </button>
+      ) : null}
+      {pin && t.kind === 'topic' ? <PinButton t={t} className="a-pinb" /> : null}
+    </div>
+  );
 });
 
 /** 侧栏最上面的「置顶」（v59，T1173；用户定的：在要你处理上面，一行一条）：按置顶先后，超过 PIN_SHOWN 个时其余折成“其余 N 个置顶”，
  *  展开与否记在这台浏览器上（同“在做”的展开）。没有置顶的话题时整块不画 */
 const PinnedGroup: React.FC<{ pins: SnapshotTopic[]; isOn: (t: SnapshotTopic) => boolean; stoppedKeys: ReadonlySet<string> }> = ({ pins, isOn, stoppedKeys }) => {
   const [open, setOpen] = useState<boolean>(() => pref('grp.pinned', '0') === '1');
+  const drag: SideDragContextValue | null = useContext(SideDragCtx);
   const n: number = pinsShown(pins.length, open);
   const toggle = (): void => {
     setPref('grp.pinned', open ? '0' : '1');
     setOpen(!open);
   };
+  const zoneValue = useMemo<TopicZoneInfo>(() => ({
+    zone: 'pinned',
+    keys: pins.map((t: SnapshotTopic) => t.key),
+    draggable: true,
+  }), [pins]);
+  const pinZoneOver: boolean = drag?.over?.kind === 'pinzone';
+  const canDropPin: boolean = drag?.item?.kind === 'topic' && drag.item.zone !== 'pinned';
   return (
-    <div className="a-pins" aria-label="置顶">
+    <div
+      className={`a-pins${pinZoneOver ? ' drag-over' : ''}`}
+      aria-label="置顶"
+      data-testid="side-pinned-group"
+      onDragOver={canDropPin && drag ? (e: React.DragEvent) => {
+        e.preventDefault();
+        e.dataTransfer.dropEffect = 'move';
+        drag.hover({ kind: 'pinzone', key: 'pinned' });
+      } : undefined}
+      onDrop={canDropPin && drag ? (e: React.DragEvent) => {
+        e.preventDefault();
+        e.stopPropagation();
+        drag.dropOnPinZone();
+      } : undefined}
+    >
       <div className="sec ss-h">
         <span>置顶</span>
         <b>{pins.length}</b>
       </div>
-      {pins.slice(0, n).map((t: SnapshotTopic) => <TopicRow key={t.key} t={t} active={isOn(t)} stopped={stoppedKeys.has(t.key)} pin bright />)}
+      <TopicZoneCtx.Provider value={zoneValue}>
+        {pins.slice(0, n).map((t: SnapshotTopic) => <TopicRow key={t.key} t={t} active={isOn(t)} stopped={stoppedKeys.has(t.key)} pin bright />)}
+      </TopicZoneCtx.Provider>
       {pins.length > n ? (
         <button type="button" className="ss-more" aria-expanded={false} onClick={toggle}>
           <span>其余 {pins.length - n} 个置顶</span>
@@ -239,41 +370,49 @@ interface SideProject {
   steady: number;
 }
 
-/** 组里先列要紧的（等你、停住、在做），再补最近的，凑到 SHOW_IN_GROUP 个；其余收成“其余 N 个话题” */
-const SHOW_IN_GROUP = 3;
+/** 组里先列要紧的（等你、停住、在做），再补最近的，默认展示最多 6 条，满足 4–5 个活跃专项 × 3–6 个子话题的直达切换 */
+const SHOW_IN_GROUP = 6;
 
-const ProjectGroup: React.FC<{ x: SideProject; snap: SnapshotResponse; stoppedKeys: ReadonlySet<string> }> = ({ x, snap, stoppedKeys }) => {
+const ProjectGroup: React.FC<{
+  x: SideProject;
+  snap: SnapshotResponse;
+  stoppedKeys: ReadonlySet<string>;
+  now: number;
+  filtering?: boolean;
+  filteredTopics?: SnapshotTopic[];
+  topicOrder?: readonly string[];
+  draggableProject?: boolean;
+}> = ({ x, snap, stoppedKeys, now, filtering = false, filteredTopics, topicOrder, draggableProject = false }) => {
   const loc = useLocation();
   const qc = useQueryClient();
+  const drag: SideDragContextValue | null = useContext(SideDragCtx);
   const { p } = x;
   const base: string = `/projects/${encodeURIComponent(p.key)}`;
   const canPin: boolean = useCanPin();
-  const activeTopic: SnapshotTopic | undefined = x.topics.find((t: SnapshotTopic) => loc.pathname === `/topics/${encodeURIComponent(t.key)}`);
+  const sourceTopics: SnapshotTopic[] = filteredTopics ?? x.topics;
+  const activeTopic: SnapshotTopic | undefined = sourceTopics.find((t: SnapshotTopic) => loc.pathname === `/topics/${encodeURIComponent(t.key)}`);
   const onProject: boolean = loc.pathname === base || loc.pathname.startsWith(`${base}/`);
   // 有等你、停住或在做的话题（或专项自己被护栏停住）时默认展开；手动收起过的照手动的
   const attention: boolean = x.waiting > 0 || x.stopped > 0 || x.running > 0 || isHalted(p);
-  // 手动收起展开过的偏好：挂上时读一次（以前每次重画都读 localStorage，快照一变就乘以专项数）
   const [open, setOpen] = useState<boolean>(() => {
     const saved: string = pref(`grp.${p.key}`, '');
     return saved ? saved === '1' : attention;
   });
   const [all, setAll] = useState<boolean>(false);
-  // 走进这个专项（点了专项名，或打开了它的一个话题）就展开，看得到它的话题；不记成偏好，箭头照样能收起
   const here: string = onProject ? base : activeTopic ? activeTopic.key : '';
   const [was, setWas] = useState<string>('');
   if (here !== was) {
     setWas(here);
     if (here && !open) setOpen(true);
   }
-  const show: boolean = open;
+  const show: boolean = filtering ? true : open;
   const hot = (t: SnapshotTopic): boolean => isWaiting(t) || isRunning(t) || stoppedKeys.has(t.key);
-  // 等你、在做、停住的在前，按编号（T779：在跑的 updated_at 每次同步都变，照它排几个在跑的会来回换位）；其余按最近
-  const ordered: SnapshotTopic[] = [...x.topics.filter(hot).sort(byNumberDesc), ...x.topics.filter((t: SnapshotTopic) => !hot(t))];
-  const n: number = Math.max(SHOW_IN_GROUP, x.topics.filter(hot).length);
-  let list: SnapshotTopic[] = all ? ordered : ordered.slice(0, n);
+  const naturalOrdered: SnapshotTopic[] = [...sourceTopics.filter(hot).sort(byNumberDesc), ...sourceTopics.filter((t: SnapshotTopic) => !hot(t))];
+  const ordered: SnapshotTopic[] = filtering ? naturalOrdered : applySavedOrder(naturalOrdered, (t: SnapshotTopic) => t.key, topicOrder);
+  const n: number = filtering ? ordered.length : Math.max(SHOW_IN_GROUP, sourceTopics.filter(hot).length);
+  let list: SnapshotTopic[] = all || filtering ? ordered : ordered.slice(0, n);
   if (activeTopic && !list.includes(activeTopic)) list = [...list, activeTopic];
   const lead: SnapshotTopic | undefined = snap.topics.find((t: SnapshotTopic) => t.key === p.lead_topic_key);
-  // 护栏停住的专项自己也算一件停住了（和看板、飞书一个数），名字后面的数是红的
   const halted: boolean = isHalted(p);
   const cnt: React.ReactNode = x.waiting || x.stopped || halted
     ? <em className={`a-cnt wait${halted ? ' halt' : ''}`} title={`${x.waiting} 等你 · ${x.stopped + (halted ? 1 : 0)} 停住了${halted ? `（专项${haltWords(p)}）` : ''}`}>{x.waiting + x.stopped + (halted ? 1 : 0)}</em>
@@ -282,15 +421,45 @@ const ProjectGroup: React.FC<{ x: SideProject; snap: SnapshotResponse; stoppedKe
     setPref(`grp.${p.key}`, show ? '0' : '1');
     setOpen(!show);
   };
-  // 头像和专项名共用一个入口；状态点仍表示负责人在做或等你。
   const leadBusy: boolean = !!lead && (isRunning(lead) || isWaiting(lead));
+  const zoneValue = useMemo<TopicZoneInfo>(() => ({
+    zone: 'project',
+    projectKey: p.key,
+    keys: ordered.map((t: SnapshotTopic) => t.key),
+    draggable: !filtering,
+  }), [p.key, ordered, filtering]);
+  const projDragging: boolean = drag?.item?.kind === 'project' && drag.item.key === p.key;
+  const projOver: boolean = drag?.over?.kind === 'project' && drag.over.key === p.key;
+  const projEdgeCls: string = projOver && drag?.over?.edge ? ` drag-${drag.over.edge}` : '';
+  const canDragProj: boolean = draggableProject && !filtering && !!drag;
   return (
-    <div className={`a-grp${show ? ' open' : ''}`}>
-      <div className={`a-grph${onProject ? ' on' : ''}`}>
+    <div className={`a-grp${show ? ' open' : ''}${projDragging ? ' dragging' : ''}${projEdgeCls}`} data-project-key={p.key}>
+      <div
+        className={`a-grph${onProject ? ' on' : ''}`}
+        draggable={canDragProj}
+        onDragStart={canDragProj && drag ? (e: React.DragEvent) => {
+          e.dataTransfer.effectAllowed = 'move';
+          e.dataTransfer.setData('text/plain', p.key);
+          drag.begin({ kind: 'project', key: p.key });
+        } : undefined}
+        onDragOver={canDragProj && drag ? (e: React.DragEvent) => {
+          if (drag.item?.kind !== 'project' || drag.item.key === p.key) return;
+          e.preventDefault();
+          e.dataTransfer.dropEffect = 'move';
+          drag.hover({ kind: 'project', key: p.key, edge: calcEdge(e) });
+        } : undefined}
+        onDrop={canDragProj && drag ? (e: React.DragEvent) => {
+          if (drag.item?.kind !== 'project' || drag.item.key === p.key) return;
+          e.preventDefault();
+          e.stopPropagation();
+          drag.dropOnProject(p.key, calcEdge(e));
+        } : undefined}
+        onDragEnd={canDragProj && drag ? () => drag.end() : undefined}
+      >
         <button type="button" className="a-chev" aria-label={show ? `收起 ${p.title}` : `展开 ${p.title}`} aria-expanded={show} onClick={toggle}>
           <ChevronRight />
         </button>
-        <Link to={base} className={`a-gname${onProject ? ' on' : ''}`} title={p.goal ? `${p.title}\n${p.goal}` : p.title} {...hoverProject(qc, p.key)}>
+        <Link to={base} className={`a-gname${onProject ? ' on' : ''}`} title={`${p.title}（点开直达负责人对话）${p.goal ? `\n${p.goal}` : ''}`} {...hoverProject(qc, p.key)}>
           <span className="a-project-avatar" title={leadBusy && lead ? `负责人 · ${toneWord(toneOf(lead))}` : '负责人'}>
             <RoleAvatar name={p.avatar} />
             {leadBusy && lead ? <i className={`tone-${toneOf(lead)}`} /> : null}
@@ -301,10 +470,12 @@ const ProjectGroup: React.FC<{ x: SideProject; snap: SnapshotResponse; stoppedKe
       </div>
       {show ? (
         <div className="a-grpb">
-          {list.map((t: SnapshotTopic) => (
-            <TopicRow key={t.key} t={t} active={t === activeTopic} stopped={stoppedKeys.has(t.key)} pin={canPin} />
-          ))}
-          {ordered.length > list.length || all ? (
+          <TopicZoneCtx.Provider value={zoneValue}>
+            {list.map((t: SnapshotTopic) => (
+              <TopicRow key={t.key} t={t} active={t === activeTopic} stopped={stoppedKeys.has(t.key)} pin={canPin} now={now} />
+            ))}
+          </TopicZoneCtx.Provider>
+          {!filtering && (ordered.length > list.length || all) ? (
             <button type="button" className="a-more" onClick={() => setAll(!all)}>
               <LogoSpace />
               {all ? '收起' : `其余 ${ordered.length - list.length} 个话题`}
@@ -316,13 +487,19 @@ const ProjectGroup: React.FC<{ x: SideProject; snap: SnapshotResponse; stoppedKe
   );
 };
 
-/** 「群聊」一节的一个群（v61，UI 拍板 U36，样张 A）：样子同专项分组，头像位置是“#”，名字点了去这个群的话题列表（/topics?group=）；
- *  有等你、停住或在做的话题时默认展开，手动收起展开过的照手动的（记在这台浏览器上）；组里先列要紧的，再补最近的，凑到 SHOW_IN_GROUP 个 */
-const ChatGroup: React.FC<{ g: SideGroup; stoppedKeys: ReadonlySet<string> }> = ({ g, stoppedKeys }) => {
+/** 「群聊」一节的一个群：样子同专项分组，支持实时过滤自动展开 */
+const ChatGroup: React.FC<{
+  g: SideGroup;
+  stoppedKeys: ReadonlySet<string>;
+  now: number;
+  filtering?: boolean;
+  filteredTopics?: SnapshotTopic[];
+}> = ({ g, stoppedKeys, now, filtering = false, filteredTopics }) => {
   const loc = useLocation();
   const canPin: boolean = useCanPin();
   const to: string = groupTo(g.key);
-  const activeTopic: SnapshotTopic | undefined = g.topics.find((t: SnapshotTopic) => loc.pathname === `/topics/${encodeURIComponent(t.key)}`);
+  const sourceTopics: SnapshotTopic[] = filteredTopics ?? g.topics;
+  const activeTopic: SnapshotTopic | undefined = sourceTopics.find((t: SnapshotTopic) => loc.pathname === `/topics/${encodeURIComponent(t.key)}`);
   const onGroup: boolean = loc.pathname === '/topics' && new URLSearchParams(loc.search).get('group') === g.key;
   const attention: boolean = g.waiting > 0 || g.stopped > 0 || g.running > 0;
   const [open, setOpen] = useState<boolean>(() => {
@@ -336,10 +513,11 @@ const ChatGroup: React.FC<{ g: SideGroup; stoppedKeys: ReadonlySet<string> }> = 
     setWas(here);
     if (here && !open) setOpen(true);
   }
+  const show: boolean = filtering ? true : open;
   const hot = (t: SnapshotTopic): boolean => isWaiting(t) || isRunning(t) || stoppedKeys.has(t.key);
-  const ordered: SnapshotTopic[] = [...g.topics.filter(hot).sort(byNumberDesc), ...g.topics.filter((t: SnapshotTopic) => !hot(t))];
-  const n: number = Math.max(SHOW_IN_GROUP, g.topics.filter(hot).length);
-  let list: SnapshotTopic[] = all ? ordered : ordered.slice(0, n);
+  const ordered: SnapshotTopic[] = [...sourceTopics.filter(hot).sort(byNumberDesc), ...sourceTopics.filter((t: SnapshotTopic) => !hot(t))];
+  const n: number = filtering ? ordered.length : Math.max(SHOW_IN_GROUP, sourceTopics.filter(hot).length);
+  let list: SnapshotTopic[] = all || filtering ? ordered : ordered.slice(0, n);
   if (activeTopic && !list.includes(activeTopic)) list = [...list, activeTopic];
   const c = groupCount(g);
   const toggle = (): void => {
@@ -347,23 +525,23 @@ const ChatGroup: React.FC<{ g: SideGroup; stoppedKeys: ReadonlySet<string> }> = 
     setOpen(!open);
   };
   return (
-    <div className={`a-grp a-chat${open ? ' open' : ''}`}>
+    <div className={`a-grp a-chat${show ? ' open' : ''}`}>
       <div className={`a-grph${onGroup ? ' on' : ''}`}>
-        <button type="button" className="a-chev" aria-label={open ? `收起 ${g.name}` : `展开 ${g.name}`} aria-expanded={open} onClick={toggle}>
+        <button type="button" className="a-chev" aria-label={show ? `收起 ${g.name}` : `展开 ${g.name}`} aria-expanded={show} onClick={toggle}>
           <ChevronRight />
         </button>
         <Link to={to} className={`a-gname${onGroup ? ' on' : ''}`} title={`${g.name}${g.left ? '（机器人已不在群里）' : ''}`} {...intentProps(to)}>
           <span className="a-gav" aria-hidden="true">#</span>
-          <span className="a-gtitle">{g.name}</span>
+          <span className="a-gtitle">{g.name}{g.left ? '（已退群）' : ''}</span>
         </Link>
         {c ? <em className={`a-cnt ${c.loud ? 'wait' : 'run'}`} title={`${g.waiting} 等你 · ${g.stopped} 停住了 · ${g.running} 在做`}>{c.n}</em> : null}
       </div>
-      {open ? (
+      {show ? (
         <div className="a-grpb">
           {list.map((t: SnapshotTopic) => (
-            <TopicRow key={t.key} t={t} active={t === activeTopic} stopped={stoppedKeys.has(t.key)} pin={canPin} />
+            <TopicRow key={t.key} t={t} active={t === activeTopic} stopped={stoppedKeys.has(t.key)} pin={canPin} now={now} />
           ))}
-          {ordered.length > list.length || all ? (
+          {!filtering && (ordered.length > list.length || all) ? (
             <button type="button" className="a-more" onClick={() => setAll(!all)}>
               <LogoSpace />
               {all ? '收起' : `其余 ${ordered.length - list.length} 个话题`}
@@ -411,69 +589,97 @@ const LoadMore: React.FC<{ root: React.RefObject<HTMLDivElement>; at: number; le
 
 const p2done = (status: string, quietLong: boolean): boolean => ['做完', '收起', '已取消'].includes(status) || quietLong;
 
-const SideSearch: React.FC<{ mini: boolean }> = ({ mini }) => {
+const SideSearch: React.FC<{
+  mini: boolean;
+  value: string;
+  onChange: (v: string) => void;
+  onExpand?: () => void;
+}> = ({ mini, value, onChange, onExpand }) => {
   const nav = useNavigate();
   const loc = useLocation();
   const ref = React.useRef<HTMLInputElement>(null);
-  const [value, setValue] = useState<string>('');
+  const composing = React.useRef<boolean>(false);
+  const [raw, setRaw] = useState<string>(value);
+  useEffect(() => {
+    if (!composing.current) setRaw(value);
+  }, [value]);
   const { data } = useSnapshot();
   // 输入的是 T 号、快照里有这个话题：回车直接打开它
-  const direct = (): SnapshotTopic | undefined => {
-    const n: number | null = topicNumberOf(value);
+  const direct = (q: string): SnapshotTopic | undefined => {
+    const n: number | null = topicNumberOf(q);
     return n === null ? undefined : data?.topics.find((t: SnapshotTopic) => t.kind === 'topic' && t.number === n);
   };
   useEffect(() => {
     const on = (e: KeyboardEvent): void => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
-        ref.current?.focus();
+        if (mini && onExpand) {
+          onExpand();
+          window.requestAnimationFrame(() => ref.current?.focus());
+        } else {
+          ref.current?.focus();
+        }
       }
     };
     window.addEventListener('keydown', on);
     return () => window.removeEventListener('keydown', on);
-  }, []);
-  // 中文输入法组字时不跳（拼音还没选成字，T1253）：组字结束再按最后的字跳
-  const composing = React.useRef<boolean>(false);
-  const [settled, setSettled] = useState<number>(0);
-  useEffect(() => {
-    const q: string = value.trim();
-    if (composing.current) return undefined;
-    const id: number = window.setTimeout(() => {
-      if (q) nav(`/search?q=${encodeURIComponent(q)}`, { replace: loc.pathname === '/search' });
-    }, 300);
-    return () => window.clearTimeout(id);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [value, settled]);
+  }, [mini, onExpand]);
   if (mini) {
     return (
-      <div className="search" style={{ justifyContent: 'center', padding: 0 }}>
+      <button type="button" className="search" aria-label="展开并搜索" title="展开侧栏搜索（⌘K）" onClick={onExpand} style={{ justifyContent: 'center', padding: 0, cursor: 'pointer' }}>
         <Search />
-      </div>
+      </button>
     );
   }
+  const clear = (): void => {
+    composing.current = false;
+    setRaw('');
+    onChange('');
+  };
   return (
     <label className="search">
       <Search />
       <input
         ref={ref}
-        value={value}
-        onChange={(e: React.ChangeEvent<HTMLInputElement>) => setValue(e.target.value)}
+        value={raw}
         onCompositionStart={() => { composing.current = true; }}
-        onCompositionEnd={() => { composing.current = false; setSettled((n: number) => n + 1); }}
+        onCompositionEnd={(e: React.CompositionEvent<HTMLInputElement>) => {
+          composing.current = false;
+          const v: string = e.currentTarget.value;
+          setRaw(v);
+          onChange(v);
+        }}
+        onChange={(e: React.ChangeEvent<HTMLInputElement>) => {
+          const v: string = e.target.value;
+          setRaw(v);
+          if (!composing.current) onChange(v);
+        }}
         onKeyDown={(e: React.KeyboardEvent<HTMLInputElement>) => {
-          if (e.key !== 'Enter' || e.nativeEvent.isComposing) return;
-          const t: SnapshotTopic | undefined = direct();
+          if (e.key === 'Escape' && (raw || value)) {
+            e.preventDefault();
+            clear();
+            return;
+          }
+          if (e.key !== 'Enter' || e.nativeEvent.isComposing || composing.current) return;
+          const q: string = raw.trim();
+          const t: SnapshotTopic | undefined = direct(q);
           if (t) {
             e.preventDefault();
-            setValue('');
+            clear();
             nav(`/topics/${encodeURIComponent(t.key)}`);
-          } else if (value.trim()) nav(`/search?q=${encodeURIComponent(value.trim())}`, { replace: loc.pathname === '/search' });
+          } else if (q) nav(`/search?q=${encodeURIComponent(q)}`, { replace: loc.pathname === '/search' });
         }}
-        placeholder="搜索话题、对话或 T 号"
+        placeholder="筛专项或话题"
         aria-label="搜索"
         style={{ flex: 1, minWidth: 0, background: 'transparent', border: 0, outline: 0, color: 'var(--t1)', font: 'inherit' }}
       />
-      <span className="kbd">⌘K</span>
+      {raw ? (
+        <button type="button" className="s1-sclr" aria-label="清空搜索" onClick={clear}>
+          <X aria-hidden="true" />
+        </button>
+      ) : (
+        <span className="kbd">⌘K</span>
+      )}
     </label>
   );
 };
@@ -520,12 +726,12 @@ function sideView(data: SnapshotResponse, now: number, tidy: Parameters<typeof a
   // 话题头像一样宽（按最长的号码，至少 T 加三位）：一列标题对成一条线，T7 和 T645 不会让标题错开
   const logoChars: number = topics.reduce((most: number, t: SnapshotTopic) => Math.max(most, t.number ? String(t.number).length + 1 : 0), 4);
   const qKeys = new Set<string>(data.questions.map((q) => q.topic_key));
-  // 要你处理：和看板、手机标签栏同一个数（projectData.ts asks）：管家、负责人的题，整理专项的建议，可能卡住，护栏停住的专项都算；
-  // 数的就是「要你处理」列出的那几行（askCounts），不拿 Covey 另推的 asks 条目盖（T978）
   const a: Asks = asks(data, now, tidy);
   const act: number = askSum(askCounts(a));
   const stoppedKeys: Set<string> = stoppedSet(a);
-  // “N 在做”同看板结论带：可能卡住的算在要你处理里，不再数一遍
+  const waitingCount: number = topics.filter((t: SnapshotTopic) => isWaiting(t) || qKeys.has(t.key)).length;
+  const stoppedCount: number = topics.filter((t: SnapshotTopic) => stoppedKeys.has(t.key)).length;
+  const resultCount: number = topics.filter((t: SnapshotTopic) => toneOf(t) === 'result').length;
   const running: number = topics.filter((t: SnapshotTopic) => toneOf(t) === 'running').length;
   const ids = new Set<string>(data.projects.map((p: SnapshotProject) => p.key));
   const groups: SideProject[] = data.projects.map((p: SnapshotProject): SideProject => {
@@ -546,33 +752,35 @@ function sideView(data: SnapshotResponse, now: number, tidy: Parameters<typeof a
   const live: SideProject[] = groups.filter((x: SideProject) => !quiet(x)).sort((a: SideProject, b: SideProject) => rank(a) - rank(b) || b.steady - a.steady || a.p.key.localeCompare(b.p.key));
   const old: SideProject[] = groups.filter(quiet).sort((a: SideProject, b: SideProject) => b.last - a.last);
   const hot = (t: SnapshotTopic): boolean => isWaiting(t) || isRunning(t) || qKeys.has(t.key) || stoppedKeys.has(t.key);
-  // v61：群里的话题在「群聊」一节（chats），不进最近话题
   const chats: SideGroup[] = sideGroups(topics, (t: SnapshotTopic) => isWaiting(t) || qKeys.has(t.key), (t: SnapshotTopic) => stoppedKeys.has(t.key), isRunning, steadyAt);
   const loose: SnapshotTopic[] = topics.filter((t: SnapshotTopic) => (!t.project_key || !ids.has(t.project_key)) && !t.chat).sort(byRecent);
   const looseHot: SnapshotTopic[] = loose.filter(hot).sort(byNumberDesc);
   const numbered: SnapshotTopic[] = [...looseHot, ...loose.filter((t: SnapshotTopic) => !hot(t) && !!t.number)];
   const unnumbered: SnapshotTopic[] = loose.filter((t: SnapshotTopic) => !hot(t) && !t.number);
-  const pins: SnapshotTopic[] = pinnedTopics(topics);  // 置顶（v59）：按置顶先后
-  return { topics, logoChars, a, act, stoppedKeys, running, groups, live, old, hot, numbered, unnumbered, looseHot, pins, chats };
+  const pins: SnapshotTopic[] = pinnedTopics(topics);
+  return { topics, qKeys, logoChars, a, act, stoppedKeys, waitingCount, stoppedCount, resultCount, running, groups, live, old, hot, numbered, unnumbered, looseHot, pins, chats };
 }
 
-const Sidebar: React.FC<{ mini: boolean }> = ({ mini }) => {
-  // 记忆、工作空间都不在主导航里，在设置左侧目录（模型下面依次是工作空间、记忆）；两项的待审核数之和挂在左下角「设置」上（B1）
+const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; onToggle: () => void; onExpand?: () => void }> = ({ mini, narrowOpen = false, onToggle, onExpand }) => {
   const pend = usePending();
   const pending: number = pend.total;
-  // 鼠标在侧栏里时先画它进来那刻的快照，移出或停着不动几秒再换新的：每秒的同步不让正要点的那行从鼠标底下挪走（sideHold.ts）
   const fresh = useSnapshot().data;
   const hold = useHeld(fresh);
   const intents = usePinIntents();
   const canPin: boolean = useCanPin();
+  const pinTopic = usePinTopic();
   const renames = useRenameIntents();
+  const sideOrder = useSideOrder();
+  const [dragItem, setDragItem] = useState<SideDragItem | null>(null);
+  const [dragTopic, setDragTopic] = useState<SnapshotTopic | null>(null);
+  const [dropOver, setDropOver] = useState<SideDropTarget | null>(null);
   const data = useMemo(() => withRenames(withPins(hold.view, intents), renames), [hold.view, intents, renames]);
-  // 侧栏的行挪位置时滑过去（flip.ts）
   const flip = useFlip<HTMLDivElement>('.ss-row, .ss-h, .ss-more, .a-tp, .sec');
-  const collapsed: boolean = useCollapsed();
   const loc = useLocation();
   const now: number = useTick(60000);
   const [shown, setShown] = useState<number>(LOOSE_PAGE);
+  const [treeQuery, setTreeQuery] = useState<string>('');
+  const [filter, setFilter] = useState<SideFilter>('all');
   const scroller = React.useRef<HTMLDivElement>(null);
   const attachScroller = React.useCallback((el: HTMLDivElement | null): void => {
     scroller.current = el;
@@ -582,22 +790,85 @@ const Sidebar: React.FC<{ mini: boolean }> = ({ mini }) => {
   const upMark: string = useUpgradeMark();
   const { capsule, held } = useQuotaCapsule();
   const schedOn: boolean = useSchedulesNav();
-  const { data: tidy } = useTidy();  // 整理专项要你定的建议：算进要你处理（同看板）
+  const { data: tidy } = useTidy();
   const tidyOn: boolean = !!tidy;
   const [unOpen, setUnOpen] = useState<boolean>(false);
   const [unShown, setUnShown] = useState<number>(LOOSE_PAGE);
   const [oldOpen, setOldOpen] = useState<boolean>(() => pref('grp.old', '0') === '1');
   const [oldWas, setOldWas] = useState<string>('');
-  // 导航项亮不亮：各项自己订阅去向（SideHall 等，useHere），侧栏整块不跟着按下、点击重画（T1081 三期）
-  // 左下角「设置」先去待处理的那一类（记忆、工作空间、更新）
   const settingsHref: string = settingsTo(pend.memory, pend.workspace, mini ? upMark : '');
-  // 全量话题的分组、计数只在快照（或整理建议、分钟钟点）变了时算（T1081 三期：以前侧栏每次重画都把 960 个话题遍历几遍）
   const view = useMemo(() => (data ? sideView(data, now, tidy) : null), [data, now, tidy]);
   if (!data || !view) return null;
-  const { topics, logoChars, a, act, stoppedKeys, running, groups, live, old, hot, numbered, unnumbered, looseHot, pins, chats } = view;
+  const { topics, qKeys, logoChars, act, stoppedKeys, waitingCount, stoppedCount, resultCount, running, groups, live: liveRaw, old, hot, numbered: numberedRaw, unnumbered, looseHot, pins: pinsRaw, chats } = view;
+  const live: SideProject[] = applySavedOrder(liveRaw, (x: SideProject) => x.p.key, sideOrder.projects);
+  const pins: SnapshotTopic[] = applySavedOrder(pinsRaw, (t: SnapshotTopic) => t.key, sideOrder.pins);
+  const numbered: SnapshotTopic[] = applySavedOrder(numberedRaw, (t: SnapshotTopic) => t.key, sideOrder.topics.loose);
+  const dragValue: SideDragContextValue = {
+    item: dragItem,
+    topic: dragTopic,
+    over: dropOver,
+    begin: (item: SideDragItem, topic?: SnapshotTopic | null) => {
+      setDragItem(item);
+      setDragTopic(topic ?? null);
+      setDropOver(null);
+    },
+    hover: (target: SideDropTarget | null) => {
+      setDropOver((cur: SideDropTarget | null) => {
+        if (!target && !cur) return cur;
+        if (target && cur && cur.kind === target.kind && cur.key === target.key && cur.zone === target.zone && cur.edge === target.edge) return cur;
+        return target;
+      });
+    },
+    end: () => {
+      setDragItem(null);
+      setDragTopic(null);
+      setDropOver(null);
+    },
+    dropOnProject: (targetKey: string, edge: DropEdge) => {
+      if (dragItem?.kind === 'project') {
+        saveProjectOrder(reorderKeys(live.map((x: SideProject) => x.p.key), dragItem.key, targetKey, edge));
+      }
+      setDragItem(null);
+      setDragTopic(null);
+      setDropOver(null);
+    },
+    dropOnTopic: (targetTopic: SnapshotTopic, targetZone: TopicZoneInfo, edge: DropEdge) => {
+      if (dragItem?.kind === 'topic') {
+        const srcTopic: SnapshotTopic | undefined = dragTopic ?? topics.find((t: SnapshotTopic) => t.key === dragItem.key);
+        if (dragItem.zone === targetZone.zone) {
+          if (targetZone.zone === 'pinned') {
+            savePinOrder(reorderKeys(pins.map((t: SnapshotTopic) => t.key), dragItem.key, targetTopic.key, edge));
+          } else if (targetZone.zone === 'project' && targetZone.projectKey && dragItem.projectKey === targetZone.projectKey) {
+            saveTopicOrder(targetZone.projectKey, reorderKeys(targetZone.keys, dragItem.key, targetTopic.key, edge));
+          } else if (targetZone.zone === 'loose') {
+            saveTopicOrder('loose', reorderKeys(numbered.map((t: SnapshotTopic) => t.key), dragItem.key, targetTopic.key, edge));
+          }
+        } else if (targetZone.zone === 'pinned' && srcTopic && canPin) {
+          if (!isPinned(srcTopic)) pinTopic(srcTopic, true);
+          const pinKeys: string[] = pins.map((t: SnapshotTopic) => t.key);
+          const withNew: string[] = pinKeys.includes(srcTopic.key) ? pinKeys : [...pinKeys, srcTopic.key];
+          savePinOrder(reorderKeys(withNew, srcTopic.key, targetTopic.key, edge));
+        } else if (dragItem.zone === 'pinned' && targetZone.zone !== 'pinned' && srcTopic && canPin) {
+          if (isPinned(srcTopic)) pinTopic(srcTopic, false);
+        }
+      }
+      setDragItem(null);
+      setDragTopic(null);
+      setDropOver(null);
+    },
+    dropOnPinZone: () => {
+      if (dragItem?.kind === 'topic' && dragItem.zone !== 'pinned' && canPin) {
+        const srcTopic: SnapshotTopic | undefined = dragTopic ?? topics.find((t: SnapshotTopic) => t.key === dragItem.key);
+        if (srcTopic && !isPinned(srcTopic)) pinTopic(srcTopic, true);
+      }
+      setDragItem(null);
+      setDragTopic(null);
+      setDropOver(null);
+    },
+  };
+  const looseZone: TopicZoneInfo = { zone: 'loose', keys: numbered.map((t: SnapshotTopic) => t.key), draggable: true };
   const shownN: number = Math.max(shown, looseHot.length);
   const isOn = (t: SnapshotTopic): boolean => loc.pathname === `/topics/${encodeURIComponent(t.key)}`;
-  // 走进一个更早的专项（它的页或它的话题）时把“更早的专项”打开，侧栏里看得到自己在哪；不记成偏好
   const inProject = (x: SideProject): boolean => {
     const base: string = `/projects/${encodeURIComponent(x.p.key)}`;
     return loc.pathname === base || loc.pathname.startsWith(`${base}/`) || x.topics.some(isOn);
@@ -611,8 +882,47 @@ const Sidebar: React.FC<{ mini: boolean }> = ({ mini }) => {
     setPref('grp.old', oldOpen ? '0' : '1');
     setOldOpen(!oldOpen);
   };
+  const kw: string = treeQuery.trim().toLowerCase();
+  const filtering: boolean = filter !== 'all' || kw.length > 0;
+  const matchStatus = (t: SnapshotTopic): boolean => {
+    if (filter === 'all') return true;
+    if (filter === 'waiting') return isWaiting(t) || qKeys.has(t.key);
+    if (filter === 'stopped') return stoppedKeys.has(t.key);
+    if (filter === 'result') return toneOf(t) === 'result';
+    return toneOf(t) === 'running';
+  };
+  const matchQuery = (t: SnapshotTopic, extra = ''): boolean => {
+    if (!kw) return true;
+    const code: string = t.number ? `t${t.number}` : '';
+    const hay: string = `${code} ${t.number ?? ''} ${t.title} ${t.chat?.name ?? ''} ${extra}`.toLowerCase();
+    return hay.includes(kw);
+  };
+  const matchTopic = (t: SnapshotTopic, extra = ''): boolean => matchStatus(t) && matchQuery(t, extra);
+  const pickFilter = (next: SideFilter): void => setFilter((cur: SideFilter) => (cur === next && next !== 'all' ? 'all' : next));
+
+  // 过滤后的专项树、群聊与独立话题
+  const filteredLive = filtering
+    ? live
+        .map((x: SideProject) => ({ x, kids: x.topics.filter((t: SnapshotTopic) => matchTopic(t, x.p.title)), projHit: kw ? x.p.title.toLowerCase().includes(kw) : false }))
+        .filter((it) => it.kids.length > 0 || (filter === 'all' && it.projHit) || (filter === 'stopped' && isHalted(it.x.p) && (!kw || it.projHit)))
+    : null;
+  const filteredOld = filtering
+    ? old
+        .map((x: SideProject) => ({ x, kids: x.topics.filter((t: SnapshotTopic) => matchTopic(t, x.p.title)), projHit: kw ? x.p.title.toLowerCase().includes(kw) : false }))
+        .filter((it) => it.kids.length > 0 || (filter === 'all' && it.projHit))
+    : null;
+  const filteredChats = filtering
+    ? chats
+        .map((g: SideGroup) => ({ g, kids: g.topics.filter((t: SnapshotTopic) => matchTopic(t, g.name)), grpHit: kw ? g.name.toLowerCase().includes(kw) : false }))
+        .filter((it) => it.kids.length > 0 || (filter === 'all' && it.grpHit))
+    : null;
+  const filteredLoose: SnapshotTopic[] = filtering
+    ? [...numbered, ...unnumbered].filter((t: SnapshotTopic) => matchTopic(t))
+    : [];
+  const filteredEmpty: boolean = filtering && !(filteredLive?.length || filteredOld?.length || filteredChats?.length || filteredLoose.length);
+
   return (
-    <aside className={`side a-side${mini ? ' mini' : ''}`} {...hold.bind} style={{ '--tw': logoChars } as React.CSSProperties}>
+    <aside className={`side a-side${mini ? ' mini' : ''}${narrowOpen ? ' narrow-open' : ''}`} {...hold.bind} style={{ '--tw': logoChars } as React.CSSProperties}>
       <div className="brand">
         <img className="logo" src={brandMark} alt="Covey" width={24} height={24} />
         {mini ? null : (
@@ -622,23 +932,49 @@ const Sidebar: React.FC<{ mini: boolean }> = ({ mini }) => {
             <span className="sp" />
           </>
         )}
-        <button type="button" aria-label={mini ? '展开侧栏' : '收起侧栏'} onClick={() => setCollapsed(!collapsed)} style={{ background: 'none', border: 0, cursor: 'pointer', color: 'var(--t3)' }}>
+        <button type="button" aria-label={mini ? '展开侧栏' : '收起侧栏'} onClick={onToggle} style={{ background: 'none', border: 0, cursor: 'pointer', color: 'var(--t3)' }}>
           <PanelLeft />
         </button>
       </div>
-      <SideSearch mini={mini} />
+      <SideSearch mini={mini} value={treeQuery} onChange={setTreeQuery} onExpand={onExpand} />
+      {!mini ? (
+        <div className="qf-bar" role="group" aria-label="状态筛选" data-testid="side-quick-filters">
+          <button type="button" className={`qf-btn${filter === 'all' ? ' on' : ''}`} aria-pressed={filter === 'all'} onClick={() => pickFilter('all')}>
+            <span>全部</span>
+            <span className="qf-n">{topics.length}</span>
+          </button>
+          <button type="button" className={`qf-btn${filter === 'waiting' ? ' on' : ''}`} aria-pressed={filter === 'waiting'} onClick={() => pickFilter('waiting')}>
+            <Dot tone="waiting" />
+            <span>等你</span>
+            <span className="qf-n">{waitingCount}</span>
+          </button>
+          <button type="button" className={`qf-btn${filter === 'stopped' ? ' on' : ''}`} aria-pressed={filter === 'stopped'} onClick={() => pickFilter('stopped')}>
+            <Dot tone="stopped" />
+            <span>停住</span>
+            <span className="qf-n">{stoppedCount}</span>
+          </button>
+          <button type="button" className={`qf-btn${filter === 'result' ? ' on' : ''}`} aria-pressed={filter === 'result'} onClick={() => pickFilter('result')}>
+            <Dot tone="result" />
+            <span>有结果</span>
+            <span className="qf-n">{resultCount}</span>
+          </button>
+          <button type="button" className={`qf-btn${filter === 'running' ? ' on' : ''}`} aria-pressed={filter === 'running'} onClick={() => pickFilter('running')}>
+            <Dot tone="running" />
+            <span>在做</span>
+            <span className="qf-n">{running}</span>
+          </button>
+        </div>
+      ) : null}
       {!capsule && held && !mini ? (
         <div className="qcap" aria-hidden="true" style={{ visibility: 'hidden' }}><i /><span>{held}</span><ChevronRight aria-hidden="true" /></div>
       ) : null}
       {capsule && !mini ? (
         <Link to="/settings/quota" className="qcap" title="账号与额度">
           <i />
-          {/* “· 11月27日 02:24 恢复”整块换行，不把“恢复”一个词甩到下一行 */}
           <span>{capsule.split(' · ').map((part: string, i: number) => (i ? <React.Fragment key={i}> · <span className="qcap-w">{part}</span></React.Fragment> : part))}</span>
           <ChevronRight aria-hidden="true" />
         </Link>
       ) : null}
-      {/* 收起成窄条时：同样的条件，一个带红点的小图标（悬停是胶囊那句话），点了到设置 → 账号与额度 */}
       {capsule && mini ? (
         <Link to="/settings/quota" className="qcap-mini" title={capsule} aria-label={capsule}>
           <Gauge aria-hidden="true" />
@@ -647,30 +983,87 @@ const Sidebar: React.FC<{ mini: boolean }> = ({ mini }) => {
       ) : null}
       <div ref={attachScroller} className="side-scroll" style={{ overflowY: 'auto', flex: 1, minHeight: 0 }} onClick={(e: React.MouseEvent) => e.stopPropagation()}>
         <div>
-          {/* 开新话题只在大厅里开（T1022）：大厅输入框切到「开新话题」就是；管家关着、没有大厅的部署才单列「新话题」 */}
-          {launchOn && !data.butler_key ? (
-            <SideNew mini={mini} />
-          ) : null}
+          {launchOn && !data.butler_key ? <SideNew mini={mini} /> : null}
           <SideHall mini={mini} />
           <SideBoard mini={mini} act={act} running={running} />
           {schedOn ? <SideSchedules mini={mini} /> : null}
           {mini ? (
             <MiniTopics hotOnes={topics.filter(hot).sort(byNumberDesc).slice(0, 12)} pins={pins} isOn={isOn} stoppedKeys={stoppedKeys} />
-          ) : (
+          ) : filtering ? (
             <>
-              {pins.length ? <PinnedGroup pins={pins} isOn={isOn} stoppedKeys={stoppedKeys} /> : null}
-              <StatusGroups a={a} data={data} running={topics.filter((t: SnapshotTopic) => t.kind === 'topic' && toneOf(t) === 'running')} now={now} />
+              {filteredLive?.length || filteredOld?.length ? (
+                <div className="sec" id="side-projects">
+                  <Link to="/projects" className="a-secl" title="专项一览">专项</Link>
+                  <span>{(filteredLive?.length ?? 0) + (filteredOld?.length ?? 0)}</span>
+                </div>
+              ) : null}
+              {filteredLive?.map(({ x, kids }) => (
+                <ProjectGroup key={x.p.key} x={x} snap={data} stoppedKeys={stoppedKeys} now={now} filtering filteredTopics={kids} />
+              ))}
+              {filteredOld?.map(({ x, kids }) => (
+                <ProjectGroup key={x.p.key} x={x} snap={data} stoppedKeys={stoppedKeys} now={now} filtering filteredTopics={kids} />
+              ))}
+              {filteredChats?.length ? (
+                <div className="sec" id="side-groups">
+                  <span>群聊</span>
+                  <span>{filteredChats.length}</span>
+                </div>
+              ) : null}
+              {filteredChats?.map(({ g, kids }) => (
+                <ChatGroup key={g.key} g={g} stoppedKeys={stoppedKeys} now={now} filtering filteredTopics={kids} />
+              ))}
+              {filteredLoose.length ? (
+                <>
+                  <div className="sec a-sech" id="side-topics">
+                    <span>独立话题 <b className="a-secn">{filteredLoose.length}</b></span>
+                  </div>
+                  {filteredLoose.map((t: SnapshotTopic) => (
+                    <TopicRow key={t.key} t={t} active={isOn(t)} stopped={stoppedKeys.has(t.key)} pin={canPin} now={now} />
+                  ))}
+                </>
+              ) : null}
+              {filteredEmpty ? (
+                <div className="s1-tree-empty">
+                  <span>没有匹配的话题或专项</span>
+                  <button type="button" className="btn sm" onClick={() => { setFilter('all'); setTreeQuery(''); }}>清空筛选</button>
+                </div>
+              ) : null}
+              {kw ? (
+                <Link to={`/search?q=${encodeURIComponent(treeQuery.trim())}`} className="s1-fullsearch">
+                  <Search aria-hidden="true" />
+                  <span>全站搜索对话与记忆 “{treeQuery.trim()}”</span>
+                </Link>
+              ) : null}
+            </>
+          ) : (
+            <SideDragCtx.Provider value={dragValue}>
+              {pins.length ? <PinnedGroup pins={pins} isOn={isOn} stoppedKeys={stoppedKeys} /> : dragItem?.kind === 'topic' && canPin ? (
+                <div
+                  className={`a-pin-drop${dropOver?.kind === 'pinzone' ? ' drag-over' : ''}`}
+                  data-testid="side-pin-dropzone"
+                  onDragOver={(e: React.DragEvent) => {
+                    e.preventDefault();
+                    e.dataTransfer.dropEffect = 'move';
+                    dragValue.hover({ kind: 'pinzone', key: 'pinned' });
+                  }}
+                  onDrop={(e: React.DragEvent) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    dragValue.dropOnPinZone();
+                  }}
+                >
+                  拖到这里置顶
+                </div>
+              ) : null}
               {groups.length || tidyOn ? (
                 <div className="sec" id="side-projects">
-                  {/* 点“专项”打开专项一览（/projects，一个专项一张简报卡）：电脑上没有底部标签栏，从这里进 */}
                   <Link to="/projects" className="a-secl" title="专项一览">专项</Link>
-                  {/* 「整理」（开了整理专项才有）：原来在看板右栏的专项块上，那一块去掉后挪到这里，每一页都点得到（T973） */}
                   {tidyOn ? <TidyButton compact /> : null}
                   {groups.length ? <span>{groups.length}</span> : null}
                 </div>
               ) : null}
               {live.map((x: SideProject) => (
-                <ProjectGroup key={x.p.key} x={x} snap={data} stoppedKeys={stoppedKeys} />
+                <ProjectGroup key={x.p.key} x={x} snap={data} stoppedKeys={stoppedKeys} now={now} topicOrder={sideOrder.topics[x.p.key]} draggableProject />
               ))}
               {old.length ? (
                 <section className={`a-archive${oldOpen ? ' open' : ''}`} aria-label="更早的专项">
@@ -679,11 +1072,10 @@ const Sidebar: React.FC<{ mini: boolean }> = ({ mini }) => {
                     <span className="a-archive-count">{old.length}</span>
                     <ChevronRight aria-hidden="true" />
                   </button>
-                  {/* 分组只负责收放；里面仍是同一级专项，不套用子话题的缩进和竖线。 */}
                   {oldOpen ? (
                     <div className="a-archive-list" id="side-earlier-projects">
                       {old.map((x: SideProject) => (
-                        <ProjectGroup key={x.p.key} x={x} snap={data} stoppedKeys={stoppedKeys} />
+                        <ProjectGroup key={x.p.key} x={x} snap={data} stoppedKeys={stoppedKeys} now={now} topicOrder={sideOrder.topics[x.p.key]} />
                       ))}
                     </div>
                   ) : null}
@@ -695,13 +1087,15 @@ const Sidebar: React.FC<{ mini: boolean }> = ({ mini }) => {
                   <span>{chats.length}</span>
                 </div>
               ) : null}
-              {chats.map((g: SideGroup) => <ChatGroup key={g.key} g={g} stoppedKeys={stoppedKeys} />)}
+              {chats.map((g: SideGroup) => <ChatGroup key={g.key} g={g} stoppedKeys={stoppedKeys} now={now} />)}
               <div className="sec a-sech" id="side-topics" title={groups.length || chats.length ? '不属于专项、不在群里的话题' : undefined}>
                 <span>最近话题 <b className="a-secn">{numbered.length}</b></span>
               </div>
-              {numbered.slice(0, shownN).map((t: SnapshotTopic) => (
-                <TopicRow key={t.key} t={t} active={isOn(t)} stopped={stoppedKeys.has(t.key)} pin={canPin} />
-              ))}
+              <TopicZoneCtx.Provider value={looseZone}>
+                {numbered.slice(0, shownN).map((t: SnapshotTopic) => (
+                  <TopicRow key={t.key} t={t} active={isOn(t)} stopped={stoppedKeys.has(t.key)} pin={canPin} now={now} />
+                ))}
+              </TopicZoneCtx.Provider>
               {numbered.length > shownN ? (
                 <LoadMore root={scroller} at={shownN} left={numbered.length - shownN} onMore={() => setShown(shownN + LOOSE_PAGE)} />
               ) : null}
@@ -716,9 +1110,8 @@ const Sidebar: React.FC<{ mini: boolean }> = ({ mini }) => {
                       <em className="a-cnt">{unnumbered.length}</em>
                     </div>
                     {unOpen ? (
-                      // 未编号的能有几百个：同最近话题，先画一页，滚到附近再接着画（以前一展开全画）
                       <div className="a-grpb">
-                        {unnumbered.slice(0, unShown).map((t: SnapshotTopic) => <TopicRow key={t.key} t={t} active={isOn(t)} pin={canPin} />)}
+                        {unnumbered.slice(0, unShown).map((t: SnapshotTopic) => <TopicRow key={t.key} t={t} active={isOn(t)} pin={canPin} now={now} />)}
                         {unnumbered.length > unShown ? (
                           <LoadMore root={scroller} at={unShown} left={unnumbered.length - unShown} onMore={() => setUnShown(unShown + LOOSE_PAGE)} />
                         ) : null}
@@ -727,7 +1120,7 @@ const Sidebar: React.FC<{ mini: boolean }> = ({ mini }) => {
                   </div>
                 </>
               ) : null}
-            </>
+            </SideDragCtx.Provider>
           )}
         </div>
       </div>
@@ -745,15 +1138,40 @@ const Sidebar: React.FC<{ mini: boolean }> = ({ mini }) => {
   );
 };
 
-/** 电脑侧栏和拖宽的把手：单独订阅“侧栏收起”，收起展开只重画这一块，不带着整个外壳（T1081 二期） */
+/** 电脑侧栏和拖宽的把手：单独订阅“侧栏收起”，窄桌面（768–1023px）默认图标轨、可按需浮层展开专项树 */
 export const SideArea: React.FC = () => {
-  // 768–1023（平板竖屏、飞书桌面窄窗）侧栏只有图标（T1253），宽屏照旧按你收没收起
   const userCollapsed: boolean = useCollapsed();
   const wide: boolean = useIsWide();
+  const loc = useLocation();
+  const [narrowOpen, setNarrowOpen] = useState<boolean>(false);
   const collapsed: boolean = userCollapsed || !wide;
+  useEffect(() => {
+    if (wide) setNarrowOpen(false);
+  }, [wide]);
+  useEffect(() => {
+    setNarrowOpen(false);
+  }, [loc.pathname]);
+  useEffect(() => {
+    if (!narrowOpen) return undefined;
+    const onEsc = (e: KeyboardEvent): void => {
+      if (e.key === 'Escape') setNarrowOpen(false);
+    };
+    window.addEventListener('keydown', onEsc);
+    return () => window.removeEventListener('keydown', onEsc);
+  }, [narrowOpen]);
+  const mini: boolean = wide ? userCollapsed : !narrowOpen;
+  const onToggle = (): void => {
+    if (!wide) setNarrowOpen((v: boolean) => !v);
+    else setCollapsed(!userCollapsed);
+  };
+  const onExpand = (): void => {
+    if (!wide) setNarrowOpen(true);
+    else setCollapsed(false);
+  };
   return (
     <>
-      <Sidebar mini={collapsed} />
+      {!wide && narrowOpen ? <div className="side-narrow-scrim" aria-hidden="true" onClick={() => setNarrowOpen(false)} /> : null}
+      <Sidebar mini={mini} narrowOpen={!wide && narrowOpen} onToggle={onToggle} onExpand={onExpand} />
       {collapsed ? null : <PaneHandle spec={SIDE_PANE} />}
     </>
   );
