@@ -169,12 +169,16 @@ class Messenger:
         """``text`` as Markdown (``voice``'s format); ``card``: the same text as a card, tried first. ``on_sent``
         learns the ID of each message sent, ``on_card`` the card's when the card went (not the Markdown)."""
         self._set_outcome(UNCERTAIN)
+        fmt = voice.message_format()
+        if card is not None and fmt == "markdown" and self.refused(card, step="message", message=True):
+            self.log("card reply refused before sending; sending it as Markdown")
+            card = None
         return self._noted(send_message_with_fallback(
             profile=profile,
             chat_id=chat_id,
             text=text,
             idempotency_key=key,
-            message_format=voice.message_format(),
+            message_format=fmt,
             chunk_limit=voice.chunk_limit(),
             fallback_chunk_limit=FALLBACK_MESSAGE_CHUNK_LIMIT,
             log=self.log,

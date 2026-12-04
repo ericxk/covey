@@ -177,7 +177,7 @@ def cleared_card(event, name, tasks, cleared_at):
 
 
 def alert_text(event, name, tasks):
-    lines = [f"⚠️ **{title_of(event, name)}**", safe_text(what(event), 300), f"从 {since(event.get('at') or time.time())} 起"]
+    lines = [f"**{title_of(event, name)}**", safe_text(what(event), 300), f"从 {since(event.get('at') or time.time())} 起"]
     for title, rows, grey in sections(event, tasks):
         lines += [title] + [f"- {row}" for row in rows] + ([grey] if grey else [])
     return "\n".join(lines)
@@ -190,8 +190,9 @@ MACHINE_DOTS = {"🟢": "result", "🟠": "stuck", "🔴": "stopped", "⚪": "id
 
 def dotted(line):
     """``line`` (``machine_lines``) with its leading emoji as the colored dot of its state (cards/ui.py dot), for a card."""
-    mark, _, rest = str(line).partition(" ")
-    return f"{ui.dot(MACHINE_DOTS[mark])} {rest}" if mark in MACHINE_DOTS else str(line)
+    text = str(line).replace(" \u26a0", "（偏满）")
+    mark, _, rest = text.partition(" ")
+    return f"{ui.dot(MACHINE_DOTS[mark])} {rest}" if mark in MACHINE_DOTS else text
 
 
 def percent(value):
@@ -217,7 +218,7 @@ def machine_lines(name, link, latest, *, online, now=None):
     parts = [f"{'🟠' if tight else '🟢'} {safe_text(name, 40)}", f"CPU {percent(cpu.get('pct'))}",
              f"内存 {percent(mem.get('pct'))}"]
     if fullest:
-        parts.append(f"盘 {percent(fullest['pct'])}" + (" ⚠" if fullest["pct"] >= 85 else ""))
+        parts.append(f"盘 {percent(fullest['pct'])}" + ("（偏满）" if fullest["pct"] >= 85 else ""))
     gpus = latest.get("gpu") or []
     if gpus:
         busy = sum(1 for g in gpus if (g.get("util") or 0) >= 50)

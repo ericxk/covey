@@ -173,7 +173,7 @@ class SubmitTest(TopicFixture, unittest.TestCase):
             with self.subTest(form):
                 self.click(form)
                 card = self.app.cards.repaint_browse_card.call_args.args[4]
-                self.assertIn("⚠️ 回答还没提交：" + words, text_of(card))
+                self.assertIn("<font color='red'>●</font> 回答还没提交：" + words, text_of(card))
                 self.assertEqual((self.saved()["status"], self.follow_up()), ("pending", []))
         self.app.questions.show_answer_notice.assert_not_called()
 
@@ -206,7 +206,7 @@ class SubmitTest(TopicFixture, unittest.TestCase):
         # Empty: refused on the card, redrawn with 提交回答 alone; nothing saved.
         self.click({"supplement": ""}, kind=ASK_KIND)
         card = self.app.cards.repaint_browse_card.call_args.args[4]
-        self.assertIn("⚠️ " + NOTE_EMPTY, text_of(card))
+        self.assertIn("<font color='red'>●</font> " + NOTE_EMPTY, text_of(card))
         self.assertNotIn("先问一句", text_of(card).replace(NOTE_EMPTY, ""))
         self.assertEqual(self.saved()["status"], "pending")
         # What was picked does not count: the owner meant to ask, not to answer.

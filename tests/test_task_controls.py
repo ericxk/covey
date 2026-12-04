@@ -124,6 +124,35 @@ class TaskControlsTest(TopicFixture, unittest.TestCase):
         record = self.stop_click(ctx, job, "ou_member", kind="dispatch")
         self.assertEqual((record["cancel_requested_by"], record["cancel_requested_by_id"]), ("member", "ou_member"))
 
+    def test_group_retry_and_stop_auto_retry_put_operator_by_line(self):
+        from covey.core.groups import save_group
+        from covey.core.spaces import note_group
+        self.receive("om_fail", "run check")
+        job = self.app.runtime.jobs.queue.get_nowait()
+        self.app.runtime.unregister_reply_job(job)
+        ctx = self.topic("om_fail")
+        save_group(ctx.state_dir, "oc_chat", lambda rec: {**rec, "active": True, "external": False})
+        note_group(ctx.state_dir, "oc_chat", names={"ou_member": "张三"})
+        upsert_job_record(ctx.state_dir, job.message_id, topic_id=ctx.topic_id, chat_id="oc_chat",
+                          job_id=job.job_id, status="failed", execution_status="failed", backend="claude",
+                          harness_id="claude", kind="chat", user_text="run check", model="claude-sonnet",
+                          effort="medium", model_settings_snapshot=True, auto_retry_state="pending",
+                          card_id="card-fail", card_message_id="om_fail_card", card_sequence=2)
+        stopped = self.app.controls.stop_auto_retry(ctx, "oc_chat", job.job_id, operator_id="ou_member")
+        self.assertRegex(stopped, r"张三 · \d\d:\d\d")
+        replaced = []
+        with mock.patch.object(self.app.cards, "replace_record_card",
+                               side_effect=lambda c, rec, card: replaced.append(card) or True), \
+                mock.patch.object(self.app.cards, "create_streaming_reply", return_value=None):
+            retried = self.app.controls.retry_topic(ctx, "oc_chat", "ev-retry", job_id=job.job_id,
+                                                    operator_id="ou_member")
+        self.assertRegex(retried, r"张三 · \d\d:\d\d")
+        self.assertEqual(len(replaced), 1)
+        self.assertRegex(json.dumps(replaced[0], ensure_ascii=False), r"张三 · \d\d:\d\d")
+        updated = find_job_record(ctx.state_dir, job.message_id)
+        self.assertEqual(updated.get("retried_by_id"), "ou_member")
+        self.assertTrue(updated.get("retried_at"))
+
     def running_with_card(self):
         self.receive("om_a", "one")
         job = self.app.runtime.jobs.queue.get_nowait()

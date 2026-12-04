@@ -153,7 +153,7 @@ ANSWERED = "↪ 已收到回答"  # The status of a task card whose question was
 
 
 def recovery_view(record, text, *, word, headline, line="", topic, label, continued, moved_to, how, retry, actions,
-                  snapshot, detail="", title=""):
+                  snapshot, detail="", title="", by=""):
     """The recovery card of ``record``'s task from what app/turns/recovery_cards.py read and worded, in its task card's look
     (docs/ui.md 5.2 停住的卡): its row (cards/streaming.py task_head: ``topic``'s badge, the turn's ``title`` with its
     number grey, ``word``'s tag, a key of core/look.py STATES), then ``headline`` (what became of it or why, bold) and
@@ -173,7 +173,8 @@ def recovery_view(record, text, *, word, headline, line="", topic, label, contin
     if continued:
         status, lead = ANSWERED, None
     elif moved_to is not None:
-        status, lead = "↪ " + (how or "已重新开始"), md(grey(MOVED_LINE))
+        status = "↪ " + (how or "已重新开始")
+        lead = md(grey(MOVED_LINE) + (f"\n{grey(literal(by))}" if by else ""))
         text, retry, actions, detail = "", None, (), ""
     panels = [failure_details(literal(detail))] if detail else []
     if snapshot:

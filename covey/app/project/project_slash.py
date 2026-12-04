@@ -13,6 +13,7 @@
   ``ProjectTalk`` direct form (when sent bare)."""
 from __future__ import annotations
 
+import hashlib
 import threading
 import time
 from pathlib import Path
@@ -20,7 +21,7 @@ from types import SimpleNamespace
 
 from covey.app.card_actions import form_fields
 from covey.app.card_lanes import after_ack
-from covey.app.project.project_talk import card_url_of
+from covey.app.project.project_talk import card_url_of, repaint_card, update_card
 from covey.cards import project_slash as cards
 from covey.cards.steer_form import project_talk_sent
 from covey.core import app_manifest, inbound_ledger, project_slash as core, projects, timing
@@ -81,12 +82,13 @@ class ProjectSlash:
         state = Path(ctx.state_dir)
         rows = _project_rows(projects.records(state, chat_id))
         built = cards.picker_card(rows)
-        _, mid = self.messenger.create_and_send_card(
+        cid, mid = self.messenger.create_and_send_card(
             ctx.profile, chat_id, built, self.voice.key("project-picker", source), voice=self.voice)
         if not mid:
             self.runtime.log(f"project picker card not sent chat={chat_id[-8:]}")
             return ""
-        self._save_card(state, mid, {"kind": "project_picker", "chat_id": chat_id, "folded": False})
+        self._save_card(state, mid, {"kind": "project_picker", "chat_id": chat_id, "folded": False,
+                                     "card_id": cid, "sequence": 0})
         if shown is not None:
             shown(mid)
         return mid
@@ -99,9 +101,13 @@ class ProjectSlash:
             return ""
         folded = bool(saved.get("folded"))
         built = cards.picker_card(_project_rows(projects.records(state, chat_id))) if folded else cards.folded_picker_card()
-        if not self.messenger.patch_card(ctx.profile, message_id, built):
+        if not update_card(ctx, self.messenger, self.voice, message_id, built, tag="project-picker"):
             return ""
-        self._save_card(state, message_id, {**saved, "folded": not folded})
+        path = self._card_path(state, message_id)
+        with resource_lock("card", str(saved.get("card_id") or message_id)):
+            current = read_for_write(path)
+            if current:
+                write_json(path, {**current, "folded": not folded})
         return "unfold" if folded else "fold"
 
     # Incoming slash message routing (before butler) ----------------------------------------------
@@ -264,13 +270,15 @@ class ProjectSlash:
         else:
             built = cards.not_found_card(query, _project_rows(all_records), preview, has_media=has_media,
                                          has_quote=has_quote, has_body=has_body)
-        _, card_mid = self.messenger.create_and_send_card(
+        cid, card_mid = self.messenger.create_and_send_card(
             ctx.profile, chat, built, self.voice.key("project-pick", mid), voice=self.voice)
         if not card_mid:
             return ""
         self._save_card(state, card_mid, {
             "kind": "project_pick",
             "chat_id": chat,
+            "card_id": cid,
+            "sequence": 0,
             "query": query,
             "has_body": bool(has_body),
             "preview": preview,
@@ -307,6 +315,7 @@ class ProjectSlash:
     def _picker_submit(self, ctx, chat: str, source: str, event: dict) -> None:
         state = Path(ctx.state_dir)
         saved = self._read_card(state, source)
+        event_id = str(event.get("event_id") or "")
         if saved.get("kind") != "project_picker" or saved.get("chat_id") != chat:
             self.messenger.send_message(ctx.profile, chat, "这张选人卡已失效，请重新发 /p。",
                                         self.voice.key("project-picker-stale", source), voice=self.voice)
@@ -316,43 +325,51 @@ class ProjectSlash:
         text = str(fields.get("message") or "").strip()
         rows = _project_rows(projects.records(state, chat))
         if not text:
-            self._repaint(ctx, chat, source, cards.picker_card(rows, selected_id=pid, notice="⚠️ 还没写要说的话。"))
+            notice = "还没写要说的话。"
+            self._repaint(ctx, chat, source, cards.picker_card(rows, selected_id=pid, notice=notice),
+                          fallback_text=notice, event_id=event_id)
             return
         record = projects.read_record(state, pid) if pid else {}
         if not record or record.get("chat_id") != chat:
-            self._repaint(ctx, chat, source, cards.picker_card(
-                rows, text=text, notice="⚠️ 这个专项已经不在了，请另选一个专项。"))
+            notice = "这个专项已经不在了，请另选一个专项。"
+            self._repaint(ctx, chat, source, cards.picker_card(rows, text=text, notice=notice),
+                          fallback_text=notice, event_id=event_id)
             return
         path = self._card_path(state, source)
+        already = None
         with resource_lock("project-picker", str(path)):
             current = read_for_write(path)
             if current.get("sent"):
-                sent_name = str(current.get("sent_name") or "")
-                if not sent_name:
-                    sent_name = str(record.get("name") or "")
-                chosen_name = cut(sent_name, 30) or "专项"
-                self._repaint(ctx, chat, source, project_talk_sent(
-                    chosen_name, str(current.get("sent_text") or text),
-                    card_url=card_url_of(state, record, getattr(ctx, "profile", None))))
-                return
-            write_json(path, {**current, "sent": True, "sent_project": pid,
-                              "sent_name": str(record.get("name") or "专项"), "sent_text": text})
+                sent_name = str(current.get("sent_name") or "") or str(record.get("name") or "")
+                already = (cut(sent_name, 30) or "专项", str(current.get("sent_text") or text))
+            else:
+                write_json(path, {**current, "sent": True, "sent_project": pid,
+                                  "sent_name": str(record.get("name") or "专项"), "sent_text": text})
+        if already is not None:
+            chosen_name, sent_text = already
+            self._repaint(ctx, chat, source, project_talk_sent(
+                chosen_name, sent_text, card_url=card_url_of(state, record, getattr(ctx, "profile", None))),
+                fallback_text=f"已发给「{chosen_name}」负责人。", event_id=event_id)
+            return
         self.project_talk.deliver_text(
             ctx, chat, record, source, text,
             on_retry=lambda notice, _running: (
-                self._reset_picker_sent(path),
-                self._repaint(ctx, chat, source, cards.picker_card(rows, selected_id=pid, text=text, notice=notice)),
+                self._reset_card_sent(path, "project-picker"),
+                self._repaint(ctx, chat, source, cards.picker_card(rows, selected_id=pid, text=text, notice=notice),
+                              fallback_text=notice, event_id=event_id),
             ),
+            event_id=event_id,
         )
 
     @staticmethod
-    def _reset_picker_sent(path: Path) -> None:
-        with resource_lock("project-picker", str(path)):
+    def _reset_card_sent(path: Path, scope: str) -> None:
+        with resource_lock(scope, str(path)):
             write_json(path, {**read_for_write(path), "sent": False})
 
     def _pick_submit(self, ctx, chat: str, source: str, raw: dict, event: dict) -> None:
         state = Path(ctx.state_dir)
         saved = self._read_card(state, source)
+        event_id = str(event.get("event_id") or "")
         if saved.get("kind") != "project_pick" or saved.get("chat_id") != chat:
             self.messenger.send_message(ctx.profile, chat, "这张确认卡已失效，请重新发 /p。",
                                         self.voice.key("project-pick-stale", source), voice=self.voice)
@@ -369,29 +386,36 @@ class ProjectSlash:
         name = cut(record.get("name"), 30) or "专项"
         url = card_url_of(state, record, getattr(ctx, "profile", None))
         if projects.state_of(record) == projects.CANCELLED:
+            note_text = f"专项「{name}」已结束，这条消息没有发出。"
             self._repaint(ctx, chat, source, project_talk_sent(
-                name, str(saved.get("preview") or ""), card_url=url,
-                note_text=f"专项「{name}」已结束，这条消息没有发出。"))
+                name, str(saved.get("preview") or ""), card_url=url, note_text=note_text),
+                fallback_text=note_text, event_id=event_id)
             return
 
         # Atomically claim this pick card so double-clicks cannot deliver twice.
         path = self._card_path(state, source)
+        already = None
         with resource_lock("project-pick", str(path)):
             current = read_for_write(path)
             if current.get("sent"):
-                chosen_name = str(current.get("sent_name") or name)
-                if current.get("has_body"):
-                    self._repaint(ctx, chat, source, project_talk_sent(
-                        chosen_name, str(current.get("preview") or ""), card_url=url))
-                else:
-                    self._repaint(ctx, chat, source, cards.opened_pick_card(chosen_name, card_url=url))
-                return
-            write_json(path, {**current, "sent": True, "sent_project": pid, "sent_name": name})
+                already = (str(current.get("sent_name") or name), bool(current.get("has_body")),
+                           str(current.get("preview") or ""))
+            else:
+                write_json(path, {**current, "sent": True, "sent_project": pid, "sent_name": name})
+        if already is not None:
+            chosen_name, had_body, prev_text = already
+            if had_body:
+                self._repaint(ctx, chat, source, project_talk_sent(chosen_name, prev_text, card_url=url),
+                              fallback_text=f"已发给「{chosen_name}」负责人。", event_id=event_id)
+            else:
+                self._repaint(ctx, chat, source, cards.opened_pick_card(chosen_name, card_url=url),
+                              fallback_text=f"已打开「{chosen_name}」负责人对话卡。", event_id=event_id)
+            return
 
         if not saved.get("has_body"):
-            event_id = str(event.get("event_id") or source)
-            self.project_talk.open_for(ctx, chat, record, event_id)
-            self._repaint(ctx, chat, source, cards.opened_pick_card(name, card_url=url))
+            self.project_talk.open_for(ctx, chat, record, event_id or source)
+            self._repaint(ctx, chat, source, cards.opened_pick_card(name, card_url=url),
+                          fallback_text=f"已打开「{name}」负责人对话卡。", event_id=event_id)
             return
 
         src_event = saved.get("source_event")
@@ -399,25 +423,28 @@ class ProjectSlash:
         if isinstance(src_event, dict):
             ok = self.deliver_event(ctx, chat, record, src_event, orig_mid)
             if not ok:
-                with resource_lock("project-pick", str(path)):
-                    write_json(path, {**read_for_write(path), "sent": False})
+                self._reset_card_sent(path, "project-pick")
                 return
-            self._repaint(ctx, chat, source, project_talk_sent(name, str(saved.get("preview") or ""), card_url=url))
+            self._repaint(ctx, chat, source, project_talk_sent(name, str(saved.get("preview") or ""), card_url=url),
+                          fallback_text=f"已发给「{name}」负责人。", event_id=event_id)
             return
 
         preview = str(saved.get("preview") or "").strip()
         if preview:
-            self.project_talk.deliver_text(
-                ctx, chat, record, source, preview,
-                on_retry=lambda notice, _running: self.messenger.send_message(
-                    ctx.profile, chat, notice, self.voice.key("project-pick-retry", source), voice=self.voice),
-            )
+            def on_pick_retry(notice, _running):
+                self._reset_card_sent(path, "project-pick")
+                attempt = event_id or hashlib.sha1(notice.encode("utf-8")).hexdigest()[:12]
+                self.messenger.send_message(
+                    ctx.profile, chat, notice,
+                    self.voice.key("project-pick-retry", f"{source}-{attempt}"), voice=self.voice)
 
-    def _repaint(self, ctx, chat: str, source: str, built: dict) -> None:
-        if not (source and self.messenger.patch_card(ctx.profile, source, built)):
-            summary = built.get("config", {}).get("summary", {}).get("content") or "已处理"
-            self.messenger.send_message(ctx.profile, chat, summary,
-                                        self.voice.key("project-slash-note", source or chat), voice=self.voice)
+            self.project_talk.deliver_text(ctx, chat, record, source, preview,
+                                           on_retry=on_pick_retry, event_id=event_id)
+
+    def _repaint(self, ctx, chat: str, source: str, built: dict, *, fallback_text: str = "",
+                 event_id: str = "") -> None:
+        repaint_card(ctx, self.messenger, self.voice, chat, source, built,
+                     fallback_text=fallback_text, tag="project-slash", event_id=event_id)
 
     def _card_path(self, state: Path, message_id: str) -> Path:
         return state / "browse-cards" / (self.voice.safe_key(message_id) + ".json")
@@ -432,14 +459,24 @@ class ProjectSlash:
     # Option 2: throttled incremental sync of active Top-N projects onto Feishu '/' panel ---------
 
     def threads(self):
-        """Background sync thread when projects and dynamic Top-N slash sync are enabled."""
-        return (("project-slash", self.sync_loop),) if core.top_limit() > 0 else ()
+        """Background sync thread when dynamic Top-N slash sync is on, or once to clean up stale managed
+        ``/p_*`` commands after ``COVEY_PROJECT_SLASH_TOP`` is set to 0."""
+        if core.top_limit() > 0:
+            return (("project-slash", self.sync_loop),)
+        state = getattr(self.runtime, "state_dir", None)
+        saved = read_object(self.managed_path(state)) if state is not None else {}
+        if saved.get("managed") or (saved and not (saved.get("ok") is True
+                                                   and saved.get("last_digest") == core.specs_digest([]))):
+            return (("project-slash", self.sync_loop),)
+        return ()
 
     def sync_loop(self, ctx) -> None:
         wait = START_WAIT
         while not self.runtime.shutdown.wait(wait):
             try:
-                self.sync_dynamic(ctx)
+                res = self.sync_dynamic(ctx)
+                if core.top_limit() <= 0 and res.get("ok") and not self.managed_map(ctx.state_dir):
+                    return
             except Exception as exc:  # noqa: BLE001 - safe degradation, never disrupts main loop
                 self.runtime.log(f"project slash sync failed: {type(exc).__name__}: {cut(str(exc), 160)}")
             wait = TICK

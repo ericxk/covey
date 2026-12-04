@@ -9,6 +9,7 @@ import unittest
 from types import SimpleNamespace
 from unittest import mock
 
+from support.fake_lark import FakeCardKit
 from support.world import UnifiedCase
 
 CHAT = "oc_dm"
@@ -52,13 +53,27 @@ class ProjectTalkFlowTests(UnifiedCase):
             "binding_revision": 1, "project": {"id": self.pid, "role": projects.LEAD},
         })
         self.sent = []
-        self.patched = []
-        self.app.messenger.create_and_send_card = mock.Mock(
-            side_effect=lambda profile, chat, card, key, **kw: (
-                self.sent.append((chat, card, key)), ("cid_talk", f"om_talk_{len(self.sent)}"))[1])
-        self.app.messenger.patch_card = mock.Mock(
-            side_effect=lambda profile, mid, card: (self.patched.append((mid, card)), True)[1])
+        self._card_seq = 0
+        self.put_ok = True
+
+        def fake_api(profile, method, path, data, **kw):
+            if method == "POST":
+                self._card_seq += 1
+                return {"code": 0, "data": {"card_id": f"cid_talk_{self._card_seq}"}}
+            return {"code": 0} if self.put_ok else None
+
+        def fake_send(profile, chat, card_id, key, **kw):
+            mid = f"om_talk_{len(self.sent) + 1}"
+            created = [c for c in self.lark.calls if c.method == "POST"][-1].created
+            self.sent.append((chat, created, key))
+            return mid, False
+
+        self.lark = FakeCardKit(side_effect=fake_api, sent_effect=fake_send).start(self)
+        self.app.messenger.patch_card = mock.Mock(return_value=True)
         self.app.messenger.send_message = mock.Mock(return_value="om_notice")
+
+    def puts(self):
+        return [c for c in self.lark.calls if c.method == "PUT"]
 
     def click(self, raw, *, operator="owner", chat=CHAT, message_id="om_board1", event_id="ev1", form_value=None):
         event = {"event_id": event_id, "operator_id": operator, "chat_id": chat,
@@ -75,6 +90,8 @@ class ProjectTalkFlowTests(UnifiedCase):
         self.assertEqual(len(self.sent), 1)
         chat, card, _ = self.sent[0]
         self.assertEqual(chat, CHAT)
+        self.assertIs(card["config"]["update_multi"], True)
+        self.assertEqual(card["body"]["padding"], "12px")
         body = json.dumps(card, ensure_ascii=False)
         self.assertIn("发给「模型压缩专项」负责人", body)
         self.assertIn("发给负责人", body)
@@ -104,7 +121,12 @@ class ProjectTalkFlowTests(UnifiedCase):
         self.assertEqual((topic_id, text), (self.lead, "先压 P99 延迟"))
         self.assertEqual((source["kind"], source["via"]), (turn_source.OWNER, "card"))
         self.assertEqual(projects.read_record(self.state, self.pid)["state"], projects.ACTIVE)
-        self.assertIn("已发给「模型压缩专项」负责人", json.dumps(self.patched[-1][1], ensure_ascii=False))
+        self.app.messenger.patch_card.assert_not_called()
+        puts = self.puts()
+        self.assertEqual(len(puts), 2)
+        self.assertEqual([c.data["sequence"] for c in puts], [1, 2])
+        self.assertEqual(puts[-1].path, "/open-apis/cardkit/v1/cards/cid_talk_1")
+        self.assertIn("已发给「模型压缩专项」负责人", json.dumps(puts[-1].card, ensure_ascii=False))
 
     def test_submit_when_lead_is_running_steers_running_turn(self):
         self.click({"kind": pc.TALK_KIND, "project_id": self.pid}, event_id="ev1")
@@ -117,7 +139,8 @@ class ProjectTalkFlowTests(UnifiedCase):
                        message_id="om_talk_1", event_id="ev2", form_value={"message": "顺便补一份基准对比"})
         self.assertEqual(deliver.call_count, 1)
         self.assertEqual(deliver.call_args.args[2], "顺便补一份基准对比")
-        self.assertIn("已补充给「模型压缩专项」负责人", json.dumps(self.patched[-1][1], ensure_ascii=False))
+        self.app.messenger.patch_card.assert_not_called()
+        self.assertIn("已补充给「模型压缩专项」负责人", json.dumps(self.puts()[-1].card, ensure_ascii=False))
 
     def test_submit_when_lead_waits_for_answer_preserves_text_with_notice(self):
         self.click({"kind": pc.TALK_KIND, "project_id": self.pid}, event_id="ev1")
@@ -128,9 +151,39 @@ class ProjectTalkFlowTests(UnifiedCase):
         with mock.patch.object(claude.steering, "steer_stage", return_value="paused"):
             self.click({"kind": pc.TALK_SEND_KIND, "project_id": self.pid},
                        message_id="om_talk_1", event_id="ev2", form_value={"message": "保留我的话"})
-        body = json.dumps(self.patched[-1][1], ensure_ascii=False)
+        self.app.messenger.patch_card.assert_not_called()
+        body = json.dumps(self.puts()[-1].card, ensure_ascii=False)
         self.assertIn("正在等你回答问题", body)
         self.assertIn("保留我的话", body)
+        self.assertNotIn("⚠", body)
+
+    def test_put_card_failure_falls_back_with_real_notice_and_distinct_keys_per_attempt(self):
+        self.click({"kind": pc.TALK_KIND, "project_id": self.pid}, event_id="ev1")
+        self.put_ok = False
+        self.click({"kind": pc.TALK_SEND_KIND, "project_id": self.pid},
+                   message_id="om_talk_1", event_id="ev_empty_1", form_value={"message": "   "})
+        claude = self.app.apps["claude"]
+        job = BridgeReplyJob(job_id=11, user_text="old", chat_id=CHAT, message_id="om_wait2", timeout=0, topic_id=self.lead)
+        job.execution_started = True
+        self.app.runtime.jobs.register(job)
+        with mock.patch.object(claude.steering, "steer_stage", return_value="paused"):
+            self.click({"kind": pc.TALK_SEND_KIND, "project_id": self.pid},
+                       message_id="om_talk_1", event_id="ev_paused_2", form_value={"message": "第二条"})
+        self.assertEqual(self.app.messenger.send_message.call_count, 2)
+        first, second = self.app.messenger.send_message.call_args_list
+        self.assertIn("还没写要说的话", first.args[2])
+        self.assertNotIn("找「模型压缩专项」负责人说话", first.args[2])
+        self.assertIn("正在等你回答问题", second.args[2])
+        self.assertNotEqual(first.args[3], second.args[3])
+
+    def test_legacy_record_without_card_id_still_uses_patch_card(self):
+        mid = "om_legacy_talk"
+        write_json(self.state / "browse-cards" / (self.app.voice.safe_key(mid) + ".json"),
+                   {"topic_id": self.lead, "chat_id": CHAT, "project_id": self.pid})
+        self.click({"kind": pc.TALK_SEND_KIND, "project_id": self.pid},
+                   message_id=mid, event_id="ev_leg", form_value={"message": "  "})
+        self.app.messenger.patch_card.assert_called_once()
+        self.assertEqual(self.puts(), [])
 
 
 class PanelDeadLinkAndOverviewProjectTests(UnifiedCase):

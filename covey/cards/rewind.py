@@ -5,7 +5,7 @@ from pathlib import Path
 
 from covey.cards.elements import (callback, callback_button, md, note, panel_header, row, styled_panel,
                                            topic_button)
-from covey.core.text import safe_text
+from covey.core.text import literal, safe_text
 
 OPEN = "bridge_rewind_open"
 CONFIRM = "bridge_rewind_confirm"  # Its value's "files": the turn's files go back too.
@@ -82,7 +82,7 @@ def rewind_card(form):
     return styled_panel(panel_header("rewind", "回退一步", subtitle(form)), elements, "回退一步 · 去掉最新一轮")
 
 
-def done_card(form):
+def done_card(form, by=""):
     """The card once the turn is gone: what went, the files, and 撤销回退 while the conversation alone went."""
     done = form["done"]
     elements = [md(f"已去掉这一轮：{safe_text(form.get('user_text') or '（没有文字）', 120, markdown=True)}\n"
@@ -94,6 +94,8 @@ def done_card(form):
         # on one line with what a file rewind would have done read as done.
         elements += [note("这些文件没有改回，仍是这一轮改过的样子："),
                      md(file_lines(form["point"], form.get("workdir") or "", actions=False), size="notation")]
+    if by:
+        elements.append(note(literal(by)))
     if form.get("notice"):
         elements.append(md(form["notice"]))
     if not done.get("files"):

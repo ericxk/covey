@@ -366,21 +366,28 @@ class QuestionDisplay:
         (app/butler/relay_send.py linked; the topic's own plain, the row opens it), each card the topic's message, a quote of it
         going to the topic as a quote of the copy does (app/butler/relay_send.py remember_sent). Sent once, with the copy (its
         mirror_state); never raises: the copy goes all the same."""
-        from covey.app.butler.relay_send import linked, remember_sent
+        from covey.app.butler.relay_send import capped, linked, remember_sent
+        from covey.cards.pages import MAX_PAGES
         from covey.feishu.message_request import optimize_markdown
 
         chat, token, topic = str(record.get("chat_id") or ""), str(record.get("token") or ""), str(record.get("topic_id") or "")
         skip, sent = (topic,), []
         try:
             text = memory_words.for_chat(text, ctx.state_dir, chat)  # Display only, as Markdown before it is a card.
-            cut = output_pages(optimize_markdown(text, step_headings=False), topic_label(ctx.state_dir, topic), ask,
-                               link=lambda words: linked(ctx.state_dir, chat, None, words, ctx.profile, skip=skip)[1],
-                               finish=lambda built: linked(ctx.state_dir, chat, built, "", ctx.profile, skip=skip)[0])
-            for n, page in enumerate(cut.pages, 1):
+            label = topic_label(ctx.state_dir, topic)
+            link_fn = lambda words: linked(ctx.state_dir, chat, None, words, ctx.profile, skip=skip)[1]
+            finish_fn = lambda built: linked(ctx.state_dir, chat, built, "", ctx.profile, skip=skip)[0]
+            cut = output_pages(optimize_markdown(text, step_headings=False), label, ask, link=link_fn, finish=finish_fn)
+            if len(cut.pages) > MAX_PAGES:
+                # Past MAX_PAGES cards (docs/ui.md U10): keep the conclusion and point to the topic's file.
+                cut = output_pages(optimize_markdown(capped(text), step_headings=False), label, ask,
+                                   link=link_fn, finish=finish_fn)
+            pages = cut.pages[:MAX_PAGES]
+            for n, page in enumerate(pages, 1):
                 key = self.voice.key("question-top-output", token if n == 1 else f"{token}-p{n}")
                 if not self.messenger.send_message(ctx.profile, chat, page.text, key, reply_to_message_id=reply_to,
                                                    voice=self.voice, card=page.card, on_sent=sent.append):
-                    self.runtime.log(f"question top-level output not confirmed token={token[:10]} card={n}/{len(cut.pages)}")
+                    self.runtime.log(f"question top-level output not confirmed token={token[:10]} card={n}/{len(pages)}")
                     break
         except Exception as exc:  # noqa: BLE001 - the copy goes all the same
             self.runtime.log(f"question top-level output failed token={token[:10]}: {type(exc).__name__}")
@@ -472,7 +479,7 @@ class QuestionDisplay:
         """An answer that cannot be submitted yet is reported on one small card; when the answer
         goes through, that card says so instead of leaving a stale error behind."""
         path = ctx.state_dir / "questions" / (token + ".json")
-        card = answer_notice_card(f"⚠️ **回答还没提交**：{text}。改好后在问题卡上再点“提交回答”。")
+        card = answer_notice_card(f"**回答还没提交**：{text}。改好后在问题卡上再点“提交回答”。")
         source = json.loads(path.read_text()).get("answer_notice_message_id")
         if source and self.cards.repaint_browse_card(ctx, chat, mid, source, card):
             return

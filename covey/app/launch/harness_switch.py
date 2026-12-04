@@ -28,6 +28,7 @@ app/binding.py, and the next run's handoff (recent rounds and a transcript file)
 from __future__ import annotations
 
 import dataclasses
+import time
 from pathlib import Path
 
 from covey.app.binding import (STALE_CARD, active_task, current_binding_card, run_mode_of,
@@ -38,6 +39,7 @@ from covey.cards import switch_form
 from covey.cards.elements import notice_card
 from covey.cards.project_card import SWITCH_LEAD
 from covey.cards.launch_config import PAGES
+from covey.core import by_line
 from covey.core.menu_choice import budget_effort, chosen_work_mode, effort_options, parse_budget, named_budget, tier_pick
 from covey.cards.switch_form import (BUDGET, CANCEL, CONFIRM, HARNESS, MODEL, PAGE, PROVIDER,
                                               RUN_MODE, WORK_MODE, WORKSPACE, build_switch_card, stale_form)
@@ -433,8 +435,9 @@ class HarnessSwitch(CardActionQueue):
                 text = (f"已取消换配置，{'负责人' if lead_of(record) else '话题'}继续使用 {current['label']} · 思考预算 "
                         f"{current.get('effort') or '模型默认'}"
                         f"{tagged(current.get('work_mode'))}。")
-                self.replace(ctx, path, record, {**record, "status": "cancelled"}, notice_card(text, "已取消换配置"),
-                             "switch-cancel")
+                by = by_line.line(ctx.state_dir, chat, str(event.get("operator_id") or ""), time.time())
+                self.replace(ctx, path, record, {**record, "status": "cancelled"},
+                             notice_card(text, "已取消换配置", by=by), "switch-cancel")
                 return
             if record.get("config_pending"):
                 # Redrawing the card for the refusal also shows the chosen model's budgets.
@@ -483,11 +486,13 @@ class HarnessSwitch(CardActionQueue):
             # A stopped turn's 换个模型: it goes on now, on the new binding; its card follows in the topic's thread.
             went_on = self.go_on(ctx, record, click) if switched is not None and record.get("go_on") else None
             text = done_text(record, choice, effort, mode, place, switched, went_on)
+            by = by_line.line(ctx.state_dir, chat, str(event.get("operator_id") or ""), time.time())
             done = {**record, "status": "done", **({"switched": {"from": switched[0], "to": switched[1]}} if switched else {})}
-            if not self.replace(ctx, path, record, done, notice_card(text, "已换配置"), "switch-done"):
+            if not self.replace(ctx, path, record, done, notice_card(text, "已换配置", by=by), "switch-done"):
                 # With the sequence that write reserved (record holds it), never the one before it (rule 3).
                 self.save(path, {**done, "sequence": record["sequence"]})
-                self.tell(self.topics.apps[name], target, chat, text, "done", click, bool(record.get("top_level")))
+                self.tell(self.topics.apps[name], target, chat, f"{text}\n{by}" if by else text,
+                          "done", click, bool(record.get("top_level")))
         if switched is not None and record.get("top_level") and not lead_of(record):
             # A 停住了 relay whose 换个模型 opened this card: its buttons become one line (outside the form's lock).
             from covey.app.butler import relay_stops

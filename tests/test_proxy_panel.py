@@ -431,7 +431,7 @@ class PanelTests(ProxyCase):
         self.assertIn(f"**“没这个人”** {tag('没找到', 'neutral')}", self.text())
         with self.search(fail=RuntimeError('token expired')):
             self.click(panel.FIND, query='张三')
-        self.assertIn('⚠️ 查找联系人未完成：token expired', self.text())
+        self.assertIn("<font color='red'>●</font> 查找联系人未完成：token expired", self.text())
         self.assertNotIn('正在查找', self.text())
 
     def members(self, users, bots=1, total=None):
@@ -473,14 +473,14 @@ class PanelTests(ProxyCase):
         self.assertNotIn('甲', self.text().split('**添加**')[0])  # The members are not rows of their own.
         # A second 确认 (a click from the card before) has nothing left to confirm.
         self.assertEqual(self.click(panel.MEMBERS_ADD, pending=pending, revision=3), 'proxy_stale')
-        self.assertIn(STALE + '这个确认已失效', self.text())
+        self.assertIn(STALE.removeprefix('⚠️ ') + '这个确认已失效', self.text())
         self.assertEqual(len(records.read_contacts(self.state)), 3)
 
     def test_a_group_with_nobody_to_add_or_too_many_says_so_without_a_confirmation(self):
         self.open()
         with self.search(members=self.members([(OWNER, '王小明')])):
             self.click(panel.MEMBERS, group='oc_team', name='Covey 验收测试')
-        self.assertIn('⚠️ 群「Covey 验收测试」里没有可以加入的人：共 1 人，除去你自己和已在白名单的 1 人后为 0（机器人 1 个不加）。',
+        self.assertIn("<font color='red'>●</font> 群「Covey 验收测试」里没有可以加入的人：共 1 人，除去你自己和已在白名单的 1 人后为 0（机器人 1 个不加）。",
                       self.text())
         self.assertEqual(self.buttons(panel.MEMBERS_ADD), [])
         with self.search(members=self.members([('ou_a', '甲')], total=records.MEMBER_LIMIT + 1)):
@@ -777,10 +777,10 @@ class PanelTests(ProxyCase):
         self.assertEqual(self.click(panel.REMOVE, revision=1, confirm=True, contact='p2p:ou_zhang'), 'proxy_panel')
         self.assertIsNone(self.contact())
         self.assertEqual(self.click(panel.PAUSE, revision=1, contact='p2p:ou_zhang'), 'proxy_stale')
-        self.assertIn(STALE + GONE, self.text())
+        self.assertIn(STALE.removeprefix('⚠️ ') + GONE, self.text())
         self.assertEqual(self.click(panel.DISABLE, revision=1), 'proxy_panel')
         self.assertEqual(self.click(panel.DISABLE, revision=1), 'proxy_stale')  # Off already.
-        self.assertIn(STALE + '代答已经是关闭的。', self.text())
+        self.assertIn(STALE.removeprefix('⚠️ ') + '代答已经是关闭的。', self.text())
         self.assertEqual(self.click(panel.ENABLE, revision=1), 'proxy_panel')  # Still applies: it is off.
         # A search from an older revision runs; 添加 and 全部添加 of a result a newer search replaced do not.
         with self.search({'李四': [user('ou_li', '李四')]}):
@@ -790,7 +790,7 @@ class PanelTests(ProxyCase):
             self.click(panel.FIND, query='王五', revision=2)
         self.assertEqual(self.click(panel.ADD_ALL, lookup=first, revision=3), 'proxy_stale')
         self.assertEqual(self.click(panel.ADD, candidate='p2p:ou_li', lookup=first, revision=3), 'proxy_stale')
-        self.assertIn(STALE + '这个查找结果已被新的查找替换', self.text())
+        self.assertIn(STALE.removeprefix('⚠️ ') + '这个查找结果已被新的查找替换', self.text())
         self.assertIsNone(self.contact('p2p:ou_li'))
         self.assertEqual(self.click(panel.ADD_ALL, lookup=self.lookup_id(), revision=3), 'proxy_panel')
         self.assertIsNotNone(self.contact('p2p:ou_w'))
@@ -818,7 +818,7 @@ class PanelTests(ProxyCase):
         self.assertEqual(self.proxy.panel.click(self.ctx, self.click_event(panel.DISABLE), self.click_event(panel.DISABLE)['action_value'],
                                                 False), 'owner_only')
         self.assertTrue(records.read_settings(self.state)['enabled'])
-        self.assertIn(OWNER_ONLY, self.text())
+        self.assertIn(OWNER_ONLY.removeprefix('⚠️ '), self.text())
         self.assertEqual(self.click(panel.DISABLE, message='om_other'), 'proxy_unknown')
         self.assertEqual(self.click(panel.DISABLE, token='f' * 24, revision=1), 'proxy_unknown')
 

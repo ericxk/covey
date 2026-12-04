@@ -367,19 +367,36 @@ def link_button(label, url) -> dict:
 
 
 DONE_MARK = "✓"  # The mark the setting cards' notices started with before docs/ui.md 5.2.
-PROBLEM_MARK = "⚠️"  # A notice of a change that did not happen, or of something to fix first.
+# Legacy callers still prefix problem notices with a warning sign (also parsed by app/web/web_panels.py);
+# cards strip it and render the notice with a red dot at body size (docs/ui.md 5.2).
+PROBLEM_PREFIX = ("\u26a0\ufe0f", "\u26a0")
+
+
+def strip_problem_mark(text) -> tuple[bool, str]:
+    """(whether ``text`` began with a legacy warning sign, the text with that prefix stripped)."""
+    cleaned = str(text or "").strip()
+    for prefix in PROBLEM_PREFIX:
+        if cleaned.startswith(prefix):
+            return True, cleaned[len(prefix):].lstrip()
+    return False, cleaned
+
+
+def problem_line(text) -> dict:
+    """One body-size problem line leading with a red dot (no warning emoji)."""
+    _, body = strip_problem_mark(text)
+    return md(f"{dot('stopped')} {body}" if body else "")
 
 
 def receipt(text) -> dict:
     """What a setting card says after a change (docs/ui.md 5.2: 保存后用一句灰字回执): one grey line in small print, the
-    ✓ it used to start with left off. One that starts with ⚠️ (the change did not happen, or something comes first)
-    says so in the body's size and colour."""
-    text = str(text or "").strip()
-    if text.startswith(PROBLEM_MARK):
-        return md(text)
-    if text.startswith(DONE_MARK):
-        text = text[len(DONE_MARK):].lstrip()
-    return md(grey(text), size="notation")
+    ✓ it used to start with left off. A problem notice (legacy warning prefix) loses the emoji and renders at body size
+    with a red dot."""
+    is_problem, cleaned = strip_problem_mark(text)
+    if is_problem:
+        return md(f"{dot('stopped')} {cleaned}" if cleaned else "")
+    if cleaned.startswith(DONE_MARK):
+        cleaned = cleaned[len(DONE_MARK):].lstrip()
+    return md(grey(cleaned), size="notation")
 
 
 ASK_META = "_ask"  # The key of the "你问" block (cards/answer_card.py ask_block) that holds what a title bar says; never sent.

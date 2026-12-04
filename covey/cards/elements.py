@@ -6,6 +6,7 @@ vertical_spacing, elements)."""
 from __future__ import annotations
 
 from covey.core import card_limits
+from covey.core.text import literal
 
 
 def card(elements, summary=None, *, default_width=False, update_multi=False, padding="", spacing="", header=None,
@@ -74,11 +75,12 @@ def styled_panel(head, elements, summary, *, spacing="6px", forward=True):
                 spacing=spacing, header=head, forward=forward)
 
 
-def folded_panel(icon, title, item, top=()):
+def folded_panel(icon, title, item, top=(), *, forward=True):
     """A menu panel folded in place to its title bar and one grey line (点一下弹出，再点一下
     收回): ``top`` (the 设置 card's tab row) above the line, which says what unfolds it, ``item`` the menu's word for
     it (a quoted 「…」 label, or several)."""
-    return styled_panel(panel_header(icon, title), [*top, note(f"已收起 · 再点{item}展开")], f"{title} · 已收起")
+    return styled_panel(panel_header(icon, title), [*top, note(f"已收起 · 再点{item}展开")], f"{title} · 已收起",
+                        forward=forward)
 
 
 def menu_item(label):
@@ -158,9 +160,13 @@ def item(line, *buttons):
     return {"tag": "column_set", "flex_mode": "none", "horizontal_spacing": "4px", "columns": columns}
 
 
-def notice_card(text, summary):
-    """One padded markdown block: a closed form, or a stand-in where a richer card cannot go."""
-    return panel_card([{"tag": "markdown", "content": text}], summary)
+def notice_card(text, summary, by=""):
+    """One padded markdown block: a closed form, or a stand-in where a richer card cannot go. ``by``: in a group,
+    who did it and when (core/by_line.py), one grey line under it."""
+    elements = [{"tag": "markdown", "content": text}]
+    if by:
+        elements.append(note(literal(by)))
+    return panel_card(elements, summary)
 
 
 def form_button(name, label, *, primary=False, disabled=False):

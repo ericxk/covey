@@ -13,8 +13,11 @@ from types import SimpleNamespace
 from unittest import mock
 
 from covey.cards.dispatch_card import Dispatch, dispatch_card
+from covey.cards.elements import notice_card
 from covey.cards.question_cards import (BY_LINE, FORM_FIELDS, FORM_PAGE, PAGE_SIZE, PICK_OPTIONS, page_count, picks,
-                                        question_element, settled_element, settled_line, settled_title)
+                                        question_element, settled_element, settled_line, settled_summary, settled_title)
+from covey.cards.recovery import recovery_view
+from covey.cards.rewind import done_card as rewind_done_card
 from covey.cards.streaming import WEB_BUTTON_ID, build_stop_action_row, build_stream_card, topic_page_url
 from covey.core import by_line
 from covey.core.groups import save_group
@@ -106,9 +109,33 @@ class SettledQuestionTest(unittest.TestCase):
         aside = self.record(status="set_aside", response_kind="set_aside", **{BY_LINE: "张三 · 14:05"})
         self.assertIn("选了不处理", settled_line(aside)["content"])
         self.assertNotIn("你选了不处理", settled_line(aside)["content"])
+        self.assertIn("选了不处理：", settled_summary(aside))
+        self.assertNotIn("你选了不处理", settled_summary(aside))
+        self.assertIn("你选了不处理：", settled_summary(self.record(status="set_aside", response_kind="set_aside")))
         feedback = self.record(response_kind="feedback", feedback="不合适", **{BY_LINE: "张三 · 14:05"})
         self.assertIn("提了反馈", settled_line(feedback)["content"])
         self.assertNotIn("你提了反馈", settled_line(feedback)["content"])
+        self.assertIn("\n\n反馈：\n不合适", settled_summary(feedback))
+        self.assertNotIn("你的反馈", settled_summary(feedback))
+        self.assertIn("\n\n你的反馈：\n不合适", settled_summary(self.record(response_kind="feedback", feedback="不合适")))
+
+    def test_group_by_line_renders_on_notice_rewind_and_recovery_cards_only_when_given(self):
+        by = "张三 · 14:05"
+        self.assertIn(by, texts(notice_card("已换配置", "已换配置", by=by)))
+        self.assertNotIn(by, texts(notice_card("已换配置", "已换配置")))
+        form = {"token": "t" * 16, "job_id": 7, "topic": "T7", "user_text": "改代码",
+                "point": {"keep": True, "file_count": 0}, "done": {"files": 0, "at": 1700000000}}
+        self.assertIn(by, texts(rewind_done_card(form, by=by)))
+        self.assertNotIn(by, texts(rewind_done_card(form)))
+        rec = {"job_id": 7, "topic_id": "t" * 32, "status": "failed"}
+        card = recovery_view(rec, "", word="stopped", headline="失败", topic="T7", label="检查并继续",
+                             continued=False, moved_to=8, how="已重新开始", retry=None, actions=(),
+                             snapshot=None, by=by)
+        self.assertIn(by, texts(card))
+        plain = recovery_view(rec, "", word="stopped", headline="失败", topic="T7", label="检查并继续",
+                              continued=False, moved_to=8, how="已重新开始", retry=None, actions=(),
+                              snapshot=None)
+        self.assertNotIn(by, texts(plain))
 
 
 class PagedQuestionsTest(QuestionFixture, unittest.TestCase):
@@ -365,6 +392,40 @@ class LongReplyCapTest(unittest.TestCase):
             self.assertEqual(out.pages, ())
             self.assertIn("核心改动已完成", texts(out.tail))
             self.assertIn("超过 5 页", texts(out.tail))
+
+    def test_question_output_apart_caps_at_max_pages(self):
+        from covey.app.questions.question_display import QuestionDisplay
+        from covey.cards.pages import MAX_PAGES, Page, Paged
+        from covey.feishu.messenger import Voice
+
+        with tempfile.TemporaryDirectory() as folder:
+            state = Path(folder)
+            sent = []
+            messenger = SimpleNamespace(
+                send_message=lambda profile, chat, text, key, **kw: (sent.append((key, text, kw.get("card"))), True)[1])
+            display = QuestionDisplay(SimpleNamespace(voice=Voice("t", "COVEY_TEST")),
+                                      runtime=SimpleNamespace(state_dir=state, log=lambda *_: None),
+                                      messenger=messenger, cards=None, questions=None)
+            ctx = SimpleNamespace(state_dir=state, profile="p")
+            rec = {"chat_id": "oc_c", "token": "tok1234567890", "topic_id": "a" * 32}
+            long_text = "# 结论\n核心改动已完成。\n\n" + "\n\n".join(f"## 第 {i} 节\n" + "细节。" * 400 for i in range(80))
+            calls = []
+
+            def fake_pages(text, *args, **kw):
+                calls.append(text)
+                if len(calls) == 1:
+                    return Paged(tuple(Page({"schema": "2.0", "body": {"elements": []}}, f"p{i}") for i in range(MAX_PAGES + 3)))
+                return Paged((Page({"schema": "2.0", "body": {"elements": []}}, text),))
+
+            with mock.patch("covey.app.questions.question_display.output_pages", side_effect=fake_pages), \
+                    mock.patch("covey.app.butler.relay_send.linked", side_effect=lambda *a, **kw: (a[2], a[3])), \
+                    mock.patch("covey.app.butler.relay_send.remember_sent"):
+                display.output_apart(ctx, rec, long_text, None, "")
+            self.assertEqual(len(calls), 2)
+            self.assertLessEqual(len(sent), MAX_PAGES)
+            self.assertEqual(len(sent), 1)
+            self.assertIn("核心改动已完成", sent[0][1])
+            self.assertIn("全文见话题里的文件", sent[0][1])
 
 
 if __name__ == "__main__":

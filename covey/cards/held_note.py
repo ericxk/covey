@@ -7,7 +7,7 @@ from covey.cards.trace_view import clock
 
 NOTE_KIND = "bridge_note"
 LABEL = {
-    "held": "📝 **这条消息还没发给模型**：{waiting}还没答，提交回答时会一起带上",
+    "held": "**这条消息还没发给模型**：{waiting}还没答，提交回答时会一起带上",
     "next_round": "↪ **留作下一轮**：{waiting}回答后单独排队执行",
     "withdrawn": "**已撤回**，这条补充不会发送",
 }
@@ -80,7 +80,7 @@ def note_card(record):
                               for label, verb in buttons), flex="flow"))
         elements.append(quiet_fold("note_help", ANSWER_GIST, ANSWER_REQUIRED))
     summary = {"held": "补充已保存，随回答提交", "next_round": "补充留作下一轮"}.get(status, "补充")
-    return card(elements, summary, update_multi=True)
+    return card(elements, summary, update_multi=True, padding="12px")
 
 
 def feedback_chooser(topic_id, token, pending):
@@ -88,4 +88,4 @@ def feedback_chooser(topic_id, token, pending):
     return card([md("请选择要反馈的一组问题；其他问题保留待答。"), *(
         callback_button(f"反馈第 {i + 1} 组：{q['questions'][0]['question'][:40]}", {
             "kind": NOTE_KIND, "topic_id": topic_id, "token": token, "verb": "feedback", "question_token": q["token"]})
-        for i, q in enumerate(pending))], "选一组问题反馈")
+        for i, q in enumerate(pending))], "选一组问题反馈", padding="12px")

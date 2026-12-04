@@ -320,6 +320,22 @@ class MessengerCheckTest(_MessengerCase):
             self.assertTrue(self.messenger.patch_card("p", "om_1", card_of(300)))
         self.assertEqual(len(self.lark.calls), 1)
 
+    def test_send_message_refuses_an_over_limit_card_and_falls_back_to_markdown(self):
+        for bad in (card_of(201), card_of_bytes(30_001)):
+            self.lark.sent.clear()
+            self.assertTrue(self.messenger.send_message("p", "oc_1", "降级正文", "k1", voice=VOICE, card=bad))
+            self.assertEqual(len(self.lark.sent), 1)
+            self.assertIsNone(self.lark.sent[0]["card"])
+            self.assertEqual(self.lark.sent[0]["text"], "降级正文")
+        self.lark.sent.clear()
+        ok = card_of(10)
+        self.assertTrue(self.messenger.send_message("p", "oc_1", "正文", "k2", voice=VOICE, card=ok))
+        self.assertEqual(self.lark.sent[0]["card"], ok)
+
+    def test_expired_card_code_230031_explains_the_14_day_limit_and_points_to_web(self):
+        failure = Failure("api_rejected", code="230031", detail="message expired")
+        self.assertEqual(transport.reason(failure), "卡片已超过 14 天无法更新，请前往网页工作台查看（230031）")
+
 
 class PatchOrTellTest(_MessengerCase):
     def test_a_card_that_did_not_take_says_so_under_itself_once(self):

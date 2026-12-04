@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import re
 
+from covey.cards import ui
 from covey.cards.elements import button_row, callback, card, md, note, panel_header, plain
 from covey.core.owner_send import digest, placeholders
 from covey.core.text import literal
@@ -33,9 +34,9 @@ PHONE = re.compile(r"(?<!\d)(1[3-9]\d)\d{4}(\d{4})(?!\d)")
 
 # The card's heading by the draft's state, and whether the form (box and buttons) is there.
 STATES = {
-    "drafted": ("✉️ 代发草稿：确认后以你的身份发出", True),
-    "choose": ("✉️ 代发草稿：先选收件人", False),
-    "unresolved": ("✉️ 代发草稿：没找到收件人", False),
+    "drafted": ("代发草稿：确认后以你的身份发出", True),
+    "choose": ("代发草稿：先选收件人", False),
+    "unresolved": ("代发草稿：没找到收件人", False),
     "sending": ("正在以你的身份发送…", False),
     "sent": ("已以你的身份发出", False),
     "uncertain": ("可能已发出，没能确认", False),
@@ -66,7 +67,7 @@ def top_card(label, to_label, url=""):
                         f"有一条以你的身份发给{to_label or '别人'}的草稿，等你确认", [(TOP_TAG, "orange")], color="orange")
     link = md(f"[到话题里看 ›]({url})" if url else "在话题里的这张草稿上确认", size="notation")
     return card([link], f"{label + ' · ' if label else ''}代发草稿等你确认", default_width=True, update_multi=True,
-                padding="6px 12px 12px 12px", header=head)
+                padding="6px 12px 12px 12px", header=head, forward=False)
 
 
 def masked(text) -> str:
@@ -130,7 +131,8 @@ def owner_send_card(record, view) -> dict:
                          "要改的话在话题里说，让它重写草稿。")]
         blanks = placeholders(text)
         if blanks:  # T604 #41: 发送 refuses it (app/proxy/owner_send.py decide) until the box holds none.
-            elements.append(md("⚠️ **正文里还有没填的占位符**：" + "、".join(f"`{b.replace('`', '')}`" for b in blanks[:3])
+            elements.append(md(f"{ui.dot('stopped')} **正文里还有没填的占位符**："
+                               + "、".join(f"`{b.replace('`', '')}`" for b in blanks[:3])
                                + ("。先在框里改掉，现在点“发送”会被拒绝。" if editable(text)
                                   else "。这条在卡上不能改，请在话题里说，让它重写草稿；现在点“发送”会被拒绝。")))
         elements.append({"tag": "form", "name": "owner_send", "elements": [
@@ -167,7 +169,7 @@ def owner_send_card(record, view) -> dict:
     if state == "unsent" and "登录" in str(record.get("reason") or ""):
         elements.append(note("若网页端未登录，可点机器人菜单「代答」，在代答卡上点“去登录”扫码。"))
     if view.get("notice"):
-        elements.append(md(view["notice"]))
+        elements.append(ui.receipt(view["notice"]))
     sub, tag, color = BARS.get(state, BARS["drafted"])
     return card(elements, heading, default_width=True, padding="12px", forward=False,
                 header=panel_header("chat_outlined", "代发草稿", sub, [(tag, color)], color=color))

@@ -223,7 +223,7 @@ class SettingsHubTests(HubCase):
         click = {'kind': TAB, 'tab': 'doctor', 'from': 'main', 'token': old}
         event = {'event_id': 'ev-x', 'chat_id': 'dm', 'message_id': 'om_old'}
         self.assertEqual(self.hub.click(self.ctx, event, click, False), 'owner_only')  # Refused on the card.
-        self.assertIn(OWNER_ONLY, json.dumps(self.card(), ensure_ascii=False))
+        self.assertIn(OWNER_ONLY.removeprefix("⚠️ "), json.dumps(self.card(), ensure_ascii=False))
         self.assertEqual(self.press(click, 'ev-t1', message='om_old'), 'settings_tab')
         self.assertEqual((self.puts[-1][0], self.puts[-1][2], self.title()), ('oldcard', 1_762_400_003, '诊断'))
         taken = self.hub_record(old)
@@ -250,7 +250,7 @@ class SettingsHubTests(HubCase):
         self.assertEqual(self.press(click, 'ev-t1', operator=MEMBER), 'not_owner')  # The owner's private chat.
         event = {'event_id': 'ev-t2', 'chat_id': 'dm', 'message_id': 'om_s1'}
         self.assertEqual(self.hub.click(self.ctx, event, click, False), 'owner_only')
-        self.assertIn(OWNER_ONLY, json.dumps(self.card(), ensure_ascii=False))
+        self.assertIn(OWNER_ONLY.removeprefix("⚠️ "), json.dumps(self.card(), ensure_ascii=False))
         self.assertEqual((self.title(), self.hub_record()['tab'], self.hub_record()['status']), ('模型', 'config', 'open'))
         self.assertEqual(self.tabs()[0], ('模型', 'primary_filled'))
         self.assertEqual(self.press({**click, 'token': '0' * 24}, 'ev-t3'), 'settings_unknown')

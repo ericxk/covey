@@ -41,7 +41,7 @@ class HeldNoteCardLookTest(unittest.TestCase):
                 "waiting": waiting_for(pending)}
         card = note_card(note)
         self.assertEqual(card["body"]["elements"][0]["content"],
-                         "📝 **这条消息还没发给模型**：20:24 的 3 道题、20:24 的提问还没答，提交回答时会一起带上")  # No task numbers (T666).
+                         "**这条消息还没发给模型**：20:24 的 3 道题、20:24 的提问还没答，提交回答时会一起带上")  # No task numbers (T666).
         # What its buttons do: one grey line under them that opens on it, not a line between the note and the buttons.
         from covey.cards.held_note import ANSWER_GIST, ANSWER_REQUIRED
         help_line = card["body"]["elements"][-1]

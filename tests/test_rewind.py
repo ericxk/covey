@@ -397,6 +397,28 @@ class RewindTests(UnifiedCase):
         self.assertNotIn("resume_at", turn.options)
         self.assertIsNone(self.marker())
 
+    def test_group_click_puts_operator_by_line_on_done_and_undo_cards(self):
+        from covey.core.groups import save_group
+        from covey.core.spaces import note_group
+        save_group(self.ctx.state_dir, "chat", lambda rec: {**rec, "active": True, "external": False})
+        note_group(self.ctx.state_dir, "chat", names={"ou_member": "张三"})
+        form, path, _ = self.open()
+
+        def click_as(item, kind, **value):
+            event = {"chat_id": "chat", "event_id": "ev-grp-" + kind, "message_id": item["message_id"],
+                     "operator_id": "ou_member", "action_value": {"kind": kind, "token": item["token"], **value}}
+            with mock.patch.object(self.cards, "submit", side_effect=lambda busy, handler, *args: handler(*args) or True), \
+                    FakeCardKit({"data": {}}) as lark:
+                self.cards.dispatch(self.ctx, event)
+            return json.dumps([c.data for c in lark.calls], ensure_ascii=False)
+
+        done_payload = click_as(form, cards.CONFIRM, files=False)
+        self.assertRegex(done_payload, r"张三 · \d\d:\d\d")
+        saved = json.loads(path.read_text())
+        self.assertEqual(saved["done"]["by_id"], "ou_member")
+        undo_payload = click_as(saved, cards.UNDO)
+        self.assertRegex(undo_payload, r"张三 · \d\d:\d\d")
+
 
 class RewindCardTest(unittest.TestCase):
     def test_the_panel_of_a_turn_has_the_button_where_the_harness_can_rewind(self):

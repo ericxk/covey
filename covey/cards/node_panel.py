@@ -75,4 +75,4 @@ def node_panel_card(token, view, data, *, top=()):
     elements.append(note(ADD_NOTE))
     elements.append(item(note(NOTE), text_button('刷新', value(REFRESH), tone='primary')))
     subtitle = f"监控地址 {data['address']}" if data.get('address') else '监控服务尚未就绪'
-    return styled_panel(panel_header('computer_outlined', TITLE, subtitle), elements, TITLE)
+    return styled_panel(panel_header('computer_outlined', TITLE, subtitle), elements, TITLE, forward=False)

@@ -21,7 +21,7 @@ from __future__ import annotations
 import time
 from collections import Counter
 
-from covey.cards.ui import link_button, receipt
+from covey.cards.ui import link_button, receipt, strip_problem_mark
 from covey.core.text import literal
 from covey.cards.elements import (CARD_BYTES, CARD_NODES, callback_button, collapsible, element_count, fits,
                                             folded_panel, grey, item, json_size, md, menu_item, note, panel_header, plain, row, section,
@@ -223,7 +223,8 @@ def proxy_panel_card(token, view, *, settings, contacts, batches, choices, curre
                                  model_part(ui, settings, choices, current, limit))
         if whole:
             break
-    return styled_panel(head, elements, f"{TITLE} · {'已开启' if settings.get('enabled') else '已关闭'}")
+    return styled_panel(head, elements, f"{TITLE} · {'已开启' if settings.get('enabled') else '已关闭'}",
+                        forward=False)
 
 
 def web_card(ui, view, settings, contacts, pending, choices, current, recent, top, web):
@@ -247,7 +248,8 @@ def web_card(ui, view, settings, contacts, pending, choices, current, recent, to
                 *whitelist_part(view, contacts, False, drawn, empty=WEB_EMPTY),
                 *([note(f'只列最近加的 {RECENT_ROWS} 个，还有 {older} 个在网页里。')] if older > 0 else []),
                 heading('model', f'代答话题的模型 · {name} · 思考 {budget}'), note(WEB_NOTE), link_button(WEB_GO, web)]
-    return styled_panel(head, elements, f"{TITLE} · {'已开启' if settings.get('enabled') else '已关闭'}")
+    return styled_panel(head, elements, f"{TITLE} · {'已开启' if settings.get('enabled') else '已关闭'}",
+                        forward=False)
 
 
 def title_bar(settings):
@@ -289,8 +291,8 @@ def top_part(ui, view, settings, contacts, pending):
     warnings = []
     if not settings.get('user_profile'):
         words, name = ENV_NOTE['user_profile']
-        warnings.append(f'⚠️ {words}（{name}）')
-    warnings += ['⚠️ ' + problem for problem in settings.get('send_problems') or ()]
+        warnings.append(f'{words}（{name}）')
+    warnings += [strip_problem_mark(problem)[1] for problem in settings.get('send_problems') or ()]
     if warnings:
         top.append(note('\n'.join(warnings)))
     top.append(status_line(settings, contacts, pending))
@@ -459,7 +461,7 @@ def add_part(ui, view, listed):
             f"共 {members['total']} 人" + (f"（另有机器人 {members['bots']} 个）" if members.get('bots') else '')
             + f"；不加你自己和已在白名单的 {members['skipped']} 人。将以私聊代答加入 **{len(members['add'])} 人**，每人一个话题：\n"
             + named + (f' 等 {len(members["add"])} 人' if more > 0 else '')
-            + ('\n⚠️ 飞书只返回了部分成员（群的安全设置），只能加这些人。' if members.get('partial') else '')
+            + ('\n飞书只返回了部分成员（群的安全设置），只能加这些人。' if members.get('partial') else '')
             + '\n之后进群的人不会自动加入，可在白名单这个群的一行点“同步成员”补加。'))
         part.append(flow(ui.button(MEMBERS_ADD, f"确认添加 {len(members['add'])} 人", primary=True, fit=True,
                                    pending=members['id']),
@@ -580,11 +582,11 @@ def fitted(ui, view, contacts, head, top, rows, add, group_rows, candidate_rows,
 
 def folded_card():
     """The menu's own 代答 card folded in place (app/proxy/proxy_panel.py, a second click on the menu's 代答)."""
-    return folded_panel('proxy', TITLE, menu_item(TITLE))
+    return folded_panel('proxy', TITLE, menu_item(TITLE), forward=False)
 
 
 def expired_card(top=()):
     """``top``: the 设置 card's tab row, which stays usable on it."""
     head = panel_header('proxy', TITLE, '这张卡已过期', [('已过期', 'neutral')])
     return styled_panel(head, [*top, md('只有最新的一张代答卡能操作：请用最新的一张，或点机器人菜单「代答」重新打开。')],
-                        f'{TITLE} · 已过期')
+                        f'{TITLE} · 已过期', forward=False)

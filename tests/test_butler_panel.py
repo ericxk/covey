@@ -330,7 +330,7 @@ class ButlerPanelTests(UnifiedCase):
         # An option no release offers is not written.
         self.click({**self.option(panel_card.SUBAGENTS, 'same'), 'option': 'big'}, event_id='s3')
         self.assertEqual(self.settings().subagents, 'light')
-        self.assertIn(GONE, self.text())
+        self.assertIn(GONE.removeprefix('⚠️ '), self.text())
         self.page(REPOS)
         self.assertNotIn('子 Agent', self.text())
 
@@ -561,13 +561,13 @@ class ButlerPanelTests(UnifiedCase):
         self.assertEqual(self.outcomes(), ['not_owner', 'main_panel_unknown', 'main_panel_unknown'])
         panel = self.app.butler_panel
         self.assertEqual(panel.click(self.ctx, {'chat_id': 'dm', 'message_id': 'om_panel1'}, value, False), 'owner_only')
-        self.assertIn(OWNER_ONLY, self.text())
+        self.assertIn(OWNER_ONLY.removeprefix("⚠️ "), self.text())
         self.assertEqual(self.settings(), settings.Settings())
         self.click({**self.option(panel_card.COMPACT, '0'), 'option': '-5'}, event_id='c5')
-        self.assertIn(GONE, self.text())
+        self.assertIn(GONE.removeprefix('⚠️ '), self.text())
         self.part('topic')
         self.click({**self.option(panel_card.TOPIC_HARNESS, 'codex'), 'option': 'retired'}, event_id='c4')
-        self.assertIn(GONE, self.text())
+        self.assertIn(GONE.removeprefix('⚠️ '), self.text())
         self.assertEqual(self.settings(), settings.Settings())
 
     def test_a_settings_file_that_cannot_be_read_now_is_not_reset_and_the_card_says_so(self):
@@ -660,7 +660,7 @@ class ButlerPanelTests(UnifiedCase):
         # 推荐 on a card drawn before is no choice.
         self.click(self.option(panel_card.EFFORT, 'low'), event_id='c2')
         self.click({**self.option(panel_card.EFFORT, 'low'), 'option': RECOMMENDED}, event_id='c2b')
-        self.assertIn(GONE, self.text())
+        self.assertIn(GONE.removeprefix('⚠️ '), self.text())
         self.assertEqual(self.settings().effort, 'low')
         self.part('topic')
         self.assertEqual([o for o, _ in self.rows(panel_card.TOPIC_PROVIDER)], ['openai'])  # The same page.
@@ -689,7 +689,7 @@ class ButlerPanelTests(UnifiedCase):
         self.assertIn("<font color='grey'>模型</font>\u3000未选", self.text())
         self.click(self.option(panel_card.EFFORT, 'max'), event_id='c1')
         self.assertEqual((self.settings().model, self.settings().effort), ('', 'max'))
-        self.assertNotIn(GONE, self.text())
+        self.assertNotIn(GONE.removeprefix('⚠️ '), self.text())
         last = self.launch_rows('claude:claude-model')['effort']  # The same page.
         self.part('topic')
         self.assertEqual(self.rows(panel_card.TOPIC_EFFORT)[1:], [o for o in last if o[0] not in NAMELESS])
@@ -725,11 +725,11 @@ class ButlerPanelTests(UnifiedCase):
         self.click(self.option(panel_card.PROVIDER, 'anthropic'), event_id='c3')
         self.assertEqual((self.settings().model, self.settings().effort), ('a1', 'max'))  # The budget it offers too.
         self.click({**self.option(panel_card.PROVIDER, 'kiro'), 'option': ''}, event_id='c4')  # A card drawn before's 默认.
-        self.assertIn(GONE, self.text())
+        self.assertIn(GONE.removeprefix('⚠️ '), self.text())
         self.assertEqual((self.settings().model, self.settings().effort), ('a1', 'max'))
         self.assertTrue(self.cards[-1]['header']['subtitle']['content'].endswith('管家 A1'))
         self.click({**self.option(panel_card.PROVIDER, 'kiro'), 'option': 'gone'}, event_id='c6')
-        self.assertIn(GONE, self.text())
+        self.assertIn(GONE.removeprefix('⚠️ '), self.text())
         self.assertEqual(self.outcomes(), ['main_panel'] * 5)
 
     def test_without_claude_code_the_rows_show_the_harness_it_runs_on_and_a_model_picked_saves_it(self):
@@ -780,7 +780,7 @@ class ButlerPanelTests(UnifiedCase):
         self.click(self.option(panel_card.HARNESS, 'claude'), event_id='h3')
         self.assertEqual((self.settings().harness, self.settings().butler_harness), ('', 'claude'))
         self.click({**self.option(panel_card.HARNESS, 'claude'), 'option': 'dsh'}, event_id='h5')  # Cannot run the butler.
-        self.assertIn(GONE, self.text())
+        self.assertIn(GONE.removeprefix('⚠️ '), self.text())
         self.assertEqual(self.settings().butler_harness, 'claude')
         self.assertEqual(self.values('bridge_main_workspace'), [])  # Its workspace is no row of 管家 any more (v43).
 
@@ -847,7 +847,7 @@ class ButlerPanelTests(UnifiedCase):
         self.assertTrue(self.values(panel_card.TOPIC_HARNESS))
         # 展开 of a section no release has changes nothing.
         self.click({'kind': panel_card.SECTION, 'token': token, 'revision': 1, 'open': 'gone'}, event_id='c5')
-        self.assertIn(GONE, self.text())
+        self.assertIn(GONE.removeprefix('⚠️ '), self.text())
         self.assertTrue(self.values(panel_card.TOPIC_HARNESS))
         self.assertEqual(self.outcomes(), ['main_panel'] * 5)
 

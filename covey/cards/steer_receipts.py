@@ -215,4 +215,4 @@ def receipt_card(record, *, source=""):
             topic_button(label, tone=tone, value={"kind": kind, "topic_id": record.get("topic_id"),
                                                   "token": record.get("token"), "job_id": record.get("job_id")})
             for label, kind, tone in buttons]))
-    return card(elements, summary, update_multi=True)
+    return card(elements, summary, update_multi=True, padding="12px")

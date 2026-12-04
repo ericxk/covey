@@ -2,6 +2,7 @@
 sides, and a state said by its word or its coloured dot, never by a coloured emoji."""
 from __future__ import annotations
 
+import ast
 import json
 import re
 import sys
@@ -12,12 +13,41 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from support import REPO  # noqa: E402
 
-from covey.cards import answer_card, app_setup, dispatch_card, elements, node_cards, project_card  # noqa: E402
+from covey.cards import (answer_card, app_setup, dispatch_card, elements, held_note, node_cards, node_panel,
+                         owner_send, project_card, project_slash, proxy_panel, question_cards, steer_form,
+                         steer_receipts, ui)  # noqa: E402
 
-# The status marks the card templates drew as colour emoji (the 2026-12 audit's list); a model's answer keeps its own.
-STATUS_EMOJI = "✅⏳📌🟠🔴🟢📁📂📦❌📡⏹💤▶🏁🔗"
-# node_cards keeps the marker of ``machine_lines``' data line (app/web/web_panels.py reads it); the card draws a dot.
-MARKER_FILES = {"node_cards.py"}
+# The status & decorative marks card templates and user-facing emitters must not draw as colour emoji;
+# a model's answer keeps its own.
+STATUS_EMOJI = "✅⏳📌🟠🔴🟢⚪📁📂📦❌📡⏹💤▶🏁🔗⚠📝📄✉🤝⚙📋🔍💬🔀📥🔁⏸⏭⏰⚡"
+# Protocol-decoding allowlist (NOT whole-file skips):
+# - node_cards.py keeps leading 🟢🟠🔴⚪ markers in machine_lines for app/web/web_panels.py (dotted() turns them into dots).
+# - ui.py strips legacy warning signs sent by older/external callers without emitting them onto cards.
+PROTOCOL_STRINGS = {
+    "node_cards.py": frozenset({"🟢", "🟠", "🔴", "⚪", " \u26a0"}),
+    "ui.py": frozenset({"\u26a0\ufe0f", "\u26a0"}),
+}
+APP_SCANNED = (
+    REPO / "covey" / "app" / "project" / "project_talk.py",
+    REPO / "covey" / "app" / "project" / "project_slash.py",
+    REPO / "covey" / "app" / "steer" / "steering.py",
+    REPO / "covey" / "app" / "turns" / "reply_docs.py",
+    REPO / "covey" / "app" / "questions" / "question_display.py",
+)
+
+
+def non_docstring_strings(path: Path):
+    """Yield (lineno, value) for every non-docstring string literal in ``path``."""
+    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    doc_ids = set()
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)) and node.body:
+            first = node.body[0]
+            if isinstance(first, ast.Expr) and isinstance(first.value, ast.Constant) and isinstance(first.value.value, str):
+                doc_ids.add(id(first.value))
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in doc_ids:
+            yield node.lineno, node.value
 
 
 def framed(element):
@@ -74,19 +104,77 @@ class BodyPaddingTest(unittest.TestCase):
                     found.append(f"{path.name}:{number}")
         self.assertEqual(found, [])
 
+    def test_headerless_form_and_small_cards_set_explicit_padding(self):
+        qrec = {"token": "t" * 16, "status": "pending", "topic_id": "a" * 64, "chat_id": "oc_c", "job_id": 1,
+                "blocking": True, "questions": [{"id": "q1", "question": "继续吗？"}]}
+        nrec = {"token": "n" * 16, "topic_id": "a" * 64, "status": "held", "text": "补充"}
+        srec = {"token": "s" * 16, "topic_id": "a" * 64, "job_id": 1, "status": "sent", "text": "补充"}
+        cards = {
+            "steer_form": steer_form.steer_form(1, "T1", {"kind": "x"}),
+            "project_talk_form": steer_form.project_talk_form("专项", {"kind": "x"}),
+            "project_talk_sent": steer_form.project_talk_sent("专项", "你好"),
+            "closed_card": steer_form.closed_card("已关闭", "已关闭"),
+            "question_card": question_cards.question_card(qrec),
+            "answer_notice_card": question_cards.answer_notice_card("已提交"),
+            "question_feedback_card": question_cards.question_feedback_card(qrec),
+            "note_card": held_note.note_card(nrec),
+            "feedback_chooser": held_note.feedback_chooser("a" * 64, "t", [qrec]),
+            "receipt_card": steer_receipts.receipt_card(srec),
+            "disambig_card": project_slash.disambig_card("q", [{"id": "p1", "name": "A", "state": "进行中"}]),
+            "not_found_card": project_slash.not_found_card("q", []),
+            "opened_pick_card": project_slash.opened_pick_card("A"),
+        }
+        for name, built in cards.items():
+            with self.subTest(name=name):
+                self.assertEqual(built["body"].get("padding"), "12px")
+
+    def test_sensitive_cards_disable_forwarding(self):
+        settings = {"enabled": True, "group_chat_id": "oc_g", "user_profile": "me"}
+        sensitive = {
+            "owner_send_top": owner_send.top_card("T1", "张三", "https://example.invalid/t"),
+            "node_panel": node_panel.node_panel_card("t" * 24, {"revision": 1}, {"address": "127.0.0.1:9", "rows": []}),
+            "proxy_panel": proxy_panel.proxy_panel_card("t" * 24, {"revision": 1}, settings=settings, contacts=[],
+                                                        batches=[], choices={}, current=None),
+            "proxy_web": proxy_panel.proxy_panel_card("t" * 24, {"revision": 1}, settings=settings, contacts=[],
+                                                      batches=[], choices={}, current=None, web="https://example.invalid/p"),
+            "proxy_folded": proxy_panel.folded_card(),
+            "proxy_expired": proxy_panel.expired_card(),
+        }
+        for name, built in sensitive.items():
+            with self.subTest(name=name):
+                self.assertIs(built.get("config", {}).get("enable_forward"), False)
+
 
 class StatusMarksTest(unittest.TestCase):
-    def test_no_card_template_draws_a_status_emoji(self):
+    def test_no_card_template_or_audited_app_emitter_draws_a_status_emoji(self):
         found = []
-        for path in sorted((REPO / "covey" / "cards").glob("*.py")):
-            if path.name in MARKER_FILES:
-                continue
-            for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
-                if line.lstrip().startswith("#"):
-                    continue
-                if any(mark in line for mark in STATUS_EMOJI):
-                    found.append(f"{path.name}:{number}")
+        targets = [*sorted((REPO / "covey" / "cards").glob("*.py")), *APP_SCANNED]
+        for path in targets:
+            allowed = PROTOCOL_STRINGS.get(path.name, frozenset())
+            for number, text in non_docstring_strings(path):
+                stripped = text
+                for token in allowed:
+                    stripped = stripped.replace(token, "")
+                hits = [mark for mark in STATUS_EMOJI if mark in stripped]
+                if hits:
+                    found.append(f"{path.relative_to(REPO)}:{number} ({''.join(hits)})")
         self.assertEqual(found, [])
+
+    def test_receipt_and_problem_line_strip_warning_emoji_and_use_red_dot(self):
+        for built in (ui.receipt("⚠️ 没有保存"), ui.problem_line("⚠️ 没有保存"), ui.problem_line("没有保存")):
+            self.assertNotIn("⚠", built["content"])
+            self.assertIn("color='red'", built["content"])
+            self.assertIn("没有保存", built["content"])
+            self.assertNotIn("text_size", built)
+
+    def test_node_cards_alert_and_machine_lines_have_no_warning_emoji(self):
+        alert = node_cards.alert_text({"rule": "mem", "pct": 95, "at": 100}, "gpu1", [])
+        self.assertNotIn("⚠", alert)
+        line, _ = node_cards.machine_lines("gpu1", {}, {"cpu": {"pct": 12}, "mem": {"pct": 90},
+                                                        "disk": [{"path": "/", "pct": 87}]}, online=True, now=100)
+        self.assertNotIn("⚠", line)
+        self.assertIn("（偏满）", line)
+        self.assertNotIn("⚠", node_cards.dotted("🟠 gpu1 · 盘 87% ⚠"))
 
     def test_a_settled_line_leads_with_its_state_word(self):
         done = dispatch_card.settled_card(dispatch_card.DONE, "请求", url="https://example.invalid/x")

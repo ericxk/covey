@@ -28,6 +28,7 @@ from covey.app.binding import busy_reason, marker_path, read_marker, retire_open
 from covey.app.form_cards import click_token, publish_form, refused, replace_form_card
 from covey.cards.elements import notice_card
 from covey.cards.rewind import CANCEL, CONFIRM, KINDS, OPEN, UNDO, done_card, rewind_card
+from covey.core import by_line
 from covey.core.harness import backend_capabilities
 from covey.core.jobs import upsert_job_record
 from covey.app.menu_panel import valid_token
@@ -251,30 +252,36 @@ class RewindCards(CardActionQueue):
             if app is None:
                 return
             kind = raw["kind"]
+            operator = str(event.get("operator_id") or "")
             if kind == CANCEL and form.get("status") == "ready":
+                by = by_line.line(ctx.state_dir, chat, operator, time.time())
                 self.replace(ctx, path, form, {**form, "status": "cancelled"},
-                             notice_card("已取消回退，话题没有变化。", "已取消回退"), "rewind-cancel")
+                             notice_card("已取消回退，话题没有变化。", "已取消回退", by=by), "rewind-cancel")
             elif kind == CONFIRM and form.get("status") == "ready":
                 try:
-                    done = rewind_turn(self.topics, app, target, chat, form, raw.get("files") is True)
+                    done = {**rewind_turn(self.topics, app, target, chat, form, raw.get("files") is True), "by_id": operator}
                 except (ValueError, OSError) as exc:
                     self.refuse(ctx, path, form, str(exc) if isinstance(exc, ValueError)
                                 else f"内部错误（{type(exc).__name__}）", rewind_card)
                     return
+                by = by_line.line(ctx.state_dir, chat, operator, done["at"])
                 finished = {**form, "status": "done", "done": done, "notice": ""}
-                if not self.replace(ctx, path, form, finished, done_card(finished), "rewind-done"):
+                if not self.replace(ctx, path, form, finished, done_card(finished, by=by), "rewind-done"):
                     # With the sequence that write reserved (form holds it), never the one before it (rule 3).
                     write_json(path, {**finished, "sequence": form["sequence"]}, ensure_ascii=False)
             elif kind == UNDO and form.get("status") == "done" and not form["done"].get("files"):
                 try:
                     undo_rewind(self.topics, app, target, chat, form)
                 except (ValueError, OSError) as exc:
+                    done_info = form.get("done") or {}
+                    prev_by = by_line.line(ctx.state_dir, chat, str(done_info.get("by_id") or ""), done_info.get("at"))
                     self.refuse(ctx, path, form, str(exc) if isinstance(exc, ValueError)
-                                else f"内部错误（{type(exc).__name__}）", done_card)
+                                else f"内部错误（{type(exc).__name__}）", lambda item: done_card(item, by=prev_by))
                     return
+                by = by_line.line(ctx.state_dir, chat, operator, time.time())
                 undone = {**form, "status": "undone"}
                 if not self.replace(ctx, path, form, undone, notice_card(
-                        "已撤销回退，话题恢复到回退之前。", "已撤销回退"), "rewind-undo"):
+                        "已撤销回退，话题恢复到回退之前。", "已撤销回退", by=by), "rewind-undo"):
                     write_json(path, {**undone, "sequence": form["sequence"]}, ensure_ascii=False)
 
     def replace(self, ctx, path, form, candidate, card, kind):

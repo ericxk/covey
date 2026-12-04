@@ -7,10 +7,11 @@ import dataclasses
 import functools
 import signal
 import threading
+import time
 from types import SimpleNamespace
 from pathlib import Path
 
-from covey.core import placement, recovery, timing, turn_source
+from covey.core import by_line, placement, recovery, timing, turn_source
 from covey.core.butler import traits, worded
 from covey.core.checkpoint import read_checkpoint
 from covey.core.harness import BridgeContext
@@ -331,6 +332,7 @@ class TaskControls(Redelivery):
             return True
         chat_id = str(event.get("chat_id") or "")
         event_id = str(event.get("event_id") or event.get("message_id") or "")
+        operator_id = str(event.get("operator_id") or "")
         try:
             job_id = int(raw.get("job_id") or 0)
         except (ValueError, TypeError):
@@ -339,17 +341,17 @@ class TaskControls(Redelivery):
         def reply(text):
             self.messenger.reply(ctx, chat_id, text, self.voice.key("retry-action", event_id), voice=self.voice)
         if raw["kind"] == auto_retry.CANCEL_KIND:
-            text = self.stop_auto_retry(ctx, chat_id, job_id)
+            text = self.stop_auto_retry(ctx, chat_id, job_id, operator_id=operator_id)
             after_ack(lambda: reply(text))
         elif raw.get(relay_stops.RELAY):
             # Its card says what came of it from the records (the retry's task number, or why none): no task number here.
             after_ack(lambda: relay_stops.clicked(self, ctx, event, raw, lambda: (
-                self.retry_topic(ctx, chat_id, event_id, job_id=job_id), None)))
+                self.retry_topic(ctx, chat_id, event_id, job_id=job_id, operator_id=operator_id), None)))
         else:
             # The new task's card, the old card's update and the reply took 3.5 s in the click, over
             # Feishu's 3 s: all after the acknowledgement. A repeated click's follow-up
             # comes after this one and finds the task queued.
-            after_ack(lambda: reply(self.retry_topic(ctx, chat_id, event_id, job_id=job_id)))
+            after_ack(lambda: reply(self.retry_topic(ctx, chat_id, event_id, job_id=job_id, operator_id=operator_id)))
         return True
 
     def retired_action(self, ctx, event):
@@ -370,18 +372,22 @@ class TaskControls(Redelivery):
             self.messenger.reply(ctx, chat_id, text, self.voice.key("retired-button", event_id), voice=self.voice)
         return True
 
-    def stop_auto_retry(self, ctx, chat_id, job_id):
+    def stop_auto_retry(self, ctx, chat_id, job_id, *, operator_id=""):
         """停止自动重试 on a failed task card: cancel its pending automatic retry."""
         record = next((r for r in self.harness.topic_records(ctx, chat_id) if r.get("job_id") == job_id), None)
         if record is not None and auto_retry.cancel(self, ctx, record, "stopped"):
-            return f"已停止任务 #{job_id} 的自动重试。需要时点任务卡上的“检查并继续”。"
+            by = by_line.line(ctx.state_dir, chat_id, operator_id, time.time())
+            text = f"已停止任务 #{job_id} 的自动重试。需要时点任务卡上的“检查并继续”。"
+            return f"{text}\n{by}" if by else text
         if (record or {}).get("auto_retry_state") in {"submitting", "queued"}:
             return "自动重试已经开始；要停止它，在新的任务卡上点“停止”。"
         if record is not None and policy_retry.pending(record):
             # 不用重试 after a safety refusal: the same button, the retry on another model (app/turns/policy_retry.py).
             app = SimpleNamespace(runtime=self.runtime, cards=self.cards, controls=self, harness=self.harness)
             if policy_retry.cancel(app, ctx, record, "owner"):
-                return f"不换模型重试了，任务 #{job_id} 停在这里；需要时点“拆小再试”或“换个模型”。"
+                by = by_line.line(ctx.state_dir, chat_id, operator_id, time.time())
+                text = f"不换模型重试了，任务 #{job_id} 停在这里；需要时点“拆小再试”或“换个模型”。"
+                return f"{text}\n{by}" if by else text
         if (record or {}).get("policy_retry_state") in {"submitting", "queued"}:
             return "换模型重试已经开始；要停止它，在新的任务卡上点“停止”。"
         return f"任务 #{job_id} 没有待执行的自动重试。"
@@ -638,14 +644,15 @@ class TaskControls(Redelivery):
         self.runtime.unregister_reply_job(job)
 
     def retry_topic(self, ctx: BridgeContext, chat_id: str, message_id: str, *, job_id: int | None = None,
-                    automatic: int = 0) -> str:
+                    automatic: int = 0, operator_id: str = "") -> str:
         """检查并继续 on the topic's failed task (``job_id``); ``automatic``: the n-th automatic retry
         of the kind the task's record schedules (app/turns/auto_retry.py), 0 for a click."""
         with topic_lock(ctx):  # One retry at a time; its Feishu calls delay only this topic.
-            return self._retry_topic(ctx, chat_id, message_id, job_id=job_id, automatic=automatic)
+            return self._retry_topic(ctx, chat_id, message_id, job_id=job_id, automatic=automatic,
+                                     operator_id=operator_id)
 
     def _retry_topic(self, ctx: BridgeContext, chat_id: str, message_id: str, *, job_id: int | None = None,
-                     automatic: int = 0) -> str:
+                     automatic: int = 0, operator_id: str = "") -> str:
         active = self.runtime.jobs.topic_jobs(ctx.topic_id, chat_id)
         if active:
             if len(active) == 1 and (job_id is None or active[0].job_id == job_id):
@@ -680,14 +687,14 @@ class TaskControls(Redelivery):
             return self.redeliver_verified_result(ctx, chat_id, record)
         if kind == recovery.REDELIVER_FAILED:
             return self.redeliver_failed_delivery(ctx, chat_id, message_id, record)
-        return self.requeue(ctx, chat_id, message_id, record, automatic=automatic)
+        return self.requeue(ctx, chat_id, message_id, record, automatic=automatic, operator_id=operator_id)
 
     def dead_subagents(self, ctx, record):
         """{"subagents": ...} of a failed or interrupted turn's subagents (app/turns/subagent_recovery.py), {} for none."""
         found = subagent_recovery.collect(self.harness, ctx, record)
         return {"subagents": found} if found else {}
 
-    def requeue(self, ctx, chat_id, message_id, record, *, automatic=0, fallback=None):
+    def requeue(self, ctx, chat_id, message_id, record, *, automatic=0, fallback=None, operator_id=""):
         """Queue the recorded task again with its recorded model settings, under the topic's
         current binding (a click on a stale card was refused before this). ``fallback``: a retry after a safety
         refusal (app/turns/policy_retry.py; {"of", "category", "model", "name"}): the same request on that model, as a new
@@ -767,12 +774,17 @@ class TaskControls(Redelivery):
             if recorded and isinstance(exc, Exception):
                 self.not_queued(ctx, job, exc)  # Its record does not stay queued with nothing to run it.
             raise
-        upsert_job_record(ctx.state_dir, record["key"], retried_by=job.message_id)
+        retried_at = time.time()
+        by = "" if (automatic or fallback) else by_line.line(ctx.state_dir, chat_id, operator_id, retried_at)
+        upsert_job_record(ctx.state_dir, record["key"], retried_by=job.message_id,
+                          **({} if (automatic or fallback) else {"retried_by_id": operator_id, "retried_at": retried_at}))
         if quiet:
             butler_reactions.start(self.messenger, ctx.state_dir, ctx.profile, job, self.runtime.log, again=True)
         elif job.top_message:
             butler_reactions.top_queued(self.messenger, ctx.profile, job, self.runtime.log, again=True)
         self.cards.replace_record_card(ctx, record, self.asked_card(ctx, record, recovery_card(
-            record, state_dir=ctx.state_dir, moved_to=job.job_id, automatic=kind, moved=moved)))
+            record, state_dir=ctx.state_dir, moved_to=job.job_id, automatic=kind, moved=moved, by=by)))
         queued_line = f"本话题任务已重新入队，任务 #{job.job_id}。"
+        if by:
+            queued_line = f"{queued_line}\n{by}"
         return f"{queued_line}\n{card_notice}" if card_notice else queued_line

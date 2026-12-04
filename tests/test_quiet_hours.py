@@ -147,7 +147,7 @@ class AlertNightTest(unittest.TestCase):
         self.event("once", rule="oom", count=1)
         self.alerts.round(self.ctx)
         self.alerts.round(self.ctx)
-        self.assertEqual([text.splitlines()[0] for _, _, text, _ in self.messenger.sent], ["⚠️ **盒子 有进程因内存不足被杀**"])
+        self.assertEqual([text.splitlines()[0] for _, _, text, _ in self.messenger.sent], ["**盒子 有进程因内存不足被杀**"])
         self.assertEqual(self.record("mem")["state"], "pending")
         self.assertTrue(self.record("mem")["held"])
         self.assertEqual(sum("node alert held" in line for line in self.runtime.lines), 1)  # Said once.

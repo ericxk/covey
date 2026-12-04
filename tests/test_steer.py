@@ -1409,7 +1409,8 @@ class ArrivalSteerTest(TopicFixture, unittest.TestCase):
         self.assertEqual(self.others(), [queued])
         # Not in: now it gets its card, which says why, and the task's card says 没送到 (B7).
         notice, status = self.drawn["om_late"]
-        self.assertIn(f"⚠️ 没有补充到 #{self.running.job_id}：这一轮在收尾，收不了补充了", notice)
+        self.assertIn(f"没有补充到 #{self.running.job_id}：这一轮在收尾，收不了补充了", notice)
+        self.assertNotIn("⚠", notice)
         self.assertNotIn("请在本轮结束后", notice)
         self.assertIn(f"点“现在补给 #{self.running.job_id}”", notice)
         self.assertEqual(status, f"排队 · 这句话会在 #{self.running.job_id} 结束后单独执行")

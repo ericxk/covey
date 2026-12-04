@@ -149,6 +149,27 @@ class HarnessSwitchTests(UnifiedCase):
         latest = model_usage.recent(self.ctx.state_dir, 'chat')[-1]
         self.assertEqual((latest['model'], latest['effort'], latest['kind']), ('claude:claude-model', 'max', 'switch'))
 
+    def test_group_cancel_and_confirm_put_operator_by_line_on_notice_card(self):
+        from covey.core.groups import save_group
+        from covey.core.spaces import note_group
+        save_group(self.ctx.state_dir, 'chat', lambda rec: {**rec, 'active': True, 'external': False})
+        note_group(self.ctx.state_dir, 'chat', names={'ou_member': '张三'})
+
+        def click_as(item, kind, option=None, tag=''):
+            event = {'chat_id': 'chat', 'event_id': 'ev-grp-' + kind + str(option) + tag,
+                     'message_id': item['message_id'], 'operator_id': 'ou_member',
+                     'action_value': {'kind': kind, 'token': item['token']}, 'option': option}
+            with mock.patch.object(self.switch, 'submit', side_effect=lambda busy, handler, *args: handler(*args) or True), \
+                    FakeCardKit({'data': {}}) as lark:
+                self.switch.dispatch(self.ctx, event)
+            return json.dumps([c.data for c in lark.calls], ensure_ascii=False)
+
+        form, _, _ = self.open(click='open-cancel')
+        self.assertRegex(click_as(form, hs.CANCEL, tag='1'), r'张三 · \d\d:\d\d')
+        form, path, _ = self.open(click='open-confirm')
+        self.click(form, hs.MODEL, 'claude:claude-model', tag='2')
+        self.assertRegex(click_as(json.loads(path.read_text()), hs.CONFIRM, tag='2'), r'张三 · \d\d:\d\d')
+
     def test_a_message_routed_before_a_switch_goes_to_the_new_harness(self):
         """换配置 committed while the message was being read (its details, ~0.5 s): it is submitted to the
         topic's new Harness, and its history line written once."""

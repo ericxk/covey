@@ -157,7 +157,7 @@ def doc_line(text, url, group) -> str:
     sections = sum(1 for heading, _ in parts(text) if heading)
     facts = [f"约 {count} 字", *([f"{sections} 节"] if sections else []),
              *([f"{len(tables(text))} 张表"] if tables(text) else []), "本群成员可看" if group else "只有你能看"]
-    return f"📄 **全文在云文档** <font color='grey'>{' · '.join(facts)}</font>　[打开全文]({url})"
+    return f"**全文在云文档** <font color='grey'>{' · '.join(facts)}</font>　[打开全文]({url})"
 
 
 def digest(text) -> str:

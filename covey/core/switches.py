@@ -37,6 +37,9 @@ KNOWN = (
     "COVEY_FIGURES", "COVEY_UI", "COVEY_LEAD_THREAD",
     "COVEY_COLLAB",
 )
+# Documented in docs/configuration.md's inventory table (环境变量与选项一览) and shown in diagnostics even before
+# joining the quick-reference table above.
+INVENTORY_KNOWN = ("COVEY_MENU_SLASH_COMMANDS",)
 # On unset (T813, the owner's call on the default-off switches; COVEY_MEMORY_LEARN by T908 M6): the value each holds then
 # (docs/configuration.md 默认已开).
 DEFAULTS = {"COVEY_PROJECTS": "1", "COVEY_PROJECT_TIDY": "suggest", "COVEY_PROJECT_AUTOWAKE": "1", "COVEY_PROJECT_ASK": "1",
@@ -80,7 +83,8 @@ def shown(environ=None) -> list:
     environ = os.environ if environ is None else environ
     found = []
     try:
-        for name in KNOWN:
+        names = list(dict.fromkeys((*KNOWN, *INVENTORY_KNOWN)))
+        for name in names:
             if SECRET_NAME.search(name):
                 continue
             value = next((environ[spelling] for spelling in cenv.spellings(name) if spelling in environ), None)

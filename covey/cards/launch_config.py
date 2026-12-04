@@ -312,7 +312,7 @@ def launch_form_card(token, *, model, choices, effort, workspace=None, names=(),
                                   limit=limit) if choice else []
         if legacy:
             settings += [workspace_setting('workspace', WORKSPACE_ACTION, workspace, names,
-                                           last=[(MANAGE_OPTION, '⚙️ 添加或管理工作区…')],
+                                           last=[(MANAGE_OPTION, '添加或管理工作区…')],
                                            labels={name: f'{name} · {title}' for name, title in devices.items()}),
                          run_mode_setting('run_mode', MODE_ACTION, run_mode)]
         elif device_options:

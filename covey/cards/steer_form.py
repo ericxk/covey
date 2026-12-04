@@ -31,7 +31,8 @@ def steer_form(job_id, label, raw, *, text="", notice="", arrives=True):
             "tag": "button", "name": "submit", "form_action_type": "submit", "type": "primary",
             "text": plain("提交补充"),
             # Open only while the task runs (closed when it ends): the topic list's preview says so.
-            "behaviors": [{"type": "callback", "value": raw}]}]}], f"{label + ' ' if label else ''}在做 · 补充表单")
+            "behaviors": [{"type": "callback", "value": raw}]}]}], f"{label + ' ' if label else ''}在做 · 补充表单",
+        update_multi=True, padding="12px")
 
 
 def project_talk_form(name, raw, *, running=False, card_url="", text="", notice=""):
@@ -51,7 +52,7 @@ def project_talk_form(name, raw, *, running=False, card_url="", text="", notice=
     return card([*top, {"tag": "form", "name": "project_talk", "elements": [field, {
         "tag": "button", "name": "submit", "form_action_type": "submit", "type": "primary",
         "text": plain("发给负责人"), "behaviors": [{"type": "callback", "value": raw}]}]}],
-        f"找「{shown}」负责人说话")
+        f"找「{shown}」负责人说话", update_multi=True, padding="12px")
 
 
 def project_talk_sent(name, text, *, steered=False, card_url="", note_text=""):
@@ -67,7 +68,7 @@ def project_talk_sent(name, text, *, steered=False, card_url="", note_text=""):
     elements = [first]
     if text:
         elements.append(markdown_panel("talk_sent", "查看发出的内容", text))
-    return card(elements, f"已发给「{shown}」负责人")
+    return card(elements, f"已发给「{shown}」负责人", update_multi=True, padding="12px")
 
 
 def closed_card(text, summary, *, unsent=None):
@@ -76,7 +77,7 @@ def closed_card(text, summary, *, unsent=None):
     elements = [md(text)]
     if unsent is not None:
         elements.append(markdown_panel("steer_receipt", "查看未发出的内容", unsent or "（空）"))
-    return card(elements, summary)
+    return card(elements, summary, update_multi=True, padding="12px")
 
 
 def latest_request(line):

@@ -185,7 +185,8 @@ class MemoryTabTests(MemoryCase):
         # An older card's button for what was decided: the reason, not a crash, and nothing written.
         self.assertEqual(self.press({'kind': cards.ACCEPT, 'token': self.hub.token('dm', 'ev-menu'), 'revision': 1,
                                      'key': yes, 'op': 'accept'}, 'ev-a2'), 'memory_tab')
-        self.assertIn('⚠️', text_of(self.card()))
+        self.assertIn("color='red'", text_of(self.card()))
+        self.assertNotIn('⚠️', text_of(self.card()))
         self.assertEqual(len(memstore.entries(self.state, scope='global')), 1)
 
     def test_the_review_list_pages(self):

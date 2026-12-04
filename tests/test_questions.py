@@ -1166,7 +1166,7 @@ class SkipAllTest(QuestionFixture, unittest.TestCase):
                 self.click({"option_0": "0", "supplement": supplement}, "om_qcard")
                 _, chat, _, source, card = self.app.cards.repaint_browse_card.call_args.args
                 self.assertEqual((chat, source), ("oc_chat", "om_qcard"))
-                self.assertEqual(card["body"]["elements"][-1]["content"], "⚠️ " + NOTE_EMPTY)  # Under the form.
+                self.assertEqual(card["body"]["elements"][-1]["content"], "<font color='red'>●</font> " + NOTE_EMPTY)  # Under the form.
                 self.assertIn('"tag": "form"', json.dumps(card))  # Still open: written and sent again.
         self.rpc.answer.assert_not_called()
         self.assertEqual(json.loads(self.path.read_text())["status"], "pending")
@@ -1967,7 +1967,7 @@ class FoldOlderQuestionTest(TopicFixture, unittest.TestCase):
                 _, chat, _, source, card = self.app.cards.repaint_browse_card.call_args.args
                 self.assertEqual((chat, source), ('oc_chat', message))
                 self.assertEqual(card['body']['elements'][-1]['content'],
-                                 '⚠️ 这组问题已收起，#1106 又提了问题，请在新卡上回答')
+                                 "<font color='red'>●</font> 这组问题已收起，#1106 又提了问题，请在新卡上回答")
                 self.assertIn('已收起 → #1106 又提了问题', text_of(card))
                 self.assertNotIn('"tag": "form"', json.dumps(card))
                 publish.assert_not_called()  # No feedback card opened.
@@ -1994,7 +1994,7 @@ class FoldOlderQuestionTest(TopicFixture, unittest.TestCase):
                 self.assertTrue(self.click(message, **value))
                 _, _, _, source, card = self.app.cards.repaint_browse_card.call_args.args
                 self.assertEqual(source, message)
-                self.assertIn('⚠️ 这组问题已收起', text_of(card))
+                self.assertIn("<font color='red'>●</font> 这组问题已收起", text_of(card))
                 self.assertEqual(self.now(self.old_token)['status'], 'superseded')
         self.app.messenger.send_message.assert_not_called()
 
@@ -2013,7 +2013,7 @@ class FoldOlderQuestionTest(TopicFixture, unittest.TestCase):
         self.assertEqual(source, 'om_note_card')
         new, old = clock(self.new['created_at']), clock(self.old['created_at'])
         self.assertEqual([e['content'] for e in card['body']['elements'][:2]], [
-            f'📝 **这条消息还没发给模型**：{new} 的 2 道题还没答，提交回答时会一起带上',
+            f'**这条消息还没发给模型**：{new} 的 2 道题还没答，提交回答时会一起带上',
             f'{old} 的提问已收起，改等 {new} 的 2 道题。'])  # By the time they were asked, no task numbers (T666).
         # Its buttons act on #1106's questions: 当反馈发出 sends it as their feedback.
         with mock.patch.object(self.app.questions, 'submit_question_feedback') as feedback:

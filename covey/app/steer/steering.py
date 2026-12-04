@@ -128,7 +128,7 @@ class Steering(SteerForms, SteerReceiptFlow, SteerInterrupt):
                     and self._card_for_unsent(ctx, queued, notice, line)):
                 return  # A message that arrived with no card of its own gets one now: it is the next round, and says why.
             if (queued.progress and not queued.execution_started and self.cards.update_job_streaming_reply(
-                    ctx, queued, self.cards.render_stream_status(queued, "排队", [f"⚠️ {notice}", queue_hint(queued)]),
+                    ctx, queued, self.cards.render_stream_status(queued, "排队", [notice, queue_hint(queued)]),
                     force=True, idempotency_prefix=self.voice.key("queued-notice", mid), allow_replacement=False)):
                 if line:
                     self.cards.update_card_activity(ctx, queued, line)
@@ -143,7 +143,7 @@ class Steering(SteerForms, SteerReceiptFlow, SteerInterrupt):
         goes into the task before it) once it did not go in: it stays queued as the next round, its status line and
         ``notice`` saying so. Whether the card went out; the caller holds the execution lock."""
         progress = self.cards.create_streaming_reply(
-            ctx, queued, self.cards.render_stream_status(queued, "排队", [f"⚠️ {notice}", queue_hint(queued)]),
+            ctx, queued, self.cards.render_stream_status(queued, "排队", [notice, queue_hint(queued)]),
             **({"status": line} if line else {}))
         if not progress:
             return False
@@ -257,7 +257,7 @@ class Steering(SteerForms, SteerReceiptFlow, SteerInterrupt):
                 return False
             notice = f"补充没有发出：{refused}；本条继续排队，按顺序执行"
             if not (form and self.cards.repaint_browse_card(ctx, chat, mid, form, self.steer_form_card(
-                    target, raw, text=text or "", notice=f"⚠️ {notice}。"))):
+                    target, raw, text=text or "", notice=f"{notice}。"))):
                 self.queued_card_notice(ctx, chat, queued, notice, mid)
             return False
         note = {"sent": f"已作为补充交给在做的任务 #{target.job_id}，不再单独做",
@@ -332,7 +332,7 @@ class Steering(SteerForms, SteerReceiptFlow, SteerInterrupt):
         preview = " ".join(shown_preview(record if record else text).split())
         preview = preview[:80] + ("…" if len(preview) > 80 else "")
         at = time.strftime('%H:%M', time.localtime(float((record or {}).get("sent_at") or time.time())))
-        self.cards.set_task_element(ctx, job, latest_request(f"📝 **最新补充** {at} · 已补充 · {literal(preview)}"
+        self.cards.set_task_element(ctx, job, latest_request(f"**最新补充** {at} · 已补充 · {literal(preview)}"
                                                              + (f" · {after}" if after else "")),
                                     before="current_question")
 
@@ -348,7 +348,7 @@ class Steering(SteerForms, SteerReceiptFlow, SteerInterrupt):
             preview = preview[:80] + ("…" if len(preview) > 80 else "")
             at = time.strftime("%H:%M")
             self.cards.set_task_element(ctx, target, latest_request(
-                f"📝 **最新补充** {at} · {state} · {literal(preview)}：{literal(str(why))}"), before="current_question")
+                f"**最新补充** {at} · {state} · {literal(preview)}：{literal(str(why))}"), before="current_question")
         except Exception as exc:  # noqa: BLE001 - the queued message's own card says it
             self.runtime.log(f"unsent supplement not shown on its task job=#{queued.job_id}: {type(exc).__name__}")
 

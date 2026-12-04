@@ -67,8 +67,9 @@ AUDIT_REJECTED = "230028"
 # What a refusal is, in the owner's words, for the line that goes when a card could not be shown (feishu/messenger.py
 # publish_card): by Feishu's code first, else by the failure's category. Feishu's own message (``detail``) follows only an
 # unknown code, cut short; it never carries the request's content.
-CARD_NODES_OVER, CARD_SIZE_OVER = "300305", "200860"
+CARD_NODES_OVER, CARD_SIZE_OVER, CARD_EXPIRED = "300305", "200860", "230031"
 CODE_REASONS = {CARD_NODES_OVER: "卡片超过飞书一张卡 200 个组件的上限", CARD_SIZE_OVER: "卡片超过飞书一张卡的大小上限",
+                CARD_EXPIRED: "卡片已超过 14 天无法更新，请前往网页工作台查看",
                 AUDIT_REJECTED: "内容里有邮箱或手机号，被飞书的安全审核拦下"}
 CATEGORY_REASONS = {"rate_limited": "飞书限流，暂时不收", "network": "网络出错，飞书没有确认",
                     "network_timeout": "飞书超时没有回应", "authentication": "机器人的飞书鉴权没过",

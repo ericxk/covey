@@ -120,7 +120,7 @@ class DoctorTabTests(HubCase):
         self.assertIn("这次没查成", json.dumps(self.card(), ensure_ascii=False))
         event = {"event_id": "ev-t5", "chat_id": "dm", "message_id": "om_s1"}
         self.assertEqual(self.hub.click(self.ctx, event, self.tab("模型"), False), "owner_only")
-        self.assertIn(OWNER_ONLY, json.dumps(self.card(), ensure_ascii=False))
+        self.assertIn(OWNER_ONLY.removeprefix("⚠️ "), json.dumps(self.card(), ensure_ascii=False))
 
 
 if __name__ == "__main__":

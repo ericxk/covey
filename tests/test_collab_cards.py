@@ -54,7 +54,7 @@ class BuildTest(Case):
         pending = ask(to="c" * 16, state=collab.TAKEN, number=1)
         built = view.collab_card(sample(asks=[answered, pending]))
         text = texts(built)
-        self.assertEqual(built["header"]["title"]["content"], "🤝 协作 · 由 T3 汇总")
+        self.assertEqual(built["header"]["title"]["content"], "协作 · 由 T3 汇总")
         self.assertIn("汇总方", text)
         self.assertIn("T5", text)
         self.assertIn("负责人（迁移）", text)
@@ -71,7 +71,7 @@ class BuildTest(Case):
     def test_the_owner_names_win_over_the_labels_and_a_clarification_says_so(self):
         built = view.collab_card(sample(asks=[ask(number=2, state=collab.QUEUED)]), names={"a" * 16: "管家"})
         text = texts(built)
-        self.assertEqual(built["header"]["title"]["content"], "🤝 协作 · 由 管家 汇总")
+        self.assertEqual(built["header"]["title"]["content"], "协作 · 由 管家 汇总")
         self.assertIn("澄清", text)
         self.assertNotIn("咨询 ·", text)
 
@@ -148,7 +148,7 @@ class SendTest(CardCase):
     def test_starting_sends_the_card_in_the_integrators_thread_and_no_line_says_the_same_again(self):
         record = self.begin()
         [create] = [call for call in self.fake.calls if call.method == "POST"]
-        self.assertEqual(create.created["header"]["title"]["content"], f"🤝 协作 · 由 {self.label(self.integrator)} 汇总")
+        self.assertEqual(create.created["header"]["title"]["content"], f"协作 · 由 {self.label(self.integrator)} 汇总")
         self.assertIn(self.label(self.helper), texts(create.created))
         sent = self.fake.send.call_args
         self.assertEqual(sent.kwargs["reply_to_message_id"], "om_i")  # The thread of the integrator.

@@ -7,6 +7,7 @@ requeue fallback if that turn finishes before reading it) or starts a direct own
 folded or done (reopening it through ``owner_turn``)."""
 from __future__ import annotations
 
+import hashlib
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -15,10 +16,12 @@ from covey.app.card_lanes import after_ack
 from covey.app.topic_links import link_for
 from covey.cards.steer_form import TALK_KIND, TALK_SEND_KIND, project_talk_form, project_talk_sent
 from covey.core import projects, turn_source
+from covey.core.card_sequence import file_card, reserve
 from covey.core.deliveries import delivery_path, read_delivery
 from covey.core.history_storage import append_history
 from covey.core.jobs import find_job_record
-from covey.core.state import read_json, write_json
+from covey.core.locks import resource_lock
+from covey.core.state import read_for_write, read_json, read_object, write_json
 from covey.core.steer import SteerRefused, SteerUncertain
 from covey.core.text import cut
 from covey.core.topics import remember_topic_message, route_message
@@ -37,6 +40,42 @@ def card_url_of(state_dir, record, profile=None) -> str:
         return ""
 
 
+def update_card(ctx, messenger, voice, source: str, built: dict, *, tag: str = "project-talk") -> bool:
+    """Replace card ``source`` in place via CardKit when ``browse-cards/`` holds its ``card_id``, or via
+    IM ``patch_card`` for legacy cards sent before ``card_id`` was persisted."""
+    if not source:
+        return False
+    path = Path(ctx.state_dir) / "browse-cards" / (voice.safe_key(source) + ".json")
+    saved = read_object(path)
+    card_id = str(saved.get("card_id") or "")
+    if card_id:
+        with resource_lock("card", card_id):
+            current = read_for_write(path)
+            if current.get("card_id") == card_id:
+                seq = reserve(file_card(path, current, shared=False))
+                return messenger.put_card(
+                    ctx.profile, card_id, built, sequence=seq,
+                    key=voice.safe_key(voice.key(f"{tag}-put", f"{source}-{seq}")),
+                ) is not None
+        return False
+    return bool(messenger.patch_card(ctx.profile, source, built))
+
+
+def repaint_card(ctx, messenger, voice, chat: str, source: str, built: dict, *,
+                 fallback_text: str = "", tag: str = "project-talk", event_id: str = "") -> bool:
+    """Update card ``source`` in place, falling back to a plain message carrying ``fallback_text`` (never
+    discarding an error/retry notice) under a per-attempt idempotency key."""
+    if update_card(ctx, messenger, voice, source, built, tag=tag):
+        return True
+    summary = built.get("config", {}).get("summary", {}).get("content") or "消息已处理"
+    text = str(fallback_text or "").strip() or summary
+    attempt = str(event_id or "").strip() or hashlib.sha1(text.encode("utf-8")).hexdigest()[:12]
+    messenger.send_message(
+        ctx.profile, chat, text, voice.key(f"{tag}-note", f"{source or chat}-{attempt}"), voice=voice,
+    )
+    return False
+
+
 def open_form(ctx, messenger, voice, chat, record, event_id, *, running=False, log=None) -> str:
     """Send a top-level direct-talk form card for ``record``'s lead, route replies on it to the lead, and record its
     ownership in ``browse-cards/`` so ``ProjectTalk.submit`` can validate later submits. Returns the sent message id."""
@@ -45,7 +84,7 @@ def open_form(ctx, messenger, voice, chat, record, event_id, *, running=False, l
     name = cut(record.get("name"), 30) or "专项"
     url = card_url_of(state, record, getattr(ctx, "profile", None))
     built = project_talk_form(name, {"kind": TALK_SEND_KIND, "project_id": pid}, running=running, card_url=url)
-    _, mid = messenger.create_and_send_card(ctx.profile, chat, built, voice.key("project-talk", event_id), voice=voice)
+    cid, mid = messenger.create_and_send_card(ctx.profile, chat, built, voice.key("project-talk", event_id), voice=voice)
     if not mid:
         if log is not None:
             log(f"project talk form not sent project={pid[:8]}")
@@ -54,7 +93,7 @@ def open_form(ctx, messenger, voice, chat, record, event_id, *, running=False, l
         remember_topic_message(state, lead, chat, mid)
         route_message(state, chat, mid, lead, holder=lead)
     write_json(state / "browse-cards" / (voice.safe_key(mid) + ".json"),
-               {"topic_id": lead, "chat_id": chat, "project_id": pid})
+               {"topic_id": lead, "chat_id": chat, "project_id": pid, "card_id": cid, "sequence": 0})
     return mid
 
 
@@ -116,6 +155,7 @@ class ProjectTalk:
         pid = str(record["id"])
         name = cut(record.get("name"), 30) or "专项"
         source = str(event.get("message_id") or "")
+        event_id = str(event.get("event_id") or "")
         mapping = state / "browse-cards" / (self.voice.safe_key(source) + ".json")
         saved_card = read_json(mapping) if source and mapping.exists() else {}
         if saved_card.get("chat_id") != chat or saved_card.get("project_id") != pid:
@@ -127,14 +167,18 @@ class ProjectTalk:
         url = card_url_of(state, record, getattr(ctx, "profile", None))
         submit_raw = {"kind": TALK_SEND_KIND, "project_id": pid}
         if not text:
-            self._repaint(ctx, chat, source, project_talk_form(name, submit_raw, card_url=url, notice="⚠️ 还没写要说的话。"))
+            notice = "还没写要说的话。"
+            self._repaint(ctx, chat, source, project_talk_form(name, submit_raw, card_url=url, notice=notice),
+                          fallback_text=notice, event_id=event_id)
             return
         self.deliver_text(ctx, chat, record, source, text,
                           on_retry=lambda notice, running: self._repaint(
                               ctx, chat, source,
-                              project_talk_form(name, submit_raw, running=running, card_url=url, text=text, notice=notice)))
+                              project_talk_form(name, submit_raw, running=running, card_url=url, text=text, notice=notice),
+                              fallback_text=notice, event_id=event_id),
+                          event_id=event_id)
 
-    def deliver_text(self, ctx, chat, record, source, text, *, on_retry) -> None:
+    def deliver_text(self, ctx, chat, record, source, text, *, on_retry, event_id="") -> None:
         """Deliver ``text`` from card ``source`` directly to ``record``'s lead (steers running, starts new turn,
         idempotent by ``source``), calling ``on_retry(notice, running)`` on recoverable refusal or repainting to
         ``project_talk_sent`` on success/terminal state."""
@@ -146,28 +190,31 @@ class ProjectTalk:
         name = cut(record.get("name"), 30) or "专项"
         url = card_url_of(state, record, getattr(ctx, "profile", None))
         if record.get("state") == projects.CANCELLED:
-            self._repaint(ctx, chat, source, project_talk_sent(
-                name, text, card_url=url, note_text=f"专项「{name}」已结束，这条消息没有发出。"))
+            note_text = f"专项「{name}」已结束，这条消息没有发出。"
+            self._repaint(ctx, chat, source, project_talk_sent(name, text, card_url=url, note_text=note_text),
+                          fallback_text=note_text, event_id=event_id)
             return
         found = butler_projects.lead_target(SimpleNamespace(state_dir=ctx.state_dir, topics=self.env.topics), record)
         if found is None:
-            on_retry("⚠️ 负责人话题读不到，这次没有发出。内容已保留，可稍后再试。", False)
+            on_retry("负责人话题读不到，这次没有发出。内容已保留，可稍后再试。", False)
             return
         app, lead_ctx = found
         mid = "talk-" + self.voice.safe_key(source)
         # Idempotency: a double-click on a slow client repaints the receipt without sending a second message.
         saved = read_delivery(delivery_path(state, lead, mid))
         if saved is not None and saved.get("status") != "refused":
-            self._repaint(ctx, chat, source, project_talk_sent(name, text, steered=True, card_url=url))
+            self._repaint(ctx, chat, source, project_talk_sent(name, text, steered=True, card_url=url),
+                          fallback_text=f"已补充给「{name}」负责人。", event_id=event_id)
             return
         if find_job_record(state, mid) or app.runtime.jobs.settling(mid):
-            self._repaint(ctx, chat, source, project_talk_sent(name, text, steered=False, card_url=url))
+            self._repaint(ctx, chat, source, project_talk_sent(name, text, steered=False, card_url=url),
+                          fallback_text=f"已发给「{name}」负责人。", event_id=event_id)
             return
         origin = turn_source.make(turn_source.OWNER, asserted_by=turn_source.PARTY_OWNER,
                                   origin={"message_id": source}, via="card")
         job = butler_topics.live_turn(app, lead_ctx, chat)
         if job is not None and app.steering.steer_stage(job) == "paused":
-            on_retry("⚠️ 负责人正在等你回答问题，先回答问题卡，或直接引用专项卡回复。", True)
+            on_retry("负责人正在等你回答问题，先回答问题卡，或直接引用专项卡回复。", True)
             return
         if job is not None:
             again = butler_topics.next_turn(text=text, prompt=text, title=name, source=origin,
@@ -175,26 +222,27 @@ class ProjectTalk:
             try:
                 app.steering.deliver_steer(lead_ctx, job, text, mid, shown=text, requeue=again)
             except SteerRefused as exc:
-                on_retry(f"⚠️ 没有发出：{exc}。内容已保留，可直接再次提交。", True)
+                on_retry(f"没有发出：{exc}。内容已保留，可直接再次提交。", True)
                 return
             except SteerUncertain:
-                self._repaint(ctx, chat, source, project_talk_sent(
-                    name, text, card_url=url, note_text=f"可能已补充给「{name}」负责人，送达未确认，请勿重复提交。"))
+                note_text = f"可能已补充给「{name}」负责人，送达未确认，请勿重复提交。"
+                self._repaint(ctx, chat, source, project_talk_sent(name, text, card_url=url, note_text=note_text),
+                              fallback_text=note_text, event_id=event_id)
                 return
             try:
                 projects.update(state, pid, project_loop.owner_spoke)
             except (KeyError, ValueError, OSError):
                 pass
-            self._repaint(ctx, chat, source, project_talk_sent(name, text, steered=True, card_url=url))
+            self._repaint(ctx, chat, source, project_talk_sent(name, text, steered=True, card_url=url),
+                          fallback_text=f"已补充给「{name}」负责人。", event_id=event_id)
             return
         append_history(lead_ctx.history_path, "user", text, {"message_id": mid})
         if app.submission.enqueue_chat_job(lead_ctx, text, chat, mid, title=name, source=origin) is None:
-            on_retry("⚠️ 没有发出：模型配置无法确认。内容已保留，可稍后再试。", False)
+            on_retry("没有发出：模型配置无法确认。内容已保留，可稍后再试。", False)
             return
-        self._repaint(ctx, chat, source, project_talk_sent(name, text, steered=False, card_url=url))
+        self._repaint(ctx, chat, source, project_talk_sent(name, text, steered=False, card_url=url),
+                      fallback_text=f"已发给「{name}」负责人。", event_id=event_id)
 
-    def _repaint(self, ctx, chat, source, built) -> None:
-        if not (source and self.messenger.patch_card(ctx.profile, source, built)):
-            summary = built.get("config", {}).get("summary", {}).get("content") or "消息已处理"
-            self.messenger.send_message(ctx.profile, chat, summary, self.voice.key("project-talk-note", source or chat),
-                                        voice=self.voice)
+    def _repaint(self, ctx, chat, source, built, *, fallback_text="", event_id="") -> None:
+        repaint_card(ctx, self.messenger, self.voice, chat, source, built,
+                     fallback_text=fallback_text, tag="project-talk", event_id=event_id)

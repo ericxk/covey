@@ -63,7 +63,7 @@ def picker_card(rows: list[dict], *, selected_id: str = "", text: str = "", noti
     if not rows:
         body = [
             md("**当前没有进行中的专项**"),
-            note("直接发要做的事让管家安排，或发 /board 查看全部工作。"),
+            note("直接发要做的事让管家安排，或在网页工作台查看全部工作。"),
         ]
         return styled_panel(head, body, "找专项负责人 · 暂无进行中专项", forward=False)
 
@@ -153,8 +153,8 @@ def disambig_card(
         elements.append(ui.stacked(_row_line(row), [btn]))
     if len(candidates) > MAX_DISAMBIG:
         elements.append(note(f"仅显示最活跃的前 {MAX_DISAMBIG} 个；可换更具体的关键词重发 /p"))
-    return card(elements, f"确认发给哪个专项（{cut(shown_q, 16)}）", default_width=True, padding="12px",
-                spacing="6px", forward=False)
+    return card(elements, f"确认发给哪个专项（{cut(shown_q, 16)}）", default_width=True, update_multi=True,
+                padding="12px", spacing="6px", forward=False)
 
 
 def not_found_card(
@@ -172,10 +172,11 @@ def not_found_card(
     title = f"**没找到「{literal(shown_q)}」对应的专项**" if shown_q else "**选一个专项发消息**"
     elements: list[dict] = [md(title + (f"\n{notice}" if notice else ""))]
     if not rows:
-        elements.append(note("当前没有进行中或停住的专项。直接发给管家安排，或发 /board 查看全部。"))
+        elements.append(note("当前没有进行中或停住的专项。直接发给管家安排，或在网页工作台查看全部。"))
         if preview:
             elements.append(note("保留内容：" + cut(preview, PREVIEW_CHARS)))
-        return card(elements, "未找到对应专项", default_width=True, padding="12px", spacing="6px", forward=False)
+        return card(elements, "未找到对应专项", default_width=True, update_multi=True, padding="12px",
+                    spacing="6px", forward=False)
 
     suffix = _media_suffix(has_quote, has_media) if has_body else ""
     hint = (f"内容已保留，点下面专项直接发出{suffix}" if has_body
@@ -216,7 +217,8 @@ def not_found_card(
         elements.append({"tag": "form", "name": "project_pick_other", "elements": [select, submit]})
 
     summary = f"未找到专项「{cut(shown_q, 16)}」" if shown_q else "选一个专项发消息"
-    return card(elements, summary, default_width=True, padding="12px", spacing="6px", forward=False)
+    return card(elements, summary, default_width=True, update_multi=True, padding="12px", spacing="6px",
+                forward=False)
 
 
 def opened_pick_card(name: str, card_url: str = "") -> dict:
@@ -224,4 +226,5 @@ def opened_pick_card(name: str, card_url: str = "") -> dict:
     shown = cut(name, 30) or "专项"
     head = f"**已打开「{literal(shown)}」负责人对话卡**\n{grey('在下方新弹出的对话卡里写内容即可。')}"
     first = item(md(head), ui.link_button("打开专项卡", card_url)) if card_url else md(head)
-    return card([first], f"已打开「{shown}」负责人对话卡", default_width=True, padding="12px", forward=False)
+    return card([first], f"已打开「{shown}」负责人对话卡", default_width=True, update_multi=True,
+                padding="12px", forward=False)

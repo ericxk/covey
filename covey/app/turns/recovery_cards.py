@@ -16,7 +16,7 @@ from covey.cards.project_card import SEND_LABEL, TALK_KIND
 from covey.cards.recovery import POLICY_STOP_LABEL, recovery_view, result_actions, switch_route
 from covey.cards.review import compact_text
 from covey.cards.streaming import card_title_for_question
-from covey.core import failure, projects, recovery, turn_words
+from covey.core import by_line, failure, projects, recovery, turn_words
 from covey.core.checkpoint import read_checkpoint
 from covey.core.butler import traits_of, worded
 from covey.core.metrics import ended, job_took, took_text
@@ -86,7 +86,7 @@ NOT_STARTED = "没有执行任何操作，也没有提交外部任务。"  # Und
 
 
 
-def recovery_card(record, *, continued=False, state_dir=None, moved_to=None, automatic="", moved=""):
+def recovery_card(record, *, continued=False, state_dir=None, moved_to=None, automatic="", moved="", by=""):
     """The recovery card of ``record``'s task, drawn by cards/recovery.py ``recovery_view`` from what is read here: its
     recovery state (core/recovery.py classify), checkpoint, topic and trace, and its words (``recovery_text``).
     ``automatic``: the auto_retry kind when an automatic retry moved the task to ``moved_to``; ``moved``: how the
@@ -130,12 +130,15 @@ def recovery_card(record, *, continued=False, state_dir=None, moved_to=None, aut
         if proj and proj.get("id"):
             actions += (item(note("回复这张卡，就是直接跟负责人说"),
                              text_button(SEND_LABEL, {"kind": TALK_KIND, "project_id": str(proj["id"])})),)
+    if moved_to is not None and not by and not automatic and state_dir and record.get("retried_at"):
+        by = by_line.line(Path(state_dir), str(record.get("chat_id") or ""), str(record.get("retried_by_id") or ""),
+                          record.get("retried_at"))
     # The task card's title (cards/streaming.py card_title_for_question): the row reads as the card it replaced.
     title = card_title_for_question(str(record.get("user_text") or ""),
                                     SimpleNamespace(compact_text=compact_text, default_title="任务"))
     return recovery_view(record, text, word=key, headline=headline, line=line, topic=topic, label=label, continued=continued, moved_to=moved_to,
                          how=how, retry=retry, actions=actions, snapshot=snapshot,
-                         detail=(view or {}).get("detail", "") if moved_to is None else "", title=title)
+                         detail=(view or {}).get("detail", "") if moved_to is None else "", title=title, by=by)
 
 
 def checkpoint_lines(cp):

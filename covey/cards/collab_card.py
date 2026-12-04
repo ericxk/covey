@@ -118,7 +118,7 @@ def collab_card(view, names=None) -> dict:
     if stoppable(view):
         elements.append(button_row([{"tag": "button", "type": "danger", "size": "medium", "text": plain(STOP_LABEL),
                                      "behaviors": callback({"kind": KIND, "collab": str(view.get("id") or "")})}]))
-    head = panel_header(ICON, f"🤝 协作 · 由 {boss} 汇总", "", [(state_word, tone)],
+    head = panel_header(ICON, f"协作 · 由 {boss} 汇总", "", [(state_word, tone)],
                         color="blue" if tone == "blue" else "grey")
     return card(elements, f"协作 · 由 {boss} 汇总 · {state_word}", default_width=True, update_multi=True,
                 padding="6px 12px 12px 12px", spacing="6px", header=head)

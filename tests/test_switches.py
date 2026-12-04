@@ -31,7 +31,16 @@ class SwitchesTests(unittest.TestCase):
         self.assertEqual(list(switches.KNOWN), named)
         rows = inventory_rows()
         self.assertEqual([name for name in switches.KNOWN if name not in rows], [])
-        self.assertEqual([name for name in switches.KNOWN if switches.SECRET_NAME.search(name)], [])
+        self.assertEqual([name for name in switches.INVENTORY_KNOWN if name not in rows], [])
+        self.assertEqual([name for name in (*switches.KNOWN, *switches.INVENTORY_KNOWN)
+                          if switches.SECRET_NAME.search(name)], [])
+
+    def test_inventory_known_switches_like_menu_slash_are_visible_in_shown(self):
+        self.assertIn("COVEY_MENU_SLASH_COMMANDS", switches.INVENTORY_KNOWN)
+        self.assertEqual(switches.shown({"LARK_BRIDGE_MENU_SLASH_COMMANDS": "0"}),
+                         [("COVEY_MENU_SLASH_COMMANDS", "0")])
+        self.assertEqual(switches.shown({"COVEY_MENU_SLASH_COMMANDS": "0"}),
+                         [("COVEY_MENU_SLASH_COMMANDS", "0")])
 
     def test_each_switch_on_unset_is_on_where_its_feature_reads_it_and_off_at_0(self):
         """T813: the default-off switches the owner turned on are on unset, each read where its feature is; DEFAULTS

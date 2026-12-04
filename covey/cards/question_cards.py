@@ -8,7 +8,7 @@ from covey.cards.board import OPEN_KIND
 from covey.cards.elements import (BUTTON_SPACING, button_look, button_row, callback, card, fold, grey, item, md, note, plain,
                                   shown_width, text_button, topic_button)
 from covey.cards.review import compact_text, opening
-from covey.cards.ui import BODY_PADDING, BODY_SPACING, banded, peek, receipt, speaker_row, split_ask
+from covey.cards.ui import BODY_PADDING, BODY_SPACING, banded, peek, problem_line, receipt, speaker_row, split_ask
 from covey.core import card_limits, look, triage, turn_words, ui_samples
 from covey.core.stale import STALE_NOTE
 from covey.core.text import cut, literal
@@ -253,12 +253,13 @@ def settled_summary(record):
         return asked + f"\n\n这组问题没有回答。要补充的，写在 #{record.get('superseded_by_job')} 的问题卡上。"
     if record.get("response_kind") == "feedback":
         asked = "\n".join("- " + (q.get("question") or "")[:300] for q in record["questions"])
-        return f"原问题：\n{asked}\n\n你的反馈：\n{record['feedback']}\n\n原问题没有被回答，也不表示同意。"
+        who = f"{_you(record)}的" if _you(record) else ""
+        return f"原问题：\n{asked}\n\n{who}反馈：\n{record['feedback']}\n\n原问题没有被回答，也不表示同意。"
     if record.get("response_kind") == SET_ASIDE:
         asked = "\n".join("- " + (q.get("question") or "")[:300] for q in record["questions"])
         how = {SET_ASIDE: f"从“等你”里撤下了，话题下一轮开始时告诉模型；在那之前点“{RESTORE_LABEL}”，这张卡回到能答的样子。",
                "answered": "已随话题的下一轮告诉模型。"}.get(record["status"], "")
-        return f"原问题：\n{asked}\n\n你选了不处理：每题记为不回答（不表示同意或授权）。{how}"
+        return f"原问题：\n{asked}\n\n{_you(record)}选了不处理：每题记为不回答（不表示同意或授权）。{how}"
     parts = []
     for i, q in enumerate(record["questions"]):
         answer = "；".join((record.get("answers", {}).get(q["id"]) or {}).get("answers", []))
@@ -777,13 +778,13 @@ def question_fit(record, topic="", title="", *, rowed=False, outer=None, elsewhe
                else settled_title(record))
     row = [speaker_row({"who": who, "doing": "waiting"}, outcome="waiting",
                        tag=SETTLED_TAGS.get(record.get("status")), url="")] if own_row else []
-    look_of = dict(padding=BODY_PADDING, spacing=BODY_SPACING) if own_row else {}
+    look_of = dict(padding=BODY_PADDING, spacing=BODY_SPACING) if own_row else dict(padding="12px")
 
     def drawn(shown, compact=0):
         element = question_element(record, tags, headed=own_row or rowed, compact=compact)
         elements = [*row, *shown, element, *others_row(record)]
         if record.get('refusal'):
-            elements.append({"tag": "markdown", "content": "⚠️ " + record['refusal']})
+            elements.append(problem_line(record['refusal']))
         built = banded(card(elements, summary, default_width=True, **look_of))  # The badge's colours.
         return outer(built) if outer else built
     return fitted(record, drawn, form, elsewhere)
@@ -1074,7 +1075,7 @@ def output_pages(output, topic="", ask=None, *, link=None, finish=None):
 
 
 def answer_notice_card(text):
-    return card([{"tag": "markdown", "content": text}], "回答状态", update_multi=True)
+    return card([{"tag": "markdown", "content": text}], "回答状态", update_multi=True, padding="12px")
 
 
 def question_feedback_card(record):
@@ -1093,4 +1094,4 @@ def question_feedback_card(record):
                  "kind": "bridge_question", "topic_id": record["topic_id"], "token": record["token"],
                  "mode": "feedback_submit"}}]},
         ],
-    }], "反馈问题 / 修改要求")
+    }], "反馈问题 / 修改要求", padding="12px")

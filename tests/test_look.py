@@ -272,7 +272,7 @@ class PartsTest(unittest.TestCase):
     def test_receipt_is_one_grey_line_and_a_problem_stays(self):
         self.assertEqual(ui.receipt("✓ 已停用"), {"tag": "markdown", "text_size": "notation",
                                                  "content": "<font color='grey'>已停用</font>"})
-        self.assertEqual(ui.receipt("⚠️ 没有保存")["content"], "⚠️ 没有保存")
+        self.assertEqual(ui.receipt("⚠️ 没有保存")["content"], f"{ui.dot('stopped')} 没有保存")
         self.assertNotIn("text_size", ui.receipt("⚠️ 没有保存"))
 
 

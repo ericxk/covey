@@ -750,7 +750,7 @@ class CardsTest(unittest.TestCase):
         latest = {"cpu": {"pct": 12.0, "cores": 56.0}, "mem": {"pct": 90.0, "used": 9 << 30, "limit": 10 << 30},
                   "disk": [{"path": "/", "pct": 87.0}], "gpu": [{"util": 90}, {"util": 0}]}
         line, grey = node_cards.machine_lines("gpu1", {"connected": True, "heard": time.time()}, latest, online=True)
-        self.assertEqual(line, "🟠 gpu1 · CPU 12% · 内存 90% · 盘 87% ⚠ · GPU 1/2 忙")
+        self.assertEqual(line, "🟠 gpu1 · CPU 12% · 内存 90% · 盘 87%（偏满） · GPU 1/2 忙")
         self.assertIn("56 核", grey)
         line, _ = node_cards.machine_lines("gpu1", {"heard": time.time() - 3600}, latest, online=False)
         self.assertTrue(line.startswith("🔴 gpu1 · 失联 1 小时"))

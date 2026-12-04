@@ -16,6 +16,7 @@ import time
 import unittest
 from unittest import mock
 
+from support.fake_lark import FakeCardKit
 from support.world import UnifiedCase
 
 from covey.cards import project_slash as slash_cards
@@ -200,20 +201,25 @@ class ProjectSlashEndToEndTests(UnifiedCase):
         self.butler_calls = []
         self.lead_events = []
         self.sent_cards = []
-        self.patched_cards = []
         self._card_seq = 0
+        self.put_ok = True
 
         self.app.butler.handle_event = lambda ctx, event, owner: (self.butler_calls.append(event["message_id"]), False)[1]
 
-        def fake_create_and_send(profile, chat, card, key, **kw):
-            self._card_seq += 1
-            mid = f"om_card_{self._card_seq}"
-            self.sent_cards.append((chat, mid, card))
-            return f"cid_{self._card_seq}", mid
+        def fake_api(profile, method, path, data, **kw):
+            if method == "POST":
+                self._card_seq += 1
+                return {"code": 0, "data": {"card_id": f"cid_{self._card_seq}"}}
+            return {"code": 0} if self.put_ok else None
 
-        self.app.messenger.create_and_send_card = mock.MagicMock(side_effect=fake_create_and_send)
-        self.app.messenger.patch_card = mock.MagicMock(
-            side_effect=lambda profile, mid, card, **kw: (self.patched_cards.append((mid, card)), True)[1])
+        def fake_send(profile, chat, card_id, key, **kw):
+            mid = f"om_card_{len(self.sent_cards) + 1}"
+            created = [c for c in self.lark.calls if c.method == "POST"][-1].created
+            self.sent_cards.append((chat, mid, created))
+            return mid, False
+
+        self.lark = FakeCardKit(side_effect=fake_api, sent_effect=fake_send).start(self)
+        self.app.messenger.patch_card = mock.MagicMock(return_value=True)
         self.app.messenger.send_message = mock.MagicMock(return_value=True)
 
         self.p1 = self._make_project("2837148da5c3", "产品打磨与CUA全面优化Covey", updated=time.time())
@@ -243,6 +249,9 @@ class ProjectSlashEndToEndTests(UnifiedCase):
         })
         return rec
 
+    def puts(self):
+        return [c for c in self.lark.calls if c.method == "PUT"]
+
     def send(self, content, *, mid="m1", chat_id=CHAT, chat_type="p2p", sender="owner", **extra):
         event = {"chat_id": chat_id, "chat_type": chat_type, "sender_type": "user", "sender_id": sender,
                  "message_id": mid, "content": content, **extra}
@@ -268,10 +277,13 @@ class ProjectSlashEndToEndTests(UnifiedCase):
         self.app.messenger.recall.assert_called_once_with(self.ctx.profile, first_mid)
         _, second_mid, _ = self.sent_cards[1]
 
-        # Empty submit repaints picker card with warning.
+        # Empty submit repaints picker card with warning via CardKit PUT (never IM patch_card).
         self.click({"kind": slash_cards.PICKER_SEND_KIND}, mid=second_mid, event_id="ev_empty",
                    form_value={"project_id": self.p1["id"], "message": "   "})
-        self.assertIn("还没写要说的话", json.dumps(self.patched_cards[-1][1], ensure_ascii=False))
+        self.app.messenger.patch_card.assert_not_called()
+        empty_body = json.dumps(self.puts()[-1].card, ensure_ascii=False)
+        self.assertIn("还没写要说的话", empty_body)
+        self.assertNotIn("⚠", empty_body)
 
         # Valid inline submit delivers straight to p1's lead and repaints to receipt; double-click is idempotent.
         self.click({"kind": slash_cards.PICKER_SEND_KIND}, mid=second_mid, event_id="ev_ok",
@@ -281,7 +293,9 @@ class ProjectSlashEndToEndTests(UnifiedCase):
         enq = self.app.apps[self.app.topics.default].submission.enqueue_chat_job
         self.assertEqual(enq.call_count, 1)
         self.assertEqual(enq.call_args.args[1], "把按钮改顺手")
-        self.assertIn("已发给「产品打磨与CUA全面优化Covey」负责人", json.dumps(self.patched_cards[-1][1], ensure_ascii=False))
+        self.app.messenger.patch_card.assert_not_called()
+        self.assertEqual([c.data["sequence"] for c in self.puts()], [1, 2, 3])
+        self.assertIn("已发给「产品打磨与CUA全面优化Covey」负责人", json.dumps(self.puts()[-1].card, ensure_ascii=False))
 
     def test_fixed_unique_match_delivers_directly_preserving_quote_and_attachments(self):
         post = json.dumps({
@@ -328,7 +342,9 @@ class ProjectSlashEndToEndTests(UnifiedCase):
         self.assertEqual(self.lead_events[0][0], self.p2["lead_topic_id"])
         self.assertEqual(self.lead_events[0][1]["content"], "把这个标题改一下")
         self.assertEqual(self.lead_events[0][1]["parent_id"], "om_q_7")
-        self.assertIn("已发给「优化Covey回复去AI味」负责人", json.dumps(self.patched_cards[-1][1], ensure_ascii=False))
+        self.app.messenger.patch_card.assert_not_called()
+        self.assertIs(card["config"]["update_multi"], True)
+        self.assertIn("已发给「优化Covey回复去AI味」负责人", json.dumps(self.puts()[-1].card, ensure_ascii=False))
 
     def test_miss_preserves_text_and_allows_quick_pick_delivery(self):
         self.send("/p 根本没有这个词 帮我查一下", mid="om_miss_1")
@@ -419,6 +435,90 @@ class ProjectSlashEndToEndTests(UnifiedCase):
         self.assertEqual(len(self.lead_events), 1)
         self.assertEqual(self.lead_events[0][0], pg_proj["lead_topic_id"])
         self.assertEqual(self.lead_events[0][1]["content"], "帮我看看")
+
+    def test_fold_picker_uses_cardkit_put_and_keeps_sequence_monotonic(self):
+        self.send("/p", mid="m_fold")
+        _, card_mid, _ = self.sent_cards[0]
+        self.assertEqual(self.app.project_slash.fold_picker(self.ctx, CHAT, "m_fold2", card_mid), "fold")
+        self.assertEqual(self.app.project_slash.fold_picker(self.ctx, CHAT, "m_fold3", card_mid), "unfold")
+        self.app.messenger.patch_card.assert_not_called()
+        self.assertEqual([c.data["sequence"] for c in self.puts()], [1, 2])
+        self.assertIn("已收起", json.dumps(self.puts()[0].card, ensure_ascii=False))
+        self.assertIn("原地发消息", json.dumps(self.puts()[1].card, ensure_ascii=False))
+
+    def test_picker_fallback_preserves_notice_with_distinct_keys_and_pick_retry_resets_sent(self):
+        self.send("/p", mid="m_fb")
+        _, picker_mid, _ = self.sent_cards[0]
+        self.put_ok = False
+        self.click({"kind": slash_cards.PICKER_SEND_KIND}, mid=picker_mid, event_id="ev_fb1",
+                   form_value={"project_id": self.p1["id"], "message": "   "})
+        self.click({"kind": slash_cards.PICKER_SEND_KIND}, mid=picker_mid, event_id="ev_fb2",
+                   form_value={"project_id": "missing_pid", "message": "你好"})
+        self.assertEqual(self.app.messenger.send_message.call_count, 2)
+        c1, c2 = self.app.messenger.send_message.call_args_list
+        self.assertIn("还没写要说的话", c1.args[2])
+        self.assertIn("已经不在了", c2.args[2])
+        self.assertNotEqual(c1.args[3], c2.args[3])
+
+        # _pick_submit deliver_text fallback resets sent=False on retry and uses distinct keys.
+        self.put_ok = True
+        self.app.messenger.send_message.reset_mock()
+        pick_mid = "om_pick_retry"
+        self.app.project_slash._save_card(self.ctx.state_dir, pick_mid, {
+            "kind": "project_pick", "chat_id": CHAT, "card_id": "cid_pick_r", "sequence": 0,
+            "query": "Covey", "has_body": True, "preview": "要发的内容", "source_event": None,
+            "source_message_id": "om_orig", "has_media": False, "has_quote": False, "sent": False,
+        })
+        app = self.app.apps[self.app.topics.default]
+        job = BridgeReplyJob(job_id=88, user_text="old", chat_id=CHAT, message_id="om_busy",
+                             timeout=0, topic_id=self.p1["lead_topic_id"])
+        job.execution_started = True
+        self.app.runtime.jobs.register(job)
+        with mock.patch.object(app.steering, "steer_stage", return_value="paused"):
+            self.click({"kind": slash_cards.PICK_SEND_KIND, "project_id": self.p1["id"]},
+                       mid=pick_mid, event_id="ev_pr1")
+            self.assertFalse(self.app.project_slash._read_card(self.ctx.state_dir, pick_mid).get("sent"))
+            self.click({"kind": slash_cards.PICK_SEND_KIND, "project_id": self.p1["id"]},
+                       mid=pick_mid, event_id="ev_pr2")
+        self.assertEqual(self.app.messenger.send_message.call_count, 2)
+        r1, r2 = self.app.messenger.send_message.call_args_list
+        self.assertIn("正在等你回答问题", r1.args[2])
+        self.assertNotEqual(r1.args[3], r2.args[3])
+
+    def test_top_limit_zero_runs_cleanup_thread_and_clears_managed_commands(self):
+        synced_calls = []
+        online = set()
+
+        def fake_sync(profile, specs, managed, *, fixed_names=()):
+            wanted = {s.command for s in specs}
+            synced_calls.append(([s.command for s in specs], set(managed)))
+            deleted = sorted((online & set(managed)) - wanted)
+            online.difference_update(deleted)
+            created = sorted(wanted - online)
+            online.update(wanted)
+            return {"ok": True, "error": "", "detail": "", "wanted": [s.command for s in specs],
+                    "synced": created, "unchanged": sorted(wanted - set(created)), "deleted": deleted, "failed": [],
+                    "ids": {s.command: "cid_" + s.command for s in specs}}
+
+        self.app.project_slash._sync_fn = fake_sync
+        self.app.project_slash.sync_dynamic(self.ctx, now=1000.0)
+        self.assertEqual(len(self.app.project_slash.managed_map(self.ctx.state_dir)), 2)
+
+        with mock.patch.dict(os.environ, {core.TOP_ENV: "0"}):
+            # Must still start cleanup thread while stale managed commands remain.
+            self.assertEqual([name for name, _ in self.app.project_slash.threads()], ["project-slash"])
+            res = self.app.project_slash.sync_dynamic(self.ctx, force=True, now=1100.0)
+            self.assertTrue(res["ok"])
+            self.assertEqual(synced_calls[-1][0], [])
+            self.assertEqual(len(res["deleted"]), 2)
+            self.assertEqual(online, set())
+            self.assertEqual(self.app.project_slash.managed_map(self.ctx.state_dir), {})
+            # Once cleaned up, no idle thread starts on future boots.
+            self.assertEqual(self.app.project_slash.threads(), ())
+
+    def test_empty_picker_and_not_found_cards_do_not_point_to_retired_board_command(self):
+        self.assertNotIn("/board", json.dumps(slash_cards.picker_card([]), ensure_ascii=False))
+        self.assertNotIn("/board", json.dumps(slash_cards.not_found_card("无", []), ensure_ascii=False))
 
 
 if __name__ == "__main__":
