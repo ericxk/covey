@@ -222,26 +222,25 @@
   padding: 16px 20px;
 }
 
-/* 清理密集列表里的实心彩色 T 号块；侧栏话题行恢复确定性 --tc 浅底彩字胶囊（选中态实心白字），
-   同时明确保留对话消息头、移动页头与大厅引用中的话题头像底色，绝不让白字掉在透明底上变成隐形 */
-.cv.cv :is(.nb-board, .pl-row, .rps, .a-shit, .a-sdirect, .v34-row, .hd .l1) .a-tbadge,
-.cv.cv :is(.nb-board, .pl-row, .rps, .a-shit, .a-sdirect, .v34-row, .hd .l1) .a-tbadge:not(.none) {
-  background: transparent;
-  color: var(--t3);
-  border: 0;
-  border-radius: 4px;
-  font-family: var(--mono);
-  font-size: 12px;
-  font-weight: 500;
-  min-width: auto;
-  height: auto;
-  line-height: 1.2;
-  padding: 0;
-  box-shadow: none;
-}
-
-/* 侧栏话题 Txxx 彩色小胶囊：复用飞书卡片与对话页头同一套确定性色板（--tc），浅底彩字不抢标题、选中态实心白字 */
-.cv.cv .a-side .a-tlogo .a-tbadge {
+/* 全站列表、卡片与桌面页头的话题 Txxx 彩色小胶囊：复用飞书卡片与对话页头同一套确定性色板（--tc），
+   浅底彩字不抢标题、选中态实底白字；覆盖侧栏、看板（待处理/在做/有结果/代发/最近交付/定时回看）、
+   手机话题页、专项页、专项简报与子话题、大厅关联行、搜索页、⌘K 弹窗与桌面话题页头 */
+.cv.cv :is(
+  .a-side .a-tlogo,
+  .nb-board,
+  .tl-logo,
+  .pl-row,
+  .rps,
+  .bo-row,
+  .rm-rhead,
+  .rm-ask,
+  .sr-gh,
+  .a-shit,
+  .a-sdirect,
+  .qs-ic,
+  .v34-row,
+  .hd .l1
+) .a-tbadge {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -261,16 +260,65 @@
   box-shadow: none;
 }
 
-.cv.cv .a-side .a-tlogo .a-tbadge:not(.none) {
+.cv.cv :is(
+  .a-side .a-tlogo,
+  .nb-board,
+  .tl-logo,
+  .pl-row,
+  .rps,
+  .bo-row,
+  .rm-rhead,
+  .rm-ask,
+  .sr-gh,
+  .a-shit,
+  .a-sdirect,
+  .qs-ic,
+  .v34-row,
+  .hd .l1
+) .a-tbadge:not(.none) {
   background: color-mix(in srgb, var(--tc, var(--a1)) 26%, transparent);
   color: color-mix(in srgb, var(--tc, var(--a1)) 52%, #ffffff);
   border-color: color-mix(in srgb, var(--tc, var(--a1)) 34%, transparent);
 }
 
-.cv.cv.light .a-side .a-tlogo .a-tbadge:not(.none) {
+.cv.cv.light :is(
+  .a-side .a-tlogo,
+  .nb-board,
+  .tl-logo,
+  .pl-row,
+  .rps,
+  .bo-row,
+  .rm-rhead,
+  .rm-ask,
+  .sr-gh,
+  .a-shit,
+  .a-sdirect,
+  .qs-ic,
+  .v34-row,
+  .hd .l1
+) .a-tbadge:not(.none) {
   background: color-mix(in srgb, var(--tc, var(--a1)) 14%, transparent);
   color: color-mix(in srgb, var(--tc, var(--a1)) 76%, #000000);
   border-color: color-mix(in srgb, var(--tc, var(--a1)) 24%, transparent);
+}
+
+.cv.cv .br-drow .a-tbadge {
+  margin-top: 1px;
+}
+
+.cv.cv .hd .l1 .a-tbadge {
+  height: 20px;
+  min-width: 0;
+  padding: 0 6px;
+}
+
+.cv.cv :is(.sr-gh, .a-shit, .a-sdirect, .qs-ic, .rm-rhead, .rm-ask) .a-tbadge {
+  min-width: 0;
+}
+
+.cv.cv .qs-ic {
+  width: auto;
+  min-width: 46px;
 }
 
 .cv.cv .a-side .a-tp.dim .a-tlogo .a-tbadge:not(.none) {
@@ -341,8 +389,10 @@
   line-height: 1;
 }
 
-.cv.cv .a-side .a-tp.on .a-tlogo .a-tbadge:not(.none),
-.cv.cv.light .a-side .a-tp.on .a-tlogo .a-tbadge:not(.none) {
+.cv.cv .a-side :is(.a-tp.on, .ss-row.on) .a-tlogo .a-tbadge:not(.none),
+.cv.cv.light .a-side :is(.a-tp.on, .ss-row.on) .a-tlogo .a-tbadge:not(.none),
+.cv.cv .qs-row.on .qs-ic .a-tbadge:not(.none),
+.cv.cv.light .qs-row.on .qs-ic .a-tbadge:not(.none) {
   background: var(--tc, var(--a1));
   color: #ffffff;
   border-color: transparent;
@@ -350,7 +400,6 @@
   opacity: 1;
 }
 
-.cv.cv .a-tlogo,
 .cv.cv .a-side .a-tlogo {
   position: static;
   display: inline-flex;
@@ -361,7 +410,6 @@
   flex: none;
 }
 
-.cv.cv .a-tlogo .dot,
 .cv.cv .a-side .a-tlogo .dot,
 .cv.cv.light:not(.m) .a-side :is(.a-tp.on, .a-grph.on, .ss-row.on) .a-tlogo .dot {
   position: static;
@@ -375,11 +423,18 @@
   flex: none;
 }
 
-.cv.cv .a-tlogo .dot.tone-running,
 .cv.cv .a-side .a-tlogo .dot.tone-running,
 .cv.cv.light:not(.m) .a-side :is(.a-tp.on, .a-grph.on, .ss-row.on) .a-tlogo .dot.tone-running {
   background: var(--run);
   border: 0;
+}
+
+.cv.cv .tl-logo .tl-in .dot {
+  box-shadow: 0 0 0 2px var(--bg-canvas, var(--bg));
+}
+
+.cv.cv .tl-logo .tl-in .dot.tone-running {
+  background: var(--bg-canvas, var(--bg));
 }
 
 .cv.cv .side.mini .a-tlogo {
@@ -2121,5 +2176,9 @@
 
   .cv.m .nb-tabs a {
     min-height: 44px;
+  }
+
+  .cv.cv .nb-board .a-tbadge {
+    min-width: calc(var(--tw, 4) * 1ch + 8px);
   }
 }

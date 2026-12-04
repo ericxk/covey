@@ -288,3 +288,12 @@ test('运行态进展说明分块与总步数截断统计（v66）', async () =>
   assert.equal(withCode.earlier.length, 1);
   assert.match(withCode.recent[0], /const a = 1;\n\nconst b = 2;/u);
 });
+
+test('手机端与全站列表页统一恢复确定性彩色 Txxx 胶囊，不再被透明灰字规则洗白', () => {
+  const css = readCv('scheme1.css');
+  for (const sel of ['.a-side .a-tlogo', '.nb-board', '.tl-logo', '.pl-row', '.rps', '.bo-row', '.sr-gh', '.a-shit', '.a-sdirect', '.qs-ic', '.v34-row', '.hd .l1']) {
+    assert.ok(css.includes(sel), `scheme1.css 彩色 Txxx 胶囊规则缺少 ${sel}`);
+  }
+  assert.doesNotMatch(css, /\.nb-board[^{]*\.a-tbadge[^{]*\{[^}]*background:\s*transparent/u);
+  assert.match(css, /\.qs-row\.on \.qs-ic \.a-tbadge:not\(\.none\)/u);
+});
