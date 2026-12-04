@@ -574,9 +574,39 @@ class Page:
             elif kind == "thread":
                 out.append(f'<div class="under"><span class="thread">话题　{escape(value)} ›</span></div>')
             else:
-                out.append('<div class="msg"><div class="av">C</div><div><div class="who">Covey</div>'
+                out.append(f'<div class="msg"><div class="av">{AVATAR_SVG}</div><div><div class="who">Covey</div>'
                            + self.card(value) + "</div></div>")
         return "".join(out)
+
+
+AVATAR_SVG = (
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="36" height="36" aria-hidden="true">'
+    '<defs><linearGradient id="avf" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#a06a45"/>'
+    '<stop offset="1" stop-color="#6f4329"/></linearGradient>'
+    '<linearGradient id="avb" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#e2bf96"/>'
+    '<stop offset="1" stop-color="#c9996b"/></linearGradient>'
+    '<clipPath id="avc"><circle cx="256" cy="256" r="256"/></clipPath></defs>'
+    '<circle cx="256" cy="256" r="256" fill="#f4ecdf"/><g clip-path="url(#avc)">'
+    '<g transform="translate(164 52) scale(1.45)">'
+    '<path d="M76 38C96 36 110 46 114 58C118 66 128 67 138 69C160 75 176 92 182 116L198 132L184 140'
+    'C172 172 140 190 102 190C60 190 30 166 30 130C30 106 40 90 50 80C46 76 45 72 46 69L30 64L47 57'
+    'C51 46 62 39 76 38Z" fill="url(#avb)"/>'
+    '<path d="M80 39C80 28 76 19 68 13" fill="none" stroke="#d9b088" stroke-width="5" stroke-linecap="round"/>'
+    '<path d="M68 13C59 5 45 9 47 19C49 28 63 27 68 13Z" fill="#d9b088"/></g>'
+    '<g transform="translate(10 96) scale(1.92)">'
+    '<path d="M76 38C96 36 110 46 114 58C118 66 128 67 138 69C160 75 176 92 182 116L198 132L184 140'
+    'C172 172 140 190 102 190C60 190 30 166 30 130C30 106 40 90 50 80C46 76 45 72 46 69L30 64L47 57'
+    'C51 46 62 39 76 38Z" fill="#f4ecdf" stroke="#f4ecdf" stroke-width="7" stroke-linejoin="round"/>'
+    '<path d="M80 39C80 28 76 19 68 13" fill="none" stroke="#f4ecdf" stroke-width="11" stroke-linecap="round"/>'
+    '<path d="M68 13C59 5 45 9 47 19C49 28 63 27 68 13Z" fill="#f4ecdf" stroke="#f4ecdf" stroke-width="6" stroke-linejoin="round"/>'
+    '<path d="M76 38C96 36 110 46 114 58C118 66 128 67 138 69C160 75 176 92 182 116L198 132L184 140'
+    'C172 172 140 190 102 190C60 190 30 166 30 130C30 106 40 90 50 80C46 76 45 72 46 69L30 64L47 57'
+    'C51 46 62 39 76 38Z" fill="url(#avf)"/>'
+    '<path d="M80 39C80 28 76 19 68 13" fill="none" stroke="#8a5a3b" stroke-width="5" stroke-linecap="round"/>'
+    '<path d="M68 13C59 5 45 9 47 19C49 28 63 27 68 13Z" fill="#8a5a3b"/>'
+    '<path d="M96 112C122 100 154 110 166 134C142 150 112 146 96 112Z" fill="#b07d54"/>'
+    '<circle cx="68" cy="62" r="4.5" fill="#2b1b12"/></g></g></svg>'
+)
 
 
 def demo_page():
@@ -690,8 +720,8 @@ color:#1f2329;-webkit-font-smoothing:antialiased}
 .page{width:620px;padding:22px 20px 14px}
 .time{text-align:center;color:#8f959e;font-size:12px;margin:2px 0 14px}
 .msg{display:flex;gap:10px;margin-bottom:14px;align-items:flex-start}
-.av{flex:none;width:36px;height:36px;border-radius:10px;background:linear-gradient(135deg,#4b52e0,#7c83ff);color:#fff;
-font-weight:700;font-size:19px;display:flex;align-items:center;justify-content:center}
+.av{flex:none;width:36px;height:36px;border-radius:50%;overflow:hidden;display:flex;align-items:center;justify-content:center}
+.av svg{width:36px;height:36px;display:block}
 .who{font-size:12px;color:#646a73;margin:0 0 4px 1px}
 .card{width:500px;background:#fff;border:1px solid #dee0e3;border-radius:10px;overflow:hidden}
 .chead .t{font-weight:600;font-size:16px}.chead .sub{color:#8f959e;font-size:12px;margin-top:2px}

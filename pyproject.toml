@@ -1,7 +1,7 @@
 [project]
 name = "covey"
 version = "0.2.0"
-description = "Covey (formerly Harness Bridge): drive Codex, Claude Code, DeepSeek Harness (dsh), Pi and Antigravity on your own machine from Feishu chat."
+description = "Covey (formerly Harness Bridge): one person, a whole team of coding agents — drive Claude Code, Codex, Antigravity, DeepSeek Harness (dsh) and ACP agents from the web workbench and Feishu."
 readme = "README.en.md"
 license = {file = "LICENSE"}
 classifiers = [

@@ -80,6 +80,10 @@ EXTRA = {"pins": "/", "pinlist": "/topics", "assist": "/settings/config", "proxy
 FOCUS = {"tidy": ".td-panel", "rail": ".br-del", "usage_table": ".us-table", "rules": "#ws-rules", "turns": "#ws-turns"}  # What of the page is shot (scrolled to).
 # Done on the page before it is shot: 账号与额度 opens the gateway's pool (folded by default) to show its rows under the averages.
 PREPARE = {"quota": "() => { for (const row of document.querySelectorAll('.mq-fold')) { if (row.textContent.includes('Claude 网关')) row.click(); } }",
+           # 记忆: 展开待确认建议，让截图直接看到推断全局、放行授权与重复收起审查。
+           "memory": "() => { for (const b of document.querySelectorAll('button')) { if (b.textContent.includes('展开逐条处理')) { b.click(); break; } } }",
+           # 工作空间与设备: 展开训练机的监控趋势图，直接呈现 CPU/内存/磁盘曲线与常用路径。
+           "devices": "() => { const btns = [...document.querySelectorAll('button')].filter(b => b.textContent.includes('展开趋势图')); if (btns[1]) btns[1].click(); else if (btns[0]) btns[0].click(); }",
            # 周期任务's form: 新建 opened, a rule picked, so its preview and the hint under 要做的事 show.
            "schedule_form": "() => { document.querySelector('[data-testid=schedule-new]')?.click(); }",
            # 用量's calendar opened (T1010), its range the 7 days.
@@ -114,9 +118,25 @@ SAMPLE_JS = {
 VARIANTS = {"tidy": {"B": ("desktop", "phone")}}
 SIZES = {"desktop": dict(viewport={"width": 1440, "height": 900}, device_scale_factor=2),
          "phone": dict(viewport={"width": 390, "height": 844}, device_scale_factor=3, is_mobile=True, has_touch=True)}
-# The README's four: shot -> (its name in docs/media/screenshots, width in pixels).
-README = {"web-board-desktop-dark.png": ("10-web-board.png", 1600), "web-project-desktop-light.png": ("11-web-project.png", 1600),
-          "web-hall-desktop-dark.png": ("12-web-hall.png", 1600), "web-board-phone-dark.png": ("13-web-phone.png", 585)}
+# The README's screenshots: shot -> (its name in docs/media/screenshots, width in pixels).
+README = {
+    "web-board-desktop-dark.png": ("10-web-board.png", 1600),
+    "web-board-desktop-light.png": ("10-web-board-light.png", 1600),
+    "web-project-desktop-light.png": ("11-web-project.png", 1600),
+    "web-project-desktop-dark.png": ("11-web-project-dark.png", 1600),
+    "web-hall-desktop-dark.png": ("12-web-hall.png", 1600),
+    "web-hall-desktop-light.png": ("12-web-hall-light.png", 1600),
+    "web-board-phone-dark.png": ("13-web-phone.png", 585),
+    "web-board-phone-light.png": ("13-web-phone-light.png", 585),
+    "web-topic-phone-dark.png": ("14-web-phone-topic-dark.png", 585),
+    "web-topic-phone-light.png": ("14-web-phone-topic-light.png", 585),
+    "web-memory-A-desktop-light.png": ("15-web-memory-light.png", 1600),
+    "web-memory-A-desktop-dark.png": ("15-web-memory-dark.png", 1600),
+    "web-devices-A-desktop-light.png": ("16-web-workspace-light.png", 1600),
+    "web-devices-A-desktop-dark.png": ("16-web-workspace-dark.png", 1600),
+    "web-schedules-A-desktop-light.png": ("17-web-schedules-light.png", 1600),
+    "web-schedules-A-desktop-dark.png": ("17-web-schedules-dark.png", 1600),
+}
 
 
 def demo_state(state, now):
@@ -379,9 +399,27 @@ def demo_devices(state, now, scratch):
     for alias, ok, ago in (("gpu-a", True, 60), ("mini", True, 300), ("idle", True, 30)):
         write_json(state / "devices" / alias / "health.json", {"at": now - ago, "ok": ok})
         write_json(state / "devices" / alias / "profile.json", {"check": {"at": now - 15 * 3600, "ok": True, "text": "体检通过", "steps": 3}})
-    repos = {"home": {"tail": "…/absolute/work"}, "items": [], "worktrees": {"total": 0, "prunable": []},
-             "devices": [{"alias": "gpu-a", "title": "训练机", "access": "write"}, {"alias": "mini", "title": "Mac mini", "access": "read"},
-                         {"alias": "idle", "title": "测试机", "access": "write"}]}
+    repos = {
+        "home": {"tail": "work"},
+        "items": [
+            {"name": "demo-app", "tail": "work/demo-app", "note": "演示 Web 应用（登录与订单）",
+             "status": "active", "write_mode": "worktree", "branch": "main", "rules": ["AGENTS.md"],
+             "kind": "git", "device": "", "last_used": int(now - 300), "live_topics": 2},
+            {"name": "docs-site", "tail": "work/docs-site", "note": "产品与接口文档站",
+             "status": "active", "write_mode": "worktree", "branch": "main", "rules": ["README.md"],
+             "kind": "git", "device": "", "last_used": int(now - 7200), "live_topics": 0},
+            {"name": "eval-suite", "tail": "work/eval-suite", "note": "模型评测与回归脚本",
+             "status": "active", "write_mode": "worktree", "branch": "main", "rules": ["AGENTS.md"],
+             "kind": "git", "device": "gpu-a", "last_used": int(now - 1800), "live_topics": 1},
+            {"name": "ios-client", "tail": "work/ios-client", "note": "iOS 端打包仓库",
+             "status": "readonly", "write_mode": "worktree", "branch": "main", "rules": [],
+             "kind": "git", "device": "mini", "last_used": int(now - 36000), "live_topics": 0},
+        ],
+        "worktrees": {"total": 2, "prunable": []},
+        "devices": [{"alias": "gpu-a", "title": "训练机", "access": "write"},
+                    {"alias": "mini", "title": "Mac mini", "access": "read"},
+                    {"alias": "idle", "title": "测试机", "access": "write"}],
+    }
     return {"nodes": web_panels.nodes_tab(state, None, now), "repos": repos}
 
 
@@ -525,13 +563,21 @@ def demo_pins(state, now) -> None:
 
 
 def demo_rail(state, now):
-    """The 看板's right rail with all its parts (T973): a 定时回看 of T8 in 40 minutes (core/revisits.py's record, as the
-    Bridge writes it); its 额度 is demo_quota's, pushed with it."""
+    """The 看板's right rail with all its parts (T973): a 定时回看 of T8 in 40 minutes with an optional conditional check
+    (core/revisits.py's record, as the Bridge writes it); its 额度 is demo_quota's, pushed with it."""
+    from unittest import mock
+
     from covey.core import revisits
     from covey.core.state import write_json
     t8 = "8" * 32
-    write_json(revisits.path(state, t8), {"schema_version": 1, **revisits.armed(t8, CHAT, {"minutes": 40, "look": "全量测试跑完没有"},
-                                                                                 by="demo-job-8", round_=1, now=now)})
+    with mock.patch.dict(os.environ, {"COVEY_REVISIT_CHECKS": "1"}):
+        armed = revisits.armed(
+            t8, CHAT,
+            {"minutes": 40, "look": "全量测试跑完没有",
+             "check": {"run": ["test", "-f", "/absolute/work/demo-app/.ci-done"], "every": 5}},
+            by="demo-job-8", round_=1, now=now,
+        )
+    write_json(revisits.path(state, t8), {"schema_version": 1, **armed})
 
 
 def demo_drafts(state, now):
@@ -574,7 +620,16 @@ def demo_schedules(state, now):
          {"every": "week", "at": "17:00", "days": [5]}, enabled=False, next_at=None)
     made("看训练曲线", "看 demo-app 的训练 loss 和验证集准确率，比上次差了就说哪里不对。",
          {"every": "hours", "at": "09:00", "hours": 2})
-    with mock.patch.object(butler, "enabled", return_value=True):
+    with mock.patch.dict(os.environ, {"COVEY_REVISIT_CHECKS": "1"}):
+        check_rule = records.rule_of({"every": "check", "minutes": 5})
+        check_spec = records.check_of({"run": ["curl", "-fsS", "https://status.example.com/ci/green"]}, 5)
+        rec = {**records.made(CHAT, "主干 CI 变绿后汇总",
+                              "检查本次主干回归的测试报告，把通过率和性能变化整理成三行发给我。",
+                              check_rule, by="web", now=now, check=check_spec),
+               "created_at": now - 3 * 86400}
+        write_json(records.path(state, rec["id"]), {"schema_version": 1, **rec})
+    with mock.patch.object(butler, "enabled", return_value=True), \
+            mock.patch.dict(os.environ, {"COVEY_REVISIT_CHECKS": "1"}):
         return [web_sync.item("settings", web_sync.SCHEDULES_KEY, schedules.view(state, CHAT, now))]
 
 
@@ -956,11 +1011,14 @@ def compare(base, cookie, out, browser, pages, against, current, now):
 
 
 def install(out):
-    """The README's four (README) into docs/media/screenshots: scaled down, 256 colours by octree (median cut merges the
-    page's orange and red), each well under 100 KB."""
+    """Install the README shots available in ``out`` into docs/media/screenshots: scaled down, 256 colours by octree
+    (median cut merges the page's orange and red), each around 50-120 KB."""
     from PIL import Image
     for shot, (name, width) in README.items():
-        image = Image.open(out / shot).convert("RGB")
+        source = out / shot
+        if not source.is_file():
+            continue
+        image = Image.open(source).convert("RGB")
         image = image.resize((width, round(image.height * width / image.width)), Image.LANCZOS)
         image.quantize(colors=256, method=Image.Quantize.FASTOCTREE, kmeans=3, dither=Image.Dither.NONE).save(
             SHOTS_DIR / name, optimize=True)
@@ -1023,6 +1081,9 @@ def main(argv=None):
             if args.stability:
                 pages = [*pages, *STABLE_DATA]
             extra = demo_assist(state, now) if any(name in EXTRA for name in pages) else ()
+            if "tidy" not in pages and extra:
+                from covey.core import web_sync as _ws
+                extra = [each for each in extra if not (each["type"] == "settings" and each["key"] == _ws.TIDY_KEY)]
             if "pins" in pages or "pinlist" in pages:
                 demo_pins(state, now)
             if any(name.startswith("group") for name in pages):

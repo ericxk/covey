@@ -1,8 +1,13 @@
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/media/brand/hero-en-dark.svg">
-    <img src="docs/media/brand/hero-en-light.svg" width="860" alt="Covey: run a small team of coding agents from Feishu">
-  </picture>
+  <img src="docs/media/brand/covey-mark.svg" width="76" alt="Covey">
+</p>
+
+<h1 align="center">Covey</h1>
+
+<p align="center">
+  <sub>One person, a whole team of coding agents</sub><br>
+  <b>Stop being the dispatcher: hand routing, follow-through, polling and rules to the team — step in only for the calls that matter.</b><br>
+  Open-source, self-hosted · Web workbench + Feishu · Claude Code · Codex · Antigravity · DeepSeek Harness · ACP
 </p>
 
 <p align="center">
@@ -13,189 +18,223 @@
 </p>
 
 <p align="center">
-  <a href="#quick-start">Quick start</a> ·
+  <a href="#quick-start"><b>Quick start</b></a> ·
   <a href="https://ericxk.github.io/covey/">Live demo</a> ·
+  <a href="#architecture">Architecture</a> ·
   <a href="#documentation">Documentation</a> ·
-  <a href="README.md">中文</a>
+  <a href="README.md">中文</a> | <b>English</b>
 </p>
-
-**One person, a whole team of coding agents.** Say one sentence in a private chat with your bot. The butler turns it into a complete task description and hands it out; work that spans days goes to a project lead that breaks it down and sees it through; Claude Code, Codex and Antigravity each do their part on your own development machine; the rules you set live in memory and travel with every turn. No more watching processes or copying context around: you state what you want and make the calls on question cards.
-
-Covey is built for Feishu, the Chinese edition of Lark (the installer sets up a Feishu app), for people who keep several coding agents busy at once and find they have become the dispatcher. Most of the documentation is in Chinese for now.
 
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/media/demo/flow-en-dark.gif">
-    <img src="docs/media/demo/flow-en-light.gif" width="640" alt="Demo: one sentence in the private chat, the butler opens a topic, a multiple-choice question is answered, and the answer arrives with its artifacts">
+    <source media="(prefers-color-scheme: dark)" srcset="docs/media/screenshots/10-web-board.png">
+    <source media="(prefers-color-scheme: light)" srcset="docs/media/screenshots/10-web-board-light.png">
+    <img src="docs/media/screenshots/10-web-board-light.png" width="900" alt="Covey web workbench board: inbox of items waiting for your decision, project tree, unseen results, running topics, and right rail with recent deliveries, scheduled revisits, node health and quotas">
   </picture>
 </p>
 
-<sub>Card sketches drawn from Covey's card JSON with demo data, not screenshots of the real client; Feishu draws the real thing. The interface is in Chinese. To click through it yourself: the [live demo](https://ericxk.github.io/covey/), or open the [three-step demo page](docs/demo/index.html) in a browser from a checkout (hand off to a topic → answer a question → see the answer and its artifacts).</sub>
+<p align="center">
+  <sub>Real screenshots of the self-hosted web workbench filled with demo data (no real user data; the interface is in Chinese). Click through the three-step Feishu card flow in the <a href="https://ericxk.github.io/covey/">live demo</a> or open the local <a href="docs/demo/index.html">three-step demo page</a>.</sub>
+</p>
 
+Once several coding agents run at the same time, the bottleneck is rarely the model — it is you: opening terminals, switching repositories and branches, remembering which session owns what, copying context between them, checking whether one stalled, and repeating the same instructions. You become the dispatcher.
+
+**Covey** hands dispatching to a layered team running on your own development machine. Say one sentence in the web workbench or a Feishu private chat: the **butler** routes and briefs the work; multi-day efforts spanning several parallel tracks go to a read-only **project lead**; every **topic** launches from one unified **home** in its own session and detached process; your standing rules live in **scoped memory**; jobs waiting on CI or training schedule **revisits** on their own; and decisions with real-world impact come back as one-tap **question cards**.
+
+> A *covey* is a small flock of quails moving together — built for Feishu (Chinese edition of Lark) and a full companion web workbench. Most detailed docs are currently in Chinese.
+
+## Why Covey
+
+- **Butler + project leads: single-track speed, multi-day follow-through** — Talk to the butler in one place: quick answers happen immediately, while code or research tasks become topics with completion criteria. Topic-first is on by default so simple tasks finish directly; multi-day work spanning parallel tracks becomes a **project** led by a strictly read-only lead that splits work, dispatches topics, tracks progress and wraps up — reachable directly in Feishu via `/p` and dynamic slash commands.
+- **Web workbench + Feishu: full view at your desk, one-tap calls on your phone** — Both surfaces read and write the same records. Use the web workbench on desktop for the board, room (shared lobby), project pages, topic streams, memory editor, workspace and schedules; use Feishu on mobile for alerts and one-tap question cards, or add the web workbench to your home screen as a PWA. Deploying, deleting, spending money, messaging others and reserving machines always ask you first — no default yes.
+- **Unified home & repo map: no more picking directories upfront** — New topics always start from one **home** directory and discover local or remote repos through a maintained **repo map** (`repos.md`). Writing code runs `covey repo use <repo> --write` to create an isolated per-topic worktree without touching the main checkout; read-only looks reuse shared detached worktrees; unrecorded paths go to an observation record instead of sneaking into config, and external research topics skip local paths.
+- **Scoped, reviewed, self-learning memory** — Unified into **rules, notes and decisions** across **global, project and topic** scopes (narrower wins): global rules travel in every turn, global notes are selectively handed out by the butler and leads, and older entries stay searchable via `covey memory search`. Write channels lock provenance so inferred or lead-recorded entries cannot authorize high-risk actions, and inferred global rules or high-risk grants wait in **review**. Saying "from now on", "never again" or "remember" records entries after the turn, weekly passes surface repeated habits and cleanup suggestions, and daily tidying archives stale notes and decisions without touching rules.
+- **Automatic revisits, conditional checks & schedules: hand off and walk away** — A topic waiting on CI, training or deployment records a **revisit** and exits immediately to free its slot; Bridge wakes it on time and stays silent when nothing changed. **Schedules** accept human-readable rules routed through the butler; with `COVEY_REVISIT_CHECKS=1` (in development), revisits and schedules can also run shell-free check commands without invoking a model and wake early when the result changes.
+- **Multi-device channel & always-on monitoring nodes** — With `COVEY_DEVICES=1` (in development), topics stay in your home and use `covey device` over passwordless SSH and a single-file remote shim to inspect files, run commands and supervise jobs on remote Linux hosts (no remote harness install needed), protected by seven safeguards; Codex can also mount writable devices as native execution environments. Pair with opt-in **monitoring nodes** (`COVEY_NODE_LISTEN`, outbound TLS with zero open ports) to unify live machine metrics and per-host repo maps inside Web Workspace.
+- **Multi-harness, vendor-neutral, restart-proof** — Drives **Claude Code, Codex, Antigravity, DeepSeek Harness (dsh)** and opt-in **ACP** agents; the first four can all run the butler and leads, and any topic can switch harness or model mid-conversation. Every turn runs in its own detached process so restarts and upgrades never interrupt live work; rate limits, transient faults and stalled streams recover automatically, with multi-account quota pools.
+
+<table>
+<tr>
+<td width="64%">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/media/screenshots/11-web-project-dark.png">
+  <source media="(prefers-color-scheme: light)" srcset="docs/media/screenshots/11-web-project.png">
+  <img src="docs/media/screenshots/11-web-project.png" width="100%" alt="Web project page: lead conversation, topic tree and dedicated model config">
+</picture>
+<br><sub><b>Projects &amp; leads</b>: coordinate multi-track work with a read-only lead and dedicated model config</sub>
+</td>
+<td width="18%">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/media/screenshots/13-web-phone.png">
+  <source media="(prefers-color-scheme: light)" srcset="docs/media/screenshots/13-web-phone-light.png">
+  <img src="docs/media/screenshots/13-web-phone-light.png" width="100%" alt="Mobile web board with one-tap decisions and bottom tabs">
+</picture>
+<br><sub><b>Mobile board</b>: PWA, one-tap calls</sub>
+</td>
+<td width="18%">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/media/screenshots/14-web-phone-topic-dark.png">
+  <source media="(prefers-color-scheme: light)" srcset="docs/media/screenshots/14-web-phone-topic-light.png">
+  <img src="docs/media/screenshots/14-web-phone-topic-light.png" width="100%" alt="Mobile topic view with topic rules and interactive question card">
+</picture>
+<br><sub><b>Mobile topic</b>: rules &amp; questions</sub>
+</td>
+</tr>
+</table>
+
+<table>
+<tr>
+<td width="50%">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/media/screenshots/15-web-memory-dark.png">
+  <source media="(prefers-color-scheme: light)" srcset="docs/media/screenshots/15-web-memory-light.png">
+  <img src="docs/media/screenshots/15-web-memory-light.png" width="100%" alt="Web memory page: expanded review queue, global standing rules, on-demand notes, provenance tags and topic rules">
+</picture>
+<br><sub><b>Scoped memory</b>: inferred global rules, high-risk grants and duplicate cleanup all pass through review</sub>
+</td>
+<td width="50%">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/media/screenshots/16-web-workspace-dark.png">
+  <source media="(prefers-color-scheme: light)" srcset="docs/media/screenshots/16-web-workspace-light.png">
+  <img src="docs/media/screenshots/16-web-workspace-light.png" width="100%" alt="Web workspace page: local host and remote GPU node trend charts, read/write toggles and per-machine repo maps">
+</picture>
+<br><sub><b>Workspace &amp; devices</b>: local machine, remote trend charts and per-host repo maps in one page</sub>
+</td>
+</tr>
+</table>
+
+More views: [Room (light](docs/media/screenshots/12-web-hall-light.png) · [dark)](docs/media/screenshots/12-web-hall.png) · [Schedules & conditional triggers (light](docs/media/screenshots/17-web-schedules-light.png) · [dark)](docs/media/screenshots/17-web-schedules-dark.png) · [Feishu cards](#feishu-cards-and-interactive-demo) · [Live three-step demo](https://ericxk.github.io/covey/) (local [demo/index.html](docs/demo/index.html))
 
 ## Quick start
 
-Requirements: Linux or macOS, Python 3.10+, Node.js and npm (`./install` installs `lark-cli` with npm when it is missing; without npm it stops and tells you to install Node.js), one of Claude Code, Codex or Antigravity installed and logged in on this machine, and a Feishu account (you scan a QR code with the phone app).
+Requirements: Linux or macOS, Python 3.10+, Node.js and npm (`./install` installs `lark-cli` via npm if missing), at least one of Claude Code, Codex or Antigravity installed and logged in on this machine, and a Feishu account (scan QR once with the mobile app).
 
 ```bash
 git clone https://github.com/ericxk/covey.git && cd covey
-./install        # scan the QR code in the terminal once with the Feishu mobile app
+./install --web      # scan the terminal QR once with Feishu; omit --web to skip the web workbench
 ```
 
-The installer creates the Feishu app, adds its permissions, events and menu, registers the background service, and finishes once your first message in the private chat has been answered. Common options:
+The installer walks through QR-based app creation, permissions, events, slash commands, home directory setup and background service registration, finishing only after your first message in the private chat gets a real reply. Common options:
 
 | Option | What it does |
 | --- | --- |
-| `--showcase` | The showcase set: on top of the defaults, collaboration between topics (in development), the pinned "on your plate" card and topic pins, daily digests, parallel tracks for the butler, dispatch cards |
-| `--web` | Self-host the web workbench on this machine (needs Node 22+ and npm) |
-| `--web-public ADDR` | Also serve the web workbench over HTTPS on a public IP or domain (implies `--web`) |
+| `--web` | Self-host the web workbench on this machine (requires Node 22+ and npm) |
+| `--web-public ADDR` | Enable direct public HTTPS for the web workbench (`ADDR`: IP, domain or `auto`; implies `--web`) |
+| `--workdir DIR` | Adopt an existing directory as home without modifying its files (defaults to `<data home>/home`) |
+| `--showcase` | Showcase preset: adds multi-participant collaboration & project briefs (`COVEY_COLLAB=1`, in dev) on top of defaults |
+| `--no-import` | Skip first-run local history import (by default reads the last 90 days of local Claude Code / Codex sessions read-only to build a search index and repo map) |
 
-No Claude Code? It installs anyway: the butler runs on whichever of Codex or Antigravity answered, and projects stay on ([install, without Claude Code](docs/install.md#没有-claude-code-时)). All options and troubleshooting: [install](docs/install.md).
+- **No Claude Code?** The installer automatically runs the butler and leads on whichever of Codex or Antigravity passed the probe ([install without Claude Code](docs/install.md#没有-claude-code-时)).
+- **Feishu full-stack app platform**: deploy the web workbench in one command with platform-managed HTTPS, Feishu SSO and an embedded chat tab ([web/README.md](web/README.md#部署)).
+- **First steps**: read the one-page [five-minute start](docs/quickstart.md) and [first use](docs/usage.md#第一次使用).
 
-## A team that runs itself; you make the calls
+## Architecture
 
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/media/brand/workflow-en-dark.svg">
-    <img src="docs/media/brand/workflow-en-light.svg" width="860" alt="Workflow: one sentence in the private chat, the butler opens topics, each runs in its own session, a question card asks only when the call is yours, and the conclusion comes back to the chat">
+    <source media="(prefers-color-scheme: light)" srcset="docs/media/brand/workflow-en-light.svg">
+    <img src="docs/media/brand/workflow-en-light.svg" width="900" alt="Covey architecture: Web workbench and Feishu surfaces, Covey Bridge core with butler, project leads, topics, memory, unified home and revisits, backed by local harnesses, device channel and monitoring nodes">
   </picture>
 </p>
 
-You say one sentence → the butler turns it into a task description and hands it out → topics work in sessions of their own, with a lead following work that spans days → a question card when the call is yours → the result comes back to the chat.
-
-Once several agents run at the same time, the bottleneck is rarely the model. It is you: opening terminals, picking directories, remembering which session does what, copying context between them, and checking back to see whether one stopped. You have become the dispatcher. Covey hands the dispatching to a team with clear roles:
-
-| Layer | What it handles | What you stop doing |
+| Layer | What it owns | What you stop doing |
 | --- | --- | --- |
-| Butler | The only one you talk to in the private chat. Answers what it can right away; for work that needs reading or changing code, writes a task description and opens a topic, or forwards your words to the topic already on it | Opening terminals, picking directories, turning one sentence into a prompt |
-| Project lead ("lead") | Work that spans days and several topics: breaks it down, delegates it to topics, follows up, wraps up | Remembering who is where and who goes next |
-| Topic | One session and one process per job, with its own harness, model and workspace; brings the result back to the chat | Copying context between sessions |
-| Memory | The rules, agreements and decisions you made, carried by every turn | Saying the same thing twice |
+| Butler | Single front door in chat and room: answers quickly or writes a full brief with completion criteria to open/route topics | Opening terminals, picking folders, expanding one sentence into a prompt |
+| Project lead | Multi-day, multi-track work: read-only breakdown, dispatch, follow-up and wrap-up on its own model | Remembering who is where and what needs to run next |
+| Topic | One session per job, detached process per turn, isolated worktree on demand, mid-run harness/model switching | Copying context across sessions, restarting after upgrades, branch collisions |
+| Memory | Rules, notes and decisions across global, project and topic scopes with channel-locked provenance and review gates | Repeating yourself or risking silent high-risk approvals |
+| Revisits & schedules | Scheduled revisits, optional shell-free check wakes, and recurring schedules routed to the butler | Babysitting CI/training or manually kicking off recurring patrols |
 
-### The butler: one sentence becomes a job that can run on its own
+### How it differs
 
-- You say one sentence; the butler fills it out into a task description: what done looks like (completion criteria), which repository, which memory entries to carry. The topic can work through it without coming back to ask what you meant.
-- Thought of something while a topic is running? Say it in the private chat and the butler works out which topic it belongs to. Even while the butler is handling one request, you can send the next one without waiting.
-- Topics that finish close together bring their results back as one card.
+Most tools focus on making one agent stronger or remotely driving one terminal. Covey is built for one person running a structured team of agents with clear boundaries.
 
-### The lead: work that spans days has someone in charge
-
-- The lead breaks down work, delegates it, follows up and wraps up; it writes no code itself. When a topic finishes a turn or you say something, the lead wakes up, reads what came back and decides who does what next.
-- It sees the topics' questions first and passes on the ones that are yours with a recommendation; when a project stalls, it asks you whether to go on, wrap up or stop.
-- As topics pile up, project tidying proposes a project; nothing is created until you click.
-
-### Memory: it follows your rules and knows who said what
-
-- Standing instructions, what you asked it to "remember" and what a project agreed form one memory that travels with every turn. When you say things like "from now on", "never again" or "remember", it writes them down after the turn.
-- Scoped: global, project, topic; the narrower scope wins.
-- Sourced: each entry says whether you said it or the agent inferred it. An agent-inferred rule is only a reference: it cannot approve any of the actions that need your sign-off, and one it thinks should apply everywhere takes effect only after you accept it.
-- Tap Wrong (不对) under an answer to retract a bad entry.
-
-### It asks only when the call is yours
-
-- A decision comes as a question card: tap an option and it is sent. There is no default answer, and no answer is never taken as a yes.
-- Deploying, deleting, spending money, messaging other people and reserving machines always need your confirmation first. Small things that can be undone are done the recommended way, and the result says what was chosen for you and how to change it back.
-- The board (看板) in the bot's menu shows on one card what waits for you, what stopped, which results you have not seen and what is running.
-
-### Hand it off and walk away
-
-- Every task runs in a process of its own, so restarting or upgrading the bot does not stop it.
-- After a rate limit or a transient error from the model service, it waits until it can go on and resumes by itself, for up to about three hours.
-- A topic waiting on CI or a training run sets a time to come back and check, and stays quiet when nothing has changed.
-
-### Switch models without starting over
-
-- One bot connects Claude Code, Codex, Antigravity and DeepSeek Harness (dsh); the butler and leads run on any of the first three, so you are not tied to one vendor.
-- Halfway through a topic you can change its harness, model or workspace and keep talking.
-
-### Inside Feishu, and safe to bring to work
-
-- No extra app to install: Feishu on your phone, desktop or the web is the client, and installing takes one QR scan.
-- The bot serves you alone. A group is enabled only after you confirm it in the private chat, and group members can be limited to read-only. An official refusal stops the turn instead of retrying around it.
-
-## How it differs
-
-Most tools make one agent stronger, or make one agent easier to drive from afar. Covey lets one person run a team of them.
-
-| | The usual way | Covey |
+| | Typical approach | Covey |
 | --- | --- | --- |
-| Who dispatches | Chat remotes mostly pass messages through to one session; tools that run agents in parallel can start several, but splitting the work, tracking progress and handing off between sessions are still mostly on you | The butler hands out work and leads follow up; they do the hand-offs between topics |
-| Where you are | Agent IDEs and desktop workbenches live at the editor on your desk, with the phone and chat as extensions | It does not compete with your editor; it keeps going when you leave the desk, and Feishu on your phone is enough to make a call |
-| How it asks | Mostly an approval prompt before each tool call, which stalls when you are away; or everything allowed up front to keep it moving | Decisions that are yours become question cards, with no default answer and no answer never a yes; small things that can be undone follow your rules and say how to change them back |
-| What it remembers | Mostly rule files written by hand per repository or globally, or memories saved automatically without saying who said them or how much they count | Scoped, sourced and weighted: what the agent inferred cannot approve what needs your sign-off |
-| Models | Each vendor's own CLI keeps to itself; switching usually means a new session and moving the context yourself | One bot drives several CLIs, a topic can switch midway, and the butler and leads are not tied to one |
-| Scope and client | All-round personal assistants cover everyday life and office work, with coding as one skill among many, and many need their own client | Coding agent teams only, inside the Feishu your team already uses |
+| Orchestration | Chat remotes forward 1:1 to a session; parallel dashboards still leave splitting, hand-offs and follow-up to you | Butler routes incoming asks; read-only project leads coordinate multi-day tracks |
+| Surfaces | Locked to a desktop IDE or requires installing a standalone chat app | Web workbench for full desktop clarity + Feishu for mobile alerts, cards and group collaboration on one record store |
+| Workspaces | Bind each session to one directory upfront; cross-repo tasks mean juggling sessions | Unified home directory + repo map; `covey repo use --write` isolates per-topic worktrees on demand |
+| Human sign-off | Per-tool-call approval prompts that stall when away, or blanket allow-all | Five high-risk classes become explicit question cards with no default yes; reversible details proceed and explain how to undo |
+| Memory | Hand-edited files, or auto-saved notes without provenance or authority limits | Scoped, provenance-locked and reviewed: inferred or lead notes cannot approve high-risk actions |
+| Engines & hosts | Vendor-siloed CLIs; multi-machine means deploying agents everywhere | Five harness types with mid-topic switching; safeguarded SSH device channel (no remote harness install) + outbound TLS monitoring nodes |
 
-## The cards
+---
 
-<table>
-<tr>
-<td width="33%"><img src="docs/media/screenshots/02-task-card.png" width="100%" alt="Task card: status, input and output, the execution trace; steer, switch config or stop"><br><sub>Task card: a live execution trace; steer, switch config or stop at any time</sub></td>
-<td width="33%"><img src="docs/media/screenshots/06-question-card.png" width="100%" alt="Question card: options as buttons, one tap sends it; write your own or skip the question"><br><sub>Question card: one tap sends an option; no default answer</sub></td>
-<td width="33%"><img src="docs/media/screenshots/03-answer-card.png" width="100%" alt="Answer card: the conclusion, artifacts and changes, input and output"><br><sub>Answer card: the conclusion, artifacts and changes, input and output</sub></td>
-</tr>
-</table>
+## Advanced & Reference
+
+### Feishu cards and interactive demo
 
 <details>
-<summary>Four more: stopped, switch config, the board, launch card</summary>
+<summary><b>Expand for the Feishu animated walkthrough and six core cards (task, question, answer, stopped, switch config, board)</b></summary>
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/media/demo/flow-en-dark.gif">
+    <source media="(prefers-color-scheme: light)" srcset="docs/media/demo/flow-en-light.gif">
+    <img src="docs/media/demo/flow-en-light.gif" width="640" alt="Feishu demo: one sentence in private chat, the butler opens a topic, one-tap question answer, conclusion and artifacts return">
+  </picture>
+</p>
+
+<sub>Card sketches rendered from Covey's real card JSON with demo data (cards are in Chinese, as in the product). Try the <a href="https://ericxk.github.io/covey/">live three-step demo</a> or open <a href="docs/demo/index.html">docs/demo/index.html</a> locally.</sub>
 
 <table>
 <tr>
-<td width="50%"><img src="docs/media/screenshots/07-stopped-card.png" width="100%" alt="A stopped relay card: the reason and the next step in plain words, with a switch model button"><br><sub>Stopped: why and what next, in plain words; out of quota, switch the model</sub></td>
-<td width="50%"><img src="docs/media/screenshots/08-switch-card.png" width="100%" alt="Switch config card: from Claude Code to Codex, the changed rows in blue"><br><sub>Switch config: change harness, model or workspace mid-conversation</sub></td>
+<td width="33%"><img src="docs/media/screenshots/02-task-card.png" width="100%" alt="Task card: live execution trace, steer, switch config, stop or open web"><br><sub>Task card: live trace, steer, switch config or jump to web</sub></td>
+<td width="33%"><img src="docs/media/screenshots/06-question-card.png" width="100%" alt="Question card: one-tap buttons, no default answer"><br><sub>Question card: one-tap options, no silent default</sub></td>
+<td width="33%"><img src="docs/media/screenshots/03-answer-card.png" width="100%" alt="Answer card: conclusion, artifacts, diff summary and usage"><br><sub>Answer card: conclusion, artifacts, changes and usage</sub></td>
 </tr>
 <tr>
-<td width="50%"><img src="docs/media/screenshots/09-board.png" width="100%" alt="The board: how many things need you, waiting, stopped, results, projects"><br><sub>The board: what needs you, and what to look at first</sub></td>
-<td width="50%"><img src="docs/media/screenshots/04-launch-card.png" width="100%" alt="Launch card: model, thinking budget, workspace and run mode"><br><sub>Launch card: without a butler, each new topic picks its model and workspace first</sub></td>
+<td width="33%"><img src="docs/media/screenshots/07-stopped-card.png" width="100%" alt="Stopped relay card: plain-language cause and next step with switch model button"><br><sub>Stopped: plain cause &amp; one-click model switch on quota limit</sub></td>
+<td width="33%"><img src="docs/media/screenshots/08-switch-card.png" width="100%" alt="Switch config card: change from Claude Code to Codex mid-topic"><br><sub>Switch config: change harness or model without starting over</sub></td>
+<td width="33%"><img src="docs/media/screenshots/09-board.png" width="100%" alt="Feishu board card: waiting, stopped, unseen results and projects"><br><sub>Board card: everything needing your call at a glance</sub></td>
 </tr>
 </table>
 
 </details>
 
-## Web workbench (open source, optional)
-
-Better for long answers and history on a computer: the projects, topics, turns and pending questions of your private chat are all on the page, where you can also talk, answer, stop a topic, start a new one and change settings. It reads and writes the same records as Feishu, which keeps the notifications and quick replies.
-
-<img src="docs/media/screenshots/10-web-board.png" width="100%" alt="Web board: two things need you; waiting, stopped, unseen results and running; the last 24 hours and weekly usage on the right">
-
 <details>
-<summary>Project page, the room, on a phone</summary>
+<summary><b>Defaults, opt-in switches &amp; daily upgrades</b></summary>
 
-<table>
-<tr>
-<td width="40%"><img src="docs/media/screenshots/11-web-project.png" width="100%" alt="Web project page: the conversation with the lead; on the right the memory, marked as said by you or summed up by the agent"><br><sub>Project page: the lead's conversation; memory split into "you said" and "summed up"</sub></td>
-<td width="40%"><img src="docs/media/screenshots/12-web-hall.png" width="100%" alt="Web room: you, the butler and the leads on one timeline"><br><sub>The room: you, the butler and every project's lead on one timeline</sub></td>
-<td width="20%"><img src="docs/media/screenshots/13-web-phone.png" width="100%" alt="The web board on a phone"><br><sub>On a phone</sub></td>
-</tr>
-</table>
+- **On by default**: butler (with parallel tracks and merged relays), projects & leads, topic-first, project tidying (proposals only), `/p` and dynamic active-project slash shortcuts, unified home & repo map, revisits, recurring schedules, memory (with self-learning and daily tidying), board, pinned overview, morning/evening digests, message recall/edit sync, mid-turn steering, multi-account quota tracking (active when sources are configured), and automatic rate-limit/fault recovery.
+- **Opt-in (off by default)**: web workbench (`COVEY_WEB=1` or `./install --web`), monitoring nodes (`COVEY_NODE_LISTEN`), ACP harnesses (`acp_agents` in `harnesses.json`), project question triage (`COVEY_PROJECT_TRIAGE=1`), answer-only `/agent` topics (`COVEY_AGENT_COMMAND=1`), rich figures and interactive UI blocks (`COVEY_FIGURES=1` / `COVEY_UI=1`), proxy replies & owner-confirmed sends (requires a sender extension), local live channel (`COVEY_LIVE_CHANNEL=1`) and scheduled auto-upgrade (`COVEY_AUTO_UPGRADE`).
+- **In development (off by default)**: multi-device channel & Codex native fast path (`COVEY_DEVICES=1`), conditional revisits and check-driven schedules (`COVEY_REVISIT_CHECKS=1`), multi-participant collaboration & project briefs/checklists (`COVEY_COLLAB=1`, enabled by `./install --showcase`), and repository export guards (`COVEY_REPO_CHECK=1` / `COVEY_REPO_GUARD=1`). Full list: [switches at a glance](docs/configuration.md#开关速查).
+- **Daily upgrades**: run `scripts/upgrade.sh --dry-run` then `scripts/upgrade.sh` in your checkout (or upgrade from the Web Settings Updates page). Releases deploy atomically and running task processes continue uninterrupted while the new Bridge adopts them. Do not `git pull` inside the live service directory ([daily upgrades](docs/deploy.md#日常升级)).
 
 </details>
 
-<sub>Web screenshots: the self-hosted version filled with demo data, no real data.</sub>
+<details>
+<summary><b>Extensions &amp; security boundaries</b></summary>
 
-The web workbench source is in [`web/`](web/README.md), with two ways to deploy it:
+- **Extensions**: the core references nothing outside the built-in harnesses. Optional features ship as separate packages with a `manifest` module under `extensions/` (bundled into fixed releases via `scripts/deploy_bridge.sh --ext-repo`), registering extra harnesses, providers, gateways, menu items and hooks. Manage with `python3 -B bin/covey_plugins.py list|enable|disable` ([operations](docs/operations.md#扩展的装和卸), [architecture](docs/architecture.md#扩展)).
+- **Security**: the bot serves you alone by default; groups enabled by adding and `@`-mentioning the bot run under your local permissions and quotas, so enable only trusted groups. Credentials and local paths stay in your data home, never in the repo. Official model safety refusals halt immediately rather than retrying around them ([SECURITY.md](SECURITY.md), [policy stops](docs/policy-stop.md)).
 
-- **One-step deploy to Feishu's full-stack app platform**: if your Feishu organisation has it, one command deploys the page as an app of your own; the platform provides the address, TLS and Feishu login, so you can open it from the Feishu app on your phone anywhere. See [Deploy in web/README.md](web/README.md#部署).
-- **No such platform, or you want the data to stay on your machine**: `./install --web` self-hosts it on this machine; `./install --web-public <IP or domain>` also serves it over HTTPS on a public address, so a cloud server or a machine at home with a public address can be reached from outside. The first login is approved with one tap in your Feishu private chat. See [docs/install.md](docs/install.md#网页工作台可选) and [web/deploy/selfhost](web/deploy/selfhost/README.md).
-
-## After installing
-
-1. **First message**: write to the bot in a private chat; the butler answers or opens a topic. One page of how to use it: [five-minute start](docs/quickstart.md); then walk through [first use](docs/usage.md#第一次使用).
-2. **On by default**: the butler, projects, project tidying (proposals only), the board (看板) menu item, revisits, memory (including learning on its own) and knowledge entries. Recalling or editing a message stops or updates its task, and what you write in a topic while its task runs goes straight into it. What else can be turned on and how: [switches at a glance](docs/configuration.md#开关速查); to turn the whole showcase set on in a running bot, see [the showcase set](docs/configuration.md#演示套餐).
-3. **Upgrade**: run `scripts/upgrade.sh` in the checkout (`--dry-run` first to see what it would do). It takes the new upstream commit and deploys it as a fixed release with the service's own settings; the bot restarts in a few seconds, and running tasks go on as the new process takes them over. Do not `git pull` in the checkout the service runs from. See [daily upgrades](docs/deploy.md#日常升级).
+</details>
 
 ## Documentation
 
-All in Chinese.
+All detailed docs are currently in Chinese.
 
-- **Getting started and use**: [install](docs/install.md), [five-minute start](docs/quickstart.md) (one page; the butler reads it when asked how to use Covey), [usage](docs/usage.md), [usage reference](docs/reference.md), [butler](docs/butler.md), [projects](docs/projects.md), [web workbench](docs/web.md), [proxy replies](docs/proxy.md), [troubleshooting](docs/troubleshooting.md).
-- **Deployment and configuration**: [configuration](docs/configuration.md), [harnesses](docs/harnesses.md), [operations](docs/operations.md), [upgrade and deploy](docs/deploy.md), [Feishu app configuration](docs/feishu-app.md), [manual install](docs/manual-install.md), [renaming and compatibility](docs/compat.md), [retired features and old configuration](docs/legacy.md), [policy stops](docs/policy-stop.md), [runtime locks](docs/runtime-locks.md).
-- **Development**: [architecture](docs/architecture.md), [butler internals](docs/butler-internals.md), [cards](docs/cards.md), [UI](docs/ui.md), [testing](docs/testing.md), [glossary](docs/glossary.md), [AGENTS.md](AGENTS.md) (code map and the rules most easily broken), [CONTRIBUTING.md](CONTRIBUTING.md).
+**Getting started & core concepts**
 
-## Extensions
+| Document | Covers |
+| --- | --- |
+| [Install](docs/install.md) | `./install` requirements, QR flow, options, web workbench, first import & FAQ |
+| [Five-minute start](docs/quickstart.md) | One-page guide to your first message, daily use & common questions |
+| [Usage](docs/usage.md) | Unified home & repo map, worktrees, revisits, schedules, steering, config switch, board & groups |
+| [Butler & memory](docs/butler.md) | Butler routing & relays, external topics, scoped memory, self-learning & daily tidying |
+| [Projects & leads](docs/projects.md) | Projects, read-only leads, topic-first, project briefs & checklists, triage & tidying |
+| [Web workbench](docs/web.md) | Feishu full-stack app platform deploy, self-hosting, public HTTPS, views & data contract |
+| [Troubleshooting](docs/troubleshooting.md) | Symptom-based debugging for setup, services, cards, limits, recovery & Feishu app config |
 
-The core refers to nothing but the built-in harnesses. An extension is a package with a manifest (its `manifest` module) under `extensions/` of the code that runs (a fixed release gets it from `scripts/deploy_bridge.sh --ext-repo`); its manifest merges harnesses, providers, model gateways, menu items and hooks into the core's tables. Once it is there, `python3 -B bin/covey_plugins.py list`, `enable <package>` and `disable <package>` manage it, and `covey_service.py restart` puts a change into effect; see [operations](docs/operations.md#扩展的装和卸) and [architecture](docs/architecture.md#扩展). An extension's own install steps come with it.
+<details>
+<summary><b>More documentation: configuration, operations, architecture &amp; development</b></summary>
 
-## Contributing
+- **Configuration & operations**: [configuration & switches](docs/configuration.md) · [harnesses, ACP & devices](docs/harnesses.md) · [quotas](docs/quota.md) · [usage reference](docs/reference.md) · [proxy replies](docs/proxy.md) · [operations](docs/operations.md) · [upgrade & deploy](docs/deploy.md) · [Feishu app setup](docs/feishu-app.md) · [manual install](docs/manual-install.md) · [renaming & compatibility](docs/compat.md) · [retired features](docs/legacy.md) · [policy stops](docs/policy-stop.md) · [runtime locks & live channel](docs/runtime-locks.md)
+- **Architecture & development**: [architecture](docs/architecture.md) · [butler internals](docs/butler-internals.md) · [cards & events](docs/cards.md) · [UI specification](docs/ui.md) · [testing & acceptance](docs/testing.md) · [glossary](docs/glossary.md) · [AGENTS.md](AGENTS.md) · [CONTRIBUTING.md](CONTRIBUTING.md)
 
-See [CONTRIBUTING.md](CONTRIBUTING.md). License: [MIT](LICENSE).
+</details>
+
+## Contributing & License
+
+Issues and pull requests are welcome — see [CONTRIBUTING.md](CONTRIBUTING.md). Licensed under the [MIT License](LICENSE).

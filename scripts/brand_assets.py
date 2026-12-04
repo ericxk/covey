@@ -35,32 +35,32 @@ def mark_svg() -> str:
 
 
 def social_html(shots: Path) -> str:
-    def tile(name: str, box: tuple[int, int, int, int], scale: float, left: int, top: int, z: int) -> str:
-        x0, y0, x1, y1 = box  # the card's box in the sketch, shown whole at one scale
-        return (f'<div class="tile" style="left:{left}px;top:{top}px;width:{round((x1 - x0) * scale)}px;'
-                f'height:{round((y1 - y0) * scale)}px;z-index:{z};background-image:url(\'{(shots / name).as_uri()}\');'
-                f'background-size:{round(1240 * scale)}px auto;background-position:-{round(x0 * scale)}px -{round(y0 * scale)}px"></div>')
-    tiles = "".join([  # one question card, whole, and the top of the answer card under it: no button is covered
-        tile("06-question-card.png", (133, 215, 1131, 1016), 0.54, 712, 50, 2),
-        tile("03-answer-card.png", (133, 153, 1131, 715), 0.54, 712, 504, 1),
-    ])
+    board = (shots / "10-web-board.png").as_uri()
+    phone = (shots / "13-web-phone.png").as_uri()
     return f"""<!doctype html><meta charset=utf-8><style>
 *{{box-sizing:border-box}}body{{margin:0;width:1280px;height:640px;overflow:hidden;background:{BG};position:relative;
-font-family:"Noto Sans CJK SC","PingFang SC","Microsoft YaHei",sans-serif;color:#EDEEF1}}
-.dots{{position:absolute;inset:0;background-image:radial-gradient(#2A2F3D 1.2px,transparent 1.4px);background-size:28px 28px}}
-.glow{{position:absolute;inset:0;background:radial-gradient(60% 80% at 78% 50%,rgba(124,131,255,.22),transparent 70%)}}
-.fade{{position:absolute;left:0;top:0;bottom:0;width:700px;background:linear-gradient(90deg,{BG} 55%,rgba(13,17,23,0))}}
-.brand{{position:absolute;left:80px;top:118px;display:flex;align-items:center;gap:28px}}
-.brand svg{{width:112px;height:112px}}.brand b{{font:700 100px/1 "Noto Sans CJK SC","Helvetica Neue",Arial,sans-serif;letter-spacing:-2px}}
-.zh{{position:absolute;left:82px;top:290px;font-size:40px;font-weight:600}}
-.en{{position:absolute;left:82px;top:352px;font:400 27px "Noto Sans CJK SC","Helvetica Neue",Arial,sans-serif;color:#B3B7C1}}
-.sub{{position:absolute;left:82px;bottom:70px;font-size:20px;color:#8A90A0;letter-spacing:.2px}}
-.tile{{position:absolute;border-radius:12px;border:1px solid #30363d;box-shadow:0 18px 40px rgba(0,0,0,.55);background-repeat:no-repeat}}
-</style><div class=dots></div><div class=glow></div>{tiles}<div class=fade></div>
+font-family:"Noto Sans CJK SC","PingFang SC","Microsoft YaHei",sans-serif;color:#eef0f3}}
+.bg{{position:absolute;inset:0;background:radial-gradient(58% 85% at 78% 50%,rgba(226,168,110,.14),transparent 72%)}}
+.brand{{position:absolute;left:68px;top:92px;display:flex;align-items:center;gap:24px}}
+.brand svg{{width:92px;height:92px;display:block;border-radius:50%}}
+.brand b{{font:700 82px/1 "Noto Sans CJK SC","Helvetica Neue",Arial,sans-serif;letter-spacing:-2px}}
+.zh{{position:absolute;left:70px;top:234px;font-size:34px;font-weight:600;letter-spacing:-.2px}}
+.en{{position:absolute;left:70px;top:288px;font:400 21px/1.38 "Noto Sans CJK SC","Helvetica Neue",Arial,sans-serif;color:#a9b0bd;width:470px}}
+.pills{{position:absolute;left:70px;top:378px;display:grid;grid-template-columns:repeat(2,max-content);gap:10px 12px}}
+.pills span{{padding:7px 14px;border-radius:999px;background:#151921;border:1px solid #2b313c;color:#c7cdd7;font-size:15px}}
+.sub{{position:absolute;left:70px;bottom:54px;font:500 16.5px/1 "SF Mono","DejaVu Sans Mono",monospace;color:#868d9a}}
+.board{{position:absolute;left:594px;top:64px;width:646px;height:404px;border-radius:14px;border:1px solid #30363d;
+box-shadow:0 24px 60px rgba(0,0,0,.6);object-fit:cover;object-position:left top}}
+.phone{{position:absolute;right:40px;bottom:34px;width:206px;height:412px;border-radius:20px;border:1px solid #3a4250;
+box-shadow:0 24px 64px rgba(0,0,0,.72);object-fit:cover;object-position:center top}}
+</style><div class=bg></div>
+<img class=board src="{board}" alt="">
+<img class=phone src="{phone}" alt="">
 <div class=brand>{mark_svg()}<b>Covey</b></div>
-<div class=zh>在飞书里带一支编程 Agent 小队</div>
-<div class=en>Run a small team of coding agents from Feishu</div>
-<div class=sub>Claude Code · Codex · Antigravity</div>"""
+<div class=zh>一个人，带一支编程 Agent 队伍</div>
+<div class=en>One person, a whole team of coding agents — web workbench &amp; Feishu</div>
+<div class=pills><span>管家与专项负责人</span><span>分层与自学习记忆</span><span>统一主目录与常用路径</span><span>定时回看与多设备</span></div>
+<div class=sub>Claude Code · Codex · Antigravity · dsh · ACP</div>"""
 
 
 def make_social(out: Path, shots: Path, browser: str | None) -> Path:

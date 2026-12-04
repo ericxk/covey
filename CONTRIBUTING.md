@@ -24,15 +24,18 @@ python3 -B scripts/test_map.py run --why "阶段收尾" --full          # 全量
 - 加了、移动或改名了测试，测试地图就过期：运行 `python3 -B scripts/test_map.py build --why "..."`（需要 Python 3.12）并把 `tests/test_map.json` 一起提交。
 - 新测试应当在改动前的代码上失败：`scripts/test_map.py prove --base <提交>`。
 - 测试不调模型、不发飞书、不需要 `lark-cli`。临时文件放 `/dev/shm`（没有就用 `--test-tmpdir DIR`）。
-- 改了卡片或交互：单元测试证明不了飞书客户端里的点击，要在真实客户端里验收；卡片 JSON 变了，`tests/golden/cards.json` 会有 diff，按[测试与验收](docs/testing.md)处理。
+- 改了卡片或交互：单元测试证明不了飞书客户端里的点击，要在真实客户端里验收；卡片 JSON 变了，`tests/golden/cards.json`（提交包为 `tests/golden/cards.json.xz`）会有 diff，按[测试与验收](docs/testing.md)处理。
 
 ## 静态检查和隐私检查
 
 ```bash
 python3 -m pyflakes covey bin tests scripts
-bash -n scripts/*.sh
+bash -n install scripts/*.sh web/scripts/*.sh web/deploy/selfhost/build.sh
 python3 scripts/privacy_check.py
+python3 scripts/check_doc_links.py
 ```
+
+改了 `web/` 下的代码时，还需在 `web/` 目录跑 `npm run lint`、全部 `test:*`、`node scripts/gen-look.mjs --check`、`npm run check:deploy`、`npm run build:hosted` 与 `npm run build:selfhost`（见 [web/README.md](web/README.md)）。
 
 `scripts/privacy_check.py` 扫描要公开的文件里的个人和公司信息（飞书 id、内网 IP、真实邮箱、令牌形状、个人路径）。示例和测试里的 id、路径、邮箱请用一看就是假的值（`ou_fake`、`/absolute/...`、`user@example.com`）。部署自己的内部名词清单放在仓库外，用环境变量 `COVEY_PRIVACY_DENYLIST` 指向它。
 
