@@ -26,6 +26,7 @@ class ButlerEnv:
     projects: Any = None  # app/project/projects.py Projects (COVEY_PROJECTS=1): topic_start's ``project`` and the 派发卡's upgrade.
     tidy: Any = None  # app/project/project_tidy.py ProjectTidy (COVEY_PROJECT_TIDY): projects_tidy and the web page's ``tidy``.
     collab: Any = None  # app/collab/collab_flow.py Collaboration (COVEY_COLLAB): what the web page's ``say`` and ``stop`` start and stop (app/web/web_ops.py).
+    discussions: Any = None  # app/discussions/engine.py Discussions (讨论组 and 接力): what the web page's discussion operations call.
     # The enabled extensions' feature objects (core/extensions.py features): a section of the 设置 page's 配置 each may add and change
     # (app/web/web_settings.py ``extensions``, ``change_extension``).
     features: tuple = ()

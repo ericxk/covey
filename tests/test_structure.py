@@ -1057,8 +1057,8 @@ class AssistExitTest(unittest.TestCase):
                     "app/patrol_rules.py", "core/patrol.py", "app/memory_candidates.py", "app/memory_harvest.py",
                     "core/harness_memory.py"):
             self.assertFalse((PACKAGE / rel).exists(), rel)
-        self.assertEqual(set(assist.FEATURES), {"track", "tidy", "backfill", "learn", "import"})
-        self.assertEqual(assist.SHOWN, ("track", "tidy", "learn"))
+        self.assertEqual(set(assist.FEATURES), {"track", "tidy", "backfill", "learn", "import", "claim"})
+        self.assertEqual(assist.SHOWN, ("track", "tidy", "learn", "claim"))
         for rel in ("app/turns/stuck_check.py", "app/memory/memory_tidy.py"):
             with self.subTest(rel=rel):
                 self.assertNotIn("assist.ask(", read(PACKAGE / rel))
@@ -1071,7 +1071,8 @@ class AssistExitTest(unittest.TestCase):
     def test_every_feature_is_asked_through_the_exit(self):
         from covey.app import assist
         users = {"track": "app/butler/butler_tracks.py", "tidy": "app/project/tidy_run.py", "backfill": "app/project/project_sorter.py",
-                 "learn": "app/memory/memory_learn.py", "import": "app/panels/first_import.py"}
+                 "learn": "app/memory/memory_learn.py", "import": "app/panels/first_import.py",
+                 "claim": "app/discussions/claims.py"}
         self.assertEqual(set(users), set(assist.FEATURES))
         for feature, rel in users.items():
             with self.subTest(feature=feature):
@@ -1913,8 +1914,8 @@ class MidStateTest(unittest.TestCase):
 # subpackage, from those below it and from app/'s root, never from one above. app/'s root is the base under them all:
 # what every subpackage uses, and the composition roots app/unified.py and app/app.py, which build the Bridge from all
 # of them and stand outside the order. A new module goes into the subpackage it belongs to.
-APP_LAYERS = ("web", "clicks", "steer", "turns", "collab", "launch", "panels", "proxy", "project", "butler", "memory",
-              "questions", "nodes")
+APP_LAYERS = ("web", "clicks", "steer", "turns", "discussions", "collab", "launch", "panels", "proxy", "project", "butler",
+              "memory", "questions", "nodes")
 APP_COMPOSITION = frozenset({"unified", "app"})
 APP_ROOT = APP_COMPOSITION | {
     "access", "answers", "artifact_policy", "artifacts", "assist", "availability", "binding", "butler_harness",

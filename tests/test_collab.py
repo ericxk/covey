@@ -132,5 +132,29 @@ class IdsTest(unittest.TestCase):
             collab.ask_id("c1", "t5", 3)
 
 
+
+class BatonRouteTest(unittest.TestCase):
+    """接力 (COVEY_BATON, the caller passes ``baton``): leads alone are no longer the butler's to route, each takes it in turn
+    in the order picked; every other row stays as it was."""
+
+    def test_leads_alone_take_it_in_turn_in_the_order_picked(self):
+        lead_c, lead_d, lead_e = (Participant(key, LEAD, project=key) for key in ("lc", "ld", "le"))
+        self.assertEqual(route(Entry(ROOM, mentions=(LEAD_B, LEAD_A, LEAD_B)), baton=True),
+                         Route(collab.BATON, helpers=("lb", "la")))
+        self.assertEqual(route(Entry(ROOM, mentions=(LEAD_A, LEAD_B, lead_c, lead_d)), baton=True).helpers,
+                         ("la", "lb", "lc", "ld"))
+        refused = route(Entry(ROOM, mentions=(LEAD_A, LEAD_B, lead_c, lead_d, lead_e)), baton=True)
+        self.assertEqual(refused.to, REFUSED)
+        self.assertIn("一次最多请 4 位负责人依次接手，这次点了 5 位", refused.reason)
+
+    def test_every_other_way_of_saying_it_is_as_before(self):
+        entries = [Entry(ROOM), Entry(ROOM, mentions=(LEAD_A,)), Entry(ROOM, mentions=(LEAD_A, T5, T7)),
+                   Entry(ROOM, mentions=(LEAD_A, BUTLER_P)), Entry(ROOM, mentions=(LEAD_A, LEAD_B), integrator=LEAD_B),
+                   Entry(IN_TOPIC, here=T3, mentions=(LEAD_A, LEAD_B)), Entry(ROOM, mentions=(LEAD_A, LEAD_B), quote=Quote(T3))]
+        for entry in entries:
+            with self.subTest(entry=entry):
+                self.assertEqual(route(entry, baton=True), route(entry))
+        self.assertEqual(route(Entry(ROOM, mentions=(LEAD_A, LEAD_B))).to, ROUTER)  # Off: the butler routes it once.
+
 if __name__ == "__main__":
     unittest.main()

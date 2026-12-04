@@ -186,8 +186,9 @@ def ran(records) -> list:
 def receiver_now(runtime, state, chat, topic) -> str:
     """The helper ``topic`` now: BUSY (a task of it is queued or running, here or in a task runner), IDLE, or why it is
     not taken (it waits for the owner's answer, it never started, the owner stopped its latest task). A topic with no task
-    of the owner's words (协作's own, a hand-on's) never started for him; which task the owner stopped is
-    core/jobs.py stopped_by_owner's (T990: one a lead handed it counts too)."""
+    of the owner's words (协作's own, a hand-on's) never started for him; a project's lead has started once any turn of
+    its own ran (the butler's hand-on, a wake-up: most of a lead's turns are not the owner's words); which task the owner
+    stopped is core/jobs.py stopped_by_owner's (T990: one a lead handed it counts too)."""
     records = topic_job_records(Path(state), topic, chat_id=chat)
     if any(record.get("status") in RUNNING for record in records):
         return BUSY
@@ -195,7 +196,9 @@ def receiver_now(runtime, state, chat, topic) -> str:
         return WAITING_OWNER
     if runtime is not None and runtime.jobs.open_in_topic(topic, chat):
         return BUSY  # Registered here before its record says so.
-    done = [record for record in ran(records) if turn_source.behavior(record).owner_words]
+    lead = butler.is_lead(topic, chat)
+    done = [record for record in ran(records)
+            if turn_source.behavior(record).owner_words or (lead and turn_source.behavior(record).own_delivery)]
     if not done:
         return NEVER_RAN
     if stopped_by_owner(records) is not None:

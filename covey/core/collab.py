@@ -8,7 +8,8 @@ dispatcher and the cards are later packages'), so the contract is tested alone. 
   there is no registry, and the identity outlives a new model, a compaction or a new native session.
 - ``route(entry)``: one owner of the delivery for every way of saying something (the room with no @, one @ or several, a
   topic, a quote, a quote of a collaboration), its helpers, and whether the butler routes once. As before where it was
-  defined before: no @ is the butler's, one @ and a quote are direct.
+  defined before: no @ is the butler's, one @ and a quote are direct. With 接力 on (``baton``, app/collab/baton.py
+  COVEY_BATON), only leads picked are no longer the butler's to route: each of them takes it in turn (BATON).
 - A collaboration's state goes by COLLAB_TRANSITIONS, each ask's by ASK_TRANSITIONS (rule 4: no other change; an ended
   state never goes back; a late answer is kept and wakes nobody).
 - 咨询通道: each (collaboration, helper) runs its asks in a topic of its own (``channel_id``), a temporary fork of the
@@ -29,8 +30,9 @@ BUTLER, LEAD, TOPIC = "butler", "lead", "topic"
 ROOM, IN_TOPIC = "room", "topic"
 
 # Where ``route`` sends it: the butler as before (DESK), one participant as before (DIRECT), a collaboration (COLLAB),
-# the butler routes it once to the one who owns it (ROUTER), or not at all (REFUSED, with a reason the owner reads).
-DESK, DIRECT, COLLAB, ROUTER, REFUSED = "desk", "direct", "collab", "router", "refused"
+# the butler routes it once to the one who owns it (ROUTER), each lead picked in turn (BATON, 接力), or not at all
+# (REFUSED, with a reason the owner reads).
+DESK, DIRECT, COLLAB, ROUTER, REFUSED, BATON = "desk", "direct", "collab", "router", "refused", "baton"
 
 # The first version's limits (product defaults until the pilot says otherwise).
 HELPERS_DEFAULT = 2  # Helpers of a collaboration the owner did not name one by one.
@@ -39,6 +41,8 @@ ASKS_PER_HELPER = 2  # One ask and one clarification each; a helper asks nobody 
 QUEUE_SECONDS = 600  # An ask waits this long for its receiver's turn to end, then expires.
 WINDOW_SECONDS = 1800  # A whole collaboration's window: its asks still open then expire.
 TOO_MANY = "一次最多请 {n} 位协助，这次点了 {m} 位：先少点几位"
+BATON_MAX = 4  # Leads one 接力 takes in turn (each says at most core/discussion_rounds.py PER_MEMBER a round).
+TOO_MANY_LEADS = "一次最多请 {n} 位负责人依次接手，这次点了 {m} 位：先少点几位"
 
 # A collaboration: open while its asks are out, done once its integrator's turn delivered, cancelled when the owner
 # stopped it.
@@ -93,9 +97,9 @@ class Entry:
 
 @dataclasses.dataclass(frozen=True)
 class Route:
-    to: str  # DESK, DIRECT, COLLAB, ROUTER or REFUSED.
-    owner: str = ""  # The participant that owns the delivery ('' for DESK, ROUTER, REFUSED).
-    helpers: tuple = ()  # The others asked (COLLAB; ROUTER: the ones picked).
+    to: str  # DESK, DIRECT, COLLAB, ROUTER, BATON or REFUSED.
+    owner: str = ""  # The participant that owns the delivery ('' for DESK, ROUTER, BATON, REFUSED).
+    helpers: tuple = ()  # The others asked (COLLAB; ROUTER: the ones picked; BATON: the leads, in the order picked).
     collab: str = ""  # The collaboration the words belong to (a quote of one).
     shown_default: bool = False  # The owner is the first ordinary topic picked: the input box shows it, he may change it.
     reason: str = ""  # REFUSED: why.
@@ -121,7 +125,7 @@ def _collab(owner, others, *, collab="", shown_default=False) -> Route:
     return Route(COLLAB, owner.key, helpers, collab, shown_default)
 
 
-def route(entry: Entry) -> Route:
+def route(entry: Entry, baton=False) -> Route:
     """Who owns the delivery of ``entry`` (docs/architecture.md 多参与者协作 · 示例消息流), first rule that applies:
 
     1. A quote of a collaboration's words: that collaboration, its integrator owns it; whoever is picked is asked again.
@@ -130,7 +134,8 @@ def route(entry: Entry) -> Route:
     4. In the room, nobody picked: a quote goes to the one quoted (the butler's words: the butler), else the butler.
     5. One picked: that one, as before (the butler: the butler).
     6. Several picked: a quoted topic owns it; else the first ordinary topic picked (shown, changeable); else the butler if
-       picked; else the butler routes it once (leads only).
+       picked; else (leads only) the butler routes it once, or with ``baton`` (接力 on) each lead takes it in turn, in the
+       order picked (BATON), at most BATON_MAX.
     More helpers than HELPERS_NAMED: REFUSED, nothing is sent."""
     mentions, quote = _unique(entry.mentions), entry.quote
     if quote is not None and quote.collab:
@@ -157,6 +162,10 @@ def route(entry: Entry) -> Route:
     butlers = [p for p in mentions if p.role == BUTLER]
     if butlers:
         return _collab(butlers[0], mentions)
+    if baton:
+        if len(mentions) > BATON_MAX:
+            return Route(REFUSED, reason=TOO_MANY_LEADS.format(n=BATON_MAX, m=len(mentions)))
+        return Route(BATON, helpers=tuple(p.key for p in mentions))
     if len(mentions) > HELPERS_NAMED:
         return Route(REFUSED, reason=TOO_MANY.format(n=HELPERS_NAMED, m=len(mentions)))
     return Route(ROUTER, helpers=tuple(p.key for p in mentions))

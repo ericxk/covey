@@ -29,6 +29,11 @@ lane for 6 hours, and every refusal counts toward the lane's gate of the day. A 
 past a break, a cooling or the gate, once a lane a minute (core/assist.py TRY_SECONDS), and its answer clears the break.
 A change of the setting clears the breaks and the coolings.
 
+认领路由 (CLAIM, a 讨论组's router, app/discussions/claims.py) is the one feature that runs apart: on a light model of the
+Harness the route picks (``light_model``: COVEY_CLAIM_MODEL, else LIGHT), at that Harness's own budget, and in a pool of
+its own (core/assist.py POOLED, Lane ``pool``): a refusal of what people said in a group, or a break of its
+light model, counts and breaks for it alone, never for 分流, 整理专项 or 记忆自己长.
+
 Before a process starts the call is checked again against the settings read now (``allowed``): a Harness the owner no
 longer allows is refused with a log line ``assist refused harness=… feature=…``. No process is kept between calls: each
 question starts its own (app/butler/track_judge.py).
@@ -45,6 +50,7 @@ from covey.app.butler import track_judge
 from covey.app.butler.track_judge import Failed
 from covey.core import assist as records
 from covey.core import butler, butler_settings, gates, gateways, projects
+from covey.core import env as cenv
 from covey.core.harness import provides
 from covey.core import project_proposals as proposals
 from covey.core.defaults import budget_of
@@ -61,18 +67,22 @@ class Feature:
     label: str
     batch: bool = False  # A refusal cools the feature on that Harness (BATCH); else only the item it was about.
     row: str = ""  # The feature whose 后台活最近一次 row its calls are kept under ('' its own).
+    light: bool = False  # On ``light_model``, the Harness's own budget, not the setting's model.
 
 
-TRACK, TIDY, BACKFILL, LEARN, IMPORT = "track", "tidy", "backfill", "learn", "import"
+TRACK, TIDY, BACKFILL, LEARN, IMPORT, CLAIM = "track", "tidy", "backfill", "learn", "import", "claim"
 FEATURES = {
     TRACK: Feature("分流"),
     TIDY: Feature("整理专项", batch=True),
     BACKFILL: Feature("补话题要点", row=TIDY),  # Only inside a 整理 run (app/project/tidy_run.py), before it judges.
     LEARN: Feature("自动记记忆"),
     IMPORT: Feature("首次导入"),  # 全部导入 on the 首次导入 card (app/panels/first_import.py), the owner's click.
+    CLAIM: Feature("认领路由", light=True),  # A 讨论组's message nobody @ (app/discussions/claims.py).
 }
-# The web page's 后台活最近一次 lists these, in this order.
-SHOWN = (TRACK, TIDY, LEARN)
+# The web page's 后台活最近一次 lists these, in this order (a feature only once it has called).
+SHOWN = (TRACK, TIDY, LEARN, CLAIM)
+LIGHT_ENV = "COVEY_CLAIM_MODEL"
+LIGHT = {"claude": "haiku"}  # A light feature's model where COVEY_CLAIM_MODEL names none for the Harness ('' its own).
 NAMES = {"claude": "Claude Code", "codex": "Codex", "agy": "Antigravity"}
 
 
@@ -206,9 +216,26 @@ def ready(state, name, ctx, backend=None) -> str:
     return reason
 
 
+def light_model(harness, environ=None) -> str:
+    """The model a light feature asks ``harness`` on: COVEY_CLAIM_MODEL's (``claude:haiku,codex:<model>``; a bare model id
+    for any Harness), else LIGHT's, else '' (the Harness's own)."""
+    named, bare = {}, ""
+    for part in str(cenv.get(LIGHT_ENV, "", environ) or "").split(","):
+        name, sep, model = part.strip().partition(":")
+        if sep and name.strip() and model.strip():
+            named[name.strip()] = model.strip()
+        elif not sep and name.strip():
+            bare = name.strip()
+    if harness in named:
+        return named[harness]
+    if bare:
+        return bare
+    return LIGHT.get(harness, "")
+
+
 def lane_for(choice, feature):
     """The core/assist.py Lane a call of ``feature`` through ``choice`` goes by: the Harness, the model it runs on
-    (``shown_model``) and the model gateway of that model (core/gateways.py ``for_model``; '' none)."""
+    (``shown_model``), the model gateway of that model (core/gateways.py ``for_model``; '' none) and the feature's pool."""
     if choice.lane is not None:
         return choice.lane
     model = shown_model(choice)
@@ -216,7 +243,7 @@ def lane_for(choice, feature):
         gateway = gateways.for_model(choice.name, model or choice.follow)
     except Exception:  # noqa: BLE001 - a gateway list that cannot be read names none
         gateway = None
-    return records.Lane(choice.name, model, getattr(gateway, "name", "") or "")
+    return records.Lane(choice.name, model, gateway.name if gateway is not None else "", records.pool_of(feature))
 
 
 def marked(data, harness) -> bool:
@@ -299,16 +326,20 @@ def route(topics, feature=TRACK, *, manual=False, state=None, now=None) -> Route
     if choice.off:
         return Route(mode=NONE, why="none")
     data = records.read(state)
+    light = FEATURES[feature].light
     if choice.harness:
+        model = light_model(choice.harness) if light else choice.model
         why, detail, lane, bypass = check(state, runtime, apps, choice.harness, feature, manual=manual, data=data, now=now,
-                                          follow=choice.model)
+                                          follow=model)
         if why:
             return Route(mode="named", why=why, about=choice.harness, detail=detail)
         backend, ctx = tools_of(apps, choice.harness)
-        return Route(Choice(choice.harness, backend, ctx, choice.model, lane, bypass,
-                            budget_of(choice.effort) if choice.model else "", named=True), mode="named")
+        effort = budget_of(choice.effort) if choice.model and not light else ""
+        return Route(Choice(choice.harness, backend, ctx, model, lane, bypass, effort, named=True), mode="named")
     passed, first_bad = [], None
     for name, model, effort in followed(settings, apps, default_of(topics)):
+        if light:
+            model, effort = light_model(name), ""
         why, detail, lane, bypass = check(state, runtime, apps, name, feature, manual=manual, data=data, now=now, follow=model)
         if why:
             first_bad = first_bad or (why, name, detail)

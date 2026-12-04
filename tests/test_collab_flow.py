@@ -809,3 +809,35 @@ class HandBackTest(Case):
         self.assertEqual(collab_flow.waiting_note(self.state, "chat", self.helper), "")
         self.flow.stop(self.ctx, view["id"], by="card")
         self.assertEqual(collab_flow.waiting_note(self.state, "chat", self.integrator), "")
+
+
+
+class FixesTest(Case):
+    """A lead whose turns are all wake-ups or the butler's hand-ons has started (it was judged 对方尚未开始), and a
+    collaboration the owner started on the web page has no task of the integrator to name (任务 #? and 任务 #None)."""
+
+    def test_a_lead_that_ran_only_wake_ups_has_started(self):
+        from covey.app.collab import collab_checks as checks
+
+        lead = "f" * 32
+        for number, kind in ((80, turn_source.WAKE), (81, turn_source.RELAY)):
+            upsert_job_record(self.state, f"wake-{number}", job_id=number, topic_id=lead, chat_id="chat", status="done",
+                              message_id=f"wake-{number}", timings={"backend_requested": time.time()},
+                              turn_source=turn_source.make(kind, asserted_by=turn_source.PARTY_BRIDGE))
+        with mock.patch.object(checks.butler, "is_lead", return_value=True):
+            self.assertEqual(checks.receiver_now(self.app.runtime, self.state, "chat", lead), checks.IDLE)
+        with mock.patch.object(checks.butler, "is_lead", return_value=False):
+            self.assertEqual(checks.receiver_now(self.app.runtime, self.state, "chat", lead), checks.NEVER_RAN)
+
+    def test_the_continuation_of_a_collaboration_the_owner_started_names_no_task(self):
+        flow = collab_flow.Collaboration(self.app.runtime, None, None, None)
+        record = {"id": "c" * 24, "root": {"message_id": "web-op1", "words": "一起看看这个"}, "asks": [], "helpers": [],
+                  "integrator": {"key": "t", "project": ""}}
+        text = flow.reply_message_text(record, {"asks": []})
+        self.assertNotIn("任务 #", text)
+        self.assertIn("用户点名请你和别的参与者一起办这件事、由你汇总", text)
+        self.assertIn("用户的原话：一起看看这个", text)
+        record["root"]["job_id"] = 42
+        text = flow.reply_message_text(record, {"asks": []})
+        self.assertIn("你在任务 #42 里请别的参与者协助", text)
+        self.assertIn("用户的原话（任务 #42）：一起看看这个", text)

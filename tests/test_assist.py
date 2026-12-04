@@ -398,7 +398,7 @@ class OtherCasesTest(Case):
         rows = assist.recent(self.state)
         self.assertEqual([(row["feature"], row["name"], row["ok"], row["code"]) for row in rows],
                          [("tidy", "Codex", False, "authentication_error")])
-        self.assertEqual(assist.SHOWN, ("track", "tidy", "learn"))
+        self.assertEqual(assist.SHOWN, ("track", "tidy", "learn", "claim"))
         self.assertEqual(rows[0]["words"], "登录失效或没有权限")
         self.assertNotIn("401", json.dumps(records.read(self.state, fresh=True)))  # No words of the CLI kept.
 
@@ -468,6 +468,65 @@ class ClaudeEnvelopeTest(unittest.TestCase):
         self.assertTrue(seen["during"])
         self.assertEqual(seen["env"]["RELAY"], "1")
 
+
+
+class ClaimPoolTest(Case):
+    """认领路由 (CLAIM): a light model of the Harness the route picks, and a pool of its own, so a group's refusals and its
+    light model's breaks never stop 分流, 整理专项 or 记忆自己长, nor theirs it."""
+
+    def test_its_refusals_gate_it_alone(self):
+        topics = self.topics(answers={"codex": AskFailed("policy_refusal")})
+        self.setting(SETTINGS["codex"])
+        for _ in range(records.DAILY_REFUSALS):
+            self.assertEqual(self.call(topics, assist.CLAIM).reason, "policy_refusal")
+        self.spawns.calls.clear()
+        self.assertEqual(self.call(topics, assist.CLAIM).reason, "refusal_gate")
+        self.assertEqual(self.spawns.calls, [])
+        ok = self.topics()
+        for feature in (assist.LEARN, assist.TIDY, assist.TRACK):
+            with self.subTest(feature=feature):
+                self.assertEqual(assist.route(ok, feature).harness, "codex")
+        self.assertNotIsInstance(self.call(ok, assist.LEARN), Failed)
+        data = records.read(self.state, fresh=True)
+        self.assertEqual(records.refusals_today(data, "codex"), 0)  # A Harness's own count leaves the pool out.
+        self.assertEqual([row.get("pool") for row in data["lanes"].values()], ["claim"])
+
+    def test_the_shared_refusals_never_gate_it(self):
+        topics = self.topics(answers={"codex": AskFailed("policy_refusal")})
+        self.setting(SETTINGS["codex"])
+        for _ in range(records.DAILY_REFUSALS):
+            self.call(topics, assist.LEARN)
+        ok = self.topics()
+        self.assertEqual(assist.route(ok, assist.LEARN).why, "refusal_gate")
+        self.assertEqual(assist.route(ok, assist.CLAIM).harness, "codex")
+
+    def test_its_break_stops_it_alone(self):
+        topics = self.topics(answers={"codex": AskFailed("model_unavailable")})
+        self.setting(SETTINGS["codex"])
+        self.call(topics, assist.CLAIM)
+        ok = self.topics()
+        self.assertEqual(assist.route(ok, assist.CLAIM).why, "broken")
+        self.assertEqual(assist.route(ok, assist.LEARN).harness, "codex")
+        records.settle(self.state, feature="learn", harness="codex", model="codex-own", code="authentication_error")
+        self.assertEqual(assist.route(ok, assist.LEARN).why, "broken")
+        self.assertEqual(records.broken(records.read(self.state, fresh=True), "codex")["model"], "codex-own")
+
+    def test_it_asks_on_the_light_model_at_the_harness_s_own_budget(self):
+        topics = self.topics(("claude",))
+        self.setting(butler_settings.AssistChoice(harness="claude", model="opus-big", effort="xhigh"))
+        self.call(topics, assist.CLAIM)
+        self.assertEqual(self.claude_asked, {"model": "haiku", "effort": ""})
+        self.call(topics, assist.LEARN)
+        self.assertEqual(self.claude_asked["model"], "opus-big")  # The others keep the setting's.
+        with mock.patch.dict(os.environ, {"COVEY_CLAIM_MODEL": "codex:gpt-mini, claude:sonnet-small"}):
+            self.call(topics, assist.CLAIM)
+            self.assertEqual(self.claude_asked["model"], "sonnet-small")
+            self.assertEqual(assist.light_model("codex"), "gpt-mini")
+            self.assertEqual(assist.light_model("agy"), "")
+        with mock.patch.dict(os.environ, {"COVEY_CLAIM_MODEL": "tiny"}):
+            self.assertEqual(assist.light_model("agy"), "tiny")
+        self.assertEqual(records.read(self.state, fresh=True)["recent"]["claim"]["harness"], "claude")
+        self.assertIn("claim", [row["feature"] for row in assist.recent(self.state)])
 
 if __name__ == "__main__":
     unittest.main()
