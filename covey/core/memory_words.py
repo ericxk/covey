@@ -37,6 +37,13 @@ KEPT = 2000  # Codes kept per state directory between two changes of the memory.
 
 _CODE = r"[RDN][0-9A-HJKMNP-TV-Z]{4,6}"  # core/memstore.py CODE_RE
 _ANY = re.compile(_CODE)
+_OLD_ADDRESS = re.compile(r"(?<![物女男])主人")
+_MSG_ID_PAREN = re.compile(r"[ \t]*[（(]\s*(?:按|见|依据|参见)?\s*msg:om_[A-Za-z0-9_-]+\s*[）)]")
+_MSG_ID_MID = re.compile(r"[，,]\s*msg:om_[A-Za-z0-9_-]+")
+_MSG_ID_BARE = re.compile(r"(?<![A-Za-z0-9_/-])msg:om_[A-Za-z0-9_-]+")
+_INTERNAL_REF = re.compile(r"[ \t]*（\s*(?:按|见|依据|对应|参见|动作|条|项)?\s*[ca]\d{1,3}\s*）"
+                           r"|[ \t]*\(\s*(?:按|见|依据|对应|参见|动作|条|项)\s*[ca]\d{1,3}\s*\)")
+_CLEAN_TRIGGER = re.compile(r"(?<![物女男])主人|msg:om_|[（(]\s*(?:按|见|依据|对应|参见|动作|条|项)?\s*[ca]\d{1,3}\s*[）)]")
 _HOLD, _HELD_END = "\ue000", "\ue001"  # Private use: a held part (code, link, address) while the words around it change.
 _HELD = re.compile(_HOLD + r"(\d+)" + _HELD_END)
 _PROTECT = re.compile(
@@ -208,21 +215,33 @@ def _bare(work: str, resolve, url: str, *, quotes: str = "「」") -> str:
     return _BARE.sub(one, work)
 
 
+def _clean_prose(work: str) -> str:
+    """Strip leaked internal checklist/action/message IDs and residual old address outside protected code/links."""
+    work = _INTERNAL_REF.sub("", work)
+    work = _MSG_ID_PAREN.sub("", work)
+    work = _MSG_ID_MID.sub("", work)
+    work = _MSG_ID_BARE.sub("", work)
+    return _OLD_ADDRESS.sub("你", work)
+
+
 def shown(text, state_dir, *, url: str = "", inline: bool = True) -> str:
     """``text`` as the owner reads it (the module's docstring): each real short code that stands as a word of its own out of
-    code and links, inside brackets only pointing at its entry left out, else its entry's title; ``url``: the web page's 记忆
+    code and links, inside brackets only pointing at its entry left out, else its entry's title; also strips leaked internal
+    checklist/action/message IDs and residual old address in owner prose. ``url``: the web page's 记忆
     (``memory_url``), whose ``?code=`` the title links to for a rule or a note of 全局 or a project in force ('' plain words).
     ``inline`` False: inline code is code even when it holds only codes (a card's Markdown, where a one-line fence was made
-    inline code: feishu/message_request.py optimize_markdown). ``text`` as it is when it names no code of the store, or on
-    any error."""
-    if not isinstance(text, str) or not text or state_dir is None or len(text) > TEXT_MAX or not _ANY.search(text) \
-            or _HOLD in text or not memory.enabled():
+    inline code: feishu/message_request.py optimize_markdown). ``text`` as it is when nothing applies, or on any error."""
+    if not isinstance(text, str) or not text or state_dir is None or len(text) > TEXT_MAX or _HOLD in text:
+        return text
+    has_code = memory.enabled() and bool(_ANY.search(text))
+    has_clean = bool(_CLEAN_TRIGGER.search(text))
+    if not has_code and not has_clean:
         return text
     try:
-        table, unwrap = _table(state_dir), inline
+        table, unwrap = (_table(state_dir) if has_code else {}), inline
 
         def resolve(code):
-            return _resolve(state_dir, code, table)
+            return _resolve(state_dir, code, table) if has_code else None
 
         def real(code):
             return resolve(code) is not None
@@ -230,9 +249,9 @@ def shown(text, state_dir, *, url: str = "", inline: bool = True) -> str:
         held = []
 
         def hold(match):
-            inline = match.group("inline") if unwrap else None
-            if inline:
-                inner = inline[1:-1]
+            inline_part = match.group("inline") if (unwrap and has_code) else None
+            if inline_part:
+                inner = inline_part[1:-1]
                 codes = _WORD.findall(inner)
                 if codes and all(real(code) for code in codes) and not re.sub(r"[、，,;；\s和与及]|" + _CODE, "", inner):
                     return inner  # `DX9EA`, `R6M64`、`R9DA6`: codes as words, not code.
@@ -240,10 +259,17 @@ def shown(text, state_dir, *, url: str = "", inline: bool = True) -> str:
             return f"{_HOLD}{len(held) - 1}{_HELD_END}"
 
         work = _PROTECT.sub(hold, text)
-        if not _ANY.search(_HELD.sub("", work)):
+        exposed = _HELD.sub("", work)
+        run_code = has_code and bool(_ANY.search(exposed))
+        run_clean = has_clean and bool(_CLEAN_TRIGGER.search(exposed))
+        if not run_code and not run_clean:
             return text
-        work = _bare(_brackets(work, real), resolve, url)
-        return _HELD.sub(lambda m: held[int(m.group(1))], work)
+        if run_clean:
+            work = _clean_prose(work)
+        if run_code:
+            work = _bare(_brackets(work, real), resolve, url)
+        out = _HELD.sub(lambda m: held[int(m.group(1))], work)
+        return text if out == text else out
     except Exception:  # noqa: BLE001 - the words as the model wrote them
         return text
 
@@ -251,7 +277,9 @@ def shown(text, state_dir, *, url: str = "", inline: bool = True) -> str:
 def for_chat(text, state_dir, chat_id, *, url=None, inline: bool = True) -> str:
     """``shown`` for words that go to ``chat_id``, only when it is the owner's private chat (``owner_chat``): elsewhere (a
     代答 topic's group, any other group) ``text`` as it is. ``url`` None: the web page's 记忆 when there is one."""
-    if not isinstance(text, str) or not text or not chat_id or state_dir is None or not _ANY.search(text):
+    if not isinstance(text, str) or not text or not chat_id or state_dir is None:
+        return text
+    if not _ANY.search(text) and not _CLEAN_TRIGGER.search(text):
         return text
     if str(chat_id) != owner_chat(state_dir):
         return text

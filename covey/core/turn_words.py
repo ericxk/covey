@@ -241,3 +241,23 @@ def defers(text) -> bool:
     it back."""
     text = str(text or "")
     return bool(DEFERS.search(text)) and not TOPIC_NAMED.search(text)
+
+
+_CJK_RE = re.compile(r"[\u4e00-\u9fff]")
+_ASCII_LETTER_RE = re.compile(r"[A-Za-z]")
+_WANT_ENGLISH_RE = re.compile(r"用英文|写英文|英文版|翻译成英|in\s+english|english\s+version|write\s+in\s+english", re.I)
+_DRIFT_STRIP_RE = re.compile(r"```.*?```|~~~.*?~~~|`[^`\n]+`|!?\[[^\]]*\]\([^)]*\)|https?://\S+", re.S)
+ENGLISH_DRIFT_NOTE = "（提示：这一轮提问是中文，但上面回复基本为英文；需要中文版的话直接说一句就行。）"
+
+
+def english_drift(request, reply) -> bool:
+    """Whether a Chinese request got an almost all-English prose reply (code, links and URLs excluded)."""
+    req, rep = str(request or ""), str(reply or "")
+    if len(_CJK_RE.findall(req)) < 2 or _WANT_ENGLISH_RE.search(req):
+        return False
+    prose = "".join(_DRIFT_STRIP_RE.sub(" ", rep).split())
+    if len(prose) < 200:
+        return False
+    cjk = len(_CJK_RE.findall(prose))
+    latin = len(_ASCII_LETTER_RE.findall(prose))
+    return (cjk / len(prose)) < 0.15 and (latin / len(prose)) > 0.50

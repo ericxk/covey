@@ -16,7 +16,7 @@ from covey.core.checkpoint import QUESTION_ONLY_REPLY, checkpoint_reply_display,
 from covey.core.diff import append_diff_summary_note, finalize_job_diff
 from covey.core.saved_results import display_saved_reply, saved_delivery_kind, paused_question_delivery_key
 from covey.core.jobs import job_key, quick_held
-from covey.core import background, failure, memory_words, placement, repo_check, turn_source
+from covey.core import background, failure, memory_words, placement, repo_check, turn_source, turn_words
 from covey.core.metrics import mark
 from covey.feishu.outgoing_images import prepare_outgoing_markdown_images
 from covey.core.topics import proxy_topic
@@ -242,6 +242,10 @@ class TurnDelivery(AnswerParts, QuietDelivery):
             display_text = topic_links.linkify(display_text, ctx.state_dir, job.chat_id, profile=ctx.profile,
                                                skip=(job.topic_id,))
         display_text = butler_reply.unfollowed(self, display_text)  # #25: put off with no topic to bring it back.
+        if (turn.status == "done" and not proxy_topic(ctx)
+                and turn_words.english_drift(getattr(job, "user_text", ""), display_text)):
+            runtime.log(f"english drift detected job=#{job.job_id}")
+            display_text = f"{display_text.rstrip()}\n\n{turn_words.ENGLISH_DRIFT_NOTE}"
         diff = None
         if snapshot is not None:
             try:

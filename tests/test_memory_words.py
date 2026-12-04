@@ -82,7 +82,7 @@ class RewriteTest(Case):
         self.assertEqual(self.shown(f"见 {r}「Covey 专项话题」"), "见「Covey 专项话题」")
         self.assertEqual(self.shown(f"- {r} Covey 的专项话题改完、检查过就直接部署"), "- Covey 的专项话题改完、检查过就直接部署")
         self.assertEqual(self.shown(f"- {r}：Covey 专项话题改完检查过直接部署主人本机现网"),
-                         "- Covey 专项话题改完检查过直接部署主人本机现网")
+                         "- Covey 专项话题改完检查过直接部署你本机现网")
         self.assertEqual(self.shown(f"「{r}」照做"), "「Covey 专项话题改完检查过直接部署主人本机现网」照做")
         self.assertEqual(self.shown(f"| {r} | 照做 |"), "| 「Covey 专项话题改完检查过直接部署主人本机现网」 | 照做 |")
 
@@ -134,6 +134,35 @@ class RewriteTest(Case):
         self.assertIn("Covey 专项话题", self.shown(f"按 {r} 办"))
         memstore.edit(self.state, self.deploy.ref, title="改完就部署", who="owner")
         self.assertEqual(self.shown(f"按 {r} 办"), "按「改完就部署」办")
+
+    def test_internal_ids_and_old_address_are_cleaned_outside_code_and_links(self):
+        self.assertEqual(self.shown("已完成核对（按 c1），见下表（见 a2）。"), "已完成核对，见下表。")
+        self.assertEqual(self.shown("依据主人 11-25 批复（北京，msg:om_x100b7f5），请主人确认。"),
+                         "依据你 11-25 批复（北京），请你确认。")
+        self.assertEqual(self.shown("已收到（msg:om_abc123）"), "已收到")
+        # Code blocks, inline code, links and compound nouns like 女主人 stay untouched.
+        for kept in ("`msg:om_x100` 和 `c1`", "```\n主人\n(按 c1)\n```", "女主人和物主人都在"):
+            self.assertEqual(self.shown(kept), kept, kept)
+        # Stored memory title is substituted after prose cleanup, keeping existing title intact.
+        self.assertEqual(self.shown(f"请主人按 {self.deploy.code} 办（按 c1）"),
+                         "请你按「Covey 专项话题改完检查过直接部署主人本机现网」办")
+        # for_chat applies only in owner's DM, never in a group.
+        self.assertEqual(memory_words.for_chat("请主人看下（按 c1）", self.state, OWNER), "请你看下")
+        self.assertEqual(memory_words.for_chat("请主人看下（按 c1）", self.state, GROUP), "请主人看下（按 c1）")
+
+    def test_english_drift_flags_all_english_reply_to_chinese_request_without_false_positives(self):
+        from covey.core import turn_words
+
+        long_en = ("This update refactors the request handling pipeline and adds structured validation "
+                   "for all incoming messages across every backend worker, ensuring consistent error "
+                   "reporting and clean state transitions without mutating shared globals.")
+        self.assertTrue(turn_words.english_drift("帮我看下这次报错原因", long_en))
+        # Explicit request for English, English request, short reply, code-heavy reply, or Chinese reply: never flagged.
+        self.assertFalse(turn_words.english_drift("请用英文总结一下这段报错", long_en))
+        self.assertFalse(turn_words.english_drift("Please explain the failure", long_en))
+        self.assertFalse(turn_words.english_drift("看下报错", "Looks fine."))
+        self.assertFalse(turn_words.english_drift("看下报错", f"报错原因见代码：\n```python\n{long_en}\n```"))
+        self.assertFalse(turn_words.english_drift("看下报错", "这次报错是因为 `config.yaml` 里的 `timeout` 字段被写成了字符串，改成整数就能跑通。"))
 
 
 class WhereTest(Case):

@@ -318,9 +318,35 @@ def hang(env, pid, topic, request, place) -> str:
     return (f" 已挂到 {'、'.join(done)}。" if done else "") + (f" 没挂上：{'；'.join(full)}。" if full else "")
 
 
+_FENCE_RE = re.compile(r"```.*?```|~~~.*?~~~", re.S)
+_INLINE_CODE_RE = re.compile(r"`[^`\n]+`")
+_QUOTED_RE = re.compile(r"“[^”\n]*”|「[^」\n]*」|\"[^\"\n]*\"")
+_OLD_OWNER_RE = re.compile(r"(?<![物女男])主人")
+_HARD_JARGON_RE = re.compile(r"闭环|体检|摸底|墙钟|收官|零缺漏")
+_PRESSURE_RE = re.compile(r"严禁|务必|红线")
+
+
+def _bad_tone_words(texts, *, check_pressure: bool = False) -> list[str]:
+    """Ultra-narrow check for lead reports and handoffs: strip code and quotes first; never flag Tnnn, paths or hashes."""
+    hits = []
+    patterns = (_OLD_OWNER_RE, _HARD_JARGON_RE, *((_PRESSURE_RE,) if check_pressure else ()))
+    for raw in texts:
+        cleaned = _QUOTED_RE.sub(" ", _INLINE_CODE_RE.sub(" ", _FENCE_RE.sub(" ", str(raw or ""))))
+        for pattern in patterns:
+            for match in pattern.finditer(cleaned):
+                word = match.group(0)
+                if word not in hits:
+                    hits.append(word)
+    return hits
+
+
 def project_topic_start(env, request):
     pid, record = lead(env, request)
     active(record, "开新话题")
+    bad = _bad_tone_words((request.args.get("prompt"), request.args.get("title")), check_pressure=True)
+    if bad:
+        return reply(False, f"没有开出话题：派活说明带有禁用的旧称呼、施压词或黑话（{'、'.join(bad)}），请改成平实的日常中文后再派。",
+                     refused="tone")
     place = place_of(record, request.args)
     try:
         row, head = approved(env, pid, record, request, "", (request.args.get("prompt"), request.args.get("title")))
@@ -351,6 +377,10 @@ def used_note(env, pid, record, row, topic, request) -> str:
 def project_topic_send(env, request):
     pid, record = lead(env, request)
     active(record, "给话题加话")
+    bad = _bad_tone_words((request.args.get("text"), request.args.get("note")), check_pressure=True)
+    if bad:
+        return reply(False, f"没有转：派活说明带有禁用的旧称呼、施压词或黑话（{'、'.join(bad)}），请改成平实的日常中文后再发。",
+                     refused="tone")
     place = place_of(record, request.args)
     chat = env.chat()
     found = butler_topics.find_topic(env, chat, request.args.get("thread"))
@@ -569,6 +599,11 @@ def project_note(env, request):
     # The note keeps its lines (the owner reads it as Markdown, app/project/project_loop.py report_body); every reader that shows one
     # line presses it there (project_facts.newest_note, project_lead.outcome_line, the decision log's copy below).
     text = text_of(args, limit=project_lead.NOTE_TEXT, strict=True, lines=True)
+    if report:
+        bad = _bad_tone_words((text,), check_pressure=False)
+        if bad:
+            return reply(False, f"没有记下汇报：正文带有禁用的旧称呼或黑话（{'、'.join(bad)}），请改成平实的日常中文再发。",
+                         refused="tone")
     item = project_lead.entry(text, limit=None, lines=True, report=report, kind=kind, job=request.job_key)  # Held by text_of.
 
     def change(data):
