@@ -11,6 +11,7 @@ from covey.backends.agy.control import AgyControl, StallWatch, stall_seconds
 from covey.backends.agy.errors import LONG_RESET, error_words, failed_turn, outcome, said_words, stderr_lines
 from covey.core.limit_reset import reset_after
 from covey.backends.agy.events import AntigravityEventAdapter, StreamRows
+from covey.backends.agy.transcript import NoteWatch
 from covey.backends.agy.words import (STALL_NOTE, STALL_SAID, STALL_SAID_ONCE, SWITCH_NOTE, next_words, quiet_words,
                                       resume_argv, stall_words, user_line)
 from covey.core import home as covey_home, turn_outcome
@@ -59,12 +60,15 @@ def run_stream(request, argv, stdin, env, switch=None):
             adapter.home = None if device_of(ctx) else (env or {}).get("HOME") or str(Path.home())
             adapter.fresh = rows.expected_session is None  # Not resuming a conversation: its result.usage is the turn's.
             watch = StallWatch(control, rows, stall).start()
+            # What the model says while a background command holds the stream back, read from its transcript.
+            notes = NoteWatch(adapter, rows).start()
             try:
                 rc, stderr = stream_subprocess_lines(argv, stdin_text=stdin, timeout=left, on_line=rows.on_line,
                                                      env=env, cwd=start, cancel_event=cancel_event,
                                                      process_observer=rows.observe, ctx=ctx)
             finally:
                 watch.stop()
+                notes.stop()
             message, event_ids = control.take()
             stalled = control.take_stall()
             if cancel_event.is_set() or rows.invalid or control.closing:

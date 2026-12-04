@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import logging
+import threading
 import time
 
 from covey.backends.agy.custom_agents import BUILTIN_SUBAGENTS, custom_subagent
@@ -114,10 +115,33 @@ class AntigravityEventAdapter:
         # waits for the running step instead of stopping it (AgyControl.steer).
         self.control = None
         self.open = set()  # The step keys the control was told are running (``step_started``) and not yet ended.
+        # backends/agy/transcript.py NoteWatch publishes from its own thread what agy holds back of the stream
+        # (``early_note``): ``accept`` and it take this lock. ``top``: the highest step_index the running process
+        # printed; ``early``: the step keys whose note came from the transcript, whose rows add nothing.
+        self.lock = threading.Lock()
+        self.top = None
+        self.early = set()
 
     @property
     def tools(self):
         return self.steps.steps
+
+    def key(self, index):
+        """The step key of step ``index`` of the running process: a supplement's next process starts keys of its own."""
+        return f"step-{index}" if not self.segment else f"step-{self.segment}-{index}"
+
+    def early_note(self, index, text, now):
+        """``text``, what the model wrote before the tool calls of step ``index``, as that step's progress note now,
+        while agy still holds the step's rows back (backends/agy/transcript.py): only for a step after the last one
+        the running process printed, and once. True when it was published. Under ``lock``."""
+        key = self.key(index)
+        if self.top is None or index <= self.top or key in self.early:
+            return False
+        self.early.add(key)
+        if self.notes.held:  # Written before it: its note goes first.
+            self.notes.to_notes(now)
+        self.emit("progress_note", {"id": key, "text": text, "received_at": now})
+        return True
 
     def accept(self, row, now):
         if row.get("event") == "result":
@@ -129,10 +153,12 @@ class AntigravityEventAdapter:
         if row.get("event") != "step_update" or not isinstance(step, dict):
             return
         kind, index = step.get("step_type"), step.get("step_index")
-        key = f"step-{index}" if not self.segment else f"step-{self.segment}-{index}"
+        key = self.key(index)
+        if type(index) is int:
+            self.top = index if self.top is None else max(self.top, index)
         if kind == "agent_response":
             delta = step.get("text_delta")
-            if isinstance(delta, str) and delta:
+            if isinstance(delta, str) and delta and key not in self.early:
                 if not self.first_output:
                     self.first_output = True
                     self.emit("model_output", {"received_at": now})
@@ -199,6 +225,7 @@ class AntigravityEventAdapter:
         self.open.clear()
         self.notes.to_notes(now)
         self.segment += 1
+        self.top = None
 
     def add_usage(self, usage, seconds=None, *, context=True):
         """One request's usage into the turn's counts. ``context``: the request is the root conversation's, so what it
@@ -332,6 +359,7 @@ class StreamRows:
                 if self.kinds[index] == "agent_response" and isinstance(step.get("text_delta"), str):
                     self.texts[index] = self.texts.get(index, "") + step["text_delta"]
         try:
-            self.adapter.accept(row, time.time())
+            with self.adapter.lock:
+                self.adapter.accept(row, time.time())
         except Exception:
             pass  # Observability never decides the outcome.
