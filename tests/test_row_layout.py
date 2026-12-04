@@ -86,3 +86,31 @@ class RecoveryRowTest(unittest.TestCase):
                          [("检查并继续", "default"), ("看原因", "default"), ("拆小再试", "default"), ("复制诊断", "text")])
         self.assertEqual(shown[3]["value"]["kind"], REPORT_KIND)
         self.assertNotIn('"weighted"', json.dumps(row))
+
+
+class ProjectWebLinkTest(unittest.TestCase):
+    """The 专项卡's 打开网页: with the web page's address set, a text button on the second row to /projects/<id>; without it,
+    none (a deployment without the page draws the card as before)."""
+
+    def test_the_card_opens_its_project_page_only_once_the_address_is_set(self):
+        import json as _json
+        import os
+        import tempfile
+        from pathlib import Path
+        from unittest import mock
+        from covey.cards import project_card
+        from covey.core import web_sync
+
+        project = mock.Mock(project_id="pj/1", lead_topic="t" * 32, status="running", lead_running=False)
+        self.assertNotIn("打开网页", _json.dumps(project_card.buttons(project), ensure_ascii=False))
+        folder = tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR") or None)
+        self.addCleanup(folder.cleanup)
+        config = Path(folder.name) / "web.json"
+        config.write_text(_json.dumps({"page_url": "https://example.invalid/app/x"}))
+        with mock.patch.dict(os.environ, {web_sync.ENV: "1", web_sync.CONFIG_ENV: str(config)}):
+            rows = project_card.buttons(project)
+        more = [row for row in rows if row.get("element_id") == "pj_btns_more"][0]
+        link = more["columns"][0]["elements"][0]
+        self.assertEqual(link["text"]["content"], "打开网页")
+        self.assertEqual(link["type"], "text")
+        self.assertEqual(link["behaviors"][0]["default_url"], "https://example.invalid/app/x/projects/pj%2F1")

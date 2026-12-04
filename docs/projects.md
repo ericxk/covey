@@ -62,6 +62,7 @@
   - 你之后又对专项说话（负责人话题、管家转来、网页），专项重新打开，`card.closed` 清掉，下一次刷新在原处画回整张卡。你只在专项的某个话题里说话不会重开已收尾的专项（那是对那个话题说的；`owner_said` 回执照写，等专项重开后负责人读到），收起的专项照旧展开。
 - **14 天翻页**：CardKit 的卡实体 14 天后不能改。卡龄过第 12 天（`FLIP_AFTER`）新发一张卡（键里带代数；发不出去下次用同一个 `pending_card_id` 重试），记录、别名、Pin 改指新卡，旧卡缩成“已移到新卡 ›”，写不了 3 次就撤回。
 - **按钮**：`bridge_project_steer`、`bridge_project_stop`、`bridge_project_stop_turn`（`project_clicks.stop_lead_turn`）、`bridge_project_downgrade`、`bridge_project_undo`（`project_clicks.undo_downgrade`）、`bridge_project_lib_del` 在 `ACTIONS` 里，都不是 `bot_only`：没有一个新建任务，值带 `project_id` 和负责人的 `topic_id`，不带 `job_id`，所以任务进程不会收到。
+  - 配了网页工作台（`page_url`）时，第二行文字按钮里多一个「打开网页」，直达网页的专项页 `/projects/<专项 id>`（`cards/project_card.py` 的 `web_link`）；没配网页不画。
   - 补充 = 负责人正在跑的那一轮的补充表单；负责人空闲时不新开一轮，回一句“引用这张卡回复”。
   - 停止专项 = 记录转 `paused`（停住），并停掉负责人和各话题里排队或在跑的任务：任务在活着的任务进程里，就把它卡上“停止”的点击转给任务进程；点击写的是话题自己的别名 `project-stop-<话题>`，没有任务卡的安静轮也路由得到。“不要专项”停负责人也走这里。点击里只改记录，停任务和回话在点击应答之后（[卡片动作表与分发](cards.md#卡片动作表与分发)），任务多也不拖住应答。
   - 不要专项调 `app/project/project_clicks.py` 的 `downgrade`（降级，见下）。

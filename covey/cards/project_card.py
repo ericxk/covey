@@ -44,13 +44,14 @@ Two more cards of one line: ``settled_card`` (the project is done: ``pj_line``, 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from urllib.parse import quote
 
 from covey.cards import answer_card, ui
 from covey.cards.answer_card import literal_text
 from covey.cards.topic_actions import SWITCH_OPEN
 from covey.cards.elements import (CARD_BYTES, CARD_NODES, button_row, card, collapsible, fits, grey, item, md, note,
                                   panel_header, styled_panel, text_button, topic_button)
-from covey.core import look
+from covey.core import look, web_sync
 
 HEAD_CHARS = 30
 REASON_CHARS = 16  # Of a guard's reason in the header's tag (停住了 · token 用完了).
@@ -364,8 +365,9 @@ def buttons(project) -> list:
     carries (the click routes to the lead's topic, which the card's message belongs to). At most MAIN_BUTTONS bordered
     buttons in the first row (``pj_btns``); 不要专项, which ends the project, is a text button on a row of its own under it
     (``pj_btns_more``), where 换配置 joins it when the lead's turn running makes four."""
+    web = web_link(project.project_id)
     if project.status == DONE:
-        return []
+        return [button_row([web], "pj_btns_more")] if web else []
     value = {"project_id": project.project_id, "topic_id": project.lead_topic}
     steer = topic_button("补充", element_id="pj_steer", value={"kind": STEER_KIND, **value})
     switch = topic_button("换配置", element_id="pj_switch", value={"kind": SWITCH_OPEN, "topic_id": project.lead_topic,
@@ -379,7 +381,21 @@ def buttons(project) -> list:
     if len(row) > MAIN_BUTTONS:
         row.remove(switch)
         quiet.insert(0, switch)
+    if web:
+        quiet.insert(0, web)
     return [button_row(row, "pj_btns"), button_row([{**one, "type": "text"} for one in quiet], "pj_btns_more")]
+
+
+WEB_PATH = "/projects/{}"  # The web page's 专项页 (docs/web.md 专项页): its key is the project's id, as cards/memory_panel.py uses it.
+
+
+def web_link(project_id) -> dict | None:
+    """「打开网页」 to the project's page on the web page (``page_url`` + WEB_PATH), a text button on the card's second row;
+    None without the page (or a ``page_url`` with a query or fragment, as memory_panel.center_url leaves those)."""
+    url = web_sync.page_url()
+    if not url or "?" in url or "#" in url or not project_id:
+        return None
+    return {**ui.link_button("打开网页", url.rstrip("/") + WEB_PATH.format(quote(str(project_id), safe=""))), "element_id": "pj_web"}
 
 
 def summary(project) -> str:
