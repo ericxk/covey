@@ -116,20 +116,24 @@ WAITS = frozenset({"waiting_user", "waiting_workspace"})
 
 
 # 说话人 (docs/ui.md 第 4 节 speaker, 5.3): who speaks on a message at the private chat's top level. The butler, a
-# project's lead (its project's name) and a topic (its T number and title) all send as the one bot.
+# project's lead (its project's name, and the lead's own name when its profile gives one, core/projects.py LeadProfile)
+# and a topic (its T number and title) all send as the one bot.
 SPEAKERS = {"butler": "管家", "lead": "专项「{name}」· 负责人", "topic": "{label} {title}"}
+LEAD_NAMED = "专项「{name}」· {lead}"  # A lead its owner named: 专项「发布」· 阿哲.
 SPEAKER_TITLE = 24  # Characters of a topic's title a speaker shows.
 
 
-def speaker(role, *, name="", label="", title="") -> str:
-    """The words of ``role`` (a key of SPEAKERS) as a speaker: "管家", "专项「发布」· 负责人", "T31 统一 UI 规范";
-    '' for an unknown role or a topic with neither number nor title."""
+def speaker(role, *, name="", label="", title="", lead="") -> str:
+    """The words of ``role`` (a key of SPEAKERS) as a speaker: "管家", "专项「发布」· 负责人" (``lead``, the lead's own
+    name: "专项「发布」· 阿哲"), "T31 统一 UI 规范"; '' for an unknown role or a topic with neither number nor title."""
     title = " ".join(str(title or "").split())
     title = title if len(title) <= SPEAKER_TITLE else title[:SPEAKER_TITLE - 1] + "…"
     if role == "topic" and not (label or title):
         return ""
-    words = SPEAKERS.get(role, "").format(name=" ".join(str(name or "").split()) or "专项", label=label or "",
-                                          title=title)
+    name, lead = " ".join(str(name or "").split()) or "专项", " ".join(str(lead or "").split())
+    if role == "lead" and lead:
+        return LEAD_NAMED.format(name=name, lead=lead)
+    words = SPEAKERS.get(role, "").format(name=name, label=label or "", title=title)
     return " ".join(words.split()) if role == "topic" else words
 
 

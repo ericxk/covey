@@ -26,6 +26,7 @@ when something happened since it last looked, and the mechanical checks that sto
   open it again; ``idle_reopened_at`` keeps it from folding again before something has happened. With MAX_ACTIVE projects
   on, a new one (the butler's start, an upgrade, 整理专项's 建 and 拆) first folds the quietest one that rests and has been
   quiet a day (``make_room``) instead of being refused; only when none can be folded is it refused, naming the quietest.
+  A standing project (常驻, core/projects.py standing) is folded neither way: it waits for the owner without an end.
 - A project its lead finished (``done``) opens again when the owner speaks to it (``owner_spoke``, ``unfinish``): his turn in
   the lead's topic, the butler's ``project_send``, the web page; there is more to do. His word in a member's topic
   (``heard``) is that topic's and leaves a finished project finished (W2-C; one folded away still opens). ``owner_at``
@@ -430,13 +431,15 @@ Room = namedtuple("Room", "ok folded words")  # ok: a new project may begin; fol
 
 def quietest(state_dir, now=None) -> list:
     """[(seconds quiet, record, whether it rests)] of the active projects (``quiet_since``, ``resting``), the quietest
-    first: what ``make_room`` folds and what a refusal names."""
+    first: what ``make_room`` folds and what a refusal names. A standing project (常驻, core/projects.py standing) is never
+    said to rest: it is not folded to make room."""
     now = time.time() if now is None else now
     found = []
     for record in projects.records(state_dir):
         if projects.state_of(record) != projects.ACTIVE:
             continue
-        found.append((now - quiet_since(state_dir, record), record, resting(state_dir, record, unread(state_dir, record["id"]))))
+        rests = not projects.standing(record) and resting(state_dir, record, unread(state_dir, record["id"]))
+        found.append((now - quiet_since(state_dir, record), record, rests))
     return sorted(found, key=lambda item: item[0], reverse=True)
 
 
@@ -609,6 +612,13 @@ def silent(delivery) -> bool:
 
 
 REPORT_HEAD = "专项「{name}」负责人："  # What the lead's report notes of a wake-up turn go out under (``report_out``).
+REPORT_HEAD_NAMED = "专项「{name}」· {lead}："  # The same of a lead with a name of its own (core/projects.py LeadProfile).
+
+
+def report_head(record) -> str:
+    """REPORT_HEAD of ``record``'s lead, REPORT_HEAD_NAMED when its profile names it."""
+    name, lead = str(record.get("name") or ""), projects.lead_profile(record).name
+    return REPORT_HEAD_NAMED.format(name=name, lead=lead) if lead else REPORT_HEAD.format(name=name)
 
 
 def report_body(record, rows, key) -> str:
@@ -628,7 +638,7 @@ def report_text(record, rows, key) -> str:
     line when it is more than one line (several notes, or one with lines: a list it opens with must start a line)."""
     body = report_body(record, rows, key)
     lines = len(rows) > 1 or "\n" in str(rows[0].get("text") or "").strip() if rows else False
-    return REPORT_HEAD.format(name=str(record.get("name") or "")) + ("\n" if lines else "") + body
+    return report_head(record) + ("\n" if lines else "") + body
 
 
 def report_card(delivery, record, rows, key, top) -> dict | None:
@@ -649,7 +659,7 @@ def report_card(delivery, record, rows, key, top) -> dict | None:
         ask = delivery.ask_block("report") if top else None
         spoken = isinstance(ask, dict) and isinstance(ask.get(ASK_META), dict)
         body = report_body(record, rows, key) if spoken else report_text(record, rows, key)
-        head = REPORT_HEAD.format(name=str(record.get("name") or ""))
+        head = report_head(record)
         lead = answer_lead(str(rows[0].get("text") or ""))
         pid = str(record.get("id") or "")
         tail = ([item(note("回复这张卡，就是直接跟负责人说"),
@@ -1341,12 +1351,13 @@ class ProjectLoop:
 
     def rest(self, record, state, now) -> None:
         """Nothing to do: folded away once ``projects.idle_seconds()`` have passed since anything happened (a task ended, a receipt came, the
-        owner spoke, the project was opened or opened again). The pause card is not sent and nothing is asked."""
+        owner spoke, the project was opened or opened again). The pause card is not sent and nothing is asked. A standing
+        project (常驻, core/projects.py standing) stays on: it waits for the owner without an end."""
         pid = record["id"]
         if self.behind():
             return
         self.unstall(record, state)  # Nothing left to do: a reminder of a stall is over.
-        if now - quiet_since(state, record) < projects.idle_seconds():
+        if projects.standing(record) or now - quiet_since(state, record) < projects.idle_seconds():
             return
         days = projects.idle_days()
 

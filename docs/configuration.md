@@ -79,6 +79,7 @@
 | [条件回看](usage.md#条件回看)和[周期任务的条件满足时](usage.md#周期任务)（开发中） | 话题等的事、或要“一发生就做”的事能用一条命令判断（训练跑完或挂了、权限生效、文件出现、CI 变色）；检查命令由模型或你写、Bridge 没人看着地按间隔跑，话题的只在用户私聊里的本机话题生效 | `COVEY_REVISIT_CHECKS=1` |
 | [仓库出口检查](#仓库出口检查默认关)（校准中） | 话题会往别的业务仓库写文档和提交；先开着看一段时间的命中日志有没有误报 | `COVEY_REPO_CHECK=1` |
 | [仓库出口检查 · 提交前拦](#仓库出口检查默认关)（校准中） | 提示版跑过一段时间、命中日志里没有误报 | `COVEY_REPO_GUARD=1` |
+| [群里点名负责人](projects.md#群里点名负责人)（开发中） | 想在群里 @ 机器人时直接找某位专项负责人：给负责人起好名字（或就用专项名） | `COVEY_LEAD_MENTIONS=1` |
 
 ### 演示套餐
 
@@ -220,6 +221,7 @@
 | [限流和临时故障后自动继续](reference.md#自动重试) | 默认开；`COVEY_AUTO_RETRY_LONG=0` 关 | 不多线程；任务记录多 `auto_retry_reset_at`、`auto_retry_progress`、`auto_retry_idle`、`auto_fault`、`auto_idle` |
 | [几个话题同因停下的合并提示](reference.md#自动重试) | 默认开；`COVEY_LIMIT_NOTICE=0` 关 | 不多线程；Bridge 的 outbox 循环里每 20 秒看一眼；`limit-notices/` 记录 |
 | [直答话题](usage.md#直答话题) | `COVEY_AGENT_COMMAND=1` 开（默认关） | 不多线程；顶层的 `/agent …` 开一个直答话题（`topic.json` 的 `answer_only`），它的话题串里认 `/stop` |
+| [群里点名负责人](projects.md#群里点名负责人)（开发中） | `COVEY_LEAD_MENTIONS=1` 开（默认关） | 不多线程；群里你 @ 机器人、开头点名一位在做或收起的专项负责人的消息直接交给它（不经管家、不在群里开话题），负责人在它所在的聊天里回；别的群里回一句交给了谁 |
 | [别人私聊时回一句](usage.md#基本概念) | 默认开；`COVEY_STRANGER_REPLY=0` 关 | 不多线程；别人私聊机器人时每人每天回一句纯文本，记在 `stranger-replies/` |
 | [群里被 @ 时带上前面的聊天](reference.md#群聊) | 默认开；`COVEY_GROUP_CONTEXT=0` 关 | 不多线程；新话题的第一条群消息交给模型前读一次飞书（限时 10 秒，失败只记日志），读到的拼进交给模型的话，不进历史和记忆 |
 | [内存看门狗](operations.md#内存看门狗) | `bin/covey_memguard.py enable` | 独立进程；`memguard` 后台线程转发告警 |
@@ -634,7 +636,7 @@ covey device job stop gpu1 job-0123456789                      # 停整个进程
 | `COVEY_PROJECT_TOKENS` | `core/projects.py`（`token_limit`） | `COVEY_PROJECT_BUDGET` 的旧名，它没设时才读。名字里有 TOKEN，服务清单把它当成密钥不保存，重新 `launch` 带不进去：要设上限用 `COVEY_PROJECT_BUDGET` | 否 |
 | `COVEY_PROJECT_ASK` | `core/projects.py`（`ask_enabled`，要专项开着）、`app/project/project_loop.py`（`ProjectLoop.pause`）、`app/project/project_cards.py`（`ProjectCards.ask`、`ask_choice`） | 空：开，护栏停住的专项再发一张卡问 继续 / 收尾 / 停；`0`、`off`、`false`、`no` 关：只在专项卡上写“停住 · 原因” | 否 |
 | `COVEY_PROJECT_STALL_SECONDS` | `core/projects.py`（`stall_seconds`）、`app/project/project_loop.py`（`ProjectLoop.stall`） | 1800：专项有负责人能推动的事却这么多秒没进展，提醒负责人一次，再过同样久就停住 | 否 |
-| `COVEY_PROJECT_IDLE_DAYS` | `core/projects.py`（`idle_days`）、`app/project/project_loop.py`（`ProjectLoop.rest`）、`app/project/project_cards.py`（`ProjectCards.fold`） | 7：专项没有要做的事、用户也这么多天没提它，就收起（专项卡缩成一行）；用户对它说话或管家交给它新的事时自动展开。可以写小数 | 否 |
+| `COVEY_PROJECT_IDLE_DAYS` | `core/projects.py`（`idle_days`）、`app/project/project_loop.py`（`ProjectLoop.rest`）、`app/project/project_cards.py`（`ProjectCards.fold`） | 7：专项没有要做的事、用户也这么多天没提它，就收起（专项卡缩成一行；常驻的专项不收）；用户对它说话或管家交给它新的事时自动展开。可以写小数 | 否 |
 | `COVEY_PROGRESS_STUCK_MINUTES` | `core/progress.py`（`stuck_seconds`）、`core/longtask.py`（`TaskMonitor`） | 30：在跑的一轮这么多分钟没有任何动静就算“可能卡住了”：任务卡状态行、看板、汇总里这么写，状态行下出「看看」按钮。1 到 1440 | 否 |
 | `COVEY_WEB` | `core/web_sync.py`（`enabled`）、`core/web_backup.py`（`snapshot`）、`app/web/web_sync.py`（`WebSync.threads`）、`app/launch/home_switch.py`（`HomeSwitch.threads`：开着才有换主目录的线程，记录在时也有） | 空：关。`1`：开网页工作台同步，`web-push`、`web-pass`、`web-inbox`、`web-touch`、`web-reread` 五条线程（网页操作另在各自车道的短线程里做）；要同时设 `COVEY_WEB_CONFIG` | 否 |
 | `COVEY_WEB_CONFIG` | `core/web_sync.py`（`load_config`）、`core/web_backup.py`（`snapshot`）、`app/web/web_push_client.py`（`config_stamp`：文件变了才重读） | 空。指向一个 JSON：`base_url`（`https://`，或本机回环的 `http://127.0.0.1:端口`、`http://localhost`、`http://[::1]` 供自托管用，其他 `http://` 拒绝）、`key_file`（只从这个文件读密钥）、`push_seconds`（默认 1）、`poll_seconds`（默认 0.5）、`direct`（可选，`true` 时连网页不走环境变量里的 https 代理）；文件缺了或写错只记一行失败、退避重试 | 否 |
@@ -668,6 +670,7 @@ covey device job stop gpu1 job-0123456789                      # 停整个进程
 | `COVEY_STRANGER_REPLY` | `app/panels/strangers.py`（`enabled`） | 开：别人私聊机器人时回一句纯文本“这是某某的个人助手，只处理某某的消息”，每人每天最多一次；`0` 关：和原来一样不回，只记一行 `ignored message … reason=not_owner` | 否 |
 | `COVEY_INVITE_URL` | `app/panels/strangers.py`（`invite_url`） | 扩展的 `invite_url`，都没有时空：那句话不带链接。设了 http(s) 地址时末尾加“想要一个自己的：<地址>”，一般指向安装说明 | 否 |
 | `COVEY_GROUP_CONTEXT` | `app/panels/group_context.py`（`enabled`；`app/app.py` 的 `handle_event` 据此决定读不读） | 开（默认，只有 `0`、`off`、`false`、`no` 关）：群里 @ 机器人开新话题时，把这条之前的群聊（最多 10 条、每条 300 字、共 2500 字）放在话题串里或群里最近的消息里一并交给模型；`0` 关：和原来一样只有“发送者”一行、这条消息和被回复的那条 | 否（读群里最近的消息要应用开通 `im:message.group_msg`，没有时自动不带；话题串里的不要新权限） |
+| `COVEY_LEAD_MENTIONS` | `app/project/lead_mentions.py`（`enabled`：`LeadMentions.take`，`app/clicks/card_routing.py` 在管家和话题的路由之前问它） | 关（默认）：群里的消息和原来一样；`1`（`0`、`off`、`false`、`no` 以外的值）开：你在群里 @ 机器人、开头或 @ 后写了一位在做或收起的专项负责人的名字（它自己的名字、专项名或“专项名负责人”，跳过代码块、行内代码和引用行），只对上一位时交给它（[专项 · 群里点名负责人](projects.md#群里点名负责人)）；对不上或对上几位照原来的走 | 否 |
 | `COVEY_DOWN_NOTICE` | `service/down_notice.py`（`enabled`：Manager 每轮从各服务清单的环境里读，`service/manager.py` 的 `tell`） | 开：Bridge 连续 3 次没能启动、同一个启动错误持续 2 分钟，或运行中 10 分钟收不到飞书消息时，Manager 用这个服务的 lark-cli profile 以机器人身份给用户发一条文字消息，恢复（正常运行 5 分钟）后再发一条；同一个服务的“停了”消息至少隔 1 小时；`0` 关：Manager 不读、不写、不发，和原来一样。见[运维 · 机器人停了会告诉用户](operations.md#机器人停了会告诉用户) | 否 |
 | `COVEY_PLAYWRIGHT_PYTHON` | `feishu/app_config.py`（`playwright_python`：自动补齐用的解释器） | `<数据根>/proxy-web/venv/bin/python` | 否 |
 | `COVEY_CONSOLE_URL` | `app/panels/app_setup.py`（交给 `feishu/app_console.py` 的 `--console`） | `https://open.feishu.cn`（登录后跟着跳到租户的域名） | 否 |

@@ -261,6 +261,7 @@
 | --- | --- |
 | `app/project/dispatch_cards.py` | 派发卡, when COVEY_DISPATCH_CARD=1 |
 | `app/project/lead_harness.py` | What Harness, model and budget a project's lead runs with, COVEY_PROJECTS=1 |
+| `app/project/lead_mentions.py` | 群里点名负责人, when COVEY_LEAD_MENTIONS=1 |
 | `app/project/project_approvals.py` | Deploy approvals of a project (WAVE12 C4) |
 | `app/project/project_cards.py` | 专项卡, when COVEY_PROJECTS=1 |
 | `app/project/project_clicks.py` | What the buttons of a 专项卡 run |

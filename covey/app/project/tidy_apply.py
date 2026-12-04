@@ -94,9 +94,15 @@ class Applier:
             projects.update(state, pid, lambda data: data.update(name=record["name"]))
             return True, f"已改名「{record['name']}」"
         if kind == proposals.FOLD:
+            if projects.standing(current):
+                return False, f"「{current.get('name')}」是常驻专项，不收起"
             self.fold(state, pid)
             return True, f"已收起「{current.get('name')}」"
         if kind == proposals.MERGE:
+            kept_on = [projects.read_record(state, one).get("name") for one in record["projects"]
+                       if projects.standing(projects.read_record(state, one))]
+            if kept_on:
+                return False, "常驻专项不参与合并：" + "、".join(f"「{name}」" for name in kept_on)
             kept = record["projects"][0]
             into = f"随合并转进专项「{facts.project_name(state, kept)[:30]}」"
             for other in record["projects"][1:]:
@@ -146,9 +152,10 @@ class Applier:
 
     @staticmethod
     def fold(state, pid) -> None:
-        """收起: a project with nothing to do, folded away as the idle fold does it (app/project/project_loop.py rest)."""
+        """收起: a project with nothing to do, folded away as the idle fold does it (app/project/project_loop.py rest); a
+        standing one (常驻) stays on."""
         def change(data):
-            if data.get("state") == projects.ACTIVE:
+            if data.get("state") == projects.ACTIVE and not projects.standing(data):
                 data["state"], data["state_reason"] = projects.PAUSED, projects.IDLE
                 data["idle"] = {"at": time.time(), "days": 0, "by": "tidy"}
                 data.pop("stall", None)

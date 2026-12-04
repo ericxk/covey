@@ -50,6 +50,7 @@ FATES = {
     "command": "当作命令处理",
     "extension": "交给扩展处理",
     "quick_ask": "只读快查先答了，没有交给在做的一轮",
+    "lead": "群里点名了专项的负责人，交给了它",  # app/project/lead_mentions.py
 }
 # Why a message was ignored, as Access.admit says it (app/access.py).
 REASONS = {

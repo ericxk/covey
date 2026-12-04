@@ -139,6 +139,7 @@ class Project:
     ask_url: str = ""
     origin_note: str = ""  # How a project that grew from a quick job says so: "由管家转成专项" (app/project/projects.py).
     avatar: str = ""  # The lead's picture, an image key (app/turns/answer_cards.py avatar); '' for its name alone.
+    lead_name: str = ""  # The lead's own name (core/projects.py LeadProfile): its row says it in place of 负责人.
     # 进度一行 (话题优先 on, app/project/project_facts.py progress_line): ``pj_now`` in place of ``pj_lead``. A dict: not in the hash.
     progress: dict | None = field(default=None, hash=False)
 
@@ -156,11 +157,12 @@ def state_words(project) -> str:
 
 
 def speaker(project):
-    """(the lead's speaker row, the owner's words folded or None): **名 · 负责人**, the project's state as a tag (``state_words``
-    in its colour), what the lead does with the owner's words when his message started the project (its row opening it)."""
+    """(the lead's speaker row, the owner's words folded or None): **名 · 负责人** (**名 · 阿哲**, a lead with a name of its
+    own), the project's state as a tag (``state_words`` in its colour), what the lead does with the owner's words when his
+    message started the project (its row opening it)."""
     found = look.STATES.get(project.status)
     tag = (state_words(project), found.color if found else "neutral")
-    who = look.speaker("lead", name=clipped(project.name, HEAD_CHARS) or "专项")
+    who = look.speaker("lead", name=clipped(project.name, HEAD_CHARS) or "专项", lead=project.lead_name)
     meta = None
     if project.ask_text:
         block = answer_card.ask_block(project.ask_text, at=project.ask_at, url=project.ask_url, who=who,

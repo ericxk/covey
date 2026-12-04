@@ -121,13 +121,15 @@ def pending_questions(state, chat) -> list:
 
 
 def speaker_of(state, topic_id, chat) -> str:
-    """Who speaks for ``topic_id`` at ``chat``'s top level (core/look.py ``speaker``): 管家, 专项「名」· 负责人, or the
-    topic's T number and title; '' for the butler's topic with the butler off (its answers are a topic's then)."""
+    """Who speaks for ``topic_id`` at ``chat``'s top level (core/look.py ``speaker``): 管家, 专项「名」· 负责人 (the lead's
+    own name in place of 负责人 when its profile gives one), or the topic's T number and title; '' for the butler's topic
+    with the butler off (its answers are a topic's then)."""
     role = traits(topic_id, chat).name
     if role == "butler":
         return look.speaker("butler")
     if role == "lead":
-        return look.speaker("lead", name=projects.lead_record(state, topic_id, chat).get("name") or "")
+        record = projects.lead_record(state, topic_id, chat)
+        return look.speaker("lead", name=record.get("name") or "", lead=projects.lead_profile(record).name)
     if role in {"butler_off", "lead_off"}:
         return ""
     label, title = label_title(state, topic_id)
@@ -135,14 +137,14 @@ def speaker_of(state, topic_id, chat) -> str:
 
 
 def avatar_of(state, topic_id, chat) -> str:
-    """The picture of ``speaker_of``'s speaker (core/avatars.py): the butler's, the one kept for a project's lead; ''
-    for a topic, whose T number is its badge (cards/ui.py topic_badge), and when it has no speaker or the lead's cannot
-    be kept."""
+    """The picture of ``speaker_of``'s speaker (core/avatars.py): the butler's, a project's lead's (the one its profile
+    names, else the one kept for it, ``lead_picture``); '' for a topic, whose T number is its badge (cards/ui.py
+    topic_badge), and when it has no speaker or the lead's cannot be kept."""
     role = traits(topic_id, chat).name
     if role == "butler":
         return avatars.BUTLER
     if role == "lead":
-        return avatars.lead_name(state, chat, projects.lead_record(state, topic_id, chat).get("id") or "")
+        return avatars.lead_picture(state, chat, projects.lead_record(state, topic_id, chat))
     return ""
 
 

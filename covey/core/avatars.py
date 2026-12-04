@@ -5,10 +5,13 @@ for the project leads; a topic has no picture, its T number is its badge (cards/
 ``<state>/avatars.json`` (``leads``: {chat: {project id: name}}): the id's stable hash picks one of the 20, a name another
 project of the same chat has is passed over for the next free one, a project that no longer exists frees its name. The
 same file holds the image keys (``keys``: {profile: {sha256 of the file: image_key}}), so a picture uploaded once is
-used again, and one whose file changed is uploaded again (feishu/avatars.py). Nothing here does network."""
+used again, and one whose file changed is uploaded again (feishu/avatars.py). A lead whose profile names a picture
+(core/projects.py LeadProfile ``avatar``: one of POOL, or an image key Feishu gave this app) has that one instead
+(``lead_picture``). Nothing here does network."""
 from __future__ import annotations
 
 import hashlib
+import re
 from pathlib import Path
 
 from covey.core import projects
@@ -22,6 +25,19 @@ POOL = ("G-1", "G-2", "G-3", "G-6", "G-7", "G-9",
         "sea-crab", "sea-jellyfish", "sea-octopus", "sea-puffer", "sea-sponge", "sea-starfish", "sea-turtle", "sea-whale")
 ASSETS = Path(__file__).resolve().parents[1] / "assets" / "avatars"
 FILE = "avatars.json"
+
+
+IMAGE_KEY = re.compile(r"img_[0-9A-Za-z_-]{4,116}")  # An image key Feishu gives an uploaded picture (img_v3_…).
+
+
+def is_key(value) -> bool:
+    """Whether ``value`` is an image key, used on a card as it is."""
+    return isinstance(value, str) and IMAGE_KEY.fullmatch(value) is not None
+
+
+def choosable(value) -> bool:
+    """Whether a lead's profile may name ``value`` as its picture: one of POOL or an image key."""
+    return value in POOL or is_key(value)
 
 
 def asset(name) -> Path | None:
@@ -70,6 +86,15 @@ def lead_name(state_dir, chat_id, project_id) -> str:
             return name
     except OSError:
         return ""
+
+
+def lead_picture(state_dir, chat_id, record) -> str:
+    """The picture of the lead of the project ``record`` in ``chat_id``: the one its profile names (core/projects.py
+    lead_profile), else ``lead_name``'s. A name of POOL or an image key; '' as ``lead_name`` gives it."""
+    chosen = projects.lead_profile(record).avatar
+    if choosable(chosen):
+        return chosen
+    return lead_name(state_dir, chat_id, str(record.get("id") or "") if isinstance(record, dict) else "")
 
 
 def cached_key(state_dir, profile, name) -> str:

@@ -13,8 +13,8 @@ new model or budget is written into its topic.json for its next turn, as the but
 Harness waits until the lead has nothing queued, running or asked and then rebinds it as 换配置 does (app/binding.py
 switch_topic: a new session, handed the conversation). A lead given its own (换配置 on the 专项卡, app/launch/harness_switch.py, or
 on the web page, app/web/web_switch.py, both offering only the menu's models ``can_lead`` allows, and the butler's call naming
-one) keeps it while the butler's setting stays what it was then (core/projects.py LEAD_OWN, in its topic.json); the
-next change of the setting takes it along again.
+one) keeps it (core/projects.py LEAD_OWN, in its topic.json; ``keeps_own``) whatever the butler's setting becomes: a change of
+the setting is the butler's, not a word about this lead. Given the butler's own setting again it follows it from then on.
 """
 from __future__ import annotations
 
@@ -90,11 +90,18 @@ def triple(data) -> tuple:
     return (str(data.get("harness_id", data.get("harness")) or ""), str(data.get("model") or ""), str(data.get("effort") or ""))
 
 
-def keeps_own(data, butler) -> bool:
-    """Whether the lead whose topic.json is ``data`` keeps its own Harness, model and budget against the butler's ``butler``:
-    it was given them (``OWN``) while the butler's were what they are still."""
-    own = data.get(OWN)
-    return isinstance(own, dict) and triple(own) == triple(butler)
+def keeps_own(data) -> bool:
+    """Whether the lead whose topic.json is ``data`` keeps its own Harness, model and budget, whatever the butler's become:
+    it was given them (``OWN``: what the butler's were then, kept for an older release, which let it go at the butler's
+    next change)."""
+    return isinstance(data.get(OWN), dict)
+
+
+def own_mark(chosen, butler) -> dict:
+    """What a lead bound to ``chosen`` (a topic.json or a ``current``-shaped mapping) keeps as ``OWN`` against the butler's
+    ``butler`` (``current``): the butler's, when it chose something else; {} when it chose the butler's own (it follows them)
+    or there are none."""
+    return dict(butler) if butler and triple(chosen) != triple(butler) else {}
 
 
 def stale_questions(state_dir, topic_id) -> bool:
@@ -132,7 +139,7 @@ def same_harness(data, butler) -> bool:
 
 def follow(topics, state_dir, record) -> str:
     """The lead of the live project ``record`` brought to the butler's setting (app/butler_harness.py current) unless it keeps its own
-    (``keeps_own``): a new model or budget written into its topic.json under LOCK (its next turn takes it, as the butler's
+    (``keeps_own``, whatever the setting is now): a new model or budget written into its topic.json under LOCK (its next turn takes it, as the butler's
     does), a new Harness through app/binding.py switch_topic (a new session, handed the conversation) once it has nothing
     queued, running or waiting for the owner and its 专项卡 was sent. What it did: "" nothing, "model", "harness", or "wait"
     (a new Harness that waits). Never raises past a ValueError of the switch (busy: "wait")."""
@@ -147,11 +154,7 @@ def follow(topics, state_dir, record) -> str:
     if not data.get("harness_id") or not isinstance(data.get("project"), dict):
         return ""  # Not bound yet (app/project/projects.py step_lead writes it).
     butler = butler_harness.current(state, topics.apps)
-    if not butler or not runs_lead(topics.apps.get(butler["harness"])) or keeps_own(data, butler):
-        return ""
-    if triple(data) == triple(butler):
-        if OWN in data:  # Given its own once, and the butler's caught up with it since: it follows from now on.
-            rewrite(path, lambda fresh: fresh.pop(OWN, None) or True)
+    if not butler or not runs_lead(topics.apps.get(butler["harness"])) or keeps_own(data) or triple(data) == triple(butler):
         return ""
     if data["harness_id"] == butler["harness"]:
         if not rewrite(path, lambda fresh: same_harness(fresh, butler)):

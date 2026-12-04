@@ -463,6 +463,16 @@ PROJECT_TOOLS = (
      "input_schema": {"type": "object", "properties": {
          "report": {"type": "string", "enum": ["ask_only", "milestones", "each_thread", "verbose"]},
          "detail": {"type": "string", "enum": ["一行", "简", "全"]}}}},
+    {"name": "project_profile",
+     "description": "用户要给你（这个专项的负责人）起名字、换头像、写人设或职责、设成常驻或取消常驻时用：只给要改的项，文字项给空串恢复默认；"
+                    "一项都不给就返回现在的资料。只按用户这一轮说的改，自动唤醒的轮里不能改。"
+                    "常驻的专项没事做时也不会被收起，整理专项不收起、不合并它，也不用写目标。",
+     "input_schema": {"type": "object", "properties": {
+         "name": {"type": "string", "description": "你的名字，最多 20 字，不能有「」；卡片上显示成“专项名 · 名字”"},
+         "avatar": {"type": "string", "description": "头像：内置的头像名（如 sea-whale、G-1，给错了会列出全部）或飞书图片 key（img_ 开头）"},
+         "persona": {"type": "string", "description": "人设和工作原则，照用户的话写，最多 1500 字；每一轮都放进你的规则"},
+         "scope": {"type": "string", "description": "一句话职责，最多 200 字，给路由和别的参与者看"},
+         "standing": {"type": "boolean", "description": "常驻：true 打开，false 关掉"}}}},
     {"name": "project_finish",
      "description": "目标和完成标准都达到、话题都结束了，收尾：专项记为做完。还有话题在跑或等用户时会拒绝；整理专项建出来、用户还没在里面说过话、你也没派过活的专项也会拒绝。"
                     "summary 写做成了什么，会作为做完的汇报发给用户：第一行一句话写结论，细节另起行。",
@@ -717,7 +727,7 @@ HANDING = frozenset({"topic_start", "topic_send", "topic_fork", "project_send", 
                      "project_ask"})  # W1-A: a lead's question to the owner is what a wake-up turn is often for.
 # A lead sets its report style now and then: agy reads project_style's schema when it calls it, which leaves the room
 # project_topic_start's and project_topic_send's ``attachments`` take (T856).
-SECONDARY |= {"project_style"}
+SECONDARY |= {"project_style", "project_profile"}  # The profile too: set once, now and then changed.
 # A lead writes its goal once, remembers a rule and stops a topic now and then: agy reads their schemas when it calls them,
 # which leaves the room project_ask and ``approval`` take (W1-A, WAVE12 C4: the up-front room had 42 bytes left).
 SECONDARY |= {"project_goal", "project_remember",

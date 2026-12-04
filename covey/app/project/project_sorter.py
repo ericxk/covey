@@ -343,7 +343,8 @@ def _indexes(value, size) -> list:
 
 def parse(text, records, items, *, run="", source="tidy") -> list:
     """The suggestions in ``text`` as proposal records; Failed("bad_output") without a list of them. An item that names no
-    topic or project it may, a name that the rule leaves empty, or a kind not in KINDS, is left out."""
+    topic or project it may, a name that the rule leaves empty, a kind not in KINDS, or a fold or merge of a standing
+    project (常驻, core/projects.py standing), is left out."""
     found = first_object(text, "suggestions")
     if found is None or not isinstance(found.get("suggestions"), list):
         raise Failed("bad_output")
@@ -380,8 +381,8 @@ def parse(text, records, items, *, run="", source="tidy") -> list:
                 made = proposals.new_proposal(kind, topics=[item.topic], project=pid, **common)
             elif kind == proposals.MERGE:
                 chosen = [records[i - 1]["id"] for i in _indexes(raw.get("projects"), size_p)]
-                if len(chosen) < 2:
-                    continue
+                if len(chosen) < 2 or any(projects.standing(record) for record in records if record["id"] in chosen):
+                    continue  # A standing project (常驻) is neither merged away nor merged into.
                 members = [t for record in records if record["id"] in chosen for t in record.get("threads") or ()]
                 made = proposals.new_proposal(kind, topics=members, project=chosen[0], projects_=chosen, name=raw.get("name"), **common)
             elif kind == proposals.SPLIT:
@@ -401,7 +402,7 @@ def parse(text, records, items, *, run="", source="tidy") -> list:
                     continue
             else:  # FOLD
                 record = records[project - 1] if project else None
-                if record is None or record.get("state") != projects.ACTIVE:
+                if record is None or record.get("state") != projects.ACTIVE or projects.standing(record):
                     continue
                 made = proposals.new_proposal(kind, topics=list(record.get("threads") or ()), project=pid, **common)
         except (ValueError, IndexError):

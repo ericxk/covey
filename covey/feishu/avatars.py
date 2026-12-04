@@ -15,9 +15,11 @@ _failed: dict = {}
 
 def image_key(state_dir, profile, name, log=None, *, upload=None) -> str:
     """The image key of ``name``'s picture for ``profile``'s app: the kept one, else the file uploaded now; '' when
-    there is no such picture or it could not be uploaded (said to ``log``, tried again after RETRY_SECONDS). Never
-    raises."""
+    there is no such picture or it could not be uploaded (said to ``log``, tried again after RETRY_SECONDS). An image
+    key (a lead's profile may name one, core/avatars.py is_key) is the key already. Never raises."""
     try:
+        if avatars.is_key(name):
+            return "" if cenv.get(SWITCH, "1").strip() == "0" else name
         path = avatars.asset(name)
         if not name or path is None or not state_dir or cenv.get(SWITCH, "1").strip() == "0":
             return ""

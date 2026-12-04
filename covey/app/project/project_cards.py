@@ -301,7 +301,11 @@ class ProjectCards:
 
     def avatar(self, ctx, record, seen, now) -> str:
         """The image key of the lead's picture (app/turns/answer_cards.py avatar: uploaded the first time, then kept), once a project;
-        one that could not be had is asked again LINK_RETRY later. A call of its own: never under a record's lock."""
+        one that could not be had is asked again LINK_RETRY later, and one the lead's profile changed since is had again.
+        A call of its own: never under a record's lock."""
+        chosen = projects.lead_profile(record).avatar
+        if seen.get("avatar_chosen", "") != chosen:
+            seen.update(avatar="", avatar_at=0.0, avatar_chosen=chosen)
         if seen.get("avatar") or now < seen.get("avatar_at", 0.0):
             return str(seen.get("avatar") or "")
         seen["avatar_at"] = now + LINK_RETRY

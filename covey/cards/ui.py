@@ -453,8 +453,10 @@ def speaker_row(meta, *, outcome="", label="", tag=None, avatar="", url=None, pa
     found = look.STATES.get(key)
     tags = [_tag(*tag)] if tag else [_tag(found.word, found.color)] if found and (asks or role == "topic") else []
     name = " ".join((who or look.SPEAKERS["butler"]).split())
-    if role == "lead":
-        name = name.removeprefix("专项「").replace("」· 负责人", " · 负责人")
+    if role == "lead":  # 专项「发布」· 负责人 (or · 阿哲, a lead with a name of its own): 发布 · 负责人.
+        name = name.removeprefix("专项「")
+        project, mark, lead = name.rpartition("」· ")
+        name = f"{project} · {lead}" if mark else name
     number, title = split_number(name) if role == "topic" else ("", name)
     badge = topic_badge(number, url=link) if number else None  # Its own link too: a click on it stops there.
     if badge:

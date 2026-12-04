@@ -1,5 +1,5 @@
 """Routing what Feishu sends the Bridge: a message (handle_event: pairing, access, the duplicate check, then the
-enabled extensions', butler and topic routes), a bot menu click (handle_menu_event) and a card click (handle_card_action_event:
+enabled extensions', a group's lead named in it, butler and topic routes), a bot menu click (handle_menu_event) and a card click (handle_card_action_event:
 access, the enabled extensions' claims, the EARLY and PANELS controller tables, the topic and job routes, then the job's task runner or its Harness's
 app). CardRouting is a part of app/unified.py's UnifiedBridgeApp, whose controllers and apps it reads."""
 from __future__ import annotations
@@ -126,6 +126,9 @@ class CardRouting:
             event = agent.take(ctx, event)
             if event is None:
                 return
+        mentions = getattr(self, 'lead_mentions', None)
+        if mentions is not None and mentions.take(ctx, event, admitted):
+            return  # 群里点名负责人 (app/project/lead_mentions.py, COVEY_LEAD_MENTIONS=1): handed to that project's lead.
         if self.butler.handle_event(ctx, event, admitted.owner):
             return
         # Every other text is a task, a supplement or a group message.

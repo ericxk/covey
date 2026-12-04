@@ -10,12 +10,16 @@ does not; its Traits row is LEAD); a member topic (``role`` "thread" on disk, ``
 its own role (project_member). The lead's topic id comes from the chat and the project (``lead_topic_id``), so it is never a
 message's alias and no event routes to it by accident.
 
-Fields written for phase 3 and read by nothing now: ``leader``, ``claims``, ``agreements``, ``place``.
+The lead's profile (负责人资料, ``LeadProfile``) is the record's ``leader.profile``: the name, picture, persona and scope the
+owner gave the lead, and whether the project is standing (常驻). ``lead_profile`` reads it, ``set_lead_profile`` changes it;
+a record without one (``profile`` None, every record before it) reads as the defaults. Fields written for phase 3 and
+read by nothing now: ``claims``, ``agreements``, ``place``.
 
 Standard library and core only: the MCP server imports core/butler.py, which imports this."""
 from __future__ import annotations
 
 import copy
+import dataclasses
 import hashlib
 import re
 import threading
@@ -124,10 +128,110 @@ def new_record(*, chat_id, name, goal="", project_id=None, origin=None, now=None
         "origin": dict(origin) if isinstance(origin, dict) else {}, "steps": {},
         "card": {"card_id": "", "message_id": "", "sequence": 0},
         "created_at": stamp, "updated_at": stamp,
+        "leader": {"kind": "temp", "profile": None},  # ``lead_profile``: None until the owner gives the lead one.
         # For phase 3 (docs/architecture.md 专项); nothing reads them yet.
-        "leader": {"kind": "temp", "profile": None}, "claims": [], "agreements": [],
+        "claims": [], "agreements": [],
         "place": {"chat_id": str(chat_id or "")},
     }
+
+
+# 负责人资料 (docs/projects.md 负责人资料): the lead stays the project's lead; the profile only names it, gives it a picture,
+# a persona and a scope, and keeps a standing project from being folded away or merged. The parallel readers (the
+# routing of a message that names a lead, the web page) read these five fields and nothing else.
+PROFILE_NAME_CHARS = 20
+PERSONA_CHARS = 1500  # As the owner's addition to the leads' rules (core/role_rules.py): one layer of the lead's rules.
+SCOPE_CHARS = 200
+# A name is shown inside the speaker's 「」 (core/look.py speaker, cards/ui.py speaker_row): those marks would break it.
+NAME_REFUSED = re.compile(r"[「」\n\r\t]")
+AVATAR_RE = re.compile(r"[0-9A-Za-z_-]{1,120}")  # A picture's name (core/avatars.py POOL) or a Feishu image key.
+
+
+@dataclasses.dataclass(frozen=True)
+class LeadProfile:
+    name: str = ""  # What the lead is called ('': 专项「项目名」· 负责人).
+    avatar: str = ""  # A picture of core/avatars.py POOL or an image key ('': the one the project's id picks).
+    persona: str = ""  # Who the lead is and how it works, as the owner put it: a layer of its rules.
+    scope: str = ""  # What the lead answers for, one line: what routing and the other participants read.
+    standing: bool = False  # 常驻: not folded away for being idle or to make room; 整理专项 neither folds nor merges it.
+
+
+PROFILE_FIELDS = tuple(field.name for field in dataclasses.fields(LeadProfile))
+NO_PROFILE = LeadProfile()
+
+
+def _one_line(value, limit) -> str:
+    text = " ".join(str(value).split()) if isinstance(value, str) else ""
+    return text if len(text) <= limit else text[:limit - 1] + "…"
+
+
+def lead_profile(record) -> LeadProfile:
+    """The profile of ``record``'s lead (``leader.profile``), each field read as its type: a record without one, or with
+    one that is not a mapping, has NO_PROFILE. A value written by hand past its limit is cut with "…"; a name with 「」
+    or a picture that is not a name or key reads as ''."""
+    leader = record.get("leader") if isinstance(record, dict) else None
+    raw = leader.get("profile") if isinstance(leader, dict) else None
+    if not isinstance(raw, dict):
+        return NO_PROFILE
+    name = _one_line(raw.get("name"), PROFILE_NAME_CHARS)
+    avatar = str(raw.get("avatar") or "").strip()
+    persona = str(raw.get("persona") or "").strip() if isinstance(raw.get("persona"), str) else ""
+    return LeadProfile(name="" if NAME_REFUSED.search(name) else name,
+                       avatar=avatar if AVATAR_RE.fullmatch(avatar) else "",
+                       persona=persona if len(persona) <= PERSONA_CHARS else persona[:PERSONA_CHARS - 1] + "…",
+                       scope=_one_line(raw.get("scope"), SCOPE_CHARS), standing=raw.get("standing") is True)
+
+
+def standing(record) -> bool:
+    """Whether ``record`` is a standing project (常驻, its lead's profile says so)."""
+    return lead_profile(record).standing
+
+
+def checked_profile(value, **changes) -> LeadProfile:
+    """``value`` (a LeadProfile) with ``changes`` (fields of PROFILE_FIELDS; '' puts a text back to its default): ValueError,
+    saying which and why in the owner's words, for an unknown field or a value past its limit, of another type, a name
+    with 「」 or a line break, a picture not in the form of a name or a key (AVATAR_RE). Whether a picture is one there is,
+    is core/avatars.py's ``choosable`` (that module reads this one): a caller that takes one from the owner asks it first,
+    and core/avatars.py lead_picture passes over one that is not."""
+    unknown = sorted(set(changes) - set(PROFILE_FIELDS))
+    if unknown:
+        raise ValueError("负责人资料没有这几项：" + "、".join(unknown))
+    clean = {}
+    for key, raw in changes.items():
+        if key == "standing":
+            if not isinstance(raw, bool):
+                raise ValueError("standing 要是 true 或 false")
+            clean[key] = raw
+            continue
+        if not isinstance(raw, str):
+            raise ValueError(f"{key} 要是文字")
+        text = raw.strip() if key == "persona" else " ".join(raw.split())
+        limit = {"name": PROFILE_NAME_CHARS, "persona": PERSONA_CHARS, "scope": SCOPE_CHARS}.get(key)
+        if limit and len(text) > limit:
+            raise ValueError(f"{key} 最多 {limit} 个字，现在 {len(text)} 个")
+        if key == "name" and NAME_REFUSED.search(raw.strip()):
+            raise ValueError("名字里不能有「」或换行")
+        if key == "avatar" and text and not AVATAR_RE.fullmatch(text):
+            raise ValueError("头像要是内置头像的名字，或飞书的图片 key（img_ 开头）")
+        clean[key] = text
+    return dataclasses.replace(value, **clean)
+
+
+def set_lead_profile(record, **changes) -> LeadProfile:
+    """``record``'s lead profile changed by ``changes`` in place (``checked_profile``: ValueError, nothing changed), no I/O:
+    a ``change`` of ``update`` can call it. A profile back to every default is written as None, as a record that never
+    had one. The profile as it is now."""
+    profile = checked_profile(lead_profile(record), **changes)
+    leader = record.get("leader") if isinstance(record.get("leader"), dict) else {"kind": "temp"}
+    record["leader"] = {**leader, "profile": None if profile == NO_PROFILE else dataclasses.asdict(profile)}
+    return profile
+
+
+def save_lead_profile(state_dir, project_id, **changes) -> LeadProfile:
+    """``set_lead_profile`` of the record of ``project_id``, written (``update``); KeyError for no record, ValueError
+    (nothing written) for a change ``checked_profile`` refuses."""
+    found = []
+    update(state_dir, project_id, lambda record: found.append(set_lead_profile(record, **changes)))
+    return found[0]
 
 
 def state_of(record) -> str:

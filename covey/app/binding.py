@@ -131,12 +131,15 @@ def switch_topic(topics, ctx, chat, form, name, model, effort, work_mode="", *, 
     """Rebind the topic to `name`/`model`/`effort` in `work_mode` ("" the default) and, with ``place``
     ({workspace, workdir, run_mode, branch}), in another directory; returns (outgoing, incoming) bindings.
     A new work mode or place alone is a switch too: like any, it starts a fresh session. A project's lead switched by
-    the owner (换配置) keeps its own while the butler's setting stays as it is now (app/project/lead_harness.py ``OWN``);
-    ``following``: the lead brought to the butler's setting (app/project/lead_harness.py follow), which follows it on."""
+    the owner (换配置) keeps its own whatever the butler's setting becomes (app/project/lead_harness.py ``OWN``), unless it
+    was switched to the butler's own setting, which it follows from then on; ``following``: the lead brought to the
+    butler's setting (app/project/lead_harness.py follow), which follows it on."""
     topic = read_topic(ctx)
     own = None
     if isinstance(topic.get("project"), dict) and topic["project"].get("role") == projects.LEAD and not following:
-        own = butler_harness.current(ctx.state_dir, topics.apps) or None
+        butler = butler_harness.current(ctx.state_dir, topics.apps) or {}
+        # Compared as app/project/lead_harness.py own_mark does (that module imports this one).
+        own = butler if (butler.get("harness"), butler.get("model"), butler.get("effort")) != (name, model, effort) else None
     old_app, new_app = topics.apps[topic["harness_id"]], topics.apps[name]
     topic_dir = ctx.history_path.parent
     old_sid = old_app.sessions.read_session_id(topic_dir / old_app.spec.session_filename) or ""

@@ -315,9 +315,9 @@ class Projects:
 
     def step_lead(self, record) -> bool:
         """The lead's topic: topic.json with ``project`` {id, role lead}; its Harness, model and budget as app/project/lead_harness.py
-        ``binding`` picks them (what the butler's call named for it, kept as the lead's own while the butler's setting stays as
-        it is, ``OWN``; else the butler's setting, the lead's too, else the butler's topic.json or what its first message would
-        write); the workspace of the topic the
+        ``binding`` picks them (what the butler's call named for it, kept as the lead's own whatever the butler's setting
+        becomes, ``OWN``, unless it is the butler's own; else the butler's setting, the lead's too, else the butler's
+        topic.json or what its first message would write); the workspace of the topic the
         project grew from (else the one the direct start chose, the home, else the butler's), locked, and the repositories
         of both, read."""
         state, chat, pid = Path(self.env.state_dir), str(record["chat_id"]), record["id"]
@@ -340,8 +340,9 @@ class Projects:
             data.pop("work_mode", None)  # The butler's model's own mode, if any: not the lead's model's.
         data.update(harness_id=chosen["harness_id"], model=chosen["model"], effort=chosen["effort"])
         butler_now = butler_harness.current(state, self.env.topics.apps) if chosen["source"] == "call" else {}
-        if butler_now:
-            data[projects.LEAD_OWN] = butler_now  # Its own until the butler's setting changes (app/project/lead_harness.py follow).
+        own = lead_harness.own_mark(chosen, butler_now)
+        if own:
+            data[projects.LEAD_OWN] = own  # Its own whatever the butler's setting becomes (app/project/lead_harness.py follow).
         name = source.get("workspace_name") or origin.get("workspace") or root.get("workspace_name") or ""
         workdir = source.get("workdir") or origin.get("workdir") or root.get("workdir") or ""
         if devices.is_device_value(workdir):

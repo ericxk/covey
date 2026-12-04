@@ -462,7 +462,7 @@ def facts(state_dir, record, now, titles=None, links=None, avatar="") -> Project
     listed = memory_listing(state_dir, record)
     return Project(project_id=pid, lead_topic=lead, name=str(record.get("name") or ""), status=status,
                    reason=projects.stop_reason(record), need=owned(need), need_url=str(links.get("need") or ""), need_from=need_from,
-                   members=members, avatar=str(avatar or ""),
+                   members=members, avatar=str(avatar or ""), lead_name=projects.lead_profile(record).name,
                    elapsed=elapsed, tokens=tokens,
                    lead_state=projects.reason_words(record) or lead_state(state_dir, record, now), lead_note=owned(lead_note(record)),
                    lead_running=record.get("state") == projects.ACTIVE and lead_running(state_dir, record, now),

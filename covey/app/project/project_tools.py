@@ -27,7 +27,9 @@ app/butler/butler_env.py describes them; app/butler/butler_tools.py puts them wi
   brief or ``project_note``; a rule past the project's room for the lead's rules (core/memory_review.py RULE_CAPS) is refused
   until it merges or demotes one), ``project_memory_revise`` (the lead updates, replaces or puts away a line of it, by its id or
   short code, ``revise_refusal`` says whose lines it may not touch; a decision of decisions.jsonl through core/memstore.py;
-  each change in the memory's 记录, core/memstore.py noted), ``project_style``, ``project_finish`` write the project's record
+  each change in the memory's 记录, core/memstore.py noted), ``project_style``, ``project_profile`` (the lead's name, picture,
+  persona, scope and whether the project is standing, as the owner asks for them: core/projects.py LeadProfile; refused in a
+  wake-up turn he is not in), ``project_finish`` write the project's record
   (core/projects.py update, under its record lock; no Feishu call). ``project_finish`` refuses a project 整理专项 made that the
   owner has not spoken to (in the lead's topic, through the butler's project_send, on the project's own cards or page:
   ``owner_lead_at``) and whose lead has opened or fed no topic (``finish_gate``, W2-C).
@@ -71,7 +73,7 @@ from covey.app.butler import butler_topics
 from covey.app.project import project_approvals, project_end, project_lead, triage as triage_flow
 from covey.app.butler.butler_handoff import choice_error
 from covey.app.butler.butler_env import reply
-from covey.core import ask_kinds, butler, memory, memory_gate, memstore, project_actions, project_memory, projects, quota_hold, triage
+from covey.core import ask_kinds, avatars, butler, memory, memory_gate, memstore, project_actions, project_memory, projects, quota_hold, triage
 from covey.core import topic_first
 from covey.core import turn_source
 from covey.core import project_checklist as checklist
@@ -1033,6 +1035,34 @@ def project_style(env, request):
     return reply(True, "已改风格：" + "；".join(f"{name}={value}" for name, value in now.items()), style=now)
 
 
+def profile_words(profile) -> str:
+    """The lead's profile (core/projects.py LeadProfile) as the lead's tool says it back."""
+    return "；".join((f"名字：{profile.name or '默认（专项名 · 负责人）'}", f"头像：{profile.avatar or '默认'}",
+                      f"职责：{profile.scope or '没写'}", f"常驻：{'是' if profile.standing else '否'}",
+                      f"人设：{f'{len(profile.persona)} 字' if profile.persona else '没写'}"))
+
+
+def project_profile(env, request):
+    """The lead's profile (负责人资料, core/projects.py LeadProfile: ``leader.profile`` of the record) as the owner asks for it:
+    the fields given changed (a text '' back to its default), none given the profile as it is. Changed only in a turn the
+    owner is in: a wake-up turn without him (core/projects.py woken) is refused."""
+    pid, record = lead(env, request)
+    changes = {key: request.args[key] for key in projects.PROFILE_FIELDS if key in request.args}
+    if not changes:
+        profile = projects.lead_profile(record)
+        return reply(True, "现在的负责人资料：" + profile_words(profile), profile=dataclasses.asdict(profile))
+    if projects.woken(find_job_record(Path(env.state_dir), request.job_key) or {}):
+        raise ValueError("负责人资料只按用户的话改：这一轮是自动唤醒的，用户不在场，没有改。")
+    picture = changes.get("avatar")
+    if isinstance(picture, str) and picture.strip() and not avatars.choosable(picture.strip()):
+        raise ValueError("头像要是 " + "、".join(avatars.POOL) + " 之一，或飞书的图片 key（img_ 开头）")
+    try:
+        profile = projects.save_lead_profile(env.state_dir, pid, **changes)
+    except KeyError:
+        raise ValueError("专项记录不在了") from None
+    return reply(True, "已改负责人资料：" + profile_words(profile), profile=dataclasses.asdict(profile))
+
+
 def project_finish(env, request):
     pid, record = lead(env, request)
     if record.get("state") not in (projects.ACTIVE, projects.PAUSED):
@@ -1273,7 +1303,7 @@ TOOLS = {"project_topic_start": project_topic_start, "project_topic_send": proje
          "project_note": project_note, "project_ask": project_ask, "project_ask_close": project_ask_close,
          "project_goal": project_goal, "project_remember": project_remember,
          "project_memory_revise": project_memory_revise, "project_style": project_style,
-         "project_finish": project_finish, "project_answer": project_answer, "project_escalate": project_escalate,
+         "project_profile": project_profile, "project_finish": project_finish, "project_answer": project_answer, "project_escalate": project_escalate,
          "project_checklist": project_checklist}
 
 

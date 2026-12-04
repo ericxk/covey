@@ -77,9 +77,10 @@ def latest(conclusions) -> str:
 
 
 def foldable(state, pid) -> bool:
-    """Whether project ``pid`` is active and nothing of it runs or waits for the owner (so folding it away loses nothing)."""
+    """Whether project ``pid`` is active, not standing (常驻, core/projects.py standing: 整理 never folds it) and nothing of
+    it runs or waits for the owner (so folding it away loses nothing)."""
     record = projects.read_record(state, pid)
-    if record.get("state") != projects.ACTIVE:
+    if record.get("state") != projects.ACTIVE or projects.standing(record):
         return False
     topics = [record.get("lead_topic_id"), *(record.get("threads") or ())]
     return not any(job.get("status") in RUNNING or job.get("status") == "waiting_user"

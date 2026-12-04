@@ -250,9 +250,29 @@ def style_rule(style) -> str:
     return f"- 汇报风格：{REPORT_WORDS[style[REPORT]]}；说明的详细程度“{style[DETAIL]}”。"
 
 
-def lead_rules(style=None, practice=PRACTICE, *, noted: bool = False, state_dir=None) -> str:
+PROFILE_HEAD = "[负责人资料]（用户给你定的；和上面的规则冲突时以上面的为准）"
+STANDING_LINE = "- 常驻：这个专项没有固定的终点，没事做时也不会被收起；目标可以不写，也不用急着收尾。"
+
+
+def profile_rule(profile) -> str:
+    """The layer of the lead's rules its profile makes (core/projects.py LeadProfile): its name, scope, whether it is
+    standing and its persona as the owner wrote it; '' for a lead without one."""
+    lines = []
+    if profile.name:
+        lines.append(f"- 名字：{profile.name}。用户和别的参与者这样叫你，说到你自己时也用它。")
+    if profile.scope:
+        lines.append(f"- 职责：{profile.scope}")
+    if profile.standing:
+        lines.append(STANDING_LINE)
+    if profile.persona:
+        lines.append("- 人设和工作原则：\n" + profile.persona)
+    return "\n".join((PROFILE_HEAD, *lines)) if lines else ""
+
+
+def lead_rules(style=None, practice=PRACTICE, *, noted: bool = False, state_dir=None, profile=projects.NO_PROFILE) -> str:
     """The lead's rules: identity (NOT_WOKEN for WOKEN without COVEY_PROJECT_AUTOWAKE=1), tools, the style as the record has it,
-    the practice layer (``practice``, PRACTICE by default), then what the owner added to them in ``state_dir``
+    the practice layer (``practice``, PRACTICE by default), the lead's profile (``profile_rule``: none for a lead without
+    one), then what the owner added to them in ``state_dir``
     (core/role_rules.py, none without a state directory). The language rule is the bridge rules' (app/prompts.py
     LANGUAGE_RULE), said there once. With 协作 on
     (COVEY_COLLAB=1) the lead's duty to the goal (``COLLAB_RULES``) follows the tools; with the triage, on or off 协作, the
@@ -273,6 +293,9 @@ def lead_rules(style=None, practice=PRACTICE, *, noted: bool = False, state_dir=
     layers = [*identity, *tools, style_rule(style_of({"style": style})) if style else style_rule(STYLE_DEFAULT)]
     if practice:
         layers.append(practice)
+    made = profile_rule(profile)
+    if made:
+        layers.append(made)
     return role_rules.with_addition("\n".join(layers), state_dir, "lead")
 
 
@@ -1049,6 +1072,9 @@ def asks_block(state_dir, record) -> str:
     return "\n".join(lines)
 
 
+STANDING_GOAL = "（常驻专项：没有固定的终点，按你的职责和用户每次交代的办）"
+
+
 def state_pack(state_dir, record, key, *, full, receipts=None, since=None, sent=None, keep=None,
                words="") -> str:
     """The pack at the head of the lead's turn ``key``. ``full``: the whole of it (a new session); else the parts that
@@ -1071,11 +1097,13 @@ def state_pack(state_dir, record, key, *, full, receipts=None, since=None, sent=
     if receipts is None:
         receipts = take_receipts(state_dir, record["id"], key)
     collab_on = turn_source.enabled()
+    standing = projects.standing(record)  # 常驻: no end to reach, so no goal is asked for.
     out = [f"[专项状态：{record.get('name') or record['id']}]"]
     if full:
-        out.append("目标和完成标准：\n" + (record.get("goal") or "（用户没有写目标：第一轮先问清楚，或按专项名推断）")
+        unset = STANDING_GOAL if standing else "（用户没有写目标：第一轮先问清楚，或按专项名推断）"
+        out.append("目标和完成标准：\n" + (record.get("goal") or unset)
                    + ("\n你写下的（project_goal）：" + lead_goal(record) if lead_goal(record) else ""))
-    if not lead_goal(record):
+    if not lead_goal(record) and not standing:
         out.append("（还没用 project_goal 写专项的目标：这一轮写一句给用户看的，说清要做成什么、做到什么算完）")
     if full:
         name, value = device_workspace(state_dir, record)
@@ -1359,7 +1387,8 @@ def lead_turn(ctx, job, prompt, session_id, log, release, now=None):
     except Exception as exc:  # noqa: BLE001 - the turn goes on with the rules alone
         log(f"lead state pack unavailable job=#{job.job_id}: {type(exc).__name__}")
         pack = "[专项状态暂时读不到：先用 topic_read 看话题]"
-    rules = "" if at_system else lead_rules(record.get("style"), noted=_noted(ctx), state_dir=ctx.state_dir)
+    rules = "" if at_system else lead_rules(record.get("style"), noted=_noted(ctx), state_dir=ctx.state_dir,
+                                             profile=projects.lead_profile(record))
     note = ANSWER_NOTE if turn_source.kind(job) == turn_source.ANSWER else ""
     return ctx, "\n\n".join(part for part in (rules, pack, note, prompt) if part)
 
@@ -1386,13 +1415,15 @@ def _noted(ctx) -> bool:
 
 
 def rules_of(ctx, job) -> str:
-    """The lead's rules for ``job``'s turn (``lead_rules`` with its project's style), '' without a project record."""
+    """The lead's rules for ``job``'s turn (``lead_rules`` with its project's style and its lead's profile), '' without a
+    project record."""
     try:
         found = projects.topic_project(ctx.state_dir, job.topic_id)
         record = projects.read_record(ctx.state_dir, found.id) if found is not None else {}
     except (OSError, ValueError):
         return ""
-    return lead_rules(record.get("style"), noted=_noted(ctx), state_dir=ctx.state_dir) if record else ""
+    return lead_rules(record.get("style"), noted=_noted(ctx), state_dir=ctx.state_dir,
+                      profile=projects.lead_profile(record)) if record else ""
 
 
 def pack_sent(state_dir, project_id, job, session_id) -> dict | None:
