@@ -17,7 +17,7 @@ from covey.app.memory import memory_turn
 from covey.app.project.project_lead import lead_rules
 from covey.app.prompts import butler_rules, constraints, memory_rules_block
 from covey.core import memory, role_rules, topic_first
-from covey.core.checkpoint import LEAD_RULE, checkpoint_rules
+from covey.core.checkpoint import BUTLER_CHECKPOINT_RULE, LEAD_RULE, checkpoint_rules
 
 # The layers' kinds, the page's marks: covey 只读 (Covey's own), home 主目录 (edited above it), role 只读 (the role's, with the
 # release), mine 你加的 (edited here), memory 记忆 (edited on the 记忆 page).
@@ -89,9 +89,9 @@ def covey_chars(agent: str, who: str) -> tuple[int | None, int | None]:
         if who == "lead":
             return LEAD_RULE
         if who == "butler":
-            return checkpoint_rules(steps=False, delivery=False, images=False)
+            return BUTLER_CHECKPOINT_RULE
         return checkpoint_rules(topic_first=topic_first.enabled())
-    said = _chars(lambda: constraints(agent, lead=who == "lead") + "\n" + home_turn.RULES)
+    said = _chars(lambda: constraints(agent, lead=who == "lead", butler=who == "butler") + "\n" + home_turn.RULES)
     return said, _chars(contract)
 
 

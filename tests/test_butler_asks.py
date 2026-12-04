@@ -169,7 +169,7 @@ class RuleTest(Case):
 
 class HandOnTest(Case):
     ASK = {"ask": "开专项「迁移订单库」，按启动包推进，把 T12 收进去", "why": "话题开不了专项"}
-    TEXT = "↪ T12 转给管家\n你在 T12 说：开个专项推进这件事\nT12 的理解：开专项「迁移订单库」，按启动包推进，把 T12 收进去"
+    TEXT = "↪ T12 转给管家\n你在 T12 说：开个专项推进这件事\nT12 转交说明：开专项「迁移订单库」，按启动包推进，把 T12 收进去"
 
     def test_a_turn_with_an_ask_is_a_message_at_the_top_level_and_a_queued_handover_turn_of_the_butler(self):
         asks.collect(self.gateway, self.turn(ask=self.ASK), self.ctx)
@@ -366,7 +366,7 @@ class HandOnTest(Case):
         asks.collect(self.gateway, self.turn("om_a2", ask={"ask": "开专项 A"}), self.ctx)
         asks.collect(self.gateway, self.turn("om_b2", ask={"ask": "开专项 B"}), self.ctx)
         self.assertEqual([call.args[2].splitlines()[-1] for call in self.send_text.call_args_list[1:]],
-                         ["T12 的理解：开专项 A"])  # A again, B not.
+                         ["T12 转交说明：开专项 A"])  # A again, B not.
         self.enqueue.assert_called_once()
 
     def test_a_task_runner_hands_nothing_on_and_its_bridge_does_once(self):

@@ -1704,7 +1704,7 @@ class HandoffTest(unittest.TestCase):
             text = butler_handoff.note(kind, label="T41", title="导出", owner=lead)
             self.assertNotIn("选择、部署", text)
             self.assertIn(checkpoint.ASK_SHORT + "照常问用户", text)
-            self.assertIn("其余能撤回、有推荐的按推荐做，影响外部行为或默认值的在结论里顺带写明怎么改回", text)
+            self.assertIn("能撤回的按推荐做，影响外部行为或默认值的在结论里顺带写明怎么改回", text)
 
     def test_a_handoff_need_not_say_never_to_ask(self):
         # P0-B: handoffs had to say "never ask" themselves. The butler's and the lead's tools that open a topic say the

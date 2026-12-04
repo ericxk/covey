@@ -149,7 +149,7 @@ class DeliveryStatusTests(CodexNativeQuestionCase):
         sent = [call for call in update.call_args_list
                 if call.kwargs.get('idempotency_prefix', '').endswith('-result-delivered')]
         self.assertEqual(len(sent), 1)
-        self.assertIn('本轮未全部完成', sent[0].args[2])
+        self.assertIn('本轮没做完', sent[0].args[2])
         self.assertNotIn('✅', sent[0].args[2])
         self.assertEqual(find_job_record(c.ctx.state_dir, c.job.message_id)['execution_status'], 'failed')
 

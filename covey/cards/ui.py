@@ -445,7 +445,10 @@ def speaker_row(meta, *, outcome="", label="", tag=None, avatar="", url=None, pa
         quote = words if len(words) <= SUBTITLE_WORDS else words[:SUBTITLE_WORDS - 1] + "…"
         says = f"回你{' ' + at if at else ''}" + (f"「{quote}」" if quote else "")
     if role == "lead":
-        says = says.replace("做完了你", "汇报你", 1)
+        if doing == "done" and meta.get("verb", "你问") == "你问":
+            says = f"汇报你{' ' + at + ' ' if at else ''}问的事"
+        else:
+            says = says.replace("做完了你", "汇报你", 1)
     asks = key in ("waiting", "stopped", "stuck")
     found = look.STATES.get(key)
     tags = [_tag(*tag)] if tag else [_tag(found.word, found.color)] if found and (asks or role == "topic") else []

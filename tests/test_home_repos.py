@@ -25,7 +25,7 @@ from covey.core.trace import ToolTrace
 
 TOPIC = "abcdef1234567890"
 # The digests HomeRulesTest freezes: each turn's home block (the prompt cache prefix) and AGENTS.md's standard part.
-TURN_RULES_DIGEST = "085da4eb897b760c"
+TURN_RULES_DIGEST = "d30584a640751052"
 STANDARD_PART_DIGEST = "d48d13b6087ab9aa"  # T1035: v3, a repository's own data directory wins, a search cut short is narrowed, quoted heredoc, 放行授权 go to the memory.
 
 
@@ -1073,8 +1073,9 @@ class HomeRulesTest(Sandbox):
             if "agents" in said and key != "home":
                 self.assertIn(f"- {said['agents']}\n", home.RULES)
         self.assertIn(home.RULE_LINES["home"]["agents"], home.RULES)
-        for key in ("search", "read_guide", "repo_use", "repo_write", "repo_map"):
-            self.assertIn(f"- {home.RULE_LINES[key]['turn']}", home_turn.RULES)
+        self.assertIn(f"- {home.RULE_LINES['repo_map']['turn']}", home_turn.RULES)
+        for key in ("search", "read_guide", "repo_use", "repo_write"):
+            self.assertNotIn(home.RULE_LINES[key]["turn"], home_turn.RULES)
         self.assertEqual(home_turn.EXTERNAL.splitlines(),
                          [home.RULE_LINES[key]["external"] for key in ("scope", "repo_use", "search")])
         import hashlib
@@ -1253,7 +1254,7 @@ class HomeBlockTest(Sandbox):
         block = home_turn.static_block(self.ctx())
         self.assertIn(f"主目录：{self.home}", block)
         self.assertIn(f"常用路径：{self.state / 'repos.md'}", block)
-        self.assertIn("covey repo use <仓库> --write", block)
+        self.assertIn("covey repo add", block)
         self.assertNotIn("产物目录", block)  # No home.json: the taken-over home's AGENTS.md says where outputs go.
         self.assertEqual(block, home_turn.static_block(self.ctx()))  # The same every turn: one cacheable prefix.
         home.write(self.state, home.HomeConfig(cache_env=True))

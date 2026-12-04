@@ -97,7 +97,7 @@ class CardTest(UnifiedCase):
         asked = view.project_card(project(ask_text="迁库", ask_at="09:10", ask_url=URL))
         row = find_element(asked, "speaker_row")
         self.assertEqual(row["behaviors"][0]["default_url"], URL)  # The row opens the owner's message.
-        self.assertIn("在办你 09:10 交代的事", text(row))
+        self.assertIn("在处理你 09:10 问的事", text(row))
         self.assertIn("answer_words", ids(asked))  # His words, one line that opens.
 
     def test_a_guards_pause_is_停住了_in_red_with_why_and_the_owners_stop_is_已停止(self):

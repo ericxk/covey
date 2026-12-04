@@ -397,7 +397,7 @@ class Interaction:
         if undelivered or withheld:
             text = ("这一轮有一道问题要你答，但问题卡没发出来，刚又试了一次也没成功；本条没有续接或排队。可以先停止这个任务，再在这里接着说。"
                     if not undelivered and triage_flow.ENV is not None and any(triage_flow.unshown(row) for _, row in rows)
-                    else f"原结果或问题控件尚未送达，请先{retry_hint()} 重新投递；本条没有续接或排队。")
+                    else f"原结果或问题卡尚未送达，请先{retry_hint()} 重新投递；本条没有续接或排队。")
             inbound_ledger.note(ctx.state_dir, mid, "refused", topic_id=ctx.topic_id, reason="原结果或问题卡还没送达，本条没有续接或排队")
             self.messenger.reply(ctx, chat, text, self.voice.key("answer-awaiting-result", mid), voice=self.voice)
             butler_reactions.top_refused(self.messenger, ctx.profile, top, self.runtime.log)

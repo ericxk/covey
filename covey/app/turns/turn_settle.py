@@ -150,7 +150,7 @@ def _settle_status(turn, result, job, outcome, reply, is_error):
     if outcome is not None and result.public_reply is None:
         reply = worded(outcome.failure_reply(result.failure_detail), main)
     if result.public_reply is not None and turn.verified_delivery is None:
-        reply = "本轮未完成，公开回复仅已保全，尚未满足发送条件。原生会话不可续接。"
+        reply = "本轮没做完，公开回复已保存，但还不能发送；下次会开新会话接着做。"
     turn.outcome = outcome
     turn.failure_detail = str(getattr(result, "failure_detail", "") or "")
     turn.failure_said = str(getattr(result, "backend_said", "") or "")

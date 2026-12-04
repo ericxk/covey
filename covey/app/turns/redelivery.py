@@ -144,7 +144,7 @@ class Redelivery:
                 if needs_question(record):
                     if not self.questions.deliver_checkpoint_questions(delivery_ctx, saved_job, False):
                         self.attempted(ctx, record['key'], last_failure())
-                        return '正文已送达，问题控件仍未送达；不会重新执行任务。'
+                        return '正文已送达，问题卡仍未送达；不会重新执行任务。'
                     upsert_job_record(ctx.state_dir, record['key'], question_delivery_ok=True, status='waiting_user')
                 self.attempted(ctx, record['key'], None, delivered=True, text=text)
                 return "保存的结果已重新投递；没有调用模型或恢复原生会话。"
@@ -181,7 +181,7 @@ class Redelivery:
                 if not self.questions.deliver_checkpoint_questions(delivery_ctx, saved_job, False):
                     upsert_job_record(ctx.state_dir, current["key"], status="failed", question_delivery_ok=False)
                     self.attempted(ctx, current['key'], last_failure())
-                    return "正文已送达，问题控件仍未送达；请稍后重试。"
+                    return "正文已送达，问题卡仍未送达；请稍后重试。"
                 upsert_job_record(ctx.state_dir, current["key"], status="waiting_user", delivery_ok=True,
                                   question_delivery_ok=True, status_message="原生问答已重新投递")
                 self.attempted(ctx, current['key'], None, delivered=True)
@@ -289,9 +289,9 @@ class Redelivery:
         if not question_ok:
             original_ok = restore_original_if_needed()
             upsert_job_record(ctx.state_dir, record["key"], status="failed", question_delivery_ok=False,
-                              delivery_ok=original_ok, status_message=f"问题控件发送失败；原始回复已保留，{retry_hint()} 可重新投递")
-            return ("正文已重新投递，问题控件仍未能发送，请稍后重试。" if original_ok
-                    else f"原始回复仍未能完整发送，问题控件也未送达；请稍后{retry_hint()}。")
+                              delivery_ok=original_ok, status_message=f"问题卡发送失败；原始回复已保留，{retry_hint()} 可重新投递")
+            return ("正文已重新投递，问题卡仍未能发送，请稍后重试。" if original_ok
+                    else f"原始回复仍未能完整发送，问题卡也未送达；请稍后{retry_hint()}。")
         upsert_job_record(ctx.state_dir, record["key"], status=execution_status,
                           status_message=REDELIVERED_STATUS, delivery_ok=True, question_delivery_ok=True)
         self.delivered_relay(ctx, record["key"], text)  # The top level's 做完了 or 等你, which the first send never sent.

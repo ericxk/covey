@@ -237,7 +237,7 @@ def escalate(env, record, why, *, by="lead", context="", recommend="", if_not=""
         upsert_job_record(state, moved.get("job_key"), question_delivery_ok=False)
     elif not ok:
         upsert_job_record(state, moved.get("job_key"), status="failed", question_delivery_ok=False,
-                          status_message="问题要用户答，但问题控件还没送到；请重新投递")
+                          status_message="问题要用户答，但问题卡还没送到；请重新投递")
     return ok
 
 

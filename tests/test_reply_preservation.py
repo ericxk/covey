@@ -358,7 +358,7 @@ class ReplyPreservationTest(unittest.TestCase):
         c = self.case(body=original, with_card=False, text_ok=False, file_ok=False)
         c.tx.text_ok = True
         c.tx.question_ok = False
-        self.assertIn("问题控件仍未能发送", c.app.controls.retry_topic(c.ctx, "oc-unit", "retry-full-original"))
+        self.assertIn("问题卡仍未能发送", c.app.controls.retry_topic(c.ctx, "oc-unit", "retry-full-original"))
         self.assertTrue(any(e[0] == "body_text" and e[1] == original and e[2] for e in c.tx.events))
         self.assertEqual(find_job_record(c.ctx.state_dir, c.job.message_id)["final_text"], original)
         self.assertEqual(c.backend.calls, 1)

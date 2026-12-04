@@ -994,7 +994,7 @@ class ExternalRowTest(HarnessCellsCase):
                         self.assertNotIn(EXTERNAL, ctx.options)
                         self.assertIn(f"主目录：{home}（本话题从这里启动，先遵守这里的 AGENTS.md）", rules)
                         self.assertIn("常用路径：", rules)
-                        self.assertIn("covey repo use <仓库> --write", rules)
+                        self.assertIn("先遵守这里的 AGENTS.md", rules)
                         self.assertNotIn(home_turn.EXTERNAL, rules)
                         _, free = EXTERNAL_SEEN[name]
                         self.assertTrue(free(ctx), gap_words(EXT_FREE, name))

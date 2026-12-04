@@ -595,7 +595,7 @@ class DeliverTest(Case):
         elements = kwargs["card"]["body"]["elements"]
         self.assertEqual("<font color='white'>**T410**</font>", badge_words(elements[0]))  # Its badge, no picture.
         row = row_line(elements[0])
-        self.assertIn("做完了你", row)
+        self.assertIn("问的事有结果了", row)
         self.assertNotIn("· 你问", row)
         self.assertIn("<text_tag color='green'>有结果</text_tag>", row)
         self.assertNotIn("answer_ask", str(elements[1]))

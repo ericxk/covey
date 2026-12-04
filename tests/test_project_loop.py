@@ -1595,7 +1595,7 @@ class SilentTest(DeliverCase):
         row_json = json.dumps(elements[0], ensure_ascii=False)
         self.assertIn("img_v3_lead_pic", row_json)
         self.assertIn("**迁移账单 · 负责人**", row_json)
-        self.assertIn("主动来汇报", row_json)
+        self.assertIn("同步进展", row_json)
         self.assertEqual(elements[1]["element_id"], "answer_reply")
         self.assertNotIn("专项「迁移账单」负责人：", elements[1]["content"])
         self.assertIn(f"[T153]({link_url})", elements[1]["content"])
@@ -1737,11 +1737,11 @@ class SilentTest(DeliverCase):
         delivery = self.deliver_waiting(job, shown=False)
         self.assertTrue(delivery.silent)
         [call] = self.send_text.call_args_list
-        self.assertIn("问题控件未能发送", call.args[2])
+        self.assertIn("问题卡未能发送", call.args[2])
         self.assertEqual(call.args[3], f"p-question-delivery-failed-{job.message_id}")
         last = delivery.record_job_state.call_args_list[-1]
         self.assertEqual((last.args[2], last.kwargs["question_delivery_ok"]), ("failed", False))
-        self.assertIn("问题控件发送失败", last.args[3])
+        self.assertIn("问题卡发送失败", last.args[3])
 
     def test_a_wake_up_paused_on_a_native_question_is_not_hidden(self):
         job = self.lead()

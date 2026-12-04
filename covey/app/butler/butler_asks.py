@@ -239,7 +239,7 @@ def message_text(label, ask, words) -> str:
     """The message the butler's turn reads, as the owner sees it at the top level: the owner's words first (what the butler
     goes by), then the topic's reading of them (a note)."""
     said = cut(" ".join(str(words or "").split()), WORDS_CHARS)
-    return "\n".join((HEAD.format(label=label), *((f"你在 {label} 说：{said}",) if said else ()), f"{label} 的理解：{ask}"))
+    return "\n".join((HEAD.format(label=label), *((f"你在 {label} 说：{said}",) if said else ()), f"{label} 转交说明：{ask}"))
 
 
 WHOLE_HEAD = "用户在 {label} 的原话全文（含合并转发和引用的消息，上面只是开头）："

@@ -244,9 +244,11 @@ class DeliverTest(DeliverCase):
 
     def test_hand_off_sentences_alone(self):
         for text in ("好的，放到 **T444**「查日志」里做。", "接着在 T432 里做", "已交给 T12 处理了",
-                     "放到 T1「甲」里做，接着在 T2 里做。"):
+                     "放到 T1「甲」里做，接着在 T2 里做。", "已转给 T432，结果出来会发给你。",
+                     "这件事开了个新话题 T88 来查。", "好，让 T432 接着跟进。"):
             self.assertTrue(butler_reply.only_handoff(text), text)
-        for text in ("服务状态：三台都正常。放到 T1「看板」里做", "两种做法都行。", "接着在 T2 里做，另外日志里没有报错"):
+        for text in ("服务状态：三台都正常。放到 T1「看板」里做", "两种做法都行。", "接着在 T2 里做，另外日志里没有报错",
+                     "已转给 T12，顺便问下要不要一起部署？", "已转给 T12。\n另外我查了下没有报错。"):
             self.assertFalse(butler_reply.only_handoff(text), text)
 
     def test_an_answer_that_could_not_be_sent_says_so_at_the_top_level_with_its_button(self):

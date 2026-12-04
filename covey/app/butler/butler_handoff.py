@@ -404,16 +404,16 @@ def lead_note(kind, name, project, noun, *, grant="") -> str:
     ``grant``: the Bridge's line of the owner's deploy approval the hand-on carries, at the end of the note."""
     head = f"{NOTE} 你在{noun}{name}，这是专项「{project}」的一个话题。"
     done = ("你的回复就是这一轮的结论，由 Bridge 处理，不用转述给谁。"
-            f"{ASK_SHORT}照常问用户；其余能撤回、有推荐的按推荐做，影响外部行为或默认值的在结论里顺带写明怎么改回（执行约定里的“什么时候问用户”）。"
+            f"{ASK_SHORT}照常问用户；能撤回的按推荐做，影响外部行为或默认值的在结论里顺带写明怎么改回。"
             + deploy_words())
     tail = f"{NOTE} {grant}" if grant else ""
     if kind == STEER:
         said = f"{NOTE} 专项「{project}」的负责人给{name or '本' + noun}转来补充，你仍在这一轮里：把它并进手上的工作。"
         return said + (f"\n{tail}" if tail else "")
     if kind == NEXT:
-        said = f"{head}负责人把下一件事交给你，作为这个{noun}的下一轮；下面是任务说明。直接做事。{done}"
+        said = f"{head}负责人把下一件事交给你作为下一轮，直接做事。{done}"
     else:
-        said = f"{head}负责人把这件事交给你；下面是任务说明。直接做事，不要再试图开话题或切话题。{done}"
+        said = f"{head}负责人把这件事交给你，直接做事，不要再试图开话题或切话题。{done}"
     return said + (f"\n{tail}" if tail else "")
 
 
@@ -423,11 +423,8 @@ def only_this(who="管家") -> str:
     return f"原话里如果还有别的事，{who}另有安排，你只做任务说明里的这件。"
 
 
-# WAVE12 W2-B: START had it, NEXT and STEER and a project's lead (app/butler/butler_projects.py lead_prompt) too.
 ONLY_THIS = only_this()
-# 话题优先 (T993): the head of the owner's words a lead's hand-on quotes after its task (``handoff_prompt``; what they are:
-# app/butler/butler_topics.py lead_heard).
-LEAD_QUOTE = "负责人派活时用户在场，下面附上他这一轮对负责人说的原话（引用），供你了解来龙去脉。" + only_this("负责人")
+LEAD_QUOTE = "负责人派活时用户在场，下面附上他这一轮的原话（引用）供参考。" + only_this("负责人")
 
 
 def note(kind, *, label, title, owner: Asked, source="") -> str:
@@ -441,23 +438,17 @@ def note(kind, *, label, title, owner: Asked, source="") -> str:
         return lead_note(kind, name, owner.lead, noun, grant=owner.grant)
     who = f"用户 {owner.clock} " if owner.clock else "用户"
     done = "你的回复就是这一轮的结论，由 Bridge 发给用户。"
-    settled = (f"原话里“开个话题”“单开一个”“放到哪个 T 号里”“转给谁”这类安排管家已经办完了，你就是那个{noun}："
-               "直接做事，不要回应这些安排，不要再试图开话题或切话题，也不要说“开不了话题”“切不到 T 号”。"
-               f"{ONLY_THIS}")
+    settled = f"原话里开话题或转交的安排管家已办完，你就是{here}：直接做事，不要再试图开话题或切话题。{ONLY_THIS}"
     if kind == STEER:
         current = name or "本" + noun
-        return (f"{NOTE} 管家转来{who}的补充（用户是在{where}说的，不是在本{noun}里），你仍在{current}的这一轮里："
-                f"把它并进手上的工作。其中“接着在{here}里做”“转给那个话题”这类安排管家已经办完，"
-                f"不要再试图开话题或切话题。{ONLY_THIS}")
+        return (f"{NOTE} 管家转来{who}的补充（在{where}说的），你仍在{current}的这一轮里："
+                f"把它并进手上的工作，不要再试图开话题或切话题。{ONLY_THIS}")
     if kind == NEXT:
-        return (f"{NOTE} 你在{noun}{name}。管家把{who}在{where}说的一条消息转给你，作为这个{noun}的下一轮；"
-                "下面是管家整理的任务说明和用户的原话（引用）。"
-                f"原话里“接着放到{here}里做”“转给那个话题”这类安排管家已经办完，你就在{here}里："
-                f"直接做事，不要再试图开话题或切话题。{ONLY_THIS}{done}")
-    opened = (f"管家按{who}在{where}的一条消息，从 {source} 分叉出这个{noun}（带着 {source} 的上下文），"
-              if kind == FORK and source else f"管家按{who}在{where}的一条消息开了这个{noun}，")
-    return (f"{NOTE} 你在{noun}{name}。{opened}把这件事交给你；下面先是管家整理的任务说明，再是用户的原话（引用）。"
-            f"{settled}{done}")
+        return (f"{NOTE} 你在{noun}{name}。管家把{who}在{where}的消息转给你作为下一轮，"
+                f"下面是任务说明和用户原话。直接做事，不要再试图开话题或切话题。{ONLY_THIS}{done}")
+    opened = (f"管家按{who}在{where}的消息，从 {source} 分叉出这个{noun}（带 {source} 上下文），"
+              if kind == FORK and source else f"管家按{who}在{where}的消息开了这个{noun}，")
+    return f"{NOTE} 你在{noun}{name}。{opened}下面是任务说明和用户原话。{settled}{done}"
 
 
 QUOTE_HEADS = ("用户原话", "用户随后补充")

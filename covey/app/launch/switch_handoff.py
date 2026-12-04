@@ -87,9 +87,9 @@ FAILING = availability.NOT_NOW | {"model_unavailable", "transport_error"}
 # A break of the background calls that is the old model's only when it names that model (another model may answer).
 MODEL_BREAKS = frozenset({"model_unavailable", "model_blocked"})
 SUMMARY_PROMPT = (
-    "[Bridge 交接请求] 本话题马上换到另一个模型接着做，它看不到这段会话。请为它写一份简短的交接摘要："
-    "不要调用任何工具，不要继续做任务，只回复摘要本身。用本话题对话所用的语言写，不超过 1500 字，分这几块："
-    "目标；已做的决定；当前状态；涉及的文件、路径和提交；未决问题和下一步。只写会话里确有的内容，不确定的标明。")
+    "[Bridge 交接请求] 本话题即将换到另一个模型接着做，它看不到这段会话。请直接回复一份简短交接摘要，不调工具、不继续干活。"
+    "用本话题的语言写，1000 字以内，只写会话里确有的事实：当前目标、已定结论、做到哪一步、涉及文件和提交、未决问题和下一步。"
+)
 
 
 def tagged(mode):

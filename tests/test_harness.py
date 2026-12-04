@@ -486,7 +486,7 @@ class TwoStagePromptTest(unittest.TestCase):
         write_topic(ctx.state_dir, {"home_start": True}, topic_id=topic)
         fresh = app.runs.bridge_rules(ctx, job)
         resumed = app.runs._with_rules(ctx, job, "MSG", "", system=False, fresh=False, rules_session=False)
-        for part in (f"主目录：{self.root}", "常用路径：", "主目录的规矩：", "covey repo use <仓库> --write"):
+        for part in (f"主目录：{self.root}", "常用路径：", "先遵守这里的 AGENTS.md", "covey repo add"):
             self.assertIn(part, fresh)
             self.assertIn(part, resumed)
         self.assertNotIn("当前工作区：", resumed)  # The workspace block is the rules' only for a topic not from the home.

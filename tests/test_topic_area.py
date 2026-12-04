@@ -438,7 +438,7 @@ class MirrorTest(MirrorCase):
         built = sends.call_args.args[2]
         badge, line = (column["elements"][0] for column in built["body"]["elements"][0]["columns"])
         self.assertEqual("<font color='white'>**T538**</font>", badge["elements"][0]["content"])  # Its T number's badge.
-        self.assertEqual("<text_tag color='orange'>等你</text_tag> <font color='grey'>办负责人派的事，要你定</font>",
+        self.assertEqual("<text_tag color='orange'>等你</text_tag> <font color='grey'>专项里的任务，要你定</font>",
                          line["content"])
         self.assertIn(badge["background_style"], built["config"]["style"]["color"])  # Its colour is the card's own.
         self.assertEqual(read_object(self.ctx.state_dir / "questions" / "q-member.json")["mirror_message_id"], mid)
@@ -603,11 +603,11 @@ class MemberCopyTest(MirrorCase):
         self.assertEqual(row["behaviors"], [{"type": "open_url", "default_url": self.URL}])  # The row is a link now.
         self.assertIn((self.member, ["om_qcard", "om_task"]), self.links)  # At the question, else its turn's card.
         text = json.dumps(built, ensure_ascii=False)
-        self.assertIn("办负责人派的事，要你定", text)
+        self.assertIn("专项里的任务，要你定", text)
         self.assertNotIn("负责人派的活", text)  # The lead's words are never quoted as the owner's.
         self.assertNotIn("answer_words", text)  # No line of the owner's words: he said nothing here.
         head = json.dumps(self.row(self.settled(saved)), ensure_ascii=False)
-        self.assertIn("办负责人派的事", head)
+        self.assertIn("专项里的任务", head)
         self.assertNotIn("要你定", head)
         self.assertNotIn("关于你", head)
         self.assertIn(self.URL, head)
@@ -616,7 +616,7 @@ class MemberCopyTest(MirrorCase):
         from covey.cards.answer_card import ask_block
         saved = {**self.question, "mirror_ask": ask_block("", who="T538 改看板", doing="member")}  # No link then.
         head = json.dumps(self.row(self.settled(saved)), ensure_ascii=False)
-        self.assertIn("办负责人派的事", head)
+        self.assertIn("专项里的任务", head)
         self.assertNotIn("关于你的问题", head)
 
     def test_a_turn_the_owner_started_in_the_topic_quotes_him_like_an_ordinary_topic(self):
@@ -626,8 +626,8 @@ class MemberCopyTest(MirrorCase):
         text = json.dumps(built, ensure_ascii=False)
         self.assertIn("answer_words", text)  # The line of his words that opens.
         self.assertIn("把 B 方案再细化一下", text)
-        self.assertIn("办你", json.dumps(self.row(built), ensure_ascii=False))  # 办你 HH:MM 交代的事，要你定.
-        self.assertNotIn("负责人派的事", text)
+        self.assertIn("问的事，要你定", json.dumps(self.row(built), ensure_ascii=False))
+        self.assertNotIn("专项里的任务", text)
         self.assertIn("关于你", json.dumps(self.row(self.settled(saved)), ensure_ascii=False))
 
     def test_his_answer_to_its_question_is_his_and_the_lead_s_is_not(self):

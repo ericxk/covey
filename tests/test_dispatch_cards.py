@@ -310,7 +310,7 @@ class CreatedTest(DispatchCase):
         # Who speaks (样卡 B): the topic, doing what the owner asked; not "你问 · 时间", which read as its own question.
         speaker = json.dumps(ask, ensure_ascii=False)
         self.assertRegex(speaker, r"\*\*T\d+")
-        self.assertRegex(speaker, "在办你|办你.*要你定")
+        self.assertRegex(speaker, "在处理你|问的事，要你定")
         self.assertNotIn("你问 ·", speaker)
         self.assertEqual((self.record()["in_thread"], self.record()["upgrade_hint"]), (False, {"project": True}))
 

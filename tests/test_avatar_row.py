@@ -110,7 +110,7 @@ class RowTest(unittest.TestCase):
         self.assertTrue(text_of(row).startswith("**发布 · 负责人** <font color='grey'>回你 20:41「"))
         self.assertIsNone(tag(row))
         self.assertTrue(text_of(speaker_row(self.meta("专项「发布」· 负责人", "done"))).startswith(
-            "**发布 · 负责人** <font color='grey'>汇报你 20:41 交代的事"))
+            "**发布 · 负责人** <font color='grey'>汇报你 20:41 问的事"))
         self.assertEqual(("等你", "orange"), tag(speaker_row(self.meta("专项「发布」· 负责人", "waiting"))))
 
     def test_a_topic_s_row_has_its_t_number_as_its_badge_and_its_state_as_the_tag(self):
@@ -120,7 +120,7 @@ class RowTest(unittest.TestCase):
             # The badge in the picture's place, a picture given or not; the title alone after it.
             self.assertEqual(("<font color='white'>**T623**</font>", "topic-7"), badge_of(row))  # 623 × 5 % 12.
             self.assertTrue(text_of(row).startswith("**工作台私聊密度** <text_tag"))
-        self.assertTrue(text_of(speaker_row(self.meta("T623 x", "done"))).endswith("做完了你 20:41 交代的事</font> <font color='grey'>›</font>"))
+        self.assertTrue(text_of(speaker_row(self.meta("T623 x", "done"))).endswith("你 20:41 问的事有结果了</font> <font color='grey'>›</font>"))
         self.assertEqual(URL, badge_of_link(speaker_row(self.meta("T623 x", "done"))))  # The badge opens it too.
         self.assertEqual("", link_of(speaker_row(self.meta("T623 x", "done"), url="")))  # In its own thread: no link.
 

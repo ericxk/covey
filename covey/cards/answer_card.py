@@ -571,17 +571,17 @@ ASK_CHARS = 70
 # "管家 · 你问 · 12:31", which reads as if the butler asked). Keyed by (``verb``, ``doing``); {at} is " 12:31 " or "".
 SAYS = {
     ("你问", "answer"): "答复你{at}的问题", ("你答", "answer"): "收到你{at}的回答",
-    ("你问", "done"): "做完了你{at}交代的事", ("你答", "done"): "按你{at}的回答做完了",
-    ("你问", "waiting"): "办你{at}交代的事，要你定", ("你答", "waiting"): "按你{at}的回答接着办，要你定",
-    ("你问", "stopped"): "办你{at}交代的事时停了", ("你答", "stopped"): "按你{at}的回答接着办时停了",
+    ("你问", "done"): "你{at}问的事有结果了", ("你答", "done"): "按你{at}的回答做完了",
+    ("你问", "waiting"): "你{at}问的事，要你定", ("你答", "waiting"): "按你{at}的回答接着办，要你定",
+    ("你问", "stopped"): "处理你{at}问的事时停了", ("你答", "stopped"): "按你{at}的回答接着办时停了",
     ("你问", "about"): "关于你{at}的问题", ("你答", "about"): "关于你{at}的回答",
-    ("你问", "running"): "在办你{at}交代的事", ("你答", "running"): "按你{at}的回答在办",
+    ("你问", "running"): "在处理你{at}问的事", ("你答", "running"): "按你{at}的回答在做",
     # A project's topic: the lead handed it the work, so no words of the owner's are quoted (app/questions/question_display.py);
     # once its question is settled, what it does (cards/question_cards.py mirror_card), not "关于你的问题".
-    ("你问", "member"): "办负责人派的事，要你定", ("你答", "member"): "办负责人派的事，要你定",
-    ("你问", "member_settled"): "办负责人派的事", ("你答", "member_settled"): "办负责人派的事",
+    ("你问", "member"): "专项里的任务，要你定", ("你答", "member"): "专项里的任务，要你定",
+    ("你问", "member_settled"): "专项里的任务", ("你答", "member_settled"): "专项里的任务",
 }
-ALONE = "主动来汇报{at}"  # A speaker that answers no message of the owner's (a lead woken by the Bridge).
+ALONE = "同步进展{at}"  # A speaker that answers no message of the owner's (a lead woken by the Bridge).
 
 
 def says(verb, doing, at) -> str:

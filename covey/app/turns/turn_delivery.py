@@ -177,7 +177,7 @@ class TurnDelivery(AnswerParts, QuietDelivery):
             turn.status_message = auto_retry.status_line(*self.retry)
         awaiting_form = delivered and execution_status == "waiting_user" and job.checkpoint_question_deferred
         record_job_state(ctx, job, "running" if awaiting_form else turn.status,
-                             "正文已送达，正在发送问题控件" if awaiting_form else turn.status_message,
+                             "正文已送达，正在发送问题卡" if awaiting_form else turn.status_message,
                              final_text=turn.final_text, execution_status=execution_status, delivery_ok=bool(delivered),
                              delivery_error=delivery_failure.category if delivery_failure and not delivered else '',
                              delivery_retry_after=delivery_failure.retry_after if delivery_failure and not delivered else 0,
@@ -281,15 +281,15 @@ class TurnDelivery(AnswerParts, QuietDelivery):
         cards, runtime, steering = self.cards, self.runtime, self.steering
         if (standalone_verified or standalone_question) and job.progress:
             try:
-                note = "回答已保存，正在单独发送。"
+                note = "回答已保存，正在发在下面。"
                 if standalone_question:
-                    note = "本轮需要补充信息，问题正文和控件将在话题中投递。"
+                    note = "本轮需要补充信息，问题卡将发在话题里。"
                 elif turn.verified_outcome.error_code == "background_timeout":
-                    note = "已到任务的时间上限，本轮最后一条完整回复将单独发出。"
+                    note = "已到任务的时间上限，本轮最后一条完整回复会发在下面。"
                 elif turn.verified_outcome.status == "cancelled":
-                    note = "任务已停止，停止前最后一条完整回复将单独发出。"
+                    note = "任务已停止，停止前最后一条完整回复会发在下面。"
                 elif turn.verified_outcome.status != "completed":
-                    note = "本轮未全部完成，已保存的主任务回复将单独投递；原生会话不可续接。"
+                    note = "本轮没做完，已保存的回复会发在下面；下次会开新会话接着做。"
                 self._paint(cards.render_stream_final(job, note, status=turn.status, answer_elsewhere=True),
                             "saved-result-status")
                 steering.close_task_controls(ctx, job)
@@ -379,7 +379,7 @@ class TurnDelivery(AnswerParts, QuietDelivery):
             if not question_ok:
                 turn.status = "failed"
                 turn.status_message = (f"问题登记失败；{retry_hint()} 可重新投递" if job.checkpoint_question_error
-                                  else f"问题控件发送失败；{retry_hint()} 可重新投递")
+                                  else f"问题卡发送失败；{retry_hint()} 可重新投递")
                 # If exact-question de-duplication assumed a form, restore the original
                 # text when that form fails. The sole question must remain accessible.
                 if question_omitted and turn.final_text.strip():
@@ -393,7 +393,7 @@ class TurnDelivery(AnswerParts, QuietDelivery):
                         ctx, job, turn.final_text, delivery_text, key=f"{prefix}-original-result-{job.message_id}",
                         send=send_text, artifacts=artifacts, log=runtime.log, paint=paint)
                 try:
-                    send_text(ctx, job.chat_id, worded(f"任务 #{job.job_id} 的问题控件未能发送；原始回复已保留，请{retry_hint()} 重新投递。",
+                    send_text(ctx, job.chat_id, worded(f"任务 #{job.job_id} 的问题卡未能发送；原始回复已保留，请{retry_hint()} 重新投递。",
                                                        job),
                                      f"{prefix}-question-delivery-failed-{job.message_id}")
                 except Exception as exc:
@@ -473,7 +473,7 @@ class TurnDelivery(AnswerParts, QuietDelivery):
         elif job.progress and delivered and standalone_verified and execution_status == "failed":
             try:
                 self._paint(cards.render_stream_final(job,
-                        "本轮未全部完成；已保存的主任务回复已送达，原生会话不可续接。",
+                        "本轮没做完；已保存的回复已送达，下次会开新会话接着做。",
                         status="failed"), "result-delivered")
             except Exception as exc:
                 runtime.log("partial delivery receipt update failed: " + type(exc).__name__)
@@ -482,7 +482,7 @@ class TurnDelivery(AnswerParts, QuietDelivery):
         if (job.progress and delivered and not (self.cut or cards.exceeds_stream_card_limit(final_card))
                 and (execution_status == "failed" or refused)):
             try:
-                notice_text = (f"任务 #{job.job_id}：任务失败。已保存的主任务回复见本话题正文或文件。" if standalone_verified
+                notice_text = (f"任务 #{job.job_id}：任务失败。已保存的回复见本话题正文或文件。" if standalone_verified
                                else f"任务 #{job.job_id}：任务失败。{auto_retry.status_line(*self.retry)}。" if self.retry
                                else f"任务 #{job.job_id}：任务失败。请查看本话题的结果卡片。")
                 if refused or placement.quiet(ctx.state_dir, job):

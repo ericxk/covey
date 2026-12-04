@@ -212,21 +212,32 @@ def answers_in_place(delivery, final_card, display_text) -> bool:
     return True
 
 
-# The hand-off sentences of the butler's rules (app/prompts.py AREA_RULE) and their near forms, with the few words
-# around them that say nothing more (``only_handoff``).
+# The hand-off sentences of the butler's rules (app/prompts.py AREA_RULE) and natural short handoff replies
+# that add no independent answer or question (``only_handoff``).
 HANDOFF = re.compile(r"(?:放到|放进|放在)\s*\**T\d+\**\s*(?:「[^」]*」)?\s*里(?:做|处理|跟进)?"
                      r"|接着在\s*\**T\d+\**\s*(?:「[^」]*」)?\s*里(?:做|处理|跟进)?"
-                     r"|(?:补充给|转给|交给|追加到|开了)\s*\**T\d+\**\s*(?:「[^」]*」)?(?:\s*(?:做|处理|跟进|了))?")
-FILLER = re.compile(r"好的|收到|已经|这件事|这个|我|已|了|把|先|新|开|去|并|和|也|都")
+                     r"|(?:补充给|转给|交给|追加到|开了|新开(?:了)?|发给|转交(?:给)?|转到|派给|分叉出)\s*\**T\d+\**\s*(?:「[^」]*」)?(?:\s*(?:接着|继续)?(?:做|处理|跟进|查|看|修|跑|了))?")
+FILLER = re.compile(r"好的|收到|明白|好|行|没问题|已经|这件事|这事|这个|后续|结果|结论|出来后会|发给你|同步给你|我|已|了|把|先|新|开|去|并|和|也|都|吧|哦|啦|呢|啊|按你说的|这就|马上|安排|来|在|里")
 LEFTOVER = 2  # Characters left after the hand-off sentences that still count as nothing more.
+HANDOFF_BRIEF_CHARS = 48
+_HAS_TOPIC = re.compile(r"\bT\d+\b")
+_HANDOFF_VERB = re.compile(r"转|交|放|派|开|补|追加|跟进|处理|分叉|去查|去看|去做")
+_HAS_OWN_ANSWER = re.compile(r"[?？:：]|另外|顺便|同时|不过|但是|状态|正常|报错|失败|发现|结果是|做法|方案|建议|原因")
 
 
 def only_handoff(text) -> bool:
-    """Whether ``text``, a butler reply, only says where work went (``HANDOFF``): no answer of its own is left
-    once those sentences, their filler words, punctuation and whitespace are out."""
-    rest = HANDOFF.sub("", str(text or ""))
+    """Whether ``text``, a butler reply, only says where work went (``HANDOFF`` or a short single-line handoff
+    acknowledgment with a topic number and no answer/question of its own)."""
+    raw = str(text or "").strip()
+    if not raw or "\n" in raw:
+        return False
+    rest = HANDOFF.sub("", raw)
     rest = FILLER.sub("", re.sub(r"[\W_]+", "", rest))
-    return len(rest) <= LEFTOVER
+    if len(rest) <= LEFTOVER:
+        return True
+    plain = re.sub(r"[*`]", "", raw)
+    return (len(plain) <= HANDOFF_BRIEF_CHARS and bool(_HAS_TOPIC.search(plain))
+            and bool(_HANDOFF_VERB.search(plain)) and not _HAS_OWN_ANSWER.search(plain))
 
 
 def handed_quietly(delivery) -> bool:
