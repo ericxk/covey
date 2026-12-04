@@ -8,6 +8,9 @@ import * as K from '../client/src/cv/opTrack.ts';
 import * as U from '../client/src/cv/upgrade.ts';
 import * as G from '../client/src/cv/groups.ts';
 import * as P from '../client/src/cv/sidePrefs.ts';
+import { anchorPop } from '../client/src/cv/popPlace.ts';
+import { projectAvatarShape, projectRenameShape, topicMoveShape } from '../server/modules/workbench/workbench.outbox-check.ts';
+import { PROJECT_AVATARS, PROJECT_TITLE_MAX } from '../shared/api.interface.ts';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -111,11 +114,7 @@ test('群聊权限（T1274 对齐）：活跃群话题省略 ops 全放行，退
   assert.match(G.readonlyWords(leftGroup), /机器人已不在该群/u);
 });
 
-test('专项默认视图偏好与侧栏拖拽排序纯函数（对话优先默认、简报可切换、自定义排序稳定）', () => {
-  assert.equal(P.parseProjectDefaultView(null), 'chat');
-  assert.equal(P.parseProjectDefaultView('chat'), 'chat');
-  assert.equal(P.parseProjectDefaultView('brief'), 'brief');
-  assert.equal(P.parseProjectDefaultView('other'), 'chat');
+test('侧栏拖拽排序纯函数（自定义顺序、重排与持久化解析）', () => {
   const items = [{ k: 'a' }, { k: 'b' }, { k: 'c' }, { k: 'd' }];
   assert.deepEqual(P.applySavedOrder(items, (x) => x.k, ['c', 'a']).map((x) => x.k), ['c', 'a', 'b', 'd']);
   assert.deepEqual(P.reorderKeys(['a', 'b', 'c', 'd'], 'd', 'b', 'before'), ['a', 'd', 'b', 'c']);
@@ -125,19 +124,167 @@ test('专项默认视图偏好与侧栏拖拽排序纯函数（对话优先默�
   assert.deepEqual(P.parseTopicOrderMap('{"p1":["t2","t1"],"bad":1}'), { p1: ['t2', 't1'] });
 });
 
-test('专项页对话优先与偏好切换、侧栏 Orca 行内改名与拖拽接线', () => {
+test('v66 契约形状校验与乐观更新回滚（topic_move / project_rename / project_avatar）', () => {
+  assert.deepEqual(topicMoveShape({ project_key: 'p01ui001' }, 't1', ''), { project_key: 'p01ui001' });
+  assert.deepEqual(topicMoveShape({ project_key: null }, 't1', ''), { project_key: null });
+  assert.deepEqual(topicMoveShape({ project_key: '' }, 't1', ''), { project_key: null });
+  assert.ok('error' in topicMoveShape({ project_key: 'bad id!' }, 't1', ''));
+  assert.ok('error' in topicMoveShape({ project_key: null, extra: 1 }, 't1', ''));
+  assert.ok('error' in topicMoveShape({ project_key: 'p01ui001' }, '', 'p01ui001'));
+
+  assert.deepEqual(projectRenameShape({ title: '  新专项   名称  ' }, '', 'p01ui001'), { title: '新专项 名称' });
+  assert.ok('error' in projectRenameShape({ title: '   ' }, '', 'p01ui001'));
+  assert.ok('error' in projectRenameShape({ title: '长'.repeat(PROJECT_TITLE_MAX + 1) }, '', 'p01ui001'));
+  assert.ok('error' in projectRenameShape({ title: 'x', extra: 1 }, '', 'p01ui001'));
+  assert.ok('error' in projectRenameShape({ title: 'x' }, 't1', 'p01ui001'));
+
+  assert.deepEqual(projectAvatarShape({ avatar: PROJECT_AVATARS[0] }, '', 'p01ui001'), { avatar: PROJECT_AVATARS[0] });
+  assert.ok('error' in projectAvatarShape({ avatar: 'bad-pic' }, '', 'p01ui001'));
+  assert.ok('error' in projectAvatarShape({ avatar: PROJECT_AVATARS[0], x: 1 }, '', 'p01ui001'));
+
+  const proj = { key: 'p01ui001', title: '旧专项', avatar: 'G-1' };
+  const topic = { key: 't1', kind: 'topic', project_key: null };
+  const snap = { topics: [topic], projects: [proj], questions: [] };
+  const optMove = K.applyOptimistic(snap, { kind: 'topic_move', topic_key: 't1', payload: { project_key: 'p01ui001' } });
+  assert.equal(optMove?.snap.topics[0].project_key, 'p01ui001');
+  assert.equal(K.undoOptimistic(optMove?.snap, optMove.mark)?.topics[0], topic);
+
+  const optRename = K.applyOptimistic(snap, { kind: 'project_rename', project_key: 'p01ui001', payload: { title: '新专项' } });
+  assert.equal(optRename?.snap.projects[0].title, '新专项');
+  assert.equal(K.undoOptimistic(optRename?.snap, optRename.mark)?.projects[0], proj);
+
+  const optAv = K.applyOptimistic(snap, { kind: 'project_avatar', project_key: 'p01ui001', payload: { avatar: 'sea-whale' } });
+  assert.equal(optAv?.snap.projects[0].avatar, 'sea-whale');
+  assert.equal(K.undoOptimistic(optAv?.snap, optAv.mark)?.projects[0], proj);
+});
+
+test('顶部标签页快捷键：Ctrl+Tab、Cmd+1..9、macOS Option 物理键 e.code（防 ¡™£¢ 误判）与输入法组词保护', () => {
+  const tabs = Array.from({ length: 10 }, (_, i) => ({ type: i === 0 ? 'project' : 'topic', key: `k${i + 1}` }));
+  const id0 = WT.tabId(tabs[0]);
+  const id9 = WT.tabId(tabs[9]);
+  // Ctrl+Tab / Ctrl+Shift+Tab 循环切页
+  assert.deepEqual(WT.matchTabShortcut({ key: 'Tab', code: 'Tab', ctrlKey: true, metaKey: false, altKey: false, shiftKey: false }, tabs, id0, true), { type: 'switch', tab: tabs[1] });
+  assert.deepEqual(WT.matchTabShortcut({ key: 'Tab', code: 'Tab', ctrlKey: true, metaKey: false, altKey: false, shiftKey: true }, tabs, id0, true), { type: 'switch', tab: tabs[9] });
+  // macOS Cmd+2 与 Cmd+9（9 跳末项）
+  assert.deepEqual(WT.matchTabShortcut({ key: '2', code: 'Digit2', ctrlKey: false, metaKey: true, altKey: false, shiftKey: false }, tabs, id0, true), { type: 'switch', tab: tabs[1] });
+  assert.deepEqual(WT.matchTabShortcut({ key: '9', code: 'Digit9', ctrlKey: false, metaKey: true, altKey: false, shiftKey: false }, tabs, id0, true), { type: 'switch', tab: tabs[9] });
+  // macOS Option+1 产出 e.key='¡'、Option+9 产出 e.key='ª'，靠物理键 e.code 仍精准命中
+  assert.deepEqual(WT.matchTabShortcut({ key: '¡', code: 'Digit1', ctrlKey: false, metaKey: false, altKey: true, shiftKey: false }, tabs, id9, true), { type: 'switch', tab: tabs[0] });
+  assert.deepEqual(WT.matchTabShortcut({ key: 'ª', code: 'Digit9', ctrlKey: false, metaKey: false, altKey: true, shiftKey: false }, tabs, id0, true), { type: 'switch', tab: tabs[9] });
+  // Option+[ / Option+] / Option+W（物理键 BracketLeft / BracketRight / KeyW）
+  assert.deepEqual(WT.matchTabShortcut({ key: '“', code: 'BracketLeft', ctrlKey: false, metaKey: false, altKey: true, shiftKey: false }, tabs, id0, true), { type: 'switch', tab: tabs[9] });
+  assert.deepEqual(WT.matchTabShortcut({ key: '‘', code: 'BracketRight', ctrlKey: false, metaKey: false, altKey: true, shiftKey: false }, tabs, id0, true), { type: 'switch', tab: tabs[1] });
+  assert.deepEqual(WT.matchTabShortcut({ key: '∑', code: 'KeyW', ctrlKey: false, metaKey: false, altKey: true, shiftKey: false }, tabs, id0, true), { type: 'close', tab: tabs[0] });
+  // 输入法组词中一律不拦截
+  assert.equal(WT.matchTabShortcut({ key: '¡', code: 'Digit1', ctrlKey: false, metaKey: false, altKey: true, shiftKey: false, isComposing: true }, tabs, id9, true), null);
+  // 悬停提示文案
+  assert.equal(WT.tabShortcutHint(0, 10, true), '（⌥1）');
+  assert.equal(WT.tabShortcutHint(9, 10, true), '（⌥9）');
+  assert.equal(WT.tabShortcutHint(8, 10, true), '');
+  assert.equal(WT.tabShortcutHint(0, 5, false), '（Alt+1）');
+});
+
+test('浮层安全边界定位 anchorPop：桌面 1440 / 窄屏 1000 / 手机 390 下自动翻转夹紧，不被侧栏或屏幕裁切', () => {
+  // 1440px 专项负责人对话页：左侧边栏宽 264px（安全左界 272），胶囊偏左（440..524），360px 浮层按 right 对齐会撞侧栏，自动翻转为左对齐（440..800）
+  const p1440 = anchorPop({
+    trigger: { left: 440, right: 524, top: 96, bottom: 126 },
+    width: 360,
+    height: 260,
+    viewport: { width: 1440, height: 900 },
+    bounds: { left: 272, right: 1432 },
+    align: 'right',
+  });
+  assert.equal(p1440.left, 440);
+  assert.equal(p1440.width, 360);
+  assert.ok(p1440.left >= 272 && p1440.left + p1440.width <= 1432);
+
+  // 1000px 窄电脑：安全左界 64，右侧触发器保持右对齐不越右界
+  const p1000 = anchorPop({
+    trigger: { left: 910, right: 984, top: 48, bottom: 78 },
+    width: 340,
+    height: 280,
+    viewport: { width: 1000, height: 800 },
+    bounds: { left: 64, right: 992 },
+    align: 'right',
+  });
+  assert.ok(p1000.left >= 64 && p1000.left + p1000.width <= 992);
+
+  // 390px 手机：自动收缩并严格夹在 [8, 382] 内
+  const p390 = anchorPop({
+    trigger: { left: 20, right: 100, top: 80, bottom: 110 },
+    width: 440,
+    height: 240,
+    viewport: { width: 390, height: 844 },
+    bounds: { left: 8, right: 382 },
+    align: 'right',
+  });
+  assert.equal(p390.left, 8);
+  assert.equal(p390.width, 374);
+  assert.ok(p390.left >= 8 && p390.left + p390.width <= 382);
+});
+
+test('专项页对话优先（无冗余开关与对话态停 report）、侧栏跨专项拖放/改名/性能隔离与保活接线', () => {
   const proj = readCv('ProjectPage.tsx');
-  assert.match(proj, /useProjectDefaultView\(\)/u);
-  assert.match(proj, /data-testid="project-default-view-toggle"/u);
+  assert.doesNotMatch(proj, /project-default-view-toggle/u);
+  assert.match(proj, /useReport\(key,\s*needReport\)/u);
+  assert.match(proj, /data-testid="project-head-avatar"/u);
   assert.match(proj, /data-testid="project-drawer-open"/u);
   assert.match(proj, /data-testid="project-drawer"/u);
   const st = readCv('Settings.tsx');
-  assert.match(st, /data-testid="settings-project-default-view"/u);
+  assert.doesNotMatch(st, /settings-project-default-view/u);
   const side = readCv('Sidebar.tsx');
   assert.match(side, /onDoubleClick=\{canRename/u);
   assert.match(side, /data-testid="side-rename-btn"/u);
+  assert.match(side, /data-testid="side-project-rename-btn"/u);
+  assert.match(side, /data-testid="side-loose-dropzone"/u);
+  assert.match(side, /data-testid="side-drop-into-pill"/u);
+  assert.match(side, /useTopicDragCls\(/u);
   assert.match(side, /saveProjectOrder\(reorderKeys\(/u);
   assert.match(side, /savePinOrder\(reorderKeys\(/u);
   assert.match(side, /saveTopicOrder\(/u);
   assert.match(side, /data-testid="side-pin-dropzone"/u);
+  const sh = readCv('Shell.tsx');
+  assert.match(sh, /dynamic=\{dynamicKeep\}/u);
+  assert.match(sh, /<ProjectAvatarPicker \/>/u);
+  const ct = readCv('chatTurn.tsx');
+  assert.match(ct, /data-testid="live-progress-notes"/u);
+  assert.match(ct, /data-testid="steps-truncated-note"/u);
+});
+
+test('运行态进展说明分块与总步数截断统计（v66）', async () => {
+  const { splitLiveProgress, turnStats, turnTotalSteps } = await import('../client/src/cv/lib.ts');
+  const mkSteps = (n, thinks = 0) => Array.from({ length: n }, (_, i) => ({
+    id: `s${i}`,
+    kind: i < thinks ? 'think' : 'command',
+    label: `执行命令：step ${i}`,
+    started_at: 1000 + i,
+    ended_at: 1001 + i,
+    status: 'done',
+  }));
+
+  // 未截断或旧快照（缺省 total_steps）：完全回退 steps.length
+  const plainTurn = { steps: mkSteps(12, 2), seconds: 30 };
+  assert.equal(turnTotalSteps(plainTurn), 12);
+  assert.deepEqual(turnStats(plainTurn), { tools: 10, thinks: 2, total: 12, shown: 12, truncated: false, seconds: 30 });
+
+  // 80 步截断（共 251 步）：展示真实总步数并标出截断
+  const truncTurn = { steps: mkSteps(80, 3), total_steps: 251, seconds: 3600 };
+  assert.equal(turnTotalSteps(truncTurn), 251);
+  assert.deepEqual(turnStats(truncTurn), { tools: 251, thinks: 0, total: 251, shown: 80, truncated: true, seconds: 3600 });
+
+  // 运行态进展说明：3 条以内全展；108 条默认露出最新 3 条、其余折叠
+  const few = splitLiveProgress('第一条进展\n\n第二条进展', 3);
+  assert.deepEqual(few, { blocks: ['第一条进展', '第二条进展'], earlier: [], recent: ['第一条进展', '第二条进展'] });
+
+  const manyBody = Array.from({ length: 108 }, (_, i) => `第 ${i + 1} 条进展说明`).join('\n\n');
+  const many = splitLiveProgress(manyBody, 3);
+  assert.equal(many.blocks.length, 108);
+  assert.equal(many.earlier.length, 105);
+  assert.deepEqual(many.recent, ['第 106 条进展说明', '第 107 条进展说明', '第 108 条进展说明']);
+
+  // 围栏代码块里的空行不被拆散
+  const withCode = splitLiveProgress('开始排查\n\n```ts\nconst a = 1;\n\nconst b = 2;\n```\n\n完成检查', 2);
+  assert.equal(withCode.blocks.length, 3);
+  assert.equal(withCode.earlier.length, 1);
+  assert.match(withCode.recent[0], /const a = 1;\n\nconst b = 2;/u);
 });

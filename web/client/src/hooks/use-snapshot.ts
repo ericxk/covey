@@ -244,12 +244,15 @@ export const useUsage = () => {
 export const useUsageDetail = () =>
   useQuery<UsageDetailResponse | null>({ queryKey: ['usage-detail'], queryFn: fetchUsageDetail, refetchInterval: 120000, staleTime: 60000, gcTime: KEEP_MS });
 
-export const useReport = (key: string) =>
-  useQuery<ReportResponse>({
+export const useReport = (key: string, enabled = true) => {
+  const live: boolean = usePaneActive();
+  return useQuery<ReportResponse>({
     queryKey: ['report', key],
     queryFn: () => fetchReport(key),
+    enabled: enabled && live && !!key,
     refetchInterval: 10000,
     staleTime: 5000,
     gcTime: KEEP_MS,
     placeholderData: keepPreviousData,
   });
+};

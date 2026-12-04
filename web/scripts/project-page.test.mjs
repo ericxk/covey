@@ -15,7 +15,7 @@ test('收尾、停止收进标题栏的 ⋯：专项页不再画单独一行的�
   const page = src('ProjectPage.tsx');
   assert.doesNotMatch(page, /<ProjectOps [^>]*wrap \/>/u);
   // 电脑在页签旁、手机在标题行右边（Head 的 right），护栏停住时不画 ⋯（停住条上已有继续、收尾）
-  assert.match(page, /<ProjectTabs base=\{base\} view=\{view\} defaultView=\{defaultView\} \/>[\s\S]*?\{halted \? null : <ProjectMenu key=\{p\.key\} p=\{p\} \/>\}/u);
+  assert.match(page, /<ProjectTabs base=\{base\} view=\{view\} \/>[\s\S]*?\{halted \? null : <ProjectMenu key=\{p\.key\} p=\{p\} \/>\}/u);
   assert.match(page, /\) : halted \? undefined : \(\s*<ProjectMenu key=\{p\.key\} p=\{p\} \/>/u);
   assert.match(page, /\{halted \? <HaltBar key=\{p\.key\} p=\{p\} \/> : null\}/u);
   assert.match(page, /import '\.\/projectmenu\.css';/u);
@@ -27,10 +27,12 @@ test('⋯ 菜单：点外面、按 Esc 收起；里面是收尾、停止（停�
   const menu = bits.slice(bits.indexOf('export const ProjectMenu'));
   assert.ok(menu.length > 200);
   assert.match(menu, /useProjectOps\(p, false, false\)/u);
-  assert.match(menu, /document\.addEventListener\('pointerdown', onDown\)/u);
-  assert.match(menu, /!box\.current\.contains\(e\.target as Node\)/u);
-  assert.match(menu, /e\.key === 'Escape'/u);
-  assert.match(menu, /document\.removeEventListener\('keydown', onKey\)/u);
+  assert.match(menu, /useFloatingPop\(/u);
+  const popHook = src('useFloatingPop.ts');
+  assert.match(popHook, /document\.addEventListener\('pointerdown', away, true\)/u);
+  assert.match(popHook, /contains\(target\)/u);
+  assert.match(popHook, /e\.key === 'Escape'/u);
+  assert.match(popHook, /document\.removeEventListener\('keydown', esc\)/u);
   assert.match(menu, /aria-haspopup="menu"/u);
   assert.match(menu, /aria-expanded=\{open\}/u);
   assert.match(menu, /role="menu"/u);

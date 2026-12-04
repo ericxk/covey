@@ -409,7 +409,10 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
 | `forget` | `project_key`、`payload.entry_id`：作废一条专项记忆，同专项卡上的“删”（留墓碑，负责人 30 天内不会再记回去），回 done“已作废：<前 40 字>” |
 | `dismiss`（v15） | `topic_key`：同看板卡的“不管了”，只改看板的记录（`pinned-topics.json` 的 `dismissed`）；飞书 Pin 关着也照样撤下（旧 Covey 这时回 failed） |
 | `topic_pin`（v59） | `topic_key`，`payload` 是 `{pinned, at?}`，只认用户：置顶（`pinned: true`）或取消置顶这个话题；`at` 只在撤销取消置顶时带，放回原来的位置。回执前把话题条目的 `pinned_at` 一起推上去（同 `seen`）。已经置顶了 10 个时回 failed“最多置顶 10 个话题，先取消一个”；管家、负责人、代答、已下线的话题回 failed |
-| `topic_rename`（v60） | `topic_key`，`payload` 是 `{title}`，只认用户：给话题改名，空字符串是恢复成自动的标题；40 字内。回执前把话题条目的 `title`、`title_custom` 一起推上去（同 `seen`）。管家、负责人的对话回 failed（专项在专项卡上改名） |
+| `topic_rename`（v60） | `topic_key`，`payload` 是 `{title}`，只认用户：给话题改名，空字符串是恢复成自动的标题；40 字内。回执前把话题条目的 `title`、`title_custom` 一起推上去（同 `seen`）。管家、负责人的对话回 failed（专项用 `project_rename` 改名） |
+| `topic_move`（v66） | `topic_key`，`payload` 是 `{project_key}`（目标专项 id 或 `null`/空串移出为独立话题），只认用户且开启专项：把私聊普通话题归入专项、跨专项转移或移出专项。先校验源/目标专项均未结束再变更；移出时记录防自动吸回标记，移入时清除该标记。回执前随 K5 推送更新后的话题与受影响专项条目；管家、负责人、群聊、代答、已下线话题及已结束专项回 failed |
+| `project_rename`（v66） | `project_key`，`payload` 是 `{title}`（非空、60 字内），只认用户且开启专项：给专项就地改名，同时写入 `name_by: "owner"` 避免被整理专项覆盖且不改 `updated_at`。回执前随 K5 推送更新后的专项条目并刷新记忆中心与整理面板标题缓存；已取消专项或空名称回 failed |
+| `project_avatar`（v66） | `project_key`，`payload` 是 `{avatar}`（须来自 `PROJECT_AVATARS` / `avatars.POOL`），只认用户且开启专项：为专项负责人更换头像并写入 `<state>/avatars.json`，网页与飞书卡片共享同一份映射；回执前随 K5 推送更新后的专项条目；已取消专项或非法头像名回 failed |
 | `tidy` | `{scope}`：开始一次整理专项，回 done“已开始整理，进度和结果显示在整理面板上”；正在整理时写进度；整理专项没开时回 failed |
 | `tidy_decide`（v16） | `proposal` 是提议 id，`choice` 是 `ok` 或 `decline`：走那张卡自己的点击，卡原地重画成一样的结果；已经定过的回 failed |
 | `launch`（v17） | 开新话题，见下 |
@@ -827,5 +830,6 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
 | v63 | 周期任务的条件满足时（[数据约定 v63](#数据约定-v63周期任务的条件满足时)）：规则多 `check`（`minutes`），条目多 `check`，`limits` 多 `check`，发件 `schedule_save` 多 `check`；可选 |
 | v64 | 扩展自己的设置（[数据约定 v64](#数据约定-v64扩展自己的设置)）：`settings` 条目的配置页多 `extensions`，发件 `settings` 多 `what: extension`；另在 `settings` 顶层带可选的 `about`（[设置快照里的「能做什么」](#设置快照里的能做什么settingsdataabout)），均可选 |
 | v65 | 图解（[数据约定 v65](#数据约定-v65图解)）：回答正文里 `figure` 块的图片写成 `img:<id>`，网页画图和分段切换；旧网页收到说明加一行提示 |
+| v66 | 跨专项拖放归属、专项就地改名、更换头像与运行态总步数：发件多 `topic_move`（`{project_key: string \| null}`）、`project_rename`（`{title}`，上限 `PROJECT_TITLE_MAX = 60`）与 `project_avatar`（`{avatar}`，枚举同 `PROJECT_AVATARS`）；轮次 `turn` 超过 80 步截断时多可选 `total_steps` 记录真实总步数（未截断或旧快照省略，前端回退 `steps.length`），且运行中 `body` 按最新优先保留已提交的进展说明并在网页直接展示；网页按设置的 `ops` 里有没有对应项决定是否开启，均可选 |
 
 敏感词脱敏下线后版本不升：上表里 v14（`terms`）、v15（脱敏记录）、v36（负责人换配置的脱敏）提到的脱敏字段，以及 `config`、`ran_with`、`launch.models`、`switch`、`launch` 里的 `redaction`，新版 Covey 不再推、不再要求；网页两头都容忍旧数据里还带着它们，`settings` 的 `redaction`、`terms` 两种改动回“敏感词脱敏已下线”被拒。

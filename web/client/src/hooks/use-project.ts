@@ -1,14 +1,16 @@
 import { useQuery, type QueryClient } from '@tanstack/react-query';
 import { isCompactSnap } from '@client/src/lib/compactSnap';
+import { usePaneActive } from '@client/src/lib/keepAlive';
 import type { ProjectDetailResponse, SnapshotProject } from '@shared/api.interface';
 import { fetchProject } from '@client/src/api/workbench';
 import { KEEP_MS, HOVER_INTENT_MS, touchOnly, projectKey } from './query-shared';
 import { useCompactSnap } from './use-snapshot';
 
 export function useProjectDetail(key: string, enabled = true) {
-  // 订阅精简标记（lib/compactSnap.ts）：冷启时它晚于页面挂上置位也会重画、开始取（T1089 回归 A）
+  // 订阅精简标记（lib/compactSnap.ts）：冷启时它晚于页面挂上置位也会重画、开始取（T1089 回归 A）；保活隐藏时暂停
   const compact: boolean = useCompactSnap();
-  return useQuery<ProjectDetailResponse>({ queryKey: projectKey(key), queryFn: () => fetchProject(key), enabled: enabled && !!key && compact, staleTime: 10_000, gcTime: KEEP_MS, retry: 1 });
+  const live: boolean = usePaneActive();
+  return useQuery<ProjectDetailResponse>({ queryKey: projectKey(key), queryFn: () => fetchProject(key), enabled: enabled && live && !!key && compact, staleTime: 10_000, gcTime: KEEP_MS, retry: 1 });
 }
 
 /** 专项带上详情里的记忆和文件（精简快照时）；详情还没到时 loading 为真（右栏先画“载入中”，不误闪“暂无”） */

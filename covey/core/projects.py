@@ -284,8 +284,30 @@ def joined_at(record, topic_id):
 
 
 JOINS_KEPT = 30  # Entries of a record's ``joins``, the 归入记录 on the project's card.
-# Who took a topic in: the direct start, the judge, the 话题要点 rule, the lead's send, the butler's project_send.
-JOIN_BY = ("start", "tidy", "rule", "lead", "butler")
+# Who took a topic in: the direct start, the judge, the 话题要点 rule, the lead's send, the butler's project_send, the owner on the page.
+JOIN_BY = ("start", "tidy", "rule", "lead", "butler", "owner")
+
+
+def set_name(state_dir, project_id, title, *, by="owner") -> tuple[bool, str]:
+    """Rename project ``project_id`` to ``title`` (whitespace collapsed, 1..NAME_CHARS): writes ``name_by`` so 整理专项 does not
+    overwrite an owner's title, and keeps ``updated_at`` unchanged (``stamp=False``). Returns ``(changed, name)``."""
+    cleaned = " ".join(str(title or "").split())
+    if not cleaned:
+        raise ValueError("专项名字不能为空")
+    if len(cleaned) > NAME_CHARS:
+        raise ValueError(f"名字太长（最多 {NAME_CHARS} 个字）")
+    changed = [False]
+
+    def change(record):
+        cur = str(record.get("name") or "")
+        if cur != cleaned:
+            record["name"] = cleaned
+            changed[0] = True
+        if by and record.get("name_by") != by:
+            record["name_by"] = by
+
+    update(state_dir, project_id, change, stamp=False)
+    return changed[0], cleaned
 
 
 def log_join(state_dir, project_id, topic_id, by, why="", now=None) -> dict:

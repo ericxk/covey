@@ -1,7 +1,10 @@
 /** 设置页的模型按钮（从 Settings.tsx 搬出来，T1171）：一行一颗按钮，点开弹层里是联动的格子。 */
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import type { SettingsRow } from '@shared/api.interface';
+import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
 import { Receipt, type Ops, type Phase } from '../settingsOps';
+import { portalRoot, useFloatingPop } from '../useFloatingPop';
 import { role, Grid, Eff } from './parts';
 
 /** 选模型：按钮上写 Harness · 模型 · 思考预算，点开弹层里是原来的联动格子（Harness → 供应商 → 模型 → 思考预算），点外面或 Esc 收起 */
@@ -20,22 +23,28 @@ export const ModelPicker: React.FC<{ title: string; rows: SettingsRow[]; layout:
     const found: SettingsRow[] | undefined = role(row.key) === 'harness' ? next?.[option] : undefined;
     setAhead(found ? { key: row.key, option, rows: found } : null);
   };
+  const desktop: boolean = useIsDesktop();
   const box = useRef<HTMLDivElement>(null);
+  const pop = useRef<HTMLDivElement>(null);
+  const close = useCallback(() => setOpen(false), []);
+  const popStyle = useFloatingPop({
+    open,
+    enabled: desktop,
+    triggerRef: box,
+    popRef: pop,
+    width: 440,
+    estHeight: 340,
+    align: 'right',
+    onClose: close,
+  });
   useEffect(() => {
-    if (!open) return undefined;
-    const away = (e: MouseEvent): void => {
-      if (box.current && !box.current.contains(e.target as Node)) setOpen(false);
-    };
+    if (!open || desktop) return undefined;
     const esc = (e: KeyboardEvent): void => {
       if (e.key === 'Escape') setOpen(false);
     };
-    document.addEventListener('mousedown', away);
     document.addEventListener('keydown', esc);
-    return () => {
-      document.removeEventListener('mousedown', away);
-      document.removeEventListener('keydown', esc);
-    };
-  }, [open]);
+    return () => document.removeEventListener('keydown', esc);
+  }, [open, desktop]);
   const of = (r: string): SettingsRow | undefined => rows.find((x: SettingsRow) => role(x.key) === r);
   const head: string = of('harness')?.text ?? rows[0]?.text ?? '';
   // 管家和负责人的压缩阈值收在它的弹层里（T1001），按钮上写一段“压缩 30 万”
@@ -54,15 +63,33 @@ export const ModelPicker: React.FC<{ title: string; rows: SettingsRow[]; layout:
         {rest.map((t: string, i: number) => <span key={`${i}-${t}`} className="st-pick-r"><i>·</i>{t}</span>)}
         {saving ? <em className="st-pick-s">保存中</em> : null}
       </button>
-      {/* 手机上弹层是贴底的一张卡（T1022），后面一层遮罩：点遮罩收起，不再浮在别的设置项上面 */}
-      {open ? <div className="st-scrim" aria-hidden="true" onClick={() => setOpen(false)} /> : null}
-      {open ? (
-        <div className="st-popx" role="dialog" aria-label={title}>
-          <div className="st-popx-h">{title}</div>
-          <Grid rows={rows} layout={layout} ops={ops} mk={mk} ahead={aheadOn} onPicked={picked} />
-          <Eff text={eff ?? ''} />
-        </div>
-      ) : null}
+      {/* 手机上弹层是贴底的一张卡（T1022），电脑上通过 Portal 挂在 .cv 顶层并做安全边界防裁切 */}
+      {open && !desktop ? <div className="st-scrim" aria-hidden="true" onClick={() => setOpen(false)} /> : null}
+      {open
+        ? desktop
+          ? createPortal(
+              <div
+                ref={pop}
+                className="st-popx st-popx-portal"
+                role="dialog"
+                aria-label={title}
+                data-testid="model-picker-pop"
+                style={popStyle ?? { position: 'fixed', left: 8, top: 8, width: 440, zIndex: 70, visibility: 'hidden' }}
+              >
+                <div className="st-popx-h">{title}</div>
+                <Grid rows={rows} layout={layout} ops={ops} mk={mk} ahead={aheadOn} onPicked={picked} />
+                <Eff text={eff ?? ''} />
+              </div>,
+              portalRoot(),
+            )
+          : (
+            <div className="st-popx" role="dialog" aria-label={title} data-testid="model-picker-pop">
+              <div className="st-popx-h">{title}</div>
+              <Grid rows={rows} layout={layout} ops={ops} mk={mk} ahead={aheadOn} onPicked={picked} />
+              <Eff text={eff ?? ''} />
+            </div>
+          )
+        : null}
       {!open && bad ? <Receipt s={bad} cell /> : null}
     </div>
   );

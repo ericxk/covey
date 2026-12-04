@@ -8,7 +8,7 @@
  *     直到看到预期的新状态（你的那一轮出现了、问题收起了、话题停了…）。
  * 取数一律“上一次还没回来就跳过”（cancelRefetch: false，在 sendOp.ts 的 pull 里）：CUA 第一版每 300 毫秒取整份快照并取消在途请求，
  * 单次取数一超过 300 毫秒就永远落不了地，反而慢到 11–14 秒。 */
-import type { OutboxRequest, OutboxView, QuestionView, RoomResponse, SnapshotResponse, SnapshotTopic, TurnsResponse } from '@shared/api.interface';
+import type { OutboxRequest, OutboxView, QuestionView, RoomResponse, SnapshotProject, SnapshotResponse, SnapshotTopic, TurnsResponse } from '@shared/api.interface';
 import { OP_WAIT_MS } from './opWords';
 
 /** 带给服务端的 wait（秒）：新服务端最多挂这么久等回执，旧服务端不认、马上回 */
@@ -69,8 +69,8 @@ export const pullId = (p: Pull): string => (p.t === 'turns' ? `turns:${p.key}` :
  */
 export function pullPlan(body: Pick<OutboxRequest, 'kind' | 'topic_key' | 'payload'>, turnsActive = true): { all: Pull[]; follow: Pull[]; done?: Pull[] } {
   const kind: string = body.kind;
-  // seen、topic_pin（v59 置顶）：回执前 Covey 已把话题条目推上来，乐观更新也先改好了，不用再取
-  if (kind === 'seen' || kind === 'topic_pin' || kind === 'topic_rename') return { all: [], follow: [] };
+  // seen、topic_pin（v59）、topic_rename（v60）、topic_move / project_rename / project_avatar（v66）：回执前 Covey 已随 K5 推上来，乐观更新也先改好了，不用再轮询
+  if (kind === 'seen' || kind === 'topic_pin' || kind === 'topic_rename' || kind === 'topic_move' || kind === 'project_rename' || kind === 'project_avatar') return { all: [], follow: [] };
   const own: Pull[] = [];
   if (body.topic_key) own.push({ t: 'turns', key: body.topic_key });
   if (body.payload?.room === true) own.push({ t: 'room' });
@@ -204,6 +204,14 @@ export function optimisticTopic(body: Pick<OutboxRequest, 'kind'> & Partial<Pick
     }
     return { ...t, pinned_at: typeof p.at === 'number' && p.at > 0 ? p.at : now };
   }
+  if (body.kind === 'topic_move') {
+    const p: Record<string, unknown> = (body.payload ?? {}) as Record<string, unknown>;
+    if (t.kind !== 'topic' || t.chat) return null;
+    const raw: unknown = p.project_key;
+    const nextKey: string | null = typeof raw === 'string' && raw ? raw : null;
+    if ((t.project_key || null) === nextKey) return null;
+    return { ...t, project_key: nextKey };
+  }
   if (body.kind === 'stop') {
     if (body.payload?.collab) return null;
     if (t.progress?.stopping || !LIVE_TONES.has(t.tone ?? '')) return null;
@@ -217,17 +225,52 @@ export function optimisticTopic(body: Pick<OutboxRequest, 'kind'> & Partial<Pick
   return null;
 }
 
-/** 记下的一次乐观改动：哪个话题、放进去的对象、原来的对象，以及被乐观移除的待答问题（改回用） */
+/** 记下的一次乐观改动：哪个话题/专项、放进去的对象、原来的对象，以及被乐观移除的待答问题（改回用） */
 export interface Optimistic {
   key: string;
   placed: SnapshotTopic | null;
   was: SnapshotTopic | null;
   removedQuestion?: QuestionView;
+  projectPlaced?: SnapshotProject | null;
+  projectWas?: SnapshotProject | null;
 }
 
-/** 把乐观的改动放进快照：返回新快照和记下的改动；不用改、缓存里没有快照或没有这个话题是 null */
-export function applyOptimistic(snap: SnapshotResponse | undefined, body: Pick<OutboxRequest, 'kind' | 'topic_key'> & Partial<Pick<OutboxRequest, 'payload'>>): { snap: SnapshotResponse; mark: Optimistic } | null {
-  if (!snap || !body.topic_key) return null;
+/** 把乐观的改动放进快照：返回新快照和记下的改动；不用改、缓存里没有快照或没有目标条目是 null */
+export function applyOptimistic(snap: SnapshotResponse | undefined, body: Pick<OutboxRequest, 'kind' | 'topic_key' | 'project_key'> & Partial<Pick<OutboxRequest, 'payload'>>): { snap: SnapshotResponse; mark: Optimistic } | null {
+  if (!snap) return null;
+  if (body.kind === 'project_rename' && body.project_key) {
+    const title: unknown = (body.payload ?? {}).title;
+    if (typeof title !== 'string') return null;
+    const clean: string = title.split(/\s+/u).filter(Boolean).join(' ');
+    if (!clean) return null;
+    const pi: number = snap.projects.findIndex((p: SnapshotProject) => p.key === body.project_key);
+    if (pi < 0) return null;
+    const projectWas: SnapshotProject = snap.projects[pi];
+    if (projectWas.title === clean) return null;
+    const projectPlaced: SnapshotProject = { ...projectWas, title: clean };
+    const projects: SnapshotProject[] = snap.projects.slice();
+    projects[pi] = projectPlaced;
+    return {
+      snap: { ...snap, projects },
+      mark: { key: body.project_key, placed: null, was: null, projectPlaced, projectWas },
+    };
+  }
+  if (body.kind === 'project_avatar' && body.project_key) {
+    const avatar: unknown = (body.payload ?? {}).avatar;
+    if (typeof avatar !== 'string' || !avatar) return null;
+    const pi: number = snap.projects.findIndex((p: SnapshotProject) => p.key === body.project_key);
+    if (pi < 0) return null;
+    const projectWas: SnapshotProject = snap.projects[pi];
+    if (projectWas.avatar === avatar) return null;
+    const projectPlaced: SnapshotProject = { ...projectWas, avatar };
+    const projects: SnapshotProject[] = snap.projects.slice();
+    projects[pi] = projectPlaced;
+    return {
+      snap: { ...snap, projects },
+      mark: { key: body.project_key, placed: null, was: null, projectPlaced, projectWas },
+    };
+  }
+  if (!body.topic_key) return null;
   const i: number = snap.topics.findIndex((t: SnapshotTopic) => t.key === body.topic_key);
   const was: SnapshotTopic | null = i >= 0 ? snap.topics[i] : null;
   const placed: SnapshotTopic | null = was ? optimisticTopic(body, was) : null;
@@ -253,7 +296,7 @@ export function applyOptimistic(snap: SnapshotResponse | undefined, body: Pick<O
 }
 
 /**
- * 改回（回执没办成、或等满了没回音）：缓存里这个话题还是放进去的那个对象才换回原来的；
+ * 改回（回执没办成、或等满了没回音）：缓存里这个话题或专项还是放进去的那个对象才换回原来的；
  * 同时补回被乐观移除的待答问题（若尚不在当前列表里）。
  */
 export function undoOptimistic(snap: SnapshotResponse | undefined, mark: Optimistic): SnapshotResponse | null {
@@ -268,12 +311,21 @@ export function undoOptimistic(snap: SnapshotResponse | undefined, mark: Optimis
       changed = true;
     }
   }
+  let projects: SnapshotProject[] = snap.projects;
+  if (mark.projectPlaced && mark.projectWas) {
+    const pi: number = snap.projects.findIndex((p: SnapshotProject) => p === mark.projectPlaced);
+    if (pi >= 0) {
+      projects = snap.projects.slice();
+      projects[pi] = mark.projectWas;
+      changed = true;
+    }
+  }
   let questions: QuestionView[] = snap.questions;
   if (mark.removedQuestion && !snap.questions.some((q: QuestionView) => q.token === mark.removedQuestion?.token)) {
     questions = [mark.removedQuestion, ...snap.questions];
     changed = true;
   }
-  return changed ? { ...snap, topics, questions } : null;
+  return changed ? { ...snap, topics, projects, questions } : null;
 }
 
 /** 回执以后要不要改回：没办成要；等满了没回音也要（Covey 没收下，看板照它原来的样子），但组件卸了才停问的那种不算 */

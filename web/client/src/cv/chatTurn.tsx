@@ -8,7 +8,7 @@ import { Md } from './Md';
 import { QuoteButton } from './RoomBits';
 import { Waterfall } from './Waterfall';
 import { Dot, Pill, useTick } from './ui';
-import { ctxLimitOk, turnStats } from './lib';
+import { ctxLimitOk, splitLiveProgress, turnStats, turnTotalSteps } from './lib';
 import { fmtDur, fmtTok, fmtWindow, shortWhen } from './format';
 import { isAnswerBody, saidLabel, shownText } from './topicText';
 import { Notes, StartedChips } from './turnBits';
@@ -142,8 +142,14 @@ export const AgentTurn = React.memo(function AgentTurn({ turn, hl, who, avatar, 
   const now: number = useTick(live ? 1000 : 3600000);
   const [open, setOpen] = useState<boolean>(false);
   const [whole, setWhole] = useState<boolean>(false);
+  const [notesOpen, setNotesOpen] = useState<boolean>(false);
   const folded = useMemo(() => (brief ? answerBrief(turn.body) : null), [brief, turn.body]);
+  const liveNotes = useMemo(
+    () => (live && turn.body && !hideBody ? splitLiveProgress(turn.body, brief ? 2 : 3) : null),
+    [live, turn.body, hideBody, brief],
+  );
   const st = turnStats(turn);
+  const totalSteps: number = turnTotalSteps(turn);
   const elapsed: number | null = live && turn.started_at ? now - turn.started_at : (st?.seconds ?? turn.seconds ?? null);
   const hasFigs: boolean = !!(turn.usage || turn.speed || turn.context);
   const chip: boolean = !live && !!(st || hasFigs);
@@ -171,7 +177,7 @@ export const AgentTurn = React.memo(function AgentTurn({ turn, hl, who, avatar, 
       {cur ? (
         <button type="button" className="fold livefold" onClick={() => setOpen(!open)} aria-expanded={open} title={open ? '收起过程' : '展开过程'}>
           <Dot tone="running" />
-          <b>{turn.steps?.length} 步</b>
+          <b>{totalSteps} 步</b>
           {elapsed ? <span className="lf-t">{fmtDur(elapsed)}</span> : null}
           <span className="lf-now">{turn.stopping ? STOPPING_WORD : `现在：${cur.label}`}</span>
           {open ? <ChevronDown /> : <ChevronRight />}
@@ -185,11 +191,35 @@ export const AgentTurn = React.memo(function AgentTurn({ turn, hl, who, avatar, 
             <span className="sp" />
             {st ? <span className="t3">工具 {st.tools}{st.thinks ? ` · 思考 ${st.thinks}` : ''}</span> : null}
           </div>
+          {st?.truncated ? (
+            <div className="wf-trunc" data-testid="steps-truncated-note">
+              仅展示最近 {st.shown} 步（共 {st.total} 步）
+            </div>
+          ) : null}
           {turn.steps?.length ? <Waterfall steps={turn.steps} live={live} /> : null}
           {live ? null : <Figures turn={turn} />}
         </div>
       ) : null}
-      {/* 在做的那一轮不显示模型中途的过程话（常是英文的半句），做完才显示结论 */}
+      {/* 运行中展示模型已提交的中文进展说明（后端只把完整的进展说明块写入 turn.body）；条目较多时默认露出最新几条并支持展开 */}
+      {liveNotes && liveNotes.blocks.length ? (
+        <div className="live-notes" data-testid="live-progress-notes">
+          {liveNotes.earlier.length ? (
+            <button
+              type="button"
+              className="live-notes-toggle"
+              aria-expanded={notesOpen}
+              data-testid="live-progress-toggle"
+              onClick={() => setNotesOpen(!notesOpen)}
+            >
+              {notesOpen ? <ChevronDown /> : <ChevronRight />}
+              {notesOpen ? `收起较早 ${liveNotes.earlier.length} 条进展` : `展开较早 ${liveNotes.earlier.length} 条进展（共 ${liveNotes.blocks.length} 条）`}
+            </button>
+          ) : null}
+          <div className={notesOpen && liveNotes.earlier.length ? 'live-notes-body expanded' : 'live-notes-body'}>
+            <Md body={(notesOpen || !liveNotes.earlier.length ? liveNotes.blocks : liveNotes.recent).join('\n\n')} dim={false} />
+          </div>
+        </div>
+      ) : null}
       {turn.body && !live && !hideBody ? <Md body={brief ? routeBreaks(folded && !whole ? folded.head : turn.body) : turn.body} dim={false} /> : null}
       {folded && !live && !hideBody ? (
         <button type="button" className="brief-more" onClick={() => setWhole(!whole)} aria-expanded={whole}>

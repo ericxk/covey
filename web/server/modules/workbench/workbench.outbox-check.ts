@@ -3,7 +3,7 @@
  * 能不能做由 Covey 定（不行它回 failed），这里只挡形状不对的。纯函数，不碰库；单测在 scripts/recover.test.mjs、v34.test.mjs 等。
  */
 import { BadRequestException } from '@nestjs/common';
-import { LAUNCH_RUN_MODES, PROXY_OPS, RECOVER_ACTIONS, SETTINGS_WHATS, TOPIC_TITLE_MAX, UPLOAD_MAX_BYTES, UPLOAD_MAX_FILES, type OutboxRequest, type SayFile } from '@shared/api.interface';
+import { LAUNCH_RUN_MODES, PROJECT_AVATARS, PROJECT_TITLE_MAX, PROXY_OPS, RECOVER_ACTIONS, SETTINGS_WHATS, TOPIC_TITLE_MAX, UPLOAD_MAX_BYTES, UPLOAD_MAX_FILES, type OutboxRequest, type SayFile } from '@shared/api.interface';
 import {
   checkMemoryEdit, devicesSettingsError, homeSettingsError, launchReposError, reposSettingsError, roleRuleSettingsError,
 } from './workbench.memory-edit';
@@ -13,6 +13,7 @@ import { upgradeShape } from './workbench.upgrade';
 import { arr, finite, num, obj, str } from './workbench.util';
 
 const UPLOAD_ID = /^[0-9a-f]{32}$/u;
+const PROJECT_ID = /^[0-9a-z]{6,32}$/u;
 /** 话题、协作、记忆条目的 key：Covey 给的 id（十六进制哈希、web-<op_id> 之类），不含空白和斜杠 */
 const ID = /^[A-Za-z0-9_.:-]{1,128}$/u;
 const isId = (v: unknown): v is string => typeof v === 'string' && ID.test(v);
@@ -114,6 +115,40 @@ export function topicPinShape(payload: Record<string, unknown>, topicKey: string
   if (payload.at === undefined) return { pinned: payload.pinned };
   if (typeof payload.at !== 'number' || !Number.isFinite(payload.at) || payload.at <= 0) return { error: 'topic_pin 的 at 要是正数（秒）' };
   return { pinned: payload.pinned, at: payload.at };
+}
+
+/** v66：跨专项移动话题归属（网页侧栏拖放或菜单）：要 topic_key、不带顶层 project_key，payload 只有 project_key（目标专项 id 或 null/空串表示移出专项） */
+export function topicMoveShape(payload: Record<string, unknown>, topicKey: string, projectKey: string): { project_key: string | null } | { error: string } {
+  if (!topicKey || projectKey) return { error: 'topic_move 要 topic_key、不带 project_key' };
+  const extra = Object.keys(payload).filter((k: string) => k !== 'project_key');
+  if (extra.length) return { error: `topic_move 不认识 ${extra[0]}` };
+  const raw: unknown = payload.project_key;
+  if (raw === null || raw === '') return { project_key: null };
+  if (typeof raw !== 'string' || !PROJECT_ID.test(raw)) return { error: 'topic_move 的 project_key 要是合法专项编号或 null' };
+  return { project_key: raw };
+}
+
+/** v66：给专项改名：要 project_key、不带 topic_key，payload 只有 title（非空文字，最多 PROJECT_TITLE_MAX 个字） */
+export function projectRenameShape(payload: Record<string, unknown>, topicKey: string, projectKey: string): { title: string } | { error: string } {
+  if (!projectKey || topicKey) return { error: 'project_rename 要 project_key、不带 topic_key' };
+  const extra = Object.keys(payload).filter((k: string) => k !== 'title');
+  if (extra.length) return { error: `project_rename 不认识 ${extra[0]}` };
+  if (typeof payload.title !== 'string') return { error: 'project_rename 的 title 要是文字' };
+  const title: string = payload.title.split(/\s+/u).filter(Boolean).join(' ');
+  if (!title) return { error: '专项名字不能为空' };
+  if (Array.from(title).length > PROJECT_TITLE_MAX) return { error: `名字太长（最多 ${PROJECT_TITLE_MAX} 个字）` };
+  return { title };
+}
+
+/** v66：更换专项负责人头像：要 project_key、不带 topic_key，payload 只有 avatar（须在 PROJECT_AVATARS 内） */
+export function projectAvatarShape(payload: Record<string, unknown>, topicKey: string, projectKey: string): { avatar: string } | { error: string } {
+  if (!projectKey || topicKey) return { error: 'project_avatar 要 project_key、不带 topic_key' };
+  const extra = Object.keys(payload).filter((k: string) => k !== 'avatar');
+  if (extra.length) return { error: `project_avatar 不认识 ${extra[0]}` };
+  if (typeof payload.avatar !== 'string' || !(PROJECT_AVATARS as readonly string[]).includes(payload.avatar)) {
+    return { error: 'project_avatar 的 avatar 不在候选头像里' };
+  }
+  return { avatar: payload.avatar };
 }
 
 /** v35：取消一条定时回看：要 topic_key、不带 project_key，payload 只有 set_at（正数秒，Covey 核对是同一条才取消） */
@@ -292,6 +327,24 @@ export function checkOutbox(kind: string, payload: Record<string, unknown>, req:
   if (kind === 'topic_pin') {
     const shape = topicPinShape(payload, str(req.topic_key), str(req.project_key));
     if ('error' in shape) throw new BadRequestException(shape.error);
+    return;
+  }
+  if (kind === 'topic_move') {
+    const shape = topicMoveShape(payload, str(req.topic_key), str(req.project_key));
+    if ('error' in shape) throw new BadRequestException(shape.error);
+    payload.project_key = shape.project_key;
+    return;
+  }
+  if (kind === 'project_rename') {
+    const shape = projectRenameShape(payload, str(req.topic_key), str(req.project_key));
+    if ('error' in shape) throw new BadRequestException(shape.error);
+    payload.title = shape.title;
+    return;
+  }
+  if (kind === 'project_avatar') {
+    const shape = projectAvatarShape(payload, str(req.topic_key), str(req.project_key));
+    if ('error' in shape) throw new BadRequestException(shape.error);
+    payload.avatar = shape.avatar;
     return;
   }
   if (kind === 'dismiss') {

@@ -191,11 +191,12 @@ def page_ops(state_dir=None) -> list:
     for the bot of ``state_dir`` (app/panels/self_upgrade.py config), so a page draws 版本与更新 only then; ``quota_refresh`` (v42) only
     with a quota source to read (app/panels/quota_watch.py ``wanted``), so a page draws 账号与额度 only then; ``schedule_save`` and ``schedule_remove`` (v48) unless
     COVEY_SCHEDULES or the butler (who routes each of their turns) is off, so a page draws 周期任务 only then."""
-    from covey.core import butler, schedules
+    from covey.core import butler, projects, schedules
 
     return [kind for kind in web_sync.KINDS if (kind != "upgrade" or self_upgrade.config(state_dir=state_dir) is not None)
             and (kind != "quota_refresh" or quota_watch.wanted())
-            and (kind not in ("schedule_save", "schedule_remove") or (schedules.enabled() and butler.enabled()))]
+            and (kind not in ("schedule_save", "schedule_remove") or (schedules.enabled() and butler.enabled()))
+            and (kind not in ("topic_move", "project_rename", "project_avatar") or projects.enabled())]
 
 
 # -- 仓库 (data contract v43 ``repos``): the repository map and the worktrees ---------------------------------------------------

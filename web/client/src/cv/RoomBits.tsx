@@ -1,4 +1,5 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Link } from 'react-router-dom';
 import { AlertTriangle, Check, ChevronDown, ChevronRight, CornerUpLeft, Handshake, Quote as QuoteIcon, UserPlus, X } from 'lucide-react';
 import type { QuestionView, SnapshotResponse, SnapshotTopic } from '@shared/api.interface';
@@ -11,30 +12,10 @@ import { shortWhen } from './format';
 import { askBand, firstParagraph } from './topicText';
 import type { RoomTurn, RouteView } from './room';
 import { knownKey, mentionInfo, type Candidate, type MentionInfo, type Plan, type QuoteRef } from './collab';
+import { portalRoot, useFloatingPop } from './useFloatingPop';
 import './room.css';
 import './collab.css';
 import { scrollBehavior } from './scrollMotion';
-
-/** 点开别处就收起、Esc 收起 */
-function useAway(open: boolean, close: () => void): React.RefObject<HTMLSpanElement> {
-  const box = useRef<HTMLSpanElement>(null);
-  useEffect(() => {
-    if (!open) return undefined;
-    const away = (e: MouseEvent): void => {
-      if (!box.current?.contains(e.target as Node)) close();
-    };
-    const esc = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape') close();
-    };
-    document.addEventListener('mousedown', away);
-    document.addEventListener('keydown', esc);
-    return () => {
-      document.removeEventListener('mousedown', away);
-      document.removeEventListener('keydown', esc);
-    };
-  }, [open, close]);
-  return box;
-}
 
 /** 一位的头像（管家、负责人的固定头像，话题是它的 T 号）；不是 bare 时管家、负责人后面带名字（话题的 T 号头像自己就写着号码）。
  *  刷新后从草稿读回的胶囊没有号码，从名字“T586”里认 */
@@ -59,7 +40,19 @@ export const RouteChip: React.FC<{
 }> = ({ plan, info, here, chosen, onIntegrator }) => {
   const [open, setOpen] = useState<boolean>(false);
   const close = React.useCallback(() => setOpen(false), []);
-  const box = useAway(open, close);
+  const box = useRef<HTMLSpanElement>(null);
+  const pop = useRef<HTMLSpanElement>(null);
+  const popStyle = useFloatingPop({
+    open,
+    triggerRef: box,
+    popRef: pop,
+    width: 240,
+    estHeight: 180,
+    align: 'left',
+    prefer: 'above',
+    gap: 4,
+    onClose: close,
+  });
   if (plan.chip === 'bad') {
     return <span className="rc bad" role="alert" data-testid="room-blocked"><AlertTriangle />{plan.blocked}</span>;
   }
@@ -86,18 +79,28 @@ export const RouteChip: React.FC<{
         )}
         <ChevronDown className="rc-d" />
       </button>
-      {open ? (
-        <span className="rm-menu rc-menu" role="menu" aria-label="换一位汇总">
-          {router ? <span className="rc-h t3">由管家分派负责人，也可直接指定</span> : null}
-          {!router && owner ? <span className="rc-cur" role="menuitem" aria-disabled="true"><Check /><Who info={owner} /><span className="t3">{here && plan.owner === here ? '这个话题' : '汇总方'}</span></span> : null}
-          {plan.choices.map((k: string) => (
-            <button type="button" role="menuitem" key={k} onClick={() => { onIntegrator(k); close(); }} data-testid="change-integrator-pick">
-              <span className="rc-gap" />由 <Who info={info(k)} /> 汇总
-            </button>
-          ))}
-          {chosen ? <button type="button" role="menuitem" onClick={() => { onIntegrator(null); close(); }}><span className="t3">恢复默认</span></button> : null}
-        </span>
-      ) : null}
+      {open
+        ? createPortal(
+            <span
+              ref={pop}
+              className="rm-menu rc-menu rc-menu-portal"
+              role="menu"
+              aria-label="换一位汇总"
+              data-testid="route-chip-menu"
+              style={popStyle ?? { position: 'fixed', left: 8, top: 8, width: 240, zIndex: 70, visibility: 'hidden' }}
+            >
+              {router ? <span className="rc-h t3">由管家分派负责人，也可直接指定</span> : null}
+              {!router && owner ? <span className="rc-cur" role="menuitem" aria-disabled="true"><Check /><Who info={owner} /><span className="t3">{here && plan.owner === here ? '这个话题' : '汇总方'}</span></span> : null}
+              {plan.choices.map((k: string) => (
+                <button type="button" role="menuitem" key={k} onClick={() => { onIntegrator(k); close(); }} data-testid="change-integrator-pick">
+                  <span className="rc-gap" />由 <Who info={info(k)} /> 汇总
+                </button>
+              ))}
+              {chosen ? <button type="button" role="menuitem" onClick={() => { onIntegrator(null); close(); }}><span className="t3">恢复默认</span></button> : null}
+            </span>,
+            portalRoot(),
+          )
+        : null}
     </span>
   );
 };

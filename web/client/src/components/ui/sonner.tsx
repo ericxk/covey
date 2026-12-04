@@ -21,6 +21,7 @@ function Toaster({ className, style, icons, ...props }: ToasterProps) {
       theme={theme as ToasterProps['theme']}
       className={cn('toaster group', className)}
       position="top-center"
+      offset={{ top: 52 }}
       icons={{
         success: (
           <CircleCheckIcon

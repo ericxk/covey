@@ -13,7 +13,7 @@ from pathlib import Path
 
 from covey.core import projects
 from covey.core.locks import shared_file_lock
-from covey.core.state import read_object, write_json
+from covey.core.state import read_for_write, read_object, write_json
 
 BUTLER = "butler"
 # DiceBear Moods (G), DiceBear Clay (M), the sea set: the names of the files without ".png".
@@ -41,11 +41,33 @@ def digest(name) -> str:
         return ""
 
 
-def pick(project_id, taken=()) -> str:
-    """The name of POOL for ``project_id``: its hash's place, else the next one not in ``taken``, else that place."""
+def pick(project_id, taken=(), active_counts=None) -> str:
+    """The name of POOL for ``project_id``: its hash's place, else the next one not in ``taken``. When every name in
+    POOL has been taken (e.g. >20 historical projects) and ``active_counts`` ({name: count among active/paused
+    projects}) is given, prefer an avatar unused by active projects, else the least-used active avatar in ring order."""
     start = int(hashlib.sha256(str(project_id).encode()).hexdigest(), 16) % len(POOL)
-    free = (POOL[(start + step) % len(POOL)] for step in range(len(POOL)))
-    return next((name for name in free if name not in taken), POOL[start])
+    ring = [POOL[(start + step) % len(POOL)] for step in range(len(POOL))]
+    free = next((name for name in ring if name not in taken), None)
+    if free is not None:
+        return free
+    if isinstance(active_counts, dict):
+        unused_active = next((name for name in ring if active_counts.get(name, 0) == 0), None)
+        if unused_active is not None:
+            return unused_active
+        return min(ring, key=lambda name: active_counts.get(name, 0))
+    return POOL[start]
+
+
+def _active_counts(state_dir, leads, exclude_pid=None) -> dict:
+    """Counts of avatars currently used by ACTIVE/PAUSED projects in ``leads``."""
+    counts = {}
+    for pid, name in leads.items():
+        if pid == exclude_pid or name not in POOL:
+            continue
+        rec = projects.read_record(state_dir, pid)
+        if rec and projects.state_of(rec) in (projects.ACTIVE, projects.PAUSED):
+            counts[name] = counts.get(name, 0) + 1
+    return counts
 
 
 def lead_name(state_dir, chat_id, project_id) -> str:
@@ -64,12 +86,33 @@ def lead_name(state_dir, chat_id, project_id) -> str:
             # A project that is gone (no record) lets go of its picture.
             leads = {pid: name for pid, name in leads.items() if name in POOL and pid != project_id
                      and projects.read_record(state_dir, pid)}
-            name = pick(project_id, set(leads.values()))
+            active_counts = _active_counts(state_dir, leads, project_id)
+            name = pick(project_id, set(leads.values()), active_counts=active_counts)
             write_json(path, {**data, "leads": {**chats, chat_id: {**leads, project_id: name}}},
                        ensure_ascii=False, indent=1)
             return name
     except OSError:
         return ""
+
+
+def set_lead_name(state_dir, chat_id, project_id, name) -> tuple[bool, str]:
+    """Manually assign a picture from ``POOL`` to ``project_id`` in ``chat_id`` (v66); returns ``(changed, name)``."""
+    if name not in POOL:
+        raise ValueError("这个头像不在候选里")
+    if not state_dir or not chat_id or not project_id:
+        raise ValueError("缺少专项或会话信息")
+    path = Path(state_dir) / FILE
+    with shared_file_lock(path):
+        data = read_for_write(path)
+        chats = data["leads"] if isinstance(data.get("leads"), dict) else {}
+        leads = chats.get(chat_id) if isinstance(chats.get(chat_id), dict) else {}
+        if leads.get(project_id) == name:
+            return False, name
+        cleaned = {pid: pic for pid, pic in leads.items() if pic in POOL and pid != project_id
+                   and projects.read_record(state_dir, pid)}
+        cleaned[project_id] = name
+        write_json(path, {**data, "leads": {**chats, chat_id: cleaned}}, ensure_ascii=False, indent=1)
+        return True, name
 
 
 def cached_key(state_dir, profile, name) -> str:

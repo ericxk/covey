@@ -75,7 +75,8 @@ export function useFeedScroll({ topicKey, mode, desktop, hold, loaded, turns, qu
   }, [loaded, topicKey, hold]);
 
   // 刚发出的气泡在 PendingList 里，它一长高 ResizeObserver 就会贴底，这里不用再看它
-  const signal = `${turns.length}:${turns[turns.length - 1]?.body.length ?? 0}:${turns[turns.length - 1]?.steps?.length ?? 0}:${question?.token ?? ''}:${question?.state ?? ''}:${running}`;
+  const lastTurn = turns[turns.length - 1];
+  const signal = `${turns.length}:${lastTurn?.body.length ?? 0}:${lastTurn?.total_steps ?? lastTurn?.steps?.length ?? 0}:${question?.token ?? ''}:${question?.state ?? ''}:${running}`;
   // 跟随时贴底：程序自己的滚动记进 ownTop，不当成你往下滚（T603：被当成往下滚会收起总览，滚动区随之滚不动）
   const pull = (): void => {
     const el: HTMLDivElement | null = box.current;

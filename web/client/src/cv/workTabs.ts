@@ -197,3 +197,101 @@ export function useLastWorkPath(): string {
     () => lastWorkPathState,
   );
 }
+
+/* ---------- 顶部工作标签页快捷键（参考浏览器体验） ---------- */
+
+export interface TabShortcutKeyEvent {
+  key: string;
+  code?: string;
+  ctrlKey: boolean;
+  metaKey: boolean;
+  altKey: boolean;
+  shiftKey: boolean;
+  isComposing?: boolean;
+}
+
+export type TabShortcutAction =
+  | { type: 'switch'; tab: WorkTab }
+  | { type: 'close'; tab: WorkTab };
+
+export function isMacPlatform(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  return /mac|iphone|ipad|ipod/iu.test(`${navigator.platform ?? ''} ${navigator.userAgent ?? ''}`);
+}
+
+/** 物理数字键 1–9（优先用 e.code 避开 macOS Option+数字 产出 ¡™£¢ 等字符） */
+function digitFromEvent(e: TabShortcutKeyEvent): number | null {
+  const code: string = e.code ?? '';
+  if (/^Digit[1-9]$/u.test(code)) return Number(code.slice(5));
+  if (/^[1-9]$/u.test(e.key)) return Number(e.key);
+  return null;
+}
+
+/**
+ * 匹配顶部标签页快捷键（纯函数，防回归 scripts/scheme1.test.mjs）：
+ * - Ctrl+Tab / Ctrl+Shift+Tab：前后循环切标签
+ * - Cmd+1..9（macOS）：切第 1..8 个标签，9 跳到最后一个
+ * - Option/Alt+1..9（按物理键 e.code）：切第 1..8 个标签，9 跳到最后一个
+ * - Option/Alt+[ 与 ]（按物理键 BracketLeft / BracketRight）：切左右相邻标签
+ * - Option/Alt+W（按物理键 KeyW）：关闭当前打开的工作标签
+ * 输入法组词期间（isComposing）一律放行不拦截。
+ */
+export function matchTabShortcut(
+  e: TabShortcutKeyEvent,
+  tabs: readonly WorkTab[],
+  activeId: string,
+  mac: boolean,
+): TabShortcutAction | null {
+  if (e.isComposing || !tabs.length) return null;
+  const code: string = e.code ?? '';
+  const activeIdx: number = activeId ? tabs.findIndex((t: WorkTab) => tabId(t) === activeId) : -1;
+
+  // 1. Ctrl+Tab / Ctrl+Shift+Tab：前后循环切换标签
+  if (e.ctrlKey && !e.altKey && !e.metaKey && (code === 'Tab' || e.key === 'Tab')) {
+    if (tabs.length < 2 && activeIdx >= 0) return null;
+    const step: number = e.shiftKey ? -1 : 1;
+    const nextIdx: number = activeIdx < 0
+      ? (step > 0 ? 0 : tabs.length - 1)
+      : (activeIdx + step + tabs.length) % tabs.length;
+    return { type: 'switch', tab: tabs[nextIdx] };
+  }
+
+  // 2. macOS Cmd+1..9（非组词）：9 跳最后一个标签
+  if (mac && e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey) {
+    const n: number | null = digitFromEvent(e);
+    if (n !== null) {
+      const target: WorkTab | undefined = n === 9 ? tabs[tabs.length - 1] : tabs[n - 1];
+      return target ? { type: 'switch', tab: target } : null;
+    }
+  }
+
+  // 3. Option/Alt 组合（普通浏览器不抢占，统一按物理键 e.code 匹配）
+  if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
+    const n: number | null = digitFromEvent(e);
+    if (n !== null) {
+      const target: WorkTab | undefined = n === 9 ? tabs[tabs.length - 1] : tabs[n - 1];
+      return target ? { type: 'switch', tab: target } : null;
+    }
+    if (code === 'BracketLeft' || code === 'BracketRight') {
+      if (tabs.length < 2 && activeIdx >= 0) return null;
+      const step: number = code === 'BracketLeft' ? -1 : 1;
+      const nextIdx: number = activeIdx < 0
+        ? (step > 0 ? 0 : tabs.length - 1)
+        : (activeIdx + step + tabs.length) % tabs.length;
+      return { type: 'switch', tab: tabs[nextIdx] };
+    }
+    if (code === 'KeyW' && activeIdx >= 0) {
+      return { type: 'close', tab: tabs[activeIdx] };
+    }
+  }
+
+  return null;
+}
+
+/** 悬停 title 上的快捷键提示（macOS 显示 ⌥1 / ⌥9，其他平台显示 Alt+1 / Alt+9） */
+export function tabShortcutHint(idx: number, total: number, mac: boolean): string {
+  const mod: string = mac ? '⌥' : 'Alt+';
+  if (idx < 8) return `（${mod}${idx + 1}）`;
+  if (idx === total - 1) return `（${mod}9）`;
+  return '';
+}

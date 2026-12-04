@@ -56,17 +56,60 @@ const Pane = React.memo(function Pane({ active, location, how, render }: { activ
   );
 });
 
+export interface KeepDynamicSpec {
+  /** 返回要保活的动态槽位 key（如 topic:<key> / project:<key>）；null 表示不进动态保活池 */
+  slot: (pathname: string) => string | null;
+  /** 最多保活几个动态标签（LRU） */
+  max: number;
+  /** 仍打开的标签集合（提供时，已关闭的标签立刻释放内存） */
+  keepKeys?: ReadonlySet<string>;
+  render: (slotKey: string) => React.ReactNode;
+}
+
 /**
- * 保活池：现在的路径是池里的一页时画池（那页露着、去过的其余藏着），不是时画 fallback（普通的 <Outlet />）加上藏着的那几页。
- * 第一次去某一页时才挂上它（不预先挂）。
+ * 保活池：现在的路径是静态池或动态工作标签池（LRU）里的一页时画池（那页露着、去过的其余藏着，藏着时暂停订阅与轮询），
+ * 不是时画 fallback（普通的 <Outlet />）加上藏着的那几页。第一次去某一页时才挂上它（不预先挂）。
  */
-export function KeepAlivePool({ specs, location, how, fallback }: { specs: readonly KeepSpec[]; location: Location; how: NavigationType; fallback: React.ReactNode }): React.ReactElement {
+export function KeepAlivePool({
+  specs,
+  dynamic,
+  location,
+  how,
+  fallback,
+}: {
+  specs: readonly KeepSpec[];
+  dynamic?: KeepDynamicSpec;
+  location: Location;
+  how: NavigationType;
+  fallback: React.ReactNode;
+}): React.ReactElement {
   const active: KeepSpec | undefined = specs.find((s: KeepSpec) => s.match(location.pathname));
+  const activeDyn: string | null = active || !dynamic ? null : dynamic.slot(location.pathname);
   // 每一页最后一次露着时的位置：池里有它就是去过。藏着的页拿到的位置对象不变，memo 挡住重画
   const [seen] = useState<Map<string, { location: Location; how: NavigationType }>>(() => new Map());
+  const [dynSeen] = useState<Map<string, { location: Location; how: NavigationType }>>(() => new Map());
   if (active) {
     const was = seen.get(active.path);
     if (!was || was.location !== location || was.how !== how) seen.set(active.path, { location, how });
+  }
+  if (dynamic) {
+    // 若传入了当前打开的标签集合，及时清理已关闭且非当前激活的槽位
+    if (dynamic.keepKeys) {
+      for (const k of [...dynSeen.keys()]) {
+        if (k !== activeDyn && !dynamic.keepKeys.has(k)) dynSeen.delete(k);
+      }
+    }
+    if (activeDyn) {
+      const was = dynSeen.get(activeDyn);
+      // 刷新 LRU 顺序（删后重插，最新访问排在末尾）
+      if (was) dynSeen.delete(activeDyn);
+      dynSeen.set(activeDyn, was && was.location === location && was.how === how ? was : { location, how });
+      while (dynSeen.size > Math.max(1, dynamic.max)) {
+        const oldest: string | undefined = dynSeen.keys().next().value;
+        if (!oldest || oldest === activeDyn) break;
+        dynSeen.delete(oldest);
+      }
+    }
   }
   return (
     <>
@@ -75,7 +118,12 @@ export function KeepAlivePool({ specs, location, how, fallback }: { specs: reado
         if (!at) return null;
         return <Pane key={s.path} active={s === active} location={at.location} how={at.how} render={s.render} />;
       })}
-      {active ? null : fallback}
+      {dynamic
+        ? [...dynSeen.entries()].map(([slotKey, at]) => (
+            <Pane key={`dyn:${slotKey}`} active={slotKey === activeDyn} location={at.location} how={at.how} render={() => dynamic.render(slotKey)} />
+          ))
+        : null}
+      {active || activeDyn ? null : fallback}
     </>
   );
 }

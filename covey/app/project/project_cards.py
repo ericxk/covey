@@ -301,11 +301,18 @@ class ProjectCards:
 
     def avatar(self, ctx, record, seen, now) -> str:
         """The image key of the lead's picture (app/turns/answer_cards.py avatar: uploaded the first time, then kept), once a project;
-        one that could not be had is asked again LINK_RETRY later. A call of its own: never under a record's lock."""
-        if seen.get("avatar") or now < seen.get("avatar_at", 0.0):
+        re-uploads when the lead's avatar name changed in avatars.json, and retries LINK_RETRY later on failure."""
+        from covey.core import avatars
+        chat_id = str(record.get("chat_id") or "")
+        pid = str(record.get("id") or "")
+        current_name = avatars.lead_name(ctx.state_dir, chat_id, pid) if chat_id and pid else ""
+        if seen.get("avatar") and seen.get("avatar_name") == current_name:
+            return str(seen.get("avatar") or "")
+        if seen.get("avatar_name") == current_name and now < seen.get("avatar_at", 0.0):
             return str(seen.get("avatar") or "")
         seen["avatar_at"] = now + LINK_RETRY
-        seen["avatar"] = avatar_of(ctx.state_dir, str(record.get("lead_topic_id") or ""), str(record.get("chat_id") or ""),
+        seen["avatar_name"] = current_name
+        seen["avatar"] = avatar_of(ctx.state_dir, str(record.get("lead_topic_id") or ""), chat_id,
                                    getattr(ctx, "profile", None), self.runtime.log)
         return seen["avatar"]
 

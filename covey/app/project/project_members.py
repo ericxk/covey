@@ -72,7 +72,7 @@ JOINED, LEFT = "joined", "left"  # The receipts the lead gets.
 
 # Who took a topic in, in the lead's receipt and on the card's 归入记录 (core/projects.py JOIN_BY; "rule" is 整理专项 going by
 # the 话题要点's related topics).
-BY_WORDS = {"start": "建专项时", "tidy": "整理专项", "rule": "整理专项", "lead": "负责人加话时", "butler": "管家"}
+BY_WORDS = {"start": "建专项时", "tidy": "整理专项", "rule": "整理专项", "lead": "负责人加话时", "butler": "管家", "owner": "用户在网页上"}
 
 
 def join_topic(state, pid, topic, *, why="", by="tidy", log=None) -> dict:
@@ -124,3 +124,42 @@ def leave_topic(state, pid, topic, *, why="", went="") -> bool:
              else f"用户把话题{named}移出了这个专项，以后它不再归进来" + (f"：{cut(why, 120)}" if why else ""))
     project_lead.add_receipt(state, pid, LEFT, words, thread=topic)
     return True
+
+
+def move_topic(state, topic, target_pid, *, by="owner", log=None) -> tuple[bool, str | None, str | None]:
+    """Move an ordinary topic into project ``target_pid``, between projects, or out to independent (``target_pid`` empty/None).
+    Validates both old and target projects before mutating either side so a rejected move never leaves the topic stranded.
+    Returns ``(changed, old_pid, new_pid)``."""
+    import time
+    from covey.core import project_proposals as proposals
+
+    found = projects.topic_project(state, topic)
+    if found is not None and found.role == projects.LEAD:
+        raise ValueError("专项负责人主话题不能移动归属")
+    if any(r.get("lead_topic_id") == topic for r in projects.records(state)):
+        raise ValueError("专项负责人主话题不能移动归属")
+    old_pid = found.id if found is not None else None
+    new_pid = str(target_pid or "") or None
+    if old_pid == new_pid:
+        return False, old_pid, new_pid
+    if old_pid is not None:
+        old_rec = projects.read_record(state, old_pid)
+        if old_rec and projects.state_of(old_rec) not in (projects.ACTIVE, projects.PAUSED):
+            raise ValueError("已结束的专项不能移出话题")
+    new_rec = None
+    if new_pid is not None:
+        new_rec = projects.read_record(state, new_pid)
+        if not new_rec or projects.state_of(new_rec) not in (projects.ACTIVE, projects.PAUSED):
+            raise ValueError("目标专项不存在或已经结束")
+    if old_pid is not None:
+        went = f"被用户移到了专项「{cut(new_rec.get('name') or new_pid, 30)}」" if new_pid else ""
+        leave_topic(state, old_pid, topic, went=went)
+        if new_pid is None:
+            proposals.change_topic(state, topic, lambda flags: flags.update(
+                never_auto=True,
+                left=[*(flags.get("left") or []), {"project": old_pid, "at": time.time()}],
+            ))
+    if new_pid is not None:
+        join_topic(state, new_pid, topic, by=by, log=log)
+        proposals.change_topic(state, topic, lambda flags: flags.pop("never_auto", None))
+    return True, old_pid, new_pid

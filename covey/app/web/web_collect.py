@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import copy
 import hashlib
+import html
 import itertools
 import json
 import math
@@ -155,6 +156,40 @@ def steps_expired(turn, now) -> bool:
     ended = turn.get("ended_at") or 0
     return bool(ended) and bool(now) and now - float(ended) > STEPS_SECONDS
 FIGURE_ON_FEISHU = "（这里有一张图解，在飞书里看）"  # A figure on a page older than FIGURES_FROM: its caption and this.
+
+
+def live_notes_body(notes, limit=web_sync.BODY_BYTES) -> str:
+    """Committed progress notes of a running turn joined for ``turn.body``.
+
+    When a long run exceeds ``limit`` bytes, keep the newest notes from the tail instead of clipping the end off,
+    so the page always shows what the model just wrote."""
+    cleaned = [text for text in (html.unescape(str(item)).strip() for item in (notes or ())) if text]
+    if not cleaned:
+        return ""
+    joined = "\n\n".join(cleaned)
+    if len(joined.encode("utf-8")) <= limit:
+        return joined
+    kept = []
+    used = 0
+    for idx in range(len(cleaned) - 1, -1, -1):
+        piece = cleaned[idx]
+        omitted = idx
+        prefix = f"（已省略较早 {omitted} 条进展说明）\n\n" if omitted > 0 else ""
+        added = len(piece.encode("utf-8")) + (2 if kept else 0)
+        if kept and used + added + len(prefix.encode("utf-8")) > limit:
+            break
+        if not kept and len(piece.encode("utf-8")) + len(prefix.encode("utf-8")) > limit:
+            head = prefix.encode("utf-8")
+            budget = max(0, limit - len(head))
+            if budget <= len(web_sync.CUT_NOTE.encode("utf-8")):
+                return web_sync.clip(piece)
+            return prefix + piece.encode("utf-8")[:budget - len(web_sync.CUT_NOTE.encode("utf-8"))].decode(errors="ignore") + web_sync.CUT_NOTE
+        kept.append(piece)
+        used += added
+    kept.reverse()
+    omitted = len(cleaned) - len(kept)
+    prefix = f"（已省略较早 {omitted} 条进展说明）\n\n" if omitted > 0 else ""
+    return prefix + "\n\n".join(kept)
 
 
 class Shared:
@@ -1350,7 +1385,7 @@ class Collector:
             if job is not None:
                 extra = self.ended_extras(state, job) if seq > total - EXTRA_TURNS else self.ended_figures(state, job)
                 if "steps" in extra and steps_expired(turn, self.now):
-                    extra = {key: value for key, value in extra.items() if key != "steps"}  # Not the cached dict: others read it.
+                    extra = {key: value for key, value in extra.items() if key not in ("steps", "total_steps")}  # Not the cached dict: others read it.
                 turn.update(extra)
                 self.fold_usage(state, turn, before.get(id(job)) or ())
                 # The memory notes are written after the turn has ended (app/memory/memory_collect.py), maybe within the same
@@ -1735,7 +1770,7 @@ class Collector:
                     notes.append(str(step["detail"]))
         except (OSError, ValueError, KeyError, TypeError):
             notes = []
-        turn = {"topic_key": topic, "seq": seq, "role": "agent", "body": web_sync.clip("\n\n".join(notes)),
+        turn = {"topic_key": topic, "seq": seq, "role": "agent", "body": live_notes_body(notes),
                 "status": "waiting" if job.get("status") == "waiting_user" else "running", "job_id": str(job.get("job_id") or ""),
                 "started_at": board_read.started_at(job), "ended_at": 0, "artifacts": []}
         if job.get("status") == "cancel_requested":

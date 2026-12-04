@@ -238,3 +238,143 @@ class RenameTest(WebCase):
     def test_the_page_is_told_it_can_rename(self):
         from covey.app.web.web_settings import page_ops
         self.assertIn("topic_rename", page_ops(self.state))
+
+
+class TopicMoveAndProjectRenameTest(WebCase):
+    """跨专项移动话题归属与专项改名 (v66): core/projects.py set_name, app/project/project_members.py move_topic,
+    app/web/web_ops.py topic_move & project_rename, and K5 ack push."""
+
+    def setUp(self):
+        super().setUp()
+        self.runtime.access.is_owner = lambda open_id: open_id == "ou_owner"
+        from covey.core import projects
+        self.p1 = projects.new_record(chat_id=CHAT, name="专项甲", project_id="proj0001aaaa")
+        self.p2 = projects.new_record(chat_id=CHAT, name="专项乙", project_id="proj0002bbbb")
+        self.p_done = projects.new_record(chat_id=CHAT, name="已结专项", project_id="proj0003cccc")
+        self.p_done["state"] = projects.DONE
+        self.p_cancel = projects.new_record(chat_id=CHAT, name="已消专项", project_id="proj0004dddd")
+        self.p_cancel["state"] = projects.CANCELLED
+        for rec in (self.p1, self.p2, self.p_done, self.p_cancel):
+            projects.create(self.state, rec)
+
+    def send_op(self, kind, seq, *, topic_key="", project_key="", payload=None):
+        self.web.outbox.append({
+            "seq": seq, "op_id": f"op-v66-{seq}", "kind": kind,
+            "topic_key": topic_key, "project_key": project_key, "payload": payload or {},
+        })
+        self.assertEqual(self.sync.inbox_once(), 1)
+        return self.web.acks[-1]["state"], self.web.acks[-1]["message"]
+
+    def last_item(self, typ, key):
+        return next(item["data"] for item in reversed(self.web.items(typ)) if item["key"] == key)
+
+    def test_topic_move_join_transfer_leave_and_refusals(self):
+        from covey.core import project_proposals, projects
+        self.topic(title="待移动话题")
+        self.sync.push_once(T0)
+        self.assertFalse(self.last_item("topic", TOPIC).get("project_key"))
+
+        # 独立话题 -> 专项甲
+        self.assertEqual(self.send_op("topic_move", 1, topic_key=TOPIC, payload={"project_key": self.p1["id"]}),
+                         ("done", "已归入专项「专项甲」"))
+        self.assertEqual(self.last_item("topic", TOPIC).get("project_key"), self.p1["id"])
+        self.assertIn(TOPIC, projects.read_record(self.state, self.p1["id"])["threads"])
+
+        # 幂等：已在专项甲再拖入专项甲
+        self.assertEqual(self.send_op("topic_move", 2, topic_key=TOPIC, payload={"project_key": self.p1["id"]}), ("done", "归属没变"))
+
+        # 跨专项：专项甲 -> 专项乙
+        self.assertEqual(self.send_op("topic_move", 3, topic_key=TOPIC, payload={"project_key": self.p2["id"]}),
+                         ("done", "已归入专项「专项乙」"))
+        self.assertEqual(self.last_item("topic", TOPIC).get("project_key"), self.p2["id"])
+        self.assertNotIn(TOPIC, projects.read_record(self.state, self.p1["id"])["threads"])
+        self.assertIn(TOPIC, projects.read_record(self.state, self.p2["id"])["threads"])
+
+        # 移出为独立话题，并写 never_auto 防止整理专项自动吸回
+        self.assertEqual(self.send_op("topic_move", 4, topic_key=TOPIC, payload={"project_key": None}), ("done", "已移出专项"))
+        self.assertFalse(self.last_item("topic", TOPIC).get("project_key"))
+        self.assertNotIn(TOPIC, projects.read_record(self.state, self.p2["id"])["threads"])
+        self.assertTrue(project_proposals.never_auto(self.state, TOPIC))
+
+        # 再次手动归入专项甲应清除 never_auto
+        self.assertEqual(self.send_op("topic_move", 5, topic_key=TOPIC, payload={"project_key": self.p1["id"]})[0], "done")
+        self.assertFalse(project_proposals.never_auto(self.state, TOPIC))
+
+        # 拒绝场景：已结束目标专项、管家、负责人、非所有者
+        self.assertEqual(self.send_op("topic_move", 6, topic_key=TOPIC, payload={"project_key": self.p_done["id"]})[0], "failed")
+        self.assertEqual(projects.topic_project(self.state, TOPIC).id, self.p1["id"])  # 拒绝后原归属未丢
+        self.assertEqual(self.send_op("topic_move", 7, topic_key=BUTLER, payload={"project_key": self.p2["id"]})[0], "failed")
+        write_topic(self.state, topic_id=self.p1["lead_topic_id"], chat_id=CHAT, title="负责人")
+        self.assertEqual(self.send_op("topic_move", 8, topic_key=self.p1["lead_topic_id"], payload={"project_key": self.p2["id"]})[0], "failed")
+        self.runtime.access.is_owner = lambda open_id: False
+        self.assertEqual(self.send_op("topic_move", 9, topic_key=TOPIC, payload={"project_key": None})[0], "failed")
+
+    def test_project_rename_owner_flag_and_refusals(self):
+        from covey.core import projects
+        self.sync.push_once(T0)
+        before_ts = projects.read_record(self.state, self.p1["id"])["updated_at"]
+
+        self.assertEqual(self.send_op("project_rename", 10, project_key=self.p1["id"], payload={"title": "  新专项   名称  "}),
+                         ("done", "已改名：新专项 名称"))
+        rec = projects.read_record(self.state, self.p1["id"])
+        self.assertEqual(rec["name"], "新专项 名称")
+        self.assertEqual(rec["name_by"], "owner")
+        self.assertEqual(rec["updated_at"], before_ts)
+        self.assertEqual(self.last_item("project", self.p1["id"])["title"], "新专项 名称")
+
+        # 幂等与拒绝：空名、超长、已取消专项、非所有者
+        self.assertEqual(self.send_op("project_rename", 11, project_key=self.p1["id"], payload={"title": "新专项 名称"}), ("done", "名字没变"))
+        self.assertEqual(self.send_op("project_rename", 12, project_key=self.p1["id"], payload={"title": "   "})[0], "failed")
+        self.assertEqual(self.send_op("project_rename", 13, project_key=self.p1["id"], payload={"title": "长" * (projects.NAME_CHARS + 1)})[0], "failed")
+        self.assertEqual(self.send_op("project_rename", 14, project_key=self.p_cancel["id"], payload={"title": "不能改"})[0], "failed")
+        self.runtime.access.is_owner = lambda open_id: False
+        self.assertEqual(self.send_op("project_rename", 15, project_key=self.p1["id"], payload={"title": "别人改"})[0], "failed")
+
+    def test_page_ops_exposes_v66_ops_only_when_projects_enabled(self):
+        from covey.app.web.web_settings import page_ops
+        self.assertIn("topic_move", page_ops(self.state))
+        self.assertIn("project_rename", page_ops(self.state))
+        self.assertIn("project_avatar", page_ops(self.state))
+        with mock.patch.dict("os.environ", {"COVEY_PROJECTS": "0"}):
+            self.assertNotIn("topic_move", page_ops(self.state))
+            self.assertNotIn("project_rename", page_ops(self.state))
+            self.assertNotIn("project_avatar", page_ops(self.state))
+
+    def test_project_avatar_change_and_active_collision_avoidance(self):
+        from covey.core import avatars, projects
+        self.sync.push_once(T0)
+        initial = self.last_item("project", self.p1["id"]).get("avatar")
+        self.assertIn(initial, avatars.POOL)
+        target = next(name for name in avatars.POOL if name != initial)
+
+        # 手动换头像：写入 avatars.json 并随 K5 ack 推到网页
+        self.assertEqual(self.send_op("project_avatar", 20, project_key=self.p1["id"], payload={"avatar": target}),
+                         ("done", "已更换专项头像"))
+        self.assertEqual(avatars.lead_name(self.state, CHAT, self.p1["id"]), target)
+        self.assertEqual(self.last_item("project", self.p1["id"]).get("avatar"), target)
+        # 幂等 + 拒绝非法头像名、已取消专项、非所有者
+        self.assertEqual(self.send_op("project_avatar", 21, project_key=self.p1["id"], payload={"avatar": target})[0], "done")
+        self.assertEqual(self.send_op("project_avatar", 22, project_key=self.p1["id"], payload={"avatar": "not-in-pool"})[0], "failed")
+        self.assertEqual(self.send_op("project_avatar", 23, project_key=self.p_cancel["id"], payload={"avatar": target})[0], "failed")
+        self.runtime.access.is_owner = lambda open_id: False
+        self.assertEqual(self.send_op("project_avatar", 24, project_key=self.p1["id"], payload={"avatar": initial})[0], "failed")
+
+        # 超过 20 个已结束历史专项占满池子时，新活跃专项仍应避开当前进行中专项已在用的头像
+        for i in range(len(avatars.POOL)):
+            old_rec = projects.new_record(chat_id=CHAT, name=f"旧专项{i}", project_id=f"pold{i:04d}")
+            old_rec["state"] = projects.DONE
+            projects.create(self.state, old_rec)
+            avatars.lead_name(self.state, CHAT, old_rec["id"])
+        active_taken = {
+            avatars.lead_name(self.state, CHAT, self.p1["id"]),
+            avatars.lead_name(self.state, CHAT, self.p2["id"]),
+        }
+        fresh_avatars = []
+        for i in range(10):
+            rec = projects.new_record(chat_id=CHAT, name=f"新活跃{i}", project_id=f"pnew{i:04d}")
+            projects.create(self.state, rec)
+            picked = avatars.lead_name(self.state, CHAT, rec["id"])
+            self.assertNotIn(picked, active_taken)
+            active_taken.add(picked)
+            fresh_avatars.append(picked)
+        self.assertEqual(len(fresh_avatars), len(set(fresh_avatars)))

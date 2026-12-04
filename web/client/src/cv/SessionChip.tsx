@@ -1,8 +1,10 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import type { SnapshotTopic } from '@shared/api.interface';
 import { healthView, type HealthRow, type HealthView, type RingTone } from './sessionHealth';
 import { engineText } from './lib';
 import { useTick } from './ui';
+import { portalRoot, useFloatingPop } from './useFloatingPop';
 import './session.css';
 
 const SIZE = 16;
@@ -42,24 +44,19 @@ const Row: React.FC<{ row: HealthRow }> = ({ row }) => (
 export const SessionChip: React.FC<{ topic: SnapshotTopic | undefined }> = ({ topic }) => {
   const [open, setOpen] = useState<boolean>(false);
   const box = useRef<HTMLDivElement>(null);
+  const pop = useRef<HTMLDivElement>(null);
   // “今天 11:22”“明天 11:43 后”跟着钟走：一分钟重算一次就够
   const now: number = useTick(60_000);
   const close = useCallback(() => setOpen(false), []);
-  useEffect(() => {
-    if (!open) return undefined;
-    const away = (e: MouseEvent): void => {
-      if (!box.current?.contains(e.target as Node)) close();
-    };
-    const esc = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape') close();
-    };
-    document.addEventListener('mousedown', away);
-    document.addEventListener('keydown', esc);
-    return () => {
-      document.removeEventListener('mousedown', away);
-      document.removeEventListener('keydown', esc);
-    };
-  }, [open, close]);
+  const popStyle = useFloatingPop({
+    open,
+    triggerRef: box,
+    popRef: pop,
+    width: 360,
+    estHeight: 260,
+    align: 'right',
+    onClose: close,
+  });
   const v: HealthView | null = topic ? healthView(topic, now) : null;
   if (!v) return null;
   return (
@@ -76,19 +73,29 @@ export const SessionChip: React.FC<{ topic: SnapshotTopic | undefined }> = ({ to
         <SessionRing pct={v.pct} tone={v.tone} />
         <span className="sx-n">{v.short}</span>
       </button>
-      {open ? (
-        <div className="sx-pop" role="dialog" aria-label={v.head} data-testid="session-pop">
-          <div className="sx-h">
-            {v.head}
-            {topic && engineText(topic) ? <small>{engineText(topic)}</small> : null}
-          </div>
-          <div className="sx-rows">
-            {v.rows.map((row: HealthRow) => (
-              <Row key={row.label} row={row} />
-            ))}
-          </div>
-        </div>
-      ) : null}
+      {open
+        ? createPortal(
+            <div
+              ref={pop}
+              className="sx-pop sx-pop-portal"
+              role="dialog"
+              aria-label={v.head}
+              data-testid="session-pop"
+              style={popStyle ?? { position: 'fixed', left: 8, top: 8, width: 360, zIndex: 70, visibility: 'hidden' }}
+            >
+              <div className="sx-h">
+                {v.head}
+                {topic && engineText(topic) ? <small>{engineText(topic)}</small> : null}
+              </div>
+              <div className="sx-rows">
+                {v.rows.map((row: HealthRow) => (
+                  <Row key={row.label} row={row} />
+                ))}
+              </div>
+            </div>,
+            portalRoot(),
+          )
+        : null}
     </div>
   );
 };

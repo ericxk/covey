@@ -1,7 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Link, Navigate, useLocation, useParams } from 'react-router-dom';
 import { FolderOpen, Play, X } from 'lucide-react';
-import { toast } from 'sonner';
 import type { SnapshotProject, SnapshotTopic } from '@shared/api.interface';
 import { useIsDesktop, useIsWide } from '@client/src/hooks/use-breakpoint';
 import { newOpId, useReport, useSnapshot } from '@client/src/hooks/use-workbench';
@@ -15,10 +14,12 @@ import { TIMELINE_ID } from './ProjectReport';
 import { Head } from './Shell';
 import { Pill } from './ui';
 import { haltWords, isHalted, leadOf, metrics, ownTopics, projectNote, projectPill, type ProjectMetrics } from './projectData';
-import { TopicBadge } from './RoleAvatar';
+import { RoleAvatar, TopicBadge } from './RoleAvatar';
 import { ProjectMenu, ProjectOps } from './ProjectOps';
 import { useOutboxOp } from './sendOp';
-import { setProjectDefaultView, useProjectDefaultView, type ProjectDefaultView } from './sidePrefs';
+import { useCanProjectAvatar, useProjectAvatarIntents, useProjectRenameIntents, withProjectAvatarIntents } from './TitleEdit';
+import { openAvatarPicker } from './ProjectAvatarPicker';
+import { RENAME_MS } from '@client/src/data/topicRename';
 import './recover.css';
 import './mproj.css';
 import { byUpdated, isRunning, isWaiting, toneOf } from './lib';
@@ -27,15 +28,15 @@ import './projects.css';
 import './projectmenu.css';
 
 
-/** 专项页（对话优先 + 可选简报偏好）：打开 /projects/<key> 默认直接进入负责人「对话」（用户也可一键设为默认进「简报」），
+/** 专项页（对话优先）：打开 /projects/<key> 默认直接进入负责人「对话」，
  * 顶栏可随时在「对话」「简报」「记忆」间切换；子话题清单、规矩与文件收进按需右滑抽屉（手机走 /rail）。
  * 旧地址 /progress、/graph 跳去 /brief，/report 跳去 /brief#bo-timeline，/chat 始终进入负责人对话。 */
 type View = 'chat' | 'brief' | 'rail' | 'memory';
 
-const ProjectTabs: React.FC<{ base: string; view: View; defaultView: ProjectDefaultView; mobile?: boolean }> = ({ base, view, defaultView, mobile }) => {
+const ProjectTabs: React.FC<{ base: string; view: View; mobile?: boolean }> = ({ base, view, mobile }) => {
   const items: [View, string, string][] = [
-    ['chat', defaultView === 'chat' ? '' : '/chat', '对话'],
-    ['brief', defaultView === 'brief' ? '' : '/brief', '简报'],
+    ['chat', '', '对话'],
+    ['brief', '/brief', '简报'],
     ['memory', '/memory', '记忆'],
   ];
   const on = (v: View): string => (view === v ? 'on' : '');
@@ -92,15 +93,30 @@ const Fallback: React.FC<{ topics: SnapshotTopic[]; sel: string | undefined; des
   );
 };
 
+function projectKeyOfPath(pathname: string): string {
+  const m: RegExpMatchArray | null = /^\/projects\/([^/]+)(?:\/|$)/u.exec(pathname);
+  if (!m) return '';
+  try {
+    return decodeURIComponent(m[1]);
+  } catch {
+    return m[1];
+  }
+}
+
 const ProjectPage: React.FC = () => {
-  const { key = '' } = useParams();
+  const params = useParams();
   const loc = useLocation();
+  const key: string = projectKeyOfPath(loc.pathname) || params.key || '';
   const desktop: boolean = useIsDesktop();
   const wide: boolean = useIsWide();
-  const defaultView: ProjectDefaultView = useProjectDefaultView();
   const [drawerOpen, setDrawerOpen] = useState<boolean>(false);
   const { data: snap } = useSnapshot();
-  const { data: rep } = useReport(key);
+  const projectRenames = useProjectRenameIntents();
+  const projectAvatars = useProjectAvatarIntents();
+  const canProjectAvatar: boolean = useCanProjectAvatar();
+  const rest: string = loc.pathname.slice(`/projects/${encodeURIComponent(key)}`.length);
+  const needReport: boolean = rest.startsWith('/brief');
+  const { data: rep } = useReport(key, needReport);
 
   useEffect(() => {
     setDrawerOpen(false);
@@ -115,10 +131,14 @@ const ProjectPage: React.FC = () => {
     return () => window.removeEventListener('keydown', onKey);
   }, [drawerOpen]);
 
-  const p: SnapshotProject | undefined = snap?.projects.find((x: SnapshotProject) => x.key === key);
   if (!snap) return null;
-  if (!p) return <Navigate to="/" replace />;
-  const rest: string = loc.pathname.slice(`/projects/${encodeURIComponent(key)}`.length);
+  const projectsWithAvatars: readonly SnapshotProject[] = withProjectAvatarIntents(snap.projects, projectAvatars, Date.now());
+  const rawProj: SnapshotProject | undefined = projectsWithAvatars.find((x: SnapshotProject) => x.key === key);
+  if (!rawProj) return <Navigate to="/" replace />;
+  const renameIntent = projectRenames.get(rawProj.key);
+  const p: SnapshotProject = renameIntent && Date.now() - renameIntent.t <= RENAME_MS && renameIntent.title
+    ? { ...rawProj, title: renameIntent.title }
+    : rawProj;
   const base: string = `/projects/${encodeURIComponent(key)}`;
   // compat(旧地址跳转，L8)：旧书签和已发出的飞书卡片、文档里的旧链接跳到简报或对话；/chat 始终进对话，/brief 始终进简报
   if (rest.startsWith('/progress') || rest.startsWith('/graph')) return <Navigate to={`${base}/brief`} replace />;
@@ -133,7 +153,7 @@ const ProjectPage: React.FC = () => {
         ? 'rail'
         : rest.startsWith('/memory')
           ? 'memory'
-          : defaultView;
+          : 'chat';
   const topics: SnapshotTopic[] = ownTopics(snap, p);
   const lead: SnapshotTopic | undefined = leadOf(snap, p);
   const view: View = asked === 'rail' && ((desktop && wide) || !lead) ? 'chat' : asked;
@@ -142,19 +162,32 @@ const ProjectPage: React.FC = () => {
   const { tone: pillTone, text: pillText } = projectPill(p, topics.map(listTone), lead);
   const started: string = m.startedAt ? `${dayKey(m.startedAt) === dayKey(Date.now() / 1000) ? '今天 ' : ''}${shortWhen(m.startedAt)} 起` : '';
   const selTopic: string | undefined = rest.startsWith('/t/') ? decodeURIComponent(rest.slice(3)) : undefined;
-  const toggleDefaultView = (): void => {
-    const next: ProjectDefaultView = defaultView === 'chat' ? 'brief' : 'chat';
-    setProjectDefaultView(next);
-    toast.success(next === 'chat' ? '已设为进专项默认打开「负责人对话」' : '已设为进专项默认打开「简报」');
-  };
-  const briefTo: string = defaultView === 'brief' ? base : `${base}/brief`;
+  const briefTo: string = `${base}/brief`;
+  const canEditAvatar: boolean = canProjectAvatar && p.status !== '已取消';
+  const avatarTag: React.ReactNode = canEditAvatar ? (
+    <button
+      type="button"
+      className="pj-av-btn"
+      title="点击更换负责人头像"
+      aria-label={`更换「${p.title}」的负责人头像`}
+      data-testid="project-head-avatar"
+      onClick={(e: React.MouseEvent<HTMLButtonElement>) => {
+        const r: DOMRect = e.currentTarget.getBoundingClientRect();
+        openAvatarPicker(p.key, { left: r.left, right: r.right, top: r.top, bottom: r.bottom }, true);
+      }}
+    >
+      <RoleAvatar name={p.avatar} size={24} />
+    </button>
+  ) : (
+    <span className="pj-av-static"><RoleAvatar name={p.avatar} size={24} /></span>
+  );
   return (
     <>
       <Head
         title={p.title}
         sub={<>{p.goal ? `目标：${projectNote(p)}` : projectNote(p)}</>}
         badge={<Pill tone={pillTone} text={pillText} big />}
-        tags={undefined}
+        tags={avatarTag}
         back={desktop ? undefined : '/projects'}
         expand
         right={
@@ -163,16 +196,7 @@ const ProjectPage: React.FC = () => {
               {p.counts.running ? <span className="t2 short" style={{ fontSize: 12 }}>{p.counts.running} 在做</span> : null}
               {started ? <span className="tag t">{started}</span> : null}
               <span style={{ width: 8 }} />
-              <ProjectTabs base={base} view={view} defaultView={defaultView} />
-              <button
-                type="button"
-                className="btn sm pj-def-btn"
-                onClick={toggleDefaultView}
-                title={`进专项默认打开：${defaultView === 'chat' ? '对话优先' : '简报优先'}，点一下切换`}
-                data-testid="project-default-view-toggle"
-              >
-                默认：{defaultView === 'chat' ? '对话' : '简报'}
-              </button>
+              <ProjectTabs base={base} view={view} />
               {view === 'chat' && lead ? (
                 <button
                   type="button"
@@ -195,7 +219,7 @@ const ProjectPage: React.FC = () => {
       />
       {/* 收尾、停止收进标题栏的 ⋯，不再单独占一整行；护栏停住的专项照旧是这条停住条（继续、收尾） */}
       {halted ? <HaltBar key={p.key} p={p} /> : null}
-      {desktop ? null : <ProjectTabs base={base} view={view} defaultView={defaultView} mobile />}
+      {desktop ? null : <ProjectTabs base={base} view={view} mobile />}
       <div style={{ display: 'flex', flex: 1, minHeight: 0, marginTop: view === 'brief' ? 8 : 0 }}>
         {view === 'brief' ? (
           <ProjectBriefOne key={p.key} p={p} snap={snap} lead={lead} base={base} rep={rep} topics={topics} />

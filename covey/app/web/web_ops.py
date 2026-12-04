@@ -97,7 +97,7 @@ import time
 from pathlib import Path
 
 from covey.app.turns import auto_retry
-from covey.app.project import project_clicks, project_lead, project_loop, project_tools
+from covey.app.project import project_clicks, project_lead, project_loop, project_members, project_tools
 from covey.app.memory import memory_collect, memory_proof
 from covey.app.answers import WEB, AnswerBy, AnswerIncomplete, answer_fields, skip_all_fields, submitted_answer
 from covey.app.binding import stale_job_card
@@ -108,7 +108,7 @@ from covey.app.web import web_files, web_memory, web_quota
 from covey.app.web.web_settings import WebSettings
 from covey.app.web.web_turns import STOP_AUTO_RETRY
 from covey.core import board_read, by_line, inbound_ledger, collab, collab_records, failure, home_files, memstore, project_memory, projects, revisits, triage, turn_source, web_sync
-from covey.core import spaces, topic_pins
+from covey.core import avatars, spaces, topic_pins
 from covey.core.attachments import message_words
 from covey.core.butler import is_butler_root
 from covey.core.history_storage import append_history
@@ -182,6 +182,19 @@ class Ops:
         # and an operation reads nothing more than it did before.
         self.shown = lambda: {}
         self.groups_changed = lambda: None  # A group's record changed (its 不管了): app/web/web_sync.py reads the groups again.
+        self._touched_lock = threading.Lock()
+        self._touched_projects = {}  # op_id -> list of project ids modified by topic_move / project_rename (for K5 ack push).
+
+    def _note_projects(self, op_id: str, *pids) -> None:
+        ids = [str(p) for p in pids if p]
+        if not op_id or not ids:
+            return
+        with self._touched_lock:
+            self._touched_projects[op_id] = ids
+
+    def pop_touched_projects(self, op_id: str) -> list:
+        with self._touched_lock:
+            return self._touched_projects.pop(op_id, [])
 
     @property
     def runtime(self):
@@ -218,7 +231,9 @@ class Ops:
                        "memory_edit": self.memory_edit, "upgrade": self.upgrade,
                        "quota_refresh": self.quota_refresh, "schedule_save": self.schedule_save,
                        "schedule_remove": self.schedule_remove,
-                       "topic_pin": self.topic_pin, "topic_rename": self.topic_rename}.get(kind)
+                       "topic_pin": self.topic_pin, "topic_rename": self.topic_rename,
+                       "topic_move": self.topic_move, "project_rename": self.project_rename,
+                       "project_avatar": self.project_avatar}.get(kind)
             if handler is None:
                 raise ValueError(f"不认识的操作：{kind[:20]}")
             chat = self.runtime.access.owner_chat()
@@ -747,6 +762,95 @@ class Ops:
         if not cleaned:
             return "已恢复成自动的标题" if changed else "本来就是自动的标题"
         return f"已改名：{topic_title(state, topic)}" if changed else "名字没变"
+
+    # -- topic_move --------------------------------------------------------------------------------------------------------
+
+    def topic_move(self, state, chat, row, payload) -> str:
+        """Move an ordinary private-chat topic into/between projects or out to independent (v66, app/project/project_members.py move_topic)."""
+        if self.runtime.access.is_owner(self.runtime.owner_open_id or "") is not True:
+            raise ValueError("只有机器人的使用者能调整话题归属")
+        if not projects.enabled():
+            raise ValueError("专项功能未开启，无法调整话题归属")
+        topic = str(row.get("topic_key") or "")
+        if not TOPIC_ID.fullmatch(topic):
+            raise ValueError("没有话题编号")
+        owner_chat = self.runtime.access.owner_chat()
+        if chat != owner_chat:
+            raise ValueError("群里的话题不能归入专项")
+        data = read_object(topic_file(state, topic))
+        if not data or data.get("chat_id") != owner_chat:
+            raise ValueError("这个话题不认识，或不在你的私聊里")
+        if is_butler_root(topic, owner_chat):
+            raise ValueError("大厅管家话题不能移动归属")
+        found = projects.topic_project(state, topic)
+        if (found is not None and found.role == projects.LEAD) or any(
+            r.get("lead_topic_id") == topic for r in projects.records(state, owner_chat)
+        ):
+            raise ValueError("专项负责人主话题不能移动归属")
+        if data.get("proxy"):
+            raise ValueError("代答话题不能移动归属")
+        if data.get("retired"):
+            raise ValueError("已下线的话题不能移动归属")
+        raw_target = payload.get("project_key")
+        if raw_target is None or raw_target == "":
+            target_pid = None
+        elif isinstance(raw_target, str) and projects.valid_id(raw_target):
+            target_rec = projects.read_record(state, raw_target)
+            if not target_rec or target_rec.get("chat_id") != owner_chat:
+                raise ValueError("目标专项不认识，或不在你的私聊里")
+            if projects.state_of(target_rec) not in (projects.ACTIVE, projects.PAUSED):
+                raise ValueError("目标专项已经结束，不能再归入话题")
+            target_pid = raw_target
+        else:
+            raise ValueError("目标专项编号格式不对")
+        changed, old_pid, new_pid = project_members.move_topic(state, topic, target_pid, by="owner", log=self.runtime.log)
+        if not changed:
+            return "归属没变"
+        self._note_projects(str(row.get("op_id") or ""), old_pid, new_pid)
+        if new_pid is None:
+            return "已移出专项"
+        raw_name = str((projects.read_record(state, new_pid) or {}).get("name") or new_pid)
+        name = raw_name if len(raw_name) <= 30 else raw_name[:29] + "…"
+        return f"已归入专项「{name}」"
+
+    # -- project_rename ----------------------------------------------------------------------------------------------------
+
+    def project_rename(self, state, chat, row, payload) -> str:
+        """Rename a project from the page (v66, core/projects.py set_name): writes name_by='owner' and preserves updated_at."""
+        if not projects.enabled():
+            raise ValueError("专项功能未开启，无法给专项改名")
+        record = self.owned_project(state, chat, row, "改名")
+        if projects.state_of(record) == projects.CANCELLED:
+            raise ValueError("已取消的专项不能改名")
+        title = payload.get("title")
+        if not isinstance(title, str):
+            raise ValueError("名字要是文字")
+        pid = str(record["id"])
+        changed, name = projects.set_name(state, pid, title, by="owner")
+        if changed:
+            self._note_projects(str(row.get("op_id") or ""), pid)
+            return f"已改名：{name}"
+        return "名字没变"
+
+    # -- project_avatar ----------------------------------------------------------------------------------------------------
+
+    def project_avatar(self, state, chat, row, payload) -> str:
+        """Change a project lead's avatar from the page (v66, core/avatars.py set_lead_name): shared with Feishu cards."""
+        if not projects.enabled():
+            raise ValueError("专项功能未开启，无法更换专项头像")
+        record = self.owned_project(state, chat, row, "换头像")
+        if projects.state_of(record) == projects.CANCELLED:
+            raise ValueError("已取消的专项不能更换头像")
+        avatar = payload.get("avatar")
+        if not isinstance(avatar, str) or avatar not in avatars.POOL:
+            raise ValueError("这个头像不在候选里")
+        pid = str(record["id"])
+        owner_chat = str(record.get("chat_id") or self.runtime.access.owner_chat() or "")
+        changed, chosen = avatars.set_lead_name(state, owner_chat, pid, avatar)
+        if changed:
+            self._note_projects(str(row.get("op_id") or ""), pid)
+            return "已更换专项头像"
+        return f"当前已是这个头像（{chosen}）"
 
     # -- forget ------------------------------------------------------------------------------------------------------------
 

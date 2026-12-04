@@ -222,9 +222,10 @@
   padding: 16px 20px;
 }
 
-/* 清理实心彩色 T 号块：统一冷静等宽 T 号，语义圆点排在 T 号左侧不重叠，选中行高对比度 */
-.cv.cv .a-tbadge,
-.cv.cv .a-tbadge:not(.none),
+/* 清理侧栏和密集列表里的实心彩色 T 号块，改用冷静等宽 T 号；同时明确保留对话消息头、移动页头与大厅引用中的话题头像底色，
+   绝不让延迟加载的 room.css / unify.css 里的白字掉在透明底上变成隐形 */
+.cv.cv :is(.a-side, .nb-board, .pl-row, .rps, .a-shit, .a-sdirect, .v34-row, .hd .l1) .a-tbadge,
+.cv.cv :is(.a-side, .nb-board, .pl-row, .rps, .a-shit, .a-sdirect, .v34-row, .hd .l1) .a-tbadge:not(.none),
 .cv.cv .a-side .a-tlogo .a-tbadge:not(.none),
 .cv.cv.light .a-side .a-tlogo .a-tbadge:not(.none),
 .cv.cv .a-side .a-tp.on .a-tlogo .a-tbadge:not(.none),
@@ -241,6 +242,70 @@
   line-height: 1.2;
   padding: 0;
   box-shadow: none;
+}
+
+/* 对话消息头、移动话题顶栏与大厅引用/胶囊：话题 T 号作为真实头像清晰可见（权重高于按需加载的 room.css / unify.css） */
+.cv.cv .msg > .who .a-tbadge,
+.cv.cv .msg > .who .a-tbadge:not(.none),
+.cv.cv.light .msg > .who .a-tbadge:not(.none) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  height: 26px;
+  min-width: 34px;
+  padding: 0 8px;
+  border-radius: 7px;
+  background: var(--tc, var(--a1));
+  color: #ffffff;
+  font-family: var(--mono);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1;
+  border: 0;
+  box-shadow: none;
+}
+
+.cv.cv .msg > .who .a-tbadge.none,
+.cv.cv.light .msg > .who .a-tbadge.none {
+  background: var(--s3);
+  color: var(--t1);
+  border: 1px solid var(--line2);
+}
+
+.cv.cv .msg > .who .rm-pic .a-avatar {
+  width: 28px;
+  height: 28px;
+  display: block;
+  border-radius: 50%;
+  object-fit: cover;
+}
+
+.cv.cv .msg > .who .a-avatar-empty {
+  width: 28px;
+  height: 28px;
+  padding: 4px;
+  border-radius: 50%;
+  background: var(--s3);
+  color: var(--t2);
+}
+
+.cv.cv .mtop h1 .a-tbadge,
+.cv.cv .mtop h1 .a-tbadge:not(.none),
+.cv.cv.light .mtop h1 .a-tbadge:not(.none) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 20px;
+  min-width: 28px;
+  padding: 0 6px;
+  border-radius: 5px;
+  background: var(--tc, var(--a1));
+  color: #ffffff;
+  font-family: var(--mono);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
 }
 
 .cv.cv .a-side .a-tp.on .a-tlogo .a-tbadge:not(.none),
@@ -330,6 +395,8 @@
 
 /* ---------- 3. 主区顶部多话题工作标签栏（WorkTabBar） ---------- */
 .cv .wt-bar {
+  position: relative;
+  z-index: 15;
   height: 40px;
   flex: none;
   background: var(--bg-tabbar);
@@ -339,6 +406,7 @@
   padding: 0 8px;
   gap: 4px;
   min-width: 0;
+  user-select: none;
 }
 
 .cv .wt-home {
@@ -389,14 +457,14 @@
 }
 
 .cv .wt-tab {
-  height: 34px;
+  height: 36px;
   max-width: 220px;
   min-width: 96px;
-  padding: 0 6px 0 10px;
+  padding: 0 4px 0 0;
   border-radius: 6px 6px 0 0;
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 2px;
   font-size: 12px;
   color: var(--t3);
   border: 1px solid transparent;
@@ -416,7 +484,7 @@
   border-color: var(--line);
   position: relative;
   top: 1px;
-  height: 35px;
+  height: 37px;
 }
 
 .cv .wt-tab.unseen .wt-lbl {
@@ -428,6 +496,7 @@
   flex: 1;
   min-width: 0;
   height: 100%;
+  padding: 0 4px 0 10px;
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -1251,27 +1320,63 @@
   color: var(--t1);
 }
 
-/* ---------- 8b. 侧栏底栏单行不折行 + Orca 行内改名与拖拽排序 + 专项对话优先 ---------- */
+/* ---------- 8b. 侧栏底栏单行不折行 + Orca 零重叠行内改名与跨专项拖放 + 头像选择器 + Portal 浮层 ---------- */
 .cv.cv .sidefoot {
   gap: 6px;
   padding: 0 8px;
   flex-wrap: nowrap;
 }
 
+/* settings.css 延迟加载前也要保证齿轮图标与「设置」文字同行横向排布 */
 .cv.cv .sidefoot .sidelink {
-  white-space: nowrap;
-  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
   gap: 6px;
+  height: 30px;
   padding: 0 6px;
+  border-radius: 6px;
+  color: var(--t2);
+  font-size: 12px;
+  font-weight: 500;
+  text-decoration: none;
+  white-space: nowrap;
+  flex: 0 0 auto;
+  min-width: auto;
+  overflow: visible;
+}
+
+.cv.cv .sidefoot .sidelink:hover {
+  background: var(--hover);
+  color: var(--t1);
+}
+
+.cv.cv .sidefoot .sidelink svg {
+  width: 15px;
+  height: 15px;
+  flex-shrink: 0;
+  display: block;
 }
 
 .cv.cv .sidefoot .sidelink .a-badge {
   flex-shrink: 0;
+  margin-left: 1px;
+}
+
+.cv.cv .side.mini .sidefoot .sidelink {
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  justify-content: center;
+  position: relative;
 }
 
 .cv.cv .sidefoot .up-new {
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  line-height: 20px;
   white-space: nowrap;
-  flex-shrink: 1;
+  flex: 0 1 auto;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1279,15 +1384,25 @@
   padding: 0 6px;
 }
 
-.cv .a-tpw .a-editb {
+.cv.cv .sidefoot .theme-tg {
+  margin-left: auto;
+  flex-shrink: 0;
+}
+
+.cv.cv .side.mini .sidefoot .theme-tg {
+  margin-left: 0;
+}
+
+/* 侧栏话题行与专项行行内改名/置顶按钮：仅在悬停或键盘 :focus-visible 时出现，并干净替换掉时间文字/计数，绝不重叠 */
+.cv.cv .a-tpw .a-editb {
   position: absolute;
-  right: 26px;
+  right: 28px;
   top: 50%;
   transform: translateY(-50%);
   width: 22px;
   height: 22px;
   border: 0;
-  border-radius: 4px;
+  border-radius: 5px;
   background: transparent;
   color: var(--t3);
   display: inline-flex;
@@ -1296,24 +1411,146 @@
   opacity: 0;
   pointer-events: none;
   cursor: pointer;
+  z-index: 2;
 }
 
-.cv .a-tpw .a-editb svg {
+.cv.cv .a-tpw .a-editb.solo {
+  right: 4px;
+}
+
+.cv.cv .a-tpw .a-editb svg,
+.cv.cv .a-grph .a-editb svg {
   width: 12px;
   height: 12px;
 }
 
-.cv .a-tpw:hover .a-editb,
-.cv .a-tpw:focus-within .a-editb {
+/* 用 :hover 和 :has(:focus-visible) 替代 :focus-within，避免鼠标点选话题后非悬停行一直挂着铅笔按钮 */
+.cv.cv .a-tpw:hover .a-editb,
+.cv.cv .a-tpw:has(:focus-visible) .a-editb {
   opacity: 1;
   pointer-events: auto;
 }
 
-.cv .a-tpw .a-editb:hover {
-  background: var(--hover);
+.cv.cv .a-tpw:focus-within:not(:hover):not(:has(:focus-visible)) .a-editb {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.cv.cv .a-tpw:focus-within:not(:hover):not(:has(:focus-visible)):not(.pinned) .a-pinb {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.cv.cv .a-tpw:focus-within:not(:hover):not(:has(:focus-visible)) .a-tp:not(.on) {
+  background: transparent;
+}
+
+.cv.cv .a-tpw .a-pinb {
+  top: 50%;
+  transform: translateY(-50%);
+  z-index: 2;
+}
+
+.cv.cv .a-tpw:hover .a-editb:hover,
+.cv.cv .a-tpw .a-editb:hover {
+  background: var(--s3);
   color: var(--t1);
 }
 
+/* 悬停或键盘聚焦时隐藏时间/发起人文字与未读蓝点，并为按钮留足右侧安全区，保证按钮与文字零重叠 */
+.cv.cv .a-tpw:is(:hover, :has(:focus-visible)) .a-tmeta,
+.cv.cv .a-tpw:is(:hover, :has(:focus-visible)) .a-tby,
+.cv.cv .a-tpw:is(:hover, :has(:focus-visible)) .a-blue {
+  opacity: 0;
+  visibility: hidden;
+  width: 0;
+  overflow: hidden;
+  margin: 0;
+}
+
+.cv.cv .a-tpw.has-two-acts:is(:hover, :has(:focus-visible)) .a-tp {
+  padding-right: 56px;
+}
+
+.cv.cv .a-tpw.has-one-act:is(:hover, :has(:focus-visible)) .a-tp {
+  padding-right: 32px;
+}
+
+@media (hover: none) {
+  .cv.cv .a-tpw .a-editb {
+    display: none;
+  }
+}
+
+/* 专项行原地改名按钮与编辑态（同零重叠策略） */
+.cv.cv .a-grph {
+  position: relative;
+}
+
+.cv.cv .a-grph .a-editb {
+  position: absolute;
+  right: 4px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 22px;
+  height: 22px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--t3);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  opacity: 0;
+  pointer-events: none;
+  cursor: pointer;
+  z-index: 2;
+}
+
+.cv.cv .a-grph:is(:hover, :has(:focus-visible)) .a-editb {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.cv.cv .a-grph .a-editb:hover {
+  background: var(--s3);
+  color: var(--t1);
+}
+
+.cv.cv .a-grph.has-proj-edit:is(:hover, :has(:focus-visible)) .a-cnt {
+  opacity: 0;
+  visibility: hidden;
+}
+
+.cv.cv .a-grph.has-proj-edit:is(:hover, :has(:focus-visible)) .a-gname {
+  padding-right: 28px;
+}
+
+.cv.cv .a-grph.a-proj-editing .a-gname-editing {
+  flex: 1;
+  min-width: 0;
+  padding-right: 4px;
+}
+
+.cv.cv .a-grph.a-proj-editing .rn-edit {
+  flex: 1;
+  min-width: 0;
+}
+
+.cv.cv .a-grph.a-proj-editing .rn-input {
+  width: 100%;
+  font-size: 13px;
+  font-weight: 600;
+  padding: 1px 6px;
+}
+
+@media (hover: none) {
+  .cv.cv .a-grph .a-editb {
+    display: none;
+  }
+}
+
+/* 拖拽排序（2px 细线） vs 跨专项归入（整行柔和高亮框 +「归入」微胶囊） */
 .cv .a-tpw.dragging,
 .cv .a-grp.dragging {
   opacity: 0.45;
@@ -1329,12 +1566,40 @@
   box-shadow: inset 0 -2px 0 var(--a1);
 }
 
+.cv .a-grp.drag-into > .a-grph {
+  background: var(--accent-bg);
+  box-shadow: inset 0 0 0 1.5px var(--a1);
+}
+
+.cv.cv .a-grp.drag-into > .a-grph .a-editb {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.cv.cv .a-grp.drag-into > .a-grph .a-cnt {
+  visibility: hidden;
+}
+
+.cv .a-drop-pill {
+  flex: none;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--a1);
+  color: #ffffff;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 18px;
+  white-space: nowrap;
+}
+
 .cv .a-pins.drag-over {
-  background: var(--a1-bg);
+  background: var(--accent-bg);
   border-radius: 6px;
 }
 
-.cv .a-pin-drop {
+.cv .a-pin-drop,
+.cv .a-loose-drop {
   margin: 4px 10px 6px;
   padding: 6px 10px;
   border: 1px dashed var(--line2);
@@ -1344,16 +1609,151 @@
   color: var(--t3);
 }
 
-.cv .a-pin-drop.drag-over {
+.cv .a-pin-drop.drag-over,
+.cv .a-loose-drop.drag-over,
+.cv .sec.a-sech.drag-over {
   border-color: var(--a1);
   color: var(--a1);
-  background: var(--a1-bg);
+  background: var(--accent-bg);
 }
 
-.cv .pj-def-btn {
-  font-size: 12px;
-  color: var(--t2);
+/* 侧栏右键菜单分组线与长专项名省略 */
+.cv .tp-ctx-grp {
+  margin: 4px 0;
+  padding: 4px 0;
+  border-top: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.cv .tp-ctx-trunc {
+  display: inline-block;
+  max-width: 170px;
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
+  vertical-align: bottom;
+}
+
+/* 专项页头可点击头像 & 20 候选头像选择浮层 */
+.cv .pj-av-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 50%;
+  background: transparent;
+  cursor: pointer;
+  flex: none;
+}
+
+.cv .pj-av-btn:hover,
+.cv .pj-av-btn:focus-visible {
+  border-color: var(--a1);
+  background: var(--hover);
+  outline: none;
+}
+
+.cv .pj-av-static {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+}
+
+.cv .pj-av-pop {
+  border: 1px solid var(--line2);
+  border-radius: 12px;
+  background: var(--bg-canvas);
+  box-shadow: var(--shadow);
+  padding: 10px;
+  overflow-y: auto;
+}
+
+.cv .pj-av-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+  padding: 0 2px;
+}
+
+.cv .pj-av-head b {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--t1);
+}
+
+.cv .pj-av-head span {
+  font-size: 11px;
+  color: var(--t3);
+  font-family: var(--mono);
+}
+
+.cv .pj-av-grid {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.cv .pj-av-opt {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 44px;
+  padding: 0;
+  border: 1.5px solid transparent;
+  border-radius: 9px;
+  background: var(--bg-subtle);
+  cursor: pointer;
+}
+
+.cv .pj-av-opt:hover,
+.cv .pj-av-opt:focus-visible {
+  border-color: var(--line2);
+  background: var(--hover);
+  outline: none;
+}
+
+.cv .pj-av-opt.on {
+  border-color: var(--a1);
+  background: var(--accent-bg);
+}
+
+.cv .pj-av-used {
+  position: absolute;
+  right: 2px;
+  bottom: 2px;
+  padding: 0 4px;
+  border-radius: 4px;
+  background: var(--bg-canvas);
+  border: 1px solid var(--line);
+  color: var(--t3);
+  font-style: normal;
+  font-size: 11px;
+  line-height: 14px;
+}
+
+/* 统一 Portal 顶层浮层：彻底摆脱旧 absolute right:0、.side contain 和 .feedwrap::before 渐变遮罩影响 */
+.cv.cv .sx-pop.sx-pop-portal,
+.cv.cv.m .sx-pop.sx-pop-portal,
+.cv.cv .mm-pop.mm-pop-portal,
+.cv.cv.m .mm-pop.mm-pop-portal,
+.cv.cv .pj-pop.pj-pop-portal,
+.cv.cv .rm-menu.rc-menu-portal,
+.cv.cv .st-popx.st-popx-portal {
+  right: auto;
+  max-width: calc(100vw - 16px);
+  overflow-y: auto;
+  box-shadow: var(--shadow);
+  background: var(--bg-canvas);
 }
 
 .cv .rm-lead-links {
@@ -1386,6 +1786,64 @@
   .cv .st-in.st-flat {
     padding: 16px 16px 40px;
   }
+}
+
+/* 运行态进展说明（chatTurn.tsx）：默认露出最新几条已提交进展，条目较多时折叠展开且不撑爆版面 */
+.cv .live-notes {
+  margin-top: 8px;
+  padding: 2px 0 2px 12px;
+  border-left: 2px solid color-mix(in srgb, var(--a1) 40%, transparent);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.cv .live-notes-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  align-self: flex-start;
+  padding: 2px 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--s2);
+  color: var(--t2);
+  font-size: 12px;
+  line-height: 1.5;
+  cursor: pointer;
+}
+
+.cv .live-notes-toggle:hover {
+  background: var(--hover);
+  color: var(--t1);
+}
+
+.cv .live-notes-toggle svg {
+  width: 13px;
+  height: 13px;
+  color: var(--t3);
+  flex: none;
+}
+
+.cv .live-notes-body {
+  color: var(--t2);
+  font-size: 14px;
+}
+
+.cv .live-notes-body.expanded {
+  max-height: 440px;
+  overflow-y: auto;
+  padding-right: 8px;
+}
+
+.cv .wf-trunc {
+  margin: 0 0 8px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: var(--s2);
+  color: var(--t3);
+  font-size: 12px;
+  line-height: 1.5;
 }
 
 @media (max-width: 767px) {

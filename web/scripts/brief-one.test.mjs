@@ -230,7 +230,7 @@ test('页面：进展有「列表 | 脉络」切换、默认列表；点 T 号�
   assert.match(flow, /className="bf-scrim" onClick=\{onClose\}/u);
   assert.match(flow, />打开话题<\/Link>/u);
   assert.match(flow, /<h4>前置依赖<\/h4>[\s\S]*<h4>当前目标<\/h4>[\s\S]*<h4>后续影响<\/h4>/u);
-  assert.doesNotMatch(flow, /GBOX|graphOf|width=\{/u);
+  assert.doesNotMatch(flow, /GBOX|graphOf/u);
   // 压暗的条目底色不透明（盖住后面的连线），只淡化字和边框（用户看到压暗的条目透出后面的线）
   const css = readFileSync(join(CV, 'briefone.css'), 'utf8');
   assert.match(css, /\.cv \.fd-card\.dim>\*,\.cv \.fm-card\.dim>\*,\.cv \.fm-pill\.dim>\*,\.cv \.fd-chip\.dim>\*\{opacity:\.35\}/u);

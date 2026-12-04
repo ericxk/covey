@@ -934,8 +934,8 @@ class MemoryCanvasTest(unittest.TestCase):
         self.assertIn("scope={scope}", page)
         self.assertIn('data-testid="project-decisions"', page)
         tabs = self.read("ProjectPage.tsx")
-        self.assertIn("['chat', defaultView === 'chat' ? '' : '/chat', '对话']", tabs)
-        self.assertIn("['brief', defaultView === 'brief' ? '' : '/brief', '简报']", tabs)
+        self.assertIn("['chat', '', '对话']", tabs)
+        self.assertIn("['brief', '/brief', '简报']", tabs)
         self.assertIn("['memory', '/memory', '记忆']", tabs)
         self.assertIn("<ProjectMemory key={p.key} p={p} />", tabs)
         # The canvas and its hooks split out of it (T1171), read as one.

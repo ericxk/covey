@@ -1,9 +1,11 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Link, Navigate, useLocation, useSearchParams } from 'react-router-dom';
 import { CalendarDays, ChevronLeft, ChevronRight } from 'lucide-react';
 import type { UsageDetailDay, UsageDetailResponse, UsageResponse } from '@shared/api.interface';
 import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
 import { useUsage, useUsageDetail } from '@client/src/hooks/use-workbench';
+import { portalRoot, useFloatingPop } from './useFloatingPop';
 import { pref, setPref } from './lib';
 import { fmtTok, shortWhen } from './format';
 import { UsageBars } from './UsageBars';
@@ -31,7 +33,7 @@ function rangeWords(r: Range, today: string): string {
 }
 
 /** 月历：点一天是这一天，再点一天是这两天之间；「用这段日期」才换 */
-const Calendar: React.FC<{ b: Bounds; r: Range; onDone: (r: Range) => void; onClose: () => void }> = ({ b, r, onDone, onClose }) => {
+const Calendar: React.FC<{ b: Bounds; r: Range; onDone: (r: Range) => void; onClose: () => void; popRef?: React.RefObject<HTMLDivElement | null>; style?: React.CSSProperties }> = ({ b, r, onDone, onClose, popRef, style }) => {
   const [pick, setPick] = useState<{ a: string; z: string | null }>({ a: r.from, z: isOneDay(r) ? null : r.to });
   const [ym, setYm] = useState<[number, number]>([Number(r.to.slice(0, 4)), Number(r.to.slice(5, 7))]);
   const lo: string = pick.z && pick.z < pick.a ? pick.z : pick.a;
@@ -43,7 +45,7 @@ const Calendar: React.FC<{ b: Bounds; r: Range; onDone: (r: Range) => void; onCl
   const go = (by: number): void => setYm(shiftMonth(ym[0], ym[1], by));
   const days: number = spanDays(lo, hi);
   return (
-    <div className="us-cal" role="dialog" aria-label="选日期">
+    <div ref={popRef} className="us-cal" role="dialog" aria-label="选日期" style={style}>
       <div className="us-cal-h">
         <button type="button" className="us-ico" aria-label="上个月" disabled={at <= minYm} onClick={() => go(-1)}><ChevronLeft size={16} /></button>
         <b>{ym[0]} 年 {ym[1]} 月</b>
@@ -73,9 +75,22 @@ const Calendar: React.FC<{ b: Bounds; r: Range; onDone: (r: Range) => void; onCl
 /** 工具条：今天 / 7 / 30 / 90 天 / 日期（月历），右边是选的日子；一天时两边有前一天、后一天 */
 const RangeBar: React.FC<{ r: Range; b: Bounds; asOf: string; onChange: (r: Range) => void }> = ({ r, b, asOf, onChange }) => {
   const [open, setOpen] = useState<boolean>(false);
+  const desktop: boolean = useIsDesktop();
   const box = useRef<HTMLDivElement>(null);
+  const pop = useRef<HTMLDivElement>(null);
+  const close = useCallback(() => setOpen(false), []);
+  const popStyle = useFloatingPop({
+    open,
+    enabled: desktop,
+    triggerRef: box,
+    popRef: pop,
+    width: 292,
+    estHeight: 320,
+    align: 'left',
+    onClose: close,
+  });
   useEffect(() => {
-    if (!open) return undefined;
+    if (!open || desktop) return undefined;
     const away = (e: MouseEvent): void => {
       if (box.current && !box.current.contains(e.target as Node)) setOpen(false);
     };
@@ -88,7 +103,7 @@ const RangeBar: React.FC<{ r: Range; b: Bounds; asOf: string; onChange: (r: Rang
       document.removeEventListener('mousedown', away);
       document.removeEventListener('keydown', esc);
     };
-  }, [open]);
+  }, [open, desktop]);
   const custom: boolean = r.preset === null;
   const prev: Range | null = isOneDay(r) ? stepDay(r, -1, b) : null;
   const next: Range | null = isOneDay(r) ? stepDay(r, 1, b) : null;
@@ -101,7 +116,21 @@ const RangeBar: React.FC<{ r: Range; b: Bounds; asOf: string; onChange: (r: Rang
         <button type="button" className="us-pick" aria-pressed={custom} aria-expanded={open} aria-label="选日期" onClick={() => setOpen(!open)}>
           <CalendarDays size={14} />{custom ? <span>{isOneDay(r) ? mmdd(r.from) : `${mmdd(r.from)} – ${mmdd(r.to)}`}</span> : null}
         </button>
-        {open ? <Calendar b={b} r={r} onClose={() => setOpen(false)} onDone={(x: Range) => { setOpen(false); onChange(x); }} /> : null}
+        {open
+          ? desktop
+            ? createPortal(
+                <Calendar
+                  b={b}
+                  r={r}
+                  popRef={pop}
+                  style={popStyle ?? { position: 'fixed', left: 8, top: 8, width: 292, zIndex: 70, visibility: 'hidden' }}
+                  onClose={() => setOpen(false)}
+                  onDone={(x: Range) => { setOpen(false); onChange(x); }}
+                />,
+                portalRoot(),
+              )
+            : <Calendar b={b} r={r} onClose={() => setOpen(false)} onDone={(x: Range) => { setOpen(false); onChange(x); }} />
+          : null}
       </div>
       <span className="us-when" title={asOf ? `更新于 ${asOf}` : undefined}>
         {isOneDay(r) ? (

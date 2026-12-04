@@ -99,7 +99,7 @@ export function pollMs(c: Calib, idle: boolean, base = 1000): number {
 /** 现在在哪类页（快照分级节拍用）：conv 话题页、大厅、专项对话（对话自己另取，快照只管侧栏角标）；quiet 设置、记忆、搜索这类；其余 board */
 export type PollPage = 'conv' | 'board' | 'quiet';
 export function pollPage(pathname: string): PollPage {
-  if (/^\/(butler|topics\/[^/]+|projects\/[^/]+\/(chat|t\/))/u.test(pathname)) return 'conv';
+  if (/^\/(butler|topics\/[^/]+|projects\/[^/]+(?:$|\/(chat|t\/)))/u.test(pathname)) return 'conv';
   if (/^\/(settings|memory|search|usage|schedules|new)(\/|$)/u.test(pathname)) return 'quiet';
   return 'board';
 }

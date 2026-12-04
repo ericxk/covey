@@ -4,10 +4,10 @@
 /** 这份网页（服务端和页面同一个构建）实现到的数据约定版本，同 docs/web.md「数据约定的版本」表的最新一行。
  * 服务端在 /openapi/sync/upsert、/openapi/sync/inbox 的响应里带上 contract（T1165，版本握手的第一步）：Covey 读到就记下对面是哪一版，
  * 退役旧约定的兼容分支前先看在用的网页都到了哪一版；旧服务端没有这个键，Covey 当它是不知道版本的旧网页。数据约定升版本时这里一起改 */
-export const CONTRACT_VERSION = 65;
+export const CONTRACT_VERSION = 66;
 
-/** memory_fix（v31）已下线：Covey 早就不认（T908），网页也不再发（T1161），服务端按不认识的 kind 拒收；upgrade（v39）：检查更新、全部更新，见 UpgradePayload；quota_refresh（v42）：账号与额度的「刷新」，不带 topic_key、project_key，payload 空；topic_pin（v59）：网页侧栏的「置顶」，见 TopicPinPayload；topic_rename（v60）：给话题改名，见 TopicRenamePayload；v43：记忆中心与仓库（`memory:*` 键、MemoryEditPayloadV43、repos_* 设置操作、启动与换配置的 repos），全是可选字段，旧 Covey 不推新键时与 v42 行为相同 */
-export const OUTBOX_KINDS = ['say', 'answer', 'stop', 'reopen', 'seen', 'forget', 'tidy', 'tidy_decide', 'settings', 'dismiss', 'launch', 'switch', 'recover', 'project_finish', 'project_stop', 'memory_undo', 'revisit_cancel', 'memory_edit', 'upgrade', 'quota_refresh', 'schedule_save', 'schedule_remove', 'topic_pin', 'topic_rename'] as const;
+/** memory_fix（v31）已下线：Covey 早就不认（T908），网页也不再发（T1161），服务端按不认识的 kind 拒收；upgrade（v39）：检查更新、全部更新，见 UpgradePayload；quota_refresh（v42）：账号与额度的「刷新」，不带 topic_key、project_key，payload 空；topic_pin（v59）：网页侧栏的「置顶」，见 TopicPinPayload；topic_rename（v60）：给话题改名，见 TopicRenamePayload；topic_move（v66）：跨专项调整话题归属或移出专项，见 TopicMovePayload；project_rename（v66）：给专项改名，见 ProjectRenamePayload；project_avatar（v66）：更换专项负责人头像，见 ProjectAvatarPayload；v43：记忆中心与仓库（`memory:*` 键、MemoryEditPayloadV43、repos_* 设置操作、启动与换配置的 repos），全是可选字段，旧 Covey 不推新键时与 v42 行为相同 */
+export const OUTBOX_KINDS = ['say', 'answer', 'stop', 'reopen', 'seen', 'forget', 'tidy', 'tidy_decide', 'settings', 'dismiss', 'launch', 'switch', 'recover', 'project_finish', 'project_stop', 'memory_undo', 'revisit_cancel', 'memory_edit', 'upgrade', 'quota_refresh', 'schedule_save', 'schedule_remove', 'topic_pin', 'topic_rename', 'topic_move', 'project_rename', 'project_avatar'] as const;
 export type OutboxKind = (typeof OUTBOX_KINDS)[number];
 export const isOutboxKind = (v: string): v is OutboxKind =>
   (OUTBOX_KINDS as readonly string[]).includes(v);
@@ -445,6 +445,8 @@ export interface TurnView {
   failure?: TurnFailure;
   /** v3 新增，都可选 */
   steps?: StepView[];
+  /** v66 新增，可选：步骤超过 80 步截断时的真实总步数；未截断或旧快照省略，前端回退 steps.length */
+  total_steps?: number;
   plan?: PlanItem[];
   usage?: TokenUsage;
   seconds?: number;
@@ -710,6 +712,30 @@ export interface TopicPinPayload {
   pinned: boolean;
   at?: number;
 }
+
+/** v66：跨专项调整话题归属（发件 kind=topic_move，要 topic_key、不带 project_key）。project_key 为专项 id 表示归入/切入该专项，null 或空串表示移出成为独立话题 */
+export interface TopicMovePayload {
+  project_key: string | null;
+}
+
+/** v66：给专项改名（发件 kind=project_rename，要 project_key、不带 topic_key）。title 不能为空，最多 PROJECT_TITLE_MAX 个字 */
+export interface ProjectRenamePayload {
+  title: string;
+}
+
+/** v66：专项负责人候选头像池（与 Covey core/avatars.py POOL 一致，由 test_overhaul_contract.py 对照） */
+export const PROJECT_AVATARS = [
+  'G-1', 'G-2', 'G-3', 'G-6', 'G-7', 'G-9',
+  'M-2', 'M-3', 'M-5', 'M-9', 'M-11', 'M-12',
+  'sea-crab', 'sea-jellyfish', 'sea-octopus', 'sea-puffer', 'sea-sponge', 'sea-starfish', 'sea-turtle', 'sea-whale',
+] as const;
+export type ProjectAvatarName = (typeof PROJECT_AVATARS)[number];
+
+/** v66：更换专项负责人头像（发件 kind=project_avatar，要 project_key、不带 topic_key）。avatar 必须来自 PROJECT_AVATARS */
+export interface ProjectAvatarPayload {
+  avatar: ProjectAvatarName;
+}
+export const PROJECT_TITLE_MAX = 60;
 
 /** v47：下一轮对会话做什么。what 是 compact（压缩）、rebuild（新开会话）或 none；when 是 now（正在压）、idle（空闲时后台压）、
  * before_turn（下一轮开头）、after_turn（这一轮还在做，结束时再定）或空串。code 见 docs/web.md「会话体检」 */

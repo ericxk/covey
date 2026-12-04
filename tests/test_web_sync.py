@@ -261,7 +261,7 @@ class ContractTest(WebCase):
         return [line for line in self.logs if line.startswith("web contract:")]
 
     def test_the_contract_this_covey_speaks_and_how_an_answer_says_one(self):
-        self.assertEqual(web_sync.CONTRACT_VERSION, 65)
+        self.assertEqual(web_sync.CONTRACT_VERSION, 66)
         self.assertEqual([web_sync.contract_of(answer) for answer in (
             {"contract": 58}, {"contract": 61}, {}, {"contract": "58"}, {"contract": 0}, {"contract": True}, None, [])],
             [58, 61, None, None, None, None, None, None])
@@ -272,13 +272,13 @@ class ContractTest(WebCase):
         self.web.contract = 58
         self.sync.inbox_once()
         self.sync.inbox_once()
-        self.assertEqual(self.contract_lines(), ["web contract: page reports v58 (this Bridge v65)"])
+        self.assertEqual(self.contract_lines(), ["web contract: page reports v58 (this Bridge v66)"])
         self.web.contract = 59
         self.sync.inbox_once()
         self.web.contract = None  # A page without it again (an older one behind the same address): the last one heard is kept.
         self.sync.inbox_once()
-        self.assertEqual(self.contract_lines(), ["web contract: page reports v58 (this Bridge v65)",
-                                                 "web contract: page reports v59 (this Bridge v65)"])
+        self.assertEqual(self.contract_lines(), ["web contract: page reports v58 (this Bridge v66)",
+                                                 "web contract: page reports v59 (this Bridge v66)"])
         self.assertEqual(self.sync.page_contract, 59)
 
 
@@ -1840,6 +1840,55 @@ class ExtrasTest(WebCase):
         self.assertTrue(rows["a"]["detail"].startswith("set -euo pipefail for v in http_proxy"))
         self.assertEqual(rows["b"]["label"], "执行命令：看 a 池的在线状态")
         self.assertEqual((rows["c"]["label"], rows["c"]["detail"]), ("更新检查点", '/bin/bash -lc "cat > /x/checkpoints/a.json"'))
+
+    def test_truncated_steps_keep_newest_80_and_report_real_total_steps(self):
+        steps = {f"s{i}": {"title": "执行命令", "detail": f"echo step {i}", "status": "done", "started": T0 + i, "ended": T0 + i + 0.5}
+                 for i in range(251)}
+        # Progress notes must not count toward tool steps.
+        steps["n0"] = {"title": "进展说明", "detail": "已完成阶段检查", "status": "note", "started": T0 + 10}
+        snapshot = {"steps": steps, "step_order": ["n0", *(f"s{i}" for i in range(251))], "started_at": T0}
+        kept, total = web_turns.steps_with_total(snapshot)
+        self.assertEqual((len(kept), total), (web_turns.STEPS_KEPT, 251))
+        self.assertEqual((kept[0]["id"], kept[-1]["id"]), ("s171", "s250"))
+        self.topic(status="running", lines=(("user", "长任务"),))
+        write_job(self.state, f"k-{TOPIC[:4]}", timings={"backend_started": T0})
+        self.traced(snapshot)
+        self.sync.push_once(T0 + 300)
+        live = self.web.items("turn")[-1]["data"]
+        self.assertEqual(len(live["steps"]), web_turns.STEPS_KEPT)
+        self.assertEqual(live["total_steps"], 251)
+        # Under the cap, total_steps is omitted so ordinary turns stay compact.
+        small = {"steps": {f"s{i}": steps[f"s{i}"] for i in range(5)}, "step_order": [f"s{i}" for i in range(5)], "started_at": T0}
+        self.assertNotIn("total_steps", web_turns.extras(self.state, {"key": "k-small"}, True, T0 + 10, small))
+
+    def test_live_turn_unescapes_committed_notes_and_keeps_newest_within_budget(self):
+        from covey.app.web.web_collect import live_notes_body
+        from covey.core.text import safe_text
+        self.topic(status="running", lines=(("user", "长任务汇报"),))
+        write_job(self.state, f"k-{TOPIC[:4]}", timings={"backend_started": T0})
+        snapshot = {
+            "steps": {
+                "n1": {"title": "进展说明", "detail": safe_text("检查 A & B -> C 并核对 \"配置\"", None, markdown=True), "status": "note", "started": T0 + 1},
+                "p1": {"title": "任务计划", "detail": "不应混入正文", "status": "note", "started": T0 + 2},
+                "n2": {"title": "进展说明", "detail": safe_text("已完成 251 步里的前两批回归", None, markdown=True), "status": "note", "started": T0 + 3},
+            },
+            "step_order": ["n1", "p1", "n2"],
+            "started_at": T0,
+        }
+        self.traced(snapshot)
+        self.sync.push_once(T0 + 10)
+        body = self.web.items("turn")[-1]["data"]["body"]
+        self.assertIn('检查 A & B -> C 并核对 "配置"', body)
+        self.assertIn("已完成 251 步里的前两批回归", body)
+        self.assertNotIn("不应混入正文", body)
+        self.assertNotIn("&amp;", body)
+        # When 108 long notes exceed budget, newest notes from the tail are preserved with an omitted count header.
+        many = [f"第 {i} 条进展说明：" + ("数据验证通过。" * 8) for i in range(1, 109)]
+        clipped = live_notes_body(many, limit=600)
+        self.assertLessEqual(len(clipped.encode("utf-8")), 600)
+        self.assertTrue(clipped.startswith("（已省略较早 "))
+        self.assertIn("第 108 条进展说明", clipped)
+        self.assertNotIn("第 1 条进展说明", clipped)
 
     def test_a_quiet_running_turn_does_not_change_its_rev_every_second(self):
         self.topic(status="running", lines=(("user", "做一下"),))

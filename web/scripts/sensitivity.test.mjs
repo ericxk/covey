@@ -135,7 +135,7 @@ test('接线：Markdown 不订阅快照；同步时刻、游标不进快照缓�
   assert.match(wb, /limit: o\.limit \?\? TURNS_FIRST/u, '话题首屏只取最近一段（K2）');
   for (const f of ['index.tsx', 'selfhost/main.tsx']) assert.match(read(f), /useTransitions=\{false\}/u, f);
   const shell = shellSrc();
-  assert.match(shell, /<KeepAlivePool specs=\{desktop \? KEEP_DESKTOP : KEEP_PHONE\} location=\{loc\} how=\{how\} fallback=\{<Outlet \/>\} \/>/u);
+  assert.match(shell, /<KeepAlivePool specs=\{desktop \? KEEP_DESKTOP : KEEP_PHONE\} dynamic=\{dynamicKeep\} location=\{loc\} how=\{how\} fallback=\{<Outlet \/>\} \/>/u);
   assert.match(shell, /<NavProgress \/>/u);
   assert.match(read('cv/TopicsPage.tsx'), /<VirtualRows/u);
   assert.match(read('lib/virtual.tsx'), /useVirtualizer/u);
@@ -188,7 +188,7 @@ test('保活冻结挡板（T1081 二期）：没放开时父组件重画一律�
 
 test('二期接线：专项详情补齐 compact=1；主题不经外壳重画；编辑器第一次点进才挂；去掉遮罩、毛玻璃和常驻动画', () => {
   const wb = read('hooks/use-project.ts');
-  assert.match(wb, /const compact: boolean = useCompactSnap\(\);\n {2}return useQuery<ProjectDetailResponse>\(\{ queryKey: projectKey\(key\), queryFn: \(\) => fetchProject\(key\), enabled: enabled && !!key && compact,/u, '精简快照时进专项页取 \/api\/projects\/:key；订阅精简标记，冷启晚置位也会取（T1089 回归 A）');
+  assert.match(wb, /const compact: boolean = useCompactSnap\(\);\n {2}const live: boolean = usePaneActive\(\);\n {2}return useQuery<ProjectDetailResponse>\(\{ queryKey: projectKey\(key\), queryFn: \(\) => fetchProject\(key\), enabled: enabled && live && !!key && compact,/u, '精简快照时进专项页取 /api/projects/:key；订阅精简标记且保活隐藏时暂停');
   assert.match(read('cv/ProjectRail.tsx'), /const \{ p, loading \} = useProjectFull\(snapP\);/u);
   assert.match(read('cv/ProjectRail.tsx'), /loading \? <RailWait title="文件" \/>/u, '加载中不误闪“暂无文件”');
   assert.match(read('cv/ProjectBriefOne.tsx'), /p\.library_count \?\? p\.library\?\.length \?\? 0/u);
@@ -399,9 +399,10 @@ test('对话首屏 8 组（T1081 三期）；“去回答”第 0 帧先画问�
   assert.equal(hasOpenAsk(qs, 'b'), false, '答过的不算');
   assert.equal(hasOpenAsk(qs, ''), false);
   assert.equal(hasOpenAsk(undefined, 'a'), false);
-  // 保活：试过最近一个话题槽，A/B 里手机再次去回答反而慢（约 200→300 毫秒）、多占约 1000 个节点，没留；保活仍是 .kp-off + 冻结挡板，不用热泊车、不用 display:none
+  // 保活：桌面多标签页启用 LRU 6 槽动态保活（隐藏时暂停轮询），手机端维持不保活话题页（if (!desktop) return undefined）
   const shell = shellSrc();
-  assert.doesNotMatch(shell, /TOPIC_SLOT|<TopicPage \/>/u, '话题页不进保活池');
+  assert.match(shell, /if \(!desktop\) return undefined;/u, '手机端话题页不进动态保活池');
+  assert.match(shell, /max:\s*6/u, '桌面端工作标签 LRU 保活上限 6 个');
   const css = read('cv/snappy.css');
   assert.doesNotMatch(css, /kp-park/u);
   assert.match(css, /\.cv \.kp\.kp-off\{content-visibility:hidden;position:absolute;inset:0;z-index:-1;contain:strict\}/u);

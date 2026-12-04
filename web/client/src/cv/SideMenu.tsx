@@ -1,25 +1,39 @@
-/** 侧栏话题行的右键菜单（T1173，用户要的：在列表里右键改）：改名（就在这一行改）、置顶／取消置顶，再补上浏览器原来右键里的
- *  在新标签页打开、复制链接（右键被接管了，不能让它们丢了）。只在电脑上（手机没有右键），只对普通话题，Bridge 认改名或置顶时才接管右键。
- *  菜单在侧栏这一层只画一个（行会做挪位动画，画在行里位置会跟着偏），行只说“在这里给这个话题开菜单”“这一行在改名”。 */
-import React, { useEffect, useRef, useSyncExternalStore } from 'react';
-import { ExternalLink, Link2, Pen, Pin } from 'lucide-react';
+/** 侧栏话题与专项行的右键菜单（T1173 / v66）：话题支持改名、置顶、跨专项归属调整（归入专项 / 移出专项）、新标签页打开与复制链接；
+ *  专项行支持原地改名、新标签页打开与复制链接。菜单在侧栏这一层只画一个，行只声明开菜单与改名状态。 */
+import React, { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { createPortal } from 'react-dom';
+import { useQueryClient } from '@tanstack/react-query';
+import { ExternalLink, FolderInput, FolderOutput, Link2, Pen, Pin, Smile } from 'lucide-react';
 import { toast } from 'sonner';
-import type { SnapshotTopic } from '@shared/api.interface';
+import type { SnapshotProject, SnapshotTopic } from '@shared/api.interface';
 import { isPinned } from '@client/src/data/topicPins';
+import { useSnapshot } from '@client/src/hooks/use-workbench';
 import { useCanPin, usePinTopic } from './PinBits';
-import { useCanRename } from './TitleEdit';
+import { moveTopicToProject, useCanProjectAvatar, useCanProjectRename, useCanRename, useCanTopicMove } from './TitleEdit';
+import { openAvatarPicker } from './ProjectAvatarPicker';
+import { portalRoot } from './useFloatingPop';
 import './projectmenu.css';
 
-interface Menu {
-  t: SnapshotTopic;
-  x: number;
-  y: number;
-  /** 行（a-tpw）和它的链接：置顶时留在鼠标底下、新标签页和复制链接用链接的地址 */
-  row: Element | null;
-  href: string;
-  /** 右键的是哪一行（TopicRow 的 useId）：同一话题在置顶区和最近话题里各一行，改名只改点的那一行 */
-  rid: string;
-}
+type Menu =
+  | {
+      kind: 'topic';
+      t: SnapshotTopic;
+      x: number;
+      y: number;
+      /** 行（a-tpw）和它的链接：置顶时留在鼠标底下、新标签页和复制链接用链接的地址 */
+      row: Element | null;
+      href: string;
+      /** 右键的是哪一行（TopicRow 的 useId）：同一话题在置顶区和最近话题里各一行，改名只改点的那一行 */
+      rid: string;
+    }
+  | {
+      kind: 'project';
+      p: SnapshotProject;
+      x: number;
+      y: number;
+      href: string;
+      rid: string;
+    };
 
 const SETTLE_MS = 300;
 let menu: Menu | null = null;
@@ -52,29 +66,60 @@ export function stopRename(): void {
 /** 这一行（rid）是不是在改名 */
 export const useRenaming = (rid: string): boolean => useSyncExternalStore(subscribe, () => renaming === rid);
 
-/** 侧栏要不要接管右键：电脑上、能改名或能置顶 */
+/** 侧栏要不要接管话题右键：电脑上、能改名、置顶或调整归属 */
 export function useSideMenuOn(): boolean {
   const rename: boolean = useCanRename();
   const pin: boolean = useCanPin();
-  return rename || pin;
+  const move: boolean = useCanTopicMove();
+  return rename || pin || move;
 }
 
-/** 行上的右键：开菜单（mini 侧栏、不是普通话题的不接管，照浏览器原来的） */
+/** 话题行上的右键：开菜单（mini 侧栏、不是普通话题的不接管，照浏览器原来的） */
 export function onRowMenu(t: SnapshotTopic, e: React.MouseEvent, rid: string): void {
   if (t.kind !== 'topic') return;
   e.preventDefault();
   const row: Element | null = (e.currentTarget as Element).closest('.a-tpw') ?? (e.currentTarget as Element);
   const a: HTMLAnchorElement | null = row?.querySelector('a.a-tp') ?? null;
-  openMenu({ t, x: e.clientX, y: e.clientY, row, href: a?.href ?? '', rid });
+  openMenu({ kind: 'topic', t, x: e.clientX, y: e.clientY, row, href: a?.href ?? '', rid });
+}
+
+/** 专项行上的右键：开专项菜单（原地改名、新标签页打开、复制链接） */
+export function onProjectMenu(p: SnapshotProject, e: React.MouseEvent, rid: string): void {
+  e.preventDefault();
+  const row: Element | null = (e.currentTarget as Element).closest('.a-grph') ?? (e.currentTarget as Element);
+  const a: HTMLAnchorElement | null = row?.querySelector('a.a-gname') ?? null;
+  openMenu({ kind: 'project', p, x: e.clientX, y: e.clientY, href: a?.href ?? '', rid });
 }
 
 /** 菜单本身：固定在鼠标处（贴边时往里收），点别处、Esc、滚动、换页都收起 */
 export const SideMenu: React.FC = () => {
   const m: Menu | null = useSyncExternalStore(subscribe, () => menu);
+  const qc = useQueryClient();
+  const { data: snap } = useSnapshot();
   const canPin: boolean = useCanPin();
   const canRename: boolean = useCanRename();
+  const canProjectRename: boolean = useCanProjectRename();
+  const canProjectAvatar: boolean = useCanProjectAvatar();
+  const canMove: boolean = useCanTopicMove();
   const pin = usePinTopic();
   const box = useRef<HTMLDivElement>(null);
+  const [pos, setPos] = useState<{ left: number; top: number } | null>(null);
+  useLayoutEffect(() => {
+    if (!m) {
+      setPos(null);
+      return undefined;
+    }
+    const fit = (): void => {
+      const w: number = box.current?.offsetWidth || (m.kind === 'project' ? 200 : 224);
+      const h: number = box.current?.offsetHeight || 200;
+      const left: number = Math.max(8, Math.min(m.x, window.innerWidth - w - 8));
+      const top: number = Math.max(8, Math.min(m.y, window.innerHeight - h - 8));
+      setPos((cur) => (cur && cur.left === left && cur.top === top ? cur : { left, top }));
+    };
+    fit();
+    const raf: number = window.requestAnimationFrame(fit);
+    return () => window.cancelAnimationFrame(raf);
+  }, [m]);
   useEffect(() => {
     if (!m) return undefined;
     const away = (e: Event): void => {
@@ -106,17 +151,67 @@ export const SideMenu: React.FC = () => {
     };
   }, [m]);
   if (!m) return null;
-  const pinned: boolean = isPinned(m.t);
-  const W = 200;
-  const H = 180;
-  const left: number = Math.max(8, Math.min(m.x, window.innerWidth - W - 8));
-  const top: number = Math.max(8, Math.min(m.y, window.innerHeight - H - 8));
   const act = (f: () => void) => (): void => {
     closeMenu();
     f();
   };
-  return (
-    <div ref={box} className="pj-pop tp-ctx" role="menu" aria-label={`T${m.t.number ?? ''} 的菜单`} style={{ left, top, width: W }}>
+  if (m.kind === 'project') {
+    const W = 200;
+    const left: number = pos?.left ?? Math.max(8, Math.min(m.x, window.innerWidth - W - 8));
+    const top: number = pos?.top ?? Math.max(8, Math.min(m.y, window.innerHeight - 180 - 8));
+    const editable: boolean = canProjectRename && m.p.status !== '已取消';
+    const avatarEditable: boolean = canProjectAvatar && m.p.status !== '已取消';
+    return createPortal(
+      <div ref={box} className="pj-pop tp-ctx" role="menu" aria-label={`专项 ${m.p.title} 的菜单`} data-testid="side-project-menu" style={{ position: 'fixed', left, top, right: 'auto', width: W, zIndex: 75 }}>
+        {editable ? (
+          <button type="button" role="menuitem" className="pj-mi" data-testid="side-menu-project-rename" onClick={act(() => { renaming = m.rid; emit(); })}>
+            <b><Pen aria-hidden="true" />改名</b>
+          </button>
+        ) : null}
+        {avatarEditable ? (
+          <button
+            type="button"
+            role="menuitem"
+            className="pj-mi"
+            data-testid="side-menu-project-avatar"
+            onClick={act(() => {
+              openAvatarPicker(m.p.key, { left: m.x, right: m.x + 8, top: m.y, bottom: m.y + 8 }, false);
+            })}
+          >
+            <b><Smile aria-hidden="true" />更换头像</b>
+          </button>
+        ) : null}
+        {m.href ? (
+          <>
+            <button type="button" role="menuitem" className="pj-mi" onClick={act(() => window.open(m.href, '_blank', 'noopener,noreferrer'))}>
+              <b><ExternalLink aria-hidden="true" />在新标签页打开</b>
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              className="pj-mi"
+              onClick={act(() => {
+                void navigator.clipboard?.writeText(m.href).then(() => toast.message('已复制链接'), () => toast.error('没复制成'));
+              })}
+            >
+              <b><Link2 aria-hidden="true" />复制链接</b>
+            </button>
+          </>
+        ) : null}
+      </div>,
+      portalRoot(),
+    );
+  }
+  const pinned: boolean = isPinned(m.t);
+  const movable: boolean = canMove && m.t.kind === 'topic' && !m.t.chat;
+  const moveTargets: SnapshotProject[] = movable
+    ? (snap?.projects ?? []).filter((p: SnapshotProject) => p.key !== m.t.project_key && p.status !== '做完' && p.status !== '已取消').slice(0, 6)
+    : [];
+  const W = 224;
+  const left: number = pos?.left ?? Math.max(8, Math.min(m.x, window.innerWidth - W - 8));
+  const top: number = pos?.top ?? Math.max(8, Math.min(m.y, window.innerHeight - 240 - 8));
+  return createPortal(
+    <div ref={box} className="pj-pop tp-ctx" role="menu" aria-label={`T${m.t.number ?? ''} 的菜单`} data-testid="side-topic-menu" style={{ position: 'fixed', left, top, right: 'auto', width: W, zIndex: 75 }}>
       {canRename ? (
         <button type="button" role="menuitem" className="pj-mi" onClick={act(() => { renaming = m.rid; emit(); })}>
           <b><Pen aria-hidden="true" />改名</b>
@@ -126,6 +221,26 @@ export const SideMenu: React.FC = () => {
         <button type="button" role="menuitem" className="pj-mi" onClick={act(() => pin(m.t, !pinned, m.row))}>
           <b><Pin aria-hidden="true" className={pinned ? 'pin-on' : undefined} />{pinned ? '取消置顶' : '置顶'}</b>
         </button>
+      ) : null}
+      {movable && (m.t.project_key || moveTargets.length > 0) ? (
+        <div className="tp-ctx-grp" role="group" aria-label="调整专项归属">
+          {m.t.project_key ? (
+            <button type="button" role="menuitem" className="pj-mi" data-testid="side-menu-move-out" onClick={act(() => moveTopicToProject(qc, m.t, null))}>
+              <b><FolderOutput aria-hidden="true" />移出专项</b>
+            </button>
+          ) : null}
+          {moveTargets.map((p: SnapshotProject) => (
+            <button
+              key={p.key}
+              type="button"
+              role="menuitem"
+              className="pj-mi"
+              onClick={act(() => moveTopicToProject(qc, m.t, p.key, p.title))}
+            >
+              <b><FolderInput aria-hidden="true" /><span className="tp-ctx-trunc">归入「{p.title}」</span></b>
+            </button>
+          ))}
+        </div>
       ) : null}
       {m.href ? (
         <>
@@ -144,6 +259,7 @@ export const SideMenu: React.FC = () => {
           </button>
         </>
       ) : null}
-    </div>
+    </div>,
+    portalRoot(),
   );
 };

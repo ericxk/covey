@@ -1,11 +1,6 @@
-/** 侧栏与专项页的本地交互偏好（无需改动后端契约）：
- *  1. 进专项默认视图：对话优先（默认）或简报优先（covey.projectDefaultView.v1）
- *  2. 侧栏拖拽排序：专项顺序、置顶顺序、同专项/独立话题内顺序（预留跨专项归属迁移扩展口） */
+/** 侧栏拖拽排序与本地交互偏好（专项顺序、置顶顺序、同专项/独立话题内顺序） */
 import { useSyncExternalStore } from 'react';
 
-export type ProjectDefaultView = 'chat' | 'brief';
-
-export const PROJECT_DEFAULT_VIEW_KEY = 'covey.projectDefaultView.v1';
 export const SIDE_PROJECT_ORDER_KEY = 'covey.sideProjectOrder.v1';
 export const SIDE_PIN_ORDER_KEY = 'covey.sidePinOrder.v1';
 export const SIDE_TOPIC_ORDER_KEY = 'covey.sideTopicOrder.v1';
@@ -105,19 +100,7 @@ export function parseTopicOrderMap(raw: string | null): Record<string, string[]>
   }
 }
 
-export function parseProjectDefaultView(raw: string | null): ProjectDefaultView {
-  return raw === 'brief' ? 'brief' : 'chat';
-}
-
 /* ---------- 运行时 store ---------- */
-
-let defaultViewState: ProjectDefaultView = (() => {
-  try {
-    return typeof window === 'undefined' ? 'chat' : parseProjectDefaultView(window.localStorage.getItem(PROJECT_DEFAULT_VIEW_KEY));
-  } catch {
-    return 'chat';
-  }
-})();
 
 let orderState: SideOrderState = (() => {
   try {
@@ -132,31 +115,7 @@ let orderState: SideOrderState = (() => {
   }
 })();
 
-const viewListeners = new Set<() => void>();
 const orderListeners = new Set<() => void>();
-
-export const getProjectDefaultView = (): ProjectDefaultView => defaultViewState;
-
-export function setProjectDefaultView(v: ProjectDefaultView): void {
-  if (v === defaultViewState) return;
-  defaultViewState = v;
-  try {
-    window.localStorage.setItem(PROJECT_DEFAULT_VIEW_KEY, v);
-  } catch {
-    /* 静默降级 */
-  }
-  viewListeners.forEach((fn: () => void) => fn());
-}
-
-export const useProjectDefaultView = (): ProjectDefaultView =>
-  useSyncExternalStore(
-    (cb: () => void) => {
-      viewListeners.add(cb);
-      return () => viewListeners.delete(cb);
-    },
-    getProjectDefaultView,
-    () => 'chat',
-  );
 
 export const getSideOrder = (): SideOrderState => orderState;
 

@@ -1,5 +1,5 @@
 /** 电脑的侧栏（从 Shell.tsx 搬出来，T1171）：新话题、大厅、看板、周期任务、设置几个入口，专项分组和话题行、搜索、同步点，以及收起的窄条。 */
-import React, { createContext, useContext, useEffect, useMemo, useState } from 'react';
+import React, { createContext, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import { CalendarClock, ChevronRight, Gauge, LayoutDashboard, PanelLeft, Pencil, Plus, Search, Settings, X } from 'lucide-react';
@@ -25,8 +25,25 @@ import { capsuleOf } from './quota';
 import { schedulesOn } from './schedules';
 import { canDo } from './webOps';
 import { PinButton, useCanPin, usePinIntents, usePinTopic } from './PinBits';
-import { SideMenu, onRowMenu, startRename, stopRename, useRenaming, useSideMenuOn } from './SideMenu';
-import { RenameInput, useCanRename, useRenameIntents } from './TitleEdit';
+import { SideMenu, onProjectMenu, onRowMenu, startRename, stopRename, useRenaming, useSideMenuOn } from './SideMenu';
+import {
+  moveTopicToProject,
+  ProjectRenameInput,
+  RenameInput,
+  useCanProjectAvatar,
+  useCanProjectRename,
+  useCanRename,
+  useCanTopicMove,
+  useProjectAvatarIntents,
+  useProjectRenameIntents,
+  useRenameIntents,
+  useTopicMoveIntents,
+  withProjectAvatarIntents,
+  withProjectRenameIntents,
+  withTopicMoveIntents,
+  type AvatarIntent,
+  type MoveIntent,
+} from './TitleEdit';
 import {
   applySavedOrder,
   reorderKeys,
@@ -46,39 +63,101 @@ import { useIsWide } from '@client/src/hooks/use-breakpoint';
 
 type SideFilter = 'all' | 'waiting' | 'stopped' | 'result' | 'running';
 
+/** 仅含原始值，稳定传给 TopicRow，避免列表数组换引用击穿 React.memo */
 type TopicZoneInfo = {
   zone: 'pinned' | 'project' | 'loose';
   projectKey?: string;
-  keys: readonly string[];
   draggable: boolean;
 };
 
 type SideDropTarget = {
-  kind: 'project' | 'topic' | 'pinzone';
+  kind: 'project' | 'project-into' | 'topic' | 'pinzone' | 'loosezone';
   key: string;
   zone?: 'pinned' | 'project' | 'loose';
   edge?: DropEdge;
 };
 
-interface SideDragContextValue {
+/** 高频拖拽状态单独存外部 store：行只订阅自己的原始字符串类名（'' / dragging / drag-before / drag-after / drag-into），
+ *  鼠标滑过一行时只有 1–2 个受影响的行重渲染，避免击穿整栏数百条 TopicRow 的 React.memo */
+interface DragStoreSnapshot {
   item: SideDragItem | null;
   topic: SnapshotTopic | null;
   over: SideDropTarget | null;
+}
+let dragSnap: DragStoreSnapshot = { item: null, topic: null, over: null };
+const dragListeners = new Set<() => void>();
+const emitDrag = (): void => dragListeners.forEach((l: () => void) => l());
+const subscribeDrag = (cb: () => void): (() => void) => {
+  dragListeners.add(cb);
+  return () => dragListeners.delete(cb);
+};
+function setDragSnap(next: DragStoreSnapshot): void {
+  if (
+    dragSnap.item === next.item
+    && dragSnap.topic === next.topic
+    && dragSnap.over?.kind === next.over?.kind
+    && dragSnap.over?.key === next.over?.key
+    && dragSnap.over?.zone === next.over?.zone
+    && dragSnap.over?.edge === next.over?.edge
+  ) return;
+  dragSnap = next;
+  emitDrag();
+}
+
+function useTopicDragCls(key: string, zone: TopicZoneInfo['zone'] | undefined): string {
+  return useSyncExternalStore(subscribeDrag, () => {
+    if (!zone) return '';
+    const isDragging: boolean = dragSnap.item?.kind === 'topic' && dragSnap.item.key === key && dragSnap.item.zone === zone;
+    const isOver: boolean = dragSnap.over?.kind === 'topic' && dragSnap.over.key === key && dragSnap.over.zone === zone;
+    return `${isDragging ? ' dragging' : ''}${isOver && dragSnap.over?.edge ? ` drag-${dragSnap.over.edge}` : ''}`;
+  });
+}
+
+function useProjectDragCls(key: string): string {
+  return useSyncExternalStore(subscribeDrag, () => {
+    const isDragging: boolean = dragSnap.item?.kind === 'project' && dragSnap.item.key === key;
+    if (dragSnap.over?.kind === 'project-into' && dragSnap.over.key === key) return `${isDragging ? ' dragging' : ''} drag-into`;
+    const isOver: boolean = dragSnap.over?.kind === 'project' && dragSnap.over.key === key;
+    return `${isDragging ? ' dragging' : ''}${isOver && dragSnap.over?.edge ? ` drag-${dragSnap.over.edge}` : ''}`;
+  });
+}
+
+function useZoneDropState(): { kind: SideDragItem['kind'] | null; topic: SnapshotTopic | null; overKind: SideDropTarget['kind'] | null } {
+  const sig: string = useSyncExternalStore(subscribeDrag, () => `${dragSnap.item?.kind ?? ''}|${dragSnap.topic?.key ?? ''}|${dragSnap.topic?.project_key ?? ''}|${dragSnap.over?.kind ?? ''}`);
+  return useMemo(
+    () => ({ kind: dragSnap.item?.kind ?? null, topic: dragSnap.topic, overKind: dragSnap.over?.kind ?? null }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [sig],
+  );
+}
+
+/** 稳定动作集合：通过 ref 委托给最新状态，整个 Sidebar 生命周期引用不变，零 Context 击穿 */
+interface SideDragActions {
+  getItem: () => SideDragItem | null;
+  getTopic: () => SnapshotTopic | null;
+  canMoveTopic: () => boolean;
+  canDropIntoProject: (projectKey: string) => boolean;
   begin: (item: SideDragItem, topic?: SnapshotTopic | null) => void;
   hover: (target: SideDropTarget | null) => void;
   end: () => void;
   dropOnProject: (targetKey: string, edge: DropEdge) => void;
+  dropTopicIntoProject: (targetProject: SnapshotProject) => void;
   dropOnTopic: (targetTopic: SnapshotTopic, targetZone: TopicZoneInfo, edge: DropEdge) => void;
   dropOnPinZone: () => void;
+  dropOnLooseZone: () => void;
 }
 
-const SideDragCtx = createContext<SideDragContextValue | null>(null);
+const SideDragCtx = createContext<SideDragActions | null>(null);
 const TopicZoneCtx = createContext<TopicZoneInfo | null>(null);
 
 const calcEdge = (e: React.DragEvent): DropEdge => {
   const r: DOMRect = e.currentTarget.getBoundingClientRect();
   return e.clientY < r.top + r.height / 2 ? 'before' : 'after';
 };
+
+/** 只在精确指针设备（鼠标/触控板）启用侧栏拖拽，触屏保持流畅滚动，归属调整走菜单 */
+const isFinePointer = (): boolean =>
+  typeof window === 'undefined' || !window.matchMedia || window.matchMedia('(pointer: fine)').matches;
 
 /** 侧栏话题行右下角画状态点的状态：要你处理、告诉你一声和在做的；做完、空闲、排队、已停止不画（灰点不带信息） */
 const LOUD: ReadonlySet<ToneKey> = new Set<ToneKey>(['waiting', 'stopped', 'stuck', 'result', 'running']);
@@ -179,9 +258,10 @@ const TopicRow = React.memo(function TopicRow({ t, active: here, stopped, mini, 
   const menuOn: boolean = useSideMenuOn() && !mini && t.kind === 'topic';
   const canRename: boolean = useCanRename() && !mini && t.kind === 'topic';
   const zoneInfo: TopicZoneInfo | null = useContext(TopicZoneCtx);
-  const drag: SideDragContextValue | null = useContext(SideDragCtx);
+  const drag: SideDragActions | null = useContext(SideDragCtx);
   const rid: string = React.useId();
   const editing: boolean = useRenaming(rid);
+  const dragCls: string = useTopicDragCls(t.key, zoneInfo?.zone);
   if (editing && !mini) {
     return (
       <div className="a-tpw a-tp-editing">
@@ -201,17 +281,27 @@ const TopicRow = React.memo(function TopicRow({ t, active: here, stopped, mini, 
   }
   const when: string = t.updated_at ? shortWhen(t.updated_at, now) : '';
   const canDrag: boolean = !!zoneInfo?.draggable && !!drag && t.kind === 'topic';
-  const isDragging: boolean = drag?.item?.kind === 'topic' && drag.item.key === t.key && drag.item.zone === zoneInfo?.zone;
-  const isOver: boolean = drag?.over?.kind === 'topic' && drag.over.key === t.key && drag.over.zone === zoneInfo?.zone;
-  const edgeCls: string = isOver && drag?.over?.edge ? ` drag-${drag.over.edge}` : '';
-  const allowDrop = (): boolean => {
-    if (!canDrag || !drag?.item || drag.item.kind !== 'topic' || !zoneInfo) return false;
-    if (drag.item.key === t.key && drag.item.zone === zoneInfo.zone) return false;
-    // 同区拖拽排序；或跨区拖入置顶 / 从置顶拖出取消置顶
-    if (drag.item.zone === zoneInfo.zone) {
-      return zoneInfo.zone !== 'project' || drag.item.projectKey === zoneInfo.projectKey;
+  const dropMode = (): 'reorder' | 'reparent' | 'none' => {
+    if (!canDrag || !drag || !zoneInfo) return 'none';
+    const cur: SideDragItem | null = drag.getItem();
+    const src: SnapshotTopic | null = drag.getTopic();
+    if (!cur || cur.kind !== 'topic') return 'none';
+    if (cur.key === t.key && cur.zone === zoneInfo.zone) return 'none';
+    // 同区排序
+    if (cur.zone === zoneInfo.zone) {
+      if (zoneInfo.zone !== 'project' || cur.projectKey === zoneInfo.projectKey) return 'reorder';
+      // 跨专项拖到另一专项的子话题行上：直接触发归入目标专项
+      return zoneInfo.projectKey && drag.canDropIntoProject(zoneInfo.projectKey) ? 'reparent' : 'none';
     }
-    return zoneInfo.zone === 'pinned' || drag.item.zone === 'pinned';
+    // 置顶区出入
+    if (zoneInfo.zone === 'pinned' || cur.zone === 'pinned') return 'reorder';
+    // 独立话题拖到某专项的子话题行上：归入该专项
+    if (zoneInfo.zone === 'project' && zoneInfo.projectKey) {
+      return drag.canDropIntoProject(zoneInfo.projectKey) ? 'reparent' : 'none';
+    }
+    // 专项子话题拖到独立话题行上：移出专项变为独立话题
+    if (zoneInfo.zone === 'loose' && src?.project_key && !src.chat && drag.canMoveTopic()) return 'reparent';
+    return 'none';
   };
   const row = (
     <Link
@@ -231,11 +321,13 @@ const TopicRow = React.memo(function TopicRow({ t, active: here, stopped, mini, 
       {t.unseen ? <i className="a-blue" aria-label="做完还没看" /> : null}
     </Link>
   );
-  const actions: boolean = (pin || canRename) && t.kind === 'topic';
+  const hasPin: boolean = !!(pin && t.kind === 'topic');
+  const actions: boolean = hasPin || canRename;
   if (!actions && !canDrag) return row;
+  const actCls: string = hasPin && canRename ? ' has-two-acts' : actions ? ' has-one-act' : '';
   return (
     <div
-      className={`a-tpw${isPinned(t) ? ' pinned' : ''}${isDragging ? ' dragging' : ''}${edgeCls}`}
+      className={`a-tpw${isPinned(t) ? ' pinned' : ''}${actCls}${dragCls}`}
       data-topic-key={t.key}
       draggable={canDrag}
       onDragStart={canDrag && zoneInfo && drag ? (e: React.DragEvent) => {
@@ -244,13 +336,20 @@ const TopicRow = React.memo(function TopicRow({ t, active: here, stopped, mini, 
         drag.begin({ kind: 'topic', key: t.key, zone: zoneInfo.zone, projectKey: zoneInfo.projectKey }, t);
       } : undefined}
       onDragOver={canDrag && zoneInfo && drag ? (e: React.DragEvent) => {
-        if (!allowDrop()) return;
+        const mode = dropMode();
+        if (mode === 'none') return;
         e.preventDefault();
         e.dataTransfer.dropEffect = 'move';
+        if (mode === 'reparent') {
+          if (zoneInfo.zone === 'project' && zoneInfo.projectKey) drag.hover({ kind: 'project-into', key: zoneInfo.projectKey });
+          else if (zoneInfo.zone === 'loose') drag.hover({ kind: 'loosezone', key: 'loose' });
+          return;
+        }
         drag.hover({ kind: 'topic', key: t.key, zone: zoneInfo.zone, edge: calcEdge(e) });
       } : undefined}
       onDrop={canDrag && zoneInfo && drag ? (e: React.DragEvent) => {
-        if (!allowDrop()) return;
+        const mode = dropMode();
+        if (mode === 'none') return;
         e.preventDefault();
         e.stopPropagation();
         drag.dropOnTopic(t, zoneInfo, calcEdge(e));
@@ -261,7 +360,7 @@ const TopicRow = React.memo(function TopicRow({ t, active: here, stopped, mini, 
       {canRename ? (
         <button
           type="button"
-          className="a-editb"
+          className={`a-editb${hasPin ? '' : ' solo'}`}
           aria-label="改名"
           title="改名（或双击）"
           data-testid="side-rename-btn"
@@ -274,16 +373,17 @@ const TopicRow = React.memo(function TopicRow({ t, active: here, stopped, mini, 
           <Pencil aria-hidden="true" />
         </button>
       ) : null}
-      {pin && t.kind === 'topic' ? <PinButton t={t} className="a-pinb" /> : null}
+      {hasPin ? <PinButton t={t} className="a-pinb" /> : null}
     </div>
   );
 });
 
 /** 侧栏最上面的「置顶」（v59，T1173；用户定的：在要你处理上面，一行一条）：按置顶先后，超过 PIN_SHOWN 个时其余折成“其余 N 个置顶”，
  *  展开与否记在这台浏览器上（同“在做”的展开）。没有置顶的话题时整块不画 */
-const PinnedGroup: React.FC<{ pins: SnapshotTopic[]; isOn: (t: SnapshotTopic) => boolean; stoppedKeys: ReadonlySet<string> }> = ({ pins, isOn, stoppedKeys }) => {
+const PinnedGroup: React.FC<{ pins: SnapshotTopic[]; isOn: (t: SnapshotTopic) => boolean; stoppedKeys: ReadonlySet<string>; dragEnabled: boolean }> = ({ pins, isOn, stoppedKeys, dragEnabled }) => {
   const [open, setOpen] = useState<boolean>(() => pref('grp.pinned', '0') === '1');
-  const drag: SideDragContextValue | null = useContext(SideDragCtx);
+  const drag: SideDragActions | null = useContext(SideDragCtx);
+  const zoneDrag = useZoneDropState();
   const n: number = pinsShown(pins.length, open);
   const toggle = (): void => {
     setPref('grp.pinned', open ? '0' : '1');
@@ -291,11 +391,11 @@ const PinnedGroup: React.FC<{ pins: SnapshotTopic[]; isOn: (t: SnapshotTopic) =>
   };
   const zoneValue = useMemo<TopicZoneInfo>(() => ({
     zone: 'pinned',
-    keys: pins.map((t: SnapshotTopic) => t.key),
-    draggable: true,
-  }), [pins]);
-  const pinZoneOver: boolean = drag?.over?.kind === 'pinzone';
-  const canDropPin: boolean = drag?.item?.kind === 'topic' && drag.item.zone !== 'pinned';
+    draggable: dragEnabled,
+  }), [dragEnabled]);
+  const pinZoneOver: boolean = zoneDrag.overKind === 'pinzone';
+  const curItem: SideDragItem | null = drag?.getItem() ?? null;
+  const canDropPin: boolean = dragEnabled && zoneDrag.kind === 'topic' && curItem?.kind === 'topic' && curItem.zone !== 'pinned';
   return (
     <div
       className={`a-pins${pinZoneOver ? ' drag-over' : ''}`}
@@ -345,18 +445,26 @@ const MiniTopics: React.FC<{ hotOnes: SnapshotTopic[]; pins: SnapshotTopic[]; is
   );
 };
 
-/** 快照叠上刚改的名字（TitleEdit.tsx）：同 withPins，侧栏冻住时也马上是新名字 */
-function withRenames(snap: SnapshotResponse | undefined, intents: ReadonlyMap<string, RenameIntent>): SnapshotResponse | undefined {
-  if (!snap || !intents.size) return snap;
-  const topics = withRenameIntents(snap.topics, intents, Date.now());
-  return topics === snap.topics ? snap : { ...snap, topics: topics as SnapshotTopic[] };
-}
-
-/** 快照叠上还作数的置顶点击（PinBits.tsx）：侧栏被鼠标冻住画旧快照时，自己刚点的也马上画出来 */
-function withPins(snap: SnapshotResponse | undefined, intents: ReadonlyMap<string, PinIntent>): SnapshotResponse | undefined {
-  if (!snap || !intents.size) return snap;
-  const topics = withPinIntents(snap.topics, intents, Date.now());
-  return topics === snap.topics ? snap : { ...snap, topics: topics as SnapshotTopic[] };
+/** 快照叠上刚改的话题名、专项名、专项头像与归属调整（TitleEdit.tsx）：侧栏被鼠标冻住时也即时生效 */
+function withSideIntents(
+  snap: SnapshotResponse | undefined,
+  pins: ReadonlyMap<string, PinIntent>,
+  renames: ReadonlyMap<string, RenameIntent>,
+  moves: ReadonlyMap<string, MoveIntent>,
+  projRenames: ReadonlyMap<string, RenameIntent>,
+  projAvatars: ReadonlyMap<string, AvatarIntent>,
+): SnapshotResponse | undefined {
+  if (!snap) return snap;
+  const now: number = Date.now();
+  let topics: readonly SnapshotTopic[] = snap.topics;
+  if (pins.size) topics = withPinIntents(topics, pins, now) as SnapshotTopic[];
+  if (renames.size) topics = withRenameIntents(topics, renames, now) as SnapshotTopic[];
+  if (moves.size) topics = withTopicMoveIntents(topics, moves, now);
+  let projects: readonly SnapshotProject[] = snap.projects;
+  if (projRenames.size) projects = withProjectRenameIntents(projects, projRenames, now);
+  projects = withProjectAvatarIntents(projects, projAvatars, now);
+  if (topics === snap.topics && projects === snap.projects) return snap;
+  return { ...snap, topics: topics as SnapshotTopic[], projects: projects as SnapshotProject[] };
 }
 
 interface SideProject {
@@ -382,13 +490,20 @@ const ProjectGroup: React.FC<{
   filteredTopics?: SnapshotTopic[];
   topicOrder?: readonly string[];
   draggableProject?: boolean;
-}> = ({ x, snap, stoppedKeys, now, filtering = false, filteredTopics, topicOrder, draggableProject = false }) => {
+  dragEnabled?: boolean;
+}> = ({ x, snap, stoppedKeys, now, filtering = false, filteredTopics, topicOrder, draggableProject = false, dragEnabled = false }) => {
   const loc = useLocation();
   const qc = useQueryClient();
-  const drag: SideDragContextValue | null = useContext(SideDragCtx);
+  const drag: SideDragActions | null = useContext(SideDragCtx);
   const { p } = x;
   const base: string = `/projects/${encodeURIComponent(p.key)}`;
   const canPin: boolean = useCanPin();
+  const canProjectRename: boolean = useCanProjectRename() && p.status !== '已取消';
+  const canProjectAvatar: boolean = useCanProjectAvatar() && p.status !== '已取消';
+  const rid: string = React.useId();
+  const editingProj: boolean = useRenaming(rid);
+  const projDragCls: string = useProjectDragCls(p.key);
+  const isDropInto: boolean = projDragCls.includes('drag-into');
   const sourceTopics: SnapshotTopic[] = filteredTopics ?? x.topics;
   const activeTopic: SnapshotTopic | undefined = sourceTopics.find((t: SnapshotTopic) => loc.pathname === `/topics/${encodeURIComponent(t.key)}`);
   const onProject: boolean = loc.pathname === base || loc.pathname.startsWith(`${base}/`);
@@ -422,51 +537,105 @@ const ProjectGroup: React.FC<{
     setOpen(!show);
   };
   const leadBusy: boolean = !!lead && (isRunning(lead) || isWaiting(lead));
+  const zoneDraggable: boolean = dragEnabled && !filtering;
   const zoneValue = useMemo<TopicZoneInfo>(() => ({
     zone: 'project',
     projectKey: p.key,
-    keys: ordered.map((t: SnapshotTopic) => t.key),
-    draggable: !filtering,
-  }), [p.key, ordered, filtering]);
-  const projDragging: boolean = drag?.item?.kind === 'project' && drag.item.key === p.key;
-  const projOver: boolean = drag?.over?.kind === 'project' && drag.over.key === p.key;
-  const projEdgeCls: string = projOver && drag?.over?.edge ? ` drag-${drag.over.edge}` : '';
-  const canDragProj: boolean = draggableProject && !filtering && !!drag;
+    draggable: zoneDraggable,
+  }), [p.key, zoneDraggable]);
+  const canDragProj: boolean = dragEnabled && draggableProject && !filtering && !!drag && !editingProj;
+  const canAcceptDrop: boolean = dragEnabled && !filtering && !!drag && !editingProj;
+  const projectMenuOn: boolean = canProjectRename || canProjectAvatar;
   return (
-    <div className={`a-grp${show ? ' open' : ''}${projDragging ? ' dragging' : ''}${projEdgeCls}`} data-project-key={p.key}>
+    <div className={`a-grp${show ? ' open' : ''}${projDragCls}`} data-project-key={p.key}>
       <div
-        className={`a-grph${onProject ? ' on' : ''}`}
+        className={`a-grph${onProject ? ' on' : ''}${editingProj ? ' a-proj-editing' : ''}${canProjectRename ? ' has-proj-edit' : ''}`}
         draggable={canDragProj}
         onDragStart={canDragProj && drag ? (e: React.DragEvent) => {
           e.dataTransfer.effectAllowed = 'move';
           e.dataTransfer.setData('text/plain', p.key);
           drag.begin({ kind: 'project', key: p.key });
         } : undefined}
-        onDragOver={canDragProj && drag ? (e: React.DragEvent) => {
-          if (drag.item?.kind !== 'project' || drag.item.key === p.key) return;
-          e.preventDefault();
-          e.dataTransfer.dropEffect = 'move';
-          drag.hover({ kind: 'project', key: p.key, edge: calcEdge(e) });
+        onDragOver={canAcceptDrop && drag ? (e: React.DragEvent) => {
+          const cur: SideDragItem | null = drag.getItem();
+          if (!cur) return;
+          if (cur.kind === 'project') {
+            if (!draggableProject || cur.key === p.key) return;
+            e.preventDefault();
+            e.dataTransfer.dropEffect = 'move';
+            drag.hover({ kind: 'project', key: p.key, edge: calcEdge(e) });
+            return;
+          }
+          if (cur.kind === 'topic' && drag.canDropIntoProject(p.key)) {
+            e.preventDefault();
+            e.dataTransfer.dropEffect = 'move';
+            drag.hover({ kind: 'project-into', key: p.key });
+          }
         } : undefined}
-        onDrop={canDragProj && drag ? (e: React.DragEvent) => {
-          if (drag.item?.kind !== 'project' || drag.item.key === p.key) return;
-          e.preventDefault();
-          e.stopPropagation();
-          drag.dropOnProject(p.key, calcEdge(e));
+        onDrop={canAcceptDrop && drag ? (e: React.DragEvent) => {
+          const cur: SideDragItem | null = drag.getItem();
+          if (!cur) return;
+          if (cur.kind === 'project') {
+            if (!draggableProject || cur.key === p.key) return;
+            e.preventDefault();
+            e.stopPropagation();
+            drag.dropOnProject(p.key, calcEdge(e));
+            return;
+          }
+          if (cur.kind === 'topic' && drag.canDropIntoProject(p.key)) {
+            e.preventDefault();
+            e.stopPropagation();
+            setPref(`grp.${p.key}`, '1');
+            setOpen(true);
+            drag.dropTopicIntoProject(p);
+          }
         } : undefined}
         onDragEnd={canDragProj && drag ? () => drag.end() : undefined}
+        onContextMenu={projectMenuOn && !editingProj ? (e: React.MouseEvent) => onProjectMenu(p, e, rid) : undefined}
       >
         <button type="button" className="a-chev" aria-label={show ? `收起 ${p.title}` : `展开 ${p.title}`} aria-expanded={show} onClick={toggle}>
           <ChevronRight />
         </button>
-        <Link to={base} className={`a-gname${onProject ? ' on' : ''}`} title={`${p.title}（点开直达负责人对话）${p.goal ? `\n${p.goal}` : ''}`} {...hoverProject(qc, p.key)}>
-          <span className="a-project-avatar" title={leadBusy && lead ? `负责人 · ${toneWord(toneOf(lead))}` : '负责人'}>
-            <RoleAvatar name={p.avatar} />
-            {leadBusy && lead ? <i className={`tone-${toneOf(lead)}`} /> : null}
-          </span>
-          <span className="a-gtitle">{p.title}</span>
-        </Link>
-        {cnt}
+        {editingProj ? (
+          <div className="a-gname a-gname-editing">
+            <span className="a-project-avatar">
+              <RoleAvatar name={p.avatar} />
+            </span>
+            <ProjectRenameInput p={p} onDone={stopRename} />
+          </div>
+        ) : (
+          <Link
+            to={base}
+            className={`a-gname${onProject ? ' on' : ''}`}
+            title={`${p.title}（点开直达负责人对话${canProjectRename ? '，双击可改名' : ''}）${p.goal ? `\n${p.goal}` : ''}`}
+            {...hoverProject(qc, p.key)}
+            onDoubleClick={canProjectRename ? (e: React.MouseEvent) => { e.preventDefault(); e.stopPropagation(); startRename(rid); } : undefined}
+          >
+            <span className="a-project-avatar" title={leadBusy && lead ? `负责人 · ${toneWord(toneOf(lead))}` : '负责人'}>
+              <RoleAvatar name={p.avatar} />
+              {leadBusy && lead ? <i className={`tone-${toneOf(lead)}`} /> : null}
+            </span>
+            <span className="a-gtitle">{p.title}</span>
+          </Link>
+        )}
+        {!editingProj && isDropInto ? <span className="a-drop-pill" data-testid="side-drop-into-pill">归入</span> : null}
+        {!editingProj && !isDropInto ? cnt : null}
+        {!editingProj && canProjectRename ? (
+          <button
+            type="button"
+            className="a-editb solo"
+            aria-label={`给专项 ${p.title} 改名`}
+            title="给专项改名（或双击）"
+            data-testid="side-project-rename-btn"
+            onClick={(e: React.MouseEvent) => {
+              e.preventDefault();
+              e.stopPropagation();
+              startRename(rid);
+            }}
+          >
+            <Pencil aria-hidden="true" />
+          </button>
+        ) : null}
       </div>
       {show ? (
         <div className="a-grpb">
@@ -762,19 +931,27 @@ function sideView(data: SnapshotResponse, now: number, tidy: Parameters<typeof a
 }
 
 const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; onToggle: () => void; onExpand?: () => void }> = ({ mini, narrowOpen = false, onToggle, onExpand }) => {
+  const qc = useQueryClient();
   const pend = usePending();
   const pending: number = pend.total;
   const fresh = useSnapshot().data;
   const hold = useHeld(fresh);
   const intents = usePinIntents();
   const canPin: boolean = useCanPin();
+  const canMoveTopic: boolean = useCanTopicMove();
   const pinTopic = usePinTopic();
   const renames = useRenameIntents();
+  const topicMoves = useTopicMoveIntents();
+  const projRenames = useProjectRenameIntents();
+  const projAvatars = useProjectAvatarIntents();
   const sideOrder = useSideOrder();
-  const [dragItem, setDragItem] = useState<SideDragItem | null>(null);
-  const [dragTopic, setDragTopic] = useState<SnapshotTopic | null>(null);
-  const [dropOver, setDropOver] = useState<SideDropTarget | null>(null);
-  const data = useMemo(() => withRenames(withPins(hold.view, intents), renames), [hold.view, intents, renames]);
+  const finePointer: boolean = useMemo(() => isFinePointer(), []);
+  const dragEnabled: boolean = !mini && finePointer;
+  const zoneDrop = useZoneDropState();
+  const data = useMemo(
+    () => withSideIntents(hold.view, intents, renames, topicMoves, projRenames, projAvatars),
+    [hold.view, intents, renames, topicMoves, projRenames, projAvatars],
+  );
   const flip = useFlip<HTMLDivElement>('.ss-row, .ss-h, .ss-more, .a-tp, .sec');
   const loc = useLocation();
   const now: number = useTick(60000);
@@ -798,75 +975,160 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; onToggle: () => v
   const [oldWas, setOldWas] = useState<string>('');
   const settingsHref: string = settingsTo(pend.memory, pend.workspace, mini ? upMark : '');
   const view = useMemo(() => (data ? sideView(data, now, tidy) : null), [data, now, tidy]);
-  if (!data || !view) return null;
-  const { topics, qKeys, logoChars, act, stoppedKeys, waitingCount, stoppedCount, resultCount, running, groups, live: liveRaw, old, hot, numbered: numberedRaw, unnumbered, looseHot, pins: pinsRaw, chats } = view;
-  const live: SideProject[] = applySavedOrder(liveRaw, (x: SideProject) => x.p.key, sideOrder.projects);
-  const pins: SnapshotTopic[] = applySavedOrder(pinsRaw, (t: SnapshotTopic) => t.key, sideOrder.pins);
-  const numbered: SnapshotTopic[] = applySavedOrder(numberedRaw, (t: SnapshotTopic) => t.key, sideOrder.topics.loose);
-  const dragValue: SideDragContextValue = {
-    item: dragItem,
-    topic: dragTopic,
-    over: dropOver,
-    begin: (item: SideDragItem, topic?: SnapshotTopic | null) => {
-      setDragItem(item);
-      setDragTopic(topic ?? null);
-      setDropOver(null);
-    },
-    hover: (target: SideDropTarget | null) => {
-      setDropOver((cur: SideDropTarget | null) => {
-        if (!target && !cur) return cur;
-        if (target && cur && cur.kind === target.kind && cur.key === target.key && cur.zone === target.zone && cur.edge === target.edge) return cur;
-        return target;
-      });
-    },
-    end: () => {
-      setDragItem(null);
-      setDragTopic(null);
-      setDropOver(null);
-    },
-    dropOnProject: (targetKey: string, edge: DropEdge) => {
-      if (dragItem?.kind === 'project') {
-        saveProjectOrder(reorderKeys(live.map((x: SideProject) => x.p.key), dragItem.key, targetKey, edge));
-      }
-      setDragItem(null);
-      setDragTopic(null);
-      setDropOver(null);
-    },
-    dropOnTopic: (targetTopic: SnapshotTopic, targetZone: TopicZoneInfo, edge: DropEdge) => {
-      if (dragItem?.kind === 'topic') {
-        const srcTopic: SnapshotTopic | undefined = dragTopic ?? topics.find((t: SnapshotTopic) => t.key === dragItem.key);
-        if (dragItem.zone === targetZone.zone) {
-          if (targetZone.zone === 'pinned') {
-            savePinOrder(reorderKeys(pins.map((t: SnapshotTopic) => t.key), dragItem.key, targetTopic.key, edge));
-          } else if (targetZone.zone === 'project' && targetZone.projectKey && dragItem.projectKey === targetZone.projectKey) {
-            saveTopicOrder(targetZone.projectKey, reorderKeys(targetZone.keys, dragItem.key, targetTopic.key, edge));
-          } else if (targetZone.zone === 'loose') {
-            saveTopicOrder('loose', reorderKeys(numbered.map((t: SnapshotTopic) => t.key), dragItem.key, targetTopic.key, edge));
-          }
-        } else if (targetZone.zone === 'pinned' && srcTopic && canPin) {
-          if (!isPinned(srcTopic)) pinTopic(srcTopic, true);
-          const pinKeys: string[] = pins.map((t: SnapshotTopic) => t.key);
-          const withNew: string[] = pinKeys.includes(srcTopic.key) ? pinKeys : [...pinKeys, srcTopic.key];
-          savePinOrder(reorderKeys(withNew, srcTopic.key, targetTopic.key, edge));
-        } else if (dragItem.zone === 'pinned' && targetZone.zone !== 'pinned' && srcTopic && canPin) {
-          if (isPinned(srcTopic)) pinTopic(srcTopic, false);
-        }
-      }
-      setDragItem(null);
-      setDragTopic(null);
-      setDropOver(null);
-    },
-    dropOnPinZone: () => {
-      if (dragItem?.kind === 'topic' && dragItem.zone !== 'pinned' && canPin) {
-        const srcTopic: SnapshotTopic | undefined = dragTopic ?? topics.find((t: SnapshotTopic) => t.key === dragItem.key);
-        if (srcTopic && !isPinned(srcTopic)) pinTopic(srcTopic, true);
-      }
-      setDragItem(null);
-      setDragTopic(null);
-      setDropOver(null);
-    },
+  const live = useMemo(
+    () => (view ? applySavedOrder(view.live, (x: SideProject) => x.p.key, sideOrder.projects) : []),
+    [view, sideOrder.projects],
+  );
+  const pins = useMemo(
+    () => (view ? applySavedOrder(view.pins, (t: SnapshotTopic) => t.key, sideOrder.pins) : []),
+    [view, sideOrder.pins],
+  );
+  const numbered = useMemo(
+    () => (view ? applySavedOrder(view.numbered, (t: SnapshotTopic) => t.key, sideOrder.topics.loose) : []),
+    [view, sideOrder.topics.loose],
+  );
+
+  // 最新数据放进 ref，保证 SideDragCtx 动作对象在整个生命周期里引用恒定，不击穿 TopicRow 的 React.memo
+  const dragDepsRef = useRef({
+    qc,
+    canPin,
+    canMoveTopic,
+    pinTopic,
+    live,
+    pins,
+    numbered,
+    groups: view?.groups ?? ([] as SideProject[]),
+    topics: view?.topics ?? ([] as SnapshotTopic[]),
+    stoppedKeys: view?.stoppedKeys ?? (new Set<string>() as ReadonlySet<string>),
+    topicOrder: sideOrder.topics,
+  });
+  dragDepsRef.current = {
+    qc,
+    canPin,
+    canMoveTopic,
+    pinTopic,
+    live,
+    pins,
+    numbered,
+    groups: view?.groups ?? [],
+    topics: view?.topics ?? [],
+    stoppedKeys: view?.stoppedKeys ?? new Set<string>(),
+    topicOrder: sideOrder.topics,
   };
-  const looseZone: TopicZoneInfo = { zone: 'loose', keys: numbered.map((t: SnapshotTopic) => t.key), draggable: true };
+
+  const dragActions = useMemo<SideDragActions>(() => {
+    const clear = (): void => setDragSnap({ item: null, topic: null, over: null });
+    const canDropIntoProject = (projectKey: string): boolean => {
+      const d = dragDepsRef.current;
+      const src: SnapshotTopic | null = dragSnap.topic;
+      if (!d.canMoveTopic || !src || src.kind !== 'topic' || src.chat) return false;
+      if ((src.project_key || null) === projectKey) return false;
+      const grp: SideProject | undefined = d.groups.find((g: SideProject) => g.p.key === projectKey);
+      if (!grp) return false;
+      return grp.p.status !== '做完' && grp.p.status !== '已取消';
+    };
+    const projectOrderedKeys = (projectKey: string): string[] => {
+      const d = dragDepsRef.current;
+      const grp: SideProject | undefined = d.groups.find((g: SideProject) => g.p.key === projectKey);
+      if (!grp) return [];
+      const hot = (t: SnapshotTopic): boolean => isWaiting(t) || isRunning(t) || d.stoppedKeys.has(t.key);
+      const natural: SnapshotTopic[] = [...grp.topics.filter(hot).sort(byNumberDesc), ...grp.topics.filter((t: SnapshotTopic) => !hot(t))];
+      return applySavedOrder(natural, (t: SnapshotTopic) => t.key, d.topicOrder[projectKey]).map((t: SnapshotTopic) => t.key);
+    };
+    return {
+      getItem: () => dragSnap.item,
+      getTopic: () => dragSnap.topic,
+      canMoveTopic: () => dragDepsRef.current.canMoveTopic,
+      canDropIntoProject,
+      begin: (item: SideDragItem, topic?: SnapshotTopic | null) => {
+        setDragSnap({ item, topic: topic ?? null, over: null });
+      },
+      hover: (target: SideDropTarget | null) => {
+        setDragSnap({ item: dragSnap.item, topic: dragSnap.topic, over: target });
+      },
+      end: clear,
+      dropOnProject: (targetKey: string, edge: DropEdge) => {
+        const cur: SideDragItem | null = dragSnap.item;
+        if (cur?.kind === 'project') {
+          const d = dragDepsRef.current;
+          saveProjectOrder(reorderKeys(d.live.map((x: SideProject) => x.p.key), cur.key, targetKey, edge));
+        }
+        clear();
+      },
+      dropTopicIntoProject: (targetProject: SnapshotProject) => {
+        const cur: SideDragItem | null = dragSnap.item;
+        const d = dragDepsRef.current;
+        if (cur?.kind === 'topic' && canDropIntoProject(targetProject.key)) {
+          const src: SnapshotTopic | undefined = dragSnap.topic ?? d.topics.find((t: SnapshotTopic) => t.key === cur.key);
+          if (src) moveTopicToProject(d.qc, src, targetProject.key, targetProject.title);
+        }
+        clear();
+      },
+      dropOnTopic: (targetTopic: SnapshotTopic, targetZone: TopicZoneInfo, edge: DropEdge) => {
+        const cur: SideDragItem | null = dragSnap.item;
+        const d = dragDepsRef.current;
+        if (cur?.kind === 'topic') {
+          const src: SnapshotTopic | undefined = dragSnap.topic ?? d.topics.find((t: SnapshotTopic) => t.key === cur.key);
+          if (cur.zone === targetZone.zone) {
+            if (targetZone.zone === 'pinned') {
+              savePinOrder(reorderKeys(d.pins.map((t: SnapshotTopic) => t.key), cur.key, targetTopic.key, edge));
+            } else if (targetZone.zone === 'project' && targetZone.projectKey && cur.projectKey === targetZone.projectKey) {
+              saveTopicOrder(targetZone.projectKey, reorderKeys(projectOrderedKeys(targetZone.projectKey), cur.key, targetTopic.key, edge));
+            } else if (targetZone.zone === 'project' && targetZone.projectKey && canDropIntoProject(targetZone.projectKey) && src) {
+              const targetGrp: SideProject | undefined = d.groups.find((g: SideProject) => g.p.key === targetZone.projectKey);
+              if (targetGrp) {
+                moveTopicToProject(d.qc, src, targetGrp.p.key, targetGrp.p.title);
+                const nextKeys: string[] = [...projectOrderedKeys(targetGrp.p.key).filter((k: string) => k !== src.key), src.key];
+                saveTopicOrder(targetGrp.p.key, reorderKeys(nextKeys, src.key, targetTopic.key, edge));
+              }
+            } else if (targetZone.zone === 'loose') {
+              saveTopicOrder('loose', reorderKeys(d.numbered.map((t: SnapshotTopic) => t.key), cur.key, targetTopic.key, edge));
+            }
+          } else if (targetZone.zone === 'pinned' && src && d.canPin) {
+            if (!isPinned(src)) d.pinTopic(src, true);
+            const pinKeys: string[] = d.pins.map((t: SnapshotTopic) => t.key);
+            const withNew: string[] = pinKeys.includes(src.key) ? pinKeys : [...pinKeys, src.key];
+            savePinOrder(reorderKeys(withNew, src.key, targetTopic.key, edge));
+          } else if (cur.zone === 'pinned' && targetZone.zone !== 'pinned' && src && d.canPin) {
+            if (isPinned(src)) d.pinTopic(src, false);
+          } else if (targetZone.zone === 'project' && targetZone.projectKey && canDropIntoProject(targetZone.projectKey) && src) {
+            const targetGrp: SideProject | undefined = d.groups.find((g: SideProject) => g.p.key === targetZone.projectKey);
+            if (targetGrp) {
+              moveTopicToProject(d.qc, src, targetGrp.p.key, targetGrp.p.title);
+              const nextKeys: string[] = [...projectOrderedKeys(targetGrp.p.key).filter((k: string) => k !== src.key), src.key];
+              saveTopicOrder(targetGrp.p.key, reorderKeys(nextKeys, src.key, targetTopic.key, edge));
+            }
+          } else if (targetZone.zone === 'loose' && src?.project_key && !src.chat && d.canMoveTopic) {
+            moveTopicToProject(d.qc, src, null);
+          }
+        }
+        clear();
+      },
+      dropOnPinZone: () => {
+        const cur: SideDragItem | null = dragSnap.item;
+        const d = dragDepsRef.current;
+        if (cur?.kind === 'topic' && cur.zone !== 'pinned' && d.canPin) {
+          const src: SnapshotTopic | undefined = dragSnap.topic ?? d.topics.find((t: SnapshotTopic) => t.key === cur.key);
+          if (src && !isPinned(src)) d.pinTopic(src, true);
+        }
+        clear();
+      },
+      dropOnLooseZone: () => {
+        const cur: SideDragItem | null = dragSnap.item;
+        const d = dragDepsRef.current;
+        if (cur?.kind === 'topic' && d.canMoveTopic) {
+          const src: SnapshotTopic | undefined = dragSnap.topic ?? d.topics.find((t: SnapshotTopic) => t.key === cur.key);
+          if (src && src.project_key && !src.chat) moveTopicToProject(d.qc, src, null);
+        }
+        clear();
+      },
+    };
+  }, []);
+
+  const looseZone = useMemo<TopicZoneInfo>(() => ({ zone: 'loose', draggable: dragEnabled }), [dragEnabled]);
+  if (!data || !view) return null;
+  const { topics, qKeys, logoChars, act, stoppedKeys, waitingCount, stoppedCount, resultCount, running, groups, old, hot, unnumbered, looseHot, chats } = view;
+  const showLooseDrop: boolean = dragEnabled && canMoveTopic && zoneDrop.kind === 'topic' && !!zoneDrop.topic?.project_key && !zoneDrop.topic.chat;
   const shownN: number = Math.max(shown, looseHot.length);
   const isOn = (t: SnapshotTopic): boolean => loc.pathname === `/topics/${encodeURIComponent(t.key)}`;
   const inProject = (x: SideProject): boolean => {
@@ -1036,20 +1298,20 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; onToggle: () => v
               ) : null}
             </>
           ) : (
-            <SideDragCtx.Provider value={dragValue}>
-              {pins.length ? <PinnedGroup pins={pins} isOn={isOn} stoppedKeys={stoppedKeys} /> : dragItem?.kind === 'topic' && canPin ? (
+            <SideDragCtx.Provider value={dragActions}>
+              {pins.length ? <PinnedGroup pins={pins} isOn={isOn} stoppedKeys={stoppedKeys} dragEnabled={dragEnabled} /> : dragEnabled && zoneDrop.kind === 'topic' && canPin ? (
                 <div
-                  className={`a-pin-drop${dropOver?.kind === 'pinzone' ? ' drag-over' : ''}`}
+                  className={`a-pin-drop${zoneDrop.overKind === 'pinzone' ? ' drag-over' : ''}`}
                   data-testid="side-pin-dropzone"
                   onDragOver={(e: React.DragEvent) => {
                     e.preventDefault();
                     e.dataTransfer.dropEffect = 'move';
-                    dragValue.hover({ kind: 'pinzone', key: 'pinned' });
+                    dragActions.hover({ kind: 'pinzone', key: 'pinned' });
                   }}
                   onDrop={(e: React.DragEvent) => {
                     e.preventDefault();
                     e.stopPropagation();
-                    dragValue.dropOnPinZone();
+                    dragActions.dropOnPinZone();
                   }}
                 >
                   拖到这里置顶
@@ -1063,7 +1325,7 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; onToggle: () => v
                 </div>
               ) : null}
               {live.map((x: SideProject) => (
-                <ProjectGroup key={x.p.key} x={x} snap={data} stoppedKeys={stoppedKeys} now={now} topicOrder={sideOrder.topics[x.p.key]} draggableProject />
+                <ProjectGroup key={x.p.key} x={x} snap={data} stoppedKeys={stoppedKeys} now={now} topicOrder={sideOrder.topics[x.p.key]} draggableProject dragEnabled={dragEnabled} />
               ))}
               {old.length ? (
                 <section className={`a-archive${oldOpen ? ' open' : ''}`} aria-label="更早的专项">
@@ -1075,7 +1337,7 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; onToggle: () => v
                   {oldOpen ? (
                     <div className="a-archive-list" id="side-earlier-projects">
                       {old.map((x: SideProject) => (
-                        <ProjectGroup key={x.p.key} x={x} snap={data} stoppedKeys={stoppedKeys} now={now} topicOrder={sideOrder.topics[x.p.key]} />
+                        <ProjectGroup key={x.p.key} x={x} snap={data} stoppedKeys={stoppedKeys} now={now} topicOrder={sideOrder.topics[x.p.key]} dragEnabled={dragEnabled} />
                       ))}
                     </div>
                   ) : null}
@@ -1088,9 +1350,41 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; onToggle: () => v
                 </div>
               ) : null}
               {chats.map((g: SideGroup) => <ChatGroup key={g.key} g={g} stoppedKeys={stoppedKeys} now={now} />)}
-              <div className="sec a-sech" id="side-topics" title={groups.length || chats.length ? '不属于专项、不在群里的话题' : undefined}>
+              <div
+                className={`sec a-sech${showLooseDrop && zoneDrop.overKind === 'loosezone' ? ' drag-over' : ''}`}
+                id="side-topics"
+                title={groups.length || chats.length ? '不属于专项、不在群里的话题' : undefined}
+                onDragOver={showLooseDrop ? (e: React.DragEvent) => {
+                  e.preventDefault();
+                  e.dataTransfer.dropEffect = 'move';
+                  dragActions.hover({ kind: 'loosezone', key: 'loose' });
+                } : undefined}
+                onDrop={showLooseDrop ? (e: React.DragEvent) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  dragActions.dropOnLooseZone();
+                } : undefined}
+              >
                 <span>最近话题 <b className="a-secn">{numbered.length}</b></span>
               </div>
+              {showLooseDrop ? (
+                <div
+                  className={`a-loose-drop${zoneDrop.overKind === 'loosezone' ? ' drag-over' : ''}`}
+                  data-testid="side-loose-dropzone"
+                  onDragOver={(e: React.DragEvent) => {
+                    e.preventDefault();
+                    e.dataTransfer.dropEffect = 'move';
+                    dragActions.hover({ kind: 'loosezone', key: 'loose' });
+                  }}
+                  onDrop={(e: React.DragEvent) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    dragActions.dropOnLooseZone();
+                  }}
+                >
+                  拖到这里移出专项（变为独立话题）
+                </div>
+              ) : null}
               <TopicZoneCtx.Provider value={looseZone}>
                 {numbered.slice(0, shownN).map((t: SnapshotTopic) => (
                   <TopicRow key={t.key} t={t} active={isOn(t)} stopped={stoppedKeys.has(t.key)} pin={canPin} now={now} />

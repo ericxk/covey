@@ -303,12 +303,13 @@ test('快照按页分级节拍（T1081 二期）：对话页 2.5/4 秒，设置�
   const c = S.calibStart();
   assert.equal(S.pollPage('/butler'), 'conv');
   assert.equal(S.pollPage('/topics/abc'), 'conv');
+  assert.equal(S.pollPage('/projects/p'), 'conv');
   assert.equal(S.pollPage('/projects/p/chat'), 'conv');
   assert.equal(S.pollPage('/projects/p/t/x'), 'conv');
   assert.equal(S.pollPage('/settings/memory'), 'quiet');
   assert.equal(S.pollPage('/search'), 'quiet');
   assert.equal(S.pollPage('/'), 'board');
-  assert.equal(S.pollPage('/projects/p'), 'board');
+  assert.equal(S.pollPage('/projects/p/brief'), 'board');
   assert.equal(S.pollPage('/topics'), 'board');
   assert.equal(S.pagePollMs(c, 'conv', 5000, true), 2500);
   assert.equal(S.pagePollMs(c, 'conv', 25_000, true), 4000);

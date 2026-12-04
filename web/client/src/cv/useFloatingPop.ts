@@ -1,0 +1,111 @@
+/** 统一浮层定位与挂载：通过 Portal 挂到 .cv，用 fixed 坐标并按 .main / 视口安全区自适应对齐与夹紧，防止被侧栏或屏幕边缘裁切。 */
+import { useEffect, useLayoutEffect, useState, type CSSProperties, type RefObject } from 'react';
+import { anchorPop, type AnchorPopBox } from './popPlace';
+
+export interface FloatingPopOptions {
+  open: boolean;
+  triggerRef: RefObject<HTMLElement | null>;
+  popRef: RefObject<HTMLElement | null>;
+  width: number;
+  estHeight?: number;
+  align?: 'left' | 'right';
+  prefer?: 'below' | 'above';
+  gap?: number;
+  edge?: number;
+  /** 为 false 时不接管（例如手机端由 CSS 贴底抽屉接管） */
+  enabled?: boolean;
+  onClose?: () => void;
+}
+
+export function portalRoot(): Element {
+  return document.querySelector('.cv') ?? document.body;
+}
+
+export function mainBoundsOf(trigger: HTMLElement | null, vw: number, edge: number): { left: number; right: number } {
+  const main: HTMLElement | null = trigger?.closest<HTMLElement>('.main') ?? null;
+  if (!main) return { left: edge, right: vw - edge };
+  const r: DOMRect = main.getBoundingClientRect();
+  return {
+    left: Math.max(edge, Math.ceil(r.left) + edge),
+    right: Math.min(vw - edge, Math.floor(r.right) - edge),
+  };
+}
+
+export function useFloatingPop(opts: FloatingPopOptions): CSSProperties | undefined {
+  const { open, triggerRef, popRef, width, estHeight = 280, align = 'right', prefer = 'below', gap = 6, edge = 8, enabled = true, onClose } = opts;
+  const [box, setBox] = useState<AnchorPopBox | null>(null);
+
+  useLayoutEffect(() => {
+    if (!open || !enabled) {
+      setBox(null);
+      return undefined;
+    }
+    const fit = (): void => {
+      const trig: HTMLElement | null = triggerRef.current;
+      if (!trig) return;
+      const tr: DOMRect = trig.getBoundingClientRect();
+      const vw: number = window.innerWidth;
+      const vh: number = window.innerHeight;
+      const measuredH: number = popRef.current?.offsetHeight || estHeight;
+      const next: AnchorPopBox = anchorPop({
+        trigger: { left: tr.left, right: tr.right, top: tr.top, bottom: tr.bottom },
+        width,
+        height: measuredH,
+        viewport: { width: vw, height: vh },
+        bounds: mainBoundsOf(trig, vw, edge),
+        align,
+        prefer,
+        gap,
+        edge,
+      });
+      setBox((cur: AnchorPopBox | null) =>
+        cur && cur.left === next.left && cur.width === next.width && cur.top === next.top && cur.bottom === next.bottom && cur.maxHeight === next.maxHeight
+          ? cur
+          : next,
+      );
+    };
+    fit();
+    const raf: number = window.requestAnimationFrame(fit);
+    const ro: ResizeObserver | null = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(fit);
+    if (popRef.current) ro?.observe(popRef.current);
+    if (triggerRef.current) ro?.observe(triggerRef.current);
+    window.addEventListener('resize', fit);
+    window.addEventListener('scroll', fit, true);
+    return () => {
+      window.cancelAnimationFrame(raf);
+      ro?.disconnect();
+      window.removeEventListener('resize', fit);
+      window.removeEventListener('scroll', fit, true);
+    };
+  }, [open, enabled, triggerRef, popRef, width, estHeight, align, prefer, gap, edge]);
+
+  useEffect(() => {
+    if (!open || !onClose) return undefined;
+    const away = (e: PointerEvent): void => {
+      const target = e.target as Node | null;
+      if (!target) return;
+      if (triggerRef.current?.contains(target) || popRef.current?.contains(target)) return;
+      onClose();
+    };
+    const esc = (e: KeyboardEvent): void => {
+      if (e.key === 'Escape') onClose();
+    };
+    document.addEventListener('pointerdown', away, true);
+    document.addEventListener('keydown', esc);
+    return () => {
+      document.removeEventListener('pointerdown', away, true);
+      document.removeEventListener('keydown', esc);
+    };
+  }, [open, onClose, triggerRef, popRef]);
+
+  if (!open || !enabled || !box) return undefined;
+  return {
+    position: 'fixed',
+    left: box.left,
+    right: 'auto',
+    width: box.width,
+    ...(box.top !== undefined ? { top: box.top, bottom: 'auto' } : { top: 'auto', bottom: box.bottom }),
+    maxHeight: box.maxHeight,
+    zIndex: 70,
+  };
+}

@@ -28,3 +28,79 @@ export function popPlace(host: { top: number; left: number; width: number }, vh:
     room: Math.max(0, Math.floor(top - gap - edge)),
   };
 }
+
+export interface RectBox {
+  left: number;
+  right: number;
+  top: number;
+  bottom: number;
+}
+
+export interface AnchorPopInput {
+  trigger: RectBox;
+  /** 期望浮层宽度（px）；窄屏下自动收缩不超过安全区宽度 */
+  width: number;
+  /** 实测或预估高度（px），用于决定向下还是向上展开 */
+  height: number;
+  viewport: { width: number; height: number };
+  /** 水平安全边界（默认 [edge, vw - edge]；在 .main 内时左界取 .main 左沿 + edge，避免被左侧边栏遮挡） */
+  bounds?: { left: number; right: number };
+  align?: 'left' | 'right';
+  prefer?: 'below' | 'above';
+  gap?: number;
+  edge?: number;
+}
+
+export interface AnchorPopBox {
+  left: number;
+  width: number;
+  top?: number;
+  bottom?: number;
+  maxHeight: number;
+  side: 'below' | 'above';
+}
+
+/** 通用浮层固定定位计算：先按期望对齐，若撞边则自动翻转，最后严格夹紧在安全边界内，确保不被侧栏或视口左右/上下裁切 */
+export function anchorPop(input: AnchorPopInput): AnchorPopBox {
+  const gap: number = input.gap ?? 6;
+  const edge: number = input.edge ?? POP_EDGE;
+  const vw: number = Math.max(0, input.viewport.width);
+  const vh: number = Math.max(0, input.viewport.height);
+  const minX: number = Math.max(edge, Math.round(input.bounds?.left ?? edge));
+  const maxX: number = Math.min(vw - edge, Math.round(input.bounds?.right ?? (vw - edge)));
+  const availW: number = Math.max(120, maxX - minX);
+  const width: number = Math.round(Math.min(input.width, availW));
+
+  const align: 'left' | 'right' = input.align ?? 'right';
+  const leftAligned: number = input.trigger.left;
+  const rightAligned: number = input.trigger.right - width;
+  let left: number;
+  if (align === 'right') {
+    if (rightAligned >= minX) left = rightAligned;
+    else if (leftAligned + width <= maxX) left = leftAligned;
+    else left = minX;
+  } else {
+    if (leftAligned + width <= maxX) left = leftAligned;
+    else if (rightAligned >= minX) left = rightAligned;
+    else left = maxX - width;
+  }
+  left = Math.round(Math.max(minX, Math.min(left, maxX - width)));
+
+  const belowTop: number = Math.round(input.trigger.bottom + gap);
+  const belowRoom: number = Math.max(0, Math.floor(vh - edge - belowTop));
+  const aboveRoom: number = Math.max(0, Math.floor(input.trigger.top - gap - edge));
+  const needH: number = Math.max(120, Math.min(input.height, vh - edge * 2));
+  const prefer: 'below' | 'above' = input.prefer ?? 'below';
+  const useAbove: boolean = prefer === 'above'
+    ? aboveRoom >= Math.min(needH, 160) || aboveRoom >= belowRoom
+    : belowRoom < Math.min(needH, 220) && aboveRoom > belowRoom;
+
+  if (useAbove) {
+    const bottom: number = Math.round(Math.max(edge, vh - input.trigger.top + gap));
+    const maxHeight: number = Math.max(120, Math.min(vh - edge * 2, Math.floor(vh - bottom - edge)));
+    return { left, width, bottom, maxHeight, side: 'above' };
+  }
+  const top: number = Math.round(Math.max(edge, Math.min(belowTop, vh - edge - Math.min(needH, 140))));
+  const maxHeight: number = Math.max(120, Math.floor(vh - top - edge));
+  return { left, width, top, maxHeight, side: 'below' };
+}

@@ -17,7 +17,6 @@ import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
 import { SettingsHome } from './SettingsHome';
 import { ThemeToggle } from './ThemeToggle';
 import { parseWorkRoute, useLastWorkPath } from './workTabs';
-import { setProjectDefaultView, useProjectDefaultView, type ProjectDefaultView } from './sidePrefs';
 import { schedulesOn } from './schedules';
 import { MainMemory } from './MainMemory';
 import { UsagePanel } from './UsagePage';
@@ -78,46 +77,6 @@ const Body: React.FC<{ data: SettingsData; tab: string; ops: Ops }> = ({ data, t
    右边嵌 MemoryPane。两项各挂自己的待审核数（pathsDevices.ts memoryPending、workspacePending）。 */
 /** 「用量」（T1001：从看板右栏的用量卡挪进设置，排在代答后、账号与额度前）：数据不在 settings 条目里，自己取；/usage 跳过来 */
 const USAGE_TAB = { key: 'usage', label: '用量' };
-
-/** 个人界面偏好（仅存本地浏览器，不改动服务端契约）：控制进专项默认先看负责人对话还是先看简报 */
-const ProjectViewPrefCard: React.FC = () => {
-  const pref: ProjectDefaultView = useProjectDefaultView();
-  return (
-    <section className="st-sec" data-testid="settings-project-default-view">
-      <h3 className="st-h">界面偏好</h3>
-      <div className="st-list st-card">
-        <div className="st-item">
-          <div className="st-item-t">
-            <div className="st-item-l" title="点左侧专项树、看板或工作标签进入专项时默认打开的视图；随时可在专项页顶栏切换">进专项默认打开</div>
-            <div className="st-item-d">按习惯选择直接进入负责人对话，或先看专项简报概览</div>
-          </div>
-          <div className="st-item-c">
-            <div className="st-opts" role="radiogroup" aria-label="进专项默认打开">
-              <button
-                type="button"
-                role="radio"
-                aria-checked={pref === 'chat'}
-                className={`st-opt${pref === 'chat' ? ' on' : ''}`}
-                onClick={() => setProjectDefaultView('chat')}
-              >
-                对话优先（默认）
-              </button>
-              <button
-                type="button"
-                role="radio"
-                aria-checked={pref === 'brief'}
-                className={`st-opt${pref === 'brief' ? ' on' : ''}`}
-                onClick={() => setProjectDefaultView('brief')}
-              >
-                简报优先
-              </button>
-            </div>
-          </div>
-        </div>
-      </div>
-    </section>
-  );
-};
 
 const SettingsPage: React.FC = () => {
   const { tab, sub } = useParams<{ tab: string; sub?: string }>();
@@ -292,7 +251,6 @@ const SettingsPage: React.FC = () => {
                     <Body data={snap.data} tab={tab ?? ''} ops={ops} />
                   </>
                 )}
-              {tab === 'config' && !searching ? <ProjectViewPrefCard /> : null}
               {SessionsPanel && tab === 'config' && !searching ? <Suspense fallback={null}><SessionsPanel /></Suspense> : null}
             </div>
           ) : (

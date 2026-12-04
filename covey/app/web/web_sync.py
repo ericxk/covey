@@ -127,7 +127,7 @@ REREAD_MAX_LEFT = 2
 PACED = ("push",)  # The loops whose step times are logged by loop(); a touch logs its own (from its wake, not its wait).
 # The operations whose pushes go before their ack (WebSync.before_ack), and those whose topic item is put right with it (patch_topic).
 BEFORE_ACK = ("settings", "launch", "tidy_decide", "memory_edit", "upgrade", "quota_refresh", "schedule_save", "schedule_remove")
-PATCHES = ("seen", "dismiss", "topic_pin", "topic_rename")
+PATCHES = ("seen", "dismiss", "topic_pin", "topic_rename", "topic_move")
 
 
 class Pace:
@@ -1922,7 +1922,7 @@ class WebSync:
             opened = self.ops.opened_topic(row)
             if opened:  # Else the page waits a minute for the topic it has just opened.
                 touched.append(opened)
-            if row.get("project_key") or kind in ("launch", "project_finish", "project_stop", "say", "stop"):
+            if row.get("project_key") or kind in ("launch", "project_finish", "project_stop", "say", "stop", "topic_move", "project_rename", "project_avatar"):
                 with self.shared.lock:  # It may have changed a project or a collaboration: the touch reads them again.
                     self.shared.generation += 1
             self.expect_images(row, touched)
@@ -1942,7 +1942,11 @@ class WebSync:
                     if kind == "answer":
                         self.push_question(row)  # Closed questions go up on both done and stale-conflict failed acks.
                     if kind in PATCHES and state == "done" and row.get("topic_key"):
-                        self.patch_topic(str(row["topic_key"]), kind)  # 看过, 不管了: the topic's flag on the page with the ack.
+                        self.patch_topic(str(row["topic_key"]), kind)  # 看过, 不管了, 移动归属: the topic's item on the page with the ack.
+                    if kind in ("topic_move", "project_rename", "project_avatar") and state == "done":
+                        self.patch_projects(self.ops.pop_touched_projects(op_id), kind)
+                    else:
+                        self.ops.pop_touched_projects(op_id)
             finally:
                 self.bundle_local.bundle = None
             pushed = time.monotonic()
@@ -2081,6 +2085,9 @@ class WebSync:
                 data.pop("pinned_at", None)
             else:
                 data["pinned_at"] = at
+        elif kind == "topic_move" and data.get("kind") == "topic":
+            found = projects.topic_project(Path(self.env.state_dir), topic)
+            data["project_key"] = found.id if found is not None else ""
         made = web_sync.item("topic", topic, data)
         if made["rev"] == kept["rev"]:
             return 0
@@ -2091,6 +2098,39 @@ class WebSync:
         except WebError as exc:
             self.runtime.log(f"web sync topic before ack failed: {self.why(exc) or type(exc).__name__}")
             return 0
+
+    def patch_projects(self, pids, kind) -> int:
+        """Push the affected project items with the ack (K5) after ``topic_move`` or ``project_rename``, and invalidate cached
+        memory-center/tidy stamps so the renamed project or moved membership updates on the next pass too. Never raises."""
+        self.tidy_stamps = None
+        if kind == "project_rename":
+            self.center_stamps = None
+            self.memory_stamps = None
+        wanted = {str(p) for p in (pids or ()) if p}
+        chat = self.runtime.access.owner_chat()
+        if not wanted or not chat or not self.env.state_dir:
+            return 0
+        state = Path(self.env.state_dir)
+        records, _ = self.collector.read_projects(state, chat)
+        built = self.collector.project_items(state, chat, records, force=wanted)
+        sent = 0
+        for item in built:
+            pid = item.get("key")
+            if pid not in wanted:
+                continue
+            name = avatars.lead_name(state, chat, pid)
+            if name:
+                item["data"]["avatar"] = name
+                item["rev"] = web_sync.rev(item["data"])
+            with self.backlog_lock:
+                if self.sent.get(("project", pid)) == item["rev"]:
+                    continue
+            seq = self.shared.next_seq()
+            try:
+                sent += self.post_one(f"project:{pid}", seq, [item], 0)
+            except WebError as exc:
+                self.runtime.log(f"web sync project before ack failed: {self.why(exc) or type(exc).__name__}")
+        return sent
 
     def push_question(self, row) -> None:
         """An answer the page sent (提交回答, 不处理) that left its question no longer waiting: the question's item, as its record has it

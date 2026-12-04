@@ -4,6 +4,7 @@ the checkpoint's plan, the token figures, the time it took and the notes of the 
 
 - ``steps``: the newest ``STEPS_KEPT`` steps of the main task as {id, kind, label, started_at, ended_at, status}; ``kind`` is by the step's
   title (``STEP_KINDS``), a running step's ``ended_at`` is None. A note (the progress note) is no step: it is the turn's body.
+  When a turn exceeds ``STEPS_KEPT`` steps, ``total_steps`` (data contract v66) carries the true total count while ``steps`` stays capped.
   A subtask is one step from its start to its end, in its own words (data contract v8, ``steps_of``). The words are plain text, not the
   trace's card escaping; a step whose model said what it is for (Claude's "<purpose> · <command>") is labelled by the purpose and carries
   the command in ``detail``, as does a step whose label had to be cut (data contract v18, ``step_row``).
@@ -69,13 +70,8 @@ def step_kind(title) -> str:
     return STEP_KINDS.get(title) or ("think" if "思考" in title else "other")
 
 
-def steps_of(snapshot) -> list:
-    """The newest STEPS_KEPT steps of the snapshot's main task, oldest first.
-
-    A subtask is one step (data contract v8): the ``agent-<id>`` step the trace keeps for it, with kind ``subagent``, the
-    subtask's own words (``agent_words``) and its end from the agent's state; the ``分配子任务`` call that started it is left
-    out, as it is the same subtask (one started in the background ends that call in a tenth of a second), not
-    子任务：子任务 at 0 and 分配子任务：Agent at 0.1 s."""
+def _all_steps(snapshot) -> list:
+    """All steps of the snapshot's main task, oldest first (notes omitted, subtasks folded into one row each)."""
     snapshot = snapshot if isinstance(snapshot, dict) else {}
     steps = snapshot.get("steps")
     if not isinstance(steps, dict):
@@ -95,7 +91,23 @@ def steps_of(snapshot) -> list:
         if step.get("status") == "note":
             continue
         out.append(step_row(key, step))
-    return out[-STEPS_KEPT:]
+    return out
+
+
+def steps_with_total(snapshot) -> tuple[list, int]:
+    """(newest STEPS_KEPT steps, true total step count before truncation)."""
+    rows = _all_steps(snapshot)
+    return rows[-STEPS_KEPT:], len(rows)
+
+
+def steps_of(snapshot) -> list:
+    """The newest STEPS_KEPT steps of the snapshot's main task, oldest first.
+
+    A subtask is one step (data contract v8): the ``agent-<id>`` step the trace keeps for it, with kind ``subagent``, the
+    subtask's own words (``agent_words``) and its end from the agent's state; the ``分配子任务`` call that started it is left
+    out, as it is the same subtask (one started in the background ends that call in a tenth of a second), not
+    子任务：子任务 at 0 and 分配子任务：Agent at 0.1 s."""
+    return _all_steps(snapshot)[-STEPS_KEPT:]
 
 
 def plain_words(text) -> str:
@@ -379,9 +391,11 @@ def extras(state, record, running, now=None, snapshot=None) -> dict:
         snapshot = {}
     out = {}
     try:
-        steps, plan = steps_of(snapshot), plan_of(record)
+        (steps, total_steps), plan = steps_with_total(snapshot), plan_of(record)
         if steps:
             out["steps"] = steps
+            if total_steps > len(steps):
+                out["total_steps"] = total_steps
         if plan and not running and record.get("status") not in WAITS:
             # The turn has ended: a step its checkpoint left ``doing`` was not done, and nothing does it now.
             plan = [{**step, "state": "todo"} if step.get("state") == "doing" else step for step in plan]

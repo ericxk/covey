@@ -126,42 +126,84 @@ export const FrontierView: React.FC<FlowProps & { onPan: () => void }> = ({ b, p
   );
 };
 
-/** 全景 B：按深度一行一行，串行的同一行 → 连着；做完的低对比小胶囊，没做完的高亮卡片；只画约简后的线，连着没做完的线醒目 */
+/** 全景 B：按深度一行一行不硬折行（宽层横向平滑滚动），多条出入边按对方横坐标排序分散落点防交叉打架；做完的低对比极浅细线，未完成关键路径与悬停上下游高亮 */
 export const CompactMap: React.FC<FlowProps & { onBack: () => void }> = ({ b, picked, onPick, onBack }) => {
   const { chain, hoverOf } = useChain(b, picked);
   const cm: ChainMap = useMemo(() => chainSegments(b), [b]);
   const box = useRef<HTMLDivElement>(null);
   const nodes = useRef(new Map<string, HTMLElement>());
   const [lines, setLines] = useState<Line[]>([]);
+  const [svgSize, setSvgSize] = useState<{ w: number; h: number }>({ w: 0, h: 0 });
   const finished = (id: string): boolean => ['done', 'gone'].includes(itemState(b, id));
   const measure = useCallback((): void => {
     const root: HTMLDivElement | null = box.current;
     if (!root) return;
     const r: DOMRect = root.getBoundingClientRect();
-    const out: Line[] = [];
+    const w: number = Math.max(root.scrollWidth, Math.ceil(r.width));
+    const h: number = Math.max(root.scrollHeight, Math.ceil(r.height));
+    setSvgSize((cur) => (cur.w === w && cur.h === h ? cur : { w, h }));
+
+    interface RawEdge {
+      e: GEdge;
+      p: DOMRect;
+      q: DOMRect;
+      px: number;
+      qx: number;
+    }
+    const raw: RawEdge[] = [];
+    const outMap = new Map<string, RawEdge[]>();
+    const inMap = new Map<string, RawEdge[]>();
     for (const e of cm.edges) {
       const a: HTMLElement | undefined = nodes.current.get(e.from);
       const z: HTMLElement | undefined = nodes.current.get(e.to);
       if (!a || !z) continue;
       const p: DOMRect = a.getBoundingClientRect();
       const q: DOMRect = z.getBoundingClientRect();
-      const x1: number = p.left + p.width / 2 - r.left;
-      const y1: number = p.bottom - r.top;
-      const x2: number = q.left + q.width / 2 - r.left;
-      const y2: number = q.top - r.top;
-      if (y2 <= y1) continue;
-      const k: number = Math.max(8, (y2 - y1) / 2);
-      out.push({ e, d: `M${x1.toFixed(1)},${y1.toFixed(1)} C${x1.toFixed(1)},${(y1 + k).toFixed(1)} ${x2.toFixed(1)},${(y2 - k).toFixed(1)} ${x2.toFixed(1)},${y2.toFixed(1)}` });
+      if (q.top <= p.bottom + 2) continue;
+      const item: RawEdge = { e, p, q, px: p.left + p.width / 2, qx: q.left + q.width / 2 };
+      raw.push(item);
+      const outs: RawEdge[] = outMap.get(e.from) ?? [];
+      outs.push(item);
+      outMap.set(e.from, outs);
+      const ins: RawEdge[] = inMap.get(e.to) ?? [];
+      ins.push(item);
+      inMap.set(e.to, ins);
     }
+    // 同一节点的多条出边/入边按对方横坐标从左到右排开，落在节点中段 22%–78% 宽度内，避免多根蓝线糊成一团或交叉打架
+    for (const list of outMap.values()) list.sort((a: RawEdge, c: RawEdge) => a.qx - c.qx);
+    for (const list of inMap.values()) list.sort((a: RawEdge, c: RawEdge) => a.px - c.px);
+    const portX = (rect: DOMRect, idx: number, total: number): number => {
+      if (total <= 1) return rect.left + rect.width / 2 - r.left;
+      const frac: number = 0.22 + (0.56 * (idx + 0.5)) / total;
+      return rect.left + rect.width * frac - r.left;
+    };
+    const out: Line[] = raw.map((item: RawEdge) => {
+      const outs: RawEdge[] = outMap.get(item.e.from) ?? [item];
+      const ins: RawEdge[] = inMap.get(item.e.to) ?? [item];
+      const x1: number = portX(item.p, outs.indexOf(item), outs.length);
+      const y1: number = item.p.bottom - r.top + 1;
+      const x2: number = portX(item.q, ins.indexOf(item), ins.length);
+      const y2: number = item.q.top - r.top - 1;
+      const dy: number = Math.max(18, y2 - y1);
+      const k: number = Math.min(dy * 0.52, Math.max(16, dy * 0.45));
+      return {
+        e: item.e,
+        d: `M${x1.toFixed(1)},${y1.toFixed(1)} C${x1.toFixed(1)},${(y1 + k).toFixed(1)} ${x2.toFixed(1)},${(y2 - k).toFixed(1)} ${x2.toFixed(1)},${y2.toFixed(1)}`,
+      };
+    });
     setLines(out);
   }, [cm]);
   useLayoutEffect(() => {
     measure();
+    const raf: number = window.requestAnimationFrame(measure);
     const root: HTMLDivElement | null = box.current;
-    if (!root || typeof ResizeObserver === 'undefined') return undefined;
+    if (!root || typeof ResizeObserver === 'undefined') return () => window.cancelAnimationFrame(raf);
     const ro = new ResizeObserver(() => measure());
     ro.observe(root);
-    return () => ro.disconnect();
+    return () => {
+      window.cancelAnimationFrame(raf);
+      ro.disconnect();
+    };
   }, [measure]);
   const ref = (id: string) => (el: HTMLElement | null) => { if (el) nodes.current.set(id, el); else nodes.current.delete(id); };
   const el = (id: string): React.ReactNode => {
@@ -180,7 +222,9 @@ export const CompactMap: React.FC<FlowProps & { onBack: () => void }> = ({ b, pi
     );
   };
   const nDone: number = [...b.ctx.items.keys()].filter(finished).length;
-  const lineCls = (e: GEdge): string => (chain ? (edgeOnChain(chain, e) ? 'on' : 'dim') : !finished(e.from) || !finished(e.to) ? 'hot' : '');
+  const lineCls = (e: GEdge): string => (chain ? (edgeOnChain(chain, e) ? 'on' : 'dim') : !finished(e.from) || !finished(e.to) ? 'hot' : 'done');
+  const lineRank = (cls: string): number => (cls === 'on' ? 3 : cls === 'hot' ? 2 : cls === 'done' ? 1 : 0);
+  const sortedLines = [...lines].sort((a: Line, c: Line) => lineRank(lineCls(a.e)) - lineRank(lineCls(c.e)));
   return (
     <div className="fm">
       <div className="fd-done">
@@ -188,22 +232,24 @@ export const CompactMap: React.FC<FlowProps & { onBack: () => void }> = ({ b, pi
         <b>全部依赖 · 做完 {nDone}/{b.ctx.items.size}</b>
       </div>
       {cm.rows.length ? null : <div className="bo-muted bf-none">暂未配置前后依赖</div>}
-      <div className="fm-map" ref={box}>
-        <svg className="fm-lines" aria-hidden="true">
-          {lines.map(({ e, d }: Line) => <path key={`${e.from}>${e.to}`} d={d} className={lineCls(e)} />)}
-        </svg>
-        {cm.rows.map((segs: string[][], i: number) => (
-          <div key={i} className="fm-row">
-            {segs.map((seg: string[]) => (
-              <span key={seg[0]} className="fm-seg">
-                {seg.map((id: string, k: number) => <React.Fragment key={id}>{k ? <span className="fm-arr">→</span> : null}{el(id)}</React.Fragment>)}
-              </span>
-            ))}
-          </div>
-        ))}
-        {cm.loose.length ? (
-          <div className="fm-row fm-loose">{cm.rows.length ? <span className="fm-loosehd">没有先后的</span> : null}{cm.loose.map(el)}</div>
-        ) : null}
+      <div className="fm-scroll" data-testid="brief-flow-scroll">
+        <div className="fm-map" ref={box} data-testid="brief-flow-map">
+          <svg className="fm-lines" width={svgSize.w || undefined} height={svgSize.h || undefined} aria-hidden="true">
+            {sortedLines.map(({ e, d }: Line) => <path key={`${e.from}>${e.to}`} d={d} className={lineCls(e)} />)}
+          </svg>
+          {cm.rows.map((segs: string[][], i: number) => (
+            <div key={i} className="fm-row">
+              {segs.map((seg: string[]) => (
+                <span key={seg[0]} className="fm-seg">
+                  {seg.map((id: string, k: number) => <React.Fragment key={id}>{k ? <span className="fm-arr">→</span> : null}{el(id)}</React.Fragment>)}
+                </span>
+              ))}
+            </div>
+          ))}
+          {cm.loose.length ? (
+            <div className="fm-row fm-loose">{cm.rows.length ? <span className="fm-loosehd">没有先后的</span> : null}{cm.loose.map(el)}</div>
+          ) : null}
+        </div>
       </div>
     </div>
   );

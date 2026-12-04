@@ -9,15 +9,20 @@ import { Dot } from './ui';
 import { listTone } from './topicText';
 import { groupTag } from './groups';
 import { type ToneKey } from './lib';
+import { useProjectRenameIntents, useRenameIntents } from './TitleEdit';
+import { RENAME_MS } from '@client/src/data/topicRename';
 import {
   closeOtherWorkTabs,
   closeWorkTab,
+  isMacPlatform,
   isSettingsPath,
+  matchTabShortcut,
   parseWorkRoute,
   pruneWorkTabs,
   syncRouteToWorkTabs,
   tabId,
   tabPath,
+  tabShortcutHint,
   useWorkTabs,
   type WorkTab,
 } from './workTabs';
@@ -26,6 +31,8 @@ export const WorkTabBar: React.FC = () => {
   const loc = useLocation();
   const nav = useNavigate();
   const { data: snap } = useSnapshot();
+  const topicRenames = useRenameIntents();
+  const projectRenames = useProjectRenameIntents();
   const tabs: readonly WorkTab[] = useWorkTabs();
   const stripRef = useRef<HTMLDivElement>(null);
 
@@ -36,41 +43,53 @@ export const WorkTabBar: React.FC = () => {
 
   // 快照就绪后，清理已经不存在的话题或专项标签（至少存在话题数据时才清理，避免骨架期误清）
   const topicMap = useMemo(() => {
+    const now: number = Date.now();
     const m = new Map<string, SnapshotTopic>();
-    for (const t of snap?.topics ?? []) m.set(t.key, t);
+    for (const t of snap?.topics ?? []) {
+      const it = topicRenames.get(t.key);
+      m.set(t.key, it && now - it.t <= RENAME_MS && it.title ? { ...t, title: it.title } : t);
+    }
     return m;
-  }, [snap?.topics]);
+  }, [snap?.topics, topicRenames]);
 
   const projectMap = useMemo(() => {
+    const now: number = Date.now();
     const m = new Map<string, SnapshotProject>();
-    for (const p of snap?.projects ?? []) m.set(p.key, p);
+    for (const p of snap?.projects ?? []) {
+      const it = projectRenames.get(p.key);
+      m.set(p.key, it && now - it.t <= RENAME_MS && it.title ? { ...p, title: it.title } : p);
+    }
     return m;
-  }, [snap?.projects]);
+  }, [snap?.projects, projectRenames]);
 
   useEffect(() => {
     if (!snap || (!snap.topics.length && !snap.projects.length)) return;
     pruneWorkTabs(new Set(topicMap.keys()), new Set(projectMap.keys()));
   }, [snap, topicMap, projectMap]);
 
-  // Alt+1..9 瞬切第 1–9 个工作标签
+  const active: WorkTab | null = parseWorkRoute(loc.pathname);
+  const activeId: string = active ? tabId(active) : '';
+  const mac: boolean = useMemo(() => isMacPlatform(), []);
+
+  // 类浏览器快捷键：Ctrl+Tab / Ctrl+Shift+Tab、Cmd+1..9（macOS）、Option/Alt+1..9（物理键 e.code）、Option+[ / ]、Option+W
   useEffect(() => {
     const onKey = (e: KeyboardEvent): void => {
-      if (!e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || e.isComposing) return;
       if (isSettingsPath(loc.pathname)) return;
-      const n: number = Number(e.key);
-      if (n < 1 || n > 9) return;
-      const target: WorkTab | undefined = tabs[n - 1];
-      if (!target) return;
+      const act = matchTabShortcut(e, tabs, activeId, mac);
+      if (!act) return;
       e.preventDefault();
-      void nav(tabPath(target));
+      if (act.type === 'switch') {
+        void nav(tabPath(act.tab));
+      } else {
+        const next: string | null = closeWorkTab(act.tab, loc.pathname);
+        if (next) void nav(next);
+      }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [tabs, loc.pathname, nav]);
+  }, [tabs, activeId, loc.pathname, nav, mac]);
 
   // 当前激活标签自动滚动进视野
-  const active: WorkTab | null = parseWorkRoute(loc.pathname);
-  const activeId: string = active ? tabId(active) : '';
   useEffect(() => {
     if (!activeId || !stripRef.current) return;
     const el: HTMLElement | null = stripRef.current.querySelector<HTMLElement>(`[data-tab-id="${CSS.escape(activeId)}"]`);
@@ -87,10 +106,19 @@ export const WorkTabBar: React.FC = () => {
   };
 
   const onBoard: boolean = loc.pathname === '/';
+  const keepClick = (e: React.MouseEvent): void => {
+    if (e.button === 0) e.preventDefault();
+  };
 
   return (
-    <div className="wt-bar" role="navigation" aria-label="工作标签页" data-testid="work-tabbar">
-      <Link to="/" className={`wt-home${onBoard ? ' on' : ''}`} title="返回看板" {...intentProps('/')}>
+    <div
+      className="wt-bar"
+      role="navigation"
+      aria-label="工作标签页"
+      data-testid="work-tabbar"
+      onDragStart={(e: React.DragEvent) => e.preventDefault()}
+    >
+      <Link to="/" className={`wt-home${onBoard ? ' on' : ''}`} title="返回看板" draggable={false} onMouseDown={keepClick} {...intentProps('/')}>
         <LayoutDashboard aria-hidden="true" />
         <span>看板</span>
       </Link>
@@ -99,7 +127,7 @@ export const WorkTabBar: React.FC = () => {
           const id: string = tabId(tb);
           const to: string = tabPath(tb);
           const isOn: boolean = id === activeId;
-          const shortcut: string = idx < 9 ? `（Alt+${idx + 1}）` : '';
+          const shortcut: string = tabShortcutHint(idx, tabs.length, mac);
           if (tb.type === 'project') {
             const p: SnapshotProject | undefined = projectMap.get(tb.key);
             const title: string = p?.title ?? tb.key;
@@ -115,11 +143,11 @@ export const WorkTabBar: React.FC = () => {
                 className={`wt-tab${isOn ? ' on' : ''}`}
                 onAuxClick={(e: React.MouseEvent) => { if (e.button === 1) onClose(tb, e); }}
               >
-                <Link to={to} className="wt-link" title={`与「${title}」负责人对话${shortcut}`} {...intentProps(to)}>
+                <Link to={to} className="wt-link" title={`与「${title}」负责人对话${shortcut}`} draggable={false} onMouseDown={keepClick} {...intentProps(to)}>
                   {showDot && leadTone ? <Dot tone={leadTone} /> : <Folder className="wt-ic" aria-hidden="true" />}
                   <span className="wt-lbl">{title}</span>
                 </Link>
-                <button type="button" className="wt-x" aria-label={`关闭标签 ${title}`} title="关闭标签" onClick={(e: React.MouseEvent) => onClose(tb, e)}>
+                <button type="button" className="wt-x" aria-label={`关闭标签 ${title}`} title="关闭标签" onMouseDown={keepClick} onClick={(e: React.MouseEvent) => onClose(tb, e)}>
                   <X aria-hidden="true" />
                 </button>
               </div>
@@ -139,12 +167,12 @@ export const WorkTabBar: React.FC = () => {
               className={`wt-tab${isOn ? ' on' : ''}${t?.unseen ? ' unseen' : ''}`}
               onAuxClick={(e: React.MouseEvent) => { if (e.button === 1) onClose(tb, e); }}
             >
-              <Link to={to} className="wt-link" title={`${code ? `${code} ` : ''}${label}${shortcut}`} {...intentProps(to)}>
+              <Link to={to} className="wt-link" title={`${code ? `${code} ` : ''}${label}${shortcut}`} draggable={false} onMouseDown={keepClick} {...intentProps(to)}>
                 <Dot tone={tone} />
                 {code ? <span className="wt-code">{code}</span> : null}
                 <span className="wt-lbl">{label}</span>
               </Link>
-              <button type="button" className="wt-x" aria-label={`关闭标签 ${code || label}`} title="关闭标签" onClick={(e: React.MouseEvent) => onClose(tb, e)}>
+              <button type="button" className="wt-x" aria-label={`关闭标签 ${code || label}`} title="关闭标签" onMouseDown={keepClick} onClick={(e: React.MouseEvent) => onClose(tb, e)}>
                 <X aria-hidden="true" />
               </button>
             </div>
@@ -156,6 +184,7 @@ export const WorkTabBar: React.FC = () => {
           type="button"
           className="wt-clear"
           title="关闭其余标签"
+          onMouseDown={keepClick}
           onClick={() => closeOtherWorkTabs(loc.pathname)}
         >
           清其余

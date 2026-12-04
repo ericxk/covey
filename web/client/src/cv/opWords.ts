@@ -82,6 +82,9 @@ const OP_NAME: Record<string, string> = {
   revisit_cancel: '取消定时回看',
   schedule_save: '保存周期任务',
   schedule_remove: '删除周期任务',
+  topic_move: '调整归属',
+  project_rename: '专项改名',
+  project_avatar: '更换头像',
 };
 
 /** 话题页里一条动作（回答、补充说明、停止、换配置、恢复…）的结果行。换配置、恢复办好时直接写 Covey 的回执（从什么换成什么、任务几号） */

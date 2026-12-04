@@ -375,6 +375,9 @@ export function turnView(r: TurnRow): TurnView {
     ended_at: typeof d.ended_at === 'number' ? d.ended_at : null,
     artifacts: artifactsOf(d.artifacts),
     ...(Array.isArray(d.steps) ? { steps: arr<StepView>(d.steps).map((x: StepView) => (typeof x.label === 'string' ? { ...x, label: unescapeHtml(x.label) } : x)) } : {}),
+    ...(typeof d.total_steps === 'number' && Number.isFinite(d.total_steps) && d.total_steps > 0
+      ? { total_steps: Math.round(d.total_steps) }
+      : {}),
     ...(Array.isArray(d.plan) ? { plan: arr<PlanItem>(d.plan) } : {}),
     ...(d.usage && typeof d.usage === 'object' ? { usage: obj(d.usage) } : {}),
     ...(typeof d.seconds === 'number' ? { seconds: d.seconds } : {}),

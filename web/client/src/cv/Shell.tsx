@@ -1,5 +1,5 @@
 /// <reference types="vite/client" />
-import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Outlet, useLocation, useNavigate, useNavigationType, useMatch } from 'react-router-dom';
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
@@ -7,9 +7,9 @@ import { useIsDesktop, useIsWide } from '@client/src/hooks/use-breakpoint';
 import { useSnapshotCache } from '@client/src/hooks/use-snapshot-cache';
 import { abortPrefetch, setPollPath, snapshotFetched, topicOfPath, useSnapshot, useWarmup } from '@client/src/hooks/use-workbench';
 import { cancelPendingGo, setNavigator, settleIntent, useNavIntentStore, type NavIntent, type NavOpts } from '@client/src/lib/navIntent';
-import { KeepAlivePool, type KeepSpec } from '@client/src/lib/keepAlive';
+import { KeepAlivePool, type KeepDynamicSpec, type KeepSpec } from '@client/src/lib/keepAlive';
 import Board from './Board';
-import { ButlerPage, preloadPages, TopicsPage } from './pages';
+import { ButlerPage, preloadPages, ProjectPage, TopicPage, TopicsPage } from './pages';
 import { loadErrorText } from './format';
 import { OfflineBar } from './OfflineBar';
 import { applyChrome, getUi, useCollapsed } from './store';
@@ -43,7 +43,8 @@ import './scheme1.css';
 import { SideArea } from './Sidebar';
 import { usePlatformBadge, TabBar } from './TabBar';
 import { WorkTabBar } from './WorkTabBar';
-import { isSettingsPath } from './workTabs';
+import { isSettingsPath, parseWorkRoute, tabId, useWorkTabs, type WorkTab } from './workTabs';
+import { ProjectAvatarPicker } from './ProjectAvatarPicker';
 
 // 两侧栏拖过的宽度（T741）：模块载入时就放上，首屏按记下的宽度画
 try {
@@ -192,6 +193,20 @@ const Shell: React.FC = () => {
   // 没有标签栏时平台角标会压在输入框的发送键上：把输入框抬到它上面（feel.css 的 --badge-lift）
   const badge = usePlatformBadge();
   const lift: React.CSSProperties | undefined = noTabs && badge.lift ? ({ '--badge-lift': `${badge.lift}px` } as React.CSSProperties) : undefined;
+  const workTabs: readonly WorkTab[] = useWorkTabs();
+  const dynamicKeep = useMemo<KeepDynamicSpec | undefined>(() => {
+    if (!desktop) return undefined;
+    const keepKeys = new Set<string>(workTabs.map((t: WorkTab) => tabId(t)));
+    return {
+      slot: (pathname: string): string | null => {
+        const parsed: WorkTab | null = parseWorkRoute(pathname);
+        return parsed ? tabId(parsed) : null;
+      },
+      max: 6,
+      keepKeys,
+      render: (slotKey: string): React.ReactNode => (slotKey.startsWith('project:') ? <ProjectPage /> : <TopicPage />),
+    };
+  }, [desktop, workTabs]);
   if (isLoading) {
     // 首屏骨架按设备画，和成品在同样的位置（T1002）：手机是顶栏 + 几块卡片 + 标签栏，不再先画一条电脑侧栏再整块换掉
     return (
@@ -244,10 +259,11 @@ const Shell: React.FC = () => {
           {showSide ? <WorkTabBar /> : null}
           <NavProgress />
           <OfflineBar />
-          <KeepAlivePool specs={desktop ? KEEP_DESKTOP : KEEP_PHONE} location={loc} how={how} fallback={<Outlet />} />
+          <KeepAlivePool specs={desktop ? KEEP_DESKTOP : KEEP_PHONE} dynamic={dynamicKeep} location={loc} how={how} fallback={<Outlet />} />
         </main>
         {desktop || noTabs ? null : <TabBar />}
       </div>
+      <ProjectAvatarPicker />
     </div>
   );
 };

@@ -50,12 +50,61 @@ export const queuedWords = (who: string, desktop: boolean): { placeholder: strin
 export const STEP_CLS: Record<string, string> = {
   read: 'read', search: 'read', edit: 'write', command: 'bash', subagent: 'sub', think: 'think', web: 'web', other: '',
 };
-/** 一轮的“工具 N · 思考 N” */
-export function turnStats(t: TurnView): { tools: number; thinks: number; seconds: number | null } | null {
+/** 一轮的真实总步数（v66 截断时用 total_steps，旧快照或未截断时回退 steps.length） */
+export function turnTotalSteps(t: Pick<TurnView, 'steps' | 'total_steps'>): number {
+  const shown: number = t.steps?.length ?? 0;
+  const raw: number = typeof t.total_steps === 'number' && Number.isFinite(t.total_steps) && t.total_steps > 0 ? Math.round(t.total_steps) : 0;
+  return Math.max(raw, shown);
+}
+
+/** 一轮的“工具 N · 思考 N”（发生 80 步截断时，摘要按真实总步数展示，并标记 truncated 以便过程区提示） */
+export function turnStats(t: TurnView): { tools: number; thinks: number; total: number; shown: number; truncated: boolean; seconds: number | null } | null {
   if (!t.steps || !t.steps.length) return null;
+  const shown: number = t.steps.length;
+  const total: number = turnTotalSteps(t);
+  const truncated: boolean = total > shown;
   const thinks: number = t.steps.filter((s: StepView) => s.kind === 'think').length;
   const seconds: number | null = t.seconds ?? (t.started_at && t.ended_at ? t.ended_at - t.started_at : null);
-  return { tools: t.steps.length - thinks, thinks, seconds };
+  return truncated
+    ? { tools: total, thinks: 0, total, shown, truncated: true, seconds }
+    : { tools: shown - thinks, thinks, total: shown, shown, truncated: false, seconds };
+}
+
+/** 把运行中 `turn.body` 里的多条进展说明按顶层空行分块（保留围栏代码块完整），默认只展开最新 keep 条、较早条目可折叠展开 */
+export function splitLiveProgress(body: string, keep = 3): { blocks: string[]; earlier: string[]; recent: string[] } {
+  const raw: string = String(body || '').trim();
+  if (!raw) return { blocks: [], earlier: [], recent: [] };
+  const lines: string[] = raw.replace(/\r\n/gu, '\n').split('\n');
+  const blocks: string[] = [];
+  let cur: string[] = [];
+  let fence = '';
+  const flush = (): void => {
+    const text: string = cur.join('\n').trim();
+    if (text) blocks.push(text);
+    cur = [];
+  };
+  for (const line of lines) {
+    const m: RegExpMatchArray | null = /^\s*(`{3,}|~{3,})/u.exec(line);
+    if (m) {
+      if (!fence) fence = m[1][0];
+      else if (line.trim().startsWith(fence.repeat(3))) fence = '';
+      cur.push(line);
+      continue;
+    }
+    if (!fence && !line.trim()) {
+      flush();
+      continue;
+    }
+    cur.push(line);
+  }
+  flush();
+  const limit: number = Math.max(1, keep);
+  if (blocks.length <= limit) return { blocks, earlier: [], recent: blocks };
+  return {
+    blocks,
+    earlier: blocks.slice(0, blocks.length - limit),
+    recent: blocks.slice(blocks.length - limit),
+  };
 }
 
 /** 在做 / 等你 在前，其余按最近 */
