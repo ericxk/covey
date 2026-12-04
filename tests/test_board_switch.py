@@ -26,11 +26,12 @@ def slash(env):
 class ManifestTest(unittest.TestCase):
     def test_the_app_always_needs_the_item(self):
         board = ["weekly_usage", "digest_board", "bridge_settings"]
+        board_slash = [*board, "project_talk_picker"]
         with mock.patch.object(manifest, "proxy_sender", return_value=False):
-            for reader in (slash, menu):
+            for reader, expected in ((slash, board_slash), (menu, board)):
                 for env in ({}, {"COVEY_BOARD": "0"}, {"COVEY_DIGEST_TIMES": "off"}, {"COVEY_DIGEST_TIMES": "09:30"}):
                     with self.subTest(reader=reader.__name__, env=env):
-                        self.assertEqual(reader(env), board)
+                        self.assertEqual(reader(env), expected)
 
 
 class BoardMenuTest(UnifiedCase):

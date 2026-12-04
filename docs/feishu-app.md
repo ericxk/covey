@@ -50,6 +50,10 @@
 | `/board` | `/看板` | `digest_board` | 每个部署都要 |
 | `/proxy` | `/代答` | `proxy_settings` | 启用的扩展有代答发送器 |
 | `/settings` | `/设置` | `bridge_settings` | 总要 |
+| `/p` | `/负责人`（别名 `/lead`、`/专项`） | `project_talk_picker` | `COVEY_PROJECTS` 开启时（默认开） |
+| `/p_<...>`（动态 Top 5） | —（中文专项名在描述中显示） | `project:<id>` | `COVEY_PROJECTS` 开启且 `COVEY_PROJECT_SLASH_TOP > 0` 时由后台节流增量同步，只增删自身受管命令，不触碰其他命令 |
+
+- **平台边界**：飞书斜杠命令接口单应用上限 100 条；`command` 仅允许 `^[a-z][a-z0-9_-]{0,31}$`（不支持中文、大写和数字开头，支持单字符 `/p`），中文专项名写在 `description` 与 `i18n.zh_cn`（上限 100 字符）；图标需使用官方允许列表（如 `skill_outlined`、`chat_outlined`、`robot_outlined`）；客户端 `/` 面板有约 5 分钟本地缓存，动态命令通过末尾内嵌专项短 ID 避免缓存期跨专项错发。
 
 **旧版底部自定义菜单（可选兼容）**：不再要求配置。已经配过底部悬浮菜单的老部署继续完全可用（动作“推送事件”，事件 key 同上表，以及以前单独配过的 `main_thread_settings`；`manage_workspaces`、`redaction_dashboard`、`manage_groups` 三项已移到设置卡的页签，补齐时会把它们从应用菜单里去掉，客户端缓存的旧菜单点它们只回一句话）；新部署直接用斜杠命令即可，无需打开开发者后台或做桌面设备认证。
 

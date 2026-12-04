@@ -273,6 +273,7 @@
 | `app/project/project_lead.py` | The lead's runs: what a project's lead topic (the 负责人) reads and how its session lives |
 | `app/project/project_loop.py` | Continuing runs and guards of a project |
 | `app/project/project_members.py` | 话题加入和移出专项: an ordinary topic becomes a member of a project that is there (`join_topic`) and a member an … |
+| `app/project/project_slash.py` | Feishu slash shortcuts to reach project leads directly |
 | `app/project/project_sorter.py` | 整理专项's judging: what the small model reads and what it may say |
 | `app/project/project_talk.py` | Direct conversation entry for a project's lead |
 | `app/project/project_tidy.py` | 整理专项: projects grow out of the topics by a mechanism, not by the one look the butler takes when it opens a … |
@@ -417,6 +418,7 @@
 | `cards/pages.py` | A card's text too large for one card message, over as many cards as it takes, each in the look of the card it … |
 | `cards/project_card.py` | The 专项卡 (app/project/project_cards.py |
 | `cards/project_proposal.py` | 整理专项's cards: the proposal card (建个专项？), its rename form, the 整理专项 card of a scheduled or asked-for 整理, and … |
+| `cards/project_slash.py` | Feishu cards for slash-command direct access to project leads |
 | `cards/proxy_panel.py` | The 代答 card, the bot menu's 代答 panel: on or off and the group in its title bar |
 | `cards/proxy_resend.py` | The 重新发送 card: in a contact's 代答 topic, a reply that never went out (Enter never pressed, every try), with … |
 | `cards/question_cards.py` | The question form, its standalone card, the feedback card and the answer notices |
@@ -578,6 +580,7 @@
 | `core/project_library.py` | The library of a project |
 | `core/project_memory.py` | The memory of a project |
 | `core/project_proposals.py` | 整理专项's records and switches: what was proposed, what the owner decided and what 整理专项 must not do again |
+| `core/project_slash.py` | Feishu slash shortcuts to reach project leads directly |
 | `core/projects.py` | 专项: a long job the butler hands to one lead topic (the 负责人) that dispatches and follows several member topics |
 | `core/protocol.py` | Versioned public Harness events |
 | `core/providers.py` | Where a Harness's models come from, in one table |

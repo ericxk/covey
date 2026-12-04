@@ -684,7 +684,9 @@ class ButtonTest(CardCase):
         for kind in retired:
             self.assertEqual((ACTIONS[kind].handler, ACTIONS[kind].bot_only), ("controls.retired_action", True), kind)
             self.assertIn(kind, RETIRED_TEXT)
-        self.assertEqual(view.KINDS | set(retired), {kind for kind in ACTIONS if kind.startswith("bridge_project_")})
+        from covey.cards import project_slash as slash_view
+        self.assertEqual(view.KINDS | slash_view.KINDS | set(retired),
+                         {kind for kind in ACTIONS if kind.startswith("bridge_project_")})
 
     def test_a_click_for_another_topic_or_a_project_not_there_is_refused(self):
         handlers = (self.claude.controls.project_stop, self.claude.controls.project_downgrade, self.claude.steering.project_steer,

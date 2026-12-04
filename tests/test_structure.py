@@ -69,6 +69,7 @@ from covey.core.harness import HARNESS_REGISTRY
 from covey.core.jobs import JOB_STOP_ACTION_KIND
 from covey.cards.collab_card import KIND as COLLAB_STOP
 from covey.cards.project_card import TALK_KIND as PROJECT_TALK, TALK_SEND_KIND as PROJECT_TALK_SEND
+from covey.cards.project_slash import KINDS as PROJECT_SLASH_KINDS
 from covey.cards.review import FOLD_CLOSE_KIND
 from covey.cards.rich_body import FIGURE_KIND
 from covey.cards.ui_card import UI_KIND
@@ -117,6 +118,7 @@ class CardActionTableTest(unittest.TestCase):
         before_routing |= BATCH_SWITCH_KINDS  # The 批量换配置 card (app/butler/batch_switch.py).
         before_routing |= IMPORT_KINDS  # The 首次导入 card (app/panels/first_import.py).
         before_routing |= {PROJECT_TALK, PROJECT_TALK_SEND}  # Direct talk to a project's lead (app/project/project_talk.py).
+        before_routing |= set(PROJECT_SLASH_KINDS)  # /p picker & disambiguation card clicks (app/project/project_slash.py).
         init = next(node for node in walk(parse(read(PACKAGE / "app" / "app.py")))
                     if isinstance(node, ast.FunctionDef) and node.name == "__init__")
         components = {node.targets[0].attr: getattr(bridge_app, node.value.func.id) for node in walk(init)

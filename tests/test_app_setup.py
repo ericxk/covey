@@ -107,7 +107,7 @@ class ManifestTests(unittest.TestCase):
             self.assertNotIn("proxy", [c.command for c in manifest.slash_commands({})])
             self.assertNotIn("menu:proxy_settings", ids(manifest.required({}, bottom_menu=True)))
         with mock.patch.object(manifest, "proxy_sender", return_value=True):
-            self.assertEqual([c.command for c in manifest.slash_commands({})], ["usage", "board", "proxy", "settings"])
+            self.assertEqual([c.command for c in manifest.slash_commands({})], ["usage", "board", "proxy", "settings", "p"])
             menu = [n for n in manifest.required({}, bottom_menu=True) if n.kind == "menu"]
         self.assertEqual([n.name for n in menu], ["weekly_usage", "digest_board", "proxy_settings", "bridge_settings"])
         with mock.patch("covey.core.extensions.manifests", side_effect=OSError):

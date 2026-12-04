@@ -31,7 +31,7 @@ import functools
 import hashlib
 import time
 
-from covey.core import app_manifest, timing
+from covey.core import app_manifest, projects, timing
 from covey.core.locks import resource_lock
 from covey.core.state import claim_once, read_object, utc_now_iso, write_json
 from covey.feishu.message_parts import collect_message_parts, text_message_texts
@@ -40,8 +40,8 @@ from covey.feishu.messenger import Messenger
 
 FIRST_TEXT = '菜单的结果都发在这个私聊里。'
 PANELS = 'menu-panels.json'  # event_key -> the chat and message of the card it last sent.
-# Personal groups open only these three (same as app/panels/group_menu.py ITEMS); 代答 stays in the owner's private chat.
-GROUP_SLASH_KEYS = frozenset({'weekly_usage', 'digest_board', 'bridge_settings'})
+# Personal groups open these menu slash keys; 代答 stays in the owner's private chat.
+GROUP_SLASH_KEYS = frozenset({'weekly_usage', 'digest_board', 'bridge_settings', 'project_talk_picker'})
 SLASH_MESSAGE_TYPES = frozenset({'', 'text', 'post'})
 MOVED_TEXT = '「{name}」已移到「设置」卡的「{tab}」页签：发 /设置 或点菜单的「设置」打开。'  # An older menu item cached by a client.
 # A stale item whose page went with its feature: 敏感词脱敏 was taken out (T947, docs/legacy.md).
@@ -202,6 +202,8 @@ class BotMenu:
         if not key:
             return False
         if admitted.group and key not in GROUP_SLASH_KEYS:
+            return False
+        if key == 'project_talk_picker' and not projects.enabled():
             return False
         if key not in self.actions:
             return False

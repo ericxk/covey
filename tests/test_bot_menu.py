@@ -51,22 +51,24 @@ class MenuTests(UnifiedCase):
     def test_the_real_features_are_wired_to_the_keys(self):
         switch_on(self)  # The butler's old key too, unless COVEY_BUTLER=0 (docs/butler.md 开不开管家).
         fresh = type(self.app)(script_path=self.app.runtime.script_path)
-        self.assertEqual(set(fresh.menu.actions), set(KEYS) | set(STALE) | {'main_thread_settings', 'digest_board'})
+        self.assertEqual(set(fresh.menu.actions), set(KEYS) | set(STALE) | {'main_thread_settings', 'digest_board', 'project_talk_picker'})
         self.assertEqual({key: getattr(action, '__func__', None) or action.func.__func__
                           for key, action in fresh.menu.actions.items()}, {
             'digest_board': type(fresh.digest).board,
+            'project_talk_picker': type(fresh.project_slash).open_picker,
             'weekly_usage': type(fresh.weekly_usage).send,
             'proxy_settings': type(fresh.proxy.panel).open, 'bridge_settings': type(fresh.settings_hub).open,
             'main_thread_settings': type(fresh.settings_hub).open_main,
             **{key: type(fresh.menu).moved for key in STALE}})
         with mock.patch.dict('os.environ', {'COVEY_BUTLER': '0'}):
             ruled_out = type(self.app)(script_path=self.app.runtime.script_path)
-        self.assertEqual(set(ruled_out.menu.actions), set(KEYS) | set(STALE) | {'digest_board'})
+        self.assertEqual(set(ruled_out.menu.actions), set(KEYS) | set(STALE) | {'digest_board', 'project_talk_picker'})
         # Each folds its newest card in place (app/panels/bot_menu.py).
         self.assertEqual({key: fold.__func__ for key, fold in fresh.menu.folds.items()}, {
             'weekly_usage': type(fresh.weekly_usage).fold, 'proxy_settings': type(fresh.proxy.panel).fold,
             'bridge_settings': type(fresh.settings_hub).fold,
-            'digest_board': type(fresh.digest).fold_board})  # 看板 in every deployment, the digest off too (T813).
+            'digest_board': type(fresh.digest).fold_board,
+            'project_talk_picker': type(fresh.project_slash).fold_picker})  # 看板 & /p in every deployment.
 
     def test_a_cached_copy_of_a_removed_item_is_told_where_its_page_went_or_that_it_went(self):
         menu = bot_menu.BotMenu(self.app.runtime, 'inbound', {}, bot_menu.Panels(self.app.runtime, self.app.messenger))

@@ -73,6 +73,8 @@ ACTIONS = {
     "bridge_project_steer": CardAction("给专项负责人发消息", handler="steering.project_steer"),
     "bridge_project_talk": CardAction("找专项负责人"),
     "bridge_project_talk_send": CardAction("发给专项负责人", bot_only=True),
+    "bridge_project_picker_send": CardAction("从选人卡发给负责人", bot_only=True),
+    "bridge_project_pick_send": CardAction("确认发给专项负责人", bot_only=True),
     "bridge_project_stop": CardAction("停止专项", handler="controls.project_stop"),
     "bridge_project_stop_turn": CardAction("停负责人这一轮", handler="controls.project_stop_turn"),
     "bridge_project_downgrade": CardAction("不要专项", handler="controls.project_downgrade"),

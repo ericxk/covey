@@ -112,11 +112,8 @@ class ProjectTalk:
         return open_form(ctx, self.messenger, self.voice, chat, record, event_id, running=running, log=self.runtime.log)
 
     def submit(self, ctx, chat, record, event) -> None:
-        from covey.app.butler import butler_projects, butler_topics
-        from covey.app.project import project_loop
-
         state = Path(ctx.state_dir)
-        pid, lead = str(record["id"]), str(record.get("lead_topic_id") or "")
+        pid = str(record["id"])
         name = cut(record.get("name"), 30) or "专项"
         source = str(event.get("message_id") or "")
         mapping = state / "browse-cards" / (self.voice.safe_key(source) + ".json")
@@ -132,14 +129,29 @@ class ProjectTalk:
         if not text:
             self._repaint(ctx, chat, source, project_talk_form(name, submit_raw, card_url=url, notice="⚠️ 还没写要说的话。"))
             return
+        self.deliver_text(ctx, chat, record, source, text,
+                          on_retry=lambda notice, running: self._repaint(
+                              ctx, chat, source,
+                              project_talk_form(name, submit_raw, running=running, card_url=url, text=text, notice=notice)))
+
+    def deliver_text(self, ctx, chat, record, source, text, *, on_retry) -> None:
+        """Deliver ``text`` from card ``source`` directly to ``record``'s lead (steers running, starts new turn,
+        idempotent by ``source``), calling ``on_retry(notice, running)`` on recoverable refusal or repainting to
+        ``project_talk_sent`` on success/terminal state."""
+        from covey.app.butler import butler_projects, butler_topics
+        from covey.app.project import project_loop
+
+        state = Path(ctx.state_dir)
+        pid, lead = str(record["id"]), str(record.get("lead_topic_id") or "")
+        name = cut(record.get("name"), 30) or "专项"
+        url = card_url_of(state, record, getattr(ctx, "profile", None))
         if record.get("state") == projects.CANCELLED:
             self._repaint(ctx, chat, source, project_talk_sent(
                 name, text, card_url=url, note_text=f"专项「{name}」已结束，这条消息没有发出。"))
             return
         found = butler_projects.lead_target(SimpleNamespace(state_dir=ctx.state_dir, topics=self.env.topics), record)
         if found is None:
-            self._repaint(ctx, chat, source, project_talk_form(
-                name, submit_raw, card_url=url, text=text, notice="⚠️ 负责人话题读不到，这次没有发出。内容已保留，可稍后再试。"))
+            on_retry("⚠️ 负责人话题读不到，这次没有发出。内容已保留，可稍后再试。", False)
             return
         app, lead_ctx = found
         mid = "talk-" + self.voice.safe_key(source)
@@ -155,9 +167,7 @@ class ProjectTalk:
                                   origin={"message_id": source}, via="card")
         job = butler_topics.live_turn(app, lead_ctx, chat)
         if job is not None and app.steering.steer_stage(job) == "paused":
-            self._repaint(ctx, chat, source, project_talk_form(
-                name, submit_raw, running=True, card_url=url, text=text,
-                notice="⚠️ 负责人正在等你回答问题，先回答问题卡，或直接引用专项卡回复。"))
+            on_retry("⚠️ 负责人正在等你回答问题，先回答问题卡，或直接引用专项卡回复。", True)
             return
         if job is not None:
             again = butler_topics.next_turn(text=text, prompt=text, title=name, source=origin,
@@ -165,9 +175,7 @@ class ProjectTalk:
             try:
                 app.steering.deliver_steer(lead_ctx, job, text, mid, shown=text, requeue=again)
             except SteerRefused as exc:
-                self._repaint(ctx, chat, source, project_talk_form(
-                    name, submit_raw, running=True, card_url=url, text=text,
-                    notice=f"⚠️ 没有发出：{exc}。内容已保留，可直接再次提交。"))
+                on_retry(f"⚠️ 没有发出：{exc}。内容已保留，可直接再次提交。", True)
                 return
             except SteerUncertain:
                 self._repaint(ctx, chat, source, project_talk_sent(
@@ -181,9 +189,7 @@ class ProjectTalk:
             return
         append_history(lead_ctx.history_path, "user", text, {"message_id": mid})
         if app.submission.enqueue_chat_job(lead_ctx, text, chat, mid, title=name, source=origin) is None:
-            self._repaint(ctx, chat, source, project_talk_form(
-                name, submit_raw, card_url=url, text=text,
-                notice="⚠️ 没有发出：模型配置无法确认。内容已保留，可稍后再试。"))
+            on_retry("⚠️ 没有发出：模型配置无法确认。内容已保留，可稍后再试。", False)
             return
         self._repaint(ctx, chat, source, project_talk_sent(name, text, steered=False, card_url=url))
 

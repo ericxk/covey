@@ -1,0 +1,425 @@
+"""Feishu slash shortcuts to reach project leads directly (core/project_slash.py, cards/project_slash.py,
+feishu/slash_commands.py sync_dynamic, app/project/project_slash.py):
+
+- Option 1: /p (and /lead, /负责人, /专项) bare picker card (replaces previous card, inline select+send form),
+  /p <keyword> <body> fuzzy match (unique direct delivery preserving quote & attachments without butler hop,
+  ambiguous 1-click confirmation card, miss card preserving text with quick buttons + full dropdown).
+- Option 2: dynamic Top-N active project sync onto Feishu's official '/' panel (deterministic ASCII command
+  names with short project id suffix, incremental throttled sync, safe deletion of managed commands only,
+  graceful API failure degradation, and dynamic command invocation with/without body)."""
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import time
+import unittest
+from unittest import mock
+
+from support.world import UnifiedCase
+
+from covey.cards import project_slash as slash_cards
+from covey.core import app_manifest, butler, project_slash as core, projects, spaces
+from covey.core.groups import group_path
+from covey.core.jobs import BridgeReplyJob
+from covey.core.state import read_object, write_json
+from covey.core.topics import message_topic, topic_file
+from covey.feishu import slash_commands
+
+CHAT = "oc_dm"
+
+
+def _buttons(node):
+    found = []
+    if isinstance(node, dict):
+        if node.get("tag") == "button":
+            found.append(node)
+        for v in node.values():
+            found.extend(_buttons(v))
+    elif isinstance(node, list):
+        for v in node:
+            found.extend(_buttons(v))
+    return found
+
+
+class CoreProjectSlashTests(unittest.TestCase):
+    def _rec(self, pid, name, *, state=projects.ACTIVE, reason="", updated=100.0):
+        return {
+            "id": pid, "chat_id": CHAT, "name": name, "state": state, "state_reason": reason,
+            "lead_topic_id": projects.lead_topic_id(CHAT, pid),
+            "created_at": updated - 10, "updated_at": updated,
+        }
+
+    def test_top_limit_respects_env_and_projects_switch(self):
+        self.assertEqual(core.top_limit({}), 5)
+        self.assertEqual(core.top_limit({core.TOP_ENV: "3"}), 3)
+        self.assertEqual(core.top_limit({core.TOP_ENV: "0"}), 0)
+        self.assertEqual(core.top_limit({core.TOP_ENV: "off"}), 0)
+        self.assertEqual(core.top_limit({core.TOP_ENV: "99"}), core.MAX_TOP)
+        self.assertEqual(core.top_limit({projects.ENV: "0", core.TOP_ENV: "5"}), 0)
+
+    def test_command_name_and_spec_meet_feishu_platform_limits(self):
+        mixed = self._rec("2837148da5c3", "产品打磨与CUA全面优化Covey")
+        pure_cn = self._rec("be0179bd853b", "推理服务快速部署与扩缩容")
+        long_en = self._rec("abcdef012345", "SuperLongProjectNameWithManyAsciiWordsBeyondLimit")
+
+        self.assertEqual(core.command_name(mixed), "p_cua_covey_2837")
+        self.assertEqual(core.command_name(pure_cn), "p_be0179")
+        long_cmd = core.command_name(long_en)
+        self.assertRegex(long_cmd, core.VALID_CMD_RE)
+        self.assertLessEqual(len(long_cmd), 32)
+        self.assertTrue(long_cmd.endswith("_abcd"))
+
+        for rec in (mixed, pure_cn, long_en):
+            spec = core.command_spec(rec)
+            self.assertRegex(spec.command, core.VALID_CMD_RE)
+            self.assertLessEqual(len(spec.description), core.DESC_MAX)
+            self.assertEqual(spec.icon_key, core.ICON_KEY)
+
+    def test_parse_slash_accepts_fixed_aliases_and_dynamic_only(self):
+        self.assertEqual(core.parse_slash("/p"), ("fixed", "p", ""))
+        self.assertEqual(core.parse_slash("/P 产品打磨 改下按钮"), ("fixed", "P", "产品打磨 改下按钮"))
+        self.assertEqual(core.parse_slash(" /lead\u200b 推理 看看"), ("fixed", "lead", "推理 看看"))
+        self.assertEqual(core.parse_slash("/负责人：产品打磨：看看"), ("fixed", "负责人", "产品打磨：看看"))
+        self.assertEqual(core.parse_slash("/专项 推理"), ("fixed", "专项", "推理"))
+        self.assertEqual(core.parse_slash("/p_cua_covey_2837 改一下"), ("dynamic", "p_cua_covey_2837", "改一下"))
+        self.assertEqual(core.parse_slash("/p_be0179"), ("dynamic", "p_be0179", ""))
+
+        for nope in ("", "/", "/proxy", "/projects 1", "/p/sub/path", "/mnt/work/a", "帮我发 /p 产品", "/board"):
+            with self.subTest(nope=nope):
+                self.assertIsNone(core.parse_slash(nope))
+
+    def test_match_query_and_split_args_prioritize_active_narrow_two_tokens_and_ignore_done_fuzzy(self):
+        recs = [
+            self._rec("2837148da5c3", "产品打磨与CUA全面优化Covey", updated=500),
+            self._rec("ea55a7eddec8", "优化Covey回复去AI味", updated=400),
+            self._rec("be0179bd853b", "推理服务快速部署与扩缩容", state=projects.PAUSED, updated=300),
+            self._rec("500812394853", "Covey体验优化归档", state=projects.DONE, updated=900),
+        ]
+        # Unique substring hit.
+        status, kw, hits, body, ntok = core.split_fixed_args(recs, "产品打磨 把清其余改掉")
+        self.assertEqual((status, kw, [r["id"] for r in hits], body, ntok),
+                         ("unique", "产品打磨", ["2837148da5c3"], "把清其余改掉", 1))
+
+        # Ambiguous active Covey (DONE project excluded from fuzzy match!).
+        status, kw, hits, body, ntok = core.split_fixed_args(recs, "Covey 改一下")
+        self.assertEqual(status, "ambiguous")
+        self.assertEqual([r["id"] for r in hits], ["2837148da5c3", "ea55a7eddec8"])
+        self.assertEqual((body, ntok), ("改一下", 1))
+
+        # Two-token narrowing resolves ambiguity cleanly.
+        status, kw, hits, body, ntok = core.split_fixed_args(recs, "Covey 去AI味 把这段改一下")
+        self.assertEqual((status, kw, [r["id"] for r in hits], body, ntok),
+                         ("unique", "Covey 去AI味", ["ea55a7eddec8"], "把这段改一下", 2))
+
+        # Exact full name can still reach DONE project explicitly.
+        status, hits = core.match_query(recs, "Covey体验优化归档")
+        self.assertEqual((status, [r["id"] for r in hits]), ("unique", ["500812394853"]))
+
+    def test_strip_command_content_preserves_rich_post_images_and_multiline_body(self):
+        plain = core.strip_command_content("/p 产品打磨 第一行\n第二行", kw_tokens=1)
+        self.assertEqual(plain, "第一行\n第二行")
+        post = json.dumps({
+            "zh_cn": {
+                "content": [
+                    [{"tag": "text", "text": "/p 产品打磨 看这张图"}, {"tag": "img", "image_key": "img_v3_abc"}],
+                    [{"tag": "text", "text": "第二段补充"}],
+                ]
+            }
+        }, ensure_ascii=False)
+        stripped = json.loads(core.strip_command_content(post, kw_tokens=1))
+        self.assertEqual(stripped["zh_cn"]["content"][0][0]["text"], "看这张图")
+        self.assertEqual(stripped["zh_cn"]["content"][0][1]["image_key"], "img_v3_abc")
+        self.assertEqual(stripped["zh_cn"]["content"][1][0]["text"], "第二段补充")
+
+    def test_resolve_dynamic_survives_rename_via_id_suffix(self):
+        rec = self._rec("2837148da5c3", "全新改名后的专项")
+        # Old cached command name from before rename still carries _2837.
+        self.assertEqual(core.resolve_dynamic([rec], {}, "p_cua_covey_2837")["id"], "2837148da5c3")
+
+
+class DynamicSlashApiTests(unittest.TestCase):
+    def test_sync_dynamic_creates_updates_deletes_only_managed_and_preserves_fixed_and_custom(self):
+        spec_keep = app_manifest.SlashCommand("project:111111", "p_keep_1111", "Keep", "Keep · 负责人", "Keep · Lead",
+                                              icon_key=core.ICON_KEY)
+        spec_new = app_manifest.SlashCommand("project:222222", "p_new_2222", "New", "New · 负责人", "New · Lead",
+                                             icon_key=core.ICON_KEY)
+        existing = [
+            {"command_id": "c_board", "command": "board", "description": {"default_value": "看板"}},
+            {"command_id": "c_p", "command": "p", "description": {"default_value": "负责人"}},
+            {"command_id": "c_custom", "command": "custom_tool", "description": {"default_value": "别的应用命令"}},
+            {"command_id": "c_keep", "command": "p_keep_1111",
+             "description": {"default_value": "Keep · 负责人", "i18n": {"zh_cn": "Keep · 负责人", "en_us": "Keep · Lead"}},
+             "icon": {"icon_key": core.ICON_KEY}},
+            {"command_id": "c_old", "command": "p_old_9999", "description": {"default_value": "旧专项 · 负责人"}},
+        ]
+        calls = []
+
+        def runner(argv, **kw):
+            calls.append(argv)
+            if "+slash-command-list" in argv:
+                return subprocess.CompletedProcess(argv, 0, json.dumps({"ok": True, "data": {"items": existing}}), "")
+            if "+slash-command-create" in argv:
+                cmd = argv[argv.index("--command") + 1]
+                return subprocess.CompletedProcess(argv, 0, json.dumps({"ok": True, "data": {"command_id": "new_" + cmd}}), "")
+            if "+slash-command-delete" in argv:
+                cid = argv[argv.index("--command-id") + 1]
+                return subprocess.CompletedProcess(argv, 0, json.dumps({"ok": True, "data": {"action": "deleted", "command_id": cid}}), "")
+            raise AssertionError(f"unexpected argv: {argv}")
+
+        res = slash_commands.sync_dynamic(
+            "covey",
+            [spec_keep, spec_new],
+            managed_commands={"p_keep_1111", "p_old_9999"},
+            fixed_names={"usage", "board", "proxy", "settings", "p"},
+            runner=runner,
+        )
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["unchanged"], ["p_keep_1111"])
+        self.assertEqual(res["synced"], ["p_new_2222"])
+        self.assertEqual(res["deleted"], ["p_old_9999"])
+        self.assertEqual(res["ids"], {"p_keep_1111": "c_keep", "p_new_2222": "new_p_new_2222"})
+        # Never touched board, p or custom_tool.
+        deleted_ids = [argv[argv.index("--command-id") + 1] for argv in calls if "+slash-command-delete" in argv]
+        self.assertEqual(deleted_ids, ["c_old"])
+
+    def test_delete_command_treats_not_found_as_idempotent_success(self):
+        not_found = lambda argv, **kw: subprocess.CompletedProcess(
+            argv, 1, json.dumps({"ok": False, "error": {"code": 40000000, "message": "command_id not found"}}), "")
+        res = slash_commands.delete_command("covey", "cid_gone", runner=not_found)
+        self.assertEqual(res["action"], "deleted")
+
+
+class ProjectSlashEndToEndTests(UnifiedCase):
+    def setUp(self):
+        super().setUp()
+        self.env_patch = mock.patch.dict(os.environ, {projects.ENV: "1", butler.ENV: "1", core.TOP_ENV: "3"})
+        self.env_patch.start()
+        self.addCleanup(self.env_patch.stop)
+        self.app.runtime.access.remember_owner_chat(CHAT)
+        self.butler_calls = []
+        self.lead_events = []
+        self.sent_cards = []
+        self.patched_cards = []
+        self._card_seq = 0
+
+        self.app.butler.handle_event = lambda ctx, event, owner: (self.butler_calls.append(event["message_id"]), False)[1]
+
+        def fake_create_and_send(profile, chat, card, key, **kw):
+            self._card_seq += 1
+            mid = f"om_card_{self._card_seq}"
+            self.sent_cards.append((chat, mid, card))
+            return f"cid_{self._card_seq}", mid
+
+        self.app.messenger.create_and_send_card = mock.MagicMock(side_effect=fake_create_and_send)
+        self.app.messenger.patch_card = mock.MagicMock(
+            side_effect=lambda profile, mid, card, **kw: (self.patched_cards.append((mid, card)), True)[1])
+        self.app.messenger.send_message = mock.MagicMock(return_value=True)
+
+        self.p1 = self._make_project("2837148da5c3", "产品打磨与CUA全面优化Covey", updated=time.time())
+        self.p2 = self._make_project("ea55a7eddec8", "优化Covey回复去AI味", updated=time.time() - 30)
+        self.p3 = self._make_project("be0179bd853b", "推理服务快速部署与扩缩容", state=projects.PAUSED,
+                                     reason=projects.IDLE, updated=time.time() - 60)
+
+        for harness_app in self.app.apps.values():
+            harness_app.handle_event = lambda event, target, **kw: self.lead_events.append((target.topic_id, event, kw))
+            harness_app.submission.enqueue_chat_job = mock.MagicMock(
+                side_effect=lambda ctx, content, chat, mid, **kw: BridgeReplyJob(
+                    job_id=99, user_text=content, chat_id=chat, message_id=mid, topic_id=ctx.topic_id,
+                    workspace_name=ctx.workspace_name, workdir=ctx.workdir, history_path=ctx.history_path,
+                    session_path=ctx.session_path, sessions_dir=ctx.sessions_dir, timeout=60))
+
+    def _make_project(self, pid, name, *, chat=CHAT, state=projects.ACTIVE, reason="", updated=None):
+        rec = projects.new_record(chat_id=chat, name=name, project_id=pid, now=updated)
+        rec["state"], rec["state_reason"] = state, reason
+        projects.create(self.ctx.state_dir, rec)
+        lead = rec["lead_topic_id"]
+        write_json(topic_file(self.ctx.state_dir, lead), {
+            "topic_id": lead, "chat_id": chat, "root_id": "", "thread_id": "",
+            "harness_id": self.app.topics.default, "binding_revision": 1,
+            "workspace_locked": True, "harness_locked": True,
+            "workspace_name": "work", "workdir": str(self.ctx.default_workdir),
+            "project": {"id": pid, "role": projects.LEAD},
+        })
+        return rec
+
+    def send(self, content, *, mid="m1", chat_id=CHAT, chat_type="p2p", sender="owner", **extra):
+        event = {"chat_id": chat_id, "chat_type": chat_type, "sender_type": "user", "sender_id": sender,
+                 "message_id": mid, "content": content, **extra}
+        self.app.handle_event(event, self.ctx)
+
+    def click(self, value, *, mid, event_id="ev1", chat_id=CHAT, operator="owner", form_value=None):
+        event = {"chat_id": chat_id, "message_id": mid, "event_id": event_id, "operator_id": operator,
+                 "action_value": value}
+        if form_value is not None:
+            event["form_value"] = form_value
+        self.app.handle_card_action_event(event, self.ctx)
+
+    def test_bare_p_and_aliases_open_picker_recall_previous_and_submit_inline_idempotently(self):
+        self.send("/p", mid="m1")
+        self.assertEqual(len(self.sent_cards), 1)
+        self.assertEqual(self.butler_calls, [])
+        _, first_mid, first_card = self.sent_cards[0]
+        self.assertIn("找专项负责人", json.dumps(first_card, ensure_ascii=False))
+
+        # Sending /lead recalls the previous picker card (keeps only newest).
+        self.send("/lead", mid="m2")
+        self.assertEqual(len(self.sent_cards), 2)
+        self.app.messenger.recall.assert_called_once_with(self.ctx.profile, first_mid)
+        _, second_mid, _ = self.sent_cards[1]
+
+        # Empty submit repaints picker card with warning.
+        self.click({"kind": slash_cards.PICKER_SEND_KIND}, mid=second_mid, event_id="ev_empty",
+                   form_value={"project_id": self.p1["id"], "message": "   "})
+        self.assertIn("还没写要说的话", json.dumps(self.patched_cards[-1][1], ensure_ascii=False))
+
+        # Valid inline submit delivers straight to p1's lead and repaints to receipt; double-click is idempotent.
+        self.click({"kind": slash_cards.PICKER_SEND_KIND}, mid=second_mid, event_id="ev_ok",
+                   form_value={"project_id": self.p1["id"], "message": "把按钮改顺手"})
+        self.click({"kind": slash_cards.PICKER_SEND_KIND}, mid=second_mid, event_id="ev_dup",
+                   form_value={"project_id": self.p1["id"], "message": "把按钮改顺手"})
+        enq = self.app.apps[self.app.topics.default].submission.enqueue_chat_job
+        self.assertEqual(enq.call_count, 1)
+        self.assertEqual(enq.call_args.args[1], "把按钮改顺手")
+        self.assertIn("已发给「产品打磨与CUA全面优化Covey」负责人", json.dumps(self.patched_cards[-1][1], ensure_ascii=False))
+
+    def test_fixed_unique_match_delivers_directly_preserving_quote_and_attachments(self):
+        post = json.dumps({
+            "zh_cn": {"content": [[{"tag": "text", "text": "/p 产品打磨 把清其余改掉"},
+                                   {"tag": "img", "image_key": "img_v3_123"}]]}
+        }, ensure_ascii=False)
+        self.send(post, mid="om_direct_1", message_type="post", parent_id="om_quoted_9")
+        self.assertEqual(self.butler_calls, [])
+        self.assertEqual(len(self.lead_events), 1)
+        lead_id, ev, kw = self.lead_events[0]
+        self.assertEqual(lead_id, self.p1["lead_topic_id"])
+        self.assertTrue(kw.get("routed"))
+        self.assertEqual(ev.get("parent_id"), "om_quoted_9")
+        parsed_body = json.loads(ev["content"])
+        self.assertEqual(parsed_body["zh_cn"]["content"][0][0]["text"], "把清其余改掉")
+        self.assertEqual(parsed_body["zh_cn"]["content"][0][1]["image_key"], "img_v3_123")
+        self.assertEqual(message_topic(self.ctx.state_dir, CHAT, "om_direct_1"), self.p1["lead_topic_id"])
+
+    def test_fixed_keyword_only_opens_direct_form_while_quote_only_delivers(self):
+        self.send("/p 推理服务", mid="om_kw_only")
+        self.assertEqual(len(self.lead_events), 0)
+        self.assertEqual(len(self.sent_cards), 1)
+        self.assertIn("发给「推理服务快速部署与扩缩容」负责人", json.dumps(self.sent_cards[0][2], ensure_ascii=False))
+
+        self.send("/p 推理服务", mid="om_kw_quote", parent_id="om_ref_88")
+        self.assertEqual(len(self.lead_events), 1)
+        self.assertEqual(self.lead_events[0][0], self.p3["lead_topic_id"])
+        self.assertEqual(self.lead_events[0][1]["parent_id"], "om_ref_88")
+
+    def test_ambiguous_match_sends_disambig_card_and_one_click_delivers_original_event(self):
+        self.send("/p Covey 把这个标题改一下", mid="om_amb_1", parent_id="om_q_7")
+        self.assertEqual(self.butler_calls, [])
+        self.assertEqual(self.lead_events, [])
+        self.assertEqual(len(self.sent_cards), 1)
+        _, card_mid, card = self.sent_cards[0]
+        btns = _buttons(card)
+        self.assertEqual(len(btns), 2)
+        self.assertEqual(btns[0]["behaviors"][0]["value"], {"kind": slash_cards.PICK_SEND_KIND, "project_id": self.p1["id"]})
+
+        # Clicking candidate delivers original event with quote intact once; second click is idempotent.
+        self.click(btns[1]["behaviors"][0]["value"], mid=card_mid, event_id="ev_pick_1")
+        self.click(btns[1]["behaviors"][0]["value"], mid=card_mid, event_id="ev_pick_2")
+        self.assertEqual(len(self.lead_events), 1)
+        self.assertEqual(self.lead_events[0][0], self.p2["lead_topic_id"])
+        self.assertEqual(self.lead_events[0][1]["content"], "把这个标题改一下")
+        self.assertEqual(self.lead_events[0][1]["parent_id"], "om_q_7")
+        self.assertIn("已发给「优化Covey回复去AI味」负责人", json.dumps(self.patched_cards[-1][1], ensure_ascii=False))
+
+    def test_miss_preserves_text_and_allows_quick_pick_delivery(self):
+        self.send("/p 根本没有这个词 帮我查一下", mid="om_miss_1")
+        self.assertEqual(self.butler_calls, [])
+        self.assertEqual(len(self.sent_cards), 1)
+        _, card_mid, card = self.sent_cards[0]
+        dumped = json.dumps(card, ensure_ascii=False)
+        self.assertIn("没找到「根本没有这个词」对应的专项", dumped)
+        self.assertIn("帮我查一下", dumped)
+
+        btns = _buttons(card)
+        self.click(btns[0]["behaviors"][0]["value"], mid=card_mid, event_id="ev_miss_pick")
+        self.assertEqual(len(self.lead_events), 1)
+        self.assertEqual(self.lead_events[0][0], self.p1["lead_topic_id"])
+        self.assertEqual(self.lead_events[0][1]["content"], "帮我查一下")
+
+    def test_dynamic_project_slash_delivers_with_body_opens_form_bare_and_syncs_with_throttle(self):
+        synced_calls = []
+
+        def fake_sync(profile, specs, managed, *, fixed_names=()):
+            synced_calls.append(([s.command for s in specs], set(managed), set(fixed_names)))
+            return {"ok": True, "error": "", "detail": "", "wanted": [s.command for s in specs],
+                    "synced": [s.command for s in specs], "unchanged": [], "deleted": [], "failed": [],
+                    "ids": {s.command: "cid_" + s.command for s in specs}}
+
+        self.app.project_slash._sync_fn = fake_sync
+        r1 = self.app.project_slash.sync_dynamic(self.ctx, now=1000.0)
+        self.assertTrue(r1["ok"])
+        self.assertEqual(len(synced_calls), 1)
+        # Only ACTIVE projects (p1, p2) synced, NOT PAUSED p3; fixed commands protected.
+        self.assertEqual(synced_calls[0][0], ["p_cua_covey_2837", "p_covey_ai_ea55"])
+        self.assertIn("p", synced_calls[0][2])
+        self.assertIn("board", synced_calls[0][2])
+
+        # Unchanged digest makes 0 calls.
+        r2 = self.app.project_slash.sync_dynamic(self.ctx, now=1050.0)
+        self.assertEqual(r2.get("skipped"), "unchanged")
+        self.assertEqual(len(synced_calls), 1)
+
+        # Rename within throttle window is throttled; after 30s syncs incrementally.
+        projects.set_name(self.ctx.state_dir, self.p1["id"], "产品打磨NewName")
+        r3 = self.app.project_slash.sync_dynamic(self.ctx, now=1010.0)
+        self.assertEqual(r3.get("skipped"), "throttled")
+        r4 = self.app.project_slash.sync_dynamic(self.ctx, now=1040.0)
+        self.assertTrue(r4["ok"])
+        self.assertEqual(len(synced_calls), 2)
+        self.assertIn("p_cua_covey_2837", synced_calls[1][1])  # Old name included in managed set for cleanup.
+
+        # Dynamic command with body delivers directly (even old cached name still hits p1!).
+        self.send("/p_cua_covey_2837 请看这个", mid="om_dyn_1")
+        self.assertEqual(len(self.lead_events), 1)
+        self.assertEqual(self.lead_events[0][0], self.p1["lead_topic_id"])
+        self.assertEqual(self.lead_events[0][1]["content"], "请看这个")
+
+        # Bare dynamic command opens direct talk form.
+        self.send("/p_covey_ai_ea55", mid="om_dyn_2")
+        self.assertEqual(len(self.sent_cards), 1)
+        self.assertIn("发给「优化Covey回复去AI味」负责人", json.dumps(self.sent_cards[0][2], ensure_ascii=False))
+
+        # Persisted managed state exists.
+        state_doc = read_object(self.app.project_slash.managed_path(self.ctx.state_dir))
+        self.assertTrue(state_doc.get("ok"))
+
+    def test_thread_team_group_and_stranger_are_never_intercepted_while_personal_group_works(self):
+        # Thread reply is never intercepted (routes to thread's own topic, not project lead).
+        self.send("/p 产品打磨 话题里回复", mid="om_thr", thread_id="omt_1")
+        self.assertFalse(any(tid == self.p1["lead_topic_id"] for tid, _, _ in self.lead_events))
+        self.lead_events.clear()
+
+        # Stranger refused.
+        self.send("/p 产品打磨 你好", mid="om_str", sender="ou_stranger")
+        self.assertEqual(self.lead_events, [])
+
+        # Active team group never intercepted.
+        self.app.runtime.access.identify(app_id="cli_bot", bot_open_id="ou_bot")
+        write_json(group_path(self.ctx.state_dir, "oc_team"), {"chat_id": "oc_team", "active": True, "external": False})
+        mention = [{"id": "ou_bot", "key": "@_user_1", "name": "Covey"}]
+        self.send("@_user_1 /p 产品打磨 测试", mid="om_team", chat_id="oc_team", chat_type="group",
+                  sender="owner", mentions=mention)
+        self.assertFalse(any(tid == self.p1["lead_topic_id"] for tid, _, _ in self.lead_events))
+        self.lead_events.clear()
+
+        # Personal group routes only its own projects.
+        self.app.runtime.access.spaces = spaces.Settings(personal_groups=frozenset({"oc_pg"}))
+        pg_proj = self._make_project("cafe12345678", "个人群专项", chat="oc_pg", updated=time.time())
+        self.send("@_user_1 /p 个人群 帮我看看", mid="om_pg", chat_id="oc_pg", chat_type="group",
+                  sender="owner", mentions=mention)
+        self.assertEqual(len(self.lead_events), 1)
+        self.assertEqual(self.lead_events[0][0], pg_proj["lead_topic_id"])
+        self.assertEqual(self.lead_events[0][1]["content"], "帮我看看")
+
+
+if __name__ == "__main__":
+    unittest.main()

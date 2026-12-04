@@ -396,7 +396,7 @@ class WorkerTargetsTest(unittest.TestCase):
                         os.environ.pop(name, None)
                 app = UnifiedBridgeApp(script_path=REPO / "bin/covey_bridge.py")
                 self.assertEqual([name for name, _ in app.worker_targets()], always + extra)
-                self.assertEqual(list(app.menu.actions), menu + ([] if env is ruled_out else ["main_thread_settings"]) + ["digest_board"] + stale)  # 看板 is always in the menu.
+                self.assertEqual(list(app.menu.actions), menu + ([] if env is ruled_out else ["main_thread_settings"]) + ["digest_board", "project_talk_picker"] + stale)  # 看板 & /p 找负责人 are always wired on the menu.
 
 
 if __name__ == "__main__":

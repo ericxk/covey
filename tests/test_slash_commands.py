@@ -24,12 +24,14 @@ from covey.service import app_check
 class ManifestSlashTests(unittest.TestCase):
     def test_slash_commands_always_have_the_board_and_follow_the_proxy_sender(self):
         with mock.patch.object(app_manifest, "proxy_sender", return_value=False):
-            self.assertEqual([c.command for c in app_manifest.slash_commands({})], ["usage", "board", "settings"])
+            self.assertEqual([c.command for c in app_manifest.slash_commands({})], ["usage", "board", "settings", "p"])
             self.assertEqual([c.command for c in app_manifest.slash_commands({"COVEY_DIGEST_TIMES": "off"})],
+                             ["usage", "board", "settings", "p"])
+            self.assertEqual([c.command for c in app_manifest.slash_commands({"COVEY_PROJECTS": "0"})],
                              ["usage", "board", "settings"])
         with mock.patch.object(app_manifest, "proxy_sender", return_value=True):
             self.assertEqual([c.command for c in app_manifest.slash_commands({})],
-                             ["usage", "board", "proxy", "settings"])
+                             ["usage", "board", "proxy", "settings", "p"])
 
     def test_slash_key_matches_exact_commands_and_aliases_only(self):
         cases = {
@@ -43,6 +45,8 @@ class ManifestSlashTests(unittest.TestCase):
             "/settings": "bridge_settings",
             "/Settings": "bridge_settings",
             "/设置": "bridge_settings",
+            "/p": "project_talk_picker",
+            "/负责人": "project_talk_picker",
         }
         for raw, expected in cases.items():
             with self.subTest(raw=raw):
@@ -88,7 +92,7 @@ class SlashSyncTests(unittest.TestCase):
             raise AssertionError(f"unexpected argv: {argv}")
 
         with mock.patch.object(app_manifest, "proxy_sender", return_value=False):
-            result = slash_commands.sync("covey", {"COVEY_BOARD": "1"}, runner=runner)
+            result = slash_commands.sync("covey", {"COVEY_BOARD": "1", "COVEY_PROJECTS": "0"}, runner=runner)
 
         self.assertTrue(result["ok"])
         self.assertEqual(result["wanted"], ["usage", "board", "settings"])
@@ -112,7 +116,7 @@ class SlashSyncTests(unittest.TestCase):
             return subprocess.CompletedProcess(argv, 0, json.dumps({"ok": True, "data": {"items": existing}}), "")
 
         with mock.patch.object(app_manifest, "proxy_sender", return_value=False):
-            result = slash_commands.sync("covey", {}, runner=runner)
+            result = slash_commands.sync("covey", {"COVEY_PROJECTS": "0"}, runner=runner)
 
         self.assertTrue(result["ok"])
         self.assertEqual(result["synced"], [])

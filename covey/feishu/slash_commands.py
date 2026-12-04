@@ -11,6 +11,7 @@ from __future__ import annotations
 import subprocess
 
 from covey.core import app_manifest
+from covey.core.text import cut
 from covey.feishu.app_config import ApiError
 from covey.feishu.transport import CliFailed, cli_json, lark_argv, last_json
 
@@ -83,6 +84,94 @@ def upsert_command(profile, spec, *, runner=None):
         "--format", "json",
     )
     return _run_json(argv, runner=runner)
+
+
+def delete_command(profile, command_id, runner=None):
+    """Delete one managed slash command by ``command_id``; treats ``not found`` as already deleted."""
+    argv = lark_argv(
+        profile, "application", "+slash-command-delete",
+        "--as", "bot", "--command-id", str(command_id), "--yes", "--format", "json",
+    )
+    try:
+        return _run_json(argv, runner=runner)
+    except ApiError as exc:
+        if "not found" in str(exc).lower():
+            return {"action": "deleted", "command_id": str(command_id)}
+        raise
+
+
+def sync_dynamic(profile, desired_specs, managed_commands, *, fixed_names=(), runner=None):
+    """Incrementally sync dynamic project slash commands without touching fixed or unrelated commands.
+
+    Creates/updates missing or drifted commands in ``desired_specs`` and removes stale commands only when
+    they appear in ``managed_commands`` and not in ``fixed_names``. Never raises."""
+    fixed = frozenset(str(name) for name in fixed_names)
+    managed_set = frozenset(str(name) for name in managed_commands)
+    specs = [spec for spec in desired_specs if spec.command and spec.command not in fixed]
+    try:
+        current = list_commands(profile, runner=runner)
+    except ApiError as exc:
+        return {**_error_result(specs, "no_scope" if exc.scope else "failed", exc), "deleted": [], "ids": {}}
+    except UnsupportedError as exc:
+        return {**_error_result(specs, "unsupported", exc), "deleted": [], "ids": {}}
+    except (CliFailed, ValueError, OSError, subprocess.SubprocessError) as exc:
+        detail = exc.reason() if isinstance(exc, CliFailed) else f"{type(exc).__name__}: {exc}"
+        return {**_error_result(specs, "failed", detail), "deleted": [], "ids": {}}
+
+    by_name = {str(item.get("command") or ""): item for item in current if item.get("command")}
+    desired_names = {spec.command for spec in specs}
+    synced, unchanged, deleted, failed = [], [], [], []
+    ids: dict[str, str] = {}
+    scope_missing = False
+
+    for spec in specs:
+        existing = by_name.get(spec.command)
+        if existing is not None and matches(existing, spec):
+            unchanged.append(spec.command)
+            if existing.get("command_id"):
+                ids[spec.command] = str(existing["command_id"])
+            continue
+        try:
+            data = upsert_command(profile, spec, runner=runner)
+            synced.append(spec.command)
+            cid = str(data.get("command_id") or "")
+            if not cid and existing is not None:
+                cid = str(existing.get("command_id") or "")
+            if cid:
+                ids[spec.command] = cid
+        except ApiError as exc:
+            if exc.scope:
+                scope_missing = True
+            failed.append((spec.command, cut(str(exc), 200)))
+        except UnsupportedError as exc:
+            return {**_error_result(specs, "unsupported", exc), "deleted": deleted, "ids": ids}
+        except (CliFailed, ValueError, OSError, subprocess.SubprocessError) as exc:
+            detail = exc.reason() if isinstance(exc, CliFailed) else f"{type(exc).__name__}: {exc}"
+            failed.append((spec.command, cut(detail, 200)))
+
+    for cmd, item in by_name.items():
+        if cmd in fixed or cmd in desired_names or cmd not in managed_set:
+            continue
+        cid = str(item.get("command_id") or "")
+        if not cid:
+            continue
+        try:
+            delete_command(profile, cid, runner=runner)
+            deleted.append(cmd)
+        except ApiError as exc:
+            if exc.scope:
+                scope_missing = True
+            failed.append((cmd, cut(str(exc), 200)))
+        except UnsupportedError as exc:
+            return {**_error_result(specs, "unsupported", exc), "deleted": deleted, "ids": ids}
+        except (CliFailed, ValueError, OSError, subprocess.SubprocessError) as exc:
+            detail = exc.reason() if isinstance(exc, CliFailed) else f"{type(exc).__name__}: {exc}"
+            failed.append((cmd, cut(detail, 200)))
+
+    error = "no_scope" if scope_missing else ("failed" if failed else "")
+    detail = cut("; ".join(f"/{cmd}: {msg}" for cmd, msg in failed[:4]), 200)
+    return {"ok": not failed, "error": error, "detail": detail, "wanted": [s.command for s in specs],
+            "synced": synced, "unchanged": unchanged, "deleted": deleted, "failed": failed, "ids": ids}
 
 
 def _error_result(wanted, error, detail):

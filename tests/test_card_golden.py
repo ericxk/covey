@@ -2026,13 +2026,37 @@ def paged_cards():
         }
 
 
+def project_slash_cards():
+    from covey.cards import project_slash as ps
+
+    rows = [
+        {"id": "2837148da5c3", "name": "产品打磨与界面体验优化", "state": "在做"},
+        {"id": "ea55a7eddec8", "name": "优化 Covey 回复表达", "state": "在做"},
+        {"id": "be0179bd853b", "name": "推理服务快速部署与扩缩容", "state": "停住"},
+    ]
+    many = rows + [
+        {"id": "31e968376c9b", "name": "写作规范与 Skills 整理", "state": "在做"},
+        {"id": "ef9e621aba53", "name": "评测集瓶颈定位与优化", "state": "在做"},
+        {"id": "cafe00112233", "name": "收起的专项样例", "state": "收起"},
+    ]
+    return {
+        "picker": ps.picker_card(rows),
+        "picker_empty": ps.picker_card([]),
+        "folded": ps.folded_picker_card(),
+        "disambig": ps.disambig_card("优化", rows[:2], "把这个按钮样式改一下", has_quote=True),
+        "not_found": ps.not_found_card("未知词", rows, "帮我查下报错", has_media=True),
+        "not_found_many": ps.not_found_card("未知词", many, "帮我查下报错"),
+        "opened": ps.opened_pick_card("产品打磨与界面体验优化", card_url="https://applink.feishu.cn/p/card"),
+    }
+
+
 GROUPS = {"task": task_cards, "trace": trace_panels, "launch": launch_cards, "question": question_cards,
           "proxy": proxy_cards, "steer": steer_cards, "recovery": recovery_cards, "rewind": rewind_cards,
           "switch": switch_cards, "topic": topic_panels,
           "weekly_usage": usage_cards, "menu": menu_panels, "main_topic": main_topic_cards, "main_task": main_task_cards, "status_card": status_cards_samples,
           "main_thread": butler_panels, "settings": settings_cards,
           "overview": overview_cards, "digest": digest_cards, "app_setup": app_setup_cards, "welcome": welcome_cards, "web_login": web_login_cards,
-          "project": project_cards, "tidy": tidy_cards, "nodes": node_cards_samples,
+          "project": project_cards, "project_slash": project_slash_cards, "tidy": tidy_cards, "nodes": node_cards_samples,
           "pages": paged_cards}
 
 

@@ -1276,7 +1276,7 @@ class CardActionTableTest(unittest.TestCase):
                                     "bridge_job_look", "bridge_job_diagnose", "bridge_job_split", "bridge_job_report",
                                     "bridge_welcome_try", "bridge_board_project_go",
                                     "bridge_board_recover", "bridge_first_import_all", "bridge_first_import_resume",
-                                    "bridge_project_talk_send"})  # 看看 reads a stuck task; 查原因 and 拆小再试 queue a turn; 复制诊断 reads an ended one. Triage: the correction queues a message in a member topic; the pause card's two wake the lead. The welcome card's example is the owner's message, and so are the 首次导入 card's 全部导入 and 接着做 messages. bridge_project_talk_send starts a lead turn from a panel form.
+                                    "bridge_project_talk_send", "bridge_project_picker_send", "bridge_project_pick_send"})  # 看看 reads a stuck task; 查原因 and 拆小再试 queue a turn; 复制诊断 reads an ended one. Triage: the correction queues a message in a member topic; the pause card's two wake the lead. The welcome card's example is the owner's message, and so are the 首次导入 card's 全部导入 and 接着做 messages. bridge_project_talk_send / bridge_project_picker_send / bridge_project_pick_send start a lead turn from panel/slash cards.
         self.assertFalse(runner_ipc.forward_card_action(Runtime(script_path="unit"), None, {},
                                                      {"kind": "bridge_fork"}))
 

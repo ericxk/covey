@@ -109,13 +109,19 @@ SLASH_COMMANDS = (
     SlashCommand("digest_board", "board", "看板", "看板 · 查看等你、停住和在做的事", "Board"),
     SlashCommand("proxy_settings", "proxy", "代答", "代答 · 打开代答设置", "Proxy settings"),
     SlashCommand("bridge_settings", "settings", "设置", "设置 · 配置、工作区、群聊与诊断", "Settings"),
+    SlashCommand("project_talk_picker", "p", "负责人", "负责人 · 选专项发消息，或 /p 关键词 正文直达",
+                 "Talk to project lead", icon_key="chat_outlined"),
 )
 
 
 def slash_commands(env=None):
     """The slash commands this deployment registers, in panel order."""
+    from covey.core import projects
+
     proxy = proxy_sender()
-    return tuple(item for item in SLASH_COMMANDS if item.key != "proxy_settings" or proxy)
+    proj = projects.enabled(env)
+    return tuple(item for item in SLASH_COMMANDS
+                 if (item.key != "proxy_settings" or proxy) and (item.key != "project_talk_picker" or proj))
 
 
 def slash_key(text):
