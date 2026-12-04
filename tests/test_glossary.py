@@ -456,9 +456,8 @@ class RuleWritingTest(unittest.TestCase):
         for line in prompts.WRITING_RULES:
             self.assertIn(line, rules)
         joined = "".join(prompts.WRITING_RULES)
-        for words in ("第一句写结论", "短段落", "并列才用列表", "不加标题", "不堆加粗", "只取里面的事实和数字",
-                      # A sync is a line of result and two or three short items, not one lump of prose (the owner, 12-04).
-                      "一句结论单独一行", "两三条短列表", "不塞括号细账", "引用块", "“线上”"):
+        for words in ("第一句写结论", "单独成行", "短列表", "不加粗小标题", "不堆加粗", "只取里面的事实和数字",
+                      "7 到 8 位短号", "本机绝对路径", "宽对齐表", "引用块", "“线上”"):
             self.assertIn(words, joined)
         # The words to avoid are named by the report check (project_tools.report_fix), never in the rules a model copies.
         for words in ("现网", "裂脑", "零报错"):
@@ -469,7 +468,9 @@ class RuleWritingTest(unittest.TestCase):
         for bad in ("已核对", "零缺漏", "需要说明的是", "仅供参考", "已按规则执行"):
             self.assertNotIn(bad, joined)
         self.assertIn("第一句写结论", prompts.RESUME_REMINDERS)
-        self.assertTrue(prompts.RICH_RULE.startswith("- 只有长的交付和几种方案的对比才用"))
+        self.assertIn("<details>", prompts.RESUME_REMINDERS)
+        self.assertIn("<details>", prompts.RICH_RULE)
+        self.assertIn("只在长交付或方案对比时用", prompts.RICH_RULE)
 
     def test_a_wake_up_turn_writes_a_few_lines_of_what_it_did(self):
         for text in (project_loop.WAKE_TEXT, project_lead.lead_rules()):

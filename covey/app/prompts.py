@@ -54,9 +54,8 @@ def search_rules() -> tuple[str, ...]:
 # 富文本块 (core/rich_md.py, docs/ui.md 富文本块): what the cards and the web page draw beyond Markdown, in the first
 # message's rules only (a resumed turn's reminder does not repeat it). Named for long deliveries and comparisons alone
 # (T1261): listed as a menu, they were reached for in replies of any length.
-RICH_RULE = ("- 只有长的交付和几种方案的对比才用这几种块，其余回答不用："
-             "提示框（`> [!NOTE]`/`[!WARNING]`，最多两个）、折叠块（`<details><summary>标题</summary>...</details>` 收起十几行以上的日志或清单，结论放外面）、"
-             "`- [ ]` 清单或 `metrics` 指标条（只放实测数），块里不再套块。")
+RICH_RULE = ("- 逐项校验清单、宽命令输出表或超过五六行的日志和明细，优先用 `<details><summary>标题</summary>...</details>` 收起，正文只留结论和关键发现；"
+             "提示框（`> [!NOTE]`/`[!WARNING]`，最多两个）、`- [ ]` 清单和 `metrics` 指标条（只放实测数）只在长交付或方案对比时用，块里不再套块。")
 # 图解 (core/figure.py, COVEY_FIGURES, default off): beside RICH_RULE in a topic's first message when it is on; the
 # whole way of drawing one is in ``covey figure guide``, read when a figure is wanted, not carried by every turn.
 FIGURE_RULE = ("- 讲机制、讲参数怎么影响结果，看图比读字快的时候，可以画一张图解：先跑 `covey figure guide` 照着画、出图、看一眼图再放进回答；"
@@ -69,10 +68,12 @@ UI_RULE = ("- 要对比几组数、调一个参数看结果、几组数据一起
 
 # How a reply reads, by what it is for: positive partner tone, short paragraphs, no negative anti-pattern priming.
 WRITING_RULES = (
-    "- 第一句写结论，或要用户定的事。",
-    "- 用平常和同事聊天的口吻写：解释概念写成短段落；同步进展是一句结论单独一行，下面跟两三条短列表，"
-    "每条说一点、一句话说完，不加粗小标题、不塞括号细账。文件名、路径、命令、日志和 diff 放进代码块。",
-    "- 几样东西并列才用列表，有先后的步骤才编号；短回答直接写成一两段，不加标题、不堆加粗；几段话不放进一个引用块，卡片会吞掉段间空行。",
+    "- 第一句写结论，或要用户定的事，单独成行。",
+    "- 按手机读起来轻松来排：每段只说一件事、约两三行，换话题就空行；有两三点以上信息就用短列表，每条一句话、约一两行，"
+    "不把几句话或括号细账塞进同一段或同一条，不加粗小标题。",
+    "- 有先后的步骤用编号；内容分几块且较长时用简洁小标题分段，短回答直接写，不堆加粗；几段话不放进一个引用块，卡片会吞掉段间空行。",
+    "- 正文里提交号写 7 到 8 位短号，文件写短文件名或仓库内相对路径（产物放检查点 artifacts），不贴整段本机绝对路径；"
+    "多行命令、日志和 diff 放代码块，不用空格拼宽对齐表。",
     "- 用日常叫法，不用运维和仓库里的内部叫法、英文直译词：说“线上”“多机冲突”“没有报错”这样的话。",
     "- 真影响结论的前提在结论旁说一句，说完就结束，不补客套话、免责声明或过程说明。",
     "- 接着旧文档或旧报告写时，只取里面的事实和数字，按上面这样自己重写。",
@@ -83,7 +84,8 @@ WRITING_RULES = (
 # these lines restate the reply contract on each resumed turn (``resume_reminders``).
 RESUME_HEAD = (
     "接着这个话题做，要追问就在这里问；报告留在本地，用户要发时再发。",
-    "只回复要发回飞书的正文：第一句写结论或要用户定的事；同步进展是一句结论加两三条短列表，每条一句话；命令和代码放代码块。",
+    "只回复要发回飞书的正文：第一句写结论单独成行；多点信息用短列表，每条一句话，每段两三行、留清晰空行；"
+    "提交号写 7 到 8 位短号、文件写短名，细账和宽命令表收进 `<details>`。",
     "要确认之前，先把方案和决策背景写全，不缩成一句提问。",
 )
 RESUME_REMINDERS = "\n".join((*RESUME_HEAD, SEARCH_RULE, LANGUAGE_RULE))

@@ -24,6 +24,12 @@ OLD_ADDRESS_RE = re.compile(r"(?<![物女男])主人")
 CJK_RE = re.compile(r"[\u4e00-\u9fff]")
 ASCII_LETTER_RE = re.compile(r"[A-Za-z]")
 WANT_ENGLISH_RE = re.compile(r"用英文|写英文|英文版|翻译成英|in\s+english|english\s+version", re.I)
+LIST_ITEM_RE = re.compile(r"^\s*(?:[-*]|\d+[.)])\s+")
+BLOCK_START_RE = re.compile(r"^\s*(?:[-*]|\d+[.)]|#|>\s|<details|\|)")
+FULL_SHA_RE = re.compile(r"(?<![0-9a-f/_=:-])[0-9a-f]{40}(?![0-9a-f/_=:-])")
+RAW_ABS_PATH_RE = re.compile(r"(?<![\w.~:/-])/(?:[^\s/'\"|;&<>()`$]+/){3,}[^\s/'\"|;&<>()`$]*")
+METRICS = ("jargon", "bold_list", "bookkeeping", "multi_paren", "old_address", "english_drift",
+           "long_para", "long_item", "details", "raw_path_sha")
 
 
 def epoch(value) -> float | None:
@@ -104,8 +110,16 @@ def english_drift(request: str, reply: str) -> bool:
 def measure_reply(record: dict) -> dict:
     reply = str(record.get("final_text") or "")
     request = str(record.get("user_text") or "")
+    no_fence = FENCE_RE.sub(" ", reply)
     prose = strip_code(reply)
     multi_paren = any((para.count("（") + para.count("(")) >= 4 for para in prose.split("\n") if para.strip())
+    paras = [p.strip() for p in re.split(r"\n\s*\n", no_fence) if p.strip()]
+    long_para = any(len(p) > 120 for p in paras if not BLOCK_START_RE.match(p))
+    long_item = any(len(line.strip()) > 80 for line in no_fence.splitlines() if LIST_ITEM_RE.match(line))
+    no_links = LINK_RE.sub(" ", no_fence)
+    has_sha = any(any(c.isdigit() for c in m.group(0)) and any("a" <= c <= "f" for c in m.group(0))
+                  for m in FULL_SHA_RE.finditer(no_links))
+    has_raw_path = any(len(m.group(0)) >= 45 for m in RAW_ABS_PATH_RE.finditer(no_links))
     return {
         "chars": len(reply),
         "jargon": bool(JARGON_RE.search(prose)),
@@ -114,26 +128,28 @@ def measure_reply(record: dict) -> dict:
         "multi_paren": multi_paren,
         "old_address": bool(OLD_ADDRESS_RE.search(prose)),
         "english_drift": english_drift(request, reply),
+        "long_para": long_para,
+        "long_item": long_item,
+        "details": "<details" in reply.lower(),
+        "raw_path_sha": has_sha or has_raw_path,
     }
 
 
 def summarize(records: list[dict]) -> dict:
     n = len(records)
     if not n:
-        return {"replies": 0, "avg_chars": 0, "jargon_pct": 0.0, "bold_list_pct": 0.0, "bookkeeping_pct": 0.0,
-                "multi_paren_pct": 0.0, "old_address_pct": 0.0, "english_drift_pct": 0.0}
+        return {"replies": 0, "avg_chars": 0, **{f"{key}_pct": 0.0 for key in METRICS}}
     counts = Counter()
     chars = 0
     for rec in records:
         m = measure_reply(rec)
         chars += m["chars"]
-        for key in ("jargon", "bold_list", "bookkeeping", "multi_paren", "old_address", "english_drift"):
+        for key in METRICS:
             counts[key] += int(m[key])
     return {
         "replies": n,
         "avg_chars": round(chars / n),
-        **{f"{key}_pct": round(100 * counts[key] / n, 1)
-           for key in ("jargon", "bold_list", "bookkeeping", "multi_paren", "old_address", "english_drift")},
+        **{f"{key}_pct": round(100 * counts[key] / n, 1) for key in METRICS},
     }
 
 
@@ -170,7 +186,9 @@ def render_table(report: dict, days: int) -> str:
         return (f"  {label:22s} n={s['replies']:4d} avg={s['avg_chars']:4d}字 "
                 f"黑话={s['jargon_pct']:4.1f}% 粗冒列表={s['bold_list_pct']:4.1f}% "
                 f"簿记={s['bookkeeping_pct']:4.1f}% 多括号={s['multi_paren_pct']:4.1f}% "
-                f"旧称呼={s['old_address_pct']:4.1f}% 英文漂移={s['english_drift_pct']:4.1f}%")
+                f"旧称呼={s['old_address_pct']:4.1f}% 英文漂移={s['english_drift_pct']:4.1f}% "
+                f"长段={s['long_para_pct']:4.1f}% 长条={s['long_item_pct']:4.1f}% "
+                f"折叠={s['details_pct']:4.1f}% 长径哈希={s['raw_path_sha_pct']:4.1f}%")
 
     lines = [f"近 {days} 天回复 AI 味观测基线", row("总计", report["overall"])]
     if report["by_role"]:

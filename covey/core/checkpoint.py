@@ -183,7 +183,7 @@ BUTLER_CHECKPOINT_RULE = "\n".join((
 STEPS_RULE = '- 长任务另写 steps（[{"title":"短语","state":"done|doing|todo"}]，同时只有一个 doing），随检查点顺手更新。'
 DELIVERY_RULE = (
     '- 只有改了代码并有提交时才写 delivery：{"commit":"完整提交号","deployed":"生效环境/第几代","verified":"实测检查与结果"}，'
-    "没做的留空，不把推断当已测、不把提 PR 当已部署。"
+    "正文里提交号写 7 到 8 位短号；没做的留空，不把推断当已测、不把提 PR 当已部署。"
 )
 ACCEPTANCE_RULE = ('改了界面或用户要验收时另写 acceptance：{"what":"30 字内可见变化","where":"回复里给过的链接","how":"怎么验"}。')
 DELIVERY_PART = DELIVERY_RULE + "\n- " + ACCEPTANCE_RULE

@@ -52,6 +52,10 @@ class ReplyTasteStatsTest(unittest.TestCase):
         self.assertEqual(ov["multi_paren_pct"], 33.3)
         self.assertEqual(ov["old_address_pct"], 33.3)
         self.assertEqual(ov["english_drift_pct"], 33.3)
+        self.assertEqual(ov["long_para_pct"], 33.3)
+        self.assertEqual(ov["long_item_pct"], 0.0)
+        self.assertEqual(ov["details_pct"], 0.0)
+        self.assertEqual(ov["raw_path_sha_pct"], 0.0)
         self.assertIn("butler", data["by_role"])
         self.assertIn("lead_wake", data["by_role"])
         self.assertIn("topic", data["by_role"])
@@ -63,6 +67,29 @@ class ReplyTasteStatsTest(unittest.TestCase):
             code = stats.main(["--state", str(self.state), "--days", "7"])
         self.assertEqual(code, 0)
         self.assertIn("近 7 天回复 AI 味观测基线", text_out.getvalue())
+        self.assertIn("长段=", text_out.getvalue())
+        self.assertIn("折叠=", text_out.getvalue())
+
+    def test_measures_readability_indicators(self):
+        self.write_job(
+            "r1",
+            user_text="汇报一下预检结果",
+            final_text=(
+                "预检通过。\n\n"
+                "- " + "这是一条超过八十个字符的很长列表项用来验证列表项长度统计是否按预期工作。" * 3 + "\n\n"
+                "输出在 `/data/workspace/misc/runs/20261204-demo-9532bac7/r1-ff-precheck/`，"
+                "提交号 d7b8355352062ae8df3b66f042a5facd7d97d325。\n\n"
+                "<details><summary>明细</summary>\nok\n</details>"
+            ),
+        )
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = stats.main(["--state", str(self.state), "--days", "7", "--json"])
+        self.assertEqual(code, 0)
+        ov = json.loads(out.getvalue())["overall"]
+        self.assertEqual(ov["long_item_pct"], 100.0)
+        self.assertEqual(ov["details_pct"], 100.0)
+        self.assertEqual(ov["raw_path_sha_pct"], 100.0)
 
 
 if __name__ == "__main__":
