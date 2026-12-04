@@ -136,7 +136,7 @@ END_SUMMARY_CHARS = 600  # Characters of a member's summary kept in a ``thread_e
 RETOLD = ("thread", "note")  # The report kinds that would tell a result the owner was sent again; a milestone or finish goes on.
 ALWAYS_WAKE = ("start", "owner_choice", "question")  # The receipts that wake the lead without COVEY_PROJECT_AUTOWAKE=1.
 CHOICE_RECEIPT = {
-    "continue": "用户看了停住的原因（{why}），选了继续：专项已经重新开始，叫醒次数清零。接着按状态包判断下一步。",
+    "continue": "用户看了停住的原因（{why}），选了继续：专项已经重新开始，叫醒次数清零。接着按专项状态判断下一步。",
     "finish": "用户看了停住的原因（{why}），选了收尾：这个专项不再开新的话题。请总结做完了什么、还有什么没做完，"
               "用 project_note 标 report 告诉用户，然后调 project_finish（还有话题在做时它会拒绝，等它们结束再收尾）。",
 }
@@ -1595,7 +1595,7 @@ def batch_seconds() -> float:
 
 def urgent(item) -> bool:
     """Whether the receipt ``item`` wakes the lead at once, never gathered: a ``start``, the owner's choice on a pause card,
-    a held question (it waits only 180 seconds), a 协作 gap (core/collab.py RECEIPT_WAKES)."""
+    a held question (it waits only 60 seconds, core/triage.py DEADLINE), a 协作 gap (core/collab.py RECEIPT_WAKES)."""
     return item.get("kind") in ALWAYS_WAKE or collab.RECEIPT_WAKES.get(item.get("kind")) is True
 
 
@@ -1609,7 +1609,7 @@ def settling(pending, now) -> bool:
     """Whether the lead's wake-up waits a moment for more receipts. A ``start`` or the owner's choice (OWN_WAKES) wakes at once.
     Urgent receipts that come close together (``quick``: questions held from several topics, 协作 gaps, W2-C) wake once:
     until none has come for QUICK_SECONDS, the oldest at most BATCH_STRETCH times as long; with 协作 on or off, the
-    question's 180 seconds leave room. Else, with 协作 on (``batch_seconds``), the ordinary ones: the newest came less than
+    question's 60 seconds (core/triage.py DEADLINE) leave room. Else, with 协作 on (``batch_seconds``), the ordinary ones: the newest came less than
     the window ago and the oldest has waited less than BATCH_STRETCH windows. Topics that end within seconds of one another
     are then read in one turn, not one turn each. A consult's receipt (``collab_answered``) wakes nobody and counts for
     none."""
@@ -1666,7 +1666,7 @@ def gathering(state_dir, record, pending, now) -> bool:
 
 def autowake_due(pending) -> bool:
     """Whether ``pending`` receipts wake the lead: a ``start``, the owner's choice on a pause card or a ``question`` (a held
-    question waits only 180 seconds, app/project/triage.py) always does, the others with COVEY_PROJECT_AUTOWAKE=1. 协作's own
+    question waits only 60 seconds, core/triage.py DEADLINE, app/project/triage.py) always does, the others with COVEY_PROJECT_AUTOWAKE=1. 协作's own
     (core/collab.py RECEIPT_WAKES): a gap the integrator cannot close always wakes, an answer never does."""
     kinds = [item.get("kind") for item in pending]
     if any(kind in ALWAYS_WAKE or collab.RECEIPT_WAKES.get(kind) for kind in kinds):

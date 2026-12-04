@@ -736,6 +736,46 @@ class ButtonTest(CardCase):
         self.assertEqual(self.record()["state"], projects.ACTIVE)
         self.assertIn("已请负责人这一轮停下", self.said())
 
+    def test_stop_this_turn_cancels_queued_lead_and_avoids_duplicate_receipts_or_internal_prefix(self):
+        """When only a queued lead turn exists, lead_running is True and 停这一轮 cancels it; when a quiet wake-up
+        turn is running (no task card), 停这一轮 sends exactly one clean receipt with no [Bridge 唤醒] leak."""
+        import time
+        from support.records import write_job
+        from covey.app.butler.quiet_delivery import SAID_STOPS
+        from covey.app.project import project_facts
+        from covey.core.jobs import BridgeReplyJob
+
+        # Case 1: queued lead turn only -> lead_running is True and click cancels it cleanly.
+        write_job(self.state, "lead-q1", topic_id=LEAD, chat_id=CHAT, job_id=11, message_id="lead-p1-q1",
+                  status="queued", user_text="[Bridge 唤醒] 专项有新回执")
+        self.assertTrue(project_facts.lead_running(self.state, self.record(), time.time()))
+        queued = BridgeReplyJob(job_id=11, user_text="[Bridge 唤醒] 专项有新回执", chat_id=CHAT,
+                                message_id="lead-p1-q1", timeout=0, topic_id=LEAD)
+        queued.execution_started = False
+        self.app.runtime.jobs.register(queued)
+        before = len(self.claude.messenger.reply.call_args_list)
+        self.assertTrue(self.claude.controls.project_stop_turn(self.lead_ctx, self.event("bridge_project_stop_turn")))
+        self.assertTrue(queued.cancel_event.is_set())
+        sent_queued = [call.args[2] for call in self.claude.messenger.reply.call_args_list[before:]]
+        self.assertEqual(len(sent_queued), 1)
+        self.assertIn("已取消负责人排队中的这一轮", sent_queued[0])
+        self.assertNotIn("[Bridge 唤醒]", sent_queued[0])
+
+        # Case 2: running quiet wake-up lead turn (no card) -> single receipt, no [Bridge 唤醒] leak, quiet fallback silent.
+        running = BridgeReplyJob(job_id=12, user_text="[Bridge 唤醒] 专项有新回执，请处理", chat_id=CHAT,
+                                 message_id="lead-p1-r1", timeout=0, topic_id=LEAD)
+        running.execution_started = True
+        self.app.runtime.jobs.register(running)
+        before = len(self.claude.messenger.reply.call_args_list)
+        self.assertTrue(self.claude.controls.project_stop_turn(self.lead_ctx, self.event("bridge_project_stop_turn")))
+        self.assertTrue(running.cancel_event.is_set())
+        self.assertEqual(running.cancel_requested_by, "project")
+        self.assertIn("project", SAID_STOPS)
+        sent_running = [call.args[2] for call in self.claude.messenger.reply.call_args_list[before:]]
+        self.assertEqual(len(sent_running), 1)
+        self.assertIn("已请负责人这一轮停下", sent_running[0])
+        self.assertNotIn("[Bridge 唤醒]", sent_running[0])
+
     def test_stop_this_turn_is_on_the_card_only_while_the_lead_runs_a_turn(self):
         card = view.Project(project_id="p1", lead_topic=LEAD, name="迁移", status="running", lead_running=True)
         labels = re.findall(r"'content': '([^']+)'", str(view.buttons(card)))

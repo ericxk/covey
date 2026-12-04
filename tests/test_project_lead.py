@@ -232,7 +232,7 @@ class PackTest(Case):
             pack = project_lead.state_pack(self.state, self.reload(), "lead-2", full=False, since=NOW - 1)
             self.assertIn("资料库新增 6 条（上一轮开始以来）：\n- 导出 5（话题的产物", pack)
             self.assertIn("T41）：/absolute/out-5.csv", pack)
-            self.assertIn("- 另有 2 条（新会话的状态包里列全）", pack)
+            self.assertIn("- 另有 2 条（新会话的专项状态里列全）", pack)
             self.assertNotIn("旧导出", pack)
             added = pack[pack.index("资料库新增"):].split("\n\n")[0].splitlines()
             self.assertEqual(len(added) - 1, project_lead.LIBRARY_ADDED)  # Its lines, the head aside: at most five.

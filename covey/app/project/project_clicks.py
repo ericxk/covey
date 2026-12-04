@@ -273,17 +273,28 @@ def stop_project(host, ctx, event) -> bool:
 
 
 def stop_lead_turn(host, ctx, event) -> bool:
-    """停这一轮 on a 专项卡: the lead's turn that runs now stops, as a stop on its own card would (``stop_task``, the owner's
-    stop); the project stays on and its threads go on. A lead with no turn running says so."""
+    """停这一轮 on a 专项卡: the lead's running turn (or its queued turn when none has started yet) stops, as a stop on
+    its own card would (``stop_task``, the owner's stop); the project stays on and its threads go on. A lead with no
+    running or queued turn says so."""
     raw, record = click(ctx, event)
     chat, event_id = str(event.get("chat_id") or ""), str(event.get("event_id") or event.get("message_id"))
 
     def stop():
-        running = [job for job in host.runtime.jobs.open_in_topic(ctx.topic_id, chat) if job.execution_started]
-        for job in running:
+        open_jobs = host.runtime.jobs.open_in_topic(ctx.topic_id, chat)
+        running = [job for job in open_jobs if job.execution_started]
+        targets = running or open_jobs[:1]
+        already = bool(targets) and all(job.cancel_event.is_set() for job in targets)
+        for job in targets:
             stop_task(host, ctx, ctx.topic_id, chat, job, f"{event_id}-{job.job_id}")
-        say(host, ctx, event, "已请负责人这一轮停下；专项和成员话题照常，有新回执时负责人照常接着看。" if running
-            else "负责人现在没有在做的一轮，没有要停的。", "project-stop-turn")
+        if already:
+            words_out = "负责人这一轮已经在停了；专项和成员话题照常。"
+        elif running:
+            words_out = "已请负责人这一轮停下；专项和成员话题照常，有新回执时负责人照常接着看。"
+        elif targets:
+            words_out = "已取消负责人排队中的这一轮；专项和成员话题照常，有新回执时负责人照常接着看。"
+        else:
+            words_out = "负责人现在没有在做或排队的一轮，没有要停的。"
+        say(host, ctx, event, words_out, "project-stop-turn")
     after_ack(stop)
     return True
 

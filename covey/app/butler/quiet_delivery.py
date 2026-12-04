@@ -24,9 +24,10 @@ from covey.feishu.message_request import optimize_markdown
 UNFINISHED = "这一轮没做完。"  # A quiet butler turn's failure notice begins so (TurnDelivery.notice_words).
 
 
-# A quiet turn stopped by the owner's stop word got its reply there (app/clicks/task_controls.py), one whose message he
-# recalled needs none; any other stop of it says so at the top level, with its "你问" block (``_quiet_fallback``).
-SAID_STOPS = ("word", "recall")
+# A quiet turn stopped by the owner's stop word or project card got its reply there (app/clicks/task_controls.py,
+# app/project/project_clicks.py), one whose message he recalled needs none; any other stop of it says so at the top
+# level, with its "你问" block (``_quiet_fallback``).
+SAID_STOPS = ("word", "recall", "project")
 STOPPED_LINE = "**这一轮停下了**，做过的保留着；要接着做，再说一句就行。"
 
 class QuietDelivery:

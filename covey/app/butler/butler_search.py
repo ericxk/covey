@@ -165,26 +165,27 @@ class Hit:
     score: int = 0
 
 
-def turns_of(env, chat):
-    """Each turn of the owner's topics and project leads, excluding the butler's own slots (and 咨询通道), oldest first:
-    its KEPT fields, taken from the jobs/ cache as the query looks (``where``, which only reads)."""
+def turns_of(env, chat, include_leads=True):
+    """Each turn of the owner's topics (and project leads when ``include_leads`` is True, i.e. butler search),
+    excluding the butler's own slots and 咨询通道, oldest first: its KEPT fields, taken from the jobs/ cache."""
     kept = []
 
     def keep(record):
         topic_id = record.get("topic_id")
         if (isinstance(topic_id, str) and topic_id and butler_tracks.track_of(topic_id, chat) is None
-                and not collab.is_channel(topic_id)):
+                and not collab.is_channel(topic_id)
+                and (include_leads or not projects.is_lead_topic(env.state_dir, topic_id, chat))):
             kept.append({key: record.get(key) for key in KEPT})
         return False
     directory_store(jobs_dir(env.state_dir)).query(keep, chat_id=chat)
     return sorted(kept, key=job_number)
 
 
-def search(env, chat, clues):
+def search(env, chat, clues, include_leads=True):
     """The turns that have any of ``clues``, ranked, and how many turns each clue is in."""
     seen, counts, hits = [False] * len(clues), [0] * len(clues), []
     had = [set() for _ in clues]  # Per clue: the topics with a turn that had it in its result or checkpoint.
-    for record in turns_of(env, chat):
+    for record in turns_of(env, chat, include_leads=include_leads):
         topic_id = record["topic_id"]
         texts = [(where, text, text.lower(), made) for where, text, made in fields(record)]
         found = []
@@ -241,10 +242,13 @@ def topics_search(env, request):
     chat = env.chat()
     if not chat:
         return reply(False, "还不知道用户的私聊，没有话题可搜。")
+    from covey.app.butler import butler_topics
+
     clues = clues_of(request.args)
     limit = request.args.get("limit") if type(request.args.get("limit")) is int else LIMIT
     limit = max(1, min(MAX_LIMIT, limit))
-    hits, counts = search(env, chat, clues)
+    include_leads = not butler_topics.lead_of(env, request)
+    hits, counts = search(env, chat, clues, include_leads=include_leads)
     many = len(clues) > 1
     heads = [f"{f'[{i + 1}] ' if many else ''}线索 {KIND_NAMES[one.kind]} "
              f"{one.needle if one.kind != 'keyword' else one.given}：{counts[i]} 轮" for i, one in enumerate(clues)]

@@ -167,7 +167,7 @@ TOOL_RULES = (
     "- " + OWNER_REMEMBER + "用 project_remember 记下（rule 规矩 / note 资料，title 不超 40 字，用平常话写、不抄旧简称，当场生效标“负责人记的”）；"
     "用户答过的题 Bridge 已自动记，不用重复记。调整汇报频率用 project_style。",
     "- 专项记忆出错、过时或重复时用 project_memory_revise（update / supersede / retire，id 写短码），不再追加“作废”条；用户定的规矩不能自行改。"
-    "发版号、现网第几代、余量和进度等瞬时现状写 project_note，不写进记忆。",
+    "发版号、线上版本、余量和进度等瞬时现状写 project_note，不写进记忆。",
     "- 目标达成且话题都结束后才 project_finish；收尾前抽查关键产物与检查点自检（只提 PR 或合了没部署不算做完）。"
     "整理专项收进来的专项，用户在场说话或你派过活前不能收尾。停专项内的话题用 project_topic_stop。",
     "- 部署先看记忆：用户亲口说过改完就部署的，派活时把该条短码填进 memory，话题过检后自行部署，你不合并问也不另派。"
@@ -1036,9 +1036,9 @@ DEVICE_PLACE = ("工作区：专项原来定在设备上的工作区「{name}」
 
 
 PACK_SENT = "pack-sent.json"  # <state>/projects/<id>/: what the lead's session read of the pack (``pack_sent``).
-TOPICS_LEFT = "其余 {count} 个话题和上次状态包里一样（都已结束），这里不再列。"
-MEMORY_SAME = "专项记忆 v{version} 没变（全文在之前的状态包里），照它办。"
-DECISIONS_NEW = "新增 {count} 条决定（之前的 {before} 条见之前的状态包）："
+TOPICS_LEFT = "其余 {count} 个话题和上次同步的专项状态一样（都已结束），这里不再列。"
+MEMORY_SAME = "专项记忆 v{version} 没变（全文在之前的专项状态里），照它办。"
+DECISIONS_NEW = "新增 {count} 条决定（之前的 {before} 条见之前的专项状态）："
 
 
 def digest(text) -> str:
@@ -1196,7 +1196,7 @@ def library_added(state_dir, project_id, since) -> str:
     labels = {topic: topic_label(Path(state_dir), topic) or topic[:8] for topic in {row["topic_id"] for row in shown} if topic}
     lines = [f"- {project_library.line_of(state_dir, project_id, row, labels.get(row['topic_id'], ''))}" for row in shown]
     if len(rows) > len(shown):
-        lines.append(f"- 另有 {len(rows) - len(shown)} 条（新会话的状态包里列全）")
+        lines.append(f"- 另有 {len(rows) - len(shown)} 条（新会话的专项状态里列全）")
     return f"资料库新增 {len(rows)} 条（上一轮开始以来）：\n" + "\n".join(lines)
 
 

@@ -46,9 +46,10 @@ BRIEF_CHARS = 24  # How much of a stopped task's request its stop's text reply q
 
 
 def stopped_brief(job) -> str:
-    """「the first BRIEF_CHARS characters of ``job``'s request」, which says which task a stop word stopped; '' for none."""
+    """「the first BRIEF_CHARS characters of ``job``'s request」, which says which task a stop word stopped; '' for none
+    or an internal Bridge-generated prompt (e.g. a project lead wake-up)."""
     text = " ".join(str(getattr(job, "user_text", "") or "").split())
-    if not text:
+    if not text or text.startswith("[Bridge "):
         return ""
     return f"「{text[:BRIEF_CHARS]}{'…' if len(text) > BRIEF_CHARS else ''}」"
 
@@ -521,9 +522,9 @@ class TaskControls(Redelivery):
         click; the record says whose stop it was (``stopper``)."""
         also = f"还有 {others} 件事在做。" if others > 0 else ""
         recalled = action.get("by") == RECALLED
-        # The page's stop (app/web/web_ops.py Ops.stop) has its own receipt there and the page reads the record: no text in Feishu,
-        # where it was a message of its own at the top of the private chat for a topic opened on the page (T1130).
-        quiet = recalled or action.get("by") == "web"
+        # The page's stop (app/web/web_ops.py Ops.stop) and a project card's stop (app/project/project_clicks.py
+        # stop_project/stop_lead_turn) each send their own receipt: no extra card-less text reply here.
+        quiet = recalled or action.get("by") in ("web", "project")
         try:
             job_id = int(action.get("job_id") or "0")
         except ValueError:

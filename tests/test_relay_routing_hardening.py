@@ -166,6 +166,135 @@ class MultiHopRelayHardeningTest(ToolsCase):
         carried = butler_asks.carried(self.state, rec, CHAT)
         self.assertEqual([c.path for c in carried], [str(img.resolve())])
 
+    def test_lead_omitting_attachments_forwards_files_without_contradictory_left_behind_warning(self):
+        media = self.state / "topics" / LEAD / "incoming_media"
+        media.mkdir(parents=True)
+        shot = media / "om_owner_1.png"
+        shot.write_bytes(b"\x89PNG fake")
+        self.lead_turn("om_owner_1", prompt=f"按图修一下\n\n{ATTACHMENTS_HEADER}\n- 图片 1: `{shot}`",
+                       user_text="按图修一下")
+        answer = self.tool("project_topic_start", request_id="att-def-1", title="照图修", prompt="按图修复界面",
+                           workspace="project", why="核对界面")
+        self.assertTrue(answer["ok"], answer)
+        self.assertNotIn("没有转给它", answer["text"])
+        self.assertIn(str(shot), self.job("att-def-1").prompt_text)
+
+    def test_question_answer_handles_held_triage_and_project_ask_end_to_end(self):
+        from covey.app.project import triage as triage_app
+
+        # 1. Held triage question on a member topic: real question_answer releases triage, settles receipt, submits answer.
+        enter_context(self, mock.patch.dict(os.environ, {triage.ENV: "1"}))
+        write_topic(self.state, topic_id=THREAD, chat_id=CHAT, harness_id="claude", topic_number=41,
+                    root_id="om_root_41", workdir=str(self.root), workspace_name="project",
+                    origin={"title": "导出旧账单"}, project=projects.project_field(PID, projects.MEMBER))
+        remember_topic_message(self.state, THREAD, CHAT, "om_root_41")
+        projects.add_member(self.state, PID, THREAD)
+        write_job(self.state, "k-held", topic_id=THREAD, chat_id=CHAT, job_id=41, message_id="m-held",
+                  backend="claude", status="waiting_user", model="claude-sonnet-4-6", effort="medium",
+                  model_settings_snapshot=True)
+        q_token = "d" * 16
+        q_path = self.state / "questions" / f"{q_token}.json"
+        write_json(q_path, {
+            "token": q_token, "topic_id": THREAD, "chat_id": CHAT, "job_id": 41, "job_key": "k-held",
+            "status": "pending", "blocking": True, "display_pending": True,
+            "body_delivery_required": False, "request_id": "checkpoint-k-held", "created_at": self.at,
+            "questions": CHOICE,
+            "triage": {"state": triage.HELD, "at": self.at, "deadline": self.at + 60, "project": PID, "receipt": False},
+        })
+        triage_app.receipt(self.state, self.reload(), read_object(q_path), self.at)
+        receipt_id = triage.of(read_object(q_path)).get("receipt")
+        self.assertIsInstance(receipt_id, str)
+
+        butler_topic = butler.butler_topic_id(CHAT)
+        write_job(self.state, "main-qa-1", topic_id=butler_topic, chat_id=CHAT, job_id=90, message_id="om_qa_1",
+                  status="running", user_text="T41 选新版", prompt_text="T41 选新版", sender_id="ou_owner")
+        req = butler_requests.Request("qa1", "question_answer", {"topic": "T41", "answers": {"0": "新版"}},
+                                      "main-qa-1", 0.0)
+        res = butler_tools.question_answer(self.env, req)
+        self.assertTrue(res["ok"], res)
+        self.assertIn("新版", res["text"])
+        saved_q = read_object(q_path)
+        self.assertEqual(triage.state(saved_q), triage.ESCALATED)
+        self.assertFalse(saved_q.get("display_pending"))
+        self.assertEqual(saved_q["answers"]["0"]["answers"], ["新版"])
+        inbox_item = read_object(project_lead.inbox_dir(self.state, PID) / f"{receipt_id}.json")
+        self.assertTrue(inbox_item.get(project_lead.RECEIPT_DONE))
+
+        # 2. Lead's own project_ask question: butler question_answer answers it by project id and name cleanly.
+        write_job(self.state, "lead-ask-job", topic_id=LEAD, chat_id=CHAT, job_id=91, message_id="lead-ask-1",
+                  backend="claude", status="waiting_user", model="claude-sonnet-4-6", effort="medium",
+                  model_settings_snapshot=True)
+        ask_token = "e" * 16
+        ask_path = self.state / "questions" / f"{ask_token}.json"
+        write_json(ask_path, {
+            "token": ask_token, "topic_id": LEAD, "chat_id": CHAT, "job_id": 91, "job_key": "lead-ask-job",
+            "status": "pending", "blocking": True, "display_pending": False, "origin": "project_ask",
+            "body_delivery_required": False, "request_id": "checkpoint-lead-ask-job", "created_at": self.at,
+            "questions": CHOICE,
+        })
+        req_ask = butler_requests.Request("qa2", "question_answer", {"topic": PID, "answers": {"0": "旧版"}},
+                                          "main-qa-1", 0.0)
+        res_ask = butler_tools.question_answer(self.env, req_ask)
+        self.assertTrue(res_ask["ok"], res_ask)
+        self.assertIn(f"专项「迁移账单」（{PID}）", res_ask["text"])
+        self.assertEqual(read_object(ask_path)["answers"]["0"]["answers"], ["旧版"])
+
+        # Also works when butler passes the project name directly.
+        ask_token_2 = "f" * 16
+        ask_path_2 = self.state / "questions" / f"{ask_token_2}.json"
+        write_json(ask_path_2, {
+            "token": ask_token_2, "topic_id": LEAD, "chat_id": CHAT, "job_id": 91, "job_key": "lead-ask-job",
+            "status": "pending", "blocking": True, "display_pending": False, "origin": "project_ask",
+            "body_delivery_required": False, "request_id": "checkpoint-lead-ask-job-2", "created_at": self.at + 1,
+            "questions": CHOICE,
+        })
+        req_name = butler_requests.Request("qa3", "question_answer", {"topic": "迁移账单", "answers": {"0": "新版"}},
+                                           "main-qa-1", 0.0)
+        res_name = butler_tools.question_answer(self.env, req_name)
+        self.assertTrue(res_name["ok"], res_name)
+        self.assertEqual(read_object(ask_path_2)["answers"]["0"]["answers"], ["新版"])
+
+    def test_topic_send_auto_start_copy_distinguishes_lead_and_butler(self):
+        from covey.app.launch import launch, launch_submit
+
+        write_topic(self.state, topic_id=THREAD, chat_id=CHAT, harness_id="claude", topic_number=42,
+                    root_id="om_root_42", workdir=str(self.root), workspace_name="project", binding_revision=1,
+                    workspace_locked=False, origin={"title": "待开工"},
+                    project=projects.project_field(PID, projects.MEMBER))
+        remember_topic_message(self.state, THREAD, CHAT, "om_root_42")
+        projects.add_member(self.state, PID, THREAD)
+        write_job(self.state, "wait-42", topic_id=THREAD, chat_id=CHAT, job_id=42, message_id="om_wait_42",
+                  backend="claude", status="waiting_workspace", user_text="待开工", prompt_text="待开工",
+                  model="claude-sonnet-4-6", effort="medium", model_settings_snapshot=True)
+        self.lead_turn("om_lead_auto", prompt="开工", user_text="开工")
+        with mock.patch.object(launch_submit, "launch_in_progress", return_value=False), \
+                mock.patch.object(launch_submit, "start_at_once", return_value=True), \
+                mock.patch.object(launch, "close_open_launches") as closed:
+            res = self.tool("project_topic_send", request_id="auto-1", thread="T42", text="直接开工")
+        self.assertTrue(res["ok"], res)
+        closed.assert_called_once()
+        self.assertEqual(closed.call_args.args[3], "已由负责人按默认配置开工")
+
+        plain_topic = "9" * 32
+        write_topic(self.state, topic_id=plain_topic, chat_id=CHAT, harness_id="claude", topic_number=43,
+                    root_id="om_root_43", workdir=str(self.root), workspace_name="project", binding_revision=1,
+                    workspace_locked=False, origin={"title": "普通待开工"})
+        remember_topic_message(self.state, plain_topic, CHAT, "om_root_43")
+        write_job(self.state, "wait-43", topic_id=plain_topic, chat_id=CHAT, job_id=43, message_id="om_wait_43",
+                  backend="claude", status="waiting_workspace", user_text="普通待开工", prompt_text="普通待开工",
+                  model="claude-sonnet-4-6", effort="medium", model_settings_snapshot=True)
+        write_job(self.state, "main-auto-1", topic_id=butler.butler_topic_id(CHAT), chat_id=CHAT, job_id=96,
+                  message_id="om_b_auto", status="running", user_text="让 T43 开始", prompt_text="让 T43 开始")
+        butler_req = butler_requests.Request("auto-2", "topic_send", {"topic": "T43", "text": "直接开工"},
+                                             "main-auto-1", 0.0)
+        with mock.patch.object(launch_submit, "launch_in_progress", return_value=False), \
+                mock.patch.object(launch_submit, "start_at_once", return_value=True), \
+                mock.patch.object(launch, "close_open_launches") as closed_butler:
+            res_b = butler_topics.topic_send(self.env, butler_req)
+        self.assertTrue(res_b["ok"], res_b)
+        closed_butler.assert_called_once()
+        self.assertEqual(closed_butler.call_args.args[3], "已由管家按默认配置开工")
+
 
 class ButlerVisibilityAndTriageTest(Held):
     def setUp(self):
@@ -198,6 +327,17 @@ class ButlerVisibilityAndTriageTest(Held):
             self.assertIn(f"专项「迁移账单」负责人（{PID}）", out["text"])
         with self.assertRaises(ValueError):
             butler_tools.resolve(self.env, CHAT, LEAD)
+
+        # A project lead calling topics_search must NOT see lead turns (consistent with topic_read refusing leads).
+        projects.create(self.state, projects.new_record(chat_id=CHAT, name="另一专项", goal="核对", project_id=OTHER_PID, now=NOW))
+        write_topic(self.state, topic_id=OTHER_LEAD, chat_id=CHAT, harness_id="claude",
+                    project=projects.project_field(OTHER_PID, projects.LEAD))
+        write_job(self.state, "other-lead-1", topic_id=OTHER_LEAD, chat_id=CHAT, job_id=95, message_id="om_ol1",
+                  status="running", user_text="查一下", final_text="")
+        lead_req = butler_requests.Request("s2", "topics_search", {"clues": ["GatewayToken123456"]}, "other-lead-1", 0.0)
+        lead_res = butler_search.topics_search(self.env, lead_req)
+        self.assertTrue(lead_res["ok"], lead_res)
+        self.assertEqual(lead_res["data"]["total"], 0)
 
     def test_external_auth_and_blocked_questions_bypass_triage_immediately(self):
         self.assertEqual(triage.DEADLINE, 60)

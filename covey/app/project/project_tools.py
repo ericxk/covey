@@ -103,7 +103,7 @@ SNAPSHOT = re.compile(r"现网第\s*\d+\s*代|第\s*\d+\s*代(?:部署|发版|�
                       r"(?<![A-Za-z0-9])T\d+\s*(?:负责|在做|在跑|接手|跟进)|"
                       r"(?<!每)(?:\d{1,2}\s*月\s*\d{1,2}\s*日|\d{1,2}-\d{1,2}|周[一二三四五六日天]|月底|月初)\s*(?:前|之前|以前)?\s*"
                       r"(?:完成|上线|交付|做完|发布|提测)")
-SNAPSHOT_REFUSED = ("这是会变的现状（发版号、现网第几代、集群余量、进度、谁在做哪件、几号前交付这类），过后就过时，不要记进专项记忆：")
+SNAPSHOT_REFUSED = ("这是会变的现状（发版号、线上版本、集群余量、进度、谁在做哪件、几号前交付这类），过后就过时，不要记进专项记忆：")
 BRIEF_PLACE = "写进项目简报（project_goal 的 background）或 project_note（专项卡上的进展）；记忆里只放长期成立的规矩和资料。"
 NOTE_PLACE = "写 project_note（专项卡上的进展）；记忆里只放长期成立的规矩和资料。"
 REMEMBER_KINDS = "kind 要是 rule 或 note（rule 规矩：以后照做的；note 资料：供参考的事实、联系人、做法）。"
@@ -413,7 +413,6 @@ def project_topic_start(env, request):
     if topic:
         projects.add_member(env.state_dir, pid, topic)  # Again for a request that ran before: once only.
         answer = {**answer, "text": answer["text"] + hang(env, pid, topic, request, place)
-                  + files_left(env, request, "用 project_topic_send 带上 attachments 补给它")
                   + used_note(env, pid, record, row, topic, request)}
         acted(env, pid, request, "start")
         lead_thread.handed(env, pid, request, topic, "start")
@@ -465,7 +464,6 @@ def project_topic_send(env, request):
     answer = butler_topics.topic_send(env, dataclasses.replace(request, args=args))
     if answer.get("ok"):
         answer = {**answer, "text": answer["text"] + hang(env, pid, topic, request, place)
-                  + files_left(env, request, "带上 attachments 再给它加一次话")
                   + used_note(env, pid, record, row, topic, request)
                   + (OWNER_LET_GO if stopped is not None else "")}
         acted(env, pid, request, "send")
@@ -515,17 +513,6 @@ def owner_held(env, request, record, topic, chat) -> tuple:
         return "", stopped
     label = topic_label(state, topic) or topic[:8]
     return OWNER_STOPPED.format(label=label, job=stopped.get("job_id") or "?"), stopped
-
-
-def files_left(env, request, how) -> str:
-    """What the lead is told when its call named no ``attachments`` and its turn got the owner's files (his message, his
-    supplements): none went to the topic, and ``how`` it gives them; '' otherwise (T856: they go only where it names them)."""
-    if request.args.get("attachments") is not None:
-        return ""
-    from covey.app.butler.butler_handoff import asked, summary
-
-    found = asked(env.state_dir, request.job_key).attachments
-    return f" 用户这一轮的附件（{summary(found)}）没有转给它；要它看，{how}（如 [\"图片 1\"]）。" if found else ""
 
 
 def spent_quota(env, topic, data) -> str:

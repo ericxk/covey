@@ -258,13 +258,52 @@ LEFT_TO_OWNER = re.compile(
     r"|(?:你|您|告诉我|回我?一句)看?选哪"
     r"|(?:你|您)定[。.]?$")
 NOTHING_LEFT = re.compile(r"没有|无|不用|不需要|不必|不再")
-ASKED_LATER = re.compile(r"再|回来|之后|以后|到时|稍后|晚点|会先|(?:完|好|通过|出来)后|后[，,我]|[写做跑改测]完")
+ASKED_LATER_CLAUSE = re.compile(
+    r"再|回来|之后|以后|到时|稍后|晚点|会先|(?:完|好|通过|出来)后|后[，,我]|(?<![已刚])(?:写|做|跑|改|测)完(?!了|毕|成)")
+ASKED_LATER_PRIOR = re.compile(
+    r"回来|之后|以后|到时|稍后|晚点|会先|出结果后|(?:完|好|通过|出来)后|后[，,我]|等[^，,。！？!?]{0,12}(?:完|好|通过|出来)")
+PRIOR_DONE = re.compile(r"(?:已|已经|刚|刚刚|都)[^，,。！？!?]{0,12}(?:完|好|过|合入|上线|提交|部署)")
+PRIOR_PENDING = re.compile(r"等|会先|先|稍后|回来|到时")
+PAST_DECISION_BEFORE = re.compile(
+    r"上次|之前|先前|此前|刚才|刚刚|昨天|前天|上周|上轮|上一轮|前面|已经|早已|当时|原本|本来|按[你您]|照[你您]|根据[你您]")
+PAST_DECISION_AFTER = re.compile(
+    r"已经(?:定|选|拍板|确认|决定|同意|采纳|完成|落地|上线|合入|改完|改好|提交|部署|处理|推)"
+    r"|已(?:定|选|拍板|确认|决定|同意|采纳|完成|落地|上线|合入|改完|改好|提交|部署|处理|推)"
+    r"|当时就|刚才就")
+PAST_ACTION_AFTER = re.compile(
+    r"(?:改|写|修|做|跑|推|发|合|提|删|补|换|清|升|切|上|落|处|执|完)"
+    r"(?:完|好|掉|入|上|下去|上去|成|线|署|理|行|交|给|出)?了[。.]?$")
+FUTURE_FOLLOWUP_START = re.compile(r"^(?:不用|不必|不要|不再|不用再|马上|立刻|接着|再)")
+COMMA = re.compile(r"[，,]")
 QUOTED = re.compile(r"「[^」\n]*」|“[^”\n]*”|`[^`\n]*`|\"[^\"\n]*\"|（[^）\n]*）|\([^)\n]*\)")
 FENCED = re.compile(r"```.*?(?:```|$)|~~~.*?(?:~~~|$)", re.S)
 SENTENCE_END = re.compile(r"[。！？!?；;]")
 LIST_MARK = re.compile(r"^(?:[-*+>]\s+|\d+[.、)]\s*)+")
 HEADING = re.compile(r"^#+\s*|^\*\*[^*]+\*\*[:：]?$|[:：]\**$")  # A line that only leads into what follows it.
 ASK_CHARS = 300  # Of the words the question card takes.
+
+
+def _is_deferred_or_past(plain, start, found) -> bool:
+    before = plain[start:found.start()]
+    comma_at = max((m.end() for m in COMMA.finditer(before)), default=0)
+    earlier, clause = before[:comma_at].rstrip("，, "), before[comma_at:]
+    if NOTHING_LEFT.search(clause[-6:]) or ASKED_LATER_CLAUSE.search(clause):
+        return True
+    if earlier and ASKED_LATER_PRIOR.search(earlier):
+        completed = bool(PRIOR_DONE.search(earlier)) or (earlier.endswith("了") and not PRIOR_PENDING.search(earlier))
+        if not completed:
+            return True
+    if PAST_DECISION_BEFORE.search(clause):
+        return True
+    end_match = SENTENCE_END.search(plain, found.end())
+    after = plain[found.end():end_match.end() if end_match else len(plain)]
+    if PAST_DECISION_AFTER.search(after):
+        return True
+    if found.group().endswith(("我", "就", "再")):
+        rest = after.lstrip("，, 就我再")
+        if rest and not FUTURE_FOLLOWUP_START.match(rest) and PAST_ACTION_AFTER.search(rest):
+            return True
+    return False
 
 
 def left_to_owner(text) -> str:
@@ -280,8 +319,7 @@ def left_to_owner(text) -> str:
             plain = QUOTED.sub(lambda m: "　" * len(m.group()), line)  # Same length: offsets stay the line's.
             for found in LEFT_TO_OWNER.finditer(plain):
                 start = max((m.end() for m in SENTENCE_END.finditer(plain, 0, found.start())), default=0)
-                before = plain[start:found.start()]
-                if NOTHING_LEFT.search(before[-6:]) or ASKED_LATER.search(before):
+                if _is_deferred_or_past(plain, start, found):
                     continue
                 if HEADING.search(line):
                     rest = lines[index + 1:] or (paragraphs[at + 1].splitlines() if at + 1 < len(paragraphs) else [])

@@ -3,7 +3,7 @@ question goes to the project's lead before the owner, and the owner sees it only
 
 - ``Triage.route`` (a part of app/questions/questions.py Questions; asked by app/questions/native_questions.py ``show`` and app/questions/checkpoint_questions.py
   ``deliver`` before they send a card, in the task process too): ``owner`` (send the card as always) or ``lead`` (send nothing:
-  the question is held). Held means the question's own record carries ``triage`` {state: held, deadline: now + 180 s} (core/triage.py);
+  the question is held). Held means the question's own record carries ``triage`` {state: held, deadline: now + 60 s} (core/triage.py DEADLINE);
   its ``status`` stays ``pending``, ``display_pending`` stays true (so no list of pending questions has it, and the card the owner
   would click is not there), and the task's ``question_delivery_ok`` is true: nothing is "undelivered", nothing offers a retry.
   All of these must hold, or it is the owner's: the switch, a member topic of an active project, a question that blocks, every
@@ -13,7 +13,7 @@ question goes to the project's lead before the owner, and the owner sees it only
   anything but the answer to its own project_ask, no guard, no wait for a limit; W1-A C4 ③). Else the card goes at once.
 - The receipt (kind ``question``) in the project's inbox and the timeout are the Bridge's (``sweep``, from app/project/project_loop.py): a task
   process writes only its own question's record (AGENTS.md rule 8). The sweep sends the question on to the owner (``escalate``: the
-  card the held question did not get, through the same two doors) when its 180 seconds are up, the project is no longer active,
+  card the held question did not get, through the same two doors) when its 60 seconds (DEADLINE) are up, the project is no longer active,
   or the lead says so (project_escalate).
 - The lead answers with ``answer`` (project_answer): the question's own submit path (app/questions/questions.py ``submit_answer``) with its
   note saying the lead answered, so the topic goes on as if the owner had clicked. Every answer and hand-back is a row of the
@@ -440,7 +440,7 @@ def swept(state) -> list:
 
 def sweep(env, now=None, going=None) -> None:
     """The Bridge's look at the held questions (app/project/project_loop.py ProjectLoop.tick): a receipt for each one the lead has not been
-    told of, and the owner's turn for each one that waited its 180 seconds, whose project stopped, or that was handed back. An
+    told of, and the owner's turn for each one that waited its 60 seconds (core/triage.py DEADLINE), whose project stopped, or that was handed back. An
     answer the lead sent to a task process is settled here too: ``answered_by_lead`` once the question record shows it landed,
     the owner's turn when it did not within ANSWERING seconds. An answer on its way (ANSWERING seconds) leaves its question alone.
     With the switch off nobody handles a held question: all of them are the owner's (``closed``; the Bridge's start does it once).

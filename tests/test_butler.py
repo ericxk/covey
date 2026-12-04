@@ -27,7 +27,7 @@ from covey.backends.claude.compaction import command as compaction_command
 from covey.backends.claude.argv import stream_argv, turn_env
 from covey.core import butler, butler_settings, principles
 from covey.core.harness import HarnessCapabilities
-from covey.core.checkpoint import CHECKPOINT_RULES, DELIVERY_RULE, IMAGES_RULE, STEPS_RULE, checkpoint_rules
+from covey.core.checkpoint import DELIVERY_RULE, IMAGES_RULE, STEPS_RULE, checkpoint_rules
 from covey.core.harness import RunResult
 from covey.core.jobs import job_key, job_path, read_job_record, upsert_job_record
 from covey.core.process import JobCancelled, process_identity

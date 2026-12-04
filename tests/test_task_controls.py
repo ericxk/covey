@@ -200,6 +200,7 @@ class TaskControlsTest(TopicFixture, unittest.TestCase):
         job = SimpleNamespace(user_text="把重试改成指数退避，  顺便补一下单元测试和文档说明，再跑一遍全量")
         self.assertEqual(stopped_brief(job), "「把重试改成指数退避， 顺便补一下单元测试和文档说…」")
         self.assertEqual(stopped_brief(SimpleNamespace(user_text="")), "")
+        self.assertEqual(stopped_brief(SimpleNamespace(user_text="[Bridge 唤醒] 专项有新回执，请接着处理")), "")
         self.assertEqual(guessed_note({"guess": "1"}), "停错了的话，回一句“接着做”。")
         self.assertEqual(guessed_note({}), "")
 

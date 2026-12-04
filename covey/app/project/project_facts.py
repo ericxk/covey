@@ -118,12 +118,15 @@ def member_view(state_dir, topic_id, now, url="", titles=None) -> Member:
                   harness=(titles or {}).get(harness_of(state_dir, topic_id, job), "") if titles else "")
 
 
-def lead_running(state_dir, record, now) -> bool:
-    """Whether the lead runs a turn now (its card's 停这一轮, cards/project_card.py buttons)."""
-    from covey.app.project import dispatch_cards as dc
+LIVE_LEAD_STATUS = frozenset({"queued", "starting", "running", "cancel_requested"})
 
-    job = newest_job(state_dir, record.get("lead_topic_id") or "")
-    return job is not None and dc.status_of(state_dir, {"topic_id": record.get("lead_topic_id"), "starts": True}, job, now)[0] == dc.RUNNING
+
+def lead_running(state_dir, record, now) -> bool:
+    """Whether the lead has a running or queued turn now (its card's 停这一轮, cards/project_card.py buttons)."""
+    lead = str(record.get("lead_topic_id") or "")
+    if not lead:
+        return False
+    return any(str(job.get("status") or "") in LIVE_LEAD_STATUS for job in topic_job_records(Path(state_dir), lead))
 
 
 def lead_state(state_dir, record, now) -> str:

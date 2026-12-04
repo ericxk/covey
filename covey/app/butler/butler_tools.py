@@ -216,15 +216,18 @@ def title(env, topic_id):
 
 
 def _lead_resolve(env, chat, ref):
-    """(lead_topic_id, its records) when ``ref`` names a project's id or lead topic id in ``chat``; None otherwise."""
+    """(lead_topic_id, its records) when ``ref`` names a project's id, name, or lead topic id in ``chat``; None otherwise."""
     if butler_tracks.track_of(ref, chat) is not None:
         return None
     if re.fullmatch("[0-9a-f]{16,128}", ref) and topic_data(env, ref).get("chat_id") == chat:
         found = projects.topic_project(env.state_dir, ref)
         if found is not None and found.role == projects.LEAD:
             return ref, sorted(topic_job_records(env.state_dir, ref), key=job_number)
-    matches = [rec for rec in projects.records(env.state_dir, chat)
+    all_projects = projects.records(env.state_dir, chat)
+    matches = [rec for rec in all_projects
                if rec.get("id") == ref or (len(ref) >= 4 and str(rec.get("id") or "").startswith(ref))]
+    if not matches and ref:
+        matches = [rec for rec in all_projects if rec.get("name") == ref]
     if len(matches) == 1:
         lead_id = str(matches[0].get("lead_topic_id") or "")
         if lead_id:
@@ -637,29 +640,76 @@ def proxy_note(owner) -> str:
     return PROXY_NOTE + f"用户原话{clock}：{words[:OWNER_WORDS]}{'…' if len(words) > OWNER_WORDS else ''}"
 
 
+def _topic_display(env, topic_id) -> str:
+    project = projects.topic_project(env.state_dir, topic_id)
+    if project is not None and project.role == projects.LEAD:
+        rec = projects.read_record(env.state_dir, project.id) or {}
+        name = str(rec.get("name") or "专项")
+        return f"专项「{name}」（{project.id}）"
+    return label(env, topic_id)
+
+
+def _question_target(env, topic_id, chat):
+    """(app, ctx, topic.json) for answering a question on ``topic_id``: ordinary topics via ``env.topics.target``;
+    project lead topics (whose ``card_target`` trait is False) via their bound Harness app and rootless context."""
+    found = env.topics.target(env.state_dir, topic_id, chat)
+    if found is not None:
+        return found
+    project = projects.topic_project(env.state_dir, topic_id)
+    if project is None or project.role != projects.LEAD:
+        return None
+    try:
+        topic = topics.load_topic(env.state_dir, topic_id)
+    except (OSError, ValueError):
+        return None
+    if topic.get("chat_id") != chat or topic.get("retired"):
+        return None
+    apps = getattr(env.topics, "apps", None) or {}
+    app = apps.get(topic.get("harness_id"))
+    if app is None:
+        return None
+    import dataclasses
+    from covey.app.topics import topic_target
+
+    base = getattr(getattr(app, "harness", None), "context", None)
+    if getattr(app, "submission", None) is not None and base is not None:
+        filled = {**topic, "topic_id": topic.get("topic_id") or topic_id,
+                  "workdir": topic.get("workdir") or getattr(base, "default_workdir", ""),
+                  "workspace_name": topic.get("workspace_name") or getattr(base, "workspace_name", "") or "default"}
+        ctx = topic_target(app, chat, filled)
+    elif dataclasses.is_dataclass(base):
+        ctx = dataclasses.replace(base, topic_id=topic_id)
+    else:
+        ctx = None
+    return (app, ctx, topic) if ctx is not None else None
+
+
 def question_answer(env, request):
     chat = env.chat()
     if not chat:
         return reply(False, "还不知道用户的私聊。")
-    topic_id, _ = resolve(env, chat, request.args.get("topic"))
+    topic_id, _ = resolve(env, chat, request.args.get("topic"),
+                          allow_lead=not butler_topics.lead_of(env, request))
+    shown_name = _topic_display(env, topic_id)
     if kind := retired_topic(Path(env.state_dir), topic_id):
         what = "已下线的前台话题" if kind == "desk" else "已停用的话题"
-        return reply(False, f"{label(env, topic_id)} 是{what}，没有可回答的问题；这件事你自己在这一轮里做。")
-    found = env.topics.target(env.state_dir, topic_id, chat)
+        return reply(False, f"{shown_name} 是{what}，没有可回答的问题；这件事你自己在这一轮里做。")
+    found = _question_target(env, topic_id, chat)
     if found is None:
-        return reply(False, f"{label(env, topic_id)} 现在不能回答（话题的 Harness 不可用或记录读不了）。")
+        return reply(False, f"{shown_name} 现在不能回答（话题的 Harness 不可用或记录读不了）。")
     app, ctx, _ = found
     asked = app.questions.pending_questions(ctx, chat, include_held=True)
     if not asked:
-        return reply(False, f"{label(env, topic_id)} 没有等用户回答的问题。")
+        return reply(False, f"{shown_name} 没有等用户回答的问题。")
     record = asked[-1]  # The newest: an older one still pending is folded under it once its card shows.
     # The owner's message the butler's turn answers (WAVE12 C2): the answer is his on it, or none is given.
     owner = butler_handoff.asked(env.state_dir, request.job_key) if request.job_key else butler_handoff.Asked()
     if not owner.message_id:
-        return reply(False, NO_OWNER_MESSAGE.format(topic=label(env, topic_id)))
+        return reply(False, NO_OWNER_MESSAGE.format(topic=shown_name))
     if triage.held(record):
         from covey.app.project import project_lead
-        from covey.core.questions import question_card_lock, update_question
+        from covey.app.questions.question_display import question_card_lock
+        from covey.core.store import update_question
 
         qpath = Path(env.state_dir) / "questions" / (record["token"] + ".json")
         with question_card_lock(qpath):
@@ -671,8 +721,13 @@ def question_answer(env, request):
             )
         if updated:
             info = triage.of(record)
-            if info.get("project") and info.get("receipt_id"):
-                project_lead.settle_receipt(env.state_dir, info["project"], info["receipt_id"], "用户已直接回答")
+            project_id, receipt = info.get("project"), info.get("receipt")
+            if project_id and isinstance(receipt, str) and receipt:
+                project_lead.settle_receipt(env.state_dir, project_id, receipt, "用户已直接回答")
+            elif project_id and receipt:
+                for item in project_lead.inbox_items(env.state_dir, project_id):
+                    if item.get("kind") == "question" and item.get("thread") == topic_id and not item.get("taken_by"):
+                        project_lead.settle_receipt(env.state_dir, project_id, item["id"], "用户已直接回答")
             record = updated
     fields = answer_fields(record, request.args.get("answers"), proxy_note(owner))
     try:
@@ -691,9 +746,9 @@ def question_answer(env, request):
                         for q in record.get("questions") or [])
     status = saved.get("status")
     if status == "uncertain":
-        return reply(False, f"{label(env, topic_id)} 的回答已保存，但送达状态未确认：先用 topic_read 核对，别再答一次。",
+        return reply(False, f"{shown_name} 的回答已保存，但送达状态未确认：先用 topic_read 核对，别再答一次。",
                      topic_id=topic_id, status=status)
-    return reply(True, f"已替用户回答 {label(env, topic_id)}：{answered}", topic_id=topic_id, status=status,
+    return reply(True, f"已替用户回答 {shown_name}：{answered}", topic_id=topic_id, status=status,
                  older_pending=len(asked) - 1)
 
 

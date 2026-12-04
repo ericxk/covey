@@ -970,7 +970,8 @@ def topic_send(env, request):
                 auto_started = start_at_once(app.submission, ctx, chat, mid, allow_draft=True)
             if not auto_started:
                 return done(path, record, reply(False, f"{label} 还在等用户点启动卡上的开始，暂时无法自动开工，没有转；请先在启动卡上点开始后再转。", **data))
-            close_open_launches(ctx, chat, env.messenger, "已由管家按默认配置开工", title="已开始")
+            close_open_launches(ctx, chat, env.messenger,
+                                "已由负责人按默认配置开工" if lead else "已由管家按默认配置开工", title="已开始")
             refreshed = find_topic(env, chat, ctx.topic_id)
             if not isinstance(refreshed, str):
                 app, ctx, topic = refreshed
