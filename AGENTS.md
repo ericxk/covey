@@ -752,6 +752,7 @@
 | `backends/agy/runtime.py` | One job's turn of agy processes over stream-json (`run_stream`) |
 | `backends/agy/sessions.py` | Where Antigravity (agy) keeps its conversations on this machine, as the Bridge's session store … |
 | `backends/agy/trajectory.py` | What an Antigravity (agy) conversation did, read from its local database for a 协作 ask |
+| `backends/agy/transcript.py` | What the model says while agy holds its stream-json rows back behind a background command, read from the … |
 | `backends/agy/words.py` | The words and argv a turn's next agy process goes on with |
 
 ### backends/claude
