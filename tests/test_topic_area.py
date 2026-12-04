@@ -528,7 +528,7 @@ class MirrorTest(MirrorCase):
         with self.refuse_copies(), mock.patch.object(self.app.messenger, "reply") as reply:
             self.assertEqual(display.mirror(self.tctx, self.record, "输出"), "")
         text = reply.call_args.args[2]
-        self.assertTrue(label and text.startswith(f"⚠️ {label}「"), text)
+        self.assertTrue(label and text.startswith(f"{label}「"), text)
         self.assertIn("的问题卡副本没建成：卡片超过飞书一张卡 200 个组件的上限（300305）。", text)
         self.assertIn("里的问题卡作答，或到网页工作台答题。", text)
         self.assertEqual(read_object(self.path)["mirror_state"], "uncertain")  # Never sent again (rule 1).

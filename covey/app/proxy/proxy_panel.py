@@ -39,6 +39,7 @@ from covey.core.menu_choice import (budget_effort, effort_options, explicit, fin
                                     tier_pick, tiers)
 from covey.app.menu_panel import OPEN, MenuPanel, hub_top, valid_token
 from covey.cards.settings_hub import PROXY, web_url
+from covey.cards.ui import strip_problem_mark
 from covey.cards.proxy_panel import (ADD, ADD_ALL, BUDGET, DISABLE, ENABLE, FIND, HARNESS, KINDS, LOGIN,
                                               MEMBERS, MEMBERS_ADD, MEMBERS_CANCEL, MODEL, PAGE, PAUSE, PROVIDER,
                                               QUERY_LIMIT, REFRESH, REMOVE, RESUME, SOURCE_OPEN, SOURCE_PAUSE,
@@ -182,7 +183,8 @@ class ProxyPanel:
 
     def unsaved(self, ctx, record, view, notice):
         """The change happened but the card still shows the view before it: say so under the card."""
-        self.menu.unsaved(ctx, record, (notice or '改好了') + '\n代答卡未能刷新，请点卡上的“刷新”。',
+        _, cleaned = strip_problem_mark(notice)
+        self.menu.unsaved(ctx, record, (cleaned or '改好了') + '\n代答卡未能刷新，请点卡上的“刷新”。',
                           f"{record['card_id']}-{view['revision']}", reply_to_message_id=record['message_id'])
 
     # Clicks ----------------------------------------------------------------------------------

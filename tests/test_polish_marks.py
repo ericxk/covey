@@ -19,25 +19,35 @@ from covey.cards import (answer_card, app_setup, dispatch_card, elements, held_n
 
 # The status & decorative marks card templates and user-facing emitters must not draw as colour emoji;
 # a model's answer keeps its own.
-STATUS_EMOJI = "✅⏳📌🟠🔴🟢⚪📁📂📦❌📡⏹💤▶🏁🔗⚠📝📄✉🤝⚙📋🔍💬🔀📥🔁⏸⏭⏰⚡"
-# Protocol-decoding allowlist (NOT whole-file skips):
-# - node_cards.py keeps leading 🟢🟠🔴⚪ markers in machine_lines for app/web/web_panels.py (dotted() turns them into dots).
-# - ui.py strips legacy warning signs sent by older/external callers without emitting them onto cards.
-PROTOCOL_STRINGS = {
-    "node_cards.py": frozenset({"🟢", "🟠", "🔴", "⚪", " \u26a0"}),
-    "ui.py": frozenset({"\u26a0\ufe0f", "\u26a0"}),
+STATUS_EMOJI = "✅⏳📌🟠🔴🟢⚪📁📂📦❌📡⏹💤▶🏁🔗⚠📝📄✉🤝⚙📋🔍💬🔀📥🔁⏸⏭⏰⚡🔄❗❓🚫🔔🛑"
+# Symbol-scoped protocol-decoding allowlist (NO whole-file skips):
+# - node_cards.py keeps leading 🟢🟠🔴⚪ markers in MACHINE_DOTS / machine_lines for app/web/web_panels.py
+#   and strips legacy " ⚠" in dotted(); any emoji elsewhere in node_cards.py fails.
+# - ui.py keeps legacy warning prefixes strictly in PROBLEM_PREFIX for strip_problem_mark(); any emoji elsewhere fails.
+PROTOCOL_SCOPES = {
+    ("node_cards.py", "MACHINE_DOTS"): frozenset({"🟢", "🟠", "🔴", "⚪"}),
+    ("node_cards.py", "machine_lines"): frozenset({"🟢", "🟠", "🔴", "⚪"}),
+    ("node_cards.py", "dotted"): frozenset({" \u26a0"}),
+    ("ui.py", "PROBLEM_PREFIX"): frozenset({"\u26a0\ufe0f", "\u26a0"}),
 }
 APP_SCANNED = (
+    REPO / "covey" / "app" / "form_cards.py",
+    REPO / "covey" / "app" / "launch" / "directory_picker.py",
+    REPO / "covey" / "app" / "launch" / "harness_switch.py",
+    REPO / "covey" / "app" / "launch" / "launch.py",
+    REPO / "covey" / "app" / "launch" / "launch_submit.py",
     REPO / "covey" / "app" / "project" / "project_talk.py",
     REPO / "covey" / "app" / "project" / "project_slash.py",
+    REPO / "covey" / "app" / "questions" / "question_display.py",
+    REPO / "covey" / "app" / "steer" / "steer_forms.py",
     REPO / "covey" / "app" / "steer" / "steering.py",
     REPO / "covey" / "app" / "turns" / "reply_docs.py",
-    REPO / "covey" / "app" / "questions" / "question_display.py",
+    REPO / "covey" / "feishu" / "messenger.py",
 )
 
 
 def non_docstring_strings(path: Path):
-    """Yield (lineno, value) for every non-docstring string literal in ``path``."""
+    """Yield (lineno, scope, value) for every non-docstring string literal in ``path``."""
     tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
     doc_ids = set()
     for node in ast.walk(tree):
@@ -45,9 +55,19 @@ def non_docstring_strings(path: Path):
             first = node.body[0]
             if isinstance(first, ast.Expr) and isinstance(first.value, ast.Constant) and isinstance(first.value.value, str):
                 doc_ids.add(id(first.value))
-    for node in ast.walk(tree):
+
+    def walk(node, scope: str):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            scope = node.name
+        elif not scope and isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
+            scope = node.targets[0].id
         if isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in doc_ids:
-            yield node.lineno, node.value
+            yield node.lineno, scope, node.value
+            return
+        for child in ast.iter_child_nodes(node):
+            yield from walk(child, scope)
+
+    yield from walk(tree, "")
 
 
 def framed(element):
@@ -150,15 +170,27 @@ class StatusMarksTest(unittest.TestCase):
         found = []
         targets = [*sorted((REPO / "covey" / "cards").glob("*.py")), *APP_SCANNED]
         for path in targets:
-            allowed = PROTOCOL_STRINGS.get(path.name, frozenset())
-            for number, text in non_docstring_strings(path):
+            for number, scope, text in non_docstring_strings(path):
+                allowed = PROTOCOL_SCOPES.get((path.name, scope), frozenset())
                 stripped = text
                 for token in allowed:
                     stripped = stripped.replace(token, "")
                 hits = [mark for mark in STATUS_EMOJI if mark in stripped]
                 if hits:
-                    found.append(f"{path.relative_to(REPO)}:{number} ({''.join(hits)})")
+                    found.append(f"{path.relative_to(REPO)}:{number} [{scope or '<module>'}] ({''.join(hits)})")
         self.assertEqual(found, [])
+
+    def test_proxy_panel_unsaved_fallback_strips_warning_emoji(self):
+        from types import SimpleNamespace
+        from covey.app.proxy.proxy_panel import ProxyPanel
+
+        sent = []
+        panel = ProxyPanel(SimpleNamespace())
+        panel.menu = SimpleNamespace(unsaved=lambda ctx, record, text, key, **kw: sent.append(text))
+        panel.unsaved(None, {"card_id": "c1", "message_id": "om_1"}, {"revision": 2}, "⚠️ 操作未完成：超时")
+        self.assertEqual(len(sent), 1)
+        self.assertIn("操作未完成：超时", sent[0])
+        self.assertNotIn("⚠", sent[0])
 
     def test_receipt_and_problem_line_strip_warning_emoji_and_use_red_dot(self):
         for built in (ui.receipt("⚠️ 没有保存"), ui.problem_line("⚠️ 没有保存"), ui.problem_line("没有保存")):

@@ -30,8 +30,8 @@ def click_token(*parts):
 
 
 def refused(prefix, reason):
-    """A refusal said on the card: ``**⚠️ prefix（HH:MM）**：reason``."""
-    return f"**⚠️ {prefix}（{time.strftime('%H:%M')}）**：{reason}"
+    """A refusal said on the card: ``**prefix（HH:MM）**：reason``."""
+    return f"**{prefix}（{time.strftime('%H:%M')}）**：{reason}"
 
 
 def publish_form(path, record, send, *, ready='ready', topic=None):

@@ -259,7 +259,7 @@ def step(view, verb, arg, *, near=None, allow=None):
         if (hop := device_hop(text)) is not None:
             refusal = allow(hop[0]) if allow is not None else 'devices.json 里没有可用的设备'
             if refusal:
-                view['notice'] = '⚠️ ' + refusal
+                view['notice'] = refusal
                 return 'show'
             view.update(device=hop[0], device_title=device_title(hop[0]))
             return move(hop[1], 'refresh')
@@ -267,13 +267,13 @@ def step(view, verb, arg, *, near=None, allow=None):
             # A path typed in a device's view is the device's: no expansion and no absolute-path check here.
             target = devices.normalize_remote(text)
             if not target.startswith(('/', '~')):
-                view['notice'] = '⚠️ 请输入绝对路径，例如 /home/me/project'
+                view['notice'] = '请输入绝对路径，例如 /home/me/project'
                 return 'show'
             return move(target, 'refresh')
         if verb == 'jump' or text.startswith(('/', '~')):
             target = os.path.expanduser(text)
             if not os.path.isabs(target):
-                view['notice'] = '⚠️ 请输入绝对路径，例如 /home/me/project'
+                view['notice'] = '请输入绝对路径，例如 /home/me/project'
                 return 'show'
             return move(os.path.normpath(target), 'refresh')
         view.update(query=text, results=bool(text), page=0)
@@ -583,7 +583,7 @@ class DirectoryPicker(CardActionQueue):
                 name, _ = add_workspace(ctx.state_dir, ctx.default_workdir, target)
             except ValueError as exc:
                 candidate = copy.deepcopy(record)
-                candidate['picker'].update(notice='⚠️ 目录不可用：' + literal(exc), loading=False)
+                candidate['picker'].update(notice='目录不可用：' + literal(exc), loading=False)
                 candidate['picker']['revision'] += 1
                 self._publish(ctx, path, record, candidate)
                 return

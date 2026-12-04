@@ -1108,7 +1108,7 @@ class WebSettingsTest(SettingsCase):
         self.assertEqual((after["harness_id"], after["workspace_name"], after["binding_revision"]),
                          (other["harness"], "project", before.get("binding_revision", 1) + 1))
         self.assertEqual(len(replies), 1)
-        self.assertIn("🔁 已换配置", replies[0])
+        self.assertIn("**已换配置**", replies[0])
         self.assertEqual(web_switch.topic_config(after)["model"].split(":")[0], other["harness"])
 
     def test_a_switch_says_so_in_feishu_after_the_pages_ack(self):
@@ -1128,7 +1128,7 @@ class WebSettingsTest(SettingsCase):
         self.assertEqual(json.loads(path.read_text())["harness_id"], other["harness"])
         card_lanes.run_follow_ups(later, self.app.runtime.log)
         self.assertEqual(len(replies), 1)
-        self.assertIn("🔁 已换配置", replies[0])
+        self.assertIn("**已换配置**", replies[0])
 
     def test_a_switch_names_the_topics_device_and_never_moves_it_to_another(self):
         """T879: the page's 换配置 drew a 执行设备 choice it showed as testbox for a topic on this machine, and the switch dropped

@@ -334,7 +334,37 @@ class MessengerCheckTest(_MessengerCase):
 
     def test_expired_card_code_230031_explains_the_14_day_limit_and_points_to_web(self):
         failure = Failure("api_rejected", code="230031", detail="message expired")
-        self.assertEqual(transport.reason(failure), "卡片已超过 14 天无法更新，请前往网页工作台查看（230031）")
+        self.assertEqual(transport.reason(failure), "卡片已超过 14 天无法更新（230031）")
+        msg = messenger_module.not_updated_text("卡片", failure, NOT_SENT)
+        self.assertIn("卡片已超过 14 天无法更新（230031）", msg)
+        self.assertIn("请前往网页工作台查看或重新打开新卡操作", msg)
+        self.assertNotIn("稍后再点一次", msg)
+        self.assertNotIn("⚠", msg)
+
+    def test_publish_card_cardkit_230031_tells_expired_without_retry_hint(self):
+        import tempfile
+        from pathlib import Path
+        from types import SimpleNamespace
+        from covey.core.state import write_json
+
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp)
+            key = VOICE.safe_key("om_old")
+            write_json(state / "browse-cards" / (key + ".json"),
+                       {"card_id": "c_old", "topic_id": "t" * 32, "chat_id": "oc_1", "sequence": 1})
+            ctx = SimpleNamespace(state_dir=state, topic_id="t" * 32, profile="p", reply_to_message_id="")
+            self.lark.answer, self.lark.failure = None, Failure("api_rejected", code="230031", detail="expired")
+            with self.assertRaisesRegex(ValueError, "超过 14 天无法更新") as caught:
+                self.messenger.publish_card(ctx, "oc_1", "ev1", card_of(2), source_message="om_old",
+                                            voice=VOICE, update_only=True)
+            self.assertNotIn("稍后重试", str(caught.exception))
+            self.assertEqual(len(self.lark.sent), 1)
+            self.assertIn("请前往网页工作台查看或重新打开新卡操作", self.lark.sent[0]["text"])
+            self.assertNotIn("稍后再点一次", self.lark.sent[0]["text"])
+            # update_only=False also stops instead of creating a duplicate card, and does not repeat the notice.
+            self.assertFalse(self.messenger.publish_card(ctx, "oc_1", "ev2", card_of(2), source_message="om_old",
+                                                         voice=VOICE, update_only=False))
+            self.assertEqual(len(self.lark.sent), 1)
 
 
 class PatchOrTellTest(_MessengerCase):
@@ -346,7 +376,7 @@ class PatchOrTellTest(_MessengerCase):
         line = self.lark.sent[0]
         self.assertEqual((line["reply_to_message_id"], line["chat_id"]), ("om_card", "oc_1"))
         self.assertEqual(line["idempotency_key"], VOICE.safe_key(VOICE.key("card-not-updated", "om_card")))
-        self.assertEqual(line["text"], "⚠️ 这张「整理专项」卡没更新：飞书拒绝（230099：card message too old）。"
+        self.assertEqual(line["text"], "这张「整理专项」卡没更新：飞书拒绝（230099：card message too old）。"
                                        "卡上的状态可能是旧的，稍后再点一次或直接在话题里说。")
         self.assertEqual(self.messenger.last_outcome(), NOT_SENT)  # The card's, not the line's.
         self.assertEqual(transport.last_failure().code, "230099")
@@ -359,12 +389,12 @@ class PatchOrTellTest(_MessengerCase):
     def test_one_over_the_limit_and_one_that_may_have_taken_say_why(self):
         self.messenger.patch_or_tell("p", "om_big", card_of(201), voice=VOICE, where="到网页工作台看")
         self.assertEqual(self.lark.sent[0]["text"],
-                         "⚠️ 这张卡片没更新：卡片超过飞书一张卡 200 个组件的上限（300305）。到网页工作台看。")
+                         "这张卡片没更新：卡片超过飞书一张卡 200 个组件的上限（300305）。到网页工作台看。")
         self.assertEqual(self.lark.calls, [])  # The card itself never went.
         self.lark.answer, self.lark.failure = None, Failure("network_timeout", True, True)
         self.messenger.patch_or_tell("p", "om_slow", card_of(3), voice=VOICE)
         self.assertEqual(self.lark.sent[1]["text"],
-                         "⚠️ 这张卡片可能没更新：飞书超时没有回应。卡上的状态可能是旧的，稍后再点一次或直接在话题里说。")
+                         "这张卡片可能没更新：飞书超时没有回应。卡上的状态可能是旧的，稍后再点一次或直接在话题里说。")
         self.assertEqual(self.messenger.last_outcome(), UNCERTAIN)
 
     def test_a_card_that_took_or_no_voice_says_nothing_and_the_line_never_recurses(self):

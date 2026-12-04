@@ -1196,7 +1196,7 @@ class CardPublishTest(TopicFixture, unittest.TestCase):
                 self.target, "oc_chat", "question-q1", card, voice=self.app.voice,
                 about=CardAbout("问题卡", where=lambda: "可以直接在话题里回复作答，或到网页工作台答题")))
         text = reply.call_args.args[2]
-        self.assertTrue(text.startswith(f"⚠️ {label}"), text)
+        self.assertTrue(text.startswith(label), text)
         self.assertIn("的问题卡没建成：卡片超过飞书一张卡 200 个组件的上限（300305）。", text)
         self.assertTrue(text.endswith("可以直接在话题里回复作答，或到网页工作台答题。"))
         self.assertEqual(reply.call_args.args[3], self.app.voice.key("browse-error", "question-q1"))  # Said once a card.
@@ -1218,7 +1218,7 @@ class CardPublishTest(TopicFixture, unittest.TestCase):
         # The bot menu's cards have no topic: the line says so without making one up; an unknown code keeps Feishu's words.
         failure = transport.Failure("api_rejected", code="123", detail="some reason")
         self.assertEqual(not_shown_text(CardAbout("设置卡"), "", failure, False),
-                         "⚠️ 这张设置卡没建成：飞书拒绝（123：some reason）。稍后再试。")
+                         "这张设置卡没建成：飞书拒绝（123：some reason）。稍后再试。")
 
     def test_a_quiet_card_leaves_the_line_to_its_caller(self):
         from covey.feishu.messenger import CardAbout
@@ -1242,11 +1242,24 @@ class ForwardTest(unittest.TestCase):
 
     def test_the_sensitive_cards_say_enable_forward_false_in_every_state(self):
         import test_card_golden as golden
-        from covey.cards.owner_send import owner_send_card
+        from covey.cards import node_panel, proxy_panel
+        from covey.cards.owner_send import owner_send_card, top_card as owner_send_top_card
         sensitive = {**golden.web_login_cards(), **golden.app_setup_cards(),
                      **{name: card for name, card in golden.proxy_cards().items() if name.startswith("resend")}}
         sensitive.update({f"owner_send_{state}": owner_send_card({"id": "0" * 32, "text": "你好", "recipient": {"name": "张三"}},
                                                                 {"state": state}) for state in ("drafted", "sent", "declined")})
+        settings = {"enabled": True, "group_chat_id": "oc_g", "user_profile": "me"}
+        sensitive.update({
+            "owner_send_top": owner_send_top_card("T1", "张三", "https://example.invalid/t"),
+            "node_panel": node_panel.node_panel_card("t" * 24, {"revision": 1}, {"address": "127.0.0.1:9", "rows": []}),
+            "proxy_panel": proxy_panel.proxy_panel_card("t" * 24, {"revision": 1}, settings=settings, contacts=[],
+                                                        batches=[], choices={}, current=None),
+            "proxy_panel_web": proxy_panel.proxy_panel_card("t" * 24, {"revision": 1}, settings=settings, contacts=[],
+                                                            batches=[], choices={}, current=None,
+                                                            web="https://example.invalid/p"),
+            "proxy_panel_folded": proxy_panel.folded_card(),
+            "proxy_panel_expired": proxy_panel.expired_card(),
+        })
         self.assertTrue(sensitive)
         for name, card in sensitive.items():
             with self.subTest(name):

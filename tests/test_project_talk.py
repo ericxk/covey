@@ -256,6 +256,18 @@ class PanelDeadLinkAndOverviewProjectTests(UnifiedCase):
         self.assertIn("回复这张卡，就是直接跟负责人说", body)
         self.assertIn(pc.TALK_KIND, body)
 
+    def test_repaint_card_without_event_id_uses_distinct_keys_on_repeated_same_error(self):
+        from covey.app.project.project_talk import repaint_card
+        sent_keys = []
+        messenger = mock.Mock()
+        messenger.patch_card.return_value = False
+        messenger.send_message.side_effect = lambda p, c, t, k, **kw: sent_keys.append(k) or True
+        built = {"config": {"summary": {"content": "表单"}}}
+        repaint_card(self.ctx, messenger, self.app.voice, CHAT, "om_legacy", built, fallback_text="还没写要说的话。", event_id="")
+        repaint_card(self.ctx, messenger, self.app.voice, CHAT, "om_legacy", built, fallback_text="还没写要说的话。", event_id="")
+        self.assertEqual(len(sent_keys), 2)
+        self.assertNotEqual(sent_keys[0], sent_keys[1])
+
 
 if __name__ == "__main__":
     unittest.main()

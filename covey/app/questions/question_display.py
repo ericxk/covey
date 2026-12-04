@@ -19,6 +19,7 @@ import dataclasses
 import json
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 from covey.app.card_lanes import clicked_message
 from covey.core.card_sequence import file_card, reserve
@@ -53,14 +54,21 @@ def owner_view(ctx, record):
     return {**view, **extra} if extra else view
 
 
+GROUP_CANCEL_REASONS = frozenset({"web_stop_group", "web_stop", "switched", "rewound"})
+
+
 def settled_by(state_dir, record) -> str:
     """Who settled question ``record`` and when, "张三 · 14:05" (core/by_line.py), for a group's card to write in grey under
     what came of it; '' in a private chat, for a question still open, and for one a lead or the butler answered (the card says
-    so itself). An answer from the web page says "在网页上" after the time; a topic the page stopped, the same."""
+    so itself). An answer or cancellation from the web page says "在网页上" after the time."""
     status, chat = record.get("status"), str(record.get("chat_id") or "")
     if status == "cancelled":
-        return (by_line.line(state_dir, chat, "", record.get("cancelled_at"), by_line.WEB)
-                if record.get("cancel_reason") == "web_stop_group" else "")
+        reason = str(record.get("cancel_reason") or "")
+        actor = str(record.get("cancelled_by_id") or "")
+        if actor or reason in GROUP_CANCEL_REASONS or reason.endswith("_group"):
+            where = by_line.WEB if reason.startswith("web_") else ""
+            return by_line.line(state_dir, chat, actor, record.get("cancelled_at"), where)
+        return ""
     by = record.get("answer_by") if isinstance(record.get("answer_by"), dict) else {}
     if status == SET_ASIDE or record.get("response_kind") == SET_ASIDE:
         return by_line.line(state_dir, chat, str(record.get("set_aside_by") or ""), record.get("set_aside_at"))
@@ -373,7 +381,7 @@ class QuestionDisplay:
         (app/butler/relay_send.py linked; the topic's own plain, the row opens it), each card the topic's message, a quote of it
         going to the topic as a quote of the copy does (app/butler/relay_send.py remember_sent). Sent once, with the copy (its
         mirror_state); never raises: the copy goes all the same."""
-        from covey.app.butler.relay_send import capped, linked, remember_sent
+        from covey.app.butler.relay_send import FULL_IN_FILE, capped, linked, remember_sent
         from covey.cards.pages import MAX_PAGES
         from covey.feishu.message_request import optimize_markdown
 
@@ -386,8 +394,24 @@ class QuestionDisplay:
             finish_fn = lambda built: linked(ctx.state_dir, chat, built, "", ctx.profile, skip=skip)[0]
             cut = output_pages(optimize_markdown(text, step_headings=False), label, ask, link=link_fn, finish=finish_fn)
             if len(cut.pages) > MAX_PAGES:
-                # Past MAX_PAGES cards (docs/ui.md U10): keep the conclusion and point to the topic's file.
-                cut = output_pages(optimize_markdown(capped(text), step_headings=False), label, ask,
+                # Past MAX_PAGES cards (docs/ui.md U10): send the full output as a file first so the
+                # capped conclusion card never leaves a dangling file pointer.
+                artifacts = getattr(self.harness, "artifacts", None)
+                file_sent = False
+                if artifacts is not None and callable(getattr(artifacts, "send_result_file", None)):
+                    file_ctx = (dataclasses.replace(ctx, reply_to_message_id=reply_to)
+                                if dataclasses.is_dataclass(ctx)
+                                else SimpleNamespace(state_dir=ctx.state_dir, profile=getattr(ctx, "profile", None),
+                                                     workdir=getattr(ctx, "workdir", ctx.state_dir),
+                                                     reply_to_message_id=reply_to))
+                    file_job = SimpleNamespace(message_id=f"question-output-{token}",
+                                               job_id=int(record.get("job_id") or 0),
+                                               chat_id=chat, reply_to_message_id=reply_to)
+                    file_sent = bool(artifacts.send_result_file(file_ctx, file_job, text))
+                pointer = ("完整内容已作为文件发在上方" if file_sent
+                           else "完整内容超出飞书 5 页上限且文件未能发出，请前往网页工作台查看")
+                body = capped(text).replace(FULL_IN_FILE, pointer)
+                cut = output_pages(optimize_markdown(body, step_headings=False), label, ask,
                                    link=link_fn, finish=finish_fn)
             pages = cut.pages[:MAX_PAGES]
             for n, page in enumerate(pages, 1):

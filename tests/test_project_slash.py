@@ -518,6 +518,60 @@ class ProjectSlashEndToEndTests(UnifiedCase):
 
     def test_empty_picker_and_not_found_cards_do_not_point_to_retired_board_command(self):
         self.assertNotIn("/board", json.dumps(slash_cards.picker_card([]), ensure_ascii=False))
+
+    def test_pick_open_for_failure_resets_sent_and_src_event_retries_use_distinct_keys(self):
+        # 1. has_body=False: open_for failure resets sent=False and retry succeeds.
+        pick_mid = "om_pick_open_fail"
+        self.app.project_slash._save_card(self.ctx.state_dir, pick_mid, {
+            "kind": "project_pick", "chat_id": CHAT, "card_id": "cid_open_f", "sequence": 0,
+            "query": "Covey", "has_body": False, "preview": "", "source_event": None,
+            "source_message_id": "om_orig_o", "has_media": False, "has_quote": False, "sent": False,
+        })
+        with mock.patch.object(self.app.project_talk, "open_for", side_effect=["", "om_talk_ok"]) as open_for:
+            self.click({"kind": slash_cards.PICK_SEND_KIND, "project_id": self.p1["id"]}, mid=pick_mid, event_id="")
+            self.assertFalse(self.app.project_slash._read_card(self.ctx.state_dir, pick_mid).get("sent"))
+            self.click({"kind": slash_cards.PICK_SEND_KIND, "project_id": self.p1["id"]}, mid=pick_mid, event_id="")
+            self.assertTrue(self.app.project_slash._read_card(self.ctx.state_dir, pick_mid).get("sent"))
+        self.assertEqual(open_for.call_count, 2)
+        self.assertNotEqual(open_for.call_args_list[0].args[3], open_for.call_args_list[1].args[3])
+
+        # 2. src_event path retry without event_id produces distinct error keys.
+        self.app.messenger.send_message.reset_mock()
+        src_mid = "om_pick_src_fail"
+        self.app.project_slash._save_card(self.ctx.state_dir, src_mid, {
+            "kind": "project_pick", "chat_id": CHAT, "card_id": "cid_src_f", "sequence": 0,
+            "query": "Covey", "has_body": True, "preview": "正文",
+            "source_event": {"chat_id": CHAT, "message_id": "om_orig_s", "content": "正文"},
+            "source_message_id": "om_orig_s", "has_media": False, "has_quote": False, "sent": False,
+        })
+        with mock.patch("covey.app.butler.butler_projects.lead_target", return_value=None):
+            self.click({"kind": slash_cards.PICK_SEND_KIND, "project_id": self.p1["id"]}, mid=src_mid, event_id="")
+            self.assertFalse(self.app.project_slash._read_card(self.ctx.state_dir, src_mid).get("sent"))
+            self.click({"kind": slash_cards.PICK_SEND_KIND, "project_id": self.p1["id"]}, mid=src_mid, event_id="")
+        self.assertEqual(self.app.messenger.send_message.call_count, 2)
+        k1, k2 = [c.args[3] for c in self.app.messenger.send_message.call_args_list]
+        self.assertNotEqual(k1, k2)
+
+    def test_top_limit_zero_sync_loop_waits_out_throttle_before_exiting(self):
+        calls = []
+
+        def fake_sync(ctx):
+            calls.append(len(calls) + 1)
+            if len(calls) == 1:
+                return {"ok": True, "skipped": "throttled", "synced": [], "unchanged": [], "deleted": [], "failed": []}
+            write_json(self.app.project_slash.managed_path(self.ctx.state_dir), {
+                "managed": {}, "ok": True, "last_digest": core.specs_digest([]), "last_sync_at": time.time(),
+            })
+            return {"ok": True, "synced": [], "unchanged": [], "deleted": ["p_old"], "failed": []}
+
+        write_json(self.app.project_slash.managed_path(self.ctx.state_dir), {
+            "managed": {}, "ok": True, "last_digest": "non-empty-digest", "last_sync_at": time.time(),
+        })
+        with mock.patch.dict(os.environ, {core.TOP_ENV: "0"}), \
+                mock.patch.object(self.app.project_slash, "sync_dynamic", side_effect=fake_sync), \
+                mock.patch.object(self.app.runtime.shutdown, "wait", return_value=False):
+            self.app.project_slash.sync_loop(self.ctx)
+        self.assertEqual(calls, [1, 2])
         self.assertNotIn("/board", json.dumps(slash_cards.not_found_card("无", []), ensure_ascii=False))
 
 

@@ -105,8 +105,8 @@ def done_text(record, choice, effort, mode, place, switched, went_on=None):
     level, ``top_level``: a reply to it, as a top-level message is the butler's; in a group, ``at``: one with the bot's
     @), or the task that went on at once (``went_on``, its number: a stopped turn's 换个模型, ``go_on``)."""
     current, lead = record["current"], record.get("lead") or {}
-    lines = ["**🔁 已换配置**" + (f" · 专项「{lead.get('name') or '专项'}」的负责人" if lead
-                                  else f" · 话题 {record['topic']}" if record.get("topic") else "")]
+    lines = ["**已换配置**" + (f" · 专项「{lead.get('name') or '专项'}」的负责人" if lead
+                              else f" · 话题 {record['topic']}" if record.get("topic") else "")]
     if switched:
         before, after = switched
         if [before[k] for k in ("harness_id", "model", "effort", "work_mode")] != [

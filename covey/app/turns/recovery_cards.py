@@ -13,7 +13,7 @@ from covey.app.butler.butler_reply import dropped_lines
 from covey.app.turns.outbox import AUDIT_REFUSED_NOTE
 from covey.cards.elements import item, md, note, text_button
 from covey.cards.project_card import SEND_LABEL, TALK_KIND
-from covey.cards.recovery import POLICY_STOP_LABEL, recovery_view, result_actions, switch_route
+from covey.cards.recovery import POLICY_STOP_LABEL, Recovery, recovery_view, result_actions, switch_route
 from covey.cards.review import compact_text
 from covey.cards.streaming import card_title_for_question
 from covey.core import by_line, failure, projects, recovery, turn_words
@@ -136,9 +136,13 @@ def recovery_card(record, *, continued=False, state_dir=None, moved_to=None, aut
     # The task card's title (cards/streaming.py card_title_for_question): the row reads as the card it replaced.
     title = card_title_for_question(str(record.get("user_text") or ""),
                                     SimpleNamespace(compact_text=compact_text, default_title="任务"))
-    return recovery_view(record, text, word=key, headline=headline, line=line, topic=topic, label=label, continued=continued, moved_to=moved_to,
-                         how=how, retry=retry, actions=actions, snapshot=snapshot,
-                         detail=(view or {}).get("detail", "") if moved_to is None else "", title=title, by=by)
+    return recovery_view(
+        record, text,
+        Recovery(word=key, headline=headline, line=line, topic=topic, label=label, title=title,
+                 continued=continued, moved_to=moved_to, how=how, by=by, retry=retry, actions=actions,
+                 detail=(view or {}).get("detail", "") if moved_to is None else ""),
+        snapshot=snapshot,
+    )
 
 
 def checkpoint_lines(cp):

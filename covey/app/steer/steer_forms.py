@@ -181,7 +181,7 @@ class SteerForms:
             except SteerRefused as exc:
                 # Nothing was sent: the same form takes the text again.
                 if not self.cards.repaint_browse_card(ctx, chat, mid, source, self.steer_form_card(
-                        job, raw, text=text, notice=f"⚠️ 没有发出：{exc}。内容已保留，可直接再次提交。")):
+                        job, raw, text=text, notice=f"没有发出：{exc}。内容已保留，可直接再次提交。")):
                     raise ValueError(f"补充没有发出：{exc}；可在原卡片再次提交") from None
                 return
             except Exception:  # noqa: BLE001 - an unconfirmed delivery shows its receipt below

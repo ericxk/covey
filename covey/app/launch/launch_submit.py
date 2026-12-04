@@ -487,7 +487,7 @@ def abandon_worktree_launch(app, ctx, path, reason, created=None):
             draft['workspace'] = (record.get('pending') or {}).get('workspace') or draft.get('workspace')
             draft['expanded'] = True  # Unfolded: retrying likely means another run mode or workspace.
             restored = rebuild_launch_card(app.topics, ctx, path, record, draft, kind='launch-retry',
-                                           notice=f'⚠️ 任务未启动：{reason}{kept}', harness_id=read_topic(ctx)['harness_id'],
+                                           notice=f'任务未启动：{reason}{kept}', harness_id=read_topic(ctx)['harness_id'],
                                            status=None, follow=False)
         except Exception as exc:  # noqa: BLE001
             app.runtime.log(f'launch card not restored: {type(exc).__name__}')

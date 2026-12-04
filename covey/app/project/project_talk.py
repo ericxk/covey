@@ -7,7 +7,7 @@ requeue fallback if that turn finishes before reading it) or starts a direct own
 folded or done (reopening it through ``owner_turn``)."""
 from __future__ import annotations
 
-import hashlib
+import uuid
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -21,7 +21,7 @@ from covey.core.deliveries import delivery_path, read_delivery
 from covey.core.history_storage import append_history
 from covey.core.jobs import find_job_record
 from covey.core.locks import resource_lock
-from covey.core.state import read_for_write, read_json, read_object, write_json
+from covey.core.state import read_for_write, read_json, write_json
 from covey.core.steer import SteerRefused, SteerUncertain
 from covey.core.text import cut
 from covey.core.topics import remember_topic_message, route_message
@@ -40,25 +40,37 @@ def card_url_of(state_dir, record, profile=None) -> str:
         return ""
 
 
-def update_card(ctx, messenger, voice, source: str, built: dict, *, tag: str = "project-talk") -> bool:
+def browse_card_lock(state_dir, voice, message_id: str):
+    """Single shared lock for ``browse-cards/<mid>.json`` across state updates, folds, and CardKit writes."""
+    return resource_lock("browse-card", str(Path(state_dir) / "browse-cards" / (voice.safe_key(message_id) + ".json")))
+
+
+def update_card(ctx, messenger, voice, source: str, built: dict, *, tag: str = "project-talk",
+                updates: dict | None = None, require_unsent: bool = False) -> bool:
     """Replace card ``source`` in place via CardKit when ``browse-cards/`` holds its ``card_id``, or via
-    IM ``patch_card`` for legacy cards sent before ``card_id`` was persisted."""
+    IM ``patch_card`` for legacy cards sent before ``card_id`` was persisted. Optionally merges ``updates``
+    into ``browse-cards/<mid>.json`` under the same lock once the write succeeds."""
     if not source:
         return False
     path = Path(ctx.state_dir) / "browse-cards" / (voice.safe_key(source) + ".json")
-    saved = read_object(path)
-    card_id = str(saved.get("card_id") or "")
-    if card_id:
-        with resource_lock("card", card_id):
-            current = read_for_write(path)
-            if current.get("card_id") == card_id:
-                seq = reserve(file_card(path, current, shared=False))
-                return messenger.put_card(
-                    ctx.profile, card_id, built, sequence=seq,
-                    key=voice.safe_key(voice.key(f"{tag}-put", f"{source}-{seq}")),
-                ) is not None
-        return False
-    return bool(messenger.patch_card(ctx.profile, source, built))
+    with browse_card_lock(ctx.state_dir, voice, source):
+        current = read_for_write(path) if path.exists() else {}
+        if require_unsent and current.get("sent"):
+            return False
+        card_id = str(current.get("card_id") or "")
+        if card_id:
+            seq = reserve(file_card(path, current, shared=False))
+            ok = messenger.put_card(
+                ctx.profile, card_id, built, sequence=seq,
+                key=voice.safe_key(voice.key(f"{tag}-put", f"{source}-{seq}")),
+            ) is not None
+            if ok and updates:
+                write_json(path, {**read_for_write(path), **updates})
+            return ok
+        ok = bool(messenger.patch_card(ctx.profile, source, built))
+        if ok and updates and current:
+            write_json(path, {**current, **updates})
+        return ok
 
 
 def repaint_card(ctx, messenger, voice, chat: str, source: str, built: dict, *,
@@ -69,7 +81,7 @@ def repaint_card(ctx, messenger, voice, chat: str, source: str, built: dict, *,
         return True
     summary = built.get("config", {}).get("summary", {}).get("content") or "消息已处理"
     text = str(fallback_text or "").strip() or summary
-    attempt = str(event_id or "").strip() or hashlib.sha1(text.encode("utf-8")).hexdigest()[:12]
+    attempt = str(event_id or "").strip() or uuid.uuid4().hex[:12]
     messenger.send_message(
         ctx.profile, chat, text, voice.key(f"{tag}-note", f"{source or chat}-{attempt}"), voice=voice,
     )
@@ -92,8 +104,9 @@ def open_form(ctx, messenger, voice, chat, record, event_id, *, running=False, l
     if lead:
         remember_topic_message(state, lead, chat, mid)
         route_message(state, chat, mid, lead, holder=lead)
-    write_json(state / "browse-cards" / (voice.safe_key(mid) + ".json"),
-               {"topic_id": lead, "chat_id": chat, "project_id": pid, "card_id": cid, "sequence": 0})
+    with browse_card_lock(state, voice, mid):
+        write_json(state / "browse-cards" / (voice.safe_key(mid) + ".json"),
+                   {"topic_id": lead, "chat_id": chat, "project_id": pid, "card_id": cid, "sequence": 0})
     return mid
 
 

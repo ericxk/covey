@@ -186,7 +186,7 @@ class CardTest(unittest.TestCase):
     def test_a_failure_a_retry_cannot_fix_offers_another_model_in_its_row(self):
         """换个模型 (2026-11-20): 额度用完 and the like put the 换配置 click in the row as 换个模型, with the topic's
         route; a record without one (no binding) gets no such button, as before."""
-        from covey.cards.recovery import SWITCH_LABEL, offers_switch, recovery_view
+        from covey.cards.recovery import Recovery, SWITCH_LABEL, offers_switch, recovery_view
         from covey.cards.topic_actions import SWITCH_OPEN
         bound = failed(failure_code="quota_exhausted", harness_id="claude", binding_revision=3)
         controls = auto_retry.failed_controls("topic", 7, bound)
@@ -201,12 +201,11 @@ class CardTest(unittest.TestCase):
                                                  ensure_ascii=False))
         # The recovery card puts it in the row and leaves out the 换配置 row under 执行过程 that would open the same card.
         row = auto_retry.result_actions("topic", 7, "", follow_ups=("switch_model",), route=("claude", 3))
-        card = recovery_view({**bound, "status": "failed"}, "", word="stopped", headline="额度用完了", topic="T9", label="",
-                             continued=False, moved_to=None, how="", retry=None, actions=(row,), snapshot=None)
+        card = recovery_view({**bound, "status": "failed"}, "",
+                             Recovery(word="stopped", headline="额度用完了", topic="T9", actions=(row,)))
         self.assertTrue(offers_switch([row]))
         self.assertEqual(json.dumps(card, ensure_ascii=False).count(SWITCH_OPEN), 1)
-        plain = recovery_view({**bound, "status": "failed"}, "", word="stopped", headline="x", topic="T9", label="",
-                              continued=False, moved_to=None, how="", retry=None, actions=(), snapshot=None)
+        plain = recovery_view({**bound, "status": "failed"}, "", Recovery(word="stopped", headline="x", topic="T9"))
         self.assertIn('"element_id": "switch_actions"', json.dumps(plain))
 
     def test_a_limit_offers_another_harness_through_the_switch_card_never_by_itself(self):

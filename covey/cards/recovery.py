@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import datetime as _dt
 import json
+from dataclasses import dataclass
 from types import SimpleNamespace
 
 from covey.cards.elements import BUTTON_SPACING, card, fold, grey, markdown_panel, md, plain, topic_button
@@ -152,48 +153,63 @@ MOVED_LINE = "不用处理，接着做的进展在后面。"  # A task an automa
 ANSWERED = "↪ 已收到回答"  # The status of a task card whose question was answered (cards.md 状态行).
 
 
-def recovery_view(record, text, *, word, headline, line="", topic, label, continued, moved_to, how, retry, actions,
-                  snapshot, detail="", title="", by=""):
-    """The recovery card of ``record``'s task from what app/turns/recovery_cards.py read and worded, in its task card's look
-    (docs/ui.md 5.2 停住的卡): its row (cards/streaming.py task_head: ``topic``'s badge, the turn's ``title`` with its
-    number grey, ``word``'s tag, a key of core/look.py STATES), then ``headline`` (what became of it or why, bold) and
-    ``line`` (what can be done next, grey), then ``text``; ``retry`` and ``actions`` as ``stopped_card`` takes them;
-    ``detail``, the internal words (the record's status line, an error code or exception, core/failure.py
-    failure_view) in 技术详情, folded; ``snapshot``, its trace for the 执行过程 panel, which a turn with no step does
-    without (how long it ran goes on the row); then the 换配置 panel of a task with a binding. ``continued``: its
-    question was answered and the task goes on (the row says ↪ 已收到回答). ``how``, how an automatic retry moved it to
-    ``moved_to``: the row says that, one line that nothing is asked of the owner, and only its 执行过程 when it has a
-    step (its next turn has its own card and buttons).
+@dataclass(frozen=True)
+class Recovery:
+    """Display state of a stopped/moved task card passed into ``recovery_view``."""
+    word: str
+    headline: str
+    line: str = ""
+    topic: str = ""
+    label: str = ""
+    title: str = ""
+    continued: bool = False
+    moved_to: int | None = None
+    how: str = ""
+    by: str = ""
+    retry: tuple | None = None
+    actions: tuple = ()
+    detail: str = ""
 
-    No conclusion band (the owner, 2026-11-23, on "停住了 · T666 #6047 / 已转到任务 #6055 继续（限流后自动重试）"
-    over 停在：准备处理本轮请求 / 已完成：尚无记录 / 检查并继续：新开一个任务…: 这种UI还没改呢): the row says the state
-    as the task card says it, and no task number of another card is named."""
-    status = look.word(word)
-    lead = md("\n".join([f"**{literal(headline)}**", *([grey(literal(line))] if line else [])])) if headline else None
-    if continued:
+
+def recovery_view(record, text, view: Recovery, *, snapshot=None):
+    """The recovery card of ``record``'s task from what app/turns/recovery_cards.py read and worded, in its task card's look
+    (docs/ui.md 5.2 停住的卡): its row (cards/streaming.py task_head: ``view.topic``'s badge, the turn's ``view.title``
+    with its number grey, ``view.word``'s tag, a key of core/look.py STATES), then ``view.headline`` (what became of it
+    or why, bold) and ``view.line`` (what can be done next, grey), then ``text``; ``view.retry`` and ``view.actions`` as
+    ``stopped_card`` takes them; ``view.detail``, the internal words (the record's status line, an error code or
+    exception, core/failure.py failure_view) in 技术详情, folded; ``snapshot``, its trace for the 执行过程 panel, which a
+    turn with no step does without (how long it ran goes on the row); then the 换配置 panel of a task with a binding.
+    ``view.continued``: its question was answered and the task goes on (the row says ↪ 已收到回答). ``view.how``, how an
+    automatic retry moved it to ``view.moved_to``: the row says that, one line that nothing is asked of the owner, and
+    only its 执行过程 when it has a step (its next turn has its own card and buttons)."""
+    status = look.word(view.word)
+    lead = (md("\n".join([f"**{literal(view.headline)}**", *([grey(literal(view.line))] if view.line else [])]))
+            if view.headline else None)
+    retry, actions, detail = view.retry, view.actions, view.detail
+    if view.continued:
         status, lead = ANSWERED, None
-    elif moved_to is not None:
-        status = "↪ " + (how or "已重新开始")
-        lead = md(grey(MOVED_LINE) + (f"\n{grey(literal(by))}" if by else ""))
+    elif view.moved_to is not None:
+        status = "↪ " + (view.how or "已重新开始")
+        lead = md(grey(MOVED_LINE) + (f"\n{grey(literal(view.by))}" if view.by else ""))
         text, retry, actions, detail = "", None, (), ""
     panels = [failure_details(literal(detail))] if detail else []
     if snapshot:
         model = TraceView(finish_record_trace(ToolTrace.restore(snapshot), record).snapshot()).panel_model(False, timed=True)
         if not model.ended_empty:  # What this turn did stays to look back on, moved on or not.
             panels.append(panel_json(model))
-        elif not continued and moved_to is None:  # "无执行记录 · 用时 5秒" said nothing to open: how long goes on the row.
+        elif not view.continued and view.moved_to is None:  # "无执行记录 · 用时 5秒" said nothing to open: how long goes on the row.
             status = " · ".join([status, *model.state.split(" · ")[1:]])
-    if moved_to is None and switch_route(record) and not offers_switch(actions):  # Else 换个模型 in the row opens it.
+    if view.moved_to is None and switch_route(record) and not offers_switch(actions):  # Else 换个模型 in the row opens it.
         panels.append(switch_panel(record["topic_id"], record["job_id"], record["harness_id"],
                                    record.get("binding_revision", 1)))
-    name = topic or f"#{record['job_id']}"
-    if moved_to is not None:
+    name = view.topic or f"#{record['job_id']}"
+    if view.moved_to is not None:
         summary = f"{name} {status}"  # As its row says it: "T12 ↪ 限流后自动重试".
-    elif continued or word != "stopped" or record.get("status") != "interrupted":
-        summary = f"{name} {look.word(word)} · {headline}"
+    elif view.continued or view.word != "stopped" or record.get("status") != "interrupted":
+        summary = f"{name} {look.word(view.word)} · {view.headline}"
     else:
         pending = actions and record.get("auto_retry_state") == "pending"  # Else they are 看原因 and 拆小再试 alone.
-        summary = interrupted_summary(name, label, record["auto_retry_at"] if pending else None)
-    head = task_head(SimpleNamespace(topic_label=topic, job_id=record.get("job_id")), title or "任务", status)
+        summary = interrupted_summary(name, view.label, record["auto_retry_at"] if pending else None)
+    head = task_head(SimpleNamespace(topic_label=view.topic, job_id=record.get("job_id")), view.title or "任务", status)
     return stopped_card(text.lstrip("\n"), retry=retry, actions=actions, panels=panels, summary=summary, head=head,
                         lead=lead)

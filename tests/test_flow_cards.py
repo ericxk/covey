@@ -16,7 +16,7 @@ from covey.cards.dispatch_card import Dispatch, dispatch_card
 from covey.cards.elements import notice_card
 from covey.cards.question_cards import (BY_LINE, FORM_FIELDS, FORM_PAGE, PAGE_SIZE, PICK_OPTIONS, page_count, picks,
                                         question_element, settled_element, settled_line, settled_summary, settled_title)
-from covey.cards.recovery import recovery_view
+from covey.cards.recovery import Recovery, recovery_view
 from covey.cards.rewind import done_card as rewind_done_card
 from covey.cards.streaming import WEB_BUTTON_ID, build_stop_action_row, build_stream_card, topic_page_url
 from covey.core import by_line
@@ -128,13 +128,11 @@ class SettledQuestionTest(unittest.TestCase):
         self.assertIn(by, texts(rewind_done_card(form, by=by)))
         self.assertNotIn(by, texts(rewind_done_card(form)))
         rec = {"job_id": 7, "topic_id": "t" * 32, "status": "failed"}
-        card = recovery_view(rec, "", word="stopped", headline="失败", topic="T7", label="检查并继续",
-                             continued=False, moved_to=8, how="已重新开始", retry=None, actions=(),
-                             snapshot=None, by=by)
+        card = recovery_view(rec, "", Recovery(word="stopped", headline="失败", topic="T7", label="检查并继续",
+                                               moved_to=8, how="已重新开始", by=by))
         self.assertIn(by, texts(card))
-        plain = recovery_view(rec, "", word="stopped", headline="失败", topic="T7", label="检查并继续",
-                              continued=False, moved_to=8, how="已重新开始", retry=None, actions=(),
-                              snapshot=None)
+        plain = recovery_view(rec, "", Recovery(word="stopped", headline="失败", topic="T7", label="检查并继续",
+                                                moved_to=8, how="已重新开始"))
         self.assertNotIn(by, texts(plain))
 
 
@@ -393,6 +391,31 @@ class LongReplyCapTest(unittest.TestCase):
             self.assertIn("核心改动已完成", texts(out.tail))
             self.assertIn("超过 5 页", texts(out.tail))
 
+    def test_settled_by_supports_general_group_cancellations(self):
+        from covey.app.questions.question_display import settled_by
+        from covey.cards.question_cards import cancel_reason_text
+
+        with tempfile.TemporaryDirectory() as folder:
+            state = Path(folder)
+            write_json(state / "bot-identity.json", {"owner": OWNER, "owner_name": "李四"})
+            save_group(state, GROUP, lambda rec: {**rec, "active": True, "external": False})
+            note_group(state, GROUP, names={MEMBER: "张三"})
+            at = 1_700_000_000
+            for reason, actor, expected in (
+                ("web_stop_group", "", r"^李四 · \d\d:\d\d · 在网页上$"),
+                ("web_stop", "", r"^李四 · \d\d:\d\d · 在网页上$"),
+                ("switched", MEMBER, r"^张三 · \d\d:\d\d$"),
+                ("rewound", MEMBER, r"^张三 · \d\d:\d\d$"),
+                ("custom_cancel_group", MEMBER, r"^张三 · \d\d:\d\d$"),
+            ):
+                rec = {"status": "cancelled", "chat_id": GROUP, "cancel_reason": reason,
+                       "cancelled_at": at, **({"cancelled_by_id": actor} if actor else {})}
+                self.assertRegex(settled_by(state, rec), expected)
+            self.assertEqual(settled_by(state, {"status": "cancelled", "chat_id": GROUP,
+                                                "cancel_reason": "stale", "cancelled_at": at}), "")
+            self.assertEqual(cancel_reason_text({"cancel_reason": "web_stop", BY_LINE: "李四 · 14:05 · 在网页上"}),
+                             "在网页上停了这个话题")
+
     def test_question_output_apart_caps_at_max_pages(self):
         from covey.app.questions.question_display import QuestionDisplay
         from covey.cards.pages import MAX_PAGES, Page, Paged
@@ -400,32 +423,50 @@ class LongReplyCapTest(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as folder:
             state = Path(folder)
-            sent = []
-            messenger = SimpleNamespace(
-                send_message=lambda profile, chat, text, key, **kw: (sent.append((key, text, kw.get("card"))), True)[1])
-            display = QuestionDisplay(SimpleNamespace(voice=Voice("t", "COVEY_TEST")),
-                                      runtime=SimpleNamespace(state_dir=state, log=lambda *_: None),
-                                      messenger=messenger, cards=None, questions=None)
-            ctx = SimpleNamespace(state_dir=state, profile="p")
-            rec = {"chat_id": "oc_c", "token": "tok1234567890", "topic_id": "a" * 32}
             long_text = "# 结论\n核心改动已完成。\n\n" + "\n\n".join(f"## 第 {i} 节\n" + "细节。" * 400 for i in range(80))
-            calls = []
+            rec = {"chat_id": "oc_c", "token": "tok1234567890", "topic_id": "a" * 32, "job_id": 7}
+            ctx = SimpleNamespace(state_dir=state, profile="p", workdir=state)
 
-            def fake_pages(text, *args, **kw):
-                calls.append(text)
-                if len(calls) == 1:
-                    return Paged(tuple(Page({"schema": "2.0", "body": {"elements": []}}, f"p{i}") for i in range(MAX_PAGES + 3)))
-                return Paged((Page({"schema": "2.0", "body": {"elements": []}}, text),))
+            for file_ok, expected_cue in (
+                (True, "完整内容已作为文件发在上方"),
+                (False, "文件未能发出"),
+            ):
+                with self.subTest(file_ok=file_ok):
+                    events = []
+                    sent = []
 
-            with mock.patch("covey.app.questions.question_display.output_pages", side_effect=fake_pages), \
-                    mock.patch("covey.app.butler.relay_send.linked", side_effect=lambda *a, **kw: (a[2], a[3])), \
-                    mock.patch("covey.app.butler.relay_send.remember_sent"):
-                display.output_apart(ctx, rec, long_text, None, "")
-            self.assertEqual(len(calls), 2)
-            self.assertLessEqual(len(sent), MAX_PAGES)
-            self.assertEqual(len(sent), 1)
-            self.assertIn("核心改动已完成", sent[0][1])
-            self.assertIn("全文见话题里的文件", sent[0][1])
+                    def send_file(fctx, fjob, body):
+                        events.append(("file", fjob.chat_id, len(body)))
+                        return file_ok
+
+                    def send_msg(profile, chat, text, key, **kw):
+                        events.append(("card", chat, key))
+                        sent.append((key, text, kw.get("card")))
+                        return True
+
+                    harness = SimpleNamespace(voice=Voice("t", "COVEY_TEST"),
+                                              artifacts=SimpleNamespace(send_result_file=send_file))
+                    messenger = SimpleNamespace(send_message=send_msg)
+                    display = QuestionDisplay(harness, runtime=SimpleNamespace(state_dir=state, log=lambda *_: None),
+                                              messenger=messenger, cards=None, questions=None)
+                    calls = []
+
+                    def fake_pages(text, *args, **kw):
+                        calls.append(text)
+                        if len(calls) == 1:
+                            return Paged(tuple(Page({"schema": "2.0", "body": {"elements": []}}, f"p{i}")
+                                               for i in range(MAX_PAGES + 3)))
+                        return Paged((Page({"schema": "2.0", "body": {"elements": []}}, text),))
+
+                    with mock.patch("covey.app.questions.question_display.output_pages", side_effect=fake_pages), \
+                            mock.patch("covey.app.butler.relay_send.linked", side_effect=lambda *a, **kw: (a[2], a[3])), \
+                            mock.patch("covey.app.butler.relay_send.remember_sent"):
+                        display.output_apart(ctx, rec, long_text, None, "")
+                    self.assertEqual([e[0] for e in events], ["file", "card"])
+                    self.assertEqual(len(sent), 1)
+                    self.assertIn("核心改动已完成", sent[0][1])
+                    self.assertIn(expected_cue, sent[0][1])
+                    self.assertNotIn("全文见话题里的文件", sent[0][1])
 
 
 if __name__ == "__main__":

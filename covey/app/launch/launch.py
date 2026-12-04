@@ -26,7 +26,7 @@ from covey.feishu.transport import last_failure
 WAITING_STATUS = '等待在启动卡上点开始，尚未执行'  # app/submission.py
 UNDELIVERED_STATUS = '启动卡未送达，尚未执行；在本话题再发一条消息会重新显示启动卡'
 # A group member's click on a control only the owner has (app/access.py), said on the card.
-OWNER_ONLY_DIRECTORY = '⚠️ 仅机器人的使用者可以选择其他目录'
+OWNER_ONLY_DIRECTORY = '仅机器人的使用者可以选择其他目录'
 
 
 def card_token(card):
@@ -150,7 +150,7 @@ def legacy_place(config, draft, notice):
         # Chosen on a card sent before its removal: it stays chosen, so 开始任务 reports it instead of starting
         # elsewhere, and the card, redrawn with it, says so.
         names = [*names, workspace]
-        notice = '\n'.join(filter(None, [notice, f'⚠️ 工作区「{workspace}」已从列表移除，请换一个工作区。']))
+        notice = '\n'.join(filter(None, [notice, f'工作区「{workspace}」已从列表移除，请换一个工作区。']))
     value = config['workspaces'].get(workspace, '')
     return workspace, names, value.partition(':')[0] if devices.is_device_value(value) else '', notice
 

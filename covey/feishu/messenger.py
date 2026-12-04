@@ -19,8 +19,8 @@ from covey.core.topics import remember_topic_message, topic_label, topic_title
 from covey.feishu import cardkit, sdk
 from covey.feishu.delivery import resolve_message_format, safe_idempotency_key, send_message_with_fallback
 from covey.feishu.message_request import message_argv, runner as message_runner
-from covey.feishu.transport import (NOT_SENT, SENT, UNCERTAIN, Failure, call, data_of, last_failure, lark_argv, message_id_of,
-                                    outcome, reason, run_cli, set_failure)
+from covey.feishu.transport import (CARD_EXPIRED, NOT_SENT, SENT, UNCERTAIN, Failure, call, data_of, last_failure,
+                                    lark_argv, message_id_of, outcome, reason, run_cli, set_failure)
 
 _MESSAGE_ID = re.compile(r"om_[A-Za-z0-9_-]+")
 _PATH_ID = re.compile(r"[A-Za-z0-9_-]+")  # An id put in an API path (a reaction id) as it is.
@@ -104,15 +104,22 @@ def not_shown_text(about, topic, failure, created) -> str:
     except Exception:  # noqa: BLE001 - the line goes all the same, without where
         where = ""
     where = str(where or "").rstrip("。") or ("稍后再试；急的话直接在话题里说" if topic else "稍后再试")
-    return f"⚠️ {head}{went}：{reason(failure)}。{where}。"
+    return f"{head}{went}：{reason(failure)}。{where}。"
 
 
 def not_updated_text(what, failure, how, where="") -> str:
-    """The line ``patch_or_tell`` sends under a card it could not update: which card (``what``), that it surely did not change
-    (``how`` NOT_SENT) or may not have, why (transport.py ``reason``) and where to go on (``where``, else to try again)."""
+    """The line sent under a card that could not update: which card (``what``), that it surely did not change
+    (``how`` NOT_SENT) or may not have, why (transport.py ``reason``) and where to go on (``where``, else
+    web/new card when expired >14 days, or retry)."""
     went = "没更新" if how == NOT_SENT else "可能没更新"
-    where = str(where or "").rstrip("。") or "卡上的状态可能是旧的，稍后再点一次或直接在话题里说"
-    return f"⚠️ 这张{what or '卡片'}{went}：{reason(failure)}。{where}。"
+    expired = str(getattr(failure, "code", "") or "") == CARD_EXPIRED
+    if where:
+        tail = str(where).rstrip("。")
+    elif expired:
+        tail = "请前往网页工作台查看或重新打开新卡操作"
+    else:
+        tail = "卡上的状态可能是旧的，稍后再点一次或直接在话题里说"
+    return f"这张{what or '卡片'}{went}：{reason(failure)}。{tail}。"
 
 
 CHECK_LOG_SECONDS = 60.0  # A card over a target alone is logged at most once a minute for each kind of write.
@@ -271,20 +278,15 @@ class Messenger:
         return self._noted(self._bot(profile, "im", "messages", "patch", "--params", json.dumps({"message_id": message_id}),
                                      "--data", json.dumps(data, ensure_ascii=False)) is not None)
 
-    def patch_or_tell(self, profile, message_id, card, *, voice: Voice | None, chat_id="", what="卡片", where="") -> bool:
-        """``patch_card``, and when the card did not take: one short line under it (a reply to ``message_id``) saying which
-        card did not update and why (``not_updated_text``), so the owner is not left looking at its old state. At most one
-        line a card (in this process, and under one key a card, so a retry of it says nothing new), never from inside such
-        a line; ``voice`` None: the log line only. Whether the card was replaced; ``last_outcome`` is the card's."""
-        if self.patch_card(profile, message_id, card):
-            return True
-        how, failure = self.last_outcome(), last_failure()
+    def _tell_not_updated(self, profile, message_id, failure, how, *, voice: Voice | None, chat_id="",
+                          what="卡片", where="") -> None:
+        """Send one deduped plain-text explanation under ``message_id`` when a card update failed."""
         self.log(f"card not updated what={what} outcome={how} category={getattr(failure, 'category', '-') or '-'} "
                  f"code={getattr(failure, 'code', '') or '-'}")
         local = self._outcomes()
         told = self.__dict__.setdefault("_told", set())
         if voice is None or not message_id or getattr(local, "telling", False) or message_id in told:
-            return False
+            return
         told.add(message_id)
         local.telling = True
         try:
@@ -297,6 +299,16 @@ class Messenger:
             local.telling = False
         self._set_outcome(how)
         set_failure(failure)
+
+    def patch_or_tell(self, profile, message_id, card, *, voice: Voice | None, chat_id="", what="卡片", where="") -> bool:
+        """``patch_card``, and when the card did not take: one short line under it (a reply to ``message_id``) saying which
+        card did not update and why (``not_updated_text``), so the owner is not left looking at its old state. At most one
+        line a card (in this process, and under one key a card, so a retry of it says nothing new), never from inside such
+        a line; ``voice`` None: the log line only. Whether the card was replaced; ``last_outcome`` is the card's."""
+        if self.patch_card(profile, message_id, card):
+            return True
+        self._tell_not_updated(profile, message_id, last_failure(), self.last_outcome(),
+                               voice=voice, chat_id=chat_id, what=what, where=where)
         return False
 
     def pin(self, profile, message_id) -> bool:
@@ -447,10 +459,14 @@ class Messenger:
     def put_card(self, profile, card_id, card, *, sequence, key, **kwargs):
         """Replace a card's whole JSON; CardKit's response, None when unconfirmed or the card is over its limits
         (``refused``: not sent; its ``sequence`` is left unused, which CardKit takes)."""
+        self._set_outcome(UNCERTAIN)
         if self.refused(card, step="put"):
+            self._set_outcome(NOT_SENT)
             return None
-        return self.cardkit(profile, "PUT", f"{CARDS}/{card_id}",
-                            {"card": card_json(card), "sequence": sequence, "uuid": key}, **kwargs)
+        res = self.cardkit(profile, "PUT", f"{CARDS}/{card_id}",
+                           {"card": card_json(card), "sequence": sequence, "uuid": key}, **kwargs)
+        self._noted(res is not None)
+        return res
 
     def write_card(self, profile, method, card_id, part, body, *, sequence, key, **kwargs):
         """One write to ``part`` of a card (``elements``, ``elements/<id>``, ``settings``,
@@ -486,6 +502,14 @@ class Messenger:
                 if result is not None:
                     self._set_outcome(SENT)
                     return True
+                failure = last_failure()
+                if getattr(failure, "code", "") == CARD_EXPIRED:
+                    self._tell_not_updated(ctx.profile, source_message, failure, self.last_outcome(),
+                                           voice=voice, chat_id=chat_id,
+                                           what=(about.what if about else "") or "卡片")
+                    if update_only:
+                        raise ValueError(f"{reason(failure)}，请前往网页工作台查看或重新打开新卡操作")
+                    return False
                 if update_only:
                     raise ValueError("卡片更新失败，未创建新卡；请稍后重试")
         if update_only:

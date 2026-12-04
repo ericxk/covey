@@ -194,7 +194,10 @@ CANCEL_REASONS = {"switched": "话题已换配置，直接在话题里回复新�
 
 def cancel_reason_text(record) -> str:
     """Why the cancelled question ``record`` was closed (CANCEL_REASONS), with the closer's ``cancel_note`` after it."""
-    reason = CANCEL_REASONS.get(record.get("cancel_reason"), "")
+    key = record.get("cancel_reason")
+    if key == "web_stop" and record.get(BY_LINE):
+        key = "web_stop_group"
+    reason = CANCEL_REASONS.get(key, "")
     note = " ".join(str(record.get("cancel_note") or "").split())[:120]
     return f"{reason}：{note}" if reason and note else reason or note
 
