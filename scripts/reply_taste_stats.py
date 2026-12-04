@@ -8,12 +8,16 @@ from __future__ import annotations
 import argparse
 import concurrent.futures as cf
 import datetime as dt
+import functools
+import hashlib
 import json
 import os
 import re
 import subprocess
 import sys
 from collections import Counter
+
+BUTLER_TRACK_SLOTS = 4
 
 FENCE_RE = re.compile(r"```.*?```|~~~.*?~~~", re.S)
 INLINE_RE = re.compile(r"`[^`\n]+`")
@@ -92,15 +96,50 @@ def read_jobs(directory: str, since: float, seconds: float) -> tuple[list[dict],
     return [record for future in done if (record := future.result())], len(stuck)
 
 
-def role_of(record: dict) -> str:
+@functools.lru_cache(maxsize=256)
+def butler_topic_ids(chat_id: str) -> frozenset[str]:
+    if not chat_id:
+        return frozenset()
+    ids = [hashlib.sha256(f"main-thread\x00{chat_id}".encode()).hexdigest()[0:32]]
+    for slot in range(1, BUTLER_TRACK_SLOTS + 1):
+        ids.append(hashlib.sha256(f"main-thread-track\x00{slot}\x00{chat_id}".encode()).hexdigest()[0:32])
+    return frozenset(ids)
+
+
+def load_role_index(state_dir: str) -> tuple[frozenset[str], frozenset[str]]:
+    lead_ids: set[str] = set()
+    projects_dir = os.path.join(state_dir, "projects")
+    try:
+        names = os.listdir(projects_dir)
+    except OSError:
+        names = []
+    for name in names:
+        if not name.endswith(".json") or name.startswith("."):
+            continue
+        data = _read_json_file(os.path.join(projects_dir, name))
+        if isinstance(data, dict) and isinstance(data.get("lead_topic_id"), str) and data["lead_topic_id"]:
+            lead_ids.add(data["lead_topic_id"])
+    owner_data = _read_json_file(os.path.join(state_dir, "owner-chat.json"))
+    owner_chat = str(owner_data.get("chat_id") or "") if isinstance(owner_data, dict) else ""
+    return frozenset(lead_ids), butler_topic_ids(owner_chat)
+
+
+def role_of(record: dict, lead_ids: frozenset[str] = frozenset(),
+            fallback_butler_ids: frozenset[str] = frozenset()) -> str:
     topic = str(record.get("topic_id") or "")
+    chat = str(record.get("chat_id") or "")
     msg = str(record.get("message_id") or "")
     src = record.get("turn_source")
-    kind = src.get("kind") if isinstance(src, dict) else ""
-    if topic.startswith("butler-") or topic.startswith("main-"):
+    has_src = isinstance(src, dict) and bool(src)
+    kind = str(src.get("kind") or "") if has_src else ""
+    origin = src.get("origin") if has_src and isinstance(src.get("origin"), dict) else {}
+    if topic and (topic in butler_topic_ids(chat) or topic in fallback_butler_ids):
         return "butler"
-    if topic.startswith("lead-") or msg.startswith("lead-"):
-        return "lead_wake" if kind == "wake" or msg.startswith("lead-") else "lead"
+    if (topic and topic in lead_ids) or msg.startswith("lead-"):
+        is_wake = (kind == "wake") if has_src else msg.startswith("lead-")
+        if is_wake and record.get("owner_present") is not True and not origin.get("message_id"):
+            return "lead_wake"
+        return "lead"
     return "topic"
 
 
@@ -176,7 +215,8 @@ def summarize(records: list[dict]) -> dict:
     }
 
 
-def analyze(jobs: list[dict], since: float) -> dict:
+def analyze(jobs: list[dict], since: float, lead_ids: frozenset[str] = frozenset(),
+            fallback_butler_ids: frozenset[str] = frozenset()) -> dict:
     kept = []
     for job in jobs:
         if job.get("status") not in ("done", "waiting_user"):
@@ -192,7 +232,7 @@ def analyze(jobs: list[dict], since: float) -> dict:
     by_role: dict[str, list[dict]] = {}
     by_model: dict[str, list[dict]] = {}
     for job in kept:
-        by_role.setdefault(role_of(job), []).append(job)
+        by_role.setdefault(role_of(job, lead_ids, fallback_butler_ids), []).append(job)
         model = str(job.get("model") or "").strip()
         if not model:
             model = str(job.get("backend") or "unknown").strip() or "unknown"
@@ -254,6 +294,8 @@ def analyze_projects(projects_dir: str) -> dict:
         pid = str(data["id"])
         for field in ("lead_goal", "lead_background", "state_reason"):
             value = data.get(field)
+            if isinstance(value, dict):
+                value = value.get("text")
             if isinstance(value, str) and value.strip():
                 surfaces["goal"].append(value.strip())
         checklist_obj = data.get("checklist")
@@ -276,33 +318,60 @@ def analyze_projects(projects_dir: str) -> dict:
         sub = os.path.join(projects_dir, pid)
         dec_path = os.path.join(sub, "decisions.jsonl")
         if os.path.isfile(dec_path):
-            active_decisions: dict[str, str] = {}
+            decisions_by_id: dict[str, dict] = {}
             try:
                 with open(dec_path, encoding="utf-8") as handle:
                     for line in handle:
-                        row = json.loads(line) if line.strip() else None
+                        if not line.strip():
+                            continue
+                        try:
+                            row = json.loads(line)
+                        except ValueError:
+                            continue
                         if not isinstance(row, dict):
                             continue
                         row_id = str(row.get("id") or "")
-                        op = str(row.get("op") or "add")
-                        if op in ("void", "retire", "delete", "supersede"):
-                            active_decisions.pop(row_id, None)
+                        if not row_id:
                             continue
-                        joined = " ".join(str(row.get(k) or "").strip() for k in ("title", "text")).strip()
-                        if joined:
-                            active_decisions[row_id or str(len(active_decisions))] = joined
-            except (OSError, ValueError):
+                        op = str(row.get("op") or "add")
+                        if op == "add" and row_id not in decisions_by_id:
+                            decisions_by_id[row_id] = dict(row)
+                        elif op == "set" and row_id in decisions_by_id and isinstance(row.get("fields"), dict):
+                            decisions_by_id[row_id].update(row["fields"])
+            except OSError:
                 pass
-            surfaces["decisions"].extend(active_decisions.values())
-        for mem_name in ("memory.json", "memory-v2.json"):
-            mem_data = _read_json_file(os.path.join(sub, mem_name))
-            rows = mem_data.get("entries") if isinstance(mem_data, dict) else None
-            if isinstance(rows, list):
-                for row in rows:
-                    if isinstance(row, dict) and not row.get("deleted") and row.get("state", "active") == "active":
-                        joined = " ".join(str(row.get(k) or "").strip() for k in ("title", "text")).strip()
-                        if joined:
-                            surfaces["memory"].append(joined)
+            for row in decisions_by_id.values():
+                if row.get("status") not in (None, "", "active"):
+                    continue
+                joined = " ".join(str(row.get(k) or "").strip() for k in ("title", "text")).strip()
+                if joined:
+                    surfaces["decisions"].append(joined)
+        mem_data = _read_json_file(os.path.join(sub, "memory.json"))
+        mem_rows = mem_data.get("entries") if isinstance(mem_data, dict) else None
+        if isinstance(mem_rows, list):
+            meta_data = _read_json_file(os.path.join(sub, "memory-meta.json"))
+            meta_map = (meta_data.get("entries")
+                        if isinstance(meta_data, dict) and isinstance(meta_data.get("entries"), dict) else {})
+            v2_data = _read_json_file(os.path.join(sub, "memory-v2.json"))
+            v2_map = (v2_data.get("entries")
+                      if isinstance(v2_data, dict) and isinstance(v2_data.get("entries"), dict) else {})
+            for row in mem_rows:
+                if not isinstance(row, dict) or row.get("deleted") or row.get("kind") == "style":
+                    continue
+                row_id = str(row.get("id") or "")
+                meta = meta_map.get(row_id) if isinstance(meta_map.get(row_id), dict) else {}
+                side = v2_map.get(row_id) if isinstance(v2_map.get(row_id), dict) else {}
+                if side.get("mirror_of") or meta.get("valid") in ("done", "superseded"):
+                    continue
+                if side.get("status") not in (None, "", "active"):
+                    continue
+                title = str(side.get("title") or "").strip()
+                if not title:
+                    title = str(row.get("title") or "").strip()
+                parts = [part for part in (title, str(row.get("text") or "").strip(), str(side.get("why") or "").strip())
+                         if part]
+                if parts:
+                    surfaces["memory"].append(" ".join(parts))
     all_texts = [text for items in surfaces.values() for text in items]
     return {
         "projects": project_count,
@@ -408,7 +477,8 @@ def main(argv=None) -> int:
     if args.state:
         since = (dt.datetime.now() - dt.timedelta(days=max(1, args.days))).timestamp()
         jobs, unread = read_jobs(os.path.join(args.state, "jobs"), since, args.seconds)
-        report = analyze(jobs, since)
+        lead_ids, fallback_butler_ids = load_role_index(args.state)
+        report = analyze(jobs, since, lead_ids, fallback_butler_ids)
         report["days"] = args.days
         report["unread"] = unread
         if args.projects:

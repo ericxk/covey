@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import contextlib
 import datetime as dt
+import hashlib
 import importlib.util
 import io
 import json
@@ -28,16 +29,33 @@ class ReplyTasteStatsTest(unittest.TestCase):
         (self.state / "jobs" / f"{name}.json").write_text(json.dumps(row, ensure_ascii=False), encoding="utf-8")
 
     def test_aggregates_roles_models_and_ai_taste_patterns(self):
-        self.write_job("j1", topic_id="butler-1", user_text="帮我看下报错",
+        chat_id = "oc_test_owner_dm"
+        butler_slot0 = hashlib.sha256(f"main-thread\x00{chat_id}".encode()).hexdigest()[0:32]
+        butler_track1 = hashlib.sha256(f"main-thread-track\x001\x00{chat_id}".encode()).hexdigest()[0:32]
+        lead_tid = hashlib.sha256(f"project-lead\x00p1\x00{chat_id}".encode()).hexdigest()[0:32]
+        proj_dir = self.state / "projects"
+        proj_dir.mkdir(parents=True)
+        (proj_dir / "p1.json").write_text(json.dumps({"id": "p1", "lead_topic_id": lead_tid}), encoding="utf-8")
+
+        self.write_job("j1", topic_id=butler_slot0, chat_id=chat_id, user_text="帮我看下报错",
                        final_text="已经查完，接口返回 500 是因为配置缺了 timeout。")
-        self.write_job("j2", topic_id="lead-1", message_id="lead-p1-2", model="gemini-neon",
-                       user_text="汇报一下进展",
+        self.write_job("j1b", topic_id=butler_track1, chat_id=chat_id, user_text="再看下磁盘",
+                       final_text="磁盘还有 120 GB 可用。")
+        self.write_job("j2", topic_id=lead_tid, chat_id=chat_id, message_id="lead-p1-2", model="gemini-neon",
+                       turn_source={"v": 1, "kind": "wake", "origin": {}}, user_text="汇报一下进展",
                        final_text="- **核心结论**：本轮已收口闭环（原因一）（原因二）（原因三）（原因四）。请主人确认，已按规则执行。")
+        self.write_job("j2_owner", topic_id=lead_tid, chat_id=chat_id, message_id="lead-p1-3", model="gemini-neon",
+                       owner_present=True, turn_source={"v": 1, "kind": "wake", "origin": {}},
+                       user_text="先停一下", final_text="已经停掉当前步骤。")
+        self.write_job("j2_origin", topic_id=lead_tid, chat_id=chat_id, message_id="lead-p1-4", model="gemini-neon",
+                       turn_source={"v": 1, "kind": "wake", "origin": {"message_id": "om_1"}},
+                       user_text="按方案 B 推进", final_text="已派 T12 按方案 B 做。")
         long_en = ("This patch introduces structured validation across every worker ingress point "
                    "so malformed configuration entries are rejected immediately before dispatch "
                    "instead of failing silently deep inside the task runner loop, and adds full "
                    "regression coverage for boundary parsing across all supported adapters.")
-        self.write_job("j3", topic_id="t3", model="gpt-5", user_text="这次改动做了什么？", final_text=long_en)
+        self.write_job("j3", topic_id="aa" * 32, chat_id=chat_id, model="gpt-5", user_text="这次改动做了什么？",
+                       final_text=long_en)
 
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
@@ -45,22 +63,23 @@ class ReplyTasteStatsTest(unittest.TestCase):
         self.assertEqual(code, 0)
         data = json.loads(out.getvalue())
         ov = data["overall"]
-        self.assertEqual(ov["replies"], 3)
-        self.assertEqual(ov["jargon_pct"], 33.3)
-        self.assertEqual(ov["bold_list_pct"], 33.3)
-        self.assertEqual(ov["bookkeeping_pct"], 33.3)
-        self.assertEqual(ov["multi_paren_pct"], 33.3)
-        self.assertEqual(ov["old_address_pct"], 33.3)
-        self.assertEqual(ov["english_drift_pct"], 33.3)
-        self.assertEqual(ov["long_para_pct"], 33.3)
+        self.assertEqual(ov["replies"], 6)
+        self.assertEqual(ov["jargon_pct"], 16.7)
+        self.assertEqual(ov["bold_list_pct"], 16.7)
+        self.assertEqual(ov["bookkeeping_pct"], 16.7)
+        self.assertEqual(ov["multi_paren_pct"], 16.7)
+        self.assertEqual(ov["old_address_pct"], 16.7)
+        self.assertEqual(ov["english_drift_pct"], 16.7)
+        self.assertEqual(ov["long_para_pct"], 16.7)
         self.assertEqual(ov["long_item_pct"], 0.0)
         self.assertEqual(ov["details_pct"], 0.0)
         self.assertEqual(ov["raw_path_sha_pct"], 0.0)
-        self.assertIn("butler", data["by_role"])
-        self.assertIn("lead_wake", data["by_role"])
-        self.assertIn("topic", data["by_role"])
+        self.assertEqual(data["by_role"]["butler"]["replies"], 2)
         self.assertEqual(data["by_role"]["butler"]["jargon_pct"], 0.0)
+        self.assertEqual(data["by_role"]["lead"]["replies"], 2)
+        self.assertEqual(data["by_role"]["lead_wake"]["replies"], 1)
         self.assertEqual(data["by_role"]["lead_wake"]["jargon_pct"], 100.0)
+        self.assertEqual(data["by_role"]["topic"]["replies"], 1)
 
         text_out = io.StringIO()
         with contextlib.redirect_stdout(text_out):
@@ -137,19 +156,49 @@ class ReplyTasteStatsTest(unittest.TestCase):
         (proj_dir / "p1").mkdir(parents=True)
         (proj_dir / "p1.json").write_text(json.dumps({
             "id": "p1",
-            "lead_goal": "完成单机边车首验",
+            "lead_goal": {"text": "完成单机边车首验", "at": 1.0, "job": "lead-p1-1"},
+            "lead_background": {"text": "沿用此前外置机队护栏记录", "at": 1.0, "job": "lead-p1-1"},
             "checklist": {"items": [{"title": "0 节点待命口径", "criterion": "验证通过", "gap": ""}]},
             "actions": {"items": [{"title": "外置机队护栏", "note": "已更新"}]},
             "notes": [{"text": "普通说明，没有问题"}],
         }, ensure_ascii=False), encoding="utf-8")
         (proj_dir / "p1" / "decisions.jsonl").write_text(
-            json.dumps({"v": 1, "op": "add", "id": "d1", "title": "是否按单机边车首验推进？", "text": "答：是"},
-                       ensure_ascii=False) + "\n",
+            "\n".join([
+                json.dumps({"v": 1, "op": "add", "id": "d1", "title": "是否按单机边车首验推进？", "text": "答：是"},
+                           ensure_ascii=False),
+                json.dumps({"v": 1, "op": "add", "id": "d2", "title": "已作废的兜底方案", "text": "答：否"},
+                           ensure_ascii=False),
+                json.dumps({"v": 1, "op": "set", "id": "d2", "fields": {"status": "void"}}, ensure_ascii=False),
+                json.dumps({"v": 1, "op": "add", "id": "d3", "title": "已压平的收口旧决定", "text": "答：旧",
+                            "status": "done"}, ensure_ascii=False),
+                json.dumps({"v": 1, "op": "add", "id": "d4", "title": "先停用后恢复的普通决定", "text": "答：恢复"},
+                           ensure_ascii=False),
+                json.dumps({"v": 1, "op": "set", "id": "d4", "fields": {"status": "done"}}, ensure_ascii=False),
+                json.dumps({"v": 1, "op": "set", "id": "d4", "fields": {"status": "active"}}, ensure_ascii=False),
+            ]) + "\n",
             encoding="utf-8",
         )
         (proj_dir / "p1" / "memory.json").write_text(
-            json.dumps({"schema_version": 1, "entries": [{"id": "m1", "deleted": 0, "title": "旧规矩", "text": "节点异常要兜底落盘"}]},
-                       ensure_ascii=False),
+            json.dumps({"schema_version": 1, "entries": [
+                {"id": "m1", "deleted": 0, "kind": "constraint", "text": "节点异常要兜底落盘"},
+                {"id": "m2", "deleted": 0, "kind": "constraint", "text": "已被替代的旧闭环规矩"},
+                {"id": "m3", "deleted": 0, "kind": "style", "text": "只报完成"},
+                {"id": "m4", "deleted": 0, "kind": "constraint", "text": "清晰直白的普通规矩"},
+            ]}, ensure_ascii=False),
+            encoding="utf-8",
+        )
+        (proj_dir / "p1" / "memory-meta.json").write_text(
+            json.dumps({"schema_version": 1, "entries": {
+                "m2": {"valid": "superseded"},
+            }}, ensure_ascii=False),
+            encoding="utf-8",
+        )
+        (proj_dir / "p1" / "memory-v2.json").write_text(
+            json.dumps({"version": 1, "entries": {
+                "m1": {"title": "异常兜底规则", "status": "active"},
+                "m4": {"title": "普通标题", "status": "active"},
+                "orphan": {"title": "孤立的边车首验", "status": "active"},
+            }}, ensure_ascii=False),
             encoding="utf-8",
         )
 
@@ -171,10 +220,14 @@ class ReplyTasteStatsTest(unittest.TestCase):
         self.assertEqual(code, 0)
         data = json.loads(out.getvalue())
         self.assertEqual(data["projects"]["projects"], 1)
+        self.assertEqual(data["projects"]["by_surface"]["goal"]["items"], 2)
+        self.assertEqual(data["projects"]["by_surface"]["goal"]["calque_pct"], 100.0)
         self.assertEqual(data["projects"]["by_surface"]["checklist"]["jargon_pct"], 100.0)
         self.assertEqual(data["projects"]["by_surface"]["actions"]["calque_pct"], 100.0)
-        self.assertEqual(data["projects"]["by_surface"]["decisions"]["calque_pct"], 100.0)
-        self.assertEqual(data["projects"]["by_surface"]["memory"]["calque_pct"], 100.0)
+        self.assertEqual(data["projects"]["by_surface"]["decisions"]["items"], 2)
+        self.assertEqual(data["projects"]["by_surface"]["decisions"]["calque_pct"], 50.0)
+        self.assertEqual(data["projects"]["by_surface"]["memory"]["items"], 2)
+        self.assertEqual(data["projects"]["by_surface"]["memory"]["calque_pct"], 50.0)
         self.assertEqual(data["git_commits"]["commits"], 2)
         self.assertEqual(data["git_commits"]["calque_pct"], 50.0)
         self.assertEqual(len(data["git_commits"]["samples"]), 1)
