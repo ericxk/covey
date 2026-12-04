@@ -50,7 +50,8 @@ export type Pull =
   | { t: 'memory' }
   | { t: 'upgrade' }
   | { t: 'quota' }
-  | { t: 'schedules' };
+  | { t: 'schedules' }
+  | { t: 'discussions' };
 
 /**
  * 记忆回执后只重取两个查询：旧的 ['memory']（v37 设置页）和 ['memory','memory:index']（v43 的小键）。
@@ -82,6 +83,10 @@ export function pullPlan(body: Pick<OutboxRequest, 'kind' | 'topic_key' | 'paylo
   if (kind === 'quota_refresh') return { all: [{ t: 'quota' }], follow: [{ t: 'quota' }] };
   // v48：Covey 回执之前推了改过的周期任务；下一次、最近几次随后可能再推一次，再补取一会儿
   if (kind === 'schedule_save' || kind === 'schedule_remove') return { all: [{ t: 'schedules' }], follow: [{ t: 'schedules' }] };
+  // v66：讨论组的操作回执之前 Covey 已推了讨论组列表和那个讨论组的时间线；成员的回复随后陆续推来，再补取一会儿
+  if (kind.startsWith('discuss_')) return { all: [...own, { t: 'discussions' }], follow: [{ t: 'discussions' }] };
+  // v66：网页建专项、改负责人资料：专项条目（快照）回执前已推，讨论组列表里的成员名字和头像跟着变
+  if (kind === 'project_create' || kind === 'lead_profile_set') return { all: [{ t: 'snapshot' }, { t: 'discussions' }], follow: [{ t: 'snapshot' }] };
   if (kind === 'tidy' || kind === 'tidy_decide') return { all: [{ t: 'tidy' }, { t: 'snapshot' }], follow: [{ t: 'tidy' }] };
   if (kind === 'forget') return { all: [{ t: 'snapshot' }], follow: [] };
   if (kind === 'launch') return { all: [{ t: 'snapshot' }], follow: [{ t: 'snapshot' }] };
@@ -320,7 +325,7 @@ interface TrackResult {
 
 /**
  * 回执随带的条目（K5，OutboxStatus.patched.items，只有 type、key）要补取哪些数据：话题、轮次、问题、专项、协作都在快照里（增量），
- * 话题和轮次另取那个话题的轮次；settings 类条目按 key 取对应的那一份（tidy、记忆、版本与更新、额度、周期任务，其余是设置）
+ * 话题和轮次另取那个话题的轮次；settings 类条目按 key 取对应的那一份（tidy、记忆、版本与更新、额度、周期任务、讨论组，其余是设置）
  */
 export function patchedPulls(items: ReadonlyArray<{ type: string; key: string }>, topicKey?: string): Pull[] {
   const out = new Map<string, Pull>();
@@ -331,7 +336,8 @@ export function patchedPulls(items: ReadonlyArray<{ type: string; key: string }>
     if (it.type === 'settings') {
       const k: string = it.key;
       add(k === 'tidy' ? { t: 'tidy' } : k === 'upgrade' ? { t: 'upgrade' } : k === 'quota' ? { t: 'quota' } : k === 'schedules' ? { t: 'schedules' }
-        : k === 'memory' || k.startsWith('memory:') ? { t: 'memory' } : { t: 'settings' });
+        : k === 'memory' || k.startsWith('memory:') ? { t: 'memory' }
+          : k === 'discussions' || k.startsWith('discussion:') ? { t: 'discussions' } : { t: 'settings' });
     } else if (it.type !== 'login') {
       add({ t: 'snapshot' });
       if ((it.type === 'topic' && it.key) || (it.type === 'turn' && topicKey)) add({ t: 'turns', key: it.type === 'topic' ? it.key : topicKey ?? '' });

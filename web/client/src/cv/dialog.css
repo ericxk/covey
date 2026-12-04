@@ -1,0 +1,60 @@
+/* 居中弹层（Dialog.tsx）：负责人资料、讨论组的新建和管理。遮罩 72% 加 4px 模糊，面板圆角 16、细边，不加光晕和渐变（docs/ui.md 2.5）；
+   手机占满全屏。字号、间距在刻度里（web/scripts/sensitivity.test.mjs）。 */
+.cv .dg-mask{position:fixed;inset:0;z-index:80;display:flex;align-items:center;justify-content:center;padding:24px;background:rgba(8,10,14,.72);backdrop-filter:blur(4px);-webkit-backdrop-filter:blur(4px)}
+.cv.light .dg-mask{background:rgba(17,19,24,.36)}
+.cv .dg{width:600px;max-width:100%;max-height:calc(100dvh - 48px);display:flex;flex-direction:column;background:var(--s1);border:1px solid var(--line2);border-radius:16px;box-shadow:0 24px 64px rgba(0,0,0,.28);outline:none}
+.cv.light .dg{box-shadow:0 24px 64px rgba(17,19,24,.14)}
+.cv .dg-h{display:flex;align-items:flex-start;gap:12px;padding:20px 20px 12px;border-bottom:1px solid var(--line)}
+.cv .dg-ht{flex:1;min-width:0}
+.cv .dg-ht h3{margin:0;font-size:16px;line-height:24px;font-weight:600;color:var(--t1)}
+.cv .dg-ht p{margin:4px 0 0;font-size:13px;line-height:20px;color:var(--t3)}
+.cv .dg-x{flex:none;width:28px;height:28px;display:inline-flex;align-items:center;justify-content:center;border:0;border-radius:6px;background:none;color:var(--t3);cursor:pointer}
+.cv .dg-x:hover{background:var(--hover);color:var(--t1)}
+.cv .dg-x svg{width:16px;height:16px}
+.cv .dg-b{flex:1;min-height:0;overflow-y:auto;padding:16px 20px;display:flex;flex-direction:column;gap:16px}
+.cv .dg-f{display:flex;align-items:center;gap:8px;padding:12px 20px;border-top:1px solid var(--line)}
+.cv .dg-say{flex:1;min-width:0;font-size:12px;line-height:18px;color:var(--t3)}
+.cv .dg-say.bad{color:var(--fail-t)}
+
+/* 一项表单 */
+.cv .dg-fl{display:flex;flex-direction:column;gap:6px}
+.cv .dg-fh{display:flex;align-items:baseline;gap:8px}
+.cv .dg-fh label{font-size:13px;line-height:20px;font-weight:500;color:var(--t1)}
+.cv .dg-opt{margin-left:6px;font-size:12px;font-weight:400;color:var(--t3)}
+.cv .dg-len{margin-left:auto;font:12px/18px var(--mono);color:var(--t3);font-variant-numeric:tabular-nums}
+.cv .dg-len.over{color:var(--fail-t)}
+.cv .dg-in{width:100%;box-sizing:border-box;padding:6px 10px;border:1px solid var(--line2);border-radius:8px;background:var(--bg);color:var(--t1);font:inherit;font-size:14px;line-height:20px;resize:vertical;outline:none}
+.cv .dg-in:focus{border-color:var(--a1)}
+.cv .dg-fl.bad .dg-in{border-color:var(--fail)}
+.cv .dg-in::placeholder{color:var(--t3)}
+.cv .dg-hint,.cv .dg-err{margin:0;font-size:12px;line-height:18px;color:var(--t3)}
+.cv .dg-err{color:var(--fail-t)}
+
+/* 负责人资料：头像格、常驻开关 */
+.cv .lp-avs{display:grid;grid-template-columns:repeat(auto-fill,minmax(40px,1fr));gap:6px}
+.cv .lp-av{height:40px;display:inline-flex;align-items:center;justify-content:center;padding:0;border:1px solid var(--line);border-radius:10px;background:var(--bg);color:var(--t3);cursor:pointer}
+.cv .lp-av:hover{border-color:var(--line2);background:var(--hover)}
+.cv .lp-av.on{border-color:var(--a1);box-shadow:0 0 0 1px var(--a1) inset;background:var(--accent-bg)}
+.cv .lp-av.was{border-style:dashed}
+.cv .lp-av .a-avatar{border-radius:50%}
+.cv .lp-av svg{width:16px;height:16px}
+.cv .lp-standing{display:flex;align-items:center;gap:12px;padding:10px 12px;border:1px solid var(--line);border-radius:10px;cursor:pointer}
+.cv .lp-st-t{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
+.cv .lp-st-t b{font-size:13px;line-height:20px;font-weight:500;color:var(--t1)}
+.cv .lp-st-t span{font-size:12px;line-height:18px;color:var(--t3)}
+.cv .lp-sw{flex:none;position:relative;width:36px;height:20px;padding:0;border:0;border-radius:10px;background:var(--line2);cursor:pointer}
+.cv .lp-sw i{position:absolute;top:2px;left:2px;width:16px;height:16px;border-radius:50%;background:#fff;transition:transform .15s ease}
+.cv .lp-sw.on{background:var(--a1)}
+.cv .lp-sw.on i{transform:translateX(16px)}
+.cv .lp-btn{display:inline-flex;align-items:center;gap:4px}
+.cv .lp-btn svg{width:14px;height:14px}
+
+@media (max-width: 767px){
+  .cv .dg-mask{padding:0;align-items:stretch}
+  .cv .dg{width:100%;max-height:none;height:100dvh;border-radius:0;border:0}
+  .cv .dg-in{font-size:16px}
+  .cv .dg-f .btn{min-height:40px}
+}
+@media (prefers-reduced-motion: reduce){
+  .cv .lp-sw i{transition:none}
+}

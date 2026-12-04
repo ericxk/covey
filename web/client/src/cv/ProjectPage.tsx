@@ -15,8 +15,10 @@ import { TIMELINE_ID } from './ProjectReport';
 import { Head } from './Shell';
 import { Pill } from './ui';
 import { haltWords, isHalted, leadOf, metrics, ownTopics, projectNote, projectPill, type ProjectMetrics } from './projectData';
-import { TopicBadge } from './RoleAvatar';
+import { RoleAvatar, TopicBadge } from './RoleAvatar';
 import { ProjectMenu, ProjectOps } from './ProjectOps';
+import { LeadProfileButton } from './LeadProfileDialog';
+import { hasOwnName, isStanding, leadLabel } from './leadProfile';
 import { useOutboxOp } from './sendOp';
 import { setProjectDefaultView, useProjectDefaultView, type ProjectDefaultView } from './sidePrefs';
 import './recover.css';
@@ -186,10 +188,14 @@ const ProjectPage: React.FC = () => {
                   {topics.length ? <span className="tdr-n">{topics.length}</span> : null}
                 </button>
               ) : null}
+              <LeadProfileButton p={p} />
               {halted ? null : <ProjectMenu key={p.key} p={p} />}
             </>
-          ) : halted ? undefined : (
-            <ProjectMenu key={p.key} p={p} />
+          ) : (
+            <>
+              <LeadProfileButton p={p} compact />
+              {halted ? null : <ProjectMenu key={p.key} p={p} />}
+            </>
           )
         }
       />
@@ -213,6 +219,15 @@ const ProjectPage: React.FC = () => {
               room={{ lead: { key: lead.key, project: p.key } }}
               head={
                 <div className="rm-lead-head">
+                  {/* 负责人资料（v66）：起了名字、选了头像的，在对话顶上写它是谁；常驻专项带一句 */}
+                  {hasOwnName(p) || isStanding(p) ? (
+                    <span className="rm-lead-who" data-testid="lead-who">
+                      <RoleAvatar name={p.avatar} size={18} />
+                      <b>{leadLabel(p)}</b>
+                      {isStanding(p) ? <span className="rm-lead-stand">常驻</span> : null}
+                      {p.lead_profile?.scope ? <span className="t3 rm-lead-scope">{p.lead_profile.scope}</span> : null}
+                    </span>
+                  ) : null}
                   <span className="rm-lead-links">
                     <Link className="t3 rm-lead-note" to={briefTo}>查看简报 ›</Link>
                     <Link className="t3 rm-lead-note" to="/butler">前往大厅 ›</Link>

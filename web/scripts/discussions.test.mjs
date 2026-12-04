@@ -113,3 +113,12 @@ test('推来的设置条目：形状对才认，不对当没推过', () => {
   assert.equal(D.discussionOf({ ...view, discussion: { id: 'bad' } }), undefined);
   assert.equal(D.discussionOf({ ...view, timeline: {} }), undefined);
 });
+
+test('快照里专项条目的 lead_profile：五项按类型读、文字按上限截，不是对象就不带', () => {
+  assert.equal(D.leadProfileOf(undefined), undefined);
+  assert.equal(D.leadProfileOf('x'), undefined);
+  assert.deepEqual(D.leadProfileOf({ name: ' 小林 ', avatar: 'G-3', scope: '前端', persona: 'p', standing: true }),
+    { name: '小林', avatar: 'G-3', persona: 'p', scope: '前端', standing: true });
+  assert.deepEqual(D.leadProfileOf({ name: 'n'.repeat(30), avatar: '坏 头像', standing: 'yes' }),
+    { name: 'n'.repeat(20), avatar: '', persona: '', scope: '', standing: false });
+});

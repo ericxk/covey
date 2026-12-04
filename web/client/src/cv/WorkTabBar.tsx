@@ -1,14 +1,17 @@
-/** 方案 1 主区顶部多话题 / 多专项工作标签栏：支持常驻挂起活跃标签、状态点显示、点击秒切、关闭与 Alt+1..9 快捷键。 */
+/** 方案 1 主区顶部多话题 / 多专项 / 多讨论组工作标签栏：支持常驻挂起活跃标签、状态点显示、点击秒切、关闭与 Alt+1..9 快捷键。 */
 import React, { useEffect, useMemo, useRef } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
-import { Folder, LayoutDashboard, X } from 'lucide-react';
-import type { SnapshotProject, SnapshotTopic } from '@shared/api.interface';
-import { useSnapshot } from '@client/src/hooks/use-workbench';
+import { Folder, LayoutDashboard, UsersRound, X } from 'lucide-react';
+import type { DiscussionSummary, SnapshotProject, SnapshotTopic } from '@shared/api.interface';
+import { useDiscussions, useSettings, useSnapshot } from '@client/src/hooks/use-workbench';
 import { intentProps } from '@client/src/lib/navIntent';
 import { Dot } from './ui';
 import { listTone } from './topicText';
 import { groupTag } from './groups';
 import { type ToneKey } from './lib';
+import { RoleAvatar } from './RoleAvatar';
+import { hasOwnName, leadLabel } from './leadProfile';
+import { discussionsOn, stateOf } from './discussionView';
 import {
   closeOtherWorkTabs,
   closeWorkTab,
@@ -28,6 +31,11 @@ export const WorkTabBar: React.FC = () => {
   const { data: snap } = useSnapshot();
   const tabs: readonly WorkTab[] = useWorkTabs();
   const stripRef = useRef<HTMLDivElement>(null);
+  // 讨论组标签（v66）：讨论组开着、标签栏里有讨论组时才取列表（侧栏开着讨论组一节时本来就在取，同一份缓存）
+  const settings = useSettings().data?.data;
+  const groupsOn: boolean = discussionsOn(settings?.discussions, settings?.ops);
+  const hasGroupTab: boolean = tabs.some((t: WorkTab) => t.type === 'discussion');
+  const groups = useDiscussions(groupsOn && hasGroupTab);
 
   // 每次路由变化时自动记录非设置工作区地址，并将访问的话题/专项挂进标签栏
   useEffect(() => {
@@ -47,10 +55,18 @@ export const WorkTabBar: React.FC = () => {
     return m;
   }, [snap?.projects]);
 
+  const groupMap = useMemo(() => {
+    const m = new Map<string, DiscussionSummary>();
+    for (const d of groups.data?.data.items ?? []) m.set(d.id, d);
+    return m;
+  }, [groups.data]);
+  // 讨论组列表取到了才清讨论组标签；讨论组关了（设置快照到了、开关是关的）就都清掉
+  const groupKeys: ReadonlySet<string> | null = groups.data ? new Set(groupMap.keys()) : settings && !groupsOn ? new Set<string>() : null;
+
   useEffect(() => {
     if (!snap || (!snap.topics.length && !snap.projects.length)) return;
-    pruneWorkTabs(new Set(topicMap.keys()), new Set(projectMap.keys()));
-  }, [snap, topicMap, projectMap]);
+    pruneWorkTabs(new Set(topicMap.keys()), new Set(projectMap.keys()), groupKeys);
+  }, [snap, topicMap, projectMap, groupKeys]);
 
   // Alt+1..9 瞬切第 1–9 个工作标签
   useEffect(() => {
@@ -94,15 +110,39 @@ export const WorkTabBar: React.FC = () => {
         <LayoutDashboard aria-hidden="true" />
         <span>看板</span>
       </Link>
-      <div className="wt-strip" ref={stripRef} role="tablist" aria-label="已打开的话题与专项">
+      <div className="wt-strip" ref={stripRef} role="tablist" aria-label="已打开的话题、专项与讨论组">
         {tabs.map((tb: WorkTab, idx: number) => {
           const id: string = tabId(tb);
           const to: string = tabPath(tb);
           const isOn: boolean = id === activeId;
           const shortcut: string = idx < 9 ? `（Alt+${idx + 1}）` : '';
+          if (tb.type === 'discussion') {
+            const d: DiscussionSummary | undefined = groupMap.get(tb.key);
+            const title: string = d?.title ?? '讨论组';
+            const st = d ? stateOf(d) : null;
+            return (
+              <div
+                key={id}
+                data-tab-id={id}
+                role="tab"
+                aria-selected={isOn}
+                className={`wt-tab${isOn ? ' on' : ''}`}
+                onAuxClick={(e: React.MouseEvent) => { if (e.button === 1) onClose(tb, e); }}
+              >
+                <Link to={to} className="wt-link" title={`讨论组「${title}」${st ? ` · ${st.word}` : ''}${shortcut}`} {...intentProps(to)}>
+                  {st && st.tone !== 'idle' ? <Dot tone={st.tone} /> : <UsersRound className="wt-ic" aria-hidden="true" />}
+                  <span className="wt-lbl">{title}</span>
+                </Link>
+                <button type="button" className="wt-x" aria-label={`关闭标签 ${title}`} title="关闭标签" onClick={(e: React.MouseEvent) => onClose(tb, e)}>
+                  <X aria-hidden="true" />
+                </button>
+              </div>
+            );
+          }
           if (tb.type === 'project') {
             const p: SnapshotProject | undefined = projectMap.get(tb.key);
-            const title: string = p?.title ?? tb.key;
+            // 负责人资料（v66）：起了名字的写名字，头像是负责人的
+            const title: string = p ? leadLabel(p) : tb.key;
             const lead: SnapshotTopic | undefined = p?.lead_topic_key ? topicMap.get(p.lead_topic_key) : undefined;
             const leadTone: ToneKey | null = lead ? listTone(lead) : null;
             const showDot: boolean = !!leadTone && (leadTone === 'waiting' || leadTone === 'stopped' || leadTone === 'stuck' || leadTone === 'running' || leadTone === 'result');
@@ -115,8 +155,13 @@ export const WorkTabBar: React.FC = () => {
                 className={`wt-tab${isOn ? ' on' : ''}`}
                 onAuxClick={(e: React.MouseEvent) => { if (e.button === 1) onClose(tb, e); }}
               >
-                <Link to={to} className="wt-link" title={`与「${title}」负责人对话${shortcut}`} {...intentProps(to)}>
-                  {showDot && leadTone ? <Dot tone={leadTone} /> : <Folder className="wt-ic" aria-hidden="true" />}
+                <Link to={to} className="wt-link" title={`${p && title !== p.title ? `${title} · 专项「${p.title}」` : `与「${title}」负责人对话`}${shortcut}`} {...intentProps(to)}>
+                  {p && (hasOwnName(p) || p.lead_profile?.avatar) ? (
+                    <span className="wt-av">
+                      <RoleAvatar name={p.avatar} size={16} />
+                      {showDot && leadTone ? <Dot tone={leadTone} /> : null}
+                    </span>
+                  ) : showDot && leadTone ? <Dot tone={leadTone} /> : <Folder className="wt-ic" aria-hidden="true" />}
                   <span className="wt-lbl">{title}</span>
                 </Link>
                 <button type="button" className="wt-x" aria-label={`关闭标签 ${title}`} title="关闭标签" onClick={(e: React.MouseEvent) => onClose(tb, e)}>

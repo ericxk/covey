@@ -55,6 +55,7 @@ export const SearchPage = page(() => import('./Search'));
 export const UsageMoved = page(() => import('./UsagePage'));
 export const MemoryMoved = page(() => import('./MemoryCenter'));
 export const SchedulesPage = page(() => import('./SchedulesPage'));
+export const DiscussionPage = page(() => import('./DiscussionPage'));
 
 /** 首屏以后空闲时先取的页：常去的在前，一页一页取，不和首屏数据抢 */
 const WARM: readonly Page[] = [ButlerPage, TopicPage, TopicsPage, ProjectsPage, ProjectPage, SettingsPage, SearchPage];

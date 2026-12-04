@@ -21,7 +21,7 @@ import type {
   UploadPartRequest,
   UploadStartRequest,
   UploadStartResponse, MainMemoryResponse, UpgradeResponse, QuotaResponse, MemoryKeyResponse, SchedulesResponse, HomeFilesResponse,
-  SnapshotReply,
+  SnapshotReply, DiscussionsResponse, DiscussionResponse,
 } from '@shared/api.interface';
 
 /* ---- 灵敏度根治的几项可选契约（T1081，K1–K5）：类型由服务端一侧统一维护（shared/api.interface.ts，T1082 落地）。
@@ -195,6 +195,20 @@ export async function fetchSchedules(): Promise<SchedulesResponse | null> {
   const res = await axiosForBackend({ url: '/api/schedules', method: 'GET' });
   const d = res.data as SchedulesResponse | '';
   return d && typeof d === 'object' && d.data && typeof d.data === 'object' ? d : null;
+}
+
+/** v66：讨论组列表（设置条目 discussions：开关、能拉进来的成员、各讨论组、大厅的接力）；Covey 没推过时是 null（空响应体） */
+export async function fetchDiscussions(): Promise<DiscussionsResponse | null> {
+  const res = await axiosForBackend({ url: '/api/discussions', method: 'GET' });
+  const d = res.data as DiscussionsResponse | '';
+  return d && typeof d === 'object' && d.data && Array.isArray(d.data.items) ? d : null;
+}
+
+/** v66：一个讨论组的时间线（设置条目 discussion:<id>）；Covey 没推过（或讨论组已删）时是 null */
+export async function fetchDiscussion(id: string): Promise<DiscussionResponse | null> {
+  const res = await axiosForBackend({ url: '/api/discussions', method: 'GET', params: { key: `discussion:${id}` } });
+  const d = res.data as DiscussionResponse | '';
+  return d && typeof d === 'object' && d.data && Array.isArray(d.data.timeline) ? d : null;
 }
 
 /** v52：主目录的文件（设置条目 home_files：AGENTS.md 全文、快照、仓库预览）；Covey 没推过时是 null（空响应体） */

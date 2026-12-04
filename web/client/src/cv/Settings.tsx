@@ -3,6 +3,7 @@ import React, { Suspense, lazy, useMemo, useState } from 'react';
 import { Link, Navigate, NavLink, useLocation, useParams } from 'react-router-dom';
 import { ArrowLeft } from 'lucide-react';
 import type {
+  DiscussionSwitches,
   SettingsConfigPage,
   SettingsData,
   SettingsError,
@@ -112,6 +113,47 @@ const ProjectViewPrefCard: React.FC = () => {
                 简报优先
               </button>
             </div>
+          </div>
+        </div>
+      </div>
+    </section>
+  );
+};
+
+/** v66：讨论组、依次接手（接力）、飞书群里点名负责人这三个开关和认领路由的轻模型，只读：都是服务的环境变量，改了重启服务才生效。
+ *  旧 Covey 不推 discussions，这一节不画 */
+const DiscussionSwitchesCard: React.FC<{ sw: DiscussionSwitches }> = ({ sw }) => {
+  const rows: { label: string; on: boolean; env: string; what: string }[] = [
+    { label: '讨论组', on: sw.on, env: 'COVEY_DISCUSSIONS', what: '侧栏「讨论组」：拉几位负责人一起聊，不 @ 时按职责认领由谁接' },
+    { label: '依次接手', on: sw.baton, env: 'COVEY_BATON', what: '大厅里同时 @ 几位负责人时按点的顺序一位接一位回，不再由管家归口' },
+    { label: '飞书群点名负责人', on: sw.lead_mentions, env: 'COVEY_LEAD_MENTIONS', what: '飞书群里点名某位负责人时由它直接接话' },
+  ];
+  const models: [string, string][] = Object.entries(sw.claim_model.models);
+  return (
+    <section className="st-sec" data-testid="settings-discussions">
+      <h3 className="st-h">讨论组与认领</h3>
+      <div className="st-list st-card">
+        {rows.map((r) => (
+          <div className="st-item" key={r.label}>
+            <div className="st-item-t">
+              <div className="st-item-l">{r.label}</div>
+              <div className="st-item-d">{r.what}</div>
+            </div>
+            <div className="st-item-c">
+              <span className={`st-tag st-sw-${r.on ? 'on' : 'off'}`} title={`环境变量 ${r.env}`}>{r.on ? '开着' : '关着'}</span>
+            </div>
+          </div>
+        ))}
+        <div className="st-item">
+          <div className="st-item-t">
+            <div className="st-item-l">认领路由的轻模型</div>
+            <div className="st-item-d">
+              讨论组里没人 @ 时，问它一次该由谁接；改环境变量 {sw.claim_model.env || 'COVEY_CLAIM_MODEL'} 后重启服务生效，这里只能看
+              {models.length ? <span className="st-models">{models.map(([h, m]) => `${h}：${m || '它自己的默认'}`).join(' · ')}</span> : null}
+            </div>
+          </div>
+          <div className="st-item-c">
+            <span className="st-val mono" data-testid="claim-model">{sw.claim_model.set || '没设'}</span>
           </div>
         </div>
       </div>
@@ -293,6 +335,7 @@ const SettingsPage: React.FC = () => {
                   </>
                 )}
               {tab === 'config' && !searching ? <ProjectViewPrefCard /> : null}
+              {tab === 'config' && !searching && snap.data.discussions ? <DiscussionSwitchesCard sw={snap.data.discussions} /> : null}
               {SessionsPanel && tab === 'config' && !searching ? <Suspense fallback={null}><SessionsPanel /></Suspense> : null}
             </div>
           ) : (

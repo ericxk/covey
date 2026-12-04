@@ -105,6 +105,11 @@ span.who{display:inline-flex;align-items:center;gap:4px;vertical-align:middle;mi
 .rc .rc-d{width:12px;height:12px;color:var(--t3)}
 .rc.bad{cursor:default;border-color:var(--st-stopped);color:var(--st-stopped);white-space:normal;height:auto;min-height:26px;padding:4px 10px;line-height:1.35}
 .rc.bad svg{color:var(--st-stopped)}
+/* v66 接力：依次接手的几位，按顺序排成一行；不是菜单，不变手型 */
+.rc.rc-baton{cursor:default;gap:6px}
+.rc.rc-baton:hover{border-color:var(--line2);color:var(--t2)}
+.rc.rc-baton .who .a-avatar,.rc.rc-baton .who .rm-pic img{width:16px;height:16px}
+.rc-arrow{color:var(--t3);font-size:11px}
 .rc-menu{min-width:220px}
 .rc-menu .rc-h{padding:2px 8px 4px;font-size:12px;white-space:normal;line-height:1.4}
 .rc-menu .rc-cur{display:flex;align-items:center;gap:8px;height:28px;padding:0 8px;font-size:13px;color:var(--t1)}

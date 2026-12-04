@@ -179,7 +179,7 @@ test('保活冻结挡板（T1081 二期）：没放开时父组件重画一律�
   assert.match(wb, /enabled: enabled && live,/u, '大厅藏着时不轮询');
   assert.match(wb, /\.\.\.quietWhenHidden\(live\),/u, '快照藏着时不收通知');
   assert.match(wb, /const AUX = \{ staleTime: 30_000, refetchOnWindowFocus: false \} as const;/u);
-  assert.equal((wb.match(/\.\.\.useAux\(\)/gu) ?? []).length, 6, '设置、整理、记忆索引、版本、额度、周期任务都 30 秒新鲜');
+  assert.equal((wb.match(/\.\.\.useAux\(\)/gu) ?? []).length, 7, '设置、整理、记忆索引、版本、额度、周期任务、讨论组列表都 30 秒新鲜');
   assert.match(read('cv/ui.tsx'), /if \(!live\) return undefined;/u, '计时藏着时停');
   const css = read('cv/snappy.css');
   assert.match(css, /\.cv \.kp\.kp-off\{content-visibility:hidden;position:absolute;inset:0;z-index:-1;contain:strict\}/u);

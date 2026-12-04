@@ -53,6 +53,17 @@ export function profileShape(v: unknown): { profile: Partial<LeadProfile> } | { 
   return { profile: out };
 }
 
+/** 快照里专项条目的 lead_profile（Covey 推来的，core/projects.py lead_profile 的五项）：文字按上限截、standing 是真假；
+ *  不是对象（旧 Covey 没推）就是 undefined，页面照旧用专项名和专项的头像 */
+export function leadProfileOf(v: unknown): LeadProfile | undefined {
+  if (!isObj(v)) return undefined;
+  const raw: Record<string, unknown> = obj(v);
+  const text = (k: 'name' | 'scope' | 'persona'): string =>
+    (typeof raw[k] === 'string' ? Array.from((raw[k] as string).trim()).slice(0, LEAD_PROFILE_LIMITS[k]).join('') : '');
+  const avatar: string = typeof raw.avatar === 'string' && LEAD_AVATAR_RE.test(raw.avatar) ? raw.avatar : '';
+  return { name: text('name'), avatar, persona: text('persona'), scope: text('scope'), standing: raw.standing === true };
+}
+
 /** project_create：不带 topic_key、project_key；name 必填，goal、profile 可选 */
 export function projectCreateShape(payload: Record<string, unknown>, topicKey: string, projectKey: string): Shape {
   if (topicKey || projectKey) return { error: 'project_create 不带 topic_key、project_key' };

@@ -1,0 +1,166 @@
+/* 讨论组（v66）：讨论组页、认领标签、接力进度，侧栏「讨论组」一节和负责人资料的几处小件。
+   只用发丝线和中性灰分层，颜色只表示状态（docs/ui.md 1、2.2）；不加渐变、光晕、左侧彩条；字号、间距在刻度里。 */
+
+/* ---- 成员头像 ---- */
+.cv .dz-face{display:inline-flex;flex:none}
+.cv .dz-face .a-avatar{display:block;border-radius:50%;object-fit:cover}
+.cv .dz-faces{display:inline-flex;align-items:center;flex:none}
+.cv .dz-fw{position:relative;display:inline-flex;margin-left:-4px;border:2px solid var(--s1);border-radius:50%;background:var(--s1)}
+.cv .dz-fw:first-child{margin-left:0}
+.cv .dz-crown{position:absolute;top:-6px;right:-4px;width:10px;height:10px;color:var(--wait);fill:var(--wait)}
+.cv .dz-more{margin-left:4px;font:11px/16px var(--mono);color:var(--t3)}
+
+/* ---- 讨论组页 ---- */
+.cv .dz-page{display:flex;flex-direction:column;flex:1;min-height:0}
+.cv .dz-state{display:inline-flex;align-items:center;gap:6px;height:22px;padding:0 8px;border-radius:11px;font-size:12px;white-space:nowrap;flex-shrink:0;color:var(--t2);background:var(--mute-bg)}
+.cv .dz-state.tone-running{color:var(--run);background:var(--run-bg)}
+.cv .dz-state.tone-waiting{color:var(--wait);background:var(--wait-bg)}
+.cv .dz-state .dot{width:6px;height:6px}
+.cv .dz-scroll{flex:1;min-height:0;overflow-y:auto}
+.cv .dz-in{max-width:820px;margin:0 auto;padding:16px 24px 24px;display:flex;flex-direction:column;gap:4px}
+.cv .dz-omit{align-self:center;margin-bottom:8px;padding:2px 10px;border-radius:10px;font-size:12px;line-height:18px;color:var(--t3);background:var(--s2)}
+.cv .dz-empty{margin-top:48px}
+.cv .dz-line{display:flex;gap:12px;padding:10px 0;border-bottom:1px solid var(--line)}
+.cv .dz-line:last-child{border-bottom:0}
+.cv .dz-line.pending{opacity:.86}
+.cv .dz-lav{flex:none;width:28px;padding-top:2px}
+.cv .dz-me{display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;border-radius:50%;font-size:12px;font-weight:500;color:var(--t1);background:var(--s3)}
+.cv .dz-me.person{background:var(--s2);color:var(--t2)}
+.cv .dz-lb{flex:1;min-width:0}
+.cv .dz-lh{display:flex;align-items:center;gap:8px;min-height:20px}
+.cv .dz-lh b{font-size:13px;line-height:20px;font-weight:600;color:var(--t1);white-space:nowrap}
+.cv .dz-lp{font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.cv .dz-tm{font-size:12px;white-space:nowrap;font-variant-numeric:tabular-nums}
+.cv .dz-leg{flex-shrink:0;white-space:nowrap;height:18px;padding:0 6px;border:1px solid var(--line2);border-radius:9px;font-size:11px;line-height:16px;color:var(--t2)}
+.cv .dz-lt{margin-top:2px;color:var(--t2)}
+.cv .dz-lt .mdans{font-size:14px;line-height:24px}
+.cv .dz-act{display:inline-flex;align-items:center;gap:4px;height:22px;padding:0 6px;border:0;border-radius:6px;background:none;color:var(--t3);font-size:12px;cursor:pointer}
+.cv .dz-act svg{width:12px;height:12px}
+.cv .dz-act:hover{background:var(--hover);color:var(--t1)}
+.cv .dz-line:not(:hover) .dz-lh .dz-act{opacity:0}
+.cv .dz-line:focus-within .dz-lh .dz-act{opacity:1}
+.cv .dz-lc{margin-top:6px}
+.cv .dz-receipt{margin-top:6px;display:flex;align-items:center;gap:8px;font-size:12px;line-height:18px;color:var(--t3)}
+.cv .dz-receipt.ok{color:var(--t2)}
+.cv .dz-receipt.bad{color:var(--fail-t)}
+.cv .dz-bot{align-self:center;display:inline-flex;align-items:center;gap:6px;max-width:100%;margin:8px 0;padding:4px 12px;border-radius:12px;font-size:12px;line-height:18px;color:var(--t2);background:var(--s2)}
+.cv .dz-bot svg{flex:none;width:14px;height:14px;color:var(--t3)}
+.cv .dz-foot{flex:none;display:flex;flex-direction:column;gap:6px;padding:0 0 4px}
+.cv .dz-foot > .dz-baton,.cv .dz-foot > .dz-note{margin:0 24px}
+.cv .dz-note{display:flex;align-items:center;gap:8px;margin:8px 24px 0;padding:6px 12px;border:1px solid var(--line);border-radius:10px;font-size:13px;line-height:20px;color:var(--t2)}
+.cv .dz-note b{font-weight:600;color:var(--t1)}
+.cv .dz-note.warn{border-color:var(--wait);color:var(--t1)}
+.cv .dz-note .sp,.cv .dz-baton .sp,.cv .dz-danger .sp{flex:1}
+.cv .dz-asks{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin:8px 24px 0;padding:6px 12px;border-radius:10px;font-size:13px;line-height:20px;background:var(--wait-bg)}
+.cv .dz-aw{flex-shrink:0;white-space:nowrap;font-weight:600;color:var(--wait)}
+.cv .dz-ask{display:inline-flex;align-items:center;gap:6px;color:var(--t1);text-decoration:none}
+.cv .dz-ask:hover{text-decoration:underline}
+
+/* ---- 认领标签 ---- */
+.cv .dz-claimw{position:relative;display:inline-flex;max-width:100%}
+.cv .dz-claim{display:inline-flex;align-items:center;gap:6px;max-width:100%;height:24px;padding:0 8px;border:1px solid var(--line2);border-radius:12px;background:var(--s1);color:var(--t2);font-size:12px;white-space:nowrap;cursor:pointer}
+.cv .dz-claim:hover,.cv .dz-claim.open{border-color:var(--t3);color:var(--t1)}
+.cv .dz-layer{flex-shrink:0;font-weight:500;color:var(--t1)}
+.cv .dz-claim.by-fallback .dz-layer{color:var(--wait)}
+.cv .dz-claim.by-reassigned .dz-layer{color:var(--accent-t)}
+.cv .dz-sure{flex-shrink:0;font:11px/16px var(--mono);color:var(--t3)}
+.cv .dz-to{min-width:0;overflow:hidden;text-overflow:ellipsis}
+.cv .dz-prev{flex-shrink:0;color:var(--t3)}
+.cv .dz-d{flex:none;width:12px;height:12px;color:var(--t3)}
+.cv .dz-pop{position:absolute;top:28px;left:0;z-index:30;width:320px;max-width:80vw;display:flex;flex-direction:column;gap:6px;padding:10px 12px;border:1px solid var(--line2);border-radius:10px;background:var(--s1);box-shadow:0 12px 32px rgba(0,0,0,.24)}
+.cv.light .dz-pop{box-shadow:0 12px 32px rgba(17,19,24,.12)}
+.cv .dz-pl{font-size:13px;line-height:20px;color:var(--t1)}
+.cv .dz-pl b{font-weight:600}
+.cv .dz-pr{font-size:12px;line-height:18px;color:var(--t2)}
+.cv .dz-pr.bad{color:var(--fail-t)}
+.cv .dz-hist{display:flex;flex-direction:column;gap:2px;padding-top:6px;border-top:1px solid var(--line)}
+.cv .dz-hh{font-size:11px;line-height:16px;color:var(--t3)}
+.cv .dz-hl{font-size:12px;line-height:18px;color:var(--t3)}
+.cv .dz-rbtn{align-self:flex-start;display:inline-flex;align-items:center;gap:4px}
+.cv .dz-rbtn svg{width:12px;height:12px}
+.cv .dz-picks{display:flex;flex-direction:column;gap:2px}
+.cv .dz-pick{display:flex;align-items:center;gap:8px;height:28px;padding:0 8px;border:0;border-radius:6px;background:none;color:var(--t1);font-size:13px;text-align:left;cursor:pointer}
+.cv .dz-pick:hover{background:var(--hover)}
+.cv .dz-on{width:14px;height:14px;margin-left:auto;color:var(--t3)}
+
+/* ---- 接力进度 ---- */
+.cv .dz-baton{display:flex;align-items:center;gap:8px;min-height:36px;padding:4px 12px;border:1px solid var(--line);border-radius:10px;font-size:13px;line-height:20px;color:var(--t2);background:var(--s1)}
+.cv .dz-bl{flex-shrink:0;white-space:nowrap;font-size:12px;font-weight:500;color:var(--run)}
+.cv .dz-bn{flex-shrink:0;font-size:12px;color:var(--t3);font-variant-numeric:tabular-nums}
+.cv .dz-bw{display:inline-flex;align-items:center;gap:6px;min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.cv .dz-bw b{font-weight:500;color:var(--t1)}
+.cv .dz-bad{font-size:12px;color:var(--fail-t)}
+.cv .dz-baton .btn{display:inline-flex;align-items:center;gap:4px;flex:none}
+.cv .dz-baton .btn svg{width:12px;height:12px}
+.cv .dz-hall{flex:none;padding:8px 24px 0}
+
+/* ---- 新建、管理讨论组 ---- */
+.cv .dz-mlist{display:flex;flex-direction:column;border:1px solid var(--line);border-radius:10px;max-height:340px;overflow-y:auto}
+.cv .dz-mrow{display:flex;align-items:center;gap:8px;padding:8px 12px;border-bottom:1px solid var(--line)}
+.cv .dz-mrow:last-child{border-bottom:0}
+.cv .dz-mrow.on{background:var(--accent-bg)}
+.cv .dz-mrow.full{opacity:.5}
+.cv .dz-mpick{flex:1;min-width:0;display:flex;align-items:center;gap:10px;cursor:pointer}
+.cv .dz-mpick input{flex:none;width:16px;height:16px;margin:0;accent-color:var(--a1)}
+.cv .dz-mt{flex:1;min-width:0;display:flex;flex-direction:column}
+.cv .dz-mn{display:flex;align-items:center;gap:6px;font-size:13px;line-height:20px;font-weight:500;color:var(--t1);white-space:nowrap;overflow:hidden}
+.cv .dz-ms{font-size:12px;line-height:18px;color:var(--t3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.cv .dz-proj{font-size:12px;font-weight:400;color:var(--t3);overflow:hidden;text-overflow:ellipsis}
+.cv .dz-standing{display:inline-flex;align-items:center;gap:2px;flex-shrink:0;white-space:nowrap;font-size:11px;font-weight:400;color:var(--t2)}
+.cv .dz-standing svg{width:10px;height:10px}
+.cv .dz-host{flex-shrink:0;white-space:nowrap;display:inline-flex;align-items:center;gap:4px;height:22px;padding:0 8px;border:1px solid transparent;border-radius:11px;background:none;color:var(--t3);font-size:12px;cursor:pointer}
+.cv .dz-host:hover{border-color:var(--line2);color:var(--t1)}
+.cv .dz-host.on{cursor:default;border-color:var(--wait);color:var(--wait)}
+.cv .dz-host svg{width:12px;height:12px}
+.cv .dz-mask{flex-shrink:0;white-space:nowrap;font-size:12px;color:var(--wait);text-decoration:none}
+.cv .dz-none{margin:0;padding:12px;font-size:13px}
+.cv .dz-danger{display:flex;align-items:center;flex-wrap:wrap;gap:8px;padding-top:12px;border-top:1px solid var(--line)}
+.cv .dz-danger .btn{display:inline-flex;align-items:center;gap:4px}
+.cv .dz-danger .btn svg{width:12px;height:12px}
+.cv .dz-dn{font-size:12px}
+.cv .dz-del{color:var(--fail-t)}
+.cv .dz-confirm{display:inline-flex;align-items:center;flex-wrap:wrap;gap:8px;font-size:12px;color:var(--t1)}
+
+/* ---- 侧栏：讨论组一节、新建入口、负责人名字和常驻 ---- */
+.cv .a-side .sec > .a-secadd{margin-left:auto;flex-shrink:0;white-space:nowrap;display:inline-flex;align-items:center;gap:2px;height:20px;padding:0 6px;border:0;border-radius:6px;background:none;color:var(--t3);font:inherit;font-size:11px;letter-spacing:0;cursor:pointer;align-self:center}
+.cv .a-side .sec > .a-secadd:hover{background:var(--hover);color:var(--t1)}
+.cv .a-side .sec > .a-secadd svg{width:12px;height:12px}
+.cv .a-side .sec > .a-secadd + .a-tidy.compact{margin-left:0}
+.cv .a-dz{display:flex;align-items:center;gap:8px;min-height:44px;padding:4px 8px;border-radius:8px;color:inherit;text-decoration:none}
+.cv .a-dz:hover{background:var(--hover)}
+.cv .a-dz.on{background:var(--sel)}
+.cv .a-dz .dz-fw{border-color:var(--side)}
+.cv .a-dz:hover .dz-fw{border-color:var(--hover)}
+.cv .a-dz.on .dz-fw{border-color:var(--sel)}
+.cv .a-dzt{flex:1;min-width:0;display:flex;flex-direction:column}
+.cv .a-dztt{font-size:13px;line-height:20px;font-weight:500;color:var(--t1);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.cv .a-dzs{font-size:12px;line-height:18px;color:var(--t3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.cv .a-dzst{flex-shrink:0;white-space:nowrap;font-size:11px;line-height:16px;color:var(--t3)}
+.cv .a-dzst.tone-running{color:var(--run)}
+.cv .a-dzst.tone-waiting{color:var(--wait)}
+.cv .a-dznone{padding:4px 8px 8px;font-size:12px;line-height:18px;color:var(--t3)}
+/* 起了名字的专项行：名字先占（最多六成宽），专项名用剩下的，放不下的是专项名出省略号 */
+.cv .a-side .a-gname.named .a-gtitle{flex:0 1 auto;max-width:60%}
+.cv .a-side .a-gsub{flex:1 1 0;min-width:0;margin-left:6px;font-size:12px;color:var(--t3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.cv .a-side .a-gstand{flex:none;width:12px;height:12px;margin-left:4px;color:var(--t3)}
+
+/* ---- 专项页：对话顶上的负责人 ---- */
+.cv .rm-lead-who{display:inline-flex;align-items:center;gap:6px;min-width:0;font-size:13px;line-height:20px}
+.cv .rm-lead-who .a-avatar{border-radius:50%}
+.cv .rm-lead-who b{font-weight:600;color:var(--t1);white-space:nowrap}
+.cv .rm-lead-stand{flex-shrink:0;white-space:nowrap;height:18px;padding:0 6px;border:1px solid var(--line2);border-radius:9px;font-size:11px;line-height:16px;color:var(--t2)}
+.cv .rm-lead-scope{font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+
+/* ---- 设置：讨论组与认领（只读） ---- */
+.cv .st-tag.st-sw-on{color:var(--done);border-color:var(--done)}
+.cv .st-models{display:block;margin-top:2px;font-family:var(--mono);font-size:12px;color:var(--t3)}
+
+@media (max-width: 767px){
+  .cv .dz-in{padding:12px 12px 16px}
+  .cv .dz-foot > .dz-baton,.cv .dz-foot > .dz-note,.cv .dz-note,.cv .dz-asks{margin-left:12px;margin-right:12px}
+  .cv .dz-hall{padding:8px 12px 0}
+  .cv .dz-line:not(:hover) .dz-lh .dz-act{opacity:1}
+  .cv .dz-lp,.cv .dz-bw .t3,.cv .dz-bn{display:none}
+  .cv .dz-lh .dz-actw{display:none}
+  .cv .dz-lh .dz-act svg{width:14px;height:14px}
+}

@@ -7,6 +7,6 @@ export { POLL_MS, SLOW_POLL_MS, SNAPSHOT_KEY, turnsKey, ROOM_KEY, roomKey, HOVER
 export { useMe, useCompactSnap, snapshotFetched, seedBootMeta, fetchSnapshotMerged, setPollPath, useSnapshot, useTopicByNumber, useSearch, useStats, useUsage, useUsageDetail, useReport } from './use-snapshot';
 export { afterOf, keepCursor, fetchMerged, useTurns, loadOlderTurns, useRoomTurns, loadOlderRoom } from './use-turns';
 export { topicOfPath, prefetchTurns, hoverPrefetch, useWarmup, abortPrefetch, WARM_STALE_MS } from './use-prefetch';
-export { SETTINGS_KEY, useSettings, TIDY_KEY, MEMORY_KEY, useTidy, useMemory, MEMORY_INDEX_KEY, useMemoryIndex, useMemoryMode, useMemoryKey, UPGRADE_KEY, useUpgrade, QUOTA_KEY, useQuota, SCHEDULES_KEY, useSchedules, HOME_FILES_KEY, useMemoryKeys, useWebOps } from './use-settings-data';
+export { SETTINGS_KEY, useSettings, TIDY_KEY, MEMORY_KEY, useTidy, useMemory, MEMORY_INDEX_KEY, useMemoryIndex, useMemoryMode, useMemoryKey, UPGRADE_KEY, useUpgrade, QUOTA_KEY, useQuota, SCHEDULES_KEY, useSchedules, HOME_FILES_KEY, useMemoryKeys, useWebOps, DISCUSSIONS_KEY, discussionKey, useDiscussions, useDiscussion } from './use-settings-data';
 export type { MemoryMode } from './use-settings-data';
 export { useProjectDetail, withDetail, useProjectFull, hoverProject } from './use-project';

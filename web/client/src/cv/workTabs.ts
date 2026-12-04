@@ -1,7 +1,9 @@
-/** 方案 1 顶部多话题/多专项工作标签栏的状态与纯函数（持久化到 localStorage）。 */
+/** 方案 1 顶部多话题 / 多专项 / 多讨论组工作标签栏的状态与纯函数（持久化到 localStorage）。 */
 import { useSyncExternalStore } from 'react';
 
-export type WorkTabKind = 'topic' | 'project';
+/** 讨论组（v66）也能挂进标签栏，和话题、专项一起秒切 */
+export type WorkTabKind = 'topic' | 'project' | 'discussion';
+const KINDS: readonly WorkTabKind[] = ['topic', 'project', 'discussion'];
 
 export interface WorkTab {
   type: WorkTabKind;
@@ -15,10 +17,14 @@ export const MAX_WORK_TABS = 12;
 export const tabId = (t: WorkTab): string => `${t.type}:${t.key}`;
 
 export const tabPath = (t: WorkTab): string =>
-  t.type === 'project' ? `/projects/${encodeURIComponent(t.key)}` : `/topics/${encodeURIComponent(t.key)}`;
+  t.type === 'project' ? `/projects/${encodeURIComponent(t.key)}`
+    : t.type === 'discussion' ? `/discussions/${encodeURIComponent(t.key)}`
+      : `/topics/${encodeURIComponent(t.key)}`;
 
-/** 把路径解析成可挂进工作标签栏的项（话题页或专项页）；看板、大厅、设置等不是工作标签 */
+/** 把路径解析成可挂进工作标签栏的项（话题页、专项页或讨论组页）；看板、大厅、设置等不是工作标签 */
 export function parseWorkRoute(pathname: string): WorkTab | null {
+  const dm: RegExpMatchArray | null = /^\/discussions\/([0-9a-f]{16})$/u.exec(pathname);
+  if (dm) return { type: 'discussion', key: dm[1] };
   const tm: RegExpMatchArray | null = /^\/topics\/([^/]+)$/u.exec(pathname);
   if (tm) {
     try {
@@ -69,13 +75,16 @@ export function removeTab(
   return { tabs: next, nextPath: tabPath(pick) };
 }
 
-/** 快照加载后清理已不存在的话题或专项标签 */
+/** 快照加载后清理已不存在的话题或专项标签；discussionKeys 是讨论组列表里的 id，还没取到（null）时讨论组标签不动 */
 export function pruneTabs(
   tabs: readonly WorkTab[],
   topicKeys: ReadonlySet<string>,
   projectKeys: ReadonlySet<string>,
+  discussionKeys: ReadonlySet<string> | null = null,
 ): WorkTab[] {
-  const next: WorkTab[] = tabs.filter((t: WorkTab) => (t.type === 'topic' ? topicKeys.has(t.key) : projectKeys.has(t.key)));
+  const next: WorkTab[] = tabs.filter((t: WorkTab) => (t.type === 'topic' ? topicKeys.has(t.key)
+    : t.type === 'project' ? projectKeys.has(t.key)
+      : !discussionKeys || discussionKeys.has(t.key)));
   return next.length === tabs.length ? (tabs as WorkTab[]) : next;
 }
 
@@ -91,8 +100,8 @@ export function parseStoredTabs(raw: string | null): WorkTab[] {
       if (!item || typeof item !== 'object') continue;
       const type = (item as { type?: unknown }).type;
       const key = (item as { key?: unknown }).key;
-      if ((type !== 'topic' && type !== 'project') || typeof key !== 'string' || !key) continue;
-      const t: WorkTab = { type, key };
+      if (!KINDS.includes(type as WorkTabKind) || typeof key !== 'string' || !key) continue;
+      const t: WorkTab = { type: type as WorkTabKind, key };
       const id: string = tabId(t);
       if (seen.has(id)) continue;
       seen.add(id);
@@ -170,9 +179,9 @@ export function closeOtherWorkTabs(currentPath: string): void {
   saveTabs(cur ? [cur] : []);
 }
 
-export function pruneWorkTabs(topicKeys: ReadonlySet<string>, projectKeys: ReadonlySet<string>): void {
+export function pruneWorkTabs(topicKeys: ReadonlySet<string>, projectKeys: ReadonlySet<string>, discussionKeys: ReadonlySet<string> | null = null): void {
   if (!tabsState.length) return;
-  const next: WorkTab[] = pruneTabs(tabsState, topicKeys, projectKeys);
+  const next: WorkTab[] = pruneTabs(tabsState, topicKeys, projectKeys, discussionKeys);
   if (next !== tabsState) saveTabs(next);
 }
 

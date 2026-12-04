@@ -89,6 +89,8 @@
     "test:quota": "node --import ./scripts/alias.mjs --test scripts/quota.test.mjs",
     "test:schedules": "node --import ./scripts/alias.mjs --test scripts/schedules.test.mjs",
     "test:discussions": "node --import ./scripts/alias.mjs --test scripts/discussions.test.mjs",
+    "test:discussion-view": "node --import ./scripts/alias.mjs --test scripts/discussion-view.test.mjs",
+    "test:lead-profile": "node --import ./scripts/alias.mjs --test scripts/lead-profile.test.mjs",
     "test:boardrail": "node --import ./scripts/alias.mjs --test scripts/rail-data.test.mjs",
     "test:progress": "node --import ./scripts/alias.mjs --test scripts/progress.test.mjs",
     "test:brief": "node --import ./scripts/alias.mjs --test scripts/brief.test.mjs",

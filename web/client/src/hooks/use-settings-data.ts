@@ -8,8 +8,11 @@ import type {
   MemoryIndex,
   MemoryKeyResponse,
   SchedulesResponse,
+  DiscussionsResponse,
+  DiscussionResponse,
+  BatonChain,
 } from '@shared/api.interface';
-import { fetchSettings, fetchTidy, fetchMemory, fetchMemoryKey, fetchUpgrade, fetchQuota, fetchSchedules } from '@client/src/api/workbench';
+import { fetchSettings, fetchTidy, fetchMemory, fetchMemoryKey, fetchUpgrade, fetchQuota, fetchSchedules, fetchDiscussions, fetchDiscussion } from '@client/src/api/workbench';
 import { usePaneActive } from '@client/src/lib/keepAlive';
 import { KEEP_MS, quietWhenHidden } from './query-shared';
 
@@ -127,6 +130,41 @@ export const useSchedules = (enabled = true) =>
     enabled,
     refetchInterval: (q): number => (q.state.data?.data.items.some((x) => x.running) ? 5000 : 30000),
     ...useAux(),
+    gcTime: KEEP_MS,
+    retry: 1,
+  });
+
+/** v66：讨论组。列表和每个讨论组的时间线都挂在这个前缀下，discuss_* 回执后（opTrack.pullPlan 的 discussions）一起重取开着的那几份 */
+export const DISCUSSIONS_KEY = ['discussions'] as const;
+export const discussionKey = (id: string): readonly ['discussions', string] => ['discussions', id];
+
+/** 接力还在走（在跑、在等）：这时勤取，看每一段接上 */
+const chainLive = (c: BatonChain | null | undefined): boolean => !!c && (c.state === 'running' || c.state === 'waiting');
+
+/** v66：讨论组列表（含大厅的接力）。只在讨论组或接力开着（设置快照 discussions.on / baton）时取：有接力在走时每 3 秒，其余每 15 秒 */
+export const useDiscussions = (enabled = true) =>
+  useQuery<DiscussionsResponse | null>({
+    queryKey: DISCUSSIONS_KEY,
+    queryFn: fetchDiscussions,
+    enabled,
+    refetchInterval: (q): number => {
+      const d = q.state.data?.data;
+      return d && (d.items.some((x) => chainLive(x.baton)) || d.room.chains.some(chainLive)) ? 3000 : 15000;
+    },
+    ...useAux(),
+    gcTime: KEEP_MS,
+    retry: 1,
+  });
+
+/** v66：一个讨论组的时间线。打开讨论组页时取：有接力在走时每 2 秒（成员一位接一位回），其余每 6 秒 */
+export const useDiscussion = (id: string, enabled = true) =>
+  useQuery<DiscussionResponse | null>({
+    queryKey: discussionKey(id),
+    queryFn: () => fetchDiscussion(id),
+    enabled: enabled && !!id,
+    refetchInterval: (q): number => (q.state.data?.data.chains.some(chainLive) ? 2000 : 6000),
+    staleTime: 1500,
+    refetchOnWindowFocus: false,
     gcTime: KEEP_MS,
     retry: 1,
   });

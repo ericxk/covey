@@ -2,9 +2,9 @@
 import React, { createContext, useContext, useEffect, useMemo, useState } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
-import { CalendarClock, ChevronRight, Gauge, LayoutDashboard, PanelLeft, Pencil, Plus, Search, Settings, X } from 'lucide-react';
-import type { SnapshotProject, SnapshotResponse, SnapshotTopic } from '@shared/api.interface';
-import { hoverPrefetch, hoverProject, useSettings, useSnapshot, useTidy, useQuota, useSchedules } from '@client/src/hooks/use-workbench';
+import { CalendarClock, ChevronRight, Gauge, LayoutDashboard, PanelLeft, Pencil, Pin, Plus, Search, Settings, X } from 'lucide-react';
+import type { DiscussionsData, DiscussionSummary, SnapshotProject, SnapshotResponse, SnapshotTopic } from '@shared/api.interface';
+import { hoverPrefetch, hoverProject, useDiscussions, useSettings, useSnapshot, useTidy, useQuota, useSchedules } from '@client/src/hooks/use-workbench';
 import { intentProps, useNavOn } from '@client/src/lib/navIntent';
 import { useSyncedAt } from '@client/src/lib/syncMeta';
 import { ageMs, shortWhen } from './format';
@@ -43,6 +43,10 @@ import { settingsTo } from './pathsDevices';
 import { HallIcon, useHere, usePending, pendingWords, useUpgradeMark, onBoard, onHall } from './shellNav';
 import { byMember, groupCount, groupTo, sideGroups, starterWords, type SideGroup } from './groups';
 import { useIsWide } from '@client/src/hooks/use-breakpoint';
+import { hasOwnName, isStanding, leadLabel } from './leadProfile';
+import { NewLeadDialog } from './LeadProfileDialog';
+import { DiscussionDialog, FaceRow } from './DiscussionBits';
+import { discussionsOn, discussionTo, previewOf, stateOf } from './discussionView';
 
 type SideFilter = 'all' | 'waiting' | 'stopped' | 'result' | 'running';
 
@@ -422,6 +426,9 @@ const ProjectGroup: React.FC<{
     setOpen(!show);
   };
   const leadBusy: boolean = !!lead && (isRunning(lead) || isWaiting(lead));
+  const name: string = leadLabel(p);
+  const named: boolean = hasOwnName(p) && name !== p.title;
+  const standing: boolean = isStanding(p);
   const zoneValue = useMemo<TopicZoneInfo>(() => ({
     zone: 'project',
     projectKey: p.key,
@@ -459,12 +466,15 @@ const ProjectGroup: React.FC<{
         <button type="button" className="a-chev" aria-label={show ? `收起 ${p.title}` : `展开 ${p.title}`} aria-expanded={show} onClick={toggle}>
           <ChevronRight />
         </button>
-        <Link to={base} className={`a-gname${onProject ? ' on' : ''}`} title={`${p.title}（点开直达负责人对话）${p.goal ? `\n${p.goal}` : ''}`} {...hoverProject(qc, p.key)}>
+        <Link to={base} className={`a-gname${onProject ? ' on' : ''}${named ? ' named' : ''}`} title={`${named ? `${name} · 专项「${p.title}」` : p.title}（点开直达负责人对话）${standing ? '\n常驻专项' : ''}${p.goal ? `\n${p.goal}` : ''}`} {...hoverProject(qc, p.key)}>
           <span className="a-project-avatar" title={leadBusy && lead ? `负责人 · ${toneWord(toneOf(lead))}` : '负责人'}>
             <RoleAvatar name={p.avatar} />
             {leadBusy && lead ? <i className={`tone-${toneOf(lead)}`} /> : null}
           </span>
-          <span className="a-gtitle">{p.title}</span>
+          <span className="a-gtitle">{name}</span>
+          {/* 负责人资料（v66）：起了名字的写名字，专项名跟在后面灰字；常驻专项带一枚钉 */}
+          {named ? <span className="a-gsub">{p.title}</span> : null}
+          {standing ? <Pin className="a-gstand" aria-label="常驻专项" /> : null}
         </Link>
         {cnt}
       </div>
@@ -550,6 +560,58 @@ const ChatGroup: React.FC<{
         </div>
       ) : null}
     </div>
+  );
+};
+
+/** 专项一节标题上的「新建负责人」（v66 project_create）：建一个专项，由这位负责人负责（负责人还是专项的负责人，docs/glossary.md 负责人资料） */
+const SideNewLead: React.FC = () => {
+  const [open, setOpen] = useState<boolean>(false);
+  return (
+    <>
+      <button type="button" className="a-secadd" onClick={() => setOpen(true)} title="新建负责人：建一个专项，起名字、选头像、写职责" data-testid="side-new-lead">
+        <Plus aria-hidden="true" />新建负责人
+      </button>
+      {open ? <NewLeadDialog onClose={() => setOpen(false)} /> : null}
+    </>
+  );
+};
+
+/** 「讨论组」一节的一行：成员头像（牵头人带冠）、组名、最后一句；接力中、到上限、已暂停写在行尾 */
+const DiscussionRow: React.FC<{ d: DiscussionSummary }> = ({ d }) => {
+  const to: string = discussionTo(d.id);
+  const on: boolean = useHere((p: string) => p === to);
+  const st = stateOf(d);
+  return (
+    <Link to={to} className={`a-dz${on ? ' on' : ''}`} title={`讨论组「${d.title}」 · ${st.word}\n${d.members.map((m) => m.name).join('、')}`} {...intentProps(to)} data-testid="side-discussion" data-id={d.id}>
+      <FaceRow members={d.members} host={d.host} max={3} size={16} />
+      <span className="a-dzt">
+        <span className="a-dztt">{d.title}</span>
+        <span className="a-dzs">{previewOf(d)}</span>
+      </span>
+      {st.tone !== 'idle' ? <span className={`a-dzst tone-${st.tone}`}>{st.word}</span> : null}
+    </Link>
+  );
+};
+
+/** 「讨论组」一节（v66，讨论组开着才有；和下面飞书的「群聊」分开）：一组一行，标题上是「新建讨论组」 */
+const DiscussionSection: React.FC<{ data: DiscussionsData | undefined; items: DiscussionSummary[]; canCreate: boolean; filtering?: boolean }> = ({ data, items, canCreate, filtering = false }) => {
+  const [open, setOpen] = useState<boolean>(false);
+  if (filtering && !items.length) return null;
+  return (
+    <>
+      <div className="sec" id="side-discussions" title="你在网页上拉几位负责人（可以再加管家）一起聊的会话；飞书群里的话题在下面「群聊」">
+        <span>讨论组</span>
+        {canCreate && !filtering ? (
+          <button type="button" className="a-secadd" onClick={() => setOpen(true)} title="新建讨论组：选几位负责人，定牵头人" data-testid="side-new-discussion">
+            <Plus aria-hidden="true" />新建讨论组
+          </button>
+        ) : null}
+        {items.length ? <span>{items.length}</span> : null}
+      </div>
+      {items.map((d: DiscussionSummary) => <DiscussionRow key={d.id} d={d} />)}
+      {!items.length ? <div className="a-dznone">还没有讨论组：拉几位负责人一起聊，不 @ 时按职责认领由谁接</div> : null}
+      {open ? <DiscussionDialog data={data} onClose={() => setOpen(false)} /> : null}
+    </>
   );
 };
 
@@ -786,7 +848,13 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; onToggle: () => v
     scroller.current = el;
     flip(el);
   }, [flip]);
-  const launchOn: boolean = !!useSettings().data?.data?.launch;
+  const settingsData = useSettings().data?.data;
+  const launchOn: boolean = !!settingsData?.launch;
+  // v66：讨论组开着才取讨论组列表、画「讨论组」一节；Covey 认 project_create 才画「新建负责人」
+  const groupsOn: boolean = discussionsOn(settingsData?.discussions, settingsData?.ops);
+  const groupsQ = useDiscussions(groupsOn);
+  const groupItems: DiscussionSummary[] = groupsOn ? groupsQ.data?.data.items ?? [] : [];
+  const canNewLead: boolean = canDo(settingsData?.ops, 'project_create');
   const upMark: string = useUpgradeMark();
   const { capsule, held } = useQuotaCapsule();
   const schedOn: boolean = useSchedulesNav();
@@ -916,10 +984,13 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; onToggle: () => v
         .map((g: SideGroup) => ({ g, kids: g.topics.filter((t: SnapshotTopic) => matchTopic(t, g.name)), grpHit: kw ? g.name.toLowerCase().includes(kw) : false }))
         .filter((it) => it.kids.length > 0 || (filter === 'all' && it.grpHit))
     : null;
+  const filteredGroups: DiscussionSummary[] = filtering && filter === 'all' && kw
+    ? groupItems.filter((d: DiscussionSummary) => `${d.title} ${d.members.map((m) => m.name).join(' ')}`.toLowerCase().includes(kw))
+    : [];
   const filteredLoose: SnapshotTopic[] = filtering
     ? [...numbered, ...unnumbered].filter((t: SnapshotTopic) => matchTopic(t))
     : [];
-  const filteredEmpty: boolean = filtering && !(filteredLive?.length || filteredOld?.length || filteredChats?.length || filteredLoose.length);
+  const filteredEmpty: boolean = filtering && !(filteredLive?.length || filteredOld?.length || filteredChats?.length || filteredLoose.length || filteredGroups.length);
 
   return (
     <aside className={`side a-side${mini ? ' mini' : ''}${narrowOpen ? ' narrow-open' : ''}`} {...hold.bind} style={{ '--tw': logoChars } as React.CSSProperties}>
@@ -1003,6 +1074,7 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; onToggle: () => v
               {filteredOld?.map(({ x, kids }) => (
                 <ProjectGroup key={x.p.key} x={x} snap={data} stoppedKeys={stoppedKeys} now={now} filtering filteredTopics={kids} />
               ))}
+              {filteredGroups.length ? <DiscussionSection data={groupsQ.data?.data} items={filteredGroups} canCreate={false} filtering /> : null}
               {filteredChats?.length ? (
                 <div className="sec" id="side-groups">
                   <span>群聊</span>
@@ -1055,9 +1127,10 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; onToggle: () => v
                   拖到这里置顶
                 </div>
               ) : null}
-              {groups.length || tidyOn ? (
+              {groups.length || tidyOn || canNewLead ? (
                 <div className="sec" id="side-projects">
                   <Link to="/projects" className="a-secl" title="专项一览">专项</Link>
+                  {canNewLead ? <SideNewLead /> : null}
                   {tidyOn ? <TidyButton compact /> : null}
                   {groups.length ? <span>{groups.length}</span> : null}
                 </div>
@@ -1081,6 +1154,7 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; onToggle: () => v
                   ) : null}
                 </section>
               ) : null}
+              {groupsOn ? <DiscussionSection data={groupsQ.data?.data} items={groupItems} canCreate={canDo(settingsData?.ops, 'discuss_create')} /> : null}
               {chats.length ? (
                 <div className="sec" id="side-groups" title="群里 @ 机器人开的话题，一个群一行">
                   <span>群聊</span>

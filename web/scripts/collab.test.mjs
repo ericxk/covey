@@ -445,3 +445,28 @@ test('认定的对象：负责人对话是负责人，话题页是这个话题�
   const desk = C.plan(base());
   assert.equal(C.strayed(L1, desk, snap, B), '没发出：这句话该交给 夜航改版 负责人，算出来却是交给 管家。请刷新页面再发');
 });
+
+/* ---- v66 接力：大厅里只点了几位负责人、接力开着时依次接手（RoomBits 的 RouteChip 画“依次接手”） ---- */
+
+test('接力开着：只点了几位负责人时按点的顺序依次接手，交给管家那一路发，payload 照旧带 to；关着照旧由管家归口', () => {
+  const on = C.plan(base({ picks: [L2, L1], baton: true }));
+  assert.deepEqual([on.route.to, on.chip, on.topicKey, on.helpers], [K.BATON, 'baton', B, [L2, L1]]);
+  assert.equal(on.line, '由 习题 负责人、夜航改版 负责人 依次接手');
+  assert.match(on.title, /^请 习题 负责人、夜航改版 负责人 依次接手/u);
+  assert.deepEqual(C.sayPayload('看下', [], base({ picks: [L2, L1], baton: true }), on), { text: '看下', room: true, to: [L2, L1] });
+  assert.equal(C.plan(base({ picks: [L1, L2] })).chip, 'router');
+  // 点了普通话题就还是协作，不是接力
+  assert.equal(C.plan(base({ picks: [L1, 'k586'], baton: true })).chip, 'collab');
+  // 超过 4 位拦下
+  const snap5 = { ...snap, projects: [1, 2, 3, 4, 5].map((i) => ({ ...snap.projects[0], key: `px${i}`, title: `专项${i}`, lead_topic_key: `lx${i}` })) };
+  const five = C.plan(base({ snap: snap5, picks: ['lx1', 'lx2', 'lx3', 'lx4', 'lx5'], baton: true }));
+  assert.equal(five.chip, 'bad');
+  assert.match(five.blocked, /最多请 4 位负责人依次接手/u);
+});
+
+test('boxInput 把接力开关交给 plan；话题页不受它影响', () => {
+  const input = C.boxInput({ room: {}, topicKey: B, canPick: true, picks: [L1, L2], integrator: null }, { quote: null, snap, butler: B, collabs: [], baton: true });
+  assert.equal(C.plan(input).chip, 'baton');
+  const inTopic = C.boxInput({ topicKey: 'k586', canPick: true, picks: [L1, L2], integrator: null }, { quote: null, snap, butler: B, collabs: [], baton: true });
+  assert.equal(C.plan(inTopic).chip, 'collab');
+});

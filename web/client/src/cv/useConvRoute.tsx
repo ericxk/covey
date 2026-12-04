@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowDown } from 'lucide-react';
 import { toast } from 'sonner';
 import type { CollabView, SayFile, SnapshotResponse, SnapshotTopic } from '@shared/api.interface';
-import { newOpId } from '@client/src/hooks/use-workbench';
+import { newOpId, useSettings } from '@client/src/hooks/use-workbench';
 import { afterSend } from '@client/src/lib/idle';
 import { useSendOutbox } from './sendOp';
 import { addPending, getDraft, patchPending, setDraft, type PendingFile } from '@client/src/lib/conv-store';
@@ -69,7 +69,9 @@ export function useConvRoute({ room, topicKey, mode, butler, topic, answering, s
   /** 能点名：大厅（专项页的负责人对话交给谁是定的）、普通话题的话题页（没在答题） */
   const canPick: boolean = room ? !fixedLead : mode === 'topic' && !butler && topic?.kind === 'topic' && !answering;
   const here: string | null = room ? null : topicKey;
-  const planInput: PlanInput = boxInput({ room, topicKey, canPick, picks, integrator: chosen }, { quote, snap, butler: butlerKey, collabs });
+  // v66 接力：大厅里只点了几位负责人时，开着接力就依次接手（设置快照 discussions.baton；旧 Covey 不推，照旧由管家归口）
+  const baton: boolean = !!useSettings().data?.data?.discussions?.baton;
+  const planInput: PlanInput = boxInput({ room, topicKey, canPick, picks, integrator: chosen }, { quote, snap, butler: butlerKey, collabs, baton });
   const planRef = useRef<PlanInput>(planInput);
   planRef.current = planInput;
   const sayPlan: Plan = planSay(planInput);

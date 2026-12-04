@@ -16,7 +16,8 @@ test('收尾、停止收进标题栏的 ⋯：专项页不再画单独一行的�
   assert.doesNotMatch(page, /<ProjectOps [^>]*wrap \/>/u);
   // 电脑在页签旁、手机在标题行右边（Head 的 right），护栏停住时不画 ⋯（停住条上已有继续、收尾）
   assert.match(page, /<ProjectTabs base=\{base\} view=\{view\} defaultView=\{defaultView\} \/>[\s\S]*?\{halted \? null : <ProjectMenu key=\{p\.key\} p=\{p\} \/>\}/u);
-  assert.match(page, /\) : halted \? undefined : \(\s*<ProjectMenu key=\{p\.key\} p=\{p\} \/>/u);
+  // 手机标题行右边：负责人资料（v66，图标按钮）在 ⋯ 前面；护栏停住时照旧不画 ⋯
+  assert.match(page, /<LeadProfileButton p=\{p\} compact \/>\s*\{halted \? null : <ProjectMenu key=\{p\.key\} p=\{p\} \/>\}/u);
   assert.match(page, /\{halted \? <HaltBar key=\{p\.key\} p=\{p\} \/> : null\}/u);
   assert.match(page, /import '\.\/projectmenu\.css';/u);
 });

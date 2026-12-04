@@ -3,7 +3,7 @@ import { useMutation, useQueryClient, type QueryClient } from '@tanstack/react-q
 import { toast } from 'sonner';
 import type { OutboxRequest, OutboxResponse, RoomResponse, SnapshotResponse, TurnsResponse } from '@shared/api.interface';
 import { fetchOutboxStatus, postOutbox } from '@client/src/api/workbench';
-import { MEMORY_KEY, QUOTA_KEY, ROOM_KEY, SCHEDULES_KEY, SETTINGS_KEY, SNAPSHOT_KEY, TIDY_KEY, UPGRADE_KEY, projectKey, turnsKey } from '@client/src/hooks/use-workbench';
+import { DISCUSSIONS_KEY, MEMORY_KEY, QUOTA_KEY, ROOM_KEY, SCHEDULES_KEY, SETTINGS_KEY, SNAPSHOT_KEY, TIDY_KEY, UPGRADE_KEY, projectKey, turnsKey } from '@client/src/hooks/use-workbench';
 import { errorText } from './format';
 import { opWords, type OpPhase } from './opWords';
 import {
@@ -78,6 +78,8 @@ async function pullOf(qc: QueryClient, p: Pull): Promise<void> {
     : p.t === 'upgrade' ? UPGRADE_KEY
     : p.t === 'quota' ? QUOTA_KEY
     : p.t === 'schedules' ? SCHEDULES_KEY
+    // 讨论组列表和开着的讨论组页（键都以 DISCUSSIONS_KEY 开头，按前缀一起取）
+    : p.t === 'discussions' ? DISCUSSIONS_KEY
     // compat(v37 旧记忆页，L1)：Covey 没推 memory:index 时退回旧键 memory、画旧的设置页「记忆」MainMemory；retire when 在用的 Covey 都报到数据约定 ≥ v43（docs/compat.md 版本握手），再预告一个版本后删
     : MEMORY_KEY;
   // 记忆只取 memory:index（和旧键 memory），带 rev 的数据键不取（见 isMemoryPullKey）

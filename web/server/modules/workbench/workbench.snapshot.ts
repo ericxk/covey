@@ -11,6 +11,7 @@ import {
   type ChecklistItem,
   type CollabView,
   type HandedTarget,
+  type LeadProfile,
   type LibraryItem,
   type MemoryItem,
   type PlanItem,
@@ -33,6 +34,7 @@ import {
 } from '@shared/api.interface';
 import { collabOf, turnCollabOf } from '@shared/collab';
 import type { Executes } from './workbench.guard';
+import { leadProfileOf } from './workbench.discussions';
 import { turnMemoryOf } from './workbench.memory-edit';
 import { outboxOf } from './workbench.outbox';
 import { REV_SQL, syncedOf } from './workbench.rev';
@@ -516,6 +518,8 @@ export class SnapshotReads {
       const background: string | undefined = backgroundOf(d.background);
       const actions: BriefAction[] | undefined = actionsOf(d.actions);
       const gaps: ProjectGap[] | undefined = gapsOf(d.gaps);
+      // v66：负责人资料（名字、头像、职责、人设、常驻）；旧 Covey 没推就不带这个键
+      const leadProfile: LeadProfile | undefined = leadProfileOf(d.lead_profile);
       return {
         key: p.key,
         avatar: str(d.avatar),
@@ -539,6 +543,7 @@ export class SnapshotReads {
         ...(background ? { background } : {}),
         ...(actions ? { actions } : {}),
         ...(gaps ? { gaps } : {}),
+        ...(leadProfile ? { lead_profile: leadProfile } : {}),
       };
     });
     const asked: SettingsAsks | undefined = asksOf(settingsData(row?.asks));

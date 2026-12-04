@@ -8,10 +8,10 @@
  */
 import type { CollabAsk, CollabView, SayFile, SayQuote, SnapshotProject, SnapshotResponse, SnapshotTopic, TurnView } from '@shared/api.interface';
 import {
-  ASK_LIVE, ASK_WORDS, BUTLER, COLLAB, COLLAB_WORDS, DESK, DIRECT, IN_TOPIC, LEAD, REFUSED, ROOM, ROUTER, TOPIC, route,
+  ASK_LIVE, ASK_WORDS, BATON, BUTLER, COLLAB, COLLAB_WORDS, DESK, DIRECT, IN_TOPIC, LEAD, REFUSED, ROOM, ROUTER, TOPIC, route,
   type Participant, type QuoteOf, type Route,
 } from '@shared/collab';
-import { leadName, members, type Member, type RoomTurn } from './room';
+import { leadCall, leadName, members, type Member, type RoomTurn } from './room';
 import { mentionKeys } from './mention';
 
 /** 点名框里的一位：参与者 + 界面上的名字 */
@@ -77,7 +77,7 @@ export function nameOf(key: string, snap: SnapshotResponse | undefined, butler: 
   if (who.role === BUTLER) return '管家';
   if (who.role === LEAD) {
     const p: SnapshotProject | undefined = snap?.projects.find((x: SnapshotProject) => x.lead_topic_key === key || x.key === who.project);
-    return leadName(p?.title ?? '');
+    return p ? leadCall(p) : leadName('');
   }
   const t: SnapshotTopic | undefined = snap?.topics.find((x: SnapshotTopic) => x.key === key);
   if (!t) return '话题';
@@ -141,6 +141,8 @@ export interface PlanInput {
   butler: string | null;
   /** 认得的协作（引用协作里的话时找它的汇总方） */
   collabs: readonly CollabView[];
+  /** v66 接力开着（设置快照 discussions.baton）：大厅里只点了几位负责人时依次接手，不再由管家归口 */
+  baton?: boolean;
 }
 
 export interface Plan {
@@ -163,8 +165,8 @@ export interface Plan {
   integrator: string | null;
   /** 发送钮的 title：完整的去向，“由 T586 汇总，请 T505、T601 协助”；单人、没点人时空 */
   title: string;
-  /** 底栏那颗小胶囊：collab 多人协作“由 T586 汇总”、router“由管家归口”、bad 协助方太多、reply 回复这次协作（写在引用条上，底栏不画）；没有就空 */
-  chip: '' | 'collab' | 'router' | 'bad' | 'reply';
+  /** 底栏那颗小胶囊：collab 多人协作“由 T586 汇总”、router“由管家归口”、baton 几位负责人依次接手（v66）、bad 协助方太多、reply 回复这次协作（写在引用条上，底栏不画）；没有就空 */
+  chip: '' | 'collab' | 'router' | 'baton' | 'bad' | 'reply';
 }
 
 /** 输入框挂在哪：有 room 是大厅那一路（room.lead 是负责人对话：专项页的对话页签、席位台选中的负责人），没有是话题页 */
@@ -187,7 +189,7 @@ export function fixedTo(box: Box): string | null {
  */
 export function boxInput(
   box: Box & { canPick: boolean; picks: string[]; integrator: string | null },
-  ctx: Pick<PlanInput, 'quote' | 'snap' | 'butler' | 'collabs'>,
+  ctx: Pick<PlanInput, 'quote' | 'snap' | 'butler' | 'collabs' | 'baton'>,
 ): PlanInput {
   const lead: string = box.room?.lead?.key || '';
   return {
@@ -228,7 +230,7 @@ function routeOf(input: PlanInput, integrator: string | null): Route | null {
       mentions: input.picks.map(who),
       quote: quoteOf(input.quote, input),
       integrator: integrator ? who(integrator) : null,
-    });
+    }, !!input.baton);
   } catch {
     return null;
   }
@@ -243,7 +245,7 @@ export function plan(input: PlanInput): Plan {
   };
   if (!r) return empty;
   if (r.to === REFUSED) return { ...empty, line: r.reason, blocked: r.reason, title: r.reason, chip: 'bad' };
-  const topicKey: string | null = input.where === 'topic' ? input.here : r.to === DESK || r.to === ROUTER ? input.butler : r.owner;
+  const topicKey: string | null = input.where === 'topic' ? input.here : r.to === DESK || r.to === ROUTER || r.to === BATON ? input.butler : r.owner;
   const named: boolean = input.picks.length > 0 || !!input.quote;
   let line = '';
   let change = false;
@@ -258,6 +260,8 @@ export function plan(input: PlanInput): Plan {
     line = '由管家分派给对应负责人';
     change = true;
     choices = [...input.picks];
+  } else if (r.to === BATON) {
+    line = `由 ${r.helpers.map(name).join('、')} 依次接手`;
   } else if (r.to === DIRECT && named && !(input.where === 'topic' && r.owner === input.here)) {
     line = `交给 ${name(r.owner)}${input.quote && input.picks.length ? '，并附带引用内容' : ''}`;
   } else if (r.to === DESK && named) {
@@ -273,9 +277,10 @@ export function plan(input: PlanInput): Plan {
   const title: string = r.to === COLLAB
     ? `${r.collab ? '回复这次协作，' : ''}由 ${name(r.owner)} 汇总${helped ? `，${r.collab ? '再问' : '请'} ${helped}${r.collab ? '' : ' 协助'}` : ''}`
     : r.to === ROUTER ? `由管家在 ${helped} 中分派`
+      : r.to === BATON ? `请 ${r.helpers.map(name).join('、')} 依次接手：每位各自回复，后一位读前一位刚说的`
       : r.to === DIRECT && named ? `交给 ${name(r.owner)}`
         : '';
-  const chip: Plan['chip'] = r.to === COLLAB ? (r.collab ? 'reply' : 'collab') : r.to === ROUTER ? 'router' : '';
+  const chip: Plan['chip'] = r.to === COLLAB ? (r.collab ? 'reply' : 'collab') : r.to === ROUTER ? 'router' : r.to === BATON ? 'baton' : '';
   return { route: r, topicKey, owner: r.owner, helpers: r.helpers, collab: r.collab, line, change, choices, blocked: '', integrator, title, chip };
 }
 

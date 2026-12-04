@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { AlertTriangle, Check, ChevronDown, ChevronRight, CornerUpLeft, Handshake, Quote as QuoteIcon, UserPlus, X } from 'lucide-react';
+import { AlertTriangle, Check, ChevronDown, ChevronRight, CornerUpLeft, Handshake, ListOrdered, Quote as QuoteIcon, UserPlus, X } from 'lucide-react';
 import type { QuestionView, SnapshotResponse, SnapshotTopic } from '@shared/api.interface';
 import { TOPIC } from '@shared/collab';
 import { Md } from './Md';
@@ -48,7 +48,7 @@ export const Who: React.FC<{ info: MentionInfo; bare?: boolean }> = ({ info, bar
   );
 };
 
-/** 底栏那颗汇总小胶囊：多人协作“由 [T586] 汇总 ▾”（点开在参与者里换一位）、只点了负责人“由管家归口 ▾”（可指定其中一位）、协助方超过 3 位变红；
+/** 底栏那颗汇总小胶囊：多人协作“由 [T586] 汇总 ▾”（点开在参与者里换一位）、只点了负责人“由管家归口 ▾”（可指定其中一位；接力开着时是“依次接手 A → B”）、协助方超过 3 位变红；
  *  单 @、没 @ 什么都不画；回复这次协作写在引用条上，这里不画 */
 export const RouteChip: React.FC<{
   plan: Plan;
@@ -62,6 +62,17 @@ export const RouteChip: React.FC<{
   const box = useAway(open, close);
   if (plan.chip === 'bad') {
     return <span className="rc bad" role="alert" data-testid="room-blocked"><AlertTriangle />{plan.blocked}</span>;
+  }
+  // v66 接力：只点了几位负责人、接力开着，按点的顺序依次接手（没有汇总方，不用换人，所以不是菜单）
+  if (plan.chip === 'baton') {
+    return (
+      <span className="rc rc-baton" title={plan.title} data-testid="route-chip-baton">
+        <ListOrdered />依次接手
+        {plan.helpers.map((k: string, i: number) => (
+          <React.Fragment key={k}>{i ? <span className="rc-arrow" aria-hidden="true">→</span> : null}<Who info={info(k)} bare /></React.Fragment>
+        ))}
+      </span>
+    );
   }
   if (plan.chip !== 'collab' && plan.chip !== 'router') return null;
   const router: boolean = plan.chip === 'router';

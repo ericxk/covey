@@ -9,6 +9,10 @@ const IDLE_MS = 5000;
 
 const pointing = (e: { pointerType?: string }): boolean => e.pointerType === undefined || e.pointerType === 'mouse' || e.pointerType === 'pen';
 
+/** 事件真的发生在侧栏里：侧栏里打开的弹层（新建负责人、新建讨论组）挂在别处（createPortal），React 照样把它的事件冒泡到侧栏，
+ *  不认的话在弹层里动鼠标、点“新建”，侧栏会一直画旧的，新建的专项、讨论组要等鼠标停 5 秒才出来 */
+const inside = (e: React.SyntheticEvent): boolean => e.currentTarget instanceof Node && e.target instanceof Node && e.currentTarget.contains(e.target);
+
 interface Held<T> {
   /** 该画的那份：拿着时是鼠标进来那刻的，否则是最新的 */
   view: T;
@@ -17,7 +21,7 @@ interface Held<T> {
     onPointerEnter: (e: React.PointerEvent) => void;
     onPointerMove: (e: React.PointerEvent) => void;
     onPointerLeave: (e: React.PointerEvent) => void;
-    onWheel: () => void;
+    onWheel: (e: React.WheelEvent) => void;
   };
 }
 
@@ -38,11 +42,14 @@ export function useHeld<T>(live: T): Held<T> {
     timer.current = window.setTimeout(release, IDLE_MS);
   }, [release]);
   const onPointer = useCallback((e: React.PointerEvent): void => {
-    if (pointing(e)) touch();
+    if (pointing(e) && inside(e)) touch();
+  }, [touch]);
+  const onWheel = useCallback((e: React.WheelEvent): void => {
+    if (inside(e)) touch();
   }, [touch]);
   const onLeave = useCallback((e: React.PointerEvent): void => {
     if (pointing(e)) release();
   }, [release]);
   useEffect(() => () => window.clearTimeout(timer.current), []);
-  return { view: held ? held.v : live, bind: { onPointerEnter: onPointer, onPointerMove: onPointer, onPointerLeave: onLeave, onWheel: touch } };
+  return { view: held ? held.v : live, bind: { onPointerEnter: onPointer, onPointerMove: onPointer, onPointerLeave: onLeave, onWheel } };
 }

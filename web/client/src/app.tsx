@@ -5,7 +5,7 @@ import Shell from './cv/Shell';
 import Board from './cv/Board';
 // 除外壳和看板（首屏）外，各页按需加载（T1081，cv/pages.tsx：每页自带 Suspense，首屏以后空闲时再先取常去的几页）
 import {
-  ButlerPage, MemoryMoved, NewTopicPage, ProjectPage, ProjectsPage, SchedulesPage, SearchPage, SettingsPage, TopicPage, TopicsPage, UsageMoved,
+  ButlerPage, DiscussionPage, MemoryMoved, NewTopicPage, ProjectPage, ProjectsPage, SchedulesPage, SearchPage, SettingsPage, TopicPage, TopicsPage, UsageMoved,
 } from './cv/pages';
 import NotFound from './pages/NotFound/NotFound';
 
@@ -30,6 +30,8 @@ const RoutesComponent = () => {
         <Route path="search" element={<SearchPage />} />
         <Route path="usage" element={<UsageMoved />} />
         <Route path="schedules" element={<SchedulesPage />} />
+        {/* v66 讨论组（COVEY_DISCUSSIONS 开着才有入口；没开时这一页自己说怎么打开） */}
+        <Route path="discussions/:id" element={<DiscussionPage />} />
       </Route>
       <Route path="*" element={<NotFound />} />
     </Routes>
