@@ -31,7 +31,7 @@ from support.world import QuestionFixture, TopicFixture
 from covey.app.answers import AnswerBy
 from covey.app.questions.questions import QuestionFolded, fold_older_questions, recover_question_delivery
 from covey.app.artifact_policy import artifact_key
-from covey.core.checkpoint import artifact_paths
+from covey.core.checkpoint import REPLY_ASK_CONTEXT, artifact_paths
 from covey.cards.artifact_panels import artifact_panel
 from covey.cards.held_note import ANSWER_REQUIRED, note_card, note_parts
 from covey.app.answers import (NOTE_EMPTY, AnswerIncomplete, SKIPPED, TITLE_CHARS, UNANSWERED_NOTE, answer_title, form_answers,
@@ -45,6 +45,7 @@ from covey.cards.review import question_preview, recent_user_questions
 from covey.app.clicks.interaction import _cancel_live_question
 from covey.cards.streaming import build_stream_card
 from covey.core.checkpoint import release_user_wait
+from covey.core.turn_words import ASK_CHARS, left_to_owner
 from covey.core.jobs import find_job_record, job_path, upsert_job_record
 from covey.core.longtask import TaskMonitor
 from covey.core.store import transition_question, update_question
@@ -677,6 +678,49 @@ class TurnEndCheckpointQuestionTest(QuestionFixture, unittest.TestCase):
                 turn_settle._settle_status(turn, mock.Mock(public_reply=None), self.job, None, "回复", False)
                 self.assertEqual(turn.status, status)
 
+    def leave_reply(self, text):
+        """The turn ends with ``text`` while its checkpoint asks nothing and no native question of it is open."""
+        write_private_text(self.path, json.dumps({**self.record, "status": "answered"}))
+        Path(self.job.checkpoint_path).write_text(json.dumps({"phase": "核查完毕", "requires_user": False,
+                                                             "next_step": "等用户定"}))
+        with mock.patch.object(self.app.runs.questions, "defer_checkpoint_question") as defer:
+            self.app.runs._leave_checkpoint_question(self.ctx_topic, self.job,
+                                                     mock.Mock(outcome=None, is_error=False, text=text))
+        return defer
+
+    def test_a_reply_that_leaves_a_choice_to_the_owner_asks_it_on_a_card_and_waits(self):
+        # It ended 任务完成 with the choice only in its words: no card, nothing 等你, and the owner missed it.
+        from covey.app.turns import turn_settle
+        asked = "有一处口径需要你定一下：关了管家的部署要不要也一起取消启动卡，还是只在开着管家时这样。定下来我就改。"
+        defer = self.leave_reply("核查结果如下。\n\n要改三处。\n\n" + asked)
+        defer.assert_called_once()
+        self.assertEqual(defer.call_args.args[2], [{"id": "answer", "header": "要你定", "question": asked,
+                                                    "context": REPLY_ASK_CONTEXT}])
+        cp = json.loads(Path(self.job.checkpoint_path).read_text())
+        self.assertEqual((cp["requires_user"], cp["question"], cp["phase"]), (True, asked, "核查完毕"))
+        self.assertIn(f"checkpoint question from the reply job=#{self.job.job_id}: it leaves a choice to the owner",
+                      self.logged)
+        turn = SimpleNamespace(verified_delivery=object(), status="done", allow_resume=True)
+        turn_settle._settle_status(turn, mock.Mock(public_reply=None), self.job, None, "回复", False)
+        self.assertEqual(turn.status, "waiting_user")
+
+    def test_a_reply_with_nothing_left_to_decide_ends_done(self):
+        for text in ("改好了，已合进主干。", "现在没有要你定的事。", "不急的话等 17:06 我回来再请你定。"):
+            with self.subTest(text=text):
+                self.leave_reply(text).assert_not_called()
+                self.assertIs(json.loads(Path(self.job.checkpoint_path).read_text())["requires_user"], False)
+
+    def test_only_an_ordinary_topic_asks_from_its_reply(self):
+        # The butler and a lead ask the owner their own ways; a 代答 topic never waits; an open native question asks already.
+        text = "三期做不做、先做哪样，你定了我再开工。"
+        for name, patch in (("butler or lead", mock.patch.object(type(self.app.runs), "slim", return_value=True)),
+                            ("代答", mock.patch("covey.app.turns.runs.proxy_topic", return_value=True)),
+                            ("native question open", mock.patch.object(self.app.runs.questions,
+                                                                       "has_open_native_questions", return_value=True))):
+            with self.subTest(name), patch:
+                self.leave_reply(text).assert_not_called()
+                self.assertIs(json.loads(Path(self.job.checkpoint_path).read_text())["requires_user"], False)
+
     def test_only_native_records_count_as_open(self):
         write_private_text(self.path, json.dumps({**self.record, "status": "cancelled"}))
         checkpoint = {**self.record, "token": "c" * 16, "request_id": "checkpoint-" + self.job.message_id}
@@ -684,6 +728,43 @@ class TurnEndCheckpointQuestionTest(QuestionFixture, unittest.TestCase):
         self.assertFalse(self.app.questions.has_open_native_questions(self.ctx_topic, self.job.job_id))
         self.assertTrue(self.app.questions.has_native_questions(self.ctx_topic, self.job.job_id))
         self.leave().assert_called_once()
+
+
+class ReplyLeftToOwnerTest(unittest.TestCase):
+    """Which words of a reply leave a choice to the owner (core/turn_words.py left_to_owner), as the topics wrote them."""
+
+    def test_a_choice_left_to_the_owner_is_found_in_its_line(self):
+        for text, words in (
+                ("三期做不做、先做哪样，你定了我再开工。", "三期做不做、先做哪样，你定了我再开工。"),
+                ("- 要不要对齐，等你定。", "要不要对齐，等你定。"),
+                ("要恢复得你重新扫码。要不要现在弄，你定。", "要恢复得你重新扫码。要不要现在弄，你定。"),
+                ("如果你现在就想改，直接告诉我选哪套（比如“右键加图标”），我马上改完合入。",
+                 "如果你现在就想改，直接告诉我选哪套（比如“右键加图标”），我马上改完合入。"),
+                ("改动如下。\n\n有一处口径需要你定一下：A 还是 B。定下来我就在工作副本里改。\n\n```\nx\n```",
+                 "有一处口径需要你定一下：A 还是 B。定下来我就在工作副本里改。")):
+            with self.subTest(text=text):
+                self.assertEqual(left_to_owner(text), words)
+
+    def test_a_line_that_only_leads_into_the_choices_takes_them_along(self):
+        self.assertEqual(left_to_owner("结论如上。\n\n**请您定一下怎么处理：**\n- 回滚\n- 加卡"),
+                         "**请您定一下怎么处理：**\n- 回滚\n- 加卡")
+        self.assertEqual(left_to_owner("请您定一下怎么处理：\n\n1. 回滚\n2. 加卡"), "请您定一下怎么处理：\n1. 回滚\n2. 加卡")
+
+    def test_nothing_to_decide_a_later_ask_or_quoted_words_are_not_a_choice(self):
+        for text in ("现在没有要你定的事。", "也没有需要你决定的事项。", "之前等你定的 R11、U3 还留着。",
+                     "不急的话等 17:06 我回来再请你定。", "验证通过后再发确认卡请你拍板。",
+                     "这几样会改外观，会先出样张，用问题卡请你选。", "出结果后我把结论发给你，要不要照着改由你定。",
+                     "选成转云文档后，卡上只剩结论、「要你定」和全文链接。", "定下来后建议今天就订好座位。",
+                     "```\n你定了我再开工\n```", "你定了我再开工。\n\n第二段。\n\n第三段：已合入。"):
+            with self.subTest(text=text):
+                self.assertEqual(left_to_owner(text), "")
+
+    def test_a_long_line_is_cut_from_the_sentence_that_asks(self):
+        words = left_to_owner("背" * 400 + "。要不要对齐，等你定。")
+        self.assertEqual(words, "…要不要对齐，等你定。")
+        words = left_to_owner("要不要对齐，等你定。" + "后" * 400)
+        self.assertTrue(words.startswith("要不要对齐，等你定。") and words.endswith("…"))
+        self.assertEqual(len(words), ASK_CHARS + 1)
 
 
 class QuestionCardSendTest(QuestionFixture, unittest.TestCase):

@@ -36,9 +36,9 @@ from covey.app.launch.switch_handoff import capped, relay_handoff
 from covey.cards.trace_view import BRIDGE_NOTE
 from covey.core.attachments import encoded_size, fit_images, native_image_attachments
 from covey.core import criteria, devices, gateways, quota_hold, topic_first, turn_source, turn_words
-from covey.core.checkpoint import (BUTLER_CHECKPOINT_RULE, LEAD_RULE, TOPIC_GIST_RULE, audit_recovery, checkpoint_note,
-                                            checkpoint_rules, gist_note, images_note, needs_owner, normalize_questions,
-                                            question_summary, read_checkpoint, release_user_wait)
+from covey.core.checkpoint import (BUTLER_CHECKPOINT_RULE, LEAD_RULE, TOPIC_GIST_RULE, ask_from_reply, audit_recovery,
+                                            checkpoint_note, checkpoint_rules, gist_note, images_note, needs_owner,
+                                            normalize_questions, question_summary, read_checkpoint, release_user_wait)
 from covey.core import gates
 from covey.core.harness import (CONSULT, LEAD, TOOL_LIMIT, BridgeContext, JobCancelled, RunCallbacks, RunInputs, RunRequest, RunResult,
                                          backend_capabilities, normalize_run_result)
@@ -909,6 +909,18 @@ class Runs:
         asks = question_allowed and not result.is_error and needs_owner(cp)
         if question_allowed and not result.is_error and cp.get("requires_user") is True and not asks:
             self.runtime.log(f"checkpoint asks nothing job=#{job.job_id}: requires_user without a question; not waiting")
+        # A topic's reply that leaves a choice to the owner in its words while its checkpoint asks nothing: asked on a card
+        # in those words (core/checkpoint.py ask_from_reply), else the turn ends done, nothing stands 等你 and the choice is
+        # missed. Not the butler's or a lead's turn (they ask the owner their own ways), not a 代答 topic (it never waits),
+        # and not while a native question of the turn is open: its card asks already, and a checkpoint made to ask here
+        # would leave the turn 等你 with no card of its own.
+        if (question_allowed and not result.is_error and not asks and job.checkpoint_path and not self.slim(ctx, job)
+                and not proxy_topic(ctx)):
+            words = turn_words.left_to_owner(result.text)
+            if words and not self.questions.has_open_native_questions(ctx, job.job_id):
+                cp = ask_from_reply(Path(job.checkpoint_path), words)
+                asks = True
+                self.runtime.log(f"checkpoint question from the reply job=#{job.job_id}: it leaves a choice to the owner")
         # Only a native question still waiting holds the checkpoint's back; answered ones do not.
         if asks and self.questions.has_open_native_questions(ctx, job.job_id):
             self.runtime.log(f"checkpoint question skipped job=#{job.job_id}: native question still open")

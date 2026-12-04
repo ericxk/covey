@@ -502,6 +502,8 @@ read、refused、withdrawn：终态
 
 管家和负责人派活时不用自己写“别发问题卡”：开话题的工具说明（`core/butler_tool_specs.py` 的 `ASK_NOTE`，在 `topic_start`、`topic_fork`、`project_topic_start` 的 `prompt` 上）和负责人规则都告诉它话题自己知道什么时候问；负责人交给话题的 Bridge 说明（`app/butler/butler_handoff.py` 的 `lead_note`）只点 `ASK_SHORT` 照常问。Bridge 不替模型答题，卡片也没有默认答案：这只是模型问不问的规则。问得多不多用 `scripts/question_stats.py` 比，见[运维 · 问题卡问得多不多](operations.md#问题卡问得多不多)。
 
+**回复里留给用户定的事**：模型有时不写 `questions`，只在回复结尾写“你定了我再开工”“定下来我就改”“告诉我选哪套”。这样一轮按做完收尾，不出问题卡、看板不算等你，用户就漏看了。规则这头，`LOW_TIER_TAIL` 不许在正文里留“你定”，“要用户决策时”一条写明这类事都算、要进 `questions`；Bridge 这头兜底：话题的一轮正常结束、检查点不问、也没有还开着的原生问题时，`app/turns/runs.py` 的 `_leave_checkpoint_question` 用 `core/turn_words.py` 的 `left_to_owner` 读回复最后两段，找到这样一句，就用 `core/checkpoint.py` 的 `ask_from_reply` 把检查点改成问这句（一道自由回答题，题头 `REPLY_ASK_HEADER`，背景一行 `REPLY_ASK_CONTEXT` 说明是补的），之后照检查点问题登记、发卡、等你。只认明说要用户定、定了才往下做的句子；代码、引号和括号里的不算，说没有要定的事、以后再请你定的也不算（规则和真实回复的例子在 `left_to_owner` 上面和 `tests/test_questions.py` 的 `ReplyLeftToOwnerTest`）。管家和负责人的轮（`Runs.slim`）、代答话题不补。
+
 ### 记录与状态
 
 用户看到的见[回答模型的问题](usage.md#回答模型的问题)。`questions/<token>.json`，token 是 `sha256(任务消息ID-request_id)` 的前 16 位。`core/statuses.py` 的 `QUESTION_TRANSITIONS`：

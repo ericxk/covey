@@ -94,6 +94,22 @@ def release_user_wait(path: Path, *, drop_questions: bool = False) -> None:
     write_private_text(path, json.dumps(data, ensure_ascii=False))
 
 
+# A topic's reply that left a choice to the owner in its words while its checkpoint asked nothing (core/turn_words.py
+# left_to_owner): the Bridge asks it in those words on a card of its own, so the turn waits (等你) instead of ending done.
+REPLY_ASK_HEADER = "要你定"
+REPLY_ASK_CONTEXT = "回复里把这件事留给你定，但没发问题卡，我照原话补了这张；直接回复就行。"
+
+
+def ask_from_reply(path: Path, words: str) -> dict:
+    """The checkpoint at ``path`` made to ask ``words`` (a reply's own, core/turn_words.py left_to_owner) as one free
+    question, the rest of it kept; written back and returned."""
+    data = read_checkpoint(path)
+    data.update(requires_user=True, question=words, questions=[
+        {"id": FREE_QUESTION_ID, "header": REPLY_ASK_HEADER, "question": words, "context": REPLY_ASK_CONTEXT}])
+    write_private_text(path, json.dumps(data, ensure_ascii=False))
+    return data
+
+
 # When a turn asks the owner at all (ASK_RULE): only what he must decide, ASK_SHORT, is asked; what can be undone and has a
 # clear best choice is done that way and said in the conclusion with how to change it back; a request for a plan gets the
 # whole plan first (PLAN_RULE): a question whose 推荐 option is all but always picked only stops the turn until the owner
@@ -114,7 +130,8 @@ ASK_GRANT = ("这一轮带上的记忆里用户亲口说的“不用再问”（
 # What a turn says of a choice it made for the owner (T1261): only one that changes outside behaviour or a default, or picks
 # between reasonable directions, in a line where it says what it changed; not names, code layout or order, and no section of
 # its own (a reply's "替你选了什么" tail had grown into one).
-LOW_TIER_TAIL = ("影响外部行为、默认值或路线取舍的，说明改动时顺带写一句选了哪个、怎么改回；命名、代码组织和顺序不写，也不单起一节，结尾不追加“要不要再做 X”。")
+LOW_TIER_TAIL = ("影响外部行为、默认值或路线取舍的，说明改动时顺带写一句选了哪个、怎么改回；命名、代码组织和顺序不写，也不单起一节，"
+                 "结尾不追加“要不要再做 X”，也不在正文里留“你定”“定了我再做”。")
 ASK_RULE = (
     f"- 什么时候问用户（问题卡、AskUserQuestion、request_user_input 都算）：{ASK_KINDS}照常问，用户明说要他定的也问。"
     + ASK_GRANT +
@@ -161,13 +178,13 @@ CHECKPOINT_RULES = "\n".join((
     "- 字段：phase（用户语言短语，不写英文状态码）、completed（已完成项；子 Agent 返回后记一句它的结论，长报告登记进 artifacts）、"
     "artifacts（绝对路径列表）、external_tasks、next_step、requires_user、question、updated_at（ISO 时间）；不写密钥。",
     ASK_RULE,
-    '- 要用户决策时：设 requires_user=true 与 question 摘要，多题写 questions 数组：'
+    '- 要用户决策时：设 requires_user=true 与 question 摘要（回复里留给用户定、定了才往下做的事都算，只写在正文里会被漏看），多题写 questions 数组：'
     '[{"id":"唯一标识","header":"短标题","question":"完整问题","options":[{"label":"选项","description":"说明"}]}]；'
     '多选加 "multiple":true，自由回答省 options，缺背景加 "context"；' + KIND_RULE +
     "单选题推荐项排第一且 label 末加“（推荐）”（一题只标一个），description 一句话写不选它的代价；卡住才问的写清缺什么和已试结果。",
     "- 回答处理：单题可直接回复，多题等用户提交问题卡；用户若只发补充说明而非逐题作答，据此重新评估，不把未答项当成同意。",
     PLAN_RULE,
-    "- 最终回复先交代完整结论或方案与依据，再列待确认项；缺材料直说缺什么，不编造内容。长命令保留外部任务查询方式；开工、恢复、补投或部署前先核查现场状态，不凭旧记录假定成功或重复提交。",
+    "- 最终回复先交代完整结论或方案与依据，再列待确认项（同时写进 questions）；缺材料直说缺什么，不编造内容。长命令保留外部任务查询方式；开工、恢复、补投或部署前先核查现场状态，不凭旧记录假定成功或重复提交。",
     "- 交付文件登记进 artifacts 即可，任务卡自带发送入口，不因此设 requires_user=true，也不自己用 lark-cli 往飞书发消息或文件。",
 ))
 # Slim checkpoint contract for butler turns: butler only writes checkpoints when asking the user or noting memory.

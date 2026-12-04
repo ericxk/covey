@@ -24,6 +24,8 @@ choice, not this module's.
 - ``defers``: a butler reply that says it will come back later ("稍后", "等下", "我去查") and names no topic that would
   bring it back; ``UNFOLLOWED`` the line the Bridge adds under such a reply when its turn handed nothing to a topic
   (app/butler/butler_reply.py unfollowed, #25).
+- ``left_to_owner``: the words of a topic's reply that leaves a choice to the owner ("你定了我再开工") when its turn
+  asked nothing; app/turns/runs.py makes it the turn's question card.
 
 Standard library only, importing nothing of the Bridge's.
 """
@@ -241,6 +243,54 @@ def defers(text) -> bool:
     it back."""
     text = str(text or "")
     return bool(DEFERS.search(text)) and not TOPIC_NAMED.search(text)
+
+
+# A topic's reply that leaves a choice to the owner in its words alone: "有一处口径需要你定一下……定下来我就改",
+# "三期做不做、先做哪样，你定了我再开工", "要不要对齐，等你定。", "直接告诉我选哪套". The turn wrote no question, so it
+# ended 任务完成 with no card and nothing 等你 on the board, and the choice was missed. Read in the reply's last two
+# paragraphs, outside code, quotes and brackets (a card's own words 「要你定」 are not asked); not one with nothing to
+# decide (没有要你定的事; 等你定的 R11 is a list's), nor one it will ask later (回来再请你定, 通过后再发确认卡请你拍板: what
+# comes before it in its sentence says so).
+LEFT_TO_OWNER = re.compile(
+    r"(?:需要|要|得|请|等)(?:你|您)来?(?:定|选|挑|拍板|决定|定夺)(?![的时])"
+    r"|(?:你|您)(?:定|选|挑|决定|拍板|确认)(?:了|好|下来)(?:之?后)?[，,]?(?:我|再|就)"
+    r"|定下来(?:我|再|就)"
+    r"|(?:你|您|告诉我|回我?一句)看?选哪"
+    r"|(?:你|您)定[。.]?$")
+NOTHING_LEFT = re.compile(r"没有|无|不用|不需要|不必|不再")
+ASKED_LATER = re.compile(r"再|回来|之后|以后|到时|稍后|晚点|会先|(?:完|好|通过|出来)后|后[，,我]|[写做跑改测]完")
+QUOTED = re.compile(r"「[^」\n]*」|“[^”\n]*”|`[^`\n]*`|\"[^\"\n]*\"|（[^）\n]*）|\([^)\n]*\)")
+FENCED = re.compile(r"```.*?(?:```|$)|~~~.*?(?:~~~|$)", re.S)
+SENTENCE_END = re.compile(r"[。！？!?；;]")
+LIST_MARK = re.compile(r"^(?:[-*+>]\s+|\d+[.、)]\s*)+")
+HEADING = re.compile(r"^#+\s*|^\*\*[^*]+\*\*[:：]?$|[:：]\**$")  # A line that only leads into what follows it.
+ASK_CHARS = 300  # Of the words the question card takes.
+
+
+def left_to_owner(text) -> str:
+    """The words of a reply that leave a choice to the owner (LEFT_TO_OWNER), read from its end in its last two
+    paragraphs: the line that asks, its list mark taken off, with the lines after it when it only leads into them (a
+    heading, a line ending in a colon); cut to ASK_CHARS from the sentence that asks, an ellipsis where cut. '' when
+    none does."""
+    paragraphs = [p.strip() for p in re.split(r"\n\s*\n", FENCED.sub("\n\n", str(text or ""))) if p.strip()][-2:]
+    for at in range(len(paragraphs) - 1, -1, -1):
+        lines = paragraphs[at].splitlines()
+        for index in range(len(lines) - 1, -1, -1):
+            line = LIST_MARK.sub("", lines[index].strip())
+            plain = QUOTED.sub(lambda m: "　" * len(m.group()), line)  # Same length: offsets stay the line's.
+            for found in LEFT_TO_OWNER.finditer(plain):
+                start = max((m.end() for m in SENTENCE_END.finditer(plain, 0, found.start())), default=0)
+                before = plain[start:found.start()]
+                if NOTHING_LEFT.search(before[-6:]) or ASKED_LATER.search(before):
+                    continue
+                if HEADING.search(line):
+                    rest = lines[index + 1:] or (paragraphs[at + 1].splitlines() if at + 1 < len(paragraphs) else [])
+                    line = "\n".join([line, *(r.strip() for r in rest)])
+                if len(line) <= ASK_CHARS:
+                    return line
+                cut = line[start:start + ASK_CHARS]
+                return ("…" if start else "") + cut + ("…" if start + ASK_CHARS < len(line) else "")
+    return ""
 
 
 _CJK_RE = re.compile(r"[\u4e00-\u9fff]")
