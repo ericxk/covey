@@ -57,7 +57,7 @@ MEMORY_HINT = "仅收起不删除；收起后不再每轮自动带入，可在�
 WORKTREE_KIND = "bridge_digest_worktrees"  # 话题 worktree's 「清掉」: removes the ones this card listed that still may go.
 WORKTREE_TITLE = "话题 worktree"
 WORKTREE_HINT = "含未提交改动的目录不会清理；分支会保留，后续修改该仓库时可重建。"
-GO_LINE = "打开专项卡点击「继续」恢复"  # What a project a guard paused waits for (cards/board.py PROJECT_GO_KIND).
+GO_LINE = "打开专项卡，直接回复负责人或点暂停卡的「继续」"  # What a project a guard paused waits for.
 PROGRESS_TITLE, PROGRESS_ICON = "专项", "folder_outlined"  # The 专项 part (``progress_part``), headed as the 看板's 专项 part is.
 # How an older release's row said a state and a question (``shaped``).
 STATE_WORDS = frozenset({look.word(key) for key in look.STATES} | {word for words in look.RETIRED.values() for word in words})

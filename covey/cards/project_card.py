@@ -48,6 +48,7 @@ from urllib.parse import quote
 
 from covey.cards import answer_card, ui
 from covey.cards.answer_card import literal_text
+from covey.cards.steer_form import SEND_LABEL, TALK_KIND, TALK_SEND_KIND
 from covey.cards.topic_actions import SWITCH_OPEN
 from covey.cards.elements import (CARD_BYTES, CARD_NODES, button_row, card, collapsible, fits, grey, item, md, note,
                                   panel_header, styled_panel, text_button, topic_button)
@@ -64,6 +65,8 @@ FIT_STEPS = ((MAX_ROWS, MAX_FOLDS), (6, MAX_FOLDS), (4, 6), (3, 5), (2, 4), (1, 
 ROW_CHARS = 90
 CORRECTED = "（已纠正）"  # The end of a 分流记录 line the owner corrected (app/project/project_facts.py triage_lines), kept when it is clipped.
 STEER_KIND, STOP_KIND, DOWN_KIND = "bridge_project_steer", "bridge_project_stop", "bridge_project_downgrade"
+TALK_HINT = "点“发消息”或直接回复这张卡，就是跟负责人对话"
+PAUSE_HINT = "也可以直接回复这张卡跟负责人说"
 LIB_DEL_KIND = "bridge_project_lib_del"
 # The steps of deleting a library row, in its click's ``step``: 删除 asks, 确认删除 deletes, 取消 puts the row back as it was.
 LIB_ASK, LIB_YES, LIB_NO = "ask", "yes", "no"
@@ -73,7 +76,7 @@ STOP_TURN_KIND = "bridge_project_stop_turn"
 SWITCH_LEAD = "project_id"  # In 换配置's value (app/launch/harness_switch.py LEAD): the project whose lead it changes.
 # The pause card's buttons (choice -> kind): app/project/project_loop.py CHOICES.
 ASK_KINDS = {"continue": "bridge_project_ask_continue", "finish": "bridge_project_ask_finish", "stop": "bridge_project_ask_stop"}
-KINDS = frozenset({STEER_KIND, STOP_KIND, STOP_TURN_KIND, DOWN_KIND, LIB_DEL_KIND, UNDO_KIND, *ASK_KINDS.values()})
+KINDS = frozenset({STEER_KIND, TALK_KIND, TALK_SEND_KIND, STOP_KIND, STOP_TURN_KIND, DOWN_KIND, LIB_DEL_KIND, UNDO_KIND, *ASK_KINDS.values()})
 # A project's state and a member's, as core/look.py STATES keys: the words and colours are the table's (docs/ui.md 2.2,
 # 3). A project a guard paused is STOPPED (停住了 and why, ``Project.reason``), one the owner stopped CANCELLED (已停止);
 # a member STUCK may be stuck (core/progress.py maybe_stuck).
@@ -360,16 +363,17 @@ MAIN_BUTTONS = 3  # Bordered buttons of the card's row; 不要专项 (and 换配
 
 
 def buttons(project) -> list:
-    """补充 and 换配置 (the lead's Harness, model and budget: 换配置's own kind, the project named, SWITCH_LEAD) until the project
-    is done, 停这一轮 while the lead runs a turn, 停止专项 while it is at work, 不要专项 until it is done: the lead's topic id and the project's id are what a click
+    """发消息 (opens the direct-talk form whether the lead runs or sits idle) and 换配置 (the lead's Harness, model and
+    budget: 换配置's own kind, the project named, SWITCH_LEAD) until the project is done, 停这一轮 while the lead runs a turn,
+    停止专项 while it is at work, 不要专项 until it is done: the lead's topic id and the project's id are what a click
     carries (the click routes to the lead's topic, which the card's message belongs to). At most MAIN_BUTTONS bordered
     buttons in the first row (``pj_btns``); 不要专项, which ends the project, is a text button on a row of its own under it
-    (``pj_btns_more``), where 换配置 joins it when the lead's turn running makes four."""
+    (``pj_btns_more``), where 打开网页 and 换配置 (when the lead's turn running makes four) join it."""
     web = web_link(project.project_id)
     if project.status == DONE:
         return [button_row([web], "pj_btns_more")] if web else []
     value = {"project_id": project.project_id, "topic_id": project.lead_topic}
-    steer = topic_button("补充", element_id="pj_steer", value={"kind": STEER_KIND, **value})
+    steer = topic_button(SEND_LABEL, element_id="pj_steer", tone="primary", value={"kind": STEER_KIND, **value})
     switch = topic_button("换配置", element_id="pj_switch", value={"kind": SWITCH_OPEN, "topic_id": project.lead_topic,
                                                                  SWITCH_LEAD: project.project_id})
     row = [steer, switch]
@@ -411,13 +415,16 @@ def project_elements(project, rows, folds) -> list:
     elements.append(md(grey(literal_text(meta_line(project))), element_id="pj_meta", size="notation"))
     if not project.progress:
         elements.append(md(lead_line(project), element_id="pj_lead", size="normal_v2"))
+    # Conversation first: put 发消息 / 打开网页 and the reply hint ahead of member topics and secondary folds.
+    elements += buttons(project)
+    if project.status != DONE:
+        elements.append(md(grey(TALK_HINT), element_id="pj_hint", size="notation"))
     elements += member_elements(project, folds, rows)
     elements += [row_fold("pj_join", "归入记录", join_rows(project), rows),
                  row_fold("pj_triage", "分流记录", triage_rows(project), rows),
                  memory_line(project),
                  row_fold("pj_lib", "资料库", library_rows(project), rows),
-                 answer_card.box("pj_io", answer_card.input_lines(project.inputs), list(project.outputs)),
-                 *buttons(project)]
+                 answer_card.box("pj_io", answer_card.input_lines(project.inputs), list(project.outputs))]
     return [element for element in elements if element]
 
 
@@ -464,8 +471,8 @@ def undo_value(project_id, lead_topic) -> dict:
 
 def idle_card(name, days):
     """What the card of a project folded away for being idle becomes (state_reason ``idle``): one grey line, "收起 · 7 天没有新的事", and
-    that new work opens it again. Not final: the next look draws the whole card once the project is active again."""
-    return line_block(f"收起 · {days:g} 天没有新的事", f"{clipped(name, HEAD_CHARS) or '专项'} · 有新的事会自动展开")
+    that replying to it or new work opens it again. Not final: the next look draws the whole card once the project is active again."""
+    return line_block(f"收起 · {days:g} 天没有新的事", f"{clipped(name, HEAD_CHARS) or '专项'} · 回复这张卡或有新的事会自动展开")
 
 
 def moved_card(name, url=""):
@@ -490,6 +497,7 @@ def ask_card(name, why, *, project_id, lead_topic, note=""):
         topic_button("继续", element_id="pa_go", tone="primary", value={"kind": ASK_KINDS["continue"], **value}),
         topic_button("收尾", element_id="pa_wrap", value={"kind": ASK_KINDS["finish"], **value}),
         topic_button("停止", element_id="pa_stop", tone="danger", value={"kind": ASK_KINDS["stop"], **value})], "pa_btns"))
+    elements.append(md(grey(PAUSE_HINT), element_id="pa_hint", size="notation"))
     return styled_panel(head, elements, f"{stopped.word} · {clipped(name, HEAD_CHARS)}：{clipped(why, 40)}")
 
 

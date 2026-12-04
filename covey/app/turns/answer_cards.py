@@ -310,8 +310,20 @@ def asked(state_dir, record, *, topic_id="", at=(), profile=None, fetch=None, lo
     who = speaker(state_dir, str(topic_id or get("topic_id") or ""), str(get("chat_id") or ""), log)
     picture = avatar(state_dir, str(topic_id or get("topic_id") or ""), str(get("chat_id") or ""), profile, log) if who else ""
     if projects.own_message(str(get("message_id") or "")) or collab.own_message(str(get("message_id") or "")):
-        # A project's lead woken by the Bridge or handed the butler's words: the owner asked nothing here; who speaks.
-        return ask_block("", at=time_of_day(), who=who, doing="report", avatar=picture)
+        # A project's lead woken by the Bridge or handed the butler's words: the owner asked nothing here; link its
+        # speaker row to the 专项卡 when available so tapping the header jumps straight to the project card.
+        card_url = ""
+        if projects.own_message(str(get("message_id") or "")):
+            from covey.app.topic_links import link_for
+            lead_id = str(topic_id or get("topic_id") or "")
+            record_obj = projects.lead_record(state_dir, lead_id, str(get("chat_id") or ""))
+            card_mid = projects.card_message(record_obj) if record_obj else ""
+            if lead_id and card_mid:
+                try:
+                    card_url = link_for(state_dir, lead_id, card=card_mid, profile=profile)
+                except (OSError, ValueError, RuntimeError):
+                    card_url = ""
+        return ask_block("", at=time_of_day(), url=card_url, who=who, doing="report", avatar=picture)
     text = str(get("user_text") or "")
     answer = text.lstrip().startswith(ANSWER_HEADING)
     words = " ".join(str(get("asked_text") or "").split())

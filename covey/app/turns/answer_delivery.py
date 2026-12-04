@@ -7,7 +7,9 @@ from __future__ import annotations
 import dataclasses
 
 from covey.app.turns import answer_cards, saved_send
-from covey.core import placement
+from covey.cards.elements import item, note, text_button
+from covey.cards.project_card import SEND_LABEL, TALK_KIND
+from covey.core import placement, projects
 from covey.app.launch.switch_handoff import topic_controls
 from covey.core.jobs import find_job_record, job_key, quick_held
 from covey.core.saved_results import saved_delivery_key, saved_delivery_kind
@@ -33,6 +35,10 @@ class AnswerParts:
         tail, files, status = self.answer_tail()
         if quick_held(job):
             tail = [*tail, *self.topic_controls()]  # A quick answer has no task card to carry them.
+        proj = projects.lead_record(ctx.state_dir, str(job.topic_id or ""), str(job.chat_id or "")) if job.topic_id else None
+        if proj and proj.get("id"):
+            tail = [*tail, item(note("回复这张卡，就是接着跟负责人说"),
+                                text_button(SEND_LABEL, {"kind": TALK_KIND, "project_id": str(proj["id"])}))]
         key = saved_delivery_key(self.prefix, job_key(job.message_id, job.job_id), turn.verified_delivery)
         # The butler's card is in the owner's message's thread (core/placement.py Row.answer TOP): its
         # answer goes to the top level as a message of its own, a "你问" link to that message above it.

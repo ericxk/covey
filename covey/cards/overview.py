@@ -34,6 +34,7 @@ import time
 
 from covey.cards import ui
 from covey.cards.elements import CARD_BYTES, CARD_NODES, fits, item, note, notice_card, plain, styled_panel, text_button
+from covey.cards.steer_form import TALK_KIND, TALK_LABEL
 from covey.core import board_read, look
 from covey.core.text import cut, literal as literal_text
 
@@ -144,6 +145,28 @@ def answer_button(url):
             "behaviors": [{"type": "open_url", "default_url": url}]}
 
 
+def talk_button(project_id):
+    """找负责人: 1-click direct conversation button to a project's lead (app/project/project_talk.py)."""
+    return ui.row_button(TALK_LABEL, tone="primary", value={"kind": TALK_KIND, "project_id": project_id})
+
+
+def project_part(rows, shown=SHOWN):
+    """Active projects on 手上的事: clickable row opening 专项卡 plus 1-click 找负责人 button."""
+    if not rows:
+        return []
+    elements = [heading("专项", len(rows), "folder_outlined")]
+    for row in rows[:shown]:
+        state = row.get("state") if row.get("state") in look.STATES else "running"
+        pid = str(row.get("id") or "")
+        elements.append(ui.topic_row(state, cut(row.get("name") or "专项", TITLE_CHARS),
+                                     cut(row.get("line") or "", DETAIL_CHARS),
+                                     url=row.get("url") or "",
+                                     buttons=[talk_button(pid)] if pid else []))
+    if len(rows) > shown:
+        elements.append(note(f"还有 {len(rows) - shown} 个专项没列出"))
+    return elements
+
+
 def rows_part(rows, draw, now, kind, shown=SHOWN):
     """The rows of a group as topic rows (cards/ui.py topic_row, as cards/board.py block draws them), ``shown`` of
     them, the rest one line; ``kind``: each row's state key."""
@@ -151,8 +174,15 @@ def rows_part(rows, draw, now, kind, shown=SHOWN):
     for row in rows[:shown]:
         drawn = draw(row, now)
         url = drawn.get("url") or ""
-        elements.append(ui.topic_row(kind(row), head_of(drawn), drawn.get("line") or "", drawn.get("meta") or (),
-                                     url=url, buttons=[answer_button(url)] if kind(row) == "waiting" and url else []))
+        row_kind = kind(row)
+        if row_kind == "waiting" and url:
+            btns = [answer_button(url)]
+        elif row_kind == "stopped" and row.get("project"):
+            btns = [talk_button(str(row["project"]))]
+        else:
+            btns = []
+        elements.append(ui.topic_row(row_kind, head_of(drawn), drawn.get("line") or "", drawn.get("meta") or (),
+                                     url=url, buttons=btns))
     if len(rows) > shown:
         elements.append(note(f"还有 {len(rows) - shown} 件没列出"))
     return elements
@@ -298,14 +328,14 @@ def dismissed_line(labels, taken=None, origin=""):
     return item(line, undo_button(taken, origin=origin)) if taken else line
 
 
-BOARD_LISTS = ("waiting", "stopped", "running", "result", "cancelled", "stale", "dismissed", "proposals")  # A board view's row lists.
+BOARD_LISTS = ("waiting", "stopped", "running", "result", "cancelled", "stale", "dismissed", "proposals", "projects")  # A board view's row lists.
 
 
 def lists(view) -> bool:
     """Whether ``view`` lists anything: its own rows, or the board's (rows, pins, old questions, the topics taken off).
     A card that lists nothing tells a first use (还没有话题) from a clear board by it (app/panels/overview.py)."""
     board = view.get("board") or {}
-    return bool(any(view.get(key) for key in ("waiting", "stopped", "running", "ended", "proposals")) or board.get("pinned")
+    return bool(any(view.get(key) for key in ("waiting", "stopped", "running", "ended", "proposals", "projects")) or board.get("pinned")
                 or any(board.get(key) for key in BOARD_LISTS))
 
 
@@ -330,6 +360,7 @@ def _board(board, now, shown=SHOWN, empty=None):
     elements += part(board.get("stopped") or [], ended_row, now, "stopped", shown, f"{look.word('stopped')}{unpinned}")
     elements += part([row for row in running if running_kind(row) == "stuck"], running_row, now, "stuck", shown,
                      f"{look.word('stuck')}{unpinned}")
+    elements += project_part(board.get("projects") or [], shown)
     elements += part([row for row in running if running_kind(row) != "stuck"], running_row, now, "running", shown,
                      f"{look.word('running')}{unpinned}")
     elements += part(board.get("result") or [], ended_row, now, "result", shown, f"{look.word('result')}{unpinned}",
@@ -373,6 +404,7 @@ def _drawn(view, now, stamp, where, shown):
             elements += _waiting_part(rows["waiting"], now, shown=shown, proposals=rows["proposals"])
         elements += part(rows["stopped"], ended_row, now, "stopped", shown)
         elements += part(rows["stuck"], running_row, now, "stuck", shown)
+        elements += project_part(view.get("projects") or [], shown)
         elements += part(rows["running"], running_row, now, "running", shown)
         if rows["ended"]:
             elements.append(heading("刚结束", len(rows["ended"]), "yes_outlined"))

@@ -142,10 +142,13 @@ BUTLER = Traits("butler", keeps_slot=True, switch_config=False, rewind=False, ca
 # switch-gated id check, parted here; this row keeps what each call site did.
 BUTLER_OFF = dataclasses.replace(BUTLER, name="butler_off", own_turn=False, answers_in_place=False, lists_supplements=False,
                                hold_seconds=0, wording=(), slim_card=False, linkify_body=False)
+# What a text written for a topic says on a project's lead (which lives on its cards, not at the butler's top level):
+# "在私聊里再说一下" would send the owner to the butler instead of the lead.
+LEAD_WORDING = (("本话题前方", "负责人前方"), ("本话题的", "负责人的"), ("本话题", "这张卡或专项卡里"))
 # A project's lead topic (core/projects.py; COVEY_PROJECTS): the butler's ways, as its family member, except that no
-# owner's message waits for words (its wake-up turns have none). Its session's rules and tools are phase 2's (app/project/project_lead.py):
-# until then ``own_turn`` only says the turn is not an ordinary topic's.
-LEAD = dataclasses.replace(BUTLER, name="lead", hold_seconds=0)
+# owner's message waits for words (its wake-up turns have none) and its messages point back to its cards rather than
+# the private chat's top level.
+LEAD = dataclasses.replace(BUTLER, name="lead", hold_seconds=0, wording=LEAD_WORDING)
 LEAD_OFF = dataclasses.replace(LEAD, name="lead_off", own_turn=False, answers_in_place=False, lists_supplements=False,
                                wording=(), slim_card=False, linkify_body=False)
 # A 咨询通道 (core/collab.py channel_id, app/collab/collab_channel.py): an ask of a collaboration runs there, in a fork of its

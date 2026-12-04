@@ -639,6 +639,8 @@ def report_card(delivery, record, rows, key, top) -> dict | None:
     numbers of the chat's topics are links (app/turns/saved_send.py linked). None when it cannot be made or would not fit one card
     message: the report then goes as ``report_text``, as before. Never raises."""
     from covey.app.turns import saved_send
+    from covey.cards.elements import item, note, text_button
+    from covey.cards.project_card import SEND_LABEL, TALK_KIND
     from covey.cards.review import answer_card, answer_lead
     from covey.cards.ui import ASK_META
     from covey.feishu.message_request import optimize_markdown
@@ -649,7 +651,10 @@ def report_card(delivery, record, rows, key, top) -> dict | None:
         body = report_body(record, rows, key) if spoken else report_text(record, rows, key)
         head = REPORT_HEAD.format(name=str(record.get("name") or ""))
         lead = answer_lead(str(rows[0].get("text") or ""))
-        built = answer_card(optimize_markdown(body, step_headings=False), head + lead if lead else head.rstrip("："), (),
+        pid = str(record.get("id") or "")
+        tail = ([item(note("回复这张卡，就是直接跟负责人说"),
+                      text_button(SEND_LABEL, {"kind": TALK_KIND, "project_id": pid}))] if pid else ())
+        built = answer_card(optimize_markdown(body, step_headings=False), head + lead if lead else head.rstrip("："), tail,
                             [ask] if spoken else [])
         return None if built is None else saved_send.linked(delivery.ctx, str(delivery.job.chat_id or ""), built)
     except Exception as exc:  # noqa: BLE001 - the report goes as Markdown

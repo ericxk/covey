@@ -129,15 +129,15 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
     EARLY = ('workspace_manager', 'launch_model_picker', 'directory_picker', 'harness_switch', 'rewind')
     PANELS = ('proxy.panel', 'proxy.resend', 'proxy.owner_send', 'nodes.panel',
               'butler_panel', 'settings_hub', 'settings_hub.memory', 'overview', 'digest', 'app_setup', 'welcome',
-              'group_menu', 'project_tidy', 'topic_promote', 'collab.cards', 'quick_ask', 'web_login', 'fold_close',
-              'batch_switch', 'first_import')
+              'group_menu', 'project_talk', 'project_tidy', 'topic_promote', 'collab.cards', 'quick_ask', 'web_login',
+              'fold_close', 'batch_switch', 'first_import')
 
     # What only the Bridge uses, built by _build_parts: at once in the Bridge (the default), on first use in a
     # task runner (``task_runner=True``), which rarely meets any of it.
     PARTS = ('directory_picker', 'launch_model_picker', 'workspace_manager', 'harness_switch', 'rewind', 'proxy',
              'weekly_usage', 'butler_panel',
              'settings_hub', 'overview', 'butler_env', 'butler_tools', 'butler_search', 'memguard_alerts', 'storage_alerts', 'home_switch', 'digest', 'memory_tidy',
-             'topic_seen', 'app_setup', 'dispatch_cards', 'project_cards', 'projects', 'project_tidy', 'topic_promote',
+             'topic_seen', 'app_setup', 'dispatch_cards', 'project_cards', 'project_talk', 'projects', 'project_tidy', 'topic_promote',
              'project_loop', 'devices', 'nodes', 'web_sync', 'web_login', 'source_watch', 'extension_features', 'features', 'menu', 'group_menu', 'group_boards',
              'welcome', 'revisits', 'schedules', 'collab', 'quick_ask', 'fold_close', 'owner_ledger', 'quota_watch', 'batch_switch',
              'first_import')
@@ -193,6 +193,7 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
         from covey.app.project.dispatch_cards import DispatchCards
         from covey.app.project.project_cards import ProjectCards
         from covey.app.project.project_clicks import stop_tasks
+        from covey.app.project.project_talk import ProjectTalk
         from covey.app.butler.butler_projects import TOOLS as PROJECT_BUTLER_TOOLS
         from covey.app.project.projects import Projects
         from covey.app.project.project_loop import ProjectLoop
@@ -300,6 +301,7 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
             # the work the butler handed to topics up to date; without the switch it has no thread.
             self.dispatch_cards = DispatchCards(self.runtime, self.messenger, self.voice, self.titles)
             self.project_cards = ProjectCards(self.runtime, self.messenger, self.voice, self.titles)  # 专项卡 (COVEY_PROJECTS=1)
+            self.project_talk = ProjectTalk(self.butler_env)  # 1-click 找负责人 / 发消息 direct conversation form.
             self.projects = Projects(self.butler_env)  # 专项的升级、直接开、降级 (COVEY_PROJECTS=1): the thread that finishes a crashed upgrade
             self.butler_env.projects = self.projects  # What topic_start's ``project`` and the 派发卡's upgrade call (app/butler/butler_topics.py).
             # 整理专项 (app/project/project_tidy.py), COVEY_PROJECT_TIDY: 话题要点, the real-time and scheduled 整理, its cards' clicks.

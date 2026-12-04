@@ -338,7 +338,7 @@ class BoardTest(unittest.TestCase):
         card = board.board_card(view)
         headings = [element["content"].split("**")[1] for element in card["body"]["elements"]
                     if element.get("tag") == "markdown" and element.get("icon")]
-        self.assertEqual(headings, ["停住了", "可能卡住", "有结果没看", "在做", "专项"])
+        self.assertEqual(headings, ["停住了", "可能卡住", "专项", "有结果没看", "在做"])
         text = json.dumps(card, ensure_ascii=False)
         for number, title in (("T1", ""), ("T7", ""), ("T3", "**卡住**"), ("T5", "**专项里卡住**"), ("T2", "**在跑**")):
             self.assertIn(f"<font color='white'>**{number}**</font>", text)  # Its badge (cards/ui.py topic_row, T657 B6).

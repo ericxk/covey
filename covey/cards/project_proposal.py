@@ -168,6 +168,13 @@ def proposal_drawn(view, shown, listed):
         elements.append(name_form(view))
     else:
         elements.append(md(f"<font color='grey'>{literal_text(view.get('note') or PROPOSAL_OUTCOME.get(state, ''))}</font>"))
+        if state == "done" and view.get("project_id"):
+            from covey.cards.steer_form import TALK_KIND, TALK_LABEL
+            actions = [ui.row_button(TALK_LABEL, tone="primary",
+                                     value={"kind": TALK_KIND, "project_id": str(view["project_id"])})]
+            if view.get("project_url"):
+                actions.append(ui.link_button("打开专项卡", str(view["project_url"])))
+            elements.append(button_row(actions))
         if view.get("lesson"):
             elements.append(lesson_form(_value(LESSON_KIND, view)))
     title = "建个专项？" if state == "open" else f"专项提议 · {PROPOSAL_OUTCOME.get(state, '已处理')}"

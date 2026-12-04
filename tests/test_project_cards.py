@@ -19,7 +19,7 @@ from support.world import UnifiedCase
 from test_projects import Case as ProjectsCase
 
 from covey.app.panels import pins
-from covey.app.project import project_cards, project_clicks, project_facts
+from covey.app.project import project_cards, project_facts
 from covey.app.card_actions import ACTIONS, RETIRED_TEXT
 from covey.cards import project_card as view
 from covey.cards.elements import CARD_BYTES, CARD_NODES, element_count, find_element, json_size
@@ -133,8 +133,9 @@ class CardTest(UnifiedCase):
                                          lead_note="先迁小表", triage=("答了 一条",), memory=(("m1", "窗口在周六"),),
                                          library=(("方案.md",),), ask_text="迁库", ask_at="09:10", ask_url=URL))
         found = ids(card["body"]["elements"])
-        self.assertEqual(found, ["speaker_row", "answer_words", "pj_need", "pj_meta", "pj_lead", "pt_a1b2c3000000_r", "pj_triage",
-                                 "pj_mem", "pj_lib", "pj_io", "pj_btns", "pj_steer", "pj_switch", "pj_stop", "pj_btns_more", "pj_down"])
+        self.assertEqual(found, ["speaker_row", "answer_words", "pj_need", "pj_meta", "pj_lead", "pj_btns", "pj_steer",
+                                 "pj_switch", "pj_stop", "pj_btns_more", "pj_down", "pj_hint", "pt_a1b2c3000000_r",
+                                 "pj_triage", "pj_mem", "pj_lib", "pj_io"])
         self.assertEqual(len(found), len(set(found)))
         self.assertTrue(all(ELEMENT_ID.match(name) for name in found), found)
         self.assertNotIn('"tag": "input"', text(card))
@@ -737,7 +738,7 @@ class ButtonTest(CardCase):
         card = view.Project(project_id="p1", lead_topic=LEAD, name="迁移", status="running", lead_running=True)
         labels = re.findall(r"'content': '([^']+)'", str(view.buttons(card)))
         # Three bordered buttons at most: 换配置 goes down with 不要专项 (cards/project_card.py MAIN_BUTTONS).
-        self.assertEqual(labels, ["补充", "停这一轮", "停止专项", "换配置", "不要专项"])
+        self.assertEqual(labels, ["发消息", "停这一轮", "停止专项", "换配置", "不要专项"])
         self.assertIn("bridge_project_stop_turn", str(view.buttons(card)))
         idle = view.Project(project_id="p1", lead_topic=LEAD, name="迁移", status="running")
         self.assertNotIn("停这一轮", str(view.buttons(idle)))
@@ -789,17 +790,21 @@ class ButtonTest(CardCase):
         self.assertIn("2 个任务正在停", self.said())
 
     def test_supplement_opens_the_leads_running_turns_form_and_says_so_when_it_has_none(self):
+        sent = []
+        self.app.messenger.create_and_send_card = mock.Mock(
+            side_effect=lambda profile, chat, card, key, **kw: (sent.append(card), ("cid", f"om_talk{len(sent)}"))[1])
         self.assertTrue(self.claude.steering.project_steer(self.lead_ctx, self.event("bridge_project_steer")))
-        self.assertEqual(self.said(), project_clicks.NO_LEAD_JOB)
+        self.assertEqual(len(sent), 1)
+        self.assertIn("发给负责人", json.dumps(sent[-1], ensure_ascii=False))
+        self.assertIn("发出会直接交给负责人", json.dumps(sent[-1], ensure_ascii=False))
         from covey.core.jobs import BridgeReplyJob
 
         job = BridgeReplyJob(job_id=8, user_text="x", chat_id=CHAT, message_id="om_job8", timeout=0, topic_id=LEAD)
         job.execution_started, job.backend_control = True, SimpleNamespace(remote=False, supports_steer=True)
         self.app.runtime.jobs.register(job)
-        with mock.patch.object(self.claude.steering, "steer_action") as steer:
-            self.assertTrue(self.claude.steering.project_steer(self.lead_ctx, self.event("bridge_project_steer")))
-        args = steer.call_args.args
-        self.assertEqual((args[1], args[3], args[5]), (CHAT, {"kind": "bridge_steer", "topic_id": LEAD, "job_id": 8}, "ev1"))
+        self.assertTrue(self.claude.steering.project_steer(self.lead_ctx, self.event("bridge_project_steer")))
+        self.assertEqual(len(sent), 2)
+        self.assertIn("正在做这一轮，发出会直接补充进去", json.dumps(sent[-1], ensure_ascii=False))
 
     def test_downgrade_cancels_the_project_and_says_so(self):
         # The whole of it (threads, aliases, the lead's tasks) is tests/test_project_upgrade.py's.

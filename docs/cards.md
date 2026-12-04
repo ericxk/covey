@@ -205,6 +205,7 @@
 | 手上的事 | `bridge_overview_dismiss`（带 `topics`） | `Overview.claim`：只改看板记录，应答后由 `tick` 整卡重画 |
 | 不管了留下的那行灰字（手上的事、看板、早晚汇总）的「撤销」 | `bridge_overview_undismiss`（带 `taken`：{话题: 撤下时的 `at`}，早晚汇总和看板上还带 `from`） | `Overview.claim` → `Overview.undo`：只认用户；`undismiss` 把记录里 `at` 还对得上的话题放回（撤下之后又撤了一次的、问题已答或已收的，什么都不动）；应答后 `tick` 整卡重画，来源卡（`unhanded`：看板整卡按新读数重画，早晚汇总按保存的样子重画）也跟着画 |
 | 答完的问题卡下的「去看板」 | `bridge_board_open` | `Digest.claim`：只认用户；有看板、点的是本聊天的卡时（`board_open`），应答后（`after_ack`）发一张新的看板卡（同菜单的「看板」，点击的 `event_id` 作键）；否则 `board_open_ignored` |
+| 看板、手上的事、负责人汇报/回答/恢复卡、整理结果卡上的「找负责人 / 发消息」及提交表单 | `bridge_project_talk`、`bridge_project_talk_send`（`bot_only`，带 `project_id`） | `ProjectTalk.claim`（`app/project/project_talk.py`）：只认用户且核对本聊天；点入口应答后在聊天顶层发一张直达对话表单卡（不裂入子串、路由到负责人话题）；提交后若负责人在跑则直接补充（带结束补排兜底），空闲/停住/收起/做完则以 `turn_source.OWNER`（`via="card"`）直接开新一轮并原卡重画回执 |
 | 飞书应用待补 | `covey_app_setup`、`bridge_app_setup_skip` | `AppSetup.claim`（表的最后）：`app_setup_start`、`app_setup_busy`（正在补时再点：应答后在卡下回一句“正在补齐……”，`BUSY`）、`app_setup_stale` |
 | 欢迎卡（新部署只发一次，`app/panels/welcome.py`） | `bridge_welcome_try`（带 `example`，示例的序号；`bot_only`） | `Welcome.claim`：只认用户（别人点了 `owner_only`）；同一事件再投递 `duplicate`，不是发出的那张卡或序号不对 `welcome_stale`，这句已经点过 `welcome_again`；否则 `welcome_try`：锁内记下这句在发（`tried`），应答后整卡重画成「已发出」，再把这句作为一条文字消息发到私聊顶层，交给 `handle_event` 当作用户的消息处理（有管家是管家的一轮，没有是一个新话题和它的启动卡）；没发出去的这句可以再点，可能已发出的不再发 |
 
@@ -220,7 +221,7 @@
 - 处理器返回即点击已回执（`card action` 那行的 `elapsed_ms`）。`after_ack` 留下的慢活在本话题的后续道里按序执行（记 `card follow-up`），下一次点击不等它，失败按这次点击的口径回复。不在分道里（文字回答、任务进程、测试）时 `after_ack` 当场执行。停止服务时只跑后续道，`drain` 等已开始的做完或超时。
 - 飞书的卡片回调 3 秒内要应答，所以点击里只做决定和改被点的卡，发新卡、发通知都放进后续。例如开始任务的任务卡（`Submission.release_waiting`；回执在另一条后续道同时写，`after_ack(beside=True)`），重新排队执行（锁内记 `requeue_state=submitting`，后续未完时再点回复“正在重新排队”），开新话题（同一事件重投用同一 token 只开一次）。任务卡总在 `enqueue_reply_job` 之前发出，任务不会在卡片出现前开始。
   - 停止专项、停住卡的“停”：点击里在记录锁内改状态（`projects.set_state`、`project_loop.answer_pause`），逐个停任务和回话在后续（`app/project/project_clicks.py` 的 `stopped_project`）；不要专项：点击里只把记录转成取消（`turn_back`，`project_end.end(away=False)`，同一次写入记下撤销要用的 `undo`），收问题卡、停负责人的任务、话题变回普通话题、搬消息和回话在后续（`downgrade`）；降级后卡上的撤销（`bridge_project_undo`）也是点击里只改记录（`projects.revive`：回到停住），补回话题的专项字段、改回消息路由和回话在后续（`restore`）；专项资料库的删除（`bridge_project_lib_del`）分两步，点击里只改记录的 `lib_confirm`（问或取消），点确认删除才删（删除在点击里，回话在后续）。专项卡由 `ProjectCards.tick` 跟着记录重画。专项卡上的回话（`project_clicks.say`）都在后续。
-  - Bridge 自己处理的“补充”（排队中的任务、派发卡和专项卡的补充）发的表单卡、暂存消息“当反馈发出”有几组题时发的选择卡，都在后续发；后续时任务已结束的，按点击的口径回“任务 #N 已结束，不能补充……”，不发表单。
+  - Bridge 自己处理的“补充”（排队中的任务、派发卡）和专项卡的「发消息」（`bridge_project_steer`，负责人空闲或运行中都发顶层直达对话表单卡，不裂子串）、暂存消息“当反馈发出”有几组题时发的选择卡，都在后续发；排队/派发任务在后续时已结束的，按点击的口径回“任务 #N 已结束，不能补充……”，不发表单。
   - 问题卡“提交反馈”、暂存消息“当反馈发出”：问题所在任务的任务进程还活着（`runner_ipc.answer_runner`）时，交给它并等它确认（`forward_answer`，最长 `ANSWER_TIMEOUT`）放在后续；没有任务进程时照旧在点击里交。
   - 开始任务：点的那张启动卡还在等换模型发布（`config_pending`）时，点击立即应答，等发布（最长 `SWITCH_WAIT`）再按换出来的那张启动的事放进后续（`launch_submit.switch_pending`）。
   - 带 `job_id` 的点击在应答前要读那个任务的记录（`job_route`、`forward_card_action`）：用 `JsonDirectoryStore.lookup` 按内存里的索引找到文件名、只重读那一个文件，不做一分钟一次的 `jobs/` 列目录（网络盘上 4–6 秒）；索引里没有时才和以前一样查。

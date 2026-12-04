@@ -591,7 +591,7 @@ ARRIVAL_SOURCE = "来源：#431 在做时发到话题里的消息，自动作为
 
 def steer_cards():
     from covey.cards.held_note import feedback_chooser, note_card
-    from covey.cards.steer_form import closed_card, latest_request, steer_form
+    from covey.cards.steer_form import closed_card, latest_request, project_talk_form, project_talk_sent, steer_form
     from covey.cards.steer_receipts import receipt_card, stage_line
 
     receipt = {"status": "sent", "job_id": 431, "text": "再补充一点\n第二行", "saved_at": FROZEN - 20,
@@ -642,6 +642,15 @@ def steer_cards():
         "form": steer_form(431, "T70 · #431", {"kind": "bridge_steer_submit", "job_id": 431}),
         "form_refused": steer_form(431, "T70 · #431", {"kind": "bridge_steer_submit", "job_id": 431}, text="已写",
                                    notice="⚠️ 没有送达"),
+        "project_talk_form": project_talk_form("把订单库迁到新集群", {"kind": "bridge_project_talk_send", "project_id": "a1b2c3d4e5f6"},
+                                               card_url="https://applink.feishu.cn/p/a1b2c3d4e5f6"),
+        "project_talk_form_running": project_talk_form("把订单库迁到新集群",
+                                                       {"kind": "bridge_project_talk_send", "project_id": "a1b2c3d4e5f6"},
+                                                       running=True, card_url="https://applink.feishu.cn/p/a1b2c3d4e5f6"),
+        "project_talk_sent": project_talk_sent("把订单库迁到新集群", "先把测试库回放跑完",
+                                               card_url="https://applink.feishu.cn/p/a1b2c3d4e5f6"),
+        "project_talk_steered": project_talk_sent("把订单库迁到新集群", "顺便把只读压测补上", steered=True,
+                                                  card_url="https://applink.feishu.cn/p/a1b2c3d4e5f6"),
         "closed": closed_card("任务已结束", "T70 · #431 · 已结束", unsent="没发出的补充"),
         "receipt": receipt_card(receipt, source="来源：#432"),
         # A topic's message that went into #431 as it arrived (core/deliveries.py on_arrival): into #431, no round of
@@ -1514,8 +1523,13 @@ def overview_cards():
     linked = {**view, "proposals": proposals, "web": "https://example.invalid/app/covey",
               "running": [{**asking["running"][1], "url": "https://applink.feishu.cn/t/399"}],
               "ended": [{**ended["ended"][1], "url": "https://applink.feishu.cn/t/395"}]}
+    live_projects = [{"id": "a1b2c3d4e5f6", "name": "把订单库迁到新集群", "state": "running",
+                      "line": "周末前切完", "url": "https://applink.feishu.cn/p/a1b2c3d4e5f6"}]
     return {"pinned_board": overview_card({**view, "board": board}, FROZEN, "14:40"),
+            "pinned_board_projects": overview_card({**view, "projects": live_projects,
+                                                    "board": {**board, "projects": live_projects}}, FROZEN, "14:40"),
             "overview_linked": overview_card(linked, FROZEN, "14:40"),
+            "overview_projects": overview_card({**linked, "projects": live_projects}, FROZEN, "14:40"),
             "pinned_board_proposals": overview_card({**view, "web": "https://example.invalid/app/covey", "board": {
                 **board, "counts": {**board["counts"], "waiting": 3}, "proposals": proposals}}, FROZEN, "14:40"),
             "overview_ended": overview_card(ended, FROZEN, "14:40"),
@@ -1608,7 +1622,7 @@ def digest_cards():
                           "meta": [], "seen": False, "state": "做完", "took": "用时 19分22秒"},
                          {"topic": "f", "label": "T527", "title": "修停止慢和任务卡重复", "status": "done", "seen": True,
                           "state": "做完", "took": "用时 11分26秒"}],
-                "projects": [{"name": "数据包生产链路提示词优化", "goal": "各环节新提示词验证通过并合入", "topics": ["g"],
+                "projects": [{"id": "a1b2c3d4e5f6", "name": "数据包生产链路提示词优化", "goal": "各环节新提示词验证通过并合入", "topics": ["g"],
                               "waiting": 1, "running": 0, "stopped": 0, "url": "https://applink.feishu.cn/t/600"}],
                 "proposals": 1, "tidy": {}, "stamp": "20:59", "done_since": "09:30",
                 "pending": [{"id": "b84c9a1e00000000", "name": "数据包生产链路提示词优化", "goal": "各环节新提示词验证通过并合入 !248",

@@ -44,5 +44,13 @@ def promote_card(view):
                      {"tag": "form", "name": "promote_name", "elements": [name, button_row([submit, later])]}]
     else:
         elements.append(md(f"<font color='grey'>{literal_text(view.get('note') or OUTCOME.get(state, ''))}</font>"))
+        if state == DONE and view.get("project_id"):
+            from covey.cards import ui
+            from covey.cards.steer_form import TALK_KIND, TALK_LABEL
+            actions = [ui.row_button(TALK_LABEL, tone="primary",
+                                     value={"kind": TALK_KIND, "project_id": str(view["project_id"])})]
+            if view.get("project_url"):
+                actions.append(ui.link_button("打开专项卡", str(view["project_url"])))
+            elements.append(button_row(actions))
     title = "转成专项？" if state == OPEN else f"转成专项 · {OUTCOME.get(state, '已处理')}"
     return styled_panel(panel_header(ICON, title, subtitle=SUBTITLE), elements, f"{title} · {view.get('name') or ''}")

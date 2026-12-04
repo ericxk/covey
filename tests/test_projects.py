@@ -408,10 +408,11 @@ class ButlerTest(Case):
         self.assertEqual((row.name, row.hold_seconds, row.own_turn, row.listed, row.numbered, row.relays, row.has_thread,
                           row.card_target, row.switch_config, row.rewind, row.top_level),
                          ("lead", 0, True, False, False, False, False, False, False, False, True))
+        self.assertEqual(row.wording, butler.LEAD_WORDING)
         self.assertEqual({field.name: getattr(row, field.name) for field in butler.dataclasses.fields(row)
-                          if field.name not in ("name", "hold_seconds")},
+                          if field.name not in ("name", "hold_seconds", "wording")},
                          {field.name: getattr(butler.BUTLER, field.name) for field in butler.dataclasses.fields(row)
-                          if field.name not in ("name", "hold_seconds")})
+                          if field.name not in ("name", "hold_seconds", "wording")})
         self.assertIs(butler.traits_of({"topic_id": lead, "chat_id": CHAT}), butler.LEAD)
 
     def test_with_the_butler_off_it_is_the_off_row(self):

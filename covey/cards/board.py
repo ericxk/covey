@@ -46,6 +46,7 @@ from covey.cards.elements import (CARD_BYTES, CARD_NODES, collapsible, fits, gre
                                   text_button)
 from covey.cards.ui import beside as body, link_button, row_button as button, topic_ref
 from covey.cards.overview import DISMISS, TITLE_CHARS, dismissed_line, named, stale_line
+from covey.cards.steer_form import TALK_KIND, TALK_LABEL
 from covey.cards.project_proposal import START_KIND, waiting_block as proposal_block
 from covey.core import board_read, look
 from covey.core.text import cut, literal as literal_text
@@ -240,16 +241,20 @@ def project_state(project) -> str:
 
 
 def project_block(project):
-    """A live project: its name, its own state (``project_state``), its goal and how its topics stand; the whole opens its card."""
+    """A live project: its name, its own state (``project_state``), its goal and how its topics stand; the whole opens
+    its card and the 找负责人 button opens a direct message form to its lead in 1 click."""
     stand, state = stand_words(project), project_state(project)
-    left = [md(f"**{literal_text(project.get('name') or '专项')}**" + (f"　{state}" if state else "")
-               + (f"　{grey(stand)}" if stand else ""), size="normal_v2")]
+    head = (f"**{literal_text(project.get('name') or '专项')}**" + (f"　{state}" if state else "")
+            + (f"　{grey(stand)}" if stand else "") + (f"　{grey('›')}" if project.get("url") else ""))
+    left = [md(head, size="normal_v2")]
     if project.get("goal"):
         left.append(md(grey("目标：" + one_line(project["goal"])), size="notation"))
+    pid = str(project.get("id") or "")
+    actions = [button(TALK_LABEL, tone="primary", value={"kind": TALK_KIND, "project_id": pid})] if pid else []
     return {"tag": "interactive_container", "width": "fill", "padding": "8px 10px 8px 10px", "corner_radius": "8px",
             "background_style": "grey-50", "has_border": True, "border_color": "grey-200", "vertical_spacing": "2px",
-            "elements": [body(left, [])], **({"behaviors": [{"type": "open_url", "default_url": project["url"]}]}
-                                             if project.get("url") else {})}
+            "elements": [body(left, actions)], **({"behaviors": [{"type": "open_url", "default_url": project["url"]}]}
+                                                  if project.get("url") else {})}
 
 
 def project_line(project):
@@ -373,23 +378,13 @@ def _drawn(view, now, shown, notice=""):
     if found["stuck"]:  # Right after 停住了 (docs/ui.md 5.1): what may be stuck is not left at the end of 在做.
         elements.append(heading("stuck", len(found["stuck"])))
         elements += blocks("stuck", found["stuck"], task_card_button, shown)
-    if found["result"]:
-        elements.append(heading("result", len(found["result"])))
-        elements += blocks("result", found["result"], shown=shown)
-    if found["running"]:
-        elements.append(heading("running", len(found["running"])))
-        elements += blocks("running", found["running"], shown=shown)
-    if view.get("revisits"):
-        elements += revisit_blocks(view["revisits"], shown)
     if view.get("tidy") is not None or view.get("projects"):
+        # Active projects stand right after 要你处理 (ahead of unread results and running topics) so reaching a project
+        # lead takes 1 click instead of scrolling past every background section.
         projects, pending = view.get("projects") or [], view.get("pending") or []
-        # 专项 that exist, counted as the 整理专项 card and the butler's projects_list count them; the proposals waiting for
-        # him are 等你, listed under it (``waiting_part``).
         content = f"**专项**  <font color='grey'>{len(projects)} 个</font>"
         elements.append({"tag": "markdown", "content": content, "text_size": "normal_v2",
                          "icon": {"tag": "standard_icon", "token": "folder_outlined", "color": "grey"}})
-        # A block each for those on, the first ``shown``; the rest and the ones folded away one line each in a fold, as
-        # the list grows (app/project/project_loop.py: up to MAX_ACTIVE on, and folded ones pile up), at most FOLD_SHOWN of them.
         on = [project for project in projects if not project.get("folded")]
         elements += [project_block(project) for project in on[:shown]]
         rest, folded = on[shown:], [project for project in projects if project.get("folded")]
@@ -407,6 +402,14 @@ def _drawn(view, now, shown, notice=""):
                     "还没有专项，点右边把最近 7 天动过的话题看一遍" if not projects else
                     "把专项和最近 7 天动过的话题重新看一遍")
             elements.append(body([md(grey(line), size="notation")], [button("整理专项", tone="primary", value={"kind": START_KIND})]))
+    if found["result"]:
+        elements.append(heading("result", len(found["result"])))
+        elements += blocks("result", found["result"], shown=shown)
+    if found["running"]:
+        elements.append(heading("running", len(found["running"])))
+        elements += blocks("running", found["running"], shown=shown)
+    if view.get("revisits"):
+        elements += revisit_blocks(view["revisits"], shown)
     elements += done_fold(found, view.get("done_since") or "", shown)
     if view.get("stamp"):
         # 刷新 redraws it here; a second click on the menu's 看板 folds it (the owner wanted fresh figures, not a fold).

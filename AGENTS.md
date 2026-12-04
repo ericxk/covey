@@ -271,6 +271,7 @@
 | `app/project/project_loop.py` | Continuing runs and guards of a project |
 | `app/project/project_members.py` | 话题加入和移出专项: an ordinary topic becomes a member of a project that is there (`join_topic`) and a member an … |
 | `app/project/project_sorter.py` | 整理专项's judging: what the small model reads and what it may say |
+| `app/project/project_talk.py` | Direct conversation entry for a project's lead |
 | `app/project/project_tidy.py` | 整理专项: projects grow out of the topics by a mechanism, not by the one look the butler takes when it opens a … |
 | `app/project/project_tools.py` | The tools of a project's lead, handlers as app/butler/butler_env.py describes them |
 | `app/project/projects.py` | 专项的升级、直接开专项和降级 |

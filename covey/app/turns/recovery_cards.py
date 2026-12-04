@@ -11,11 +11,12 @@ from types import SimpleNamespace
 from covey.app.turns import auto_retry
 from covey.app.butler.butler_reply import dropped_lines
 from covey.app.turns.outbox import AUDIT_REFUSED_NOTE
-from covey.cards.elements import md
+from covey.cards.elements import item, md, note, text_button
+from covey.cards.project_card import SEND_LABEL, TALK_KIND
 from covey.cards.recovery import POLICY_STOP_LABEL, recovery_view, result_actions, switch_route
 from covey.cards.review import compact_text
 from covey.cards.streaming import card_title_for_question
-from covey.core import failure, recovery, turn_words
+from covey.core import failure, projects, recovery, turn_words
 from covey.core.checkpoint import read_checkpoint
 from covey.core.butler import traits_of, worded
 from covey.core.metrics import ended, job_took, took_text
@@ -124,6 +125,11 @@ def recovery_card(record, *, continued=False, state_dir=None, moved_to=None, aut
                                    route=switch_route(record)),) if follow else ())
         if retry:
             actions += (auto_retry.button_note(label, follow),)
+    if state_dir and not continued and moved_to is None and record.get("topic_id"):
+        proj = projects.lead_record(Path(state_dir), str(record["topic_id"]), str(record.get("chat_id") or ""))
+        if proj and proj.get("id"):
+            actions += (item(note("回复这张卡，就是直接跟负责人说"),
+                             text_button(SEND_LABEL, {"kind": TALK_KIND, "project_id": str(proj["id"])})),)
     # The task card's title (cards/streaming.py card_title_for_question): the row reads as the card it replaced.
     title = card_title_for_question(str(record.get("user_text") or ""),
                                     SimpleNamespace(compact_text=compact_text, default_title="任务"))

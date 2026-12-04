@@ -353,7 +353,7 @@ class TickTests(Records, unittest.TestCase):
         text = json.dumps(card, ensure_ascii=False)
         self.assertIn("**2**</font> **件事**", text)
         self.assertIn("专项「把订单库迁到新集群」", text)
-        self.assertIn("token 用完了；打开专项卡点击「继续」恢复", text)
+        self.assertIn("token 用完了；打开专项卡，直接回复负责人或点暂停卡的「继续」", text)
         self.assertIn("「迁库收尾」", text)
         self.assertIn("在它的提议卡或菜单「看板」上定", text)
         self.assertEqual([value for value in buttons(card) if "proposal" in value], [])

@@ -8,6 +8,7 @@ import hashlib
 from types import SimpleNamespace
 
 from covey.cards.steer_receipts import CHECK_KIND, INTERRUPT_KIND, REQUEUE_KIND, WITHDRAW_KIND, receipt_card, stage_line
+from covey.core import projects
 from covey.core.deliveries import delivery_path, read_delivery, reconcile, topic_steer
 from covey.cards.steer_form import closed_card, steer_form
 from covey.app.card_actions import action_value
@@ -75,17 +76,20 @@ class SteerForms:
         return True
 
     def project_steer(self, ctx, event):
-        """📝 补充 on a 专项卡 (cards/project_card.py): the 补充 form of the lead's running turn, a card of its own (the project's
-        card is redrawn, so it holds no field). The lead with no turn running has nothing to steer: the owner is told to
-        quote the card, which routes to the lead (app/project/project_cards.py), and no task is started here."""
-        from covey.app.project import project_clicks
+        """发消息 (or 补充 on an older 专项卡): opens a top-level direct-talk form card for the project's lead,
+        working both while the lead runs a turn and when it sits idle or paused."""
+        from covey.app.project import project_clicks, project_talk
 
+        _, record = project_clicks.click(ctx, event)
+        chat = str(event.get("chat_id") or "")
+        event_id = str(event.get("event_id") or "")
+        if not event_id:
+            event_id = str(event.get("message_id") or "")
+        if record.get("state") == projects.CANCELLED:
+            return project_clicks.say(self, ctx, event, "这个专项已结束，不能再发消息。", "project-steer-closed")
         job_id = project_clicks.steer_job(self, ctx, event)
-        if not job_id:
-            return project_clicks.say(self, ctx, event, project_clicks.NO_LEAD_JOB, "project-steer-idle")
-        self.steer_action(ctx, str(event.get("chat_id") or ""), event,
-                          {"kind": "bridge_steer", "topic_id": ctx.topic_id, "job_id": int(job_id)}, {},
-                          str(event.get("event_id") or event.get("message_id") or ""))
+        after_ack(lambda: project_talk.open_form(ctx, self.messenger, self.voice, chat, record, event_id,
+                                                 running=bool(job_id), log=self.runtime.log))
         return True
 
     def steer_form_card(self, job, raw, *, text="", notice=""):

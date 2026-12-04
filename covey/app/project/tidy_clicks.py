@@ -206,8 +206,20 @@ class Clicks:
                 data["prefs"] = {**prefs, "accepted_in_row": 0 if named or not pid else int(prefs.get("accepted_in_row") or 0) + 1}
             proposals.change(state, count)
             rows = self.words.topic_rows(ctx, chat, topics) if view.get("rows") else view.get("rows")
+            project_url = ""
+            if pid:
+                from covey.app.topic_links import link_for
+                made_record = projects.read_record(state, pid)
+                card_mid = projects.card_message(made_record) if made_record else ""
+                lead_id = str((made_record or {}).get("lead_topic_id") or "")
+                if lead_id and card_mid:
+                    try:
+                        project_url = link_for(state, lead_id, card=card_mid, profile=getattr(ctx, "profile", None))
+                    except (OSError, ValueError, RuntimeError):
+                        project_url = ""
             shown = {**view, "name": name, "goal": goal, "state": proposals.DONE if pid else proposals.FAILED, "note": words,
-                     "ask_auto": False, "rows": rows, "labels": [label_title(state, topic) for topic in topics]}
+                     "ask_auto": False, "rows": rows, "labels": [label_title(state, topic) for topic in topics],
+                     **({"project_id": pid} if pid else {}), **({"project_url": project_url} if project_url else {})}
             proposals.update_proposal(state, record["id"], lambda data: data.update(view=shown))
             self.proposal_cards.patch_own(ctx, message, cards.proposal_card(shown))
         after_ack(build)

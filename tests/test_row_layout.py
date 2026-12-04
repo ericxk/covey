@@ -48,14 +48,14 @@ class ProjectButtonsTest(unittest.TestCase):
     def test_the_card_shows_three_bordered_buttons_and_the_one_that_ends_it_is_a_text_button_under_them(self):
         card = pc.project_card(self.project())
         first, second = find_element(card, "pj_btns"), find_element(card, "pj_btns_more")
-        self.assertEqual([button["text"]["content"] for button in buttons_of(first)], ["补充", "换配置", "停止专项"])
+        self.assertEqual([button["text"]["content"] for button in buttons_of(first)], ["发消息", "换配置", "停止专项"])
         self.assertEqual([(button["text"]["content"], button["type"]) for button in buttons_of(second)], [("不要专项", "text")])
         self.assertEqual(find_element(card, "pj_down")["value"]["kind"], pc.DOWN_KIND)  # The same click as before.
 
     def test_the_lead_s_turn_running_makes_four_and_the_switch_goes_down_with_the_ending_one(self):
         card = pc.project_card(self.project(lead_running=True))
         self.assertEqual([button["text"]["content"] for button in buttons_of(find_element(card, "pj_btns"))],
-                         ["补充", "停这一轮", "停止专项"])
+                         ["发消息", "停这一轮", "停止专项"])
         self.assertEqual([button["text"]["content"] for button in buttons_of(find_element(card, "pj_btns_more"))], ["换配置", "不要专项"])
         self.assertEqual(find_element(card, "pj_switch")["value"]["kind"], SWITCH_OPEN)
 

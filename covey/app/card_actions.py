@@ -68,9 +68,11 @@ ACTIONS = {
     # 让 Covey 30 分钟后回看 under an ordinary topic's answer (taken off the cards, T898): a click on an older card says where.
     "bridge_revisit_hint": CardAction("让 Covey 30 分钟后回看", bot_only=True, handler=RETIRED),
     # The 专项卡's buttons (cards/project_card.py): the card's message routes to the project's lead topic, so a click is
-    # that topic's. Not bot_only: none starts a task (补充 opens the form of the lead's running turn, and says so when it has
-    # none), and the value names a project, not a job, so the Bridge takes it in any case (runner_ipc.forward_card_action).
-    "bridge_project_steer": CardAction("补充专项", handler="steering.project_steer"),
+    # that topic's. 发消息 (bridge_project_steer) opens the top-level direct-talk form whether the lead runs or sits idle;
+    # panel-level 找负责人 (bridge_project_talk / bridge_project_talk_send) is handled before topic routing (app/project/project_talk.py).
+    "bridge_project_steer": CardAction("给专项负责人发消息", handler="steering.project_steer"),
+    "bridge_project_talk": CardAction("找专项负责人"),
+    "bridge_project_talk_send": CardAction("发给专项负责人", bot_only=True),
     "bridge_project_stop": CardAction("停止专项", handler="controls.project_stop"),
     "bridge_project_stop_turn": CardAction("停负责人这一轮", handler="controls.project_stop_turn"),
     "bridge_project_downgrade": CardAction("不要专项", handler="controls.project_downgrade"),

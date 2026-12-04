@@ -568,8 +568,8 @@ class Digest:
 
     def projects_view(self, ctx, chat, view):
         """The 看板's 专项 part (cards/board.py): each live project of ``chat`` with how its topics stand in ``view``,
-        and how many proposal cards wait (整理专项 on); nothing in a group's 看板 or with 专项 off."""
-        if self.where(chat) or not projects.enabled():
+        and (in the private chat) how many proposal cards wait (整理专项 on); nothing with 专项 off."""
+        if not projects.enabled():
             return {}
         rows = {"waiting": {row.get("topic") for row in view.get("waiting") or ()},
                 "running": {row.get("topic") for row in view.get("running") or () if not row.get("stuck")},
@@ -586,7 +586,7 @@ class Digest:
             found.append({"id": str(record.get("id") or ""), "name": record.get("name") or "",
                           "goal": record.get("goal") or "", "topics": topics,
                           **{key: len(rows[key] & set(topics)) for key in ("waiting", "stopped", "stuck", "running")},
-                          "lead": record.get("lead_topic_id") or "",
+                          "lead": record.get("lead_topic_id") or "", "_card": projects.card_message(record),
                           **({"folded": True} if paused == "idle" else
                              {"halted": projects.stop_reason(record) or True} if paused == "stopped" else
                              {"cancelled": True} if paused == "cancelled" else {}),
@@ -601,10 +601,12 @@ class Digest:
         # The proposals waiting for him, each with its topics, to decide right on the 看板 (under 等你), not by scrolling up
         # the chat.
         pending = self.pending(ctx, chat)
-        urls = self.urls(ctx, [(entry["lead"], "") for entry in found]
+        if self.where(chat) and not found:
+            return {}
+        urls = self.urls(ctx, [(entry["lead"], entry["_card"]) for entry in found]
                          + [(row["topic"], "") for entry in pending for row in entry["rows"]])
         for entry in found:
-            entry["url"] = urls.get((entry.pop("lead"), ""), "")
+            entry["url"] = urls.get((entry.pop("lead"), entry.pop("_card")), "")
         for entry in pending:
             for row in entry["rows"]:
                 row["url"] = urls.get((row["topic"], ""), "")
@@ -630,28 +632,28 @@ class Digest:
         """What 要你处理 counts beyond the topics, for the 早晚汇总 (the 看板 has them in its 专项 part): the projects a guard
         paused (``projects``, each {id, name, halted, url}: cards/board.py halted) and the proposals waiting (``pending``,
         each topic with its link); {} for none. A project here names no topics: the 早晚汇总 lists its topics as any others."""
-        halted = [] if self.where(chat) else [
+        halted = [
             {"id": key, "name": record.get("name") or "", "goal": "", "topics": [], "lead": record.get("lead_topic_id") or "",
-             "halted": projects.stop_reason(record) or True}
+             "_card": projects.card_message(record), "halted": projects.stop_reason(record) or True}
             for key, record in board_read.halted_projects(ctx.state_dir, chat).items()]
         pending = self.pending(ctx, chat)
-        urls = self.urls(ctx, [(entry["lead"], "") for entry in halted if entry["lead"]]
+        urls = self.urls(ctx, [(entry["lead"], entry["_card"]) for entry in halted if entry["lead"]]
                          + [(row["topic"], "") for entry in pending for row in entry["rows"]])
         for entry in halted:
-            entry["url"] = urls.get((entry.pop("lead"), ""), "")
+            entry["url"] = urls.get((entry.pop("lead"), entry.pop("_card")), "")
         for entry in pending:
             for row in entry["rows"]:
                 row["url"] = urls.get((row["topic"], ""), "")
         return {**({"projects": halted} if halted else {}), **({"pending": pending} if pending else {})}
 
     def progress_view(self, ctx, chat, now):
-        """话题优先 on (core/topic_first.py): the 早晚汇总's 专项 part (cards/digest.py progress_part), each project of the private
-        chat at work with its 进度一行 (app/project/project_facts.py progress_line) and the link that opens its card (``urls``, as the
+        """话题优先 on (core/topic_first.py): the 早晚汇总's 专项 part (cards/digest.py progress_part), each project of ``chat``
+        at work with its 进度一行 (app/project/project_facts.py progress_line) and the link that opens its card (``urls``, as the
         看板's 专项 part has it), 等你 → 停住了 → 可能卡住 → 在做 (project_facts.PROGRESS_RANK), each the most recently changed first.
         A project paused (a guard's pause is a row of 停住了 already, ``asks_view``; the owner's stop, folded away) or done is not
-        in it, nor one whose records cannot be read (a log line). {} with the switch off, in a group, with 专项 off or none at
+        in it, nor one whose records cannot be read (a log line). {} with the switch off, with 专项 off or none at
         work: the view is then as before. It never makes a card be sent."""
-        if self.where(chat) or not projects.enabled() or not topic_first.enabled():
+        if not projects.enabled() or not topic_first.enabled():
             return {}
         found = []
         for record in projects.records(ctx.state_dir, chat):
@@ -664,13 +666,14 @@ class Digest:
                 continue
             if line:
                 found.append({"id": str(record.get("id") or ""), "name": str(record.get("name") or ""), **line,
-                              "_lead": str(record.get("lead_topic_id") or ""), "_at": float(record.get("updated_at") or 0)})
+                              "_lead": str(record.get("lead_topic_id") or ""), "_card": projects.card_message(record),
+                              "_at": float(record.get("updated_at") or 0)})
         found.sort(key=lambda entry: (project_facts.PROGRESS_RANK.get(entry["state"], len(project_facts.PROGRESS_RANK)),
                                       -entry["_at"]))
-        urls = self.urls(ctx, [(entry["_lead"], "") for entry in found if entry["_lead"]])
+        urls = self.urls(ctx, [(entry["_lead"], entry["_card"]) for entry in found if entry["_lead"]])
         for entry in found:
             entry.pop("_at")
-            entry["url"] = urls.get((entry.pop("_lead"), ""), "")
+            entry["url"] = urls.get((entry.pop("_lead"), entry.pop("_card")), "")
         return {"progress": found} if found else {}
 
     def tidy(self, ctx, chat):

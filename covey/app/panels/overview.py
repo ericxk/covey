@@ -76,7 +76,7 @@ TIMEOUT = 15  # Of one CardKit write; the loop is in no hurry.
 UNSET_PHASES = turn_words.UNSET_PHASES
 
 
-PROJECT_GO = "在看板上点「继续」接着做"  # What a project a guard paused waits for (cards/board.py PROJECT_GO_KIND).
+PROJECT_GO = "点「找负责人」或打开专项卡继续"  # What a project a guard paused waits for.
 
 
 def board_row_tone(row, unseen) -> str:
@@ -238,8 +238,11 @@ class Overview:
         proposals = self.proposal_rows(state, asks)
         if proposals:
             view["proposals"] = proposals
+        live_projects = self.project_rows(state, chat, found, asks)
+        if live_projects:
+            view["projects"] = live_projects
         if board:
-            view["board"] = self.board(state, chat, found, looked, asks, stopped)
+            view["board"] = self.board(state, chat, found, looked, asks, stopped, live_projects)
         url = web_sync.page_url()
         if url:
             view["web"] = url
@@ -288,7 +291,40 @@ class Overview:
                          "rows": topics})
         return rows
 
-    def board(self, state, chat, found, looked, asks, stopped):
+    def project_rows(self, state, chat, found_waits, asks):
+        """Active non-folded projects of ``chat`` for 1-click direct chat with their leads on 手上的事 (both pinned-board
+        and non-board modes). Uses ``found_waits``/``asks`` and record fields only (no extra member-topic reads, no clock-dependent text)."""
+        if not projects.enabled():
+            return []
+        waiting_topics = {wait.topic for wait in found_waits.all}
+        rank = {"waiting": 0, "stopped": 1, "stuck": 2, "running": 3}
+        found = []
+        for record in projects.records(state, chat):
+            if record.get("state") != projects.ACTIVE or projects.folded(record):
+                continue
+            lead, card = str(record.get("lead_topic_id") or ""), projects.card_message(record)
+            topics = {topic for topic in (lead, *(record.get("threads") or ())) if isinstance(topic, str) and topic}
+            if topics & waiting_topics:
+                tone = "waiting"
+            elif topics & set(asks.stopped):
+                tone = "stopped"
+            elif topics & set(asks.stuck):
+                tone = "stuck"
+            else:
+                tone = "running"
+            notes = record.get("notes") if isinstance(record.get("notes"), list) else []
+            latest = next((str(item.get("text") or "").strip() for item in reversed(notes)
+                           if isinstance(item, dict) and str(item.get("text") or "").strip()), "")
+            found.append({"id": str(record.get("id") or ""), "name": str(record.get("name") or "专项"),
+                          "state": tone, "line": latest or str(record.get("goal") or ""),
+                          "url": self.link(state, lead, card) if lead and card else "",
+                          "_at": float(record.get("updated_at") or 0)})
+        found.sort(key=lambda entry: (rank.get(entry["state"], 3), -entry["_at"]))
+        for entry in found:
+            entry.pop("_at")
+        return found
+
+    def board(self, state, chat, found, looked, asks, stopped, live_projects=()):
         """What the card shows over the pinned board: each state's count (要你处理 as ``asks`` counts it, core/board_read.py
         Asks; 有结果 the results on it not seen yet, 在做 the rest of what runs), how many are pinned, the rows without a pin
         by state (under 等你 every 等我 whose card is not pinned; under 停住了 the results that stopped and the projects a
@@ -321,7 +357,8 @@ class Overview:
         proposals = self.proposal_rows(state, asks)  # Never pinned: each is a row here.
         return {"counts": counts, "pinned": sum(row["topic"] in held for row in rows), **listed, "stale": old,
                 "dismissed": [self.topic(state, topic)[0] for topic in gone], **({"undo": undo} if undo else {}),
-                **({"proposals": proposals} if proposals else {})}
+                **({"proposals": proposals} if proposals else {}),
+                **({"projects": list(live_projects)} if live_projects else {})}
 
     def board_row(self, state, row, asks):
         record = row["record"]

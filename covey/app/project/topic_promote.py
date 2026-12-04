@@ -286,8 +286,21 @@ class TopicPromote:
                                         key="promote-" + topic, why=f"转成专项提醒：{why}", owner_named=True)
                 words = (f"已转成专项「{view.get('name') or '专项'}」：专项卡在聊天区，负责人接着统筹，这个话题照常做。"
                          + project_loop.room_words(room) if made else "专项没建成，过一会儿对管家说“把这个话题转成专项”。")
+        project_url = ""
+        if made:
+            from covey.app.topic_links import link_for
+            made_record = projects.read_record(state, made)
+            card_mid = projects.card_message(made_record) if made_record else ""
+            lead_id = str((made_record or {}).get("lead_topic_id") or "")
+            if lead_id and card_mid:
+                try:
+                    project_url = link_for(state, lead_id, card=card_mid, profile=getattr(ctx, "profile", None))
+                except (OSError, ValueError, RuntimeError):
+                    project_url = ""
         proposals.change_topic(state, topic, lambda flags: (flags.get(FLAG) or {}).update(project=made))
-        self.redraw(ctx, state, topic, message, {**view, "state": cards.DONE if made else cards.FAILED, "note": words})
+        self.redraw(ctx, state, topic, message, {**view, "state": cards.DONE if made else cards.FAILED, "note": words,
+                                                 **({"project_id": made} if made else {}),
+                                                 **({"project_url": project_url} if project_url else {})})
         self.runtime.log(f"topic promote {'made' if made else 'not made'} topic={topic[:12]} project={made[:8]}")
 
     def redraw(self, ctx, state, topic, message, view) -> bool:

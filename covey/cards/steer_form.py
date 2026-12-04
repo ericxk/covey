@@ -2,7 +2,12 @@
 (app/steer/steering.py decides which and handles the form)."""
 from __future__ import annotations
 
-from covey.cards.elements import card, markdown_panel, md, plain
+from covey.cards.elements import card, grey, item, markdown_panel, md, plain
+from covey.cards.ui import link_button
+from covey.core.text import literal
+
+TALK_KIND, TALK_SEND_KIND = "bridge_project_talk", "bridge_project_talk_send"
+TALK_LABEL, SEND_LABEL = "找负责人", "发消息"
 
 
 def steer_form(job_id, label, raw, *, text="", notice="", arrives=True):
@@ -27,6 +32,42 @@ def steer_form(job_id, label, raw, *, text="", notice="", arrives=True):
             "text": plain("提交补充"),
             # Open only while the task runs (closed when it ends): the topic list's preview says so.
             "behaviors": [{"type": "callback", "value": raw}]}]}], f"{label + ' ' if label else ''}在做 · 补充表单")
+
+
+def project_talk_form(name, raw, *, running=False, card_url="", text="", notice=""):
+    """Direct message form to a project's lead (app/project/project_talk.py): works whether the lead runs a turn
+    now (supplements it) or sits idle/paused (starts its next turn directly, no butler hop)."""
+    shown = " ".join(str(name or "").split())[:30] or "专项"
+    field = {"tag": "input", "name": "message", "input_type": "multiline_text", "required": True,
+             "rows": 4, "auto_resize": True, "max_rows": 12, "width": "fill", "max_length": 1000,
+             "placeholder": plain(f"对「{shown}」负责人说…")}
+    if text:
+        field["default_value"] = text
+    head = f"**发给「{literal(shown)}」负责人**" + (f"\n{notice}" if notice else "")
+    hint = ("负责人正在做这一轮，发出会直接补充进去；更长或带附件的可直接引用专项卡回复" if running
+            else "发出会直接交给负责人，结果发在聊天区；更长或带附件的可直接引用专项卡回复")
+    note_row = md(grey(hint), size="notation")
+    top = [item(md(head), link_button("打开专项卡", card_url)) if card_url else md(head), note_row]
+    return card([*top, {"tag": "form", "name": "project_talk", "elements": [field, {
+        "tag": "button", "name": "submit", "form_action_type": "submit", "type": "primary",
+        "text": plain("发给负责人"), "behaviors": [{"type": "callback", "value": raw}]}]}],
+        f"找「{shown}」负责人说话")
+
+
+def project_talk_sent(name, text, *, steered=False, card_url="", note_text=""):
+    """What ``project_talk_form`` becomes once sent: one concise confirmation line and the sent text folded."""
+    shown = " ".join(str(name or "").split())[:30] or "专项"
+    if note_text:
+        head = f"**{literal(note_text)}**"
+    elif steered:
+        head = f"**已补充给「{literal(shown)}」负责人**\n{grey('已送进负责人正在做的这一轮，结果会发在这里。')}"
+    else:
+        head = f"**已发给「{literal(shown)}」负责人**\n{grey('负责人已开始处理，结果会直接发在这里。')}"
+    first = item(md(head), link_button("打开专项卡", card_url)) if card_url else md(head)
+    elements = [first]
+    if text:
+        elements.append(markdown_panel("talk_sent", "查看发出的内容", text))
+    return card(elements, f"已发给「{shown}」负责人")
 
 
 def closed_card(text, summary, *, unsent=None):
