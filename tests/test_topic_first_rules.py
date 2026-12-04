@@ -210,7 +210,7 @@ class ButlerRulesTest(unittest.TestCase):
         send = tools["topic_send"]["input_schema"]["properties"]["project"]
         self.assertIs(start, butler_tool_specs.START_PROJECT_FIRST)
         self.assertIs(send, butler_tool_specs.SEND_PROJECT_FIRST)
-        for words in ("有终点", "互相咬合", "五种情形", "只有一条线", "讲措辞", "普通话题", "开个专项"):
+        for words in ("有终点", "互相依赖", "五种情形", "只有一条线", "讲措辞", "普通话题", "开个专项"):
             self.assertIn(words, start["description"])
         self.assertTrue(start["description"].endswith(butler_tool_specs.START_HOW))
         self.assertIn("门槛", send["description"])

@@ -645,7 +645,9 @@ class Runs:
             # the rules have it: a topic from the home keeps its repo map and the rules of working from it (T900 W0-4).
             where = home_section(ctx.workspace_name, ctx.workdir, ctx.device, ctx.remote_workdir,
                                  home=home_turn.static_block(ctx))
-            prompt += "\n\n" + resume_reminders(self.backend_notes(ctx)) + (
+            is_lead = self.lead_turn(ctx, job)
+            is_butler = self.slim(ctx, job) and not is_lead
+            prompt += "\n\n" + resume_reminders(self.backend_notes(ctx), lead=is_lead, butler=is_butler) + (
                 "\n\n" + where + ("\n\n" + memory_text if memory_text else "")
                 + ("\n\n" + principles if principles else "")
                 + ("\n\n" + project if project else "")

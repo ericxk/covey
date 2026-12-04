@@ -421,15 +421,24 @@ class RuleWritingTest(unittest.TestCase):
     OLD_LAYOUT = ("短小节", "一眼能扫完", "每项一行", "排成一眼")
 
     def texts(self):
-        from covey.core import checkpoint, topic_first
+        from covey.core import checkpoint, home, topic_first
         for switch in ("0", "1"):
             for extra in ({}, {"COVEY_PROJECT_TRIAGE": "1", "COVEY_COLLAB": "1"}):
                 with mock.patch.dict(os.environ, {topic_first.SWITCH: switch, "COVEY_PROJECTS": "1", **extra}):
                     yield f"lead rules {switch} {sorted(extra)}", project_lead.lead_rules(noted=True)
                     yield f"butler rules {switch} {sorted(extra)}", prompts.butler_rules()
         yield "constraints", prompts.constraints("Claude Code")
+        yield "butler constraints", prompts.constraints("Claude Code", butler=True)
         yield "lead constraints", prompts.constraints("Claude Code", lead=True)
+        yield "proxy constraints", prompts.proxy_constraints("Claude Code")
         yield "reminders", prompts.RESUME_REMINDERS
+        yield "butler reminders", prompts.resume_reminders(butler=True)
+        yield "lead reminders", prompts.resume_reminders(lead=True)
+        yield "home rules", home.RULES
+        yield "home tasks readme", home.TASKS_TEXT
+        for key, lines in home.RULE_LINES.items():
+            for where, text in lines.items():
+                yield f"home RULE_LINES[{key}][{where}]", text
         yield "checkpoint", checkpoint.checkpoint_rules()
         yield "checkpoint topic first", checkpoint.checkpoint_rules(topic_first=True)
         from covey.app.panels import revisits
@@ -437,14 +446,61 @@ class RuleWritingTest(unittest.TestCase):
         yield "wake-up", project_loop.WAKE_TEXT
         yield "owner start", project_loop.OWNER_START_TEXT
         yield "handoff", butler_handoff.lead_note(butler_handoff.START, "T12", "迁移账单", "话题")
-        for tools in ((*butler_tool_specs.TOOLS, *butler_tool_specs.PROJECT_TOOLS, *butler_tool_specs.TRIAGE_TOOLS,
-                       *butler_tool_specs.BUTLER_PROJECT_TOOLS), butler_tool_specs.lead_tools()):
+        for tools in (
+            (*butler_tool_specs.TOOLS, *butler_tool_specs.PROJECT_TOOLS, *butler_tool_specs.TRIAGE_TOOLS,
+             *butler_tool_specs.BUTLER_PROJECT_TOOLS),
+            butler_tool_specs.lead_tools(),
+            butler_tool_specs.listed({"COVEY_PROJECTS": "1", "COVEY_TOPIC_FIRST": "1", "COVEY_PROJECT_TIDY": "suggest",
+                                      "COVEY_HISTORY_CMD": "/abs/history", "COVEY_BUTLER_RULES": "1"}),
+            butler_tool_specs.listed({"COVEY_PROJECT_LEAD": "1", "COVEY_PROJECTS": "1", "COVEY_TOPIC_FIRST": "1",
+                                      "COVEY_COLLAB": "1", "COVEY_PROJECT_TRIAGE": "1", "COVEY_PROJECT_AUTOWAKE": "0"}),
+        ):
             yield from (("tool", text) for text in tool_texts(tools))
 
     def test_the_rules_keep_none_of_the_words_replies_echo(self):
         found = [f"{where}: …{text[max(0, m.start() - 20):m.end() + 10]}…" for where, text in self.texts()
                  for m in self.ECHOED.finditer(text) if text[max(0, m.start() - 1):m.start()] != "“"]
         self.assertFalse(found, "\n".join(found))
+
+    def test_core_rule_sources_avoid_echoed_jargon_and_internal_terms(self):
+        from covey.core import home
+        extra = re.compile(self.ECHOED.pattern + r"|现网|主检出")
+        sources = [
+            ("home.RULES", home.RULES),
+            ("home.TASKS_TEXT", home.TASKS_TEXT),
+            *((f"home.RULE_LINES[{k}][{w}]", v) for k, d in home.RULE_LINES.items() for w, v in d.items()),
+            ("prompts.constraints", prompts.constraints("Claude Code")),
+            ("prompts.butler_constraints", prompts.constraints("Claude Code", butler=True)),
+            ("prompts.lead_constraints", prompts.constraints("Claude Code", lead=True)),
+            ("prompts.butler_rules", prompts.butler_rules()),
+            ("prompts.resume_topic", prompts.resume_reminders()),
+            ("prompts.resume_butler", prompts.resume_reminders(butler=True)),
+            ("prompts.resume_lead", prompts.resume_reminders(lead=True)),
+            *(("butler_tool_specs", text) for env in (
+                {"COVEY_PROJECTS": "1", "COVEY_TOPIC_FIRST": "1", "COVEY_PROJECT_TIDY": "suggest", "COVEY_BUTLER_RULES": "1"},
+                {"COVEY_PROJECT_LEAD": "1", "COVEY_PROJECTS": "1", "COVEY_TOPIC_FIRST": "1", "COVEY_COLLAB": "1",
+                 "COVEY_PROJECT_TRIAGE": "1"},
+            ) for text in tool_texts(butler_tool_specs.listed(env))),
+        ]
+        found = [f"{where}: …{text[max(0, m.start() - 20):m.end() + 10]}…" for where, text in sources
+                 for m in extra.finditer(text) if text[max(0, m.start() - 1):m.start()] != "“"]
+        self.assertFalse(found, "\n".join(found))
+
+    def test_resume_reminders_include_style_rule_and_tailor_by_role(self):
+        topic = prompts.resume_reminders()
+        butler = prompts.resume_reminders(butler=True)
+        lead = prompts.resume_reminders(lead=True)
+        self.assertEqual(topic, prompts.RESUME_REMINDERS)
+        for text in (topic, butler, lead):
+            self.assertEqual(text.count(prompts.STYLE_RULE), 1)
+            self.assertEqual(text.count(prompts.LANGUAGE_RULE), 1)
+        for topic_only in ("接着这个话题做", "报告留在本地", "写进仓库的提交", "<details>", "要确认之前，先把方案和决策背景写全"):
+            self.assertIn(topic_only, topic)
+            self.assertNotIn(topic_only, butler)
+            self.assertNotIn(topic_only, lead)
+        self.assertIn("叫醒轮回复不发给用户", lead)
+        self.assertNotIn("叫醒轮回复不发给用户", butler)
+        self.assertNotIn("叫醒轮回复不发给用户", topic)
 
     def test_a_reply_reads_by_what_it_is_for_not_by_a_layout(self):
         rules = prompts.constraints("Claude Code")

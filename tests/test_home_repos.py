@@ -26,7 +26,7 @@ from covey.core.trace import ToolTrace
 TOPIC = "abcdef1234567890"
 # The digests HomeRulesTest freezes: each turn's home block (the prompt cache prefix) and AGENTS.md's standard part.
 TURN_RULES_DIGEST = "d30584a640751052"
-STANDARD_PART_DIGEST = "840245d58257dfce"  # T1255: v5, plain-language rule for repo writes (commits, MR/PR, comments, docs).
+STANDARD_PART_DIGEST = "cf4ebcaf70e2fa70"  # T1255: v6, replace echoed jargon in code_boundary.
 
 
 def make_repo(root: Path, rules="# 规范\n只在 worktree 里改。\n") -> Path:

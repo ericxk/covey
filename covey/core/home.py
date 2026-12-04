@@ -60,7 +60,7 @@ RULE_LINES = {
     "read_guide": {"agents": "进仓库先读它的 `AGENTS.md` 或 `CLAUDE.md`，照它的规矩做；已有项目的正式代码和测试留在各自仓库，不散落到主目录根。",
                    "turn": "进一个仓库干活之前先读它的 AGENTS.md 或 CLAUDE.md，照它的规矩做。"},
     "repo_use": {"agents": "改仓库：`covey repo use <名字> --write`，按话题建（或复用）worktree，在打印的目录里改；只读看：`covey repo use <名字>`。",
-                 "turn": "要改仓库：covey repo use <仓库> --write，在它打印的目录里改（按话题建 worktree，不动仓库的主检出；"
+                 "turn": "要改仓库：covey repo use <仓库> --write，在它打印的目录里改（按话题建 worktree，不动仓库的本地主分支；"
                          "常用路径里写着原地改的除外）。只读：covey repo use <仓库>；本话题用到的：covey repo status。",
                  "external": "用户点名要看本地代码时，先 covey repo use <仓库>（不知道名字用 covey repo list），按它打印的目录和规范读。"},
     "repo_write": {"agents": "写进仓库的东西（代码、注释、文档、提交说明、MR/PR、配置）是给这个仓库的其他人看的：照它的规范和叫法写，用平实直白的中文讲清改动和原因，业界通用英文术语直接保留英文（如 `sidecar`），不逐词硬译也不拼四到七字生造压缩词；不带进对使用者的称呼、话题号、检查点、记忆短码、授权凭证号和本机绝对路径，批准人写名字（或 `git config user.name`）和时间、MR 号，话题号只在提交说明末尾写 `Covey-Topic: T123`。",
@@ -77,7 +77,7 @@ RULE_LINES = {
     "lessons_home": {"agents": "本机环境：工具装在哪、数据和缓存放哪、目录约定，写进主目录的 AGENTS.md（下面「自己的约定」）。"},
     "lessons_repo": {"agents": "某个仓库的工程坑和约定：写回那个仓库的 `AGENTS.md`。"},
     "lessons_skills": {"agents": "反复用到的流程：做成 Skill 放 `.skills/`。"},
-    "code_boundary": {"agents": "外边界一次校验，内部信任契约：入口把输入与配置整理成明确结构，内部不叠满屏 `.get()` 瀑布或无依据的多别名兜底。"},
+    "code_boundary": {"agents": "外边界一次校验，内部信任契约：入口把输入与配置整理成明确结构，内部不叠满屏 `.get()` 瀑布或无依据的多别名回退。"},
     "code_clean": {"agents": "不拆单调用短助手、不藏测试钩子：1–3 行且全文件只用一次的逻辑直接内联；不为单测往业务类塞可选 `Callable` 参数或 `isinstance` 替身判断（测试走 mock）。"},
     "code_honest": {"agents": "不静默吞错、不静默截断：内部链路不写无日志的 `except Exception: return None`（外边界隔离异常时记明日志或返回明确错误）；切片截断须补省略号或条数提示。"},
 }
@@ -105,7 +105,8 @@ def rule_lines(where: str, keys, *, bullet: str = "") -> str:
 # their own AGENTS.md and memories): a repository's or the owner's own data directory wins over the outputs line, a search
 # cut short is narrowed and never said to have found nothing, files are written with a quoted heredoc, and 放行授权 go to
 # the memory. v4: coding taste rules. v5: plain-language rule for repo writes (commits, MR/PR, comments, docs).
-RULES_VERSION = 5
+# v6: replace echoed jargon in code_boundary so AGENTS.md does not model banned words.
+RULES_VERSION = 6
 RULES_BEGIN = "<!-- covey-home-rules:begin"
 RULES_END = "<!-- covey-home-rules:end -->"
 RULES_MARK = re.compile(re.escape(RULES_BEGIN) + r"(?: v(\d{1,6}))?")

@@ -82,8 +82,17 @@ WRITING_RULES = (
 )
 
 
+# How the Chinese of what people read is written (docs/ui.md 第 7 节): the replies of a topic, the
+# butler and a lead go onto cards and the web page as they are, the most words of the whole interface, so the typography
+# Covey's own words keep goes to the models too, in one line of at most STYLE_CHARS characters. Like WRITING_RULES it lists
+# no banned words. 代答's replies are the owner's own words to other people (proxy_constraints), and keep their own style.
+STYLE_CHARS = 60
+STYLE_RULE = "写给人看的中文：中英文、中文和数字之间留空格，用全角标点和“”，不用感叹号；用第一人称直说。"
+assert len(STYLE_RULE) <= STYLE_CHARS
+
+
 # For a backend without a system channel the rules are only in a fresh session's message;
-# these lines restate the reply contract on each resumed turn (``resume_reminders``).
+# these lines restate the reply contract on each resumed turn (``resume_reminders``), tailored by role.
 RESUME_HEAD = (
     "接着这个话题做，要追问就在这里问；报告留在本地，用户要发时再发。",
     "只回复要发回飞书的正文：第一句写结论单独成行；多点信息用短列表，每条一句话，每段两三行、留清晰空行；"
@@ -91,7 +100,16 @@ RESUME_HEAD = (
     "提交号写 7 到 8 位短号、文件写短名，细账和宽命令表收进 `<details>`。",
     "要确认之前，先把方案和决策背景写全，不缩成一句提问。",
 )
-RESUME_REMINDERS = "\n".join((*RESUME_HEAD, SEARCH_RULE, LANGUAGE_RULE))
+RESUME_HEAD_BUTLER = (
+    "只回复要发回飞书的正文：第一句写结论单独成行；多点信息用短列表，每条一句话，每段两三行、留清晰空行；"
+    "用日常口语，通用英文词保留英文，不逐词硬译、不拼生造压缩词，也不照搬旧文档里的简称。",
+)
+RESUME_HEAD_LEAD = (
+    "用户在场的轮回复直发给他，第一句写结论单独成行，多点信息用短列表，每条一句话；"
+    "叫醒轮回复不发给用户，只写几行调度记录，要定用 project_ask，要报用 project_note 标 report；"
+    "用日常口语，通用英文词保留英文，不逐词硬译、不拼生造压缩词，也不照搬旧文档里的简称。",
+)
+RESUME_REMINDERS = "\n".join((*RESUME_HEAD, STYLE_RULE, SEARCH_RULE, LANGUAGE_RULE))
 
 
 # A topic's resumed turn whose previous turn left the model's context high (``context_high``): one line with the
@@ -117,12 +135,12 @@ def context_high(record: dict | None) -> str:
     return ""
 
 
-def resume_reminders(notes: tuple[str, ...] = ()) -> str:
-    """RESUME_REMINDERS, with an enabled extension's ``search_reminder`` in place of SEARCH_RULE, then the backend's own
-    constraints (``notes``: its ``prompt_notes`` this turn), a line each: the session's first message had only those of
-    its own start."""
-    return "\n".join((*RESUME_HEAD, extensions.setting(SEARCH_REMINDER_SETTING, "").strip() or SEARCH_RULE, LANGUAGE_RULE,
-                      *notes))
+def resume_reminders(notes: tuple[str, ...] = (), lead: bool = False, butler: bool = False) -> str:
+    """Role-tailored resumed-turn reminders with ``STYLE_RULE``, an enabled extension's ``search_reminder`` in place of
+    SEARCH_RULE, ``LANGUAGE_RULE``, then the backend's own constraints (``notes``: its ``prompt_notes`` this turn)."""
+    head = RESUME_HEAD_LEAD if lead else RESUME_HEAD_BUTLER if butler else RESUME_HEAD
+    return "\n".join((*head, STYLE_RULE, extensions.setting(SEARCH_REMINDER_SETTING, "").strip() or SEARCH_RULE,
+                      LANGUAGE_RULE, *notes))
 
 
 def _now() -> str:
@@ -155,15 +173,6 @@ WORK_RULE = "- 权限允许时，用户要你做的，你可以在当前工作�
 # long session still lets through, at the outlets.
 CODES_RULE = ("- 记忆短码、检查表条目编号和内部消息/问题 id 只写在工具参数和检查点里；"
               "写给用户的话直接说那条规矩或决定是什么（如“按你说的改完就部署”），不带短码和内部编号。")
-
-
-# How the Chinese of what people read is written (docs/ui.md 第 7 节): the replies of a topic, the
-# butler and a lead go onto cards and the web page as they are, the most words of the whole interface, so the typography
-# Covey's own words keep goes to the models too, in one line of at most STYLE_CHARS characters. Like WRITING_RULES it lists
-# no banned words. 代答's replies are the owner's own words to other people (proxy_constraints), and keep their own style.
-STYLE_CHARS = 60
-STYLE_RULE = "写给人看的中文：中英文、中文和数字之间留空格，用全角标点和“”，不用感叹号；用第一人称直说。"
-assert len(STYLE_RULE) <= STYLE_CHARS
 
 
 def constraints(backend_name: str, runtime_note: str = "", notes: tuple[str, ...] = (), waits: str = "", *,

@@ -606,7 +606,7 @@ START_PROJECT = {"type": "boolean", "description": START_WHEN + START_HOW}
 # 话题优先 (COVEY_TOPIC_FIRST=1, ``project_butler_tools``): a project only for an end with several interlocking lines and one of
 # the five reasons, which the butler's rules spell out (app/prompts.py OPEN_RULE); the descriptions name them and stay as
 # short as they were (agy's room: topic_start and topic_send are loaded up front, backends/agy/home.py EAGER_BYTES).
-OPEN_WHEN = ("有终点、要拆成几条互相咬合的线、并且占管家规则里开专项那条的五种情形之一，或用户直接说“开个专项”“转成专项”时"
+OPEN_WHEN = ("有终点、要拆成几条互相依赖的线、并且占管家规则里开专项那条的五种情形之一，或用户直接说“开个专项”“转成专项”时"
              "填 true：开一个专项，由它的负责人去开专项的话题；只有一条线的、讲措辞口味要用户反复微调的开普通话题，不填。")
 START_PROJECT_FIRST = {"type": "boolean", "description": OPEN_WHEN + START_HOW}
 START_TOPICS = {"type": "array", "items": {"type": "string"},
