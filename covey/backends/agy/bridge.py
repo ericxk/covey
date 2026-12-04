@@ -62,7 +62,7 @@ from covey.backends.agy.control import AgyControl, StallWatch, stall_seconds
 from covey.backends.agy.errors import AUTH_RE, error_code, failure_words, stream_outcome
 from covey.backends.agy.events import AntigravityEventAdapter, StreamRows, tool_inputs
 from covey.backends.agy.home import READ_ONLY_SETTINGS, Homes, consulting, device_server, home_config, settings_args
-from covey.backends.agy.models import EFFORTS, models_from_listing
+from covey.backends.agy.models import EFFORTS, extension_models, models_from_listing, with_extension_models
 from covey.backends.agy.runtime import MAX_SWITCHES, run_stream
 from covey.backends.agy.sessions import AntigravitySessionStore, native_home
 from covey.backends.agy.trajectory import CONVERSATIONS, left_out, tool_summary
@@ -75,6 +75,7 @@ from covey.core import extensions
 from covey.core.agy_home import ScratchHome
 from covey.core.process import device_of
 from covey.core.process_env import child_process_env, process_device
+from covey.core.providers import provider_of, retired_provider, retired_provider_notice
 from covey.core.tool_limits_map import limit as tool_limit
 
 # The names other modules and the tests import from here: this module's own, and those that moved out of it into the
@@ -181,19 +182,28 @@ class AntigravityBackend(BackendRuntime):
         ctx = request.context
         if device_of(ctx) or not request.session_id:
             return False  # A device's conversation is on the device.
+        if retired_provider(ctx.model):
+            return False
         if self.session_refusal(ctx, request.session_id):
             return False  # Its account is out: no other compacts it (the next turn starts a new conversation).
         self.normalize_model_settings(ctx, ctx.model, ctx.effort)
-        argv, env = self.argv(ctx, request.session_id), self.environment(ctx)
-        homes = Homes(ctx, request.instructions, request.session_id)  # The rules too: its request starts as the turn's does.
-        try:
-            with extension_turn(ctx, env, run_id=request.inputs.run_id, session_id=request.session_id) as (env, _switch):
+        effort = "" if self.levels(ctx, ctx.model) == [] else ctx.effort
+        env = self.environment(ctx)
+        with _turn_context(ctx, env, run_id=request.inputs.run_id, session_id=request.session_id) as (turn_ctx, env, _switch):
+            argv = self.argv(turn_ctx, request.session_id, effort=effort)
+            homes = Homes(turn_ctx, request.instructions, request.session_id)  # The rules too: its request starts as the turn's does.
+            try:
                 done, _usage = agy_compaction.compact(ctx, argv, homes.env(env), request.session_id,
                                                       cancel_event=request.inputs.cancel_event,
                                                       process_observer=request.observers.process)
                 return done
-        finally:
-            homes.close()
+            finally:
+                homes.close()
+
+    @staticmethod
+    def turn_context(ctx, env, *, run_id="", session_id=""):
+        """Public turn context for ``run``, ``compact_session`` and ``judge.ask_once`` (avoids a judge -> bridge import)."""
+        return _turn_context(ctx, env, run_id=run_id, session_id=session_id)
 
     def ask_once(self, ctx, system, data, *, limit, cwd=None, follow="", effort=""):
         """One question to agy and nothing else (backends/agy/judge.py): the answer's text, or AskFailed with the reason
@@ -224,23 +234,28 @@ class AntigravityBackend(BackendRuntime):
 
     def start_refusal(self, ctx):
         """(error code, words, reset, {"group"}) when a turn on ``ctx.model`` would only fail, refused before it starts
-        (app/turns/runs.py): its group's quota held (accounts.holding, a spent one's reset said by an earlier turn; with the
-        accounts on, accounts.refusal: every account still held out of the group a turn found none left in), or a model
-        the saved list (``model_catalog``) no longer has. None otherwise, for agy's own default, on a device, and on any
-        doubt: the turn then starts and fails as it would."""
+        (app/turns/runs.py): a removed provider's prefix, its group's quota held (accounts.holding, a spent one's reset
+        said by an earlier turn; with the accounts on, accounts.refusal: every account still held out of the group a
+        turn found none left in — skipped for prefixed extension providers), or a model the saved list
+        (``model_catalog``) no longer has. None otherwise, for agy's own default, on a device, and on any doubt: the
+        turn then starts and fails as it would."""
         if not ctx.model or device_of(ctx):
             return None
+        removed = retired_provider(ctx.model)
+        if removed:
+            return ("model_unavailable", retired_provider_notice(removed), 0.0)
         try:
-            if accounts.configured():
-                found = accounts.refusal(ctx.state_dir, ctx.model)
-                if found is not None:
-                    return ("quota_exhausted", found["detail"] + "；这一轮没有开始", float(found["reset_at"]),
-                            {"group": found["group"]})
-            else:
-                found = accounts.holding(ctx.state_dir, ctx.model)
-                if found is not None:
-                    return ("quota_exhausted", failure_words(ctx, "quota_exhausted", "", found["reset_at"], time.time()),
-                            float(found["reset_at"]), {"group": accounts.group_of(ctx.state_dir, ctx.model)})
+            if not _external_provider(ctx.model):
+                if accounts.configured():
+                    found = accounts.refusal(ctx.state_dir, ctx.model)
+                    if found is not None:
+                        return ("quota_exhausted", found["detail"] + "；这一轮没有开始", float(found["reset_at"]),
+                                {"group": found["group"]})
+                else:
+                    found = accounts.holding(ctx.state_dir, ctx.model)
+                    if found is not None:
+                        return ("quota_exhausted", failure_words(ctx, "quota_exhausted", "", found["reset_at"], time.time()),
+                                float(found["reset_at"]), {"group": accounts.group_of(ctx.state_dir, ctx.model)})
             catalog = self.model_catalog(ctx)
             if catalog and ctx.model not in catalog:
                 return ("model_unavailable", f"Antigravity 的模型列表里已经没有 {ctx.model}（账号没有它的权限，或它已下线），"
@@ -252,8 +267,9 @@ class AntigravityBackend(BackendRuntime):
     def session_refusal(self, ctx, session_id):
         """Why the conversation ``session_id`` may not go on now (backends/agy/accounts.py ``session_refusal``: the
         account it began on is out), '' when it may: app/turns/sessions.py ``relay`` then starts the turn in a new
-        conversation with a handoff. '' on a device, in a 协作 ask, with the accounts off and on any doubt."""
-        if not session_id or device_of(ctx) or consulting(ctx):
+        conversation with a handoff. '' on a device, in a 协作 ask, for a prefixed extension provider, with the accounts
+        off and on any doubt."""
+        if not session_id or device_of(ctx) or consulting(ctx) or _external_provider(ctx.model):
             return ""
         try:
             return accounts.session_refusal(ctx.state_dir, session_id, ctx.model)
@@ -266,34 +282,46 @@ class AntigravityBackend(BackendRuntime):
         try:
             saved = json.loads(path.read_text()).get("models") or {}
         except (OSError, ValueError, AttributeError):
-            return {}
-        return {model: {"display_name": row.get("display_name") or model,
-                        "supported_reasoning_levels": [{"effort": e} for e in row.get("levels") or ()],
-                        **({"default_reasoning_level": row["default"]} if row.get("default") else {})}
-                for model, row in saved.items() if isinstance(row, dict)}
+            saved = {}
+        catalog = {model: {"display_name": row.get("display_name") or model,
+                           "supported_reasoning_levels": [{"effort": e} for e in row.get("levels") or ()],
+                           **({"default_reasoning_level": row["default"]} if row.get("default") else {})}
+                   for model, row in saved.items() if isinstance(row, dict)}
+        return with_extension_models(catalog)
 
     def refresh_model_catalog(self, ctx):
-        """The models ``agy models`` lists for the signed-in account; none (not signed in, not installed) raises. In a
-        scratch HOME (core/agy_home.py ``ScratchHome``: the login, no conversations), as each agy that is no topic's
-        turn: through an LLM gateway even ``agy models`` goes on, as it starts, with the conversations it finds
-        (backends/agy/home.py)."""
+        """The models ``agy models`` lists for the signed-in account joined with extensions' ``agy_models``; none
+        (not signed in, not installed, and no extension models) raises. In a scratch HOME (core/agy_home.py
+        ``ScratchHome``: the login, no conversations), as each agy that is no topic's turn: through an LLM gateway
+        even ``agy models`` goes on, as it starts, with the conversations it finds (backends/agy/home.py)."""
         env = self.environment(ctx)
+        error = None
+        catalog = {}
         try:
             with ScratchHome(Path(ctx.state_dir) / "tmp", env) as home:
                 done = subprocess.run([*ctx.backend_cmd, "models"], cwd=str(ctx.workdir), env={**env, "HOME": str(home)},
                                       stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=MODELS_SECONDS,
                                       start_new_session=True, check=False)
+            if done.returncode != 0:
+                error = ValueError(NOT_LOGGED_IN if AUTH_RE.search(done.stderr + done.stdout) else
+                                   f"Antigravity（agy models）失败（退出码 {done.returncode}）")
+            else:
+                catalog = models_from_listing(done.stdout)
+                if not catalog:
+                    error = ValueError("Antigravity（agy models）没有列出模型")
         except subprocess.TimeoutExpired:
-            raise RuntimeError("Antigravity（agy models）没有回应") from None
+            error = RuntimeError("Antigravity（agy models）没有回应")
         except OSError as exc:
-            raise ValueError(f"Antigravity（agy）不能运行：{exc.strerror or exc}") from None
-        if done.returncode != 0:
-            raise ValueError(NOT_LOGGED_IN if AUTH_RE.search(done.stderr + done.stdout) else
-                             f"Antigravity（agy models）失败（退出码 {done.returncode}）")
-        catalog = models_from_listing(done.stdout)
-        if not catalog:
-            raise ValueError("Antigravity（agy models）没有列出模型")
-        return catalog
+            error = ValueError(f"Antigravity（agy）不能运行：{exc.strerror or exc}")
+        if error is not None:
+            try:
+                extra = extension_models()
+            except Exception:  # noqa: BLE001
+                extra = {}
+            if extra:
+                return extra
+            raise error
+        return with_extension_models(catalog)
 
     def normalize_model_settings(self, ctx, model, effort):
         """An empty model is agy's own default; a budget agy does not know never reaches it, nor one the saved
@@ -310,9 +338,10 @@ class AntigravityBackend(BackendRuntime):
         row = self.model_catalog(ctx).get(model) if model else None
         return None if row is None else [level["effort"] for level in row["supported_reasoning_levels"]]
 
-    def argv(self, ctx, session_id):
+    def argv(self, ctx, session_id, *, effort=None):
         # A model the catalog lists without budgets takes no --effort (agy refuses one).
-        effort = "" if self.levels(ctx, ctx.model) == [] else ctx.effort
+        if effort is None:
+            effort = "" if self.levels(ctx, ctx.model) == [] else ctx.effort
         return [*ctx.backend_cmd, "--output-format", "stream-json", "--input-format", "stream-json",
                 "--disable-slash-commands",
                 *(["--dangerously-skip-permissions"] if ctx.skip_permissions and not consulting(ctx) else []),
@@ -324,25 +353,30 @@ class AntigravityBackend(BackendRuntime):
     def run(self, request):
         request.check_cancelled()
         ctx = request.context
+        removed = retired_provider(ctx.model)
+        if removed:
+            raise ValueError(retired_provider_notice(removed))
         if consulting(ctx) and request.session_id:
             # Its scratch home went with its last turn (``Homes``): a consult always starts a new conversation.
             request = dataclasses.replace(request, session_id=None)
         self.normalize_model_settings(ctx, ctx.model, ctx.effort)
+        effort = "" if self.levels(ctx, ctx.model) == [] else ctx.effort
         options = {**ctx.options, "harness_id": "agy", "harness_label": "Antigravity",
                    "error_texts": {**ctx.options.get("error_texts", {}), "authentication_error": NOT_LOGGED_IN}}
         request = dataclasses.replace(request, context=dataclasses.replace(ctx, options=options))
         stdin = json.dumps({"event": "user", "message": {"content": request.prompt}}, ensure_ascii=False) + "\n"
-        argv, env = self.argv(ctx, request.session_id), self.environment(ctx)
-        homes = Homes(ctx, request.instructions, request.session_id)
-        try:
-            with extension_turn(ctx, env, run_id=request.inputs.run_id, session_id=request.session_id) as (env, switch):
+        env = self.environment(ctx)
+        with _turn_context(ctx, env, run_id=request.inputs.run_id, session_id=request.session_id) as (turn_ctx, env, switch):
+            argv = self.argv(turn_ctx, request.session_id, effort=effort)
+            homes = Homes(turn_ctx, request.instructions, request.session_id)
+            try:
                 result = run_stream(request, argv, stdin, homes.env(env),
                                     switch=None if switch is None else lambda failure: homes.switched(switch(failure)))
                 homes.check(result.session_id)
                 settle = getattr(switch, "settle", None)
                 return settle(result) if callable(settle) else result
-        finally:
-            homes.close()
+            finally:
+                homes.close()
 
     def prompt_runtime_note(self, ctx):
         if consulting(ctx):
@@ -367,6 +401,25 @@ class AntigravityBackend(BackendRuntime):
                 f"home={native_home()}"]
 
 
+def _external_provider(model) -> bool:
+    """Whether ``model`` carries a non-empty provider prefix declared for agy (not Google's own login)."""
+    provider = provider_of("agy", model) if model else None
+    return provider is not None and bool(provider.prefix)
+
+
+def _unpack_turn(ctx, found):
+    """Normalize an ``agy_turn`` hook's yielded value to ``(ctx, env, switch)``: accepts ``(ctx, env, switch)``,
+    ``(ctx, env)`` (when the first element is a context object, not an env dict), and legacy ``(env, switch)``."""
+    if isinstance(found, tuple) and len(found) == 3:
+        return found
+    if isinstance(found, tuple) and len(found) == 2:
+        first, second = found
+        if not isinstance(first, dict) and hasattr(first, "model"):
+            return first, second, None
+        return ctx, first, second
+    raise ValueError(f"agy_turn yielded unexpected value: {type(found).__name__}")
+
+
 @contextlib.contextmanager
 def extension_turn(ctx, env, *, run_id="", session_id=""):
     """``(env, switch)`` of a turn on this machine that resumes ``session_id`` ('' a new conversation): the accounts'
@@ -385,7 +438,30 @@ def extension_turn(ctx, env, *, run_id="", session_id=""):
         yield env, None
         return
     with hook.turn(ctx, env, run_id=run_id) as found:
-        yield found
+        _ctx, next_env, switch = _unpack_turn(ctx, found)
+        yield next_env, switch
+
+
+@contextlib.contextmanager
+def _turn_context(ctx, env, *, run_id="", session_id=""):
+    """``(ctx, env, switch)`` around an Antigravity turn on this machine: prefixed extension providers skip Google's
+    account pool and nest every enabled package's ``agy_turn`` hook (first outermost) so a provider can strip its
+    prefix and inject gateway env; unprefixed models keep ``extension_turn`` (core accounts or legacy switcher)."""
+    if device_of(ctx):
+        yield ctx, env, None
+        return
+    if _external_provider(ctx.model):
+        switch = None
+        with contextlib.ExitStack() as stack:
+            for _package, hook in extensions.hooks("agy_turn"):
+                found = stack.enter_context(hook.turn(ctx, env, run_id=run_id))
+                ctx, env, next_switch = _unpack_turn(ctx, found)
+                if next_switch is not None:
+                    switch = next_switch
+            yield ctx, env, switch
+        return
+    with extension_turn(ctx, env, run_id=run_id, session_id=session_id) as (next_env, switch):
+        yield ctx, next_env, switch
 
 
 HARNESS_REGISTRY.register("agy", AntigravityBackend)

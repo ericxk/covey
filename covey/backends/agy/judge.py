@@ -33,6 +33,7 @@ this fills: ``started``). Seen on agy 1.5.14: 4 s to start, a few more for the m
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import json
 import time
 from pathlib import Path
@@ -43,6 +44,7 @@ from covey.core import one_shot
 from covey.core.agy_home import ScratchHome, signed_in
 from covey.core.failure import said_of
 from covey.core.harness import AskFailed
+from covey.core.providers import provider_of
 
 MODEL_ENV = "COVEY_JUDGE_AGY_MODEL"
 
@@ -123,12 +125,20 @@ def ask_once(backend, ctx, system: str, data: str, *, limit: float, cwd=None, se
     @contextlib.contextmanager
     def started(folder, env):
         """The question's command line, words and environment (core/one_shot.py ask): the model, the login it runs with
-        (``home_of``; AskFailed not_signed_in without one), in a scratch HOME over it."""
+        (``home_of``; AskFailed not_signed_in without one), in a scratch HOME over it. Prefixed extension providers
+        skip Google's account pool and OAuth check, running inside ``_turn_context`` instead."""
         model, level = choose(backend.model_catalog(ctx), environ=environ, follow=follow, effort=effort)
+        line = json.dumps({"event": "user", "message": {"content": f"{system}\n\n{data}"}}, ensure_ascii=False) + "\n"
+        provider = provider_of("agy", model) if model else None
+        if provider is not None and provider.prefix:
+            ask_ctx = dataclasses.replace(ctx, model=model, effort=level)
+            with backend.turn_context(ask_ctx, env) as (turn_ctx, turn_env, _switch):
+                with ScratchHome(Path(ctx.state_dir) / "tmp", turn_env) as home:
+                    yield argv(turn_ctx, turn_ctx.model, level, settings), line, {**turn_env, "HOME": str(home)}
+            return
         env = home_of(ctx, env, model, environ)
         if not signed_in(env):
             raise AskFailed("not_signed_in")
-        line = json.dumps({"event": "user", "message": {"content": f"{system}\n\n{data}"}}, ensure_ascii=False) + "\n"
         with ScratchHome(Path(ctx.state_dir) / "tmp", env) as home:
             yield argv(ctx, model, level, settings), line, {**env, "HOME": str(home)}
 

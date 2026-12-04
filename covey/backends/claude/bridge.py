@@ -27,7 +27,7 @@ from covey.core.harness import BackendConfig, BridgeContext, HarnessSpec, RunReq
 from covey.backends.claude.models import model_catalog, with_extension_models
 from covey.backends.claude import rewind, upstream
 from covey.backends.claude.argv import TURN_HOOKS, merge_hooks
-from covey.core.providers import retired_provider, retired_provider_notice
+from covey.core.providers import provider_of, retired_provider, retired_provider_notice
 
 STATE_DIR_NAME = "claude-lark-bridge"
 
@@ -190,14 +190,21 @@ class ClaudeBackend(BackendRuntime):
     def retired_gateway(self, ctx):
         """Whether the topic's model is a "<gateway>/<model>" id not on the account's menu (a gateway model removed
         since the topic chose it), whose id would otherwise go to the account's Claude Code. One the account's
-        gateway lists under a prefixed id (such as claude/claude-opus-5, e8c34ee) runs; when the menu cannot be read, Claude Code says."""
+        gateway lists under a prefixed id (such as claude/claude-opus-5, e8c34ee) runs; for a declared extension
+        provider, an empty model list under its prefix (e.g. local bridge stopped or timed out) is not treated as
+        retired so the turn surfaces the provider's own error; when the menu cannot be read, Claude Code says."""
         model = str(ctx.model or "")
         if "/" not in model:
             return False
+        provider = provider_of("claude", model)
         try:
-            return model not in self.model_catalog(ctx)
+            catalog = self.model_catalog(ctx)
         except (RuntimeError, OSError, ValueError):
             return False
+        if provider is not None and provider.prefix:
+            same_provider = [slug for slug in catalog if slug.startswith(provider.prefix)]
+            return bool(same_provider) and model not in catalog
+        return model not in catalog
 
     def run(self, request: RunRequest) -> RunResult:
         request.check_cancelled()

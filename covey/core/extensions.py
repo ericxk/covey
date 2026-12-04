@@ -57,9 +57,14 @@ HOOK_NAMES = {
                      "for claude (else the row is dropped), and the package's claude_turn runs the chosen model",
     "quota_sources": "core/quota_sources.py: sources(environ) -> list of quota_sources.Source, quota sources the core reads "
                      "like its own (a command, or an https or loopback address with its headers); every package's",
+    "agy_models": "backends/agy/models.py: models() -> list of catalog row dicts ({slug, display_name, "
+                  "supported_reasoning_levels, default_reasoning_level?}), added to Antigravity's model catalog; each "
+                  "slug must start with a prefix the same package's PROVIDERS declare for agy (else the row is "
+                  "dropped), and the package's agy_turn runs the chosen model",
     "agy_turn": "backends/agy/bridge.py: context manager around an Antigravity turn on this machine (turn(ctx, env, "
-                "run_id=...) -> (env, switch): the first process's environment, and switch(failure) -> (env, note) or "
-                "None, asked when a process failed as SWITCHED)",
+                "run_id=...) -> (env, switch) for account switching, or (ctx, env, switch) / (ctx, env) for a "
+                "prefixed provider that rewrites ctx.model/options and injects gateway env; prefixed providers nest "
+                "in enabled order and run alongside core agy-accounts.json)",
 }
 SETTING_NAMES = {
     "web_tenant_domain": "feishu/web_client.py: the Feishu tenant's host name, for the web login",

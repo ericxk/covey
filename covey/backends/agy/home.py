@@ -94,7 +94,7 @@ from covey.core.process import device_of
 
 TOOL_SECONDS = 150  # Above core/butler_requests.py's 120 seconds.
 LIST_SECONDS = 10  # How long the server may take to list its tools before the turn.
-GEMINI, CONFIG, MCP_FILE, RULES_FILE, HOOKS_FILE = ".gemini", "config", "mcp_config.json", "GEMINI.md", "hooks.json"
+GEMINI, CONFIG, MCP_FILE, RULES_FILE, HOOKS_FILE, CONFIG_FILE = ".gemini", "config", "mcp_config.json", "GEMINI.md", "hooks.json", "config.json"
 BUDGET_HOOK = Path(__file__).with_name("budget_hook.py")
 BUDGET_STATE, BUDGET_COUNT = budget_hook.STATE_FILE, "covey-tool-budget.count"  # The hook's state; its count.
 BUDGET_NAME = budget_hook.HOOK_NAME  # The hook's name in hooks.json.
@@ -326,9 +326,11 @@ class PrivateHome(TempHome):
         if self.stored:
             self.sync(real / STATE_DIR)
             os.symlink(self.stored, path / GEMINI / STATE_DIR)
+        gateway_env = bool(str((self.env or {}).get("AGY_LLM_GATEWAY_URL") or "").strip())
         link_entries(real / CONFIG, path / GEMINI / CONFIG,
                      (*((MCP_FILE,) if self.config else ()), *((RULES_FILE,) if rest else ()),
-                      *((HOOKS_FILE,) if hooks is not None else ())))
+                      *((HOOKS_FILE,) if hooks is not None else ()),
+                      *((CONFIG_FILE,) if gateway_env else ())))
         if hooks is not None:
             self.write_budget(hooks)
         if self.config:
@@ -483,6 +485,11 @@ def settings_args(ctx) -> list:
         found = {**READ_ONLY_SETTINGS, **OUTSIDE}  # A consult reads where the helper's work is, inside its workdir or not.
     if ctx.options.get(EXTERNAL) and covey_home.external_cwd(ctx) != str(ctx.workdir):
         found = {**(found or {}), **OUTSIDE}
+    extra = ctx.options.get("agy_settings")
+    if isinstance(extra, dict):
+        safe = {k: v for k, v in extra.items() if k != "permissions"}
+        if safe:
+            found = {**safe, **(found or {})}
     return ["--settings", json.dumps(found, separators=(",", ":"))] if found else []
 
 
@@ -523,7 +530,8 @@ class Homes:
             return self.consult_env(env)
         config = home_config(self.ctx)
         key = "" if device_of(self.ctx) else str(getattr(self.ctx, "topic_id", "") or "")
-        if not config and not self.rules and not key:
+        gateway_env = not device_of(self.ctx) and bool(str((env or {}).get("AGY_LLM_GATEWAY_URL") or "").strip())
+        if not config and not self.rules and not key and not gateway_env:
             return env
         # The same name at each turn of the topic (even across AccountHome switches), so agy's prompt prefix stays cached.
         home = PrivateHome(self.ctx.state_dir, env.get("HOME") or Path.home(), config, env, key=key,

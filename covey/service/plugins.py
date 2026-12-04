@@ -85,12 +85,20 @@ def check(packages, environ=None, root: Path = extensions.ROOT) -> str:
     return agy_switching(loaded, environ)
 
 
+def _agy_account_switcher(extension) -> bool:
+    """Whether ``extension`` uses ``agy_turn`` to switch Google accounts rather than serve prefixed agy providers."""
+    if "agy_turn" not in extension.hooks:
+        return False
+    return not any(p.get("harness") == "agy" and p.get("prefix") for p in getattr(extension, "providers", ()))
+
+
 def agy_switching(loaded, environ=None) -> str:
     """Why the core's agy accounts (backends/agy/accounts.py) and an extension's agy_turn hook may not both switch agy
-    accounts, '' when they do not: only one may hold a turn's account."""
+    accounts, '' when they do not: only one may hold a turn's account. An extension whose PROVIDERS declare prefixed
+    agy providers runs only for its own prefixes and coexists with core accounts."""
     from covey.backends.agy import accounts
 
-    packages = [extension.package for extension in loaded if "agy_turn" in extension.hooks]
+    packages = [extension.package for extension in loaded if _agy_account_switcher(extension)]
     if not packages or not accounts.configured(environ):
         return ""
     return (f"{packages[0]} 的 agy_turn 钩子也给 Antigravity 换号，和核心自带的 Antigravity 多账号（{accounts.CONFIG_FILE}）不能同时开："
@@ -175,7 +183,7 @@ def deploy_check(harness_config: Path | None = None, environ=None, root: Path = 
     switching = agy_switching(loaded, environ)
     if switching:
         problems.append(switching)
-        failed += [extension.package for extension in loaded if "agy_turn" in extension.hooks][:1]
+        failed += [extension.package for extension in loaded if _agy_account_switcher(extension)][:1]
     for extension in loaded:
         package = extension.package
         got = {"problems": extensions.import_problems(extension), "notes": []}

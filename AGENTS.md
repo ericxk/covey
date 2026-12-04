@@ -735,7 +735,7 @@
 | `backends/agy/events.py` | agy's stream-json rows as public Harness events (AntigravityEventAdapter), and what one agy process printed … |
 | `backends/agy/home.py` | agy's private home for one turn that takes the Bridge's tools (`options["mcp_config"]`, the butler's), or the … |
 | `backends/agy/judge.py` | One question to Antigravity and nothing else: the background model's questions when they go to Antigravity |
-| `backends/agy/models.py` | The launch catalog of `agy models`: each model once, with the budgets its slugs name |
+| `backends/agy/models.py` | The launch catalog of `agy models` and enabled extensions' `agy_models` hooks |
 | `backends/agy/runtime.py` | One job's turn of agy processes over stream-json (`run_stream`) |
 | `backends/agy/sessions.py` | Where Antigravity (agy) keeps its conversations on this machine, as the Bridge's session store … |
 | `backends/agy/trajectory.py` | What an Antigravity (agy) conversation did, read from its local database for a 协作 ask |

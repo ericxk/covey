@@ -12,6 +12,7 @@ from covey.backends.agy import accounts
 from covey.core.failure import said_of
 from covey.core.failure_rules import Rules, rule
 from covey.core.process import device_of
+from covey.core.providers import provider_of
 from covey.core.quota_hold import clock
 from covey.core.result import MAX_REPLY_BYTES
 from covey.core.text import redact
@@ -159,6 +160,8 @@ def failed_turn(result, ctx, code, words, reset, now, said=""):
         return result
     detail = result.failure_detail or failure_words(ctx, code, words, reset, now)
     limit = {**(result.limit or {}), "reset_at": reset} if reset else result.limit
-    if code == "quota_exhausted" and reset and not device_of(ctx) and not accounts.configured():
+    provider = provider_of("agy", ctx.model) if ctx.model else None
+    external = provider is not None and bool(provider.prefix)
+    if code == "quota_exhausted" and reset and not device_of(ctx) and not accounts.configured() and not external:
         accounts.hold(ctx.state_dir, ctx.model, reset, now)
     return dataclasses.replace(result, failure_detail=detail, limit=limit, backend_said=said)
