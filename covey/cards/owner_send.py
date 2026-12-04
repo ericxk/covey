@@ -3,7 +3,11 @@ goes to (name, department, e-mail, as the owner's login found them), why, and th
 发送 sends what the box holds, 不发 drops it; 先问一句 sends what the line under the box holds to the topic, as a
 question about the draft, and changes nothing here (T604 #13). Several people found for a name: a row each to choose.
 Then what came of it, the button back when it certainly did not go out (重新发送). Every value carries its kind and the
-draft's id; 发送 also the digest of the text drawn, so a click on an older drawing is told apart."""
+draft's id; 发送 also the digest of the text drawn, so a click on an older drawing is told apart.
+
+不发送 asks in place (T1254): the click draws the card again with ``view['confirm']``, the buttons' line replaced by the question,
+确认不发 (red border, not the main button) and 取消 (the same kind with ``cancel``); only 确认不发 (``confirm``) drops the draft. A click
+on an older card's 不发送 asks too. The card carries ``enable_forward: false``: a draft is the owner's alone."""
 from __future__ import annotations
 
 import re
@@ -19,6 +23,7 @@ ASK = "bridge_owner_send_ask"  # 先问一句 (T604 #13, app/proxy/owner_send.py
 TEXT_FIELD = "text"
 ASK_FIELD = "ask"  # The line 先问一句 sends.
 ASK_LABEL = "先问一句"
+CONFIRM_LABEL, CANCEL_LABEL = "确认不发", "取消"
 PICKS = 5  # Candidates drawn for a name.
 EDIT_LIMIT = 1000  # An input box's max_length: CardKit refuses more (ErrCode 11310).
 # Feishu's audit refuses a bot's card with an e-mail address in it ("contain sensitive data: EMAIL_ADDRESS"); a
@@ -133,14 +138,19 @@ def owner_send_card(record, view) -> dict:
             # 先问一句's words: one line, sent with the form only by its button (the draft's box is not read then).
             {"tag": "input", "name": ASK_FIELD, "width": "fill", "max_length": EDIT_LIMIT,
              "placeholder": plain(f"有疑问可以先问话题一句，写在这里点“{ASK_LABEL}”")},
-            button_row([
+            *([md("不发这条草稿？不会发给对方，草稿作废。"),
+               button_row([
+                   {"tag": "button", "name": "owner_send_drop", "type": "danger", "size": "medium", "text": plain(CONFIRM_LABEL),
+                    "behaviors": callback(_value(DROP, record, confirm=True))},
+                   {"tag": "button", "name": "owner_send_keep", "type": "default", "size": "medium", "text": plain(CANCEL_LABEL),
+                    "behaviors": callback(_value(DROP, record, cancel=True))}])] if view.get("confirm") else [button_row([
                 {"tag": "button", "name": "owner_send_go", "form_action_type": "submit", "type": "primary_filled",
                  "size": "medium", "text": plain("重新发送" if state == "unsent" else "发送"),
                  "behaviors": callback(_value(SEND, record, text=digest(text)))},
                 {"tag": "button", "name": "owner_send_drop", "type": "default", "size": "medium", "text": plain("不发送"),
                  "behaviors": callback(_value(DROP, record))},
                 {"tag": "button", "name": "owner_send_ask", "form_action_type": "submit", "type": "default",
-                 "size": "medium", "text": plain(ASK_LABEL), "behaviors": callback(_value(ASK, record))}]),
+                 "size": "medium", "text": plain(ASK_LABEL), "behaviors": callback(_value(ASK, record))}])]),
         ]})
     else:
         label = "发出的原文：" if state == "sent" else "正文："
@@ -159,5 +169,5 @@ def owner_send_card(record, view) -> dict:
     if view.get("notice"):
         elements.append(md(view["notice"]))
     sub, tag, color = BARS.get(state, BARS["drafted"])
-    return card(elements, heading, default_width=True, padding="12px",
+    return card(elements, heading, default_width=True, padding="12px", forward=False,
                 header=panel_header("chat_outlined", "代发草稿", sub, [(tag, color)], color=color))

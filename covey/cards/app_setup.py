@@ -19,6 +19,11 @@ STEP_WORDS = (("login", "扫码登录开发者后台"), ("read", "读取后台�
 MARKS = {"done": "✅", "doing": "⏳", "skipped": "➖", "failed": "❌", "todo": "▫️"}
 
 
+def panel(head, elements, summary):
+    """A card of this file: not forwardable (``enable_forward: false``), it carries a login or a setup of the owner's."""
+    return styled_panel(head, elements, summary, forward=False)
+
+
 def need_line(need):
     """One need in words: what it is for, then its name in grey when that is not the same."""
     name = need["name"]
@@ -71,7 +76,7 @@ def offer_card(view):
     elements.append(item(md(" "), *buttons))
     elements.append(note("有代答的网页端登录时直接用它，不用扫码；登录只在这一次用，完了就删。"))
     # Grey: orange says 等你 and 可能卡住 alone (docs/ui.md 2.2); the primary button asks.
-    return styled_panel(panel_header(ICON, TITLE, subtitle(view), [(f"缺 {len(offer)} 项", "neutral")]), elements,
+    return panel(panel_header(ICON, TITLE, subtitle(view), [(f"缺 {len(offer)} 项", "neutral")]), elements,
                         f"{TITLE} · 缺 {len(offer)} 项")
 
 
@@ -94,7 +99,7 @@ def progress_card(view):
         elements.append(note("登录页显示：" + view["page"][:200]))
     elements.append(note("在补：" + "、".join(n["words"] for n in view["offer"][:8])
                          + (f" 等 {len(view['offer'])} 项" if len(view["offer"]) > 8 else "")))
-    return styled_panel(panel_header(ICON, TITLE, subtitle(view), [("补齐中", "blue")]), elements, f"{TITLE} · 补齐中")
+    return panel(panel_header(ICON, TITLE, subtitle(view), [("补齐中", "blue")]), elements, f"{TITLE} · 补齐中")
 
 
 def result_card(view):
@@ -125,7 +130,7 @@ def result_card(view):
                                                   tone="primary")))
     title = "飞书应用已补齐" if ok else "飞书应用没补完"
     tags = [("已补齐", "green")] if ok else [("审核中", "blue")] if view.get("reviewing") else [("没补完", "red")]
-    return styled_panel(panel_header(ICON, title, subtitle(view), tags), elements, title)
+    return panel(panel_header(ICON, title, subtitle(view), tags), elements, title)
 
 
 CHANGED = {"manifest": "权限与事件", "menu": "菜单"}
@@ -134,7 +139,7 @@ CHANGED = {"manifest": "权限与事件", "menu": "菜单"}
 def skipped_card(view):
     elements = [*grouped_md(view["offer"]),
                 note("这次先不补。缺的内容变了会再提醒；要补时等下一张卡，或照 docs/manual-install.md「配置飞书应用」在后台自己改。")]
-    return styled_panel(panel_header(ICON, TITLE, subtitle(view), [("先不补", "neutral")]), elements, f"{TITLE} · 先不补")
+    return panel(panel_header(ICON, TITLE, subtitle(view), [("先不补", "neutral")]), elements, f"{TITLE} · 先不补")
 
 
 def unavailable_card(view, reason):
@@ -143,4 +148,4 @@ def unavailable_card(view, reason):
                 note("照 docs/manual-install.md「配置飞书应用」在开发者后台补上并发布；装好浏览器环境后（见 docs/operations.md "
                      "「自动补齐飞书应用」）下次部署会再提醒。"),
                 md(tag("待手动补", "neutral"))]
-    return styled_panel(panel_header(ICON, TITLE, subtitle(view), [("没法自动补", "neutral")]), elements, TITLE)
+    return panel(panel_header(ICON, TITLE, subtitle(view), [("没法自动补", "neutral")]), elements, TITLE)

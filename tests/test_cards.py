@@ -1236,6 +1236,28 @@ class CardPublishTest(TopicFixture, unittest.TestCase):
         self.assertEqual(whose(SimpleNamespace(state_dir=self.target.state_dir, topic_id="z" * 64)), "话题（T 号和标题都没读到）")
 
 
+class ForwardTest(unittest.TestCase):
+    """T1254 (B13): the cards that carry a login, a draft or a reply meant for the owner alone cannot be forwarded; no other card says so."""
+
+    def test_the_sensitive_cards_say_enable_forward_false_in_every_state(self):
+        import test_card_golden as golden
+        from covey.cards.owner_send import owner_send_card
+        sensitive = {**golden.web_login_cards(), **golden.app_setup_cards(),
+                     **{name: card for name, card in golden.proxy_cards().items() if name.startswith("resend")}}
+        sensitive.update({f"owner_send_{state}": owner_send_card({"id": "0" * 32, "text": "你好", "recipient": {"name": "张三"}},
+                                                                {"state": state}) for state in ("drafted", "sent", "declined")})
+        self.assertTrue(sensitive)
+        for name, card in sensitive.items():
+            with self.subTest(name):
+                self.assertIs(card["config"]["enable_forward"], False)
+
+    def test_a_card_is_forwardable_unless_it_asks_not_to_be(self):
+        from covey.cards.elements import card, panel_card, styled_panel
+        for built in (card([]), panel_card([], "x"), styled_panel({}, [], "x")):
+            self.assertNotIn("enable_forward", built.get("config", {}))
+        self.assertEqual(card([], "x", forward=False)["config"], {"summary": {"content": "x"}, "enable_forward": False})
+
+
 class CardActionTableTest(unittest.TestCase):
 
     def test_job_starting_kinds_stay_with_the_bot(self):

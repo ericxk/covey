@@ -8,9 +8,12 @@ from __future__ import annotations
 from covey.core import card_limits
 
 
-def card(elements, summary=None, *, default_width=False, update_multi=False, padding="", spacing="", header=None):
+def card(elements, summary=None, *, default_width=False, update_multi=False, padding="", spacing="", header=None,
+         forward=True):
     """A schema 2.0 card around ``elements``; ``summary`` is the chat-list preview; ``header``, a (template,
-    title) title bar, or a whole header as panel_header draws it."""
+    title) title bar, or a whole header as panel_header draws it. ``forward=False`` writes ``enable_forward: false`` (the
+    client offers no forwarding of the card: the ones that carry a login, a draft or a reply meant for the owner alone);
+    the key is left out otherwise, so every other card is as it was."""
     config = {}
     if default_width:
         config["width_mode"] = "default"
@@ -18,6 +21,8 @@ def card(elements, summary=None, *, default_width=False, update_multi=False, pad
         config["update_multi"] = True
     if summary is not None:
         config["summary"] = {"content": summary}
+    if not forward:
+        config["enable_forward"] = False
     body = {}
     if padding:
         body["padding"] = padding
@@ -31,9 +36,9 @@ def card(elements, summary=None, *, default_width=False, update_multi=False, pad
     return {"schema": "2.0", **({"config": config} if config else {}), **bar, "body": body}
 
 
-def panel_card(elements, summary, *, spacing=""):
+def panel_card(elements, summary, *, spacing="", forward=True):
     """A padded default-width card: the look of the launch, picker, switch and notice cards."""
-    return card(elements, summary, default_width=True, padding="12px", spacing=spacing)
+    return card(elements, summary, default_width=True, padding="12px", spacing=spacing, forward=forward)
 
 
 # The bot menu's panels (用量, 工作区, 代答, 群聊): a white title bar with the
@@ -62,11 +67,11 @@ def panel_header(icon, title, subtitle="", tags=(), *, color="blue"):
     return head
 
 
-def styled_panel(head, elements, summary, *, spacing="6px"):
+def styled_panel(head, elements, summary, *, spacing="6px", forward=True):
     """A menu panel: ``head`` from panel_header over ``elements``. Tight:
     6px between elements, 14px at the sides."""
     return card(elements, summary, default_width=True, update_multi=True, padding="6px 14px 12px 14px",
-                spacing=spacing, header=head)
+                spacing=spacing, header=head, forward=forward)
 
 
 def folded_panel(icon, title, item, top=()):

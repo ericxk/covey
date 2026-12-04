@@ -40,7 +40,7 @@ from covey.cards.butler_panel import (ASSIST, ASSIST_EFFORT, ASSIST_MODEL, ASSIS
                                                     PART_OF, SECTION, SECTIONS,
                                                     butler_panel_card)
 from covey.cards.launch_config import effort_choices
-from covey.cards.settings_hub import BUTLER, BUTLER_PAGES, CONFIG, OTHER, REPOS, RETIRED, TOPIC, WORKSPACE
+from covey.cards.settings_hub import BUTLER, BUTLER_PAGES, CONFIG, OTHER, REPOS, RETIRED, TOPIC, WORKSPACE, web_url
 from covey.core import butler, butler_settings, projects
 from covey.core.jobs import job_file, read_job_record
 from covey.core.butler_settings import REPLY_DOCS, SUBAGENTS as SUBAGENT_MODES
@@ -281,6 +281,7 @@ class ButlerPanel:
                                       butler_on=butler.enabled(),
                                       lead_on=projects.enabled(), assist=self.assist_row(ctx, settings),
                                       subagents=self.claude_used(ctx, settings, choices, chat),
+                                      web=web_url(CONFIG) if page == CONFIG else '',
                                       titles={name: app.harness.spec.title for name, app in self.topics.apps.items()})
 
     def claude_used(self, ctx, settings, choices, chat=''):

@@ -70,6 +70,23 @@ class WebSettingsTest(SettingsCase):
                 mock.patch.object(access, "is_owner", side_effect=lambda user, real=access.is_owner: real(user) and not operator):
             return self.ops.run({"kind": "settings", "op_id": "op1", "payload": payload})
 
+    def test_the_item_carries_about_the_cards_facts_with_the_state_dir_as_its_tail(self):
+        about = self.snap()["about"]
+        self.assertEqual(set(about), {"host", "harnesses", "down", "groups", "features", "extensions", "state_dir"})
+        self.assertEqual({tuple(group) for group in about["groups"]}, {("work", "交给它办事"), ("safe", "不断、不丢"), ("see", "看得全、记得住")})
+        self.assertTrue(about["features"])
+        for feature in about["features"]:
+            self.assertEqual(set(feature), {"name", "group", "good", "on", "line", "switch"})
+        self.assertIn("管家", [feature["name"] for feature in about["features"]])
+        self.assertEqual(about["state_dir"], web_settings.tail(str(self.ctx.state_dir), web_settings.PATH_SIZE))  # The tail, as 常用路径's paths.
+        self.assertNotIn("about", [tab["key"] for tab in self.snap()["tabs"]])  # A part of the item, no page of the card's.
+
+    def test_about_that_cannot_be_read_is_left_out_not_pushed_as_an_error(self):
+        with mock.patch("covey.app.panels.about_panel.facts", side_effect=OSError("slow disk")):
+            data = self.web.snapshot("dm")
+        self.assertNotIn("about", data)
+        self.assertIn("config", data)
+
     def test_the_tabs_are_the_cards_in_its_order_and_say_what_holds(self):
         data = self.snap()
         if FIXTURE:
@@ -1784,7 +1801,7 @@ class StampCoverageTest(SettingsCase):
         common = self.reads_of(every)  # Nothing built again: what every snapshot reads (the tabs, the 代答 panel).
         sources = self.web.part_sources(self.web.context())
         parts = sorted(self.web.built)
-        self.assertEqual(set(parts), {"launch", "config", "repos", "nodes", "proxy", "workspace", "home"})
+        self.assertEqual(set(parts), {"launch", "config", "repos", "nodes", "proxy", "workspace", "home", "about"})
         for part in parts:
             with self.subTest(part):
                 self.web.built.pop(part)

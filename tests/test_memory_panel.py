@@ -353,6 +353,32 @@ class AboutTabTests(HubCase):
         # Read only: the tab row's buttons and none of its own.
         self.assertEqual({v['kind'] for _, v in values(self.card())}, {TAB})
 
+    def test_with_the_web_page_each_group_is_a_sentence_and_the_switches_are_the_web_pages(self):
+        """T1254: a sentence a group (all on, or how many and which are not), no COVEY_* name in the text, a button to the web page's
+        能做什么; without the page the whole list stays."""
+        with mock.patch('covey.core.web_sync.page_url', return_value='https://page.example/app'), \
+                mock.patch.dict(os.environ, {'COVEY_DIGEST_TIMES': 'off', 'COVEY_MEMORY': '0'}):
+            text = self.about()
+            card = self.card()
+        for title in ('交给它办事', '不断、不丢', '看得全、记得住'):
+            self.assertIn(title, text)
+        self.assertIn('开着 ', text)
+        self.assertIn('没开：', text)
+        self.assertNotIn('COVEY', text)  # The switches' names are the web page's.
+        self.assertNotIn('--state-dir', text)
+        links = [b for b in json.dumps(card, ensure_ascii=False).split('"open_url"')[1:]]
+        self.assertEqual(len(links), 1)
+        self.assertIn('https://page.example/app/settings/about', links[0])
+        self.assertIn('去网页看', text)
+        self.assertEqual({v['kind'] for _, v in values(card)}, {TAB})
+
+    def test_a_group_with_everything_on_says_so(self):
+        from covey.cards.about_panel import group_line
+        rows = [{'name': '甲', 'on': True}, {'name': '乙', 'on': True}]
+        self.assertEqual(group_line('一组', rows), '- **一组**　全部开着（2 项）')
+        rows += [{'name': f'没开{i}', 'on': False} for i in range(6)]
+        self.assertEqual(group_line('一组', rows), '- **一组**　开着 2/8，没开：没开0、没开1、没开2、没开3 等 6 项')
+
     def test_it_lists_what_every_deployment_has_and_the_new_install_s_defaults(self):
         """T647 D6: 重启不打断, 换配置, 回退 and 限流后自动继续 were not listed; the 看板 ./install turns on read as off (only the
         digest's switch was read); 知识条目 was a feature of its own beside 记忆 (docs/glossary.md: one word, 记忆)."""

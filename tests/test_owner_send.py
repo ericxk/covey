@@ -72,6 +72,17 @@ class DraftParseTests(unittest.TestCase):
         self.assertEqual(records.recipient_keys({}), set())
 
 
+def walk(node):
+    """Every dict of a card, depth first."""
+    if isinstance(node, dict):
+        yield node
+        for value in node.values():
+            yield from walk(value)
+    elif isinstance(node, list):
+        for value in node:
+            yield from walk(value)
+
+
 class OwnerSendCase(ProxyCase):
     def setUp(self):
         super().setUp()
@@ -244,10 +255,45 @@ class ClickTests(OwnerSendCase):
         self.assertEqual(self.click(record, SEND, box="AK 开好了", text=records.digest("AK 开好了")), "owner_send_stale")
         self.assertEqual(web_send.call_count, 1)
 
+    def test_drop_asks_in_place_first_and_only_the_confirmation_drops(self):
+        # T1254: 不发送 turns its row into a question with 确认不发 (red border, not the main button) and 取消; nothing is dropped yet.
+        record = self.draft()
+        self.assertEqual(self.click(record, DROP), "owner_send_drop_ask")
+        self.assertEqual(records.read(self.state, record["id"])["status"], "drafted")
+        shown = records.read(self.state, record["id"])["view"]
+        self.assertTrue(shown["confirm"])
+        card = module.owner_send_card(records.read(self.state, record["id"]), shown)
+        buttons = {e["text"]["content"]: e for e in walk(card) if e.get("tag") == "button"}
+        self.assertEqual(sorted(buttons), ["取消", "确认不发"])  # 发送 and 先问一句 are gone with the row.
+        self.assertEqual(buttons["确认不发"]["type"], "danger")
+        self.assertNotEqual(buttons["确认不发"]["type"], "primary_filled")
+        self.assertFalse([e for e in walk(card) if "confirm" in e and e.get("tag") == "button"])  # No Feishu confirm popup.
+        self.assertEqual(self.click(record, DROP, confirm=True), "owner_send_drop")
+        self.assertEqual(records.read(self.state, record["id"])["status"], "declined")
+
+    def test_cancel_draws_the_card_back_as_it_was(self):
+        record = self.draft()
+        self.click(record, DROP)
+        self.assertEqual(self.click(record, DROP, cancel=True), "owner_send_keep")
+        again = records.read(self.state, record["id"])
+        self.assertEqual(again["status"], "drafted")
+        self.assertFalse(again["view"].get("confirm"))
+        labels = [e["text"]["content"] for e in walk(module.owner_send_card(again, again["view"])) if e.get("tag") == "button"]
+        self.assertEqual(labels, ["发送", "不发送", "先问一句"])
+        self.assertEqual(self.click(record, DROP, confirm=True), "owner_send_drop_ask")  # Nothing asked now: asks again.
+        self.assertEqual(records.read(self.state, record["id"])["status"], "drafted")
+
+    def test_the_sensitive_cards_cannot_be_forwarded_and_others_are_as_they_were(self):
+        record = self.draft()
+        self.assertIs(module.owner_send_card(record, {"state": "drafted"})["config"]["enable_forward"], False)
+        from covey.cards.elements import card
+        self.assertNotIn("enable_forward", card([], "x").get("config", {}))
+
     def test_drop(self):
         web_send = self.sent_with({"ok": True, "submitted": True})
         record = self.draft()
-        self.assertEqual(self.click(record, DROP), "owner_send_drop")
+        self.click(record, DROP)
+        self.assertEqual(self.click(record, DROP, confirm=True), "owner_send_drop")
         self.assertEqual(records.read(self.state, record["id"])["status"], "declined")
         web_send.assert_not_called()
         self.assertIn("没发（用户点了不发）", records.turn_lines(self.state, TOPIC)[0])

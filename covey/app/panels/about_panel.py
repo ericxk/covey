@@ -25,6 +25,7 @@ from covey.app.harnesses import able, title_of
 from covey.app.panels import welcome
 from covey.app.panels.overview import Overview
 from covey.cards.about_panel import about_elements
+from covey.cards.settings_hub import ABOUT, web_url
 from covey.cards.welcome import BUTLER_WORDS
 from covey.core import extensions, knowledge, memory, nodes, project_proposals, projects
 from covey.core import butler_settings, butler_tracks, gates
@@ -292,4 +293,4 @@ class AboutPanel:
     def elements(self, ctx):
         """The part's card elements under the 诊断 report, from the deployment as it is now."""
         found = facts(ctx.state_dir, self.topics.apps, self.runtime)
-        return about_elements(found, heading=True)
+        return about_elements(found, heading=True, url=web_url(ABOUT))

@@ -38,13 +38,24 @@ MEMBER = 'ou_member0012345678'
 def walk(value, found):
     if isinstance(value, dict):
         for behavior in value.get('behaviors') or ():
-            found.append((value, behavior['value']))
+            if 'value' in behavior:  # A link (open_url) carries none.
+                found.append((value, behavior['value']))
         for child in value.values():
             walk(child, found)
     elif isinstance(value, list):
         for child in value:
             walk(child, found)
     return found
+
+
+def links(value):
+    """The buttons of a card that open an address."""
+    if isinstance(value, dict):
+        found = [value] if any(b.get('type') == 'open_url' for b in value.get('behaviors') or ()) else []
+        return found + [e for child in value.values() for e in links(child)]
+    if isinstance(value, list):
+        return [e for child in value for e in links(child)]
+    return []
 
 
 class ButlerPanelTests(UnifiedCase):
@@ -426,6 +437,40 @@ class ButlerPanelTests(UnifiedCase):
             self.assertIn(panel.SAVED_ROLES_SESSION, self.text())
         self.assertEqual(panel.ButlerPanel(self.app.topics).changes(
             self.ctx, {}, {'kind': panel_card.LEAD_HARNESS, 'option': 'codex', 'token': 't', 'revision': 1}), {})
+
+    def test_with_the_web_page_the_card_keeps_model_and_budget_and_sends_the_rest_there(self):
+        """T1254 (U14, U15 on the card): 管家和负责人's 模型 and 思考预算 stay, the other sections and 更多 are the web page's, a grey
+        line and a button go there; an older card's click on a row that left the card still acts."""
+        settings.update(self.ctx.state_dir, model='claude-model', effort='high')
+        with mock.patch('covey.core.web_sync.page_url', return_value='https://page.example/app'):
+            self.ask()
+            text = self.text()
+            kinds = {value['kind'] for _, value in walk(self.cards[-1], []) if 'kind' in value}
+            self.assertTrue({panel_card.MODEL, panel_card.EFFORT} <= kinds)
+            for gone in (panel_card.HARNESS, panel_card.PROVIDER, panel_card.COMPACT, panel_card.TOPIC_HARNESS, panel_card.ASSIST,
+                         panel_card.SUBAGENTS, panel_card.REPLY_DOC, panel_card.SECTION):
+                self.assertNotIn(gone, kinds)
+            for part in ('**更多**', '展开', panel_card.LOCKED):
+                self.assertNotIn(part, text)
+            self.assertIn(panel_card.WEB_NOTE, text)
+            [link] = [e for e in links(self.cards[-1])]
+            self.assertEqual((link['text']['content'], link['behaviors'][0]['default_url']),
+                             ('去网页改', 'https://page.example/app/settings/config'))
+            self.assertLess(element_count(self.cards[-1]), 60)  # The old card was about 100.
+            # A click on a row of an older card (辅助模型's) still saves and draws the slim card.
+            old = {'kind': panel_card.ASSIST, 'token': self.values(panel_card.MODEL)[0]['token'], 'revision': 1, 'option': 'none'}
+            self.click(old, event_id='old1')
+            self.assertTrue(self.settings().assist.off)
+            self.assertNotIn(panel_card.ASSIST, {value['kind'] for _, value in walk(self.cards[-1], []) if 'kind' in value})
+        self.ask('r3')  # Without the page: as it was.
+        self.assertIn('**更多**', self.text())
+
+    def test_with_the_butler_off_and_no_projects_the_web_card_is_the_line_and_the_button(self):
+        with mock.patch('covey.core.web_sync.page_url', return_value='https://page.example/app'):
+            card = panel_card.butler_panel_card('a' * 24, {'revision': 3}, settings.Settings(),
+                                                available_models(self.app.topics, self.ctx), [], page=panel_card.CONFIG,
+                                                butler_on=False, lead_on=False, web='https://page.example/app/settings/config')
+        self.assertEqual([e['tag'] for e in card['body']['elements']], ['markdown', 'button'])
 
     def test_with_the_butler_off_and_projects_on_the_section_is_the_leads(self):
         card = panel_card.butler_panel_card('a' * 24, {'revision': 3, 'open': 'butler'}, settings.Settings(),

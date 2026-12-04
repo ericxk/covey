@@ -103,6 +103,8 @@ CHANGES = ("row", "extension", "untrust", "note", "redaction", "terms", "group",
 PAGE_LABELS = {REPOS: "常用路径"}  # The page's own word for a tab where it is not the card's (the card's 仓库 tab is read only).
 PROXY_TAB, PROXY_LABEL = "proxy", "代答"  # The bot menu's own 代答 card, a tab of the page's 设置 (not of the card's).
 HOME = "home"  # The home block (data contract v52, SettingsHomePage): a part of the item, no tab of the card.
+ABOUT_PART = ABOUT  # 能做什么 (``about``): a part of the item like the home block, no tab and no page of the card's.
+OPTIONAL_PARTS = ("launch", ABOUT_PART)  # Parts that are left out of the item when they cannot be read, not pushed as {"error"}.
 HOME_SECONDS = 10.0  # ``home_stamps``: the home's files (on the network disk) are looked at this often,
 HOME_STAT_SECONDS = 0.5  # and a look slower than this is left to its thread: the round keeps the stamps it had.
 PEEKS_KEPT = 20  # The repositories' previews (repo_rules_peek) the ``home_files`` item carries, the latest asked.
@@ -508,6 +510,8 @@ class WebSettings:
                         proxy_records.proxy_dir(state) / "web-login.json"],  # The page's QR login (T1001).
             # home.json and the change of home's record (v54); the home's own files are ``home_sources``, stamped coarsely (``home_stamps``).
             HOME: [homes.path(state), switch_records.path(state)],
+            # 能做什么 reads each feature's own switch (the environment: fixed while the Bridge runs) and the butler's and 代答's settings.
+            ABOUT_PART: [butler_settings.path(state), proxy_records.proxy_dir(state) / "settings.json"],
         }
 
     def node_files(self, state) -> list:
@@ -672,7 +676,8 @@ class WebSettings:
                  # The old 工作区 page, for a page that still draws it (v43: ``repos`` is the tab now). Old contract R2: retire when every
                  # page in use says ``contract`` 43 or newer (core/web_sync.py CONTRACT_VERSION, docs/compat.md 弃用预告), with change_workspace_* below.
                  WORKSPACE: lambda: self.workspaces(ctx, settings()),
-                 HOME: lambda: self.home(ctx)}  # The home block (v52), no tab.
+                 HOME: lambda: self.home(ctx),  # The home block (v52), no tab.
+                 ABOUT_PART: lambda: self.about(ctx)}  # 能做什么 (optional), no tab.
         sources = self.part_sources(ctx)
         done = threading.Event()  # Set once this build has gone on: a part that ends after it is late.
         found, took = {}, {}
@@ -703,7 +708,7 @@ class WebSettings:
                         self.late_gen += 1
                         self.env.runtime.log(f"web settings tab {part} came back after {time.monotonic() - start:.0f} s")
         started = []
-        for part in ("launch", *tabs, WORKSPACE, HOME):
+        for part in ("launch", *tabs, WORKSPACE, HOME, ABOUT_PART):
             with self.read_lock:
                 busy = self.running.get(part)
             if busy is not None and busy.is_alive():
@@ -725,27 +730,35 @@ class WebSettings:
             worker.join(max(0.0, deadline - time.monotonic()))
         with self.read_lock:
             done.set()
-            late = [part for part in ("launch", *tabs, WORKSPACE, HOME) if part not in found
+            late = [part for part in ("launch", *tabs, WORKSPACE, HOME, ABOUT_PART) if part not in found
                     and (part in waited or need is None)]
-        for part in ("launch", *tabs, WORKSPACE, HOME):
+        for part in ("launch", *tabs, WORKSPACE, HOME, ABOUT_PART):
             if part in found and found[part] is not None:
                 data[part] = found[part]
             elif part in found:  # Could not be read.
-                if part != "launch":
+                if part not in OPTIONAL_PARTS:
                     data[part] = {"error": "这一页现在读不出来，请到飞书设置卡上看"}
             else:  # Still reading: as it was last built.
                 kept = self.built.get(part)
                 if kept is not None:
                     data[part] = kept[1]
-                elif part != "launch":
+                elif part not in OPTIONAL_PARTS:
                     data[part] = {"error": SLOW_PART}
         if late:
             self.env.runtime.log(f"web settings tabs {' '.join(late)} still reading after {wait:g} s: shown as last built")
         spent = time.monotonic() - began
         if spent >= SLOW_BUILD:
-            words = [took[part] for part in ("launch", *tabs, WORKSPACE, HOME) if part in took] + [f"{part}=late" for part in late]
+            words = [took[part] for part in ("launch", *tabs, WORKSPACE, HOME, ABOUT_PART) if part in took] + [f"{part}=late" for part in late]
             self.env.runtime.log(f"web settings built in {spent * 1000:.0f}ms: {' '.join(words) or 'nothing new'}")
         return data
+
+    def about(self, ctx) -> dict:
+        """What this deployment can do (``about``): app/panels/about_panel.py ``facts`` as the 诊断 card's 能做什么 part reads it
+        ({host, harnesses, down, groups, features, extensions, state_dir}), but ``state_dir`` as its tail (PATH_SIZE characters, as the
+        常用路径's), not the whole local path."""
+        from covey.app.panels import about_panel
+        found = about_panel.facts(ctx.state_dir, self.apps(), self.env.runtime)
+        return {**found, "state_dir": tail(str(found.get("state_dir") or ""), PATH_SIZE)}
 
     def home(self, ctx) -> dict:
         """The home block (v52, SettingsHomePage): core/home_files.py ``page`` of the home (``default_workdir``), its files read

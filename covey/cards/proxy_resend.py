@@ -76,4 +76,4 @@ def resend_card(view, batch, who, chat=''):
             + (LOGIN_HINT if '登录' in reason else ''))})
     if view.get('notice'):
         elements.append({'tag': 'markdown', 'content': view['notice']})
-    return panel_card(elements, heading)
+    return panel_card(elements, heading, forward=False)  # The reply is the owner's alone: no forwarding.

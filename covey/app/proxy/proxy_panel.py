@@ -38,7 +38,7 @@ from covey.app.launch_models import available_models, run_choice
 from covey.core.menu_choice import (budget_effort, effort_options, explicit, find_choice, harness_of, plain_budget,
                                     tier_pick, tiers)
 from covey.app.menu_panel import OPEN, MenuPanel, hub_top, valid_token
-from covey.cards.settings_hub import PROXY
+from covey.cards.settings_hub import PROXY, web_url
 from covey.cards.proxy_panel import (ADD, ADD_ALL, BUDGET, DISABLE, ENABLE, FIND, HARNESS, KINDS, LOGIN,
                                               MEMBERS, MEMBERS_ADD, MEMBERS_CANCEL, MODEL, PAGE, PAUSE, PROVIDER,
                                               QUERY_LIMIT, REFRESH, REMOVE, RESUME, SOURCE_OPEN, SOURCE_PAUSE,
@@ -162,7 +162,8 @@ class ProxyPanel:
         return proxy_panel_card(token, view, settings=settings, contacts=records.read_contacts(ctx.state_dir),
                                 batches=records.read_batches(ctx.state_dir), choices=choices,
                                 current=self.current(settings, choices), busy=(self.working.get(token) or [''])[0],
-                                top=hub_top(PROXY, token, view), recent=records.recent(ctx.state_dir))
+                                top=hub_top(PROXY, token, view), recent=records.recent(ctx.state_dir),
+                                web=web_url(PROXY))
 
     def publish(self, ctx, path, record, view):
         """The whole card drawn for ``view``, saved with it; False when CardKit did not confirm (the
@@ -215,6 +216,7 @@ class ProxyPanel:
             if record['status'] == EXPIRED:
                 return 'proxy_expired'  # Its card already says so; nothing on it to click.
             view = dict(record['view'])
+            view.pop('confirm', None)  # A question asked in a row goes with any click: only 确认删除 (``asked`` in ``act``) answers it.
             if not owner:
                 self.publish(ctx, path, record, {**view, 'revision': view['revision'] + 1, 'notice': OWNER_ONLY})
                 return 'owner_only'
@@ -342,6 +344,13 @@ class ProxyPanel:
                 raise Refused(GONE)
             view['source_open'] = None if view.get('source_open') == chat_id else chat_id
             return ''
+        if kind == SOURCE_REMOVE:
+            chat_id = value.get('source')
+            if not any(records.source_of(c) == chat_id for c in records.read_contacts(ctx.state_dir)):
+                raise Refused(GONE)
+            if not self.confirmed(record, kind, chat_id, value):
+                view['confirm'] = {'kind': kind, 'key': chat_id}  # Asked in the row; 确认删除 deletes.
+                return ''
         if kind in (SOURCE_PAUSE, SOURCE_RESUME, SOURCE_REMOVE):
             return self.source(ctx, kind, value.get('source'))
         key = value.get('contact')
@@ -349,10 +358,20 @@ class ProxyPanel:
         if contact is None:
             raise Refused(GONE)
         if kind == REMOVE:
+            if not self.confirmed(record, kind, key, value):
+                view['confirm'] = {'kind': kind, 'key': key}  # Asked in the row (also a click on an older card's 删除).
+                return ''
             return '✓ ' + proxy.commands.cmd_remove(ctx, key, '', '')
         if bool(contact.get('paused')) == (kind == PAUSE):
             raise Refused(f"{contact['name']} 已经是{'暂停' if kind == PAUSE else '运行中'}的了。")
         return '✓ ' + proxy.commands.set_paused(ctx, key, kind == PAUSE)
+
+    @staticmethod
+    def confirmed(record, kind, key, value) -> bool:
+        """Whether a delete click is the answer to the question its row asked: a click on 确认删除 (``confirm``) while the card's
+        record holds that question. Any other click on 删除 or 删除全部 asks it."""
+        asked = (record.get('view') or {}).get('confirm')
+        return bool(value.get('confirm')) and asked == {'kind': kind, 'key': key}
 
     def source(self, ctx, kind, chat_id):
         """暂停全部, 恢复全部 or 删除全部 on the members of one group."""

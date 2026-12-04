@@ -63,6 +63,11 @@ class PanelTests(ProxyCase):
     def click(self, kind, **options):
         return self.app._handle_card_action_event(self.click_event(kind, **options), self.ctx)
 
+    def confirmed(self, kind, **options):
+        """A delete as the card takes it now (T1254): 删除 or 删除全部 asks in its row, 确认删除 does it; the outcome of the second."""
+        self.click(kind, **options)
+        return self.click(kind, confirm=True, **options)
+
     def tap(self, kind, option):
         """A tap on a settings row's option (cards/launch_config.py setting_row): the option is in the value."""
         event = self.click_event(kind)
@@ -146,7 +151,7 @@ class PanelTests(ProxyCase):
         self.assertIn(f"甲 {tag('运行中', 'green')}", self.text())
         removes = [v['contact'] for _, v, _ in self.buttons(panel.REMOVE)]
         self.assertEqual(removes, ['p2p:ou_zhang', 'p2p:ou_m0', 'p2p:ou_m1'])
-        self.click(panel.REMOVE, contact='p2p:ou_m0')
+        self.confirmed(panel.REMOVE, contact='p2p:ou_m0')
         self.assertIn('已移出白名单：甲', self.text())
         self.assertEqual([c['key'] for c in records.read_contacts(self.state)], ['p2p:ou_zhang', 'p2p:ou_m1'])
         self.assertIn(f"**群「项目群」的成员** {tag('1 人', 'violet')}", self.text())  # Still open after the removal.
@@ -505,7 +510,7 @@ class PanelTests(ProxyCase):
         self.assertEqual(self.record()['view']['members']['add'], [{'open_id': 'ou_new', 'name': '新人'}])
         self.click(panel.MEMBERS_ADD, pending=self.record()['view']['members']['id'])
         self.assertIn(f"**群「项目群」的成员** {tag('4 人', 'violet')}", self.text())
-        self.assertEqual(self.click(panel.SOURCE_REMOVE, source='oc_team'), 'proxy_panel')
+        self.assertEqual(self.confirmed(panel.SOURCE_REMOVE, source='oc_team'), 'proxy_panel')
         self.assertEqual([c['key'] for c in records.read_contacts(self.state)], ['p2p:ou_zhang'])
         self.assertIn('已把群「项目群」的 4 位成员移出白名单', self.text())
         self.click(panel.SOURCE_PAUSE, source='oc_team')
@@ -645,11 +650,102 @@ class PanelTests(ProxyCase):
         self.click(panel.RESUME, contact='p2p:ou_zhang')
         self.assertFalse(self.contact()['paused'])
         self.assertGreater(self.contact()['since'], 0)
-        self.click(panel.REMOVE, contact='p2p:ou_zhang')
+        self.confirmed(panel.REMOVE, contact='p2p:ou_zhang')
         self.assertIsNone(self.contact())
         self.assertIn(panel.EMPTY, self.text())
         self.click(panel.PAUSE, contact='p2p:ou_zhang')
         self.assertIn(GONE, self.text())
+
+    # -- T1254: the card with the web page, and a delete that asks in its row ---------------------------------------------------
+
+    WEB = 'https://page.example/app'
+
+    def web(self):
+        return mock.patch('covey.core.web_sync.page_url', return_value=self.WEB)
+
+    def people(self, count):
+        for index in range(count):
+            records.write_contact(self.state, {**PERSON, 'key': f'p2p:ou_w{index}', 'target': f'ou_w{index}', 'name': f'人{index}',
+                                               'added_at': 10 + index})
+
+    def labels(self, card=None):
+        return [e['text']['content'] for e in walk(card or self.shown()) if e.get('tag') == 'button']
+
+    def test_with_the_web_page_the_card_keeps_the_urgent_and_the_last_few_and_sends_the_rest_there(self):
+        self.people(5)
+        with self.web():
+            call = self.open()
+            card = call.args[2]
+        labels = self.labels(card)
+        self.assertEqual(labels.count('删除'), panel.RECENT_ROWS)  # The last three of the whitelist.
+        self.assertEqual(labels.count('暂停'), panel.RECENT_ROWS)
+        self.assertIn('关闭代答', labels)
+        self.assertIn('刷新', labels)
+        self.assertEqual(labels[-1], '去网页改')
+        link = [e for e in walk(card) if e.get('tag') == 'button' and e['text']['content'] == '去网页改'][0]
+        self.assertEqual(link['behaviors'], [{'type': 'open_url', 'default_url': self.WEB + '/settings/proxy'}])
+        self.assertFalse([e for e in walk(card) if e.get('tag') in ('input', 'form')])  # No search, no add.
+        self.assertFalse([e for e in walk(card) if str(e.get('element_id', '')).startswith('set_p_')])  # No model rows.
+        self.assertNotIn('人0', json.dumps(card, ensure_ascii=False))
+        self.assertIn('人4', json.dumps(card, ensure_ascii=False))
+        # Without the page the card is as it was: the search and the model rows, no 去网页改.
+        call = self.open('ev-panel-2')
+        self.assertNotIn('去网页改', self.labels(call.args[2]))
+        self.assertTrue([e for e in walk(call.args[2]) if e.get('tag') == 'form'])
+
+    def test_a_delete_asks_in_its_row_and_only_the_confirmation_deletes(self):
+        self.open()
+        self.assertEqual(self.click(panel.REMOVE, contact='p2p:ou_zhang'), 'proxy_panel')
+        self.assertIsNotNone(self.contact())  # Asked, not done.
+        self.assertEqual(self.record()['view']['confirm'], {'kind': panel.REMOVE, 'key': 'p2p:ou_zhang'})
+        card = self.shown()
+        buttons = {e['text']['content']: e for e in walk(card) if e.get('tag') == 'button'}
+        self.assertEqual((buttons['确认删除']['type'], buttons['取消']['type']), ('danger', 'default'))  # Red border, not the main one.
+        self.assertNotIn('primary_filled', buttons['确认删除']['type'])
+        self.assertIn('删除「张三」？', json.dumps(card, ensure_ascii=False))
+        self.assertEqual([c for c in self.labels() if c in ('删除', '暂停')], [])  # The row's own buttons are replaced.
+        # 取消 draws it as it was; a confirmation drawn before the cancel asks again instead of deleting.
+        self.click(panel.REFRESH)
+        self.assertNotIn('confirm', self.record()['view'])
+        self.assertIn('删除', self.labels())
+        self.click(panel.REMOVE, confirm=True, contact='p2p:ou_zhang')
+        self.assertIsNotNone(self.contact())
+        self.assertEqual(self.click(panel.REMOVE, confirm=True, contact='p2p:ou_zhang'), 'proxy_panel')
+        self.assertIsNone(self.contact())
+
+    def test_a_question_goes_with_any_other_click_and_is_drawn_again_with_the_card(self):
+        self.people(2)
+        self.open()
+        self.click(panel.REMOVE, contact='p2p:ou_w0')
+        path = self.proxy.panel.path(self.ctx, self.token())
+        self.proxy.panel.redraw(self.ctx, path)  # A redraw (the busy card's) keeps the question.
+        self.assertIn('确认删除', self.labels())
+        self.click(panel.PAUSE, contact='p2p:ou_w1')
+        self.assertNotIn('确认删除', self.labels())
+        self.assertIsNotNone(self.contact('p2p:ou_w0'))
+
+    def test_a_group_row_shows_three_buttons_and_its_delete_apart_and_asks_in_place(self):
+        source = {'chat_id': 'oc_team', 'name': '项目群'}
+        for index in range(3):
+            records.write_contact(self.state, {**PERSON, 'key': f'p2p:ou_m{index}', 'target': f'ou_m{index}',
+                                               'name': f'成员{index}', 'added_at': 10 + index, 'source': source})
+        self.open()
+        self.click(panel.SOURCE_PAUSE, source='oc_team')  # Some paused, some not: both 暂停全部 and 恢复全部 would apply.
+        self.click(panel.SOURCE_RESUME, source='oc_team')
+        rows = [e for e in walk(self.shown()) if e.get('tag') == 'column_set' and any(
+            b.get('text', {}).get('content') == '同步成员' for b in walk(e) if b.get('tag') == 'button')]
+        first = rows[-1]  # The innermost: the row of buttons.
+        self.assertEqual([b['text']['content'] for b in walk(first) if b.get('tag') == 'button'], ['同步成员', '暂停全部'])
+        [apart] = [e for e in walk(self.shown()) if e.get('tag') == 'column_set' and [
+            b['text']['content'] for b in walk(e) if b.get('tag') == 'button'] == ['删除全部']]
+        self.assertEqual(apart['columns'][0]['elements'][0]['type'], 'danger_text')  # A text button, not a bordered one.
+        self.click(panel.SOURCE_REMOVE, source='oc_team')
+        self.assertEqual(len(records.read_contacts(self.state)), 4)  # Asked.
+        self.assertIn('删除群「项目群」的 3 位成员？', json.dumps(self.shown(), ensure_ascii=False))
+        self.assertTrue({'确认删除', '取消'} <= set(self.labels()))
+        self.assertNotIn('同步成员', self.labels())
+        self.click(panel.SOURCE_REMOVE, source='oc_team', confirm=True)
+        self.assertEqual([c['key'] for c in records.read_contacts(self.state)], ['p2p:ou_zhang'])
 
     def test_login_replies_under_the_card(self):
         self.open()
@@ -677,7 +773,8 @@ class PanelTests(ProxyCase):
         self.open()
         self.click(panel.PAUSE, contact='p2p:ou_zhang')
         # Drawn at revision 1: the contact is still there, so it is removed.
-        self.assertEqual(self.click(panel.REMOVE, revision=1, contact='p2p:ou_zhang'), 'proxy_panel')
+        self.click(panel.REMOVE, revision=1, contact='p2p:ou_zhang')  # Asks.
+        self.assertEqual(self.click(panel.REMOVE, revision=1, confirm=True, contact='p2p:ou_zhang'), 'proxy_panel')
         self.assertIsNone(self.contact())
         self.assertEqual(self.click(panel.PAUSE, revision=1, contact='p2p:ou_zhang'), 'proxy_stale')
         self.assertIn(STALE + GONE, self.text())

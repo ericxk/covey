@@ -17,6 +17,7 @@ another unfolds it."""
 from __future__ import annotations
 
 from covey.cards.elements import callback_button, folded_panel, menu_item
+from covey.core import web_sync
 
 TAB = 'bridge_settings_tab'
 KINDS = frozenset({TAB})
@@ -49,6 +50,19 @@ ICONS = {CONFIG: 'robot_outlined', MODELS: 'robot_outlined', BUTLER: 'robot_outl
          PROXY: 'proxy',
          GROUPS: 'groups', MEMORY: 'member_outlined', ABOUT: 'setting_outlined', DOCTOR: 'setting_outlined'}
 SPACING = '0px'  # Between two tabs: the text buttons' own padding parts them; 8px wrapped 群聊 in a side panel.
+
+
+WEB_PAGES = {CONFIG: '/settings/config', PROXY: '/settings/proxy', ABOUT: '/settings/about'}  # The web page's own pages of these.
+WEB_GO = '去网页改'  # The button of a card that sends the rest of its settings to the web page.
+
+
+def web_url(tab) -> str:
+    """The web page's page for ``tab`` (WEB_PAGES): ``page_url`` + its path; '' without the web page (``page_url`` with ? or #
+    in it as it is, the rule of cards/memory_panel.py center_url). A card draws its slimmer look only when this is not ''."""
+    url = web_sync.page_url()
+    if not url or '?' in url or '#' in url:
+        return url
+    return url.rstrip('/') + WEB_PAGES[tab]
 
 
 def successor(tab):

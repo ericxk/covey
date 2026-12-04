@@ -12,9 +12,14 @@ draws it again from the deployment as it is then. ``view`` (app/panels/about_pan
   FEATURES (a row without a group goes in the last);
 - ``extensions``: the enabled extension packages' names; ``state_dir``: the service's, for the command;
 - no ``notice``: the 诊断 card has the refusal line.
+
+With the web page's address (``url``, cards/settings_hub.py web_url) the part is short (T1254): the machine, a sentence a group
+(all on, or how many are and which are not) and a button to the web page's 能做什么, where each feature, what it does and its
+switch are. Without it (``url`` empty) the whole list above stays, as it was.
 """
 from __future__ import annotations
 
+from covey.cards import ui
 from covey.cards.elements import grey, md, note, section
 from covey.core.text import literal
 
@@ -54,9 +59,43 @@ def feature_line(row) -> str:
     return "- " + grey(f"{literal(row['name'])}：{good}{how}")
 
 
-def about_elements(view, *, heading=False):
+SHOWN_OFF = 4  # Names of the features that are off a group's sentence lists before 等 N 项.
+WEB_LABEL = "去网页看"
+WEB_NOTE = "每一项做什么、开关叫什么，在网页的「能做什么」里看"
+
+
+def group_line(title, rows) -> str:
+    """One group's sentence: ``- **title**　全部开着（N 项）``, or how many of its features are on and which are not."""
+    off = [literal(row["name"]) for row in rows if not row.get("on")]
+    if not off:
+        return f"- **{literal(title)}**　全部开着（{len(rows)} 项）"
+    shown = "、".join(off[:SHOWN_OFF]) + (f" 等 {len(off)} 项" if len(off) > SHOWN_OFF else "")
+    return f"- **{literal(title)}**　开着 {len(rows) - len(off)}/{len(rows)}，没开：{shown}"
+
+
+def about_summary(view, url, *, heading=False):
+    """The short part (the module's docstring): the machine, a sentence a group, the way to the web page's 能做什么."""
+    features = view.get("features") or []
+    groups = [tuple(group) for group in view.get("groups") or ()] or [("", "能做的")]
+    keys = [key for key, _ in groups]
+    elements = [section(TITLE, ICON)] if heading else []
+    elements += [section("这台机器", "computer_outlined"), md(machine_lines(view))]
+    lines = []
+    for key, title in groups:
+        rows = [row for row in features if (row.get("group") if row.get("group") in keys else keys[-1]) == key]
+        if rows:
+            lines.append(group_line(title, rows))
+    if lines:
+        elements.append(md("\n".join(lines)))
+    elements += [note(WEB_NOTE), ui.link_button(WEB_LABEL, url)]
+    return elements
+
+
+def about_elements(view, *, heading=False, url=""):
     """The part's elements for ``view`` (the module's docstring); ``heading``: a 能做什么 section first, for the part under
-    another tab's body."""
+    another tab's body. ``url``: the web page's 能做什么 (settings_hub.web_url), the short part with it."""
+    if url:
+        return about_summary(view, url, heading=heading)
     features = view.get("features") or []
     groups = [tuple(group) for group in view.get("groups") or ()] or [("", "能做的")]
     keys = [key for key, _ in groups]

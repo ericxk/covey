@@ -25,7 +25,7 @@ from covey.cards.launch_config import (DEFAULT, Setting, tap, harness_setting, k
                                                 setting_line, setting_row, settings_block,
                                                 tier_rows)
 from covey.core.menu_choice import butler_harnesses, default_entry, entry_of, models_of, tiers
-from covey.cards.settings_hub import BUTLER, CONFIG, ICONS, TITLES, successor
+from covey.cards.settings_hub import BUTLER, CONFIG, ICONS, TITLES, WEB_GO, successor
 from covey.core.butler_settings import COMPACT_TOKENS, REPLY_DOCS, SUBAGENTS as SUBAGENT_MODES
 from covey.core.workspaces import RUN_MODES
 
@@ -337,14 +337,33 @@ def closed_section(part, line, click, title=''):
                border=True)
 
 
+# With the web page (``web``, cards/settings_hub.py web_url) 配置 keeps two rows, the ones changed in passing, and sends the rest there (T1254).
+WEB_KEYS = ('model', 'effort')
+WEB_NOTE = '新话题、辅助模型、供应商、子 Agent 等其余设置，在网页里改。'
+
+
+def web_page(settings, choices, rows, *, butler_on, lead_on, web):
+    """配置 with the web page: the butler's (and the leads') 模型 and 思考预算 rows, a grey line saying where the rest is
+    and the button there. Without the butler and projects there is no row to keep: the line and the button alone. The sections
+    and 更多 it does not draw are the web page's 模型 (their rows' clicks on an older card still act, ROWS)."""
+    elements = []
+    if butler_on or lead_on:
+        kept = [s for s in butler_setting_list(settings, choices, OPTIONS) if s.key in WEB_KEYS]
+        elements += [heading(section_title(BUTLER_PART, butler_on, lead_on)), *rows(kept)]
+    return elements + [note(WEB_NOTE), ui.link_button(WEB_GO, web)]
+
+
 def config_page(settings, choices, workspaces, limit, follows, models, fallback, rows, value, *,
-                butler_on, open_=OPEN_FIRST, lead_on=False, assist=None, more=False, stamp='', subagents=True):
+                butler_on, open_=OPEN_FIRST, lead_on=False, assist=None, more=False, stamp='', subagents=True, web=''):
     """配置's body, a section a use (``rows`` draws a section's rows, ``value`` a button's value): 新话题 (topic_settings);
     管家 while ``butler_on`` (the deployment allows the butler, COVEY_BUTLER not 0) or ``lead_on`` (COVEY_PROJECTS=1, a
     project's lead runs on the same): its own rows (butler_setting_list), titled by ``section_title``; 辅助模型 (``assist``: app/assist.py's row
     data; with the butler off too: the background calls run without it); under 更多 子 Agent and 长回答. Only the section
     ``open_`` (SECTIONS) shows its rows, those nobody changes (``folded``) in its 更多 at the end (``more_fold``, open with
-    ``more``); each other is its heading with 展开 (SECTION) and a grey line of what it holds (``summary``)."""
+    ``more``); each other is its heading with 展开 (SECTION) and a grey line of what it holds (``summary``). With ``web`` (the web
+    page's address) none of that: ``web_page``."""
+    if web:
+        return web_page(settings, choices, rows, butler_on=butler_on, lead_on=lead_on, web=web)
     parts = {TOPIC_PART: topic_settings(settings.topic_defaults, choices, workspaces, limit, follows, models, fallback,
                                         butler=butler_on)}
     if butler_on or lead_on:
@@ -377,7 +396,7 @@ def config_page(settings, choices, workspaces, limit, follows, models, fallback,
 
 
 def butler_panel_card(token, view, settings, choices, workspaces, top=(), follows=None, page=None,
-                           fallback=None, butler_on=True, lead_on=False, assist=None, subagents=True, titles=None):
+                           fallback=None, butler_on=True, lead_on=False, assist=None, subagents=True, titles=None, web=''):
     """The whole card for ``view`` (revision, notice) over ``settings`` (core/butler_settings.py Settings),
     ``choices`` (app/launch_models.py available_models) and ``workspaces``, the saved workspace names: ``page``
     (cards/settings_hub.py BUTLER_PAGES, a retired one as 配置) on the 设置 card, a card of its own (None, gen 286) as it
@@ -386,7 +405,8 @@ def butler_panel_card(token, view, settings, choices, workspaces, top=(), follow
     配置 has no 管家 section unless ``lead_on``: whether projects are on (COVEY_PROJECTS=1), whose leads run on it too;
     ``assist``: 辅助模型's row (app/assist.py: options, current, words), None without it. ``subagents``: whether 配置 has the
     子 Agent row (only while a default role runs on Claude Code). ``titles``: name -> title of the Bridge's Harnesses, for a
-    Harness the menu does not list (``harness_title``).
+    Harness the menu does not list (``harness_title``). ``web``: the web page's 模型 address (cards/settings_hub.py web_url) on
+    配置: the slim card (``web_page``), '' as it was.
     ``view['open']`` the section of 配置 that shows its rows (SECTIONS), ``view['more']`` its 更多 open. 整理专项 is not
     here: the 看板's alone (cards/board.py)."""
     page = successor(page) if page else None
@@ -412,7 +432,7 @@ def butler_panel_card(token, view, settings, choices, workspaces, top=(), follow
             return elements
         return elements + config_page(settings, choices, workspaces, limit, follows, models, fallback, rows, value,
                                       butler_on=butler_on, open_=view.get('open') or OPEN_FIRST, lead_on=lead_on,
-                                      assist=assist, more=view.get('more'), stamp=stamp, subagents=subagents)
+                                      assist=assist, more=view.get('more'), stamp=stamp, subagents=subagents, web=web)
 
     # Too much for one card: fewer options a row down to SHORT; then the new topic's model list down to SHORT, then fewer options.
     def tries():
