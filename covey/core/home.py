@@ -77,11 +77,15 @@ RULE_LINES = {
     "lessons_home": {"agents": "本机环境：工具装在哪、数据和缓存放哪、目录约定，写进主目录的 AGENTS.md（下面「自己的约定」）。"},
     "lessons_repo": {"agents": "某个仓库的工程坑和约定：写回那个仓库的 `AGENTS.md`。"},
     "lessons_skills": {"agents": "反复用到的流程：做成 Skill 放 `.skills/`。"},
+    "code_boundary": {"agents": "外边界一次校验，内部信任契约：入口把输入与配置整理成明确结构，内部不叠满屏 `.get()` 瀑布或无依据的多别名兜底。"},
+    "code_clean": {"agents": "不拆单调用短助手、不藏测试钩子：1–3 行且全文件只用一次的逻辑直接内联；不为单测往业务类塞可选 `Callable` 参数或 `isinstance` 替身判断（测试走 mock）。"},
+    "code_honest": {"agents": "不静默吞错、不静默截断：内部链路不写无日志的 `except Exception: return None`（外边界隔离异常时记明日志或返回明确错误）；切片截断须补省略号或条数提示。"},
 }
 # The sections of the standard part, each a heading and the keys of RULE_LINES its list says.
 AGENTS_SECTIONS = (("目录分工", ("sessions", "outputs", "shared", "no_tmp")),
                    ("仓库与设备", ("read_guide", "repo_use", "repo_write", "device")),
                    ("安全与搜索", ("secrets", "search", "search_more", "stop", "heredoc")),
+                   ("写代码", ("code_boundary", "code_clean", "code_honest")),
                    ("经验写回哪", ("lessons_memory", "lessons_home", "lessons_repo", "lessons_skills")))
 
 
@@ -101,7 +105,7 @@ def rule_lines(where: str, keys, *, bullet: str = "") -> str:
 # their own AGENTS.md and memories): a repository's or the owner's own data directory wins over the outputs line, a search
 # cut short is narrowed and never said to have found nothing, files are written with a quoted heredoc, and 放行授权 go to
 # the memory.
-RULES_VERSION = 3
+RULES_VERSION = 4
 RULES_BEGIN = "<!-- covey-home-rules:begin"
 RULES_END = "<!-- covey-home-rules:end -->"
 RULES_MARK = re.compile(re.escape(RULES_BEGIN) + r"(?: v(\d{1,6}))?")
