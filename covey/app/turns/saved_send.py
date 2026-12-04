@@ -28,6 +28,7 @@ import json
 from pathlib import Path
 
 from covey.core.rich_md import card_markdown, rich
+from covey.app import kept_cards
 from covey.app.turns import answer_cards, reply_docs
 from covey.app.access import Access
 from covey.app.artifacts import answer_files
@@ -43,6 +44,7 @@ from covey.core.saved_results import FILE_BYTES
 from covey.core.state import read_object, write_json
 from covey.core.topics import topic_label, topic_title
 from covey.core.trace_store import load_trace
+from covey.feishu.outgoing_images import figure_images
 
 OUTGOING = "outgoing"  # The answer-cards record's field ``keep`` writes.
 TAIL_LEAD = "上面是这一轮的回答，产物和详情在这里"
@@ -102,6 +104,8 @@ def plan(ctx, job_id, status, reply, text, *, key, file, top, tail, head, bare, 
                                          words=True)) if files and tail else None)
         return signed(Outgoing(key, top, file, None, small, files, upload_status), text)
     authorized, text = text, memory_words.for_chat(text, ctx.state_dir, chat_id)  # The card's words; signed as authorized.
+    if not file:  # A figure's pictures go up first: the card draws their keys (feishu/outgoing_images.py).
+        text = figure_images(text, getattr(ctx, "profile", None))
     if file:
         small = (banded(answer_tail_card([*head, *tail], f"{label} · 产物与详情", TOP_FILE_LEAD if top else TAIL_LEAD,
                                          words=True)) if tail else None)
@@ -221,6 +225,8 @@ def send_saved(ctx, job, text, outgoing, *, send, artifacts, log):
     elif outgoing.pages:
         delivered, sent = send_pages(where, job.chat_id, outgoing, send)
         message = sent[0] if sent else ""
+        for page, message_id in zip(outgoing.pages, sent):  # A figure's buttons change its card (app/clicks/figure_flip.py).
+            kept_cards.remember(ctx.state_dir, message_id, page["card"], key)
         if delivered and not apart and sent and sent[-1]:
             answer_cards.register(ctx.state_dir, key, "answer", sent[-1], outgoing.pages[-1]["card"], outgoing.status)
     else:
@@ -229,6 +235,7 @@ def send_saved(ctx, job, text, outgoing, *, send, artifacts, log):
         shown = card_markdown(text) if rich(text) else text
         delivered = send(where, job.chat_id, shown, outgoing.key, card=outgoing.answer, on_card=sent.append)
         message = sent[0] if sent else ""
+        kept_cards.remember(ctx.state_dir, message, outgoing.answer, key)  # Kept only when a click changes it.
         if sent and outgoing.files and not apart:
             answer_cards.register(ctx.state_dir, key, "answer", sent[0], outgoing.answer, outgoing.status)
     if delivered and outgoing.tail is not None:

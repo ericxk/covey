@@ -342,6 +342,7 @@ class SendTest(Case):
 
     def test_a_long_relay_s_reports_go_folded_on_cards_that_close_on_their_text(self):
         # T758 (the owner, 2026-11-25): T732's relay was on several cards and its 这一轮中途的汇报 open on the last.
+        from covey.app import kept_cards
         from covey.app.clicks import fold_close
         from covey.cards.pages import Paged
         from covey.core.trace import STAGE_HEADING, with_stage_notes
@@ -356,7 +357,7 @@ class SendTest(Case):
         self.assertEqual("sent", relay(self.state, self.job(), DONE, send=mock.Mock(side_effect=one), text=text,
                                        inputs=["Claude Code"], outputs=[]))
         self.assertTrue(all(STAGE_HEADING not in words for _, words, _ in sent))
-        folded = [n for n, (_, _, card) in enumerate(sent, 1) if fold_close.has_fold(card)]
+        folded = [n for n, (_, _, card) in enumerate(sent, 1) if kept_cards.has_fold(card)]
         self.assertGreater(len(folded), 1)
         for n in folded:  # Each kept, so a click on its text closes it.
             self.assertTrue(fold_close.path_of(self.state, f"om_page{n}").exists())

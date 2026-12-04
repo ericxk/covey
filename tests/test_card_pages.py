@@ -239,7 +239,7 @@ class StagesOnPagesTest(unittest.TestCase):
                 and "这一轮中途的汇报" in json.dumps(element.get("header"), ensure_ascii=False)]
 
     def test_a_long_relay_s_reports_fold_under_its_last_card_before_its_parts(self):
-        from covey.app.clicks.fold_close import has_fold
+        from covey.app.kept_cards import has_fold
         from covey.core.trace import STAGE_HEADING
 
         facts = dict(inputs=["Claude Code"], outputs=[figure("用时", "1分")], files=FILES)

@@ -22,7 +22,6 @@
   "app/butler/compact_runner.py -> app/turns/runner_spawn.py",
   "app/butler/quiet_delivery.py -> app/turns/auto_retry.py",
   "app/butler/quiet_delivery.py -> app/turns/outbox.py",
-  "app/butler/relay_send.py -> app/clicks/fold_close.py",
   "app/butler/relay_send.py -> app/turns/answer_cards.py",
   "app/butler/relay_targets.py -> app/turns/answer_cards.py",
   "app/health.py -> app/turns/live.py",

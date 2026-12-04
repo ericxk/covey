@@ -1333,19 +1333,20 @@ class FoldCloseTest(unittest.TestCase):
         return built
 
     def test_the_relay_s_fold_text_is_a_button_and_a_question_copy_s_is_not(self):
+        from covey.app import kept_cards
         from covey.app.clicks import fold_close
         from covey.cards.review import reply_shown
         from covey.core.trace import with_stage_notes
 
         built = self.relay()
-        self.assertTrue(fold_close.has_fold(built))
+        self.assertTrue(kept_cards.has_fold(built))
         panel = fold_close._folds(built)[0]
         self.assertEqual((panel["element_id"], panel["expanded"]), ("relay_reply_s0", False))
         self.assertIn("点正文收起", panel["header"]["title"]["content"])
         plain = reply_shown(with_stage_notes("答", [(None, "x" * 300)]), "mirror_output")  # A question's copy.
         self.assertNotIn("interactive_container", str(plain))
         self.assertEqual(plain[1]["element_id"], "mirror_output_stages")
-        self.assertFalse(fold_close.has_fold({"body": {"elements": plain}}))
+        self.assertFalse(kept_cards.has_fold({"body": {"elements": plain}}))
 
     def test_each_close_takes_a_new_id_of_at_most_20_characters_and_a_second_click_closes_past_both(self):
         from covey.app.clicks import fold_close
@@ -1369,6 +1370,7 @@ class FoldCloseTest(unittest.TestCase):
         from types import SimpleNamespace
         from unittest import mock
 
+        from covey.app import kept_cards
         from covey.app.clicks import fold_close
         from covey.app.turns import answer_cards
 
@@ -1385,10 +1387,10 @@ class FoldCloseTest(unittest.TestCase):
             with mock.patch("covey.app.clicks.fold_close.after_ack", lambda call: call()):
                 self.assertEqual(feature.claim(ctx, {"message_id": "om_1"}, raw, True), "fold_close")  # Not kept.
                 messenger.patch_card.assert_not_called()
-                fold_close.remember(state, "om_0", {"body": {"elements": []}}, "job-1")  # No such fold: not kept.
+                kept_cards.remember(state, "om_0", {"body": {"elements": []}}, "job-1")  # No such fold: not kept.
                 self.assertFalse(fold_close.path_of(state, "om_0").exists())
                 # Kept as sent, and again by app/turns/answer_cards.py with its 产物 since written: that copy is the one closed.
-                fold_close.remember(state, "om_1", built, "job-1")
+                kept_cards.remember(state, "om_1", built, "job-1")
                 newer = {**built, "marker": "产物 uploaded"}
                 answer_cards.register(state, "job-1", "relay", "om_1", newer, "done")
                 feature.claim(ctx, {"message_id": "om_1"}, raw, True)

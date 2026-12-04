@@ -1,5 +1,5 @@
 """The local images an answer's Markdown links to, uploaded to Feishu and linked by their image key instead
-(prepare_outgoing_markdown_images)."""
+(prepare_outgoing_markdown_images), and the pictures of its figures (core/rich_md.py figure, ``figure_images``)."""
 
 from __future__ import annotations
 
@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from covey.core import env as cenv
+from covey.core import rich_md
 from covey.feishu.transport import CliFailed, cli_json, data_of, lark_argv
 
 
@@ -80,8 +81,42 @@ def resolve_local_image_path(target: str, base_dirs: list[Path]) -> Path | None:
     return None
 
 
+def figure_images(text: str, profile: str | None = None) -> str:
+    """``text`` with the local pictures of its figures uploaded and named by their image key (the cards draw a key,
+    cards/rich_body.py figure). A state whose picture is no local image or does not upload is left out, the one shown
+    first then the first left; a figure with none left is its caption. Each file goes up once; ``text`` as it was when
+    it holds no figure."""
+    if "figure" not in text.lower():
+        return text
+    found = [block for block in rich_md.blocks(text) if block.kind == rich_md.FIGURE]
+    keys: dict[Path, str | None] = {}
+    for block in found:
+        rows = []
+        for n, (label, picture) in enumerate(block.states):
+            path = Path(picture)
+            if not picture.startswith("img_"):
+                if not (path.is_absolute() and path.suffix.lower() in IMAGE_SUFFIXES and path.is_file()):
+                    continue
+                if path not in keys:
+                    keys[path] = upload_image(path, profile)
+                picture = keys[path] or ""
+            if picture:
+                rows.append((label, picture, n == block.pick))
+        if not rows:
+            text = text.replace(block.source, block.caption, 1)
+            continue
+        if not any(first for _, _, first in rows):
+            rows[0] = (*rows[0][:2], True)
+        lines = [picture if not label else f"{label} | {picture}" + (" | 默认" if first and len(rows) > 1 else "")
+                 for label, picture, first in rows]
+        text = text.replace(block.source, "\n".join(["```figure", block.caption, *lines, "```"]), 1)
+    return text
+
+
 def prepare_outgoing_markdown_images(text: str, profile: str | None = None, base_dirs: list[Path] | None = None) -> str:
-    """Upload local Markdown image links and rewrite them to Feishu image keys."""
+    """Upload local Markdown image links and the pictures of figures (``figure_images``), and rewrite them to Feishu
+    image keys."""
+    text = figure_images(text, profile)
     if "![" not in text:
         return text
     search_dirs = [Path.cwd()]

@@ -407,5 +407,161 @@
     "open": false
    }
   ]
+ },
+ {
+  "name": "figure_states_default",
+  "text": "看这张：\n\n```figure\nDecode batch size 和算术强度\n128 还是访存受限\n1 | /abs/run/batch-1.png\n32 | /abs/run/batch-32.png\n128 | /abs/run/batch-128.png | 默认\n512 | /abs/run/batch-512.png\n```\n\n后面一句。",
+  "blocks": [
+   {
+    "kind": "md",
+    "source": "看这张："
+   },
+   {
+    "kind": "figure",
+    "caption": "Decode batch size 和算术强度 128 还是访存受限",
+    "states": [
+     [
+      "1",
+      "/abs/run/batch-1.png"
+     ],
+     [
+      "32",
+      "/abs/run/batch-32.png"
+     ],
+     [
+      "128",
+      "/abs/run/batch-128.png"
+     ],
+     [
+      "512",
+      "/abs/run/batch-512.png"
+     ]
+    ],
+    "pick": 2
+   },
+   {
+    "kind": "md",
+    "source": "后面一句。"
+   }
+  ]
+ },
+ {
+  "name": "figure_single_key",
+  "text": "```figure\nripgrep 的罕见字节预筛选\nimg_v3_02ab-Cd_9\n```",
+  "blocks": [
+   {
+    "kind": "figure",
+    "caption": "ripgrep 的罕见字节预筛选",
+    "states": [
+     [
+      "",
+      "img_v3_02ab-Cd_9"
+     ]
+    ],
+    "pick": 0
+   }
+  ]
+ },
+ {
+  "name": "figure_first_is_default",
+  "text": "```figure\n两档\n冷 | /a/x.PNG\n热 | img:0123456789abcdef0123456789abcdef | Default\n```",
+  "blocks": [
+   {
+    "kind": "figure",
+    "caption": "两档",
+    "states": [
+     [
+      "冷",
+      "/a/x.PNG"
+     ],
+     [
+      "热",
+      "img:0123456789abcdef0123456789abcdef"
+     ]
+    ],
+    "pick": 1
+   }
+  ]
+ },
+ {
+  "name": "figure_no_caption_is_code",
+  "text": "```figure\n1 | /a/b.png\n```",
+  "blocks": [
+   {
+    "kind": "md",
+    "source": "```figure\n1 | /a/b.png\n```"
+   }
+  ]
+ },
+ {
+  "name": "figure_bad_picture_is_code",
+  "text": "```figure\n说明\n1 | b.png\n```",
+  "blocks": [
+   {
+    "kind": "md",
+    "source": "```figure\n说明\n1 | b.png\n```"
+   }
+  ]
+ },
+ {
+  "name": "figure_too_many_is_code",
+  "text": "```figure\n说明\n0 | /a/0.png\n1 | /a/1.png\n2 | /a/2.png\n3 | /a/3.png\n4 | /a/4.png\n5 | /a/5.png\n6 | /a/6.png\n```",
+  "blocks": [
+   {
+    "kind": "md",
+    "source": "```figure\n说明\n0 | /a/0.png\n1 | /a/1.png\n2 | /a/2.png\n3 | /a/3.png\n4 | /a/4.png\n5 | /a/5.png\n6 | /a/6.png\n```"
+   }
+  ]
+ },
+ {
+  "name": "figure_indented_is_code",
+  "text": "  ```figure\n  说明\n  1 | /a/b.png\n  ```",
+  "blocks": [
+   {
+    "kind": "md",
+    "source": "  ```figure\n  说明\n  1 | /a/b.png\n  ```"
+   }
+  ]
+ },
+ {
+  "name": "figure_unlabelled_beside_labelled_is_code",
+  "text": "```figure\n说明\n/a/1.png\nB | /a/2.png\n```",
+  "blocks": [
+   {
+    "kind": "md",
+    "source": "```figure\n说明\n/a/1.png\nB | /a/2.png\n```"
+   }
+  ]
+ },
+ {
+  "name": "figure_caption_with_pipes",
+  "text": "```figure\n1 | 32 | 128 三档的算术强度\n1 | /a/1.png\n32 | /a/32.png\n```",
+  "blocks": [
+   {
+    "kind": "figure",
+    "caption": "1 | 32 | 128 三档的算术强度",
+    "states": [
+     [
+      "1",
+      "/a/1.png"
+     ],
+     [
+      "32",
+      "/a/32.png"
+     ]
+    ],
+    "pick": 0
+   }
+  ]
+ },
+ {
+  "name": "figure_bad_state_after_caption_is_code",
+  "text": "```figure\n说明\n1 | /a/1.png\n这行坏了 | 不是图\n```",
+  "blocks": [
+   {
+    "kind": "md",
+    "source": "```figure\n说明\n1 | /a/1.png\n这行坏了 | 不是图\n```"
+   }
+  ]
  }
 ]

@@ -9,6 +9,9 @@ reply sent as Markdown) and words without the marks (``plain``: a title, the cha
 - ``details``: a line ``<details>`` (or ``<details open>``) up to its line ``</details>``, its summary the
   ``<summary>…</summary>`` on the opening line or on the first line in it. Not nested: one inside is its body's words.
 - ``metrics``: a fenced block ``metrics``, a line an item: ``标签 | 数值 | 变化`` or ``标签: 数值`` (Collie's forms).
+- ``figure``: a fenced block ``figure`` (图解, ``covey figure``): its first line the caption (and the lines without a ``|``
+  after it), each other line a state ``标签 | 图片 | 默认``, the picture a local image path or an uploaded image key; up to MAX_STATES states, the one marked
+  默认 (else the first) shown first. One with no caption, no state or too many is a code block as it stands.
 - ``md``: the rest, code blocks, tables and task lists included.
 
 A block opens only at a line's start (not indented: a quote or a fence in a list item is the item's), outside a code
@@ -19,7 +22,7 @@ from __future__ import annotations
 import dataclasses
 import re
 
-MD, CALLOUT, DETAILS, METRICS = "md", "callout", "details", "metrics"
+MD, CALLOUT, DETAILS, METRICS, FIGURE = "md", "callout", "details", "metrics", "figure"
 TONES = ("note", "tip", "important", "warning", "caution")
 # How a callout's kind reads and its mark. The words keep the body's colour: orange says 等你 and 可能卡住 alone and red
 # 停住了 alone (docs/ui.md 2.2, tests/test_look.py ColourRulesTest), so the mark tells the kinds apart.
@@ -27,6 +30,14 @@ TONE_WORDS = {"note": "说明", "tip": "提示", "important": "重要", "warning
 TONE_MARKS = {"note": "ℹ️", "tip": "💡", "important": "📌", "warning": "⚠️", "caution": "⛔"}
 DETAILS_WORD = "详情"  # A details' title when it has no summary.
 TASK_MARKS = {True: "<font color='green'>✓</font>", False: "<font color='grey'>○</font>"}
+MAX_STATES = 6  # A figure's states: one button each on a card (cards/rich_body.py), one picture each to upload.
+FIGURE_WORD = "图解"
+DEFAULT_MARKS = ("默认", "default")
+FIGURE_SUFFIXES = (".png", ".jpg", ".jpeg", ".webp", ".gif")
+# A state's picture: an uploaded image key (feishu/outgoing_images.py), the web page's ref (app/web/web_collect.py) or an
+# absolute local path to an image.
+_PICTURE = re.compile(r"(img_[A-Za-z0-9_-]+|img:[0-9a-f]{8,64}|/\S*(?:" + "|".join(re.escape(x) for x in FIGURE_SUFFIXES)
+                      + r"))", re.IGNORECASE)
 
 _FENCE = re.compile(r"( {0,3})(`{3,}|~{3,})(.*)")
 _CALLOUT = re.compile(r">[ \t]?\[!(note|tip|important|warning|caution)\][ \t]*(.*)", re.IGNORECASE)
@@ -46,7 +57,8 @@ _BULLET_TASK = re.compile(r"^([ \t]*)[-*+][ \t]+\[([ xX])\][ \t]+")
 class Block:
     """One block: its ``kind``, its lines as written (``source``) and what its kind has: a callout's ``tone``, a
     callout's or details' ``title`` and ``body`` (Markdown), a details' ``open``, a metrics block's ``items``
-    ((label, value, delta), each as written)."""
+    ((label, value, delta), each as written), a figure's ``caption``, ``states`` ((label, picture), …) and ``pick`` (the
+    index of the state shown first)."""
     kind: str
     source: str
     tone: str = ""
@@ -54,6 +66,9 @@ class Block:
     body: str = ""
     open: bool = False
     items: tuple = ()
+    caption: str = ""
+    states: tuple = ()
+    pick: int = 0
 
     def shape(self) -> dict:
         """What both sides must agree on (tests/fixtures/rich/cases.json): the kind and what it found."""
@@ -64,9 +79,15 @@ class Block:
             found.update(title=self.title, body=self.body, open=self.open)
         elif self.kind == METRICS:
             found["items"] = [list(item) for item in self.items]
+        elif self.kind == FIGURE:
+            found.update(caption=self.caption, states=[list(state) for state in self.states], pick=self.pick)
         else:
             found["source"] = self.source
         return found
+
+    def picture(self) -> str:
+        """The picture of the state shown first."""
+        return self.states[self.pick][1]
 
 
 def _opens_fence(line) -> bool:
@@ -144,6 +165,34 @@ def metric_items(body) -> tuple:
     return tuple(items)
 
 
+def figure_parts(body):
+    """(caption, states, pick) of a figure block's ``body``; None when it is no figure (no caption, no state, more than
+    MAX_STATES, a line with a ``|`` after the first that is no state, or a state without a label beside another). The
+    first line is caption even with a ``|`` in it (``1 | 32 | 128 三档``) unless it is a state; a line that is a picture
+    alone is a state without a label: one picture with its caption."""
+    caption, states, pick = [], [], 0
+    for raw in str(body).split("\n"):
+        line = raw.strip()
+        if not line:
+            continue
+        cells = _cells(line) if _PIPE.search(line) else []
+        is_state = len(cells) >= 2 and bool(_PICTURE.fullmatch(cells[1]))
+        if not cells or (not caption and not states and not is_state):  # The first line is the caption, "|" or not.
+            if not cells and _PICTURE.fullmatch(line):
+                states.append(("", line))  # A picture alone: a figure of one state.
+            else:
+                caption.append(line)
+            continue
+        if not is_state:
+            return None
+        if len(cells) > 2 and cells[2].lower() in DEFAULT_MARKS:
+            pick = len(states)
+        states.append((cells[0], cells[1]))
+    if not caption or not states or len(states) > MAX_STATES or (len(states) > 1 and not all(s[0] for s in states)):
+        return None
+    return " ".join(caption), tuple(states), pick
+
+
 def blocks(text) -> list:
     """``text``'s blocks in order, the Markdown between them as ``md`` blocks (none blank)."""
     lines = str(text or "").replace("\r\n", "\n").replace("\r", "\n").split("\n")
@@ -166,9 +215,14 @@ def blocks(text) -> list:
             info = fence.group(3).strip()
             kind = info.split()[0].lower() if info and not fence.group(1) else ""
             items = metric_items("\n".join(lines[i + 1:end])) if kind == METRICS else ()
+            figure = figure_parts("\n".join(lines[i + 1:end])) if kind == FIGURE else None
             if items:
                 flush()
                 out.append(Block(METRICS, "\n".join(lines[i:end + 1]), items=items))
+            elif figure:
+                flush()
+                caption, states, pick = figure
+                out.append(Block(FIGURE, "\n".join(lines[i:end + 1]), caption=caption, states=states, pick=pick))
             else:
                 run.extend(lines[i:end + 1])
             i = end + 1
@@ -213,7 +267,7 @@ def rich(text) -> bool:
     """Whether ``text`` holds any block beyond Markdown (a quick look first: most replies hold none)."""
     body = str(text or "")
     lowered = body.lower()
-    if "[!" not in body and "<details" not in lowered and "metrics" not in lowered:
+    if "[!" not in body and "<details" not in lowered and "metrics" not in lowered and "figure" not in lowered:
         return False
     return any(block.kind != MD for block in blocks(body))
 
@@ -264,6 +318,14 @@ def metric_line(item) -> str:
     return f"{label}：**{value}**" + (f"  <font color='grey'>{delta}</font>" if delta else "")
 
 
+def figure_markdown(block) -> str:
+    """A figure in one card Markdown text (no buttons there): the picture of its first state when it is an uploaded key
+    (a local path on a card is a broken picture), its caption grey under it."""
+    picture = block.picture()
+    caption = f"<font color='grey'>{block.caption}</font>"
+    return f"![{FIGURE_WORD}]({picture})\n{caption}" if picture.startswith("img_") else caption
+
+
 def card_markdown(text) -> str:
     """``text`` as one card Markdown text: a callout a quote under its kind, a details' summary bold over its body,
     metrics a line an item, task marks as ✓ and ○; ``text`` unchanged when it holds none of them."""
@@ -284,6 +346,8 @@ def card_markdown(text) -> str:
             parts.append(f"**{block.title or DETAILS_WORD}**\n{card_markdown(block.body)}".rstrip())
         elif block.kind == METRICS:
             parts.append("\n".join(metric_line(item) for item in block.items))
+        elif block.kind == FIGURE:
+            parts.append(figure_markdown(block))
         else:
             parts.append(task_marks(loose_tags(block.source)))
     return "\n\n".join(parts)
@@ -309,7 +373,7 @@ def loose_tags(text) -> str:
 
 
 def plain(text) -> str:
-    """``text`` with its blocks as Markdown words: no ``[!NOTE]``, ``<details>``, ``<summary>`` or metrics fence, task
+    """``text`` with its blocks as Markdown words: no ``[!NOTE]``, ``<details>``, ``<summary>``, metrics or figure fence, task
     marks as ☑ and ☐; cards/review.py plain_markdown strips the remaining marks from it for a title or a preview."""
     text = str(text or "")
     if not rich(text):
@@ -323,6 +387,8 @@ def plain(text) -> str:
         elif block.kind == METRICS:
             parts.append("\n".join(f"{label}：{value}" + (f"（{delta}）" if delta else "")
                                    for label, value, delta in block.items))
+        elif block.kind == FIGURE:
+            parts.append(f"{block.caption}（{FIGURE_WORD}）")
         else:
             parts.append(task_marks(loose_tags(block.source), {True: "☑", False: "☐"}))
     return "\n\n".join(parts)

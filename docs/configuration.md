@@ -79,6 +79,7 @@
 | [条件回看](usage.md#条件回看)和[周期任务的条件满足时](usage.md#周期任务)（开发中） | 话题等的事、或要“一发生就做”的事能用一条命令判断（训练跑完或挂了、权限生效、文件出现、CI 变色）；检查命令由模型或你写、Bridge 没人看着地按间隔跑，话题的只在用户私聊里的本机话题生效 | `COVEY_REVISIT_CHECKS=1` |
 | [仓库出口检查](#仓库出口检查默认关)（校准中） | 话题会往别的业务仓库写文档和提交；先开着看一段时间的命中日志有没有误报 | `COVEY_REPO_CHECK=1` |
 | [仓库出口检查 · 提交前拦](#仓库出口检查默认关)（校准中） | 提示版跑过一段时间、命中日志里没有误报 | `COVEY_REPO_GUARD=1` |
+| [图解](#图解默认关) | 机器上有 Playwright 的 Python 和中文字体；想让话题讲机制、讲参数影响时在回答里画图、多档的能在卡片上切换 | `COVEY_FIGURES=1` |
 
 ### 演示套餐
 
@@ -232,6 +233,7 @@
 | [话题优先](projects.md#话题优先)（开发中，先在用户的部署上跑） | `COVEY_TOPIC_FIRST=1` | 不多线程；话题每轮的规则多一段（一轮里用子 Agent、提问按错了的代价分三档）；专项的话题也能到点回来看；管家开专项、负责人的规则和派活改成“几条线互相咬合才开专项”；负责人少被叫醒；没设 `COVEY_PROJECT_TRIAGE` 时分流关 |
 | [仓库出口检查](#仓库出口检查默认关)（校准中） | `COVEY_REPO_CHECK=1` | 不多线程；每轮结果发出前多读这一轮写过的非 Covey 仓库的新增行和新提交说明（每个仓库一次 `git log`）；查到时答案卡底部多一行「仓库检查」、`repo-checks.jsonl` 多几行、话题记录多 `repo_checks`、下一轮提示词末尾多一行 |
 | [仓库出口检查 · 提交前拦](#仓库出口检查默认关)（校准中） | `COVEY_REPO_GUARD=1` | 不多线程；`<数据根>/bin/git` 垫片（每次部署都写，开关关着时只转给真的 git）在非 Covey 仓库里 `git commit` 前多起一次 Python 查这次要提交的内容，查到就不提交 |
+| [图解](#图解默认关) | `COVEY_FIGURES=1` | 不多线程；普通话题第一条消息的规则多一句（讲机制、讲参数影响时可以画图解，先跑 `covey figure guide`）；`covey figure` 命令和回答里的 `figure` 块开关关着时也能用 |
 
 ### 代答
 
@@ -419,6 +421,15 @@
 - **建不成时**：用户还没私聊过机器人（不知道是谁）、应用没有导入云文档的权限、导入或加权限失败，都只记一行日志，这条回答照旧整段上卡。
 - **网页工作台**不受影响，照旧显示全文。
 - **已知限制**：管家自己的回答、负责人的汇报卡还是整段显示；文档建好后不随话题改动更新。
+
+### 图解（默认关）
+
+话题讲一个机制怎么运作、一个参数怎么影响结果时，在回答里放一张图解；多档的（比如 batch size 1、32、128、512）在飞书卡片上点按钮换图，网页工作台上也能切换。写法和样式见 `covey figure guide`（`covey/assets/figure/guide.md`），解析在 `core/rich_md.py`，卡片在 `cards/rich_body.py`，换图在 `app/clicks/figure_flip.py`。
+
+- **打开**：`COVEY_FIGURES=1`（[改开关三步](#改开关三步)）。只管提示词：开着时普通话题第一条消息的规则多一句；关着时提示词和原来逐字相同。`covey figure` 命令、回答里的 ```` ```figure ```` 块、卡片上的换图按钮不看开关。
+- **要什么**：有 Playwright 的 Python（`COVEY_PLAYWRIGHT_PYTHON`，不设用 `<数据根>/proxy-web/venv/bin/python`，就是代答、扫码补齐用的那个）和中文字体：系统字体里有就行，没有就把一个中文字体文件（ttf、otf、ttc，如 Noto Sans SC）放进 `<数据根>/fonts/`，出图时用自带的 fontconfig 文件（`<数据根>/fonts/.fontconfig/`）把它加进来。两样缺一样时命令退出 2 并说缺什么，模型改用文字。
+- **出图**：`covey figure render <片段.html> --caption … [--vary 名字=值1,值2,… --default 值] [--theme light|dark]`。每档一张 PNG（宽 320px、3 倍像素）放在片段旁边，打印要放进回答的 figure 块。页面挂在一个不联网的地址下，除页面本身外的请求（别的网站、本机文件）都拒掉；一页 15 秒、整次（30 + 20×档数）秒出不来就停掉整个进程组。
+- **发出去**：发卡前把每档的本地图上传换成图片 key（`feishu/outgoing_images.py` 的 `figure_images`，任务卡、单独的回答卡、私聊顶层的回带卡三条路都过它；保存的原文不改，重投重新上传）；一档传不上就少画那一档，全没传上只留说明。多档的卡带换图按钮、可更新，发出后记进 `<state>/fold-cards/`（`app/kept_cards.py`，维护按临时目录清理），点按钮整卡改写成那一档的图；记录不在了（旧卡、过了清理天数）按钮点了不变。
 
 ### 仓库出口检查（默认关）
 
@@ -669,7 +680,8 @@ covey device job stop gpu1 job-0123456789                      # 停整个进程
 | `COVEY_INVITE_URL` | `app/panels/strangers.py`（`invite_url`） | 扩展的 `invite_url`，都没有时空：那句话不带链接。设了 http(s) 地址时末尾加“想要一个自己的：<地址>”，一般指向安装说明 | 否 |
 | `COVEY_GROUP_CONTEXT` | `app/panels/group_context.py`（`enabled`；`app/app.py` 的 `handle_event` 据此决定读不读） | 开（默认，只有 `0`、`off`、`false`、`no` 关）：群里 @ 机器人开新话题时，把这条之前的群聊（最多 10 条、每条 300 字、共 2500 字）放在话题串里或群里最近的消息里一并交给模型；`0` 关：和原来一样只有“发送者”一行、这条消息和被回复的那条 | 否（读群里最近的消息要应用开通 `im:message.group_msg`，没有时自动不带；话题串里的不要新权限） |
 | `COVEY_DOWN_NOTICE` | `service/down_notice.py`（`enabled`：Manager 每轮从各服务清单的环境里读，`service/manager.py` 的 `tell`） | 开：Bridge 连续 3 次没能启动、同一个启动错误持续 2 分钟，或运行中 10 分钟收不到飞书消息时，Manager 用这个服务的 lark-cli profile 以机器人身份给用户发一条文字消息，恢复（正常运行 5 分钟）后再发一条；同一个服务的“停了”消息至少隔 1 小时；`0` 关：Manager 不读、不写、不发，和原来一样。见[运维 · 机器人停了会告诉用户](operations.md#机器人停了会告诉用户) | 否 |
-| `COVEY_PLAYWRIGHT_PYTHON` | `feishu/app_config.py`（`playwright_python`：自动补齐用的解释器） | `<数据根>/proxy-web/venv/bin/python` | 否 |
+| `COVEY_PLAYWRIGHT_PYTHON` | `core/browser_env.py`（`playwright_python`：自动补齐和图解出图用的解释器） | `<数据根>/proxy-web/venv/bin/python` | 否 |
+| `COVEY_FIGURES` | `core/figure.py`（`enabled`：`app/prompts.py` 的 `constraints` 普通话题第一条消息加不加图解那一句） | 不设：关（见[图解](#图解默认关)） | 否 |
 | `COVEY_CONSOLE_URL` | `app/panels/app_setup.py`（交给 `feishu/app_console.py` 的 `--console`） | `https://open.feishu.cn`（登录后跟着跳到租户的域名） | 否 |
 | `COVEY_LIST_SECONDS` | `core/store.py`（`LIST_SECONDS`、`INDEX_SECONDS`、`MARK_MISSES`） | 不设：60 秒，和原来一样。设了（秒）：`jobs/`、`questions/`、`held-notes/` 的记录索引在变更日志 `.journal` 正常时，多久还整目录列一次兜底；Bridge 保存 `.index` 的间隔取它的一半（不少于 30 秒）；某个进程写变更日志失败时，它下一次成功写入前先补一行 `!`，读到这一行的进程马上整目录列一次。手工改了这几个目录里的记录：往那个目录的 `.journal` 追加一行 `!`，或者等这么久 | 否 |
 | `COVEY_LOCK_ROOT` | `core/file_lock.py`、`core/live_channel.py`、`core/lock_root.py`、`service/manager.py`、`service/plugins.py`、`service/doctor.py`、`backends/codex/appserver.py` | 不设：不用本机运行锁（见[本机运行锁](runtime-locks.md)）；管理命令、Manager 和终端里跑的 `covey repo`、`covey history`、`covey memory` 等在自己没设时用服务清单里的；设了时 Codex 的 `workspace-write` 沙箱可写它；`covey_doctor.py` 每个服务的 `locks` 写出清单里的值、状态目录和锁目录所在的文件系统 | 否 |
@@ -726,6 +738,7 @@ Bridge 的参数：默认 Harness（Codex）和 Bridge 自己的写在服务命�
 | `--state-dir` | `core/workspaces.py` | 见 `--help` | 否 |
 | `--json` | `service/plugins.py`（`bin/covey_plugins.py`） | `list` 的 JSON 输出；子命令 `list`、`enable`、`disable`、`doctor` 见[扩展](architecture.md#扩展)的「装和卸」 | 否 |
 | `--state`、`--topic`、`--workspace`、`--owner`、`--limit`、`--json` | `core/memory_search.py`（`bin/covey_memory.py search`，记忆自己长的查记忆） | 状态目录（必填）、这一轮的话题、按哪个工作区查（默认话题自己的）、带上全局的、最多几条（8）、JSON 输出 | 否 |
+| `--caption`、`--vary`、`--default`、`--theme` | `core/figure.py`（`bin/covey_figure.py render`，图解出图；子命令 `guide`、`render`） | `--caption` 必填；`--vary` 不写是一张图；`--default` 不写是第一档；`--theme` 默认 `light` | 否 |
 | `--json`、`--write`、`--legacy` | `core/repomap.py`（`bin/covey_repo.py`：子命令 `list`、`use <仓库>`、`status`、`prune-plan`） | `--json` JSON 输出（放在子命令前后都行）；`--write` 是 `use` 的：要改这个仓库（建或复用本话题的 worktree）；`--legacy` 是 `prune-plan` 的：另看一个目录下一层的旧 worktree，见[主目录与常用路径](#主目录与常用路径) | 否 |
 | `--state-dir`、`--json` | `app/panels/owner_ledger.py`（`bin/covey_ledger.py`：等用户的账，只读） | 状态目录（必填）；`--json` JSON 输出。见[架构 · 等用户的账](architecture.md#等用户的账) | 否 |
 | `--state`、`--limit`、`--json` | `core/inbound_ledger.py`（`bin/covey_inbound.py`，查用户消息的去向） | 状态目录（必填）、`recent` 最多列几条（10）、JSON 输出；子命令 `where <消息 id>`、`recent` | 否 |

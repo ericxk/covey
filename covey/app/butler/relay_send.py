@@ -15,7 +15,8 @@ import copy
 import time
 from pathlib import Path
 
-from covey.app.clicks import fold_close
+from covey.feishu.outgoing_images import figure_images
+from covey.app import kept_cards
 from covey.app.turns import answer_cards
 from covey.app.butler.relay_targets import ask_for, turn_card
 from covey.cards.answer_card import ARTIFACTS_ID, tail as answer_tail, tail_card
@@ -217,6 +218,8 @@ def _made(state_dir, job, target, outcome, profile, log, facts):
     topic = str(target.get("topic_id") or job_field(job, "topic_id"))
     picture = answer_cards.avatar(state_dir, topic, str(target.get("chat_id") or ""), profile, log)  # Its call, outside the lock.
     url = topic_url(state_dir, topic, card, profile)
+    if facts.get("text"):  # A figure's pictures go up first: the card draws their keys (feishu/outgoing_images.py).
+        facts = {**facts, "text": figure_images(facts["text"], profile)}
     if outcome == DONE_OUTCOME and facts.get("text"):  # 全文文档 (长回答): the topic's answer card's document.
         from covey.app.turns import reply_docs  # A layer above app/butler: imported when used.
 
@@ -319,9 +322,9 @@ def _send(state_dir, taken, key, target, outcome, send, made, profile, log):
         ok, how, error = False, UNCERTAIN, type(exc).__name__
     # Its 这一轮中途的汇报 closes on a click on its text, on whichever of its cards they went.
     for page, message_id in zip(cut.pages if cut else (), sent):
-        fold_close.remember(state_dir, message_id, page.card, key)
+        kept_cards.remember(state_dir, message_id, page.card, key)
     if ok and sent and built is not None:
-        fold_close.remember(state_dir, sent[-1], built, key)
+        kept_cards.remember(state_dir, sent[-1], built, key)
     if ok and sent and built is not None and facts.get("files"):
         # Its 产物 brought up to date once uploaded (app/turns/answer_cards.py refresh).
         answer_cards.register(state_dir, key, "relay", sent[-1], built, facts.get("files_status"))

@@ -219,6 +219,8 @@ ACTIONS = {
     "bridge_collab_stop": CardAction("停止这次协作"),
     # A click on the text of a fold under a relay (cards/review.py reply_shown): closes it (app/clicks/fold_close.py); starts no task.
     "bridge_fold_close": CardAction("收起折叠的内容"),
+    # A figure's state button (cards/rich_body.py figure): shows that state's picture (app/clicks/figure_flip.py); starts no task.
+    "bridge_figure": CardAction("换图解的一档"),
 }
 # 整理专项's cards (cards/project_proposal.py KINDS, COVEY_PROJECT_TIDY): the proposal card, its rename form, the 整理专项 card,
 # 移出 on a topic's card and the 设置 card's 整理专项. The Bridge takes them before topic routing (app/project/project_tidy.py claim).
