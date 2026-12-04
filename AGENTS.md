@@ -624,7 +624,7 @@
 | `core/timing.py` | Millisecond timing of the live flows |
 | `core/toml_compat.py` | A TOML reader for Python 3.10, which has no tomllib |
 | `core/tool_limits_map.py` | A turn's tool limit and what each one holds it to, in one table for every backend |
-| `core/topic_first.py` | 话题优先 (COVEY_TOPIC_FIRST=1, off unset |
+| `core/topic_first.py` | 话题优先 (COVEY_TOPIC_FIRST, on unset |
 | `core/topic_gist.py` | 话题要点: a few lines each topic keeps of what it is about at heart, written by the topic's own model at the end … |
 | `core/topic_memory.py` | The memory of one topic |
 | `core/topic_pins.py` | The topics the owner pinned (置顶) on the web workbench, top of its sidebar |

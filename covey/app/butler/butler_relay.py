@@ -157,7 +157,7 @@ def relay(state_dir, job, outcome, *, send, profile=None, log=None, merge=True, 
         return None
     target = relay_target(state_dir, job)
     if target is None and outcome in AWAITED:
-        target = awaited_target(state_dir, job)
+        target = awaited_target(state_dir, job, outcome=outcome)
     if target is None:
         return None
     key = job_key(str(job_field(job, "message_id")), job_field(job, "job_id"))
@@ -219,7 +219,7 @@ def settle_missing(state_dir, record, outcome, *, send, profile, log, text=""):
         row = placement.plan(state_dir, record).row
         if not (row.question_copy or row.conclusion or row.stop):
             return None
-        if not (row.conclusion or row.stop) and not (outcome in AWAITED and awaited_target(state_dir, record)):
+        if not (row.conclusion or row.stop) and not (outcome in AWAITED and awaited_target(state_dir, record, outcome=outcome)):
             return None
         if outcome == DONE and not str(text or "").strip():
             return None  # Only the reply that went out is relayed, never one drawn here.
@@ -394,7 +394,7 @@ def after_turn(delivery, delivered, execution_status, *, messenger, profile, voi
         # copy's own line would say it twice (T889).
         if outcome == WAITING and row.question_copy and mirror_questions(delivery, quiet=bool(row.conclusion or row.stop)):
             return "mirrored"  # Its questions are at the top level as cards, the output above them.
-        if not (row.conclusion or row.stop) and not (outcome in AWAITED and awaited_target(state_dir, job)):
+        if not (row.conclusion or row.stop) and not (outcome in AWAITED and awaited_target(state_dir, job, outcome=outcome)):
             outcome = None
             return None  # The butler's answer went to the top level itself (app/turns/worker.py); nothing to relay.
         send = messenger_send(messenger, profile, voice)

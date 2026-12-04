@@ -118,7 +118,7 @@ class Triage:
             if triage.held(current) and not triage.expired(current, time.time()):
                 return LEAD
             if triage.held(current):  # Held past its time (a redelivery came late): the owner's now.
-                update_question(path, lambda row: triage.moved(row, triage.ESCALATED, why="3 分钟没人处理", at=time.time())
+                update_question(path, lambda row: triage.moved(row, triage.ESCALATED, why="1 分钟没人处理", at=time.time())
                                 if triage.state(row) == triage.HELD else None)
             return OWNER
         project = self.project_of(state, current)
@@ -471,7 +471,7 @@ def sweep(env, now=None, going=None) -> None:
             elif projects.read_record(state, found.get("project") or "").get("state") != projects.ACTIVE:
                 escalate(env, record, "专项现在没有在做", by="project")
             elif triage.expired(record, now):
-                escalate(env, record, "3 分钟没人处理", by="timeout")
+                escalate(env, record, "1 分钟没人处理", by="timeout")
             else:
                 handed.discard(record.get("token"))
                 if not found.get("receipt"):
@@ -514,7 +514,7 @@ def receipt(state_dir, project, record, now) -> None:
     item = project_lead.add_receipt(state_dir, project["id"], RECEIPT,
                                     f"{label} 的任务 #{record.get('job_id')} 问：{cut(str(first.get('question') or ''), 160)}"
                                     + (f"（{before}）" if before else "")
-                                    + "（交给你：能答就 project_answer，不能就 project_escalate；3 分钟没处理会转给用户）",
+                                    + "（交给你：能答就 project_answer，不能就 project_escalate；1 分钟没处理会转给用户）",
                                     thread=str(record.get("topic_id") or ""), at=now)
     # Its id (W2-C): ``escalate`` settles that receipt once the question is the owner's. A question handed on meanwhile
     # (the record no longer held) has it settled here.
@@ -720,7 +720,7 @@ def answer(env, app, ctx, chat, project, answers, event_id, found=()) -> dict:
     state = Path(env.state_dir)
     rows = held_questions(state, {ctx.topic_id})
     if not rows:
-        raise ValueError("这个话题现在没有交给你的问题（可能已经转给用户，或超过 3 分钟了）。")
+        raise ValueError("这个话题现在没有交给你的问题（可能已经转给用户，或超过 1 分钟了）。")
     path, record = rows[-1]
     fields = answer_fields(record, answers, ground_note(found))
     now = time.time()

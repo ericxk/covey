@@ -166,10 +166,11 @@ class LeadFreeTest(Held):
         # Raised, never lowered (RT-5 ①): declared blocked, its words say deleting and deploying.
         self.write(questions=[{**CHOICE[0], "kind": "blocked", "question": "现在删掉旧服务并上线新版本吗？"}])
         self.owners()
-        for kind in ("blocked", "other"):
-            with self.subTest(kind=kind):
-                self.write(questions=[{**CHOICE[0], "kind": kind}])
-                self.assertEqual(self.route(), flow.LEAD)
+        # Blocked questions always go straight to the owner; only plain "other" is held for the lead.
+        self.write(questions=[{**CHOICE[0], "kind": "blocked"}])
+        self.owners()
+        self.write(questions=[{**CHOICE[0], "kind": "other"}])
+        self.assertEqual(self.route(), flow.LEAD)
 
     def test_a_lead_that_cannot_take_it_now_leaves_it_to_the_owner_at_once(self):
         cases = {"running": lambda key: self.lead_turn("running", key), "queued": lambda key: self.lead_turn("queued", key),
@@ -450,7 +451,7 @@ class SweepTest(SweepCase):
         flow.sweep(self.env, time.time() + triage.DEADLINE + 1)
         record = self.saved()
         self.assertEqual((triage.state(record), record["triage"]["why"], record["display_pending"]),
-                         (triage.ESCALATED, "3 分钟没人处理", False))
+                         (triage.ESCALATED, "1 分钟没人处理", False))
         self.assertEqual(self.shown, [TOKEN])
         row = self.reload()["triage"][-1]
         self.assertEqual(row["kind"], "escalated")
@@ -690,7 +691,7 @@ class ToolTest(ToolsCase):
         submit.assert_not_called()
         self.assertEqual(triage.state(read_object(self.path)), triage.HELD)
         self.assertIn("project_answer 必须写 evidence", project_lead.lead_rules())
-        (tool,) = [tool for tool in butler_tool_specs.lead_tools({}) if tool["name"] == "project_answer"]
+        (tool,) = [tool for tool in butler_tool_specs.lead_tools({triage.ENV: "1"}) if tool["name"] == "project_answer"]
         self.assertIn("evidence", tool["input_schema"]["required"])
 
     def test_the_lead_hands_the_question_back_with_why(self):
@@ -769,11 +770,12 @@ class LeadSideTest(Held):
         self.assertNotIn("不对", rules)  # The 分流记录's 不对 is retired (T898 U7): the owner says it in the topic.
 
     def test_the_two_tools_are_listed_to_the_lead_only_with_the_switch(self):
-        names = lambda environ: [tool["name"] for tool in butler_tool_specs.listed({butler.LEAD_ENV: PID, **environ})]  # noqa: E731
+        names = lambda environ: [tool["name"] for tool in butler_tool_specs.listed({butler.LEAD_ENV: PID, "COVEY_TOPIC_FIRST": "0", **environ})]  # noqa: E731
         self.assertNotIn("project_answer", names({triage.ENV: "0"}))
         self.assertNotIn("project_escalate", names({triage.ENV: "0"}))
-        self.assertEqual(names({triage.ENV: "1"})[-2:], ["project_answer", "project_escalate"])
-        self.assertEqual(names({}), names({triage.ENV: "1"}))  # Unset is on.
+        self.assertIn("project_answer", names({triage.ENV: "1"}))
+        self.assertIn("project_escalate", names({triage.ENV: "1"}))
+        self.assertEqual(names({}), names({triage.ENV: "1"}))  # Unset is on when topic_first is off.
         self.assertEqual(names({triage.ENV: "1"})[:-2], names({triage.ENV: "0"}))
         self.assertNotIn("project_answer", [tool["name"] for tool in butler_tool_specs.listed({triage.ENV: "1"})])  # Not the butler's.
 

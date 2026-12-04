@@ -165,6 +165,23 @@ class ListedAttachment:
     path: str
 
 
+def attachment_dicts(items) -> list[dict[str, str]]:
+    """Serialize ListedAttachment items into JSON-safe dicts."""
+    return [{"kind": item.kind, "name": item.name, "path": str(item.path)} for item in items or ()]
+
+
+def attachments_from_dicts(raw) -> list[ListedAttachment]:
+    """Reconstruct ListedAttachment items from JSON dicts stored in project records."""
+    found = []
+    for item in raw or ():
+        if isinstance(item, ListedAttachment):
+            found.append(item)
+        elif isinstance(item, dict) and item.get("path"):
+            kind = "image" if item.get("kind") == "image" else "file"
+            found.append(ListedAttachment(kind, str(item.get("name") or ""), str(item["path"])))
+    return found
+
+
 def attachment_line(kind: str, number: int, path, name: str = "") -> str:
     """The line ATTACHMENTS_HEADER lists one attachment on; ``parse_attachment_block`` reads it back."""
     return f"- {'图片' if kind == 'image' else '文件'} {number}" + (f"（{name}）" if name else "") + f": `{path}`"

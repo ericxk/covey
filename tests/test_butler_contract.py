@@ -39,7 +39,8 @@ class ButlerNamesTest(unittest.TestCase):
             config = butler.mcp_config(Path("/r"), Path("/s"), "job-1", "/usr/bin/python3")
         server = config["mcpServers"][butler.MCP_SERVER]
         self.assertEqual(server["args"], ["-B", "/r/" + butler.MCP_ENTRY])
-        self.assertEqual(server["env"], cenv.mirrored({butler.STATE_ENV: "/s", butler.JOB_ENV: "job-1"}))
+        self.assertEqual(server["env"], cenv.mirrored({butler.STATE_ENV: "/s", butler.JOB_ENV: "job-1",
+                                                       "COVEY_PROJECT_TRIAGE": "0"}))
 
 
 class SettingsTest(unittest.TestCase):

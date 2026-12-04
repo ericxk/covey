@@ -74,7 +74,7 @@ CONTEXT_CHARS = 120  # Characters of a question's background line (``question_co
 FOLDED = "newer_question"
 
 
-HELD_NOTE = "已交负责人：它能按记忆答的就替你答，答不了或 3 分钟没处理，会转给你。"  # 记忆, one word (docs/glossary.md).
+HELD_NOTE = "已交负责人：它能按记忆答的就替你答，答不了或 1 分钟没处理，会转给你。"  # 记忆, one word (docs/glossary.md).
 ESCALATED_NOTE = "负责人没有答，转给你了，见话题里的问题卡。"
 
 

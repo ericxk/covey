@@ -1204,7 +1204,7 @@ class ClosingTest(InstallerCase):
         state = self.data / "harness-cli_fake"
         for words in (f"数据根      {self.data}", f"状态目录    {state}（日志 {state / 'bridge.log'}）",
                       f"主目录      {self.root / 'work'}",
-                      "已经开着：管家、专项（叫醒负责人、停住问你、专项记忆、问题分流）、整理专项（只提议）、"
+                      "已经开着：管家、专项（叫醒负责人、停住问你、专项记忆、话题优先）、整理专项（只提议）、"
                       "到点回来看、记忆、知识条目、置顶的「手上的事」、话题看板、早晚汇总（09:30、21:30）、管家同时做几件事、派发卡、"
                       "飞书 SDK 收消息（收下先落盘，重启不丢）、飞书 SDK 写卡片",
                       f"演示套餐  python3 -B bin/covey_service.py set --state-dir {state} --preset showcase",

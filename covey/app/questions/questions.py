@@ -140,10 +140,15 @@ class Questions:
         return any(row.get("status", "pending") in OPEN_QUESTIONS
                    and not str(row.get("request_id") or "").startswith("checkpoint-") for _, row in rows)
 
-    def pending_questions(self, ctx, chat):
+    def pending_questions(self, ctx, chat, include_held=False):
+        from covey.core import triage
+
         rows = directory_store(ctx.state_dir / "questions").query(topic_id=ctx.topic_id, chat_id=chat, status="pending")
-        return sorted((row for _, row in rows if not row.get("display_pending") and (not row.get("body_delivery_required") or
-            (row.get("body_delivery_confirmed") and self.checkpoints.result_delivered(ctx, row)))), key=lambda r: r.get("created_at", 0))
+        return sorted((row for _, row in rows
+                       if (not row.get("display_pending") or (include_held and triage.held(row)))
+                       and (not row.get("body_delivery_required") or
+                            (row.get("body_delivery_confirmed") and self.checkpoints.result_delivered(ctx, row)))),
+                      key=lambda r: r.get("created_at", 0))
 
     def answer_in_flight(self, ctx, chat):
         """An answer of this topic is being sent: saved, its continuation or native answer not settled."""

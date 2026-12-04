@@ -126,7 +126,7 @@ class OwnerWordsTest(LeadCase):
         self.assertIn(f"> {WORDS}\n{butler_handoff.MATERIAL_HEAD}\n> 回复上下文：", job.prompt_text)
         self.assertLess(job.prompt_text.index(butler_handoff.LEAD_QUOTE), job.prompt_text.index(butler_handoff.MATERIAL_NOTE))
 
-    def test_his_files_go_only_where_the_lead_names_them(self):
+    def test_his_files_go_by_default_and_can_be_filtered_or_skipped(self):
         media = self.state / "topics" / LEAD / "incoming_media"
         media.mkdir(parents=True)
         image = media / "om_owner_to_lead-1.png"
@@ -134,11 +134,15 @@ class OwnerWordsTest(LeadCase):
         self.lead_turn("om_owner_to_lead", prompt="\n\n".join((WORDS, ATTACHMENTS_HEADER, f"- 图片 1: `{image}`")),
                        user_text=WORDS + "\n附件：图片 1 张")
         with mock.patch.dict(os.environ, ON):
-            _, unnamed = self.start("r1")
-            _, named = self.start("r2", title="看图", prompt="看图里的报错", attachments=["图片 1"])
-        self.assert_quoted(unnamed.prompt_text, WORDS)
-        self.assertNotIn("收到的附件", unnamed.prompt_text)
-        self.assertNotIn(str(image), unnamed.prompt_text)
+            _, default_all = self.start("r1")
+            _, skipped = self.start("r2", title="不带图", prompt="只看文字", attachments=["none"])
+            _, named = self.start("r3", title="看图", prompt="看图里的报错", attachments=["图片 1"])
+        self.assert_quoted(default_all.prompt_text, WORDS)
+        self.assertIn("负责人转给你的附件：图片 1 张（见下方“收到的附件”）", default_all.prompt_text)
+        self.assertIn(str(image), default_all.prompt_text)
+        self.assert_quoted(skipped.prompt_text, WORDS, task="只看文字")
+        self.assertNotIn("收到的附件", skipped.prompt_text)
+        self.assertNotIn(str(image), skipped.prompt_text)
         self.assert_quoted(named.prompt_text, WORDS, task="看图里的报错")
         self.assertIn("负责人转给你的附件：图片 1 张（见下方“收到的附件”）", named.prompt_text)
         self.assertEqual(named.user_text, "看图里的报错\n附件：图片 1 张")
@@ -203,7 +207,8 @@ class OwnerWordsTest(LeadCase):
 class SwitchOffTest(LeadCase):
     def test_off_the_hand_on_is_the_leads_task_alone_word_for_word(self):
         self.lead_turn("om_owner_to_lead")
-        with mock.patch.object(butler_topics, "lead_heard", side_effect=AssertionError("read with the switch off")):
+        with mock.patch.dict(os.environ, {topic_first.SWITCH: "0"}), \
+                mock.patch.object(butler_topics, "lead_heard", side_effect=AssertionError("read with the switch off")):
             data, job = self.start()
         self.assert_alone(job)
         label = data["label"]
@@ -213,7 +218,8 @@ class SwitchOffTest(LeadCase):
         self.assertEqual(butler_handoff.ONLY_THIS, "原话里如果还有别的事，管家另有安排，你只做任务说明里的这件。")
 
     def test_off_project_send_keeps_no_message_number(self):
-        self.assertEqual(butler_projects.said_number(SimpleNamespace(args={"message": 2})), {})
+        with mock.patch.dict(os.environ, {topic_first.SWITCH: "0"}):
+            self.assertEqual(butler_projects.said_number(SimpleNamespace(args={"message": 2})), {})
         with mock.patch.dict(os.environ, ON):
             self.assertEqual(butler_projects.said_number(SimpleNamespace(args={})), {})
             self.assertEqual(butler_projects.said_number(SimpleNamespace(args={"message": "2"})), {"message": 2})
@@ -229,25 +235,26 @@ class TriageDefaultTest(unittest.TestCase):
 
     def test_unset_it_is_the_opposite_of_topic_first_and_set_it_says(self):
         self.assertEqual(self.enabled(**ON), (False, "0"))
-        self.assertEqual(self.enabled(), (True, ""))
+        self.assertEqual(self.enabled(), (False, "0"))
         self.assertEqual(self.enabled(**{topic_first.SWITCH: "0"}), (True, ""))
         for value, on in (("1", True), ("0", False), ("off", False)):
-            for switch in ({}, ON):
+            for switch in ({}, ON, {topic_first.SWITCH: "0"}):
                 with self.subTest(value=value, switch=switch):
                     self.assertEqual(self.enabled(**{triage.ENV: value}, **switch), (on, value))
         with mock.patch.dict(os.environ, {**unset(triage.ENV), projects.ENV: "0"}, clear=True):
             self.assertFalse(triage.enabled())  # 专项 off: off whatever else.
 
     def test_the_leads_mcp_server_lists_what_the_bridge_runs(self):
-        cases = ({**ON}, {}, {**ON, triage.ENV: "1"}, {triage.ENV: "0"})
+        cases = ({**ON}, {}, {topic_first.SWITCH: "0"}, {**ON, triage.ENV: "1"}, {triage.ENV: "0"})
         for env in cases:
             with self.subTest(env), mock.patch.dict(os.environ, {**unset(triage.ENV, topic_first.SWITCH), **env}, clear=True):
                 config = butler.mcp_config(Path("/release"), Path("/state"), "k", "python3", lead=PID)
                 handed = config["mcpServers"][butler.MCP_SERVER]["env"]
                 names = [tool["name"] for tool in butler_tool_specs.lead_tools(handed)]
                 self.assertEqual("project_answer" in names, triage.enabled())
-                self.assertEqual(handed.get(topic_first.SWITCH), "1" if env.get(topic_first.SWITCH) else None)
-                self.assertEqual(handed.get(triage.ENV), env.get(triage.ENV) or ("0" if env.get(topic_first.SWITCH) else None))
+                self.assertEqual(handed.get(topic_first.SWITCH), env.get(topic_first.SWITCH))
+                first_on = topic_first.enabled()
+                self.assertEqual(handed.get(triage.ENV), env.get(triage.ENV) or ("0" if first_on else None))
 
 
 TOKENS = iter(f"{n:016x}" for n in range(0xd0, 0x100))
@@ -295,7 +302,8 @@ class ChoseRecommendedTest(TopicFixture, unittest.TestCase):
         return json.loads(path.read_text())
 
     def test_off_the_record_is_written_as_before(self):
-        saved = self.submit({"option_0": "0", **self.FORM}, by=AnswerBy("owner", "card", open_id="ou_user"))
+        with mock.patch.dict(os.environ, {topic_first.SWITCH: "0"}):
+            saved = self.submit({"option_0": "0", **self.FORM}, by=AnswerBy("owner", "card", open_id="ou_user"))
         self.assertNotIn(CHOSE_RECOMMENDED, saved)
 
     def test_his_pick_of_the_recommended_one_is_true_and_of_another_false_the_rest_not_kept(self):
@@ -375,5 +383,6 @@ class ReviewFixesTest(LeadCase):
     def test_the_leads_tools_follow_the_triage_default(self):
         names = lambda environ: {tool["name"] for tool in butler_tool_specs.lead_tools(environ)}  # noqa: E731
         self.assertNotIn("project_answer", names({topic_first.SWITCH: "1"}))
+        self.assertNotIn("project_answer", names({}))
+        self.assertIn("project_answer", names({topic_first.SWITCH: "0"}))
         self.assertIn("project_answer", names({topic_first.SWITCH: "1", "COVEY_PROJECT_TRIAGE": "1"}))
-        self.assertIn("project_answer", names({}))

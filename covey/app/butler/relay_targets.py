@@ -300,22 +300,22 @@ def relay_target(state_dir, job):
             "kind": kind, "topic_id": topic_id, "main_key": str(record.get("job_key") or "")}
 
 
-def awaited_target(state_dir, job):
+def awaited_target(state_dir, job, outcome=""):
     """Where a project member's turn the owner waits for relays its conclusion or its stop (docs/projects.md 用户在等的结果):
     the lead handed it on (project_topic_start, project_topic_send or the supplement it gave, main-thread/opened/) in a turn
     of the lead the owner was in, one that was not a wake-up or one his words went into (``projects.woken``); as ``relay_target`` gives it, quoting
     the lead's card, else what the turn the owner spoke in has (``relay_quote``: the butler's card of a project_send).
-    Else a turn he asked for himself from outside the topic's thread (``asked_outside``). None for any other turn: a
-    member's row relays nothing of its own (core/placement.py), what a wake-up turn handed out is the lead's to tell (its
-    style), and what he says in the topic's own thread is answered there."""
+    For an abnormal stop (``outcome == 'stopped'``), a turn handed out by a lead's wake-up also surfaces to the top level
+    quoting the project's card so stalled member topics are never silent.
+    Else a turn he asked for himself from outside the topic's thread (``asked_outside``)."""
     topic_id, chat = str(job_field(job, "topic_id")), str(job_field(job, "chat_id"))
     if not projects.enabled() or not projects.is_member_topic(state_dir, topic_id):
         return None
-    return _lead_handed(state_dir, job, topic_id, chat) or asked_outside(state_dir, job, topic_id, chat)
+    return _lead_handed(state_dir, job, topic_id, chat, outcome=outcome) or asked_outside(state_dir, job, topic_id, chat)
 
 
-def _lead_handed(state_dir, job, topic_id, chat):
-    """``awaited_target`` of a member's turn the lead handed on in a turn of his the owner was in; None for any other."""
+def _lead_handed(state_dir, job, topic_id, chat, *, outcome=""):
+    """``awaited_target`` of a member's turn the lead handed on; None for any other."""
     message_id, job_id = _origin_job(state_dir, job)
     found = _opened(state_dir, message_id, job_id, topic_id)
     if found is None:
@@ -324,13 +324,20 @@ def _lead_handed(state_dir, job, topic_id, chat):
     lead_key = str(record.get("job_key") or "")
     lead_job = find_job_record(Path(state_dir), lead_key) or {}
     lead_topic = str(lead_job.get("topic_id") or "")
-    if (not lead_topic or projects.woken(lead_job)
-            or not projects.is_lead_topic(state_dir, lead_topic, str(record.get("chat_id") or chat) or None)):
+    target_chat = str(record.get("chat_id") or chat)
+    if (not lead_topic or not projects.is_lead_topic(state_dir, lead_topic, target_chat or None)):
+        return None
+    woken = projects.woken(lead_job)
+    if woken and outcome != "stopped":
         return None
     reply_to = relay_quote(state_dir, lead_key)
+    if not reply_to and woken:
+        project_ref = projects.topic_project(state_dir, lead_topic)
+        project = projects.read_record(state_dir, project_ref.id) if project_ref is not None else {}
+        reply_to = projects.card_message(project)
     if not reply_to:
         return None
-    return {"chat_id": str(record.get("chat_id") or chat), "reply_to": reply_to,
+    return {"chat_id": target_chat, "reply_to": reply_to,
             "label": topic_label(Path(state_dir), topic_id) or "话题", "token": token, "kind": kind,
             "topic_id": topic_id, "main_key": lead_key}
 

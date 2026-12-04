@@ -81,10 +81,11 @@ class SpecQuestionsTest(unittest.TestCase):
         self.assertTrue(project_gates.hit([question]))
 
     def test_a_question_that_declares_a_kind_of_the_owners_hits_with_no_word(self):
-        for kind, word in (("deploy", "部署"), ("send", "对外发送"), ("owner_asked", project_gates.DECLARED["owner_asked"])):
+        for kind, word in (("deploy", "部署"), ("send", "对外发送"), ("owner_asked", project_gates.DECLARED["owner_asked"]),
+                           ("blocked", project_gates.DECLARED["blocked"])):
             with self.subTest(kind=kind):
                 self.assertEqual(project_gates.hit([{"question": "选哪个？", "kind": kind, "options": [{"label": "A"}]}]), word)
-        for kind in ("blocked", "other", "", "urgent"):
+        for kind in ("other", "", "urgent"):
             with self.subTest(kind=kind):
                 self.assertEqual(project_gates.hit([{"question": "选哪个？", "kind": kind, "options": [{"label": "A"}]}]), "")
         # Raised, never lowered: words of the five hit whatever the question declares.

@@ -119,7 +119,8 @@ ACCOUNT_PREFIXES = {"claude": ("ANTHROPIC_", "CLAUDE_CODE_", "AWS_", "CLOUD_ML_"
 # switch of core/switches.py INSTALL and SHOWCASE has one (a test keeps them so), the ones on unset (DEFAULTS) are said on
 # unless the manifest sets them off.
 SWITCH_WORDS = {"COVEY_PROJECTS": "专项", "COVEY_PROJECT_AUTOWAKE": "叫醒负责人", "COVEY_PROJECT_ASK": "停住问你",
-                "COVEY_PROJECT_MEMORY": "专项记忆", "COVEY_PROJECT_TRIAGE": "问题分流", "COVEY_PROJECT_TIDY": "整理专项",
+                "COVEY_PROJECT_MEMORY": "专项记忆", "COVEY_TOPIC_FIRST": "话题优先", "COVEY_PROJECT_TRIAGE": "问题分流",
+                "COVEY_PROJECT_TIDY": "整理专项",
                 "COVEY_REVISIT": "到点回来看", "COVEY_MEMORY": "记忆",
                 "COVEY_KNOWLEDGE": "知识条目", "COVEY_COLLAB": "协作（开发中）", "COVEY_PINNED_OVERVIEW": "置顶的「手上的事」",
                 "COVEY_PINNED_TOPICS": "话题看板", "COVEY_DIGEST_TIMES": "早晚汇总", "COVEY_BUTLER_TRACKS": "管家同时做几件事",
@@ -129,7 +130,7 @@ SWITCH_WORDS = {"COVEY_PROJECTS": "专项", "COVEY_PROJECT_AUTOWAKE": "叫醒负
 SDK_REQUIREMENTS = ("lark-oapi==1.7.4", "cryptography>=43")
 SDK_PROBE = ("import importlib.metadata as m, sys; import cryptography; "
              "sys.exit(0 if m.version('lark-oapi') == sys.argv[1] else 3)")
-PROJECT_PARTS = ("COVEY_PROJECT_AUTOWAKE", "COVEY_PROJECT_ASK", "COVEY_PROJECT_MEMORY", "COVEY_PROJECT_TRIAGE")
+PROJECT_PARTS = ("COVEY_PROJECT_AUTOWAKE", "COVEY_PROJECT_ASK", "COVEY_PROJECT_MEMORY", "COVEY_TOPIC_FIRST")
 PROJECT_SWITCHES = ("COVEY_PROJECTS", "COVEY_PROJECT_TIDY", *PROJECT_PARTS)  # What harness_lines turns on where 专项 is set off.
 HARNESS_TITLES = {"claude": "Claude Code", "codex": "Codex", "agy": "Antigravity", "dsh": "DeepSeek Harness"}
 # Besides Claude Code, the probed Harnesses that can run the butler and a project's lead (core/harness.py bridge_tools), in

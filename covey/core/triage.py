@@ -14,9 +14,9 @@ from __future__ import annotations
 from covey.core import projects, topic_first
 from covey.core.process_env import env_flag
 
-ENV = "COVEY_PROJECT_TRIAGE"  # On unset (and with 专项 on), off unset with 话题优先 on (COVEY_TOPIC_FIRST); 0/off/false/no: off.
-DEADLINE = 180  # Seconds a question is held for the lead before it goes to the owner.
-ANSWERING = 90  # Seconds an answer the lead is sending is left alone by the timeout.
+ENV = "COVEY_PROJECT_TRIAGE"  # Off unset while 话题优先 is on (COVEY_TOPIC_FIRST); on unset when 话题优先 is off; 0/off/false/no: off.
+DEADLINE = 60  # Seconds a question is held for the lead before it goes to the owner.
+ANSWERING = 60  # Seconds an answer the lead is sending is left alone by the timeout.
 HELD, ANSWERED, ESCALATED = "held", "answered_by_lead", "escalated"
 TRIAGE_TRANSITIONS = {HELD: {ANSWERED, ESCALATED}, ANSWERED: set(), ESCALATED: set()}
 STATES = frozenset(TRIAGE_TRANSITIONS)

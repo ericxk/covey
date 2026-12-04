@@ -633,13 +633,13 @@ class ConfigTest(Case):
 
     def test_the_server_lists_the_leads_tools_when_told_and_the_butlers_otherwise(self):
         names = lambda env: [tool["name"] for tool in butler_mcp.tool_list(env)]  # noqa: E731
-        off = {"COVEY_PROJECT_TRIAGE": "0", "COVEY_PROJECTS": "0", "COVEY_PROJECT_TIDY": "off", "COVEY_KNOWLEDGE": "0", "COVEY_BUTLER_RULES": "0"}
+        off = {"COVEY_PROJECT_TRIAGE": "0", "COVEY_TOPIC_FIRST": "0", "COVEY_PROJECTS": "0", "COVEY_PROJECT_TIDY": "off", "COVEY_KNOWLEDGE": "0", "COVEY_BUTLER_RULES": "0"}
         self.assertEqual(names({butler.LEAD_ENV: PID, **off, "COVEY_PROJECTS": "1"}), LEAD_NAMES)
         self.assertEqual(names(off), list(butler_tool_specs.NAMES))
         self.assertFalse(set(butler_tool_specs.PROJECT_NAMES) & set(names({**off, "COVEY_KNOWLEDGE": "1", "COVEY_BUTLER_RULES": "1"})))
         self.assertNotIn("project_answer", names({butler.LEAD_ENV: PID, **off}))  # Triage off: defined, not listed.
         self.assertNotIn("project_escalate", names({butler.LEAD_ENV: PID, **off}))
-        self.assertIn("project_answer", names({butler.LEAD_ENV: PID}))  # Unset is on.
+        self.assertIn("project_answer", names({butler.LEAD_ENV: PID, "COVEY_TOPIC_FIRST": "0"}))  # Unset triage is on when topic_first is off.
         self.assertEqual(butler_tool_specs.listed(off), butler_tool_specs.TOOLS)
 
     def test_the_lead_has_none_of_the_tools_that_start_topics_for_the_owner_or_change_settings(self):
@@ -1051,9 +1051,16 @@ class OwnerThereTest(ToolsCase):
     def test_a_topic_the_lead_opens_gets_its_task_alone_and_hangs_under_none_of_the_owners_messages(self):
         from covey.core.topics import message_topic
 
+        # Omitting attachments defaults to forwarding the turn's attachments while keeping owner words out;
+        # explicit attachments=["none"] skips attachments altogether.
         first, job = self.start("r1")
-        self.assert_the_leads_alone(job, "修记忆 P0 的两个 Bug，清现网脏记忆")
-        second, other = self.start("r2", title="研读两篇文档", prompt="读两篇文档，评估取消工作区的方案", readonly=True)
+        for words in (OWNER_WORDS, OWNER_MORE, "用户原话", "用户随后补充"):
+            self.assertNotIn(words, job.prompt_text)
+            self.assertNotIn(words, job.user_text)
+        self.assertIn("任务说明（负责人整理）：\n修记忆 P0 的两个 Bug，清现网脏记忆", job.prompt_text)
+        self.assertIn("负责人转给你的附件：图片 1 张", job.prompt_text)
+        second, other = self.start("r2", title="研读两篇文档", prompt="读两篇文档，评估取消工作区的方案", readonly=True,
+                                   attachments=["none"])
         self.assert_the_leads_alone(other, "读两篇文档，评估取消工作区的方案")
         for data, request in ((first, "r1"), (second, "r2")):
             # Its own topic card at the top level, as one a wake-up turn opens; not the owner's reply as its root.
@@ -1061,8 +1068,6 @@ class OwnerThereTest(ToolsCase):
             record = json.loads((self.state / "main-thread" / "opened" / f"{butler_topics_token(request)}.json").read_text())
             self.assertEqual((record["area_root"], record["area_taken"], record["by"]), ("", False, "lead"))
         self.assertEqual(message_topic(self.state, CHAT, OWNER_REPLY), LEAD)  # His reply is still the lead's.
-        # His picture went to neither, as the lead named it for neither: the lead hears so, and how to hand it on.
-        self.assertIn("用户这一轮的附件（图片 1 张）没有转给它；要它看，用 project_topic_send 带上 attachments 补给它", self.answer["text"])
         self.assertNotIn("用户这条提问下面", self.tool("project_topic_start", request_id="r1", title="记忆 P0 止血",
                                                      prompt="x", workspace="project", readonly=False, why="x")["text"])
 
@@ -1109,12 +1114,12 @@ class OwnerThereTest(ToolsCase):
     def test_words_the_lead_adds_to_a_topic_are_its_own_in_the_thread_the_turn_and_the_history(self):
         from covey.core.deliveries import delivery_path, read_delivery, shown_text
 
-        data, job = self.start("open")
+        data, job = self.start("open", attachments=[])
         job.execution_started = True
         job.backend_control = SimpleNamespace(steer=mock.Mock(return_value=None), remote=False)
         before = len(self.said())
         reminder = "T845 也在改 web_said.py，合进前先同步"
-        answer = self.tool("project_topic_send", request_id="s1", thread=data["label"], text=reminder)
+        answer = self.tool("project_topic_send", request_id="s1", thread=data["label"], text=reminder, attachments=[])
         self.assertTrue(answer["ok"] and answer["data"]["steered"], answer)
         sent = job.backend_control.steer.call_args.args[0]
         self.assertIn("专项「迁移账单」的负责人给", sent)
@@ -1131,7 +1136,8 @@ class OwnerThereTest(ToolsCase):
         # Its next turn once it stopped: the same.
         self.app.runtime.unregister_reply_job(job)
         write_job(self.state, job.message_id, status="done")
-        self.assertTrue(self.tool("project_topic_send", request_id="s2", thread=data["label"], text="再核对一遍")["ok"])
+        self.assertTrue(self.tool("project_topic_send", request_id="s2", thread=data["label"], text="再核对一遍",
+                                  attachments=[])["ok"])
         nxt = self.job("s2")
         self.assert_the_leads_alone(nxt, "再核对一遍")
         self.assertIn("负责人转来消息：\n再核对一遍", self.said())

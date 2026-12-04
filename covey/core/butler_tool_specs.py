@@ -33,9 +33,8 @@ MESSAGE = {"type": "integer", "minimum": 1,
            "description": "可选，这件事出自用户这一轮第几条消息（开头那条是 1，补充的接着数）：只带那条的原话，话题挂在那条下面。"
                           "一轮里几条消息说的是不同的事时填"}
 MESSAGE_SHORT = {"type": "integer", "minimum": 1, "description": "可选，同 topic_start 的 message"}
-# A lead's project_topic_start and project_topic_send: the owner's files it got go on to the topic it names them for, none
-# unnamed (T856: 转不转给话题由负责人决定). Short: agy's room for a lead's tools.
-LEAD_ATTACHMENTS = {"type": "array", "items": {"type": "string"}, "description": "可选，转给它的附件，如[\"图片 1\"]或[\"all\"]；不写不转"}
+# A lead's project_topic_start and project_topic_send: the owner's files go on by default unless it passes none. Short: agy's room.
+LEAD_ATTACHMENTS = {"type": "array", "items": {"type": "string"}, "description": "可选，转给它的附件，如[\"图片 1\"]或[\"none\"]；不写全转"}
 # project_send's: which of the owner's files go to the lead (WAVE12 W2-B: one message for two projects or a project and a
 # topic). Short, as the lead's: agy's room for the butler's tools.
 SEND_ATTACHMENTS = {"type": "array", "items": {"type": "string"},
@@ -483,7 +482,7 @@ TRIAGE_TOOLS = (
                      "additionalProperties": {"anyOf": [{"type": "string"}, {"type": "array", "items": {"type": "string"}}]}}}}},
     {"name": "project_escalate",
      "description": "专项里一个话题交给你的问题，你答不了或不该替用户答，转给用户：问题卡马上发给用户，卡上带上你写的 why。"
-                    f"拿不准、涉及{ASK_SHORT}或别的撤不回的操作，都转。3 分钟没人处理也会自动转给用户。"
+                    f"拿不准、涉及{ASK_SHORT}或别的撤不回的操作，都转。1 分钟没人处理也会自动转给用户。"
                     "手机上用户只看得到这张卡：能写就写 context（这题在改什么）和 recommend（你推荐哪个选项，原文）、if_not（不选它的代价）。",
      "input_schema": {"type": "object", "required": ["thread", "why"], "properties": {
          "thread": THREAD, "why": {"type": "string", "description": "一句话：为什么要用户定"},

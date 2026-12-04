@@ -52,7 +52,7 @@ class Switched(unittest.TestCase):
 
 class LedgerTest(Switched):
     def test_a_record_keeps_the_text_cut_to_what_a_record_keeps(self):
-        record = ledger.make("k", CHAT, 2, "om_1", "问 " * 300, "答" * 900, "done", NOW, SESSION, ["T12"])
+        record = ledger.make("k", CHAT, 2, "om_1", "问 " * 400, "答" * 1500, "done", NOW, SESSION, ["T12"])
         self.assertEqual(set(record), {"key", "chat_id", "track", "owner_message", "request", "answer", "status",
                                        "ended_at", "session_id", "opened", "number", "digested_by"})
         self.assertEqual(record["number"], 0)  # Not given: a record of before it was kept reads the same.
@@ -97,7 +97,7 @@ class LedgerTest(Switched):
         self.assertEqual(read_object(ledger.path(self.state, "a"))["digested_by"], "t2")
 
     def test_the_block_is_one_line_a_row_request_answer_and_topics(self):
-        rows = [entry("a", opened=["T12", "T13"], request="查一下上周的部署记录", answer="上周共部署 3 次。" + "细" * 400),
+        rows = [entry("a", opened=["T12", "T13"], request="查一下上周的部署记录", answer="上周共部署 3 次。" + "细" * 600),
                 entry("b", status="failed", answer=""), entry("c", status="cancelled")]
         text = ledger.render(rows, more=2)
         lines = text.splitlines()

@@ -63,6 +63,7 @@ from covey.core.session_state import capture_session_state, compare_and_set_sess
 from covey.core.status_line import step_text
 from covey.core.steer import SteerRefused, SteerUncertain
 from covey.core.statuses import RUNNING
+from covey.core.text import cut
 from covey.core.topics import (message_topic, move_topic_message, remember_topic_message, retired_topic,
                                         routed_topic, topic_file)
 from covey.feishu.message_parts import collect_message_parts_named, json_object, strip_paragraph_markup
@@ -634,7 +635,7 @@ def snapshot_groups(ctx, chat, now) -> dict:
 PROJECT_GROUP = ("projects", "专项")
 # The projects a snapshot lists (the ones on first, ``project_rows``): more than another group's ROWS, as a new matter is put
 # into one of them by its line; the rest are in projects_list.
-PROJECT_ROWS = 30
+PROJECT_ROWS = 50
 PROJECT_STATE_WORDS = {"active": "在做", "paused": "停住", "done": "做完，用户再说话会重开"}
 DONE_SHOWN = projects.DONE_SHOWN  # core/projects.py: kept importable from here for what patches it.
 PROGRESS_LINE = 160  # Characters of a project's 进度一行 after its line (话题优先 on, ``project_rows``).
@@ -660,7 +661,7 @@ def project_rows(state, chat, now=None) -> dict:
         state = record.get("state") or projects.ACTIVE
         word = "收起" if projects.folded(record) else PROJECT_STATE_WORDS[state]
         text = (project_lead.lead_goal(record) or str(record.get("goal") or "")).strip()  # The lead's own goal first.
-        goal = text.splitlines()[0][:40] if text else ""
+        goal = cut(" ".join(text.split()), 120) if text else ""
         rows[record["id"]] = line(record["id"], "·", str(record.get("name") or "专项"), "·", word, goal and f"· 目标：{goal}")
         said = project_progress(home, record, now) if state != projects.DONE else ""
         if said:

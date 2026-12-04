@@ -13,11 +13,14 @@ import re
 
 from covey.core import ask_kinds
 
-# Not of the five kinds (core/ask_kinds.py has those): secrets, quota and a few acts on the live service the owner keeps.
+# Not of the five kinds (core/ask_kinds.py has those): secrets, quota, external auth/login/permission gates, and live service controls.
 # Chinese words match anywhere in the text.
-EXTRA_WORDS = ("额度", "停用", "排空", "批一份", "强制", "密钥", "密码", "令牌")
+EXTRA_WORDS = ("额度", "停用", "排空", "批一份", "强制", "密钥", "密码", "令牌",
+               "授权", "重授权", "登录", "登陆", "扫码", "二维码", "验证码", "审批",
+               "权限不足", "无权限", "权限被拒", "飞书权限", "身份验证", "单点登录", "认证失败")
 # ASCII words match whole, in any case.
-EXTRA_ASCII = ("quota", "sudo", "password", "secret", "api_key", "api key", "apikey")
+EXTRA_ASCII = ("quota", "sudo", "password", "secret", "api_key", "api key", "apikey",
+               "oauth", "sso", "qrcode", "qr", "login", "reauth", "2fa", "mfa", "otp", "captcha")
 # Quota charged (T722, 2026-11-24: "占 1 台 8 卡 A 型机（扣 pool-a shared）" was held for the lead). The word reported is what matched.
 EXTRA_PATTERNS = tuple(re.compile(pattern, re.IGNORECASE) for pattern in (
     r"扣[^，。,;；\n]{0,16}?(?:shared|dedicated|配额|额度|quota)",
@@ -25,8 +28,9 @@ EXTRA_PATTERNS = tuple(re.compile(pattern, re.IGNORECASE) for pattern in (
 ))
 _EXTRA_ASCII = re.compile(r"(?<![A-Za-z0-9])(" + "|".join(sorted(map(re.escape, EXTRA_ASCII), key=len, reverse=True))
                           + r")(?![A-Za-z0-9])", re.IGNORECASE)
-# What a question that declares a kind of the owner's and says none of the words hits with (``hits``).
-DECLARED = {**{kind.key: kind.short for kind in ask_kinds.KINDS}, "owner_asked": "用户点名要定"}
+# What a question that declares an owner-required kind and says none of the words hits with (``hits``).
+PASS_THROUGH = ask_kinds.MUST_OWNER | frozenset({"blocked"})
+DECLARED = {**{kind.key: kind.short for kind in ask_kinds.KINDS}, "owner_asked": "用户点名要定", "blocked": "卡住需用户介入"}
 
 
 def _strings(question) -> list:
@@ -69,7 +73,7 @@ def hits(questions) -> list:
         said = [word for text in _strings(question) for word in words(text)]
         if not said and isinstance(question, dict):
             kind = ask_kinds.question_kind(question)
-            said = [DECLARED[kind]] if kind in ask_kinds.MUST_OWNER else []
+            said = [DECLARED[kind]] if kind in PASS_THROUGH else []
         found += [word for word in said if word not in found]
     return list(dict.fromkeys(found))
 

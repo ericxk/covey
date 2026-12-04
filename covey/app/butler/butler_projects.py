@@ -123,15 +123,15 @@ def lead_prompt(name, text, owner, items=()) -> str:
     """What the lead's model gets when the butler hands it the owner's words (the Bridge's note, the butler's task text, the
     owner's own words quoted) and his files (``items``, by the paths the Bridge saved them at, listed as a message sent to
     it lists them): a turn the owner started, not a wake-up."""
-    from covey.app.butler.butler_handoff import NOTE
+    from covey.app.butler import butler_handoff
     from covey.core.attachments import attachment_block
 
-    parts = [f"{NOTE} 用户在私聊里对专项「{name}」说了话，由管家转给你；这是用户触发的一轮，不是自动唤醒，你的回复会由 Bridge "
+    parts = [f"{butler_handoff.NOTE} 用户在私聊里对专项「{name}」说了话，由管家转给你；这是用户触发的一轮，不是自动唤醒，你的回复会由 Bridge "
              "发给用户，第一行写结论或去向；只是派活、给话题加话，就一个话题一行（交给谁、做什么、结果回到哪里）。按他的意思调整专项：开话题、给话题加话、记决定或改风格就用 project_* 工具。"
              "原话里如果还有别的事（别的专项、别的话题的），管家另有安排，你只管这个专项里说明的这一件。",
              "管家整理的说明：\n" + text]
-    if owner.words:  # His words whole, as the butler read them: a forward's messages, the message he quoted (W0-3).
-        parts.append("用户原话：\n" + "\n".join("> " + line for line in owner.model_words.split("\n")))
+    if owner.words or owner.model_words:
+        parts.append("\n".join(butler_handoff.quote_lines(owner)))
     if items:
         parts.append("\n".join(attachment_block(items)))
     return "\n\n".join(parts)
@@ -224,7 +224,7 @@ def _send(env, request, chat, state, text, path, token):
         except SteerRefused as exc:  # Nothing was sent (rule 6).
             return done(path, note, reply(False, f"没有送进专项「{name}」负责人正在跑的任务 #{job.job_id}：{exc}。没有发出；"
                                         "等这一轮结束后再转。", **data))
-        relayed(state, record["id"], owner, mid, steer=True, log=env.runtime.log)
+        relayed(state, record["id"], owner, mid, steer=True, items=items, log=env.runtime.log)
         return done(path, note, reply(True, f"已转给专项「{name}」的负责人："
                                           f"{butler_topics.steered_words(job, saved)}。{taken}", **data, steered=True))
     if not (find_job_record(state, mid) or app.runtime.jobs.settling(mid)):
@@ -238,7 +238,7 @@ def _send(env, request, chat, state, text, path, token):
             from covey.app.project import project_loop
 
             project_loop.owner_turn(state, lead, chat, mid)
-        relayed(state, record["id"], owner, mid, steer=False, log=env.runtime.log)
+        relayed(state, record["id"], owner, mid, steer=False, items=items, log=env.runtime.log)
     return done(path, note, reply(True, f"已转给专项「{name}」的负责人：它开了新的一轮，结果会由 Bridge 发给用户。{taken}",
                                 **data, steered=False))
 
@@ -256,20 +256,25 @@ def said_number(request) -> dict:
 
 RELAYED = "relayed"  # The project record's list of the owner's words the butler handed its lead (WAVE12 C2).
 RELAYED_KEPT = 20
-RELAYED_TEXT = 300
+RELAYED_TEXT = 600
+RELAYED_FULL = 1600
 
 
-def relayed(state_dir, project_id, owner, job_key, *, steer, log=None) -> None:
-    """The owner's words of the butler turn ``owner`` (butler_handoff.Asked) handed to the lead (its job ``job_key``, into its
-    running turn when ``steer``) kept on the project record (``RELAYED``: message_id, text, at, job, steer; the newest
-    RELAYED_KEPT, each RELAYED_TEXT characters): the lead's owner words and the grounds of its answers in his place read them
-    (app/project/project_lead.py owner_word_lines, app/project/triage.py owner_message), as the owner's message in the lead's topic is; and
-    ``owner_lead_at`` says he spoke to the project (app/project/project_tools.py finish_gate, W2-C; also into a turn of the lead's
-    that was running). Nothing without his message (``message_id``). Never raises."""
-    if not owner.message_id or not owner.words.strip():
+def relayed(state_dir, project_id, owner, job_key, *, steer, items=(), log=None) -> None:
+    """The owner's words and carried attachments of the butler turn ``owner`` handed to the lead, kept on the project record
+    (``RELAYED``: message_id, text, full when longer, attachments when any, at, job, steer): read by owner_word_lines,
+    triage grounds, and wake-up follow-on dispatches. Nothing without his message (``message_id``). Never raises."""
+    from covey.core.attachments import attachment_dicts
+
+    text = owner.words.strip() or owner.model_words.strip()
+    if not owner.message_id or not (text or items):
         return
-    row = {"message_id": owner.message_id, "text": cut(owner.words, RELAYED_TEXT), "at": owner.at or time.time(),
-           "job": str(job_key or ""), "steer": bool(steer)}
+    full = owner.model_words.strip()
+    saved_items = attachment_dicts(items) if items else []
+    row = {"message_id": owner.message_id, "text": cut(text, RELAYED_TEXT), "at": owner.at or time.time(),
+           "job": str(job_key or ""), "steer": bool(steer),
+           **({"full": cut(full, RELAYED_FULL)} if full and full != text else {}),
+           **({"attachments": saved_items} if saved_items else {})}
 
     def change(record):
         rows = [item for item in record.get(RELAYED) or () if isinstance(item, dict)

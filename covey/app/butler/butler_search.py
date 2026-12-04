@@ -31,7 +31,7 @@ from pathlib import Path
 from covey.app.butler.butler_env import reply
 from covey.app.butler.butler_tools import label, title, when
 from covey.core.board_read import job_number
-from covey.core import butler, collab
+from covey.core import butler, butler_tracks, collab, projects
 from covey.core.checkpoint import read_checkpoint
 from covey.core.jobs import jobs_dir
 from covey.core.store import directory_store
@@ -166,14 +166,13 @@ class Hit:
 
 
 def turns_of(env, chat):
-    """Each turn of the owner's topics but the butler's (and a 咨询通道's, no topic of his), oldest first: its KEPT
-    fields, taken from the jobs/ cache as the query looks (``where``, which only reads; returning False, so no whole
-    record is copied)."""
+    """Each turn of the owner's topics and project leads, excluding the butler's own slots (and 咨询通道), oldest first:
+    its KEPT fields, taken from the jobs/ cache as the query looks (``where``, which only reads)."""
     kept = []
 
     def keep(record):
         topic_id = record.get("topic_id")
-        if (isinstance(topic_id, str) and topic_id and not butler.is_butler_topic(topic_id, chat)
+        if (isinstance(topic_id, str) and topic_id and butler_tracks.track_of(topic_id, chat) is None
                 and not collab.is_channel(topic_id)):
             kept.append({key: record.get(key) for key in KEPT})
         return False
@@ -227,6 +226,17 @@ def hit_line(hit, many):
     return f"  #{hit.record.get('job_id')} · {stamp(when(hit.record))} · " + "；".join(parts)
 
 
+def _topic_heading(env, topic_id) -> tuple[str, str]:
+    """(heading prefix, short reference for topic_read) of ``topic_id``: project lead name + pid when it is a lead."""
+    found = projects.topic_project(env.state_dir, topic_id)
+    if found is not None and found.role == projects.LEAD:
+        rec = projects.read_record(env.state_dir, found.id) or {}
+        name = str(rec.get("name") or "专项")[:TITLE_CHARS]
+        return f"专项「{name}」负责人（{found.id}）", found.id
+    ref = label(env, topic_id)
+    return f"{ref} · {title(env, topic_id)[:TITLE_CHARS]}", ref
+
+
 def topics_search(env, request):
     chat = env.chat()
     if not chat:
@@ -248,16 +258,17 @@ def topics_search(env, request):
         by_topic.setdefault(hit.topic_id, []).append(hit)
     lines = [*heads]
     for topic_id in order:
-        data_label = label(env, topic_id)
+        heading, _ = _topic_heading(env, topic_id)
         workspace = str(by_topic[topic_id][-1].record.get("workspace_name") or "—")
-        lines.append(f"{data_label} · {title(env, topic_id)[:TITLE_CHARS]} · {workspace} · {topic_id}")
+        lines.append(f"{heading} · {workspace} · {topic_id}")
         lines += [hit_line(hit, many) for hit in sorted(by_topic[topic_id], key=lambda hit: job_number(hit.record))]
     if len(hits) > len(shown):
         lines.append(f"（共 {len(hits)} 轮命中，只列了最可能的 {len(shown)} 轮；加线索或换更具体的词缩小）")
     lines.append("用 topic_read 的 job 读某一轮的全文。")
     best = shown[0]
+    _, best_ref = _topic_heading(env, best.topic_id)
     return reply(True, "\n".join(lines), total=len(hits), shown=len(shown),
-                 best={"topic": label(env, best.topic_id), "job": best.record.get("job_id"), "topic_id": best.topic_id})
+                 best={"topic": best_ref, "job": best.record.get("job_id"), "topic_id": best.topic_id})
 
 
 class ButlerSearch:

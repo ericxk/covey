@@ -246,18 +246,33 @@ WHOLE_HEAD = "用户在 {label} 的原话全文（含合并转发和引用的消
 BACKGROUND_HEAD = "{label} 补充的背景（只给你看；建周期任务时写进 prompt，到点那一轮看不到 {label} 的对话）："
 
 
-def whole_words(record, words) -> str:
-    """The owner's message the topic's turn began with (his Feishu or web message: ``record``, its job record), whole, as the
-    topic's model read it (its ``prompt_text``, app/butler/butler_handoff.py model_words: a merged forward's messages, the message he
-    quoted), for the butler's model; '' when it says no more than ``words`` or is not his message (W0-3: the butler got 200
-    characters of it, a forward as "[合并转发 3 条]")."""
+def whole_words(record, words, state_dir=None) -> str:
+    """The owner's full words of the topic's turn ``record``, including merged forwards, quoted messages, question-card
+    answers, and mid-run supplements (when ``state_dir`` is given); '' when it adds nothing beyond ``words``."""
     from covey.app.butler.butler_handoff import model_words
     from covey.app.project.project_lead import OWNER_PREFIXES
 
     record = record or {}
-    if not str(record.get("message_id") or "").startswith(OWNER_PREFIXES):
-        return ""  # An answer's turn, a continuation: its prompt is the Bridge's, not his message.
-    whole = model_words(str(record.get("prompt_text") or ""))
+    mid = str(record.get("message_id") or "")
+    key = str(record.get("key") or "")
+    if mid.startswith(OWNER_PREFIXES):
+        if state_dir and key:
+            owner = asked(state_dir, key)
+            whole = owner.model_words or model_words(str(record.get("prompt_text") or ""))
+        else:
+            whole = model_words(str(record.get("prompt_text") or ""))
+    elif mid.startswith(ANSWER):
+        parts = []
+        base = str(record.get("user_text") or "").strip()
+        if base:
+            parts.append(base)
+        if state_dir and key:
+            owner = asked(state_dir, key)
+            extra = [text for text in owner.full[1:] if str(text).strip()]
+            parts.extend(extra)
+        whole = "\n\n".join(parts).strip()
+    else:
+        return ""
     return whole if whole and " ".join(whole.split()) != " ".join(str(words or "").split()) else ""
 
 
@@ -280,18 +295,22 @@ def butler_prompt(text, label, whole, items=(), background="", back=False) -> st
 
 
 def carried(state_dir, record, chat) -> list:
-    """The attachments of the owner's message ``record`` (its job record: the topic's turn) that the topic's model read, his
-    message's own and those of the messages it quotes or forwards, by their paths (app/butler/butler_handoff.py ``carry``: only files
-    saved in the topic's or the state directory's incoming_media), so the butler's model sees them as it does a message sent
-    to it (W0-3 P1-3: it did not even know there were any); [] when it is not his message or had none."""
+    """The attachments of the owner's turn ``record`` (direct message, question-card continuation, and any mid-run
+    supplements), validated under the topic's or state directory's incoming_media; [] when none."""
     from covey.app.project.project_lead import OWNER_PREFIXES
 
     record = record or {}
-    if not str(record.get("message_id") or "").startswith(OWNER_PREFIXES):
+    mid = str(record.get("message_id") or "")
+    if not (mid.startswith(OWNER_PREFIXES) or mid.startswith(ANSWER)):
         return []
     state, topic = Path(state_dir), str(record.get("topic_id") or "")
     roots = (state / "topics" / topic / "incoming_media", state / "incoming_media")
-    items = listed_attachments(str(record.get("prompt_text") or ""))
+    key = str(record.get("key") or "")
+    owner = asked(state, key) if key else None
+    items = list(owner.attachments) if owner and owner.attachments else []
+    for item in listed_attachments(str(record.get("prompt_text") or "")):
+        if item not in items:
+            items.append(item)
     return carry(items, roots) if items else []
 
 
@@ -336,7 +355,7 @@ def hand_on(gateway, job, ctx, record, ask) -> None:
             return
         words = owner_words(state, topic, str(record.get("message_id") or ""), key)
         text = message_text(label, ask["ask"], words)
-        prompt = butler_prompt(text, label, whole_words(record, words), carried(state, record, chat),
+        prompt = butler_prompt(text, label, whole_words(record, words, state), carried(state, record, chat),
                                ask.get("background", ""), back=bool(ask.get("back")))
         group = chat in getattr(getattr(access, "spaces", None), "personal_groups", ())
         mine = {"job_key": key, "job_id": record.get("job_id"), "topic_id": topic, "chat_id": chat, "ask": ask["ask"],

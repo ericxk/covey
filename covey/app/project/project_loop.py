@@ -92,7 +92,7 @@ from covey.app.artifacts import write_result_file
 from covey.core import (board_read, collab, collab_records, failure, project_checklist, projects, quota_hold, topic_first, triage,
                         turn_source)
 from covey.core import env as cenv
-from covey.core.checkpoint import SUMMARY_CHARS, read_checkpoint, turn_summary
+from covey.core.checkpoint import read_checkpoint, turn_summary
 from covey.core.history_storage import append_history
 from covey.core.jobs import (find_job_record, job_field, job_key, job_path, owner_stopped, read_job_record, topic_job_records,
                               update_job_record_if)
@@ -130,8 +130,9 @@ TOKEN_JOBS_KEPT = projects.TOKEN_JOBS_KEPT
 EXECUTING = frozenset({"running", "cancel_requested"})
 COUNTED = ENDED | {"waiting_user"}  # A turn waiting for the owner's answer has used its tokens too.
 RECEIPT_ENDS = ("done", "failed", "cancelled")  # What a member's receipt says; an interrupted turn goes on by itself.
-SAID = 300  # Characters of the owner's words in an ``owner_said`` receipt.
-RECEIPT_CHARS = 500  # Of a receipt's text: app/project/project_lead.py add_receipt keeps no more (a member's receipt keeps its path).
+SAID = 600  # Characters of the owner's words in an ``owner_said`` receipt.
+RECEIPT_CHARS = project_lead.RECEIPT_CHARS  # Shared receipt budget so full-text paths are never chopped off.
+END_SUMMARY_CHARS = 600  # Characters of a member's summary kept in a ``thread_end`` receipt.
 RETOLD = ("thread", "note")  # The report kinds that would tell a result the owner was sent again; a milestone or finish goes on.
 ALWAYS_WAKE = ("start", "owner_choice", "question")  # The receipts that wake the lead without COVEY_PROJECT_AUTOWAKE=1.
 CHOICE_RECEIPT = {
@@ -367,20 +368,49 @@ def has_question(state_dir, topics) -> bool:
     return any(True for topic in topics for _ in directory_store(Path(state_dir) / "questions").query(topic_id=topic, status="pending"))
 
 
+def open_checklist_work(record) -> list[str]:
+    """Open checklist items whose next step is not waiting on the owner, so an active project with unfinished non-owner
+    work does not rest silently forever."""
+    found = []
+    for item in project_checklist.items(record):
+        if item.get("state") == project_checklist.OPEN and item.get("waiting_on") != project_checklist.OWNER:
+            item_id = str(item.get("id") or "")
+            title = str(item.get("title") or "").strip()
+            if not title:
+                title = str(item.get("criterion") or "").strip()
+            found.append(f"{item_id}（{cut(title, 20)}）" if title and title != item_id else item_id)
+    return [name for name in found if name]
+
+
+def has_armed_revisit(state_dir, record) -> bool:
+    """Whether any member topic of ``record`` has an active revisit timer armed."""
+    from covey.core import revisits as revisit_records
+
+    for topic in record.get("threads") or ():
+        if isinstance(topic, str) and revisit_records.read(state_dir, topic).get("state") in (
+                revisit_records.PENDING, revisit_records.FIRED):
+            return True
+    return False
+
+
 def has_work(state_dir, record, pending) -> bool:
     """Whether ``record``'s project has something to do: a task queued, running or waiting for the owner in the lead's or a member's
-    topic, a question waiting for an answer, or a receipt (``pending``: the unread ones) other than the stall reminder."""
+    topic, a question waiting for an answer, open non-owner checklist items, or a receipt other than the stall reminder."""
     topics = [str(record.get("lead_topic_id") or ""), *(topic for topic in record.get("threads") or () if isinstance(topic, str))]
-    return open_turns(state_dir, topics) or has_question(state_dir, topics) or any(item.get("kind") != "stalled" for item in pending)
+    return (open_turns(state_dir, topics) or has_question(state_dir, topics)
+            or bool(open_checklist_work(record)) or any(item.get("kind") != "stalled" for item in pending))
 
 
-def movable(state_dir, topics, pending) -> bool:
-    """Whether the project has work the lead or the Bridge can move: a task queued, or a receipt (``pending``: the unread ones)
-    other than the stall reminder. A task or question waiting for the owner is work, so the project does not fold away, but it is
-    the owner's to move, not the lead's: a project that only waits for the owner never stalls (the owner sees the question card)."""
+def movable(state_dir, topics, pending, record=None) -> bool:
+    """Whether the project has work the lead or the Bridge can move: a task queued, a receipt (``pending``: the unread ones)
+    other than the stall reminder, or open non-owner checklist items with no pending user question and no armed member revisit."""
     if any(item.get("kind") != "stalled" for item in pending):
         return True
-    return any(record.get("status") == "queued" for topic in topics for record in jobs_of(state_dir, topic))
+    if any(job.get("status") == "queued" for topic in topics for job in jobs_of(state_dir, topic)):
+        return True
+    if record is not None and open_checklist_work(record):
+        return not has_question(state_dir, topics) and not has_armed_revisit(state_dir, record)
+    return False
 
 
 def running_turns(state_dir, topics) -> bool:
@@ -413,7 +443,7 @@ def resting(state_dir, record, pending) -> bool:
     if record.get(RETRY_HELD):
         return False  # 话题优先: a member turn's end still waits for its retry (``held_ends`` only looks at active projects).
     topics = [str(record.get("lead_topic_id") or ""), *(record.get("threads") or ())]
-    return not has_work(state_dir, record, pending) or not (running_turns(state_dir, topics) or movable(state_dir, topics, pending))
+    return not has_work(state_dir, record, pending) or not (running_turns(state_dir, topics) or movable(state_dir, topics, pending, record))
 
 
 def quiet_since(state_dir, record) -> float:
@@ -965,36 +995,98 @@ def after_runner(log, state_dir, job) -> None:
         if collab.is_channel(topic):
             return consult_tokens(log, state_dir, job)
         found = projects.topic_project(state_dir, topic)
-        if found is None or (found.role == projects.LEAD and not projects.is_lead_topic(state_dir, topic, chat)):
-            return
         key = job_key(str(job_field(job, "message_id")), job_field(job, "job_id"))
         record = find_job_record(Path(state_dir), key) or {}
         status = str(record.get("status") or "")
         if status not in COUNTED or not turn_source.behavior(record).own_delivery:
             return  # Nor a 协作 ask's turn: its collaboration writes the lead's receipt (app/collab/collab_flow.py), no thread_end.
-        ended = found.role == projects.MEMBER and status in RECEIPT_ENDS
-        whole = kept_reply(log, state_dir, found.id, topic, key, record) if ended else ""  # Whether or not it is the first look.
-        # 话题优先: a failed turn whose automatic retry is to come waits for the retry's end (``held_ends``), and a look that
-        # found nothing new (app/panels/revisits.py quiet_turn) tells the lead nothing.
-        held = ended and topic_first.enabled() and record.get("auto_retry_state") in RETRY_AHEAD
-        quiet = ended and not held and topic_first.enabled() and revisits.quiet_turn(state_dir, record)
-        # A lead's turn counts for the wake-up guard once, as its tokens do (``idle_turn``, W2-C).
-        guard = (lambda data: idle_turn(data, key, record, time.time())) if found.role == projects.LEAD else None
-        if held:
-            guard = lambda data: hold_end(data, key, topic, time.time())  # noqa: E731
-        first = count_tokens(state_dir, found.id, key, record_tokens(record), also=guard)
-        if first and ended and (held or quiet):
-            log(f"project receipt held job=#{record.get('job_id')}: " + ("its retry is to come" if held else "a quiet look"))
-        elif first and ended:
-            end_receipt(state_dir, found.id, topic, key, record, whole)
-        elif first and found.role == projects.MEMBER and status == "waiting_user" and topic_first.enabled() and not triage.enabled():
-            asked_receipt(state_dir, found.id, topic, record)  # 话题优先: the lead knows what the owner was asked; wakes no one.
-        if first and found.role == projects.MEMBER:
-            project_context.turn_to_library(state_dir, found.id, topic, record, log)  # COVEY_PROJECT_MEMORY=1: its artifacts and delivery.
+        is_lead = found is not None and found.role == projects.LEAD
+        is_member = found is not None and found.role == projects.MEMBER
+        whole = ""
+        held = status in RECEIPT_ENDS and topic_first.enabled() and record.get("auto_retry_state") in RETRY_AHEAD
+        quiet = status in RECEIPT_ENDS and not held and topic_first.enabled() and revisits.quiet_turn(state_dir, record)
+        if found is not None and not (is_lead and not projects.is_lead_topic(state_dir, topic, chat)):
+            ended = is_member and status in RECEIPT_ENDS
+            whole = kept_reply(log, state_dir, found.id, topic, key, record) if ended else ""  # Whether or not it is the first look.
+            # A lead's turn counts for the wake-up guard once, as its tokens do (``idle_turn``, W2-C).
+            guard = (lambda data: idle_turn(data, key, record, time.time())) if is_lead else None
+            if ended and held:
+                guard = lambda data: hold_end(data, key, topic, time.time())  # noqa: E731
+            first = count_tokens(state_dir, found.id, key, record_tokens(record), also=guard)
+            if first and ended and (held or quiet):
+                log(f"project receipt held job=#{record.get('job_id')}: " + ("its retry is to come" if held else "a quiet look"))
+            elif first and ended:
+                end_receipt(state_dir, found.id, topic, key, record, whole)
+            elif first and is_member and status == "waiting_user" and topic_first.enabled() and not triage.enabled():
+                asked_receipt(state_dir, found.id, topic, record)  # 话题优先: the lead knows what the owner was asked; wakes no one.
+            if first and is_member:
+                project_context.turn_to_library(state_dir, found.id, topic, record, log)  # COVEY_PROJECT_MEMORY=1: its artifacts and delivery.
+        if not is_lead and status in RECEIPT_ENDS and not held and not quiet:
+            notify_external_watchers(log, state_dir, topic, chat, record, whole or str(record.get("result_file_path") or ""))
     except KeyError:
         return  # The project's record is gone.
     except Exception as exc:  # noqa: BLE001 - the task's end does not depend on it
         log(f"project receipt after job #{job_field(job, 'job_id')} failed: {type(exc).__name__}")
+
+
+def _watching_projects(state_dir, chat, topic, label, now) -> list[dict]:
+    """Active projects in ``chat`` that do not own ``topic`` yet explicitly reference ``label`` (e.g. T99) in an open
+    non-owner checklist item or in their latest recent note while no member topic is running."""
+    if not re.fullmatch(r"T\d+", label):
+        return []
+    pat = re.compile(rf"(?<![A-Za-z0-9]){re.escape(label)}(?![0-9])", re.IGNORECASE)
+    found = []
+    for proj in projects.records(state_dir, chat):
+        if proj.get("state") != projects.ACTIVE:
+            continue
+        threads = [t for t in proj.get("threads") or () if isinstance(t, str)]
+        if topic == proj.get("lead_topic_id") or topic in threads:
+            continue
+        matched = False
+        for item in project_checklist.items(proj):
+            if item.get("state") in (project_checklist.OPEN, project_checklist.BLOCKED) and item.get("waiting_on") != project_checklist.OWNER:
+                haystack = " ".join((str(item.get("topic") or ""), *(str(t) for t in item.get("topics") or ()),
+                                     str(item.get("gap") or "")))
+                if pat.search(haystack):
+                    matched = True
+                    break
+        if not matched and not open_turns(state_dir, threads):
+            notes = proj.get("notes") or ()
+            last = notes[-1] if notes and isinstance(notes[-1], dict) else {}
+            if last and now - float(last.get("at") or 0) <= DAY and pat.search(str(last.get("text") or "")):
+                matched = True
+        if matched:
+            found.append(proj)
+    return found
+
+
+def notify_external_watchers(log, state_dir, topic, chat, record, whole="") -> int:
+    """Write one ``external_end`` receipt to each active project watching external topic ``topic`` when a turn ends."""
+    label = topic_label(Path(state_dir), topic)
+    if not label:
+        return 0
+    watchers = _watching_projects(state_dir, chat, topic, label, time.time())
+    if not watchers:
+        return 0
+    status = str(record.get("status") or "")
+    job_tag = f"#{record.get('job_id')}"
+    checkpoint = str(record.get("checkpoint_path") or "")
+    cp = read_checkpoint(Path(checkpoint)) if checkpoint else {}
+    head = f"关注的外部话题 {label} 的任务 {job_tag} {RESULTS.get(status, status)}"
+    tail = f"（全文 {whole}）" if whole else ""
+    room = max(80, min(END_SUMMARY_CHARS, RECEIPT_CHARS - len(head) - len(tail) - 2))
+    said = turn_summary(record, cp, room)
+    body = head + (f"：{said}" if said else "") + tail
+    sent = 0
+    for proj in watchers:
+        pid = proj["id"]
+        if any(item.get("kind") == "external_end" and item.get("thread") == topic and job_tag in str(item.get("text") or "")
+               for item in receipts(state_dir, pid)):
+            continue
+        project_lead.add_receipt(state_dir, pid, "external_end", body, thread=topic)
+        log(f"project external watch notified project={pid[:8]} topic={label} job={job_tag}")
+        sent += 1
+    return sent
 
 
 def end_receipt(state_dir, project_id, topic, key, record, whole) -> dict:
@@ -1002,11 +1094,15 @@ def end_receipt(state_dir, project_id, topic, key, record, whole) -> dict:
     ``whole`` where its whole reply is kept ('' for none)."""
     status = str(record.get("status") or "")
     checkpoint = str(record.get("checkpoint_path") or "")
+    cp = read_checkpoint(Path(checkpoint)) if checkpoint else {}
     head = f"{topic_label(Path(state_dir), topic) or topic[:8]} 的任务 #{record.get('job_id')} {RESULTS.get(status, status)}"
+    artifacts = [str(item) for item in (cp.get("artifacts") or ()) if item][:2] if isinstance(cp, dict) else []
+    art_note = f"；产物：{'、'.join(artifacts)}" if artifacts else ""
     tail = f"（全文 {whole}）" if whole else ""
-    said = turn_summary(record, read_checkpoint(Path(checkpoint)) if checkpoint else {},
-                        max(40, min(SUMMARY_CHARS, RECEIPT_CHARS - len(head) - len(tail) - 1)))
-    return project_lead.add_receipt(state_dir, project_id, "thread_end", head + (f"：{said}" if said else "") + tail,
+    room = max(80, min(END_SUMMARY_CHARS, RECEIPT_CHARS - len(head) - len(art_note) - len(tail) - 2))
+    said = turn_summary(record, cp, room)
+    body = head + (f"：{said}" if said else "") + art_note + tail
+    return project_lead.add_receipt(state_dir, project_id, "thread_end", body,
                                     thread=topic, relayed=relayed_to_owner(state_dir, key))
 
 
@@ -1377,7 +1473,7 @@ class ProjectLoop:
         topics = [lead, *(record.get("threads") or ())]
         if running_turns(state, topics) or self.behind():
             return
-        if not movable(state, topics, pending):
+        if not movable(state, topics, pending, record):
             return self.unstall(record, state)  # Only the owner's answer is awaited now: no stall, and none left over.
         pid = record["id"]
         receipts = self.inbox(state, pid)
@@ -1389,7 +1485,13 @@ class ProjectLoop:
         if not marker:
             if now - activity > projects.stall_seconds():
                 minutes = int((now - activity) // 60)
-                project_lead.add_receipt(state, pid, "stalled", f"专项还有要做的事，已经 {minutes} 分钟没有任务在跑，也没有新的回执。", at=now)
+                open_items = open_checklist_work(record)
+                if open_items and not pending:
+                    text = (f"专项还有未完成项（{'、'.join(open_items[:4])}），已经 {minutes} 分钟没有任务在跑、也没有等用户回答的问题："
+                            "请检查外部依赖并推进下一步、发 project_ask 请用户定夺，或把等待用户的条目标成 waiting_on=owner。")
+                else:
+                    text = f"专项还有要做的事，已经 {minutes} 分钟没有任务在跑，也没有新的回执。"
+                project_lead.add_receipt(state, pid, "stalled", text, at=now)
                 projects.update(state, pid, lambda data: data.__setitem__("stall", {"at": now, "activity": activity}), stamp=False)
             return
         if now - float(marker.get("at") or now) > projects.stall_seconds():
@@ -1442,12 +1544,19 @@ class ProjectLoop:
         if ctx.topic_id != topic:
             return False
         text = OWNER_START_TEXT if owner else WAKE_TEXT
+        prompt = text
+        if owner:
+            from covey.core.attachments import attachment_block, attachments_from_dicts
+
+            origin_items = attachments_from_dicts((record.get("origin") or {}).get("attachments"))
+            if origin_items:
+                prompt = text + "\n\n" + "\n".join(attachment_block(origin_items))
         append_history(ctx.history_path, "user", text, {"message_id": message})
         # The Bridge's wake-up (WAVE12 C1 ``wake``): it answers no question the lead still waits on (C4 ①), its words are
         # not the owner's, and it sends nothing as his (core/turn_source.py BEHAVIOR); his message in its origin makes
         # him there all the same (C5), its words still the Bridge's.
         source = turn_source.stamp(turn_source.WAKE, origin={"message_id": owner} if owner else None)
-        return app.submission.enqueue_chat_job(ctx, text, chat, message, prompt_content=text,
+        return app.submission.enqueue_chat_job(ctx, text, chat, message, prompt_content=prompt,
                                                **({"source": source} if source else {})) is not None
 
 

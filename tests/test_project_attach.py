@@ -49,7 +49,7 @@ class AttachTest(unittest.TestCase):
         # The ones on first, then stopped, folded away and finished (the order a long list is cut in).
         self.assertEqual(list(rows), ["aaa111", "ccc333", "bbb222", "ddd555"])
         self.assertIn("做完，用户再说话会重开", rows["ddd555"])  # The owner's words for it still reach its lead (T574).
-        self.assertEqual(rows["aaa111"], "aaa111 · 迁移订单库 · 在做 · 目标：把订单库迁到新集群，周末前要有结果")
+        self.assertEqual(rows["aaa111"], "aaa111 · 迁移订单库 · 在做 · 目标：把订单库迁到新集群，周末前要有结果 第二行不要")
         self.assertIn("收起", rows["bbb222"])
         self.assertIn("停住", rows["ccc333"])
 

@@ -64,16 +64,18 @@ class MemberRevisitTest(RevisitCase):
             self.tick(after=MINUTE)  # The thread's look does not purge it either.
             self.assertEqual(self.record()["state"], records.PENDING)
         self.assertEqual(said, [])
-        self.assertTrue(revisits.drop_for_project(self.state, self.topic, said.append))  # Off: as before.
+        with mock.patch.dict(os.environ, {topic_first.SWITCH: "0"}):
+            self.assertTrue(revisits.drop_for_project(self.state, self.topic, said.append))  # Off: as before.
         self.assertEqual(self.record(), {})
 
     def test_the_rule_and_the_long_wait_follow_the_switch(self):
         self.join()
         app, ctx = self.route("src")
         job = make_job(topic_id=self.topic, chat_id="chat")
-        self.assertEqual((Runs._revisit_note(self.ctx, job), Runs.waits_of(self.ctx, job)), ("", WAIT_LEAD))
-        self.assertNotIn(revisits.REVISIT_RULE, app.runs._system_notes(ctx, job))
-        self.assertFalse(revisits.may_revisit(self.state, self.topic, "chat"))
+        with mock.patch.dict(os.environ, {topic_first.SWITCH: "0"}):
+            self.assertEqual((Runs._revisit_note(self.ctx, job), Runs.waits_of(self.ctx, job)), ("", WAIT_LEAD))
+            self.assertNotIn(revisits.REVISIT_RULE, app.runs._system_notes(ctx, job))
+            self.assertFalse(revisits.may_revisit(self.state, self.topic, "chat"))
         with mock.patch.dict(os.environ, TOPIC_FIRST):
             self.assertIn(revisits.REVISIT_RULE, Runs._revisit_note(self.ctx, job))
             # The rules at the system level (one session keeps them) have the same note, the turn's message then none.
@@ -150,7 +152,8 @@ class QuietLookTest(Case):
         self.assertEqual(project_loop.unread(self.state, PID), [])
 
     def test_off_the_quiet_look_is_a_receipt_as_before(self):
-        self.look(unchanged=True, revisit={"minutes": 5})
+        with mock.patch.dict(os.environ, {topic_first.SWITCH: "0"}):
+            self.look(unchanged=True, revisit={"minutes": 5})
         self.assertEqual(len(project_loop.unread(self.state, PID)), 1)
 
 
@@ -183,9 +186,10 @@ class RetryHeldTest(Loop):
         return [item["text"] for item in project_loop.unread(self.state, PID)]
 
     def test_off_the_failure_is_a_receipt_and_wakes_the_lead_at_once(self):
-        self.limited()
-        self.assertEqual(len(self.texts()), 1)
-        self.loop.tick(NOW + 5)
+        with mock.patch.dict(os.environ, {topic_first.SWITCH: "0"}):
+            self.limited()
+            self.assertEqual(len(self.texts()), 1)
+            self.loop.tick(NOW + 5)
         self.assertEqual(len(self.queued), 1)
 
     def test_on_the_retrys_end_is_the_receipt_and_the_failure_none(self):
@@ -259,9 +263,10 @@ class WakeTest(Loop):
         write_job(self.state, "k-o42", topic_id=OTHER, chat_id=CHAT, job_id=42, message_id="om_o42", status=status)
 
     def test_off_every_receipt_wakes_as_before(self):
-        self.other()
-        self.receipt("joined", "整理专项把话题归进了这个专项")
-        self.loop.tick(NOW + 5)
+        with mock.patch.dict(os.environ, {topic_first.SWITCH: "0"}):
+            self.other()
+            self.receipt("joined", "整理专项把话题归进了这个专项")
+            self.loop.tick(NOW + 5)
         self.assertEqual(len(self.queued), 1)
 
     def test_a_topic_taken_in_or_let_go_wakes_nobody(self):
@@ -326,9 +331,10 @@ class WakeTest(Loop):
         self.assertEqual(len(self.queued), 2)
 
     def test_off_a_done_end_wakes_at_once_while_others_run(self):
-        self.other()
-        self.ended()
-        self.loop.tick(NOW + 5)
+        with mock.patch.dict(os.environ, {topic_first.SWITCH: "0"}):
+            self.other()
+            self.ended()
+            self.loop.tick(NOW + 5)
         self.assertEqual(len(self.queued), 1)
 
 class AskedReceiptTest(Case):
@@ -361,7 +367,8 @@ class AskedReceiptTest(Case):
         self.assertEqual(project_loop.unread(self.state, PID), [])
 
     def test_off_nothing_as_before(self):
-        self.ask(questions=[{"id": "q1", "header": "扩几台"}])
+        with mock.patch.dict(os.environ, {topic_first.SWITCH: "0"}):
+            self.ask(questions=[{"id": "q1", "header": "扩几台"}])
         self.assertEqual(project_loop.unread(self.state, PID), [])
 
 

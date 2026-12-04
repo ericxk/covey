@@ -66,7 +66,8 @@ TEXT = 200  # Characters of one goal, decision or memory entry (a note's copy in
 # 字 of one note or finish summary (project_note, project_finish), counted as the lead counts them (core/text.py zi_count):
 # the owner gets it whole (app/project/project_loop.py report_out), so one longer is refused, not cut (app/project/project_tools.py text_of strict).
 NOTE_TEXT = 600
-LINE = 120
+LINE = 260
+RECEIPT_CHARS = 1200
 INBOX_ROWS = 20
 GOOD_ENDS = frozenset({"done", "waiting_user", "continued"})  # A turn that took its inbox and answered.
 
@@ -220,7 +221,7 @@ def topic_first_lines(rules) -> tuple:
     they are."""
     return tuple(new for rule in rules for new in TOPIC_FIRST_LINES.get(rule, (rule,)))
 TRIAGE_RULES = (
-    "- 分流：话题选择题会先交给你（专项状态“交给你的话题问题”），3 分钟内不处理则转给用户。"
+    "- 分流：话题选择题会先交给你（专项状态“交给你的话题问题”），1 分钟内不处理则转给用户。"
     "仅依据用户定的规矩、同范围有效决定或原话用 project_answer 代答（标“负责人记的”不能单独作依据），答案写选项原文；用户不同意会在话题里说。",
     f"- 拿不准、缺依据、涉及{ASK_SHORT}或撤不回的操作，用 project_escalate 转给用户并写清 why；自由文字题不交给你。" + OWNER_FIXED,
 )
@@ -311,6 +312,23 @@ def inbox_dir(state_dir, project_id) -> Path:
     return projects.folder(state_dir) / project_id / "inbox"
 
 
+_RECEIPT_TAIL_RE = re.compile(r"（(?:全文|原话全文见)\s+[^）]+）$")
+
+
+def clip_receipt(text, limit=RECEIPT_CHARS) -> str:
+    """Collapse whitespace and clip ``text`` to ``limit`` characters with an ellipsis, keeping a trailing full-text file
+    reference intact when present."""
+    body = " ".join(str(text or "").split())
+    if len(body) <= limit:
+        return body
+    match = _RECEIPT_TAIL_RE.search(body)
+    if match and len(match.group(0)) < limit - 20:
+        tail = match.group(0)
+        head = body[:match.start()].rstrip()
+        return cut(head, limit - len(tail)) + tail
+    return cut(body, limit)
+
+
 def add_receipt(state_dir, project_id, kind, text, thread="", at=None, relayed=False, message_id="") -> dict:
     """One receipt in the inbox (what a member's turn did, a question held, what the owner said in a member topic): a file of
     its own, named in the order they came, so writers never share one. ``label``: its topic's number (T12) as it is when
@@ -322,7 +340,7 @@ def add_receipt(state_dir, project_id, kind, text, thread="", at=None, relayed=F
     label = topic_label(Path(state_dir), thread) if thread else ""
     item = {"id": f"{int(stamp * 1000):013d}-{secrets.token_hex(2)}", "kind": str(kind)[:20], "thread": thread,
             **({"label": label} if label else {}),
-            "text": " ".join(str(text or "").split())[:500], "at": stamp, "taken_by": "",
+            "text": clip_receipt(text, RECEIPT_CHARS), "at": stamp, "taken_by": "",
             **({"relayed": True} if relayed else {}), **({"message_id": str(message_id)} if message_id else {})}
     write_json(inbox_dir(state_dir, project_id) / (item["id"] + ".json"), item, ensure_ascii=False, indent=1)
     return item
@@ -473,7 +491,7 @@ def member_row(state_dir, topic_id) -> dict:
     artifacts = [str(item) for item in artifacts if item] if isinstance(artifacts, list) else []
     return {"topic_id": topic_id, "label": topic_label(state_dir, topic_id) or topic_id[:8],
             "title": topic_title(state_dir, topic_id) or "（没有标题）", "status": status_words,
-            "said": cut(said, LINE), "artifacts": [cut(item, LINE) for item in artifacts[:3]],
+            "said": cut(said, LINE), "artifacts": artifacts[:3],
             "live": status in RUNNING or status == "waiting_user", "waiting": status == "waiting_user",
             "ended": status in ENDED or status == "continued"}
 
@@ -760,7 +778,7 @@ GAPS_HEAD = "没处理的协作缺口（处理完用 project_checklist 的 close
 OWNER_WORDS_HEAD = "用户在专项里说过的话（最近几条，替用户答题时可以写 msg:消息 id 作依据）："
 OWNER_PREFIXES = ("om_", WEB_PREFIX)  # The message ids of the owner's own words the Bridge took in: Feishu's, the web page's.
 OWNER_WORDS_SHOWN = 5
-OWNER_WORDS_TEXT = 100
+OWNER_WORDS_TEXT = 240
 FIRST_KINDS = (collab.RECEIPT_GAP, "question", "owner_choice", "start", "owner_said")  # The receipts the lead looks at first.
 CONSULTS_SHOWN = 3  # The consults' receipts the inbox shows; the others are counted.
 

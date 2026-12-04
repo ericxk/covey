@@ -475,26 +475,45 @@ def materials(words, full) -> tuple:
         typed = "\n".join(line for line in words.split("\n") if not line.startswith("[合并转发")).strip()
         head, base = (base[:-len(typed)].strip(), typed) if typed and base.endswith(typed) else (base, "")
     material = "\n\n".join(part for part in (head, tail) if part)
+    if not material and words and full.startswith(words + "\n\n"):
+        material = full[len(words):].strip()
     return (words, material) if material else (full, "")
+
+
+def quoted_parts(text) -> tuple[str, str]:
+    """(owner's own words, full text including attached materials under MATERIAL_HEAD) quoted by a handoff starting
+    with NOTE; ('', '') for any other text or one that quotes nothing."""
+    text = str(text or "")
+    if not text.startswith(NOTE):
+        return "", ""
+    quotes, full_quotes, mode = [], [], ""
+    for line in text.split("\n"):
+        if line.startswith(QUOTE_HEADS):
+            quotes.append([])
+            full_quotes.append([])
+            mode = "words"
+        elif line == MATERIAL_HEAD and full_quotes:
+            mode = "material"
+            if full_quotes[-1] and full_quotes[-1][-1] != "":
+                full_quotes[-1].append("")
+        elif mode == "words" and line.startswith(">"):
+            body = line[1:].removeprefix(" ")
+            quotes[-1].append(body)
+            full_quotes[-1].append(body)
+        elif mode == "material" and line.startswith(">"):
+            full_quotes[-1].append(line[1:].removeprefix(" "))
+        else:
+            mode = ""
+    words = "\n\n".join("\n".join(lines).strip() for lines in quotes if "".join(lines).strip())
+    full = "\n\n".join("\n".join(lines).strip() for lines in full_quotes if "".join(lines).strip())
+    return words, full or words
 
 
 def quoted_words(text) -> str:
     """The owner's words a handoff (``handoff_prompt``: a text that starts with NOTE) quotes, each quote's lines
     without their "> ", the quotes apart by a blank line; '' for any other text (the owner's own message in the
     thread) or one that quotes nothing."""
-    text = str(text or "")
-    if not text.startswith(NOTE):
-        return ""
-    quotes, inside = [], False
-    for line in text.split("\n"):
-        if line.startswith(QUOTE_HEADS):
-            quotes.append([])
-            inside = True
-        elif inside and line.startswith(">"):
-            quotes[-1].append(line[1:].removeprefix(" "))
-        else:
-            inside = False
-    return "\n\n".join("\n".join(lines).strip() for lines in quotes if "".join(lines).strip())
+    return quoted_parts(text)[0]
 
 
 def quote_lines(owner: Asked) -> list:
@@ -528,11 +547,11 @@ def handoff_prompt(kind, *, label, title, task, owner: Asked, items=(), extra=""
     who = "负责人" if owner.lead else "管家"
     parts = [note(kind, label=label, title=title, owner=owner, source=source),
              f"任务说明（{who}整理）：\n" + task + (f"\n{who}补充：{extra}" if extra else "")]
-    if owner.lead and owner.words:
+    if owner.lead and (owner.words or owner.model_words):
         parts.append("\n".join([LEAD_QUOTE, *quote_lines(owner)]))
     if owner.lead and items:
         parts.append(f"负责人转给你的附件：{summary(items)}（见下方“收到的附件”）")
-    if not owner.lead and (owner.words or items):
+    if not owner.lead and (owner.words or owner.model_words or items):
         quoted = quote_lines(owner)
         if items:
             quoted.append(f"附件：{summary(items)}（见下方“收到的附件”）")

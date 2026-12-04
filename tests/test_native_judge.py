@@ -701,7 +701,7 @@ class RoutingTest(unittest.TestCase):
         """T924: gemini-4-neon at low answered 分流 in 9.8 to 16.6 s, and the old 10 s cut five of eight off (each a new track);
         Claude Code's one-shot keeps its 6 s."""
         self.assertEqual(track_judge.limit_ms({}, native=True), 40000)
-        self.assertEqual(track_judge.limit_ms({}), 6000)
+        self.assertEqual(track_judge.limit_ms({}), 12000)
         self.assertEqual(track_judge.limit_ms({"COVEY_TRACK_JUDGE_MS": "25000"}, native=True), 25000)
         self.assertEqual(track_judge.limit_ms({"COVEY_TRACK_JUDGE_MS": "45000"}, native=True), 45000)
         self.assertEqual(track_judge.limit_ms({"COVEY_TRACK_JUDGE_MS": "999999"}, native=True), 60000)

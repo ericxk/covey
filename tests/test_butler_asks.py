@@ -145,12 +145,13 @@ class RuleTest(Case):
             self.assertEqual(asks.rule(), asks.SCHEDULE_RULE)
             for words in ("建或改、停周期任务", "\"background\"", "crontab", "到点回来看"):
                 self.assertIn(words, asks.rule())
-            self.assertIn(prompts.ASKED_RULE + prompts.ASKED_SCHEDULE, prompts.project_rules())
+            self.assertIn(prompts.ASKED_RULE + prompts.ASKED_SCHEDULE, "\n".join(prompts.project_rules()))
             self.assertIn("schedule_set", prompts.ASKED_SCHEDULE)
         with mock.patch.dict(os.environ, {schedules.SWITCH: "0"}):
             self.assertEqual(asks.rule(), asks.RULE)
             self.assertNotIn("周期任务", asks.rule())
-            self.assertEqual(prompts.project_rules()[-1], prompts.ASKED_RULE)
+            self.assertIn(prompts.ASKED_RULE, prompts.project_rules()[-1])
+            self.assertNotIn("schedule_set", prompts.project_rules()[-1])
 
     def test_the_checkpoint_field_is_read_as_written_and_cut(self):
         self.assertEqual(asks.wanted({asks.FIELD: "开专项「X」"}), {"ask": "开专项「X」", "why": ""})

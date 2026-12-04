@@ -74,8 +74,9 @@ OPTION_PATTERNS = (
 QUESTION_MARKS = ("?", "？")
 
 # Rule 8: a correction of what the owner just said, started within CORRECTION_SECONDS of it.
-CORRECTION_SECONDS = 60
-CORRECTION_PREFIXES = ("不对", "不是", "错了", "我是说", "我的意思是", "补充", "另外", "改成", "换成", "等一下", "对，", "对,")
+CORRECTION_SECONDS = 180
+CORRECTION_PREFIXES = ("不对", "不是", "错了", "我是说", "我的意思是", "补充", "另外", "改成", "换成", "等一下", "对，", "对,",
+                       "再补一句", "刚才那条", "接着刚才")
 
 # Why a message that quotes nothing is ``new`` when no live task may take it (each is a turn the Bridge started).
 UNJOINED = "unjoined"

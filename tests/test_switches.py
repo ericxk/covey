@@ -43,11 +43,11 @@ class SwitchesTests(unittest.TestCase):
         from covey.app.project import topic_promote
         from covey.app.panels.overview import Overview
         from covey.core import butler_tracks, knowledge, memory, project_proposals, projects, quiet_hours, revisits, schedules
-        from covey.core import env as cenv, topic_seen, triage
+        from covey.core import env as cenv, topic_first, topic_seen
         readers = {
             "COVEY_PROJECTS": projects.enabled, "COVEY_PROJECT_AUTOWAKE": projects.autowake_enabled,
             "COVEY_PROJECT_ASK": projects.ask_enabled, "COVEY_PROJECT_MEMORY": projects.memory_enabled,
-            "COVEY_PROJECT_TRIAGE": triage.enabled, "COVEY_PROJECT_TIDY": project_proposals.mode,
+            "COVEY_TOPIC_FIRST": topic_first.enabled, "COVEY_PROJECT_TIDY": project_proposals.mode,
             "COVEY_PROJECT_UPGRADE": upgrade.mode, "COVEY_REVISIT": revisits.enabled, "COVEY_SCHEDULES": schedules.enabled,
             "COVEY_MEMORY": memory.enabled, "COVEY_MEMORY_LEARN": memory.learning, "COVEY_KNOWLEDGE": knowledge.enabled,
             "COVEY_PINNED_OVERVIEW": Overview.enabled,

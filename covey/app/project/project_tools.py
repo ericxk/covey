@@ -1261,7 +1261,7 @@ def project_escalate(env, request):
         return reply(False, str(exc))
     rows = triage_flow.held_questions(env.state_dir, {ctx.topic_id})
     if not rows:
-        return reply(False, "这个话题现在没有交给你的问题（可能已经转给用户，或超过 3 分钟了）。")
+        return reply(False, "这个话题现在没有交给你的问题（可能已经转给用户，或超过 1 分钟了）。")
     sent = [triage_flow.escalate(env, row, why, by="lead", **extra) for _, row in rows]
     acted(env, pid, request, "escalate")
     label = topic_label(Path(env.state_dir), ctx.topic_id) or ctx.topic_id[:8]

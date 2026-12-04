@@ -59,7 +59,7 @@ from covey.core.track_route import LIVE_PHASES, LiveJob, Message
 
 MODEL = "haiku"  # Claude Code's model when a caller names none here: the tests' and an older caller's default.
 CONFIDENCE_MIN = 0.7
-DEFAULT_MS = 6000  # A Claude Code one-shot on Haiku: about 3.4 s from a cold start (with 3000 and no standby most timed out).
+DEFAULT_MS = 12000  # A Claude Code one-shot on Haiku (cold start plus slower bursts; 6000 cut off slow starts as false new tracks).
 # A native Harness's own CLI answering (``ask_native``): a new process each question, 5 to 7 s through Codex (up to 11, codex-cli
 # 0.171.0); through Antigravity (agy 1.5.18) on gemini-4-neon at low 9.8 to 16.6 s, at medium and high 10.6 to 12.1 (T924:
 # 10 s cut five of eight off, each one a new track the owner had not asked for). The message waits on it: no more than this.
@@ -69,8 +69,8 @@ NATIVE_MS = 40000
 MIN_MS, MAX_MS = 200, 60000
 CLAUDE = "claude"  # COVEY_TRACK_JUDGE's channel through the Bridge's one-shot (``mode``), and what the log says of it.
 ENVELOPE = ""  # ``answer_text``'s ``via`` for an answer in the JSON envelope (every one but a ``cmd:`` channel's).
-MAX_TASKS = 3
-CLIP = 300
+MAX_TASKS = 5
+CLIP = 500
 STDERR_KEPT = 300
 FLAG = "--no-session-persistence"
 # What keeps the model's input small: without them Claude Code puts the working directory's project settings and

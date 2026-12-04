@@ -39,13 +39,13 @@ from covey.app.answers import TOOL, AnswerBy, AnswerIncomplete, answer_fields
 from covey.core.turn_source import PARTY_BUTLER
 from covey.app.butler.butler_env import reply
 from covey.app.panels.overview import UNSET_PHASES
-from covey.core import butler_requests, butler, butler_settings, butler_tracks, devices, principles, projects, turn_words
+from covey.core import butler_requests, butler, butler_settings, butler_tracks, devices, principles, projects, triage, turn_words
 from covey.core import topics
 from covey.core.butler import butler_topic_id
 from covey.core.butler_opened import done, record_path
 from covey.core.checkpoint import (checkpoint_delivery, checkpoint_steps, current_step, step_words, turn_summary)
 from covey.core.checkpoint import current as current_checkpoint
-from covey.core.jobs import job_path, jobs_dir, read_job_record, upsert_job_record
+from covey.core.jobs import job_path, jobs_dir, read_job_record, topic_job_records, upsert_job_record
 from covey.core.locks import resource_lock
 from covey.core.metrics import step_age
 from covey.core.loops import every
@@ -215,8 +215,26 @@ def title(env, topic_id):
     return topic_title(Path(env.state_dir), topic_id) or "（没有标题）"
 
 
-def resolve(env, chat, ref, records=None):
-    """(topic_id, its records) of the owner's topic ``ref`` names (T12, 412, a topic id); ValueError otherwise."""
+def _lead_resolve(env, chat, ref):
+    """(lead_topic_id, its records) when ``ref`` names a project's id or lead topic id in ``chat``; None otherwise."""
+    if butler_tracks.track_of(ref, chat) is not None:
+        return None
+    if re.fullmatch("[0-9a-f]{16,128}", ref) and topic_data(env, ref).get("chat_id") == chat:
+        found = projects.topic_project(env.state_dir, ref)
+        if found is not None and found.role == projects.LEAD:
+            return ref, sorted(topic_job_records(env.state_dir, ref), key=job_number)
+    matches = [rec for rec in projects.records(env.state_dir, chat)
+               if rec.get("id") == ref or (len(ref) >= 4 and str(rec.get("id") or "").startswith(ref))]
+    if len(matches) == 1:
+        lead_id = str(matches[0].get("lead_topic_id") or "")
+        if lead_id:
+            return lead_id, sorted(topic_job_records(env.state_dir, lead_id), key=job_number)
+    return None
+
+
+def resolve(env, chat, ref, records=None, *, allow_lead=False):
+    """(topic_id, its records) of the owner's topic ``ref`` names (T12, 412, a topic id, or a project id / lead topic
+    id when ``allow_lead`` is True for read-only butler inspection); ValueError otherwise."""
     ref = str(ref or "").strip()
     records = topic_jobs(env.state_dir, chat) if records is None else records
     match = re.fullmatch(r"[Tt]?(\d+)", ref)
@@ -228,6 +246,10 @@ def resolve(env, chat, ref, records=None):
         raise ValueError(f"用户的私聊里没有话题 T{wanted}")
     if ref in records:
         return ref, records[ref]
+    if allow_lead:
+        lead = _lead_resolve(env, chat, ref)
+        if lead is not None:
+            return lead
     if re.fullmatch("[0-9a-f]{16,128}", ref) and topic_data(env, ref).get("chat_id") == chat \
             and not butler.is_butler_topic(ref, chat):
         return ref, []
@@ -258,7 +280,8 @@ def topic_row(env, topic_id, records, questions, unseen, now):
               "recent": now - moved <= RECENT}
     group = next((name for name in GROUPS if groups[name]), "")
     if questions:
-        said = "问：" + turn_words.ask_words(questions[-1], 40)
+        prefix = "分流中：" if triage.held(questions[-1]) else "问："
+        said = prefix + turn_words.ask_words(questions[-1], 40)
     elif groups["running"]:
         phase = str(latest.get("phase") or "")
         doing = phase if phase not in UNSET_PHASES else ""
@@ -286,7 +309,7 @@ def topics_list(env, request):
     limit = args.get("limit") if type(args.get("limit")) is int else LIMIT
     limit = max(1, min(MAX_LIMIT, limit))
     query = str(args.get("query") or "").strip().lower()
-    now, questions = time.time(), topic_questions(env.state_dir, chat)
+    now, questions = time.time(), topic_questions(env.state_dir, chat, include_held=True)
     records = topic_jobs(env.state_dir, chat)
     state = Path(env.state_dir)
     read = board_read.read(state, chat, now, keep=pins.kept(state, chat) if pins.laid() else ())
@@ -315,7 +338,11 @@ def topics_list(env, request):
 
 def question_lines(question):
     """A pending question record as lines: each question, its options, single or multiple choice."""
-    lines = [f"等你（{stamp(asked_at(question))} 问的）："]
+    if triage.held(question):
+        minutes = max(1, triage.DEADLINE // 60)
+        lines = [f"等待负责人分流（{stamp(asked_at(question))} 问的，最多 {minutes} 分钟后自动转给你）："]
+    else:
+        lines = [f"等你（{stamp(asked_at(question))} 问的）："]
     for q in question.get("questions") or []:
         options = [str(o.get("label") or "") for o in q.get("options") or [] if isinstance(o, dict)]
         head = f"- [{q.get('id')}] {q.get('header') + '：' if q.get('header') else ''}{q.get('question') or ''}"
@@ -424,11 +451,18 @@ def topic_read(env, request):
         shown, result_chars, text_chars = turns_asked(records, request.args)
         lines = [f"管家（同时做几件事的各路合在一起，按编号） · {topic_id}"]
     else:
-        topic_id, records = resolve(env, chat, request.args.get("topic"))
+        topic_id, records = resolve(env, chat, request.args.get("topic"),
+                                    allow_lead=not butler_topics.lead_of(env, request))
         shown, result_chars, text_chars = turns_asked(records, request.args)
         data = topic_data(env, topic_id)
-        lines = [f"{label(env, topic_id, data)} · {title(env, topic_id)} · 工作区 {data.get('workspace_name') or '—'} · "
-                 f"{harness_title(env, str(data.get('harness_id') or ''))} · {topic_id}"]
+        found_project = projects.topic_project(env.state_dir, topic_id)
+        if found_project is not None and found_project.role == projects.LEAD:
+            proj = projects.read_record(env.state_dir, found_project.id) or {}
+            lines = [f"专项「{proj.get('name') or '专项'}」负责人（{found_project.id}） · "
+                     f"{harness_title(env, str(data.get('harness_id') or ''))} · {topic_id}"]
+        else:
+            lines = [f"{label(env, topic_id, data)} · {title(env, topic_id)} · 工作区 {data.get('workspace_name') or '—'} · "
+                     f"{harness_title(env, str(data.get('harness_id') or ''))} · {topic_id}"]
     if not shown:
         lines.append("还没有任务。")
     for record in shown:
@@ -442,7 +476,7 @@ def topic_read(env, request):
         if record.get("result_file_path"):  # The whole reply (C7: a member turn's, an over-long one sent as a file).
             lines.append(f"  结果全文：{record['result_file_path']}")
         lines += checkpoint_lines(record)
-    asked = topic_questions(env.state_dir, chat).get(topic_id, [])
+    asked = topic_questions(env.state_dir, chat, include_held=True).get(topic_id, [])
     for question in asked:
         lines += ["", *question_lines(question)]
     return reply(True, "\n".join(lines), topic_id=topic_id, pending_questions=len(asked))
@@ -615,7 +649,7 @@ def question_answer(env, request):
     if found is None:
         return reply(False, f"{label(env, topic_id)} 现在不能回答（话题的 Harness 不可用或记录读不了）。")
     app, ctx, _ = found
-    asked = app.questions.pending_questions(ctx, chat)
+    asked = app.questions.pending_questions(ctx, chat, include_held=True)
     if not asked:
         return reply(False, f"{label(env, topic_id)} 没有等用户回答的问题。")
     record = asked[-1]  # The newest: an older one still pending is folded under it once its card shows.
@@ -623,6 +657,23 @@ def question_answer(env, request):
     owner = butler_handoff.asked(env.state_dir, request.job_key) if request.job_key else butler_handoff.Asked()
     if not owner.message_id:
         return reply(False, NO_OWNER_MESSAGE.format(topic=label(env, topic_id)))
+    if triage.held(record):
+        from covey.app.project import project_lead
+        from covey.core.questions import question_card_lock, update_question
+
+        qpath = Path(env.state_dir) / "questions" / (record["token"] + ".json")
+        with question_card_lock(qpath):
+            updated = update_question(
+                qpath,
+                lambda row: {**triage.moved(row, triage.ESCALATED, why="用户通过管家直接回答", by="owner",
+                                            at=time.time()), "display_pending": False}
+                if triage.held(row) else None,
+            )
+        if updated:
+            info = triage.of(record)
+            if info.get("project") and info.get("receipt_id"):
+                project_lead.settle_receipt(env.state_dir, info["project"], info["receipt_id"], "用户已直接回答")
+            record = updated
     fields = answer_fields(record, request.args.get("answers"), proxy_note(owner))
     try:
         # Who the butler's turn answers (its record's sender) and on which of his messages: the owner's answer given to the

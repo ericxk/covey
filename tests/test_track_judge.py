@@ -137,7 +137,7 @@ class ClaudeChannelTest(Base):
 
     def test_what_the_model_is_given(self):
         self.say(reply("new", None, 0.9))
-        self.ask("x" * 500, question="问" * 400, quote="引" * 301)
+        self.ask("x" * 600, question="问" * 600, quote="引" * 600)
         record = self.recorded()[0]
         self.assertEqual(Path(record["cwd"]).resolve(), (self.dir / "state" / "track-judge").resolve())
         sent = json.loads(record["stdin"])
@@ -147,19 +147,19 @@ class ClaudeChannelTest(Base):
         self.assertEqual(len(sent["question"]), track_judge.CLIP + 1)
         self.assertEqual(sent["tasks"][1], {"index": 2, "phase": "paused", "request": "翻译 README"})
 
-    def test_no_question_and_no_quote_are_left_out_and_only_the_newest_three_tasks_are_listed(self):
+    def test_no_question_and_no_quote_are_left_out_and_only_the_newest_tasks_are_listed(self):
         self.say(reply("new", None, 0.9))
-        many = tuple(LiveJob(i, f"j{i}", "running", f"任务 {i}", NOW - 1000 + i * 10, 0) for i in range(1, 5)) + (
-            LiveJob(5, "j5", "done", "没在做", NOW, 0),)
+        many = tuple(LiveJob(i, f"j{i}", "running", f"任务 {i}", NOW - 1000 + i * 10, 0) for i in range(1, 7)) + (
+            LiveJob(7, "j7", "done", "没在做", NOW, 0),)
         self.ask(live=many)
         sent = json.loads(self.recorded()[0]["stdin"])
         self.assertEqual(sorted(sent), ["message", "tasks"])
-        self.assertEqual([task["request"] for task in sent["tasks"]], ["任务 2", "任务 3", "任务 4"])
+        self.assertEqual([task["request"] for task in sent["tasks"]], ["任务 2", "任务 3", "任务 4", "任务 5", "任务 6"])
 
     def test_a_merge_picks_a_track_among_the_listed_newest_tasks(self):
-        self.say(reply("merge", 3, 0.9))
-        many = tuple(LiveJob(i, f"j{i}", "running", f"任务 {i}", NOW - 1000 + i * 10, 0) for i in range(1, 5))
-        self.assertEqual(self.ask(live=many).target, 4)
+        self.say(reply("merge", 5, 0.9))
+        many = tuple(LiveJob(i, f"j{i}", "running", f"任务 {i}", NOW - 1000 + i * 10, 0) for i in range(1, 7))
+        self.assertEqual(self.ask(live=many).target, 6)
 
     def test_the_code_fence_and_words_around_the_json_are_fine(self):
         self.say('Sure:\n```json\n{"route":"merge","target":1,"confidence":0.8}\n```')
@@ -358,8 +358,8 @@ class CommandChannelTest(Base):
 
 
 class SettingsTest(unittest.TestCase):
-    def test_the_hard_limit_defaults_to_six_seconds_and_is_clamped(self):
-        for value, ms in ((None, 6000), ("", 6000), ("abc", 6000), ("1500", 1500), ("50", track_judge.MIN_MS),
+    def test_the_hard_limit_defaults_to_twelve_seconds_and_is_clamped(self):
+        for value, ms in ((None, 12000), ("", 12000), ("abc", 12000), ("1500", 1500), ("50", track_judge.MIN_MS),
                           ("999999", track_judge.MAX_MS), (" 2500 ", 2500)):
             env = {} if value is None else {"COVEY_TRACK_JUDGE_MS": value}
             self.assertEqual(track_judge.limit_ms(env), ms, value)
@@ -370,9 +370,8 @@ class SettingsTest(unittest.TestCase):
             env = {} if value is None else {"COVEY_TRACK_JUDGE": value}
             self.assertEqual(track_judge.mode(env), expected, value)
 
-    def test_the_default_limit_is_the_documented_six_seconds_and_the_confidence_line_seven_tenths(self):
-        # Claude Code's one-shot takes about 3.4 s from a cold start: no process is kept ready any more (T898).
-        self.assertEqual((track_judge.DEFAULT_MS, track_judge.CONFIDENCE_MIN), (6000, 0.7))
+    def test_the_default_limit_is_the_documented_twelve_seconds_and_the_confidence_line_seven_tenths(self):
+        self.assertEqual((track_judge.DEFAULT_MS, track_judge.CONFIDENCE_MIN), (12000, 0.7))
 
     def test_a_verdict_is_new_unless_told_otherwise(self):
         self.assertEqual(Verdict("new").target, None)

@@ -20,7 +20,7 @@
 | [记忆](#记忆) | `COVEY_MEMORY` | 你在话题里说的长期要求一轮结束后记下，答案卡底部露一行和“不对”“改”（有网页时）按钮；设置卡多「记忆」标签 | `COVEY_MEMORY=0` |
 | [记忆自己长](#记忆) | `COVEY_MEMORY_LEARN`（要 `COVEY_MEMORY` 开着） | 你自己的一轮里说了“以后、别再、记住”这类话，一轮结束后 Bridge 用辅助模型读一遍你的话，长期要求记下（答案卡上一行“记下了”带“不对”；处处适用的先在当地生效、同时进待审核问管不管全局，涉及部署、删除这类事的采纳前不生效）；每轮的记忆块末尾多一行查记忆的命令 | `COVEY_MEMORY_LEARN=0`（`COVEY_MEMORY=0` 时也跟着关） |
 | [知识条目](#知识条目与历史搜索) | `COVEY_KNOWLEDGE` | 管家“记一下”的规则和查以前做过的事的顺序；`COVEY_MEMORY=0` 时话题自己读写知识条目；汇总多“新记的知识”一节 | `COVEY_KNOWLEDGE=0` |
-| [专项的进阶](projects.md#使用者概览) | `COVEY_PROJECT_AUTOWAKE`、`COVEY_PROJECT_ASK`、`COVEY_PROJECT_MEMORY`、`COVEY_PROJECT_TRIAGE`（都要专项开着） | 依次是：话题一轮结束就叫醒负责人（负责人多跑几轮，多花些 token）；专项停住时发卡问你继续、收尾还是停；专项有自己的记忆和资料库；话题的选择题先给负责人分流 | 各设成 `0` |
+| [专项的进阶](projects.md#使用者概览) | `COVEY_PROJECT_AUTOWAKE`、`COVEY_PROJECT_ASK`、`COVEY_PROJECT_MEMORY`、`COVEY_TOPIC_FIRST`（都要专项开着） | 依次是：话题一轮结束就叫醒负责人（负责人多跑几轮，多花些 token）；专项停住时发卡问你继续、收尾还是停；专项有自己的记忆和资料库；[话题优先](projects.md#话题优先)（话题自己闭环、几条线互相咬合才开专项、专项话题也能到点回来看、默认不扣留分流） | 各设成 `0` |
 | [等你的事补卡](architecture.md#等用户的账) | `COVEY_LEDGER_RECONCILE`（默认每 300 秒） | 要你回答的问题卡没发出去时，几分钟内自动补发到它的话题（最多 3 次）；补发了几次、发出几次见设置卡「诊断」和 `bin/covey_ledger.py` | `COVEY_LEDGER_RECONCILE=0`（只记账不补发也不起线程） |
 | [早晚汇总](#早晚汇总) | `COVEY_DIGEST_TIMES`（不设是 `09:30,21:30`，按 Asia/Shanghai） | 到点在私聊发汇总卡；菜单「看板」随时点开看现在等你、停住、在做的事；整理专项的定时、晚间的记忆整理也按这两个时间 | `COVEY_DIGEST_TIMES=off`（也认 `0`、`no`、`none`、`false`；菜单「看板」照旧在） |
 | [手上的事与话题看板](#手上的事与话题看板) | `COVEY_PINNED_OVERVIEW`、`COVEY_PINNED_TOPICS`（话题自动 Pin 要「手上的事」也开着） | 私聊置顶一张「手上的事」；话题自动把等你、在做、有结果的话题 Pin 上。要应用有置顶权限和“消息已读”事件，缺了「飞书应用待补」卡会提示 | 各设成 `0` |
@@ -75,7 +75,7 @@
 | [本机实时通道](runtime-locks.md#本机实时通道) | 已设本机运行锁；网页、看板、手上的事要不经网络盘看到任务的进度 | `COVEY_LIVE_CHANNEL=1` |
 | [定时自动升级](deploy.md#定时自动升级) | 有 `upgrade.json`（机器人的状态目录里，或数据根里；扩展的 `./install`、核心在 git 检出里的 `./install` 装好或升级好后写） | `COVEY_AUTO_UPGRADE=05:00`（每天几点，按 Asia/Shanghai） |
 | [升级时顺带更新 lark-cli](deploy.md#lark-cli-跟着升级) | 服务用的 `lark-cli` 是 npm 全局装的（`PATH` 找到的第一个在 `npm root -g` 下）；没开时 lark-cli 由你自己升级（网页发布要的新版本除外：网页那步自动更新） | `COVEY_LARK_CLI_UPDATE=1` |
-| [话题优先](projects.md#话题优先)（开发中） | 想让话题自己闭环、负责人只在几条线互相咬合时才开；先在一个部署上试 | `COVEY_TOPIC_FIRST=1` |
+| [专项的问题分流](projects.md#专项的问题分流) | 想让话题的选择题先交由负责人分流 1 分钟（默认随 `COVEY_TOPIC_FIRST` 关闭，直接发给用户）；涉及高风险、授权/登录或卡住阻塞的问题始终立即直达用户 | `COVEY_PROJECT_TRIAGE=1` |
 | [条件回看](usage.md#条件回看)和[周期任务的条件满足时](usage.md#周期任务)（开发中） | 话题等的事、或要“一发生就做”的事能用一条命令判断（训练跑完或挂了、权限生效、文件出现、CI 变色）；检查命令由模型或你写、Bridge 没人看着地按间隔跑，话题的只在用户私聊里的本机话题生效 | `COVEY_REVISIT_CHECKS=1` |
 | [仓库出口检查](#仓库出口检查默认关)（校准中） | 话题会往别的业务仓库写文档和提交；先开着看一段时间的命中日志有没有误报 | `COVEY_REPO_CHECK=1` |
 | [仓库出口检查 · 提交前拦](#仓库出口检查默认关)（校准中） | 提示版跑过一段时间、命中日志里没有误报 | `COVEY_REPO_GUARD=1` |
@@ -230,7 +230,7 @@
 | [条件回看](usage.md#条件回看)和周期任务的条件满足时（开发中） | `COVEY_REVISIT_CHECKS=1` | 不多后台线程：检查由 `revisits`、`schedules` 线程排，各最多 2 个 `revisit-check`、`schedule-check` 线程同时跑；用户私聊里本机话题的回看规则多一段；`revisits/` 记录多 `check`、`hit`、`note`、`owner_at`，`schedules/` 记录多 `check`；网页周期任务表单多“条件满足时” |
 | [周期任务](usage.md#周期任务)（默认开） | `COVEY_SCHEDULES=0` 关 | `schedules` 后台线程（没有周期任务时每 30 秒读一次空目录）；管家多 `schedules_list`、`schedule_set` 两个工具；`schedules/` 记录；网页多「周期任务」一页 |
 | [多参与者协作](architecture.md#多参与者协作开发中默认关)（开发中） | `COVEY_COLLAB=1` | `collab` 后台线程（派发、到期、重启对账）；用户在普通话题里的那一轮多一行规则（`collab_ask`）；`collab/` 记录，咨询通道话题目录 `topics/collab-*`；咨询轮只在声明了 `collab` 的 Harness（Claude Code、Codex）上跑 |
-| [话题优先](projects.md#话题优先)（开发中，先在用户的部署上跑） | `COVEY_TOPIC_FIRST=1` | 不多线程；话题每轮的规则多一段（一轮里用子 Agent、提问按错了的代价分三档）；专项的话题也能到点回来看；管家开专项、负责人的规则和派活改成“几条线互相咬合才开专项”；负责人少被叫醒；没设 `COVEY_PROJECT_TRIAGE` 时分流关 |
+| [话题优先](projects.md#话题优先)（默认开） | `COVEY_TOPIC_FIRST=0` 关 | 不多线程；话题每轮的规则多一段（一轮里用子 Agent、提问按错了的代价分三档）；专项的话题也能到点回来看；管家开专项、负责人的规则和派活改成“几条线互相咬合才开专项”；负责人少被叫醒；没设 `COVEY_PROJECT_TRIAGE` 时分流关 |
 | [仓库出口检查](#仓库出口检查默认关)（校准中） | `COVEY_REPO_CHECK=1` | 不多线程；每轮结果发出前多读这一轮写过的非 Covey 仓库的新增行和新提交说明（每个仓库一次 `git log`）；查到时答案卡底部多一行「仓库检查」、`repo-checks.jsonl` 多几行、话题记录多 `repo_checks`、下一轮提示词末尾多一行 |
 | [仓库出口检查 · 提交前拦](#仓库出口检查默认关)（校准中） | `COVEY_REPO_GUARD=1` | 不多线程；`<数据根>/bin/git` 垫片（每次部署都写，开关关着时只转给真的 git）在非 Covey 仓库里 `git commit` 前多起一次 Python 查这次要提交的内容，查到就不提交 |
 | [图解](#图解默认关) | `COVEY_FIGURES=1` | 不多线程；普通话题第一条消息的规则多一句（讲机制、讲参数影响时可以画图解，先跑 `covey figure guide`）；`covey figure` 命令和回答里的 `figure` 块开关关着时也能用 |
@@ -320,7 +320,7 @@
 
 模型的先后：设置里的（点名时选的，或自动跟的那份设置的）> 环境变量 `COVEY_PROJECT_TIDY_MODEL`（Claude Code）、`COVEY_JUDGE_CODEX_MODEL`、`COVEY_JUDGE_AGY_MODEL`（设置里没有模型时才用，这时不带预算）> Harness 自己的（Claude Code 不带 `--model`，Codex 用 `config.toml` 的模型和它自己的预算，Antigravity 用 agy 自己的）。思考预算跟着设置里的模型走，那个模型没有这一档时用 Harness 自己的。三家一样，没有给分流、记忆自己长另挑轻量模型（以前 Claude Code 用 Haiku、Codex 用 `gpt-6-luna`、Antigravity 用 `gemini-3.8-flash`），也不再给整理专项硬写 `medium`。设置卡和网页这一节下面一行写着现在实际用的（“现在：跟随管家，Antigravity · gemini-4-neon · xhigh。”；网页上点名了 Harness 时按钮已经写着，不再写这一行）。
 
-慢模型的代价：分流在你发消息的路上，上限是 `COVEY_TRACK_JUDGE_MS`（Claude Code 6 秒，Codex、Antigravity 40 秒，设了按设的，最多 60 秒），这段时间这句话等着分流；记忆自己长在回复发出后的后台读，上限 180 秒。实测 Antigravity `gemini-4-neon` 分流一问 `low` 10 到 17 秒、`medium`/`high` 11 到 12 秒，记忆自己长 `low` 9 到 39 秒；到点没答的分流按新开一件，记忆这一轮不记，整理专项的上限见[整理专项](#整理专项)。实测 Antigravity `gemini-4-neon`：`xhigh` 补一个话题要点 35 到 116 秒，判断 40 个话题约 12 分钟；想快就在这一节点名一个 Harness，选轻一些的模型或低一些的预算。
+慢模型的代价：分流在你发消息的路上，上限是 `COVEY_TRACK_JUDGE_MS`（Claude Code 12 秒，Codex、Antigravity 40 秒，设了按设的，最多 60 秒），这段时间这句话等着分流；记忆自己长在回复发出后的后台读，上限 180 秒。实测 Antigravity `gemini-4-neon` 分流一问 `low` 10 到 17 秒、`medium`/`high` 11 到 12 秒，记忆自己长 `low` 9 到 39 秒；到点没答的分流按新开一件，记忆这一轮不记，整理专项的上限见[整理专项](#整理专项)。实测 Antigravity `gemini-4-neon`：`xhigh` 补一个话题要点 35 到 116 秒，判断 40 个话题约 12 分钟；想快就在这一节点名一个 Harness，选轻一些的模型或低一些的预算。
 
 **失败了怎么办**（原因码和 `core/result.py` 的 `ERROR_CODES` 同一套，三家各自的报错都先按它们正式轮次的分类认一遍，原话脱敏截断后只进日志和卡上，记录里只留原因码）：
 
@@ -336,7 +336,7 @@
 
 **每问现起一个进程**：问之间不留任何进程（以前分流的待命进程每条管家消息都先用一次真实调用热身，已删）。扩展的 `claude_turn` 钩子（如 covey-internal 的协议归一中继 `COVEY_CLAUDE_CLI_NORMALIZE=1`）也包住后台的一次性 Claude Code 调用：它的地址合进 `--settings`，hook 照旧关着。
 
-**慢**：Claude Code 冷启动一问约 3.4 秒，分流最多等 6 秒；Codex、Antigravity 每问都要起一次命令行，实测一次 6 到 17 秒、偶尔超过 20 秒，分流在这里最多等 40 秒（`COVEY_TRACK_JUDGE_MS` 设了就按它，最多 60 秒）。超时按新开一件，这段时间这句话等着分流。
+**慢**：Claude Code 冷启动一问约 3.4 秒，分流最多等 12 秒；Codex、Antigravity 每问都要起一次命令行，实测一次 6 到 17 秒、偶尔超过 20 秒，分流在这里最多等 40 秒（`COVEY_TRACK_JUDGE_MS` 设了就按它，最多 60 秒）。超时按新开一件，这段时间这句话等着分流。
 
 `COVEY_TRACK_JUDGE=off` 或 `cmd:/absolute/path` 比这一项优先，只管分流，和以前一样。日志只记原因、毫秒和问的是谁（`via=claude|codex|agy`），不记你的原话。
 
@@ -590,7 +590,7 @@ covey device job stop gpu1 job-0123456789                      # 停整个进程
 | `COVEY_REPO_GUARD` | `core/home.py`（`GIT_SHIM_TEXT`：`<数据根>/bin/git` 垫片据此决定 `git commit` 前查不查）、`core/git_guard.py`（`main`，`bin/covey_git_guard.py`） | 空：关，垫片直接转给真的 git；`1`：开，非 Covey 仓库里 `git commit` 前查一次，查到 Covey 的内部说法就不提交。见[仓库出口检查](#仓库出口检查默认关) | 否 |
 | `COVEY_REPO_GUARD_SKIP` | `core/home.py`（`GIT_SHIM_TEXT`）、`core/git_guard.py`（`main`） | 空：照常查；设成 `1` 的那一条 `git commit` 不查（拦截开着时给误报用的出口，写在命令前面：`COVEY_REPO_GUARD_SKIP=1 git commit …`），不要设进服务清单 | 否 |
 | `COVEY_SCHEDULES` | `core/schedules.py`（`enabled`：`app/panels/schedules.py` 的 `schedules` 后台线程、`core/butler_tool_specs.py` 的 `listed` 列不列两个工具（`core/butler.py` 的 `mcp_config` 转给工具服务）、`app/web/web_settings.py` 的 `page_ops` 和 `app/web/web_sync.py` 的 `push_schedules`、`app/web/web_ops.py` 的两个操作都看它） | 开；`0`、`off`、`false`、`no` 关：不起线程、不列工具、网页不画入口，`schedules/` 不读不写，和没有这个功能时一样。见[周期任务](usage.md#周期任务) | 否 |
-| `COVEY_TOPIC_FIRST` | `core/topic_first.py`（`enabled`；各处在自己的功能里读它，见[话题优先](projects.md#话题优先)）、`core/butler.py`（`mcp_config` 开着时把它交给管家和负责人的 MCP 服务：`topic_start`、`topic_send` 的 `project` 说明、负责人的 `project_downgrade`，以及分流没设时的默认值） | 空：关，和没有这个功能时一样；`1`：开（话题每轮的规则、专项的话题到点回来看、管家开专项的门槛、负责人的规则和派活、叫醒负责人、分流的默认值） | 否 |
+| `COVEY_TOPIC_FIRST` | `core/topic_first.py`（`enabled`、`handed_value`；各处在自己的功能里读它，见[话题优先](projects.md#话题优先)）、`core/butler.py`（`mcp_config` 传给管家和负责人的 MCP 服务：`topic_start`、`topic_send` 的 `project` 说明、负责人的 `project_downgrade`，以及分流没设时的默认值） | 空或 `1`：开（默认：话题每轮的规则、专项的话题到点回来看、管家开专项的门槛、负责人的规则和派活、叫醒负责人、分流默认关）；`0`、`off`、`false`、`no`：关，回退旧路径 | 否 |
 | `COVEY_COLLAB` | `core/turn_source.py`（`enabled`：`refusal` 据此决定协作轮跑不跑；问它的有 `app/turns/job_dispatch.py` 的 `refuse_source`，`app/turns/worker.py` 开跑前）、`app/collab/collab_flow.py`（线程、规则行、检查点的 `collab_ask`）、`app/collab/collab_checks.py`（预检）；负责人这一侧也问 `turn_source.enabled`：`app/project/project_lead.py`（协作职责规则、状态包的简报和目标检查表和缺口、记忆条目 id、收件箱分组）、`app/project/project_tools.py`（`project_checklist`、`project_goal` 的背景、`project_topic_start` 和 `project_topic_send` 的 `action`、`item`、`project_finish` 的 `checklist_gate`；`project_answer` 的依据不看它，总是核对）、`app/project/project_loop.py`（回执合批、收尾回执的检查表一句）；`core/butler.py`（`mcp_config` 只在负责人的任务里把它交给 MCP 服务）、`core/butler_tool_specs.py`（`lead_tools`：据此列 `project_checklist`、另几个工具多简报的可选参数；`project_answer` 总要 `evidence`） | 关：不派发协作轮、不起线程、不加规则行，负责人的规则、状态包、工具和收尾都和原来一样；`1`：Bridge、任务进程、后端三方都支持时派发（见[多参与者协作](architecture.md#多参与者协作开发中默认关)），负责人对照目标检查表跟进、写项目简报（见[负责人对照目标跟进](projects.md#负责人对照目标跟进)；替用户答题要写依据，开不开都一样） | 否 |
 | `COVEY_COLLAB_QUEUE_SECONDS` | `core/collab_records.py`（`queue_seconds`：一次咨询等接收方空出来的时限） | 600 | 否 |
 | `COVEY_COLLAB_WINDOW_SECONDS` | `core/collab_records.py`（`window_seconds`：一次协作的整个时限，到了没答复的咨询到期） | 1800 | 否 |
@@ -624,7 +624,7 @@ covey device job stop gpu1 job-0123456789                      # 停整个进程
 | `COVEY_BUTLER_TRACKS_MAX`（旧名 COVEY_MAIN_TRACKS_MAX、LARK_BRIDGE_MAIN_TRACKS_MAX） | `core/butler_tracks.py`（`limit`） | 3：同时在跑的件数上限，取值限制在 2 到 4，读不出来按 3 | 否 |
 | `COVEY_BUTLER`（旧名 COVEY_MAIN_THREAD、LARK_BRIDGE_MAIN_THREAD） | `core/butler.py` | 有管家；`0` 没有 | 否 |
 | `COVEY_TRACK_JUDGE` | `app/butler/track_judge.py`（同时做几件事里，规则没能定的新消息交给小模型判断是并进哪件在做的事还是新开一件；`app/butler/butler_tracks.py` 的 `Tracks.decide` 调用，`COVEY_BUTLER_TRACKS` 开着才会问） | `claude`（默认，名字沿用旧的）：问[辅助模型](#辅助模型)选的那个；`off` 不问，直接新开；`cmd:/absolute/path` 用自己的命令（标准输入一段 JSON，标准输出一行 JSON）。超时、出错、拿不准都按新开一件 | 否 |
-| `COVEY_TRACK_JUDGE_MS` | `app/butler/track_judge.py`（`limit_ms`） | 6000：小模型硬上限（毫秒，200 到 60000），超过按新开一件（Claude Code 冷启动一问约 3.4 秒）；问的是 Codex 或 Antigravity 自己的命令行时不设默认 40000（它们一次要 6 到 17 秒，偶尔超过 20 秒），设了就按设的 | 否 |
+| `COVEY_TRACK_JUDGE_MS` | `app/butler/track_judge.py`（`limit_ms`） | 12000：小模型硬上限（毫秒，200 到 60000），超过按新开一件（Claude Code 冷启动一问约 3.4 秒）；问的是 Codex 或 Antigravity 自己的命令行时不设默认 40000（它们一次要 6 到 17 秒，偶尔超过 20 秒），设了就按设的 | 否 |
 | `COVEY_JUDGE_CODEX_MODEL` | `backends/codex/judge.py`（`choose`：辅助模型是 Codex 时用的模型） | 空：辅助模型的设置里没有模型时用 Codex 自己的默认模型和预算。写一个账号目录里有的模型 id：设置里没有模型时用它（目录里没有的不用），不带预算 | 否 |
 | `COVEY_JUDGE_AGY_MODEL` | `backends/agy/judge.py`（`choose`：辅助模型是 Antigravity 时用的模型） | 空：辅助模型的设置里没有模型时用 agy 自己的默认模型和预算。写一个 `agy models` 列出的 id（带档位，如 `gemini-3.8-flash-low`）：设置里没有模型时用它 | 否 |
 | `COVEY_AGY_EAGER_BYTES` | `backends/agy/home.py`（`eager_room`：管家和专项负责人跑在 Antigravity 上时，Bridge 的工具里预先加载的最多占多少字节，按描述加参数 schema 算；其余只在 agy 的提示里列名字，用到时模型先读说明再调）；一轮结束后 `Homes.check` 的日志（`backends/agy/trajectory.py` 的 `left_out` 查出来的）提到它 | 15000：交给话题的工具和其余常用的都预先加载，原则、知识条目、历史搜索这些排最后；`0`：全部只列名字。agy 的日志警告说丢了 Bridge 工具时调小 | 否 |
@@ -641,7 +641,7 @@ covey device job stop gpu1 job-0123456789                      # 停整个进程
 | `COVEY_MEMORY` | `core/memory.py`（`enabled`）；用它的：`app/memory/memory_turn.py`（每轮那一块“记忆”）、`app/memory/memory_collect.py`（话题一轮结束后核对 `memory`、`memory_void`）、`app/turns/runs.py`、`app/memory/knowledge_turn.py`、`app/project/project_context.py`、`app/memory/memory_tidy.py` 和 `app/panels/digest.py`（整理记忆，每天一次） | 空：开，全局、专项、话题的规矩、资料和决定拼成一块“记忆”，用户说的长期要求一轮结束后记下，每天按规则整理一次资料和决定；`0`、`off`、`false`、`no` 关：规则、续接提醒和答案卡与没有这个功能时逐字相同。见[记忆](#记忆) | 否 |
 | `COVEY_MEMORY_LEARN` | `core/memory.py`（`learning`，要 `COVEY_MEMORY` 开着）；用它的：`app/memory/memory_turn.py`（带上候选、查记忆的命令；辅助模型不是“不用模型”时不带“以后/别再”那句）、`app/memory/memory_learn.py`（每轮之后读用户的话、记用到的编号）、`app/memory/memory_panel.py` | 不设（或空、`1`）：开，记忆自己长，见[记忆](#记忆)；`0`、`off`、`false`、`no`：关，记忆和没有它时一样 | 否 |
 | `COVEY_WORKSPACE_GISTS` | `app/launch/workspace_gists.py`（`count`；`app/turns/runs.py` 的 `Runs.bridge_rules` 只在新会话的规则里放这一块）、`app/panels/about_panel.py`（设置卡「诊断」页下半“能做什么”的那一行） | 空：3；`1` 到 `10`：同一聊天、同一工作区新开的话题，第一轮的规则带上这个工作区最近这么多个别的话题的[话题要点](projects.md#整理专项)（要点要整理专项开着才会写）；只在用户自己的一轮、普通话题里带；`0` 或别的值：关，规则和没有这个功能时逐字相同。见[新话题带上最近话题的要点](#新话题带上最近话题的要点) | 否 |
-| `COVEY_PROJECT_TRIAGE` | `core/triage.py`（`enabled`，要专项开着）、`core/butler.py`（`mcp_config` 把它交给负责人的 MCP 服务，没设而 `COVEY_TOPIC_FIRST` 开着时交 `0`：`triage.handed_value`）、`core/butler_tool_specs.py`（`lead_tools`）、`app/project/triage.py`、`app/project/project_loop.py`（`ProjectLoop.tick` 扫扣住的问题） | 空：开，选择题先交给负责人，3 分钟内它能替用户答的就答，其余才发问题卡；没设时：`COVEY_TOPIC_FIRST` 开着就是关（[派活带原话和分流](projects.md#派活带原话和分流)）；`0`、`off`、`false`、`no` 关：专项的话题的问题直接发给用户。见[专项的问题分流](projects.md#专项的问题分流) | 否 |
+| `COVEY_PROJECT_TRIAGE` | `core/triage.py`（`enabled`，要专项开着）、`core/butler.py`（`mcp_config` 把它交给负责人的 MCP 服务，没设而 `COVEY_TOPIC_FIRST` 开着时交 `0`：`triage.handed_value`）、`core/butler_tool_specs.py`（`lead_tools`）、`app/project/triage.py`、`app/project/project_loop.py`（`ProjectLoop.tick` 扫扣住的问题） | 空：`COVEY_TOPIC_FIRST` 开着时默认关（直接发给用户）；`COVEY_TOPIC_FIRST=0` 时开；`1` 显式开：选择题先交给负责人，1 分钟内它能替用户答的就答（高风险、授权/登录、卡住阻塞问题始终立即直达用户，扣留期间管家也可查可代答），其余才发问题卡；`0`、`off`、`false`、`no` 关。见[专项的问题分流](projects.md#专项的问题分流) | 否 |
 | `COVEY_PROJECT_BUDGET` | `core/projects.py`（`token_limit`）、`app/project/project_loop.py`（`hold`） | 空：没有上限，专项不会因为 token 停住；正整数：一个专项的 token 合计（负责人和各话题，缓存算在输入里）到了就停住（`state_reason` 是 `tokens`） | 否 |
 | `COVEY_PROJECT_TOKENS` | `core/projects.py`（`token_limit`） | `COVEY_PROJECT_BUDGET` 的旧名，它没设时才读。名字里有 TOKEN，服务清单把它当成密钥不保存，重新 `launch` 带不进去：要设上限用 `COVEY_PROJECT_BUDGET` | 否 |
 | `COVEY_PROJECT_ASK` | `core/projects.py`（`ask_enabled`，要专项开着）、`app/project/project_loop.py`（`ProjectLoop.pause`）、`app/project/project_cards.py`（`ProjectCards.ask`、`ask_choice`） | 空：开，护栏停住的专项再发一张卡问 继续 / 收尾 / 停；`0`、`off`、`false`、`no` 关：只在专项卡上写“停住 · 原因” | 否 |

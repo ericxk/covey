@@ -219,10 +219,10 @@ class RuleEightTest(unittest.TestCase):
     def test_only_at_the_start(self):
         self.assertEqual(say("我觉得不对，是英文版", job(1, owner=10)).action, ASK_JUDGE)
 
-    def test_the_minute_counts_from_the_newest_tracks_last_owner_message(self):
-        self.assertEqual(say("不对", job(1, owner=59)).why, "8")
-        self.assertEqual(say("不对", job(1, owner=60)).action, ASK_JUDGE)
-        self.assertEqual(say("不对", job(1, owner=200)).action, ASK_JUDGE)
+    def test_the_window_counts_from_the_newest_tracks_last_owner_message(self):
+        self.assertEqual(say("不对", job(1, owner=track_route.CORRECTION_SECONDS - 1)).why, "8")
+        self.assertEqual(say("不对", job(1, owner=track_route.CORRECTION_SECONDS)).action, ASK_JUDGE)
+        self.assertEqual(say("不对", job(1, owner=track_route.CORRECTION_SECONDS + 100)).action, ASK_JUDGE)
         self.assertEqual(say("不对", job(1, owner=0)).why, "8")
         # The older track's recent message does not count: the target is the newest track.
         self.assertEqual(say("不对", job(1, started=500, owner=5), job(2, started=50, owner=300)).action, ASK_JUDGE)

@@ -22,8 +22,8 @@ from covey.core.locks import resource_lock
 from covey.core.state import read_object, write_json
 
 FOLDER = Path("main-thread") / "tracks"
-REQUEST_CHARS, ANSWER_CHARS = 200, 600  # What a record keeps.
-SHOW_CHARS = 300  # How much of the answer the butler's block shows.
+REQUEST_CHARS, ANSWER_CHARS = 400, 1200  # What a record keeps.
+SHOW_CHARS = 500  # How much of the answer the butler's block shows.
 WINDOW = 12 * 3600  # Seconds: a record older than this is not given any more.
 MAX_ROWS = 8  # Rows in the block.
 HEADER = "[另外几件事这段时间答了什么]"

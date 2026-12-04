@@ -304,12 +304,15 @@ def job_number(record):
         return 0
 
 
-def topic_questions(state, chat) -> dict:
-    """topic_id -> its pending question records that wait for the owner (``asks``), oldest first."""
+def topic_questions(state, chat, include_held=False) -> dict:
+    """topic_id -> its pending question records that wait for the owner (``asks``), plus held triage questions
+    when ``include_held`` is True, oldest first."""
+    from covey.core import triage
+
     found = {}
     rows = directory_store(Path(state) / "questions").query(chat_id=chat, status="pending")
     for _, row in sorted(rows, key=lambda item: item[1].get("created_at") or 0):
-        if asks(row):  # As 等我 counts a question (``waits``).
+        if asks(row) or (include_held and triage.held(row)):  # As 等我 counts a question (``waits``).
             found.setdefault(row["topic_id"], []).append(row)
     return found
 

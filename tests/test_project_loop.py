@@ -1286,7 +1286,7 @@ class ReceiptTest(Case):
         path = self.state / "result-files" / f"{job_key('om_t1', 41)}.md"
         [item] = project_loop.unread(self.state, PID)
         said = item["text"].split("做完：", 1)[1].rsplit("（全文 ", 1)[0]
-        self.assertEqual((len(said), said[-1]), (300, "…"))
+        self.assertEqual((len(said), said[-1]), (project_loop.END_SUMMARY_CHARS, "…"))
         self.assertTrue(item["text"].endswith(f"（全文 {path}）"))
 
     def test_counted_and_told_once(self):

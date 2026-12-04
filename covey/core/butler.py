@@ -227,9 +227,8 @@ def mcp_config(release: Path, state_dir: Path, job_key: str, python: str, lead: 
               "COVEY_PROJECTS": cenv.get("COVEY_PROJECTS", "").strip(),  # PROJECTS_ENV: the butler's project tools
               # TRIAGE_ENV: the lead's question tools; unset with 话题优先 on, "0" (core/triage.py handed_value).
               "COVEY_PROJECT_TRIAGE": triage.handed_value(),
-              # 话题优先 (core/topic_first.py): topic_start's and topic_send's ``project`` as its threshold says, the lead's
-              # project_downgrade (core/butler_tool_specs.py project_butler_tools, lead_tools); handed on only when it is on.
-              "COVEY_TOPIC_FIRST": cenv.get("COVEY_TOPIC_FIRST", "").strip() if topic_first.enabled() else "",
+              # 话题优先 (core/topic_first.py): handed on whenever set (including 0/off) so the server matches the Bridge.
+              "COVEY_TOPIC_FIRST": topic_first.handed_value(),
               "COVEY_PROJECT_TIDY": cenv.get("COVEY_PROJECT_TIDY", "").strip(),  # TIDY_ENV: the butler's projects_tidy
               "COVEY_SCHEDULES": cenv.get("COVEY_SCHEDULES", "").strip()}  # SCHEDULES_ENV: the butler's 周期任务 tools
     if lead:

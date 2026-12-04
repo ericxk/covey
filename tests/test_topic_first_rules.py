@@ -42,10 +42,9 @@ NEW_TOPIC_TEXTS = (checkpoint.ASK_TIERS, checkpoint.PLAN_TIERS, checkpoint.PARAL
 
 
 def off():
-    """os.environ without COVEY_TOPIC_FIRST until the patch ends."""
-    patch = mock.patch.dict(os.environ)
+    """os.environ with COVEY_TOPIC_FIRST=0 until the patch ends."""
+    patch = mock.patch.dict(os.environ, {topic_first.SWITCH: "0"})
     patch.start()
-    os.environ.pop(topic_first.SWITCH, None)
     return patch
 
 
@@ -93,20 +92,20 @@ class OffTest(unittest.TestCase):
         self.assertIn(project_lead.IDENTITY[1], rules)
         self.assertIn(project_lead.TOOL_RULES[0], rules)
         self.assertNotIn("project_downgrade", rules)
-        environ = {projects.ENV: "1", "COVEY_BUTLER_RULES": "1"}
+        environ = {projects.ENV: "1", "COVEY_BUTLER_RULES": "1", topic_first.SWITCH: "0"}
         start = next(tool for tool in butler_tool_specs.listed(environ) if tool["name"] == "topic_start")
         self.assertIs(start["input_schema"]["properties"]["project"], butler_tool_specs.START_PROJECT)
-        self.assertNotIn("project_downgrade", names(butler_tool_specs.lead_tools({butler_tool_specs.LEAD_ENV: "p1"})))
+        self.assertNotIn("project_downgrade", names(butler_tool_specs.lead_tools({butler_tool_specs.LEAD_ENV: "p1", topic_first.SWITCH: "0"})))
         self.assertNotIn("project_downgrade", names(butler_tool_specs.lead_tools()))
         config = butler.mcp_config("/absolute/release", "/absolute/state", "k", "python3", lead="p1")
-        self.assertNotIn(topic_first.SWITCH, config["mcpServers"]["bridge"]["env"])
+        self.assertEqual(config["mcpServers"]["bridge"]["env"].get(topic_first.SWITCH), "0")
 
     def test_the_downgrade_tool_says_it_is_off(self):
         answer = project_tools.TOOLS["project_downgrade"](SimpleNamespace(state_dir="/absolute/none"),
                                                           Request("d1", "project_downgrade", {"why": "x"}, "k", 0.0))
         self.assertEqual((answer["ok"], answer["text"]), (False, project_tools.DOWNGRADE_OFF))
-        server = butler_mcp.Server({butler_tool_specs.LEAD_ENV: "p1", butler.STATE_ENV: "/absolute/s", butler.JOB_ENV: "k"},
-                                   submit=mock.Mock())
+        server = butler_mcp.Server({butler_tool_specs.LEAD_ENV: "p1", butler.STATE_ENV: "/absolute/s", butler.JOB_ENV: "k",
+                                    topic_first.SWITCH: "0"}, submit=mock.Mock())
         said = server.call({"name": "project_downgrade", "arguments": {"why": "x"}})
         self.assertTrue(said["isError"])
         self.assertIn("没有开 project_downgrade", said["content"][0]["text"])

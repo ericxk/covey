@@ -520,10 +520,16 @@ class Projects:
 
     @staticmethod
     def started(state, record) -> str:
-        """What the lead of a direct start is told: the owner's request as he wrote it, then the topics it took in, each with
-        where it stands, and the ones it could not with why."""
+        """What the lead of a direct start is told: the owner's request as he wrote it (with a file link when spilled),
+        carried attachments summary, then the topics it took in, each with where it stands, and the ones it could not."""
+        from covey.app.butler.butler_handoff import summary
+        from covey.core.attachments import attachments_from_dicts
+
         origin = record.get("origin") or {}
         text = origin.get("text") or record.get("goal") or record.get("name")
+        attachments = attachments_from_dicts(origin.get("attachments"))
+        if attachments:
+            text += f"\n用户随附附件：{summary(attachments)}（本机路径列在唤醒消息下方）"
         threads = record.get("threads") or ()
         joined = [topic_line(state, topic) for topic in origin.get("topics") or () if topic in threads]
         missed = [f"{item.get('ref')}（{item.get('why')}）" for item in origin.get("refused") or ()]
@@ -533,6 +539,8 @@ class Projects:
             text += "\n已挂进这个专项的话题（用户要收进来的，你接手跟进）：" + "；".join(joined)
         if missed:
             text += "\n用户要收、但没挂上的：" + "；".join(missed)
+        if origin.get("request_file"):
+            text += f"（原话全文见 {origin['request_file']}）"
         return text
 
     @staticmethod
@@ -540,7 +548,7 @@ class Projects:
         """What the lead of a project 整理专项 made is told: the goal and the topics it takes over, each with where it stands."""
         parts = [f"用户同意把这几个已有的话题建成专项「{cut(record.get('name'), 30)}」，你接手跟进"]
         if record.get("goal"):
-            parts.append("目标：" + cut(record["goal"], 160))
+            parts.append("目标：" + cut(record["goal"], 600))
         parts.extend(topic_line(state, topic) for topic in record.get("threads") or ())
         parts.append(GATHERED_NOTE)
         return "；".join(parts)
@@ -579,7 +587,7 @@ class Projects:
         label, title = topic_label(state, topic), topic_title(state, topic)
         parts = ["接手一个已在进行的事：话题 " + " ".join(part for part in (label, f"「{cut(title, 30)}」" if title else "") if part)]
         if record.get("goal"):
-            parts.append("用户要的：" + cut(record["goal"], 160))
+            parts.append("用户要的：" + cut(record["goal"], 600))
         job = project_facts.newest_job(state, topic) or {}
         if job:
             parts.append("现在：" + cut(" ".join(part for part in (str(job.get("status") or ""), str(job.get("status_message") or "")) if part), 120))
@@ -614,13 +622,30 @@ class Projects:
                 return reply(False, room.words + "。这次没开；也可以把这件事当普通话题开（topic_start 不带 project）。")
             joins, refused = wanted_topics(env, chat, args.get("topics"))
             title, prompt = arg_text(args.get("title"), 40), arg_text(args.get("prompt"))
-            words = butler_handoff.asked(state, request.job_key).words
+            from covey.core.attachments import attachment_dicts
+
+            owner, chosen = butler_handoff.chosen(butler_handoff.asked(state, request.job_key), args.get("message"),
+                                                  args.get("attachments"))
+            items = attachment_dicts(butler_handoff.carry(chosen, owner.roots)) if chosen else []
+            full_text = owner.model_words or owner.words or prompt
+            spill_budget = project_lead.RECEIPT_CHARS - 240
+            request_file = ""
+            if len(full_text) > spill_budget:
+                req_path = projects.folder(state) / pid / "origin-request.md"
+                req_path.parent.mkdir(parents=True, exist_ok=True)
+                req_path.write_text(full_text, encoding="utf-8")
+                request_file = str(req_path)
+            origin_text = cut(full_text, spill_budget) if request_file else full_text
+            number = butler_handoff.message_number(args.get("message"))
             made = projects.new_record(
                 chat_id=chat, name=title, goal=prompt, project_id=pid,
                 origin={"kind": "direct", "request": request.id, "job_key": request.job_key, "workspace": plan["workspace"],
                         "workdir": plan["workdir"], **({"repos": plan["repos"]} if plan.get("repos") else {}),
                         **({"home_start": True} if plan.get("home_start") else {}),
-                        "why": arg_text(args.get("why"), 200), "text": words or prompt,
+                        "why": arg_text(args.get("why"), 200), "text": origin_text,
+                        **({"request_file": request_file} if request_file else {}),
+                        **({"attachments": items} if items else {}),
+                        **({"message": number} if number is not None else {}),
                         **({"topics": joins} if joins else {}), **({"refused": refused} if refused else {}),
                         **({"lead": lead} if lead else {})})
             made["steps"] = {"record": round(time.time(), 3)}
