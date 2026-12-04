@@ -55,8 +55,8 @@ def _harness_of(state, topic) -> str:
 def participant(state, chat, topic) -> collab.Participant | None:
     """``topic`` of ``chat`` as a participant, None when it is none (no topic.json, another chat's, a track of the
     butler, a 代答 topic, a 咨询通道)."""
-    if not isinstance(topic, str) or not topic or "/" in topic or collab.is_channel(topic):
-        return None
+    if not isinstance(topic, str) or not topic or "/" in topic or collab.is_channel(topic) or butler.seat_of(topic) is not None:
+        return None  # A 讨论组 seat speaks in its discussion only.
     if butler.is_butler_root(topic, chat):
         return collab.Participant(topic, collab.BUTLER)
     if butler.is_lead(topic, chat):

@@ -60,11 +60,14 @@ UPGRADE_STEPS = ("record", "lead", "thread", "card", "merged", "route", "receipt
 START_STEPS = ("record", "lead", "card", "receipt")
 GATHER_STEPS = ("record", "lead", "card", "members", "receipt")  # 整理专项's 建专项: topics that are there already.
 JOIN_STEPS = ("record", "lead", "card", "members", "receipt")  # A direct start that takes in existing topics (``topics``).
-KINDS = {"upgrade": UPGRADE_STEPS, "direct": START_STEPS, "tidy": GATHER_STEPS}
+KINDS = {"upgrade": UPGRADE_STEPS, "direct": START_STEPS, "tidy": GATHER_STEPS, "web": START_STEPS}
 RESUME_TICK = 30.0  # Seconds between two looks for a project whose steps a crash left unfinished.
 RESUME_AFTER = 60.0  # A project written to this recently is still being worked on (by a tool call): left alone.
 RESUME_GIVE_UP = 600.0  # The longest wait between two tries of one project.
 NOTES = {"butler": "由管家转成专项", "rounds": "来回 {} 轮后转成专项"}
+# The start receipt of a project made on the web page (``open_custom``).
+WEB_START = "用户在网页工作台上新建了专项「{name}」，由你负责。"
+WEB_NO_GOAL = "用户没写目标：先看负责人资料里的职责；要做什么不清楚就用 project_ask 问他，不要先开话题。"
 # The butler's topic.json fields a lead never takes: ``home`` and ``runs_template`` are where the butler started
 # (core/topics.py mark_home), a lead that starts in the home records its own.
 LEAD_DROPS = ("topic_id", "main_thread", "track", "project", "origin", "root_id", "thread_id", "topic_number", "retired",
@@ -568,6 +571,29 @@ class Projects:
             made["steps"] = {"record": round(time.time(), 3)}
             if owner_named:
                 made["name_by"] = "owner"  # 改个名再建: 整理专项 never renames it (core/project_proposals.py owner_named).
+            self.seed_style(made)
+            projects.create(state, made)
+        self.advance(pid)
+        return pid
+
+    def open_custom(self, *, chat, name, goal, profile, key) -> str:
+        """A project the owner makes on the web page (``project_create``, docs/web.md 数据约定 v66) with its lead's profile
+        (core/projects.py set_lead_profile: ValueError, nothing made, for one it refuses), made as a direct start is
+        (START_STEPS: the lead on the butler's setting and workspace, the card, the start receipt with what he wrote). Its id,
+        '' when MAX_ACTIVE projects are on and none could be folded away for it. ``key`` (the operation's id) makes the id:
+        the same operation twice finds the same project."""
+        state = Path(self.env.state_dir)
+        pid = project_id("web", key)
+        if not projects.read_record(state, pid):
+            made = projects.new_record(chat_id=chat, name=name, goal=goal, project_id=pid,
+                                       origin={"kind": "web", "text": WEB_START.format(name=name) + (f"目标：{goal}" if goal else
+                                                                                                    WEB_NO_GOAL)})
+            projects.set_lead_profile(made, **profile)
+            if not project_loop.make_room(state, self.env.runtime.log).ok:
+                self.env.runtime.log(f"project from the web page skipped: {projects.MAX_ACTIVE} projects are on")
+                return ""
+            made["steps"] = {"record": round(time.time(), 3)}
+            made["name_by"] = "owner"  # 整理专项 never renames a project the owner named.
             self.seed_style(made)
             projects.create(state, made)
         self.advance(pid)

@@ -142,6 +142,46 @@ class SayTest(CollabCase):
         self.assertTrue(said.startswith("（用户在网页上点了"), said)
         self.assertTrue(said.endswith("这件事怎么办"), said)
 
+    def test_the_page_s_files_go_with_a_collaboration_s_words_into_its_integrator_s_topic(self):
+        """The files of a say that starts a collaboration were dropped (only the words went): they are taken into the integrator's
+        topic as its own say takes them, and listed after the words each helper is asked."""
+        taken = []
+
+        def attach(state, topic, text, files):
+            taken.append((topic, [each["id"] for each in files]))
+            return text + "\n[附件] a.txt" if files else text
+        files = [{"id": "f" * 32, "name": "a.txt", "mime": "text/plain", "size": 3}]
+        with mock.patch.object(self.sync.ops, "attach", side_effect=attach):
+            state, _ = self.say("op-f1", BUTLER, room=True, text="看看这个", to=[TOPIC, OTHER], files=files)
+        self.assertEqual(state, "done")
+        _, _, fields = self.gateway.calls[0]
+        self.assertEqual(taken, [(TOPIC, ["f" * 32])])
+        self.assertEqual(fields["root"]["words"], "看看这个\n[附件] a.txt")
+        self.assertEqual({ask["question"] for ask in fields["asks"]}, {"看看这个\n[附件] a.txt"})
+
+    def test_with_baton_on_only_leads_picked_take_it_in_turn_in_the_order_picked(self):
+        """接力 (COVEY_BATON=1, v66): several leads picked in the room each take the words in turn (app/discussions/engine.py
+        room_baton), whether COVEY_COLLAB is on or not; never the butler's to route, never a collaboration."""
+        calls = []
+        self.env.discussions = SimpleNamespace(room_baton=lambda ctx, chat, **fields: calls.append((chat, fields)) or object())
+        lead = lambda state, chat, key: collab.Participant(key, collab.LEAD, {TOPIC: "pa", OTHER: "pb"}[key]) \
+            if key in (TOPIC, OTHER) else None  # noqa: E731
+        for collab_on in ("1", ""):
+            calls.clear()
+            with self.subTest(collab=collab_on), mock.patch.dict(os.environ, {"COVEY_BATON": "1", turn_source.SWITCH: collab_on}), \
+                    mock.patch.object(collab_checks, "participant", side_effect=lead), \
+                    mock.patch.object(collab_checks, "label", side_effect=lambda state, chat, who: f"负责人（{who.project}）"), \
+                    mock.patch.object(self.sync.ops, "collab_ctx", return_value=Ctx(BUTLER, self.state)):
+                state, message = self.say(f"op-b{collab_on or 0}", BUTLER, room=True, text="一起看看", to=[OTHER, TOPIC])
+            self.assertEqual((state, message), ("done", "已请 负责人（pb）、负责人（pa） 依次接手"))
+            chat, fields = calls[0]
+            self.assertEqual((chat, fields["leads"], fields["words"], fields["owner"]), (CHAT, ["pb", "pa"], "一起看看", True))
+            self.assertEqual(self.gateway.calls, [])
+        with mock.patch.dict(os.environ, {"COVEY_BATON": ""}), mock.patch.object(collab_checks, "participant", side_effect=lead):
+            self.butler_topic()
+            self.hearing()
+            self.assertEqual(self.say("op-b9", BUTLER, room=True, text="x", to=[TOPIC, OTHER]), ("done", "已交给管家"))
+
     def test_a_quote_of_a_collaboration_asks_each_picked_again(self):
         cid = self.collaboration(integrator=OTHER, helpers=(THIRD,))
         state, message = self.say("op-q1", BUTLER, room=True, text="再核对一次", to=[THIRD], quote={"topic_key": OTHER, "collab": cid})

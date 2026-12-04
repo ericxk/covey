@@ -691,6 +691,32 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
 - **网页**：`richBlocks.ts` 认 `figure` 块（规则和 Bridge 的 `core/rich_md.py` 一样），`TurnImages.tsx` 的 `FigureImages` 画选中那一档（宽到 360 按原比例）、上面一排分段按钮（不发请求）、说明在下面，点图看大图能翻到别的档；不是 `img:` 的档（飞书的图片 key）不画。
 - **兼容**：只对说了 v65 及以上的网页这样推（`core/web_sync.py` 的 `FIGURES_FROM`，`WebSync.page_says`；换了版本的网页重推话题，`look_rev` 带着它）。旧网页收到的正文里，图解是它的说明加一行“（这里有一张图解，在飞书里看）”；本机路径从不进网页。
 
+### 数据约定 v66：负责人资料、网页建专项、讨论组
+
+网页能看、能改专项负责人的资料，能直接新建一个自定义的专项负责人，能建讨论组、在里面说话、看谁接了哪条、改派、一键停止。讨论组和接力本身见 [架构 · 讨论组与认领](architecture.md#讨论组与认领开发中默认关)；开关都默认关（`COVEY_DISCUSSIONS=1`、`COVEY_BATON=1`），关着时下面的推送不发、操作不在 `ops` 里。代码在 `app/web/web_discussions.py`。
+
+- **专项条目**多 `lead_profile`：`{name, avatar, persona, scope, standing}`，是用户给的原样（没给是空串和 `false`）。资料选了内置头像时，专项的 `avatar` 也是它；选的是飞书图片 key 时网页画不了，`avatar` 照旧是专项自己的头像。
+- **设置快照**多 `discussions`：`on`（讨论组）、`baton`（接力）、`lead_mentions`（群里点名负责人）和认领路由的轻模型 `claim_model`（`env`、`set` 是 `COVEY_CLAIM_MODEL` 的原值、`models` 是每个 Harness 实际会用的模型，空串是它自己的默认）。轻模型是服务的环境变量，网页只读（`editable` 恒为 `false`），改它要改环境变量再重启。
+- **`settings` 条目 `discussions`**：讨论组列表。`candidates` 是能拉进来的成员（管家和开着的专项，各带名字、头像、职责、是否常驻）；`items` 每个讨论组一条，带成员、牵头人、状态、最后一句、排在最前的接力和这一轮的计数；`room` 是大厅的接力（`COVEY_BATON` 开着时网页上同时 @ 几位负责人）。
+- **`settings` 条目 `discussion:<id>`**：一个讨论组的时间线。`timeline` 按时间合并用户的话、群成员的话、各成员的回复和 Bridge 的提示（最多 200 条、字数合计 200 KB，更早的条数在 `omitted`）。用户和群成员的那一行带 `claim`（`members` 谁接、`by` 哪一层定的：`rule`、`router`、`fallback`、`reassigned`，`reason`、`confidence`、`code`、改派前的 `previous`）和回答它的接力 `chain`；成员回复那一行带名字、头像和 `leg`（第几段、是不是转交）。另有 `chains`（接力，每段的状态）和 `round`（转交次数、每人说了几次、暂停原因和上限）。
+- **只推给说了 v66 的网页**（`core/web_sync.py` 的 `DISCUSSIONS_FROM`）：旧网页不认这两种键，不推。讨论组的文件变了一秒内推（全量那条线每一步看一次），删掉的讨论组发 `deleted`。网页读：`GET /api/discussions`（列表），`GET /api/discussions?key=discussion:<id>`（时间线），没推过是 `null`。
+- **发件**（都不带 `topic_key`；操作名受发件箱 `kind` 列 16 个字符的限制，讨论组的统一用 `discuss_` 开头）：
+
+| kind | payload | 做什么 |
+| --- | --- | --- |
+| `project_create` | `name`（必填，≤40 字）、`goal`（≤2000 字）、`profile`（负责人资料的任意几项） | 照管家直接开专项的步骤新建一个专项：负责人用管家的配置和工作区，发专项卡，起手回执写用户的原话；同一个操作只建一次，专项开满又腾不出位置时 `failed` |
+| `lead_profile_set` | 要 `project_key`；`profile` 只带要改的几项，文字给空串是恢复默认 | 改负责人资料（上限和写法同 `core/projects.py` 的 `checked_profile`） |
+| `discuss_create` | `title`、`members`（成员 key：专项 id 或 `butler`，最多 8 位）、`host` | 建讨论组，牵头人不给就是第一位负责人 |
+| `discuss_update` | `discussion`，再带 `title`、`members`、`host`、`state`（`active` / `stopped`）中的几项 | 改名、改成员、换牵头人、暂停（连同它的接力）或恢复 |
+| `discuss_remove` | `discussion` | 删除：记录挪到 `discussions/.removed/`，能找回 |
+| `discuss_say` | `discussion`、`text`、`mentions`（按点的顺序）、`quote`（`{message_id}`）、`files`（同 `say`） | 用户在讨论组里说话：不 @ 走三层认领，@ 几位就依次接手，引用成员的回复就交给那位；附件放进讨论组目录，列在话后面 |
+| `discuss_reassign` | `discussion`、`message_id`、`member` | 一键改派：这条交给另一位，它接着说 |
+| `discuss_stop` | `discussion`，或只带 `room: true` | 一键停止：停这个讨论组（或大厅）整条接力和排着的，讨论组本身不暂停 |
+
+  `ops` 里有没有这几种由开关定：`project_create`、`lead_profile_set` 跟 `COVEY_PROJECTS`，`discuss_*` 跟 `COVEY_DISCUSSIONS`（只开 `COVEY_BATON` 时只有 `discuss_stop`，停大厅的接力）。讨论组的操作做完、回执之前先推一次它的条目。
+- **大厅里同时 @ 几位负责人**：`COVEY_BATON` 开着时，`say` 的 `to` 只点了负责人（两位以上、最多 4 位）就按点的顺序依次接手，回执是“已请 … 依次接手”；`web/shared/collab.ts` 的 `route(entry, baton)` 同样多了 `baton` 分支，网页要按设置快照的 `discussions.baton` 传它，输入框上的去向才和 Covey 一致。关着时照旧交给管家归口一次。
+- **讨论组的席位**是普通话题之外的一种：不进话题列表、看板、Pin、手上的事、早晚汇总、整理专项和网页的普通话题清单，只在讨论组的时间线里出现。
+
 ### 设置快照里的「能做什么」（`SettingsData.about`）
 
 设置快照（`settings` 条目，`SettingsData`）顶层新增可选字段 `about`，复用设置卡「诊断 → 能做什么」（`app/panels/about_panel.py` 的 `facts`）的结构，供网页 `/settings/about` 直接渲染机器的真实能力清单，不再需要把 24 项功能与 `COVEY_*` 环境变量塞在飞书卡片里：
@@ -827,5 +853,6 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
 | v63 | 周期任务的条件满足时（[数据约定 v63](#数据约定-v63周期任务的条件满足时)）：规则多 `check`（`minutes`），条目多 `check`，`limits` 多 `check`，发件 `schedule_save` 多 `check`；可选 |
 | v64 | 扩展自己的设置（[数据约定 v64](#数据约定-v64扩展自己的设置)）：`settings` 条目的配置页多 `extensions`，发件 `settings` 多 `what: extension`；另在 `settings` 顶层带可选的 `about`（[设置快照里的「能做什么」](#设置快照里的能做什么settingsdataabout)），均可选 |
 | v65 | 图解（[数据约定 v65](#数据约定-v65图解)）：回答正文里 `figure` 块的图片写成 `img:<id>`，网页画图和分段切换；旧网页收到说明加一行提示 |
+| v66 | 负责人资料、网页建专项、讨论组（[数据约定 v66](#数据约定-v66负责人资料网页建专项讨论组)）：专项条目多 `lead_profile`，设置快照多 `discussions`，`settings` 条目多 `discussions` 和 `discussion:<id>`（只推给 v66 的网页），发件多 `project_create`、`lead_profile_set` 和 `discuss_*` 六种；`say` 在接力开着时多一种去向，可选 |
 
 敏感词脱敏下线后版本不升：上表里 v14（`terms`）、v15（脱敏记录）、v36（负责人换配置的脱敏）提到的脱敏字段，以及 `config`、`ran_with`、`launch.models`、`switch`、`launch` 里的 `redaction`，新版 Covey 不再推、不再要求；网页两头都容忍旧数据里还带着它们，`settings` 的 `redaction`、`terms` 两种改动回“敏感词脱敏已下线”被拒。

@@ -69,7 +69,7 @@ from covey.cards.settings_hub import (ABOUT, CONFIG, DOCTOR, LABELS, MEMORY, NOD
                                       WORKSPACE)
 from covey.cards.workspace_manager import list_entries, tag_words, tail
 from covey.app.panels import quota_watch, self_upgrade
-from covey.app.web import web_launch, web_panels
+from covey.app.web import web_discussions, web_launch, web_panels
 from covey.app.card_actions import GROUPS_RETIRED, REVIEW_KINDS, REVIEW_RETIRED, WORKSPACE_KINDS, WORKSPACE_RETIRED
 from covey.app.launch.workspace_manager import derived_repos, repo_entries
 from covey.core import assist as assist_records
@@ -190,12 +190,18 @@ def page_ops(state_dir=None) -> list:
     """The page's operations this Covey does (``ops``, v34): core/web_sync.py KINDS, ``upgrade`` (v39) only with an upgrader set up
     for the bot of ``state_dir`` (app/panels/self_upgrade.py config), so a page draws 版本与更新 only then; ``quota_refresh`` (v42) only
     with a quota source to read (app/panels/quota_watch.py ``wanted``), so a page draws 账号与额度 only then; ``schedule_save`` and ``schedule_remove`` (v48) unless
-    COVEY_SCHEDULES or the butler (who routes each of their turns) is off, so a page draws 周期任务 only then."""
-    from covey.core import butler, schedules
+    COVEY_SCHEDULES or the butler (who routes each of their turns) is off, so a page draws 周期任务 only then; ``project_create`` and
+    ``lead_profile_set`` (v66) unless COVEY_PROJECTS is off, the 讨论组's ``discuss_*`` only with COVEY_DISCUSSIONS on (``discuss_stop``
+    with COVEY_BATON on too: the 大厅's 接力)."""
+    from covey.app.collab import baton
+    from covey.core import butler, discussions, projects, schedules
 
     return [kind for kind in web_sync.KINDS if (kind != "upgrade" or self_upgrade.config(state_dir=state_dir) is not None)
             and (kind != "quota_refresh" or quota_watch.wanted())
-            and (kind not in ("schedule_save", "schedule_remove") or (schedules.enabled() and butler.enabled()))]
+            and (kind not in ("schedule_save", "schedule_remove") or (schedules.enabled() and butler.enabled()))
+            and (kind not in ("project_create", "lead_profile_set") or projects.enabled())
+            and (kind not in web_sync.DISCUSSION_KINDS or discussions.enabled()
+                 or kind == "discuss_stop" and baton.enabled())]
 
 
 # -- 仓库 (data contract v43 ``repos``): the repository map and the worktrees ---------------------------------------------------
@@ -654,7 +660,9 @@ class WebSettings:
         # for what is done (收尾、停止 of a project, 不对 on a memory line) and an older Covey's page stays as it was. ``contract``: the
         # data contract version this Covey speaks (core/web_sync.py CONTRACT_VERSION), so a page knows which Covey it shows.
         data = {"tabs": [{"key": tab, "label": labels[tab]} for tab in tabs], "feishu": self.feishu(), "ops": page_ops(ctx.state_dir),
-                "contract": web_sync.CONTRACT_VERSION}
+                "contract": web_sync.CONTRACT_VERSION,
+                # 讨论组, 接力 and 群里点名负责人's switches and the 认领路由's light model (v66): read from the environment, no part.
+                "discussions": web_discussions.switches(sorted(self.apps()))}
         read = {}  # What the parts built now share: the butler's settings and the model choices, read once.
 
         def shared(name, load):

@@ -37,7 +37,7 @@ function checkItems(items: SyncItem[]): void {
     if (!isSyncType(str(it?.type)) || !str(it?.key)) {
       throw new BadRequestException('每条要有合法的 type 和 key');
     }
-    if (it.type === 'settings' && !isSettingsKey(it.key)) throw new BadRequestException('settings 的 key 不合法（7 个设置键或 memory:* 记忆键）');
+    if (it.type === 'settings' && !isSettingsKey(it.key)) throw new BadRequestException('settings 的 key 不合法（设置键、memory:* 记忆键或 discussion:<id> 讨论组键）');
   }
 }
 
@@ -83,7 +83,7 @@ export class WorkbenchSyncService {
     }
     checkItems(items);
     for (const d of deleted) {
-      if (d?.type === 'settings' && !isSettingsKey(str(d.key))) throw new BadRequestException('settings 的 key 不合法（7 个设置键或 memory:* 记忆键）');
+      if (d?.type === 'settings' && !isSettingsKey(str(d.key))) throw new BadRequestException('settings 的 key 不合法（设置键、memory:* 记忆键或 discussion:<id> 讨论组键）');
     }
     let wrote: Wrote;
     let removed = 0;

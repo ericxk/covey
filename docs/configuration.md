@@ -602,7 +602,7 @@ covey device job stop gpu1 job-0123456789                      # 停整个进程
 | `COVEY_COLLAB_WINDOW_SECONDS` | `core/collab_records.py`（`window_seconds`：一次协作的整个时限，到了没答复的咨询到期） | 1800 | 否 |
 | `COVEY_DISCUSSIONS` | `core/discussions.py`（`enabled`：讨论组的记录和操作、认领、席位）、`app/discussions/engine.py`（`threads`、`hear`、`speaker_for`） | 关：没有讨论组，不起线程，`Discussions` 的操作都拒绝；`1`：开[讨论组与认领](architecture.md#讨论组与认领开发中默认关) | 否 |
 | `COVEY_BATON` | `app/collab/baton.py`（`enabled`）、`app/discussions/engine.py`（`threads`、`room_baton`、`speaker_for`） | 关：网页大厅只 @ 了几位负责人时照原来交给管家归口一次；`1`：按 @ 的顺序依次接手（[接力](architecture.md#接力)） | 否 |
-| `COVEY_CLAIM_MODEL` | `app/assist.py`（`light_model`：认领路由用的模型） | 空：Claude Code 用 `haiku`，别的 Harness 用自己的默认模型；`claude:<模型>,codex:<模型>` 按 Harness 分别写，只写一个模型 id 时对哪个 Harness 都用它 | 否 |
+| `COVEY_CLAIM_MODEL` | `app/assist.py`（`light_model`：认领路由用的模型；`light_named`：网页设置里显示的原值） | 空：Claude Code 用 `haiku`，别的 Harness 用自己的默认模型；`claude:<模型>,codex:<模型>` 按 Harness 分别写，只写一个模型 id 时对哪个 Harness 都用它 | 否 |
 | `COVEY_PROJECT_BATCH_SECONDS` | `app/project/project_loop.py`（`batch_seconds`：`ProjectLoop.look` 的 `settling`） | 20：开了 `COVEY_COLLAB` 时，话题结束这类普通回执攒这么多秒再叫醒负责人（最新一条到了这么久没有新的才叫，最早一条最多等 4 倍），几个话题前后脚结束只叫醒一次；开工、用户在停住卡上的选择、扣住的问题、协作缺口马上叫醒。`0` 不攒；`COVEY_COLLAB` 关着时不读，和原来一样到下一次查看就叫醒 | 否 |
 | `COVEY_KNOWLEDGE` | `core/knowledge.py`（`enabled`）、`core/butler.py`（不再传给管家的 MCP 服务） | 空：开；`0`、`off`、`false`、`no` 关：上面“知识条目与历史搜索”一节说的几处都不开，旧名 `knowledge_*` 工具回一句没开 | 否 |
 | `COVEY_HISTORY_CMD` | `core/knowledge.py`（`history_cmd`）、`core/butler.py`（`mcp_config` 同上）、`core/butler_tool_specs.py`（`listed`：据此列 `history_search`）、`service/installer.py`（`history_command`：新服务没设时指向本机历史检索的包装脚本 `<状态目录>/history/covey-history`，[首次导入](install.md#首次导入)；`--no-import` 不设） | 空：没有历史搜索；要绝对路径 | 否 |

@@ -1,12 +1,13 @@
 /**
  * 页面发件的形状校验（POST /api/outbox 收下之前，workbench.outbox.ts）：按 kind 核 payload 和 topic_key、project_key，形状不对抛 400。
- * 能不能做由 Covey 定（不行它回 failed），这里只挡形状不对的。纯函数，不碰库；单测在 scripts/recover.test.mjs、v34.test.mjs 等。
+ * 能不能做由 Covey 定（不行它回 failed），这里只挡形状不对的。纯函数，不碰库；单测在 scripts/recover.test.mjs、v34.test.mjs、discussions.test.mjs 等。
  */
 import { BadRequestException } from '@nestjs/common';
 import { LAUNCH_RUN_MODES, PROXY_OPS, RECOVER_ACTIONS, SETTINGS_WHATS, TOPIC_TITLE_MAX, UPLOAD_MAX_BYTES, UPLOAD_MAX_FILES, type OutboxRequest, type SayFile } from '@shared/api.interface';
 import {
   checkMemoryEdit, devicesSettingsError, homeSettingsError, launchReposError, reposSettingsError, roleRuleSettingsError,
 } from './workbench.memory-edit';
+import { discussionShape, leadProfileSetShape, projectCreateShape } from './workbench.discussions';
 import { quotaRefreshShape } from './workbench.quota';
 import { scheduleRemoveShape, scheduleSaveShape } from './workbench.schedules';
 import { upgradeShape } from './workbench.upgrade';
@@ -229,6 +230,18 @@ export function checkOutbox(kind: string, payload: Record<string, unknown>, req:
     // v48：删一条周期任务；已经没有了 Covey 也回 done
     const shape = scheduleRemoveShape(payload, str(req.topic_key), str(req.project_key));
     if ('error' in shape) throw new BadRequestException(shape.error);
+    return;
+  }
+  if (kind === 'project_create' || kind === 'lead_profile_set' || kind.startsWith('discuss_')) {
+    // v66：网页新建专项、改负责人资料、讨论组的操作；能不能做（专项开满、成员是不是这个讨论组的）由 Covey 定。存进发件箱的是理过的 payload
+    const topicKey: string = str(req.topic_key);
+    const projectKey: string = str(req.project_key);
+    const shape = kind === 'project_create' ? projectCreateShape(payload, topicKey, projectKey)
+      : kind === 'lead_profile_set' ? leadProfileSetShape(payload, topicKey, projectKey)
+        : discussionShape(kind, payload, topicKey, projectKey, kind === 'discuss_say' ? sayFiles(payload.files) : []);
+    if ('error' in shape) throw new BadRequestException(shape.error);
+    for (const k of Object.keys(payload)) delete payload[k];
+    Object.assign(payload, shape.payload);
     return;
   }
   if (kind === 'tidy_decide') {

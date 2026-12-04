@@ -34,7 +34,8 @@ there is no thread and no request.
   say who wrote them (data contract v3).
 - The ``settings`` items of their own, each built when its few stats moved: 整理专项 (push_tidy), the 记忆 tab of v37 (push_memory), the
   记忆's ``memory:*`` keys of v43/v45 (push_memory_center: one stat of the memory's sentinel; a key gone taken back), 版本与更新
-  (push_upgrade), 账号与额度 (push_quota) and 周期任务 (push_schedules).
+  (push_upgrade), 账号与额度 (push_quota), 周期任务 (push_schedules) and 讨论组's list and timelines of v66 (push_discussions: only to a page
+  that says v66).
 - The key is read from the config's key_file and appears in no log line and no record.
 
 Rule 1 (AGENTS.md): no lock is held across a request; records are read, not locked."""
@@ -51,7 +52,7 @@ from pathlib import Path
 
 from covey.app import card_lanes, topic_links
 from covey.app.panels import schedules, self_upgrade
-from covey.app.web import web_files, web_images, web_memory, web_pairing, web_quota
+from covey.app.web import web_discussions, web_files, web_images, web_memory, web_pairing, web_quota
 from covey.app.web.web_collect import Collector, Shared
 from covey.app.web.web_ops import TOKEN, Ops
 from covey.app.web.web_push_client import Client, WebError
@@ -286,6 +287,8 @@ class WebSync:
         self.quota_stamps, self.quota_lock, self.quota_failed = None, threading.Lock(), 0  # The 账号与额度 item (push_quota).
         self.detail_at, self.detail_lock, self.detail_failed = 0.0, threading.Lock(), 0  # The 用量明细 item (push_usage_detail).
         self.schedules_stamps, self.schedules_lock, self.schedules_failed = None, threading.Lock(), 0  # The 周期任务 item (push_schedules).
+        # The 讨论组 items (push_discussions, v66): what they were built from, their lock, failures in a row.
+        self.discussions_stamps, self.discussions_lock, self.discussions_failed = None, threading.Lock(), 0
         # The 主目录的文件 item (push_home_files, v52): what it was built from, its lock, failures in a row, a thread of the pass's under way.
         self.home_files_stamps, self.home_files_lock, self.home_files_failed = None, threading.Lock(), 0
         self.home_files_running, self.home_warmed = False, False
@@ -1200,6 +1203,8 @@ class WebSync:
         self.push_usage_detail(now, full=full)
         passer.mark("schedules")
         self.push_schedules(chat, full=full)
+        passer.mark("discussions")
+        self.push_discussions(chat, full=full)
         passer.mark("home_files")
         self.home_files_due(full=full)
         passer.mark("images")
@@ -1828,6 +1833,57 @@ class WebSync:
         finally:
             self.schedules_lock.release()
 
+    def push_discussions(self, chat, full=False, wait=0.0) -> int:
+        """The 讨论组 items (data contract v66, app/web/web_discussions.py): ``discussions`` and each discussion's ``discussion:<id>``
+        whose rev the page does not have, in requests of their own (``batches``), and a removed discussion's taken back with a ``deleted`` row.
+        Built when a discussion's files moved (``stamps``: a stat each, every step of the pass), once a minute (the members' names and
+        pictures), on a full pass and before the ack of a ``discuss_*``; nothing while there is no discussion, 讨论组 and 接力 are off
+        and the page never had one. Only to a page that says v66 or newer (an older one refuses the keys). How many went."""
+        state = getattr(self.env, "state_dir", None)
+        if not state or not chat or not self.page_says(web_sync.DISCUSSIONS_FROM):
+            return 0
+        if not (self.discussions_lock.acquire(timeout=wait) if wait else self.discussions_lock.acquire(blocking=False)):
+            return 0 if wait else self.lock_held("discussions")
+        try:
+            full = self.catch_up("discussions", full)
+            stamps = (web_discussions.stamps(state, chat), int(time.time() // 60))
+            if not full and stamps == self.discussions_stamps:
+                return 0
+            self.discussions_stamps = stamps
+            had = [key for kind, key in list(self.sent) if kind == "settings"
+                   and (key == web_sync.DISCUSSIONS_KEY or web_sync.DISCUSSION_KEY_RE.match(key))]
+            if not any(stamps[0]) and not had:
+                return 0  # Both switches off, no discussion's file, none pushed ever.
+            built = web_discussions.built(Path(state), chat)
+            items = [web_sync.item("settings", key, data) for key, data in built.items()]
+            fresh = [each for each in items if self.sent.get(("settings", each["key"])) != each["rev"]]
+            gone = [{"type": "settings", "key": key} for key in had if key not in built]
+            if not fresh and not gone:
+                return 0
+            try:
+                batches = web_sync.batches(fresh, self.client.batch_bytes()) or [[]]
+                for number, batch in enumerate(batches):
+                    self.upsert({"items": batch, "deleted": gone if number == 0 else []})
+                    for each in batch:
+                        self.sent[("settings", each["key"])] = each["rev"]
+                    if number == 0:
+                        for each in gone:
+                            self.sent.pop(("settings", each["key"]), None)
+                    self.sent_changed = True
+            except Exception as exc:  # noqa: BLE001 - logged; the next change or full look tries again
+                self.discussions_failed += 1
+                self.discussions_stamps = None
+                if self.discussions_failed == 1 or self.discussions_failed % 10 == 0:
+                    self.runtime.log(f"web discussions not pushed ({self.discussions_failed}): {type(exc).__name__}: {self.why(exc)}")
+                return 0
+            self.discussions_failed = 0
+            return len(fresh)
+        except Exception as exc:  # noqa: BLE001 - records that cannot be read stop nothing
+            self.runtime.log(f"web discussions not built: {type(exc).__name__}")
+            return 0
+        finally:
+            self.discussions_lock.release()
+
     # -- inbox ----------------------------------------------------------------------------------------------------------
 
     def inbox_once(self) -> int:
@@ -2148,6 +2204,10 @@ class WebSync:
             return
         if kind in ("schedule_save", "schedule_remove"):
             self.push_schedules(chat, full=True)  # The page reads the schedule as it is now when it sees done.
+            return
+        if kind in web_sync.DISCUSSION_KINDS:
+            # The page reads the discussion as the operation left it when it sees done (who took the words, the 接力 now).
+            self.push_discussions(chat, full=True, wait=SETTINGS_LOCK_WAIT)
             return
         if kind == "launch":
             self.settings_due = True  # What the next launch preselects: the pass's next step pushes it.

@@ -19,13 +19,14 @@ export type Where = 'room' | 'topic';
 export const ROOM: Where = 'room';
 export const IN_TOPIC: Where = 'topic';
 
-/** route 交给哪：照原来交给管家、照原来直达一位、协作、管家归口一次、不发（带原因） */
-export type RouteTo = 'desk' | 'direct' | 'collab' | 'router' | 'refused';
+/** route 交给哪：照原来交给管家、照原来直达一位、协作、管家归口一次、不发（带原因）、点到的负责人依次接手（v66 接力，COVEY_BATON） */
+export type RouteTo = 'desk' | 'direct' | 'collab' | 'router' | 'refused' | 'baton';
 export const DESK: RouteTo = 'desk';
 export const DIRECT: RouteTo = 'direct';
 export const COLLAB: RouteTo = 'collab';
 export const ROUTER: RouteTo = 'router';
 export const REFUSED: RouteTo = 'refused';
+export const BATON: RouteTo = 'baton';
 
 /** 首版限额（同 core/collab.py） */
 export const HELPERS_DEFAULT = 2;
@@ -34,6 +35,9 @@ export const ASKS_PER_HELPER = 2;
 export const QUEUE_SECONDS = 600;
 export const WINDOW_SECONDS = 1800;
 export const tooMany = (m: number): string => `一次最多请 ${HELPERS_NAMED} 位协助，这次点了 ${m} 位：先少点几位`;
+/** 接力一次最多几位负责人依次接手（core/collab.py BATON_MAX） */
+export const BATON_MAX = 4;
+export const tooManyLeads = (m: number): string => `一次最多请 ${BATON_MAX} 位负责人依次接手，这次点了 ${m} 位：先少点几位`;
 
 /** 一次协作：咨询还在外面时 open，汇总方交了结论 done，用户停了 cancelled */
 export const OPEN = 'open';
@@ -101,9 +105,9 @@ export interface Entry {
 
 export interface Route {
   to: RouteTo;
-  /** 交付归谁（desk、router、refused 为空） */
+  /** 交付归谁（desk、router、baton、refused 为空） */
   owner: string;
-  /** 协作：其余被问的；router：点到的负责人 */
+  /** 协作：其余被问的；router：点到的负责人；baton：点到的负责人，按点的顺序 */
   helpers: string[];
   /** 这句话属于的协作（引用了协作里的话） */
   collab: string;
@@ -144,10 +148,11 @@ function collabRoute(owner: Participant, others: readonly (Participant | null | 
  * 3. 在话题里：这个话题汇总，点到的人协助（没点人就是原来那样直达它）。
  * 4. 大厅、没点人：引用的那位（管家的话是管家），否则管家。
  * 5. 点了一位：照原来交给它（管家就是管家）。
- * 6. 点了几位：引用的话题汇总；否则第一个点到的普通话题（输入框写明、可以改）；否则点到的管家；否则管家归口一次（只有负责人）。
+ * 6. 点了几位：引用的话题汇总；否则第一个点到的普通话题（输入框写明、可以改）；否则点到的管家；否则（只有负责人）管家归口一次，
+ *    接力开着（baton，设置快照 discussions.baton）时改为按点的顺序依次接手（BATON），最多 BATON_MAX 位。
  * 协助方超过 HELPERS_NAMED：不发。
  */
-export function route(entry: Entry): Route {
+export function route(entry: Entry, baton = false): Route {
   const mentions: Participant[] = unique(entry.mentions ?? []);
   const quote: QuoteOf | null = entry.quote ?? null;
   if (quote && quote.collab) {
@@ -169,6 +174,10 @@ export function route(entry: Entry): Route {
   if (topics.length) return collabRoute(topics[0], mentions, '', true);
   const butlers: Participant[] = mentions.filter((p: Participant) => p.role === BUTLER);
   if (butlers.length) return collabRoute(butlers[0], mentions);
+  if (baton) {
+    if (mentions.length > BATON_MAX) return made(REFUSED, '', [], '', false, tooManyLeads(mentions.length));
+    return made(BATON, '', mentions.map((p: Participant) => p.key));
+  }
   if (mentions.length > HELPERS_NAMED) return made(REFUSED, '', [], '', false, tooMany(mentions.length));
   return made(ROUTER, '', mentions.map((p: Participant) => p.key));
 }

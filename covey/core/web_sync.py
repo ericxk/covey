@@ -39,7 +39,7 @@ ENV = "COVEY_WEB"  # ``1``: on; anything else, unset too: off.
 # ``rotates``, a launch model's ``compaction``; settings item also carries optional ``about``): pushed as ``contract`` in the ``settings`` item (app/web/web_settings.py);
 # a page's /sync answer may carry its own (``contract_of``), which app/web/web_sync.py logs when first heard and when it moves. The old
 # contracts' branches (``retire when`` in app/web_*.py and here) go once the pages in use say a new enough one (docs/compat.md 弃用预告).
-CONTRACT_VERSION = 65
+CONTRACT_VERSION = 66
 # 群里的话题 (docs/web.md 数据约定 v61): the topics of the groups the Bridge serves go to a page that says this contract or a
 # newer one (``contract_of``), never to an older page (it would list them as the private chat's and every operation on them would
 # fail), and only while the config does not say ``"groups": false``. The page does on such a topic all it does on one of the chat's
@@ -49,6 +49,10 @@ GROUPS_FROM = 61
 # (``img:<id>`` in its words, app/web/web_collect.py figure_words); an older page gets its caption and a line that it shows on
 # Feishu, never a local path.
 FIGURES_FROM = 65
+# 讨论组 and the leads' profiles (docs/web.md 数据约定 v66): the ``discussions`` and ``discussion:<id>`` settings items go to a page
+# that says this contract or a newer one (an older page refuses the keys); the project item's ``lead_profile`` and the new kinds
+# (project_create, lead_profile_set, discuss_*) are optional to an older page.
+DISCUSSIONS_FROM = 66
 # A group the bot has left (``chat.left``): only local read/organization ops stay allowed on the page.
 LEFT_GROUP_OPS = ("seen", "dismiss", "topic_pin", "topic_rename")
 CONFIG_ENV = "COVEY_WEB_CONFIG"  # The JSON file of the config.
@@ -69,7 +73,10 @@ CUT_NOTE = "\n\n（内容太长，已截断）"
 LEDGER_KEPT = 2000
 KINDS = ("say", "answer", "stop", "reopen", "seen", "forget", "tidy", "settings", "dismiss", "tidy_decide", "launch", "switch",
          "recover", "login", "project_finish", "project_stop", "memory_undo", "revisit_cancel", "memory_edit", "upgrade",
-         "quota_refresh", "schedule_save", "schedule_remove", "topic_pin", "topic_rename")
+         "quota_refresh", "schedule_save", "schedule_remove", "topic_pin", "topic_rename", "project_create", "lead_profile_set",
+         "discuss_create", "discuss_update", "discuss_remove", "discuss_say", "discuss_reassign", "discuss_stop")
+# The kinds of 讨论组 (v66, app/web/web_discussions.py): their items go up before the ack (app/web/web_sync.py before_ack).
+DISCUSSION_KINDS = ("discuss_create", "discuss_update", "discuss_remove", "discuss_say", "discuss_reassign", "discuss_stop")
 TYPES = ("project", "topic", "turn", "question", "settings", "collab")
 SETTINGS_KEY = "settings"  # The one ``settings`` item's key (app/web/web_settings.py).
 USAGE_KEY = "usage"  # The ``settings`` item of 本周用量 as the bot menu's card counts it (app/web/web_settings.py usage).
@@ -83,11 +90,16 @@ USAGE_DETAIL_KEY = "usage_detail"  # The ``settings`` item of 用量明细, the 
 # The ``settings`` item of 主目录的文件: AGENTS.md's text, its snapshots and the repositories' previews, never in the 设置 item
 # (app/web/web_settings.py home_files, v52), pushed when its hash moved.
 HOME_FILES_KEY = "home_files"
+DISCUSSIONS_KEY = "discussions"  # The ``settings`` item of 讨论组: the list, the members to pick, the 大厅's 接力 (app/web/web_discussions.py, v66).
 SETTINGS_KEYS = (SETTINGS_KEY, USAGE_KEY, TIDY_KEY, ASKS_KEY, MEMORY_KEY, UPGRADE_KEY, QUOTA_KEY,
-                 SCHEDULES_KEY, USAGE_DETAIL_KEY, HOME_FILES_KEY)  # web/shared/api.interface.ts SETTINGS_KEYS.
+                 SCHEDULES_KEY, USAGE_DETAIL_KEY, HOME_FILES_KEY, DISCUSSIONS_KEY)  # web/shared/api.interface.ts SETTINGS_KEYS.
 # Data contract v43: the memory center's keys (web/shared/api.interface.ts MEMORY_KEY_RE, tests/golden/web_memory_v43.json), pushed by
 # app/web/web_sync.py push_memory_center (app/web/web_memory.py Center).
 MEMORY_KEY_RE = re.compile(r"^memory:(index|global|previews|topics|p:[0-9a-z]{6,32}|import:\d{1,3})$")
+# Data contract v66: one item a discussion's timeline (web/shared/api.interface.ts DISCUSSION_KEY_RE), pushed with DISCUSSIONS_KEY
+# by app/web/web_sync.py push_discussions.
+DISCUSSION_PREFIX = "discussion:"
+DISCUSSION_KEY_RE = re.compile(r"^discussion:[0-9a-f]{16}$")
 PREFIX = "web-"  # The message id of the owner's words from the page: ``web-<op_id>``. Feishu has no such message.
 
 

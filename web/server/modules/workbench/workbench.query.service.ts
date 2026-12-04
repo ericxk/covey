@@ -23,6 +23,8 @@ import {
   type ReportResponse,
   type RoomResponse,
   type SchedulesResponse,
+  type DiscussionResponse,
+  type DiscussionsResponse,
   type SearchHit,
   type SettingsResponse,
   type SnapshotReply,
@@ -393,6 +395,14 @@ export class WorkbenchQueryService {
 
   schedules(): Promise<SchedulesResponse | null> {
     return this.entries.schedules();
+  }
+
+  discussions(): Promise<DiscussionsResponse | null> {
+    return this.entries.discussions();
+  }
+
+  discussion(name: string): Promise<DiscussionResponse | null> {
+    return this.entries.discussion(name);
   }
 
   tidy(): Promise<TidyResponse> {

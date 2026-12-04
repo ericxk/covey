@@ -89,7 +89,7 @@ class LeadMentions:
         """Whether ``event`` (an admitted message, the bot's @ stripped) named a lead and was handed to it here."""
         if not enabled() or not projects.enabled() or not admitted.owner or not admitted.group:
             return False
-        chat, message = str(event.get("chat_id") or ""), str(event.get("message_id") or event.get("id") or "")
+        chat, message = str(event.get("chat_id") or ""), str(event.get("message_id") or "")
         if not chat or not message or any(str(event.get(key) or "") for key in ("thread_id", "root_id", "parent_id")):
             return False  # A thread's message, or one quoting a message: the topic or the quote routes it.
         if str(event.get("message_type") or "") not in MESSAGE_TYPES or self.runtime.access.proxy_chat(chat):

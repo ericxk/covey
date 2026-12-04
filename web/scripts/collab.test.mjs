@@ -88,6 +88,22 @@ test('每种说法都只有一个交付归属，或说明谁来定', () => {
   }
 });
 
+test('接力开着（v66）：只点了负责人就按点的顺序依次接手，最多 4 位；点了管家、话题或引用照旧', () => {
+  const { BATON, BATON_MAX } = K;
+  assert.deepEqual(route(E(ROOM, { mentions: [LEAD_B, LEAD_A] }), true), Route(BATON, '', ['lb', 'la']));
+  assert.deepEqual(route(E(ROOM, { mentions: [LEAD_A, LEAD_B] }), false), Route(ROUTER, '', ['la', 'lb']));
+  assert.deepEqual(route(E(ROOM, { mentions: [LEAD_A, BUTLER_P] }), true), Route(COLLAB, 'b0', ['la']));
+  assert.deepEqual(route(E(ROOM, { mentions: [LEAD_A, T5] }), true).to, COLLAB);
+  assert.deepEqual(route(E(ROOM, { mentions: [LEAD_A] }), true), Route(DIRECT, 'la'));
+  assert.deepEqual(route(E(ROOM, { mentions: [LEAD_A, LEAD_B], integrator: LEAD_B }), true), Route(COLLAB, 'lb', ['la']));
+  const four = [LEAD_A, LEAD_B, P('lc', LEAD), P('ld', LEAD)];
+  assert.equal(BATON_MAX, 4);
+  assert.deepEqual(route(E(ROOM, { mentions: four }), true).helpers, ['la', 'lb', 'lc', 'ld']);
+  const five = route(E(ROOM, { mentions: [...four, P('le', LEAD)] }), true);
+  assert.equal(five.to, REFUSED);
+  assert.match(five.reason, /最多请 4 位负责人依次接手/u);
+});
+
 test('协助方超过 3 位：发起前就拒，什么都不发', () => {
   const four = [T5, T7, T9, LEAD_A];
   for (const entry of [E(IN_TOPIC, { here: T3, mentions: four }), E(ROOM, { mentions: [T3, ...four] }),

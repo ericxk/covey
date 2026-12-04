@@ -1,6 +1,10 @@
-/** 设置类条目的读（sync_state 里 Covey 推来的一行一个）：用量、主目录文件、设置、记忆、版本与更新、额度、周期任务、整理专项的建议 */
+/** 设置类条目的读（sync_state 里 Covey 推来的一行一个）：用量、主目录文件、设置、记忆、版本与更新、额度、周期任务、讨论组、整理专项的建议 */
 import { sql } from 'drizzle-orm';
 import type {
+  DiscussionResponse,
+  DiscussionsData,
+  DiscussionsResponse,
+  DiscussionView,
   HomeFiles,
   HomeFilesResponse,
   MainMemoryData,
@@ -19,6 +23,7 @@ import type {
 } from '@shared/api.interface';
 import { usageDetailFromSnapshot, usageFromSnapshot } from '@shared/usage';
 import type { Executes } from './workbench.guard';
+import { discussionOf, discussionsOf } from './workbench.discussions';
 import { quotaOf } from './workbench.quota';
 import { schedulesOf } from './workbench.schedules';
 import { upgradeOf } from './workbench.upgrade';
@@ -105,6 +110,24 @@ export class SettingsReads {
     const v = asRows<{ value: unknown }>(res)[0]?.value;
     const o: Record<string, unknown> = obj(typeof v === 'string' ? JSON.parse(v) : v);
     const data: SchedulesData | undefined = schedulesOf(o.data);
+    return data ? { rev: str(o.rev), data, at: str(o.at) } : null;
+  }
+
+  /** v66：讨论组列表（设置条目 key discussions）；Covey 没推过、或形状不对是 null */
+  async discussions(): Promise<DiscussionsResponse | null> {
+    const res = await this.db.execute(sql`select value from sync_state where name = ${'discussions'}`);
+    const v = asRows<{ value: unknown }>(res)[0]?.value;
+    const o: Record<string, unknown> = obj(typeof v === 'string' ? JSON.parse(v) : v);
+    const data: DiscussionsData | undefined = discussionsOf(o.data);
+    return data ? { rev: str(o.rev), data, at: str(o.at) } : null;
+  }
+
+  /** v66：一个讨论组的时间线（discussion:<id>，键已由调用方按 DISCUSSION_KEY_RE 核过）；Covey 没推过、或形状不对是 null */
+  async discussion(name: string): Promise<DiscussionResponse | null> {
+    const res = await this.db.execute(sql`select value from sync_state where name = ${name}`);
+    const v = asRows<{ value: unknown }>(res)[0]?.value;
+    const o: Record<string, unknown> = obj(typeof v === 'string' ? JSON.parse(v) : v);
+    const data: DiscussionView | undefined = discussionOf(o.data);
     return data ? { rev: str(o.rev), data, at: str(o.at) } : null;
   }
 

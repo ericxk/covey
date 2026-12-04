@@ -216,6 +216,11 @@ def ready(state, name, ctx, backend=None) -> str:
     return reason
 
 
+def light_named(environ=None) -> str:
+    """COVEY_CLAIM_MODEL as the service sets it ('' unset): what the web page's 设置 shows (app/web/web_discussions.py switches)."""
+    return str(cenv.get(LIGHT_ENV, "", environ) or "").strip()
+
+
 def light_model(harness, environ=None) -> str:
     """The model a light feature asks ``harness`` on: COVEY_CLAIM_MODEL's (``claude:haiku,codex:<model>``; a bare model id
     for any Harness), else LIGHT's, else '' (the Harness's own)."""

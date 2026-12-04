@@ -57,7 +57,11 @@ KINDS) as the owner's own and says (state, message) for the ack.
   delivery: the butler or the one picked as before; the butler once, told whom he must find the owner among (the lead alone); a
   collaboration started through ``Collaboration.start`` (``env.collab``: the integrator asks each helper, the owner's words are its
   root ``web-<op_id>``); a quote of a collaboration asks each one picked again (``clarify``), or, none picked, goes to its integrator's
-  topic. Off, or without the part, they are ``failed`` (协作没开); the single-target say is the same either way.
+  topic. Off, or without the part, they are ``failed`` (协作没开); the single-target say is the same either way. With 接力 on
+  (COVEY_BATON=1, data contract v66) several leads picked in the room take the words in turn instead (core/collab.py route's BATON,
+  app/discussions/engine.py room_baton), COVEY_COLLAB or not. The page's files go with a collaboration's words too, into its
+  integrator's topic (the first lead's for 接力), as they do with a say to one.
+- ``project_create``, ``lead_profile_set`` and the 讨论组's ``discuss_*`` (data contract v66): app/web/web_discussions.py.
 - ``stop`` with ``collab``: only that collaboration is stopped (``Collaboration.stop``), the integrator's own task and every helper's work
   stay; off it is ``failed``, never a plain stop of the integrator's task.
 - ``recover`` (data contract v33): a button of a turn that did not succeed, ``job_id`` its task, done as the task card's button does it
@@ -105,6 +109,7 @@ from covey.app.card_lanes import after_ack
 from covey.app.runtime import job_stage, supplement_target_of
 from covey.app.panels import quota_watch, schedules, self_upgrade
 from covey.app.web import web_files, web_memory, web_quota
+from covey.app.web.web_discussions import DiscussionOps
 from covey.app.web.web_settings import WebSettings
 from covey.app.web.web_turns import STOP_AUTO_RETRY
 from covey.core import board_read, by_line, inbound_ledger, collab, collab_records, failure, home_files, memstore, project_memory, projects, revisits, triage, turn_source, web_sync
@@ -182,6 +187,8 @@ class Ops:
         # and an operation reads nothing more than it did before.
         self.shown = lambda: {}
         self.groups_changed = lambda: None  # A group's record changed (its 不管了): app/web/web_sync.py reads the groups again.
+        # 讨论组 and the leads' profiles (data contract v66): project_create, lead_profile_set and the discuss_* kinds.
+        self.discussion_ops = DiscussionOps(self)
 
     @property
     def runtime(self):
@@ -218,7 +225,15 @@ class Ops:
                        "memory_edit": self.memory_edit, "upgrade": self.upgrade,
                        "quota_refresh": self.quota_refresh, "schedule_save": self.schedule_save,
                        "schedule_remove": self.schedule_remove,
-                       "topic_pin": self.topic_pin, "topic_rename": self.topic_rename}.get(kind)
+                       "topic_pin": self.topic_pin, "topic_rename": self.topic_rename,
+                       "project_create": self.discussion_ops.project_create,
+                       "lead_profile_set": self.discussion_ops.lead_profile_set,
+                       "discuss_create": self.discussion_ops.discuss_create,
+                       "discuss_update": self.discussion_ops.discuss_update,
+                       "discuss_remove": self.discussion_ops.discuss_remove,
+                       "discuss_say": self.discussion_ops.discuss_say,
+                       "discuss_reassign": self.discussion_ops.discuss_reassign,
+                       "discuss_stop": self.discussion_ops.discuss_stop}.get(kind)
             if handler is None:
                 raise ValueError(f"不认识的操作：{kind[:20]}")
             chat = self.runtime.access.owner_chat()
@@ -365,6 +380,13 @@ class Ops:
         """The Bridge's ``collab`` part (app/collab/collab_flow.py Collaboration; ButlerEnv.collab), None without one."""
         return getattr(self.env, "collab", None)
 
+    def room_relay(self):
+        """The Bridge's ``discussions`` part when 接力 is on (app/collab/baton.py COVEY_BATON=1): several leads picked in the room
+        then take the words in turn (core/collab.py route's BATON); None otherwise, and ``route`` is as it was."""
+        from covey.app.collab import baton
+        found = getattr(self.env, "discussions", None)
+        return found if found is not None and baton.enabled() else None
+
     def collab_ready(self):
         """The part, when COVEY_COLLAB is on and the Bridge has it; ValueError (said to the page) otherwise."""
         from covey.app.collab import collab_checks
@@ -388,7 +410,9 @@ class Ops:
         topic, text = str(row.get("topic_key") or ""), str(payload.get("text") or "").strip()
         room = payload.get("room") is True
         picked, quoted = self.picked(payload), self.quoted_collab(payload)
-        gateway = self.collab_ready()
+        files = web_files.listed(payload.get("files"))
+        relay = self.room_relay()
+        gateway = None if relay is not None else self.collab_ready()  # 接力 on: several leads are no collaboration.
 
         def who(key):
             found = checks.participant(state, chat, key)
@@ -410,7 +434,7 @@ class Ops:
             quote = collab.Quote(of=quoted_by) if quoted_by is not None else None
         integrator = who(str(payload.get("integrator"))) if payload.get("integrator") else None
         route = collab.route(collab.Entry(where=collab.ROOM if room else collab.IN_TOPIC, here=here, mentions=mentions, quote=quote,
-                                          integrator=integrator))
+                                          integrator=integrator), baton=relay is not None)
 
         def label(key):
             return checks.label(state, chat, who(key))
@@ -426,12 +450,25 @@ class Ops:
             from covey.core.butler import butler_topic_id
             names = "、".join(label(key) for key in route.helpers)
             note = f"（用户在网页上点了 {names}，想请他们办这件事：先找出这件事归谁，再按他的意思办。）\n"
-            return self.tell_butler(chat, row, self.attach(state, butler_topic_id(chat), note + text, web_files.listed(payload.get("files"))))
+            return self.tell_butler(chat, row, self.attach(state, butler_topic_id(chat), note + text, files))
+        if route.to == collab.BATON:
+            # 接力 (app/discussions/engine.py room_baton): each lead picked in turn, in its own topic, the next one reading what the
+            # one before it said. The files go with the first one's (each reads them by their path).
+            leads = [who(key).project for key in route.helpers]
+            words = self.attach(state, route.helpers[0], text, files)
+            chain = relay.room_baton(self.collab_ctx(state, chat), chat, root=PREFIX + str(row.get("op_id")), words=words,
+                                     leads=leads, sender=self.runtime.owner_open_id or "", owner=True)
+            if chain is None:
+                raise ValueError("依次接手没有开")
+            return "已请 " + "、".join(label(key) for key in route.helpers) + " 依次接手"
+        if gateway is None:
+            gateway = self.collab_ready()
         ctx = self.collab_ctx(state, chat, route.owner)
         if route.collab:
             if not picked:  # His words to the collaboration, no one picked: its integrator takes them as it takes his words.
                 return self.say(state, chat, {**row, "topic_key": route.owner}, plain)
             said, refused = [], []
+            text = self.attach(state, route.owner, text, files)  # The files in the integrator's topic, each helper reads their path.
             for key in picked:
                 done = gateway.clarify(ctx, route.collab, key, text)
                 if done.get("refused"):
@@ -441,6 +478,7 @@ class Ops:
             if not said:
                 raise ValueError("没有问出去：" + "；".join(refused))
             return "已再问 " + "、".join(said) + ("；没问成：" + "；".join(refused) if refused else "")
+        text = self.attach(state, route.owner, text, files)  # As the integrator's own say takes them; the helpers read their path.
         made = gateway.start(ctx, chat, root={"message_id": PREFIX + str(row.get("op_id")), "words": text},
                              integrator=route.owner, asks=[{"to": key, "question": text} for key in route.helpers],
                              owner_named=list(picked), asserted_by=turn_source.PARTY_OWNER)

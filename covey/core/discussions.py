@@ -176,6 +176,25 @@ def seat_id(discussion_id, member) -> str:
 _seat_cache: dict = {}
 _seat_lock = threading.Lock()
 _SEAT_CACHE_MAX = 4096
+# A state directory that never had a discussion has no seat: ``seat_of`` stats no topic there (the board asks it of every row).
+# Kept per process: the folder once there stays (``remove`` moves a discussion's own folder aside, never this one); one not
+# there is looked for again SEATS_RECHECK seconds later at most, at once in the process that makes one (``create``).
+_seats_root: dict = {}  # str(state) -> True (the folder is there), or the monotonic time it was found missing.
+SEATS_RECHECK = 30.0
+
+
+def _may_have_seats(state) -> bool:
+    key = str(state)
+    with _seat_lock:
+        known = _seats_root.get(key)
+    if known is True:
+        return True
+    if known is not None and time.monotonic() - known < SEATS_RECHECK:
+        return False
+    there = folder(state).is_dir()
+    with _seat_lock:
+        _seats_root[key] = True if there else time.monotonic()
+    return there
 
 
 def seat_of(state, topic_id) -> Seat | None:
@@ -183,7 +202,7 @@ def seat_of(state, topic_id) -> Seat | None:
     that member's ``seat_id`` there), else None. A seat is no ordinary topic: the lists, the board and the summaries leave
     it out (core/butler.py SEAT) and it is shown in its discussion only. One stat a call: the file is read again only once
     it changed (every write replaces it). Not gated by COVEY_DISCUSSIONS: a seat opened while it was on stays one."""
-    if not state or not isinstance(topic_id, str) or not SEAT_ID_RE.fullmatch(topic_id):
+    if not state or not isinstance(topic_id, str) or not SEAT_ID_RE.fullmatch(topic_id) or not _may_have_seats(state):
         return None
     path = projects.topic_file(state, topic_id)  # core/topics.py imports core/butler.py, which reads this.
     key = (str(state), topic_id)
@@ -313,6 +332,8 @@ def create(state, *, title, chat_id, members, host="", now=None) -> Discussion:
                             ACTIVE, now, now)
     with _lock(discussion.id):
         _write(state, discussion)
+    with _seat_lock:
+        _seats_root[str(state)] = True
     return discussion
 
 

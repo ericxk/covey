@@ -4,6 +4,7 @@ the page is sent; a topic of a group the page shows (``scope``, data contract v6
 from __future__ import annotations
 
 import copy
+import dataclasses
 import hashlib
 import itertools
 import json
@@ -20,7 +21,7 @@ from covey.app.web import web_images, web_pairing, web_room, web_said, web_sessi
 from covey.app.project import project_lead, project_loop
 from covey.app.proxy import owner_send
 from covey.app.project.project_facts import checkpoint_next, progress_line, rebound
-from covey.core import board_read, collab, collab_records, file_cache, look, memory_words, project_actions, project_checklist, project_library, project_memory, projects, revisits, store, topic_first, turn_source, web_sync
+from covey.core import avatars, board_read, collab, collab_records, file_cache, look, memory_words, project_actions, project_checklist, project_library, project_memory, projects, revisits, store, topic_first, turn_source, web_sync
 from covey.core import owner_send as owner_send_records
 from covey.core import topic_pins
 from covey.core import memory as core_memory
@@ -1787,7 +1788,11 @@ class Collector:
                 record, self.inbox_of(state, str(pid)) if turn_source.enabled() else ())})
             goal = progress.pop("goal")
             line = self.progress_of(state, record) if first else {}
-            item = web_sync.item("project", pid, {
+            profile = projects.lead_profile(record)
+            # 负责人资料 (v66): the five fields as the owner gave them; a picture of the pool he chose is the project's ``avatar`` too
+            # (app/web/web_sync.py gives the one core/avatars.py lead_name keeps to an item without one).
+            shown = {"avatar": profile.avatar} if profile.avatar in avatars.POOL else {}
+            item = web_sync.item("project", pid, {**shown, "lead_profile": dataclasses.asdict(profile),
                 "title": str(record.get("name") or ""), "goal": goal, "status": word, "status_reason": why,
                 "lead_topic_key": lead, "topic_keys": members, "memory": memory, "memory_version": version, "library": library,
                 "started_at": web_pairing.moment(record.get("created_at")), "updated_at": web_pairing.moment(record.get("updated_at")),

@@ -26,8 +26,10 @@ import type {
   QuotaResponse,
   SchedulesResponse,
   MemoryKeyResponse,
+  DiscussionResponse,
+  DiscussionsResponse,
 } from '@shared/api.interface';
-import { MEMORY_KEY_RE, ROOM_LIMIT_MAX, TURNS_LIMIT_MAX } from '@shared/api.interface';
+import { DISCUSSION_KEY_RE, MEMORY_KEY_RE, ROOM_LIMIT_MAX, TURNS_LIMIT_MAX } from '@shared/api.interface';
 import { WorkbenchImagesService } from './workbench.images.service';
 import { WorkbenchQueryService } from './workbench.query.service';
 import { WorkbenchUploadsService } from './workbench.uploads.service';
@@ -120,6 +122,17 @@ export class WorkbenchController {
   schedules(@Req() req: Request): Promise<SchedulesResponse | null> {
     mustBeOwner(req);
     return this.svc.schedules();
+  }
+
+  /** v66：讨论组列表（能拉进来的成员、每个讨论组的摘要、大厅的接力）；带 ?key=discussion:<id> 取一个讨论组的时间线。
+   *  Covey 没推过、或形状不对是 null；不认的键 400 */
+  @Get('discussions')
+  discussions(@Req() req: Request, @Query('key') key?: string): Promise<DiscussionsResponse | DiscussionResponse | null> {
+    mustBeOwner(req);
+    if (key === undefined || key === '') return this.svc.discussions();
+    const k: string = String(key);
+    if (!DISCUSSION_KEY_RE.test(k)) throw new BadRequestException('key 要是 discussion:<讨论组 id>（16 位十六进制）');
+    return this.svc.discussion(k);
   }
 
   /** v16：整理专项的建议；Covey 还没推过就是 null */

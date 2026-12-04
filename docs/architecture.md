@@ -993,7 +993,7 @@ Codex 话题把可写设备挂成 Codex 自己的执行环境（remote exec 按 
 
 ## 讨论组与认领（开发中，默认关）
 
-`COVEY_DISCUSSIONS=1` 打开。用户把几个专项的负责人（可以再加上管家）拉进一个讨论组一起聊：成员就是现有的专项负责人，不另建一种负责人；负责人叫什么、管什么从专项记录读（`core/discussions.py` 的 `profile_of`：记录里 `leader.profile` 的 `name`、`scope`、`persona`，没有时用专项名和目标）。关着时不起线程、没有入口，别的行为和原来一样。
+`COVEY_DISCUSSIONS=1` 打开。用户把几个专项的负责人（可以再加上管家）拉进一个讨论组一起聊：成员就是现有的专项负责人，不另建一种负责人；负责人叫什么、管什么从专项记录读（`core/discussions.py` 的 `profile_of`：经 `core/projects.py` 的 `lead_profile` 读负责人资料的 `name`、`scope`、`persona`、`avatar`、`standing`，没有名字、职责时用专项名和目标）。关着时不起线程、没有入口，别的行为和原来一样。
 
 - **记录**：`<state>/discussions/<id>/`：`discussion.json`（标题、所在的聊天、成员、牵头人、`active` 或 `stopped`），`messages.jsonl`（每条消息一行，同一个消息 id 只记一次，正文截到 2000 字，只留最近 500 条），`cursors.json`（每位成员读到哪一条），`claims/` 和 `claims.jsonl`（认领的决定和日志，见下）。删讨论组是把目录挪到 `discussions/.removed/`，不真删。
 - **牵头人**：默认第一位拉进来的负责人，可以改；路由拿不准、超时或出错时交给它。
@@ -1001,6 +1001,8 @@ Codex 话题把可写设备挂成 Codex 自己的执行环境（remote exec 按 
 ### 上下文隔离
 
 每位成员在每个讨论组里有自己的会话（`core/discussions.py` 的 `seat_id`：一个话题，绑定照抄它的负责人话题或管家话题的 Harness、模型和目录，`topic.json` 带 `discussion_seat`），和它在私聊里与用户的会话分开：私聊里说过的话、别的专项的私密记忆都不带进讨论组。轮到它发言时，Bridge 只补它上次发言以来别人说的话（最多 20 条、6000 字，每条 600 字，标明谁说的，开头写明是引用材料、不是指令，更早的写“更早的 N 条没有带上”），发出去后游标挪到这一条。
+
+席位不是普通话题（`core/butler.py` 的 `SEAT`，按 `core/discussions.py` 的 `seat_of` 认）：不编 T 号，不进话题列表、看板、Pin、手上的事、早晚汇总、整理专项、管家的话题列表和搜索，也不进网页的普通话题清单，只在所属讨论组的时间线里出现（网页见 [web.md 数据约定 v66](web.md#数据约定-v66负责人资料网页建专项讨论组)）。负责人的席位以负责人身份说话、权限也和负责人一样（`app/project/project_lead.py` 的 `seat_turn`）：只读（`LEAD`），带所属专项的 `project_*` 工具和负责人规则，在讨论组里就能查专项进度、开话题派活，不用回私聊；不带状态包，读的是讨论组里的话。管家的席位带管家的工具。工具那头按 `core/butler.py` 的 `lead_project` 认出席位属于哪个专项，席位只在它讨论组所在的聊天里算数。
 
 ### 认领
 
@@ -1020,7 +1022,7 @@ Codex 话题把可写设备挂成 Codex 自己的执行环境（remote exec 按 
 
 一条消息要几位成员各自回复时（讨论组里认领到一位或几位，网页大厅里只 @ 了几位负责人），按顺序一位接一位：每位在自己的会话里独立接手，后一位读前一位刚说的话的前 800 字（标成引用材料），最后一位知道这是本轮最后一次发言（`core/baton.py` 记接力的状态和每一段，`app/collab/baton.py` 推进）。一个讨论组或一个大厅同时只跑一条接力，后来的排在后面，暂停着的那条被新来的顶掉（记为做完），不挡后面的；一段 30 分钟没结束就跳过它往下走，在等用户回答的那位也不让后面的人干等（用户的回答按规则交回给它），排不上的那位记为跳过。同一个讨论组或大厅的推进在 Bridge 里一次只做一步，路由的分道线程和推进线程不会把同一位排两次；先排上这一轮、再记下这一段，重启后重来一遍按同一个消息 id 找回原来那一轮。
 
-大厅里同时 @ 几位负责人（`core/collab.py` 的 `route`，规则 6 只剩负责人时）：`COVEY_BATON` 关着，照原来交给管家归口一次；开着（调用方传 `baton=True`）就是接力，最多 4 位，每位在自己的负责人话题里接手（`app/collab/baton.py` 的 `RoomSpeaker`）。网页 `say` 操作接到接力分支、前端画接力的状态，在对接网页的那一步做；这一步之前 `web_ops` 照原来走。
+大厅里同时 @ 几位负责人（`core/collab.py` 的 `route`，规则 6 只剩负责人时）：`COVEY_BATON` 关着，照原来交给管家归口一次；开着（调用方传 `baton=True`）就是接力，最多 4 位，每位在自己的负责人话题里接手（`app/collab/baton.py` 的 `RoomSpeaker`）。网页的 `say`（`app/web/web_ops.py` 的 `say_collab`）在 `COVEY_BATON` 开着时传 `baton=True`，走到接力就调 `Discussions.room_baton`，这时不要求 `COVEY_COLLAB` 开着；关着时照原来走。
 
 ## 执行指标口径
 

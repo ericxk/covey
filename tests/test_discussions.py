@@ -162,6 +162,15 @@ class SeatOfTest(Case):
         for topic in (plain, "e" * 32, "../x", "", None):
             self.assertIsNone(discussions.seat_of(self.state, topic))
 
+    def test_a_state_that_never_had_a_discussion_reads_no_topic_and_its_first_discussion_counts_at_once(self):
+        seat = discussions.seat_id("1" * 16, "butler")
+        self.write(seat, {"chat_id": CHAT, discussions.SEAT_FIELD: {"discussion": "1" * 16, "member": "butler"}})
+        with mock.patch.object(discussions.file_cache, "stamp", wraps=discussions.file_cache.stamp) as stamp:
+            self.assertIsNone(discussions.seat_of(self.state, seat))  # No discussions/ folder: no seat, no stat of the topic.
+            self.assertEqual(stamp.call_count, 0)
+            self.discussion("A")  # Made in this process: seats count at once, not SEATS_RECHECK later.
+            self.assertEqual(discussions.seat_of(self.state, seat), discussions.Seat("1" * 16, "butler", CHAT))
+
 
 class MessagesTest(Case):
     def test_a_message_is_kept_once_with_its_seq(self):

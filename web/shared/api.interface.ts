@@ -4,10 +4,10 @@
 /** 这份网页（服务端和页面同一个构建）实现到的数据约定版本，同 docs/web.md「数据约定的版本」表的最新一行。
  * 服务端在 /openapi/sync/upsert、/openapi/sync/inbox 的响应里带上 contract（T1165，版本握手的第一步）：Covey 读到就记下对面是哪一版，
  * 退役旧约定的兼容分支前先看在用的网页都到了哪一版；旧服务端没有这个键，Covey 当它是不知道版本的旧网页。数据约定升版本时这里一起改 */
-export const CONTRACT_VERSION = 65;
+export const CONTRACT_VERSION = 66;
 
-/** memory_fix（v31）已下线：Covey 早就不认（T908），网页也不再发（T1161），服务端按不认识的 kind 拒收；upgrade（v39）：检查更新、全部更新，见 UpgradePayload；quota_refresh（v42）：账号与额度的「刷新」，不带 topic_key、project_key，payload 空；topic_pin（v59）：网页侧栏的「置顶」，见 TopicPinPayload；topic_rename（v60）：给话题改名，见 TopicRenamePayload；v43：记忆中心与仓库（`memory:*` 键、MemoryEditPayloadV43、repos_* 设置操作、启动与换配置的 repos），全是可选字段，旧 Covey 不推新键时与 v42 行为相同 */
-export const OUTBOX_KINDS = ['say', 'answer', 'stop', 'reopen', 'seen', 'forget', 'tidy', 'tidy_decide', 'settings', 'dismiss', 'launch', 'switch', 'recover', 'project_finish', 'project_stop', 'memory_undo', 'revisit_cancel', 'memory_edit', 'upgrade', 'quota_refresh', 'schedule_save', 'schedule_remove', 'topic_pin', 'topic_rename'] as const;
+/** memory_fix（v31）已下线：Covey 早就不认（T908），网页也不再发（T1161），服务端按不认识的 kind 拒收；upgrade（v39）：检查更新、全部更新，见 UpgradePayload；quota_refresh（v42）：账号与额度的「刷新」，不带 topic_key、project_key，payload 空；topic_pin（v59）：网页侧栏的「置顶」，见 TopicPinPayload；topic_rename（v60）：给话题改名，见 TopicRenamePayload；v43：记忆中心与仓库（`memory:*` 键、MemoryEditPayloadV43、repos_* 设置操作、启动与换配置的 repos），全是可选字段，旧 Covey 不推新键时与 v42 行为相同 ；v66：project_create（网页新建专项，见 ProjectCreatePayload）、lead_profile_set（改负责人资料，要 project_key，见 LeadProfileSetPayload）、讨论组的 discuss_create / discuss_update / discuss_remove / discuss_say / discuss_reassign / discuss_stop（见 DiscussionCreatePayload 等；kind 列是 varchar(16)，所以是 discuss_ 前缀） */
+export const OUTBOX_KINDS = ['say', 'answer', 'stop', 'reopen', 'seen', 'forget', 'tidy', 'tidy_decide', 'settings', 'dismiss', 'launch', 'switch', 'recover', 'project_finish', 'project_stop', 'memory_undo', 'revisit_cancel', 'memory_edit', 'upgrade', 'quota_refresh', 'schedule_save', 'schedule_remove', 'topic_pin', 'topic_rename', 'project_create', 'lead_profile_set', 'discuss_create', 'discuss_update', 'discuss_remove', 'discuss_say', 'discuss_reassign', 'discuss_stop'] as const;
 export type OutboxKind = (typeof OUTBOX_KINDS)[number];
 export const isOutboxKind = (v: string): v is OutboxKind =>
   (OUTBOX_KINDS as readonly string[]).includes(v);
@@ -554,6 +554,8 @@ export interface SnapshotProject {
   memory_count?: number;
   /** K1b：快照带 compact=1 时才有：专项文件的真实份数（这时 library 是空数组）。旧服务端没有，页面退回 library.length */
   library_count?: number;
+  /** v66：负责人资料（用户给的原样，没给是空串和 false）；旧 Covey 没有 */
+  lead_profile?: LeadProfile;
 }
 
 /** v41：动作的状态只有 open、dropped（Covey core/project_actions.py）；做完、在做、等你这些是网页按条目和话题算的，不存 */
@@ -1509,6 +1511,8 @@ export const LAUNCH_RUN_MODES = ['direct', 'worktree'] as const;
 
 export interface SettingsData {
   launch?: LaunchData;
+  /** v66：讨论组、接力、群里点名负责人的开关和认领路由的轻模型；旧 Covey 不推 */
+  discussions?: DiscussionSwitches;
   /** v34：要你处理的权威计数 */
   asks?: SettingsAsks;
   tabs: SettingsTab[];
@@ -1587,8 +1591,8 @@ export type SettingsOp<W extends SettingsWhat, P = Record<never, never>> = { wha
 export const PROXY_OPS = ['enable', 'disable', 'add', 'login', 'row', 'pause', 'resume', 'remove'] as const;
 /** 同步条目 type=settings 的 key；settings 是设置快照，usage 是本周用量（v15），tidy 是整理专项的建议（v16），asks 是要你处理（v34），
  * memory 是主记忆（v37），upgrade 是版本与更新（v39），quota 是账号与额度（v42），schedules 是周期任务（v48），usage_detail 是用量明细（v51），
- * home_files 是主目录的文件（v52：AGENTS.md 全文、快照、仓库预览，不进设置快照） */
-export const SETTINGS_KEYS = ['settings', 'usage', 'tidy', 'asks', 'memory', 'upgrade', 'quota', 'schedules', 'usage_detail', 'home_files'] as const;
+ * home_files 是主目录的文件（v52：AGENTS.md 全文、快照、仓库预览，不进设置快照），discussions 是讨论组列表（v66，见 DiscussionsData） */
+export const SETTINGS_KEYS = ['settings', 'usage', 'tidy', 'asks', 'memory', 'upgrade', 'quota', 'schedules', 'usage_detail', 'home_files', 'discussions'] as const;
 /** v43 记忆中心的键（≤41 字符，sync_state.name 是 varchar(64)）：
  *  memory:index    小键（侧栏角标只轮询它）：总数、待审核数、各范围摘要与每键 rev（v45 起没有体检、导入摘要、配额）
  *  memory:global   全局条目 + 待审核列表 + 最近 100 条变更记录
@@ -1597,8 +1601,10 @@ export const SETTINGS_KEYS = ['settings', 'usage', 'tidy', 'asks', 'memory', 'up
  *  memory:import:<页>、memory:previews  v45 起不再推（Bridge 会对旧的发 SyncDeleted）；正则仍认，否则删不掉库里的旧行
  *  旧键 memory（v37 形状）继续推给旧网页。每键的值 ≤256 KB，带 rev。 */
 export const MEMORY_KEY_RE = /^memory:(index|global|previews|topics|p:[0-9a-z]{6,32}|import:\d{1,3})$/;
+/** v66：一个讨论组的时间线（DiscussionView），键是 discussion:<讨论组 id>（16 位十六进制，core/discussions.py） */
+export const DISCUSSION_KEY_RE = /^discussion:[0-9a-f]{16}$/;
 export const isSettingsKey = (v: string): boolean =>
-  (SETTINGS_KEYS as readonly string[]).includes(v) || MEMORY_KEY_RE.test(v);
+  (SETTINGS_KEYS as readonly string[]).includes(v) || MEMORY_KEY_RE.test(v) || DISCUSSION_KEY_RE.test(v);
 
 /** v16：整理专项的建议。kind 对应的标签词、按钮字由 Covey 给（tag、verb），headline、from 也是 Covey 拼好的 */
 export const TIDY_KINDS = ['split', 'create', 'leave', 'join', 'merge', 'rename', 'fold'] as const;
@@ -2377,5 +2383,220 @@ export interface HomeSwitchCancelPayload { id: string }
 export interface MemoryKeyResponse<T = unknown> {
   rev: string;
   data: T;
+  at: string;
+}
+
+/* ---- v66：负责人资料、网页新建专项、讨论组（docs/web.md「数据约定 v66」，Covey 的 app/web/web_discussions.py） ---- */
+
+/** 负责人资料（core/projects.py LeadProfile）：名字、头像、人设、职责一句话、常驻。没给的是空串和 false */
+export interface LeadProfile {
+  name: string;
+  /** 内置头像名（G-1 这类，同 SnapshotProject.avatar 的取值）或飞书图片 key（img_ 开头，网页画不了，退回专项自己的头像） */
+  avatar: string;
+  persona: string;
+  scope: string;
+  /** 常驻：闲着不收起、腾位置不收它、整理专项不合并它 */
+  standing: boolean;
+}
+/** 上限同 core/projects.py：名字 20、人设 1500、职责 200 个字；名字里不能有「」和换行 */
+export const LEAD_PROFILE_LIMITS = { name: 20, persona: 1500, scope: 200 } as const;
+/** 头像的形状（core/projects.py AVATAR_RE）；是不是真有这个内置头像由 Covey 核对 */
+export const LEAD_AVATAR_RE = /^[0-9A-Za-z_-]{1,120}$/;
+
+/** project_create（不带 topic_key、project_key）：name 必填（≤40 字），goal 可空（≤2000 字），profile 是负责人资料的任意几项 */
+export interface ProjectCreatePayload {
+  name: string;
+  goal?: string;
+  profile?: Partial<LeadProfile>;
+}
+export const PROJECT_CREATE_LIMITS = { name: 40, goal: 2000 } as const;
+
+/** lead_profile_set（要 project_key）：只改带上的几项；文字给空串＝恢复默认 */
+export interface LeadProfileSetPayload {
+  profile: Partial<LeadProfile>;
+}
+
+/** 讨论组的成员 key：专项 id（[0-9a-z]{6,32}）或 butler（管家） */
+export const DISCUSSION_MEMBER_RE = /^(butler|[0-9a-z]{6,32})$/;
+export const DISCUSSION_ID_RE = /^[0-9a-f]{16}$/;
+export const DISCUSSION_LIMITS = { members: 8, title: 60, text: 20000 } as const;
+export const DISCUSSION_STATES = ['active', 'stopped'] as const;
+export type DiscussionState = (typeof DISCUSSION_STATES)[number];
+
+/** discuss_create：members 按加入顺序；host 是牵头人（不给就是第一位负责人） */
+export interface DiscussionCreatePayload {
+  title?: string;
+  members: string[];
+  host?: string;
+}
+/** discuss_update：只做带上的几项，按 title、members、host、state 的顺序 */
+export interface DiscussionUpdatePayload {
+  discussion: string;
+  title?: string;
+  members?: string[];
+  host?: string;
+  /** stopped＝暂停（连同它的接力），active＝恢复 */
+  state?: DiscussionState;
+}
+export interface DiscussionRemovePayload {
+  discussion: string;
+}
+/** discuss_say：不 @ 也行（规则 → 认领路由 → 牵头人）；mentions 按点的顺序，几位就依次接手；quote 引用讨论组里的一条消息 */
+export interface DiscussionSayPayload {
+  discussion: string;
+  text: string;
+  mentions?: string[];
+  quote?: { message_id: string };
+  /** 同 say 的 files（先传到网页，Covey 取走放进讨论组的目录，在话后面列出来） */
+  files?: SayFile[];
+}
+/** discuss_reassign：一键改派 */
+export interface DiscussionReassignPayload {
+  discussion: string;
+  message_id: string;
+  member: string;
+}
+/** discuss_stop：一键停止。讨论组的带 discussion；大厅的带 room: true */
+export interface DiscussionStopPayload {
+  discussion?: string;
+  room?: boolean;
+}
+
+/** 讨论组里的一位成员 */
+export interface DiscussionMember {
+  key: string;
+  kind: 'lead' | 'butler';
+  /** 负责人资料的名字，没起就是专项名；管家是“管家” */
+  name: string;
+  /** 内置头像名；管家是 butler */
+  avatar: string;
+  scope: string;
+  standing: boolean;
+  /** 专项名（管家是空串） */
+  project: string;
+}
+
+/** 接力的一段（core/baton.py Leg） */
+export interface BatonLeg {
+  member: string;
+  state: 'queued' | 'ended' | 'failed' | 'expired' | 'skipped';
+  /** 第二段起是转交（hop） */
+  hop: boolean;
+  queued_at: number;
+  ended_at: number;
+  reason: string;
+}
+/** 一条接力（core/baton.py Chain）：一条消息点到的几位依次接手 */
+export interface BatonChain {
+  id: string;
+  root: string;
+  /** 它回答的那条消息的 id（时间线里那一行的 message_id） */
+  message_id: string;
+  state: 'waiting' | 'running' | 'paused' | 'done' | 'stopped';
+  reason: string;
+  order: string[];
+  legs: BatonLeg[];
+  at: number;
+}
+/** 一轮（core/discussion_rounds.py Round）：硬上限是程序数的，到了就暂停，用户回一句接着来 */
+export interface DiscussionRound {
+  number: number;
+  root: string;
+  state: 'open' | 'paused' | 'stopped';
+  hops: number;
+  total: number;
+  speaks: { member: string; times: number }[];
+  /** paused：hops、member_limit、round_limit；stopped：谁停的 */
+  reason: string;
+  at: number;
+  limits: { hops: number; per_member: number; per_round: number };
+}
+/** 一条消息由谁接（core/discussion_claim.py Decision） */
+export interface DiscussionClaim {
+  message_id: string;
+  /** 按顺序接手的成员；空数组＝谁都不用回 */
+  members: string[];
+  /** 哪一层定的：rule 规则、router 认领路由、fallback 交给牵头人、reassigned 用户改派 */
+  by: 'rule' | 'router' | 'fallback' | 'reassigned';
+  rule: string;
+  reason: string;
+  /** 路由给的把握（0~1）；没问模型是 null */
+  confidence: number | null;
+  /** 路由没给结果的原因码（超时、被拒…），给了是空串 */
+  code: string;
+  at: number;
+  /** 改派之前的几次决定 */
+  previous: { members: string[]; by: string; reason: string; confidence: number | null; at: number }[];
+}
+/** 时间线的一行：按时间合并的用户消息、群成员消息、成员回复和 Bridge 的话 */
+export interface DiscussionLine {
+  seq: number;
+  message_id: string;
+  at: number;
+  speaker: 'owner' | 'person' | 'member' | 'bot';
+  /** member：成员 key；owner、person：发的人的 id；bot：空串 */
+  who: string;
+  name: string;
+  /** member 才有：成员的内置头像名 */
+  avatar: string;
+  text: string;
+  /** owner、person 的消息：由谁接 */
+  claim?: DiscussionClaim;
+  /** owner、person 的消息：回答它的那条接力的 id（见 DiscussionView.chains） */
+  chain?: string;
+  /** member 的回复：是哪条接力的第几段 */
+  leg?: { chain: string; index: number; hop: boolean; state: string };
+}
+export interface DiscussionSummary {
+  id: string;
+  title: string;
+  state: DiscussionState;
+  /** 牵头人的成员 key */
+  host: string;
+  members: DiscussionMember[];
+  created_at: number;
+  updated_at: number;
+  last: { name: string; speaker: string; text: string; at: number } | null;
+  /** 现在排在最前的接力（在跑、在等或暂停的）；没有是 null */
+  baton: BatonChain | null;
+  round: DiscussionRound;
+}
+/** 设置条目 discussions */
+export interface DiscussionsData {
+  /** COVEY_DISCUSSIONS 开着 */
+  on: boolean;
+  /** COVEY_BATON 开着：大厅里同时 @ 几位负责人时依次接手 */
+  baton: boolean;
+  /** 能拉进讨论组的：管家和开着的专项 */
+  candidates: DiscussionMember[];
+  items: DiscussionSummary[];
+  /** 大厅（私聊里的网页大厅）的接力 */
+  room: { chains: BatonChain[]; round: DiscussionRound | null };
+  limits: { members: number; title: number; baton: number };
+}
+/** 设置条目 discussion:<id> */
+export interface DiscussionView {
+  discussion: DiscussionSummary;
+  /** 最新的若干条，旧的在前；更早的条数在 omitted */
+  timeline: DiscussionLine[];
+  omitted: number;
+  chains: BatonChain[];
+  round: DiscussionRound;
+}
+/** SettingsData.discussions：开关和认领路由的轻模型。轻模型是服务的环境变量，网页只读（editable 恒为 false） */
+export interface DiscussionSwitches {
+  on: boolean;
+  baton: boolean;
+  lead_mentions: boolean;
+  claim_model: { env: string; set: string; models: Record<string, string>; editable: boolean };
+}
+export interface DiscussionsResponse {
+  rev: string;
+  data: DiscussionsData;
+  at: string;
+}
+export interface DiscussionResponse {
+  rev: string;
+  data: DiscussionView;
   at: string;
 }
