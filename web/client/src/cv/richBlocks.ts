@@ -9,15 +9,19 @@
  * - figure：围栏 figure（图解，`covey figure`）：第一行是说明（带竖线也算，只要它不像一档），后面不带竖线的行接着说明，其余每行一档 `标签 | 图片 | 默认`；
  *   图片是本机路径、飞书的图片 key，或 Covey 推给网页时换成的 `img:<编号>`；最多 MAX_STATES 档，标了默认的先显示（没标就第一档）。
  *   没有说明、没有一档、档太多的，整个围栏照原样是代码块
+ * - ui：围栏 ui（智能 UI，`covey ui`）：JSON 组件树，uiSpec.ts 读；读不了的整个围栏照原样是代码块
  * - md：其余的 Markdown（代码块、表格、任务清单都在里面）
  * 块只从不缩进的行首开始（列表项里缩进的引用、围栏算列表项的），代码围栏里的不算；没闭合的围栏、details（还在写、被截断）照原样是 Markdown。
  * 纯函数、不依赖别的模块：node 测试直接转译这个文件。
  */
 
-type RichKind = 'md' | 'callout' | 'details' | 'metrics' | 'figure';
+import { defaults as uiDefaults, parseUi } from './uiSpec';
+
+type RichKind = 'md' | 'callout' | 'details' | 'metrics' | 'figure' | 'ui';
 export type Tone = 'note' | 'tip' | 'important' | 'warning' | 'caution';
 type Metric = [label: string, value: string, delta: string];
 export type FigureState = [label: string, picture: string];
+export type UiParsed = { title: string; summary: string; constants: Record<string, unknown>; root: Record<string, unknown> };
 
 export interface RichBlock {
   kind: RichKind;
@@ -30,6 +34,7 @@ export interface RichBlock {
   caption?: string;
   states?: FigureState[];
   pick?: number;
+  spec?: UiParsed;
 }
 
 export const TONE_WORDS: Record<Tone, string> = { note: '说明', tip: '提示', important: '重要', warning: '注意', caution: '警告' };
@@ -48,6 +53,7 @@ const SUMMARY = /^[ \t]*<summary>(.*?)<\/summary>(.*)$/iu;
 const CLOSES = /^(.*?)<\/details>[ \t]*$/iu; // details 开头那行就收了：<details><summary>…</summary>…</details>
 const TABLE_RULE = /^\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?$/u;
 const PIPE = /(?<!\\)\|/u;
+const UI_FENCE = /^ {0,3}(?:`{3,}|~{3,})[ \t]*ui\b/imu;
 const PAIR = /^([^:：]+?)\s*[:：]\s*(.+)$/u;
 
 const trimNl = (s: string): string => s.replace(/^\n+|\n+$/gu, '');
@@ -155,6 +161,15 @@ export function figureParts(body: string): { caption: string; states: FigureStat
   return { caption: caption.join(' '), states, pick };
 }
 
+/** ui 块正文的规格（uiSpec.ts parseUi）；读不了是 null */
+function uiParts(body: string): UiParsed | null {
+  try {
+    return parseUi(body) as unknown as UiParsed;
+  } catch {
+    return null;
+  }
+}
+
 /** 正文里的 details 写成“加粗标题 + 正文”：details 的正文里不再有 details */
 function flatten(text: string): string {
   const found: RichBlock[] = richBlocks(text);
@@ -187,12 +202,16 @@ export function richBlocks(text: string): RichBlock[] {
       const kind: string = info && !fence[1] ? info.split(/\s+/u)[0].toLowerCase() : '';
       const items: Metric[] = kind === 'metrics' ? metricItems(lines.slice(i + 1, end).join('\n')) : [];
       const figure = kind === 'figure' ? figureParts(lines.slice(i + 1, end).join('\n')) : null;
+      const spec: UiParsed | null = kind === 'ui' ? uiParts(lines.slice(i + 1, end).join('\n')) : null;
       if (items.length) {
         flush();
         out.push({ kind: 'metrics', source: lines.slice(i, end + 1).join('\n'), items });
       } else if (figure) {
         flush();
         out.push({ kind: 'figure', source: lines.slice(i, end + 1).join('\n'), ...figure });
+      } else if (spec) {
+        flush();
+        out.push({ kind: 'ui', source: lines.slice(i, end + 1).join('\n'), spec });
       } else run.push(...lines.slice(i, end + 1));
       i = end + 1;
       continue;
@@ -241,7 +260,7 @@ export function richBlocks(text: string): RichBlock[] {
 export function hasRich(text: string): boolean {
   const body = String(text ?? '');
   const low: string = body.toLowerCase();
-  if (!body.includes('[!') && !low.includes('<details') && !low.includes('metrics') && !low.includes('figure')) return false;
+  if (!body.includes('[!') && !low.includes('<details') && !low.includes('metrics') && !low.includes('figure') && !UI_FENCE.test(body)) return false;
   return richBlocks(body).some((b: RichBlock) => b.kind !== 'md');
 }
 
@@ -251,5 +270,6 @@ export function shape(b: RichBlock): Record<string, unknown> {
   if (b.kind === 'details') return { kind: b.kind, title: b.title, body: b.body, open: b.open };
   if (b.kind === 'metrics') return { kind: b.kind, items: b.items };
   if (b.kind === 'figure') return { kind: b.kind, caption: b.caption, states: b.states, pick: b.pick };
+  if (b.kind === 'ui' && b.spec) return { kind: b.kind, title: b.spec.title, defaults: uiDefaults(b.spec as never) };
   return { kind: b.kind, source: b.source };
 }

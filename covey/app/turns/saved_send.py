@@ -36,7 +36,7 @@ from covey.cards.answer_card import tail as answer_tail, topic_head
 from covey.cards.answer_card import tail_card as answer_tail_card
 from covey.cards.elements import md
 from covey.cards.pages import MAX_PAGES, fits
-from covey.cards.rich_body import has_figure
+from covey.cards.rich_body import has_inputs
 from covey.cards.ui import banded
 from covey.core import memory_words, placement
 from covey.core.jobs import job_key
@@ -226,7 +226,7 @@ def send_saved(ctx, job, text, outgoing, *, send, artifacts, log):
         delivered, sent = send_pages(where, job.chat_id, outgoing, send)
         message = sent[0] if sent else ""
         for page, message_id in zip(outgoing.pages, sent):  # A figure's buttons change its card (app/clicks/figure_flip.py).
-            kept_cards.remember(ctx.state_dir, message_id, page["card"], key)
+            kept_cards.remember(ctx.state_dir, message_id, page["card"], key, text)
         if delivered and not apart and sent and sent[-1]:
             answer_cards.register(ctx.state_dir, key, "answer", sent[-1], outgoing.pages[-1]["card"], outgoing.status)
     else:
@@ -235,10 +235,10 @@ def send_saved(ctx, job, text, outgoing, *, send, artifacts, log):
         shown = card_markdown(text) if rich(text) else text
         delivered = send(where, job.chat_id, shown, outgoing.key, card=outgoing.answer, on_card=sent.append)
         message = sent[0] if sent else ""
-        kept_cards.remember(ctx.state_dir, message, outgoing.answer, key)  # Kept only when a click changes it.
+        kept_cards.remember(ctx.state_dir, message, outgoing.answer, key, text)  # Kept only when a click changes it.
         if sent and outgoing.files and not apart:
             answer_cards.register(ctx.state_dir, key, "answer", sent[0], outgoing.answer, outgoing.status)
-        elif message and not apart and has_figure(outgoing.answer):
+        elif message and not apart and has_inputs(outgoing.answer):
             # Listed too, so its memory lines (put_memory) and a figure's click (app/clicks/figure_flip.py) write one card.
             answer_cards.register(ctx.state_dir, key, answer_cards.FIGURE, message, outgoing.answer)
     if delivered and outgoing.tail is not None:

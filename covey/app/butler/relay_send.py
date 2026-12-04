@@ -114,6 +114,7 @@ def linked(state_dir, chat_id, built, text, profile=None, cards=None, skip=()):
     inline code, so the words a card is drawn from are rewritten before, as Markdown: ``owner_facts``, app/turns/saved_send.py
     plan)."""
     from covey.app.topic_links import linkify
+    from covey.cards import ui_card
     from covey.cards.ui import ROW_ID
     from covey.core.memory_words import for_chat
 
@@ -122,7 +123,7 @@ def linked(state_dir, chat_id, built, text, profile=None, cards=None, skip=()):
                        skip=skip)
     def walk(elements):
         for element in elements or ():
-            if not isinstance(element, dict) or element.get("element_id") in (ROW_ID, HINT_ID):
+            if not isinstance(element, dict) or element.get("element_id") in (ROW_ID, HINT_ID) or ui_card.is_element(element.get("element_id")):
                 continue
             if element.get("tag") == "markdown":
                 element["content"] = link(element.get("content") or "")
@@ -323,9 +324,9 @@ def _send(state_dir, taken, key, target, outcome, send, made, profile, log):
         ok, how, error = False, UNCERTAIN, type(exc).__name__
     # Its 这一轮中途的汇报 closes on a click on its text, on whichever of its cards they went.
     for page, message_id in zip(cut.pages if cut else (), sent):
-        kept_cards.remember(state_dir, message_id, page.card, key)
+        kept_cards.remember(state_dir, message_id, page.card, key, facts.get("text") or "")
     if ok and sent and built is not None:
-        kept_cards.remember(state_dir, sent[-1], built, key)
+        kept_cards.remember(state_dir, sent[-1], built, key, facts.get("text") or "")
     if ok and sent and built is not None and facts.get("files"):
         # Its 产物 brought up to date once uploaded (app/turns/answer_cards.py refresh).
         answer_cards.register(state_dir, key, "relay", sent[-1], built, facts.get("files_status"))

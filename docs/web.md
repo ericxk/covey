@@ -686,6 +686,14 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
 - **开新话题的菜单**：`launch.models[]` 多 `compaction`。
 - **兼容**：都是可选字段。旧 Covey 不推时网页照旧：名字按 `harness` 认 Claude Code、Codex、Antigravity（`lib.ts` 的 `harnessName`），额度按 `kind` 为 `agy` 认账号池，补充不提示；这两处兜底带 `compat` 注释，在用的 Covey 都报到 v62 以后再预告一个版本删。旧网页不认新字段，照旧。
 
+### 数据约定 v67：智能 UI
+
+回答里的交互界面（富文本块 `ui`，[docs/ui.md 2.6](ui.md#26-富文本块卡片和网页)）在网页上原生绘制并实时重算：
+
+- **正文**：对说了 v67 及以上的网页，只要整段回答不超过单条正文上限（`BODY_BYTES` 64 KiB），回答正文原样保留 ```` ```ui ```` 围栏块；若整段正文超限（会被 `clip` 截断，可能拦腰切开围栏），先将 `ui` 块降级为文字版（标题、说明与默认指标，`app/web/web_collect.py` 的 `ui_words`）。
+- **网页**：`richBlocks.ts` 和 `uiSpec.ts` 按与 Bridge（`core/ui_spec.py`）一致的规则解析校验 `ui` 块与表达式（共用 `tests/fixtures/ui/` 样例），`UiBlock.tsx` 渲染布局、指标、表格、进度条、SVG 图表与输入控件，输入变更在浏览器内就地重算，不发请求，不执行模型 HTML。
+- **兼容**：只对说了 v67 及以上的网页保留 `ui` 块（`core/web_sync.py` 的 `UI_FROM`，`WebSync.page_says`；`heard_answer` 刷新版本并记进 `look_rev` 触发重推）。旧网页收到的是标题、说明、按默认值算出的指标加一行“（这里是一个交互界面，在飞书里能调）”。
+
 ### 数据约定 v65：图解
 
 回答里的图解（富文本块 `figure`，[docs/ui.md 2.6](ui.md#26-富文本块卡片和网页)）在网页上也画：图加一排分段按钮，本页切换。
@@ -831,5 +839,6 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
 | v64 | 扩展自己的设置（[数据约定 v64](#数据约定-v64扩展自己的设置)）：`settings` 条目的配置页多 `extensions`，发件 `settings` 多 `what: extension`；另在 `settings` 顶层带可选的 `about`（[设置快照里的「能做什么」](#设置快照里的能做什么settingsdataabout)），均可选 |
 | v65 | 图解（[数据约定 v65](#数据约定-v65图解)）：回答正文里 `figure` 块的图片写成 `img:<id>`，网页画图和分段切换；旧网页收到说明加一行提示 |
 | v66 | 跨专项拖放归属、专项就地改名、更换头像与运行态总步数：发件多 `topic_move`（`{project_key: string \| null}`）、`project_rename`（`{title}`，上限 `PROJECT_TITLE_MAX = 60`）与 `project_avatar`（`{avatar}`，枚举同 `PROJECT_AVATARS`）；轮次 `turn` 超过 80 步截断时多可选 `total_steps` 记录真实总步数（未截断或旧快照省略，前端回退 `steps.length`），且运行中 `body` 按最新优先保留已提交的进展说明并在网页直接展示；网页按设置的 `ops` 里有没有对应项决定是否开启，均可选 |
+| v67 | 智能 UI（[数据约定 v67](#数据约定-v67智能-ui)）：回答正文原样带 `ui` 块，网页原生组件实时重算；旧网页与超长正文降级为标题、说明与默认指标 |
 
 敏感词脱敏下线后版本不升：上表里 v14（`terms`）、v15（脱敏记录）、v36（负责人换配置的脱敏）提到的脱敏字段，以及 `config`、`ran_with`、`launch.models`、`switch`、`launch` 里的 `redaction`，新版 Covey 不再推、不再要求；网页两头都容忍旧数据里还带着它们，`settings` 的 `redaction`、`terms` 两种改动回“敏感词脱敏已下线”被拒。

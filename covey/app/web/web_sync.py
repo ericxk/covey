@@ -485,6 +485,7 @@ class WebSync:
         collector, sent = self.collector, self.sent
         now = time.time() if now is None else now
         self.shared.scope, self.shared.page_figures = self.group_scope(), self.page_says(web_sync.FIGURES_FROM)
+        self.shared.page_ui = self.page_says(web_sync.UI_FROM)
         try:
             with store.bounded(HOT_WAIT):
                 items = collector.collect_hot(chat, now)
@@ -634,6 +635,8 @@ class WebSync:
             if contract == self.page_contract:
                 return
             self.page_contract = contract
+        # What the next look draws for it: no wait for the next pass's scope (figures and ui blocks, look_rev with them).
+        self.shared.page_figures, self.shared.page_ui = self.page_says(web_sync.FIGURES_FROM), self.page_says(web_sync.UI_FROM)
         self.runtime.log(f"web contract: page reports v{contract} (this Bridge v{web_sync.CONTRACT_VERSION})")
 
     def post_hot(self, collector, sent) -> int:
@@ -1146,6 +1149,7 @@ class WebSync:
         passer, sent = self.passer, self.sent
         now = time.time() if now is None else now
         self.shared.scope, self.shared.page_figures = self.group_scope(), self.page_says(web_sync.FIGURES_FROM)
+        self.shared.page_ui = self.page_says(web_sync.UI_FROM)
         # A full pass is due (or the groups shown changed) and none is under way.
         full = not passer.pass_left and (now - self.last_full >= FULL_SECONDS or self.scope_moved)
         if full:

@@ -1,13 +1,21 @@
 // T943 富文本块：网页的切块器（client/src/cv/richBlocks.ts）和 Bridge 的 covey/core/rich_md.py 读同一份样例
 // （covey tests/fixtures/rich/cases.json），切出来的块要一模一样；两边任何一边改了规则，这里或 Python 的 test_rich_md 就会红
-import { test } from 'node:test';
+import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import ts from 'typescript';
 
-const src = readFileSync(new URL('../client/src/cv/richBlocks.ts', import.meta.url), 'utf8');
-const js = ts.transpileModule(src, { compilerOptions: { module: ts.ModuleKind.ES2022, target: ts.ScriptTarget.ES2022 } }).outputText;
-const { richBlocks, shape, hasRich, metricItems } = await import(`data:text/javascript,${encodeURIComponent(js)}`);
+const toJs = (name) => ts.transpileModule(readFileSync(new URL(`../client/src/cv/${name}`, import.meta.url), 'utf8'),
+  { compilerOptions: { module: ts.ModuleKind.ES2022, target: ts.ScriptTarget.ES2022 } }).outputText;
+// richBlocks.ts 认 ui 块时用到 uiSpec.ts：两个都转译进一个临时目录，导入路径换成 .mjs，测完删掉
+const dir = mkdtempSync(join(tmpdir(), 'covey-rich-'));
+after(() => rmSync(dir, { recursive: true, force: true }));
+writeFileSync(join(dir, 'uiSpec.mjs'), toJs('uiSpec.ts'));
+writeFileSync(join(dir, 'richBlocks.mjs'), toJs('richBlocks.ts').replace("from './uiSpec'", "from './uiSpec.mjs'"));
+const { richBlocks, shape, hasRich, metricItems } = await import(pathToFileURL(join(dir, 'richBlocks.mjs')).href);
 const cases = JSON.parse(readFileSync(new URL('../../tests/fixtures/rich/cases.json', import.meta.url), 'utf8'));
 
 test('样例够多', () => {

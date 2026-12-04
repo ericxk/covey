@@ -91,7 +91,7 @@ def relay_card(label, outcome, *, text="", question="", reason="", inputs=None, 
     if outcome == DONE:
         body = reply_body(text)
         lead = summary(label, look.word("result"), answer_lead(text, SUMMARY_CHARS))
-        if len(body.encode("utf-8")) > CARD_TEXT_BYTES:
+        if len(body.encode("utf-8")) > CARD_TEXT_BYTES and not rich_md.has_ui(body):
             return None, rich_md.card_markdown(body)  # Sent as Markdown or on pages: 富文本块 in words.
         # No conclusion band (T638): the band said the reply's first line again, large, over two rows. The reply as it
         # is, whole (docs/ui.md 5.2 聊天结果卡).

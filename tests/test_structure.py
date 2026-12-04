@@ -71,6 +71,7 @@ from covey.cards.collab_card import KIND as COLLAB_STOP
 from covey.cards.project_card import TALK_KIND as PROJECT_TALK, TALK_SEND_KIND as PROJECT_TALK_SEND
 from covey.cards.review import FOLD_CLOSE_KIND
 from covey.cards.rich_body import FIGURE_KIND
+from covey.cards.ui_card import UI_KIND
 from covey.core.paths import BIN_DIR, entry_script, tool_root
 from covey.core.roster import CORE_HARNESSES, HARNESSES, LIVE_QUESTIONS, NAMES, PAUSED_QUESTIONS, RETIRED
 
@@ -110,6 +111,7 @@ class CardActionTableTest(unittest.TestCase):
         before_routing |= {COLLAB_STOP}  # 停止这次协作 on the 协作卡 (app/collab/collab_cards.py).
         before_routing |= {FOLD_CLOSE_KIND}  # A click on the text of 这一轮中途的汇报 under a relay (app/clicks/fold_close.py).
         before_routing |= {FIGURE_KIND}  # A figure's state button (app/clicks/figure_flip.py).
+        before_routing |= {UI_KIND}  # A choice on a ui block's input (app/clicks/ui_input.py).
         before_routing |= {OWNER_SEND, OWNER_SEND_DROP, OWNER_SEND_PICK,
                            OWNER_SEND_ASK}  # The 代发草稿 card (app/proxy/owner_send.py).
         before_routing |= BATCH_SWITCH_KINDS  # The 批量换配置 card (app/butler/batch_switch.py).
@@ -217,6 +219,7 @@ ENTRIES = {
     "covey_repo.py": "covey.core.repomap",
     "covey_history.py": "covey.core.history_index",
     "covey_figure.py": "covey.core.figure",
+    "covey_ui.py": "covey.core.ui_command",
     "covey_import.py": "covey.core.first_import",
     "agy_as.py": "covey.backends.agy.account_homes",
     "covey_ledger.py": "covey.app.panels.owner_ledger",

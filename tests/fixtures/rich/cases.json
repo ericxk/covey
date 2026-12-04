@@ -563,5 +563,46 @@
     "source": "```figure\n说明\n1 | /a/1.png\n这行坏了 | 不是图\n```"
    }
   ]
+ },
+ {
+  "name": "ui_block",
+  "text": "先看：\n\n```ui\n{\"title\": \"批大小\", \"constants\": {\"N\": 4096}, \"root\": {\"type\": \"stack\", \"children\": [{\"type\": \"segmented\", \"id\": \"b\", \"options\": [1, 128], \"default\": 128}, {\"type\": \"metric\", \"label\": \"GFLOP\", \"expr\": \"fixed(2*b*N*N/1e9, 3)\"}]}}\n```\n\n结论在这。",
+  "blocks": [
+   {
+    "kind": "md",
+    "source": "先看："
+   },
+   {
+    "kind": "ui",
+    "title": "批大小",
+    "defaults": {
+     "b": 128
+    }
+   },
+   {
+    "kind": "md",
+    "source": "结论在这。"
+   }
+  ]
+ },
+ {
+  "name": "ui_bad_json_is_code",
+  "text": "```ui\n{bad json}\n```",
+  "blocks": [
+   {
+    "kind": "md",
+    "source": "```ui\n{bad json}\n```"
+   }
+  ]
+ },
+ {
+  "name": "ui_word_in_text_is_md",
+  "text": "这是 ui 设计，不是块。",
+  "blocks": [
+   {
+    "kind": "md",
+    "source": "这是 ui 设计，不是块。"
+   }
+  ]
  }
 ]

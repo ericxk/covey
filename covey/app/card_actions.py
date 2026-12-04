@@ -221,6 +221,8 @@ ACTIONS = {
     "bridge_fold_close": CardAction("收起折叠的内容"),
     # A figure's state button (cards/rich_body.py figure): shows that state's picture (app/clicks/figure_flip.py); starts no task.
     "bridge_figure": CardAction("换图解的一档"),
+    # A choice on a ui block's input (cards/ui_card.py): the block worked out at it (app/clicks/ui_input.py); starts no task.
+    "bridge_ui": CardAction("改交互界面的输入"),
 }
 # 整理专项's cards (cards/project_proposal.py KINDS, COVEY_PROJECT_TIDY): the proposal card, its rename form, the 整理专项 card,
 # 移出 on a topic's card and the 设置 card's 整理专项. The Bridge takes them before topic routing (app/project/project_tidy.py claim).

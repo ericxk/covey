@@ -254,6 +254,7 @@
    "COVEY_TRACK_JUDGE",
    "COVEY_TRACK_JUDGE_MS",
    "COVEY_TRACK_JUDGE_SLIM",
+   "COVEY_UI",
    "COVEY_WEB",
    "COVEY_WEB_CONFIG",
    "COVEY_WEB_SELFHOST",
@@ -428,6 +429,7 @@
    "bridge_topic_promote_skip",
    "bridge_trace",
    "bridge_turn_export",
+   "bridge_ui",
    "bridge_web_login_allow",
    "bridge_web_login_deny",
    "bridge_welcome_try"

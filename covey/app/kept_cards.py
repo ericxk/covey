@@ -9,7 +9,9 @@ import hashlib
 from pathlib import Path
 
 from covey.cards.review import FOLD_CLOSE_KIND
-from covey.cards.rich_body import has_figure
+from covey.cards.rich_body import has_inputs
+from covey.cards.ui_card import spec_key
+from covey.core import rich_md
 from covey.core.state import write_json
 
 FOLDER = "fold-cards"
@@ -47,12 +49,19 @@ def has_fold(card) -> bool:
     return bool(folds(card))
 
 
-def remember(state_dir, message_id, card, key="") -> None:
+def ui_specs(text) -> dict:
+    """The specs of ``text``'s ui blocks by their key (cards/ui_card.py spec_key): what a click on one draws again."""
+    return {spec_key(block.spec): block.spec for block in rich_md.blocks(text or "") if block.kind == rich_md.UI}
+
+
+def remember(state_dir, message_id, card, key="", text="") -> None:
     """Keep ``card``, sent as ``message_id`` for the job ``key``, when a click changes it: a fold that closes on its text,
-    a figure's state buttons. Never raises: without it the fold closes at its title alone, the figure keeps its picture."""
+    a figure's state buttons, a ui block's inputs (with the specs of ``text``'s ui blocks, the reply the card shows).
+    Never raises: without it the fold closes at its title alone, the figure keeps its picture, the block its values."""
     try:
-        if message_id and isinstance(card, dict) and (has_fold(card) or has_figure(card)):
-            write_json(path_of(state_dir, message_id), {"message_id": message_id, "key": key, "card": card},
+        if message_id and isinstance(card, dict) and (has_fold(card) or has_inputs(card)):
+            write_json(path_of(state_dir, message_id), {"message_id": message_id, "key": key, "card": card,
+                                                        **({"ui": specs} if (specs := ui_specs(text)) else {})},
                        ensure_ascii=False)
     except Exception:  # noqa: BLE001 - the card is out
         pass

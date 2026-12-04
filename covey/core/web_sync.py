@@ -39,7 +39,7 @@ ENV = "COVEY_WEB"  # ``1``: on; anything else, unset too: off.
 # ``project_rename`` / ``project_avatar`` edit projects from the page; ``total_steps`` preserves true step count past 80): pushed as ``contract`` in the ``settings`` item (app/web/web_settings.py);
 # a page's /sync answer may carry its own (``contract_of``), which app/web/web_sync.py logs when first heard and when it moves. The old
 # contracts' branches (``retire when`` in app/web_*.py and here) go once the pages in use say a new enough one (docs/compat.md 弃用预告).
-CONTRACT_VERSION = 66
+CONTRACT_VERSION = 67
 # 群里的话题 (docs/web.md 数据约定 v61): the topics of the groups the Bridge serves go to a page that says this contract or a
 # newer one (``contract_of``), never to an older page (it would list them as the private chat's and every operation on them would
 # fail), and only while the config does not say ``"groups": false``. The page does on such a topic all it does on one of the chat's
@@ -49,6 +49,9 @@ GROUPS_FROM = 61
 # (``img:<id>`` in its words, app/web/web_collect.py figure_words); an older page gets its caption and a line that it shows on
 # Feishu, never a local path.
 FIGURES_FROM = 65
+# 智能 UI (docs/web.md 数据约定 v67): a reply's ui blocks go to a page that says this contract or a newer one as they are
+# (web/client/src/cv/UiBlock.tsx draws them); an older page gets each as its words (app/web/web_collect.py ui_words).
+UI_FROM = 67
 # A group the bot has left (``chat.left``): only local read/organization ops stay allowed on the page.
 LEFT_GROUP_OPS = ("seen", "dismiss", "topic_pin", "topic_rename")
 CONFIG_ENV = "COVEY_WEB_CONFIG"  # The JSON file of the config.

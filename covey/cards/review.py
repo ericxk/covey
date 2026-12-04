@@ -402,8 +402,8 @@ def bold_minor_headings(text: str) -> str:
 
 
 _FENCE = re.compile(r" {0,3}(`{3,}|~{3,})([^`]*)")
-# Blocks a single line of which means more than its code: a metric or a figure (core/rich_md.py) and a one-line diff.
-KEEP_FENCED = ("metrics", "figure", "diff", "patch")
+# Blocks a single line of which means more than its code: a metric, a figure or a ui block (core/rich_md.py) and a one-line diff.
+KEEP_FENCED = ("metrics", "figure", "ui", "diff", "patch")
 
 
 def inline_one_line_code(text: str) -> str:
@@ -505,7 +505,7 @@ def answer_card(text: str, summary: str, tail: list | tuple = (), head: list | t
     that can be updated then (its 产物 once uploaded), as one with a figure's state buttons is. None when it would not fit
     one card message; it then goes as Markdown."""
     from covey.cards.answer_card import words_fold
-    from covey.cards.rich_body import has_figure
+    from covey.cards.rich_body import has_inputs
 
     headed, given = bool(head), head
     meta, head = split_ask(head)  # The "你问" block goes into the speaker's row (cards/ui.py speaker_row).
@@ -513,8 +513,8 @@ def answer_card(text: str, summary: str, tail: list | tuple = (), head: list | t
     answer = reply_shown(body, ANSWER_ID, rich=rich) if body.strip() else (
         [] if headed else [{"tag": "markdown", "content": "", "text_size": "normal_v2"}])
     elements = [*head, *answer, *tail]
-    # Written again after it went: its 产物 once uploaded (``tail``), a figure's picture on a click (app/clicks/figure_flip.py).
-    changes = bool(tail) or has_figure(answer)
+    # Written again after it went: its 产物 once uploaded (``tail``), a figure's picture or a ui block on a click.
+    changes = bool(tail) or has_inputs(answer)
     if meta:
         quoted = role_of(meta.get("who")) == "butler"  # The butler's row quotes his words itself.
         words = [] if quoted else [part for part in (words_fold(meta),) if part]

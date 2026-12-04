@@ -12,6 +12,8 @@ reply sent as Markdown) and words without the marks (``plain``: a title, the cha
 - ``figure``: a fenced block ``figure`` (图解, ``covey figure``): its first line the caption (and the lines without a ``|``
   after it), each other line a state ``标签 | 图片 | 默认``, the picture a local image path or an uploaded image key; up to MAX_STATES states, the one marked
   默认 (else the first) shown first. One with no caption, no state or too many is a code block as it stands.
+- ``ui``: a fenced block ``ui`` (智能 UI, ``covey ui``): a JSON tree of components core/ui_spec.py reads; one it cannot
+  read is a code block as it stands.
 - ``md``: the rest, code blocks, tables and task lists included.
 
 A block opens only at a line's start (not indented: a quote or a fence in a list item is the item's), outside a code
@@ -22,7 +24,11 @@ from __future__ import annotations
 import dataclasses
 import re
 
-MD, CALLOUT, DETAILS, METRICS, FIGURE = "md", "callout", "details", "metrics", "figure"
+from covey.core import ui_spec
+
+MD, CALLOUT, DETAILS, METRICS, FIGURE, UI = "md", "callout", "details", "metrics", "figure", "ui"
+UI_WORD = "交互界面"
+_UI_FENCE = re.compile(r"^ {0,3}(?:`{3,}|~{3,})[ \t]*ui\b", re.IGNORECASE | re.MULTILINE)
 TONES = ("note", "tip", "important", "warning", "caution")
 # How a callout's kind reads and its mark. The words keep the body's colour: orange says 等你 and 可能卡住 alone and red
 # 停住了 alone (docs/ui.md 2.2, tests/test_look.py ColourRulesTest), so the mark tells the kinds apart.
@@ -69,6 +75,7 @@ class Block:
     caption: str = ""
     states: tuple = ()
     pick: int = 0
+    spec: dict | None = None  # A ui block's (core/ui_spec.py parse).
 
     def shape(self) -> dict:
         """What both sides must agree on (tests/fixtures/rich/cases.json): the kind and what it found."""
@@ -81,6 +88,8 @@ class Block:
             found["items"] = [list(item) for item in self.items]
         elif self.kind == FIGURE:
             found.update(caption=self.caption, states=[list(state) for state in self.states], pick=self.pick)
+        elif self.kind == UI:
+            found.update(title=self.spec["title"], defaults=ui_spec.defaults(self.spec))
         else:
             found["source"] = self.source
         return found
@@ -216,6 +225,7 @@ def blocks(text) -> list:
             kind = info.split()[0].lower() if info and not fence.group(1) else ""
             items = metric_items("\n".join(lines[i + 1:end])) if kind == METRICS else ()
             figure = figure_parts("\n".join(lines[i + 1:end])) if kind == FIGURE else None
+            spec = ui_parts("\n".join(lines[i + 1:end])) if kind == UI else None
             if items:
                 flush()
                 out.append(Block(METRICS, "\n".join(lines[i:end + 1]), items=items))
@@ -223,6 +233,9 @@ def blocks(text) -> list:
                 flush()
                 caption, states, pick = figure
                 out.append(Block(FIGURE, "\n".join(lines[i:end + 1]), caption=caption, states=states, pick=pick))
+            elif spec:
+                flush()
+                out.append(Block(UI, "\n".join(lines[i:end + 1]), spec=spec))
             else:
                 run.extend(lines[i:end + 1])
             i = end + 1
@@ -267,7 +280,8 @@ def rich(text) -> bool:
     """Whether ``text`` holds any block beyond Markdown (a quick look first: most replies hold none)."""
     body = str(text or "")
     lowered = body.lower()
-    if "[!" not in body and "<details" not in lowered and "metrics" not in lowered and "figure" not in lowered:
+    if ("[!" not in body and "<details" not in lowered and "metrics" not in lowered and "figure" not in lowered
+            and not _UI_FENCE.search(body)):
         return False
     return any(block.kind != MD for block in blocks(body))
 
@@ -341,6 +355,46 @@ def figure_captions(text) -> str:
     return text
 
 
+def ui_parts(body):
+    """The spec of a ui block's ``body`` (core/ui_spec.py parse), None when it is none."""
+    try:
+        return ui_spec.parse(body)
+    except ui_spec.SpecError:
+        return None
+
+
+def ui_markdown(block, values=None) -> str:
+    """A ui block in one card Markdown text (no inputs there): its title bold, its summary, each metric at ``values``
+    (its inputs' defaults by default) a line."""
+    spec = block.spec
+    lines = [f"**{spec['title']}**", *([spec["summary"]] if spec["summary"] else []), *ui_spec.metric_lines(spec, values)]
+    return "\n".join(lines)
+
+
+def has_ui(text) -> bool:
+    """Whether ``text`` holds a valid ui block (top level or in a details block)."""
+    body = str(text or "")
+    if not _UI_FENCE.search(body):
+        return False
+    return any(block.kind == UI or (block.kind == DETAILS and has_ui(block.body)) for block in blocks(body))
+
+
+def ui_summaries(text) -> str:
+    """``text`` with each ui block as its Markdown summary (``ui_markdown``): where raw JSON cannot be cut or sent."""
+    text = str(text or "")
+    if not _UI_FENCE.search(text):
+        return text
+    found = []
+    for block in blocks(text):
+        if block.kind == UI:
+            found.append(block)
+        elif block.kind == DETAILS:
+            found.extend(inner for inner in blocks(block.body) if inner.kind == UI)
+    for block in found:
+        text = text.replace(block.source, ui_markdown(block), 1)
+    return text
+
+
 def figure_markdown(block) -> str:
     """A figure in one card Markdown text (no buttons there): the picture of its first state when it is an uploaded key
     (a local path on a card is a broken picture), its caption grey under it."""
@@ -371,6 +425,8 @@ def card_markdown(text) -> str:
             parts.append("\n".join(metric_line(item) for item in block.items))
         elif block.kind == FIGURE:
             parts.append(figure_markdown(block))
+        elif block.kind == UI:
+            parts.append(ui_markdown(block))
         else:
             parts.append(task_marks(loose_tags(block.source)))
     return "\n\n".join(parts)
@@ -412,6 +468,8 @@ def plain(text) -> str:
                                    for label, value, delta in block.items))
         elif block.kind == FIGURE:
             parts.append(f"{block.caption}（{FIGURE_WORD}）")
+        elif block.kind == UI:
+            parts.append(f"{block.spec['title']}（{UI_WORD}）" + (f"\n{block.spec['summary']}" if block.spec["summary"] else ""))
         else:
             parts.append(task_marks(loose_tags(block.source), {True: "☑", False: "☐"}))
     return "\n\n".join(parts)

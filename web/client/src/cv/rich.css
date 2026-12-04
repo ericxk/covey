@@ -104,3 +104,43 @@
 .mdf-img img{display:block;width:100%;height:auto;border-radius:14px}
 .mdf-wait{display:block;width:100%;aspect-ratio:4/5;border-radius:14px;background:var(--line)}
 .mdf-cap{margin:0;font-size:12px;line-height:1.5;color:var(--t2)}
+
+/* 智能 UI 的 ui 块：贴着正文不套外框，输入一排、指标两列（窄屏一列），颜色只用令牌（docs/ui.md 2.2：不用橙红说状态以外的事） */
+.uib{display:flex;flex-direction:column;gap:10px;max-width:560px}
+.uib-title{font-weight:600}
+.uib-sum{font-size:12px;color:var(--t3)}
+.uib-stack{display:flex;flex-direction:column;gap:10px}
+.uib-grid{display:grid;grid-template-columns:repeat(var(--n),minmax(0,1fr));gap:8px}
+@media (max-width:520px){.uib-grid{grid-template-columns:repeat(min(var(--n),2),minmax(0,1fr))}}
+.uib-card{display:flex;flex-direction:column;gap:8px;padding:10px 12px;border:1px solid var(--line);border-radius:10px}
+.uib-h{font-weight:600}
+.uib-text{margin:0}
+.uib-k{display:flex;justify-content:space-between;gap:8px;font-size:12px;color:var(--t3)}
+.uib-metric{padding:6px 10px;border-radius:8px;box-shadow:inset 0 0 0 1px var(--line)}
+.uib-v{font-size:20px;font-weight:600;font-variant-numeric:tabular-nums}
+.uib-u{margin-left:3px;font-size:12px;font-weight:400;color:var(--t3)}
+.uib-info{color:var(--accent-t)}
+.uib-ok{color:var(--done)}
+.uib-warn{color:var(--t1)}
+.uib-tab{font-variant-numeric:tabular-nums;color:var(--t1)}
+.uib-field{display:flex;flex-direction:column;gap:4px}
+.uib-seg{display:flex;flex-wrap:wrap;gap:4px}
+.uib-seg button{font:inherit;font-size:12px;line-height:1;padding:6px 10px;border-radius:8px;border:1px solid var(--line);background:transparent;color:var(--t2);cursor:pointer}
+.uib-seg button.on{border-color:var(--t3);color:var(--t1);font-weight:600}
+.uib-field select,.uib-field input[type=range]{font:inherit;max-width:320px}
+.uib-switch{display:flex;align-items:center;gap:6px;font-size:13px}
+.uib-kv{display:grid;grid-template-columns:auto 1fr;gap:4px 12px;margin:0}
+.uib-kv div{display:contents}
+.uib-kv dt{color:var(--t3);font-size:12px}
+.uib-kv dd{margin:0;font-variant-numeric:tabular-nums}
+.uib-progress{display:grid;grid-template-columns:auto 1fr auto;align-items:center;gap:8px}
+.uib-bar{height:6px;border-radius:3px;background:var(--line)}
+.uib-bar i{display:block;height:100%;border-radius:3px;background:var(--a1)}
+.uib-table{overflow-x:auto}
+.uib-table table{border-collapse:collapse;font-size:13px}
+.uib-table th,.uib-table td{padding:4px 10px;border-bottom:1px solid var(--line);text-align:left}
+.uib-callout{padding:1px 0 1px 12px;border-left:2px solid var(--line2)}
+.uib-chart{margin:0;max-width:420px}
+.uib-chart svg{display:block;width:100%;height:auto}
+.uib-chart figcaption{font-size:12px;color:var(--t3)}
+.uib-btn{align-self:flex-start;font-size:13px}

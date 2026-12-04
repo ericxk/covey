@@ -20,6 +20,7 @@ from covey.cards.review import render_history
 from covey.core.process_env import env_flag
 from covey.core import extensions, knowledge, projects, schedules, topic_first, turn_source
 from covey.core import figure as core_figure
+from covey.core import ui_command
 from covey.core import memory as core_memory
 from covey.core.text import short_count, stamp
 from covey.core.checkpoint import ASK_SHORT, checkpoint_rules
@@ -60,6 +61,10 @@ RICH_RULE = ("- 只有长的交付和几种方案的对比才用这几种块，�
 # whole way of drawing one is in ``covey figure guide``, read when a figure is wanted, not carried by every turn.
 FIGURE_RULE = ("- 讲机制、讲参数怎么影响结果，看图比读字快的时候，可以画一张图解：先跑 `covey figure guide` 照着画、出图、看一眼图再放进回答；"
                "一条回答最多一张，图里的数字要算出来或实测过，结论照样写在正文。")
+# 智能 UI (core/ui_command.py, COVEY_UI, default off): a ui block (core/ui_spec.py) beside RICH_RULE when it is on; how to
+# write one is in ``covey ui guide``, read when one is wanted.
+UI_RULE = ("- 要对比几组数、调一个参数看结果、几组数据一起看时，可以放一个交互界面：先跑 `covey ui guide` 照着写，"
+           "`covey ui check` 过了再放进回答；一句话或一张表能说清就不放，一条回答最多一个，结论照样写在正文。")
 
 
 # How a reply reads, by what it is for: positive partner tone, short paragraphs, no negative anti-pattern priming.
@@ -178,6 +183,7 @@ def constraints(backend_name: str, runtime_note: str = "", notes: tuple[str, ...
         *WRITING_RULES,
         *((RICH_RULE,) if topic else ()),
         *((FIGURE_RULE,) if topic and core_figure.enabled() else ()),  # COVEY_FIGURES off: the rules as they were.
+        *((UI_RULE,) if topic and ui_command.enabled() else ()),  # COVEY_UI off: the rules as they were.
         "- " + STYLE_RULE,
         f"- 你在飞书桥接器里运行，{runtime_note}。",
         *((WORK_RULE,) if topic else ()),

@@ -80,6 +80,7 @@
 | [仓库出口检查](#仓库出口检查默认关)（校准中） | 话题会往别的业务仓库写文档和提交；先开着看一段时间的命中日志有没有误报 | `COVEY_REPO_CHECK=1` |
 | [仓库出口检查 · 提交前拦](#仓库出口检查默认关)（校准中） | 提示版跑过一段时间、命中日志里没有误报 | `COVEY_REPO_GUARD=1` |
 | [图解](#图解默认关) | 机器上有 Playwright 的 Python 和中文字体；想让话题讲机制、讲参数影响时在回答里画图、多档的能在卡片上切换 | `COVEY_FIGURES=1` |
+| [智能 UI](#智能-ui默认关) | 想让话题在回答里放交互界面（组件树），对比数据、调参数时飞书卡片和网页当场重算 | `COVEY_UI=1` |
 
 ### 演示套餐
 
@@ -234,6 +235,7 @@
 | [仓库出口检查](#仓库出口检查默认关)（校准中） | `COVEY_REPO_CHECK=1` | 不多线程；每轮结果发出前多读这一轮写过的非 Covey 仓库的新增行和新提交说明（每个仓库一次 `git log`）；查到时答案卡底部多一行「仓库检查」、`repo-checks.jsonl` 多几行、话题记录多 `repo_checks`、下一轮提示词末尾多一行 |
 | [仓库出口检查 · 提交前拦](#仓库出口检查默认关)（校准中） | `COVEY_REPO_GUARD=1` | 不多线程；`<数据根>/bin/git` 垫片（每次部署都写，开关关着时只转给真的 git）在非 Covey 仓库里 `git commit` 前多起一次 Python 查这次要提交的内容，查到就不提交 |
 | [图解](#图解默认关) | `COVEY_FIGURES=1` | 不多线程；普通话题第一条消息的规则多一句（讲机制、讲参数影响时可以画图解，先跑 `covey figure guide`）；`covey figure` 命令和回答里的 `figure` 块开关关着时也能用 |
+| [智能 UI](#智能-ui默认关) | `COVEY_UI=1` | 不多线程；普通话题第一条消息的规则多一句（对比几组数、调参数看结果时可以放交互界面，先跑 `covey ui guide`，`covey ui check` 过了再放）；`covey ui` 命令和回答里的 `ui` 块开关关着时也能用 |
 
 ### 代答
 
@@ -431,6 +433,14 @@
 - **出图**：`covey figure render <片段.html> --caption … [--vary 名字=值1,值2,… --default 值] [--theme light|dark]`。每档一张 PNG（宽 320px、3 倍像素）放在片段旁边，打印要放进回答的 figure 块。页面挂在一个不联网的地址下，除页面本身外的请求（别的网站、本机文件）都拒掉，域名一律解析不了、连 IP 也只能走一个不存在的代理（WebSocket 不走请求拦截）；一页 15 秒、整次（30 + 20×档数）秒出不来就停掉整个进程组。
 - **只传它出的图**：出图成功后每张 PNG 旁边写一个隐藏的校验文件（`.<文件名>.figure`，内容是 PNG 的 sha256，`core/figure.py` 的 `made`）；图解里只有校验对得上的本地图会被上传到飞书和网页，别的文件、改过的图都不传，那一档不画。这样图解不会成为把机器上任意文件发出去的口子（正文里普通的图片链接照旧）。
 - **发出去**：发卡前把每档的本地图上传换成图片 key（`feishu/outgoing_images.py` 的 `figure_images`，任务卡、单独的回答卡、私聊顶层的回带卡三条路都过它；保存的原文不改，重投重新上传）；一档传不上就少画那一档，全没传上只留说明。多档的卡带换图按钮、可更新，发出后记进 `<state>/fold-cards/`（`app/kept_cards.py`，维护按临时目录清理），点按钮整卡改写成那一档的图；记录不在了（旧卡、过了清理天数）按钮点了不变。
+
+### 智能 UI（默认关）
+
+话题要对比几组数、调一个参数看结果、几组数据放一张图里看时，在回答里放一个交互界面（围栏 ```` ```ui ````，内容是一棵 JSON 组件树）；点选项、调滑块时，依赖它的指标、文字、进度、图表当场重算，不再问模型。写法和组件清单见 `covey ui guide`（`covey/assets/ui/guide.md`），规格和表达式校验在 `core/ui_spec.py`（网页端 `web/client/src/cv/uiSpec.ts` 共用同一份样例），飞书卡片渲染在 `cards/ui_card.py`，回调重算在 `app/clicks/ui_input.py`。
+
+- **打开**：`COVEY_UI=1`（[改开关三步](#改开关三步)）。只管提示词：开着时普通话题第一条消息的规则多一句；关着时提示词和原来逐字相同。`covey ui` 命令、回答里的 ```` ```ui ```` 块、卡片回调不看开关。
+- **校验与安全**：模型写完 JSON 先跑 `covey ui check <界面.json>` 检查，通过后打印单行 JSON 围栏块和按默认值算出的指标。两端都不执行 `eval` 和模型 HTML，只允许受限表达式（数字/字符串/布尔、输入 ID 和常量、算术比较逻辑、受限数学函数；`pow` 指数不超过 1000、`round`/`fixed` 小数位数不超过 12）；整块上限 24 KB、120 个组件、8 层嵌套、20 个输入，校验不通过整块退成普通代码块。
+- **飞书卡片与网页**：飞书上按输入选项数画成按钮行（最多 6 项）或可点折叠行（滑块按步长离散最多 20 档，避开 iOS 下拉框限制），图表画成 VChart；发出后连同规格记进 `<state>/fold-cards/`（`app/kept_cards.py`，带输入的回答卡同时登记进回答卡记录，和产物、记忆行共享同一份卡面），点选后重算并整卡替换该块。网页工作台在数据约定 v67 起用原生组件在浏览器就地实时重算（[web.md 数据约定 v67](web.md#数据约定-v67智能-ui)）。
 
 ### 仓库出口检查（默认关）
 
@@ -683,6 +693,7 @@ covey device job stop gpu1 job-0123456789                      # 停整个进程
 | `COVEY_DOWN_NOTICE` | `service/down_notice.py`（`enabled`：Manager 每轮从各服务清单的环境里读，`service/manager.py` 的 `tell`） | 开：Bridge 连续 3 次没能启动、同一个启动错误持续 2 分钟，或运行中 10 分钟收不到飞书消息时，Manager 用这个服务的 lark-cli profile 以机器人身份给用户发一条文字消息，恢复（正常运行 5 分钟）后再发一条；同一个服务的“停了”消息至少隔 1 小时；`0` 关：Manager 不读、不写、不发，和原来一样。见[运维 · 机器人停了会告诉用户](operations.md#机器人停了会告诉用户) | 否 |
 | `COVEY_PLAYWRIGHT_PYTHON` | `core/browser_env.py`（`playwright_python`：自动补齐和图解出图用的解释器） | `<数据根>/proxy-web/venv/bin/python` | 否 |
 | `COVEY_FIGURES` | `core/figure.py`（`enabled`：`app/prompts.py` 的 `constraints` 普通话题第一条消息加不加图解那一句） | 不设：关（见[图解](#图解默认关)） | 否 |
+| `COVEY_UI` | `core/ui_command.py`（`enabled`：`app/prompts.py` 的 `constraints` 普通话题第一条消息加不加智能 UI 那一句） | 不设：关（见[智能 UI](#智能-ui默认关)） | 否 |
 | `COVEY_CONSOLE_URL` | `app/panels/app_setup.py`（交给 `feishu/app_console.py` 的 `--console`） | `https://open.feishu.cn`（登录后跟着跳到租户的域名） | 否 |
 | `COVEY_LIST_SECONDS` | `core/store.py`（`LIST_SECONDS`、`INDEX_SECONDS`、`MARK_MISSES`） | 不设：60 秒，和原来一样。设了（秒）：`jobs/`、`questions/`、`held-notes/` 的记录索引在变更日志 `.journal` 正常时，多久还整目录列一次兜底；Bridge 保存 `.index` 的间隔取它的一半（不少于 30 秒）；某个进程写变更日志失败时，它下一次成功写入前先补一行 `!`，读到这一行的进程马上整目录列一次。手工改了这几个目录里的记录：往那个目录的 `.journal` 追加一行 `!`，或者等这么久 | 否 |
 | `COVEY_LOCK_ROOT` | `core/file_lock.py`、`core/live_channel.py`、`core/lock_root.py`、`service/manager.py`、`service/plugins.py`、`service/doctor.py`、`backends/codex/appserver.py` | 不设：不用本机运行锁（见[本机运行锁](runtime-locks.md)）；管理命令、Manager 和终端里跑的 `covey repo`、`covey history`、`covey memory` 等在自己没设时用服务清单里的；设了时 Codex 的 `workspace-write` 沙箱可写它；`covey_doctor.py` 每个服务的 `locks` 写出清单里的值、状态目录和锁目录所在的文件系统 | 否 |

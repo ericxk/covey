@@ -303,7 +303,7 @@ class Artifacts:
         itself; whether it went. The file is ``text`` (``write_result_file`` with ``replace``: what goes is what was
         given, a restored reply over the one sent before it), its figures as their captions (a file draws no picture)."""
         key = job_key(job.message_id, job.job_id)
-        path = write_result_file(ctx.state_dir, key, rich_md.figure_captions(text), replace=True)
+        path = write_result_file(ctx.state_dir, key, rich_md.ui_summaries(rich_md.figure_captions(text)), replace=True)
         record = {
             "key": key,
             "workdir": str(ctx.workdir),

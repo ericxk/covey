@@ -166,6 +166,7 @@
 | `app/clicks/task_card.py` | The streaming task card on CardKit |
 | `app/clicks/task_controls.py` | Task-card stop and retry controls, and showing a task's recovery card |
 | `app/clicks/task_details.py` | 任务详情 and the process panel (执行过程) on a job's live task card, and the dashboard card's tiles or the 输入/输出 … |
+| `app/clicks/ui_input.py` | A choice on a ui block's input: the card shows the block worked out at it |
 
 ### app/collab
 
@@ -441,6 +442,7 @@
 | `cards/trace_updates.py` | Keep the process panel mounted while its content changes |
 | `cards/trace_view.py` | Feishu rendering from an isolated execution snapshot |
 | `cards/ui.py` | The shared parts of the 夜航 look as schema 2.0 card elements |
+| `cards/ui_card.py` | A ui block as card elements at its inputs' values |
 | `cards/web_login.py` | The 网页登录确认 card: a browser asks to sign in to the 网页工作台 and the owner says 允许 or 不是我 in the private chat |
 | `cards/weekly_usage.py` | The 本周用量 card, the bot menu's 用量 panel, in the 夜航 look: the window in its title bar |
 | `cards/welcome.py` | The welcome card in the 夜航 look: what this machine has, how a message is answered, three examples |
@@ -640,7 +642,9 @@
 | `core/turn_outcome.py` | How a turn that a Harness ran in a process of its own ends, the same for every backend (agy, dsh, ACP, Codex) |
 | `core/turn_source.py` | 轮次来源: what started a turn, as a field only the Bridge writes, so no reader guesses it from a message id or a … |
 | `core/turn_words.py` | The words the cards, the pinned board and the butler say about a turn and a topic, in one place |
+| `core/ui_command.py` | `covey ui`: `guide` prints how a ui block is written |
 | `core/ui_samples.py` | 样张: a checkpoint question's option may carry `sample`, the absolute path of a JSON file with a card (schema … |
+| `core/ui_spec.py` | 智能 UI 的 ui 块: a reply's ui fenced block is a JSON tree of components, checked here once (`parse` |
 | `core/updates.py` | Per-task coalesced UI updates, isolated from backend event handling |
 | `core/upgrader.py` | Where a bot's upgrader is |
 | `core/usage.py` | Numeric-only output throughput |
@@ -798,7 +802,7 @@
 
 ### bin
 
-入口壳，只解析参数后调 `covey` 里的函数：`agy_as.py`、`covey_app_console.py`、`covey_app_setup.py`、`covey_bridge.py`、`covey_butler_mcp.py`、`covey_device.py`、`covey_devices.py`、`covey_doctor.py`、`covey_feishu_web.py`、`covey_figure.py`、`covey_git_guard.py`、`covey_history.py`、`covey_import.py`、`covey_inbound.py`、`covey_install.py`、`covey_install_browser.py`、`covey_ledger.py`、`covey_maintenance.py`、`covey_memguard.py`、`covey_memory.py`、`covey_pairing.py`、`covey_paths.py`、`covey_plugins.py`、`covey_repo.py`、`covey_runner.py`、`covey_service.py`、`covey_service_install.py`、`covey_tool_guard.py`、`covey_workspace_reader.py`、`covey_workspaces.py`。
+入口壳，只解析参数后调 `covey` 里的函数：`agy_as.py`、`covey_app_console.py`、`covey_app_setup.py`、`covey_bridge.py`、`covey_butler_mcp.py`、`covey_device.py`、`covey_devices.py`、`covey_doctor.py`、`covey_feishu_web.py`、`covey_figure.py`、`covey_git_guard.py`、`covey_history.py`、`covey_import.py`、`covey_inbound.py`、`covey_install.py`、`covey_install_browser.py`、`covey_ledger.py`、`covey_maintenance.py`、`covey_memguard.py`、`covey_memory.py`、`covey_pairing.py`、`covey_paths.py`、`covey_plugins.py`、`covey_repo.py`、`covey_runner.py`、`covey_service.py`、`covey_service_install.py`、`covey_tool_guard.py`、`covey_ui.py`、`covey_workspace_reader.py`、`covey_workspaces.py`。
 <!-- code-map:end -->
 
 ## 最容易改坏的规则

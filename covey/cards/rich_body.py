@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from covey.cards.elements import button_look, button_row, callback_button, collapsible, element_count, grey, md, plain
 from covey.core import rich_md
-from covey.core.rich_md import CALLOUT, DETAILS, FIGURE, METRICS
+from covey.core.rich_md import CALLOUT, DETAILS, FIGURE, METRICS, UI
 
 NODE_SHARE = 120  # Of a card's 195 (core/card_limits.py TARGET_NODES): the rest is the card's row, 产物 and buttons.
 TILES_ROW = 4  # Metrics abreast at most; five or six go three a row.
@@ -74,6 +74,13 @@ def has_figure(card) -> bool:
     return bool(figure_buttons(card))
 
 
+def has_inputs(card) -> bool:
+    """Whether a click changes ``card``: a figure's state buttons or a ui block's inputs (cards/ui_card.py)."""
+    from covey.cards.ui_card import has_ui
+
+    return has_figure(card) or has_ui(card)
+
+
 def callout(block, polish=str) -> dict:
     """A callout on a grey block (never a red or orange one: docs/ui.md 2.2): its mark and kind in bold with its title,
     its body under it."""
@@ -103,15 +110,18 @@ def metrics(block) -> list:
     return rows
 
 
-def elements(text, element_id="", polish=str) -> list:
-    """``text``'s elements (see the module); [] for an empty text."""
-    out, folds, figures = [], 0, 0
+def elements(text, element_id="", polish=str, inputs=True) -> list:
+    """``text``'s elements (see the module); [] for an empty text. ``inputs`` False: a ui block in its words (a fold's,
+    whose click could not find it again: cards/ui_card.py)."""
+    from covey.cards import ui_card
+
+    out, folds, figures, uis = [], 0, 0, 0
     for block in rich_md.blocks(text):
         if block.kind == CALLOUT:
             out.append(callout(block, polish))
         elif block.kind == DETAILS:
             # Its own ID under the fold's: two folds' figures never share one (cards/rich_body.py figure).
-            inner = elements(block.body, fold_id(element_id, folds), polish=polish) or [md(" ")]
+            inner = elements(block.body, fold_id(element_id, folds), polish=polish, inputs=False) or [md(" ")]
             out.append(collapsible(fold_id(element_id, folds), rich_md.plain(block.title) or rich_md.DETAILS_WORD,
                                    inner, expanded=block.open))
             folds += 1
@@ -120,6 +130,11 @@ def elements(text, element_id="", polish=str) -> list:
         elif block.kind == FIGURE:
             out.extend(figure(block, fold_id(element_id, figures, FIGURE_MARK)))
             figures += 1
+        elif block.kind == UI and inputs:
+            out.extend(ui_card.elements(block.spec, {}, ui_card.block_id(element_id, uis)))
+            uis += 1
+        elif block.kind == UI:
+            out.append(md(rich_md.ui_markdown(block)))
         else:
             out.append(md(rich_md.task_marks(block.source)))
     return out

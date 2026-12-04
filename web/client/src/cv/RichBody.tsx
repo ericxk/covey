@@ -4,6 +4,8 @@ import { DETAILS_WORD, TONE_WORDS, hasRich, richBlocks, type RichBlock, type Ton
 import './rich.css';
 import { copyText } from '@client/src/lib/clipboard';
 import { FigureImages } from './TurnImages';
+import { UiBlock } from './UiBlock';
+import type { UiSpec } from './uiSpec';
 
 /**
  * 富文本块的样子（covey docs/ui.md 富文本块，T943）。切块在 richBlocks.ts（和 Bridge 一样的规则），这里只画：
@@ -88,6 +90,7 @@ export const RichBody: React.FC<{ blocks: RichBlock[]; render: (md: string) => R
           </dl>
         );
       }
+      if (b.kind === 'ui' && b.spec) return <UiBlock key={i} spec={b.spec as unknown as UiSpec} render={render} />;
       if (b.kind === 'figure') {
         return <FigureImages key={i} caption={b.caption ?? ''} states={b.states ?? []} pick={b.pick ?? 0} />;
       }
