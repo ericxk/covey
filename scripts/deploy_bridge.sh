@@ -135,15 +135,15 @@ BRIDGE_ARGS = ["--harness", "unified", "--state-dir", str(S), "--workdir", args.
 result.update(run_dir=str(run), state_dir=str(S), bootstrap=BOOTSTRAP)
 
 
-def sh(cmd, cwd=None, timeout=120, log=None):
-    p = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=timeout)
+def sh(cmd, cwd=None, timeout=120, log=None, env=None):
+    p = subprocess.run(cmd, cwd=cwd, env=env, capture_output=True, text=True, timeout=timeout)
     if log:
         (run / log).write_text(f"$ {' '.join(cmd)}\nexit={p.returncode}\n--- stdout\n{p.stdout}\n--- stderr\n{p.stderr}")
     return p
 
 
-def json_of(cmd, cwd, what):
-    p = sh(cmd, cwd=cwd, timeout=60)
+def json_of(cmd, cwd, what, env=None):
+    p = sh(cmd, cwd=cwd, timeout=60, env=env)
     try:
         return json.loads(p.stdout)
     except ValueError:
@@ -263,6 +263,13 @@ if packed:
 if personal:
     result["personal_extensions"] = [{"path": str(path), "commit": sha, "packages": packages}
                                      for path, sha, _, packages in personal]
+packed_env = None
+if packed:
+    ext_paths = [str(p) for p, _, _ in packed]
+    prev = os.environ.get("COVEY_EXTENSION_PATH") or os.environ.get("LARK_BRIDGE_EXTENSION_PATH") or ""
+    if prev:
+        ext_paths.extend(p for p in prev.split(os.pathsep) if p and p not in ext_paths)
+    packed_env = {**os.environ, "COVEY_EXTENSION_PATH": os.pathsep.join(ext_paths)}
 
 service_root = Path(sh(["python3", "-B", "bin/covey_paths.py", "service-root"], cwd=repo).stdout.strip())
 
@@ -357,7 +364,7 @@ loose_code = ("import json, sys; from covey.core.ignored_env import loosened; "
               " + [f'service {name}: {line}' for name, env in sorted(json.loads(sys.argv[3]).items())"
               " for line in loosened(env)]))")
 pre["permission_env"] = json_of(["python3", "-B", "-c", loose_code, json.dumps(theirs), json.dumps(mine),
-                                 json.dumps(others)], repo, "loosened()")
+                                 json.dumps(others)], repo, "loosened()", env=packed_env)
 live = manifest.get("command") or []
 planned = [shutil.which("python3") or "python3", "-B"]
 same = live[:2] == planned and live[3:] == BRIDGE_ARGS
@@ -460,7 +467,7 @@ drop_code = ("import json, sys\ntry:\n    from covey.core.dropped_config import 
              "except ImportError:\n    print('null'); raise SystemExit(0)\n"
              "print(json.dumps(dropped(read_config(sys.argv[1]), json.loads(sys.argv[2]), json.loads(sys.argv[3])), ensure_ascii=False))")
 dropped_now = json_of(["python3", "-B", "-c", drop_code, HARNESS_CONFIG, json.dumps(BRIDGE_ARGS), json.dumps(mine)], repo,
-                      "dropped_config()") or []
+                      "dropped_config()", env=packed_env) or []
 live_dir = DATA / "releases" / live_id if live_id else None
 dropped_live = None
 if live_dir and (live_dir / "covey").is_dir():
@@ -502,7 +509,7 @@ if archived:
 switch_code = ("import json, sys\ntry:\n    from covey.core.switches import DEFAULTS\n    from covey.core import env\n"
                "except ImportError:\n    print('null'); raise SystemExit(0)\nsaved = json.loads(sys.argv[1])\n"
                "print(json.dumps(sorted(name for name in DEFAULTS if not env.has(name, saved))))")
-switches_new = json_of(["python3", "-B", "-c", switch_code, json.dumps(theirs)], repo, "switches") or []
+switches_new = json_of(["python3", "-B", "-c", switch_code, json.dumps(theirs)], repo, "switches", env=packed_env) or []
 switches_live = None
 if live_dir and (live_dir / "covey").is_dir():
     found = sh(["python3", "-B", "-c", switch_code, "{}"], cwd=live_dir, timeout=60)
@@ -517,7 +524,7 @@ if switches_live is not None:
 if (repo / "scripts" / "compat_report.py").is_file():
     try:
         found = sh(["python3", "-B", "scripts/compat_report.py", "--state", str(S), "--harness-config", HARNESS_CONFIG,
-                    "--service-root", str(service_root), "--deprecated", "--json"], cwd=repo, timeout=300)
+                    "--service-root", str(service_root), "--deprecated", "--json"], cwd=repo, timeout=300, env=packed_env)
         rows = json.loads(found.stdout) if found.returncode in (0, 1) else []
     except (subprocess.TimeoutExpired, ValueError):
         rows = []
