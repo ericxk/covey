@@ -11,6 +11,7 @@ import datetime as dt
 import json
 import os
 import re
+import subprocess
 import sys
 from collections import Counter
 
@@ -22,7 +23,10 @@ CALQUE_RE = re.compile(
     r"快闸|慢闸|门闸"
     r"|(?:单|双|三|四|五|全量|基线|对照|实验|重构|改动|处理|测试)臂"
     r"|闪断|阻断|落盘|兜底|整体运行平稳|运行平稳"
-    r"|零报错|零异常|零失败|零回归|零告警|零冲突"
+    r"|零(?:报错|异常|失败|回归|告警|冲突|污染|偏差|占卡|生产变更|改动)"
+    r"|边车|新鲜隔离|原地卡死|(?:外置|动态|自治|分级|机队)护栏|外置机队|动态机队"
+    r"|幽灵(?:背离|缺口|节点|实例|任务|告警)"
+    r"|(?:未解释|混合|接流)背离|(?:单机|双机|边车|实机|独立|联合)?(?:首验|终验)"
 )
 BOLD_LIST_RE = re.compile(r"^\s*[-*]\s+\*\*[^*\n]+\*\*[：:]", re.M)
 BOOKKEEPING_RE = re.compile(r"已按规则|未改动其他|零改动|全程未|需要说明的是|仅供参考|特此说明")
@@ -104,6 +108,14 @@ def strip_code(text: str) -> str:
     return LINK_RE.sub(" ", INLINE_RE.sub(" ", FENCE_RE.sub(" ", text)))
 
 
+def match_terms(text: str) -> dict:
+    prose = strip_code(str(text or ""))
+    return {
+        "jargon": sorted({m.group(0) for m in JARGON_RE.finditer(prose)}),
+        "calque": sorted({m.group(0) for m in CALQUE_RE.finditer(prose)}),
+    }
+
+
 def english_drift(request: str, reply: str) -> bool:
     if len(CJK_RE.findall(request)) < 2 or WANT_ENGLISH_RE.search(request):
         return False
@@ -113,11 +125,11 @@ def english_drift(request: str, reply: str) -> bool:
     return (len(CJK_RE.findall(prose)) / len(prose)) < 0.15 and (len(ASCII_LETTER_RE.findall(prose)) / len(prose)) > 0.50
 
 
-def measure_reply(record: dict) -> dict:
-    reply = str(record.get("final_text") or "")
-    request = str(record.get("user_text") or "")
+def measure_text(text: str, request: str = "") -> dict:
+    reply = str(text or "")
     no_fence = FENCE_RE.sub(" ", reply)
     prose = strip_code(reply)
+    terms = match_terms(reply)
     multi_paren = any((para.count("（") + para.count("(")) >= 4 for para in prose.split("\n") if para.strip())
     paras = [p.strip() for p in re.split(r"\n\s*\n", no_fence) if p.strip()]
     long_para = any(len(p) > 120 for p in paras if not BLOCK_START_RE.match(p))
@@ -128,8 +140,8 @@ def measure_reply(record: dict) -> dict:
     has_raw_path = any(len(m.group(0)) >= 45 for m in RAW_ABS_PATH_RE.finditer(no_links))
     return {
         "chars": len(reply),
-        "jargon": bool(JARGON_RE.search(prose)),
-        "calque": bool(CALQUE_RE.search(prose)),
+        "jargon": bool(terms["jargon"]),
+        "calque": bool(terms["calque"]),
         "bold_list": bool(BOLD_LIST_RE.search(reply)),
         "bookkeeping": bool(BOOKKEEPING_RE.search(prose)),
         "multi_paren": multi_paren,
@@ -140,6 +152,10 @@ def measure_reply(record: dict) -> dict:
         "details": "<details" in reply.lower(),
         "raw_path_sha": has_sha or has_raw_path,
     }
+
+
+def measure_reply(record: dict) -> dict:
+    return measure_text(str(record.get("final_text") or ""), str(record.get("user_text") or ""))
 
 
 def summarize(records: list[dict]) -> dict:
@@ -188,6 +204,150 @@ def analyze(jobs: list[dict], since: float) -> dict:
     }
 
 
+def summarize_texts(texts: list[str]) -> dict:
+    n = len(texts)
+    if not n:
+        return {"items": 0, "jargon_pct": 0.0, "calque_pct": 0.0, "hit_pct": 0.0, "top_terms": []}
+    jargon_hits, calque_hits, any_hits = 0, 0, 0
+    term_counts: Counter[str] = Counter()
+    for text in texts:
+        terms = match_terms(text)
+        has_j, has_c = bool(terms["jargon"]), bool(terms["calque"])
+        jargon_hits += int(has_j)
+        calque_hits += int(has_c)
+        any_hits += int(has_j or has_c)
+        term_counts.update(terms["jargon"])
+        term_counts.update(terms["calque"])
+    return {
+        "items": n,
+        "jargon_pct": round(100 * jargon_hits / n, 1),
+        "calque_pct": round(100 * calque_hits / n, 1),
+        "hit_pct": round(100 * any_hits / n, 1),
+        "top_terms": [[word, count] for word, count in term_counts.most_common(8)],
+    }
+
+
+def _read_json_file(path: str):
+    try:
+        with open(path, encoding="utf-8") as handle:
+            return json.load(handle)
+    except (OSError, ValueError):
+        return None
+
+
+def analyze_projects(projects_dir: str) -> dict:
+    surfaces: dict[str, list[str]] = {
+        "goal": [], "checklist": [], "actions": [], "notes": [], "decisions": [], "memory": [],
+    }
+    try:
+        entries = sorted(os.listdir(projects_dir))
+    except OSError:
+        entries = []
+    project_count = 0
+    for name in entries:
+        if not name.endswith(".json") or name.startswith("."):
+            continue
+        data = _read_json_file(os.path.join(projects_dir, name))
+        if not isinstance(data, dict) or not data.get("id"):
+            continue
+        project_count += 1
+        pid = str(data["id"])
+        for field in ("lead_goal", "lead_background", "state_reason"):
+            value = data.get(field)
+            if isinstance(value, str) and value.strip():
+                surfaces["goal"].append(value.strip())
+        checklist_obj = data.get("checklist")
+        if isinstance(checklist_obj, dict):
+            for item in checklist_obj.get("items") or ():
+                if isinstance(item, dict):
+                    joined = " ".join(str(item.get(k) or "").strip() for k in ("title", "criterion", "gap")).strip()
+                    if joined:
+                        surfaces["checklist"].append(joined)
+        actions_obj = data.get("actions")
+        if isinstance(actions_obj, dict):
+            for item in actions_obj.get("items") or ():
+                if isinstance(item, dict):
+                    joined = " ".join(str(item.get(k) or "").strip() for k in ("title", "note")).strip()
+                    if joined:
+                        surfaces["actions"].append(joined)
+        for note in data.get("notes") or ():
+            if isinstance(note, dict) and isinstance(note.get("text"), str) and note["text"].strip():
+                surfaces["notes"].append(note["text"].strip())
+        sub = os.path.join(projects_dir, pid)
+        dec_path = os.path.join(sub, "decisions.jsonl")
+        if os.path.isfile(dec_path):
+            active_decisions: dict[str, str] = {}
+            try:
+                with open(dec_path, encoding="utf-8") as handle:
+                    for line in handle:
+                        row = json.loads(line) if line.strip() else None
+                        if not isinstance(row, dict):
+                            continue
+                        row_id = str(row.get("id") or "")
+                        op = str(row.get("op") or "add")
+                        if op in ("void", "retire", "delete", "supersede"):
+                            active_decisions.pop(row_id, None)
+                            continue
+                        joined = " ".join(str(row.get(k) or "").strip() for k in ("title", "text")).strip()
+                        if joined:
+                            active_decisions[row_id or str(len(active_decisions))] = joined
+            except (OSError, ValueError):
+                pass
+            surfaces["decisions"].extend(active_decisions.values())
+        for mem_name in ("memory.json", "memory-v2.json"):
+            mem_data = _read_json_file(os.path.join(sub, mem_name))
+            rows = mem_data.get("entries") if isinstance(mem_data, dict) else None
+            if isinstance(rows, list):
+                for row in rows:
+                    if isinstance(row, dict) and not row.get("deleted") and row.get("state", "active") == "active":
+                        joined = " ".join(str(row.get(k) or "").strip() for k in ("title", "text")).strip()
+                        if joined:
+                            surfaces["memory"].append(joined)
+    all_texts = [text for items in surfaces.values() for text in items]
+    return {
+        "projects": project_count,
+        "overall": summarize_texts(all_texts),
+        "by_surface": {key: summarize_texts(items) for key, items in surfaces.items()},
+    }
+
+
+def analyze_git_commits(repo_path: str, limit: int = 20) -> dict:
+    try:
+        proc = subprocess.run(
+            ["git", "-C", repo_path, "log", f"-n{max(1, limit)}", "--format=%H%x1f%s%x1f%b%x1e"],
+            capture_output=True, text=True, timeout=15, check=True, stdin=subprocess.DEVNULL,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        return {"commits": 0, "error": str(exc), "jargon_pct": 0.0, "calque_pct": 0.0, "hit_pct": 0.0,
+                "top_terms": [], "samples": []}
+    texts, samples = [], []
+    for raw in proc.stdout.split("\x1e"):
+        if not raw.strip():
+            continue
+        parts = raw.split("\x1f", 2)
+        if len(parts) < 2:
+            continue
+        sha = parts[0].strip()
+        subject = parts[1].strip()
+        body = parts[2].strip() if len(parts) > 2 else ""
+        full = f"{subject}\n{body}".strip()
+        texts.append(full)
+        terms = match_terms(full)
+        matched = sorted(set(terms["jargon"] + terms["calque"]))
+        if matched:
+            shown = subject if len(subject) <= 72 else subject[:71] + "…"
+            samples.append({"commit": sha[:8], "subject": shown, "terms": matched})
+    summary = summarize_texts(texts)
+    return {
+        "commits": summary["items"],
+        "jargon_pct": summary["jargon_pct"],
+        "calque_pct": summary["calque_pct"],
+        "hit_pct": summary["hit_pct"],
+        "top_terms": summary["top_terms"],
+        "samples": samples,
+    }
+
+
 def render_table(report: dict, days: int) -> str:
     def row(label: str, s: dict) -> str:
         return (f"  {label:22s} n={s['replies']:4d} avg={s['avg_chars']:4d}字 "
@@ -197,33 +357,64 @@ def render_table(report: dict, days: int) -> str:
                 f"长段={s['long_para_pct']:4.1f}% 长条={s['long_item_pct']:4.1f}% "
                 f"折叠={s['details_pct']:4.1f}% 长径哈希={s['raw_path_sha_pct']:4.1f}%")
 
-    lines = [f"近 {days} 天回复 AI 味观测基线", row("总计", report["overall"])]
-    if report["by_role"]:
-        lines.append("按角色：")
-        for name, s in report["by_role"].items():
-            lines.append(row(name, s))
-    if report["by_model"]:
-        lines.append("按模型：")
-        for name, s in list(report["by_model"].items())[:10]:
-            shown = name if len(name) <= 22 else name[:21] + "…"
-            lines.append(row(shown, s))
-        if len(report["by_model"]) > 10:
-            lines.append(f"  …另有 {len(report['by_model']) - 10} 个模型")
+    lines = []
+    if "overall" in report:
+        lines.extend([f"近 {days} 天回复 AI 味观测基线", row("总计", report["overall"])])
+        if report["by_role"]:
+            lines.append("按角色：")
+            for name, s in report["by_role"].items():
+                lines.append(row(name, s))
+        if report["by_model"]:
+            lines.append("按模型：")
+            for name, s in list(report["by_model"].items())[:10]:
+                shown = name if len(name) <= 22 else name[:21] + "…"
+                lines.append(row(shown, s))
+            if len(report["by_model"]) > 10:
+                lines.append(f"  …另有 {len(report['by_model']) - 10} 个模型")
+    if "projects" in report:
+        proj = report["projects"]
+        ov = proj["overall"]
+        lines.append(f"专项状态沉淀（{proj['projects']} 个专项，共 {ov['items']} 条）："
+                     f"黑话={ov['jargon_pct']:4.1f}% 硬译={ov['calque_pct']:4.1f}% 合并命中={ov['hit_pct']:4.1f}%")
+        for name, s in proj["by_surface"].items():
+            if s["items"]:
+                top = "、".join(f"{w}({c})" for w, c in s["top_terms"][:5])
+                extra = f"  高频：{top}" if top else ""
+                lines.append(f"  {name:12s} n={s['items']:4d} 黑话={s['jargon_pct']:4.1f}% "
+                             f"硬译={s['calque_pct']:4.1f}% 合并={s['hit_pct']:4.1f}%{extra}")
+    if "git_commits" in report:
+        gc = report["git_commits"]
+        lines.append(f"仓库最近 {gc['commits']} 笔提交：黑话={gc['jargon_pct']:4.1f}% "
+                     f"硬译={gc['calque_pct']:4.1f}% 合并命中={gc['hit_pct']:4.1f}%")
+        for item in gc["samples"]:
+            lines.append(f"  {item['commit']} {item['subject']} -> {'、'.join(item['terms'])}")
     return "\n".join(lines)
 
 
 def main(argv=None) -> int:
-    parser = argparse.ArgumentParser(description="统计近期回复的 AI 味指标基线（只读）")
-    parser.add_argument("--state", required=True, help="状态目录（含 jobs/）")
+    parser = argparse.ArgumentParser(description="统计近期回复、专项状态与仓库提交的 AI 味指标（只读）")
+    parser.add_argument("--state", default="", help="状态目录（含 jobs/ 与 projects/）")
     parser.add_argument("--days", type=int, default=7, help="统计最近几天（默认 7）")
     parser.add_argument("--seconds", type=float, default=60.0, help="读记录时限（秒）")
+    parser.add_argument("--projects", action="store_true", help="同时扫描 state/projects 里的专项沉淀词")
+    parser.add_argument("--git-repo", default="", help="扫描指定 Git 仓库最近提交里的硬译与黑话")
+    parser.add_argument("--commits", type=int, default=20, help="配合 --git-repo 扫描的提交数（默认 20）")
     parser.add_argument("--json", action="store_true", help="输出 JSON")
     args = parser.parse_args(argv)
-    since = (dt.datetime.now() - dt.timedelta(days=max(1, args.days))).timestamp()
-    jobs, unread = read_jobs(os.path.join(args.state, "jobs"), since, args.seconds)
-    report = analyze(jobs, since)
-    report["days"] = args.days
-    report["unread"] = unread
+    if not args.state and not args.git_repo:
+        parser.error("至少传 --state 或 --git-repo")
+    report: dict = {}
+    unread = 0
+    if args.state:
+        since = (dt.datetime.now() - dt.timedelta(days=max(1, args.days))).timestamp()
+        jobs, unread = read_jobs(os.path.join(args.state, "jobs"), since, args.seconds)
+        report = analyze(jobs, since)
+        report["days"] = args.days
+        report["unread"] = unread
+        if args.projects:
+            report["projects"] = analyze_projects(os.path.join(args.state, "projects"))
+    if args.git_repo:
+        report["git_commits"] = analyze_git_commits(args.git_repo, args.commits)
     if args.json:
         print(json.dumps(report, ensure_ascii=False, indent=1))
     else:

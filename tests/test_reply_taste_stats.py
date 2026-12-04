@@ -108,6 +108,77 @@ class ReplyTasteStatsTest(unittest.TestCase):
         self.assertEqual(ov["details_pct"], 100.0)
         self.assertEqual(ov["raw_path_sha_pct"], 100.0)
 
+    def test_detects_cr_calques_and_scans_projects_and_git_commits(self):
+        import subprocess
+
+        cr_samples = [
+            "补齐外置机队护栏并同步单测",
+            "完成单机边车首验与压测记录",
+            "按 0 节点待命口径更新说明文档",
+            "推理机默认边车透传至网关",
+            "修复 solo_reattach 刚完成时的 2 分钟幽灵背离与幽灵缺口",
+            "节点未删除时误判成机器原地卡死",
+            "新增单测覆盖新鲜隔离与混合背离场景",
+        ]
+        for sample in cr_samples:
+            terms = stats.match_terms(sample)
+            self.assertTrue(terms["calque"] or terms["jargon"], sample)
+
+        plain_cr = (
+            "为外部实例配置补充防误扩缩限制，完成单机 sidecar 首次验证并按 0 节点待命写清启动方式；"
+            "sidecar 直接转发 OpenAI 请求，修掉刚重新接入时 2 分钟的误报差异、节点卡在原处没反应误判，"
+            "以及调和器刚隔离节点时被重复告警的问题。"
+        )
+        plain_terms = stats.match_terms(plain_cr)
+        self.assertEqual(plain_terms["calque"], [])
+        self.assertEqual(plain_terms["jargon"], [])
+
+        proj_dir = self.state / "projects"
+        (proj_dir / "p1").mkdir(parents=True)
+        (proj_dir / "p1.json").write_text(json.dumps({
+            "id": "p1",
+            "lead_goal": "完成单机边车首验",
+            "checklist": {"items": [{"title": "0 节点待命口径", "criterion": "验证通过", "gap": ""}]},
+            "actions": {"items": [{"title": "外置机队护栏", "note": "已更新"}]},
+            "notes": [{"text": "普通说明，没有问题"}],
+        }, ensure_ascii=False), encoding="utf-8")
+        (proj_dir / "p1" / "decisions.jsonl").write_text(
+            json.dumps({"v": 1, "op": "add", "id": "d1", "title": "是否按单机边车首验推进？", "text": "答：是"},
+                       ensure_ascii=False) + "\n",
+            encoding="utf-8",
+        )
+        (proj_dir / "p1" / "memory.json").write_text(
+            json.dumps({"schema_version": 1, "entries": [{"id": "m1", "deleted": 0, "title": "旧规矩", "text": "节点异常要兜底落盘"}]},
+                       ensure_ascii=False),
+            encoding="utf-8",
+        )
+
+        repo = self.state / "sample-repo"
+        repo.mkdir()
+        env = {"GIT_AUTHOR_NAME": "Test", "GIT_AUTHOR_EMAIL": "t@example.com",
+               "GIT_COMMITTER_NAME": "Test", "GIT_COMMITTER_EMAIL": "t@example.com"}
+        subprocess.run(["git", "-C", str(repo), "init", "-q"], check=True)
+        (repo / "a.txt").write_text("1\n", encoding="utf-8")
+        subprocess.run(["git", "-C", str(repo), "add", "a.txt"], check=True)
+        subprocess.run(["git", "-C", str(repo), "commit", "-q", "-m", "补齐外置机队护栏与单机边车首验"], check=True, env=env)
+        (repo / "a.txt").write_text("2\n", encoding="utf-8")
+        subprocess.run(["git", "-C", str(repo), "add", "a.txt"], check=True)
+        subprocess.run(["git", "-C", str(repo), "commit", "-q", "-m", "更新 sidecar 配置说明并补齐单测"], check=True, env=env)
+
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = stats.main(["--state", str(self.state), "--projects", "--git-repo", str(repo), "--commits", "5", "--json"])
+        self.assertEqual(code, 0)
+        data = json.loads(out.getvalue())
+        self.assertEqual(data["projects"]["projects"], 1)
+        self.assertEqual(data["projects"]["by_surface"]["checklist"]["jargon_pct"], 100.0)
+        self.assertEqual(data["projects"]["by_surface"]["actions"]["calque_pct"], 100.0)
+        self.assertEqual(data["projects"]["by_surface"]["decisions"]["calque_pct"], 100.0)
+        self.assertEqual(data["projects"]["by_surface"]["memory"]["calque_pct"], 100.0)
+        self.assertEqual(data["git_commits"]["commits"], 2)
+        self.assertEqual(data["git_commits"]["calque_pct"], 50.0)
+        self.assertEqual(len(data["git_commits"]["samples"]), 1)
+
 
 if __name__ == "__main__":
     unittest.main()
