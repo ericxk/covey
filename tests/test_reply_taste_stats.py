@@ -156,11 +156,22 @@ class ReplyTasteStatsTest(unittest.TestCase):
         (proj_dir / "p1").mkdir(parents=True)
         (proj_dir / "p1.json").write_text(json.dumps({
             "id": "p1",
+            "goal": "初始摸底需求并做全量收口",
             "lead_goal": {"text": "完成单机边车首验", "at": 1.0, "job": "lead-p1-1"},
             "lead_background": {"text": "沿用此前外置机队护栏记录", "at": 1.0, "job": "lead-p1-1"},
             "checklist": {"items": [{"title": "0 节点待命口径", "criterion": "验证通过", "gap": ""}]},
             "actions": {"items": [{"title": "外置机队护栏", "note": "已更新"}]},
             "notes": [{"text": "普通说明，没有问题"}],
+        }, ensure_ascii=False), encoding="utf-8")
+        # p2: initial goal identical to lead_goal.text (must deduplicate to 1); p3: only initial goal, no lead_goal.
+        (proj_dir / "p2.json").write_text(json.dumps({
+            "id": "p2",
+            "goal": "清理页面冗余文案",
+            "lead_goal": {"text": "清理页面冗余文案", "at": 1.0, "job": "lead-p2-1"},
+        }, ensure_ascii=False), encoding="utf-8")
+        (proj_dir / "p3.json").write_text(json.dumps({
+            "id": "p3",
+            "goal": "仅含初始目标的普通专项",
         }, ensure_ascii=False), encoding="utf-8")
         (proj_dir / "p1" / "decisions.jsonl").write_text(
             "\n".join([
@@ -175,6 +186,11 @@ class ReplyTasteStatsTest(unittest.TestCase):
                            ensure_ascii=False),
                 json.dumps({"v": 1, "op": "set", "id": "d4", "fields": {"status": "done"}}, ensure_ascii=False),
                 json.dumps({"v": 1, "op": "set", "id": "d4", "fields": {"status": "active"}}, ensure_ascii=False),
+                json.dumps({"v": 1, "op": "add", "id": "d5", "title": "待改写的普通决定", "text": "答：普通"},
+                           ensure_ascii=False),
+                json.dumps({"v": 1, "op": "set", "id": "d5",
+                            "fields": {"title": "改写后的外置机队护栏决定", "text": "答：按外置机队护栏执行"}},
+                           ensure_ascii=False),
             ]) + "\n",
             encoding="utf-8",
         )
@@ -219,13 +235,16 @@ class ReplyTasteStatsTest(unittest.TestCase):
             code = stats.main(["--state", str(self.state), "--projects", "--git-repo", str(repo), "--commits", "5", "--json"])
         self.assertEqual(code, 0)
         data = json.loads(out.getvalue())
-        self.assertEqual(data["projects"]["projects"], 1)
-        self.assertEqual(data["projects"]["by_surface"]["goal"]["items"], 2)
-        self.assertEqual(data["projects"]["by_surface"]["goal"]["calque_pct"], 100.0)
+        self.assertEqual(data["projects"]["projects"], 3)
+        # p1: goal + lead_goal + lead_background (3), p2: deduplicated (1), p3: initial goal only (1) => 5
+        self.assertEqual(data["projects"]["by_surface"]["goal"]["items"], 5)
+        self.assertEqual(data["projects"]["by_surface"]["goal"]["calque_pct"], 40.0)
+        self.assertEqual(data["projects"]["by_surface"]["goal"]["jargon_pct"], 20.0)
         self.assertEqual(data["projects"]["by_surface"]["checklist"]["jargon_pct"], 100.0)
         self.assertEqual(data["projects"]["by_surface"]["actions"]["calque_pct"], 100.0)
-        self.assertEqual(data["projects"]["by_surface"]["decisions"]["items"], 2)
-        self.assertEqual(data["projects"]["by_surface"]["decisions"]["calque_pct"], 50.0)
+        # d1 (calque), d4 (plain), d5 (rewritten via op=set to calque) => 3 items, 2/3 calque
+        self.assertEqual(data["projects"]["by_surface"]["decisions"]["items"], 3)
+        self.assertEqual(data["projects"]["by_surface"]["decisions"]["calque_pct"], 66.7)
         self.assertEqual(data["projects"]["by_surface"]["memory"]["items"], 2)
         self.assertEqual(data["projects"]["by_surface"]["memory"]["calque_pct"], 50.0)
         self.assertEqual(data["git_commits"]["commits"], 2)

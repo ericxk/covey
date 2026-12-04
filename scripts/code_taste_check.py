@@ -191,7 +191,9 @@ def _sig_end(node: ast.FunctionDef | ast.AsyncFunctionDef) -> int:
     return node.lineno
 
 
-def check_file(path: Path, root: Path, changed_lines: set[int] | None = None) -> list[Finding]:
+def check_file(path: Path, root: Path, changed_lines: set[int] | frozenset[int] | None = None,
+               deletions: tuple[tuple[int, int, bool], ...] = (),
+               reduced_names: set[str] | frozenset[str] = ()) -> list[Finding]:
     rel = _rel(path, root)
     try:
         source = path.read_text(encoding="utf-8")
@@ -202,11 +204,28 @@ def check_file(path: Path, root: Path, changed_lines: set[int] | None = None) ->
     found: list[Finding] = []
 
     def emit(lineno: int, code: str, severity: str, message: str,
-             end_lineno: int | None = None, extra_lines: set[int] | tuple[int, ...] = ()) -> None:
-        if changed_lines is not None:
+             end_lineno: int | None = None, extra_lines: set[int] | tuple[int, ...] = (),
+             col_offset: int | None = None, force: bool = False) -> None:
+        if changed_lines is not None and not force:
             stop = max(lineno, end_lineno or lineno)
-            if (not any(ln in changed_lines for ln in range(lineno, stop + 1))
-                    and not any(ln in changed_lines for ln in extra_lines)):
+            line_hit = (any(ln in changed_lines for ln in range(lineno, stop + 1))
+                        or any(ln in changed_lines for ln in extra_lines))
+            del_hit = False
+            if not line_hit and deletions:
+                for del_start, del_indent, has_dec in deletions:
+                    if del_start == 0 and lineno == 1:
+                        del_hit = True
+                        break
+                    if lineno <= del_start < stop:
+                        del_hit = True
+                        break
+                    if del_start == stop and (del_indent > col_offset if col_offset is not None else del_indent >= 0):
+                        del_hit = True
+                        break
+                    if has_dec and del_start == lineno - 1:
+                        del_hit = True
+                        break
+            if not line_hit and not del_hit:
                 return
         if _ignored(lines, lineno, code):
             return
@@ -226,10 +245,10 @@ def check_file(path: Path, root: Path, changed_lines: set[int] | None = None) ->
             n_params = len(args.posonlyargs) + len(args.args) + len(args.kwonlyargs)
             if n_params > 10:
                 emit(node.lineno, "TASTE019", "error", f"top-level function '{node.name}' has {n_params} parameters (>10)",
-                     end_lineno=_sig_end(node))
+                     end_lineno=_sig_end(node), col_offset=node.col_offset)
             if not _has_abstract_or_overload(node) and _is_stub_body(node.body):
                 emit(node.lineno, "TASTE008", "warning", f"top-level stub function '{node.name}' only returns None/pass",
-                     end_lineno=node.end_lineno)
+                     end_lineno=node.end_lineno, col_offset=node.col_offset)
             if node.name.startswith("_") and not node.name.startswith("__"):
                 body = node.body
                 if body and isinstance(body[0], ast.Expr) and isinstance(body[0].value, ast.Constant) and isinstance(body[0].value.value, str):
@@ -237,7 +256,7 @@ def check_file(path: Path, root: Path, changed_lines: set[int] | None = None) ->
                 span = (body[-1].end_lineno - body[0].lineno + 1) if body else 0
                 if 0 < span <= 3 and name_uses.get(node.name, 0) == 1:
                     emit(node.lineno, "TASTE018", "error", f"single-call <=3-line private helper '{node.name}' should be inlined",
-                         end_lineno=node.end_lineno)
+                         end_lineno=node.end_lineno, col_offset=node.col_offset, force=(node.name in reduced_names))
 
     in_cards = "/cards/" in f"/{rel}" or rel.startswith("cards/")
     sys_path_exempt = any(rel.startswith(prefix) or rel == prefix for prefix in SYS_PATH_EXEMPT)
@@ -249,7 +268,7 @@ def check_file(path: Path, root: Path, changed_lines: set[int] | None = None) ->
                 line_text = lines[node.lineno - 1] if 0 < node.lineno <= len(lines) else ""
                 if "noqa: BLE001" not in line_text:
                     emit(node.lineno, "TASTE001", "error", "unlogged silent broad except Exception",
-                         end_lineno=node.end_lineno)
+                         end_lineno=node.end_lineno, col_offset=node.col_offset)
 
         elif isinstance(node, ast.BoolOp) and isinstance(node.op, ast.Or):
             non_env_gets = sum(
@@ -309,7 +328,17 @@ def check_file(path: Path, root: Path, changed_lines: set[int] | None = None) ->
     return found
 
 
-def diff_changed_lines(root: Path, base: str = "", staged: bool = False) -> dict[Path, set[int]]:
+PRIVATE_NAME_RE = re.compile(r"\b(_[A-Za-z0-9_]+)\b")
+
+
+@dataclasses.dataclass(frozen=True)
+class DiffInfo:
+    lines: frozenset[int]
+    deletions: tuple[tuple[int, int, bool], ...]
+    reduced_names: frozenset[str]
+
+
+def diff_changes(root: Path, base: str = "", staged: bool = False) -> dict[Path, DiffInfo]:
     cmd = ["git", "diff", "--unified=0", "--no-color"]
     if staged:
         cmd.append("--cached")
@@ -321,12 +350,30 @@ def diff_changed_lines(root: Path, base: str = "", staged: bool = False) -> dict
     if done.returncode != 0:
         raise RuntimeError(done.stderr.strip() or f"git diff failed ({done.returncode})")
     changed: dict[Path, set[int]] = {}
+    deletions: dict[Path, list[tuple[int, int, bool]]] = {}
+    removed_names: dict[Path, dict[str, int]] = {}
+    added_names: dict[Path, dict[str, int]] = {}
     current: Path | None = None
+    pure_del = False
+    del_start = 0
+    del_indent = -1
+    del_has_dec = False
+
+    def flush_del() -> None:
+        nonlocal pure_del, del_indent, del_has_dec
+        if pure_del and current is not None:
+            deletions.setdefault(current, []).append((del_start, del_indent, del_has_dec))
+        pure_del = False
+        del_indent = -1
+        del_has_dec = False
+
     for line in done.stdout.splitlines():
         if line.startswith("+++ b/"):
+            flush_del()
             rel = line[6:].strip()
             current = (root / rel) if rel.endswith(".py") else None
         elif line.startswith("@@ ") and current is not None:
+            flush_del()
             match = HUNK_RE.match(line)
             if not match:
                 continue
@@ -334,7 +381,45 @@ def diff_changed_lines(root: Path, base: str = "", staged: bool = False) -> dict
             count = 1 if match.group(2) is None else int(match.group(2))
             if count > 0:
                 changed.setdefault(current, set()).update(range(start, start + count))
-    return changed
+            else:
+                pure_del = True
+                del_start = start
+        elif current is not None and line.startswith("-") and not line.startswith("--- "):
+            text = line[1:]
+            bucket = removed_names.setdefault(current, {})
+            for name in PRIVATE_NAME_RE.findall(text):
+                if not name.startswith("__"):
+                    bucket[name] = bucket.get(name, 0) + 1
+            if pure_del:
+                stripped = text.lstrip()
+                if stripped and not stripped.startswith("#"):
+                    indent = len(text) - len(stripped)
+                    if indent > del_indent:
+                        del_indent = indent
+                    if stripped.startswith("@"):
+                        del_has_dec = True
+        elif current is not None and line.startswith("+") and not line.startswith("+++ "):
+            text = line[1:]
+            bucket = added_names.setdefault(current, {})
+            for name in PRIVATE_NAME_RE.findall(text):
+                if not name.startswith("__"):
+                    bucket[name] = bucket.get(name, 0) + 1
+    flush_del()
+
+    result: dict[Path, DiffInfo] = {}
+    for path in set(changed) | set(deletions) | set(removed_names):
+        rem = removed_names.get(path, {})
+        add = added_names.get(path, {})
+        reduced = frozenset(name for name, count in rem.items() if count > add.get(name, 0))
+        path_lines = frozenset(changed.get(path, ()))
+        path_dels = tuple(deletions.get(path, ()))
+        if path_lines or path_dels or reduced:
+            result[path] = DiffInfo(lines=path_lines, deletions=path_dels, reduced_names=reduced)
+    return result
+
+
+def diff_changed_lines(root: Path, base: str = "", staged: bool = False) -> dict[Path, set[int]]:
+    return {path: set(info.lines) for path, info in diff_changes(root, base=base, staged=staged).items() if info.lines}
 
 
 def iter_python_files(targets: list[Path], root: Path) -> list[Path]:
@@ -370,13 +455,14 @@ def main(argv=None) -> int:
     root = Path.cwd().resolve()
     findings: list[Finding] = []
     if args.base or args.staged:
-        changed = diff_changed_lines(root, base=args.base, staged=args.staged)
-        for path, lines in sorted(changed.items()):
+        changes = diff_changes(root, base=args.base, staged=args.staged)
+        for path, info in sorted(changes.items()):
             if not path.is_file():
                 continue
             if not args.include_tests and is_test_path(path, root):
                 continue
-            findings.extend(check_file(path, root, changed_lines=lines))
+            findings.extend(check_file(path, root, changed_lines=info.lines,
+                                       deletions=info.deletions, reduced_names=info.reduced_names))
     else:
         targets = [Path(p) for p in args.paths] if args.paths else [root / "covey"]
         for path in iter_python_files(targets, root):

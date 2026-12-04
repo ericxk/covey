@@ -34,6 +34,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import fcntl
+import hashlib
 import json
 import os
 import re
@@ -67,14 +68,6 @@ WEB_CORE_TESTS = (
     "settings-search.test.mjs",
     "memory-center.test.mjs",
     "workspace.test.mjs",
-)
-WEB_ZERO_DEP_TESTS = (
-    "quick-switch.test.mjs",
-    "settings-search.test.mjs",
-    "workspace.test.mjs",
-    "project-page.test.mjs",
-    "device-monitor.test.mjs",
-    "progress.test.mjs",
 )
 GATE_SECONDS = 300
 # unittest's lines as test_map.py prints them: "FAIL: name (test_x.Case.test_y)", and a module whose child process
@@ -267,6 +260,221 @@ def culprit(batch: Path, applied, failed: set[str], why: str) -> tuple[int, set[
     return (high - 1, seen) if seen else None
 
 
+def bisect_applied(batch: Path, applied, check_fn):
+    """Find the first entry in ``applied`` whose prefix makes ``check_fn()`` return a truthy failure detail."""
+    low, high, seen = 0, len(applied), None
+    while high - low > 1:
+        middle = (low + high) // 2
+        git("checkout", "-q", "--detach", "-f", applied[middle - 1][1], cwd=batch)
+        found = check_fn()
+        if found:
+            high, seen = middle, found
+        else:
+            low = middle
+    if not seen:
+        git("checkout", "-q", "--detach", "-f", applied[high - 1][1], cwd=batch)
+        seen = check_fn()
+    return (high - 1, seen) if seen else None
+
+
+def valid_node_modules(cand: Path, web_dir: Path) -> bool:
+    if not cand.is_dir():
+        return False
+    if (web_dir / "package-lock.json").is_file():
+        return (cand / "postcss").is_dir() and (cand / "typescript").is_dir()
+    return True
+
+
+def lock_matches(cand: Path, want_sha: str) -> bool:
+    if not want_sha:
+        return True
+    stamp = cand / ".covey-lock.sha256"
+    if stamp.is_file():
+        return stamp.read_text(encoding="utf-8").strip() == want_sha
+    sibling = cand.parent / "package-lock.json"
+    if sibling.is_file():
+        return hashlib.sha256(sibling.read_bytes()).hexdigest() == want_sha
+    return False
+
+
+def find_web_node_modules(root: Path) -> tuple[Path | None, list[str], Path]:
+    """Locate a usable web/node_modules directory for ``root`` without scanning arbitrary data trees."""
+    web_dir = root / "web"
+    common = Path(git("rev-parse", "--git-common-dir", cwd=root).strip())
+    common = (root / common).resolve() if not common.is_absolute() else common
+    main_clone = common.parent
+    lock_file = web_dir / "package-lock.json"
+    want_sha = hashlib.sha256(lock_file.read_bytes()).hexdigest() if lock_file.is_file() else ""
+    checked: list[str] = []
+
+    direct: list[Path] = [web_dir / "node_modules"]
+    env_nm = os.environ.get("COVEY_WEB_NODE_MODULES", "").strip()
+    if env_nm:
+        direct.append(Path(env_nm))
+    direct.append(main_clone / "web" / "node_modules")
+    direct.append(common / STATE / "web-node-modules")
+    selfhost = os.environ.get("COVEY_WEB_SELFHOST_DIR", "").strip()
+    if selfhost:
+        direct.append(Path(selfhost).resolve().parent / "node_modules")
+
+    seen: set[str] = set()
+    for cand in direct:
+        key = str(cand)
+        if key in seen:
+            continue
+        seen.add(key)
+        checked.append(key)
+        if valid_node_modules(cand, web_dir):
+            return cand, checked, main_clone
+
+    # Check only git-registered worktrees of this clone, preferring real directories with matching lockfile sha256.
+    real_matches: list[Path] = []
+    link_matches: list[Path] = []
+    wt_out = git("worktree", "list", "--porcelain", cwd=root, check=False)
+    for line in wt_out.splitlines():
+        if not line.startswith("worktree "):
+            continue
+        wt_path = Path(line[len("worktree "):].strip())
+        cand = wt_path / "web" / "node_modules"
+        key = str(cand)
+        if key in seen:
+            continue
+        seen.add(key)
+        if valid_node_modules(cand, web_dir) and lock_matches(cand, want_sha):
+            (link_matches if cand.is_symlink() else real_matches).append(cand)
+    if real_matches:
+        return real_matches[0], checked, main_clone
+    if link_matches:
+        return link_matches[0].resolve(), checked, main_clone
+    checked.append("git worktree list (lockfile-matched)")
+    return None, checked, main_clone
+
+
+@contextlib.contextmanager
+def web_node_modules(web_dir: Path, shared: Path | None):
+    if shared is None:
+        yield
+        return
+    link = web_dir / "node_modules"
+    if link.exists() or link.is_symlink():
+        yield
+        return
+    link.symlink_to(shared.resolve())
+    try:
+        yield
+    finally:
+        link.unlink(missing_ok=True)
+
+
+def run_taste_check(root: Path, base: str, env: dict[str, str]) -> tuple[bool, str, str]:
+    taste_script = root / "scripts" / "code_taste_check.py"
+    if not taste_script.is_file():
+        return False, "", ""
+    try:
+        taste = subprocess.run([sys.executable, "-B", str(taste_script), "--base", base, "--strict"],
+                               cwd=root, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                               timeout=GATE_SECONDS)
+    except subprocess.TimeoutExpired:
+        msg = f"no result in {GATE_SECONDS} s"
+        return True, msg, msg
+    if taste.returncode == 0:
+        return True, "", ""
+    out = taste.stdout + taste.stderr
+    lines = [line for line in out.splitlines() if line.strip()]
+    return True, "; ".join(lines[:5]) or f"exit code {taste.returncode}", "\n".join(lines[-30:])
+
+
+def run_web_checks(root: Path, base: str, only: set[str] | None = None) -> tuple[list[str], dict[str, str], dict[str, str], str, str]:
+    """Run conditional web/ gate checks (gen-look, core tests, npm run lint) using local or shared node_modules."""
+    web_dir = root / "web"
+    if only is None:
+        web_changed = bool(git("diff", "--name-only", f"{base}...HEAD", "--", "web", cwd=root, check=False).strip())
+        if not web_changed or not (web_dir / "scripts").is_dir():
+            return [], {}, {}, "", ""
+    elif not (web_dir / "scripts").is_dir():
+        return [], {}, {}, "", ""
+
+    gen_look = web_dir / "scripts" / "gen-look.mjs"
+    web_tests = [f"scripts/{name}" for name in WEB_CORE_TESTS if (web_dir / "scripts" / name).is_file()]
+    has_lint = False
+    pkg_file = web_dir / "package.json"
+    if pkg_file.is_file():
+        try:
+            pkg = json.loads(pkg_file.read_text(encoding="utf-8"))
+            has_lint = isinstance(pkg, dict) and isinstance(pkg.get("scripts"), dict) and "lint" in pkg["scripts"]
+        except (OSError, ValueError):
+            has_lint = False
+
+    want_look = gen_look.is_file() and (only is None or "web_gen_look" in only)
+    want_tests = bool(web_tests) and (only is None or "web_core_tests" in only)
+    want_lint = has_lint and (only is None or "web_lint" in only)
+    if not (want_look or want_tests or want_lint):
+        return [], {}, {}, "", ""
+
+    if not shutil.which("node"):
+        return [], {}, {}, "node is not on PATH; install Node 22+ before landing web/ changes", ""
+    if want_lint and not shutil.which("npm"):
+        return [], {}, {}, "npm is not on PATH; install Node 22+/npm before landing web/ changes", ""
+
+    shared: Path | None = None
+    if want_tests or want_lint:
+        shared, checked, main_clone = find_web_node_modules(root)
+        if shared is None:
+            hint = f"cd {main_clone / 'web'} && npm ci --no-audit --no-fund"
+            return ([], {}, {},
+                    f"web/node_modules not found (checked {', '.join(checked[:6])}); "
+                    f"install shared dependencies once with `{hint}` or set COVEY_WEB_NODE_MODULES",
+                    "")
+
+    ran: list[str] = []
+    failed: dict[str, str] = {}
+    repro: dict[str, str] = {}
+    tails: list[str] = []
+    with web_node_modules(web_dir, shared):
+        if want_look:
+            ran.append("web_gen_look")
+            repro["web_gen_look"] = "node web/scripts/gen-look.mjs --check"
+            try:
+                res = subprocess.run(["node", str(gen_look), "--check"], cwd=web_dir, stdin=subprocess.DEVNULL,
+                                     capture_output=True, text=True, timeout=GATE_SECONDS)
+            except subprocess.TimeoutExpired:
+                failed["web_gen_look"] = f"no result in {GATE_SECONDS} s"
+            else:
+                if res.returncode != 0:
+                    lines = [line for line in (res.stdout + res.stderr).splitlines() if line.strip()]
+                    failed["web_gen_look"] = "; ".join(lines[:5]) or f"exit code {res.returncode}"
+                    tails.extend(lines[-20:])
+        if want_tests:
+            ran.append("web_core_tests")
+            alias = web_dir / "scripts" / "alias.mjs"
+            cmd = ["node", *(["--import", "./scripts/alias.mjs"] if alias.is_file() else []), "--test", *web_tests]
+            repro["web_core_tests"] = "cd web && " + shlex.join(cmd)
+            try:
+                res = subprocess.run(cmd, cwd=web_dir, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                                     timeout=GATE_SECONDS)
+            except subprocess.TimeoutExpired:
+                failed["web_core_tests"] = f"no result in {GATE_SECONDS} s"
+            else:
+                if res.returncode != 0:
+                    lines = [line for line in (res.stdout + res.stderr).splitlines() if line.strip()]
+                    failed["web_core_tests"] = "; ".join(lines[:5]) or f"exit code {res.returncode}"
+                    tails.extend(lines[-20:])
+        if want_lint:
+            ran.append("web_lint")
+            repro["web_lint"] = "cd web && npm run lint"
+            try:
+                res = subprocess.run(["npm", "run", "lint"], cwd=web_dir, stdin=subprocess.DEVNULL,
+                                     capture_output=True, text=True, timeout=GATE_SECONDS)
+            except subprocess.TimeoutExpired:
+                failed["web_lint"] = f"no result in {GATE_SECONDS} s"
+            else:
+                if res.returncode != 0:
+                    lines = [line for line in (res.stdout + res.stderr).splitlines() if line.strip()]
+                    failed["web_lint"] = "; ".join(lines[:5]) or f"exit code {res.returncode}"
+                    tails.extend(lines[-20:])
+    return ran, failed, repro, "", "\n".join(tails[-30:])
+
+
 def fire_hook(state, head, names, *, tested, cwd=None):
     """Start the HOOK command, if set, detached from the driver (which goes on with the next batch) in the clone's
     main checkout, its output appended to covey-land/hook.log. One that cannot start is a line in driver.log: the batch
@@ -322,10 +530,51 @@ def drive(cwd=None, why_prefix="批量合入") -> int:
                 continue
             names = [entry["name"] for entry, _ in applied]
             why = f"{why_prefix}：{'、'.join(names)}"
+            notes = {}
+            write(state / "driver.json", {"pid": os.getpid(), "at": now(), "base": base, "batch": names,
+                                          "phase": "batch gates"})
+            gate_env = _core_only_env({"PYTHONPATH": os.pathsep.join(filter(None, [str(batch), os.environ.get("PYTHONPATH")]))})
+            _, taste_err, taste_tail = run_taste_check(batch, base, gate_env)
+            if taste_err:
+                write(state / "driver.json", {"pid": os.getpid(), "at": now(), "base": base, "batch": names,
+                                              "phase": "bisecting taste"})
+                found = bisect_applied(batch, applied, lambda: run_taste_check(batch, base, gate_env)[1])
+                if found:
+                    index, detail = found
+                    finish(state, applied[index][0], "kicked", cwd=cwd, reason="code_taste",
+                           failed=["code_taste_check"], tail=taste_tail or detail,
+                           note="整批合并复验时 code_taste_check --strict 未通过，二分下来是这个分支带进来的；修好后重新交卷")
+                    continue
+                git("checkout", "-q", "--detach", "-f", applied[-1][1], cwd=batch)
+            _, web_failed, _, web_env_err, web_tail = run_web_checks(batch, base)
+            if web_env_err:
+                touched_web = [entry for entry, _ in applied
+                               if git("diff", "--name-only", f"{base}...{entry['commit']}", "--", "web",
+                                      cwd=cwd, check=False).strip()]
+                for entry in (touched_web or [entry for entry, _ in applied]):
+                    finish(state, entry, "kicked", cwd=cwd, reason="web_env", failed=["web_env"],
+                           tail=web_env_err, note=web_env_err)
+                continue
+            if web_failed:
+                failed_kinds = set(web_failed)
+                git("checkout", "-q", "--detach", "-f", base, cwd=batch)
+                _, on_main_web, _, _, _ = run_web_checks(batch, base, only=failed_kinds)
+                if failed_kinds & set(on_main_web):
+                    notes["mains_own_web"] = sorted(failed_kinds & set(on_main_web))
+                remaining_web = failed_kinds - set(on_main_web)
+                if remaining_web:
+                    write(state / "driver.json", {"pid": os.getpid(), "at": now(), "base": base, "batch": names,
+                                                  "phase": "bisecting web"})
+                    found = bisect_applied(batch, applied, lambda: set(run_web_checks(batch, base, only=remaining_web)[1]))
+                    if found:
+                        index, breaks = found
+                        finish(state, applied[index][0], "kicked", cwd=cwd, reason="web", failed=sorted(breaks),
+                               tail=web_tail, note="整批合并复验时前端门禁未通过，二分下来是这个分支带进来的；修好后重新交卷")
+                        continue
+                git("checkout", "-q", "--detach", "-f", applied[-1][1], cwd=batch)
             write(state / "driver.json", {"pid": os.getpid(), "at": now(), "base": base, "batch": names,
                                           "phase": "full suite"})
             passed, failed, tail = suite(batch, why)
-            notes = {}
             if not passed:
                 if not failed:  # Red without a test id (a crash before any test): the batch cannot land.
                     for entry, _ in applied:
@@ -389,8 +638,15 @@ def push(batch: Path, base: str, cwd, why: str, tries=3) -> tuple[str, bool] | N
         if rebased.returncode:
             git("rebase", "--abort", cwd=batch, check=False)
             return None
-        if both and not suite(batch, f"{why}：搬到新 main（同改了 {'、'.join(sorted(both)[:3])}）", diff=moved)[0]:
-            return None
+        if both:
+            if not suite(batch, f"{why}：搬到新 main（同改了 {'、'.join(sorted(both)[:3])}）", diff=moved)[0]:
+                return None
+            gate_env = _core_only_env({"PYTHONPATH": os.pathsep.join(filter(None, [str(batch), os.environ.get("PYTHONPATH")]))})
+            if run_taste_check(batch, moved, gate_env)[1]:
+                return None
+            _, web_failed, _, web_env_err, _ = run_web_checks(batch, moved)
+            if web_failed or web_env_err:
+                return None
         base, moved_onto = moved, True
     return None
 
@@ -425,78 +681,58 @@ def start_driver(state: Path, cwd=None) -> None:
 
 
 def gate(cwd=None) -> None:
-    """Run GATE's modules (those the branch has), in parallel, in the branch's worktree; LandError naming the failures."""
+    """Run GATE's modules, code_taste_check --strict, and conditional web/ checks in the branch's worktree."""
     root = Path(git("rev-parse", "--show-toplevel", cwd=cwd).strip())
     names = [name for name in GATE if (root / "tests" / f"{name}.py").is_file()]
     taste_script = root / "scripts" / "code_taste_check.py"
     web_dir = root / "web"
-    web_changed = bool(git("diff", "--name-only", f"{REMOTE}/{MAIN}...HEAD", "--", "web", cwd=cwd, check=False).strip())
+    base_ref = f"{REMOTE}/{MAIN}"
+    web_changed = bool(git("diff", "--name-only", f"{base_ref}...HEAD", "--", "web", cwd=cwd, check=False).strip())
     if not names and not taste_script.is_file() and not (web_changed and (web_dir / "scripts").is_dir()):
         return
     env = _core_only_env({"PYTHONPATH": os.pathsep.join(filter(None, [str(root), os.environ.get("PYTHONPATH")]))})
     runs = [subprocess.Popen([sys.executable, "-B", "-m", "unittest", name], cwd=root / "tests", env=env,
                              stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
             for name in names]
-    failed = []
+    failed: list[str] = []
+    failed_py: list[str] = []
+    repro_cmds: list[str] = []
     for name, run in zip(names, runs):
         try:
             out, _ = run.communicate(timeout=GATE_SECONDS)
         except subprocess.TimeoutExpired:
             run.kill()
             out, _ = run.communicate()
+            failed_py.append(name)
             failed.append(f"{name}: no result in {GATE_SECONDS} s")
             continue
         if run.returncode not in (0, 5):  # 5: no tests in it (unittest on Python 3.12+), nothing failed.
+            failed_py.append(name)
             lines = [line for line in out.splitlines() if line.startswith(("FAIL:", "ERROR:"))]
             failed.append(f"{name}: " + ("; ".join(lines[:5]) or out.strip().splitlines()[-1:][0] if out.strip() else "failed"))
+    if failed_py:
+        repro_cmds.append("python3 -B scripts/test_map.py run --why ... " + " ".join(f"tests/{n}.py" for n in failed_py))
+
     ran_names = list(names)
-    if taste_script.is_file():
+    ran_taste, taste_err, _ = run_taste_check(root, base_ref, env)
+    if ran_taste:
         ran_names.append("code_taste_check")
-        try:
-            taste = subprocess.run([sys.executable, "-B", str(taste_script), "--base", f"{REMOTE}/{MAIN}", "--strict"],
-                                   cwd=root, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True,
-                                   timeout=GATE_SECONDS)
-        except subprocess.TimeoutExpired:
-            failed.append(f"code_taste_check: no result in {GATE_SECONDS} s")
-        else:
-            if taste.returncode != 0:
-                lines = [line for line in (taste.stdout + taste.stderr).splitlines() if line.strip()]
-                failed.append("code_taste_check: " + "; ".join(lines[:5]))
-    if web_changed and (web_dir / "scripts").is_dir() and shutil.which("node"):
-        gen_look = web_dir / "scripts" / "gen-look.mjs"
-        if gen_look.is_file():
-            ran_names.append("web_gen_look")
-            try:
-                look = subprocess.run(["node", str(gen_look), "--check"], cwd=web_dir, stdin=subprocess.DEVNULL,
-                                      capture_output=True, text=True, timeout=GATE_SECONDS)
-            except subprocess.TimeoutExpired:
-                failed.append(f"web_gen_look: no result in {GATE_SECONDS} s")
-            else:
-                if look.returncode != 0:
-                    lines = [line for line in (look.stdout + look.stderr).splitlines() if line.strip()]
-                    failed.append("web_gen_look: " + "; ".join(lines[:5]))
-        has_deps = (web_dir / "node_modules").is_dir()
-        candidates = WEB_CORE_TESTS if has_deps else WEB_ZERO_DEP_TESTS
-        web_tests = [f"scripts/{name}" for name in candidates if (web_dir / "scripts" / name).is_file()]
-        if web_tests:
-            ran_names.append("web_core_tests")
-            alias = web_dir / "scripts" / "alias.mjs"
-            cmd = ["node", *(["--import", "./scripts/alias.mjs"] if alias.is_file() else []), "--test", *web_tests]
-            try:
-                wt = subprocess.run(cmd, cwd=web_dir, stdin=subprocess.DEVNULL, capture_output=True, text=True,
-                                    timeout=GATE_SECONDS)
-            except subprocess.TimeoutExpired:
-                failed.append(f"web_core_tests: no result in {GATE_SECONDS} s")
-            else:
-                if wt.returncode != 0:
-                    lines = [line for line in (wt.stdout + wt.stderr).splitlines() if line.strip()]
-                    failed.append("web_core_tests: " + "; ".join(lines[:5]))
-            if not has_deps:
-                print("note: web/node_modules missing; ran zero-dependency web checks only", flush=True)
+        if taste_err:
+            failed.append(f"code_taste_check: {taste_err}")
+            repro_cmds.append(f"python3 -B scripts/code_taste_check.py --base {base_ref} --strict")
+
+    web_ran, web_failed, web_repro, web_env_err, _ = run_web_checks(root, base_ref)
+    ran_names.extend(web_ran)
+    if web_env_err:
+        failed.append(f"web_env: {web_env_err}")
+    for check_name, detail in web_failed.items():
+        failed.append(f"{check_name}: {detail}")
+        if check_name in web_repro:
+            repro_cmds.append(web_repro[check_name])
+
     if failed:
-        raise LandError("the hand-in checks failed, nothing was queued (run them with `python3 -B scripts/test_map.py run "
-                        "--why ... " + " ".join(f"tests/{name}.py" for name in names) + "`, fix, commit, hand in again): "
-                        + " | ".join(failed))
+        repro = f" (reproduce with `{' && '.join(repro_cmds)}`, fix, commit, hand in again)" if repro_cmds else ""
+        raise LandError(f"the hand-in checks failed, nothing was queued{repro}: " + " | ".join(failed))
     print(f"hand-in checks passed: {', '.join(ran_names)}", flush=True)
 
 

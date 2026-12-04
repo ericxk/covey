@@ -69,6 +69,7 @@ class LandTest(unittest.TestCase):
             if text is None:
                 path.unlink()
             else:
+                path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text(text)
         run("add", "-A", cwd=where)
         run("commit", "-q", "-m", message, cwd=where)
@@ -253,10 +254,94 @@ class LandTest(unittest.TestCase):
     def test_gate_includes_test_copy_and_runs_code_taste_check_when_present(self):
         self.assertIn("test_copy", land.GATE)
         where = self.topic("taste", **{"scripts__code_taste_check.py": "import sys\nprint('TASTE001 bad')\nsys.exit(1)\n"})
-        with self.assertRaisesRegex(land.LandError, "code_taste_check"):
+        with self.assertRaises(land.LandError) as ctx:
             land.submit("why", 0, cwd=where, spawn=False)
+        msg = str(ctx.exception)
+        self.assertIn("code_taste_check", msg)
+        self.assertIn("scripts/code_taste_check.py --base origin/main --strict", msg)
+        self.assertNotIn("scripts/test_map.py run", msg)
         self.commit(where, "fix taste", **{"scripts__code_taste_check.py": "import sys\nsys.exit(0)\n"})
         self.hand_in(where)
+
+    def test_drive_reruns_code_taste_check_and_bisects_offending_branch(self):
+        # Put a taste checker on main that fails whenever BAD_TASTE file is present.
+        self.commit(
+            self.clone, "add taste checker",
+            **{"scripts__code_taste_check.py": (
+                "import sys\nfrom pathlib import Path\n"
+                "if (Path('.') / 'BAD_TASTE').exists():\n"
+                "    print('covey/x.py:1: [error] TASTE001 bad')\n"
+                "    sys.exit(1)\n"
+                "sys.exit(0)\n"
+            )},
+        )
+        run("push", "-q", "origin", "main", cwd=self.clone)
+        good = self.topic("good", **{"ok.txt": "ok\n"})
+        bad = self.topic("bad", **{"BAD_TASTE": "1\n"})
+        self.hand_in(good)
+        # Simulate an older-baseline branch queued directly into covey-land/queue (bypassing submit gate).
+        state = land.home(self.clone)
+        bad_sha = run("rev-parse", "HEAD", cwd=bad).strip()
+        run("update-ref", "refs/land/topic-bad", bad_sha, cwd=self.clone)
+        land.write(state / "queue" / "topic-bad.json", {
+            "name": "topic-bad", "branch": "topic/bad", "commit": bad_sha,
+            "why": "bypassed", "at": land.now(), "worktree": str(bad),
+        })
+        self.assertEqual(land.drive(cwd=self.clone), 0)
+        self.assertEqual(self.result("good")["state"], "merged")
+        self.assertEqual((self.result("bad")["state"], self.result("bad")["reason"]), ("kicked", "code_taste"))
+        self.assertFalse((self.clone / "BAD_TASTE").exists())
+
+    def test_web_gate_reuses_shared_node_modules_and_refuses_silent_skip_when_missing(self):
+        # Set up minimal web/ with a core test that requires a package inside web/node_modules.
+        self.commit(
+            self.clone, "add web skeleton",
+            **{
+                "web__package.json": '{"name":"w","type":"module","scripts":{"lint":"node -e \\"process.exit(0)\\""}}\n',
+                "web__scripts__gen-look.mjs": "process.exit(0);\n",
+                "web__scripts__sensitivity.test.mjs": (
+                    "import test from 'node:test';\n"
+                    "import assert from 'node:assert/strict';\n"
+                    "import fs from 'node:fs';\n"
+                    "test('has dep and flag', () => {\n"
+                    "  assert.ok(fs.existsSync(new URL('../node_modules/fake-dep/ok', import.meta.url)));\n"
+                    "  assert.ok(!fs.existsSync(new URL('../BREAK_WEB', import.meta.url)));\n"
+                    "});\n"
+                ),
+            },
+        )
+        run("push", "-q", "origin", "main", cwd=self.clone)
+        # 1. Missing node_modules must fail loudly with actionable npm ci instructions (never silent skip).
+        wt = self.topic("web-ok", **{"web__src.txt": "hello\n"})
+        with mock.patch.dict(land.os.environ, {"COVEY_WEB_NODE_MODULES": "", "COVEY_WEB_SELFHOST_DIR": ""}):
+            with self.assertRaises(land.LandError) as ctx:
+                land.submit("why", 0, cwd=wt, spawn=False)
+        self.assertIn("web/node_modules not found", str(ctx.exception))
+        self.assertIn("npm ci --no-audit --no-fund", str(ctx.exception))
+        self.assertFalse((wt / "web" / "node_modules").exists())
+        self.assertFalse((wt / "web" / "node_modules").is_symlink())
+
+        # 2. Populate shared node_modules in main clone: worktree gate reuses it via temp symlink and cleans up.
+        dep = self.clone / "web" / "node_modules" / "fake-dep"
+        dep.mkdir(parents=True)
+        (dep / "ok").write_text("1\n")
+        self.hand_in(wt)
+        self.assertFalse((wt / "web" / "node_modules").is_symlink())
+        self.assertEqual(run("status", "--porcelain", cwd=wt).strip(), "")
+
+        # 3. Also queue a branch that breaks web core tests (bypassing gate) and verify drive() bisects and kicks it.
+        bad_web = self.topic("web-bad", **{"web__BREAK_WEB": "1\n"})
+        state = land.home(self.clone)
+        bad_sha = run("rev-parse", "HEAD", cwd=bad_web).strip()
+        run("update-ref", "refs/land/topic-web-bad", bad_sha, cwd=self.clone)
+        land.write(state / "queue" / "topic-web-bad.json", {
+            "name": "topic-web-bad", "branch": "topic/web-bad", "commit": bad_sha,
+            "why": "bypassed web", "at": land.now(), "worktree": str(bad_web),
+        })
+        self.assertEqual(land.drive(cwd=self.clone), 0)
+        self.assertEqual(self.result("web-ok")["state"], "merged")
+        self.assertEqual((self.result("web-bad")["state"], self.result("web-bad")["reason"]), ("kicked", "web"))
+        self.assertIn("web_core_tests", self.result("web-bad")["failed"])
 
 
 if __name__ == "__main__":

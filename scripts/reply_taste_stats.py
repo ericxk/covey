@@ -292,12 +292,17 @@ def analyze_projects(projects_dir: str) -> dict:
             continue
         project_count += 1
         pid = str(data["id"])
-        for field in ("lead_goal", "lead_background", "state_reason"):
+        seen_goal_texts: set[str] = set()
+        for field in ("goal", "lead_goal", "lead_background", "state_reason"):
             value = data.get(field)
             if isinstance(value, dict):
                 value = value.get("text")
             if isinstance(value, str) and value.strip():
-                surfaces["goal"].append(value.strip())
+                cleaned = value.strip()
+                norm = " ".join(cleaned.split())
+                if norm not in seen_goal_texts:
+                    seen_goal_texts.add(norm)
+                    surfaces["goal"].append(cleaned)
         checklist_obj = data.get("checklist")
         if isinstance(checklist_obj, dict):
             for item in checklist_obj.get("items") or ():

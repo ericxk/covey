@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import importlib.util
+import subprocess
 import sys
 import tempfile
 import textwrap
@@ -198,6 +199,94 @@ class CodeTasteCheckTest(unittest.TestCase):
                     :40
                 ]
         """, changed_lines={3}))
+
+    def test_diff_changes_catches_pure_deletion_and_reduced_helper_calls_without_false_positives(self):
+        repo = self.tmp / "gitrepo"
+        repo.mkdir()
+        git_env = {"GIT_AUTHOR_NAME": "Test", "GIT_AUTHOR_EMAIL": "t@example.com",
+                   "GIT_COMMITTER_NAME": "Test", "GIT_COMMITTER_EMAIL": "t@example.com"}
+
+        def git(*args):
+            subprocess.run(["git", "-C", str(repo), *args], check=True, env=git_env,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+        git("init", "-q")
+        target = repo / "covey" / "sample.py"
+        target.parent.mkdir(parents=True)
+        target.write_text(textwrap.dedent("""
+            def _tiny(x):
+                return x + 1
+
+            def _old_single(x):
+                return x + 2
+
+            def keep_old_silent():
+                try:
+                    return 1
+                except Exception:
+                    return None
+                x = 1
+                return x
+
+            def logged_try(log):
+                try:
+                    return 1
+                except Exception as exc:
+                    log.warning("err: %s", exc)
+                    return None
+
+            def caller_a(v):
+                return _tiny(v)
+
+            def caller_b(v):
+                return _tiny(v)
+
+            def caller_old(v):
+                return _old_single(v)
+        """).lstrip("\n"), encoding="utf-8")
+        git("add", "covey/sample.py")
+        git("commit", "-q", "-m", "base")
+        original = target.read_text(encoding="utf-8")
+
+        # 1. Pure deletion of log.warning inside except -> TASTE001 on logged_try's except only.
+        target.write_text(original.replace('        log.warning("err: %s", exc)\n', ""), encoding="utf-8")
+        info = checker.diff_changes(repo, base="HEAD")[target]
+        findings = checker.check_file(target, repo, changed_lines=info.lines,
+                                      deletions=info.deletions, reduced_names=info.reduced_names)
+        taste001_lines = [f.line for f in findings if f.code == "TASTE001"]
+        self.assertEqual(taste001_lines, [18])
+        self.assertNotIn("TASTE018", [f.code for f in findings])
+
+        # 2. Pure deletion of `x = 1` immediately after old silent except does NOT trigger TASTE001.
+        target.write_text(original.replace("    x = 1\n", ""), encoding="utf-8")
+        info2 = checker.diff_changes(repo, base="HEAD")[target]
+        findings2 = checker.check_file(target, repo, changed_lines=info2.lines,
+                                       deletions=info2.deletions, reduced_names=info2.reduced_names)
+        self.assertNotIn("TASTE001", [f.code for f in findings2])
+
+        # 3. Pure deletion of second _tiny call triggers TASTE018 even though _tiny's definition lines are untouched.
+        target.write_text(original.replace("def caller_b(v):\n    return _tiny(v)\n\n", ""), encoding="utf-8")
+        info3 = checker.diff_changes(repo, base="HEAD")[target]
+        findings3 = checker.check_file(target, repo, changed_lines=info3.lines,
+                                       deletions=info3.deletions, reduced_names=info3.reduced_names)
+        self.assertIn("TASTE018", [f.code for f in findings3])
+
+        # 4. Rewriting second _tiny call away (modification hunk) also triggers TASTE018.
+        target.write_text(original.replace("def caller_b(v):\n    return _tiny(v)", "def caller_b(v):\n    return v + 1"),
+                          encoding="utf-8")
+        info4 = checker.diff_changes(repo, base="HEAD")[target]
+        findings4 = checker.check_file(target, repo, changed_lines=info4.lines,
+                                       deletions=info4.deletions, reduced_names=info4.reduced_names)
+        self.assertIn("TASTE018", [f.code for f in findings4])
+
+        # 5. Moving the sole call of pre-existing _old_single (net delta == 0) does NOT falsely trigger TASTE018.
+        target.write_text(original.replace("def caller_old(v):\n    return _old_single(v)",
+                                           "def caller_old(v):\n    res = _old_single(v)\n    return res"),
+                          encoding="utf-8")
+        info5 = checker.diff_changes(repo, base="HEAD")[target]
+        findings5 = checker.check_file(target, repo, changed_lines=info5.lines,
+                                       deletions=info5.deletions, reduced_names=info5.reduced_names)
+        self.assertNotIn("TASTE018", [f.code for f in findings5])
 
 
 if __name__ == "__main__":

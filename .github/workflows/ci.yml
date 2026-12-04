@@ -39,16 +39,30 @@ jobs:
           bash -n install scripts/*.sh web/scripts/*.sh web/deploy/selfhost/build.sh
       - name: Code taste check
         run: |
+          base=""
           if [ "${{ github.event_name }}" = "pull_request" ]; then
-            base="${{ github.event.pull_request.base.sha }}"
+            if git rev-parse --verify HEAD^2 >/dev/null 2>&1; then
+              base="HEAD^1"
+            else
+              for cand in "origin/${{ github.base_ref }}" "${{ github.event.pull_request.base.sha }}"; do
+                if [ -n "$cand" ] && git cat-file -e "${cand}^{commit}" 2>/dev/null; then
+                  base="$cand"
+                  break
+                fi
+              done
+            fi
           else
-            base="${{ github.event.before }}"
-            if [ -z "$base" ] || [ "$base" = "0000000000000000000000000000000000000000" ]; then
+            cand="${{ github.event.before }}"
+            if [ -n "$cand" ] && [ "$cand" != "0000000000000000000000000000000000000000" ] && git cat-file -e "${cand}^{commit}" 2>/dev/null; then
+              base="$cand"
+            else
               base=$(git rev-parse --verify HEAD~1 2>/dev/null || true)
             fi
           fi
           if [ -n "$base" ]; then
             python scripts/code_taste_check.py --base "$base" --strict
+          else
+            echo "code_taste_check: skipped (no reachable base commit)"
           fi
       - name: Privacy check (generic rules)
         run: python scripts/privacy_check.py
