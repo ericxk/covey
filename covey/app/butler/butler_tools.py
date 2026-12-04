@@ -39,7 +39,7 @@ from covey.app.answers import TOOL, AnswerBy, AnswerIncomplete, answer_fields
 from covey.core.turn_source import PARTY_BUTLER
 from covey.app.butler.butler_env import reply
 from covey.app.panels.overview import UNSET_PHASES
-from covey.core import butler_requests, butler, butler_settings, butler_tracks, devices, principles, projects, triage, turn_words
+from covey.core import ask_kinds, butler_requests, butler, butler_settings, butler_tracks, devices, principles, projects, triage, turn_words
 from covey.core import topics
 from covey.core.butler import butler_topic_id
 from covey.core.butler_opened import done, record_path
@@ -684,6 +684,27 @@ def _question_target(env, topic_id, chat):
     return (app, ctx, topic) if ctx is not None else None
 
 
+def _owner_only_approval(record, topic=None) -> str:
+    """Kind label when ``record`` requires the owner himself (PARTY_OWNER) to confirm and issue an approval credential,
+    or '' when butler proxy answering is allowed: deploy questions (project_approvals.note refuses PARTY_BUTLER),
+    options declaring grants_approval, or device high-risk / --approved questions (device_access.approval refuses
+    PARTY_BUTLER)."""
+    questions = [q for q in record.get("questions") or () if isinstance(q, dict)]
+    on_device = bool((topic or {}).get("device"))
+    for q in questions:
+        options = q.get("options") or ()
+        if (q.get("kind") == "deploy"
+                or isinstance(q.get("deploy"), dict)
+                or ask_kinds.question_kind(q) == "deploy"
+                or any(isinstance(opt, dict) and isinstance(opt.get("grants_approval"), bool) for opt in options)):
+            return "部署授权卡"
+        texts = " ".join(str(q.get(k) or "") for k in ("header", "question", "context"))
+        if (on_device and ask_kinds.question_kind(q) in ask_kinds.HIGH_RISK) or (
+                "--approved" in texts and "device" in texts.lower()) or "covey device" in texts:
+            return "设备高危操作授权卡"
+    return ""
+
+
 def question_answer(env, request):
     chat = env.chat()
     if not chat:
@@ -697,15 +718,22 @@ def question_answer(env, request):
     found = _question_target(env, topic_id, chat)
     if found is None:
         return reply(False, f"{shown_name} 现在不能回答（话题的 Harness 不可用或记录读不了）。")
-    app, ctx, _ = found
+    app, ctx, topic = found
     asked = app.questions.pending_questions(ctx, chat, include_held=True)
     if not asked:
         return reply(False, f"{shown_name} 没有等用户回答的问题。")
     record = asked[-1]  # The newest: an older one still pending is folded under it once its card shows.
+    if card_kind := _owner_only_approval(record, topic):
+        return reply(
+            False,
+            f"没有代答 {shown_name}：这张是{card_kind}，必须由用户本人在问题卡或网页上亲自确认才能签发授权凭证，管家不能代答。请告诉用户直接点开卡片确认。",
+            topic_id=topic_id, refused="owner_approval",
+        )
     # The owner's message the butler's turn answers (WAVE12 C2): the answer is his on it, or none is given.
     owner = butler_handoff.asked(env.state_dir, request.job_key) if request.job_key else butler_handoff.Asked()
     if not owner.message_id:
         return reply(False, NO_OWNER_MESSAGE.format(topic=shown_name))
+    fields = answer_fields(record, request.args.get("answers"), proxy_note(owner))
     if triage.held(record):
         from covey.app.project import project_lead
         from covey.app.questions.question_display import question_card_lock
@@ -720,16 +748,23 @@ def question_answer(env, request):
                 if triage.held(row) else None,
             )
         if updated:
-            info = triage.of(record)
-            project_id, receipt = info.get("project"), info.get("receipt")
-            if project_id and isinstance(receipt, str) and receipt:
-                project_lead.settle_receipt(env.state_dir, project_id, receipt, "用户已直接回答")
-            elif project_id and receipt:
-                for item in project_lead.inbox_items(env.state_dir, project_id):
-                    if item.get("kind") == "question" and item.get("thread") == topic_id and not item.get("taken_by"):
-                        project_lead.settle_receipt(env.state_dir, project_id, item["id"], "用户已直接回答")
             record = updated
-    fields = answer_fields(record, request.args.get("answers"), proxy_note(owner))
+            info = triage.of(updated)
+            project_id, receipt = info.get("project"), info.get("receipt")
+            try:
+                if project_id and isinstance(receipt, str) and receipt:
+                    project_lead.settle_receipt(env.state_dir, project_id, receipt, "用户已直接回答")
+                elif project_id and receipt:
+                    for item in project_lead.inbox_items(env.state_dir, project_id):
+                        if item.get("kind") == "question" and item.get("thread") == topic_id and not item.get("taken_by"):
+                            project_lead.settle_receipt(env.state_dir, project_id, item["id"], "用户已直接回答")
+            except Exception as exc:  # noqa: BLE001 - triage already escalated; keep submitting the answer
+                env.runtime.log(
+                    f"question_answer triage receipt settle failed token={record.get('token')} "
+                    f"project={project_id} receipt={receipt}: {type(exc).__name__}: {exc}"
+                )
+        else:
+            record = read_object(qpath) or record
     try:
         # Who the butler's turn answers (its record's sender) and on which of his messages: the owner's answer given to the
         # butler is noted as his decision, as his click would be (app/questions/questions.py owner_submitted); anyone else's is not.

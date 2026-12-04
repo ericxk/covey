@@ -227,15 +227,16 @@ def handed(env, request, ctx):
     """(the owner's message the request's butler turn answers, the attachments of it the call hands ``ctx``'s
     topic, by the paths the Bridge saved them at: butler_handoff.carry). A project's lead's call hands on its own words (Asked with ``lead``; nothing
     said, but with 话题优先 on what the owner said in the lead's turn he is in, quoted after its task: ``lead_heard``) and
-    the files of its turn it names (``attachments``), none unnamed."""
+    the files of its turn (all by default when ``attachments`` is omitted; none for ``[]``/``["none"]``; or only those named)."""
     lead = lead_of(env, request)
     if lead is not None:
         # The lead runs the project: what the owner said in its turn (a reply to its card, his supplements) is the lead's
         # to act on, and one turn of it often opens several topics and reminds another of something else. Its task says
         # what each is to do; the owner's words are never handed on as theirs (T856, 2026-11-27: T831, handed a reminder,
         # got the owner's whole reply about two other documents, and the threads T852 to T855 opened in that turn and the
-        # next showed his words in place of their task). His files go to the topic the lead names them for (the owner:
-        # 转不转给话题由负责人决定); none when it names none. 话题优先 (T993): his words of the turn he is in follow the task,
+        # next showed his words in place of their task). His files go on by default when ``attachments`` is omitted
+        # (falling back to saved kickoff/hand-on files on wake-up turns), or only those named; ``[]`` / ``["none"]``
+        # suppresses forwarding without adding a left-behind warning. 话题优先 (T993): his words of the turn he is in follow the task,
         # headed by the line that the topic does only what its task says (butler_handoff.py LEAD_QUOTE); the card, the
         # history and the thread still show the task alone.
         chosen = request.args.get("attachments")

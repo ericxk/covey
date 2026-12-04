@@ -33,12 +33,14 @@ MESSAGE = {"type": "integer", "minimum": 1,
            "description": "可选，这件事出自用户这一轮第几条消息（开头那条是 1，补充的接着数）：只带那条的原话，话题挂在那条下面。"
                           "一轮里几条消息说的是不同的事时填"}
 MESSAGE_SHORT = {"type": "integer", "minimum": 1, "description": "可选，同 topic_start 的 message"}
-# A lead's project_topic_start and project_topic_send: the owner's files go on by default unless it passes none. Short: agy's room.
-LEAD_ATTACHMENTS = {"type": "array", "items": {"type": "string"}, "description": "可选，转给它的附件，如[\"图片 1\"]或[\"none\"]；不写全转"}
+# A lead's project_topic_start and project_topic_send: the owner's files go on by default unless it passes [] / ["none"];
+# passing a subset forwards only those named (no left-behind warning). Short: agy's room.
+LEAD_ATTACHMENTS = {"type": "array", "items": {"type": "string"},
+                    "description": "可选，转给它的附件：不写全转，[]/[\"none\"]不转，[\"图片 1\"]只转指定"}
 # project_send's: which of the owner's files go to the lead (WAVE12 W2-B: one message for two projects or a project and a
 # topic). Short, as the lead's: agy's room for the butler's tools.
 SEND_ATTACHMENTS = {"type": "array", "items": {"type": "string"},
-                    "description": "可选，用户的附件给负责人哪些，如[\"图片 1\"]或[\"none\"]；不写全给（填了 message 给那条的）"}
+                    "description": "可选，给负责人的附件：不写全给（填 message 给那条），[]/[\"none\"]不给，[\"图片 1\"]只给指定"}
 HARNESS_ARG = ("用户点名用哪个 Harness 时必须填（如“用 Claude Code”“让 Codex 做”），值写 Harness 名：claude、codex 等；"
                "用户没点名就不填，用设置里的默认")
 MODEL_ARG = "用户点名用哪个模型时必须填，写模型名；用户没点名就不填，用设置里的默认"
@@ -258,10 +260,10 @@ TOOLS = (
          "message": MESSAGE_SHORT,
          "memory": MEMORY_ARG}}},
     {"name": "question_answer",
-     "description": "用户说了怎么答某个话题的选择题时（如“T412 选 A”），替他答掉。只认选择题：每题都要答，选项必须是列表里的原文，"
-                    "多选给列表；自由文字的回答不行，改用 topic_send 作为补充。答完告诉用户答了什么。",
+     "description": "替用户答话题或专项的非部署选择题（如“T412 选 A”）；部署授权卡须本人点选。只认选择题，每题必答且用选项原文，多选给数组；"
+                    "自由文字改用 topic_send/project_send。答完告知答了什么。",
      "input_schema": {"type": "object", "required": ["topic", "answers"], "properties": {
-         "topic": TOPIC,
+         "topic": {"type": "string", "description": "话题 T 号/topic_id，或专项 id/名称"},
          "answers": {"type": "object", "description": "题目 id（或题目原文）→ 选项原文；多选的给数组",
                      "additionalProperties": {"anyOf": [{"type": "string"}, {"type": "array", "items": {"type": "string"}}]}}}}},
     {"name": "topic_priority",

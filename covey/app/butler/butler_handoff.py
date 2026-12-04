@@ -22,7 +22,7 @@ can come from a forwarded message's text.
 A project's lead hands work on in its own words (``Asked.lead``, app/butler/butler_topics.py handed): the note says the
 project's lead sent it, the model gets the lead's task and no quote, and the card, the history and the thread's line
 show that task. What the owner said in the lead's turn stays the lead's: one turn of it often hands several topics
-different work. His files go on only as the lead names them (its ``attachments``, none by default), by their paths as the
+different work. His files go on by default unless the lead narrows or suppresses them (its ``attachments``: omitted means all, ``[]``/``["none"]`` means none, a named list forwards only those), by their paths as the
 butler's are. The note says what a topic of a project does about deploying (core/checkpoint.py MEMBER_DEPLOY_RULE, and the
 extension setting ``deploy_notes`` for what a deployment of the company adds), and, when the
 lead's hand-on carries the owner's approval the Bridge checked (``Asked.grant``, app/project/project_approvals.py line), that line:

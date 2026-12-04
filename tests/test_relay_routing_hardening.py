@@ -171,13 +171,193 @@ class MultiHopRelayHardeningTest(ToolsCase):
         media.mkdir(parents=True)
         shot = media / "om_owner_1.png"
         shot.write_bytes(b"\x89PNG fake")
-        self.lead_turn("om_owner_1", prompt=f"按图修一下\n\n{ATTACHMENTS_HEADER}\n- 图片 1: `{shot}`",
+        shot2 = media / "om_owner_2.png"
+        shot2.write_bytes(b"\x89PNG fake 2")
+        self.lead_turn("om_owner_1",
+                       prompt=f"按图修一下\n\n{ATTACHMENTS_HEADER}\n- 图片 1: `{shot}`\n- 图片 2: `{shot2}`",
                        user_text="按图修一下")
         answer = self.tool("project_topic_start", request_id="att-def-1", title="照图修", prompt="按图修复界面",
                            workspace="project", why="核对界面")
         self.assertTrue(answer["ok"], answer)
         self.assertNotIn("没有转给它", answer["text"])
-        self.assertIn(str(shot), self.job("att-def-1").prompt_text)
+        prompt_all = self.job("att-def-1").prompt_text
+        self.assertIn(str(shot), prompt_all)
+        self.assertIn(str(shot2), prompt_all)
+
+        # Explicit attachments=[] suppresses forwarding without warning.
+        ans_empty = self.tool("project_topic_start", request_id="att-empty-1", title="不带图", prompt="只看文字",
+                              workspace="project", why="核对文字", attachments=[])
+        self.assertTrue(ans_empty["ok"], ans_empty)
+        self.assertNotIn("没有转给它", ans_empty["text"])
+        prompt_empty = self.job("att-empty-1").prompt_text
+        self.assertNotIn(str(shot), prompt_empty)
+        self.assertNotIn(str(shot2), prompt_empty)
+
+        # Partial subset forwards only named items without a left-behind warning.
+        ans_part = self.tool("project_topic_start", request_id="att-part-1", title="只带图一", prompt="只核对第一张图",
+                             workspace="project", why="分图核对", attachments=["图片 1"])
+        self.assertTrue(ans_part["ok"], ans_part)
+        self.assertNotIn("没有转给它", ans_part["text"])
+        prompt_part = self.job("att-part-1").prompt_text
+        self.assertIn(str(shot), prompt_part)
+        self.assertNotIn(str(shot2), prompt_part)
+
+    def test_question_answer_refuses_owner_only_approval_cards_and_keeps_them_pending(self):
+        from covey.core import butler_tool_specs
+
+        butler_topic = butler.butler_topic_id(CHAT)
+        write_job(self.state, "main-qa-dep", topic_id=butler_topic, chat_id=CHAT, job_id=92, message_id="om_qa_dep",
+                  status="running", user_text="同意部署", prompt_text="同意部署", sender_id="ou_owner")
+        write_job(self.state, "lead-dep-job", topic_id=LEAD, chat_id=CHAT, job_id=93, message_id="lead-dep-1",
+                  backend="claude", status="waiting_user", model="claude-sonnet-4-6", effort="medium",
+                  model_settings_snapshot=True)
+
+        # 1. Lead project_ask with kind="deploy" + deploy payload + grants_approval: refused & card stays pending.
+        dep_token = "1" * 16
+        dep_path = self.state / "questions" / f"{dep_token}.json"
+        write_json(dep_path, {
+            "token": dep_token, "topic_id": LEAD, "chat_id": CHAT, "job_id": 93, "job_key": "lead-dep-job",
+            "status": "pending", "blocking": True, "display_pending": False, "origin": "project_ask",
+            "body_delivery_required": False, "request_id": "checkpoint-lead-dep", "created_at": self.at,
+            "questions": [{
+                "id": "dep", "header": "部署确认", "question": "是否把 abcdef1 部署到本机？", "kind": "deploy",
+                "deploy": {"commits": ["abcdef1"], "topics": ["T41"], "target": "本机"},
+                "options": [{"label": "同意部署", "grants_approval": True}, {"label": "暂不部署", "grants_approval": False}],
+            }],
+        })
+        for ref in (PID, "迁移账单"):
+            with self.subTest(ref=ref):
+                req = butler_requests.Request("qa-dep-1", "question_answer",
+                                              {"topic": ref, "answers": {"dep": "同意部署"}}, "main-qa-dep", 0.0)
+                res = butler_tools.question_answer(self.env, req)
+                self.assertFalse(res["ok"], res)
+                self.assertEqual(res["data"].get("refused"), "owner_approval")
+                self.assertIn("部署授权卡", res["text"])
+                self.assertIn("本人", res["text"])
+                saved = read_object(dep_path)
+                self.assertEqual(saved["status"], "pending")
+                self.assertNotIn("answers", saved)
+
+        # 2. Option carrying grants_approval (even without kind="deploy") is also refused.
+        grant_token = "2" * 16
+        grant_path = self.state / "questions" / f"{grant_token}.json"
+        write_json(grant_path, {
+            "token": grant_token, "topic_id": LEAD, "chat_id": CHAT, "job_id": 93, "job_key": "lead-dep-job",
+            "status": "pending", "blocking": True, "display_pending": False, "origin": "project_ask",
+            "body_delivery_required": False, "request_id": "checkpoint-lead-grant", "created_at": self.at + 1,
+            "questions": [{
+                "id": "g1", "question": "继续推进这一批？", "kind": "other",
+                "options": [{"label": "同意", "grants_approval": True}, {"label": "拒绝", "grants_approval": False}],
+            }],
+        })
+        res_grant = butler_tools.question_answer(
+            self.env, butler_requests.Request("qa-grant", "question_answer",
+                                              {"topic": PID, "answers": {"g1": "同意"}}, "main-qa-dep", 0.0))
+        self.assertFalse(res_grant["ok"], res_grant)
+        self.assertEqual(res_grant["data"].get("refused"), "owner_approval")
+        self.assertEqual(read_object(grant_path)["status"], "pending")
+
+        # 3. Remote device topic asking a high-risk delete approval (device_access requires PARTY_OWNER): refused.
+        dev_topic = "7" * 32
+        write_topic(self.state, topic_id=dev_topic, chat_id=CHAT, harness_id="claude", topic_number=44,
+                    root_id="om_root_44", workdir=str(self.root), workspace_name="project", device="office-mac",
+                    origin={"title": "清理设备目录"})
+        remember_topic_message(self.state, dev_topic, CHAT, "om_root_44")
+        write_job(self.state, "dev-job", topic_id=dev_topic, chat_id=CHAT, job_id=44, message_id="m-dev",
+                  backend="claude", status="waiting_user", model="claude-sonnet-4-6", effort="medium",
+                  model_settings_snapshot=True)
+        dev_token = "3" * 16
+        dev_path = self.state / "questions" / f"{dev_token}.json"
+        write_json(dev_path, {
+            "token": dev_token, "topic_id": dev_topic, "chat_id": CHAT, "job_id": 44, "job_key": "dev-job",
+            "status": "pending", "blocking": True, "display_pending": False,
+            "body_delivery_required": False, "request_id": "checkpoint-dev", "created_at": self.at,
+            "questions": [{"id": "rm1", "question": "允许在 office-mac 删除旧缓存目录吗？", "kind": "delete",
+                           "options": [{"label": "允许删除"}, {"label": "取消"}]}],
+        })
+        res_dev = butler_tools.question_answer(
+            self.env, butler_requests.Request("qa-dev", "question_answer",
+                                              {"topic": "T44", "answers": {"rm1": "允许删除"}}, "main-qa-dep", 0.0))
+        self.assertFalse(res_dev["ok"], res_dev)
+        self.assertEqual(res_dev["data"].get("refused"), "owner_approval")
+        self.assertIn("设备高危操作授权卡", res_dev["text"])
+        self.assertEqual(read_object(dev_path)["status"], "pending")
+
+        # Tool specs reflect project id/name non-deploy proxy and explicit attachments=[].
+        qa_spec = next(t for t in butler_tool_specs.TOOLS if t["name"] == "question_answer")
+        self.assertIn("非部署", qa_spec["description"])
+        self.assertIn("专项", qa_spec["input_schema"]["properties"]["topic"]["description"])
+        self.assertIn("[]", butler_tool_specs.LEAD_ATTACHMENTS["description"])
+
+    def test_question_answer_reads_in_lock_triage_receipt_and_survives_receipt_io_error(self):
+        from covey.app.project import triage as triage_app
+
+        enter_context(self, mock.patch.dict(os.environ, {triage.ENV: "1"}))
+        write_topic(self.state, topic_id=THREAD, chat_id=CHAT, harness_id="claude", topic_number=45,
+                    root_id="om_root_45", workdir=str(self.root), workspace_name="project",
+                    origin={"title": "锁内重读"}, project=projects.project_field(PID, projects.MEMBER))
+        remember_topic_message(self.state, THREAD, CHAT, "om_root_45")
+        projects.add_member(self.state, PID, THREAD)
+        write_job(self.state, "k-lock", topic_id=THREAD, chat_id=CHAT, job_id=45, message_id="m-lock",
+                  backend="claude", status="waiting_user", model="claude-sonnet-4-6", effort="medium",
+                  model_settings_snapshot=True)
+        butler_topic = butler.butler_topic_id(CHAT)
+        write_job(self.state, "main-qa-lock", topic_id=butler_topic, chat_id=CHAT, job_id=94, message_id="om_qa_lock",
+                  status="running", user_text="T45 选新版", prompt_text="T45 选新版", sender_id="ou_owner")
+
+        # 1. Invalid answer fails BEFORE releasing held triage (never leaves an orphan).
+        q_token = "4" * 16
+        q_path = self.state / "questions" / f"{q_token}.json"
+        write_json(q_path, {
+            "token": q_token, "topic_id": THREAD, "chat_id": CHAT, "job_id": 45, "job_key": "k-lock",
+            "status": "pending", "blocking": True, "display_pending": True,
+            "body_delivery_required": False, "request_id": "checkpoint-k-lock", "created_at": self.at,
+            "questions": CHOICE,
+            "triage": {"state": triage.HELD, "at": self.at, "deadline": self.at + 60, "project": PID, "receipt": False},
+        })
+        with self.assertRaises(ValueError):
+            butler_tools.question_answer(
+                self.env, butler_requests.Request("qa-bad", "question_answer",
+                                                  {"topic": "T45", "answers": {"0": "不存在的选项"}}, "main-qa-lock", 0.0))
+        still_held = read_object(q_path)
+        self.assertEqual(triage.state(still_held), triage.HELD)
+        self.assertTrue(still_held["display_pending"])
+
+        # 2. Pre-lock pending_questions snapshot had stale receipt=False, while on-disk file gained receipt_id before lock.
+        stale_snapshot = read_object(q_path)
+        self.assertIs(triage.of(stale_snapshot)["receipt"], False)
+        triage_app.receipt(self.state, self.reload(), stale_snapshot, self.at)
+        receipt_id = triage.of(read_object(q_path))["receipt"]
+        self.assertIsInstance(receipt_id, str)
+        with mock.patch.object(self.env.topics.apps["claude"].questions, "pending_questions", return_value=[stale_snapshot]):
+            res = butler_tools.question_answer(
+                self.env, butler_requests.Request("qa-stale", "question_answer",
+                                                  {"topic": "T45", "answers": {"0": "新版"}}, "main-qa-lock", 0.0))
+        self.assertTrue(res["ok"], res)
+        inbox_item = read_object(project_lead.inbox_dir(self.state, PID) / f"{receipt_id}.json")
+        self.assertTrue(inbox_item.get(project_lead.RECEIPT_DONE))
+        self.assertEqual(read_object(q_path)["status"], "answered")
+
+        # 3. Receipt I/O failure during settle_receipt is logged and does NOT abort answer submission (no orphan).
+        q_token_2 = "5" * 16
+        q_path_2 = self.state / "questions" / f"{q_token_2}.json"
+        write_json(q_path_2, {
+            "token": q_token_2, "topic_id": THREAD, "chat_id": CHAT, "job_id": 45, "job_key": "k-lock",
+            "status": "pending", "blocking": True, "display_pending": True,
+            "body_delivery_required": False, "request_id": "checkpoint-k-lock-2", "created_at": self.at + 1,
+            "questions": CHOICE,
+            "triage": {"state": triage.HELD, "at": self.at + 1, "deadline": self.at + 61, "project": PID, "receipt": False},
+        })
+        triage_app.receipt(self.state, self.reload(), read_object(q_path_2), self.at + 1)
+        with mock.patch.object(project_lead, "settle_receipt", side_effect=OSError("模拟收件箱损坏")):
+            res_io = butler_tools.question_answer(
+                self.env, butler_requests.Request("qa-io", "question_answer",
+                                                  {"topic": "T45", "answers": {"0": "旧版"}}, "main-qa-lock", 0.0))
+        self.assertTrue(res_io["ok"], res_io)
+        saved_2 = read_object(q_path_2)
+        self.assertEqual(saved_2["status"], "answered")
+        self.assertEqual(saved_2["answers"]["0"]["answers"], ["旧版"])
+        self.assertTrue(any("triage receipt settle failed" in line for line in self.logs), self.logs)
 
     def test_question_answer_handles_held_triage_and_project_ask_end_to_end(self):
         from covey.app.project import triage as triage_app

@@ -259,11 +259,15 @@ LEFT_TO_OWNER = re.compile(
     r"|(?:你|您)定[。.]?$")
 NOTHING_LEFT = re.compile(r"没有|无|不用|不需要|不必|不再")
 ASKED_LATER_CLAUSE = re.compile(
-    r"再|回来|之后|以后|到时|稍后|晚点|会先|(?:完|好|通过|出来)后|后[，,我]|(?<![已刚])(?:写|做|跑|改|测)完(?!了|毕|成)")
+    r"再|回来|之后|以后|到时|稍后|晚点|会先|(?:完|好|通过|出来|结果|结束|跑通|收尾)后|后[，,我]"
+    r"|(?<![别不])等(?:待)?[^，,。！？!?]{1,16}(?:后|完|好|通过|出来|结果|结束|跑通|了)"
+    r"|(?<![已刚])(?:写|做|跑|改|测)完(?!了|毕|成)")
 ASKED_LATER_PRIOR = re.compile(
-    r"回来|之后|以后|到时|稍后|晚点|会先|出结果后|(?:完|好|通过|出来)后|后[，,我]|等[^，,。！？!?]{0,12}(?:完|好|通过|出来)")
+    r"回来|之后|以后|到时|稍后|晚点|会先|出结果后|(?:完|好|通过|出来|结果|结束|跑通|收尾)后|后[，,我]"
+    r"|(?<![别不])等[^，,。！？!?]{0,16}(?:完|好|通过|出来|结果|结束|跑通|后|了)")
 PRIOR_DONE = re.compile(r"(?:已|已经|刚|刚刚|都)[^，,。！？!?]{0,12}(?:完|好|过|合入|上线|提交|部署)")
 PRIOR_PENDING = re.compile(r"等|会先|先|稍后|回来|到时")
+NOW_ASK = re.compile(r"现在|目前|此刻|当前|眼下")
 PAST_DECISION_BEFORE = re.compile(
     r"上次|之前|先前|此前|刚才|刚刚|昨天|前天|上周|上轮|上一轮|前面|已经|早已|当时|原本|本来|按[你您]|照[你您]|根据[你您]")
 PAST_DECISION_AFTER = re.compile(
@@ -271,9 +275,9 @@ PAST_DECISION_AFTER = re.compile(
     r"|已(?:定|选|拍板|确认|决定|同意|采纳|完成|落地|上线|合入|改完|改好|提交|部署|处理|推)"
     r"|当时就|刚才就")
 PAST_ACTION_AFTER = re.compile(
-    r"(?:改|写|修|做|跑|推|发|合|提|删|补|换|清|升|切|上|落|处|执|完)"
-    r"(?:完|好|掉|入|上|下去|上去|成|线|署|理|行|交|给|出)?了[。.]?$")
-FUTURE_FOLLOWUP_START = re.compile(r"^(?:不用|不必|不要|不再|不用再|马上|立刻|接着|再)")
+    r"(?:改|写|修|做|跑|推|发|合|提|删|补|换|清|升|切|上|落|处|执|完|部|署|并|建|开|关|停|启|加|减|放|留|存|记|配|调|测|验|审|重|回)"
+    r"(?:完|好|掉|入|上|下去|上去|成|线|署|理|行|交|给|出|并|滚|启|动|复|置|证|过)?了[。.]?$")
+FUTURE_FOLLOWUP_START = re.compile(r"^(?:不用|不必|不要|不再|不用再|马上|立刻|接着|再|开始|去|会|能|可以|要)")
 COMMA = re.compile(r"[，,]")
 QUOTED = re.compile(r"「[^」\n]*」|“[^”\n]*”|`[^`\n]*`|\"[^\"\n]*\"|（[^）\n]*）|\([^)\n]*\)")
 FENCED = re.compile(r"```.*?(?:```|$)|~~~.*?(?:~~~|$)", re.S)
@@ -290,7 +294,10 @@ def _is_deferred_or_past(plain, start, found) -> bool:
     if NOTHING_LEFT.search(clause[-6:]) or ASKED_LATER_CLAUSE.search(clause):
         return True
     if earlier and ASKED_LATER_PRIOR.search(earlier):
-        completed = bool(PRIOR_DONE.search(earlier)) or (earlier.endswith("了") and not PRIOR_PENDING.search(earlier))
+        completed = (
+            bool(PRIOR_DONE.search(earlier))
+            or ((earlier.endswith("了") or bool(NOW_ASK.search(clause))) and not PRIOR_PENDING.search(earlier))
+        )
         if not completed:
             return True
     if PAST_DECISION_BEFORE.search(clause):
@@ -301,7 +308,8 @@ def _is_deferred_or_past(plain, start, found) -> bool:
         return True
     if found.group().endswith(("我", "就", "再")):
         rest = after.lstrip("，, 就我再")
-        if rest and not FUTURE_FOLLOWUP_START.match(rest) and PAST_ACTION_AFTER.search(rest):
+        first_clause = COMMA.split(rest, 1)[0]
+        if first_clause and not FUTURE_FOLLOWUP_START.match(first_clause) and PAST_ACTION_AFTER.search(first_clause):
             return True
     return False
 
