@@ -122,8 +122,8 @@ def tail(ctx, job) -> str:
         parts.append("本话题用到的仓库：\n" + "\n".join(_row(entry, mapped) for entry in shown) + more)
     for entry in entries:
         if raw.get(entry.name, {}).get(CHECKOUT_WRITES):
-            parts.append(f"上一轮改到了 {entry.name} 的主检出（{entry.path}）。之后改用 `covey repo use {entry.name} --write` "
-                         "打印的 worktree，主检出里的改动先提交或挪过去。")
+            parts.append(f"上一轮改到了 {entry.name} 的原仓库目录（{entry.path}）。之后改用 `covey repo use {entry.name} --write` "
+                         "打印的 worktree，原目录里的改动先提交或挪过去。")
     parts += read_tree_notes(entries, raw)
     missing = undescribed(ctx, shown, mapped) if listing and memory.enabled() and home_turn.local(data) else []
     if missing:

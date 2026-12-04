@@ -112,7 +112,7 @@ def memory_revise(env, request):
     return reply(False, f"没有 {key[:20]} 这条：用 memory_search 找到它的短码或 id。")
 
 
-LEAD_NO_SEARCH = "这一版的记忆查不了专项范围：用状态包里的专项记忆。"
+LEAD_NO_SEARCH = "这一版的记忆查不了专项范围：看专项状态里的专项记忆。"
 
 
 def memory_search(env, request):

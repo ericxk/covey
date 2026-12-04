@@ -700,13 +700,13 @@ class ReposTurnTest(Sandbox):
         self.assertEqual((entry["mode"], entry["source"], entry["rules_miss"], entry[repos_turn.CHECKOUT_WRITES]),
                          ("write", "touched", 1, 1))
         block = repos_turn.tail(self.ctx(), self.job)
-        self.assertIn("上一轮改到了 core 的主检出", block)
+        self.assertIn("上一轮改到了 core 的原仓库目录", block)
         self.assertIn("上一轮改了它却没读它的规范", block)
         self.assertIn("- core（写，worktree 还没建：先 covey repo use core --write", block)
         self.job.tool_trace = trace_of(("读取文件", str(self.repo / "AGENTS.md")))
         repos_turn.settle(self.ctx(), self.job, None)
         block = repos_turn.tail(self.ctx(), self.job)
-        self.assertNotIn("主检出", block)
+        self.assertNotIn("原仓库目录", block)
         self.assertNotIn("<<<", block)
         self.assertEqual(repomap.read(self.state)[0].last_used > 0, True)
 

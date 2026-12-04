@@ -476,12 +476,30 @@ class RuleWritingTest(unittest.TestCase):
             ("prompts.resume_topic", prompts.resume_reminders()),
             ("prompts.resume_butler", prompts.resume_reminders(butler=True)),
             ("prompts.resume_lead", prompts.resume_reminders(lead=True)),
+            ("project_lead.lead_rules", project_lead.lead_rules(noted=True)),
+            ("project_loop.WAKE_TEXT", project_loop.WAKE_TEXT),
+            ("project_loop.OWNER_START_TEXT", project_loop.OWNER_START_TEXT),
             *(("butler_tool_specs", text) for env in (
                 {"COVEY_PROJECTS": "1", "COVEY_TOPIC_FIRST": "1", "COVEY_PROJECT_TIDY": "suggest", "COVEY_BUTLER_RULES": "1"},
                 {"COVEY_PROJECT_LEAD": "1", "COVEY_PROJECTS": "1", "COVEY_TOPIC_FIRST": "1", "COVEY_COLLAB": "1",
                  "COVEY_PROJECT_TRIAGE": "1"},
             ) for text in tool_texts(butler_tool_specs.listed(env))),
         ]
+        # Internal status-prefix match against native_questions.py (never shown to the model).
+        literal_exempt = {("covey/app/project/triage.py", "原生问题控件已重新投递")}
+        for rel in (
+            "covey/app/project/project_lead.py",
+            "covey/app/project/project_loop.py",
+            "covey/app/turns/repos_turn.py",
+            "covey/app/project/triage.py",
+            "covey/core/project_checklist.py",
+            "covey/core/project_actions.py",
+            "covey/app/butler/butler_memory.py",
+        ):
+            for lineno, text in shown_literals(REPO / rel):
+                if (rel, text) in literal_exempt:
+                    continue
+                sources.append((f"{rel}:{lineno}", text))
         found = [f"{where}: …{text[max(0, m.start() - 20):m.end() + 10]}…" for where, text in sources
                  for m in extra.finditer(text) if text[max(0, m.start() - 1):m.start()] != "“"]
         self.assertFalse(found, "\n".join(found))

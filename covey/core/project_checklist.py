@@ -69,7 +69,7 @@ GAP_KIND = collab.RECEIPT_GAP
 # pack's 用户在专项里说过的话) or a question he answered himself (ask:<token>, the line the Bridge puts after his answer; the
 # pause card's 收尾 too, app/project/project_loop.py pause_receipt). The lead's tool checks each (app/project/project_tools.py dropped_bases).
 BASIS = re.compile(r"(?<![0-9A-Za-z_])((?:msg|ask):[0-9A-Za-z_\-]{4,128})")
-NO_BASIS = ("{item} 标 dropped 要带用户的依据：evidence 写 msg:<消息 id>（用户在专项里说的话，状态包“用户在专项里说过的话”里的）"
+NO_BASIS = ("{item} 标 dropped 要带用户的依据：evidence 写 msg:<消息 id>（用户在专项里说的话，专项状态“用户在专项里说过的话”里的）"
             "或 ask:<问题 token>（用户本人答过的题，Bridge 写在他的回答后面）；没有依据就用 project_ask 问用户哪些不做了，不要自己定")
 
 
@@ -295,7 +295,7 @@ def apply(record, rows=(), close=(), *, receipts=(), job="", now=None, bases=Non
         item_id = clean(row.get("id"), 8)
         if item_id:
             if item_id not in by_id:
-                problems.append(f"没有条目 {item_id}（状态包“目标检查表”里每行开头的是 id）")
+                problems.append(f"没有条目 {item_id}（专项状态“目标检查表”里每行开头的是 id）")
                 continue
             item = by_id[item_id]
         else:
@@ -390,7 +390,7 @@ def apply(record, rows=(), close=(), *, receipts=(), job="", now=None, bases=Non
         row = row if isinstance(row, dict) else {"gap": row}
         gap, how = clean(row.get("gap"), 8), clean(row.get("how"), HOW)
         if gap not in open_gaps:
-            problems.append(f"没有没处理的缺口 {gap or '（空）'}（状态包“没处理的协作缺口”里每行开头的是 id）")
+            problems.append(f"没有没处理的缺口 {gap or '（空）'}（专项状态“没处理的协作缺口”里每行开头的是 id）")
         elif not how:
             problems.append(f"关掉缺口 {gap} 要写 how（怎么处理的：谁补了、证据在哪，或用户说不用补）")
         else:

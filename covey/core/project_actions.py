@@ -97,7 +97,7 @@ def apply(record, rows=(), *, job="", now=None) -> list:
         action_id = checklist.clean(row.get("id"), 8)
         if action_id:
             if action_id not in by_id:
-                problems.append(f"没有动作 {action_id}（状态包“简报”里每行开头的是 id）")
+                problems.append(f"没有动作 {action_id}（专项状态“简报”里每行开头的是 id）")
                 continue
             action = by_id[action_id]
         else:
@@ -152,11 +152,11 @@ def check(record, action="", item="") -> None:
     if action:
         found = next((each for each in items(record) if each["id"] == action), None)
         if found is None:
-            raise ValueError(f"没有动作 {action}（状态包“简报”里每行开头的是 id）；先用 project_checklist 的 actions 加上它")
+            raise ValueError(f"没有动作 {action}（专项状态“简报”里每行开头的是 id）；先用 project_checklist 的 actions 加上它")
         if found["state"] == DROPPED:
             raise ValueError(f"动作 {action} 已经不做了（dropped）")
     if item and all(each["id"] != item for each in checklist.items(record)):
-        raise ValueError(f"没有条目 {item}（状态包“目标检查表”里每行开头的是 id）")
+        raise ValueError(f"没有条目 {item}（专项状态“目标检查表”里每行开头的是 id）")
 
 
 def attach(record, topic, action="", item="", *, job="", now=None) -> tuple:
