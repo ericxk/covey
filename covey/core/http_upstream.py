@@ -7,6 +7,7 @@ answer like any other error status.
 from __future__ import annotations
 
 import threading
+import time
 
 # urllib.request (with ssl and the mail parser behind it) is imported on the first request, not with the module:
 # a task runner builds every Harness's backend, which imports this, and rarely sends one.
@@ -62,22 +63,35 @@ class KeepAlive:
     requests are idempotent (the web page's inbox, ack and upsert)."""
 
     IDLE = 4  # Idle connections kept per host.
+    IDLE_SECONDS = 45.0  # Discard idle connections older than this before reuse (below typical 60 s gateway/proxy timeouts).
+    RETRY_WAIT = 0.25  # Brief pause before retrying a transient drop on a fresh connection.
 
-    def __init__(self, factory=None, direct=False):
+    def __init__(self, factory=None, direct=False, clock=time.monotonic, sleep=time.sleep):
         self.lock = threading.Lock()
-        self.idle = {}  # (host, port) -> [connection], the newest last
+        self.idle = {}  # (host, port) -> [(connection, returned_at)], the newest last
         self.factory = factory  # (host, port, timeout) -> a connection; None: HTTPS, through the proxy as above (tests pass plain HTTP).
         self.direct = direct  # Never through the environment's proxy.
+        self.clock = clock
+        self.sleep = sleep
+        self._ssl = None
 
     def send(self, method, url, body, headers, timeout):
         """(status, body bytes) of one request. OSError when no answer came."""
         import http.client
+        import ssl
         from urllib.parse import urlsplit
         parts = urlsplit(url)
         path = (parts.path or "/") + (f"?{parts.query}" if parts.query else "")
         key = (parts.hostname, parts.port or 443)
+        # Stale keep-alive or mid-flight peer/proxy drops (SSLEOFError and SSLZeroReturnError inherit from OSError,
+        # not ConnectionError). ConnectionRefusedError and TimeoutError are not retried here.
+        dropped = (ConnectionResetError, ConnectionAbortedError, BrokenPipeError,
+                   ssl.SSLEOFError, ssl.SSLZeroReturnError,
+                   http.client.BadStatusLine, http.client.CannotSendRequest,
+                   http.client.IncompleteRead, http.client.ResponseNotReady)
         for attempt in (0, 1):
-            conn, used = self.take(key, timeout)
+            # A retry always opens a fresh connection instead of pulling another possibly-stale socket from the pool.
+            conn, used = self.take(key, timeout) if attempt == 0 else (self.connect(key, timeout), False)
             try:
                 conn.timeout = timeout
                 if conn.sock is not None:
@@ -87,9 +101,12 @@ class KeepAlive:
                 data = response.read()
             except (OSError, http.client.HTTPException) as exc:
                 self.discard(conn)
-                closed = isinstance(exc, (ConnectionError, http.client.BadStatusLine, http.client.CannotSendRequest))
-                if attempt == 0 and used and closed:
-                    continue  # Closed by the other side while idle: once more on a new connection (not after a timeout).
+                if attempt == 0 and isinstance(exc, dropped):
+                    if used:
+                        self.drop_idle(key)  # The newest idle socket was already closed; older pooled ones are stale too.
+                    else:
+                        self.sleep(self.RETRY_WAIT)
+                    continue
                 raise exc if isinstance(exc, OSError) else OSError(type(exc).__name__) from exc
             if response.will_close:
                 self.discard(conn)
@@ -100,20 +117,38 @@ class KeepAlive:
 
     def take(self, key, timeout):
         """(an idle connection to ``key`` or a new one, whether it has carried a request already)."""
+        now, picked, stale = self.clock(), None, []
         with self.lock:
             pool = self.idle.get(key)
-            if pool:
-                return pool.pop(), True
+            while pool:
+                conn, returned = pool.pop()
+                if now - returned < self.IDLE_SECONDS:
+                    picked = conn
+                    break
+                stale.append(conn)
+            if pool is not None and not pool:
+                self.idle.pop(key, None)
+        for each in stale:
+            self.discard(each)
+        if picked is not None:
+            return picked, True
         return self.connect(key, timeout), False
 
     def give_back(self, key, conn):
+        now = self.clock()
         with self.lock:
             pool = self.idle.setdefault(key, [])
-            pool.append(conn)
+            pool.append((conn, now))
             extra = pool[:-self.IDLE] if len(pool) > self.IDLE else []
             del pool[:len(extra)]
-        for each in extra:
+        for each, _ in extra:
             self.discard(each)
+
+    def drop_idle(self, key):
+        with self.lock:
+            stale = self.idle.pop(key, [])
+        for conn, _ in stale:
+            self.discard(conn)
 
     def connect(self, key, timeout):
         import http.client
@@ -122,11 +157,15 @@ class KeepAlive:
         host, port = key
         if self.factory is not None:
             return self.factory(host, port, timeout)
+        with self.lock:
+            if self._ssl is None:
+                self._ssl = ssl.create_default_context()
+            context = self._ssl
         proxy = None if self.direct else urllib.request.getproxies().get("https")
         if proxy and not urllib.request.proxy_bypass(host):
             from urllib.parse import unquote, urlsplit
             p = urlsplit(proxy if "://" in proxy else f"http://{proxy}")
-            conn = http.client.HTTPSConnection(p.hostname, p.port or 80, timeout=timeout, context=ssl.create_default_context())
+            conn = http.client.HTTPSConnection(p.hostname, p.port or 80, timeout=timeout, context=context)
             tunnel = {}
             if p.username:
                 import base64
@@ -134,7 +173,7 @@ class KeepAlive:
                 tunnel["Proxy-Authorization"] = "Basic " + base64.b64encode(pair).decode()
             conn.set_tunnel(host, port, headers=tunnel)
             return conn
-        return http.client.HTTPSConnection(host, port, timeout=timeout, context=ssl.create_default_context())
+        return http.client.HTTPSConnection(host, port, timeout=timeout, context=context)
 
     @staticmethod
     def discard(conn):
@@ -148,7 +187,7 @@ class KeepAlive:
         with self.lock:
             pools, self.idle = self.idle, {}
         for pool in pools.values():
-            for conn in pool:
+            for conn, _ in pool:
                 self.discard(conn)
 
 

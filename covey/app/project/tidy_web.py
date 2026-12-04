@@ -24,6 +24,19 @@ WEB_REFUSED = {"tidy_stale": "这条建议的卡已经过时了", "tidy_running"
                "tidy_bad_value": "这条建议找不到了", "tidy_no_topics": "没有话题，专项没建"}
 
 
+def _settled_reply(record, choice) -> tuple:
+    """Reply for a proposal already decided before this click: idempotent done on the same choice, conflict failure otherwise."""
+    status = record.get("state")
+    note = record.get("note") or (record.get("view") or {}).get("note") or ""
+    if choice == "ok" and status == proposals.ACCEPTED:
+        return True, "这条已经在照办中，没有重复执行"
+    if choice == "ok" and status == proposals.DONE:
+        return True, f"这条之前已经照办了：{note}" if note else "这条之前已经照办了"
+    if choice == "decline" and status in (proposals.DECLINED, proposals.NEVER):
+        return True, "这条之前已经标为不用了"
+    return False, "这条已经定过了：" + (note or cards.OUTCOME.get(status, "") or "已处理")
+
+
 def made(state, record) -> str:
     """The project a done suggestion's 去专项 opens on the web page (v28 ``project``): the one a 新建 or 拆出 made (app/project/projects.py
     gather makes its id from the proposal's), a merge's the one kept, else the one it changed; '' once that project is gone."""
@@ -157,7 +170,7 @@ class WebSide:
         if record.get("id") != pid:
             return False, "这条建议找不到了"
         if record.get("state") != proposals.OPEN:
-            return False, "这条已经定过了：" + (record.get("note") or cards.OUTCOME.get(record.get("state"), "") or "已处理")
+            return _settled_reply(record, choice)
         chat = facts.owner_chat(self.runtime)
         if not chat:
             return False, "还不知道你的私聊，先在飞书里和机器人说句话"
@@ -172,6 +185,11 @@ class WebSide:
                 return False, "这条建议的整理卡找不到了"
             outcome = self.clicks.row_click(ctx, chat, {}, {"kind": cards.OK_KIND if ok else cards.DECLINE_KIND, "run": run, "proposal": pid},
                                      str(saved.get("message_id") or ""))
+        if outcome == "tidy_decided":
+            after = proposals.read_proposal(state, pid)
+            if after.get("id") == pid and after.get("state") != proposals.OPEN:
+                return _settled_reply(after, choice)
+            return False, WEB_REFUSED[outcome]
         if outcome in WEB_REFUSED:
             return False, WEB_REFUSED[outcome]
         after = proposals.read_proposal(state, pid)
@@ -183,4 +201,4 @@ class WebSide:
             return True, "不用：这条不会再这样提"
         if status == proposals.FAILED:
             return False, "没做成：" + (note or "出错了")
-        return False, "这条已经定过了"
+        return _settled_reply(after, choice)

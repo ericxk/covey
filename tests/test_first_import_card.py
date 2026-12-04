@@ -181,3 +181,46 @@ class FirstImportCardTest(CardCase):
         self.assertEqual(record["decision"], cards.DONE)
         self.assertIn("没判断出哪几件没做完（model_error）", record["outcome"])
         self.assertEqual(record["done"]["unfinished"], [])
+
+    def test_run_catches_sqlite_error_backs_off_and_stops_after_tries(self):
+        import sqlite3
+        self.feature.runtime.owner_open_id = "owner"
+        waits = []
+
+        def fake_wait(timeout=None):
+            if timeout is None or len(waits) >= 20:
+                return True  # Final idle park at end of run().
+            waits.append(timeout)
+            return False
+
+        self.feature.runtime.shutdown = mock.Mock(wait=fake_wait)
+        with mock.patch.object(self.feature, "send", side_effect=sqlite3.OperationalError("disk I/O error")) as send:
+            self.feature.run(self.ctx)
+        self.assertEqual(send.call_count, feature.TRIES)
+        self.assertEqual(waits, [feature.FIRST, 30, 60, 120, 240, 480])
+        errors = [line for line in self.logs if "first import send failed" in line]
+        self.assertEqual(len(errors), feature.TRIES)
+        self.assertIn("OperationalError: disk I/O error", errors[0])
+        self.assertIn("giving up until next start", errors[-1])
+
+    def test_run_recovers_after_transient_sqlite_error(self):
+        import sqlite3
+        self.feature.runtime.owner_open_id = "owner"
+        waits = []
+        self.feature.runtime.shutdown = mock.Mock(
+            wait=lambda timeout=None: True if timeout is None or len(waits) >= 20 else (waits.append(timeout) or False))
+        with mock.patch.object(self.feature, "send", side_effect=[sqlite3.OperationalError("database is locked"), feature.SENT]) as send:
+            self.feature.run(self.ctx)
+        self.assertEqual(send.call_count, 2)
+        self.assertEqual(waits, [feature.FIRST, 30])
+
+    def test_import_all_handles_sqlite_error_and_still_finishes_card(self):
+        import sqlite3
+        self.sent()
+        with mock.patch.object(feature.import_candidates, "last_answer", side_effect=sqlite3.OperationalError("database is locked")), \
+                mock.patch.object(feature.import_candidates, "repo_excerpts", side_effect=sqlite3.OperationalError("disk I/O error")), \
+                mock.patch.object(feature.assist, "ask", side_effect=answers):
+            self.click(cards.ALL)
+        record = self.record()
+        self.assertEqual(record["decision"], cards.DONE)
+        self.assertIn("OperationalError", record["outcome"])

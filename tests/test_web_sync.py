@@ -1036,6 +1036,68 @@ class InboxTest(WebCase):
             self.assertNotIn("这个问题已经有回答，或已经取消", ack["message"])
         self.assertEqual(self.app.answers, [])
 
+    def test_settled_handles_submitting_feedback_note_mismatch_restore_and_toctou(self):
+        self.topic()
+        self.sync.push_once(T0)
+        # Same answer while submitting: idempotent done; adding a new note does not silently drop it.
+        self.question(status="submitting", answers={"q1": {"answers": ["A"]}}, supplement="")
+        self.web.op("answer", 1, "op-sub1", TOPIC, token=TOKEN, answers={"q1": "A"})
+        self.web.op("answer", 2, "op-sub2", TOPIC, token=TOKEN, answers={"q1": "A"}, note="还要加测试")
+        self.sync.inbox_once()
+        self.assertEqual(self.web.acks[0]["state"], "done")
+        self.assertIn("正在交给任务", self.web.acks[0]["message"])
+        self.assertEqual(self.web.acks[1]["state"], "failed")
+        # Same feedback skip: idempotent done.
+        self.question(status="answered", response_kind="feedback", feedback="先查日志", answers={"q1": {"answers": ["用户选择反馈问题"]}})
+        self.web.op("answer", 3, "op-fb1", TOPIC, token=TOKEN, skip=True, note="先查日志")
+        self.sync.inbox_once()
+        self.assertEqual(self.web.acks[-1]["state"], "done")
+        self.assertIn("同样的补充说明", self.web.acks[-1]["message"])
+        # Restore on an already-answered question reports settled failure instead of claiming it is open.
+        self.web.op("answer", 4, "op-rst", TOPIC, token=TOKEN, restore=True)
+        self.sync.inbox_once()
+        self.assertEqual(self.web.acks[-1]["state"], "failed")
+        # Failed conflict on an already-closed question still pushes the closed question before ack.
+        before = len(self.web.items("question"))
+        self.question(status="answered", answers={"q1": {"answers": ["B"]}}, answered_at=T0 + 60)
+        self.web.op("answer", 5, "op-stale", TOPIC, token=TOKEN, answers={"q1": "A"})
+        self.sync.inbox_once()
+        self.assertEqual(self.web.acks[-1]["state"], "failed")
+        self.assertGreater(len(self.web.items("question")), before)
+        self.assertEqual(self.web.items("question")[-1]["data"]["state"], "answered")
+        # TOCTOU race inside submit_answer falls back to settled() idempotency.
+        self.question(status="pending")
+        qfile = self.state / "questions" / f"{TOKEN}.json"
+
+        def raced(*args, **kwargs):
+            write_json(qfile, {**read_object(qfile), "status": "answered", "answers": {"q1": {"answers": ["A"]}}})
+            raise ValueError("问题已被提交")
+
+        with mock.patch.object(self.app.questions, "submit_answer", side_effect=raced):
+            self.web.op("answer", 6, "op-race", TOPIC, token=TOKEN, answers={"q1": "A"})
+            self.sync.inbox_once()
+        self.assertEqual(self.web.acks[-1]["state"], "done")
+        self.assertIn("答过同样的答案", self.web.acks[-1]["message"])
+
+    def test_transient_ack_error_retries_once_and_succeeds(self):
+        self.topic()
+        real = self.sync.client.request
+        failed = []
+
+        def flaky_ack(method, path, body=None):
+            if path.startswith("/sync/ack") and not failed:
+                failed.append(True)
+                raise WebError("http 502", 502)
+            return real(method, path, body)
+
+        with mock.patch.object(app_web, "ACK_RETRY_WAIT", 0.0), \
+                mock.patch.object(self.sync.client, "request", side_effect=flaky_ack):
+            self.web.op("seen", 1, "op-ack1", TOPIC)
+            self.sync.inbox_once()
+        self.assertEqual(len(failed), 1)
+        self.assertEqual(self.web.acks[-1]["op_id"], "op-ack1")
+        self.assertTrue(self.sync.ledger.ops["op-ack1"]["acked"])
+
     def test_stop_goes_to_the_task_runner_or_is_stopped_here(self):
         self.topic()
         job = SimpleNamespace(job_id=4, message_id="om_job", cancel_event=threading.Event(), answer_finalized=False,
@@ -3907,6 +3969,61 @@ class KeepAliveTest(unittest.TestCase):
         kept = self.kept()
         with self.assertRaises(OSError):
             kept.send("GET", "http://127.0.0.1:9/sync/inbox", None, {}, 2)
+
+    def test_ssl_eof_on_idle_connection_opens_fresh_connection_and_drops_older_idle(self):
+        import ssl
+
+        class FakeConn:
+            def __init__(self, outcome):
+                self.outcome, self.closed, self.sock, self.timeout = outcome, False, None, 5
+
+            def request(self, method, path, body=None, headers=None):
+                if isinstance(self.outcome, Exception):
+                    raise self.outcome
+
+            def getresponse(self):
+                return SimpleNamespace(status=200, will_close=False, read=lambda: self.outcome)
+
+            def close(self):
+                self.closed = True
+
+        older, newest, fresh = FakeConn(ssl.SSLEOFError("old")), FakeConn(ssl.SSLEOFError("eof")), FakeConn(b'{"ok":true}')
+        made = []
+        kept = http_upstream.KeepAlive(factory=lambda h, p, t: made.append(fresh) or fresh, clock=lambda: 10.0)
+        kept.idle[("example.test", 443)] = [(older, 9.0), (newest, 9.5)]
+        self.assertEqual(kept.send("GET", "https://example.test/sync/inbox", None, {}, 5), (200, b'{"ok":true}'))
+        self.assertEqual(len(made), 1)
+        self.assertTrue(older.closed and newest.closed)
+        self.assertFalse(fresh.closed)
+
+    def test_idle_ttl_discards_expired_connections_and_fresh_ssl_eof_retries_once(self):
+        import ssl
+        now, sleeps, made = [0.0], [], []
+
+        class FakeConn:
+            def __init__(self, outcome):
+                self.outcome, self.closed, self.sock, self.timeout = outcome, False, None, 5
+
+            def request(self, method, path, body=None, headers=None):
+                if isinstance(self.outcome, Exception):
+                    raise self.outcome
+
+            def getresponse(self):
+                return SimpleNamespace(status=200, will_close=False, read=lambda: self.outcome)
+
+            def close(self):
+                self.closed = True
+
+        conns = [FakeConn(b"first"), FakeConn(ssl.SSLEOFError("handshake eof")), FakeConn(b"third")]
+        kept = http_upstream.KeepAlive(
+            factory=lambda h, p, t: (c := conns.pop(0), made.append(c))[0],
+            clock=lambda: now[0], sleep=sleeps.append,
+        )
+        self.assertEqual(kept.send("GET", "https://example.test/a", None, {}, 5), (200, b"first"))
+        now[0] = http_upstream.KeepAlive.IDLE_SECONDS + 1.0  # Pool entry expired -> discarded before reuse.
+        self.assertEqual(kept.send("GET", "https://example.test/b", None, {}, 5), (200, b"third"))
+        self.assertTrue(made[0].closed and made[1].closed)
+        self.assertEqual(sleeps, [http_upstream.KeepAlive.RETRY_WAIT])
 
 
 class PaceTest(unittest.TestCase):

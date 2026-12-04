@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import sqlite3
 import threading
 import time
 
@@ -39,6 +40,7 @@ from covey.feishu.transport import last_failure
 
 FIRST = 20  # Seconds after the start before the first look.
 POLL = 30  # How often the thread looks for a finished import.
+MAX_BACKOFF = 600  # Cap on exponential backoff after SQLite or filesystem read errors.
 WAIT_SECONDS = 3 * 3600  # How long a new deployment waits for its import to appear before the thread ends.
 TRIES = 6  # Sends one process makes before it leaves the card to the next start.
 KNOWN_REPOS = 5  # Repositories whose 知识条目 one click writes.
@@ -105,18 +107,34 @@ class FirstImport:
     def run(self, ctx) -> None:
         if self.runtime.shutdown.wait(FIRST):
             return
-        deadline, tries = time.monotonic() + WAIT_SECONDS, 0
-        while imports.read_card(ctx.state_dir).get("state") not in (SENT, UNCERTAIN) and tries < TRIES:
-            batch = imports.latest(ctx.state_dir)
-            if batch is None and time.monotonic() > deadline:
-                break
-            if batch is not None and batch.get("state") in (imports.FAILED, imports.UNDONE):
-                break
-            welcomed = welcome.read(ctx.state_dir).get("state") not in (welcome.PENDING, welcome.SENDING)
-            if batch is not None and batch.get("state") == imports.DONE and welcomed and self.runtime.owner_open_id:
-                tries += 1
-                if self.send(ctx, batch) in (SENT, UNCERTAIN):
+        deadline, tries, errors = time.monotonic() + WAIT_SECONDS, 0, 0
+        while tries < TRIES:
+            try:
+                if imports.read_card(ctx.state_dir).get("state") in (SENT, UNCERTAIN):
                     break
+                batch = imports.latest(ctx.state_dir)
+                if batch is None and time.monotonic() > deadline:
+                    break
+                if batch is not None and batch.get("state") in (imports.FAILED, imports.UNDONE):
+                    break
+                welcomed = welcome.read(ctx.state_dir).get("state") not in (welcome.PENDING, welcome.SENDING)
+                if batch is not None and batch.get("state") == imports.DONE and welcomed and self.runtime.owner_open_id:
+                    tries += 1
+                    if self.send(ctx, batch) in (SENT, UNCERTAIN):
+                        break
+                errors = 0
+            except (sqlite3.Error, OSError) as exc:
+                errors += 1
+                tries = max(tries, errors)
+                wait = min(MAX_BACKOFF, POLL * (2 ** (errors - 1)))
+                detail = f": {str(exc)[:120]}" if str(exc) else ""
+                tail = f"; retrying in {wait} s" if tries < TRIES else "; giving up until next start"
+                self.runtime.log(f"first import send failed ({tries}/{TRIES}): {type(exc).__name__}{detail}{tail}")
+                if tries >= TRIES:
+                    break
+                if self.runtime.shutdown.wait(wait):
+                    return
+                continue
             if self.runtime.shutdown.wait(POLL):
                 return
         self.runtime.shutdown.wait()  # Sent, or never to be: supervised would only start it again.
@@ -355,15 +373,17 @@ class FirstImport:
         try:
             left, goals = self.judge(ctx, found)
             done["unfinished"] = left
-        except Failed as exc:
+        except (Failed, sqlite3.Error, OSError) as exc:
             left, goals = [], {}
-            notes.append(f"没判断出哪几件没做完（{exc.reason}）")
+            why = exc.reason if isinstance(exc, Failed) else type(exc).__name__
+            notes.append(f"没判断出哪几件没做完（{why}）")
         latest = next((item for item in imports.batches(state) if item.get("batch") == batch), {}) or {}
         for repo in [{"name": item.get("name"), "path": item.get("path")} for item in latest.get("repos") or []][:KNOWN_REPOS]:
             try:
                 entries = self.knowledge_of(ctx, repo)
-            except Failed as exc:
-                notes.append(f"{repo['name']} 的知识条目没写（{exc.reason}）")
+            except (Failed, sqlite3.Error, OSError) as exc:
+                why = exc.reason if isinstance(exc, Failed) else type(exc).__name__
+                notes.append(f"{repo['name']} 的知识条目没写（{why}）")
                 continue
             for entry in entries:
                 kind = entry.get("kind") if entry.get("kind") in ("practice", "pitfall", "fact") else "practice"

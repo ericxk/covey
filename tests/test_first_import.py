@@ -193,8 +193,25 @@ class HistoryIndexTest(World):
         read = history_index.connect(path)
         try:
             self.assertEqual(read.execute("PRAGMA temp_store").fetchone()[0], 2)
+            indexes = {row[1] for row in read.execute("PRAGMA index_list(turns)")}
+            self.assertIn("turns_dead_ts", indexes)
         finally:
             read.close()
+
+    def test_connect_uri_handles_special_chars_and_meta_counts_handle_connect_errors(self):
+        import sqlite3
+        special = self.root / "dir with #hash?query" / "index.sqlite"
+        write = history_index.connect(special, write=True)
+        write.close()
+        read = history_index.connect(special)
+        try:
+            self.assertEqual(read.execute("SELECT count(*) FROM turns").fetchone()[0], 0)
+        finally:
+            read.close()
+        history_index.connect(history_index.db_path(self.state), write=True).close()
+        with mock.patch.object(history_index, "connect", side_effect=sqlite3.OperationalError("disk I/O error")):
+            self.assertEqual(history_index.meta(self.state), {})
+            self.assertEqual(history_index.counts(self.state), {})
 
     def test_scrub(self):
         for secret in ("password=hunter2hunter2", "Authorization: Bearer abcdefghijklmnop", "ghp_abcdefghijklmnopqrstu",

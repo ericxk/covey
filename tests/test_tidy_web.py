@@ -70,3 +70,29 @@ class LastRunTest(TidyCase):
             self.assertEqual(Ops(self.env).run({"kind": "tidy", "op_id": "o1", "payload": {"scope": ""}}),
                              ("done", proposals.WEB_STARTED_WORDS))
         self.tidy.shared.busy.release()
+
+    def test_same_choice_on_already_decided_proposal_is_idempotent_done(self):
+        self.filler(3)
+        one, two = self.topic("网关失联"), self.topic("网关扩容")
+        self.verdicts.append({"suggestions": [
+            {"kind": "create", "topics": [1, 2], "name": "推理网关稳定", "goal": "一周不失联", "why": "同一个网关", "confidence": 0.8}]})
+        self.see(lambda: [one, two])
+        self.tidy.runs.whole(self.ctx, CHAT, "run-idem", "test", "")
+        pid = self.tidy.web_view()["proposals"][0]["id"]
+        self.assertEqual(Ops(self.env).run({"kind": "tidy_decide", "op_id": "o1", "payload": {"proposal": pid, "choice": "ok"}})[0], "done")
+        # Repeating the same choice returns done without re-executing; the opposite choice still fails.
+        same = Ops(self.env).run({"kind": "tidy_decide", "op_id": "o2", "payload": {"proposal": pid, "choice": "ok"}})
+        self.assertEqual(same[0], "done")
+        self.assertIn("之前已经照办了", same[1])
+        other = Ops(self.env).run({"kind": "tidy_decide", "op_id": "o3", "payload": {"proposal": pid, "choice": "decline"}})
+        self.assertEqual(other[0], "failed")
+        self.assertIn("已经定过了", other[1])
+        # Accepted (in-flight) and already-declined same choices are idempotent done as well.
+        path = proposals.proposals_dir(self.state) / f"{pid}.json"
+        saved = proposals.read_proposal(self.state, pid)
+        write_json(path, {**saved, "state": proposals.ACCEPTED})
+        in_flight = Ops(self.env).run({"kind": "tidy_decide", "op_id": "o4", "payload": {"proposal": pid, "choice": "ok"}})
+        self.assertEqual(in_flight, ("done", "这条已经在照办中，没有重复执行"))
+        write_json(path, {**saved, "state": proposals.DECLINED})
+        declined_again = Ops(self.env).run({"kind": "tidy_decide", "op_id": "o5", "payload": {"proposal": pid, "choice": "decline"}})
+        self.assertEqual(declined_again, ("done", "这条之前已经标为不用了"))

@@ -45,6 +45,8 @@ CONTRACT_VERSION = 64
 # fail), and only while the config does not say ``"groups": false``. The page does on such a topic all it does on one of the chat's
 # (app/web/web_ops.py chat_for: in its group).
 GROUPS_FROM = 61
+# A group the bot has left (``chat.left``): only local read/organization ops stay allowed on the page.
+LEFT_GROUP_OPS = ("seen", "dismiss", "topic_pin", "topic_rename")
 CONFIG_ENV = "COVEY_WEB_CONFIG"  # The JSON file of the config.
 FOLDER = "web"
 LEDGER = "inbox.json"

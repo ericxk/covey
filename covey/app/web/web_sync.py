@@ -56,7 +56,7 @@ from covey.app.web.web_collect import Collector, Shared
 from covey.app.web.web_ops import TOKEN, Ops
 from covey.app.web.web_push_client import Client, WebError
 from covey.core import avatars, board_read, file_cache, projects, spaces, store, topic_pins, web_sync
-from covey.core.topics import custom_title, topic_title
+from covey.core.topics import custom_title, topic_file, topic_title
 from covey.core.loops import Stuck, Worker
 from covey.core.state import epoch_seconds, read_object, write_json
 
@@ -105,6 +105,7 @@ ACK_PROBE_SECONDS = 600.0
 # newer build of it waits this long at most before it goes (the ack's TIMEOUT and its gate), so the older one on the ack never lands
 # after it; an ack whose item was posted newer meanwhile leaves it out (WebSync.ack).
 ACK_HOLD_WAIT = 25.0
+ACK_RETRY_WAIT = 0.25  # Short backoff before one immediate retry of a transient POST /sync/ack failure.
 # A quick look's or a touch's batch waits this long at most for another post of the same topics (``claim``); then it goes without
 # them and they are built again by the next look.
 CLAIM_WAIT = 5.0
@@ -249,7 +250,7 @@ class WebSync:
         # A check the page asked for ended: what it found goes up now.
         self.ops.checked = lambda: self.push_upgrade(full=True, wait=SETTINGS_LOCK_WAIT)
         self.ops.quota_pushed = lambda: self.push_quota(full=True, wait=SETTINGS_LOCK_WAIT)  # 刷新: each side as it ends.
-        self.ops.shown = lambda: self.shared.scope  # 群里的话题 (v61): an operation on one runs in its group, as the page shows it.
+        self.ops.shown = self.shown_groups  # 群里的话题 (v61): loaded on demand so early inbox ops do not race the first push.
         self.ops.groups_changed = lambda: setattr(self, "scope_read", None)  # A group's 不管了: its record is read again at once.
         self.sent = {}  # (type, key) -> the rev pushed last.
         # (type, key) -> (item, whose, seq): what a pass read and the page has not got, the newest read of each; sent a batch a quick look.
@@ -538,6 +539,32 @@ class WebSync:
             self.scope_moved = True  # The groups shown changed: the next pass starts at once (pass_once), not FULL_SECONDS on.
         self.scope_read = (clock, scope)
         return scope
+
+    def shown_groups(self) -> dict:
+        """The groups shown on the page, loaded on demand once the page's contract is known."""
+        if self.shared.scope:
+            return self.shared.scope
+        scope = self.group_scope()
+        if scope:
+            self.shared.scope = scope
+        return scope
+
+    def topic_chat(self, topic) -> str:
+        """The chat ``topic`` belongs to among the owner's chat and ``shown_groups``."""
+        chat = self.runtime.access.owner_chat()
+        shown = self.shown_groups()
+        if not shown or not topic:
+            return chat
+        group = self.shared.chat_of.get(topic)
+        if group in shown:
+            return group
+        if self.env.state_dir:
+            found = str(read_object(topic_file(Path(self.env.state_dir), topic)).get("chat_id") or "")
+            if found in shown:
+                with self.shared.lock:
+                    self.shared.chat_of[topic] = found
+                return found
+        return chat
 
     def groups_due(self, collector) -> None:
         """A full pass begins: the groups shown whose name is not known or a day old, or with a starter whose name is not known, are
@@ -876,6 +903,8 @@ class WebSync:
             return 0
         if not self.sent_loaded:
             return 0  # The quick look loads what the page has first; it builds these too (Collector.touch).
+        if not self.shared.scope:
+            self.shared.scope = self.shown_groups()
         if asked:
             self.toucher.mark("questions")
             topics = set(topics) | self.asked_topics(asked, chat)
@@ -932,13 +961,14 @@ class WebSync:
             self.runtime.log(f"web op {kind} seq={seq} touch={(clock - ran) * 1000:.0f}ms")
 
     def asked_topics(self, tokens, chat) -> set:
-        """The topics of the owner's chat the question records ``tokens`` belong to (``heard``); one unreadable or of another chat is none."""
+        """The topics of the owner's chat or shown groups the question records ``tokens`` belong to (``heard``)."""
         state, out = Path(self.env.state_dir), set()
+        allowed = {chat, *self.shown_groups()}
         for token in sorted(tokens):
             if not TOKEN.fullmatch(token):
                 continue
             record = read_object(state / "questions" / (token + ".json"))
-            if record.get("chat_id") == chat and record.get("topic_id"):
+            if record.get("chat_id") in allowed and record.get("topic_id"):
                 out.add(str(record["topic_id"]))
         return out
 
@@ -1403,6 +1433,8 @@ class WebSync:
                 self.upsert({"items": [each], "deleted": []})
             except Exception as exc:  # noqa: BLE001 - logged; the next full look or change tries again
                 self.tidy_failed += 1
+                if not (isinstance(exc, WebError) and 400 <= exc.status < 500 and exc.status != 429):
+                    self.tidy_stamps = None
                 if self.tidy_failed == 1 or self.tidy_failed % 10 == 0:
                     self.runtime.log(f"web tidy not pushed ({self.tidy_failed}): {type(exc).__name__}: {self.why(exc)}")
                 return 0
@@ -1451,6 +1483,8 @@ class WebSync:
                 self.upsert({"items": [each], "deleted": []})
             except Exception as exc:  # noqa: BLE001 - logged; the next full look or change tries again
                 self.memory_failed += 1
+                if not (isinstance(exc, WebError) and 400 <= exc.status < 500 and exc.status != 429):
+                    self.memory_stamps = None
                 if self.memory_failed == 1 or self.memory_failed % 10 == 0:
                     self.runtime.log(f"web memory not pushed ({self.memory_failed}): {type(exc).__name__}: {self.why(exc)}")
                 return 0
@@ -1731,6 +1765,8 @@ class WebSync:
                 self.upsert({"items": [each], "deleted": []})
             except Exception as exc:  # noqa: BLE001 - logged; a change or the next full pass tries again
                 self.home_files_failed += 1
+                if not (isinstance(exc, WebError) and 400 <= exc.status < 500 and exc.status != 429):
+                    self.home_files_stamps = None
                 if self.home_files_failed == 1 or self.home_files_failed % 10 == 0:
                     self.runtime.log(f"web home files not pushed ({self.home_files_failed}): {type(exc).__name__}: {self.why(exc)}")
                 return 0
@@ -1897,8 +1933,8 @@ class WebSync:
                 with self.client.urgent():
                     if kind in BEFORE_ACK:
                         self.before_ack(kind, row)  # The page reads the new settings, the tidy list, the memory when it sees done.
-                    if kind == "answer" and state == "done":
-                        self.push_question(row)  # The page reads the question closed when it sees done, not once the touch rebuilt the topic.
+                    if kind == "answer":
+                        self.push_question(row)  # Closed questions go up on both done and stale-conflict failed acks.
                     if kind in PATCHES and state == "done" and row.get("topic_key"):
                         self.patch_topic(str(row["topic_key"]), kind)  # 看过, 不管了: the topic's flag on the page with the ack.
             finally:
@@ -1948,7 +1984,12 @@ class WebSync:
         try:
             try:
                 with self.client.urgent():
-                    answer = self.client.request("POST", "/sync/ack", body)
+                    try:
+                        answer = self.client.request("POST", "/sync/ack", body)
+                    except WebError as exc:
+                        if exc.status not in (0, 502, 503, 504) or self.runtime.shutdown.wait(ACK_RETRY_WAIT):
+                            raise
+                        answer = self.client.request("POST", "/sync/ack", body)
             except WebError as exc:  # The page hands the row out again: the next step acknowledges it from the ledger.
                 self.runtime.log(f"web op {kind} seq={seq} ack failed: {self.why(exc) or type(exc).__name__}")
                 if items and alone:
@@ -2029,7 +2070,7 @@ class WebSync:
             else:
                 data.pop("title_custom", None)
         elif kind == "topic_pin" and data.get("kind") == "topic":
-            at = topic_pins.read(self.env.state_dir, self.runtime.access.owner_chat()).get(topic)
+            at = topic_pins.read(self.env.state_dir, self.topic_chat(topic)).get(topic)
             if at is None:
                 data.pop("pinned_at", None)
             else:
@@ -2063,7 +2104,8 @@ class WebSync:
         try:
             record = read_object(state / "questions" / (token + ".json"))
             topic = str(record.get("topic_id") or "")
-            if record.get("chat_id") != chat or not topic or record.get("status", "pending") == "pending":
+            allowed = {chat, *self.shown_groups()}
+            if record.get("chat_id") not in allowed or not topic or record.get("status", "pending") == "pending":
                 return
             # Its topic's number and project as Collector.topic_items gives them: a project's lead has no number.
             found = projects.topic_project(state, topic)

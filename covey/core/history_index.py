@@ -46,6 +46,7 @@ CREATE TABLE IF NOT EXISTS turns(rid INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT,
   ts TEXT, cwd TEXT, ws TEXT, branch TEXT, session TEXT, request TEXT, steps TEXT, final TEXT, fp TEXT, card TEXT,
   dead INT DEFAULT 0);
 CREATE INDEX IF NOT EXISTS turns_file ON turns(file);
+CREATE INDEX IF NOT EXISTS turns_dead_ts ON turns(dead, ts);
 CREATE TABLE IF NOT EXISTS windows(wid INTEGER PRIMARY KEY AUTOINCREMENT, rid INT, line INT, text TEXT);
 CREATE INDEX IF NOT EXISTS windows_rid ON windows(rid);
 CREATE VIRTUAL TABLE IF NOT EXISTS card_fts USING fts5(toks, content='', tokenize='unicode61 remove_diacritics 0');
@@ -124,11 +125,19 @@ def connect(path, write=False):
     if write:
         Path(path).parent.mkdir(parents=True, exist_ok=True)
         conn = sqlite3.connect(str(path), timeout=60)
-        conn.execute("PRAGMA temp_store = MEMORY")
-        conn.executescript(SCHEMA)
+        try:
+            conn.execute("PRAGMA temp_store = MEMORY")
+            conn.executescript(SCHEMA)
+        except Exception:
+            conn.close()
+            raise
         return conn
-    conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=60)
-    conn.execute("PRAGMA temp_store = MEMORY")
+    conn = sqlite3.connect(f"{Path(path).absolute().as_uri()}?mode=ro", uri=True, timeout=60)
+    try:
+        conn.execute("PRAGMA temp_store = MEMORY")
+    except Exception:
+        conn.close()
+        raise
     return conn
 
 
@@ -229,13 +238,15 @@ def meta(state_dir) -> dict:
     path = db_path(state_dir)
     if not path.is_file():
         return {}
-    conn = connect(path)
+    conn = None
     try:
+        conn = connect(path)
         return {k: json.loads(v) for k, v in conn.execute("SELECT k, v FROM meta")}
-    except sqlite3.Error:
+    except (sqlite3.Error, OSError):
         return {}
     finally:
-        conn.close()
+        if conn is not None:
+            conn.close()
 
 
 def counts(state_dir) -> dict:
@@ -243,15 +254,17 @@ def counts(state_dir) -> dict:
     path = db_path(state_dir)
     if not path.is_file():
         return {}
-    conn = connect(path)
+    conn = None
     try:
+        conn = connect(path)
         found = {src: n for src, n in conn.execute(
             "SELECT src, count(DISTINCT session) FROM turns WHERE dead=0 GROUP BY src")}
         turns = conn.execute("SELECT count(*) FROM turns WHERE dead=0").fetchone()[0]
-    except sqlite3.Error:
+    except (sqlite3.Error, OSError):
         return {}
     finally:
-        conn.close()
+        if conn is not None:
+            conn.close()
     return {"claude": found.get("claude", 0), "codex": found.get("codex", 0), "turns": turns}
 
 

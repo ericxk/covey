@@ -315,6 +315,75 @@ class OpsTest(GroupCase):
             self.assertEqual(self.sync.ops.chat_for(self.state, CHAT, "seen", {"topic_key": GTOPIC}), CHAT)
         self.assertEqual(reads.call_count, 0)
 
+    def test_left_group_limits_ops_and_blocks_writes_while_allowing_local_housekeeping(self):
+        spaces.note_group(self.state, GROUP, left=True)
+        self.group_topic()
+        self.group_app()
+        data = self.topic_item(GTOPIC)
+        self.assertTrue(data["chat"]["left"])
+        self.assertEqual(data["ops"], list(web_sync.LEFT_GROUP_OPS))
+        self.web.op("say", 1, "op-left-say", GTOPIC, text="还在吗")
+        self.web.op("stop", 2, "op-left-stop", GTOPIC)
+        self.web.op("seen", 3, "op-left-seen", GTOPIC)
+        self.web.op("topic_pin", 4, "op-left-pin", GTOPIC, pinned=True)
+        self.sync.inbox_once()
+        self.assertEqual(self.acks()["op-left-say"], ("failed", "机器人已经不在那个群里，这个话题现在只能看"))
+        self.assertEqual(self.acks()["op-left-stop"], ("failed", "机器人已经不在那个群里，这个话题现在只能看"))
+        self.assertEqual(self.acks()["op-left-seen"][0], "done")
+        self.assertEqual(self.acks()["op-left-pin"][0], "done")
+
+    def test_cold_start_group_op_and_touch_work_before_first_push(self):
+        GroupCase.group_topic(self)  # No push() yet: shared.scope and shared.chat_of are both empty.
+        self.assertEqual(self.sync.shared.scope, {})
+        self.web.op("seen", 1, "op-cold", GTOPIC)
+        self.sync.inbox_once()
+        self.assertEqual(self.acks()["op-cold"], ("done", "已记为看过"))
+        # touch_once resolves the group topic via topic.json fallback even without a prior pass.
+        self.sync.sent_loaded = True
+        self.sync.shared.chat_of.clear()
+        self.sync.touch_soon([GTOPIC])
+        self.assertGreater(self.sync.touch_once(T0 + 50), 0)
+        self.assertIsNotNone(self.topic_item(GTOPIC))
+
+    def test_group_pin_patches_before_ack_and_group_question_pushes_and_wakes_touch(self):
+        self.group_topic(status="waiting_user")
+        qpath = self.state / "questions" / "tokg00000014.json"
+        write_json(qpath, {
+            "token": "tokg00000014", "chat_id": GROUP, "topic_id": GTOPIC, "status": "pending", "created_at": T0,
+            "question_message_id": "om_qg3", "questions": [{"id": "q1", "header": "基线", "question": "用哪一周？",
+                                                            "options": [{"label": "上周", "description": ""}]}]})
+        self.group_app()
+        # topic_pin patches pinned_at immediately before ack (reading group's pin file, not owner_chat's).
+        self.web.op("topic_pin", 1, "op-gpin", GTOPIC, pinned=True)
+        self.sync.inbox_once()
+        self.assertIn("pinned_at", self.topic_item(GTOPIC))
+        # Answering a group question pushes the closed question item right before ack.
+        def close_q(ctx, chat, token, fields, event, by=None):
+            self.app.answers.append((ctx.topic_id, token, fields, event))
+            write_json(qpath, {**read_object(qpath), "status": "answered", "answers": {"q1": {"answers": ["上周"]}},
+                               "answered_at": T0 + 20, "answer_event": event})
+
+        before_q = len(self.web.items("question"))
+        with mock.patch.object(self.app.questions, "submit_answer", side_effect=close_q):
+            self.web.op("answer", 2, "op-gan", GTOPIC, token="tokg00000014", answers={"q1": "上周"})
+            self.sync.inbox_once()
+        self.assertEqual(self.acks()["op-gan"][0], "done")
+        self.assertGreater(len(self.web.items("question")), before_q)
+        self.assertEqual(self.web.items("question")[-1]["data"]["state"], "answered")
+        # Feishu-side question write wakes asked_topics for group questions too.
+        self.assertEqual(self.sync.asked_topics({"tokg00000014"}, CHAT), {GTOPIC})
+
+    def test_group_steer_requeue_keeps_owner_sender_prefix(self):
+        self.group_topic(status="running")
+        self.group_app()
+        captured = []
+        self.jobs[GTOPIC] = [SimpleNamespace(job_id=7)]
+        self.app.steering.deliver_steer = lambda where, live, text, mid, **kw: captured.append(kw.get("requeue")) or {}
+        self.web.op("say", 1, "op-gsteer", GTOPIC, text="补一句")
+        self.sync.inbox_once()
+        self.assertEqual(self.acks()["op-gsteer"][0], "done")
+        self.assertEqual(captured[0]["prompt"], "发送者：用户\n\n补一句")
+
 
 class NamesTest(GroupCase):
     def test_a_pass_looks_up_a_group_with_no_name_and_a_starter_with_none_in_a_thread_of_its_own(self):

@@ -503,7 +503,15 @@ class Collector:
     def chat_for(self, topic, chat) -> str:
         """The chat ``topic`` is read in: its group when a look found it in one shown now (``scope``), else ``chat`` (the owner's)."""
         group = self.shared.chat_of.get(topic)
-        return group if group is not None and group in self.scope else chat
+        if group is not None and group in self.scope:
+            return group
+        if self.scope and self.env.state_dir:
+            found = str(self.kept_json(topic_file(Path(self.env.state_dir), topic))[0].get("chat_id") or "")
+            if found in self.scope:
+                with self.shared.lock:
+                    self.shared.chat_of[topic] = found
+                return found
+        return chat
 
     def group_hot(self, state) -> tuple:
         """(the groups' topics that run, ask or wait for 开始, their ``board_marks``): the three index queries of the chat's, for each
@@ -1093,12 +1101,13 @@ class Collector:
 
     def group_fields(self, state, chat, topic) -> dict:
         """A group's topic's fields (data contract v61): ``chat`` (the group's view, ``scope``, without its names) and ``started_by``
-        (the owner, or a member with the name the group's record keeps; none when its first task kept no sender). No ``ops``: the page
-        does on it all it does on one of the chat's (app/web/web_ops.py chat_for)."""
+        (the owner, or a member with the name the group's record keeps; none when its first task kept no sender). Active groups omit
+        ``ops`` (full control, app/web/web_ops.py chat_for); a group the bot has left limits ``ops`` to LEFT_GROUP_OPS."""
         view = self.scope[chat]
         out = {"chat": {key: view[key] for key in ("key", "space", "name", "open_url") if key in view}}
         if view.get("left"):
             out["chat"]["left"] = True
+            out["ops"] = list(web_sync.LEFT_GROUP_OPS)
         found = self.starter(state, chat, topic)
         if found:
             out["started_by"] = ({"by": "owner"} if self.is_owner(found)

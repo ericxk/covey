@@ -245,6 +245,8 @@ class Ops:
         group = str(read_object(topic_file(state, topic)).get("chat_id") or "")
         if not group or group == chat or group not in shown:
             return chat
+        if shown[group].get("left") and kind not in web_sync.LEFT_GROUP_OPS:
+            raise ValueError("机器人已经不在那个群里，这个话题现在只能看")
         return group
 
     def topic(self, state, chat, key):
@@ -299,12 +301,14 @@ class Ops:
         if where.topic_id != topic:
             raise ValueError("这个话题现在不能收话")
         project_loop.heard(state, topic, text)  # The owner's word in a project's thread: a receipt, as a Feishu message makes.
+        # A group's topic (data contract v61): its model is told who speaks, as a message in the group starts (app/app.py).
+        prompt = text if chat == self.runtime.access.owner_chat() else "发送者：用户\n\n" + text
         steering = app.steering
         # The task that runs, not a message queued behind it (app/runtime.py supplement_target).
         live = supplement_target_of(self.runtime.jobs.topic_jobs(topic, chat), steering.steer_stage)
         if live is not None and steering.steer_stage(live) != "paused":
             try:
-                requeue = {"text": text, "prompt": text, **({"sender_id": owner} if owner else {})}
+                requeue = {"text": text, "prompt": prompt, **({"sender_id": owner} if owner else {})}
                 saved = steering.deliver_steer(where, live, text, message, asked=message_words(text), requeue=requeue)
                 inbound_ledger.note(state, message, "supplement", topic_id=topic, job_id=live.job_id,
                                     event={"chat_id": chat, "content": text})
@@ -315,8 +319,6 @@ class Ops:
             except SteerRefused as exc:
                 self.runtime.log(f"web say queued instead job=#{live.job_id}: {exc}")
         append_history(where.history_path, "user", text, {"message_id": message, "chat_id": chat, **({"sender_id": owner} if owner else {})})
-        # A group's topic (data contract v61): its model is told who speaks, as a message in the group starts (app/app.py).
-        prompt = text if chat == self.runtime.access.owner_chat() else "发送者：用户\n\n" + text
         queued = app.submission.enqueue_chat_job(where, text, chat, message, prompt_content=prompt, sender_id=owner)
         inbound_ledger.note(state, message, "job" if queued is not None else "not_queued", topic_id=topic,
                             job_id=getattr(queued, "job_id", None), event={"chat_id": chat, "content": text})
@@ -508,11 +510,20 @@ class Ops:
         if any(triage.held(record) for record in waiting):
             raise ValueError("这个问题还在专项负责人手上，到时间会转给你")
         if len(waiting) != 1 or len(waiting[0].get("questions") or []) != 1:
-            raise ValueError("有几道题在等你，请在题目里逐题回答")
+            raise ValueError("有几道题在等你，请在题目里逐题回答；如果不想逐题答、只发补充说明，可在题目下方填写后提交")
         record = waiting[0]
+        token = str(record.get("token"))
         app, ctx = self.topic(state, chat, topic)
-        app.questions.submit_answer(ctx, chat, str(record.get("token")), {"answer_0": text}, PREFIX + str(row.get("op_id")),
-                                     by=self.web_by(row))  # The page is the owner's.
+        try:
+            app.questions.submit_answer(ctx, chat, token, {"answer_0": text}, PREFIX + str(row.get("op_id")),
+                                        by=self.web_by(row))  # The page is the owner's.
+        except ValueError:
+            latest = read_object(state / "questions" / (token + ".json"))
+            if latest and latest.get("status", "pending") != "pending":
+                first = (latest.get("questions") or [{}])[0]
+                qid = str(first.get("id") or "0") if isinstance(first, dict) else "0"
+                return self.settled(state, latest, {"answers": {qid: text}})
+            raise
         return "已作为这道题的回答交给任务"
 
     @staticmethod
@@ -550,10 +561,22 @@ class Ops:
                 fields = skip_all_fields(record.get("questions") or [], {SUPPLEMENT: note})
             except AnswerIncomplete:
                 raise ValueError("补充说明是空的：写上你想说的再提交") from None
-            app.questions.submit_answer(ctx, chat, token, fields, PREFIX + str(row.get("op_id")), by=self.web_by(row))
+            try:
+                app.questions.submit_answer(ctx, chat, token, fields, PREFIX + str(row.get("op_id")), by=self.web_by(row))
+            except ValueError:
+                latest = read_object(state / "questions" / (token + ".json"))
+                if latest and latest.get("status", "pending") != "pending":
+                    return self.settled(state, latest, payload)
+                raise
             return "补充说明已交给任务（题目算没答）"
         fields = answer_fields(record, payload.get("answers"), note, owner=True)
-        app.questions.submit_answer(ctx, chat, token, fields, PREFIX + str(row.get("op_id")), by=self.web_by(row))
+        try:
+            app.questions.submit_answer(ctx, chat, token, fields, PREFIX + str(row.get("op_id")), by=self.web_by(row))
+        except ValueError:
+            latest = read_object(state / "questions" / (token + ".json"))
+            if latest and latest.get("status", "pending") != "pending":
+                return self.settled(state, latest, payload)
+            raise
         if note and not any(key.startswith(("option_", "answer_")) for key in fields):
             return "补充说明已交给任务（题目算没答）"
         return "答案已交给任务"
@@ -565,14 +588,22 @@ class Ops:
         token, topic = str(record.get("token") or ""), str(record.get("topic_id") or "")
         if is_butler_root(topic, chat):
             raise ValueError("管家的问题请在飞书里处理")
-        if not restore and record.get("status", "pending") not in ("pending", SET_ASIDE):
-            return self.settled(state, record, {"skip": True})
+        status = record.get("status", "pending")
+        if restore and status == "pending":
+            return "这组题已经在等你了"
+        if status not in ("pending", SET_ASIDE):
+            if not restore and status == "answered" and record.get("response_kind") == SET_ASIDE:
+                return "这组题之前已选过暂不处理，已告知模型"
+            return self.settled(state, record, {"skip": True} if not restore else {})
         if not restore and triage.held(record):
             raise ValueError("这个问题还在专项负责人手上，到时间会转给你")
         app, ctx = self.topic(state, chat, topic)
         event = PREFIX + str(row.get("op_id"))
         if restore:
             if not app.questions.restore(ctx, chat, token, event):
+                latest = read_object(state / "questions" / (token + ".json"))
+                if latest and latest.get("status", "pending") != "pending":
+                    return self.settled(state, latest, {})
                 return "这组题已经在等你了"
             return "已撤销：这组题回到“等你”"
         if not app.questions.set_aside(ctx, chat, token, event, by=self.runtime.owner_open_id or ""):
@@ -587,14 +618,24 @@ class Ops:
         from covey.app.web import web_pairing
         from covey.core.store import directory_store
         topic = str(record.get("topic_id") or "")
-        if record.get("status") == "answered" and triage.of(record).get("state") != triage.ANSWERED \
-                and record.get("response_kind") != "feedback" and payload.get("skip") is not True:
-            try:
-                given = submitted_answer(record, answer_fields(record, payload.get("answers"), payload.get("note"), owner=True))[0]
-            except (ValueError, KeyError, TypeError):
-                given = None
-            if given is not None and given == record.get("answers"):
-                return "这题你已经答过同样的答案，已经交给任务，这次没有重复发送"
+        status = record.get("status", "pending")
+        note = str(payload.get("note") or "").strip() if isinstance(payload.get("note"), str) else ""
+        if status in ("answered", "submitting") and triage.of(record).get("state") != triage.ANSWERED:
+            if record.get("response_kind") == "feedback":
+                saved_note = str(record.get("feedback") or record.get("supplement") or "").strip()
+                feedback_only = payload.get("skip") is True or payload.get("ask") is True or not payload.get("answers")
+                if feedback_only and note and note == saved_note:
+                    return ("同样的补充说明已提交，正在交给任务，这次没有重复发送" if status == "submitting"
+                            else "同样的补充说明已经提交给任务，这次没有重复发送")
+            elif payload.get("skip") is not True and payload.get("ask") is not True:
+                try:
+                    given = submitted_answer(record, answer_fields(record, payload.get("answers"), note, owner=True))[0]
+                except (ValueError, KeyError, TypeError):
+                    given = None
+                saved_note = str(record.get("supplement") or "").strip()
+                if given is not None and given == record.get("answers") and note == saved_note:
+                    return ("同样的回答已提交，正在交给任务，这次没有重复发送" if status == "submitting"
+                            else "这题你已经答过同样的答案，已经交给任务，这次没有重复发送")
         records = topic_job_records(state, topic) if topic else []
         rows = [row for _, row in directory_store(state / "questions").query(topic_id=topic)] if topic else []
         raise ValueError(web_pairing.settled_words(record, records, rows))
