@@ -6,14 +6,18 @@
  * - details：单独一行 `<details>`（或 `<details open>`）到它的 `</details>` 行；标题是开头那行或里面第一行的 `<summary>…</summary>`；
  *   里面的 details 摊平成“加粗标题 + 正文”，不嵌套
  * - metrics：围栏 metrics，一行一项：`标签 | 数值 | 变化` 或 `标签: 数值`（Collie 的写法）
+ * - figure：围栏 figure（图解，`covey figure`）：第一行是说明（带竖线也算，只要它不像一档），后面不带竖线的行接着说明，其余每行一档 `标签 | 图片 | 默认`；
+ *   图片是本机路径、飞书的图片 key，或 Covey 推给网页时换成的 `img:<编号>`；最多 MAX_STATES 档，标了默认的先显示（没标就第一档）。
+ *   没有说明、没有一档、档太多的，整个围栏照原样是代码块
  * - md：其余的 Markdown（代码块、表格、任务清单都在里面）
  * 块只从不缩进的行首开始（列表项里缩进的引用、围栏算列表项的），代码围栏里的不算；没闭合的围栏、details（还在写、被截断）照原样是 Markdown。
  * 纯函数、不依赖别的模块：node 测试直接转译这个文件。
  */
 
-type RichKind = 'md' | 'callout' | 'details' | 'metrics';
+type RichKind = 'md' | 'callout' | 'details' | 'metrics' | 'figure';
 export type Tone = 'note' | 'tip' | 'important' | 'warning' | 'caution';
 type Metric = [label: string, value: string, delta: string];
+export type FigureState = [label: string, picture: string];
 
 export interface RichBlock {
   kind: RichKind;
@@ -23,10 +27,17 @@ export interface RichBlock {
   body?: string;
   open?: boolean;
   items?: Metric[];
+  caption?: string;
+  states?: FigureState[];
+  pick?: number;
 }
 
 export const TONE_WORDS: Record<Tone, string> = { note: '说明', tip: '提示', important: '重要', warning: '注意', caution: '警告' };
 export const DETAILS_WORD = '详情';
+export const MAX_STATES = 6;
+const DEFAULT_MARKS: string[] = ['默认', 'default'];
+// 一档的图：飞书图片 key、Covey 给网页的 img:<编号>，或本机图片的绝对路径（和 rich_md.py 的 _PICTURE 一样）
+const PICTURE = /^(img_[A-Za-z0-9_-]+|img:[0-9a-f]{8,64}|\/\S*(?:\.png|\.jpg|\.jpeg|\.webp|\.gif))$/iu;
 
 const FENCE = /^( {0,3})(`{3,}|~{3,})(.*)$/u;
 const CALLOUT = /^>[ \t]?\[!(note|tip|important|warning|caution)\][ \t]*(.*)$/iu;
@@ -118,6 +129,32 @@ export function metricItems(body: string): Metric[] {
   return items;
 }
 
+/** figure 块的（说明，各档，先显示哪档）；不是图解（没说明、没一档、档太多、带竖线的行不是一档、多档里有一档没标签）时为 null。
+ *  单独一行只有一张图的，是不带标签的一档 */
+export function figureParts(body: string): { caption: string; states: FigureState[]; pick: number } | null {
+  const caption: string[] = [];
+  const states: FigureState[] = [];
+  let pick = 0;
+  for (const raw of body.split('\n')) {
+    const line: string = raw.trim();
+    if (!line) continue;
+    const c: string[] = PIPE.test(line) ? cells(line) : [];
+    const isState: boolean = c.length >= 2 && PICTURE.test(c[1]);
+    if (!c.length || (!caption.length && !states.length && !isState)) {
+      // 第一行是说明，带不带竖线都算（不像一档时）；单独一行只有一张图的是一档、不带标签
+      if (!c.length && PICTURE.test(line)) states.push(['', line]);
+      else caption.push(line);
+      continue;
+    }
+    if (!isState) return null;
+    if (c.length > 2 && DEFAULT_MARKS.includes(c[2].toLowerCase())) pick = states.length;
+    states.push([c[0], c[1]]);
+  }
+  if (!caption.length || !states.length || states.length > MAX_STATES) return null;
+  if (states.length > 1 && !states.every((x: FigureState) => x[0])) return null;
+  return { caption: caption.join(' '), states, pick };
+}
+
 /** 正文里的 details 写成“加粗标题 + 正文”：details 的正文里不再有 details */
 function flatten(text: string): string {
   const found: RichBlock[] = richBlocks(text);
@@ -149,9 +186,13 @@ export function richBlocks(text: string): RichBlock[] {
       const info: string = fence[3].trim();
       const kind: string = info && !fence[1] ? info.split(/\s+/u)[0].toLowerCase() : '';
       const items: Metric[] = kind === 'metrics' ? metricItems(lines.slice(i + 1, end).join('\n')) : [];
+      const figure = kind === 'figure' ? figureParts(lines.slice(i + 1, end).join('\n')) : null;
       if (items.length) {
         flush();
         out.push({ kind: 'metrics', source: lines.slice(i, end + 1).join('\n'), items });
+      } else if (figure) {
+        flush();
+        out.push({ kind: 'figure', source: lines.slice(i, end + 1).join('\n'), ...figure });
       } else run.push(...lines.slice(i, end + 1));
       i = end + 1;
       continue;
@@ -200,7 +241,7 @@ export function richBlocks(text: string): RichBlock[] {
 export function hasRich(text: string): boolean {
   const body = String(text ?? '');
   const low: string = body.toLowerCase();
-  if (!body.includes('[!') && !low.includes('<details') && !low.includes('metrics')) return false;
+  if (!body.includes('[!') && !low.includes('<details') && !low.includes('metrics') && !low.includes('figure')) return false;
   return richBlocks(body).some((b: RichBlock) => b.kind !== 'md');
 }
 
@@ -209,5 +250,6 @@ export function shape(b: RichBlock): Record<string, unknown> {
   if (b.kind === 'callout') return { kind: b.kind, tone: b.tone, title: b.title, body: b.body };
   if (b.kind === 'details') return { kind: b.kind, title: b.title, body: b.body, open: b.open };
   if (b.kind === 'metrics') return { kind: b.kind, items: b.items };
+  if (b.kind === 'figure') return { kind: b.kind, caption: b.caption, states: b.states, pick: b.pick };
   return { kind: b.kind, source: b.source };
 }

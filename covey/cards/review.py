@@ -402,8 +402,8 @@ def bold_minor_headings(text: str) -> str:
 
 
 _FENCE = re.compile(r" {0,3}(`{3,}|~{3,})([^`]*)")
-# Blocks a single line of which means more than its code: a metric (core/rich_md.py) and a one-line diff.
-KEEP_FENCED = ("metrics", "diff", "patch")
+# Blocks a single line of which means more than its code: a metric or a figure (core/rich_md.py) and a one-line diff.
+KEEP_FENCED = ("metrics", "figure", "diff", "patch")
 
 
 def inline_one_line_code(text: str) -> str:
@@ -502,9 +502,10 @@ def answer_card(text: str, summary: str, tail: list | tuple = (), head: list | t
     cards/answer_card.py topic_head), a click on it opening what the block links to; a speaker whose row does not
     quote the owner (a topic, a lead) has his words under it as one line that opens (cards/answer_card.py
     ``words_fold``). The answer whole (``reply_shown``), a leading "## 结论" left out. ``tail``: what follows the answer (cards/answer_card.py tail: 产物 and the 输入/输出 lines), a card
-    that can be updated then (its 产物 once uploaded). None when it would not fit one card message; it then goes as
-    Markdown."""
+    that can be updated then (its 产物 once uploaded), as one with a figure's state buttons is. None when it would not fit
+    one card message; it then goes as Markdown."""
     from covey.cards.answer_card import words_fold
+    from covey.cards.rich_body import has_figure
 
     headed, given = bool(head), head
     meta, head = split_ask(head)  # The "你问" block goes into the speaker's row (cards/ui.py speaker_row).
@@ -512,14 +513,16 @@ def answer_card(text: str, summary: str, tail: list | tuple = (), head: list | t
     answer = reply_shown(body, ANSWER_ID, rich=rich) if body.strip() else (
         [] if headed else [{"tag": "markdown", "content": "", "text_size": "normal_v2"}])
     elements = [*head, *answer, *tail]
+    # Written again after it went: its 产物 once uploaded (``tail``), a figure's picture on a click (app/clicks/figure_flip.py).
+    changes = bool(tail) or has_figure(answer)
     if meta:
         quoted = role_of(meta.get("who")) == "butler"  # The butler's row quotes his words itself.
         words = [] if quoted else [part for part in (words_fold(meta),) if part]
         words = [part for part in (alongside_line(meta),) if part] + words  # 同时在做：… under the row (U28).
-        built = banded(card([speaker_row(meta), *words, *elements], summary, update_multi=bool(tail),
+        built = banded(card([speaker_row(meta), *words, *elements], summary, update_multi=changes,
                             padding=BODY_PADDING, spacing=BODY_SPACING))
     else:
-        built = banded(card(elements, summary, update_multi=bool(tail)))
+        built = banded(card(elements, summary, update_multi=changes))
     if rich and rich_md.rich(body) and not one_card(built):
         return answer_card(text, summary, tail, given, rich=False)  # Its blocks in words, one markdown element, first.
     return built if len(json.dumps(built, ensure_ascii=False).encode("utf-8")) <= ANSWER_CARD_BYTES else None

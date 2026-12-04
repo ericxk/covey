@@ -19,6 +19,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+from covey.core import rich_md
 from covey.app.turns import answer_cards
 from covey.app.artifact_policy import (MAX_ARTIFACT_BYTES, MAX_DRIVE_ARTIFACT_BYTES, artifact_key, artifact_paths,
                                        config_path, drive_paths, resolve_artifact, zip_directory)
@@ -300,9 +301,9 @@ class Artifacts:
         """``text``, a result too long for a card, as a file in reply to ``job``'s message, or, when ``ctx`` replies
         to none (a quiet butler turn's answer at the top level, app/turns/worker.py top_ctx, D1), to the chat
         itself; whether it went. The file is ``text`` (``write_result_file`` with ``replace``: what goes is what was
-        given, a restored reply over the one sent before it)."""
+        given, a restored reply over the one sent before it), its figures as their captions (a file draws no picture)."""
         key = job_key(job.message_id, job.job_id)
-        path = write_result_file(ctx.state_dir, key, text, replace=True)
+        path = write_result_file(ctx.state_dir, key, rich_md.figure_captions(text), replace=True)
         record = {
             "key": key,
             "workdir": str(ctx.workdir),

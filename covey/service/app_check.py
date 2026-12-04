@@ -25,7 +25,8 @@ from pathlib import Path
 from covey.core import app_manifest
 from covey.core.paths import data_home
 from covey.feishu import slash_commands
-from covey.feishu.app_config import playwright_python, remove, survey
+from covey.core.browser_env import playwright_python
+from covey.feishu.app_config import remove, survey
 from covey.feishu.transport import cli_json, lark_argv
 
 NOTHING, SOMETHING, UNREADABLE = 0, 3, 1

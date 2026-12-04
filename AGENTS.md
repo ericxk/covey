@@ -107,6 +107,7 @@
 | `app/form_cards.py` | Form cards: a card with a record of its own that every click on it reads |
 | `app/harnesses.py` | The Harnesses of one Bridge, one object each |
 | `app/health.py` | Read-only, bounded local health snapshots |
+| `app/kept_cards.py` | The cards a click writes again, kept by their message |
 | `app/launch_models.py` | Local launch choices |
 | `app/menu_panel.py` | A card the bot menu sends to the owner's private chat: no topic, no job, one card a menu click |
 | `app/old_paths.py` | Old import paths of the modules moved into app/'s subpackages, kept for one release |
@@ -160,6 +161,7 @@
 | `app/clicks/agent_command.py` | 直答话题 at the Bridge: `/agent <要做的事>` at a chat's top level opens a topic of its own under that message, past … |
 | `app/clicks/card_routing.py` | Routing what Feishu sends the Bridge |
 | `app/clicks/cards.py` | Cards: the one place that writes a Harness's task and process cards |
+| `app/clicks/figure_flip.py` | A figure's state button: the card shows that state's picture |
 | `app/clicks/fold_close.py` | A fold closed by a click on its text: 这一轮中途的汇报 under a relay |
 | `app/clicks/interaction.py` | Backend event dispatch and task-card callbacks |
 | `app/clicks/task_card.py` | The streaming task card on CardKit |
@@ -473,7 +475,7 @@
 | `core/backup.py` | The daily backup of a state directory |
 | `core/baton.py` | 接力: the members a message went to speak one after another, each on its own, the next one reading what the one … |
 | `core/board_read.py` | What the owner's private chat's topics are doing, as the records say it |
-| `core/browser_env.py` | Where the headless browser lives and how it starts |
+| `core/browser_env.py` | Where the headless browser lives and how it starts, and which interpreter has Playwright (`playwright_python`) |
 | `core/butler.py` | The butler (管家): the owner's private chat with the bot, at its top level, talks to one long-lived Claude Code … |
 | `core/butler_mcp.py` | The MCP server in the butler's session, run as bin/covey_butler_mcp.py by the Claude Code of a butler job |
 | `core/butler_opened.py` | The butler's requests that opened, forked or handed on to a topic |
@@ -512,6 +514,8 @@
 | `core/extensions.py` | Optional extension packages: which are enabled, where they are found, the data and features they add |
 | `core/failure.py` | Why a turn did not succeed and what can be done next, in plain words |
 | `core/failure_rules.py` | What a failure's words, or the structured code it came with, mean in Covey's failure codes or in a reason of … |
+| `core/figure.py` | `covey figure`: `guide` prints how a figure is drawn and put in a reply |
+| `core/figure_shot.py` | The screenshots of `covey figure render`, run alone by the interpreter that has Playwright with `-I` |
 | `core/file_cache.py` | The Bridge's copy of the small files its web page and boards look at on every pass (the page's config … |
 | `core/file_lock.py` | Explicit host-local lock files |
 | `core/first_import.py` | 首次导入, its first part (no model, nothing sent to Feishu) |
@@ -809,7 +813,7 @@
 
 ### bin
 
-入口壳，只解析参数后调 `covey` 里的函数：`agy_as.py`、`covey_app_console.py`、`covey_app_setup.py`、`covey_bridge.py`、`covey_butler_mcp.py`、`covey_device.py`、`covey_devices.py`、`covey_doctor.py`、`covey_feishu_web.py`、`covey_git_guard.py`、`covey_history.py`、`covey_import.py`、`covey_inbound.py`、`covey_install.py`、`covey_install_browser.py`、`covey_ledger.py`、`covey_maintenance.py`、`covey_memguard.py`、`covey_memory.py`、`covey_pairing.py`、`covey_paths.py`、`covey_plugins.py`、`covey_repo.py`、`covey_runner.py`、`covey_service.py`、`covey_service_install.py`、`covey_tool_guard.py`、`covey_workspace_reader.py`、`covey_workspaces.py`。
+入口壳，只解析参数后调 `covey` 里的函数：`agy_as.py`、`covey_app_console.py`、`covey_app_setup.py`、`covey_bridge.py`、`covey_butler_mcp.py`、`covey_device.py`、`covey_devices.py`、`covey_doctor.py`、`covey_feishu_web.py`、`covey_figure.py`、`covey_git_guard.py`、`covey_history.py`、`covey_import.py`、`covey_inbound.py`、`covey_install.py`、`covey_install_browser.py`、`covey_ledger.py`、`covey_maintenance.py`、`covey_memguard.py`、`covey_memory.py`、`covey_pairing.py`、`covey_paths.py`、`covey_plugins.py`、`covey_repo.py`、`covey_runner.py`、`covey_service.py`、`covey_service_install.py`、`covey_tool_guard.py`、`covey_workspace_reader.py`、`covey_workspaces.py`。
 <!-- code-map:end -->
 
 ## 最容易改坏的规则

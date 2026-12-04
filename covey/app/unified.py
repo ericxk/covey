@@ -130,7 +130,7 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
     PANELS = ('proxy.panel', 'proxy.resend', 'proxy.owner_send', 'nodes.panel',
               'butler_panel', 'settings_hub', 'settings_hub.memory', 'overview', 'digest', 'app_setup', 'welcome',
               'group_menu', 'project_talk', 'project_tidy', 'topic_promote', 'collab.cards', 'quick_ask', 'web_login',
-              'fold_close', 'batch_switch', 'first_import')
+              'fold_close', 'figure_flip', 'batch_switch', 'first_import')
 
     # What only the Bridge uses, built by _build_parts: at once in the Bridge (the default), on first use in a
     # task runner (``task_runner=True``), which rarely meets any of it.
@@ -140,7 +140,7 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
              'topic_seen', 'app_setup', 'dispatch_cards', 'project_cards', 'project_talk', 'lead_mentions', 'projects', 'project_tidy',
              'topic_promote',
              'project_loop', 'devices', 'nodes', 'web_sync', 'web_login', 'source_watch', 'extension_features', 'features', 'menu', 'group_menu', 'group_boards',
-             'welcome', 'revisits', 'schedules', 'collab', 'discussions', 'quick_ask', 'fold_close', 'owner_ledger', 'quota_watch', 'batch_switch',
+             'welcome', 'revisits', 'schedules', 'collab', 'discussions', 'quick_ask', 'fold_close', 'figure_flip', 'owner_ledger', 'quota_watch', 'batch_switch',
              'first_import')
 
     def __init__(self, *, script_path, component_factory=components, task_runner=False):
@@ -270,6 +270,9 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
             # A fold closed by a click on its text (app/clicks/fold_close.py).
             from covey.app.clicks.fold_close import FoldClose
             self.fold_close = FoldClose(self.runtime, self.messenger)
+            # A figure's state button: the card shows that state's picture (app/clicks/figure_flip.py).
+            from covey.app.clicks.figure_flip import FigureFlip
+            self.figure_flip = FigureFlip(self.runtime, self.messenger)
             # 批量换配置 (app/butler/batch_switch.py): the card the butler's or a lead's topics_switch sends, and the owner's clicks on it.
             from covey.app.butler.batch_switch import BatchSwitch
             self.batch_switch = BatchSwitch(self.runtime, self.topics, self.messenger)

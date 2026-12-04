@@ -683,6 +683,14 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
 - **开新话题的菜单**：`launch.models[]` 多 `compaction`。
 - **兼容**：都是可选字段。旧 Covey 不推时网页照旧：名字按 `harness` 认 Claude Code、Codex、Antigravity（`lib.ts` 的 `harnessName`），额度按 `kind` 为 `agy` 认账号池，补充不提示；这两处兜底带 `compat` 注释，在用的 Covey 都报到 v62 以后再预告一个版本删。旧网页不认新字段，照旧。
 
+### 数据约定 v65：图解
+
+回答里的图解（富文本块 `figure`，[docs/ui.md 2.6](ui.md#26-富文本块卡片和网页)）在网页上也画：图加一排分段按钮，本页切换。
+
+- **正文**：回答那一轮的 `body` 里，图解每一档的本机图片路径换成 `img:<id>`（`id` 同 v19 的图片编号，`app/web/web_collect.py` 的 `figure_words`）；图同 v19 的图片一样传（缩略图和大图、留 90 天），不进这一轮的 `images`。传上去之前网页取图得 404，照 v19 的重试再取。
+- **网页**：`richBlocks.ts` 认 `figure` 块（规则和 Bridge 的 `core/rich_md.py` 一样），`TurnImages.tsx` 的 `FigureImages` 画选中那一档（宽到 360 按原比例）、上面一排分段按钮（不发请求）、说明在下面，点图看大图能翻到别的档；不是 `img:` 的档（飞书的图片 key）不画。
+- **兼容**：只对说了 v65 及以上的网页这样推（`core/web_sync.py` 的 `FIGURES_FROM`，`WebSync.page_says`；换了版本的网页重推话题，`look_rev` 带着它）。旧网页收到的正文里，图解是它的说明加一行“（这里有一张图解，在飞书里看）”；本机路径从不进网页。
+
 ### 设置快照里的「能做什么」（`SettingsData.about`）
 
 设置快照（`settings` 条目，`SettingsData`）顶层新增可选字段 `about`，复用设置卡「诊断 → 能做什么」（`app/panels/about_panel.py` 的 `facts`）的结构，供网页 `/settings/about` 直接渲染机器的真实能力清单，不再需要把 24 项功能与 `COVEY_*` 环境变量塞在飞书卡片里：
@@ -818,5 +826,6 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
 | v62 | Harness 能力契约（[数据约定 v62](#数据约定-v62harness-能力契约)）：话题条目多 `harness_title`、`actions`，额度来源多 `rotates`，`launch.models` 多 `compaction`；网页按 `actions` 决定交互（在做时没有 `steer` 明说会排到下一轮），不按 Harness 的名字猜，可选 |
 | v63 | 周期任务的条件满足时（[数据约定 v63](#数据约定-v63周期任务的条件满足时)）：规则多 `check`（`minutes`），条目多 `check`，`limits` 多 `check`，发件 `schedule_save` 多 `check`；可选 |
 | v64 | 扩展自己的设置（[数据约定 v64](#数据约定-v64扩展自己的设置)）：`settings` 条目的配置页多 `extensions`，发件 `settings` 多 `what: extension`；另在 `settings` 顶层带可选的 `about`（[设置快照里的「能做什么」](#设置快照里的能做什么settingsdataabout)），均可选 |
+| v65 | 图解（[数据约定 v65](#数据约定-v65图解)）：回答正文里 `figure` 块的图片写成 `img:<id>`，网页画图和分段切换；旧网页收到说明加一行提示 |
 
 敏感词脱敏下线后版本不升：上表里 v14（`terms`）、v15（脱敏记录）、v36（负责人换配置的脱敏）提到的脱敏字段，以及 `config`、`ran_with`、`launch.models`、`switch`、`launch` 里的 `redaction`，新版 Covey 不再推、不再要求；网页两头都容忍旧数据里还带着它们，`settings` 的 `redaction`、`terms` 两种改动回“敏感词脱敏已下线”被拒。

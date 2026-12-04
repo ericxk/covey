@@ -27,7 +27,8 @@ import hashlib
 import json
 from pathlib import Path
 
-from covey.core.rich_md import card_markdown, rich
+from covey.core.rich_md import card_markdown, figure_captions, rich
+from covey.app import kept_cards
 from covey.app.turns import answer_cards, reply_docs
 from covey.app.access import Access
 from covey.app.artifacts import answer_files
@@ -35,6 +36,7 @@ from covey.cards.answer_card import tail as answer_tail, topic_head
 from covey.cards.answer_card import tail_card as answer_tail_card
 from covey.cards.elements import md
 from covey.cards.pages import MAX_PAGES, fits
+from covey.cards.rich_body import has_figure
 from covey.cards.ui import banded
 from covey.core import memory_words, placement
 from covey.core.jobs import job_key
@@ -43,6 +45,7 @@ from covey.core.saved_results import FILE_BYTES
 from covey.core.state import read_object, write_json
 from covey.core.topics import topic_label, topic_title
 from covey.core.trace_store import load_trace
+from covey.feishu.outgoing_images import figure_images
 
 OUTGOING = "outgoing"  # The answer-cards record's field ``keep`` writes.
 TAIL_LEAD = "上面是这一轮的回答，产物和详情在这里"
@@ -109,6 +112,7 @@ def plan(ctx, job_id, status, reply, text, *, key, file, top, tail, head, bare, 
     # 全文文档 (长回答 on the 设置 page): a long reply's card keeps its conclusion and a link to the whole of it.
     text = reply_docs.shown(ctx.state_dir, getattr(ctx, "profile", None), text, chat_id=chat_id,
                             title=reply_docs.title_of(label, text), log=log)
+    text = figure_images(text, getattr(ctx, "profile", None))  # A figure's pictures up first: the card draws their keys.
     built = answer_cards.saved_answer_card(ctx, job_id, status, reply, text, tail, head, bare=bare)
     built = linked(ctx, chat_id, built)
     if fits(built):
@@ -121,7 +125,7 @@ def plan(ctx, job_id, status, reply, text, *, key, file, top, tail, head, bare, 
                                           finish=lambda page: linked(ctx, chat_id, page))
     if len(cut.pages) > MAX_PAGES:
         # Past MAX_PAGES cards (docs/ui.md U10, B12): send the full text as a file and keep the conclusion on the card.
-        brief = reply_docs.brief(text) or str(text)[:reply_docs.OPENING]
+        brief = reply_docs.brief(text) or figure_captions(str(text))[:reply_docs.OPENING]
         lead = TOP_FILE_LEAD if top else "回答超过 5 页，全文作为文件发在上面；产物和详情在这里"
         small = banded(answer_tail_card([*head, md(brief), *tail], f"{label} · 结论与详情", lead, words=True))
         return signed(Outgoing(key, top, True, None, small, files, upload_status), authorized)
@@ -221,6 +225,8 @@ def send_saved(ctx, job, text, outgoing, *, send, artifacts, log):
     elif outgoing.pages:
         delivered, sent = send_pages(where, job.chat_id, outgoing, send)
         message = sent[0] if sent else ""
+        for page, message_id in zip(outgoing.pages, sent):  # A figure's buttons change its card (app/clicks/figure_flip.py).
+            kept_cards.remember(ctx.state_dir, message_id, page["card"], key)
         if delivered and not apart and sent and sent[-1]:
             answer_cards.register(ctx.state_dir, key, "answer", sent[-1], outgoing.pages[-1]["card"], outgoing.status)
     else:
@@ -229,8 +235,12 @@ def send_saved(ctx, job, text, outgoing, *, send, artifacts, log):
         shown = card_markdown(text) if rich(text) else text
         delivered = send(where, job.chat_id, shown, outgoing.key, card=outgoing.answer, on_card=sent.append)
         message = sent[0] if sent else ""
+        kept_cards.remember(ctx.state_dir, message, outgoing.answer, key)  # Kept only when a click changes it.
         if sent and outgoing.files and not apart:
             answer_cards.register(ctx.state_dir, key, "answer", sent[0], outgoing.answer, outgoing.status)
+        elif message and not apart and has_figure(outgoing.answer):
+            # Listed too, so its memory lines (put_memory) and a figure's click (app/clicks/figure_flip.py) write one card.
+            answer_cards.register(ctx.state_dir, key, answer_cards.FIGURE, message, outgoing.answer)
     if delivered and outgoing.tail is not None:
         # A file, or cards that could not hold them too: its 产物 and 输入/输出 follow on a small card.
         label = label_of(where, job.job_id)

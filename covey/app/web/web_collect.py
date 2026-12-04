@@ -33,6 +33,8 @@ from covey.core.jobs import job_key, select_job_records, topic_job_records
 from covey.core.metrics import run_start, timings_of
 from covey.core.model_names import model_name
 from covey.core.state import epoch_seconds, read_object
+from covey.core import rich_md
+from covey.core.figure import made as figure_made
 from covey.core.text import local_links
 from covey.core.statuses import ENDED, NOT_ENDED, OPEN_QUESTIONS, RUNNING
 from covey.core.store import directory_store
@@ -152,6 +154,7 @@ def steps_expired(turn, now) -> bool:
     keeps it, as does any turn while ``now`` is not known."""
     ended = turn.get("ended_at") or 0
     return bool(ended) and bool(now) and now - float(ended) > STEPS_SECONDS
+FIGURE_ON_FEISHU = "（这里有一张图解，在飞书里看）"  # A figure on a page older than FIGURES_FROM: its caption and this.
 
 
 class Shared:
@@ -185,6 +188,7 @@ class Shared:
         # The groups whose topics go to the page beside the chat's (WebSync.group_scope, set before each look): chat_id -> its view,
         # {key, space, name, open_url, names, left}; {} (no group) for a page older than GROUPS_FROM or a config that says no.
         self.scope = {}
+        self.page_figures = False  # Whether the page draws 图解 (data contract FIGURES_FROM), set with ``scope`` before each look.
         self.board_at = -math.inf  # ``now`` of the last look that read the board (Collector.read_board), the quick look's or the pass's.
         self.pushed_topics, self.pass_seen, self.pushed_collabs = set(), set(), set()
         # topic id -> the left-behind thread stuck reading it, or a tuple of them (a quick look's, then a touch's or a reread's, app/web/web_sync.py):
@@ -754,7 +758,7 @@ class Collector:
         from covey.core import project_proposals
 
         self.look_rev = web_sync.rev([projects.enabled(), project_proposals.enabled(), revisits.enabled(), owner_send.enabled(),
-                                      turn_source.enabled(), pins.laid(), self.images is not None, self.menu()])
+                                      turn_source.enabled(), pins.laid(), self.images is not None, self.menu(), self.shared.page_figures])
         self.later = self.folder(Path(state) / revisits.FOLDER, stamps_by_name) if revisits.enabled() else {}
         self.drafts = self.folder(owner_send_records.folder(state), drafts_by_topic) if owner_send.enabled() else {}
 
@@ -1436,7 +1440,10 @@ class Collector:
             owner = row.get("role") == "user"
             if owner:
                 row = self.owner_row(row, topic, at, job)
-            body = row.get("display_content") if owner and row.get("display_content") else row.get("content")
+            if owner:
+                body = row.get("display_content") if row.get("display_content") else row.get("content")
+            else:
+                body = self.figure_words(row.get("content"), topic, at)
             data = {"role": "owner" if owner else "agent", "body": web_sync.clip(body), "status": "done", "job_id": "",
                     "started_at": at, "ended_at": at, "artifacts": []}
             if owner:
@@ -1466,6 +1473,32 @@ class Collector:
                 return
         if message_id:
             by_message[message_id] = data
+
+    def figure_words(self, text, topic, at) -> str:
+        """An agent's words ``text`` as the page draws its figures (core/rich_md.py figure, data contract FIGURES_FROM): each
+        local picture by its id (``img:<id>``; it goes up as a turn's images do, web_images.WebImages.refs, the page fetching it
+        again until it is there), for a page that draws figures; for an older page, or one without images, a figure is its
+        caption and a line that it shows on Feishu. No local path reaches the page; a picture ``covey figure`` did not draw
+        (core/figure.py made; an uploaded Feishu key too) or one past the days the page keeps images is left out."""
+        text = str(text or "")
+        for block in rich_md.figures(text):
+            rows = []
+            for n, (label, picture) in enumerate(block.states if self.shared.page_figures and self.images is not None else ()):
+                path = Path(picture)
+                ident = self.images.known(path) if figure_made(path) else None  # Only what ``covey figure`` drew.
+                if ident is None or ident in self.images.bad:
+                    continue
+                sent = self.images.refs([(path, label)], "figure", topic, at, self.now)  # Sent with the turns' images.
+                if sent and sent[0].get("gone"):
+                    continue  # Older than the page keeps an image (web_images.KEEP_DAYS): never fetched again.
+                rows.append((label, f"img:{ident}", n == block.pick))
+            if rows and not any(first for _, _, first in rows):
+                rows[0] = (*rows[0][:2], True)
+            lines = [picture if not label else f"{label} | {picture}" + (" | 默认" if first and len(rows) > 1 else "")
+                     for label, picture, first in rows]
+            shown = "\n".join(["```figure", block.caption, *lines, "```"]) if rows else f"{block.caption}\n\n{FIGURE_ON_FEISHU}"
+            text = text.replace(block.source, shown, 1)
+        return text
 
     def owner_row(self, row, topic, at, job=None) -> dict:
         """The owner's history line ``row`` as the page gets it: its words without local paths (web_images.scrub: the attachment
@@ -1526,7 +1559,8 @@ class Collector:
             waking = False
             if key:
                 shown.add(key)
-            data = {"role": "agent", "body": web_sync.clip(row.get("content")), "status": "done", "job_id": "", "started_at": at,
+            data = {"role": "agent", "body": web_sync.clip(self.figure_words(row.get("content"), topic, at)), "status": "done",
+                    "job_id": "", "started_at": at,
                     "ended_at": at, "artifacts": []}
             web_pairing.put_answers(data, answered, job, False)
             if job is not None:

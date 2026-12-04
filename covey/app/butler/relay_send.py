@@ -15,7 +15,8 @@ import copy
 import time
 from pathlib import Path
 
-from covey.app.clicks import fold_close
+from covey.feishu.outgoing_images import figure_images
+from covey.app import kept_cards
 from covey.app.turns import answer_cards
 from covey.app.butler.relay_targets import ask_for, turn_card
 from covey.cards.answer_card import ARTIFACTS_ID, tail as answer_tail, tail_card
@@ -25,6 +26,7 @@ from covey.cards.relay_card import (DONE as DONE_OUTCOME, HINT_ID, STOPPED as ST
                                     merged_card, relay_card, relay_pages, reply_hint, summary)
 from covey.cards.review import FOLD_ID, answer_lead
 from covey.core import background, butler
+from covey.core import rich_md
 from covey.core.failure import HEADLINE_CHARS
 from covey.core.jobs import job_field
 from covey.core.locks import resource_lock
@@ -222,6 +224,8 @@ def _made(state_dir, job, target, outcome, profile, log, facts):
 
         facts = {**facts, "text": reply_docs.shown(state_dir, profile, facts["text"], chat_id=str(target.get("chat_id") or ""),
                                                    title=reply_docs.title_of(target.get("label"), facts["text"]), log=log)}
+    if facts.get("text"):  # A figure's pictures go up first: the card draws their keys (feishu/outgoing_images.py).
+        facts = {**facts, "text": figure_images(facts["text"], profile)}
     built, text = relay_card(target["label"], outcome, url=url, avatar=picture, **facts)
     links, chat = {topic: card}, target["chat_id"]
     built, text = linked(state_dir, chat, built, text, profile, cards=links)
@@ -252,7 +256,7 @@ def capped(text) -> str:
     (app/turns/reply_docs.py brief), else its first characters, and a grey line saying where the whole is."""
     from covey.app.turns import reply_docs  # A layer above app/butler: imported when used.
 
-    shown = reply_docs.brief(text) or str(text)[:reply_docs.OPENING]
+    shown = reply_docs.brief(text) or rich_md.figure_captions(str(text))[:reply_docs.OPENING]
     return shown.rstrip() + "\n\n" + grey(FULL_IN_FILE)
 
 
@@ -319,9 +323,9 @@ def _send(state_dir, taken, key, target, outcome, send, made, profile, log):
         ok, how, error = False, UNCERTAIN, type(exc).__name__
     # Its 这一轮中途的汇报 closes on a click on its text, on whichever of its cards they went.
     for page, message_id in zip(cut.pages if cut else (), sent):
-        fold_close.remember(state_dir, message_id, page.card, key)
+        kept_cards.remember(state_dir, message_id, page.card, key)
     if ok and sent and built is not None:
-        fold_close.remember(state_dir, sent[-1], built, key)
+        kept_cards.remember(state_dir, sent[-1], built, key)
     if ok and sent and built is not None and facts.get("files"):
         # Its 产物 brought up to date once uploaded (app/turns/answer_cards.py refresh).
         answer_cards.register(state_dir, key, "relay", sent[-1], built, facts.get("files_status"))

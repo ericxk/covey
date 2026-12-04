@@ -484,7 +484,7 @@ class WebSync:
         self.images_ready()
         collector, sent = self.collector, self.sent
         now = time.time() if now is None else now
-        self.shared.scope = self.group_scope()
+        self.shared.scope, self.shared.page_figures = self.group_scope(), self.page_says(web_sync.FIGURES_FROM)
         try:
             with store.bounded(HOT_WAIT):
                 items = collector.collect_hot(chat, now)
@@ -508,6 +508,12 @@ class WebSync:
                     each["data"]["avatar"] = name
                     each["rev"] = web_sync.rev(each["data"])
         return self.post_hot(collector, sent)
+
+    def page_says(self, version) -> bool:
+        """Whether the page said data contract ``version`` or a newer one (``page_contract``)."""
+        with self.contract_lock:
+            page = self.page_contract
+        return page is not None and page >= version
 
     def group_scope(self) -> dict:
         """The groups whose topics go to the page (data contract v61): chat_id -> its view {key, space, name, open_url, names, left}
@@ -1139,7 +1145,7 @@ class WebSync:
         self.images_ready()
         passer, sent = self.passer, self.sent
         now = time.time() if now is None else now
-        self.shared.scope = self.group_scope()
+        self.shared.scope, self.shared.page_figures = self.group_scope(), self.page_says(web_sync.FIGURES_FROM)
         # A full pass is due (or the groups shown changed) and none is under way.
         full = not passer.pass_left and (now - self.last_full >= FULL_SECONDS or self.scope_moved)
         if full:

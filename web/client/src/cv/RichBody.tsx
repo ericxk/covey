@@ -3,11 +3,12 @@ import { Check, Copy, Info, Lightbulb, MessageSquareWarning, OctagonAlert, Trian
 import { DETAILS_WORD, TONE_WORDS, hasRich, richBlocks, type RichBlock, type Tone } from './richBlocks';
 import './rich.css';
 import { copyText } from '@client/src/lib/clipboard';
+import { FigureImages } from './TurnImages';
 
 /**
  * 富文本块的样子（covey docs/ui.md 富文本块，T943）。切块在 richBlocks.ts（和 Bridge 一样的规则），这里只画：
  * 提示框是左边一条细色条、图标加类型词，不套底色；折叠块是原生 <details>（点开的状态由浏览器记着，每秒的快照重画不会把它收起来）；
- * 指标条是一行等宽的小格，手机上两列。块里的普通 Markdown 交回 Md 画（render），不开 rehype-raw，不用 dangerouslySetInnerHTML。
+ * 指标条是一行等宽的小格，手机上两列；图解是图加一排分段按钮（TurnImages.tsx FigureImages）。块里的普通 Markdown 交回 Md 画（render），不开 rehype-raw，不用 dangerouslySetInnerHTML。
  */
 
 const TONE_ICONS: Record<Tone, React.FC<{ className?: string }>> = {
@@ -86,6 +87,9 @@ export const RichBody: React.FC<{ blocks: RichBlock[]; render: (md: string) => R
             ))}
           </dl>
         );
+      }
+      if (b.kind === 'figure') {
+        return <FigureImages key={i} caption={b.caption ?? ''} states={b.states ?? []} pick={b.pick ?? 0} />;
       }
       return <React.Fragment key={i}>{render(b.source)}</React.Fragment>;
     })}

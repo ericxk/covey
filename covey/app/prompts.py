@@ -19,6 +19,7 @@ from typing import Any
 from covey.cards.review import render_history
 from covey.core.process_env import env_flag
 from covey.core import extensions, knowledge, projects, schedules, topic_first, turn_source
+from covey.core import figure as core_figure
 from covey.core import memory as core_memory
 from covey.core.text import short_count, stamp
 from covey.core.checkpoint import ASK_SHORT, checkpoint_rules
@@ -55,6 +56,10 @@ def search_rules() -> tuple[str, ...]:
 RICH_RULE = ("- 只有长的交付和几种方案的对比才用这几种块，其余回答不用："
              "提示框（`> [!NOTE]`/`[!WARNING]`，最多两个）、折叠块（`<details><summary>标题</summary>...</details>` 收起十几行以上的日志或清单，结论放外面）、"
              "`- [ ]` 清单或 `metrics` 指标条（只放实测数），块里不再套块。")
+# 图解 (core/figure.py, COVEY_FIGURES, default off): beside RICH_RULE in a topic's first message when it is on; the
+# whole way of drawing one is in ``covey figure guide``, read when a figure is wanted, not carried by every turn.
+FIGURE_RULE = ("- 讲机制、讲参数怎么影响结果，看图比读字快的时候，可以画一张图解：先跑 `covey figure guide` 照着画、出图、看一眼图再放进回答；"
+               "一条回答最多一张，图里的数字要算出来或实测过，结论照样写在正文。")
 
 
 # How a reply reads, by what it is for: positive partner tone, short paragraphs, no negative anti-pattern priming.
@@ -172,6 +177,7 @@ def constraints(backend_name: str, runtime_note: str = "", notes: tuple[str, ...
         "- 结论和数字只写查到的、跑出来的，推算的标明是推算；提交成功、排队中、进程还在、HTTP 200 都不算做完。",
         *WRITING_RULES,
         *((RICH_RULE,) if topic else ()),
+        *((FIGURE_RULE,) if topic and core_figure.enabled() else ()),  # COVEY_FIGURES off: the rules as they were.
         "- " + STYLE_RULE,
         f"- 你在飞书桥接器里运行，{runtime_note}。",
         *((WORK_RULE,) if topic else ()),

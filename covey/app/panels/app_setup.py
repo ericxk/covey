@@ -33,7 +33,8 @@ from covey.core.web_profile import web_profile
 from covey.core.process import stop_group
 from covey.core.state import claim_once, read_object, utc_now_iso, write_json
 from covey.feishu import slash_commands
-from covey.feishu.app_config import PYTHON_ENV, playwright_python, remove, survey
+from covey.core.browser_env import PYTHON_ENV, playwright_python
+from covey.feishu.app_config import remove, survey
 from covey.feishu.transport import lark_argv, run_cli
 
 ENV = "COVEY_APP_CHECK"
