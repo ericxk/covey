@@ -425,8 +425,33 @@
 
 .cv.cv .a-side .a-tlogo .dot.tone-running,
 .cv.cv.light:not(.m) .a-side :is(.a-tp.on, .a-grph.on, .ss-row.on) .a-tlogo .dot.tone-running {
-  background: var(--run);
-  border: 0;
+  width: 10px;
+  height: 10px;
+  background: transparent;
+  border: 2px solid color-mix(in srgb, var(--run) 26%, transparent);
+  border-top-color: var(--run);
+  border-right-color: var(--run);
+  animation: spin-l 120s linear infinite;
+}
+
+.cv.cv .a-side .a-project-avatar i.tone-running,
+.cv.cv.light:not(.m) .a-side .a-project-avatar i.tone-running {
+  width: 11px;
+  height: 11px;
+  right: -3px;
+  bottom: -3px;
+  background: var(--side);
+  border: 2px solid color-mix(in srgb, var(--run) 28%, transparent);
+  border-top-color: var(--run);
+  border-right-color: var(--run);
+  box-shadow: 0 0 0 2px var(--side);
+  animation: spin-l 120s linear infinite;
+}
+
+.cv.cv .a-side .a-grph.on .a-project-avatar i.tone-running,
+.cv.cv.light:not(.m) .a-side .a-grph.on .a-project-avatar i.tone-running {
+  background: var(--bg-canvas);
+  box-shadow: 0 0 0 2px var(--bg-canvas);
 }
 
 .cv.cv .tl-logo .tl-in .dot {
@@ -434,7 +459,12 @@
 }
 
 .cv.cv .tl-logo .tl-in .dot.tone-running {
+  width: 10px;
+  height: 10px;
   background: var(--bg-canvas, var(--bg));
+  border: 2px solid color-mix(in srgb, var(--run) 26%, transparent);
+  border-top-color: var(--run);
+  border-right-color: var(--run);
 }
 
 .cv.cv .side.mini .a-tlogo {
@@ -449,6 +479,34 @@
   width: 6px;
   height: 6px;
   box-shadow: 0 0 0 1.5px var(--side);
+}
+
+.cv.cv .side.mini .a-tlogo .dot.tone-running {
+  right: -3px;
+  bottom: -3px;
+  width: 9px;
+  height: 9px;
+  background: var(--side);
+  box-shadow: 0 0 0 1.5px var(--side);
+}
+
+.cv .nb-trow .dot.tone-running {
+  width: 10px;
+  height: 10px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cv.cv .a-side .a-tlogo .dot.tone-running,
+  .cv.cv.light:not(.m) .a-side :is(.a-tp.on, .a-grph.on, .ss-row.on) .a-tlogo .dot.tone-running,
+  .cv.cv .a-side .a-project-avatar i.tone-running,
+  .cv.cv.light:not(.m) .a-side .a-project-avatar i.tone-running,
+  .cv.cv .tl-logo .tl-in .dot.tone-running,
+  .cv.cv .side.mini .a-tlogo .dot.tone-running,
+  .cv .wt-link .dot.tone-running {
+    animation: none;
+    border: 0;
+    background: var(--run);
+  }
 }
 
 .cv.cv .side.mini .a-tlogo .a-tbadge:not(.none) {
@@ -545,6 +603,42 @@
   box-shadow: 0 0 0 1px var(--line);
 }
 
+.cv .wt-strip-wrap {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  display: flex;
+}
+
+.cv .wt-strip-wrap::before,
+.cv .wt-strip-wrap::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 20px;
+  pointer-events: none;
+  z-index: 2;
+  opacity: 0;
+  transition: opacity 0.15s ease;
+}
+
+.cv .wt-strip-wrap::before {
+  left: 0;
+  background: linear-gradient(to right, var(--bg-tabbar) 15%, transparent);
+}
+
+.cv .wt-strip-wrap::after {
+  right: 0;
+  background: linear-gradient(to left, var(--bg-tabbar) 15%, transparent);
+}
+
+.cv .wt-strip-wrap.fade-l::before,
+.cv .wt-strip-wrap.fade-r::after {
+  opacity: 1;
+}
+
 .cv .wt-strip {
   flex: 1;
   min-width: 0;
@@ -596,6 +690,21 @@
   font-weight: 600;
 }
 
+.cv .wt-tab.dragging {
+  position: relative;
+  z-index: 4;
+  background: var(--bg-canvas);
+  color: var(--t1);
+  border-color: var(--line2);
+  box-shadow: 0 4px 12px rgb(0 0 0 / 12%);
+  cursor: grabbing;
+}
+
+.cv .wt-bar.is-dragging,
+.cv .wt-bar.is-dragging .wt-link {
+  cursor: grabbing;
+}
+
 .cv .wt-link {
   flex: 1;
   min-width: 0;
@@ -612,6 +721,16 @@
   width: 6px;
   height: 6px;
   flex: none;
+}
+
+.cv .wt-link .dot.tone-running {
+  width: 10px;
+  height: 10px;
+  background: transparent;
+  border: 2px solid color-mix(in srgb, var(--run) 26%, transparent);
+  border-top-color: var(--run);
+  border-right-color: var(--run);
+  animation: spin-l 120s linear infinite;
 }
 
 .cv .wt-ic {
@@ -662,23 +781,84 @@
   opacity: 1;
 }
 
-.cv .wt-clear {
+.cv .wt-more {
   flex: none;
-  height: 24px;
-  padding: 0 8px;
-  margin-bottom: 8px;
-  border-radius: 4px;
+  width: 28px;
+  height: 28px;
+  margin-bottom: 6px;
+  border-radius: 6px;
   border: 0;
-  background: none;
+  background: transparent;
   color: var(--t3);
-  font-size: 12px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.cv .wt-more svg {
+  width: 14px;
+  height: 14px;
+}
+
+.cv .wt-more:hover,
+.cv .wt-more.on {
+  background: var(--hover);
+  color: var(--t1);
+}
+
+.cv .wt-menu {
+  padding: 4px;
+  border-radius: 8px;
+  background: var(--s1);
+  border: 1px solid var(--line2);
+  box-shadow: 0 8px 24px rgb(0 0 0 / 18%);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.cv.light .wt-menu {
+  background: var(--bg-canvas);
+  box-shadow: 0 8px 24px rgb(15 23 42 / 12%);
+}
+
+.cv .wt-mi {
+  width: 100%;
+  min-height: 30px;
+  padding: 4px 10px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--t1);
+  font-size: 13px;
+  text-align: left;
   cursor: pointer;
   white-space: nowrap;
 }
 
-.cv .wt-clear:hover {
+.cv .wt-mi:hover:not(:disabled) {
   background: var(--hover);
-  color: var(--t1);
+}
+
+.cv .wt-mi:disabled {
+  color: var(--t3);
+  opacity: 0.48;
+  cursor: default;
+}
+
+.cv .wt-mi.danger:not(:disabled) {
+  color: var(--fail);
+}
+
+.cv .wt-mi.danger:hover:not(:disabled) {
+  background: var(--stop-bg);
+}
+
+.cv .wt-msep {
+  height: 1px;
+  margin: 2px 6px;
+  background: var(--line);
 }
 
 /* ---------- 4. 左侧常驻专项树 + 一键状态筛选条 ---------- */

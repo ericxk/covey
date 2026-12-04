@@ -297,3 +297,65 @@ test('手机端与全站列表页统一恢复确定性彩色 Txxx 胶囊，不�
   assert.doesNotMatch(css, /\.nb-board[^{]*\.a-tbadge[^{]*\{[^}]*background:\s*transparent/u);
   assert.match(css, /\.qs-row\.on \.qs-ic \.a-tbadge:not\(\.none\)/u);
 });
+
+test('工作标签栏菜单操作与拖拽排序纯函数（关闭其他/右侧/全部、reorderTabs 与快捷键随顺序生效）', () => {
+  const base = [
+    { type: 'topic', key: 't1' },
+    { type: 'project', key: 'p1' },
+    { type: 'topic', key: 't2' },
+    { type: 'topic', key: 't3' },
+  ];
+  // 拖拽重排：把 t3 移到第 1 位，边界夹紧，无变化返回原引用
+  const moved = WT.reorderTabs(base, 'topic:t3', 0);
+  assert.deepEqual(moved.map(WT.tabId), ['topic:t3', 'topic:t1', 'project:p1', 'topic:t2']);
+  assert.equal(WT.reorderTabs(base, 'topic:t1', 0), base);
+  assert.deepEqual(WT.reorderTabs(base, 'topic:t1', 99).map(WT.tabId), ['project:p1', 'topic:t2', 'topic:t3', 'topic:t1']);
+  // 快捷键按新顺序生效
+  const hit1 = WT.matchTabShortcut({ key: '1', code: 'Digit1', ctrlKey: false, metaKey: false, altKey: true, shiftKey: false }, moved, 'topic:t1', true);
+  assert.deepEqual(hit1, { type: 'switch', tab: { type: 'topic', key: 't3' } });
+
+  // 关闭其他标签：右键非当前标签时自动切去保留的那一个
+  const o1 = WT.removeOtherTabs(base, { type: 'project', key: 'p1' }, '/topics/t3');
+  assert.deepEqual(o1.tabs.map(WT.tabId), ['project:p1']);
+  assert.equal(o1.nextPath, '/projects/p1');
+  const o2 = WT.removeOtherTabs(base, { type: 'topic', key: 't1' }, '/topics/t1');
+  assert.equal(o2.nextPath, null);
+
+  // 关闭右侧标签：当前页在右侧时切回目标标签；已在末尾时无变化
+  const r1 = WT.removeRightTabs(base, { type: 'project', key: 'p1' }, '/topics/t3');
+  assert.deepEqual(r1.tabs.map(WT.tabId), ['topic:t1', 'project:p1']);
+  assert.equal(r1.nextPath, '/projects/p1');
+  const r2 = WT.removeRightTabs(base, { type: 'topic', key: 't3' }, '/topics/t3');
+  assert.deepEqual(r2.tabs.map(WT.tabId), base.map(WT.tabId));
+  assert.equal(r2.nextPath, null);
+
+  // 关闭全部标签：在工作标签页回看板，已在看板不跳
+  assert.deepEqual(WT.removeAllTabs(base, '/topics/t2'), { tabs: [], nextPath: '/' });
+  assert.deepEqual(WT.removeAllTabs(base, '/'), { tabs: [], nextPath: null });
+
+  // 组件与样式防回归：去掉裸字“清其余”，换成图标菜单 + 右键菜单 + 双击关闭 + 滚轮横滑
+  const bar = readCv('WorkTabBar.tsx');
+  assert.doesNotMatch(bar, /清其余/u);
+  assert.match(bar, /data-testid="work-tab-menu-btn"/u);
+  assert.match(bar, /onContextMenu/u);
+  assert.match(bar, /onDoubleClick/u);
+  assert.match(bar, /addEventListener\('wheel'/u);
+});
+
+test('负责人对话运行态接通 liveTopic 与快轮询，且侧栏/标签栏恢复旋转转圈动画', () => {
+  const conv = readCv('Conversation.tsx');
+  assert.match(conv, /roomKey=\{rt\.key\}[\s\S]{0,120}liveTopic=\{ag\.status === 'running' \? turnTopic\(rt\.topic_key\) : undefined\}/u);
+  const turnsHook = readFileSync(join(CV, '..', 'hooks', 'use-turns.ts'), 'utf8');
+  assert.match(turnsHook, /export function useRoomTurns[\s\S]*refetchInterval:\s*\(q\)/u);
+  assert.match(turnsHook, /t\.kind === 'lead' && t\.project_key === project && t\.state === '在做'/u);
+
+  const css = readCv('scheme1.css');
+  // 侧栏与标签栏的 tone-running 必须是旋转加载环，不得把默认态压平为 border: 0 实心点
+  const sideSpin = css.match(/\.cv\.cv \.a-side \.a-tlogo \.dot\.tone-running[\s\S]*?\}/u);
+  assert.ok(sideSpin, '侧栏 tone-running 规则应存在');
+  assert.match(sideSpin[0], /animation:\s*spin-l/u);
+  assert.match(sideSpin[0], /background:\s*transparent/u);
+  assert.doesNotMatch(sideSpin[0], /border:\s*0/u);
+  assert.match(css, /\.cv\.cv \.a-side \.a-project-avatar i\.tone-running[\s\S]*animation:\s*spin-l/u);
+  assert.match(css, /\.cv \.wt-link \.dot\.tone-running[\s\S]*animation:\s*spin-l/u);
+});

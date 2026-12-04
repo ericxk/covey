@@ -1890,6 +1890,54 @@ class ExtrasTest(WebCase):
         self.assertIn("第 108 条进展说明", clipped)
         self.assertNotIn("第 1 条进展说明", clipped)
 
+    def test_waiting_user_with_assistant_reply_does_not_emit_duplicate_live_turn(self):
+        """A waiting_user turn whose final answer is already in history.jsonl must stay one unified turn
+        (tools + answer), never emitting a second live_turn with mid-turn progress notes hanging below."""
+        self.topic(status="waiting_user", lines=(("user", "复盘阶段 1"), ("assistant", "最终结论与 4 条路线选项")))
+        write_job(self.state, f"k-{TOPIC[:4]}", job_id=1, message_id="m复盘阶段 1", status="waiting_user",
+                  timings={"backend_started": T0, "execution_finished": T0 + 669})
+        snapshot = {
+            "steps": {
+                "n1": {"title": "进展说明", "detail": "已跑完 179/180，正在等最后一例落盘", "status": "note", "started": T0 + 20},
+                "s1": {"title": "执行命令", "detail": "python3 check.py", "status": "done", "started": T0 + 25, "ended": T0 + 30},
+            },
+            "step_order": ["n1", "s1"],
+            "started_at": T0,
+            "ended_at": T0 + 669,
+        }
+        self.traced(snapshot)
+        self.question()
+        self.sync.push_once(T0 + 670)
+        turns = sorted((item["data"] for item in self.web.items("turn")), key=lambda row: row["seq"])
+        self.assertEqual([row["role"] for row in turns], ["owner", "agent"])
+        self.assertEqual(turns[1]["body"], "最终结论与 4 条路线选项")
+        self.assertEqual(len(turns[1]["steps"]), 1)
+        self.assertNotIn("已跑完 179/180", turns[1]["body"])
+
+    def test_queued_wakeup_behind_running_job_does_not_hide_live_steps_and_notes(self):
+        """When a newer job is merely queued behind an actively running job (e.g. a wake-up queued behind a
+        lead turn), live_turn and topic tone must stay bound to the running job, not the empty queued one."""
+        self.topic(status="running", lines=(("user", "看看这几张截图"),))
+        write_job(self.state, f"k-{TOPIC[:4]}", job_id=1, message_id="m看看这几张截图", status="running",
+                  timings={"backend_started": T0})
+        write_job(self.state, "lead-wake-1", job_id=2, message_id="lead-wake-1", status="queued")
+        snapshot = {
+            "steps": {
+                "s1": {"title": "读取文件", "detail": "/x/WorkTabBar.tsx", "status": "done", "started": T0 + 5, "ended": T0 + 6},
+                "n1": {"title": "进展说明", "detail": "刚看完截图和标签栏样式，正在排查负责人运行态。", "status": "note", "started": T0 + 12},
+            },
+            "step_order": ["s1", "n1"],
+            "started_at": T0,
+        }
+        self.traced(snapshot)
+        self.sync.push_once(T0 + 20)
+        topic_item = self.web.items("topic")[-1]["data"]
+        self.assertEqual(topic_item["tone"], "running")
+        live = sorted((item["data"] for item in self.web.items("turn")), key=lambda row: row["seq"])[-1]
+        self.assertEqual(live["job_id"], "1")
+        self.assertEqual(len(live["steps"]), 1)
+        self.assertIn("刚看完截图和标签栏样式", live["body"])
+
     def test_a_quiet_running_turn_does_not_change_its_rev_every_second(self):
         self.topic(status="running", lines=(("user", "做一下"),))
         write_job(self.state, f"k-{TOPIC[:4]}", timings={"backend_started": T0})

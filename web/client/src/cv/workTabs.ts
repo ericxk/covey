@@ -69,6 +69,60 @@ export function removeTab(
   return { tabs: next, nextPath: tabPath(pick) };
 }
 
+/** 仅保留指定标签（或为空）；若当前页在被关掉的标签里，切回保留的那个标签（全清时回看板 /） */
+export function removeOtherTabs(
+  tabs: readonly WorkTab[],
+  keep: WorkTab | null,
+  currentPath: string,
+): { tabs: WorkTab[]; nextPath: string | null } {
+  const cur: WorkTab | null = parseWorkRoute(currentPath);
+  if (!keep) {
+    return { tabs: [], nextPath: cur ? '/' : null };
+  }
+  const keepId: string = tabId(keep);
+  const found: WorkTab | undefined = tabs.find((x: WorkTab) => tabId(x) === keepId);
+  if (!found) return { tabs: [...tabs], nextPath: null };
+  const next: WorkTab[] = [found];
+  const needNav: boolean = !!cur && tabId(cur) !== keepId;
+  return { tabs: next, nextPath: needNav ? tabPath(found) : null };
+}
+
+/** 关闭指定标签右侧的全部标签；若当前所在页被关闭，切回指定标签 */
+export function removeRightTabs(
+  tabs: readonly WorkTab[],
+  target: WorkTab,
+  currentPath: string,
+): { tabs: WorkTab[]; nextPath: string | null } {
+  const id: string = tabId(target);
+  const idx: number = tabs.findIndex((x: WorkTab) => tabId(x) === id);
+  if (idx < 0 || idx >= tabs.length - 1) return { tabs: [...tabs], nextPath: null };
+  const next: WorkTab[] = tabs.slice(0, idx + 1);
+  const cur: WorkTab | null = parseWorkRoute(currentPath);
+  const curIdx: number = cur ? tabs.findIndex((x: WorkTab) => tabId(x) === tabId(cur)) : -1;
+  return { tabs: next, nextPath: curIdx > idx ? tabPath(target) : null };
+}
+
+/** 关闭全部工作标签；若当前正停在某个工作标签页，返回看板 / */
+export function removeAllTabs(
+  tabs: readonly WorkTab[],
+  currentPath: string,
+): { tabs: WorkTab[]; nextPath: string | null } {
+  if (!tabs.length) return { tabs: [], nextPath: null };
+  return { tabs: [], nextPath: parseWorkRoute(currentPath) ? '/' : null };
+}
+
+/** 拖拽重排标签顺序（不越界、无变化时保持原数组引用） */
+export function reorderTabs(tabs: readonly WorkTab[], fromId: string, toIdx: number): WorkTab[] {
+  const fromIdx: number = tabs.findIndex((x: WorkTab) => tabId(x) === fromId);
+  if (fromIdx < 0 || tabs.length < 2) return tabs as WorkTab[];
+  const clamped: number = Math.max(0, Math.min(tabs.length - 1, Math.round(toIdx)));
+  if (fromIdx === clamped) return tabs as WorkTab[];
+  const next: WorkTab[] = [...tabs];
+  const [moved] = next.splice(fromIdx, 1);
+  next.splice(clamped, 0, moved);
+  return next;
+}
+
 /** 快照加载后清理已不存在的话题或专项标签 */
 export function pruneTabs(
   tabs: readonly WorkTab[],
@@ -165,9 +219,28 @@ export function closeWorkTab(target: WorkTab, currentPath: string): string | nul
   return res.nextPath;
 }
 
-export function closeOtherWorkTabs(currentPath: string): void {
-  const cur: WorkTab | null = parseWorkRoute(currentPath);
-  saveTabs(cur ? [cur] : []);
+export function closeOtherWorkTabs(currentPath: string, keep?: WorkTab | null): string | null {
+  const anchor: WorkTab | null = keep !== undefined ? keep : parseWorkRoute(currentPath);
+  const res = removeOtherTabs(tabsState, anchor, currentPath);
+  saveTabs(res.tabs);
+  return res.nextPath;
+}
+
+export function closeRightWorkTabs(target: WorkTab, currentPath: string): string | null {
+  const res = removeRightTabs(tabsState, target, currentPath);
+  saveTabs(res.tabs);
+  return res.nextPath;
+}
+
+export function closeAllWorkTabs(currentPath: string): string | null {
+  const res = removeAllTabs(tabsState, currentPath);
+  saveTabs(res.tabs);
+  return res.nextPath;
+}
+
+export function reorderWorkTabs(fromId: string, toIdx: number): void {
+  const next: WorkTab[] = reorderTabs(tabsState, fromId, toIdx);
+  if (next !== tabsState) saveTabs(next);
 }
 
 export function pruneWorkTabs(topicKeys: ReadonlySet<string>, projectKeys: ReadonlySet<string>): void {

@@ -1351,7 +1351,9 @@ class Collector:
         owner (core/look.py owner_stopped), 已停止 for his own."""
         if starts or any(board_read.asks(row) for row in questions):  # 等我, as ``word``.
             return "waiting"
-        live = next((record for record in reversed(records) if record.get("status") in RUNNING), None)
+        live = next((record for record in reversed(records) if record.get("status") in LIVE), None)
+        if live is None:
+            live = next((record for record in reversed(records) if record.get("status") in RUNNING), None)
         if live is not None:
             return look.record_tone(live, stuck=bool((progress or {}).get("maybe_stuck")))
         if latest is not None and latest.get("status") == "continued":
@@ -1452,11 +1454,20 @@ class Collector:
             if job is not None and data.get("role") == "agent":
                 self.room_fields(state, turn, job, butler=butler, lead=project is not None)
             out.append(turn)
-        job = next((record for record in reversed(records) if record.get("status") in RUNNING or (
-            record.get("status") == "waiting_user" and not board_read.set_aside(record, questions))), None)
-        if (job is not None and job.get("status") in RUNNING and rows and rows[-1].get("role") != "user"
-                and str(rows[-1].get("job_id") or "") == str(job.get("job_id"))):
-            job = None  # Its answer is the last line already, its record not yet ended: no second, running turn of it.
+        # Prefer an actively running task (LIVE) over one merely queued behind it (e.g. a wake-up
+        # queued while a lead turn runs), and never emit a second live_turn when this job already
+        # produced an assistant turn in entries/history (running about to flip, or waiting_user
+        # that already wrote its final reply alongside a question card).
+        job = next((record for record in reversed(records) if record.get("status") in LIVE), None)
+        if job is None:
+            job = next((record for record in reversed(records) if record.get("status") in RUNNING or (
+                record.get("status") == "waiting_user" and not board_read.set_aside(record, questions))), None)
+        if job is not None:
+            jid = str(job.get("job_id") or "")
+            if (any(entry_job is job or (jid and entry_job is not None and str(entry_job.get("job_id") or "") == jid)
+                    for _, _, entry_job in entries)
+                    or (jid and rows and rows[-1].get("role") != "user" and str(rows[-1].get("job_id") or "") == jid)):
+                job = None
         if job is not None:
             out.append(self.live_turn(state, topic, total + 1, job, wakes, now, butler=butler))
             self.mark_collab(out[-1], job.get("message_id"))

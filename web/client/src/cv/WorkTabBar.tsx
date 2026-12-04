@@ -1,7 +1,8 @@
-/** 方案 1 主区顶部多话题 / 多专项工作标签栏：支持常驻挂起活跃标签、状态点显示、点击秒切、关闭与 Alt+1..9 快捷键。 */
-import React, { useEffect, useMemo, useRef } from 'react';
+/** 方案 1 主区顶部多话题 / 多专项工作标签栏：支持常驻挂起、图标与右键菜单、双击关闭、滚轮横滑、指针拖拽排序与快捷键。 */
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
-import { Folder, LayoutDashboard, X } from 'lucide-react';
+import { Folder, LayoutDashboard, MoreHorizontal, X } from 'lucide-react';
 import type { SnapshotProject, SnapshotTopic } from '@shared/api.interface';
 import { useSnapshot } from '@client/src/hooks/use-workbench';
 import { intentProps } from '@client/src/lib/navIntent';
@@ -11,14 +12,19 @@ import { groupTag } from './groups';
 import { type ToneKey } from './lib';
 import { useProjectRenameIntents, useRenameIntents } from './TitleEdit';
 import { RENAME_MS } from '@client/src/data/topicRename';
+import { anchorPop, type AnchorPopBox, type RectBox } from './popPlace';
+import { portalRoot } from './useFloatingPop';
 import {
+  closeAllWorkTabs,
   closeOtherWorkTabs,
+  closeRightWorkTabs,
   closeWorkTab,
   isMacPlatform,
   isSettingsPath,
   matchTabShortcut,
   parseWorkRoute,
   pruneWorkTabs,
+  reorderWorkTabs,
   syncRouteToWorkTabs,
   tabId,
   tabPath,
@@ -26,6 +32,17 @@ import {
   useWorkTabs,
   type WorkTab,
 } from './workTabs';
+
+type TabMenuState =
+  | { kind: 'bar'; trigger: RectBox }
+  | { kind: 'tab'; tab: WorkTab; trigger: RectBox };
+
+interface DragState {
+  id: string;
+  dx: number;
+}
+
+const DRAG_THRESHOLD = 6;
 
 export const WorkTabBar: React.FC = () => {
   const loc = useLocation();
@@ -35,11 +52,31 @@ export const WorkTabBar: React.FC = () => {
   const projectRenames = useProjectRenameIntents();
   const tabs: readonly WorkTab[] = useWorkTabs();
   const stripRef = useRef<HTMLDivElement>(null);
+  const menuBtnRef = useRef<HTMLButtonElement>(null);
+  const menuPopRef = useRef<HTMLDivElement>(null);
+
+  const [menu, setMenu] = useState<TabMenuState | null>(null);
+  const [fade, setFade] = useState<{ left: boolean; right: boolean }>({ left: false, right: false });
+  const [drag, setDrag] = useState<DragState | null>(null);
+
+  // 记录拖拽刚结束的瞬间以拦截尾部 click、双击非当前标签前原路由，以及刚双击关闭的标签（防异步切页把已关标签挂回）
+  const suppressClickRef = useRef<boolean>(false);
+  const prevBeforeClickRef = useRef<{ targetId: string; fromPath: string; at: number } | null>(null);
+  const recentlyClosedRef = useRef<{ id: string; returnTo: string; at: number } | null>(null);
 
   // 每次路由变化时自动记录非设置工作区地址，并将访问的话题/专项挂进标签栏
   useEffect(() => {
+    const parsed: WorkTab | null = parseWorkRoute(loc.pathname);
+    const closed = recentlyClosedRef.current;
+    if (parsed && closed && tabId(parsed) === closed.id && Date.now() - closed.at < 600) {
+      recentlyClosedRef.current = null;
+      if (closed.returnTo && closed.returnTo !== loc.pathname) {
+        void nav(closed.returnTo, { replace: true });
+      }
+      return;
+    }
     syncRouteToWorkTabs(loc.pathname, loc.search);
-  }, [loc.pathname, loc.search]);
+  }, [loc.pathname, loc.search, nav]);
 
   // 快照就绪后，清理已经不存在的话题或专项标签（至少存在话题数据时才清理，避免骨架期误清）
   const topicMap = useMemo(() => {
@@ -89,12 +126,80 @@ export const WorkTabBar: React.FC = () => {
     return () => window.removeEventListener('keydown', onKey);
   }, [tabs, activeId, loc.pathname, nav, mac]);
 
-  // 当前激活标签自动滚动进视野
+  // 左右溢出微渐隐状态同步
+  const syncFade = useCallback((): void => {
+    const el: HTMLDivElement | null = stripRef.current;
+    if (!el) return;
+    const left: boolean = el.scrollLeft > 2;
+    const right: boolean = el.scrollWidth - el.clientWidth - el.scrollLeft > 2;
+    setFade((prev) => (prev.left === left && prev.right === right ? prev : { left, right }));
+  }, []);
+
+  // 当前激活标签自动滚动进视野（拖拽中不抢滚动）
   useEffect(() => {
-    if (!activeId || !stripRef.current) return;
+    if (!activeId || drag || !stripRef.current) return;
     const el: HTMLElement | null = stripRef.current.querySelector<HTMLElement>(`[data-tab-id="${CSS.escape(activeId)}"]`);
     el?.scrollIntoView({ inline: 'nearest', block: 'nearest' });
-  }, [activeId]);
+    syncFade();
+  }, [activeId, drag, syncFade]);
+
+  // 鼠标滚轮横向滑动标签条（保留触控板原生 deltaX 手感）+ 溢出渐隐监听
+  useEffect(() => {
+    const el: HTMLDivElement | null = stripRef.current;
+    if (!el) return undefined;
+    const onWheel = (e: WheelEvent): void => {
+      const maxScroll: number = el.scrollWidth - el.clientWidth;
+      if (maxScroll <= 1) return;
+      if (Math.abs(e.deltaY) > Math.abs(e.deltaX) && e.deltaY !== 0) {
+        e.preventDefault();
+        const scale: number = e.deltaMode === 1 ? 24 : e.deltaMode === 2 ? el.clientWidth : 1;
+        el.scrollLeft += e.deltaY * scale;
+        syncFade();
+      }
+    };
+    const onScroll = (): void => {
+      syncFade();
+      setMenu((m) => (m?.kind === 'tab' ? null : m));
+    };
+    el.addEventListener('wheel', onWheel, { passive: false });
+    el.addEventListener('scroll', onScroll, { passive: true });
+    const ro: ResizeObserver | null = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(syncFade);
+    ro?.observe(el);
+    syncFade();
+    return () => {
+      el.removeEventListener('wheel', onWheel);
+      el.removeEventListener('scroll', onScroll);
+      ro?.disconnect();
+    };
+  }, [tabs.length, syncFade]);
+
+  // 菜单外部点击、Esc 与窗口变化关闭
+  useEffect(() => {
+    if (!menu) return undefined;
+    const onDown = (e: PointerEvent): void => {
+      const target = e.target as Node | null;
+      if (menuPopRef.current?.contains(target)) return;
+      if (menu.kind === 'bar' && menuBtnRef.current?.contains(target)) return;
+      setMenu(null);
+    };
+    const onKey = (e: KeyboardEvent): void => {
+      if (e.key === 'Escape') setMenu(null);
+    };
+    const onResize = (): void => setMenu(null);
+    window.addEventListener('pointerdown', onDown, true);
+    window.addEventListener('keydown', onKey);
+    window.addEventListener('resize', onResize);
+    return () => {
+      window.removeEventListener('pointerdown', onDown, true);
+      window.removeEventListener('keydown', onKey);
+      window.removeEventListener('resize', onResize);
+    };
+  }, [menu]);
+
+  // 标签列表清空或进入设置页时收起菜单
+  useEffect(() => {
+    if (isSettingsPath(loc.pathname) || !tabs.length) setMenu(null);
+  }, [loc.pathname, tabs.length]);
 
   if (isSettingsPath(loc.pathname) || !tabs.length) return null;
 
@@ -105,91 +210,404 @@ export const WorkTabBar: React.FC = () => {
     if (next) void nav(next);
   };
 
+  // 双击标签主体关闭：若刚单击的是未激活标签，关闭后平滑回到原本所在页，不跳错页也不选字
+  const onDoubleClickTab = (tb: WorkTab, e: React.MouseEvent): void => {
+    e.preventDefault();
+    e.stopPropagation();
+    setMenu(null);
+    const id: string = tabId(tb);
+    const prev = prevBeforeClickRef.current;
+    prevBeforeClickRef.current = null;
+    const returnTo: string | null = prev && prev.targetId === id && Date.now() - prev.at < 600 && prev.fromPath !== tabPath(tb)
+      ? prev.fromPath
+      : null;
+    const next: string | null = closeWorkTab(tb, loc.pathname);
+    let dest: string | null = next;
+    if (returnTo) {
+      const parsed: WorkTab | null = parseWorkRoute(returnTo);
+      const stillOpen: boolean = !parsed || tabs.some((t: WorkTab) => tabId(t) === tabId(parsed) && tabId(t) !== id);
+      if (stillOpen) dest = returnTo;
+    }
+    const stayPath: string = dest ?? (loc.pathname !== tabPath(tb) ? loc.pathname : '/');
+    recentlyClosedRef.current = { id, returnTo: stayPath, at: Date.now() };
+    if (dest && dest !== loc.pathname) {
+      void nav(dest, { replace: true });
+    }
+  };
+
+  // 类浏览器指针横向拖拽换位（6px 阈值防误触，绝不越过最左固定的「看板」，不与单击/双击/中键打架）
+  const onTabPointerDown = (tb: WorkTab, e: React.PointerEvent<HTMLDivElement>): void => {
+    if (e.button !== 0) return;
+    const target = e.target as HTMLElement | null;
+    if (target?.closest('.wt-x')) return;
+    const id: string = tabId(tb);
+    // 记录点击非激活标签前原本所在页面，供双击关闭时平滑回退（第 2 下按下时若已切过去，保留原记录不清空）
+    if (id !== activeId) {
+      prevBeforeClickRef.current = { targetId: id, fromPath: loc.pathname, at: Date.now() };
+    } else if (prevBeforeClickRef.current?.targetId !== id || Date.now() - prevBeforeClickRef.current.at >= 600) {
+      prevBeforeClickRef.current = null;
+    }
+
+    const startX: number = e.clientX;
+    const grabOffset: number = startX - e.currentTarget.getBoundingClientRect().left;
+    let curDx: number = 0;
+    let lastClientX: number = startX;
+    let dragging: boolean = false;
+    let lastSwapAt: number = 0;
+
+    const onMove = (ev: PointerEvent): void => {
+      const strip: HTMLDivElement | null = stripRef.current;
+      if (!strip) return;
+      lastClientX = ev.clientX;
+      if (!dragging) {
+        if (Math.abs(ev.clientX - startX) < DRAG_THRESHOLD) return;
+        dragging = true;
+        suppressClickRef.current = true;
+        prevBeforeClickRef.current = null;
+        setMenu(null);
+      }
+
+      const curEl: HTMLElement | null = strip.querySelector<HTMLElement>(`[data-tab-id="${CSS.escape(id)}"]`);
+      if (!curEl) return;
+      const stripRect: DOMRect = strip.getBoundingClientRect();
+      const elRect: DOMRect = curEl.getBoundingClientRect();
+      // 拖到边缘自动轻推横滚
+      if (ev.clientX < stripRect.left + 24 && strip.scrollLeft > 0) {
+        strip.scrollLeft -= 10;
+        syncFade();
+      } else if (ev.clientX > stripRect.right - 24 && strip.scrollLeft < strip.scrollWidth - strip.clientWidth) {
+        strip.scrollLeft += 10;
+        syncFade();
+      }
+
+      // 用未变形的真实槽位 slotLeft 与恒定 grabOffset 计算位移，换位和横滚后都不跳动，且绝不越过最左「看板」
+      const slotLeft: number = elRect.left - curDx;
+      const desiredLeft: number = Math.max(stripRect.left, Math.min(stripRect.right - elRect.width, ev.clientX - grabOffset));
+      const clampedDx: number = desiredLeft - slotLeft;
+      curDx = clampedDx;
+      const dragCenter: number = desiredLeft + elRect.width / 2;
+
+      const now: number = Date.now();
+      if (now - lastSwapAt >= 45) {
+        const nodes: HTMLElement[] = [...strip.querySelectorAll<HTMLElement>('.wt-tab[data-tab-id]')];
+        const curIdx: number = nodes.findIndex((n: HTMLElement) => n.dataset.tabId === id);
+        if (curIdx >= 0) {
+          let targetIdx: number = curIdx;
+          if (curIdx > 0) {
+            const leftRect: DOMRect = nodes[curIdx - 1].getBoundingClientRect();
+            if (dragCenter < leftRect.left + leftRect.width * 0.5) targetIdx = curIdx - 1;
+          }
+          if (targetIdx === curIdx && curIdx < nodes.length - 1) {
+            const rightRect: DOMRect = nodes[curIdx + 1].getBoundingClientRect();
+            if (dragCenter > rightRect.left + rightRect.width * 0.5) targetIdx = curIdx + 1;
+          }
+          if (targetIdx !== curIdx) {
+            reorderWorkTabs(id, targetIdx);
+            lastSwapAt = now;
+            window.requestAnimationFrame(() => {
+              const s: HTMLDivElement | null = stripRef.current;
+              const movedEl: HTMLElement | null = s?.querySelector<HTMLElement>(`[data-tab-id="${CSS.escape(id)}"]`) ?? null;
+              if (s && movedEl) {
+                const sRect: DOMRect = s.getBoundingClientRect();
+                const mRect: DOMRect = movedEl.getBoundingClientRect();
+                const nextSlot: number = mRect.left - curDx;
+                const nextDesired: number = Math.max(sRect.left, Math.min(sRect.right - mRect.width, lastClientX - grabOffset));
+                curDx = nextDesired - nextSlot;
+                setDrag((d) => (d && d.id === id ? { id, dx: curDx } : d));
+              }
+            });
+          }
+        }
+      }
+      setDrag({ id, dx: clampedDx });
+    };
+
+    const finish = (): void => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', finish);
+      window.removeEventListener('pointercancel', finish);
+      if (dragging) {
+        setDrag(null);
+        window.setTimeout(() => {
+          suppressClickRef.current = false;
+        }, 0);
+      }
+    };
+
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', finish);
+    window.addEventListener('pointercancel', finish);
+  };
+
+  const onTabLinkClick = (e: React.MouseEvent): void => {
+    if (suppressClickRef.current) {
+      e.preventDefault();
+      e.stopPropagation();
+    }
+  };
+
+  const onTabContextMenu = (tb: WorkTab, e: React.MouseEvent): void => {
+    e.preventDefault();
+    e.stopPropagation();
+    setMenu({
+      kind: 'tab',
+      tab: tb,
+      trigger: { left: e.clientX, right: e.clientX, top: e.clientY, bottom: e.clientY },
+    });
+  };
+
+  const onBarMenuClick = (e: React.MouseEvent<HTMLButtonElement>): void => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (menu?.kind === 'bar') {
+      setMenu(null);
+      return;
+    }
+    const r: DOMRect = e.currentTarget.getBoundingClientRect();
+    setMenu({ kind: 'bar', trigger: { left: r.left, right: r.right, top: r.top, bottom: r.bottom } });
+  };
+
   const onBoard: boolean = loc.pathname === '/';
   const keepClick = (e: React.MouseEvent): void => {
     if (e.button === 0) e.preventDefault();
   };
 
+  // 计算 Portal 菜单定位与可用状态
+  const menuBox: AnchorPopBox | null = menu && typeof window !== 'undefined'
+    ? anchorPop({
+        trigger: menu.trigger,
+        width: 164,
+        height: menu.kind === 'tab' ? 156 : 124,
+        viewport: { width: window.innerWidth, height: window.innerHeight },
+        align: menu.kind === 'bar' ? 'right' : 'left',
+        prefer: 'below',
+        gap: 4,
+      })
+    : null;
+
+  const menuTarget: WorkTab | null = menu?.kind === 'tab' ? menu.tab : active;
+  const menuTargetIdx: number = menuTarget ? tabs.findIndex((t: WorkTab) => tabId(t) === tabId(menuTarget)) : -1;
+  const canCloseOther: boolean = !!menuTarget && tabs.length > 1;
+  const canCloseRight: boolean = menuTargetIdx >= 0 && menuTargetIdx < tabs.length - 1;
+  const canCloseAll: boolean = tabs.length > 0;
+
   return (
     <div
-      className="wt-bar"
+      className={`wt-bar${drag ? ' is-dragging' : ''}`}
       role="navigation"
       aria-label="工作标签页"
       data-testid="work-tabbar"
       onDragStart={(e: React.DragEvent) => e.preventDefault()}
     >
-      <Link to="/" className={`wt-home${onBoard ? ' on' : ''}`} title="返回看板" draggable={false} onMouseDown={keepClick} {...intentProps('/')}>
+      <Link
+        to="/"
+        className={`wt-home${onBoard ? ' on' : ''}`}
+        title="返回看板"
+        draggable={false}
+        onMouseDown={keepClick}
+        onContextMenu={(e: React.MouseEvent) => e.preventDefault()}
+        {...intentProps('/')}
+      >
         <LayoutDashboard aria-hidden="true" />
         <span>看板</span>
       </Link>
-      <div className="wt-strip" ref={stripRef} role="tablist" aria-label="已打开的话题与专项">
-        {tabs.map((tb: WorkTab, idx: number) => {
-          const id: string = tabId(tb);
-          const to: string = tabPath(tb);
-          const isOn: boolean = id === activeId;
-          const shortcut: string = tabShortcutHint(idx, tabs.length, mac);
-          if (tb.type === 'project') {
-            const p: SnapshotProject | undefined = projectMap.get(tb.key);
-            const title: string = p?.title ?? tb.key;
-            const lead: SnapshotTopic | undefined = p?.lead_topic_key ? topicMap.get(p.lead_topic_key) : undefined;
-            const leadTone: ToneKey | null = lead ? listTone(lead) : null;
-            const showDot: boolean = !!leadTone && (leadTone === 'waiting' || leadTone === 'stopped' || leadTone === 'stuck' || leadTone === 'running' || leadTone === 'result');
+      <div className={`wt-strip-wrap${fade.left ? ' fade-l' : ''}${fade.right ? ' fade-r' : ''}`}>
+        <div className="wt-strip" ref={stripRef} role="tablist" aria-label="已打开的话题与专项">
+          {tabs.map((tb: WorkTab, idx: number) => {
+            const id: string = tabId(tb);
+            const to: string = tabPath(tb);
+            const isOn: boolean = id === activeId;
+            const isDragging: boolean = drag?.id === id;
+            const shortcut: string = tabShortcutHint(idx, tabs.length, mac);
+            const dragStyle: React.CSSProperties | undefined = isDragging
+              ? { transform: `translate3d(${Math.round(drag?.dx ?? 0)}px, 0, 0)` }
+              : undefined;
+
+            if (tb.type === 'project') {
+              const p: SnapshotProject | undefined = projectMap.get(tb.key);
+              const title: string = p?.title ?? tb.key;
+              const lead: SnapshotTopic | undefined = p?.lead_topic_key ? topicMap.get(p.lead_topic_key) : undefined;
+              const leadTone: ToneKey | null = lead ? listTone(lead) : null;
+              const showDot: boolean = !!leadTone && (leadTone === 'waiting' || leadTone === 'stopped' || leadTone === 'stuck' || leadTone === 'running' || leadTone === 'result');
+              return (
+                <div
+                  key={id}
+                  data-tab-id={id}
+                  role="tab"
+                  aria-selected={isOn}
+                  style={dragStyle}
+                  className={`wt-tab${isOn ? ' on' : ''}${isDragging ? ' dragging' : ''}`}
+                  onPointerDown={(e: React.PointerEvent<HTMLDivElement>) => onTabPointerDown(tb, e)}
+                  onContextMenu={(e: React.MouseEvent) => onTabContextMenu(tb, e)}
+                  onAuxClick={(e: React.MouseEvent) => { if (e.button === 1) onClose(tb, e); }}
+                >
+                  <Link
+                    to={to}
+                    className="wt-link"
+                    title={`与「${title}」负责人对话${shortcut} · 双击关闭`}
+                    draggable={false}
+                    onMouseDown={keepClick}
+                    onClick={onTabLinkClick}
+                    onDoubleClick={(e: React.MouseEvent) => onDoubleClickTab(tb, e)}
+                    {...intentProps(to)}
+                  >
+                    {showDot && leadTone ? <Dot tone={leadTone} /> : <Folder className="wt-ic" aria-hidden="true" />}
+                    <span className="wt-lbl">{title}</span>
+                  </Link>
+                  <button
+                    type="button"
+                    className="wt-x"
+                    aria-label={`关闭标签 ${title}`}
+                    title="关闭标签"
+                    onMouseDown={keepClick}
+                    onDoubleClick={(e: React.MouseEvent) => { e.preventDefault(); e.stopPropagation(); }}
+                    onClick={(e: React.MouseEvent) => onClose(tb, e)}
+                  >
+                    <X aria-hidden="true" />
+                  </button>
+                </div>
+              );
+            }
+            const t: SnapshotTopic | undefined = topicMap.get(tb.key);
+            const tone: ToneKey = t ? listTone(t) : 'idle';
+            const code: string = t?.number ? `T${t.number}` : '';
+            const group: string = t?.chat ? groupTag(t) : '';
+            const label: string = t ? (group ? `${group} · ${t.title}` : t.title) : tb.key;
             return (
               <div
                 key={id}
                 data-tab-id={id}
                 role="tab"
                 aria-selected={isOn}
-                className={`wt-tab${isOn ? ' on' : ''}`}
+                style={dragStyle}
+                className={`wt-tab${isOn ? ' on' : ''}${t?.unseen ? ' unseen' : ''}${isDragging ? ' dragging' : ''}`}
+                onPointerDown={(e: React.PointerEvent<HTMLDivElement>) => onTabPointerDown(tb, e)}
+                onContextMenu={(e: React.MouseEvent) => onTabContextMenu(tb, e)}
                 onAuxClick={(e: React.MouseEvent) => { if (e.button === 1) onClose(tb, e); }}
               >
-                <Link to={to} className="wt-link" title={`与「${title}」负责人对话${shortcut}`} draggable={false} onMouseDown={keepClick} {...intentProps(to)}>
-                  {showDot && leadTone ? <Dot tone={leadTone} /> : <Folder className="wt-ic" aria-hidden="true" />}
-                  <span className="wt-lbl">{title}</span>
+                <Link
+                  to={to}
+                  className="wt-link"
+                  title={`${code ? `${code} ` : ''}${label}${shortcut} · 双击关闭`}
+                  draggable={false}
+                  onMouseDown={keepClick}
+                  onClick={onTabLinkClick}
+                  onDoubleClick={(e: React.MouseEvent) => onDoubleClickTab(tb, e)}
+                  {...intentProps(to)}
+                >
+                  <Dot tone={tone} />
+                  {code ? <span className="wt-code">{code}</span> : null}
+                  <span className="wt-lbl">{label}</span>
                 </Link>
-                <button type="button" className="wt-x" aria-label={`关闭标签 ${title}`} title="关闭标签" onMouseDown={keepClick} onClick={(e: React.MouseEvent) => onClose(tb, e)}>
+                <button
+                  type="button"
+                  className="wt-x"
+                  aria-label={`关闭标签 ${code || label}`}
+                  title="关闭标签"
+                  onMouseDown={keepClick}
+                  onDoubleClick={(e: React.MouseEvent) => { e.preventDefault(); e.stopPropagation(); }}
+                  onClick={(e: React.MouseEvent) => onClose(tb, e)}
+                >
                   <X aria-hidden="true" />
                 </button>
               </div>
             );
-          }
-          const t: SnapshotTopic | undefined = topicMap.get(tb.key);
-          const tone: ToneKey = t ? listTone(t) : 'idle';
-          const code: string = t?.number ? `T${t.number}` : '';
-          const group: string = t?.chat ? groupTag(t) : '';
-          const label: string = t ? (group ? `${group} · ${t.title}` : t.title) : tb.key;
-          return (
-            <div
-              key={id}
-              data-tab-id={id}
-              role="tab"
-              aria-selected={isOn}
-              className={`wt-tab${isOn ? ' on' : ''}${t?.unseen ? ' unseen' : ''}`}
-              onAuxClick={(e: React.MouseEvent) => { if (e.button === 1) onClose(tb, e); }}
-            >
-              <Link to={to} className="wt-link" title={`${code ? `${code} ` : ''}${label}${shortcut}`} draggable={false} onMouseDown={keepClick} {...intentProps(to)}>
-                <Dot tone={tone} />
-                {code ? <span className="wt-code">{code}</span> : null}
-                <span className="wt-lbl">{label}</span>
-              </Link>
-              <button type="button" className="wt-x" aria-label={`关闭标签 ${code || label}`} title="关闭标签" onMouseDown={keepClick} onClick={(e: React.MouseEvent) => onClose(tb, e)}>
-                <X aria-hidden="true" />
-              </button>
-            </div>
-          );
-        })}
+          })}
+        </div>
       </div>
-      {tabs.length > 2 ? (
-        <button
-          type="button"
-          className="wt-clear"
-          title="关闭其余标签"
-          onMouseDown={keepClick}
-          onClick={() => closeOtherWorkTabs(loc.pathname)}
-        >
-          清其余
-        </button>
-      ) : null}
+      <button
+        ref={menuBtnRef}
+        type="button"
+        className={`wt-more${menu?.kind === 'bar' ? ' on' : ''}`}
+        aria-label="标签页操作"
+        title="标签页操作"
+        aria-haspopup="menu"
+        aria-expanded={menu?.kind === 'bar'}
+        data-testid="work-tab-menu-btn"
+        onMouseDown={keepClick}
+        onClick={onBarMenuClick}
+      >
+        <MoreHorizontal aria-hidden="true" />
+      </button>
+      {menu && menuBox
+        ? createPortal(
+            <div
+              ref={menuPopRef}
+              className="wt-menu"
+              role="menu"
+              aria-label="标签页操作"
+              data-testid="work-tab-menu"
+              style={{
+                position: 'fixed',
+                left: menuBox.left,
+                width: menuBox.width,
+                ...(menuBox.top !== undefined ? { top: menuBox.top } : { bottom: menuBox.bottom }),
+                zIndex: 80,
+              }}
+            >
+              {menu.kind === 'tab' ? (
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="wt-mi"
+                  data-testid="wt-mi-close"
+                  onClick={() => {
+                    const next: string | null = closeWorkTab(menu.tab, loc.pathname);
+                    setMenu(null);
+                    if (next) void nav(next);
+                  }}
+                >
+                  关闭标签
+                </button>
+              ) : null}
+              <button
+                type="button"
+                role="menuitem"
+                className="wt-mi"
+                data-testid="wt-mi-other"
+                disabled={!canCloseOther}
+                onClick={() => {
+                  const next: string | null = closeOtherWorkTabs(loc.pathname, menuTarget);
+                  setMenu(null);
+                  if (next) void nav(next);
+                }}
+              >
+                关闭其他标签
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                className="wt-mi"
+                data-testid="wt-mi-right"
+                disabled={!canCloseRight}
+                onClick={() => {
+                  if (!menuTarget) return;
+                  const next: string | null = closeRightWorkTabs(menuTarget, loc.pathname);
+                  setMenu(null);
+                  if (next) void nav(next);
+                }}
+              >
+                关闭右侧标签
+              </button>
+              <div className="wt-msep" role="separator" />
+              <button
+                type="button"
+                role="menuitem"
+                className="wt-mi danger"
+                data-testid="wt-mi-all"
+                disabled={!canCloseAll}
+                onClick={() => {
+                  const next: string | null = closeAllWorkTabs(loc.pathname);
+                  setMenu(null);
+                  if (next) void nav(next);
+                }}
+              >
+                关闭全部标签
+              </button>
+            </div>,
+            portalRoot(),
+          )
+        : null}
     </div>
   );
 };

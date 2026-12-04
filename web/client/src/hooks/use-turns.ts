@@ -108,6 +108,7 @@ export function loadOlderTurns(qc: QueryClient, key: string, untilSeq?: number):
 export function useRoomTurns(enabled = true, project: string | null = null) {
   const qc: QueryClient = useQueryClient();
   const live: boolean = usePaneActive();
+  const phone: boolean = !useIsDesktop();
   const key: readonly unknown[] = roomKey(project);
   // 同上：大厅最近的一段（游标没存，所以第一次取最近一段，和快照里的轮次按 key 合并）。本地快照只存大厅，专项的那份现取
   const boot = project ? {} : {
@@ -123,7 +124,14 @@ export function useRoomTurns(enabled = true, project: string | null = null) {
     },
     structuralSharing: keepCursor,
     enabled: enabled && live,
-    refetchInterval: SLOW_POLL_MS,
+    refetchInterval: (q): number => {
+      if (q.state.data?.turns.some((t: TurnView) => t.status === 'running')) return phone ? 2000 : POLL_MS;
+      const snap: SnapshotResponse | undefined = qc.getQueryData<SnapshotResponse>(SNAPSHOT_KEY);
+      const busy: boolean = project
+        ? !!snap?.topics.some((t: SnapshotTopic) => t.kind === 'lead' && t.project_key === project && t.state === '在做')
+        : !!snap?.topics.some((t: SnapshotTopic) => (t.kind === 'butler' || t.kind === 'lead') && t.state === '在做');
+      return busy ? (phone ? 2000 : POLL_MS) : (phone ? 5000 : SLOW_POLL_MS);
+    },
     staleTime: 1000,
     gcTime: KEEP_MS,
     ...boot,
