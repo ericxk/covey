@@ -326,7 +326,7 @@ _HARD_JARGON_RE = re.compile(r"闭环|体检|摸底|墙钟|收官|零缺漏")
 _PRESSURE_RE = re.compile(r"严禁|务必|红线")
 
 
-def _bad_tone_words(texts, *, check_pressure: bool = False) -> list[str]:
+def _bad_tone_words(texts, check_pressure: bool = False) -> list[str]:
     """Ultra-narrow check for lead reports and handoffs: strip code and quotes first; never flag Tnnn, paths or hashes."""
     hits = []
     patterns = (_OLD_OWNER_RE, _HARD_JARGON_RE, *((_PRESSURE_RE,) if check_pressure else ()))

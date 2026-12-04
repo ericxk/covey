@@ -375,9 +375,9 @@ PROJECT_ASK_CLOSE = {
     "name": "project_ask_close",
     "description": "收起你用 project_ask 问过、用户还没在卡上答、但已经不用他再答的问题卡：用户已在私聊（管家转来的话）、网页或文档里定了，"
                    "或进展让它过时了。卡标为已收起、移出用户的“等你”；这不算用户的回答，也不算同意或授权，还要他定的用 project_ask 再问。"
-                   "状态包列着你还在等答的卡和它们的 token。",
+                   "上面状态列着你还在等答的卡和它们的 token。",
     "input_schema": {"type": "object", "required": ["reason"], "properties": {
-        "token": {"type": "string", "description": "要收的那张卡的 token（状态包里有）；只有一张在等时可不填"},
+        "token": {"type": "string", "description": "要收的那张卡的 token（上面状态里有）；只有一张在等时可不填"},
         "reason": {"type": "string", "description": "一句话：为什么不用用户再答（最多 120 字，写在收起的卡上给用户看）"}}},
 }
 
@@ -530,8 +530,8 @@ ACTION_ARG = {"type": "string", "description": "动作 id"}
 ITEM_ARG = {"type": "string", "description": "条目 id"}
 BACKGROUND_ARG = {"type": "string", "description": "背景，300 字内"}
 EVIDENCE = {"type": "array", "minItems": 1, "maxItems": 6, "items": {"type": "string"},
-            "description": "替用户答题的依据：专项记忆条目的 id（状态包专项记忆每行开头〔〕里的，如 0123456789abcdef-2），"
-                           "或用户在这个专项里的原话 msg:<消息 id>（状态包“用户在专项里说过的话”里的）。"
+            "description": "替用户答题的依据：专项记忆条目的 id（上面专项记忆每行开头〔〕里的，如 0123456789abcdef-2），"
+                           "或用户在这个专项里的原话 msg:<消息 id>（上面“用户在专项里说过的话”里的）。"
                            "只有用户说的、仍有效的才算依据；负责人记的、作废、做完、被替代或只限当次的会被拒绝，"
                            "被拒了就用 project_escalate 转给用户。"}
 EVIDENCE_NOTE = "要写 evidence：Bridge 核对每条依据，没有用户说的、仍有效的依据就拒绝，回答记着依据，用户核对得到。"

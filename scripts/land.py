@@ -55,7 +55,7 @@ HOOK = "covey.land-hook"
 # Seconds-long modules run in the branch's worktree before it is queued (``gate``): most branches sent back were sent back
 # by these (a topic number or a date in a public doc, a path or an address the privacy check knows), each after a whole
 # batch's full run (T1174). A clone without them (a test's) skips the gate.
-GATE = ("test_glossary", "test_privacy_check")
+GATE = ("test_glossary", "test_privacy_check", "test_copy")
 GATE_SECONDS = 300
 # unittest's lines as test_map.py prints them: "FAIL: name (test_x.Case.test_y)", and a module whose child process
 # ended without its report "ERROR: test_x (exit code 3)".
@@ -398,7 +398,8 @@ def gate(cwd=None) -> None:
     """Run GATE's modules (those the branch has), in parallel, in the branch's worktree; LandError naming the failures."""
     root = Path(git("rev-parse", "--show-toplevel", cwd=cwd).strip())
     names = [name for name in GATE if (root / "tests" / f"{name}.py").is_file()]
-    if not names:
+    taste_script = root / "scripts" / "code_taste_check.py"
+    if not names and not taste_script.is_file():
         return
     env = {**os.environ, "PYTHONPATH": os.pathsep.join(filter(None, [str(root), os.environ.get("PYTHONPATH")]))}
     runs = [subprocess.Popen([sys.executable, "-B", "-m", "unittest", name], cwd=root / "tests", env=env,
@@ -416,11 +417,24 @@ def gate(cwd=None) -> None:
         if run.returncode not in (0, 5):  # 5: no tests in it (unittest on Python 3.12+), nothing failed.
             lines = [line for line in out.splitlines() if line.startswith(("FAIL:", "ERROR:"))]
             failed.append(f"{name}: " + ("; ".join(lines[:5]) or out.strip().splitlines()[-1:][0] if out.strip() else "failed"))
+    ran_names = list(names)
+    if taste_script.is_file():
+        ran_names.append("code_taste_check")
+        try:
+            taste = subprocess.run([sys.executable, "-B", str(taste_script), "--base", f"{REMOTE}/{MAIN}"],
+                                   cwd=root, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                                   timeout=GATE_SECONDS)
+        except subprocess.TimeoutExpired:
+            failed.append(f"code_taste_check: no result in {GATE_SECONDS} s")
+        else:
+            if taste.returncode != 0:
+                lines = [line for line in (taste.stdout + taste.stderr).splitlines() if line.strip()]
+                failed.append("code_taste_check: " + "; ".join(lines[:5]))
     if failed:
         raise LandError("the hand-in checks failed, nothing was queued (run them with `python3 -B scripts/test_map.py run "
                         "--why ... " + " ".join(f"tests/{name}.py" for name in names) + "`, fix, commit, hand in again): "
                         + " | ".join(failed))
-    print(f"hand-in checks passed: {', '.join(names)}", flush=True)
+    print(f"hand-in checks passed: {', '.join(ran_names)}", flush=True)
 
 
 def submit(why: str, wait_seconds: int, cwd=None, spawn=True) -> int:

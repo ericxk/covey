@@ -201,6 +201,10 @@ def stats(cards: list[dict], jobs: list[dict], since: str, until: str, firsts: s
     def share(part, whole):
         return round(100 * part / whole, 1) if whole else None
 
+    seen = observe(cards)
+    non_five = count[OTHER]
+    answered_opt = seen.get("answered_option", 0)
+    picked_opt = seen.get("picked_mark", 0)
     return {
         "since": since, "until": until, "days": days, "turns": turns, "cards": len(cards),
         "cards_per_day": round(len(cards) / days, 1), "cards_per_100_turns": share(len(cards), turns),
@@ -208,9 +212,12 @@ def stats(cards: list[dict], jobs: list[dict], since: str, until: str, firsts: s
         "picked_recommended_pct": share(sum(picked.values()), total), "skipped": sum(skipped.values()),
         "skipped_pct": share(sum(skipped.values()), total), "lead_answered_cards": lead,
         "first_turn_cards": first, "first_turn_pct": share(first, len(cards)),
+        "non_five_questions": non_five, "non_five_pct": share(non_five, total),
+        "answered_option_count": answered_opt, "answered_picked_recommended": picked_opt,
+        "answered_picked_recommended_pct": share(picked_opt, answered_opt),
         "kinds": {name: {"questions": count[name], "picked_recommended": picked[name], "skipped": skipped[name]}
                   for name in [*(name for name, _ in KINDS), OTHER]},
-        "observed": observe(cards),
+        "observed": seen,
     }
 
 
@@ -221,7 +228,8 @@ def show(row: dict) -> str:
     lines = [f"{row['since']} ~ {row['until']}（{row['days']} 天）",
              f"  轮次 {row['turns']}，问题卡 {row['cards']}：{row['cards_per_day']} 张/天，每百轮 {row['cards_per_100_turns'] or '—'} 张",
              f"  题 {row['questions']}：带推荐 {row['offered_recommended']}，选推荐 {row['picked_recommended']}（{pct(row['picked_recommended_pct'])}），"
-             f"不回答 {row['skipped']}（{pct(row['skipped_pct'])}）",
+             f"不回答 {row['skipped']}（{pct(row['skipped_pct'])}），非五类高危提问 {row.get('non_five_questions', 0)}（{pct(row.get('non_five_pct'))}），"
+             f"选项作答选推荐 {row.get('answered_picked_recommended', 0)}/{row.get('answered_option_count', 0)}（{pct(row.get('answered_picked_recommended_pct'))}）",
              f"  第一轮就问的卡 {row['first_turn_cards']}（{pct(row['first_turn_pct'])}），负责人替答的卡 {row['lead_answered_cards']}",
              "  按类别（题 / 选推荐 / 不回答）：" + "，".join(
                  f"{name} {each['questions']}/{each['picked_recommended']}/{each['skipped']}" for name, each in row["kinds"].items())]

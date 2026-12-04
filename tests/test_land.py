@@ -250,6 +250,14 @@ class LandTest(unittest.TestCase):
         self.assertFalse(land.driver_alive(state))
         self.assertEqual(land.wait("topic-a", 0, cwd=self.clone), 3)
 
+    def test_gate_includes_test_copy_and_runs_code_taste_check_when_present(self):
+        self.assertIn("test_copy", land.GATE)
+        where = self.topic("taste", **{"scripts__code_taste_check.py": "import sys\nprint('TASTE001 bad')\nsys.exit(1)\n"})
+        with self.assertRaisesRegex(land.LandError, "code_taste_check"):
+            land.submit("why", 0, cwd=where, spawn=False)
+        self.commit(where, "fix taste", **{"scripts__code_taste_check.py": "import sys\nsys.exit(0)\n"})
+        self.hand_in(where)
+
 
 if __name__ == "__main__":
     unittest.main()

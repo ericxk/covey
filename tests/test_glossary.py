@@ -416,7 +416,7 @@ class RuleWritingTest(unittest.TestCase):
     says back what its rules say: 口径 in 7 places of them, in 13 % of the replies)."""
 
     # The rules' own words that replies took up. A word the owner may say himself, quoted (“收口”), is what to look for.
-    ECHOED = re.compile("收口|闭环|口径|终态|回读")
+    ECHOED = re.compile("收口|闭环|口径|终态|回读|摸底|墙钟|收官|零缺漏|拆线|咬合|攒批|状态包|主任务回复|问题控件")
     OLD_LAYOUT = ("短小节", "一眼能扫完", "每项一行", "排成一眼")
 
     def texts(self):
@@ -487,3 +487,23 @@ class RuleWritingTest(unittest.TestCase):
         self.assertIn(prompts.HANDOFF_PLAIN, prompts.SHARED_RULES[2])  # The butler's handoffs too.
         self.assertIn("第一句写结论或要他定的事", project_lead.REPORT_RULE)
         self.assertIn(project_lead.REPORT_RULE, project_lead.lead_rules())
+
+    def test_prompts_stay_readable_without_mega_paragraphs(self):
+        from covey.app.memory import memory_learn
+        from covey.app.project import project_sorter
+        from covey.core import checkpoint
+
+        with mock.patch.dict(os.environ, {"COVEY_PROJECTS": "1", "COVEY_PROJECT_TRIAGE": "1", "COVEY_COLLAB": "1"}):
+            checked = {
+                "constraints": prompts.constraints("Claude Code"),
+                "butler_rules": prompts.butler_rules(),
+                "lead_rules": project_lead.lead_rules(noted=True),
+                "checkpoint": checkpoint.checkpoint_rules(topic_first=True),
+                "project_sorter": project_sorter.JUDGE_SYSTEM,
+                "memory_learn": memory_learn.SYSTEM,
+            }
+        for name, text in checked.items():
+            for lineno, line in enumerate(text.splitlines(), 1):
+                self.assertLessEqual(len(line), 500, f"{name}:{lineno} line too long ({len(line)} chars): {line[:60]!r}")
+                parens = line.count("（") + line.count("(")
+                self.assertLessEqual(parens, 8, f"{name}:{lineno} too many parens ({parens}): {line[:60]!r}")

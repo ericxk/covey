@@ -69,6 +69,9 @@ class QuestionStatsTest(unittest.TestCase):
         self.assertEqual((first["questions"], first["offered_recommended"], first["picked_recommended"], first["skipped"]),
                          (4, 3, 2, 1))
         self.assertEqual(first["picked_recommended_pct"], 50.0)
+        self.assertEqual((first["non_five_questions"], first["non_five_pct"]), (2, 50.0))
+        self.assertEqual((first["answered_option_count"], first["answered_picked_recommended"],
+                          first["answered_picked_recommended_pct"]), (2, 2, 100.0))
         self.assertEqual((first["lead_answered_cards"], first["first_turn_cards"]), (1, 1))
         self.assertEqual(first["kinds"]["部署"], {"questions": 1, "picked_recommended": 1, "skipped": 0})
         self.assertEqual(first["kinds"]["删除"], {"questions": 1, "picked_recommended": 0, "skipped": 0})

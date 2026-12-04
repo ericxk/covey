@@ -2035,3 +2035,70 @@ class AppLayersTest(unittest.TestCase):
             "app/nodes/a.py -> app/questions/questions.py", "app/nodes/a.py -> app/clicks/cards.py",
             "app/nodes/a.py -> app/butler/butler.py",
             "app/topics.py -> app/nodes/devices.py", "app/turns/x.py -> app/clicks/__init__.py"})
+
+
+CODE_TASTE_ALLOWLIST = REPO / "tests" / "golden" / "code_taste_allowlist.json"
+DEV_ID_RE = re.compile(r"(?<![A-Za-z0-9_])(?:T\d{3,4}|WAVE\d+|W\d-[A-Z0-9]|P[01]-\d+)(?![A-Za-z0-9_])")
+
+
+class CodeTasteGuardTest(unittest.TestCase):
+    """Shrink-only structural guards backed by tests/golden/code_taste_allowlist.json:
+    no new internal dev IDs in production comments/docstrings, no new single-call <=3-line top-level private helpers,
+    and no new >10-parameter top-level functions under covey/."""
+
+    def test_no_new_dev_ids_single_call_helpers_or_many_param_functions(self):
+        import io
+        import json
+        import tokenize
+
+        allow = json.loads(read(CODE_TASTE_ALLOWLIST))
+        allowed_dev = allow["dev_ids_in_comments"]
+        allowed_helpers = set(allow["single_call_helpers"])
+        allowed_params = set(allow["many_param_functions"])
+
+        dev_growth = []
+        found_helpers = set()
+        found_params = set()
+        for path in sorted(PACKAGE.rglob("*.py")):
+            if "__pycache__" in path.parts:
+                continue
+            rel = path.relative_to(PACKAGE).as_posix()
+            src = read(path)
+            tree = ast.parse(src)
+            cnt = 0
+            for tok in tokenize.generate_tokens(io.StringIO(src).readline):
+                if tok.type == tokenize.COMMENT:
+                    cnt += len(DEV_ID_RE.findall(tok.string))
+            for node in ast.walk(tree):
+                if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)) and node.body:
+                    first = node.body[0]
+                    if isinstance(first, ast.Expr) and isinstance(first.value, ast.Constant) and isinstance(first.value.value, str):
+                        cnt += len(DEV_ID_RE.findall(first.value.value))
+            if cnt > allowed_dev.get(rel, 0):
+                dev_growth.append(f"{rel}: {cnt} > allowed {allowed_dev.get(rel, 0)}")
+
+            name_uses = {}
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
+                    name_uses[node.id] = name_uses.get(node.id, 0) + 1
+                elif isinstance(node, ast.Attribute):
+                    name_uses[node.attr] = name_uses.get(node.attr, 0) + 1
+            for node in tree.body:
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    args = node.args
+                    n_params = len(args.posonlyargs) + len(args.args) + len(args.kwonlyargs)
+                    if n_params > 10:
+                        found_params.add(f"{rel}:{node.name}")
+                    if node.name.startswith("_") and not node.name.startswith("__"):
+                        body = node.body
+                        if body and isinstance(body[0], ast.Expr) and isinstance(body[0].value, ast.Constant) and isinstance(body[0].value.value, str):
+                            body = body[1:]
+                        span = (body[-1].end_lineno - body[0].lineno + 1) if body else 0
+                        if 0 < span <= 3 and name_uses.get(node.name, 0) == 1:
+                            found_helpers.add(f"{rel}:{node.name}")
+
+        self.assertEqual(dev_growth, [], "生产代码注释或 docstring 新增了内部开发编号（Tnnn/WAVE/W-X/P0-x），请改写成通用说明")
+        self.assertEqual(sorted(found_helpers - allowed_helpers), [],
+                         "新增了只调用一次的 <=3 行顶层私有小助手，请直接内联（白名单只减不增）")
+        self.assertEqual(sorted(found_params - allowed_params), [],
+                         "新增了超过 10 个参数的顶层函数，请收敛成数据类或配置对象（白名单只减不增）")
