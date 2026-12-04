@@ -487,10 +487,12 @@ class RuleWritingTest(unittest.TestCase):
         self.assertFalse(found, "\n".join(found))
 
     def test_resume_reminders_include_style_rule_and_tailor_by_role(self):
+        with mock.patch.object(prompts.extensions, "setting", return_value=""):
+            self.assertEqual(prompts.resume_reminders(), prompts.RESUME_REMINDERS)
         topic = prompts.resume_reminders()
         butler = prompts.resume_reminders(butler=True)
         lead = prompts.resume_reminders(lead=True)
-        self.assertEqual(topic, prompts.RESUME_REMINDERS)
+        self.assertEqual(topic.splitlines()[:len(prompts.RESUME_HEAD)], list(prompts.RESUME_HEAD))
         for text in (topic, butler, lead):
             self.assertEqual(text.count(prompts.STYLE_RULE), 1)
             self.assertEqual(text.count(prompts.LANGUAGE_RULE), 1)
