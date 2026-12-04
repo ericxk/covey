@@ -839,6 +839,50 @@ class AwaitedTest(AwaitedCase):
             self.assertIsNone(relay_targets.awaited_target(self.state, self.job()))
 
 
+class AwaitedWithoutFeishuMessageTest(AwaitedCase):
+    """The owner spoke to the lead where Feishu has no message of his: on the web page (``web-…``), through a 找负责人 form
+    (``talk-…``), or into a wake-up as a supplement. A lead's turn has no task card, so the member's result had nothing to
+    quote and was dropped; it now comes back under the lead's answer to him, or the project's card before the lead
+    answered."""
+
+    def setUp(self):
+        super().setUp()
+        from covey.core import projects
+        projects.create(self.state, projects.new_record(chat_id=CHAT, name="仓库评估", goal="评估", project_id=self.PID,
+                                                        now=time.time()))
+        projects.update_card(self.state, self.PID, card_id="card-p1", message_id="om_project_card")
+
+    def lead_said(self, message_id, **fields):
+        """The lead's turn ``message_id`` that ran project_topic_start, with no task card of its own."""
+        upsert_job_record(self.state, job_key(message_id, 7), job_id=7, message_id=message_id, chat_id=CHAT,
+                          topic_id=self.lead_topic, status="done", user_text="把两个分支跑一遍对比", **fields)
+        self.opened("t1", plan={"start": True}, topic_id=TOPIC, job_key=job_key(message_id, 7))
+
+    def test_a_turn_from_the_web_page_relays_under_the_leads_answer(self):
+        self.lead_said("web-op1", answer_message_id="om_lead_answer")
+        target = relay_targets.awaited_target(self.state, self.job())
+        self.assertEqual(("om_lead_answer", job_key("web-op1", 7)), (target["reply_to"], target["main_key"]))
+        send = self.send()
+        self.assertEqual("sent", relay(self.state, self.job(), DONE, send=send, text=REPLY))
+        send.assert_called_once()
+
+    def test_before_the_lead_answered_it_relays_under_the_project_card(self):
+        self.lead_said("talk-form1")
+        self.assertEqual("om_project_card", relay_targets.awaited_target(self.state, self.job())["reply_to"])
+
+    def test_a_wake_up_the_owner_stepped_into_relays_too(self):
+        from covey.core import projects
+        self.lead_said(projects.wake_id(self.PID, 3), **{projects.OWNER_PRESENT: True})
+        self.assertEqual("om_project_card", relay_targets.awaited_target(self.state, self.job())["reply_to"])
+
+    def test_a_wake_up_he_was_not_in_still_relays_only_its_stop(self):
+        from covey.core import projects
+        self.lead_said(projects.wake_id(self.PID, 3), answer_message_id="om_lead_report")
+        self.assertIsNone(relay_targets.awaited_target(self.state, self.job()))
+        stopped = relay_targets.awaited_target(self.state, self.job(), outcome="stopped")
+        self.assertEqual("om_project_card", stopped["reply_to"])
+
+
 OWNER_WORDS = "刚发的这个仓库能不能帮上产线？仓库评估的负责人来看吧"
 HANDED_WORDS = "管家整理的说明：评估仓库对产线的用处"
 

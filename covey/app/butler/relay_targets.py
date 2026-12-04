@@ -304,7 +304,10 @@ def awaited_target(state_dir, job, outcome=""):
     """Where a project member's turn the owner waits for relays its conclusion or its stop (docs/projects.md 用户在等的结果):
     the lead handed it on (project_topic_start, project_topic_send or the supplement it gave, main-thread/opened/) in a turn
     of the lead the owner was in, one that was not a wake-up or one his words went into (``projects.woken``); as ``relay_target`` gives it, quoting
-    the lead's card, else what the turn the owner spoke in has (``relay_quote``: the butler's card of a project_send).
+    the lead's card, else what the turn the owner spoke in has (``relay_quote``: the butler's card of a project_send), else,
+    when he spoke where Feishu has no message of his (the web page, a 找负责人 form, a supplement into a wake-up), the lead's
+    answer to that turn, and before the lead has answered, the project's card: such a turn is his as much as one he
+    spoke in Feishu, and its result is never dropped for want of a message to quote.
     For an abnormal stop (``outcome == 'stopped'``), a turn handed out by a lead's wake-up also surfaces to the top level
     quoting the project's card so stalled member topics are never silent.
     Else a turn he asked for himself from outside the topic's thread (``asked_outside``)."""
@@ -331,7 +334,14 @@ def _lead_handed(state_dir, job, topic_id, chat, *, outcome=""):
     if woken and outcome != "stopped":
         return None
     reply_to = relay_quote(state_dir, lead_key)
-    if not reply_to and woken:
+    if not reply_to and not woken:
+        # The owner was there but Feishu has no message of his to quote: he spoke on the web page (``web-…``), through a
+        # 找负责人 form (``talk-…``) or into a wake-up as a supplement. A lead's turn has no task card of its own, so the
+        # lead's answer to him (the "出结果直接发到这里" it gave) is where the result comes back.
+        answer = str(lead_job.get("answer_message_id") or "")
+        reply_to = answer if answer.startswith("om_") else ""
+    if not reply_to:
+        # The lead has not answered yet, or a wake-up's turn stopped: the project's card, so the result still gets there.
         project_ref = projects.topic_project(state_dir, lead_topic)
         project = projects.read_record(state_dir, project_ref.id) if project_ref is not None else {}
         reply_to = projects.card_message(project)
