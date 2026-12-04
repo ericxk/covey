@@ -29,6 +29,12 @@ CHECK = """() => {
 }""" % MIN_TEXT_PX
 
 
+def short(text, most=300) -> str:
+    """``text``'s first line, cut past ``most`` characters with an ellipsis."""
+    line = (str(text).splitlines() or [""])[0]
+    return line if len(line) <= most else line[:most - 1] + "…"
+
+
 def serve(route, pages) -> None:
     url = route.request.url
     if url.startswith(ORIGIN + "page/") and url[len(ORIGIN) + 5:] in pages:
@@ -41,7 +47,7 @@ def shoot(page, n, png, timeout_ms) -> dict:
     from playwright.sync_api import Error as PlaywrightError  # Only the interpreter that has Playwright runs this.
 
     errors = []
-    page.on("pageerror", lambda exc: errors.append(str(exc).splitlines()[0][:300]))
+    page.on("pageerror", lambda exc: errors.append(short(exc)))
     try:
         page.goto(f"{ORIGIN}page/{n}", wait_until="load", timeout=timeout_ms)
         page.evaluate("document.fonts.ready.then(() => 1)")
@@ -52,7 +58,7 @@ def shoot(page, n, png, timeout_ms) -> dict:
         root = page.locator(".fig").first if found["root"] else page.locator("body")
         root.screenshot(path=png, omit_background=True, timeout=timeout_ms)
     except PlaywrightError as exc:
-        return {"png": png, "ok": False, "error": "出图失败：" + str(exc).splitlines()[0][:300], "warnings": []}
+        return {"png": png, "ok": False, "error": "出图失败：" + short(exc), "warnings": []}
     warnings = []
     if not found["root"]:
         warnings.append("没有 class=\"fig\" 的根元素，截的是整页")

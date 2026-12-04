@@ -1440,7 +1440,10 @@ class Collector:
             owner = row.get("role") == "user"
             if owner:
                 row = self.owner_row(row, topic, at, job)
-            body = (row.get("display_content") or row.get("content")) if owner else self.figure_words(row.get("content"), topic, at)
+            if owner:
+                body = row.get("display_content") if row.get("display_content") else row.get("content")
+            else:
+                body = self.figure_words(row.get("content"), topic, at)
             data = {"role": "owner" if owner else "agent", "body": web_sync.clip(body), "status": "done", "job_id": "",
                     "started_at": at, "ended_at": at, "artifacts": []}
             if owner:

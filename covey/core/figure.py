@@ -182,7 +182,8 @@ def shoot(pages, conf, python, timeout) -> list:
         process.communicate()
         raise FigureError(f"出图超过 {timeout} 秒没完成（图里的脚本可能死循环了），已停掉") from None
     if process.returncode != 0:
-        last = (err.strip().splitlines() or ["没有输出"])[-1][:300]
+        last = (err.strip().splitlines() or ["没有输出"])[-1]
+        last = last if len(last) <= 300 else last[:299] + "…"
         raise FigureError(f"出图的浏览器没能跑完：{last}")
     try:
         return json.loads(out)["pages"]

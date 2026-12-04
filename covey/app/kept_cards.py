@@ -13,10 +13,11 @@ from covey.cards.rich_body import has_figure
 from covey.core.state import write_json
 
 FOLDER = "fold-cards"
+NAME_HEX = 32  # A kept card's file name: the first hex digits of its message id's sha256.
 
 
 def path_of(state_dir, message_id) -> Path:
-    return Path(state_dir) / FOLDER / (hashlib.sha256(str(message_id).encode()).hexdigest()[:32] + ".json")
+    return Path(state_dir) / FOLDER / (hashlib.sha256(str(message_id).encode()).hexdigest()[:NAME_HEX] + ".json")
 
 
 def fold_value(element) -> dict | None:
