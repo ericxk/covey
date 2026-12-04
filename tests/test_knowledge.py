@@ -512,12 +512,12 @@ class SpecsTest(StateCase):
 
     def test_the_butlers_rules_name_the_order_of_looking_things_up(self):
         self.env(**{knowledge.ENV: "0", knowledge.HISTORY_ENV: ""})
-        self.assertNotIn("“记一下……”", butler_rules())
+        self.assertNotIn("“记一下”", butler_rules())
         self.assertNotIn("history_search", butler_rules())
         self.env(**ON)
         rules = butler_rules()
-        # The memory tools the butler is listed (T870 Wave 2B): memory_*, never the older names it cannot call.
-        for words in ("memory_save", "“记一下……”", "topic_read", "不列短码", "memory_revise", "action retire",
+        # The memory tools the butler is listed: memory_*, never the older names it cannot call.
+        for words in ("memory_save", "“记一下”", "topic_read", "不写短码", "memory_revise", "retire",
                       "memory_search → topics_search，"):
             self.assertIn(words, rules)
         for words in ("knowledge_save", "knowledge_update", "knowledge_drop", "knowledge_search", "principle_save", "principles_list"):
@@ -527,7 +527,7 @@ class SpecsTest(StateCase):
         self.assertIn("memory_search → topics_search → history_search", butler_rules())
         self.env(**{knowledge.ENV: "0"})
         self.assertIn("topics_search → history_search", butler_rules())
-        self.assertNotIn("“记一下……”", butler_rules())
+        self.assertNotIn("“记一下”", butler_rules())
 
 
 class ToolTest(StateCase):

@@ -263,7 +263,7 @@ class RulesTest(unittest.TestCase):
 
         for lead in (False, True):
             self.assertIn(prompts.CODES_RULE, prompts.constraints("Claude Code", lead=lead))
-        for words in ("记忆短码", "池子", "挑带", "工具参数", "检查点"):
+        for words in ("记忆短码", "检查表条目编号", "工具参数", "检查点"):
             self.assertIn(words, prompts.CODES_RULE)
         self.assertIn('memory_used 写短码，如 ["R7K2M"]，回复里不写', prompts.RULES_GUIDE)
         shared = "".join(prompts.SHARED_RULES)
@@ -273,9 +273,9 @@ class RulesTest(unittest.TestCase):
         with unittest.mock.patch.object(prompts.knowledge, "enabled", return_value=True):
             told = "".join(prompts.knowledge_rules())
         self.assertNotIn("列出短码和正文", told)
-        self.assertIn("不列短码", told)
-        self.assertIn("不写记忆短码、条目和动作的编号", "".join(TOOL_RULES))
-        self.assertIn("不说它的编号", "".join(COLLAB_RULES))
+        self.assertIn("不写短码", told)
+        self.assertIn("不写记忆短码和内部编号", "".join(TOOL_RULES))
+        self.assertIn("不说编号", "".join(COLLAB_RULES))
 
 
 def _elements(node):

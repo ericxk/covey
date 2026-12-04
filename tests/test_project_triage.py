@@ -764,7 +764,7 @@ class LeadSideTest(Held):
     def test_with_the_switch_the_rules_say_how_to_triage_and_no_longer_that_it_is_off(self):
         rules = project_lead.lead_rules()
         self.assertNotIn("分流还没开", rules)
-        for word in ("project_answer", "project_escalate", "分流记录", "自由文字"):
+        for word in ("project_answer", "project_escalate", "自由文字"):
             self.assertIn(word, rules)
         self.assertNotIn("不对", rules)  # The 分流记录's 不对 is retired (T898 U7): the owner says it in the topic.
 

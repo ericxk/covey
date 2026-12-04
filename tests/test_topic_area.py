@@ -881,7 +881,7 @@ class MirrorFilesTest(MirrorCase):
 
 class RulesTest(AreaCase):
     def test_the_rules_say_by_which_matter(self):
-        self.assertIn("放哪儿按“是哪件事”分，不按它会跑多久", BUTLER_RULES_TEXT)
+        self.assertIn("按“是不是同一件事”放", BUTLER_RULES_TEXT)
         self.assertIn("AskUserQuestion", BUTLER_RULES_TEXT)
         self.assertIn("放到 T432「标题」里做", butler_message("快照", "消息"))
 
@@ -890,8 +890,8 @@ class RulesTest(AreaCase):
         rules = butler_message("快照", "消息").split("\n\n")[0]
         for stale in ("顶层", "一分钟内", "一张回复卡", "写在你这张卡上"):
             self.assertNotIn(stale, rules)
-        self.assertIn("用户在私聊聊天区发的每条消息是你的一轮", rules)
-        self.assertIn("Bridge 把它作为聊天区的一条新消息发出", rules)
+        self.assertIn("私聊聊天区的每条消息由你接手", rules)
+        self.assertIn("直接发回聊天区", rules)
         self.assertNotIn("显示在你这张卡上", rules)
         self.assertIn("用户原话和附件 Bridge 会自动附上", rules)
 

@@ -61,7 +61,7 @@ class AttachTest(unittest.TestCase):
         self.assertTrue(rows["bbb222"].endswith("目标：每周一出周报"), rows["bbb222"])
 
     def test_the_rule_names_the_days_a_finished_project_stays_from_the_constant(self):
-        self.assertIn(f"{projects.DONE_SHOWN // 86400} 天内还在快照里", prompts.PROJECT_RULE)
+        self.assertIn(f"{projects.DONE_SHOWN // 86400} 天内的专项还在快照里", prompts.PROJECT_RULE)
         self.assertIs(session.DONE_SHOWN, projects.DONE_SHOWN)
         self.assertEqual(projects.DONE_SHOWN, 14 * 86400)
 
@@ -112,7 +112,7 @@ class AttachTest(unittest.TestCase):
 
     def test_the_rule_and_the_tool_words_say_what_the_owner_decided_and_use_the_terms_list(self):
         rule = prompts.PROJECT_RULE
-        for word in ("project_send", "同一件事", "重新展开", "拿不准", "普通话题", "这是 X 的事"):
+        for word in ("project_send", "同一件事", "收起的会重开", "拿不准", "普通话题"):
             self.assertIn(word, rule)
         self.assertEqual(rule.count("\n"), 0)
         tools = {tool["name"]: tool for tool in butler_tool_specs.BUTLER_PROJECT_TOOLS}

@@ -85,16 +85,15 @@ class RulesTest(Case):
     def test_the_rules_are_layered_and_end_with_the_practice_layer(self):
         base = project_lead.lead_rules()
         self.assertTrue(base.startswith("[负责人规则]"))
-        self.assertIn("你这一轮是只读的", base)  # On whichever Harness the lead runs (core/harness.py LEAD).
+        self.assertIn("这一轮只读", base)  # On whichever Harness the lead runs (core/harness.py LEAD).
         self.assertNotIn("Claude Code", base)
         self.assertIn("project_topic_start", base)
         self.assertNotIn("管家规则", base)
-        # T1035: how a lead hands work out, reports and asks; what the topics' checkpoint rules say that a lead never reads.
         self.assertTrue(project_lead.PRACTICE.startswith("[派活、汇报与提问]"))
         self.assertTrue(base.endswith(project_lead.PRACTICE))
         self.assertLess(base.index("汇报风格："), base.index("[派活、汇报与提问]"))
         self.assertLessEqual(len(project_lead.PRACTICE), 600)
-        for words in ("派之前能读到的先核对一遍", "先说结论和要他定的事", "先一句话说整体顺不顺", "不选它的代价"):
+        for words in ("派活前先核对", "第一段是一句单独看得懂的结论", "先一句话说顺不顺", "不选的代价"):
             self.assertIn(words, project_lead.PRACTICE)
         self.assertNotIn("协作", project_lead.PRACTICE, "协作 is COVEY_COLLAB's name (docs/glossary.md)")
         other = project_lead.lead_rules(practice="专员做法层")
@@ -104,11 +103,9 @@ class RulesTest(Case):
         self.assertNotIn("[派活、汇报与提问]", project_lead.lead_rules(practice=""))
 
     def test_the_owners_turns_lead_with_a_conclusion_and_hand_work_out_in_one_line_a_topic(self):
-        """T1086: the turn after his answer counts as his, the first line is a conclusion or where the work went, and handing
-        work out is one line a topic, the same line the turn after his answer is told (ANSWER_NOTE)."""
         base = project_lead.lead_rules()
-        self.assertIn("他答完你的问题卡接着跑的", base)
-        self.assertIn("第一行就写结论或去向", base)
+        self.assertIn("用户在场的轮回复直发给他", base)
+        self.assertIn("第一行直接写结论或去向", base)
         self.assertIn(project_lead.RECEIPT_LINE, base)
         self.assertIn(project_lead.RECEIPT_LINE, project_lead.ANSWER_NOTE)
         self.assertNotIn("对用户说“T12 出结果会直接发到这里”", base)
@@ -148,23 +145,20 @@ class RulesTest(Case):
         # ``readonly`` to set); the summary says what came from whom and what neither answered.
         rules = project_lead.lead_rules()
         self.assertNotIn("readonly", rules)
-        for words in ("用户点名要比较几种做法时", "开两个话题", "写明只出方案、不改代码", "一模一样的任务说明", "一家一个模型",
-                      "采纳了哪边的哪部分", "两边都没回答的问题"):
+        for words in ("比较几种做法时", "开两个只出方案的话题", "同样说明", "不同模型", "取舍依据", "未决问题"):
             self.assertIn(words, rules)
 
     def test_a_topic_saying_it_is_done_is_checked_before_the_project_is_finished(self):
-        # #19: a topic's "done" is its claim; an MR only opened, or merged but not deployed, is not done.
         rules = project_lead.lead_rules()
-        finish = next(line for line in rules.split("\n") if "project_finish 收尾" in line)
-        for words in ("话题说做完只是它的说法", "收尾前对照完成标准抽查关键产物", "topic_read 看检查点的提交、部署和自检",
-                      "只提了合并请求、合了没部署的，不算做完"):
+        finish = next(line for line in rules.split("\n") if "project_finish" in line)
+        for words in ("抽查关键产物", "检查点自检", "只提 PR 或合了没部署不算做完"):
             self.assertIn(words, finish)
-        self.assertLess(finish.index("抽查关键产物"), finish.index("整理专项把已有话题收进来建的专项"))
+        self.assertLess(finish.index("抽查关键产物"), finish.index("整理专项收进来的专项"))
 
     def test_the_rules_say_the_style_the_record_has(self):
         rules = project_lead.lead_rules({"report": "ask_only", "spawn": "保守"})  # An older record's spawn is read past.
         self.assertIn("只在需要用户定的时候说", rules)
-        self.assertIn("同时在做的话题不设上限", rules)
+        self.assertIn("并行话题不设上限", rules)
         for words in ("同时最多", "派活“", "保守", "多开几个话题"):
             self.assertNotIn(words, rules)
         self.assertIn("只报里程碑和完成", project_lead.lead_rules())
@@ -559,7 +553,7 @@ class TurnTest(Case):
         self.assertLess(message.index(project_lead.ANSWER_NOTE), message.rindex("叫醒"))
         self.assertTrue(message.endswith("叫醒"))
         self.assertIn("回复会发给他", project_lead.ANSWER_NOTE)
-        self.assertIn("→ T12 开工", project_lead.ANSWER_NOTE)
+        self.assertIn("→ T12：", project_lead.ANSWER_NOTE)
         for source in ({}, turn_source.stamp(turn_source.WAKE), turn_source.stamp(turn_source.RELAY, via="butler")):
             _, message = self.run_turn(turn_source=source)
             self.assertNotIn(project_lead.ANSWER_NOTE, message)
@@ -1533,8 +1527,8 @@ class RecordToolsTest(ToolsCase):
     def test_the_lead_is_told_to_revise_and_not_to_append_a_voiding_line(self):
         rules = "\n".join(project_lead.TOOL_RULES)
         self.assertIn("project_memory_revise", rules)
-        self.assertIn("不许再追加", rules)
-        self.assertIn("快照", rules)
+        self.assertIn("不再追加“作废”条", rules)
+        self.assertIn("瞬时现状", rules)
 
     def test_the_style_changes_by_the_items_given_and_leaves_one_line_in_the_memory(self):
         shown = self.tool("project_style")
@@ -1829,7 +1823,7 @@ class StorePackTest(Case):
         self.assertIn("规矩（用户明说以后都照做的）", pack)
 
     def test_the_leads_rules_say_to_hand_on_the_decisions_just_made(self):
-        self.assertIn("用户刚定的关键决定写进交给话题的话里", project_lead.lead_rules())
+        self.assertIn("别的话题刚定下的关键决定写进任务说明", project_lead.lead_rules())
         with mock.patch.dict(os.environ, {"COVEY_PROJECT_TRIAGE": "1", "COVEY_COLLAB": "1"}):
             rules = project_lead.lead_rules(noted=True)
             tools = json.dumps(butler_tool_specs.lead_tools({"COVEY_PROJECT_TRIAGE": "1"}), ensure_ascii=False)

@@ -491,14 +491,14 @@ class ReplyPreservationTest(unittest.TestCase):
                 self.assertEqual(merge_job_record(current, change)["status"], status)
 
     def test_prompt_contract_preserves_plan_before_question(self):
-        self.assertIn("最终回复先交代已形成的方案", CHECKPOINT_RULES)
-        self.assertIn("不得声称已有方案或编造内容", CHECKPOINT_RULES)
+        self.assertIn("最终回复先交代完整结论或方案与依据", CHECKPOINT_RULES)
+        self.assertIn("不编造内容", CHECKPOINT_RULES)
         self.assertIn("写它不算修改工作区文件；用户要求不改文件时也照常写检查点", CHECKPOINT_RULES)
         rules = bridge_rules(backend_name="unit", workspace_name="unit", workdir=Path("."))
         self.assertNotIn("Keep replies concise and useful", rules)
         self.assertIn("用户要的完整方案、证据和决策背景都写全", rules)
         self.assertIn(CHECKPOINT_RULES, rules)
-        self.assertIn("要确认之前，先把用户要的方案和决策背景写完整", RESUME_REMINDERS)
+        self.assertIn("要确认之前，先把方案和决策背景写全", RESUME_REMINDERS)
 
 
 if __name__ == "__main__":

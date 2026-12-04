@@ -321,7 +321,7 @@ class RefusalTest(Case):
         self.assertEqual(memory_learn.refusal("报错时先贴日志", "以后报错了先贴日志"), "")
 
     def test_the_prompt_says_what_is_not_remembered(self):
-        for words in ("报 Bug", "纯提问", "上午", "这一轮", "这批", "这类", "上次", "今天", "supersede", "kind 写 env", "AGENTS.md"):
+        for words in ("报 Bug", "纯提问", "这一轮", "这类", "上次", "今天", "supersede", "kind=env"):
             self.assertIn(words, memory_learn.SYSTEM)
 
     def test_the_machines_environment_is_refused_as_local_env_but_a_grant_or_a_narrow_one_is_not(self):
@@ -479,7 +479,7 @@ class LeadAndQuestionTest(Case):
         self.assertEqual(asked[0]["said"], "删掉这部分")
         self.assertEqual(asked[0]["asked"], [{"question": "是否删掉记忆中这一部分？",
                                               "options": ["删掉 从记忆里拿掉", "留着"]}])
-        self.assertIn("题面不是他说的", memory_learn.SYSTEM)
+        self.assertIn("quote 不能取自题面", memory_learn.SYSTEM)
 
     def test_a_card_that_does_not_speak_of_memory_and_an_answer_with_no_cue_are_not_read(self):
         job = self.question(token="fedcba9876543210", text="要不要加一个按钮？")

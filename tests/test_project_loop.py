@@ -1626,13 +1626,13 @@ class SilentTest(DeliverCase):
         project_tools.acted(SimpleNamespace(state_dir=self.state), PID, SimpleNamespace(job_key=key), "start")
         self.deliver(job)
         text = self.send_text.call_args.args[2]
-        self.assertEqual(text.splitlines()[:3], ["专项「迁移账单」负责人：", "- 第一批迁完", "- T12 对账一致"])
-        self.assertEqual(text.splitlines()[-1], "这一轮：开了话题。")
-        # The newer rows say what a turn did as ``whats``.
+        self.assertEqual(text.splitlines(), ["专项「迁移账单」负责人：", "- 第一批迁完", "- T12 对账一致"])
+        self.assertNotIn("这一轮：", text)
+        # The newer rows no longer append mechanical action bookkeeping to the owner's report.
         projects.update(self.state, PID, lambda record: record.update(acted=[{"job": key, "whats": ["send", "stop"], "at": NOW}]))
         self.deliver(job)
-        self.assertEqual(self.send_text.call_args.args[2].splitlines()[-1], "这一轮：给话题加了话、停了话题。")
-        # Under milestones: no line of what it did, and the thread note is held back by the style.
+        self.assertNotIn("这一轮：", self.send_text.call_args.args[2])
+        # Under milestones: the thread note is held back by the style.
         projects.update(self.state, PID, lambda record: record.update(style={"report": "milestones", "detail": "简"}))
         self.deliver(job)
         self.assertEqual(self.send_text.call_args.args[2], "专项「迁移账单」负责人：第一批迁完")
@@ -1666,8 +1666,7 @@ class SilentTest(DeliverCase):
         projects.update(self.state, PID, lambda record: record.update(notes=rows, style={"report": "each_thread", "detail": "简"}))
         project_tools.acted(SimpleNamespace(state_dir=self.state), PID, SimpleNamespace(job_key=key), "start")
         self.deliver(job)
-        self.assertEqual(self.send_text.call_args.args[2], "专项「迁移账单」负责人：\n第一批迁完\n- 导入对平\n- 对账一致\n\nT12 对账一致"
-                                                            "\n\n这一轮：开了话题。")
+        self.assertEqual(self.send_text.call_args.args[2], "专项「迁移账单」负责人：\n第一批迁完\n- 导入对平\n- 对账一致\n\nT12 对账一致")
 
     def test_a_report_note_the_style_holds_back_is_not_sent_either(self):
         job = self.lead()

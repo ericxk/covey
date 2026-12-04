@@ -682,7 +682,7 @@ class OpeningArgumentsTest(unittest.TestCase):
     def test_the_butlers_rules_say_to_pass_on_what_the_owner_names(self):
         from covey.app.prompts import BUTLER_RULES
         rule = next(rule for rule in BUTLER_RULES if "点名" in rule)
-        for words in ("Harness", "模型", "思考预算", "topic_start", "没点名就不填"):
+        for words in ("Harness", "模型", "思考预算", "topic_start", "没点名不填"):
             self.assertIn(words, rule)
 
 

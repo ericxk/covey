@@ -609,40 +609,18 @@ def silent(delivery) -> bool:
 
 
 REPORT_HEAD = "专项「{name}」负责人："  # What the lead's report notes of a wake-up turn go out under (``report_out``).
-ACTION_WORDS = {"start": "开了话题", "send": "给话题加了话", "stop": "停了话题", "answer": "替你答了题",
-                "escalate": "把问题转给了你", "ask": "问了你", "close_ask": "收起了过时的问题卡"}
-WITH_ACTIONS = ("each_thread", "verbose")  # The styles whose reports say, in a line, what the turn did (``acted``).
-
-
-def acted_whats(record, key) -> list:
-    """What the lead's turn ``key`` did (the record's ``acted``: {job, whats} rows, an older release's {job, what}), once each,
-    in the order it did them."""
-    found = []
-    for row in record.get("acted") or ():
-        if not isinstance(row, dict) or row.get("job") != key:
-            continue
-        whats = row.get("whats") if isinstance(row.get("whats"), list) else [row.get("what")]
-        found += [what for what in whats if isinstance(what, str) and what and what not in found]
-    return found
 
 
 def report_body(record, rows, key) -> str:
-    """The notes of a wake-up turn's report ``rows`` as the lead wrote them, their lines kept (project_note keeps them, T1101):
-    one alone; several of one line each a list; several of which one has lines a block each, a blank line between (under
-    "- " only a note's first line would be the item, its own list run into ours). Under a style of WITH_ACTIONS a paragraph of
-    what the turn did after them (a line right under a list would be read as its last item's). Who says them is the card's
+    """The notes of a wake-up turn's report ``rows`` as the lead wrote them, their lines kept: one alone; several of
+    one line each a list; several of which one has lines a block each, a blank line between. Who says them is the card's
     speaker row (``report_card``) or REPORT_HEAD (``report_text``)."""
     texts = [str(row.get("text") or "").strip() for row in rows]
     if len(texts) == 1:
-        body = texts[0]
-    elif any("\n" in text for text in texts):
-        body = "\n\n".join(texts)
-    else:
-        body = "\n".join(f"- {text}" for text in texts)
-    whats = [ACTION_WORDS[what] for what in acted_whats(record, key) if what in ACTION_WORDS]
-    if whats and project_lead.style_of(record)[project_lead.REPORT] in WITH_ACTIONS:
-        body += "\n\n这一轮：" + "、".join(whats) + "。"
-    return body
+        return texts[0]
+    if any("\n" in text for text in texts):
+        return "\n\n".join(texts)
+    return "\n".join(f"- {text}" for text in texts)
 
 
 def report_text(record, rows, key) -> str:

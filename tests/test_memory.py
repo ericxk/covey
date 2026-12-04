@@ -195,7 +195,7 @@ class TurnTest(TurnCase):
         self.assertNotIn("用户的原则", rules)
         self.assertNotIn("用户的知识条目", rules)
         self.assertNotIn(MEMORY_HEAD, rules)
-        self.assertRegex(rules, r"- R[0-9A-Z]{4,6} 发版前先跑全量")
+        self.assertRegex(rules, r"- 发版前先跑全量 \[R[0-9A-Z]{4,6}\]")
         self.assertLess(rules.index(RULES_HEAD), rules.index(CHECKPOINT_RULES))
         resumed = runs._with_rules(self.ctx, job, "MSG", rules, system=False, fresh=False, rules_session=False)
         self.assertEqual(resumed.count(RULES_HEAD), 1)
@@ -225,11 +225,11 @@ class TurnTest(TurnCase):
         self.ctx.topic_id = TOPIC
         job = self.job(text="账单接口怎么分表的", topic=TOPIC)
         text = memory_turn.block(self.ctx, job, owner_turn=lambda: True)
-        self.assertRegex(text, r"本专项「迁移账单」\n- R[0-9A-Z]{4,6} 接口叫 bill_v2，别改名\n")
-        self.assertRegex(text, r"本话题\n- R[0-9A-Z]{4,6} 这个话题只看报错")
+        self.assertRegex(text, r"本专项「迁移账单」\n- 接口叫 bill_v2，别改名 \[R[0-9A-Z]{4,6}\]\n")
+        self.assertRegex(text, r"本话题\n- 这个话题只看报错 \[R[0-9A-Z]{4,6}\]")
         self.assertNotIn("先迁 2024 年", text)
         tail = memory_turn.tail(self.ctx, job, lambda: True)
-        self.assertRegex(tail, r"- N[0-9A-Z]{4,6} 账单接口按月分表（负责人记的）")
+        self.assertRegex(tail, r"- 账单接口按月分表（负责人记的） \[N[0-9A-Z]{4,6}\]")
 
     def test_a_colleague_does_not_read_the_owners_global_lines_and_a_proxy_topic_nothing(self):
         self.env(**ON)

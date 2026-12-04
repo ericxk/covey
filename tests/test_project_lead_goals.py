@@ -565,7 +565,7 @@ class ChecklistToolTest(ToolsCase):
         words = spec["input_schema"]["properties"]["items"]["items"]["properties"]["title"]["description"]
         for part in ("不超过 14 字", "新加的必填", "已有条目缺的要补"):
             self.assertIn(part, words)
-        self.assertIn("不超过 14 字的短标题", project_lead.lead_rules())
+        self.assertIn("不超 14 字短标题", project_lead.lead_rules())
         refused = self.tool("project_checklist", items=[{"criterion": "导出"}])
         self.assertFalse(refused["ok"])
         self.assertIn("目标检查表没有改：新加的条目要写 title（不超过 14 字的短标题", refused["text"])
@@ -917,7 +917,7 @@ class PackTest(Case):
         self.assertNotIn("已答复：一", inbox)  # Folded: the newest three are shown.
         self.assertIn("未接手：在等用户回答", inbox)
         rules = project_lead.lead_rules()
-        for words in ("project_checklist", "collab_gap", "不要把话题或汇总方的结论换个说法再发一遍", "project_answer 必须写 evidence"):
+        for words in ("project_checklist", "collab_gap", "不复述话题或汇总方结论", "project_answer 必须写 evidence"):
             self.assertIn(words, rules)
         consult = project_lead.read_only_pack(self.state, self.reload())
         self.assertIn("目标检查表（2 条", consult)
@@ -1062,7 +1062,7 @@ class PackTest(Case):
 
     def test_the_rules_say_the_brief_in_two_sentences_with_collab_on_only(self):
         rules = project_lead.lead_rules()
-        for words in ("简报", "background", "actions", "action 或 item"):
+        for words in ("简报", "background", "actions", "action/item"):
             self.assertNotIn(words, rules)
         mock.patch.dict(os.environ, COLLAB).start()
         self.addCleanup(mock.patch.stopall)
@@ -1071,8 +1071,7 @@ class PackTest(Case):
         self.assertEqual(project_lead.COLLAB_RULES[-1][:5], "- 简报：")
         added = [rule for rule in project_lead.COLLAB_RULES if rule.startswith("- 简报：")]
         self.assertEqual(len(added), 1)
-        self.assertEqual(added[0].count("。"), 2)
-        for words in ("project_goal 的 background", "project_checklist 的 actions", "3–8 个动作", "状态由 Bridge 算", "action 或 item"):
+        for words in ("project_goal 的 background", "project_checklist 的 actions", "3–8 个动作", "action/item"):
             self.assertIn(words, added[0])
 
 

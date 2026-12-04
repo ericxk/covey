@@ -456,9 +456,10 @@ class RuleWritingTest(unittest.TestCase):
         for line in prompts.WRITING_RULES:
             self.assertIn(line, rules)
         joined = "".join(prompts.WRITING_RULES)
-        for words in ("第一句写结论", "短段落", "少用加粗和英文标识符", "并列才用列表", "短回答不加标题", "例：不写", "过程簿记",
-                      "只取里面的事实和数字"):
+        for words in ("第一句写结论", "短段落", "并列才用列表", "不加标题", "不堆加粗", "只取里面的事实和数字"):
             self.assertIn(words, joined)
+        for bad in ("已核对", "零缺漏", "需要说明的是", "仅供参考", "已按规则执行"):
+            self.assertNotIn(bad, joined)
         self.assertIn("第一句写结论", prompts.RESUME_REMINDERS)
         self.assertTrue(prompts.RICH_RULE.startswith("- 只有长的交付和几种方案的对比才用"))
 
@@ -478,11 +479,11 @@ class RuleWritingTest(unittest.TestCase):
                 self.assertIn(part, rules, switch)
         for words in ("要做成什么", "已知什么", "边界", "怎么算做完"):
             self.assertIn(words, prompts.HANDOFF_FOUR)
-        for words in ("施压", "“方案定为 B”", "只取里面的事实和数字"):
+        for words in ("施压", "“方案定为 B”", "只取事实和数字"):
             self.assertIn(words, prompts.HANDOFF_PLAIN)
-        good = prompts.HANDOFF_EXAMPLE.rsplit("，写“", 1)[1]
         for words in ("严禁", "务必", "立即", "拍板", "红线", "**"):
-            self.assertNotIn(words, good)
+            self.assertNotIn(words, prompts.HANDOFF_PLAIN)
+            self.assertNotIn(words, prompts.HANDOFF_EXAMPLE)
         self.assertIn(prompts.HANDOFF_PLAIN, prompts.SHARED_RULES[2])  # The butler's handoffs too.
         self.assertIn("第一句写结论或要他定的事", project_lead.REPORT_RULE)
         self.assertIn(project_lead.REPORT_RULE, project_lead.lead_rules())

@@ -417,7 +417,7 @@ class ButlerTest(Case):
     def test_the_rule_and_the_tool_say_so(self):
         self.assertIn(prompts.PROGRESS_RULE, prompts.butler_rules())
         self.assertIn(prompts.PROGRESS_RULE, prompts.project_rules())
-        for words in ("快照", "projects_list", "不用转给负责人", "project_send"):
+        for words in ("快照", "projects_list", "不要只为问进度", "project_send"):
             self.assertIn(words, prompts.PROGRESS_RULE)
         listed = butler_tool_specs.project_butler_tools((), first=True)
         self.assertIn(butler_tool_specs.LIST_NOTE_FIRST, listed[0]["description"])

@@ -358,7 +358,7 @@ class AntigravityBackend(BackendRuntime):
         if consulting(ctx):
             return ()
         if tool_limit(ctx) == LEAD:
-            return ("跨轮等待或定时回看只通过检查点或负责人下一轮交接处理，禁止调用原生 schedule 工具。",)
+            return ("负责人不写检查点；跨轮等待依靠话题回执和下一轮唤醒，不要调用原生 schedule 工具。",)
         return ("调 invoke_subagent 派发只读子代理后，不要循环调 manage_subagents 忙轮询，等系统异步唤醒交回结果；"
                 "跨轮等待只写检查点 revisit，不要调用原生 schedule 工具。",)
 

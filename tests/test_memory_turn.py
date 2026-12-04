@@ -102,7 +102,7 @@ class RulesTest(Case):
         for i in range(12):
             self.rule(f"专项规矩第{i}条：发布前先在预发环境验证{i}", scope="project", owner_key=PID, title=f"规矩{i}", now=1000.0 + i)
         text = self.block(T1)
-        carried = [line for line in text.splitlines() if line.startswith("- R")]
+        carried = [line for line in text.splitlines() if line.startswith("- ") and " [R" in line]
         self.assertEqual(len(carried), 10)
         self.assertIn("还有 2 条规矩放不下", text)
         self.assertIn("规矩0", text)  # The room goes to the newest: the two oldest are listed by title.
@@ -193,7 +193,7 @@ class DecisionTest(Case):
 
     def test_a_decision_says_where_it_was_asked(self):
         self.decide("网关镜像要不要先发预发？", "先发预发", T1, time.time() - 60)
-        self.assertRegex(self.tail(T1), r"- D[0-9A-Z]{4,6} 网关镜像要不要先发预发？→先发预发（T7 · ")
+        self.assertRegex(self.tail(T1), r"- 网关镜像要不要先发预发？→先发预发（T7 · .* \[D[0-9A-Z]{4,6}\]")
 
 
 class LeadRuleTest(Case):
@@ -341,7 +341,7 @@ class ReadingM5Test(Case):
                            title=f"负责人的标题第{i}条也挺长挺长挺长挺长", now=500.0 + i) for i in range(30)]
         text = self.block(T1)
         for entry in owners:
-            self.assertTrue(entry.text in text or f"{entry.code} {entry.title}" in text, entry.title)
+            self.assertTrue(entry.text in text or f"{entry.title} [{entry.code}]" in text, entry.title)
         named = [entry for entry in leads if entry.code in text]
         self.assertLess(len(named), len(leads))
         self.assertIn(f"另有 {len(leads) - len(named)} 条负责人记的", text)
@@ -376,7 +376,7 @@ class ReadingM5Test(Case):
                 memory_turn._plans.clear()
                 text = self.block(topic, owner=False)
                 for entry in bottom:
-                    self.assertTrue(entry.text in text or f"{entry.code} {entry.title}" in text, (topic, entry.title))
+                    self.assertTrue(entry.text in text or f"{entry.title} [{entry.code}]" in text, (topic, entry.title))
             pack = project_lead.state_pack(self.state, projects.read_record(self.state, PID), "lead-1", full=True, receipts=[])
             for entry in bottom:
                 self.assertTrue(entry.text in pack or f"{entry.code} {entry.title}" in pack, ("lead", entry.title))
@@ -413,7 +413,7 @@ class PoolTest(Case):
             with self.subTest(topic=topic[:6]):
                 text = self.fresh(topic)
                 self.assertIn(POOL_HEAD, text)
-                self.assertIn(f"- {deploy.code} Covey 的专项话题改完", text)
+                self.assertIn(f"- Covey 的专项话题改完、检查过就直接部署到用户本机现网 [{deploy.code}]", text)
                 self.assertLess(text.index("回复用户用中文"), text.index(POOL_HEAD))
                 self.assertLess(text.index(POOL_HEAD), text.index("怎么用："))
                 ids, _ = memory_turn.ids_of(memory_turn.plan(self.ctx(topic), self.job(topic), lambda: True))
@@ -449,7 +449,7 @@ class PoolTest(Case):
         self.assertEqual(len(whole), 10)  # 10 × 99 = 990 ≤ 1,000.
         self.assertIn(POOL_TITLES.format(count=2), text)
         left = [entry for entry in made if entry not in whole]
-        self.assertTrue(all(f"{entry.code} {entry.title}" in text for entry in left))
+        self.assertTrue(all(f"{entry.title} [{entry.code}]" in text for entry in left))
         _, listed = memory_turn.ids_of(memory_turn.plan(self.ctx(self.butler), self.job(self.butler), lambda: True))
         self.assertTrue({entry.code for entry in left} <= {row["n"] for row in listed})
 
@@ -495,8 +495,8 @@ class PickedTest(Case):
         tail = self.tail(T1, "看下额度条颜色")
         head = PICKED_HEAD.format(who="负责人")
         self.assertIn(head, tail)
-        self.assertIn(f"- {deploy.code} Covey 的专项话题改完、检查过就直接部署到用户本机现网\n", tail + "\n")
-        self.assertIn(f"- {summary.code} 网关的预检脚本在 scripts/check.sh（负责人记的）", tail)
+        self.assertIn(f"- Covey 的专项话题改完、检查过就直接部署到用户本机现网 [{deploy.code}]\n", tail + "\n")
+        self.assertIn(f"- 网关的预检脚本在 scripts/check.sh（负责人记的） [{summary.code}]", tail)
         self.assertLess(tail.index(head), tail.index("决定（本话题的、本专项在办的）"))
         # The rules are what they were: a pick mid-way changes the tail alone (the cached prefix, rules_sent.version).
         self.assertEqual(before, self.block(T1, job_id=6))

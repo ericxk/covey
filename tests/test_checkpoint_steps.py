@@ -35,22 +35,20 @@ class RulesTest(unittest.TestCase):
         for words in ('"state":"done|doing|todo"', "同时只有一个 doing", "delivery", '"commit"', '"deployed"',
                       '"verified"'):
             self.assertIn(words, added)
-        # Only a turn that changed code writes one, its commits in full (the owner, 2026-11-09).
-        for words in ("改了代码、有提交时才写 delivery", "完整提交号", "调研、报告、问答的轮次不写 delivery"):
+        # Only a turn that changed code writes one, its commits in full.
+        for words in ("改了代码并有提交时才写 delivery", "完整提交号"):
             self.assertIn(words, added)
         self.assertLessEqual(sum(1 for char in added if "一" <= char <= "鿿"), 150)
         # What ``verified`` and ``deployed`` may claim: only what was run, only what took effect.
-        for words in ("verified 只写实际跑过的检查和结果，没验证就留空", "别把推断写成已测", "只提了合并请求的留空"):
+        for words in ("实测检查与结果", "不把推断当已测", "不把提 PR 当已部署"):
             self.assertIn(words, added)
 
     def test_every_turn_carries_a_few_lines_and_the_rest_only_where_it_is_used(self):
-        # 5.9 row 7: one paragraph of 1623 characters with a dozen fields mixed, on every turn. Now a head and nine lines
-        # (when to write, the fields, when and how to ask, a plan first), and steps, delivery and show_images apart.
         lines = CHECKPOINT_RULES.split("\n")
         self.assertEqual(lines[0], "这是执行约定（检查点）：")
         self.assertLessEqual(len(lines), 10)
         self.assertTrue(all(line.startswith("- ") for line in lines[1:]))
-        for words in ("- 何时写：", "- 字段：", "- 什么时候问用户", "- 要用户决策时：", "- 用户怎么答：", "- 用户要的是方案"):
+        for words in ("- 何时写：", "- 字段：", "- 什么时候问用户", "- 要用户决策时：", "- 回答处理：", "- 用户要方案"):
             self.assertEqual(sum(line.startswith(words) for line in lines), 1, words)
         # The JSON is the same: every field it had, under the same name.
         for field in ("phase", "completed", "artifacts", "external_tasks", "next_step", "requires_user", "question",
@@ -63,51 +61,37 @@ class RulesTest(unittest.TestCase):
         self.assertEqual(checkpoint_rules(), "\n".join((CHECKPOINT_RULES, STEPS_RULE, DELIVERY_PART, IMAGES_RULE)))
         self.assertEqual(checkpoint_rules(steps=False, delivery=False, images=False), CHECKPOINT_RULES)
         self.assertEqual(checkpoint_rules(steps=False, images=False), CHECKPOINT_RULES + "\n" + DELIVERY_PART)
-        # Nothing of the old paragraph is lost: each of its sentences' key words is in one of the parts.
-        for words in ("原子替换", "写它不算修改工作区文件", "不再单独读一遍核对", "waiting_for_x", "不要把密钥写入检查点", "提交回答",
-                      "不能把未回答部分视为同意或授权", "不得声称已有方案或编造内容", "无限等待输入", "保留查询外部任务的方法",
-                      "不得重复提交已存在的训练/部署等外部任务", "没有检查点也一样", "发送文件入口", "不代表已经发送",
-                      "不要自己用 lark-cli", "urgent", "让本轮保持运行", "只提了合并请求的留空"):
+        for words in ("原子改名", "写它不算修改工作区文件", "不写密钥", "不把未答项当成同意", "不编造内容",
+                      "保留外部任务查询方式", "重复提交", "发送入口", "lark-cli", "urgent", "保持本轮运行"):
             self.assertIn(words, checkpoint_rules(), words)
 
     def test_only_what_the_owner_must_decide_is_asked_and_the_rest_is_done_the_recommended_way(self):
-        # P0-B: most questions had their 推荐 option picked, and handoffs had to say "never ask". A turn asks only
-        # ASK_SHORT's kinds; what can be undone and has a clear best choice is done that way, with how to change it back
-        # in the conclusion; what must be asked waits for the end.
         self.assertIn(ASK_RULE, CHECKPOINT_RULES)
         for kind in ASK_SHORT.split("、"):
             self.assertIn(kind, ASK_KINDS, kind)
-        for words in (ASK_KINDS + "照常问", "AskUserQuestion", "request_user_input", "能自己查清的事先查，不问。",
-                      "能撤回、你有明确推荐的不问", "按推荐直接做", "要改回怎么做", "revert 的提交号",
-                      "结尾不追加", "要问的留到最后", "合成一次问"):
+        for words in (ASK_KINDS + "照常问", "AskUserQuestion", "request_user_input", "能自己查清的先查，不问。",
+                      "能撤回、有明确推荐的", "按推荐直接做", 'kind="other"', "怎么改回", "结尾不追加", "留到最后合并一次问"):
             self.assertIn(words, ASK_RULE, words)
-        # T1261: what was chosen is said only where it changes outside behaviour, a default or a direction, in the line on
-        # the change; names, code layout and order not, and no section of its own.
         self.assertIn(LOW_TIER_TAIL, ASK_RULE)
-        for words in ("影响外部行为、默认值", "几种合理方向间做了取舍", "顺带写一句", "命名、代码组织、执行顺序这类不写", "不单起一节"):
+        for words in ("影响外部行为、默认值", "路线取舍", "顺带写一句", "命名、代码组织和顺序不写", "不单起一节"):
             self.assertIn(words, LOW_TIER_TAIL, words)
         self.assertNotIn("结论里写明替用户选了什么", CHECKPOINT_RULES)
-        # T923 §6: no line to copy as it stands (every answer ended "要改成 Y，回一句就行", a reading one too).
         for words in ("回一句就行", "按 X 做了"):
             self.assertNotIn(words, CHECKPOINT_RULES, words)
-        # Asked the old way below it: the form, and 推荐 kept for what is still asked.
         lines = CHECKPOINT_RULES.split("\n")
         self.assertEqual(lines.index(ASK_RULE) + 1, next(i for i, line in enumerate(lines) if line.startswith("- 要用户决策时：")))
         self.assertIn("（推荐）", CHECKPOINT_RULES)
 
     def test_a_request_for_a_plan_gets_the_whole_plan_before_any_question(self):
-        # P0-B: a request for a plan was met with a row of questions on details not decided yet. The plan first, what is
-        # open after it.
         self.assertIn(PLAN_RULE, CHECKPOINT_RULES)
-        for words in ("先交完整方案，不先发问题卡问细节", "代价和风险", "按最合理的假设写并标明是假设", "登记进 artifacts",
-                      "待定项列在方案后面", "不选它的代价", "照常要问的那几类，才写进 questions"):
+        for words in ("先交完整方案", "代价和风险", "合理假设写并标明", "登记进 artifacts",
+                      "待定项列在后面", "不选它的代价", "questions"):
             self.assertIn(words, PLAN_RULE, words)
         lines = CHECKPOINT_RULES.split("\n")
         self.assertLess(lines.index(PLAN_RULE), next(i for i, line in enumerate(lines) if line.startswith("- 最终回复")))
 
     def test_a_stuck_turn_says_what_it_tried(self):
-        # #14: collie's BLOCKED report says what was tried; a question that only says "选哪个" leaves the owner guessing.
-        self.assertIn("卡住了才来问的，在 question 里写清缺什么、已经试过什么、各是什么结果。", CHECKPOINT_RULES)
+        self.assertIn("卡住才问的写清缺什么和已试结果", CHECKPOINT_RULES)
 
     def test_a_turn_without_the_image_rule_gets_it_when_the_owner_speaks_of_an_image(self):
         for text in ("帮我登录一下", "二维码发我", "截个图看看", "给我一张 screenshot", "扫码登录 QR code"):
@@ -116,13 +100,11 @@ class RulesTest(unittest.TestCase):
             self.assertEqual(images_note(text), "", text)
 
     def test_the_rules_teach_how_to_mark_the_recommended_option(self):
-        # The cards set an option marked （推荐） apart (cards/streaming.py RECOMMENDED); the rules say how to mark one.
-        self.assertIn("在 label 末尾加“（推荐）”（一题只标一个）", CHECKPOINT_RULES)
+        self.assertIn("label 末加“（推荐）”（一题只标一个）", CHECKPOINT_RULES)
         self.assertIn("不选它的代价", CHECKPOINT_RULES)
 
     def test_the_rules_name_the_background_line_the_card_shows(self):
-        # T604 #14: a question may carry one line of background, which the card writes under it.
-        self.assertIn('"context":"一句背景：这题在改什么、为什么现在问"', CHECKPOINT_RULES)
+        self.assertIn('"context"', CHECKPOINT_RULES)
         self.assertEqual(question_cards.question_context({"question": "端口？", "context": "8080 被网关占了"}),
                          "8080 被网关占了")
 
@@ -463,8 +445,8 @@ class AcceptanceTest(unittest.TestCase):
         self.assertIn(DELIVERY_PART, checkpoint_rules())
         self.assertNotIn(ACCEPTANCE_RULE, checkpoint_rules(delivery=False))
         self.assertNotIn(ACCEPTANCE_RULE, CHECKPOINT_RULES)
-        self.assertIn("改了界面或用户说要验收时，另写 acceptance", ACCEPTANCE_RULE)
-        for words in ('"what"', '"where"', '"how"', "原样抄", "回复里没说的别编"):
+        self.assertIn("改了界面或用户要验收时另写 acceptance", ACCEPTANCE_RULE)
+        for words in ('"what"', '"where"', '"how"', "链接", "怎么验"):
             self.assertIn(words, ACCEPTANCE_RULE)
         self.assertLessEqual(sum(1 for char in ACCEPTANCE_RULE if "一" <= char <= "鿿"), 70)
 

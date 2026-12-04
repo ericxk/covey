@@ -399,10 +399,10 @@ class OneReadTest(ReadCase):
         version = project_memory.version(project_memory.entries(self.state, self.record()))
         member, fresh, resumed, page = self.member(), self.lead(True), self.lead(False), self.web()
         self.assertEqual(page["memory_version"], version)
-        self.assertRegex(member, r"- R[0-9A-Z]{4,6} 发布只在周六\n")  # The member's rules carry the rules alone.
+        self.assertRegex(member, r"- 发布只在周六 \[R[0-9A-Z]{4,6}\]\n")  # The member's rules carry the rules alone.
         tail = self.member_tail("对账一致怎么算完")
-        self.assertRegex(tail, r"- D[0-9A-Z]{4,6} 第一批迁哪些表？→账单和流水一起（T\d+ · \d\d-\d\d）")
-        self.assertRegex(tail, r"- N[0-9A-Z]{4,6} 对账一致才算完（负责人记的）")
+        self.assertRegex(tail, r"- 第一批迁哪些表？→账单和流水一起（T\d+ · \d\d-\d\d） \[D[0-9A-Z]{4,6}\]")
+        self.assertRegex(tail, r"- 对账一致才算完（负责人记的） \[N[0-9A-Z]{4,6}\]")
         for pack in (fresh, resumed):  # T908 M5: the store's kinds, named as the member's turn names them.
             self.assertLess(pack.index(project_lead.STORE_RULES), pack.index("- 发布只在周六\n"))
             self.assertLess(pack.index(project_lead.STORE_DECISIONS), pack.index("- 第一批迁哪些表？→账单和流水一起（T"))
@@ -473,7 +473,7 @@ class FixTest(ReadCase):
         self.assertEqual({key: line[key] for key in ("asserted_by", "recorded_by", "level", "layer", "part", "origin")}, {
             "asserted_by": "owner", "recorded_by": "bridge", "level": "owner", "layer": "rule", "part": "rule",
             "origin": {"message_id": "web-op-1"}})
-        self.assertRegex(self.member(), r"- R[0-9A-Z]{4,6} 对账一致才算完\n")  # The owner's now: a rule, without 负责人记的.
+        self.assertRegex(self.member(), r"- 对账一致才算完 \[R[0-9A-Z]{4,6}\]\n")  # The owner's now: a rule, without 负责人记的.
         self.assertLess(self.lead(False).index(project_lead.STORE_RULES), self.lead(False).index("- 对账一致才算完\n"))
         page = self.web()
         self.assertNotEqual(page["memory_version"], before)

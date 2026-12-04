@@ -134,7 +134,7 @@ class TopicRulesTest(unittest.TestCase):
         self.assertEqual(checkpoint.TOPIC_FIRST_RULES.count("什么时候问用户"), 1)  # One rule of asking, not two.
 
     def test_the_butler_the_lead_and_a_consult_keep_theirs(self):
-        self.assertEqual(topic_rules(butler_turn=True), checkpoint.checkpoint_rules(steps=False, delivery=False, images=False))
+        self.assertEqual(topic_rules(butler_turn=True), checkpoint.BUTLER_CHECKPOINT_RULE)
         self.assertEqual(topic_rules(lead=True), LEAD_RULE)
         self.assertNotIn(checkpoint.ASK_TIERS, topic_rules(consult=True))
 
@@ -145,11 +145,11 @@ class TopicRulesTest(unittest.TestCase):
         self.assertLess(tiers.index(ASK_GRANT), tiers.index("二档："))
         self.assertLess(tiers.index("二档："), tiers.index("三档："))
         high, low = tiers[tiers.index("二档："):tiers.index("三档：")], tiers[tiers.index("三档："):]
-        for words in ("资源用多少", "实验的参数和设计", "一天以上", "找谁", "对外的样子", "一张问题卡", "最多 4 题", "推荐项排第一",
-                      "开工前", "不在做到一半时碎问"):
+        for words in ("资源规模", "实验设计", "一天以上", "找谁", "对外呈现", "一张问题卡", "最多 4 题", "推荐项排第一",
+                      "开工前", "不在中途碎问"):
             self.assertIn(words, high)
-        for words in ("实现细节", "命名", "默认值", "几种做法挑一种", "文档和界面文案", "只读调研查多大范围",
-                      "影响外部行为", "要改回怎么做", "不单起一节"):
+        for words in ("实现细节", "命名", "默认值", "几种做法挑一种", "文档和界面文案", "只读调研范围",
+                      'kind="other"', "影响外部行为", "怎么改回", "不单起一节"):
             self.assertIn(words, low)
         self.assertIn("二档", checkpoint.PLAN_TIERS)
         self.assertIn("questions", checkpoint.PLAN_TIERS)
@@ -222,8 +222,8 @@ class ButlerRulesTest(unittest.TestCase):
                                                    prompts.ASKED_RULE + prompts.ASKED_LOOK))
         self.assertIn(prompts.OPEN_RULE, rules)
         rule = prompts.OPEN_RULE
-        for words in ("有终点", "互相咬合", "至少占一种", "几小时到几天", "单独和用户来回", "换一家模型做或审", "隔开",
-                      "换新会话接力", "子 Agent", "到点回来看", "讲措辞、口味、要用户高频微调", "不交给负责人"):
+        for words in ("有明确终点", "互相依赖", "数小时到数天", "独立和用户来回", "换模型交叉做/审", "隔离",
+                      "接力", "普通话题", "高频微调"):
             self.assertIn(words, rule)
         with mock.patch.dict(os.environ, {projects.ENV: "0"}):
             self.assertEqual(prompts.project_rules(), ())
@@ -272,10 +272,10 @@ class LeadRulesTest(unittest.TestCase):
 
     def test_the_lead_rules_are_the_new_version(self):
         rules = project_lead.lead_rules()
-        for words in ("把几条线合到一起", "不转述用户的话", "用户这一轮的原话 Bridge 会附给话题，不用转述", "几百字以内", "开工第一轮先拆线",
-                      "怎么咬合", "一张问题卡一次问清", "最多 4 题", "推荐项排第一", "只在这几种时候介入", "影响到别的线",
-                      "方案冲突", "整体验收", "按猜错了的代价分三档", "只读的验收话题", "换一家模型", "project_downgrade",
-                      "两个以上话题的不能降"):
+        for words in ("互相依赖的线合到一起", "不转述原话", "用户本轮原话 Bridge 会附给话题，不用转述", "几百字以内",
+                      "开工第一轮先拆分任务", "依赖关系", "一张问题卡", "最多 4 题", "推荐排第一", "跨线影响",
+                      "方案冲突", "整体验收", "按代价分三档", "只读验收话题", "换模型", "project_downgrade",
+                      "两个以上话题不能降"):
             self.assertIn(words, rules)
         self.assertNotIn(project_lead.IDENTITY[1], rules)
         self.assertNotIn(project_lead.TOOL_RULES[0], rules)

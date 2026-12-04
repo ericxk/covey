@@ -1097,21 +1097,23 @@ class TurnTest(ButlerUnifiedCase):
         self.assertTrue(prompt.endswith('THE MESSAGE'))
 
     def test_the_butlers_checkpoint_contract_is_the_part_every_turn_uses(self):
-        """5.9 row 7: the butler answers and dispatches, so its rules carry no steps, delivery or show_images; its message
-        gets show_images's rule when the owner speaks of a QR code or a screenshot. A topic's turn has all of it."""
+        """The butler answers and dispatches, so its rules carry the slim BUTLER_CHECKPOINT_RULE (no steps, delivery,
+        show_images or long-run polling); its message gets show_images's rule when the owner speaks of a QR code or
+        screenshot. A topic's turn has all of it."""
+        from covey.core.checkpoint import BUTLER_CHECKPOINT_RULE
         self.send('om_1')
         job = self.job_of('om_1')
         app = self.app.apps['claude']
         target, _ = self.turn(job)
         rules = app.runs.bridge_rules(target, job)
-        self.assertIn(CHECKPOINT_RULES, rules)
+        self.assertIn(BUTLER_CHECKPOINT_RULE, rules)
         for part in (STEPS_RULE, DELIVERY_RULE, IMAGES_RULE):
             self.assertNotIn(part, rules)
         self.assertTrue(app.runs.slim(target, job))
         self.assertEqual(app.runs._images_note(target, job), '')
         job.user_text = '登录要扫码，二维码发我'
         self.assertEqual(app.runs._images_note(target, job), '\n\n' + IMAGES_RULE.removeprefix('- '))
-        self.assertEqual(app.runs.bridge_rules(target), rules.replace(CHECKPOINT_RULES, checkpoint_rules()))
+        self.assertIn(checkpoint_rules(), app.runs.bridge_rules(target))
         topic_job = SimpleNamespace(topic_id='a' * 32, chat_id=CHAT, user_text='二维码发我')
         self.assertFalse(app.runs.slim(target, topic_job))
         self.assertEqual(app.runs.checkpoint_rules(target, topic_job), checkpoint_rules())

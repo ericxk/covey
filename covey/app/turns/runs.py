@@ -36,9 +36,9 @@ from covey.app.launch.switch_handoff import capped, relay_handoff
 from covey.cards.trace_view import BRIDGE_NOTE
 from covey.core.attachments import encoded_size, fit_images, native_image_attachments
 from covey.core import criteria, devices, gateways, quota_hold, topic_first, turn_source, turn_words
-from covey.core.checkpoint import (LEAD_RULE, TOPIC_GIST_RULE, audit_recovery, checkpoint_note, checkpoint_rules, gist_note, images_note,
-                                            needs_owner, normalize_questions, question_summary, read_checkpoint,
-                                            release_user_wait)
+from covey.core.checkpoint import (BUTLER_CHECKPOINT_RULE, LEAD_RULE, TOPIC_GIST_RULE, audit_recovery, checkpoint_note,
+                                            checkpoint_rules, gist_note, images_note, needs_owner, normalize_questions,
+                                            question_summary, read_checkpoint, release_user_wait)
 from covey.core import gates
 from covey.core.harness import (CONSULT, LEAD, TOOL_LIMIT, BridgeContext, JobCancelled, RunCallbacks, RunInputs, RunRequest, RunResult,
                                          backend_capabilities, normalize_run_result)
@@ -191,6 +191,8 @@ class Runs:
         return "\n\n".join(part for part in parts if part)
 
     def _rules_text(self, ctx: BridgeContext, job: ReplyJob | None, *, fresh: bool, library: bool) -> str:
+        is_lead = self.lead_turn(ctx, job)
+        is_butler = self.slim(ctx, job) and not is_lead
         return bridge_rules(
             backend_name=self.harness.spec.prompt_agent_name,
             workspace_name=ctx.workspace_name,
@@ -209,7 +211,8 @@ class Runs:
             checkpoint=self.checkpoint_rules(ctx, job),
             home=home_turn.static_block(ctx),
             waits=self.waits_of(ctx, job),
-            lead=self.lead_turn(ctx, job),
+            lead=is_lead,
+            butler=is_butler,
         )
 
     @staticmethod
@@ -271,9 +274,9 @@ class Runs:
         if ctx.options.get(TOOL_LIMIT) == CONSULT:
             return collab_channel.RULES  # A 协作 ask: no checkpoint at all (app/turns/tool_limits.py CONSULT).
         if self.lead_turn(ctx, job):
-            return LEAD_RULE  # A lead's turn: no checkpoint; its two tools say what it asks and tells (WAVE12 C4).
+            return LEAD_RULE  # A lead's turn: no checkpoint; its two tools say what it asks and tells.
         if self.slim(ctx, job):
-            return checkpoint_rules(steps=False, delivery=False, images=False)
+            return BUTLER_CHECKPOINT_RULE
         if home_turn.light_topic(ctx):
             # 轻量档 (app/turns/home_turn.py light): a quick read-only check has no steps and no image rule (its message
             # carries that one when the owner's words are about an image, ``_images_note``); the same text every turn.

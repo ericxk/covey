@@ -75,8 +75,8 @@ class ButlerRulesTest(unittest.TestCase):
             self.assertEqual(area_rule(), AREA_RULE.replace(PIN_WORDS, ""))
         self.env(**{PINNED_OVERVIEW_ENV: "1"})
         self.assertEqual(area_rule(), AREA_RULE)
-        self.assertIn("进度用户看 Pin。被问到时", butler_rules())
-        self.assertIn("一行说明；被问到时", area_rule({PINNED_OVERVIEW_ENV: "0"}))
+        self.assertIn("进度用户看 Pin。用户问进度", butler_rules())
+        self.assertIn("负责人汇报；用户问进度", area_rule({PINNED_OVERVIEW_ENV: "0"}))
         self.assertEqual(area_rule({}), AREA_RULE)  # No key at all: pinned.
 
     def test_the_two_ways_of_asking_each_say_when(self):
@@ -95,7 +95,7 @@ class ButlerRulesTest(unittest.TestCase):
         self.env(**{BUTLER_RULES_ENV: "1"})
         self.assertTrue(BUTLER_RULES[1].endswith(CONVERGE_RULE))
         self.assertIn(CONVERGE_RULE, butler_rules())
-        for words in ("先用 topics_search、topics_list 找这件事已经在跑或刚做过的话题", "挑一个当主线", "不要两条都照办"):
+        for words in ("先用 topics_search、topics_list 找已有话题", "挑一条主线", "不两条都做"):
             self.assertIn(words, CONVERGE_RULE)
         self.env(**{BUTLER_RULES_ENV: "0"})
         self.assertNotIn(CONVERGE_RULE, butler_rules())  # The rules off: as they were.
@@ -107,9 +107,8 @@ class ButlerRulesTest(unittest.TestCase):
         self.env(**{BUTLER_RULES_ENV: "1", "COVEY_PROJECTS": "1"})
         rules = butler_rules()
         self.assertIn(CONVERGE_RULE + CONVERGE_PROJECT, rules)  # Right after the rule it qualifies, on the same line.
-        for words in ("几条线", "全局统筹、把几条线合起来", "收进专项", "不要挑一个普通话题当主线", "project_send 交给它",
-                      "放进 topics", "topic_start 带 project 开专项", "topic_send 带 project 把它转成专项",
-                      "只有一条线的，照上面交给那个话题"):
+        for words in ("几条需要协同的线", "全局统筹", "收进专项", "project_send", "放进 topics",
+                      "topic_start 带 project 开专项", "topic_send 带 project 转成专项"):
             self.assertIn(words, CONVERGE_PROJECT)
         self.env(**{BUTLER_RULES_ENV: "1", "COVEY_PROJECTS": "0"})  # No projects to bring it into: as it was.
         self.assertNotIn(CONVERGE_PROJECT, butler_rules())
@@ -119,15 +118,13 @@ class ButlerRulesTest(unittest.TestCase):
 
     def test_the_opening_and_the_last_rule_no_longer_disagree_about_pointing_at_a_card(self):
         self.assertNotIn("不要让用户去别处看", butler_rules())
-        self.assertIn("确实要用户动手时，用一句话说点哪里", AREA_OPENING[1])
-        self.assertIn("可以点那张任务卡上的「看看」", AREA_RULE)
+        self.assertIn("需要用户动手时一句话说清点哪里", AREA_OPENING[1])
+        self.assertIn("点任务卡上的「看看」", AREA_RULE)
 
     def test_the_first_line_is_the_conclusion(self):
-        # T1086: answers opened with “收到，已……：” or “先给结论，再列明细：” and said the conclusion only further down.
-        self.assertIn("第一行就写结论，只看这一行也懂", AREA_OPENING[1])
-        self.assertIn("“先给结论，再列明细：”这类话开头", AREA_OPENING[1])
-        # A reply that only says where the work went stays as it was: it goes out as a reaction alone (only_handoff).
-        self.assertIn("“放到 T432「标题」里做”；快照里有预计才报时间。", BUTLER_RULES[0])
+        self.assertIn("第一行写结论", AREA_OPENING[1])
+        self.assertNotIn("收到，已", AREA_OPENING[1])
+        self.assertIn("快照有预计才报时间", BUTLER_RULES[0])
 
     def test_the_old_spelling_of_the_variable_works_too(self):
         self.env(LARK_BRIDGE_MAIN_BUTLER="0")
@@ -144,19 +141,18 @@ class ButlerRulesTest(unittest.TestCase):
         self.assertIn("预计超过半分钟的", rule)  # Said once (W0-6): the second line no longer repeats the list.
         self.assertNotIn("预计超过半分钟的", BUTLER_RULES[1])
         self.assertIn("topic_start", BUTLER_RULES[1])
-        for words in ("快答", "几秒", "topic_start", "topic_send", "T 号", "你直接做", "拿不准"):
+        self.assertIn("topic_send", BUTLER_RULES[1])
+        for words in ("快答", "几秒", "topic_start", "你直接做", "拿不准"):
             self.assertIn(words, rule)
-        # Its example guessed a time ("大概十分钟"); a time is said only when the snapshot has an estimate (5.9 row 4).
         self.assertNotIn("大概", rule)
-        self.assertIn("“放到 T432「标题」里做”；快照里有预计才报时间。", rule)
+        self.assertIn("快照有预计才报时间", rule)
 
     def test_the_rules_say_what_an_owner_who_saw_nothing_else_needs(self):
-        # 5.9 row 9: the owner read none of the topics; how is the butler's and what the owner's; nothing wakes it later.
         self.env()
         rules = butler_rules()
-        for words in ("当他没看过别处", "T 号放在后面的括号里，如“迁移账单（T432）”", "数字和结论直接写进回复",
-                      "怎么做由你定", "部署、删除、花钱、对外发送、占机器这几类由用户定", "要问时先说你倾向怎么做",
-                      "这一轮结束后你不会自己醒来", "不要说“稍后”“等下”", "派进话题再结束"):
+        for words in ("当他没看过别处", "T 号放括号里，如“迁移账单（T432）”", "数字和结论直接写进回复",
+                      "怎么做由你定", "部署、删除、花钱、对外发送、占机器由用户定", "要问时先说你的倾向",
+                      "这一轮结束后你不会自己醒来", "不说“稍后”“等下”", "派给话题再结束"):
             self.assertIn(words, rules)
         self.assertEqual(rules.count("你不会自己醒来"), 1)
         self.env(**{BUTLER_RULES_ENV: "1"})
@@ -167,7 +163,7 @@ class ButlerRulesTest(unittest.TestCase):
         rules = butler_rules().split("\n")
         start = 1 + len(AREA_OPENING)  # After the heading and the opening lines.
         self.assertEqual(rules[start:start + 2], list(BUTLER_RULES))
-        self.assertTrue(any("memory_save 记一条" in line for line in rules))  # The knowledge rule, in the memory tools (T870).
+        self.assertTrue(any("memory_save" in line for line in rules))
         self.assertEqual(rules[0], "[管家规则]")
 
 
