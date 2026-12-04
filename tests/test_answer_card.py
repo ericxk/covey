@@ -54,6 +54,26 @@ class AnswerCardTests(unittest.TestCase):
         self.assertEqual(inline_one_line_code(text), "记录在：\n`notes/runs/a/`\n```bash\na\nb\n```\n`run`\n"
                                                      "```\nhas `tick`\n```\n```\nopen")
         self.assertIn("`notes/runs/a/`", answer_card(text, "✅ T1 · x")["body"]["elements"][0]["content"])
+        long_cmd = "```bash\npython3 -B scripts/deploy_bridge.py --workdir /data/workspace --commit abcdef12\n```"
+        self.assertEqual(inline_one_line_code(long_cmd), long_cmd)
+
+    def test_reply_body_compacts_long_paths_hashes_and_tidies_spacing(self):
+        from covey.cards.review import reply_body, tidy_card_markdown
+
+        raw = ("已快进到 d7b8355352062ae8df3b66f042a5facd7d97d325，预检通过。\n"
+               "- 第一条要点。\n"
+               "### 细节\n"
+               "表头前\n"
+               "| a | b |\n| - | - |\n| 1 | 2 |\n"
+               "输出在 `/data/workspace/misc/runs/20261204-demo-9532bac7/r1-ff-precheck/`。\n"
+               "```\nd7b8355352062ae8df3b66f042a5facd7d97d325\n/data/workspace/misc/runs/20261204-demo-9532bac7/r1-ff-precheck/\n```")
+        out = reply_body(raw)
+        self.assertIn("已快进到 d7b83553，预检通过。\n\n- 第一条要点。", out)
+        self.assertIn("- 第一条要点。\n\n### **细节**", out)
+        self.assertIn("表头前\n\n| a | b |", out)
+        self.assertIn("`…/20261204-demo-9532bac7/r1-ff-precheck/`", out)
+        self.assertIn("```\nd7b8355352062ae8df3b66f042a5facd7d97d325\n", out)
+        self.assertEqual(tidy_card_markdown("下面两点：\n- 一\n- 二\n\n\n\n结尾"), "下面两点：\n- 一\n- 二\n\n结尾")
 
     def test_the_task_card_s_preview_is_the_outcome_and_time_the_answer_card_s_the_lead(self):
         # Both read "✅ T325 · 1102 回流" under the topic in the chat (2026-11-02 review).

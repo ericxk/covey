@@ -123,7 +123,7 @@ def elements(text, element_id="", polish=str, inputs=True) -> list:
             # Its own ID under the fold's: two folds' figures never share one (cards/rich_body.py figure).
             inner = elements(block.body, fold_id(element_id, folds), polish=polish, inputs=False) or [md(" ")]
             out.append(collapsible(fold_id(element_id, folds), rich_md.plain(block.title) or rich_md.DETAILS_WORD,
-                                   inner, expanded=block.open))
+                                   inner, expanded=block.open, quiet=True, padding="6px 10px 6px 10px", spacing="6px"))
             folds += 1
         elif block.kind == METRICS:
             out.extend(metrics(block))

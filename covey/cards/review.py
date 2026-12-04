@@ -10,7 +10,7 @@ from typing import Any
 from covey.cards.elements import CARD_NODES, card, element_count, json_size, md
 from covey.cards.ui import BODY_PADDING, BODY_SPACING, alongside_line, banded, labelled, role_of, speaker_row, split_ask
 from covey.core import rich_md, turn_words
-from covey.core.text import local_links, redact
+from covey.core.text import compact_card_tokens, local_links, redact
 
 STREAM_PROGRESS_STATUS_MAX_CHARS = 22000
 
@@ -404,12 +404,18 @@ def bold_minor_headings(text: str) -> str:
 _FENCE = re.compile(r" {0,3}(`{3,}|~{3,})([^`]*)")
 # Blocks a single line of which means more than its code: a metric, a figure or a ui block (core/rich_md.py) and a one-line diff.
 KEEP_FENCED = ("metrics", "figure", "ui", "diff", "patch")
+ONE_LINE_INLINE_CHARS = 60  # Longer multi-word commands stay fenced instead of turning into multi-line inline blobs.
+_HEADING_START = re.compile(r" {0,3}#{1,6}[ \t]+\S")
+_TABLE_LINE = re.compile(r" {0,3}\|.*\|[ \t]*$")
+_LIST_START = re.compile(r"(?:[-*+]|\d{1,9}[.)])[ \t]+\S")
+_NON_PROSE = re.compile(r" {0,3}(?:[-*+][ \t]+|\d{1,9}[.)][ \t]+|>|#{1,6}[ \t]+|\||</?(?:details|summary)\b|[-*_]{3,}[ \t]*$)")
+_CARD_IMAGE = re.compile(r"!\[[^\]]*\]\(([^)\t\n\f\r ]+)\)")
 
 
 def inline_one_line_code(text: str) -> str:
-    """``text`` with each fenced block of a single line as inline code on a line of its own: a card numbers
-    a code block's lines, and a lone path read "1 runs/…". A line with a backtick
-    keeps its block."""
+    """``text`` with each short or single-token fenced block of one line as inline code on a line of its own: a card
+    numbers a code block's lines, and a lone path read "1 runs/…". Long multi-word commands and lines with backticks
+    keep their fence."""
     lines, out, i = text.split("\n"), [], 0
     while i < len(lines):
         opening = _FENCE.fullmatch(lines[i])
@@ -422,18 +428,59 @@ def inline_one_line_code(text: str) -> str:
         end = next((j for j in range(i + 1, len(lines)) if close.fullmatch(lines[j])), len(lines))
         kept = (opening.group(2).strip().split() or [""])[0].lower() in KEEP_FENCED
         code = lines[i + 1].strip() if end == i + 2 < len(lines) and not kept else ""
-        out.extend([f"`{code}`"] if code and "`" not in code else lines[i:end + 1])
+        inline = bool(code) and "`" not in code and (len(code) <= ONE_LINE_INLINE_CHARS or not any(ch.isspace() for ch in code))
+        out.extend([f"`{code}`"] if inline else lines[i:end + 1])
         i = end + 1
     return "\n".join(out)
+
+
+def tidy_card_markdown(text: str) -> str:
+    """Ensure clean spacing around tables, section headings and prose-to-list breaks on cards, collapse excess blank
+    lines and drop non-``img_`` local image tags, leaving fenced code blocks untouched."""
+    lines, out, fence, blanks = text.split("\n"), [], "", 0
+    for line in lines:
+        marker = re.match(r" {0,3}(```+|~~~+)", line)
+        if fence:
+            out.append(line)
+            if marker and marker.group(1).startswith(fence):
+                fence = ""
+            continue
+        if marker:
+            fence = marker.group(1)
+            blanks = 0
+            out.append(line)
+            continue
+        if "![" in line:
+            line = _CARD_IMAGE.sub(lambda m: m.group(0) if m.group(1).startswith("img_") else "", line)
+        if not line.strip():
+            if out and blanks == 0:
+                out.append("")
+                blanks = 1
+            continue
+        prev = out[-1] if out else ""
+        prev_stripped = prev.strip()
+        if prev_stripped:
+            need_gap = (
+                (_TABLE_LINE.match(line) and not _TABLE_LINE.match(prev))
+                or (_TABLE_LINE.match(prev) and not _TABLE_LINE.match(line))
+                or (_HEADING_START.match(line) and not _HEADING_START.match(prev) and not prev_stripped.startswith(">"))
+                or (_LIST_START.match(line) and not _NON_PROSE.match(prev) and not prev_stripped.endswith((":", "：")))
+            )
+            if need_gap:
+                out.append("")
+        out.append(line)
+        blanks = 0
+    return "\n".join(out).strip("\n")
 
 
 FOLD_ID = "relay_reply"
 
 
 def reply_body(text) -> str:
-    """A turn's reply as a card shows it: its line ends as \\n, one-line code inline, its small headings bold, a link to a
-    file of this machine as its words (core/text.py local_links: a card cannot open it)."""
-    return bold_minor_headings(inline_one_line_code(local_links(str(text or "").replace("\r\n", "\n").strip())))
+    """A turn's reply as a card shows it: normalized line ends, local links as words, short one-line code inline,
+    overlong local paths and standalone 40-char commit hashes shortened, tidy block spacing and small headings bold."""
+    body = inline_one_line_code(local_links(str(text or "").replace("\r\n", "\n").strip()))
+    return bold_minor_headings(tidy_card_markdown(compact_card_tokens(body)))
 
 
 def reply_shown(text, element_id=FOLD_ID, *, label="", closable=False, rich=True) -> list:
@@ -504,7 +551,7 @@ def answer_card(text: str, summary: str, tail: list | tuple = (), head: list | t
     ``words_fold``). The answer whole (``reply_shown``), a leading "## 结论" left out. ``tail``: what follows the answer (cards/answer_card.py tail: 产物 and the 输入/输出 lines), a card
     that can be updated then (its 产物 once uploaded), as one with a figure's state buttons is. None when it would not fit
     one card message; it then goes as Markdown."""
-    from covey.cards.answer_card import words_fold
+    from covey.cards.answer_card import with_facts_rule, words_fold
     from covey.cards.rich_body import has_inputs
 
     headed, given = bool(head), head
@@ -512,7 +559,7 @@ def answer_card(text: str, summary: str, tail: list | tuple = (), head: list | t
     body = drop_part_heading(reply_body(text))
     answer = reply_shown(body, ANSWER_ID, rich=rich) if body.strip() else (
         [] if headed else [{"tag": "markdown", "content": "", "text_size": "normal_v2"}])
-    elements = [*head, *answer, *tail]
+    elements = [*head, *answer, *with_facts_rule(answer if body.strip() else (), tail)]
     # Written again after it went: its 产物 once uploaded (``tail``), a figure's picture or a ui block on a click.
     changes = bool(tail) or has_inputs(answer)
     if meta:

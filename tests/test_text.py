@@ -383,6 +383,35 @@ class LocalLinksTests(unittest.TestCase):
         self.assertEqual(local_links(None), "")
 
 
+class CompactCardTokensTests(unittest.TestCase):
+    """Display-only shortening of overlong local paths and 40-char commit hashes on cards."""
+
+    def test_shortens_overlong_paths_and_standalone_git_hashes(self):
+        from covey.core.text import compact_card_tokens
+
+        sha = "d7b8355352062ae8df3b66f042a5facd7d97d325"
+        path = "/data/workspace/project/runs/20261204-demo-9532bac7/r1-ff-precheck/"
+        file_line = "/data/workspace/project/covey/covey/cards/review.py:42"
+        self.assertEqual(compact_card_tokens(f"快进到 {sha}，见 `{path}` 和 `{file_line}`"),
+                         "快进到 d7b83553，见 `…/20261204-demo-9532bac7/r1-ff-precheck/` 和 `…/cards/review.py:42`")
+        self.assertEqual(compact_card_tokens(f"提交 `{sha}`，裸路径 {path} 完毕"),
+                         "提交 `d7b83553`，裸路径 …/20261204-demo-9532bac7/r1-ff-precheck/ 完毕")
+
+    def test_keeps_code_fences_urls_links_commands_and_non_git_tokens(self):
+        from covey.core.text import compact_card_tokens
+
+        sha = "d7b8355352062ae8df3b66f042a5facd7d97d325"
+        kept = (
+            f"https://example.invalid/repo/commit/{sha}\n"
+            f"[提交](https://example.invalid/a/b/c/d/e/{sha})\n"
+            f"`git revert -m 1 {sha}`\n"
+            "/var/log/a.log\n"
+            "0000000000000000000000000000000000000000\n"
+            f"```\n{sha}\n/data/workspace/project/runs/20261204-demo-9532bac7/r1-ff-precheck/\n```"
+        )
+        self.assertEqual(compact_card_tokens(kept), kept)
+
+
 class OnlyNamesTests(unittest.TestCase):
     """T1129: a checkpoint write rides along with the next command. A step is 更新检查点 only when the command does nothing
     else (core/text.py only_names); what it cannot read counts as doing more, since a long command read as 更新检查点 would

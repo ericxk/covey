@@ -182,15 +182,19 @@ class RowTest(unittest.TestCase):
         self.assertNotIn("header", built)
         self.assertEqual(("6px", "10px 12px 10px 12px"), (built["body"]["vertical_spacing"], built["body"]["padding"]))
         body = built["body"]["elements"]
-        # The row (a link back to his message), the answer, the lines: no grey block, no 看你那句 › at the end, and no
-        # line of his words (the butler's row quotes them itself).
-        self.assertEqual(["interactive_container", "markdown", "markdown"], [element["tag"] for element in body])
+        # The row (a link back to his message), the answer, a hairline rule, the lines: no grey block, no 看你那句 ›
+        # at the end, and no line of his words (the butler's row quotes them itself).
+        self.assertEqual(["interactive_container", "markdown", "hr", "markdown"], [element["tag"] for element in body])
         self.assertEqual(URL, link_of(body[0]))
         self.assertNotIn("看你那句", json.dumps(built, ensure_ascii=False))
         self.assertEqual([], holders(built))
         quiet = answer_card("好了", "s", head=[ask_block("看板改成彩色块", who="管家")])  # No link: nothing to link back.
         self.assertEqual(2, len(quiet["body"]["elements"]))
         self.assertEqual("markdown", quiet["body"]["elements"][0]["tag"])  # The row without a picture.
+        # A bordered fold right above facts needs no extra hr (avoids double borders).
+        folded = answer_card("<details><summary>明细</summary>\nok\n</details>", "s", tail=[facts], head=[block])
+        self.assertEqual(["interactive_container", "collapsible_panel", "markdown"],
+                         [element["tag"] for element in folded["body"]["elements"]])
 
     def test_a_topic_s_or_a_lead_s_row_has_his_words_one_line_under_it(self):
         block = ask_block("把话题里的卡片和私聊区对齐，任务详情不要了，下载按钮也不要了，换配置做小", at="14:43", url=URL,

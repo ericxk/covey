@@ -689,3 +689,67 @@ def local_links(text) -> str:
         at = fence.end()
     out.append(_LINK_OR_CODE.sub(_unlinked, text[at:]))
     return "".join(out)
+
+
+# Display-only shortening for narrow cards (cards/review.py reply_body): raw 45+ char local absolute paths (>= 4
+# segments) and standalone 40-char git SHAs outside fenced code blocks, Markdown links and URLs.
+_CARD_PATH_MIN = 45
+_CARD_PATH_SUFFIX = re.compile(r"(?::L?\d+(?:-L?\d+)?|#L\d+(?:-L?\d+)?)$")
+_CARD_SHA40 = re.compile(r"^[0-9a-f]{40}$")
+_CARD_TOKEN = re.compile(
+    r"!?\[[^\]\n]*\]\([^)\n]*\)"
+    r"|https?://[^\s<>\])\"'，。,；;]+"
+    r"|`(?P<code>[^`\n]+)`"
+    r"|(?P<path>(?<![\w.~:/-])(?:/|~/)(?:[^\s/'\"|;&<>()`$，。,；;：:]+/){3,}[^\s/'\"|;&<>()`$，。,；;：:]*)"
+    r"|(?P<sha>(?<![0-9a-fA-F/_=:-])[0-9a-f]{40}(?![0-9a-fA-F/_=:-]))"
+)
+
+
+def _short_card_path(path: str) -> str:
+    if len(path) < _CARD_PATH_MIN or path.startswith("//"):
+        return path
+    suffix_match = _CARD_PATH_SUFFIX.search(path)
+    suffix = suffix_match.group(0) if suffix_match else ""
+    core = path[:suffix_match.start()] if suffix_match else path
+    trailing = "/" if core.endswith("/") else ""
+    parts = [part for part in core.removeprefix("~/").strip("/").split("/") if part]
+    if len(parts) < 4:
+        return path
+    return "…/" + "/".join(parts[-2:]) + trailing + suffix
+
+
+def _short_card_sha(word: str) -> str:
+    return word[:8] if any(ch.isdigit() for ch in word) and any("a" <= ch <= "f" for ch in word) else word
+
+
+def _compact_card_match(match: re.Match) -> str:
+    code = match.group("code")
+    if code is not None:
+        if any(ch.isspace() for ch in code):
+            return match.group(0)
+        if _CARD_SHA40.fullmatch(code):
+            return f"`{_short_card_sha(code)}`"
+        if code.startswith(("/", "~/")):
+            return f"`{_short_card_path(code)}`"
+        return match.group(0)
+    path = match.group("path")
+    if path is not None:
+        return _short_card_path(path)
+    sha = match.group("sha")
+    if sha is not None:
+        return _short_card_sha(sha)
+    return match.group(0)
+
+
+def compact_card_tokens(text) -> str:
+    """Shorten overlong local absolute paths and standalone 40-char git hashes for card display, outside code fences,
+    URLs, Markdown links and multi-word inline commands."""
+    text = str(text or "")
+    if "/" not in text and not re.search(r"[0-9a-f]{40}", text):
+        return text
+    out, at = [], 0
+    for fence in _FENCE.finditer(text):
+        out += [_CARD_TOKEN.sub(_compact_card_match, text[at:fence.start()]), fence.group(0)]
+        at = fence.end()
+    out.append(_CARD_TOKEN.sub(_compact_card_match, text[at:]))
+    return "".join(out)

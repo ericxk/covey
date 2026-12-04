@@ -508,6 +508,21 @@ def details(parts) -> list:
     return [*shown, collapsible(DETAILS_ID, " · ".join(words or ["更多"]) + "（点开看）", unframed(parts), quiet=True, spacing="6px")]
 
 
+def with_facts_rule(before, tail) -> list:
+    """``tail`` with a hairline rule before ``FACTS_ID`` when ``before`` holds answer content and no bordered fold sits
+    right above ``FACTS_ID``, separating answer prose from footer metadata without adding a double border."""
+    items = [element for element in tail or () if element]
+    if not before or not items:
+        return items
+    at = next((i for i, e in enumerate(items) if isinstance(e, dict) and e.get("element_id") == FACTS_ID), None)
+    if at is None:
+        return items
+    above = items[at - 1] if at > 0 else before[-1]
+    if isinstance(above, dict) and above.get("tag") in ("collapsible_panel", "hr"):
+        return items
+    return [*items[:at], {"tag": "hr"}, *items[at:]]
+
+
 def tail(files=None, inputs=(), outputs=(), link="", change=None, notes=(), buttons=()):
     """What follows an answer: its 产物 panel (``files``, None without), its 改动 fold (``change``,
     ``change_element``: None, {} or '' without), the line marking a commit not found (``check_element``) and the
