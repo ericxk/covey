@@ -45,9 +45,9 @@ export const Head: React.FC<{
     <div className={`mtop${canExpand && full ? ' open' : ''}${back ? '' : ' top1'}`}>
       {/* 手机一级页（底部标签栏那几页）顶栏左边不放东西（T1022：导航只在底栏，没有侧栏抽屉）；二级页是返回键 */}
       {back ? (
-        <a className="ib" role="button" aria-label="返回" onClick={() => goBack(nav, back)}>
+        <button type="button" className="ib" aria-label="返回" onClick={() => goBack(nav, back)}>
           <ArrowLeft />
-        </a>
+        </button>
       ) : null}
       <div
         className={`tt${canExpand ? ' tap' : ''}`}

@@ -2,6 +2,7 @@
 // 两处角标各算哪几条、主目录一行、常用设备收不收成一行、常用路径每行的标签，以及 ⌘K 搜索里的常用路径、设备命中。
 // 以前「路径与设备」是「记忆」下面的一段（/settings/memory/paths，T985），已经发出去的卡片、答案卡上还是它，永久跳过来。
 // 不碰 DOM、只引类型：测试直接导入（scripts/paths-devices.test.mjs）。数据还是设置条目里的 repos、nodes、home，一个字段都没加。
+import { searchTerms, type SearchTerm } from '@shared/search';
 import type { MemoryCounts, SettingsData, SettingsDeviceRow, SettingsNodesPage, SettingsRepoItem, SettingsReposPage, SettingsTab } from '@shared/api.interface';
 import { kindOf, tailText, type RepoKind } from './reposPage';
 
@@ -142,13 +143,18 @@ export interface PathHit {
 /** 名字、用途、路径尾巴、所在设备里有这个词的常用路径；名字开头一样的在前，最多 n 条 */
 export function searchPaths(p: Pick<SettingsReposPage, 'items' | 'devices'> | null | undefined, query: string, n = 8): PathHit[] {
   const q: string = query.trim().toLowerCase();
-  if (!q || !p) return [];
+  const terms: SearchTerm[] = searchTerms(query);
+  if (!q || !terms.length || !p) return [];
   const scored: [number, SettingsRepoItem][] = [];
   for (const it of p.items ?? []) {
     const name: string = it.name.toLowerCase();
     const place: string = it.device ? `${it.device} ${placeWord(it, p.devices)}`.toLowerCase() : '';
-    const s: number = name === q ? 0 : name.startsWith(q) ? 1 : name.includes(q) ? 2
-      : `${it.note ?? ''}\n${it.tail ?? ''}\n${place}`.toLowerCase().includes(q) ? 3 : -1;
+    const extra: string = `${it.note ?? ''}\n${it.tail ?? ''}\n${place}`.toLowerCase();
+    const hay: string = `${name}\n${extra}`;
+    const s: number = name === q ? 0
+      : name.startsWith(q) ? 1
+        : name.includes(q) || terms.every((x: SearchTerm) => name.includes(x.text)) ? 2
+          : extra.includes(q) || terms.every((x: SearchTerm) => hay.includes(x.text)) ? 3 : -1;
     if (s >= 0) scored.push([s, it]);
   }
   scored.sort((a, b) => a[0] - b[0] || a[1].name.localeCompare(b[1].name));
@@ -169,7 +175,8 @@ const ACCESS_WORD: Record<string, string> = { write: '可写', read: '只读' };
 /** 名字、别名、用途里有这个词的设备（设置条目 nodes 的 rows；旧 Covey 只有 items 时按 items）；别名或名字开头一样的在前，最多 n 条 */
 export function searchDevices(p: SettingsNodesPage | null | undefined, query: string, n = 8): DeviceHit[] {
   const q: string = query.trim().toLowerCase();
-  if (!q || !p) return [];
+  const terms: SearchTerm[] = searchTerms(query);
+  if (!q || !terms.length || !p) return [];
   const rows: { alias: string; title: string; note: string; local: boolean; access: string }[] = Array.isArray(p.rows)
     ? p.rows.map((r: SettingsDeviceRow) => ({ alias: r.alias, title: r.title || r.alias, note: r.note ?? '', local: !!r.local, access: r.access ?? '' }))
     : (p.items ?? []).map((it) => ({ alias: it.alias, title: it.title || it.alias, note: '', local: !!it.local, access: '' }));
@@ -177,8 +184,12 @@ export function searchDevices(p: SettingsNodesPage | null | undefined, query: st
   for (const r of rows) {
     const a: string = r.alias.toLowerCase();
     const t: string = r.title.toLowerCase();
-    const s: number = a === q || t === q ? 0 : a.startsWith(q) || t.startsWith(q) ? 1 : a.includes(q) || t.includes(q) ? 2
-      : r.note.toLowerCase().includes(q) || (r.local && '本机'.includes(q)) ? 3 : -1;
+    const note: string = r.note.toLowerCase();
+    const hay: string = `${a} ${t} ${note} ${r.local ? '本机' : ''}`;
+    const s: number = a === q || t === q ? 0
+      : a.startsWith(q) || t.startsWith(q) ? 1
+        : a.includes(q) || t.includes(q) || terms.every((x: SearchTerm) => a.includes(x.text) || t.includes(x.text)) ? 2
+          : note.includes(q) || (r.local && '本机'.includes(q)) || terms.every((x: SearchTerm) => hay.includes(x.text)) ? 3 : -1;
     if (s >= 0) scored.push([s, r]);
   }
   scored.sort((x, y) => x[0] - y[0] || Number(y[1].local) - Number(x[1].local) || x[1].alias.localeCompare(y[1].alias));

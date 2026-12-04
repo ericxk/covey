@@ -123,13 +123,16 @@ export function reorderTabs(tabs: readonly WorkTab[], fromId: string, toIdx: num
   return next;
 }
 
-/** 快照加载后清理已不存在的话题或专项标签 */
+/** 快照加载后清理已不存在的话题或专项标签（正在 ?fetch=1 取回的老话题按 keepTopicKeys 豁免） */
 export function pruneTabs(
   tabs: readonly WorkTab[],
   topicKeys: ReadonlySet<string>,
   projectKeys: ReadonlySet<string>,
+  keepTopicKeys?: ReadonlySet<string>,
 ): WorkTab[] {
-  const next: WorkTab[] = tabs.filter((t: WorkTab) => (t.type === 'topic' ? topicKeys.has(t.key) : projectKeys.has(t.key)));
+  const next: WorkTab[] = tabs.filter((t: WorkTab) => (
+    t.type === 'topic' ? topicKeys.has(t.key) || !!keepTopicKeys?.has(t.key) : projectKeys.has(t.key)
+  ));
   return next.length === tabs.length ? (tabs as WorkTab[]) : next;
 }
 
@@ -243,9 +246,13 @@ export function reorderWorkTabs(fromId: string, toIdx: number): void {
   if (next !== tabsState) saveTabs(next);
 }
 
-export function pruneWorkTabs(topicKeys: ReadonlySet<string>, projectKeys: ReadonlySet<string>): void {
+export function pruneWorkTabs(
+  topicKeys: ReadonlySet<string>,
+  projectKeys: ReadonlySet<string>,
+  keepTopicKeys?: ReadonlySet<string>,
+): void {
   if (!tabsState.length) return;
-  const next: WorkTab[] = pruneTabs(tabsState, topicKeys, projectKeys);
+  const next: WorkTab[] = pruneTabs(tabsState, topicKeys, projectKeys, keepTopicKeys);
   if (next !== tabsState) saveTabs(next);
 }
 
@@ -298,6 +305,21 @@ function digitFromEvent(e: TabShortcutKeyEvent): number | null {
   if (/^Digit[1-9]$/u.test(code)) return Number(code.slice(5));
   if (/^[1-9]$/u.test(e.key)) return Number(e.key);
   return null;
+}
+
+/** 按住 Option/Alt 时盖在标签左侧的紧凑编号角标（+1..+8，总数 ≥9 时末位为 +9，与 matchTabShortcut 一致） */
+export function tabShortcutBadge(idx: number, total: number): string {
+  if (idx < 0 || total <= 0 || idx >= total) return '';
+  if (idx < 8) return `+${idx + 1}`;
+  if (idx === total - 1 && total >= 9) return '+9';
+  return '';
+}
+
+/** 仅按住 Option（macOS）/ Alt（Win/Linux）且未在中文输入法组字、未叠加 Cmd/Ctrl/Shift 时显示标签编号角标 */
+export function isTabHintTrigger(e: TabShortcutKeyEvent): boolean {
+  if (e.isComposing) return false;
+  if (e.ctrlKey || e.metaKey || e.shiftKey) return false;
+  return e.key === 'Alt' || e.altKey;
 }
 
 /**

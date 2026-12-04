@@ -5,7 +5,8 @@ import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { Folder, LayoutDashboard, MoreHorizontal, X } from 'lucide-react';
 import type { SnapshotProject, SnapshotTopic } from '@shared/api.interface';
 import { useSnapshot } from '@client/src/hooks/use-workbench';
-import { intentProps } from '@client/src/lib/navIntent';
+import { cancelPendingGo, clearIntent, intentProps } from '@client/src/lib/navIntent';
+import { fetchWanted } from './ArchiveFetch';
 import { Dot } from './ui';
 import { listTone } from './topicText';
 import { groupTag } from './groups';
@@ -21,6 +22,7 @@ import {
   closeWorkTab,
   isMacPlatform,
   isSettingsPath,
+  isTabHintTrigger,
   matchTabShortcut,
   parseWorkRoute,
   pruneWorkTabs,
@@ -28,6 +30,7 @@ import {
   syncRouteToWorkTabs,
   tabId,
   tabPath,
+  tabShortcutBadge,
   tabShortcutHint,
   useWorkTabs,
   type WorkTab,
@@ -58,6 +61,7 @@ export const WorkTabBar: React.FC = () => {
   const [menu, setMenu] = useState<TabMenuState | null>(null);
   const [fade, setFade] = useState<{ left: boolean; right: boolean }>({ left: false, right: false });
   const [drag, setDrag] = useState<DragState | null>(null);
+  const [altHeld, setAltHeld] = useState<boolean>(false);
 
   // 记录拖拽刚结束的瞬间以拦截尾部 click、双击非当前标签前原路由，以及刚双击关闭的标签（防异步切页把已关标签挂回）
   const suppressClickRef = useRef<boolean>(false);
@@ -99,14 +103,57 @@ export const WorkTabBar: React.FC = () => {
     return m;
   }, [snap?.projects, projectRenames]);
 
-  useEffect(() => {
-    if (!snap || (!snap.topics.length && !snap.projects.length)) return;
-    pruneWorkTabs(new Set(topicMap.keys()), new Set(projectMap.keys()));
-  }, [snap, topicMap, projectMap]);
-
   const active: WorkTab | null = parseWorkRoute(loc.pathname);
   const activeId: string = active ? tabId(active) : '';
+  const fetchingTopicKey: string = active?.type === 'topic' && fetchWanted(loc.search) ? active.key : '';
+
+  useEffect(() => {
+    if (!snap || (!snap.topics.length && !snap.projects.length)) return;
+    const keep: ReadonlySet<string> | undefined = fetchingTopicKey ? new Set([fetchingTopicKey]) : undefined;
+    pruneWorkTabs(new Set(topicMap.keys()), new Set(projectMap.keys()), keep);
+  }, [snap, topicMap, projectMap, fetchingTopicKey]);
+
   const mac: boolean = useMemo(() => isMacPlatform(), []);
+
+  // 按住 Option/Alt 显示 +1..+9 角标：松键、失焦、切标签页或点击立刻清掉，杜绝 Alt+Tab 切窗卡死；Cmd/组字态不显示
+  useEffect(() => {
+    if (isSettingsPath(loc.pathname) || !tabs.length) {
+      setAltHeld(false);
+      return undefined;
+    }
+    const clear = (): void => setAltHeld(false);
+    const onDown = (e: KeyboardEvent): void => {
+      if (e.isComposing || e.keyCode === 229) {
+        setAltHeld(false);
+        return;
+      }
+      if (isTabHintTrigger(e)) setAltHeld(true);
+      else if (e.ctrlKey || e.metaKey || e.shiftKey) setAltHeld(false);
+    };
+    const onUp = (e: KeyboardEvent): void => {
+      if (e.key === 'Alt' || !e.altKey) setAltHeld(false);
+    };
+    const onVis = (): void => {
+      if (document.visibilityState !== 'visible') setAltHeld(false);
+    };
+    window.addEventListener('keydown', onDown);
+    window.addEventListener('keyup', onUp);
+    window.addEventListener('blur', clear);
+    window.addEventListener('pointerdown', clear, true);
+    document.addEventListener('visibilitychange', onVis);
+    return () => {
+      window.removeEventListener('keydown', onDown);
+      window.removeEventListener('keyup', onUp);
+      window.removeEventListener('blur', clear);
+      window.removeEventListener('pointerdown', clear, true);
+      document.removeEventListener('visibilitychange', onVis);
+    };
+  }, [loc.pathname, tabs.length]);
+
+  // 路由切换后收起角标（例如按完 ⌥2 切页）
+  useEffect(() => {
+    setAltHeld(false);
+  }, [loc.pathname]);
 
   // 类浏览器快捷键：Ctrl+Tab / Ctrl+Shift+Tab、Cmd+1..9（macOS）、Option/Alt+1..9（物理键 e.code）、Option+[ / ]、Option+W
   useEffect(() => {
@@ -201,19 +248,23 @@ export const WorkTabBar: React.FC = () => {
     if (isSettingsPath(loc.pathname) || !tabs.length) setMenu(null);
   }, [loc.pathname, tabs.length]);
 
-  if (isSettingsPath(loc.pathname) || !tabs.length) return null;
+  if (isSettingsPath(loc.pathname)) return null;
 
   const onClose = (tb: WorkTab, e: React.MouseEvent): void => {
     e.preventDefault();
     e.stopPropagation();
+    cancelPendingGo();
+    clearIntent();
     const next: string | null = closeWorkTab(tb, loc.pathname);
     if (next) void nav(next);
   };
 
-  // 双击标签主体关闭：若刚单击的是未激活标签，关闭后平滑回到原本所在页，不跳错页也不选字
+  // 双击标签主体关闭：若刚单击的是未激活标签，先取消排队的切页意图，关闭后平滑回到原本所在页，不跳错页也不选字
   const onDoubleClickTab = (tb: WorkTab, e: React.MouseEvent): void => {
     e.preventDefault();
     e.stopPropagation();
+    cancelPendingGo();
+    clearIntent();
     setMenu(null);
     const id: string = tabId(tb);
     const prev = prevBeforeClickRef.current;
@@ -264,6 +315,8 @@ export const WorkTabBar: React.FC = () => {
         dragging = true;
         suppressClickRef.current = true;
         prevBeforeClickRef.current = null;
+        cancelPendingGo();
+        clearIntent();
         setMenu(null);
       }
 
@@ -390,10 +443,13 @@ export const WorkTabBar: React.FC = () => {
   const canCloseOther: boolean = !!menuTarget && tabs.length > 1;
   const canCloseRight: boolean = menuTargetIdx >= 0 && menuTargetIdx < tabs.length - 1;
   const canCloseAll: boolean = tabs.length > 0;
+  const shortcutTip: string = mac
+    ? '按住 Option（⌥）显示标签编号：⌥1–9 直达标签 · ⌥[ / ⌥] 左右切换 · ⌥W 关闭当前 · Ctrl+Tab 循环切换'
+    : '按住 Alt 显示标签编号：Alt+1–9 直达标签 · Alt+[ / Alt+] 左右切换 · Alt+W 关闭当前 · Ctrl+Tab 循环切换';
 
   return (
     <div
-      className={`wt-bar${drag ? ' is-dragging' : ''}`}
+      className={`wt-bar${drag ? ' is-dragging' : ''}${altHeld ? ' alt-held' : ''}`}
       role="navigation"
       aria-label="工作标签页"
       data-testid="work-tabbar"
@@ -419,6 +475,7 @@ export const WorkTabBar: React.FC = () => {
             const isOn: boolean = id === activeId;
             const isDragging: boolean = drag?.id === id;
             const shortcut: string = tabShortcutHint(idx, tabs.length, mac);
+            const badge: string = altHeld ? tabShortcutBadge(idx, tabs.length) : '';
             const dragStyle: React.CSSProperties | undefined = isDragging
               ? { transform: `translate3d(${Math.round(drag?.dx ?? 0)}px, 0, 0)` }
               : undefined;
@@ -429,6 +486,7 @@ export const WorkTabBar: React.FC = () => {
               const lead: SnapshotTopic | undefined = p?.lead_topic_key ? topicMap.get(p.lead_topic_key) : undefined;
               const leadTone: ToneKey | null = lead ? listTone(lead) : null;
               const showDot: boolean = !!leadTone && (leadTone === 'waiting' || leadTone === 'stopped' || leadTone === 'stuck' || leadTone === 'running' || leadTone === 'result');
+              const ip = intentProps(to);
               return (
                 <div
                   key={id}
@@ -436,7 +494,7 @@ export const WorkTabBar: React.FC = () => {
                   role="tab"
                   aria-selected={isOn}
                   style={dragStyle}
-                  className={`wt-tab${isOn ? ' on' : ''}${isDragging ? ' dragging' : ''}`}
+                  className={`wt-tab${isOn ? ' on' : ''}${isDragging ? ' dragging' : ''}${badge ? ' has-hint' : ''}`}
                   onPointerDown={(e: React.PointerEvent<HTMLDivElement>) => onTabPointerDown(tb, e)}
                   onContextMenu={(e: React.MouseEvent) => onTabContextMenu(tb, e)}
                   onAuxClick={(e: React.MouseEvent) => { if (e.button === 1) onClose(tb, e); }}
@@ -447,11 +505,17 @@ export const WorkTabBar: React.FC = () => {
                     title={`与「${title}」负责人对话${shortcut} · 双击关闭`}
                     draggable={false}
                     onMouseDown={keepClick}
-                    onClick={onTabLinkClick}
                     onDoubleClick={(e: React.MouseEvent) => onDoubleClickTab(tb, e)}
-                    {...intentProps(to)}
+                    {...ip}
+                    onClick={(e: React.MouseEvent) => {
+                      onTabLinkClick(e);
+                      ip.onClick(e);
+                    }}
                   >
-                    {showDot && leadTone ? <Dot tone={leadTone} /> : <Folder className="wt-ic" aria-hidden="true" />}
+                    <span className="wt-lead">
+                      {showDot && leadTone ? <Dot tone={leadTone} /> : <Folder className="wt-ic" aria-hidden="true" />}
+                    </span>
+                    {badge ? <kbd className="wt-sbadge" data-testid="wt-shortcut-badge" aria-hidden="true">{badge}</kbd> : null}
                     <span className="wt-lbl">{title}</span>
                   </Link>
                   <button
@@ -473,6 +537,7 @@ export const WorkTabBar: React.FC = () => {
             const code: string = t?.number ? `T${t.number}` : '';
             const group: string = t?.chat ? groupTag(t) : '';
             const label: string = t ? (group ? `${group} · ${t.title}` : t.title) : tb.key;
+            const ip = intentProps(to);
             return (
               <div
                 key={id}
@@ -480,7 +545,7 @@ export const WorkTabBar: React.FC = () => {
                 role="tab"
                 aria-selected={isOn}
                 style={dragStyle}
-                className={`wt-tab${isOn ? ' on' : ''}${t?.unseen ? ' unseen' : ''}${isDragging ? ' dragging' : ''}`}
+                className={`wt-tab${isOn ? ' on' : ''}${t?.unseen ? ' unseen' : ''}${isDragging ? ' dragging' : ''}${badge ? ' has-hint' : ''}`}
                 onPointerDown={(e: React.PointerEvent<HTMLDivElement>) => onTabPointerDown(tb, e)}
                 onContextMenu={(e: React.MouseEvent) => onTabContextMenu(tb, e)}
                 onAuxClick={(e: React.MouseEvent) => { if (e.button === 1) onClose(tb, e); }}
@@ -491,11 +556,15 @@ export const WorkTabBar: React.FC = () => {
                   title={`${code ? `${code} ` : ''}${label}${shortcut} · 双击关闭`}
                   draggable={false}
                   onMouseDown={keepClick}
-                  onClick={onTabLinkClick}
                   onDoubleClick={(e: React.MouseEvent) => onDoubleClickTab(tb, e)}
-                  {...intentProps(to)}
+                  {...ip}
+                  onClick={(e: React.MouseEvent) => {
+                    onTabLinkClick(e);
+                    ip.onClick(e);
+                  }}
                 >
-                  <Dot tone={tone} />
+                  <span className="wt-lead"><Dot tone={tone} /></span>
+                  {badge ? <kbd className="wt-sbadge" data-testid="wt-shortcut-badge" aria-hidden="true">{badge}</kbd> : null}
                   {code ? <span className="wt-code">{code}</span> : null}
                   <span className="wt-lbl">{label}</span>
                 </Link>
@@ -515,20 +584,32 @@ export const WorkTabBar: React.FC = () => {
           })}
         </div>
       </div>
-      <button
-        ref={menuBtnRef}
-        type="button"
-        className={`wt-more${menu?.kind === 'bar' ? ' on' : ''}`}
-        aria-label="标签页操作"
-        title="标签页操作"
-        aria-haspopup="menu"
-        aria-expanded={menu?.kind === 'bar'}
-        data-testid="work-tab-menu-btn"
-        onMouseDown={keepClick}
-        onClick={onBarMenuClick}
-      >
-        <MoreHorizontal aria-hidden="true" />
-      </button>
+      {tabs.length >= 2 ? (
+        <span
+          className={`wt-kbd-hint${altHeld ? ' on' : ''}`}
+          data-testid="wt-shortcut-hint"
+          title={shortcutTip}
+          aria-label={shortcutTip}
+        >
+          {mac ? '⌥1–9' : 'Alt 1–9'}
+        </span>
+      ) : null}
+      {tabs.length > 0 ? (
+        <button
+          ref={menuBtnRef}
+          type="button"
+          className={`wt-more${menu?.kind === 'bar' ? ' on' : ''}`}
+          aria-label="标签页操作"
+          title="标签页操作"
+          aria-haspopup="menu"
+          aria-expanded={menu?.kind === 'bar'}
+          data-testid="work-tab-menu-btn"
+          onMouseDown={keepClick}
+          onClick={onBarMenuClick}
+        >
+          <MoreHorizontal aria-hidden="true" />
+        </button>
+      ) : null}
       {menu && menuBox
         ? createPortal(
             <div

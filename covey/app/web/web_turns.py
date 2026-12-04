@@ -33,7 +33,7 @@ import re
 import time
 from pathlib import Path
 
-from covey.app.turns import auto_retry
+from covey.app.turns import auto_retry, policy_retry
 from covey.cards import facts
 from covey.core import criteria, failure
 from covey.core.butler import LEAD, LEAD_OFF, traits_of
@@ -351,6 +351,11 @@ def failure_of(record) -> dict | None:
         labels.setdefault(now, failure.LABELS[failure.RETRY] if now == failure.RETRY else failure.label(record, now))
         labels[STOP_AUTO_RETRY] = "停止自动重试"
         how.setdefault(now, RECOVER)
+        how[STOP_AUTO_RETRY] = RECOVER
+    elif policy_retry.pending(record):
+        out["auto_retry"] = {"state": "pending", "at": None, "attempt": None, "total": None,
+                             "kind": "policy_retry", "now": None}
+        labels[STOP_AUTO_RETRY] = "不用重试"
         how[STOP_AUTO_RETRY] = RECOVER
     return out
 

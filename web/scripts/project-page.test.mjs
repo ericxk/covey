@@ -14,9 +14,10 @@ const H = 3600;
 test('收尾、停止收进标题栏的 ⋯：专项页不再画单独一行的按钮（ProjectOps wrap），护栏停住的专项照旧是停住条', () => {
   const page = src('ProjectPage.tsx');
   assert.doesNotMatch(page, /<ProjectOps [^>]*wrap \/>/u);
-  // 电脑在页签旁、手机在标题行右边（Head 的 right），护栏停住时不画 ⋯（停住条上已有继续、收尾）
-  assert.match(page, /<ProjectTabs base=\{base\} view=\{view\} \/>[\s\S]*?\{halted \? null : <ProjectMenu key=\{p\.key\} p=\{p\} \/>\}/u);
-  assert.match(page, /\) : halted \? undefined : \(\s*<ProjectMenu key=\{p\.key\} p=\{p\} \/>/u);
+  // 电脑在页签旁、手机在标题行右边（Head 的 right），护栏停住时不画操作菜单（手机可改名时只留改名入口）
+  assert.match(page, /<ProjectTabs base=\{base\} view=\{view\} \/>[\s\S]*?\{halted \? null : <ProjectMenu key=\{p\.key\} p=\{p\} onRename=\{startRename\} \/>\}/u);
+  assert.match(page, /<ProjectMenu key=\{p\.key\} p=\{p\} onRename=\{startRename\} \/>/u);
+  assert.match(page, /<ProjectTitleEdit p=\{p\}/u);
   assert.match(page, /\{halted \? <HaltBar key=\{p\.key\} p=\{p\} \/> : null\}/u);
   assert.match(page, /import '\.\/projectmenu\.css';/u);
 });
@@ -40,7 +41,8 @@ test('⋯ 菜单：点外面、按 Esc 收起；里面是收尾、停止（停�
   assert.match(menu, /<b>停止<\/b>/u);
   assert.match(menu, /onClick=\{\(\) => o\.setAsking\(true\)\}/u); // 停止不直接停
   assert.match(menu, /<StopConfirm p=\{p\} o=\{o\} \/>/u);
-  assert.match(menu, /if \(!o\.mayFinish && !o\.mayStop && !o\.mayAgain && !o\.said\) return null;/u);
+  assert.match(menu, /data-testid="project-menu-rename"/u);
+  assert.match(menu, /if \(!o\.mayFinish && !o\.mayStop && !o\.mayAgain && !o\.said && !onRename\) return null;/u);
   // 菜单收着时办完的，回执用 toast 说
   assert.match(menu, /if \(openNow\.current\) return;/u);
   // 一行按钮（看板的护栏停住卡、停住条）和 ⋯ 用同一个 useProjectOps：条件只写一处

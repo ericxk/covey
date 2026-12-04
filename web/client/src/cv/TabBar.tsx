@@ -1,12 +1,13 @@
 /** 手机的底部标签栏（从 Shell.tsx 搬出来，T1171）：看板、大厅、专项、话题、设置，和平台角标让出的高度。 */
 import React, { useEffect, useMemo, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useLocation } from 'react-router-dom';
 import { FolderOpen, LayoutDashboard, ListTree, Settings } from 'lucide-react';
 import { useSnapshot, useTidy } from '@client/src/hooks/use-workbench';
 import { intentProps } from '@client/src/lib/navIntent';
 import { useTick } from './ui';
 import { askCounts, asks, askSum } from './projectData';
 import { HallIcon, useHere, usePending, pendingWords, useUpgradeMark, onBoard, onHall } from './shellNav';
+import { hidePhoneTabs } from './pageMotion';
 
 /** 妙搭平台在右下角悬浮的“妙搭生成”（@lark-apaas/client-toolkit 的 Watermark，挂在 #root 下、不在 .cv 里）。
  * 应用里关不掉（用户可以在它的菜单里点“不再显示”）：量出它占了多宽、多高。有标签栏的页，标签栏右边让出宽度；
@@ -61,6 +62,7 @@ const onSettings = (p: string): boolean => p.startsWith('/settings') || p === '/
 
 /** 底栏：按下就亮（lib/navIntent.ts，不等新页面画完）；也是保活池的入口（切回去瞬切） */
 export const TabBar: React.FC = () => {
+  const loc = useLocation();
   const gap: number = usePlatformBadge().gap;
   const { data } = useSnapshot();
   const now: number = useTick(60000);
@@ -70,6 +72,7 @@ export const TabBar: React.FC = () => {
   const upMark: string = useUpgradeMark();
   const pend = usePending();
   const pending: number = pend.total;
+  if (hidePhoneTabs(loc.pathname)) return null;
   // 各项自己订阅“按下就亮”（TabBoard 等，useHere），底栏整块不跟着按下、点击重画（T1081 三期）
   return (
     <nav className="nb-tabs" aria-label="主导航" style={gap ? { paddingRight: gap } : undefined}>

@@ -49,10 +49,13 @@ html.cv-on{touch-action:pan-x pan-y}
 .cv.m.notabs .mcomp{margin-bottom:calc(8px + env(safe-area-inset-bottom) + var(--badge-lift, 0px))}
 @media (min-width:768px){.cv.m.notabs .main{padding-bottom:0}}
 
-/* 9. 手机弹出软键盘：工作台对齐可视区（pageMotion.ts 的 useKeyboardFit 写 --app-h、--app-top；键盘收起就去掉），
-   页头不被顶出屏幕、输入框贴着键盘上沿 */
-.cv.m{height:var(--app-h,100dvh);top:var(--app-top,0px)}
+/* 9. 手机弹出软键盘：工作台固定贴合可视区（pageMotion.ts 的 useKeyboardFit 写 --app-h、--app-top 并挂 kb-open；键盘收起就去掉），
+   留出顶部安全区防状态栏/灵动岛裁切页头与「回到最新」，软键盘弹起时临时收起底部导航栏与次级导航条，保住对话阅读区 */
+.cv.m{position:fixed;left:0;right:0;top:var(--app-top,0px);height:var(--app-h,100dvh);padding-top:env(safe-area-inset-top,0px)}
 .cv .app{height:100%}
+.cv.m.kb-open :is(.nb-tabs,.mseg,.rm-lead-head){display:none}
+.cv.m.kb-open .main{padding-bottom:0}
+.cv.m.kb-open .mcomp{margin-bottom:6px}
 
 /* 8. 冷启动骨架：手机是顶栏 + 几块卡片 + 标签栏，和成品同样的位置（以前手机上也画电脑侧栏） */
 .cv .boot{display:grid;gap:12px;padding:12px}

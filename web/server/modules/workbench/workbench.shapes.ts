@@ -199,13 +199,21 @@ function autoRetryOf(v: unknown): TurnAutoRetry | undefined {
     const n: number | undefined = finite(x);
     return n !== undefined && n > 0 ? Math.round(n) : null;
   };
+  const kind: string = str(d.kind).slice(0, 40);
+  const now: 'retry' | 'continue' | null = d.now === 'continue'
+    ? 'continue'
+    : d.now === 'retry'
+      ? 'retry'
+      : kind === 'policy_retry' || d.now === null
+        ? null
+        : 'retry';
   return {
     state: 'pending',
     at: moment(d.at),
     attempt: whole(d.attempt),
     total: whole(d.total),
-    kind: str(d.kind).slice(0, 40),
-    now: d.now === 'continue' ? 'continue' : 'retry',
+    kind,
+    now,
   };
 }
 

@@ -23,7 +23,7 @@
 .cv .br-chip.live{color:var(--st-result)}
 .cv .br-chip.live i{background:var(--st-result)}
 .cv .br-meta{white-space:nowrap;color:var(--t3);font-size:12px}
-.cv .br-time{margin-left:auto;font:11.5px var(--mono);color:var(--t3);white-space:nowrap}
+.cv .br-time{margin-left:auto;font:12px var(--mono);color:var(--t3);white-space:nowrap}
 
 /* 机器：点、名字、右边几个数 */
 .cv .br-mrow{display:flex;align-items:center;gap:8px;height:30px;min-width:0;font-size:13px}
@@ -47,7 +47,7 @@
 .cv .br-qn{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .cv .br-qb{height:4px;border-radius:2px;background:var(--hover);overflow:hidden}
 .cv .br-qb i{display:block;height:4px;border-radius:2px;background:var(--t3)}
-.cv .br-qr{font:11.5px var(--mono);white-space:nowrap}
+.cv .br-qr{font:12px var(--mono);white-space:nowrap}
 .cv .br-q.tight .br-qb i{background:var(--fail)}
 .cv .br-q.tight .br-qr,.cv .br-q.off .br-qn,.cv .br-q.off .br-qr{color:var(--fail)}
 

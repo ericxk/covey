@@ -348,7 +348,11 @@ export const WorkspacePane: React.FC = () => {
   const ready: boolean = (!home || files.isFetched) && !review.loading;
   const scrolled = useRef<string>('');
   useEffect(() => {
-    if (!target || !ready || scrolled.current === target) return undefined;
+    if (!target) {
+      scrolled.current = '';
+      return undefined;
+    }
+    if (!ready || scrolled.current === target) return undefined;
     const el: HTMLElement | null = document.getElementById(target);
     if (!el) return undefined;
     scrolled.current = target;
@@ -357,14 +361,19 @@ export const WorkspacePane: React.FC = () => {
     const mine = (): void => { moved = true; };
     window.addEventListener('wheel', mine, { passive: true, once: true });
     window.addEventListener('touchmove', mine, { passive: true, once: true });
-    window.requestAnimationFrame(() => el.scrollIntoView({ block, behavior: scrollBehavior() }));
-    window.setTimeout(() => {
+    const rafId: number = window.requestAnimationFrame(() => el.scrollIntoView({ block, behavior: scrollBehavior() }));
+    const timerId: number = window.setTimeout(() => {
       window.removeEventListener('wheel', mine);
       window.removeEventListener('touchmove', mine);
       if (!moved && scrolled.current === target) document.getElementById(target)?.scrollIntoView({ block });
     }, 900);
-    return undefined;
-  }, [target, ready, link.path, link.device, data, review.env.length, review.path.length]);
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      window.clearTimeout(timerId);
+      window.removeEventListener('wheel', mine);
+      window.removeEventListener('touchmove', mine);
+    };
+  }, [target, ready, advOpen, link.path, link.device, data, review.env.length, review.path.length]);
   // 主目录的文件（这一轮会带什么、角色规则、技能和搜索排除都读它）取回来再一起画（T1253）：先画后补，整页被往下推一截（手机切页位移 0.4–0.8）
   if (q.isLoading || (home && files.isLoading)) return <p className="mc-empty">读取中…</p>;
   if (!data || !(PD.hasPaths(data) || home)) return <p className="mc-empty">尚未同步工作空间数据，请确认服务已升级。</p>;

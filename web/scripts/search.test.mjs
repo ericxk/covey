@@ -80,6 +80,8 @@ async function seed(put) {
   await turn('l1', 'lead1', 1, 'agent', '调度记录：派了 T77 做搜索', { ended_at: NOW - 6 });
   // Agent 那一轮的 data 里就算有 display 也不读（只读 body）
   await turn('d1', 'k800', 1, 'agent', '正文没有那个词', { ended_at: NOW - 600, display: '藏在 display 里的报错' });
+  // merged=true 的合并轮次页面没有 DOM 锚点，搜索 SQL 必须排除
+  await turn('m1', 'k800', 2, 'agent', '合并隐藏词不要被搜出来', { ended_at: NOW - 590, merged: true });
   await put(`insert into sync_state(name, value) values ('topic_archive', $1)`, [JSON.stringify({
     rev: 'r1',
     data: {
@@ -116,6 +118,10 @@ test('服务端搜索：按会话聚合、纯数字、T 号加词、多词、专
     assert.equal(t.groups[0].count, 1);
     assert.equal(t.groups[0].hits[0].seq, 2);
     assert.ok(!keys.includes('k800'), 'display 不是用户那一轮的不读');
+
+    // merged=true 合并轮次不得出现在搜索结果中
+    const mergedHit = await s.search('合并隐藏词');
+    assert.equal(mergedHit.groups.length, 0);
 
     // 多词：每个词都要中，大小写不分；用户那一轮读改过的 display
     const m = await s.search('再试一次 部署');

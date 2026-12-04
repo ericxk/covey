@@ -1,7 +1,8 @@
 // 切页的方向（T1002 第二期，cv/pageMotion.ts 的 motionOf）：手机进出二级页左右推、一级页之间瞬切（T1081），电脑只淡入，同一页换页签不动。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { FADE_MS, FRAMES, motionOf, PUSH_MS } from '../client/src/cv/pageMotion.ts';
+import { FADE_MS, FRAMES, hidePhoneTabs, keyboardFitState, motionOf, PUSH_MS } from '../client/src/cv/pageMotion.ts';
+import { composerMaxHeight } from '../client/src/cv/composerText.ts';
 
 const T = '/topics/abc';
 const P = '/projects/p1';
@@ -61,4 +62,31 @@ test('动效收短（T1081，二期再收）：二级页推入推回不超过 10
   assert.equal(FRAMES.back[0].opacity, 1);
   assert.ok(FRAMES.fade[0].opacity >= 0.5, '淡入起点不是全透明');
   assert.ok(FADE_MS <= 100);
+});
+
+test('手机二级聊天页隐藏底栏（话题页与专项详情页，不含 /projects 列表页），软键盘弹起挂 kb-open 并收紧输入限高', () => {
+  assert.equal(hidePhoneTabs('/topics/abc'), true);
+  assert.equal(hidePhoneTabs('/projects/p1'), true);
+  assert.equal(hidePhoneTabs('/projects/p1/chat'), true);
+  assert.equal(hidePhoneTabs('/projects'), false);
+  assert.equal(hidePhoneTabs('/butler'), false);
+  assert.equal(hidePhoneTabs('/'), false);
+
+  // 软键盘弹起、收起、捏合缩放
+  assert.deepEqual(keyboardFitState(true, 844, { height: 420, offsetTop: 18, scale: 1 }), { open: true, height: '420px', top: '18px' });
+  assert.deepEqual(keyboardFitState(false, 844, { height: 420, offsetTop: 0, scale: 1 }), { open: false, height: '', top: '' });
+  assert.deepEqual(keyboardFitState(true, 844, { height: 820, offsetTop: 0, scale: 1 }), { open: false, height: '', top: '' });
+  assert.deepEqual(keyboardFitState(true, 844, { height: 420, offsetTop: 0, scale: 1.5 }), { open: false, height: '', top: '' });
+
+  // 手机软键盘弹起时（如语音输入法仅剩 360px 可视区），编辑区限高被收紧在约 4-5 行（≤132px）内不挤垮对话区
+  const kbH = composerMaxHeight({
+    desktop: false, big: false, innerHeight: 844, visualHeight: 360, convHeight: 300,
+    chromeHeight: 68, belowHeight: 40, elTop: 160, inConv: true,
+  });
+  assert.ok(kbH >= 48 && kbH <= 132, `键盘态输入区限高 ${kbH}px 应在 48–132px 内`);
+  const normalH = composerMaxHeight({
+    desktop: true, big: false, innerHeight: 900, visualHeight: 900, convHeight: 800,
+    chromeHeight: 80, belowHeight: 40, elTop: 500, inConv: true,
+  });
+  assert.equal(normalH, 360);
 });

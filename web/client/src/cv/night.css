@@ -56,7 +56,7 @@
 
 /* 要你处理的卡：状态色只在左边一道细边和胶囊上 */
 .nb-actgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:12px;margin-bottom:20px}
-.nb-act{position:relative;border:1px solid var(--line);border-left:2px solid var(--c);border-radius:12px;background:var(--s1);padding:12px 12px;display:flex;flex-direction:column;gap:4px;min-width:0;animation:nb-slidein .35s var(--ease) both}
+.nb-act{position:relative;border:1px solid var(--line);border-left:2px solid var(--c);border-radius:12px;background:var(--s1);padding:12px 12px;display:flex;flex-direction:column;gap:4px;min-width:0;animation:nb-slidein .2s var(--ease) both}
 .nb-acth{display:flex;align-items:center;gap:8px}
 .nb-acth .nb-meta{margin-left:auto}
 .nb-actt{font-size:15px;font-weight:600;color:var(--t1);line-height:1.4}

@@ -191,7 +191,13 @@
     min-height: 44px;
   }
 
+  .cv .sr-in button {
+    width: 44px;
+    height: 44px;
+  }
+
   .cv .sr-gh {
+    min-height: 44px;
     flex-wrap: wrap;
     row-gap: 2px;
   }
@@ -221,6 +227,9 @@
   }
 
   .cv .sr-more {
+    min-height: 44px;
+    display: flex;
+    align-items: center;
     padding-left: 12px;
   }
 }

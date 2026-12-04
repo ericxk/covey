@@ -53,7 +53,7 @@
 .mdk-diff .dl-file{color:var(--t3)}
 
 /* 高亮（lowlight 的类名）：一套收着的颜色，深浅各一；挂在 .mdk 下，压过 reading 里 .mdans span 的正文色 */
-.mdk :is(.hljs-comment,.hljs-quote){color:var(--t3);font-style:italic}
+.mdk :is(.hljs-comment,.hljs-quote){color:var(--t3)}
 .mdk :is(.hljs-keyword,.hljs-selector-tag,.hljs-literal,.hljs-doctag){color:#b7a2ff}
 .mdk :is(.hljs-string,.hljs-regexp){color:#8fd4a8}
 .mdk :is(.hljs-number,.hljs-symbol,.hljs-bullet){color:#e8b780}
@@ -62,7 +62,7 @@
 .mdk :is(.hljs-meta,.hljs-tag,.hljs-params){color:var(--t2)}
 .mdk .hljs-addition{color:#8fd4a8}
 .mdk .hljs-deletion{color:#f19a9a}
-.mdk .hljs-emphasis{font-style:italic}
+.mdk .hljs-emphasis{font-weight:500}
 .mdk .hljs-strong{font-weight:600}
 &.light .mdk :is(.hljs-keyword,.hljs-selector-tag,.hljs-literal,.hljs-doctag){color:#6a3fd1}
 &.light .mdk :is(.hljs-string,.hljs-regexp){color:#18794e}

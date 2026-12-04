@@ -161,3 +161,34 @@ export function fmtSize(bytes: number): string {
   if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
   return `${(bytes / 1024 / 1024).toFixed(bytes < 10 * 1024 * 1024 ? 1 : 0)} MB`;
 }
+
+export interface ComposerHeightInput {
+  desktop: boolean;
+  big: boolean;
+  innerHeight: number;
+  visualHeight?: number;
+  convHeight?: number;
+  chromeHeight: number;
+  belowHeight: number;
+  elTop: number;
+  inConv: boolean;
+}
+
+/**
+ * 计算输入框编辑区最大高度（px）：
+ * 手机软键盘弹起时按 visualViewport 实际可视高度与 .conv 剩余空间收紧到约 4–5 行（120–132px），
+ * 避免继续用未缩小的 window.innerHeight 把对话区压成一条缝。
+ */
+export function composerMaxHeight(i: ComposerHeightInput): number {
+  const vh: number = !i.desktop && i.visualHeight && i.visualHeight > 0 ? Math.min(i.innerHeight, i.visualHeight) : i.innerHeight;
+  const space: number = i.inConv && i.convHeight && i.convHeight > 0 ? Math.min(i.convHeight, vh) : vh;
+  const kbOpen: boolean = !i.desktop && !!i.visualHeight && i.innerHeight - i.visualHeight > 80;
+  const feedReserve: number = i.big ? 24 : kbOpen ? 96 : 120;
+  const limit: number = i.inConv
+    ? space - i.chromeHeight - feedReserve
+    : Math.max(96, vh - i.elTop - i.belowHeight - 16);
+  const fit = (want: number): number => Math.max(48, Math.min(want, limit));
+  if (i.big) return fit(Math.round(space * 0.85));
+  if (kbOpen) return fit(Math.min(132, Math.max(64, Math.round(space * 0.36))));
+  return fit(Math.round(vh * (i.desktop ? 0.4 : 0.28)));
+}

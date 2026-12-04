@@ -2,7 +2,7 @@
  *  旧 Covey 照旧只读，不会点了才说“不认识的操作”。 */
 import React, { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
-import { MoreHorizontal, Play } from 'lucide-react';
+import { MoreHorizontal, Pencil, Play } from 'lucide-react';
 import { toast } from 'sonner';
 import type { OutboxRequest, SnapshotProject } from '@shared/api.interface';
 import { newOpId, useWebOps } from '@client/src/hooks/use-workbench';
@@ -156,7 +156,7 @@ export const ProjectOps: React.FC<{ p: SnapshotProject; finishOnly?: boolean; cl
 /** 专项页标题栏的 ⋯（用户 11-29 定：收尾、停止不再单独占一整行）：点开是个小菜单，里面就是 ProjectOps 那几颗（你自己停的专项还有继续），
  * 能不能点、停止前的确认、回执都和它一样（同一个 useProjectOps）。点菜单外面、按 Esc 收起；菜单收着时办完的，回执另用 toast 说。
  * 一颗都不能点、也没有回执时不画 ⋯ */
-export const ProjectMenu: React.FC<{ p: SnapshotProject }> = ({ p }) => {
+export const ProjectMenu: React.FC<{ p: SnapshotProject; onRename?: () => void }> = ({ p, onRename }) => {
   const o: ProjectOpsState = useProjectOps(p, false, false);
   const [open, setOpen] = useState<boolean>(false);
   const box = useRef<HTMLSpanElement>(null);
@@ -177,7 +177,7 @@ export const ProjectMenu: React.FC<{ p: SnapshotProject }> = ({ p }) => {
     align: 'right',
     onClose: close,
   });
-  if (!o.mayFinish && !o.mayStop && !o.mayAgain && !o.said) return null;
+  if (!o.mayFinish && !o.mayStop && !o.mayAgain && !o.said && !onRename) return null;
   const run = async (k: ProjectKind): Promise<void> => {
     const r: OpResult = await o.act(k);
     if (openNow.current) return;
@@ -186,14 +186,14 @@ export const ProjectMenu: React.FC<{ p: SnapshotProject }> = ({ p }) => {
     else if (r.phase === 'timeout') toast(line);
     else toast.error(line);
   };
-  const items: number = Number(o.mayAgain && o.shown('again')) + Number(o.mayFinish && o.shown('finish')) + Number(o.mayStop && o.shown('stop'));
+  const items: number = Number(!!onRename) + Number(o.mayAgain && o.shown('again')) + Number(o.mayFinish && o.shown('finish')) + Number(o.mayStop && o.shown('stop'));
   return (
     <span className="pj-menu" ref={box}>
       <button
         type="button"
         className={`pj-mbtn${open ? ' on' : ''}`}
-        aria-label="专项操作：收尾、停止"
-        title="收尾、停止"
+        aria-label={onRename ? '专项操作：改名、收尾、停止' : '专项操作：收尾、停止'}
+        title={onRename ? '改名、收尾、停止' : '收尾、停止'}
         aria-haspopup="menu"
         aria-expanded={open}
         data-testid="project-menu-btn"
@@ -218,6 +218,21 @@ export const ProjectMenu: React.FC<{ p: SnapshotProject }> = ({ p }) => {
                 <StopConfirm p={p} o={o} />
               ) : (
                 <>
+                  {onRename ? (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="pj-mi"
+                      data-testid="project-menu-rename"
+                      onClick={() => {
+                        close();
+                        onRename();
+                      }}
+                    >
+                      <b><Pencil /> 改名</b>
+                      <span>修改这个专项的名称</span>
+                    </button>
+                  ) : null}
                   {o.mayAgain && o.shown('again') ? (
                     <button type="button" role="menuitem" className="pj-mi" disabled={o.busy} onClick={() => void run('again')}>
                       <b><Play /> 继续</b>

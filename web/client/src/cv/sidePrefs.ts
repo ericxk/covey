@@ -12,6 +12,44 @@ export type SideDragItem =
 
 export type DropEdge = 'before' | 'after';
 
+export type TopicDropMode = 'reorder' | 'reparent' | 'none';
+
+export interface TopicDropInput {
+  srcKey: string;
+  srcZone: 'pinned' | 'project' | 'loose';
+  srcProjectKey?: string;
+  srcHasProject: boolean;
+  srcIsChat: boolean;
+  targetKey: string;
+  targetZone: 'pinned' | 'project' | 'loose';
+  targetProjectKey?: string;
+  canPin: boolean;
+  canMoveTopic: boolean;
+  canDropIntoProject: (projectKey: string) => boolean;
+}
+
+/**
+ * 侧栏拖拽话题悬停在另一条话题行上时的真实操作判定（纯函数，避免视觉画线和松手行为打架）：
+ * - 同区同专项：排序（reorder）；跨专项拖到另一专项子话题行：归入目标专项（reparent）。
+ * - 拖入置顶区：仅支持置顶时排序（reorder），不再无权限误画线。
+ * - 已置顶项拖到专项子话题行或独立话题行：不再画排序线后静默取消置顶，而是按真实归属走归入/移出专项（reparent）；取消置顶统一走图钉或右键菜单。
+ */
+export function topicDropMode(i: TopicDropInput): TopicDropMode {
+  if (i.srcKey === i.targetKey && i.srcZone === i.targetZone) return 'none';
+  if (i.srcZone === i.targetZone) {
+    if (i.targetZone !== 'project' || i.srcProjectKey === i.targetProjectKey) return 'reorder';
+    return i.targetProjectKey && i.canDropIntoProject(i.targetProjectKey) ? 'reparent' : 'none';
+  }
+  if (i.targetZone === 'pinned') return i.canPin ? 'reorder' : 'none';
+  if (i.targetZone === 'project' && i.targetProjectKey) {
+    return i.canDropIntoProject(i.targetProjectKey) ? 'reparent' : 'none';
+  }
+  if (i.targetZone === 'loose' && i.srcHasProject && !i.srcIsChat && i.canMoveTopic) {
+    return 'reparent';
+  }
+  return 'none';
+}
+
 export interface SideOrderState {
   projects: readonly string[];
   pins: readonly string[];

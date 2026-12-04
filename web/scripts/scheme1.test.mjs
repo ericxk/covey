@@ -451,12 +451,102 @@ test('方案 1 叙事主线交织流（v69）：时间交织归组、慢步骤�
   assert.equal(toolsOnly.mode, 'steps-only');
   assert.equal(toolsOnly.steps.length, 3);
 
-  // 6. 样式硬约束防回归：收窄 660px，彻底消灭 280px 嵌套滚动框，且不与 covey.css 的 .live inline-flex 冲突
+  // 6. 慢步骤筛选边界：0.2 秒的快速失败步骤不算进 slowCount，5 秒整不算 >5 秒，5.1 秒才算慢步骤
+  const edgeModel = PS.buildProcessModel({
+    steps: [
+      { id: 'f1', kind: 'command', label: '快速失败命令', started_at: T0, ended_at: T0 + 0.2, status: 'failed' },
+      { id: 'e5', kind: 'command', label: '刚好五秒命令', started_at: T0 + 1, ended_at: T0 + 6, status: 'done' },
+      { id: 's6', kind: 'command', label: '六秒慢命令', started_at: T0 + 7, ended_at: T0 + 13, status: 'done' },
+    ],
+    live: false,
+    elapsed: 13,
+    now: T0 + 13,
+  });
+  assert.equal(edgeModel.slowCount, 1);
+  assert.deepEqual(PS.filterChaptersSlow(edgeModel.chapters, true)[0].steps.map((x) => x.key), ['s6']);
+
+  // 7. 样式硬约束防回归：对齐 740px 对话列宽、彻底消灭 280px 嵌套滚动框、零左侧蓝竖条、全角括号文案，且不与 covey.css 的 .live inline-flex 冲突
   const css = readCv('scheme1.css');
   const wf = readCv('Waterfall.tsx');
-  assert.match(css, /\.cv \.ps-card[\s\S]*?max-width:\s*660px/u);
+  assert.match(css, /\.cv \.a-topic \.col \{\s*max-width:\s*740px;/u);
+  assert.match(css, /\.cv \.ps-card[\s\S]*?max-width:\s*100%/u);
+  assert.doesNotMatch(css, /\.cv \.ps-srow\.is-live[\s\S]*?border-left:\s*2px solid var\(--run\)/u);
   assert.doesNotMatch(css, /max-height:\s*280px/u);
   assert.doesNotMatch(css, /\.live-tl\.expanded/u);
   assert.doesNotMatch(wf, /ps-card\$\{[^}]*'\s*live'/u);
   assert.doesNotMatch(wf, /ps-srow\$\{[^}]*'\s*live'/u);
+  assert.match(wf, /仅慢步骤（&gt;\{SLOW_STEP_SEC\} 秒）/u);
+});
+
+test('顶部标签栏 Option/Alt +1..+9 角标、拖拽防误切、?fetch=1 豁免、侧栏跨区语义与零散边界回归守卫', async () => {
+  const WT = await import('../client/src/cv/workTabs.ts');
+  const SP = await import('../client/src/cv/sidePrefs.ts');
+  const MC = await import('../client/src/cv/memoryCenter.ts');
+  const PD = await import('../client/src/cv/pathsDevices.ts');
+
+  // 1. +1..+9 角标与按住触发条件（仅 Option/Alt，排除 Cmd/Ctrl/Shift/组字）
+  assert.equal(WT.tabShortcutBadge(0, 4), '+1');
+  assert.equal(WT.tabShortcutBadge(3, 4), '+4');
+  assert.equal(WT.tabShortcutBadge(7, 10), '+8');
+  assert.equal(WT.tabShortcutBadge(8, 10), '');
+  assert.equal(WT.tabShortcutBadge(9, 10), '+9');
+  assert.equal(WT.isTabHintTrigger({ key: 'Alt', altKey: true, ctrlKey: false, metaKey: false, shiftKey: false }), true);
+  assert.equal(WT.isTabHintTrigger({ key: 'Meta', altKey: false, ctrlKey: false, metaKey: true, shiftKey: false }), false);
+  assert.equal(WT.isTabHintTrigger({ key: 'Alt', altKey: true, ctrlKey: false, metaKey: false, shiftKey: false, isComposing: true }), false);
+  assert.equal(WT.isTabHintTrigger({ key: 'Alt', altKey: true, ctrlKey: true, metaKey: false, shiftKey: false }), false);
+
+  // 2. pruneTabs 豁免正在 ?fetch=1 取回的归档老话题
+  const pruned = WT.pruneTabs(
+    [{ type: 'topic', key: 'live1' }, { type: 'topic', key: 'old99' }, { type: 'topic', key: 'gone' }],
+    new Set(['live1']),
+    new Set(),
+    new Set(['old99']),
+  );
+  assert.deepEqual(pruned.map((t) => t.key), ['live1', 'old99']);
+
+  // 3. WorkTabBar 源码守卫：intentProps 在前不覆盖 onTabLinkClick；双击取消排队跳转；失焦/切页清角标；常驻顶栏不按 !tabs.length 隐藏
+  const bar = readCv('WorkTabBar.tsx');
+  assert.match(bar, /\{\.\.\.ip\}\s*onClick=\{\(e: React\.MouseEvent\) => \{\s*onTabLinkClick\(e\);\s*ip\.onClick\(e\);/u);
+  assert.match(bar, /onDoubleClickTab[\s\S]*?cancelPendingGo\(\);/u);
+  assert.match(bar, /fetchWanted\(loc\.search\)/u);
+  assert.match(bar, /window\.addEventListener\('blur', clear\)/u);
+  assert.match(bar, /document\.addEventListener\('visibilitychange', onVis\)/u);
+  assert.match(bar, /data-testid="wt-shortcut-badge"/u);
+  assert.match(bar, /data-testid="wt-shortcut-hint"/u);
+  assert.doesNotMatch(bar, /if \(isSettingsPath\(loc\.pathname\) \|\| !tabs\.length\) return null;/u);
+
+  // 4. 已置顶项跨区拖拽语义：拖到专项子话题行/独立话题行按真实归属 reparent，不再画排序线后静默取消置顶
+  const canDrop = (pk) => pk === 'p2';
+  assert.equal(SP.topicDropMode({
+    srcKey: 't1', srcZone: 'pinned', srcProjectKey: undefined, srcHasProject: false, srcIsChat: false,
+    targetKey: 't2', targetZone: 'project', targetProjectKey: 'p2', canPin: true, canMoveTopic: true, canDropIntoProject: canDrop,
+  }), 'reparent');
+  assert.equal(SP.topicDropMode({
+    srcKey: 't1', srcZone: 'pinned', srcProjectKey: undefined, srcHasProject: true, srcIsChat: false,
+    targetKey: 't3', targetZone: 'loose', targetProjectKey: undefined, canPin: true, canMoveTopic: true, canDropIntoProject: canDrop,
+  }), 'reparent');
+  assert.equal(SP.topicDropMode({
+    srcKey: 't1', srcZone: 'pinned', srcProjectKey: undefined, srcHasProject: false, srcIsChat: false,
+    targetKey: 't3', targetZone: 'loose', targetProjectKey: undefined, canPin: true, canMoveTopic: true, canDropIntoProject: canDrop,
+  }), 'none');
+  assert.equal(SP.topicDropMode({
+    srcKey: 't1', srcZone: 'loose', srcProjectKey: undefined, srcHasProject: false, srcIsChat: false,
+    targetKey: 't2', targetZone: 'pinned', targetProjectKey: undefined, canPin: false, canMoveTopic: true, canDropIntoProject: canDrop,
+  }), 'none');
+
+  // 5. 本地多词拆词搜索（记忆标题、常用路径、常用设备）
+  const memHits = MC.searchTitles([['R12AB', '修改代码先跑前端单测', 'global:1', 'rule', 'global']], '代码 单测');
+  assert.equal(memHits.length, 1);
+  const pathHits = PD.searchPaths({ items: [{ name: 'covey-web', note: '前端工作台仓库', tail: 'work/covey' }] }, 'covey 工作台');
+  assert.equal(pathHits.length, 1);
+  const devHits = PD.searchDevices({ rows: [{ alias: 'office-mac', title: '办公 Mac', note: '跑浏览器验收', local: false, access: 'write' }] }, 'mac 验收');
+  assert.equal(devHits.length, 1);
+
+  // 6. WakeLine 去内部词、Workspace 深链含 advOpen、侧栏统一「停住了」与零位移放置区
+  assert.doesNotMatch(readCv('WakeLine.tsx'), /Bridge/u);
+  assert.match(readCv('WakeLine.tsx'), /hl = false/u);
+  assert.match(readCv('Workspace.tsx'), /\[target, ready, advOpen,/u);
+  assert.match(readCv('Sidebar.tsx'), /<span>停住了<\/span>/u);
+  assert.match(readCv('Sidebar.tsx'), /a-pin-drop-float/u);
+  assert.match(readCv('Sidebar.tsx'), /a-loose-pill/u);
 });

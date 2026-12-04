@@ -68,7 +68,7 @@ svg.rot{transform:rotate(90deg)}
 .a-ft summary{color:var(--t3);font-size:12px;cursor:pointer;list-style:none}
 .a-ft summary::before{content:"▸ "}
 .a-ft details[open] summary::before{content:"▾ "}
-.a-ft code{display:block;font:11.5px var(--mono);color:var(--t3);margin-top:4px;white-space:pre-wrap;overflow-wrap:anywhere}
+.a-ft code{display:block;font:12px var(--mono);color:var(--t3);margin-top:4px;white-space:pre-wrap;overflow-wrap:anywhere}
 .a-fb{display:flex;gap:8px;flex-wrap:wrap}
 .a-blk{border:1px solid var(--line);border-radius:10px;padding:8px 6px 4px;background:var(--s1)}
 .a-bl{font-size:12px;color:var(--t3);margin:0 4px 4px;display:flex;align-items:center;gap:8px}

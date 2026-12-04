@@ -380,7 +380,7 @@ export const Conversation: React.FC<{
               );
             }
             if (g.agent && g.agent.role === 'event' && g.agent.wake) {
-              return <React.Fragment key={g.agent.key}>{daySep}<WakeLine t={g.agent} now={now} /></React.Fragment>;
+              return <React.Fragment key={g.agent.key}>{daySep}<WakeLine t={g.agent} now={now} hl={hl === g.agent.seq} /></React.Fragment>;
             }
             if (g.agent && g.agent.role === 'event') {
               return (

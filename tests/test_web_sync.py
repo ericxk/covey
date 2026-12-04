@@ -3104,6 +3104,15 @@ class FailureOfTest(unittest.TestCase):
                                                  auto_retry_attempt=2, auto_retry_kind="rate_limited"))
         self.assertIsNone(limit["auto_retry"]["total"])
 
+    def test_policy_retry_offers_stop_auto_retry_without_now(self):
+        view = web_turns.failure_of(self.failed(failure_code="policy", policy_retry_state="pending",
+                                                policy_retry_model="claude-opus-4-5"))
+        self.assertEqual(view["actions"], [])
+        self.assertIn("自动重试一次", view["title"])
+        self.assertEqual(view["auto_retry"], {"state": "pending", "at": None, "attempt": None, "total": None,
+                                              "kind": "policy_retry", "now": None})
+        self.assertEqual((view["labels"]["stop_auto_retry"], view["how"]["stop_auto_retry"]), ("不用重试", "recover"))
+
 
 class RecoverTest(WebCase):
     """``recover`` (data contract v33): a button of a turn that did not succeed, done as its task card's button does it (T650)."""
@@ -3142,7 +3151,11 @@ class RecoverTest(WebCase):
 
     def stop_auto_retry(self, ctx, chat, job_id):
         self.stops.append(job_id)
-        write_job(self.state, f"k-{job_id}", auto_retry_state="cancelled")
+        rec = read_object(job_file(self.state, f"k-{job_id}")) or {}
+        if rec.get("policy_retry_state") == "pending":
+            write_job(self.state, f"k-{job_id}", policy_retry_state="cancelled")
+        else:
+            write_job(self.state, f"k-{job_id}", auto_retry_state="cancelled")
         return "已停止"
 
     def recover(self, op_id, **payload):
@@ -3205,6 +3218,14 @@ class RecoverTest(WebCase):
                     auto_retry_kind="server_fault")
         ack = self.recover("op-1", action="stop_auto_retry", job_id="21")
         self.assertEqual((ack["state"], self.stops), ("done", [21]))
+
+    def test_stop_auto_retry_cancels_pending_policy_retry_and_refuses_continue(self):
+        self.failed(failure_code="policy", policy_retry_state="pending", policy_retry_model="claude-opus-4-5")
+        denied = self.recover("op-1", action="continue", job_id="21")
+        self.assertEqual(denied["state"], "failed")
+        ack = self.recover("op-2", action="stop_auto_retry", job_id="21")
+        self.assertEqual((ack["state"], self.stops), ("done", [21]))
+        self.assertIn("不换模型重试了", ack["message"])
 
     def test_another_chats_topic_is_refused(self):
         write_topic(self.state, topic_id=OTHER, chat_id="oc_someone_else", harness_id="claude")
@@ -3571,7 +3592,7 @@ class OpLaneTest(WebCase):
             self.assertEqual(self.sync.inbox_pause(), 0)  # Not handed out again: the next ask goes at once.
             self.assertTrue(self.wait_for(lambda: [row["op_id"] for row in self.web.acks] == ["op-k2"]))
             release.set()
-            self.assertTrue(self.wait_for(lambda: len(self.web.acks) == 2))
+            self.assertTrue(self.wait_for(lambda: len(self.web.acks) == 2 and not self.sync.inflight_seq))
         self.assertEqual(ran, ["op-k1", "op-k2"])
         self.assertEqual(self.sync.inflight_seq, {})
 

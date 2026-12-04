@@ -5,7 +5,8 @@ import { useQueryClient } from '@tanstack/react-query';
 import { CalendarClock, ChevronRight, Gauge, LayoutDashboard, PanelLeft, Pencil, Plus, Search, Settings, X } from 'lucide-react';
 import type { SnapshotProject, SnapshotResponse, SnapshotTopic } from '@shared/api.interface';
 import { hoverPrefetch, hoverProject, useSettings, useSnapshot, useTidy, useQuota, useSchedules } from '@client/src/hooks/use-workbench';
-import { intentProps, useNavOn } from '@client/src/lib/navIntent';
+import { cancelPendingGo, clearIntent, intentProps, useNavOn } from '@client/src/lib/navIntent';
+import { isMacPlatform } from './workTabs';
 import { useSyncedAt } from '@client/src/lib/syncMeta';
 import { ageMs, shortWhen } from './format';
 import { byNumberDesc, byRecent, isRunning, isWaiting, pref, setPref, steadyAt, toneOf, toneWord, topicNumberOf, type ToneKey } from './lib';
@@ -51,6 +52,7 @@ import {
   savePinOrder,
   saveProjectOrder,
   saveTopicOrder,
+  topicDropMode,
   useSideOrder,
   type DropEdge,
   type SideDragItem,
@@ -287,33 +289,30 @@ const TopicRow = React.memo(function TopicRow({ t, active: here, stopped, mini, 
     const cur: SideDragItem | null = drag.getItem();
     const src: SnapshotTopic | null = drag.getTopic();
     if (!cur || cur.kind !== 'topic') return 'none';
-    if (cur.key === t.key && cur.zone === zoneInfo.zone) return 'none';
-    // 同区排序
-    if (cur.zone === zoneInfo.zone) {
-      if (zoneInfo.zone !== 'project' || cur.projectKey === zoneInfo.projectKey) return 'reorder';
-      // 跨专项拖到另一专项的子话题行上：直接触发归入目标专项
-      return zoneInfo.projectKey && drag.canDropIntoProject(zoneInfo.projectKey) ? 'reparent' : 'none';
-    }
-    // 置顶区出入
-    if (zoneInfo.zone === 'pinned' || cur.zone === 'pinned') return 'reorder';
-    // 独立话题拖到某专项的子话题行上：归入该专项
-    if (zoneInfo.zone === 'project' && zoneInfo.projectKey) {
-      return drag.canDropIntoProject(zoneInfo.projectKey) ? 'reparent' : 'none';
-    }
-    // 专项子话题拖到独立话题行上：移出专项变为独立话题
-    if (zoneInfo.zone === 'loose' && src?.project_key && !src.chat && drag.canMoveTopic()) return 'reparent';
-    return 'none';
+    return topicDropMode({
+      srcKey: cur.key,
+      srcZone: cur.zone,
+      srcProjectKey: cur.projectKey,
+      srcHasProject: !!src?.project_key,
+      srcIsChat: !!src?.chat,
+      targetKey: t.key,
+      targetZone: zoneInfo.zone,
+      targetProjectKey: zoneInfo.projectKey,
+      canPin: !!pin,
+      canMoveTopic: drag.canMoveTopic(),
+      canDropIntoProject: drag.canDropIntoProject,
+    });
   };
   const row = (
     <Link
       to={to}
       className={`a-tp${active ? ' on' : ''}${t.unseen ? ' unseen' : ''}${!bright && (tn === 'cancelled' || tn === 'idle') ? ' dim' : ''}`}
-      title={canRename ? `${name}（双击改名）` : name}
+      title={canRename && active ? `${name}（双击改名）` : name}
       aria-label={t.unseen ? `${name}（做完还没看）` : name}
       {...hoverPrefetch(qc, t.key)}
       {...intentProps(to)}
       onContextMenu={menuOn ? (e: React.MouseEvent) => onRowMenu(t, e, rid) : undefined}
-      onDoubleClick={canRename ? (e: React.MouseEvent) => { e.preventDefault(); e.stopPropagation(); startRename(rid); } : undefined}
+      onDoubleClick={canRename ? (e: React.MouseEvent) => { if (!active) return; e.preventDefault(); e.stopPropagation(); cancelPendingGo(); clearIntent(); startRename(rid); } : undefined}
     >
       <TopicLogo n={t.number} tone={tn} />
       <span className="a-tt">{t.title}</span>
@@ -608,9 +607,9 @@ const ProjectGroup: React.FC<{
           <Link
             to={base}
             className={`a-gname${onProject ? ' on' : ''}`}
-            title={`${p.title}（点开直达负责人对话${canProjectRename ? '，双击可改名' : ''}）${p.goal ? `\n${p.goal}` : ''}`}
+            title={`${p.title}（点开直达负责人对话${canProjectRename && onProject ? '，双击可改名' : ''}）${p.goal ? `\n${p.goal}` : ''}`}
             {...hoverProject(qc, p.key)}
-            onDoubleClick={canProjectRename ? (e: React.MouseEvent) => { e.preventDefault(); e.stopPropagation(); startRename(rid); } : undefined}
+            onDoubleClick={canProjectRename && onProject ? (e: React.MouseEvent) => { e.preventDefault(); e.stopPropagation(); startRename(rid); } : undefined}
           >
             <span className="a-project-avatar" title={leadBusy && lead ? `负责人 · ${toneWord(toneOf(lead))}` : '负责人'}>
               <RoleAvatar name={p.avatar} />
@@ -691,8 +690,8 @@ const ChatGroup: React.FC<{
   if (activeTopic && !list.includes(activeTopic)) list = [...list, activeTopic];
   const c = groupCount(g);
   const toggle = (): void => {
-    setPref(`grp.c.${g.key}`, open ? '0' : '1');
-    setOpen(!open);
+    setPref(`grp.c.${g.key}`, show ? '0' : '1');
+    setOpen(!show);
   };
   return (
     <div className={`a-grp a-chat${show ? ' open' : ''}`}>
@@ -778,10 +777,11 @@ const SideSearch: React.FC<{
     const n: number | null = topicNumberOf(q);
     return n === null ? undefined : data?.topics.find((t: SnapshotTopic) => t.kind === 'topic' && t.number === n);
   };
+  const mac: boolean = useMemo(() => isMacPlatform(), []);
   // ⌘K 是全站的快速切换（QuickSwitch.tsx）；这个框只在侧栏里即时筛
   if (mini) {
     return (
-      <button type="button" className="search" aria-label="快速切换" title="快速切换（⌘K）" onClick={openQuickSwitch} style={{ justifyContent: 'center', padding: 0, cursor: 'pointer' }}>
+      <button type="button" className="search" aria-label="快速切换" title={mac ? '快速切换（⌘K）' : '快速切换（Ctrl+K）'} onClick={openQuickSwitch} style={{ justifyContent: 'center', padding: 0, cursor: 'pointer' }}>
         <Search />
       </button>
     );
@@ -833,7 +833,7 @@ const SideSearch: React.FC<{
           <X aria-hidden="true" />
         </button>
       ) : (
-        <button type="button" className="kbd" onClick={(e: React.MouseEvent) => { e.preventDefault(); openQuickSwitch(); }} title="快速切换：搜话题、专项、对话正文" aria-label="打开快速切换">⌘K</button>
+        <button type="button" className="kbd" onClick={(e: React.MouseEvent) => { e.preventDefault(); openQuickSwitch(); }} title="快速切换：搜话题、专项、对话正文" aria-label="打开快速切换">{mac ? '⌘K' : 'Ctrl+K'}</button>
       )}
     </label>
   );
@@ -1075,8 +1075,6 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; onToggle: () => v
             const pinKeys: string[] = d.pins.map((t: SnapshotTopic) => t.key);
             const withNew: string[] = pinKeys.includes(src.key) ? pinKeys : [...pinKeys, src.key];
             savePinOrder(reorderKeys(withNew, src.key, targetTopic.key, edge));
-          } else if (cur.zone === 'pinned' && targetZone.zone !== 'pinned' && src && d.canPin) {
-            if (isPinned(src)) d.pinTopic(src, false);
           } else if (targetZone.zone === 'project' && targetZone.projectKey && canDropIntoProject(targetZone.projectKey) && src) {
             const targetGrp: SideProject | undefined = d.groups.find((g: SideProject) => g.p.key === targetZone.projectKey);
             if (targetGrp) {
@@ -1198,7 +1196,7 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; onToggle: () => v
           </button>
           <button type="button" className={`qf-btn${filter === 'stopped' ? ' on' : ''}`} aria-pressed={filter === 'stopped'} onClick={() => pickFilter('stopped')}>
             <Dot tone="stopped" />
-            <span>停住</span>
+            <span>停住了</span>
             <span className="qf-n">{stoppedCount}</span>
           </button>
           <button type="button" className={`qf-btn${filter === 'result' ? ' on' : ''}`} aria-pressed={filter === 'result'} onClick={() => pickFilter('result')}>
@@ -1286,21 +1284,23 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; onToggle: () => v
           ) : (
             <SideDragCtx.Provider value={dragActions}>
               {pins.length ? <PinnedGroup pins={pins} isOn={isOn} stoppedKeys={stoppedKeys} dragEnabled={dragEnabled} /> : dragEnabled && zoneDrop.kind === 'topic' && canPin ? (
-                <div
-                  className={`a-pin-drop${zoneDrop.overKind === 'pinzone' ? ' drag-over' : ''}`}
-                  data-testid="side-pin-dropzone"
-                  onDragOver={(e: React.DragEvent) => {
-                    e.preventDefault();
-                    e.dataTransfer.dropEffect = 'move';
-                    dragActions.hover({ kind: 'pinzone', key: 'pinned' });
-                  }}
-                  onDrop={(e: React.DragEvent) => {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    dragActions.dropOnPinZone();
-                  }}
-                >
-                  拖到这里置顶
+                <div className="a-pin-drop-float">
+                  <div
+                    className={`a-pin-drop${zoneDrop.overKind === 'pinzone' ? ' drag-over' : ''}`}
+                    data-testid="side-pin-dropzone"
+                    onDragOver={(e: React.DragEvent) => {
+                      e.preventDefault();
+                      e.dataTransfer.dropEffect = 'move';
+                      dragActions.hover({ kind: 'pinzone', key: 'pinned' });
+                    }}
+                    onDrop={(e: React.DragEvent) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      dragActions.dropOnPinZone();
+                    }}
+                  >
+                    拖到这里置顶
+                  </div>
                 </div>
               ) : null}
               {groups.length || tidyOn ? (
@@ -1352,25 +1352,15 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; onToggle: () => v
                 } : undefined}
               >
                 <span>最近话题 <b className="a-secn">{numbered.length}</b></span>
+                {showLooseDrop ? (
+                  <span
+                    className={`a-loose-pill${zoneDrop.overKind === 'loosezone' ? ' drag-over' : ''}`}
+                    data-testid="side-loose-dropzone"
+                  >
+                    拖到这里移出专项
+                  </span>
+                ) : null}
               </div>
-              {showLooseDrop ? (
-                <div
-                  className={`a-loose-drop${zoneDrop.overKind === 'loosezone' ? ' drag-over' : ''}`}
-                  data-testid="side-loose-dropzone"
-                  onDragOver={(e: React.DragEvent) => {
-                    e.preventDefault();
-                    e.dataTransfer.dropEffect = 'move';
-                    dragActions.hover({ kind: 'loosezone', key: 'loose' });
-                  }}
-                  onDrop={(e: React.DragEvent) => {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    dragActions.dropOnLooseZone();
-                  }}
-                >
-                  拖到这里移出专项（变为独立话题）
-                </div>
-              ) : null}
               <TopicZoneCtx.Provider value={looseZone}>
                 {numbered.slice(0, shownN).map((t: SnapshotTopic) => (
                   <TopicRow key={t.key} t={t} active={isOn(t)} stopped={stoppedKeys.has(t.key)} pin={canPin} now={now} />

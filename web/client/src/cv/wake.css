@@ -3,6 +3,11 @@
   margin: 4px 0;
 }
 
+.cv .wk.hl {
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--a1) 70%, transparent);
+  border-radius: 8px;
+}
+
 .cv .wk-row {
   display: flex;
   align-items: center;
@@ -82,7 +87,7 @@
 
 @media (max-width: 767px) {
   .cv .wk-row {
-    min-height: 40px;
+    min-height: 44px;
   }
 
   .cv .wk-body {

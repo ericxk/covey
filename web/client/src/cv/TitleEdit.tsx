@@ -276,6 +276,7 @@ export const ProjectRenameInput: React.FC<{ p: SnapshotProject; onDone: () => vo
   const [text, setText] = useState<string>(p.title);
   const box = useRef<HTMLInputElement>(null);
   const done = useRef<boolean>(false);
+  const composing = useRef<boolean>(false);
   useEffect(() => {
     box.current?.focus();
     box.current?.select();
@@ -302,8 +303,11 @@ export const ProjectRenameInput: React.FC<{ p: SnapshotProject; onDone: () => vo
         maxLength={PROJECT_TITLE_MAX}
         aria-label="专项名字"
         placeholder="输入专项名称"
+        onCompositionStart={() => { composing.current = true; }}
+        onCompositionEnd={() => { composing.current = false; }}
         onChange={(e: React.ChangeEvent<HTMLInputElement>) => setText(e.target.value)}
         onKeyDown={(e: React.KeyboardEvent<HTMLInputElement>) => {
+          if (composing.current || e.keyCode === 229 || e.nativeEvent.isComposing) return;
           if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
             e.preventDefault();
             finish(true);
@@ -325,6 +329,7 @@ export const RenameInput: React.FC<{ t: SnapshotTopic; onDone: () => void; hint?
   const [text, setText] = useState<string>(t.title);
   const box = useRef<HTMLInputElement>(null);
   const done = useRef<boolean>(false);
+  const composing = useRef<boolean>(false);
   useEffect(() => {
     box.current?.focus();
     box.current?.select();
@@ -351,8 +356,11 @@ export const RenameInput: React.FC<{ t: SnapshotTopic; onDone: () => void; hint?
         maxLength={TOPIC_TITLE_MAX}
         aria-label="话题名字"
         placeholder="清空保存就恢复自动的标题"
+        onCompositionStart={() => { composing.current = true; }}
+        onCompositionEnd={() => { composing.current = false; }}
         onChange={(e: React.ChangeEvent<HTMLInputElement>) => setText(e.target.value)}
         onKeyDown={(e: React.KeyboardEvent<HTMLInputElement>) => {
+          if (composing.current || e.keyCode === 229 || e.nativeEvent.isComposing) return;
           if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
             e.preventDefault();
             finish(true);
@@ -364,6 +372,46 @@ export const RenameInput: React.FC<{ t: SnapshotTopic; onDone: () => void; hint?
         onBlur={() => finish(true)}
       />
       {hint ? <span className="rn-hint">回车保存 · Esc 取消 · 清空恢复自动标题</span> : null}
+    </span>
+  );
+};
+
+/** 专项页头里的标题：电脑上点一下直接改名，手机上也可由 ⋯ 菜单「改名」进入行内输入框 */
+export const ProjectTitleEdit: React.FC<{
+  p: SnapshotProject;
+  editing?: boolean;
+  onEditingChange?: (v: boolean) => void;
+  tapToEdit?: boolean;
+}> = ({ p, editing: extEditing, onEditingChange, tapToEdit = true }) => {
+  const can: boolean = useCanProjectRename() && p.status !== '已取消';
+  const [innerEditing, setInnerEditing] = useState<boolean>(false);
+  const editing: boolean = extEditing ?? innerEditing;
+  const setEditing = (v: boolean): void => {
+    setInnerEditing(v);
+    onEditingChange?.(v);
+  };
+  if (!can) return <>{p.title}</>;
+  if (editing) return <ProjectRenameInput p={p} onDone={() => setEditing(false)} hint={tapToEdit} />;
+  if (!tapToEdit) return <>{p.title}</>;
+  return (
+    <span
+      className="rn-name"
+      role="button"
+      tabIndex={0}
+      title="点一下改名"
+      onClick={(e: React.MouseEvent) => {
+        e.stopPropagation();
+        setEditing(true);
+      }}
+      onKeyDown={(e: React.KeyboardEvent) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          e.stopPropagation();
+          setEditing(true);
+        }
+      }}
+    >
+      {p.title}
     </span>
   );
 };

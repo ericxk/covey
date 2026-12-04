@@ -454,7 +454,7 @@ export const QuestionPanel: React.FC<{ form: QuestionForm; text: string; onWrite
           </span>
         ) : (
           <button type="button" className="btn" disabled={locked} style={{ color: 'var(--fail-t, var(--fail))' }} onClick={() => setConfirmStop(true)}>
-            停止这个话题
+            停止话题
           </button>
         )}
       </div>

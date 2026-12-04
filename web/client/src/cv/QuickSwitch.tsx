@@ -15,6 +15,7 @@ import { Marked } from './Marked';
 import { TopicBadge } from './RoleAvatar';
 import { Dot } from './ui';
 import { portalRoot } from './useFloatingPop';
+import { isMacPlatform } from './workTabs';
 import './quickswitch.css';
 
 /* 开关放在模块里：⌘K、侧栏的按钮、手机话题页的搜索都能叫它 */
@@ -52,6 +53,7 @@ const ICONS: Record<QuickItem['kind'], React.ReactNode> = {
 const Panel: React.FC<{ onClose: (restore?: boolean) => void }> = ({ onClose }) => {
   const nav = useNavigate();
   const qc = useQueryClient();
+  const mac: boolean = useMemo(() => isMacPlatform(), []);
   const [q, setQ] = useState<string>('');
   const [asked, setAsked] = useState<string>('');
   const [active, setActive] = useState<number>(0);
@@ -87,6 +89,7 @@ const Panel: React.FC<{ onClose: (restore?: boolean) => void }> = ({ onClose }) 
     nav(it.to);
   };
   const onKey = (e: React.KeyboardEvent<HTMLInputElement>): void => {
+    if (e.nativeEvent.isComposing || composing.current || e.keyCode === 229) return;
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
       e.preventDefault();
       setActive(moveIndex(pick, e.key === 'ArrowDown' ? 1 : -1, items.length));
@@ -97,7 +100,7 @@ const Panel: React.FC<{ onClose: (restore?: boolean) => void }> = ({ onClose }) 
       onClose();
       return;
     }
-    if (e.key !== 'Enter' || e.nativeEvent.isComposing || composing.current) return;
+    if (e.key !== 'Enter') return;
     e.preventDefault();
     if ((e.metaKey || e.ctrlKey) && q.trim()) {
       onClose(false);
@@ -167,12 +170,13 @@ const Panel: React.FC<{ onClose: (restore?: boolean) => void }> = ({ onClose }) 
               })}
             </div>
           ))}
-          {q.trim() && !items.some((x: QuickItem) => x.kind !== 'all') && !waiting ? <p className="qs-empty">没有找到。试试别的词，或按 ⌘回车 去搜索页。</p> : null}
+          {q.trim() && !items.some((x: QuickItem) => x.kind !== 'all') && !waiting ? <p className="qs-empty">没有找到。试试别的词，或按 {mac ? '⌘回车' : 'Ctrl+回车'} 去搜索页。</p> : null}
         </div>
         <div className="qs-foot">
           <span><kbd>↑</kbd><kbd>↓</kbd> 选择</span>
           <span><kbd>回车</kbd> 打开</span>
-          <span><kbd>⌘</kbd><kbd>回车</kbd> 全部结果</span>
+          <span><kbd>{mac ? '⌘' : 'Ctrl'}</kbd><kbd>回车</kbd> 全部结果</span>
+          <span><kbd>{mac ? '⌥' : 'Alt'}</kbd><kbd>1–9</kbd> 切标签</span>
           <span className="qs-state" aria-live="polite">{waiting ? <><Clock aria-hidden="true" />在搜对话正文…</> : server?.more ? '对话只列了最近的会话' : ''}</span>
         </div>
       </div>

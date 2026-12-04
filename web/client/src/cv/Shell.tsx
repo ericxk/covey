@@ -15,7 +15,7 @@ import { OfflineBar } from './OfflineBar';
 import { applyChrome, getUi, useCollapsed } from './store';
 import { bootQuietLeft, endBootQuiet } from '@client/src/lib/bootQuiet';
 
-import { useKeyboardFit, useNoZoom, usePageMotion } from './pageMotion';
+import { hidePhoneTabs, useKeyboardFit, useNoZoom, usePageMotion } from './pageMotion';
 import { showSavedPanes } from './panes';
 import { useStaleReload } from './staleReload';
 import './covey.css';
@@ -181,8 +181,11 @@ const Shell: React.FC = () => {
   useKeyboardFit(!desktop);
   // 不让整页捏合、双击放大（pageMotion.ts）
   useNoZoom();
-  // 手机进了话题页（有返回键的二级页）不画底部标签栏（用户定的）：像进了聊天，输入框贴底，返回键回上一级
+  // 手机进了话题页、专项详情页（有返回键的二级页，不含 /projects 列表页）不画底部标签栏：输入框贴底，返回键回上一级
   const noTabs: boolean = !desktop && loc.pathname.startsWith('/topics/');
+  const hideTabs: boolean = noTabs || (!desktop && hidePhoneTabs(loc.pathname));
+  const inSettings: boolean = isSettingsPath(loc.pathname);
+  const showSide: boolean = desktop && !inSettings;
   // 页面在后台时常驻动画停下（.bg）。深浅色不在这里订阅（换主题由 store.ts 直接切 .cv 的 class，外壳不重画），画 className 时现读一次
   const [bg, setBg] = useState<boolean>(() => typeof document !== 'undefined' && document.visibilityState === 'hidden');
   useEffect(() => {
@@ -190,10 +193,10 @@ const Shell: React.FC = () => {
     document.addEventListener('visibilitychange', on);
     return () => document.removeEventListener('visibilitychange', on);
   }, []);
-  const cls: string = `cv${getUi().light ? ' light' : ''}${desktop ? '' : ' m'}${desktop && !wide ? ' narrow' : ''}${noTabs ? ' notabs' : ''}${booting ? ' cv-boot' : ''}${bg ? ' bg' : ''}`;
+  const cls: string = `cv${getUi().light ? ' light' : ''}${desktop ? '' : ' m'}${desktop && !wide ? ' narrow' : ''}${hideTabs ? ' notabs' : ''}${booting ? ' cv-boot' : ''}${bg ? ' bg' : ''}`;
   // 没有标签栏时平台角标会压在输入框的发送键上：把输入框抬到它上面（feel.css 的 --badge-lift）
   const badge = usePlatformBadge();
-  const lift: React.CSSProperties | undefined = noTabs && badge.lift ? ({ '--badge-lift': `${badge.lift}px` } as React.CSSProperties) : undefined;
+  const lift: React.CSSProperties | undefined = hideTabs && badge.lift ? ({ '--badge-lift': `${badge.lift}px` } as React.CSSProperties) : undefined;
   const workTabs: readonly WorkTab[] = useWorkTabs();
   const dynamicKeep = useMemo<KeepDynamicSpec | undefined>(() => {
     if (!desktop) return undefined;
@@ -209,11 +212,11 @@ const Shell: React.FC = () => {
     };
   }, [desktop, workTabs]);
   if (isLoading) {
-    // 首屏骨架按设备画，和成品在同样的位置（T1002）：手机是顶栏 + 几块卡片 + 标签栏，不再先画一条电脑侧栏再整块换掉
+    // 首屏骨架按设备与页面结构画（设置页不画侧栏、工作区留出 40px 标签栏占位），避免加载完后主区跳动
     return (
       <div className={cls} data-testid="first-load">
         <div className="app">
-          {desktop ? (
+          {showSide ? (
             <div className={`side${sideMini ? ' mini' : ''}`} style={{ gap: 12, paddingTop: 16 }}>
               <Skeleton className="h-6 w-24 animate-none" />
               <Skeleton className="h-8 w-full animate-none" />
@@ -222,6 +225,7 @@ const Shell: React.FC = () => {
             </div>
           ) : null}
           <main className="main">
+            {showSide ? <div className="wt-bar" aria-hidden="true" /> : null}
             <div className={desktop ? 'hd' : 'mtop'}>
               <Skeleton className="h-5 w-24 animate-none" />
             </div>
@@ -231,7 +235,7 @@ const Shell: React.FC = () => {
               <Skeleton className="h-20 w-full animate-none" />
             </div>
           </main>
-          {desktop || noTabs ? null : <nav className="nb-tabs" aria-hidden="true" />}
+          {desktop || hideTabs ? null : <nav className="nb-tabs" aria-hidden="true" />}
         </div>
       </div>
     );
@@ -250,8 +254,6 @@ const Shell: React.FC = () => {
       </div>
     );
   }
-  const inSettings: boolean = isSettingsPath(loc.pathname);
-  const showSide: boolean = desktop && !inSettings;
   return (
     <div className={cls} style={lift}>
       <div className="app">

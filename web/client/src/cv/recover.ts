@@ -53,7 +53,7 @@ const labelOf = (f: TurnFailure, key: FailureButton): string => f.labels?.[key] 
 export function recoverPlan(f: TurnFailure, ctx: PlanContext): RecoverPlan {
   const auto: TurnAutoRetry | null = f.auto_retry?.state === 'pending' ? f.auto_retry : null;
   const keys: FailureButton[] = auto
-    ? [auto.now, 'stop_auto_retry', ...f.actions.filter((a: FailureAction) => a !== 'continue' && a !== 'retry')]
+    ? [...(auto.now ? [auto.now] : []), 'stop_auto_retry', ...f.actions.filter((a: FailureAction) => a !== 'continue' && a !== 'retry')]
     : [...f.actions];
   const seen = new Set<FailureButton>();
   const buttons: RecoverButton[] = [];
@@ -74,6 +74,7 @@ export function recoverPlan(f: TurnFailure, ctx: PlanContext): RecoverPlan {
 /** 自动重试的倒计时：“约 3 分钟后自动重试（第 2/5 次）”；时间到了还没开始是“马上自动重试”。at 是秒。
  * title：那一轮的原因那句，Covey 已经在里面写了第几次时就不再重复 */
 export function autoRetryWords(a: TurnAutoRetry, now: number, title = ''): string {
+  if (a.kind === 'policy_retry') return '';
   const said: boolean = !!a.attempt && title.includes(`第 ${a.attempt}`);
   const nth: string = a.attempt && !said ? (a.total ? `（第 ${a.attempt}/${a.total} 次）` : `（第 ${a.attempt} 次）`) : '';
   if (!a.at) return `已排好自动重试${nth}`;

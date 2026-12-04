@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Link, useNavigate, useSearchParams } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { AlertTriangle, Check, ChevronDown, Clock, Loader2 } from 'lucide-react';
 import type { PlanItem, SnapshotProject, SnapshotTopic, StepView, TopicProgress, TurnFailure, TurnView } from '@shared/api.interface';
 import { useSnapshot, useTurns } from '@client/src/hooks/use-workbench';
@@ -90,7 +90,6 @@ export const SegBar: React.FC<{ done: number; total: number; state: SegState; cl
 export const TopicOverview: React.FC<{ topicKey: string; mobile?: boolean; compact?: boolean; onExpand?: () => void }> = ({ topicKey, mobile, compact, onExpand }) => {
   const v: ProgressView = useProgressView(topicKey);
   const { data } = useTurns(topicKey);
-  const nav = useNavigate();
   const now: number = useTick(30000);
   const board: boolean = useBoardOn();
   // 电脑外壳的页头右上角已经有“去回答”（U33）：总览卡不再放第二个（T1253，一屏一个重点）；手机页头没有，照旧放
@@ -237,7 +236,7 @@ export const TopicOverview: React.FC<{ topicKey: string; mobile?: boolean; compa
     rest = r;
   } else if (concl && doneT) {
     label = (
-      <>最新结论{doneRound ? <> · <a className="a-lnk" role="link" onClick={() => nav(`?seq=${doneT.seq}`, { replace: true })}>第 {doneRound.n} 轮 ›</a></> : null}</>
+      <>最新结论{doneRound ? <> · <Link className="a-lnk" to={`?seq=${doneT.seq}`} replace>第 {doneRound.n} 轮 ›</Link></> : null}</>
     );
     head = firstSentence(concl, 80);
     rest = head.endsWith('…') ? '' : concl.slice(head.length).trim();

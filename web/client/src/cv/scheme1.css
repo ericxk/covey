@@ -18,7 +18,7 @@
   --hover: #22262e;
   --sel: #272c36;
   --line: #232730;
-  --line2: #323744;
+  --line2: #62697b;
 
   --t1: #f3f4f6;
   --t2: #c7cbd4;
@@ -64,7 +64,7 @@
   --lk-muted: #8a909e;
   --lk-faint: #8a909e;
   --lk-line: #232730;
-  --lk-line2: #323744;
+  --lk-line2: #62697b;
 
   --band-top: #1a1d23;
   --band-bottom: #1a1d23;
@@ -89,12 +89,12 @@
   --hover: #eceef2;
   --sel: #e5e8ee;
   --line: #e4e6ec;
-  --line2: #cdd1db;
+  --line2: #858d9e;
 
   --t1: #111318;
   --t2: #3f4552;
-  --t3: #687080;
-  --t4: #687080;
+  --t3: #5a6270;
+  --t4: #5a6270;
 
   --a1: #2563eb;
   --a2: #2563eb;
@@ -113,7 +113,7 @@
   --ok-bg: #dcfce7;
   --run: #1d4ed8;
   --run-bg: #dbeafe;
-  --stop: #64748b;
+  --stop: #526071;
   --mute-bg: #f1f5f9;
 
   --st-waiting: #b45309;
@@ -121,10 +121,10 @@
   --st-stuck: #b45309;
   --st-result: #15803d;
   --st-running: #1d4ed8;
-  --st-queued: #64748b;
-  --st-done: #64748b;
-  --st-idle: #64748b;
-  --st-cancelled: #64748b;
+  --st-queued: #526071;
+  --st-done: #526071;
+  --st-idle: #526071;
+  --st-cancelled: #526071;
 
   --lk-brand: #2563eb;
   --lk-surface: #ffffff;
@@ -132,10 +132,10 @@
   --lk-raised: #eceef2;
   --lk-text: #111318;
   --lk-sub: #3f4552;
-  --lk-muted: #687080;
-  --lk-faint: #687080;
+  --lk-muted: #5a6270;
+  --lk-faint: #5a6270;
   --lk-line: #e4e6ec;
-  --lk-line2: #cdd1db;
+  --lk-line2: #858d9e;
 
   --band-top: #f7f8fa;
   --band-bottom: #f7f8fa;
@@ -300,6 +300,8 @@
   background: color-mix(in srgb, var(--tc, var(--a1)) 14%, transparent);
   color: color-mix(in srgb, var(--tc, var(--a1)) 76%, #000000);
   border-color: color-mix(in srgb, var(--tc, var(--a1)) 24%, transparent);
+  -webkit-font-smoothing: auto;
+  -moz-osx-font-smoothing: auto;
 }
 
 .cv.cv .br-drow .a-tbadge {
@@ -502,7 +504,8 @@
   .cv.cv.light:not(.m) .a-side .a-project-avatar i.tone-running,
   .cv.cv .tl-logo .tl-in .dot.tone-running,
   .cv.cv .side.mini .a-tlogo .dot.tone-running,
-  .cv .wt-link .dot.tone-running {
+  .cv .wt-link .dot.tone-running,
+  .cv.cv .ps-card .dot.tone-running {
     animation: none;
     border: 0;
     background: var(--run);
@@ -706,6 +709,7 @@
 }
 
 .cv .wt-link {
+  position: relative;
   flex: 1;
   min-width: 0;
   height: 100%;
@@ -715,6 +719,42 @@
   gap: 6px;
   color: inherit;
   text-decoration: none;
+}
+
+.cv .wt-lead {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  flex: none;
+}
+
+.cv .wt-tab.has-hint .wt-lead {
+  opacity: 0;
+}
+
+.cv .wt-sbadge {
+  position: absolute;
+  left: 6px;
+  top: 50%;
+  transform: translateY(-50%);
+  z-index: 3;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 22px;
+  height: 18px;
+  padding: 0 4px;
+  border-radius: 5px;
+  background: var(--btn-pri);
+  color: var(--btn-pri-ink);
+  font-family: var(--mono);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
+  box-shadow: 0 1px 2px rgb(0 0 0 / 22%);
+  pointer-events: none;
 }
 
 .cv .wt-link .dot {
@@ -779,6 +819,36 @@
   background: var(--hover);
   color: var(--t1);
   opacity: 1;
+}
+
+.cv .wt-kbd-hint {
+  flex: none;
+  height: 22px;
+  margin-bottom: 8px;
+  padding: 0 6px;
+  border-radius: 5px;
+  border: 1px solid var(--line);
+  background: var(--s2);
+  color: var(--t3);
+  font-family: var(--mono);
+  font-size: 11px;
+  line-height: 20px;
+  display: inline-flex;
+  align-items: center;
+  cursor: default;
+}
+
+.cv .wt-kbd-hint.on {
+  background: var(--accent-bg);
+  border-color: color-mix(in srgb, var(--a1) 45%, var(--line2));
+  color: var(--a1);
+  font-weight: 600;
+}
+
+@media (max-width: 960px) {
+  .cv .wt-kbd-hint {
+    display: none;
+  }
 }
 
 .cv .wt-more {
@@ -1115,7 +1185,7 @@
 
 /* ---------- 5. 话题页按需右侧滑出抽屉（进度 / 交付物 / 改动） ---------- */
 .cv .a-topic .col {
-  max-width: 860px;
+  max-width: 740px;
 }
 
 .cv .tdr-btn {
@@ -1362,7 +1432,7 @@
   gap: 8px;
   padding: 6px 12px;
   margin: 0 auto 6px;
-  max-width: 860px;
+  max-width: 700px;
   width: 100%;
   border-radius: 6px;
   background: var(--bg-subtle);
@@ -1870,11 +1940,15 @@
   padding: 0 6px;
   border-radius: 999px;
   background: var(--a1);
-  color: #ffffff;
+  color: var(--btn-pri-ink);
   font-size: 11px;
   font-weight: 600;
   line-height: 18px;
   white-space: nowrap;
+}
+
+.cv.light .a-drop-pill {
+  color: #ffffff;
 }
 
 .cv .a-pins.drag-over {
@@ -1882,19 +1956,43 @@
   border-radius: 6px;
 }
 
-.cv .a-pin-drop,
-.cv .a-loose-drop {
-  margin: 4px 10px 6px;
+.cv .a-pin-drop-float {
+  position: sticky;
+  top: 0;
+  height: 0;
+  overflow: visible;
+  z-index: 6;
+}
+
+.cv .a-pin-drop {
+  position: absolute;
+  left: 8px;
+  right: 8px;
+  top: 2px;
+  margin: 0;
   padding: 6px 10px;
   border: 1px dashed var(--line2);
   border-radius: 6px;
+  background: var(--bg-rail);
+  box-shadow: var(--shadow-sm);
   text-align: center;
   font-size: 12px;
+  color: var(--t2);
+}
+
+.cv .a-loose-pill {
+  margin-left: auto;
+  padding: 1px 6px;
+  border: 1px dashed var(--line2);
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 500;
   color: var(--t3);
+  white-space: nowrap;
 }
 
 .cv .a-pin-drop.drag-over,
-.cv .a-loose-drop.drag-over,
+.cv .a-loose-pill.drag-over,
 .cv .sec.a-sech.drag-over {
   border-color: var(--a1);
   color: var(--a1);
@@ -2073,13 +2171,13 @@
 }
 
 /* 方案 1「叙事主线交织流」（Waterfall.tsx / ProcessStream + chatTurn.tsx）：
-   - 整块收窄至 660px 舒适阅读宽度，彻底淘汰横向大甘特与 280px 固定高度嵌套滚动框；
+   - 整块对齐对话正文列宽（740px 外列 / 700px 内宽），彻底淘汰横向大甘特与 280px 固定高度嵌套滚动框；
    - 中文进展为时间线主轴，每段触发的工具收在下方胶囊按需原地展开，步骤名占 80% 宽不断行、右侧 64px 比例耗时微条直抓慢点；
    - 浅色纯白与深色纯炭双主题共享令牌，克制细线、中性浅灰代码胶囊，390px 移动端零横向溢出。 */
 .cv .ps-card {
   display: block;
   margin: 8px 0 10px;
-  max-width: 660px;
+  max-width: 100%;
   width: 100%;
   border-radius: 10px;
   background: var(--bg-canvas);
@@ -2096,7 +2194,7 @@
   align-items: center;
   flex-wrap: wrap;
   gap: 6px 8px;
-  padding: 7px 12px;
+  padding: 8px 12px;
   background: var(--s2);
   border-bottom: 1px solid var(--line);
   font-size: 13px;
@@ -2110,7 +2208,7 @@
 .cv .ps-head-main {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
+  gap: 8px;
   flex: 1 1 auto;
   min-width: 0;
   padding: 0;
@@ -2158,7 +2256,7 @@
   border-radius: 999px;
   background: var(--s3);
   color: var(--t2);
-  font-size: 11.5px;
+  font-size: 12px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -2212,7 +2310,7 @@
   border: 1px solid var(--line);
   background: var(--bg-canvas);
   color: var(--t2);
-  font-size: 11.5px;
+  font-size: 12px;
   line-height: 1;
   white-space: nowrap;
   cursor: pointer;
@@ -2251,7 +2349,7 @@
 }
 
 .cv .ps-body {
-  padding: 12px 14px 12px 12px;
+  padding: 12px;
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -2266,7 +2364,7 @@
 .cv .ps-fold-btn {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: 6px;
   align-self: flex-start;
   margin-bottom: 10px;
   padding: 4px 10px;
@@ -2426,7 +2524,7 @@
   align-items: center;
   gap: 6px;
   min-height: 26px;
-  padding: 3px 9px;
+  padding: 4px 10px;
   border-radius: 6px;
   border: 1px solid var(--line);
   background: var(--s2);
@@ -2461,7 +2559,7 @@
   font-weight: 500;
   color: var(--wait);
   background: var(--wait-bg);
-  padding: 1px 5px;
+  padding: 1px 6px;
   border-radius: 4px;
   white-space: nowrap;
 }
@@ -2471,7 +2569,7 @@
   font-weight: 500;
   color: var(--fail);
   background: var(--stop-bg);
-  padding: 1px 5px;
+  padding: 1px 6px;
   border-radius: 4px;
   white-space: nowrap;
 }
@@ -2489,13 +2587,13 @@
   align-items: center;
   gap: 6px;
   width: 100%;
-  padding: 0 0 5px;
+  padding: 0 0 6px;
   margin: 0 0 4px;
   border: 0;
   border-bottom: 1px solid var(--line);
   background: transparent;
   color: var(--t3);
-  font-size: 11.5px;
+  font-size: 12px;
   line-height: 1.4;
   text-align: left;
   cursor: pointer;
@@ -2529,10 +2627,10 @@
   width: 100%;
   padding: 6px 4px;
   border: 0;
-  border-radius: 5px;
+  border-radius: 6px;
   background: transparent;
   color: var(--t2);
-  font: 12.5px/1.45 var(--font);
+  font: 13px/1.45 var(--font);
   text-align: left;
   cursor: pointer;
 }
@@ -2551,8 +2649,7 @@
   color: var(--t1);
   font-weight: 500;
   background: color-mix(in srgb, var(--run) 7%, transparent);
-  border-left: 2px solid var(--run);
-  border-radius: 0 5px 5px 0;
+  border-radius: 6px;
   padding: 6px 8px;
 }
 
@@ -2580,8 +2677,8 @@
 
 .cv .ps-stag {
   display: inline-block;
-  margin-left: 5px;
-  padding: 0 5px;
+  margin-left: 6px;
+  padding: 0 6px;
   border-radius: 4px;
   background: var(--s3);
   color: var(--t3);
@@ -2644,7 +2741,7 @@
 
 .cv .ps-sdur {
   font-family: var(--mono);
-  font-size: 11.5px;
+  font-size: 12px;
   color: var(--t3);
   text-align: right;
   font-variant-numeric: tabular-nums;
@@ -2663,7 +2760,7 @@
 
 .cv .ps-sdet {
   margin: 2px 0 8px 24px;
-  padding: 7px 10px;
+  padding: 8px 10px;
   border-radius: 6px;
   background: var(--bg-canvas);
   border: 1px solid var(--line);
@@ -2683,13 +2780,13 @@
 .cv .ps-sdet-c {
   display: block;
   font-family: var(--mono);
-  font-size: 11.5px;
+  font-size: 12px;
   line-height: 1.5;
   color: var(--t2);
   background: var(--s2);
   border: 1px solid var(--line);
   border-radius: 5px;
-  padding: 5px 8px;
+  padding: 6px 8px;
   word-break: break-all;
   white-space: pre-wrap;
 }
@@ -2755,8 +2852,23 @@
   }
 
   .cv .ps-chip {
-    min-height: 28px;
-    padding: 0 7px;
+    min-height: 32px;
+    padding: 0 8px;
+  }
+}
+
+@media (max-width: 767px), (pointer: coarse) {
+  .cv .ps-chev {
+    min-width: 44px;
+    min-height: 44px;
+  }
+
+  .cv .ps-chip,
+  .cv .ps-fold-btn,
+  .cv .ps-tpill,
+  .cv .ps-tbox-hd,
+  .cv .ps-srow {
+    min-height: 44px;
   }
 }
 

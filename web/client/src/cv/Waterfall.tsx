@@ -251,7 +251,7 @@ export const ProcessStream: React.FC<ProcessStreamProps> = ({
                 data-testid="process-slow-filter"
                 onClick={() => setSlowOnly((v: boolean) => !v)}
               >
-                仅慢步骤 (&gt;{SLOW_STEP_SEC} 秒)
+                仅慢步骤（&gt;{SLOW_STEP_SEC} 秒）
               </button>
             ) : null}
             {hasCollapsibleToolGroups ? (

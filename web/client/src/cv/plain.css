@@ -6,13 +6,16 @@
 
 /* 按钮、选中的页签、可选中的格子：彩色外发光去掉，留细边或实心底 */
 .cv.cv .tabs a.on{box-shadow:var(--hi),0 0 0 1px var(--line2)}
+.cv.cv .mseg a.on{box-shadow:var(--hi),0 0 0 1px var(--line2)}
 .cv.cv .btn.pri{box-shadow:none}
 .cv.cv .send{box-shadow:none}
 .cv.cv .gn.sel{box-shadow:0 0 0 2px var(--a1)}
 
-/* 输入框外圈的渐变光边、问题卡的橙色光晕、时间轴在跑那段的发光：去掉（输入框和问题卡本身有细边） */
+/* 输入框外圈的渐变光边、问题卡的橙色左竖条与光晕、时间轴在跑那段的发光与常驻扫光：去掉（输入框和问题卡本身有细边） */
 .cv.cv .composer::before{display:none}
 .cv.cv .qc{box-shadow:none}
+.cv.cv .qc::before{display:none}
+.cv.cv .nowrow::after{display:none}
 .cv.cv .rtl-bar.live{box-shadow:none}
 
 /* 卡片左边的彩色竖条（看板“要你处理”卡、简报的检查项和流程卡、停住的专项横条）：换成整圈同样粗细的细边，状态靠卡里的状态词和图标说 */

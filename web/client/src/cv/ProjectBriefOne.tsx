@@ -6,7 +6,7 @@
  * ProjectReport.tsx ProjectTimeline），在主栏里、右栏负责人面板一路跟着，顶上「时间轴 ↓」一下滚过去；进展的列表 / 脉络记住上次选的；
  * 电脑右栏是负责人小面板（状态、最近一句、直接发出的输入框，发出后就地看它在想和回复）；
  * 手机第一屏把“在负责人手上”“在跑”各收成一行，点开再看，页尾是和负责人说、规矩和文件的入口。 */
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import type { MemoryIndex, ReportResponse, SnapshotProject, SnapshotResponse, SnapshotTopic, TurnView } from '@shared/api.interface';
 import { useIsDesktop, useIsWide } from '@client/src/hooks/use-breakpoint';
@@ -24,6 +24,8 @@ import { FlowDrawer, FlowView, TChip } from './BriefFlow';
 import { ownerQuote, withQuote } from './progressData';
 import { ProjectTimeline, TIMELINE_ID } from './ProjectReport';
 import { useSay } from './Composer';
+import { scrollBehavior } from './scrollMotion';
+import { isMacPlatform } from './workTabs';
 import './brief.css';
 import './briefone.css';
 import { StateIcon } from './StateIcon';
@@ -158,6 +160,8 @@ const LeadPanel: React.FC<{ lead: SnapshotTopic; p: SnapshotProject; base: strin
     setText('');
     setSentAt(Math.floor(Date.now() / 1000));
   };
+  const composing = useRef<boolean>(false);
+  const mac: boolean = useMemo(() => isMacPlatform(), []);
   // 最近一句是纯文本预览：回复里的 **加粗**、`代码`、标题和列表记号去掉（用户 11-29 看到一排星号）
   const words: string = plainPreview(reply?.body ? firstParagraph(reply.body) : lead.latest);
   return (
@@ -174,9 +178,17 @@ const LeadPanel: React.FC<{ lead: SnapshotTopic; p: SnapshotProject; base: strin
       <textarea
         className="bo-input"
         value={text}
-        placeholder="给负责人发消息…（Ctrl+Enter 发送）"
+        placeholder={mac ? '给负责人发消息…（⌘+Enter 发送）' : '给负责人发消息…（Ctrl+Enter 发送）'}
+        onCompositionStart={() => { composing.current = true; }}
+        onCompositionEnd={() => { composing.current = false; }}
         onChange={(e: React.ChangeEvent<HTMLTextAreaElement>) => setText(e.target.value)}
-        onKeyDown={(e: React.KeyboardEvent) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) send(); }}
+        onKeyDown={(e: React.KeyboardEvent) => {
+          if (e.nativeEvent.isComposing || composing.current || e.keyCode === 229) return;
+          if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
+            e.preventDefault();
+            send();
+          }
+        }}
         rows={3}
       />
       <div className="bo-railfoot">
@@ -209,7 +221,7 @@ export const ProjectBriefOne: React.FC<{ p: SnapshotProject; snap: SnapshotRespo
   // 旧的 /report 链接跳回来时带着 #bo-timeline：滚到复盘 · 时间轴那块
   const loc = useLocation();
   const jump = useCallback((smooth: boolean): void => {
-    document.getElementById(TIMELINE_ID)?.scrollIntoView({ behavior: smooth ? 'smooth' : 'auto', block: 'start' });
+    document.getElementById(TIMELINE_ID)?.scrollIntoView({ behavior: smooth ? scrollBehavior() : 'auto', block: 'start' });
   }, []);
   useEffect(() => {
     if (loc.hash !== `#${TIMELINE_ID}`) return undefined;

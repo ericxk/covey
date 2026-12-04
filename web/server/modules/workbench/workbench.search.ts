@@ -177,7 +177,7 @@ export class SearchReads {
         from turns u join topics t on t.key = u.topic_key left join projects p on p.key = t.project_key
         cross join lateral (select lower(${BODY}) as low,
           lower(t.title || ' ' || coalesce(p.title, '') || ' ' || coalesce(t.data->'chat'->>'name', '')) as tlow offset 0) x
-        where ${any(inBody)} and ${all(each)}
+        where ${any(inBody)} and ${all(each)} and (u.data->>'merged') is distinct from 'true'
       ), g as (
         select topic_key, count(*)::int as n, max(at) as last from m group by topic_key order by last desc limit ${SEARCH_GROUPS_MOST + 1}
       ), r as (

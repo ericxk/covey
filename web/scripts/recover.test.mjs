@@ -55,6 +55,21 @@ test('actions 为空就是现在没有能点的：不补一颗检查并继续', 
   assert.deepEqual(R.recoverPlan({ title: '换旧模型重试已经排好', actions: [] }, { canSwitch: true }).buttons, []);
 });
 
+test('安全拒绝换模型自动重试（policy_retry）：只出「不用重试」非主按钮，不重复倒计时文案，shapes 放行 now=null', () => {
+  const wire = V.failureOf({
+    title: '这一轮被上游安全策略拦住了；将换 Opus 4.5 自动重试一次',
+    actions: [],
+    labels: { stop_auto_retry: '不用重试' },
+    how: { stop_auto_retry: 'recover' },
+    auto_retry: { state: 'pending', at: null, attempt: null, total: null, kind: 'policy_retry', now: null },
+  });
+  assert.equal(wire.auto_retry.kind, 'policy_retry');
+  assert.equal(wire.auto_retry.now, null);
+  const plan = R.recoverPlan(wire, { canSwitch: true });
+  assert.deepEqual(keys(plan), [['stop_auto_retry', '不用重试', 'recover', false]]);
+  assert.equal(R.autoRetryWords(wire.auto_retry, 1000, wire.title), '');
+});
+
 test('旧数据（没有 labels、how）：用 ui.md 的叫法；换个模型普通话题在网页上换，管家负责人去飞书；其余发 recover', () => {
   const f = { title: '执行进程没有正常退出', actions: ['continue', 'retry', 'switch_model'] };
   assert.deepEqual(keys(R.recoverPlan(f, { canSwitch: true })), [

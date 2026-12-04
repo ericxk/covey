@@ -192,7 +192,7 @@ const RoleEditor: React.FC<{ role: RuleRole; rules: RoleRules; hidden: boolean }
                       )}
                     </div>
                     {ask === h.name ? (
-                      <Confirm text="换回这一版？现在的会先存进历史" ok="确定改" busy={busy} onOk={() => void restore(h.name)} onNo={() => setAsk('')} />
+                      <Confirm text="换回这一版？现在的会先存进历史" ok="换回这一版" busy={busy} onOk={() => void restore(h.name)} onNo={() => setAsk('')} />
                     ) : null}
                     {peek === h.name ? <pre className="ws-rr-pre">{h.text}</pre> : null}
                   </li>

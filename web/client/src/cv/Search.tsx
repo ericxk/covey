@@ -15,6 +15,7 @@ import { Marked } from './Marked';
 import { archivePath, convPath, daysAgo } from './quickSwitch';
 import { codeHref, hrefIn, KIND_WORD, kindOf, searchTitles, type TitleHit } from './memoryCenter';
 import { deviceHref, nodesOf, pathHref, reposOf, searchDevices, searchPaths, type DeviceHit, type PathHit } from './pathsDevices';
+import { isMacPlatform } from './workTabs';
 import './search.css';
 
 /** 一轮是谁说的：你、负责人或管家替你说的；Agent 的回答不写 */
@@ -155,7 +156,7 @@ const SearchPage: React.FC = () => {
               <span className="a-sdk">回车</span>
             </Link>
           ) : null}
-          {isError && !data ? <p className="t3 sr-tip">对话正文没搜到：服务端这会儿没答上来。本地的话题和专项在 ⌘K 里照样能找，过一会儿再搜一次。</p> : null}
+          {isError && !data ? <p className="t3 sr-tip">对话正文没搜到：服务端这会儿没答上来。本地的话题和专项在 {isMacPlatform() ? '⌘K' : 'Ctrl+K'} 里照样能找，过一会儿再搜一次。</p> : null}
           {data && !total && !isFetching ? <p className="t3 sr-tip">没有找到。少写一个词，或换个说法再试。</p> : null}
           {groups.length ? <h3 className="a-ssec">会话<em>{groups.length}{data?.more ? '+' : ''}</em></h3> : null}
           {groups.map((g: SearchGroup) => (

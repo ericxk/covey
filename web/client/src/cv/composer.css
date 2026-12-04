@@ -77,7 +77,8 @@
 .cv .cp-name{font-size:12px;color:var(--t1);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .cv .cp-size{font-size:11px;color:var(--t3);white-space:nowrap}
 .cv .cp-att.bad .cp-size{color:var(--fail)}
-.cv .cp-x{width:22px;height:22px;flex:none;display:grid;place-items:center;border:0;border-radius:6px;background:transparent;color:var(--t3);cursor:pointer}
+.cv .cp-x{width:24px;height:24px;flex:none;display:grid;place-items:center;border:0;border-radius:6px;background:transparent;color:var(--t3);cursor:pointer}
+@media (max-width:767px),(pointer:coarse){.cv .cp-x{width:44px;height:44px}}
 .cv .cp-x:hover{background:var(--s3);color:var(--t1)}
 .cv .cp-x svg{width:13px;height:13px}
 .cv .cp-bar{position:absolute;left:0;bottom:0;height:2px;background:var(--a1)}

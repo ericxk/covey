@@ -23,6 +23,7 @@ import { RoleAvatar } from './RoleAvatar';
 import { sendOp, type OpResult } from './sendOp';
 import { opWords } from './opWords';
 import * as PD from './pathsDevices';
+import { isMacPlatform } from './workTabs';
 import {
   DECISIONS_SHOWN,
   INDEX_SHOWN,
@@ -491,7 +492,7 @@ const ProjectIndex: React.FC<{ rows: ProjectRow[]; topics: number }> = ({ rows, 
 /* ---------- 整页 ---------- */
 /** 顶栏下面一行轻的保存状态：未保存 N 处 · 保存 · 还原 → 保存中… → 已保存 · 撤销（5 秒） */
 export const SaveBar: React.FC<{ s: SaveState; canvas: React.RefObject<CanvasHandle | null> }> = ({ s, canvas }) => {
-  if (s.phase === 'idle') return <div className="mc-save idle" data-testid="memory-save-state" title="点击文字即可修改，回车新起一条，⌘S 立即保存">点击编辑 · 自动保存</div>;
+  if (s.phase === 'idle') return <div className="mc-save idle" data-testid="memory-save-state" title={`点击文字即可修改，回车新起一条，${isMacPlatform() ? '⌘S' : 'Ctrl+S'} 立即保存`}>点击编辑 · 自动保存</div>;
   return (
     <div className={`mc-save ${s.phase}`} role={s.phase === 'failed' ? 'alert' : 'status'} data-testid="memory-save-state">
       <span className="mc-save-t">{s.text}</span>

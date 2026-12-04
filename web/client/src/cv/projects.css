@@ -15,7 +15,7 @@
 .cv .pl-counts{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .cv .pl-n{color:var(--c)}
 .cv .pl-n.tone-done{color:var(--t3)}
-.cv .pl-when{font:11.5px var(--mono);color:var(--t4)}
+.cv .pl-when{font:12px var(--mono);color:var(--t4)}
 .cv .pl-hot{border-top:1px solid var(--line)}
 .cv .pl-row{display:flex;align-items:center;gap:8px;min-height:40px;padding:0 12px;color:var(--t2);font-size:13px;min-width:0}
 .cv .pl-row+.pl-row{border-top:1px solid color-mix(in srgb,var(--line) 60%,transparent)}
@@ -28,7 +28,7 @@
 .cv .pl-oldh{display:flex;align-items:center;gap:6px;width:100%;min-height:40px;padding:0 4px;background:none;border:0;color:var(--t3);font-size:12px;cursor:pointer}
 .cv .pl-oldh svg{width:14px;height:14px;transition:transform .15s}
 .cv .pl-old.open .pl-oldh svg{transform:rotate(90deg)}
-.cv .pl-oldh em{font:11.5px var(--mono);font-style:normal;color:var(--t4)}
+.cv .pl-oldh em{font:12px var(--mono);font-style:normal;color:var(--t4)}
 .cv .pl-orow{display:flex;flex-direction:column;justify-content:center;gap:2px;min-height:48px;padding:6px 12px;margin-top:6px;border-radius:10px;background:var(--s1);border:1px solid var(--line);color:inherit;min-width:0}
 .cv .pl-orow .pl-tt{color:var(--t2);font-size:14px;flex:none}
 .cv .pl-om{font-size:12px;color:var(--t4)}

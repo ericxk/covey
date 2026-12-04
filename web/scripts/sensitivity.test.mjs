@@ -458,7 +458,7 @@ test('T1120 F1：有开着的题、地址带 ?seq=/?turn=/?collab= 时不进 hol
   // 两个定位 effect 都在 hold 时返回、依赖里有 hold
   const conv = convAll();
   assert.match(conv, /if \(wantSeq === null \|\| hold \|\| !loaded\) return;/u);
-  assert.match(conv, /\}, \[wantSeq, loaded, turns, location\.key, jump, start, hold\]\);/u);
+  assert.match(conv, /\}, \[wantSeq, loaded, turns, roomTurns, location\.key, jump, start, hold\]\);/u);
   assert.match(conv, /if \(!focusCollab \|\| hold \|\| !loaded\) return;/u);
   assert.match(conv, /\}, \[focusCollab, loaded, groups, location\.key, start, hold\]\);/u);
   assert.match(read('cv/TopicPage.tsx'), /const holdNow: boolean = enterHold\(asking, loc\.search\);/u);
@@ -528,21 +528,28 @@ test('T1120 F2/F3：点的就是当前这一页用 replace（不多压历史）�
   }
 });
 
-test('网页工作台体检 A 类（T1253）：链接里的状态、字重、动效、悬停兜底、对比度、断网和冷启动、停止钮', () => {
+test('网页工作台体检 A 类（T1253）：链接里的状态、字重、动效、悬停兜底、对比度、断网和冷启动、停止钮', async () => {
+  const { readdirSync } = await import('node:fs');
+  const allCss = [...readdirSync(join(SRC, 'cv')).filter((f) => f.endsWith('.css') && f !== 'look.gen.css').map((f) => `cv/${f}`),
+    ...readdirSync(join(SRC, 'selfhost')).filter((f) => f.endsWith('.css')).map((f) => `selfhost/${f}`)];
   // 筛选和页签写进链接，刷新、分享、卡片直达回到同一处
   assert.match(read('cv/TopicsPage.tsx'), /params\.get\('f'\)/u, '话题列表筛选 ?f=');
   assert.match(read('cv/TopicOverview.tsx'), /params\.get\('rail'\)/u, '话题页右栏 ?rail=');
   assert.match(read('cv/UsagePage.tsx'), /params\.get\('by'\)/u, '用量页签 ?by=');
-  // 中文字重只用 400/500/600
-  for (const f of ['cv/badge.css', 'cv/brief.css', 'cv/briefone.css', 'cv/covey.css', 'cv/groups.css', 'cv/sidebar.css', 'cv/composer.css', 'cv/settings.css', 'cv/workspace.css', 'selfhost/selfhost.css']) {
-    assert.doesNotMatch(read(f), /font-weight:\s*(700|650|550|bold)\b|font:\s*700\b/u, f);
+  // 中文字重只用 400/500/600（全量扫 cv/ 与 selfhost/ CSS）
+  for (const f of allCss) {
+    const clean = read(f).replace(/\/\*[\s\S]*?\*\//gu, '');
+    assert.doesNotMatch(clean, /font-weight:\s*(700|650|550|bold)\b|font:\s*700\b/u, f);
   }
   // 平滑滚动尊重“减弱动效”；不再 transition:all；等你的点不呼吸（U24）
-  for (const f of CONV.concat(['cv/RoleRules.tsx', 'cv/RoomBits.tsx', 'cv/useCanvasDrag.ts', 'cv/TopicPage.tsx', 'cv/Workspace.tsx', 'cv/TopicOverview.tsx'])) {
+  for (const f of CONV.concat(['cv/RoleRules.tsx', 'cv/RoomBits.tsx', 'cv/useCanvasDrag.ts', 'cv/TopicPage.tsx', 'cv/Workspace.tsx', 'cv/TopicOverview.tsx', 'cv/ProjectBriefOne.tsx'])) {
     assert.doesNotMatch(read(f), /behavior: 'smooth'/u, f);
   }
   assert.match(read('cv/scrollMotion.ts'), /prefers-reduced-motion: reduce/u);
-  for (const f of ['cv/covey.css', 'cv/settings.css', 'cv/projectmenu.css']) assert.doesNotMatch(read(f), /transition:\s*all/u, f);
+  for (const f of allCss) {
+    const clean = read(f).replace(/\/\*[\s\S]*?\*\//gu, '');
+    assert.doesNotMatch(clean, /transition:\s*all\b/u, f);
+  }
   assert.match(read('cv/covey.css'), /^\.dot\.wait\{--c:var\(--wait\)\}$/mu);
   // 悬停才出现的入口，键盘和触屏也够得到
   assert.match(read('cv/covey.css'), /\.mi:focus-within \.wrong/u);
@@ -584,8 +591,8 @@ test('网页工作台 B4（T1253，用户 12-04 定）：字号收到刻度、�
     ...readdirSync(join(SRC, 'selfhost')).filter((f) => f.endsWith('.css')).map((f) => `selfhost/${f}`)];
   const sizes = new Set([11, 12, 13, 14, 15, 16, 18, 20, 28, 44, 48, 72]);
   for (const f of files) {
-    const css = read(f);
-    for (const m of css.matchAll(/font-size:\s*(\d+(?:\.\d+)?)px|font:\s*\d{3}\s+(\d+(?:\.\d+)?)px/gu)) {
+    const css = read(f).replace(/\/\*[\s\S]*?\*\//gu, '');
+    for (const m of css.matchAll(/font-size:\s*(\d+(?:\.\d+)?)px|font:\s*(?:(?:italic|normal|oblique)\s+)?(?:(?:\d{3}|bold|normal)\s+)?(\d+(?:\.\d+)?)px/gu)) {
       const px = Number(m[1] ?? m[2]);
       assert.ok(sizes.has(px), `${f}：字号 ${px}px 不在刻度里`);
     }

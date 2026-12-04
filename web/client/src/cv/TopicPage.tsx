@@ -1,5 +1,5 @@
 import React, { startTransition, useEffect, useState } from 'react';
-import { useLocation, useNavigate } from 'react-router-dom';
+import { Link, useLocation } from 'react-router-dom';
 import { PanelRight, Share2, X } from 'lucide-react';
 import type { SnapshotTopic, TurnView } from '@shared/api.interface';
 import { useIsDesktop, useIsWide } from '@client/src/hooks/use-breakpoint';
@@ -42,7 +42,6 @@ const TopicHead: React.FC<{
   drawerCount: string;
   onOpenDrawer: () => void;
 }> = ({ t, workspace, failed, drawerCount, onOpenDrawer }) => {
-  const nav = useNavigate();
   const desktop: boolean = useIsDesktop();
   const canPin: boolean = useCanPin();
   if (!t) return <Head title="话题" back="/" />;
@@ -79,9 +78,9 @@ const TopicHead: React.FC<{
           <span className="a-hmeta">
             <span>{meta}</span>
             {t.project_key ? (
-              <a className="btn sm" role="button" onClick={() => nav(`/projects/${encodeURIComponent(t.project_key ?? '')}`)}>
+              <Link className="btn sm" to={`/projects/${encodeURIComponent(t.project_key)}`}>
                 <Share2 /> 在专项里看
-              </a>
+              </Link>
             ) : null}
             {t.chat?.open_url ? <a className="btn sm" href={t.chat.open_url} target="_blank" rel="noreferrer">在飞书打开</a> : null}
             {pin}

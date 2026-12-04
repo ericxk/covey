@@ -6,6 +6,7 @@
  *
  * v45 做减法：没有页签、范围下拉、体检、配额条、“下一轮带什么”、导入；决定不在分组里列，只在搜索里以“上次你答过”出现。
  */
+import { searchTerms, type SearchTerm } from '@shared/search';
 import type {
   MemoryEditPayloadV43,
   MemoryEntry,
@@ -316,13 +317,17 @@ export function decisionLine(e: Pick<MemoryEntry, 'text' | 'title' | 'origin' | 
  */
 export function searchMemory(pool: Pool, titles: MemoryIndex['titles'] | null | undefined, query: string, n = 60): SearchHit[] {
   const q: string = query.trim().toLowerCase();
-  if (!q) return [];
+  const terms: SearchTerm[] = searchTerms(query);
+  if (!q || !terms.length) return [];
   const seen = new Set<string>();
   const scored: [number, MemoryEntry][] = [];
   for (const e of pool.entries) {
     if (e.kind === 'decision' ? e.status !== 'active' && e.status !== 'done' : !inUse(e) && !isShelved(e)) continue;
-    const t: boolean = e.title.toLowerCase().includes(q) || e.code.toLowerCase() === q;
-    if (!t && !`${e.text}\n${e.code}`.toLowerCase().includes(q)) continue;
+    const tl: string = e.title.toLowerCase();
+    const cl: string = e.code.toLowerCase();
+    const t: boolean = cl === q || tl.includes(q) || terms.every((x: SearchTerm) => tl.includes(x.text) || cl.includes(x.text));
+    const full: string = `${tl}\n${e.text}\n${cl}`.toLowerCase();
+    if (!t && !terms.every((x: SearchTerm) => full.includes(x.text))) continue;
     scored.push([t ? 0 : 1, e]);
   }
   // 规矩、资料在前，“上次你答过”的决定排在后面（T994：搜仓库名时一大串答过的题把常用路径和规矩挤出首屏）
@@ -529,14 +534,20 @@ export interface TitleHit {
 /** 短码完全一样的最前，其次短码开头，再其次标题里有这几个字；最多 n 条。projects 是知道的专项（推决定的范围用） */
 export function searchTitles(titles: MemoryIndex['titles'] | null | undefined, query: string, n = 8, projects: ReadonlySet<string> = new Set()): TitleHit[] {
   const q: string = query.trim().toLowerCase();
-  if (!q || !titles) return [];
+  const terms: SearchTerm[] = searchTerms(query);
+  if (!q || !terms.length || !titles) return [];
   const scored: [number, TitleHit][] = [];
   for (const row of titles) {
     if (!Array.isArray(row) || row.length < 3) continue;
     const [code, title, key, kind] = row as [unknown, unknown, unknown, unknown?];
     const c: string = String(code).toLowerCase();
     const t: string = String(title).toLowerCase();
-    const s: number = c === q ? 0 : c.startsWith(q) ? 1 : t.startsWith(q) ? 2 : t.includes(q) ? 3 : -1;
+    const hay: string = `${c} ${t}`;
+    const s: number = c === q ? 0
+      : c.startsWith(q) ? 1
+        : t.startsWith(q) ? 2
+          : t.includes(q) ? 3
+            : terms.every((x: SearchTerm) => hay.includes(x.text)) ? 4 : -1;
     const k = KINDS.includes(kind as MemoryKind) ? { kind: kind as MemoryKind } : {};
     if (s >= 0) scored.push([s, { code: String(code), title: String(title), key: String(key), ...k, scope: titleScope(row, projects) }]);
   }

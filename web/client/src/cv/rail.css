@@ -9,7 +9,7 @@
 .cv .a-rnow .nowrow .tm{flex:none}
 .cv .a-rnowmore{display:flex;align-items:center;gap:8px;width:100%;margin:2px 0 0;padding:8px 0;background:none;border:0;border-top:1px dashed var(--line);cursor:pointer;text-align:left;font-size:12px;color:var(--t2);min-width:0}
 .cv .a-rnowmore .a-rn{flex:none;color:var(--accent-t)}
-.cv .a-rnowmore .a-rids{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font:11.5px var(--mono);color:var(--t3)}
+.cv .a-rnowmore .a-rids{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font:12px var(--mono);color:var(--t3)}
 .cv .a-rnowmore svg,.cv .a-rfold svg{width:13px;height:13px;flex:none;color:var(--accent-t)}
 .cv .a-rnowmore:hover .a-rn,.cv .a-rfold:hover{text-decoration:underline}
 .cv .a-rblk{padding-bottom:6px}
@@ -49,7 +49,7 @@
 .cv .a-file.open .a-fchev{transform:rotate(180deg)}
 .cv .fi .fic svg{width:15px;height:15px}
 .cv .a-fdet{padding:0 10px 8px 48px}
-.cv .a-ftext{font:11.5px/1.6 var(--mono);color:var(--t2);overflow-wrap:anywhere;white-space:pre-wrap;user-select:text}
+.cv .a-ftext{font:12px/1.6 var(--mono);color:var(--t2);overflow-wrap:anywhere;white-space:pre-wrap;user-select:text}
 .cv .a-fcopy{display:inline-flex;align-items:center;gap:4px;margin-top:6px;padding:0;background:none;border:0;font-size:12px;color:var(--accent-t);cursor:pointer}
 .cv .a-fcopy svg{width:12px;height:12px}
 

@@ -162,18 +162,30 @@ export function useFeedWindow({ topicKey, desktop, groups, hall, anchor, roomTur
     return v && Number.isFinite(Number(v)) ? Number(v) : null;
   })();
   const doneFor = useRef<string>('');
+  const roomFetchedFor = useRef<string>('');
   useEffect(() => {
     // 第 0 帧只画问题卡（hold）时对话还没画：先不定位，也不记成定位过；hold 在依赖里，放开那一下再来（T1120 F1）
     if (wantSeq === null || hold || !loaded) return;
     const id = `${location.key}:${wantSeq}:${jumpNow ? jump?.id : ''}`;
     if (doneFor.current === id) return;
     const el: Element | null | undefined = box.current?.querySelector(`[data-seq="${wantSeq}"]`);
-    // 不在画出来的那一段（末屏窗口化）：在更早的组里就把窗口放到它；还没取到就往前取到它（K2），取到了再来
-    const gi: number = el ? -1 : groups.findIndex((g: Group) => g.owner.some((o: TurnView) => o.seq === wantSeq) || g.agent?.seq === wantSeq);
-    const act: LocateAction = locateAction({ hold, loaded, found: !!el, groupIndex: gi, start, canFetchOlder: !room && older && !!turns.length && wantSeq < turns[0].seq });
+    // 不在画出来的那一段（末屏窗口化）：在更早的组里就把窗口放到它；还没取到就往前取到它（K2/K3），取到了再来
+    const matchTurn = (t: TurnView): boolean => t.seq === wantSeq && (!room || t.topic_key === topicKey);
+    const gi: number = el ? -1 : groups.findIndex((g: Group) => g.owner.some(matchTurn) || (!!g.agent && matchTurn(g.agent)));
+    const canFetchRoom: boolean = !!room && older && !!roomTurns.length && roomFetchedFor.current !== id
+      && !roomTurns.some((t: RoomTurn) => t.topic_key === topicKey && t.seq === wantSeq);
+    const canFetchTopic: boolean = !room && older && !!turns.length && wantSeq < turns[0].seq;
+    const act: LocateAction = locateAction({ hold, loaded, found: !!el, groupIndex: gi, start, canFetchOlder: canFetchTopic || canFetchRoom });
     if (act === 'expand') setWin(groups.length - gi + 2);
-    // 取到以后 turns 变了，这个 effect 再跑一次：那时它在更早的组里，按上一行把窗口放到它
-    else if (act === 'fetch') void loadOlderTurns(qc, topicKey, wantSeq);
+    // 取到以后 turns/roomTurns 变了，这个 effect 再跑一次：那时它在更早的组里，按上一行把窗口放到它
+    else if (act === 'fetch') {
+      if (room) {
+        roomFetchedFor.current = id;
+        void loadOlderRoom(qc, roomProject, { topicKey, seq: wantSeq });
+      } else {
+        void loadOlderTurns(qc, topicKey, wantSeq);
+      }
+    }
     if (act !== 'scroll' || !el) return;
     doneFor.current = id;
     // 长的一轮居中会把开头滚出去（看着像被上面的概览卡盖住）：比半屏高就从开头露出来
@@ -185,7 +197,7 @@ export function useFeedWindow({ topicKey, desktop, groups, hall, anchor, roomTur
     setHl(wantSeq);
     const t: number = window.setTimeout(() => setHl(null), 3000);
     return () => window.clearTimeout(t);
-  }, [wantSeq, loaded, turns, location.key, jump, start, hold]);
+  }, [wantSeq, loaded, turns, roomTurns, location.key, jump, start, hold]);
 
   // 链接里的 ?collab=：滚到那次协作的往返（或回执），展开、闪一下
   const focusCollab: string | null = new URLSearchParams(location.search).get('collab');

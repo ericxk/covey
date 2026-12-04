@@ -334,7 +334,7 @@ export interface TurnAutoRetry {
   attempt: number | null;
   total: number | null;
   kind: string;
-  now: 'retry' | 'continue';
+  now: 'retry' | 'continue' | null;
 }
 export interface TurnFailure {
   title: string;

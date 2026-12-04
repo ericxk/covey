@@ -14,7 +14,7 @@ import { newOpId, snapshotFetched } from '@client/src/hooks/use-workbench';
 const RICH_PRELOAD_MS = 5000;
 import { errorText } from './format';
 import { localImage, useAttachments, type Attachment } from './attachments';
-import { BIG_HINT, ENTER_HINT, SEND_KEY } from './composerText';
+import { BIG_HINT, composerMaxHeight, ENTER_HINT, SEND_KEY } from './composerText';
 import type { LaunchBox } from './launch';
 import { LaunchLine, LaunchNote, LaunchPanel } from './LaunchPanel';
 import { pref, setPref } from './lib';
@@ -261,20 +261,28 @@ export const Composer: React.FC<{
     const shell: HTMLElement | null = el.closest('.composer, .mcomp');
     const conv: HTMLElement | null = el.closest('.conv');
     const vh: number = window.innerHeight || 800;
-    const space: number = conv?.clientHeight || vh;
+    const visualHeight: number | undefined = window.visualViewport?.height;
     // 输入框里除了编辑区以外的部分（附件卡、按钮栏、提示行）
-    const chrome: number = (shell ? shell.offsetHeight - el.offsetHeight : 60) + 34;
+    const chrome: number = (shell ? shell.offsetHeight - el.offsetHeight : 60) + (desktop ? 34 : 16);
     // 不在对话区里（新话题页）：从编辑区顶上到窗口底，留出下面的按钮栏和提示行
     const below: number = shell ? shell.getBoundingClientRect().bottom - el.getBoundingClientRect().bottom + 34 : 60;
-    const limit: number = conv ? space - chrome - (big ? 24 : 120) : Math.max(120, vh - el.getBoundingClientRect().top - below - 16);
-    const fit = (want: number): number => Math.max(48, Math.min(want, limit));
+    const max: number = composerMaxHeight({
+      desktop,
+      big,
+      innerHeight: vh,
+      visualHeight,
+      convHeight: conv?.clientHeight,
+      chromeHeight: chrome,
+      belowHeight: below,
+      elTop: el.getBoundingClientRect().top,
+      inConv: !!conv,
+    });
     if (big) {
       el.style.maxHeight = '';
-      el.style.height = `${fit(Math.round(space * 0.85))}px`;
+      el.style.height = `${max}px`;
       el.style.overflowY = 'auto';
       return;
     }
-    const max: number = fit(Math.round(vh * (desktop ? 0.4 : 0.3)));
     el.style.maxHeight = `${max}px`;
     el.style.overflowY = 'auto';
     if (liveRich || fieldSizing) el.style.height = '';
@@ -293,10 +301,18 @@ export const Composer: React.FC<{
   }, [shownText, liveRich, fitArea]);
   useEffect(() => {
     const conv: Element | null | undefined = (liveRich ? rich.current?.box() : localRef.current)?.closest('.conv');
-    if (!conv || typeof ResizeObserver === 'undefined') return undefined;
-    const ro = new ResizeObserver(() => setRoom(conv.clientHeight));
-    ro.observe(conv);
-    return () => ro.disconnect();
+    const bump = (): void => {
+      const h: number = conv ? conv.clientHeight : Math.round(window.visualViewport?.height ?? window.innerHeight ?? 0);
+      setRoom((cur: number) => (cur === h ? h + 0.01 : h));
+    };
+    const ro: ResizeObserver | null = conv && typeof ResizeObserver !== 'undefined' ? new ResizeObserver(bump) : null;
+    if (conv && ro) ro.observe(conv);
+    const vv: VisualViewport | null | undefined = typeof window !== 'undefined' ? window.visualViewport : undefined;
+    vv?.addEventListener('resize', bump);
+    return () => {
+      ro?.disconnect();
+      vv?.removeEventListener('resize', bump);
+    };
   }, [liveRich, richReady]);
   // 编辑器挂上了（按需加载完）：重算一次上限、接上对话区的高
   const richRef = useCallback((h: EditHandle | null): void => {
@@ -454,47 +470,42 @@ export const Composer: React.FC<{
     </>
   );
   if (!desktop) {
-    // 手机（T1022）：输入框连同它上面的几行（交给管家/开新话题、配置栏、请人一起看、引用条、附件）放进一块底座：
-    // 上沿一条细线和对话区分开，对话的最后一行、「回到最新」不再和上沿那一行贴在一起像压住了；配置栏和「请人一起看」并成一行
-    const both: boolean = !!config && !!route?.top;
+    // 手机一体化输入卡：上方全宽文本框（16px 防 iOS 缩放），下方内嵌工具底栏（左：+ 附件、精简配置入口、T 模式切换；右：运行中停止、发送）
     return (
       <div className="mdock">
         {box && !launchOnly ? <LaunchLine box={box} /> : null}
         {box && fresh && !launchOnly && box.open ? <LaunchPanel box={box} /> : null}
         {box && fresh && !launchOnly ? <LaunchNote box={box} /> : null}
-        {both ? (
-          <div className="mdock-row">
-            <div className="mcfg">{config}</div>
-            <div className="mcroute">{route?.top}</div>
-          </div>
-        ) : null}
-        {config && !both ? <div className="mcfg">{config}</div> : null}
-        {route?.top && !both ? <div className="mcroute">{route.top}</div> : null}
+        {route?.top ? <div className="mcroute">{route.top}</div> : null}
         {route?.chip && !fresh ? <div className="mcchip">{route.chip}</div> : null}
         {chips ? <div className="mcatts">{chips}</div> : null}
-        <div className={`mcomp${drag ? ' drag' : ''}`} {...dropProps}>
+        <div className={`mcomp${drag ? ' drag' : ''}`} data-testid="mobile-composer" {...dropProps}>
           {fileInput}
-          <button type="button" className="pl" onClick={() => pick.current?.click()} disabled={!!noFiles} aria-label="添加图片或文件" title={noFiles || '添加图片或文件'} style={{ border: 0 }}>
-            <Plus />
-          </button>
-          {/* 轻量和富文本两种输入框（T1081）：手机默认轻量（原生文本框，打字不卡），点这里换成边写边渲染，记在本机 */}
-          {source ? null : (
-            <button type="button" className={`pl cp-mode${mode === 'rich' ? ' on' : ''}`} onClick={() => { setRichPref(mode !== 'rich'); window.requestAnimationFrame(focus); }}
-              aria-pressed={mode === 'rich'} aria-label={mode === 'rich' ? '换成轻量输入' : '换成富文本输入'} title={mode === 'rich' ? '换成轻量输入（原生文本框）' : '换成富文本输入（边写边渲染）'} style={{ border: 0 }}>
-              <Type />
-            </button>
-          )}
-          <div className="in" style={{ padding: '6px 14px', display: 'flex', alignItems: 'center' }}>
+          <div className="in">
             {area}
           </div>
-          {onStop ? (
-            <button type="button" className="stopb" onClick={onStop} disabled={stopping} aria-label={stopping ? '正在停' : '停止'} style={{ height: 40, borderRadius: 20 }}>
-              <Square /> {stopping ? STOPPING_WORD : '停止'}
+          <div className="mcomp-bar" data-testid="mobile-composer-bar">
+            <button type="button" className="pl" onClick={() => pick.current?.click()} disabled={!!noFiles} aria-label="添加图片或文件" title={noFiles || '添加图片或文件'} style={{ border: 0 }}>
+              <Plus />
             </button>
-          ) : null}
-          <button type="button" className="send" onClick={submit} disabled={!sendable} aria-label={sendLabel} title={route?.blocked || route?.title || sendLabel} style={{ border: 0 }}>
-            <ArrowUp />
-          </button>
+            {config ? <div className="mcfg">{config}</div> : null}
+            {/* 轻量和富文本两种输入框（T1081）：手机默认轻量（原生文本框，打字不卡），点这里换成边写边渲染，记在本机 */}
+            {source ? null : (
+              <button type="button" className={`pl cp-mode${mode === 'rich' ? ' on' : ''}`} onClick={() => { setRichPref(mode !== 'rich'); window.requestAnimationFrame(focus); }}
+                aria-pressed={mode === 'rich'} aria-label={mode === 'rich' ? '换成轻量输入' : '换成富文本输入'} title={mode === 'rich' ? '换成轻量输入（原生文本框）' : '换成富文本输入（边写边渲染）'} style={{ border: 0 }}>
+                <Type />
+              </button>
+            )}
+            <span className="sp" />
+            {onStop ? (
+              <button type="button" className="stopb" onClick={onStop} disabled={stopping} aria-label={stopping ? '正在停' : '停止'}>
+                <Square /> {stopping ? STOPPING_WORD : '停止'}
+              </button>
+            ) : null}
+            <button type="button" className="send" onClick={submit} disabled={!sendable} aria-label={sendLabel} title={route?.blocked || route?.title || sendLabel} style={{ border: 0 }}>
+              <ArrowUp />
+            </button>
+          </div>
         </div>
       </div>
     );

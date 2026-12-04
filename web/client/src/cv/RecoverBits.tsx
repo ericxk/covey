@@ -100,9 +100,10 @@ export const RecoverActions: React.FC<{
     });
   };
   const shown: RecoverButton[] = plan.buttons.filter((b: RecoverButton) => b.how !== 'recover' || !!recoverPayload(jobId, b.key) || !!noJob);
+  const autoLine: string = plan.auto ? autoRetryWords(plan.auto, now, failure.title) : '';
   return (
     <div className={`rc-acts${className ? ` ${className}` : ''}`}>
-      {plan.auto ? <span className="rc-auto" role="status">{autoRetryWords(plan.auto, now, failure.title)}</span> : null}
+      {autoLine ? <span className="rc-auto" role="status">{autoLine}</span> : null}
       {done ? null : (
         <span className="rc-btns">
           {shown.map((b: RecoverButton) => (

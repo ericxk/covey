@@ -170,7 +170,7 @@ export function buildProcessModel(input: {
       parts: stepParts(s),
       dur,
       running,
-      slow: !running && dur >= SLOW_STEP_SEC,
+      slow: !running && dur > SLOW_STEP_SEC,
       failed,
     };
   });
@@ -180,7 +180,7 @@ export function buildProcessModel(input: {
   const truncated: boolean = totalSteps > shownSteps;
   const toolSec: number = stepItems.reduce((sum: number, item: ProcessStepItem) => sum + item.dur, 0);
   const maxStepDur: number = stepItems.reduce((m: number, item: ProcessStepItem) => Math.max(m, item.dur), 1);
-  const slowCount: number = stepItems.filter((item: ProcessStepItem) => item.slow || item.failed).length;
+  const slowCount: number = stepItems.filter((item: ProcessStepItem) => item.slow).length;
   const hasRunningStep: boolean = stepItems.some((item: ProcessStepItem) => item.running);
 
   let totalSec: number = typeof input.elapsed === 'number' && Number.isFinite(input.elapsed) && input.elapsed > 0 ? input.elapsed : 0;
@@ -289,12 +289,12 @@ export function buildProcessModel(input: {
   };
 }
 
-/** 仅慢步骤（≥5 秒）或出错步骤筛选：只保留包含目标步骤的章节与对应行 */
+/** 仅慢步骤（>5 秒）筛选：只保留包含慢步骤或运行中步骤的章节与对应行 */
 export function filterChaptersSlow(chapters: ProcessChapter[], slowOnly: boolean): ProcessChapter[] {
   if (!slowOnly) return chapters;
   const out: ProcessChapter[] = [];
   for (const ch of chapters) {
-    const kept: ProcessStepItem[] = ch.steps.filter((s: ProcessStepItem) => s.slow || s.failed || s.running);
+    const kept: ProcessStepItem[] = ch.steps.filter((s: ProcessStepItem) => s.slow || s.running);
     if (!kept.length) continue;
     out.push(finalizeChapter(ch.id, ch.at, ch.text, kept, !!ch.lead));
   }

@@ -98,7 +98,7 @@ import threading
 import time
 from pathlib import Path
 
-from covey.app.turns import auto_retry
+from covey.app.turns import auto_retry, policy_retry
 from covey.app.project import project_clicks, project_lead, project_loop, project_members, project_tools
 from covey.app.memory import memory_collect, memory_proof
 from covey.app.answers import WEB, AnswerBy, AnswerIncomplete, answer_fields, skip_all_fields, submitted_answer
@@ -1003,12 +1003,18 @@ class Ops:
             raise ValueError("这个话题现在读不到，没有执行") from None
         if ctx.topic_id != topic:
             raise ValueError("这个话题现在读不到，没有执行")
-        message, pending = RECOVER_PREFIX + str(row.get("op_id")), auto_retry.pending(record)
+        message = RECOVER_PREFIX + str(row.get("op_id"))
+        pending_auto, pending_policy = auto_retry.pending(record), policy_retry.pending(record)
         if action == STOP_AUTO_RETRY:
-            if not pending:
+            if not (pending_auto or pending_policy):
                 raise ValueError(f"任务 #{job_id} 没有待执行的自动重试")
             app.controls.stop_auto_retry(ctx, chat, int(job_id))
-            if (find_job_record(state, record["key"]) or {}).get("auto_retry_state") != "cancelled":
+            after = find_job_record(state, record["key"]) or {}
+            if pending_policy:
+                if after.get("policy_retry_state") != "cancelled":
+                    raise ValueError("换模型重试已经开始，没有停下；要停在跑的那一轮，点它的停止")
+                return "不换模型重试了；需要时点「拆小再试」或「换个模型」"
+            if after.get("auto_retry_state") != "cancelled":
                 raise ValueError("自动重试已经开始，没有停下；要停在跑的那一轮，点它的停止")
             return "已停止自动重试；要接着做时点「检查并继续」"
         offered = (failure.failure_view(record) or {}).get("actions") or []
@@ -1016,7 +1022,7 @@ class Ops:
             if record.get("retried_by"):  # 检查并继续 on its card, an automatic retry or another click went first.
                 moved = find_job_record(state, str(record["retried_by"])) or {}
                 raise ValueError(f"这一轮已经接着做了（任务 #{moved.get('job_id') or '?'}），没有再开一次")
-            if not pending and not {failure.CONTINUE, failure.RETRY} & set(offered):
+            if not pending_auto and not {failure.CONTINUE, failure.RETRY} & set(offered):
                 raise ValueError("这一轮现在不能接着做" + ("：结果已经发出" if record.get("delivery_ok") else ""))
             if stale_job_card(data, record):
                 raise ValueError("话题之后换过配置，这一轮不能再接着做；在话题里说一句，就按新配置开下一轮")

@@ -138,26 +138,46 @@ export function useRoomTurns(enabled = true, project: string | null = null) {
   });
 }
 
-/** 大厅（或专项页的负责人对话，T1144）往上翻到顶：取更早的一段（K3）。旧服务端（没有 has_more）不取 */
+/** 大厅（或专项页的负责人对话，T1144）往上翻到顶：取更早的一段（K3）；带 until 时循环往回取到目标轮次（最多 12 页） */
 const roomOlder = new Map<string, Promise<boolean>>();
 
-export function loadOlderRoom(qc: QueryClient, project: string | null = null): Promise<boolean> {
-  const id: string = project ?? '';
+export function loadOlderRoom(
+  qc: QueryClient,
+  project: string | null = null,
+  until?: { topicKey: string; seq: number },
+): Promise<boolean> {
+  const id: string = `${project ?? ''}:${until ? `${until.topicKey}#${until.seq}` : ''}`;
   const inFlight: Promise<boolean> | undefined = roomOlder.get(id);
   if (inFlight) return inFlight;
   const key: readonly unknown[] = roomKey(project);
+  const reached = (cur: RoomWire): boolean => {
+    if (!until) return true;
+    if (cur.turns.some((t: TurnView) => t.topic_key === until.topicKey && t.seq === until.seq)) return true;
+    const own: TurnView[] = cur.turns.filter((t: TurnView) => t.topic_key === until.topicKey);
+    return own.length > 0 && own.every((t: TurnView) => t.seq <= until.seq);
+  };
   const run = async (): Promise<boolean> => {
-    const cur: RoomWire | undefined = qc.getQueryData<RoomWire>(key);
-    if (!cur || !hasOlder(cur)) return false;
-    const before: number | null = olderRoomBefore(cur);
-    if (before === null) {
-      // 说还有更早的，却找不到起点（轮次都没有时刻）：当没有了，别留一个点不动的按钮
-      qc.setQueryData<RoomWire>(key, (c: RoomWire | undefined) => (c ? withCursor({ ...c, has_more: false }, cursorOf(c)) : c));
-      return false;
+    let loadedAny = false;
+    const steps: number = until ? 12 : 1;
+    for (let step = 0; step < steps; step += 1) {
+      const cur: RoomWire | undefined = qc.getQueryData<RoomWire>(key);
+      if (!cur || !hasOlder(cur)) return loadedAny;
+      if (until && reached(cur)) return true;
+      const before: number | null = olderRoomBefore(cur);
+      if (before === null) {
+        // 说还有更早的，却找不到起点（轮次都没有时刻）：当没有了，别留一个点不动的按钮
+        qc.setQueryData<RoomWire>(key, (c: RoomWire | undefined) => (c ? withCursor({ ...c, has_more: false }, cursorOf(c)) : c));
+        return loadedAny;
+      }
+      const res: RoomWire = await fetchRoom(null, { limit: ROOM_FIRST, before, intent: 'user', project });
+      qc.setQueryData<RoomWire>(key, (c: RoomWire | undefined) => (c ? withCursor(mergeRoomOlder(c, res), cursorOf(c)) : c));
+      if (!res.turns.length) return loadedAny;
+      loadedAny = true;
+      if (!until) return true;
+      const after: RoomWire | undefined = qc.getQueryData<RoomWire>(key);
+      if (after && reached(after)) return true;
     }
-    const res: RoomWire = await fetchRoom(null, { limit: ROOM_FIRST, before, intent: 'user', project });
-    qc.setQueryData<RoomWire>(key, (c: RoomWire | undefined) => (c ? withCursor(mergeRoomOlder(c, res), cursorOf(c)) : c));
-    return res.turns.length > 0;
+    return loadedAny;
   };
   const p: Promise<boolean> = run().catch(() => false).finally(() => roomOlder.delete(id));
   roomOlder.set(id, p);

@@ -273,6 +273,14 @@ const Board: React.FC = () => {
   const { data: st } = useStats();
   const tidyQ = useTidy();
   const tidy = tidyQ.data;
+  // 冷启动首次画看板时稍等 /api/settings/tidy 落地（最多 300ms 兜底），避免 TidyPanel 晚到把下方代发草稿和列表整体顶下去产生 CLS
+  const [tidyWaited, setTidyWaited] = useState<boolean>(() => !tidyQ.isPending);
+  useEffect(() => {
+    if (!tidyQ.isPending || tidyQ.isFetched || tidyWaited) return undefined;
+    const id: number = window.setTimeout(() => setTidyWaited(true), 300);
+    return () => window.clearTimeout(id);
+  }, [tidyQ.isPending, tidyQ.isFetched, tidyWaited]);
+  const tidyReady: boolean = !tidyQ.isPending || tidyQ.isFetched || tidyWaited;
   const now: number = useTick(30000);
   // 新来一件事、一个话题做完时，卡和行滑到新位置，不是一下跳过去（flip.ts）
   // 手机不做 FLIP（T1081 二期：点去回答时还要再等它 200 毫秒的动画，且手机看板一屏装不下几张卡）
@@ -345,39 +353,43 @@ const Board: React.FC = () => {
       <div className="a-center">
         <Head title="看板" right={<span className={`nb-synced${stale ? ' stale' : ''}`}><SyncDot at={syncedAtIso} />{stale || (desktop ? '已同步' : '')}</span>} />
         <div className="a-scroll nb-scroll" ref={flipMain}>
-          {band}
-          {waiting.length + stopped.length + halted.length + stuck.length ? (
-            <div className="nb-actgrid">
-              {waiting.map((t: SnapshotTopic) => <ActCard key={t.key} t={t} tone="waiting" q={qBy.get(t.key)} snap={snap} />)}
-              {stopped.map((t: SnapshotTopic) => <ActCard key={t.key} t={t} tone="stopped" snap={snap} />)}
-              {halted.map((p: SnapshotProject) => <HaltCard key={p.key} p={p} />)}
-              {stuck.map((t: SnapshotTopic) => <ActCard key={t.key} t={t} tone="stuck" snap={snap} />)}
-            </div>
-          ) : null}
-          <TidyPanel />
-          {/* 顺序照 docs/ui.md 5.1：要你处理（含等你在飞书确认的代发）→ 告诉你一声（有结果没看）→ 背景（在做）。
-              在做排最后：十几个在做时它占满一屏，排在前面会把代发和有结果挤出首屏（T973） */}
-          <DraftPanel topics={topics} />
-          {unseen.length ? (
+          {tidyReady ? (
             <>
-              <h2 className="nb-sh">{STATES.result.heading}<em>{unseen.length}</em></h2>
-              <div className="nb-rows">{unseen.slice(0, 12).map((t: SnapshotTopic) => <ResultRow key={t.key} t={t} />)}</div>
+              {band}
+              {waiting.length + stopped.length + halted.length + stuck.length ? (
+                <div className="nb-actgrid">
+                  {waiting.map((t: SnapshotTopic) => <ActCard key={t.key} t={t} tone="waiting" q={qBy.get(t.key)} snap={snap} />)}
+                  {stopped.map((t: SnapshotTopic) => <ActCard key={t.key} t={t} tone="stopped" snap={snap} />)}
+                  {halted.map((p: SnapshotProject) => <HaltCard key={p.key} p={p} />)}
+                  {stuck.map((t: SnapshotTopic) => <ActCard key={t.key} t={t} tone="stuck" snap={snap} />)}
+                </div>
+              ) : null}
+              <TidyPanel />
+              {/* 顺序照 docs/ui.md 5.1：要你处理（含等你在飞书确认的代发）→ 告诉你一声（有结果没看）→ 背景（在做）。
+                  在做排最后：十几个在做时它占满一屏，排在前面会把代发和有结果挤出首屏（T973） */}
+              <DraftPanel topics={topics} />
+              {unseen.length ? (
+                <>
+                  <h2 className="nb-sh">{STATES.result.heading}<em>{unseen.length}</em></h2>
+                  <div className="nb-rows">{unseen.slice(0, 12).map((t: SnapshotTopic) => <ResultRow key={t.key} t={t} />)}</div>
+                </>
+              ) : null}
+              {running.length ? (
+                <>
+                  <h2 className="nb-sh">{STATES.running.heading}<em><RollNum value={running.length} /></em></h2>
+                  <div className="nb-rows">{running.map((t: SnapshotTopic) => <RunRow key={t.key} t={t} />)}</div>
+                </>
+              ) : null}
+              {!desktop || !wide ? <div className="nb-mrail">{rail}</div> : null}
+              {!topics.length ? (
+                <div className="nb-empty">
+                  <b>还没有话题</b>
+                  <span>在飞书发一条任务，或点左侧新建话题。</span>
+                </div>
+              ) : null}
+              <Updated at={syncedAtIso} />
             </>
           ) : null}
-          {running.length ? (
-            <>
-              <h2 className="nb-sh">{STATES.running.heading}<em><RollNum value={running.length} /></em></h2>
-              <div className="nb-rows">{running.map((t: SnapshotTopic) => <RunRow key={t.key} t={t} />)}</div>
-            </>
-          ) : null}
-          {!desktop || !wide ? <div className="nb-mrail">{rail}</div> : null}
-          {!topics.length ? (
-            <div className="nb-empty">
-              <b>还没有话题</b>
-              <span>在飞书发一条任务，或点左侧新建话题。</span>
-            </div>
-          ) : null}
-          <Updated at={syncedAtIso} />
         </div>
       </div>
       {desktop && wide ? <PaneHandle spec={BOARD_RAIL} /> : null}

@@ -90,7 +90,29 @@ export function usePageMotion<T extends HTMLElement>(phone: boolean): RefObject<
 
 const EDITABLE = 'input:not([type=checkbox]):not([type=radio]):not([type=range]):not([type=button]):not([type=submit]), textarea, select, [contenteditable=true]';
 
-/** 键盘开着时工作台对齐可视区（只在手机布局） */
+/** 手机端二级聊天页（带返回键的话题页与专项详情页，不含 /projects 列表页）隐藏底部导航栏，释放输入与对话高度 */
+export const hidePhoneTabs = (pathname: string): boolean => pathname.startsWith('/topics/') || pathname.startsWith('/projects/');
+
+export interface KeyboardFitView {
+  height: number;
+  offsetTop: number;
+  scale: number;
+}
+
+export interface KeyboardFitResult {
+  open: boolean;
+  height: string;
+  top: string;
+}
+
+/** 根据可视视口推算软键盘是否弹起以及工作台应锁定的高和上沿（纯函数，供单测） */
+export function keyboardFitState(typing: boolean, innerHeight: number, vv: KeyboardFitView): KeyboardFitResult {
+  const open: boolean = typing && Math.abs(vv.scale - 1) < 0.01 && innerHeight - vv.height > 80;
+  if (!open) return { open: false, height: '', top: '' };
+  return { open: true, height: `${Math.round(vv.height)}px`, top: `${Math.round(Math.max(0, vv.offsetTop))}px` };
+}
+
+/** 键盘开着时工作台对齐可视区（只在手机布局）：同步挂 kb-open 类收起大厅等一级页底部导航栏，收起后恢复 */
 export function useKeyboardFit(phone: boolean): void {
   useEffect(() => {
     const vv: VisualViewport | null | undefined = window.visualViewport;
@@ -100,28 +122,29 @@ export function useKeyboardFit(phone: boolean): void {
     let last = '';
     let raf = 0;
     const clear = (): void => {
+      const el: HTMLElement | null = host();
+      el?.classList.remove('kb-open');
       if (!last) return;
       last = '';
-      const el: HTMLElement | null = host();
       el?.style.removeProperty('--app-h');
       el?.style.removeProperty('--app-top');
     };
     const apply = (): void => {
       raf = 0;
       const typing: boolean = !!document.activeElement?.matches?.(EDITABLE);
-      const keyboard: boolean = typing && Math.abs(vv.scale - 1) < 0.01 && window.innerHeight - vv.height > 80;
-      if (!keyboard) {
+      const st: KeyboardFitResult = keyboardFitState(typing, window.innerHeight, vv);
+      if (!st.open) {
         clear();
         return;
       }
-      const h = `${Math.round(vv.height)}px`;
-      const top = `${Math.round(vv.offsetTop)}px`;
-      if (`${h}|${top}` === last) return;
+      const next = `${st.height}|${st.top}`;
       const el: HTMLElement | null = host();
       if (!el) return;
-      last = `${h}|${top}`;
-      el.style.setProperty('--app-h', h);
-      el.style.setProperty('--app-top', top);
+      el.classList.add('kb-open');
+      if (next === last) return;
+      last = next;
+      el.style.setProperty('--app-h', st.height);
+      el.style.setProperty('--app-top', st.top);
     };
     const fit = (): void => {
       if (!raf) raf = window.requestAnimationFrame(apply);

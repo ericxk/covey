@@ -3,8 +3,8 @@
 .cv{
 /* 正文 15/1.78，段距 12（方案 X：回答像读文章，对话列收到 740px，见 v3.css），回答和你说的话右边对齐 */
 .mdans{max-width:none;margin:0}
-.mdans .prose{font-size:15px;line-height:1.78}
-.mdans p{margin:0 0 12px;line-height:1.78}
+.mdans .prose{font-size:15px;line-height:1.7}
+.mdans p{margin:0 0 12px;line-height:1.7}
 .mdans .prose>:first-child{margin-top:0}
 .mdans .prose>:last-child{margin-bottom:0}
 /* 标题比正文大，上空大、下空小，跟着它的那段 */

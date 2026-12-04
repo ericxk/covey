@@ -17,7 +17,7 @@ import { haltWords, isHalted, leadOf, metrics, ownTopics, projectNote, projectPi
 import { RoleAvatar, TopicBadge } from './RoleAvatar';
 import { ProjectMenu, ProjectOps } from './ProjectOps';
 import { useOutboxOp } from './sendOp';
-import { useCanProjectAvatar, useProjectAvatarIntents, useProjectRenameIntents, withProjectAvatarIntents } from './TitleEdit';
+import { ProjectTitleEdit, useCanProjectAvatar, useCanProjectRename, useProjectAvatarIntents, useProjectRenameIntents, withProjectAvatarIntents } from './TitleEdit';
 import { openAvatarPicker } from './ProjectAvatarPicker';
 import { RENAME_MS } from '@client/src/data/topicRename';
 import './recover.css';
@@ -110,16 +110,19 @@ const ProjectPage: React.FC = () => {
   const desktop: boolean = useIsDesktop();
   const wide: boolean = useIsWide();
   const [drawerOpen, setDrawerOpen] = useState<boolean>(false);
+  const [renaming, setRenaming] = useState<boolean>(false);
   const { data: snap } = useSnapshot();
   const projectRenames = useProjectRenameIntents();
   const projectAvatars = useProjectAvatarIntents();
   const canProjectAvatar: boolean = useCanProjectAvatar();
+  const canProjectRename: boolean = useCanProjectRename();
   const rest: string = loc.pathname.slice(`/projects/${encodeURIComponent(key)}`.length);
   const needReport: boolean = rest.startsWith('/brief');
   const { data: rep } = useReport(key, needReport);
 
   useEffect(() => {
     setDrawerOpen(false);
+    setRenaming(false);
   }, [key]);
 
   useEffect(() => {
@@ -164,6 +167,8 @@ const ProjectPage: React.FC = () => {
   const selTopic: string | undefined = rest.startsWith('/t/') ? decodeURIComponent(rest.slice(3)) : undefined;
   const briefTo: string = `${base}/brief`;
   const canEditAvatar: boolean = canProjectAvatar && p.status !== '已取消';
+  const canRenameProj: boolean = canProjectRename && p.status !== '已取消';
+  const startRename: (() => void) | undefined = canRenameProj ? () => setRenaming(true) : undefined;
   const avatarTag: React.ReactNode = canEditAvatar ? (
     <button
       type="button"
@@ -184,7 +189,7 @@ const ProjectPage: React.FC = () => {
   return (
     <>
       <Head
-        title={p.title}
+        title={<ProjectTitleEdit p={p} editing={renaming} onEditingChange={setRenaming} tapToEdit={desktop} />}
         sub={<>{p.goal ? `目标：${projectNote(p)}` : projectNote(p)}</>}
         badge={<Pill tone={pillTone} text={pillText} big />}
         tags={avatarTag}
@@ -210,10 +215,12 @@ const ProjectPage: React.FC = () => {
                   {topics.length ? <span className="tdr-n">{topics.length}</span> : null}
                 </button>
               ) : null}
-              {halted ? null : <ProjectMenu key={p.key} p={p} />}
+              {halted ? null : <ProjectMenu key={p.key} p={p} onRename={startRename} />}
             </>
-          ) : halted ? undefined : (
-            <ProjectMenu key={p.key} p={p} />
+          ) : halted ? (
+            startRename ? <ProjectMenu key={p.key} p={p} onRename={startRename} /> : undefined
+          ) : (
+            <ProjectMenu key={p.key} p={p} onRename={startRename} />
           )
         }
       />
