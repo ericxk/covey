@@ -15,7 +15,16 @@ import { Md } from './Md';
 import { SentImages } from './TurnImages';
 import { BREAK_KEY, QUEUE_KEY, SEND_KEY, enterAction, lineBreak, listEnter, listIndent } from './composerText';
 import { pref } from './lib';
-import { buildQueuedEntries, cleanQueuedEscapes, queuedStatusLabel, type QueuedEntry } from './queuedState';
+import {
+  buildQueuedEntries,
+  buildQueuedRenderRows,
+  openEditingSession,
+  queuedStatusLabel,
+  updateEditingDraft,
+  type QueuedEditingSession,
+  type QueuedEntry,
+  type QueuedRenderRow,
+} from './queuedState';
 import type { EditHandle } from './RichText';
 import './queuedBubbles.css';
 
@@ -35,18 +44,11 @@ const hasSelectionText = (): boolean => {
   return !!window.getSelection?.()?.toString().trim();
 };
 
-interface EditingSession {
-  jobId: string;
-  orderIndex: number;
-  totalAtOpen: number;
-  initialText: string;
-  attachments: string[];
-  hasAttachments: boolean;
-}
-
-/** 排队气泡内原地展开、支持全屏放大的富文本/源码编辑器 */
+/** 排队气泡内原地展开、支持全屏放大的富文本/源码编辑器；草稿由父层编辑会话持有，离队时不卸载不丢失 */
 const QueuedEditor: React.FC<{
-  session: EditingSession;
+  session: QueuedEditingSession;
+  draft: string;
+  onDraftChange: (v: string) => void;
   liveIndex: number;
   gone: boolean;
   saving: boolean;
@@ -54,10 +56,10 @@ const QueuedEditor: React.FC<{
   onSave: (text: string) => void;
   onCancel: () => void;
   onCopyToComposer?: (text: string) => void;
-}> = ({ session, liveIndex, gone, saving, saveError, onSave, onCancel, onCopyToComposer }) => {
+}> = ({ session, draft, onDraftChange, liveIndex, gone, saving, saveError, onSave, onCancel, onCopyToComposer }) => {
   const desktop: boolean = useIsDesktop();
-  const [draft, setDraft] = useState<string>(session.initialText);
-  const [expanded, setExpanded] = useState<boolean>(false);
+  // 手机端直接弹出全屏编辑层，彻底避开底部浮动胶囊、滚动裁切和软键盘夹击
+  const [expanded, setExpanded] = useState<boolean>(() => !desktop);
   const [source, setSource] = useState<boolean>(() => pref('composer_source', '0') === '1');
   const [richOnPhone, setRichOnPhone] = useState<boolean>(false);
   const [richBroken, setRichBroken] = useState<boolean>(false);
@@ -72,6 +74,10 @@ const QueuedEditor: React.FC<{
   const useRich: boolean = wantRich && richLive;
   const sendOnEnter: boolean = !expanded && desktop && !touchFirst();
   const displayIndex: number = liveIndex >= 0 ? liveIndex : session.orderIndex;
+
+  useEffect(() => {
+    if (!desktop) setExpanded(true);
+  }, [desktop]);
 
   useEffect(() => {
     if (!wantRich) setRichLive(false);
@@ -91,7 +97,7 @@ const QueuedEditor: React.FC<{
   useEffect(() => {
     const raf: number = window.requestAnimationFrame(() => {
       focusEditor();
-      if (!expanded) cardRef.current?.scrollIntoView({ block: 'end' });
+      if (!expanded) cardRef.current?.scrollIntoView({ block: 'nearest' });
     });
     return () => window.cancelAnimationFrame(raf);
   }, [expanded, source, useRich, focusEditor]);
@@ -138,7 +144,7 @@ const QueuedEditor: React.FC<{
 
   const handleEscape = (): void => {
     if (saving) return;
-    if (expanded) {
+    if (expanded && desktop) {
       setExpanded(false);
       return;
     }
@@ -185,14 +191,14 @@ const QueuedEditor: React.FC<{
       if (next) {
         e.preventDefault();
         caretRef.current = { start: next.start, end: next.end };
-        setDraft(next.value);
+        onDraftChange(next.value);
         return;
       }
       if (e.metaKey || e.ctrlKey) {
         e.preventDefault();
         const br = lineBreak(draft, start, end);
         caretRef.current = { start: br.start, end: br.end };
-        setDraft(br.value);
+        onDraftChange(br.value);
       }
       return;
     }
@@ -201,7 +207,7 @@ const QueuedEditor: React.FC<{
       if (next) {
         e.preventDefault();
         caretRef.current = { start: next.start, end: next.end };
-        setDraft(next.value);
+        onDraftChange(next.value);
       }
     }
   };
@@ -248,7 +254,7 @@ const QueuedEditor: React.FC<{
             className={`qbe-ic${source ? ' on' : ''}`}
             onClick={() => {
               const latest: string = currentText();
-              setDraft(latest);
+              onDraftChange(latest);
               setSource((v: boolean) => !v);
             }}
             aria-pressed={source}
@@ -264,7 +270,7 @@ const QueuedEditor: React.FC<{
             className={`qbe-ic${richOnPhone && !source ? ' on' : ''}`}
             onClick={() => {
               const latest: string = currentText();
-              setDraft(latest);
+              onDraftChange(latest);
               setSource(false);
               setRichOnPhone((v: boolean) => !v);
             }}
@@ -275,20 +281,22 @@ const QueuedEditor: React.FC<{
             <Type aria-hidden="true" />
           </button>
         )}
-        <button
-          type="button"
-          className={`qbe-ic${expanded ? ' on' : ''}`}
-          onClick={() => {
-            setDraft(currentText());
-            setExpanded((v: boolean) => !v);
-          }}
-          aria-pressed={expanded}
-          aria-label={expanded ? '收回到气泡编辑' : '放大编辑'}
-          title={expanded ? '收回到对话气泡（Esc）' : '放大编辑'}
-          data-testid="queued-editor-expand"
-        >
-          {expanded ? <Minimize2 aria-hidden="true" /> : <Maximize2 aria-hidden="true" />}
-        </button>
+        {desktop ? (
+          <button
+            type="button"
+            className={`qbe-ic${expanded ? ' on' : ''}`}
+            onClick={() => {
+              onDraftChange(currentText());
+              setExpanded((v: boolean) => !v);
+            }}
+            aria-pressed={expanded}
+            aria-label={expanded ? '收回到气泡编辑' : '放大编辑'}
+            title={expanded ? '收回到对话气泡（Esc）' : '放大编辑'}
+            data-testid="queued-editor-expand"
+          >
+            {expanded ? <Minimize2 aria-hidden="true" /> : <Maximize2 aria-hidden="true" />}
+          </button>
+        ) : null}
         {expanded ? (
           <button
             type="button"
@@ -346,7 +354,7 @@ const QueuedEditor: React.FC<{
             ref={areaRef}
             className="qbe-ta"
             value={draft}
-            onChange={(e: React.ChangeEvent<HTMLTextAreaElement>) => setDraft(e.target.value)}
+            onChange={(e: React.ChangeEvent<HTMLTextAreaElement>) => onDraftChange(e.target.value)}
             onKeyDown={onTextareaKeyDown}
             placeholder={session.hasAttachments ? '补充说明（可留空，原附件会自动保留）' : '修改排队发送的内容…'}
             aria-label="修改排队消息内容"
@@ -360,7 +368,7 @@ const QueuedEditor: React.FC<{
               <RichLazy
                 ref={richRef}
                 value={draft}
-                onChange={setDraft}
+                onChange={onDraftChange}
                 placeholder={session.hasAttachments ? '补充说明（可留空，原附件会自动保留）' : '修改排队发送的内容…'}
                 onSubmit={() => triggerSave()}
                 sendOnEnter={sendOnEnter}
@@ -418,7 +426,7 @@ const QueuedEditor: React.FC<{
         onClick={(e: React.MouseEvent<HTMLDivElement>) => {
           const hitScrim: boolean = scrimDownRef.current && e.target === e.currentTarget;
           scrimDownRef.current = false;
-          if (hitScrim && !saving) setExpanded(false);
+          if (hitScrim && !saving && desktop) setExpanded(false);
         }}
       >
         {editorCard}
@@ -593,6 +601,7 @@ export const QueuedBubbles: React.FC<{
   canWithdraw: boolean;
   canEdit: boolean;
   onCopyToComposer?: (text: string) => void;
+  onEditingChange?: (editing: boolean) => void;
 }> = React.memo(function QueuedBubbles({
   topicKey,
   jobs,
@@ -603,19 +612,29 @@ export const QueuedBubbles: React.FC<{
   canWithdraw,
   canEdit,
   onCopyToComposer,
+  onEditingChange,
 }) {
   const qc: QueryClient = useQueryClient();
   const pending: Pending[] = usePending(topicKey);
   const [withdrawing, setWithdrawing] = useState<Record<string, string>>({});
-  const [editing, setEditing] = useState<EditingSession | null>(null);
+  const [editing, setEditing] = useState<QueuedEditingSession | null>(null);
   const [saving, setSaving] = useState<boolean>(false);
   const [saveError, setSaveError] = useState<string>('');
   const alive = useRef<boolean>(true);
+  const editingOpen: boolean = !!editing;
 
   useEffect(() => {
     alive.current = true;
     return () => { alive.current = false; };
   }, []);
+
+  useEffect(() => {
+    onEditingChange?.(editingOpen);
+  }, [editingOpen, onEditingChange]);
+
+  useEffect(() => () => {
+    onEditingChange?.(false);
+  }, [onEditingChange]);
 
   // 切换话题时清空本页编辑态
   useEffect(() => {
@@ -678,18 +697,15 @@ export const QueuedBubbles: React.FC<{
     });
   };
 
-  const startEdit = (job: QueuedJobView, index: number, totalShown: number): void => {
+  const startEdit = (job: QueuedJobView, entryKey: string, index: number, totalShown: number): void => {
     setSaveError('');
     setSaving(false);
-    setEditing({
-      jobId: job.job_id,
-      orderIndex: index,
-      totalAtOpen: totalShown,
-      initialText: job.body_empty ? '' : cleanQueuedEscapes(job.text),
-      attachments: job.attachments ?? [],
-      hasAttachments: !!(job.attachments?.length),
-    });
+    setEditing(openEditingSession(job, entryKey, index, totalShown));
   };
+
+  const handleDraftChange = useCallback((nextDraft: string): void => {
+    setEditing((cur: QueuedEditingSession | null) => updateEditingDraft(cur, nextDraft));
+  }, []);
 
   const submitEdit = (nextText: string): void => {
     if (!editing || saving) return;
@@ -708,7 +724,7 @@ export const QueuedBubbles: React.FC<{
         await r.settled;
         if (!alive.current) return;
         setSaving(false);
-        setEditing((cur: EditingSession | null) => (cur?.jobId === targetId ? null : cur));
+        setEditing((cur: QueuedEditingSession | null) => (cur?.jobId === targetId ? null : cur));
         return;
       }
       setSaving(false);
@@ -721,59 +737,56 @@ export const QueuedBubbles: React.FC<{
     });
   };
 
-  const editingLiveIndex: number = editing ? jobs.findIndex((j: QueuedJobView) => j.job_id === editing.jobId) : -1;
-  const editingGone: boolean = !!editing && editingLiveIndex < 0 && !saving;
   const shownCount: number = entries.length;
   if (!shownCount && !editing) return null;
 
   const extraCount: number = serverTotal && serverTotal > jobs.length ? serverTotal - jobs.length : 0;
+  const renderRows: QueuedRenderRow[] = buildQueuedRenderRows(entries, editing, saving);
 
   return (
     <div className="qb-list" role="region" aria-label="排队中的消息" data-testid="queued-bubbles">
-      {entries.map((entry: QueuedEntry) => (
-        entry.kind === 'job' && editing?.jobId === entry.job.job_id ? (
-          <div className={`qb-wrap editing${entry.index === 0 ? ' first' : ' later'}`} key={entry.key} data-testid={`queued-job-${entry.job.job_id}`}>
-            <QueuedEditor
-              session={editing}
-              liveIndex={entry.index}
-              gone={false}
-              saving={saving}
-              saveError={saveError}
-              onSave={submitEdit}
-              onCancel={() => { setEditing(null); setSaveError(''); }}
-              onCopyToComposer={onCopyToComposer}
-            />
-          </div>
-        ) : (
+      {renderRows.map((row: QueuedRenderRow) => {
+        if (row.kind === 'editor' && editing) {
+          return (
+            <div
+              className={`qb-wrap editing${row.liveIndex <= 0 ? ' first' : ' later'}`}
+              key={row.key}
+              data-testid={`queued-job-${row.jobId}`}
+            >
+              <QueuedEditor
+                session={editing}
+                draft={editing.draft}
+                onDraftChange={handleDraftChange}
+                liveIndex={row.liveIndex}
+                gone={row.gone}
+                saving={saving && !row.gone}
+                saveError={saveError}
+                onSave={submitEdit}
+                onCancel={() => { setEditing(null); setSaveError(''); }}
+                onCopyToComposer={onCopyToComposer}
+              />
+            </div>
+          );
+        }
+        if (row.kind !== 'card') return null;
+        const entry: QueuedEntry = row.entry;
+        const pendingId: string = entry.kind === 'pending' ? entry.pending.id : '';
+        return (
           <QueuedBubbleCard
             key={entry.key}
             entry={entry}
             totalShown={shownCount}
-            outboxRow={entry.kind === 'pending' ? outbox.find((o: OutboxView) => o.op_id === entry.pending.id) : undefined}
+            outboxRow={pendingId ? outbox.find((o: OutboxView) => o.op_id === pendingId) : undefined}
             canEdit={canEdit}
             canWithdraw={canWithdraw}
             withdrawing={entry.kind === 'job' && (!!withdrawing[entry.job.job_id] || busyFromOutbox.has(entry.job.job_id))}
             editing={!!editing}
-            onStartEdit={() => { if (entry.kind === 'job') startEdit(entry.job, entry.index, shownCount); }}
+            onStartEdit={() => { if (entry.kind === 'job') startEdit(entry.job, entry.key, entry.index, shownCount); }}
             onWithdraw={() => { if (entry.kind === 'job') withdraw(entry.job); }}
             onClosePending={() => { if (entry.kind === 'pending') removePending(topicKey, [entry.pending.id]); }}
           />
-        )
-      ))}
-      {editing && editingGone ? (
-        <div className="qb-wrap editing first" key={`gone-${editing.jobId}`}>
-          <QueuedEditor
-            session={editing}
-            liveIndex={-1}
-            gone={true}
-            saving={false}
-            saveError={saveError}
-            onSave={submitEdit}
-            onCancel={() => { setEditing(null); setSaveError(''); }}
-            onCopyToComposer={onCopyToComposer}
-          />
-        </div>
-      ) : null}
+        );
+      })}
       {extraCount > 0 ? (
         <div className="qb-overflow" data-testid="queued-overflow">还有 {extraCount} 条排队消息排在后面</div>
       ) : null}

@@ -53,13 +53,10 @@
 /* 8. 对话区顶沿 18px 淡出（以前是 .feed 整块 mask-image）：一条静态渐变盖条，颜色跟着主栏底色（深浅主题都对） */
 .cv .feedwrap::before{content:"";position:absolute;top:0;left:0;right:0;height:18px;background:linear-gradient(to bottom,var(--bg),transparent);pointer-events:none;z-index:2}
 
-/* 9. 一级页保活（lib/keepAlive.tsx，T1081 二期）：藏起来的页不再 display:none（拆掉排版树，切回来整页重排），只是看不见、不占位、点不到；
-   排版、滚动位置都留着，切回来只换这个 class。里面的动画停下 */
+/* 9. 一级页保活（lib/keepAlive.tsx）：隐藏态直接 display:none（配合 keepAlive 的 inert），彻底不参与布局也不响应焦点/命中，
+   消除切进设置页卸载侧栏与工作标签栏时隐藏壳整体位移，切回后的滚动位置由各页自行还原。 */
 .cv .kp{display:flex;flex-direction:column;flex:1;min-height:0;min-width:0}
-/* 用 content-visibility:hidden 而不用 visibility:hidden：后者是继承属性，切换一次整页几千个节点都要重算样式（实测切回看板 INP 700 毫秒）；
-   前者跳过这一页的样式、排版和绘制（里面的元素也点不到、Tab 不到），又留着它的渲染状态和滚动位置，露出来很快；换深浅色时也不连带重算藏着的页。
-   这里不再加会往下传的东西（pointer-events、inert、给里面每个元素停动画的通配符）：哪一样都会让切页那一下整页几千个节点重算样式 */
-.cv .kp.kp-off{content-visibility:hidden;position:absolute;inset:0;z-index:-1;contain:strict}
+.cv .kp.kp-off{display:none}
 
 /* 10. 电脑侧栏自己排版（侧栏里的变化不连带主栏重排）。主栏不加：里面有 position:fixed 的弹层，加了 contain 会被它当成定位框 */
 .cv:not(.m) .app>.side{contain:layout style}

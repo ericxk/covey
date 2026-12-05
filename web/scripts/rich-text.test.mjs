@@ -60,3 +60,17 @@ test('电脑第一次点输入框不丢焦点（T1253）：编辑器挂上以后
   assert.match(composer, /hidden=\{!richLive\}/u, '编辑器挂好前藏着');
   assert.match(composer, /document\.activeElement === localRef\.current\) focusRich\.current = true/u, '文本框有焦点才接过去，不抢别处的焦点');
 });
+
+test('连续快速发送走命令式 clear/setValue：同步清空并取消 150ms 节流定时器，不依赖 value 回弹', () => {
+  assert.match(src, /clear:\s*\(\)\s*=>\s*void/u, 'EditHandle 暴露 clear 命令');
+  assert.match(src, /setValue:\s*\(md:\s*string\)\s*=>\s*void/u, 'EditHandle 暴露 setValue 命令');
+  assert.match(src, /clear:\s*\(\)\s*=>\s*\{[\s\S]*?cancelTimer\(\)[\s\S]*?ed\.commands\.clearContent\(true\)/u, 'clear 同步调用 clearContent(true) 并取消待执行节流定时器');
+  assert.match(src, /setValue:\s*\(md:\s*string\)\s*=>\s*\{[\s\S]*?cancelTimer\(\)/u, 'setValue 取消节流定时器并写入内容');
+  const composer = readFileSync(new URL('../client/src/cv/Composer.tsx', import.meta.url), 'utf8');
+  assert.match(composer, /rich\.current\?\.clear\(\)/u, 'Composer 清空直接调命令式 clear()');
+  assert.match(composer, /rich\.current\?\.setValue\(v\)/u, 'Composer 外部填入直接调命令式 setValue()');
+  const conv = readFileSync(new URL('../client/src/cv/Conversation.tsx', import.meta.url), 'utf8');
+  assert.match(conv, /input\.current\.setValue\(text\)/u, '排队草稿填入输入框走命令通道');
+  const route = readFileSync(new URL('../client/src/cv/useConvRoute.tsx', import.meta.url), 'utf8');
+  assert.match(route, /input\.current\.setValue\(v\)/u, '移出点名胶囊改写输入框走命令通道');
+});

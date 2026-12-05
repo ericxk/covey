@@ -145,11 +145,11 @@ test('接线：Markdown 不订阅快照；同步时刻、游标不进快照缓�
   assert.match(vr, /useEffect\(watch, \[\]\)/u, '挂上后父元素 ref 已就位时再量列表位置');
   assert.match(vr, /useLayoutEffect\(watch\)/u, '每次提交后量列表位置');
   assert.doesNotMatch(vr, /\}, \[scroller\]\);/u, '只按 scroller 这个 ref 对象重跑的 effect 第一次拿到的是 null');
-  // 二期：不再用 <Activity>（display:none 拆排版树、切回来 layout effect 全部重挂），改隐藏 class + 冻结挡板 + 两帧解冻
+  // 保活页隐藏态用 display:none + inert 彻底退出布局流与无障碍命中树，保留冻结挡板与两帧解冻
   const ka = read('lib/keepAlive.tsx');
   assert.doesNotMatch(ka, /<Activity/u);
   assert.match(ka, /className=\{active \? 'kp' : 'kp kp-off'\}/u);
-  assert.doesNotMatch(ka, /inert=/u, 'inert 往下传，切页时整页重算样式');
+  assert.match(ka, /inert=\{!active \|\| undefined\}/u, '隐藏态挂 inert 阻止焦点和无障碍穿透');
   assert.match(ka, /<FreezeGate open=\{live\}>/u);
   assert.match(ka, /requestAnimationFrame\(\(\) => startTransition\(\(\) => setLive\(true\)\)\)/u, '露出来下一帧才解冻');
   const conv = read('cv/Conversation.tsx');
@@ -182,7 +182,7 @@ test('保活冻结挡板（T1081 二期）：没放开时父组件重画一律�
   assert.equal((wb.match(/\.\.\.useAux\(\)/gu) ?? []).length, 6, '设置、整理、记忆索引、版本、额度、周期任务都 30 秒新鲜');
   assert.match(read('cv/ui.tsx'), /if \(!live\) return undefined;/u, '计时藏着时停');
   const css = read('cv/snappy.css');
-  assert.match(css, /\.cv \.kp\.kp-off\{content-visibility:hidden;position:absolute;inset:0;z-index:-1;contain:strict\}/u);
+  assert.match(css, /\.cv \.kp\.kp-off\{display:none\}/u);
   assert.doesNotMatch(css, /\.kp-off \*/u, '不用通配符停动画（切页时整页重算样式）');
 });
 
@@ -405,7 +405,7 @@ test('对话首屏 8 组（T1081 三期）；“去回答”第 0 帧先画问�
   assert.match(shell, /max:\s*6/u, '桌面端工作标签 LRU 保活上限 6 个');
   const css = read('cv/snappy.css');
   assert.doesNotMatch(css, /kp-park/u);
-  assert.match(css, /\.cv \.kp\.kp-off\{content-visibility:hidden;position:absolute;inset:0;z-index:-1;contain:strict\}/u);
+  assert.match(css, /\.cv \.kp\.kp-off\{display:none\}/u);
 });
 
 test('切深浅色不起过渡风暴（T1081 三期）：按钮、标签的颜色过渡只挂悬停和键盘焦点，列表行不挂；保留浅色的字体平滑（T753）', () => {

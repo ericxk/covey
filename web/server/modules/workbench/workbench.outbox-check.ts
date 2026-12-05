@@ -287,6 +287,15 @@ export function checkSettings(payload: Record<string, unknown>): void {
 }
 
 /** 一条发件按 kind 核形状，不对抛 400；有几种会顺手理一下 payload（schedule_save 换成理过的、project_finish 补 project_key、memory_undo、recover 规整任务号） */
+function checkTargetJobId(kind: string, payload: Record<string, unknown>): void {
+  if (payload.target_job_id === undefined) return;
+  const job: string = typeof payload.target_job_id === 'number' && Number.isInteger(payload.target_job_id)
+    ? String(payload.target_job_id)
+    : str(payload.target_job_id).trim();
+  if (!/^[1-9]\d{0,11}$/u.test(job)) throw new BadRequestException(`${kind} 的 target_job_id 要是任务号`);
+  payload.target_job_id = job;
+}
+
 export function checkOutbox(kind: string, payload: Record<string, unknown>, req: OutboxRequest): void {
   if (kind === 'settings') {
     checkSettings(payload);
@@ -485,6 +494,7 @@ export function checkOutbox(kind: string, payload: Record<string, unknown>, req:
       if (!/^[1-9]\d{0,11}$/u.test(job)) throw new BadRequestException('stop 的 job_id 要是任务号');
       payload.job_id = job;
     }
+    checkTargetJobId('stop', payload);
     return;
   }
   if (kind === 'queue_edit') {
@@ -504,6 +514,7 @@ export function checkOutbox(kind: string, payload: Record<string, unknown>, req:
     if (payload.delivery !== undefined && payload.delivery !== 'steer' && payload.delivery !== 'queue') {
       throw new BadRequestException('say 的 delivery 只能是 steer 或 queue');
     }
+    checkTargetJobId('say', payload);
     sayRouting(payload, str(req.topic_key));
     return;
   }

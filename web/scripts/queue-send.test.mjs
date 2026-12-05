@@ -2,6 +2,7 @@
 // 跑：npm run test:queue-send
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import * as C from '../server/modules/workbench/workbench.outbox-check.ts';
 import * as S from '../server/modules/workbench/workbench.shapes.ts';
 import * as T from '../client/src/cv/opTrack.ts';
@@ -209,4 +210,82 @@ test('多条连续排队合并与稳定 key：乐观项始终排在已入队消�
   assert.equal(Q.queuedStatusLabel(0, 2), '排队中 · 第 1 条');
   assert.equal(Q.queuedStatusLabel(1, 2), '排队中 · 第 2 条');
   assert.equal(Q.queuedStatusLabel(2, 3), '排队中 · 第 3 条');
+});
+
+test('排队编辑会话在任务离队时保留草稿与同一 React key，不卸载重建', () => {
+  const job1 = { job_id: '81', message_id: 'web-op1', text: '原排队内容 case009\\_x', created_at: 100 };
+  const job2 = { job_id: '82', message_id: 'web-op2', text: '第二条排队', created_at: 200 };
+  const entriesBefore = Q.buildQueuedEntries([job1, job2], [], true);
+
+  let session = Q.openEditingSession(job1, entriesBefore[0].key, 0, entriesBefore.length);
+  assert.equal(session.entryKey, 'web-op1');
+  assert.equal(session.initialText, '原排队内容 case009_x');
+  assert.equal(session.draft, '原排队内容 case009_x');
+
+  // 用户修改草稿但尚未保存
+  session = Q.updateEditingDraft(session, '用户刚改好的新草稿');
+  assert.equal(session?.draft, '用户刚改好的新草稿');
+
+  const rowsBefore = Q.buildQueuedRenderRows(entriesBefore, session, false);
+  assert.deepEqual(
+    rowsBefore.map((r) => (r.kind === 'editor' ? ['editor', r.key, r.gone, r.liveIndex] : ['card', r.entry.key])),
+    [
+      ['editor', 'web-op1', false, 0],
+      ['card', 'web-op2'],
+    ],
+  );
+
+  // 任务 81 离队开跑，从 queued_jobs 消失：同数组内复用同一 entryKey 切到 gone=true，草稿丝毫不动
+  const entriesAfter = Q.buildQueuedEntries([job2], [], true);
+  const rowsAfter = Q.buildQueuedRenderRows(entriesAfter, session, false);
+  assert.deepEqual(
+    rowsAfter.map((r) => (r.kind === 'editor' ? ['editor', r.key, r.gone, r.liveIndex] : ['card', r.entry.key])),
+    [
+      ['editor', 'web-op1', true, -1],
+      ['card', 'web-op2'],
+    ],
+  );
+  assert.equal(session?.draft, '用户刚改好的新草稿');
+});
+
+test('停止与补充附带 target_job_id：服务端校验规整、前端按话题过滤且排队不带目标任务号', () => {
+  const stopP = { target_job_id: 99 };
+  assert.doesNotThrow(() => C.checkOutbox('stop', stopP, { op_id: 's1', kind: 'stop', topic_key: 't1', payload: stopP }));
+  assert.equal(stopP.target_job_id, '99');
+  assert.throws(() => C.checkOutbox('stop', { target_job_id: '0' }, { op_id: 's2', kind: 'stop', topic_key: 't1', payload: {} }), /target_job_id/u);
+  assert.throws(() => C.checkOutbox('stop', { target_job_id: 'bad' }, { op_id: 's3', kind: 'stop', topic_key: 't1', payload: {} }), /target_job_id/u);
+
+  const sayP = { text: '补一句', target_job_id: 108 };
+  assert.doesNotThrow(() => C.checkOutbox('say', sayP, { op_id: 'y1', kind: 'say', topic_key: 't1', payload: sayP }));
+  assert.equal(sayP.target_job_id, '108');
+  assert.throws(() => C.checkOutbox('say', { text: '补一句', target_job_id: '0' }, { op_id: 'y2', kind: 'say', topic_key: 't1', payload: {} }), /target_job_id/u);
+
+  // 轮次过滤：负责人/大厅里只认当前 topic_key 正在跑的轮次，不误拿子话题的 job_id
+  const turns = [
+    { role: 'agent', status: 'done', job_id: '40', topic_key: 'lead-1' },
+    { role: 'agent', status: 'running', job_id: '41', topic_key: 'child-topic' },
+    { role: 'agent', status: 'running', job_id: '42', topic_key: 'lead-1' },
+  ];
+  assert.equal(Q.runningTargetJobId(turns, 'lead-1'), '42');
+  assert.equal(Q.runningTargetJobId(turns.slice(0, 2), 'lead-1'), '');
+  assert.deepEqual(Q.buildStopPayload(true, '42'), { room: true, target_job_id: '42' });
+  assert.deepEqual(Q.buildStopPayload(false, ''), {});
+
+  // 补充带 target_job_id，显式排队不带 target_job_id
+  const input = { where: 'topic', here: 't1', picks: [], integrator: null, quote: null, snap: undefined, butler: null, collabs: [] };
+  const plan = { route: null, topicKey: 't1', owner: '', helpers: [], collab: '', line: '', change: false, choices: [], blocked: '', integrator: null, title: '', chip: '' };
+  assert.equal(Co.sayPayload('补一句', [], input, plan, undefined, '42').target_job_id, '42');
+  assert.equal(Co.sayPayload('下一轮做', [], input, plan, 'queue', '42').target_job_id, undefined);
+});
+
+test('排队编辑避让底部浮动胶囊，手机端直接弹全屏编辑层', () => {
+  const conv = readFileSync(new URL('../client/src/cv/Conversation.tsx', import.meta.url), 'utf8');
+  assert.match(conv, /askSeen \|\| queueEditing \? null/u, '打开排队编辑器时收起回到最新/未读胶囊');
+  assert.match(conv, /!queueEditing && running && topic && !butler/u, '打开排队编辑器时收起底部运行胶囊');
+  assert.match(conv, /onEditingChange=\{setQueueEditing\}/u, 'QueuedBubbles 向对话页同步编辑开关');
+  const qb = readFileSync(new URL('../client/src/cv/QueuedBubbles.tsx', import.meta.url), 'utf8');
+  assert.match(qb, /useState<boolean>\(\(\) => !desktop\)/u, '手机端打开排队编辑默认全屏');
+  assert.doesNotMatch(qb, /key=\{`gone-\$\{/u, '离队提示不再换 key 导致组件卸载重建');
+  const css = readFileSync(new URL('../client/src/cv/queuedBubbles.css', import.meta.url), 'utf8');
+  assert.match(css, /\.cv \.feed\.qedit \.col\{padding-bottom:72px\}/u, '编辑态为消息流底部保留安全留白');
 });

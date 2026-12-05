@@ -8,6 +8,7 @@ import threading
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
 from support.fake_backends import codex_context
 from support.records import write_job, write_topic
@@ -243,6 +244,110 @@ class WebQueueSendOpsTest(WebCase):
         self.assertEqual(acks["op-bad-id"]["state"], "failed")
         self.assertIn("不合法", acks["op-bad-id"]["message"])
         self.assertNotIn("queue_edit", web_sync.LEFT_GROUP_OPS)
+
+    def test_stop_with_target_job_id_stops_matching_job_and_refuses_finished_job(self):
+        self.topic(status="running")
+        running = make_live_job(4, "om_run", started=True)
+        queued = make_live_job(5, "web-q5", started=False, steer_target=4)
+        self.jobs[TOPIC] = [running, queued]
+
+        with mock.patch("covey.app.runner_ipc.forward_card_action", return_value=False):
+            self.web.op("stop", 1, "op-st-ok", TOPIC, target_job_id="4")
+            self.assertEqual(self.sync.inbox_once(), 1)
+            self.assertEqual(self.web.acks[0]["state"], "done")
+            self.assertIn("#4", self.web.acks[0]["message"])
+            self.assertEqual([a["job_id"] for a in self.app.stopped], ["4"])
+
+            # Task #4 finished and task #5 started running; a delayed stop targeting #4 must not stop #5.
+            self.app.stopped.clear()
+            next_running = make_live_job(5, "web-q5", started=True)
+            self.jobs[TOPIC] = [next_running]
+            self.web.op("stop", 2, "op-st-late", TOPIC, target_job_id="4")
+            self.assertEqual(self.sync.inbox_once(), 1)
+            self.assertEqual(self.web.acks[1]["state"], "failed")
+            self.assertIn("已经结束", self.web.acks[1]["message"])
+            self.assertIn("#5", self.web.acks[1]["message"])
+            self.assertEqual(self.app.stopped, [])
+
+            # Topic already idle when delayed stop arrives.
+            self.jobs[TOPIC] = []
+            self.web.op("stop", 3, "op-st-idle", TOPIC, target_job_id="4")
+            self.assertEqual(self.sync.inbox_once(), 1)
+            self.assertEqual(self.web.acks[2]["state"], "failed")
+            self.assertIn("已经结束", self.web.acks[2]["message"])
+
+    def test_say_supplement_with_target_job_id_checks_running_target_and_keeps_compat(self):
+        from covey.app.steer.steering import SteerRefused
+
+        self.topic(status="running")
+        running = make_live_job(4, "om_run", started=True)
+        self.jobs[TOPIC] = [running]
+
+        # Matching running target receives the supplement normally.
+        self.web.op("say", 1, "op-sup-ok", TOPIC, text="补给当前轮", target_job_id="4")
+        self.assertEqual(self.sync.inbox_once(), 1)
+        self.assertEqual(self.web.acks[0]["state"], "done")
+        self.assertEqual(self.app.steered, [(4, "web-op-sup-ok", "补给当前轮")])
+
+        # Target #4 already ended and #5 is now running: must refuse and never merge into #5.
+        self.app.steered.clear()
+        next_running = make_live_job(5, "om_run2", started=True)
+        self.jobs[TOPIC] = [next_running]
+        self.web.op("say", 2, "op-sup-next", TOPIC, text="迟到的补充", target_job_id="4")
+        self.assertEqual(self.sync.inbox_once(), 1)
+        self.assertEqual(self.web.acks[1]["state"], "failed")
+        self.assertIn("已经结束", self.web.acks[1]["message"])
+        self.assertIn("#5", self.web.acks[1]["message"])
+        self.assertEqual(self.app.steered, [])
+        self.assertEqual(self.app.queued, [])
+
+        # Invalid target_job_id rejected; old clients omitting target_job_id still work.
+        self.web.op("say", 3, "op-sup-bad", TOPIC, text="非法号", target_job_id="0")
+        self.web.op("say", 4, "op-sup-legacy", TOPIC, text="旧版无目标号")
+        self.assertEqual(self.sync.inbox_once(), 2)
+        acks = {a["op_id"]: a for a in self.web.acks}
+        self.assertEqual(acks["op-sup-bad"]["state"], "failed")
+        self.assertIn("不合法", acks["op-sup-bad"]["message"])
+        self.assertEqual(acks["op-sup-legacy"]["state"], "done")
+        self.assertEqual(self.app.steered[-1], (5, "web-op-sup-legacy", "旧版无目标号"))
+
+        # Target #4 ended and an open question appeared: must refuse rather than answering the question.
+        self.jobs[TOPIC] = []
+        self.question()
+        self.web.op("say", 5, "op-sup-ask", TOPIC, text="迟到补充别答题", target_job_id="4")
+        self.assertEqual(self.sync.inbox_once(), 1)
+        self.assertEqual(self.web.acks[-1]["state"], "failed")
+        self.assertIn("已经结束", self.web.acks[-1]["message"])
+        self.assertEqual(self.app.answers, [])
+        self.assertEqual(self.app.queued, [])
+
+        # Target paused waiting for answer: refuse supplement.
+        paused = make_live_job(6, "om_pause", started=True)
+        paused.backend_control = SimpleNamespace(pause_for_question="tok")
+        self.jobs[TOPIC] = [paused]
+        self.web.op("say", 6, "op-sup-pause", TOPIC, text="暂停时的补充", target_job_id="6")
+        self.assertEqual(self.sync.inbox_once(), 1)
+        self.assertEqual(self.web.acks[-1]["state"], "failed")
+        self.assertIn("暂停", self.web.acks[-1]["message"])
+
+        # Target finishes right during deliver_steer (SteerRefused + ended): refuse instead of enqueueing.
+        dying = make_live_job(7, "om_die", started=True)
+        self.jobs[TOPIC] = [dying]
+
+        def refuse_and_end(where, live, prompt, message, **kw):
+            live.answer_finalized = True
+            raise SteerRefused("ended")
+
+        orig_deliver = self.app.steering.deliver_steer
+        self.app.steering.deliver_steer = refuse_and_end
+        try:
+            self.web.op("say", 7, "op-sup-race", TOPIC, text="竞态补充", target_job_id="7")
+            self.assertEqual(self.sync.inbox_once(), 1)
+        finally:
+            self.app.steering.deliver_steer = orig_deliver
+        self.assertEqual(self.web.acks[-1]["state"], "failed")
+        self.assertIn("已经结束", self.web.acks[-1]["message"])
+        self.assertEqual(self.app.queued, [])
 
 
 class TaskControlsQueuedOnlyTest(unittest.TestCase):

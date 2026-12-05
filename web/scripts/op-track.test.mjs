@@ -298,8 +298,8 @@ test('同一件事在页面上有几处按钮（停住的一轮、右栏总览�
   assert.match(conv, /if \(stopClicked\.current\) return;/u);
   assert.match(conv, /\(!stopOp\.job \|\| stopOp\.job === liveJob\)/u);
   assert.match(conv, /Math\.max\(0, 15000 - \(Date\.now\(\) - stopTr\.at\)\)/u);
-  // 专项页负责人的对话：停止带 room，回执后连大厅一起取（Neon 评审 #4）
-  assert.match(conv, /payload: \(room\?\.lead \? \{ room: true \} : \{\}\) satisfies StopPayload/u);
+  // 专项页负责人的对话：停止带 room，并附带当前运行任务号，回执后连大厅一起取
+  assert.match(conv, /payload: \{ \.\.\.buildStopPayload\(!!room\?\.lead, job\) \}/u);
   assert.deepEqual(K.pullPlan({ kind: 'stop', topic_key: 'lead', payload: { room: true } }).follow.map(K.pullId), ['turns:lead', 'room']);
 });
 

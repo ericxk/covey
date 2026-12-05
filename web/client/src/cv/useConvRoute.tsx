@@ -37,7 +37,7 @@ import {
  * 对话底部输入框的点名、汇总方和引用（从 Conversation.tsx 搬出来，T1171）：大厅和话题页能点名的那一套（包 E），
  * 交给谁照 route 算；选中回答里的一段浮出“引用这段”。
  */
-export function useConvRoute({ room, topicKey, mode, butler, topic, answering, snap, butlerKey, collabs, collabMap, maxSeq, input, roomTurns }: {
+export function useConvRoute({ room, topicKey, mode, butler, topic, answering, snap, butlerKey, collabs, collabMap, maxSeq, input, roomTurns, targetJobId }: {
   room: { lead?: { key: string; project: string } } | undefined;
   topicKey: string;
   mode: 'topic' | 'chat';
@@ -52,6 +52,8 @@ export function useConvRoute({ room, topicKey, mode, butler, topic, answering, s
   maxSeq: number;
   input: React.RefObject<ComposerHandle>;
   roomTurns: RoomTurn[];
+  /** 当前话题正在运行的任务号：发补充时带上，避免延迟送达并入下一轮 */
+  targetJobId?: string;
 }) {
   const send = useSendOutbox();
   const say = useSay(topicKey);
@@ -118,10 +120,11 @@ export function useConvRoute({ room, topicKey, mode, butler, topic, answering, s
     setActive(0);
     focusInput();
   };
-  // 移出一位：删掉正文里它的所有 @（名单、汇总方由 onText 重算，别的字不动）
+  // 移出一位：删掉正文里它的所有 @，走输入框命令通道同步编辑器（名单、汇总方由 onText 重算）
   const dropKey = (key: string): void => {
     const v: string = dropMention(getDraft(topicKey), key);
-    setDraft(topicKey, v);
+    if (input.current) input.current.setValue(v);
+    else setDraft(topicKey, v);
     onText(v);
   };
   // 话题页“请人一起看”：在输入框末尾打一个 @（和自己打的一样），下面列出能请的
@@ -169,12 +172,13 @@ export function useConvRoute({ room, topicKey, mode, butler, topic, answering, s
       return false;
     }
     const effectiveDelivery: SayDelivery | undefined = delivery === 'queue' && isDirectHere(curPlan) ? 'queue' : undefined;
+    const directTargetJob: string | undefined = effectiveDelivery !== 'queue' && !butler && isDirectHere(curPlan) ? targetJobId : undefined;
     // 话题页没点人也没引用：和原来一样，就是对这个话题说
     if (!room && !cur.picks.length && !cur.quote) {
-      say(value, maxSeq, files, effectiveDelivery);
+      say(value, maxSeq, files, effectiveDelivery, directTargetJob);
       return true;
     }
-    const payload: Record<string, unknown> = sayPayload(value, files, cur, curPlan, effectiveDelivery);
+    const payload: Record<string, unknown> = sayPayload(value, files, cur, curPlan, effectiveDelivery, directTargetJob);
     const body: string = typeof payload.text === 'string' ? payload.text : '';
     const target: string | null = curPlan.topicKey;
     if (!target || (!body && !files.length)) return false;

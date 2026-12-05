@@ -1678,6 +1678,8 @@ export interface SayPayload {
   quote?: SayQuote;
   /** v72：运行中时的发送方式；queue 表示不插进当前轮，排在当前任务后面顺序执行 */
   delivery?: SayDelivery;
+  /** 向运行中任务发补充时的目标任务号；任务已结束时后端拒绝并入下一轮，旧页面不带时保持兼容 */
+  target_job_id?: string;
 }
 /** outbox kind=stop 的 payload（v31）：带 collab 时只停这次协作排队和在跑的咨询轮，不停接收方别的工作；
  * v72：带 job_id 时只撤回该任务号对应的未开始排队任务，不停止当前正在运行的一轮 */
@@ -1685,6 +1687,8 @@ export interface StopPayload {
   collab?: string;
   /** v72：仅撤回该未开始排队任务，不停止正在运行的主任务 */
   job_id?: string;
+  /** 停止运行中任务时的目标任务号；任务已结束时后端不再误停下一轮，旧页面不带时保持兼容 */
+  target_job_id?: string;
   /** 专项页负责人的对话发的停止（T1130）：页面自己用，回执后连大厅一起取；Covey 不认这个键，照旧停 */
   room?: boolean;
 }

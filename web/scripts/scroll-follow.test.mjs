@@ -219,5 +219,5 @@ test('问题卡露在可视区里（哪怕只露上沿一截）不画「回到�
   assert.equal(F.questionInView({ top: -300, bottom: 52 }, view), false, '已经滚到上面去了');
   const conv = readFileSync(join(CV, 'useFeedScroll.ts'), 'utf8');
   assert.match(conv, /setAskSeen\(F\.questionInView\(panel \? panel\.getBoundingClientRect\(\) : null, el\.getBoundingClientRect\(\)\)\)/u);
-  assert.match(readFileSync(join(CV, 'Conversation.tsx'), 'utf8'), /\{askSeen \? null : stage === 'unread' \?/u, '两种浮动按钮（回到最新、N 条未读）都让开');
+  assert.match(readFileSync(join(CV, 'Conversation.tsx'), 'utf8'), /\{askSeen \|\| queueEditing \? null : stage === 'unread' \?/u, '两种浮动按钮（回到最新、N 条未读）在问题卡可见或排队编辑时都让开');
 });

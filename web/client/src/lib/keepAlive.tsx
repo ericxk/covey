@@ -2,9 +2,7 @@
  *
  * 一期用 React 19 的 Activity 组件：藏起来是 display:none（浏览器拆掉这一页的排版树），切回来整页重新排版，里面的 layout effect
  * 也全部重挂（读 scrollHeight、getBoundingClientRect 连着几次强制同步回流），T1087 实测手机二次进大厅 456 毫秒。现在：
- * - 藏起来只是看不见、不占位、点不到（snappy.css 的 .kp-off：content-visibility:hidden + 绝对定位 + contain:strict，aria-hidden；
- *   不用 inert：它往下传，切页那一下整页几千个节点都要重算样式），
- *   排版树、滚动位置都留着，切回来第 0 帧只换这个 class；
+ * - 藏起来通过 display:none + inert 彻底移出布局流与无障碍命中树，避免切入设置页卸载侧栏/顶栏时隐藏壳位移并防止隐藏链接被误命中；
  * - 冻结挡板（FreezeGate）：藏着时外面怎么重画都不往里传；里面的取数和计时看 usePaneActive()，藏着时不订阅、不轮询、不跑；
  * - 两帧解冻：露出来那一帧只换 class，下一帧（rAF + startTransition）才放开数据，把离开期间的变化补进来。
  * 藏起来的那一页看到的是它离开时的路由位置（冻住）。不想保活：把 Shell.tsx 的 KEEP_* 清空，就退回普通的 <Outlet />。 */
@@ -46,7 +44,7 @@ const Pane = React.memo(function Pane({ active, location, how, render }: { activ
   }, [active]);
   const ctx = useMemo(() => ({ location, navigationType: how }), [location, how]);
   return (
-    <div className={active ? 'kp' : 'kp kp-off'} aria-hidden={active ? undefined : true}>
+    <div className={active ? 'kp' : 'kp kp-off'} aria-hidden={active ? undefined : true} inert={!active || undefined}>
       <PaneActiveContext.Provider value={live}>
         <FreezeGate open={live}>
           <UNSAFE_LocationContext.Provider value={ctx}>{render()}</UNSAFE_LocationContext.Provider>

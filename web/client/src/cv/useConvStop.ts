@@ -6,30 +6,40 @@ import { useSendOutbox, useTrackedOp } from './sendOp';
 import { errorText } from './format';
 import { isRunningTurn } from './lib';
 import { opWords } from './opWords';
+import { buildStopPayload, runningTargetJobId } from './queuedState';
+
+export { buildStopPayload, runningTargetJobId } from './queuedState';
+
+const TARGET_JOB_RE = /^[1-9]\d{0,11}$/u;
 
 /**
- * 停止按钮（从 Conversation.tsx 搬出来，T1171）：点了就写“正在停…”并禁用，直到话题不在跑、停止失败或等满了没回音。
+ * 停止按钮：点了就写“正在停…”并禁用，直到话题不在跑、停止失败或等满了没回音。
  */
-export function useConvStop({ topicKey, room, turns, running, outbox, topic }: {
+export function useConvStop({ topicKey, room, turns, running, outbox, topic, targetJobId }: {
   topicKey: string;
   room: { lead?: { key: string; project: string } } | undefined;
   turns: TurnView[];
   running: boolean;
   outbox: OutboxView[];
   topic: SnapshotTopic | undefined;
+  /** 可选覆盖：专项负责人对话优先从自身轮次算出正在运行的任务号 */
+  targetJobId?: string;
 }): { stop: () => void; stopping: boolean } {
-  // 停止（T765 F2）：点了就写“正在停…”并禁用，直到话题不在跑（running 为假，按钮自己没了）、停止失败或等满了没回音。
-  // 停止单用一个 mutation（T1130）：和发言共用时，停止的 POST 还没回来又发了一句，react-query 只回调最后一次，停止的 onSuccess
+  // 停止：点了就写“正在停…”并禁用，直到话题不在跑（running 为假，按钮自己没了）、停止失败或等满了没回音。
+  // 停止单用一个 mutation：和发言共用时，停止的 POST 还没回来又发了一句，react-query 只回调最后一次，停止的 onSuccess
   // 丢了，posted 一直是 false，这个话题的停止钮就一直锁着。
-  // 记下点的时候在跑的是哪个任务（job）：“正在停…”只对它算，停下后排着的接着开跑、或 15 秒内新开一轮，停止钮照常能点（Neon 评审 #3、#6）
+  // 记下点的时候在跑的是哪个任务（job）：“正在停…”只对它算，停下后排着的接着开跑、或 15 秒内新开一轮，停止钮照常能点
   const stopSend = useSendOutbox();
   const [stopOp, setStopOp] = useState<{ id: string; posted: boolean; job: string } | null>(null);
   const stopTr = useTrackedOp(stopOp?.id);
   // 没发出去的停止（请求失败可能比下面那个 0 毫秒的定时器还早回来，不记下就会被它复活成永远锁着的“正在停…”）和这一帧里刚点过的
   const stopFailed = useRef<Set<string>>(new Set());
   const stopClicked = useRef<string>('');
-  const liveJob: string = useMemo(() => [...turns].reverse().find(isRunningTurn)?.job_id ?? '', [turns]);
-  // 话题停下了，这次停止就办完了（T1130）
+  const liveJob: string = useMemo(
+    () => (targetJobId && TARGET_JOB_RE.test(targetJobId.trim()) ? targetJobId.trim() : runningTargetJobId(turns, topicKey)),
+    [targetJobId, turns, topicKey],
+  );
+  // 话题停下了，这次停止就办完了
   useEffect(() => {
     if (!running) setStopOp(null);
   }, [running]);
@@ -48,8 +58,8 @@ export function useConvStop({ topicKey, room, turns, running, outbox, topic }: {
       if (stopClicked.current === id) stopClicked.current = '';
     };
     stopSend.mutate(
-      // 专项页负责人的对话看的是大厅的轮次：带上 room，回执后连大厅一起取（Covey 不认这个键，照旧停）
-      { op_id: id, kind: 'stop', topic_key: topicKey, payload: (room?.lead ? { room: true } : {}) satisfies StopPayload },
+      // 专项页负责人的对话看的是大厅的轮次：带上 room，回执后连大厅一起取；带上 target_job_id 防止延迟送达误停下一轮
+      { op_id: id, kind: 'stop', topic_key: topicKey, payload: { ...buildStopPayload(!!room?.lead, job) } },
       {
         onSuccess: () => {
           settled();

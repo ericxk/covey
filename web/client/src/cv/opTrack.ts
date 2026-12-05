@@ -147,7 +147,7 @@ export function expectation(body: Pick<OutboxRequest, 'op_id' | 'kind' | 'topic_
       // 话题页开着看它的轮次；没开着（看板、专项页上停的）看快照里这个话题还在不在做、排队。
       // 回执写着停的是哪个任务（“已转给任务进程停止 #4”）：那个任务不在跑了就算停下，后面排着的接着开跑也一样（Neon 评审 #6）。
       // 还要等它等你回答的题收掉（只在等你时点的停止，Neon 评审 #5）
-      const job: string = /#(\d+)/u.exec(receipt)?.[1] ?? '';
+      const job: string = /#(\d+)/u.exec(receipt)?.[1] ?? bodyOf(p, 'target_job_id');
       return (v: View): boolean => {
         if (v.turns) {
           const live = v.turns.turns.filter(isRunningTurn);

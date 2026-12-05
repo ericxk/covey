@@ -42,16 +42,22 @@ const RICH_PREF = 'composer_rich';
 /** 浏览器支持 CSS field-sizing（文本框随内容长高，不用每个按键量一遍整页） */
 const fieldSizing: boolean = typeof CSS !== 'undefined' && typeof CSS.supports === 'function' && CSS.supports('field-sizing', 'content');
 
-/** 对话题说一句（发件箱 say）：先进“刚发出”的气泡，结果跟着发件行走。输入框和「继续」这类按钮共用。v20：可带附件（已传完的）；v71：可带 delivery=queue 排到下一轮 */
-export function useSay(topicKey: string): (text: string, baseSeq: number, files?: SayFile[], delivery?: SayDelivery) => void {
+/** 对话题说一句（发件箱 say）：先进“刚发出”的气泡，结果跟着发件行走。输入框和「继续」这类按钮共用。v20：可带附件（已传完的）；v71：可带 delivery=queue 排到下一轮；发补充时可附带 targetJobId 校验原轮次仍在运行 */
+export function useSay(topicKey: string): (text: string, baseSeq: number, files?: SayFile[], delivery?: SayDelivery, targetJobId?: string) => void {
   const send = useSendOutbox();
-  return (text: string, baseSeq: number, files: SayFile[] = [], delivery?: SayDelivery): void => {
+  return (text: string, baseSeq: number, files: SayFile[] = [], delivery?: SayDelivery, targetJobId?: string): void => {
     const value: string = text.trim();
     if (!value && !files.length) return;
     const id: string = newOpId();
     const shown: PendingFile[] = files.map((f: SayFile) => ({ name: f.name, mime: f.mime, ...(f.mime.startsWith('image/') ? localImage(f.id) ?? {} : {}) }));
     const at: number = Date.now();
-    const payload: SayPayload = { text: value, ...(files.length ? { files } : {}), ...(delivery === 'queue' ? { delivery: 'queue' } : {}) };
+    const target: string = delivery === 'queue' ? '' : (targetJobId ?? '').trim();
+    const payload: SayPayload = {
+      text: value,
+      ...(files.length ? { files } : {}),
+      ...(delivery === 'queue' ? { delivery: 'queue' } : {}),
+      ...(target ? { target_job_id: target } : {}),
+    };
     // 先发请求、下一个任务再画“发送中”的气泡（T1081，同停止按钮）：气泡区单独订阅（Conversation 的 PendingList），不带整段对话重画
     send.mutate(
       { op_id: id, kind: 'say', topic_key: topicKey, payload: { ...payload } },
@@ -80,9 +86,11 @@ export interface KeyLike {
 /** 触屏手机（没有鼠标悬停、指针粗）：屏幕键盘的回车只换行，点发送钮发；窄窗口的电脑仍按电脑算 */
 const touchFirst = (): boolean => typeof window !== 'undefined' && !!window.matchMedia?.('(hover: none) and (pointer: coarse)').matches;
 
-/** 外面能对输入框做的：聚焦、在末尾插几个字（和打字一样走 onValue，大厅和话题页的 @ 候选跟着变） */
+/** 外面能对输入框做的：聚焦、清空、外部填入整段内容、在末尾插字、插 @ 胶囊 */
 export interface ComposerHandle {
   focus: () => void;
+  clear: () => void;
+  setValue: (v: string) => void;
   insert: (s: string) => void;
   /** 插一枚 @ 胶囊：给了 range（正在打的“@查询词”）就换掉它，没给就插在光标处；源码模式写成 [@T586](covey-mention:…) 记号 */
   mention: (attrs: MentionAttrs, range?: Trigger) => void;
@@ -148,7 +156,9 @@ export const Composer: React.FC<{
   queueAction?: boolean;
   /** 运行中不支持插话的 Harness（如 Antigravity）：普通回车/发送也会由 Covey 排到下一轮 */
   autoQueue?: boolean;
-}> = ({ topicKey, maxSeq, placeholder: givenPlaceholder, hint: givenHint, onStop, stopping = false, extra, config, value, onValue, onSubmit, canSubmit: givenCan, canSubmitFor, wordsFor, sendLabel: baseLabel = '发送', inputRef, launch, route, launchOnly = false, queueSend = false, queueDelivery = false, queueAction = false, autoQueue = false }) => {
+  /** 当前话题正在运行的任务号：发送补充时带上，任务已结束则由后端拦截不误并入下一轮 */
+  targetJobId?: string;
+}> = ({ topicKey, maxSeq, placeholder: givenPlaceholder, hint: givenHint, onStop, stopping = false, extra, config, value, onValue, onSubmit, canSubmit: givenCan, canSubmitFor, wordsFor, sendLabel: baseLabel = '发送', inputRef, launch, route, launchOnly = false, queueSend = false, queueDelivery = false, queueAction = false, autoQueue = false, targetJobId }) => {
   // 草稿在 lib/composerStore.ts，按话题订阅：打字只有输入框自己（和读它的问题面板）重画
   const draft: string = useDraft(topicKey);
   const text: string = value ?? draft;
@@ -248,11 +258,24 @@ export const Composer: React.FC<{
     caret.current = { start: from + put.length, end: from + put.length };
     localRef.current?.focus();
   };
-  useImperativeHandle(inputRef, () => ({ focus, insert, mention }));
   const change = (v: string): void => {
     setDraft(topicKey, v);
     if (onValue) onValue(v);
   };
+  // 命令式清空与外部填入：直接通知编辑器（同步清空并取消节流定时器），不再靠 value 字符串 diff 回弹
+  const clearInput = (): void => {
+    rich.current?.clear();
+    change('');
+  };
+  const setInputValue = (v: string): void => {
+    rich.current?.setValue(v);
+    change(v);
+    if (!liveRich) {
+      const nextShown: string = boxMode === 'lite' ? liteText(v) : v;
+      caret.current = { start: nextShown.length, end: nextShown.length };
+    }
+  };
+  useImperativeHandle(inputRef, () => ({ focus, clear: clearInput, setValue: setInputValue, insert, mention }));
   const box: LaunchBox | null = launch && !onSubmit ? launch : null;
   const fresh: boolean = !!box && (launchOnly || box.mode === 'new');
   const placeholder: string = fresh ? (launchOnly && basePlaceholder ? basePlaceholder : '写下要开的新话题：要做什么') : basePlaceholder;
@@ -364,7 +387,7 @@ export const Composer: React.FC<{
   };
 
   const done = (): void => {
-    change('');
+    clearInput();
     att.clear();
     setBig(false);
   };
@@ -387,7 +410,7 @@ export const Composer: React.FC<{
       }
       // v25：附件随第一轮一起交给新话题
       box.send(plainMentions(text), () => {
-        change('');
+        clearInput();
         att.clear();
         setBig(false);
       }, att.files);
@@ -395,7 +418,7 @@ export const Composer: React.FC<{
     }
     if (onSubmit) {
       if (onSubmit(text)) {
-        change('');
+        clearInput();
         setBig(false);
       }
       return;
@@ -413,7 +436,7 @@ export const Composer: React.FC<{
       if (route.send(text, att.files, delivery)) done();
       return;
     }
-    say(text, maxSeq, att.files, delivery);
+    say(text, maxSeq, att.files, delivery, targetJobId);
     done();
   };
   const modQueue: boolean = queueSend && !fresh && !onSubmit;

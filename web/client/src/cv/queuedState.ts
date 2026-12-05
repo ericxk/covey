@@ -1,5 +1,28 @@
-import type { QueuedJobView, SayDelivery } from '@shared/api.interface';
+import type { QueuedJobView, SayDelivery, StopPayload, TurnView } from '@shared/api.interface';
 import type { Pending } from '@client/src/lib/conv-store';
+
+const TARGET_JOB_RE = /^[1-9]\d{0,11}$/u;
+
+/** 从轮次里找当前话题正在运行的任务号（仅认正整数；大厅/负责人对话按 topic_key 过滤） */
+export function runningTargetJobId(turns: readonly Pick<TurnView, 'role' | 'status' | 'job_id' | 'topic_key'>[], topicKey: string): string {
+  for (let i = turns.length - 1; i >= 0; i -= 1) {
+    const t = turns[i];
+    if (t.role !== 'agent' || t.status !== 'running') continue;
+    if (t.topic_key && t.topic_key !== topicKey) continue;
+    const id: string = (t.job_id ?? '').trim();
+    if (TARGET_JOB_RE.test(id)) return id;
+  }
+  return '';
+}
+
+/** 构造发往 outbox 的停止 payload：有当前运行任务号时附带 target_job_id，防止延迟送达误停下一轮 */
+export function buildStopPayload(roomLead: boolean, targetJobId: string): StopPayload {
+  const id: string = targetJobId.trim();
+  return {
+    ...(roomLead ? { room: true } : {}),
+    ...(TARGET_JOB_RE.test(id) ? { target_job_id: id } : {}),
+  };
+}
 
 /** 网页发出的排队消息在后端对应的 message_id（与 web_ops.py PREFIX = "web-" 一致） */
 export const pendingMessageId = (opId: string): string => `web-${opId}`;
@@ -75,3 +98,68 @@ export function buildQueuedEntries(
 /** 排队气泡的状态文案（乐观态与确认态保持一致，不因收到回执瞬间跳字或把第 2 条错标成下轮执行） */
 export const queuedStatusLabel = (index: number, totalShown: number): string =>
   (totalShown <= 1 ? '排队中 · 下轮执行' : `排队中 · 第 ${index + 1} 条`);
+
+/** 父层持有的排队编辑会话：把草稿和稳定 React key 留在会话对象上，任务离队转入 gone 态时不卸载、不丢草稿 */
+export interface QueuedEditingSession {
+  jobId: string;
+  entryKey: string;
+  orderIndex: number;
+  totalAtOpen: number;
+  initialText: string;
+  draft: string;
+  attachments: string[];
+  hasAttachments: boolean;
+}
+
+export type QueuedRenderRow =
+  | { kind: 'editor'; key: string; jobId: string; liveIndex: number; gone: boolean }
+  | { kind: 'card'; entry: QueuedEntry };
+
+/** 打开一条排队消息的编辑会话，初始草稿清理历史下划线转义并绑定当前列表项的稳定 key */
+export function openEditingSession(
+  job: QueuedJobView,
+  entryKey: string,
+  index: number,
+  totalShown: number,
+): QueuedEditingSession {
+  const initialText: string = job.body_empty ? '' : cleanQueuedEscapes(job.text);
+  return {
+    jobId: job.job_id,
+    entryKey,
+    orderIndex: index,
+    totalAtOpen: totalShown,
+    initialText,
+    draft: initialText,
+    attachments: job.attachments ?? [],
+    hasAttachments: !!(job.attachments?.length),
+  };
+}
+
+/** 更新编辑会话里的草稿正文，返回同一身份的新快照 */
+export function updateEditingDraft(session: QueuedEditingSession | null, draft: string): QueuedEditingSession | null {
+  if (!session || session.draft === draft) return session;
+  return { ...session, draft };
+}
+
+/** 构造统一的排队列表渲染行：正在编辑的条目无论仍在队中还是已离队（gone），都在同一数组内复用 session.entryKey */
+export function buildQueuedRenderRows(
+  entries: readonly QueuedEntry[],
+  editing: QueuedEditingSession | null,
+  saving: boolean,
+): QueuedRenderRow[] {
+  const rows: QueuedRenderRow[] = [];
+  let matched = false;
+  for (const entry of entries) {
+    if (entry.kind === 'job' && editing && entry.job.job_id === editing.jobId) {
+      matched = true;
+      rows.push({ kind: 'editor', key: editing.entryKey, jobId: editing.jobId, liveIndex: entry.index, gone: false });
+    } else {
+      rows.push({ kind: 'card', entry });
+    }
+  }
+  if (editing && !matched) {
+    const insertAt: number = Math.min(Math.max(0, editing.orderIndex), rows.length);
+    rows.splice(insertAt, 0, { kind: 'editor', key: editing.entryKey, jobId: editing.jobId, liveIndex: -1, gone: !saving });
+  }
+  return rows;
+}

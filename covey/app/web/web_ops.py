@@ -136,6 +136,17 @@ def stop_note(state_dir, chat, private) -> str:
     if private:
         return WEB_STOP_NOTE
     return f"{GROUP_STOP_NOTE}：{by_line.text(by_line.person(state_dir, chat), time.time())}"
+
+
+def _target_job_id(payload) -> int | None:
+    """Optional running target job id from the page; None when omitted so older pages stay compatible."""
+    raw = payload.get("target_job_id")
+    if raw is None or raw == "":
+        return None
+    text = str(raw).strip()
+    if not text.isdigit() or int(text) <= 0:
+        raise ValueError("目标任务编号不合法")
+    return int(text)
 PREFIX = web_sync.PREFIX  # The message id of the owner's words from the page: ``web-<op_id>``.
 TOPIC_ID = re.compile(r"[0-9a-f]{16,128}")
 TOKEN = re.compile(r"[0-9A-Za-z_-]{6,128}")
@@ -313,6 +324,7 @@ class Ops:
         delivery = str(payload.get("delivery") or "steer").strip().lower()
         if delivery not in ("steer", "queue"):
             raise ValueError("不支持的发送方式")
+        target_job_id = _target_job_id(payload)
         files = web_files.listed(payload.get("files"))
         reuse_ids = web_files.listed_reuse_images(payload.get("reuse_images"))
         if not text and not files and not reuse_ids:
@@ -326,6 +338,20 @@ class Ops:
             return self.tell_butler(chat, row, self.attach(state, topic, text, files, reuse_ids=reuse_ids))
         lead = projects.lead_record(state, topic, chat)
         app = self.lead_app(state, lead) if lead else self.topic(state, chat, topic)[0]
+        target_live = None
+        if delivery != "queue" and target_job_id is not None:
+            steering = app.steering
+            topic_jobs = self.runtime.jobs.topic_jobs(topic, chat)
+            target = next((each for each in topic_jobs if int(each.job_id) == target_job_id), None)
+            stage = steering.steer_stage(target) if target is not None else "ended"
+            if target is None or getattr(target, "cancelled_before_start", False) or stage == "ended":
+                other = supplement_target_of(topic_jobs, steering.steer_stage)
+                if other is not None:
+                    raise ValueError(f"那一轮（#{target_job_id}）已经结束，这条补充未并入 #{other.job_id}；如需继续请重新发送")
+                raise ValueError(f"那一轮（#{target_job_id}）已经结束，这条补充未发送；如需开启新一轮请重新发送")
+            if stage == "paused":
+                raise ValueError(f"那一轮（#{target_job_id}）已暂停等待你的回答，这条补充未并入；请先查看问题再发送")
+            target_live = target
         raw_text = text
         attachments_block = self.attach(state, topic, "", files, reuse_ids=reuse_ids) if (files or reuse_ids) else ""
         text = "\n\n".join(part for part in (raw_text, attachments_block) if part)
@@ -336,7 +362,7 @@ class Ops:
         # later turn (``delivery == "queue"``, which pauses behind the open question until it is answered). A lead's
         # words are always a turn of their own and its question waits on, as in Feishu.
         asking = not lead and self.asking(state, chat, topic)
-        if asking and delivery != "queue":
+        if asking and delivery != "queue" and target_live is None:
             return self.answer_with_words(state, chat, topic, row, raw_text, attachments=attachments_block)
         if lead and lead.get("state") == projects.DONE:  # His words open a finished project again (a steer reaches no owner_turn).
             projects.update(state, lead["id"], project_loop.owner_spoke)
@@ -352,8 +378,9 @@ class Ops:
         # A group's topic (data contract v61): its model is told who speaks, as a message in the group starts (app/app.py).
         prompt = text if chat == self.runtime.access.owner_chat() else "发送者：用户\n\n" + text
         steering = app.steering
-        # The task that runs, not a message queued behind it (app/runtime.py supplement_target).
-        live = supplement_target_of(self.runtime.jobs.topic_jobs(topic, chat), steering.steer_stage)
+        # When target_job_id is given, only deliver to that running job; otherwise pick the active task for old clients.
+        live = target_live if target_live is not None else supplement_target_of(
+            self.runtime.jobs.topic_jobs(topic, chat), steering.steer_stage)
         if delivery != "queue" and live is not None and steering.steer_stage(live) != "paused":
             try:
                 requeue = {
@@ -372,6 +399,8 @@ class Ops:
             except SteerUncertain:
                 return "补充可能已经送到，没有重发；请到任务里看一眼"
             except SteerRefused as exc:
+                if target_live is not None and steering.steer_stage(target_live) == "ended":
+                    raise ValueError(f"那一轮（#{target_job_id}）已经结束，这条补充未发送；如需开启新一轮请重新发送") from exc
                 self.runtime.log(f"web say queued instead job=#{live.job_id}: {exc}")
         append_history(where.history_path, "user", text, {"message_id": message, "chat_id": chat, **({"sender_id": owner} if owner else {})})
         queued = app.submission.enqueue_chat_job(where, text, chat, message, prompt_content=prompt, sender_id=owner)
@@ -1037,12 +1066,23 @@ class Ops:
         raw_job = payload.get("job_id")
         if raw_job is not None and str(raw_job).strip():
             return self.cancel_queued_job(state, chat, row, str(raw_job).strip())
+        target_job_id = _target_job_id(payload)
         from covey.app import runner_ipc
         topic = str(row.get("topic_key") or "")
         app, ctx = self.topic(state, chat, topic)
-        # The task at work, as a supplement takes it: not the newest of all, which with a message queued behind it took the queued one
-        # out and let the task the owner looked at go on (T1130).
-        job = supplement_target_of(self.runtime.jobs.topic_jobs(topic, chat), job_stage)
+        topic_jobs = self.runtime.jobs.topic_jobs(topic, chat)
+        if target_job_id is not None:
+            target = next((each for each in topic_jobs if int(each.job_id) == target_job_id), None)
+            if target is None or getattr(target, "cancelled_before_start", False) or job_stage(target) == "ended":
+                other = supplement_target_of(topic_jobs, job_stage)
+                if other is not None:
+                    raise ValueError(f"那一轮（#{target_job_id}）已经结束，未停止当前任务 #{other.job_id}")
+                raise ValueError(f"那一轮（#{target_job_id}）已经结束")
+            job = target
+        else:
+            # The task at work, as a supplement takes it: not the newest of all, which with a message queued behind it
+            # took the queued one out and let the task the owner looked at go on.
+            job = supplement_target_of(topic_jobs, job_stage)
         waiting = self.asking(state, chat, topic) or any(
             record.get("status") == "waiting_user" for record in topic_job_records(state, topic, chat_id=chat))
         from covey.app.launch.launch import close_open_launches

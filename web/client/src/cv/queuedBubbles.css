@@ -42,8 +42,11 @@
 .cv .qb-act:disabled{opacity:.48;cursor:default}
 .cv .qb-overflow{align-self:flex-end;font-size:12px;color:var(--t3);padding:2px 4px}
 
+/* 任一排队编辑器展开时给消息流底部预留安全留白，保证底部取消/保存按钮不被滚动容器裁切 */
+.cv .feed.qedit .col{padding-bottom:72px}
+
 /* ---------- 原地展开与放大编辑框 ---------- */
-.cv .qbe{width:100%;display:flex;flex-direction:column;gap:8px;padding:10px 12px;border-radius:14px;scroll-margin-bottom:16px;
+.cv .qbe{width:100%;display:flex;flex-direction:column;gap:8px;padding:10px 12px;border-radius:14px;scroll-margin-bottom:28px;
   background:var(--s2);border:1.5px solid color-mix(in srgb,var(--a1) 72%,var(--line2));box-shadow:var(--shadow-sm)}
 .cv.light .qbe{background:var(--s1);border-color:var(--a1)}
 .cv .qbe.gone{border-color:color-mix(in srgb,var(--wait) 65%,var(--line2))}
@@ -95,7 +98,7 @@
 .cv .qbe-btn:disabled{opacity:.45;cursor:not-allowed}
 
 /* 放大编辑弹层（居中大屏 / 手机全屏） */
-.cv .qbe-scrim{position:fixed;inset:0;z-index:70;display:grid;place-items:center;padding:24px;
+.cv .qbe-scrim{position:fixed;inset:0;z-index:70;display:grid;place-items:center;padding:24px;overscroll-behavior:contain;
   background:rgba(0,0,0,.62);backdrop-filter:blur(4px);animation:cv-fade-in .16s ease both}
 .cv.light .qbe-scrim{background:rgba(15,18,30,.28)}
 .cv .qbe.expanded{width:min(820px,calc(100vw - 48px));height:min(76vh,680px);max-height:calc(100dvh - 48px);padding:16px 20px;border-radius:16px;background:var(--s1);border:1px solid var(--line2);box-shadow:var(--shadow)}
@@ -108,9 +111,16 @@
 .cv .qbe.expanded .qbe-btn{height:32px;padding:0 16px;font-size:13px}
 
 @media (max-width:767px){
-  .cv .qbe-scrim{padding:0}
-  .cv .qbe.expanded{width:100%;height:100%;height:100dvh;max-height:none;border-radius:0;border:0;padding:12px 16px calc(12px + env(safe-area-inset-bottom))}
+  .cv .qbe-scrim{padding:0;display:flex;align-items:stretch;justify-content:stretch}
+  .cv.kb-open .qbe-scrim{top:var(--app-top,0px);height:var(--app-h,100dvh);bottom:auto}
+  .cv .qbe.expanded{width:100%;height:100%;height:100dvh;max-height:100%;border-radius:0;border:0;box-shadow:none;padding:12px 16px calc(16px + env(safe-area-inset-bottom))}
+  .cv.kb-open .qbe.expanded{height:100%}
   .cv .qbe.expanded .qbe-ta,.cv .qbe.expanded .cp-richbox.qbe-rich{font-size:16px}
-  .cv .qbe-btn{height:36px;padding:0 16px;font-size:13px}
-  .cv .qbe-ic{width:34px;height:34px}
+  .cv .qbe.expanded .qbe-hd{min-height:44px;padding-bottom:8px}
+  .cv .qbe.expanded .qbe-ic{width:44px;height:44px}
+  .cv .qbe.expanded .qbe-foot{flex:none;padding-top:12px}
+  .cv .qbe.expanded .qbe-btns{width:100%;justify-content:flex-end;gap:10px}
+  .cv .qbe.expanded .qbe-btn{min-height:44px;height:44px;padding:0 20px;font-size:14px;border-radius:10px}
+  .cv .qbe-btn{height:40px;padding:0 16px;font-size:13px}
+  .cv .qbe-ic{width:36px;height:36px}
 }

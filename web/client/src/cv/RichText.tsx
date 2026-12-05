@@ -39,6 +39,10 @@ export interface EditHandle {
   mention: (attrs: MentionAttrs, range?: Trigger) => void;
   /** 马上把编辑器里的字转成 Markdown 交出去（发送前要最新的一份）；返回这份 */
   flush?: () => string;
+  /** 同步清空编辑器内容并取消待执行的节流序列化（发送后走显式命令，不靠 value 回弹反推） */
+  clear: () => void;
+  /** 外部填入或替换整段 Markdown，取消待执行的节流序列化 */
+  setValue: (md: string) => void;
 }
 
 /** 打字时最多多久把整篇转一次 Markdown（T1081：以前每个按键都 getMarkdown 整篇序列化）；空和非空切换时马上转（发送钮马上能点） */
@@ -117,9 +121,14 @@ export const RichText = forwardRef<
   // 转 Markdown 按节拍做（SERIALIZE_MS），空和非空切换时、失焦、发送前、卸下时马上做
   const timer = useRef<number>(0);
   const wasEmpty = useRef<boolean>(!value);
+  const cancelTimer = (): void => {
+    if (timer.current) {
+      window.clearTimeout(timer.current);
+      timer.current = 0;
+    }
+  };
   const serialize = (ed: Editor | null): string => {
-    if (timer.current) window.clearTimeout(timer.current);
-    timer.current = 0;
+    cancelTimer();
     if (!ed || ed.isDestroyed) return last.current;
     const md: string = ed.isEmpty ? '' : tidyMarkdown(ed.getMarkdown());
     wasEmpty.current = !md;
@@ -198,6 +207,11 @@ export const RichText = forwardRef<
     },
     onUpdate: ({ editor: ed }: { editor: Editor }) => {
       trig(ed);
+      // clear() 同步清空时会触发一次更新通知以重绘占位和选区，此时不重新排定时器也不回写
+      if (ed.isEmpty && wasEmpty.current && last.current === '') {
+        cancelTimer();
+        return;
+      }
       if (ed.isEmpty !== wasEmpty.current) {
         serialize(ed);
         return;
@@ -218,13 +232,12 @@ export const RichText = forwardRef<
     if (timer.current) serialize(edRef.current);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
-  // 外面换了字（发出后清空、换对话、“先问一句”清掉）：整段换掉，不触发 onChange。
-  // 要在 useLayoutEffect 里换：Composer 在它自己的 useLayoutEffect 里按编辑区的 scrollHeight 定高，子组件的 layout effect 先于父组件跑，
-  // 这里先把字换掉，量到的才是新字的高。原来写在 useEffect 里（晚于父组件的 layout effect），发完一段长消息后量到的还是旧字的高、
-  // 写死在 style.height 上，清空以后不再重算（emitUpdate: false），空输入框卡在近半屏高（T789，用户截图 T774）
+  // 外部传入的新内容同步进编辑器（发送后清空和外部填入优先走 clear/setValue 命令，此处兜底换对话等受控变化）
   useLayoutEffect(() => {
     if (!editor || editor.isDestroyed || value === last.current) return;
+    cancelTimer();
     last.current = value;
+    wasEmpty.current = !value;
     editor.commands.setContent(value, { contentType: 'markdown', emitUpdate: false });
   }, [editor, value]);
   useEffect(() => {
@@ -234,6 +247,27 @@ export const RichText = forwardRef<
   }, [editor, placeholder]);
   useImperativeHandle(ref, () => ({
     flush: () => serialize(editor),
+    clear: () => {
+      cancelTimer();
+      last.current = '';
+      wasEmpty.current = true;
+      const ed: Editor | null = live();
+      if (ed) ed.commands.clearContent(true);
+      cancelTimer();
+      cb.current.onTrigger?.(null);
+    },
+    setValue: (md: string) => {
+      cancelTimer();
+      last.current = md;
+      wasEmpty.current = !md;
+      const ed: Editor | null = live();
+      if (ed) {
+        if (md) ed.commands.setContent(md, { contentType: 'markdown', emitUpdate: false });
+        else ed.commands.clearContent(true);
+      }
+      cancelTimer();
+      cb.current.onTrigger?.(null);
+    },
     focus: () => {
       live()?.commands.focus('end');
     },

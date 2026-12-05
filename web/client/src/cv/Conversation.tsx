@@ -42,7 +42,7 @@ import { useFeedScroll } from './useFeedScroll';
 import { shouldShowAskJump } from './scrollFollow';
 import { groupKey, isHlMatch, useFeedWindow, type HlTarget } from './useFeedWindow';
 import { useConvRoute } from './useConvRoute';
-import { useConvStop } from './useConvStop';
+import { runningTargetJobId, useConvStop } from './useConvStop';
 import { scrollBehavior } from './scrollMotion';
 import { WakeLine } from './WakeLine';
 import { TurnActionsCtx } from './AnswerFoot';
@@ -140,6 +140,10 @@ export const Conversation: React.FC<{
   const [expanded, setExpanded] = useState<Set<number>>(new Set());
   const [shareKey, setShareKey] = useState<string | null>(null);
   const [forwardKey, setForwardKey] = useState<string | null>(null);
+  const [queueEditing, setQueueEditing] = useState<boolean>(false);
+  useEffect(() => {
+    setQueueEditing(false);
+  }, [topicKey]);
   const turnActions = useMemo(() => ({
     onShare: (k: string) => setShareKey(k),
     onForward: (k: string) => setForwardKey(k),
@@ -232,8 +236,20 @@ export const Conversation: React.FC<{
   // 有题在等时底部输入框就是回答，点名先放下（话题页）
   const asking = question && question.state === 'open' ? question : null;
   const answering: boolean = !readonly && !butler && !!asking && asking.questions.length > 0 && !form.locked;
+  const waiting: boolean = !!asking || (!!topic && isWaiting(topic));
+  // 当前话题正在运行的那一轮任务号：用于停止与补充发件校验，避免延迟送达误停或并入下一轮
+  const liveJobId: string = useMemo(() => {
+    if (room?.lead && tq.data && !tq.isPlaceholderData) {
+      const own: string = runningTargetJobId(tq.data.turns, topicKey);
+      if (own) return own;
+    }
+    return runningTargetJobId(turns, topicKey);
+  }, [room?.lead, tq.data, tq.isPlaceholderData, turns, topicKey]);
+  const steerTargetJobId: string = !butler && !answering && !(waiting && topic?.kind !== 'lead') && !steerQueues(topic, running)
+    ? liveJobId
+    : '';
   const { route, onText, putQuote, quoteOf, sel, setSel, focusComposer, replyCollab, onMouseUp, canQueue: routeCanQueue } = useConvRoute({
-    room, topicKey, mode, butler, topic, answering, snap, butlerKey, collabs, collabMap, maxSeq, input, roomTurns,
+    room, topicKey, mode, butler, topic, answering, snap, butlerKey, collabs, collabMap, maxSeq, input, roomTurns, targetJobId: steerTargetJobId,
   });
   // 一滚动就收起“引用这段”（滚动本身怎么认在 useFeedScroll）
   const onScroll = (): void => {
@@ -257,7 +273,7 @@ export const Conversation: React.FC<{
   const queuedNow: boolean = !!topic && toneOf(topic) === 'queued';
   const stoppable: boolean = running || queuedNow;
   const now: number = useTick(60000);
-  const { stop, stopping } = useConvStop({ topicKey, room, turns, running: stoppable, outbox, topic });
+  const { stop, stopping } = useConvStop({ topicKey, room, turns, running: stoppable, outbox, topic, targetJobId: liveJobId });
   // 专项页里点开的成员话题也有配置栏（话题页由 TopicPage 给）：和话题页一样能换配置，并透传停止入口给运行中提示条
   const leadBusy: boolean = (!!topic && (isRunning(topic) || toneOf(topic) === 'queued'))
     || roomTurns.some((t: RoomTurn) => t.topic_key === topicKey && isRunningTurn(t));
@@ -358,7 +374,6 @@ export const Conversation: React.FC<{
     .filter((o: OutboxView) => o.kind !== 'say' && o.kind !== 'seen' && o.kind !== 'steps_fetch' && o.kind !== 'share_doc' && o.kind !== 'queue_edit')
     .filter((o: OutboxView) => (o.state === 'done' ? (ageMs(o.created_at) ?? 0) < 60000 : o.state === 'failed' ? (ageMs(o.created_at) ?? 0) < 30 * 60000 : true))
     .slice(0, 3);
-  const waiting: boolean = !!asking || (!!topic && isWaiting(topic));
   // v62：在做、它的 Harness 收不了补充（actions 里没有 steer）时，说的话排到下一轮：占位和下面那行提示都明说（不静默当补充）
   const queued: { placeholder: string; hint: string } | null = !waiting && steerQueues(topic, running) ? queuedWords(topicWho, desktop) : null;
   // v72：普通话题与专项负责人支持 ⌘/Ctrl+Enter 排到下一轮（后端 >= v72 或当前已有排队消息时启用，兼容旧服务）
@@ -372,7 +387,8 @@ export const Conversation: React.FC<{
   const queueBubbleOn: boolean = showQueuedBubbles && (running || queuedNow || queuedJobs.length > 0);
   const canEditQueue: boolean = !readonly && topicAllows(topic, 'say') && canDo(webOps, 'queue_edit');
   const copyQueuedToComposer = (text: string): void => {
-    setDraft(topicKey, text);
+    if (input.current) input.current.setValue(text);
+    else setDraft(topicKey, text);
     window.requestAnimationFrame(() => input.current?.focus());
   };
   // 有题在等、还没交时 answering 为真（上面算的）：底部输入框就是回答（和飞书一样，话题里的一句话就是这道题的回答；几道题时随回答一起发出）。
@@ -447,8 +463,8 @@ export const Conversation: React.FC<{
       ) : null}
       <div className="feedwrap">
       <div
-        // 对话都从顶上排（T1070：以前电脑上贴底排，消息少时顶上空一大块）；对话还没到时占位撑满（T1002：以前占位贴底，对话一到整块从底下跳到顶上）
-        className={`feed${loaded ? '' : ' wait'}`}
+        // 对话都从顶上排；对话还没到时占位撑满；排队编辑器打开时留出底部安全留白
+        className={`feed${loaded ? '' : ' wait'}${queueEditing ? ' qedit' : ''}`}
         ref={box}
         onScroll={onScroll}
         onWheel={onWheel}
@@ -637,6 +653,7 @@ export const Conversation: React.FC<{
               canWithdraw={!readonly && topicAllows(topic, 'stop')}
               canEdit={canEditQueue}
               onCopyToComposer={readonly ? undefined : copyQueuedToComposer}
+              onEditingChange={setQueueEditing}
             />
           ) : null}
           {recentOps.map((o: OutboxView) => (
@@ -670,7 +687,7 @@ export const Conversation: React.FC<{
         <JumpRail marks={marks} feed={box} onJump={(seq: number, tk?: string) => setJump((j) => ({ seq, topicKey: tk, id: (j?.id ?? 0) + 1, at: location.key }))} />
       ) : null}
       {sel ? <SelectionQuote at={{ x: sel.x, y: sel.y }} onClick={() => quoteOf(sel.turn, sel.text)} /> : null}
-      {askSeen ? null : stage === 'unread' ? (
+      {askSeen || queueEditing ? null : stage === 'unread' ? (
         <button type="button" className="btn sm to-latest to-unread" onClick={toUnread} data-testid="to-unread">
           <ArrowDown /> {U.unreadWords(unread.n)}
         </button>
@@ -680,8 +697,8 @@ export const Conversation: React.FC<{
         </button>
       ) : null}
       </div>
-      {/* 运行中的状态已收进对话底部一体化过程卡；仅当尚未出现运行轮次或用户上翻看历史时保留底部轻提示胶囊 */}
-      {running && topic && !butler && (!hasRunningTurn || stage === 'latest') ? <LivePill topic={topic} /> : null}
+      {/* 运行中的状态已收进对话底部一体化过程卡；仅当尚未出现运行轮次或用户上翻看历史时保留底部轻提示胶囊，任一排队编辑器打开时统一收起避让 */}
+      {!queueEditing && running && topic && !butler && (!hasRunningTurn || stage === 'latest') ? <LivePill topic={topic} /> : null}
       {topic && byMember(topic) && !readonly ? (
         <div className="g-member-note" role="note" data-testid="group-member-note">
           <span>该群话题由 {starterWords(topic).replace(/发起$/u, '')} 发起，网页发出的回复与操作会同步到群聊</span>
@@ -709,6 +726,7 @@ export const Conversation: React.FC<{
         queueDelivery={canQueueDelivery}
         queueAction={canQueueAction}
         autoQueue={autoQueue}
+        targetJobId={steerTargetJobId}
         extra={extra !== undefined ? extra : topic?.context && !topic.session ? <ContextMeter used={topic.context.used} limit={ctxLimitOk(topic.context) ? topic.context.limit : 0} /> : undefined}
       />}
       {shareKey && shareData?.shareRound ? (
