@@ -161,9 +161,9 @@ class CollectTests(OwnerSendCase):
         self.assertIn("没找到收件人", json.dumps(top.kwargs["card"], ensure_ascii=False))
         self.assertFalse(top.kwargs.get("reply_to_message_id"))
 
-    def test_off_without_switch(self):
+    def test_off_without_sender(self):
         self.finished([{"to": "x@example.com", "text": "hi"}])
-        with mock.patch.dict("os.environ", {"COVEY_OWNER_SEND": "0"}):
+        with mock.patch.object(module, "available", return_value=False):
             self.owner.collect(self.job, self.ctx)
             self.assertEqual(module.turn_note(self.jctx, self.job), "")
         self.assertEqual(records.topic_records(self.state, TOPIC), [])

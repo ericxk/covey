@@ -37,8 +37,9 @@ SLOW = os.environ.get("BRIDGE_TESTS_SLOW") == "1"
 # package before any test module, so this runs before covey reads them.
 # The extension switches stay: a run with LARK_BRIDGE_EXTENSIONS='' checks the core without extensions.
 _KEPT = {"LARK_BRIDGE_EXTENSIONS", "LARK_BRIDGE_EXTENSION_PATH", "COVEY_EXTENSIONS", "COVEY_EXTENSION_PATH"}
-for _name in [name for name in os.environ if (name.startswith("COVEY_") or name.startswith("LARK_") and "BRIDGE" in name)
-              and name not in _KEPT]:
+for _name in [name for name in os.environ
+              if ((name.startswith("COVEY_") or name.startswith("LARK_") and "BRIDGE" in name)
+                  and name not in _KEPT) or name.startswith("AGY_LLM_GATEWAY_")]:
     del os.environ[_name]
 # Nor do they reach Feishu: a Bridge's startup would try a direct connection and add the host to this
 # process's no_proxy (feishu/sdk.py lark_cli_direct). The tests of direct turn it on themselves.
