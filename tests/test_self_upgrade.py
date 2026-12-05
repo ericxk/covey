@@ -577,3 +577,92 @@ class CheckHardeningTest(Case):
                 break
             time.sleep(0.05)
         self.assertFalse(alive, f"grandchild pid {pid} survived status command timeout")
+
+
+class WebUpgradeHardeningTests(Case):
+    def test_outcome_never_treats_web_failure_as_done_even_on_exit_zero(self):
+        state, msg = self_upgrade.outcome({
+            "code": 0,
+            "tail": ["Bridge 升级完成。", "[网页] 没更新上（Bridge 已经是新版，不用回滚）：网页构建失败"],
+        })
+        self.assertEqual((state, msg), (self_upgrade.PARTIAL, "网页构建失败"))
+        state2, _ = self_upgrade.outcome({"code": 0, "web_failed": True, "tail": []})
+        self.assertEqual(state2, self_upgrade.PARTIAL)
+        # A later web success line supersedes an earlier web failure line.
+        state3, _ = self_upgrade.outcome({
+            "code": 0,
+            "tail": ["[网页] 没更新上：旧错", "[网页] 更新好了（日志 x）：网页刷新一下就是新版"],
+        })
+        self.assertEqual(state3, self_upgrade.DONE)
+        # Exit 3 carrying an explicit web failure line maps to PARTIAL instead of "another deploy running".
+        state4, msg4 = self_upgrade.outcome({
+            "code": self_upgrade.DEPLOY_RUNNING,
+            "tail": ["[网页] 没更新上（Bridge 已经是新版，不用回滚）：平台发布在等审批"],
+        })
+        self.assertEqual((state4, msg4), (self_upgrade.PARTIAL, "平台发布在等审批"))
+
+    def test_failed_status_check_or_manual_web_never_erases_partial_failure(self):
+        upgrader_file(self.home)
+        up = self.up()
+        self_upgrade.write(up.run_path, {
+            "state": "running", "by": "page", "from": "11111111-aaaaaaaa", "to": "22222222-bbbbbbbb",
+            "code": 4, "finished_at": self.now, "tail": ["[网页] 没更新上（Bridge 已经是新版，不用回滚）：构建超时"],
+        })
+        # A failed post-run status check keeps stale live=R1 with a newer checked_at: must NOT clear PARTIAL.
+        self_upgrade.write(up.status_path, {
+            **STATUS, "live": "11111111-aaaaaaaa", "checked_at": self.now + 60, "error": "git fetch 失败",
+        })
+        self.assertEqual(up.view()["last"]["state"], self_upgrade.PARTIAL)
+        # Same live release reporting web.manual=True must NOT erase an explicit PARTIAL web failure either.
+        self_upgrade.write(up.status_path, {
+            **STATUS, "live": "22222222-bbbbbbbb", "web": {"kind": "app", "current": False, "manual": True},
+            "checked_at": self.now + 120, "error": "",
+        })
+        self.assertEqual(up.view()["last"]["state"], self_upgrade.PARTIAL)
+
+    def test_web_upgrade_archives_target_core_and_rejects_unverified_selfhost_build(self):
+        from covey.service import web_upgrade
+
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        repo = root / "core"
+        repo.mkdir()
+        git_env = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.com",
+                   "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.com"}
+        subprocess.run(["git", "-C", str(repo), "init", "-q"], env=git_env, check=True)
+        build_rel = repo / "web" / "deploy" / "selfhost" / "build.sh"
+        build_rel.parent.mkdir(parents=True)
+        build_rel.write_text("#!/bin/sh\necho ok\n", encoding="utf-8")
+        subprocess.run(["git", "-C", str(repo), "add", "."], env=git_env, check=True)
+        subprocess.run(["git", "-C", str(repo), "commit", "-q", "-m", "core web"], env=git_env, check=True)
+        sha = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], text=True, capture_output=True, check=True).stdout.strip()
+
+        target = root / "web-selfhost"
+        target.mkdir()
+        (target / web_upgrade.MARK).write_text("source /old/web\n", encoding="utf-8")
+        manifest = {"environment": {"COVEY_WEB_SELFHOST_DIR": str(target / "app")}}
+        release = root / "releases" / sha[:8]
+        said = []
+
+        # Exit 0 WITHOUT updating .covey-selfhost-build mark must fail rather than report DONE.
+        noop_run = lambda argv, **kw: subprocess.CompletedProcess(argv, 0)  # noqa: E731
+        outcome = web_upgrade.update(self.home, manifest, release, said.append, run=noop_run, core_repo=repo, core_ref=sha)
+        self.assertEqual(outcome, web_upgrade.FAILED)
+        self.assertTrue((release / "web" / "deploy" / "selfhost" / "build.sh").is_file())
+        self.assertTrue(any("未更新目标版本标记" in line for line in said), said)
+
+        # Real update that writes the matching target mark succeeds with DONE.
+        def good_run(argv, **kw):
+            (target / web_upgrade.MARK).write_text(f"covey web selfhost build; source {release / 'web'}\n", encoding="utf-8")
+            return subprocess.CompletedProcess(argv, 0)
+
+        said.clear()
+        outcome_ok = web_upgrade.update(self.home, manifest, release, said.append, run=good_run)
+        self.assertEqual(outcome_ok, web_upgrade.DONE)
+        self.assertTrue(web_upgrade.current(web_upgrade.plan(manifest, release), release))
+
+        # Bad core_ref fails cleanly with FAILED.
+        said.clear()
+        outcome_bad = web_upgrade.update(self.home, manifest, root / "releases" / "bad", said.append,
+                                         run=noop_run, core_repo=repo, core_ref="0" * 40)
+        self.assertEqual(outcome_bad, web_upgrade.FAILED)
+        self.assertTrue(any("归档目标核心失败" in line for line in said), said)

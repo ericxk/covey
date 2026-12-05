@@ -338,6 +338,19 @@ def available(status) -> bool:
                                            or (bool(web) and not web.get("current") and not web.get("manual")))
 
 
+def _web_failure_detail(tail: list[str]) -> str:
+    """Return the latest explicit web-upgrade failure reason from ``tail`` when not superseded by a later web success."""
+    for line in reversed(tail):
+        if line.startswith("[网页] 更新好了"):
+            return ""
+        if line.startswith("[网页] 没更新上"):
+            why = line.removeprefix("[网页]").strip()
+            if why.startswith("没更新上") and "：" in why:
+                why = why.split("：", 1)[1].strip()
+            return why or "请查看日志"
+    return ""
+
+
 def outcome(run) -> tuple:
     """(state, message) of an upgrade from the page or CLI that ended, by its exit code and the last lines it said.
     The message is the detail only: the page says the state itself (上次更新好了, 只更新了机器人, 没更新成)."""
@@ -345,18 +358,24 @@ def outcome(run) -> tuple:
 
     def said(*starts):
         return next((line for line in reversed(tail) if line.startswith(starts)), "")
+
+    web_fail = _web_failure_detail(tail)
     if code == 0:
+        if run.get("web_failed") is True or web_fail:
+            return PARTIAL, web_fail or "网页未更新成功，请查看日志"
         if run.get("by") == "cli":
             if run.get("scope") == "bridge":
                 return DONE, "服务已通过命令行更新"
             return DONE, "服务与网页已通过命令行更新" + ("，刷新页面即可生效" if said("[网页] 更新好了") else "")
         return DONE, "服务与网页均已更新" + ("，刷新页面即可生效" if said("[网页] 更新好了") else "")
     if code == WEB_UNDONE:
-        why = said("[网页] 没更新上", "[网页]").removeprefix("[网页]").strip()
+        why = web_fail or said("[网页]").removeprefix("[网页]").strip()
         if why.startswith("没更新上") and "：" in why:
             why = why.split("：", 1)[1].strip()  # "没更新上（Bridge 已经是新版，不用回滚）：<原因>"
         return PARTIAL, why or "请查看日志"
     if code == DEPLOY_RUNNING:
+        if web_fail:
+            return PARTIAL, web_fail
         return FAILED, "已有部署任务运行中，请等待结束后重试"
     why = said("停在这里", "预检没过", "部署没有全部通过") or (tail[-1] if tail else "")
     cleaned_why = clean_web_text(why, 300)
@@ -574,12 +593,13 @@ class SelfUpgrade:
             checked_at = float(status.get("checked_at") or 0)
             run_at = float(last["at"] or 0)
             live = upgrader.normalize_release(shown["live"])
-            if live and checked_at > run_at:
+            if live and checked_at > run_at and not status.get("error"):
                 web = shown["web"]
                 web_ok = web is None or web["current"] or web["manual"]
+                web_caught_up = web is None or web["current"]
                 run_from = upgrader.normalize_release(run.get("from"))
                 run_to = upgrader.normalize_release(run.get("to"))
-                if last["state"] == PARTIAL and (web_ok or (run_to and live != run_to)):
+                if last["state"] == PARTIAL and (web_caught_up or (run_to and live != run_to)):
                     last = None
                 elif last["state"] == FAILED and (
                     (run_from and live != run_from) or (run_to and live == run_to and web_ok)

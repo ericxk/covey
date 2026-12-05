@@ -38,9 +38,10 @@ class DeployTest(unittest.TestCase):
         npm.chmod(0o755)
         self.out = self.tmp / "out"
         self.env = {"PATH": f"{bin_dir}:{os.environ['PATH']}", "FAKE_LARK_STATE": str(self.tmp / "fake.json"), "FAKE_OWNER": OWNER}
-        self.saved_env = {k: os.environ.get(k) for k in ("PATH", "FAKE_LARK_STATE", "FAKE_OWNER", "FAKE_FAIL", "FAKE_RELEASE", "FAKE_MULTIENV", "FAKE_NPM_VERSION", "FAKE_OLD_CLI")}
+        self.saved_env = {k: os.environ.get(k) for k in ("PATH", "FAKE_LARK_STATE", "FAKE_OWNER", "FAKE_FAIL", "FAKE_RELEASE",
+                                                         "FAKE_MULTIENV", "FAKE_NPM_VERSION", "FAKE_OLD_CLI", "FAKE_GIT_URL", "FAKE_APP_TYPE")}
         os.environ.update(self.env)
-        for k in ("FAKE_FAIL", "FAKE_RELEASE", "FAKE_MULTIENV", "FAKE_NPM_VERSION", "FAKE_OLD_CLI"):
+        for k in ("FAKE_FAIL", "FAKE_RELEASE", "FAKE_MULTIENV", "FAKE_NPM_VERSION", "FAKE_OLD_CLI", "FAKE_GIT_URL", "FAKE_APP_TYPE"):
             os.environ.pop(k, None)
         self.addCleanup(self.restore_env)
 
@@ -304,6 +305,136 @@ class DeployTest(unittest.TestCase):
         code, text = self.run_deploy("--yes")
         self.assertEqual(code, 0, text)
         self.assertEqual([c.split()[1] for c in self.writes()].count("+create"), 1)
+
+    def _seed_remote_repo(self, *, with_spark_meta: bool = True) -> Path:
+        seed = self.tmp / f"seed-{'meta' if with_spark_meta else 'nometa'}"
+        remote = self.tmp / f"remote-{'meta' if with_spark_meta else 'nometa'}.git"
+        seed.mkdir(exist_ok=True)
+        (seed / "README.md").write_text("existing\n", encoding="utf-8")
+        if with_spark_meta:
+            (seed / ".spark").mkdir(exist_ok=True)
+            (seed / ".spark" / "meta.json").write_text(json.dumps({"app_id": "app_demo01"}), encoding="utf-8")
+        git_env = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.com",
+                   "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.com"}
+        subprocess.run(["git", "init", "-q", "-b", "sprint/default"], cwd=seed, env=git_env, check=True)
+        subprocess.run(["git", "add", "-A"], cwd=seed, env=git_env, check=True)
+        subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=seed, env=git_env, check=True)
+        subprocess.run(["git", "clone", "-q", "--bare", str(seed), str(remote)], env=git_env, check=True)
+        return remote
+
+    def test_reuses_existing_web_key_txt_and_incrementally_merges_web_json(self):
+        self.out.mkdir(parents=True, exist_ok=True)
+        key_path = self.out / "web-key.txt"
+        key_path.write_text("prod-secret-keep-intact\n", encoding="utf-8")
+        key_path.chmod(0o600)
+        web_json = self.out / "web.json"
+        web_json.write_text(json.dumps({
+            "base_url": "https://old.example.com/app/app_demo01/openapi",
+            "key_file": str(key_path),
+            "push_seconds": 1,
+            "poll_seconds": 0.5,
+            "direct": True,
+            "custom_note": "keep",
+        }), encoding="utf-8")
+        web_json.chmod(0o600)
+        (self.out / "miaoda-deploy.json").write_text(json.dumps({
+            "app_id": "app_demo01", "adopted": True, "database": True, "schema": True, "env": True, "scope": True,
+        }), encoding="utf-8")
+        # Even without --key-file and without state["key"], existing web-key.txt is reused and web.json fields stay intact.
+        code, text = self.run_deploy("--yes", "--web-config", str(web_json))
+        self.assertEqual(code, 0, text)
+        self.assertEqual(self.fake()["keys"], [])
+        self.assertNotIn("+openapi-key-create", " ".join(self.writes()))
+        self.assertNotIn("prod-secret-keep-intact", text)
+        self.assertEqual(key_path.read_text(encoding="utf-8").strip(), "prod-secret-keep-intact")
+        merged = json.loads(web_json.read_text(encoding="utf-8"))
+        self.assertEqual(merged["direct"], True)
+        self.assertEqual(merged["poll_seconds"], 0.5)
+        self.assertEqual(merged["push_seconds"], 1)
+        self.assertEqual(merged["custom_note"], "keep")
+        self.assertEqual(merged["key_file"], str(key_path))
+        self.assertEqual(merged["base_url"], "https://fake.example.com/app/app_demo01/openapi")
+        self.assertEqual(merged["page_url"], "https://fake.example.com/app/app_demo01")
+        self.assertEqual(stat.S_IMODE(web_json.stat().st_mode), 0o600)
+
+    def test_discovers_web_key_txt_in_out_dir_and_rejects_empty_key_or_corrupt_web_json(self):
+        self.out.mkdir(parents=True, exist_ok=True)
+        key_path = self.out / "web-key.txt"
+        key_path.write_text("existing-key-in-outdir\n", encoding="utf-8")
+        key_path.chmod(0o600)
+        code, text = self.run_deploy("--yes")
+        self.assertEqual(code, 0, text)
+        self.assertEqual(self.fake()["keys"], [])
+        self.assertEqual(json.loads((self.out / "web.json").read_text(encoding="utf-8"))["key_file"], str(key_path))
+
+        # Corrupt web.json must fail cleanly with exit 2 and never be overwritten.
+        (self.out / "web.json").write_text("{corrupt", encoding="utf-8")
+        code, text = self.run_deploy("--yes")
+        self.assertEqual(code, 2, text)
+        self.assertIn("无法解析", text)
+        self.assertEqual((self.out / "web.json").read_text(encoding="utf-8"), "{corrupt")
+
+    def test_migrated_existing_repo_and_git_url_bypass_npm_12_init(self):
+        os.environ["FAKE_NPM_VERSION"] = "12.2.1"
+        remote = self._seed_remote_repo(with_spark_meta=False)
+        self.out.mkdir(parents=True, exist_ok=True)
+        (self.out / "web-key.txt").write_text("existing-key\n", encoding="utf-8")
+        (self.out / "miaoda-deploy.json").write_text(json.dumps({
+            "app_id": "app_demo01", "adopted": True, "database": True, "schema": True, "env": True, "scope": True,
+        }), encoding="utf-8")
+        repo_dir = self.out / "repo" / "app_demo01"
+        repo_dir.parent.mkdir(parents=True, exist_ok=True)
+        subprocess.run(["git", "clone", "-q", "-b", "sprint/default", str(remote), str(repo_dir)], check=True)
+        code, text = self.run_deploy("--yes")
+        self.assertEqual(code, 0, text)
+        self.assertNotIn("+init", " ".join(self.writes()))
+        self.assertIn("推上去了", text)
+
+        # Clone from git_url returned by apps +get when local repo does not exist yet (still under npm 12).
+        subprocess.run(["rm", "-rf", str(repo_dir)], check=True)
+        os.environ["FAKE_GIT_URL"] = str(remote)
+        code, text = self.run_deploy("--yes")
+        self.assertEqual(code, 0, text)
+        self.assertNotIn("+init", " ".join(self.writes()))
+        self.assertTrue((repo_dir / ".git").exists())
+
+    def test_release_failure_canceled_unpushed_commit_and_corrupt_state_behave_safely(self):
+        os.environ["FAKE_RELEASE"] = "failed"
+        code, text = self.run_deploy("--yes")
+        self.assertEqual(code, 1, text)
+        self.assertIn("发布失败", text)
+        self.assertIn("vite build failed", text)
+        self.assertFalse((self.out / "web.json").exists())
+
+        # Canceled release terminates immediately with exit 1 instead of polling to timeout.
+        os.environ["FAKE_RELEASE"] = "canceled"
+        code, text = self.run_deploy("--yes")
+        self.assertEqual(code, 1, text)
+        self.assertIn("canceled", text)
+
+        # Release-create API error returns exit 1.
+        os.environ.pop("FAKE_RELEASE", None)
+        os.environ["FAKE_FAIL"] = "release_create"
+        code, text = self.run_deploy("--yes")
+        self.assertEqual(code, 1, text)
+
+        # Unpushed local commit (ahead of origin/sprint/default) is pushed on retry even when working tree is clean.
+        os.environ.pop("FAKE_FAIL", None)
+        repo_dir = self.out / "repo" / "app_demo01"
+        git_env = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.com",
+                   "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.com"}
+        subprocess.run(["git", "-C", str(repo_dir), "commit", "-q", "--allow-empty", "-m", "pending local"], env=git_env, check=True)
+        local_head = subprocess.run(["git", "-C", str(repo_dir), "rev-parse", "HEAD"], text=True, capture_output=True, check=True).stdout.strip()
+        code, text = self.run_deploy("--yes")
+        self.assertEqual(code, 0, text)
+        remote_head = subprocess.run(["git", "-C", str(repo_dir), "rev-parse", "origin/sprint/default"], text=True, capture_output=True, check=True).stdout.strip()
+        self.assertEqual(remote_head, local_head)
+
+        # Corrupt miaoda-deploy.json returns exit 2 cleanly.
+        (self.out / "miaoda-deploy.json").write_text("[]", encoding="utf-8")
+        code, text = self.run_deploy("--yes")
+        self.assertEqual(code, 2, text)
+        self.assertIn("不是 JSON 对象", text)
 
     # ---- 私聊顶栏的「工作台」标签 ----
 

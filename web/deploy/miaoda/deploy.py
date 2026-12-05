@@ -62,6 +62,8 @@ MIRROR_DIRS = ("client", "server", "shared")
 OVERLAY_EXCLUDE = ("server/selfhost/**", "client/src/selfhost/**", "client/selfhost/**", "*.selfhost.*", "scripts/*.test.mjs")
 RELEASE_WAIT_SECONDS = 900
 OWNER_UID_RE = re.compile(r"^\d{6,32}$")
+TERMINAL_FAIL_STATUSES = frozenset({"failed", "canceled", "cancelled", "rejected", "error", "aborted"})
+KEY_FILE_CANDIDATES = ("web-key.txt", "web-openapi.key")
 
 
 class StepFailed(Exception):
@@ -80,6 +82,7 @@ class Ctx:
     state: dict = field(default_factory=dict)
     log: list = field(default_factory=list)
     bot_profile: str = ""  # 建标签用的机器人 profile，只在内存里
+    repo_url: str = ""  # 从 apps +get 读到的应用仓库地址，只在内存里
 
     def save(self) -> None:
         if self.args.dry_run:
@@ -255,6 +258,11 @@ def step_app(ctx: Ctx) -> None:
             app = (data(cli(ctx, "apps", "+get", "--app-id", ctx.state["app_id"])).get("app") or {})
             if app.get("app_type") not in (None, "", "full_stack"):
                 raise StepFailed(f"应用 {ctx.state['app_id']} 不是全栈应用（{app.get('app_type')}）。", 2)
+            for field_name in ("git_url", "repository_url", "repo_url"):
+                found_url = str(app.get(field_name) or "").strip()
+                if found_url:
+                    ctx.repo_url = found_url
+                    break
         say(f"1. 应用：用已有的 {ctx.state['app_id']}")
         return
     env = cli(ctx, "apps", "+create", "--app-type", "full_stack", "--name", a.name,
@@ -289,34 +297,84 @@ def step_database(ctx: Ctx) -> None:
     say("2. 数据库：开好了")
 
 
+def is_ready_repo(repo: Path) -> bool:
+    """判断本地妙搭仓库目录是否已是可用的 git 检出（支持 +init 初始化结果与已有仓库直接迁入）。"""
+    if not (repo / ".git").exists():
+        return False
+    try:
+        origin = subprocess.run(["git", "-C", str(repo), "remote", "get-url", "origin"], text=True, capture_output=True)
+    except OSError:
+        return False
+    if origin.returncode != 0 or not origin.stdout.strip():
+        return False
+    if (repo / ".spark" / "meta.json").is_file():
+        return True
+    try:
+        head = subprocess.run(["git", "-C", str(repo), "rev-parse", "--verify", "--quiet", "HEAD"], text=True, capture_output=True)
+    except OSError:
+        return False
+    return head.returncode == 0 and bool(head.stdout.strip())
+
+
+def clone_existing_repo(ctx: Ctx, repo: Path, git_url: str) -> None:
+    """已有妙搭应用通过 git clone 迁入本地仓库，避免触发依赖 npm <= 11 的 +init 模板初始化。"""
+    cli(ctx, "apps", "+git-credential-init", "--app-id", ctx.state["app_id"], write=True)
+    try:
+        proc = subprocess.run(["git", "clone", "-q", "-b", BRANCH, git_url, str(repo)], text=True, capture_output=True)
+    except OSError as exc:
+        raise StepFailed(f"git clone 失败：{exc}", 2) from None
+    if proc.returncode != 0:
+        raise StepFailed(f"git clone 失败：{(proc.stderr or proc.stdout).strip()[-400:]}")
+
+
 def step_code(ctx: Ctx) -> None:
     app = ctx.state["app_id"]
     work = ctx.out_dir / "repo"
     repo = work / app
+    ready = is_ready_repo(repo)
+    git_url = (ctx.repo_url or str(ctx.state.get("git_url") or "")).strip()
     if ctx.args.dry_run:
-        say(f"3. 代码：[不执行] 在 {work} 下 lark-cli apps +init --app-id {app} --dir {app}，覆盖 web/，git commit，git push origin {BRANCH}")
+        if ready:
+            say(f"3. 代码：[不执行] 复用已有应用仓库 {repo}，拉取 {BRANCH}，覆盖 web/，git commit，git push origin {BRANCH}")
+        elif git_url:
+            say(f"3. 代码：[不执行] 克隆已有应用仓库到 {repo}，覆盖 web/，git commit，git push origin {BRANCH}")
+        else:
+            say(f"3. 代码：[不执行] 在 {work} 下 lark-cli apps +init --app-id {app} --dir {app}，覆盖 web/，git commit，git push origin {BRANCH}")
         return
-    if not (repo / ".spark" / "meta.json").is_file():
-        major = npm_major()
-        if major >= 12:
-            raise StepFailed(f"本机是 npm {major}：妙搭的初始化（lark-cli apps +init 里用 npx 拉模板）还不认 npm 12 起的 `npm pack --json` 输出，"
-                             "会报“npm pack 未返回 filename”。先临时换 npm 11 或更低（如 `npm i -g npm@11`，或把 npm 11 放到 PATH 前面）再重跑，"
-                             "已建好的应用会接着用。", 2)
+    if not ready:
         if repo.exists():  # 上次 +init 半路失败留下的目录：挪开，不删
             repo.rename(repo.with_name(f"{app}.failed-{int(time.time())}"))
         work.mkdir(parents=True, exist_ok=True)
-        cli(ctx, "apps", "+init", "--app-id", app, "--dir", app, write=True, cwd=work)
-    git(repo, "checkout", BRANCH)
+        if git_url:
+            clone_existing_repo(ctx, repo, git_url)
+        else:
+            major = npm_major()
+            if major >= 12:
+                raise StepFailed(f"本机是 npm {major}：妙搭的初始化（lark-cli apps +init 里用 npx 拉模板）还不认 npm 12 起的 `npm pack --json` 输出，"
+                                 "会报“npm pack 未返回 filename”。先临时换 npm 11 或更低（如 `npm i -g npm@11`，或把 npm 11 放到 PATH 前面）再重跑，"
+                                 f"已建好的应用也可把妙搭仓库直接克隆到 {repo}（或在进度文件写 git_url）以跳过 +init。", 2)
+            cli(ctx, "apps", "+init", "--app-id", app, "--dir", app, write=True, cwd=work)
+    has_branch = subprocess.run(["git", "-C", str(repo), "rev-parse", "--verify", "--quiet", f"refs/heads/{BRANCH}"],
+                                text=True, capture_output=True).returncode == 0
+    if has_branch:
+        git(repo, "checkout", BRANCH)
+    else:
+        git(repo, "checkout", "-B", BRANCH, f"origin/{BRANCH}")
     git(repo, "pull", "--ff-only", "origin", BRANCH, retry_credentials=ctx)
     sync_avatars()
     overlay(WEB, repo)
     git(repo, "add", "-A")
     git(repo, "add", "-f", "--", *FORCED)
-    if git(repo, "status", "--porcelain").strip():
+    dirty = bool(git(repo, "status", "--porcelain").strip())
+    if dirty:
         # 应用仓库自带的提交前检查用的是模板装的依赖（+init 只装模板的），我们多出来的依赖（@tiptap 等）会被当成找不到而误报；
         # 同样的 lint、类型检查和单测已在 web/ 上跑过，所以这里跳过它。妙搭构建时会按我们的 package.json 装全依赖。
         git(repo, "-c", "user.name=Covey 部署", "-c", "user.email=covey-deploy@users.noreply.github.com",
             "commit", "-q", "--no-verify", "-m", f"部署 Covey 网页工作台（web/ {web_revision()}）")
+    ahead = subprocess.run(["git", "-C", str(repo), "rev-list", "--count", f"origin/{BRANCH}..HEAD"],
+                           text=True, capture_output=True)
+    unpushed = ahead.returncode == 0 and ahead.stdout.strip().isdigit() and int(ahead.stdout.strip()) > 0
+    if dirty or unpushed:
         git(repo, "push", "origin", f"HEAD:{BRANCH}", retry_credentials=ctx)
         ctx.state["code_changed"] = True
     else:
@@ -365,10 +423,16 @@ def web_revision() -> str:
 
 
 def git(repo: Path, *argv: str, retry_credentials: Ctx | None = None) -> str:
-    proc = subprocess.run(["git", "-C", str(repo), *argv], text=True, capture_output=True)
+    try:
+        proc = subprocess.run(["git", "-C", str(repo), *argv], text=True, capture_output=True)
+    except OSError as exc:
+        raise StepFailed(f"git {' '.join(argv[:2])} 启动失败：{exc}", 2) from None
     if proc.returncode != 0 and retry_credentials is not None:  # 平台的 git 凭证过期：刷新一次再试
         cli(retry_credentials, "apps", "+git-credential-init", "--app-id", retry_credentials.state["app_id"], write=True)
-        proc = subprocess.run(["git", "-C", str(repo), *argv], text=True, capture_output=True)
+        try:
+            proc = subprocess.run(["git", "-C", str(repo), *argv], text=True, capture_output=True)
+        except OSError as exc:
+            raise StepFailed(f"git {' '.join(argv[:2])} 启动失败：{exc}", 2) from None
     if proc.returncode != 0:
         raise StepFailed(f"git {' '.join(argv[:2])} 失败：{(proc.stderr or proc.stdout).strip()[-400:]}")
     return proc.stdout
@@ -376,7 +440,10 @@ def git(repo: Path, *argv: str, retry_credentials: Ctx | None = None) -> str:
 
 def sync_avatars() -> None:
     """头像只有核心 covey/assets/avatars/ 一份，web/client/src/cv/avatars/ 是从它拷来的；覆盖进应用仓库前先拷一遍。"""
-    proc = subprocess.run(["node", str(WEB / "scripts" / "sync-avatars.mjs")], text=True, capture_output=True)
+    try:
+        proc = subprocess.run(["node", str(WEB / "scripts" / "sync-avatars.mjs")], text=True, capture_output=True)
+    except OSError as exc:
+        raise StepFailed(f"拷头像失败：{exc}（需要 node，且要在 covey 仓库里的 web/ 跑本脚本）", 2) from None
     if proc.returncode != 0:
         raise StepFailed(f"拷头像失败：{(proc.stderr or proc.stdout).strip()[-400:]}（要在 covey 仓库里的 web/ 跑本脚本）", 2)
 
@@ -523,11 +590,57 @@ def step_env(ctx: Ctx, uid: str) -> None:
     say("5. 环境变量：COVEY_OWNER_USER_ID 写好了（dev、online）")
 
 
+def web_config_path(ctx: Ctx) -> Path:
+    return Path(ctx.args.web_config) if ctx.args.web_config else ctx.out_dir / "web.json"
+
+
+def has_valid_key_file(path: Path) -> bool:
+    """检查密钥文件存在且非空（只读检查，从不打印或回传内容）。"""
+    try:
+        return path.is_file() and path.stat().st_size > 0 and bool(path.read_text(encoding="utf-8", errors="ignore").strip())
+    except OSError:
+        return False
+
+
+def resolve_key_file(ctx: Ctx) -> Path:
+    """未显式传 --key-file 时，优先发现并复用现有 web.json、进度文件或同目录下有效的密钥文件。"""
+    if ctx.args.key_file:
+        return Path(ctx.args.key_file)
+    configured: list[Path] = []
+    cfg_path = web_config_path(ctx)
+    if cfg_path.is_file():
+        try:
+            loaded = json.loads(cfg_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            loaded = None
+        if isinstance(loaded, dict):
+            raw = str(loaded.get("key_file") or "").strip()
+            if raw:
+                p = Path(raw)
+                configured.append(p if p.is_absolute() else (cfg_path.parent / p))
+    state_raw = str(ctx.state.get("key_file") or "").strip()
+    if state_raw:
+        p = Path(state_raw)
+        if p not in configured:
+            configured.append(p)
+    candidates = list(configured)
+    for name in KEY_FILE_CANDIDATES:
+        cand = ctx.out_dir / name
+        if cand not in candidates:
+            candidates.append(cand)
+    for cand in candidates:
+        if has_valid_key_file(cand):
+            return cand
+    return configured[0] if configured else ctx.out_dir / "web-openapi.key"
+
+
 def step_key(ctx: Ctx) -> None:
     app = ctx.state["app_id"]
-    key_file = Path(ctx.args.key_file) if ctx.args.key_file else ctx.out_dir / "web-openapi.key"
+    key_file = resolve_key_file(ctx)
     ctx.state["key_file"] = str(key_file)
-    if ctx.state.get("key") and key_file.is_file():
+    if has_valid_key_file(key_file):
+        ctx.state["key"] = True
+        ctx.save()
         say(f"6. 开放接口密钥：已有（{key_file}）")
         return
     if not ctx.args.dry_run:
@@ -574,7 +687,7 @@ def step_release(ctx: Ctx) -> None:
     release_id = str(rel.get("release_id") or "")
     status, info = str(rel.get("status") or ""), rel
     deadline = time.time() + ctx.args.release_wait
-    while status not in ("finished", "failed") and release_id:
+    while status not in ("finished", *TERMINAL_FAIL_STATUSES) and release_id:
         node = (info.get("current_node_info") or {}) if isinstance(info, dict) else {}
         if node.get("current_status") == "PENDING":
             url = ((node.get("result") or {}).get("approval_url") or "")
@@ -587,10 +700,16 @@ def step_release(ctx: Ctx) -> None:
         time.sleep(ctx.args.poll_seconds)
         got = data(cli(ctx, "apps", "+release-get", "--app-id", app, "--release-id", release_id))
         info = got.get("release") if isinstance(got.get("release"), dict) else got
-        status = str(info.get("status") or "")
+        status = str(info.get("status") or "").lower()
     if status != "finished":
         logs = info.get("error_logs") if isinstance(info, dict) else None
-        raise StepFailed(f"7. 发布失败（{release_id}）：" + (json.dumps(logs, ensure_ascii=False)[:600] if logs else "服务端没给原因，去妙搭后台看发布记录。"))
+        status_note = f"状态 {status}，" if status else ""
+        if logs:
+            raw_logs = json.dumps(logs, ensure_ascii=False)
+            detail = (raw_logs[:599] + "…") if len(raw_logs) > 600 else raw_logs
+        else:
+            detail = "服务端没给原因，去妙搭后台看发布记录。"
+        raise StepFailed(f"7. 发布失败（{release_id or '无 release_id'}）：{status_note}{detail}")
     online_url = str(info.get("online_url") or "")
     ctx.state["release"] = {"release_id": release_id, "status": "finished", "online_url": online_url, "commit": ctx.state.get("commit")}
     ctx.save()
@@ -616,21 +735,51 @@ def base_url(online_url: str, app_id: str) -> str:
 
 
 def step_config(ctx: Ctx) -> None:
-    path = Path(ctx.args.web_config) if ctx.args.web_config else ctx.out_dir / "web.json"
+    path = web_config_path(ctx)
     online = (ctx.state.get("release") or {}).get("online_url") or ""
     url = base_url(online, ctx.state["app_id"])
     if ctx.args.dry_run:
-        say(f"9. Covey 配置：[不执行] 写 {path}：base_url 由发布后的线上地址推出（https://<域名>/app/<应用 ID>/openapi），page_url 是线上地址本身，key_file 指向密钥文件")
+        mode = "增量合并（保留 direct、poll_seconds 等既有参数）" if path.is_file() else "写"
+        say(f"9. Covey 配置：[不执行] {mode} {path}：base_url 由发布后的线上地址推出（https://<域名>/app/<应用 ID>/openapi），page_url 是线上地址本身，key_file 指向密钥文件")
         return
     if not url:
         raise StepFailed("发布完成了，但没拿到线上地址，推不出 base_url：在妙搭后台看应用地址，按 web/README.md 手写 web.json。")
-    # page_url：飞书卡片上「打开网页」按钮打开的地址（Covey core/web_sync.py 的 page_url）
-    cfg = {"base_url": url, "key_file": ctx.state["key_file"], "push_seconds": 1, "poll_seconds": 1, "page_url": online}
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(cfg, ensure_ascii=False, indent=1) + "\n")
+    existing: dict | None = None
+    existing_mode: int | None = None
+    if path.exists():
+        try:
+            existing_mode = path.stat().st_mode & 0o777
+            loaded = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            raise StepFailed(f"现有配置 {path} 无法解析（{exc}），停下不覆盖：先修复或备份后再重跑。", 2) from None
+        if not isinstance(loaded, dict):
+            raise StepFailed(f"现有配置 {path} 不是 JSON 对象，停下不覆盖：先修复或备份后再重跑。", 2)
+        existing = loaded
+    # 增量合并：保留 direct、poll_seconds、push_seconds 等现网运行参数，只更新发版产出的地址与密钥路径
+    cfg = dict(existing) if existing is not None else {}
+    cfg["base_url"] = url
+    cfg["key_file"] = ctx.state["key_file"]
+    cfg.setdefault("push_seconds", 1)
+    cfg.setdefault("poll_seconds", 1)
+    cfg["page_url"] = online
+    if existing != cfg:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=".web-config-")
+        try:
+            if existing_mode is not None:
+                os.fchmod(fd, existing_mode)
+            with os.fdopen(fd, "w", encoding="utf-8") as out:
+                out.write(json.dumps(cfg, ensure_ascii=False, indent=1) + "\n")
+            os.replace(tmp_name, path)
+        except BaseException:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+            raise
     ctx.state["web_config"] = str(path)
     ctx.save()
-    say(f"9. Covey 配置：写好了 {path}")
+    say(f"9. Covey 配置：{'已保留且无需修改' if existing == cfg else '写好了'} {path}")
     say("\n最后一步（在 Covey 这边）：服务清单里设 COVEY_WEB=1 和 COVEY_WEB_CONFIG=" + str(path)
         + "，再重新注册服务（docs/configuration.md「改开关三步」）。一两分钟内网页上就有你私聊里最近的话题。")
     say(f"网页地址：{online}")
@@ -927,7 +1076,15 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     ctx = Ctx(args=a, out_dir=out_dir, state_path=out_dir / "miaoda-deploy.json")
     if ctx.state_path.is_file():
-        ctx.state = json.loads(ctx.state_path.read_text())
+        try:
+            loaded_state = json.loads(ctx.state_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            say(f"进度文件 {ctx.state_path} 无法解析（{exc}）：先修复或备份后再重跑。")
+            return 2
+        if not isinstance(loaded_state, dict):
+            say(f"进度文件 {ctx.state_path} 不是 JSON 对象：先修复或备份后再重跑。")
+            return 2
+        ctx.state = loaded_state
     if a.only_chat_tab:
         say(("【只看不做】" if a.dry_run else "") + "只补建私聊顶栏的「工作台」标签")
         step_chat_tab(ctx)

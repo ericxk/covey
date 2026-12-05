@@ -143,7 +143,10 @@ def main():
             s["created"] = True
             out({"ok": True, "data": {"app": {"app_id": APP, "name": opt(args, "--name")}}})
         if cmd == "+get":
-            out({"ok": True, "data": {"app": {"app_id": opt(args, "--app-id"), "app_type": "full_stack"}}})
+            app_info = {"app_id": opt(args, "--app-id"), "app_type": os.environ.get("FAKE_APP_TYPE", "full_stack")}
+            if os.environ.get("FAKE_GIT_URL"):
+                app_info["git_url"] = os.environ["FAKE_GIT_URL"]
+            out({"ok": True, "data": {"app": app_info}})
         if cmd == "+features":
             out({"ok": True, "data": {"features": [{"name": "database", "enabled": s["db"]}]}})
         if cmd == "+feature-enable":
@@ -180,6 +183,8 @@ def main():
             out({"ok": True, "data": {"items": s["keys"]}})
         if cmd == "+openapi-key-create":
             s["keys"].append({"name": opt(args, "--name"), "key_preview": "****abcd", "scope_all": "--scope-all" in args})
+            if os.environ.get("FAKE_FAIL") == "empty_key":
+                out({"ok": True, "data": {"api_key": ""}})
             out({"ok": True, "data": {"api_key": "fake-secret-abcd"}})
         if cmd == "+release-create" and "--help" in args:
             flags = "  --app-id string\n  --branch string\n" + ("" if os.environ.get("FAKE_OLD_CLI") else "  --apply-reason string\n")
@@ -189,6 +194,8 @@ def main():
             if os.environ.get("FAKE_OLD_CLI") and "--apply-reason" in args:
                 print("Error: unknown flag: --apply-reason", file=sys.stderr)
                 sys.exit(1)
+            if os.environ.get("FAKE_FAIL") == "release_create":
+                fail("release_error", "release create rejected")
             s["polls"] = 0
             if os.environ.get("FAKE_RELEASE") == "pending":
                 out({"ok": True, "data": {"release_id": "rel1", "status": "pending",
@@ -196,7 +203,13 @@ def main():
             out({"ok": True, "data": {"release_id": "rel1", "status": "publishing", "sync": False}})
         if cmd == "+release-get":
             s["polls"] += 1
-            out({"ok": True, "data": {"release": {"release_id": "rel1", "status": "finished", "online_url": f"https://fake.example.com/app/{APP}"}}})
+            mode = os.environ.get("FAKE_RELEASE", "")
+            app_id = opt(args, "--app-id", APP) or APP
+            if mode == "failed":
+                out({"ok": True, "data": {"release": {"release_id": "rel1", "status": "failed", "error_logs": ["vite build failed"]}}})
+            if mode == "canceled":
+                out({"ok": True, "data": {"release": {"release_id": "rel1", "status": "canceled", "error_logs": ["canceled by user"]}}})
+            out({"ok": True, "data": {"release": {"release_id": "rel1", "status": "finished", "online_url": f"https://fake.example.com/app/{app_id}"}}})
         if cmd == "+access-scope-set":
             s["scope"] = {"scope": opt(args, "--scope"), "targets": json.loads(opt(args, "--targets", "[]"))}
             out({"ok": True, "data": {}})
