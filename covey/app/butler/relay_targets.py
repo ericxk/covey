@@ -21,6 +21,7 @@ from covey.core.store import directory_store
 from covey.core.topics import load_topic, topic_label, topic_origin
 
 PREFIX = "main-"  # A butler tool's synthetic message id (app/butler/butler_topics.py).
+REQUEUE_PREFIX = "requeue-"  # An unread handed supplement queued as its own turn (app/steer/steer_receipts_flow.py).
 RETRY_HOPS = 5
 # Jobs ``_handed_up`` reads up a chain of hand-ons: a project member's turn is two hand-ons below the owner's message (the
 # butler's project_send to the lead, the lead's project_topic_start), the rest is room for an end to a loop of records.
@@ -70,6 +71,11 @@ def _opened(state_dir, message_id, job_id, topic_id):
             return found
         record = butler_opened.by_token(state_dir, token)
         if record:
+            return token, butler_opened.kind_of(record), record
+    if message_id.startswith(REQUEUE_PREFIX):
+        requeued = butler_opened.resolve_requeued(state_dir, message_id, topic_id)
+        if requeued is not None:
+            token, record = requeued
             return token, butler_opened.kind_of(record), record
     found = butler_opened.steered(state_dir, job_id, topic_id)
     return None if found is None else (found[0], "steer", found[1])
@@ -147,15 +153,19 @@ def _handed_up(state_dir, key):
         chat = chat or where
         yield key, record
         message_id = str(record.get("message_id") or "")
-        if not message_id.startswith(PREFIX) and record.get("retry_of"):
+        if not message_id.startswith((PREFIX, REQUEUE_PREFIX)) and record.get("retry_of"):
             message_id = _origin_job(state_dir, record)[0]
-        if not message_id.startswith(PREFIX):
+        if message_id.startswith(PREFIX):
+            token = message_id[len(PREFIX):]
+            key = str(butler_opened.by_token(state_dir, token).get("job_key") or "")
+            if not key:  # The ledger cleared: the topic's own origin names it (``_origin_record``).
+                found = _origin_record(state_dir, record.get("topic_id"), token)
+                key = str(found[2]["job_key"]) if found else ""
+        elif message_id.startswith(REQUEUE_PREFIX):
+            requeued = butler_opened.resolve_requeued(state_dir, message_id, str(record.get("topic_id") or ""))
+            key = str(requeued[1].get("job_key") or "") if requeued is not None else ""
+        else:
             return
-        token = message_id[len(PREFIX):]
-        key = str(butler_opened.by_token(state_dir, token).get("job_key") or "")
-        if not key:  # The ledger cleared: the topic's own origin names it (``_origin_record``).
-            found = _origin_record(state_dir, record.get("topic_id"), token)
-            key = str(found[2]["job_key"]) if found else ""
 
 
 def relay_quote(state_dir, butler_job_key) -> str:
@@ -350,7 +360,7 @@ def _lead_handed(state_dir, job, topic_id, chat, *, outcome=""):
         # Without a quote or project card, still relay unless the hand-on chain itself never reached a real turn in this
         # chat (e.g. a broken loop or a cross-chat parent stopped ``_handed_up`` mid-chain).
         asker = _asker(state_dir, lead_key)
-        if asker is None or origin_message(state_dir, asker).startswith(PREFIX):
+        if asker is None or origin_message(state_dir, asker).startswith((PREFIX, REQUEUE_PREFIX)):
             return None
     return {"chat_id": target_chat, "reply_to": reply_to,
             "label": topic_label(Path(state_dir), topic_id) or "话题", "token": token, "kind": kind,

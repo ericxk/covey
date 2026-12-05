@@ -157,7 +157,8 @@ class TurnDelivery(AnswerParts, QuietDelivery):
         set_failure(None)
         delivered, updated = self.send(final_card, display_text, delivery_text, standalone_verified,
                                        standalone_question)
-        if self.lead_quiet and turn_source.behavior(job).own_delivery:
+        if (self.lead_quiet or (not self.quiet_revisit and not self.in_place and project_loop.should_report_out(self))) \
+                and turn_source.behavior(job).own_delivery:
             project_loop.report_out(self)  # Never raises; its questions still go as cards (deliver_questions).
         if not delivered and quick_held(job):
             # A quick answer that did not go out: its held card now, which says so with 重新投递 (finish_card).

@@ -566,13 +566,31 @@ def room_words(room) -> str:
 
 def report_rows(state_dir, project_id, record, key) -> list:
     """The report notes of the lead's turn ``key`` that go to the owner (``report_out``): ``report`` true and of a kind the
-    project's style lets through (project_lead.reportable), the RETOLD ones left out when the owner was sent the member's
-    result itself (``told_already``): one result, told once."""
+    project's style lets through (project_lead.reportable), the RETOLD ones left out only when they merely retell the
+    topics already relayed or answered in this turn's taken receipts (``told_already``): a note that explicitly reports
+    another member topic is kept."""
     rows = [row for row in record.get("notes") or ()
             if isinstance(row, dict) and row.get("job") == key and row.get("report") is True
             and project_lead.reportable(record.get("style"), row.get("kind")) and str(row.get("text") or "").strip()]
     if any(row.get("kind") in RETOLD for row in rows) and told_already(state_dir, project_id, key):
-        rows = [row for row in rows if row.get("kind") not in RETOLD]
+        told_labels = set()
+        for item in project_lead.taken_receipts(state_dir, project_id, key):
+            label = str(item.get("label") or "").strip()
+            if not label and item.get("thread"):
+                label = str(topic_label(Path(state_dir), str(item["thread"])) or "").strip()
+            if label:
+                told_labels.add(label.upper())
+            if item.get("kind") == collab.RECEIPT_ANSWERED:
+                told_labels.update(match.upper() for match in TOPIC_REF_RE.findall(str(item.get("text") or "")))
+        kept = []
+        for row in rows:
+            if row.get("kind") not in RETOLD:
+                kept.append(row)
+                continue
+            mentioned = {match.upper() for match in TOPIC_REF_RE.findall(str(row.get("text") or ""))}
+            if mentioned and not mentioned.issubset(told_labels):
+                kept.append(row)
+        rows = kept
     return rows
 
 
@@ -654,6 +672,13 @@ def owner_unsteered(state_dir, job, log=None) -> None:
 QUIET_ENDS = ("done", "waiting_user")  # The ends of a wake-up turn whose reply is held back (``silent``).
 
 
+def _wake_delivery_completed(job, turn) -> bool:
+    if (turn.status not in QUIET_ENDS or getattr(turn, "verified_delivery", None) is None
+            or getattr(turn.verified_outcome, "status", "") != "completed"):
+        return False
+    return not (turn.status == "waiting_user" and getattr(job, "paused_question_delivery", None) is not None)
+
+
 def silent(delivery) -> bool:
     """Whether the reply of the turn ``delivery`` (app/turns/turn_delivery.py TurnDelivery) is not to be sent (W1-A C4 ④): the turn
     is a wake-up the owner was not in (``woken``: none of his supplements went into it, W0-2 and P1-8), done with its saved
@@ -664,14 +689,23 @@ def silent(delivery) -> bool:
     words carry that question. Never raises."""
     job, turn = delivery.job, delivery.turn
     try:
-        if not projects.enabled() or not woken(delivery.ctx.state_dir, job):
-            return False
-        if turn.status not in QUIET_ENDS or getattr(turn, "verified_delivery", None) is None \
-                or getattr(turn.verified_outcome, "status", "") != "completed":
-            return False
-        return not (turn.status == "waiting_user" and getattr(job, "paused_question_delivery", None) is not None)
+        return projects.enabled() and woken(delivery.ctx.state_dir, job) and _wake_delivery_completed(job, turn)
     except Exception as exc:  # noqa: BLE001 - the reply goes out as an owner's turn's does
         delivery.runtime.log(f"wake-up reply not held back job=#{job_field(job, 'job_id')}: {type(exc).__name__}")
+        return False
+
+
+def should_report_out(delivery) -> bool:
+    """Whether ``report_out`` should deliver ``project_note(report=True)`` notes for ``delivery``: any completed
+    background wake-up turn (not an owner-start turn), including one that flipped to ``owner_present`` after a
+    mid-turn supplement so report notes already written before the interruption are never silently dropped."""
+    job, turn = delivery.job, delivery.turn
+    try:
+        if not projects.enabled() or not projects.wake_turn(job) or turn_source.origin(job).get("message_id"):
+            return False
+        return _wake_delivery_completed(job, turn)
+    except Exception as exc:  # noqa: BLE001 - falls back to lead_quiet alone
+        delivery.runtime.log(f"wake-up report check failed job=#{job_field(job, 'job_id')}: {type(exc).__name__}")
         return False
 
 
@@ -1187,21 +1221,37 @@ def kept_reply(log, state_dir, project_id, topic, key, record) -> str:
 # (``pending`` in the merge window, ``submitting``), ``sent``, or ``uncertain`` (it may have arrived and is never sent again
 # by itself). ``failed`` and ``unsent`` did not: the lead's report of it is then the owner's way to hear it (§5.4 R3).
 RELAY_TOLD = frozenset({"pending", "submitting", "sent", "uncertain"})
+PENDING_STALE = 180  # A pending merged relay older than this (well past MERGE_SECONDS=20 / flush_stale=40s) is stale.
 RECEIPT_JOB = re.compile(r"的任务 #(\d+) ")  # The task number in a ``thread_end`` receipt's head (``after_runner``).
+TOPIC_REF_RE = re.compile(r"(?<![A-Za-z0-9])T\d+(?![0-9])", re.IGNORECASE)
+
+
+def _relay_record(state_dir, key) -> dict:
+    from covey.app.butler.relay_send import relay_path
+
+    return read_object(relay_path(state_dir, key))
+
+
+def _relay_delivered(saved: dict) -> bool:
+    state = str(saved.get("state") or "")
+    if state == "pending":
+        at = saved.get("at")
+        if isinstance(at, (int, float)) and not isinstance(at, bool) and time.time() - float(at) > PENDING_STALE:
+            return False
+    return state in RELAY_TOLD
 
 
 def relay_state(state_dir, key) -> str:
     """The state of the member turn ``key``'s relay record ('' for none)."""
-    from covey.app.butler.relay_send import relay_path
-
-    return str(read_object(relay_path(state_dir, key)).get("state") or "")
+    return str(_relay_record(state_dir, key).get("state") or "")
 
 
 def relayed_to_owner(state_dir, key) -> bool:
     """Whether the member's turn ``key`` has its conclusion or stop going, or gone, to the owner's top level (RELAY_TOLD):
     by its task runner before the runner ended, or by the Bridge after it (app/butler/butler_relay.py: a turn the owner waits for,
-    app/butler/relay_targets.py awaited_target; a merged relay waits ``pending`` a moment first)."""
-    return relay_state(state_dir, key) in RELAY_TOLD
+    app/butler/relay_targets.py awaited_target; a merged relay waits ``pending`` a moment first; a stale pending record past
+    PENDING_STALE is not counted as delivered)."""
+    return _relay_delivered(_relay_record(state_dir, key))
 
 
 def receipt_job(state_dir, item) -> str:
@@ -1222,11 +1272,15 @@ def receipt_job(state_dir, item) -> str:
 
 def receipt_told(state_dir, item) -> bool:
     """Whether the owner gets the result of the member turn the ``thread_end`` receipt ``item`` is of from its relay: its relay
-    record read now (RELAY_TOLD), not what it said when the receipt was written (§5.4 R3: a relay merged a moment later, or
-    the Bridge's own once the runner is gone; one that failed is not); without a record, what the receipt says (``relayed``)."""
+    record read now (``relayed_to_owner``), not what it said when the receipt was written (§5.4 R3: a relay merged a moment
+    later, or the Bridge's own once the runner is gone; one that failed or went stale is not); without a record, what the
+    receipt says (``relayed``)."""
     key = receipt_job(state_dir, item)
-    state = relay_state(state_dir, key) if key else ""
-    return state in RELAY_TOLD if state else item.get("relayed") is True
+    if key:
+        saved = _relay_record(state_dir, key)
+        if str(saved.get("state") or ""):
+            return _relay_delivered(saved)
+    return item.get("relayed") is True
 
 
 def told_already(state_dir, project_id, key) -> bool:
@@ -1256,6 +1310,7 @@ class ProjectLoop:
         self.mine = threading.local()  # .generation of the look this thread runs.
         self.at, self.moved, self.slowest, self.slow_logged = "", 0.0, ("", 0.0), 0.0
         self.waiting = {}  # project id -> (why, until) of the wake held back last (``waits``): logged once.
+        self.enqueue_waits = {}  # project id -> (failures, until, failed_at) after ``enqueue`` returned False.
 
     def threads(self):
         return ((self.name, self.run),) if projects.enabled() else ()
@@ -1364,13 +1419,30 @@ class ProjectLoop:
         ask = projects.ask_enabled()
         now = time.time() if now is None else now
         kept = []
+        pending_threads = []
+        if ask:
+            state = Path(self.env.state_dir)
+            seen_labels = set()
+            for item in unread(state, record["id"]):
+                kind = item.get("kind")
+                if kind not in ("thread_end", "external_end"):
+                    continue
+                if kind == "thread_end" and receipt_told(state, item):
+                    continue
+                label = str(item.get("label") or "").strip()
+                if not label and item.get("thread"):
+                    label = str(topic_label(state, str(item["thread"])) or "").strip()
+                if label and label not in seen_labels:
+                    seen_labels.add(label)
+                    pending_threads.append(label)
 
         def change(data):
             fresh = data.get("state") == projects.ACTIVE
             data["state"], data["state_reason"] = projects.PAUSED, str(reason)[:200]
             if ask and fresh:
                 data["pause_ask"] = {"reason": reason, "why": pause_words(data, reason, now, idle), "at": now, "choice": "",
-                                     "halted": 0, "card": {}}
+                                     "halted": 0, "card": {},
+                                     **({"pending_threads": pending_threads} if pending_threads else {})}
                 kept.append(True)
         try:
             projects.update(self.env.state_dir, record["id"], change)
@@ -1420,6 +1492,11 @@ class ProjectLoop:
             if due and not lead_busy(state, lead):
                 if self.waits(record, state, pending, now):
                     return  # A wake would only fail (a limit, a backend down); no wake, so nothing for the wakes guard to count either.
+                failed_wait = self.enqueue_waits.get(pid)
+                if failed_wait and now < failed_wait[1] and not any(
+                        item.get("kind") in OWN_WAKES and float(item.get("at") or 0) > failed_wait[2]
+                        for item in pending):
+                    return
                 reason = hold(record, now)
                 return self.pause(record, reason, now) if reason else self.wake(record, now, pending)
             if not due:
@@ -1566,9 +1643,20 @@ class ProjectLoop:
         projects.update(self.env.state_dir, pid, change)
         message = projects.wake_id(pid, mine[0])
         if self.enqueue(record, message, started_by(pending)):
+            self.enqueue_waits.pop(pid, None)
             self.runtime.log(f"project woken project={pid[:8]} message={message}")
         else:
-            self.runtime.log(f"project wake not queued project={pid[:8]} message={message}")
+            def rollback(data):
+                wakes = wakes_of(data)
+                recent = list(wakes["recent"])
+                if recent and recent[-1] == now:
+                    recent.pop()
+                data["wakes"] = {**wakes, "streak": max(0, wakes["streak"] - 1), "recent": recent}
+            projects.update(self.env.state_dir, pid, rollback, stamp=False)
+            fails = self.enqueue_waits.get(pid, (0, 0.0, 0.0))[0] + 1
+            wait = DOWN_LADDER[min(fails, len(DOWN_LADDER)) - 1]
+            self.enqueue_waits[pid] = (fails, now + wait, now)
+            self.runtime.log(f"project wake not queued project={pid[:8]} message={message} backoff={wait}s")
 
     def enqueue(self, record, message, owner="") -> bool:
         """The wake-up turn queued as a message in the lead's topic (an alias makes the message the topic's). ``owner``: the

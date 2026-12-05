@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import time
 from pathlib import Path
 
@@ -29,6 +30,7 @@ CLAIM_SECONDS = 600  # A first call with no record or answer this long after it 
 # A hand-on's synthetic message id: HANDED + its request's token (app/butler/butler_topics.py, app/butler/butler_projects.py project_send;
 # a lead's project_topic_start and project_topic_send go through the butler's own).
 HANDED = "main-"
+REQUEUE_HEX = re.compile(r"[0-9a-f]+")  # Delivery token prefix of ``requeue-<hex>`` (no glob metacharacters).
 
 
 def request_token(request) -> str:
@@ -125,6 +127,59 @@ def steered(state_dir, job_id, topic_id):
                 and (found is None or float(record.get("at") or 0) > float(found[1].get("at") or 0))):
             found = (token, record)
     return found
+
+
+def record_requeued(state_dir, mid, job_id, message_id) -> bool:
+    """Link a handed supplement's requeued turn (``message_id``, ``job_id``) back to its main-thread/opened record so
+    relays and hand-on chains still resolve the original request after an unread supplement becomes its own turn."""
+    if not handed_on(mid):
+        return False
+    token = str(mid)[len(HANDED):]
+    path = folder(state_dir) / (token + ".json")
+    if not path.is_file():
+        return False
+    try:
+        with resource_lock("record", path):
+            update_json(path, lambda saved: {**saved, "requeued_job_id": job_id, "requeued_message_id": str(message_id)},
+                        ensure_ascii=False, indent=1)
+        return True
+    except (Unreadable, OSError):
+        return False
+
+
+def resolve_requeued(state_dir, message_id, topic_id=""):
+    """(token, record) of the main-thread/opened request whose unread supplement was requeued as ``message_id``
+    (``requeue-<delivery prefix>``); checks the ledger first and falls back to the delivery file for older requeues."""
+    requeue_id = str(message_id or "")
+    if not requeue_id.startswith("requeue-"):
+        return None
+    topic = str(topic_id or "")
+    for token, record in sorted(records(state_dir), key=lambda row: row[0] + ".json"):
+        if record.get("requeued_message_id") != requeue_id:
+            continue
+        if topic and topic_of(record) != topic and record.get("lead_topic_id") != topic:
+            continue
+        return token, record
+    prefix = requeue_id[len("requeue-"):]
+    if not REQUEUE_HEX.fullmatch(prefix):
+        return None
+    deliveries = Path(state_dir) / "interaction-deliveries"
+    try:
+        matches = sorted(deliveries.glob(f"{prefix}*.json"))
+    except OSError:
+        return None
+    for path in matches:
+        delivery = read_object(path)
+        mid = str(delivery.get("mid") or "")
+        if not handed_on(mid):
+            continue
+        if topic and str(delivery.get("topic_id") or "") != topic:
+            continue
+        token = mid[len(HANDED):]
+        saved = by_token(state_dir, token)
+        if saved:
+            return token, saved
+    return None
 
 
 def call_key(job_key, tool, title, text, rest=None) -> str:

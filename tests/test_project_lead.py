@@ -341,6 +341,17 @@ class InboxTest(Case):
         self.assertIn("thread_end（T41）：做完了", pack)
         self.assertNotIn("abababab", pack)
 
+    def test_stopped_block_lists_every_receipt_from_an_owner_stopped_batch(self):
+        for i in range(10):
+            project_lead.add_receipt(self.state, PID, "thread_end", f"子话题结果 {i}", at=NOW + i)
+        project_lead.take_receipts(self.state, PID, "lead-1")
+        self.lead_job("lead-1", status="cancelled", cancel_requested_by="card")
+        pack = project_lead.state_pack(self.state, self.reload(), "lead-2", full=False)
+        self.assertIn("它拿到的 10 条回执没读完", pack)
+        for i in range(10):
+            self.assertIn(f"子话题结果 {i}", pack)
+        self.assertNotIn("另有", pack)
+
 
 class RebuildTest(Case):
     def last(self, **fields):

@@ -7,6 +7,7 @@ from __future__ import annotations
 import time
 
 from covey.cards.steer_receipts import INTERRUPT_KIND, REQUEUE_KIND, receipt_card, requeuing, stage_line
+from covey.core import butler_opened
 from covey.core.deliveries import REQUEUE, offers, on_arrival, read_delivery, reconcile, update_delivery
 from covey.core.jobs import find_job_record
 from covey.core.statuses import RUNNING
@@ -195,4 +196,14 @@ class SteerReceiptFlow:
                                        f"requeued job=#{job.job_id}", self.runtime.log)
             except Exception as exc:  # noqa: BLE001 - job is already queued and recorded
                 self.runtime.log(f"requeued reaction not cleared: {type(exc).__name__}")
+        origin_mid = str(record.get("mid") or "")
+        if butler_opened.handed_on(origin_mid):
+            try:
+                butler_opened.record_requeued(ctx.state_dir, origin_mid, job.job_id, job.message_id)
+                if source:
+                    from covey.app.project import project_loop
+
+                    project_loop.owner_turn(ctx.state_dir, ctx.topic_id, chat, job.message_id)
+            except Exception as exc:  # noqa: BLE001 - job is already queued and recorded
+                self.runtime.log(f"requeued hand-on ledger not updated: {type(exc).__name__}")
         return saved

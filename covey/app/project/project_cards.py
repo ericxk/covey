@@ -139,10 +139,18 @@ def update_ask(state_dir, project_id, **fields) -> dict:
 
 
 def ask_note(ask) -> str:
-    """What the pause card says of the topics that were at work: a ``tokens`` pause asked them to stop, a wake guard left them."""
+    """What the pause card says of the topics that were at work and any unrelayed results waiting to be reported."""
+    parts = []
     if ask.get("reason") == "tokens":
-        return f"在做的 {int(ask['halted'])} 个话题已请它们停下。" if type(ask.get("halted")) is int and ask["halted"] > 0 else ""
-    return "在做的话题不受影响，还在继续做。" if ask.get("reason") in projects.WAKE_REASONS else ""
+        if type(ask.get("halted")) is int and ask["halted"] > 0:
+            parts.append(f"在做的 {int(ask['halted'])} 个话题已请它们停下。")
+    elif ask.get("reason") in projects.WAKE_REASONS:
+        parts.append("在做的话题不受影响，还在继续做。")
+    pending = [str(label) for label in ask.get("pending_threads") or () if isinstance(label, str) and label]
+    if pending:
+        shown = "、".join(pending[:5]) + (f" 等 {len(pending)} 个" if len(pending) > 5 else "")
+        parts.append(f"还有 {len(pending)} 条未汇报结果（{shown}），点“继续”后负责人会马上处理。")
+    return "".join(parts)
 
 
 class ProjectCards:

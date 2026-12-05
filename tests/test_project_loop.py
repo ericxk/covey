@@ -513,6 +513,27 @@ class GuardTest(Loop):
             topic_id=LEAD, chat_id=CHAT, message_id=projects.wake_id(PID, 11), job_id=11))
         self.assertEqual(project_loop.wakes_of(self.reload())["idle"], 2)
 
+    def test_a_failed_wake_enqueue_rolls_back_quota_and_backs_off(self):
+        self.autowake()
+        project_lead.add_receipt(self.state, PID, "start", "启动专项", at=NOW)
+        with mock.patch.object(self.loop, "enqueue", return_value=False) as enqueue_mock:
+            self.loop.tick(NOW + 10)
+            wakes = project_loop.wakes_of(self.reload())
+            self.assertEqual((wakes["count"], wakes["streak"], wakes["recent"]), (1, 0, []))
+            self.assertEqual(enqueue_mock.call_count, 1)
+            # Inside backoff window (DOWN_LADDER[0]=60s), stale start receipt must NOT cause a retry loop.
+            self.loop.tick(NOW + 20)
+            self.assertEqual(enqueue_mock.call_count, 1)
+            # A fresh owner_choice receipt arriving AFTER the failed wake bypasses backoff immediately.
+            project_lead.add_receipt(self.state, PID, "owner_choice", "用户点了继续", at=NOW + 25)
+            self.loop.tick(NOW + 30)
+            self.assertEqual(enqueue_mock.call_count, 2)
+        # Once enqueue succeeds after backoff, backoff clears and quota increments normally.
+        self.loop.tick(NOW + 1000)
+        wakes = project_loop.wakes_of(self.reload())
+        self.assertEqual((wakes["count"], wakes["streak"], len(wakes["recent"])), (3, 1, 1))
+        self.assertNotIn(PID, self.loop.enqueue_waits)
+
     def test_consecutive_failed_wakes_pause_as_wake_failed_without_counting_idle(self):
         def run_failed(number, **extra):
             key = job_key(projects.wake_id(PID, number), number)
@@ -991,6 +1012,26 @@ class PauseAskTest(Loop):
         self.loop.tick(NOW + 300)
         self.assertEqual(self.reload()["pause_ask"]["why"], "负责人连续 6 轮唤醒都失败了")
         self.stop.assert_not_called()
+
+    def test_a_pause_card_notes_unrelayed_pending_results(self):
+        from covey.app.project import project_cards
+
+        self.ask_on()
+        self.autowake()
+        self.thread(THREAD, "迁移", 41)
+        second = "c" * 32
+        self.thread(second, "对账", 42)
+        project_lead.add_receipt(self.state, PID, "thread_end", "T41 做完", thread=THREAD, at=NOW)
+        project_lead.add_receipt(self.state, PID, "thread_end", "T42 做完", thread=second, at=NOW + 1, relayed=True)
+        self.update(wakes={"count": 6, "streak": 6, "last_at": NOW, "recent": [NOW], "idle": 6})
+        self.loop.tick(NOW + 10)
+        ask = self.reload()["pause_ask"]
+        self.assertEqual(ask.get("pending_threads"), ["T41"])
+        note = project_cards.ask_note(ask)
+        self.assertIn("在做的话题不受影响", note)
+        self.assertIn("还有 1 条未汇报结果（T41）", note)
+        self.assertNotIn("T42", note)
+        self.assertNotIn("未汇报结果", project_cards.ask_note({"reason": "wake_idle"}))
 
     def test_a_stall_pause_says_how_long_nothing_moved(self):
         self.ask_on()
@@ -1924,6 +1965,27 @@ class SilentTest(DeliverCase):
         self.assertFalse(delivery.silent)
         self.send_text.assert_called_once()
 
+    def test_a_steered_wake_up_still_delivers_report_notes_written_before_the_interruption(self):
+        from covey.core.jobs import upsert_job_record
+
+        job = self.lead(f"lead-{PID}-42")
+        key = job_key(job.message_id, job.job_id)
+        upsert_job_record(self.state, key, message_id=job.message_id, job_id=job.job_id,
+                          topic_id=self.lead_topic, chat_id=BUTLER_CHAT, status="running")
+        self.note(key, text="第一批对账已完成")
+        project_loop.owner_steered(self.state, job)
+        delivery = self.deliver(job, reply="收到补充，接下来顺手改一下参数。")
+        self.assertFalse(delivery.silent)
+        self.assertTrue(project_loop.should_report_out(delivery))
+        idems = [call.args[3] for call in self.send_text.call_args_list]
+        self.assertIn(f"lead-report-{key}", idems)
+        self.assertEqual(self.send_text.call_count, 2)
+        owner_job = self.lead("om_direct_note")
+        self.note(job_key(owner_job.message_id, owner_job.job_id), text="用户轮不走主动汇报")
+        owner_delivery = self.deliver(owner_job, reply="好的。")
+        self.assertFalse(project_loop.should_report_out(owner_delivery))
+        self.assertEqual(self.send_text.call_count, 1)
+
     def test_a_failed_wake_up_turn_is_not_hidden(self):
         delivery = self.deliver(self.lead(), status="failed", reply="出错了")
         self.assertFalse(delivery.silent)
@@ -2013,6 +2075,37 @@ class RelayRaceTest(DeliverCase):
         self.assertFalse(project_loop.receipt_told(self.state, item))  # Its relay now, not what the receipt said.
         self.assertTrue(project_loop.receipt_told(self.state, {**item, "text": "别的话题做完"}))  # No task: as it said.
         self.assertEqual(project_loop.receipt_job(self.state, {**item, "job": "k-given"}), "k-given")
+
+    def test_told_already_keeps_a_proactive_report_about_another_topic_and_ignores_stale_pending(self):
+        from covey.app.butler.relay_send import relay_path
+
+        self.relay("sent")
+        job = self.ended()
+        key = job_key(job.message_id, job.job_id)
+        notes = [
+            {"id": "n1", "at": NOW, "text": "T41 报告出了", "report": True, "kind": "thread", "job": key},
+            {"id": "n2", "at": NOW, "text": "顺便补报 T42 回归全绿", "report": True, "kind": "thread", "job": key},
+        ]
+        projects.update(self.state, PID, lambda record: record.update(notes=notes))
+        self.deliver(job)
+        self.send_text.assert_called_once()
+        sent_text = self.send_text.call_args.args[2]
+        self.assertIn("T42", sent_text)
+        self.assertNotIn("T41", sent_text)
+        notes_t41 = [{"id": "n1", "at": NOW, "text": "T41 报告出了", "report": True, "kind": "thread", "job": key}]
+        projects.update(self.state, PID, lambda record: record.update(notes=notes_t41))
+        write_json(relay_path(self.state, self.member),
+                   {"state": "pending", "outcome": "done", "job_key": self.member, "at": time.time() - 10})
+        self.assertTrue(project_loop.relayed_to_owner(self.state, self.member))
+        self.deliver(job)
+        self.send_text.assert_not_called()
+        write_json(relay_path(self.state, self.member),
+                   {"state": "pending", "outcome": "done", "job_key": self.member,
+                    "at": time.time() - project_loop.PENDING_STALE - 30})
+        self.assertFalse(project_loop.relayed_to_owner(self.state, self.member))
+        self.deliver(job)
+        self.send_text.assert_called_once()
+        self.assertIn("T41 报告出了", self.send_text.call_args.args[2])
 
 
 class CardWordsTest(Loop):

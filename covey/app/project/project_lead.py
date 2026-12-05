@@ -1200,7 +1200,7 @@ def library_added(state_dir, project_id, since) -> str:
     return f"资料库新增 {len(rows)} 条（上一轮开始以来）：\n" + "\n".join(lines)
 
 
-STOPPED_SHOWN = 5  # The receipts a turn the owner stopped had taken that the next turn's pack lists.
+STOPPED_SHOWN = INBOX_ROWS  # List every receipt a stopped turn could have taken (up to INBOX_ROWS) so none are dropped.
 
 
 def stopped_block(state_dir, record, key) -> str:

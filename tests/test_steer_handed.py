@@ -228,6 +228,43 @@ class HandedSteerTest(TopicFixture, unittest.TestCase):
         self.assertEqual(rec["requeue_state"], "queued")
         self.assertIsNotNone(rec.get("requeued_job_id"))
 
+    def test_requeuing_a_handed_supplement_links_the_opened_ledger_and_marks_lead_owner_turn(self):
+        from covey.core import butler_opened, projects
+        from covey.core.state import write_json
+        from covey.core.topics import set_topic_project
+
+        token = "abc"
+        opened_path = butler_opened.folder(self.ctx_topic.state_dir) / f"{token}.json"
+        write_json(opened_path, {"request": "r1", "job_key": "om_owner:1", "topic_id": self.running.topic_id,
+                                 "answer": {"ok": True, "data": {"topic_id": self.running.topic_id, "steered": True}}})
+        with mock.patch.dict(os.environ, {projects.ENV: "1"}), \
+                mock.patch.object(projects, "lead_topic_id", return_value=self.running.topic_id):
+            pid = "p" * 16
+            self.assertTrue(set_topic_project(self.ctx_topic.state_dir, self.running.topic_id, pid, projects.LEAD))
+            projects.create(self.ctx_topic.state_dir,
+                            projects.new_record(chat_id="oc_chat", name="回传修复", goal="修复", project_id=pid, now=1.0))
+            projects.update(self.ctx_topic.state_dir, pid,
+                            lambda rec: rec.update(lead_topic_id=self.running.topic_id, state=projects.PAUSED,
+                                                   state_reason="wakes",
+                                                   wakes={"count": 4, "streak": 4, "recent": [1.0]}))
+            self.hand(f"main-{token}")
+            self.ended()
+            again, = self.others()
+            saved = butler_opened.by_token(self.ctx_topic.state_dir, token)
+            self.assertEqual((saved["requeued_job_id"], saved["requeued_message_id"]), (again.job_id, again.message_id))
+            proj = projects.read_record(self.ctx_topic.state_dir, pid)
+            self.assertEqual((proj["state"], proj["wakes"]["streak"]), (projects.ACTIVE, 0))
+            self.assertFalse(butler_opened.record_requeued(self.ctx_topic.state_dir, "om_direct", 99, "requeue-x"))
+
+    def test_requeue_persists_queued_state_before_post_enqueue_ledger_failure(self):
+        self.hand("main-ledgerfail")
+        with mock.patch("covey.app.steer.steer_receipts_flow.butler_opened.record_requeued",
+                        side_effect=OSError("disk full")):
+            self.ended()
+        rec = read_delivery(self.path("main-ledgerfail"))
+        self.assertEqual(rec["requeue_state"], "queued")
+        self.assertIsNotNone(rec.get("requeued_job_id"))
+
 
 if __name__ == "__main__":
     unittest.main()

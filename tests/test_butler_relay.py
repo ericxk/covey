@@ -167,6 +167,29 @@ class TargetTest(Case):
                    origin={"kind": "launch"})
         self.assertIsNone(relay_target(self.state, self.job(message_id="om_typed_in_topic")))
 
+    def test_a_requeued_unread_handed_supplement_still_relays(self):
+        from covey.core import butler_opened
+        from covey.core.deliveries import delivery_path
+
+        self.opened("send1", topic_id=TOPIC, answer={"ok": True, "data": {"topic_id": TOPIC, "steered": True}})
+        requeue_mid = "requeue-abc12345"
+        self.assertTrue(butler_opened.record_requeued(self.state, "main-send1", 19, requeue_mid))
+        target = relay_target(self.state, self.job(message_id=requeue_mid, job_id=19))
+        self.assertEqual(("send", "send1", OWNER), (target["kind"], target["token"], target["reply_to"]))
+        self.opened("send2", topic_id=TOPIC, answer={"ok": True, "data": {"topic_id": TOPIC, "steered": True}})
+        dpath = delivery_path(self.state, TOPIC, "main-send2")
+        write_json(dpath, {"mid": "main-send2", "topic_id": TOPIC})
+        legacy_mid = f"requeue-{dpath.stem[:24]}"
+        legacy = relay_target(self.state, self.job(message_id=legacy_mid, job_id=20))
+        self.assertEqual(("send", "send2", OWNER), (legacy["kind"], legacy["token"], legacy["reply_to"]))
+        self.assertIsNone(butler_opened.resolve_requeued(self.state, "requeue-*", TOPIC))
+        other_topic = "cd" * 16
+        other_path = delivery_path(self.state, other_topic, "om_direct")
+        write_json(other_path, {"mid": "om_direct", "topic_id": other_topic})
+        other_mid = f"requeue-{other_path.stem[:24]}"
+        self.assertIsNone(butler_opened.resolve_requeued(self.state, other_mid, other_topic))
+        self.assertIsNone(relay_target(self.state, self.job(message_id=other_mid, job_id=21, topic=other_topic)))
+
 
 class CardTest(unittest.TestCase):
     def test_a_long_reply_is_shown_whole(self):
@@ -1008,6 +1031,27 @@ class HandedLeadTest(HandedLeadCase):
         send = self.send()
         self.assertIsNone(relay(self.state, self.job(), DONE, send=send, text=REPLY))
         send.assert_not_called()
+
+    def test_a_requeued_project_send_lead_turn_relays_its_member_turn(self):
+        from covey.core import butler_opened
+
+        self.opened("ps_req", job_key=job_key(OWNER, 5), lead_topic_id=self.lead_topic, project_id=self.PID,
+                    answer={"ok": True, "data": {"project_id": self.PID, "steered": True}})
+        requeue_mid = "requeue-leadreq01"
+        lead_key = job_key(requeue_mid, 14)
+        upsert_job_record(self.state, lead_key, job_id=14, message_id=requeue_mid, chat_id=CHAT,
+                          topic_id=self.lead_topic, card_message_id="", reply_to_message_id="", status="done",
+                          user_text=HANDED_WORDS)
+        self.assertTrue(butler_opened.record_requeued(self.state, "main-ps_req", 14, requeue_mid))
+        self.member_turn(lead_key, "t_req")
+        target = relay_targets.awaited_target(self.state, self.job("main-t_req", 15))
+        self.assertEqual("om_butler_card", target["reply_to"])
+        self.assertEqual(OWNER_WORDS, relay_targets._asker(self.state, lead_key)["user_text"])
+        orphan_key = job_key("requeue-orphan01", 16)
+        upsert_job_record(self.state, orphan_key, job_id=16, message_id="requeue-orphan01", chat_id=CHAT,
+                          topic_id=self.lead_topic, card_message_id="", reply_to_message_id="", status="done")
+        self.member_turn(orphan_key, "t_orphan")
+        self.assertIsNone(relay_targets.awaited_target(self.state, self.job("main-t_orphan", 17)))
 
     def test_a_loop_of_records_ends_with_nothing_to_quote(self):
         first = self.handed_lead_turn("ps1", 7, butler_key=job_key("main-ps2", 8))
