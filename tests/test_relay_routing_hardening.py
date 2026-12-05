@@ -257,7 +257,7 @@ class MultiHopRelayHardeningTest(ToolsCase):
         self.assertEqual(res_grant["data"].get("refused"), "owner_approval")
         self.assertEqual(read_object(grant_path)["status"], "pending")
 
-        # 3. Remote device topic asking a high-risk delete approval (device_access requires PARTY_OWNER): refused.
+        # 3. Legacy device topic (topic["device"]) asking a high-risk delete approval: refused.
         dev_topic = "7" * 32
         write_topic(self.state, topic_id=dev_topic, chat_id=CHAT, harness_id="claude", topic_number=44,
                     root_id="om_root_44", workdir=str(self.root), workspace_name="project", device="office-mac",
@@ -283,9 +283,60 @@ class MultiHopRelayHardeningTest(ToolsCase):
         self.assertIn("设备高危操作授权卡", res_dev["text"])
         self.assertEqual(read_object(dev_path)["status"], "pending")
 
-        # Tool specs reflect project id/name non-deploy proxy and explicit attachments=[].
+        # 4. Current home topic using plural topic["devices"] with a natural-language high-risk question: refused.
+        home_dev_topic = "8" * 32
+        write_topic(self.state, topic_id=home_dev_topic, chat_id=CHAT, harness_id="claude", topic_number=46,
+                    root_id="om_root_46", workdir=str(self.root), workspace_name="project",
+                    devices=[{"alias": "office-mac", "calls": 2, "ops": {"run": 2}}],
+                    origin={"title": "清理远端缓存"})
+        remember_topic_message(self.state, home_dev_topic, CHAT, "om_root_46")
+        write_job(self.state, "home-dev-job", topic_id=home_dev_topic, chat_id=CHAT, job_id=46, message_id="m-hdev",
+                  backend="claude", status="waiting_user", model="claude-sonnet-4-6", effort="medium",
+                  model_settings_snapshot=True)
+        hdev_token = "6" * 16
+        hdev_path = self.state / "questions" / f"{hdev_token}.json"
+        write_json(hdev_path, {
+            "token": hdev_token, "topic_id": home_dev_topic, "chat_id": CHAT, "job_id": 46, "job_key": "home-dev-job",
+            "status": "pending", "blocking": True, "display_pending": False,
+            "body_delivery_required": False, "request_id": "checkpoint-hdev", "created_at": self.at,
+            "questions": [{"id": "rm2", "question": "是否允许删掉这台电脑上的旧日志目录？", "kind": "other",
+                           "options": [{"label": "允许"}, {"label": "取消"}]}],
+        })
+        res_hdev = butler_tools.question_answer(
+            self.env, butler_requests.Request("qa-hdev", "question_answer",
+                                              {"topic": "T46", "answers": {"rm2": "允许"}}, "main-qa-dep", 0.0))
+        self.assertFalse(res_hdev["ok"], res_hdev)
+        self.assertEqual(res_hdev["data"].get("refused"), "owner_approval")
+        self.assertIn("设备高危操作授权卡", res_hdev["text"])
+        self.assertEqual(read_object(hdev_path)["status"], "pending")
+
+        # 5. Multi-question mixed card (ordinary question + high-risk device or deploy question): whole card refused.
+        mixed_token = "7" * 16
+        mixed_path = self.state / "questions" / f"{mixed_token}.json"
+        write_json(mixed_path, {
+            "token": mixed_token, "topic_id": home_dev_topic, "chat_id": CHAT, "job_id": 46, "job_key": "home-dev-job",
+            "status": "pending", "blocking": True, "display_pending": False,
+            "body_delivery_required": False, "request_id": "checkpoint-mixed", "created_at": self.at + 1,
+            "questions": [
+                {"id": "q1", "question": "报告用什么格式？", "kind": "other",
+                 "options": [{"label": "表格"}, {"label": "列表"}]},
+                {"id": "q2", "question": "允许在目标机强推分支吗？", "kind": "delete",
+                 "options": [{"label": "允许"}, {"label": "拒绝"}]},
+            ],
+        })
+        res_mixed = butler_tools.question_answer(
+            self.env, butler_requests.Request("qa-mixed", "question_answer",
+                                              {"topic": "T46", "answers": {"q1": "表格", "q2": "允许"}},
+                                              "main-qa-dep", 0.0))
+        self.assertFalse(res_mixed["ok"], res_mixed)
+        self.assertEqual(res_mixed["data"].get("refused"), "owner_approval")
+        self.assertEqual(read_object(mixed_path)["status"], "pending")
+        self.assertNotIn("answers", read_object(mixed_path))
+
+        # Tool specs reflect project id/name non-deploy proxy, device high-risk owner-only rule, and explicit attachments=[].
         qa_spec = next(t for t in butler_tool_specs.TOOLS if t["name"] == "question_answer")
         self.assertIn("非部署", qa_spec["description"])
+        self.assertIn("设备高危", qa_spec["description"])
         self.assertIn("专项", qa_spec["input_schema"]["properties"]["topic"]["description"])
         self.assertIn("[]", butler_tool_specs.LEAD_ATTACHMENTS["description"])
 

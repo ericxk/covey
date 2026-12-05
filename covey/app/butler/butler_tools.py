@@ -690,7 +690,13 @@ def _owner_only_approval(record, topic=None) -> str:
     options declaring grants_approval, or device high-risk / --approved questions (device_access.approval refuses
     PARTY_BUTLER)."""
     questions = [q for q in record.get("questions") or () if isinstance(q, dict)]
-    on_device = bool((topic or {}).get("device"))
+    topic_data = topic if isinstance(topic, dict) else {}
+    devices_used = topic_data.get("devices")
+    has_devices = isinstance(devices_used, list) and any(
+        (isinstance(item, dict) and bool(item.get("alias"))) or (isinstance(item, str) and bool(item.strip()))
+        for item in devices_used
+    )
+    on_device = has_devices or bool(topic_data.get("device"))
     for q in questions:
         options = q.get("options") or ()
         if (q.get("kind") == "deploy"

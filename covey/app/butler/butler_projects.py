@@ -193,9 +193,10 @@ def _send(env, request, chat, state, text, path, token):
     note = {"request": request.id, "job_key": request.job_key, "chat_id": chat, "lead_topic_id": lead, "project_id": record["id"],
             "at": time.time(), **said_number(request)}
     butler_opened.save(path, note)
-    # His files go to the lead with his words (T856): it sees them, and hands them on to the topics it names them for. Those
-    # the call names (``attachments``, all by default): one message for two projects, or a project and a topic (W2-B). A call
-    # that names one of the turn's messages (``message``, T957) hands on that message's words and files alone.
+    # His files go to the lead with his words (T856): it sees them, and by default hands them on to the topics it opens or
+    # feeds unless it narrows or suppresses ``attachments``. Those the call names (``attachments``, all by default): one
+    # message for two projects, or a project and a topic (W2-B). A call that names one of the turn's messages (``message``,
+    # T957) hands on that message's words and files alone.
     owner, chosen = butler_handoff.chosen(butler_handoff.asked(state, request.job_key), request.args.get("message"),
                                           request.args.get("attachments"))
     items = butler_handoff.carry(chosen, owner.roots) if chosen else []

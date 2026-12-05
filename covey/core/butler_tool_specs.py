@@ -260,7 +260,7 @@ TOOLS = (
          "message": MESSAGE_SHORT,
          "memory": MEMORY_ARG}}},
     {"name": "question_answer",
-     "description": "替用户答话题或专项的非部署选择题（如“T412 选 A”）；部署授权卡须本人点选。只认选择题，每题必答且用选项原文，多选给数组；"
+     "description": "替用户答话题或专项的非部署选择题（如“T412 选 A”）；部署和设备高危授权卡须本人点选。只认选择题，每题必答且用选项原文，多选给数组；"
                     "自由文字改用 topic_send/project_send。答完告知答了什么。",
      "input_schema": {"type": "object", "required": ["topic", "answers"], "properties": {
          "topic": {"type": "string", "description": "话题 T 号/topic_id，或专项 id/名称"},
