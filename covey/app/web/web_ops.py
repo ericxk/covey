@@ -115,6 +115,7 @@ from covey.core.attachments import message_words, split_message_words
 from covey.core.butler import is_butler_root
 from covey.core.history_storage import append_history, update_history_message
 from covey.core.jobs import JOB_STOP_ACTION_KIND, find_job_record, topic_job_records, upsert_job_record
+from covey.core.scheduler import is_answer_continuation
 from covey.core.state import read_object
 from covey.core.statuses import NOT_ENDED
 from covey.core.steer import SteerRefused, SteerUncertain
@@ -331,10 +332,11 @@ class Ops:
         if lead and attachments_block:
             project_context.owner_files(state, topic, chat, attachments_block, state / "topics" / topic / "incoming_media",
                                         self.runtime.log)
-        # A topic's words while its question waits answer it (``answer_with_words``). A lead's are a turn of its own and its question
-        # waits on, as the owner's Feishu message to it that does not quote the question's card is (app/clicks/interaction.py: the butler's
-        # family answers at the top level); they were refused, while the page's box said to write there.
-        if not lead and self.asking(state, chat, topic):
+        # A topic's words while its question waits answer it (``answer_with_words``), unless explicitly queued for a
+        # later turn (``delivery == "queue"``, which pauses behind the open question until it is answered). A lead's
+        # words are always a turn of their own and its question waits on, as in Feishu.
+        asking = not lead and self.asking(state, chat, topic)
+        if asking and delivery != "queue":
             return self.answer_with_words(state, chat, topic, row, raw_text, attachments=attachments_block)
         if lead and lead.get("state") == projects.DONE:  # His words open a finished project again (a steer reaches no owner_turn).
             projects.update(state, lead["id"], project_loop.owner_spoke)
@@ -377,6 +379,8 @@ class Ops:
                             job_id=getattr(queued, "job_id", None), event={"chat_id": chat, "content": text})
         if queued is None:
             raise ValueError("话题现在排不上这一轮，话已记进历史但没有开始")
+        if delivery == "queue" and asking:
+            return "话题正在等你回答问题，已排到待执行队列，将在答完问题后按顺序执行"
         if delivery == "queue" and live is not None and steering.steer_stage(live) != "ended":
             ahead = getattr(queued, "steer_target_job_id", 0) or getattr(live, "job_id", 0)
             return f"已排到下一轮，将在 #{ahead} 结束后执行" if ahead else "已排到下一轮"
@@ -1096,6 +1100,8 @@ class Ops:
             raise ValueError(f"排队任务 #{job_id} 已开始或已结束，未撤回")
         if getattr(target, "cancelled_before_start", False):
             return f"排队任务 #{job_id} 已经撤回"
+        if is_answer_continuation(target):
+            raise ValueError("这是问题卡的回答任务，不能按排队消息撤回")
         if job_stage(target) != "queued":
             raise ValueError(f"任务 #{job_id} 已经开始执行，如需停下请点停止")
         message = PREFIX + str(row.get("op_id"))
@@ -1127,6 +1133,8 @@ class Ops:
             raise ValueError(f"排队任务 #{job_id} 已开始执行或已结束，无法修改")
         if getattr(target, "cancelled_before_start", False):
             raise ValueError(f"排队任务 #{job_id} 已撤回，无法修改")
+        if is_answer_continuation(target):
+            raise ValueError("这是问题卡的回答任务，不能按排队消息修改")
         if job_stage(target) != "queued":
             raise ValueError(f"任务 #{job_id} 已经开始执行，无法修改")
         lock = getattr(target, "execution_lock", None)

@@ -28,13 +28,14 @@ or a restart's gap) still has its end run, once.
 """
 from __future__ import annotations
 
+import hashlib
 import threading
 import time
 from pathlib import Path
 
 from covey.core import file_cache, timing
 from covey.core.state import read_json, write_json
-from covey.core.store import invalidate_directory
+from covey.core.store import directory_store, invalidate_directory
 from covey.app.turns import live
 from covey.app.butler import butler_asks, idle_compaction, butler_relay
 from covey.app.launch import path_notes
@@ -198,12 +199,40 @@ def job_done(ctx, job, directory: Path) -> bool:
     return bool(record) and record.get("status") not in RUNNING
 
 
+def _sync_turn_records(state_dir: Path, job, log, record=None) -> None:
+    """Bring the Bridge's in-memory job and question stores up to date with what the task runner just wrote on disk,
+    before the topic's scheduler slot is freed: a queued follow-up must see a newly written ``waiting_user`` status or
+    checkpoint question immediately even if the live channel lags behind ``done.json``."""
+    try:
+        state = Path(state_dir)
+        current = record if isinstance(record, dict) else find_job_record(state, job.message_id)
+        if not isinstance(current, dict):
+            return
+        job_name = job_file(state, job.message_id).name
+        directory_store(state / "jobs").apply(job_name, current, origin="local")
+        waits = (current.get("status") == "waiting_user"
+                 or bool(current.get("checkpoint_question_deferred"))
+                 or bool(current.get("native_question_deferred")))
+        if waits:
+            token = hashlib.sha256(f"{job.message_id}-checkpoint-{job.message_id}".encode()).hexdigest()[:16]
+            q_path = state / "questions" / f"{token}.json"
+            if q_path.exists():
+                q_record = read_json(q_path)
+                if isinstance(q_record, dict):
+                    directory_store(state / "questions").apply(q_path.name, q_record, origin="local")
+            else:
+                invalidate_directory(state / "questions")
+    except (OSError, ValueError, TypeError) as exc:
+        log(f"turn records sync failed job=#{job.job_id}: {type(exc).__name__}")
+
+
 def release_done(gateway, app, job, ctx, directory: Path) -> None:
     """Free the topic of a job whose runner only uploads now (median 3 s, up to 29 s, 2026-10): the
     job leaves the registry and its scheduler slot, so the topic's next message, 检查并继续 and 换配置 go
     ahead. Clicks on its cards still go to the runner while it lives (runner_for finds its directory);
     the outbox, automatic retries and maintenance wait for its exit (JobRegistry.finishing); a thread
     serves its requests and, once it exits, ends it as finish_detached does."""
+    _sync_turn_records(ctx.state_dir, job, app.runtime.log)
     runtime = gateway.runtime
     with runtime.jobs.lock:
         runtime.jobs.finishing.add(job.message_id)
@@ -381,6 +410,7 @@ def finish_detached(gateway, app, job, ctx, directory: Path) -> None:
         if record:
             device_turns.register_left(app.runtime.log, ctx.state_dir, record, directory)
     finally:
+        _sync_turn_records(ctx.state_dir, job, app.runtime.log)
         app.runtime.unregister_reply_job(job)
     tell_page(gateway, job, ctx)
     close_forms_sent_after_handoff(app, job, ctx, directory)

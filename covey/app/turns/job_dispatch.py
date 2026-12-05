@@ -63,6 +63,17 @@ class JobDispatch:
             return
         if self.refuse_source(app, job, record_ctx):
             return
+        if (not self.runtime.in_runner and job.topic_id
+                and directory_store(ctx.state_dir / 'questions').query(
+                    topic_id=job.topic_id, chat_id=job.chat_id, status='set_aside')):
+            # A queued follow-up paused behind a question card that was later set aside takes those set-aside questions
+            # before starting, just as a freshly submitted turn would.
+            answered = app.controls.acknowledge_waiting_answer(record_ctx, job)
+            if answered is not None:
+                try:
+                    answered()
+                except Exception as exc:  # noqa: BLE001 - the turn starts; only the prior card repaint failed
+                    self.runtime.log(f'answered task card not repainted: {type(exc).__name__}')
         try:
             # Pending launch jobs enter the queue directly. Initialize their
             # selected backend here, outside the fast card callback. A task runner's

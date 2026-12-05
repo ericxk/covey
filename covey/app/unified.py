@@ -676,7 +676,7 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
 
     def reply_worker_loop(self, ctx):
         WorkspaceScheduler(self.runtime.shutdown, self.runtime.jobs.queue, lambda job: self.process_reply_job(job, ctx),
-                           self.runtime.log).run()
+                           self.runtime.log, state_dir=ctx.state_dir).run()
 
     def consume_events(self, ctx: BridgeContext, key: str, handle) -> None:
         if ws_intake.enabled(ctx.profile):  # Auto-detected SDK WebSocket for all four keys, no lark-cli consumer.

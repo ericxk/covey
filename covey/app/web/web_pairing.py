@@ -12,6 +12,7 @@ from covey.app.answers import SKIPPED
 from covey.cards.question_cards import SET_ASIDE, aside_offered, question_context
 from covey.core import board_read, triage, web_sync
 from covey.core.jobs import job_key, topic_job_records
+from covey.core.metrics import finite, timings_of
 from covey.core.state import epoch_seconds, read_object
 from covey.core.statuses import RUNNING
 from covey.core.topics import topic_file
@@ -87,12 +88,37 @@ def _job_id_of(record) -> int:
         return 0
 
 
+EXEC_START = ("dispatched", "backend_requested", "backend_started", "first_output", "execution_finished")
+
+
+def _exec_start(record):
+    """When ``record`` began executing (excluding ``queued``/``received``), or None if not yet started."""
+    timings = timings_of(record)
+    return next((float(timings[stage]) for stage in EXEC_START if finite(timings.get(stage))), None)
+
+
+def _ran_before(earlier, later) -> bool:
+    """Whether job ``earlier`` executed before ``later`` (actual execution start time when recorded, else job_id)."""
+    eid, lid = _job_id_of(earlier), _job_id_of(later)
+    if eid <= 0 or lid <= 0 or eid == lid:
+        return False
+    e_start, l_start = _exec_start(earlier), _exec_start(later)
+    if e_start is not None and l_start is not None:
+        return e_start < l_start or (e_start == l_start and eid < lid)
+    if e_start is not None and l_start is None and (later or {}).get("status") == "queued":
+        return True
+    if l_start is not None and e_start is None and (earlier or {}).get("status") == "queued":
+        return False
+    return eid < lid
+
+
 def order_queued_users(paired) -> list:
     """Move queued user rows written before an earlier task replied right after that reply, before supplements.
 
-    When a message queues while an earlier task runs, its user line enters history.jsonl before that earlier
-    task writes its reply. Keeping it right after the latest earlier reply (and before any supplement rows of
-    the queued turn) preserves execution order and keeps ``seq`` stable from running through completion.
+    When a message queues while an earlier task runs (or pauses behind an open question card while the answer turn runs
+    first), its user line enters history.jsonl before those earlier turns reply. Keeping it right after the latest
+    earlier reply (and before any supplement rows of the queued turn) preserves execution order and keeps ``seq``
+    stable from running through completion.
     """
     out = list(paired)
     moved = True
@@ -102,23 +128,20 @@ def order_queued_users(paired) -> list:
             row, own, _ = entry
             if row.get("role") != "user":
                 continue
-            uid = _job_id_of(own)
-            if uid <= 0:
+            if _job_id_of(own) <= 0:
                 continue
             last_earlier = -1
             for pos in range(idx + 1, len(out)):
                 other_row, other_job, _ = out[pos]
                 if other_row.get("role") == "user":
                     continue
-                oid = _job_id_of(other_job)
-                if 0 < oid < uid:
+                if _ran_before(other_job, own):
                     last_earlier = pos
             if last_earlier < 0:
                 continue
             target = last_earlier + 1
             while target < len(out) and out[target][0].get("role") == "user":
-                other_uid = _job_id_of(out[target][1])
-                if 0 < other_uid < uid:
+                if _ran_before(out[target][1], own):
                     target += 1
                 else:
                     break

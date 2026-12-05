@@ -32,6 +32,7 @@ from covey.core.butler import butler_topic_id
 from covey.core.butler import enabled as butler_on
 from covey.core.checkpoint import current as current_checkpoint, upload_ledger
 from covey.core.jobs import job_key, select_job_records, topic_job_records
+from covey.core.scheduler import is_answer_continuation, question_blocks_queue
 from covey.core.metrics import run_start, timings_of
 from covey.core.model_names import model_name
 from covey.core.state import epoch_seconds, read_object
@@ -203,27 +204,40 @@ def live_notes_body(notes, limit=web_sync.BODY_BYTES) -> str:
     return prefix + "\n\n".join(kept)
 
 
-def active_live_job(records, questions):
-    """The one active turn shown in ``turns``: running first, else the oldest queued task, else one waiting for an answer."""
+def _question_blocks_queue(records, questions) -> bool:
+    """Whether an ordinary topic's queued follow-ups are paused waiting on an open blocking question."""
+    by_key = {r.get("key"): r for r in records if r.get("key")}
+    return question_blocks_queue(questions, waiting_jobs=records, jobs_by_key=by_key)
+
+
+def active_live_job(records, questions, top_level=False):
+    """The one active turn shown in ``turns``: running first, then an answer continuation waiting to start, then a
+    waiting_user turn holding back queued follow-ups on an ordinary topic, else the oldest queued task or waiting turn."""
     job = next((record for record in reversed(records) if record.get("status") in LIVE), None)
-    if job is None:
-        job = next((record for record in records if record.get("status") == "queued"), None)
-    if job is None:
-        job = next((record for record in reversed(records) if record.get("status") in RUNNING or (
-            record.get("status") == "waiting_user" and not board_read.set_aside(record, questions))), None)
-    return job
+    if job is not None:
+        return job
+    job = next((record for record in records
+                if record.get("status") == "queued" and is_answer_continuation(record)), None)
+    if job is not None:
+        return job
+    waiting = next((record for record in reversed(records)
+                    if record.get("status") == "waiting_user" and not board_read.set_aside(record, questions)), None)
+    if not top_level and _question_blocks_queue(records, questions):
+        return waiting
+    job = next((record for record in records if record.get("status") == "queued"), None)
+    return job if job is not None else waiting
 
 
-def queued_jobs_of(records, active, butler=False) -> tuple:
+def queued_jobs_of(records, active, butler=False, *, paused=False) -> tuple:
     """(oldest QUEUED_JOBS_MAX queued user jobs behind ``active``, total count) for ``topic.queued_jobs`` (data contract v75)."""
-    if butler or active is None:
+    if butler or (active is None and not paused):
         return [], 0
     out = []
     for record in records:
         if record is active or record.get("status") != "queued":
             continue
         mid = str(record.get("message_id") or "")
-        if projects.is_wake(mid):
+        if projects.is_wake(mid) or is_answer_continuation(record):
             continue
         jid = str(record.get("job_id") or "")
         if not jid:
@@ -254,15 +268,16 @@ def queued_jobs_of(records, active, butler=False) -> tuple:
     return out[:QUEUED_JOBS_MAX], len(out)
 
 
-def hidden_queued_mids(records, active, butler=False) -> set:
+def hidden_queued_mids(records, active, butler=False, *, paused=False) -> set:
     """Message ids of user rows held out of ``turns``: all jobs queued behind ``active`` and withdrawn queued jobs."""
     hidden = set()
     for record in records:
         mid = str(record.get("message_id") or "")
         if not mid:
             continue
-        if (not butler and active is not None and record is not active
-                and record.get("status") == "queued" and not projects.is_wake(mid)):
+        if (not butler and (active is not None or paused) and record is not active
+                and record.get("status") == "queued" and not projects.is_wake(mid)
+                and not is_answer_continuation(record)):
             hidden.add(mid)
         elif (record.get("status") == "cancelled" and record.get("never_started")
               and not record.get("merged_into_job_id") and record.get("steer_target_job_id")):
@@ -1253,7 +1268,11 @@ class Collector:
         label, title = ("", BUTLER_TITLE) if butler else ("", LEAD_TITLE) if project else board_read.topic_label(state, topic)
         data, stamp = self.kept_json(topic_file(state, topic))
         found = None if butler else project_of(data)  # projects.topic_project's reading of the same topic.json.
-        queued_items, queued_total = queued_jobs_of(records, active_live_job(records, questions), butler=butler)
+        top_level = butler or project is not None
+        paused = not top_level and _question_blocks_queue(records, questions)
+        queued_items, queued_total = queued_jobs_of(
+            records, active_live_job(records, questions, top_level=top_level), butler=butler, paused=paused,
+        )
         turns, count = self.turns(state, topic, records, latest, word, project, now, questions, form=form, butler=butler)
         turns = [owner_turn(state, chat, turn) for turn in turns]  # Display only: the history keeps the model's words.
         self.put_ran_with(turns, records, data)
@@ -1558,8 +1577,10 @@ class Collector:
         (its progress notes as the body), waits (for an answer, or for 开始 on the launch card ``form``: ``start_turn``) or ended without an
         answer. The newest EXTRA_TURNS answers of a task also carry its process, plan and figures (core web_turns.py). A project's lead
         (``project``, its record) has its own reading: ``lead_turns``."""
-        active = active_live_job(records, questions)
-        hidden = hidden_queued_mids(records, active, butler=butler)
+        top_level = butler or project is not None
+        paused = not top_level and _question_blocks_queue(records, questions)
+        active = active_live_job(records, questions, top_level=top_level)
+        hidden = hidden_queued_mids(records, active, butler=butler, paused=paused)
         rows = self.rows(state, topic)
         if hidden:
             rows = [row for row in rows if str(row.get("message_id") or "") not in hidden]

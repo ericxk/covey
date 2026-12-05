@@ -16,9 +16,10 @@ from covey.core.model_settings import recorded_model_settings, recorded_work_mod
 from covey.core.deliveries import topic_steer
 from covey.cards.review import recent_user_questions, render_stream_status
 from covey.cards.streaming import steer_label
-from covey.core.scheduler import keeps_slot, room_for, topic_limit, worker_limit
+from covey.core.scheduler import (ANSWER_PREFIX, is_answer_continuation, keeps_slot, room_for, topic_limit,
+                                  topic_waiting_for_question, worker_limit)
 from covey.core.butler import HOLD_STATUS, traits_of
-from covey.core.state import write_json
+from covey.core.state import read_object, write_json
 from covey.core.turn_words import BOARD
 from covey.core.history_storage import recent_history
 from covey.core.topics import START_AT_ONCE, bind_topic, proxy_topic, read_topic, rootless_context, topic_label, workspace_locked
@@ -372,7 +373,13 @@ class Submission:
             )
 
             return {"wait": "launching" if launch_in_progress(ctx) else "select"}
-        ahead = self.runtime.jobs.ahead_of(job)
+        after_job_id = 0
+        if is_answer_continuation(job):
+            token = str(job.message_id or "").removeprefix(ANSWER_PREFIX)
+            if len(token) == 16 and all(c in "0123456789abcdef" for c in token):
+                raw_jid = read_object(ctx.state_dir / "questions" / f"{token}.json").get("job_id")
+                after_job_id = int(raw_jid) if isinstance(raw_jid, int) and raw_jid > 0 else 0
+        ahead = self.runtime.jobs.ahead_of(job, after_job_id=after_job_id) if after_job_id else self.runtime.jobs.ahead_of(job)
         if job.steer_target_job_id is None:
             job.steer_target_job_id = ahead[-1].job_id if ahead else 0
         # Full as the scheduler counts it (core/scheduler.py room_for: the butler's and the leads' turns take the reserved slots too).
@@ -422,14 +429,17 @@ class Submission:
         full_line = holding_words(ctx.state_dir, plan.get("holding") or (), self.board_here(job.chat_id)) if capacity_full and not ahead else ""
         steering = plan.get("steer", False)  # It goes into the task before it next (Steering.steer_on_arrival).
         held = (getattr(job, "start_held_until", 0) or 0) > time.time()
+        waiting_question = (not is_answer_continuation(job)
+                            and topic_waiting_for_question(ctx.state_dir, job.chat_id, job.topic_id))
         status = (queue_status(ctx.state_dir, plan.get("jobs_ahead") or []) if plan.get("jobs_ahead")
                   else f"排队 · 这个话题前面还有 {ahead} 件" if ahead
+                  else "排队 · 等待问题卡回答后再执行" if waiting_question
                   else f"排队 · 同时在做的已满（最多 {capacity_words(job)} 件）" if capacity_full
                   else HOLD_STATUS if held else "已入队")
         # The status line, the card's first: where the message goes (the butler's slim card takes its own from the body).
         line = queued_status(job) if ahead and not traits_of(job).slim_card else ""
-        # A held one may wait longer than a prestarted runner waits for its handoff.
-        if not ahead and not capacity_full and not held:
+        # A held or question-paused one may wait longer than a prestarted runner waits for its handoff.
+        if not ahead and not capacity_full and not held and not waiting_question:
             # It runs next: its task runner starts while its card and record are written (S35).
             prestart_runner(self.runtime, job, ctx)
         recorded = False
@@ -438,7 +448,7 @@ class Submission:
             # sends it once the turn has run CARD_AFTER seconds (Cards.reveal), the owner's message gets OnIt below.
             # A 协作 ask's (core/turn_source.py own_delivery): never one; its outcome is its collaboration record's.
             job.card_deferred = placement.quiet(ctx.state_dir, job) or not turn_source.behavior(job).own_delivery
-            if not job.card_deferred and not ahead and not capacity_full and not held:
+            if not job.card_deferred and not ahead and not capacity_full and not held and not waiting_question:
                 if plan.get("follow_up"):
                     # A topic's follow-up that starts at once (追问只发答案卡): its card too, for a few seconds (quick_hold).
                     job.card_after = quick_hold(ctx, job)
@@ -496,7 +506,7 @@ class Submission:
             # it is queued: OnIt, or 排队中 while tasks of its topic or a full house are before it. One being sent into
             # the task before it says what became of it instead (Steering.steer_queued_job).
             butler_reactions.top_queued(self.messenger, ctx.profile, job, self.runtime.log,
-                                        waits=bool(ahead or capacity_full or held))
+                                        waits=bool(ahead or capacity_full or held or waiting_question))
         if carded:
             return  # The queued card says all of it and changes with the message; no second notice.
         if steering:

@@ -26,13 +26,12 @@ from covey.core.history_storage import recent_history
 from covey.core.topics import remember_topic_message, resolve_reply_target, retired_text, retired_topic
 from covey.core.turn_words import retry_hint
 from covey.app.answers import ASK_PREFIX
-
-ANSWER_PREFIX = "answer-"  # An answer's continuation (app/questions/questions.py _queue_continuation).
 from covey.app.card_actions import RETIRED_TEXT, action_value
 from covey.app.card_lanes import after_ack
 from covey.cards.review import recent_user_questions
 from covey.core.saved_results import has_saved_reply, load_authorized_reply
 from covey.core.locks import LOCK, topic_lock
+from covey.core.scheduler import is_answer_continuation
 from covey.core.statuses import OPEN_QUESTIONS
 from covey.core.store import directory_store
 from covey.app import butler_reactions
@@ -417,9 +416,7 @@ class TaskControls(Redelivery):
         timing.mark("ack_query")
         if not previous:
             return None
-        topic = str(getattr(job, "topic_id", "") or getattr(ctx, "topic_id", "") or "")
-        if (traits(topic, job.chat_id).top_level and not str(job.message_id or "").startswith(ANSWER_PREFIX)
-                and self._still_asked(ctx, previous)):
+        if not is_answer_continuation(job) and self._still_asked(ctx, previous):
             return None
         if job.recovery_context is None and previous.get("checkpoint_path"):
             job.recovery_context = read_checkpoint(Path(previous["checkpoint_path"]))
@@ -437,9 +434,14 @@ class TaskControls(Redelivery):
 
     @staticmethod
     def _still_asked(ctx, previous) -> bool:
-        """Whether a question of the task ``previous`` (its record) still waits for its answer (pending)."""
-        return any(row.get("job_key") == previous.get("key") for _, row in directory_store(ctx.state_dir / "questions").query(
-            topic_id=previous.get("topic_id"), chat_id=previous.get("chat_id"), status="pending"))
+        """Whether a blocking question of the task ``previous`` (its record) still waits for an answer or its delivery."""
+        rows = directory_store(ctx.state_dir / "questions").query(
+            topic_id=previous.get("topic_id"), chat_id=previous.get("chat_id"), status=OPEN_QUESTIONS,
+        )
+        return any(
+            row.get("job_key") == previous.get("key") and row.get("blocking", True) is not False
+            for _, row in rows
+        )
 
     def paint_answered(self, ctx, chat, job_id, previous):
         paint_answered(self.cards, self.runtime.log, ctx, chat, job_id, previous)

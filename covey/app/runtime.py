@@ -14,7 +14,7 @@ from covey.app.turns import detached
 from covey.app.access import Access
 from covey.core import butler_tracks, timing
 from covey.core.jobs import job_key
-from covey.core.scheduler import topic_key
+from covey.core.scheduler import is_answer_continuation, topic_key
 from covey.core.source_book import SourceBook
 
 NO_NEW_JOBS = "任务进程不新建任务"  # Runtime.refuse_new_job's error, in a task runner.
@@ -115,14 +115,22 @@ class JobRegistry:
                 None,
             )
 
-    def ahead_of(self, job):
-        """This topic's jobs before ``job`` that are still to run or running."""
+    def ahead_of(self, job, after_job_id: int = 0):
+        """This topic's jobs before ``job`` that are still to run or running.
+
+        An answer continuation jumps ahead of unstarted ordinary queued follow-ups queued after its asking job, so
+        only already started tasks, earlier answer continuations, and jobs up to ``after_job_id`` (its asking task, if
+        still registered) count as ahead of it.
+        """
+        answer = is_answer_continuation(job)
         with self.lock:
             return sorted((j for j in self.by_id.values()
                            if j is not job and j.topic_id == job.topic_id
                            and j.chat_id == job.chat_id and int(j.job_id) < int(job.job_id)
                            and not j.cancelled_before_start
-                           and not (j.cancel_event and j.cancel_event.is_set())),
+                           and not (j.cancel_event and j.cancel_event.is_set())
+                           and (not answer or j.execution_started or is_answer_continuation(j)
+                                or (after_job_id > 0 and int(j.job_id) <= after_job_id))),
                           key=lambda j: int(j.job_id))
 
     def topic_jobs(self, topic_id, chat_id) -> list:

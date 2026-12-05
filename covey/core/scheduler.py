@@ -11,8 +11,13 @@ from __future__ import annotations
 import queue
 import threading
 import time
-from covey.core import env as cenv, storage_watch
+from pathlib import Path
+from covey.core import env as cenv, storage_watch, turn_source
 from covey.core.metrics import mark
+from covey.core.statuses import OPEN_QUESTIONS, RUNNING
+from covey.core.store import directory_store
+
+ANSWER_PREFIX = "answer-"  # An answer continuation's message_id prefix (app/questions/questions.py).
 
 WORKERS_ENV = "COVEY_MAX_WORKERS"
 DEFAULT_WORKERS = 32
@@ -60,11 +65,82 @@ def topic_key(job):
     return (job.chat_id, job.topic_id)
 
 
+def is_answer_continuation(job) -> bool:
+    """Whether ``job`` (a job object or job record dict) continues a turn after an answered question card."""
+    message_id = job.get("message_id") if isinstance(job, dict) else getattr(job, "message_id", "")
+    if str(message_id or "").startswith(ANSWER_PREFIX):
+        return True
+    source = turn_source.of(job)
+    return source is not None and turn_source.kind(source) in (turn_source.ANSWER, turn_source.ANSWER_FOR)
+
+
+def question_blocks_queue(questions, waiting_jobs=(), jobs_by_key=None) -> bool:
+    """Whether an ordinary topic's open blocking questions or ``waiting_user`` turns hold back queued follow-ups.
+
+    - Any blocking question in ``OPEN_QUESTIONS`` (pending, submitting, uncertain) holds the queue, except an orphaned
+      live native question whose own task record is no longer in ``RUNNING``.
+    - A ``waiting_user`` turn with no recorded questions yet (plain checkpoint question, or ``questions/`` still
+      catching up) holds the queue; one whose own recorded questions are all settled (e.g. ``set_aside`` or cancelled)
+      does not.
+    """
+    for row in questions:
+        if row.get("status", "pending") not in OPEN_QUESTIONS or row.get("blocking", True) is False:
+            continue
+        if row.get("native_live_question") is True:
+            key = str(row.get("job_key") or "")
+            if not key:
+                continue
+            lookup = jobs_by_key() if callable(jobs_by_key) else (jobs_by_key or {})
+            if (lookup.get(key) or {}).get("status") not in RUNNING:
+                continue
+        return True
+    for record in waiting_jobs:
+        if record.get("status") != "waiting_user":
+            continue
+        key, number = record.get("key"), record.get("job_id")
+        mine = [q for q in questions if (q.get("job_key") == key if key and q.get("job_key") else q.get("job_id") == number)]
+        if not mine:
+            return True
+    return False
+
+
+def topic_waiting_for_question(state_dir, chat_id, topic_id) -> bool:
+    """Whether ``topic_id`` in ``chat_id`` waits on an open blocking question (or an answer in flight).
+
+    Top-level roles (the butler and project leads) accept independent turns while a question waits, so their queues
+    are not held back here.
+    """
+    if not state_dir or not topic_id or not chat_id:
+        return False
+    from covey.core import projects
+    from covey.core.butler import traits
+    state = Path(state_dir)
+    if traits(topic_id, chat_id).top_level or projects.is_lead_topic(state, topic_id, chat_id):
+        return False
+    all_questions = [row for _, row in directory_store(state / "questions").query(topic_id=topic_id, chat_id=chat_id)]
+    cache = {}
+
+    def lookup():
+        if "jobs" not in cache:
+            cache["jobs"] = {
+                r.get("key"): r
+                for _, r in directory_store(state / "jobs").query(topic_id=topic_id, chat_id=chat_id)
+                if r.get("key")
+            }
+        return cache["jobs"]
+
+    if question_blocks_queue(all_questions, jobs_by_key=lookup):
+        return True
+    waiting_jobs = [r for _, r in directory_store(state / "jobs").query(topic_id=topic_id, chat_id=chat_id, status="waiting_user")]
+    return question_blocks_queue(all_questions, waiting_jobs=waiting_jobs, jobs_by_key=lookup)
+
+
 class WorkspaceScheduler:
-    def __init__(self, shutdown, incoming, process, log, max_workers=None):
+    def __init__(self, shutdown, incoming, process, log, max_workers=None, state_dir=None):
         self.shutdown, self.incoming = shutdown, incoming
         self.process, self.log = process, log
         self.max_workers = max(1, worker_limit() if max_workers is None else int(max_workers))
+        self.state_dir = Path(state_dir) if state_dir is not None else None
         self.active = {}
         self.reserved = set()  # The message ids of the active jobs that are the butler's or a lead's (``keeps_slot``).
         self.roles = {}  # message id -> keeps_slot of a pending or active job, read once: the loop asks every 0.1 s.
@@ -89,7 +165,18 @@ class WorkspaceScheduler:
         key = topic_key(job)
         if (getattr(job, "start_held_until", 0) or 0) > time.time():
             return False  # Held for the owner's words (app/butler/butler.py); its topic's later jobs wait behind it.
-        return key not in self.active.values() and not any(topic_key(j) == key for j in self.pending[:index])
+        if key in self.active.values():
+            return False
+        if is_answer_continuation(job):
+            # Answer continuations take priority over ordinary queued follow-ups paused on a question card.
+            return not any(topic_key(j) == key and is_answer_continuation(j) for j in self.pending[:index])
+        if any(topic_key(j) == key for j in self.pending[:index]):
+            return False
+        if any(topic_key(j) == key and is_answer_continuation(j) for j in self.pending[index + 1:]):
+            return False
+        if self.state_dir is not None and topic_waiting_for_question(self.state_dir, job.chat_id, job.topic_id):
+            return False
+        return True
 
     def execute(self, job):
         try:
@@ -111,6 +198,11 @@ class WorkspaceScheduler:
             try:
                 job = self.incoming.get(timeout=0.1)
                 self.pending.append(job)
+                while True:
+                    try:
+                        self.pending.append(self.incoming.get_nowait())
+                    except queue.Empty:
+                        break
             except queue.Empty:
                 pass
             cancelled = [job for job in self.pending if getattr(job, "cancelled_before_start", False)]
