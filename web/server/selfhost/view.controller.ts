@@ -12,7 +12,7 @@ export class SelfhostViewController {
 
   @Get(['/', '*'])
   page(@Req() req: Request, @Res() res: Response): void {
-    if (/^\/(api|openapi|assets)(\/|$)/iu.test(req.path)) throw new NotFoundException('没有这个接口');
+    if (/^\/(api|openapi|assets|share)(\/|$)/iu.test(req.path)) throw new NotFoundException('没有这个接口');
     const index: string = join(this.dir, 'index.html');
     if (!existsSync(index)) throw new NotFoundException('前端还没构建：先 npm run build:selfhost');
     res.setHeader('Cache-Control', 'no-cache');

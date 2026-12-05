@@ -263,3 +263,59 @@ def title_of(label, text) -> str:
 
     lead = answer_lead(text, 30)
     return " · ".join(piece for piece in (str(label or "").strip(), lead, time.strftime("%m-%d %H:%M")) if piece)
+
+
+def _share_folder(state_dir, profile, owner_id, folder_name, log) -> str:
+    """Today's folder under ``folder_name`` (shared with ``owner_id``), each created once and remembered."""
+    from covey.feishu.drive import drive_call
+
+    folder_file = private_staging(state_dir, STATE) / "share-folder.json"
+    saved = read_for_write(folder_file)
+    if not saved.get("root"):
+        data = drive_call(profile, "+create-folder", "--name", folder_name, log=log)
+        saved = {"root": data["folder_token"], "url": data.get("url", ""), "days": {}}
+        write_json(folder_file, saved, ensure_ascii=False)
+    if saved.get("owner") != owner_id:
+        drive_call(profile, "+member-add", "--token", saved["root"], "--type", "folder", "--member-type", "openid",
+                   "--member-id", owner_id, "--perm", "full_access", "--yes", log=log)
+        saved["owner"] = owner_id
+        write_json(folder_file, saved, ensure_ascii=False)
+    today = time.strftime("%Y-%m-%d", time.localtime())
+    days = dict(saved.get("days") or {})
+    if not days.get(today):
+        data = drive_call(profile, "+create-folder", "--name", today, "--folder-token", saved["root"], log=log)
+        since = time.strftime("%Y-%m-%d", time.localtime(time.time() - DAYS_KEPT * 86400))
+        days = {day: tok for day, tok in days.items() if day >= since}
+        days[today] = data["folder_token"]
+        saved["days"] = days
+        write_json(folder_file, saved, ensure_ascii=False)
+    return days[today]
+
+
+def export_markdown_doc(state_dir, profile, markdown, *, title, log, folder_name="Covey 分享文档", owner=("", "")) -> dict:
+    """Export arbitrary Markdown (e.g. selected web conversation turns) as a new Feishu cloud docx under a dedicated
+    folder shared with the owner. Returns ``{url, token, title}``; raises ValueError with a plain Chinese reason on failure."""
+    from covey.feishu.drive import drive_call
+
+    owner_id = str((owner[0] if owner else "") or _owner(state_dir)[0] or "")
+    if not owner_id:
+        raise ValueError("还没识别到用户身份，暂时无法生成飞书文档")
+    if not profile:
+        raise ValueError("机器人配置缺少飞书 profile，暂时无法生成飞书文档")
+    raw_title = " ".join(str(title or "").split())
+    clean_title = (raw_title[:99] + "…" if len(raw_title) > 100 else raw_title) or f"Covey 对话分享 · {time.strftime('%m-%d %H:%M')}"
+    body = str(markdown or "").strip()
+    if not body:
+        raise ValueError("分享内容为空，无法生成飞书文档")
+
+    folder = _share_folder(state_dir, profile, owner_id, folder_name, log)
+    with private_folder(state_dir, STATE + "/share-staging") as staging:
+        name = "share.md"
+        write_private_text(staging / name, card_markdown(body))
+        imported = drive_call(profile, "+import", "--file", name, "--type", "docx", "--name", clean_title,
+                              "--folder-token", folder, cwd=staging, timeout=IMPORT_SECONDS, log=log)
+    url = str(imported.get("url") or "").strip()
+    token = str(imported.get("token") or "").strip()
+    if not url or not token:
+        raise ValueError("飞书云文档导入未返回链接，请稍后重试")
+    return {"url": url, "token": token, "title": clean_title}

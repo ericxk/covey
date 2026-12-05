@@ -370,11 +370,12 @@ export const ProcessStream: React.FC<ProcessStreamProps> = ({
     );
     fetchingRef.current = false;
     if (goneRef.current) return;
-    if (r.phase === 'done' && r.data && (r.data.steps.length > 0 || (r.data.progress_notes?.length ?? 0) > 0)) {
+    const stepsData: StepsFetchResult | null = r.phase === 'done' && r.data && 'steps' in r.data ? r.data : null;
+    if (stepsData && (stepsData.steps.length > 0 || (stepsData.progress_notes?.length ?? 0) > 0)) {
       captureViewportAnchor();
-      writeCachedSteps(cacheKey, r.data, live);
-      setFetched(r.data);
-      setFetchState({ status: 'loaded', complete: r.data.complete !== false });
+      writeCachedSteps(cacheKey, stepsData, live);
+      setFetched(stepsData);
+      setFetchState({ status: 'loaded', complete: stepsData.complete !== false });
       if (!opts.silent) {
         setEarlierOpen(true);
         setChapterLimit((n: number) => Math.max(n, CHAPTERS_PAGE_SIZE));

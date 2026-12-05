@@ -745,6 +745,82 @@ test('数据约定 v70（steps_fetch）：按需拉取 664 步经回执 data 返
   assert.equal(nonObjSt.data, undefined);
 });
 
+test('网页只读分享、飞书文档导出（share_doc）与历史图片复用（reuse_images）（v71）', async () => {
+  const cookie = approved.session;
+  // 1. 创建网页分享：未登录被拒，登录后成功
+  assert.equal((await api('/api/shares', { method: 'POST', body: { title: '未登录', turns: [{ role: 'owner', who: '我', body: 'hi' }] } })).status, 401);
+  const createdRes = await api('/api/shares', {
+    method: 'POST',
+    cookie,
+    body: {
+      title: '分享测试 <script>alert(1)</script>',
+      subtitle: 'T1',
+      expires_days: 7,
+      theme: 'dark',
+      turns: [
+        { role: 'owner', who: '我', body: '请问方案如何？' },
+        { role: 'agent', who: 'Covey', body: '结论：**已就绪** [点这里](javascript:alert(1))' },
+      ],
+    },
+  });
+  assert.equal(createdRes.status < 300, true, await createdRes.clone().text());
+  const created = await createdRes.json();
+  assert.match(created.token, /^[0-9a-f]{32}$/u);
+  assert.equal(created.url, `/share/${created.token}`);
+
+  // 2. 免登录读取只读网页分享：200 HTML、严格 nonce CSP、禁止索引、XSS 已转义
+  const viewRes = await fetch(`${base}${created.url}`);
+  assert.equal(viewRes.status, 200);
+  assert.match(viewRes.headers.get('content-type') || '', /text\/html/u);
+  assert.equal(viewRes.headers.get('x-robots-tag'), 'noindex, nofollow');
+  const csp = viewRes.headers.get('content-security-policy') || '';
+  const nonceMatch = /script-src 'nonce-([^']+)'/u.exec(csp);
+  assert.ok(nonceMatch, `CSP 缺少 nonce: ${csp}`);
+  assert.doesNotMatch(csp, /script-src[^;]*'unsafe-inline'/u);
+  const html = await viewRes.text();
+  assert.ok(html.includes(`<script nonce="${nonceMatch[1]}">`), 'HTML 脚本标签应携带与 CSP 一致的 nonce');
+  assert.match(html, /请问方案如何/u);
+  assert.match(html, /<strong>已就绪<\/strong>/u);
+  assert.doesNotMatch(html, /<script>alert\(1\)<\/script>/u);
+  assert.doesNotMatch(html, /href="javascript:/u);
+
+  // 3. 列表可见、撤销后立即 404
+  const list = await (await api('/api/shares', { cookie })).json();
+  assert.ok(list.some((x) => x.token === created.token));
+  const del = await api(`/api/shares/${created.token}`, { method: 'DELETE', cookie });
+  assert.equal(del.status, 200);
+  assert.equal((await del.json()).ok, true);
+  assert.equal((await fetch(`${base}${created.url}`)).status, 404);
+  assert.equal((await fetch(`${base}/share/not-a-valid-token`)).status, 404);
+
+  // 4. share_doc 发件与回执 data 回传
+  const sdRes = await api('/api/outbox', {
+    method: 'POST',
+    cookie,
+    body: { op_id: 'sd-1', kind: 'share_doc', topic_key: 't1', payload: { title: '方案文档', markdown: '# 方案\n\n正文' } },
+  });
+  assert.equal(sdRes.status < 300, true, await sdRes.clone().text());
+  assert.equal((await api('/api/outbox', { method: 'POST', cookie, body: { op_id: 'sd-bad', kind: 'share_doc', payload: { title: '空', markdown: '   ' } } })).status, 400);
+  const ackRes = await open('ack', {
+    method: 'POST',
+    key: SECOND_KEY,
+    body: { results: [{ op_id: 'sd-1', state: 'done', message: '已生成飞书文档', data: { url: 'https://feishu.cn/docx/doc_1', title: '方案文档', token: 'doc_1' } }] },
+  });
+  assert.equal(ackRes.status < 300, true, await ackRes.clone().text());
+  const st = await (await api('/api/outbox/sd-1', { cookie })).json();
+  assert.equal(st.state, 'done');
+  assert.deepEqual(st.data, { url: 'https://feishu.cn/docx/doc_1', title: '方案文档', token: 'doc_1' });
+
+  // 5. say 复用历史图片校验
+  const okReuse = await api('/api/outbox', {
+    method: 'POST',
+    cookie,
+    body: { op_id: 'reuse-1', kind: 'say', topic_key: 't1', payload: { text: '转发附图', reuse_images: ['0123456789abcdef01234567'] } },
+  });
+  assert.equal(okReuse.status < 300, true, await okReuse.clone().text());
+  assert.equal((await api('/api/outbox', { method: 'POST', cookie, body: { op_id: 'reuse-bad', kind: 'say', topic_key: 't1', payload: { text: '坏图', reuse_images: ['../etc/passwd'] } } })).status, 400);
+});
+
 test('专项页的负责人对话（T1144）：/api/room?project= 只取这个专项的那部分来分页、增量；大厅最近几条全是别人的也照样有', async () => {
   const cookie = approved.session;
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));

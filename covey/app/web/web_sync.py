@@ -1981,6 +1981,8 @@ class WebSync:
         else the one of the chat-wide ones (settings, launch, tidy, memory)."""
         if row.get("kind") == "upgrade":
             return "upgrade"
+        if row.get("kind") == "share_doc":
+            return "share_doc"
         if row.get("kind") == "steps_fetch":
             return "read:" + str(row.get("topic_key") or "")
         if row.get("topic_key"):
@@ -2004,7 +2006,7 @@ class WebSync:
             op_data = self.ops.pop_op_data(op_id)
             ledger.finish(op_id, state, message)
             ran = time.monotonic()
-            if kind != "steps_fetch":
+            if kind not in ("steps_fetch", "share_doc"):
                 touched = [str(row["topic_key"])] if row.get("topic_key") else []
                 opened = self.ops.opened_topic(row)
                 if opened:  # Else the page waits a minute for the topic it has just opened.

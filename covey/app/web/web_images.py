@@ -186,6 +186,34 @@ def file_id(path) -> str:
     return digest.hexdigest()[:ID_CHARS]
 
 
+def resolve_local_files(state_dir, image_ids) -> list[tuple[str, Path]]:
+    """Resolve previously synced web image ids back to readable local files inside ``state_dir`` via
+    ``<state>/web/images.json`` (used when forwarding a turn's existing images to a project lead without re-uploading)."""
+    wanted_ids = list(dict.fromkeys(str(x).strip().lower() for x in (image_ids or ()) if str(x).strip()))[:PER_TURN]
+    if not wanted_ids:
+        return []
+    state = Path(state_dir).resolve()
+    data = read_object(state / web_sync.FOLDER / LEDGER_FILE)
+    files = data.get("files") if isinstance(data.get("files"), dict) else {}
+    by_id: dict[str, Path] = {}
+    for raw_path, meta in files.items():
+        if not (isinstance(meta, list) and len(meta) == 3):
+            continue
+        img_id = str(meta[2] or "").strip().lower()
+        if img_id not in wanted_ids or img_id in by_id:
+            continue
+        try:
+            real = Path(raw_path).resolve()
+            if state not in real.parents or not real.is_file():
+                continue
+            if not 0 < real.stat().st_size <= MAX_SOURCE:
+                continue
+        except OSError:
+            continue
+        by_id[img_id] = real
+    return [(img_id, by_id[img_id]) for img_id in wanted_ids if img_id in by_id]
+
+
 class WebImages:
     """The images of the turns the push builds: ``refs`` says what a turn carries and remembers what is still to be sent;
     ``upload`` sends some of it and says which topics to build again. The quick looks' thread and the pass's both build turns

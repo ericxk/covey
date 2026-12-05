@@ -233,3 +233,53 @@ def opened_pick_card(name: str, card_url: str = "") -> dict:
     first = item(md(head), ui.link_button("打开专项卡", card_url)) if card_url else md(head)
     return card([first], f"已打开「{shown}」负责人对话卡", default_width=True, update_multi=True,
                 padding="12px", forward=False)
+
+
+def forward_pick_card(rows: list[dict], wait_seconds: int = 18, notice: str = "") -> dict:
+    """Compact routing card posted after a pure merged forward waits without follow-up words."""
+    head = panel_header("chat_outlined", "这条合并转发交给谁？",
+                        f"已等 {wait_seconds} 秒未收到附言；点下方按钮直达，或直接打字发给管家")
+    elements: list[dict] = []
+    if notice:
+        elements.append(md(notice))
+    butler_btn = ui.row_button("交给管家", tone="default", value={"kind": PICK_SEND_KIND, "mode": "forward_butler"})
+    elements.append(ui.stacked(md(f"**管家**  {grey('按原计划由管家统筹或分流')}"), [butler_btn]))
+    if rows:
+        elements.append({"tag": "hr"})
+        elements.append(note("或直接转发给专项负责人（聊天记录与附件一起带上）"))
+        show_dropdown = len(rows) > MAX_QUICK
+        for idx, row in enumerate(rows[:MAX_QUICK]):
+            pid = str(row.get("id") or "")
+            if not pid:
+                continue
+            tone = "primary" if (idx == 0 and not show_dropdown) else "default"
+            btn = ui.row_button("发给它", tone=tone, value={"kind": PICK_SEND_KIND, "mode": "forward_pick", "project_id": pid})
+            elements.append(ui.stacked(_row_line(row), [btn]))
+        if show_dropdown:
+            options = _select_options(rows)
+            select = {
+                "tag": "select_static",
+                "name": "project_id",
+                "width": "fill",
+                "placeholder": plain("从全部专项里选一个"),
+                "options": options,
+                **({"initial_option": options[0]["value"]} if options else {}),
+            }
+            submit = {
+                "tag": "button",
+                "name": "submit",
+                "form_action_type": "submit",
+                "type": "primary",
+                "text": plain("转发给该负责人"),
+                "behaviors": [{"type": "callback", "value": {"kind": PICK_SEND_KIND, "mode": "forward_select"}}],
+            }
+            elements.append({"tag": "hr"})
+            elements.append({"tag": "form", "name": "project_forward_other", "elements": [select, submit]})
+    return styled_panel(head, elements, "这条合并转发交给谁？", forward=False)
+
+
+def forward_settled_card(summary: str, detail: str = "", card_url: str = "") -> dict:
+    """In-place settled receipt replacing a pure-forward routing card once handled."""
+    head = f"**{literal(summary)}**" + (f"\n{grey(literal(detail))}" if detail else "")
+    first = item(md(head), ui.link_button("打开专项卡", card_url)) if card_url else md(head)
+    return card([first], summary, default_width=True, update_multi=True, padding="12px", forward=False)

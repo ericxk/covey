@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { Check, Copy } from 'lucide-react';
+import React, { useContext, useState } from 'react';
+import { Check, Copy, Forward, Share2 } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { toast } from 'sonner';
 import type { TurnRanWith, TurnView } from '@shared/api.interface';
@@ -33,6 +33,13 @@ function outputBits(t: TurnView): string[] {
   return out;
 }
 
+/** 回答页脚上的「分享 / 转负责人」动作上下文：由 Conversation 稳定提供，避免打断 React.memo */
+export interface TurnActions {
+  onShare: (turnKey: string) => void;
+  onForward: (turnKey: string) => void;
+}
+export const TurnActionsCtx = React.createContext<TurnActions | null>(null);
+
 /** 回答下面的页脚。T1157（石墨/纸面换视觉，用户 12-02 定）起默认只留一行：用时 · 复制 · 详情；
  *  输入（用的什么配置）、记忆（带了几条）、输出（速度、token、缓存命中）收进「详情」，点开才是原来那几行，两个字左对齐。
  *  改动（提交、部署、自检）和完成标准是结论，照常露在外面。 */
@@ -41,6 +48,7 @@ export const AnswerFoot: React.FC<{
   /** 复制什么（默认是回答正文）；停住那一轮正文是停下时的原话、不画，复制的是原因和技术详情 */
   copy?: { text: string; label: string };
 }> = ({ turn, copy: what }) => {
+  const actions = useContext(TurnActionsCtx);
   const [done, setDone] = useState<boolean>(false);
   const [open, setOpen] = useState<boolean>(false);
   const [memOpen, setMemOpen] = useState<boolean>(false);
@@ -121,6 +129,32 @@ export const AnswerFoot: React.FC<{
         <span className="afoot-bits">
           {took ? <span title="这一轮的用时">{took}</span> : null}
           {button}
+          {actions && turn.key ? (
+            <>
+              <button
+                type="button"
+                className="afoot-copy"
+                onClick={() => actions.onShare(turn.key)}
+                title="分享为长图、飞书文档或网页"
+                aria-label="分享这条对话"
+                data-testid="turn-share"
+              >
+                <Share2 />
+                <span>分享</span>
+              </button>
+              <button
+                type="button"
+                className="afoot-copy"
+                onClick={() => actions.onForward(turn.key)}
+                title="转发给特定专项负责人"
+                aria-label="转发给负责人"
+                data-testid="turn-forward"
+              >
+                <Forward />
+                <span>转负责人</span>
+              </button>
+            </>
+          ) : null}
           {hasMore ? (
             <button type="button" className="afoot-crit afoot-more" aria-expanded={more} onClick={() => setMore(!more)}>
               {more ? '收起' : '详情'}

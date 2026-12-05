@@ -98,8 +98,8 @@ import threading
 import time
 from pathlib import Path
 
-from covey.app.turns import auto_retry, live, policy_retry
-from covey.app.project import project_clicks, project_lead, project_loop, project_members, project_tools
+from covey.app.turns import auto_retry, live, policy_retry, reply_docs
+from covey.app.project import project_clicks, project_context, project_lead, project_loop, project_members, project_tools
 from covey.app.memory import memory_collect, memory_proof
 from covey.app.answers import WEB, AnswerBy, AnswerIncomplete, answer_fields, skip_all_fields, submitted_answer
 from covey.app.binding import stale_job_card
@@ -252,7 +252,7 @@ class Ops:
                        "topic_pin": self.topic_pin, "topic_rename": self.topic_rename,
                        "topic_move": self.topic_move, "project_rename": self.project_rename,
                        "project_avatar": self.project_avatar, "topic_fetch": self.topic_fetch,
-                       "steps_fetch": self.steps_fetch}.get(kind)
+                       "steps_fetch": self.steps_fetch, "share_doc": self.share_doc}.get(kind)
             if handler is None:
                 raise ValueError(f"不认识的操作：{kind[:20]}")
             chat = self.runtime.access.owner_chat()
@@ -312,7 +312,8 @@ class Ops:
         if delivery not in ("steer", "queue"):
             raise ValueError("不支持的发送方式")
         files = web_files.listed(payload.get("files"))
-        if not text and not files:
+        reuse_ids = web_files.listed_reuse_images(payload.get("reuse_images"))
+        if not text and not files and not reuse_ids:
             raise ValueError("话是空的")
         if len(text) > SAY_CHARS:
             raise ValueError(f"话太长（超过 {SAY_CHARS} 字）")
@@ -320,12 +321,15 @@ class Ops:
             return self.say_collab(state, chat, row, payload)
         topic = self.aimed(topic, payload)
         if is_butler_root(topic, chat):
-            return self.tell_butler(chat, row, self.attach(state, topic, text, files))
+            return self.tell_butler(chat, row, self.attach(state, topic, text, files, reuse_ids=reuse_ids))
         lead = projects.lead_record(state, topic, chat)
         app = self.lead_app(state, lead) if lead else self.topic(state, chat, topic)[0]
         raw_text = text
-        attachments_block = self.attach(state, topic, "", files) if files else ""
+        attachments_block = self.attach(state, topic, "", files, reuse_ids=reuse_ids) if (files or reuse_ids) else ""
         text = "\n\n".join(part for part in (raw_text, attachments_block) if part)
+        if lead and attachments_block:
+            project_context.owner_files(state, topic, chat, attachments_block, state / "topics" / topic / "incoming_media",
+                                        self.runtime.log)
         # A topic's words while its question waits answer it (``answer_with_words``). A lead's are a turn of its own and its question
         # waits on, as the owner's Feishu message to it that does not quote the question's card is (app/clicks/interaction.py: the butler's
         # family answers at the top level); they were refused, while the page's box said to write there.
@@ -504,13 +508,20 @@ class Ops:
         return (f"这次协作之前已经发起过：{label(route.owner)} 汇总，问 {asks}" if made.get("again")
                 else f"已发起协作：{label(route.owner)} 汇总，问 {asks}")
 
-    def attach(self, state, topic, text, files) -> str:
-        """``text`` with ``files`` taken from the page into the topic's incoming_media and listed after it; ``text`` itself without files."""
-        if not files:
+    def attach(self, state, topic, text, files, *, reuse_ids=()) -> str:
+        """``text`` with ``files`` (and any reused historical images ``reuse_ids``) saved under the topic's
+        incoming_media and listed after it; ``text`` itself without attachments."""
+        if not files and not reuse_ids:
             return text
-        if self.fetch is None:
-            raise ValueError("Covey 现在取不到网页上的附件")
-        return web_files.with_files(text, web_files.fetch(self.fetch, state / "topics" / topic / "incoming_media", files))
+        media_dir = state / "topics" / topic / "incoming_media"
+        items = []
+        if files:
+            if self.fetch is None:
+                raise ValueError("Covey 现在取不到网页上的附件")
+            items.extend(web_files.fetch(self.fetch, media_dir, files))
+        if reuse_ids:
+            items.extend(web_files.copy_reused(state, media_dir, reuse_ids))
+        return web_files.with_files(text, items) if items else text
 
     def switch(self, state, chat, row, payload) -> str:
         from covey.app.web import web_switch
@@ -852,6 +863,26 @@ class Ops:
         if result["complete"]:
             return f"已加载全部 {result['total_steps']} 步"
         return f"已加载最近 {len(result['steps'])} 步（共 {result['total_steps']} 步）"
+
+    # -- share_doc ---------------------------------------------------------------------------------------------------------
+
+    def share_doc(self, state, chat, row, payload) -> str:
+        """Export selected conversation content to a Feishu cloud document (data contract v71 ``share_doc``)."""
+        if self.runtime.access.is_owner(self.runtime.owner_open_id or "") is not True:
+            raise ValueError("只有机器人的使用者能导出飞书文档")
+        raw_title = " ".join(str(payload.get("title") or "").split())
+        title = raw_title[:99] + "…" if len(raw_title) > 100 else raw_title
+        markdown = str(payload.get("markdown") or "").strip()
+        if not markdown:
+            raise ValueError("要导出的内容不能为空")
+        if len(markdown.encode("utf-8")) > 200_000:
+            raise ValueError("导出内容太长（最多 200 KB），请减少勾选的轮次")
+        exported = reply_docs.export_markdown_doc(
+            state, getattr(self.env, "profile", ""), markdown, title=title or "Covey 对话分享", log=self.runtime.log,
+            owner=(self.runtime.owner_open_id or "", self.runtime.access.owner_chat() or ""),
+        )
+        self._set_op_data(str(row.get("op_id") or ""), exported)
+        return f"已生成飞书文档：{exported['title']}"
 
     # -- topic_rename ------------------------------------------------------------------------------------------------------
 

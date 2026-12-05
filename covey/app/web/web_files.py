@@ -10,6 +10,7 @@ from __future__ import annotations
 import base64
 import mimetypes
 import re
+import shutil
 from pathlib import Path
 
 from covey.core.attachments import ListedAttachment, attachment_block
@@ -85,6 +86,42 @@ def fetch(request, media_dir, files) -> list:
         path.write_bytes(b"".join(chunks))
         kind = "image" if str(mime).startswith("image/") else "file"
         saved.append(ListedAttachment(kind, "" if kind == "image" else str(meta.get("name") or name), str(path)))
+    return saved
+
+
+def listed_reuse_images(ids) -> list[str]:
+    """Validate optional ``reuse_images`` ids of a web ``say`` (max MAX_FILES hex image ids)."""
+    if ids in (None, ""):
+        return []
+    if not isinstance(ids, list):
+        raise ValueError("复用图片的格式不对")
+    if len(ids) > MAX_FILES:
+        raise ValueError(f"一句话最多复用 {MAX_FILES} 张历史图片")
+    out: list[str] = []
+    for each in ids:
+        token = str(each or "").strip().lower()
+        if not UPLOAD_ID.fullmatch(token):
+            raise ValueError("复用图片的编号不对")
+        if token not in out:
+            out.append(token)
+    return out
+
+
+def copy_reused(state_dir, media_dir, image_ids) -> list:
+    """Copy previously synced images identified by ``image_ids`` into ``media_dir`` as ListedAttachment items."""
+    from covey.app.web import web_images
+
+    resolved = web_images.resolve_local_files(state_dir, image_ids)
+    if not resolved:
+        return []
+    media_dir = Path(media_dir)
+    media_dir.mkdir(parents=True, exist_ok=True)
+    saved = []
+    for img_id, src in resolved:
+        dst = media_dir / f"web-reuse-{img_id[:16]}-{safe_name(src.name)}"
+        if not dst.exists():
+            shutil.copy2(src, dst)
+        saved.append(ListedAttachment("image", "", str(dst)))
     return saved
 
 

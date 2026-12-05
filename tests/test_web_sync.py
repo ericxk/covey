@@ -261,7 +261,7 @@ class ContractTest(WebCase):
         return [line for line in self.logs if line.startswith("web contract:")]
 
     def test_the_contract_this_covey_speaks_and_how_an_answer_says_one(self):
-        self.assertEqual(web_sync.CONTRACT_VERSION, 72)
+        self.assertEqual(web_sync.CONTRACT_VERSION, 73)
         self.assertEqual([web_sync.contract_of(answer) for answer in (
             {"contract": 58}, {"contract": 61}, {}, {"contract": "58"}, {"contract": 0}, {"contract": True}, None, [])],
             [58, 61, None, None, None, None, None, None])
@@ -272,13 +272,13 @@ class ContractTest(WebCase):
         self.web.contract = 58
         self.sync.inbox_once()
         self.sync.inbox_once()
-        self.assertEqual(self.contract_lines(), ["web contract: page reports v58 (this Bridge v72)"])
+        self.assertEqual(self.contract_lines(), ["web contract: page reports v58 (this Bridge v73)"])
         self.web.contract = 59
         self.sync.inbox_once()
         self.web.contract = None  # A page without it again (an older one behind the same address): the last one heard is kept.
         self.sync.inbox_once()
-        self.assertEqual(self.contract_lines(), ["web contract: page reports v58 (this Bridge v72)",
-                                                 "web contract: page reports v59 (this Bridge v72)"])
+        self.assertEqual(self.contract_lines(), ["web contract: page reports v58 (this Bridge v73)",
+                                                 "web contract: page reports v59 (this Bridge v73)"])
         self.assertEqual(self.sync.page_contract, 59)
 
 

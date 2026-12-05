@@ -557,7 +557,7 @@ export class WorkbenchSyncService {
     this.lastStepsClean = now;
     try {
       await this.db.execute(sql`update outbox set payload = payload - '_data'
-        where kind = 'steps_fetch' and payload->'_data' is not null and acked_at < now() - interval '10 minutes'`);
+        where kind in ('steps_fetch', 'share_doc') and payload->'_data' is not null and acked_at < now() - interval '10 minutes'`);
     } catch (e: unknown) {
       this.logger.warn(`清理过期 steps_fetch 缓存失败：${(e as Error)?.message || String(e)}`);
     } finally {

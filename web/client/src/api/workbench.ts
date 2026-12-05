@@ -1,4 +1,5 @@
 import { axiosForBackend } from '@lark-apaas/client-toolkit/utils/getAxiosForBackend';
+import type { CreateShareRequest, CreateShareResponse, ShareMeta } from '@shared/shareHtml';
 import { snapshotQuery, type SnapshotAsk } from '@client/src/data/snapshotQuery';
 import { buildHeader, noteServed } from '@client/src/data/webBuild';
 import type {
@@ -240,4 +241,18 @@ export async function uploadPart(id: string, body: UploadPartRequest): Promise<v
 export async function uploadDone(id: string): Promise<UploadDoneResponse> {
   const res = await axiosForBackend({ url: `/api/uploads/${encodeURIComponent(id)}/done`, method: 'POST' });
   return res.data as UploadDoneResponse;
+}
+
+/* v71：网页只读分享快照 */
+export async function createShare(body: CreateShareRequest): Promise<CreateShareResponse> {
+  const res = await axiosForBackend({ url: '/api/shares', method: 'POST', data: body, headers: { [INTENT_HEADER]: 'user' } });
+  return res.data as CreateShareResponse;
+}
+export async function fetchShares(): Promise<ShareMeta[]> {
+  const res = await axiosForBackend({ url: '/api/shares', method: 'GET', headers: { [INTENT_HEADER]: 'user' } });
+  return Array.isArray(res.data) ? (res.data as ShareMeta[]) : [];
+}
+export async function deleteShare(token: string): Promise<{ ok: boolean }> {
+  const res = await axiosForBackend({ url: `/api/shares/${encodeURIComponent(token)}`, method: 'DELETE', headers: { [INTENT_HEADER]: 'user' } });
+  return res.data as { ok: boolean };
 }

@@ -4,8 +4,10 @@ import type { NextFunction, Request, Response } from 'express';
 import { DRIZZLE_DATABASE, FileService } from '@lark-apaas/fullstack-nestjs-core';
 import { WorkbenchController } from './workbench.controller';
 import { WorkbenchOpenApiController } from './workbench.openapi.controller';
+import { WorkbenchShareViewController, WorkbenchSharesApiController } from './workbench.shares.controller';
 import { WorkbenchImagesService } from './workbench.images.service';
 import { WorkbenchQueryService } from './workbench.query.service';
+import { WorkbenchSharesService } from './workbench.shares.service';
 import { WorkbenchSyncService } from './workbench.sync.service';
 import { WorkbenchUploadsService } from './workbench.uploads.service';
 import { BlobPlace, PlatformBlobs, type FileServiceLike } from './workbench.blobs';
@@ -44,7 +46,7 @@ function blobsOf(fs: FileService | undefined, columns: boolean | undefined, what
 }
 
 @Module({
-  controllers: [WorkbenchController, WorkbenchOpenApiController],
+  controllers: [WorkbenchController, WorkbenchOpenApiController, WorkbenchSharesApiController, WorkbenchShareViewController],
   providers: [
     {
       provide: WB_DB,
@@ -62,6 +64,7 @@ function blobsOf(fs: FileService | undefined, columns: boolean | undefined, what
       inject: [{ token: FileService, optional: true }, { token: BLOB_PATH_COLUMNS, optional: true }],
     },
     WorkbenchQueryService,
+    WorkbenchSharesService,
     WorkbenchSyncService,
     WorkbenchImagesService,
     WorkbenchUploadsService,

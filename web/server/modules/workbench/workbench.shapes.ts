@@ -23,6 +23,7 @@ import {
   type SettingsAsks,
   type StepView,
   type StepsFetchResult,
+  type ShareDocResult,
   type TopicRevisit,
   type TurnCriterion,
   type TurnDelivery,
@@ -64,6 +65,17 @@ export function progressNotesOf(v: unknown, limit = 40): TurnProgressNote[] | un
 
 const STEPS_FETCH_MAX = 3000;
 const STEPS_FETCH_NOTES_MAX = 400;
+
+/** v71：share_doc 回执里的飞书云文档链接 {url, title, token?} */
+export function shareDocResultOf(v: unknown): ShareDocResult | undefined {
+  if (!isObj(v)) return undefined;
+  const o: Record<string, unknown> = obj(v);
+  const url: string = str(o.url).trim();
+  if (!/^https?:\/\//iu.test(url)) return undefined;
+  const title: string = clip(o.title, 120) || '飞书云文档';
+  const token: string = clip(o.token, 128);
+  return { url: url.slice(0, 1000), title, ...(token ? { token } : {}) };
+}
 
 /** v70：steps_fetch 回执里的完整执行过程 {steps, total_steps, progress_notes?, complete?}；形状不对返回 undefined */
 export function stepsFetchResultOf(v: unknown): StepsFetchResult | undefined {

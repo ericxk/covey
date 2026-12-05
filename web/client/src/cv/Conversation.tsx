@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { ArrowDown, ChevronRight } from 'lucide-react';
 import { toast } from 'sonner';
@@ -42,6 +42,11 @@ import { useConvRoute } from './useConvRoute';
 import { useConvStop } from './useConvStop';
 import { scrollBehavior } from './scrollMotion';
 import { WakeLine } from './WakeLine';
+import { TurnActionsCtx } from './AnswerFoot';
+import type { ShareRound } from './shareFormat';
+
+const ShareModalLazy = React.lazy(() => import('./ShareModal').then((m) => ({ default: m.ShareModal })));
+const ForwardLeadModalLazy = React.lazy(() => import('./ForwardLeadModal').then((m) => ({ default: m.ForwardLeadModal })));
 /** hold 时画的组（空） */
 const NO_GROUPS: Group[] = [];
 /** 对象的短编号（元素缓存的签名里认“是不是同一个对象”） */
@@ -129,6 +134,12 @@ export const Conversation: React.FC<{
   const location = useLocation();
   const [hl, setHl] = useState<HlTarget | null>(null);
   const [expanded, setExpanded] = useState<Set<number>>(new Set());
+  const [shareKey, setShareKey] = useState<string | null>(null);
+  const [forwardKey, setForwardKey] = useState<string | null>(null);
+  const turnActions = useMemo(() => ({
+    onShare: (k: string) => setShareKey(k),
+    onForward: (k: string) => setForwardKey(k),
+  }), []);
   const qc = useQueryClient();
   const elCache = useRef<Map<string, React.ReactElement>>(new Map());
   const quoteFns = useRef<WeakMap<RoomTurn, () => void>>(new WeakMap());
@@ -254,6 +265,44 @@ export const Conversation: React.FC<{
     return () => { void nav(to); };
   };
 
+  const shareData = useMemo(() => {
+    if (!shareKey && !forwardKey) return null;
+    const allRounds: ShareRound[] = [];
+    for (const g of groups) {
+      const rt = g.agent as RoomTurn | null;
+      if (rt?.synth || g.agent?.role === 'event') continue;
+      if (!g.owner.length && !g.agent) continue;
+      const roundWho: string = mode === 'topic'
+        ? topicWho
+        : room && rt
+          ? speaker(rt, snap, butlerKey).name
+          : (who || 'Covey');
+      const key: string = g.agent?.key ?? g.owner[0]?.key ?? '';
+      const seq: number = g.agent?.seq ?? g.owner[0]?.seq ?? 0;
+      if (key) allRounds.push({ key, seq, who: roundWho, owner: g.owner, agent: g.agent });
+    }
+    const findRound = (k: string | null): ShareRound | null =>
+      k ? (allRounds.find((r) => r.key === k || r.agent?.key === k || r.owner.some((o) => o.key === k)) ?? null) : null;
+    const leadProj = room?.lead ? snap?.projects.find((p: SnapshotProject) => p.key === room.lead?.project) : undefined;
+    const title: string = mode === 'topic'
+      ? (topic?.title || (topic?.number ? `T${topic.number}` : ''))
+      : leadProj
+        ? leadProj.title
+        : '管家大厅';
+    const subtitle: string = mode === 'topic'
+      ? [topic?.number ? `T${topic.number}` : '', topicWho].filter(Boolean).join(' · ')
+      : leadProj
+        ? '专项负责人对话'
+        : 'Covey 大厅';
+    return {
+      allRounds,
+      title,
+      subtitle,
+      shareRound: findRound(shareKey),
+      forwardRound: findRound(forwardKey),
+    };
+  }, [shareKey, forwardKey, groups, mode, topicWho, room, snap, butlerKey, who, topic]);
+
   if (isError && !data) {
     return (
       <div className="conv" style={{ placeItems: 'center', display: 'grid', textAlign: 'center' }}>
@@ -266,7 +315,7 @@ export const Conversation: React.FC<{
     );
   }
   const recentOps: OutboxView[] = outbox
-    .filter((o: OutboxView) => o.kind !== 'say' && o.kind !== 'seen' && o.kind !== 'steps_fetch')
+    .filter((o: OutboxView) => o.kind !== 'say' && o.kind !== 'seen' && o.kind !== 'steps_fetch' && o.kind !== 'share_doc')
     .filter((o: OutboxView) => (o.state === 'done' ? (ageMs(o.created_at) ?? 0) < 60000 : o.state === 'failed' ? (ageMs(o.created_at) ?? 0) < 30 * 60000 : true))
     .slice(0, 3);
   const waiting: boolean = !!asking || (!!topic && isWaiting(topic));
@@ -334,6 +383,7 @@ export const Conversation: React.FC<{
   };
 
   return (
+    <TurnActionsCtx.Provider value={turnActions}>
     <div className="conv">
       {head}
       {room?.scope === 'butler' && hiddenByScope > 0 ? (
@@ -598,7 +648,29 @@ export const Conversation: React.FC<{
         queueAction={canQueueAction}
         extra={extra !== undefined ? extra : topic?.context && !topic.session ? <ContextMeter used={topic.context.used} limit={ctxLimitOk(topic.context) ? topic.context.limit : 0} /> : undefined}
       />}
+      {shareKey && shareData?.shareRound ? (
+        <Suspense fallback={null}>
+          <ShareModalLazy
+            topicKey={topicKey}
+            topicTitle={shareData.title}
+            subtitle={shareData.subtitle}
+            allRounds={shareData.allRounds}
+            initialRoundKey={shareData.shareRound.key}
+            onClose={() => setShareKey(null)}
+          />
+        </Suspense>
+      ) : null}
+      {forwardKey && shareData?.forwardRound ? (
+        <Suspense fallback={null}>
+          <ForwardLeadModalLazy
+            sourceTitle={shareData.title}
+            round={shareData.forwardRound}
+            onClose={() => setForwardKey(null)}
+          />
+        </Suspense>
+      ) : null}
     </div>
+    </TurnActionsCtx.Provider>
   );
 };
 

@@ -309,7 +309,8 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
             self.dispatch_cards = DispatchCards(self.runtime, self.messenger, self.voice, self.titles)
             self.project_cards = ProjectCards(self.runtime, self.messenger, self.voice, self.titles)  # 专项卡 (COVEY_PROJECTS=1)
             self.project_talk = ProjectTalk(self.butler_env)  # 1-click 找负责人 / 发消息 direct conversation form.
-            self.project_slash = ProjectSlash(self.butler_env, self.project_talk)  # /p & dynamic active-project slash shortcuts.
+            self.project_slash = ProjectSlash(self.butler_env, self.project_talk, butler=self.butler)  # /p & dynamic active-project slash shortcuts.
+            self.butler.on_bare_hold = self.project_slash.watch_bare_forward
             self.projects = Projects(self.butler_env)  # 专项的升级、直接开、降级 (COVEY_PROJECTS=1): the thread that finishes a crashed upgrade
             self.butler_env.projects = self.projects  # What topic_start's ``project`` and the 派发卡's upgrade call (app/butler/butler_topics.py).
             # 整理专项 (app/project/project_tidy.py), COVEY_PROJECT_TIDY: 话题要点, the real-time and scheduled 整理, its cards' clicks.

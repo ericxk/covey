@@ -4,7 +4,7 @@ import { sql } from 'drizzle-orm';
 import { isOutboxKind, isSyncType, type OutboxRequest, type OutboxResponse, type OutboxStatus, type OutboxView, type SayFile, type SyncRef } from '@shared/api.interface';
 import { Batcher, type Executes } from './workbench.guard';
 import { checkOutbox, sayFiles } from './workbench.outbox-check';
-import { stepsFetchResultOf } from './workbench.shapes';
+import { shareDocResultOf, stepsFetchResultOf } from './workbench.shapes';
 import { arr, asRows, num, obj, safeJson, str } from './workbench.util';
 import { wake, waitFor } from './workbench.wake';
 
@@ -29,7 +29,7 @@ export async function outboxOf(db: Executes, column: 'topic_key' | 'project_key'
   const res =
     column === 'topic_key'
       ? await db.execute(sql`select seq::int as seq, op_id, kind, topic_key, project_key, ${OUT_PAYLOAD}, state, message,
-          _created_at as created_at from outbox where topic_key = ${key} and kind <> 'steps_fetch' order by seq desc limit ${n}`)
+          _created_at as created_at from outbox where topic_key = ${key} and kind not in ('steps_fetch', 'share_doc') order by seq desc limit ${n}`)
       : await db.execute(sql`select seq::int as seq, op_id, kind, topic_key, project_key, ${OUT_PAYLOAD}, state, message,
           _created_at as created_at from outbox where project_key = ${key} order by seq desc limit ${n}`);
   return asRows<OutboxView>(res);
@@ -47,8 +47,9 @@ export class OutboxStore {
         from outbox where op_id in (${sql.join(ids.map((x: string) => sql`${x}`), sql`, `)})`));
       return new Map(rows.map(({ patched, data, ...r }): [string, OutboxStatus] => {
         const p: OutboxStatus['patched'] | undefined = patchedOf(patched);
-        const d: OutboxStatus['data'] | undefined = data !== undefined && data !== null
-          ? stepsFetchResultOf(typeof data === 'string' ? safeJson(data) : data)
+        const parsedData = data !== undefined && data !== null ? (typeof data === 'string' ? safeJson(data) : data) : null;
+        const d: OutboxStatus['data'] | undefined = parsedData !== null
+          ? (r.kind === 'share_doc' ? shareDocResultOf(parsedData) : stepsFetchResultOf(parsedData))
           : undefined;
         return [r.op_id, { ...r, ...(p ? { patched: p } : {}), ...(d ? { data: d } : {}) }];
       }));

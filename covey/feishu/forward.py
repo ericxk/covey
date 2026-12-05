@@ -31,9 +31,31 @@ def _body_content(item: dict[str, Any]) -> str:
     return content if isinstance(content, str) else ""
 
 
-def _sender_label(item: dict[str, Any], owner: str = "") -> str:
+def _collect_mention_names(items: list[dict[str, Any]], names: dict[str, str]) -> None:
+    """Harvest ``open_id/user_id -> display_name`` hints from mentions inside forwarded messages."""
+    for item in items:
+        mentions = item.get("mentions")
+        if not isinstance(mentions, list):
+            continue
+        for mention in mentions:
+            if not isinstance(mention, dict):
+                continue
+            name = str(mention.get("name") or "").strip()
+            if not name:
+                continue
+            raw_id = mention.get("id")
+            if isinstance(raw_id, str) and raw_id:
+                names.setdefault(raw_id, name)
+            elif isinstance(raw_id, dict):
+                for key in ("open_id", "user_id", "union_id"):
+                    val = raw_id.get(key)
+                    if isinstance(val, str) and val:
+                        names.setdefault(val, name)
+
+
+def _sender_label(item: dict[str, Any], owner: str = "", names: dict[str, str] | None = None) -> str:
     """Who sent ``item``; with ``owner`` known (a group topic), the owner is 用户 and anyone else
-    is marked 非用户本人."""
+    is marked 非用户本人. Known display names from ``names`` are shown when available."""
     sender = item.get("sender")
     if not isinstance(sender, dict):
         return "unknown"
@@ -51,10 +73,17 @@ def _sender_label(item: dict[str, Any], owner: str = "") -> str:
                 break
     if owner and sender_id == owner:
         return "用户"
+    known_name = (names or {}).get(sender_id, "") if sender_id else ""
     if sender_type == "app":
+        if known_name:
+            return f"机器人 {known_name}"
         return f"机器人 ({sender_id[-8:]})" if sender_id else "机器人"
     if owner and sender_id:
+        if known_name:
+            return f"{known_name} ({sender_id[-8:]}，非用户本人)"
         return f"{sender_type} ({sender_id[-8:]}，非用户本人)"
+    if known_name:
+        return f"{known_name} ({sender_id[-8:]})"
     return f"{sender_type} ({sender_id[-8:]})" if sender_id else sender_type
 
 
@@ -340,6 +369,7 @@ def render_merge_forward_detail(
         return failure
 
     items = message_items(detail)
+    _collect_mention_names(items, state.setdefault("names", {}))
     # The API returns every nested level at once, each item naming its forward in
     # upper_message_id. Rendering them all at the top and again per nested fetch
     # repeated content (14 messages were counted as 47).
@@ -363,7 +393,7 @@ def render_merge_forward_detail(
             break
         state["remaining"] -= 1
         state["messages"] += 1
-        header = f"[{idx}] 发送者：{_sender_label(item, state.get('owner', ''))}"
+        header = f"[{idx}] 发送者：{_sender_label(item, state.get('owner', ''), state.get('names'))}"
         created = _message_time(item)
         if created:
             header += f"　时间戳：{created}"
@@ -381,4 +411,4 @@ def render_merge_forward_detail(
 
 def new_forward_state(max_items: int = MAX_MERGE_FORWARD_ITEMS, owner: str = "") -> dict:
     return {"remaining": max_items, "seen": set(), "media_index": 0, "messages": 0,
-            "images": 0, "files": 0, "failed": 0, "omitted": [], "owner": owner}
+            "images": 0, "files": 0, "failed": 0, "omitted": [], "owner": owner, "names": {}}

@@ -67,6 +67,10 @@ def butler_topic_id(chat_id: str) -> str:
 # owner's words before its turn starts (app/butler/butler.py Butler.hold_for); the card says so.
 HOLD_SECONDS = 30
 HOLD_STATUS = f"收到，等你说要做什么（最多 {HOLD_SECONDS} 秒）"
+# A pure merged forward waits this long before offering a project-lead routing card (calibrated to avoid interrupting
+# manual follow-up typing), then extends the pending butler hold so the owner has time to pick without being raced.
+FORWARD_PICK_WAIT_SECONDS = 18
+FORWARD_PICK_HOLD_EXTEND = 45
 # In the 话题区 layout a butler turn's task card goes out (in the owner's message's thread) only once it has run
 # this long (core/placement.py Row.quiet): most turns end before, with no thread opened.
 CARD_AFTER = 90

@@ -24,7 +24,7 @@ from covey.app.card_lanes import after_ack
 from covey.app.project.project_talk import browse_card_lock, card_url_of, repaint_card, write_card_locked
 from covey.cards import project_slash as cards
 from covey.cards.steer_form import project_talk_sent
-from covey.core import app_manifest, file_cache, inbound_ledger, project_slash as core, projects, timing
+from covey.core import app_manifest, butler as butler_contract, file_cache, inbound_ledger, project_slash as core, projects, timing
 from covey.core.locks import resource_lock
 from covey.core.state import read_for_write, read_object, utc_now_iso, write_json
 from covey.core.text import cut
@@ -70,14 +70,17 @@ class ProjectSlash:
     """Feature + panel controller (app/unified.py PARTS, PANELS, features) for ``/p`` and dynamic project
     slash commands."""
 
-    def __init__(self, env, project_talk, sync_fn=None) -> None:
+    def __init__(self, env, project_talk, sync_fn=None, butler=None) -> None:
         self.env = env
         self.runtime = env.runtime
         self.messenger = env.messenger
         self.voice = env.voice
         self.project_talk = project_talk
+        self.butler = butler
         self._sync_fn = sync_fn
         self._sync_lock = threading.Lock()
+        self._forward_timers_lock = threading.Lock()
+        self._forward_timers: dict[str, threading.Timer] = {}
 
     # BotMenu integration (/p picker card keeps only newest + supports fold/unfold) ----------------
 
@@ -154,6 +157,20 @@ class ProjectSlash:
         quoted = str(event.get("parent_id") or "")
         if not quoted:
             quoted = str(event.get("reply_to") or "")
+        claimed_bare = None
+        if not quoted and self.butler is not None:
+            # Feishu sends a merged forward and its dialog comment as two consecutive messages: claim the still-held
+            # bare forward from the butler so /p carries the full conversation and attachments straight to the lead.
+            claimed_bare = self.butler.claim_pending_bare(chat)
+            if claimed_bare is not None:
+                bare_mid = str(claimed_bare.get("message_id") or "")
+                if bare_mid:
+                    self._cancel_forward_timer(chat)
+                    event = {**event, "parent_id": bare_mid}
+                    quoted = bare_mid
+                pick_mid = str(claimed_bare.get("pick_card_mid") or "")
+                if pick_mid:
+                    self._settle_forward_card(ctx, chat, pick_mid, "已随 /p 指令转交", "合并转发已与附言合并直达负责人。")
         chat_records, activity = _load_projects(Path(ctx.state_dir), chat)
 
         if kind == "dynamic":
@@ -399,6 +416,9 @@ class ProjectSlash:
             self.messenger.send_message(ctx.profile, chat, "这张确认卡已失效，请重新发 /p。",
                                         self.voice.key("project-pick-stale", source), voice=self.voice)
             return
+        if raw.get("mode") == "forward_butler":
+            self._handle_forward_butler(ctx, chat, source, saved, event_id=event_id)
+            return
         fields = form_fields(event) or {}
         pid = str(raw.get("project_id") or "").strip()
         if not pid:
@@ -425,11 +445,16 @@ class ProjectSlash:
             current = read_for_write(path)
             if current.get("sent"):
                 already = (str(current.get("sent_name") or name), bool(current.get("has_body")),
-                           str(current.get("preview") or ""))
+                           str(current.get("preview") or ""), str(current.get("sent_mode") or ""))
             else:
-                write_json(path, {**current, "sent": True, "sent_project": pid, "sent_name": name})
+                write_json(path, {**current, "sent": True, "sent_project": pid, "sent_name": name,
+                                  "sent_mode": str(saved.get("mode") or "")})
         if already is not None:
-            chosen_name, had_body, prev_text = already
+            chosen_name, had_body, prev_text, sent_mode = already
+            if sent_mode == "forward_butler":
+                self._repaint(ctx, chat, source, cards.forward_settled_card("已交给管家处理"),
+                              fallback_text="已交给管家处理。", event_id=event_id)
+                return
             if had_body:
                 self._repaint(ctx, chat, source, project_talk_sent(chosen_name, prev_text, card_url=url),
                               fallback_text=f"已发给「{chosen_name}」负责人。", event_id=event_id)
@@ -437,6 +462,27 @@ class ProjectSlash:
                 self._repaint(ctx, chat, source, cards.opened_pick_card(chosen_name, card_url=url),
                               fallback_text=f"已打开「{chosen_name}」负责人对话卡。", event_id=event_id)
             return
+
+        if saved.get("mode") == "forward_pick":
+            orig_mid = str(saved.get("source_message_id") or "")
+            if self.butler is not None:
+                claimed = self.butler.claim_pending_bare(chat, message_id=orig_mid)
+                if claimed is None:
+                    self._repaint(ctx, chat, source, cards.forward_settled_card(
+                        "这条合并转发已开始由管家处理", "避免重复执行，未再转给负责人。"),
+                        fallback_text="这条合并转发已开始由管家处理，未重复转发。", event_id=event_id)
+                    return
+            src_event = saved.get("source_event")
+            if isinstance(src_event, dict):
+                ok = self.deliver_event(ctx, chat, record, src_event, orig_mid or source,
+                                        error_key=f"{orig_mid or source}-{attempt}")
+                if not ok:
+                    self._reset_card_sent(state, source)
+                    return
+                self._repaint(ctx, chat, source, cards.forward_settled_card(
+                    f"已转发给「{name}」负责人", "聊天记录与附件已一并送达。", card_url=url),
+                    fallback_text=f"已转发给「{name}」负责人。", event_id=event_id)
+                return
 
         if not saved.get("has_body"):
             if not self.project_talk.open_for(ctx, chat, record, f"{source}-{attempt}"):
@@ -477,6 +523,105 @@ class ProjectSlash:
 
         self.project_talk.deliver_text(ctx, chat, record, source, preview,
                                        on_retry=on_pick_retry, event_id=event_id)
+
+    # Pure merge_forward routing card after calibrated wait ---------------------------------------
+
+    def watch_bare_forward(self, ctx, chat: str, event: dict, job) -> None:
+        """After ``FORWARD_PICK_WAIT_SECONDS``, if a bare merged forward is still waiting on butler hold with no
+        follow-up words, post a compact routing card and extend the hold window so the owner can pick a lead."""
+        if not projects.enabled() or self.butler is None:
+            return
+        mid = str(event.get("message_id") or "")
+        if not mid:
+            return
+        wait = butler_contract.FORWARD_PICK_WAIT_SECONDS
+
+        def fire() -> None:
+            with self._forward_timers_lock:
+                self._forward_timers.pop(chat, None)
+            if self.runtime.shutdown.is_set():
+                return
+            if not self.butler.is_pending_bare_held(chat, mid):
+                return
+            state = Path(ctx.state_dir)
+            recs, activity = _load_projects(state, chat)
+            rows = _project_rows(recs, topic_activity=activity)
+            if not rows:
+                return
+            if not self.butler.extend_pending_bare(chat, mid, butler_contract.FORWARD_PICK_HOLD_EXTEND):
+                return
+            built = cards.forward_pick_card(rows, wait_seconds=wait)
+            cid, card_mid = self.messenger.create_and_send_card(
+                ctx.profile, chat, built, self.voice.key("project-forward-pick", mid), voice=self.voice)
+            if not card_mid:
+                return
+            self._save_card(state, card_mid, {
+                "kind": "project_pick",
+                "mode": "forward_pick",
+                "chat_id": chat,
+                "card_id": cid,
+                "sequence": 0,
+                "query": "",
+                "has_body": True,
+                "preview": "合并转发聊天记录",
+                "source_event": dict(event),
+                "source_message_id": mid,
+                "has_media": True,
+                "has_quote": False,
+                "sent": False,
+            })
+            ok = self.butler.extend_pending_bare(
+                chat, mid, butler_contract.FORWARD_PICK_HOLD_EXTEND, pick_card_mid=card_mid,
+                on_settled=lambda _reason: self._settle_forward_card(
+                    ctx, chat, card_mid, "已按你的补充交给管家处理", "合并转发已与后续消息一起发送给管家。"),
+            )
+            if not ok:
+                self._settle_forward_card(ctx, chat, card_mid, "这条合并转发已在处理", "无需再次选择。")
+
+        timer = threading.Timer(wait, fire)
+        timer.daemon = True
+        with self._forward_timers_lock:
+            prev = self._forward_timers.pop(chat, None)
+            if prev is not None:
+                prev.cancel()
+            self._forward_timers[chat] = timer
+        timer.start()
+
+    def _cancel_forward_timer(self, chat: str) -> None:
+        with self._forward_timers_lock:
+            prev = self._forward_timers.pop(chat, None)
+        if prev is not None:
+            prev.cancel()
+
+    def _handle_forward_butler(self, ctx, chat: str, source: str, saved: dict, *, event_id: str = "") -> None:
+        state = Path(ctx.state_dir)
+        path = self._card_path(state, source)
+        already = False
+        with browse_card_lock(state, self.voice, source):
+            current = read_for_write(path)
+            if current.get("sent"):
+                already = True
+            else:
+                write_json(path, {**current, "sent": True, "sent_mode": "forward_butler", "sent_name": "管家"})
+        if already:
+            self._repaint(ctx, chat, source, cards.forward_settled_card("这条合并转发已处理"),
+                          fallback_text="这条合并转发已处理。", event_id=event_id)
+            return
+        orig_mid = str(saved.get("source_message_id") or "")
+        released = bool(self.butler is not None and orig_mid and self.butler.release_pending_bare(chat, orig_mid))
+        summary = "已交给管家处理" if released else "这条合并转发已在处理中"
+        self._repaint(ctx, chat, source, cards.forward_settled_card(summary),
+                      fallback_text=summary, event_id=event_id)
+
+    def _settle_forward_card(self, ctx, chat: str, card_mid: str, summary: str, detail: str = "") -> None:
+        state = Path(ctx.state_dir)
+        path = self._card_path(state, card_mid)
+        with browse_card_lock(state, self.voice, card_mid):
+            current = read_for_write(path)
+            if not current or current.get("sent"):
+                return
+            write_json(path, {**current, "sent": True, "sent_mode": "settled"})
+        self._repaint(ctx, chat, card_mid, cards.forward_settled_card(summary, detail=detail), fallback_text=summary)
 
     def _repaint(self, ctx, chat: str, source: str, built: dict, *, fallback_text: str = "",
                  event_id: str = "") -> None:

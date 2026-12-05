@@ -69,8 +69,8 @@ export const pullId = (p: Pull): string => (p.t === 'turns' ? `turns:${p.key}` :
  */
 export function pullPlan(body: Pick<OutboxRequest, 'kind' | 'topic_key' | 'payload'>, turnsActive = true): { all: Pull[]; follow: Pull[]; done?: Pull[] } {
   const kind: string = body.kind;
-  // seen、topic_pin（v59）、topic_rename（v60）、topic_move / project_rename / project_avatar（v66）、steps_fetch（v70 只读按需拉取）：不用再轮询刷新列表
-  if (kind === 'seen' || kind === 'topic_pin' || kind === 'topic_rename' || kind === 'topic_move' || kind === 'project_rename' || kind === 'project_avatar' || kind === 'steps_fetch') return { all: [], follow: [] };
+  // seen、topic_pin（v59）、topic_rename（v60）、topic_move / project_rename / project_avatar（v66）、steps_fetch（v70）、share_doc（v71）：不用再轮询刷新列表
+  if (kind === 'seen' || kind === 'topic_pin' || kind === 'topic_rename' || kind === 'topic_move' || kind === 'project_rename' || kind === 'project_avatar' || kind === 'steps_fetch' || kind === 'share_doc') return { all: [], follow: [] };
   const own: Pull[] = [];
   if (body.topic_key) own.push({ t: 'turns', key: body.topic_key });
   if (body.payload?.room === true) own.push({ t: 'room' });

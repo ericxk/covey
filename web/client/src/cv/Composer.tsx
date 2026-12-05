@@ -1,5 +1,5 @@
 import React, { Suspense, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { ArrowUp, Code2, ListEnd, Maximize2, Minimize2, Plus, Square, Type } from 'lucide-react';
+import { ArrowUp, Code2, ListEnd, Maximize2, Minimize2, Plus, Scissors, Square, Type } from 'lucide-react';
 import { toast } from 'sonner';
 import { ErrorBoundary } from 'react-error-boundary';
 import type { SayDelivery, SayFile, SayPayload } from '@shared/api.interface';
@@ -256,7 +256,7 @@ export const Composer: React.FC<{
   const sendLabel: string = fresh ? '开始任务' : baseLabel;
   // 开新话题、答题时不带附件
   const noFiles: string = onSubmit ? '答题时不带附件，答完再发' : '';
-  const { drag, pick, addFiles, onPaste, dropProps, chips, fileInput } = useComposerFiles({ att, noFiles });
+  const { drag, pick, addFiles, onPaste, dropProps, chips, fileInput, startCapture } = useComposerFiles({ att, noFiles });
 
   // 随内容长高：编辑器（contenteditable）本来就随内容长高，文本框用 CSS field-sizing（不支持的浏览器按帧量一次文本框自己）；
   // 这里只在对话区变高变矮、放大收回、换模式、附件增减时算一次上限（max-height），不再每个按键先放开高度、量 scrollHeight、
@@ -466,16 +466,28 @@ export const Composer: React.FC<{
     </>
   );
   const plus = (
-    <button
-      type="button"
-      className="cp-ic"
-      onClick={() => pick.current?.click()}
-      disabled={!!noFiles}
-      aria-label="添加图片或文件"
-      title={noFiles || '添加图片或文件（支持粘贴或拖入）'}
-    >
-      <Plus />
-    </button>
+    <>
+      <button
+        type="button"
+        className="cp-ic"
+        onClick={() => pick.current?.click()}
+        disabled={!!noFiles}
+        aria-label="添加图片或文件"
+        title={noFiles || '添加图片或文件（支持粘贴或拖入）'}
+      >
+        <Plus />
+      </button>
+      <button
+        type="button"
+        className="cp-ic"
+        onClick={() => void startCapture()}
+        disabled={!!noFiles}
+        aria-label="截屏并标注"
+        title={noFiles || '截屏并标注（也支持粘贴截图后点铅笔标注）'}
+      >
+        <Scissors />
+      </button>
+    </>
   );
   const tools = (
     <>

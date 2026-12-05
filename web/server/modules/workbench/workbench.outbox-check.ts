@@ -13,6 +13,8 @@ import { upgradeShape } from './workbench.upgrade';
 import { arr, finite, num, obj, str } from './workbench.util';
 
 const UPLOAD_ID = /^[0-9a-f]{32}$/u;
+const REUSE_IMAGE_ID = /^[0-9a-f]{16,64}$/iu;
+const SHARE_DOC_MAX_BYTES = 200_000;
 const PROJECT_ID = /^[0-9a-z]{6,32}$/u;
 /** 话题、协作、记忆条目的 key：Covey 给的 id（十六进制哈希、web-<op_id> 之类），不含空白和斜杠 */
 const ID = /^[A-Za-z0-9_.:-]{1,128}$/u;
@@ -63,6 +65,33 @@ export function sayFiles(v: unknown): SayFile[] {
     if (size <= 0 || size > UPLOAD_MAX_BYTES) throw new BadRequestException('附件大小不合法');
     return { id, name, mime: str(d.mime).slice(0, 128) || 'application/octet-stream', size };
   });
+}
+
+/** v71：say 可选复用历史图片 id 列表（≤9 个十六进制 id） */
+export function sayReuseImages(v: unknown): string[] {
+  if (v === undefined || v === null) return [];
+  if (!Array.isArray(v)) throw new BadRequestException('reuse_images 要是数组');
+  if (v.length > UPLOAD_MAX_FILES) throw new BadRequestException(`一句话最多复用 ${UPLOAD_MAX_FILES} 张历史图片`);
+  const out: string[] = [];
+  for (const x of v) {
+    const id: string = str(x).trim().toLowerCase();
+    if (!REUSE_IMAGE_ID.test(id)) throw new BadRequestException('复用图片 id 不合法');
+    if (!out.includes(id)) out.push(id);
+  }
+  return out;
+}
+
+/** v71：导出选中的对话内容为飞书云文档：不带 project_key，payload 含 title 与 markdown（≤200 KB） */
+export function shareDocShape(payload: Record<string, unknown>, projectKey: string): { title: string; markdown: string } | { error: string } {
+  if (projectKey) return { error: 'share_doc 不带 project_key' };
+  const extra = Object.keys(payload).filter((k: string) => k !== 'title' && k !== 'markdown');
+  if (extra.length) return { error: `share_doc 不认识 ${extra[0]}` };
+  if (typeof payload.markdown !== 'string') return { error: 'share_doc 要 markdown 正文' };
+  const markdown: string = payload.markdown.trim();
+  if (!markdown) return { error: '分享内容不能为空' };
+  if (Buffer.byteLength(markdown, 'utf8') > SHARE_DOC_MAX_BYTES) return { error: '分享内容超过 200 KB，请减少勾选的轮次' };
+  const title: string = typeof payload.title === 'string' ? payload.title.split(/\s+/u).filter(Boolean).join(' ').slice(0, 100) : '';
+  return { title: title || 'Covey 对话分享', markdown };
 }
 
 /** v70：按需拉取某一轮的完整步骤：要 topic_key（≤128 字节）、不带 project_key，payload 只有任务号 job_id */
@@ -390,6 +419,14 @@ export function checkOutbox(kind: string, payload: Record<string, unknown>, req:
     payload.job_id = shape.job_id;
     return;
   }
+  if (kind === 'share_doc') {
+    // v71：把选中对话导出为飞书云文档
+    const shape = shareDocShape(payload, str(req.project_key));
+    if ('error' in shape) throw new BadRequestException(shape.error);
+    payload.title = shape.title;
+    payload.markdown = shape.markdown;
+    return;
+  }
   if (kind === 'dismiss') {
     if (!str(req.topic_key)) throw new BadRequestException('dismiss 要 topic_key');
     if (Object.keys(payload).length) throw new BadRequestException('dismiss 的 payload 要是空的');
@@ -452,7 +489,9 @@ export function checkOutbox(kind: string, payload: Record<string, unknown>, req:
   }
   if (kind === 'say') {
     const files: SayFile[] = sayFiles(payload.files);
-    if (!str(payload.text).trim() && !files.length) throw new BadRequestException('话不能为空');
+    const reuse: string[] = sayReuseImages(payload.reuse_images);
+    if (reuse.length) payload.reuse_images = reuse;
+    if (!str(payload.text).trim() && !files.length && !reuse.length) throw new BadRequestException('话不能为空');
     if (payload.delivery !== undefined && payload.delivery !== 'steer' && payload.delivery !== 'queue') {
       throw new BadRequestException('say 的 delivery 只能是 steer 或 queue');
     }

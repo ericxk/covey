@@ -18,7 +18,7 @@ from pathlib import Path
 from covey.app.butler import butler
 from covey.app.project import project_facts
 from covey.app.butler.butler_env import arg_text, reply
-from covey.core import butler_opened, project_proposals, projects, topic_first, turn_source
+from covey.core import butler_opened, project_library, project_proposals, projects, topic_first, turn_source
 from covey.core.butler_opened import done
 from covey.core.jobs import find_job_record
 from covey.core.state import read_object
@@ -200,6 +200,16 @@ def _send(env, request, chat, state, text, path, token):
     owner, chosen = butler_handoff.chosen(butler_handoff.asked(state, request.job_key), request.args.get("message"),
                                           request.args.get("attachments"))
     items = butler_handoff.carry(chosen, owner.roots) if chosen else []
+    if items and projects.memory_enabled():
+        topics_root = (state / "topics").resolve()
+        for item in items[:5]:
+            try:
+                fpath = Path(item.path).resolve()
+                if fpath.parent.name == "incoming_media" and topics_root in fpath.parents and fpath.is_file():
+                    project_library.add_file(state, record["id"], fpath, name=item.name or fpath.name,
+                                             source="owner_file", topic_id=lead)
+            except Exception as exc:  # noqa: BLE001 - handoff continues if archival fails
+                env.runtime.log(f"project_send library archive failed: {type(exc).__name__}")
     sent = lead_prompt(name, text, owner, items)
     taken = (f"收进专项的话题：{'、'.join(joined)}（不打断它们）。" if joined else "") + (
         f"没收进：{'；'.join(unjoined)}。把这些告诉用户。" if unjoined else "")
