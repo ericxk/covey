@@ -1,9 +1,9 @@
 import React, { useRef, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
-import { Search, Sparkles, X } from 'lucide-react';
+import { Plus, Search, Sparkles, X } from 'lucide-react';
 import type { SnapshotTopic } from '@shared/api.interface';
-import { hoverPrefetch, useSnapshot, useTidy } from '@client/src/hooks/use-workbench';
+import { hoverPrefetch, useSettings, useSnapshot, useTidy } from '@client/src/hooks/use-workbench';
 import { VirtualRows, type RowProps } from '@client/src/lib/virtual';
 import { Head } from './Shell';
 import { RoleAvatar, TopicBadge } from './RoleAvatar';
@@ -12,7 +12,7 @@ import { pref, setPref, toneOf, toneWord, topicNumberOf, type ToneKey } from './
 import { listTone } from './topicText';
 import { asks } from './projectData';
 import { sinceWords } from './statusGroups';
-import { FILTERS, topicsView, type ListRow, type ListSection, type TopicFilter } from './topicsList';
+import { BUTLER_FILTERS, FILTERS, topicsView, type ListRow, type ListSection, type TopicFilter } from './topicsList';
 import { groupName } from './groups';
 import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
 
@@ -90,18 +90,22 @@ const Section: React.FC<{ s: ListSection; now: number; root: React.RefObject<HTM
 const TopicsPage: React.FC = () => {
   const { data } = useSnapshot();
   const { data: tidy } = useTidy();
+  const launchOn: boolean = !!useSettings().data?.data?.launch;
   const now: number = useTick(60000);
   const nav = useNavigate();
   const scroller = useRef<HTMLDivElement>(null);
   const [query, setQuery] = useState<string>('');
   const desktop: boolean = useIsDesktop();
-  // v61：/topics?group=<群的 key>：只看这个群的话题（侧栏「群聊」里点群名、手机「群聊」一节点一个群来这里）
+  // v61：/topics?group=<群的 key> 只看这个群；/topics?scope=butler 看管家全部独立话题（支持虚拟滚动）
   const [params, setParams] = useSearchParams();
   const group: string = params.get('group') ?? '';
+  const scope: string = params.get('scope') ?? '';
+  const butlerScope: boolean = !group && scope === 'butler';
+  const activeFilters = butlerScope ? BUTLER_FILTERS : FILTERS;
   // 筛选写进链接（?f=，T1253）：刷新、分享、卡片直达都回到同一个筛选；链接里没写时用这台浏览器上次选的
   const [saved, setSaved] = useState<string>(() => pref('topics.filter', 'all'));
   const linked: string = params.get('f') ?? saved;
-  const filter: TopicFilter = FILTERS.some((f) => f.key === linked) ? (linked as TopicFilter) : 'all';
+  const filter: TopicFilter = activeFilters.some((f) => f.key === linked) ? (linked as TopicFilter) : 'all';
   const setFilter = (f: TopicFilter): void => {
     setPref('topics.filter', f);
     setSaved(f);
@@ -113,7 +117,7 @@ const TopicsPage: React.FC = () => {
   if (!data) return null;
   const a = asks(data, now, tidy);
   const running: SnapshotTopic[] = data.topics.filter((t: SnapshotTopic) => t.kind === 'topic' && toneOf(t) === 'running');
-  const view = topicsView(data, a, running, filter, query, listTone, (t: SnapshotTopic) => toneWord(listTone(t)), group);
+  const view = topicsView(data, a, running, filter, query, listTone, (t: SnapshotTopic) => toneWord(listTone(t)), group, butlerScope ? 'butler' : '');
   const chat = group ? data.topics.find((t: SnapshotTopic) => t.chat?.key === group)?.chat : undefined;
   const q: string = query.trim();
   const submit = (e: React.FormEvent): void => {
@@ -131,6 +135,13 @@ const TopicsPage: React.FC = () => {
           sub={`${view.sections[0]?.rows.length ?? 0} 个话题${chat?.space === 'external' ? ' · 外部群' : chat?.space === 'personal' ? ' · 个人群' : ''}`}
           back={desktop ? undefined : '/topics'}
           right={chat?.open_url ? <a className="btn sm" href={chat.open_url} target="_blank" rel="noreferrer">在飞书打开</a> : undefined}
+        />
+      ) : butlerScope ? (
+        <Head
+          title="管家话题"
+          sub={`${view.counts.all} 个独立话题`}
+          back="/butler"
+          right={launchOn ? <Link className="btn sm pri" to="/new" data-testid="topics-butler-new-btn"><Plus aria-hidden="true" /> 新话题</Link> : undefined}
         />
       ) : (
         <Head title="话题" sub={`${view.counts.all} 个`} />
@@ -155,7 +166,7 @@ const TopicsPage: React.FC = () => {
           </form>
           {q || group ? null : (
             <div className="tl-filters" role="tablist" aria-label="筛选">
-              {FILTERS.map((f) => (
+              {activeFilters.map((f) => (
                 <button key={f.key} type="button" role="tab" aria-selected={filter === f.key} className={filter === f.key ? 'on' : ''} onClick={() => setFilter(f.key)}>
                   {f.label}
                   {f.key !== 'all' && view.counts[f.key] ? <em className={f.key === 'act' ? 'wait' : ''}>{view.counts[f.key]}</em> : null}

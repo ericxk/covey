@@ -1066,6 +1066,100 @@ class WebSettingsTest(SettingsCase):
         record = json.loads((self.ctx.state_dir / "web" / "launches" / "op-l9.json").read_text())
         self.assertIn(record["topic_id"], sync.collector.dirty)
 
+    def test_launch_with_project_key_joins_before_first_turn_and_updates_project(self):
+        """Opening a topic directly under a project joins it idempotently before Turn 1 and pushes the updated project."""
+        from covey.core import projects
+        from covey.core.jobs import find_job_record
+        with mock.patch.dict(os.environ, {"COVEY_PROJECTS": "1"}):
+            rec = projects.new_record(chat_id="oc_dm", name="网页改版", project_id="projlaunch01")
+            projects.create(self.ctx.state_dir, rec)
+            catalog = self.snap()["launch"]
+            self.assertTrue(catalog["supports_project"])
+            model = catalog["models"][0]
+            sent = []
+            self.app.messenger.create_and_send_card = mock.Mock(
+                side_effect=lambda *a, **k: (sent.append(a[2]), ("card_p1", "om_root_p1"))[1],
+            )
+            state, words = self.launch("op-lp1", text="拆侧栏管家节点", model=model["key"],
+                                       effort=model["start_budget"], project_key="projlaunch01")
+            self.assertEqual(state, "done", words)
+            self.assertRegex(words, r"已开 .*「拆侧栏管家节点」（归入专项「网页改版」）：直接开工")
+            launch_rec = json.loads((self.ctx.state_dir / "web" / "launches" / "op-lp1.json").read_text())
+            self.assertEqual(launch_rec["project_key"], "projlaunch01")
+            self.assertTrue(launch_rec["joined"])
+            topic_id = launch_rec["topic_id"]
+            topic = json.loads((self.ctx.state_dir / "topics" / topic_id / "topic.json").read_text())
+            self.assertEqual(topic["project"], {"id": "projlaunch01", "role": "thread"})
+            updated = projects.read_record(self.ctx.state_dir, "projlaunch01")
+            self.assertIn(topic_id, updated["threads"])
+            self.assertEqual(updated["joins"][-1]["by"], "owner")
+            self.assertEqual(find_job_record(self.ctx.state_dir, "web-op-lp1")["topic_id"], topic_id)
+            # Re-running the same op_id is fully idempotent.
+            self.assertEqual(
+                self.launch("op-lp1", text="拆侧栏管家节点", model=model["key"],
+                            effort=model["start_budget"], project_key="projlaunch01"),
+                ("done", words),
+            )
+            self.assertEqual(len(sent), 1)
+            # Sync inbox pushes the updated project immediately with the launch ack.
+            with mock.patch.dict(os.environ, {web_sync.CONFIG_ENV: str(self.ctx.state_dir / "web.json")}):
+                sync = WebSync(self.app.runtime, self.env)
+            pushed = []
+            self.app.messenger.create_and_send_card = mock.Mock(return_value=("card_p2", "om_root_p2"))
+            outbox = [{"seq": 2, "op_id": "op-lp2", "kind": "launch", "topic_key": "", "project_key": "",
+                       "payload": {"text": "补一条专项任务", "model": model["key"], "effort": model["start_budget"],
+                                   "work_mode": "", "project_key": "projlaunch01"}}]
+
+            def fake_req(method, path, body=None):
+                if path.startswith("/sync/inbox"):
+                    return {"items": outbox}
+                if path.startswith(("/sync/upsert", "/sync/ack")) and isinstance(body, dict):
+                    pushed.extend(body.get("items") or [])
+                return {"ok": True}
+
+            sync.client.request = fake_req
+            with mock.patch.object(self.app.runtime.access, "owner_chat", return_value="oc_dm"):
+                sync.inbox_once()
+            self.assertTrue(any(it.get("type") == "project" and it.get("key") == "projlaunch01" for it in pushed))
+
+    def test_launch_with_invalid_or_ended_project_key_fails_before_opening_topic(self):
+        """Invalid, unknown, ended, or mid-flight cancelled projects fail explicitly without silently falling back to Butler."""
+        from covey.core import projects
+        from covey.core.state import write_json
+        with mock.patch.dict(os.environ, {"COVEY_PROJECTS": "1"}):
+            done_rec = projects.new_record(chat_id="oc_dm", name="已做完专项", project_id="projdone0001")
+            done_rec["state"] = projects.DONE
+            projects.create(self.ctx.state_dir, done_rec)
+            other_rec = projects.new_record(chat_id="oc_other", name="别处专项", project_id="projothr0001")
+            projects.create(self.ctx.state_dir, other_rec)
+            model = self.snap()["launch"]["models"][0]
+            sent = []
+            self.app.messenger.create_and_send_card = mock.Mock(
+                side_effect=lambda *a, **k: (sent.append(a[2]), ("card_x", "om_root_x"))[1],
+            )
+            base = dict(text="测试专项校验", model=model["key"], effort=model["start_budget"])
+            self.assertEqual(self.launch("op-lbad1", **base, project_key="bad id!"), ("failed", "目标专项编号格式不对"))
+            self.assertEqual(self.launch("op-lbad2", **base, project_key="projmissing1"), ("failed", "目标专项不认识，或不在你的私聊里"))
+            self.assertEqual(self.launch("op-lbad3", **base, project_key="projothr0001"), ("failed", "目标专项不认识，或不在你的私聊里"))
+            self.assertEqual(self.launch("op-lbad4", **base, project_key="projdone0001"), ("failed", "目标专项已经结束，不能再直接开话题"))
+            self.assertEqual(sent, [])  # Rejected before sending any Feishu topic card.
+            # Mid-flight cancellation between validation and join keeps Turn 1 running and reports the fallback explicitly.
+            mid_rec = projects.new_record(chat_id="oc_dm", name="中途取消专项", project_id="projmid00001")
+            mid_rec["state"] = projects.CANCELLED
+            projects.create(self.ctx.state_dir, mid_rec)
+            from covey.app.web import web_launch
+            plan = web_launch.plan_of(self.env, self.ctx, "oc_dm", base)
+            write_json(web_launch.record_path(self.ctx.state_dir, "op-lmid1"), {
+                "op_id": "op-lmid1", "chat_id": "oc_dm", "title": "测试专项校验", "why": "你在网页上开的",
+                "plan": plan, "project_key": "projmid00001", "project_name": "中途取消专项", "files": [],
+                "at": 1.0, "sequence": 0,
+            })
+            state, words = self.launch("op-lmid1", **base, project_key="projmid00001")
+            self.assertEqual(state, "done")
+            self.assertIn("目标专项已结束，已改为管家独立话题", words)
+            mid_saved = json.loads(web_launch.record_path(self.ctx.state_dir, "op-lmid1").read_text())
+            self.assertIs(mid_saved["joined"], False)
+
     # -- 网页换配置 (data contract v21, T616): the topic page's 工作区 · Harness · 模型 line is 🔁 换配置 ------------------------
 
     def opened(self, model, done=True):

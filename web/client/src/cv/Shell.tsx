@@ -204,7 +204,7 @@ const Shell: React.FC = () => {
     return {
       slot: (pathname: string): string | null => {
         const parsed: WorkTab | null = parseWorkRoute(pathname);
-        return parsed ? tabId(parsed) : null;
+        return parsed && parsed.type !== 'butler' ? tabId(parsed) : null;
       },
       max: 6,
       keepKeys,

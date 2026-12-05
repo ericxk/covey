@@ -1,9 +1,9 @@
 import React, { useEffect, useState } from 'react';
 import { Link, Navigate, useLocation, useParams } from 'react-router-dom';
-import { FolderOpen, Play, X } from 'lucide-react';
+import { FolderOpen, Play, Plus, X } from 'lucide-react';
 import type { SnapshotProject, SnapshotTopic } from '@shared/api.interface';
 import { useIsDesktop, useIsWide } from '@client/src/hooks/use-breakpoint';
-import { newOpId, useReport, useSnapshot } from '@client/src/hooks/use-workbench';
+import { newOpId, useReport, useSettings, useSnapshot } from '@client/src/hooks/use-workbench';
 import { dayKey, shortWhen } from './format';
 import { Conversation } from './Conversation';
 import { SessionChip } from './SessionChip';
@@ -112,6 +112,8 @@ const ProjectPage: React.FC = () => {
   const [drawerOpen, setDrawerOpen] = useState<boolean>(false);
   const [renaming, setRenaming] = useState<boolean>(false);
   const { data: snap } = useSnapshot();
+  const launchCfg = useSettings().data?.data?.launch;
+  const canProjectNew: boolean = Boolean(launchCfg && launchCfg.supports_project);
   const projectRenames = useProjectRenameIntents();
   const projectAvatars = useProjectAvatarIntents();
   const canProjectAvatar: boolean = useCanProjectAvatar();
@@ -168,6 +170,8 @@ const ProjectPage: React.FC = () => {
   const briefTo: string = `${base}/brief`;
   const canEditAvatar: boolean = canProjectAvatar && p.status !== '已取消';
   const canRenameProj: boolean = canProjectRename && p.status !== '已取消';
+  const canNewHere: boolean = canProjectNew && p.status !== '做完' && p.status !== '已取消';
+  const newTo: string = `/new?project=${encodeURIComponent(p.key)}`;
   const startRename: (() => void) | undefined = canRenameProj ? () => setRenaming(true) : undefined;
   const avatarTag: React.ReactNode = canEditAvatar ? (
     <button
@@ -215,12 +219,25 @@ const ProjectPage: React.FC = () => {
                   {topics.length ? <span className="tdr-n">{topics.length}</span> : null}
                 </button>
               ) : null}
+              {canNewHere ? (
+                <Link to={newTo} className="btn sm" title={`在「${p.title}」下直接开新话题`} data-testid="project-new-topic-btn">
+                  <Plus aria-hidden="true" />
+                  <span>新话题</span>
+                </Link>
+              ) : null}
               {halted ? null : <ProjectMenu key={p.key} p={p} onRename={startRename} />}
             </>
-          ) : halted ? (
-            startRename ? <ProjectMenu key={p.key} p={p} onRename={startRename} /> : undefined
           ) : (
-            <ProjectMenu key={p.key} p={p} onRename={startRename} />
+            <>
+              {canNewHere ? (
+                <Link to={newTo} className="btn sm bt-new-m" aria-label={`在专项 ${p.title} 下开新话题`} title="新建话题" data-testid="project-new-topic-btn">
+                  <Plus aria-hidden="true" />
+                </Link>
+              ) : null}
+              {halted
+                ? (startRename ? <ProjectMenu key={p.key} p={p} onRename={startRename} /> : null)
+                : <ProjectMenu key={p.key} p={p} onRename={startRename} />}
+            </>
           )
         }
       />
@@ -246,7 +263,7 @@ const ProjectPage: React.FC = () => {
                 <div className="rm-lead-head">
                   <span className="rm-lead-links">
                     <Link className="t3 rm-lead-note" to={briefTo}>查看简报 ›</Link>
-                    <Link className="t3 rm-lead-note" to="/butler">前往大厅 ›</Link>
+                    <Link className="t3 rm-lead-note" to="/butler">前往管家 ›</Link>
                   </span>
                   <SessionChip topic={lead} />
                 </div>

@@ -2,12 +2,13 @@
  *  专项行支持原地改名、新标签页打开与复制链接。菜单在侧栏这一层只画一个，行只声明开菜单与改名状态。 */
 import React, { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
+import { useNavigate } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
-import { ExternalLink, FolderInput, FolderOutput, Link2, Pen, Pin, Smile } from 'lucide-react';
+import { ExternalLink, FolderInput, FolderOutput, Link2, Pen, Pin, Plus, Smile } from 'lucide-react';
 import { toast } from 'sonner';
 import type { SnapshotProject, SnapshotTopic } from '@shared/api.interface';
 import { isPinned } from '@client/src/data/topicPins';
-import { useSnapshot } from '@client/src/hooks/use-workbench';
+import { useSettings, useSnapshot } from '@client/src/hooks/use-workbench';
 import { useCanPin, usePinTopic } from './PinBits';
 import { moveTopicToProject, useCanProjectAvatar, useCanProjectRename, useCanRename, useCanTopicMove } from './TitleEdit';
 import { openAvatarPicker } from './ProjectAvatarPicker';
@@ -95,7 +96,10 @@ export function onProjectMenu(p: SnapshotProject, e: React.MouseEvent, rid: stri
 export const SideMenu: React.FC = () => {
   const m: Menu | null = useSyncExternalStore(subscribe, () => menu);
   const qc = useQueryClient();
+  const nav = useNavigate();
   const { data: snap } = useSnapshot();
+  const launchCfg = useSettings().data?.data?.launch;
+  const canProjectNew: boolean = Boolean(launchCfg && launchCfg.supports_project);
   const canPin: boolean = useCanPin();
   const canRename: boolean = useCanRename();
   const canProjectRename: boolean = useCanProjectRename();
@@ -161,8 +165,20 @@ export const SideMenu: React.FC = () => {
     const top: number = pos?.top ?? Math.max(8, Math.min(m.y, window.innerHeight - 180 - 8));
     const editable: boolean = canProjectRename && m.p.status !== '已取消';
     const avatarEditable: boolean = canProjectAvatar && m.p.status !== '已取消';
+    const canNewInProj: boolean = canProjectNew && m.p.status !== '做完' && m.p.status !== '已取消';
     return createPortal(
       <div ref={box} className="pj-pop tp-ctx" role="menu" aria-label={`专项 ${m.p.title} 的菜单`} data-testid="side-project-menu" style={{ position: 'fixed', left, top, right: 'auto', width: W, zIndex: 75 }}>
+        {canNewInProj ? (
+          <button
+            type="button"
+            role="menuitem"
+            className="pj-mi"
+            data-testid="side-menu-project-new"
+            onClick={act(() => { void nav(`/new?project=${encodeURIComponent(m.p.key)}`); })}
+          >
+            <b><Plus aria-hidden="true" />新建话题</b>
+          </button>
+        ) : null}
         {editable ? (
           <button type="button" role="menuitem" className="pj-mi" data-testid="side-menu-project-rename" onClick={act(() => { renaming = m.rid; emit(); })}>
             <b><Pen aria-hidden="true" />改名</b>

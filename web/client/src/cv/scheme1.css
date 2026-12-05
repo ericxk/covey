@@ -1916,12 +1916,13 @@
   }
 }
 
-/* 专项行原地改名按钮与编辑态（同零重叠策略） */
+/* 专项行原地改名与快捷开新话题按钮（零重叠策略） */
 .cv.cv .a-grph {
   position: relative;
 }
 
-.cv.cv .a-grph .a-editb {
+.cv.cv .a-grph .a-editb,
+.cv.cv .a-grph .a-addb {
   position: absolute;
   right: 4px;
   top: 50%;
@@ -1939,25 +1940,50 @@
   pointer-events: none;
   cursor: pointer;
   z-index: 2;
+  text-decoration: none;
 }
 
-.cv.cv .a-grph:is(:hover, :has(:focus-visible)) .a-editb {
+.cv.cv .a-grph.has-proj-two .a-editb:not(.solo) {
+  right: 28px;
+}
+
+.cv.cv .a-grph .a-addb svg {
+  width: 13px;
+  height: 13px;
+}
+
+.cv.cv .a-grph .a-addb.always {
+  position: static;
+  transform: none;
+  opacity: 1;
+  pointer-events: auto;
+  flex: none;
+  margin-left: 2px;
+}
+
+.cv.cv .a-grph:is(:hover, :has(:focus-visible)) .a-editb,
+.cv.cv .a-grph:is(:hover, :has(:focus-visible)) .a-addb {
   opacity: 1;
   pointer-events: auto;
 }
 
-.cv.cv .a-grph .a-editb:hover {
+.cv.cv .a-grph .a-editb:hover,
+.cv.cv .a-grph .a-addb:hover {
   background: var(--s3);
   color: var(--t1);
 }
 
-.cv.cv .a-grph.has-proj-edit:is(:hover, :has(:focus-visible)) .a-cnt {
+.cv.cv .a-grph:is(.has-proj-edit, .has-proj-two):is(:hover, :has(:focus-visible)) .a-cnt {
   opacity: 0;
   visibility: hidden;
 }
 
 .cv.cv .a-grph.has-proj-edit:is(:hover, :has(:focus-visible)) .a-gname {
   padding-right: 28px;
+}
+
+.cv.cv .a-grph.has-proj-two:is(:hover, :has(:focus-visible)) .a-gname {
+  padding-right: 52px;
 }
 
 .cv.cv .a-grph.a-proj-editing .a-gname-editing {
@@ -1978,8 +2004,133 @@
   padding: 1px 6px;
 }
 
+.cv.cv .a-butler-grph.can-drop-loose {
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--a1) 40%, var(--line2));
+}
+
+.cv.cv .a-butler-foot {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px 6px 10px;
+  font-size: 12px;
+  color: var(--t3);
+  min-width: 0;
+}
+
+.cv.cv .a-butler-acts {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1;
+  min-width: 0;
+}
+
+.cv.cv .a-butler-btn {
+  background: none;
+  border: 0;
+  padding: 2px 0;
+  font: inherit;
+  color: var(--t3);
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.cv.cv .a-butler-btn:hover {
+  color: var(--t1);
+}
+
+.cv.cv .a-butler-all {
+  margin-left: auto;
+  color: var(--t3);
+  text-decoration: none;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.cv.cv .a-butler-all:hover {
+  color: var(--a1);
+}
+
+/* 管家页头「全部 / 只看管家」切换与收起提示条 */
+.cv .bt-seg {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  border-radius: 8px;
+  background: var(--s2);
+  border: 1px solid var(--line);
+  flex: none;
+}
+
+.cv .bt-seg button {
+  padding: 4px 10px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--t2);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.35;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.cv .bt-seg button:hover {
+  color: var(--t1);
+}
+
+.cv .bt-seg button.on {
+  background: var(--s1);
+  color: var(--t1);
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.1);
+}
+
+.cv .bt-new-m {
+  padding: 0 8px;
+  min-width: 30px;
+  justify-content: center;
+}
+
+.cv .bt-new-m svg {
+  width: 15px;
+  height: 15px;
+}
+
+.cv .rm-scope-bar {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 6px 12px;
+  font-size: 12px;
+  color: var(--t3);
+  background: color-mix(in srgb, var(--s2) 65%, transparent);
+  border-bottom: 1px solid var(--line);
+  flex: none;
+}
+
+.cv .rm-scope-all {
+  background: none;
+  border: 0;
+  padding: 0;
+  color: var(--a1);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.cv .rm-scope-all:hover {
+  text-decoration: underline;
+}
+
 @media (hover: none) {
-  .cv.cv .a-grph .a-editb {
+  .cv.cv .a-grph .a-editb,
+  .cv.cv .a-grph .a-addb:not(.always) {
     display: none;
   }
 }
@@ -2005,7 +2156,8 @@
   box-shadow: inset 0 0 0 1.5px var(--a1);
 }
 
-.cv.cv .a-grp.drag-into > .a-grph .a-editb {
+.cv.cv .a-grp.drag-into > .a-grph .a-editb,
+.cv.cv .a-grp.drag-into > .a-grph .a-addb {
   opacity: 0;
   pointer-events: none;
 }

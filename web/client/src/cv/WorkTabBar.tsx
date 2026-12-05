@@ -8,6 +8,7 @@ import { useSnapshot } from '@client/src/hooks/use-workbench';
 import { cancelPendingGo, clearIntent, intentProps } from '@client/src/lib/navIntent';
 import { fetchWanted } from './ArchiveFetch';
 import { Dot } from './ui';
+import { RoleAvatar } from './RoleAvatar';
 import { listTone } from './topicText';
 import { groupTag } from './groups';
 import { type ToneKey } from './lib';
@@ -111,7 +112,7 @@ export const WorkTabBar: React.FC = () => {
   useEffect(() => {
     if (!snap || (!snap.topics.length && !snap.projects.length)) return;
     const keep: ReadonlySet<string> | undefined = fetchingTopicKey ? new Set([fetchingTopicKey]) : undefined;
-    pruneWorkTabs(new Set(topicMap.keys()), new Set(projectMap.keys()), keep);
+    pruneWorkTabs(new Set(topicMap.keys()), new Set(projectMap.keys()), keep, Boolean(snap.butler_key));
   }, [snap, topicMap, projectMap, fetchingTopicKey]);
 
   const mac: boolean = useMemo(() => isMacPlatform(), []);
@@ -485,6 +486,57 @@ export const WorkTabBar: React.FC = () => {
             const dragStyle: React.CSSProperties | undefined = isDragging
               ? { transform: `translate3d(${Math.round(drag?.dx ?? 0)}px, 0, 0)` }
               : undefined;
+
+            if (tb.type === 'butler') {
+              const bt: SnapshotTopic | undefined = snap?.butler_key ? topicMap.get(snap.butler_key) : undefined;
+              const btTone: ToneKey | null = bt ? listTone(bt) : null;
+              const showDot: boolean = !!btTone && (btTone === 'waiting' || btTone === 'stopped' || btTone === 'stuck' || btTone === 'running' || btTone === 'result');
+              const ip = intentProps(to);
+              return (
+                <div
+                  key={id}
+                  data-tab-id={id}
+                  role="tab"
+                  aria-selected={isOn}
+                  style={dragStyle}
+                  className={`wt-tab${isOn ? ' on' : ''}${isDragging ? ' dragging' : ''}${badge ? ' has-hint' : ''}`}
+                  onPointerDown={(e: React.PointerEvent<HTMLDivElement>) => onTabPointerDown(tb, e)}
+                  onContextMenu={(e: React.MouseEvent) => onTabContextMenu(tb, e)}
+                  onAuxClick={(e: React.MouseEvent) => { if (e.button === 1) onClose(tb, e); }}
+                >
+                  <Link
+                    to={to}
+                    className="wt-link"
+                    title={`管家对话${shortcut} · 双击关闭`}
+                    draggable={false}
+                    onMouseDown={keepClick}
+                    onDoubleClick={(e: React.MouseEvent) => onDoubleClickTab(tb, e)}
+                    {...ip}
+                    onClick={(e: React.MouseEvent) => {
+                      onTabLinkClick(e);
+                      ip.onClick(e);
+                    }}
+                  >
+                    <span className="wt-lead">
+                      {showDot && btTone ? <Dot tone={btTone} /> : <RoleAvatar name="butler" size={14} />}
+                    </span>
+                    {badge ? <kbd className="wt-sbadge" data-testid="wt-shortcut-badge" aria-hidden="true">{badge}</kbd> : null}
+                    <span className="wt-lbl">管家</span>
+                  </Link>
+                  <button
+                    type="button"
+                    className="wt-x"
+                    aria-label="关闭标签 管家"
+                    title="关闭标签"
+                    onMouseDown={keepClick}
+                    onDoubleClick={(e: React.MouseEvent) => { e.preventDefault(); e.stopPropagation(); }}
+                    onClick={(e: React.MouseEvent) => onClose(tb, e)}
+                  >
+                    <X aria-hidden="true" />
+                  </button>
+                </div>
+              );
+            }
 
             if (tb.type === 'project') {
               const p: SnapshotProject | undefined = projectMap.get(tb.key);

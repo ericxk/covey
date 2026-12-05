@@ -31,9 +31,20 @@ export function cleanRepoPayload<T extends WithPlace>(p: T): T {
   return out;
 }
 
-/** 开新话题的 payload：旧 Covey 一字不变（含 run_mode: 设备上只能 direct），新 Covey 走清洗（从主目录开工） */
-export function launchPayload(d: LaunchData, sel: Omit<LaunchPayload, 'text'>, text: string, files: SayFile[], onDevice: boolean): LaunchPayload {
-  const extra = files.length ? { files } : {};
+/** 开新话题的 payload：旧 Covey 一字不变（含 run_mode: 设备上只能 direct），新 Covey 走清洗（从主目录开工）；
+ *  仅当显式指定非空 projectKey 且后端支持时才带 project_key，避免给旧版或管家独立话题引入多余键 */
+export function launchPayload(
+  d: LaunchData,
+  sel: Omit<LaunchPayload, 'text'>,
+  text: string,
+  files: SayFile[],
+  onDevice: boolean,
+  projectKey?: string | null,
+): LaunchPayload {
+  const extra = {
+    ...(files.length ? { files } : {}),
+    ...(projectKey && d.supports_project === true ? { project_key: projectKey } : {}),
+  };
   if (isRepoMode(d)) return cleanRepoPayload({ ...sel, text, ...extra });
   return { ...sel, text, run_mode: onDevice ? 'direct' : sel.run_mode, ...extra };
 }

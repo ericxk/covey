@@ -1,44 +1,120 @@
-import React, { useEffect } from 'react';
-import { Navigate } from 'react-router-dom';
-import { useSnapshot } from '@client/src/hooks/use-workbench';
+import React, { useEffect, useMemo, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
+import type { SnapshotProject } from '@shared/api.interface';
+import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
+import { useSettings, useSnapshot } from '@client/src/hooks/use-workbench';
 import { Head } from './Shell';
-import { openNewTopicMode, summaryTags, useLaunchBox } from './launch';
+import { RoleAvatar } from './RoleAvatar';
+import { summaryTags, useLaunchBox } from './launch';
 import { Composer } from './Composer';
 import { LaunchNote, LaunchPanel } from './LaunchPanel';
 import { BREAK_KEY, SEND_KEY } from './composerText';
 import './launch.css';
 
-/** 新话题页：和飞书私聊里点「开始任务」一样，选好就直接开工。输入框和对话里的同一个（边写边渲染、放大、附件、草稿按本页存） */
+/** 新话题草稿页：从侧栏「管家」或任意活跃专项行右侧 + 进入，顶部可切换归属且保留已写正文，发出去直接开工。 */
 const DRAFT_KEY = '__new_topic__';
+
 const NewTopicPage: React.FC = () => {
-  const box = useLaunchBox();
-  // 开新话题只在大厅里开（T1022）：有大厅（管家开着）时 /new 跳到大厅、输入框切到「开新话题」；管家关着没有大厅的部署照旧用这一页
-  const hall: boolean = !!useSnapshot().data?.butler_key;
+  const desktop: boolean = useIsDesktop();
+  const { data: snap } = useSnapshot();
+  const [params, setParams] = useSearchParams();
+  const urlProject: string = params.get('project') ?? '';
+  const [picked, setPicked] = useState<string>(urlProject);
+
+  // 点击侧栏不同专项的 + 时同步归属，但草稿仍留在 DRAFT_KEY 里不被清空
   useEffect(() => {
-    if (hall && box) openNewTopicMode();
-  }, [hall, box]);
-  // compat(旧地址跳转，L8)：旧书签和已发出的飞书卡片、文档里的旧链接跳到新地址；retire when 不再有旧链接在流通（不看 Covey 版本：现版 Covey 生成的都是新地址），目前保留
-  if (hall && box) return <Navigate to="/butler" replace />;
+    setPicked(urlProject);
+  }, [urlProject]);
+
+  const availableProjects: SnapshotProject[] = useMemo(
+    () => (snap?.projects ?? []).filter((p: SnapshotProject) => p.status !== '做完' && p.status !== '已取消'),
+    [snap?.projects],
+  );
+
+  const supportsProject: boolean = Boolean(useSettings().data?.data?.launch?.supports_project);
+  const selectedProject: SnapshotProject | undefined = useMemo(
+    () => (supportsProject && picked ? availableProjects.find((p: SnapshotProject) => p.key === picked) : undefined),
+    [supportsProject, picked, availableProjects],
+  );
+  const box = useLaunchBox(selectedProject?.key ?? null);
+
   if (!box) {
     return (
       <div style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}>
-        <Head title="新话题" />
+        <Head title="新话题" back={desktop ? undefined : '/butler'} />
         <p className="t3" style={{ padding: 24 }}>尚未收到新话题配置，更新 Covey 后即可使用。</p>
       </div>
     );
   }
+
+  const pickTarget = (nextKey: string): void => {
+    setPicked(nextKey);
+    const next = new URLSearchParams(params);
+    if (nextKey) next.set('project', nextKey);
+    else next.delete('project');
+    setParams(next, { replace: true });
+  };
+
+  const fallbackNote: string = picked && !supportsProject
+    ? '当前 Covey 版本暂不支持开新话题时直接归入专项，将作为管家独立话题创建。'
+    : picked && supportsProject && snap && !selectedProject
+      ? '所选专项已结束或不可用，已切换为管家独立话题。'
+      : '';
+
+  const backTo: string | undefined = desktop
+    ? undefined
+    : selectedProject
+      ? `/projects/${encodeURIComponent(selectedProject.key)}`
+      : '/butler';
+
   return (
     <div style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}>
-      <Head title="新话题" />
+      <Head
+        title="新话题"
+        sub={selectedProject ? `归属专项 · ${selectedProject.title}` : '归属 · 管家（独立话题）'}
+        back={backTo}
+      />
       <div className="lx-page">
         <div className="lx-page-in">
+          <div className="lx-scope-card" data-testid="new-topic-scope-bar">
+            <div className="lx-scope-row">
+              <span className="lx-scope-lbl">归属</span>
+              <span className="lx-scope-av">
+                <RoleAvatar name={selectedProject ? selectedProject.avatar : 'butler'} size={20} />
+              </span>
+              {supportsProject && availableProjects.length > 0 ? (
+                <select
+                  className="lx-scope-sel"
+                  aria-label="选择新话题归属"
+                  data-testid="new-topic-target"
+                  value={selectedProject?.key ?? ''}
+                  onChange={(e: React.ChangeEvent<HTMLSelectElement>) => pickTarget(e.target.value)}
+                >
+                  <option value="">管家（独立话题）</option>
+                  {availableProjects.map((p: SnapshotProject) => (
+                    <option key={p.key} value={p.key}>{p.title}</option>
+                  ))}
+                </select>
+              ) : (
+                <span className="lx-scope-static" data-testid="new-topic-target-static">管家（独立话题）</span>
+              )}
+            </div>
+            {selectedProject ? (
+              <div className="lx-scope-hint" data-testid="new-topic-project-hint">
+                第一轮自动带入该专项的目标、规矩与记忆，默认不额外叫醒负责人
+              </div>
+            ) : fallbackNote ? (
+              <div className="lx-scope-hint warn" role="status">{fallbackNote}</div>
+            ) : null}
+          </div>
           <div className="lx-newbox">
             <Composer
               topicKey={DRAFT_KEY}
               maxSeq={0}
-              placeholder="输入要做的事…"
+              placeholder={selectedProject ? `在「${selectedProject.title}」下描述要做的事…` : '描述要做的事…'}
               launch={box}
               launchOnly
+              sendLabel="开始任务"
               extra={summaryTags(box.data, box.sel).join(' · ')}
               hint={`${SEND_KEY} 开始任务 · ${BREAK_KEY} 换行 · 支持粘贴图片或拖入文件`}
             />

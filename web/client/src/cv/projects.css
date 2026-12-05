@@ -2,7 +2,15 @@
 .cv .pl-page{padding-top:12px}
 .cv .pl-col{width:100%;max-width:760px;margin:0 auto;padding:0 12px;display:flex;flex-direction:column;gap:10px}
 .cv .pl-card{background:var(--s1);border:1px solid var(--line);border-radius:12px;overflow:hidden;flex:none}
-.cv .pl-head{display:flex;flex-direction:column;gap:4px;padding:12px 12px 10px;color:inherit;min-width:0}
+.cv .pl-top{display:flex;align-items:flex-start;gap:4px;min-width:0}
+.cv .pl-head{flex:1;display:flex;flex-direction:column;gap:4px;padding:12px 12px 10px;color:inherit;min-width:0}
+.cv .pl-bav{display:inline-flex;align-items:center;flex:none;margin-top:1px}
+.cv .pl-add{flex:none;margin:10px 10px 0 0;width:32px;height:32px;border-radius:8px;border:1px solid var(--line2);background:var(--s2);color:var(--t2);display:inline-flex;align-items:center;justify-content:center;text-decoration:none}
+.cv .pl-add svg,.cv .pl-add-wide svg{width:15px;height:15px}
+.cv .pl-add:active,.cv .pl-add-wide:active{opacity:.8}
+@media (hover:hover){.cv .pl-add:hover{background:var(--hover);color:var(--t1);border-color:var(--a1)}}
+.cv .pl-add-wide{flex:none;margin:10px 10px 0 0;height:30px;padding:0 10px;border-radius:8px;border:1px solid color-mix(in srgb,var(--a1) 36%,var(--line2));background:color-mix(in srgb,var(--a1) 12%,var(--s1));color:var(--a1);display:inline-flex;align-items:center;gap:4px;font-size:12px;font-weight:600;text-decoration:none}
+@media (hover:hover){.cv .pl-add-wide:hover{background:color-mix(in srgb,var(--a1) 20%,var(--s1))}}
 .cv .pl-head:active,.cv .pl-row:active,.cv .pl-orow:active{background:var(--hover)}
 @media (hover:hover){.cv .pl-head:hover,.cv .pl-row:hover,.cv .pl-orow:hover{background:var(--hover)}}
 .cv .pl-l1{display:flex;align-items:flex-start;gap:8px;min-width:0}

@@ -1,7 +1,7 @@
 /** 方案 1 顶部多话题/多专项工作标签栏的状态与纯函数（持久化到 localStorage）。 */
 import { useSyncExternalStore } from 'react';
 
-export type WorkTabKind = 'topic' | 'project';
+export type WorkTabKind = 'topic' | 'project' | 'butler';
 
 export interface WorkTab {
   type: WorkTabKind;
@@ -15,10 +15,15 @@ export const MAX_WORK_TABS = 12;
 export const tabId = (t: WorkTab): string => `${t.type}:${t.key}`;
 
 export const tabPath = (t: WorkTab): string =>
-  t.type === 'project' ? `/projects/${encodeURIComponent(t.key)}` : `/topics/${encodeURIComponent(t.key)}`;
+  t.type === 'butler'
+    ? '/butler'
+    : t.type === 'project'
+      ? `/projects/${encodeURIComponent(t.key)}`
+      : `/topics/${encodeURIComponent(t.key)}`;
 
-/** 把路径解析成可挂进工作标签栏的项（话题页或专项页）；看板、大厅、设置等不是工作标签 */
+/** 把路径解析成可挂进工作标签栏的项（话题页、专项页或管家页）；看板、设置等不是工作标签 */
 export function parseWorkRoute(pathname: string): WorkTab | null {
+  if (pathname === '/butler') return { type: 'butler', key: 'butler' };
   const tm: RegExpMatchArray | null = /^\/topics\/([^/]+)$/u.exec(pathname);
   if (tm) {
     try {
@@ -123,15 +128,20 @@ export function reorderTabs(tabs: readonly WorkTab[], fromId: string, toIdx: num
   return next;
 }
 
-/** 快照加载后清理已不存在的话题或专项标签（正在 ?fetch=1 取回的老话题按 keepTopicKeys 豁免） */
+/** 快照加载后清理已不存在的话题、专项或管家标签（正在 ?fetch=1 取回的老话题按 keepTopicKeys 豁免） */
 export function pruneTabs(
   tabs: readonly WorkTab[],
   topicKeys: ReadonlySet<string>,
   projectKeys: ReadonlySet<string>,
   keepTopicKeys?: ReadonlySet<string>,
+  hasButler = true,
 ): WorkTab[] {
   const next: WorkTab[] = tabs.filter((t: WorkTab) => (
-    t.type === 'topic' ? topicKeys.has(t.key) || !!keepTopicKeys?.has(t.key) : projectKeys.has(t.key)
+    t.type === 'butler'
+      ? hasButler
+      : t.type === 'topic'
+        ? topicKeys.has(t.key) || !!keepTopicKeys?.has(t.key)
+        : projectKeys.has(t.key)
   ));
   return next.length === tabs.length ? (tabs as WorkTab[]) : next;
 }
@@ -148,7 +158,7 @@ export function parseStoredTabs(raw: string | null): WorkTab[] {
       if (!item || typeof item !== 'object') continue;
       const type = (item as { type?: unknown }).type;
       const key = (item as { key?: unknown }).key;
-      if ((type !== 'topic' && type !== 'project') || typeof key !== 'string' || !key) continue;
+      if ((type !== 'topic' && type !== 'project' && type !== 'butler') || typeof key !== 'string' || !key) continue;
       const t: WorkTab = { type, key };
       const id: string = tabId(t);
       if (seen.has(id)) continue;
@@ -250,9 +260,10 @@ export function pruneWorkTabs(
   topicKeys: ReadonlySet<string>,
   projectKeys: ReadonlySet<string>,
   keepTopicKeys?: ReadonlySet<string>,
+  hasButler = true,
 ): void {
   if (!tabsState.length) return;
-  const next: WorkTab[] = pruneTabs(tabsState, topicKeys, projectKeys, keepTopicKeys);
+  const next: WorkTab[] = pruneTabs(tabsState, topicKeys, projectKeys, keepTopicKeys, hasButler);
   if (next !== tabsState) saveTabs(next);
 }
 

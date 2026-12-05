@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
+import { toast } from 'sonner';
 import type { LaunchData, LaunchModel, LaunchPayload, LaunchWorkspace, SayFile, SettingsOption, SnapshotResponse } from '@shared/api.interface';
 import { newOpId, SNAPSHOT_KEY, useSettings } from '@client/src/hooks/use-workbench';
 import { pref, setPref } from './lib';
@@ -132,8 +133,8 @@ export interface LaunchBox {
 
 const sleep = (ms: number): Promise<void> => new Promise<void>((r) => window.setTimeout(r, ms));
 
-/** 页面用的开新话题：没有 launch 块（旧 Covey）是 null */
-export function useLaunchBox(): LaunchBox | null {
+/** 页面用的开新话题：没有 launch 块（旧 Covey）是 null；传 projectKey 时直接归属到该专项 */
+export function useLaunchBox(projectKey?: string | null): LaunchBox | null {
   const { data: settings } = useSettings();
   const st: Store = useStore();
   const qc = useQueryClient();
@@ -152,10 +153,11 @@ export function useLaunchBox(): LaunchBox | null {
   const kept: Sel | null = st.touched && modelOf(data, st.touched.model) ? st.touched : null;
   const sel: Sel = kept ?? data.preselect;
   const edit = (f: (d: LaunchData, s: Sel) => Sel): void => put({ touched: f(data, sel) });
+  const targetProject: string | undefined = projectKey && data.supports_project ? projectKey : undefined;
   const send = (text: string, onDone: () => void, files: SayFile[] = []): void => {
     const value: string = text.trim();
     if (!value || phase === 'sending') return;
-    const payload: LaunchPayload = launchPayload(data, sel, value, files, onDevice(data, sel));
+    const payload: LaunchPayload = launchPayload(data, sel, value, files, onDevice(data, sel), targetProject);
     setPhase('sending');
     setMessage('');
     void (async (): Promise<void> => {
@@ -186,7 +188,10 @@ export function useLaunchBox(): LaunchBox | null {
       for (let k = 0; k < 180 && alive.current; k += 1) {
         const t = qc.getQueryData<SnapshotResponse>(SNAPSHOT_KEY)?.topics.find((x) => x.number === num && x.kind === 'topic');
         if (t) {
-          nav(`/topics/${encodeURIComponent(t.key)}`);
+          if (targetProject && t.project_key !== targetProject) {
+            toast.warning('话题已开，但未归入指定专项，可在侧栏拖进专项');
+          }
+          nav(`/topics/${encodeURIComponent(t.key)}`, { replace: true });
           return;
         }
         await sleep(500);

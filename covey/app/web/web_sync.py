@@ -2021,7 +2021,7 @@ class WebSync:
                             self.push_question(row)  # Closed questions go up on both done and stale-conflict failed acks.
                         if kind in PATCHES and state == "done" and row.get("topic_key"):
                             self.patch_topic(str(row["topic_key"]), kind)  # 看过, 不管了, 移动归属: the topic's item on the page with the ack.
-                        if kind in ("topic_move", "project_rename", "project_avatar") and state == "done":
+                        if kind in ("topic_move", "project_rename", "project_avatar", "launch") and state == "done":
                             self.patch_projects(self.ops.pop_touched_projects(op_id), kind)
                         else:
                             self.ops.pop_touched_projects(op_id)

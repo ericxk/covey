@@ -110,3 +110,16 @@ test('v61 筛选“群聊”：一个群一组，组里按最近；?group= 只�
 test('v61 没有群话题时和以前一样：没有「群聊」一节', () => {
   assert.ok(!view().sections.some((s) => s.key === 'groups'));
 });
+
+test('scope=butler：只看管家名下的独立话题（排除专项内话题与群话题），保留筛选与搜索', () => {
+  const bv = (filter = 'all', q = '') => topicsView(gSnap, gAsks, [running, gRun], filter, q, toneOf, wordOf, '', 'butler');
+  const all = bv();
+  const keys = all.sections.flatMap((s) => s.rows.map((r) => r.key));
+  assert.deepEqual(keys, ['k7', 'k5', 'k8', 'k3', 'k2']);
+  assert.ok(!keys.includes('k9'), '排除专项内话题');
+  assert.ok(!keys.some((k) => k.startsWith('g')), '排除群聊话题');
+  assert.equal(all.counts.all, 5);
+  assert.equal(all.counts.groups, 0);
+  assert.deepEqual(bv('all', '登录').sections[0].rows.map((r) => r.key), ['k7']);
+  assert.deepEqual(bv('all', 'T9').sections[0].rows, [], '专项内 T9 不出现在管家独立话题搜索中');
+});

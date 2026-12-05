@@ -153,3 +153,21 @@ test('大厅与负责人页外部 ?seq= 按原始 orig_seq + topic_key 映射到
   assert.deepEqual(R.resolveRoomSeqTarget(leadRows, L, 42), { displaySeq: lead42.seq, fetchSeq: 42, loaded: true });
   assert.deepEqual(R.resolveRoomSeqTarget(leadRows, L, 12), { displaySeq: null, fetchSeq: 12, loaded: false }, '不误把子话题/管家的 orig_seq=12 当成负责人自己的');
 });
+
+test('只看管家（onlyButler）：保留管家对话与独立话题回带/发送，收起专项负责人动态、专项进出与专项内话题', () => {
+  const turns = [
+    turn(B, 1, 'owner', 200),
+    turn(B, 2, 'agent', 201, { handed: [{ key: L, kind: 'lead', number: 0, title: '夜航改版', project_key: 'p1', how: 'send' }] }),
+    turn(L, 2, 'agent', 210),
+    turn(T, 2, 'agent', 220, { relayed_at: 221 }),
+    turn('other', 2, 'agent', 230, { relayed_at: 231 }),
+  ];
+  const outbox = [
+    { seq: 1, op_id: 'o-proj', kind: 'say', topic_key: T, project_key: null, payload: { text: '专项内回复', room: true }, state: 'done', message: '', created_at: new Date(240_000).toISOString() },
+    { seq: 2, op_id: 'o-loose', kind: 'say', topic_key: 'other', project_key: null, payload: { text: '独立话题回复', room: true }, state: 'done', message: '', created_at: new Date(245_000).toISOString() },
+  ];
+  const all = R.buildRoom({ turns, outbox, snap, butler: B });
+  const only = R.onlyButler(all, B, snap);
+  assert.deepEqual(only.map((r) => r.key), [`${B}:1`, `${B}:2`, 'other:2', 'ob-o-loose']);
+  assert.deepEqual(only.map((r) => r.seq), [1, 2, 3, 4]);
+});

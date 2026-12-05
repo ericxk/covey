@@ -643,7 +643,7 @@ def push(state, base, key_file, now, extra=()):
     from covey.core.state import write_json
     config = state / "web.json"
     write_json(config, {"base_url": base + "/openapi", "key_file": str(key_file)})
-    os.environ.update({web_sync.ENV: "1", web_sync.CONFIG_ENV: str(config)})
+    os.environ[web_sync.CONFIG_ENV] = str(config)
     runtime = SimpleNamespace(log=lambda *words, **_: None, shutdown=threading.Event(), owner_open_id="ou_demo_owner",
                               # 群里的话题 (v61): the demo's group, when demo_groups wrote it; the demo's owner for who started what.
                               access=SimpleNamespace(owner_chat=lambda: CHAT, is_owner=lambda user: user == "ou_demo_owner",

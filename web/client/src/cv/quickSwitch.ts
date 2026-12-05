@@ -45,7 +45,8 @@ export const archivePath = (key: string): string => `/topics/${encodeURIComponen
 /** 常用页面：名字和能搜到它的词（中英文都认） */
 export const PAGES: ReadonlyArray<{ title: string; to: string; words: string; sub: string }> = [
   { title: '看板', to: '/', words: '看板 首页 board home', sub: '要你处理、在做、最近交付' },
-  { title: '大厅', to: '/butler', words: '大厅 管家 butler hall', sub: '和管家说话、开新话题' },
+  { title: '管家', to: '/butler', words: '管家 大厅 butler hall', sub: '全员时间线、和管家说话' },
+  { title: '新话题', to: '/new', words: '新话题 新建 new topic launch', sub: '直接开新话题，可选归属专项' },
   { title: '所有话题', to: '/topics', words: '话题 列表 topics', sub: '按状态筛' },
   { title: '周期任务', to: '/schedules', words: '周期任务 定时 schedule', sub: '到点起一轮' },
   { title: '设置', to: '/settings', words: '设置 配置 模型 settings config model', sub: '模型、代答、更新' },
@@ -178,7 +179,7 @@ export function quickSections(input: QuickInput): QuickSection[] {
       .slice(0, QUICK_MOST.turns)
       .map((g: SearchGroup) => ({
         id: `g:${g.topic_key}`, kind: 'turn' as const,
-        title: g.kind === 'lead' ? `${projectTitle(projects, g.project_key) || '专项'} · 负责人` : g.kind === 'butler' ? '大厅 · 管家' : g.title,
+        title: g.kind === 'lead' ? `${projectTitle(projects, g.project_key) || '专项'} · 负责人` : g.kind === 'butler' ? '管家' : g.title,
         sub: g.hits[0].snippet, meta: g.count > 1 ? `${g.count} 处` : '', number: g.kind === 'topic' ? g.number : null,
         to: convPath(g.kind, g.topic_key, g.project_key, g.hits[0].seq),
       })),

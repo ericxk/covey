@@ -103,7 +103,7 @@ const TabHall: React.FC = () => {
   return (
     <Link to="/butler" className={on ? 'on' : ''} {...intentProps('/butler')}>
       <HallIcon />
-      <span>大厅</span>
+      <span>管家</span>
     </Link>
   );
 };

@@ -1543,6 +1543,8 @@ export interface LaunchData {
   run_modes?: SettingsOption[];
   /** v43：可选，设备列表（name、状态点、能用的 Harness）。D2Y4T 起新 Covey 不推、网页不画执行设备下拉；类型留着兼容较旧 Covey 的推送（换配置里只借它给设备起叫法） */
   devices?: LaunchDevice[];
+  /** 是否支持开新话题时直接归属到指定专项（旧版 Covey 不推） */
+  supports_project?: boolean;
   preselect: LaunchPreselect;
 }
 /** v43：启动、换配置带的仓库（≤10 项）：read 只读，write 可写 */
@@ -1556,6 +1558,8 @@ export interface LaunchPayload extends LaunchPreselect {
   repos?: LaunchRepo[];
   /** v25：第一轮带的附件（同 say 的 files，传完的） */
   files?: SayFile[];
+  /** 指定归属专项 id（省略或空表示管家独立话题） */
+  project_key?: string;
 }
 
 /* ---- v20：话题页换配置（outbox kind=switch，payload = SwitchPayload）、输入框附件 ---- */

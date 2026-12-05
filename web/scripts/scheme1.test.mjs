@@ -961,3 +961,70 @@ test('侧栏四档话题排序（状态优先 / 最近活动 / 编号倒序 / �
   assert.match(css, /\.cv \.qf-sort\b/u);
   assert.match(css, /\.cv \.side-sort-pop\b/u);
 });
+
+test('方案 A 置顶管家海量散话题治理、管家工作标签与快捷开新话题接线（U46）', async () => {
+  const B = await import('../client/src/cv/butlerSide.ts');
+  const mk = (i) => ({ key: `loose_${i}`, kind: 'topic', number: 1000 - i, title: `散话题 ${i}`, updated_at: 10000 - i, state: '空闲', unseen: false, project_key: null });
+
+  // 1. 456 个散话题、0 个要紧：默认最多展示 6 条，确保下方 5 个活跃专项首屏可见
+  const many = Array.from({ length: 456 }, (_, i) => mk(i));
+  const calm = B.selectButlerTopics({ numbered: many, hotKeys: new Set(), activeKey: '', expanded: 0 });
+  assert.equal(calm.shown.length, B.BUTLER_DEFAULT);
+  assert.equal(calm.hiddenTotal, 450);
+  assert.equal(calm.hiddenHot, 0);
+  assert.equal(calm.canExpandMore, true);
+  assert.equal(calm.nextExpand, 16);
+
+  // 2. 19 个要紧散话题：首屏硬上限 8 条，显式报告其余 11 个要紧话题，不顶穿专项列表
+  const hot19 = new Set(many.slice(0, 19).map((t) => t.key));
+  const busy = B.selectButlerTopics({ numbered: many, hotKeys: hot19, activeKey: '', expanded: 0 });
+  assert.equal(busy.shown.length, B.BUTLER_HOT_CAP);
+  assert.equal(busy.hiddenHot, 11);
+  assert.equal(busy.hiddenTotal, 448);
+
+  // 3. 当前打开的散话题在 6 条之外：额外保底展示，不挤占前 6 个默认名额
+  const active = B.selectButlerTopics({ numbered: many, hotKeys: new Set(), activeKey: 'loose_200', expanded: 0 });
+  assert.equal(active.shown.length, B.BUTLER_DEFAULT + 1);
+  assert.equal(active.shown.at(-1).key, 'loose_200');
+  assert.equal(active.hiddenTotal, 449);
+
+  // 4. 有界就地展开：上限 20 条，到顶后不再内联扩展，引导跳 /topics?scope=butler
+  const exp1 = B.selectButlerTopics({ numbered: many, hotKeys: new Set(), activeKey: '', expanded: 16 });
+  assert.equal(exp1.shown.length, 16);
+  assert.equal(exp1.canExpandMore, true);
+  assert.equal(exp1.nextExpand, 20);
+  assert.equal(exp1.isExpanded, true);
+  const expMax = B.selectButlerTopics({ numbered: many, hotKeys: new Set(), activeKey: '', expanded: 20 });
+  assert.equal(expMax.shown.length, B.BUTLER_MAX_INLINE);
+  assert.equal(expMax.canExpandMore, false);
+
+  // 5. sortLooseHot：等你 > 停住了 > 在做，同档按 T 号倒序
+  const hotSorted = B.sortLooseHot(
+    [mk(1), mk(2), mk(3), mk(4)],
+    new Set(['loose_3']),
+    new Set(['loose_2']),
+  );
+  assert.deepEqual(hotSorted.map((t) => t.key), ['loose_3', 'loose_2', 'loose_1', 'loose_4']);
+
+  // 6. 顶栏工作标签支持管家，动态保活池排除 butler 避免和 KEEP_DESKTOP 重挂
+  assert.deepEqual(WT.parseWorkRoute('/butler'), { type: 'butler', key: 'butler' });
+  assert.equal(WT.tabPath({ type: 'butler', key: 'butler' }), '/butler');
+  assert.deepEqual(WT.parseStoredTabs('[{"type":"butler","key":"butler"},{"type":"topic","key":"t1"}]'), [
+    { type: 'butler', key: 'butler' },
+    { type: 'topic', key: 't1' },
+  ]);
+  assert.equal(WT.pruneTabs([{ type: 'butler', key: 'butler' }], new Set(), new Set(), undefined, true).length, 1);
+  assert.equal(WT.pruneTabs([{ type: 'butler', key: 'butler' }], new Set(), new Set(), undefined, false).length, 0);
+  const shell = readCv('Shell.tsx');
+  assert.match(shell, /parsed && parsed\.type !== 'butler' \? tabId\(parsed\) : null/u);
+
+  // 7. 关键界面接线
+  assert.match(readCv('ButlerPage.tsx'), /data-testid="butler-scope-toggle"/u);
+  assert.doesNotMatch(readCv('ButlerPage.tsx'), /launch=\{/u);
+  assert.match(readCv('NewTopic.tsx'), /data-testid="new-topic-target"/u);
+  assert.doesNotMatch(readCv('NewTopic.tsx'), /<Navigate to="\/butler"/u);
+  assert.match(readCv('ProjectsPage.tsx'), /data-testid="projects-butler-card"/u);
+  assert.match(readCv('ProjectsPage.tsx'), /data-testid="projects-card-new-btn"/u);
+  assert.match(readCv('ProjectPage.tsx'), /data-testid="project-new-topic-btn"/u);
+  assert.match(readCv('TopicsPage.tsx'), /scope === 'butler'/u);
+});

@@ -689,7 +689,12 @@ class Ops:
         from covey.app.web import web_launch
         if not self.runtime.access.is_owner(self.runtime.owner_open_id or ""):
             raise ValueError("只有机器人的使用者能开话题")
-        return web_launch.launch(self.env, row.get("op_id"), chat, payload, fetch=self.fetch)
+        op_id = row.get("op_id")
+        answer = web_launch.launch(self.env, op_id, chat, payload, fetch=self.fetch)
+        rec = read_object(web_launch.record_path(state, op_id))
+        if rec.get("project_key") and rec.get("joined"):
+            self._note_projects(str(op_id or ""), str(rec["project_key"]))
+        return answer
 
     def opened_topic(self, row) -> str:
         """The topic a ``launch`` row opened ('' for none): the push builds it on its next step, so the page can open it at once."""

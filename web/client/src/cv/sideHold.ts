@@ -18,6 +18,7 @@ interface Held<T> {
     onPointerMove: (e: React.PointerEvent) => void;
     onPointerLeave: (e: React.PointerEvent) => void;
     onWheel: () => void;
+    onDragOver: () => void;
   };
 }
 
@@ -44,5 +45,5 @@ export function useHeld<T>(live: T): Held<T> {
     if (pointing(e)) release();
   }, [release]);
   useEffect(() => () => window.clearTimeout(timer.current), []);
-  return { view: held ? held.v : live, bind: { onPointerEnter: onPointer, onPointerMove: onPointer, onPointerLeave: onLeave, onWheel: touch } };
+  return { view: held ? held.v : live, bind: { onPointerEnter: onPointer, onPointerMove: onPointer, onPointerLeave: onLeave, onWheel: touch, onDragOver: touch } };
 }

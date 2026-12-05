@@ -27,7 +27,7 @@ import { type Mark } from './jumpMarks';
 import * as U from './unread';
 import './images.css';
 import './unread.css';
-import { buildRoom, onlyLead, roomQuestion, speaker, type RoomTurn, type Speaker } from './room';
+import { buildRoom, onlyButler, onlyLead, roomQuestion, speaker, type RoomTurn, type Speaker } from './room';
 import { AskBand, ProjectEvent, QuestionRow, RelayTurn, RoleAvatar, RouteWho, SelectionQuote, toQuestion } from './RoomBits';
 import { CollabBlock, CollabReceipt } from './CollabBits';
 import { pickQuestion } from './topicSlot';
@@ -77,8 +77,8 @@ export const Conversation: React.FC<{
   onUserScroll?: (down: boolean) => void;
   /** 大厅：输入框可以切到“开新话题” */
   launch?: LaunchBox | null;
-  /** 大厅（T624）：管家、负责人和发到私聊的话题结论一条时间线；给 lead 时只看和这位负责人有关的部分，说的话都交给它 */
-  room?: { lead?: { key: string; project: string } };
+  /** 管家页与负责人对话：管家、负责人和发到私聊的话题结论一条时间线；给 lead 时只看和这位负责人有关的部分；scope='butler' 时只看管家与独立话题 */
+  room?: { lead?: { key: string; project: string }; scope?: 'all' | 'butler'; onShowAll?: () => void };
   /** 先只画问题卡和输入框（T1081 三期，话题页“去回答”第 0 帧）：对话和总览先不画，打开时的滚动定位也等它放开再做 */
   hold?: boolean;
   /** v61：网页上只能看的话题（群里的话题，ops 里没有 say）：不画输入框，画这一块；问题卡照样画，选项点不动 */
@@ -93,15 +93,22 @@ export const Conversation: React.FC<{
   const rq = useRoomTurns(!!room, roomProject);
   // 每次重算都给每一轮新建对象（{ ...turn, room_at }），按 key 找回上一次一样的那个（lib/stable.ts），没变的行不重画
   const prevRoom = useRef<RoomTurn[] | null>(null);
-  const roomTurns: RoomTurn[] = useMemo(() => {
-    if (!room || !rq.data) return [];
+  const { roomTurns, hiddenByScope } = useMemo(() => {
+    if (!room || !rq.data) return { roomTurns: [] as RoomTurn[], hiddenByScope: 0 };
     const who: string | null = rq.data.butler_key ?? snap?.butler_key ?? null;
     // v31：协作往返跟在发起它的那句话后面（cv/collab.ts roomCollabs）
     const all: RoomTurn[] = roomCollabs(buildRoom({ turns: rq.data.turns, outbox: rq.data.outbox, snap, butler: who, wakes: !!room.lead }), rq.data.collabs ?? NO_COLLABS, snap, who);
-    const out: RoomTurn[] = room.lead ? onlyLead(all, room.lead.key, room.lead.project, snap, rq.data.butler_key ?? null) : all;
+    const out: RoomTurn[] = room.lead
+      ? onlyLead(all, room.lead.key, room.lead.project, snap, rq.data.butler_key ?? null)
+      : room.scope === 'butler'
+        ? onlyButler(all, who, snap)
+        : all;
     const st: RoomTurn[] = stableList(prevRoom.current, out, (t: RoomTurn) => t.key, 3);
     prevRoom.current = st;
-    return st;
+    return {
+      roomTurns: st,
+      hiddenByScope: !room.lead && room.scope === 'butler' ? Math.max(0, all.length - out.length) : 0,
+    };
   }, [room, rq.data, snap]);
   // v31：这个对话认得的协作（大厅的、话题当汇总方或协助方的）
   const collabs: CollabView[] = (room ? rq.data?.collabs : tq.data?.collabs) ?? NO_COLLABS;
@@ -312,6 +319,14 @@ export const Conversation: React.FC<{
   return (
     <div className="conv">
       {head}
+      {room?.scope === 'butler' && hiddenByScope > 0 ? (
+        <div className="rm-scope-bar" role="status" data-testid="butler-scope-banner">
+          <span>当前仅显示管家与独立话题，已收起 {hiddenByScope} 条专项负责人动态</span>
+          {room.onShowAll ? (
+            <button type="button" className="rm-scope-all" onClick={room.onShowAll}>查看全部</button>
+          ) : null}
+        </div>
+      ) : null}
       {room?.lead && asking ? <AskBand q={asking} /> : null}
       <div className="feedwrap">
       <div

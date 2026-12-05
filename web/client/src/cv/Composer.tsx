@@ -244,7 +244,7 @@ export const Composer: React.FC<{
   };
   const box: LaunchBox | null = launch && !onSubmit ? launch : null;
   const fresh: boolean = !!box && (launchOnly || box.mode === 'new');
-  const placeholder: string = fresh ? '写下要开的新话题：要做什么' : basePlaceholder;
+  const placeholder: string = fresh ? (launchOnly && basePlaceholder ? basePlaceholder : '写下要开的新话题：要做什么') : basePlaceholder;
   const sendLabel: string = fresh ? '开始任务' : baseLabel;
   // 开新话题、答题时不带附件
   const noFiles: string = onSubmit ? '答题时不带附件，答完再发' : '';

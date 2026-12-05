@@ -17,13 +17,22 @@
 .cv .lx-panel>.st-gr:not(.cfg):first-child>.st-cell:first-child{border-top:0}
 .cv .lx-n{color:var(--t3)}
 
-/* B 版：新话题页 */
+/* 新话题草稿页 */
 .cv .lx-page{flex:1;min-height:0;overflow-y:auto}
-.cv .lx-page-in{width:min(760px,calc(100% - 40px));margin:0 auto;padding:40px 0 48px}
+.cv .lx-page-in{width:min(760px,calc(100% - 40px));margin:0 auto;padding:28px 0 48px}
 .cv .lx-page h1{font-size:20px;font-weight:600;color:var(--t1);text-align:center;margin:0 0 6px}
+.cv .lx-scope-card{margin-bottom:12px;padding:10px 12px;border-radius:12px;border:1px solid var(--line2);background:var(--s1)}
+.cv .lx-scope-row{display:flex;align-items:center;gap:8px;min-width:0}
+.cv .lx-scope-lbl{font-size:12px;color:var(--t3);white-space:nowrap;flex:none}
+.cv .lx-scope-av{display:inline-flex;align-items:center;flex:none}
+.cv .lx-scope-sel{flex:1;min-width:0;max-width:340px;height:30px;padding:0 10px;border-radius:8px;border:1px solid var(--line2);background:var(--s2);color:var(--t1);font-size:13px;font-weight:600;cursor:pointer}
+.cv .lx-scope-sel:focus-visible{outline:2px solid var(--a1);outline-offset:1px}
+.cv .lx-scope-static{font-size:13px;font-weight:600;color:var(--t1)}
+.cv .lx-scope-hint{margin-top:6px;padding-left:32px;font-size:12px;line-height:1.5;color:var(--t3)}
+.cv .lx-scope-hint.warn{color:var(--wait)}
 /* 新话题页的输入框就是对话里的那个（Composer）：占满这一栏，编辑区起码三行高 */
 .cv .lx-newbox .composer{width:100%;max-width:none;margin:0}
-.cv .lx-newbox .composer .cp-richbox,.cv .lx-newbox .composer>textarea{min-height:76px}
+.cv .lx-newbox .composer .cp-richbox,.cv .lx-newbox .composer>textarea{min-height:84px}
 .cv .lx-newbox .mcomp{margin:0}
 .cv .lx-cfg{margin-top:12px}
 

@@ -72,6 +72,7 @@ import { withRenameIntents, type RenameIntent } from '@client/src/data/topicRena
 import { isPinned, pinnedTopics, pinsShown, withPinIntents, type PinIntent } from '@client/src/data/topicPins';
 import { settingsTo } from './pathsDevices';
 import { HallIcon, useHere, usePending, pendingWords, useUpgradeMark, onBoard, onHall } from './shellNav';
+import { BUTLER_STEP, selectButlerTopics, sortLooseHot } from './butlerSide';
 import { byMember, groupCount, groupTo, sideGroups, starterWords, type SideGroup } from './groups';
 import { useIsWide } from '@client/src/hooks/use-breakpoint';
 
@@ -208,9 +209,9 @@ const SideNew: React.FC<{ mini: boolean }> = ({ mini }) => {
 const SideHall: React.FC<{ mini: boolean }> = ({ mini }) => {
   const on: boolean = useHere(onHall);
   return (
-    <Link to="/butler" className={`row a-nav ${on ? 'on' : ''}`} title="大厅" {...intentProps('/butler')}>
+    <Link to="/butler" className={`row a-nav ${on ? 'on' : ''}`} title="管家" {...intentProps('/butler')}>
       <HallIcon className="ic" />
-      {mini ? null : <span className="t">大厅</span>}
+      {mini ? null : <span className="t">管家</span>}
     </Link>
   );
 };
@@ -506,7 +507,8 @@ const ProjectGroup: React.FC<{
   topicOrder?: readonly string[];
   draggableProject?: boolean;
   dragEnabled?: boolean;
-}> = ({ x, snap, stoppedKeys, qKeys, topicSort, now, filtering = false, filteredTopics, topicOrder, draggableProject = false, dragEnabled = false }) => {
+  canNew?: boolean;
+}> = ({ x, snap, stoppedKeys, qKeys, topicSort, now, filtering = false, filteredTopics, topicOrder, draggableProject = false, dragEnabled = false, canNew = false }) => {
   const loc = useLocation();
   const qc = useQueryClient();
   const drag: SideDragActions | null = useContext(SideDragCtx);
@@ -566,11 +568,14 @@ const ProjectGroup: React.FC<{
   }), [p.key, zoneDraggable]);
   const canDragProj: boolean = dragEnabled && draggableProject && !filtering && !!drag && !editingProj;
   const canAcceptDrop: boolean = dragEnabled && !filtering && !!drag && !editingProj;
-  const projectMenuOn: boolean = canProjectRename || canProjectAvatar;
+  const canNewHere: boolean = canNew && p.status !== '做完' && p.status !== '已取消';
+  const projectMenuOn: boolean = canProjectRename || canProjectAvatar || canNewHere;
+  const projActCls: string = canProjectRename && canNewHere ? ' has-proj-two' : canProjectRename || canNewHere ? ' has-proj-edit' : '';
+  const newTo: string = `/new?project=${encodeURIComponent(p.key)}`;
   return (
     <div className={`a-grp${show ? ' open' : ''}${projDragCls}`} data-project-key={p.key}>
       <div
-        className={`a-grph${onProject ? ' on' : ''}${editingProj ? ' a-proj-editing' : ''}${canProjectRename ? ' has-proj-edit' : ''}`}
+        className={`a-grph${onProject ? ' on' : ''}${editingProj ? ' a-proj-editing' : ''}${projActCls}`}
         draggable={canDragProj}
         onDragStart={canDragProj && drag ? (e: React.DragEvent) => {
           e.dataTransfer.effectAllowed = 'move';
@@ -644,7 +649,7 @@ const ProjectGroup: React.FC<{
         {!editingProj && canProjectRename ? (
           <button
             type="button"
-            className="a-editb solo"
+            className={`a-editb${canNewHere ? '' : ' solo'}`}
             aria-label={`给专项 ${p.title} 改名`}
             title="给专项改名（或双击）"
             data-testid="side-project-rename-btn"
@@ -656,6 +661,18 @@ const ProjectGroup: React.FC<{
           >
             <Pencil aria-hidden="true" />
           </button>
+        ) : null}
+        {!editingProj && canNewHere ? (
+          <Link
+            to={newTo}
+            className="a-addb"
+            aria-label={`在专项 ${p.title} 下开新话题`}
+            title={`在「${p.title}」下开新话题`}
+            data-testid="side-project-new-btn"
+            {...intentProps(newTo)}
+          >
+            <Plus aria-hidden="true" />
+          </Link>
         ) : null}
       </div>
       {show ? (
@@ -670,6 +687,163 @@ const ProjectGroup: React.FC<{
               <LogoSpace />
               {all ? '收起' : `其余 ${ordered.length - list.length} 个话题`}
             </button>
+          ) : null}
+        </div>
+      ) : null}
+    </div>
+  );
+};
+
+/** 置顶在专项列表最顶端的「管家」节点（方案 A 轻融合一体化）：带独立话题截断、有界就地展开、拖入移出专项与直开新话题按钮 */
+const ButlerGroup: React.FC<{
+  butlerTopic: SnapshotTopic | undefined;
+  numbered: SnapshotTopic[];
+  unnumberedCount: number;
+  hotKeys: ReadonlySet<string>;
+  stoppedKeys: ReadonlySet<string>;
+  waiting: number;
+  stopped: number;
+  running: number;
+  now: number;
+  launchOn: boolean;
+  canPin: boolean;
+  looseZone: TopicZoneInfo;
+  showLooseDrop: boolean;
+  looseDropOver: boolean;
+  onHoverLoose: () => void;
+  onDropLoose: () => void;
+  expanded: number;
+  onExpand: (next: number) => void;
+  filtering?: boolean;
+  filteredTopics?: SnapshotTopic[];
+}> = ({
+  butlerTopic, numbered, unnumberedCount, hotKeys, stoppedKeys, waiting, stopped, running, now, launchOn,
+  canPin, looseZone, showLooseDrop, looseDropOver, onHoverLoose, onDropLoose, expanded, onExpand, filtering = false, filteredTopics,
+}) => {
+  const on: boolean = useHere(onHall);
+  const loc = useLocation();
+  const sourceTopics: SnapshotTopic[] = filteredTopics ?? numbered;
+  const activeTopic: SnapshotTopic | undefined = sourceTopics.find((t: SnapshotTopic) => loc.pathname === `/topics/${encodeURIComponent(t.key)}`);
+  const [open, setOpen] = useState<boolean>(() => {
+    const saved: string = pref('grp.__butler__', '');
+    return saved ? saved === '1' : true;
+  });
+  const here: string = on ? '/butler' : activeTopic ? activeTopic.key : '';
+  const [was, setWas] = useState<string>('');
+  if (here !== was) {
+    setWas(here);
+    if (here && !open) setOpen(true);
+  }
+  const show: boolean = filtering ? true : open;
+  const toggle = (): void => {
+    setPref('grp.__butler__', show ? '0' : '1');
+    setOpen(!show);
+  };
+  const butlerBusy: boolean = !!butlerTopic && (isRunning(butlerTopic) || isWaiting(butlerTopic));
+  const waitSum: number = waiting + stopped + (butlerTopic && isWaiting(butlerTopic) ? 1 : 0);
+  const runSum: number = running + (butlerTopic && isRunning(butlerTopic) ? 1 : 0);
+  const cnt: React.ReactNode = waitSum
+    ? <em className="a-cnt wait" title={`${waiting} 等你 · ${stopped} 停住了`}>{waitSum}</em>
+    : runSum
+      ? <em className="a-cnt run" title={`${runSum} 在做`}>{runSum}</em>
+      : null;
+  const sel = filtering
+    ? null
+    : selectButlerTopics({ numbered, hotKeys, activeKey: activeTopic?.key ?? '', expanded });
+  const list: SnapshotTopic[] = filtering ? sourceTopics : (sel?.shown ?? []);
+  const totalAll: number = numbered.length + unnumberedCount;
+  const showFoot: boolean = !filtering && (Boolean(sel?.hiddenTotal) || Boolean(sel?.isExpanded) || unnumberedCount > 0);
+  return (
+    <div
+      className={`a-grp a-butler-grp${show ? ' open' : ''}${looseDropOver ? ' drag-into' : ''}`}
+      data-testid="side-butler-group"
+    >
+      <div
+        className={`a-grph a-butler-grph${on ? ' on' : ''}${showLooseDrop ? ' can-drop-loose' : ''}${looseDropOver ? ' drag-over' : ''}`}
+        onDragOver={showLooseDrop ? (e: React.DragEvent) => {
+          e.preventDefault();
+          e.dataTransfer.dropEffect = 'move';
+          onHoverLoose();
+        } : undefined}
+        onDrop={showLooseDrop ? (e: React.DragEvent) => {
+          e.preventDefault();
+          e.stopPropagation();
+          onDropLoose();
+        } : undefined}
+      >
+        <button type="button" className="a-chev" aria-label={show ? '收起管家' : '展开管家'} aria-expanded={show} onClick={toggle}>
+          <ChevronRight />
+        </button>
+        <Link to="/butler" className={`a-gname${on ? ' on' : ''}`} title="管家（全员时间线与独立话题）" {...intentProps('/butler')}>
+          <span className="a-project-avatar" title={butlerBusy && butlerTopic ? `管家 · ${toneWord(toneOf(butlerTopic))}` : '管家'}>
+            <RoleAvatar name="butler" />
+            {butlerBusy && butlerTopic ? <i className={`tone-${toneOf(butlerTopic)}`} /> : null}
+          </span>
+          <span className="a-gtitle">管家</span>
+        </Link>
+        {showLooseDrop ? (
+          <span
+            className={`a-loose-pill${looseDropOver ? ' drag-over' : ''}`}
+            data-testid="side-loose-dropzone"
+          >
+            移出专项
+          </span>
+        ) : (
+          <>
+            {cnt}
+            {launchOn ? (
+              <Link
+                to="/new"
+                className="a-addb always"
+                aria-label="在管家下开新话题"
+                title="在管家下开新话题"
+                data-testid="side-butler-new-btn"
+                {...intentProps('/new')}
+              >
+                <Plus aria-hidden="true" />
+              </Link>
+            ) : null}
+          </>
+        )}
+      </div>
+      {show ? (
+        <div className="a-grpb" data-testid="side-butler-topics">
+          <TopicZoneCtx.Provider value={looseZone}>
+            {list.map((t: SnapshotTopic) => (
+              <TopicRow key={t.key} t={t} active={t === activeTopic} stopped={stoppedKeys.has(t.key)} pin={canPin} now={now} />
+            ))}
+          </TopicZoneCtx.Provider>
+          {showFoot && sel ? (
+            <div className="a-butler-foot" data-testid="side-butler-foot">
+              <LogoSpace />
+              <div className="a-butler-acts">
+                {sel.canExpandMore ? (
+                  <button
+                    type="button"
+                    className="a-butler-btn"
+                    data-testid="side-butler-expand"
+                    title={sel.hiddenHot ? `还有 ${sel.hiddenHot} 个待处理或在做的话题` : undefined}
+                    onClick={() => onExpand(sel.nextExpand)}
+                  >
+                    展开 {Math.min(BUTLER_STEP, sel.hiddenTotal)} 个{sel.hiddenHot > 0 ? `（含 ${sel.hiddenHot} 要紧）` : ''}
+                  </button>
+                ) : null}
+                {sel.isExpanded ? (
+                  <button type="button" className="a-butler-btn" data-testid="side-butler-collapse" onClick={() => onExpand(0)}>
+                    收起
+                  </button>
+                ) : null}
+                <Link
+                  to="/topics?scope=butler"
+                  className="a-butler-all"
+                  data-testid="side-butler-all-link"
+                  title="在虚拟列表页查看管家的全部独立话题"
+                  {...intentProps('/topics?scope=butler')}
+                >
+                  全部 {totalAll} 个 ›
+                </Link>
+              </div>
+            </div>
           ) : null}
         </div>
       ) : null}
@@ -932,11 +1106,19 @@ function sideView(data: SnapshotResponse, now: number, tidy: Parameters<typeof a
   const hot = (t: SnapshotTopic): boolean => isWaiting(t) || isRunning(t) || qKeys.has(t.key) || stoppedKeys.has(t.key);
   const chats: SideGroup[] = sideGroups(topics, (t: SnapshotTopic) => isWaiting(t) || qKeys.has(t.key), (t: SnapshotTopic) => stoppedKeys.has(t.key), isRunning, steadyAt);
   const loose: SnapshotTopic[] = topics.filter((t: SnapshotTopic) => (!t.project_key || !ids.has(t.project_key)) && !t.chat).sort(byRecent);
-  const looseHot: SnapshotTopic[] = loose.filter(hot).sort(byNumberDesc);
+  const looseWaitingKeys = new Set<string>(loose.filter((t: SnapshotTopic) => isWaiting(t) || qKeys.has(t.key)).map((t: SnapshotTopic) => t.key));
+  const looseHot: SnapshotTopic[] = sortLooseHot(loose.filter(hot), looseWaitingKeys, stoppedKeys);
+  const looseHotKeys = new Set<string>(looseHot.map((t: SnapshotTopic) => t.key));
+  const looseWaiting: number = looseWaitingKeys.size;
+  const looseStopped: number = loose.filter((t: SnapshotTopic) => stoppedKeys.has(t.key) && !looseWaitingKeys.has(t.key)).length;
+  const looseRunning: number = loose.filter((t: SnapshotTopic) => isRunning(t) && !looseWaitingKeys.has(t.key) && !stoppedKeys.has(t.key)).length;
   const looseMain: SnapshotTopic[] = loose.filter((t: SnapshotTopic) => hot(t) || !!t.number);
   const looseUnnumbered: SnapshotTopic[] = loose.filter((t: SnapshotTopic) => !hot(t) && !t.number);
   const pins: SnapshotTopic[] = pinnedTopics(topics);
-  return { topics, qKeys, logoChars, a, act, stoppedKeys, waitingCount, stoppedCount, resultCount, running, groups, live, old, hot, looseMain, looseUnnumbered, looseHot, pins, chats };
+  return {
+    topics, qKeys, logoChars, a, act, stoppedKeys, waitingCount, stoppedCount, resultCount, running, groups, live, old,
+    hot, looseMain, looseUnnumbered, looseHot, looseHotKeys, looseWaiting, looseStopped, looseRunning, pins, chats,
+  };
 }
 
 const SIDE_SORT_POP_WIDTH = 216;
@@ -1145,7 +1327,10 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; onToggle: () => v
     scroller.current = el;
     flip(el);
   }, [flip]);
-  const launchOn: boolean = !!useSettings().data?.data?.launch;
+  const launchCfg = useSettings().data?.data?.launch;
+  const launchOn: boolean = !!launchCfg;
+  const canProjectNew: boolean = launchOn && Boolean(launchCfg?.supports_project);
+  const [butlerExpanded, setButlerExpanded] = useState<number>(0);
   const upMark: string = useUpgradeMark();
   const { capsule, held } = useQuotaCapsule();
   const schedOn: boolean = useSchedulesNav();
@@ -1153,6 +1338,7 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; onToggle: () => v
   const tidyOn: boolean = !!tidy;
   const [unOpen, setUnOpen] = useState<boolean>(false);
   const [unShown, setUnShown] = useState<number>(LOOSE_PAGE);
+  const [unWas, setUnWas] = useState<string>('');
   const [oldOpen, setOldOpen] = useState<boolean>(() => pref('grp.old', '0') === '1');
   const [oldWas, setOldWas] = useState<string>('');
   const settingsHref: string = settingsTo(pend.memory, pend.workspace, mini ? upMark : '');
@@ -1178,6 +1364,7 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; onToggle: () => v
     holdStill(300);
     saveTopicSort(next);
     setShown(LOOSE_PAGE);
+    setButlerExpanded(0);
   };
   const clearManualOrders = (): void => {
     holdStill(300);
@@ -1330,10 +1517,17 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; onToggle: () => v
 
   const looseZone = useMemo<TopicZoneInfo>(() => ({ zone: 'loose', draggable: dragEnabled }), [dragEnabled]);
   if (!data || !view) return null;
-  const { topics, qKeys, logoChars, act, stoppedKeys, waitingCount, stoppedCount, resultCount, running, groups, old, hot, looseHot, chats } = view;
+  const { topics, qKeys, logoChars, act, stoppedKeys, waitingCount, stoppedCount, resultCount, running, groups, old, hot, looseHot, looseHotKeys, looseWaiting, looseStopped, looseRunning, chats } = view;
+  const butlerTopic: SnapshotTopic | undefined = data.butler_key ? data.topics.find((t: SnapshotTopic) => t.key === data.butler_key) : undefined;
+  const butlerHotKeys: ReadonlySet<string> = topicSort === 'status' ? looseHotKeys : new Set<string>();
   const showLooseDrop: boolean = dragEnabled && canMoveTopic && zoneDrop.kind === 'topic' && !!zoneDrop.topic?.project_key && !zoneDrop.topic.chat;
   const shownN: number = topicSort === 'status' ? Math.max(shown, looseHot.length) : shown;
   const isOn = (t: SnapshotTopic): boolean => loc.pathname === `/topics/${encodeURIComponent(t.key)}`;
+  const unActive: string = unnumbered.find(isOn)?.key ?? '';
+  if (unActive !== unWas) {
+    setUnWas(unActive);
+    if (unActive && !unOpen) setUnOpen(true);
+  }
   const inProject = (x: SideProject): boolean => {
     const base: string = `/projects/${encodeURIComponent(x.p.key)}`;
     return loc.pathname === base || loc.pathname.startsWith(`${base}/`) || x.topics.some(isOn);
@@ -1455,24 +1649,48 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; onToggle: () => v
       <div ref={attachScroller} className="side-scroll" style={{ overflowY: 'auto', flex: 1, minHeight: 0 }} onClick={(e: React.MouseEvent) => e.stopPropagation()}>
         <div>
           {launchOn && !data.butler_key ? <SideNew mini={mini} /> : null}
-          <SideHall mini={mini} />
+          {mini || !data.butler_key ? <SideHall mini={mini} /> : null}
           <SideBoard mini={mini} act={act} running={running} />
           {schedOn ? <SideSchedules mini={mini} /> : null}
           {mini ? (
             <MiniTopics hotOnes={topics.filter(hot).sort(byNumberDesc).slice(0, 12)} pins={pins} isOn={isOn} stoppedKeys={stoppedKeys} />
           ) : filtering ? (
             <>
-              {filteredLive?.length || filteredOld?.length ? (
+              {filteredLive?.length || filteredOld?.length || (data.butler_key && filteredLoose.length) ? (
                 <div className="sec" id="side-projects">
                   <Link to="/projects" className="a-secl" title="专项一览">专项</Link>
                   <span>{(filteredLive?.length ?? 0) + (filteredOld?.length ?? 0)}</span>
                 </div>
               ) : null}
+              {data.butler_key && filteredLoose.length ? (
+                <ButlerGroup
+                  butlerTopic={butlerTopic}
+                  numbered={numbered}
+                  unnumberedCount={unnumbered.length}
+                  hotKeys={looseHotKeys}
+                  stoppedKeys={stoppedKeys}
+                  waiting={looseWaiting}
+                  stopped={looseStopped}
+                  running={looseRunning}
+                  now={now}
+                  launchOn={launchOn}
+                  canPin={canPin}
+                  looseZone={looseZone}
+                  showLooseDrop={false}
+                  looseDropOver={false}
+                  onHoverLoose={() => undefined}
+                  onDropLoose={() => undefined}
+                  expanded={butlerExpanded}
+                  onExpand={setButlerExpanded}
+                  filtering
+                  filteredTopics={filteredLoose}
+                />
+              ) : null}
               {filteredLive?.map(({ x, kids }) => (
-                <ProjectGroup key={x.p.key} x={x} snap={data} stoppedKeys={stoppedKeys} qKeys={qKeys} topicSort={topicSort} now={now} filtering filteredTopics={kids} />
+                <ProjectGroup key={x.p.key} x={x} snap={data} stoppedKeys={stoppedKeys} qKeys={qKeys} topicSort={topicSort} now={now} filtering filteredTopics={kids} canNew={canProjectNew} />
               ))}
               {filteredOld?.map(({ x, kids }) => (
-                <ProjectGroup key={x.p.key} x={x} snap={data} stoppedKeys={stoppedKeys} qKeys={qKeys} topicSort={topicSort} now={now} filtering filteredTopics={kids} />
+                <ProjectGroup key={x.p.key} x={x} snap={data} stoppedKeys={stoppedKeys} qKeys={qKeys} topicSort={topicSort} now={now} filtering filteredTopics={kids} canNew={canProjectNew} />
               ))}
               {filteredChats?.length ? (
                 <div className="sec" id="side-groups">
@@ -1483,7 +1701,7 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; onToggle: () => v
               {filteredChats?.map(({ g, kids }) => (
                 <ChatGroup key={g.key} g={g} stoppedKeys={stoppedKeys} qKeys={qKeys} topicSort={topicSort} now={now} filtering filteredTopics={kids} />
               ))}
-              {filteredLoose.length ? (
+              {!data.butler_key && filteredLoose.length ? (
                 <>
                   <div className="sec a-sech" id="side-topics">
                     <span>独立话题 <b className="a-secn">{filteredLoose.length}</b></span>
@@ -1528,15 +1746,37 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; onToggle: () => v
                   </div>
                 </div>
               ) : null}
-              {groups.length || tidyOn ? (
+              {data.butler_key || groups.length || tidyOn ? (
                 <div className="sec" id="side-projects">
                   <Link to="/projects" className="a-secl" title="专项一览">专项</Link>
                   {tidyOn ? <TidyButton compact /> : null}
                   {groups.length ? <span>{groups.length}</span> : null}
                 </div>
               ) : null}
+              {data.butler_key ? (
+                <ButlerGroup
+                  butlerTopic={butlerTopic}
+                  numbered={numbered}
+                  unnumberedCount={unnumbered.length}
+                  hotKeys={butlerHotKeys}
+                  stoppedKeys={stoppedKeys}
+                  waiting={looseWaiting}
+                  stopped={looseStopped}
+                  running={looseRunning}
+                  now={now}
+                  launchOn={launchOn}
+                  canPin={canPin}
+                  looseZone={looseZone}
+                  showLooseDrop={showLooseDrop}
+                  looseDropOver={showLooseDrop && zoneDrop.overKind === 'loosezone'}
+                  onHoverLoose={() => dragActions.hover({ kind: 'loosezone', key: 'loose' })}
+                  onDropLoose={dragActions.dropOnLooseZone}
+                  expanded={butlerExpanded}
+                  onExpand={setButlerExpanded}
+                />
+              ) : null}
               {live.map((x: SideProject) => (
-                <ProjectGroup key={x.p.key} x={x} snap={data} stoppedKeys={stoppedKeys} qKeys={qKeys} topicSort={topicSort} now={now} topicOrder={sideOrder.topics[x.p.key]} draggableProject dragEnabled={dragEnabled} />
+                <ProjectGroup key={x.p.key} x={x} snap={data} stoppedKeys={stoppedKeys} qKeys={qKeys} topicSort={topicSort} now={now} topicOrder={sideOrder.topics[x.p.key]} draggableProject dragEnabled={dragEnabled} canNew={canProjectNew} />
               ))}
               {old.length ? (
                 <section className={`a-archive${oldOpen ? ' open' : ''}`} aria-label="更早的专项">
@@ -1548,7 +1788,7 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; onToggle: () => v
                   {oldOpen ? (
                     <div className="a-archive-list" id="side-earlier-projects">
                       {old.map((x: SideProject) => (
-                        <ProjectGroup key={x.p.key} x={x} snap={data} stoppedKeys={stoppedKeys} qKeys={qKeys} topicSort={topicSort} now={now} topicOrder={sideOrder.topics[x.p.key]} dragEnabled={dragEnabled} />
+                        <ProjectGroup key={x.p.key} x={x} snap={data} stoppedKeys={stoppedKeys} qKeys={qKeys} topicSort={topicSort} now={now} topicOrder={sideOrder.topics[x.p.key]} dragEnabled={dragEnabled} canNew={canProjectNew} />
                       ))}
                     </div>
                   ) : null}
@@ -1561,38 +1801,42 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; onToggle: () => v
                 </div>
               ) : null}
               {chats.map((g: SideGroup) => <ChatGroup key={g.key} g={g} stoppedKeys={stoppedKeys} qKeys={qKeys} topicSort={topicSort} now={now} />)}
-              <div
-                className={`sec a-sech${showLooseDrop && zoneDrop.overKind === 'loosezone' ? ' drag-over' : ''}`}
-                id="side-topics"
-                title={groups.length || chats.length ? '不属于专项、不在群里的话题' : undefined}
-                onDragOver={showLooseDrop ? (e: React.DragEvent) => {
-                  e.preventDefault();
-                  e.dataTransfer.dropEffect = 'move';
-                  dragActions.hover({ kind: 'loosezone', key: 'loose' });
-                } : undefined}
-                onDrop={showLooseDrop ? (e: React.DragEvent) => {
-                  e.preventDefault();
-                  e.stopPropagation();
-                  dragActions.dropOnLooseZone();
-                } : undefined}
-              >
-                <span>最近话题 <b className="a-secn">{numbered.length}</b></span>
-                {showLooseDrop ? (
-                  <span
-                    className={`a-loose-pill${zoneDrop.overKind === 'loosezone' ? ' drag-over' : ''}`}
-                    data-testid="side-loose-dropzone"
+              {!data.butler_key ? (
+                <>
+                  <div
+                    className={`sec a-sech${showLooseDrop && zoneDrop.overKind === 'loosezone' ? ' drag-over' : ''}`}
+                    id="side-topics"
+                    title={groups.length || chats.length ? '不属于专项、不在群里的话题' : undefined}
+                    onDragOver={showLooseDrop ? (e: React.DragEvent) => {
+                      e.preventDefault();
+                      e.dataTransfer.dropEffect = 'move';
+                      dragActions.hover({ kind: 'loosezone', key: 'loose' });
+                    } : undefined}
+                    onDrop={showLooseDrop ? (e: React.DragEvent) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      dragActions.dropOnLooseZone();
+                    } : undefined}
                   >
-                    拖到这里移出专项
-                  </span>
-                ) : null}
-              </div>
-              <TopicZoneCtx.Provider value={looseZone}>
-                {numbered.slice(0, shownN).map((t: SnapshotTopic) => (
-                  <TopicRow key={t.key} t={t} active={isOn(t)} stopped={stoppedKeys.has(t.key)} pin={canPin} now={now} />
-                ))}
-              </TopicZoneCtx.Provider>
-              {numbered.length > shownN ? (
-                <LoadMore root={scroller} at={shownN} left={numbered.length - shownN} onMore={() => setShown(shownN + LOOSE_PAGE)} />
+                    <span>最近话题 <b className="a-secn">{numbered.length}</b></span>
+                    {showLooseDrop ? (
+                      <span
+                        className={`a-loose-pill${zoneDrop.overKind === 'loosezone' ? ' drag-over' : ''}`}
+                        data-testid="side-loose-dropzone"
+                      >
+                        拖到这里移出专项
+                      </span>
+                    ) : null}
+                  </div>
+                  <TopicZoneCtx.Provider value={looseZone}>
+                    {numbered.slice(0, shownN).map((t: SnapshotTopic) => (
+                      <TopicRow key={t.key} t={t} active={isOn(t)} stopped={stoppedKeys.has(t.key)} pin={canPin} now={now} />
+                    ))}
+                  </TopicZoneCtx.Provider>
+                  {numbered.length > shownN ? (
+                    <LoadMore root={scroller} at={shownN} left={numbered.length - shownN} onMore={() => setShown(shownN + LOOSE_PAGE)} />
+                  ) : null}
+                </>
               ) : null}
               {unnumbered.length ? (
                 <>

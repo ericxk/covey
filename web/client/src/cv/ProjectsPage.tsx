@@ -1,8 +1,8 @@
 import React, { useState } from 'react';
 import { Link } from 'react-router-dom';
-import { ChevronRight, Sparkles } from 'lucide-react';
+import { ChevronRight, Plus, Sparkles } from 'lucide-react';
 import type { SnapshotProject, SnapshotResponse, SnapshotTopic } from '@shared/api.interface';
-import { useSnapshot, useTidy } from '@client/src/hooks/use-workbench';
+import { useSettings, useSnapshot, useTidy } from '@client/src/hooks/use-workbench';
 import { Head } from './Shell';
 import { TidyButton } from './Tidy';
 import { Dot, Pill, useTick } from './ui';
@@ -13,7 +13,7 @@ import { isStopped, listTone } from './topicText';
 import { isHalted, leadOf, projectNote, projectPill, toneCounts } from './projectData';
 import { ACT_CLS, ACT_WORD, briefOf, type ActionView, type ActState, type Brief } from './briefData';
 import { cut } from './progressData';
-import { TopicBadge } from './RoleAvatar';
+import { RoleAvatar, TopicBadge } from './RoleAvatar';
 import './projects.css';
 import './brief.css';
 import { StateIcon } from './StateIcon';
@@ -78,7 +78,79 @@ const BriefBlock: React.FC<{ b: Brief; base: string }> = ({ b, base }) => {
   );
 };
 
-const ProjectCard: React.FC<{ x: View; now: number; snap: SnapshotResponse }> = ({ x, now, snap }) => {
+const ButlerCard: React.FC<{
+  butlerTopic: SnapshotTopic | undefined;
+  loose: SnapshotTopic[];
+  tones: Map<string, ToneKey>;
+  hot: SnapshotTopic[];
+  now: number;
+  launchOn: boolean;
+}> = ({ butlerTopic, loose, tones, hot, now, launchOn }) => {
+  const shown: SnapshotTopic[] = hot.slice(0, HOT_SHOWN);
+  const more: number = hot.length - shown.length;
+  const allTones: ToneKey[] = loose.map((t: SnapshotTopic) => tones.get(t.key) ?? listTone(t));
+  const counts: [ToneKey, number][] = toneCounts(allTones);
+  const last: number = Math.max(butlerTopic?.updated_at ?? 0, ...loose.map((t: SnapshotTopic) => t.updated_at));
+  const btTone: ToneKey = butlerTopic ? toneOf(butlerTopic) : 'idle';
+  const pillTone: ToneKey = hot.some((t: SnapshotTopic) => ['waiting', 'stopped', 'stuck'].includes(tones.get(t.key) ?? 'idle'))
+    ? 'waiting'
+    : btTone === 'waiting' || btTone === 'running'
+      ? btTone
+      : hot.length
+        ? 'running'
+        : 'idle';
+  return (
+    <section className="pl-card pl-butler" data-testid="projects-butler-card">
+      <div className="pl-top">
+        <Link to="/butler" className="pl-head">
+          <div className="pl-l1">
+            <span className="pl-bav"><RoleAvatar name="butler" size={22} /></span>
+            <b className="pl-name">管家</b>
+            <Pill tone={pillTone} />
+          </div>
+          <div className="pl-goal">独立话题与日常统筹</div>
+          <div className="pl-meta">
+            <ToneBar tones={allTones} />
+            <span className="pl-counts">
+              {loose.length ? `${loose.length} 个独立话题` : '还没有独立话题'}
+              {counts.map(([k, n]) => <span key={k} className={`pl-n tone-${k}`}> · {n} {STATES[k].word}</span>)}
+            </span>
+            {last ? <span className="pl-when short">{shortWhen(last, now)}</span> : null}
+          </div>
+        </Link>
+        {launchOn ? (
+          <Link to="/new" className="pl-add-wide short" aria-label="在管家下开新话题" data-testid="projects-butler-new-btn">
+            <Plus aria-hidden="true" />
+            <span>新话题</span>
+          </Link>
+        ) : null}
+      </div>
+      {shown.length || loose.length ? (
+        <div className="pl-hot">
+          {shown.map((t: SnapshotTopic) => {
+            const k: ToneKey = tones.get(t.key) ?? listTone(t);
+            const sec: number | null = isRunningTone(k) && t.running?.started_at ? now - t.running.started_at : null;
+            return (
+              <Link key={t.key} to={`/topics/${encodeURIComponent(t.key)}`} className="pl-row">
+                <Dot tone={k} />
+                <TopicBadge number={t.number} />
+                <span className="pl-tt">{t.title}</span>
+                <span className={`pl-st short tone-${k}`}>{sec ? fmtDur(sec, false) : STATES[k].word}</span>
+              </Link>
+            );
+          })}
+          {loose.length ? (
+            <Link to="/topics?scope=butler" className="pl-row pl-more" data-testid="projects-butler-all-link">
+              {more > 0 ? `还有 ${more} 个要紧的 · 查看全部 ${loose.length} 个独立话题` : `查看全部 ${loose.length} 个独立话题`} <ChevronRight />
+            </Link>
+          ) : null}
+        </div>
+      ) : null}
+    </section>
+  );
+};
+
+const ProjectCard: React.FC<{ x: View; now: number; snap: SnapshotResponse; canNew: boolean }> = ({ x, now, snap, canNew }) => {
   const { p, lead } = x;
   const brief: Brief = briefOf(p, snap, now);
   const base: string = `/projects/${encodeURIComponent(p.key)}`;
@@ -89,23 +161,37 @@ const ProjectCard: React.FC<{ x: View; now: number; snap: SnapshotResponse }> = 
   const leadWaits: boolean = !!lead && isWaiting(lead);
   const shown: SnapshotTopic[] = x.hot.slice(0, HOT_SHOWN);
   const more: number = x.hot.length - shown.length;
+  const canNewHere: boolean = canNew && p.status !== '做完' && p.status !== '已取消';
   return (
     <section className="pl-card">
-      <Link to={base} className="pl-head">
-        <div className="pl-l1">
-          <b className="pl-name">{p.title}</b>
-          <Pill tone={pill.tone} text={pill.text} />
-        </div>
-        {goal ? <div className="pl-goal">{goal}</div> : null}
-        <div className="pl-meta">
-          <ToneBar tones={tones} />
-          <span className="pl-counts">
-            {x.topics.length ? `${x.topics.length} 个话题` : '还没有话题'}
-            {counts.map(([k, n]) => <span key={k} className={`pl-n tone-${k}`}> · {n} {STATES[k].word}</span>)}
-          </span>
-          <span className="pl-when short">{shortWhen(x.last, now)}</span>
-        </div>
-      </Link>
+      <div className="pl-top">
+        <Link to={base} className="pl-head">
+          <div className="pl-l1">
+            <b className="pl-name">{p.title}</b>
+            <Pill tone={pill.tone} text={pill.text} />
+          </div>
+          {goal ? <div className="pl-goal">{goal}</div> : null}
+          <div className="pl-meta">
+            <ToneBar tones={tones} />
+            <span className="pl-counts">
+              {x.topics.length ? `${x.topics.length} 个话题` : '还没有话题'}
+              {counts.map(([k, n]) => <span key={k} className={`pl-n tone-${k}`}> · {n} {STATES[k].word}</span>)}
+            </span>
+            <span className="pl-when short">{shortWhen(x.last, now)}</span>
+          </div>
+        </Link>
+        {canNewHere ? (
+          <Link
+            to={`/new?project=${encodeURIComponent(p.key)}`}
+            className="pl-add"
+            aria-label={`在专项 ${p.title} 下开新话题`}
+            title={`在「${p.title}」下开新话题`}
+            data-testid="projects-card-new-btn"
+          >
+            <Plus aria-hidden="true" />
+          </Link>
+        ) : null}
+      </div>
       <BriefBlock b={brief} base={base} />
       {leadWaits || shown.length ? (
         <div className="pl-hot">
@@ -141,14 +227,24 @@ const ProjectCard: React.FC<{ x: View; now: number; snap: SnapshotResponse }> = 
 
 const ProjectsPage: React.FC = () => {
   const { data: snap } = useSnapshot();
+  const launchCfg = useSettings().data?.data?.launch;
+  const launchOn: boolean = !!launchCfg;
+  const canProjectNew: boolean = launchOn && Boolean(launchCfg?.supports_project);
   const tidyOn: boolean = !!useTidy().data;
   const now: number = useTick(30000);
   const [oldOpen, setOldOpen] = useState<boolean>(() => pref('grp.old', '0') === '1');
   if (!snap) return null;
   const topics: SnapshotTopic[] = snap.topics.filter((t: SnapshotTopic) => t.kind === 'topic');
   const qKeys = new Set<string>(snap.questions.map((q) => q.topic_key));
+  const projectIds = new Set<string>(snap.projects.map((p: SnapshotProject) => p.key));
   // 和侧栏一样读一个话题的状态：有题在等是等你；停住了跟看板走（点过“不管了”的不算）；其余按列表的颜色
   const toneFor = (t: SnapshotTopic): ToneKey => (qKeys.has(t.key) || isWaiting(t) ? 'waiting' : isStopped(t, now) ? 'stopped' : listTone(t));
+  const butlerTopic: SnapshotTopic | undefined = snap.butler_key ? snap.topics.find((t: SnapshotTopic) => t.key === snap.butler_key) : undefined;
+  const looseTopics: SnapshotTopic[] = topics.filter((t: SnapshotTopic) => (!t.project_key || !projectIds.has(t.project_key)) && !t.chat).sort(byRecent);
+  const looseTones = new Map<string, ToneKey>(looseTopics.map((t: SnapshotTopic) => [t.key, toneFor(t)]));
+  const looseHot: SnapshotTopic[] = looseTopics
+    .filter((t: SnapshotTopic) => HOT.includes(looseTones.get(t.key) as ToneKey))
+    .sort((a: SnapshotTopic, b: SnapshotTopic) => TONE_RANK[looseTones.get(a.key) as ToneKey] - TONE_RANK[looseTones.get(b.key) as ToneKey] || byRecent(a, b));
   const views: View[] = snap.projects.map((p: SnapshotProject): View => {
     const own: SnapshotTopic[] = topics.filter((t: SnapshotTopic) => t.project_key === p.key).sort(byRecent);
     const tones = new Map<string, ToneKey>(own.map((t: SnapshotTopic) => [t.key, toneFor(t)]));
@@ -182,10 +278,13 @@ const ProjectsPage: React.FC = () => {
       <Head title="专项" sub={sub || undefined} right={tidyOn ? <TidyButton /> : undefined} />
       <div className="scroll pl-page" style={{ '--tw': topics.reduce((most: number, t: SnapshotTopic) => Math.max(most, t.number ? String(t.number).length + 1 : 0), 4) } as React.CSSProperties}>
         <div className="pl-col">
+          {snap.butler_key ? (
+            <ButlerCard butlerTopic={butlerTopic} loose={looseTopics} tones={looseTones} hot={looseHot} now={now} launchOn={launchOn} />
+          ) : null}
           {!views.length ? (
             <p className="pl-empty">{tidyOn ? '还没有专项。向管家交代长期任务会自动建立专项，也可点击右上角「整理」归类现有话题。' : '还没有专项。向管家交代长期任务会自动建立专项。'}</p>
           ) : null}
-          {live.map((x: View) => <ProjectCard key={x.p.key} x={x} now={now} snap={snap} />)}
+          {live.map((x: View) => <ProjectCard key={x.p.key} x={x} now={now} snap={snap} canNew={canProjectNew} />)}
           {old.length ? (
             <section className={`pl-old${oldOpen ? ' open' : ''}`}>
               <button type="button" className="pl-oldh" onClick={toggleOld} aria-expanded={oldOpen}>

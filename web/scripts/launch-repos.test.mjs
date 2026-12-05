@@ -102,3 +102,14 @@ test('T985 面板：新话题和换配置没有选仓库的块、没有「调整
   const launch = readFileSync(new URL('../client/src/cv/launch.ts', import.meta.url), 'utf8');
   assert.doesNotMatch(launch, /sel\.repos/u);
 });
+
+test('开新话题直归专项：仅在显式传非空 projectKey 且后端支持时携带 project_key', () => {
+  const withProj = { ...NEW, supports_project: true };
+  assert.deepEqual(R.launchPayload(withProj, pre, '开工', [], false, 'proj0001'), {
+    ...pre, text: '开工', project_key: 'proj0001',
+  });
+  // 未选专项或后端不支持时绝不多带 project_key 键
+  assert.ok(!('project_key' in R.launchPayload(withProj, pre, '开工', [], false, '')));
+  assert.ok(!('project_key' in R.launchPayload(withProj, pre, '开工', [], false, null)));
+  assert.ok(!('project_key' in R.launchPayload({ ...NEW, supports_project: false }, pre, '开工', [], false, 'proj0001')));
+});

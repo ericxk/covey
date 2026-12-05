@@ -116,7 +116,8 @@ def catalog(env, ctx, chat) -> dict:
                        "work_mode_texts": {mode: "{}（{}）".format(*WORK_MODES[mode]) if mode in WORK_MODES else mode
                                            for mode in entry.get("work_modes") or ()}})
     # No ``devices`` (v43's 执行设备 choice) any more: a new topic starts in the home (用户 D2Y4T, core/devices.py START_RETIRED).
-    return {"models": models,
+    from covey.core import projects
+    return {"models": models, "supports_project": bool(projects.enabled()),
             "preselect": {"model": found.model, "effort": plain_budget(ranked.get(found.model) or {}, found.effort), "work_mode": found.work_mode}}
 
 
@@ -252,24 +253,47 @@ def placed_files(staged, media_dir) -> list:
     return out
 
 
+def _target_project(state_dir: Path, chat: str, payload: dict) -> tuple[str, str]:
+    """Validate optional ``project_key`` on launch before any side effects; returns ``(pid, name)`` or ``('', '')``."""
+    raw = payload.get("project_key")
+    if raw in (None, ""):
+        return "", ""
+    from covey.core import projects
+    if not projects.enabled():
+        raise ValueError("专项功能未开启，无法直接归入专项")
+    if not isinstance(raw, str) or not projects.valid_id(raw):
+        raise ValueError("目标专项编号格式不对")
+    rec = projects.read_record(state_dir, raw)
+    if not rec or rec.get("chat_id") != chat:
+        raise ValueError("目标专项不认识，或不在你的私聊里")
+    if projects.state_of(rec) not in (projects.ACTIVE, projects.PAUSED):
+        raise ValueError("目标专项已经结束，不能再直接开话题")
+    return raw, str(rec.get("name") or raw)
+
+
 def launch(env, op_id, chat, payload, fetch=None) -> str:
     """Open the topic (see the module's docstring); the receipt the page shows, with the topic's T number. ``fetch``: the page's
     /openapi request (app/web/web_ops.py Ops.fetch), for the attachments of the first turn (data contract v25)."""
     from covey.app.butler import butler_topics
     from covey.app.card_lanes import after_ack
+    from covey.app.project import project_members
+    from covey.core import projects
     text = str(payload.get("text") or "").strip()
     if not text:
         raise ValueError("要先写这个话题做什么")
     if len(text) > TEXT_CHARS:
         raise ValueError(f"话太长（超过 {TEXT_CHARS} 字）")
     _, base = base_app(env)
-    ctx = SimpleNamespace(state_dir=Path(env.state_dir), profile=env.profile, default_workdir=base.default_workdir)
+    state_dir = Path(env.state_dir)
+    ctx = SimpleNamespace(state_dir=state_dir, profile=env.profile, default_workdir=base.default_workdir)
     path = record_path(env.state_dir, op_id)
     record = read_object(path)
     if record.get("answer"):
         return record["answer"]
     if not record.get("plan"):
+        pid, pname = _target_project(state_dir, chat, payload)
         record = {"op_id": op_id, "chat_id": chat, "title": _title(text), "why": "你在网页上开的", "plan": plan_of(env, ctx, chat, payload),
+                  **({"project_key": pid, "project_name": pname} if pid else {}),
                   "at": time.time(), "sequence": 0}
         record["files"] = staged_files(env, op_id, record, payload, fetch)
         write_json(path, record, ensure_ascii=False)
@@ -282,10 +306,26 @@ def launch(env, op_id, chat, payload, fetch=None) -> str:
     root = record["root_message_id"]
     event = {"chat_id": chat, "message_id": root, "root_id": root}
     label = butler_topics.bind_topic(env, app, request, path, record, {}, event, config, kind="web")
+    pid = str(record.get("project_key") or "")
+    if pid and not record.get("joined") and not record.get("join_note"):
+        # Re-verify project state right before joining; if the project ended mid-flight after bind_topic,
+        # keep Turn 1 running as an independent topic and report the fallback explicitly instead of leaving an orphan.
+        rec = projects.read_record(state_dir, pid)
+        if not rec or rec.get("chat_id") != chat or projects.state_of(rec) not in (projects.ACTIVE, projects.PAUSED):
+            record["joined"] = False
+            record["join_note"] = "目标专项已结束，已改为管家独立话题"
+            write_json(path, record, ensure_ascii=False)
+        else:
+            joined = project_members.join_topic(state_dir, pid, record["topic_id"], by="owner", log=env.runtime.log)
+            record["joined"] = True
+            joined_name = str(joined.get("name") or "")
+            if joined_name:
+                record["project_name"] = joined_name
+            write_json(path, record, ensure_ascii=False)
     message = "web-" + str(op_id)
     from covey.core.history_storage import append_history
     from covey.core.jobs import find_job_record
-    if not find_job_record(Path(env.state_dir), message) and not app.runtime.jobs.settling(message):
+    if not find_job_record(state_dir, message) and not app.runtime.jobs.settling(message):
         target = app.submission.event_context(app.harness.context, event)
         owner = env.runtime.owner_open_id or ""
         if record.get("files"):  # The first turn lists them as a Feishu message's attachments (app/web/web_files.py with_files).
@@ -296,8 +336,15 @@ def launch(env, op_id, chat, payload, fetch=None) -> str:
                                            sender_id=owner) is None:
             raise ValueError(f"{label or '话题'}已开，但第一轮没有排上：模型配置无法确认（见话题里的说明）")
     named = f"{label}「{record['title']}」" if label else f"「{record['title']}」"
-    answer = (f"已开 {named}：直接开工" if plan["start"]
-              else f"已开 {named}：独立 worktree 要由启动卡创建，启动卡已按你的选择填好，在飞书话题里点开始任务")
+    in_proj = ""
+    if record.get("join_note"):
+        in_proj = f"（{record['join_note']}）"
+    elif pid and record.get("joined"):
+        raw_name = str(record.get("project_name") or pid)
+        short_name = raw_name if len(raw_name) <= 30 else raw_name[:29] + "…"
+        in_proj = f"（归入专项「{short_name}」）"
+    answer = (f"已开 {named}{in_proj}：直接开工" if plan["start"]
+              else f"已开 {named}{in_proj}：独立 worktree 要由启动卡创建，启动卡已按你的选择填好，在飞书话题里点开始任务")
     record["answer"] = answer
     write_json(path, record, ensure_ascii=False)
     if plan["start"] and not record.get("remembered"):

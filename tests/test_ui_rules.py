@@ -576,7 +576,8 @@ class IconsTest(unittest.TestCase):
         self.assertRegex(shell, r'<img className="logo" src=\{brandMark\}')
         self.assertIn("const HallIcon = MessagesSquare;", shell)
         hall = re.findall(r'<Link to="/butler"[^>]*>\s*<(\w+)', shell)
-        self.assertEqual(hall, ["HallIcon", "HallIcon"], "侧栏和手机标签栏的大厅都用 HallIcon")
+        self.assertEqual(hall.count("HallIcon"), 2, "收起态侧栏和手机底栏的管家导航都用 HallIcon")
+        self.assertIn('<RoleAvatar name="butler" />', shell, "展开态侧栏置顶管家节点使用管家固定头像")
         butler = REPO / "covey" / "assets" / "avatars" / "butler.svg"
         brand = self.WEB_CV / "brand" / "covey.svg"
         self.assertNotEqual(butler.read_text(encoding="utf-8"), brand.read_text(encoding="utf-8"))
@@ -813,7 +814,8 @@ class SessionChipTest(unittest.TestCase):
     WEB_CV = REPO / "web" / "client" / "src" / "cv"
 
     def test_where_it_is(self):
-        self.assertIn("right={key ? <><SessionChip topic={t} /><MemberMenu /></> : undefined}", (self.WEB_CV / "ButlerPage.tsx").read_text(encoding="utf-8"))
+        butler = (self.WEB_CV / "ButlerPage.tsx").read_text(encoding="utf-8")
+        self.assertRegex(butler, r"<SessionChip topic=\{t\} />\s*<MemberMenu />")
         project = (self.WEB_CV / "ProjectPage.tsx").read_text(encoding="utf-8")
         self.assertRegex(project, r'<div className="rm-lead-head">[\s\S]*?<SessionChip topic=\{lead\} />\s*</div>')
         self.assertIn("topic?.context && !topic.session ? <ContextMeter", (self.WEB_CV / "Conversation.tsx").read_text(encoding="utf-8"))
@@ -1098,11 +1100,15 @@ class PhoneNavTest(unittest.TestCase):
         page = self.read("TopicsPage.tsx")
         self.assertIn('<Head title="话题"', page)
         self.assertIn('className="tl-search"', page)
-        self.assertIn("FILTERS.map(", page)
+        self.assertIn("activeFilters.map(", page)
         self.assertIn("{ key: 'act', label: '要你处理' }", self.read("topicsList.ts"))
 
-    def test_new_topics_start_in_the_hall(self):
-        self.assertIn('if (hall && box) return <Navigate to="/butler" replace />;', self.read("NewTopic.tsx"))
+    def test_new_topics_start_on_clean_draft_page(self):
+        new_topic = self.read("NewTopic.tsx")
+        self.assertNotIn('return <Navigate to="/butler" replace />', new_topic)
+        self.assertIn('data-testid="new-topic-target"', new_topic)
+        butler_page = self.read("ButlerPage.tsx")
+        self.assertNotIn("launch={", butler_page)
         self.assertIn("{launchOn && !data.butler_key ? <SideNew mini={mini} /> : null}", shell_tsx())
 
     def test_settings_home_is_a_list(self):
@@ -1467,6 +1473,41 @@ class WebColourRulesTest(unittest.TestCase):
         self.assertIn(".cv .mm2-btn.danger{background:var(--fail);border-color:var(--fail);color:#fff}", css)
 
 
+class ButlerQuickLaunchTest(unittest.TestCase):
+    """U46: pinned 管家 node atop 专项 tree with overflow cap and /topics?scope=butler escape hatch, clean /new draft page
+    supporting project_key, Butler header 全部 / 只看管家 toggle without composer mode switcher, and mobile parity."""
+
+    WEB_CV = REPO / "web" / "client" / "src" / "cv"
+
+    def read(self, name):
+        return (self.WEB_CV / name).read_text(encoding="utf-8")
+
+    def test_scheme_a_wiring_and_overflow_guards(self):
+        side = self.read("Sidebar.tsx")
+        self.assertIn('data-testid="side-butler-group"', side)
+        self.assertIn('data-testid="side-butler-new-btn"', side)
+        self.assertIn('data-testid="side-butler-all-link"', side)
+        self.assertIn('data-testid="side-project-new-btn"', side)
+        tree = side[side.index("<SideDragCtx.Provider"):]
+        self.assertLess(tree.index("<ButlerGroup"), tree.index("{live.map("))
+        butler = self.read("ButlerPage.tsx")
+        self.assertIn('title="管家"', butler)
+        self.assertIn('data-testid="butler-scope-toggle"', butler)
+        self.assertNotIn("useLaunchBox", butler)
+        new_page = self.read("NewTopic.tsx")
+        self.assertIn('data-testid="new-topic-target"', new_page)
+        self.assertIn('data-testid="new-topic-project-hint"', new_page)
+        projects = self.read("ProjectsPage.tsx")
+        self.assertIn('data-testid="projects-butler-card"', projects)
+        self.assertIn('data-testid="projects-card-new-btn"', projects)
+        tab_bar = self.read("TabBar.tsx")
+        self.assertIn("<span>管家</span>", tab_bar)
+        butler_side = self.read("butlerSide.ts")
+        self.assertIn("export const BUTLER_DEFAULT = 6;", butler_side)
+        self.assertIn("export const BUTLER_HOT_CAP = 8;", butler_side)
+        self.assertIn("export const BUTLER_MAX_INLINE = 20;", butler_side)
+
+
 RULES = {"U1": "BandTest", "U2": "HeaderTest", "U3": "SpeakerRowTest", "U4": "QuestionButtonsTest", "U5": "ModelChoiceTest",
          "U6": "ButtonWordsTest", "U8": "WebColourRulesTest", "U11": "BoardBandTest", "U13": "TidyFailedTest",
          "U14": ("AssistSectionTest", "WebSettingsLayoutTest"), "U15": "MoreFoldTest", "U16": "WebSettingsLayoutTest", "U17": "IconsTest",
@@ -1475,7 +1516,7 @@ RULES = {"U1": "BandTest", "U2": "HeaderTest", "U3": "SpeakerRowTest", "U4": "Qu
          "U25": "AppFrameTest", "U26": "WorkspacePageTest", "U27": "PhoneNavTest", "U28": "AlongsideTest",
          "U29": "DayQuotaTableTest", "U30": "HallBriefTest", "U31": "RoleRulesPageTest",
          "U32": "QuietLookTest", "U33": "RailTabsTest", "U34": "PinnedSidebarTest", "U35": "RenameTest",
-         "U36": "GroupTopicsTest"}
+         "U36": "GroupTopicsTest", "U46": "ButlerQuickLaunchTest"}
 
 
 def decisions() -> list:

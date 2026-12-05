@@ -208,6 +208,29 @@ export function onlyLead(rows: RoomTurn[], lead: string, project: string, snap: 
   }).map((t: RoomTurn, i: number) => ({ ...t, seq: i + 1 }));
 }
 
+/** 管家页「只看管家」过滤：只保留管家对话和不属于任何专项的独立话题动态，收起各专项负责人动态与专项进出 */
+export function onlyButler(rows: RoomTurn[], butler: string | null, snap: SnapshotResponse | undefined): RoomTurn[] {
+  const projectIds = new Set<string>((snap?.projects ?? []).map((p: SnapshotProject) => p.key));
+  const leadKeys = new Set<string>((snap?.projects ?? []).map((p: SnapshotProject) => p.lead_topic_key).filter((k): k is string => !!k));
+  const projectTopics = new Set<string>(
+    (snap?.topics ?? [])
+      .filter((t: SnapshotTopic) => t.kind === 'topic' && !!t.project_key && projectIds.has(t.project_key))
+      .map((t: SnapshotTopic) => t.key),
+  );
+  return rows.filter((t: RoomTurn) => {
+    if (t.synth === 'project') return false;
+    if (butler && t.topic_key === butler) return true;
+    if (t.synth === 'sent') {
+      const ref: string = t.ref ?? '';
+      return !leadKeys.has(ref) && !projectTopics.has(ref);
+    }
+    if (t.synth === 'collab') {
+      return !leadKeys.has(t.topic_key) && !projectTopics.has(t.topic_key);
+    }
+    return !leadKeys.has(t.topic_key) && !projectTopics.has(t.topic_key);
+  }).map((t: RoomTurn, i: number) => ({ ...t, seq: i + 1 }));
+}
+
 export interface RoomSeqResolution {
   /** 已在当前 roomTurns 中命中的重编显示序号（供 DOM data-seq 查找、展开窗口与高亮）；尚未加载时为 null */
   displaySeq: number | null;

@@ -304,6 +304,9 @@ export function checkOutbox(kind: string, payload: Record<string, unknown>, req:
     if (repoErr) throw new BadRequestException(repoErr);
     // v43：执行设备（可选，只在多设备时网页才带）
     if (payload.device !== undefined && (typeof payload.device !== 'string' || Array.from(payload.device).length > 64)) throw new BadRequestException('device 要是最多 64 字的文字');
+    if (payload.project_key !== undefined) {
+      if (typeof payload.project_key !== 'string' || !PROJECT_ID.test(payload.project_key)) throw new BadRequestException('launch 的 project_key 格式不对');
+    }
     if (typeof payload.work_mode !== 'string' || Array.from(payload.work_mode).length > 200) throw new BadRequestException('launch 的 work_mode 要是文字（可为空）');
     return;
   }
