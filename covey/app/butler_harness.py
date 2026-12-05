@@ -59,14 +59,36 @@ def chosen(state_dir, apps) -> tuple:
     return name, (app if takes_tools(app) else None)
 
 
-def model_of(settings, name) -> tuple:
-    """(model, budget) the butler runs with on the Harness ``name``: the settings', but on a Harness other than the one
-    they were picked for (``harness``, else ``model_harness``, else the first of the butler order: a file from before
-    ``model_harness``), its own default ('', '')."""
+def _saved_model_of(settings, name) -> tuple:
+    """Raw (model, budget) saved in settings for Harness ``name`` (empty on any other Harness)."""
     owner = settings.harness or getattr(settings, "model_harness", "") or contract.HARNESS
     if name != owner:
         return "", ""
     return settings.model, settings.effort
+
+
+def resolve_model(app, model, effort, state_dir=None) -> tuple:
+    """Resolve omitted (model, effort) through ``app.backend.resolve_default_settings`` when provided."""
+    model = str(model or "")
+    effort = str(effort or "")
+    if app is None or (model not in ("", "default") and effort not in ("", "default")):
+        return model, effort
+    resolver = getattr(getattr(app, "backend", None), "resolve_default_settings", None)
+    if not callable(resolver):
+        return model, effort
+    ctx = getattr(getattr(app, "harness", None), "context", None)
+    if state_dir is not None and ctx is not None and dataclasses.is_dataclass(ctx):
+        ctx = dataclasses.replace(ctx, state_dir=Path(state_dir))
+    return resolver(ctx, model, effort)
+
+
+def model_of(settings, name, app=None, state_dir=None) -> tuple:
+    """(model, budget) the butler runs with on the Harness ``name``: the settings', but on a Harness other than the one
+    they were picked for (``harness``, else ``model_harness``, else the first of the butler order: a file from before
+    ``model_harness``), its own default; when ``app`` is given and its backend declares explicit default resolution
+    (Claude Code), omitted model/budget resolve to the configured main model and matching effort."""
+    model, effort = _saved_model_of(settings, name)
+    return resolve_model(app, model, effort, state_dir=state_dir)
 
 
 def current(state_dir, apps) -> dict:
@@ -76,18 +98,18 @@ def current(state_dir, apps) -> dict:
     name, app = chosen(state_dir, apps)
     if app is None:
         return {}
-    model, effort = model_of(butler_settings.load(state_dir), name)
+    model, effort = model_of(butler_settings.load(state_dir), name, app=app, state_dir=state_dir)
     return {"harness": name, "model": model, "effort": effort}
 
 
 def drawn(settings, apps):
     """``settings`` with an empty ``harness`` as the one the butler runs on now (``default_name``), and its model as that
-    Harness runs it (``model_of``): what the 设置 card and the web page draw and compute a model choice with. Never saved:
+    Harness runs it (``_saved_model_of``): what the 设置 card and the web page draw and compute a model choice with. Never saved:
     a change saves the fields it changed alone (and the Harness with a model, app/butler/butler_panel.py ``changes``)."""
     if settings.harness:
         return settings
     name = default_name(apps)
-    model, effort = model_of(settings, name)
+    model, effort = _saved_model_of(settings, name)
     return dataclasses.replace(settings, harness=name, model=model, effort=effort)
 
 
@@ -114,6 +136,6 @@ def unwritten_topic(state_dir, apps) -> dict:
         return {}
     settings = butler_settings.load(state_dir)
     space, workdir = workspace_of(state_dir, app.harness.context.default_workdir, settings)
-    model, effort = model_of(settings, name)
+    model, effort = model_of(settings, name, app=app, state_dir=state_dir)
     data = {"harness_id": name, "model": model, "effort": effort, "workspace_name": space, "workdir": workdir}
     return data

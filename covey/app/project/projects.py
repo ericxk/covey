@@ -365,7 +365,7 @@ class Projects:
                 raise RuntimeError("no enabled Harness can run the lead: none takes the Bridge tools")
         source = read_object(topic_file(state, origin["topic_id"])) if origin.get("topic_id") else {}
         data = {key: value for key, value in root.items() if key not in LEAD_DROPS}
-        chosen = lead_harness.binding(self.env.topics.apps, root, origin.get("lead"))
+        chosen = lead_harness.binding(self.env.topics.apps, root, origin.get("lead"), state_dir=state)
         if (chosen["harness_id"], chosen["model"]) != (root.get("harness_id"), root.get("model")):
             data.pop("work_mode", None)  # The butler's model's own mode, if any: not the lead's model's.
         data.update(harness_id=chosen["harness_id"], model=chosen["model"], effort=chosen["effort"])

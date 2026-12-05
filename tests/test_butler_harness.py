@@ -5,9 +5,11 @@ tools, Codex's read-only sandbox with the Bridge's tools approved, Antigravity's
 (app/turns/tool_limits.py refusal), and the small model's callers going where the 辅助模型 (app/assist.py) puts them."""
 from __future__ import annotations
 
+import argparse
 import dataclasses
 import json
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -106,6 +108,50 @@ class ChoiceTest(Case):
         self.assertEqual((drawn.harness, drawn.model, drawn.effort), ("claude", "claude-opus-x", "max"))
         named = dataclasses.replace(settings, harness="codex", model="gpt-x")
         self.assertEqual(butler_harness.model_of(named, "codex"), ("gpt-x", "max"))
+
+    def test_claude_omitted_model_resolves_explicit_default_and_drawn_keeps_unset_for_settings_ui(self):
+        from covey.backends.claude.bridge import ClaudeBackend, DEFAULT_EFFORT, DEFAULT_MODEL
+        from covey.core.state import write_json
+        backend = ClaudeBackend()
+        parser = argparse.ArgumentParser()
+        backend.add_cli_args(parser)
+        cfg = backend.build_config(parser.parse_args(["--model", "claude-opus-5-5", "--effort", "high"]))
+        ctx = make_context(self.root, state_dir=self.state, workdir=self.root / "work",
+                           model=cfg.model, effort=cfg.effort, options={"harness_id": "claude"})
+        claude_app = SimpleNamespace(backend=backend, harness=SimpleNamespace(backend=backend, context=ctx))
+        # Without cached catalog, omitted settings resolve to configured main model + default effort (never "").
+        empty = butler_settings.load(self.state)
+        self.assertEqual(butler_harness.model_of(empty, "claude", app=claude_app, state_dir=self.state),
+                         ("claude-opus-5-5", "high"))
+        self.assertEqual(butler_harness.current(self.state, {"claude": claude_app}),
+                         {"harness": "claude", "model": "claude-opus-5-5", "effort": "high"})
+        unwritten = butler_harness.unwritten_topic(self.state, {"claude": claude_app})
+        self.assertEqual((unwritten["model"], unwritten["effort"]), ("claude-opus-5-5", "high"))
+        # drawn() keeps raw unset "" so the Settings card still shows 未选 until saved.
+        self.assertEqual((butler_harness.drawn(empty, {"claude": claude_app}).model,
+                          butler_harness.drawn(empty, {"claude": claude_app}).effort), ("", ""))
+        # With cached catalog lacking the configured model, falls back to the first explicit catalog model.
+        write_json(self.state / "launch-models" / "claude.json", {
+            "updated_at": time.time(),
+            "models": {
+                "default": {"display_name": "Default", "levels": ["medium", "high"]},
+                "claude-live-top": {"display_name": "Live Top", "levels": ["low", "medium", "high"]},
+            },
+        })
+        self.assertEqual(butler_harness.model_of(empty, "claude", app=claude_app, state_dir=self.state),
+                         ("claude-live-top", "high"))
+        # Explicit user choice in main-thread.json is preserved untouched.
+        butler_settings.update(self.state, model="claude-explicit", effort="max")
+        self.assertEqual(butler_harness.model_of(butler_settings.load(self.state), "claude",
+                                                 app=claude_app, state_dir=self.state),
+                         ("claude-explicit", "max"))
+        # Default backend without custom CLI args uses DEFAULT_MODEL / DEFAULT_EFFORT.
+        plain_backend = ClaudeBackend()
+        plain_ctx = make_context(self.root, state_dir=self.root / "empty-state", workdir=self.root / "work",
+                                 model="", effort="", options={"harness_id": "claude"})
+        plain_app = SimpleNamespace(backend=plain_backend, harness=SimpleNamespace(backend=plain_backend, context=plain_ctx))
+        self.assertEqual(butler_harness.model_of(empty, "claude", app=plain_app, state_dir=self.root / "empty-state"),
+                         (DEFAULT_MODEL, DEFAULT_EFFORT))
 
 
 class LeadAppTest(Case):

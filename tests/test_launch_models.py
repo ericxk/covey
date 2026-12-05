@@ -338,21 +338,27 @@ class ModelSettingsTest(TopicFixture, unittest.TestCase):
         write_private_text(path, json.dumps({**saved, **values}))
 
     def test_settings_only_change_future_jobs_and_survive_reload(self):
+        from covey.core import model_settings as ms_mod
+        ms_mod._IGNORED_LOGGED.clear()
         self.receive("om_a", "first")
         first = self.app.runtime.jobs.queue.queue[0]
         old = (first.model, first.effort)
         ctx = self.topic("om_a")
-        self.change(ctx, model="model-a")
-        self.change(ctx, effort="xhigh")
+        # Legacy on-disk model-settings/<harness>.json is smoothly ignored with a one-time warning.
+        self.change(ctx, model="stale-file-model", effort="low")
+        with self.assertLogs("covey.core.model_settings", level="WARNING") as captured:
+            self.assertEqual(settings(self.app.models.configured_context(ctx)), old)
+        self.assertTrue(any("legacy model settings file ignored" in msg for msg in captured.output))
+        # Runtime context updates apply only to future jobs; earlier jobs keep their recorded snapshots.
+        self.ctx = dataclasses.replace(self.ctx, model="model-a", effort="xhigh")
         self.receive("om_a2", "second", root="om_a")
         second = self.app.runtime.jobs.queue.queue[1]
         self.assertEqual((first.model, first.effort), old)
         self.assertEqual((second.model, second.effort), ("model-a", "xhigh"))
-        effective = context_for_job(ctx, second)
+        effective = context_for_job(self.topic("om_a"), second)
         self.assertEqual((effective.model, effective.effort), ("model-a", "xhigh"))
-        self.assertEqual(settings(self.app.models.configured_context(ctx)), ("model-a", "xhigh"))
         records = self.app.harness.topic_records(ctx, "oc_chat")
         saved = next(r for r in records if r["message_id"] == "om_a2")
         self.assertEqual(saved["model"], "model-a")
-        restored = self.app.submission.job_from_record(ctx, saved)
+        restored = self.app.submission.job_from_record(self.topic("om_a"), saved)
         self.assertEqual(restored.effort, "xhigh")

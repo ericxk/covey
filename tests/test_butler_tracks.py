@@ -324,7 +324,7 @@ class TrackTopicFileTest(UnifiedCase):
 
     def test_new_settings_reach_the_slot_on_the_next_call(self):
         topic = self.keep(1)
-        self.assertEqual(self.read(topic)["model"], "")
+        self.assertEqual((self.read(topic)["model"], self.read(topic)["effort"]), ("claude-model", "xhigh"))
         self.settings(model="claude-opus-5-5", effort="max")
         self.keep(1)
         self.assertEqual((self.read(topic)["model"], self.read(topic)["effort"]), ("claude-opus-5-5", "max"))

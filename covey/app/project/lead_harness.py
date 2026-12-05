@@ -73,16 +73,19 @@ def wanted_of(value) -> dict:
     return found if found["harness"] else {}
 
 
-def binding(apps, root, call=None) -> dict:
+def binding(apps, root, call=None, state_dir=None) -> dict:
     """{harness_id, model, effort, source} a new lead runs with: ``call`` (what the butler's call named for it), taken
     while its Harness can run a lead (``runs_lead``); else ``root``'s own, the butler's topic.json (what the butler runs on,
     by the setting both share; ``follow`` brings it along where the setting changed since). ``source`` says which: "call" or
     "butler"."""
     choice = wanted_of(call)
     if choice and runs_lead(apps.get(choice["harness"])):
-        return {"harness_id": choice["harness"], "model": choice["model"], "effort": choice["effort"], "source": "call"}
-    return {"harness_id": str(root.get("harness_id") or ""), "model": str(root.get("model") or ""),
-            "effort": str(root.get("effort") or ""), "source": "butler"}
+        harness_id, model, effort, source = choice["harness"], choice["model"], choice["effort"], "call"
+    else:
+        harness_id = str(root.get("harness_id") or "")
+        model, effort, source = str(root.get("model") or ""), str(root.get("effort") or ""), "butler"
+    model, effort = butler_harness.resolve_model(apps.get(harness_id), model, effort, state_dir=state_dir)
+    return {"harness_id": harness_id, "model": model, "effort": effort, "source": source}
 
 
 def triple(data) -> tuple:

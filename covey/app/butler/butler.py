@@ -434,7 +434,7 @@ class Butler:
             name, workdir = str(saved.get("workspace_name") or ""), str(saved["workdir"])
         else:
             name, workdir = butler_harness.workspace_of(ctx.state_dir, ctx.default_workdir, settings)
-        model, effort = butler_harness.model_of(settings, app.spec.name)  # A fallback Harness's own default.
+        model, effort = butler_harness.model_of(settings, app.spec.name, app=app, state_dir=ctx.state_dir)
 
         def build(saved):
             data = {**(saved or {

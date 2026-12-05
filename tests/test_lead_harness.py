@@ -210,6 +210,22 @@ class FollowTest(UpCase):
         self.assertEqual(self.topic()["model"], "claude-model")
         look.assert_not_called()  # A paused project is not looked at; its lead follows all the same.
 
+    def test_claude_lead_omitted_model_resolves_explicit_default_on_binding_and_follow(self):
+        # 1. Calling lead_harness.binding with harness="claude" and omitted model/effort resolves explicitly.
+        chosen = lead_harness.binding(self.app.topics.apps, {"harness_id": "claude", "model": "", "effort": ""},
+                                      {"harness": "claude"}, state_dir=self.state)
+        self.assertEqual((chosen["harness_id"], chosen["model"], chosen["effort"]), ("claude", "claude-model", "xhigh"))
+        # 2. Inheriting from a legacy empty butler topic.json resolves explicitly instead of writing ("", "").
+        inherited = lead_harness.binding(self.app.topics.apps, {"harness_id": "claude", "model": "", "effort": ""},
+                                         None, state_dir=self.state)
+        self.assertEqual((inherited["harness_id"], inherited["model"], inherited["effort"]),
+                         ("claude", "claude-model", "xhigh"))
+        # 3. follow() upgrades a legacy lead with empty model/effort to Claude's resolved default.
+        butler_settings.update(self.state, harness="", model="", effort="")
+        lead_harness.rewrite(topic_file(self.state, self.lead), lambda d: d.update(model="", effort="") or True)
+        self.assertEqual(self.follow(), "model")
+        self.assertEqual((self.topic()["model"], self.topic()["effort"]), ("claude-model", "xhigh"))
+
 
 class CardSwitchTest(UpCase):
     """换配置 on the 专项卡: the lead's Harness, model and budget."""

@@ -324,10 +324,16 @@ class UnifiedTests(UnifiedCase):
         self.assertEqual(ctx.session_path.read_text().strip(), '11111111-1111-1111-1111-111111111111')
 
     def test_harness_settings_never_read_codex_defaults(self):
+        from covey.core import model_settings as ms_mod
+        ms_mod._IGNORED_LOGGED.clear()
         (self.ctx.state_dir / 'model-settings').mkdir(exist_ok=True)
         (self.ctx.state_dir / 'model-settings' / 'codex.json').write_text(json.dumps({'model': 'codex-only', 'effort': 'high'}))
         (self.ctx.state_dir / 'model-settings.json').write_text(json.dumps({'model': 'old-file', 'effort': 'high'}))
-        self.assertEqual(self.app.apps['codex'].models.configured_context(self.ctx).model, 'codex-only')
+        with self.assertLogs('covey.core.model_settings', level='WARNING') as captured:
+            codex_ctx = self.app.apps['codex'].models.configured_context(self.ctx)
+        self.assertEqual(codex_ctx.model, self.ctx.model)
+        self.assertNotIn(codex_ctx.model, ('codex-only', 'old-file'))
+        self.assertTrue(any('legacy model settings file ignored' in msg for msg in captured.output))
         for name in set(self.app.apps) - {'codex'}:
             app = self.app.apps[name]
             ctx = app.models.configured_context(self.app.harnesses[name].context)

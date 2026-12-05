@@ -145,12 +145,18 @@ def resolve(topics, state_dir, chat, defaults, args=None, choices=None):
         found = find_choice(choices, f"{name}:{model}")
         if found and found[0] in listed:
             key = found[0]
+    resolver = getattr(app.backend, "resolve_default_settings", None)
     if model in ("", NATIVE) or (sources.get("model") == BRIDGE and listed and not key):
         # Whatever the Harness picks itself — or a stale bridge default gone from the live catalog — falls back to the
         # Harness's first explicit catalog model.
         named = next(iter(explicit(listed)), "")
         if named:
             key, model = named, named.partition(":")[2]
+        elif callable(resolver):
+            model = resolver(base, model, "")[0]
+            found = find_choice(choices, f"{name}:{model}") if model else None
+            if found and found[0] in listed:
+                key = found[0]
     choice = choices.get(key)
     levels = (choice or {}).get("levels") or []
     asked = arg_text(args.get("effort"))
@@ -168,11 +174,23 @@ def resolve(topics, state_dir, chat, defaults, args=None, choices=None):
             effort, sources["effort"] = value, source
             break
     else:
-        effort, sources["effort"] = base.effort, BRIDGE
+        sources["effort"] = BRIDGE
+        if choice and not levels:
+            effort = ""
+        elif base.effort and offered(base.effort):
+            effort = base.effort
+        elif choice and levels:
+            effort = plain_budget(choice)
+        elif callable(resolver):
+            effort = resolver(base, model, "")[1]
+        else:
+            effort = base.effort
     # "default" is the model's own default budget, 推荐 the launch card's recommended one.
     effort = "" if effort == "default" else budget_effort(choice, effort) if effort == RECOMMENDED else effort
     if not effort and choice and choice.get("levels"):
         effort = plain_budget(choice)  # A budget its cards can name, not the model's own unnamed one (T718).
+    elif not effort and not choice and callable(resolver):
+        effort = resolver(base, model, "")[1]
     # 轻量档: a quick read-only check the owner named no Harness, model or budget for runs lighter (``light_effort``).
     light = ""
     if args.get("light") is True and CALL not in sources.values():

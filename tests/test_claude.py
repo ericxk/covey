@@ -928,6 +928,72 @@ class ClaudeSubagentTests(unittest.TestCase):
     def test_the_catalog_probe_gets_no_explore(self):
         self.assertNotIn("--agents", claude_argv.stream_argv(self.backend, self.ctx, catalog=True))
 
+    def test_omitted_model_or_effort_explicitly_passes_configured_defaults_and_preserves_subagents(self):
+        from covey.backends.claude.bridge import DEFAULT_EFFORT, DEFAULT_MODEL
+        from covey.core.model_settings import ModelSettings
+        from covey.core.state import write_json
+
+        # 1. Configured --model / --effort on ClaudeBackend fill omitted model/effort in stream_argv (never dropping to CLI defaults).
+        backend = ClaudeBackend()
+        parser = argparse.ArgumentParser()
+        backend.add_cli_args(parser)
+        backend.build_config(parser.parse_args(["--model", "claude-opus-5-5", "--effort", "high"]))
+        empty_ctx = dataclasses.replace(self.ctx, model="", effort="")
+        argv = claude_argv.stream_argv(backend, empty_ctx)
+        self.assertEqual((argv[argv.index("--model") + 1], argv[argv.index("--effort") + 1]),
+                         ("claude-opus-5-5", "high"))
+        # Subagents "light" semantics remain intact (Sonnet subagents + Haiku Explore) alongside explicit main model/effort.
+        self.assertEqual(self.explore(argv)["Explore"]["model"], "haiku")
+        self.assertEqual(claude_argv.turn_env(empty_ctx, {})[subagents.MODEL_ENV], "sonnet")
+
+        # 2. Live catalog validation in normalize_model_settings & ModelSettings.prepare_submission_context.
+        live_catalog = {
+            "default": {"supported_reasoning_levels": [{"effort": "medium"}]},
+            "claude-opus-5-5": {"supported_reasoning_levels": [{"effort": "medium"}, {"effort": "high"}, {"effort": "xhigh"}]},
+            "haiku": {"supported_reasoning_levels": []},
+        }
+        with mock.patch.object(backend, "model_catalog", return_value=live_catalog):
+            self.assertEqual(backend.normalize_model_settings(empty_ctx, "", ""), ("claude-opus-5-5", "high"))
+            self.assertEqual(backend.normalize_model_settings(empty_ctx, "default", "default"), ("claude-opus-5-5", "high"))
+            self.assertEqual(backend.normalize_model_settings(empty_ctx, "claude-opus-5-5", ""), ("claude-opus-5-5", "high"))
+            # Explicit model without effort levels (haiku) keeps effort="" instead of inventing one.
+            self.assertEqual(backend.normalize_model_settings(empty_ctx, "haiku", ""), ("haiku", ""))
+            # Explicit model + effort stays intact.
+            self.assertEqual(backend.normalize_model_settings(empty_ctx, "claude-opus-5-5", "xhigh"), ("claude-opus-5-5", "xhigh"))
+
+        # 3. Configured default absent from live catalog falls back to first explicit model and a supported effort.
+        other_catalog = {
+            "default": {"supported_reasoning_levels": [{"effort": "medium"}]},
+            "claude-live-only": {"supported_reasoning_levels": [{"effort": "low"}, {"effort": "medium"}]},
+        }
+        default_backend = ClaudeBackend()
+        self.assertEqual((default_backend.default_model, default_backend.default_effort), (DEFAULT_MODEL, DEFAULT_EFFORT))
+        with mock.patch.object(default_backend, "model_catalog", return_value=other_catalog):
+            self.assertEqual(default_backend.normalize_model_settings(empty_ctx, "", ""), ("claude-live-only", "medium"))
+            # Ordinary topic submission through ModelSettings.prepare_submission_context resolves omitted model/effort.
+            topic_dir = self.ctx.state_dir / "topics" / "t_claude_default"
+            topic_dir.mkdir(parents=True, exist_ok=True)
+            write_json(topic_dir / "topic.json", {"workspace_locked": True, "harness_id": "claude"})
+            topic_ctx = dataclasses.replace(
+                empty_ctx, topic_id="t_claude_default", history_path=topic_dir / "history.jsonl",
+                model="", effort="",
+            )
+            ms = ModelSettings(SimpleNamespace(spec=CLAUDE_SPEC, backend=default_backend,
+                                               refuse_while_unavailable=lambda: None))
+            resolved = ms.prepare_submission_context(topic_ctx)
+            self.assertEqual((resolved.model, resolved.effort), ("claude-live-only", "medium"))
+            # Omitted effort with explicit model also resolves through normalize_model_settings on Claude.
+            resolved_effort = ms.prepare_submission_context(dataclasses.replace(topic_ctx, model="claude-live-only", effort=""))
+            self.assertEqual((resolved_effort.model, resolved_effort.effort), ("claude-live-only", "medium"))
+
+        # 4. If live catalog probe fails while resolving omitted defaults, gracefully fall back to configured defaults.
+        with mock.patch.object(backend, "model_catalog", side_effect=RuntimeError("probe timeout")):
+            self.assertEqual(backend.normalize_model_settings(empty_ctx, "", ""), ("claude-opus-5-5", "high"))
+        # Explicit model with explicit effort is passed as-is on stream_argv.
+        explicit_argv = claude_argv.stream_argv(backend, dataclasses.replace(self.ctx, model="sonnet", effort="low"))
+        self.assertEqual((explicit_argv[explicit_argv.index("--model") + 1],
+                          explicit_argv[explicit_argv.index("--effort") + 1]), ("sonnet", "low"))
+
 
 class ClaudeAutoCompactWindowTests(unittest.TestCase):
     """--claude-auto-compact-window sets the compaction window of the claude child, and nothing else."""

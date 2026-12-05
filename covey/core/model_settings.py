@@ -5,12 +5,15 @@ from __future__ import annotations
 import dataclasses
 import logging
 import os
+import threading
 from pathlib import Path
 
 from covey.core.topics import read_topic, workspace_locked
 from covey.core.state import read_json
 
 LOG = logging.getLogger(__name__)
+_IGNORED_LOCK = threading.Lock()
+_IGNORED_LOGGED: set[str] = set()
 
 
 def model_catalog(root=None):
@@ -34,19 +37,27 @@ def settings_path(ctx):
     return Path(ctx.options.get("model_settings_path") or ctx.state_dir / "model-settings.json")
 
 
-def _saved_settings(ctx):
+def _note_ignored_legacy(path: Path) -> None:
+    """Log once per process when a retired on-disk model-settings file is still present."""
+    key = str(path)
+    with _IGNORED_LOCK:
+        if key in _IGNORED_LOGGED:
+            return
     try:
-        data = read_json(settings_path(ctx))
-        if isinstance(data["model"], str) and isinstance(data["effort"], str):
-            return data["model"], data["effort"]
-    except (ValueError, OSError, KeyError, TypeError):
-        pass
-    return None
+        if not path.exists():
+            return
+    except OSError:
+        return
+    with _IGNORED_LOCK:
+        if key in _IGNORED_LOGGED:
+            return
+        _IGNORED_LOGGED.add(key)
+    LOG.warning("legacy model settings file ignored: %s (using runtime defaults and topic snapshot)", path)
 
 
 def settings(ctx):
-    saved = _saved_settings(ctx)
-    return saved if saved is not None else (ctx.model, ctx.effort)
+    _note_ignored_legacy(settings_path(ctx))
+    return ctx.model, ctx.effort
 
 
 def recorded_work_mode(record):
@@ -93,14 +104,12 @@ class ModelSettings:
         return model_catalog() if self.harness.spec.name == "codex" else {}
 
     def configured_context(self, ctx):
-        """The model and effort a job here runs with. Each Harness keeps its own defaults
-        (model-settings/<harness>.json); a topic's snapshot overrides them. A topic without
-        one (from before snapshots) runs on its Harness's current defaults."""
-        ctx = dataclasses.replace(ctx, options={**ctx.options, "model_settings_path": str(
-            self.harness.model_settings_path(ctx.state_dir))})
-        if self.harness.spec.name == "codex" or callable(getattr(self.harness.backend, "model_catalog", None)):
-            model, effort = settings(ctx)
-            ctx = dataclasses.replace(ctx, model=model, effort=effort)
+        """The model and effort a job here runs with. Legacy on-disk model-settings files are
+        ignored (with a one-time warning when present); a topic's snapshot overrides the Harness's
+        configured defaults. A topic without a snapshot runs on the Harness's current defaults."""
+        legacy = self.harness.model_settings_path(ctx.state_dir)
+        ctx = dataclasses.replace(ctx, options={**ctx.options, "model_settings_path": str(legacy)})
+        _note_ignored_legacy(legacy)
         if not ctx.topic_id:
             return ctx
         # Without LOCK: topic.json is replaced whole, so this reads one version, and every route of a message or a click
@@ -125,7 +134,9 @@ class ModelSettings:
         if effort != ctx.effort:
             ctx = dataclasses.replace(ctx, effort=effort)
         normalizer = getattr(self.harness.backend, "normalize_model_settings", None)
-        if not ctx.model and callable(normalizer):
+        missing_model = not ctx.model or ctx.model == "default"
+        missing_effort = not ctx.effort and getattr(self.harness.backend, "resolve_empty_effort_on_submit", False)
+        if (missing_model or missing_effort) and callable(normalizer):
             model, effort = normalizer(ctx, ctx.model, ctx.effort)
             return dataclasses.replace(ctx, model=model, effort=effort)
         model, effort = self.effort_preset(ctx, ctx.model, ctx.effort)

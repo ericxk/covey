@@ -82,6 +82,24 @@ def normalize_catalog(info):
     return catalog
 
 
+def cached_catalog(ctx):
+    """Return a copy of the warm in-memory Claude catalog for ``ctx`` without spawning a CLI probe, or {}."""
+    state_dir = getattr(ctx, "state_dir", None)
+    workdir = getattr(ctx, "workdir", None)
+    backend_cmd = getattr(ctx, "backend_cmd", None)
+    if state_dir is None or workdir is None or not backend_cmd:
+        return {}
+    key = (str(state_dir), str(workdir), tuple(backend_cmd))
+    with _LOCK:
+        cached = _CACHE.get(key)
+        if not cached or time.monotonic() - cached[0] >= 60:
+            return {}
+        return {
+            k: {**v, "supported_reasoning_levels": [dict(x) for x in v["supported_reasoning_levels"]]}
+            for k, v in cached[1].items()
+        }
+
+
 def model_catalog(backend, ctx, env, *, refresh=False):
     key = (str(ctx.state_dir), str(ctx.workdir), tuple(ctx.backend_cmd))
     with _LOCK:

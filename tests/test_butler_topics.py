@@ -484,10 +484,11 @@ class TopicDefaultsTest(ButlerTopicsCase):
         self.launched("claude:opus", "max")
         self.defaults(harness="codex")
         bridge = self.own("codex")
-        self.assertEqual(self.resolved(), ("codex", bridge.model or "gpt", bridge.effort,
+        # codex:gpt offers ["low", "high"], so unsupported bridge effort ("max") falls back to its supported "high".
+        self.assertEqual(self.resolved(), ("codex", bridge.model or "gpt", "high",
                                            {"harness": "settings", "model": "bridge", "effort": "bridge"}))
         self.defaults(harness="claude", model="opus", effort="max")
-        self.assertEqual(self.resolved(harness="codex", model="gpt")[1:3], ("gpt", bridge.effort))
+        self.assertEqual(self.resolved(harness="codex", model="gpt")[1:3], ("gpt", "high"))
         self.launched("codex:gpt", "low")
         self.assertEqual(self.resolved(harness="codex")[1:], ("gpt", "low", {"harness": "call", "model": "last",
                                                                               "effort": "last"}))
@@ -536,12 +537,28 @@ class TopicDefaultsTest(ButlerTopicsCase):
             self.assertEqual(self.resolved(model="default")[1], "opus")
 
     def test_a_budget_the_call_names_and_the_model_lacks_is_refused_one_from_elsewhere_falls_through(self):
-        self.defaults(harness="claude", model="sonnet", effort="max")  # Hand-edited: sonnet has no max.
-        self.assertEqual(self.resolved()[2:], (self.own("claude").effort,
+        self.defaults(harness="claude", model="sonnet", effort="max")  # Hand-edited: sonnet has no max or xhigh.
+        self.assertEqual(self.resolved()[2:], ("high",
                                                {"harness": "settings", "model": "settings", "effort": "bridge"}))
         refused = self.start(effort="max")
         self.assertFalse(refused["ok"])
         self.assertIn("没有思考预算「max」", refused["text"])
+
+    def test_claude_omitted_model_falls_back_to_configured_default_even_without_menu_and_keeps_light_semantics(self):
+        from covey.backends.claude.bridge import DEFAULT_EFFORT, DEFAULT_MODEL
+        with mock.patch("covey.app.butler.butler_model_choice.available_models", return_value={}):
+            # With launch-models/claude.json present, model="default" validates against it instead of staying "default".
+            self.assertEqual(self.resolved(harness="claude", model="default")[:3], ("claude", "claude-model", "xhigh"))
+            # Even with no launch-models cache at all, Claude resolves to configured defaults rather than "" or "default".
+            (self.ctx.state_dir / "launch-models" / "claude.json").unlink(missing_ok=True)
+            self.assertEqual(self.resolved(harness="claude")[:3], ("claude", DEFAULT_MODEL, DEFAULT_EFFORT))
+            self.assertEqual(self.resolved(harness="claude", model="default")[:3], ("claude", DEFAULT_MODEL, DEFAULT_EFFORT))
+        # With catalog present and harness=claude in settings (model/effort omitted), light=True lowers effort while keeping Opus.
+        self.defaults(harness="claude")
+        self.assertEqual(self.resolved(light=True), ("claude", "opus", "medium",
+                                                     {"harness": "settings", "model": "bridge", "effort": "light"}))
+        # Explicit model/effort overrides always win.
+        self.assertEqual(self.resolved(harness="claude", model="sonnet", effort="low")[:3], ("claude", "sonnet", "low"))
 
     # 轻量档 (T1213): a quick read-only check the owner named nothing for runs on the model's lowest budget from low up.
     def test_a_light_call_lowers_the_budget_from_the_settings_and_the_last_launch_only(self):

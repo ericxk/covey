@@ -15,19 +15,28 @@ from __future__ import annotations
 import argparse
 import contextlib
 import dataclasses
+import logging
 import shlex
+import time
+from pathlib import Path
 from typing import Any
 
 from covey.core import extensions, gates, home
+from covey.core.defaults import EFFORT_ORDER, ORCHESTRATION_MODES, recommended_effort
 from covey.core.harness import BackendRuntime, HarnessCapabilities, HARNESS_REGISTRY, for_device
 
 from covey.core.process import device_of
 from covey.core.process_env import child_process_env, process_device
 from covey.core.harness import BackendConfig, BridgeContext, HarnessSpec, RunRequest, RunResult, UUID_RE
-from covey.backends.claude.models import model_catalog, with_extension_models
+from covey.core.state import read_json
+from covey.backends.claude.models import cached_catalog as memory_cached_catalog, model_catalog, with_extension_models
 from covey.backends.claude import rewind, upstream
 from covey.backends.claude.argv import TURN_HOOKS, merge_hooks
 from covey.core.providers import provider_of, retired_provider, retired_provider_notice
+
+LOG = logging.getLogger(__name__)
+HIDDEN_MODEL_PREFIXES = ("claude-sonnet-", "claude-haiku-", "claude-opus-4-")
+LAUNCH_CATALOG_TTL = 3600
 
 STATE_DIR_NAME = "claude-lark-bridge"
 
@@ -58,7 +67,108 @@ CLAUDE_SPEC = HarnessSpec(
 )
 
 
+def _catalog_levels(row) -> list[str]:
+    """Extract ordered effort level names from a Claude live or cached launch catalog row."""
+    if not isinstance(row, dict):
+        return []
+    supported = row.get("supported_reasoning_levels")
+    if isinstance(supported, list):
+        return [item["effort"] for item in supported if isinstance(item, dict) and isinstance(item.get("effort"), str) and item["effort"]]
+    levels = row.get("levels")
+    return [level for level in levels if isinstance(level, str) and level] if isinstance(levels, list) else []
+
+
+def _fallback_effort(levels: list[str], want_effort: str) -> str:
+    """Choose a supported effort for a Claude model when none was explicitly given."""
+    if not levels:
+        return ""
+    if want_effort and want_effort in levels:
+        return want_effort
+    try:
+        picked = recommended_effort(levels)
+    except ValueError:
+        picked = ""
+    if picked and picked in levels:
+        return picked
+    plain = [level for level in levels if level not in ORCHESTRATION_MODES]
+    pool = plain or levels
+    return max(pool, key=lambda level: EFFORT_ORDER.index(level) if level in EFFORT_ORDER else -1)
+
+
+def _pick_catalog_model(catalog: dict, want_model: str) -> str:
+    """Pick ``want_model`` if it is in ``catalog``; else the first explicit visible Claude model."""
+    if want_model and want_model != "default" and want_model in catalog:
+        return want_model
+    candidates = [slug for slug in catalog if isinstance(slug, str) and slug and slug != "default" and not retired_provider(slug)]
+    visible = [slug for slug in candidates if not slug.rsplit("/", 1)[-1].startswith(HIDDEN_MODEL_PREFIXES)]
+    if visible:
+        return visible[0]
+    if candidates:
+        return candidates[0]
+    return want_model
+
+
+def resolve_settings(model, effort, *, default_model=DEFAULT_MODEL, default_effort=DEFAULT_EFFORT,
+                     catalog=None, strict=False) -> tuple[str, str]:
+    """Resolve omitted Claude model/effort to configured defaults validated against ``catalog``."""
+    raw_model = model.strip() if isinstance(model, str) else ""
+    if raw_model == "default":
+        raw_model = ""
+    raw_effort = effort.strip() if isinstance(effort, str) else ""
+    if raw_effort == "default":
+        raw_effort = ""
+    want_model = default_model.strip() if isinstance(default_model, str) else ""
+    if want_model in ("", "default"):
+        want_model = DEFAULT_MODEL
+    want_effort = default_effort.strip() if isinstance(default_effort, str) else ""
+    if want_effort in ("", "default"):
+        want_effort = DEFAULT_EFFORT
+    if catalog:
+        if raw_model:
+            if strict and raw_model not in catalog:
+                raise ValueError("模型已不在 Claude 目录中；请在主聊天发送新消息，在启动卡上选择其他模型")
+            chosen_model = raw_model
+        else:
+            chosen_model = _pick_catalog_model(catalog, want_model)
+        if chosen_model in catalog:
+            levels = _catalog_levels(catalog[chosen_model])
+            if raw_effort:
+                if strict and raw_effort not in levels:
+                    raise ValueError("该 Claude 模型不支持此推理档位")
+                return chosen_model, raw_effort
+            return chosen_model, _fallback_effort(levels, want_effort)
+        if raw_effort:
+            return chosen_model, raw_effort
+        return chosen_model, ("" if "haiku" in chosen_model.lower() else want_effort)
+    chosen_model = raw_model or want_model
+    if raw_effort:
+        return chosen_model, raw_effort
+    return chosen_model, ("" if raw_model and "haiku" in chosen_model.lower() else want_effort)
+
+
+def launch_cached_catalog(state_dir) -> dict:
+    """Read fresh cached ``<state_dir>/launch-models/claude.json`` without spawning a CLI probe."""
+    if not state_dir:
+        return {}
+    try:
+        cached = read_json(Path(state_dir) / "launch-models" / "claude.json")
+        updated_at = float(cached["updated_at"])
+        models = cached["models"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return {}
+    if not isinstance(models, dict) or not (0 <= time.time() - updated_at <= LAUNCH_CATALOG_TTL):
+        return {}
+    return models
+
+
 class ClaudeBackend(BackendRuntime):
+    default_model = DEFAULT_MODEL
+    default_effort = DEFAULT_EFFORT
+    # normalize_model_settings probes the live claude CLI when its 60s cache misses (up to 30s), so skip it on the
+    # synchronous message-consumer path for already-bound non-empty models; omitted model/effort still resolves defaults.
+    normalize_non_empty_on_submit = False
+    resolve_empty_effort_on_submit = True
+
     def add_cli_args(self, parser: Any) -> None:
         # compat(ab0ce25): options that no longer do anything, kept so a harnesses.json written before still
         # parses: --claude-transport, whose one-shot cli transport went in ab0ce25 (only stream-json is accepted),
@@ -120,9 +230,13 @@ class ClaudeBackend(BackendRuntime):
             options["login_shell"] = True
         if args.claude_profiles:
             options["ignored_claude_profiles"] = True
+        model = (args.model or "").strip() or DEFAULT_MODEL
+        effort = (args.effort or "").strip() or DEFAULT_EFFORT
+        self.default_model = model
+        self.default_effort = effort
         return BackendConfig(
-            model=args.model,
-            effort=args.effort,
+            model=model,
+            effort=effort,
             timeout=args.claude_timeout,
             backend_cmd=shlex.split(args.claude_cmd),
             skip_permissions=not args.no_skip_permissions and SKIP_PERMISSIONS_DEFAULT,
@@ -176,20 +290,58 @@ class ClaudeBackend(BackendRuntime):
     def refresh_model_catalog(self, ctx):
         return with_extension_models(model_catalog(self, ctx, self.child_env(ctx), refresh=True))
 
-    # normalize_model_settings probes the live claude CLI when its 60s cache misses (up to 30s), so skip it on the
-    # synchronous message-consumer path for already-bound non-empty models; worker-side checks still run.
-    normalize_non_empty_on_submit = False
+    def cached_catalog(self, ctx):
+        """Return warm in-memory or cached launch catalog without spawning a Claude CLI probe."""
+        warm = memory_cached_catalog(ctx)
+        if warm:
+            return warm
+        return launch_cached_catalog(getattr(ctx, "state_dir", None))
+
+    def _configured_defaults(self, ctx=None, prefer_ctx=False) -> tuple[str, str]:
+        want_model = (getattr(ctx, "model", "") or "").strip() if prefer_ctx and ctx is not None else ""
+        if want_model in ("", "default"):
+            want_model = (self.default_model or "").strip()
+        if want_model in ("", "default"):
+            want_model = DEFAULT_MODEL
+        want_effort = (getattr(ctx, "effort", "") or "").strip() if prefer_ctx and ctx is not None else ""
+        if want_effort in ("", "default"):
+            want_effort = (self.default_effort or "").strip()
+        if want_effort in ("", "default"):
+            want_effort = DEFAULT_EFFORT
+        return want_model, want_effort
+
+    def resolve_default_settings(self, ctx, model="", effort="") -> tuple[str, str]:
+        """Resolve omitted model/effort using configured defaults and non-blocking cached catalog."""
+        want_model, want_effort = self._configured_defaults(ctx, prefer_ctx=True)
+        catalog = self.cached_catalog(ctx) if ctx is not None else {}
+        return resolve_settings(model, effort, default_model=want_model, default_effort=want_effort,
+                                catalog=catalog, strict=False)
+
+    def resolve_argv_settings(self, ctx) -> tuple[str, str]:
+        """Ensure a Claude turn always passes an explicit model and matching effort to the CLI."""
+        want_model, want_effort = self._configured_defaults(ctx, prefer_ctx=False)
+        catalog = self.cached_catalog(ctx) if ctx is not None else {}
+        return resolve_settings(getattr(ctx, "model", ""), getattr(ctx, "effort", ""),
+                                default_model=want_model, default_effort=want_effort,
+                                catalog=catalog, strict=False)
 
     def normalize_model_settings(self, ctx, model, effort):
-        if not model:
-            return model, effort
-        catalog = self.model_catalog(ctx)
-        if model not in catalog:
-            raise ValueError("模型已不在 Claude 目录中；请在主聊天发送新消息，在启动卡上选择其他模型")
-        levels = {item["effort"] for item in catalog[model]["supported_reasoning_levels"]}
-        if effort and effort not in levels:
-            raise ValueError("该 Claude 模型不支持此推理档位")
-        return model, effort
+        raw_model = model.strip() if isinstance(model, str) else ""
+        raw_effort = effort.strip() if isinstance(effort, str) else ""
+        omitted = raw_model in ("", "default") or raw_effort in ("", "default")
+        want_model, want_effort = self._configured_defaults(ctx, prefer_ctx=False)
+        try:
+            catalog = self.model_catalog(ctx)
+        except (RuntimeError, OSError) as exc:
+            if not omitted:
+                raise
+            cached = self.cached_catalog(ctx)
+            LOG.warning("claude live catalog unavailable while resolving defaults (%s); using %s",
+                        type(exc).__name__, "cached catalog" if cached else "configured defaults")
+            return resolve_settings(raw_model, raw_effort, default_model=want_model, default_effort=want_effort,
+                                    catalog=cached, strict=bool(cached and raw_model not in ("", "default")))
+        return resolve_settings(raw_model, raw_effort, default_model=want_model, default_effort=want_effort,
+                                catalog=catalog, strict=True)
 
     def retired_gateway(self, ctx):
         """Whether the topic's model is a "<gateway>/<model>" id not on the account's menu (a gateway model removed

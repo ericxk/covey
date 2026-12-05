@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import concurrent.futures
 import contextlib
+import dataclasses
 import json
 import os
 import subprocess
@@ -660,7 +661,9 @@ class TopicOnlyTests(LaunchCase):
         self.assertEqual(restarted.topics.route(base, self.event('one'))[1].effort, 'low')
 
     def test_a_topic_without_a_snapshot_runs_on_current_settings_and_keeps_its_session(self):
+        from covey.core import model_settings as ms_mod
         for name in self.app.apps:
+            ms_mod._IGNORED_LOGGED.clear()
             self.receive(name, 'legacy task')
             app, ctx = self.route(name)
             self.app.topics.select_harness(ctx, 'chat', name)
@@ -668,9 +671,17 @@ class TopicOnlyTests(LaunchCase):
             upsert_job_record(ctx.state_dir, name, model='original-' + name, effort='high', status='done')
             write_session_id(ctx.session_path, 'original-session-' + name)
             before = (ctx.session_path.read_bytes(), ctx.history_path.read_bytes())
+            # Retired on-disk model-settings/<harness>.json does not override runtime defaults.
             write_private_text(ctx.state_dir / 'model-settings' / (name + '.json'),
-                               json.dumps({'model': 'changed', 'effort': 'low'}))
+                               json.dumps({'model': 'stale-disk', 'effort': 'low'}))
             topic = read_topic(ctx)
+            with self.assertLogs('covey.core.model_settings', level='WARNING') as captured:
+                current = self.route(name)[1]
+            self.assertEqual((current.model, current.effort),
+                             (app.harness.context.model, app.harness.context.effort))
+            self.assertTrue(any('legacy model settings file ignored' in msg for msg in captured.output))
+            # Updating the Harness's configured defaults applies to a snapshot-less legacy topic without changing its session.
+            app.harness.context = dataclasses.replace(app.harness.context, model='changed', effort='low')
             current = self.route(name)[1]
             self.assertEqual((current.model, current.effort), ('changed', 'low'))
             self.assertEqual((current.session_path.read_bytes(), current.history_path.read_bytes()), before)

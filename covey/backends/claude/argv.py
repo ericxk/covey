@@ -139,10 +139,12 @@ def stream_argv(backend, ctx, session_id=None, *, catalog=False, instructions=""
         if instructions:
             # On every invocation; a resumed session keeps its first one's (app/turns/sessions.py marks those).
             argv += ["--append-system-prompt", instructions]
-        if ctx.model:
-            argv += ["--model", ctx.model]
-        if ctx.effort:
-            argv += ["--effort", ctx.effort]
+        resolver = getattr(backend, "resolve_argv_settings", None)
+        model, effort = resolver(ctx) if callable(resolver) else (ctx.model, ctx.effort)
+        if model:
+            argv += ["--model", model]
+        if effort:
+            argv += ["--effort", effort]
         if ctx.skip_permissions:
             argv += ["--dangerously-skip-permissions"]
         limit = tool_limit(ctx)

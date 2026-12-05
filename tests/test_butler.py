@@ -273,7 +273,9 @@ class RoutingTest(ButlerUnifiedCase):
 
     def test_the_topic_follows_the_settings(self):
         self.send('om_1')
-        self.assertEqual((self.topic()['model'], self.topic()['effort']), ('', ''))
+        # Omitted model/effort in main-thread.json resolve to Claude's catalog-validated default, not ('', '').
+        self.assertEqual((self.topic()['model'], self.topic()['effort']), ('claude-model', 'xhigh'))
+        self.assertEqual((self.job_of('om_1').model, self.job_of('om_1').effort), ('claude-model', 'xhigh'))
         self.done(self.job_of('om_1'))
         self.settings(model='claude-opus-5-5', effort='high')
         self.send('om_2')
@@ -282,12 +284,12 @@ class RoutingTest(ButlerUnifiedCase):
         self.assertEqual(self.topic()['binding_revision'], 1)
 
     def test_a_budget_without_a_model_runs_on_claude_codes_default_model(self):
-        """ACCEPT-325 问题 1: 私聊默认's 思考预算 with 模型 默认 goes into the topic.json, and the turn runs with it."""
+        """ACCEPT-325 问题 1: explicit budget with omitted model keeps the budget and resolves Claude's default model."""
         self.settings(effort='max')
         self.send('om_1')
-        self.assertEqual((self.topic()['model'], self.topic()['effort']), ('', 'max'))
+        self.assertEqual((self.topic()['model'], self.topic()['effort']), ('claude-model', 'max'))
         job = self.job_of('om_1')
-        self.assertEqual((job.model, job.effort), ('', 'max'))
+        self.assertEqual((job.model, job.effort), ('claude-model', 'max'))
 
     def another_workspace(self):
         other = self.root / 'other'
