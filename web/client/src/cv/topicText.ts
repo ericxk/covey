@@ -71,6 +71,43 @@ export function firstSentence(md: string, max = 120): string {
 /** v7：一轮给人看的正文（Covey 去掉了内部前缀），旧数据没有 display 时是原文 */
 export const shownText = (t: TurnView): string => t.display ?? t.body;
 
+/** 从话题首条有效用户轮次提炼一句摘要，供标题或目标为空时兜底 */
+export function firstOwnerSummary(turns: readonly TurnView[], max = 80): string {
+  for (const t of turns) {
+    if (t.role !== 'owner' || t.merged) continue;
+    const raw: string = shownText(t).trim() || t.quote?.text?.trim() || '';
+    if (!raw) continue;
+    const line: string = firstParagraph(raw, max);
+    if (line) return line;
+  }
+  return '';
+}
+
+/** 话题总览卡的目标正文：优先要点本质/目标，其次标题，最后从首条用户提问兜底 */
+export function topicGoal(t: Pick<SnapshotTopic, 'title' | 'gist'>, turns: readonly TurnView[] = []): string {
+  return (t.gist?.essence || t.gist?.goal || t.title || firstOwnerSummary(turns, 120)).trim();
+}
+
+/** 话题页头展示标题：优先标题，其次要点，最后从首条用户提问兜底 */
+export function topicDisplayTitle(t: Pick<SnapshotTopic, 'title' | 'gist'>, turns: readonly TurnView[] = []): string {
+  return (t.title || t.gist?.essence || t.gist?.goal || firstOwnerSummary(turns, 48)).trim();
+}
+
+/** 引用/转发内容预览：4 行且 180 字内整段直出，更长时折叠并提供完整字数 */
+export function quotePreview(text: string, maxChars = 180, maxLines = 4): { collapsed: string; truncated: boolean; total: number } {
+  const cleaned: string = (text || '').replace(/\r\n/gu, '\n').trim();
+  const chars: string[] = Array.from(cleaned);
+  const total: number = chars.length;
+  const lines: string[] = cleaned ? cleaned.split('\n') : [];
+  if (lines.length <= maxLines && total <= maxChars) {
+    return { collapsed: cleaned, truncated: false, total };
+  }
+  const byLines: string = lines.slice(0, maxLines).join('\n');
+  const lineChars: string[] = Array.from(byLines);
+  const cut: string = (lineChars.length > maxChars ? lineChars.slice(0, maxChars).join('') : byLines).trimEnd();
+  return { collapsed: `${cut}…`, truncated: true, total };
+}
+
 /** v7：谁说的那几个字：你、负责人、管家（专项负责人、管家转来你的原话仍是你） */
 const BY_WORD: Record<string, string> = { owner: '你', lead: '负责人', butler: '管家' };
 /** 展开后那一块的标题：你说 / 负责人说 / 管家说；答题的是“你的回答 / 负责人替你答 / 管家替你答” */

@@ -112,7 +112,8 @@
     "test:about": "node --import ./scripts/alias.mjs --test scripts/about.test.mjs",
     "test:settings-nav": "node --import ./scripts/alias.mjs --test scripts/settings-nav.test.mjs",
     "test:scheme1": "node --import ./scripts/alias.mjs --test scripts/scheme1.test.mjs",
-    "test:share-capture": "node --import ./scripts/alias.mjs --test scripts/share-capture.test.mjs"
+    "test:share-capture": "node --import ./scripts/alias.mjs --test scripts/share-capture.test.mjs",
+    "test:topic-question": "node --import ./scripts/alias.mjs --test scripts/topic-question.test.mjs"
   },
   "dependencies": {
     "@electric-sql/pglite": "^0.5.17",

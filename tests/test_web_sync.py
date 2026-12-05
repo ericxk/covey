@@ -2984,6 +2984,115 @@ class SpeakerTest(WebCase):
         self.assertTrue(edited["body"].startswith("【用户编辑了刚才的消息】"))
         self.assertEqual(recalled["display"], "撤回了刚才那条补充：「先别部署」")
 
+    def test_missing_user_history_synthesizes_owner_turn_consistently_running_and_done(self):
+        self.topic(lines=(), title="")
+        user_text = source_watch.edited_text("**问题卡片** <font color='grey'>16:07</font>\n具体卡点说明")
+        write_job(self.state, "edit-om_card-100", topic_id=TOPIC, chat_id=CHAT, job_id=101,
+                  status="running", message_id="edit-om_card-100", user_text=user_text,
+                  created_at=at(0), updated_at=at(5))
+        write_job(self.state, "om_queued", topic_id=TOPIC, chat_id=CHAT, job_id=102,
+                  status="queued", message_id="om_queued", user_text="还在排队的下一条",
+                  created_at=at(6), updated_at=at(6))
+        self.sync.push_once(T0 + 10)
+        topic = self.by()[("topic", TOPIC)]
+        self.assertEqual(topic["title"], "问题卡片 16:07")
+        turns = sorted(
+            [data for (kind, key), data in self.by().items() if kind == "turn" and key.startswith(TOPIC + ":")],
+            key=lambda item: item["seq"],
+        )
+        self.assertEqual([(t["seq"], t["role"], t["status"]) for t in turns], [(1, "owner", "done"), (2, "agent", "running")])
+        self.assertTrue(turns[0]["edited"])
+        self.assertEqual(turns[0]["display"], "**问题卡片** 16:07\n具体卡点说明")
+        self.assertNotIn("<font", turns[0]["display"])
+
+        # After the job finishes without a user row, seq stays 1 (owner) -> 2 (agent) with no duplication.
+        history = self.state / "topics" / TOPIC / "history.jsonl"
+        append_history(history, "assistant", "已排查完成", {"job_id": 101})
+        write_job(self.state, "edit-om_card-100", topic_id=TOPIC, chat_id=CHAT, job_id=101,
+                  status="done", message_id="edit-om_card-100", user_text=user_text,
+                  created_at=at(0), updated_at=at(20))
+        write_job(self.state, "om_queued", topic_id=TOPIC, chat_id=CHAT, job_id=102,
+                  status="cancelled", never_started=True, message_id="om_queued", user_text="还在排队的下一条",
+                  created_at=at(6), updated_at=at(21))
+        self.sync.push_once(T0 + 25)
+        done_turns = sorted(
+            [data for (kind, key), data in self.by().items() if kind == "turn" and key.startswith(TOPIC + ":")],
+            key=lambda item: item["seq"],
+        )
+        self.assertEqual([(t["seq"], t["role"], t["status"]) for t in done_turns], [(1, "owner", "done"), (2, "agent", "done")])
+        self.assertEqual(done_turns[0]["display"], "**问题卡片** 16:07\n具体卡点说明")
+
+    def test_handoff_and_direct_quotes_extract_clean_context(self):
+        from covey.app.butler import butler_handoff
+
+        self.topic(lines=())
+        history = self.state / "topics" / TOPIC / "history.jsonl"
+        handoff_prompt = "\n".join([
+            f"{butler_handoff.NOTE} 你在话题 T1。下面是任务说明和用户原话。",
+            "任务说明（管家整理）：排查问题",
+            "用户原话（16:15）：",
+            "> 请升级至最新版本客户端，以查看内容",
+            "> 帮我看看这个问题",
+            butler_handoff.MATERIAL_HEAD,
+            "> 回复上下文：",
+            "> - parent_id: `om_parent`",
+            "> 被回复消息：发送者 user (c26ca298)，类型 `interactive`，时间戳 `1796458598000`",
+            "> **来自同事的卡片** <font color='grey'>16:07</font>",
+            "> 具体报错内容",
+            "> [被回复图片: /mnt/secret/incoming_media/pic.png]",
+        ])
+        write_job(self.state, "main-h1", topic_id=TOPIC, chat_id=CHAT, job_id=201,
+                  status="done", message_id="main-h1", prompt_text=handoff_prompt,
+                  created_at=at(0), updated_at=at(5))
+        append_history(history, "user", "请升级至最新版本客户端，以查看内容\n帮我看看这个问题\n附件：图片 1 张",
+                       {"message_id": "main-h1"})
+        append_history(history, "assistant", "看完了", {"job_id": 201})
+
+        # Direct reply referencing topic root (first owner in another topic) vs repeated root on turn 2.
+        self.thread(OTHER, "调研", 9)
+        other_hist = self.state / "topics" / OTHER / "history.jsonl"
+        root_block = (
+            "话题起始消息（背景参考）：\n"
+            "- parent_id: `om_root`\n"
+            "- root_id: `om_root`\n"
+            "- thread_id: `omt_1`\n"
+            "飞书话题中的 parent_id 可指向话题起始消息，不代表本条消息要补充话题的第一个任务。\n"
+            "话题起始消息：发送者 user (cc47452c，非用户本人)，类型 `merge_forward`，时间戳 `1796360965576`\n"
+            "合并转发消息，共 2 条记录。\n\n"
+            "[1] 发送者：user (b73775cd，非用户本人)　时间戳：1796360900000\n第一条内容\n"
+            "[2] 发送者：user (b73775cd，非用户本人)　时间戳：1796360910000\n第二条内容"
+        )
+        append_history(other_hist, "user", f"调研看看这个咋弄\n\n{root_block}",
+                       {"message_id": "om_d1", "display_content": "调研看看这个咋弄"})
+        append_history(other_hist, "assistant", "调研结论")
+        append_history(other_hist, "user", f"继续追问\n\n{root_block}",
+                       {"message_id": "om_d2", "display_content": "继续追问"})
+        append_history(other_hist, "user", "请升级至最新版本客户端，以查看内容",
+                       {"message_id": "main-h2"})
+        write_job(self.state, "main-h2", topic_id=OTHER, chat_id=CHAT, job_id=202,
+                  status="done", message_id="main-h2", prompt_text=handoff_prompt,
+                  created_at=at(10), updated_at=at(15))
+        self.sync.push_once(T0 + 20)
+
+        first = self.owner_turns(TOPIC)[0]
+        self.assertEqual(first.get("display") or first["body"], "帮我看看这个问题\n附件：图片 1 张")
+        self.assertEqual(first["quote"]["label"], "引用消息")
+        self.assertIn("来自同事的卡片", first["quote"]["text"])
+        self.assertIn("[被回复图片]", first["quote"]["text"])
+        self.assertNotIn("<font", first["quote"]["text"])
+        self.assertNotIn("parent_id", first["quote"]["text"])
+        self.assertNotIn("/mnt/secret", first["quote"]["text"])
+        self.assertNotIn("任务说明", first["quote"]["text"])
+
+        other_owners = self.owner_turns(OTHER)
+        self.assertEqual(other_owners[0]["quote"]["label"], "引用合并转发")
+        self.assertIn("第一条内容", other_owners[0]["quote"]["text"])
+        self.assertNotIn("时间戳", other_owners[0]["quote"]["text"])
+        self.assertNotIn("parent_id", other_owners[0]["quote"]["text"])
+        self.assertNotIn("quote", other_owners[1])  # Topic root is not repeated on follow-up turns.
+        self.assertEqual(other_owners[2]["display"], "转发了一条卡片消息")
+        self.assertIn("具体报错内容", other_owners[2]["quote"]["text"])
+
     def test_a_hand_on_is_the_leads_or_the_butlers_own_and_the_owners_words_handed_on_are_his(self):
         self.thread(OTHER, "对账", 8)
         write_json(butler_opened.folder(self.state) / "lead1.json", {"job_key": "lead-9", "chat_id": CHAT, "topic_id": OTHER})

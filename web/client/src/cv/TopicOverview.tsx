@@ -13,7 +13,7 @@ import { TopicMemory } from './MemoryPanel';
 import { RAIL_TABS, RAIL_TAB_KEY, changes, deliverables, readTab, tabCount, type ChangeRow, type Deliverable, type FileVersion, type RailTab } from './railTabs';
 import { MemoryList, useV43TopicEntries } from './MemoryList';
 import {
-  FALLBACK_FAILURE, ago, askBand, etaText, firstParagraph, firstSentence, groupRounds, isHelperTurn, lastAgent, lastDoneAgent, listTone, progressNote, splitTitle, stopPressing, type Round,
+  FALLBACK_FAILURE, ago, askBand, etaText, firstParagraph, firstSentence, groupRounds, isHelperTurn, lastAgent, lastDoneAgent, listTone, progressNote, splitTitle, stopPressing, topicGoal, type Round,
 } from './topicText';
 import { topicAllows } from './groups';
 import { scrollBehavior } from './scrollMotion';
@@ -97,8 +97,8 @@ export const TopicOverview: React.FC<{ topicKey: string; mobile?: boolean; compa
   const t: SnapshotTopic | undefined = v.topic;
   if (!t) return null;
   const p: TopicProgress | undefined = v.progress;
-  // 目标用“本质”（对象 + 要达成的事，做完也不变）；旧要点的“现在的目标”常写成了状态（T542：“已全部上线…”）
-  const goal: string = t.gist?.essence || t.gist?.goal || t.title;
+  // 目标用“本质”（对象 + 要达成的事，做完也不变）；要点与标题均为空时回退到首条用户提问，仍为空则不画目标行
+  const goal: string = topicGoal(t, v.turns);
   const doneT: TurnView | undefined = lastDoneAgent(v.turns);
   const doneRound: Round | undefined = doneT ? v.rounds.find((r: Round) => r.agent === doneT) : undefined;
   const concl: string = doneT ? firstParagraph(doneT.body, 220) : '';
@@ -242,11 +242,11 @@ export const TopicOverview: React.FC<{ topicKey: string; mobile?: boolean; compa
     rest = head.endsWith('…') ? '' : concl.slice(head.length).trim();
   } else {
     label = <>现在</>;
-    head = p?.phase || (v.live ? `在做第 ${lastRound?.n ?? t.round} 轮` : t.title);
+    head = p?.phase || (v.live ? `在做第 ${lastRound?.n ?? t.round} 轮` : goal || toneWord(nowTone));
   }
   return (
     <section className={`a-ov ov2${mobile ? ' m' : ''}`} aria-label="话题总览">
-      {!mobile ? <p className="ov2-goal" title={goal}><span>目标</span>{goal}</p> : null}
+      {!mobile && goal ? <p className="ov2-goal" title={goal}><span>目标</span>{goal}</p> : null}
       <div className="ov2-band">
         <div className="ov2-l1">{label}</div>
         <h2 className="ov2-head">{head}</h2>

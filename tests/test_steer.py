@@ -1694,3 +1694,50 @@ class QueuedLabelTest(TopicFixture, unittest.TestCase):
         job.execution_started = True
         running = build_stream_card("执行中", "任务", stream, job=job, include_stop_action=True)
         self.assertEqual(stream._progress(running, "card-r", "om_r").steer_label, "")
+
+
+class ButlerEditRequeueTest(TopicFixture, unittest.TestCase):
+    """Unaliased butler edit supplements auto-requeue back into the butler topic without creating a numbered topic."""
+
+    def test_unaliased_edit_supplement_stays_in_butler_topic_and_records_history(self):
+        from covey.core.butler import butler_topic_id
+        from covey.core.deliveries import delivery_token
+        from covey.core.topics import topic_files
+
+        chat = "oc_private"
+        butler_tid = butler_topic_id(chat)
+        state = self.ctx.state_dir
+        self.app.harness.context = self.ctx
+        tpath = state / "topics" / butler_tid / "topic.json"
+        tpath.parent.mkdir(parents=True, exist_ok=True)
+        tpath.write_text(json.dumps({
+            "topic_id": butler_tid, "chat_id": chat, "main_thread": True,
+            "workspace_name": self.ctx.workspace_name, "workdir": str(self.ctx.workdir),
+            "harness_id": self.app.spec.name, "binding_revision": 1,
+        }))
+
+        mid = "edit-om_card123-1796458598020"
+        path = delivery_path(state, butler_tid, mid)
+        text = "【用户编辑了刚才的消息】修改后的全文如下，以它为准：\n\n真实卡片内容"
+        record = {
+            "status": "refused", "text": text, "topic_id": butler_tid, "chat_id": chat,
+            "job_id": 11, "job_key": "om_orig", "token": delivery_token(butler_tid, mid),
+            "mid": mid, "saved_at": time.time(), "requeue_auto": True,
+            "requeue": {"text": text, "prompt": text, "sender_id": "ou_owner"},
+        }
+        save_delivery(path, record)
+
+        with mock.patch.dict(os.environ, {"COVEY_BUTLER": "1"}):
+            queued = self.app.steering._queue_marked(self.ctx, [(path, record)], chat, "butler end")
+            self.assertEqual(len(queued), 1)
+            # Only the butler topic exists; no orphan numbered topic was spawned.
+            self.assertEqual([p.parent.name for p in topic_files(state)], [butler_tid])
+            job = self.app.runtime.jobs.queue.get_nowait()
+            self.assertEqual(job.topic_id, butler_tid)
+            # Synthetic edit-* message id unwraps to its real Feishu message ID for replies.
+            target_ctx = self.app.submission.event_context(self.app.harness.context, {"chat_id": chat, "message_id": mid})
+            self.assertEqual(target_ctx.reply_to_message_id, "om_card123")
+            # Missing user row was recorded in the target topic's history.jsonl.
+            hist = [json.loads(line) for line in (state / "topics" / butler_tid / "history.jsonl").read_text().splitlines()]
+            self.assertEqual(len(hist), 1)
+            self.assertEqual((hist[0]["role"], hist[0]["message_id"], hist[0]["content"]), ("user", mid, text))

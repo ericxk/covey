@@ -1544,58 +1544,6 @@ class Collector:
                         rows = [row for row in rows if str(row.get("message_id") or "") not in hidden]
                     entries = (self.lead_entries(state, topic, project, rows, records, wakes, answered, questions) if project is not None
                                else self.entries(rows, records, answered, questions, topic=topic))
-        total = len(entries)
-        self.count_unpaired(topic, entries)
-        before = web_pairing.retried(records, entries)
-        out = []
-        seqs = {} if topic in self.collab_topics else None  # The seq of each answer turn by its task, for the evidence of a collaboration.
-        if seqs is not None:
-            self.job_seqs[topic] = seqs
-        for seq, (at, data, job) in enumerate(entries, 1):
-            if seqs is not None and job is not None and data.get("role") == "agent":
-                seqs[str(job.get("job_id") or "")] = seq
-            if seq <= total - TURNS_KEPT:
-                continue
-            turn = {"topic_key": topic, "seq": seq, **data}
-            if job is not None and data.get("role") == "agent":
-                turn["job_id"] = str(job.get("job_id") or "")
-                web_pairing.put_images(turn, self.images.shown(job, topic, data.get("started_at"), self.now) if self.images else [])
-                files = self.artifacts(state, job)
-                if files:
-                    turn["artifacts"] = files
-            if job is not None:
-                extra = self.ended_extras(state, job) if seq > total - EXTRA_TURNS else self.ended_figures(state, job)
-                if ("steps" in extra or "progress_notes" in extra) and steps_expired(turn, self.now):
-                    extra = {key: value for key, value in extra.items() if key not in ("steps", "total_steps", "progress_notes")}  # Not the cached dict: others read it.
-                turn.update(extra)
-                self.fold_usage(state, turn, before.get(id(job)) or ())
-                # The memory notes are written after the turn has ended (app/memory/memory_collect.py), maybe within the same
-                # second as its end: read them from the record every time, not from the cache.
-                notes = web_turns.notes_of(job)
-                if notes:
-                    turn["notes"] = notes
-                else:
-                    turn.pop("notes", None)
-            if job is not None:
-                # Why it did not succeed and what next, with what the page's buttons do (web_turns.failure_of). Not of a task
-                # still running: its answer line is written once its result has gone out and before its record says so
-                # (app/turns/worker.py deliver), and a look in between read it as 没发出去.
-                fail = web_turns.failure_of(job) if job.get("status") not in RUNNING else None
-                if fail:
-                    turn["failure"] = fail
-                    if turn.get("role") == "agent":
-                        # The line the history has is the stop's own words (or an answer that never went out), not an answer
-                        # (data contract v10): an 官方拒绝 is no finished turn with the stop message as its conclusion.
-                        turn["status"] = "failed"
-                else:
-                    turn.pop("failure", None)
-            if job is not None:
-                estimate_of(job, turn)
-            if job is not None and wakes.get(job_key(job.get("message_id"), job.get("job_id"))):
-                turn["started_topics"] = wakes[job_key(job.get("message_id"), job.get("job_id"))]
-            if job is not None and data.get("role") == "agent":
-                self.room_fields(state, turn, job, butler=butler, lead=project is not None)
-            out.append(turn)
         # Prefer an actively running task (LIVE) over one merely queued behind it (e.g. a wake-up
         # queued while a lead turn runs), and never emit a second live_turn when this job already
         # produced an assistant turn in entries/history (running about to flip, or waiting_user
@@ -1607,6 +1555,68 @@ class Collector:
                     for _, _, entry_job in entries)
                     or (jid and rows and rows[-1].get("role") != "user" and str(rows[-1].get("job_id") or "") == jid)):
                 job = None
+        tail_job = (job if job is not None
+                    else latest if (latest is not None and latest.get("status") in ("failed", "interrupted", "cancelled")
+                                    and (not rows or rows[-1].get("role") == "user"))
+                    else latest if (form and latest is not None and (not rows or rows[-1].get("role") == "user"))
+                    else None)
+        if project is None and tail_job is not None and (not entries or entries[-1][1].get("role") != "owner"):
+            syn = self.synthetic_owner_entry(tail_job, topic, answered, hidden=hidden,
+                                             include_topic_root=not any(d.get("role") == "owner" for _, d, _ in entries))
+            if syn is not None:
+                entries.append(syn)
+        total = len(entries)
+        self.count_unpaired(topic, entries)
+        before = web_pairing.retried(records, entries)
+        out = []
+        seqs = {} if topic in self.collab_topics else None  # The seq of each answer turn by its task, for the evidence of a collaboration.
+        if seqs is not None:
+            self.job_seqs[topic] = seqs
+        for seq, (at, data, entry_job) in enumerate(entries, 1):
+            if seqs is not None and entry_job is not None and data.get("role") == "agent":
+                seqs[str(entry_job.get("job_id") or "")] = seq
+            if seq <= total - TURNS_KEPT:
+                continue
+            turn = {"topic_key": topic, "seq": seq, **data}
+            if entry_job is not None and data.get("role") == "agent":
+                turn["job_id"] = str(entry_job.get("job_id") or "")
+                web_pairing.put_images(turn, self.images.shown(entry_job, topic, data.get("started_at"), self.now) if self.images else [])
+                files = self.artifacts(state, entry_job)
+                if files:
+                    turn["artifacts"] = files
+            if entry_job is not None:
+                extra = self.ended_extras(state, entry_job) if seq > total - EXTRA_TURNS else self.ended_figures(state, entry_job)
+                if ("steps" in extra or "progress_notes" in extra) and steps_expired(turn, self.now):
+                    extra = {key: value for key, value in extra.items() if key not in ("steps", "total_steps", "progress_notes")}  # Not the cached dict: others read it.
+                turn.update(extra)
+                self.fold_usage(state, turn, before.get(id(entry_job)) or ())
+                # The memory notes are written after the turn has ended (app/memory/memory_collect.py), maybe within the same
+                # second as its end: read them from the record every time, not from the cache.
+                notes = web_turns.notes_of(entry_job)
+                if notes:
+                    turn["notes"] = notes
+                else:
+                    turn.pop("notes", None)
+            if entry_job is not None:
+                # Why it did not succeed and what next, with what the page's buttons do (web_turns.failure_of). Not of a task
+                # still running: its answer line is written once its result has gone out and before its record says so
+                # (app/turns/worker.py deliver), and a look in between read it as 没发出去.
+                fail = web_turns.failure_of(entry_job) if entry_job.get("status") not in RUNNING else None
+                if fail:
+                    turn["failure"] = fail
+                    if turn.get("role") == "agent":
+                        # The line the history has is the stop's own words (or an answer that never went out), not an answer
+                        # (data contract v10): an 官方拒绝 is no finished turn with the stop message as its conclusion.
+                        turn["status"] = "failed"
+                else:
+                    turn.pop("failure", None)
+            if entry_job is not None:
+                estimate_of(entry_job, turn)
+            if entry_job is not None and wakes.get(job_key(entry_job.get("message_id"), entry_job.get("job_id"))):
+                turn["started_topics"] = wakes[job_key(entry_job.get("message_id"), entry_job.get("job_id"))]
+            if entry_job is not None and data.get("role") == "agent":
+                self.room_fields(state, turn, entry_job, butler=butler, lead=project is not None)
+            out.append(turn)
         if job is not None:
             out.append(self.live_turn(state, topic, total + 1, job, wakes, now, butler=butler))
             self.mark_collab(out[-1], job.get("message_id"))
@@ -1652,32 +1662,76 @@ class Collector:
         return {"topic_key": topic, "seq": seq, "role": "agent", "status": "waiting", "body": web_sync.clip("\n\n".join(lines)),
                 "job_id": str(job.get("job_id") or ""), "started_at": board_read.started_at(job), "ended_at": 0, "artifacts": []}
 
+    def _owner_entry(self, row, job, asked, topic, at, by_message, answered, *, include_topic_root: bool = False) -> tuple:
+        row = self.owner_row(row, topic, at, job)
+        body = row.get("display_content") if row.get("display_content") else row.get("content")
+        data = {"role": "owner", "body": web_sync.clip(body), "status": "done", "job_id": "",
+                "started_at": at, "ended_at": at, "artifacts": []}
+        own = job is not None and row.get("message_id") and str(job.get("message_id") or "") == str(row.get("message_id"))
+        prompt = str(job.get("prompt_text") or "") if own else ""
+        self.said(data, row, asked, prompt=prompt, include_topic_root=include_topic_root)
+        self.spoke(data, row, job, topic)
+        web_pairing.put_images(data, row.get("images"))
+        self.merge_edit(data, str(row.get("message_id") or ""), by_message)
+        self.mark_collab(data, row.get("message_id"), prompt=True)
+        web_pairing.put_answers(data, answered, job, True)
+        return at, data, None
+
+    def synthetic_owner_entry(self, job, topic, answered=None, *, hidden=(), seen_mids=(), seen_jobs=(),
+                              include_topic_root: bool = False):
+        """Build an owner turn from a job record's ``user_text`` when history.jsonl has no user line for that round."""
+        if job is None or board_read.unrun(job) or job.get("retry_of"):
+            return None
+        mid = str(job.get("message_id") or "")
+        jid = str(job.get("job_id") or "")
+        text = str(job.get("user_text") or "")
+        if not text.strip() or (mid and (mid in hidden or mid in seen_mids or projects.is_wake(mid))) or (jid and jid in seen_jobs):
+            return None
+        at = int(web_pairing.moment(job.get("created_at")) or board_read.started_at(job) or 0)
+        syn_row = {"role": "user", "content": text, "message_id": mid, "time": job.get("created_at") or "",
+                   **({"sender_id": job["sender_id"]} if job.get("sender_id") else {})}
+        return self._owner_entry(syn_row, job, None, topic, at, {}, answered, include_topic_root=include_topic_root)
+
     def entries(self, rows, records, answered=None, questions=(), topic="") -> list:
         """[(time, turn data, job record or None)] of a topic's history lines; the job only on an assistant line. ``answered``
         (``answered``): the turns that answered a question card get its ``answers``. An owner line says who said it and
         what the page shows of it (``said``)."""
         out, by_message = [], {}
+        seen_mids, seen_jobs = set(), set()
+        seen_owner = False
+        prev_was_user = False
         for row, job, asked in web_pairing.order_queued_users(web_pairing.pair(rows, records, questions)):
             at = epoch_seconds(row.get("time")) or 0
             owner = row.get("role") == "user"
             if owner:
-                row = self.owner_row(row, topic, at, job)
-            if owner:
-                body = row.get("display_content") if row.get("display_content") else row.get("content")
-            else:
-                body = self.ui_words(self.figure_words(row.get("content"), topic, at))
-            data = {"role": "owner" if owner else "agent", "body": web_sync.clip(body), "status": "done", "job_id": "",
+                mid = str(row.get("message_id") or "")
+                if mid:
+                    seen_mids.add(mid)
+                if job is not None and job.get("job_id"):
+                    seen_jobs.add(str(job.get("job_id")))
+                out.append(self._owner_entry(row, job, asked, topic, at, by_message, answered,
+                                             include_topic_root=not seen_owner))
+                seen_owner = True
+                prev_was_user = True
+                continue
+            if not prev_was_user and job is not None:
+                syn = self.synthetic_owner_entry(job, topic, answered, seen_mids=seen_mids, seen_jobs=seen_jobs,
+                                                 include_topic_root=not seen_owner)
+                if syn is not None:
+                    if job.get("message_id"):
+                        seen_mids.add(str(job.get("message_id")))
+                    if job.get("job_id"):
+                        seen_jobs.add(str(job.get("job_id")))
+                    out.append(syn)
+                    seen_owner = True
+            prev_was_user = False
+            body = self.ui_words(self.figure_words(row.get("content"), topic, at))
+            data = {"role": "agent", "body": web_sync.clip(body), "status": "done", "job_id": "",
                     "started_at": at, "ended_at": at, "artifacts": []}
-            if owner:
-                self.said(data, row, asked)
-                self.spoke(data, row, job, topic)
-                web_pairing.put_images(data, row.get("images"))
-                self.merge_edit(data, str(row.get("message_id") or ""), by_message)
-                self.mark_collab(data, row.get("message_id"), prompt=True)
-            elif job is not None:
+            if job is not None:
                 self.mark_collab(data, job.get("message_id"))
-            web_pairing.put_answers(data, answered, job, owner)
-            out.append((at, data, None if owner else job))
+            web_pairing.put_answers(data, answered, job, False)
+            out.append((at, data, job))
         return out
 
     @staticmethod
@@ -1691,6 +1745,8 @@ class Collector:
             first = by_message.get(message_id[len(EDIT_PREFIX):].rsplit("-", 1)[0])
             if first is not None:
                 first["display"], first["edited"] = data["display"], True
+                if data.get("quote"):
+                    first["quote"] = data["quote"]
                 data["merged"] = True
                 return
         if message_id:
@@ -1762,10 +1818,10 @@ class Collector:
         clean["images"] = images
         return clean
 
-    def said(self, data, row, asked) -> None:
+    def said(self, data, row, asked, *, prompt: str = "", include_topic_root: bool = False) -> None:
         """``data`` (an owner line's turn) takes web_said's fields (data contract v11): ``by`` always, ``display`` clipped as the
         body is; the answers of the question record ``asked`` when it has them (``put_answers`` may put them again)."""
-        found = web_said.said(row, asked, self.origins)
+        found = web_said.said(row, asked, self.origins, prompt=prompt, include_topic_root=include_topic_root)
         if found.get("display"):
             found["display"] = web_sync.clip(found["display"])
         if asked is not None and web_pairing.answer_rows(asked):
@@ -1799,7 +1855,8 @@ class Collector:
                     row = self.owner_row(row, topic, at, job)
                     data = {"role": "owner", "body": web_sync.clip(row.get("display_content") or row.get("content")), "status": "done",
                             "job_id": "", "started_at": at, "ended_at": at, "artifacts": []}
-                    self.said(data, row, asked)
+                    own = job is not None and row.get("message_id") and str(job.get("message_id") or "") == str(row.get("message_id"))
+                    self.said(data, row, asked, prompt=str(job.get("prompt_text") or "") if own else "")
                     web_pairing.put_images(data, row.get("images"))
                     web_pairing.put_answers(data, answered, job, True)
                     self.mark_collab(data, row.get("message_id"), prompt=True)

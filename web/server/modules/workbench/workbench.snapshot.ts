@@ -38,7 +38,7 @@ import { outboxOf } from './workbench.outbox';
 import { REV_SQL, syncedOf } from './workbench.rev';
 import {
   actionsOf, answersOf, asksOf, backgroundOf, chatOf, checklistOf, configOf, criteriaOf, deliveryOf, failureOf, gapsOf, gistOf, harnessActionsOf, opsOf, ownerSendOf, progressOf,
-  projectNotesOf, progressNotesOf, queuedJobsOf, revisitOf, sessionOf, starterOf, wakeOf,
+  projectNotesOf, progressNotesOf, queuedJobsOf, quoteOf, revisitOf, sessionOf, starterOf, wakeOf,
 } from './workbench.shapes';
 import { arr, asRows, jsonRows, missingTable, num, obj, oneLine, safeJson, setHash, str, unescapeHtml } from './workbench.util';
 
@@ -288,6 +288,8 @@ function turnExtras(d: Record<string, unknown>): Partial<TurnView> {
   if (d.edited === true) out.edited = true;
   if (d.merged === true) out.merged = true;
   if (typeof d.note === 'string' && d.note) out.note = d.note;
+  const quote = quoteOf(d.quote);
+  if (quote) out.quote = quote;
   const handed: HandedTarget[] = handedOf(d.handed);
   if (handed.length) out.handed = handed;
   if (typeof d.relayed_at === 'number' && d.relayed_at > 0) out.relayed_at = d.relayed_at;

@@ -12,7 +12,7 @@ import { Pill, useTick } from './ui';
 import { canDo } from './webOps';
 import { ctxLimitOk, turnStats } from './lib';
 import { fmtDur, fmtTok, fmtWindow, shortWhen } from './format';
-import { isAnswerBody, progressNote, saidLabel, shownText } from './topicText';
+import { isAnswerBody, progressNote, quotePreview, saidLabel, shownText } from './topicText';
 import { Notes, StartedChips } from './turnBits';
 import { STOPPING_WORD } from './opWords';
 import { SentImages, ShownImages, withoutImageLine, type DrawnImage } from './TurnImages';
@@ -57,16 +57,18 @@ export const OwnerBubble = React.memo(function OwnerBubble({ o, answers, hl, rou
   route?: React.ReactNode;
 }) {
   const [raw, setRaw] = useState<boolean>(false);
+  const [quoteOpen, setQuoteOpen] = useState<boolean>(false);
   const answer: boolean = isAnswer(o);
   const qa: TurnAnswer[] | null = answer ? (o.answers?.length ? o.answers : answers ?? null) : null;
   const label: string | null = answer || (o.by && o.by !== 'owner') || o.via || o.edited ? saidLabel(o, answer) : null;
+  const quote = o.quote?.text ? quotePreview(o.quote.text) : null;
   // 刚从本页发出的这一行（T933）：Covey 的图没到时画本页留下的图；到了用 Covey 的编号和尺寸，图还是画本页已有的那张，不再取一遍、不闪
   const local: LocalImage[] = useLocalImages(o.key);
   const imgs: DrawnImage[] | undefined = o.images?.length
     ? local.length === o.images.length ? o.images.map((img: TurnImage, i: number): DrawnImage => (img.gone ? img : { ...img, src: local[i].src })) : o.images
     : local.length ? local : undefined;
   return (
-    <div className={`um${imgs?.length ? ' has-img' : ''}${qa ? ' has-qa' : ''}`} data-seq={o.seq} data-topic-key={o.topic_key || undefined} style={hl ? { boxShadow: JUMP_RING } : undefined}>
+    <div className={`um${imgs?.length ? ' has-img' : ''}${qa ? ' has-qa' : ''}${quote ? ' has-quote' : ''}`} data-seq={o.seq} data-topic-key={o.topic_key || undefined} style={hl ? { boxShadow: JUMP_RING } : undefined}>
       <div className="um-tx">
         {label ? (
           <span className="a-who">
@@ -87,6 +89,25 @@ export const OwnerBubble = React.memo(function OwnerBubble({ o, answers, hl, rou
         ) : (
           <Md body={withoutImageLine(shownText(o), imgs)} said />
         )}
+        {!raw && o.quote?.text && quote ? (
+          <div className="um-quote" data-testid="owner-quote">
+            <div className="um-quote-head">{o.quote.label || '引用内容'}</div>
+            <div className="um-quote-body">
+              <Md body={quoteOpen || !quote.truncated ? o.quote.text : quote.collapsed} said />
+            </div>
+            {quote.truncated ? (
+              <button
+                type="button"
+                className="um-quote-toggle"
+                aria-expanded={quoteOpen}
+                onClick={() => setQuoteOpen(!quoteOpen)}
+              >
+                {quoteOpen ? <ChevronDown /> : <ChevronRight />}
+                {quoteOpen ? '收起' : `展开全文 · ${quote.total} 字`}
+              </button>
+            ) : null}
+          </div>
+        ) : null}
       </div>
       <span className="tm">
         {shortWhen(o.started_at)}

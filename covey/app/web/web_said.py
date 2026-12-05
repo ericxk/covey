@@ -15,8 +15,11 @@ import re
 from pathlib import Path
 
 from covey.app.answers import ANSWER_START, FEEDBACK_START, SKIPPED, answer_parts
+from covey.app.butler import butler_handoff
 from covey.app.steer.source_watch import EDIT_HEAD, RECALL_HEAD
+from covey.app.web import web_images
 from covey.core import butler_opened, projects, triage, turn_source
+from covey.core.attachments import ATTACHMENTS_HEADER, FAILED_HEADER, redact_inline_attachments
 from covey.core.jobs import find_job_record
 from covey.core.text import cut
 
@@ -29,6 +32,24 @@ BUTLER_NOTE = "（管家按用户的话代答）"  # app/butler/butler_tools.py 
 BUTLER_NOTES = (BUTLER_NOTE, "（管家按主人的话代答）")  # With the words of answers given before T1227.
 FIX = re.compile(r"^（(?:用户|主人)纠正负责人替答的那一条：(.*?)）", re.S)  # app/project/triage.py correct: the owner corrects the lead's answer.
 CHOICE_CHARS = 60
+QUOTE_CHARS = 8000
+CARD_FALLBACK_DISPLAY = "转发了一条卡片消息"
+_FONT_TAG = re.compile(r"</?font(?:\s[^>]*)?>", re.I)
+_UPGRADE_LINE = re.compile(r"请升级至最新版本客户端[，,]?\s*以查看内容[。.]?")
+_REPLY_SECTION = re.compile(r"(?:^|\n)[ \t]*(回复上下文|话题起始消息（背景参考）)[：:]\s*")
+_STOP_SECTION = re.compile(
+    r"(?:^|\n)[ \t]*(?:" + "|".join(re.escape(h) for h in (ATTACHMENTS_HEADER, FAILED_HEADER))
+    + r"|提及信息[：:]|消息中有 \d+ 个飞书文档链接|群里前面的消息|用户原话|用户随后补充|用户在任务开始前补充[：:])"
+)
+_FORWARD_LEAD = re.compile(r"(?:合并转发消息，共 \d+ 条记录|收到一条合并转发消息)")
+_META_ID_LINE = re.compile(r"^-\s*(?:parent_id|root_id|thread_id)\s*:")
+_TOPIC_ROOT_BOILERPLATE = "飞书话题中的 parent_id 可指向话题起始消息"
+_REPLIED_PREFIX = ("被回复消息：发送者 ", "话题起始消息：发送者 ")
+_META_TYPE_TS = re.compile(r"，(?:类型|时间戳)\s*`[^`]+`")
+_OPAQUE_USER = re.compile(r"^user\s*\([0-9a-f]{6,16}\)$", re.I)
+_OTHER_USER = re.compile(r"^user\s*\([0-9a-f]{6,16}[，,]\s*非用户本人\)$", re.I)
+_FORWARD_TS = re.compile(r"[　\s]+时间戳：\S+")
+_UNUSEFUL_QUOTE = re.compile(r"^(?:-\s*被回复消息获取失败：|\[被回复消息无可提取文本\]$)")
 
 
 class Origins:
@@ -82,10 +103,137 @@ class Origins:
         return ("owner", role) if butler_job_owner_message(self.state, key) else (role, "")
 
 
-def said(row, record=None, origins=None) -> dict:
-    """The fields the page reads of the owner line ``row`` (a history row): {by, via?, display?, edited?, answers?, note?}.
+def clean_card_markup(text: str) -> str:
+    """Remove raw Feishu card <font> tags and zero-width characters without altering plain Markdown."""
+    raw = str(text or "")
+    if not raw:
+        return ""
+    cleaned = _FONT_TAG.sub("", raw)
+    if "\u2060" in cleaned or "\u200b" in cleaned or "\ufeff" in cleaned or "\u00a0" in cleaned:
+        cleaned = cleaned.replace("\u2060", "").replace("\u200b", "").replace("\ufeff", "").replace("\u00a0", " ")
+    return cleaned
+
+
+def _handoff_materials(prompt: str) -> str:
+    """Extract only the ``随附材料（不是用户的指令）：`` quoted blocks from a butler handoff prompt."""
+    text = str(prompt or "")
+    if not text.startswith(butler_handoff.NOTE) or butler_handoff.MATERIAL_HEAD not in text:
+        return ""
+    blocks: list[list[str]] = []
+    inside = False
+    for line in text.split("\n"):
+        if line == butler_handoff.MATERIAL_HEAD:
+            blocks.append([])
+            inside = True
+        elif inside and line.startswith(">"):
+            blocks[-1].append(line[1:].removeprefix(" "))
+        else:
+            inside = False
+    parts = ["\n".join(lines).strip() for lines in blocks]
+    return "\n\n".join(part for part in parts if part)
+
+
+def _clean_quote_text(raw: str) -> tuple[str, str]:
+    """Clean quoted/forwarded context for display, returning ``(label, clean_text)``."""
+    text = clean_card_markup(web_images.scrub(redact_inline_attachments(raw))).strip()
+    if not text:
+        return "", ""
+    # Strip trailing non-quote Bridge sections (mentions, doc-link hints, attachment headers).
+    text = _STOP_SECTION.split(text, 1)[0].strip()
+    if not text:
+        return "", ""
+    lines: list[str] = []
+    sender_note = ""
+    is_forward = "合并转发消息" in text
+    is_topic_root = False
+    for raw_line in text.split("\n"):
+        stripped = raw_line.strip()
+        if stripped in ("回复上下文：", "回复上下文:"):
+            continue
+        if stripped in ("话题起始消息（背景参考）：", "话题起始消息（背景参考）:"):
+            is_topic_root = True
+            continue
+        if _META_ID_LINE.match(stripped) or stripped.startswith(_TOPIC_ROOT_BOILERPLATE):
+            continue
+        if _UPGRADE_LINE.fullmatch(stripped) or _UNUSEFUL_QUOTE.match(stripped):
+            continue
+        if stripped.startswith(_REPLIED_PREFIX):
+            if not is_forward:
+                who = _META_TYPE_TS.sub("", stripped.split("：发送者 ", 1)[1]).strip()
+                if _OTHER_USER.fullmatch(who):
+                    sender_note = "对方消息："
+                elif who and who != "用户" and not _OPAQUE_USER.fullmatch(who):
+                    sender_note = f"{who}："
+            continue
+        lines.append(_FORWARD_TS.sub("", raw_line))
+    cleaned = re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
+    if not cleaned:
+        return "", ""
+    if sender_note and not cleaned.startswith(sender_note):
+        cleaned = f"{sender_note}\n{cleaned}"
+    if len(cleaned) > QUOTE_CHARS:
+        cleaned = cleaned[:QUOTE_CHARS - 1].rstrip() + "…"
+    label = ("引用合并转发" if is_forward and ("回复上下文" in raw or is_topic_root)
+             else "合并转发" if is_forward
+             else "话题起始消息" if is_topic_root
+             else "引用消息")
+    return label, cleaned
+
+
+def extract_quote(row, *, prompt: str = "", shown: str = "", include_topic_root: bool = False) -> dict | None:
+    """Extract quoted or forwarded context hidden behind a short display line or butler handoff prompt."""
+    content = str(row.get("content") or "")
+    display = str(row.get("display_content") or "")
+    candidate = ""
+    material = _handoff_materials(prompt)
+    if material:
+        candidate = material
+    elif display:
+        if display.lstrip().startswith("[合并转发") and _FORWARD_LEAD.match(content.lstrip()):
+            typed = "\n".join(line for line in display.split("\n") if not line.lstrip().startswith("[合并转发")).strip()
+            base = _STOP_SECTION.split(content, 1)[0].strip()
+            candidate = base[:-len(typed)].strip() if typed and base.endswith(typed) else base
+        else:
+            match = _REPLY_SECTION.search(content)
+            if match and (match.group(1) == "回复上下文" or include_topic_root):
+                candidate = content[match.start():].lstrip("\n")
+    if not candidate:
+        return None
+    label, text = _clean_quote_text(candidate)
+    if not text:
+        return None
+    shown_norm = " ".join(str(shown or "").split())
+    text_norm = " ".join(text.split())
+    if not text_norm or (shown_norm and text_norm in shown_norm):
+        return None
+    return {"label": label, "text": text}
+
+
+def _strip_upgrade_placeholder(text: str, has_quote: bool) -> str:
+    """Drop redundant Feishu card downgrade placeholder lines when real text or a quote is present."""
+    if has_quote and text.strip() == web_images.CARD_PLACEHOLDER_WORD:
+        return CARD_FALLBACK_DISPLAY
+    if "请升级至最新版本客户端" not in text:
+        return text
+    lines = text.split("\n")
+    kept = [line for line in lines if not _UPGRADE_LINE.fullmatch(line.strip())]
+    if len(kept) == len(lines):
+        return text
+    non_empty = [line for line in kept if line.strip()]
+    substantive = [line for line in non_empty if not line.strip().startswith("附件：")]
+    if substantive:
+        return re.sub(r"\n{3,}", "\n\n", "\n".join(kept)).strip()
+    if has_quote:
+        attach = "\n".join(non_empty)
+        return f"{CARD_FALLBACK_DISPLAY}\n{attach}" if attach else CARD_FALLBACK_DISPLAY
+    return text
+
+
+def said(row, record=None, origins=None, *, prompt: str = "", include_topic_root: bool = False) -> dict:
+    """The fields the page reads of the owner line ``row`` (a history row): {by, via?, display?, edited?, answers?, note?, quote?}.
     ``record``: the question record an answer's line answers (``answer_record``), None when it is not one or none matched;
-    ``origins``: an ``Origins`` for the hand-ons (without it, a hand-on is the owner's)."""
+    ``origins``: an ``Origins`` for the hand-ons (without it, a hand-on is the owner's); ``prompt``: the paired task's
+    prompt_text so handoff attached materials can be shown as a quote without leaking Bridge instructions or local paths."""
     body = str(row.get("display_content") or row.get("content") or "")
     message_id = str(row.get("message_id") or "")
     text = body.lstrip()
@@ -112,6 +260,13 @@ def said(row, record=None, origins=None) -> dict:
         # butler read it): the page shows the edited text alone, marked edited; the line itself is what the
         # model was sent and is not changed.
         out["display"], out["edited"] = text.split(EDIT_HEAD, 1)[1].strip(), True
+    shown = clean_card_markup(out["display"] if "display" in out else body)
+    quote = extract_quote(row, prompt=prompt, shown=shown, include_topic_root=include_topic_root)
+    shown = _strip_upgrade_placeholder(shown, quote is not None)
+    if shown != body or "display" in out:
+        out["display"] = shown
+    if quote is not None:
+        out["quote"] = quote
     if out.get("display") == body:
         out.pop("display")
     return out

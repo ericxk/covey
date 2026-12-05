@@ -89,6 +89,33 @@ class TopicTitleTest(unittest.TestCase):
         self.assertEqual([shown_title(text) for text in ("13:15 a,b", "https://x.y/z", "好, 那就", "T419: 修正")],
                          ["13:15 a,b", "https://x.y/z", "好，那就", "T419：修正"])
 
+    def test_fallback_to_job_user_text_and_gist_and_clean_markup(self):
+        from support.records import write_job
+
+        write_topic(self.state, {"topic_number": 901, "chat_id": "oc_dm"}, topic_id="t901")
+        write_job(
+            self.state, "edit-om_1-99", topic_id="t901", chat_id="oc_dm", job_id=1, status="running",
+            user_text=(
+                "【用户编辑了刚才的消息】修改后的全文如下，以它为准；按原文已经做了的部分，需要时调整：\n\n"
+                "**专项 · 负责人** <font color='grey'>回你 16:07</font>「排查问题」"
+            ),
+        )
+        self.assertEqual(topic_title(self.state, "t901"), "专项 · 负责人 回你 16:07「排查问题」")
+
+        write_topic(self.state, {"topic_number": 902, "chat_id": "oc_dm"}, topic_id="t902")
+        self.history("t902", {"role": "user", "content": "请升级至最新版本客户端，以查看内容\n附件：图片 1 张\n帮我排查右侧空白"})
+        self.assertEqual(topic_title(self.state, "t902"), "帮我排查右侧空白")
+
+        write_topic(self.state, {"topic_number": 903, "chat_id": "oc_dm"}, topic_id="t903")
+        self.history("t903", {"role": "user", "content": "请升级至最新版本客户端，以查看内容\n附件：图片 1 张"})
+        self.assertEqual(topic_title(self.state, "t903"), "附件：图片 1 张")
+
+        write_topic(self.state, {"topic_number": 904, "chat_id": "oc_dm"}, topic_id="t904")
+        (self.state / "topics" / "t904" / "gist.json").write_text(
+            json.dumps({"essence": "排查右侧空白问题"}, ensure_ascii=False)
+        )
+        self.assertEqual(topic_title(self.state, "t904"), "排查右侧空白问题")
+
 
 if __name__ == "__main__":
     unittest.main()

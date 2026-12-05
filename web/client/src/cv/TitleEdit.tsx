@@ -6,9 +6,10 @@ import React, { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import { PROJECT_AVATARS, PROJECT_TITLE_MAX, TOPIC_TITLE_MAX, type ProjectAvatarName, type SnapshotProject, type SnapshotTopic } from '@shared/api.interface';
-import { newOpId, useSettings } from '@client/src/hooks/use-workbench';
+import { newOpId, useSettings, useTurns } from '@client/src/hooks/use-workbench';
 import { sendOp } from './sendOp';
 import { canDo } from './webOps';
+import { topicDisplayTitle } from './topicText';
 import { RENAME_MS, type RenameIntent } from '@client/src/data/topicRename';
 
 /** 刚改的名字（侧栏叠到冻住的快照上画，data/topicRename.ts）：没办成就去掉 */
@@ -420,7 +421,9 @@ export const ProjectTitleEdit: React.FC<{
 export const TitleEdit: React.FC<{ t: SnapshotTopic }> = ({ t }) => {
   const can: boolean = useCanRename() && t.kind === 'topic';
   const [editing, setEditing] = useState<boolean>(false);
-  if (!can) return <>{t.title}</>;
+  const { data: turnsData } = useTurns(t.key, !t.title);
+  const shown: string = topicDisplayTitle(t, turnsData?.turns ?? []);
+  if (!can) return <>{shown || '未命名话题'}</>;
   if (editing) return <RenameInput t={t} onDone={() => setEditing(false)} hint />;
   return (
     <span
@@ -436,7 +439,7 @@ export const TitleEdit: React.FC<{ t: SnapshotTopic }> = ({ t }) => {
         }
       }}
     >
-      {t.title}
+      {shown || <span className="rn-empty">未命名话题</span>}
     </span>
   );
 };

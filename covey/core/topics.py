@@ -449,10 +449,26 @@ def topic_title(state_dir: Path, topic_id: str) -> str:
         return ""
     title = custom if isinstance(custom, str) and custom.strip() else origin.get("title") if isinstance(origin, dict) else None
     title = title.strip().split("\n")[0] if isinstance(title, str) else ""
-    title = shown_title(title or request_line(_first_user_message(path.parent / "history.jsonl")))
+    title = shown_title(title or request_line(_first_user_message(path.parent / "history.jsonl"))
+                        or _fallback_topic_title(state_dir, topic_id))
     if title:
         _titles[key] = (stamp, title)  # A topic without one yet is read again: its first message may come.
     return title
+
+
+def _fallback_topic_title(state_dir: Path, topic_id: str) -> str:
+    """Fallback title when topic.json and history.jsonl have no user line: first job's title/user_text, else gist."""
+    for record in topic_job_records(state_dir, topic_id):
+        for candidate in (record.get("title"), record.get("user_text")):
+            line = request_line(candidate)
+            if line:
+                return line
+    gist = read_object(state_dir / "topics" / topic_id / "gist.json")
+    for field in ("essence", "goal"):
+        line = request_line(gist.get(field))
+        if line:
+            return line
+    return ""
 
 
 def _first_user_message(path: Path) -> str:

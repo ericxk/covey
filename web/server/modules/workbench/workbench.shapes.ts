@@ -44,6 +44,7 @@ import {
   type TurnAutoRetry,
   type TurnFailure,
   type TurnProgressNote,
+  type TurnQuote,
   type TurnWake,
 } from '@shared/api.interface';
 import { finite, isObj, obj, str, unescapeHtml } from './workbench.util';
@@ -146,6 +147,19 @@ export function wakeOf(v: unknown): TurnWake | undefined {
   if (!isObj(v)) return undefined;
   const o: Record<string, unknown> = obj(v);
   return { why: str(o.why), text: str(o.text) };
+}
+
+const QUOTE_TEXT_MAX = 8000;
+const QUOTE_LABEL_MAX = 40;
+
+/** 一轮附带的引用或转发内容 {label?, text}；形状不对或正文为空时返回 undefined */
+export function quoteOf(v: unknown): TurnQuote | undefined {
+  if (!isObj(v)) return undefined;
+  const o: Record<string, unknown> = obj(v);
+  const text: string = str(o.text).trim().slice(0, QUOTE_TEXT_MAX);
+  if (!text) return undefined;
+  const label: string = Array.from(str(o.label).trim()).slice(0, QUOTE_LABEL_MAX).join('');
+  return { ...(label ? { label } : {}), text };
 }
 
 export function gistOf(v: unknown): TopicGist | undefined {

@@ -1411,6 +1411,90 @@
   border-radius: 8px;
 }
 
+.cv .a-ov.ov2 {
+  background: none;
+  border: 0;
+  border-radius: 0;
+  overflow: visible;
+}
+
+.cv .a-ov.ov2 .ov2-goal {
+  margin: 0 0 8px;
+  padding: 0 2px;
+}
+
+.cv .a-ov.ov2 .ov2-band {
+  background: var(--bg-subtle);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  box-shadow: none;
+  padding: 12px 16px;
+}
+
+.cv .rn-empty {
+  color: var(--t3);
+  font-weight: 400;
+}
+
+.cv .um.has-quote > .um-tx {
+  flex-basis: 100%;
+}
+
+.cv .um-quote {
+  margin-top: 8px;
+  padding: 8px 10px;
+  border-left: 2px solid var(--line2);
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--bg-canvas) 65%, transparent);
+}
+
+.cv .um-quote-head {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--t3);
+  margin-bottom: 4px;
+}
+
+.cv .um-quote-body {
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--t2);
+}
+
+.cv .um-quote-body .mdans .prose {
+  font-size: 13px;
+  color: var(--t2);
+}
+
+.cv .um-quote-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 24px;
+  margin-top: 4px;
+  padding: 2px 4px;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  color: var(--t3);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.cv .um-quote-toggle:hover {
+  color: var(--t1);
+}
+
+.cv .um-quote-toggle:focus-visible {
+  outline: 2px solid var(--a1);
+  outline-offset: 2px;
+}
+
+.cv .um-quote-toggle svg {
+  width: 13px;
+  height: 13px;
+}
+
 /* ---------- 7. 跨天日期分隔线 / 群聊提示 / 运行中换配置守卫 ---------- */
 .cv .daysep {
   display: flex;
@@ -3149,5 +3233,10 @@
 
   .cv.cv .nb-board .a-tbadge {
     min-width: calc(var(--tw, 4) * 1ch + 8px);
+  }
+
+  .cv .um-quote-toggle {
+    min-height: 44px;
+    padding: 8px 6px;
   }
 }

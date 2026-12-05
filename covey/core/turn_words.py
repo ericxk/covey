@@ -72,18 +72,40 @@ def answer_head(status: str) -> str:
 
 # A Markdown code fence's own line (```, ```PLAIN_TEXT, ~~~python): no words of the request, only around them.
 _FENCE = re.compile(r"(`{3,}|~{3,})[\w+.\- ]*")
+_FONT_TAG = re.compile(r"</?font(?:\s[^>]*)?>", re.I)
+_BOLD_WRAP = re.compile(r"\*\*([^*\n]+)\*\*")
+_UPGRADE_PLACEHOLDER = re.compile(r"请升级至最新版本客户端[，,]?\s*以查看内容[。.]?")
+_HR_LINE = re.compile(r"[-*_]{3,}")
+_WRAP_PREFIXES = ("【用户编辑了刚才的消息】", "【用户撤回了刚才那条补充】", "用户对当前提问的反馈")
 
 
 def request_line(text):
     """The round's request in one line: its first line that says something, not a heading the Bridge or a form put
-    before the words ("用户补充回答：", a line ending in a colon of a few characters) nor a code fence's own line (a
-    message pasted inside ```PLAIN_TEXT read "```PLAIN_TEXT" as T272's title; the words inside the fence are the
-    request)."""
-    for line in str(text or "").split("\n"):
-        line = line.strip()
-        if line and not (line.endswith(("：", ":")) and len(line) <= 12) and not _FENCE.fullmatch(line):
-            return line
-    return ""
+    before the words ("用户补充回答：", a line ending in a colon of a few characters), not an edit/recall wrapper or
+    Feishu card downgrade placeholder, nor a code fence's own line (a message pasted inside ```PLAIN_TEXT read
+    "```PLAIN_TEXT" as a topic's title; the words inside the fence are the request)."""
+    fallback = ""
+    for raw in str(text or "").split("\n"):
+        line = _FONT_TAG.sub("", raw).replace("\u2060", "").replace("\u200b", "").replace("\ufeff", "").replace("\u00a0", " ").strip()
+        while line.startswith(">"):
+            line = line[1:].strip()
+        line = _BOLD_WRAP.sub(r"\1", line).strip()
+        if not line or _FENCE.fullmatch(line) or _HR_LINE.fullmatch(line) or _UPGRADE_PLACEHOLDER.fullmatch(line):
+            continue
+        if line.endswith(("：", ":")) and len(line) <= 12:
+            continue
+        if line.startswith(_WRAP_PREFIXES):
+            if line.endswith(("：", ":")):
+                continue
+            if not fallback:
+                fallback = line
+            continue
+        if line.startswith("附件："):
+            if not fallback:
+                fallback = line
+            continue
+        return line
+    return fallback
 
 
 def wait_words(seconds) -> str:

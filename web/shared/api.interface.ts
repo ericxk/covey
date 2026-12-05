@@ -447,6 +447,12 @@ export interface TurnRanWith {
   workspace?: string;
 }
 
+/** 一轮附带的引用、转发卡片或合并转发内容（可选，旧快照省略） */
+export interface TurnQuote {
+  label?: string;
+  text: string;
+}
+
 export interface TurnView {
   /** v58：在跑的这一轮已请求停止、还没停下（同话题 progress.stopping）：这一轮的“在做”写成“正在停…” */
   stopping?: boolean;
@@ -469,6 +475,8 @@ export interface TurnView {
   display?: string;
   edited?: boolean;
   note?: string;
+  /** 附带的引用消息、转发卡片或合并转发原文（可选，旧快照省略） */
+  quote?: TurnQuote;
   /** v4 新增，可选 */
   answers?: TurnAnswer[];
   failure?: TurnFailure;

@@ -4,11 +4,15 @@ it (show_steer_receipt) and its buttons, 检查状态, 重新排队, 打断它�
 SteerReceiptFlow is a part of app/steer/steering.py's Steering."""
 from __future__ import annotations
 
+import json
 import time
+from collections import deque
+from pathlib import Path
 
 from covey.cards.steer_receipts import INTERRUPT_KIND, REQUEUE_KIND, receipt_card, requeuing, stage_line
 from covey.core import butler_opened
 from covey.core.deliveries import REQUEUE, offers, on_arrival, read_delivery, reconcile, update_delivery
+from covey.core.history_storage import append_history, history_lines
 from covey.core.jobs import find_job_record
 from covey.core.statuses import RUNNING
 from covey.core.locks import resource_lock
@@ -189,6 +193,34 @@ class SteerReceiptFlow:
             update_delivery(path, requeue_state="")
             raise ValueError("重新排队未成功，请直接在本话题再发送一次")
         saved = update_delivery(path, requeue_state="queued", requeued_job_id=job.job_id) or record
+        new_mid = str(job.message_id or "")
+        origin_mid = str(record.get("mid") or "")
+        history_path = getattr(ctx, "history_path", None)
+        shown_text = str(record["shown"]) if record.get("shown") else str(again["text"])
+        if shown_text and isinstance(history_path, Path) and history_path.parent.exists():
+            try:
+                known_mids = {mid for mid in (new_mid, origin_mid) if mid}
+                seen = False
+                if history_path.exists():
+                    stream = history_lines(history_path)
+                    try:
+                        tail = deque(stream, maxlen=50)
+                    finally:
+                        stream.close()
+                    for raw_line in tail:
+                        try:
+                            row = json.loads(raw_line)
+                        except ValueError:
+                            continue
+                        if isinstance(row, dict) and row.get("role") == "user" and str(row.get("message_id") or "") in known_mids:
+                            seen = True
+                            break
+                if not seen:
+                    meta = {"message_id": new_mid, **({"chat_id": chat} if chat else {}),
+                            **({"sender_id": again["sender_id"]} if again.get("sender_id") else {})}
+                    append_history(history_path, "user", shown_text, meta)
+            except OSError as exc:
+                self.runtime.log(f"requeued user history not recorded: {type(exc).__name__}")
         if top:
             # Its DONE said it went into the task that then never read it: the turn of its own says it from now on.
             try:
@@ -196,7 +228,6 @@ class SteerReceiptFlow:
                                        f"requeued job=#{job.job_id}", self.runtime.log)
             except Exception as exc:  # noqa: BLE001 - job is already queued and recorded
                 self.runtime.log(f"requeued reaction not cleared: {type(exc).__name__}")
-        origin_mid = str(record.get("mid") or "")
         if butler_opened.handed_on(origin_mid):
             try:
                 butler_opened.record_requeued(ctx.state_dir, origin_mid, job.job_id, job.message_id)
