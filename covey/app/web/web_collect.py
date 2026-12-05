@@ -26,6 +26,7 @@ from covey.core import owner_send as owner_send_records
 from covey.core import topic_pins
 from covey.core import memory as core_memory
 from covey.core import progress as turn_progress
+from covey.core.attachments import split_message_words
 from covey.core.history_storage import history_lines
 from covey.core.butler import butler_topic_id
 from covey.core.butler import enabled as butler_on
@@ -115,8 +116,9 @@ UNSTARTED_WORDS = "没开工，已取消"  # The line under the owner's words wh
 # The line under the owner's words whose task waits for 开始 on its launch card (``start_turn``); the page puts 等你： before it.
 START_WORDS = "在启动卡上点开始，这一轮才会开工"
 LIVE = ("running", "cancel_requested")  # The statuses whose turn has a topic.data progress.
-QUEUED_TEXT_CHARS = 300  # Max characters kept per queued follow-up preview in topic.queued_jobs (data contract v72).
+QUEUED_TEXT_CHARS = 4000  # Max characters kept per queued follow-up in topic.queued_jobs (data contract v75).
 QUEUED_JOBS_MAX = 20  # Max queued follow-ups carried in a topic snapshot.
+QUEUED_ATTACHMENTS_MAX = 6  # Max attachment summary lines kept per queued follow-up.
 REPLY_MESSAGE = re.compile(r"collab-([0-9a-f]{24})-reply-\d+(?:-r\d+)?")  # core/collab.py reply_message: the integrator's continuation turn.
 CONTINUED_WORDS = "（协作的答复到齐，接着汇总）"  # What the page shows of the long prompt the Bridge wrote for that turn.
 NOTES_SHOWN = 10  # The newest milestones and decisions a project item carries (its 进度 tab on the page, docs/web.md 专项条目).
@@ -213,7 +215,7 @@ def active_live_job(records, questions):
 
 
 def queued_jobs_of(records, active, butler=False) -> tuple:
-    """(oldest QUEUED_JOBS_MAX queued user jobs behind ``active``, total count) for ``topic.queued_jobs`` (data contract v72)."""
+    """(oldest QUEUED_JOBS_MAX queued user jobs behind ``active``, total count) for ``topic.queued_jobs`` (data contract v75)."""
     if butler or active is None:
         return [], 0
     out = []
@@ -226,16 +228,29 @@ def queued_jobs_of(records, active, butler=False) -> tuple:
         jid = str(record.get("job_id") or "")
         if not jid:
             continue
-        text = web_images.clean_card_fallback(web_images.scrub(str(record.get("user_text") or ""))).strip()
-        if not text:
+        words_raw, extra_raw = split_message_words(str(record.get("user_text") or ""))
+        words = web_images.clean_card_fallback(web_images.scrub(words_raw)).strip()
+        att_lines = [line.strip() for line in web_images.clean_card_fallback(web_images.scrub(extra_raw)).splitlines()
+                     if line.strip()][:QUEUED_ATTACHMENTS_MAX] if extra_raw else []
+        if not words and not att_lines:
             continue
-        clipped = text[:QUEUED_TEXT_CHARS - 1].rstrip() + "…" if len(text) > QUEUED_TEXT_CHARS else text
-        out.append({
+        body_empty = not words and bool(att_lines)
+        shown = "；".join(att_lines) if body_empty else words
+        truncated = not body_empty and len(shown) > QUEUED_TEXT_CHARS
+        clipped = shown[:QUEUED_TEXT_CHARS - 1].rstrip() + "…" if truncated else shown
+        item = {
             "job_id": jid,
             "message_id": mid,
             "text": clipped,
             "created_at": epoch_seconds(record.get("created_at")) or epoch_seconds(record.get("updated_at")) or 0,
-        })
+        }
+        if truncated:
+            item["truncated"] = True
+        if att_lines:
+            item["attachments"] = att_lines
+        if body_empty:
+            item["body_empty"] = True
+        out.append(item)
     return out[:QUEUED_JOBS_MAX], len(out)
 
 

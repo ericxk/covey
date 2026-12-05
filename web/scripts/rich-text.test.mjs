@@ -18,6 +18,12 @@ test('代码块里的空行原样留着', () => {
 test('空的就是空串', () => {
   assert.equal(tidyMarkdown('\n\n'), '');
 });
+test('词中下划线转义会被清理，代码块、行内代码与有意斜体转义原样保留', () => {
+  assert.equal(tidyMarkdown('帮我看一下 case009\\_a6c4733dad91 和 foo\\_bar\\_baz'), '帮我看一下 case009_a6c4733dad91 和 foo_bar_baz');
+  assert.equal(tidyMarkdown('行内 `keep\\_me` 与正文 case009\\_a6c4733dad91'), '行内 `keep\\_me` 与正文 case009_a6c4733dad91');
+  assert.equal(tidyMarkdown('```py\nx = "case009\\_keep"\n```\n\n外面的 case009\\_clean'), '```py\nx = "case009\\_keep"\n```\n\n外面的 case009_clean');
+  assert.equal(tidyMarkdown('保留 \\_斜体\\_ 不动'), '保留 \\_斜体\\_ 不动');
+});
 
 // T789（用户截图 T774）：发完一段多行长消息，输入框清空了却还卡在近半屏高。Composer 在 useLayoutEffect 里按编辑区的 scrollHeight 定高；
 // RichText 把外面换的字（发出后清空、换话题的草稿）写进编辑器要早于它，才量得到新字的高。React 先跑子组件的 layout effect、再跑父组件的，

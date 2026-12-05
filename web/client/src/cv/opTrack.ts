@@ -156,6 +156,22 @@ export function expectation(body: Pick<OutboxRequest, 'op_id' | 'kind' | 'topic_
         return !!v.snap && (!t || !LIVE_TONES.has(t.tone ?? '')) && !v.snap.questions.some((q) => q.topic_key === key);
       };
     }
+    case 'queue_edit': {
+      const editJob: string = bodyOf(p, 'job_id');
+      const nextText: string = bodyOf(p, 'text');
+      const key: string = body.topic_key ?? '';
+      if (!editJob) return null;
+      const matched = (jobs: ReadonlyArray<{ job_id: string; text: string; body_empty?: true }> | undefined): boolean => {
+        const hit = (jobs ?? []).find((q) => q.job_id === editJob);
+        if (!hit) return true;
+        return nextText ? hit.text.trim() === nextText : hit.body_empty === true;
+      };
+      return (v: View): boolean => {
+        if (v.turns) return matched(v.turns.topic.queued_jobs);
+        const t = v.snap?.topics.find((x) => x.key === key);
+        return !!v.snap && matched(t?.queued_jobs);
+      };
+    }
     case 'recover': {
       const action: string = bodyOf(p, 'action');
       if (action === 'stop_auto_retry') return null;
@@ -236,6 +252,25 @@ export function optimisticTopic(body: Pick<OutboxRequest, 'kind'> & Partial<Pick
     }
     if (t.progress?.stopping || !LIVE_TONES.has(t.tone ?? '')) return null;
     return { ...t, progress: { ...(t.progress ?? {}), stopping: true } };
+  }
+  if (body.kind === 'queue_edit') {
+    const editJob: string = bodyOf(body.payload, 'job_id');
+    if (!editJob || typeof body.payload?.text !== 'string') return null;
+    if (!t.queued_jobs?.some((q) => q.job_id === editJob)) return null;
+    const nextText: string = body.payload.text.trim();
+    const next = t.queued_jobs.map((q) => {
+      if (q.job_id !== editJob) return q;
+      const out = { ...q };
+      if (nextText) {
+        out.text = nextText;
+        delete out.body_empty;
+      } else if (out.attachments?.length) {
+        out.text = out.attachments.join('；');
+        out.body_empty = true;
+      }
+      return out;
+    });
+    return { ...t, queued_jobs: next };
   }
   if (body.kind === 'answer') {
     const p: Record<string, unknown> = (body.payload ?? {}) as Record<string, unknown>;

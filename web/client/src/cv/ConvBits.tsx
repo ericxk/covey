@@ -1,15 +1,12 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { useQueryClient, type QueryClient } from '@tanstack/react-query';
-import { ListEnd, Paperclip, X } from 'lucide-react';
-import { toast } from 'sonner';
-import type { OutboxRequest, OutboxView, QueuedJobView, SnapshotTopic, StopPayload, TurnView } from '@shared/api.interface';
-import { newOpId } from '@client/src/hooks/use-workbench';
-import { sendOp, useTrackedOp, type OpResult } from './sendOp';
+import React, { useEffect, useState } from 'react';
+import { Paperclip } from 'lucide-react';
+import type { OutboxView, QueuedJobView, SnapshotTopic, TurnView } from '@shared/api.interface';
+import { useTrackedOp } from './sendOp';
 import { keepLocalImages, localImagesOf, removePending, useDraft, usePending, type LocalImage, type Pending, type PendingFile } from '@client/src/lib/conv-store';
 import { ageMs, fmtWindow, shortWhen } from './format';
 import { Md } from './Md';
 import { QuestionPanel, type QuestionForm } from './Question';
-import { bubbleWords, opWords } from './opWords';
+import { bubbleWords } from './opWords';
 import { progressNote, saidLabel, shownText } from './topicText';
 import { Dot, useTick } from './ui';
 import { oneLine, type Mark } from './jumpMarks';
@@ -98,148 +95,6 @@ const PendingBubble: React.FC<{ p: Pending; row: OutboxView | undefined; onClose
     </div>
   );
 };
-
-/** 刚按排队模式发出去、还没落进 topic.queued_jobs 的乐观条目 */
-const QueuedPendingRow: React.FC<{ idx: number; p: Pending; row: OutboxView | undefined; onClose: () => void }> = ({ idx, p, row, onClose }) => {
-  const tr = useTrackedOp(p.id);
-  const w = bubbleWords(p, row, tr);
-  const failed: boolean = w.tone === 'bad';
-  const preview: string = p.text.replace(/\s+/gu, ' ').trim() || (p.files?.length ? `（${p.files.length} 个附件）` : '（空）');
-  const note: string = failed ? w.text : w.tone === 'ok' ? '已入队' : '排队中…';
-  return (
-    <div className={`qs-row pending${failed ? ' bad' : ''}`} data-testid="queued-pending-row">
-      <span className="qs-n">{idx}</span>
-      <span className="qs-tx" title={preview}>{preview}</span>
-      <span className="qs-st" role={failed ? 'alert' : undefined}>{note}</span>
-      {failed ? (
-        <button type="button" className="qs-x" aria-label="关闭" onClick={onClose}>
-          <X aria-hidden="true" />
-        </button>
-      ) : null}
-    </div>
-  );
-};
-
-/** 输入框上沿的待执行队列条（v72）：展示排在当前运行轮次后面的消息，支持单条撤回而不打断当前任务 */
-export const QueuedStrip: React.FC<{
-  topicKey: string;
-  jobs: readonly QueuedJobView[];
-  total?: number;
-  outbox: readonly OutboxView[];
-  running: boolean;
-  roomLead?: boolean;
-  canWithdraw: boolean;
-}> = React.memo(function QueuedStrip({ topicKey, jobs, total: serverTotal, outbox, running, roomLead = false, canWithdraw }) {
-  const qc: QueryClient = useQueryClient();
-  const pending: Pending[] = usePending(topicKey);
-  const [withdrawing, setWithdrawing] = useState<Record<string, string>>({});
-  const alive = useRef<boolean>(true);
-  useEffect(() => {
-    alive.current = true;
-    return () => { alive.current = false; };
-  }, []);
-  const queuedPending: Pending[] = pending.filter((p: Pending) =>
-    p.delivery === 'queue' && (running || jobs.length > 0) && !jobs.some((j: QueuedJobView) => j.message_id === `web-${p.id}`));
-
-  useEffect(() => {
-    setWithdrawing((cur: Record<string, string>) => {
-      let changed = false;
-      const next: Record<string, string> = {};
-      for (const [jid, opId] of Object.entries(cur)) {
-        if (jobs.some((j: QueuedJobView) => j.job_id === jid)) next[jid] = opId;
-        else changed = true;
-      }
-      return changed ? next : cur;
-    });
-  }, [jobs]);
-
-  const busyFromOutbox = new Set<string>(
-    outbox
-      .filter((o: OutboxView) => o.kind === 'stop' && o.state === 'new' && typeof o.payload?.job_id === 'string' && o.payload.job_id)
-      .map((o: OutboxView) => String(o.payload.job_id)),
-  );
-
-  const release = (jobId: string, opId: string): void => {
-    if (!alive.current) return;
-    setWithdrawing((cur: Record<string, string>) => {
-      if (cur[jobId] !== opId) return cur;
-      const rest: Record<string, string> = { ...cur };
-      delete rest[jobId];
-      return rest;
-    });
-  };
-
-  const withdraw = (job: QueuedJobView): void => {
-    if (withdrawing[job.job_id] || busyFromOutbox.has(job.job_id)) return;
-    const id: string = newOpId();
-    setWithdrawing((cur: Record<string, string>) => ({ ...cur, [job.job_id]: id }));
-    const body: OutboxRequest = {
-      op_id: id,
-      kind: 'stop',
-      topic_key: topicKey,
-      payload: { job_id: job.job_id, ...(roomLead ? { room: true } : {}) } satisfies StopPayload,
-    };
-    void sendOp(body, qc, undefined, () => !alive.current).then(async (r: OpResult) => {
-      if (r.phase === 'unsent') {
-        if (alive.current) toast.error(opWords('unsent', r.message));
-      } else if (r.phase === 'timeout') {
-        if (alive.current) toast.error(opWords('timeout'));
-      } else if (r.phase === 'done') {
-        await r.settled;
-      }
-      release(job.job_id, id);
-    });
-  };
-
-  const shownCount: number = jobs.length + queuedPending.length;
-  if (!shownCount) return null;
-  const fullTotal: number = Math.max(serverTotal ?? 0, jobs.length) + queuedPending.length;
-  const titleText: string = serverTotal && serverTotal > jobs.length
-    ? `待执行队列 · 共 ${fullTotal} 条（仅显示前 ${jobs.length} 条）`
-    : `待执行队列 · ${shownCount} 条`;
-
-  return (
-    <div className="qstrip" role="region" aria-label="待执行队列" data-testid="queued-strip">
-      <div className="qs-hd">
-        <ListEnd aria-hidden="true" />
-        <span className="qs-title">{titleText}</span>
-        <span className="qs-sub">当前轮结束后按顺序执行</span>
-      </div>
-      <div className="qs-list">
-        {jobs.map((job: QueuedJobView, i: number) => {
-          const busy: boolean = !!withdrawing[job.job_id] || busyFromOutbox.has(job.job_id);
-          const oneLineText: string = job.text.replace(/\s+/gu, ' ').trim();
-          return (
-            <div className="qs-row" key={job.job_id} data-testid={`queued-job-${job.job_id}`}>
-              <span className="qs-n">{i + 1}</span>
-              <span className="qs-tx" title={job.text}>{oneLineText}</span>
-              {canWithdraw ? (
-                <button
-                  type="button"
-                  className="qs-del"
-                  disabled={busy}
-                  onClick={() => withdraw(job)}
-                  aria-label={`撤回第 ${i + 1} 条排队消息`}
-                >
-                  {busy ? '撤回中…' : '撤回'}
-                </button>
-              ) : null}
-            </div>
-          );
-        })}
-        {queuedPending.map((p: Pending, i: number) => (
-          <QueuedPendingRow
-            key={p.id}
-            idx={jobs.length + i + 1}
-            p={p}
-            row={outbox.find((o: OutboxView) => o.op_id === p.id)}
-            onClose={() => removePending(topicKey, [p.id])}
-          />
-        ))}
-      </div>
-    </div>
-  );
-});
 
 /**
  * 刚发出的那几句（T1081：单独订阅 pending，不带着整段对话重画）：发话时只有这一块跟着变。认回显（你那一行回来了、大厅里落成 ob-<op_id>、

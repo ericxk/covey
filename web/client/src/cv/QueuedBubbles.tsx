@@ -1,0 +1,803 @@
+import React, { Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import { useQueryClient, type QueryClient } from '@tanstack/react-query';
+import { AlertCircle, Check, ChevronDown, ChevronUp, Code2, Copy, CornerDownLeft, Maximize2, Minimize2, Paperclip, Pencil, Type, X } from 'lucide-react';
+import { toast } from 'sonner';
+import { ErrorBoundary } from 'react-error-boundary';
+import type { OutboxRequest, OutboxView, QueueEditPayload, QueuedJobView, StopPayload } from '@shared/api.interface';
+import { newOpId } from '@client/src/hooks/use-workbench';
+import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
+import { copyText } from '@client/src/lib/clipboard';
+import { localImagesOf, removePending, usePending, type LocalImage, type Pending, type PendingFile } from '@client/src/lib/conv-store';
+import { sendOp, useTrackedOp, type OpResult } from './sendOp';
+import { bubbleWords, opWords } from './opWords';
+import { Md } from './Md';
+import { SentImages } from './TurnImages';
+import { BREAK_KEY, QUEUE_KEY, SEND_KEY, enterAction, lineBreak, listEnter, listIndent } from './composerText';
+import { pref } from './lib';
+import type { EditHandle } from './RichText';
+import './queuedBubbles.css';
+
+const loadRich = (): Promise<typeof import('./RichText')> => import('./RichText');
+const RichLazy = React.lazy(() => loadRich().then((m) => ({ default: m.RichText })));
+
+const QUEUE_EDIT_MAX_CHARS = 20000;
+const BUBBLE_FOLD_PX = 260;
+
+const touchFirst = (): boolean =>
+  typeof window !== 'undefined' && !!window.matchMedia?.('(hover: none) and (pointer: coarse)').matches;
+
+const hasSelectionText = (): boolean => {
+  if (typeof window === 'undefined') return false;
+  return !!window.getSelection?.()?.toString().trim();
+};
+
+/** 历史遗留带词中下划线转义的文本在进入编辑框前顺手清理（代码块与行内代码不动） */
+export function cleanQueuedEscapes(md: string): string {
+  let fence = false;
+  return md.split('\n').map((line: string) => {
+    if (/^\s*(```|~~~)/u.test(line)) fence = !fence;
+    if (fence) return line;
+    return line.split(/(`[^`]*`)/u).map((part: string) => (
+      part.startsWith('`') ? part : part.replace(/(?<=[\p{L}\p{N}])\\_(?=[\p{L}\p{N}])/gu, '_')
+    )).join('');
+  }).join('\n');
+}
+
+interface EditingSession {
+  jobId: string;
+  orderIndex: number;
+  totalAtOpen: number;
+  initialText: string;
+  attachments: string[];
+  hasAttachments: boolean;
+}
+
+/** 排队气泡内原地展开、支持全屏放大的富文本/源码编辑器 */
+const QueuedEditor: React.FC<{
+  session: EditingSession;
+  liveIndex: number;
+  gone: boolean;
+  saving: boolean;
+  saveError: string;
+  onSave: (text: string) => void;
+  onCancel: () => void;
+  onCopyToComposer?: (text: string) => void;
+}> = ({ session, liveIndex, gone, saving, saveError, onSave, onCancel, onCopyToComposer }) => {
+  const desktop: boolean = useIsDesktop();
+  const [draft, setDraft] = useState<string>(session.initialText);
+  const [expanded, setExpanded] = useState<boolean>(false);
+  const [source, setSource] = useState<boolean>(() => pref('composer_source', '0') === '1');
+  const [richOnPhone, setRichOnPhone] = useState<boolean>(false);
+  const [richBroken, setRichBroken] = useState<boolean>(false);
+  const [richLive, setRichLive] = useState<boolean>(false);
+  const richRef = useRef<EditHandle | null>(null);
+  const areaRef = useRef<HTMLTextAreaElement | null>(null);
+  const caretRef = useRef<{ start: number; end: number } | null>(null);
+  const scrimDownRef = useRef<boolean>(false);
+
+  const wantRich: boolean = !source && !richBroken && (desktop || richOnPhone);
+  const useRich: boolean = wantRich && richLive;
+  const sendOnEnter: boolean = !expanded && desktop && !touchFirst();
+  const displayIndex: number = liveIndex >= 0 ? liveIndex : session.orderIndex;
+
+  useEffect(() => {
+    if (!wantRich) setRichLive(false);
+  }, [wantRich]);
+
+  const focusEditor = useCallback((): void => {
+    if (useRich) richRef.current?.focus();
+    else {
+      const el: HTMLTextAreaElement | null = areaRef.current;
+      if (!el) return;
+      el.focus();
+      const end: number = el.value.length;
+      el.setSelectionRange(end, end);
+    }
+  }, [useRich]);
+
+  useEffect(() => {
+    const raf: number = window.requestAnimationFrame(focusEditor);
+    return () => window.cancelAnimationFrame(raf);
+  }, [expanded, source, useRich, focusEditor]);
+
+  useLayoutEffect(() => {
+    const el: HTMLTextAreaElement | null = areaRef.current;
+    if (!el || useRich) return;
+    if (expanded) {
+      el.style.height = '';
+    } else {
+      el.style.height = 'auto';
+      el.style.height = `${Math.max(76, Math.min(280, el.scrollHeight))}px`;
+    }
+    const c = caretRef.current;
+    if (c) {
+      el.setSelectionRange(c.start, c.end);
+      caretRef.current = null;
+    }
+  }, [draft, expanded, useRich]);
+
+  const currentText = (): string => (useRich ? (richRef.current?.flush?.() ?? draft) : draft);
+  const trimmedLen: number = draft.trim().length;
+  const tooLong: boolean = trimmedLen > QUEUE_EDIT_MAX_CHARS;
+  const canSave: boolean = !gone && !saving && !tooLong && (trimmedLen > 0 || session.hasAttachments);
+
+  const triggerSave = (): void => {
+    if (gone || saving) return;
+    const latest: string = currentText();
+    const clean: string = latest.trim();
+    if (!clean && !session.hasAttachments) {
+      toast.message('内容不能为空；如果不需要执行请点撤回');
+      return;
+    }
+    if (clean.length > QUEUE_EDIT_MAX_CHARS) {
+      toast.error(`内容超过 ${QUEUE_EDIT_MAX_CHARS} 字上限`);
+      return;
+    }
+    if (clean === session.initialText.trim()) {
+      onCancel();
+      return;
+    }
+    onSave(clean);
+  };
+
+  const handleEscape = (): void => {
+    if (saving) return;
+    if (expanded) {
+      setExpanded(false);
+      return;
+    }
+    onCancel();
+  };
+
+  const onRichKey = (e: KeyboardEvent): boolean => {
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      handleEscape();
+      return true;
+    }
+    if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey) {
+      e.preventDefault();
+      triggerSave();
+      return true;
+    }
+    return false;
+  };
+
+  const onTextareaKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>): void => {
+    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      handleEscape();
+      return;
+    }
+    if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey) {
+      e.preventDefault();
+      triggerSave();
+      return;
+    }
+    const act = enterAction(e, sendOnEnter, false);
+    if (act === 'send') {
+      e.preventDefault();
+      triggerSave();
+      return;
+    }
+    const el: HTMLTextAreaElement = e.currentTarget;
+    const start: number = el.selectionStart ?? draft.length;
+    const end: number = el.selectionEnd ?? draft.length;
+    if (act === 'break') {
+      const next = listEnter(draft, start, end);
+      if (next) {
+        e.preventDefault();
+        caretRef.current = { start: next.start, end: next.end };
+        setDraft(next.value);
+        return;
+      }
+      if (e.metaKey || e.ctrlKey) {
+        e.preventDefault();
+        const br = lineBreak(draft, start, end);
+        caretRef.current = { start: br.start, end: br.end };
+        setDraft(br.value);
+      }
+      return;
+    }
+    if (e.key === 'Tab') {
+      const next = listIndent(draft, start, end, e.shiftKey);
+      if (next) {
+        e.preventDefault();
+        caretRef.current = { start: next.start, end: next.end };
+        setDraft(next.value);
+      }
+    }
+  };
+
+  const copyDraft = async (): Promise<void> => {
+    const ok: boolean = await copyText(currentText(), { readonly: true });
+    if (ok) toast.success('已复制编辑中的内容');
+  };
+
+  const moveToComposer = (): void => {
+    if (!onCopyToComposer) return;
+    onCopyToComposer(currentText());
+    onCancel();
+  };
+
+  const titleText: string = session.totalAtOpen <= 1 && displayIndex === 0
+    ? '正在修改 · 下一轮执行'
+    : `正在修改 · 排队第 ${displayIndex + 1} 条`;
+
+  const hintText: string = !desktop
+    ? ''
+    : expanded
+      ? `${QUEUE_KEY} 保存 · ${SEND_KEY} 换行 · Esc 收回`
+      : `${SEND_KEY} 保存 · ${BREAK_KEY} 换行 · Esc 取消`;
+
+  const showCount: boolean = expanded || trimmedLen > 1200 || tooLong;
+
+  const editorCard = (
+    <div
+      className={`qbe${expanded ? ' expanded' : ''}${gone ? ' gone' : ''}`}
+      data-testid={expanded ? 'queued-editor-expanded' : 'queued-editor-inline'}
+      onClick={(e: React.MouseEvent) => e.stopPropagation()}
+    >
+      <div className="qbe-hd">
+        <span className="qbe-title">{titleText}</span>
+        {showCount ? (
+          <span className={`qbe-len${tooLong ? ' bad' : ''}`}>{trimmedLen} / {QUEUE_EDIT_MAX_CHARS}</span>
+        ) : null}
+        <span className="qbe-sp" />
+        {desktop ? (
+          <button
+            type="button"
+            className={`qbe-ic${source ? ' on' : ''}`}
+            onClick={() => {
+              const latest: string = currentText();
+              setDraft(latest);
+              setSource((v: boolean) => !v);
+            }}
+            aria-pressed={source}
+            aria-label={source ? '切换到富文本预览' : '切换到 Markdown 源码'}
+            title={source ? '切换到富文本预览' : '查看 Markdown 源码'}
+            data-testid="queued-editor-source"
+          >
+            <Code2 aria-hidden="true" />
+          </button>
+        ) : (
+          <button
+            type="button"
+            className={`qbe-ic${richOnPhone && !source ? ' on' : ''}`}
+            onClick={() => {
+              const latest: string = currentText();
+              setDraft(latest);
+              setSource(false);
+              setRichOnPhone((v: boolean) => !v);
+            }}
+            aria-pressed={richOnPhone && !source}
+            aria-label={richOnPhone ? '切换到纯文本输入' : '切换到富文本输入'}
+            title={richOnPhone ? '纯文本输入' : '富文本预览输入'}
+          >
+            <Type aria-hidden="true" />
+          </button>
+        )}
+        <button
+          type="button"
+          className={`qbe-ic${expanded ? ' on' : ''}`}
+          onClick={() => {
+            setDraft(currentText());
+            setExpanded((v: boolean) => !v);
+          }}
+          aria-pressed={expanded}
+          aria-label={expanded ? '收回到气泡编辑' : '放大编辑'}
+          title={expanded ? '收回到对话气泡（Esc）' : '放大编辑'}
+          data-testid="queued-editor-expand"
+        >
+          {expanded ? <Minimize2 aria-hidden="true" /> : <Maximize2 aria-hidden="true" />}
+        </button>
+        {expanded ? (
+          <button
+            type="button"
+            className="qbe-ic"
+            onClick={onCancel}
+            disabled={saving}
+            aria-label="关闭编辑"
+            title="放弃修改并关闭"
+          >
+            <X aria-hidden="true" />
+          </button>
+        ) : null}
+      </div>
+
+      {gone ? (
+        <div className="qbe-alert warn" role="alert" data-testid="queued-editor-gone">
+          <AlertCircle aria-hidden="true" />
+          <div className="qbe-alert-body">
+            <span>这条排队消息已经开始执行或被撤回，无法原地保存，你编辑的内容已保留。</span>
+            <div className="qbe-alert-acts">
+              <button type="button" className="qbe-mini" onClick={() => void copyDraft()}>
+                <Copy aria-hidden="true" /> 复制内容
+              </button>
+              {onCopyToComposer ? (
+                <button type="button" className="qbe-mini pri" onClick={moveToComposer}>
+                  <CornerDownLeft aria-hidden="true" /> 填入输入框
+                </button>
+              ) : null}
+              <button type="button" className="qbe-mini" onClick={onCancel}>关闭</button>
+            </div>
+          </div>
+        </div>
+      ) : saveError ? (
+        <div className="qbe-alert bad" role="alert" data-testid="queued-editor-error">
+          <AlertCircle aria-hidden="true" />
+          <div className="qbe-alert-body">
+            <span>{saveError}</span>
+            {onCopyToComposer ? (
+              <div className="qbe-alert-acts">
+                <button type="button" className="qbe-mini" onClick={() => void copyDraft()}>
+                  <Copy aria-hidden="true" /> 复制内容
+                </button>
+                <button type="button" className="qbe-mini" onClick={moveToComposer}>
+                  <CornerDownLeft aria-hidden="true" /> 填入输入框
+                </button>
+              </div>
+            ) : null}
+          </div>
+        </div>
+      ) : null}
+
+      <div className="qbe-body">
+        {useRich ? null : (
+          <textarea
+            ref={areaRef}
+            className="qbe-ta"
+            value={draft}
+            onChange={(e: React.ChangeEvent<HTMLTextAreaElement>) => setDraft(e.target.value)}
+            onKeyDown={onTextareaKeyDown}
+            placeholder={session.hasAttachments ? '补充说明（可留空，原附件会自动保留）' : '修改排队发送的内容…'}
+            aria-label="修改排队消息内容"
+            disabled={saving}
+            spellCheck={false}
+          />
+        )}
+        {wantRich ? (
+          <ErrorBoundary fallback={null} onError={() => { setRichBroken(true); setRichLive(false); }}>
+            <Suspense fallback={null}>
+              <RichLazy
+                ref={richRef}
+                value={draft}
+                onChange={setDraft}
+                placeholder={session.hasAttachments ? '补充说明（可留空，原附件会自动保留）' : '修改排队发送的内容…'}
+                onSubmit={() => triggerSave()}
+                sendOnEnter={sendOnEnter}
+                modQueue={false}
+                onFiles={() => undefined}
+                onKey={onRichKey}
+                className={expanded ? 'qbe-rich big' : 'qbe-rich'}
+                hidden={!richLive}
+                onShown={() => setRichLive(true)}
+              />
+            </Suspense>
+          </ErrorBoundary>
+        ) : null}
+      </div>
+
+      {session.attachments.length ? (
+        <div className="qbe-atts">
+          <Paperclip aria-hidden="true" />
+          <span>已保留原附件：{session.attachments.map((a: string) => a.replace(/^附件[：:]\s*/u, '')).join('；')}</span>
+        </div>
+      ) : null}
+
+      <div className="qbe-foot">
+        {hintText ? <span className="qbe-hint">{hintText}</span> : <span className="qbe-sp" />}
+        <div className="qbe-btns">
+          <button type="button" className="qbe-btn" onClick={onCancel} disabled={saving}>
+            取消
+          </button>
+          <button
+            type="button"
+            className="qbe-btn pri"
+            onClick={triggerSave}
+            disabled={!canSave}
+            data-testid="queued-editor-save"
+          >
+            <Check aria-hidden="true" />
+            <span>{saving ? '保存中…' : '保存'}</span>
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+
+  if (expanded && typeof document !== 'undefined') {
+    const host: Element = document.querySelector('.cv') ?? document.body;
+    return createPortal(
+      <div
+        className="qbe-scrim"
+        role="dialog"
+        aria-modal="true"
+        aria-label="放大编辑排队消息"
+        onPointerDown={(e: React.PointerEvent<HTMLDivElement>) => {
+          scrimDownRef.current = e.target === e.currentTarget;
+        }}
+        onClick={(e: React.MouseEvent<HTMLDivElement>) => {
+          const hitScrim: boolean = scrimDownRef.current && e.target === e.currentTarget;
+          scrimDownRef.current = false;
+          if (hitScrim && !saving) setExpanded(false);
+        }}
+      >
+        {editorCard}
+      </div>,
+      host,
+    );
+  }
+  return editorCard;
+};
+
+/** 单条已入队的待执行气泡 */
+const QueuedBubbleItem: React.FC<{
+  job: QueuedJobView;
+  index: number;
+  totalShown: number;
+  canEdit: boolean;
+  canWithdraw: boolean;
+  withdrawing: boolean;
+  editing: boolean;
+  onStartEdit: () => void;
+  onWithdraw: () => void;
+}> = ({ job, index, totalShown, canEdit, canWithdraw, withdrawing, editing, onStartEdit, onWithdraw }) => {
+  const bodyRef = useRef<HTMLDivElement | null>(null);
+  const [overflow, setOverflow] = useState<boolean>(false);
+  const [opened, setOpened] = useState<boolean>(false);
+
+  useLayoutEffect(() => {
+    const el: HTMLDivElement | null = bodyRef.current;
+    if (!el) return;
+    setOverflow(el.scrollHeight > BUBBLE_FOLD_PX);
+  }, [job.text, job.attachments]);
+
+  const editable: boolean = canEdit && !job.truncated && !withdrawing && !editing;
+  const statusLabel: string = totalShown === 1 ? '排队中 · 下轮执行' : `排队中 · 第 ${index + 1} 条`;
+
+  const onBubbleClick = (e: React.MouseEvent<HTMLDivElement>): void => {
+    if (!editable || hasSelectionText()) return;
+    const target = e.target as HTMLElement | null;
+    if (target?.closest('a, button')) return;
+    onStartEdit();
+  };
+
+  return (
+    <div className={`qb-wrap${index === 0 ? ' first' : ' later'}`} data-testid={`queued-job-${job.job_id}`}>
+      <div
+        className={`qb-bubble${editable ? ' editable' : ''}${overflow && !opened ? ' folded' : ''}`}
+        onClick={onBubbleClick}
+        title={editable ? '点击修改这条排队消息' : undefined}
+      >
+        <div ref={bodyRef} className="qb-body">
+          {job.body_empty && job.attachments?.length ? (
+            <div className="um-files">
+              {job.attachments.map((att: string, i: number) => (
+                <span className="um-file" key={`${i}-${att}`}>
+                  <Paperclip aria-hidden="true" /> {att}
+                </span>
+              ))}
+            </div>
+          ) : (
+            <>
+              <Md body={job.text} said />
+              {job.attachments?.length ? (
+                <div className="um-files">
+                  {job.attachments.map((att: string, i: number) => (
+                    <span className="um-file" key={`${i}-${att}`}>
+                      <Paperclip aria-hidden="true" /> {att}
+                    </span>
+                  ))}
+                </div>
+              ) : null}
+            </>
+          )}
+        </div>
+        {overflow ? (
+          <button
+            type="button"
+            className="qb-more"
+            onClick={(e: React.MouseEvent) => {
+              e.stopPropagation();
+              setOpened((v: boolean) => !v);
+            }}
+            aria-expanded={opened}
+          >
+            {opened ? <><ChevronUp aria-hidden="true" /> 收起</> : <><ChevronDown aria-hidden="true" /> 展开全文</>}
+          </button>
+        ) : null}
+      </div>
+      <div className="qb-meta">
+        <span className="qb-st">
+          <i className="qb-dot" aria-hidden="true" />
+          <span>{statusLabel}</span>
+        </span>
+        {canEdit && job.truncated ? (
+          <span className="qb-note" title="正文超出 4000 字同步上限，暂仅支持撤回重发">超长仅可撤回</span>
+        ) : null}
+        {canEdit && !job.truncated ? (
+          <button
+            type="button"
+            className="qb-act"
+            disabled={withdrawing}
+            onClick={onStartEdit}
+            aria-label={`修改第 ${index + 1} 条排队消息`}
+            data-testid={`queued-edit-${job.job_id}`}
+          >
+            <Pencil aria-hidden="true" />
+            <span>修改</span>
+          </button>
+        ) : null}
+        {canWithdraw ? (
+          <button
+            type="button"
+            className="qb-act del"
+            disabled={withdrawing}
+            onClick={onWithdraw}
+            aria-label={`撤回第 ${index + 1} 条排队消息`}
+            data-testid={`queued-withdraw-${job.job_id}`}
+          >
+            <span>{withdrawing ? '撤回中…' : '撤回'}</span>
+          </button>
+        ) : null}
+      </div>
+    </div>
+  );
+};
+
+/** 刚按排队模式发出、尚未落入 topic.queued_jobs 的乐观待执行气泡 */
+const QueuedPendingBubble: React.FC<{
+  index: number;
+  totalShown: number;
+  p: Pending;
+  row: OutboxView | undefined;
+  onClose: () => void;
+}> = ({ index, totalShown, p, row, onClose }) => {
+  const tr = useTrackedOp(p.id);
+  const w = bubbleWords(p, row, tr);
+  const failed: boolean = w.tone === 'bad';
+  const imgs: LocalImage[] = localImagesOf(p.files);
+  const note: string = failed ? w.text : w.tone === 'ok' ? '已入队 · 下轮执行' : totalShown === 1 ? '排队中…' : `排队中 · 第 ${index + 1} 条`;
+  return (
+    <div className={`qb-wrap pending${index === 0 ? ' first' : ' later'}${failed ? ' bad' : ''}`} data-testid="queued-pending-bubble">
+      <div className="qb-bubble">
+        <div className="qb-body">
+          {p.text ? <Md body={p.text} said /> : null}
+          {p.files?.some((f: PendingFile) => !f.src) ? (
+            <div className="um-files">
+              {p.files.filter((f: PendingFile) => !f.src).map((f: PendingFile, i: number) => (
+                <span className="um-file" key={`${i}-${f.name}`}>
+                  <Paperclip aria-hidden="true" /> {f.name}
+                </span>
+              ))}
+            </div>
+          ) : null}
+        </div>
+        {imgs.length ? <SentImages images={imgs} /> : null}
+      </div>
+      <div className="qb-meta">
+        <span className={`qb-st${failed ? ' bad' : ''}`} role={failed ? 'alert' : undefined}>
+          {!failed ? <i className="qb-dot" aria-hidden="true" /> : null}
+          <span>{note}</span>
+        </span>
+        {failed ? (
+          <button type="button" className="qb-act del" aria-label="关闭" onClick={onClose}>
+            <X aria-hidden="true" />
+          </button>
+        ) : null}
+      </div>
+    </div>
+  );
+};
+
+/** 对话区底部的待执行气泡列表（方案 A）：直接落在当前运行轮次之后，开跑时原地转正为正式用户气泡 */
+export const QueuedBubbles: React.FC<{
+  topicKey: string;
+  jobs: readonly QueuedJobView[];
+  total?: number;
+  outbox: readonly OutboxView[];
+  running: boolean;
+  roomLead?: boolean;
+  canWithdraw: boolean;
+  canEdit: boolean;
+  onCopyToComposer?: (text: string) => void;
+}> = React.memo(function QueuedBubbles({
+  topicKey,
+  jobs,
+  total: serverTotal,
+  outbox,
+  running,
+  roomLead = false,
+  canWithdraw,
+  canEdit,
+  onCopyToComposer,
+}) {
+  const qc: QueryClient = useQueryClient();
+  const pending: Pending[] = usePending(topicKey);
+  const [withdrawing, setWithdrawing] = useState<Record<string, string>>({});
+  const [editing, setEditing] = useState<EditingSession | null>(null);
+  const [saving, setSaving] = useState<boolean>(false);
+  const [saveError, setSaveError] = useState<string>('');
+  const alive = useRef<boolean>(true);
+
+  useEffect(() => {
+    alive.current = true;
+    return () => { alive.current = false; };
+  }, []);
+
+  // 切换话题时清空本页编辑态
+  useEffect(() => {
+    setEditing(null);
+    setSaving(false);
+    setSaveError('');
+  }, [topicKey]);
+
+  useEffect(() => {
+    setWithdrawing((cur: Record<string, string>) => {
+      let changed = false;
+      const next: Record<string, string> = {};
+      for (const [jid, opId] of Object.entries(cur)) {
+        if (jobs.some((j: QueuedJobView) => j.job_id === jid)) next[jid] = opId;
+        else changed = true;
+      }
+      return changed ? next : cur;
+    });
+  }, [jobs]);
+
+  const queuedPending: Pending[] = pending.filter((p: Pending) =>
+    p.delivery === 'queue' && (running || jobs.length > 0) && !jobs.some((j: QueuedJobView) => j.message_id === `web-${p.id}`));
+
+  const busyFromOutbox = new Set<string>(
+    outbox
+      .filter((o: OutboxView) => o.kind === 'stop' && o.state === 'new' && typeof o.payload?.job_id === 'string' && o.payload.job_id)
+      .map((o: OutboxView) => String(o.payload.job_id)),
+  );
+
+  const releaseWithdraw = (jobId: string, opId: string): void => {
+    if (!alive.current) return;
+    setWithdrawing((cur: Record<string, string>) => {
+      if (cur[jobId] !== opId) return cur;
+      const rest: Record<string, string> = { ...cur };
+      delete rest[jobId];
+      return rest;
+    });
+  };
+
+  const withdraw = (job: QueuedJobView): void => {
+    if (withdrawing[job.job_id] || busyFromOutbox.has(job.job_id)) return;
+    const id: string = newOpId();
+    setWithdrawing((cur: Record<string, string>) => ({ ...cur, [job.job_id]: id }));
+    const body: OutboxRequest = {
+      op_id: id,
+      kind: 'stop',
+      topic_key: topicKey,
+      payload: { job_id: job.job_id, ...(roomLead ? { room: true } : {}) } satisfies StopPayload,
+    };
+    void sendOp(body, qc, undefined, () => !alive.current).then(async (r: OpResult) => {
+      if (r.phase === 'unsent') {
+        if (alive.current) toast.error(opWords('unsent', r.message));
+      } else if (r.phase === 'timeout') {
+        if (alive.current) toast.error(opWords('timeout'));
+      } else if (r.phase === 'failed') {
+        if (alive.current) toast.error(opWords('failed', r.message));
+      } else if (r.phase === 'done') {
+        await r.settled;
+      }
+      releaseWithdraw(job.job_id, id);
+    });
+  };
+
+  const startEdit = (job: QueuedJobView, index: number, totalShown: number): void => {
+    setSaveError('');
+    setSaving(false);
+    setEditing({
+      jobId: job.job_id,
+      orderIndex: index,
+      totalAtOpen: totalShown,
+      initialText: job.body_empty ? '' : cleanQueuedEscapes(job.text),
+      attachments: job.attachments ?? [],
+      hasAttachments: !!(job.attachments?.length),
+    });
+  };
+
+  const submitEdit = (nextText: string): void => {
+    if (!editing || saving) return;
+    const targetId: string = editing.jobId;
+    setSaving(true);
+    setSaveError('');
+    const body: OutboxRequest = {
+      op_id: newOpId(),
+      kind: 'queue_edit',
+      topic_key: topicKey,
+      payload: { job_id: targetId, text: nextText, ...(roomLead ? { room: true } : {}) } satisfies QueueEditPayload,
+    };
+    void sendOp(body, qc, undefined, () => !alive.current).then(async (r: OpResult) => {
+      if (!alive.current) return;
+      if (r.phase === 'done') {
+        await r.settled;
+        if (!alive.current) return;
+        setSaving(false);
+        setEditing((cur: EditingSession | null) => (cur?.jobId === targetId ? null : cur));
+        return;
+      }
+      setSaving(false);
+      const msg: string = r.phase === 'unsent'
+        ? opWords('unsent', r.message)
+        : r.phase === 'timeout'
+          ? opWords('timeout')
+          : opWords('failed', r.message);
+      setSaveError(msg);
+    });
+  };
+
+  const editingLiveIndex: number = editing ? jobs.findIndex((j: QueuedJobView) => j.job_id === editing.jobId) : -1;
+  const editingGone: boolean = !!editing && editingLiveIndex < 0 && !saving;
+  const shownCount: number = jobs.length + queuedPending.length;
+  if (!shownCount && !editing) return null;
+
+  const extraCount: number = serverTotal && serverTotal > jobs.length ? serverTotal - jobs.length : 0;
+
+  return (
+    <div className="qb-list" role="region" aria-label="排队中的消息" data-testid="queued-bubbles">
+      {jobs.map((job: QueuedJobView, i: number) => (
+        editing?.jobId === job.job_id ? (
+          <div className={`qb-wrap editing${i === 0 ? ' first' : ' later'}`} key={job.job_id} data-testid={`queued-job-${job.job_id}`}>
+            <QueuedEditor
+              session={editing}
+              liveIndex={i}
+              gone={false}
+              saving={saving}
+              saveError={saveError}
+              onSave={submitEdit}
+              onCancel={() => { setEditing(null); setSaveError(''); }}
+              onCopyToComposer={onCopyToComposer}
+            />
+          </div>
+        ) : (
+          <QueuedBubbleItem
+            key={job.job_id}
+            job={job}
+            index={i}
+            totalShown={shownCount}
+            canEdit={canEdit}
+            canWithdraw={canWithdraw}
+            withdrawing={!!withdrawing[job.job_id] || busyFromOutbox.has(job.job_id)}
+            editing={!!editing}
+            onStartEdit={() => startEdit(job, i, shownCount)}
+            onWithdraw={() => withdraw(job)}
+          />
+        )
+      ))}
+      {editing && editingGone ? (
+        <div className="qb-wrap editing first" key={`gone-${editing.jobId}`}>
+          <QueuedEditor
+            session={editing}
+            liveIndex={-1}
+            gone={true}
+            saving={false}
+            saveError={saveError}
+            onSave={submitEdit}
+            onCancel={() => { setEditing(null); setSaveError(''); }}
+            onCopyToComposer={onCopyToComposer}
+          />
+        </div>
+      ) : null}
+      {queuedPending.map((p: Pending, i: number) => (
+        <QueuedPendingBubble
+          key={p.id}
+          index={jobs.length + i}
+          totalShown={shownCount}
+          p={p}
+          row={outbox.find((o: OutboxView) => o.op_id === p.id)}
+          onClose={() => removePending(topicKey, [p.id])}
+        />
+      ))}
+      {extraCount > 0 ? (
+        <div className="qb-overflow" data-testid="queued-overflow">还有 {extraCount} 条排队消息排在后面</div>
+      ) : null}
+    </div>
+  );
+});

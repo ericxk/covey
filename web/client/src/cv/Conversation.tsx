@@ -5,12 +5,12 @@ import { toast } from 'sonner';
 import type { CollabView, OutboxView, QueuedJobView, QuestionView, SnapshotProject, SnapshotTopic, TurnView } from '@shared/api.interface';
 import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
 import { useQueryClient } from '@tanstack/react-query';
-import { newOpId, useRoomTurns, useSnapshot, useTurns, useWebContract } from '@client/src/hooks/use-workbench';
+import { newOpId, useRoomTurns, useSnapshot, useTurns, useWebContract, useWebOps } from '@client/src/hooks/use-workbench';
 import { stableList } from '@client/src/lib/stable';
 import { hasOlder, withTurnsConfig } from '../data/feedPage';
 import { seenToken } from '../data/topicSeen';
 import { sendQuiet } from './sendOp';
-import { markSeenSent } from '@client/src/lib/conv-store';
+import { markSeenSent, setDraft } from '@client/src/lib/conv-store';
 import { ageMs, dateDividerLabel, dayKey, fmtDur, loadErrorText, shortWhen } from './format';
 import { byMember, starterWords, topicAllows } from './groups';
 import { useTick } from './ui';
@@ -34,7 +34,9 @@ import { AskBand, ProjectEvent, QuestionRow, RelayTurn, RoleAvatar, RouteWho, Se
 import { CollabBlock, CollabReceipt } from './CollabBits';
 import { pickQuestion } from './topicSlot';
 import { groupTurns, knownKey, mentionInfo, receiptOf, roomCollabs, topicRows, type Group, type MentionInfo } from './collab';
-import { UnreadLine, LivePill, ContextMeter, PendingList, QueuedStrip, QuestionSlot, chatMarks, usePageVisible } from './ConvBits';
+import { UnreadLine, LivePill, ContextMeter, PendingList, QuestionSlot, chatMarks, usePageVisible } from './ConvBits';
+import { QueuedBubbles } from './QueuedBubbles';
+import { canDo } from './webOps';
 
 import { useFeedScroll } from './useFeedScroll';
 import { groupKey, isHlMatch, useFeedWindow, type HlTarget } from './useFeedWindow';
@@ -96,6 +98,7 @@ export const Conversation: React.FC<{
   const desktop: boolean = useIsDesktop();
   const { data: snap } = useSnapshot();
   const webContract: number | undefined = useWebContract();
+  const webOps: readonly string[] | undefined = useWebOps();
   // 大厅不读管家自己的轮次（走 /api/room）：以前大厅开着时另外每 2 秒取一份管家的 200 轮（T1081）
   const tq = useTurns(topicKey, !room || !!room.lead);
   // 专项页的负责人对话取这个专项自己的那份（T1144）：以前和大厅共用最近 40 条再筛，专项安静一阵，最近 40 条里没有它的就只剩一行
@@ -176,9 +179,16 @@ export const Conversation: React.FC<{
   // 打一个字不再整段对话重画；这里要用时现读（getDraft）
   const input = useRef<ComposerHandle>(null);
   const form = useQuestionForm(topicKey, butler ? null : question, roomAsk ? roomAsk.ops : outbox);
+  const queuedJobs: QueuedJobView[] = tq.data && !tq.isPlaceholderData
+    ? (tq.data.topic.queued_jobs ?? NO_QUEUED)
+    : (topic?.queued_jobs ?? NO_QUEUED);
+  const queuedTotal: number | undefined = tq.data && !tq.isPlaceholderData
+    ? tq.data.topic.queued_total
+    : topic?.queued_total;
+  const showQueuedBubbles: boolean = !butler && (!room || !!room.lead);
 
   const { box, askSeen, userAt, hall, anchor, paneActive, fs, syncLatest, unread, lineKey, stage, onScroll: scrolled, onWheel, onTouchStart, onTouchMove, onKeyDown, onPointerDown, toUnread, toLatest } = useFeedScroll({
-    topicKey, mode, desktop, hold, loaded, dataReady, hasExplicitTarget, turns, question, running, room, butler, roomTurns, rq, errorNoData: isError && !data, onUserScroll,
+    topicKey, mode, desktop, hold, loaded, dataReady, hasExplicitTarget, turns, question, running, queuedCount: showQueuedBubbles ? queuedJobs.length : 0, room, butler, roomTurns, rq, errorNoData: isError && !data, onUserScroll,
   });
   const pageVisible: boolean = usePageVisible();
   const seenSig: string = topic ? seenToken(topic) : '';
@@ -315,23 +325,22 @@ export const Conversation: React.FC<{
     );
   }
   const recentOps: OutboxView[] = outbox
-    .filter((o: OutboxView) => o.kind !== 'say' && o.kind !== 'seen' && o.kind !== 'steps_fetch' && o.kind !== 'share_doc')
+    .filter((o: OutboxView) => o.kind !== 'say' && o.kind !== 'seen' && o.kind !== 'steps_fetch' && o.kind !== 'share_doc' && o.kind !== 'queue_edit')
     .filter((o: OutboxView) => (o.state === 'done' ? (ageMs(o.created_at) ?? 0) < 60000 : o.state === 'failed' ? (ageMs(o.created_at) ?? 0) < 30 * 60000 : true))
     .slice(0, 3);
   const waiting: boolean = !!asking || (!!topic && isWaiting(topic));
   // v62：在做、它的 Harness 收不了补充（actions 里没有 steer）时，说的话排到下一轮：占位和下面那行提示都明说（不静默当补充）
   const queued: { placeholder: string; hint: string } | null = !waiting && steerQueues(topic, running) ? queuedWords(topicWho, desktop) : null;
-  const queuedJobs: QueuedJobView[] = tq.data && !tq.isPlaceholderData
-    ? (tq.data.topic.queued_jobs ?? NO_QUEUED)
-    : (topic?.queued_jobs ?? NO_QUEUED);
-  const queuedTotal: number | undefined = tq.data && !tq.isPlaceholderData
-    ? tq.data.topic.queued_total
-    : topic?.queued_total;
   // v72：普通话题与专项负责人支持 ⌘/Ctrl+Enter 排到下一轮（仅后端 >= v72、非待答普通话题、非协作路由时启用，兼容旧服务）
   const canQueueSend: boolean = (webContract ?? 0) >= 72 && !readonly && !answering && !(waiting && topic?.kind !== 'lead')
     && !butler && (!room || !!room.lead) && topic?.kind !== 'butler' && routeCanQueue;
   const canQueueDelivery: boolean = canQueueSend && (running || queuedJobs.length > 0);
   const canQueueAction: boolean = canQueueSend && running && !waiting && !steerQueues(topic, running);
+  const canEditQueue: boolean = !readonly && topicAllows(topic, 'say') && canDo(webOps, 'queue_edit');
+  const copyQueuedToComposer = (text: string): void => {
+    setDraft(topicKey, text);
+    window.requestAnimationFrame(() => input.current?.focus());
+  };
   // 有题在等、还没交时 answering 为真（上面算的）：底部输入框就是回答（和飞书一样，话题里的一句话就是这道题的回答；几道题时随回答一起发出）。
   // 占位字、提示和能不能交都跟着输入框里的字变：交给输入框自己按它的字算（wordsFor、canSubmitFor），这里不订阅草稿
   const answerFromComposer = (value: string): boolean => {
@@ -576,6 +585,19 @@ export const Conversation: React.FC<{
             );
           })}
           <PendingList topicKey={topicKey} turns={turns} outbox={outbox} loaded={loaded} room={!!room} running={running} queuedJobs={queuedJobs} />
+          {showQueuedBubbles ? (
+            <QueuedBubbles
+              topicKey={topicKey}
+              jobs={queuedJobs}
+              total={queuedTotal}
+              outbox={outbox}
+              running={running}
+              roomLead={!!room?.lead}
+              canWithdraw={!readonly && topicAllows(topic, 'stop')}
+              canEdit={canEditQueue}
+              onCopyToComposer={readonly ? undefined : copyQueuedToComposer}
+            />
+          ) : null}
           {recentOps.map((o: OutboxView) => (
             <div className="mem" key={o.op_id} role={o.state === 'failed' ? 'alert' : undefined} style={{ justifyContent: 'center', color: o.state === 'failed' ? 'var(--fail)' : undefined }}>
               <span>{opLine(o)}</span>
@@ -603,7 +625,7 @@ export const Conversation: React.FC<{
         </button>
       ) : stage === 'latest' ? (
         <button type="button" className="btn sm to-latest" onClick={toLatest} data-testid="to-latest">
-          <ArrowDown /> 回到最新
+          <ArrowDown /> {showQueuedBubbles && queuedJobs.length > 0 ? `回到最新 · ${queuedTotal && queuedTotal > queuedJobs.length ? queuedTotal : queuedJobs.length} 条排队` : '回到最新'}
         </button>
       ) : null}
       </div>
@@ -613,17 +635,6 @@ export const Conversation: React.FC<{
         <div className="g-member-note" role="note" data-testid="group-member-note">
           <span>该群话题由 {starterWords(topic).replace(/发起$/u, '')} 发起，网页发出的回复与操作会同步到群聊</span>
         </div>
-      ) : null}
-      {!butler && (!room || !!room.lead) ? (
-        <QueuedStrip
-          topicKey={topicKey}
-          jobs={queuedJobs}
-          total={queuedTotal}
-          outbox={outbox}
-          running={running}
-          roomLead={!!room?.lead}
-          canWithdraw={!readonly && topicAllows(topic, 'stop')}
-        />
       ) : null}
       {/* 话题在等你、题还没画出来时，话题里的一句话就是那道题的回答；负责人不是（和飞书一样，不引用问题卡的话是它新的一轮，题照旧等着；T952） */}
       {readonly ?? <Composer

@@ -120,8 +120,10 @@ export function stepsFetchResultOf(v: unknown): StepsFetchResult | undefined {
 }
 
 const QUEUED_JOBS_MAX = 20;
+const QUEUED_TEXT_MAX = 4000;
+const QUEUED_ATTACHMENTS_MAX = 6;
 
-/** v72：话题排在运行中任务后面的待执行消息列表（取队头）；形状不对或为空时返回 undefined */
+/** v72/v75：话题排在运行中任务后面的待执行消息列表（取队头）；形状不对或为空时返回 undefined */
 export function queuedJobsOf(v: unknown): QueuedJobView[] | undefined {
   if (!Array.isArray(v) || !v.length) return undefined;
   const out: QueuedJobView[] = [];
@@ -129,14 +131,22 @@ export function queuedJobsOf(v: unknown): QueuedJobView[] | undefined {
     if (!isObj(item)) continue;
     const o: Record<string, unknown> = obj(item);
     const jobId: string = typeof o.job_id === 'number' && Number.isInteger(o.job_id) ? String(o.job_id) : str(o.job_id).trim();
-    const text: string = str(o.text).trim().slice(0, 300);
+    const rawText: string = str(o.text).trim();
+    const cut: boolean = rawText.length > QUEUED_TEXT_MAX;
+    const text: string = cut ? `${rawText.slice(0, QUEUED_TEXT_MAX - 1).trimEnd()}…` : rawText;
     if (!/^[1-9]\d{0,11}$/u.test(jobId) || !text) continue;
     const atVal: number | undefined = finite(o.created_at);
+    const atts: string[] = Array.isArray(o.attachments)
+      ? o.attachments.map((a: unknown) => str(a).trim().slice(0, 200)).filter(Boolean).slice(0, QUEUED_ATTACHMENTS_MAX)
+      : [];
     out.push({
       job_id: jobId,
       message_id: str(o.message_id).trim().slice(0, 128),
       text,
       created_at: atVal !== undefined && atVal > 0 ? atVal : 0,
+      ...(o.truncated === true || cut ? { truncated: true as const } : {}),
+      ...(atts.length ? { attachments: atts } : {}),
+      ...(o.body_empty === true ? { body_empty: true as const } : {}),
     });
   }
   return out.length ? out : undefined;

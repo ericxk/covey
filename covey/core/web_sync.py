@@ -35,7 +35,9 @@ from covey.core import env as cenv, file_cache
 from covey.core.locks import resource_lock
 from covey.core.state import read_for_write, read_object, write_json
 
-# The data contract this Covey speaks (docs/web.md 数据约定 v74: ``session`` extends to ordinary topics with ``mode: window``,
+# The data contract this Covey speaks (docs/web.md 数据约定 v75: ``queue_edit`` edits an unstarted queued follow-up in place
+# under job.execution_lock while preserving queue order and attachments, and ``queued_jobs`` lifts text limit to 4000 chars
+# with optional ``truncated``, ``attachments`` and ``body_empty``; v74: ``session`` extends to ordinary topics with ``mode: window``,
 # optional ``window``, measured ``metrics`` and turn-end ``breakdown``; v73: ``share_doc`` exports selected conversation turns
 # to a Feishu cloud document via ack result data and ``say.reuse_images`` forwards synced turn images without re-upload;
 # v72: ``say.delivery`` ``"steer"|"queue"`` lets the page queue a follow-up behind a running task, ``stop.job_id``
@@ -46,7 +48,7 @@ from covey.core.state import read_for_write, read_object, write_json
 # pushed as ``contract`` in the ``settings`` item (app/web/web_settings.py);
 # a page's /sync answer may carry its own (``contract_of``), which app/web/web_sync.py logs when first heard and when it moves. The old
 # contracts' branches (``retire when`` in app/web_*.py and here) go once the pages in use say a new enough one (docs/compat.md 弃用预告).
-CONTRACT_VERSION = 74
+CONTRACT_VERSION = 75
 # 群里的话题 (docs/web.md 数据约定 v61): the topics of the groups the Bridge serves go to a page that says this contract or a
 # newer one (``contract_of``), never to an older page (it would list them as the private chat's and every operation on them would
 # fail), and only while the config does not say ``"groups": false``. The page does on such a topic all it does on one of the chat's
@@ -83,7 +85,7 @@ LEDGER_KEPT = 2000
 KINDS = ("say", "answer", "stop", "reopen", "seen", "forget", "tidy", "settings", "dismiss", "tidy_decide", "launch", "switch",
          "recover", "login", "project_finish", "project_stop", "memory_undo", "revisit_cancel", "memory_edit", "upgrade",
          "quota_refresh", "schedule_save", "schedule_remove", "topic_pin", "topic_rename", "topic_move", "project_rename",
-         "project_avatar", "topic_fetch", "steps_fetch", "share_doc")
+         "project_avatar", "topic_fetch", "steps_fetch", "share_doc", "queue_edit")
 TYPES = ("project", "topic", "turn", "question", "settings", "collab")
 SETTINGS_KEY = "settings"  # The one ``settings`` item's key (app/web/web_settings.py).
 USAGE_KEY = "usage"  # The ``settings`` item of 本周用量 as the bot menu's card counts it (app/web/web_settings.py usage).

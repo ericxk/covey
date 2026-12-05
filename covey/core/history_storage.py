@@ -227,3 +227,28 @@ def restore_rounds(path: Path, lines: list[str]) -> None:
     if lines:
         append_private_text(path, "".join(lines))
         file_cache.drop(path)
+
+
+@history_locked
+def update_history_message(path: Path, message_id: str, content: str) -> bool:
+    """Replace the newest user row matching ``message_id`` in place, for editing an unstarted queued message."""
+    if not message_id:
+        return False
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines(keepends=True)
+    except OSError:
+        return False
+    for index in range(len(lines) - 1, -1, -1):
+        try:
+            item = json.loads(lines[index])
+        except ValueError:
+            continue
+        if not isinstance(item, dict) or item.get("role") != "user" or item.get("message_id") != message_id:
+            continue
+        item["content"] = content
+        item.pop("display_content", None)
+        lines[index] = json.dumps(item, ensure_ascii=False) + "\n"
+        write_private_text(path, "".join(lines))
+        file_cache.drop(path)
+        return True
+    return False

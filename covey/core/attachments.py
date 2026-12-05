@@ -295,11 +295,20 @@ _ADDED_BLOCKS = re.compile(r"\n[ \t]*(?:" + "|".join(re.escape(h) for h in (ATTA
                            + r"|提及信息[：:]|回复上下文[：:]|话题起始消息（背景参考）[：:]|消息中有 \d+ 个飞书文档链接)")
 
 
+def split_message_words(text: str) -> tuple[str, str]:
+    """Split a message's model text into (what the user wrote, Bridge-added trailing blocks)."""
+    raw = "\n" + str(text or "")
+    match = _ADDED_BLOCKS.search(raw)
+    if match is None:
+        return raw.strip(), ""
+    return raw[:match.start()].strip(), raw[match.start():].strip()
+
+
 def message_words(text: str) -> str:
     """What the user wrote of a message's model text: the text before the blocks the Bridge added to it
     (attachments, failed downloads, the mentions with their open_ids, render_mentions, the quoted message, the
     document-link note)."""
-    return _ADDED_BLOCKS.split("\n" + str(text or ""), 1)[0].strip()
+    return split_message_words(text)[0]
 
 
 def attachment_summary(images: int, files: int, failed: int, names: list[str] = ()) -> str:

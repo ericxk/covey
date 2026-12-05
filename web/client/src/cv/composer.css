@@ -197,29 +197,3 @@
   .cv .composer .bar .cp-right .cp-ic{display:none}
 }
 
-/* 输入框上沿的待执行队列条（v72）：与输入框等宽，展示排在当前轮次后面的消息并支持单条撤回 */
-.cv .qstrip{flex:none;width:calc(100% - 40px);max-width:800px;margin:0 auto 2px;padding:8px 12px;border-radius:12px;background:var(--s2);border:1px solid var(--line2);display:flex;flex-direction:column;gap:6px}
-.cv.m .qstrip{width:auto;max-width:none;margin:0 10px 6px;padding:8px 10px}
-.cv .qs-hd{display:flex;align-items:center;gap:6px;font-size:12px;color:var(--t2)}
-.cv .qs-hd svg{width:13px;height:13px;color:var(--a1);flex:none}
-.cv .qs-title{font-weight:600;color:var(--t1)}
-.cv .qs-sub{margin-left:auto;font-size:11px;color:var(--t3);white-space:nowrap}
-.cv.m .qs-sub{display:none}
-.cv .qs-list{display:flex;flex-direction:column;gap:4px;max-height:136px;overflow-y:auto}
-.cv .qs-row{display:flex;align-items:center;gap:8px;min-height:28px;padding:4px 8px;border-radius:8px;background:var(--s1);border:1px solid var(--line)}
-.cv .qs-row.pending{opacity:.82}
-.cv .qs-row.bad{opacity:1;border-color:color-mix(in srgb,var(--fail) 45%,transparent)}
-.cv .qs-n{width:18px;height:18px;border-radius:999px;background:var(--s2);color:var(--t3);font-family:var(--mono,monospace);font-size:11px;display:grid;place-items:center;flex:none}
-.cv .qs-tx{flex:1;min-width:0;font-size:13px;line-height:1.4;color:var(--t1);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.cv .qs-st{flex:none;font-size:11px;color:var(--t3);white-space:nowrap}
-.cv .qs-row.bad .qs-st{color:var(--fail)}
-.cv .qs-del{flex:none;height:24px;padding:0 8px;border-radius:6px;border:1px solid var(--line2);background:transparent;color:var(--t2);font-size:12px;cursor:pointer;white-space:nowrap}
-.cv .qs-del:hover:not(:disabled){background:var(--s3);color:var(--t1)}
-.cv .qs-del:disabled{opacity:.5;cursor:default}
-.cv .qs-x{width:24px;height:24px;flex:none;display:grid;place-items:center;border:0;border-radius:6px;background:transparent;color:var(--fail);cursor:pointer}
-.cv .qs-x svg{width:13px;height:13px}
-@media (max-width:767px),(pointer:coarse){
-  .cv .qs-del{height:32px;padding:0 10px;font-size:12px}
-  .cv .qs-x{width:36px;height:36px}
-}
-

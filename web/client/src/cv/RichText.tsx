@@ -10,13 +10,16 @@ import { mentionAt, OBJ } from './room';
 import { Mention } from './MentionNode';
 import type { MentionAttrs } from './mention';
 
-/** 空段落在 Markdown 里是一串空行：代码块外连着的空行并成一个，结尾的空行去掉（发出去、存草稿都用这份） */
+/** 空段落在 Markdown 里是一串空行：代码块外连着的空行并成一个，结尾的空行去掉，同时清理编辑器给词中下划线多加的转义（发出去、存草稿都用这份） */
 export function tidyMarkdown(md: string): string {
   const out: string[] = [];
   let fence = false;
   let blank = 0;
-  for (const line of md.split('\n')) {
-    if (/^\s*(```|~~~)/u.test(line)) fence = !fence;
+  for (const raw of md.split('\n')) {
+    if (/^\s*(```|~~~)/u.test(raw)) fence = !fence;
+    const line: string = fence
+      ? raw
+      : raw.split(/(`[^`]*`)/u).map((part: string) => (part.startsWith('`') ? part : part.replace(/(?<=[\p{L}\p{N}])\\_(?=[\p{L}\p{N}])/gu, '_'))).join('');
     if (!fence && !line.trim()) {
       blank += 1;
       if (blank > 1) continue;

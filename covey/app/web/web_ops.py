@@ -98,7 +98,7 @@ import threading
 import time
 from pathlib import Path
 
-from covey.app.turns import auto_retry, live, policy_retry, reply_docs
+from covey.app.turns import auto_retry, detached, live, policy_retry, reply_docs
 from covey.app.project import project_clicks, project_context, project_lead, project_loop, project_members, project_tools
 from covey.app.memory import memory_collect, memory_proof
 from covey.app.answers import WEB, AnswerBy, AnswerIncomplete, answer_fields, skip_all_fields, submitted_answer
@@ -111,10 +111,10 @@ from covey.app.web.web_settings import WebSettings
 from covey.app.web.web_turns import STOP_AUTO_RETRY
 from covey.core import board_read, by_line, inbound_ledger, collab, collab_records, failure, home_files, memstore, project_memory, projects, revisits, triage, turn_source, web_sync
 from covey.core import avatars, spaces, topic_pins
-from covey.core.attachments import message_words
+from covey.core.attachments import message_words, split_message_words
 from covey.core.butler import is_butler_root
-from covey.core.history_storage import append_history
-from covey.core.jobs import JOB_STOP_ACTION_KIND, find_job_record, topic_job_records
+from covey.core.history_storage import append_history, update_history_message
+from covey.core.jobs import JOB_STOP_ACTION_KIND, find_job_record, topic_job_records, upsert_job_record
 from covey.core.state import read_object
 from covey.core.statuses import NOT_ENDED
 from covey.core.steer import SteerRefused, SteerUncertain
@@ -252,7 +252,8 @@ class Ops:
                        "topic_pin": self.topic_pin, "topic_rename": self.topic_rename,
                        "topic_move": self.topic_move, "project_rename": self.project_rename,
                        "project_avatar": self.project_avatar, "topic_fetch": self.topic_fetch,
-                       "steps_fetch": self.steps_fetch, "share_doc": self.share_doc}.get(kind)
+                       "steps_fetch": self.steps_fetch, "share_doc": self.share_doc,
+                       "queue_edit": self.queue_edit}.get(kind)
             if handler is None:
                 raise ValueError(f"不认识的操作：{kind[:20]}")
             chat = self.runtime.access.owner_chat()
@@ -1104,6 +1105,68 @@ class Ops:
         if not app.controls.cancel_reply_job_from_card(stop_ctx, action, chat, message, queued_only=True):
             raise ValueError(f"任务 #{job_id} 已经开始执行，如需停下请点停止")
         return f"已撤回排队的任务 #{job_id}"
+
+    def queue_edit(self, state, chat, row, payload) -> str:
+        """Edit the user words of one unstarted queued task in place (data contract v75), keeping order and attachments."""
+        raw_job = str(payload.get("job_id") or "").strip()
+        if not raw_job.isdigit() or int(raw_job) <= 0:
+            raise ValueError("任务编号不合法")
+        if not isinstance(payload.get("text"), str):
+            raise ValueError("修改内容要是文字")
+        new_words = payload["text"].strip()
+        if len(new_words) > SAY_CHARS:
+            raise ValueError(f"话太长（超过 {SAY_CHARS} 字）")
+        job_id = int(raw_job)
+        topic = str(row.get("topic_key") or "")
+        app, ctx = self.topic(state, chat, topic)
+        target = next((each for each in self.runtime.jobs.topic_jobs(topic, chat) if int(each.job_id) == job_id), None)
+        if target is None:
+            disk = next((r for r in topic_job_records(state, topic, chat_id=chat) if str(r.get("job_id") or "") == raw_job), None)
+            if disk is not None and disk.get("status") == "cancelled" and disk.get("never_started"):
+                raise ValueError(f"排队任务 #{job_id} 已撤回，无法修改")
+            raise ValueError(f"排队任务 #{job_id} 已开始执行或已结束，无法修改")
+        if getattr(target, "cancelled_before_start", False):
+            raise ValueError(f"排队任务 #{job_id} 已撤回，无法修改")
+        if job_stage(target) != "queued":
+            raise ValueError(f"任务 #{job_id} 已经开始执行，无法修改")
+        lock = getattr(target, "execution_lock", None)
+        if lock is None:
+            raise ValueError(f"任务 #{job_id} 当前状态不支持原地修改")
+        marker = "\n\n用户在任务开始前补充：\n"
+        with lock:
+            if getattr(target, "cancelled_before_start", False) or (
+                    getattr(target, "cancel_event", None) is not None and target.cancel_event.is_set()):
+                raise ValueError(f"排队任务 #{job_id} 已撤回，无法修改")
+            if getattr(target, "execution_started", False):
+                raise ValueError(f"任务 #{job_id} 已经开始执行，无法修改")
+            _, extra_block = split_message_words(str(getattr(target, "user_text", "") or ""))
+            if not new_words and not extra_block:
+                raise ValueError("内容不能为空；如不需要执行请点撤回")
+            full_text = "\n\n".join(part for part in (new_words, extra_block) if part)
+            old_prompt = str(getattr(target, "prompt_text", "") or "")
+            merged_suffix = marker + old_prompt.split(marker, 1)[1] if marker in old_prompt else ""
+            base_prompt = full_text if chat == self.runtime.access.owner_chat() else "发送者：用户\n\n" + full_text
+            new_prompt = base_prompt + merged_suffix
+            target.user_text = full_text
+            target.prompt_text = new_prompt
+            snapshot = getattr(target, "history_snapshot", None)
+            if isinstance(snapshot, list):
+                for item in reversed(snapshot):
+                    if isinstance(item, dict) and item.get("role") == "user" and item.get("message_id") == target.message_id:
+                        item["content"] = full_text
+                        item.pop("display_content", None)
+                        break
+            upsert_job_record(state, target.message_id, user_text=full_text, prompt_text=new_prompt)
+            detached.update_queued(state, target)
+            history_path = getattr(target, "history_path", None) or (state / "topics" / topic / "history.jsonl")
+            update_history_message(Path(history_path), str(target.message_id or ""), full_text)
+        cards = getattr(app, "cards", None)
+        if cards is not None and callable(getattr(cards, "refresh_queued_request", None)) and getattr(target, "progress", None):
+            try:
+                cards.refresh_queued_request(ctx, target)
+            except Exception as exc:  # noqa: BLE001 - best-effort Feishu card refresh after durable edit
+                self.runtime.log(f"queued card refresh failed job=#{job_id}: {type(exc).__name__}")
+        return f"已修改排队的任务 #{job_id}"
 
     def stop_collab(self, state, chat, collab_id) -> str:
         """Only the collaboration ``collab_id`` stopped (``Collaboration.stop``): its asks waiting or running and its continuation turn;

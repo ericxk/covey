@@ -32,13 +32,13 @@ from covey.core.menu_choice import find_choice
 from covey.core.trace import ToolTrace
 from covey.cards.cardkit_actions import (batch_body, delete, element_body, insert, insert_body,
                                                   settings_body, update)
-from covey.cards.review import (compact_text, outcome_line, render_stream_final, render_stream_status,
+from covey.cards.review import (compact_text, outcome_line, question_preview, render_stream_final, render_stream_status,
                                          running_summary, task_card_summary)
 from covey.cards.elements import grey
 from covey.cards.task_status import ACTIVITY_ELEMENT_ID, LOOK_ID, STATUS_MORE_ID, look_element
 from covey.core import butler, by_line, placement, turn_source, web_sync
 from covey.cards.streaming import (ACTION_ROW_ELEMENT_ID, SIDE_CHAT_ELEMENT_ID, STEER_ELEMENT_ID, answer_element,
-                                   card_title_for_question, steer_button)
+                                   build_collapsible_markdown_panel, card_title_for_question, steer_button)
 from covey.cards.card_cost import exceeds_stream_card_limit
 from covey.cards.trace_view import TraceView, clock
 from covey.cards.trace_updates import incremental_actions, panel_json
@@ -808,6 +808,22 @@ class Cards:
 
     def update_record_panel(self, ctx, chat, mid, event, record, panel):
         return self.records.update_record_panel(ctx, chat, mid, event, record, panel)
+
+    def refresh_queued_request(self, ctx: BridgeContext, job: ReplyJob) -> bool:
+        """Best-effort refresh of a queued task card's 本轮请求 panel after its text was edited in place."""
+        progress = getattr(job, "progress", None)
+        if not progress or getattr(progress, "disabled", False):
+            return False
+        panel = build_collapsible_markdown_panel(
+            "current_question",
+            "本轮请求",
+            question_preview(job.user_text, max_lines=40, max_chars=4000),
+        )
+        with card_lock(progress):
+            if (getattr(progress, "disabled", False) or getattr(job, "execution_started", False)
+                    or getattr(job, "cancelled_before_start", False)):
+                return False
+            return bool(self._write(ctx, job, "PUT", "elements/current_question", element_body(panel), "queue-edit"))
 
     def repaint_browse_card(self, ctx, chat, mid, source, card):
         return self.records.repaint_browse_card(ctx, chat, mid, source, card)

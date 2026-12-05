@@ -487,6 +487,15 @@ export function checkOutbox(kind: string, payload: Record<string, unknown>, req:
     }
     return;
   }
+  if (kind === 'queue_edit') {
+    const job: string = typeof payload.job_id === 'number' && Number.isInteger(payload.job_id) ? String(payload.job_id) : str(payload.job_id).trim();
+    if (!/^[1-9]\d{0,11}$/u.test(job)) throw new BadRequestException('queue_edit 的 job_id 要是任务号');
+    if (typeof payload.text !== 'string') throw new BadRequestException('queue_edit 的 text 要是文字');
+    if (payload.text.trim().length > 20000) throw new BadRequestException('queue_edit 的内容超过 20000 字上限');
+    payload.job_id = job;
+    payload.text = payload.text.trim();
+    return;
+  }
   if (kind === 'say') {
     const files: SayFile[] = sayFiles(payload.files);
     const reuse: string[] = sayReuseImages(payload.reuse_images);

@@ -16,7 +16,7 @@ const UNREAD_TOP = 48;
  * 对话的滚动区（从 Conversation.tsx 搬出来，T1171）：跟随到底和总览收起（scrollFollow.ts）、打开时的定位、「回到最新」、
  * 大厅的未读位置和分界线（unread.ts），以及哪些滚动算你自己滚的（滚轮、触摸、按键、按下滚动条）。
  */
-export function useFeedScroll({ topicKey, mode, desktop, hold, loaded, dataReady = loaded, hasExplicitTarget = false, turns, question, running, room, butler, roomTurns, rq, errorNoData, onUserScroll }: {
+export function useFeedScroll({ topicKey, mode, desktop, hold, loaded, dataReady = loaded, hasExplicitTarget = false, turns, question, running, queuedCount = 0, room, butler, roomTurns, rq, errorNoData, onUserScroll }: {
   topicKey: string;
   mode: 'topic' | 'chat';
   desktop: boolean;
@@ -29,6 +29,7 @@ export function useFeedScroll({ topicKey, mode, desktop, hold, loaded, dataReady
   turns: TurnView[];
   question: QuestionView | null;
   running: boolean;
+  queuedCount?: number;
   room: { lead?: { key: string; project: string } } | undefined;
   butler: boolean;
   roomTurns: RoomTurn[];
@@ -145,7 +146,7 @@ export function useFeedScroll({ topicKey, mode, desktop, hold, loaded, dataReady
 
   // 刚发出的气泡在 PendingList 里，它一长高 ResizeObserver 就会贴底，这里不用再看它
   const lastTurn = turns[turns.length - 1];
-  const signal = `${turns.length}:${lastTurn?.body.length ?? 0}:${lastTurn?.total_steps ?? lastTurn?.steps?.length ?? 0}:${question?.token ?? ''}:${question?.state ?? ''}:${running}`;
+  const signal = `${turns.length}:${lastTurn?.body.length ?? 0}:${lastTurn?.total_steps ?? lastTurn?.steps?.length ?? 0}:${question?.token ?? ''}:${question?.state ?? ''}:${running}:${queuedCount}`;
   // 跟随时贴底：程序自己的滚动记进 ownTop，不当成你往下滚（T603：被当成往下滚会收起总览，滚动区随之滚不动）
   const pull = (): void => {
     const el: HTMLDivElement | null = box.current;

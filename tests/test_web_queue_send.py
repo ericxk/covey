@@ -1,7 +1,8 @@
-"""网页端运行中排队式发送、单条撤回与待执行队列轮次同步 (data contract v72)."""
+"""网页端运行中排队式发送、单条撤回、待执行气泡与原地修改 (data contract v72 / v75)."""
 from __future__ import annotations
 
 import dataclasses
+import json
 import tempfile
 import threading
 import unittest
@@ -13,21 +14,31 @@ from support.records import write_job, write_topic
 
 from covey.app.clicks.task_controls import TaskControls
 from covey.app.runtime import job_stage
-from covey.core import projects
-from covey.core.history_storage import append_history
-from covey.core.jobs import BridgeReplyJob
-from covey.core.state import write_json
+from covey.app.turns import detached
+from covey.core import projects, web_sync
+from covey.core.attachments import ATTACHMENTS_HINT
+from covey.core.history_storage import append_history, recent_history
+from covey.core.jobs import BridgeReplyJob, job_path, read_job_record
+from covey.core.state import read_json, write_json
 from test_project_lead import CHAT, LEAD, PID
 from test_web_sync import T0, TOPIC, WebCase, at
 
 
 def make_live_job(job_id: int, message_id: str, *, topic_id: str = TOPIC, started: bool = False,
-                  cancelled_before_start: bool = False, steer_target: int = 0):
+                  cancelled_before_start: bool = False, steer_target: int = 0,
+                  user_text: str = "排队任务", prompt_text: str = "", history_path: Path | None = None,
+                  history_snapshot: list | None = None, progress: object | None = None):
     return SimpleNamespace(
         job_id=job_id,
         message_id=message_id,
         topic_id=topic_id,
         chat_id=CHAT,
+        user_text=user_text,
+        prompt_text=prompt_text or user_text,
+        history_path=history_path,
+        history_snapshot=history_snapshot,
+        progress=progress,
+        execution_lock=threading.Lock(),
         execution_started=started,
         cancelled_before_start=cancelled_before_start,
         cancel_event=threading.Event(),
@@ -140,6 +151,98 @@ class WebQueueSendOpsTest(WebCase):
 
         self.assertEqual((self.web.acks[0]["state"], self.web.acks[0]["message"]), ("done", "排队任务 #5 已经撤回"))
         self.assertEqual(self.cancel_calls, [])
+
+    def test_queue_edit_updates_unstarted_job_disk_history_and_refreshes_card(self):
+        self.topic(status="running", lines=(("user", "先跑任务一"),))
+        hpath = self.state / "topics" / TOPIC / "history.jsonl"
+        append_history(hpath, "user", "原排队问题", {"message_id": "web-q5", "display_content": "旧展示"})
+        write_job(self.state, "web-q5", topic_id=TOPIC, chat_id=CHAT, job_id=5, message_id="web-q5",
+                  status="queued", user_text="原排队问题", prompt_text="原排队问题", steer_target_job_id=4, model="opus")
+        refreshed = []
+        self.app.cards = SimpleNamespace(refresh_queued_request=lambda ctx, job: refreshed.append((job.job_id, job.user_text)) or True)
+        running = make_live_job(4, "om_run", started=True, user_text="先跑任务一")
+        queued = BridgeReplyJob(
+            job_id=5, user_text="原排队问题", prompt_text="原排队问题", chat_id=CHAT, message_id="web-q5",
+            timeout=60, topic_id=TOPIC, steer_target_job_id=4,
+            history_snapshot=[{"role": "user", "message_id": "web-q5", "content": "原排队问题", "display_content": "旧展示"}],
+        )
+        queued.progress = SimpleNamespace(card_id="card_q5")
+        queued_file = detached.queued_path(self.state, "web-q5")
+        write_json(queued_file, {"backend": "claude", "job": {"job_id": 5, "user_text": "原排队问题"}})
+        later = make_live_job(6, "web-q6", started=False, steer_target=5, user_text="排在后面")
+        self.jobs[TOPIC] = [running, queued, later]
+
+        self.web.op("queue_edit", 1, "op-e1", TOPIC, job_id="5", text="修改后的 case009_a6c4733dad91")
+        self.assertEqual(self.sync.inbox_once(), 1)
+
+        self.assertEqual((self.web.acks[0]["state"], self.web.acks[0]["message"]), ("done", "已修改排队的任务 #5"))
+        self.assertEqual(queued.user_text, "修改后的 case009_a6c4733dad91")
+        self.assertEqual(queued.prompt_text, "修改后的 case009_a6c4733dad91")
+        self.assertEqual(queued.history_snapshot[0]["content"], "修改后的 case009_a6c4733dad91")
+        self.assertNotIn("display_content", queued.history_snapshot[0])
+        self.assertEqual([j.job_id for j in self.jobs[TOPIC]], [4, 5, 6])
+
+        record = read_job_record(job_path(self.state, "web-q5"))
+        self.assertEqual(record["user_text"], "修改后的 case009_a6c4733dad91")
+        self.assertEqual(record["prompt_text"], "修改后的 case009_a6c4733dad91")
+        saved_queued = read_json(queued_file)
+        self.assertEqual(saved_queued["job"]["fields"]["user_text"], "修改后的 case009_a6c4733dad91")
+        rows = recent_history(hpath, 20)
+        edited_row = next(r for r in rows if r.get("message_id") == "web-q5")
+        self.assertEqual(edited_row["content"], "修改后的 case009_a6c4733dad91")
+        self.assertNotIn("display_content", edited_row)
+        self.assertEqual(refreshed, [(5, "修改后的 case009_a6c4733dad91")])
+
+    def test_queue_edit_preserves_attachments_and_prestart_merged_supplement(self):
+        self.topic(status="running", lines=(("user", "先跑任务一"),))
+        hpath = self.state / "topics" / TOPIC / "history.jsonl"
+        att_block = f"收到的附件（已下载到本地）：\n- 图片 1: `/fake/work/shot.png`\n{ATTACHMENTS_HINT}"
+        orig_user = f"原说明\n\n{att_block}"
+        orig_prompt = f"{orig_user}\n\n用户在任务开始前补充：\n请顺便看下日志"
+        append_history(hpath, "user", orig_user, {"message_id": "web-qa"})
+        write_job(self.state, "web-qa", topic_id=TOPIC, chat_id=CHAT, job_id=5, message_id="web-qa",
+                  status="queued", user_text=orig_user, prompt_text=orig_prompt, steer_target_job_id=4, model="opus")
+        running = make_live_job(4, "om_run", started=True)
+        queued = make_live_job(5, "web-qa", started=False, steer_target=4, user_text=orig_user,
+                               prompt_text=orig_prompt, history_path=hpath)
+        self.jobs[TOPIC] = [running, queued]
+
+        self.web.op("queue_edit", 1, "op-e2", TOPIC, job_id="5", text="改成新说明")
+        self.assertEqual(self.sync.inbox_once(), 1)
+        self.assertEqual(self.web.acks[0]["state"], "done")
+        self.assertEqual(queued.user_text, f"改成新说明\n\n{att_block}")
+        self.assertEqual(queued.prompt_text, f"改成新说明\n\n{att_block}\n\n用户在任务开始前补充：\n请顺便看下日志")
+
+        # Clearing user words while attachments remain is allowed and preserves the attachment block.
+        self.web.op("queue_edit", 2, "op-e3", TOPIC, job_id="5", text="   ")
+        self.assertEqual(self.sync.inbox_once(), 1)
+        self.assertEqual(self.web.acks[1]["state"], "done")
+        self.assertEqual(queued.user_text, att_block)
+        self.assertEqual(queued.prompt_text, f"{att_block}\n\n用户在任务开始前补充：\n请顺便看下日志")
+
+    def test_queue_edit_refuses_empty_started_cancelled_and_left_group(self):
+        self.topic(status="running")
+        running = make_live_job(4, "om_run", started=True, user_text="在跑")
+        queued = make_live_job(5, "web-q5", started=False, steer_target=4, user_text="普通文字")
+        cancelled = make_live_job(6, "web-q6", started=False, cancelled_before_start=True, steer_target=5, user_text="已撤回")
+        self.jobs[TOPIC] = [running, queued, cancelled]
+
+        self.web.op("queue_edit", 1, "op-bad-empty", TOPIC, job_id="5", text="   ")
+        self.web.op("queue_edit", 2, "op-bad-run", TOPIC, job_id="4", text="改运行中")
+        self.web.op("queue_edit", 3, "op-bad-cancel", TOPIC, job_id="6", text="改已撤回")
+        self.web.op("queue_edit", 4, "op-bad-id", TOPIC, job_id="0", text="非法编号")
+        self.assertEqual(self.sync.inbox_once(), 4)
+
+        acks = {a["op_id"]: a for a in self.web.acks}
+        self.assertEqual(acks["op-bad-empty"]["state"], "failed")
+        self.assertIn("不能为空", acks["op-bad-empty"]["message"])
+        self.assertEqual(acks["op-bad-run"]["state"], "failed")
+        self.assertIn("已经开始执行", acks["op-bad-run"]["message"])
+        self.assertEqual(acks["op-bad-cancel"]["state"], "failed")
+        self.assertIn("已撤回", acks["op-bad-cancel"]["message"])
+        self.assertEqual(acks["op-bad-id"]["state"], "failed")
+        self.assertIn("不合法", acks["op-bad-id"]["message"])
+        self.assertNotIn("queue_edit", web_sync.LEFT_GROUP_OPS)
 
 
 class TaskControlsQueuedOnlyTest(unittest.TestCase):
@@ -389,9 +492,12 @@ class WebQueueCollectAndPairingTest(WebCase):
         })
         write_topic(self.state, topic_id=LEAD, chat_id=CHAT, harness_id="claude", workspace_name="ws1")
         hpath = self.state / "topics" / LEAD / "history.jsonl"
-        append_history(hpath, "user", "第一句", {"message_id": "lm1", "time": at(0)})
-        append_history(hpath, "user", "排队第二句", {"message_id": "web-lq2", "time": at(5)})
-        append_history(hpath, "assistant", "第一句答复", {"job_id": 1, "time": at(20)})
+        hpath.parent.mkdir(parents=True, exist_ok=True)
+        hpath.write_text("\n".join(json.dumps(row, ensure_ascii=False) for row in (
+            {"role": "user", "content": "第一句", "message_id": "lm1", "time": at(0)},
+            {"role": "user", "content": "排队第二句", "message_id": "web-lq2", "time": at(5)},
+            {"role": "assistant", "content": "第一句答复", "job_id": 1, "time": at(20)},
+        )) + "\n", encoding="utf-8")
         write_job(self.state, "kl1", topic_id=LEAD, chat_id=CHAT, job_id=1, message_id="lm1",
                   status="done", user_text="第一句", model="opus", timings={"backend_started": T0}, updated_at=at(20))
         write_job(self.state, "kl2", topic_id=LEAD, chat_id=CHAT, job_id=2, message_id="web-lq2",
@@ -440,3 +546,41 @@ class WebQueueCollectAndPairingTest(WebCase):
         self.assertEqual([(t["seq"], t["role"], t["body"]) for t in turns], [
             (1, "owner", "主任务"),
         ])
+
+    def test_queued_jobs_v75_supports_4000_chars_truncated_attachments_and_body_empty(self):
+        write_topic(self.state, topic_id=TOPIC, chat_id=CHAT, harness_id="claude", topic_number=7,
+                    origin={"title": "长正文与附件队列"}, workspace_name="ws1")
+        hpath = self.state / "topics" / TOPIC / "history.jsonl"
+        long_mid = "正" * 1500
+        too_long = "长" * 4500
+        with_att = f"请先核对这张图\n\n收到的附件（已下载到本地）：\n- 图片 1: `/fake/secret/shot.png`\n{ATTACHMENTS_HINT}"
+        only_att = f"收到的附件（已下载到本地）：\n- 文件 1: `/fake/secret/report.pdf`\n{ATTACHMENTS_HINT}"
+        append_history(hpath, "user", "主任务", {"message_id": "m1"})
+        write_job(self.state, "k1", topic_id=TOPIC, chat_id=CHAT, job_id=1, message_id="m1",
+                  status="running", user_text="主任务", model="opus")
+        write_job(self.state, "k2", topic_id=TOPIC, chat_id=CHAT, job_id=2, message_id="web-q2",
+                  status="queued", user_text=long_mid, steer_target_job_id=1, model="opus")
+        write_job(self.state, "k3", topic_id=TOPIC, chat_id=CHAT, job_id=3, message_id="web-q3",
+                  status="queued", user_text=too_long, steer_target_job_id=2, model="opus")
+        write_job(self.state, "k4", topic_id=TOPIC, chat_id=CHAT, job_id=4, message_id="web-q4",
+                  status="queued", user_text=with_att, steer_target_job_id=3, model="opus")
+        write_job(self.state, "k5", topic_id=TOPIC, chat_id=CHAT, job_id=5, message_id="web-q5",
+                  status="queued", user_text=only_att, steer_target_job_id=4, model="opus")
+
+        topic, _ = self._topic_and_turns()
+        q = {item["job_id"]: item for item in topic.get("queued_jobs", [])}
+        self.assertEqual(len(q["2"]["text"]), 1500)
+        self.assertNotIn("truncated", q["2"])
+
+        self.assertEqual(len(q["3"]["text"]), 4000)
+        self.assertTrue(q["3"].get("truncated"))
+
+        self.assertEqual(q["4"]["text"], "请先核对这张图")
+        self.assertEqual(q["4"].get("attachments"), ["附件：图片 1 张"])
+        self.assertNotIn("body_empty", q["4"])
+        self.assertNotIn("/fake/secret", json.dumps(q["4"], ensure_ascii=False))
+
+        self.assertTrue(q["5"].get("body_empty"))
+        self.assertEqual(q["5"].get("attachments"), ["附件：文件 1 个"])
+        self.assertTrue(q["5"]["text"])
+        self.assertNotIn("/fake/secret", json.dumps(q["5"], ensure_ascii=False))
