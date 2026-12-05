@@ -189,6 +189,45 @@ class HandedSteerTest(TopicFixture, unittest.TestCase):
             detached.queue_lost(self.app, self.running, self.ctx)
         self.assertEqual(len(self.others()), 1)
 
+    def test_sigterm_interrupted_turn_still_requeues_pending_handed_supplement(self):
+        self.hand()
+        self.running.interrupted = True
+        self.running.cancel_event.set()
+        self.ended()
+        self.assertEqual(len(self.others()), 1)
+
+    def test_transient_disk_error_or_harness_change_keeps_requeue_mark_and_cardless_failure_notifies(self):
+        from covey.app.submission import HarnessChanged
+        self.hand("main-transient")
+        update_delivery(self.path("main-transient"), target_ended=True, requeue_next=True)
+        with mock.patch("covey.app.steer.steering.load_topic", side_effect=OSError("nas busy")):
+            self.app.steering.queue_lost(context_for_job(self.ctx, self.running), self.running)
+        rec = read_delivery(self.path("main-transient"))
+        self.assertTrue(rec["requeue_next"])
+        self.assertEqual(rec.get("requeue_state", ""), "")
+        with mock.patch.object(self.app.steering, "_requeue", side_effect=HarnessChanged("switched")):
+            self.app.steering.queue_lost(context_for_job(self.ctx, self.running), self.running)
+        rec = read_delivery(self.path("main-transient"))
+        self.assertTrue(rec["requeue_next"])
+        self.assertEqual(rec.get("requeue_state", ""), "")
+        # Permanent refusal on a cardless handed record notifies the topic thread instead of silently dropping.
+        with mock.patch.object(self.app.steering, "_requeue", side_effect=ValueError("bad requeue")):
+            self.app.steering.queue_lost(context_for_job(self.ctx, self.running), self.running)
+        rec = read_delivery(self.path("main-transient"))
+        self.assertFalse(rec["requeue_next"])
+        self.assertTrue(any("未能自动重新排队" in line for line in self.lines()), self.lines())
+
+    def test_requeue_persists_queued_state_before_post_enqueue_reaction_failure(self):
+        self.hand("main-reactfail")
+        update_delivery(self.path("main-reactfail"), requeue={**read_delivery(self.path("main-reactfail"))["requeue"],
+                                                              "top": "om_top_fail"})
+        with mock.patch("covey.app.steer.steer_receipts_flow.butler_reactions.clear",
+                        side_effect=OSError("api failed")):
+            self.ended()
+        rec = read_delivery(self.path("main-reactfail"))
+        self.assertEqual(rec["requeue_state"], "queued")
+        self.assertIsNotNone(rec.get("requeued_job_id"))
+
 
 if __name__ == "__main__":
     unittest.main()

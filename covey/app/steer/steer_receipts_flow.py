@@ -13,6 +13,7 @@ from covey.core.statuses import RUNNING
 from covey.core.locks import resource_lock
 from covey.app import butler_reactions
 from covey.app.card_lanes import after_ack
+from covey.app.submission import HarnessChanged
 
 REQUEUE_UNCONFIRMED = "重新排队已提交，结果未确认；不会重复排队，需要时请直接在本话题再发送一次"
 REQUEUE_IN_FLIGHT = "正在重新排队，不会重复排队"
@@ -171,20 +172,27 @@ class SteerReceiptFlow:
                                         **({"sender_id": again["sender_id"]} if again.get("sender_id") else {}),
                                         **({"top": top} if top else {}), **({"source": source} if source else {}),
                                         **({"title": again["title"]} if again.get("title") else {}))
+        except HarnessChanged:
+            update_delivery(path, requeue_state="")
+            raise
         except Exception:
             unconfirmed = update_delivery(path, requeue_state="uncertain")
             if unconfirmed:
                 try:
                     self.show_steer_receipt(ctx, unconfirmed)  # Its button goes: a second click is refused.
-                except Exception as exc:  # noqa: BLE001 - the refusal still holds
-                    self.runtime.log(f"steer receipt not repainted: {type(exc).__name__}")
+                except Exception as repaint_exc:  # noqa: BLE001 - the refusal still holds
+                    self.runtime.log(f"steer receipt not repainted: {type(repaint_exc).__name__}")
             raise
         if job is None:
             # Refused before anything was queued (its reason was sent): it may be tried again.
             update_delivery(path, requeue_state="")
             raise ValueError("重新排队未成功，请直接在本话题再发送一次")
+        saved = update_delivery(path, requeue_state="queued", requeued_job_id=job.job_id) or record
         if top:
             # Its DONE said it went into the task that then never read it: the turn of its own says it from now on.
-            butler_reactions.clear(self.messenger, ctx.profile, top, (butler_reactions.DONE,), f"requeued job=#{job.job_id}",
-                                   self.runtime.log)
-        return update_delivery(path, requeue_state="queued", requeued_job_id=job.job_id) or record
+            try:
+                butler_reactions.clear(self.messenger, ctx.profile, top, (butler_reactions.DONE,),
+                                       f"requeued job=#{job.job_id}", self.runtime.log)
+            except Exception as exc:  # noqa: BLE001 - job is already queued and recorded
+                self.runtime.log(f"requeued reaction not cleared: {type(exc).__name__}")
+        return saved

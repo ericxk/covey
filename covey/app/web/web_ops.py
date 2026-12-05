@@ -342,8 +342,15 @@ class Ops:
         live = supplement_target_of(self.runtime.jobs.topic_jobs(topic, chat), steering.steer_stage)
         if live is not None and steering.steer_stage(live) != "paused":
             try:
-                requeue = {"text": text, "prompt": prompt, **({"sender_id": owner} if owner else {})}
-                saved = steering.deliver_steer(where, live, text, message, asked=message_words(text), requeue=requeue)
+                requeue = {
+                    "text": text,
+                    "prompt": prompt,
+                    "topic": True,
+                    **({"sender_id": owner} if owner else {}),
+                    **({"address": projects.LEAD_ALIAS_PREFIX + str(lead["id"])} if lead else {}),
+                }
+                saved = steering.deliver_steer(where, live, prompt, message, shown=text,
+                                               asked=message_words(text), requeue=requeue)
                 inbound_ledger.note(state, message, "supplement", topic_id=topic, job_id=live.job_id,
                                     event={"chat_id": chat, "content": text})
                 return (f"已并进排队中的任务 #{live.job_id}，它开始时一起处理" if (saved or {}).get("merged")

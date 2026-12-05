@@ -378,11 +378,17 @@ class OpsTest(GroupCase):
         self.group_app()
         captured = []
         self.jobs[GTOPIC] = [SimpleNamespace(job_id=7)]
-        self.app.steering.deliver_steer = lambda where, live, text, mid, **kw: captured.append(kw.get("requeue")) or {}
+        self.app.steering.deliver_steer = (
+            lambda where, live, text, mid, **kw: captured.append((text, kw)) or {}
+        )
         self.web.op("say", 1, "op-gsteer", GTOPIC, text="补一句")
         self.sync.inbox_once()
         self.assertEqual(self.acks()["op-gsteer"][0], "done")
-        self.assertEqual(captured[0]["prompt"], "发送者：用户\n\n补一句")
+        sent_text, kw = captured[0]
+        self.assertEqual(sent_text, "发送者：用户\n\n补一句")
+        self.assertEqual(kw.get("shown"), "补一句")
+        self.assertEqual(kw["requeue"]["prompt"], "发送者：用户\n\n补一句")
+        self.assertTrue(kw["requeue"]["topic"])
 
 
 class NamesTest(GroupCase):

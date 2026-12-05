@@ -37,7 +37,7 @@ from covey.app import butler_reactions
 from covey.app.butler_reactions import DONE
 from covey.app.butler.butler import SUPPLEMENT_LOST, SUPPLEMENT_UNCERTAIN
 from covey.app.runtime import job_stage
-from covey.app.submission import queue_hint, queued_line, queued_status
+from covey.app.submission import HarnessChanged, queue_hint, queued_line, queued_status
 from covey.app.turns.detached import update_queued
 from covey.app.steer.steer_forms import SteerForms
 from covey.app.steer.steer_receipts_flow import SteerReceiptFlow
@@ -601,8 +601,9 @@ class Steering(SteerForms, SteerReceiptFlow, SteerInterrupt):
         ``requeue_next``, each queued as its receipt's 重新排队 would queue it. Not after a stop (the owner stopped the turn and what
         came with it) or for a record from before its ``requeue`` was saved: those are said as before. Returns the
         records it marked."""
-        if job.cancel_event.is_set() and not (getattr(job, "hung_stop", None) or getattr(job, "loop_stop", None)):
-            return []  # The owner's stop. The Bridge's of a hung or looping turn still lets waiting supplements run.
+        if job.cancel_event.is_set() and not (getattr(job, "hung_stop", None) or getattr(job, "loop_stop", None)
+                                              or getattr(job, "interrupted", False)):
+            return []  # The owner's stop. Process interrupts (SIGTERM), hung or looping stops keep pending supplements.
         found = []
         for record in records:
             if not record.get("requeue") or not record.get("mid") or internal(record):
@@ -652,23 +653,34 @@ class Steering(SteerForms, SteerReceiptFlow, SteerInterrupt):
         except (OSError, ValueError, AttributeError):
             return ""
 
+    def _requeue_target_state(self, ctx, record):
+        """Resolve requeue target and distinguish transient disk/harness-move deferrals from permanent absence."""
+        row = {"topic_id": "", "chat_id": "", "requeue": None, **record}
+        topic_id = str(row["topic_id"] or "")
+        try:
+            topic = load_topic(ctx.state_dir, topic_id)
+        except OSError:
+            return None, "transient"
+        except ValueError:
+            return None, "missing"
+        if topic.get("harness_id") != self.harness.spec.name:
+            return None, "moved"
+        requeue_info = row["requeue"] if isinstance(row["requeue"], dict) else {}
+        address = str(requeue_info.get("address") or "") if handed(record) else ""
+        address = address or str(topic.get("root_id") or "")
+        if not address or self.event_context is None:
+            return None, "missing"
+        target = self.event_context(self.harness.context or ctx,
+                                    {"chat_id": row["chat_id"], "message_id": address})
+        return (target, "") if target.topic_id == topic_id else (None, "missing")
+
     def requeue_context(self, ctx, record):
         """The context a topic's message that went in as it arrived (``on_arrival``), or words handed to it (``handed``),
         is queued again in: its topic's, as a message in its thread (app/topics.py topic_target), on this Harness; None
         when the topic is gone or on another Harness now (换配置): then it is not queued, and its receipt offers 重新排队
         again. Handed words name the message that addresses their topic (``address``: a project's lead's alias, its
         topic.json having no root message), else its root."""
-        try:
-            topic = load_topic(ctx.state_dir, str(record.get("topic_id") or ""))
-        except (OSError, ValueError):
-            return None
-        address = str((record.get("requeue") or {}).get("address") or "") if handed(record) else ""
-        address = address or str(topic.get("root_id") or "")
-        if topic.get("harness_id") != self.harness.spec.name or not address or self.event_context is None:
-            return None
-        target = self.event_context(self.harness.context or ctx,
-                                    {"chat_id": record.get("chat_id"), "message_id": address})
-        return target if target.topic_id == record.get("topic_id") else None
+        return self._requeue_target_state(ctx, record)[0]
 
     def held_for_question(self, target, chat, path, record) -> bool:
         """Words handed to a topic (``handed``) whose turn never took them, while the topic waits on a question: kept as
@@ -689,7 +701,7 @@ class Steering(SteerForms, SteerReceiptFlow, SteerInterrupt):
         (``_requeue``: requeue_state uncertain): never queued again (rule 6), and said once under the owner's
         message, after the queuing. A topic's message that went in as it arrived (``on_arrival``) is queued as
         重新排队 queues it (a message id of its own, ``requeue-…``, the topic's thread), and its receipt says so."""
-        queued, unsure = [], []
+        queued, unsure, failed_butler = [], [], []
         with self.queuing_lost:
             for path, _ in found:
                 with resource_lock("question", path):
@@ -699,11 +711,16 @@ class Steering(SteerForms, SteerReceiptFlow, SteerInterrupt):
                     record = update_delivery(path, requeue_state="submitting", requeue_at=time.time()) or record
                 mid, chat_id = str(record.get("mid") or ""), str(record.get("chat_id") or chat)
                 topic = in_topic(record)
+                target = None
                 try:
                     if topic:
-                        target = self.requeue_context(ctx, record)
+                        target, why = self._requeue_target_state(ctx, record)
+                        if why in ("transient", "moved"):
+                            update_delivery(path, requeue_state="")
+                            self.runtime.log(f"topic supplement requeue deferred ({why}) message={mid[-10:]}")
+                            continue
                         if target is None:
-                            raise ValueError("话题已不在这个 Harness 上")
+                            raise ValueError("话题已不在这个 Harness 上或已失效")
                         if self.held_for_question(target, chat_id, path, record):
                             self.runtime.log(f"handed supplement held for a question message={mid[-10:]} after={after}")
                             continue
@@ -713,12 +730,21 @@ class Steering(SteerForms, SteerReceiptFlow, SteerInterrupt):
                         target = (self.event_context(self.harness.context, event) if self.event_context is not None
                                   else dataclasses.replace(ctx, reply_to_message_id=mid))
                         record = self._requeue(target, chat_id, path, record, message_id=mid)
+                except HarnessChanged:
+                    update_delivery(path, requeue_state="")
+                    self.runtime.log(f"topic supplement requeue deferred (harness changed) message={mid[-10:]}")
+                    continue
                 except ValueError as exc:  # Refused before it was queued, its reason sent: not tried again.
                     current = update_delivery(path, **{"requeue_next" if topic else "requeue_auto": False})
-                    if topic:  # Its receipt offers 重新排队 again.
-                        current = update_delivery(path, requeue_state="") if (current or {}).get(
-                            "requeue_state") == "submitting" else current
-                        self._show_safely(ctx, current)
+                    if (current or {}).get("requeue_state") == "submitting":
+                        current = update_delivery(path, requeue_state="") or current
+                    if topic:  # Its receipt offers 重新排队 again; cardless handed records notify the thread.
+                        if (current or {}).get("receipt"):
+                            self._show_safely(target or ctx, current)
+                        elif handed(current) and not internal(current):
+                            self._tell_handed_requeue_issue(target or ctx, chat_id, current, uncertain=False)
+                    elif not internal(current):
+                        failed_butler.append((chat_id, mid))
                     self.runtime.log(f"{'topic' if topic else 'main thread'} supplement not queued "
                                      f"message={mid[-10:]}: {exc}")
                     continue
@@ -727,6 +753,8 @@ class Steering(SteerForms, SteerReceiptFlow, SteerInterrupt):
                                      f"message={mid[-10:]}: {type(exc).__name__}")
                     if not topic:  # A topic's receipt says it (``_requeue`` repainted it); no message to say it under.
                         unsure.append((chat_id, mid))
+                    elif handed(record) and not internal(record):
+                        self._tell_handed_requeue_issue(target or ctx, chat_id, record, uncertain=True)
                     continue
                 queued.append(record.get("requeued_job_id"))
                 self.runtime.log(f"{'topic' if topic else 'main thread'} supplement queued as its own turn "
@@ -735,7 +763,33 @@ class Steering(SteerForms, SteerReceiptFlow, SteerInterrupt):
                     self._show_safely(target, record)
         for chat_id, mid in unsure:
             self.tell_requeue_unsure(ctx, chat_id, mid)
+        for chat_id, mid in failed_butler:
+            self._tell_butler_requeue_failed(ctx, chat_id, mid)
         return queued
+
+    def _tell_handed_requeue_issue(self, ctx, chat, record, uncertain: bool = False) -> None:
+        """Notify a topic thread when a cardless handed/web supplement could not be auto-requeued."""
+        if not chat or not getattr(ctx, "reply_to_message_id", ""):
+            return
+        preview = " ".join(shown_preview(record).split())
+        preview = preview[:40] + ("…" if len(preview) > 40 else "")
+        state = "自动重新排队结果未确认（不会重发）" if uncertain else "未能自动重新排队"
+        try:
+            self.messenger.reply(ctx, chat, f"有一条补充{state}"
+                                 + (f"（「{literal(preview)}」）" if preview else "") + "；需要的话请在本话题再说一次。",
+                                 self.voice.key("topic-supplement-requeue", f"{record.get('mid') or ''}-{'u' if uncertain else 'f'}"),
+                                 voice=self.voice)
+        except Exception as exc:  # noqa: BLE001 - the record already records the failure
+            self.runtime.log(f"handed supplement requeue notice not sent: {type(exc).__name__}")
+
+    def _tell_butler_requeue_failed(self, ctx, chat, mid) -> None:
+        if not mid or not chat:
+            return
+        try:
+            self.messenger.reply(dataclasses.replace(ctx, reply_to_message_id=mid), chat, SUPPLEMENT_LOST,
+                                 self.voice.key("main-supplement-requeue-failed", mid), voice=self.voice)
+        except Exception as exc:  # noqa: BLE001 - the record already cleared requeue_auto
+            self.runtime.log(f"main thread supplement failed notice not sent message={mid[-10:]}: {type(exc).__name__}")
 
     def _show_safely(self, ctx, record):
         """``show_steer_receipt`` that only logs what fails: the record says where the supplement is."""

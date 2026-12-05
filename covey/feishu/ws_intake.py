@@ -299,6 +299,13 @@ class Intake:
                 self.seen.popitem(last=False)
         return True
 
+    def forget(self, event_id: str | None) -> None:
+        """Drop ``event_id`` from the in-memory dedup table when an unspooled or overflowed event had to be rejected."""
+        if not event_id:
+            return
+        with self.lock:
+            self.seen.pop(event_id, None)
+
     def on_payload(self, payload: bytes) -> dict[str, Any] | None:
         """What the SDK calls (on its loop thread) for an event frame: queue the event, answer a click with its
         toast. Quick on purpose: the callback's answer is due within 3 s, and this thread also runs the pings."""
@@ -317,10 +324,14 @@ class Intake:
             try:
                 self.queues[key].put_nowait((event, name))
             except queue.Full:
-                if name:
-                    self.spool.done(name)
-                self.log(f'event websocket: {key} queue full; event dropped')
-                return None
+                if name and self.spool is not None and self.spool.defer(key, event, name):
+                    self.log(f'event websocket: {key} queue full; event deferred via spool')
+                else:
+                    if name and self.spool is not None:
+                        self.spool.done(name)
+                    self.forget(event.get('event_id'))
+                    self.log(f'event websocket: {key} queue full; event dropped')
+                    return None
         if key != CARD_ACTION_EVENT_KEY:
             return None
         with self.lock:
@@ -356,7 +367,8 @@ class Intake:
             health.begin()
             timing.arrived()  # A message's or click's flow counts from here (core/timing.py).
             try:
-                with event_spool.settling(functools.partial(spool.done, name) if name else None):
+                on_error = functools.partial(spool.fail, key, name, event) if (spool is not None and name) else None
+                with event_spool.settling(functools.partial(spool.done, name) if name else None, on_error=on_error):
                     handle({**event, **marker}, self.ctx)
             except Exception as exc:  # noqa: BLE001
                 self.log(f'{sub.handler} error: {exc}')
