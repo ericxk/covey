@@ -213,16 +213,13 @@ def check_file(path: Path, root: Path, changed_lines: set[int] | frozenset[int] 
             del_hit = False
             if not line_hit and deletions:
                 for del_start, del_indent, has_dec in deletions:
-                    if del_start == 0 and lineno == 1:
-                        del_hit = True
-                        break
                     if lineno <= del_start < stop:
                         del_hit = True
                         break
-                    if del_start == stop and (del_indent > col_offset if col_offset is not None else del_indent >= 0):
+                    if col_offset is not None and del_start == stop and del_indent > col_offset:
                         del_hit = True
                         break
-                    if has_dec and del_start == lineno - 1:
+                    if has_dec and code == "TASTE008" and del_start == lineno - 1:
                         del_hit = True
                         break
             if not line_hit and not del_hit:
@@ -245,7 +242,7 @@ def check_file(path: Path, root: Path, changed_lines: set[int] | frozenset[int] 
             n_params = len(args.posonlyargs) + len(args.args) + len(args.kwonlyargs)
             if n_params > 10:
                 emit(node.lineno, "TASTE019", "error", f"top-level function '{node.name}' has {n_params} parameters (>10)",
-                     end_lineno=_sig_end(node), col_offset=node.col_offset)
+                     end_lineno=_sig_end(node))
             if not _has_abstract_or_overload(node) and _is_stub_body(node.body):
                 emit(node.lineno, "TASTE008", "warning", f"top-level stub function '{node.name}' only returns None/pass",
                      end_lineno=node.end_lineno, col_offset=node.col_offset)
@@ -368,10 +365,16 @@ def diff_changes(root: Path, base: str = "", staged: bool = False) -> dict[Path,
         del_has_dec = False
 
     for line in done.stdout.splitlines():
-        if line.startswith("+++ b/"):
+        if line.startswith("diff --git "):
             flush_del()
-            rel = line[6:].strip()
-            current = (root / rel) if rel.endswith(".py") else None
+            current = None
+        elif line.startswith("+++ "):
+            flush_del()
+            if line.startswith("+++ b/"):
+                rel = line[6:].strip()
+                current = (root / rel) if rel.endswith(".py") else None
+            else:
+                current = None
         elif line.startswith("@@ ") and current is not None:
             flush_del()
             match = HUNK_RE.match(line)
@@ -393,9 +396,8 @@ def diff_changes(root: Path, base: str = "", staged: bool = False) -> dict[Path,
             if pure_del:
                 stripped = text.lstrip()
                 if stripped and not stripped.startswith("#"):
-                    indent = len(text) - len(stripped)
-                    if indent > del_indent:
-                        del_indent = indent
+                    if del_indent < 0:
+                        del_indent = len(text) - len(stripped)
                     if stripped.startswith("@"):
                         del_has_dec = True
         elif current is not None and line.startswith("+") and not line.startswith("+++ "):

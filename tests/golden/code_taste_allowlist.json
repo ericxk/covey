@@ -392,7 +392,6 @@
     "cards/elements.py:collapsible",
     "cards/launch_config.py:launch_form_card",
     "cards/proxy_panel.py:proxy_panel_card",
-    "cards/recovery.py:recovery_view",
     "cards/relay_card.py:relay_card",
     "core/board_read.py:board_result",
     "core/device_reap.py:register",

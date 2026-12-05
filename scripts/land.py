@@ -288,10 +288,11 @@ def valid_node_modules(cand: Path, web_dir: Path) -> bool:
 def lock_matches(cand: Path, want_sha: str) -> bool:
     if not want_sha:
         return True
-    stamp = cand / ".covey-lock.sha256"
+    target = cand.resolve() if cand.is_symlink() else cand
+    stamp = target / ".covey-lock.sha256"
     if stamp.is_file():
         return stamp.read_text(encoding="utf-8").strip() == want_sha
-    sibling = cand.parent / "package-lock.json"
+    sibling = target.parent / "package-lock.json"
     if sibling.is_file():
         return hashlib.sha256(sibling.read_bytes()).hexdigest() == want_sha
     return False
@@ -323,9 +324,13 @@ def find_web_node_modules(root: Path) -> tuple[Path | None, list[str], Path]:
         if key in seen:
             continue
         seen.add(key)
-        checked.append(key)
         if valid_node_modules(cand, web_dir):
-            return cand, checked, main_clone
+            if lock_matches(cand, want_sha):
+                checked.append(key)
+                return cand, checked, main_clone
+            checked.append(f"{key} (lockfile mismatch)")
+        else:
+            checked.append(key)
 
     # Check only git-registered worktrees of this clone, preferring real directories with matching lockfile sha256.
     real_matches: list[Path] = []
@@ -356,14 +361,23 @@ def web_node_modules(web_dir: Path, shared: Path | None):
         yield
         return
     link = web_dir / "node_modules"
-    if link.exists() or link.is_symlink():
+    target = shared.resolve()
+    if link.exists() and not link.is_symlink():
         yield
         return
-    link.symlink_to(shared.resolve())
+    if link.is_symlink() and link.exists() and link.resolve() == target:
+        yield
+        return
+    prior_target = os.readlink(link) if link.is_symlink() else None
+    if prior_target is not None:
+        link.unlink()
+    link.symlink_to(target)
     try:
         yield
     finally:
         link.unlink(missing_ok=True)
+        if prior_target is not None:
+            link.symlink_to(prior_target)
 
 
 def run_taste_check(root: Path, base: str, env: dict[str, str]) -> tuple[bool, str, str]:
@@ -448,7 +462,7 @@ def run_web_checks(root: Path, base: str, only: set[str] | None = None) -> tuple
             ran.append("web_core_tests")
             alias = web_dir / "scripts" / "alias.mjs"
             cmd = ["node", *(["--import", "./scripts/alias.mjs"] if alias.is_file() else []), "--test", *web_tests]
-            repro["web_core_tests"] = "cd web && " + shlex.join(cmd)
+            repro["web_core_tests"] = "(cd web && " + shlex.join(cmd) + ")"
             try:
                 res = subprocess.run(cmd, cwd=web_dir, stdin=subprocess.DEVNULL, capture_output=True, text=True,
                                      timeout=GATE_SECONDS)
@@ -461,7 +475,7 @@ def run_web_checks(root: Path, base: str, only: set[str] | None = None) -> tuple
                     tails.extend(lines[-20:])
         if want_lint:
             ran.append("web_lint")
-            repro["web_lint"] = "cd web && npm run lint"
+            repro["web_lint"] = "(cd web && npm run lint)"
             try:
                 res = subprocess.run(["npm", "run", "lint"], cwd=web_dir, stdin=subprocess.DEVNULL,
                                      capture_output=True, text=True, timeout=GATE_SECONDS)

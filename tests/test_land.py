@@ -343,6 +343,56 @@ class LandTest(unittest.TestCase):
         self.assertEqual((self.result("web-bad")["state"], self.result("web-bad")["reason"]), ("kicked", "web"))
         self.assertIn("web_core_tests", self.result("web-bad")["failed"])
 
+    def test_web_gate_validates_direct_lockfile_handles_dangling_symlink_and_wraps_repro_subshells(self):
+        self.commit(
+            self.clone, "add web with lockfile",
+            **{
+                "web__.gitignore": "node_modules/\n",
+                "web__package.json": '{"name":"w","type":"module","scripts":{"lint":"node -e \\"process.exit(1)\\""}}\n',
+                "web__package-lock.json": '{"name":"w","lockfileVersion":3,"v":1}\n',
+                "web__scripts__gen-look.mjs": "process.exit(0);\n",
+                "web__scripts__sensitivity.test.mjs": (
+                    "import test from 'node:test';\n"
+                    "import assert from 'node:assert/strict';\n"
+                    "import fs from 'node:fs';\n"
+                    "test('has deps', () => {\n"
+                    "  assert.ok(fs.existsSync(new URL('../node_modules/postcss/ok', import.meta.url)));\n"
+                    "  assert.ok(fs.existsSync(new URL('../node_modules/typescript/ok', import.meta.url)));\n"
+                    "  assert.ok(!fs.existsSync(new URL('../FAIL_TEST', import.meta.url)));\n"
+                    "});\n"
+                ),
+            },
+        )
+        run("push", "-q", "origin", "main", cwd=self.clone)
+        for pkg in ("postcss", "typescript"):
+            d = self.clone / "web" / "node_modules" / pkg
+            d.mkdir(parents=True)
+            (d / "ok").write_text("1\n")
+
+        # 1. Changing package-lock.json must reject main clone's stale direct node_modules.
+        wt_lock = self.topic("web-lock", **{"web__package-lock.json": '{"name":"w","lockfileVersion":3,"v":2}\n'})
+        with mock.patch.dict(land.os.environ, {"COVEY_WEB_NODE_MODULES": "", "COVEY_WEB_SELFHOST_DIR": ""}):
+            with self.assertRaises(land.LandError) as ctx_lock:
+                land.submit("why", 0, cwd=wt_lock, spawn=False)
+        self.assertIn("web/node_modules not found", str(ctx_lock.exception))
+        self.assertIn("lockfile mismatch", str(ctx_lock.exception))
+
+        # 2. A dangling web/node_modules symlink in a worktree is temporarily replaced with the valid shared
+        # node_modules (and restored afterward), and multi-check web repro commands are subshell-wrapped.
+        wt_dangling = self.topic("web-dangling", **{"web__FAIL_TEST": "1\n"})
+        dangling = wt_dangling / "web" / "node_modules"
+        dangling.symlink_to(self.root / "nonexistent-node-modules")
+        with mock.patch.dict(land.os.environ, {"COVEY_WEB_NODE_MODULES": "", "COVEY_WEB_SELFHOST_DIR": ""}):
+            with self.assertRaises(land.LandError) as ctx_multi:
+                land.gate(cwd=wt_dangling)
+        msg = str(ctx_multi.exception)
+        self.assertIn("web_core_tests", msg)
+        self.assertIn("web_lint", msg)
+        self.assertIn("(cd web && node ", msg)
+        self.assertIn(" && (cd web && npm run lint)", msg)
+        self.assertTrue(dangling.is_symlink())
+        self.assertEqual(land.os.readlink(dangling), str(self.root / "nonexistent-node-modules"))
+
 
 if __name__ == "__main__":
     unittest.main()

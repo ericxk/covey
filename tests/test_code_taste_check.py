@@ -288,6 +288,80 @@ class CodeTasteCheckTest(unittest.TestCase):
                                        deletions=info5.deletions, reduced_names=info5.reduced_names)
         self.assertNotIn("TASTE018", [f.code for f in findings5])
 
+    def test_diff_changes_avoids_deleted_file_bleed_nested_sibling_and_next_line_false_positives(self):
+        repo = self.tmp / "gitrepo_edges"
+        repo.mkdir()
+        git_env = {"GIT_AUTHOR_NAME": "Test", "GIT_AUTHOR_EMAIL": "t@example.com",
+                   "GIT_COMMITTER_NAME": "Test", "GIT_COMMITTER_EMAIL": "t@example.com"}
+
+        def git(*args):
+            subprocess.run(["git", "-C", str(repo), *args], check=True, env=git_env,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+        git("init", "-q")
+        py_file = repo / "covey" / "a_mod.py"
+        py_file.parent.mkdir(parents=True)
+        py_file.write_text(textwrap.dedent("""
+            def _keep_me(x):
+                return x + 1
+
+            def old_cases(d, flag, s):
+                try:
+                    return 1
+                except Exception:
+                    return None
+                if flag:
+                    nested = 1
+                    return nested
+                val = d.get("a") or d.get("b")
+                drop_after_get = 1
+                short = s[:40]
+                drop_after_slice = 2
+                return val or short or drop_after_get or drop_after_slice
+        """).lstrip("\n"), encoding="utf-8")
+        md_file = repo / "docs" / "z_note.md"
+        md_file.parent.mkdir(parents=True)
+        md_file.write_text("line1\n_keep_me\nline3\n", encoding="utf-8")
+        git("add", "covey/a_mod.py", "docs/z_note.md")
+        git("commit", "-q", "-m", "base")
+        original = py_file.read_text(encoding="utf-8")
+
+        # 1. Deleting an unrelated file (+++ /dev/null) after a modified .py file must NOT bleed
+        # deletions or removed identifiers into the preceding .py file.
+        py_file.write_text(original + "\n# trailing note\n", encoding="utf-8")
+        md_file.unlink()
+        changes = checker.diff_changes(repo, base="HEAD")
+        info_bleed = changes[py_file]
+        self.assertEqual(info_bleed.deletions, ())
+        self.assertNotIn("_keep_me", info_bleed.reduced_names)
+        findings_bleed = checker.check_file(py_file, repo, changed_lines=info_bleed.lines,
+                                            deletions=info_bleed.deletions, reduced_names=info_bleed.reduced_names)
+        self.assertEqual(findings_bleed, [])
+
+        # Restore deleted doc before next checks.
+        git("checkout", "--", "docs/z_note.md")
+
+        # 2. Deleting a sibling multi-line block (inner lines indented deeper than except) right after
+        # an untouched silent except must NOT falsely trigger TASTE001.
+        py_file.write_text(original.replace("    if flag:\n        nested = 1\n        return nested\n", ""),
+                           encoding="utf-8")
+        info_sib = checker.diff_changes(repo, base="HEAD")[py_file]
+        findings_sib = checker.check_file(py_file, repo, changed_lines=info_sib.lines,
+                                          deletions=info_sib.deletions, reduced_names=info_sib.reduced_names)
+        self.assertNotIn("TASTE001", [f.code for f in findings_sib])
+
+        # 3. Deleting the line right after untouched TASTE002 / TASTE017 nodes (del_start == stop)
+        # must NOT falsely flag those pre-existing nodes.
+        py_file.write_text(
+            original.replace("    drop_after_get = 1\n", "").replace("    drop_after_slice = 2\n", ""),
+            encoding="utf-8",
+        )
+        info_next = checker.diff_changes(repo, base="HEAD")[py_file]
+        findings_next = checker.check_file(py_file, repo, changed_lines=info_next.lines,
+                                           deletions=info_next.deletions, reduced_names=info_next.reduced_names)
+        self.assertNotIn("TASTE002", [f.code for f in findings_next])
+        self.assertNotIn("TASTE017", [f.code for f in findings_next])
+
 
 if __name__ == "__main__":
     unittest.main()

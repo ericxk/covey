@@ -122,7 +122,7 @@ repo = Path(args.repo).resolve()
 home = main_checkout(repo)
 if home != repo and (home / "scripts" / "upgrade.sh").is_file() and args.repo == str(ROOT):
     # A topic's worktree (git worktree add): upgrades follow the main checkout, which this hands over to (T996).
-    print(f"这是话题的 worktree：交给主检出 {home} 的 scripts/upgrade.sh 接着做", flush=True)
+    print(f"这是话题的 worktree：交给主仓库目录 {home} 的 scripts/upgrade.sh 接着做", flush=True)
     os.execv("/bin/bash", ["bash", str(home / "scripts" / "upgrade.sh"), *sys.argv[2:]])
 
 
