@@ -33,6 +33,7 @@ from pathlib import Path
 
 from covey.app.card_lanes import after_ack
 from covey.app.collab import collab_channel
+from covey.feishu.messenger import CardWriteOp, deliver_card
 from covey.app.collab import collab_checks as checks
 from covey.app.runtime import job_stage, supplement_target_of
 from covey.app.turns import stuck_check
@@ -350,6 +351,7 @@ class QuickAsk:
         view = {**(record.get("view") or {"id": record["id"], "job": record.get("job"), "text": record.get("answer")}),
                 "state": cards.HANDED, "handed": words}
         change(state, record["id"], lambda current: {**current, "view": view})
-        if not self.messenger.patch_card(ctx.profile, card_message, cards.quick_card(view)):
+        if not deliver_card(self.messenger, CardWriteOp.PATCH, ctx.profile, message_id=card_message,
+                            card=cards.quick_card(view)).ok:
             self.runtime.log(f"quick ask card not redrawn look={record['id'][-8:]}: {words}")
         return words

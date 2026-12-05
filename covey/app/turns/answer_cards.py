@@ -40,7 +40,8 @@ from covey.core.text import feishu_reply_id
 from covey.core.message_ref import is_feishu_message_id
 from covey.core.topics import topic_label
 from covey.feishu.message_request import optimize_markdown
-from covey.feishu.transport import last_failure
+from covey.feishu.messenger import CardWriteOp, deliver_card
+from covey.feishu.transport import CardErrorCode
 
 FOLDER = "answer-cards"
 # An answer card listed for its figure's buttons alone (app/turns/saved_send.py send_saved): it shows no 产物.
@@ -48,7 +49,7 @@ FIGURE = "figure"
 SCHEMA = 1
 COPY = "question"  # ``where`` of a 话题区 question's top-level copy (app/questions/question_display.py mirror).
 PATCH_WAITS = (2, 5)  # Seconds before a 产物 write Feishu refused as too frequent is tried again (``patched``).
-TOO_FREQUENT = frozenset({"230020", "230429"})  # Feishu's codes for "This operation triggers the frequency limit."
+TOO_FREQUENT = frozenset({CardErrorCode.PATCH_TOO_FREQUENT, CardErrorCode.CARD_TOO_FREQUENT})
 
 
 def record_path(state_dir, key) -> Path:
@@ -502,13 +503,13 @@ def too_frequent(failure) -> bool:
 
 
 def patched(messenger, profile, message_id, built) -> bool:
-    """``messenger.patch_card``, tried again after each of PATCH_WAITS while Feishu refuses it as too frequent: a card
-    written a second after it was sent was refused so (230429), and the task runner exited with it at 上传中 (T1046).
+    """IM card patch via ``deliver_card``, tried again after each of PATCH_WAITS while Feishu refuses it as too frequent.
     Any other failure is not tried again. Whether the card took it."""
     for wait in (*PATCH_WAITS, None):
-        if messenger.patch_card(profile, message_id, built):
+        res = deliver_card(messenger, CardWriteOp.PATCH, profile, message_id=message_id, card=built)
+        if res.ok:
             return True
-        if wait is None or not too_frequent(last_failure()):
+        if wait is None or not too_frequent(res.failure):
             return False
         pause(wait)
     return False
@@ -570,7 +571,7 @@ def put_memory(state_dir, profile, messenger, key, element, log, answer_message_
                 elements = built.setdefault("body", {}).setdefault("elements", [])
                 hinted = bool(elements) and isinstance(elements[-1], dict) and elements[-1].get("element_id") == HINT_ID
                 elements.insert(len(elements) - 1 if hinted else len(elements), element)
-            if messenger.patch_card(profile, entry["message_id"], built):
+            if deliver_card(messenger, CardWriteOp.PATCH, profile, message_id=entry["message_id"], card=built).ok:
                 written += 1
                 with resource_lock("answer-cards", str(path)):
                     saved = read_object(path)

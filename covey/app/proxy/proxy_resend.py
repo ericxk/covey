@@ -35,7 +35,7 @@ from covey.cards.proxy_resend import RESEND, SUGGEST, reply_digest, resend_card
 from covey.core import proxy as records
 from covey.core.locks import resource_lock
 from covey.core.state import read_object, write_json
-from covey.feishu.cardkit import extract_card_id
+from covey.feishu.messenger import CardWriteOp, deliver_card
 
 OWNER_ONLY = '仅机器人的使用者可以重新发送代答。'
 SUGGEST_OWNER_ONLY = '仅机器人的使用者可以按建议回复。'
@@ -99,7 +99,7 @@ class ProxyResend:
                 return batch if self.publish(ctx, path, record, batch, view) else None
             if not record.get('card_id'):
                 card = self.card(ctx, batch, view)
-                card_id = extract_card_id(proxy.messenger.create_card(ctx.profile, card) or {})
+                card_id = deliver_card(proxy.messenger, CardWriteOp.CREATE, ctx.profile, card=card).card_id
                 if not card_id:
                     return None
                 record = {'batch': batch['id'], 'chat_id': settings['group_chat_id'], 'card_id': card_id,
@@ -110,9 +110,11 @@ class ProxyResend:
                 if not self.publish(ctx, path, record, batch, view):
                     return None
                 record = self.record(path)
-            message_id, _ = proxy.messenger.send_card(ctx.profile, record['chat_id'], record['card_id'],
-                                                      proxy.voice.key('proxy-resend', batch['id']), voice=proxy.voice,
-                                                      reply_to_message_id=batch.get('mirror_id') or '')
+            message_id = deliver_card(
+                proxy.messenger, CardWriteOp.SEND, ctx.profile,
+                chat_id=record['chat_id'], card_id=record['card_id'],
+                key=proxy.voice.key('proxy-resend', batch['id']), voice=proxy.voice,
+                reply_to_message_id=batch.get('mirror_id') or '').message_id
             if not message_id:
                 return None
             save(path, {**record, 'message_id': message_id})

@@ -14,6 +14,7 @@ import json
 import time
 
 from covey.core.topics import remember_topic_message, route_message
+from covey.feishu.messenger import CardWriteOp, deliver_card
 
 
 def digest_of(card) -> str:
@@ -66,8 +67,9 @@ def publish(env, state, chat, card, key, *, card_id, on_created, record, topic, 
     and a quote of it go; ``not_sent`` is the log line when nothing went out, ``sent`` the start of the one when it did
     (the message's tail follows). The message id, '' when it did not go out."""
     where = {"reply_to_message_id": reply_to, "in_thread": True} if reply_to else {}
-    card_id, message = env.messenger.create_and_send_card(
-        env.profile, chat, card, key, voice=env.voice, card_id=card_id, on_created=on_created, **where)
+    sent_card = deliver_card(env.messenger, CardWriteOp.CREATE_AND_SEND, env.profile, chat_id=chat, card=card,
+                             key=key, voice=env.voice, card_id=card_id, on_created=on_created, **where)
+    card_id, message = sent_card.card_id, sent_card.message_id
     if not message:
         env.runtime.log(not_sent)
         return ""

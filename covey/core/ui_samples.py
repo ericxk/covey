@@ -23,9 +23,9 @@ from covey.core import card_limits
 
 FIELD = "sample"  # An option's: the path the turn wrote, then what ``carry`` kept.
 MOST = 4  # Options of one question that get their sample drawn; the docs ask for 2 or 3.
-FILE_BYTES = 60_000  # A sample file larger than this is not read.
-SAMPLE_BYTES = 20_000  # One sample's JSON once inert; a card is at most 30 KB (scripts/cardkit_check.py LIMITS).
-SAMPLE_NODES = 120  # One sample's tagged nodes once inert; a card is at most 200.
+FILE_BYTES = card_limits.UI_SAMPLE_FILE_BYTES  # A sample file larger than this is not read.
+SAMPLE_BYTES = card_limits.UI_SAMPLE_BYTES  # One sample's JSON once inert; a card is at most 30 KB (scripts/cardkit_check.py LIMITS).
+SAMPLE_NODES = card_limits.UI_SAMPLE_NODES  # One sample's tagged nodes once inert; a card is at most 200.
 COLORS = 40  # Custom colours (config.style.color) a sample brings at most.
 # What a click would do, and what only a form's field may say (CardKit refuses ``required`` outside a form).
 DROPPED = frozenset({"behaviors", "confirm", "form_action_type", "multi_url", "url", "required"})

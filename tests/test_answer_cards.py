@@ -563,7 +563,7 @@ class RefreshTest(Case):
         messenger = mock.Mock()
         messenger.patch_card.side_effect = [False, False, True]
         with mock.patch.object(answer_cards, "pause") as waited, \
-                mock.patch.object(answer_cards, "last_failure", return_value=Failure("api_rejected", code="230429")):
+                mock.patch("covey.feishu.messenger.last_failure", return_value=Failure("api_rejected", code="230429")):
             self.assertEqual(answer_cards.refresh(self.state, "p", messenger, self.key, done, "done", print), 1)
         self.assertEqual([call.args[0] for call in waited.call_args_list], list(answer_cards.PATCH_WAITS))
         saved = read_object(answer_cards.record_path(self.state, self.key))
@@ -576,7 +576,7 @@ class RefreshTest(Case):
         messenger = mock.Mock()
         messenger.patch_card.return_value = False
         with mock.patch.object(answer_cards, "pause") as waited, \
-                mock.patch.object(answer_cards, "last_failure", return_value=Failure("api_rejected", code="230011")):
+                mock.patch("covey.feishu.messenger.last_failure", return_value=Failure("api_rejected", code="230011")):
             self.assertEqual(answer_cards.refresh(self.state, "p", messenger, self.key,
                                                   answer_files(self.state, self.record, "t1", VOICE), "done", print), 0)
         waited.assert_not_called()
@@ -584,7 +584,7 @@ class RefreshTest(Case):
         # Rate limited however Feishu said it: tried again, at most PATCH_WAITS times.
         messenger.patch_card.reset_mock()
         with mock.patch.object(answer_cards, "pause") as waited, \
-                mock.patch.object(answer_cards, "last_failure", return_value=Failure("rate_limited", True)):
+                mock.patch("covey.feishu.messenger.last_failure", return_value=Failure("rate_limited", True)):
             self.assertEqual(answer_cards.refresh(self.state, "p", messenger, self.key,
                                                   answer_files(self.state, self.record, "t1", VOICE), "done", print), 0)
         self.assertEqual(messenger.patch_card.call_count, len(answer_cards.PATCH_WAITS) + 1)

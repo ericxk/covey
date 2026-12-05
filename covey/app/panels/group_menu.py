@@ -19,6 +19,7 @@ from covey.core.locks import resource_lock
 from covey.core.loops import every
 from covey.core.spaces import PERSONAL, read_space, save_space
 from covey.core.state import claim_once, read_object, write_json
+from covey.feishu.messenger import CardWriteOp, deliver_card
 
 KIND = 'bridge_group_menu'
 RECORD = 'group-menu.json'
@@ -78,7 +79,9 @@ class GroupMenu:
             entry = {}
         if not entry.get('message_id'):
             key = self.voice.key('group-menu', f"{chat}-{VERSION}")
-            _, mid = self.messenger.create_and_send_card(ctx.profile, chat, group_menu_card(items), key, voice=self.voice)
+            sent = deliver_card(self.messenger, CardWriteOp.CREATE_AND_SEND, ctx.profile,
+                                chat_id=chat, card=group_menu_card(items), key=key, voice=self.voice)
+            mid = sent.message_id
             if not mid:
                 self.runtime.log(f"group menu not sent chat={chat[-8:]}")
                 return

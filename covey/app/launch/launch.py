@@ -20,6 +20,7 @@ from covey.app.launch import model_usage
 from covey.app.topics import route_locked, topic_target
 from covey.core.jobs import job_key, topic_job_records, transition_job_record, upsert_job_record
 from covey.core.topics import load_topic, read_topic, topic_label
+from covey.feishu.messenger import CardWriteOp, deliver_card
 from covey.feishu.transport import last_failure
 
 # A waiting message whose launch card was not delivered (publish_launch_cards).
@@ -238,8 +239,10 @@ def publish_launch_cards(topics, voice, ctx, chat_id, message_id, *, new_topic=F
 
     def send():
         timing.mark('build')
-        return topics.messenger.create_and_send_card(ctx.profile, chat_id, card, voice.key('launch-card', message_id),
-                                                     reply_to_message_id=ctx.reply_to_message_id, voice=voice)
+        res = deliver_card(topics.messenger, CardWriteOp.CREATE_AND_SEND, ctx.profile, chat_id=chat_id, card=card,
+                           key=voice.key('launch-card', message_id), reply_to_message_id=ctx.reply_to_message_id,
+                           voice=voice)
+        return res.card_id, res.message_id
     _, mid = publish_form(path, read_json(path), send, topic=(ctx.state_dir, ctx.topic_id, chat_id))
     if mid:
         timing.mark('saved')

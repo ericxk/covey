@@ -305,6 +305,7 @@ def hook_topics(delivery) -> None:
     from covey.app.turns.answer_cards import owner_message
     from covey.cards.answer_card import hook_card
     from covey.core.topics import route_message
+    from covey.feishu.messenger import CardWriteOp, deliver_card
 
     job, ctx = delivery.job, delivery.ctx
     try:
@@ -315,9 +316,10 @@ def hook_topics(delivery) -> None:
         if built is None or not owner:
             return
         cards = delivery.cards
-        _, message_id = cards.messenger.create_and_send_card(
-            ctx.profile, job.chat_id, built, f"main-hook-{job.message_id}", voice=cards.voice,
-            reply_to_message_id=owner, in_thread=False)
+        sent = deliver_card(cards.messenger, CardWriteOp.CREATE_AND_SEND, ctx.profile, chat_id=job.chat_id,
+                            card=built, key=f"main-hook-{job.message_id}", voice=cards.voice,
+                            reply_to_message_id=owner, in_thread=False)
+        message_id = sent.message_id
         if message_id and len(rows) == 1:
             route_message(ctx.state_dir, job.chat_id, message_id, rows[0][2], holder=rows[0][2])
         delivery.runtime.log(f"main thread hook {'sent' if message_id else 'not sent'} job=#{job.job_id} "

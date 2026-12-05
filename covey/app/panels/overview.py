@@ -59,6 +59,7 @@ from covey.core.state import read_object, write_json
 from covey.core.statuses import RUNNING, TERMINAL
 from covey.core.metrics import timings_of
 from covey.core.topics import topic_title
+from covey.feishu.messenger import CardWriteOp, deliver_card
 
 ENV = "COVEY_PINNED_OVERVIEW"
 RECORD = "pinned-overview.json"
@@ -445,9 +446,10 @@ class Overview:
         the generation, so a try after one whose outcome was unknown posts nothing new."""
         generation = int(record.get("generation") or 0) + 1
         key = self.voice.key("overview", f"{chat}-{generation}")
-        cid, mid = self.messenger.create_and_send_card(ctx.profile, chat,
-                                                       overview_card(view, now, clock(now), where=self.where), key,
-                                                       voice=self.voice)
+        sent = deliver_card(self.messenger, CardWriteOp.CREATE_AND_SEND, ctx.profile,
+                            chat_id=chat, card=overview_card(view, now, clock(now), where=self.where),
+                            key=key, voice=self.voice)
+        cid, mid = sent.card_id, sent.message_id
         if not mid:
             self.runtime.log(f"pinned overview not sent generation={generation} card={'yes' if cid else 'no'}")
             return None
@@ -469,11 +471,12 @@ class Overview:
         card = overview_card(view, now, clock(now), where=self.where)
         with handle.lock:
             sequence = reserve(handle)
-            result = self.messenger.put_card(ctx.profile, record["card_id"], card, sequence=sequence,
-                                             key=f"overview-{record.get('generation') or 0}-{sequence}",
-                                             timeout=TIMEOUT)
+            result = deliver_card(self.messenger, CardWriteOp.PUT, ctx.profile,
+                                  card_id=record["card_id"], card=card, sequence=sequence,
+                                  key=f"overview-{record.get('generation') or 0}-{sequence}",
+                                  timeout=TIMEOUT)
         self.drawn_at = now
-        if result is None:
+        if not result.ok:
             self.failures += 1
             self.runtime.log(f"pinned overview update failed failures={self.failures}")
             return
@@ -585,14 +588,15 @@ class Overview:
         """The card ``old`` gave way to a newer one: off the pins, and saying so. Its last write: the sequence
         is not saved, nothing writes it again."""
         unpinned = self.messenger.unpin(ctx.profile, old["message_id"]) if old.get("pinned_at") else None
-        written = None
+        written = False
         if old.get("card_id"):
             handle = CardHandle(old["card_id"], lambda sequence: None, old.get("sequence"), shared=False)
             with handle.lock:
                 sequence = reserve(handle)
-                written = self.messenger.put_card(ctx.profile, old["card_id"], retired_card(), sequence=sequence,
-                                                  key=f"overview-{old.get('generation') or 0}-retired", timeout=TIMEOUT)
+                written = deliver_card(self.messenger, CardWriteOp.PUT, ctx.profile,
+                                       card_id=old["card_id"], card=retired_card(), sequence=sequence,
+                                       key=f"overview-{old.get('generation') or 0}-retired", timeout=TIMEOUT).ok
         self.runtime.log(f"pinned overview retired message={old['message_id'][-8:]} unpinned={unpinned} "
-                         f"redrawn={written is not None}")
+                         f"redrawn={written}")
 
 

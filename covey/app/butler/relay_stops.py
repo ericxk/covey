@@ -33,6 +33,7 @@ from covey.app.binding import stale_job_card
 from covey.cards.elements import button_row, grey, md, replace_element, topic_button
 from covey.cards.recovery import DIAGNOSE_KIND, RETRY_KIND, SPLIT_KIND, switch_route
 from covey.cards.relay_card import NOTE_ID, STOPPED, stop_note
+from covey.feishu.messenger import CardWriteOp, deliver_card
 from covey.cards.topic_actions import GO_ON, PREFER_OTHER, RELAY, SWITCH_OPEN, switch_value
 from covey.core import failure
 from covey.core.jobs import find_job_record, job_field, job_key, topic_job_records
@@ -197,7 +198,7 @@ def settle(state_dir, messenger, profile, key, record, *, note="", clicked=None)
         return False
     label = topic_label(Path(state_dir), str(record.get("topic_id") or "")) or "话题"
     replace_element(built, NOTE_ID, stop_note(label, note if element.get("tag") == "column_set" else ""))
-    if not messenger.patch_card(profile, message, built):
+    if not deliver_card(messenger, CardWriteOp.PATCH, profile, message_id=message, card=built).ok:
         return False
     with relay_send.lock(state_dir):
         saved = read_object(path)

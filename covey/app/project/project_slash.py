@@ -31,6 +31,7 @@ from covey.core.text import cut
 from covey.core.topics import remember_topic_message
 from covey.feishu import slash_commands
 from covey.feishu.message_parts import collect_message_parts, text_message_texts
+from covey.feishu.messenger import CardWriteOp, deliver_card
 
 MESSAGE_TYPES = frozenset({"", "text", "post"})
 START_WAIT = 15  # Seconds after Bridge start before the first dynamic slash check.
@@ -96,8 +97,10 @@ class ProjectSlash:
         recs, activity = _load_projects(state, chat_id)
         rows = _project_rows(recs, topic_activity=activity)
         built = cards.picker_card(rows)
-        cid, mid = self.messenger.create_and_send_card(
-            ctx.profile, chat_id, built, self.voice.key("project-picker", source), voice=self.voice)
+        sent = deliver_card(self.messenger, CardWriteOp.CREATE_AND_SEND, ctx.profile,
+                            chat_id=chat_id, card=built, key=self.voice.key("project-picker", source),
+                            voice=self.voice)
+        cid, mid = sent.card_id, sent.message_id
         if not mid:
             self.runtime.log(f"project picker card not sent chat={chat_id[-8:]}")
             return ""
@@ -310,8 +313,9 @@ class ProjectSlash:
         else:
             built = cards.not_found_card(query, _project_rows(all_records, topic_activity=activity), preview,
                                          has_media=has_media, has_quote=has_quote, has_body=has_body)
-        cid, card_mid = self.messenger.create_and_send_card(
-            ctx.profile, chat, built, self.voice.key("project-pick", mid), voice=self.voice)
+        sent = deliver_card(self.messenger, CardWriteOp.CREATE_AND_SEND, ctx.profile,
+                            chat_id=chat, card=built, key=self.voice.key("project-pick", mid), voice=self.voice)
+        cid, card_mid = sent.card_id, sent.message_id
         if not card_mid:
             return ""
         self._save_card(state, card_mid, {
@@ -551,8 +555,10 @@ class ProjectSlash:
             if not self.butler.extend_pending_bare(chat, mid, butler_contract.FORWARD_PICK_HOLD_EXTEND):
                 return
             built = cards.forward_pick_card(rows, wait_seconds=wait)
-            cid, card_mid = self.messenger.create_and_send_card(
-                ctx.profile, chat, built, self.voice.key("project-forward-pick", mid), voice=self.voice)
+            sent = deliver_card(self.messenger, CardWriteOp.CREATE_AND_SEND, ctx.profile,
+                                chat_id=chat, card=built, key=self.voice.key("project-forward-pick", mid),
+                                voice=self.voice)
+            cid, card_mid = sent.card_id, sent.message_id
             if not card_mid:
                 return
             self._save_card(state, card_mid, {

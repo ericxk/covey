@@ -161,6 +161,8 @@ class BridgeReplyJob:
     # the butler's and the Bridge's own as before (LEGACY). Saved, and in a record, only when set: a job of a source this
     # release does not run is never run as the owner's message (app/turns/job_dispatch.py, app/turns/worker.py).
     turn_source: dict = _state(factory=dict)
+    # Structured handoff metadata written on butler/lead/handover/talk dispatches (write-only; existing readers stay as-is).
+    handoff: dict = _state(factory=dict)
     interrupted: bool = _state(False)  # Its task runner took a SIGTERM (app/turns/runner.py interrupt), not a stop.
     result_backend: str = _state("")
     last_backend_control: Any = _state()
@@ -604,6 +606,8 @@ def record_bridge_job_state(
         payload["policy_retry"] = dict(job.policy_retry)  # Never retried again (app/turns/policy_retry.py eligible).
     if getattr(job, "turn_source", None):
         payload["turn_source"] = job.turn_source  # So does a record's reader (core/turn_source.py of).
+    if getattr(job, "handoff", None):
+        payload["handoff"] = dict(job.handoff)
     if getattr(job, "top_message", ""):
         payload["top_message"] = job.top_message  # A retry and a recovery card react there (app/clicks/task_controls.py).
     resolved_sessions_dir = getattr(job, "sessions_dir", None) or sessions_dir

@@ -34,9 +34,8 @@ from covey.core import history_index, import_candidates, knowledge, memory_gate,
 from covey.core import home as homes
 from covey.core.card_sequence import file_card, reserve
 from covey.core.state import claim_once, utc_now_iso
-from covey.feishu.cardkit import extract_card_id
 from covey.feishu.events import REPLY_CONTEXT
-from covey.feishu.transport import last_failure
+from covey.feishu.messenger import CardWriteOp, deliver_card
 
 FIRST = 20  # Seconds after the start before the first look.
 POLL = 30  # How often the thread looks for a finished import.
@@ -167,7 +166,8 @@ class FirstImport:
             return imports.read_card(ctx.state_dir).get("state") or ""
         found = self.candidates(ctx)
         view = self.view(ctx, batch, found)
-        card_id = extract_card_id(self.messenger.create_card(ctx.profile, cards.card(view)) or {})
+        card_id = deliver_card(self.messenger, CardWriteOp.CREATE, ctx.profile,
+                               card=cards.card(view)).card_id
         if not card_id:
             self.runtime.log("first import card not created")
             return ""
@@ -185,10 +185,13 @@ class FirstImport:
         # The batch and the card in the key: a record lost (a restore, a hand) and sent again never meets an old key.
         key = self.voice.safe_key(f"first-import-{batch['batch'][-15:]}-{card_id[-12:]}-{record['tries']}")
         if chat:
-            message_id, _ = self.messenger.send_card(ctx.profile, chat, card_id, key, voice=self.voice)
+            sent = deliver_card(self.messenger, CardWriteOp.SEND, ctx.profile,
+                                chat_id=chat, card_id=card_id, key=key, voice=self.voice)
         else:
-            message_id, chat = self.messenger.send_card_to_user(ctx.profile, owner, card_id, key)
-        failure = last_failure()
+            sent = deliver_card(self.messenger, CardWriteOp.SEND_TO_USER, ctx.profile,
+                                open_id=owner, card_id=card_id, key=key)
+            chat = sent.chat_id
+        message_id, failure = sent.message_id, sent.failure
         if message_id:
             state, fields = SENT, {"message_id": message_id, "chat_id": chat or "", "sequence": 0, "sent_at": utc_now_iso()}
         elif failure is not None and not failure.ambiguous:
@@ -211,10 +214,11 @@ class FirstImport:
             with imports.card_lock(state):
                 record = imports.read_card(state)
                 sequence = reserve(file_card(path, record, shared=False))
-            result = self.messenger.put_card(ctx.profile, record["card_id"], cards.card(drawn(record)), sequence=sequence,
-                                             key=f"first-import-{record['card_id'][-16:]}-{sequence}", timeout=10)
-        self.runtime.log(f"first import card redrawn ok={result is not None}")
-        return result is not None
+            result = deliver_card(self.messenger, CardWriteOp.PUT, ctx.profile,
+                                  card_id=record["card_id"], card=cards.card(drawn(record)), sequence=sequence,
+                                  key=f"first-import-{record['card_id'][-16:]}-{sequence}", timeout=10)
+        self.runtime.log(f"first import card redrawn ok={result.ok}")
+        return result.ok
 
     # A click ---------------------------------------------------------------------------------------------------
 

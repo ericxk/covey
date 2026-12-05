@@ -25,6 +25,7 @@ from covey.core.state import read_for_write, read_json, write_json
 from covey.core.steer import SteerRefused, SteerUncertain
 from covey.core.text import cut
 from covey.core.topics import remember_topic_message, route_message
+from covey.feishu.messenger import CardWriteOp, deliver_card
 
 KINDS = frozenset({TALK_KIND, TALK_SEND_KIND})
 
@@ -52,14 +53,14 @@ def write_card_locked(ctx, messenger, voice, source: str, current: dict, built: 
     card_id = str(current.get("card_id") or "")
     if card_id:
         seq = reserve(file_card(path, current, shared=False))
-        ok = messenger.put_card(
-            ctx.profile, card_id, built, sequence=seq,
+        ok = deliver_card(
+            messenger, CardWriteOp.PUT, ctx.profile, card_id=card_id, card=built, sequence=seq,
             key=voice.safe_key(voice.key(f"{tag}-put", f"{source}-{seq}")),
-        ) is not None
+        ).ok
         if ok and updates:
             write_json(path, {**read_for_write(path), **updates})
         return ok
-    ok = bool(messenger.patch_card(ctx.profile, source, built))
+    ok = deliver_card(messenger, CardWriteOp.PATCH, ctx.profile, message_id=source, card=built).ok
     if ok and updates and current:
         write_json(path, {**current, **updates})
     return ok
@@ -103,7 +104,9 @@ def open_form(ctx, messenger, voice, chat, record, event_id, *, running=False, l
     name = cut(record.get("name"), 30) or "专项"
     url = card_url_of(state, record, getattr(ctx, "profile", None))
     built = project_talk_form(name, {"kind": TALK_SEND_KIND, "project_id": pid}, running=running, card_url=url)
-    cid, mid = messenger.create_and_send_card(ctx.profile, chat, built, voice.key("project-talk", event_id), voice=voice)
+    sent = deliver_card(messenger, CardWriteOp.CREATE_AND_SEND, ctx.profile,
+                        chat_id=chat, card=built, key=voice.key("project-talk", event_id), voice=voice)
+    cid, mid = sent.card_id, sent.message_id
     if not mid:
         if log is not None:
             log(f"project talk form not sent project={pid[:8]}")
@@ -202,7 +205,7 @@ class ProjectTalk:
         """Deliver ``text`` from card ``source`` directly to ``record``'s lead (steers running, starts new turn,
         idempotent by ``source``), calling ``on_retry(notice, running)`` on recoverable refusal or repainting to
         ``project_talk_sent`` on success/terminal state."""
-        from covey.app.butler import butler_projects, butler_topics
+        from covey.app.butler import butler_handoff, butler_projects, butler_topics
         from covey.app.project import project_loop
 
         state = Path(ctx.state_dir)
@@ -232,13 +235,17 @@ class ProjectTalk:
             return
         origin = turn_source.make(turn_source.OWNER, asserted_by=turn_source.PARTY_OWNER,
                                   origin={"message_id": source}, via="card")
+        handoff = butler_handoff.build_handoff(
+            "talk", by="owner", task_text=text, origin_text=text,
+            meta={"project_id": pid, "source_message_id": source},
+        )
         job = butler_topics.live_turn(app, lead_ctx, chat)
         if job is not None and app.steering.steer_stage(job) == "paused":
             on_retry("负责人正在等你回答问题，先回答问题卡，或直接引用专项卡回复。", True)
             return
         if job is not None:
             again = butler_topics.next_turn(text=text, prompt=text, title=name, source=origin,
-                                            address=projects.LEAD_ALIAS_PREFIX + pid)
+                                            address=projects.LEAD_ALIAS_PREFIX + pid, handoff=handoff)
             try:
                 app.steering.deliver_steer(lead_ctx, job, text, mid, shown=text, requeue=again)
             except SteerRefused as exc:
@@ -257,7 +264,8 @@ class ProjectTalk:
                           fallback_text=f"已补充给「{name}」负责人。", event_id=event_id)
             return
         append_history(lead_ctx.history_path, "user", text, {"message_id": mid})
-        if app.submission.enqueue_chat_job(lead_ctx, text, chat, mid, title=name, source=origin) is None:
+        if app.submission.enqueue_chat_job(lead_ctx, text, chat, mid, title=name, source=origin,
+                                           handoff=handoff) is None:
             on_retry("没有发出：模型配置无法确认。内容已保留，可稍后再试。", False)
             return
         self._repaint(ctx, chat, source, project_talk_sent(name, text, steered=False, card_url=url),

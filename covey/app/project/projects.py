@@ -50,6 +50,7 @@ from covey.core.state import read_object, write_json, write_private_text
 from covey.core.text import cut
 from covey.core.topics import (mark_home, move_topic_message, route_message, set_topic_project, start_marks, topic_file,
                                topic_label, topic_title)
+from covey.feishu.messenger import CardWriteOp, deliver_card
 
 ENV = "COVEY_PROJECT_UPGRADE"
 OFF, BUTLER, AUTO = "off", "butler", "auto"
@@ -471,9 +472,10 @@ class Projects:
                 return True  # Settled while this waited.
             sequence = reserve(handle)
             built = merged_card(record.get("name"), url)
-            result = env.messenger.put_card(env.profile, saved["card_id"], built, sequence=sequence,
-                                            key=f"project-merged-{str(saved.get('token'))[:20]}-{sequence}", timeout=3)
-        if result is None:
+            result = deliver_card(env.messenger, CardWriteOp.PUT, env.profile,
+                                  card_id=saved["card_id"], card=built, sequence=sequence,
+                                  key=f"project-merged-{str(saved.get('token'))[:20]}-{sequence}", timeout=3)  # taste: ignore[TASTE017]
+        if not result.ok:
             env.runtime.log(f"project merged line not written token={str(saved.get('token'))[:8]}")
             return False
         with resource_lock("record", str(path)):

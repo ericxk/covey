@@ -3,6 +3,7 @@ CardKit writes. One Messenger per process; each call names the Voice it speaks w
 from __future__ import annotations
 
 import dataclasses
+from enum import Enum
 import json
 import re
 import subprocess
@@ -19,8 +20,9 @@ from covey.core.topics import remember_topic_message, topic_label, topic_title
 from covey.feishu import cardkit, sdk
 from covey.feishu.delivery import safe_idempotency_key, send_message_with_fallback
 from covey.feishu.message_request import message_argv, runner as message_runner
-from covey.feishu.transport import (CARD_EXPIRED, NOT_SENT, SENT, UNCERTAIN, CardWriteError, Failure, call, data_of,
-                                    last_failure, lark_argv, message_id_of, outcome, reason, run_cli, set_failure)
+from covey.feishu.transport import (CARD_EXPIRED, NOT_SENT, RATE_LIMIT_CODES, SENT, UNCERTAIN, CardErrorCode,
+                                    CardWriteError, Failure, call, card_error_code, data_of, last_failure, lark_argv,
+                                    message_id_of, outcome, reason, run_cli, set_failure)
 
 _PATH_ID = re.compile(r"[A-Za-z0-9_-]+")  # An id put in an API path (a reaction id) as it is.
 
@@ -105,14 +107,155 @@ def not_updated_text(what, failure, how, where="") -> str:
     (``how`` NOT_SENT) or may not have, why (transport.py ``reason``) and where to go on (``where``, else
     web/new card when expired >14 days, or retry)."""
     went = "没更新" if how == NOT_SENT else "可能没更新"
-    expired = str(getattr(failure, "code", "") or "") == CARD_EXPIRED
+    code = card_error_code(failure)
     if where:
         tail = str(where).rstrip("。")
-    elif expired:
+    elif code is CardErrorCode.CARD_EXPIRED:
         tail = "请前往网页工作台查看或重新打开新卡操作"
+    elif code is CardErrorCode.SEQUENCE_CONFLICT:
+        tail = "卡片同时被别处更新，稍后再点一次即可"
+    elif code is CardErrorCode.RECALL_EXPIRED:
+        tail = "原消息已超过撤回时限，请查看最新消息"
     else:
         tail = "卡上的状态可能是旧的，稍后再点一次或直接在话题里说"
     return f"这张{what or '卡片'}{went}：{reason(failure)}。{tail}。"
+
+
+class CardWriteOp(str, Enum):
+    """Unified card write operations routed through ``deliver_card``."""
+
+    CREATE = "create"
+    SEND = "send"
+    SEND_TO_USER = "send_to_user"
+    CREATE_AND_SEND = "create_and_send"
+    PUT = "put"
+    WRITE = "write"
+    PATCH = "patch"
+    RECALL = "recall"
+
+
+@dataclasses.dataclass(frozen=True)
+class CardWriteResult:
+    """Structured result returned by ``deliver_card`` for every Feishu card write or recall."""
+
+    ok: bool
+    op: CardWriteOp
+    outcome: str = UNCERTAIN
+    card_id: str = ""
+    message_id: str = ""
+    chat_id: str = ""
+    invalid_card: bool = False
+    payload: Any = None
+    failure: Failure | None = None
+    code: CardErrorCode | None = None
+    raw_code: str = ""
+    reason: str = ""
+
+    def __bool__(self) -> bool:
+        return self.ok
+
+    @property
+    def is_expired(self) -> bool:
+        return self.code is CardErrorCode.CARD_EXPIRED
+
+    @property
+    def is_recall_expired(self) -> bool:
+        return self.code is CardErrorCode.RECALL_EXPIRED
+
+    @property
+    def is_sequence_conflict(self) -> bool:
+        return self.code is CardErrorCode.SEQUENCE_CONFLICT
+
+    @property
+    def is_limit_exceeded(self) -> bool:
+        return self.code in (CardErrorCode.NODES_OVER, CardErrorCode.SIZE_OVER)
+
+    @property
+    def is_rate_limited(self) -> bool:
+        return self.code in RATE_LIMIT_CODES or getattr(self.failure, "category", "") == "rate_limited"
+
+    @property
+    def is_duplicate_id(self) -> bool:
+        return (self.code is CardErrorCode.DUPLICATE_ID
+                and "Duplicate ID" in str(getattr(self.failure, "detail", "") or ""))
+
+    def error(self, fallback: str = "") -> CardWriteError:
+        """Build a CardWriteError with unified Chinese explanation and structured error code."""
+        if self.is_expired:
+            return CardWriteError(f"{self.reason}，请前往网页工作台查看或重新打开新卡操作", code=self.raw_code)
+        if self.is_recall_expired or self.is_sequence_conflict or self.is_limit_exceeded:
+            return CardWriteError(self.reason or fallback or "飞书拒绝了卡片操作", code=self.raw_code)
+        return CardWriteError(fallback or self.reason or "卡片操作失败，请稍后重试", code=self.raw_code)
+
+
+def deliver_card(messenger, op: CardWriteOp | str, profile: str | None, **kwargs) -> CardWriteResult:
+    """Single outbound card write boundary returning a structured ``CardWriteResult``.
+
+    Routes create, send, send_to_user, create_and_send, put, write, patch and recall through
+    ``messenger`` while normalizing outcome, ``CardErrorCode`` and human-readable refusal reasons.
+    """
+    kind = op if isinstance(op, CardWriteOp) else CardWriteOp(str(op))
+    card_id = message_id = chat_id = ""
+    invalid_card = False
+    payload = None
+    if kind is CardWriteOp.PATCH:
+        message_id = str(kwargs["message_id"] or "")
+        ok = bool(messenger.patch_card(profile, kwargs["message_id"], kwargs["card"]))
+    elif kind is CardWriteOp.PUT:
+        card_id = str(kwargs["card_id"] or "")
+        extra = {k: v for k, v in kwargs.items() if k not in ("card_id", "card", "sequence", "key")}
+        payload = messenger.put_card(profile, kwargs["card_id"], kwargs["card"],
+                                     sequence=kwargs["sequence"], key=kwargs["key"], **extra)
+        ok = payload is not None
+    elif kind is CardWriteOp.WRITE:
+        card_id = str(kwargs["card_id"] or "")
+        extra = {k: v for k, v in kwargs.items() if k not in ("method", "card_id", "part", "body", "sequence", "key")}
+        payload = messenger.write_card(profile, kwargs["method"], kwargs["card_id"], kwargs["part"], kwargs["body"],
+                                       sequence=kwargs["sequence"], key=kwargs["key"], **extra)
+        ok = payload is not None
+    elif kind is CardWriteOp.CREATE:
+        payload = messenger.create_card(profile, kwargs["card"])
+        card_id = cardkit.extract_card_id(payload) if isinstance(payload, dict) else ""
+        ok = bool(card_id)
+    elif kind is CardWriteOp.SEND:
+        card_id = str(kwargs["card_id"] or "")
+        extra = {k: v for k, v in kwargs.items() if k not in ("chat_id", "card_id", "key", "voice")}
+        sent_id, invalid = messenger.send_card(profile, kwargs["chat_id"], kwargs["card_id"], kwargs["key"],
+                                               voice=kwargs["voice"], **extra)
+        message_id, invalid_card = str(sent_id or ""), bool(invalid)
+        ok = bool(message_id)
+    elif kind is CardWriteOp.SEND_TO_USER:
+        card_id = str(kwargs["card_id"] or "")
+        sent_id, sent_chat = messenger.send_card_to_user(profile, kwargs["open_id"], kwargs["card_id"], kwargs["key"])
+        message_id, chat_id = str(sent_id or ""), str(sent_chat or "")
+        ok = bool(message_id)
+    elif kind is CardWriteOp.CREATE_AND_SEND:
+        extra = {k: v for k, v in kwargs.items() if k not in ("chat_id", "card", "key", "voice")}
+        created_id, sent_id = messenger.create_and_send_card(profile, kwargs["chat_id"], kwargs["card"], kwargs["key"],
+                                                             voice=kwargs["voice"], **extra)
+        card_id, message_id = str(created_id or ""), str(sent_id or "")
+        ok = bool(message_id)
+    elif kind is CardWriteOp.RECALL:
+        message_id = str(kwargs["message_id"] or "")
+        ok = bool(messenger.recall(profile, kwargs["message_id"]))
+    else:
+        raise ValueError(f"unsupported card write op: {op!r}")
+
+    if ok:
+        return CardWriteResult(ok=True, op=kind, outcome=SENT, card_id=card_id, message_id=message_id,
+                               chat_id=chat_id, invalid_card=invalid_card, payload=payload)
+    failure = last_failure()
+    raw_code = str(getattr(failure, "code", "") or "")
+    code = card_error_code(raw_code)
+    told = getattr(messenger, "last_outcome", None)
+    how = told() if callable(told) else None
+    if how not in (NOT_SENT, UNCERTAIN):
+        how = outcome(False, failure) if failure is not None else UNCERTAIN
+    return CardWriteResult(
+        ok=False, op=kind, outcome=how, card_id=card_id, message_id=message_id, chat_id=chat_id,
+        invalid_card=invalid_card, payload=payload, failure=failure, code=code, raw_code=raw_code,
+        reason=reason(failure) if failure is not None else "",
+    )
 
 
 CHECK_LOG_SECONDS = 60.0  # A card over a target alone is logged at most once a minute for each kind of write.
@@ -229,9 +372,10 @@ class Messenger:
     def recall(self, profile, message_id) -> bool:
         """Recall (撤回) a message the bot sent; False when Feishu refused (past the tenant's recall
         window, already gone) or the call failed."""
-        return self._bot_api(profile, ("DELETE", f"/open-apis/im/v1/messages/{message_id}", None, None),
-                             "im", "messages", "delete", "--message-id", message_id, ids=(message_id,),
-                             yes=True) is not None
+        self._set_outcome(UNCERTAIN)
+        return self._noted(self._bot_api(profile, ("DELETE", f"/open-apis/im/v1/messages/{message_id}", None, None),
+                                         "im", "messages", "delete", "--message-id", message_id, ids=(message_id,),
+                                         yes=True) is not None)
 
     def refused(self, card, *, step, message=False, whole=True) -> bool:
         """Whether a card write must not go (WAVE12 W2-D 包 C): ``card`` (a whole card, or the part a CardKit write carries)
@@ -430,12 +574,20 @@ class Messenger:
         self._noted(sent[0])
         return sent
 
+    def deliver_card(self, op: CardWriteOp | str, profile: str | None, **kwargs) -> CardWriteResult:
+        """Unified card write entrypoint delegating to module-level ``deliver_card``."""
+        return deliver_card(self, op, profile, **kwargs)
+
     def create_card(self, profile, card):
         """Register ``card`` with CardKit; CardKit's response, None when the call failed or the card is over its limits
         (``refused``: not sent)."""
+        self._set_outcome(UNCERTAIN)
         if self.refused(card, step="create"):
+            self._set_outcome(NOT_SENT)
             return None
-        return self.cardkit(profile, "POST", CARDS, card_json(card))
+        res = self.cardkit(profile, "POST", CARDS, card_json(card))
+        self._noted(res is not None)
+        return res
 
     def create_and_send_card(self, profile, chat_id, card, key, *, voice: Voice,
                              card_id="", on_created=None, **kwargs) -> tuple[str, str]:
@@ -504,7 +656,7 @@ class Messenger:
                     self._set_outcome(SENT)
                     return True
                 failure = last_failure()
-                if getattr(failure, "code", "") == CARD_EXPIRED:
+                if card_error_code(failure) is CardErrorCode.CARD_EXPIRED:
                     self.tell_not_updated(ctx.profile, source_message, failure, self.last_outcome(),
                                           voice=voice, chat_id=chat_id,
                                           what=(about.what if about else "") or "卡片")

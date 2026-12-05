@@ -36,7 +36,7 @@ from covey.core.locks import resource_lock
 from covey.core.state import claim_once, read_object, utc_now_iso, write_json
 from covey.feishu.message_parts import collect_message_parts, text_message_texts
 from covey.feishu.message_read import fetch_message_detail, message_item
-from covey.feishu.messenger import Messenger
+from covey.feishu.messenger import CardWriteOp, Messenger, deliver_card
 
 FIRST_TEXT = '菜单的结果都发在这个私聊里。'
 PANELS = 'menu-panels.json'  # event_key -> the chat and message of the card it last sent.
@@ -90,8 +90,9 @@ class Panels:
             write_json(path, record)
         old = str(before.get('message_id') or '')
         if old and old != message_id and before.get('chat_id') == chat_id:
-            done = self.messenger.recall(ctx.profile, old)
-            self.runtime.log(f'menu panel {key} recalled={done} old={old[-8:]}')
+            recalled = deliver_card(self.messenger, CardWriteOp.RECALL, ctx.profile, message_id=old)
+            why = f' code={recalled.raw_code}' if not recalled.ok and recalled.raw_code else ''
+            self.runtime.log(f'menu panel {key} recalled={recalled.ok} old={old[-8:]}{why}')
 
     @staticmethod
     def newest(ctx, key, chat_id, since):

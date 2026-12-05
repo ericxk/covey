@@ -33,6 +33,7 @@ from covey.core.saved_results import has_saved_reply, load_authorized_reply
 from covey.core.locks import LOCK, topic_lock
 from covey.core.scheduler import is_answer_continuation
 from covey.core.statuses import OPEN_QUESTIONS, retry_pending
+from covey.feishu.messenger import CardWriteOp, deliver_card
 from covey.core.store import directory_store
 from covey.app import butler_reactions
 from covey.app.turns import auto_retry, policy_retry, subagent_recovery
@@ -232,16 +233,19 @@ class TaskControls(Redelivery):
         if top:
             record = {**record, TOP_CARD: True}
             card = self.asked_card(ctx, record, recovery_card(record, state_dir=ctx.state_dir))
-        card_id, outgoing = self.messenger.create_and_send_card(
+        sent = deliver_card(
+            self.messenger,
+            CardWriteOp.CREATE_AND_SEND,
             ctx.profile,
-            record["chat_id"],
-            card,
-            self.voice.key("recover-card", record["key"]),
+            chat_id=record["chat_id"],
+            card=card,
+            key=self.voice.key("recover-card", record["key"]),
             reply_to_message_id=("" if top else resolve_reply_target(
                 ctx.state_dir, str(record.get("topic_id") or ""), record.get("reply_to_message_id"))),
             **({"in_thread": False} if top else {}),
             voice=self.voice,
         )
+        card_id, outgoing = sent.card_id, sent.message_id
         if outgoing:
             remember_topic_message(ctx.state_dir, record["topic_id"], record["chat_id"], outgoing)
             upsert_job_record(ctx.state_dir, record["key"], card_id=card_id, card_message_id=outgoing,

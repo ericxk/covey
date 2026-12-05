@@ -52,7 +52,7 @@ BY_LINE = "by_line"
 # (FORM_PAGE) and what the earlier pages had (FORM_FIELDS; a field's name carries its question's number, so the pages' fields
 # merge as they are): never its status, so the question's states and its one answer are as for any group (app/questions/
 # questions.py turn_page; 提交回答 on the last page sends them all). Two cards in the topic and at the top level show the same page.
-PAGE_SIZE = 4
+PAGE_SIZE = card_limits.QUESTION_PAGE_SIZE
 FORM_PAGE, FORM_FIELDS = "form_page", "form_fields"
 FIELD_PREFIXES = ("option_", "answer_", "skip_")
 PICK_OPTIONS = 8  # A single question with more options than this is a dropdown, not a button each (B6): 31 buttons were a long scroll.

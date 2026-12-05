@@ -568,6 +568,7 @@ class Submission:
         )
         carry_device(job, ctx)
         job.turn_source = r.get(turn_source.FIELD) or {}  # A source it was made with goes on with it (app/turns/job_dispatch.py).
+        job.handoff = dict(r["handoff"]) if isinstance(r.get("handoff"), dict) else {}
         job.top_message = str(r.get("top_message") or "")  # Its reactions too, once it is queued (publish_submission).
         job.harness_id = r.get('harness_id') or r.get('backend') or self.harness.spec.name
         job.binding_revision = int(r.get('binding_revision') or ctx.options.get('binding_revision', 1))
@@ -615,7 +616,7 @@ class Submission:
         self, ctx: Any, content: str, chat_id: str, message_id: str,
         *, prompt_content: str | None = None, recovery_context: dict | None = None, received_at=None, title: str = "",
         sender_id: str = "", hold: float = 0, policy_retry: dict | None = None, steer: bool = False,
-        source: dict | None = None, top: str = "",
+        source: dict | None = None, top: str = "", handoff: dict | None = None,
     ) -> BridgeReplyJob | None:
         """Submit one message of ctx's topic as a new job of this Harness; ``sender_id`` is who sent it.
         ``hold``: seconds it waits before it starts (the butler's, app/butler/butler.py). ``policy_retry``: an
@@ -663,6 +664,8 @@ class Submission:
             job.policy_retry = dict(policy_retry)
         if source:
             job.turn_source = dict(source)
+        if handoff:
+            job.handoff = dict(handoff)
         if top:
             job.top_message = top
         if hold:

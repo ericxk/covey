@@ -31,6 +31,7 @@ from covey.core.jobs import find_job_record
 from covey.core.loops import every
 from covey.core.state import ensure_private_dir, read_object, write_json
 from covey.core.topics import topic_label
+from covey.feishu.messenger import CardWriteOp, deliver_card
 
 POLL = 5
 PER_HOUR = 6
@@ -216,7 +217,7 @@ class NodeAlerts:
         alert["tries"] = int(alert.get("tries") or 0) + 1
         card = cleared_card(event, self.name(ctx, event["alias"]), self.tasks(ctx, event),
                             float(alert.get("cleared_at") or time.time()))
-        if self.messenger.patch_card(ctx.profile, alert["message_id"], card):
+        if deliver_card(self.messenger, CardWriteOp.PATCH, ctx.profile, message_id=alert["message_id"], card=card).ok:
             alert["state"] = "done"
             self.runtime.log(f"node alert card redrawn: {event['alias']} {event['rule']} cleared")
         elif alert["tries"] >= PATCH_TRIES:

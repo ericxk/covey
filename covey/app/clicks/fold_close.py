@@ -19,6 +19,7 @@ from covey.app.card_lanes import after_ack
 from covey.app.kept_cards import fold_value as _value, folds as _folds, path_of
 from covey.cards.review import FOLD_CLOSE_KIND
 from covey.core.state import read_object, write_json
+from covey.feishu.messenger import CardWriteOp, deliver_card
 
 NUMBERED = re.compile(r"^(.+_s)(\d+)$")
 ID_CHARS = 20  # CardKit's limit on an element ID.
@@ -82,7 +83,7 @@ class FoldClose:
             card = closed(kept if kept is not None else saved.get("card"), fold_id)
             if card is None:
                 return
-            if not self.messenger.patch_card(ctx.profile, message_id, card):
+            if not deliver_card(self.messenger, CardWriteOp.PATCH, ctx.profile, message_id=message_id, card=card).ok:
                 self.runtime.log(f"fold not closed message={message_id[-10:]}")
                 return
             write_json(path, {**saved, "card": card}, ensure_ascii=False)

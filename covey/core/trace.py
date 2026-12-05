@@ -3,13 +3,14 @@ snapshot a task record keeps and restores, and the turn's token usage (turn_usag
 or reasoning bodies. cards/trace_view.py draws it."""
 import copy
 import time
+from covey.core import card_limits
 from covey.core.protocol import AGENT_ENDED, AGENT_LIVE, COMPACT_STEP, STEP_ENDED, STEP_TITLES
 from covey.core.text import only_names, safe_text
 from covey.core.ttft import SOURCES
 from covey.core.usage import non_negative_int, number, rate
 
 
-TRACE_BYTES = 24000  # The process panel's size in bytes of JSON, which a trace's snapshot carries.
+TRACE_BYTES = card_limits.TRACE_BYTES  # The process panel's size in bytes of JSON, which a trace's snapshot carries.
 # A step that writes this task's checkpoint file (outside the workspace; the bridge rules require it).
 # Codex's python heredoc doing so read as an opaque file edit under "不要修改任何文件".
 CHECKPOINT_STEP = "更新检查点"

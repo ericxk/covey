@@ -18,6 +18,7 @@ from covey.core.locks import resource_lock
 from covey.core.state import read_object, write_json
 from covey.core.message_ref import is_feishu_message_id
 from covey.core.topics import label_title, topic_file
+from covey.feishu.messenger import CardWriteOp, deliver_card
 
 
 class Applier:
@@ -205,9 +206,10 @@ class Applier:
         handle = file_card(path, record, shared=False)
         with handle.lock:
             sequence = reserve(handle)
-            result = self.messenger.put_card(ctx.profile, record["card_id"], built, sequence=sequence,
-                                             key=f"main-topic-{path.stem[:24]}-{sequence}", timeout=3)
-        return result is not None
+            result = deliver_card(self.messenger, CardWriteOp.PUT, ctx.profile,
+                                  card_id=record["card_id"], card=built, sequence=sequence,
+                                  key=f"main-topic-{path.stem[:24]}-{sequence}", timeout=3)  # taste: ignore[TASTE017]
+        return result.ok
 
     def status_card(self, ctx, topic, joined) -> bool:
         """The topic's status card (app/panels/status_cards.py) written once with ``joined`` as its last line; whether it was."""
@@ -223,9 +225,10 @@ class Applier:
         handle = file_card(path, record, shared=False)
         with handle.lock:
             sequence = reserve(handle)
-            result = self.messenger.put_card(ctx.profile, record["card_id"], status_card(*now_shown), sequence=sequence,
-                                             key=f"status-{topic[:16]}-{sequence}", timeout=10)
-        if result is None:
+            result = deliver_card(self.messenger, CardWriteOp.PUT, ctx.profile,
+                                  card_id=record["card_id"], card=status_card(*now_shown), sequence=sequence,
+                                  key=f"status-{topic[:16]}-{sequence}", timeout=10)
+        if not result.ok:
             return False
         with resource_lock("status-card", str(path)):  # The board's loop writes the record under the same lock.
             write_json(path, {**read_object(path), "shown": now_shown, "written_at": time.time()}, ensure_ascii=False, indent=1)

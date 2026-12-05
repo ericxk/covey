@@ -40,6 +40,7 @@ from covey.core.state import claim_once
 from covey.core.statuses import ENDED
 from covey.core.text import cut
 from covey.core.topics import load_topic, topic_label, topic_title
+from covey.feishu.messenger import CardWriteOp, deliver_card
 
 FLAG = "promote"  # The topic's flags (core/project_proposals.py topic_flags): {at, why, message_id, decided, decided_at, project}.
 CONTEXT_TOKENS = 550_000  # At 400 000 about a third of ordinary topics had the card, most of them one big fix.
@@ -303,4 +304,5 @@ class TopicPromote:
 
     def redraw(self, ctx, state, topic, message, view) -> bool:
         proposals.change_topic(state, topic, lambda flags: (flags.get(FLAG) or {}).update(view=view))
-        return self.messenger.patch_card(ctx.profile, message, cards.promote_card(view)) if message else False
+        return deliver_card(self.messenger, CardWriteOp.PATCH, ctx.profile,
+                            message_id=message, card=cards.promote_card(view)).ok if message else False

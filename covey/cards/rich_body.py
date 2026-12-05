@@ -7,10 +7,10 @@ the reply's element ID. A reply whose elements would take more than NODE_SHARE o
 from __future__ import annotations
 
 from covey.cards.elements import button_look, button_row, callback_button, collapsible, element_count, grey, md, plain
-from covey.core import rich_md
+from covey.core import card_limits, rich_md
 from covey.core.rich_md import CALLOUT, DETAILS, FIGURE, METRICS, UI
 
-NODE_SHARE = 120  # Of a card's 195 (core/card_limits.py TARGET_NODES): the rest is the card's row, 产物 and buttons.
+NODE_SHARE = card_limits.RICH_NODE_SHARE  # Of a card's 195 (core/card_limits.py TARGET_NODES): the rest is the card's row, 产物 and buttons.
 TILES_ROW = 4  # Metrics abreast at most; five or six go three a row.
 BLOCK_LOOK = {"background_style": "grey-50", "padding": "8px 12px 8px 12px", "vertical_spacing": "4px"}
 # The folds of a reply's details: <reply's element ID, cut>_d<n>, within CardKit's 20 characters; app/butler/relay_send.py

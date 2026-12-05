@@ -21,7 +21,9 @@ import time
 from pathlib import Path
 from types import SimpleNamespace
 
+from covey.app.artifacts import over_page_fallback
 from covey.app.card_lanes import clicked_message
+from covey.core import card_limits
 from covey.core.card_sequence import file_card, reserve
 from covey.core.locks import resource_lock
 from covey.cards.pages import fits
@@ -34,7 +36,7 @@ from covey.core.state import read_object, write_private_text
 from covey.core.store import update_question
 from covey.core.message_ref import is_feishu_message_id
 from covey.core.topics import route_message, topic_label, topic_title
-from covey.feishu.messenger import CardAbout
+from covey.feishu.messenger import CardAbout, CardWriteOp, deliver_card
 
 MIRROR_OUTPUT_BYTES = 12000  # A longer output goes on cards of its own before the top-level question card.
 
@@ -383,8 +385,7 @@ class QuestionDisplay:
         (app/butler/relay_send.py linked; the topic's own plain, the row opens it), each card the topic's message, a quote of it
         going to the topic as a quote of the copy does (app/butler/relay_send.py remember_sent). Sent once, with the copy (its
         mirror_state); never raises: the copy goes all the same."""
-        from covey.app.butler.relay_send import FULL_IN_FILE, capped, linked, remember_sent
-        from covey.cards.pages import MAX_PAGES
+        from covey.app.butler.relay_send import linked, remember_sent
         from covey.feishu.message_request import optimize_markdown
 
         chat, token, topic = str(record.get("chat_id") or ""), str(record.get("token") or ""), str(record.get("topic_id") or "")
@@ -395,27 +396,23 @@ class QuestionDisplay:
             link_fn = lambda words: linked(ctx.state_dir, chat, None, words, ctx.profile, skip=skip)[1]
             finish_fn = lambda built: linked(ctx.state_dir, chat, built, "", ctx.profile, skip=skip)[0]
             cut = output_pages(optimize_markdown(text, step_headings=False), label, ask, link=link_fn, finish=finish_fn)
-            if len(cut.pages) > MAX_PAGES:
-                # Past MAX_PAGES cards (docs/ui.md U10): send the full output as a file first so the
+            if len(cut.pages) > card_limits.MAX_PAGES:
+                # Past MAX_PAGES cards: send the full output as a file first so the
                 # capped conclusion card never leaves a dangling file pointer.
                 artifacts = self.artifacts or (self.questions.artifacts if self.questions is not None else None)
-                file_sent = False
-                if artifacts is not None and callable(getattr(artifacts, "send_result_file", None)):
-                    file_ctx = (dataclasses.replace(ctx, reply_to_message_id=reply_to)
-                                if dataclasses.is_dataclass(ctx)
-                                else SimpleNamespace(state_dir=ctx.state_dir, profile=getattr(ctx, "profile", None),
-                                                     workdir=getattr(ctx, "workdir", ctx.state_dir),
-                                                     reply_to_message_id=reply_to))
-                    file_job = SimpleNamespace(message_id=f"question-output-{token}",
-                                               job_id=int(record.get("job_id") or 0),
-                                               chat_id=chat, reply_to_message_id=reply_to)
-                    file_sent = bool(artifacts.send_result_file(file_ctx, file_job, text))
-                pointer = ("完整内容已作为文件发在上方" if file_sent
-                           else "完整内容超出飞书 5 页上限且文件未能发出，请前往网页工作台查看")
-                body = capped(text).replace(FULL_IN_FILE, pointer)
-                cut = output_pages(optimize_markdown(body, step_headings=False), label, ask,
+                file_ctx = (dataclasses.replace(ctx, reply_to_message_id=reply_to)
+                            if dataclasses.is_dataclass(ctx)
+                            else SimpleNamespace(state_dir=ctx.state_dir, profile=getattr(ctx, "profile", None),
+                                                 workdir=getattr(ctx, "workdir", ctx.state_dir),
+                                                 reply_to_message_id=reply_to))
+                file_job = SimpleNamespace(message_id=f"question-output-{token}",
+                                           job_id=int(record.get("job_id") or 0),
+                                           chat_id=chat, reply_to_message_id=reply_to)
+                overflow = over_page_fallback(cut.pages, text, send_file=True, artifacts=artifacts,
+                                              ctx=file_ctx, job=file_job)
+                cut = output_pages(optimize_markdown(overflow.body, step_headings=False), label, ask,
                                    link=link_fn, finish=finish_fn)
-            pages = cut.pages[:MAX_PAGES]
+            pages = cut.pages[:card_limits.MAX_PAGES]
             for n, page in enumerate(pages, 1):
                 key = self.voice.key("question-top-output", token if n == 1 else f"{token}-p{n}")
                 if not self.messenger.send_message(ctx.profile, chat, page.text, key, reply_to_message_id=reply_to,
@@ -443,9 +440,10 @@ class QuestionDisplay:
                 if saved.get("question_token") != record.get("token"):
                     raise ValueError("问题卡片归属不一致")
                 sequence = reserve(file_card(path, saved))
-                result = self.messenger.put_card(ctx.profile, saved["card_id"], top_card(ctx, record, files),
-                                                 sequence=sequence, key=f"question-top-{record['token']}-{sequence}")
-            if result is None:
+                result = deliver_card(self.messenger, CardWriteOp.PUT, ctx.profile, card_id=saved["card_id"],
+                                      card=top_card(ctx, record, files), sequence=sequence,
+                                      key=f"question-top-{record['token']}-{sequence}")
+            if not result.ok:
                 raise RuntimeError("顶层问题卡更新未确认")
         except Exception as exc:  # noqa: BLE001 - the card in the topic is the record's
             self.runtime.log(f"question top-level copy repaint failed: {type(exc).__name__}: {exc}")
@@ -581,9 +579,10 @@ class QuestionDisplay:
                 raise ValueError('问题卡片归属不一致')
             # Reserve even a failed update's sequence: its network outcome may be unknown.
             sequence = reserve(file_card(path, saved))
-            result = self.messenger.put_card(ctx.profile, saved['card_id'], standalone_card(ctx, record), sequence=sequence,
-                                             key=f"question-{record['token']}-{sequence}")
-            if result is None:
+            result = deliver_card(self.messenger, CardWriteOp.PUT, ctx.profile, card_id=saved['card_id'],
+                                  card=standalone_card(ctx, record), sequence=sequence,
+                                  key=f"question-{record['token']}-{sequence}")
+            if not result.ok:
                 raise RuntimeError('问题卡片更新未确认')
 
     def update_continuation(self, ctx, job, status):

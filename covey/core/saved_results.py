@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 import re
 
+from covey.core import card_limits
 from covey.core.jobs import find_job_record, job_key, upsert_job_record
 from covey.core.locks import shared_file_lock
 from covey.core.result import ExecutionOutcome, VerifiedRootReply
@@ -406,7 +407,7 @@ def authorized_delivery(ctx, record, backend, chat_id):
         yield reply, outcome, current
 
 
-FILE_BYTES = 20000  # A saved reply or a question's words longer than this (UTF-8) goes out as a file.
+FILE_BYTES = card_limits.RESULT_FILE_BYTES  # A saved reply or a question's words longer than this (UTF-8) goes out as a file.
 
 
 def saved_delivery_kind(reply, outcome):

@@ -31,15 +31,15 @@ from covey.core import card_limits
 # Drawn to in cards/review.py one_card (an answer card falls back to one text by it); read here by name too.
 SENT_BYTES, PAGE_NODES = review.SENT_BYTES, review.PAGE_NODES
 
-MARGIN = 600  # Kept free on each card for what ``finish`` adds (its other parts' links) and a longer page mark.
+MARGIN = card_limits.PAGE_MARGIN  # Kept free on each card for what ``finish`` adds (its other parts' links) and a longer page mark.
 PARAGRAPH = 0.6  # A card is cut after its last paragraph when that leaves it at least this full, else after a line.
 SENTENCE = 0.6  # A line is cut after its last sentence end when that leaves the room at least this full.
-MIN_ROOM = 2000  # Bytes of text a card takes whatever else it carries, so a text always ends.
+MIN_ROOM = card_limits.PAGE_MIN_ROOM  # Bytes of text a card takes whatever else it carries, so a text always ends.
 TRIES, SHRINK = 4, 0.85  # Cards that do not fit once finished: cut again, each card's room this much smaller.
 MANY = 99  # The page mark measured before the count is known: "1/99" is as long as most.
 # A reply that takes more cards than this is not sent on them all (B12): its card keeps the conclusion and says the whole of it
 # is the file the topic's own answer went as (app/butler/relay_send.py ``_made``). 300 KB of answer was 16 cards in a row.
-MAX_PAGES = 5
+MAX_PAGES = card_limits.MAX_PAGES
 
 
 @dataclasses.dataclass(frozen=True)

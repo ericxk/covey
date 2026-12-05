@@ -47,6 +47,7 @@ from covey.core.jobs import JOB_STOP_ACTION_KIND, find_job_record, job_key, topi
 from covey.core.statuses import NOT_ENDED
 from covey.core.saved_results import load_authorized_reply
 from covey.core.history_storage import append_history
+from covey.feishu.messenger import CardWriteOp, deliver_card
 
 POLL_SECONDS = 30  # ``run``'s round when nothing wakes it sooner.
 # A batch is submitted once its chat has been quiet this long (a burst of messages is one round, not a round
@@ -355,9 +356,11 @@ class Proxy:
         shown = records.mirror_text(contact, batch)
         mirror = batch.get("mirror_id")
         if not mirror:
-            _, mirror = self.messenger.create_and_send_card(
-                ctx.profile, settings["group_chat_id"], notice_card(shown, "代答"),
-                self.voice.key("proxy-in", batch["id"]), voice=self.voice, reply_to_message_id=contact["root_id"])
+            mirror = deliver_card(
+                self.messenger, CardWriteOp.CREATE_AND_SEND, ctx.profile,
+                chat_id=settings["group_chat_id"], card=notice_card(shown, "代答"),
+                key=self.voice.key("proxy-in", batch["id"]), voice=self.voice,
+                reply_to_message_id=contact["root_id"]).message_id
             if not mirror:
                 return  # Tried again next poll; the key makes Feishu return the same message.
             batch = {**batch, "mirror_id": mirror}

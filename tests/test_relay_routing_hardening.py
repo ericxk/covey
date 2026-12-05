@@ -96,7 +96,7 @@ class MultiHopRelayHardeningTest(ToolsCase):
         steered = butler_topics.lead_heard(self.state, "lead-job")
         self.assertEqual(steered.words, "改一下：还要补单测")
 
-    def test_wake_up_dispatch_carries_saved_relayed_attachments_by_default(self):
+    def test_wake_up_dispatch_skips_saved_attachments_when_omitted_and_honors_explicit(self):
         media = self.state / "topics" / butler.butler_topic_id(CHAT) / "incoming_media"
         media.mkdir(parents=True)
         shot = media / "om_dir1-1.png"
@@ -109,12 +109,24 @@ class MultiHopRelayHardeningTest(ToolsCase):
         )
         self.lead_turn(f"lead-{PID}-2", prompt="[Bridge 唤醒] 收件箱有新回执", user_text="[Bridge 唤醒]",
                        turn_source=turn_source.stamp(turn_source.WAKE))
+        # Omitted attachments on a pure wake-up must NOT implicitly pull historical saved attachments.
+        answer_default = self.tool("project_topic_start", request_id="wake-img-default", title="纯文本巡检",
+                                   prompt="巡检当前进度", workspace="project", why="复盘状态")
+        self.assertTrue(answer_default["ok"], answer_default)
+        job_default = self.job("wake-img-default")
+        self.assertNotIn(str(shot), job_default.prompt_text)
+        self.assertNotIn("收到的附件", job_default.prompt_text)
+        self.assertEqual(job_default.handoff.get("attachments"), [])
+
+        # Explicit attachments=["all"] on a pure wake-up still honors the lead's opt-in to saved attachments.
         answer = self.tool("project_topic_start", request_id="wake-img-1", title="照图修复", prompt="按截图修界面",
-                           workspace="project", why="复现界面问题")
+                           workspace="project", why="复现界面问题", attachments=["all"])
         self.assertTrue(answer["ok"], answer)
         job = self.job("wake-img-1")
         self.assertIn(str(shot), job.prompt_text)
         self.assertIn("负责人转给你的附件：图片 1 张", job.prompt_text)
+        self.assertEqual(len(job.handoff.get("attachments") or []), 1)
+        self.assertEqual(job.handoff["attachments"][0]["path"], str(shot.resolve()))
 
     def test_receipt_clipping_and_member_row_preserve_paths_and_artifacts(self):
         long_path = "/mnt/data/very/long/" + "nested/" * 15 + "report-final.md"
@@ -915,11 +927,12 @@ class AttachmentPassthroughRegressionTest(ToolsCase):
             butler_handoff.Asked(message_id="om_k", said=(("看这六张图修页面", self.at - 60),), full=("看这六张图修页面",)),
             "main-r1", steer=False, items=shots,
         )
-        # Round 1: wake-up opens member topic -> receives all 6 images once.
+        # Round 1: explicit attachments=["all"] on wake-up opens member topic -> receives all 6 images once.
         self.lead_turn(f"lead-{PID}-1", key="lead-wake-1", prompt="[Bridge 唤醒]", user_text="[Bridge 唤醒]",
                        turn_source=turn_source.stamp(turn_source.WAKE))
         ans1 = self.tool("project_topic_start", job="lead-wake-1", request_id="m1",
-                         title="修页面", prompt="按六张图排查并修复", workspace="project", why="复现界面问题")
+                         title="修页面", prompt="按六张图排查并修复", workspace="project", why="复现界面问题",
+                         attachments=["all"])
         self.assertTrue(ans1["ok"], ans1)
         job1 = self.job("m1")
         self.assertIn("附件：图片 6 张", job1.user_text)
@@ -929,13 +942,13 @@ class AttachmentPassthroughRegressionTest(ToolsCase):
         write_job(self.state, job1.message_id, topic_id=ans1["data"]["topic_id"], chat_id=CHAT, status="done",
                   prompt_text=job1.prompt_text, user_text=job1.user_text, created_at=self.at + 10)
 
-        # Round 2 & Round 3: later wake-ups follow up on the same member topic without attachments -> 0 duplicate images.
-        for idx in (2, 3):
+        # Round 2 & Round 3: later wake-ups follow up without attachments (or with ["all"]) -> 0 duplicate images.
+        for idx, extra_args in ((2, {}), (3, {"attachments": ["all"]})):
             wkey = f"lead-wake-{idx}"
             self.lead_turn(f"lead-{PID}-{idx}", key=wkey, prompt="[Bridge 唤醒]", user_text="[Bridge 唤醒]",
                            turn_source=turn_source.stamp(turn_source.WAKE))
             ans = self.tool("project_topic_send", job=wkey, request_id=f"m{idx}",
-                            thread=ans1["data"]["label"], text=f"第 {idx} 轮补充检查")
+                            thread=ans1["data"]["label"], text=f"第 {idx} 轮补充检查", **extra_args)
             self.assertTrue(ans["ok"], ans)
             nxt = self.job(f"m{idx}")
             self.assertNotIn("附件：", nxt.user_text)
@@ -946,9 +959,15 @@ class AttachmentPassthroughRegressionTest(ToolsCase):
             write_job(self.state, nxt.message_id, topic_id=ans1["data"]["topic_id"], chat_id=CHAT, status="done",
                       prompt_text=nxt.prompt_text, user_text=nxt.user_text, created_at=self.at + 10 * idx)
 
-        # A brand-new topic opened on the same wake-up has not seen the 6 images yet -> still receives them once.
+        # A brand-new topic opened on wake-up without attachments does NOT implicitly pull the 6 images;
+        # passing attachments=["all"] explicitly delivers them once.
+        fresh_no_att = self.tool("project_topic_start", job="lead-wake-3", request_id="m-fresh-none",
+                                 title="纯文巡检", prompt="检查日志", workspace="project", why="独立检查")
+        self.assertTrue(fresh_no_att["ok"], fresh_no_att)
+        self.assertNotIn("收到的附件", self.job("m-fresh-none").prompt_text)
         fresh = self.tool("project_topic_start", job="lead-wake-3", request_id="m-fresh",
-                          title="另开验收", prompt="照图做验收", workspace="project", why="独立验收")
+                          title="另开验收", prompt="照图做验收", workspace="project", why="独立验收",
+                          attachments=["all"])
         self.assertTrue(fresh["ok"], fresh)
         self.assertIn("附件：图片 6 张", self.job("m-fresh").user_text)
 
@@ -981,20 +1000,26 @@ class AttachmentPassthroughRegressionTest(ToolsCase):
         self.assertTrue(ans_wake_text["ok"], ans_wake_text)
         self.assertNotIn("收到的附件", self.job("d2").prompt_text)
 
-        # 3. Newer direct owner turn WITH a new image -> subsequent wake-up carries ONLY that new image, not old_shots.
+        # 3. Newer direct owner turn WITH a new image -> omitted attachments on subsequent wake-up stays empty,
+        # while explicit attachments=["all"] carries ONLY that new image, not old_shots.
         new_shot = self.make_media(LEAD, "om_new-1.png")[0]
         self.lead_turn("om_direct_img", key="lead-direct-img",
                        prompt=f"看这张新图\n\n{ATTACHMENTS_HEADER}\n- 图片 1: `{new_shot.path}`",
                        user_text="看这张新图\n附件：图片 1 张", created_at=self.at + 20)
         self.lead_turn(f"lead-{PID}-6", key="lead-wake-after-new-img", prompt="[Bridge 唤醒]", user_text="[Bridge 唤醒]",
                        turn_source=turn_source.stamp(turn_source.WAKE), created_at=self.at + 30)
+        ans_default = self.tool("project_topic_start", job="lead-wake-after-new-img", request_id="d3-omit",
+                                title="不带图跟进", prompt="只核对状态", workspace="project", why="跟进状态")
+        self.assertTrue(ans_default["ok"], ans_default)
+        self.assertNotIn("收到的附件", self.job("d3-omit").prompt_text)
         ans_new = self.tool("project_topic_start", job="lead-wake-after-new-img", request_id="d3",
-                            title="按新图修", prompt="按新截图修改", workspace="project", why="跟进新图")
+                            title="按新图修", prompt="按新截图修改", workspace="project", why="跟进新图",
+                            attachments=["all"])
         self.assertTrue(ans_new["ok"], ans_new)
         self.assertIn(new_shot.path, self.job("d3").prompt_text)
         self.assertNotIn(old_shots[0].path, self.job("d3").prompt_text)
 
-        # 4. Newer pure-text relayed entry supersedes older image -> wake-up gets 0 images.
+        # 4. Newer pure-text relayed entry supersedes older image -> even explicit attachments=["all"] gets 0 images.
         butler_projects.relayed(
             self.state, PID,
             butler_handoff.Asked(message_id="om_relayed_text", said=(("不用图了改文档", self.at + 40),),
@@ -1004,7 +1029,8 @@ class AttachmentPassthroughRegressionTest(ToolsCase):
         self.lead_turn(f"lead-{PID}-7", key="lead-wake-after-relayed-text", prompt="[Bridge 唤醒]",
                        user_text="[Bridge 唤醒]", turn_source=turn_source.stamp(turn_source.WAKE), created_at=self.at + 50)
         ans_rt = self.tool("project_topic_start", job="lead-wake-after-relayed-text", request_id="d4",
-                           title="改文档", prompt="更新文档", workspace="project", why="纯文字转交")
+                           title="改文档", prompt="更新文档", workspace="project", why="纯文字转交",
+                           attachments=["all"])
         self.assertTrue(ans_rt["ok"], ans_rt)
         self.assertNotIn("收到的附件", self.job("d4").prompt_text)
 
@@ -1201,7 +1227,7 @@ class AttachmentPassthroughRegressionTest(ToolsCase):
         self.lead_turn(f"lead-{PID}-1", key="lead-p1-1", prompt="[Bridge 唤醒]", user_text="[Bridge 唤醒]",
                        turn_source=turn_source.stamp(turn_source.WAKE))
         ans1 = self.tool("project_topic_start", job="lead-p1-1", request_id="p1-open",
-                         title="首轮修图", prompt="按图修", workspace="project", why="核对")
+                         title="首轮修图", prompt="按图修", workspace="project", why="核对", attachments=["all"])
         self.assertTrue(ans1["ok"], ans1)
         job1 = self.job("p1-open")
         tid = ans1["data"]["topic_id"]
@@ -1234,7 +1260,7 @@ class AttachmentPassthroughRegressionTest(ToolsCase):
             "attachments": "\n".join(butler_handoff.attachment_block(shots)),
         })
         ans_hn = self.tool("project_topic_send", job="lead-p1-2", request_id="p1-hn",
-                           thread=ans2["data"]["label"], text="再加一句")
+                           thread=ans2["data"]["label"], text="再加一句", attachments=["all"])
         self.assertTrue(ans_hn["ok"], ans_hn)
         self.assertNotIn("收到的附件", self.job("p1-hn").prompt_text)
 

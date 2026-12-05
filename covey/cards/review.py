@@ -9,10 +9,10 @@ from typing import Any
 
 from covey.cards.elements import CARD_NODES, card, element_count, json_size, md
 from covey.cards.ui import BODY_PADDING, BODY_SPACING, alongside_line, banded, labelled, role_of, speaker_row, split_ask
-from covey.core import rich_md, turn_words
+from covey.core import card_limits, rich_md, turn_words
 from covey.core.text import compact_card_tokens, local_links, redact
 
-STREAM_PROGRESS_STATUS_MAX_CHARS = 22000
+STREAM_PROGRESS_STATUS_MAX_CHARS = card_limits.STREAM_PROGRESS_STATUS_MAX_CHARS
 
 
 def plain_markdown(value: Any) -> str:
@@ -323,8 +323,8 @@ outcome_line = turn_words.outcome_line  # The task card's status line once its r
 
 # A card message is bounded by its once-serialized JSON (core/card_limits.py CARD_BYTES = 30 KB; live IM probe confirmed
 # Feishu does not count the double-escaped request string against 30 KB). SENT_BYTES stays for older imports only.
-ANSWER_CARD_BYTES = 25_000
-SENT_BYTES = 29_000
+ANSWER_CARD_BYTES = card_limits.ANSWER_CARD_BYTES
+SENT_BYTES = card_limits.TARGET_BYTES
 PAGE_NODES = CARD_NODES - 10  # Tagged nodes a card may have, a few kept free (CardKit refuses one over 200: 300305).
 
 

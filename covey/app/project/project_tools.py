@@ -529,6 +529,7 @@ def project_topic_send(env, request):
         return reply(False, f"没有转：{exc}", refused="approval")
     args = {"topic": topic, "text": unforged(request.args.get("text")), "note": unforged(request.args.get("note")),
             "delivery": delivery, "attachments": request.args.get("attachments"), "memory": request.args.get("memory"),
+            **({"_reuse": reuse} if reuse else {}),
             **({APPROVAL: head} if head else {})}
     try:
         answer = butler_topics.topic_send(env, dataclasses.replace(request, args=args))

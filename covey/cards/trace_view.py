@@ -10,6 +10,7 @@ from typing import NamedTuple
 from covey.cards.card_cost import card_cost, text_cost
 from covey.cards.elements import (element_count, fold, grey, json_size, markdown_blocks,
                                            markdown_panel, md)
+from covey.core import card_limits
 from covey.core.metrics import clock_text, took_text
 from covey.core.gateways import is_busy_note
 from covey.core.protocol import COMPACT_STEP
@@ -250,17 +251,17 @@ def fold_older(elements, briefs, room, end=None):
 
 # CardKit update docs advise <=30 KB per card; 200 tagged nodes is a hard
 # limit. Reserve space for the request, task controls, status and delivery text.
-OLD_SNAPSHOT_BYTES = 23200  # The budget of a snapshot saved without one; a new trace writes its own (core/trace.py TRACE_BYTES).
-TRACE_ELEMENTS = 115  # The whole panel's nodes, its wrapper's (WRAPPER_NODES) among them.
+OLD_SNAPSHOT_BYTES = card_limits.OLD_SNAPSHOT_BYTES  # The budget of a snapshot saved without one; a new trace writes its own (core/trace.py TRACE_BYTES).
+TRACE_ELEMENTS = card_limits.TRACE_ELEMENTS  # The whole panel's nodes, its wrapper's (WRAPPER_NODES) among them.
 # The wrapper cards/trace_updates.py panel_json puts around the records: the two column sets and their columns, the
 # collapsible with its title and chevron, the figures line, and one node to spare (an older card's page notice, once).
-WRAPPER_NODES = 9
+WRAPPER_NODES = card_limits.WRAPPER_NODES
 # The whole panel's CardKit size (cards/card_cost.py), of the card's CARD_COST_BUDGET (300,000). A panel full to its bytes
 # with ordinary steps measured 100,000-112,000, a 600-line plan beside 100 commands 130,000; one of many very short steps
 # and notes 211,000 (a card of it left the answer less than a third of its room). Its wrapper's part (WRAPPER_COST) comes
 # off first.
-TRACE_COST = 150_000
-WRAPPER_COST = 3000
+TRACE_COST = card_limits.TRACE_COST
+WRAPPER_COST = card_limits.WRAPPER_COST
 CHILD_STEPS_BELOW = "子任务的过程记录见下方"
 CHILD_NO_EVENTS = "暂无子任务执行过程记录"
 

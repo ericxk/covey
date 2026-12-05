@@ -14,6 +14,7 @@ from covey.core import project_proposals as proposals
 from covey.core import projects, quiet_hours
 from covey.core.state import read_object, write_json
 from covey.core.topics import label_title
+from covey.feishu.messenger import CardWriteOp, deliver_card
 
 CHOICES = 20  # Topics the proposal card's select offers: the proposal's, then the recent others.
 
@@ -200,7 +201,8 @@ class ProposalCards:
 
     def patch_own(self, ctx, message, card):
         """A proposal's own card redrawn; none when it has no card (a row of an older 整理专项 card, clicked on the 看板)."""
-        return self.messenger.patch_card(ctx.profile, message, card) if message else False
+        return deliver_card(self.messenger, CardWriteOp.PATCH, ctx.profile,
+                            message_id=message, card=card).ok if message else False
 
     def propose(self, ctx, chat, made) -> str:
         """A new project the judge sees: made at once (``auto``, or the owner's 以后直接建), else a proposal card; '' when it

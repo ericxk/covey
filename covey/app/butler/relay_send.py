@@ -17,16 +17,16 @@ from pathlib import Path
 
 from covey.feishu.outgoing_images import figure_images
 from covey.app import kept_cards
+from covey.app.artifacts import FULL_IN_FILE, over_page_fallback
 from covey.app.turns import answer_cards
 from covey.app.butler.relay_targets import ask_for, turn_card
 from covey.cards.answer_card import ARTIFACTS_ID, tail as answer_tail, tail_card
-from covey.cards.elements import grey, replace_element
+from covey.cards.elements import replace_element
 from covey.cards.pages import MAX_PAGES, Page, Paged, fits
 from covey.cards.relay_card import (DONE as DONE_OUTCOME, HINT_ID, STOPPED as STOPPED_OUTCOME, WAITING as WAITING_OUTCOME,
                                     merged_card, relay_card, relay_pages, reply_hint, summary)
 from covey.cards.review import FOLD_ID, answer_lead
 from covey.core import background, butler
-from covey.core import rich_md
 from covey.core.failure import HEADLINE_CHARS
 from covey.core.jobs import job_field
 from covey.core.locks import resource_lock
@@ -241,10 +241,11 @@ def _made(state_dir, job, target, outcome, profile, log, facts):
         built = relay_pages(target["label"], url=url, avatar=picture,
                             link=lambda words: linked(state_dir, chat, None, words, profile, cards=links)[1],
                             finish=lambda page: linked(state_dir, chat, page, "", profile, cards=links)[0], **facts)
-        if len(built.pages) > MAX_PAGES:
-            # Past MAX_PAGES cards (docs/ui.md U10): one card with the reply's conclusion and where the whole of it is, the
-            # file its topic's answer went as (a reply this long is over app/turns saved_results FILE_BYTES).
-            facts = {**facts, "text": capped(facts["text"])}
+        overflow = over_page_fallback(built.pages, facts["text"])
+        if overflow.exceeded:
+            # Past MAX_PAGES cards: one card with the reply's conclusion and where the whole of it is, the
+            # file its topic's answer went as.
+            facts = {**facts, "text": overflow.body}
             built, text = linked(state_dir, chat, *relay_card(target["label"], outcome, url=url, avatar=picture, **facts),
                                  profile, cards=links)
             if not fits(built):
@@ -254,16 +255,10 @@ def _made(state_dir, job, target, outcome, profile, log, facts):
     return built, text, links, facts
 
 
-FULL_IN_FILE = "全文见话题里的文件"
-
-
 def capped(text) -> str:
-    """The conclusion of a reply too long for MAX_PAGES cards: its opening part and the parts that ask the owner something
-    (app/turns/reply_docs.py brief), else its first characters, and a grey line saying where the whole is."""
-    from covey.app.turns import reply_docs  # A layer above app/butler: imported when used.
-
-    shown = reply_docs.brief(text) or rich_md.figure_captions(str(text))[:reply_docs.OPENING]
-    return shown.rstrip() + "\n\n" + grey(FULL_IN_FILE)
+    """The conclusion of a reply too long for MAX_PAGES cards: its opening part and the parts that ask the owner something,
+    else its first characters, and a grey line saying where the whole is."""
+    return over_page_fallback(range(MAX_PAGES + 1), text, pointer=FULL_IN_FILE).body
 
 
 def owner_facts(state_dir, chat, facts) -> dict:

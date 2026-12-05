@@ -17,7 +17,8 @@ from covey.core.locks import resource_lock
 from covey.core.state import keyed_json_path, read_json
 from covey.core.topics import topic_label
 from covey.feishu.delivery import refused_outright
-from covey.feishu.transport import CARD_EXPIRED, CardWriteError, last_failure, reason
+from covey.feishu.messenger import CardWriteOp, deliver_card
+from covey.feishu.transport import last_failure
 
 
 RECORD_SUMMARY_CHARS = 40  # The most of a status line written from the record that its card's preview says.
@@ -83,25 +84,23 @@ class RecordCards:
             sequence = reserve(self._open_record_card(ctx, record, cid, mapping, live))
             if progress:
                 progress.sequence = sequence  # Its live writer goes on from here, whatever this update's outcome.
-            result = self.cards.messenger.write_card(ctx.profile, "PUT", cid, f"elements/{panel['element_id']}",
-                                                     element_body(panel),
-                                                     sequence=sequence, key=self.cards.voice.key("trace-page", mid))
-            if result is not None:
+            result = deliver_card(self.cards.messenger, CardWriteOp.WRITE, ctx.profile, method="PUT", card_id=cid,
+                                  part=f"elements/{panel['element_id']}", body=element_body(panel),
+                                  sequence=sequence, key=self.cards.voice.key("trace-page", mid))
+            if result.ok:
                 if progress:
                     note_element(progress, panel)
                 if progress and panel["element_id"] == "process_panel":
                     job.trace_rendered_panel = panel
                     job.trace_rendered_card = cid
                 return
-            failure = last_failure()
-            outcome = self.cards.messenger.last_outcome()
-        if getattr(failure, "code", "") == CARD_EXPIRED:
+        if result.is_expired:
             source = str(event.get("message_id") or "")
             if not source:
                 source = str(record.get("card_message_id") or "")
-            self.cards.messenger.tell_not_updated(ctx.profile, source, failure, outcome,
+            self.cards.messenger.tell_not_updated(ctx.profile, source, result.failure, result.outcome,
                                                   voice=self.cards.voice, chat_id=chat, what="卡片")
-            raise CardWriteError(f"{reason(failure)}，请前往网页工作台查看或重新打开新卡操作", code=CARD_EXPIRED)
+            raise result.error()
         raise ValueError("翻页更新失败，请在原卡片重试")
 
     def repaint_browse_card(self, ctx, chat, mid, source, card):
@@ -123,12 +122,13 @@ class RecordCards:
             return False
         with resource_lock("card", record["card_id"]):
             sequence = reserve(job_card(ctx.state_dir, record["key"], record["card_id"]))
-            return send(sequence=sequence, key=self.cards.voice.key(tag, f"{record['key']}-{sequence}")) is not None
+            return bool(send(sequence=sequence, key=self.cards.voice.key(tag, f"{record['key']}-{sequence}")))
 
     def _record_part(self, ctx, record, tag, method, part, body):
         """``_record_write`` of ``body`` to ``part`` of the card."""
-        return self._record_write(ctx, record, tag, functools.partial(self.cards.messenger.write_card, ctx.profile, method,
-                                                                      record.get("card_id"), part, body))
+        return self._record_write(ctx, record, tag, functools.partial(
+            deliver_card, self.cards.messenger, CardWriteOp.WRITE, ctx.profile,
+            method=method, card_id=record.get("card_id"), part=part, body=body))
 
     def update_record_elements(self, ctx, record, elements):
         """Replace ``elements`` (by element_id) on a finished job's card in place; whether CardKit
@@ -177,5 +177,6 @@ class RecordCards:
         return took
 
     def replace_record_card(self, ctx, record, card):
-        return self._record_write(ctx, record, "record-card",
-                                  functools.partial(self.cards.messenger.put_card, ctx.profile, record.get("card_id"), card))
+        return self._record_write(ctx, record, "record-card", functools.partial(
+            deliver_card, self.cards.messenger, CardWriteOp.PUT, ctx.profile,
+            card_id=record.get("card_id"), card=card))

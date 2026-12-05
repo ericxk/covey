@@ -29,6 +29,7 @@ from covey.core.topics import claim_area_root, context_for_topic, mark_home, rea
 from covey.cards.elements import notice_card
 from covey.core.store import directory_store
 from covey.core.text import cut
+from covey.feishu.messenger import CardWriteOp, deliver_card
 
 TITLE = "🔀 分叉"
 FINISHED = frozenset({"done", "waiting_user", "continued"})  # A turn a fork may start from.
@@ -186,9 +187,9 @@ class Forks:
                 + f"，任务 #{record['job_id']} 之后\n"
                 "飞书没有接受原话题的转发，新话题从这条消息开始；原话题的会话背景会带给模型。\n"
                 f"原问题：{cut(record.get('user_text'), 80, beyond=True)}")
-        return self.messenger.create_and_send_card(ctx.profile, chat, notice_card(text, TITLE),
-                                                   self.voice.key("fork-root", token),
-                                                   voice=self.voice)[1]
+        return deliver_card(self.messenger, CardWriteOp.CREATE_AND_SEND, ctx.profile, chat_id=chat,
+                            card=notice_card(text, TITLE), key=self.voice.key("fork-root", token),
+                            voice=self.voice).message_id
 
     def fork_start(self, ctx, history_snapshot):
         """First run of a forked topic: fork the native session, or use the source's finished conversation.

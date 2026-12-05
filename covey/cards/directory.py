@@ -7,11 +7,12 @@ from typing import NamedTuple
 
 from covey.cards.elements import (CARD_BYTES, CARD_NODES, fits, form_button, md, panel_header, plain, row,
                                             styled_panel, text_submit)
+from covey.core import card_limits
 from covey.core.text import literal
 
 
 DIRECTORY_FORM_PREFIX = 'bridge_dir_'
-PAGE_SIZE = 15  # A row is 9 card nodes (3 columns, text, 2 buttons with their labels): 15 fit with the rest.
+PAGE_SIZE = card_limits.DIRECTORY_PAGE_SIZE  # A row is 9 card nodes (3 columns, text, 2 buttons with their labels): 15 fit with the rest.
 SEARCH_PLACEHOLDER = '搜索子目录名，或粘贴绝对路径'
 DEVICE_PLACEHOLDER = '搜索子目录名，或粘贴绝对路径；设备目录写 别名:路径'  # Where the chat may use a device (``offer``).
 NODE_LIMIT, SIZE_LIMIT = CARD_NODES - 5, CARD_BYTES - 2000  # The margin leaves room for the status line.

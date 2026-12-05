@@ -11,11 +11,11 @@ from covey.cards.answer_card import change_element, check_element, details, fact
 from covey.cards.elements import card, grey, json_size, md, note
 from covey.cards.review import ANSWER_CARD_BYTES, FOLD_ID, answer_lead, drop_part_heading, one_card, reply_body, reply_shown
 from covey.cards.ui import BODY_PADDING, BODY_SPACING, banded, container, speaker_row, split_ask, topic_badge
-from covey.core import look, rich_md
+from covey.core import card_limits, look, rich_md
 from covey.core.failure import HEADLINE_CHARS, split_title
 from covey.core.text import literal, redact
 
-CARD_TEXT_BYTES = 24000  # A card is at most 30 KB (CardKit); a longer reply goes on several (``relay_pages``).
+CARD_TEXT_BYTES = card_limits.RELAY_TEXT_BYTES  # A card is at most 30 KB (CardKit); a longer reply goes on several (``relay_pages``).
 QUESTION_CHARS = 300
 SUMMARY_CHARS = 40
 REASON_CHARS = 200  # A stop's reason and next step (core/failure.py failure_view's title), before they are split.

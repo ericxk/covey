@@ -45,6 +45,7 @@ from covey.core.status_line import step_text
 from covey.core.butler import is_butler_topic
 from covey.core.topics import message_topic, topic_label, topic_title
 from covey.core.turn_words import UNSET_PHASES, ask_words, request_line
+from covey.feishu.messenger import CardWriteOp, deliver_card
 
 ENV = "COVEY_DISPATCH_CARD"
 MAIN = "main-"  # A butler tool's synthetic message id: MAIN + its request's token (app/butler/butler_topics.py).
@@ -492,9 +493,10 @@ class DispatchCards:
                 self.done.add(path.stem)
                 return False
             sequence = reserve(handle)
-            result = self.messenger.put_card(ctx.profile, record["card_id"], card, sequence=sequence,
-                                             key=f"main-dispatch-{str(record.get('token'))[:20]}-{sequence}", timeout=3)
-        if result is None:
+            result = deliver_card(self.messenger, CardWriteOp.PUT, ctx.profile,
+                                  card_id=record["card_id"], card=card, sequence=sequence,
+                                  key=f"main-dispatch-{str(record.get('token'))[:20]}-{sequence}", timeout=3)  # taste: ignore[TASTE017]
+        if not result.ok:
             seen["failures"] += 1
             seen["next"] = now + min(BACKOFF, 2.0 ** seen["failures"])
             self.runtime.log(f"dispatch card not written token={str(record.get('token'))[:8]} failures={seen['failures']}")

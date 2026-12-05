@@ -33,6 +33,7 @@ from pathlib import Path
 
 from covey.app.binding import (STALE_CARD, active_task, current_binding_card, run_mode_of,
                                         switch_topic)
+from covey.feishu.messenger import CardWriteOp, deliver_card
 from covey.app.card_queue import CardActionQueue
 from covey.app.launch.switch_handoff import tagged
 from covey.cards import switch_form
@@ -378,10 +379,12 @@ class HarnessSwitch(CardActionQueue):
                       **({"at": True} if self.topics.runtime.access.needs_at(chat) else {}),
                       # Opened from a 专项卡: the project's lead (no workspace rows; its words name the project).
                       **({"lead": lead_harness.named(projects.read_record(ctx.state_dir, project))} if project else {})}
-            _, mid = publish_form(path, record, lambda: app.messenger.create_and_send_card(
-                ctx.profile, chat, build_switch_card(record), app.key("switch-card", token),
-                reply_to_message_id=self.here(target, top).reply_to_message_id, voice=app.voice),
-                topic=(ctx.state_dir, target.topic_id, chat))
+            def send():
+                res = deliver_card(app.messenger, CardWriteOp.CREATE_AND_SEND, ctx.profile, chat_id=chat,
+                                   card=build_switch_card(record), key=app.key("switch-card", token),
+                                   reply_to_message_id=self.here(target, top).reply_to_message_id, voice=app.voice)
+                return res.card_id, res.message_id
+            _, mid = publish_form(path, record, send, topic=(ctx.state_dir, target.topic_id, chat))
             if mid and (top or project):
                 # The topic's message at the top level, as its relay is (app/butler/relay_send.py remember_sent): a quote of it
                 # goes to the topic, so a reply to its 已换配置 card is the topic's next turn (a lead's: as a reply to the 专项卡).

@@ -22,6 +22,7 @@ import time
 from collections import Counter
 
 from covey.cards.ui import link_button, receipt, strip_problem_mark
+from covey.core import card_limits
 from covey.core.text import literal
 from covey.cards.elements import (CARD_BYTES, CARD_NODES, callback_button, collapsible, element_count, fits,
                                             folded_panel, grey, item, json_size, md, menu_item, note, panel_header, plain, row, section,
@@ -64,8 +65,8 @@ QUERY_LIMIT = 1000  # Characters of the search box: the most a card input takes.
 # the title bar's, the whitelist page takes up to PAGE_NODES, a search's groups and candidates up to RESULT_NODES
 # first and then what is left.
 NODE_LIMIT = CARD_NODES - 10
-PAGE_NODES = 72
-RESULT_NODES = 45
+PAGE_NODES = card_limits.PROXY_PAGE_NODES
+RESULT_NODES = card_limits.PROXY_RESULT_NODES
 SIZE_LIMIT = CARD_BYTES - 2000
 MEMBER_NAMES = 20  # Names a group's confirmation shows.
 FOLD_ROWS = 5  # A longer whitelist is a folded panel, open after a click on one of its rows.
@@ -75,7 +76,7 @@ MODEL_ROWS = (12, 6, 3)
 FIRST_CHOICES = 2  # Candidates each name gets before any gets more, when not all fit.
 # Nodes a whitelist page keeps however many names a search lists: two rows and their rule. Three before the
 # title bar and the tiles, when five names' first candidates no longer fit beside them.
-PAGE_FLOOR = 20
+PAGE_FLOOR = card_limits.PROXY_PAGE_FLOOR
 TITLE = '代答'
 RECENT_ROWS = 3  # Whitelist entries the card shows with the web page: the last added.
 CONFIRM_LABEL, CANCEL_LABEL = '确认删除', '取消'

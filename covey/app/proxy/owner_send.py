@@ -53,7 +53,7 @@ from covey.core.jobs import context_for_job, find_job_record
 from covey.core.locks import resource_lock
 from covey.core.message_ref import is_feishu_message_id
 from covey.core.topics import proxy_topic, topic_label
-from covey.feishu.cardkit import extract_card_id
+from covey.feishu.messenger import CardWriteOp, deliver_card
 
 ENDED_WELL = ("done", "waiting_user")
 WEB_WAIT = 120  # Seconds a confirmed send waits for the send tool (a 代答 send or its QR login holding it).
@@ -342,19 +342,23 @@ class OwnerSend:
             else:
                 records.write(state_dir, record)
             view = {"state": state}
-            card_id = extract_card_id(self.proxy.messenger.create_card(ctx.profile, owner_send_card(record, view)) or {})
+            card_id = deliver_card(self.proxy.messenger, CardWriteOp.CREATE, ctx.profile,
+                                   card=owner_send_card(record, view)).card_id
             if not card_id:
                 # Refused, maybe by Feishu's audit of what the text holds: once more without the text.
                 view = {"state": state, "hide": True}
-                card_id = extract_card_id(self.proxy.messenger.create_card(ctx.profile, owner_send_card(record, view)) or {})
+                card_id = deliver_card(self.proxy.messenger, CardWriteOp.CREATE, ctx.profile,
+                                       card=owner_send_card(record, view)).card_id
             if not card_id:
                 self.proxy.runtime.log(f"owner send card not created draft={draft_id[:8]}")
                 return
             record = {**record, "card_id": card_id, "sequence": 0, "view": view}
             records.write(state_dir, record)
-            message_id, _ = self.proxy.messenger.send_card(ctx.profile, record["chat_id"], card_id,
-                                                           self.proxy.voice.key("owner-send", draft_id), voice=self.proxy.voice,
-                                                           reply_to_message_id=record["reply_to"])
+            message_id = deliver_card(
+                self.proxy.messenger, CardWriteOp.SEND, ctx.profile,
+                chat_id=record["chat_id"], card_id=card_id,
+                key=self.proxy.voice.key("owner-send", draft_id), voice=self.proxy.voice,
+                reply_to_message_id=record["reply_to"]).message_id
             if message_id:
                 records.write(state_dir, {**record, "message_id": message_id})
         self.proxy.runtime.log(f"owner send drafted draft={draft_id[:8]} job=#{job_record.get('job_id')} state={state} "
@@ -416,7 +420,8 @@ class OwnerSend:
             url = topic_thread_link(ctx.state_dir, record["topic_id"], profile=ctx.profile)[0]
             small = top_card(record.get("topic_label"), record.get("to_label"), url,
                              state=state, reason=record.get("reason") or "")
-            if not self.proxy.messenger.patch_card(ctx.profile, top_mid, small):
+            if not deliver_card(self.proxy.messenger, CardWriteOp.PATCH, ctx.profile,
+                                message_id=top_mid, card=small).ok:
                 self.proxy.runtime.log(f"owner send top refresh not applied draft={record['id'][:8]} state={state}")
         except Exception as exc:  # noqa: BLE001 - the card in the topic is already updated
             self.proxy.runtime.log(f"owner send top refresh failed draft={record['id'][:8]}: {type(exc).__name__}")

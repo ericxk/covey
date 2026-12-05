@@ -32,7 +32,7 @@ PRESTART_WAIT = 30.0
 PRESTART_USE = 20.0
 
 _SKIP_FIELDS = {"runtime", "cancel_event", "backend_process", "execution_lock", "progress", "early_runner",
-                "start_held_until"}
+                "start_held_until", "handoff"}
 _PATH_FIELDS = {"workdir", "history_path", "session_path", "sessions_dir"}
 
 

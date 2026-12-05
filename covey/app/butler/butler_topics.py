@@ -66,6 +66,7 @@ from covey.core.steer import SteerRefused, SteerUncertain
 from covey.core.topics import (claim_area_root, load_topic, mark_home, message_topic, read_topic, topic_label,
                                        retired_topic, start_marks, topic_file, topic_files, topic_title, workspace_locked)
 from covey.core.workspaces import RUN_MODES, config_path, load_config, topic_context, touch_workspace
+from covey.feishu.messenger import CardWriteOp, deliver_card
 
 NO_CHAT = "还不知道用户和机器人的私聊（用户还没在私聊里发过消息），没有执行。"
 
@@ -334,10 +335,10 @@ def handed(env, request, ctx):
     """(the owner's message the request's butler turn answers, the attachments of it the call hands ``ctx``'s
     topic, by the paths the Bridge saved them at: butler_handoff.carry). A project's lead's call hands on its own words (Asked with ``lead``; nothing
     said, but with 话题优先 on what the owner said in the lead's turn he is in, quoted after its task: ``lead_heard``) and
-    the files of its turn (all by default when ``attachments`` is omitted; none for ``[]``/``["none"]``; or only those named).
-    Default forwarding falls back to the latest owner input's attachments (within SAVED_ATTACHMENT_TTL) only on pure wake-up
-    turns with no attachments of their own, and skips files the target topic already received (wildcard ``["all"]`` on wake-up
-    fallback is deduplicated too)."""
+    the files of its own turn (all by default when ``attachments`` is omitted; none for ``[]``/``["none"]``; or only those named).
+    Omitted ``attachments`` on a pure wake-up with no attachments of its own never pulls historical saved attachments;
+    only explicit ``attachments`` (such as ``["图片 1"]`` or ``["all"]``) falls back to the latest saved owner attachments
+    within SAVED_ATTACHMENT_TTL (wildcard ``["all"]`` on wake-up fallback is deduplicated against files already delivered)."""
     lead = lead_of(env, request)
     if lead is not None:
         chosen = request.args.get("attachments")
@@ -349,7 +350,7 @@ def handed(env, request, ctx):
         pick = "all" if chosen is None else chosen
         attachments, roots, wake, steered = _lead_turn_attachments(env.state_dir, request.job_key)
         used_fallback = False
-        if not attachments and wake and not steered:
+        if not attachments and wake and not steered and chosen is not None:
             attachments, roots = lead_saved_attachments(env.state_dir, lead[0], request.job_key)
             used_fallback = bool(attachments)
         owner = butler_handoff.Asked(attachments=attachments, roots=roots, lead=lead[1] or "专项", grant=grant, **said)
@@ -365,6 +366,28 @@ def handed(env, request, ctx):
     owner, items = butler_handoff.chosen(butler_handoff.asked(env.state_dir, request.job_key), request.args.get("message"),
                                          request.args.get("attachments"))
     return owner, butler_handoff.carry(items, owner.roots) if items else []
+
+
+def _handoff_record(env, request, kind: str, owner, items, task_text: str, *, source_topic_id: str = "") -> dict:
+    """Build the structured ``handoff`` payload persisted on a dispatched job record."""
+    lead = lead_of(env, request)
+    if lead is not None:
+        lead_job = find_job_record(Path(env.state_dir), request.job_key) or {}
+        source_mid = butler_handoff.owner_message(lead_job)
+    else:
+        source_mid = said_message(env, request) or owner.message_id
+    meta = {
+        "request_id": getattr(request, "id", ""),
+        "from_job_key": getattr(request, "job_key", ""),
+        "project_id": lead[0] if lead is not None else "",
+        "source_topic_id": source_topic_id,
+        "source_message_id": source_mid,
+        "reuse": request.args.get("_reuse") if isinstance(getattr(request, "args", None), dict) else "",
+    }
+    return butler_handoff.build_handoff(
+        kind, by="lead" if lead is not None else "butler", task_text=task_text,
+        owner=owner, items=items, meta=meta,
+    )
 
 
 def handed_summary(owner, items) -> dict:
@@ -955,9 +978,12 @@ def send_root(env, path, record, chat, title, config, token) -> bool:
     def created(card_id):
         record["card_id"] = card_id  # Kept first: a second try sends the same card.
         save(path, record)
-    card_id, root = env.messenger.create_and_send_card(
-        env.profile, chat, topic_card(title, why=record["why"], config=config), env.voice.key("main-topic", token),
-        voice=env.voice, card_id=record.get("card_id", ""), on_created=created)
+    sent = deliver_card(
+        env.messenger, CardWriteOp.CREATE_AND_SEND, env.profile,
+        chat_id=chat, card=topic_card(title, why=record["why"], config=config),
+        key=env.voice.key("main-topic", token), voice=env.voice,
+        card_id=record.get("card_id", ""), on_created=created)
+    card_id, root = sent.card_id, sent.message_id
     if not root:
         return False
     record.update(card_id=card_id, root_message_id=root)
@@ -1034,8 +1060,9 @@ def _enqueue(env, app, request, record, chat, prompt, event, token, label) -> bo
                                        items=items)
     append_history(ctx.history_path, "user", content, {"message_id": mid})
     source = source_of(env, request, owner)
+    handoff = _handoff_record(env, request, butler_handoff.START, owner, items, prompt)
     return app.submission.enqueue_chat_job(ctx, content, chat, mid, prompt_content=sent, title=record["title"],
-                                           **({"source": source} if source else {})) is None
+                                           **({"source": source} if source else {}), handoff=handoff) is None
 
 
 def place(env, request, chat) -> tuple:
@@ -1063,11 +1090,12 @@ def number_card(env, path, record, card):
     handle = file_card(path, record, shared=False)
     with handle.lock:
         sequence = reserve(handle)
-        result = env.messenger.put_card(env.profile, record["card_id"], card, sequence=sequence,
-                                        key=f"main-topic-{path.stem[:24]}-{sequence}", timeout=3)
-    if result is None:
+        result = deliver_card(env.messenger, CardWriteOp.PUT, env.profile,
+                              card_id=record["card_id"], card=card, sequence=sequence,
+                              key=f"main-topic-{path.stem[:24]}-{sequence}", timeout=3)  # taste: ignore[TASTE017]
+    if not result.ok:
         env.runtime.log(f"topic card not numbered topic={record['topic_id'][:12]}")
-    return result is not None
+    return result.ok
 
 
 # topic_send ----------------------------------------------------------------------------------------------------
@@ -1200,6 +1228,8 @@ def topic_send(env, request):
             answer = {**answer, "text": joined(answer["text"], link_back(env, request, ctx, ctx.topic_id, text=text))}
         return done(path, record, {**answer, "text": answer["text"] + picked} if picked else answer)
 
+    handoff = _handoff_record(env, request, butler_handoff.NEXT, owner, items, text)
+
     if queue_behind:
         hand_line(env, ctx, chat, request, record, butler_handoff.NEXT, owner, text, items, token)
         queued_job = None
@@ -1209,7 +1239,7 @@ def topic_send(env, request):
             sent = butler_handoff.handoff_prompt(butler_handoff.NEXT, label=label, title=title, task=text, owner=owner,
                                                  items=items, extra=note)
             queued_job = app.submission.enqueue_chat_job(ctx, content, chat, mid, prompt_content=sent, title=title,
-                                                         **({"source": source} if source else {}))
+                                                         **({"source": source} if source else {}), handoff=handoff)
             if queued_job is None:
                 return end(reply(False, f"{started_prefix}{label} 的下一轮没有提交：模型配置无法确认。", **data))
         dispatch_card(env, request, ctx.topic_id, **project_hint(request))
@@ -1221,10 +1251,11 @@ def topic_send(env, request):
         steer = butler_handoff.handoff_prompt(butler_handoff.STEER, label=label, title=title, task=text, owner=owner,
                                             items=items, extra=note)
         # Should its turn never take them (it ends unread, or refuses them late): the topic's next turn, as the stopped
-        # topic gets below, with their 轮次来源 (app/steer/steering.py end_unread_steers, the fourth way: W2-B).
+        # topic gets below, with their 轮次来源 (app/steer/steering.py end_unread_steers).
         again = next_turn(text=butler_handoff.shown(owner, text, items), title=title, source=source,
                           prompt=butler_handoff.handoff_prompt(butler_handoff.NEXT, label=label, title=title, task=text,
-                                                               owner=owner, items=items, extra=note))
+                                                               owner=owner, items=items, extra=note),
+                          handoff=handoff)
         try:
             saved = app.steering.deliver_steer(ctx, job, steer, mid, shown=butler_handoff.shown(owner, text, items),
                                                requeue=again)
@@ -1264,7 +1295,7 @@ def topic_send(env, request):
                                            items=items, extra=note)
         # Its card is headed by the topic's title, not the owner's words about where it goes.
         if app.submission.enqueue_chat_job(ctx, content, chat, mid, prompt_content=sent, title=title,
-                                           **({"source": source} if source else {})) is None:
+                                           **({"source": source} if source else {}), handoff=handoff) is None:
             return end(reply(False, f"{started_prefix}{label} 的下一轮没有提交：模型配置无法确认。", **data))
         if not workspace_locked(ctx):
             return end(reply(False, f"{label} 还在等启动卡上的开始，暂时无法自动开工；消息已留在话题里，请先在启动卡上点开始。", **data))
@@ -1272,13 +1303,14 @@ def topic_send(env, request):
     return end(reply(True, f"{started_prefix}已转给 {label}：它已经停了，开了下一轮。", **data, steered=False))
 
 
-def next_turn(*, text, prompt, title, source, address="") -> dict:
+def next_turn(*, text, prompt, title, source, address="", handoff=None) -> dict:
     """The ``requeue`` of words handed to a topic's running turn (core/deliveries.py handed): what the topic's next turn
     is queued as should the turn never take them, with their 轮次来源 (``source``; none when stamping is off) and the
     title its card is headed by. ``address``: the message whose context is the topic, for one with no root message (a
     project's lead, app/butler/butler_projects.py lead_target)."""
     return {"text": text, "prompt": prompt, "topic": True, **({"title": title} if title else {}),
-            **({"source": dict(source)} if source else {}), **({"address": address} if address else {})}
+            **({"source": dict(source)} if source else {}), **({"address": address} if address else {}),
+            **({"handoff": dict(handoff)} if handoff else {})}
 
 
 def waiting_line(label, job, lead) -> str:
@@ -1386,8 +1418,10 @@ def _fork(env, request, chat, app, ctx, label, path, token, record, title, promp
                                            items=items, source=label)
         append_history(target.history_path, "user", content, {"message_id": mid})
         stamped = source_of(env, request, owner)  # Not ``source``: that is the turn the fork is made from.
+        handoff = _handoff_record(env, request, butler_handoff.FORK, owner, items, prompt,
+                                  source_topic_id=ctx.topic_id)
         target_app.submission.enqueue_chat_job(target, content, chat, mid, prompt_content=sent, title=title,
-                                               **({"source": stamped} if stamped else {}))
+                                               **({"source": stamped} if stamped else {}), handoff=handoff)
     data = {"topic_id": fork["topic_id"], "label": new_label, "root_message_id": fork["root_id"],
             "source_topic_id": ctx.topic_id, "source_job_id": source["job_id"]}
     return done(path, record, reply(True, f"已从 {label} 的任务 #{source['job_id']} 分叉出 {new_label}「{title}」，"

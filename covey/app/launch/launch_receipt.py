@@ -7,6 +7,7 @@ from covey.cards.launch_receipt import build_receipt_card
 from covey.core.card_sequence import file_card, reserve
 from covey.core.locks import resource_lock
 from covey.core.state import read_json, write_json
+from covey.feishu.messenger import CardWriteOp, deliver_card
 
 
 def publish_receipt(app, ctx, path):
@@ -21,9 +22,10 @@ def publish_receipt(app, ctx, path):
             handle = file_card(path, record, shared=False)
             with handle.lock:
                 sequence = reserve(handle)
-                result = app.messenger.put_card(ctx.profile, record['card_id'], build_receipt_card(record['selection']),
-                                                sequence=sequence, key=f'launch-receipt-{path.stem}-{sequence}', timeout=3)
-            if result is not None:
+                result = deliver_card(app.messenger, CardWriteOp.PUT, ctx.profile, card_id=record['card_id'],
+                                      card=build_receipt_card(record['selection']), sequence=sequence,
+                                      key=f'launch-receipt-{path.stem}-{sequence}', timeout=3)
+            if result.ok:
                 record['receipt_published'] = True
                 write_json(path, record, ensure_ascii=False)
             else:

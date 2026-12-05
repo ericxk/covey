@@ -171,11 +171,13 @@ class SteerReceiptFlow:
         again, token = record["requeue"], record["token"]
         top = butler_reactions.steered_top(record)  # A message quoted from outside the topic's thread.
         source = again.get("source") if isinstance(again.get("source"), dict) else None
+        handoff = again.get("handoff") if isinstance(again.get("handoff"), dict) and again.get("handoff") else None
         try:
             job = self.enqueue_chat_job(ctx, again["text"], chat, message_id or "requeue-" + token[:24],
                                         prompt_content=again.get("prompt") or again["text"],
                                         **({"sender_id": again["sender_id"]} if again.get("sender_id") else {}),
                                         **({"top": top} if top else {}), **({"source": source} if source else {}),
+                                        **({"handoff": handoff} if handoff else {}),
                                         **({"title": again["title"]} if again.get("title") else {}))
         except HarnessChanged:
             update_delivery(path, requeue_state="")

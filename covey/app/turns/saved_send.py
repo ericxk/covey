@@ -27,15 +27,15 @@ import hashlib
 import json
 from pathlib import Path
 
-from covey.core.rich_md import card_markdown, figure_captions, rich
+from covey.core.rich_md import card_markdown, rich
 from covey.app import kept_cards
 from covey.app.turns import answer_cards, reply_docs
 from covey.app.access import Access
-from covey.app.artifacts import answer_files
+from covey.app.artifacts import TOPIC_FILE_LEAD, answer_files, over_page_fallback
 from covey.cards.answer_card import tail as answer_tail, topic_head
 from covey.cards.answer_card import tail_card as answer_tail_card
 from covey.cards.elements import md
-from covey.cards.pages import MAX_PAGES, fits
+from covey.cards.pages import fits
 from covey.cards.rich_body import has_inputs
 from covey.cards.ui import banded
 from covey.core import memory_words, placement
@@ -123,11 +123,11 @@ def plan(ctx, job_id, status, reply, text, *, key, file, top, tail, head, bare, 
     cut = answer_cards.saved_answer_pages(ctx, job_id, status, reply, text, tail, head, bare=bare,
                                           link=lambda words: link_text(ctx, chat_id, words),
                                           finish=lambda page: linked(ctx, chat_id, page))
-    if len(cut.pages) > MAX_PAGES:
-        # Past MAX_PAGES cards (docs/ui.md U10, B12): send the full text as a file and keep the conclusion on the card.
-        brief = reply_docs.brief(text) or figure_captions(str(text))[:reply_docs.OPENING]
-        lead = TOP_FILE_LEAD if top else "回答超过 5 页，全文作为文件发在上面；产物和详情在这里"
-        small = banded(answer_tail_card([*head, md(brief), *tail], f"{label} · 结论与详情", lead, words=True))
+    overflow = over_page_fallback(cut.pages, text)
+    if overflow.exceeded:
+        # Past MAX_PAGES cards: send the full text as a file and keep the conclusion on the card.
+        lead = TOP_FILE_LEAD if top else TOPIC_FILE_LEAD
+        small = banded(answer_tail_card([*head, md(overflow.brief), *tail], f"{label} · 结论与详情", lead, words=True))
         return signed(Outgoing(key, top, True, None, small, files, upload_status), authorized)
     small = banded(answer_tail_card([*head, *tail], f"{label} · 产物与详情", TAIL_LEAD)) if cut.alone and tail else None
     first = cut.pages[0].card

@@ -28,12 +28,45 @@ import re
 from typing import Any
 
 CARD_NODES, CARD_BYTES = 200, 30_000  # Feishu's hard limits (scripts/cardkit_check.py LIMITS).
-TARGET_NODES, TARGET_BYTES = 195, 29_000  # What the cards are drawn to (cards/question_cards.py, T889).
+LIMITS = {"nodes": CARD_NODES, "bytes": CARD_BYTES}
+TARGET_NODES, TARGET_BYTES = 195, 29_000  # What the cards are drawn to (cards/question_cards.py).
 NODES_OVER, SIZE_OVER = "300305", "200860"  # Feishu's codes for a card over them (feishu/transport.py CODE_REASONS).
 CARD_WRITES = 10  # Feishu's per-card rate limit: writes a second to one card.
 # What a live task card is written at, under CARD_WRITES with room for the writes that are never held back: a second,
 # and back to back (app/clicks/task_card.py WritePace).
 TARGET_WRITES, WRITE_BURST = 5, 3
+
+# Shared budgets for answer cards, paged replies, streaming task cards, trace panels, interactive panels and samples.
+# Every card builder and app module imports these from here so no card size/node/page literal is duplicated elsewhere.
+MAX_PAGES = 5  # Max paged cards before switching to a conclusion card plus a Markdown file.
+PAGE_MARGIN = 600  # Bytes reserved per paged card for link expansion and page markers.
+PAGE_MIN_ROOM = 2000  # Minimum text bytes per paged card so pagination always converges.
+ANSWER_CARD_BYTES = 25_000  # Single answer/relay card message JSON byte budget.
+RELAY_TEXT_BYTES = 24_000  # Top-level relay card text UTF-8 byte budget.
+RESULT_FILE_BYTES = 20_000  # Saved reply / paused question UTF-8 byte cap before file delivery.
+RICH_NODE_SHARE = 120  # Max tagged nodes spent on rich markdown blocks inside TARGET_NODES.
+
+STREAM_CARD_CHARS = 28_000  # Max characters kept in a live streaming task card body.
+STREAM_PROGRESS_STATUS_MAX_CHARS = 22_000  # Max characters in stream progress status before folding.
+MIN_BODY_COST = 2000  # Below this rendered body cost, 200860 indicates non-body card elements overflowed.
+PANEL_FLOOR = 20_000  # Minimum rendered cost budget for the live process panel.
+PANEL_NODES_FLOOR = 30  # Minimum tagged nodes reserved for the process panel when forms share the card.
+TRACE_BYTES = 24_000  # JSON byte budget recorded on trace snapshots.
+OLD_SNAPSHOT_BYTES = 23_200  # Default trace byte budget for older snapshots without trace_byte_budget.
+TRACE_ELEMENTS = 115  # Max tagged nodes for the process panel including its wrapper.
+WRAPPER_NODES = 9  # Fixed tagged nodes taken by the process panel wrapper.
+TRACE_COST = 150_000  # Rendered cost budget for the process panel (half of CARD_COST_BUDGET).
+WRAPPER_COST = 3000  # Rendered cost deducted for the process panel wrapper.
+
+DIRECTORY_PAGE_SIZE = 15  # Directory browser card rows per page.
+QUESTION_PAGE_SIZE = 4  # Questions shown per question card page.
+PROXY_PAGE_NODES = 72  # Default tagged node budget for proxy allowlist pages.
+PROXY_RESULT_NODES = 45  # Priority tagged node budget for proxy search results.
+PROXY_PAGE_FLOOR = 20  # Minimum tagged nodes kept for proxy allowlist when search results share the card.
+
+UI_SAMPLE_FILE_BYTES = 60_000  # Max disk size read for a UI sample file.
+UI_SAMPLE_BYTES = 20_000  # Max sanitized JSON byte size of one UI sample card.
+UI_SAMPLE_NODES = 120  # Max tagged nodes of one UI sample card.
 
 # CardKit refuses a card over its size (code 200860, card over max size), and the size is not the card
 # JSON's bytes: each rendered line, paragraph, inline mark and table cell costs as much as 70-600 bytes

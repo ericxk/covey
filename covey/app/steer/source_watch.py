@@ -48,12 +48,14 @@ from covey.core import turn_source
 from covey.core.loops import every
 from covey.core.message_ref import is_feishu_message_id
 from covey.core.source_book import GRACE_SECONDS, MAX_AGE_SECONDS, Watched
+from covey.feishu.messenger import CardWriteOp, deliver_card
+from covey.feishu.transport import CardErrorCode
 
 WATCH_SECONDS = 15
 NOTES = "source-notes.json"  # {card message id: {chat_id, topic_id, job_id, profile, at, tries}}: the lines with 停止.
 NOTE_TRIES = 3  # Redraws of one line tried at most (one a round), then it is forgotten as it is.
 PREVIEW = 80  # Characters of the message quoted in a supplement or a line.
-RECALL_ERRORS = ("230011", "recall", "withdrawn")  # Feishu's refusal of a recalled message, should it refuse to read one.
+RECALL_ERRORS = (CardErrorCode.MESSAGE_RECALLED.value, "recall", "withdrawn")
 
 
 def enabled() -> bool:
@@ -429,7 +431,8 @@ class SourceWatch:
                 live = self.runtime.jobs.open_in_topic(topic, chat)
                 job = live[-1] if live else None
                 card = recalled_card(job.job_id if job else None, job.message_id if job else "", RECALLED)
-                if self.messenger.patch_card(row.get("profile"), message_id, card):
+                if deliver_card(self.messenger, CardWriteOp.PATCH, row.get("profile"), message_id=message_id,
+                                card=card).ok:
                     changed[message_id] = {**row, "job_id": int(job.job_id), "tries": 0} if job else None
                     self.runtime.log(f"source recall line redrawn message={message_id[-10:]} live={1 if job else 0}")
                 else:

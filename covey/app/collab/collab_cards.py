@@ -23,6 +23,7 @@ from covey.core import collab, turn_source
 from covey.core import collab_records as records
 from covey.core.card_sequence import CardHandle, reserve
 from covey.core.locks import resource_lock
+from covey.feishu.messenger import CardWriteOp, deliver_card
 
 OWNER_ONLY = "owner_only"
 OUTCOMES = {"stopped": "collab_stop", "ended": "collab_ended", "unknown": "collab_unknown"}
@@ -79,10 +80,13 @@ class CollabCards:
         topic = (record.get("integrator") or {}).get("key", "")
         reused = bool(saved.get("card_id"))
         key = self.voice.key("collab-card", cid)
-        card_id, message = self.messenger.create_and_send_card(
-            ctx.profile, chat, built, key, voice=self.voice, card_id=saved.get("card_id") or "",
+        sent = deliver_card(
+            self.messenger, CardWriteOp.CREATE_AND_SEND, ctx.profile, chat_id=chat, card=built, key=key,
+            voice=self.voice, card_id=saved.get("card_id") or "",
             on_created=lambda made: self.keep(ctx, cid, card_id=made),
-            reply_to_message_id=self.flow.thread_root(ctx, chat, topic))
+            reply_to_message_id=self.flow.thread_root(ctx, chat, topic),
+        )
+        card_id, message = sent.card_id, sent.message_id
         if not message:
             self.runtime.log(f"collab card not sent collab={cid[:8]}")
             return False
@@ -99,9 +103,9 @@ class CollabCards:
                             shared=False)
         with handle.lock:
             number = reserve(handle)
-            result = self.messenger.put_card(ctx.profile, card_id, built, sequence=number,
-                                             key=f"collab-card-{cid[:12]}-{number}", timeout=3)
-        if result is None:
+            result = deliver_card(self.messenger, CardWriteOp.PUT, ctx.profile, card_id=card_id, card=built,
+                                  sequence=number, key=f"collab-card-{cid[:12]}-{number}", timeout=3)
+        if not result.ok:
             self.runtime.log(f"collab card not written collab={cid[:8]}")
             return False
         self.keep(ctx, cid, digest=digest, wrote_at=time.time())

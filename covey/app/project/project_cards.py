@@ -44,6 +44,7 @@ from covey.core.statuses import ENDED
 from covey.core.loops import every
 from covey.core.message_ref import is_feishu_message_id
 from covey.core.topics import remember_topic_message, route_message
+from covey.feishu.messenger import CardWriteOp, deliver_card
 
 
 TICK = 1.0  # Seconds between two looks at the live records.
@@ -254,9 +255,12 @@ class ProjectCards:
         built = ask_card(record.get("name"), str(ask.get("why") or ""), project_id=pid,
                          lead_topic=str(record.get("lead_topic_id") or ""), note=ask_note(ask))
         key = self.voice.key("project-ask", f"{pid}-{int(float(ask.get('at') or 0) * 1000)}")
-        card_id, message = self.messenger.create_and_send_card(
-            ctx.profile, str(record.get("chat_id") or ""), built, key, voice=self.voice, card_id=card.get("pending_card_id") or "",
+        sent = deliver_card(
+            self.messenger, CardWriteOp.CREATE_AND_SEND, ctx.profile,
+            chat_id=str(record.get("chat_id") or ""), card=built, key=key, voice=self.voice,
+            card_id=card.get("pending_card_id") or "",
             on_created=lambda cid: update_ask(state, pid, pending_card_id=cid))
+        card_id, message = sent.card_id, sent.message_id
         if not message:
             seen["failures"] += 1
             seen["next"] = now + min(BACKOFF, 2.0 ** seen["failures"])
@@ -330,9 +334,10 @@ class ProjectCards:
         handle = CardHandle(card_id, save, sequence, shared=False)
         with handle.lock:
             number = reserve(handle)
-            result = self.messenger.put_card(ctx.profile, card_id, built, sequence=number,
-                                             key=f"project-card-{project_id[:12]}-{label}-{number}", timeout=3)
-        return result is not None
+            result = deliver_card(self.messenger, CardWriteOp.PUT, ctx.profile,
+                                  card_id=card_id, card=built, sequence=number,
+                                  key=f"project-card-{project_id[:12]}-{label}-{number}", timeout=3)
+        return result.ok
 
     def write(self, ctx, record, card, seen, built, now) -> bool:
         pid = str(record["id"])
@@ -383,10 +388,12 @@ class ProjectCards:
         generation = int(card.get("generation") or 0) + 1
         built = project_card(facts(state, record, now, self.titles, self.links(ctx, record, seen, now),
                                    self.avatar(ctx, record, seen, now)))
-        card_id, message = self.messenger.create_and_send_card(
-            ctx.profile, chat, built, self.voice.key("project-card", f"{pid}-{generation}"), voice=self.voice,
-            card_id=card.get("pending_card_id") or "",
+        sent = deliver_card(
+            self.messenger, CardWriteOp.CREATE_AND_SEND, ctx.profile,
+            chat_id=chat, card=built, key=self.voice.key("project-card", f"{pid}-{generation}"),
+            voice=self.voice, card_id=card.get("pending_card_id") or "",
             on_created=lambda cid: projects.update_card(state, pid, pending_card_id=cid))
+        card_id, message = sent.card_id, sent.message_id
         if not message:
             seen["failures"] += 1
             seen["next"] = now + min(BACKOFF, 2.0 ** seen["failures"])
@@ -417,9 +424,10 @@ class ProjectCards:
             return
         old["tries"] = int(old.get("tries") or 0) + 1
         if old["tries"] >= MOVE_TRIES:
-            self.messenger.recall(ctx.profile, old["message_id"])
+            recalled = deliver_card(self.messenger, CardWriteOp.RECALL, ctx.profile, message_id=old["message_id"])
             projects.update_card(ctx.state_dir, pid, old=None)
-            self.runtime.log(f"project card old recalled project={pid[:8]}")
+            why = f" recalled=False code={recalled.raw_code}" if not recalled.ok and recalled.raw_code else ""
+            self.runtime.log(f"project card old recalled project={pid[:8]}{why}")
             return
         projects.update_card(ctx.state_dir, pid, old=old)
         seen["old_next"] = now + 2.0 ** (old["tries"] + 1)

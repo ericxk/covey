@@ -12,6 +12,7 @@ whole reply of every turn of a project's member topic, sent or not (C7, app/proj
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import json
 import os
@@ -19,13 +20,14 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from covey.core import rich_md
+from covey.core import card_limits, rich_md
 from covey.app.turns import answer_cards
 from covey.app.artifact_policy import (MAX_ARTIFACT_BYTES, MAX_DRIVE_ARTIFACT_BYTES, artifact_key, artifact_paths,
                                        config_path, drive_paths, resolve_artifact, zip_directory)
 from covey.app.card_actions import action_value
 from covey.cards.answer_card import ARTIFACTS_ID
 from covey.cards.artifact_panels import artifact_panel, drive_artifact_panel
+from covey.cards.elements import grey
 from covey.core import background
 from covey.core.jobs import find_job_record, job_field, job_key, upsert_job_record
 from covey.core.locks import resource_lock, shared_file_lock
@@ -34,13 +36,60 @@ from covey.core.text import feishu_reply_id
 from covey.core.topics import resolve_reply_target
 from covey.feishu.drive import DriveError, drive_call, drive_link, drive_upload, upload_chat_file
 from covey.feishu.message_request import reply_in_thread
-from covey.feishu.transport import CARD_EXPIRED, CardWriteError, classify, set_failure
+from covey.feishu.transport import CardErrorCode, CardWriteError, classify, set_failure
 
 DRIVE_ROOT_FOLDER = "Harness Bridge 产物"
 FOLDER = ("folder_token",)  # What a +create-folder answer must carry (drive_call ``need``).
 DAYS_KEPT = 7  # Day folders root-folder.json remembers; older ones stay on Drive, only their entries go.
 RESULT_FILES = "result-files"  # <state>/result-files/<job key>.md: a turn's whole reply (``write_result_file``).
 REFRESH_ROUNDS = 3  # Writes of a turn's 产物 cards while its ledger moves on under them (``refresh_answer_cards``).
+FULL_IN_FILE = "全文见话题里的文件"
+FILE_SENT_ABOVE = "完整内容已作为文件发在上方"
+FILE_SEND_FAILED = f"完整内容超出飞书 {card_limits.MAX_PAGES} 页上限且文件未能发出，请前往网页工作台查看"
+TOPIC_FILE_LEAD = f"回答超过 {card_limits.MAX_PAGES} 页，全文作为文件发在上面；产物和详情在这里"
+
+
+@dataclasses.dataclass(frozen=True)
+class OverPageFallback:
+    """Unified fallback when paged cards exceed ``card_limits.MAX_PAGES``."""
+
+    exceeded: bool
+    brief: str = ""
+    pointer: str = ""
+    body: str = ""
+    file_sent: bool = False
+
+
+def over_page_fallback(
+    pages,
+    text: str,
+    *,
+    send_file: bool = False,
+    artifacts=None,
+    ctx=None,
+    job=None,
+    pointer: str = FULL_IN_FILE,
+) -> OverPageFallback:
+    """Single shared fallback for replies/outputs that exceed ``card_limits.MAX_PAGES`` cards.
+
+    Returns ``OverPageFallback(exceeded=False)`` when within the cap; otherwise builds the
+    conclusion excerpt once, optionally uploads and sends the full text as a Markdown file via
+    ``artifacts.send_result_file``, and formats the capped body with its grey pointer line.
+    """
+    if len(pages) <= card_limits.MAX_PAGES:
+        return OverPageFallback(exceeded=False)
+    from covey.app.turns import reply_docs
+
+    brief = reply_docs.brief(text) or rich_md.figure_captions(str(text))[:reply_docs.OPENING]
+    file_sent = False
+    note = pointer
+    if send_file:
+        if (artifacts is not None and ctx is not None and job is not None
+                and callable(getattr(artifacts, "send_result_file", None))):
+            file_sent = bool(artifacts.send_result_file(ctx, job, text))
+        note = FILE_SENT_ABOVE if file_sent else FILE_SEND_FAILED
+    body = brief.rstrip() + "\n\n" + grey(note)
+    return OverPageFallback(exceeded=True, brief=brief, pointer=note, body=body, file_sent=file_sent)
 
 
 def write_result_file(state_dir, job_or_key, text, *, replace=False):
@@ -430,7 +479,7 @@ class Artifacts:
                                                  drive_artifact_panel(drive_paths(record), record, ctx.topic_id, ledger))
                     except ValueError as exc:
                         self.runtime.log(f"artifact panel not refreshed after upload: {exc}")
-                        if not (isinstance(exc, CardWriteError) and exc.code == CARD_EXPIRED):
+                        if not (isinstance(exc, CardWriteError) and exc.error_code is CardErrorCode.CARD_EXPIRED):
                             self.messenger.reply(ctx, chat, "产物已处理，但原卡片没能刷新；可再点一次“重新上传”刷新，"
                                                  "已上传的文件不会重复上传。", self.voice.key("artifact-refresh", eid), voice=self.voice)
                 self.in_background(retry)
@@ -442,7 +491,7 @@ class Artifacts:
                 return True
             text = self.send_artifact(ctx, record, str(raw.get("artifact_key") or ""))
         except (ValueError, OSError, subprocess.TimeoutExpired) as exc:
-            if isinstance(exc, CardWriteError) and exc.code == CARD_EXPIRED:
+            if isinstance(exc, CardWriteError) and exc.error_code is CardErrorCode.CARD_EXPIRED:
                 text = ""
             else:
                 text = "文件发送暂未完成，请稍后重试。" if isinstance(exc, subprocess.TimeoutExpired) else str(exc)

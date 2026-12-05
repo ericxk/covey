@@ -37,7 +37,9 @@ task alone.
 from __future__ import annotations
 
 import dataclasses
+import hashlib
 import re
+import time
 from pathlib import Path
 
 from covey.core.attachments import (ATTACHMENT_LINE_RE, ATTACHMENTS_HEADER, ATTACHMENTS_HINT, FAILED_HEADER, ListedAttachment,
@@ -48,9 +50,10 @@ from covey.core.jobs import find_job_record
 from covey.core import extensions
 from covey.core.butler import butler_topic_id
 from covey.core.checkpoint import ASK_SHORT, MEMBER_APPROVAL_RULE, MEMBER_DEPLOY_RULE
+from covey.core.message_ref import feishu_message_id, unwrap_edit_id
 from covey.core.metrics import timings_of
 from covey.core.state import epoch_seconds
-from covey.core.text import stamp
+from covey.core.text import cut, stamp
 from covey.feishu.message_parts import is_card_fallback_image_file
 
 START, NEXT, STEER, FORK = "start", "next", "steer", "fork"
@@ -601,3 +604,182 @@ def handoff_prompt(kind, *, label, title, task, owner: Asked, items=(), extra=""
     if items:
         parts.append("\n".join(attachment_block(items)))
     return "\n\n".join(parts)
+
+
+HANDOFF_VERSION = 1
+_QUOTE_PARENT_RE = re.compile(r"^- parent_id:\s*`([^`]+)`")
+_FORWARD_COUNT_RE = re.compile(r"合并转发消息，共\s*(\d+)\s*条记录")
+_SECTION_STOPS = ("回复上下文：", "话题起始消息（背景参考）：", "文档链接说明：", ATTACHMENTS_HEADER, FAILED_HEADER)
+_SAFE_META_KEYS = ("request_id", "from_job_key", "project_id", "source_topic_id", "reuse")
+
+
+def _extract_quoted(texts) -> dict | None:
+    """Parse structured quoted-reply reference and redacted body from rendered reply context blocks."""
+    for raw in texts:
+        text = str(raw or "")
+        if "回复上下文：" not in text:
+            continue
+        lines = text.split("\n")
+        start = next((idx for idx, line in enumerate(lines) if line.strip() == "回复上下文："), None)
+        if start is None:
+            continue
+        parent_id, body_lines, in_body = "", [], False
+        for line in lines[start + 1:]:
+            stripped = line.strip()
+            if stripped in _SECTION_STOPS:
+                break
+            if not parent_id:
+                matched = _QUOTE_PARENT_RE.match(stripped)
+                if matched:
+                    parent_id = feishu_message_id(matched.group(1))
+                    continue
+            if not in_body and stripped.startswith("被回复消息："):
+                in_body = True
+                continue
+            if in_body:
+                body_lines.append(line)
+        body = cut(redact_inline_attachments("\n".join(body_lines)).strip(), 500)
+        if parent_id or body:
+            return {**({"message_id": parent_id} if parent_id else {}), **({"text": body} if body else {})}
+    return None
+
+
+def _extract_forwarded(texts, owner: Asked | None = None, fallback_mid: str = "") -> dict | None:
+    """Parse structured merged-forward metadata from rendered forward blocks without leaking local paths."""
+    parts = getattr(owner, "parts", ()) if owner is not None else ()
+    for idx, raw in enumerate(texts):
+        text = str(raw or "")
+        if not _FORWARD_LEAD.search(text):
+            continue
+        lines = text.split("\n")
+        lead_idx = next((i for i, line in enumerate(lines) if _FORWARD_LEAD.search(line.strip())), None)
+        if lead_idx is None:
+            continue
+        head = lines[lead_idx].strip()
+        count_match = _FORWARD_COUNT_RE.search(head)
+        count = int(count_match.group(1)) if count_match else None
+        preview_lines = [head]
+        for nxt in lines[lead_idx + 1:]:
+            stripped = nxt.strip()
+            if not stripped or stripped in _SECTION_STOPS:
+                break
+            preview_lines.append(stripped)
+            if len(preview_lines) >= 2:
+                break
+        summary_text = cut(redact_inline_attachments("\n".join(preview_lines)).strip(), 300)
+        raw_mid = ""
+        if "回复上下文：" in "\n".join(lines[:lead_idx]):
+            for prev in reversed(lines[:lead_idx]):
+                matched = _QUOTE_PARENT_RE.match(prev.strip())
+                if matched:
+                    raw_mid = matched.group(1)
+                    break
+        if not raw_mid and idx < len(parts):
+            raw_mid = str(getattr(parts[idx], "id", "") or "")
+        if not raw_mid:
+            raw_mid = fallback_mid
+        fwd_mid = feishu_message_id(raw_mid)
+        return {
+            **({"message_id": fwd_mid} if fwd_mid else {}),
+            **({"count": count} if count is not None else {}),
+            **({"summary": summary_text} if summary_text else {}),
+        }
+    return None
+
+
+def _handoff_attachments(items, owner: Asked | None, fallback_at: float) -> list[dict]:
+    """Build structured ``[{id, kind, name, path, at}]`` entries from already-validated carried attachments."""
+    part_times: dict[str, float] = {}
+    if owner is not None:
+        for part in owner.parts:
+            part_at = float(part.at or 0)
+            if not part_at:
+                continue
+            for att in part.attachments:
+                try:
+                    part_times.setdefault(str(Path(att.path).resolve()), part_at)
+                except (OSError, RuntimeError):
+                    part_times.setdefault(str(att.path), part_at)
+    entries: list[dict] = []
+    seen: set[str] = set()
+    default_at = float(owner.at if owner is not None else 0) or float(fallback_at or 0)
+    for item in items or ():
+        raw_path = str(getattr(item, "path", "") or "").strip()
+        if not raw_path:
+            continue
+        try:
+            resolved = Path(raw_path).resolve()
+            norm_path = str(resolved)
+        except (OSError, RuntimeError):
+            resolved = Path(raw_path)
+            norm_path = raw_path
+        if norm_path in seen:
+            continue
+        seen.add(norm_path)
+        item_at = part_times.get(norm_path, default_at)
+        if not item_at:
+            try:
+                item_at = float(resolved.stat().st_mtime)
+            except OSError:
+                item_at = 0.0
+        entries.append({
+            "id": hashlib.sha256(norm_path.encode("utf-8")).hexdigest()[:16],
+            "kind": "image" if getattr(item, "kind", "") == "image" else "file",
+            "name": str(getattr(item, "name", "") or resolved.name),
+            "path": norm_path,
+            "at": item_at,
+        })
+    return entries
+
+
+def build_handoff(
+    kind: str,
+    *,
+    by: str,
+    task_text: str = "",
+    owner: Asked | None = None,
+    items=(),
+    origin_text: str = "",
+    meta: dict | None = None,
+) -> dict:
+    """Build a JSON-safe structured ``handoff`` record embedded into ``jobs/<key>.json`` (write-only).
+
+    Follows ``core/message_ref.py`` (only verified ``om_...`` IDs go into ``source_message_id``) and redacts inline
+    local paths from text fields while keeping validated carried attachment entries under ``attachments``.
+    Never records approval credentials, secrets, or unvalidated file paths.
+    """
+    info = meta if isinstance(meta, dict) else {}
+    raw_origin = str(origin_text or (owner.words if owner is not None else "") or "")
+    clean_origin = redact_inline_attachments(raw_origin).strip()
+    clean_task = redact_inline_attachments(str(task_text or "")).strip()
+    raw_source = str(info.get("source_message_id") or "")
+    if not raw_source and owner is not None:
+        raw_source = str(owner.message_id or "")
+    source_mid = feishu_message_id(raw_source)
+    origin_id = "" if source_mid else unwrap_edit_id(raw_source)
+    at = float(info.get("at") or 0) or float(owner.at if owner is not None else 0) or time.time()
+    scan_texts = (owner.full if owner is not None and owner.full else ((raw_origin,) if raw_origin else ()))
+    quoted = _extract_quoted(scan_texts)
+    forwarded = _extract_forwarded(scan_texts, owner=owner, fallback_mid=source_mid)
+    record: dict = {
+        "v": HANDOFF_VERSION,
+        "kind": str(kind),
+        "by": str(by),
+        "at": at,
+        "origin_text": clean_origin,
+        "task_text": clean_task,
+        "attachments": _handoff_attachments(items, owner, at),
+    }
+    if source_mid:
+        record["source_message_id"] = source_mid
+    elif origin_id:
+        record["origin_id"] = origin_id
+    if quoted:
+        record["quoted"] = quoted
+    if forwarded:
+        record["forwarded_from"] = forwarded
+    for key in _SAFE_META_KEYS:
+        value = str(info.get(key) or "").strip()
+        if value:
+            record[key] = value
+    return record

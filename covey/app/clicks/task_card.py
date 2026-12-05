@@ -18,7 +18,8 @@ from covey.cards.streaming import (CardLook, SLIM_DETAILS_ID, STEER_ELEMENT_ID, 
                                    build_stream_card, card_details_text, other_costs)
 from covey.cards.task_figures import FIGURES_ELEMENT_ID, IO_BOX_ID, io_figures, io_lines
 from covey.cards.trace_view import TRACE_COST, TRACE_ELEMENTS
-from covey.core.card_limits import TARGET_NODES, TARGET_WRITES, WRITE_BURST, element_count
+from covey.core.card_limits import (MIN_BODY_COST, PANEL_FLOOR, PANEL_NODES_FLOOR, STREAM_CARD_CHARS,
+                                    TARGET_NODES, TARGET_WRITES, WRITE_BURST, element_count)
 from covey.cards.task_status import (STATUS_MORE_ID, activity_element, more_element, ran_of, status_elements,
                                               slim_status_markdown, status_markdown, status_rows)
 from covey.core import butler, web_sync
@@ -27,9 +28,10 @@ from covey.core import gates
 from covey.core.jobs import job_path, read_job_record
 from covey.core.locks import card_lock
 from covey.core.text import normalize_reply_target
-from covey.feishu.cardkit import extract_card_id, json_log_summary
+from covey.feishu.cardkit import json_log_summary
 from covey.feishu.delivery import refused_outright
-from covey.feishu.transport import last_failure
+from covey.feishu.messenger import CardWriteOp, deliver_card
+from covey.feishu.transport import CardErrorCode, card_error_code, last_failure
 
 # What the task card is drawn with besides the job's own fields, set when its first card is made
 # (app/clicks/cards.py create_streaming_reply), and where it goes (``card_target``); a replacement card is drawn and sent the same.
@@ -155,7 +157,7 @@ def bind_record(progress, state_dir, key):
         progress.record_dir, progress.record_key = str(state_dir), key
 
 
-SEQUENCE_BEHIND = "300317"  # CardKit's "sequence number compare failed": the write was not applied.
+SEQUENCE_BEHIND = CardErrorCode.SEQUENCE_CONFLICT  # CardKit's "sequence number compare failed": the write was not applied.
 
 
 class WritePace:
@@ -211,21 +213,20 @@ def write_live(messenger, profile, progress, method, part, body, *, key, log, ur
     never written again here. The caller holds the card lock."""
     paced(progress, urgent)
     sequence = reserve(progress)
-    payload = messenger.write_card(profile, method, progress.card_id, part, body, sequence=sequence,
-                                   key=key(sequence), **kwargs)
-    failure = last_failure()
-    if payload is not None or failure is None or failure.code != SEQUENCE_BEHIND:
-        return payload
+    res = deliver_card(messenger, CardWriteOp.WRITE, profile, method=method, card_id=progress.card_id,
+                       part=part, body=body, sequence=sequence, key=key(sequence), **kwargs)
+    if res.ok or not res.is_sequence_conflict:
+        return res.payload
     record_key = getattr(progress, "record_key", "")
     record = read_job_record(job_path(Path(progress.record_dir), record_key)) if record_key else None
     if adopt(progress, (record or {}).get("card_sequence")).sequence <= sequence:
-        return payload  # Nothing saved is above it: a fresh sequence would be refused the same way.
+        return res.payload  # Nothing saved is above it: a fresh sequence would be refused the same way.
     log(f"task card write behind another writer's sequence card_id={progress.card_id} "
         f"sequence={sequence}: once more above {progress.sequence}")
     paced(progress, urgent)
     sequence = reserve(progress)
-    return messenger.write_card(profile, method, progress.card_id, part, body, sequence=sequence,
-                                key=key(sequence), **kwargs)
+    return deliver_card(messenger, CardWriteOp.WRITE, profile, method=method, card_id=progress.card_id,
+                        part=part, body=body, sequence=sequence, key=key(sequence), **kwargs).payload
 
 
 def close_due(progress: Any, summary: str) -> bool:
@@ -320,10 +321,6 @@ def running_figures(progress: Any, content: str) -> dict | None:
     return None if dumps(element) == getattr(progress, "figures_text", "") else element
 
 
-MIN_BODY_COST = 2000  # A body this small refused as too big: the rest of the card is, not the body.
-PANEL_FLOOR = 20_000  # What the process panel may cost however long the body: CardKit's refusals began above 358,000.
-
-
 def panel_room(progress: Any) -> int:
     """What the process panel may cost (cards/card_cost.py) on the card of ``progress``: TRACE_COST (cards/trace_view.py),
     less when its body and other parts, as last written, leave less of CARD_COST_BUDGET, never under PANEL_FLOOR. The
@@ -337,7 +334,6 @@ def panel_room(progress: Any) -> int:
     return max(PANEL_FLOOR, min(TRACE_COST, CARD_COST_BUDGET - rest - body))
 
 
-PANEL_NODES_FLOOR = 30  # The fewest nodes the process panel keeps however much a question takes: its wrapper and a few rows.
 PANEL_NODES = "process_panel"
 
 
@@ -381,7 +377,7 @@ ELEMENT_WAIT, ELEMENT_WAIT_MAX = 15.0, 300.0
 
 def already_there(failure) -> bool:
     """Whether ``failure`` (of an insert, POST .../elements) says the element is on the card already: 300315 Duplicate ID."""
-    return failure is not None and failure.code == "300315" and "Duplicate ID" in failure.detail
+    return card_error_code(failure) is CardErrorCode.DUPLICATE_ID and "Duplicate ID" in failure.detail
 
 
 def element_refused(progress: Any, element_id: str) -> None:
@@ -457,7 +453,7 @@ class StreamingCard:
     compact_text: Callable[[str, int], str]
     messenger: Any  # the Messenger: CardKit writes
     send_card: Callable[..., Any]  # Messenger.send_card in the Harness's voice: one card message
-    card_limit: int = 28000  # The most characters of a body before it is cut.
+    card_limit: int = STREAM_CARD_CHARS  # The most characters of a body before it is cut.
     # The grey line a group's card says of a turn typed on the web page (app/clicks/cards.py Cards.said_line); None: never.
     said: Callable[[Any], str] | None = None
     update_interval: float = 1.0  # Seconds between two unforced body writes.
@@ -482,8 +478,9 @@ class StreamingCard:
                 essential=essential,
                 status=status,
             )
-            payload = self.messenger.create_card(profile, card)
-            card_id = extract_card_id(payload or {})
+            created = deliver_card(self.messenger, CardWriteOp.CREATE, profile, card=card)
+            payload = created.payload
+            card_id = created.card_id
             if payload:
                 self.log(
                     f"cardkit create attempt={attempt} "
@@ -595,7 +592,8 @@ class StreamingCard:
                     progress.cut = content != full
                     return True
                 failure = last_failure()
-                if failure is None or failure.code != CARD_TOO_BIG:
+                if card_error_code(failure) is not CardErrorCode.SIZE_OVER and (
+                        failure is None or failure.code != CARD_TOO_BIG):
                     break
                 # Over CardKit's size, not a broken card: a shorter body, at once, which does not count
                 # toward disabling the card (a card once stayed at 执行中 after three of these). A body that

@@ -43,7 +43,7 @@ from covey.core import look
 from covey.core.board_read import START
 from covey.core.message_ref import is_feishu_message_id
 from covey.core.turn_words import BLANK_PHASES, START_LINE, request_line
-from covey.feishu.messenger import unsent_outcome
+from covey.feishu.messenger import CardWriteOp, deliver_card, unsent_outcome
 from covey.feishu.transport import NOT_SENT
 
 FOLDER = "status-cards"
@@ -211,9 +211,12 @@ class StatusCards:
                 write_json(path, {**read_object(path), "card_id": card_id}, ensure_ascii=False, indent=1)
             record["card_id"] = card_id
 
-        card_id, message = self.messenger.create_and_send_card(
-            ctx.profile, chat, status_card(*shown), self.voice.key("status-card", topic), voice=self.voice,
-            card_id=record.get("card_id", ""), on_created=created, reply_to_message_id=root)
+        sent = deliver_card(
+            self.messenger, CardWriteOp.CREATE_AND_SEND, ctx.profile,
+            chat_id=chat, card=status_card(*shown), key=self.voice.key("status-card", topic),
+            voice=self.voice, card_id=record.get("card_id", ""), on_created=created,
+            reply_to_message_id=root)
+        card_id, message = sent.card_id, sent.message_id
         # No card made: nothing went (feishu/messenger.py says so too, read here for a Messenger that does not).
         how = "" if message else NOT_SENT if not card_id else unsent_outcome(self.messenger)
         with resource_lock("status-card", str(path)):
@@ -236,9 +239,10 @@ class StatusCards:
         handle = file_card(path, record, shared=False)
         with handle.lock:
             sequence = reserve(handle)
-            result = self.messenger.put_card(ctx.profile, record["card_id"], status_card(*shown), sequence=sequence,
-                                             key=f"status-{topic[:16]}-{sequence}", timeout=10)
-        if result is None:
+            result = deliver_card(self.messenger, CardWriteOp.PUT, ctx.profile,
+                                  card_id=record["card_id"], card=status_card(*shown), sequence=sequence,
+                                  key=f"status-{topic[:16]}-{sequence}", timeout=10)
+        if not result.ok:
             self.runtime.log(f"status card write not confirmed topic={topic[:12]} sequence={sequence}")
             return
         with resource_lock("status-card", str(path)):

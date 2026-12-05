@@ -91,6 +91,7 @@ from covey.core.metrics import run_seconds, took_text
 from covey.core.state import Unreadable, read_object, update_json, write_json
 from covey.core.statuses import RUNNING, TERMINAL
 from covey.core.topics import label_title
+from covey.feishu.messenger import CardWriteOp, deliver_card
 
 RECORD = "digest.json"
 ZONE = datetime.timezone(datetime.timedelta(hours=8))  # Asia/Shanghai, no summer time; no tz database needed.
@@ -781,7 +782,8 @@ class Digest:
             self.runtime.log(f"digest card not redrawn message={message_id[-8:]}: no view of its 整理记忆 kept")
             return
         view = {**view, "memory_tidy": view_of(run) or view["memory_tidy"]}
-        if not self.messenger.patch_card(ctx.profile, message_id, digest_card(view)):
+        if not deliver_card(self.messenger, CardWriteOp.PATCH, ctx.profile,
+                            message_id=message_id, card=digest_card(view)).ok:
             self.runtime.log(f"digest card redraw failed message={message_id[-8:]}")
             return
         with resource_lock("digest", str(path)):
@@ -900,7 +902,8 @@ class Digest:
         self.runtime.log(f"digest worktrees cleaned message={message_id[-8:]} removed={removed} kept={kept} gone={gone}")
         if view is None:
             self.runtime.log(f"digest card not redrawn message={message_id[-8:]}: no view of it kept")
-        elif not self.messenger.patch_card(ctx.profile, message_id, digest_card(view)):
+        elif not deliver_card(self.messenger, CardWriteOp.PATCH, ctx.profile,
+                              message_id=message_id, card=digest_card(view)).ok:
             self.runtime.log(f"digest card redraw failed message={message_id[-8:]}")
 
     def daily(self, ctx, chat, slot, now) -> dict:
@@ -1065,7 +1068,8 @@ class Digest:
         if view is None:
             self.runtime.log(f"digest card not redrawn message={message_id[-8:]}: no view of those topics kept")
             return
-        if not self.messenger.patch_card(ctx.profile, message_id, digest_card(view)):
+        if not deliver_card(self.messenger, CardWriteOp.PATCH, ctx.profile,
+                            message_id=message_id, card=digest_card(view)).ok:
             self.runtime.log(f"digest card redraw failed message={message_id[-8:]}")
             return
         with resource_lock("digest", str(path)):
@@ -1098,7 +1102,8 @@ class Digest:
         if view is None:
             self.runtime.log(f"digest card not redrawn message={message_id[-8:]}: none of those topics on it")
             return
-        if not self.messenger.patch_card(ctx.profile, message_id, digest_card(view)):
+        if not deliver_card(self.messenger, CardWriteOp.PATCH, ctx.profile,
+                            message_id=message_id, card=digest_card(view)).ok:
             self.runtime.log(f"digest card redraw failed message={message_id[-8:]}")
             return
         with resource_lock("digest", str(path)):

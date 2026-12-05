@@ -33,6 +33,7 @@ from covey.core.harness import backend_capabilities
 from covey.core.jobs import upsert_job_record
 from covey.app.menu_panel import valid_token
 from covey.core.locks import resource_lock, topic_lock
+from covey.feishu.messenger import CardWriteOp, deliver_card
 from covey.core.state import keyed_json_path, read_json, write_json
 from covey.core.session_state import compare_and_set_session, capture_session_state
 from covey.core.history_storage import drop_last_round, restore_rounds
@@ -235,9 +236,12 @@ class RewindCards(CardActionQueue):
             form = {"token": token, "topic_id": target.topic_id, "chat_id": chat, "job_id": job_id,
                     "status": "publishing", "user_text": record.get("user_text") or "", "point": point,
                     "workdir": str(target.workdir), "topic": topic_label(ctx.state_dir, target.topic_id)}
-            publish_form(path, form, lambda: app.messenger.create_and_send_card(
-                ctx.profile, chat, rewind_card(form), app.key("rewind-card", token),
-                reply_to_message_id=target.reply_to_message_id, voice=app.voice), topic=(ctx.state_dir, target.topic_id, chat))
+            def send():
+                res = deliver_card(app.messenger, CardWriteOp.CREATE_AND_SEND, ctx.profile, chat_id=chat,
+                                   card=rewind_card(form), key=app.key("rewind-card", token),
+                                   reply_to_message_id=target.reply_to_message_id, voice=app.voice)
+                return res.card_id, res.message_id
+            publish_form(path, form, send, topic=(ctx.state_dir, target.topic_id, chat))
 
     def click(self, ctx, event, raw, path):
         chat = str(event.get("chat_id") or "")

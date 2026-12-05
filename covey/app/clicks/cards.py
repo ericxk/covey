@@ -26,6 +26,7 @@ from covey.app.clicks.task_card import (StreamingCard, StreamingReply, bind_reco
                                           panel_nodes, panel_room, status_actions, took_status, under_body, write_live)
 from covey.core.card_limits import element_count
 from covey.app.turns import answer_cards
+from covey.feishu.messenger import CardWriteOp, deliver_card
 from covey.feishu.transport import last_failure
 from covey.app.launch_models import available_models
 from covey.core.menu_choice import find_choice
@@ -121,6 +122,11 @@ class Cards:
         self.topics = topics
         # Off only in tests: a job then goes on without a card, as one whose card was not created does.
         self.streaming = True
+        def send_stream_card(profile, chat_id, card_id, key, **kwargs):
+            res = deliver_card(messenger, CardWriteOp.SEND, profile, chat_id=chat_id, card_id=card_id,
+                               key=key, voice=self.voice, **kwargs)
+            return res.message_id, res.invalid_card
+
         self.stream = StreamingCard(
             idempotency_prefix=harness.spec.idempotency_prefix,
             default_title=harness.spec.title,
@@ -131,7 +137,7 @@ class Cards:
             send_text_message=functools.partial(messenger.send_message, voice=self.voice),
             compact_text=compact_text,
             messenger=messenger,
-            send_card=functools.partial(messenger.send_card, voice=self.voice),
+            send_card=send_stream_card,
             said=self.said_line,
         )
         self.details = TaskDetails(self)

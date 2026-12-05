@@ -17,6 +17,7 @@ from covey.core import proxy as records
 from covey.core.locks import LOCK
 from covey.core.state import read_object, write_json
 from covey.core.topics import context_for_topic, read_topic, topic_files
+from covey.feishu.messenger import CardWriteOp, deliver_card
 
 
 class ProxyTopics:
@@ -88,8 +89,9 @@ class ProxyTopics:
             # Keyed on this time on the whitelist: a key once used never carries another card
             # (feishu/transport.py refuses it), and a contact added back may have had a topic.
             key = f"{records.digest(contact['key'])}-{int(float(contact.get('added_at') or 0))}"
-            _, root = self.proxy.messenger.create_and_send_card(ctx.profile, group, notice_card(text, "代答"),
-                                                                 self.proxy.voice.key("proxy-root", key), voice=self.proxy.voice)
+            root = deliver_card(self.proxy.messenger, CardWriteOp.CREATE_AND_SEND, ctx.profile,
+                                chat_id=group, card=notice_card(text, "代答"),
+                                key=self.proxy.voice.key("proxy-root", key), voice=self.proxy.voice).message_id
             if not root:
                 raise RuntimeError("代答话题的起始消息发送失败")
             name, workdir = settings.get("workspace") or "", str(settings.get("workdir") or "")

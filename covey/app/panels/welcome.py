@@ -47,8 +47,8 @@ from covey.core.harness import backend_capabilities
 from covey.core.roster import NAMES
 from covey.core.state import claim_once, utc_now_iso
 from covey.core.workspaces import load_config
-from covey.feishu.cardkit import extract_card_id
 from covey.feishu.events import REPLY_CONTEXT
+from covey.feishu.messenger import CardWriteOp, deliver_card
 from covey.feishu.transport import last_failure
 
 FIRST = 10  # Seconds after the start before the first send.
@@ -155,7 +155,8 @@ class Welcome:
         if not owner or state != welcome.PENDING:
             return state or welcome.PENDING
         view = self.view(ctx)
-        card_id = extract_card_id(self.messenger.create_card(ctx.profile, cards.welcome_card(view)) or {})
+        card_id = deliver_card(self.messenger, CardWriteOp.CREATE, ctx.profile,
+                               card=cards.welcome_card(view)).card_id
         if not card_id:
             self.runtime.log("welcome card not created")
             return welcome.PENDING
@@ -171,10 +172,13 @@ class Welcome:
             return record.get("state") or welcome.PENDING
         key = self.voice.safe_key(f"welcome-{via}-{record['tries']}-{record.get('decided_at') or ''}")
         if chat:
-            message_id, _ = self.messenger.send_card(ctx.profile, chat, card_id, key, voice=self.voice)
+            sent = deliver_card(self.messenger, CardWriteOp.SEND, ctx.profile,
+                                chat_id=chat, card_id=card_id, key=key, voice=self.voice)
         else:
-            message_id, chat = self.messenger.send_card_to_user(ctx.profile, owner, card_id, key)
-        failure = last_failure()
+            sent = deliver_card(self.messenger, CardWriteOp.SEND_TO_USER, ctx.profile,
+                                open_id=owner, card_id=card_id, key=key)
+            chat = sent.chat_id
+        message_id, failure = sent.message_id, sent.failure
         if message_id and not chat:
             chat = self.chat_of(ctx, message_id)
         if message_id:
@@ -302,8 +306,9 @@ class Welcome:
             with welcome.lock(state):
                 record = welcome.read(state)
                 sequence = reserve(file_card(path, record, shared=False))
-            result = self.messenger.put_card(ctx.profile, record["card_id"], cards.welcome_card(drawn(record)),
-                                             sequence=sequence, key=f"welcome-{record['card_id'][-16:]}-{sequence}",
-                                             timeout=10)
-        self.runtime.log(f"welcome card redrawn ok={result is not None}")
-        return result is not None
+            result = deliver_card(self.messenger, CardWriteOp.PUT, ctx.profile,
+                                  card_id=record["card_id"], card=cards.welcome_card(drawn(record)),
+                                  sequence=sequence, key=f"welcome-{record['card_id'][-16:]}-{sequence}",
+                                  timeout=10)
+        self.runtime.log(f"welcome card redrawn ok={result.ok}")
+        return result.ok

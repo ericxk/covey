@@ -43,7 +43,7 @@ import time
 from pathlib import Path
 
 from covey.app.questions import provenance
-from covey.app.butler.butler_handoff import asked, carry, summary
+from covey.app.butler.butler_handoff import asked, build_handoff, carry, summary
 from covey.core import butler, projects, schedules, triage, turn_source
 from covey.core.attachments import attachment_block, listed_attachments, message_words
 from covey.core.checkpoint import read_checkpoint
@@ -354,9 +354,16 @@ def hand_on(gateway, job, ctx, record, ask) -> None:
             gateway.runtime.log(f"butler ask skipped job=#{record.get('job_id')}: the same words were handed on")
             return
         words = owner_words(state, topic, str(record.get("message_id") or ""), key)
+        full_words = whole_words(record, words, state)
+        items = carried(state, record, chat)
         text = message_text(label, ask["ask"], words)
-        prompt = butler_prompt(text, label, whole_words(record, words, state), carried(state, record, chat),
+        prompt = butler_prompt(text, label, full_words, items,
                                ask.get("background", ""), back=bool(ask.get("back")))
+        handoff = build_handoff(
+            "handover", by="topic", task_text=ask["ask"], origin_text=full_words, items=items,
+            meta={"from_job_key": key, "source_topic_id": topic,
+                  "source_message_id": str(record.get("message_id") or ""), "at": now},
+        )
         group = chat in getattr(getattr(access, "spaces", None), "personal_groups", ())
         mine = {"job_key": key, "job_id": record.get("job_id"), "topic_id": topic, "chat_id": chat, "ask": ask["ask"],
                 "why": ask["why"], **({"background": ask["background"]} if ask.get("background") else {}),
@@ -386,8 +393,8 @@ def hand_on(gateway, job, ctx, record, ask) -> None:
             else:
                 stage, mine = "not_queued", {**mine, "message_id": message, "sent_at": time.time()}
                 write_json(path, {**mine, "state": "sent"}, ensure_ascii=False, indent=2)
-                queued = queue_turn(gateway, base, app, chat, message, text, owner, topic,
-                                    str(record.get("message_id") or ""), prompt=prompt)
+                queued = queue_turn(gateway, base, app, chat, message, text, owner,
+                                    (topic, str(record.get("message_id") or "")), prompt=prompt, handoff=handoff)
                 outcome = "" if queued is not None else "not_queued"
     except Exception as exc:  # noqa: BLE001 - said in the topic as what became of it
         gateway.runtime.log(f"butler ask raised job=#{record.get('job_id')} as {stage}: "
@@ -400,11 +407,12 @@ def hand_on(gateway, job, ctx, record, ask) -> None:
                         f"message={mine['message_id'][-8:]}")
 
 
-def queue_turn(gateway, base, app, chat, message, text, owner, topic, said, *, prompt="") -> str | None:
+def queue_turn(gateway, base, app, chat, message, text, owner, origin, *, prompt="", handoff=None) -> str | None:
     """The butler's turn on ``message`` (the bot's message at the top level), queued behind whatever of the butler's runs:
     its topic.json as the settings say (app/butler/butler.py keep_topic), the message the butler's, its history line, and the job
     with the turn source ``handover``; its model reads ``prompt`` (``butler_prompt``: the owner's words whole), its card and
     history ``text``. The job's message id, None when it was not queued."""
+    topic, said = origin
     app = gateway.topics.apps.get(gateway.butler.keep_topic(base, app, chat)) or app
     topic_id = butler.butler_topic_id(chat)
     remember_topic_message(base.state_dir, topic_id, chat, message)
@@ -416,7 +424,8 @@ def queue_turn(gateway, base, app, chat, message, text, owner, topic, said, *, p
                                       **({"question": said.removeprefix(ANSWER)} if said.startswith(ANSWER) else {})})
     append_history(target.history_path, "user", text,
                    {"message_id": message, "chat_id": chat, **({"sender_id": owner} if owner else {})})
-    job = app.submission.enqueue_chat_job(target, text, chat, message, prompt_content=prompt or text, sender_id=owner, source=source)
+    job = app.submission.enqueue_chat_job(target, text, chat, message, prompt_content=prompt or text,
+                                          sender_id=owner, source=source, handoff=handoff)
     return None if job is None else str(getattr(job, "message_id", "") or message)
 
 

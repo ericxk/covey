@@ -215,18 +215,23 @@ def _send(env, request, chat, state, text, path, token):
         f"没收进：{'；'.join(unjoined)}。把这些告诉用户。" if unjoined else "")
     shown = butler_handoff.shown(owner, text, items)
     data = {"project_id": record["id"], "lead_topic_id": lead}
-    # The butler's hand-on (WAVE12 C1): the owner's, with his message, when the butler turn answers one of his.
+    # The butler's hand-on: the owner's, with his message, when the butler turn answers one of his.
     source = (turn_source.stamp(turn_source.RELAY, asserted_by=turn_source.PARTY_OWNER, origin={"message_id": owner.message_id},
                                 via="butler") if owner.message_id else turn_source.stamp(turn_source.RELAY, via="butler"))
+    handoff = butler_handoff.build_handoff(
+        "project_send", by="butler", task_text=text, owner=owner, items=items,
+        meta={"request_id": request.id, "from_job_key": request.job_key,
+              "project_id": str(record["id"]), "source_message_id": owner.message_id},
+    )
     job = butler_topics.live_turn(app, ctx, chat)
     if job is not None and app.steering.steer_stage(job) == "paused":
         return done(path, note, reply(False, butler_topics.waiting_line(f"专项「{name}」负责人", job, None), **data,
                                       job_id=job.job_id, waiting=True))
     if job is not None:
-        # Its turn never taking them: the lead's next turn, as below (app/steer/steering.py end_unread_steers; W2-B), addressed
+        # Its turn never taking them: the lead's next turn, as below (app/steer/steering.py end_unread_steers), addressed
         # by the lead's alias (``lead_target``: its topic.json has no root message).
         again = butler_topics.next_turn(text=shown, prompt=sent, title=name, source=source,
-                                        address=projects.LEAD_ALIAS_PREFIX + str(record["id"]))
+                                        address=projects.LEAD_ALIAS_PREFIX + str(record["id"]), handoff=handoff)
         try:
             saved = app.steering.deliver_steer(ctx, job, sent, mid, shown=shown, requeue=again)
         except SteerUncertain as exc:
@@ -241,7 +246,7 @@ def _send(env, request, chat, state, text, path, token):
     if not (find_job_record(state, mid) or app.runtime.jobs.settling(mid)):
         append_history(ctx.history_path, "user", shown, {"message_id": mid})
         if app.submission.enqueue_chat_job(ctx, shown, chat, mid, prompt_content=sent, title=name,
-                                           **({"source": source} if source else {})) is None:
+                                           **({"source": source} if source else {}), handoff=handoff) is None:
             return done(path, note, reply(False, f"专项「{name}」负责人的下一轮没有提交：模型配置无法确认。", **data))
         if source:
             # A turn the butler started for the owner, as a message of his in the lead's topic was (its words are not his:

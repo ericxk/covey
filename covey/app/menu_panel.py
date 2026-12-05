@@ -27,6 +27,7 @@ from covey.cards.ui import strip_problem_mark
 from covey.core import memory, nodes
 from covey.core.locks import resource_lock
 from covey.core.state import read_json
+from covey.feishu.messenger import CardWriteOp, deliver_card
 
 OPEN = 'open'
 # A panel's own record of a 设置 card from before it had one record (gen 286): the card went on to another tab,
@@ -123,9 +124,12 @@ class MenuPanel:
                 return
             record = {'schema_version': 1, 'chat_id': chat_id, 'source_event_id': source, 'status': 'publishing',
                       self.view_field: view(token), **more}
-            _, mid = publish_form(path, record, lambda: via.messenger.create_and_send_card(
-                ctx.profile, chat_id, draw(token, record), via.voice.key(self.kind, source), voice=via.voice, **reply),
-                ready=OPEN)
+            def send():
+                res = deliver_card(via.messenger, CardWriteOp.CREATE_AND_SEND, ctx.profile, chat_id=chat_id,
+                                   card=draw(token, record), key=via.voice.key(self.kind, source),
+                                   voice=via.voice, **reply)
+                return res.card_id, res.message_id
+            _, mid = publish_form(path, record, send, ready=OPEN)
             if mid and opened:
                 opened(token)
         if mid:
