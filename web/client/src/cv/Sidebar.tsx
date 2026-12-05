@@ -522,8 +522,11 @@ const ProjectGroup: React.FC<{
   }
   const show: boolean = filtering ? true : open;
   const hot = (t: SnapshotTopic): boolean => isWaiting(t) || isRunning(t) || stoppedKeys.has(t.key);
-  const naturalOrdered: SnapshotTopic[] = [...sourceTopics.filter(hot).sort(byNumberDesc), ...sourceTopics.filter((t: SnapshotTopic) => !hot(t))];
-  const ordered: SnapshotTopic[] = filtering ? naturalOrdered : applySavedOrder(naturalOrdered, (t: SnapshotTopic) => t.key, topicOrder);
+  const hotTopics: SnapshotTopic[] = sourceTopics.filter(hot).sort(byNumberDesc);
+  const calmTopics: SnapshotTopic[] = sourceTopics.filter((t: SnapshotTopic) => !hot(t));
+  const ordered: SnapshotTopic[] = filtering
+    ? [...hotTopics, ...calmTopics]
+    : [...hotTopics, ...applySavedOrder(calmTopics, (t: SnapshotTopic) => t.key, topicOrder, { newFirst: true })];
   const n: number = filtering ? ordered.length : Math.max(SHOW_IN_GROUP, sourceTopics.filter(hot).length);
   let list: SnapshotTopic[] = all || filtering ? ordered : ordered.slice(0, n);
   if (activeTopic && !list.includes(activeTopic)) list = [...list, activeTopic];
@@ -962,17 +965,14 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; onToggle: () => v
   const settingsHref: string = settingsTo(pend.memory, pend.workspace, mini ? upMark : '');
   const view = useMemo(() => (data ? sideView(data, now, tidy) : null), [data, now, tidy]);
   const live = useMemo(
-    () => (view ? applySavedOrder(view.live, (x: SideProject) => x.p.key, sideOrder.projects) : []),
+    () => (view ? applySavedOrder(view.live, (x: SideProject) => x.p.key, sideOrder.projects, { newFirst: true }) : []),
     [view, sideOrder.projects],
   );
   const pins = useMemo(
     () => (view ? applySavedOrder(view.pins, (t: SnapshotTopic) => t.key, sideOrder.pins) : []),
     [view, sideOrder.pins],
   );
-  const numbered = useMemo(
-    () => (view ? applySavedOrder(view.numbered, (t: SnapshotTopic) => t.key, sideOrder.topics.loose) : []),
-    [view, sideOrder.topics.loose],
-  );
+  const numbered: SnapshotTopic[] = view?.numbered ?? [];
 
   // 最新数据放进 ref，保证 SideDragCtx 动作对象在整个生命周期里引用恒定，不击穿 TopicRow 的 React.memo
   const dragDepsRef = useRef({
@@ -982,7 +982,6 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; onToggle: () => v
     pinTopic,
     live,
     pins,
-    numbered,
     groups: view?.groups ?? ([] as SideProject[]),
     topics: view?.topics ?? ([] as SnapshotTopic[]),
     stoppedKeys: view?.stoppedKeys ?? (new Set<string>() as ReadonlySet<string>),
@@ -995,7 +994,6 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; onToggle: () => v
     pinTopic,
     live,
     pins,
-    numbered,
     groups: view?.groups ?? [],
     topics: view?.topics ?? [],
     stoppedKeys: view?.stoppedKeys ?? new Set<string>(),
@@ -1018,8 +1016,9 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; onToggle: () => v
       const grp: SideProject | undefined = d.groups.find((g: SideProject) => g.p.key === projectKey);
       if (!grp) return [];
       const hot = (t: SnapshotTopic): boolean => isWaiting(t) || isRunning(t) || d.stoppedKeys.has(t.key);
-      const natural: SnapshotTopic[] = [...grp.topics.filter(hot).sort(byNumberDesc), ...grp.topics.filter((t: SnapshotTopic) => !hot(t))];
-      return applySavedOrder(natural, (t: SnapshotTopic) => t.key, d.topicOrder[projectKey]).map((t: SnapshotTopic) => t.key);
+      const hotTopics: SnapshotTopic[] = grp.topics.filter(hot).sort(byNumberDesc);
+      const calmTopics: SnapshotTopic[] = grp.topics.filter((t: SnapshotTopic) => !hot(t));
+      return [...hotTopics, ...applySavedOrder(calmTopics, (t: SnapshotTopic) => t.key, d.topicOrder[projectKey], { newFirst: true })].map((t: SnapshotTopic) => t.key);
     };
     return {
       getItem: () => dragSnap.item,
@@ -1064,11 +1063,11 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; onToggle: () => v
               const targetGrp: SideProject | undefined = d.groups.find((g: SideProject) => g.p.key === targetZone.projectKey);
               if (targetGrp) {
                 moveTopicToProject(d.qc, src, targetGrp.p.key, targetGrp.p.title);
-                const nextKeys: string[] = [...projectOrderedKeys(targetGrp.p.key).filter((k: string) => k !== src.key), src.key];
-                saveTopicOrder(targetGrp.p.key, reorderKeys(nextKeys, src.key, targetTopic.key, edge));
+                if (d.topicOrder[targetGrp.p.key]?.length) {
+                  const nextKeys: string[] = [...projectOrderedKeys(targetGrp.p.key).filter((k: string) => k !== src.key), src.key];
+                  saveTopicOrder(targetGrp.p.key, reorderKeys(nextKeys, src.key, targetTopic.key, edge));
+                }
               }
-            } else if (targetZone.zone === 'loose') {
-              saveTopicOrder('loose', reorderKeys(d.numbered.map((t: SnapshotTopic) => t.key), cur.key, targetTopic.key, edge));
             }
           } else if (targetZone.zone === 'pinned' && src && d.canPin) {
             if (!isPinned(src)) d.pinTopic(src, true);
@@ -1079,8 +1078,10 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; onToggle: () => v
             const targetGrp: SideProject | undefined = d.groups.find((g: SideProject) => g.p.key === targetZone.projectKey);
             if (targetGrp) {
               moveTopicToProject(d.qc, src, targetGrp.p.key, targetGrp.p.title);
-              const nextKeys: string[] = [...projectOrderedKeys(targetGrp.p.key).filter((k: string) => k !== src.key), src.key];
-              saveTopicOrder(targetGrp.p.key, reorderKeys(nextKeys, src.key, targetTopic.key, edge));
+              if (d.topicOrder[targetGrp.p.key]?.length) {
+                const nextKeys: string[] = [...projectOrderedKeys(targetGrp.p.key).filter((k: string) => k !== src.key), src.key];
+                saveTopicOrder(targetGrp.p.key, reorderKeys(nextKeys, src.key, targetTopic.key, edge));
+              }
             }
           } else if (targetZone.zone === 'loose' && src?.project_key && !src.chat && d.canMoveTopic) {
             moveTopicToProject(d.qc, src, null);

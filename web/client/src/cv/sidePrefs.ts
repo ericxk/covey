@@ -1,4 +1,4 @@
-/** 侧栏拖拽排序与本地交互偏好（专项顺序、置顶顺序、同专项/独立话题内顺序） */
+/** 侧栏拖拽排序与本地交互偏好（专项顺序、置顶顺序、同专项子话题内顺序；「最近话题」始终按最新活动时间动态倒序，不冻结顺序） */
 import { useSyncExternalStore } from 'react';
 
 export const SIDE_PROJECT_ORDER_KEY = 'covey.sideProjectOrder.v1';
@@ -30,13 +30,15 @@ export interface TopicDropInput {
 
 /**
  * 侧栏拖拽话题悬停在另一条话题行上时的真实操作判定（纯函数，避免视觉画线和松手行为打架）：
- * - 同区同专项：排序（reorder）；跨专项拖到另一专项子话题行：归入目标专项（reparent）。
+ * - 置顶区、同专项内支持排序（reorder）；「最近话题」始终按最新活动时间动态倒序，不支持区内拖拽冻结顺序（返回 none），跨区拖去置顶或拖进专项照常放行。
+ * - 跨专项拖到另一专项子话题行：归入目标专项（reparent）。
  * - 拖入置顶区：仅支持置顶时排序（reorder），不再无权限误画线。
- * - 已置顶项拖到专项子话题行或独立话题行：不再画排序线后静默取消置顶，而是按真实归属走归入/移出专项（reparent）；取消置顶统一走图钉或右键菜单。
+ * - 已置顶项或专项子话题拖到独立话题行：按真实归属走移出专项（reparent）；取消置顶统一走图钉或右键菜单。
  */
 export function topicDropMode(i: TopicDropInput): TopicDropMode {
   if (i.srcKey === i.targetKey && i.srcZone === i.targetZone) return 'none';
   if (i.srcZone === i.targetZone) {
+    if (i.targetZone === 'loose') return 'none';
     if (i.targetZone !== 'project' || i.srcProjectKey === i.targetProjectKey) return 'reorder';
     return i.targetProjectKey && i.canDropIntoProject(i.targetProjectKey) ? 'reparent' : 'none';
   }
@@ -56,13 +58,19 @@ export interface SideOrderState {
   topics: Readonly<Record<string, readonly string[]>>;
 }
 
-/** 按本地保存的顺序排列条目：已记录顺序的按自定义顺序排在前面，未记录的新条目按自然优先级排在对应位置 */
+/**
+ * 按本地保存的顺序排列条目：
+ * - 默认（newFirst=false，用于置顶区）：已记录顺序的排在前面，新置顶排在末尾；
+ * - newFirst=true（用于活跃专项与专项子话题）：未记录的新条目按自然优先级排在前面，防止新创建或刚活跃的条目被旧排序压到底部或折叠区。
+ */
 export function applySavedOrder<T>(
   items: readonly T[],
   keyOf: (item: T) => string,
   savedOrder: readonly string[] | undefined,
+  options?: { newFirst?: boolean },
 ): T[] {
   if (!savedOrder || !savedOrder.length || items.length <= 1) return [...items];
+  const newFirst: boolean = options?.newFirst === true;
   const rank = new Map<string, number>();
   savedOrder.forEach((k: string, idx: number) => {
     if (!rank.has(k)) rank.set(k, idx);
@@ -71,8 +79,8 @@ export function applySavedOrder<T>(
     const ra: number | undefined = rank.get(keyOf(a));
     const rb: number | undefined = rank.get(keyOf(b));
     if (ra !== undefined && rb !== undefined) return ra - rb;
-    if (ra !== undefined) return -1;
-    if (rb !== undefined) return 1;
+    if (ra !== undefined) return newFirst ? 1 : -1;
+    if (rb !== undefined) return newFirst ? -1 : 1;
     return 0;
   });
 }
@@ -120,7 +128,7 @@ export function parseKeyList(raw: string | null): string[] {
   }
 }
 
-/** 解析分桶字符串数组映射（project_key / loose -> topic keys） */
+/** 解析分桶字符串数组映射（仅保留 project_key -> topic keys，自动丢弃历史遗留的 loose 冻结列表） */
 export function parseTopicOrderMap(raw: string | null): Record<string, string[]> {
   if (!raw) return {};
   try {
@@ -128,7 +136,7 @@ export function parseTopicOrderMap(raw: string | null): Record<string, string[]>
     if (!v || typeof v !== 'object' || Array.isArray(v)) return {};
     const out: Record<string, string[]> = {};
     for (const [k, arr] of Object.entries(v as Record<string, unknown>)) {
-      if (!k || !Array.isArray(arr)) continue;
+      if (!k || k === 'loose' || !Array.isArray(arr)) continue;
       const clean: string[] = arr.filter((x: unknown): x is string => typeof x === 'string' && !!x);
       if (clean.length) out[k] = clean;
     }
@@ -143,10 +151,17 @@ export function parseTopicOrderMap(raw: string | null): Record<string, string[]>
 let orderState: SideOrderState = (() => {
   try {
     if (typeof window === 'undefined') return { projects: [], pins: [], topics: {} };
+    const rawTopics: string | null = window.localStorage.getItem(SIDE_TOPIC_ORDER_KEY);
+    const topics: Record<string, string[]> = parseTopicOrderMap(rawTopics);
+    // 清理早期版本写入的 loose 冻结排序，避免老浏览器缓存继续把新话题压到底部
+    if (rawTopics && rawTopics.includes('"loose"')) {
+      if (Object.keys(topics).length) window.localStorage.setItem(SIDE_TOPIC_ORDER_KEY, JSON.stringify(topics));
+      else window.localStorage.removeItem(SIDE_TOPIC_ORDER_KEY);
+    }
     return {
       projects: parseKeyList(window.localStorage.getItem(SIDE_PROJECT_ORDER_KEY)),
       pins: parseKeyList(window.localStorage.getItem(SIDE_PIN_ORDER_KEY)),
-      topics: parseTopicOrderMap(window.localStorage.getItem(SIDE_TOPIC_ORDER_KEY)),
+      topics,
     };
   } catch {
     return { projects: [], pins: [], topics: {} };
@@ -190,7 +205,7 @@ export function savePinOrder(keys: readonly string[]): void {
 }
 
 export function saveTopicOrder(bucket: string, keys: readonly string[]): void {
-  if (!bucket) return;
+  if (!bucket || bucket === 'loose') return;
   const nextTopics: Record<string, readonly string[]> = { ...orderState.topics, [bucket]: [...keys] };
   orderState = { ...orderState, topics: nextTopics };
   try {

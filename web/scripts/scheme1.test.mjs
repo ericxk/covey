@@ -774,3 +774,65 @@ test('第四轮审查修复守卫：>80 步断层不漂移序号、无 id 步骤
   assert.match(css, /\.ps-fold-btn\s*\{[^}]*text-align:\s*left/u);
   assert.match(css, /contain-intrinsic-size:\s*auto 44px/u);
 });
+
+test('侧栏最近话题不因历史拖拽缓存冻结：自动丢弃 loose 脏桶、新话题排前且按真实 updated_at 降序', async () => {
+  const { byRecent } = await import('../client/src/cv/lib.ts');
+
+  // 1. parseTopicOrderMap 自动丢弃历史遗留的 loose 冻结列表，保留各专项顺序
+  assert.deepEqual(
+    P.parseTopicOrderMap('{"loose":["t1289","t1121","t1177"],"p1":["t2","t1"],"bad":1}'),
+    { p1: ['t2', 't1'] },
+  );
+
+  // 2. saveTopicOrder 拒绝写入 loose 桶
+  P.saveTopicOrder('loose', ['t1289', 't1121']);
+  assert.equal(P.getSideOrder().topics.loose, undefined);
+
+  // 3. topicDropMode 禁止最近话题区内拖拽冻结，同时保留拖去置顶、拖进专项与从专项移出
+  const canDrop = (pk) => pk === 'p1';
+  assert.equal(P.topicDropMode({
+    srcKey: 't1', srcZone: 'loose', srcProjectKey: undefined, srcHasProject: false, srcIsChat: false,
+    targetKey: 't2', targetZone: 'loose', targetProjectKey: undefined, canPin: true, canMoveTopic: true, canDropIntoProject: canDrop,
+  }), 'none');
+  assert.equal(P.topicDropMode({
+    srcKey: 't1', srcZone: 'loose', srcProjectKey: undefined, srcHasProject: false, srcIsChat: false,
+    targetKey: 't9', targetZone: 'pinned', targetProjectKey: undefined, canPin: true, canMoveTopic: true, canDropIntoProject: canDrop,
+  }), 'reorder');
+  assert.equal(P.topicDropMode({
+    srcKey: 't1', srcZone: 'loose', srcProjectKey: undefined, srcHasProject: false, srcIsChat: false,
+    targetKey: 't8', targetZone: 'project', targetProjectKey: 'p1', canPin: true, canMoveTopic: true, canDropIntoProject: canDrop,
+  }), 'reparent');
+  assert.equal(P.topicDropMode({
+    srcKey: 't8', srcZone: 'project', srcProjectKey: 'p1', srcHasProject: true, srcIsChat: false,
+    targetKey: 't1', targetZone: 'loose', targetProjectKey: undefined, canPin: true, canMoveTopic: true, canDropIntoProject: canDrop,
+  }), 'reparent');
+
+  // 4. applySavedOrder：默认 newFirst=false（置顶区新项排后），newFirst=true（专项/子话题新项排前不被折叠掩埋）
+  const topics = [{ k: 't1325' }, { k: 't1320' }, { k: 't1289' }, { k: 't1177' }];
+  assert.deepEqual(
+    P.applySavedOrder(topics, (x) => x.k, ['t1289', 't1177'], { newFirst: true }).map((x) => x.k),
+    ['t1325', 't1320', 't1289', 't1177'],
+  );
+  assert.deepEqual(
+    P.applySavedOrder(topics, (x) => x.k, ['t1289', 't1177']).map((x) => x.k),
+    ['t1289', 't1177', 't1325', 't1320'],
+  );
+
+  // 5. 最近话题真实时间戳排序：今天新完成的 T1325/T1320 与今天重活跃的 T1177 均排在 12-04 的 T1289/T1286 前面
+  const sample = [
+    { key: 'k1286', number: 1286, updated_at: 1796370784 }, // 12-04 15:53
+    { key: 'k1289', number: 1289, updated_at: 1796399284 }, // 12-04 23:48
+    { key: 'k1177', number: 1177, updated_at: 1796436588 }, // 12-05 10:09
+    { key: 'k1320', number: 1320, updated_at: 1796442627 }, // 12-05 11:50
+    { key: 'k1325', number: 1325, updated_at: 1796443120 }, // 12-05 11:58
+  ];
+  assert.deepEqual([...sample].sort(byRecent).map((t) => t.number), [1325, 1320, 1177, 1289, 1286]);
+
+  // 6. Sidebar.tsx 源码守卫：最近话题不再套 sideOrder.topics.loose；不写 saveTopicOrder('loose')；专项热态前置且新话题排前；跨区拖入不冻结未手排专项
+  const side = readCv('Sidebar.tsx');
+  assert.doesNotMatch(side, /sideOrder\.topics\.loose/u);
+  assert.doesNotMatch(side, /saveTopicOrder\('loose'/u);
+  assert.match(side, /applySavedOrder\(calmTopics,\s*\(t: SnapshotTopic\) => t\.key,\s*topicOrder,\s*\{\s*newFirst:\s*true\s*\}\)/u);
+  assert.match(side, /applySavedOrder\(view\.live,\s*\(x: SideProject\) => x\.p\.key,\s*sideOrder\.projects,\s*\{\s*newFirst:\s*true\s*\}\)/u);
+  assert.match(side, /if \(d\.topicOrder\[targetGrp\.p\.key\]\?\.length\)/u);
+});
