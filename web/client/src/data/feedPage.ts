@@ -91,19 +91,29 @@ export function olderTurnsBefore(prev: TurnsWire | undefined): number | null {
   return floorOf(prev) ?? minSeq(prev.turns) ?? null;
 }
 
+/** 增量轮询返回了不同管家（两端均非空且不同）或管家刚从空值恢复时，需要补拉一页完整首屏再合并，避免拿空增量盖掉历史或漏掉管家轮次 */
+export function roomNeedsFullRefetch(prev: Pick<RoomWire, 'butler_key'> | undefined, res: Pick<RoomWire, 'butler_key'>): boolean {
+  if (!prev) return false;
+  if (prev.butler_key && res.butler_key && prev.butler_key !== res.butler_key) return true;
+  return !prev.butler_key && Boolean(res.butler_key);
+}
+
 /** 大厅的增量（after）并进上一份：轮次按 key 合并（同一轮的新内容覆盖旧的），协作按 key 合并，发件取最新的；has_more 沿用上一份。
- *  换了管家（butler_key 变了）就是响应自己 */
+ *  两端都有具体 butler_key 且不相等（真换了管家）时整份换掉；某次响应 butler_key 暂缺（null）或从 null 恢复时不丢弃已有历史 */
 export function mergeRoomInc(prev: RoomWire | undefined, res: RoomWire): RoomWire {
-  if (!prev || prev.butler_key !== res.butler_key) return { ...res, cursor: null };
-  // 零变更短路：没有新轮次、新协作，发件也一样：还上一份
-  if (!res.turns.length && !res.collabs?.length && same(prev.outbox, res.outbox)) return prev;
+  if (!prev) return { ...res, cursor: null };
+  if (prev.butler_key && res.butler_key && prev.butler_key !== res.butler_key) return { ...res, cursor: null };
+  const butlerKey: string | null = res.butler_key ?? prev.butler_key;
+  // 零变更短路：没有新轮次、新协作，发件与管家键也一样：还上一份
+  if (butlerKey === prev.butler_key && !res.turns.length && !res.collabs?.length && same(prev.outbox, res.outbox)) return prev;
   const merged: TurnView[] = union(prev.turns, res.turns);
   const turns: TurnView[] = sameList(merged, prev.turns) ? prev.turns : merged;
   const collabs: CollabView[] | undefined = prev.collabs || res.collabs ? mergeCollabs(prev.collabs, res.collabs) : undefined;
   // 往上翻的下界照上一份：增量带回的旧行不拉低它（floor）
   const floor: number | undefined = floorOf(prev) ?? minAt(prev.turns);
-  const { has_more: _hm, ...rest } = { ...res, turns, cursor: null, ...(collabs?.length ? { collabs } : {}), ...(floor === undefined ? {} : { floor }) };
-  return (prev.has_more === undefined ? rest : { ...rest, has_more: prev.has_more }) as RoomWire;
+  const { has_more: _hm, ...rest } = { ...res, butler_key: butlerKey, turns, cursor: null, ...(collabs?.length ? { collabs } : {}), ...(floor === undefined ? {} : { floor }) };
+  const hasMore: boolean | undefined = prev.has_more === true || res.has_more === true ? true : prev.has_more;
+  return (hasMore === undefined ? rest : { ...rest, has_more: hasMore }) as RoomWire;
 }
 
 /** 大厅往上翻取到的更早一段：轮次合并，发件、协作照上一份；has_more 照这一段的；往上翻的下界到这一段的最早处 */

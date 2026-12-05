@@ -386,6 +386,67 @@ class PushTest(WebCase):
         self.sync.push_once(T0 + 100)
         self.assertIn({"type": "topic", "key": OTHER}, [row for batch in self.web.upserts for row in batch["deleted"]])
 
+    def test_butler_and_lead_skipped_at_pass_start_are_not_deleted_when_pass_ends(self):
+        self.topic(TOPIC, number=7, title="第一题")
+        self.topic(OTHER, number=8, title="第二题")
+        self.butler_topic()
+        write_json(self.state / "projects" / f"{PID}.json", {
+            "id": PID, "chat_id": CHAT, "name": "回归专项", "goal": "验证",
+            "state": projects.ACTIVE, "lead_topic_id": LEAD, "threads": [],
+        })
+        write_topic(self.state, topic_id=LEAD, chat_id=CHAT, harness_id="claude", workspace_name="ws1",
+                    project=projects.project_field(PID, projects.LEAD))
+        write_job(self.state, "k-lead", topic_id=LEAD, chat_id=CHAT, job_id=9, status="done", model="opus", message_id="om_l1")
+        append_history(self.state / "topics" / LEAD / "history.jsonl", "user", "开始排查", {"message_id": "om_l1"})
+        append_history(self.state / "topics" / LEAD / "history.jsonl", "assistant", "已开工", {"job_id": 9})
+
+        self.sync.push_once(T0)
+        self.sync.shared.pushed_topics.add(("topic", "e" * 32))
+        self.assertIn(("topic", BUTLER), self.sync.shared.pushed_topics)
+        self.assertIn(("topic", LEAD), self.sync.shared.pushed_topics)
+
+        # Simulate butler and lead being hot (in skip) when step 1 of a multi-step pass begins,
+        # then cooling off (leaving skip) before the final step finishes the pass.
+        with mock.patch.object(app_collect, "PASS_SLICE", 1):
+            _, deleted_1 = self.sync.passer.collect_pass(CHAT, T0 + 100, True, skip={BUTLER, LEAD}, sent=self.sync.sent)
+            self.assertEqual(deleted_1, [])
+            self.assertFalse(self.sync.passer.pass_done)
+            deleted = []
+            while not self.sync.passer.pass_done:
+                _, step_deleted = self.sync.passer.collect_pass(CHAT, T0 + 101, False, skip=set(), sent=self.sync.sent)
+                deleted.extend(step_deleted)
+
+        deleted_keys = {row["key"] for row in deleted if row["type"] == "topic"}
+        self.assertNotIn(BUTLER, deleted_keys)
+        self.assertNotIn(LEAD, deleted_keys)
+        self.assertIn("e" * 32, deleted_keys)
+
+    def test_transient_project_read_failure_does_not_delete_lead_on_pass_end(self):
+        self.topic(TOPIC, number=7, title="第一题")
+        write_json(self.state / "projects" / f"{PID}.json", {
+            "id": PID, "chat_id": CHAT, "name": "回归专项", "goal": "验证",
+            "state": projects.ACTIVE, "lead_topic_id": LEAD, "threads": [],
+        })
+        write_topic(self.state, topic_id=LEAD, chat_id=CHAT, harness_id="claude", workspace_name="ws1",
+                    project=projects.project_field(PID, projects.LEAD))
+        write_job(self.state, "k-lead", topic_id=LEAD, chat_id=CHAT, job_id=9, status="done", model="opus", message_id="om_l1")
+        append_history(self.state / "topics" / LEAD / "history.jsonl", "user", "开始排查", {"message_id": "om_l1"})
+        append_history(self.state / "topics" / LEAD / "history.jsonl", "assistant", "已开工", {"job_id": 9})
+
+        self.sync.push_once(T0)
+        self.assertIn(("topic", LEAD), self.sync.shared.pushed_topics)
+
+        # Transient NFS read failure on projects/*.json or listing error must not emit deletion for lead.
+        with mock.patch.object(app_collect, "PROJECTS_SECONDS", -1), \
+             mock.patch.object(app_collect, "read_object", return_value={}):
+            _, deleted = self.sync.passer.collect_pass(CHAT, T0 + 100, True, skip=set(), sent=self.sync.sent)
+        self.assertNotIn({"type": "topic", "key": LEAD}, deleted)
+
+        with mock.patch.object(app_collect, "PROJECTS_SECONDS", -1), \
+             mock.patch.object(app_collect.file_cache, "paths", side_effect=OSError("nfs timeout")):
+            _, deleted_os = self.sync.passer.collect_pass(CHAT, T0 + 200, True, skip=set(), sent=self.sync.sent)
+        self.assertNotIn({"type": "topic", "key": LEAD}, deleted_os)
+
     def test_the_key_is_sent_and_never_logged(self):
         self.topic()
         self.sync.push_once(T0)

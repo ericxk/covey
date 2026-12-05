@@ -950,6 +950,52 @@ test('大厅刷爆以后安静专项的负责人对话一条不少（T1144 防�
   assert.deepEqual(shown(hall), [], '对照：大厅最近 40 条再筛，一条也剩不下');
 });
 
+test('跨版本防误删：旧版后端误发删除管家或在册专项负责人时服务端拦截，普通话题与孤儿负责人照常删除', async () => {
+  const cookie = approved.session;
+  const now = Date.now() / 1000;
+  const push = (body) => open('upsert', { method: 'POST', key: SECOND_KEY, body });
+  const seed = await push({
+    items: [
+      { type: 'project', key: 'pGuard', rev: 'r1', data: { title: '防误删专项', status: '在做', lead_topic_key: 'leadGuard', updated_at: now } },
+      { type: 'topic', key: 'leadGuard', rev: 'r1', data: { title: '负责人', state: '做完', kind: 'lead', project_key: 'pGuard', updated_at: now } },
+      { type: 'turn', key: 'leadGuard:1', rev: 'r1', data: { topic_key: 'leadGuard', seq: 1, role: 'agent', status: 'done', body: '负责人历史保留', started_at: now - 10, ended_at: now - 5 } },
+      { type: 'topic', key: 'tDrop', rev: 'r1', data: { title: '过期普通话题', state: '做完', kind: 'topic', number: 999, updated_at: now - 40 * 86400 } },
+    ],
+  });
+  assert.equal(seed.status < 300, true, await seed.clone().text());
+
+  // 模拟旧版后端在全量扫描竞态里误把管家 bk 和在册专项负责人 leadGuard 放进 deleted
+  const delRes = await push({
+    items: [],
+    deleted: [
+      { type: 'topic', key: 'bk' },
+      { type: 'topic', key: 'leadGuard' },
+      { type: 'topic', key: 'tDrop' },
+    ],
+  });
+  assert.equal(delRes.status < 300, true, await delRes.clone().text());
+  const delBody = await delRes.json();
+  assert.equal(delBody.deleted, 1, '仅普通话题 tDrop 被删除，管家与在册负责人被拦截');
+
+  const snap = await (await api('/api/snapshot', { cookie })).json();
+  assert.equal(snap.butler_key, 'bk');
+  assert.ok(snap.topics.some((t) => t.key === 'bk' && t.kind === 'butler'));
+  assert.ok(snap.topics.some((t) => t.key === 'leadGuard' && t.kind === 'lead'));
+  assert.ok(!snap.topics.some((t) => t.key === 'tDrop'));
+
+  const hall = await (await api('/api/room?limit=40', { cookie })).json();
+  assert.equal(hall.butler_key, 'bk');
+  assert.ok(hall.turns.length > 0);
+  const projRoom = await (await api('/api/room?project=pGuard&limit=40', { cookie })).json();
+  assert.equal(projRoom.butler_key, 'bk');
+  assert.ok(projRoom.turns.some((t) => t.key === 'leadGuard:1'));
+
+  // 专项本身被删除后，对应的孤儿负责人话题仍可正常删除
+  const cleanup = await push({ items: [], deleted: [{ type: 'project', key: 'pGuard' }, { type: 'topic', key: 'leadGuard' }] });
+  assert.equal(cleanup.status < 300, true);
+  assert.equal((await cleanup.json()).deleted, 2);
+});
+
 test('灵敏度（T1082）：K5 回执随带条目先落库、回执状态带 patched；K6 取件跳过在途的 seq；旧 Covey 不带参数和以前一样', async () => {
   const cookie = approved.session;
   for (const op of ['k6-a', 'k6-b', 'k5-1']) {

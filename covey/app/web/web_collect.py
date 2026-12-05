@@ -303,8 +303,9 @@ class Shared:
         # The room's record files as last read (app/web/web_room.py Files): a collector made again, or the touch's, reads only what changed.
         self.room_files = web_room.Files()
         # The projects' records as last read (``project_records``): (the folder's stamp, when it was listed, its files), file name ->
-        # (its stamp, its record), and when every record was last read whatever its stamp (PROJECTS_SECONDS).
-        self.project_listing, self.project_files, self.projects_full = None, {}, -math.inf
+        # (its stamp, its record), file name -> (chat_id, lead_topic_id) kept across transient read failures, and when every record was
+        # last read whatever its stamp (PROJECTS_SECONDS).
+        self.project_listing, self.project_files, self.project_leads, self.projects_full = None, {}, {}, -math.inf
         self.traces = {}  # trace path -> (its stamp, the snapshot load_trace made of it): a live turn's (``Collector.trace_of``).
         self.meta = {}  # path of a topic.json or gist.json -> (its stamp, what read_object made of it) (``Collector.kept_json``).
         self.later = {}  # topic id -> (what its 定时回看 and drafts are made from, monotonic time, later_and_drafts) (``Collector.later_of``).
@@ -352,12 +353,23 @@ class Shared:
         with self.lock:
             listing, full = self.project_listing, clock - self.projects_full >= PROJECTS_SECONDS
         if full or listing is None or listing[0] != stamp:
-            try:
-                paths = file_cache.paths(folder) if stamp is not None else []
-            except OSError:
-                paths = []
-            listing = (stamp, clock, paths)
-        kept, found = {}, []
+            if stamp is not None:
+                try:
+                    paths = file_cache.paths(folder)
+                    listing = (stamp, clock, paths)
+                except OSError:
+                    listing = (None, clock, listing[2] if listing is not None else [])
+            elif listing is not None and listing[2]:
+                try:
+                    paths = file_cache.paths(folder)
+                    listing = (file_stamp(folder), clock, paths)
+                except FileNotFoundError:
+                    listing = (None, clock, [])
+                except OSError:
+                    listing = (None, clock, listing[2])
+            else:
+                listing = (None, clock, [])
+        kept, kept_leads, found = {}, {}, []
         for path in listing[2]:
             try:
                 if file_cache.is_symlink(path) or not projects.valid_id(path.stem):
@@ -367,13 +379,21 @@ class Shared:
             mark = file_stamp(path)
             with self.lock:
                 old = self.project_files.get(path.name)
+                prev_lead = self.project_leads.get(path.name)
             record = old[1] if old is not None and old[0] == mark and mark is not None and not full else read_object(path)
             # One that did not read as its record (a passing error of the network disk, a file half written) is read again next time.
-            kept[path.name] = (mark if record.get("id") == path.stem else None, record)
-            if record.get("id") == path.stem and (chat is None or record.get("chat_id") == chat):
-                found.append(record)
+            valid = record.get("id") == path.stem
+            kept[path.name] = (mark if valid else None, record)
+            if valid:
+                lead_id = str(record.get("lead_topic_id") or "")
+                if lead_id:
+                    kept_leads[path.name] = (str(record.get("chat_id") or ""), lead_id)
+                if chat is None or record.get("chat_id") == chat:
+                    found.append(record)
+            elif mark is not None and prev_lead is not None:
+                kept_leads[path.name] = prev_lead
         with self.lock:
-            self.project_listing, self.project_files = listing, kept
+            self.project_listing, self.project_files, self.project_leads = listing, kept, kept_leads
             if full:
                 self.projects_full = clock
         return sorted(found, key=lambda record: (record.get("created_at") or 0, record["id"]))
@@ -901,7 +921,13 @@ class Collector:
                 left.add(topic)
             else:
                 slice_.append(topic)
-        looked = [topic for topic in family if topic not in out and topic not in skip] if start else []
+        looked = []
+        if start:
+            for topic in family:
+                if topic in out or topic in skip:
+                    left.add(topic)
+                else:
+                    looked.append(topic)
         groups, failed, kept = self.build_each(state, chat, [*slice_, *looked], now, sent=sent, always=set(family))
         # Built, or left unbuilt as the page has it: the page has them, and this pass has seen them.
         self.shared.built([topic for topic, _, mine in groups if topic in slice_ or mine] + kept)
@@ -911,8 +937,15 @@ class Collector:
         deleted = []
         if self.pass_done and not self.retired:
             with self.shared.lock:
+                # Butler and existing project leads never age out of the page; guard them against start-step skip races and transient NFS read errors.
+                known_leads = (
+                    {lead for owner_chat, lead in self.shared.project_leads.values() if owner_chat == chat}
+                    if projects.enabled()
+                    else set()
+                )
+                family_kept = {("topic", topic) for topic in (*family, *known_leads)} & self.shared.pushed_topics
                 # A topic left out (its read stuck) is still on the page, and so is one the quick look builds: not deleted.
-                seen = self.shared.pass_seen | {("topic", topic) for topic in out | skip | set(self.fetched)}
+                seen = self.shared.pass_seen | family_kept | {("topic", topic) for topic in out | skip | set(self.fetched)}
                 deleted += [{"type": kind, "key": key} for kind, key in sorted(self.shared.pushed_topics - seen)]
                 self.shared.pushed_topics = seen - self.backfill_extra
                 for topic in [topic for topic in self.shared.prints if ("topic", topic) not in self.shared.pushed_topics]:
@@ -1868,12 +1901,16 @@ class Collector:
                 started = (wakes.get(key) or []) if key else []
                 if key:
                     shown.add(key)  # What it started rides on its line, not a line of its own.
+                if at < floor:
+                    at = floor
                 floor = max(floor, at)
                 out.append((at, wake_entry(woke, str(row.get("content") or ""), at, started), None))
                 continue
             waking = False
             if key:
                 shown.add(key)
+            if at < floor:
+                at = floor
             floor = max(floor, at)
             data = {"role": "agent", "body": web_sync.clip(self.ui_words(self.figure_words(row.get("content"), topic, at))), "status": "done",
                     "job_id": "", "started_at": at,

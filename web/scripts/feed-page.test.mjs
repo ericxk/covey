@@ -60,6 +60,33 @@ test('大厅：增量按 key 合并、游标不进缓存；换了管家整份换
   assert.equal(older.has_more, false);
 });
 
+test('大厅与负责人增量合并：butler_key 暂缺（null）或从 null 恢复时不丢弃已有历史，且仅在恢复或真换管家时补拉整页', () => {
+  const room = (ts, extra = {}) => ({ butler_key: 'b', turns: ts, outbox: [], cursor: null, ...extra });
+  const prev = room([turn(1, { topic_key: 'lead1' }), turn(2, { topic_key: 'lead1' })], { has_more: true });
+  // 增量轮询遇 butler_key 暂缺（null）：零变更直接沿用 prev，不清空负责人历史也不丢 has_more
+  const blinkEmpty = P.mergeRoomInc(prev, room([], { butler_key: null, cursor: 'c2' }));
+  assert.equal(blinkEmpty, prev);
+  assert.equal(P.roomNeedsFullRefetch(prev, { butler_key: null }), false);
+  // butler_key 暂缺期间负责人有新轮次：正常合并并保留 butler_key 与 has_more
+  const blinkNew = P.mergeRoomInc(prev, room([turn(3, { topic_key: 'lead1' })], { butler_key: null, cursor: 'c3' }));
+  assert.equal(blinkNew.butler_key, 'b');
+  assert.deepEqual(blinkNew.turns.map((t) => t.seq), [1, 2, 3]);
+  assert.equal(blinkNew.has_more, true);
+  // 首屏在 butler_key=null 时载入，随后 butler_key 恢复为 b：不清空已有负责人轮次，且标记需补拉整页
+  const withoutButler = room([turn(1, { topic_key: 'lead1' })], { butler_key: null, has_more: true });
+  assert.equal(P.roomNeedsFullRefetch(withoutButler, { butler_key: 'b' }), true);
+  const recovered = P.mergeRoomInc(withoutButler, room([turn(2, { topic_key: 'b' })], { butler_key: 'b', has_more: false }));
+  assert.equal(recovered.butler_key, 'b');
+  assert.deepEqual(recovered.turns.map((t) => t.seq), [1, 2]);
+  assert.equal(recovered.has_more, true);
+  // 两端均有非空 butler_key 且不同：视为换管家并要求增量路径补拉整页
+  assert.equal(P.roomNeedsFullRefetch(prev, { butler_key: 'b' }), false);
+  assert.equal(P.roomNeedsFullRefetch(prev, { butler_key: 'x' }), true);
+  const hookSrc = readFileSync(new URL('../client/src/hooks/use-turns.ts', import.meta.url), 'utf8');
+  assert.match(hookSrc, /roomNeedsFullRefetch\(cur, res\)/u);
+  assert.match(hookSrc, /fetchRoom\(null, \{ limit: ROOM_FIRST, intent: 'poll', project \}\)/u);
+});
+
 test('没变的对象沿用上一次的：浅相等就用旧对象；大厅每次新建的 targets、routeView 按有限深度比', () => {
   const a = { key: 'a', n: 1, targets: ['x'], routeView: { to: ['x'] } };
   const b = { key: 'b', n: 2 };

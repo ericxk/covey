@@ -373,11 +373,18 @@ export class WorkbenchSyncService {
   private async deleteOne(type: string, key: string): Promise<number> {
     if (type === 'login') return 0;
     if (type === 'collab') return this.collabWrite(sql`delete from collabs where key = ${key} returning 1 as n`);
+    // 兼容旧版 Bridge 全量扫描竞态：管家话题与仍在册专项的负责人话题不随普通话题窗口淘汰删除
     const q =
       type === 'project'
         ? sql`delete from projects where key = ${key} returning 1 as n`
         : type === 'topic'
-          ? sql`delete from topics where key = ${key} returning 1 as n`
+          ? sql`delete from topics where key = ${key}
+              and coalesce(data->>'kind', '') <> 'butler'
+              and (
+                coalesce(data->>'kind', '') <> 'lead'
+                or not exists (select 1 from projects p where p.key = topics.project_key or p.data->>'lead_topic_key' = topics.key)
+              )
+              returning 1 as n`
           : type === 'turn'
             ? sql`delete from turns where key = ${key} returning 1 as n`
             : type === 'settings'

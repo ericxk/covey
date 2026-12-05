@@ -2,7 +2,7 @@ import { replaceEqualDeep, useQuery, useQueryClient, type QueryClient } from '@t
 import type { SnapshotResponse, SnapshotTopic, TurnView, TurnsResponse } from '@shared/api.interface';
 import { fetchRoom, fetchTurns, ROOM_FIRST, TURNS_FIRST, TURNS_PAGE, type Intent, type RoomWire, type TurnsWire } from '@client/src/api/workbench';
 import { bootEntry } from '@client/src/data/snapCache';
-import { hasOlder, mergeRoomInc, mergeRoomOlder, mergeTurnsInc, mergeTurnsOlder, olderRoomBefore, olderTurnsBefore } from '@client/src/data/feedPage';
+import { hasOlder, mergeRoomInc, mergeRoomOlder, mergeTurnsInc, mergeTurnsOlder, olderRoomBefore, olderTurnsBefore, roomNeedsFullRefetch } from '@client/src/data/feedPage';
 import { usePaneActive } from '@client/src/lib/keepAlive';
 import { useIsDesktop } from './use-breakpoint';
 import { POLL_MS, SLOW_POLL_MS, KEEP_MS, SNAPSHOT_KEY, turnsKey, roomKey } from './query-shared';
@@ -118,9 +118,17 @@ export function useRoomTurns(enabled = true, project: string | null = null) {
   return useQuery<RoomWire>({
     queryKey: key,
     queryFn: async (): Promise<RoomWire> => {
-      const after: string | null = cursorOf(qc.getQueryData<RoomWire>(key));
+      const prev: RoomWire | undefined = qc.getQueryData<RoomWire>(key);
+      const after: string | null = cursorOf(prev);
       const res: RoomWire = await fetchRoom(after, after ? { intent: 'poll', project } : { limit: ROOM_FIRST, intent: 'user', project });
-      return withCursor(mergeRoomInc(qc.getQueryData<RoomWire>(key), res), res.cursor ?? after);
+      const cur: RoomWire | undefined = qc.getQueryData<RoomWire>(key) ?? prev;
+      // 增量轮询发现管家刚恢复或换了新管家时，不能拿空增量替换已有历史并沿用旧游标，补拉一页完整首屏再合并
+      if (after && cur && roomNeedsFullRefetch(cur, res)) {
+        const full: RoomWire = await fetchRoom(null, { limit: ROOM_FIRST, intent: 'poll', project });
+        const latest: RoomWire | undefined = qc.getQueryData<RoomWire>(key) ?? cur;
+        return withCursor(mergeRoomInc(latest, full), full.cursor ?? res.cursor ?? null);
+      }
+      return withCursor(mergeRoomInc(cur, res), res.cursor ?? after);
     },
     structuralSharing: keepCursor,
     enabled: enabled && live,
