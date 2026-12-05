@@ -677,19 +677,19 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
                            self.runtime.log).run()
 
     def consume_events(self, ctx: BridgeContext, key: str, handle) -> None:
-        if ws_intake.enabled():  # COVEY_EVENT_TRANSPORT=sdk: one SDK WebSocket for all four keys, no lark-cli consumer.
+        if ws_intake.enabled(ctx.profile):  # Auto-detected SDK WebSocket for all four keys, no lark-cli consumer.
             return ws_intake.consume(ctx, key, handle=handle, shutdown=self.runtime.shutdown, log=self.runtime.log,
                                      retry_seconds=CARD_ACTION_RETRY_SECONDS)
         consume(ctx, key, handle=handle, set_process=lambda proc: self.event_procs.__setitem__(key, proc),
                 shutdown=self.runtime.shutdown, log=self.runtime.log, retry_seconds=CARD_ACTION_RETRY_SECONDS)
 
     def start_intake(self, ctx: BridgeContext, *, connect=True) -> None:
-        """With COVEY_EVENT_TRANSPORT=sdk, connect as soon as the app's identity is checked (init_target): the clicks
+        """When the SDK transport is available, connect as soon as the app's identity is checked (init_target): the clicks
         and messages that come while the start recovers (until the workers below) are taken in and wait for their
         consumers, a click answered at once (feishu/ws_intake.py HELD_TOAST), where without a connection Feishu refused
         them. ``connect=False`` (before init_target): only its thread, importing what it connects with meanwhile.
-        lark-cli's consumers (the default) start with the workers, as before."""
-        if ws_intake.enabled():
+        lark-cli's consumers start with the workers when the SDK is unavailable."""
+        if ws_intake.enabled(ctx.profile):
             intake = ws_intake.intake(ctx, self.runtime.shutdown, self.runtime.log, CARD_ACTION_RETRY_SECONDS)
             if not connect:
                 intake.prepare()

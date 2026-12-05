@@ -169,7 +169,7 @@ class SendTest(CardCase):
         self.assertEqual(self.record()["card"]["message_id"], "om_collab_card")
 
     def test_nothing_is_sent_with_the_switch_off(self):
-        with mock.patch.dict(os.environ, {turn_source.SWITCH: ""}):
+        with mock.patch.dict(os.environ, {turn_source.SWITCH: "0"}):
             self.end(self.root_turn(self.integrator, [{"to": self.label(self.helper), "question": "?"}]))
             self.assertFalse(self.flow.cards.refresh(self.ctx, "anything"))
             self.assertIsNone(self.flow.cards.claim(self.ctx, {"chat_id": "chat"}, {"kind": view.KIND, "collab": "x"}, True))

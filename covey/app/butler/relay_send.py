@@ -358,11 +358,9 @@ def _send(state_dir, taken, key, target, outcome, send, made, profile, log):
     return record["state"]
 
 
-# 做完了 relays that come close together go as one (COVEY_RELAY_MERGE_SECONDS) --------------------------------------------
+# 做完了 relays that come close together go as one ----------------------------------------------------------------------
 
-MERGE_ENV = "COVEY_RELAY_MERGE_SECONDS"
 MERGE_SECONDS = 20
-MERGE_MAX = 45  # Within what a task runner waits for its background work after its result (app/turns/runner.py UPDATE_GRACE).
 PENDING = "pending"  # A 做完了 relay waiting for the others of its chat (``send_merged``): nothing sent, nothing to resend.
 WAITING = RELAYS / "waiting.json"  # {chat id: [the PENDING records' keys, in the order they came]}, under ``lock``.
 AT_WORK = frozenset({"queued", "running", "cancel_requested"})
@@ -374,16 +372,8 @@ def pause(seconds) -> None:
 
 
 def merge_seconds(environ=None) -> int:
-    """COVEY_RELAY_MERGE_SECONDS: how long a 做完了 relay waits for others of its chat while other tasks there are at work;
-    MERGE_SECONDS when unset or not a whole number from 0 to MERGE_MAX; 0 merges none (each at once, as before)."""
-    from covey.core import env as cenv
-
-    raw = str(cenv.get(MERGE_ENV, "", environ) or "").strip()
-    try:
-        seconds = int(raw)
-    except ValueError:
-        return MERGE_SECONDS
-    return seconds if 0 <= seconds <= MERGE_MAX else MERGE_SECONDS
+    """How long a 做完了 relay waits for others of its chat while other tasks there are at work."""
+    return MERGE_SECONDS
 
 
 def others_at_work(state_dir, job, chat) -> bool:

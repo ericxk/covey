@@ -377,9 +377,9 @@ class HomeSwitch:
         self.settled = False  # This process has looked at the record it found at its start (``settle``).
 
     def threads(self):
-        from covey.core import env as cenv
+        from covey.core import web_sync
         state = getattr(self.runtime, "state_dir", None)
-        on = cenv.get("COVEY_WEB") == "1" or (state is not None and records.path(state).exists())
+        on = web_sync.enabled() or (state is not None and records.path(state).exists())
         return (("home-switch", self.run),) if on else ()
 
     def run(self, ctx) -> None:

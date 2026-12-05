@@ -35,7 +35,6 @@ from covey.core import env as cenv, file_cache
 from covey.core.locks import resource_lock
 from covey.core.state import read_for_write, read_object, write_json
 
-ENV = "COVEY_WEB"  # ``1``: on; anything else, unset too: off.
 # The data contract this Covey speaks (docs/web.md 数据约定 v70: on-demand ``steps_fetch`` returns full steps and progress notes
 # via ack result data without bloating routine sync; v69: timestamped ``progress_notes`` [{id, at, text}]; v68: ``topic_archive``,
 # ``topic_fetch`` and lead ``wake``):
@@ -110,9 +109,9 @@ def is_web_message(message_id) -> bool:
     return isinstance(message_id, str) and message_id.startswith(PREFIX)
 
 
-def enabled() -> bool:
-    """Whether COVEY_WEB=1 (read on every call)."""
-    return str(cenv.get(ENV, "")).strip() == "1"
+def enabled(environ=None) -> bool:
+    """Whether COVEY_WEB_CONFIG is set (read on every call)."""
+    return bool(str(cenv.get(CONFIG_ENV, "", environ) or "").strip())
 
 
 @dataclasses.dataclass(frozen=True)
@@ -136,11 +135,12 @@ def page_url_ok(url) -> bool:
 
 
 def page_url(path=None) -> str:
-    """The address the owner opens the web page at (the config's ``page_url``, https:// or http://), with COVEY_WEB=1; '' when
-    the switch is off, the config does not say it or cannot be read (the cards then have no 打开网页). Reads no key; never raises."""
-    if not enabled():
-        return ""
+    """The address the owner opens the web page at (the config's ``page_url``, https:// or http://), when COVEY_WEB_CONFIG
+    (or ``path``) is set; '' when unset, the config does not say it or cannot be read (the cards then have no 打开网页).
+    Reads no key; never raises."""
     path = str(path or cenv.get(CONFIG_ENV, "") or "").strip()
+    if not path:
+        return ""
     try:
         # Each message the page shows, the 记忆 links and 手上的事 ask for it: with the 本机实时通道 on, the config is read once and
         # looked at behind (core/file_cache.py), not opened each time (2026-12-02 T1135: 79% of the page's left stalls, one open

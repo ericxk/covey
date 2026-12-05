@@ -262,18 +262,16 @@ class CodexJudgeTest(Case):
             codex_judge.answer_of([{"type": "turn.completed"}])
         self.assertEqual(caught.exception.reason, "bad_output")
 
-    def test_the_model_the_settings_one_else_the_variable_else_the_owners_default(self):
-        """T924: no light model and no ``medium`` put in: what the setting names, else COVEY_JUDGE_CODEX_MODEL, else Codex's
-        own model and budget."""
+    def test_the_model_the_settings_one_else_the_owners_default(self):
+        """What the setting names, else Codex's own model and budget."""
         self.catalog([("gpt-big", "Our most capable model.", ("low", "medium", "high")),
                       ("gpt-luna", "Fast and affordable model for easier tasks.", ("low", "medium")),
                       ("gpt-gemini-like", "A model.", ("minimal", "low"))])
         env = {"HOME": str(self.home)}
         self.assertEqual(codex_judge.choose(env, environ={}), ("", ""))
-        self.assertEqual(codex_judge.choose(env, environ={codex_judge.MODEL_ENV: "gpt-big"}), ("gpt-big", ""))
-        self.assertEqual(codex_judge.choose(env, environ={codex_judge.MODEL_ENV: "not-listed"}),
+        self.assertEqual(codex_judge.choose(env, environ={}, follow="not-listed"),
                          ("", ""))  # A model the account does not list is not asked for.
-        self.assertEqual(codex_judge.choose(env, environ={codex_judge.MODEL_ENV: "gpt-big"}, follow="gpt-luna", effort="low"),
+        self.assertEqual(codex_judge.choose(env, environ={}, follow="gpt-luna", effort="low"),
                          ("gpt-luna", "low"))  # The setting's model comes first.
 
     def test_real_failures_are_read_as_what_they_are_with_their_words_and_no_secret(self):
@@ -377,8 +375,6 @@ class CodexJudgeTest(Case):
         (self.home / ".codex" / "config.toml").write_text('model = "gpt-big"\n')
         self.assertEqual(codex_judge.model_of(ctx, environ={}), "gpt-big")
         self.assertEqual(CodexBackend().ask_model(ctx), "gpt-big")
-        with mock.patch.dict(os.environ, {codex_judge.MODEL_ENV: "gpt-big"}):
-            self.assertEqual(CodexBackend().ask_model(ctx), "gpt-big")
         self.assertEqual(self.recorded(), [])
 
     def test_a_turn_that_never_completes_is_a_timeout(self):
@@ -440,18 +436,12 @@ class AgyJudgeTest(Case):
         self.assertEqual(record["listing"], [".gemini"])  # No config/: none of the owner's MCP servers or rules.
         self.assertTrue((self.home / ".gemini" / "config" / "mcp_config.json").exists())  # The owner's untouched.
 
-    def test_no_model_set_runs_on_agys_own_default_and_the_variable_names_one(self):
+    def test_no_model_set_runs_on_agys_own_default_and_setting_names_one(self):
         self.sign_in()
         self.rows(AGY_ROWS)
         self.ask(follow="", effort="")
         self.assertNotIn("--model", self.recorded()[-1]["argv"])
-        with mock.patch.dict(os.environ, {agy_judge.MODEL_ENV: "gemini-4-neon-low"}):
-            self.ask(follow="", effort="")
-        argv = self.recorded()[-1]["argv"]
-        self.assertEqual(argv[argv.index("--model") + 1], "gemini-4-neon-low")
-        self.assertNotIn("--effort", argv)
-        with mock.patch.dict(os.environ, {agy_judge.MODEL_ENV: "gemini-4-neon-low"}):
-            self.ask()  # A model the setting names comes first.
+        self.ask()  # A model the setting names comes first.
         argv = self.recorded()[-1]["argv"]
         self.assertEqual(argv[argv.index("--model") + 1:argv.index("--model") + 4], ["gemini-3.8-flash", "--effort", "low"])
 
@@ -692,19 +682,13 @@ class RoutingTest(unittest.TestCase):
         self.assertIn("track judge failed reason=timeout", lines[-1])
         self.assertTrue(lines[-1].endswith("via=codex"))
 
-    def test_the_native_limit_is_its_own_unless_the_variable_says(self):
+    def test_the_native_limit_is_fixed_for_native_and_one_shot(self):
         self.assertEqual(track_judge.limit_ms({}, native=True), track_judge.NATIVE_MS)
         self.assertEqual(track_judge.limit_ms({}), track_judge.DEFAULT_MS)
-        self.assertEqual(track_judge.limit_ms({"COVEY_TRACK_JUDGE_MS": "6000"}, native=True), 6000)
 
-    def test_the_native_limit_leaves_room_for_antigravity_and_the_variable_may_go_past_ten_seconds(self):
-        """T924: gemini-4-neon at low answered 分流 in 9.8 to 16.6 s, and the old 10 s cut five of eight off (each a new track);
-        Claude Code's one-shot keeps its 6 s."""
+    def test_the_native_limit_leaves_room_for_antigravity(self):
         self.assertEqual(track_judge.limit_ms({}, native=True), 40000)
         self.assertEqual(track_judge.limit_ms({}), 12000)
-        self.assertEqual(track_judge.limit_ms({"COVEY_TRACK_JUDGE_MS": "25000"}, native=True), 25000)
-        self.assertEqual(track_judge.limit_ms({"COVEY_TRACK_JUDGE_MS": "45000"}, native=True), 45000)
-        self.assertEqual(track_judge.limit_ms({"COVEY_TRACK_JUDGE_MS": "999999"}, native=True), 60000)
 
 
 if __name__ == "__main__":

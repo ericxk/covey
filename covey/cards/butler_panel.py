@@ -41,6 +41,10 @@ TOPIC_MODEL = 'bridge_main_topic_model'
 TOPIC_EFFORT = 'bridge_main_topic_effort'
 SUBAGENTS = 'bridge_main_subagents'
 REPLY_DOC = 'bridge_main_reply_doc'  # 长回答 (core/butler_settings.py REPLY_DOCS), bot-wide.
+# Web-only personal preferences stored in main-thread.json (not shown on the compact Feishu settings card).
+DIGEST_TIMES = 'bridge_main_digest_times'
+QUIET_HOURS = 'bridge_main_quiet_hours'
+AUTO_UPGRADE = 'bridge_main_auto_upgrade'
 # Retired (docs/legacy.md 直接开工): a click on an older card's button says so (RETIRED_NOTICE) and changes nothing.
 START = 'bridge_main_start'
 START_ROW = 'bridge_main_start_row'
@@ -204,10 +208,36 @@ def subagent_setting(settings):
                    [(mode, SUBAGENT_LABELS[mode]) for mode in SUBAGENT_MODES])
 
 
+DIGEST_CHOICES = (('09:30,21:30', '早晚 09:30、21:30（默认）'), ('09:30', '仅早上 09:30'), ('21:30', '仅晚上 21:30'), ('off', '关闭'))
+QUIET_CHOICES = (('', '跟随早晚汇总（默认）'), ('22:00-09:00', '22:00–09:00'), ('23:00-08:30', '23:00–08:30'), ('off', '关闭'))
+AUTO_UPGRADE_CHOICES = (('', '关闭'), ('04:00', '每天 04:00'), ('05:00', '每天 05:00'), ('06:00', '每天 06:00'))
+
+
 def reply_doc_setting(settings):
     """The 长回答 row (core/butler_settings.py REPLY_DOCS), bot-wide: how every long reply goes out (app/turns/reply_docs.py)."""
     return Setting('reply_doc', REPLY_DOC_LABEL, REPLY_DOC, settings.reply_doc,
                    [(mode, REPLY_DOC_LABELS[mode]) for mode in REPLY_DOCS])
+
+
+def digest_times_setting(settings):
+    """早晚汇总 schedule row for web settings, keeping any custom migrated time."""
+    current = settings.digest_times
+    label = f"自定义（{current.replace(',', '、')}）" if current != 'off' else '关闭'
+    return Setting('digest_times', '早晚汇总', DIGEST_TIMES, current, known(list(DIGEST_CHOICES), current, label))
+
+
+def quiet_hours_setting(settings):
+    """夜间免打扰 window row for web settings, keeping any custom migrated window."""
+    current = settings.quiet_hours
+    label = f"自定义（{current.replace('-', '–')}）" if current not in ('', 'off') else current
+    return Setting('quiet_hours', '夜间免打扰', QUIET_HOURS, current, known(list(QUIET_CHOICES), current, label))
+
+
+def auto_upgrade_setting(settings):
+    """定时自动升级 daily time row for web settings, keeping any custom migrated time."""
+    current = settings.auto_upgrade
+    label = f"每天 {current}" if current else '关闭'
+    return Setting('auto_upgrade', '定时自动升级', AUTO_UPGRADE, current, known(list(AUTO_UPGRADE_CHOICES), current, label))
 
 
 def assist_setting(assist):

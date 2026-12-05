@@ -14,6 +14,7 @@ the butler's Harness, model and budget, one setting for both (app/project/lead_h
 from __future__ import annotations
 
 import dataclasses
+import re
 from pathlib import Path
 
 from covey.core import butler as contract
@@ -33,6 +34,68 @@ SUBAGENTS = ("light", "same")
 # document with its conclusion on the card. Bot-wide, under 更多 on the 设置 card's 模型 and on the web page's; missing or
 # unknown reads as "card".
 REPLY_DOCS = ("card", "doc")
+DIGEST_DEFAULT = "09:30,21:30"
+DIGEST_MAX = 6
+TIME_RE = re.compile(r"([01]?\d|2[0-3]):([0-5]\d)")
+OFF_VALUES = frozenset({"off", "0", "no", "none", "false"})
+
+
+def parse_digest_times(raw) -> str | None:
+    """Canonical digest schedule string: 'off', or sorted comma-separated HH:MM (up to DIGEST_MAX); None when invalid."""
+    if not isinstance(raw, str):
+        return None
+    text = raw.strip()
+    if not text:
+        return None
+    if text.lower() in OFF_VALUES:
+        return "off"
+    minutes = set()
+    for part in text.replace("，", ",").split(","):
+        part = part.strip()
+        if not part:
+            continue
+        match = TIME_RE.fullmatch(part)
+        if match is None:
+            return None
+        minutes.add(int(match.group(1)) * 60 + int(match.group(2)))
+    if not minutes or len(minutes) > DIGEST_MAX:
+        return None
+    return ",".join(f"{m // 60:02d}:{m % 60:02d}" for m in sorted(minutes))
+
+
+def parse_quiet_hours(raw) -> str | None:
+    """Canonical quiet hours: '' (follow digest times), 'off', or 'HH:MM-HH:MM'; None when invalid."""
+    if not isinstance(raw, str):
+        return None
+    text = raw.strip()
+    if not text or text.lower() == "follow":
+        return ""
+    if text.lower() in OFF_VALUES:
+        return "off"
+    start, dash, end = text.replace("～", "-").replace("~", "-").replace("–", "-").replace("—", "-").partition("-")
+    if not dash:
+        return None
+    m1, m2 = TIME_RE.fullmatch(start.strip()), TIME_RE.fullmatch(end.strip())
+    if m1 is None or m2 is None:
+        return None
+    first = int(m1.group(1)) * 60 + int(m1.group(2))
+    last = int(m2.group(1)) * 60 + int(m2.group(2))
+    if first == last:
+        return None
+    return f"{first // 60:02d}:{first % 60:02d}-{last // 60:02d}:{last % 60:02d}"
+
+
+def parse_auto_upgrade(raw) -> str | None:
+    """Canonical daily automatic upgrade time: '' (off) or 'HH:MM'; None when invalid."""
+    if not isinstance(raw, str):
+        return None
+    text = raw.strip()
+    if not text or text.lower() in OFF_VALUES:
+        return ""
+    match = TIME_RE.fullmatch(text)
+    if match is None:
+        return None
+    return f"{int(match.group(1)):02d}:{int(match.group(2)):02d}"
 
 
 @dataclasses.dataclass(frozen=True)
@@ -78,6 +141,9 @@ class Settings:
     subagents: str = SUBAGENTS[0]  # SUBAGENTS.
     reply_doc: str = REPLY_DOCS[0]  # REPLY_DOCS.
     assist: AssistChoice = AssistChoice()  # 辅助模型 (AssistChoice); saved as ``assist``, an older release ignores it.
+    digest_times: str = DIGEST_DEFAULT  # 早晚汇总时间（HH:MM 逗号分隔，或 "off"）
+    quiet_hours: str = ""  # 夜间免打扰时段（"" 跟随早晚汇总、"off" 关闭、或 "HH:MM-HH:MM"）
+    auto_upgrade: str = ""  # 定时自动升级时间（"" 关闭，或 "HH:MM"）
     # Retired: main-thread.json's desk_topics opened front-desk topics in older releases, frozen since
     # (core/migrate.py desk-retire). It is no longer read, so every topic the butler
     #  opens is a 话题区; a file that says true gets one warning line at the Bridge's start
@@ -114,6 +180,9 @@ def from_json(data) -> Settings:
     notes = data.get("workspace_notes")
     assist = data.get("assist") if isinstance(data.get("assist"), dict) else {}
     harness, model, effort = _choice(data)
+    digest = parse_digest_times(data.get("digest_times"))
+    quiet = parse_quiet_hours(data.get("quiet_hours"))
+    auto = parse_auto_upgrade(data.get("auto_upgrade"))
     return Settings(
         harness=harness, model=model, effort=effort, model_harness=_text(data.get("model_harness")) if model else "",
         workspace=_text(data.get("workspace")),
@@ -129,7 +198,10 @@ def from_json(data) -> Settings:
         # Not through _choice: a retired Harness named here stays named (the calls say it is gone), never 自动.
         assist=AssistChoice(harness=_text(assist.get("harness")), off=assist.get("off") is True,
                             **({"model": _text(assist.get("model")), "effort": _text(assist.get("effort"))}
-                               if _text(assist.get("harness")) else {})))
+                               if _text(assist.get("harness")) else {})),
+        digest_times=digest if digest is not None else base.digest_times,
+        quiet_hours=quiet if quiet is not None else base.quiet_hours,
+        auto_upgrade=auto if auto is not None else base.auto_upgrade)
 
 
 def to_json(settings: Settings) -> dict:

@@ -75,7 +75,8 @@ class ArchiveTest(unittest.TestCase):
             # Ended a month ago (write_job stamps now).
             path.write_text(json.dumps({**json.loads(path.read_text()), "updated_at": "2026-10-29T14:32:29Z",
                                         "revision": 7}))
-            maintain(state, apply=True)
+            with mock.patch("covey.core.job_archive.days", return_value=None):
+                maintain(state, apply=True)
             record = json.loads(path.read_text())
             self.assertTrue(record["checkpoint_path"].endswith(".json.gz"))
             self.assertFalse(checkpoint.exists())

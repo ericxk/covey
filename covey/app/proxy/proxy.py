@@ -591,7 +591,7 @@ class Proxy:
         """The kinds ``reply`` hits in the pre-send check (core/proxy.py reply_hits) when they keep it from going out
         (CHECK_ENV is CHECK_HOLD); with CHECK_COUNT (the default) a hit is only logged and counted (CHECKS_FILE) and
         the reply goes out as before. [] otherwise. Never raises: a check that fails lets the reply go as before."""
-        mode = records.reply_check_mode()
+        mode = records.reply_check_mode(ctx.state_dir)
         if mode == records.CHECK_OFF:
             return []
         try:

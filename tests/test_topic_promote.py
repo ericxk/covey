@@ -31,7 +31,7 @@ class Case(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.state = Path(tmp.name)
-        self.enterContext(mock.patch.dict(os.environ, {projects.ENV: "1", tp.ENV: ""}))
+        self.enterContext(mock.patch.dict(os.environ, {projects.ENV: "1"}))
         write_topic(self.state, topic_id=TOPIC, chat_id=CHAT, topic_number=518, title="RLAC 质检 review wiki",
                     root_id="om_root")
         self.logs = []
@@ -182,9 +182,8 @@ class OfferTest(Case):
         self.assertFalse(tp.eligible(self.state, TOPIC, CHAT, self.access))
 
     def test_the_switch_and_the_projects_turn_it_off_and_a_runner_does_nothing(self):
-        for env in ({tp.ENV: "0"}, {tp.ENV: "off"}, {projects.ENV: "0"}):
-            with self.subTest(env), mock.patch.dict(os.environ, env):
-                self.turn(tokens=900_000)
+        with mock.patch.dict(os.environ, {projects.ENV: "0"}):
+            self.turn(tokens=900_000)
         self.runtime.in_runner = True
         self.turn(tokens=900_000)
         self.assertEqual(self.sent, [])

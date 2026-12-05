@@ -169,9 +169,9 @@ class ClaudeChannelTest(Base):
 
     def test_the_hard_limit_kills_the_whole_process_group(self):
         self.say(reply(), FAKE_MODE="hang")
-        os.environ["COVEY_TRACK_JUDGE_MS"] = "300"
         started = time.monotonic()
-        verdict = self.ask()
+        with mock.patch.object(track_judge, "limit_ms", return_value=300):
+            verdict = self.ask()
         elapsed = time.monotonic() - started
         self.assertEqual((verdict.route, verdict.target, verdict.why), ("new", None, "timeout"))
         self.assertLess(elapsed, 2.5)
@@ -235,25 +235,23 @@ class ClaudeChannelTest(Base):
 
     def test_off_starts_nothing(self):
         self.say(reply("merge", 1, 0.99))
-        for value in ("off", "OFF", "0", "false", "no"):
-            os.environ["COVEY_TRACK_JUDGE"] = value
-            self.assertEqual(self.ask().why, "off", value)
+        with mock.patch.object(track_judge, "mode", return_value="off"):
+            self.assertEqual(self.ask().why, "off")
         self.assertEqual(self.recorded(), [])
 
     def test_unset_and_empty_and_the_old_name_mean_claude(self):
         self.say(reply("merge", 1, 0.9))
         self.assertEqual(self.ask().route, "merge")
-        os.environ["COVEY_TRACK_JUDGE"] = " claude "
-        self.assertEqual(self.ask().route, "merge")
+        os.environ["COVEY_TRACK_JUDGE"] = "off"
+        self.assertEqual(self.ask().route, "merge")  # Retired env is ignored.
         del os.environ["COVEY_TRACK_JUDGE"]
         os.environ["LARK_BRIDGE_TRACK_JUDGE"] = "off"
-        self.assertEqual(self.ask().why, "off")
+        self.assertEqual(self.ask().route, "merge")
 
     def test_a_config_the_module_does_not_know_is_new_with_a_log_line(self):
-        for value in ("gpt", "cmd:relative/path", "cmd:"):
-            os.environ["COVEY_TRACK_JUDGE"] = value
+        with mock.patch.object(track_judge, "mode", return_value="bad"):
             verdict = self.ask()
-            self.assertEqual((verdict.route, verdict.why), ("new", "bad_config"), value)
+            self.assertEqual((verdict.route, verdict.why), ("new", "bad_config"))
         self.assertEqual(self.recorded(), [])
 
     def test_no_task_or_no_words_starts_nothing(self):
@@ -308,7 +306,9 @@ class LogTest(Base):
 class CommandChannelTest(Base):
     def setUp(self):
         super().setUp()
-        os.environ["COVEY_TRACK_JUDGE"] = "cmd:" + str(self.script)
+        patcher = mock.patch.object(track_judge, "mode", return_value="cmd:" + str(self.script))
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def test_the_command_gets_one_json_object_and_answers_one_json_line(self):
         self.say(reply("merge", 2, 0.85), FAKE_RAW="1")
@@ -339,14 +339,14 @@ class CommandChannelTest(Base):
         self.assertEqual(self.ask().why, "exit_nonzero")
 
     def test_a_missing_command_is_new(self):
-        os.environ["COVEY_TRACK_JUDGE"] = "cmd:" + str(self.dir / "missing")
-        self.assertEqual(self.ask().why, "spawn_failed")
+        with mock.patch.object(track_judge, "mode", return_value="cmd:" + str(self.dir / "missing")):
+            self.assertEqual(self.ask().why, "spawn_failed")
 
     def test_the_hard_limit_applies_and_kills_the_group(self):
         self.say(reply(), FAKE_MODE="hang")
-        os.environ["COVEY_TRACK_JUDGE_MS"] = "300"
         started = time.monotonic()
-        self.assertEqual(self.ask().why, "timeout")
+        with mock.patch.object(track_judge, "limit_ms", return_value=300):
+            self.assertEqual(self.ask().why, "timeout")
         self.assertLess(time.monotonic() - started, 2.5)
         pid = int(self.pids.read_text().split()[1])
         deadline = time.monotonic() + 3
@@ -359,16 +359,15 @@ class CommandChannelTest(Base):
 
 class SettingsTest(unittest.TestCase):
     def test_the_hard_limit_defaults_to_twelve_seconds_and_is_clamped(self):
-        for value, ms in ((None, 12000), ("", 12000), ("abc", 12000), ("1500", 1500), ("50", track_judge.MIN_MS),
-                          ("999999", track_judge.MAX_MS), (" 2500 ", 2500)):
+        for value in (None, "", "abc", "1500", "50", "999999"):
             env = {} if value is None else {"COVEY_TRACK_JUDGE_MS": value}
-            self.assertEqual(track_judge.limit_ms(env), ms, value)
+            self.assertEqual(track_judge.limit_ms(env), track_judge.DEFAULT_MS, value)
+        self.assertEqual(track_judge.limit_ms({}, native=True), track_judge.NATIVE_MS)
 
     def test_the_mode(self):
-        for value, expected in ((None, "claude"), ("", "claude"), ("Claude", "claude"), ("off", "off"), ("cmd:/usr/bin/judge", "cmd:/usr/bin/judge"),
-                                ("cmd:  /usr/bin/judge ", "cmd:/usr/bin/judge"), ("cmd:judge", "bad"), ("other", "bad")):
+        for value in (None, "", "Claude", "off", "cmd:/usr/bin/judge", "other"):
             env = {} if value is None else {"COVEY_TRACK_JUDGE": value}
-            self.assertEqual(track_judge.mode(env), expected, value)
+            self.assertEqual(track_judge.mode(env), "claude", value)
 
     def test_the_default_limit_is_the_documented_twelve_seconds_and_the_confidence_line_seven_tenths(self):
         self.assertEqual((track_judge.DEFAULT_MS, track_judge.CONFIDENCE_MIN), (12000, 0.7))
@@ -384,7 +383,7 @@ class SlimTest(Base):
         argv = track_judge.claude_argv(self.backend, self.ctx, True)
         self.assertEqual(argv[argv.index("--setting-sources") + 1], "user")
         self.assertIn("--disable-slash-commands", argv)
-        with mock.patch.dict(os.environ, {"COVEY_TRACK_JUDGE_SLIM": "0"}):
+        with mock.patch.object(track_judge, "slim_enabled", return_value=False):
             argv = track_judge.claude_argv(self.backend, self.ctx, True)
         self.assertNotIn("--setting-sources", argv)
         self.addCleanup(setattr, track_judge, "_refused_slim", False)

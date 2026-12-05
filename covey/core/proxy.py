@@ -31,7 +31,7 @@ each batch in a topic of the proxy group and sends the answer as the owner with 
 - panels/<token>.json: a 代答设置 card and the view it shows; ``latest.json`` names the newest one,
   the only one that acts (app/proxy/proxy_panel.py, under the card's own lock).
 - resend/<batch id>.json: a 重新发送 card, its sequence and the view it shows (app/proxy/proxy_resend.py).
-- reply-checks.json: what the pre-send check of replies found (``count_check``, CHECK_ENV).
+- reply-checks.json: what the pre-send check of replies found (``count_check``, ``reply_check`` in settings.json).
 
 Contacts and batches are read whole by every poll and every card drawn, at about 1 ms a file on
 the NAS (300 contacts: 0.3–0.5 s), so a folder is read again only after it changed: every write here
@@ -636,11 +636,11 @@ def recent(state_dir: Path, now=None) -> list[dict]:
 
 
 # The check every 代答 reply gets before it goes out (app/proxy/proxy.py ``decide``): what only the owner's machine and the
-# Bridge know, or a draft not filled in. CHECK_ENV says what a hit does: CHECK_COUNT (unset) logs and counts it and
-# sends the reply as before, to see how often it would have held a good one; CHECK_HOLD holds the reply for the owner
-# (the 重新发送 card's 按建议回复); CHECK_OFF checks nothing.
-CHECK_ENV = "COVEY_PROXY_REPLY_CHECK"
+# Bridge know, or a draft not filled in. settings.json ``reply_check`` says what a hit does: CHECK_COUNT (default) logs and
+# counts it and sends the reply as before; CHECK_HOLD holds the reply for the owner (the 重新发送 card's 按建议回复);
+# CHECK_OFF checks nothing.
 CHECK_COUNT, CHECK_HOLD, CHECK_OFF = "count", "hold", "off"
+CHECK_MODES = (CHECK_COUNT, CHECK_HOLD, CHECK_OFF)
 CHECKS_FILE = "reply-checks.json"  # proxy/: how many replies were checked and hit, by kind, and the latest hits.
 CHECKS_KEPT = 50
 CHECKS_SEEN = 200  # Replies (batch, job) the file remembers as counted: one decided again is not counted twice.
@@ -667,12 +667,23 @@ REPLY_CHECKS = (("path", "本机路径", _PATH), ("id", "内部编号", _ID), ("
 CHECK_WORDS = {kind: words for kind, words, _ in REPLY_CHECKS}
 
 
-def reply_check_mode() -> str:
-    """What a hit of the pre-send check does (CHECK_ENV): CHECK_HOLD, CHECK_OFF (``off`` or ``0``), else CHECK_COUNT."""
-    from covey.core import env as cenv
+def parse_reply_check(raw) -> str | None:
+    """Canonical pre-send check mode: CHECK_COUNT, CHECK_HOLD or CHECK_OFF ('0' counts as off); None when invalid."""
+    if not isinstance(raw, str):
+        return None
+    value = raw.strip().lower()
+    if value == CHECK_HOLD:
+        return CHECK_HOLD
+    if value in (CHECK_OFF, "0"):
+        return CHECK_OFF
+    return CHECK_COUNT if value == CHECK_COUNT else None
 
-    value = cenv.get(CHECK_ENV, "").strip().lower()
-    return CHECK_HOLD if value == CHECK_HOLD else CHECK_OFF if value in (CHECK_OFF, "0") else CHECK_COUNT
+
+def reply_check_mode(state_dir: Path | None = None) -> str:
+    """What a hit of the pre-send check does (settings.json ``reply_check``): CHECK_HOLD, CHECK_OFF, else CHECK_COUNT."""
+    if state_dir is None:
+        return CHECK_COUNT
+    return parse_reply_check(read_settings(state_dir).get("reply_check")) or CHECK_COUNT
 
 
 def reply_hits(text: str) -> list[str]:

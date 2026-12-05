@@ -74,9 +74,8 @@ class Loop(Case):
         self.addCleanup(budget.stop)
 
     def no_budget(self):
-        """The default: neither COVEY_PROJECT_BUDGET nor the older COVEY_PROJECT_TOKENS."""
+        """The default: COVEY_PROJECT_BUDGET unset."""
         os.environ.pop(projects.BUDGET_ENV, None)
-        os.environ.pop(projects.TOKENS_ENV, None)
 
     def autowake(self):
         mock.patch.dict(os.environ, {projects.AUTOWAKE_ENV: "1"}).start()
@@ -361,16 +360,14 @@ class GuardTest(Loop):
                 self.assertEqual(projects.token_limit(), 0)  # No budget, not a default one.
 
     def test_a_launch_keeps_the_budget_and_the_older_name_still_counts(self):
-        # The acceptance of 2026-11-17: COVEY_PROJECT_TOKENS has TOKEN in its name, the service manifest took it for a
-        # secret and dropped it, so the budget a launch set never reached the Bridge.
+        # The acceptance of 2026-11-17: COVEY_PROJECT_TOKENS had TOKEN in its name, the service manifest took it for a
+        # secret and dropped it; COVEY_PROJECT_BUDGET stays persistable.
         from covey.service import manager
         self.no_budget()
         self.assertTrue(manager.persistable(projects.BUDGET_ENV))
         self.assertTrue([k for k in manager.runtime_environment({projects.BUDGET_ENV: "400"}) if k.endswith("PROJECT_BUDGET")])
-        with mock.patch.dict(os.environ, {projects.TOKENS_ENV: "300"}):
-            self.assertEqual(projects.token_limit(), 300)
-            with mock.patch.dict(os.environ, {projects.BUDGET_ENV: "400"}):
-                self.assertEqual(projects.token_limit(), 400)
+        with mock.patch.dict(os.environ, {projects.BUDGET_ENV: "400"}):
+            self.assertEqual(projects.token_limit(), 400)
 
     def test_six_idle_wakes_in_a_row_pause_the_project(self):
         self.autowake()
@@ -1007,19 +1004,15 @@ class PauseAskTest(Loop):
         self.assertEqual(self.reload()["pause_ask"]["why"], "62 分钟没有进展")
         self.stop.assert_not_called()  # Nothing was running.
 
-    def test_the_stall_time_can_be_set_for_a_trial(self):
+    def test_the_stall_time_is_fixed_at_default(self):
         self.ask_on()
         self.autowake()
         self.update(created_at=NOW)
         self.thread(THREAD, "迁移", 41, status="queued")
         self.assertEqual(projects.stall_seconds(), projects.STALL_SECONDS)
-        with mock.patch.dict(os.environ, {projects.STALL_ENV: "60"}):
-            self.assertEqual(projects.stall_seconds(), 60)
+        with mock.patch.object(projects, "stall_seconds", return_value=60):
             self.loop.tick(NOW + 61)
             self.assertEqual([item["kind"] for item in project_loop.unread(self.state, PID)], ["stalled"])
-        for value in ("", "x", "0", "-5"):
-            with mock.patch.dict(os.environ, {projects.STALL_ENV: value}):
-                self.assertEqual(projects.stall_seconds(), projects.STALL_SECONDS)
 
     def test_a_project_the_owner_stopped_meanwhile_is_not_asked_about(self):
         self.ask_on()
@@ -1165,22 +1158,17 @@ class IdleTest(Loop):
         self.assertEqual(self.queued, [])
         self.assertTrue(projects.folded(record))
 
-    def test_the_days_can_be_set_down_to_a_fraction_for_a_trial_and_a_bad_value_is_seven(self):
-        self.assertEqual(projects.idle_days(), 7)
-        with mock.patch.dict(os.environ, {projects.IDLE_ENV: "2"}):
+    def test_idle_days_default_is_seven_and_folding_follows_it(self):
+        self.assertEqual((projects.idle_days(), projects.idle_seconds()), (7, 7 * self.DAY))
+        with mock.patch.object(projects, "idle_days", return_value=2):
             self.loop.tick(NOW + 2 * self.DAY + 1)
         self.assertEqual((self.state_of(), self.reload()["idle"]["days"]), ((projects.PAUSED, projects.IDLE), 2))
         self.update(state=projects.ACTIVE, state_reason="", created_at=NOW)
-        with mock.patch.dict(os.environ, {projects.IDLE_ENV: "0.001"}):  # About 86 seconds.
+        with mock.patch.object(projects, "idle_days", return_value=0.001):  # About 86 seconds.
             self.loop.tick(NOW + 80)
             self.assertEqual(self.state_of(), (projects.ACTIVE, ""))
             self.loop.tick(NOW + 90)
             self.assertEqual((self.state_of(), self.reload()["idle"]["days"]), ((projects.PAUSED, projects.IDLE), 0.001))
-        with mock.patch.dict(os.environ, {projects.IDLE_ENV: "1.5"}):
-            self.assertEqual(projects.idle_seconds(), 1.5 * self.DAY)
-        for value in ("", "x", "0", "-3", "nan", "inf", "1e9"):
-            with mock.patch.dict(os.environ, {projects.IDLE_ENV: value}):
-                self.assertEqual((projects.idle_days(), projects.idle_seconds()), (7, 7 * self.DAY))
 
     def test_anything_the_lead_can_move_keeps_it_open(self):
         # What only waits for the owner (a task waiting_user, a question card) folds away after the idle days all the same:

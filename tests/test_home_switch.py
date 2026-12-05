@@ -481,12 +481,12 @@ class FlowTest(SwitchCase):
         self.assertEqual(homes.pinned({"pinned_home": str(self.a), "workdir": str(self.a), "home_start": True}), "")
 
     def test_the_thread_runs_only_with_the_page_on_or_a_change_recorded(self):
-        with mock.patch.dict(os.environ, {"COVEY_WEB": ""}):
+        with mock.patch.dict(os.environ, {"COVEY_WEB_CONFIG": ""}):
             self.assertEqual(self.bridge.threads(), ())
             records.begin(self.state, {"state": records.CHECKED, "to": str(self.b)})
             self.assertEqual([name for name, _ in self.bridge.threads()], ["home-switch"])
             records.path(self.state).unlink()
-        with mock.patch.dict(os.environ, {"COVEY_WEB": "1"}):
+        with mock.patch.dict(os.environ, {"COVEY_WEB_CONFIG": str(self.root / "web.json")}):
             self.assertEqual([name for name, _ in self.bridge.threads()], ["home-switch"])
 
     def test_the_view_shows_a_fresh_check_an_ended_change_a_week_and_hides_one_put_away(self):

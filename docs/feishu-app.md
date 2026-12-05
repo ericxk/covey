@@ -51,7 +51,7 @@
 | `/proxy` | `/代答` | `proxy_settings` | `COVEY_MENU_SLASH_COMMANDS` 没关且启用的扩展有代答发送器 |
 | `/settings` | `/设置` | `bridge_settings` | `COVEY_MENU_SLASH_COMMANDS` 没关时（默认开） |
 | `/p` | `/负责人`（别名 `/lead`、`/专项`） | `project_talk_picker` | `COVEY_PROJECTS` 开启时（默认开） |
-| `/p_<...>`（动态 Top 10） | —（中文专项名与非在做状态在描述中显示） | `project:<id>` | `COVEY_PROJECTS` 开启且 `COVEY_PROJECT_SLASH_TOP > 0` 时由后台按最近有活动时间（含负责人与成员话题进展，含近 14 天刚收尾）节流增量同步，只增删自身受管命令，不触碰其他命令 |
+| `/p_<...>`（动态 Top 10） | —（中文专项名与非在做状态在描述中显示） | `project:<id>` | 由后台按最近有活动时间（含负责人与成员话题进展，含近 14 天刚收尾）节流增量同步，只增删自身受管命令，不触碰其他命令 |
 
 - 已经切到网页工作台看用量、看板、代答和设置的部署，可设 `COVEY_MENU_SLASH_COMMANDS=0`：同步时会删掉线上的这 4 个旧菜单命令并停用它们的斜杠拦截，不影响 `/p` 与动态专项命令，也不会触发「飞书应用待补」卡。
 

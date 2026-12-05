@@ -162,11 +162,11 @@ def step(gateway, ctx, now) -> str:
                    if entry.get("state") == "waiting" or now - float(entry.get("at") or now) < KEEP}
         due = [(key, entry) for key, entry in entries.items() if entry.get("state") == "waiting" and entry["reset_at"] <= now]
         chat = gateway.runtime.access.notify_chat()
-        held = bool(due) and quiet_hours.quiet(now)
+        held = bool(due) and quiet_hours.quiet(now, state)
         if not due or not chat or held:
             write(state, entries)
             if held:
-                gateway.runtime.log(f"quota return notice held {quiet_hours.words(now)} {len(due)}")
+                gateway.runtime.log(f"quota return notice held {quiet_hours.words(now, state)} {len(due)}")
             return ""
         due.sort(key=lambda item: item[1]["reset_at"])
         for _key, entry in due:

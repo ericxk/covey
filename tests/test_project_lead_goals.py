@@ -665,7 +665,7 @@ class ChecklistToolTest(ToolsCase):
         self.assertIn("evidence 写 ask:a1b2c3d4e5f60001", with_approvals(self.state, record, "用户补充回答"))
         for other in ({**record, "answer_by": {"party": "butler", "channel": "tool"}}, {**record, "origin": ""}):
             self.assertEqual(with_approvals(self.state, other, "用户补充回答"), "用户补充回答")
-        os.environ.pop(turn_source.SWITCH)
+        os.environ[turn_source.SWITCH] = "0"
         self.assertEqual(with_approvals(self.state, record, "用户补充回答"), "用户补充回答")
 
     def test_a_finished_project_cannot_have_its_checklist_changed_but_it_can_be_read(self):
@@ -674,7 +674,7 @@ class ChecklistToolTest(ToolsCase):
         self.assertTrue(self.tool("project_checklist")["ok"])
 
     def test_off_there_is_no_checklist_and_the_finish_is_as_it_was(self):
-        os.environ.pop(turn_source.SWITCH)
+        os.environ[turn_source.SWITCH] = "0"
         off = self.tool("project_checklist", items=[{"criterion": "导出", "title": "导出"}])
         self.assertFalse(off["ok"])
         self.assertIn("协作没有开", off["text"])
@@ -829,7 +829,7 @@ class BriefToolTest(ToolsCase):
         self.assertNotIn("a2", self.job("s1").prompt_text)
 
     def test_off_the_brief_arguments_are_refused_and_the_calls_without_them_are_as_before(self):
-        os.environ.pop(turn_source.SWITCH)
+        os.environ[turn_source.SWITCH] = "0"
         self.assertIn("没有简报", self.refused("project_goal", background="x"))
         self.assertIn("没有简报", self.refused("project_topic_start", title="x", prompt="y", workspace="project", readonly=True, why="z", action="a1"))
         self.assertIn("没有简报", self.refused("project_topic_start", title="x", prompt="y", workspace="project", readonly=True, why="z", item="c1"))
@@ -1130,17 +1130,18 @@ class BatchTest(Loop):
         self.assertEqual(len(self.queued), 1)
 
     def test_the_window_can_be_set_and_zero_or_the_switch_off_wakes_at_the_next_look(self):
-        for value, seconds in (("60", 60.0), ("0", 0.0), ("2.5", 2.5), ("x", 20.0), ("-1", 20.0), ("nan", 20.0), ("", 20.0)):
-            with self.subTest(value=value), mock.patch.dict(os.environ, {project_loop.BATCH_ENV: value}):
-                self.assertEqual(project_loop.batch_seconds(), seconds)
-        for environ in ({project_loop.BATCH_ENV: "0"}, {turn_source.SWITCH: "0"}):
-            with self.subTest(environ=environ), mock.patch.dict(os.environ, environ):
-                self.reset()
-                self.receipt(at=NOW)
-                self.loop.tick(NOW + 1)
-                self.assertEqual(len(self.queued), 1)
+        self.assertEqual(project_loop.batch_seconds(), float(project_loop.BATCH_SECONDS))
         with mock.patch.dict(os.environ, {turn_source.SWITCH: "0"}):
             self.assertEqual(project_loop.batch_seconds(), 0.0)
+            self.reset()
+            self.receipt(at=NOW)
+            self.loop.tick(NOW + 1)
+            self.assertEqual(len(self.queued), 1)
+        with mock.patch.object(project_loop, "BATCH_SECONDS", 0):
+            self.reset()
+            self.receipt(at=NOW)
+            self.loop.tick(NOW + 1)
+            self.assertEqual(len(self.queued), 1)
 
 
 class RetellTest(Case):
@@ -1387,13 +1388,12 @@ class ListingTest(Case):
     """What the lead's MCP server lists, 协作 on and off."""
 
     def test_off_the_leads_tools_are_as_they_were(self):
-        off_first = {"COVEY_TOPIC_FIRST": "0"}
+        off_first = {"COVEY_TOPIC_FIRST": "0", turn_source.SWITCH: "0"}
         self.assertEqual([tool["name"] for tool in butler_tool_specs.lead_tools({**off_first, "COVEY_PROJECT_TRIAGE": "0"})], LEAD_NAMES)
         # project_answer asks for its evidence with 协作 off too (W0-2).
         self.assertEqual(butler_tool_specs.lead_tools({**off_first, **TRIAGE})[-2:], tuple(map(butler_tool_specs.with_evidence, butler_tool_specs.TRIAGE_TOOLS)))
-        self.assertEqual(butler_tool_specs.lead_tools({turn_source.SWITCH: "0", **off_first, **TRIAGE}), butler_tool_specs.lead_tools({**off_first, **TRIAGE}))
-        self.assertNotIn("project_checklist", [tool["name"] for tool in butler_mcp.tool_list({butler.LEAD_ENV: PID})])
-        self.assertIn("project_answer", [tool["name"] for tool in butler_tool_specs.lead_tools(off_first)])  # Triage unset is on when topic_first is off.
+        self.assertNotIn("project_checklist", [tool["name"] for tool in butler_mcp.tool_list({butler.LEAD_ENV: PID, turn_source.SWITCH: "0"})])
+        self.assertNotIn("project_answer", [tool["name"] for tool in butler_tool_specs.lead_tools(off_first)])  # Triage unset is off.
 
     def test_on_the_lead_has_project_checklist_and_project_answer_asks_for_evidence(self):
         off_first = {"COVEY_TOPIC_FIRST": "0"}
@@ -1411,7 +1411,7 @@ class ListingTest(Case):
 
     def test_the_brief_arguments_are_listed_with_collab_on_only_and_the_shared_specs_are_not_changed(self):
         woken = {butler_tool_specs.AUTOWAKE_ENV: "1"}
-        off = {tool["name"]: tool for tool in butler_tool_specs.lead_tools(woken)}
+        off = {tool["name"]: tool for tool in butler_tool_specs.lead_tools({**woken, turn_source.SWITCH: "0"})}
         for tool in butler_tool_specs.PROJECT_TOOLS:
             self.assertEqual(off[tool["name"]], tool)  # Off: as they were.
         on = {tool["name"]: tool for tool in butler_tool_specs.lead_tools({**COLLAB, **woken})}
@@ -1431,7 +1431,8 @@ class ListingTest(Case):
             self.assertFalse({"action", "item", "background"} & set(tool["input_schema"]["properties"]))
 
     def test_a_call_to_project_checklist_on_a_server_without_the_switch_is_refused(self):
-        server = butler_mcp.Server({butler.STATE_ENV: str(self.state), butler.JOB_ENV: "k", butler.LEAD_ENV: PID},
+        server = butler_mcp.Server({butler.STATE_ENV: str(self.state), butler.JOB_ENV: "k", butler.LEAD_ENV: PID,
+                                    turn_source.SWITCH: "0"},
                                    submit=mock.Mock())
         answer = server.call({"name": "project_checklist", "arguments": {}})
         self.assertTrue(answer["isError"])
@@ -1444,8 +1445,13 @@ class ListingTest(Case):
             plain = butler.mcp_config(Path("/r"), self.state, "k", sys.executable)
         self.assertEqual(lead["mcpServers"][butler.MCP_SERVER]["env"][turn_source.SWITCH], "1")
         self.assertNotIn(turn_source.SWITCH, plain["mcpServers"][butler.MCP_SERVER]["env"])
-        off = butler.mcp_config(Path("/r"), self.state, "k", sys.executable, lead=PID)
-        self.assertNotIn(turn_source.SWITCH, off["mcpServers"][butler.MCP_SERVER]["env"])
+        with mock.patch.dict(os.environ, {turn_source.SWITCH: "0"}):
+            off = butler.mcp_config(Path("/r"), self.state, "k", sys.executable, lead=PID)
+        self.assertEqual(off["mcpServers"][butler.MCP_SERVER]["env"][turn_source.SWITCH], "0")
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop(turn_source.SWITCH, None)
+            default = butler.mcp_config(Path("/r"), self.state, "k", sys.executable, lead=PID)
+        self.assertNotIn(turn_source.SWITCH, default["mcpServers"][butler.MCP_SERVER]["env"])
 
 
 if __name__ == "__main__":

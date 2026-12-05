@@ -24,11 +24,10 @@ import re
 import time
 from typing import Any
 
-from covey.core import app_manifest, env as cenv, jobs, projects
+from covey.core import app_manifest, jobs, projects
 from covey.core.state import epoch_seconds
 from covey.core.text import cut
 
-TOP_ENV = "COVEY_PROJECT_SLASH_TOP"
 DEFAULT_TOP = 10
 MAX_TOP = 10
 ICON_KEY = "chat_outlined"
@@ -50,24 +49,12 @@ _ARG_TOKEN = re.compile(r"^([^\s" + _SEP + app_manifest.SLASH_INVISIBLE + r"]+)"
 _ASCII_WORDS = re.compile(r"[A-Za-z0-9]+")
 _COMPACT_STRIP = re.compile(r"[\s\-_·•/\\:：,，。！？!?()（）【】\[\]「」《》]+")
 _HEX_RE = re.compile(r"^[0-9a-f]{4,32}$")
-_OFF_VALUES = frozenset({"0", "off", "false", "no"})
 _EN_STATE = {"停住": "Paused", "收起": "Folded", "已收尾": "Done"}
 
 
 def top_limit(environ=None) -> int:
-    """How many recently active projects to mirror onto Feishu's ``/`` command panel (0 disables dynamic sync)."""
-    if not projects.enabled(environ):
-        return 0
-    raw = str(cenv.get(TOP_ENV, "", environ)).strip().lower()
-    if not raw:
-        return DEFAULT_TOP
-    if raw in _OFF_VALUES:
-        return 0
-    try:
-        value = int(raw)
-    except ValueError:
-        return DEFAULT_TOP
-    return max(0, min(MAX_TOP, value))
+    """How many recently active projects to mirror onto Feishu's ``/`` command panel (0 when projects are off)."""
+    return DEFAULT_TOP if projects.enabled(environ) else 0
 
 
 def topic_activity_map(state_dir, records: list[dict[str, Any]]) -> dict[str, float]:

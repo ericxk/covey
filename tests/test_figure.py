@@ -427,13 +427,10 @@ class WebTest(unittest.TestCase):
 
 class PromptTest(unittest.TestCase):
     def test_the_rule_is_there_only_when_figures_are_on(self):
-        with mock.patch.dict(os.environ, {}, clear=False):
-            os.environ.pop("COVEY_FIGURES", None)
+        self.assertIn(prompts.FIGURE_RULE, prompts.constraints("Claude Code"))
+        self.assertNotIn("covey figure guide", prompts.constraints("Claude Code", butler=True))
+        with mock.patch("covey.core.figure.enabled", return_value=False):
             self.assertNotIn("covey figure guide", prompts.constraints("Claude Code"))
-            os.environ["COVEY_FIGURES"] = "1"
-            self.assertIn(prompts.FIGURE_RULE, prompts.constraints("Claude Code"))
-            self.assertNotIn("covey figure guide", prompts.constraints("Claude Code", butler=True))
-            os.environ.pop("COVEY_FIGURES")
 
 
 if __name__ == "__main__":

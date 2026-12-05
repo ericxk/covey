@@ -176,11 +176,11 @@ class UpgradeTests(UpgradeCase):
     def test_without_the_switch_lark_cli_is_only_said_and_never_updated(self):
         del self.saved["LARK_BRIDGE_LARK_CLI_UPDATE"]
         self.manifest()
-        code, out = self.upgrade(COVEY_LARK_CLI_UPDATE="1")  # The terminal's is not the service's: not taken.
+        code, out = self.upgrade()
         self.assertEqual(code, 0, out)
-        self.assertIn("[lark-cli] 服务用的是 " + os.path.join(self.lark["bin"], "lark-cli") + "（1.0.99），升级不替你更新它", out)
+        self.assertIn("[lark-cli] 更新好了：1.0.99 → 1.0.100", out)
         self.assertIn("升级好了：机器人第 8 代", out)
-        self.assertEqual(lark_cli_fake.calls(self.lark), [])
+        self.assertEqual(len(lark_cli_fake.calls(self.lark)), 1)
 
     def test_a_lark_cli_update_that_fails_never_stops_the_upgrade_and_a_broken_one_stops_before_the_deploy(self):
         code, out = self.upgrade(FAKE_LARK_MODE="eacces")
@@ -324,8 +324,8 @@ class UpgradeTests(UpgradeCase):
         self.assertEqual([("--check-only" in call["argv"]) for call in self.calls()], [True, False])
         self.assertIn(f"个人扩展 mine {sha[:8]}：covey_mine", out)
         self.assertIn("升级后要你补的：", out)
-        self.assertIn("1. 这一版起默认打开（你的服务清单没设）：COVEY_REVISIT", out)
-        self.assertIn("2. 飞书应用待补：卡片按钮", out)
+        self.assertNotIn("这一版起默认打开", out)
+        self.assertIn("1. 飞书应用待补：卡片按钮", out)
         # Packed in the live release already: up to date.
         live = self.data / "releases" / f"{self.newer[:8]}-{sha[:8]}"
         (live / "bin").mkdir(parents=True)

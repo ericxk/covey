@@ -1,10 +1,9 @@
-"""负责人话题串 (COVEY_LEAD_THREAD, docs/projects.md 负责人话题串): with the switch on, what a project's lead hands its topics is said
+"""负责人话题串 (docs/projects.md 负责人话题串): what a project's lead hands its topics is said
 in the thread under its 专项卡 (app/project/lead_thread.py handed), the held task card of a lead's turn the owner is in goes in that
 thread (core/placement.py thread_card, app/clicks/cards.py Cards.reveal, app/clicks/task_card.py card_target), and a message in the
-thread is the lead's. Off (unset), nothing is said there and no turn of the lead has a card, as before."""
+thread is the lead's."""
 from __future__ import annotations
 
-import os
 import unittest
 from types import SimpleNamespace
 from unittest import mock
@@ -23,7 +22,6 @@ from covey.core import placement, projects
 from covey.core.topics import message_topic, remember_topic_message, route_message
 
 CARD = "om_project_card"
-ON = {projects.THREAD_ENV: "1"}
 TASK = "把旧库 2024 年账单导成 csv，按月分文件"
 
 
@@ -60,12 +58,7 @@ class ThreadCase(ToolsCase):
 
 
 class HandedTest(ThreadCase):
-    def test_off_the_lead_says_nothing_in_the_thread(self):
-        self.start()
-        self.assertEqual(self.lines(), [])
-
     def test_a_topic_opened_is_said_under_the_card_word_for_word_and_the_line_is_the_leads(self):
-        enter_context(self, mock.patch.dict(os.environ, ON))
         topic = self.start()
         [line] = self.lines()
         self.assertEqual((line.chat, line.reply_to), (CHAT, CARD))
@@ -75,7 +68,6 @@ class HandedTest(ThreadCase):
         self.assertTrue(topic)
 
     def test_words_added_and_a_stop_are_said_with_what_came_along(self):
-        enter_context(self, mock.patch.dict(os.environ, ON))
         topic = self.start()
         answer = self.tool("project_topic_send", request_id="r2", thread=topic, text="再把 2023 年的也导出来",
                            note="财务要对比两年")
@@ -88,20 +80,17 @@ class HandedTest(ThreadCase):
         self.assertEqual({line.reply_to for line in (start, send, stop)}, {CARD})
 
     def test_a_request_run_again_is_said_under_the_same_key(self):
-        enter_context(self, mock.patch.dict(os.environ, ON))
         self.start("r1")
         self.start("r1")
         keys = [line.key for line in self.lines()]
         self.assertEqual(len(set(keys)), 1, keys)
 
     def test_a_project_without_its_card_says_nothing(self):
-        enter_context(self, mock.patch.dict(os.environ, ON))
         projects.update_card(self.state, PID, card_id="", message_id="")
         self.start()
         self.assertEqual(self.lines(), [])
 
     def test_a_line_that_fails_leaves_the_hand_out_done_and_is_logged(self):
-        enter_context(self, mock.patch.dict(os.environ, ON))
         self.broken = True
         log = enter_context(self, mock.patch.object(self.env.runtime, "log"))
         topic = self.start()
@@ -128,28 +117,24 @@ class ThreadCardTest(ThreadCase):
         write_job(self.state, "lead-owner", topic_id=LEAD, chat_id=CHAT, job_id=2, status="running", message_id=message_id)
         return {"topic_id": LEAD, "chat_id": CHAT, "message_id": message_id}
 
-    def test_off_no_turn_of_the_lead_has_a_card(self):
-        self.assertEqual(placement.thread_card(self.state, self.owner_turn()), "")
-
     def test_on_a_turn_the_owner_is_in_goes_under_the_card_and_a_wake_up_does_not(self):
-        enter_context(self, mock.patch.dict(os.environ, ON))
         self.assertEqual(placement.thread_card(self.state, self.owner_turn()), CARD)
         self.assertEqual(placement.thread_card(self.state, self.owner_turn(projects.wake_id(PID, 3))), "")
 
     def test_a_topic_of_the_project_is_none_of_it(self):
-        enter_context(self, mock.patch.dict(os.environ, ON))
         topic = self.start()
         self.assertEqual(placement.thread_card(self.state, {"topic_id": topic, "chat_id": CHAT, "message_id": "om_x"}), "")
 
-    def test_the_card_goes_where_thread_card_says_and_off_stays_held(self):
+    def test_the_card_goes_where_thread_card_says_and_missing_card_stays_held(self):
         held = SimpleNamespace(card_deferred=True, cancel_requested_at=None, answer_finalized=False, topic_id=LEAD,
                                chat_id=CHAT, message_id="om_owner_1", reply_to_message_id="om_owner_1", card_reply_to="")
         cards = SimpleNamespace(_send_held=mock.Mock(return_value=True))
         ctx = SimpleNamespace(state_dir=self.state)
         enter_context(self, mock.patch.object(cards_module, "held_due", return_value=True))
+        projects.update_card(self.state, PID, card_id="", message_id="")
         self.assertFalse(Cards.reveal(cards, ctx, held, "执行中"))
         cards._send_held.assert_not_called()
-        enter_context(self, mock.patch.dict(os.environ, ON))
+        projects.update_card(self.state, PID, card_id="card-p", message_id=CARD, sequence=0)
         self.assertTrue(Cards.reveal(cards, ctx, held, "执行中"))
         self.assertEqual((held.card_reply_to, card_target(held)), (CARD, CARD))
         cards._send_held.assert_called_once()
@@ -175,7 +160,6 @@ class TalkInThreadTest(ThreadCase):
                 "thread_id": "omt_card", "content": '{"text":"先做 2024 年的"}', "message_type": "text"}
 
     def test_the_thread_is_the_leads(self):
-        enter_context(self, mock.patch.dict(os.environ, ON))
         write_topic(self.state, topic_id=LEAD, chat_id=CHAT, harness_id="claude", workdir=str(self.state),
                     workspace_name="project", project=projects.project_field(PID, projects.LEAD))
         self.start()
@@ -195,7 +179,6 @@ class LeadTopDeliveryTest(ThreadCase):
         from covey.app.questions.question_display import QuestionDisplay
         from covey.core.jobs import find_job_record
 
-        enter_context(self, mock.patch.dict(os.environ, ON))
         write_job(self.state, "om_lead_turn", topic_id=LEAD, chat_id=CHAT, job_id=12, status="failed",
                   message_id="om_lead_turn", reply_to_message_id="om_lead_turn",
                   card_id="card-in-thread", card_message_id="om_card_in_thread", user_text="查一下专项进展")

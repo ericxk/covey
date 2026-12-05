@@ -768,8 +768,6 @@ class ArchiveJobs(Rule):
 
     def report(self, out, plan):
         items, days = plan[self.keys[0]], job_archive.days()
-        if days is None:
-            return [f"{self.title}：没开（COVEY_ARCHIVE_DAYS 没设）；已归档 {job_archive.archived_count(out.state)} 条"]
         months: dict = {}
         for _, month in items:
             months[month] = months.get(month, 0) + 1

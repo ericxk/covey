@@ -172,7 +172,7 @@ class NoticeTest(unittest.TestCase):
     def test_off_nothing_is_read_or_sent(self):
         self.stop(1, at=NOW)
         self.stop(2, at=NOW)
-        with mock.patch.dict("os.environ", {"COVEY_LIMIT_NOTICE": "0"}):
+        with mock.patch.object(limit_notice, "enabled", return_value=False):
             self.tick(NOW + 100)
         self.assertEqual(self.sent, [])
         self.assertFalse((self.state / "limit-notices").exists())

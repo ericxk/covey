@@ -1,4 +1,4 @@
-"""条件回看 (COVEY_REVISIT_CHECKS, off unless set; docs/usage.md 条件回看): a revisit (core/revisits.py) that also names a
+"""条件回看 (docs/usage.md 条件回看): a revisit (core/revisits.py) that also names a
 check, one command the Bridge runs every few minutes on its own, no model in it, and wakes the topic the moment it says
 the thing waited on has happened; the revisit's minutes are then the latest it looks, met or not.
 
@@ -29,9 +29,7 @@ import subprocess
 import time
 
 from covey.core.process import stop_group
-from covey.core.process_env import env_flag
 
-SWITCH = "COVEY_REVISIT_CHECKS"
 EVERY_MIN, EVERY_MAX, EVERY_DEFAULT = 1, 24 * 60, 5  # Minutes between two runs.
 TIMEOUT = 30  # Seconds one run may take before its group is stopped.
 OUTPUT_BYTES = 4096  # Of stdout and stderr, kept of one run; the rest is read and dropped.
@@ -47,8 +45,8 @@ SHELLS = frozenset({"sh", "bash", "zsh", "dash", "ksh", "mksh", "fish", "csh", "
 
 
 def enabled() -> bool:
-    """Whether 条件回看 is on: COVEY_REVISIT_CHECKS set to anything but 0/off/false/no (read on every call); off unset."""
-    return env_flag(SWITCH, False)
+    """条件回看与条件触发默认开启。"""
+    return True
 
 
 def parse(raw) -> dict | str:

@@ -18,7 +18,7 @@ from support.records import write_job, write_topic
 from covey.app.memory import memory_collect, memory_learn, memory_turn
 from covey.app.answers import FEEDBACK_START
 from covey.cards.answer_card import memory_element
-from covey.core import memory, memory_review, memory_usage, memstore, principles, project_memory, projects, switches
+from covey.core import memory, memory_review, memory_usage, memstore, principles, project_memory, projects
 from covey.core import topic_memory
 from covey.core.jobs import BridgeReplyJob as ReplyJob
 from covey.core.jobs import find_job_record
@@ -147,9 +147,6 @@ class SwitchTest(unittest.TestCase):
             self.assertTrue(memory.learning())  # The process's environment, unset.
         with mock.patch.dict(os.environ, {memory.LEARN_ENV: "0"}, clear=True):
             self.assertFalse(memory.learning())
-        self.assertEqual(switches.DEFAULTS[memory.LEARN_ENV], "1")
-        self.assertTrue(switches.is_on(memory.LEARN_ENV, {}))
-        self.assertFalse(switches.is_on(memory.LEARN_ENV, {memory.LEARN_ENV: "0"}))
 
 
 class OwnerWordsTest(Case):

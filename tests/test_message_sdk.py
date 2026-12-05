@@ -80,7 +80,8 @@ class MessageSdkTests(unittest.TestCase):
         self.addCleanup(transport.configure_receipts, transport.configure_receipts(self.state))
         self.addCleanup(transport.set_failure, None)
         self.logs = []
-        for patcher in (mock.patch.dict(os.environ, SDK), mock.patch.object(transport.time, "sleep")):
+        for patcher in (mock.patch("covey.feishu.sdk.available", return_value=True),
+                        mock.patch.object(transport.time, "sleep")):
             patcher.start()
             self.addCleanup(patcher.stop)
         self.cli = mock.Mock(side_effect=AssertionError("lark-cli was spawned"))
@@ -184,7 +185,7 @@ class MessageSdkTests(unittest.TestCase):
         self.cli.return_value = subprocess.CompletedProcess([], 0, '{"ok":true,"data":{"message_id":"om_cli"}}', "")
         fake = self.client((200, SENT))
         self.assertTrue(self.send("![图](https://example.com/a.png)", "key-image"))  # Its image upload.
-        with mock.patch.dict(os.environ, {"COVEY_CARD_TRANSPORT": "cli"}):
+        with mock.patch("covey.feishu.sdk.available", return_value=False):
             self.assertTrue(self.send("plain", "key-off"))
             self.assertTrue(self.send("@notes.txt", "key-at-cli"))
         self.assertEqual(fake.requests, [])
@@ -211,7 +212,7 @@ class MessageSdkTests(unittest.TestCase):
         self.cli.side_effect = None
         self.cli.return_value = subprocess.CompletedProcess([], 0, '{"ok":true,"data":{}}', "")
         self.assertTrue(messenger.recall("named", "not-a-message"))
-        with mock.patch.dict(os.environ, {"COVEY_CARD_TRANSPORT": "cli"}):
+        with mock.patch("covey.feishu.sdk.available", return_value=False):
             self.assertTrue(messenger.unreact("named", "om_1", "r_1"))
         argvs = [call.args[0] for call in self.cli.call_args_list]
         self.assertEqual([argv[argv.index("im"):argv.index("im") + 3] for argv in argvs],

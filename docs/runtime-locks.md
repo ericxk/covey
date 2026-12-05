@@ -55,7 +55,7 @@ python3 -B scripts/lock_root_switch.py --root "$SERVICE_ROOT" --state-dir "$STAT
 
 ## 本机实时通道
 
-`COVEY_LIVE_CHANNEL=1` 再加上本机运行锁，任务进程每把一条记录写进状态目录，就立刻经锁根里的 socket 把刚写的内容交给 Bridge 的内存；网页工作台、看板、手上的事、管家工具从内存读，不再从网络盘读回来。前提和本机运行锁一样：一台写入主机，Bridge 和它的任务进程在同一台机器上、用同一个锁根。只设 `COVEY_LIVE_CHANNEL`、没设 `COVEY_LOCK_ROOT` 时不开，Bridge 记一行“本机实时通道没开”。
+配了 `COVEY_LOCK_ROOT`（本机运行锁）时，本机实时通道自动启用、无需单独开关：任务进程每把一条记录写进状态目录，就立刻经锁根里的 socket 把刚写的内容交给 Bridge 的内存；网页工作台、看板、手上的事、管家工具从内存读，不再从网络盘读回来。前提和本机运行锁一样：一台写入主机，Bridge 和它的任务进程在同一台机器上、用同一个锁根。没设 `COVEY_LOCK_ROOT` 时通道不启。
 
 - **socket**：`<锁根>/live-<状态目录的 key>.sock`（key 是状态目录真实路径 SHA-256 的前 24 位，同 `core/process.py` 的 `service_key`），`SOCK_DGRAM`，0600，只有 Bridge 建；锁根照本机运行锁的规则校验。Bridge 正常退出时删掉，崩溃留下的由下一个 Bridge 起步时替换。
 - **发什么**（`core/live_channel.py`）：`jobs/`、`questions/`、`held-notes/` 每次写盘后的整条记录；执行过程追加的那一行（带字节偏移）；检查点变了以后的内容；任务进程交卷（`done.json`）、退出（`exit.json`）和有请求时的信号；任务进程起步和 Bridge 重启后的问好。每条在写盘成功之后才发。
@@ -63,4 +63,4 @@ python3 -B scripts/lock_root_switch.py --root "$SERVICE_ROOT" --state-dir "$STAT
 - **先后**：任务记录和问题记录按记录里的 `revision` 比，没有的按写时取的本机单调时钟比；执行过程按字节偏移接，接不上就后台补读那一段。
 - **网页和看板读的小文件**（`core/file_cache.py`）：通道开着时，网页同步的快看、触碰、重读三个线程和手上的事取数时读的小文件（网页配置 `page_url`，任何线程都算、而且一直留着；专项记录、代发草稿、`topic.json`、`history.jsonl`、话题要点、回看、协作、`main-thread/opened`、回带、模型菜单、代答设置等）以及它们所在文件夹的列举和 stat，第一次读盘以后都从内存给；全量那一遍只取已经留着的、自己读的不留，执行过程和检查点文件不留。`file-cache` 线程在背后 stat：快看每秒都读的每秒一次，其余每分钟一次，变了才重读或重列；留着列举的文件夹里的文件看列举里的 inode，不单独 stat。10 分钟没人读的放掉，总量超过 64 MiB 或 6000 个时最久没用的整条放掉；Bridge 自己写的（`atomic_write_bytes`）当场更新。诊断里 `bridge.live.files` 有记着的个数、字节、累计放掉数 `evicted`、上一轮耗时 `round_ms`。这几个线程以外照旧读盘；超过 2 MiB 的文件不留，照旧在用的地方读。
 - **不等**：发送不阻塞（`MSG_DONTWAIT`）；Bridge 来不及收或正在重启时，每条记录只留最新一份，下一次发送时一起带上，任务进程收尾时最多再等 0.5 秒。
-- **关掉**：去掉 `COVEY_LIVE_CHANNEL` 再重启 Bridge。盘是准源，不用像切换锁模式那样先排空写入方。
+- **回退**：去掉 `COVEY_LOCK_ROOT` 回到文件锁时通道随之关闭；盘始终是准源。

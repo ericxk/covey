@@ -274,7 +274,7 @@ class WebSettingsTest(SettingsCase):
         self.assertEqual(web_settings.parts_of({"what": "row"}), frozenset({"config"}))
         self.assertEqual(web_settings.parts_of({"what": "proxy", "op": "row"}), frozenset({"proxy"}))
         self.assertIsNone(web_settings.parts_of({"what": "something new"}))  # Not known: every part waited for, as before.
-        with mock.patch.dict(os.environ, {web_sync.ENV: "1"}):
+        with mock.patch.dict(os.environ, {web_sync.CONFIG_ENV: str(self.ctx.state_dir / "web.json")}):
             sync = WebSync(self.app.runtime, self.env)
         with mock.patch.object(sync, "push_settings", return_value=0) as push, \
                 mock.patch.object(self.app.runtime.access, "owner_chat", return_value="dm"):
@@ -329,7 +329,7 @@ class WebSettingsTest(SettingsCase):
         self.assertNotIn("groups", self.snap())
 
     def test_the_push_sends_the_item_once_and_again_after_a_change(self):
-        with mock.patch.dict(os.environ, {web_sync.ENV: "1"}):
+        with mock.patch.dict(os.environ, {web_sync.CONFIG_ENV: str(self.ctx.state_dir / "web.json")}):
             sync = WebSync(self.app.runtime, self.env)
             first = sync.settings_items("dm", 0.0, False)
             self.assertEqual([(i["type"], i["key"]) for i in first], [("settings", "settings")])
@@ -342,7 +342,7 @@ class WebSettingsTest(SettingsCase):
     def test_a_change_from_the_page_is_pushed_before_its_ack_and_one_on_the_card_within_a_second(self):
         """2026-11-19 T554 on the live page: the push thread's full look took minutes, so the page's own change came back 3 min 40 s later
         and a second click on the old option did nothing. The inbox thread posts the settings itself, before the ack."""
-        with mock.patch.dict(os.environ, {web_sync.ENV: "1"}):
+        with mock.patch.dict(os.environ, {web_sync.CONFIG_ENV: str(self.ctx.state_dir / "web.json")}):
             sync = WebSync(self.app.runtime, self.env)
         calls, outbox = [], [{"seq": 1, "op_id": "op-1", "kind": "settings", "topic_key": "", "project_key": "",
                               "payload": {"what": "row", "kind": cards.TOPIC_HARNESS, "option": "codex"}}]
@@ -792,7 +792,7 @@ class WebSettingsTest(SettingsCase):
         self.assertEqual(len(found["history"]["days"]), weekly_usage.HISTORY_DAYS)
         self.assertEqual([span["days"] for span in found["history"]["spans"]], list(weekly_usage.SPANS))
         json.dumps(found)  # Pushed as JSON: no Counter left.
-        with mock.patch.dict(os.environ, {web_sync.ENV: "1"}):
+        with mock.patch.dict(os.environ, {web_sync.CONFIG_ENV: str(self.ctx.state_dir / "web.json")}):
             sync = WebSync(self.app.runtime, self.env)
         self.assertEqual([i["key"] for i in sync.settings_items("oc_dm", 0.0, True)], ["settings", "usage"])
         self.assertEqual([i["key"] for i in sync.settings_items("oc_dm", 1.0, False)], [])
@@ -806,7 +806,7 @@ class WebSettingsTest(SettingsCase):
         found = self.web.usage_detail(now=1_800_000_000)
         self.assertEqual(sorted(found), ["at", "days", "first", "models", "projects", "topics"])
         self.assertEqual(len(found["days"]), 90)
-        with mock.patch.dict(os.environ, {web_sync.ENV: "1"}):
+        with mock.patch.dict(os.environ, {web_sync.CONFIG_ENV: str(self.ctx.state_dir / "web.json")}):
             sync = WebSync(self.app.runtime, self.env)
         sent = []
         sync.client.request = lambda method, path, body: sent.append(body)
@@ -1055,7 +1055,7 @@ class WebSettingsTest(SettingsCase):
         """2026-11-20 live (T576): the page waited over a minute for the topic it had just opened; the inbox now touches it."""
         model = self.snap()["launch"]["models"][0]
         self.app.messenger.create_and_send_card = mock.Mock(return_value=("card1", "om_root9"))
-        with mock.patch.dict(os.environ, {web_sync.ENV: "1"}):
+        with mock.patch.dict(os.environ, {web_sync.CONFIG_ENV: str(self.ctx.state_dir / "web.json")}):
             sync = WebSync(self.app.runtime, self.env)
         outbox = [{"seq": 1, "op_id": "op-l9", "kind": "launch", "topic_key": "", "project_key": "",
                    "payload": {"text": "看一眼", "model": model["key"], "effort": model["start_budget"], "workspace": "docs",
@@ -1400,10 +1400,7 @@ class DevicesPageTest(SettingsCase):
         write_json(nodes.nodes_dir(state) / "registry.json", {"schema": 1, "nodes": {"local": {}}})  # Revoked by now.
         self.assertEqual(self.op(what="device_remove", alias="testbox"), ("failed", "testbox 已经不在了"))
 
-    def test_devices_off_change_nothing_and_a_bad_file_is_never_written_over(self):
-        with mock.patch.dict(os.environ, {"COVEY_DEVICES": ""}):
-            self.assertEqual(self.op(what="device_add", name="b1")[0], "failed")
-            self.assertNotIn("nodes", self.snap())  # No devices, no nodes: no tab.
+    def test_a_bad_file_is_never_written_over(self):
         self.file.write_text("{not json")
         self.assertEqual(self.op(what="device_set", alias="macmini", note="x")[0], "failed")
         self.assertEqual(self.file.read_text(), "{not json")
@@ -1529,7 +1526,7 @@ class HomeSettingsTest(SettingsCase):
 
     def test_the_item_goes_up_before_the_ack_of_a_save_and_on_its_own_otherwise(self):
         (self.home / "AGENTS.md").write_text("# 一\n")
-        with mock.patch.dict(os.environ, {web_sync.ENV: "1"}):
+        with mock.patch.dict(os.environ, {web_sync.CONFIG_ENV: str(self.ctx.state_dir / "web.json")}):
             sync = WebSync(self.app.runtime, self.env)
         calls, outbox = [], [{"seq": 1, "op_id": "op-9", "kind": "settings", "topic_key": "", "project_key": "",
                               "payload": {"what": "home_file_save", "file": "AGENTS.md", "base_sha": self.sha(), "text": "# 二\n"}}]
@@ -2057,7 +2054,7 @@ class PartsTest(SettingsCase):
             gate.set()
         self.assertEqual(web_settings.parts_of({"what": "home_file_save"}), frozenset({web_settings.HOME}))
         self.assertEqual(web_settings.parts_of({"what": "repo_rules_peek"}), frozenset())
-        with mock.patch.dict(os.environ, {web_sync.ENV: "1"}):
+        with mock.patch.dict(os.environ, {web_sync.CONFIG_ENV: str(self.ctx.state_dir / "web.json")}):
             sync = WebSync(self.app.runtime, self.env)
             with mock.patch.object(sync.ops.web_settings, "warm") as warm:
                 sync.threads()
@@ -2070,7 +2067,7 @@ class PartsTest(SettingsCase):
 
     def test_the_push_before_a_settings_ack_waits_for_the_other_threads_push(self):
         import threading
-        with mock.patch.dict(os.environ, {web_sync.ENV: "1"}):
+        with mock.patch.dict(os.environ, {web_sync.CONFIG_ENV: str(self.ctx.state_dir / "web.json")}):
             sync = WebSync(self.app.runtime, self.env)
         sync.client.request = mock.Mock(return_value={})
         self.assertTrue(sync.settings_lock.acquire(blocking=False))
@@ -2098,7 +2095,7 @@ class LockHeldTest(SettingsCase):
 
     def setUp(self):
         super().setUp()
-        p = mock.patch.dict(os.environ, {web_sync.ENV: "1"})
+        p = mock.patch.dict(os.environ, {web_sync.CONFIG_ENV: str(self.ctx.state_dir / "web.json")})
         p.start()
         self.addCleanup(p.stop)
         self.sync = WebSync(self.app.runtime, self.env)
@@ -2217,3 +2214,53 @@ class SwitchToDeviceTest(unittest.TestCase):
     def test_a_topic_already_on_a_device_may_still_switch_to_a_workspace_there(self):
         self.assertEqual(self.place("gpu1"), {"workspace": "gpu1-proj", "workdir": "gpu1:/home/me/proj", "run_mode": "direct",
                                               "branch": ""})
+
+
+class PrefsMigrationTest(unittest.TestCase):
+    """core/migrate.py prefs_v1: one-time migration of personal preference env vars into web settings JSON."""
+
+    def setUp(self):
+        import tempfile
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.state = Path(tmp.name)
+
+    def test_migrates_custom_values_and_empty_digest_as_off_without_overwriting_existing_keys(self):
+        from covey.core import butler_settings, migrate, proxy as proxy_records
+        env = {
+            "LARK_BRIDGE_DIGEST_TIMES": "09:30,23:30",
+            "LARK_BRIDGE_QUIET_HOURS": "23:30-08:30",
+            "LARK_BRIDGE_AUTO_UPGRADE": "05:00",
+            "LARK_BRIDGE_PROXY_REPLY_CHECK": "hold",
+        }
+        written, failed = migrate.prefs_v1(self.state, environ=env)
+        self.assertEqual((written, failed), (4, []))
+        loaded = butler_settings.load(self.state)
+        self.assertEqual((loaded.digest_times, loaded.quiet_hours, loaded.auto_upgrade),
+                         ("09:30,23:30", "23:30-08:30", "05:00"))
+        self.assertEqual(proxy_records.read_settings(self.state)["reply_check"], "hold")
+        # Already written: a second run with different env values does not overwrite web settings.
+        written2, failed2 = migrate.prefs_v1(self.state, environ={"COVEY_DIGEST_TIMES": "off", "COVEY_PROXY_REPLY_CHECK": "off"})
+        self.assertEqual((written2, failed2), (0, []))
+        self.assertEqual(butler_settings.load(self.state).digest_times, "09:30,23:30")
+        self.assertEqual(proxy_records.read_settings(self.state)["reply_check"], "hold")
+
+    def test_empty_digest_keeps_default_off_migrates_and_offline_migrate_leaves_prefs_pending(self):
+        from covey.core import butler_settings, migrate, proxy as proxy_records
+        # Offline maintenance (no workdir) must never mark prefs_v1 done before Bridge startup brings the manifest env.
+        migrate.migrate(self.state)
+        self.assertNotIn(migrate.PREFS_V1, migrate.done(self.state))
+        # Empty COVEY_DIGEST_TIMES had default semantics (09:30,21:30); explicit "off" disables it.
+        written, failed = migrate.prefs_v1(self.state, environ={"COVEY_DIGEST_TIMES": ""})
+        self.assertEqual((written, failed), (0, []))
+        self.assertFalse(butler_settings.path(self.state).exists())
+        written, failed = migrate.prefs_v1(self.state, environ={"COVEY_DIGEST_TIMES": "off"})
+        self.assertEqual((written, failed), (1, []))
+        self.assertEqual(butler_settings.load(self.state).digest_times, "off")
+        # Unreadable proxy/settings.json fails safely instead of overwriting existing proxy settings.
+        proxy_path = proxy_records.proxy_dir(self.state) / "settings.json"
+        proxy_path.parent.mkdir(parents=True, exist_ok=True)
+        proxy_path.write_text("{corrupt")
+        written, failed = migrate.prefs_v1(self.state, environ={"COVEY_PROXY_REPLY_CHECK": "hold"})
+        self.assertEqual((written, failed), (0, ["proxy/settings.json"]))
+        self.assertEqual(proxy_path.read_text(), "{corrupt")

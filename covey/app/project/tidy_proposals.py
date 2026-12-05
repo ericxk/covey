@@ -245,7 +245,7 @@ class ProposalCards:
     def release(self, ctx, chat, now) -> int:
         """The proposal cards an older release held for the morning (the real-time 整理's at night), sent once the quiet hours are over, each tried once as
         any proposal card is; how many went. Decided or merged into another meanwhile: as the record says now."""
-        if quiet_hours.quiet(now):
+        if quiet_hours.quiet(now, ctx.state_dir):
             return 0
         state, sent = Path(ctx.state_dir), 0
         for record in proposals.proposals(state, (proposals.OPEN,)):

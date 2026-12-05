@@ -36,14 +36,12 @@ from covey.backends.codex.turn import SPENT, codex_failure_code, said_words
 from covey.backends.gateway import connection
 from covey.backends.gateway.catalog import ULTRA, ULTRA_WIRE
 from covey.backends.gateway.relay import BusyRelay
-from covey.core import env as cenv
 from covey.core import gateways, one_shot, quota_hold
 from covey.core.failure import said_of
 from covey.core.harness import AskFailed
 from covey.core.model_settings import model_catalog
 from covey.core.process_env import child_process_env
 
-MODEL_ENV = "COVEY_JUDGE_CODEX_MODEL"
 # On top of a consult's (apps, plugins, memories, hooks, goals, image generation, web search, the question off): the
 # shell, subagents and the other tools a one-line answer has no use for. The app server and exec ignore a key they do not
 # know (codex-cli 0.171.0).
@@ -90,10 +88,6 @@ def choose(env, *, environ=None, follow: str = "", ctx=None, effort: str = "") -
         levels = [level.get("effort") for level in ({**account, **followed}.get(follow) or {}).get("supported_reasoning_levels")
                   or () if isinstance(level, dict)]
         return follow, (effort if effort and (not levels or effort in levels) else "")
-    wanted = str(cenv.get(MODEL_ENV, "", environ) or "").strip()
-    wanted_rows = gateway_rows(ctx, account, wanted) if ctx is not None and wanted else {}
-    if wanted and (not account or wanted in account or wanted in wanted_rows):
-        return wanted, ""
     return "", ""
 
 

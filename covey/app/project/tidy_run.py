@@ -76,7 +76,7 @@ class Runs:
         from covey.app import assist
         from covey.app.panels.digest import configured, due
 
-        times = configured()
+        times = configured(state_dir=ctx.state_dir)
         if not times:
             return
         slot = due(times, now, proposals.load(ctx.state_dir).get("last_slot"))

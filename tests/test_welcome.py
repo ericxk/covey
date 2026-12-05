@@ -314,7 +314,7 @@ class SendTest(WelcomeCase):
         self.app.messenger.create_card.assert_not_called()
 
     def test_off_writes_and_sends_nothing(self):
-        with mock.patch.dict(os.environ, {feature.SWITCH: "0"}):
+        with mock.patch.object(feature, "enabled", return_value=False):
             self.welcome.settle(self.ctx)
             self.assertFalse(welcome.path(self.state).exists())
             self.assertEqual(self.welcome.threads(), ())

@@ -111,10 +111,10 @@ def service_rows(row, state, root_arg) -> list:
     rows += live_rows(_dict(_dict(row.get("bridge")).get("live")), log)
     pairs = [pair for pair in row.get("switches") or () if isinstance(pair, (list, tuple)) and len(pair) == 2]
     if pairs:
-        rows.append((INFO, f"设了 {len(pairs)} 个可选开关：" + "、".join(f"{key}={value}" for key, value in pairs),
+        rows.append((INFO, f"设了 {len(pairs)} 项部署参数：" + "、".join(f"{key}={value}" for key, value in pairs),
                      ""))
     else:
-        rows.append((INFO, "没设可选开关，功能都按代码默认", ""))
+        rows.append((INFO, "没设额外部署参数，按默认配置运行", ""))
     cleanup = _dict(row.get("claude_cleanup"))
     if cleanup.get("state") in ("low", "missing"):
         hint = str(cleanup.get("hint") or "")
@@ -218,7 +218,7 @@ def upgrade_rows(found) -> list:
 INSTANCE_NEXT = {
     "shared_state": "只留一份：{service} stop --state-dir <多余那份清单里的写法> 停掉它，再删掉它在服务根 services/ 下的清单（文件名是它的 id）",
     "shared_upgrader": "给它写一份自己的：对它升级一次（scripts/upgrade.sh --state-dir {state}；装了扩展的用扩展的安装器，如 ./install upgrade --app-id {app}）",
-    "auto_upgrade": "只留主力机器人的；别的去掉：{service} unset --state-dir <状态目录> COVEY_AUTO_UPGRADE",
+    "auto_upgrade": "只留主力机器人的；别的到网页「设置 → 更新」把定时自动升级关掉",
     "idle": "不用了就停掉：{service} stop --state-dir {state}；还要用就不用管",
 }
 

@@ -633,13 +633,14 @@ class ConfigTest(Case):
 
     def test_the_server_lists_the_leads_tools_when_told_and_the_butlers_otherwise(self):
         names = lambda env: [tool["name"] for tool in butler_mcp.tool_list(env)]  # noqa: E731
-        off = {"COVEY_PROJECT_TRIAGE": "0", "COVEY_TOPIC_FIRST": "0", "COVEY_PROJECTS": "0", "COVEY_PROJECT_TIDY": "off", "COVEY_KNOWLEDGE": "0", "COVEY_BUTLER_RULES": "0"}
+        off = {"COVEY_PROJECT_TRIAGE": "0", "COVEY_TOPIC_FIRST": "0", "COVEY_PROJECTS": "0", "COVEY_PROJECT_TIDY": "off", "COVEY_KNOWLEDGE": "0", "COVEY_BUTLER_RULES": "0", "COVEY_COLLAB": "0"}
         self.assertEqual(names({butler.LEAD_ENV: PID, **off, "COVEY_PROJECTS": "1"}), LEAD_NAMES)
         self.assertEqual(names(off), list(butler_tool_specs.NAMES))
         self.assertFalse(set(butler_tool_specs.PROJECT_NAMES) & set(names({**off, "COVEY_KNOWLEDGE": "1", "COVEY_BUTLER_RULES": "1"})))
         self.assertNotIn("project_answer", names({butler.LEAD_ENV: PID, **off}))  # Triage off: defined, not listed.
         self.assertNotIn("project_escalate", names({butler.LEAD_ENV: PID, **off}))
-        self.assertIn("project_answer", names({butler.LEAD_ENV: PID, "COVEY_TOPIC_FIRST": "0"}))  # Unset triage is on when topic_first is off.
+        self.assertNotIn("project_answer", names({butler.LEAD_ENV: PID, "COVEY_TOPIC_FIRST": "0"}))  # Unset triage is off.
+        self.assertIn("project_answer", names({butler.LEAD_ENV: PID, "COVEY_PROJECT_TRIAGE": "1"}))
         self.assertEqual(butler_tool_specs.listed(off), butler_tool_specs.TOOLS)
 
     def test_the_lead_has_none_of_the_tools_that_start_topics_for_the_owner_or_change_settings(self):

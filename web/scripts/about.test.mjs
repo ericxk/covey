@@ -1,4 +1,4 @@
-// 设置页「能做什么」（只读，/settings/about）：取数兜底、分组和先后、开关名切等宽、改开关命令、入口和搜索。跑：npm run test:about
+// 设置页「能做什么」（只读，/settings/about）：取数兜底、分组和先后、参数名切等宽、入口和搜索。跑：npm run test:about
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -35,17 +35,19 @@ test('组不在 groups 里的功能归最后一组（同卡片）；没给 group
   assert.deepEqual(A.aboutGroups({ ...base, groups: [], features: [f('甲', 'x', true)] }).map((x) => x.title), ['能做的']);
 });
 
-test('说明里的开关名切出来放等宽字，其余照原样', () => {
-  assert.deepEqual(A.codeParts('设 COVEY_PROJECT_TIDY=suggest'), [{ code: false, text: '设 ' }, { code: true, text: 'COVEY_PROJECT_TIDY=suggest' }]);
-  assert.deepEqual(A.codeParts('先开专项（COVEY_PROJECTS=1），再设这四个开关为 1：COVEY_PROJECT_ASK、COVEY_PROJECT_MEMORY').filter((p) => p.code).map((p) => p.text),
-    ['COVEY_PROJECTS=1', 'COVEY_PROJECT_ASK', 'COVEY_PROJECT_MEMORY']);
+test('说明里的部署参数名切出来放等宽字，其余照原样', () => {
+  assert.deepEqual(A.codeParts('在部署里配好 COVEY_NODE_LISTEN 启用'), [
+    { code: false, text: '在部署里配好 ' }, { code: true, text: 'COVEY_NODE_LISTEN' }, { code: false, text: ' 启用' },
+  ]);
+  assert.deepEqual(A.codeParts('配好 COVEY_WEB_CONFIG 或 COVEY_HISTORY_CMD=/usr/bin/search').filter((p) => p.code).map((p) => p.text),
+    ['COVEY_WEB_CONFIG', 'COVEY_HISTORY_CMD=/usr/bin/search']);
   assert.deepEqual(A.codeParts('菜单「代答」管'), [{ code: false, text: '菜单「代答」管' }]);
   assert.deepEqual(A.codeParts(''), []);
 });
 
-test('改开关的命令带服务的状态目录，先 --dry-run；没给目录写占位', () => {
-  assert.equal(A.switchCommand(A.aboutOf({ about: DEMO })), 'python3 -B bin/covey_service.py set --state-dir ~/covey-state --dry-run 开关=值');
-  assert.match(A.switchCommand({ ...A.aboutOf({ about: DEMO }), state_dir: '' }), /--state-dir <状态目录> /);
+test('页面只读说明不含改开关命令和 --preset showcase', () => {
+  const view = read('../client/src/cv/settings/AboutTab.tsx');
+  assert.doesNotMatch(view, /--preset showcase|about-cmd|开关 \$\{f\.switch\}/);
 });
 
 test('设置搜索：推了 about 才有这一段；搜“能做什么”“扩展”“Harness”都中，点了去 /settings/about', () => {

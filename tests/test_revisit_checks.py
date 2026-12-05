@@ -50,16 +50,11 @@ class ParseTest(unittest.TestCase):
                     {"run": ["true"], "cwd": "relative/dir"}, {"run": [" "]}):
             self.assertIsInstance(checks.parse(bad), str, bad)
 
-    def test_it_is_read_from_the_checkpoint_only_with_the_switch_on(self):
+    def test_it_is_read_from_the_checkpoint_by_default(self):
         checkpoint = {"revisit": {"minutes": 30, "look": "x", "check": {"run": ["true"]}}}
-        with mock.patch.dict(os.environ, {checks.SWITCH: "0"}):
-            self.assertEqual(records.wanted(checkpoint), {"minutes": 30.0, "look": "x"})
-        with mock.patch.dict(os.environ, {checks.SWITCH: "1"}):
-            self.assertEqual(records.wanted(checkpoint)["check"]["run"], ["true"])
-            self.assertIsInstance(records.wanted({"revisit": {"minutes": 30, "check": {"run": "true"}}})["check"], str)
-        with mock.patch.dict(os.environ, {}, clear=False):
-            os.environ.pop(checks.SWITCH, None)
-            self.assertFalse(checks.enabled())  # Off unless set.
+        self.assertTrue(checks.enabled())
+        self.assertEqual(records.wanted(checkpoint)["check"]["run"], ["true"])
+        self.assertIsInstance(records.wanted({"revisit": {"minutes": 30, "check": {"run": "true"}}})["check"], str)
 
 
 class JudgeTest(unittest.TestCase):
@@ -134,9 +129,6 @@ class CheckCase(base.RevisitCase):
 
     def setUp(self):
         super().setUp()
-        env = mock.patch.dict(os.environ, {checks.SWITCH: "1"})
-        env.start()
-        self.addCleanup(env.stop)
         self.owner_chat("chat")
         self.app.revisits.executor = Inline()
 
@@ -219,7 +211,7 @@ class FlowTest(CheckCase):
         self.assertNotIn("check", self.record())
 
     def test_off_a_check_is_not_read(self):
-        with mock.patch.dict(os.environ, {checks.SWITCH: "0"}):
+        with mock.patch.object(checks, "enabled", return_value=False):
             self.end(self.first, revisit={"minutes": 5, "look": "x", "check": {"run": ["true"]}})
             self.tick()
         saved = self.record()
@@ -256,7 +248,7 @@ class FlowTest(CheckCase):
         self.assertIn(revisits.REVISIT_RULE, note)
         self.assertNotIn(revisits.CHECK_RULE, note)
         self.owner_chat("chat")
-        with mock.patch.dict(os.environ, {checks.SWITCH: "0"}):
+        with mock.patch.object(checks, "enabled", return_value=False):
             self.assertNotIn(revisits.CHECK_RULE, Runs._revisit_note(self.ctx, job))
 
     def test_the_bridges_stop_ends_a_running_check_and_starts_no_more(self):

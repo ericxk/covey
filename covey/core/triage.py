@@ -11,10 +11,10 @@ Switch off, no record has the field and every function here says "not held". Wit
 switch is off unless COVEY_PROJECT_TRIAGE is set on (``enabled``)."""
 from __future__ import annotations
 
-from covey.core import projects, topic_first
+from covey.core import projects
 from covey.core.process_env import env_flag
 
-ENV = "COVEY_PROJECT_TRIAGE"  # Off unset while 话题优先 is on (COVEY_TOPIC_FIRST); on unset when 话题优先 is off; 0/off/false/no: off.
+ENV = "COVEY_PROJECT_TRIAGE"  # Default off (legacy test-only override).
 DEADLINE = 60  # Seconds a question is held for the lead before it goes to the owner.
 ANSWERING = 60  # Seconds an answer the lead is sending is left alone by the timeout.
 HELD, ANSWERED, ESCALATED = "held", "answered_by_lead", "escalated"
@@ -23,21 +23,18 @@ STATES = frozenset(TRIAGE_TRANSITIONS)
 
 
 def enabled() -> bool:
-    """Whether 专项 and COVEY_PROJECT_TRIAGE are on (read on every call). Unset it is on, but off while 话题优先 is on
-    (core/topic_first.py, T993: a member topic asks the owner itself); set, it says."""
-    return projects.enabled() and env_flag(ENV, not topic_first.enabled())
+    """问题分流全员统一默认关闭（话题选择题直接发给用户）；仅保留历史测试显式覆盖。"""
+    return projects.enabled() and env_flag(ENV, False)
 
 
 def handed_value(environ=None) -> str:
-    """What the Bridge hands a lead's MCP server as COVEY_PROJECT_TRIAGE (core/butler.py mcp_config), so that its tool list
-    (core/butler_tool_specs.py lead_tools, which reads it with on as the default) says what ``enabled`` says: the value set,
-    stripped; "0" when it is unset and 话题优先 is on; '' (not handed on) otherwise, as before."""
+    """透传给负责人 MCP 服务的 COVEY_PROJECT_TRIAGE 值；未设时统一传 "0"。"""
     from covey.core import env as cenv
 
     raw = cenv.get(ENV, None, environ)
     if raw is not None:
         return raw.strip()
-    return "0" if topic_first.enabled(environ) else ""
+    return "0"
 
 
 def of(record) -> dict:

@@ -4,7 +4,6 @@
 换配置 and 回退 under it. Any other end, and an answer that did not go out, sends the card first, as before."""
 from __future__ import annotations
 
-import os
 import time
 import unittest
 from types import SimpleNamespace
@@ -45,14 +44,11 @@ class HoldTest(ButlerCase):
 
     def test_a_topics_follow_up_holds_its_card_for_the_setting_s_seconds(self):
         self.assertEqual(submission.quick_hold(self.ctx, follow_up()), submission.QUICK_SECONDS)
-        with mock.patch.dict(os.environ, {submission.QUICK_ENV: "4"}):
+        with mock.patch.object(submission, "quick_seconds", return_value=4):
             self.assertEqual(submission.quick_hold(self.ctx, follow_up()), 4)
-        for raw in ("x", "-1", str(submission.QUICK_MAX + 1)):
-            with mock.patch.dict(os.environ, {submission.QUICK_ENV: raw}):
-                self.assertEqual(submission.quick_hold(self.ctx, follow_up()), submission.QUICK_SECONDS)
 
     def test_off_and_every_other_turn_send_their_card_at_once(self):
-        with mock.patch.dict(os.environ, {submission.QUICK_ENV: "0"}):
+        with mock.patch.object(submission, "quick_seconds", return_value=0):
             self.assertEqual(submission.quick_hold(self.ctx, follow_up()), 0)  # Off: as before.
         self.assertEqual(submission.quick_hold(self.ctx, follow_up(history_snapshot=[])), 0)  # A topic's first message.
         self.assertEqual(submission.quick_hold(self.ctx, follow_up(message_id="main-tool-1")), 0)  # Not the owner's.
@@ -75,7 +71,7 @@ class HoldTest(ButlerCase):
         self.assertEqual(submission.web_hold(self.ctx, first), submission.WEB_HOLD)
         self.assertEqual(submission.web_hold(self.ctx, follow_up(message_id="web-0b5c")), submission.QUICK_SECONDS)  # A follow-up.
         self.assertEqual(submission.web_hold(self.ctx, follow_up(message_id="om_2", history_snapshot=[])), 0)  # Feishu's: as before.
-        with mock.patch.dict(os.environ, {submission.QUICK_ENV: "0"}):
+        with mock.patch.object(submission, "quick_seconds", return_value=0):
             self.assertEqual(submission.web_hold(self.ctx, first), 0)  # Every turn's card at once.
         with mock.patch.object(submission, "proxy_topic", return_value=True):
             self.assertEqual(submission.web_hold(self.ctx, first), 0)
@@ -117,7 +113,7 @@ class FollowUpSubmissionTest(TopicFixture, unittest.TestCase):
 
     def test_switched_off_the_follow_up_is_as_before(self):
         self.app.messenger.reply = mock.Mock(return_value=True)
-        with mock.patch.dict(os.environ, {submission.QUICK_ENV: "0"}):
+        with mock.patch.object(submission, "quick_seconds", return_value=0):
             self.receive("om_a", "第一句")
             self.app.process_reply_job(self.app.runtime.jobs.queue.get_nowait(), self.ctx)
             self.receive("om_a2", "追问", root="om_a")

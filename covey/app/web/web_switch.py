@@ -1,4 +1,4 @@
-"""网页换配置 (docs/web.md, COVEY_WEB=1; data contract v21 ``config`` and ``switch``): a topic's configuration as the page's chat box shows it
+"""网页换配置 (docs/web.md; data contract v21 ``config`` and ``switch``): a topic's configuration as the page's chat box shows it
 (``config``), and the page's ``switch`` that changes it as 🔁 换配置's 确认更换 does (``switch``).
 
 - ``config``: what a topic runs with, in the words of the ``launch`` block (app/web/web_launch.py catalog): the model's menu key (a topic bound to a

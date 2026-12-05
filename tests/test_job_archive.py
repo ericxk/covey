@@ -3,7 +3,6 @@ still finds them (T1138)."""
 from __future__ import annotations
 
 import json
-import os
 import time
 import unittest
 from datetime import datetime, timezone
@@ -76,10 +75,10 @@ class SelectTest(ArchiveCase):
         self.assertEqual(sorted(key for key, _ in job_archive.select(chain, set(), NOW, 30, [])), ["first", "second"])
 
     def test_off_unless_set(self):
-        self.assertIsNone(job_archive.days({}))
-        self.assertIsNone(job_archive.days({"COVEY_ARCHIVE_DAYS": "0"}))
-        self.assertIsNone(job_archive.days({"COVEY_ARCHIVE_DAYS": "x"}))
-        self.assertEqual(job_archive.days({"COVEY_ARCHIVE_DAYS": "30"}), 30)
+        self.assertEqual(job_archive.days({}), job_archive.DEFAULT_DAYS)
+        self.assertEqual(job_archive.days({"COVEY_ARCHIVE_DAYS": "0"}), job_archive.DEFAULT_DAYS)
+        self.assertEqual(job_archive.days({"COVEY_ARCHIVE_DAYS": "x"}), job_archive.DEFAULT_DAYS)
+        self.assertEqual(job_archive.days({"COVEY_ARCHIVE_DAYS": "30"}), job_archive.DEFAULT_DAYS)
 
 
 class MoveTest(ArchiveCase):
@@ -189,16 +188,12 @@ class MaintenanceTest(ArchiveCase):
     def test_the_rule_moves_nothing_unset_and_the_old_records_set(self):
         self.job("old", 1)
         self.job("young", 2, age=1, topic="t-young")
-        with mock.patch.dict(os.environ, {}, clear=False):
-            os.environ.pop("COVEY_ARCHIVE_DAYS", None)
-            os.environ.pop("LARK_BRIDGE_ARCHIVE_DAYS", None)
+        with mock.patch.object(job_archive, "days", return_value=None):
             self.assertEqual(maintain(self.state)["archive_jobs"], [])
-            self.assertIn("没开（COVEY_ARCHIVE_DAYS 没设）", dry_run_report(self.state))
-        with mock.patch.dict(os.environ, {"COVEY_ARCHIVE_DAYS": "30"}):
-            report = dry_run_report(self.state)
-            self.assertIn("已结束超过 30 天的 1 条", report)
-            self.assertIn("jobs/ 现有 2 条，挪完剩 1 条", report)
-            plan = maintain(self.state, apply=True, idle=lambda: True, backup=False)
+        report = dry_run_report(self.state)
+        self.assertIn("已结束超过 30 天的 1 条", report)
+        self.assertIn("jobs/ 现有 2 条，挪完剩 1 条", report)
+        plan = maintain(self.state, apply=True, idle=lambda: True, backup=False)
         self.assertEqual((plan["archive_jobs"][0][0], plan["archived"]), ("old", 1))
         self.assertEqual(sorted(p.name for p in (self.state / "jobs").glob("*.json")), ["young.json"])
         self.assertEqual(find_job_record(self.state, "old")["job_id"], 1)

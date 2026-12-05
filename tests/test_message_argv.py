@@ -84,8 +84,7 @@ def text_messages(cli):
 
 
 def messenger_text(cli):
-    with mock.patch.dict(os.environ, {"GOLDEN_ARGV_MESSAGE_FORMAT": "text"}):
-        Messenger(lambda _: None).send_message(P, "oc_1", "好", "cx-final-om_7", voice=VOICE)
+    Messenger(lambda _: None).send_message(P, "oc_1", "好", "cx-final-om_7", voice=VOICE)
     Messenger(lambda _: None).reply(SimpleNamespace(profile=P, reply_to_message_id="om_root"), "oc_1", "答",
                                     "cx-final-om_8", voice=VOICE)
 
@@ -155,7 +154,7 @@ GOLDEN = {
          "怪键", "--idempotency-key", "cx-reply-om_6--", "--format", "json"],
     ],
     "messenger_text": [
-        ["lark-cli", "--profile", "named", "im", "+messages-send", "--as", "bot", "--chat-id", "oc_1", "--text", "好",
+        ["lark-cli", "--profile", "named", "im", "+messages-send", "--as", "bot", "--chat-id", "oc_1", "--markdown", "好",
          "--idempotency-key", "cx-final-om_7", "--format", "json"],
         ["lark-cli", "--profile", "named", "im", "+messages-reply", "--as", "bot", "--message-id", "om_root",
          "--reply-in-thread", "--markdown", "答", "--idempotency-key", "cx-final-om_8", "--format", "json"],

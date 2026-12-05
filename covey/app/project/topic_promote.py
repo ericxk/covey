@@ -36,13 +36,11 @@ from covey.core.checkpoint import read_checkpoint
 from covey.core import project_proposals as proposals
 from covey.core.jobs import find_job_record, never_started, topic_job_records
 from covey.core.metrics import run_seconds
-from covey.core.process_env import env_flag
 from covey.core.state import claim_once
 from covey.core.statuses import ENDED
 from covey.core.text import cut
 from covey.core.topics import load_topic, topic_label, topic_title
 
-ENV = "COVEY_PROJECT_NUDGE"  # On unset (0/off: off); only with 专项 on.
 FLAG = "promote"  # The topic's flags (core/project_proposals.py topic_flags): {at, why, message_id, decided, decided_at, project}.
 CONTEXT_TOKENS = 550_000  # At 400 000 about a third of ordinary topics had the card, most of them one big fix.
 GROWN_TURNS = 2  # The context counts once the topic went on: this many turns the owner was there for.
@@ -65,8 +63,8 @@ BRIDGE_WORDS = "[Bridge "  # Words the Bridge wrote (a wake, a note), not his.
 
 
 def enabled(environ=None) -> bool:
-    """COVEY_PROJECT_NUDGE unset or anything but 0/off/false/no, with 专项 on (read on every call)."""
-    return projects.enabled(environ) and env_flag(ENV, True, environ)
+    """转成专项提醒随专项默认开启。"""
+    return projects.enabled(environ)
 
 
 def ran(records) -> list:

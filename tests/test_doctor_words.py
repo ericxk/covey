@@ -41,7 +41,7 @@ class SummaryTest(unittest.TestCase):
         lines = text.splitlines()
         self.assertEqual(lines[:2], ["Covey 诊断（服务根 /absolute/data/bridge-services）", "结论：都正常"])
         for words in ("✓ 服务管理器在运行（巡检延迟 0.4 秒）", "✓ 机器人 harness-cli_x 正常：第 7 代，收消息和卡片点击都连着",
-                      "· 设了 1 个可选开关：COVEY_PROJECTS=1", "✓ 开机会自动拉起（systemd 用户服务）", "✓ Claude Code 能调通",
+                      "· 设了 1 项部署参数：COVEY_PROJECTS=1", "✓ 开机会自动拉起（systemd 用户服务）", "✓ Claude Code 能调通",
                       "完整报告（JSON）：python3 -B bin/covey_doctor.py --json"):
             self.assertIn(words, text)
         self.assertNotIn("下一步", text.split("· 上面是上次测的结果")[0])
@@ -137,12 +137,12 @@ class SummaryTest(unittest.TestCase):
         self.assertIn("! 证书 20 天后过期", note_only)
 
     def test_diagnose_has_the_page_row_only_for_a_running_service_that_asked(self):
-        asked = {"environment": {"COVEY_WEB_SELFHOST": "1", "COVEY_DATA_HOME": "/absolute/data"}}
+        asked = {"environment": {"COVEY_WEB_SELFHOST_DIR": "/absolute/page", "COVEY_DATA_HOME": "/absolute/data"}}
         with mock.patch.object(doctor.web_selfhost, "check", return_value={"status": "ready", "problems": []}) as check:
             self.assertEqual(doctor.web_selfhost_row(asked), {"status": "ready", "problems": []})
             self.assertEqual(check.call_args.args[1], Path("/absolute/data"))
             check.reset_mock()
-            self.assertIsNone(doctor.web_selfhost_row({"environment": {"COVEY_WEB_SELFHOST": "0"}}))
+            self.assertIsNone(doctor.web_selfhost_row({"environment": {"COVEY_WEB_SELFHOST_DIR": ""}}))
             self.assertIsNone(doctor.web_selfhost_row({}))
             check.assert_not_called()  # Off: nothing asked of the page.
         with mock.patch.object(doctor.web_selfhost, "check", side_effect=RuntimeError("x")):
@@ -171,7 +171,7 @@ class EntryTest(unittest.TestCase):
             root = Path(tmp)
             state = root / "harness-cli_x"
             manifest = register(root, state, [sys.executable, "-c", "pass"], workdir=root,
-                                environment={"LARK_BRIDGE_REVISIT": "1"})
+                                environment={"COVEY_WEB_CONFIG": "/absolute/web.json"})
             save(root / "status" / (service_key(state) + ".json"), {"process": identity, "generation": manifest["generation"]})
             with mock.patch.object(doctor, "manager_health", return_value={"process": identity, "lag": 0}), \
                     mock.patch.object(doctor, "query", return_value={"process": identity, "status": "ready"}), \
@@ -186,7 +186,7 @@ class EntryTest(unittest.TestCase):
         self.assertEqual((code, err), (0, ""))
         self.assertIn("结论：都正常", text)
         self.assertIn("机器人 harness-cli_x 正常", text)
-        self.assertIn("COVEY_REVISIT=1", text)
+        self.assertIn("COVEY_WEB_CONFIG=已设", text)
         self.assertIn(" --root ", text)  # Not the default root: the commands name it.
         code, text, _, _ = self.run_main([], io.StringIO())
         self.assertEqual((code, json.loads(text)["status"]), (0, "ready"))

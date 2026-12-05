@@ -37,7 +37,6 @@ from covey.core.browser_env import PYTHON_ENV, playwright_python
 from covey.feishu.app_config import remove, survey
 from covey.feishu.transport import lark_argv, run_cli
 
-ENV = "COVEY_APP_CHECK"
 CONSOLE_ENV = "COVEY_CONSOLE_URL"
 FOLDER = "app-setup"
 RECORD = "state.json"
@@ -50,7 +49,7 @@ BUSY = "正在补齐，卡片会跟着更新，不用再点。"  # A click while
 
 
 def enabled(env=None):
-    return str(cenv.get(ENV, "", env)).strip() != "0"
+    return True
 
 
 def need_dict(need):

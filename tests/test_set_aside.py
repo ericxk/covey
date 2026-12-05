@@ -4,7 +4,6 @@ answer (app/questions/questions.py set_aside, restore, take_set_aside)."""
 from __future__ import annotations
 
 import json
-import os
 import time
 import unittest
 from types import SimpleNamespace
@@ -16,7 +15,6 @@ from support.world import TopicFixture
 from covey.app import binding
 from covey.app.web import web_pairing
 from covey.app.answers import SET_ASIDE_START, SKIPPED
-from covey.app.panels.digest import ENV as DIGEST_ENV
 from covey.app.web.web_collect import Collector
 from covey.cards.board import OPEN_KIND, groups, waiting_count
 from covey.cards.question_cards import (OTHERS, RESTORE_KIND, RESTORE_LABEL, SET_ASIDE, SET_ASIDE_ANSWER, SET_ASIDE_HELD,
@@ -256,8 +254,7 @@ class OthersWaitingTest(SetAsideFixture, unittest.TestCase):
         self.assertEqual([record["status"] for record in self.drawn], [SET_ASIDE, "answered"])
         self.assertEqual(self.drawn[-1][OTHERS]["n"], 1)
         from covey.app.panels import digest
-        with mock.patch.dict(os.environ, {DIGEST_ENV: "09:30"}):
-            view = digest.collect(self.ctx_topic.state_dir, "oc_chat", "slot", 0, time.time())
+        view = digest.collect(self.ctx_topic.state_dir, "oc_chat", "slot", 0, time.time())
         self.assertEqual(waiting_count(groups(view)), self.drawn[-1][OTHERS]["n"])
 
     def test_a_feedback_a_cancel_and_another_chat_get_no_line(self):

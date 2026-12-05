@@ -25,11 +25,11 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-from covey.core import env as cenv
 from covey.core.locks import resource_lock
 from covey.core.statuses import NOT_ENDED, OPEN_QUESTIONS
 
 ARCHIVE = "archive"  # jobs/archive/, traces/archive/
+DEFAULT_DAYS = 30  # 已结束超过 30 天的任务记录默认按月归档。
 FORMAT = 1  # jobs/archive/FORMAT: {"format": 1}. scripts/deploy_bridge.sh refuses a release whose FORMAT is lower.
 FORMAT_FILE = "FORMAT"
 MANIFEST = ".manifest.jsonl"  # Not *.json: no glob of records takes it.
@@ -50,14 +50,9 @@ _cache: dict[str, tuple[float, dict]] = {}
 _guard = threading.Lock()
 
 
-def days(environ=None) -> int | None:
-    """COVEY_ARCHIVE_DAYS as whole days, None (off) when unset or not a positive number."""
-    raw = cenv.get("COVEY_ARCHIVE_DAYS", None, environ)
-    try:
-        value = int(str(raw).strip())
-    except (TypeError, ValueError):
-        return None
-    return value if value > 0 else None
+def days(environ=None) -> int:
+    """按月归档默认保留最近 DEFAULT_DAYS 天（30 天）热记录。"""
+    return DEFAULT_DAYS
 
 
 def folder(state) -> Path:

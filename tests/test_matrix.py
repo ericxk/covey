@@ -1117,8 +1117,7 @@ class RulesRowTest(HarnessCellsCase):
                 holds = (caps.system_instructions and rules_sent.enabled() and found is not None
                          and found.mode == rules_sent.SYSTEM and "检查点" in rules)
                 self.assertEqual(holds, held(RULE_ANCHOR, name), gap_words(RULE_ANCHOR, name))
-        with mock.patch.dict(os.environ, {rules_sent.ENV: "0"}):
-            self.assertFalse(rules_sent.enabled())
+        self.assertTrue(rules_sent.enabled())
 
     def test_a_high_context_is_told(self):
         """The backend reports the latest request's context and the window it compacts against, so the next resumed turn
@@ -1159,7 +1158,8 @@ class RulesRowTest(HarnessCellsCase):
         home gets (backends/agy/budget_hook.py); each Harness that declares tool_budget is asked through its own way."""
         from covey.backends.agy import budget_hook
         from covey.backends.claude import hooks as claude_hooks
-        budget = prompts.tool_budget("查一下", {prompts.BUDGET_ENV: "2"})
+        with mock.patch.object(prompts, "budget_calls", return_value=2):
+            budget = prompts.tool_budget("查一下")
         ctx = make_context(self.root, options={"tool_budget": budget})
         for name in CORE_HARNESSES:
             with self.subTest(harness=name):

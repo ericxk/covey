@@ -1,4 +1,4 @@
-"""网页上传的附件 (docs/web.md, COVEY_WEB=1; data contract v21): the files the owner attached to a ``say`` on the page, taken from the page's
+"""网页上传的附件 (docs/web.md; data contract v21): the files the owner attached to a ``say`` on the page, taken from the page's
 /openapi in parts and saved in the topic's incoming_media, where a Feishu message's attachments are saved (app/app.py), so the turn's
 words list them as Feishu's do (core/attachments.py attachment_block: an image is 图片 N and reaches the model as an image, any other file is
 文件 N with its name) and the page shows them back as the turn's images (data contract v19).

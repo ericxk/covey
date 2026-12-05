@@ -1,7 +1,6 @@
-"""``covey ui`` (智能 UI, docs/configuration.md 智能 UI): ``guide`` prints how a ui block is written (assets/ui/guide.md);
+"""``covey ui`` (智能 UI, docs/usage.md 智能 UI): ``guide`` prints how a ui block is written (assets/ui/guide.md);
 ``check`` reads a spec the way the cards and the web page will (core/ui_spec.py parse) and says what is wrong, or prints
-the ```ui block to put in a reply with the numbers its metrics show at their inputs' defaults. ``COVEY_UI`` (default
-off) only tells the model about it (app/prompts.py); the command and the block work either way. Standard library only."""
+the ```ui block to put in a reply with the numbers its metrics show at their inputs' defaults. Standard library only."""
 from __future__ import annotations
 
 import argparse
@@ -10,15 +9,13 @@ import sys
 from pathlib import Path
 
 from covey.core import ui_spec
-from covey.core.process_env import env_flag
 
-SWITCH = "COVEY_UI"
 GUIDE = Path(__file__).resolve().parents[1] / "assets" / "ui" / "guide.md"
 
 
 def enabled() -> bool:
-    """Whether the model is told it can put a ui block in a reply (app/prompts.py)."""
-    return env_flag(SWITCH, False)
+    """智能 UI 默认对所有话题开启（app/prompts.py）。"""
+    return True
 
 
 def check(text) -> tuple:

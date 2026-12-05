@@ -14,7 +14,7 @@ from test_self_upgrade import STATUS, answered, upgrader_file
 from covey.app.panels import auto_upgrade, self_upgrade
 from covey.app.panels.auto_upgrade import AutoUpgrade
 from covey.app.panels.self_upgrade import SelfUpgrade
-from covey.core import quiet_hours
+from covey.core import butler_settings, quiet_hours
 
 ZONE = quiet_hours.ZONE
 
@@ -33,7 +33,7 @@ class Case(TestCase):
         self.logs, self.sent, self.busy, self.ok = [], [], "", True
         self.started = []
         self.status = dict(STATUS)
-        self.environ = {"COVEY_AUTO_UPGRADE": "05:00", "COVEY_QUIET_HOURS": "off"}
+        butler_settings.update(self.state, auto_upgrade="05:00", quiet_hours="off")
 
         def popen(argv, **kwargs):
             self.started.append(argv)
@@ -42,7 +42,7 @@ class Case(TestCase):
         self.upgrader = SelfUpgrade(self.state, self.logs.append, home=self.home, clock=lambda: self.now,
                                     run=lambda argv, **kw: answered(self.status)(argv, **kw), popen=popen)
         self.auto = AutoUpgrade(self.upgrader, busy=lambda: self.busy, notify=self.notify, log=self.logs.append,
-                                clock=lambda: self.now, environ=self.environ)
+                                clock=lambda: self.now)
 
     def notify(self, text):
         self.sent.append(text)
@@ -65,26 +65,25 @@ class Case(TestCase):
 
 class SwitchTests(TestCase):
     def test_only_a_time_turns_it_on(self):
-        for value, want in (("05:00", (5, 0)), ("5:30", (5, 30)), ("23:59", (23, 59)), ("", None), ("0", None),
-                            ("off", None), ("25:00", None), ("5", None)):
-            self.assertEqual(auto_upgrade.at({"COVEY_AUTO_UPGRADE": value}), want, value)
-        self.assertIsNone(auto_upgrade.at({}))
-        self.assertEqual(auto_upgrade.at({"LARK_BRIDGE_AUTO_UPGRADE": "06:15"}), (6, 15))  # The old spelling.
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp)
+            self.assertIsNone(auto_upgrade.at(state))
+            for value, want in (("05:00", (5, 0)), ("5:30", (5, 30)), ("23:59", (23, 59)), ("", None), ("0", None),
+                                ("off", None), ("25:00", None), ("5", None)):
+                butler_settings.update(state, auto_upgrade=value)
+                self.assertEqual(auto_upgrade.at(state), want, value)
 
-    def test_no_thread_without_the_switch(self):
+    def test_worker_is_always_started(self):
         app = SimpleNamespace()
-        with mock.patch.dict("os.environ", {}, clear=True):
-            self.assertEqual(auto_upgrade.targets(app), [])
-        with mock.patch.dict("os.environ", {"COVEY_AUTO_UPGRADE": "05:00"}, clear=True):
-            self.assertEqual([name for name, _ in auto_upgrade.targets(app)], ["auto-upgrade"])
+        self.assertEqual([name for name, _ in auto_upgrade.targets(app)], ["auto-upgrade"])
 
     def test_the_thread_ends_at_once_without_an_upgrader(self):
         with tempfile.TemporaryDirectory() as home:
             logs = []
             runtime = SimpleNamespace(log=logs.append, shutdown=mock.Mock(is_set=lambda: False))
-            with mock.patch.dict("os.environ", {"COVEY_AUTO_UPGRADE": "05:00", "COVEY_DATA_HOME": home}, clear=True):
+            with mock.patch.dict("os.environ", {"COVEY_DATA_HOME": home}, clear=True):
                 auto_upgrade.loop(SimpleNamespace(runtime=runtime), SimpleNamespace(state_dir=home))
-            self.assertTrue(any("no upgrade.json" in line for line in logs))
+            self.assertEqual(logs, [])
 
 
 class DayTests(Case):
@@ -203,7 +202,7 @@ class EndTests(Case):
         self.assertEqual(len(self.sent), 1)  # Asked once, never again.
 
     def test_quiet_hours_hold_the_message_and_an_uncertain_send_is_not_repeated(self):
-        self.environ["COVEY_QUIET_HOURS"] = "23:00-08:30"
+        butler_settings.update(self.state, quiet_hours="23:00-08:30")
         self.end_run(0)
         self.assertEqual(self.step(stamp(26, 5, 8)), auto_upgrade.DONE)
         self.assertEqual(self.sent, [])

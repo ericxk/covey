@@ -22,11 +22,9 @@ import threading
 from pathlib import Path
 
 from covey.core import file_cache
-from covey.core.process_env import env_flag
 from covey.core.state import read_object
 from covey.core.topics import topic_file
 
-SWITCH = "COVEY_AGENT_COMMAND"
 COMMAND = "/agent"
 FIELD = "answer_only"  # topic.json: true for a 直答话题.
 # What a client may put around a typed command (as core/app_manifest.py SLASH_INVISIBLE): zero-width and no-break spaces.
@@ -38,10 +36,8 @@ _cache_lock = threading.Lock()
 
 
 def enabled(environ=None) -> bool:
-    """Whether ``/agent …`` in a chat the bot is in opens a 直答话题: COVEY_AGENT_COMMAND set to anything but
-    0/off/false/no. Off unset: a deployment that takes the owner's ``/agent`` in every chat as the owner (an extension's
-    channel) would otherwise take the same message twice."""
-    return env_flag(SWITCH, False, environ)
+    """``/agent …`` in a chat the bot is in opens a 直答话题 by default."""
+    return True
 
 
 def request_of(text) -> str | None:

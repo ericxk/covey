@@ -43,18 +43,23 @@ for _name in [name for name in os.environ if (name.startswith("COVEY_") or name.
 # Nor do they reach Feishu: a Bridge's startup would try a direct connection and add the host to this
 # process's no_proxy (feishu/sdk.py lark_cli_direct). The tests of direct turn it on themselves.
 os.environ["COVEY_FEISHU_DIRECT"] = "0"
-os.environ["COVEY_AVATARS"] = "0"  # No test uploads an avatar to Feishu (covey/feishu/avatars.py); the tests of avatars switch it on.
+# No test uploads an avatar to Feishu (covey/feishu/avatars.py); the tests of avatars restore AVATAR_IMAGE_KEY.
+from covey.feishu import avatars as _avatars  # noqa: E402
+
+AVATAR_IMAGE_KEY = _avatars.image_key
+_avatars.image_key = lambda *a, **k: ""
 # The switches on unset (core/switches.py DEFAULTS, T813) are off here, as they were unset before: a test of a feature
 # switches it on itself, and tests/test_switches.py checks what each holds unset in an environment without them. A test
 # that clears the COVEY_ names puts these back (``UNSET_OFF``). The butler (COVEY_BUTLER, on unless 0) too: the tests were
 # written with it off unset (the private chat mode it once had, 私聊顶层的消息, read so); a test of it switches it on
 # (support/butler.py switch_on). So is COVEY_GROUP_CONTEXT, which reads the group's chat from Feishu (tests/test_group_context.py).
-UNSET_OFF = {"COVEY_BUTLER": "0", "COVEY_GROUP_CONTEXT": "0", "COVEY_PROJECT_TIDY": "off", "COVEY_PROJECT_UPGRADE": "off", "COVEY_DIGEST_TIMES": "off",
+UNSET_OFF = {"COVEY_BUTLER": "0", "COVEY_GROUP_CONTEXT": "0", "COVEY_PROJECT_TIDY": "off", "COVEY_PROJECT_UPGRADE": "off",
              **{name: "0" for name in ("COVEY_PROJECTS", "COVEY_PROJECT_AUTOWAKE", "COVEY_PROJECT_ASK", "COVEY_PROJECT_MEMORY",
                                        "COVEY_PROJECT_TRIAGE", "COVEY_TOPIC_FIRST", "COVEY_REVISIT", "COVEY_SCHEDULES",
                                        "COVEY_MEMORY", "COVEY_MEMORY_LEARN", "COVEY_KNOWLEDGE",
                                        "COVEY_PINNED_OVERVIEW", "COVEY_PINNED_TOPICS", "COVEY_DISPATCH_CARD",
-                                       "COVEY_BUTLER_TRACKS", "COVEY_BUTLER_RULES", "COVEY_WORKSPACE_GISTS")}}
+                                       "COVEY_BUTLER_TRACKS", "COVEY_BUTLER_RULES", "COVEY_WORKSPACE_GISTS",
+                                       "COVEY_COLLAB", "COVEY_DEVICES")}}
 os.environ.update(UNSET_OFF)
 
 # Old import paths of the modules moved into app/'s subpackages (covey/app/old_paths.py), as the Bridge and the task

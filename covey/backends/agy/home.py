@@ -82,7 +82,6 @@ import sys
 from covey.backends.agy import budget_hook, consult_hook  # Standard library only, run as scripts: only their names here.
 from covey.backends.agy.trajectory import left_out
 from covey.core import device_tools
-from covey.core import env as cenv
 from covey.core import home as covey_home
 from covey.core.agy_home import ScratchHome
 from covey.core.butler_tool_specs import HANDING, SECONDARY
@@ -115,7 +114,6 @@ RULES_BYTES = 23000  # Of one rules file: agy 1.5.18 cuts one at 24000 bytes, by
 PROTOCOL = "2025-06-18"
 # What a server's eager tools may take (``tool_size``). The butler's that work with topics take 14.7 KB with the
 # projects on; on 1.5.16 that and the others by name fit beside 62 skills (40 KB of them), all 21 eager did not.
-EAGER_ENV = "COVEY_AGY_EAGER_BYTES"
 EAGER_BYTES = 15000
 
 
@@ -166,9 +164,8 @@ def eager_names(tools, room) -> list:
 
 
 def eager_room(env) -> int:
-    """EAGER_BYTES, or COVEY_AGY_EAGER_BYTES of ``env`` when it is a whole number (0: every tool by name only)."""
-    value = str(cenv.get(EAGER_ENV, "", env) or "").strip()
-    return int(value) if value.isdigit() else EAGER_BYTES
+    """Byte budget for eager MCP tools."""
+    return EAGER_BYTES
 
 
 def agy_servers(config, env) -> tuple[dict, dict]:
@@ -578,9 +575,8 @@ class Homes:
         for server, names in missing.items():
             logging.getLogger(__name__).warning(
                 "agy left %d of the %s server's %d tools out of conversation %s: %s. agy fits a turn's skills and MCP "
-                "tools in one budget and drops the largest first; a lower %s lists more of them by name only "
-                "(backends/agy/home.py), fewer skills leave more room", len(names), server, len(home.listed[server]),
-                conversation, ", ".join(names), EAGER_ENV)
+                "tools in one budget and drops the largest first; fewer skills leave more room",
+                len(names), server, len(home.listed[server]), conversation, ", ".join(names))
 
     def close(self):
         home, self.home = self.home, None

@@ -1,6 +1,6 @@
-"""自托管网页工作台的准备和托管参数 (docs/web.md 自托管, docs/operations.md 服务托管): what ``COVEY_WEB_SELFHOST=1`` asks of the Manager
+"""自托管网页工作台的准备和托管参数 (docs/web.md 自托管, docs/operations.md 服务托管): what configuring ``COVEY_WEB_SELFHOST_DIR`` asks of the Manager
 (``wanted``, ``spec``: the command and environment of the page's own Node process) and the one-time preparation a person or
-./install runs (``prepare``): the open-interface key file, ``web.json`` and the switches to set in the service manifest.
+./install runs (``prepare``): the open-interface key file, ``web.json`` and the deployment settings to set in the service manifest.
 
 With ``COVEY_WEB_SELFHOST_PUBLIC`` (addresses) the page process also listens for HTTPS on a public port, with a self-signed certificate it
 makes itself or the owner's own (``spec``'s ``public``, ``ensure_cert``); ``check`` is the doctor's look at it all (service/doctor.py) and
@@ -38,7 +38,6 @@ from covey.core import env as cenv
 from covey.core import paths, web_backup, web_sync
 from covey.core.state import read_json, read_object, write_json
 
-ENV = "COVEY_WEB_SELFHOST"  # ``1``: the Manager runs the page's Node process; anything else, unset too: it does not.
 DIR_ENV = "COVEY_WEB_SELFHOST_DIR"  # The built page (web/dist-selfhost, node_modules beside it): server/selfhost/main.js in it is what runs.
 PORT_ENV = "COVEY_WEB_SELFHOST_PORT"
 DEFAULT_PORT = 18650
@@ -66,7 +65,8 @@ ENTRY = Path("server") / "selfhost" / "main.js"  # Not server/main.js beside it:
 
 
 def enabled(environ=None) -> bool:
-    return str(cenv.get(ENV, "", environ)).strip() == "1"
+    folder = str(cenv.get(DIR_ENV, "", environ) or "").strip()
+    return bool(folder) and Path(folder).is_absolute()
 
 
 def port_of(environ=None) -> int:
@@ -490,7 +490,7 @@ def prepare(data_home, port=DEFAULT_PORT, folder="", page_url="", *, public=(), 
     write_json(config, {**old, "base_url": f"http://127.0.0.1:{port}/openapi", "key_file": str(key), "push_seconds": 1, "poll_seconds": 1,
                         "page_url": page}, ensure_ascii=False, indent=2)
     os.chmod(config, 0o600)
-    switches = ["COVEY_WEB=1", f"COVEY_WEB_CONFIG={config}", f"{ENV}=1"]
+    switches = [f"COVEY_WEB_CONFIG={config}"]
     if folder:
         switches.append(f"{DIR_ENV}={folder}")
     if port != DEFAULT_PORT:
@@ -535,12 +535,12 @@ def public_lines(result) -> list:
 
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(prog="python3 -B -m covey.service.web_selfhost",
-                                     description="准备自托管网页工作台：开放接口密钥文件、web.json，并打印要在服务清单里设的开关")
+                                     description="准备自托管网页工作台：开放接口密钥文件、web.json，并打印要在服务清单里配置的部署参数")
     parser.add_argument("--data-root", help="数据根（默认 COVEY_DATA_HOME，没设时按代码目录推算）")
     parser.add_argument("--port", type=int, default=DEFAULT_PORT, help=f"网页进程监听的本机端口（默认 {DEFAULT_PORT}）")
     parser.add_argument("--page-url", default="", help="你在浏览器里打开网页的地址（写进 web.json 的 page_url，飞书卡片的「打开网页」按钮用它）；"
                         "默认 http://127.0.0.1:<端口>/，公网直连时是第一个公网地址，已有的 page_url 不给这个参数时保留")
-    parser.add_argument("--dir", default="", help="自托管构建产物目录（web/dist-selfhost，里面有 server/selfhost/main.js）；给了就写进要设的开关")
+    parser.add_argument("--dir", default="", help="自托管构建产物目录（web/dist-selfhost，里面有 server/selfhost/main.js）；给了就写进要配的部署参数")
     parser.add_argument("--public", default="", metavar="ADDR[,ADDR]", help="公网直连：网页另开 HTTPS 监听，用这些地址（IPv4、IPv6、域名，逗号分隔）访问；"
                         "auto 在终端里用本机的公网地址问一次确认")
     parser.add_argument("--public-port", type=int, default=DEFAULT_PUBLIC_PORT, help=f"公网 HTTPS 端口（默认 {DEFAULT_PUBLIC_PORT}）")
@@ -593,7 +593,7 @@ def main(argv=None) -> int:
     print(("已生成新的开放接口密钥文件：" if result["created_key"] else "密钥文件已存在，没有覆盖：") + result["key_file"])
     print("已写网页配置：" + result["config"])
     print("网页地址 page_url：" + result["page_url"] + "（飞书看板、手上的事、早晚汇总卡片上的「打开网页」按钮打开它；从别的设备访问时用 --page-url 改成那边能打开的地址）")
-    print("在服务清单里设这些开关，然后重新注册服务（docs/configuration.md「改开关三步」）：")
+    print("在服务清单里配上这些部署参数，然后重新注册服务（见 docs/configuration.md）：")
     for line in result["switches"]:
         print("  " + line)
     if not args.dir:

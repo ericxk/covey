@@ -177,8 +177,6 @@ def start_hub(state_dir, log):
     or cannot be had (said in one line, never in the way of the start)."""
     global _hub
     if not live_channel.enabled():
-        if live_channel.wanted_without_root():
-            log("live channel off: COVEY_LIVE_CHANNEL=1 needs COVEY_LOCK_ROOT (docs/runtime-locks.md)")
         return None
     try:
         hub = Hub(state_dir, log).start()

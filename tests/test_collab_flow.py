@@ -184,7 +184,7 @@ class StartTest(Case):
 
     def test_off_nothing_is_read_or_written(self):
         helper, integrator = self.topic("om_h"), self.topic("om_i")
-        with mock.patch.dict(os.environ, {turn_source.SWITCH: ""}):
+        with mock.patch.dict(os.environ, {turn_source.SWITCH: "0"}):
             self.end(self.root_turn(integrator, [{"to": self.label(helper), "question": "?"}]))
             self.assertEqual(self.flow.threads(), ())
         self.assertFalse((self.state / records.FOLDER).exists())
@@ -226,7 +226,7 @@ class ReceiverTest(Case):
         helper, integrator = self.topic("om_h"), self.topic("om_i")
         upsert_job_record(self.state, "om_busy", job_id=60, topic_id=helper, chat_id="chat", status="running",
                           message_id="om_busy")
-        with mock.patch.dict(os.environ, {"COVEY_COLLAB_QUEUE_SECONDS": "60", "COVEY_COLLAB_WINDOW_SECONDS": "120"}):
+        with mock.patch.object(collab, "QUEUE_SECONDS", 60), mock.patch.object(collab, "WINDOW_SECONDS", 120):
             ask = self.ask(helper, integrator)
             record = self.record()
             self.assertAlmostEqual(ask["deadline"] - ask["created_at"], 60, delta=1)

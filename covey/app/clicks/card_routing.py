@@ -99,8 +99,11 @@ class CardRouting:
         if admitted.owner and admitted.group:
             # A group sends no read receipts: the owner's message there reads its board (app/panels/group_boards.py).
             self.group_boards.owner_active(ctx, str(event.get('chat_id') or ''))
+        bot_mentioned = False
         if admitted.group:
+            before_strip = str(event.get('content') or '')
             event = access.strip(event)  # The prompt sees the text without the bot's @.
+            bot_mentioned = str(event.get('content') or '') != before_strip
             if not admitted.owner:
                 event = access.member_text(event)
             else:
@@ -119,6 +122,10 @@ class CardRouting:
             return
         if any(feature.handle_event(ctx, event, admitted.owner) for feature in self.extension_features
                if hasattr(feature, 'handle_event')):
+            inbound_ledger.note(ctx.state_dir, message_id, 'extension')
+            return
+        if any(feature.takes_agent_command(ctx, event, admitted.owner, bot_mentioned=bot_mentioned)
+               for feature in self.extension_features if hasattr(feature, 'takes_agent_command')):
             inbound_ledger.note(ctx.state_dir, message_id, 'extension')
             return
         agent = getattr(self, 'agent_command', None)

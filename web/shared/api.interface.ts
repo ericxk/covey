@@ -1310,6 +1310,10 @@ export interface SettingsConfigPage {
   /** v64：扩展自己的设置各一节（如公司扩展的任意会话 /agent：触发词、Harness、模型、思考预算）；改一行发 settings 的
    * {what: 'extension', section, row, value}，由那个扩展校验和保存。旧版 Covey 没有 */
   extensions?: SettingsExtensionSection[];
+  /** 提醒与汇总（早晚汇总、夜间免打扰）：写入 main-thread.json，保存即热生效 */
+  reminders?: SettingsRow[];
+  /** 定时自动升级（每天几点检查并更新）：写入 main-thread.json，由「更新」页签渲染 */
+  auto_upgrade?: SettingsRow;
 }
 /** v64：扩展设置的一行。text 是文字框（失焦或回车保存），select 在 options 里选一项（选了就保存） */
 export interface SettingsExtensionRow {
@@ -1480,6 +1484,8 @@ export interface SettingsProxyPage {
   qr?: { state: 'starting' | 'waiting' | 'ok' | 'failed'; at: number; until?: number; image?: string; words?: string };
   problems: string[];
   rows: SettingsRow[];
+  /** 代答发前检查模式（count / hold / off）：写入 proxy/settings.json */
+  reply_check?: SettingsRow;
   contacts: SettingsProxyContact[];
 }
 /* ---- v17：开新话题（settings.launch；页面用 outbox kind=launch 发，payload = LaunchPayload） ---- */

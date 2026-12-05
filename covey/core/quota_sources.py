@@ -34,14 +34,12 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from covey.core import env as cenv
 from covey.core import quota
 from covey.core.file_lock import file_lock
 from covey.core.process import kill_group
 from covey.core.paths import data_home
 from covey.core.state import ensure_private_dir
 
-SWITCH = "COVEY_QUOTA"  # On unset; 0, off, false or no turns every quota source off.
 CONFIG_FILE = "quota-sources.json"  # Under the data home.
 INTERVAL, MIN_INTERVAL = 300, 60  # Seconds between reads of a source.
 TIMEOUT, MAX_TIMEOUT = 30, 120
@@ -76,7 +74,7 @@ class Source:
 
 
 def enabled(environ=None) -> bool:
-    return str(cenv.get(SWITCH, "1", environ) or "1").strip().lower() not in ("0", "off", "false", "no")
+    return True
 
 
 def config_path() -> Path:

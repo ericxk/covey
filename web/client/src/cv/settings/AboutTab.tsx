@@ -1,15 +1,15 @@
 import React from 'react';
 import type { SettingsAbout, SettingsAboutFeature } from '@shared/api.interface';
-import { aboutGroups, codeParts, switchCommand, type AboutGroup } from '../about';
+import { aboutGroups, codeParts, type AboutGroup } from '../about';
 
-/** 一行说明，里面的开关名放等宽字（不混进标题） */
+/** 一行说明，里面的环境变量/参数名放等宽字（不混进标题） */
 const Line: React.FC<{ text: string }> = ({ text }) => (
   <>{codeParts(text).map((p, i) => (p.code ? <code key={i} className="mono">{p.text}</code> : <React.Fragment key={i}>{p.text}</React.Fragment>))}</>
 );
 
-/** 一项功能：开着的写好处，下面一行写细节和它读的开关；没开的整行变淡，下面一行写怎么开（同卡片）。开没开不另画一列：组名上写了开着几项，开着的排在前 */
+/** 一项功能：开着的写好处和细节；没开的整行变淡，下面一行写原因或开启入口（同卡片）。开没开不另画一列：组名上写了开着几项，开着的排在前 */
 const FeatureRow: React.FC<{ f: SettingsAboutFeature }> = ({ f }) => {
-  const sub: string = f.on ? [f.line, f.switch ? `开关 ${f.switch}` : ''].filter(Boolean).join(' · ') : f.line ? `没开：${f.line}` : '没开';
+  const sub: string = f.on ? f.line : f.line ? `没开：${f.line}` : '没开';
   return (
     <div className={`st-item ab-f${f.on ? '' : ' off'}`} data-testid="about-feature">
       <div className="st-item-t">
@@ -68,8 +68,7 @@ export const AboutTab: React.FC<{ about: SettingsAbout | null }> = ({ about }) =
         </div>
       </section>
       <section className="st-sec">
-        <p className="st-note">这一页只读。开关写在服务清单里，改一个：在服务正在运行的代码目录里跑下面这条，先带着 --dry-run 看会改什么，没问题再去掉它跑一次，刷新这一页看；想一次打开演示用的一组，把“开关=值”换成 --preset showcase。</p>
-        <pre className="ab-cmd mono" data-testid="about-cmd">{switchCommand(about)}</pre>
+        <p className="st-note">这一页只读。核心功能已默认开启；早晚汇总、免打扰、自动升级、代答等个人习惯可在本页对应设置项里调整。</p>
       </section>
     </div>
   );

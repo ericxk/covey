@@ -10,6 +10,7 @@ from unittest import mock
 
 import support  # Puts the repository on the path.
 from covey.app.panels import quota_return
+from covey.core import butler_settings
 from covey.core.jobs import upsert_job_record
 
 del support
@@ -33,7 +34,7 @@ class ReturnTest(unittest.TestCase):
             messenger=SimpleNamespace(send_message=self.send), voice=SimpleNamespace(safe_key=lambda key: key))
         self.ctx = SimpleNamespace(state_dir=self.state, profile="p")
         quota_return._last.clear()
-        self.enterContext(mock.patch.dict("os.environ", {"COVEY_QUIET_HOURS": "off"}))  # Whatever the hour the suite runs at.
+        butler_settings.update(self.state, quiet_hours="off")  # Whatever the hour the suite runs at.
         patch = mock.patch("covey.app.panels.quota_return.quota_sources.enabled", return_value=True)
         patch.start()
         self.addCleanup(patch.stop)
@@ -118,11 +119,11 @@ class ReturnTest(unittest.TestCase):
 
     def test_the_quiet_hours_hold_it_until_morning(self):
         self.register(1)  # The reset is at 00:00 Shanghai time.
-        with mock.patch.dict("os.environ", {"COVEY_QUIET_HOURS": "23:00-08:30"}):
-            self.assertEqual(self.look(RESET + 10), "")
-            self.assertEqual(self.look(RESET + 8 * 3600), "")
-            self.assertEqual(self.sent, [])
-            self.assertNotEqual(self.look(RESET + 8.6 * 3600), "")
+        butler_settings.update(self.state, quiet_hours="23:00-08:30")
+        self.assertEqual(self.look(RESET + 10), "")
+        self.assertEqual(self.look(RESET + 8 * 3600), "")
+        self.assertEqual(self.sent, [])
+        self.assertNotEqual(self.look(RESET + 8.6 * 3600), "")
         self.assertEqual(len(self.sent), 1)
 
     def test_a_newer_task_or_a_retry_the_owner_clicked_says_nothing(self):

@@ -671,27 +671,13 @@ class ServiceTest(InstallerCase):
         ins.app_id, ins.workdir, ins.working = "cli_fake", self.root / "work", ["codex"]
         self.assertEqual("1", ins.fingerprint(self.data / "harnesses.json")["settings"]["LARK_BRIDGE_PINNED_TOPICS"])  # Fingerprints keep the old spelling (core/env.py canonical).
 
-    def test_a_new_service_gets_the_install_switches_and_showcase_the_demo_set_on_top(self):
+    def test_a_new_service_writes_no_feature_switches_and_installs_sdk(self):
         ins, _ = self.start()
-        self.assertEqual({key: cenv.get(key, None, ins.env) for key in switches.SHOWCASE},
-                         {key: switches.INSTALL.get(key) for key in switches.SHOWCASE})
-        self.assertIsNone(cenv.get("COVEY_REVISIT", None, ins.env))  # 到点回来看, 记忆 ... are on unset (T813).
-        ins, ran = self.start(False, 0, "--showcase")  # Registered (the service is not up) with the 演示套餐.
-        self.assertEqual(2, len(ran))
-        self.assertEqual({key: cenv.get(key, None, ins.env) for key in switches.SHOWCASE}, switches.SHOWCASE)
-        report = {"changed": {"LARK_BRIDGE_COLLAB": {"from": None, "to": "1"}}}
-        with mock.patch.object(installer, "change_settings", return_value=report) as changed:
-            ins, ran = self.start(True, 0, "--showcase")  # Running unchanged: only its manifest's switches change.
-        self.assertEqual([], ran)
-        changed.assert_called_once_with(self.data / "bridge-services", self.data / "harness-cli_fake", {}, preset="showcase")
-        self.assertIn("演示套餐打开了 1 个开关", self.text())
-        with mock.patch.object(installer, "change_settings", side_effect=ValueError("job #3 (running) would be interrupted")):
-            ins, ran = self.start(True, 0, "--showcase")
-        self.assertIn("演示套餐没打开（job #3 (running) would be interrupted）", "\n".join(ins.leftovers))
-        ins = self.make("--showcase", env=self.env(COVEY_DIGEST_TIMES="10:00", COVEY_COLLAB="0"))
-        ins.default_switches()  # What the shell set stays, as with the install switches.
-        self.assertEqual(("10:00", "0", "sdk"), tuple(cenv.get(key, None, ins.env)
-                                                  for key in ("COVEY_DIGEST_TIMES", "COVEY_COLLAB", "COVEY_CARD_TRANSPORT")))
+        self.assertIsNone(cenv.get("COVEY_REVISIT", None, ins.env))
+        self.assertIsNone(cenv.get("COVEY_COLLAB", None, ins.env))
+        self.assertIsNone(cenv.get("COVEY_EVENT_TRANSPORT", None, ins.env))
+        self.assertIsNone(cenv.get("COVEY_CARD_TRANSPORT", None, ins.env))
+        self.assertNotIn("--showcase", installer.parser().format_help())
 
     def test_the_checkout_is_precompiled_before_registering_even_when_nothing_else_changed(self):
         self.start()
@@ -820,19 +806,16 @@ class SwitchesTest(InstallerCase):
     def settled(self, *argv, **shell):
         ins = self.make(*argv, env=self.env(**shell))
         ins.app_id = "cli_fake"
-        ins.settle_switches()
+        ins.settle_environment()
         return lambda name: cenv.get(name, None, ins.env), ins
 
-    def test_the_app_is_checked_against_the_switches_the_new_service_starts_with(self):
+    def test_the_app_is_checked_against_the_service_environment(self):
         (self.fake / "phone").touch()
         self.lacking.clear()
         self.assertEqual(0, self.make("--no-start", interactive=True).run())
         seen = self.surveyed[0]
-        self.assertIsNone(cenv.get("COVEY_PINNED_TOPICS", None, seen))  # On unset: the read event is asked for (T813).
-        self.surveyed.clear()
-        self.assertEqual(0, self.make("--no-start", "--showcase", interactive=True).run())
-        seen = self.surveyed[0]  # The menu 看板, the Pin scopes and the read event are asked for in the one scan.
-        self.assertEqual({name: cenv.get(name, None, seen) for name in switches.SHOWCASE}, switches.SHOWCASE)
+        self.assertIsNone(cenv.get("COVEY_PINNED_TOPICS", None, seen))
+        self.assertIsNone(cenv.get("COVEY_COLLAB", None, seen))
 
     def test_a_rerun_keeps_the_registered_settings_adds_no_new_default_and_the_shell_wins(self):
         self.registered({"PATH": "/absolute/bin", "HTTPS_PROXY": "http://proxy.example.invalid:3128",
@@ -845,14 +828,8 @@ class SwitchesTest(InstallerCase):
         self.assertNotIn("HTTPS_PROXY", ins.env)  # The proxy and PATH are this run's own.
         self.assertNotEqual(ins.env["PATH"], "/absolute/bin")
         before = dict(ins.env)
-        ins.settle_switches()
+        ins.settle_environment()
         self.assertEqual(ins.env, before)
-        get, ins = self.settled("--showcase", COVEY_DIGEST_TIMES="08:00", COVEY_COLLAB="0")
-        # The 演示套餐 (the SDK and 协作 since T813) turns on what the manifest lacks or has off; what this shell sets wins,
-        # and what the manifest set off of the rest stays off.
-        self.assertEqual(("0", "08:00", "0", None, "/absolute/kb"),
-                         tuple(get(name) for name in ("COVEY_MEMORY", "COVEY_DIGEST_TIMES", "COVEY_COLLAB",
-                                                      "COVEY_PINNED_TOPICS", "COVEY_HISTORY_CMD")))
 
     def test_registering_again_starts_from_the_registered_settings(self):
         self.registered({"LARK_BRIDGE_HISTORY_CMD": "/absolute/kb", "LARK_BRIDGE_REVISIT": "0"})
@@ -876,37 +853,34 @@ class FeishuSdkTest(InstallerCase):
     def settled(self, *argv, **shell):
         ins = self.make(*argv, env=self.env(**shell))
         ins.app_id = "cli_fake"
-        ins.settle_switches()
+        ins.settle_environment()
         return ins
 
-    def test_the_install_set_has_the_sdk_switches_and_they_need_the_feishu_sdk_extra(self):
-        self.assertEqual({key: switches.INSTALL[key] for key in switches.SDK_SWITCHES},
-                         {"COVEY_EVENT_TRANSPORT": "sdk", "COVEY_CARD_TRANSPORT": "sdk"})
+    def test_the_sdk_requirements_match_the_feishu_sdk_extra(self):
         text = (Path(__file__).resolve().parents[1] / "pyproject.toml").read_text()
         extra = re.search(r'^feishu-sdk = \[(.*)\]$', text, re.M).group(1)
         self.assertEqual(tuple(re.findall(r'"([^"]+)"', extra)), installer.SDK_REQUIREMENTS)
 
-    def test_a_new_service_is_on_the_sdk_where_it_imports(self):
+    def test_a_new_service_installs_the_sdk_without_writing_transport_switches(self):
         ins = self.settled()
-        self.assertEqual((cenv.get("COVEY_EVENT_TRANSPORT", None, ins.env), cenv.get("COVEY_CARD_TRANSPORT", None, ins.env)),
-                         ("sdk", "sdk"))
+        self.assertIsNone(cenv.get("COVEY_EVENT_TRANSPORT", None, ins.env))
+        self.assertIsNone(cenv.get("COVEY_CARD_TRANSPORT", None, ins.env))
 
-    def test_without_the_sdk_the_events_and_cards_stay_on_lark_cli(self):
+    def test_without_the_sdk_no_transport_switches_are_written(self):
         self.sdk_ok = False
         ins = self.settled()
         self.assertIsNone(cenv.get("COVEY_EVENT_TRANSPORT", None, ins.env))
         self.assertIsNone(cenv.get("COVEY_CARD_TRANSPORT", None, ins.env))
-        self.assertIsNone(cenv.get("COVEY_PROJECTS", None, ins.env))  # On unset: never written (T813).
+        self.assertIsNone(cenv.get("COVEY_PROJECTS", None, ins.env))
 
-    def test_the_shell_wins_and_a_registered_service_gets_no_new_default(self):
-        ins = self.settled(COVEY_EVENT_TRANSPORT="cli")
-        self.assertEqual(cenv.get("COVEY_EVENT_TRANSPORT", None, ins.env), "cli")
+    def test_a_registered_service_keeps_registered_settings_without_reinstalling_sdk(self):
         from covey.service.manager import register
         state = self.data / "harness-cli_fake"
         state.mkdir(parents=True, exist_ok=True)
         register(self.data / "bridge-services", state, [sys.executable, "-B", "/absolute/release/bin/covey_bridge.py"],
-                 workdir=self.root, environment={"LARK_BRIDGE_PROJECTS": "1"}, health_timeout=90)
+                 workdir=self.root, environment={"LARK_BRIDGE_HISTORY_CMD": "/absolute/kb"}, health_timeout=90)
         ins = self.settled()
+        self.assertEqual(cenv.get("COVEY_HISTORY_CMD", None, ins.env), "/absolute/kb")
         self.assertIsNone(cenv.get("COVEY_EVENT_TRANSPORT", None, ins.env))
 
     def fake_python(self, has_after_pip=True):
@@ -943,8 +917,9 @@ esac
         self.fake_python(has_after_pip=False)
         ins = self.real_check()
         self.assertFalse(ins.feishu_sdk())
-        self.assertIn("照旧用 lark-cli", self.text())
-        self.assertIn("COVEY_EVENT_TRANSPORT=sdk", self.text())
+        self.assertIn("收消息和写卡片先用 lark-cli", self.text())
+        self.assertIn("自动切到 SDK", self.text())
+        self.assertNotIn("COVEY_EVENT_TRANSPORT", self.text())
 
 
 class UpgraderTest(InstallerCase):
@@ -1199,39 +1174,27 @@ class ClosingTest(InstallerCase):
             return "\n".join(ins.closing_lines())
 
     def test_a_new_service_names_its_places_its_features_and_the_commands_for_more(self):
-        self.registered({cenv.spellings(key)[-1]: value for key, value in switches.INSTALL.items()})
+        self.registered({})
         text = self.closing()
         state = self.data / "harness-cli_fake"
         for words in (f"数据根      {self.data}", f"状态目录    {state}（日志 {state / 'bridge.log'}）",
                       f"主目录      {self.root / 'work'}",
-                      "已经开着：管家、专项（叫醒负责人、停住问你、专项记忆、话题优先）、整理专项（只提议）、"
-                      "到点回来看、记忆、知识条目、置顶的「手上的事」、话题看板、早晚汇总（09:30、21:30）、管家同时做几件事、派发卡、"
-                      "飞书 SDK 收消息（收下先落盘，重启不丢）、飞书 SDK 写卡片",
-                      f"演示套餐  python3 -B bin/covey_service.py set --state-dir {state} --preset showcase",
-                      "--dry-run COVEY_DIGEST_TIMES=09:30,21:30", "docs/configuration.md「开关速查」", "python3 -B bin/covey_doctor.py",
-                      "scripts/upgrade.sh"):
+                      "默认已开：管家、专项与整理、记忆与知识条目、到点回来看与定时、跨模型协作、多设备、置顶手上的事与话题看板、早晚汇总（可在网页设置调整）",
+                      "./install --web",
+                      "个人习惯（早晚汇总时间、免打扰时段、自动升级）在网页「设置」里改；部署参数见 docs/configuration.md",
+                      "python3 -B bin/covey_doctor.py", "scripts/upgrade.sh"):
             self.assertIn(words, text)
+        self.assertNotIn("--preset showcase", text)
+        self.assertNotIn("开关速查", text)
 
-    def test_the_demo_set_on_is_not_offered_again_and_codex_alone_has_no_butler(self):
-        self.registered({cenv.spellings(key)[-1]: value for key, value in switches.SHOWCASE.items()})
+    def test_codex_alone_names_its_butler_and_never_offers_showcase(self):
+        self.registered({})
         text = self.closing(working=("codex",))
         self.assertNotIn("--preset showcase", text)
-        self.assertNotIn("管家、", text)
-        for words in ("协作（开发中）", "置顶的「手上的事」", "话题看板", "早晚汇总（09:30、21:30）", "管家同时做几件事", "派发卡"):
-            self.assertIn(words, text)
-        self.registered({"LARK_BRIDGE_PROJECTS": "0", "LARK_BRIDGE_PROJECT_ASK": "1", "LARK_BRIDGE_MAIN_THREAD": "0",
-                         "LARK_BRIDGE_REVISIT": "0"})
-        on = next(line for line in self.closing().splitlines() if line.startswith("已经开着："))
-        # The butler off, projects off (an extra of theirs alone is no feature, nor is 整理专项), 到点回来看 set off.
-        self.assertTrue(on.startswith("已经开着：记忆、"), on)
-        self.assertNotIn("专项", on)
-
-    def test_every_switch_the_install_or_the_demo_set_writes_has_its_words(self):
-        self.assertEqual(set(switches.SHOWCASE) - set(installer.SWITCH_WORDS), set())
-        self.assertEqual(set(installer.PROJECT_PARTS) - set(switches.DEFAULTS), set())
+        self.assertIn("默认已开：管家（Codex）、专项与整理", text)
 
     def test_the_lines_come_after_what_is_left_and_before_the_call_to_action(self):
-        self.registered({"LARK_BRIDGE_REVISIT": "1"})
+        self.registered({})
         ins = self.make()
         ins.app_id = "cli_fake"
         ins.leftovers.append("飞书应用还缺 看板")
@@ -1243,7 +1206,7 @@ class ClosingTest(InstallerCase):
             self.assertEqual(0, ins.run())
         self.assertEqual(self.lines[-1], "\n完成。去飞书私聊刚建的机器人发一句话。")
         self.assertLess(self.lines.index("还差：飞书应用还缺 看板"), self.lines.index("装在这里："))
-        self.assertTrue([line for line in self.lines if line.startswith("已经开着：") and "、到点回来看、" in line], self.lines)
+        self.assertTrue([line for line in self.lines if line.startswith("默认已开：") and "到点回来看与定时" in line], self.lines)
         self.lines.clear()
         ins = self.make("--no-start")
         ins.app_id = "cli_fake"
@@ -1314,7 +1277,7 @@ class ServiceEnvTest(InstallerCase):
         for up in (False, True):  # Registered now, or running with nothing changed.
             with self.subTest(up=up):
                 ins = self.ready()
-                ins.settle_switches()
+                ins.settle_environment()
                 config = self.data / "harnesses.json"
                 (self.data / "install.json").write_text(json.dumps(ins.fingerprint(config)) if up else "{}")
                 with mock.patch.object(installer.Installer, "run_logged", return_value=(0, "")) as ran, \
@@ -1358,7 +1321,7 @@ class WithoutClaudeTest(InstallerCase):
         register(self.data / "bridge-services", self.state, [sys.executable, "-B", "/absolute/release/bin/covey_bridge.py"],
                  workdir=self.root, environment=environment, health_timeout=90)
 
-    def start(self, *argv, working=("codex",), up=False, changed=None):
+    def start(self, *argv, working=("codex",), up=False):
         ins = self.make(*argv)
         ins.app_id, ins.workdir, ins.working = "cli_fake", self.root / "work", list(working)
         (self.data / "tmp").mkdir(parents=True, exist_ok=True)
@@ -1369,22 +1332,17 @@ class WithoutClaudeTest(InstallerCase):
             return 0, ""
         with mock.patch.object(installer.Installer, "run_logged", side_effect=run_logged), \
                 mock.patch.object(installer.Installer, "service_up", return_value=up), \
-                mock.patch.object(installer.Installer, "precompile"), \
-                mock.patch.object(installer, "change_settings", return_value={"changed": changed or {}}) as self.changed:
+                mock.patch.object(installer.Installer, "precompile"):
             ins.start_service(self.data / "harnesses.json")
         return ins
 
-    def switches_of(self, ins):
-        return {key: cenv.get(key, None, ins.env) for key in switches.SHOWCASE}
-
-    def test_a_new_service_without_claude_code_gets_its_butler_on_the_first_that_works_and_every_switch(self):
+    def test_a_new_service_without_claude_code_gets_its_butler_on_the_first_that_works(self):
         for working, butler, title in ((("codex",), "codex", "Codex"), (("agy",), "agy", "Antigravity"),
                                        (("agy", "codex"), "codex", "Codex")):
             with self.subTest(working=working):
                 shutil.rmtree(self.data, ignore_errors=True)
                 self.lines.clear()
-                ins = self.start(working=working)
-                self.assertEqual(self.switches_of(ins), {key: switches.INSTALL.get(key) for key in switches.SHOWCASE})
+                self.start(working=working)
                 self.assertEqual(json.loads(butler_settings.path(self.state).read_text()), {"harness": butler})
                 self.assertEqual(self.order, [("service-install", False), ("bootstrap", True)])  # Before the first start.
                 self.assertIn(f"Claude Code 没调通：管家用 {title}；专项、整理专项照常开，负责人和辅助模型也用 {title}",
@@ -1396,8 +1354,7 @@ class WithoutClaudeTest(InstallerCase):
             with self.subTest(working=working):
                 shutil.rmtree(self.data, ignore_errors=True)
                 self.lines.clear()
-                ins = self.start(working=working)
-                self.assertEqual(self.switches_of(ins), {key: switches.INSTALL.get(key) for key in switches.SHOWCASE})
+                self.start(working=working)
                 self.assertFalse(butler_settings.path(self.state).exists())
                 self.assertNotIn("Claude Code 没调通", self.text())
 
@@ -1407,30 +1364,13 @@ class WithoutClaudeTest(InstallerCase):
             with self.subTest(working=working):
                 self.assertEqual(installer.butler_preset(working), want)
 
-    def test_without_claude_code_showcase_turns_on_the_whole_demo_set(self):
-        ins = self.start("--showcase")
-        self.assertEqual(self.switches_of(ins), dict(switches.SHOWCASE))
-        self.registered({"LARK_BRIDGE_REVISIT": "1", "LARK_BRIDGE_PROJECTS": "0"})
-        (self.data / "install.json").write_text("{}")
-        ins = self.start("--showcase")  # Registered, down: registers again with the demo set; 专项, set off, stays off.
-        self.assertEqual((cenv.get("COVEY_PROJECTS", None, ins.env), cenv.get("COVEY_PROJECT_TIDY", None, ins.env),
-                          cenv.get("COVEY_COLLAB", None, ins.env)), ("0", None, "1"))
-        fingerprint = ins.fingerprint(self.data / "harnesses.json")
-        (self.data / "install.json").write_text(json.dumps(fingerprint))
-        self.registered({"LARK_BRIDGE_REVISIT": "1", "LARK_BRIDGE_PROJECTS": "0"})
-        ins = self.make("--showcase")
-        ins.app_id, ins.workdir, ins.working = "cli_fake", self.root / "work", ["codex"]
-        with mock.patch.object(installer, "change_settings", return_value={"changed": {}}) as changed:
-            ins.showcase_running()  # Running unchanged: the preset in its manifest, nothing kept back.
-        changed.assert_called_once_with(self.data / "bridge-services", self.state, {}, preset="showcase")
-
-    def test_a_rerun_keeps_the_switches_and_the_butler_s_harness_the_owner_has(self):
-        self.registered({"LARK_BRIDGE_PROJECTS": "1", "LARK_BRIDGE_MEMORY": "0"})
+    def test_a_rerun_keeps_the_settings_and_the_butler_s_harness_the_owner_has(self):
+        self.registered({"LARK_BRIDGE_HISTORY_CMD": "/absolute/kb", "LARK_BRIDGE_MEMORY": "0"})
         butler_settings.path(self.state).write_text(json.dumps({"mode": "agent", "harness": "claude"}))
         (self.data / "install.json").write_text("{}")
         ins = self.start()  # Only Codex now, registered already: registers again from what it has.
-        self.assertEqual((cenv.get("COVEY_PROJECTS", None, ins.env), cenv.get("COVEY_MEMORY", None, ins.env),
-                          cenv.get("COVEY_REVISIT", None, ins.env)), ("1", "0", None))
+        self.assertEqual((cenv.get("COVEY_HISTORY_CMD", None, ins.env), cenv.get("COVEY_MEMORY", None, ins.env),
+                          cenv.get("COVEY_REVISIT", None, ins.env)), ("/absolute/kb", "0", None))
         self.assertEqual(json.loads(butler_settings.path(self.state).read_text()), {"mode": "agent", "harness": "claude"})
         self.assertNotIn("管家用 Codex", self.text())
         self.assertTrue(butler_settings.preset_harness(self.state, "codex") is False)  # A Harness chosen stays.
@@ -1488,39 +1428,27 @@ class WithoutClaudeTest(InstallerCase):
         with mock.patch.object(Path, "cwd", return_value=installer.REPO_ROOT):
             return "\n".join(ins.closing_lines())
 
-    def test_the_closing_lines_say_what_the_butler_runs_on_and_how_to_turn_projects_on_where_they_are_off(self):
-        installed = {cenv.spellings(key)[-1]: value for key, value in switches.INSTALL.items()}
-        state = self.state
-        turn_on = " ".join(f"{key}={switches.DEFAULTS[key]}" for key in installer.PROJECT_SWITCHES)
-        command = f"python3 -B bin/covey_service.py set --state-dir {state} {turn_on}"
-        text = self.closing(("codex",), installed, butler="codex")
-        for words in ("已经开着：管家（Codex）、专项（", "Claude Code 没调通：管家用 Codex，专项的负责人和整理专项、同时做几件事的"
+    def test_the_closing_lines_say_what_the_butler_runs_on(self):
+        text = self.closing(("codex",), {}, butler="codex")
+        for words in ("默认已开：管家（Codex）、专项与整理", "Claude Code 没调通：管家用 Codex，专项的负责人和整理专项、同时做几件事的"
                       "辅助模型也用它", "装好并登录 Claude Code 以后：重新运行 ./install（它会把 Claude Code 加进启用的 Harness）；"
-                      "想让管家用它，在「设置」→「模型」的管家一段换成 Claude Code", "--preset showcase"):
+                      "想让管家用它，在「设置」→「模型」的管家一段换成 Claude Code"):
             self.assertIn(words, text)
-        self.assertNotIn("（不含专项）", text)
-        self.assertNotIn(command, text)  # 专项 is on: nothing to turn on.
+        self.assertNotIn("--preset showcase", text)
         self.assertNotIn("Claude Code 这次：", text)
-        text = self.closing(("codex",), installed, butler="codex", reasons={"claude": "没装（PATH 里没有 claude 命令）"})
+        text = self.closing(("codex",), {}, butler="codex", reasons={"claude": "没装（PATH 里没有 claude 命令）"})
         self.assertIn("辅助模型也用它\n    Claude Code 这次：没装（PATH 里没有 claude 命令）\n装好并登录 Claude Code 以后", text)
-        text = self.closing(("agy",), installed)  # No Harness named: the butler follows what works, Antigravity here.
-        self.assertIn("已经开着：管家（Antigravity）", text)
+        text = self.closing(("agy",), {})  # No Harness named: the butler follows what works, Antigravity here.
+        self.assertIn("默认已开：管家（Antigravity）", text)
         self.assertIn("Claude Code 没调通：管家用 Antigravity", text)
-        older = {**installed, **{cenv.spellings(name)[-1]: "0" for name in installer.PROJECT_SWITCHES}}
-        text = self.closing(("codex",), older, butler="codex")  # An older release installed it with Codex only: set off.
-        self.assertIn(f"；专项和整理专项没开，要开：{command}", text)
-        self.assertNotIn("专项（", text.split("Claude Code 没调通")[0])
-        text = self.closing(("claude", "codex"), older, butler="codex")  # Claude Code installed since.
+        text = self.closing(("claude", "codex"), {}, butler="codex")  # Claude Code installed since.
         self.assertIn("Claude Code 能用了：管家用的是 Codex，想换在飞书「设置」→「模型」的管家一段改", text)
-        self.assertIn(command, text)
-        self.assertIn("--preset showcase", text)
-        text = self.closing(("claude", "codex"), installed)  # Claude Code's own butler: nothing said.
+        text = self.closing(("claude", "codex"), {})  # Claude Code's own butler: nothing said.
         self.assertNotIn("Claude Code 能用了", text)
         self.assertNotIn("Claude Code 没调通", text)
-        self.assertIn("已经开着：管家、专项（", text)
+        self.assertIn("默认已开：管家、专项与整理", text)
 
-    def test_the_project_switches_and_the_butler_file(self):
-        self.assertEqual(set(installer.PROJECT_SWITCHES) - set(switches.DEFAULTS), set())
+    def test_the_butler_file_preset(self):
         self.assertFalse(hasattr(switches, "NEEDS_CLAUDE") or hasattr(switches, "without_claude"))
         self.state.mkdir(parents=True)
         butler_settings.path(self.state).write_text(json.dumps({"model": "gpt-x", "topic_defaults": {"run_mode": "direct"}}))
@@ -1578,7 +1506,7 @@ class WebTest(InstallerCase):
         self.prepared.append((data, kwargs))
         names = kwargs.get("public") or []
         result = {"page_url": f"https://{names[0]}:18443/" if names else "http://127.0.0.1:18650/", "config": "x",
-                  "switches": ["COVEY_WEB=1", "COVEY_WEB_CONFIG=/absolute/web.json", "COVEY_WEB_SELFHOST=1",
+                  "switches": ["COVEY_WEB_CONFIG=/absolute/web.json",
                                f"COVEY_WEB_SELFHOST_DIR={kwargs['folder']}"] + ([f"COVEY_WEB_SELFHOST_PUBLIC={','.join(names)}"] if names else []),
                   "public": {"names": names} if names else None, "open_ports": [18443] if names else [],
                   "fingerprint": "AB:CD:EF" if names else ""}
@@ -1613,7 +1541,6 @@ class WebTest(InstallerCase):
         ins.finish_web()
         self.assertEqual([(self.data, {"folder": str(self.folder() / "dist-selfhost"), "port": web_selfhost.DEFAULT_PORT})],
                          self.prepared)
-        self.assertEqual("1", cenv.get("COVEY_WEB_SELFHOST", None, ins.env))
         self.assertEqual(str(self.folder() / "dist-selfhost"), cenv.get("COVEY_WEB_SELFHOST_DIR", None, ins.env))
         self.assertEqual([], ins.leftovers)
         self.assertIn("web-build.log", self.text())
@@ -1728,9 +1655,10 @@ class WebTest(InstallerCase):
         ins.choose_web()
         ran = self.register(ins)  # start_service waits for the build, then registers.
         self.assertEqual(1, len(self.prepared))
-        self.assertEqual("1", cenv.get("COVEY_WEB_SELFHOST", None, ins.env))
+        self.assertEqual(str(self.folder() / "dist-selfhost"), cenv.get("COVEY_WEB_SELFHOST_DIR", None, ins.env))
         self.assertEqual(["service-install", "bootstrap"], [n for n, _ in ran])
-        self.assertIn("1", [v for k, v in ins.fingerprint(self.data / "harnesses.json")["settings"].items() if k.endswith("WEB_SELFHOST")])
+        self.assertIn(str(self.folder() / "dist-selfhost"),
+                      [v for k, v in ins.fingerprint(self.data / "harnesses.json")["settings"].items() if k.endswith("WEB_SELFHOST_DIR")])
 
     def test_a_build_that_does_not_end_is_stopped_after_the_time_and_one_that_is_interrupted_is_stopped_as_a_group(self):
         import signal
@@ -1756,7 +1684,8 @@ class WebTest(InstallerCase):
         state = self.data / "harness-cli_fake"
         state.mkdir(parents=True)
         register(self.data / "bridge-services", state, [sys.executable, "-B", "/absolute/release/bin/covey_bridge.py"],
-                 workdir=self.root, environment={"LARK_BRIDGE_WEB_SELFHOST": "1", "LARK_BRIDGE_WEB": "1"}, health_timeout=90)
+                 workdir=self.root, environment={"LARK_BRIDGE_WEB_SELFHOST_DIR": str(self.folder() / "dist-selfhost"),
+                                                 "LARK_BRIDGE_WEB_CONFIG": "/absolute/web.json"}, health_timeout=90)
         ins = self.web(interactive=True)
         ins.choose_web()
         self.assertEqual([], self.asked + self.spawned)
@@ -1779,7 +1708,7 @@ class WebTest(InstallerCase):
                  workdir=self.root, environment={"LARK_BRIDGE_REVISIT": "1"}, health_timeout=90)
         ins = self.web(interactive=False)
         ins.choose_web()
-        ins.settle_switches()
+        ins.settle_environment()
         self.assertEqual([], self.spawned)
         self.assertEqual(set(), self.switch_names(ins))
 
@@ -1798,14 +1727,15 @@ class WebTest(InstallerCase):
 
         text = closing({"LARK_BRIDGE_REVISIT": "1"})
         self.assertIn("./install --web", text)
-        self.assertNotIn("网页工作台：", text)
-        text = closing({"LARK_BRIDGE_WEB_SELFHOST": "1"}, {"page_url": "https://203.0.113.7:18443/", "open_ports": [18443],
-                                                          "fingerprint": "AB:CD:EF", "public": {"names": ["203.0.113.7"]}})
+        self.assertNotIn("网页工作台：http", text)
+        selfhost_env = {"LARK_BRIDGE_WEB_SELFHOST_DIR": str(self.folder() / "dist-selfhost")}
+        text = closing(selfhost_env, {"page_url": "https://203.0.113.7:18443/", "open_ports": [18443],
+                                      "fingerprint": "AB:CD:EF", "public": {"names": ["203.0.113.7"]}})
         for words in ("网页工作台：https://203.0.113.7:18443/", "TCP 端口 18443", "指纹 AB:CD:EF", "点「允许」"):
             self.assertIn(words, text)
-        self.assertRegex(text, "已经开着：.*网页工作台")
+        self.assertRegex(text, "默认已开：.*网页工作台")
         self.assertNotIn("./install --web", text)
-        text = closing({"LARK_BRIDGE_WEB_SELFHOST": "1"})  # Kept from an earlier run: no result, the default local address.
+        text = closing(selfhost_env)  # Kept from an earlier run: no result, the default local address.
         self.assertIn("网页工作台：http://127.0.0.1:18650/", text)
         self.assertNotIn("防火墙", text)
 

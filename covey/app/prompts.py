@@ -906,25 +906,15 @@ def tool_nudge(text, after=TOOL_NUDGE_CALLS) -> dict:
     return {"after": after, "text": text}
 
 
-# The butler's tool budget (COVEY_BUTLER_TOOL_BUDGET, off unset): its own turn calls at most that many working tools (a
-# command, reading, writing or searching files, the web, a subagent; never the Bridge's, nor any MCP server's), and the one
-# past it is refused with BUDGET_TEXT, so it hands the rest to a topic and is free for the owner's next words
-# (ClaudePartner's front-desk budget, T1037). A Harness that refuses a tool call itself holds it (HarnessCapabilities
-# tool_budget: Claude Code's PreToolUse hook, agy's hooks.json); any other is reminded at that number instead.
-BUDGET_ENV = "COVEY_BUTLER_TOOL_BUDGET"
+# The butler's tool budget (off): kept for callers that expect a dict, returns {} unless configured in code.
 BUDGET_TEXT = ("[Bridge] 这一轮你自己已经调了 {calls} 次干活的工具（命令、读写文件、搜索、联网、子 Agent），这次的 {tool} 被拦下了。"
                "别再自己查：剩下的交给话题，新的事用 topic_start，同一件事用 topic_send，对用户说一句放到了哪里就结束这一轮；"
                "已经查到、够答的就直接答。")
 
 
 def budget_calls(environ=None) -> int:
-    """COVEY_BUTLER_TOOL_BUDGET as a whole number above 0; 0 (off) unset or anything else."""
-    from covey.core import env as cenv
-    try:
-        value = int(str(cenv.get(BUDGET_ENV, "", environ) or "").strip())
-    except ValueError:
-        return 0
-    return value if value > 0 else 0
+    """Butler tool budget is off by default (no environment override)."""
+    return 0
 
 
 def tool_budget(text, environ=None) -> dict:

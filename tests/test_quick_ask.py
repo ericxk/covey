@@ -50,7 +50,7 @@ class Case(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.state = Path(tmp.name)
-        self.enterContext(mock.patch.dict(os.environ, {turn_source.SWITCH: "1", qa.ENV: ""}))
+        self.enterContext(mock.patch.dict(os.environ, {turn_source.SWITCH: "1"}))
         write_topic(self.state, topic_id=TOPIC, chat_id=CHAT, topic_number=518, title="RLAC 质检", root_id="om_root",
                     harness_id="claude")
         self.logs = []
@@ -123,10 +123,9 @@ class TakeTest(Case):
         self.assertFalse(self.take())
         self.assertEqual(self.queued, [])
 
-    def test_off_with_its_switch_with_collab_off_and_in_a_runner(self):
-        for env in ({qa.ENV: "0"}, {turn_source.SWITCH: "0"}):
-            with self.subTest(env), mock.patch.dict(os.environ, env):
-                self.assertFalse(self.take())
+    def test_off_with_collab_off_and_in_a_runner(self):
+        with mock.patch.dict(os.environ, {turn_source.SWITCH: "0"}):
+            self.assertFalse(self.take())
         self.runtime.in_runner = True
         self.assertFalse(self.take())
         self.assertEqual(self.queued, [])

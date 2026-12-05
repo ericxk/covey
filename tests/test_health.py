@@ -258,23 +258,25 @@ class HealthTests(unittest.TestCase):
 
         identity = process_identity(os.getpid())
         cases = (
-            ('sdk and nothing to add', {'COVEY_EVENT_TRANSPORT': 'sdk'}, None, []),
-            ('lark-cli event consumers', {}, None,
-             ['事件通道是 lark-cli 消费进程；新装默认是飞书 SDK，切换办法见 docs/configuration.md「飞书 SDK 与直连」']),
-            ('app still lacks things', {'COVEY_EVENT_TRANSPORT': 'sdk'}, ['scope:im:message', 'event:im.message.receive_v1'],
+            ('sdk and nothing to add', True, None, []),
+            ('lark-cli event consumers', False, None,
+             ['事件通道当前是 lark-cli 消费进程；装好 lark-oapi 和 cryptography 且用本地 keychain 凭据后会自动切到飞书 SDK']),
+            ('app still lacks things', True, ['scope:im:message', 'event:im.message.receive_v1'],
              ['飞书应用还缺 2 项：权限 im:message（撤回消息）、事件 im.message.receive_v1（收消息）；'
               '私聊里的「飞书应用待补」卡点「扫码自动补齐」，或照 docs/feishu-app.md 补']))
-        for name, environment, lacking, expected in cases:
+        for name, sdk_on, lacking, expected in cases:
             with self.subTest(name), tempfile.TemporaryDirectory() as tmp:
                 root = Path(tmp)
                 state = root / 'state'
-                manifest = register(root, state, [sys.executable, '-c', 'pass'], workdir=root, environment=environment)
+                manifest = register(root, state, [sys.executable, '-c', 'pass'], workdir=root)
                 save(root / 'status' / (service_key(state) + '.json'), {'process': identity, 'generation': manifest['generation']})
                 if lacking is not None:
                     (state / 'app-setup').mkdir(parents=True)
                     (state / 'app-setup' / 'state.json').write_text(json.dumps({'lacking': lacking}))
+                health = {'process': identity, 'status': 'ready', **({'event_transport': 'sdk'} if sdk_on else {})}
                 with mock.patch.object(doctor, 'manager_health', return_value={'process': identity, 'lag': 0}), \
-                        mock.patch.object(doctor, 'query', return_value={'process': identity, 'status': 'ready'}):
+                        mock.patch.object(doctor, 'query', return_value=health), \
+                        mock.patch.object(doctor.feishu_sdk, 'available', return_value=sdk_on):
                     report = doctor.diagnose(root, check_events=False)
                 row = report['services'][0]
                 self.assertEqual(row['todo'], expected)

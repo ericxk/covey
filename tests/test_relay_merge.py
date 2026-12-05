@@ -72,15 +72,12 @@ class AloneTest(MergeCase):
 
     def test_off_every_relay_goes_at_once(self):
         self.working()
-        with mock.patch.dict(os.environ, {relay_send.MERGE_ENV: "0"}):
+        with mock.patch.object(relay_send, "MERGE_SECONDS", 0):
             self.assertEqual("sent", relay(self.state, self.job(), DONE, send=self.send(), text=REPLY))
         self.assertEqual(self.later, [])
 
     def test_the_setting(self):
         self.assertEqual(relay_send.merge_seconds({}), relay_send.MERGE_SECONDS)
-        self.assertEqual(relay_send.merge_seconds({relay_send.MERGE_ENV: "5"}), 5)
-        for raw in ("x", "-1", str(relay_send.MERGE_MAX + 1)):
-            self.assertEqual(relay_send.merge_seconds({relay_send.MERGE_ENV: raw}), relay_send.MERGE_SECONDS)
 
     def test_one_with_what_the_owner_must_see_goes_at_once_on_its_own_card(self):
         # T647 P1-A2: merged, its 没满足 or 提交号对不上 was gone, and a reply to it went to the butler.

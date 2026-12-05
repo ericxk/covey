@@ -44,7 +44,6 @@ from covey.core import butler_settings
 from covey.core import welcome
 from covey.core.card_sequence import file_card, reserve
 from covey.core.harness import backend_capabilities
-from covey.core.process_env import env_flag
 from covey.core.roster import NAMES
 from covey.core.state import claim_once, utc_now_iso
 from covey.core.workspaces import load_config
@@ -52,7 +51,6 @@ from covey.feishu.cardkit import extract_card_id
 from covey.feishu.events import REPLY_CONTEXT
 from covey.feishu.transport import last_failure
 
-SWITCH = "COVEY_WELCOME"
 FIRST = 10  # Seconds after the start before the first send.
 POLL = 5  # How often a pending card looks for the owner's private chat (his first message saves it).
 RETRY = 600  # Seconds between two sends Feishu refused the same way.
@@ -71,7 +69,7 @@ REASONS = {"authentication": "没登录", "executable_missing": "找不到命令
 
 
 def enabled() -> bool:
-    return env_flag(SWITCH, True)
+    return True
 
 
 def harnesses(apps, runtime) -> tuple[list, list]:

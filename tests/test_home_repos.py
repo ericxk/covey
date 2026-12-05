@@ -577,7 +577,8 @@ class PathsCommandTest(CommandTest):
         self.assertIn("这个目录原地改", self.run_main("use", "misc", "--write")[1])
 
     def test_a_devices_path_is_only_recorded_and_its_rules_head_read_on_the_device(self):
-        code, out = self.run_main("use", "mac")
+        with mock.patch.dict(os.environ, {"COVEY_DEVICES": "0"}):
+            code, out = self.run_main("use", "mac")
         self.assertEqual(code, 0, out)
         self.assertIn("设备上的路径：/srv/proj", out)
         self.assertIn("多设备没开", out)  # Devices off: no head, said so.

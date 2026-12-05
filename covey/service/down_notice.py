@@ -1,4 +1,4 @@
-"""The Manager tells the owner when his bot is down (COVEY_DOWN_NOTICE in the service's manifest, on unless 0): one plain
+"""The Manager tells the owner when his bot is down: one plain
 message through the bot's own lark-cli profile (no other bot), and one more once it is back.
 
 - Down: the Manager failed to start the Bridge CRASHES times in a row (its ``failures``), the same pass error kept it from
@@ -9,8 +9,7 @@ message through the bot's own lark-cli profile (no other bot), and one more once
   own process (app/turns/detached.py), so the ones that began before the trouble and still run are counted in it
   (``running_tasks``, T647 E2); a down message for a Bridge that does not run counts the ones running then.
 - At most one down message every COOLDOWN seconds for a service: one that falls due sooner waits, and is sent then only
-  when it is still down. A service stopped on purpose says nothing more; with the switch off the Manager does not call
-  this at all (nothing read, written or sent: as before).
+  when it is still down. A service stopped on purpose says nothing more.
 - The message goes to the owner of ``<state>/bot-identity.json`` (written by the Bridge at its start; nothing is sent
   before there is one), as ``im +messages-send --user-id … --as bot`` in the service's own environment (its PATH and
   proxy), under an idempotency key of its own: a try that may have landed is tried again with the same key, which
@@ -31,11 +30,9 @@ import subprocess
 import threading
 import time
 
-from covey.core.process_env import env_flag
 from covey.core.run_dir import RUNNER, live_dirs
 from covey.core.state import read_json, write_durable_json
 
-SWITCH = "COVEY_DOWN_NOTICE"
 CRASH, ERROR, OFFLINE = "crash", "error", "offline"
 CRASHES = 3  # Failed starts in a row (the Manager's ``failures``).
 ERROR_AFTER = 120  # Seconds a pass error kept the Bridge from starting.
@@ -50,12 +47,6 @@ LOST = frozenset({"stalled", "disconnected", "unresponsive"})  # feishu/connecti
 RECEIVE = "im.message.receive_v1"
 OWNER = re.compile(r"ou_[A-Za-z0-9_-]+")
 ERROR_CHARS = 160
-
-
-def enabled(manifest) -> bool:
-    """Whether the service's manifest leaves the notice on (COVEY_DOWN_NOTICE unset, or anything but 0/false/no/off)."""
-    environment = manifest.get("environment")
-    return env_flag(SWITCH, True, environment if isinstance(environment, dict) else {})
 
 
 def offline(health) -> bool:

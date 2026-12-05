@@ -16,7 +16,7 @@ from test_web_sync import WebCase
 from covey.app.panels import quota_notice, quota_watch
 from covey.app.web import web_quota
 from covey.app.web.web_settings import page_ops
-from covey.core import quota, quiet_hours, web_sync
+from covey.core import quota, web_sync
 
 NOW = 1_800_000_000.0  # 16:00 in Asia/Shanghai.
 NIGHT = NOW + 8 * 3600  # 00:00.
@@ -348,8 +348,10 @@ class PageTest(WebCase):
 class NoticeTest(Base):
     def setUp(self):
         super().setUp()
+        from covey.core import butler_settings
         self.sent, self.result = [], True
-        self.enterContext(mock.patch.dict(os.environ, {quiet_hours.ENV: "23:00-08:30", web_sync.ENV: ""}))
+        butler_settings.update(self.state, quiet_hours="23:00-08:30")
+        self.enterContext(mock.patch.dict(os.environ, {web_sync.CONFIG_ENV: ""}))
         self.notice = quota_notice.Notice(self.state, self.send, log=lambda text: None)
 
     def send(self, text):
@@ -392,7 +394,7 @@ class NoticeTest(Base):
         self.fine()
         self.step()
         self.agy([row("主号", state="login_required", login="main@example.com"), row("副号", state="login_required")])
-        with mock.patch.dict(os.environ, {web_sync.ENV: "1"}), mock.patch.object(web_sync, "page_url", return_value="https://covey.example.com/"):
+        with mock.patch.dict(os.environ, {web_sync.CONFIG_ENV: str(self.state / "web.json")}), mock.patch.object(web_sync, "page_url", return_value="https://covey.example.com/"):
             said = self.step(NOW + 60)
         self.assertEqual(self.sent, [said])
         self.assertIn("Antigravity 的 main@example.com 要重新登录", said)
@@ -430,8 +432,9 @@ class NoticeTest(Base):
         self.assertEqual(self.step(NOW + 240), "")
 
     def test_the_watch_sends_through_the_bridge_and_without_one_says_nothing(self):
+        from covey.core import butler_settings
         sent = []
-        self.enterContext(mock.patch.dict(os.environ, {quiet_hours.ENV: "off"}))  # The watch reads the real clock.
+        butler_settings.update(self.state, quiet_hours="off")  # The watch reads the real clock.
         runtime = SimpleNamespace(log=lambda text: None, access=SimpleNamespace(notify_chat=lambda: "oc_chat"))
         messenger = SimpleNamespace(send_message=lambda profile, chat, text, key, **kw: sent.append((chat, text)) or True)
         voice = SimpleNamespace(safe_key=lambda key: key)

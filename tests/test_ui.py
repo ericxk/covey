@@ -6,7 +6,6 @@ from __future__ import annotations
 
 import io
 import json
-import os
 import re
 import tempfile
 import unittest
@@ -169,11 +168,7 @@ class CommandTest(unittest.TestCase):
             with mock.patch("sys.stderr", missing_err):
                 self.assertEqual(ui_command.main(["check", str(Path(directory) / "missing.json")]), 2)
 
-        with mock.patch.dict(os.environ, {}, clear=False):
-            os.environ.pop("COVEY_UI", None)
-            self.assertFalse(ui_command.enabled())
-            os.environ["COVEY_UI"] = "1"
-            self.assertTrue(ui_command.enabled())
+        self.assertTrue(ui_command.enabled())
 
 
 class RichAndStaticTest(unittest.TestCase):
@@ -377,14 +372,10 @@ class WebContractTest(unittest.TestCase):
 
 class PromptTest(unittest.TestCase):
     def test_ui_rule_only_present_when_enabled_for_ordinary_topics(self):
-        with mock.patch.dict(os.environ, {}, clear=False):
-            os.environ.pop("COVEY_UI", None)
-            os.environ.pop("LARK_BRIDGE_UI", None)
+        self.assertIn(prompts.UI_RULE, prompts.constraints("Claude Code"))
+        self.assertNotIn("covey ui guide", prompts.constraints("Claude Code", butler=True))
+        with mock.patch.object(ui_command, "enabled", return_value=False):
             self.assertNotIn("covey ui guide", prompts.constraints("Claude Code"))
-            os.environ["COVEY_UI"] = "1"
-            self.assertIn(prompts.UI_RULE, prompts.constraints("Claude Code"))
-            self.assertNotIn("covey ui guide", prompts.constraints("Claude Code", butler=True))
-            os.environ.pop("COVEY_UI")
 
 
 if __name__ == "__main__":

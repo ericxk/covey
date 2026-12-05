@@ -128,7 +128,7 @@ class HealthAndMetricsTests(unittest.TestCase):
         from covey.feishu.cardkit import cardkit_api
         failure = subprocess.CompletedProcess([], 1, '', '{"ok":false,"error":{"type":"network"}}')
         sdk = mock.Mock(return_value=failure)
-        with mock.patch.dict(os.environ, {'COVEY_CARD_TRANSPORT': 'sdk'}), \
+        with mock.patch('covey.feishu.sdk.available', return_value=True), \
              mock.patch('covey.feishu.sdk.runner', return_value=sdk), \
              mock.patch('covey.feishu.transport.subprocess.run') as cli, \
              mock.patch('covey.feishu.transport.time.sleep'):
@@ -139,7 +139,7 @@ class HealthAndMetricsTests(unittest.TestCase):
 
     def test_sdk_local_unavailable_falls_back_before_any_request(self):
         from covey.feishu.cardkit import cardkit_api
-        with mock.patch.dict(os.environ, {'COVEY_CARD_TRANSPORT': 'sdk'}), \
+        with mock.patch('covey.feishu.sdk.available', return_value=True), \
              mock.patch('covey.feishu.sdk.runner', side_effect=ValueError('unsupported provider')), \
              mock.patch('covey.feishu.transport.subprocess.run', return_value=
                         subprocess.CompletedProcess([], 0, '{"ok":true}', '')) as cli:

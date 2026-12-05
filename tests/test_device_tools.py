@@ -244,8 +244,9 @@ class HarnessesTest(Case):
             return {"name": name, "description": "x" * size, "inputSchema": {}}
         listed = {"a": [tool("topic_start", 600), tool("other", 300)], "b": [tool("device_ls", 50), tool("device_get", 80)]}
         config = {"mcpServers": {"a": {"command": "a"}, "b": {"command": "b"}}}
-        with mock.patch.object(agy_home, "listed_tools", lambda server, env: listed[server["command"]]):
-            servers, _ = agy_home.agy_servers(config, {agy_home.EAGER_ENV: str(602 + 302 + 52)})
+        with mock.patch.object(agy_home, "listed_tools", lambda server, env: listed[server["command"]]), \
+                mock.patch.object(agy_home, "EAGER_BYTES", 602 + 302 + 52):
+            servers, _ = agy_home.agy_servers(config, {})
         self.assertEqual(set(servers["a"]["tools"]), {"topic_start", "other"}, "the first keeps its whole room")
         self.assertEqual(set(servers["b"]["tools"]), {"device_ls"}, "the next takes only what is left")
 

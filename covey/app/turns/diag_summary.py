@@ -148,7 +148,7 @@ def summary(state_dir, record, *, bridge_release, generation="-") -> str:
     label = topic_label(state_dir, topic) if topic else ""
     model = " ".join(str(record.get(field) or "") for field in ("model", "effort")).strip()
     status = " / ".join(str(record.get(field)) for field in ("status", "execution_status") if record.get(field))
-    lines = [TITLE, "版本：" + version, "开关：" + (switches.words(switches.shown()) or "没设可选开关"),
+    lines = [TITLE, "版本：" + version, "部署参数：" + (switches.words(switches.shown()) or "按默认配置运行"),
              "话题：" + " ".join(part for part in (label, f"（{topic}）" if topic else "") if part) if topic else "",
              "任务：" + " · ".join(part for part in (f"#{record.get('job_id')}", str(record.get("harness_id") or ""),
                                                    model, status) if part)]

@@ -137,8 +137,8 @@ class NodeAlerts:
             alert = read_object(path)
             state = alert.get("state")
             if state == "pending":
-                if not severe((alert.get("event") or {}).get("rule")) and quiet_hours.quiet(now, self.environ):
-                    self.hold(path, alert, now)
+                if not severe((alert.get("event") or {}).get("rule")) and quiet_hours.quiet(now, ctx.state_dir):
+                    self.hold(ctx, path, alert, now)
                     continue
                 self.send(ctx, path, alert)
             elif state == "clearing":
@@ -146,14 +146,14 @@ class NodeAlerts:
             elif state in ("done", "dropped", "unsent", "unpatched") and now - path.stat().st_mtime > KEEP_DONE:
                 path.unlink(missing_ok=True)
 
-    def hold(self, path, alert, now):
+    def hold(self, ctx, path, alert, now):
         """A pending alert that is not severe, at night: it stays pending (a clear drops it); the first time, its record
         says since when and the log says so."""
         if alert.get("held"):
             return
         write_json(path, dict(alert, held=now), ensure_ascii=False)
         event = alert.get("event") or {}
-        self.runtime.log(f"node alert held {quiet_hours.words(now, self.environ)} {event.get('alias')} {event.get('rule')}")
+        self.runtime.log(f"node alert held {quiet_hours.words(now, ctx.state_dir)} {event.get('alias')} {event.get('rule')}")
 
     def name(self, ctx, alias):
         entry = nodes.registry(ctx.state_dir).get(alias) or {}

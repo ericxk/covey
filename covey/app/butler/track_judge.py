@@ -47,13 +47,11 @@ import time
 from pathlib import Path
 from typing import Callable
 
-from covey.core import env as cenv
 from covey.core.assist import code_of_text
 from covey.core.failure import said_of
 from covey.core import gates
 from covey.core.harness import AskFailed, backend_capabilities, provides
 from covey.core.process import signal_group
-from covey.core.process_env import env_flag
 from covey.core.text import cut
 from covey.core.track_route import LIVE_PHASES, LiveJob, Message
 
@@ -111,27 +109,13 @@ class Verdict:
 
 
 def mode(environ=None) -> str:
-    """"claude", "off" or "cmd:/absolute/path" from COVEY_TRACK_JUDGE; unset and empty are claude, a value the
-    module does not know is off (it logs ``bad_config`` at the call)."""
-    value = (cenv.get("COVEY_TRACK_JUDGE", "", environ) or "").strip()
-    if value.lower() in ("", "claude"):
-        return "claude"
-    if value.lower() in ("off", "0", "false", "no"):
-        return "off"
-    if value.startswith("cmd:") and os.path.isabs(value[4:].strip()):
-        return "cmd:" + value[4:].strip()
-    return "bad"
+    """Always the configured assist model channel (``claude``)."""
+    return CLAUDE
 
 
 def limit_ms(environ=None, *, native=False) -> int:
-    """The hard limit, COVEY_TRACK_JUDGE_MS clamped to MIN_MS..MAX_MS; when unset or not a number DEFAULT_MS, or NATIVE_MS for
-    a native Harness's own CLI (``native``)."""
-    default = NATIVE_MS if native else DEFAULT_MS
-    try:
-        value = int(str(cenv.get("COVEY_TRACK_JUDGE_MS", "", environ) or "").strip() or default)
-    except ValueError:
-        return default
-    return max(MIN_MS, min(MAX_MS, value))
+    """The hard limit in milliseconds: DEFAULT_MS for Claude one-shot, or NATIVE_MS for a native Harness's own CLI."""
+    return NATIVE_MS if native else DEFAULT_MS
 
 
 def bridge_one_shot(backend, ctx) -> bool:
@@ -221,9 +205,8 @@ def refused(exc: Failed) -> None:
 
 
 def slim_enabled(environ=None) -> bool:
-    """COVEY_TRACK_JUDGE_SLIM: the question goes without the working directory's settings, memory files and skills (the
-    default); 0, off, false or no: the full context, as before."""
-    return env_flag("COVEY_TRACK_JUDGE_SLIM", True, environ)
+    """Always slim: the one-shot runs without the working directory's settings, memory files and skills."""
+    return True
 
 
 def ask(system: str, data: str, *, backend, ctx, limit: float, cwd, model: str = MODEL, environ=None,

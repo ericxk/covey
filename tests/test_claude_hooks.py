@@ -35,8 +35,6 @@ class Clean(unittest.TestCase):
         patcher = mock.patch.dict(os.environ, {})
         patcher.start()
         self.addCleanup(patcher.stop)
-        for name in (hooks.SWITCH, "LARK_BRIDGE_CLAUDE_HOOKS"):
-            os.environ.pop(name, None)
 
 
 class RegistrationTest(Clean):
@@ -48,14 +46,8 @@ class RegistrationTest(Clean):
         self.assertEqual(butler["PreToolUse"], [{"matcher": "mcp__bridge__.*", "hookCallbackIds": [hooks.BRIDGE_TOOL]}])
         self.assertNotIn("PostToolUse", butler)
 
-    def test_the_switch_off_registers_nothing(self):
-        for value in ("0", "false", "off", "no"):
-            with mock.patch.dict(os.environ, {hooks.SWITCH: value}):
-                turn = hooks.TurnHooks(context(mcp_config=BRIDGE, tool_nudge={"after": 2, "text": "交给话题"}))
-                self.assertEqual(turn.registration(), {})
-                self.assertEqual(turn.answer(hooks.START, {"agent_id": "a", "agent_type": "general-purpose"}), {})
-        with mock.patch.dict(os.environ, {hooks.SWITCH: "1"}):
-            self.assertTrue(hooks.TurnHooks(context()).registration())
+    def test_hooks_are_always_registered(self):
+        self.assertTrue(hooks.TurnHooks(context()).registration())
 
     def test_the_rules_are_the_four_sentences(self):
         # 5.9 row 10, the four sentences ClaudePartner gives each subagent, in the owner's words.
@@ -178,7 +170,7 @@ class TurnTest(Clean):
             ctx = dataclasses.replace(base, options={**base.options, **options})
             self.assertEqual(run(ctx).outcome.status, "completed")
             self.assertEqual(set(started[-1].hooks), expected)
-        with mock.patch.dict(os.environ, {hooks.SWITCH: "0"}):
+        with mock.patch.object(hooks, "enabled", return_value=False):
             run(base)
         self.assertEqual(started[-1].hooks, {})
 

@@ -1,4 +1,4 @@
-"""早晚汇总 (app/panels/digest.py, cards/digest.py): off unless COVEY_DIGEST_TIMES lists a time; which time is due
+"""早晚汇总 (app/panels/digest.py, cards/digest.py): configured via main-thread.json ``digest_times`` (default 09:30,21:30); which time is due
 (across midnight, within the catch-up hour, each once), what the three parts list, nothing sent when all are empty,
 each part cut at SHOWN rows, a send retried with the same key and given up; the topics taken off the board left out,
 the questions waiting over a day as 手上的事's line with its button 这些都不用回答了 (only while it takes effect), and
@@ -18,11 +18,12 @@ from unittest import mock
 from support.records import state_dir, write_topic
 from support.world import UnifiedCase
 from covey.app.panels import digest, overview, pins
-from covey.app.panels.digest import (CATCH_UP, ENV, RECORD, ZONE, Digest, collect, due, parse_times, since_of,
+from covey.app.panels.digest import (CATCH_UP, RECORD, ZONE, Digest, collect, due, parse_times, since_of,
                                        slots, taken_off)
 from covey.cards.board import OPEN_KIND, board_card
 from covey.cards.digest import SHOWN, digest_card, digest_text
 from covey.cards.overview import DISMISS, UNDO
+from covey.core import butler_settings
 from covey.core.jobs import upsert_job_record
 from covey.core.butler import butler_topic_id
 from covey.core.state import write_json, write_private_text
@@ -369,7 +370,7 @@ class TickTests(Records, unittest.TestCase):
         self.addCleanup(folder.cleanup)
         config = Path(folder.name) / "web.json"
         config.write_text(json.dumps({"page_url": "https://example.invalid/app/x"}))
-        with mock.patch.dict(os.environ, {web_sync.ENV: "1", web_sync.CONFIG_ENV: str(config)}):
+        with mock.patch.dict(os.environ, {web_sync.CONFIG_ENV: str(config)}):
             self.feature.tick(self.ctx, self.times, now=self.slot + 5)
             board = self.feature.board_view(self.ctx, CHAT, self.now)
         self.assertIn('"default_url": "https://example.invalid/app/x"', json.dumps(self.messenger.sends[0]["card"]))
@@ -470,12 +471,13 @@ class CardTests(unittest.TestCase):
 
 
 class SwitchTests(UnifiedCase):
-    def test_off_unless_the_variable_lists_a_time(self):
-        self.assertNotIn("digest", dict(self.app.worker_targets()))
-        with mock.patch.dict(os.environ, {ENV: "09:30,23:30"}):
-            self.assertIn("digest", dict(self.app.worker_targets()))
-        with mock.patch.dict(os.environ, {ENV: "nine"}):
-            self.assertNotIn("digest", dict(self.app.worker_targets()))
+    def test_worker_is_always_started_and_times_follow_settings(self):
+        self.assertIn("digest", dict(self.app.worker_targets()))
+        self.assertEqual(digest.configured(state_dir=self.ctx.state_dir), [570, 1290])
+        butler_settings.update(self.ctx.state_dir, digest_times="08:00,22:00")
+        self.assertEqual(digest.configured(state_dir=self.ctx.state_dir), [480, 1320])
+        butler_settings.update(self.ctx.state_dir, digest_times="off")
+        self.assertEqual(digest.configured(state_dir=self.ctx.state_dir), [])
 
 
 class ClickTests(UnifiedCase):
@@ -577,7 +579,7 @@ class BoardTests(UnifiedCase):
     def setUp(self):
         super().setUp()
         self.state = self.ctx.state_dir
-        self.enterContext(mock.patch.dict(os.environ, {ENV: "09:30,23:30", **ON}))
+        self.enterContext(mock.patch.dict(os.environ, ON))
         self.puts = []
         messenger = self.app.messenger
         messenger.create_and_send_card = mock.Mock(side_effect=lambda profile, chat, card, key, **kw: (
@@ -809,14 +811,14 @@ class BoardTests(UnifiedCase):
         self.assertEqual(self.card()["header"]["title"]["content"], "看板")
         click("ev-open")  # Delivered twice: one card.
         self.assertEqual(len(self.puts), 1)
-        with mock.patch.dict(os.environ, {ENV: "off"}):  # 看板 is always in the bot: no time to set, no switch.
-            click("ev-off")
+        butler_settings.update(self.state, digest_times="off")  # 看板 is always in the bot even with digest off.
+        click("ev-off")
         self.assertEqual(len(self.puts), 2)
 
     def test_the_board_is_there_without_a_time(self):
-        with mock.patch.dict(os.environ, {ENV: "off"}):
-            self.assertEqual(set(self.app.digest.menu_items()), {"digest_board"})
-            self.assertEqual(set(self.app.digest.menu_folds()), {"digest_board"})
+        butler_settings.update(self.state, digest_times="off")
+        self.assertEqual(set(self.app.digest.menu_items()), {"digest_board"})
+        self.assertEqual(set(self.app.digest.menu_folds()), {"digest_board"})
 
     def test_the_same_card_as_the_timed_one_and_digest_json_untouched(self):
         for number, topic in enumerate(("ask", "run", "done", "early", "old"), 501):

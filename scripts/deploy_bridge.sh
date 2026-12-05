@@ -61,8 +61,7 @@
 # that turns it off for this deployment (covey_plugins.py disable, the data home's choice), to upgrade without it until it
 # is fixed.
 # Without --ext-repo and personal extensions nothing changes.
-# Said, never stopping: "pre.switches_on", the switches on unset (core/switches.py DEFAULTS) in the checkout that were not
-# in the live release and the manifest does not set (an upgrade turns them on); "pre.deprecated_in_use", the compatibility
+# Said, never stopping: "pre.deprecated_in_use", the compatibility
 # code the next release removes, or the last one removed, that this deployment still needs ("<check> <count>[：<what>]",
 # the checkout's scripts/compat_report.py --deprecated); "post.owner_todo", what covey_doctor lists for this service to do
 # by hand (its "todo").
@@ -504,21 +503,6 @@ if archived:
     if knows is None or int(knows.group(1)) < needs:
         pre["archive"] = [f"jobs/archive/ holds {archived} archived job records that {commit[:8]} does not know (core/job_archive.py "
                           f"FORMAT {needs}): first run python3 -B bin/covey_maintenance.py --state-dir {S} --unarchive"]
-# The switches an upgrade turns on: on unset in the checkout (core/switches.py DEFAULTS), not in the live release, and not
-# set in the manifest. Said, never stopping; a live release without the table (older) is not compared.
-switch_code = ("import json, sys\ntry:\n    from covey.core.switches import DEFAULTS\n    from covey.core import env\n"
-               "except ImportError:\n    print('null'); raise SystemExit(0)\nsaved = json.loads(sys.argv[1])\n"
-               "print(json.dumps(sorted(name for name in DEFAULTS if not env.has(name, saved))))")
-switches_new = json_of(["python3", "-B", "-c", switch_code, json.dumps(theirs)], repo, "switches", env=packed_env) or []
-switches_live = None
-if live_dir and (live_dir / "covey").is_dir():
-    found = sh(["python3", "-B", "-c", switch_code, "{}"], cwd=live_dir, timeout=60)
-    try:
-        switches_live = json.loads(found.stdout) if found.returncode == 0 else None
-    except ValueError:
-        switches_live = None
-if switches_live is not None:
-    pre["switches_on"] = [name for name in switches_new if name not in switches_live]
 # Compatibility code the next release removes or the last one removed (scripts/compat_report.py --deprecated, CHANGELOG
 # 弃用 and 移除) that this deployment still counts: said, never stopping. A checkout without the option (older) or a report that fails says nothing.
 if (repo / "scripts" / "compat_report.py").is_file():

@@ -17,11 +17,9 @@ from __future__ import annotations
 import threading
 import time
 
-from covey.core import env
 from covey.core.deliveries import delivery_path, read_delivery, shown_text, update_delivery
 from covey.core.steer import is_urgent, waits_only
 
-SWITCH = "COVEY_STEER_URGENT_SECONDS"
 URGENT_SECONDS = 20
 # After the first look, the receipt's 已等 is said again at these seconds since it was sent, while it stays unread.
 REPAINT_AT = (60, 180, 600, 1800)
@@ -31,11 +29,8 @@ NOTE = ("（Bridge 说明：用户发来了上面的补充，为了让你马上�
 
 
 def urgent_seconds() -> float:
-    """How long an urgent supplement waits unread before its command is stopped; 0 turns the stop off."""
-    try:
-        return max(0.0, float(env.get(SWITCH, str(URGENT_SECONDS)) or 0))
-    except ValueError:
-        return float(URGENT_SECONDS)
+    """How long an urgent supplement waits unread before its command is stopped."""
+    return float(URGENT_SECONDS)
 
 
 def stop_words(outcome) -> str:

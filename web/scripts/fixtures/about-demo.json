@@ -33,7 +33,7 @@
     "good": "私聊里说一句就有人接：能答的直接答，要做的开成话题去做",
     "on": true,
     "line": "Claude Code 管",
-    "switch": "COVEY_BUTLER_HARNESS"
+    "switch": ""
    },
    {
     "name": "同时做几件事",
@@ -49,23 +49,23 @@
     "good": "跨几天、要拆成几个话题的事，交给一位负责人拆、派、跟进、收尾",
     "on": true,
     "line": "",
-    "switch": "COVEY_PROJECTS"
+    "switch": ""
    },
    {
     "name": "负责人自己往下推",
     "group": "work",
-    "good": "话题做完一轮就叫醒负责人接着派，停住了来问你，能答的选择题先替你答",
+    "good": "话题做完一轮就叫醒负责人接着派，停住了来问你",
     "on": true,
-    "line": "还没开：COVEY_PROJECT_TRIAGE",
-    "switch": "COVEY_PROJECT_AUTOWAKE 等四个"
+    "line": "",
+    "switch": ""
    },
    {
     "name": "整理专项",
     "group": "work",
     "good": "话题多了提议建专项、归进专项，你点了才做",
     "on": false,
-    "line": "设 COVEY_PROJECT_TIDY=suggest",
-    "switch": "COVEY_PROJECT_TIDY"
+    "line": "辅助模型不可用",
+    "switch": ""
    },
    {
     "name": "到点回来看",
@@ -73,15 +73,15 @@
     "good": "要等 CI、训练、部署的话题，Covey 按约定的时间自动回看，不用你盯",
     "on": true,
     "line": "",
-    "switch": "COVEY_REVISIT"
+    "switch": ""
    },
    {
     "name": "代答",
     "group": "work",
     "good": "替你回白名单里的人",
     "on": false,
-    "line": "要一个带代答发送器的扩展（核心没有），再设 COVEY_PROXY_PROFILE",
-    "switch": "COVEY_PROXY_PROFILE"
+    "line": "需要带代答发送器的扩展，并在部署里配好 COVEY_PROXY_PROFILE",
+    "switch": ""
    },
    {
     "name": "重启不打断",
@@ -113,7 +113,7 @@
     "good": "碰上限流或临时故障，到点自动接着做，任务卡上写着几点继续",
     "on": true,
     "line": "",
-    "switch": "COVEY_RETRY"
+    "switch": ""
    },
    {
     "name": "撤回和编辑跟着变",
@@ -136,8 +136,8 @@
     "group": "safe",
     "good": "设备连进来报机器状况，内存紧、盘满、失联会告警",
     "on": false,
-    "line": "设 COVEY_NODES=1，再在设备上跑 covey device join",
-    "switch": "COVEY_NODES"
+    "line": "在部署里配好 COVEY_NODE_LISTEN 启用",
+    "switch": ""
    },
    {
     "name": "看板",
@@ -152,8 +152,8 @@
     "group": "see",
     "good": "到点在私聊发一张汇总卡",
     "on": true,
-    "line": "08:00、22:00",
-    "switch": "COVEY_DIGEST_TIMES"
+    "line": "每天 08:00、22:00（网页设置可改）",
+    "switch": ""
    },
    {
     "name": "手上的事",
@@ -161,15 +161,15 @@
     "good": "私聊置顶一张「手上的事」，等你、在做、有结果的话题也能自动 Pin 上",
     "on": true,
     "line": "",
-    "switch": "COVEY_OVERVIEW"
+    "switch": ""
    },
    {
     "name": "派发卡",
     "group": "see",
     "good": "管家把事转给已有话题后，你的提问下面挂一张实时刷新的卡",
     "on": false,
-    "line": "设 COVEY_DISPATCH_CARD=1",
-    "switch": "COVEY_DISPATCH_CARD"
+    "line": "当前未启用",
+    "switch": ""
    },
    {
     "name": "记忆",
@@ -177,7 +177,7 @@
     "good": "你说过的长期要求、让它“记一下”的事，以后每轮都带上；设置卡「记忆」里看、删、升为全局",
     "on": true,
     "line": "",
-    "switch": "COVEY_MEMORY"
+    "switch": ""
    },
    {
     "name": "历史搜索",
@@ -185,15 +185,15 @@
     "good": "管家和话题能搜以前做过的事",
     "on": true,
     "line": "",
-    "switch": "COVEY_HISTORY"
+    "switch": ""
    },
    {
     "name": "新话题带上最近话题的要点",
     "group": "see",
     "good": "同一工作区新开的话题，先知道最近几个话题在做什么",
     "on": false,
-    "line": "设 COVEY_TOPIC_GISTS=1",
-    "switch": "COVEY_TOPIC_GISTS"
+    "line": "需要整理专项同时启用才会写话题要点",
+    "switch": ""
    },
    {
     "name": "网页工作台",
@@ -201,7 +201,7 @@
     "good": "网页上看私聊里的话题、专项和设置",
     "on": true,
     "line": "",
-    "switch": "COVEY_WEB"
+    "switch": ""
    }
   ],
   "extensions": [

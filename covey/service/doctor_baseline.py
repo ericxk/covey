@@ -32,8 +32,7 @@ import shlex
 import time
 from pathlib import Path
 
-from covey.core import env as cenv
-from covey.core import upgrader
+from covey.core import butler_settings, upgrader
 from covey.core.quiet_hours import TIME
 
 GEMINI, CONFIG, RULES, HOOKS = ".gemini", "config", "GEMINI.md", "hooks.json"
@@ -188,9 +187,11 @@ def same_release(release, live) -> bool:
     return release == live or (len(release) == 40 and release[:8] == live)
 
 
-def auto_at(environment) -> str:
-    """COVEY_AUTO_UPGRADE of ``environment`` as HH:MM; '' when it is unset, off or not a time."""
-    match = TIME.fullmatch(str(cenv.get(upgrader.AUTO_ENV, "", environment) or "").strip())
+def auto_at(state_dir) -> str:
+    """main-thread.json ``auto_upgrade`` as HH:MM; '' when unset, off or not a time."""
+    if not state_dir:
+        return ""
+    match = TIME.fullmatch(butler_settings.load(state_dir).auto_upgrade.strip())
     return f"{int(match.group(1)):02d}:{match.group(2)}" if match else ""
 
 
@@ -198,9 +199,9 @@ def number(value):
     return value if isinstance(value, (int, float)) and not isinstance(value, bool) else None
 
 
-def upgrade_row(state_dir, release, environment) -> dict | None:
-    """The upgrade records of the bot of ``state_dir`` running ``release`` ('' unknown) and its daily automatic upgrade by its
-    ``environment``, in plain values; None without ``status.json`` and ``auto.json``."""
+def upgrade_row(state_dir, release, environment=None) -> dict | None:
+    """The upgrade records of the bot of ``state_dir`` running ``release`` ('' unknown) and its daily automatic upgrade
+    setting in main-thread.json, in plain values; None without ``status.json`` and ``auto.json``."""
     folder = Path(state_dir) / upgrader.FOLDER
     status, auto = read_object(folder / upgrader.STATUS), read_object(folder / upgrader.AUTO)
     if not status and not auto:
@@ -215,7 +216,7 @@ def upgrade_row(state_dir, release, environment) -> dict | None:
                         "checked_at": number(status.get("checked_at")),
                         # Checked before the release it runs now was deployed (a deploy that is no upgrade checks nothing).
                         "stale": bool(release and live and not same_release(release, live))}
-    at = auto_at(environment)
+    at = auto_at(state_dir)
     if auto or at:
         row["auto"] = {"at": at, **{key: auto.get(key) for key in ("day", "state", "why", "tries", "from", "to", "log")
                                     if auto.get(key) not in (None, "")}}
@@ -300,20 +301,20 @@ def crowded(home, bots, now) -> list:
                               "what": f"机器人 {bot['name']} 没有自己的 upgrade.json，网页上的升级和定时自动升级照数据根那份做"
                                       + (f"，那份升的是机器人 {other}" if other else "")
                                       + f"（这个数据根有 {len(bots)} 个机器人）"})
-    auto = [bot for bot in bots if bot["running"] and auto_at(bot["environment"])]
+    auto = [bot for bot in bots if bot["running"] and auto_at(bot["state"])]
     if len(auto) > 1:
         used = {str(upgrader.used(home, bot["state"])) for bot in auto}
         same = len(used) == 1 and "None" not in used
         found.append({"kind": "auto_upgrade", "ids": [bot["id"] for bot in auto], "states": [str(bot["state"]) for bot in auto],
                       "same": same, "what": f"同一数据根有 {len(auto)} 个机器人开了定时自动升级："
-                      + "、".join(f"{bot['name']} 每天 {auto_at(bot['environment'])}" for bot in auto)
+                      + "、".join(f"{bot['name']} 每天 {auto_at(bot['state'])}" for bot in auto)
                       + ("，用的是同一份 upgrade.json，会各自去升同一套" if same else "")})
     for bot in bots:
         used_at = last_used(bot["state"]) if bot["running"] else None
         if used_at is not None and now - used_at >= IDLE_DAYS * 86400:
             days = int((now - used_at) // 86400)
             found.append({"kind": "idle", "ids": [bot["id"]], "states": [str(bot["state"])], "days": days,
-                          "auto": bool(auto_at(bot["environment"])),
+                          "auto": bool(auto_at(bot["state"])),
                           "what": f"机器人 {bot['name']} 已 {days} 天没有新任务，还在运行"
-                                  + ("，还开着定时自动升级" if auto_at(bot["environment"]) else "")})
+                                  + ("，还开着定时自动升级" if auto_at(bot["state"]) else "")})
     return found

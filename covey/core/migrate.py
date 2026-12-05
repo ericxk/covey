@@ -43,6 +43,9 @@ run cut short are safe, and a step that raised is run again at the next start.
 - repos_v1: ``repos.json`` from the old workspace list and the git repositories one level under the home, then ``repos.md``
   (core/repomap.py migrate_v1). The old files stay; a workspace an older release adds after a rollback is not in the map
   (the settings page adds it).
+- prefs_v1: one-time migration of old personal preference environment variables (COVEY_DIGEST_TIMES, COVEY_QUIET_HOURS,
+  COVEY_AUTO_UPGRADE, COVEY_PROXY_REPLY_CHECK) into main-thread.json and proxy/settings.json. Runs in HOME_STEPS (Bridge
+  startup only) so an offline ``maintenance --apply`` without the service's manifest environment never marks it done early.
 """
 from __future__ import annotations
 
@@ -61,6 +64,7 @@ DESK_RETIRE = "desk-retire"
 PROJECT_JOINED = "project-joined"
 HOME_V1 = "home_v1"
 REPOS_V1 = "repos_v1"
+PREFS_V1 = "prefs_v1"
 MEMORY_V2 = "memory_v2"
 MEMORY_BACKUP = "memory-v2-"  # backups/memory-v2-<time>/: the memory files as the first memory_v2 run found them.
 DESK_REGISTRY = Path("main-thread") / "desk"  # One empty file per front-desk topic id (older releases).
@@ -267,7 +271,8 @@ def _retire(state_dir: Path, found: dict) -> tuple[int, list[str]]:
 
 # What maintenance --dry-run says a step not done yet would still do, by its count (``describe``).
 PENDING_WORDS = {DESK_RETIRE: "待冻结的前台话题 {} 个",
-                 PROJECT_JOINED: "成员缺加入时间的专项 {} 个", MEMORY_V2: "待导入或补短码的记忆 {} 处"}
+                 PROJECT_JOINED: "成员缺加入时间的专项 {} 个", MEMORY_V2: "待导入或补短码的记忆 {} 处",
+                 PREFS_V1: "待迁入网页设置的个人偏好 {} 项"}
 
 
 def describe(state_dir: Path, name: str, count: int) -> str:
@@ -462,13 +467,88 @@ def repos_v1(state_dir: Path, *, workdir) -> tuple[int, list[str]]:
     return int(not had and repomap.path(state_dir).exists()), []
 
 
+def _prefs_wanted(state_dir: Path, environ=None) -> tuple[dict, dict]:
+    """(main-thread.json fields, proxy/settings.json fields) to migrate from old preference environment variables.
+
+    Only reads explicitly set environment variables and never overwrites keys already present in the JSON files."""
+    from covey.core import butler_settings, env as cenv, proxy as proxy_records
+
+    main_data = read_object(butler_settings.path(state_dir))
+    main_add = {}
+    if "digest_times" not in main_data:
+        raw = cenv.get("COVEY_DIGEST_TIMES", None, environ)
+        if raw is not None:
+            text = str(raw).strip()
+            parsed = butler_settings.parse_digest_times(text) if text else None
+            if parsed is not None:
+                main_add["digest_times"] = parsed
+    if "quiet_hours" not in main_data:
+        raw = cenv.get("COVEY_QUIET_HOURS", None, environ)
+        if raw is not None:
+            text = str(raw).strip()
+            parsed = butler_settings.parse_quiet_hours(text) if text else None
+            if parsed is not None:
+                main_add["quiet_hours"] = parsed
+    if "auto_upgrade" not in main_data:
+        raw = cenv.get("COVEY_AUTO_UPGRADE", None, environ)
+        if raw is not None:
+            text = str(raw).strip()
+            parsed = butler_settings.parse_auto_upgrade(text) if text else None
+            if parsed is not None:
+                main_add["auto_upgrade"] = parsed
+
+    proxy_add = {}
+    proxy_data = proxy_records.read_settings(state_dir)
+    if "reply_check" not in proxy_data:
+        raw = cenv.get("COVEY_PROXY_REPLY_CHECK", None, environ)
+        if raw is not None:
+            text = str(raw).strip()
+            parsed = proxy_records.parse_reply_check(text) if text else None
+            if parsed is not None:
+                proxy_add["reply_check"] = parsed
+    return main_add, proxy_add
+
+
+def prefs_v1(state_dir: Path, environ=None, workdir=None) -> tuple[int, list[str]]:
+    """One-time migration of old personal preference environment variables into main-thread.json and proxy/settings.json."""
+    from covey.core import butler_settings, proxy as proxy_records
+
+    state_dir = Path(state_dir)
+    main_add, proxy_add = _prefs_wanted(state_dir, environ)
+    written, failed = 0, []
+    if main_add:
+        target = butler_settings.path(state_dir)
+        try:
+            with resource_lock("main-thread-settings", str(target)):
+                data = read_for_write(target)
+                add = {k: v for k, v in main_add.items() if k not in data}
+                if add:
+                    write_json(target, {**data, **add}, ensure_ascii=False, indent=1)
+                    written += len(add)
+        except Exception:  # noqa: BLE001 - tried again at the next start
+            failed.append("main-thread.json")
+    if proxy_add:
+        proxy_target = proxy_records.proxy_dir(state_dir) / "settings.json"
+        try:
+            with proxy_records.LOCK:
+                data = read_for_write(proxy_target)
+                add = {k: v for k, v in proxy_add.items() if k not in data}
+                if add:
+                    proxy_records.write_settings(state_dir, {**data, **add})
+                    written += len(add)
+        except Exception:  # noqa: BLE001 - tried again at the next start
+            failed.append("proxy/settings.json")
+    return written, failed
+
+
 # The steps in the order they run: name -> (what it does: files written and the keys of the records it could not
 # write; what it would still do: records, reading only). A new step is one more row: of STEPS when it needs the state
-# directory alone, of HOME_STEPS (its ``run`` given ``workdir=``) when it needs the home too.
+# directory alone, of HOME_STEPS (its ``run`` given ``workdir=``) when it needs the Bridge's startup context (home or manifest env).
 STEPS = {DESK_RETIRE: (retire_desk_topics, _desk_left),
          PROJECT_JOINED: (stamp_joined, _joined_left), MEMORY_V2: (memory_v2, _memory_left),
          RETIRED_TOPICS: (retire_topics, _retired_left)}
-HOME_STEPS = {HOME_V1: (home_v1, _home_left), REPOS_V1: (repos_v1, _repos_left)}
+HOME_STEPS = {HOME_V1: (home_v1, _home_left), REPOS_V1: (repos_v1, _repos_left),
+              PREFS_V1: (prefs_v1, lambda state_dir: sum(len(item) for item in _prefs_wanted(state_dir)))}
 # Steps that run again whenever what they would do is not nothing (``still``), done or not: what an older release wrote
 # after a rollback is taken again.
 RECURRING = frozenset({MEMORY_V2})

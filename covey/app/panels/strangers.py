@@ -22,10 +22,8 @@ import time
 
 from covey.core import env as cenv
 from covey.core import extensions
-from covey.core.process_env import env_flag
 from covey.core.state import claim_once, read_object
 
-SWITCH = "COVEY_STRANGER_REPLY"
 INVITE_ENV = "COVEY_INVITE_URL"
 INVITE_SETTING = "invite_url"  # core/extensions.py SETTING_NAMES.
 FOLDER = "stranger-replies"
@@ -35,7 +33,7 @@ NO_NAME = ""  # No name learnt: ``line`` says it without one.
 
 
 def enabled() -> bool:
-    return env_flag(SWITCH, True)
+    return True
 
 
 def invite_url() -> str:

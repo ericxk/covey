@@ -519,7 +519,7 @@ class TwoStagePromptTest(unittest.TestCase):
                 resumed, _ = self._turn(backend, sid)
                 self.assertIn(CHECKPOINT_RULES, backend.instructions[-1])
                 self.assert_lean(resumed, True)
-                with mock.patch.dict(os.environ, {"COVEY_SYSTEM_RULES": "0"}):  # Off: in the message, as before.
+                with mock.patch("covey.app.memory.rules_sent.enabled", return_value=False):  # Off: in the message, as before.
                     first, _ = self._turn(backend)
                 self.assertEqual(backend.instructions[-1], "")
                 self.assertTrue(first.startswith("你是 Claude Code，通过飞书回复用户。"))
@@ -554,8 +554,8 @@ class TwoStagePromptTest(unittest.TestCase):
             with self.subTest(source_marked=marked):
                 source, forked = str(uuid.uuid4()), str(uuid.uuid4())
                 ctx = make_context(self.root)
-                # The source session: begun with the rules at the system level, or (switch off) without them.
-                with mock.patch.dict(os.environ, {"COVEY_SYSTEM_RULES": "" if marked else "0"}):
+                # The source session: begun with the rules at the system level, or without them.
+                with mock.patch("covey.app.memory.rules_sent.enabled", return_value=marked):
                     self._turn(InstructedBackend(sid=source))
                 self.assertEqual(started_with_system_rules(ctx, CLAUDE_SPEC.name, source), marked)
                 first, _ = self._turn(InstructedBackend(sid=forked), options={"fork_session": source})

@@ -105,7 +105,7 @@
 
 模型只写一份 Markdown，卡片和网页各画各的。除了 CommonMark / GFM，回答里还认五种块，都从不缩进的行首开始、代码围栏里的不算；
 两边按同一套规则切块：`covey/core/rich_md.py` 和网页的 `richBlocks.ts`，共享样例在 `tests/fixtures/rich/cases.json`，两边的测试都读它。
-规则只让模型在长的交付和几种方案的对比里用前三种块（`app/prompts.py` 的 `RICH_RULE`），其余回答不用；图解只在开了 `COVEY_FIGURES` 时多一句规则（`FIGURE_RULE`），写法在 `covey figure guide`；交互界面只在开了 `COVEY_UI` 时多一句规则（`UI_RULE`），写法在 `covey ui guide`。
+规则只让模型在长的交付和几种方案的对比里用前三种块（`app/prompts.py` 的 `RICH_RULE`），其余回答不用；图解默认启用，规则里带 `FIGURE_RULE`，写法在 `covey figure guide`；交互界面默认启用，规则里带 `UI_RULE`，写法在 `covey ui guide`。
 
 | 块 | 写法 | 卡片 | 网页 | 只要字的地方（标题、预览、代发草稿） |
 | --- | --- | --- | --- | --- |

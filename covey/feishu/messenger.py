@@ -11,13 +11,12 @@ import time
 from typing import Any
 
 from covey.core import card_limits
-from covey.core import env as cenv
 from covey.core.card_sequence import file_card, reserve
 from covey.core.locks import resource_lock
 from covey.core.state import read_json, write_json
 from covey.core.topics import remember_topic_message, topic_label, topic_title
 from covey.feishu import cardkit, sdk
-from covey.feishu.delivery import resolve_message_format, safe_idempotency_key, send_message_with_fallback
+from covey.feishu.delivery import safe_idempotency_key, send_message_with_fallback
 from covey.feishu.message_request import message_argv, runner as message_runner
 from covey.feishu.transport import (CARD_EXPIRED, NOT_SENT, SENT, UNCERTAIN, Failure, call, data_of, last_failure,
                                     lark_argv, message_id_of, outcome, reason, run_cli, set_failure)
@@ -34,8 +33,7 @@ MESSAGE_FORMATS = {"markdown", "text"}
 @dataclasses.dataclass(frozen=True)
 class Voice:
     """How one Harness's messages look on Feishu: the prefix of every idempotency key it
-    sends and the environment that tunes its text (``<env_prefix>_MESSAGE_FORMAT`` and
-    ``<env_prefix>_MESSAGE_CHUNK_LIMIT``, read at each send)."""
+    sends and its fixed message format and chunk limit."""
 
     key_prefix: str
     env_prefix: str
@@ -47,15 +45,10 @@ class Voice:
         return safe_idempotency_key(value, fallback=self.key_prefix)
 
     def message_format(self) -> str:
-        raw = cenv.get(f"{self.env_prefix}_MESSAGE_FORMAT", DEFAULT_MESSAGE_FORMAT)
-        return resolve_message_format(raw, MESSAGE_FORMATS)
+        return DEFAULT_MESSAGE_FORMAT
 
     def chunk_limit(self) -> int:
-        raw = cenv.get(f"{self.env_prefix}_MESSAGE_CHUNK_LIMIT", "").strip()
-        try:
-            return int(raw) if raw else DEFAULT_MESSAGE_CHUNK_LIMIT
-        except ValueError:
-            return DEFAULT_MESSAGE_CHUNK_LIMIT
+        return DEFAULT_MESSAGE_CHUNK_LIMIT
 
 
 CARDS = "/open-apis/cardkit/v1/cards"
@@ -227,7 +220,7 @@ class Messenger:
         method, path, body, params = request
         argv = lark_argv(profile, *args, "--as", "bot", *(["--yes"] if yes else []), "--format", "json")
         execute = None
-        if (sdk.enabled() and ids and _MESSAGE_ID.fullmatch(str(ids[0]))
+        if (sdk.enabled(profile) and ids and _MESSAGE_ID.fullmatch(str(ids[0]))
                 and all(_PATH_ID.fullmatch(str(part)) for part in ids[1:])):
             execute = sdk.runner_or_none(profile, method, path, body, params, log=self.log, label="Message",
                                          cli_errors=True)

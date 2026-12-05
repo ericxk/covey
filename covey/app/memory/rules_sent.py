@@ -43,7 +43,6 @@ import hashlib
 from pathlib import Path
 
 from covey.core import gates
-from covey.core import env as cenv
 from covey.core.checkpoint import read_checkpoint
 from covey.core.jobs import job_key, job_path, read_job_record
 from covey.core.locks import resource_lock
@@ -55,7 +54,6 @@ FULL = "full"  # What a turn without system rules sends (its job record's ``rule
 N_FULL = 8  # Turns after an override before it is told again.
 REBUILD_TURNS_FALLBACK = 12  # A lead's turn without context_tokens: its session is rebuilt after this many in a row (project_lead.py).
 DROP = 0.3  # The previous turn's context this much smaller than the one before: a compaction no event said.
-ENV = "COVEY_SYSTEM_RULES"  # "0": every turn's rules in its message, as before.
 FILE = "rules-sent.json"
 SESSIONS_KEPT = 20  # Sessions a topic's record keeps; the oldest go.
 GOOD_ENDS = ("done", "waiting_user", "continued")  # A turn that ended well: its prompt is in its session.
@@ -73,8 +71,8 @@ def refresh_of(caps) -> str:
 
 
 def enabled(environ=None) -> bool:
-    """Whether the rules go at the system level where the Harness has a channel: COVEY_SYSTEM_RULES not 0/off."""
-    return str(cenv.get(ENV, "", environ) or "").strip().lower() not in ("0", "off", "false", "no")
+    """支持系统提示通道的 Harness 默认将 Bridge 规则放在系统层。"""
+    return True
 
 
 def version(text: str) -> str:

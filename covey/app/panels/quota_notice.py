@@ -81,9 +81,9 @@ class Notice:
         if not any(new.values()):
             self.write(saved)
             return ""
-        if quiet_hours.quiet(now, self.environ):
+        if quiet_hours.quiet(now, self.state_dir):
             self.write(saved)
-            self.log(f"quota notice held {quiet_hours.words(now, self.environ)} {sum(len(v) for v in new.values())}")
+            self.log(f"quota notice held {quiet_hours.words(now, self.state_dir)} {sum(len(v) for v in new.values())}")
             return ""
         before = {kind: dict(saved[kind]) for kind in saved}
         for kind in new:

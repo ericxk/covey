@@ -32,7 +32,6 @@ class Case(unittest.TestCase):
         self.state = Path(state_dir(self))
         self.now = time.time()
         self.topics = {}
-        self.enterContext(mock.patch.dict(os.environ, {owner_ledger.SWITCH: ""}))
 
     def topic(self, number):
         topic = f"{number:02d}" * 16
@@ -193,12 +192,9 @@ class ReconcileTest(Case):
         self.reconcile.tick(SimpleNamespace(state_dir=self.state), self.now)
         self.show.assert_not_called()
 
-    def test_its_thread_unless_switched_off(self):
+    def test_its_thread_is_always_registered(self):
         self.assertEqual([name for name, _ in self.reconcile.threads()], ["owner-ledger"])
-        with mock.patch.dict(os.environ, {owner_ledger.SWITCH: "0"}):
-            self.assertEqual(self.reconcile.threads(), ())
-        with mock.patch.dict(os.environ, {owner_ledger.SWITCH: "120"}):
-            self.assertEqual(owner_ledger.every(), 120)
+        self.assertEqual(owner_ledger.every(), owner_ledger.RECONCILE_EVERY)
 
     def test_unmirrored_question_gets_top_level_copy_under_separate_key_without_changing_counts(self):
         from covey.core import butler

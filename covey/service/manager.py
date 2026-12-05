@@ -29,7 +29,7 @@ from covey.core.file_lock import LOCK_ROOT_ENV, file_lock, open_lock
 from covey.core.lock_root import adopt_lock_root
 from covey.service import memguard, web_selfhost
 from covey.service.boot import serve
-from covey.service.down_notice import DownNotice, enabled as notice_enabled
+from covey.service.down_notice import DownNotice
 from covey.core.process import (cleanup_group, instance_lock, is_owned, log_to, process_identity, query,
                                          service_key, terminate_owned)
 from covey.core.state import read_json, write_durable_json as save
@@ -49,13 +49,15 @@ MANAGER_ENV_KEYS = frozenset({"LARK_BRIDGE_MANAGED", "LARK_BRIDGE_SERVICE_ROOT",
 TASK_ENV_KEYS = frozenset({TASK_DIR_ENV, *cenv.spellings(TASK_DIR_ENV), *(spelling for name in home.TURN_ENV
                                                                           for spelling in cenv.spellings(name))})
 SECRET_NAME = re.compile(r"SECRET|TOKEN|PASSWORD|CREDENTIAL|(^|_)KEY($|_)")
+# File paths whose name ends in _KEY (TLS private-key file path, never the key material itself).
+NON_SECRET_PATH_KEYS = frozenset({"COVEY_WEB_SELFHOST_TLS_KEY", "LARK_BRIDGE_WEB_SELFHOST_TLS_KEY"})
 PROXY_ENV_KEYS = frozenset({"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY",
                           "http_proxy", "https_proxy", "all_proxy", "no_proxy"})
 # What the Manager gives a service's process as its output by default: a Bridge appends its own log to
 # <state>/bridge.log as soon as it owns the state directory, so this holds only what came before (a start
 # that failed). An older Manager rotates this file at each start, no longer bridge.log (repo review E3).
 CONSOLE_LOG = "bridge-console.log"
-# Seconds the self-hosted page (COVEY_WEB_SELFHOST) gets after SIGTERM to close its database before SIGKILL; it ends itself at 8.
+# Seconds the self-hosted page (COVEY_WEB_SELFHOST_DIR) gets after SIGTERM to close its database before SIGKILL; it ends itself at 8.
 SELFHOST_STOP = 10
 # Seconds a Bridge started in a new home (docs/operations.md 换主目录) gets to answer its health check before the Manager puts
 # the old home back, when its manifest has no health_timeout of its own.
@@ -78,7 +80,7 @@ def release_of(command):
 def persistable(key):
     return (key in RUNTIME_ENV_KEYS or key in PROXY_ENV_KEYS
             or (BRIDGE_SETTING.fullmatch(key) is not None and key not in MANAGER_ENV_KEYS | TASK_ENV_KEYS
-                and not SECRET_NAME.search(key)))
+                and (key in NON_SECRET_PATH_KEYS or not SECRET_NAME.search(key))))
 
 
 def validate_environment(environment):
@@ -324,9 +326,8 @@ class Manager:
 
     def tell(self, manifest, failed):
         """The owner's word on the service of ``manifest`` after its pass (service/down_notice.py); ``failed``: the error
-        the pass ended with. Never a reason for the pass, or the Manager, to stop. Switched off, nothing is read or
-        written: the pass is as it was."""
-        if not isinstance(manifest, dict) or not isinstance(manifest.get("id"), str) or not notice_enabled(manifest):
+        the pass ended with. Never a reason for the pass, or the Manager, to stop."""
+        if not isinstance(manifest, dict) or not isinstance(manifest.get("id"), str):
             return
         try:
             status = read_json(status_path(self.root, manifest["id"]), {})
@@ -663,7 +664,7 @@ def parse_settings(words, unset=False):
         name, sep, value = word.partition("=")
         if not SETTING_NAME.fullmatch(name) or bool(sep) == unset:
             raise ValueError(f"{word!r}: write {'KEY' if unset else 'KEY=VALUE'}, e.g. "
-                             + ("COVEY_DIGEST_TIMES" if unset else "COVEY_DIGEST_TIMES=09:30,21:30"))
+                             + ("COVEY_NODE_LISTEN" if unset else "COVEY_NODE_LISTEN=0.0.0.0:9800"))
         if any(set(cenv.spellings(name)) & set(cenv.spellings(other)) for other in changes):
             raise ValueError(f"{name} is given twice")
         changes[name] = None if unset else value
@@ -726,20 +727,17 @@ def deploy_lock(root, take=True, what="covey_service.py set"):
         os.close(fd)
 
 
-def change_settings(root, state, changes, *, dry_run=False, preset=None):
-    """Change the settings ``changes`` names ({name: value, None to remove it}) in the service manifest of ``state`` and
-    register it again with its own command, workdir, profile, log and health timeout: what docs/deploy.md 改设置后重新注册
-    does from a terminal that loaded the manifest's environment, without a terminal. The generation goes up by one and the
-    Manager replaces the Bridge. COVEY_LOCK_ROOT is the other way round: only on a stopped service with nothing left on
-    its files (lock_root_refusals), which stays stopped. Refused (ValueError): a service that is not registered or is
-    stopped, a name the manifest
-    does not keep (a credential's, anything but COVEY_*, LARK_*_BRIDGE_*, PATH, LANG, CODEX_HOME, CLAUDE_CONFIG_DIR, DSH_HOME
-    and the proxy variables), a value it cannot keep, what scripts/deploy_bridge.sh's pre-check stops (a loosened
-    permission variable, jobs a restart would interrupt, a deploy running), and an unset the Manager's own environment
-    would undo. ``dry_run``: the report of what would change, nothing changed. ``preset`` (core/switches.py PRESETS, the
-    演示套餐 ``showcase``) adds its switches the manifest does not set or sets off (switches.preset_changes); ``changes``
-    win over it. The report: {state_dir, changed: {name: {from, to}}, dry_run, generation}, with ``preset`` when one was given."""
-    from covey.core import switches
+def change_settings(root, state, changes, *, dry_run=False):
+    """Change the deployment settings ``changes`` names ({name: value, None to remove it}) in the service manifest of
+    ``state`` and register it again with its own command, workdir, profile, log and health timeout: what
+    docs/deploy.md 改设置后重新注册 does from a terminal that loaded the manifest's environment, without a terminal.
+    The generation goes up by one and the Manager replaces the Bridge. COVEY_LOCK_ROOT is the other way round: only on
+    a stopped service with nothing left on its files (lock_root_refusals), which stays stopped. Refused (ValueError):
+    a service that is not registered or is stopped, a name the manifest does not keep (a credential's, anything but
+    COVEY_*, LARK_*_BRIDGE_*, PATH, LANG, CODEX_HOME, CLAUDE_CONFIG_DIR, DSH_HOME and the proxy variables), a value it
+    cannot keep, what scripts/deploy_bridge.sh's pre-check stops (a loosened permission variable, jobs a restart would
+    interrupt, a deploy running), and an unset the Manager's own environment would undo. ``dry_run``: the report of
+    what would change, nothing changed. The report: {state_dir, changed: {name: {from, to}}, dry_run, generation}."""
     from covey.core.ignored_env import loosened
     state = Path(state).expanduser().resolve()
     with deploy_lock(root, take=not dry_run):
@@ -753,16 +751,12 @@ def change_settings(root, state, changes, *, dry_run=False, preset=None):
             raise stopped
         old = dict(manifest.get("environment") or {})
         new, changed, inherited = dict(old), {}, None
-        if preset:  # A switch ``changes`` names in any spelling is not the preset's to set.
-            given = {spelling for name in changes for spelling in cenv.spellings(name)}
-            changes = {**{name: value for name, value in switches.preset_changes(preset, old).items() if name not in given},
-                       **changes}
         for name, value in changes.items():
             if not persistable(name):
                 raise ValueError(f"{name} is not kept in a service manifest: " + (
                     "the Manager, the boot watchdog or a task sets it itself" if name in MANAGER_ENV_KEYS | TASK_ENV_KEYS
                     else "its name looks like a credential's, and credentials never go into one"
-                    if SECRET_NAME.search(name) else
+                    if SECRET_NAME.search(name) and name not in NON_SECRET_PATH_KEYS else
                     "only COVEY_* and LARK_*_BRIDGE_* settings, PATH, LANG, CODEX_HOME, CLAUDE_CONFIG_DIR, DSH_HOME "
                     "and the proxy variables are (docs/configuration.md 服务清单里的环境变量)"))
             spellings = cenv.spellings(name)
@@ -781,8 +775,8 @@ def change_settings(root, state, changes, *, dry_run=False, preset=None):
                 kept = next((spelling for spelling in spellings if spelling in inherited), None)
                 if kept:
                     raise ValueError(f"{kept} is also in the Manager's own environment, so the Bridge would still get it "
-                                     f"once the manifest no longer has it: turn a switch off with its off value instead "
-                                     f"(covey_service.py set {spellings[0]}=0, or the value docs/configuration.md gives)")
+                                     f"once the manifest no longer has it: clear it from the Manager's environment and "
+                                     f"replace the Manager first")
             for spelling in spellings:
                 new.pop(spelling, None)
             if value is not None:
@@ -790,7 +784,7 @@ def change_settings(root, state, changes, *, dry_run=False, preset=None):
             if before != value:
                 changed[spellings[-1]] = {"from": before, "to": value}
         report = {"state_dir": str(state), "changed": changed, "dry_run": dry_run,
-                  "generation": manifest.get("generation"), **({"preset": preset} if preset else {}),
+                  "generation": manifest.get("generation"),
                   **({"lock_root": cenv.get(LOCK_ROOT_ENV)} if cenv.has(LOCK_ROOT_ENV) else {})}
         if not changed:
             return report
@@ -815,6 +809,77 @@ def change_settings(root, state, changes, *, dry_run=False, preset=None):
         _set_lock_root(switch)
         report["then"] = ("replace the running Manager (the process manager.json names), then covey_service.py start "
                           f"--state-dir {state}")
+    ensure_manager(root)
+    return {**report, "generation": registered["generation"]}
+
+
+def _pref_migrated(state: Path, canonical: str) -> bool:
+    """Whether a migrated preference variable has safely landed in web settings JSON."""
+    from covey.core import migrate, switches
+    if migrate.PREFS_V1 in migrate.done(state):
+        return True
+    rel, key = switches.MIGRATED_PREF_ENV[canonical]
+    data = read_json(state / rel, {})
+    return isinstance(data, dict) and key in data
+
+
+def prune_environment(root, state, apply=False):
+    """Inspect or remove retired, migrated-preference and redundant-default variables from a service manifest.
+
+    Defaults to dry-run (``apply=False``): touches nothing and reports what would be pruned, skipped and kept.
+    With ``apply=True`` (under deploy_lock), writes the pruned environment back through ``register`` so generation
+    increments and the Manager restarts the Bridge cleanly.
+    """
+    from covey.core import switches
+    from covey.core.ignored_env import loosened
+    state = Path(state).expanduser().resolve()
+    with deploy_lock(root, take=bool(apply), what="covey_service.py prune-env"):
+        manifest = read_json(manifest_path(root, service_key(state)), None)
+        if not isinstance(manifest, dict):
+            raise ValueError(f"no service is registered for {state} in {root}: register it first (./install or "
+                             "scripts/bootstrap_harness_bridge.sh)")
+        old = dict(manifest.get("environment") or {})
+        inherited = manager_environment(root, mine=False) or {}
+        new, pruned, skipped = dict(old), {}, {}
+        reasons = {
+            "retired": "已退役，新版本不再读取",
+            "migrated_pref": "已迁入网页设置",
+            "redundant_default": "与默认生效值一致，无需再写进服务清单",
+        }
+        for key in sorted(old):
+            kind, canonical = switches.classify_prunable(key, old[key])
+            if kind == "keep":
+                continue
+            if kind == "migrated_pref" and not _pref_migrated(state, canonical):
+                skipped[key] = {"reason": "尚未完成 prefs_v1 迁移，先重启服务让偏好迁入网页设置后再清理"}
+                continue
+            kept_in_mgr = next((sp for sp in cenv.spellings(key) if sp in inherited), None)
+            if kept_in_mgr:
+                skipped[key] = {"reason": f"运行中的 Manager 环境里也有 {kept_in_mgr}，只删清单仍会继承"}
+                continue
+            new.pop(key, None)
+            pruned[key] = {"value": switches.shown_value(old[key]), "reason": reasons[kind]}
+        report = {
+            "state_dir": str(state),
+            "apply": bool(apply),
+            "dry_run": not apply,
+            "generation": manifest.get("generation"),
+            "before_count": len(old),
+            "after_count": len(new),
+            "pruned": pruned,
+            "skipped": skipped,
+            "kept": sorted(new),
+        }
+        if not apply or not pruned:
+            return report
+        validate_environment(new)
+        refusals = loosened(new) + (restart_refusals(state) if manifest.get("desired_state") == "running" else [])
+        if refusals:
+            raise ValueError("not pruned: " + "; ".join(refusals))
+        registered = register(root, state, manifest["command"], workdir=Path(manifest["workdir"]),
+                              profile=manifest.get("profile", ""), log=Path(manifest["log"]), environment=new,
+                              health_timeout=manifest.get("health_timeout"),
+                              desired_state=manifest.get("desired_state", "running"))
     ensure_manager(root)
     return {**report, "generation": registered["generation"]}
 
@@ -936,7 +1001,6 @@ def ensure_manager(root):
 
 
 def main(argv=None):
-    from covey.core.switches import PRESETS
     parser = argparse.ArgumentParser(prog="covey_service.py", description=__doc__)
     parser.add_argument("--root", type=Path, default=service_root())
     sub = parser.add_subparsers(dest="action", required=True)
@@ -952,14 +1016,15 @@ def main(argv=None):
         p = sub.add_parser(action)
         p.add_argument("--state-dir", type=Path, required=True)
     for action, words in (("set", "KEY=VALUE"), ("unset", "KEY")):
-        p = sub.add_parser(action, help=f"{action} settings in the service manifest and register it again "
-                                         "(docs/configuration.md 改开关)")
+        p = sub.add_parser(action, help=f"{action} deployment settings in the service manifest and register it again "
+                                         "(docs/configuration.md)")
         p.add_argument("--state-dir", type=Path, required=True)
         p.add_argument("--dry-run", action="store_true", help="print what would change; change nothing")
-        if action == "set":
-            p.add_argument("--preset", choices=sorted(PRESETS), help="also turn on a preset's switches the manifest does "
-                           "not set or sets off: showcase is the 演示套餐 (docs/configuration.md 演示套餐)")
-        p.add_argument("settings", nargs="*" if action == "set" else "+", metavar=words)
+        p.add_argument("settings", nargs="+", metavar=words)
+    prune = sub.add_parser("prune-env", help="inspect or remove retired/redundant environment variables from a service manifest")
+    prune.add_argument("--state-dir", type=Path, required=True)
+    prune.add_argument("--dry-run", action="store_true", help="print what would be pruned without changing the manifest (default)")
+    prune.add_argument("--apply", action="store_true", help="write the pruned environment back to the service manifest")
     run = sub.add_parser("run")
     run.add_argument("--interval", type=float, default=2, help=argparse.SUPPRESS)  # seconds between reconciles
     args = parser.parse_args(argv)
@@ -967,15 +1032,16 @@ def main(argv=None):
     if args.action == "run":
         log_to(root / "manager.log")
         return Manager(root, interval=args.interval).run()
-    if args.action != "status":  # Every other action takes config.lock (status only reads).
+    if args.action != "status" and not (args.action == "prune-env" and not args.apply):
         adopt_lock_root(root)
     if args.action in ("set", "unset"):
-        preset = getattr(args, "preset", None)
-        if not args.settings and not preset:
-            parser.error("set needs KEY=VALUE or --preset")
-        changes = parse_settings(args.settings, unset=args.action == "unset") if args.settings else {}
-        print(json.dumps(change_settings(root, args.state_dir, changes, dry_run=args.dry_run, preset=preset),
-                         ensure_ascii=False))
+        changes = parse_settings(args.settings, unset=args.action == "unset")
+        print(json.dumps(change_settings(root, args.state_dir, changes, dry_run=args.dry_run), ensure_ascii=False))
+        return 0
+    if args.action == "prune-env":
+        if args.dry_run and args.apply:
+            parser.error("prune-env takes --dry-run or --apply, not both")
+        print(json.dumps(prune_environment(root, args.state_dir, apply=args.apply), ensure_ascii=False))
         return 0
     if args.action == "launch":
         command = args.command[1:] if args.command[:1] == ["--"] else args.command

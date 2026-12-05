@@ -172,7 +172,7 @@ class WebCase(Case):
         key.write_text(KEY + "\n")
         config = self.state / "web.json"
         write_json(config, {"base_url": self.web.server.base_url, "key_file": str(key)})
-        patch = mock.patch.dict(os.environ, {web_sync.ENV: "1", web_sync.CONFIG_ENV: str(config)})
+        patch = mock.patch.dict(os.environ, {web_sync.CONFIG_ENV: str(config)})
         patch.start()
         self.addCleanup(patch.stop)
         # The inbox does not wait for what it handed out (K6); these tests read an operation's outcome when its step returns.
@@ -1650,16 +1650,16 @@ class SeenTest(WebCase):
 
 class SwitchTest(WebCase):
     def test_off_means_no_thread_and_no_request(self):
-        with mock.patch.dict(os.environ, {web_sync.ENV: "0"}):
+        with mock.patch.dict(os.environ, {web_sync.CONFIG_ENV: ""}):
             self.assertEqual(self.sync.threads(), ())
         with mock.patch.dict(os.environ):
-            os.environ.pop(web_sync.ENV)
+            os.environ.pop(web_sync.CONFIG_ENV, None)
             self.assertEqual(self.sync.threads(), ())
         self.assertEqual(self.web.seen, [])
 
     def test_off_the_butler_and_web_messages_behave_as_before(self):
         self.butler_topic()
-        with mock.patch.dict(os.environ, {web_sync.ENV: "0"}):
+        with mock.patch.dict(os.environ, {web_sync.CONFIG_ENV: ""}):
             self.assertEqual(self.sync.threads(), ())
             self.assertEqual(self.web.seen, [])
         self.assertTrue(placement.quiet(self.state, {"message_id": "om_1", "topic_id": BUTLER, "chat_id": CHAT}))
@@ -3406,22 +3406,22 @@ class PageUrlTest(unittest.TestCase):
                  {"page_url": "javascript:alert(1)"}, {"page_url": "https://exa mple.invalid"})
         for data, want in zip(cases, ("https://example.invalid/app/x", "", "", "", "")):
             config.write_text(json.dumps({"base_url": "https://example.invalid/openapi", "key_file": "/absolute/none", **data}))
-            with mock.patch.dict(os.environ, {web_sync.ENV: "1", web_sync.CONFIG_ENV: str(config)}):
+            with mock.patch.dict(os.environ, {web_sync.CONFIG_ENV: str(config)}):
                 self.assertEqual(web_sync.page_url(), want, data)
-        with mock.patch.dict(os.environ, {web_sync.ENV: "0", web_sync.CONFIG_ENV: str(config)}):
+        with mock.patch.dict(os.environ, {web_sync.CONFIG_ENV: ""}):
             config.write_text(json.dumps(cases[0]))
             self.assertEqual(web_sync.page_url(), "")
-        with mock.patch.dict(os.environ, {web_sync.ENV: "1", web_sync.CONFIG_ENV: str(config) + ".missing"}):
+        with mock.patch.dict(os.environ, {web_sync.CONFIG_ENV: str(config) + ".missing"}):
             self.assertEqual(web_sync.page_url(), "")
         config.write_text("{not json")
-        with mock.patch.dict(os.environ, {web_sync.ENV: "1", web_sync.CONFIG_ENV: str(config)}):
+        with mock.patch.dict(os.environ, {web_sync.CONFIG_ENV: str(config)}):
             self.assertEqual(web_sync.page_url(), "")
 
 
 class OffTest(WebCase):
     def test_forget_is_one_of_the_kinds_and_the_off_switch_still_means_no_request(self):
         self.assertIn("forget", web_sync.KINDS)
-        with mock.patch.dict(os.environ, {web_sync.ENV: "0"}):
+        with mock.patch.dict(os.environ, {web_sync.CONFIG_ENV: ""}):
             self.assertEqual(self.sync.threads(), ())
         self.assertEqual(self.web.seen, [])
 

@@ -170,13 +170,15 @@ def from_argv(argv):
 
 def runner(argv, log):
     """The in-process request for this lark-cli message ``argv``; None to spawn lark-cli."""
-    request = from_argv(argv) if sdk.enabled() else None
-    return request and sdk.runner_or_none(*request, log=log, label="Message", cli_errors=True)
+    request = from_argv(argv)
+    if not request or not sdk.enabled(request[0]):
+        return None
+    return sdk.runner_or_none(*request, log=log, label="Message", cli_errors=True)
 
 
 def read_runner(profile, message_id, params):
     """The in-process ``GET /open-apis/im/v1/messages/<id>``; None to spawn lark-cli."""
-    if not sdk.enabled() or not _MESSAGE_ID.fullmatch(message_id):
+    if not _MESSAGE_ID.fullmatch(message_id) or not sdk.enabled(profile):
         return None
     return sdk.runner_or_none(profile, "GET", f"/open-apis/im/v1/messages/{message_id}", None, params,
                               label="Message", cli_errors=True)

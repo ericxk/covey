@@ -1,9 +1,9 @@
-"""Devices: other machines (Linux over ssh) a topic can work on instead of this one. Default off.
+"""Devices: other machines (Linux over ssh) a topic can work on instead of this one.
 
-``COVEY_DEVICES=1`` (old name ``LARK_BRIDGE_DEVICES``) turns it on; the devices are listed in ``devices.json`` under
-the data home (``COVEY_DEVICES_FILE`` names another file; docs/configuration.md "多设备"). Off, this module reads no
-file, makes no ``<state>/devices/`` directory, starts no thread, and ``gpu1:/path`` is an ordinary (relative) path:
-nothing changes. A switch that is on with no device listed behaves the same.
+Enabled by default; the devices are listed in ``devices.json`` under
+the data home (``COVEY_DEVICES_FILE`` names another file; docs/configuration.md "多设备"). Without devices listed,
+this module makes no ``<state>/devices/`` directory, starts no thread, and ``gpu1:/path`` is an ordinary (relative) path:
+nothing changes.
 
 - **Config** (``load``, ``Config``, ``Device``): validated whole; a problem raises ``DeviceConfigError`` naming each
   one. Aliases are ``[a-z][a-z0-9-]{0,23}``; ``control_dir`` must be short enough for a Unix socket. A device declares
@@ -102,8 +102,9 @@ class UnknownDevice(ValueError):
 
 
 def enabled(environ=None):
-    """Whether ``COVEY_DEVICES=1`` (only ``1``; read on every call)."""
-    return str(cenv.get(SWITCH, "", environ)).strip() == "1"
+    """多设备默认开启（未配置 devices.json 时不产生副作用；仅在历史测试显式置 0/off 时关闭）。"""
+    raw = cenv.get(SWITCH, None, environ)
+    return raw is None or raw.strip().lower() not in {"0", "false", "no", "off"}
 
 
 # ---------------------------------------------------------------- config

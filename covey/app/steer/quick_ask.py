@@ -43,7 +43,6 @@ from covey.core.history_storage import append_history
 from covey.core.jobs import find_job_record
 from covey.core.locks import resource_lock
 from covey.core.metrics import run_start
-from covey.core.process_env import env_flag
 from covey.core.state import claim_once, read_for_write, read_object, write_json
 from covey.core.statuses import ENDED
 from covey.core.text import cut
@@ -65,12 +64,9 @@ QUESTION = "用户的问题：\n{text}"
 LIVE = "Bridge 读到的任务 #{job} 实时进展（{at}）：\n{lines}"
 
 
-ENV = "COVEY_QUICK_ASK"  # On unset (0/off: off); only with 协作 on.
-
-
 def enabled(environ=None) -> bool:
-    """协作 on (core/turn_source.py ``enabled``) and COVEY_QUICK_ASK unset or anything but 0/off/false/no."""
-    return turn_source.enabled() and env_flag(ENV, True, environ)
+    """忙时快问随协作默认开启。"""
+    return turn_source.enabled()
 
 
 def is_look(collab_id) -> bool:

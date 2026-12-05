@@ -34,9 +34,9 @@ import dataclasses
 from collections.abc import Mapping
 
 from covey.core import gates
-from covey.core import env as cenv
+from covey.core.process_env import env_flag
 
-SWITCH = "COVEY_COLLAB"  # ``1``: 协作 turns may be dispatched where all three sides support them; anything else: off.
+SWITCH = "COVEY_COLLAB"  # Default on; 0/off/false/no kept for legacy tests only.
 FIELD = "turn_source"
 VERSION = 1  # The field's version this release reads: a higher one is a newer release's and is not run.
 
@@ -140,8 +140,8 @@ BEHAVIOR = {
 
 
 def enabled() -> bool:
-    """Whether COVEY_COLLAB=1 (only ``1``; read on every call)."""
-    return str(cenv.get(SWITCH, "")).strip() == "1"
+    """协作默认开启（仅在历史测试显式置 0/off 时关闭）。"""
+    return env_flag(SWITCH, True)
 
 
 def of(*items):

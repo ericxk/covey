@@ -1,6 +1,6 @@
 # 排障
 
-本文按症状写：先看什么、怎么修。顺序是第一次装好后遇到问题的先后：装不上 → 扫码后没反应 → 发消息、点按钮没反应 → 模型调不通 → 任务出问题 → 代答、飞书应用、权限 → 慢。服务的组成和日志见[运维指南](operations.md)，开关和环境变量见[配置](configuration.md)，卡上的提示见[使用指南](usage.md)。
+本文按症状写：先看什么、怎么修。顺序是第一次装好后遇到问题的先后：装不上 → 扫码后没反应 → 发消息、点按钮没反应 → 模型调不通 → 任务出问题 → 代答、飞书应用、权限 → 慢。服务的组成和日志见[运维指南](operations.md)，默认能力和部署参数见[配置](configuration.md)，卡上的提示见[使用指南](usage.md)。
 
 ## 先找到数据根和 APP_ID
 
@@ -67,7 +67,7 @@ tail -n 100 "$STATE_DIR/bridge.log"
 | `bridge.log` 最近一次启动后有没有 `ready event_key=im.message.receive_v1` | 没有：看 `consumer exited rc=` 和 doctor 的事件消费者一段；查应用的订阅、权限、发布是否都在同一个应用上 |
 | `bridge.log` 有没有这条消息的 `ignored message … reason=…` | 有：消息被准入挡下。`not_owner` 是发消息的人不是用户（机器人只服务一个人，同事要自己部署；私聊的对方每天第一次会收到一句说明，日志 `stranger told … sent=yes`）；群里 `not_mentioned` 是没有 @ 机器人；`group_inactive` 是这个群没对群成员开放：你没在群里 @ 过机器人、群成员里也没有你（或读不到群成员，10 分钟内不再查），是外部群，或以前在群聊卡上停用过，见[在群里用](usage.md#在群里用) |
 | 有 `timing flow=message` 却没看到卡 | 看同一行的 `outcome` 和后面的 `feishu call … result=`：飞书拒收时有错误码 |
-| `timing flow=message` 过了很久才出现，同一行 `phases` 里 `route:` 几百秒 | 处理消息的线程在等锁，多半是别的线程在 NAS 上挂住的读里攥着它（`py-spy dump --nonblocking --pid <Bridge pid>` 看现场，`/proc/<pid>/task/*/stat` 里 D 状态的线程就是）；后面的消息在队里等着。开着 `COVEY_EVENT_TRANSPORT=sdk` 时，这期间停止或重启也不丢：停时日志记 `event spool: N events … kept for the next start`，下次启动记 `event spool: what the last run took in and did not handle goes first`，见[收下就落盘](architecture.md#事件长连接走-sdk默认关) |
+| `timing flow=message` 过了很久才出现，同一行 `phases` 里 `route:` 几百秒 | 处理消息的线程在等锁，多半是别的线程在 NAS 上挂住的读里攥着它（`py-spy dump --nonblocking --pid <Bridge pid>` 看现场，`/proc/<pid>/task/*/stat` 里 D 状态的线程就是）；后面的消息在队里等着。走飞书 SDK 长连接时，这期间停止或重启也不丢：停时日志记 `event spool: N events … kept for the next start`，下次启动记 `event spool: what the last run took in and did not handle goes first`，见[收下就落盘](architecture.md#事件长连接走-sdk默认关) |
 | 在话题里发消息没有新任务 | 话题里有待答问题或没送达的结果时，消息按回答处理或被拦下，见[回答模型的问题](usage.md#回答模型的问题) |
 | 机器人根本没在跑 | 看下一节 |
 
@@ -137,7 +137,7 @@ tail -n 100 "$STATE_DIR/bridge.log"
 
 - 代理要在注册服务时写进服务清单：在终端里 `export HTTPS_PROXY=http://主机:端口` 后重新运行 `./install`（或按[改设置后重新注册](deploy.md#改设置后重新注册)），之后才设的代理不会进已在运行的服务。
 - 代理地址不能带用户名、密码，否则注册时报 `only non-secret proxy URLs without credentials can be persisted`。
-- 飞书的域名应当直连：`./install` 会把它们加进 `NO_PROXY`；Bridge 默认也会试一次直连飞书开放平台（`COVEY_FEISHU_DIRECT`，见[配置](configuration.md#飞书-sdk-与直连)）。
+- 飞书的域名应当直连：`./install` 会把它们加进 `NO_PROXY`；Bridge 默认也会试一次直连飞书开放平台（见[配置](configuration.md#飞书-sdk-与直连)）。
 - 确认服务实际带了什么：`tr '\0' '\n' < /proc/<pid>/environ | grep -i proxy`；再用 `python3 -B bin/covey_doctor.py --probe-harnesses` 在服务的环境里真实调用一次。
 
 ## 工作目录不存在
@@ -247,7 +247,7 @@ python3 -B scripts/bridge_timing.py --state "$STATE_DIR" --since 19:30   # 可�
 | `flow=click kind=bridge_launch_submit` | 开始任务 | `lane` 排到本话题的点击后台线程、`checked`、`bound`、`ack` 点击处理完；之后同时进行：`beside` 之后的 `card_put` 是回执，`followup` 之后是任务卡 |
 | `flow=click outcome=forwarded` | 任务进程还活着时点任务卡（停止、补充等） | `forward` 写进任务进程的收件箱；`runner.log` 里同一 `event` 的 `flow=click … runner=#N` 是任务进程处理它，`inbox_ms` 是在收件箱等了多久 |
 | `flow=job_start job=#N` | 调度器取到任务 → 任务进程启动 | `queued_ms` 排队、`check` 后端检查（Claude 是 `claude auth status`，1–2 秒；5 分钟内通过过就沿用）、`spawned` |
-| `flow=runner job=#N`（`runner.log`） | 任务进程启动 → 它的第一次飞书调用 | 从 Bridge 写交接文件算起：`app`、`built`、`started`、`backend`（启动后端），然后是第一次调用；`snapshot` 是工作目录的 git 快照。`prestarted=yes` 是建任务卡之前就拉起的任务进程，`app` 接近 0。`sdk_client` 是建好 SDK 客户端（`COVEY_CARD_TRANSPORT=sdk` 时在后台线程 `sdk-warmup` 里与任务开始并行，顺带预热到飞书的连接）；建不成记 `CardKit SDK warmup unavailable: <异常类型>`，第一次卡片写再建或退回 CLI |
+| `flow=runner job=#N`（`runner.log`） | 任务进程启动 → 它的第一次飞书调用 | 从 Bridge 写交接文件算起：`app`、`built`、`started`、`backend`（启动后端），然后是第一次调用；`snapshot` 是工作目录的 git 快照。`prestarted=yes` 是建任务卡之前就拉起的任务进程，`app` 接近 0。`sdk_client` 是建好 SDK 客户端（走飞书 SDK 卡片通道时在后台线程 `sdk-warmup` 里与任务开始并行，顺带预热到飞书的连接）；建不成记 `CardKit SDK warmup unavailable: <异常类型>`，第一次卡片写再建或退回 CLI |
 
 ## 健康诊断
 
@@ -268,11 +268,11 @@ doctor 只读：不发消息、不修复状态；默认不调用模型，只有�
 1. **开机守护**（`boot`）：按开机注册回执（`boot-installation.json`）的 `mode` 判断。`systemd-user` 要单元已注册、已启用、在运行；`launchd` 要已加载；`cron` 要 crontab 里还有那一行 `@reboot`；`manager`（没有可用的托管、有意不托管）固定算就绪；扩展提供的托管方式看它的守护是否在运行、心跳是否正常。没有回执（没注册开机自启）时这一段是 `unverified`，整份报告不算就绪，所以只关心服务现在是否在跑时（如部署后的检查）用 `--runtime-only`。
 2. **Manager**：本地 socket 能否响应、进程身份是否匹配、控制循环延迟是否小于 120 秒。
 3. **每个服务**（`services`）：进程是否存活、代次是否与清单一致；Bridge 健康快照（`bridge`）是否为 `ready`，即两个必需的消费者都就绪且单个事件处理不超过 60 秒、所有后台线程存活、事件总线不是停滞或断开；清单里有没有不再读取、会放宽权限的变量（`permission_env`，见[权限变量让诊断或部署失败](#权限变量让诊断或部署失败)）。
-4. **事件消费者**（除非 `--skip-events`）：`lark-cli event status --current --json` 里属于这个 Bridge 的消费者是否覆盖 `im.message.receive_v1` 和 `card.action.trigger`（`events.owned_required_consumers`），丢弃计数是否为 0。菜单和已读两个消费者是可选的，不算在内。开了 `COVEY_EVENT_TRANSPORT=sdk` 时没有 lark-cli 事件总线这一层，doctor 看 Bridge 自己上报的长连接消费者（`events.scope` 为 `sdk_websocket`）。
+4. **事件消费者**（除非 `--skip-events`）：`lark-cli event status --current --json` 里属于这个 Bridge 的消费者是否覆盖 `im.message.receive_v1` 和 `card.action.trigger`（`events.owned_required_consumers`），丢弃计数是否为 0。菜单和已读两个消费者是可选的，不算在内。走飞书 SDK 长连接时没有 lark-cli 事件总线这一层，doctor 看 Bridge 自己上报的长连接消费者（`events.scope` 为 `sdk_websocket`）。
 5. **多部署的运维基线**（`service/doctor_baseline.py`，只读、不联网、只提示，不让服务降级，没什么可说时报告里没有这几项，和以前一样）：
    - `agy_baseline`（开了 agy Harness 时）：服务 `HOME` 下 agy 的「中途汇报」规则和 `PreInvocation` 轻推钩子在不在、钩子脚本是不是存在的绝对路径，见 [Harness 说明 · Antigravity 的中途汇报](harnesses.md#antigravity-的中途汇报)。
    - `upgrade`（状态目录的 `upgrade/` 里有记录时）：上次检查新版本时的现网、最新、落后几个提交、现在为什么不能升、几点查的（`status.json`，诊断自己不去查新提交）；这次检查早于现在跑的 release 时（之后又部署过）标 `stale`，摘要说“落后多少等下一次检查”；还有[定时自动升级](deploy.md#定时自动升级)是否开着、最近一天怎么样了（`auto.json`）。
-   - 顶层 `instances`：服务根里几份清单用同一个状态目录；同一个数据根挂几个机器人时，哪个没有自己的 `upgrade.json`、照数据根那份升级（那份升的是别的机器人时写出是哪个），几个同时开了 `COVEY_AUTO_UPGRADE`，哪个还在运行却 14 天没有新任务。每条摘要都跟着下一步的命令。
+   - 顶层 `instances`：服务根里几份清单用同一个状态目录；同一个数据根挂几个机器人时，哪个没有自己的 `upgrade.json`、照数据根那份升级（那份升的是别的机器人时写出是哪个），几个同时开了自动升级，哪个还在运行却 14 天没有新任务。每条摘要都跟着下一步的命令。
 
 报告的边界：
 

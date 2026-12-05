@@ -1817,7 +1817,7 @@ class RunnerTests(UnifiedCase):
                 mock.patch.object(Runtime, "log", lambda self, message: logs.append(message)), \
                 mock.patch.object(Messenger, "send_message", lambda self, *a, **k: True), \
                 mock.patch("signal.signal"), \
-                mock.patch.dict(os.environ, {"COVEY_CARD_TRANSPORT": "sdk"}), \
+                mock.patch("covey.feishu.sdk.available", return_value=True), \
                 mock.patch("covey.feishu.sdk.client", client):
             task_runner.runner_main(["--run-dir", str(directory)])
             self.assertFalse(any(t.name == background.WARMUP for t in threading.enumerate()))
@@ -1928,7 +1928,7 @@ class SDKWarmupTests(unittest.TestCase):
                 path.write_bytes(body)
                 path.chmod(0o600)
             logs = []
-            with mock.patch.dict(os.environ, {"COVEY_CARD_TRANSPORT": "sdk", "LARKSUITE_CLI_DATA_DIR": str(data.parent)}), \
+            with mock.patch.dict(os.environ, {"LARKSUITE_CLI_DATA_DIR": str(data.parent)}), \
                     mock.patch.object(sdk.Path, "home", return_value=home), \
                     mock.patch.dict(sdk._clients, clear=True), \
                     mock.patch.object(sdk, "_core", return_value=core), mock.patch.object(sdk, "_Client", Client):
@@ -1942,11 +1942,11 @@ class SDKWarmupTests(unittest.TestCase):
 
     def test_a_warmup_failure_is_logged_by_its_type_and_without_sdk_there_is_none(self):
         logs = []
-        with mock.patch.dict(os.environ, {"COVEY_CARD_TRANSPORT": "sdk"}), \
+        with mock.patch("covey.feishu.sdk.available", return_value=True), \
                 mock.patch("covey.feishu.sdk.client", side_effect=RuntimeError("https://open.feishu.cn/x?t=1")):
             sdk_warm("named", logs.append).join(5)
         self.assertEqual(logs, ["CardKit SDK warmup unavailable: RuntimeError"])
-        with mock.patch.dict(os.environ, {"COVEY_CARD_TRANSPORT": "cli"}), \
+        with mock.patch("covey.feishu.sdk.available", return_value=False), \
                 mock.patch("covey.feishu.sdk.client") as client:
             self.assertIsNone(sdk_warm("named", logs.append))
         client.assert_not_called()

@@ -6,8 +6,8 @@ import type {
 } from '@shared/api.interface';
 import { ABOUT_TAB, ABOUT_TO, aboutOf } from './about';
 
-/** 一段怎么画：几种格子（同配置页各段的 layout）、一项一行、群、白名单、代答开关 */
-type GroupLook = 'topic' | 'main' | 'lead' | 'assist' | 'proxy' | 'line' | 'groups' | 'contacts' | 'proxy-switch' | 'links';
+/** 一段怎么画：几种格子（同配置页各段的 layout）、一项一行、时间选择行、群、白名单、代答开关 */
+type GroupLook = 'topic' | 'main' | 'lead' | 'assist' | 'proxy' | 'line' | 'time' | 'groups' | 'contacts' | 'proxy-switch' | 'links';
 
 export type SearchItem =
   | { kind: 'row'; key: string; row: SettingsRow; hay: string }
@@ -60,6 +60,7 @@ export function searchGroups(data: SettingsData, tabs: ReadonlyArray<{ key: stri
     if (c.lead) add('lead', c.lead.title, 'lead', c.lead.note ?? '', rows(c.lead.rows));
     if (c.assist) add('assist', c.assist.title, 'assist', [c.assist.note ?? '', c.assist.words].join(' '), rows(c.assist.rows));
     add('more', '子 Agent', 'line', c.more_note ?? '', rows(c.more)); // Claude Code 子 Agent（配置页里排在“用哪个模型”一段）
+    if (c.reminders?.length) add('reminders', '提醒与汇总', 'time', '早晚汇总 夜间免打扰 安静时段 提醒', rows(c.reminders));
   }
   const wsLabel: string | null = label('workspace');
   if (wsLabel && !(isPage(data.workspace) && !data.repos)) {  // 旧 Covey 的「工作区」页（没推 repos）不是这一页
@@ -80,10 +81,15 @@ export function searchGroups(data: SettingsData, tabs: ReadonlyArray<{ key: stri
     out.push({ id: 'proxy:switch', tab: 'proxy', tabLabel: pxLabel, title: '开关', look: 'proxy-switch', note: '开启 关闭',
       items: [{ kind: 'switch', key: 'proxy', on: p.enabled, hay: norm(`代答 ${p.enabled ? '开着 开启' : '关着 关闭'}`) }] });
     if (p.rows.length) out.push({ id: 'proxy:model', tab: 'proxy', tabLabel: pxLabel, title: '代答话题的模型', look: 'proxy', note: '', items: rows(p.rows) });
+    if (p.reply_check) out.push({ id: 'proxy:reply_check', tab: 'proxy', tabLabel: pxLabel, title: '发前检查', look: 'line', note: '代答 发前检查 拦截 仅记录', items: rows([p.reply_check]) });
     const people: SearchItem[] = p.contacts.map((c: SettingsProxyContact) => ({
       kind: 'contact' as const, key: c.key, contact: c, hay: norm([c.name, c.kind, c.from ?? '', c.paused ? '已暂停' : ''].join(' ')),
     }));
     if (people.length) out.push({ id: 'proxy:contacts', tab: 'proxy', tabLabel: pxLabel, title: '白名单', look: 'contacts', note: '暂停 恢复 移除', items: people });
+  }
+  const upLabel: string | null = label('upgrade');
+  if (upLabel && isPage<SettingsConfigPage>(data.config) && data.config.auto_upgrade) {
+    out.push({ id: 'upgrade:auto_upgrade', tab: 'upgrade', tabLabel: upLabel, title: '定时自动升级', look: 'time', note: '定时自动升级 每天 自动更新', items: rows([data.config.auto_upgrade]) });
   }
   // 「能做什么」（只读）：Harness、用不了的、每项功能、扩展各一行，点了去那一页；搜“能做什么”“扩展”“Harness”整段列出
   const aboutLabel: string | null = label(ABOUT_TAB.key);
@@ -97,7 +103,7 @@ export function searchGroups(data: SettingsData, tabs: ReadonlyArray<{ key: stri
     for (const [name, why] of about.down) add(`down:${name}`, name, `用不了：${why}`);
     for (const f of about.features) add(`f:${f.name}`, f.name, `${f.on ? '开着' : '没开'}${f.good ? ` · ${f.good}` : ''}`);
     if (about.extensions.length) add('extensions', '扩展', about.extensions.join('、'));
-    out.push({ id: 'about:all', tab: ABOUT_TAB.key, tabLabel: aboutLabel, title: 'Harness、功能和扩展', look: 'links', go: '看详情', note: '能做什么 功能 能力 可选功能 开关 扩展 Harness 这台机器', items });
+    out.push({ id: 'about:all', tab: ABOUT_TAB.key, tabLabel: aboutLabel, title: 'Harness、功能和扩展', look: 'links', go: '看详情', note: '能做什么 功能 能力 扩展 Harness 这台机器', items });
   }
   return out;
 }

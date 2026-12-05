@@ -949,12 +949,14 @@ class WhyUnreadTest(UpCase):
 
 class MomentTest(TidyCase):
     def test_the_digest_times_start_one_whole_tidy_each(self):
+        from covey.core import butler_settings
         self.filler()
+        butler_settings.update(self.state, digest_times="off")
         self.tidy.tick(self.ctx)  # The cursor.
         clock = datetime.datetime.fromtimestamp(time.time() - 60, digest.ZONE)  # The digest times are Asia/Shanghai's.
-        with mock.patch.dict(os.environ, {"COVEY_DIGEST_TIMES": f"{clock.hour:02d}:{clock.minute:02d}"}):
-            self.tidy.tick(self.ctx)
-            self.tidy.tick(self.ctx)
+        butler_settings.update(self.state, digest_times=f"{clock.hour:02d}:{clock.minute:02d}")
+        self.tidy.tick(self.ctx)
+        self.tidy.tick(self.ctx)
         runs = list((proposals.folder(self.state) / "runs").glob("*.json"))
         self.assertEqual(len(runs), 1)
         self.assertEqual(read_object(runs[0])["origin"], "scheduled")
@@ -965,6 +967,7 @@ class MomentTest(TidyCase):
         from covey.core import butler_settings
 
         self.filler()
+        butler_settings.update(self.state, digest_times="off")
         self.tidy.tick(self.ctx)  # The cursor.
         self.addCleanup(assist.forget)
         butler_settings.update(self.state, assist=butler_settings.AssistChoice(off=True))
@@ -972,8 +975,8 @@ class MomentTest(TidyCase):
         now = time.time()
         clock = datetime.datetime.fromtimestamp(now - 60, digest.ZONE)
         runs = proposals.folder(self.state) / "runs"
-        with mock.patch.dict(os.environ, {"COVEY_DIGEST_TIMES": f"{clock.hour:02d}:{clock.minute:02d}"}), \
-                mock.patch.object(self.tidy.runs, "start", wraps=self.tidy.runs.start) as start, \
+        butler_settings.update(self.state, digest_times=f"{clock.hour:02d}:{clock.minute:02d}")
+        with mock.patch.object(self.tidy.runs, "start", wraps=self.tidy.runs.start) as start, \
                 mock.patch.object(self.tidy.runtime, "log") as log:
             self.tidy.tick(self.ctx, now)
             self.tidy.tick(self.ctx, now + 20)
@@ -1032,9 +1035,7 @@ class OffTest(TidyCase):
                 self.assertIsNone(Collector.gist(self.state, topic))
         self.assertEqual(self.asked, [])
 
-    def test_the_code_default_is_suggest_and_install_writes_suggest(self):
-        from covey.service import installer
-
+    def test_the_code_default_is_suggest(self):
         with mock.patch.dict(os.environ, {proposals.ENV: "off", projects.ENV: "1"}):
             self.assertEqual(proposals.mode(), proposals.OFF)
         with mock.patch.dict(os.environ, {proposals.ENV: "", projects.ENV: "0"}):
@@ -1044,25 +1045,6 @@ class OffTest(TidyCase):
             self.assertEqual(proposals.mode(), proposals.SUGGEST)  # Unset is suggest.
         with mock.patch.dict(os.environ, {proposals.ENV: "", projects.ENV: "1"}):
             self.assertEqual(proposals.mode(), proposals.SUGGEST)
-        ins = SimpleNamespace(env={"COVEY_PROJECT_TIDY": "off"}, feishu_sdk=lambda: True)
-        installer.Installer.default_switches(ins)
-        self.assertEqual(ins.env, {**installer.INSTALL_SWITCHES, "COVEY_PROJECT_TIDY": "off"})
-        ins = SimpleNamespace(env={}, feishu_sdk=lambda: True)
-        installer.Installer.default_switches(ins)
-        self.assertEqual(ins.env, installer.INSTALL_SWITCHES)
-
-    def test_install_keeps_a_switch_turned_off_in_the_shell(self):
-        # The installer's environment is canonical (core/env.py): `export COVEY_PROJECTS=0` reaches it as
-        # LARK_BRIDGE_PROJECTS, and the default must not win over it in the saved manifest.
-        from covey.service import installer
-        from covey.service.manager import runtime_environment
-
-        shell = {"COVEY_PROJECTS": "0", "COVEY_PROJECT_TIDY": "off"}
-        ins = SimpleNamespace(env=cenv.canonical(shell), feishu_sdk=lambda: True)
-        installer.Installer.default_switches(ins)
-        saved = runtime_environment(ins.env)
-        self.assertEqual(saved["LARK_BRIDGE_PROJECTS"], "0")
-        self.assertEqual(saved["LARK_BRIDGE_PROJECT_TIDY"], "off")
 
 
 class NameTest(TidyCase):
@@ -1073,23 +1055,16 @@ class NameTest(TidyCase):
 
 
 class TidyModelTest(UpCase):
-    """整理 runs on the 辅助模型's model (app/assist.py, T924); COVEY_PROJECT_TIDY_MODEL names Claude Code's when the setting
-    names none."""
+    """整理 runs on the 辅助模型's model (app/assist.py, T924) with fixed internal limits."""
 
     def test_the_limits_leave_room_for_the_followed_budget(self):
         """T924: on the butler's budget a judgment took 12 minutes (gemini-4-neon, xhigh) and a gist up to 2: the limits
         guard against a hang, they are no deadline for a slow model."""
-        self.assertGreaterEqual(proposals.number("judge_seconds", {}), 900)
-        self.assertGreaterEqual(proposals.number("read_seconds", {}), 240)
-        self.assertEqual(proposals.number("judge_seconds", {"COVEY_PROJECT_TIDY_JUDGE_SECONDS": "90"}), 90)
+        self.assertGreaterEqual(proposals.number("judge_seconds"), 900)
+        self.assertGreaterEqual(proposals.number("read_seconds"), 240)
+        self.assertEqual(proposals.model(), "")
 
-    def test_the_variable_names_a_model_or_none(self):
-        from covey.core import project_proposals as proposals
-        self.assertEqual("", proposals.model({}))
-        self.assertEqual("opus", proposals.model({"COVEY_PROJECT_TIDY_MODEL": "opus"}))
-        self.assertEqual("", proposals.model({"COVEY_PROJECT_TIDY_MODEL": "bad model; rm"}))
-
-    def test_the_call_asks_that_model(self):
+    def test_the_call_uses_assist_model_without_env_override(self):
         seen = {}
 
         def argv(backend, ctx, flag, **kwargs):
@@ -1099,8 +1074,7 @@ class TidyModelTest(UpCase):
         ctx = SimpleNamespace(state_dir=self.state, backend_cmd=["claude"], options={})
         topics = claude_topics(self.state, SimpleNamespace(
             capabilities=lambda ctx: HarnessCapabilities(provides=frozenset({"one_shot"}))), ctx)
-        with mock.patch.dict(os.environ, {"COVEY_PROJECT_TIDY_MODEL": "opus"}), \
-                mock.patch.object(sorter.track_judge, "claude_argv", argv), \
+        with mock.patch.object(sorter.track_judge, "claude_argv", argv), \
                 mock.patch.object(sorter.track_judge, "run", return_value=envelope({"suggestions": []})):
             sorter.ask("system", "data", sorter.Where(topics), 5)
-        self.assertEqual("opus", seen.get("model"))
+        self.assertEqual("", seen.get("model"))

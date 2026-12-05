@@ -114,8 +114,7 @@ class Sources(unittest.TestCase):
         patcher = mock.patch.dict(os.environ, {"COVEY_DATA_HOME": str(self.root), "HOME": str(self.root / "home")})
         patcher.start()
         self.addCleanup(patcher.stop)
-        for name in ("ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY", "CLAUDE_CONFIG_DIR",
-                     quota_sources.SWITCH):
+        for name in ("ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY", "CLAUDE_CONFIG_DIR"):
             os.environ.pop(name, None)
 
     def script(self, body):
@@ -154,8 +153,7 @@ class Sources(unittest.TestCase):
         with self.plugin(fail=True):
             self.assertEqual(quota_sources.sources(), ([], "acme_ext: RuntimeError"))
             self.assertIsNone(quota_sources.claude_source())
-        os.environ[quota_sources.SWITCH] = "0"
-        with self.plugin(good):
+        with mock.patch.object(quota_sources, "enabled", return_value=False), self.plugin(good):
             self.assertEqual(quota_sources.sources(), ([], ""))
             self.assertIsNone(quota_sources.claude_source())
 
@@ -265,9 +263,8 @@ class Sources(unittest.TestCase):
         gateway = quota_sources.Source("gateway-acme", "gateway", url="https://gw.example.com/covey/quota", key="fake")
         with self.plugin(gateway):
             self.assertTrue(quota_watch.wanted())
-            os.environ[quota_sources.SWITCH] = "off"
-            self.assertFalse(quota_watch.wanted())
-        del os.environ[quota_sources.SWITCH]
+            with mock.patch.object(quota_sources, "enabled", return_value=False):
+                self.assertFalse(quota_watch.wanted())
         self.write([{"id": "vps", "kind": "command", "argv": self.script(
             f"print(json.dumps({json.dumps(snapshot(account('V1')))}))")}])
         logged = []
@@ -377,8 +374,6 @@ class Retrying(unittest.TestCase):
         self.assertIsNone(self.plan(NOW + 1800, auto_quota=3))
         self.assertEqual(auto_retry.status_line(NOW + 1860, 1, "quota_exhausted", NOW + 1800),
                          f"模型额度用完，预计 {auto_retry.clock(NOW + 1800)} 恢复，将于 {auto_retry.clock(NOW + 1860)} 自动接着做")
-        with mock.patch.dict(os.environ, {auto_retry.SWITCH: "0"}):
-            self.assertIsNone(self.plan(NOW + 1800))
 
     def test_its_card_says_when_it_is_back_and_that_it_goes_on_then(self):
         record = {"status": "failed", "failure_code": "quota_exhausted", "topic_id": "t",
@@ -404,7 +399,6 @@ class GatewayFailure(unittest.TestCase):
                         mock.patch.dict(os.environ, {}, clear=False)):
             patcher.start()
             self.addCleanup(patcher.stop)
-        os.environ.pop(quota_sources.SWITCH, None)
 
     def keep(self, *accounts, at=None):
         quota.Store(self.ctx.state_dir).saved(self.source.id, "gateway", quota.parse(snapshot(*accounts)),
@@ -441,7 +435,7 @@ class GatewayFailure(unittest.TestCase):
             said = self.failed("quota_exhausted", limit={"reset_at": back})
             self.assertTrue(said.failure_detail.startswith("模型服务的额度用完了，最早 "), said.failure_detail)
             self.assertEqual(self.failed("server_fault").outcome.error_code, "server_fault")
-        with mock.patch.dict(os.environ, {quota_sources.SWITCH: "0"}):
+        with mock.patch.object(quota_sources, "enabled", return_value=False):
             self.keep(account("A1", "login_required"))
             self.assertEqual(self.failed("server_fault").outcome.error_code, "server_fault")
 
@@ -466,8 +460,9 @@ class Switching(unittest.TestCase):
     def test_an_agy_as_left_behind_is_in_what_the_person_still_has_to_add_with_the_accounts_on(self):
         from covey.service import doctor
         with tempfile.TemporaryDirectory() as folder:
-            manifest = {"environment": {"COVEY_EVENT_TRANSPORT": "sdk"}, "state_dir": folder}
-            with mock.patch("covey.backends.agy.account_homes.link_problem", return_value="/x/agy-as 指向的文件已经没有了"):
+            manifest = {"environment": {}, "state_dir": folder}
+            with mock.patch("covey.feishu.sdk.available", return_value=True), \
+                    mock.patch("covey.backends.agy.account_homes.link_problem", return_value="/x/agy-as 指向的文件已经没有了"):
                 with mock.patch("covey.backends.agy.accounts.configured", return_value=True):
                     self.assertEqual(doctor.todo_row(manifest, None),
                                      ["agy-as 要重装（/x/agy-as 指向的文件已经没有了）：python3 -B bin/agy_as.py --install"])

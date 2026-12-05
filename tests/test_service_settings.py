@@ -13,7 +13,6 @@ import unittest
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from covey.core import switches
 from covey.service import manager
 from covey.service.manager import change_settings, main, parse_settings, read_json, register, service_key, set_desired
 
@@ -80,7 +79,7 @@ class SettingsTests(unittest.TestCase):
         self.assertNotIn("LARK_BRIDGE_DIGEST_TIMES", self.manifest()["environment"])
         self.inherited.return_value = {"COVEY_BUTLER_TRACKS": "1"}
         with self.assertRaisesRegex(ValueError, "COVEY_BUTLER_TRACKS is also in the Manager's own environment.*"
-                                                "set COVEY_BUTLER_TRACKS=0"):
+                                                "clear it from the Manager's environment"):
             self.change(["COVEY_BUTLER_TRACKS"], unset=True)
         self.assertEqual(self.manifest()["environment"]["LARK_BRIDGE_MAIN_TRACKS"], "1")
         self.assertEqual(self.change(["COVEY_NOT_THERE"], unset=True)["changed"], {})
@@ -127,30 +126,12 @@ class SettingsTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "no service is registered"):
             change_settings(self.services, self.root / "other", {"COVEY_DIGEST_TIMES": "21:30"})
 
-    def test_the_showcase_preset_turns_on_what_is_unset_or_off_and_keeps_the_rest(self):
-        self.change(["COVEY_CARD_TRANSPORT=0"])
-        first = self.manifest()
-        report = change_settings(self.services, self.state, {}, preset="showcase", dry_run=True)
-        self.assertEqual(self.manifest(), first)
-        self.assertEqual(report["preset"], "showcase")
-        changed = {name: row["to"] for name, row in report["changed"].items()}
-        # The owner's own digest time and the tracks stay (not the preset's since T813); COVEY_CARD_TRANSPORT=0 is off, so
-        # it is turned on.
-        self.assertNotIn("LARK_BRIDGE_DIGEST_TIMES", changed)
-        self.assertNotIn("LARK_BRIDGE_MAIN_TRACKS", changed)
-        self.assertEqual(report["changed"]["LARK_BRIDGE_CARD_TRANSPORT"], {"from": "0", "to": "sdk"})
-        self.assertEqual(len(changed), len(switches.SHOWCASE))
-        report = self.change(["COVEY_COLLAB=0"], preset="showcase")  # A setting given with it wins.
-        environment = self.manifest()["environment"]
-        self.assertEqual(report["generation"], first["generation"] + 1)
-        self.assertEqual(manager.cenv.get("COVEY_COLLAB", None, environment), "0")
-        self.assertEqual(manager.cenv.get("COVEY_DIGEST_TIMES", None, environment), "09:30")
-        for name in set(switches.SHOWCASE) - {"COVEY_COLLAB", "COVEY_DIGEST_TIMES"}:
-            self.assertEqual(manager.cenv.get(name, None, environment), switches.SHOWCASE[name], name)
-        # Set off is the preset's to turn on again; once all are on, it changes nothing.
-        self.assertEqual(change_settings(self.services, self.state, {}, preset="showcase")["changed"],
-                         {"LARK_BRIDGE_COLLAB": {"from": "0", "to": "1"}})
-        self.assertEqual(change_settings(self.services, self.state, {}, preset="showcase")["changed"], {})
+    def test_tls_key_path_is_allowed_while_real_key_credentials_stay_refused(self):
+        report = self.change(["COVEY_WEB_SELFHOST_TLS_KEY=/etc/ssl/private/covey.key"])
+        self.assertEqual(report["changed"], {"LARK_BRIDGE_WEB_SELFHOST_TLS_KEY": {"from": None, "to": "/etc/ssl/private/covey.key"}})
+        self.assertEqual(self.manifest()["environment"]["LARK_BRIDGE_WEB_SELFHOST_TLS_KEY"], "/etc/ssl/private/covey.key")
+        with self.assertRaisesRegex(ValueError, "credential"):
+            self.change(["COVEY_SIGNING_KEY=secret"])
 
     def test_the_words_of_the_command(self):
         self.assertEqual(parse_settings(["COVEY_A=1", "COVEY_B="]), {"COVEY_A": "1", "COVEY_B": ""})
@@ -165,12 +146,7 @@ class SettingsTests(unittest.TestCase):
                                    "COVEY_DIGEST_TIMES=21:30"]), 0)
         self.assertEqual(json.loads(said.getvalue())["changed"]["LARK_BRIDGE_DIGEST_TIMES"]["to"], "21:30")
         self.assertEqual(self.manifest(), self.first)
-        said = io.StringIO()
-        with contextlib.redirect_stdout(said):  # A preset alone is enough.
-            self.assertEqual(main(["--root", str(self.services), "set", "--state-dir", str(self.state), "--dry-run",
-                                   "--preset", "showcase"]), 0)
-        self.assertEqual(json.loads(said.getvalue())["changed"]["LARK_BRIDGE_COLLAB"]["to"], "1")
-        for argv in (["set", "--state-dir", str(self.state)], ["set", "--state-dir", str(self.state), "--preset", "other"],
+        for argv in (["set", "--state-dir", str(self.state)], ["set", "--state-dir", str(self.state), "--preset", "showcase"],
                      ["unset", "--state-dir", str(self.state), "--preset", "showcase", "COVEY_A"]):
             with self.subTest(argv=argv), contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
                 main(["--root", str(self.services), *argv])
@@ -373,6 +349,80 @@ class LockRootTests(unittest.TestCase):
         import hashlib
         name = hashlib.sha256(os.fsencode((data / "extensions" / "enabled.lock").resolve())).hexdigest() + ".lock"
         self.assertTrue((self.runtime / name).is_file())
+
+
+class PruneEnvTests(unittest.TestCase):
+    """covey_service.py prune-env: dry-run and apply on retired, migrated-pref and redundant-default variables."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.state = self.root / "state"
+        self.state.mkdir()
+        self.services = self.root / "services"
+        self.environment = {
+            "PATH": "/absolute/bin:/usr/bin",
+            "LARK_BRIDGE_DATA_HOME": "/absolute/data",
+            "LARK_BRIDGE_WEB_CONFIG": "/absolute/web.json",
+            "LARK_BRIDGE_FIGURES": "1",
+            "LARK_BRIDGE_PROXY_PYTHON": "/old/python",
+            "LARK_BRIDGE_DIGEST_TIMES": "09:30,23:30",
+            "LARK_BRIDGE_PROJECTS": "1",
+            "LARK_BRIDGE_MEMORY": "0",
+            "LARK_BRIDGE_COLLAB": "1",
+        }
+        self.command = [sys.executable, "-B", "/absolute/release/bin/covey_bridge.py", "--harness", "unified"]
+        self.first = register(self.services, self.state, self.command, workdir=self.root, profile="bot",
+                              environment=dict(self.environment), health_timeout=90)
+        started = mock.patch.object(manager, "ensure_manager")
+        self.started = started.start()
+        self.addCleanup(started.stop)
+        inherited = mock.patch.object(manager, "manager_environment", return_value={"PATH": "/usr/bin"})
+        self.inherited = inherited.start()
+        self.addCleanup(inherited.stop)
+
+    def manifest(self):
+        return read_json(self.services / "services" / (service_key(self.state) + ".json"))
+
+    def test_dry_run_skips_unmigrated_prefs_and_keeps_deployment_and_non_default_overrides(self):
+        report = manager.prune_environment(self.services, self.state, apply=False)
+        self.assertTrue(report["dry_run"])
+        self.assertEqual(set(report["pruned"]), {
+            "LARK_BRIDGE_FIGURES", "LARK_BRIDGE_PROXY_PYTHON", "LARK_BRIDGE_PROJECTS", "LARK_BRIDGE_COLLAB"})
+        self.assertIn("LARK_BRIDGE_DIGEST_TIMES", report["skipped"])
+        self.assertIn("prefs_v1", report["skipped"]["LARK_BRIDGE_DIGEST_TIMES"]["reason"])
+        for kept in ("PATH", "LARK_BRIDGE_DATA_HOME", "LARK_BRIDGE_WEB_CONFIG", "LARK_BRIDGE_MEMORY"):
+            self.assertIn(kept, report["kept"])
+        self.assertEqual(self.manifest(), self.first)
+        self.started.assert_not_called()
+
+    def test_apply_prunes_after_prefs_migrated_and_skips_manager_inherited_vars(self):
+        from covey.core import migrate
+        with mock.patch.dict(os.environ, {"LARK_BRIDGE_DIGEST_TIMES": "09:30,23:30"}):
+            migrate.migrate(self.state, workdir=self.root)
+        self.inherited.return_value = {"PATH": "/usr/bin", "COVEY_COLLAB": "1"}
+        report = manager.prune_environment(self.services, self.state, apply=True)
+        self.assertFalse(report["dry_run"])
+        self.assertEqual(report["generation"], self.first["generation"] + 1)
+        self.assertIn("LARK_BRIDGE_DIGEST_TIMES", report["pruned"])
+        self.assertIn("LARK_BRIDGE_COLLAB", report["skipped"])
+        env = self.manifest()["environment"]
+        self.assertNotIn("LARK_BRIDGE_FIGURES", env)
+        self.assertNotIn("LARK_BRIDGE_DIGEST_TIMES", env)
+        self.assertNotIn("LARK_BRIDGE_PROJECTS", env)
+        self.assertEqual(env["LARK_BRIDGE_MEMORY"], "0")
+        self.assertEqual(env["LARK_BRIDGE_WEB_CONFIG"], "/absolute/web.json")
+        self.assertEqual(env["LARK_BRIDGE_COLLAB"], "1")
+        self.started.assert_called_once_with(self.services)
+
+    def test_cli_dry_run_and_conflicting_flags(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(main(["--root", str(self.services), "prune-env", "--state-dir", str(self.state), "--dry-run"]), 0)
+        self.assertTrue(json.loads(out.getvalue())["dry_run"])
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            main(["--root", str(self.services), "prune-env", "--state-dir", str(self.state), "--dry-run", "--apply"])
 
 
 class ManagerEnvironmentTests(unittest.TestCase):

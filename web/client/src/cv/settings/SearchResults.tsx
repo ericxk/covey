@@ -5,7 +5,7 @@ import { Search, X } from 'lucide-react';
 import type { SettingsRow } from '@shared/api.interface';
 import { Receipt, type Ops } from '../settingsOps';
 import { sameWhen, whenLine, type SearchGroup, type SearchItem } from '../settingsSearch';
-import { TOPIC_LAYOUT, MAIN_LAYOUT, LEAD_LAYOUT, PROXY_LAYOUT, ASSIST_LAYOUT, Eff, Item, LineView, isModelRow } from './parts';
+import { TOPIC_LAYOUT, MAIN_LAYOUT, LEAD_LAYOUT, PROXY_LAYOUT, ASSIST_LAYOUT, Eff, Item, LineView, TimeRow, isModelRow } from './parts';
 import { ModelPicker } from './ModelPicker';
 import { ContactRow, proxyMk, ProxyToggle } from './ProxyTab';
 import { GroupRow } from './LegacyTabs';
@@ -33,7 +33,11 @@ const FoundGroup: React.FC<{ g: SearchGroup; ops: Ops; moreNote: string }> = ({ 
       </div>
     );
   } else if (g.look === 'line') {
-    body = <div className="st-list st-card">{rows.map((r: SettingsRow) => <LineView key={r.key} row={r} ops={ops} hint={moreNote} />)}</div>;
+    const rowHint: string = g.id === 'config:more' ? moreNote : g.note;
+    const mk = g.tab === 'proxy' ? proxyMk : undefined;
+    body = <div className="st-list st-card">{rows.map((r: SettingsRow) => <LineView key={r.key} row={r} ops={ops} hint={rowHint} mk={mk} />)}</div>;
+  } else if (g.look === 'time') {
+    body = <div className="st-list st-card">{rows.map((r: SettingsRow) => <TimeRow key={r.key} row={r} ops={ops} hint={g.note} />)}</div>;
   // compat(v21 的新话题页、管家页和已下线的群聊页，L4)：旧 Covey 推 topic、main、groups 页时照旧画；retire when 在用的 Covey 都报到 ≥ v22、且都是群聊页下线之后的版本（版本握手），再预告一个版本后删
   } else if (g.look === 'groups') {
     const groups = g.items.flatMap((it: SearchItem) => (it.kind === 'group' ? [it.group] : []));

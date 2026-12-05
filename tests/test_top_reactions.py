@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import dataclasses
 import json
-import os
 import unittest
 from types import SimpleNamespace
 from unittest import mock
@@ -303,7 +302,8 @@ class QuotedSteerTest(QuotedCase):
         self.assertEqual(self.reactions(), [])  # It may have gone in: never run again, never said done.
 
     def test_sent_by_a_click_on_its_queued_card_its_wait_becomes_done(self):
-        with mock.patch.dict(os.environ, {"COVEY_TOPIC_STEER": "0"}):
+        with mock.patch("covey.app.steer.steering.topic_steer", return_value=False), \
+                mock.patch("covey.app.submission.topic_steer", return_value=False):
             self.quote("om_queued")
         queued = self.queued("om_queued")
         self.assertEqual(self.reactions(), [("om_queued", QUEUED)])

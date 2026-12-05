@@ -23,7 +23,6 @@ import json
 import time
 from pathlib import Path
 
-from covey.core import env
 from covey.core.butler import traits_of
 from covey.core.deliveries import unread_of
 from covey.core.jobs import job_key
@@ -31,7 +30,6 @@ from covey.core.result import STATUS_MESSAGES
 from covey.core.run_dir import QUEUED
 from covey.core.text import cut, stamp
 
-SWITCH = "COVEY_BUTLER_HUNG_MINUTES"
 HUNG_MINUTES = 10
 NOTICE_SECONDS = 180
 LOOK_EVERY = 30
@@ -39,13 +37,8 @@ HUNG_STATUS = STATUS_MESSAGES["request_hung"]  # core/failure.py names it reques
 
 
 def hung_seconds() -> float:
-    """COVEY_BUTLER_HUNG_MINUTES (HUNG_MINUTES unset or not a whole number of 0 to 1440) in seconds; 0: never stopped."""
-    raw = str(env.get(SWITCH, "") or "").strip()
-    try:
-        minutes = int(raw) if raw else HUNG_MINUTES
-    except ValueError:
-        minutes = HUNG_MINUTES
-    return float((minutes if 0 <= minutes <= 1440 else HUNG_MINUTES) * 60)
+    """How long a butler turn may stay silent before it is stopped, in seconds."""
+    return float(HUNG_MINUTES * 60)
 
 
 def quiet_for(facts, now) -> float | None:

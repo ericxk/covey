@@ -48,15 +48,11 @@ class DeviceCase(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
         (self.root / "devices.json").write_text(json.dumps(DOC))
-        env = {"COVEY_DEVICES_FILE": str(self.root / "devices.json"), "COVEY_DATA_HOME": str(self.root / "data")}
-        if self.on:
-            env["COVEY_DEVICES"] = "1"
+        env = {"COVEY_DEVICES_FILE": str(self.root / "devices.json"), "COVEY_DATA_HOME": str(self.root / "data"),
+               "COVEY_DEVICES": "1" if self.on else "0"}
         patch = mock.patch.dict(os.environ, env)
         patch.start()
         self.addCleanup(patch.stop)
-        if not self.on:
-            os.environ.pop("COVEY_DEVICES", None)
-            os.environ.pop("LARK_BRIDGE_DEVICES", None)
         self.ctx = make_context(self.root, options={"harness_id": "claude"})
         self.state = self.ctx.state_dir
 

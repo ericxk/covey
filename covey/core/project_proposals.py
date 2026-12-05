@@ -59,25 +59,14 @@ DEFAULTS = {"days": 7, "min_topics": 5, "judge_seconds": 1200, "read_seconds": 3
 
 
 def raw(name, environ=None) -> str:
-    """The text of the variable behind ``name`` (DEFAULTS)."""
-    return {
-        "days": cenv.get("COVEY_PROJECT_TIDY_DAYS", "", environ),
-        "min_topics": cenv.get("COVEY_PROJECT_TIDY_MIN_TOPICS", "", environ),
-        "judge_seconds": cenv.get("COVEY_PROJECT_TIDY_JUDGE_SECONDS", "", environ),
-        "read_seconds": cenv.get("COVEY_PROJECT_TIDY_READ_SECONDS", "", environ),
-    }[name]
-
-
-MODEL_ENV = "COVEY_PROJECT_TIDY_MODEL"
-MODEL_RE = re.compile(r"[A-Za-z0-9._:\[\]-]{1,80}")
+    """Empty text kept for callers; tuning constants live in DEFAULTS."""
+    _ = DEFAULTS[name]
+    return ""
 
 
 def model(environ=None) -> str:
-    """The Claude Code model of the 辅助模型's calls (分流, 整理专项, 补话题要点, 记忆自己长) when its setting names none and
-    follows none (app/assist.py claude_model): COVEY_PROJECT_TIDY_MODEL, '' unset or not a model id (Claude Code's own
-    default)."""
-    value = str(cenv.get(MODEL_ENV, "", environ) or "").strip()
-    return value if MODEL_RE.fullmatch(value) else ""
+    """No environment model override; the assist model setting picks the model (app/assist.py claude_model)."""
+    return ""
 
 
 def mode(environ=None) -> str:
@@ -93,14 +82,8 @@ def enabled(environ=None) -> bool:
 
 
 def number(name, environ=None):
-    """One of DEFAULTS from its variable (``raw``), the default when unset or not a positive number."""
-    try:
-        value = float(str(raw(name, environ) or "").strip())
-    except ValueError:
-        return DEFAULTS[name]
-    if not 0 < value < 1e7:
-        return DEFAULTS[name]
-    return int(value) if value == int(value) else value
+    """One of DEFAULTS."""
+    return DEFAULTS[name]
 
 
 def folder(state_dir) -> Path:

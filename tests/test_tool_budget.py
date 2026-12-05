@@ -1,7 +1,6 @@
-"""The butler's tool budget (COVEY_BUTLER_TOOL_BUDGET, app/prompts.py tool_budget, T1037): its own turn calls at most that
-many working tools and the one past it is refused, by Claude Code's PreToolUse hook (backends/claude/hooks.py) and by
-agy's hooks.json command (backends/agy/budget_hook.py, written into the private home by backends/agy/home.py); a Harness
-that cannot refuse a call is reminded at that number. Off unset: every turn as before."""
+"""The butler's tool budget hooks (app/prompts.py tool_budget): the environment variable COVEY_BUTLER_TOOL_BUDGET
+is retired (default off); when a turn context explicitly supplies a tool_budget dict, Claude Code's PreToolUse hook
+(backends/claude/hooks.py) and agy's hooks.json command (backends/agy/budget_hook.py) enforce the cap."""
 from __future__ import annotations
 
 import dataclasses
@@ -24,22 +23,16 @@ from covey.backends.agy.home import BUDGET_COUNT, BUDGET_NAME, BUDGET_STATE, HOO
 from covey.backends.claude import hooks
 from covey.core.harness import HarnessCapabilities
 
-ON = {prompts.BUDGET_ENV: "3"}
+def _budget(calls: int) -> dict:
+    return {"calls": calls, "text": prompts.BUDGET_TEXT.replace("{calls}", str(calls))}
 
 
 class SwitchTest(unittest.TestCase):
-    def test_a_whole_number_above_zero_turns_it_on_anything_else_leaves_it_off(self):
-        for raw, calls in (("3", 3), (" 5 ", 5), ("", 0), ("0", 0), ("-2", 0), ("three", 0), ("2.5", 0)):
-            self.assertEqual(prompts.budget_calls({prompts.BUDGET_ENV: raw}), calls, raw)
+    def test_budget_is_always_off_even_if_old_env_is_set(self):
+        for raw in ("3", "5", "", "0"):
+            self.assertEqual(prompts.budget_calls({"COVEY_BUTLER_TOOL_BUDGET": raw}), 0, raw)
+            self.assertEqual(prompts.tool_budget("帮我查一下日志", {"COVEY_BUTLER_TOOL_BUDGET": raw}), {}, raw)
         self.assertEqual(prompts.budget_calls({}), 0)
-
-    def test_the_budget_says_its_number_and_the_owners_do_it_here_turns_it_off(self):
-        budget = prompts.tool_budget("帮我查一下日志", ON)
-        self.assertEqual(budget["calls"], 3)
-        self.assertIn("已经调了 3 次干活的工具", budget["text"])
-        self.assertIn("{tool}", budget["text"])  # The refused tool's name goes there.
-        self.assertIn("topic_start", budget["text"])
-        self.assertEqual(prompts.tool_budget("这个你直接做吧", ON), {})
         self.assertEqual(prompts.tool_budget("帮我查一下日志", {}), {})
 
     def test_a_reminder_at_another_number_says_that_number(self):
@@ -54,9 +47,8 @@ class ClaudeHookTest(unittest.TestCase):
         patch = mock.patch.dict(os.environ, {})
         patch.start()
         self.addCleanup(patch.stop)
-        os.environ.pop(hooks.SWITCH, None)
         self.turn = hooks.TurnHooks(SimpleNamespace(options={"mcp_config": {"mcpServers": {}},
-                                                             "tool_budget": prompts.tool_budget("查", {prompts.BUDGET_ENV: "2"})}))
+                                                             "tool_budget": _budget(2)}))
 
     def call(self, tool, **fields):
         return self.turn.answer(hooks.BUDGET, {"hook_event_name": "PreToolUse", "tool_name": tool, **fields})
@@ -82,7 +74,7 @@ class ClaudeHookTest(unittest.TestCase):
             self.assertNotIn({"hookCallbackIds": [hooks.BUDGET]}, turn.registration().get("PreToolUse", []), options)
             for _ in range(4):
                 self.assertEqual(turn.answer(hooks.BUDGET, {"tool_name": "Bash"}), {}, options)
-        with mock.patch.dict(os.environ, {hooks.SWITCH: "0"}):
+        with mock.patch.object(hooks, "enabled", return_value=False):
             turn = hooks.TurnHooks(SimpleNamespace(options={"tool_budget": {"calls": 1, "text": "x"}}))
             self.assertEqual(turn.registration(), {})
             for _ in range(3):
@@ -135,7 +127,7 @@ class AgyHookTest(unittest.TestCase):
 
     def test_the_private_home_has_the_owners_hooks_and_the_budgets(self):
         owner = {"silent-nudge": {"PreInvocation": [{"type": "command", "command": "python3 nudge.py"}]}}
-        home = self.home(prompts.tool_budget("查", ON), json.dumps(owner))
+        home = self.home(_budget(3), json.dumps(owner))
         with home as path:
             written = path / ".gemini" / "config" / HOOKS_FILE
             self.assertFalse(written.is_symlink())
@@ -151,7 +143,7 @@ class AgyHookTest(unittest.TestCase):
         self.assertEqual(json.loads((self.root / "home" / ".gemini" / "config" / HOOKS_FILE).read_text()), owner)
 
     def test_an_owners_hooks_file_it_cannot_read_leaves_the_budget_out_never_the_owners_hooks(self):
-        home = self.home(prompts.tool_budget("查", ON), "{\"a\": {},}  // agy may take this")
+        home = self.home(_budget(3), "{\"a\": {},}  // agy may take this")
         with home as path:
             self.assertTrue((path / ".gemini" / "config" / HOOKS_FILE).is_symlink())
             self.assertFalse((path / BUDGET_STATE).exists())
@@ -162,12 +154,12 @@ class AgyHookTest(unittest.TestCase):
                 self.assertFalse((path / BUDGET_STATE).exists(), budget)
 
     def test_no_owners_file_is_the_budget_alone(self):
-        with self.home(prompts.tool_budget("查", ON)) as path:
+        with self.home(_budget(3)) as path:
             self.assertEqual(list(json.loads((path / ".gemini" / "config" / HOOKS_FILE).read_text())), [BUDGET_NAME])
 
 
 class TurnTest(ButlerCase):
-    """butler_turn puts the budget in the turn's context on a Harness that holds it, and lowers the reminder elsewhere."""
+    """butler_turn never injects a tool_budget by default, while keeping the 6-call reminder unless told to do it here."""
 
     def turn(self, caps, text="帮我查一下上周的失败任务"):
         job = SimpleNamespace(topic_id=BUTLER, chat_id=CHAT, message_id="om_1", job_id=3, kind="chat", prompt_text=None,
@@ -176,33 +168,18 @@ class TurnTest(ButlerCase):
         ctx = dataclasses.replace(self.ctx, state_dir=self.state)
         harness = SimpleNamespace(backend=object())
         with mock.patch.object(session.contract, "traits_of", return_value=session.contract.BUTLER), \
-                mock.patch.object(session, "backend_capabilities", return_value=caps), \
-                mock.patch.dict(os.environ, ON):
+                mock.patch.object(session, "backend_capabilities", return_value=caps):
             return session.butler_turn(ctx, job, "RAW", None, compaction, lambda line: None, harness)[0]
 
-    def test_a_harness_that_refuses_a_call_gets_the_budget_and_the_reminder_as_it_was(self):
+    def test_no_budget_by_default_and_reminder_stays_at_default_calls(self):
         ctx = self.turn(HarnessCapabilities(tool_budget=True))
-        self.assertEqual(ctx.options["tool_budget"]["calls"], 3)
+        self.assertNotIn("tool_budget", ctx.options)
         self.assertEqual(ctx.options["tool_nudge"]["after"], prompts.TOOL_NUDGE_CALLS)
 
-    def test_any_other_is_reminded_at_the_budgets_number(self):
-        ctx = self.turn(HarnessCapabilities(steering=True))
-        self.assertNotIn("tool_budget", ctx.options)
-        self.assertEqual(ctx.options["tool_nudge"]["after"], 3)
-
-    def test_the_owners_do_it_here_and_the_switch_off_are_as_before(self):
+    def test_the_owners_do_it_here_turns_off_reminder_too(self):
         ctx = self.turn(HarnessCapabilities(tool_budget=True), text="你直接做，别开话题")
         self.assertNotIn("tool_budget", ctx.options)
         self.assertNotIn("tool_nudge", ctx.options)
-        with mock.patch.dict(os.environ, {prompts.BUDGET_ENV: ""}):
-            job = SimpleNamespace(topic_id=BUTLER, chat_id=CHAT, message_id="om_2", job_id=4, kind="chat", prompt_text=None,
-                                  user_text="查", cancel_event=threading.Event())
-            compaction = SimpleNamespace(request=mock.Mock(return_value=None), supported=lambda ctx: True)
-            with mock.patch.object(session.contract, "traits_of", return_value=session.contract.BUTLER):
-                ctx = session.butler_turn(dataclasses.replace(self.ctx, state_dir=self.state), job, "RAW", None, compaction,
-                                          lambda line: None, SimpleNamespace(backend=object()))[0]
-        self.assertNotIn("tool_budget", ctx.options)
-        self.assertEqual(ctx.options["tool_nudge"]["after"], prompts.TOOL_NUDGE_CALLS)
 
 
 if __name__ == "__main__":

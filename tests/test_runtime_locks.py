@@ -323,7 +323,7 @@ input()
         home names the count's lock there and the hook locks that; without, the count itself, as before."""
         from covey.app import prompts
         from covey.backends.agy import budget_hook, home as agy_home
-        budget = prompts.tool_budget("查一下", {prompts.BUDGET_ENV: "2"})
+        budget = {"calls": 2, "text": prompts.BUDGET_TEXT.replace("{calls}", "2")}
         (self.cloud / "home" / ".gemini").mkdir(parents=True)
         call = {"toolCall": {"name": "run_command"}, "conversationId": "c"}
         with agy_home.PrivateHome(self.cloud / "state", self.cloud / "home", None, {}, budget=budget) as home:

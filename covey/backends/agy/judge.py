@@ -39,15 +39,11 @@ import time
 from pathlib import Path
 
 from covey.backends.agy import accounts
-from covey.core import env as cenv
 from covey.core import one_shot
 from covey.core.agy_home import ScratchHome, signed_in
 from covey.core.failure import said_of
 from covey.core.harness import AskFailed
 from covey.core.providers import provider_of
-
-MODEL_ENV = "COVEY_JUDGE_AGY_MODEL"
-
 
 def choose(catalog, *, environ=None, follow: str = "", effort: str = "") -> tuple:
     """(model, effort) of a question from ``catalog`` ({model: {display_name, supported_reasoning_levels}}): '' for agy's
@@ -58,8 +54,7 @@ def choose(catalog, *, environ=None, follow: str = "", effort: str = "") -> tupl
                                            if isinstance(level, dict)]
         # Unknown to the catalog: agy checks the budget itself. Listed without budgets: agy refuses one.
         return follow, (effort if effort and (levels is None or effort in levels) else "")
-    wanted = str(cenv.get(MODEL_ENV, "", environ) or "").strip()
-    return (wanted, "") if wanted else ("", "")
+    return "", ""
 
 
 def argv(ctx, model: str, effort: str, settings) -> list:

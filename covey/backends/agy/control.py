@@ -9,7 +9,6 @@ import threading
 import time
 
 from covey.backends.agy.words import BETWEEN_RESUMED, RESUMED
-from covey.core import env as cenv
 from covey.core.process import GRACE, IdleWatch, descendants, stop_group, stop_left
 from covey.core.steer import SteerRefused, keeps_running, refuse_steer, steer_text
 
@@ -18,20 +17,13 @@ STOP_SECONDS = GRACE  # How long the commands a stopped turn left running get to
 # model request hung. agy prints nothing while its model thinks; of 1842 requests to an overloaded endpoint that came
 # back (2026-11-27 to 11-30) the slowest took 59 s to its first event and at most 298 s more to the next line of agy's
 # log, while seven it left open hung their turns 13 to 103 minutes, each until the owner stopped it.
-STALL_SWITCH = "COVEY_AGY_STALL_MINUTES"
 STALL_MINUTES = 10
 STALL_LOOK = 5.0  # Seconds between two looks of StallWatch.
 
 
 def stall_seconds() -> float:
-    """COVEY_AGY_STALL_MINUTES (STALL_MINUTES when unset or not a whole number of 0 to 1440) in seconds; 0: no
-    StallWatch."""
-    raw = str(cenv.get(STALL_SWITCH, "") or "").strip()
-    try:
-        minutes = int(raw) if raw else STALL_MINUTES
-    except ValueError:
-        minutes = STALL_MINUTES
-    return float((minutes if 0 <= minutes <= 1440 else STALL_MINUTES) * 60)
+    """How long agy may stay silent before StallWatch stops it, in seconds."""
+    return float(STALL_MINUTES * 60)
 
 
 class AgyControl:

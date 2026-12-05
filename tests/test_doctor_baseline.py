@@ -223,16 +223,21 @@ class UpgradeTests(Case):
         self.assertEqual((found["stale"], found["count"], found["checked_at"]), (False, 0, None))  # A full commit, said by 8.
 
     def test_the_daily_automatic_upgrade(self):
+        from covey.core import butler_settings
         self.write(upgrader.AUTO, {"day": "2026-12-02", "state": "gave_up", "tries": 4, "why": "2 个任务在跑",
                                    "ended_at": NOW - 60, "next_at": NOW - 900, "told": "sent"})
-        found = upgrade_row(self.state, "", {"LARK_BRIDGE_AUTO_UPGRADE": "5:00"})
+        butler_settings.update(self.state, auto_upgrade="5:00")
+        found = upgrade_row(self.state, "", {})
         self.assertEqual(found["auto"], {"at": "05:00", "day": "2026-12-02", "state": "gave_up", "why": "2 个任务在跑",
                                          "tries": 4, "at_time": NOW - 60})
         self.assertNotIn("check", found)
-        self.assertEqual(upgrade_row(self.state, "", {"COVEY_AUTO_UPGRADE": "off"})["auto"]["at"], "")
+        butler_settings.update(self.state, auto_upgrade="off")
+        self.assertEqual(upgrade_row(self.state, "", {})["auto"]["at"], "")
         (self.folder / upgrader.AUTO).unlink()
         self.write(upgrader.STATUS, {"live": "x", "latest": "x"})
-        self.assertEqual(upgrade_row(self.state, "", {"COVEY_AUTO_UPGRADE": "05:30"})["auto"], {"at": "05:30"})
+        butler_settings.update(self.state, auto_upgrade="05:30")
+        self.assertEqual(upgrade_row(self.state, "", {})["auto"], {"at": "05:30"})
+        butler_settings.update(self.state, auto_upgrade="")
         self.assertNotIn("auto", upgrade_row(self.state, "", {}))
 
     def test_the_release_a_command_runs(self):
@@ -300,6 +305,7 @@ class InstancesTests(Case):
         self.data.mkdir()
 
     def bot(self, name, running=True, home=None, app="", auto="", used_days=None, own=False):
+        from covey.core import butler_settings
         state = self.data / name
         state.mkdir(exist_ok=True)
         if own:
@@ -308,10 +314,12 @@ class InstancesTests(Case):
             (state / "jobs").mkdir(exist_ok=True)
             when = NOW - used_days * 86400
             os.utime(state / "jobs", (when, when))
+        if auto:
+            butler_settings.update(state, auto_upgrade=auto)
         command = ["/usr/bin/python3", "-B", "/absolute/bin/covey_bridge.py", "--state-dir", str(state)]
         return {"id": service_key(state), "state": str(state), "home": str(home or self.data), "running": running,
                 "command": command + (["--app-id", app] if app else []),
-                "environment": {"COVEY_AUTO_UPGRADE": auto} if auto else {}}
+                "environment": {}}
 
     def shared(self, run):
         (self.data / upgrader.NAME).write_text(json.dumps({"by": "x", "status": ["/x", "status"], "run": run}))
@@ -370,7 +378,8 @@ class InstancesTests(Case):
         idle = [one for one in found if one["kind"] == "idle"]
         self.assertEqual([(one["states"], one["days"], one["auto"]) for one in idle], [([bots[1]["state"]], 30, True)])
         self.assertEqual(idle[0]["what"], "机器人 b 已 30 天没有新任务，还在运行，还开着定时自动升级")
-        bots[1]["environment"] = {}
+        from covey.core import butler_settings
+        butler_settings.update(Path(bots[1]["state"]), auto_upgrade="")
         self.assertEqual(self.kinds(bots), [("idle", "机器人 b 已 30 天没有新任务，还在运行")])
 
     def test_manifests_that_share_a_state_directory(self):
@@ -390,7 +399,7 @@ class InstancesTests(Case):
         self.assertEqual([row[0] for row in rows], [doctor_words.NOTE] * 4)
         self.assertIn("scripts/upgrade.sh --state-dir /absolute/data/a", rows[0][2])
         self.assertIn("./install upgrade --app-id cli_a", rows[0][2])
-        self.assertIn("covey_service.py --root /absolute/root unset --state-dir <状态目录> COVEY_AUTO_UPGRADE", rows[1][2])
+        self.assertIn("网页「设置 → 更新」把定时自动升级关掉", rows[1][2])
         self.assertIn("covey_service.py --root /absolute/root stop --state-dir /absolute/data/b", rows[2][2])
         self.assertIn("services/", rows[3][2])
         self.assertIn("<它的应用>", doctor_words.instance_rows({"findings": [{"kind": "shared_upgrader", "what": "x"}]})[0][2])
@@ -418,7 +427,11 @@ class DiagnoseTests(Case):
         identity = process_identity(os.getpid())
         config = self.root / "harnesses.json"
         config.write_text(json.dumps({"enabled_harnesses": ["claude"]}))
-        env = {"COVEY_AUTO_UPGRADE": "05:00"}
+        from covey.core import butler_settings
+        for st in states:
+            st.mkdir(parents=True, exist_ok=True)
+            butler_settings.update(st, auto_upgrade="05:00")
+        env = {}
         manifest = register(root, states[0], [sys.executable, "-c", "pass", "--harness-config", str(config)], workdir=self.root,
                             profile="a", environment=env)
         save(root / "status" / (service_key(states[0]) + ".json"), {"process": identity, "generation": manifest["generation"]})

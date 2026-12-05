@@ -1,9 +1,11 @@
 import React, { useState } from 'react';
 import { ChevronDown, ChevronRight } from 'lucide-react';
-import type { UpgradeChange, UpgradeData, UpgradePayload } from '@shared/api.interface';
+import type { SettingsRow, UpgradeChange, UpgradeData, UpgradePayload } from '@shared/api.interface';
 import { newOpId, useUpgrade } from '@client/src/hooks/use-workbench';
 import { clock, shortTime } from './format';
 import { useOutboxOp, type OutboxOp } from './sendOp';
+import type { Ops } from './settingsOps';
+import { TimeRow } from './settings/parts';
 import { useTick } from './ui';
 import {
   blockedLine,
@@ -91,7 +93,7 @@ const Buttons: React.FC<{ d: UpgradeData; run: OutboxOp; check: OutboxOp }> = ({
   );
 };
 
-export const UpgradePanel: React.FC = () => {
+export const UpgradePanel: React.FC<{ autoUpgrade?: SettingsRow; ops?: Ops }> = ({ autoUpgrade, ops }) => {
   const q = useUpgrade();
   const now: number = useTick(30000);
   const run: OutboxOp = useOutboxOp('upgrade:run');
@@ -182,6 +184,14 @@ export const UpgradePanel: React.FC = () => {
               {more ? <p className="st-note">还有 {more} 个更早的提交没列出</p> : null}
             </>
           ) : null}
+        </>
+      ) : null}
+      {autoUpgrade && ops ? (
+        <>
+          <h3 className="st-h">定时自动升级</h3>
+          <div className="st-list st-card">
+            <TimeRow row={autoUpgrade} ops={ops} hint="每天到点检查更新，空闲时自动升级重启" />
+          </div>
         </>
       ) : null}
     </>

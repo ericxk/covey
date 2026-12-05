@@ -42,6 +42,12 @@ class TopicRowTest(unittest.TestCase):
 
 
 class ProjectButtonsTest(unittest.TestCase):
+    def setUp(self):
+        import os
+        from unittest import mock
+        from covey.core import web_sync
+        self.enterContext(mock.patch.dict(os.environ, {web_sync.CONFIG_ENV: ""}))
+
     def project(self, status=pc.RUNNING, **fields):
         return pc.Project(project_id="a1b2c3d4e5f6", lead_topic="f" * 32, name="迁移", status=status, **fields)
 
@@ -102,12 +108,13 @@ class ProjectWebLinkTest(unittest.TestCase):
         from covey.core import web_sync
 
         project = mock.Mock(project_id="pj/1", lead_topic="t" * 32, status="running", lead_running=False)
-        self.assertNotIn("打开网页", _json.dumps(project_card.buttons(project), ensure_ascii=False))
+        with mock.patch.dict(os.environ, {web_sync.CONFIG_ENV: ""}):
+            self.assertNotIn("打开网页", _json.dumps(project_card.buttons(project), ensure_ascii=False))
         folder = tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR") or None)
         self.addCleanup(folder.cleanup)
         config = Path(folder.name) / "web.json"
         config.write_text(_json.dumps({"page_url": "https://example.invalid/app/x"}))
-        with mock.patch.dict(os.environ, {web_sync.ENV: "1", web_sync.CONFIG_ENV: str(config)}):
+        with mock.patch.dict(os.environ, {web_sync.CONFIG_ENV: str(config)}):
             rows = project_card.buttons(project)
         more = [row for row in rows if row.get("element_id") == "pj_btns_more"][0]
         link = more["columns"][0]["elements"][0]

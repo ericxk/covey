@@ -12,14 +12,13 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
-from unittest import mock
 
 from support import make_context
 from test_nodes import Access, FakeMessenger, Runtime, Voice
 from test_project_tidy import A, B, CHAT, TidyCase
 from covey.app.nodes import node_alerts
 from covey.cards import node_cards
-from covey.core import nodes, quiet_hours
+from covey.core import butler_settings, nodes, quiet_hours
 from covey.core import project_proposals as proposals
 from covey.core.state import read_object
 
@@ -37,36 +36,52 @@ def around_now(minutes=60):
 
 
 class WindowTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.seq = 0
+
+    def state(self, **kwargs):
+        self.seq += 1
+        path = self.root / f"s{self.seq}"
+        path.mkdir(parents=True, exist_ok=True)
+        if kwargs:
+            butler_settings.update(path, **kwargs)
+        return path
+
     def test_the_setting_else_the_digest_times_from_the_last_to_the_first(self):
-        self.assertEqual(quiet_hours.window({"COVEY_QUIET_HOURS": "23:00-08:30"}), (23 * 60, 8 * 60 + 30))
-        self.assertEqual(quiet_hours.window({"COVEY_DIGEST_TIMES": "09:30,21:30"}), (21 * 60 + 30, 9 * 60 + 30))
-        self.assertEqual(quiet_hours.window({"COVEY_DIGEST_TIMES": "21:30, 13:00,09:30"}), (21 * 60 + 30, 9 * 60 + 30))
-        self.assertEqual(quiet_hours.window({"COVEY_QUIET_HOURS": "0:30-6:00", "COVEY_DIGEST_TIMES": "09:30,21:30"}),
-                         (30, 360))
+        self.assertEqual(quiet_hours.window(self.state(quiet_hours="23:00-08:30")), (23 * 60, 8 * 60 + 30))
+        self.assertEqual(quiet_hours.window(self.state(digest_times="09:30,21:30")), (21 * 60 + 30, 9 * 60 + 30))
+        self.assertEqual(quiet_hours.window(self.state(digest_times="21:30, 13:00,09:30")), (21 * 60 + 30, 9 * 60 + 30))
+        self.assertEqual(quiet_hours.window(self.state(quiet_hours="0:30-6:00", digest_times="09:30,21:30")), (30, 360))
 
     def test_unset_it_comes_from_the_default_digest_times(self):
-        for environ in ({}, {"COVEY_DIGEST_TIMES": ""}):
-            self.assertEqual(quiet_hours.window(environ), (21 * 60 + 30, 9 * 60 + 30), environ)
-            self.assertTrue(quiet_hours.quiet(at(2), environ))
+        for cfg in ({}, {"digest_times": ""}):
+            st = self.state(**cfg)
+            self.assertEqual(quiet_hours.window(st), (21 * 60 + 30, 9 * 60 + 30), cfg)
+            self.assertTrue(quiet_hours.quiet(at(2), st))
         for off in ("off", "0", "no", "none", "false"):
-            self.assertIsNone(quiet_hours.window({"COVEY_DIGEST_TIMES": off}), off)
+            self.assertIsNone(quiet_hours.window(self.state(digest_times=off)), off)
 
     def test_none_off_with_one_digest_time_or_a_value_that_is_neither(self):
-        for environ in ({"COVEY_DIGEST_TIMES": "off"}, {"COVEY_DIGEST_TIMES": "09:30"}, {"COVEY_QUIET_HOURS": "off", "COVEY_DIGEST_TIMES": "09:30,21:30"},
-                        {"COVEY_QUIET_HOURS": "0"}, {"COVEY_QUIET_HOURS": "夜里"}, {"COVEY_QUIET_HOURS": "23:00"},
-                        {"COVEY_QUIET_HOURS": "08:00-08:00"}, {"COVEY_QUIET_HOURS": "25:00-08:00"}):
-            self.assertIsNone(quiet_hours.window(environ), environ)
-            self.assertFalse(quiet_hours.quiet(at(2), environ))
+        for cfg in ({"digest_times": "off"}, {"digest_times": "09:30"}, {"quiet_hours": "off", "digest_times": "09:30,21:30"},
+                    {"quiet_hours": "0"}):
+            st = self.state(**cfg)
+            self.assertIsNone(quiet_hours.window(st), cfg)
+            self.assertFalse(quiet_hours.quiet(at(2), st))
+        for bad in ("夜里", "23:00", "08:00-08:00", "25:00-08:00"):
+            self.assertIsNone(butler_settings.parse_quiet_hours(bad), bad)
 
     def test_the_start_is_in_them_the_end_is_not_across_midnight_or_not(self):
-        night = {"COVEY_QUIET_HOURS": "23:00-08:30"}
+        night = self.state(quiet_hours="23:00-08:30")
         self.assertEqual([quiet_hours.quiet(at(h, m), night) for h, m in ((22, 59), (23, 0), (2, 0), (8, 29), (8, 30))],
                          [False, True, True, True, False])
-        early = {"COVEY_QUIET_HOURS": "01:00-05:00"}
+        early = self.state(quiet_hours="01:00-05:00")
         self.assertEqual([quiet_hours.quiet(at(h), early) for h in (0, 1, 4, 5, 23)], [False, True, True, False, False])
 
     def test_when_they_end(self):
-        night = {"COVEY_QUIET_HOURS": "23:00-08:30"}
+        night = self.state(quiet_hours="23:00-08:30")
         self.assertEqual(quiet_hours.ends(at(23, 30), night), at(8, 30, day=21))
         self.assertEqual(quiet_hours.ends(at(2), night), at(8, 30))
         self.assertIsNone(quiet_hours.ends(at(12), night))
@@ -93,10 +108,10 @@ class ProposalNightTest(TidyCase):
 
     def test_held_by_an_older_release_listed_meanwhile_and_sent_in_the_morning(self):
         record = self.held()
-        with mock.patch.dict(os.environ, {quiet_hours.ENV: around_now()}):
-            self.assertEqual([found["id"] for found in proposals.waiting(self.state)], [record["id"]])  # The 看板's.
-            self.assertEqual(self.tidy.proposal_cards.release(self.ctx, CHAT, time.time()), 0)  # Still night.
-            self.assertEqual(self.tidy.proposal_cards.release(self.ctx, CHAT, time.time() + 3 * 3600), 1)  # Morning.
+        butler_settings.update(self.state, quiet_hours=around_now())
+        self.assertEqual([found["id"] for found in proposals.waiting(self.state)], [record["id"]])  # The 看板's.
+        self.assertEqual(self.tidy.proposal_cards.release(self.ctx, CHAT, time.time()), 0)  # Still night.
+        self.assertEqual(self.tidy.proposal_cards.release(self.ctx, CHAT, time.time() + 3 * 3600), 1)  # Morning.
         self.assertIn("DataLab Prompt 优化", json.dumps(self.sent_cards()[-1], ensure_ascii=False))
         record = proposals.read_proposal(self.state, record["id"])
         self.assertNotIn("held", record)
@@ -106,15 +121,15 @@ class ProposalNightTest(TidyCase):
     def test_one_decided_on_the_board_at_night_is_not_sent_in_the_morning(self):
         record = self.held()
         proposals.update_proposal(self.state, record["id"], lambda data: data.update(state=proposals.DECLINED))
-        with mock.patch.dict(os.environ, {quiet_hours.ENV: "off"}):
-            self.assertEqual(self.tidy.proposal_cards.release(self.ctx, CHAT, time.time()), 0)
+        butler_settings.update(self.state, quiet_hours="off")
+        self.assertEqual(self.tidy.proposal_cards.release(self.ctx, CHAT, time.time()), 0)
         self.assertEqual(self.sent_cards(), [])
 
     def test_one_a_whole_tidy_found_goes_at_once_even_at_night(self):
         made = {**proposals.new_proposal(proposals.CREATE, topics=self.pair, name="DataLab Prompt 优化", goal="对率可比"),
                 "run": "r1"}  # A 整理 the owner set the time of or asked for.
-        with mock.patch.dict(os.environ, {quiet_hours.ENV: around_now()}):
-            self.assertEqual(self.tidy.proposal_cards.propose(self.ctx, CHAT, made), "proposed")
+        butler_settings.update(self.state, quiet_hours=around_now())
+        self.assertEqual(self.tidy.proposal_cards.propose(self.ctx, CHAT, made), "proposed")
         self.assertEqual(len(self.sent_cards()), 1)
 
 
@@ -128,7 +143,8 @@ class AlertNightTest(unittest.TestCase):
         self.runtime = Runtime()
         self.runtime.access = Access()
         self.messenger = FakeMessenger()
-        self.environ = {"COVEY_NODE_LISTEN": "1", quiet_hours.ENV: around_now()}
+        self.environ = {"COVEY_NODE_LISTEN": "1"}
+        butler_settings.update(self.ctx.state_dir, quiet_hours=around_now())
         self.alerts = node_alerts.NodeAlerts(self.runtime, self.messenger, Voice(), environ=self.environ)
         nodes.claim(self.ctx.state_dir, nodes.open_join(self.ctx.state_dir, "box", "盒子"), {})
 
@@ -151,7 +167,7 @@ class AlertNightTest(unittest.TestCase):
         self.assertEqual(self.record("mem")["state"], "pending")
         self.assertTrue(self.record("mem")["held"])
         self.assertEqual(sum("node alert held" in line for line in self.runtime.lines), 1)  # Said once.
-        self.environ[quiet_hours.ENV] = "off"  # The morning.
+        butler_settings.update(self.ctx.state_dir, quiet_hours="off")  # The morning.
         self.alerts.round(self.ctx)
         self.assertEqual(len(self.messenger.sent), 2)
         self.assertIn("盒子 内存紧张", self.messenger.sent[-1][2])
@@ -161,7 +177,7 @@ class AlertNightTest(unittest.TestCase):
         self.alerts.round(self.ctx)
         self.event("clear", rule="disk:/data", pct=80)
         self.alerts.round(self.ctx)
-        self.environ[quiet_hours.ENV] = "off"
+        butler_settings.update(self.ctx.state_dir, quiet_hours="off")
         self.alerts.round(self.ctx)
         self.assertEqual(self.messenger.sent, [])
         self.assertEqual(self.record("disk:/data")["state"], "dropped")

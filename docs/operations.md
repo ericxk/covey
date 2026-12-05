@@ -1,13 +1,13 @@
 # 运维指南
 
-本文写给维护机器人服务的人：服务由哪些进程组成、数据放在哪里、日常操作、日志、备份维护、任务进程、内存看门狗和托管。升级、回滚和改了开关后的重新注册见[升级与部署](deploy.md)，飞书应用的权限和菜单见[飞书应用配置](feishu-app.md)，开关和参数见[配置](configuration.md)，出了问题按症状查[排障](troubleshooting.md)，内部实现见[架构与开发说明](architecture.md)。
+本文写给维护机器人服务的人：服务由哪些进程组成、数据放在哪里、日常操作、日志、备份维护、任务进程、内存看门狗和托管。升级、回滚和改了部署参数后的重新注册见[升级与部署](deploy.md)，飞书应用的权限和菜单见[飞书应用配置](feishu-app.md)，默认能力与部署参数见[配置](configuration.md)，出了问题按症状查[排障](troubleshooting.md)，内部实现见[架构与开发说明](architecture.md)。
 
 ## 你是谁看哪里
 
 | 你是 | 要做的事 | 看哪里 |
 | --- | --- | --- |
 | 用 `./install` 装的（多数人） | 看状态、重启、停用 | [日常操作](#日常操作) |
-| | 改开关、改参数 | [配置 · 改开关三步](configuration.md#改开关三步)、[升级与部署 · 改设置后重新注册](deploy.md#改设置后重新注册) |
+| | 改部署参数 | [配置 · 调整部署参数](configuration.md#调整部署参数)、[升级与部署 · 改设置后重新注册](deploy.md#改设置后重新注册) |
 | | 装、启用、停用扩展 | [扩展的装和卸](#扩展的装和卸) |
 | | 升级到新版本、出事回滚 | `./install` 装的：`scripts/upgrade.sh`（[日常升级](deploy.md#日常升级)）；其余和回滚：[升级与部署 · 升级与回滚](deploy.md#升级与回滚) |
 | | 看日志、备份、机器重启后没回来 | [日志](#日志)、[备份、归档与维护](#备份归档与维护)、[开机恢复](#开机恢复) |
@@ -49,7 +49,7 @@ SERVICE_ROOT="$(python3 -B bin/covey_paths.py service-root)"
           └─ 后端进程（codex app-server、claude、dsh、agy，或扩展的隔离解释器）
 
 内存看门狗：bin/covey_memguard.py，独立于以上进程，由 Manager 拉起
-自托管网页进程（可选，COVEY_WEB_SELFHOST=1）：node <目录>/server/selfhost/main.js，由 Manager 拉起，见 web.md 自托管
+自托管网页进程（配了 COVEY_WEB_SELFHOST_DIR 时）：node <目录>/server/selfhost/main.js，由 Manager 拉起，见 web.md 自托管
 ```
 
 | 组件 | 谁拉起、谁重启它 | 它退出时 |
@@ -59,20 +59,20 @@ SERVICE_ROOT="$(python3 -B bin/covey_paths.py service-root)"
 | 事件消费者 | Bridge。启动 60 秒内没有输出 `[event] ready` 就替换；退出后 5 秒重启，卡片回调消费者异常退出时 300 秒后重启 | 任务不受影响 |
 | 后台线程 | Bridge。异常退出 5 秒后重建，日志 `worker <名称> failed` | 任务不受影响 |
 | 任务进程 | Bridge 在任务出队时启动 | 没到终态就退出时标为中断，不自动重跑，见[任务进程](#任务进程) |
-| 自托管网页进程 | Manager，只在 `COVEY_WEB_SELFHOST=1` 时；意外退出按服务的退避重启，开关关掉、设置变了或 Manager 退出时整组停掉（和 Bridge 不同，它不留给下一个 Manager；Manager 被强杀时它几秒内自己退出） | 网页打不开，推送退避重试；任务不受影响，见[网页工作台 · 自托管](web.md#自托管本机上跑网页默认关) |
+| 自托管网页进程 | Manager，配了 `COVEY_WEB_SELFHOST_DIR` 时自动启用；意外退出按服务的退避重启，取消配置、参数变了或 Manager 退出时整组停掉（和 Bridge 不同，它不留给下一个 Manager；Manager 被强杀时它几秒内自己退出） | 网页打不开，推送退避重试；任务不受影响，见[网页工作台 · 自托管](web.md#自托管本机上跑网页默认关) |
 | 内存看门狗 | Manager 每 30 秒看一次，已启用而没在运行时拉起 | 见[内存看门狗](#内存看门狗) |
 
 - 一个状态目录同时只能有一个 Bridge（单实例锁）。不要手工再启动一个，也不要删 `bridge.pid` 来绕过检查。
 - Bridge 一直起不来或收不到消息时，Manager 会在私聊里告诉用户，见下文[机器人停了会告诉用户](#机器人停了会告诉用户)。
 - 一个 lark-cli profile 只能被一份运行中的服务清单占用。另一个状态目录用同一 profile 注册时，`launch` 报 `another managed bridge already owns this profile`。
 
-开了 `COVEY_EVENT_TRANSPORT=sdk`（[配置](configuration.md#飞书-sdk-与直连)）时没有 lark-cli 事件消费者子进程，四类事件由 Bridge 的 `event-websocket` 线程收；`bridge.log` 里的 `ready event_key=` 两行照旧有，事件总线和 `bus.log` 这一层没有。这时 Bridge 启动后一核对完身份就连上（`event websocket connected; events wait for the start to finish`），重启认领那几秒里的点击和消息先收下，认领完再处理，见[启动时先连](architecture.md#事件长连接走-sdk默认关)。停止时还没处理的消息和点击留在 `event-spool/`，下次启动先补处理：日志里停止时是 `event spool: N events taken in and not handled are kept for the next start`，启动时是 `event spool: what the last run took in and did not handle goes first: …`；停止时出现 `writes still queued` 说明盘挂住、有几条没记下来。
+服务的 Python 已安装 `lark-oapi` 且凭据可读时自动走飞书 SDK（[配置](configuration.md#飞书-sdk-与直连)），没有 lark-cli 事件消费者子进程，四类事件由 Bridge 的 `event-websocket` 线程收；`bridge.log` 里的 `ready event_key=` 两行照旧有，事件总线和 `bus.log` 这一层没有。这时 Bridge 启动后一核对完身份就连上（`event websocket connected; events wait for the start to finish`），重启认领那几秒里的点击和消息先收下，认领完再处理，见[启动时先连](architecture.md#事件长连接走-sdk默认关)。停止时还没处理的消息和点击留在 `event-spool/`，下次启动先补处理：日志里停止时是 `event spool: N events taken in and not handled are kept for the next start`，启动时是 `event spool: what the last run took in and did not handle goes first: …`；停止时出现 `writes still queued` 说明盘挂住、有几条没记下来。
 
 **一条消息怎么走。** 消费者读到事件 → Bridge 判断谁被服务、找话题 → 发启动卡或排队卡 → 调度器取到任务，写交接文件、启动任务进程 → 任务进程启动后端、读后端事件、写任务卡、投递结果 → 退出。点击先到 Bridge：任务进程还活着时整条转进它的收件箱，否则由 Bridge 处理。详见[架构与开发说明](architecture.md)。
 
 ### 机器人停了会告诉用户
 
-Bridge 自己停了、或者和飞书断了，它自己说不了话。所以由托管它的 Manager 来说（`service/down_notice.py`，开关 `COVEY_DOWN_NOTICE`，默认开）：
+Bridge 自己停了、或者和飞书断了，它自己说不了话。所以由托管它的 Manager 来说（`service/down_notice.py`，默认启用）：
 
 | 什么时候 | 用户收到 |
 | --- | --- |
@@ -87,7 +87,6 @@ Bridge 自己停了、或者和飞书断了，它自己说不了话。所以由�
 - 发送在单独的线程里，Manager 的巡检不等它。没发出去的每 2 分钟用同一个幂等键再试（飞书一小时内同一个键只发一次），50 分钟后放弃。发之前先把要发的写进 `<root>/notices/<id>.json`，Manager 中途重启也接着发完，不重复。
 - 冷却：同一个服务的“停了”消息至少隔 1 小时；没收到“停了”就不会收到“恢复了”；`stop` 停掉的服务什么都不说。
 - `manager.log` 里对应的行：`told the owner it is down (crash|error|offline)`、`told the owner it is back (…)`、`the down message to the owner did not go out (…)`。
-- 关掉：服务清单里设 `COVEY_DOWN_NOTICE=0`（`covey_service.py set --state-dir "$STATE_DIR" COVEY_DOWN_NOTICE=0`，见[配置 · 改开关](configuration.md#改开关三步)）。关着时 Manager 不读、不写、不发，和以前一样。
 
 ## 数据目录
 
@@ -100,7 +99,7 @@ Bridge 自己停了、或者和飞书断了，它自己说不了话。所以由�
 │  ├─ services/<id>.json           服务清单；<id> 是状态目录绝对路径的 SHA-256 前 24 位
 │  ├─ status/<id>.json             Manager 观测到的状态：进程身份、代次、失败次数、Bridge 健康快照
 │  ├─ errors/<id>.json             Manager 处理这个服务时正在出的错，处理成功后删除
-│  ├─ notices/<id>.json            告诉用户“机器人停了 / 恢复了”的记录（COVEY_DOWN_NOTICE）
+│  ├─ notices/<id>.json            告诉用户“机器人停了 / 恢复了”的记录
 │  ├─ manager.json、manager.log    当前 Manager 的进程身份、Manager 日志
 │  ├─ boot-installation.json       开机注册回执
 │  └─ memory-guard/                内存看门狗的现场、事件和告警
@@ -154,7 +153,7 @@ Bridge 自己停了、或者和飞书断了，它自己说不了话。所以由�
 │  ├─ fold-cards/                  带“这一轮中途的汇报”折叠的回带卡（点正文收起时改写用）
 │  ├─ session_index.jsonl、system-rules-sessions/、native-session-guards/   会话指针与续接保护
 │  ├─ job-diffs/                   每轮的差异报告
-│  ├─ repo-checks.jsonl*           仓库出口检查查到的每一处（`COVEY_REPO_CHECK`，见 configuration.md 仓库出口检查；超过 4 MiB 换到 `.1`）
+│  ├─ repo-checks.jsonl*           仓库出口检查查到的每一处（见 configuration.md 仓库出口检查；超过 4 MiB 换到 `.1`）
 │  ├─ artifact-drive/、artifact-deliveries/、artifact-upload/   产物上传到云空间的记录和中转
 │  └─ policy-stops/、policy-inbox/、policy-source*.json   官方拒绝的停止记录（见 policy-stop.md）
 ├─ 卡片与表单
@@ -266,7 +265,8 @@ Bridge 自己停了、或者和飞书断了，它自己说不了话。所以由�
 | `stop` | 先把期望状态持久写成 `stopped`，Manager 向 Bridge 的进程组发 SIGTERM，15 秒后仍在就 SIGKILL。命令最多等 25 秒确认，否则报 `service stop not confirmed`。机器重启后仍保持停用 |
 | `start` | 期望状态写回 `running` |
 | `restart` | 代次加一，Manager 换一个 Bridge 进程 |
-| `set KEY=VALUE …`、`unset KEY …`（可加 `--dry-run`） | 只改服务清单里这几个变量，按原命令重新注册（代次加一），见[配置 · 改开关三步](configuration.md#改开关三步) |
+| `set KEY=VALUE …`、`unset KEY …`（可加 `--dry-run`） | 只改服务清单里这几个变量，按原命令重新注册（代次加一），见[配置 · 调整部署参数](configuration.md#调整部署参数) |
+| `prune-env [--dry-run \| --apply]` | 扫描服务清单里的已退役、已迁移或冗余默认变量（默认预览不改盘，确认后加 `--apply` 清理） |
 
 - `stop`、`restart` 和部署都不结束任务进程。机器人停着期间任务照常执行、刷新卡片，但点卡片和发消息没有响应。
 - Bridge 没有热重载，`SIGHUP` 不触发重新执行；换代码用 `restart` 或部署。
@@ -281,15 +281,15 @@ python3 -B bin/covey_workspaces.py --state-dir "$STATE_DIR" remove 旧项目 另
 python3 -B bin/covey_workspaces.py --state-dir "$STATE_DIR" prune
 ```
 
-`add` 的路径必须是已存在的目录，名称 1 至 40 个字符。设备上的路径（`COVEY_DEVICES=1`）在网页设置里的「工作空间」里添加，命令行不认 `别名:路径`。`remove` 只从列表移除，不删目录；默认工作区要先把别的设为默认才能移除。`prune` 移除确认已不存在的目录。改动只影响之后开始的话题，实时生效。状态目录里还没有 `workspace-config.json` 时，命令会用当前目录建一个默认列表，所以先确认 `--state-dir` 写对了。
+`add` 的路径必须是已存在的目录，名称 1 至 40 个字符。设备上的路径在网页设置里的「工作空间」里添加，命令行不认 `别名:路径`。`remove` 只从列表移除，不删目录；默认工作区要先把别的设为默认才能移除。`prune` 移除确认已不存在的目录。改动只影响之后开始的话题，实时生效。状态目录里还没有 `workspace-config.json` 时，命令会用当前目录建一个默认列表，所以先确认 `--state-dir` 写对了。
 
 ### 载入服务清单的环境
 
-重新注册时清单里的变量整组换成终端里的，所以改开关、手工升级（用 `scripts/upgrade.sh` 时它自己照清单载入，不用做）之前先把清单的变量载入终端，命令见[升级与部署 · 载入服务清单的环境](deploy.md#载入服务清单的环境)。
+重新注册时清单里的变量整组换成终端里的，所以改部署参数、手工升级（用 `scripts/upgrade.sh` 时它自己照清单载入，不用做）之前先把清单的变量载入终端，命令见[升级与部署 · 载入服务清单的环境](deploy.md#载入服务清单的环境)。
 
 ### 改设置后重新注册
 
-改了开关或 Codex 参数要重新注册（`restart` 不换清单），做法见[升级与部署 · 改设置后重新注册](deploy.md#改设置后重新注册)。
+改了部署参数或 Codex 参数要重新注册（`restart` 不换清单），做法见[升级与部署 · 改设置后重新注册](deploy.md#改设置后重新注册)。
 
 ### 换主目录
 
@@ -330,7 +330,7 @@ python3 -B bin/covey_service.py restart --state-dir "$STATE_DIR"   # 改了名�
 
 ### 设备自检
 
-开了多设备（`COVEY_DEVICES=1` 和 `devices.json`，见[配置](configuration.md#多设备开发中默认关)）后，新加一台设备、改了它的 ssh 或代理设置、设备上重装了它声明的 Harness（Claude Code、Codex、Antigravity）以后，在 Bridge 所在机器上跑一次自检：
+配置了 `devices.json`（见[配置 · 多设备](configuration.md#多设备)）后，新加一台设备、改了它的 ssh 或代理设置、设备上重装了它声明的 Harness（Claude Code、Codex、Antigravity）以后，在 Bridge 所在机器上跑一次自检：
 
 ```bash
 python3 -B bin/covey_devices.py --state-dir "$STATE_DIR" check gpu1          # 逐步打印，最后一段是结论
@@ -474,7 +474,7 @@ Bridge 的 maintenance 后台线程每小时检查一次（`core/maintenance.py`
 
 **备份包含**话题（历史、Session 指针、收到的附件）、任务记录、排队任务、执行过程、检查点、问题、暂存的补充与投递记录、已验证结果和产物投递记录、启动卡和工作区管理卡状态、启动卡预选、`model-usage.json`、群记录、模型设置、后端观测，用户的原则 `principles.json`、知识条目 `knowledge/`、记忆 `memory/`、仓库地图 `repos.json`、它的观测账本 `path-observations.json` 和主目录设置 `home.json`、管家设置 `main-thread.json`、用户追加的管家和负责人做法 `rules/`、专项 `projects/`（不含资料库复制的文件）、手上的事和话题看板的记录（`pinned-overview.json`、`pinned-topics.json`、`board-priority.json`、`topic-seen.json`、`status-cards/`）、`digest.json`、私聊顶层告警的记录 `top-notices.json`、欢迎卡的记录 `welcome.json`、记忆的候选和记忆自己长的记录（`memory-candidates.json`、`memory-usage.json`、`memory-tidy.json`、`memory-harvest.json`）、网页工作台的操作记录 `web/`、`owner-chat.json`、`migrations.json`，以及 `workspace-config.json`、`session_index.jsonl`、`bot-identity.json`，还有代答的 `proxy/settings.json`、`proxy/contacts/`、`proxy/style.md`、`proxy/owner-context.md`（清单是 `core/backup.py` 的 `BACKUP_DIRS`、`BACKUP_FILES`）。
 
-开了 `COVEY_WEB_SELFHOST=1`（并且 `COVEY_WEB=1`、`COVEY_WEB_CONFIG` 指向本机回环）时，每日备份还多一个成员 `selfhost-web/pglite.tar.gz`：向网页进程要的数据库导出（PGlite 的 `dumpDataDir`，几 MB，几秒；超过 256 MiB 不收），这一项做得成做不成都记在 `maintenance-status.json` 的 `web_backup`（`at`，`bytes` 或 `skipped`/`error` 的原因），不影响状态目录的备份；外部 Postgres 用 `pg_dump` 备份，不在这里。没开自托管时备份内容和状态文件和原来一样。网页的开放接口密钥文件和 TLS 私钥不进备份。状态目录的恢复（`restore_backup`）不碰 `selfhost-web/`；网页数据库用 `python3 -B -m covey.service.web_selfhost --restore-db <备份包或 pglite.tar.gz>` 恢复，见[网页工作台 · 备份与恢复](web.md#备份与恢复)。
+配了自托管目录 `COVEY_WEB_SELFHOST_DIR`（并且 `COVEY_WEB_CONFIG` 指向本机回环）时，每日备份还多一个成员 `selfhost-web/pglite.tar.gz`：向网页进程要的数据库导出（PGlite 的 `dumpDataDir`，几 MB，几秒；超过 256 MiB 不收），这一项做得成做不成都记在 `maintenance-status.json` 的 `web_backup`（`at`，`bytes` 或 `skipped`/`error` 的原因），不影响状态目录的备份；外部 Postgres 用 `pg_dump` 备份，不在这里。没配自托管时备份内容和状态文件和原来一样。网页的开放接口密钥文件和 TLS 私钥不进备份。状态目录的恢复（`restore_backup`）不碰 `selfhost-web/`；网页数据库用 `python3 -B -m covey.service.web_selfhost --restore-db <备份包或 pglite.tar.gz>` 恢复，见[网页工作台 · 备份与恢复](web.md#备份与恢复)。
 
 **不包含**凭据（用户的网页端登录 `proxy/web/`、代答发送工具的 `proxy/send-as-user/`、节点的口令）、代答的截图和批次记录、专项资料库复制的文件、工作区源码与产物、各 Harness 自己的会话存储、`runs/`、扩展后端的会话目录（如 `<扩展>-sessions/`）、`job-diffs/`、已发出卡片的表单状态和日志；上面状态目录里的每一项不进备份的原因写在 `core/backup.py` 的 `NOT_BACKED_UP`，新加的状态文件要在那里或备份清单里写明（`tests/test_maintenance.py` 的 `BackupListTest` 核对）。完整的灾难恢复要另外保留这些。备份和归档含对话内容，要保持私有。
 
@@ -523,17 +523,17 @@ python3 -B bin/covey_maintenance.py --restore /absolute/bridge-NNN.tar.gz --dest
 
 ### 多设备：设备上的任务没停掉
 
-只在 `COVEY_DEVICES=1` 且配了设备时才有这些。现象是卡上写「失联」「已请求停止，gpu1 连上后生效」，或同一话题的新一轮因「上一轮可能还在运行，没能停掉」没有启动：
+只在配了设备时才有这些。现象是卡上写「失联」「已请求停止，gpu1 连上后生效」，或同一话题的新一轮因「上一轮可能还在运行，没能停掉」没有启动：
 
 1. 看 `<状态目录>/devices/<别名>/pending-reap.json`：有条目说明设备上的任务还没确认停掉。`tries` 在涨、`last_try` 在更新说明 `devices` 后台线程在试；`health.json` 的 `ok` 为 `false` 是设备连不上，先修 ssh（`ssh <host> true`，`known_hosts`、跳板、代理），连上后一分钟内自动收割。
 2. `bridge.log` 里 `devices: <别名> reaped N pending` 是收割结果；`reap` 一直被拒（设备上进程组不是这个任务的，常见于设备重启后进程号被别的进程用了）时，登到设备上确认 `~/.covey/tasks/<hub-id>/<任务键>/state.json` 的进程组已经没有 Agent，再从 `pending-reap.json` 和 `tasks/<话题>.json` 里删掉对应条目（改文件前先停 Bridge 或确认没有任务在跑）。
 3. 设备磁盘上 `~/.covey/checkpoints/`（检查点镜像）或 `~/.covey/incoming/`（传到设备的附件）变大：后台线程每小时 `gc` 一次，7 天没变、也不属于运行中任务的才清；设备一直离线就不会清。
-4. 设备失联后任务记录是 `interrupted`、`interrupted_by` 为 `device_lost`，不会自动重试；设备回来后点卡上的检查并继续即可（会先收割再 `--resume`）。耐心值怎么改见[多设备](configuration.md#多设备开发中默认关)的字段表。
+4. 设备失联后任务记录是 `interrupted`、`interrupted_by` 为 `device_lost`，不会自动重试；设备回来后点卡上的检查并继续即可（会先收割再 `--resume`）。耐心值怎么改见[多设备](configuration.md#多设备)的字段表。
 5. 回滚到旧 release（[升级与回滚](deploy.md#升级与回滚)）：设备话题的 `topic.json` 里存的是 `gpu1:/路径`。不认设备的旧 release（或回滚时没带 `COVEY_DEVICES=1`）把它当一个不存在的相对路径，这一轮被拒绝（「本话题的工作目录不存在，后端没有启动」），不会在本机跑；带着开关的旧 release 按设备规则拒绝或照设备跑，取决于它有没有这一版的设备代码。回滚后设备上还在跑的 Agent 不受影响，也不会被停掉：升回来后同一话题的下一轮会先 `reap` 再 `--resume`。跨版本检查的 `device-rollback` 场景（[测试](testing.md#任务进程协议与跨版本检查)）每次发布前验证这一点。
 
 ### 设备通道的审计与收割
 
-只在 `COVEY_DEVICES=1` 且配了设备时才有。话题从主目录调 `covey device` 去设备上跑命令、取放文件（[配置 · 设备通道](configuration.md#设备通道随多设备开)）：
+只在配了设备时才有。话题从主目录调 `covey device` 去设备上跑命令、取放文件（[配置 · 设备通道](configuration.md#设备通道)）：
 
 1. **查某一轮在设备上做了什么**：`runs/<任务键>/devices.jsonl`，一次调用一行（时间 `at`、设备 `device`、操作 `op`、命令 `command`（像密钥的值已遮掉）、目录 `dir`、退出码 `code`、`timed_out`、字节数 `bytes`、耗时 `seconds`；被护栏拦下的是 `refused` 和原因；`run` 有 `phase: start` 和 `phase: end` 两行，只有 `start` 的是 `covey device` 中途被打断了）。不在任务里、在终端手动跑的记在 `<状态目录>/devices/terminal.jsonl`。整个话题用过哪些设备、多少次、起过哪些 `job`：`topic.json` 的 `devices`。运行目录 7 天后随维护删除，话题记录里的汇总留着。
 2. **一轮结束时的收割**：开始了没答复的 `run`，一轮的答案发出后任务进程让那台设备按这一轮的标记收割（收成了不记日志）；用户点停止的一轮，还会停掉这一轮起的 `job`。设备当场连不上，`<状态目录>/devices/<别名>/pending-reap.json` 里多一条键为 `mark-<标记>`、`reason` 为 `turn_end` 的条目，`runner.log` 有一行 `device <别名>: turn end reap not confirmed (…), registered`；`devices` 后台线程每分钟探活，连上后按标记收割并删掉条目（`devices: <别名> reaped N pending`）。

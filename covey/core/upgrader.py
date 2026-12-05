@@ -19,9 +19,8 @@ from covey.core.state import atomic_write_bytes
 
 NAME = "upgrade.json"
 # What a bot's upgrades leave in its state directory, under FOLDER: the last check (app/panels/self_upgrade.py ``check``), the last
-# upgrade from the page (``start``) and the day's attempt of the daily automatic upgrade (app/panels/auto_upgrade.py, AUTO_ENV).
+# upgrade from the page (``start``) and the day's attempt of the daily automatic upgrade (app/panels/auto_upgrade.py).
 FOLDER, STATUS, RUN, AUTO = "upgrade", "status.json", "run.json", "auto.json"
-AUTO_ENV = "COVEY_AUTO_UPGRADE"
 
 
 def places(home, state_dir=None) -> list:

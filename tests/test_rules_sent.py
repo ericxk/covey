@@ -50,9 +50,6 @@ class Case(unittest.TestCase):
         self.ctx = make_context(self.root, topic_id=TOPIC, history_path=self.state / "topics" / TOPIC / "history.jsonl",
                                 model="m")
         write_topic(self.ctx, {"binding_revision": 1})
-        patcher = mock.patch.dict(os.environ, {rules_sent.ENV: ""})
-        patcher.start()
-        self.addCleanup(patcher.stop)
 
     def job(self, number=5, **fields):
         return make_job(job_id=number, message_id=f"om{number}", topic_id=TOPIC, chat_id="oc", result_backend="claude",
@@ -132,8 +129,6 @@ class DecideTest(Case):
 
     def test_the_switch(self):
         self.assertTrue(rules_sent.enabled({}))
-        for off in ("0", "off", "false", "no"):
-            self.assertFalse(rules_sent.enabled({rules_sent.ENV: off}))
         self.assertEqual((rules_sent.N_FULL, rules_sent.REBUILD_TURNS_FALLBACK), (8, 12))
 
 
@@ -283,7 +278,7 @@ class RunsTest(Case):
 
     def test_with_the_switch_off_or_on_a_harness_without_a_channel_the_rules_are_in_the_message(self):
         app, backend = self.app()
-        with mock.patch.dict(os.environ, {rules_sent.ENV: "0"}):
+        with mock.patch.object(rules_sent, "enabled", return_value=False):
             job, request = self.turn(app, backend, 1, None)
         self.assertEqual(request.instructions, "")
         self.assertTrue(request.prompt.startswith("你是 Claude Code，通过飞书回复用户。"))
@@ -318,7 +313,7 @@ class RunsTest(Case):
                 self.assertIn(rule, request.instructions)
                 self.assertNotIn(rule, request.prompt)
             self.assertIn(GIST_NONE, request.prompt)  # The topic's own gist stays in the message.
-            with mock.patch.dict(os.environ, {rules_sent.ENV: "0"}):
+            with mock.patch.object(rules_sent, "enabled", return_value=False):
                 job, request = self.turn(app, backend, 2, None)
             self.assertIn(TOPIC_GIST_RULE, request.prompt)  # Off: in each turn's message, as before.
             self.assertIn(revisits.REVISIT_RULE, request.prompt)

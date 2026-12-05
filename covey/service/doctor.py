@@ -17,6 +17,7 @@ from covey.core.process import descendant, is_owned, query, service_key
 from covey.core.state import read_json
 from covey.service.boot import boot_health, init_identity, manager_health
 from covey.feishu.connections import EventStatusUnavailable, event_status_apps
+from covey.feishu import sdk as feishu_sdk
 from covey.core.paths import service_root
 from covey.core import claude_retention
 from covey.core import env as cenv
@@ -381,9 +382,9 @@ def todo_row(manifest, health):
     itself before it writes anything: web/deploy/.)"""
     environment = manifest.get('environment') or {}
     todo = []
-    sdk = (health or {}).get('event_transport') == 'sdk' or str(cenv.get('COVEY_EVENT_TRANSPORT', '', environment)).strip().lower() == 'sdk'
+    sdk = (health or {}).get('event_transport') == 'sdk' or feishu_sdk.available(manifest.get('profile'))
     if not sdk:
-        todo.append('事件通道是 lark-cli 消费进程；新装默认是飞书 SDK，切换办法见 docs/configuration.md「飞书 SDK 与直连」')
+        todo.append('事件通道当前是 lark-cli 消费进程；装好 lark-oapi 和 cryptography 且用本地 keychain 凭据后会自动切到飞书 SDK')
     try:
         todo += app_setup_todo(manifest['state_dir'], environment)
     except (OSError, ValueError, TypeError, AttributeError, KeyError):

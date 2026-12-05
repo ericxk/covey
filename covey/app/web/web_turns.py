@@ -1,4 +1,4 @@
-"""What a turn tells the web page beside its words (docs/web.md, COVEY_WEB=1; data contract v3): the steps of its process,
+"""What a turn tells the web page beside its words (docs/web.md; data contract v3): the steps of its process,
 the checkpoint's plan, the token figures, the time it took and the notes of the memory feature. Pure shaping of a job record and its trace
 (core/trace_store.py) into the optional fields of a ``turn`` item; app/web/web_sync.py asks for them and keeps the result of an ended turn.
 

@@ -197,7 +197,7 @@ continued、done、failed、cancelled、interrupted：终态
 
 ### 重启认领
 
-`UnifiedBridgeApp.main` 先拿状态目录的实例锁，迁移旧记录（`core/migrate.py`），在后台线程预读任务和问题记录（`warm_records`，下面第 1 步要读全部，和 `init_target` 的飞书调用同时读），再 `init_target` 核对应用身份；开着 `COVEY_EVENT_TRANSPORT=sdk` 时紧接着连上事件长连接（`start_intake`，见[事件长连接走 SDK](#事件长连接走-sdk默认关)）。然后：
+`UnifiedBridgeApp.main` 先拿状态目录的实例锁，迁移旧记录（`core/migrate.py`），在后台线程预读任务和问题记录（`warm_records`，下面第 1 步要读全部，和 `init_target` 的飞书调用同时读），再 `init_target` 核对应用身份；`lark_oapi` 和飞书 profile 凭据就绪时自动连上事件长连接（`start_intake`，见[事件长连接走 SDK](#事件长连接走-sdk默认关)）。然后：
 
 1. `recover_question_delivery` 核对问题记录；`recover_worktree_launches` 把建 worktree 时被打断的启动卡换回表单。
 2. `adopt_runners` 按 `handoff.json` 认领存活任务进程（`runner_here`：`runner.json` 写的那个进程没了，`wake.json` 或运行锁说还有一个在跑也认领），往 inbox 写 `bridge_restarted`；再排上 `queued/` 里的任务。
@@ -259,7 +259,7 @@ continued、done、failed、cancelled、interrupted：终态
 | `groups/` | 群记录 | Bridge | `group`，进程内 |
 
 - **索引**：`core/store.py` 的 `JsonDirectoryStore` 给 `jobs/`、`questions/`、`held-notes/` 建内存索引，读目录的 `.journal` 追变化，定期列目录兜底；查询字段（`INDEXED`）常驻，整条记录被选中才读；`.index` 让新进程快速起步；`CARRIED`（`updated_at`）随 `.index` 一起存、不建索引项，查询的 `narrow` 在读记录之前先用它筛（管家快照、手上的事等的 `board_read.read` 靠它只读三天内的记录），旧 release 写的 `.index` 没有这一项时，记录自己决定，结果不变。手工改记录后调 `invalidate_directory`。一条消息、一次点击在 `one_scan()` 内处理。读盘（`.journal`、列目录、读记录、`.index`）都不持内存锁 `lock`，NFS 打开 `.journal` 卡过几分钟，所有读写记录的线程曾跟着等：同一时刻只有一个线程追（`refreshing`），别的线程等它至多到它开始后 `PATIENCE`（1 秒）；更久的当作卡住，照上一次追到的回答，本进程刚写的记录按名字重读；别的进程可能正在写的记录（`LIVE`：`jobs/` 里没结束的任务，它的任务进程会把排队改成在做、再改成结束）另起一个线程按名字重读，至多每 `LIVE_EVERY`（1 秒）一次、同时只有一个，查询不等它（不然追赶卡几分钟时，在跑的任务一直读成排队，网页的左边栏“在做”和看板都漏掉它）。别的进程新建的记录仍要等追赶回来。写记录和 `invalidate_directory` 从不等读盘。还没追完过一次（新进程起步）、要读只知道字段的记录、或有说不出名字的写入时照旧等它，`bounded` 内等超时抛 `Busy`。几个线程差不多同时读同一个文件、读到的不一样时，以后开始的那次为准，分不出先后就再读一次。
-- **本机实时通道**（`COVEY_LIVE_CHANNEL=1`，要本机运行锁，[runtime-locks.md](runtime-locks.md#本机实时通道)）：Bridge 起步先在锁根里建 socket（`app/turns/live.py` 的 `Hub`），再读记录，读完后 `jobs/`、`questions/`、`held-notes/` 三个 store 进 `follow` 模式：查询不再碰盘，读盘追赶在每个目录一条的 `store-follow-*` 线程里每秒一次，卡住只拖慢它自己（卡过 `PATIENCE` 时查询照旧起 `_keep_live`）。记录写盘之后（`core/state.py` 的 `atomic_write_bytes`），任务进程把整条记录经 socket 发来，Bridge 自己的写直接放进内存，都走 `JsonDirectoryStore.apply`：按记录的 `revision` 比先后（相等或没有时按写时取的本机单调时钟），旧的不收；收进来的记录在盘上读到一样新的版本之前（没有 revision 的至多 `PIN_SECONDS` 45 秒），盘上读到的旧版本、列目录还没看到的文件都不替换它。执行过程的行（带字节偏移）和检查点进 `core/live_book.py` 的副本，网页、状态卡、专项进度一行、管家工具读没结束的那一轮时先问它（`core/checkpoint.py` 的 `current`）；行接不上时 `live-trace-load` 线程从文件补那一段，补完之前照旧读盘。任务进程的 `done`、`exit` 和请求叫醒 `watch_until_exit`，不等 0.5 秒。网页同步四个线程（快看、触碰、重读、全量）和手上的事取数在 `core/file_cache.py` 的 `reading()` 里跑：`read_json`、文件的 stat、文件夹的列举从内存给（`page_url` 在任何线程都是），`file-cache` 线程在背后 stat、变了才读，Bridge 自己的写当场进去；这几个线程以外和通道关着时照旧读盘。盘始终是准源：写照旧在锁里读盘合并，消息丢了、旧 release 不发或不收，都回到上面的读盘追赶。
+- **本机实时通道**（配了 `COVEY_LOCK_ROOT` 自动启用，[runtime-locks.md](runtime-locks.md#本机实时通道)）：Bridge 起步先在锁根里建 socket（`app/turns/live.py` 的 `Hub`），再读记录，读完后 `jobs/`、`questions/`、`held-notes/` 三个 store 进 `follow` 模式：查询不再碰盘，读盘追赶在每个目录一条的 `store-follow-*` 线程里每秒一次，卡住只拖慢它自己（卡过 `PATIENCE` 时查询照旧起 `_keep_live`）。记录写盘之后（`core/state.py` 的 `atomic_write_bytes`），任务进程把整条记录经 socket 发来，Bridge 自己的写直接放进内存，都走 `JsonDirectoryStore.apply`：按记录的 `revision` 比先后（相等或没有时按写时取的本机单调时钟），旧的不收；收进来的记录在盘上读到一样新的版本之前（没有 revision 的至多 `PIN_SECONDS` 45 秒），盘上读到的旧版本、列目录还没看到的文件都不替换它。执行过程的行（带字节偏移）和检查点进 `core/live_book.py` 的副本，网页、状态卡、专项进度一行、管家工具读没结束的那一轮时先问它（`core/checkpoint.py` 的 `current`）；行接不上时 `live-trace-load` 线程从文件补那一段，补完之前照旧读盘。任务进程的 `done`、`exit` 和请求叫醒 `watch_until_exit`，不等 0.5 秒。网页同步四个线程（快看、触碰、重读、全量）和手上的事取数在 `core/file_cache.py` 的 `reading()` 里跑：`read_json`、文件的 stat、文件夹的列举从内存给（`page_url` 在任何线程都是），`file-cache` 线程在背后 stat、变了才读，Bridge 自己的写当场进去；这几个线程以外和通道关着时照旧读盘。盘始终是准源：写照旧在锁里读盘合并，消息丢了、旧 release 不发或不收，都回到上面的读盘追赶。
 - **资源锁**：`core/locks.py` 的 `resource_lock(namespace, key)`。`record`、`question`、`answer-cards`、`card` 跨进程（进程内锁加 flock），其他命名空间只在进程内。
 - **持记录锁不发网络请求**（规则 1）：锁内写意图（`submitting`）并存内容，锁外发送，返回后再转状态，不确定转 `uncertain`、从不自动重发。例外：实时问题的回答在后端的 `control_lock` 内核对并发送。问题表单在每个问题一把的 `question_card_lock` 内发送。
 - **`LOCK` 和话题锁**（规则 2）：`LOCK` 只保护工作区配置、`topic.json` 改写和要看所有话题的检查，从不跨飞书调用持有。同话题的提交、启动、重试、换配置由 `topic_lock(ctx)` 排队：先话题锁、再短暂拿 `LOCK`，反过来直接报错。
@@ -418,7 +418,7 @@ CardKit 只接受比同一张卡已有写入（含结果不确定的）都大的
 
 ## 事件长连接走 SDK（默认关）
 
-`COVEY_EVENT_TRANSPORT=sdk`（不设或 `cli` 是现状）。实现在 `feishu/ws_intake.py`；关着时 `app/unified.py` 的 `consume_events()` 走原来的 `feishu/events.py` `consume()`（lark-cli 消费者），`lark_oapi` 一个都不导入。
+已安装 `lark_oapi` 且飞书 profile 凭据可读取时自动启用，否则回退 `lark-cli` 消费者（无需额外开关）。实现在 `feishu/ws_intake.py`；回退时 `app/unified.py` 的 `consume_events()` 走原来的 `feishu/events.py` `consume()`（lark-cli 消费者），`lark_oapi` 一个都不导入。
 
 - **四类事件一起走**：`im.message.receive_v1`、`card.action.trigger`、`application.bot.menu_v6`、`im.message.message_read_v1`。同一个应用只能有一个事件长连接，SDK 连着时 lark-cli 的 `event consume` 拒绝启动，所以开着时 lark-cli 消费者一个都不起，处理函数还是各自原来的那一个（`handle_event`、`CardLanes.submit`、`handle_menu_event`、`TopicSeen.handle`），`consume_events()` 的调用方不变。
 - **转换**：SDK 给的是 v2 原始信封，`ws_intake.py` 的 `message_event`、`card_action_event`、`menu_event`、`read_event` 转成与 `events.py` 里各 `*_JQ` 同形的 dict，下游分不出来源。消息事件带 `REPLY_CONTEXT`（原始事件本来就有类型、根、父、提及）；文本消息的 `content` 是读得懂的文字（`@_user_N` 换成名字）；富文本（`post`）照 lark-cli 的样子渲染（标题一行，段内元素连写，`**粗**`、`*斜*`、`<u>`、`~~`、Markdown 链接、`@名字`、图片写成 Markdown 图片（文字 Image、地址是 image_key）、代码块、`---`、`:表情:`）；其他类型保留消息 API 的 JSON，`message_parts.py` 两种都认。在测试机器人上对照过：多行文字、@ 提及、图片、文件、引用回复、话题里的回复、两种富文本，SDK 和 lark-cli 两条路交给 `enrich_incoming_event` 后的模型文字逐字相同；卡片表单提交的 `form_value` 同形。
@@ -612,7 +612,7 @@ cancelled、superseded：终态
 - **不重发**（规则 1、6）：按过回车的只读回，找到是 `sent`，否则 `uncertain`。
 - **卡片**（规则 3、8、9）：设置卡和重新发送卡在自己的卡锁内取 sequence、整卡替换；kind `bridge_proxy_*` 在 `ACTIONS`，由 Bridge 自己处理。
 - **授权**（规则 5）：只发 `load_authorized_reply` 取到的已授权回复；重新发送不跑模型。
-- **发前检查**（`Proxy.check_reply`，`COVEY_PROXY_REPLY_CHECK`）：`decide` 发之前查回复里的本机路径、内部编号、像密钥的字符串和没填的占位符，默认只记（`<state>/proxy/reply-checks.json`，只有 `proxy` 后台线程写），`hold` 时命中的转 `held` 留给用户；不调飞书，不进 `Proxy.lock`。代答话题的工具收窄见[一次运行](#一次运行)的 `TOOL_LIMIT`（`proxy`）。
+- **发前检查**（`Proxy.check_reply`，可在网页设置「代答发前检查」里切换）：`decide` 发之前查回复里的本机路径、内部编号、像密钥的字符串和没填的占位符，默认只记（`<state>/proxy/reply-checks.json`，只有 `proxy` 后台线程写），设为拦截时命中的转 `held` 留给用户；不调飞书，不进 `Proxy.lock`。代答话题的工具收窄见[一次运行](#一次运行)的 `TOOL_LIMIT`（`proxy`）。
 - **用户**（规则 11）：用户判断来自 `Access`；`owner_user_id` 只用来认出用户自己发的消息。
 - **网页端登录**：`<state>/proxy/web/profile`（0700）只有一份、不进备份。它的缓存目录（`core/maintenance.py` 的 `WEB_CACHES`）合计超过 200 MiB 时，维护后台线程（每小时看一次）在没有发送中的批次、没有进程用着它时删掉。
 
@@ -620,7 +620,7 @@ cancelled、superseded：终态
 
 让话题的 Agent 在另一台 Linux 机器上跑（`COVEY_DEVICES=1` 加 `devices.json`），Bridge 仍在原来的机器上收发飞书消息、写卡片、存记录。
 
-**入口已下线、底层保留**：新话题不再开到设备上。旧版启动卡的「执行设备」行和网页开新话题的同名下拉都去掉了；旧卡上选了设备、旧卡或旧网页的工作区在设备上，`开始任务`、网页 `launch` 都拒绝（`core/devices.py` 的 `START_RETIRED`）；管家、负责人的 `topic_start`、`project_topic_start` 带 `别名:路径`（或写成这样的已存工作区）当场拒绝，提示从主目录开、用 `covey device`（`app/butler/butler_topics.py` 的 `device_refusal`）；换配置（飞书卡、网页）只让已经在设备上的旧话题换到设备的工作区，本机话题拒绝（`app/launch/harness_switch.py`、`app/web/web_switch.py` 的 `TO_DEVICE`）。已经在设备上的旧话题照旧续接：下面这一整节（`DeviceProcess`、设备端小程序的 `spawn`、`attach`、`reap`、离线收割）不动，它们也是[设备通道](#设备通道)的 `job` 用的。退场条件：连续 14 天没有旧目录（非主目录 `workdir`）的话题跑过一轮，再删只给旧话题用的分支和卡片 kind（只删不加）。配置、字段、浏览和自检的用法见[配置：多设备](configuration.md#多设备开发中默认关)，自检、排障和回滚见[运维](operations.md#设备自检)，Harness 在设备上的差别见[Harness 说明](harnesses.md#在设备上运行)。这里只写结构和不变量。
+**入口已下线、底层保留**：新话题不再开到设备上。旧版启动卡的「执行设备」行和网页开新话题的同名下拉都去掉了；旧卡上选了设备、旧卡或旧网页的工作区在设备上，`开始任务`、网页 `launch` 都拒绝（`core/devices.py` 的 `START_RETIRED`）；管家、负责人的 `topic_start`、`project_topic_start` 带 `别名:路径`（或写成这样的已存工作区）当场拒绝，提示从主目录开、用 `covey device`（`app/butler/butler_topics.py` 的 `device_refusal`）；换配置（飞书卡、网页）只让已经在设备上的旧话题换到设备的工作区，本机话题拒绝（`app/launch/harness_switch.py`、`app/web/web_switch.py` 的 `TO_DEVICE`）。已经在设备上的旧话题照旧续接：下面这一整节（`DeviceProcess`、设备端小程序的 `spawn`、`attach`、`reap`、离线收割）不动，它们也是[设备通道](#设备通道)的 `job` 用的。退场条件：连续 14 天没有旧目录（非主目录 `workdir`）的话题跑过一轮，再删只给旧话题用的分支和卡片 kind（只删不加）。配置、字段、浏览和自检的用法见[配置：多设备](configuration.md#多设备)，自检、排障和回滚见[运维](operations.md#设备自检)，Harness 在设备上的差别见[Harness 说明](harnesses.md#在设备上运行)。这里只写结构和不变量。
 
 **总形状**：设备上跑一个单文件小程序（`core/device_shim.py`，协议见上面的[设备端小程序](#设备端小程序)），它起并看守 Agent、把输出写进只追加的 journal；hub 经 ssh 的一条主连接（`core/device_transport.py`）和它说话。后端不知道自己在设备上：`core/process.py` 的 `spawn_process` 在上下文带 `device` 时返回 `core/device_link.py` 的 `DeviceProcess`（像 `Popen`：stdin、stdout、`poll`、`wait`、信号），Claude 的 `ClaudeProcess`、Codex 的 `AppServer` 和 Antigravity 走的 `stream_subprocess_lines`（带上下文）照常读写管道。链路后台线程按字节偏移 `attach`、丢已见的帧、断线退避重连，请求账本和偏移存在 `runs/<任务键>/device.json`，所以重连和 runner 重启都不重放已投递的帧。`别名:路径` 在 hub 上解码成一个永远不存在的占位目录加 `device`、`remote_workdir`（`bind_workdir`），没改到的代码路径因此明确失败，不会碰到本机目录。
 
@@ -665,7 +665,7 @@ cancelled、superseded：终态
 
 ## 设备通道
 
-和上一节的「设备」不同：话题仍从主目录在 Bridge 这台机器上跑，Harness 也在这里，要用别的设备时从自己的 shell 调 `covey device`，命令到设备上跑、文件取回本机改。开关、`devices.json` 和设备端小程序都和多设备共用（`COVEY_DEVICES=1`），用法见[配置 · 设备通道](configuration.md#设备通道随多设备开)，三家的差别见 [Harness · 设备通道](harnesses.md#设备通道)。
+和上一节的「设备」不同：话题仍从主目录在 Bridge 这台机器上跑，Harness 也在这里，要用别的设备时从自己的 shell 调 `covey device`，命令到设备上跑、文件取回本机改。设备配置 `devices.json` 和设备端小程序都和多设备共用，用法见[配置 · 设备通道](configuration.md#设备通道)，三家的差别见 [Harness · 设备通道](harnesses.md#设备通道)。
 
 **一个底座**：`core/device_access.py` 的 `Channel` 是唯一的入口，护栏 G1–G7 只写在这里：
 - **G1 名单**（`Channel.device`）：只认 `devices.json` 里带 `ssh` 的别名；这一轮聊天的设备空间要在设备的 `spaces` 里。空间由 Bridge 判（规则 11：谁被服务只经 `app/access.py`，这里用它的 `device_space`），一轮开始时写进运行目录的 `device-turn.json`；`covey device` 只拿它和 `spaces` 比，自己不比较 open_id 和聊天。没有这个文件的任务（旧 release 的任务进程）一律拒绝；不在任务里（没有 `COVEY_TASK_DIR`，终端里手动跑）按用户私聊。
@@ -707,7 +707,7 @@ Codex 话题把可写设备挂成 Codex 自己的执行环境（remote exec 按 
 
 ## 节点（默认关）
 
-每台机器（Hub 本机和每台设备）上一个常驻的节点，主动连 Hub、一直连着，报告机器状况；设了 `COVEY_NODE_LISTEN` 才有（[配置](configuration.md#节点与机器状况默认关)）。第 1 期只做连接、加入、采样、记录和告警；设备上的任务仍走[设备](#设备多设备默认关)的 ssh 方式，改走这条连接是下一期。
+每台机器（Hub 本机和每台设备）上一个常驻的节点，主动连 Hub、一直连着，报告机器状况；设了 `COVEY_NODE_LISTEN` 才有（[配置](configuration.md#节点与机器状况)）。第 1 期只做连接、加入、采样、记录和告警；设备上的任务仍走[设备](#设备多设备默认关)的 ssh 方式，改走这条连接是下一期。
 
 - **节点程序**：`core/node_agent.py`，和设备端小程序同样的约束（单文件、只用标准库、Python 3.9，`scripts/check_shim_compat.py` 检查），不导入 `covey`。装在 `~/.covey/node/`，`flock` 保证一台机器一个；`join`、`run`、`ensure`、`status`、`uninstall`。只支持 Linux（含 WSL2、容器）和 macOS：别的系统（Windows、FreeBSD……）任何命令都只回一行 `{"ok": false, "err": "platform", "msg": …}` 说明，不留半截安装（`supported`）。launchd 或 systemd 拉起的 `run` 遇到已经有一个在跑时等锁、当后备，不退出（退出会被每 10 秒再拉起一次、没完没了，`managed`）；等到锁时已经卸载或被移除的直接退出。
 - **连接**：节点拨 Hub（TLS，按 Hub 证书 DER 的 SHA-256 固定），Hub 不连设备。`hello`（别名、密钥，新版带节点自己的时钟 `now`，Hub 把两边的差记进 `link.json` 的 `skew`）→ `welcome`（Hub 已有的序号、应跑的版本）→ 补传 → 每个新样本一行；Hub 每 30 秒回 `ack`。断了按 1 秒起、翻倍到 60 秒重连；版本不同时节点从 `/node.py` 取新文件、校验哈希后重启自己，所以部署后各节点跟着升级。
@@ -729,7 +729,7 @@ Codex 话题把可写设备挂成 Codex 自己的执行环境（remote exec 按 
 
 底座（`core/butler_tracks.py`、家族谓词、`family_live`）：
 
-- **开关**（`core/butler_tracks.py`）：默认开，`COVEY_BUTLER_TRACKS=0` 关；`COVEY_BUTLER_TRACKS_MAX` 是同时在跑的件数上限（默认 3，取值 2 到 4）。见[配置 · 环境变量](configuration.md#环境变量与选项一览)。
+- **实现**（`core/butler_tracks.py`）：默认启用，同时在跑件数上限固定为 `DEFAULT_LIMIT`（3 件）。
 - **家族谓词**（`core/butler.py`）：`is_butler_topic` 开关开着时认槽 0 到 4（这些事的话题也是管家：工具只认管家任务、话题清单和看板排除、一轮的规则和卡片照管家），关着时只认槽 0，和原来一字不同；`is_butler_root` 只认槽 0。哪些调用点按家族、哪些只认根，改的时候看调用处的注释。`track_of(topic_id, chat)` 给槽号。
 - **分叉点**：这些事的会话是槽 0 会话的分叉。`ctx.options["fork_session"]` 带 `ctx.options["fork_at"]` 时，Claude 后端加 `--resume <会话> --resume-session-at <fork_at> --fork-session`，分叉只含到那一条为止的内容；槽 0 正在跑的那一轮（提问已写进记录）取它提问的父条目，分叉里就没有这一轮的半截。
 - **槽话题的 `topic.json`**：`Butler.keep_track_topic` 从槽 0 复制模型、思考预算、工作区等设置，加 `track: k`；管家的设置变了，下次调用时同步过去。
@@ -749,7 +749,7 @@ Codex 话题把可写设备挂成 Codex 自己的执行环境（remote exec 按 
 转发、图片、文件、只有链接的消息之后 30 秒内的文字（没引用、规则落到第 9 条）直接并进那条消息去的那件事，不进分流。
 - **动作**：`stop`（停止消息不建任务、不进模型）：任务在任务进程里时，把它任务卡上“停止”按钮的点击转给那个任务进程（`runner_ipc.forward_card_action`，同代答的 `proxy.stop_job`），由任务进程里的 `cancel_reply_job_from_card` 停自己的任务；任务还在 Bridge 里（排队、没交出去）才在 Bridge 里直接调它。只在 Bridge 里给任务的副本设停止标记到不了任务进程，后台命令和答案照常出来；用户引用的消息按 `reply_to` 认（lark-cli 1.0.69 起事件里只有 `reply_to`，没有 `parent_id`，`quoted_id`）；`merge` 把消息别名改到目标路再走 `app.handle_event`，`Butler.supplement` 带 `target`（目标任务）；目标在等回答时是回答，走原来的续接；`new` 按 `pick_slot` 选槽、`keep_track_topic`、改别名后入队。
 - **送达被拒**：`SteerRefused`（任务刚结束、后端不收补充）或目标已结束，`supplement` 调 `fresh()` 把消息改成新开一件（返回新槽的上下文，`BridgeApp.handle_event` 用它入队）；`SteerUncertain` 照旧说一句、不重发。
-- **选槽**（`pick_slot`）：槽 0 空闲就用槽 0，否则编号最小的空闲槽 1..4；在途（排队、开始、在跑）任务数到 `COVEY_BUTLER_TRACKS_MAX`，或没有空闲槽，就选在途最少的槽（并列取编号小的），排在它后面（同话题先进先出，调度器不改），消息记一次 `Tracks.noted("queued", chat, message, ctx=, app=)`。等回答的槽、有 `waiting_user` 记录的槽算占着，不分给别的路；空闲槽里先用会话没留着的，都留着时用留得最久的（`held_since`，见下面的“一轮结束”）；新的事开始前清掉这一槽遗留的会话指针和留着的记号（`forget`）。
+- **选槽**（`pick_slot`）：槽 0 空闲就用槽 0，否则编号最小的空闲槽 1..4；在途（排队、开始、在跑）任务数到上限（`DEFAULT_LIMIT`，3 件），或没有空闲槽，就选在途最少的槽（并列取编号小的），排在它后面（同话题先进先出，调度器不改），消息记一次 `Tracks.noted("queued", chat, message, ctx=, app=)`。等回答的槽、有 `waiting_user` 记录的槽算占着，不分给别的路；空闲槽里先用会话没留着的，都留着时用留得最久的（`held_since`，见下面的“一轮结束”）；新的事开始前清掉这一槽遗留的会话指针和留着的记号（`forget`）。
 - **回到留着的那一路**（`Tracks.kept_for`）：分流按规则 5 判成另起一件（引用了已结束的答案或消息），引用的是槽 ≥1 的、这一槽没有活任务、会话还留着、在途件数没到上限时，就进这一槽并保留它的会话指针（`enter(keep=True)`，日志 `track resume slot=k`）；否则照选槽。家族里没有活任务时，引用按别名本来就进那一槽的话题，开跑时同样接着留着的会话。
 - **这些事的一轮**（槽 ≥1，`butler_turn` → `track_start`）：会话指针为空时分叉槽 0 的会话（`fork_session`，槽 0 有一轮在跑且已记下 `prompt_uuid` 时加 `fork_at`＝`rewind_point(...)["keep"]`，没记就整个分叉），消息是续接式的（`resume_message`）加管家规则、**完整**快照（`take_snapshot(save=False)`，不动槽 0 的 `main-snapshot.json`）和「并行说明」（另外几件事此刻在做什么，每件一行，读任务记录，不依赖 Bridge 的登记表）。分叉不了（槽 0 没有会话、工作区不同、后端不支持、`keep` 为空、`rewind_point` 失败）退回新会话＋槽 0 最近的 `history.jsonl`（`first_turn_message`）。不做压缩检查，也不停空闲压缩；`compact_butler` 对槽 ≥1 直接返回。
 - **一轮结束**：`process_bridge_reply_job` 在 `_run_turn` 之后调 `release_pointer(status=)`：槽 ≥1 且状态是 `done` 时会话指针不清，在话题目录写 `track-held.json`（`ended_at`、`job_id`），留 `KEEP_SECONDS`（30 分钟）给引用它答案的追问；其他状态（失败、停止、中断）、或记号写不下时清会话指针（会话文件留着）；等回答（`waiting_user`）的那件事指针保留、不写记号，回答的续接轮接着用。
@@ -826,7 +826,7 @@ Codex 话题把可写设备挂成 Codex 自己的执行环境（remote exec 按 
     - 收尾与重开：专项只由负责人的 `project_finish` 记成 `done`。整理专项把已有话题收进来建的专项（`origin.kind` 是 `tidy`）在用户还没对它说过话（记录的 `owner_lead_at`：负责人话题里他的一轮或补充、管家 `project_send`、网页、停住卡上的点击，都经 `project_loop.owner_spoke`；他在成员话题里说话 `heard` 只记 `owner_at`，不算）、负责人也没开过或派过话题（`acted` 里的 `start`、`send`；停话题、替答、转交、提问不算）时，`project_finish` 拒绝（`project_tools.finish_gate`，W2-C 收紧），开工回执也写明“收进来的话题做完不等于专项完成”：此前拆出的专项在建好 5 秒后的第一次叫醒里就被收尾了。用户又对 `done` 的专项说话（负责人话题 `owner_turn`、管家 `project_send`、网页说话和重开，都经 `project_loop.owner_spoke`）时回到 `active`（`unfinish`；在专项的话题里说话 `heard` 不重开已收尾的专项）：记录的 `reopened` 记下时间和上次的结论，负责人下一轮的“专项状态”多一行“重开”；`state_job`、`conclusion_message_id` 清掉，专项卡的 `closed`、`digest` 清掉，下一次刷新在原处把整张卡画回来。管家快照列出 14 天内做完的专项（`butler.DONE_SHOWN`），`project_send` 能转给它。负责人的工具在不是 `active` 时的拒绝写清下一步（`project_tools.ended_words`）。`cancelled` 仍是终态。
   - **唤醒轮的回复默认不发，提问出卡、进展发笔记原文**（WAVE12 C4、C5）：唤醒轮和负责人的其他轮一样算安静轮（见上面的“不出任务卡”）：不显示任务卡，没有表情。用户不在场的唤醒轮（`project_loop.woken`：消息 id 是 `lead-…` 或来源是 `wake`，且没有用户的补充进来）做完或停在 `project_ask` 的问题上时，已授权回复保存、记为已送达（`TurnDelivery.silent`：`send` 直接返回），所以重投不重试、恢复卡不把它当未送达；停在问题上的照常出问题卡（`deliver_questions`，出卡失败照常写“问题控件发送失败”并提示重新投递）；没做完的轮（失败、停止、被拒）照旧在顶层说一句，不藏。这一轮用 `project_note` 记了 `report`、且按风格该报的笔记（`project_lead.reportable`；`project_finish` 的收尾也算），由 `project_loop.report_out` 把笔记原文合成一条发到回复本该去的地方：负责人头像行打头的卡（`report_card`，和负责人答案卡同一个样子），做不出或被拒收时是“专项「名」负责人：”加原文的 Markdown（幂等键 `lead-report-<任务键>`；卡片记为这一轮的 `answer_message_id`；风格 `each_thread`、`verbose` 附一行这一轮做了什么，来自专项记录 `acted` 的 `whats`）；笔记说的是成员结果、而那一轮的结论用户已经或将要从回带收到时（`told_already` 现读成员轮的回带记录：`pending`、`submitting`、`sent`、`uncertain` 都算，`failed` 不算），不再转述。开了话题、加了话、停了话题、答或转交了问题这类动作不再让整段回复外发。用户的话中途作为补充进了这一轮（`app/steer/steering.py` 的 `deliver_steer` → `project_loop.owner_steered`，补充发出前先写 `owner_present`，确定没送出时撤回），这一轮按用户在场算（`project_loop.present`）：回复照常发，派出去的活按用户在场的轮回带，叫醒次数清零。叫醒轮的来源是 `wake`（`ProjectLoop.enqueue` 经 `turn_source.stamp` 盖章，`answers_questions` 为否），开跑时不关负责人还在等用户回答的 `project_ask` 题；负责人停在这种题上时 `project_loop.lead_busy` 不算它忙，成员回执照常叫醒，分流照常交给它（`lead_free`：不忙、没被护栏停、不在限额等待里；接不住的题 0 秒给用户）。
 - **维护** `projects/` 里状态是 `done`、`cancelled` 且 180 天没改的记录连同 `projects/<id>/` 一起删（`ProjectRecords`，`remove_projects`），`projects/.locks/` 归 `Locks` 规则。
-- **网页工作台同步**（`COVEY_WEB=1`，默认关）：`web-push`（快看）、`web-pass`（全量）、`web-inbox`（取操作，交给各自的车道做）、`web-touch`（刚操作过的话题马上单独推）、`web-reread`（快看读卡住的话题换线程重读，有界）五条受监管线程，把专项、话题（含管家和专项负责人）、一轮（含过程和用量）、问题推给网页，取回网页上的说话（含对管家、负责人说）、答题、停止、重开、记为看过、作废一条专项记忆；不开没有线程。不持锁发请求，操作先记 `<state>/web/inbox.json` 再执行，不重放；说明和配置见[网页工作台](web.md)。
+- **网页工作台同步**（配了 `COVEY_WEB_CONFIG` 且文件就绪时自动启用）：`web-push`（快看）、`web-pass`（全量）、`web-inbox`（取操作，交给各自的车道做）、`web-touch`（刚操作过的话题马上单独推）、`web-reread`（快看读卡住的话题换线程重读，有界）五条受监管线程，把专项、话题（含管家和专项负责人）、一轮（含过程和用量）、问题推给网页，取回网页上的说话（含对管家、负责人说）、答题、停止、重开、记为看过、作废一条专项记忆；未配置网页时不启线程。不持锁发请求，操作先记 `<state>/web/inbox.json` 再执行，不重放；说明和配置见[网页工作台](web.md)。
 
 ## 多参与者协作（开发中，默认关）
 
@@ -945,8 +945,8 @@ Codex 话题把可写设备挂成 Codex 自己的执行环境（remote exec 按 
 ### 两端
 
 - 网页（大厅、话题页）和飞书（私聊顶层、话题串）用同一个协作 id、同一份来源和状态；卡片和网页只是投影，两边各点一次也不会跑两遍：网页操作按 `op_id` 去重（`<state>/web/inbox.json`），飞书消息按消息 id 去重（`inbound-messages/`），协作按 `collab_id` 去重，停止按协作记录的状态去重（已结束的再点只刷新，不再执行）。
-- **网页**（已落地）：协作条目、发起、澄清、停止等操作和版本写在[网页工作台 · 协作与三层记忆](web.md#协作与三层记忆契约开发中)；网页经 `Collaboration` 的 `start`、`clarify`、`stop`、`view`、`of_chat` 读写，来源是网页的消息 id（前缀 `web-`）。
-- **飞书的协作卡**（已落地，`COVEY_COLLAB=1` 才有，关着什么都不发、不加入口）：`cards/collab_card.py` 从 `collab_records.view` 画整张卡（纯函数），`app/collab/collab_cards.py` 发它和更新它。卡发在汇总方的话题串里，汇总方是管家（顶层）或负责人时放在 `collab_flow.thread_root` 给 `tell` 的同一个地方；标题“🤝 协作 · 由 T3 汇总”，列参与方（汇总方、协助方）、每次咨询和澄清的逻辑发言者（“T3 → T5 · 咨询 · 已答复”，状态词是 `core/collab.py` 的 `ASK_WORDS`）、问题和答复的摘要、证据级别（`EVIDENCE_WORDS`）和核查时点、未接手、失败、到期、取消的原因，迟到的答复写“只留档，没有交给汇总方”。协作开着且有排队或在跑的咨询（或排着汇总方的续接）时有一个“停止这次协作”按钮，值是 `{kind: bridge_collab_stop, collab: <协作 id>}`。
+- **网页**（已落地）：协作条目、发起、澄清、停止等操作和版本写在[网页工作台 · 协作与三层记忆](web.md#协作与三层记忆)；网页经 `Collaboration` 的 `start`、`clarify`、`stop`、`view`、`of_chat` 读写，来源是网页的消息 id（前缀 `web-`）。
+- **飞书的协作卡**（默认开启）：`cards/collab_card.py` 从 `collab_records.view` 画整张卡（纯函数），`app/collab/collab_cards.py` 发它和更新它。卡发在汇总方的话题串里，汇总方是管家（顶层）或负责人时放在 `collab_flow.thread_root` 给 `tell` 的同一个地方；标题“🤝 协作 · 由 T3 汇总”，列参与方（汇总方、协助方）、每次咨询和澄清的逻辑发言者（“T3 → T5 · 咨询 · 已答复”，状态词是 `core/collab.py` 的 `ASK_WORDS`）、问题和答复的摘要、证据级别（`EVIDENCE_WORDS`）和核查时点、未接手、失败、到期、取消的原因，迟到的答复写“只留档，没有交给汇总方”。协作开着且有排队或在跑的咨询（或排着汇总方的续接）时有一个“停止这次协作”按钮，值是 `{kind: bridge_collab_stop, collab: <协作 id>}`。
   - **更新**：`collab_flow` 在发起、咨询落账、续接、停止、到期这些改记录的地方调 `CollabCards.refresh`；记录里的 `card`（`card_id`、`message_id`、`sequence`、`digest`）说卡上现在画的是哪一版，画出来一样就不写；整卡写一次、sequence 从 `reserve` 取并先存（规则 3），记录锁里只读和存、不发请求（规则 1），同一个协作的卡由 `resource_lock("collab-card")` 串起来。第一次发时 `card_id` 先存进记录，没送达就用同一张卡、同一个键再发；卡发不出去时才退回原来的一行文字，同一件事不发两遍。
   - **点击**：`bridge_collab_stop` 在 `ACTIONS` 里（不建任务，不设 `bot_only`），`CollabCards.claim` 在话题路由之前认领（`PANELS` 里的 `collab.cards`）；只认用户（`app/access.py`，规则 11）；协作还开着就在点击确认之后调 `Collaboration.stop(ctx, collab_id, by="card")`，已经结束的（包括网页先停了的）只刷新卡、不再执行 `stop`。
 - 飞书在同一个机器人下显示逻辑发言者（“T5 → T3”）、往返和交付，用 T 号、引用和卡片上的选择发起；不承诺用飞书原生的 @ 找到并不存在的独立机器人账号。卡片 JSON 变了要做真实客户端验收（规则 9）。

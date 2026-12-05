@@ -30,15 +30,15 @@ from covey.core.menu_choice import (budget_effort, butler_harnesses, default_ent
 from covey.app.butler.butler_env import reply
 from covey.app.butler.butler_model_choice import resolve
 from covey.app.menu_panel import MenuPanel, hub_top
-from covey.cards.butler_panel import (ASSIST, ASSIST_EFFORT, ASSIST_MODEL, ASSIST_PROVIDER, COMPACT, EFFORT, HARNESS, KINDS,
-                                                    MODE_KINDS, MODE_RETIRED, MODEL, MODEL_FOLLOW,
-                                                    NOTE_LENGTH, PAGE_OF, PROVIDER,
-                                                    REPLY_DOC, RETIRED_KINDS, RETIRED_NOTICE, SUBAGENTS,
-                                                    TOPIC_EFFORT, TOPIC_HARNESS, TOPIC_MODEL, TOPIC_PROVIDER,
-                                                    CLAUDE, follow_text,
-                                                    LEAD_KINDS, LEAD_RETIRED, MORE_KINDS,
-                                                    PART_OF, SECTION, SECTIONS,
-                                                    butler_panel_card)
+from covey.cards.butler_panel import (ASSIST, ASSIST_EFFORT, ASSIST_MODEL, ASSIST_PROVIDER, AUTO_UPGRADE, COMPACT,
+                                      DIGEST_TIMES, EFFORT, HARNESS, KINDS, MODE_KINDS, MODE_RETIRED, MODEL, MODEL_FOLLOW,
+                                      NOTE_LENGTH, PAGE_OF, PROVIDER, QUIET_HOURS,
+                                      REPLY_DOC, RETIRED_KINDS, RETIRED_NOTICE, SUBAGENTS,
+                                      TOPIC_EFFORT, TOPIC_HARNESS, TOPIC_MODEL, TOPIC_PROVIDER,
+                                      CLAUDE, follow_text,
+                                      LEAD_KINDS, LEAD_RETIRED, MORE_KINDS,
+                                      PART_OF, SECTION, SECTIONS,
+                                      butler_panel_card)
 from covey.cards.launch_config import effort_choices
 from covey.cards.settings_hub import BUTLER, BUTLER_PAGES, CONFIG, OTHER, REPOS, RETIRED, TOPIC, WORKSPACE, web_url
 from covey.core import butler, butler_settings, projects
@@ -76,6 +76,12 @@ WHEN_ASSIST = '辅助模型下一次调用起生效'
 WHEN_SUBAGENTS = '用 Claude Code 的话题和管家下一轮起生效'
 WHEN_REPLY_DOC = '下一条回答起生效'
 SAVED_REPLY_DOC = '已保存：下一条回答起照这个来。'
+WHEN_DIGEST_TIMES = '立即生效，按北京时间到点发早晚汇总'
+SAVED_DIGEST_TIMES = '已保存：早晚汇总时间已更新，立即生效。'
+WHEN_QUIET_HOURS = '立即生效，夜间非紧急提醒会攒到白天再发'
+SAVED_QUIET_HOURS = '已保存：夜间免打扰时段已更新，立即生效。'
+WHEN_AUTO_UPGRADE = '立即生效，按北京时间每天空闲时检查并自动升级'
+SAVED_AUTO_UPGRADE = '已保存：定时自动升级时间已更新，立即生效。'
 WHEN_SUBAGENTS_ROLES = '用 Claude Code 的话题、管家和负责人下一轮起生效'
 SAVED_SUBAGENTS = '已保存：用 Claude Code 的话题和管家下一轮起照这个来。'
 SAVED_SUBAGENTS_ROLES = '已保存：用 Claude Code 的话题、管家和负责人下一轮起照这个来。'
@@ -186,6 +192,12 @@ def takes_effect(kind):
         return WHEN_SUBAGENTS_ROLES if projects.enabled() else WHEN_SUBAGENTS
     if kind == REPLY_DOC:
         return WHEN_REPLY_DOC
+    if kind == DIGEST_TIMES:
+        return WHEN_DIGEST_TIMES
+    if kind == QUIET_HOURS:
+        return WHEN_QUIET_HOURS
+    if kind == AUTO_UPGRADE:
+        return WHEN_AUTO_UPGRADE
     if kind in (ASSIST, ASSIST_PROVIDER, ASSIST_MODEL, ASSIST_EFFORT):
         return WHEN_ASSIST
     scope = ROW_CHANGES.get(kind, (None,))[0]
@@ -204,6 +216,12 @@ def saved_notice(kind):
         return SAVED_SUBAGENTS_ROLES if projects.enabled() else SAVED_SUBAGENTS
     if kind == REPLY_DOC:
         return SAVED_REPLY_DOC
+    if kind == DIGEST_TIMES:
+        return SAVED_DIGEST_TIMES
+    if kind == QUIET_HOURS:
+        return SAVED_QUIET_HOURS
+    if kind == AUTO_UPGRADE:
+        return SAVED_AUTO_UPGRADE
     scope = ROW_CHANGES.get(kind, (None,))[0]
     if scope == BUTLER and projects.enabled():
         return SAVED_ROLES_SESSION if kind == HARNESS else SAVED_ROLES
@@ -224,6 +242,12 @@ ROW_CHANGES = {
         {'subagents': option} if option in SUBAGENT_MODES else None)),
     # 长回答: bot-wide (app/turns/reply_docs.py), on the same page.
     REPLY_DOC: (TOPIC, lambda rows, choices, option, state_dir: ({'reply_doc': option} if option in REPLY_DOCS else None)),
+    DIGEST_TIMES: (TOPIC, lambda rows, choices, option, state_dir: (
+        {'digest_times': val} if (val := butler_settings.parse_digest_times(option)) is not None else None)),
+    QUIET_HOURS: (TOPIC, lambda rows, choices, option, state_dir: (
+        {'quiet_hours': val} if (val := butler_settings.parse_quiet_hours(option)) is not None else None)),
+    AUTO_UPGRADE: (TOPIC, lambda rows, choices, option, state_dir: (
+        {'auto_upgrade': val} if (val := butler_settings.parse_auto_upgrade(option)) is not None else None)),
     ASSIST_PROVIDER: (ASSIST_SCOPE, pick_provider), ASSIST_MODEL: (ASSIST_SCOPE, pick_model),
     ASSIST_EFFORT: (ASSIST_SCOPE, pick_effort),
 }

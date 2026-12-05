@@ -238,7 +238,7 @@ class Planning(unittest.TestCase):
         self.assertEqual(auto_retry.chain_counts(auto_retry.schedule_fields(second), 3)[auto_retry.IDLE], 2)
 
     def test_the_switch_off_is_the_old_ladder_with_no_fault_kind_no_reset_and_no_jitter(self):
-        with mock.patch.dict("os.environ", {"COVEY_AUTO_RETRY_LONG": "0"}):
+        with mock.patch.object(auto_retry, "long_ladder", return_value=False):
             planned = auto_retry.plan(self.harness, self.ctx, self.job(), self.turn(limit={"reset_at": NOW + 600}), NOW)
             self.assertEqual((planned.due_at - NOW, planned.reset_at), (60, 0.0))
             self.assertEqual(auto_retry.plan(self.harness, self.ctx, self.job(auto_retry=1), self.turn(), NOW).due_at - NOW, 180)

@@ -169,7 +169,7 @@ class GroupBoardTests(GroupFixture, UnifiedCase):
                          'pinned-overview.oc_room.json')
 
     def test_the_group_has_its_own_index_and_board_and_the_private_chat_keeps_its_own(self):
-        self.assertEqual([name for name, _ in self.app.group_boards.threads()], ['overview-oc_room'])
+        self.assertEqual([name for name, _ in self.app.group_boards.threads()], ['overview-oc_room', 'digest-oc_room'])
         self.job('room_run', 1, 'oc_room', 't1', timings={'backend_started': NOW - 60})
         self.job('dm_res', 2, 'oc_dm', 't2', status='done', timings={'delivered': NOW - 30})
         self.tick(NOW)
@@ -187,7 +187,7 @@ class GroupBoardTests(GroupFixture, UnifiedCase):
 
     def test_without_personal_groups_or_the_overview_no_thread(self):
         with mock.patch.dict(os.environ, {'COVEY_PINNED_OVERVIEW': '0'}):
-            self.assertEqual(self.app.group_boards.threads(), ())
+            self.assertEqual([name for name, _ in self.app.group_boards.threads()], ['digest-oc_room'])
         setspaces(self.access, personal_groups=frozenset())
         self.assertEqual(self.app.group_boards.threads(), ())
 
@@ -298,7 +298,9 @@ class GroupBoardsDigestThreadTests(GroupFixture, UnifiedCase):
     def test_a_digest_thread_for_each_agent_group_handed_its_dismissals(self):
         self.group_setup()
         setspaces(self.access, personal_groups=frozenset({'oc_room'}))
-        with mock.patch.dict(os.environ, {digest.ENV: '09:30,23:30', 'COVEY_PINNED_OVERVIEW': '1'}):
+        from covey.core import butler_settings
+        butler_settings.update(self.ctx.state_dir, digest_times='09:30,23:30')
+        with mock.patch.dict(os.environ, {'COVEY_PINNED_OVERVIEW': '1'}):
             names = [name for name, _ in self.app.group_boards.threads()]
         self.assertEqual(names, ['overview-oc_room', 'digest-oc_room'])
         room = self.app.group_boards.boards['oc_room']

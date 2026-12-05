@@ -237,7 +237,7 @@ class AfterTurnTest(unittest.TestCase):
     def test_off_the_tail_says_nothing(self):
         self.turn(make_job(), self.write_leaks)
         data = read_json(self.state / "topics" / "t1" / "topic.json")
-        with mock.patch.dict(os.environ, {"COVEY_REPO_CHECK": "0"}):
+        with mock.patch.object(repo_check, "enabled", return_value=False):
             self.assertEqual(repo_check.tail(data), "")
 
     def test_without_the_reflog_a_commit_from_before_the_turn_is_no_commit_of_it(self):
@@ -355,10 +355,9 @@ class OffTest(unittest.TestCase):
         from covey.app.turns import answer_cards, repos_turn
         from covey.app.turns.turn_delivery import TurnDelivery
 
-        with mock.patch.dict(os.environ, {"COVEY_REPO_CHECK": ""}), \
+        with mock.patch.object(repo_check, "enabled", return_value=False), \
                 mock.patch.object(repo_check, "after_turn", side_effect=AssertionError("read with the switch off")), \
                 mock.patch.object(repo_check, "kept", side_effect=AssertionError("read with the switch off")):
-            os.environ.pop("COVEY_REPO_CHECK", None)
             delivery = TurnDelivery.__new__(TurnDelivery)
             self.assertEqual(delivery.repo_check("正文", None), "正文")
             with tempfile.TemporaryDirectory() as tmp:

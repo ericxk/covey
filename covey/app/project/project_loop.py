@@ -92,7 +92,6 @@ from covey.app.project import lead_harness, project_context, project_lead, triag
 from covey.app.artifacts import write_result_file
 from covey.core import (board_read, collab, collab_records, failure, project_checklist, projects, quota_hold, topic_first, triage,
                         turn_source)
-from covey.core import env as cenv
 from covey.core.checkpoint import read_checkpoint, turn_summary
 from covey.core.history_storage import append_history
 from covey.core.jobs import (find_job_record, job_field, job_key, job_path, owner_stopped, read_job_record, topic_job_records,
@@ -149,7 +148,6 @@ CHOICE_RECEIPT = {
 CHOICE_CHECKLIST = ("目标检查表里没满足的条目标 dropped，gap 写“用户选了收尾，没做完：还差什么”，evidence 写用户的依据；"
                     "没处理的协作缺口用 close_gaps 写同样的话。不要把没做完的标成 done。")
 CHOICE_BASIS = "这次的依据是用户在停住卡上选的收尾：evidence 写 {ref}。"
-BATCH_ENV = "COVEY_PROJECT_BATCH_SECONDS"  # 协作 on: how long ordinary receipts are gathered before they wake the lead.
 BATCH_SECONDS = 20
 BATCH_STRETCH = 4  # The oldest receipt of a batch waits at most this many windows, however many keep coming.
 QUICK_SECONDS = 5  # Urgent receipts (a held question, a 协作 gap) are gathered this long (``settling``, W2-C).
@@ -1622,17 +1620,8 @@ def lead_app(env, state, data):
 
 
 def batch_seconds() -> float:
-    """How long ordinary receipts are gathered before they wake the lead: with 协作 on (COVEY_COLLAB=1)
-    COVEY_PROJECT_BATCH_SECONDS, else BATCH_SECONDS (also for a value that is not a number); 0 turns it off. Off with 协作 off:
-    each wakes at the next look, as before."""
-    if not turn_source.enabled():
-        return 0.0
-    raw = str(cenv.get(BATCH_ENV, "")).strip()
-    try:
-        value = float(raw) if raw else float(BATCH_SECONDS)
-    except ValueError:
-        return float(BATCH_SECONDS)
-    return value if 0 <= value < 3600 else float(BATCH_SECONDS)  # Also NaN and infinity.
+    """How long ordinary receipts are gathered before they wake the lead (0 when 协作 is off)."""
+    return float(BATCH_SECONDS) if turn_source.enabled() else 0.0
 
 
 def urgent(item) -> bool:

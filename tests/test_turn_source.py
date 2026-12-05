@@ -50,17 +50,17 @@ class KindsTest(unittest.TestCase):
         # 话题转交管家 (app/butler/butler_asks.py) runs: no switch, no capability.
         handover = turn_source.make(HANDOVER, asserted_by="owner", origin={"message_id": "om_9", "topic": "t3"})
         self.assertEqual(turn_source.refusal({"turn_source": handover}), "")
-        # 协作 (app/collab/collab_flow.py): off by default whatever the Harness, on with COVEY_COLLAB=1 where it declares NEEDS.
+        # 协作 (app/collab/collab_flow.py): on by default where the Harness declares NEEDS; 0 turns it off for legacy tests.
         for made in (asked(), turn_source.make(REPLY, asserted_by="bridge", collab="c1")):
             with self.subTest(kind=made["kind"]):
-                self.assertEqual(turn_source.refusal({"turn_source": made}, capabilities=FULL), turn_source.SWITCH_OFF)
-                with mock.patch.dict("os.environ", {turn_source.SWITCH: "1"}):
-                    self.assertEqual(turn_source.refusal({"turn_source": made}, capabilities=FULL), "")
-                    bare = turn_source.refusal({"turn_source": made}, capabilities=HarnessCapabilities())
-                    if made["kind"] == REPLY:  # The integrator's own turn: any Harness integrates (an Antigravity topic too).
-                        self.assertEqual(bare, "")
-                    else:  # An ask runs in a read-only fork of its helper's session: only where that is declared.
-                        self.assertIn("没有声明", bare)
+                with mock.patch.dict("os.environ", {turn_source.SWITCH: "0"}):
+                    self.assertEqual(turn_source.refusal({"turn_source": made}, capabilities=FULL), turn_source.SWITCH_OFF)
+                self.assertEqual(turn_source.refusal({"turn_source": made}, capabilities=FULL), "")
+                bare = turn_source.refusal({"turn_source": made}, capabilities=HarnessCapabilities())
+                if made["kind"] == REPLY:  # The integrator's own turn: any Harness integrates (an Antigravity topic too).
+                    self.assertEqual(bare, "")
+                else:  # An ask runs in a read-only fork of its helper's session: only where that is declared.
+                    self.assertIn("没有声明", bare)
 
     def test_a_kind_a_version_or_a_shape_it_does_not_know_never_runs_and_may_do_nothing(self):
         for value in ({"v": 1, "kind": "lead_wake"}, {"v": 2, "kind": OWNER}, {"v": "1", "kind": OWNER}, {"kind": 3},
@@ -74,16 +74,16 @@ class KindsTest(unittest.TestCase):
 
     def test_once_a_package_runs_them_the_switch_and_the_harness_still_decide(self):
         item = {"turn_source": asked()}
-        self.assertEqual(turn_source.refusal(item, capabilities=FULL, runs=ALL_KINDS), turn_source.SWITCH_OFF)
-        with mock.patch.dict("os.environ", {turn_source.SWITCH: "1"}):
-            self.assertEqual(turn_source.refusal(item, capabilities=FULL, runs=ALL_KINDS), "")
-            # A 协作 ask needs consult alone: the Harness that declares it holds the ask's turn read-only by itself.
-            for caps, missing in ((HarnessCapabilities(read_only=True), "consult"), (None, "consult")):
-                with self.subTest(missing=missing):
-                    self.assertEqual(turn_source.refusal(item, capabilities=caps, runs=ALL_KINDS),
-                                     turn_source.NOT_DECLARED.format(names=missing))
-            reply = {"turn_source": turn_source.make(REPLY, asserted_by="bridge", collab="c1")}
-            self.assertEqual(turn_source.refusal(reply, capabilities=HarnessCapabilities(collab=True), runs=ALL_KINDS), "")
+        with mock.patch.dict("os.environ", {turn_source.SWITCH: "0"}):
+            self.assertEqual(turn_source.refusal(item, capabilities=FULL, runs=ALL_KINDS), turn_source.SWITCH_OFF)
+        self.assertEqual(turn_source.refusal(item, capabilities=FULL, runs=ALL_KINDS), "")
+        # A 协作 ask needs consult alone: the Harness that declares it holds the ask's turn read-only by itself.
+        for caps, missing in ((HarnessCapabilities(read_only=True), "consult"), (None, "consult")):
+            with self.subTest(missing=missing):
+                self.assertEqual(turn_source.refusal(item, capabilities=caps, runs=ALL_KINDS),
+                                 turn_source.NOT_DECLARED.format(names=missing))
+        reply = {"turn_source": turn_source.make(REPLY, asserted_by="bridge", collab="c1")}
+        self.assertEqual(turn_source.refusal(reply, capabilities=HarnessCapabilities(collab=True), runs=ALL_KINDS), "")
         handover = {"turn_source": turn_source.make(HANDOVER, asserted_by="owner", origin={"message_id": "om_9"})}
         self.assertEqual(turn_source.refusal(handover, runs=ALL_KINDS), "")  # Not 协作: no switch, no capability.
 
@@ -401,7 +401,7 @@ class RunnerGateTest(unittest.TestCase):
 
     def test_a_collaborations_job_is_cancelled_before_its_turn_starts(self):
         # Switch off (the runner's own process reads it), then on with a Harness that declares nothing of 协作.
-        for on, words in (("", "协作没有打开"), ("1", "没有声明")):
+        for on, words in (("0", "协作没有打开"), ("1", "没有声明")):
             with self.subTest(switch=on), mock.patch.dict("os.environ", {turn_source.SWITCH: on}):
                 job, record, start, logs = self.run_job(asked())
                 start.assert_not_called()

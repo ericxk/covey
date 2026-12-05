@@ -21,9 +21,6 @@ fails (the registration's default ``onFailure``, continue).
 """
 from __future__ import annotations
 
-from covey.core.process_env import env_flag
-
-SWITCH = "COVEY_CLAUDE_HOOKS"
 START, BRIDGE_TOOL, COUNT, BUDGET = ("covey_subagent_start", "covey_subagent_bridge_tool", "covey_tool_count",
                                      "covey_tool_budget")
 BRIDGE_PREFIX = "mcp__bridge__"
@@ -45,8 +42,8 @@ REFUSED = "子 Agent 不能调用 Bridge 的工具（开话题、转交、回答
 
 
 def enabled(environ=None) -> bool:
-    """Whether a turn's claude gets the hook callbacks (COVEY_CLAUDE_HOOKS, on unless 0/false/no/off)."""
-    return env_flag(SWITCH, True, environ)
+    """Claude Code 的子 Agent 与工具回调默认开启。"""
+    return True
 
 
 class TurnHooks:

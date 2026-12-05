@@ -1,7 +1,8 @@
-"""The bot's four events over one lark_oapi WebSocket (``COVEY_EVENT_TRANSPORT=sdk``) instead of four lark-cli consumers.
+"""The bot's four events over one lark_oapi WebSocket instead of four lark-cli consumers.
 
-Off by default: feishu/events.py ``consume`` asks ``enabled()`` and only then comes here, and nothing in this module
-imports ``lark_oapi`` before the connection thread starts. One app has one event connection, so with the switch on
+Enabled automatically when ``lark_oapi`` is installed and the Feishu profile credentials can be loaded
+(feishu/events.py ``consume`` asks ``enabled()`` and only then comes here, and nothing in this module
+imports ``lark_oapi`` before the connection thread starts). One app has one event connection, so when active
 no lark-cli consumer runs at all (lark-cli refuses to start while this one is connected).
 
 The SDK hands each event over as the raw v2 envelope; the converters below turn it into the dict lark-cli's ``--jq``
@@ -25,13 +26,11 @@ import time
 from collections import OrderedDict
 from typing import Any
 
-from covey.core import env as cenv
 from covey.core import timing
-from covey.feishu import event_spool, events
+from covey.feishu import event_spool, events, sdk
 from covey.feishu.events import (CARD_ACTION_EVENT_KEY, MENU_EVENT_KEY, MESSAGE_EVENT_KEY, READ_EVENT_KEY,
                                  REPLY_CONTEXT, SUBSCRIPTIONS, consumer, format_event_stderr)
 
-TRANSPORT_SWITCH = 'COVEY_EVENT_TRANSPORT'  # ``sdk``; empty or ``cli``: lark-cli's event consumers.
 TOAST_TEXT = '收到'
 TOAST = {'toast': {'type': 'info', 'content': TOAST_TEXT}}  # What the click's callback answers.
 # What it answers while the Bridge is still starting (``start`` came before the click consumer): the click waits in its
@@ -44,8 +43,13 @@ CONNECT_RETRY_SECONDS = 20  # Ceiling of the wait before the connection thread s
 POLL_SECONDS = .25  # How often the watcher reads whether the client is connected (an attribute read).
 
 
-def enabled() -> bool:
-    return (cenv.get(TRANSPORT_SWITCH) or '').strip().lower() == 'sdk'
+def enabled(profile=None) -> bool:
+    return sdk.available(profile)
+
+
+def active() -> bool:
+    """Whether this process has started an SDK WebSocket intake."""
+    return _intake is not None
 
 
 # ---- the converters: v2 envelope in, the dict of the key's JQ out ----

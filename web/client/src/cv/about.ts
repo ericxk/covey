@@ -44,7 +44,7 @@ export function aboutGroups(a: SettingsAbout): AboutGroup[] {
     .filter((g) => g.total > 0);
 }
 
-/** 一行字里的开关名（大写下划线，可带 =值）切出来放等宽字；其余照原样 */
+/** 一行字里的部署参数名（大写下划线，可带 =值）切出来放等宽字；其余照原样 */
 export function codeParts(text: string): { code: boolean; text: string }[] {
   const out: { code: boolean; text: string }[] = [];
   const re = /[A-Z][A-Z0-9]*_[A-Z0-9_]+(?:=[^\s、，,。；）)]+)?/g;
@@ -58,7 +58,3 @@ export function codeParts(text: string): { code: boolean; text: string }[] {
   if (at < text.length) out.push({ code: false, text: text.slice(at) });
   return out;
 }
-
-/** 改开关的命令（同卡片 cards/about_panel.py switches_note，docs/configuration.md 改开关三步）：先带 --dry-run 看会改什么 */
-export const switchCommand = (a: SettingsAbout): string =>
-  `python3 -B bin/covey_service.py set --state-dir ${a.state_dir || '<状态目录>'} --dry-run 开关=值`;

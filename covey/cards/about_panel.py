@@ -30,10 +30,8 @@ ICONS = {"work": "yes_outlined", "safe": "safe_outlined", "see": "insert-chart_o
 
 
 def switches_note(state_dir="") -> str:
-    """Where the switches live and the command that changes one, with the service's state directory."""
-    state = state_dir or STATE
-    return (f"开关写在服务清单里。改一个：在服务的代码目录里运行 python3 -B bin/covey_service.py set --state-dir {state} 开关=值"
-            "（先加 --dry-run 看会改什么），再点这一页看；想一次打开演示用的一组，加 --preset showcase。这一页只读。")
+    """Read-only footer note for the 能做什么 section."""
+    return "核心功能已默认开启；早晚汇总、免打扰、自动升级等个人习惯可在网页「设置」调整。这一页只读。"
 
 
 def machine_lines(view) -> str:
@@ -49,19 +47,18 @@ def machine_lines(view) -> str:
 
 
 def feature_line(row) -> str:
-    """On: ``- **名字**：好处`` and, grey, its detail and switch. Off: the whole line grey, ``名字：好处 · 没开：怎么开``."""
+    """On: ``- **名字**：好处`` with optional detail. Off: the whole line grey, ``名字：好处 · 没开：原因``."""
     good = literal(row.get("good") or "")
     if row.get("on"):
         extra = "（" + literal(row["line"]) + "）" if row.get("line") else ""
-        text = f"- **{literal(row['name'])}**：{good}{extra}"
-        return text + (" " + grey(literal(row["switch"])) if row.get("switch") else "")
+        return f"- **{literal(row['name'])}**：{good}{extra}"
     how = " · 没开：" + literal(row["line"]) if row.get("line") else " · 没开"
     return "- " + grey(f"{literal(row['name'])}：{good}{how}")
 
 
 SHOWN_OFF = 4  # Names of the features that are off a group's sentence lists before 等 N 项.
 WEB_LABEL = "去网页看"
-WEB_NOTE = "每一项做什么、开关叫什么，在网页的「能做什么」里看"
+WEB_NOTE = "每一项做什么和当前状态，在网页的「能做什么」里看"
 
 
 def group_line(title, rows) -> str:

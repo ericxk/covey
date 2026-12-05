@@ -47,7 +47,6 @@ import re
 import statistics
 import time
 
-from covey.core import env as cenv
 from covey.core.trace import BRIDGE_NOTE
 from covey.core.checkpoint import checkpoint_steps, current_step
 from covey.core.metrics import run_seconds, run_start, timings_of
@@ -55,9 +54,7 @@ from covey.core.state import epoch_seconds
 from covey.core.text import command_kind
 from covey.core.turn_words import UNSET_PHASES
 
-STUCK_ENV = "COVEY_PROGRESS_STUCK_MINUTES"
 STUCK_MINUTES = 30
-STUCK_RANGE = (1, 1440)
 MIN_HISTORY = 3  # Earlier turns of the topic the estimate is put towards (``estimate``).
 MIN_DONE = 2  # Steps done for an estimate without that history.
 MIN_ELAPSED = 60  # No estimate in a turn's first minute.
@@ -83,15 +80,8 @@ RUNNING_STATUSES = ("running",)  # A record's status that can be stuck: not queu
 
 
 def stuck_seconds(environ=None) -> int:
-    """COVEY_PROGRESS_STUCK_MINUTES (STUCK_MINUTES when unset or not a whole number in STUCK_RANGE) in seconds."""
-    raw = str(cenv.get(STUCK_ENV, "", environ) or "").strip()
-    try:
-        minutes = int(raw)
-    except ValueError:
-        minutes = STUCK_MINUTES
-    if not STUCK_RANGE[0] <= minutes <= STUCK_RANGE[1]:
-        minutes = STUCK_MINUTES
-    return minutes * 60
+    """How long a running turn may go without activity before it is marked maybe_stuck, in seconds."""
+    return STUCK_MINUTES * 60
 
 
 def _number(value):

@@ -142,7 +142,7 @@ class ReactionsCase(TracksCase):
 
 class QueuedTest(ReactionsCase):
     def test_a_message_that_queues_gets_queued_and_no_onit_until_its_turn_starts(self):
-        with mock.patch.dict(os.environ, {butler_tracks.MAX_ENV: "2"}):
+        with mock.patch.object(butler_tracks, "limit", return_value=2):
             self.send("om_1", LONG)
             self.run_job("om_1")
             self.send("om_2", SECOND)
@@ -160,7 +160,7 @@ class QueuedTest(ReactionsCase):
 
     def test_a_queued_message_gets_one_line_naming_the_task_it_waits_behind_and_none_when_its_turn_starts(self):
         # docs/ui.md U28: the line under the owner's message is the only words; the reaction does the rest.
-        with mock.patch.dict(os.environ, {butler_tracks.MAX_ENV: "2"}):
+        with mock.patch.object(butler_tracks, "limit", return_value=2):
             self.send("om_1", LONG)
             self.run_job("om_1")
             self.send("om_2", SECOND)
@@ -180,7 +180,7 @@ class QueuedTest(ReactionsCase):
         self.assertEqual(self.marks("om_1"), [("react", "om_1", "OnIt")])
 
     def test_a_queued_message_cancelled_before_it_starts_loses_the_mark(self):
-        with mock.patch.dict(os.environ, {butler_tracks.MAX_ENV: "2"}):
+        with mock.patch.object(butler_tracks, "limit", return_value=2):
             self.send("om_1", LONG)
             self.run_job("om_1")
             self.send("om_2", SECOND)
@@ -194,7 +194,7 @@ class QueuedTest(ReactionsCase):
 
     def test_a_reaction_that_fails_does_not_stop_the_message_from_queueing(self):
         self.fake.fail.add("react")
-        with mock.patch.dict(os.environ, {butler_tracks.MAX_ENV: "2"}):
+        with mock.patch.object(butler_tracks, "limit", return_value=2):
             self.send("om_1", LONG)
             self.run_job("om_1")
             self.send("om_2", SECOND)

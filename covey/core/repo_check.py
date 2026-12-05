@@ -1,8 +1,7 @@
 """仓库出口检查: what a turn wrote into repositories that are not Covey's own, read for Covey's inside words.
 
-COVEY_REPO_CHECK, off unless set (docs/configuration.md 仓库出口检查). Once a turn has ended, what it wrote into the
-repositories it changed that are not Covey's own is read with the patterns of core/repo_words.py (what counts, what
-quotes someone and is left out, which files are not read).
+Once a turn has ended, what it wrote into the repositories it changed that are not Covey's own is read with the patterns
+of core/repo_words.py (what counts, what quotes someone and is left out, which files are not read).
 
 Only what the turn itself wrote counts. A line its diff adds (core/diff.py ``DiffRepo``) counts when it is not committed
 yet or came from a commit the turn made in that checkout (core/diff.py ``own_commits``: its HEAD reflog since the
@@ -26,12 +25,10 @@ from pathlib import Path
 from covey.core.diff import NO_COMMIT, line_commits, new_commits, own_commits
 from covey.core.jobs import job_key
 from covey.core.logs import append_private_text
-from covey.core.process_env import env_flag
 from covey.core.repo_words import KINDS, Hit, Scan, file_hits, is_own, marked, message_hits
 from covey.core.state import Unreadable, read_object, update_json
 from covey.core.topics import update_repos
 
-SWITCH = "COVEY_REPO_CHECK"
 LOG = "repo-checks.jsonl"  # <state>/repo-checks.jsonl: a row for each place found.
 LOG_MAX_BYTES = 4 * 1024 * 1024  # Past it the log goes to repo-checks.jsonl.1 (one older file).
 SEEN_DAYS = 14  # A place logged this recently is not said again.
@@ -41,8 +38,8 @@ SHOWN = 3  # Places named for each repository in the line.
 
 
 def enabled() -> bool:
-    """Whether 仓库出口检查 is on: COVEY_REPO_CHECK set to anything but 0/off/false/no (read on every call); off unset."""
-    return env_flag(SWITCH, False)
+    """仓库出口检查默认开启，只提示不拦截。"""
+    return True
 
 
 def _own_lines(repo, hits, own) -> list[Hit]:

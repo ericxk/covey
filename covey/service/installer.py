@@ -11,8 +11,8 @@
                     装了 dsh 且它的网关密钥在文件里就启用（不调用模型），没装的不提；
                     像网络问题时问一次代理地址；通过后把代理写进服务环境；扩展的安装钩子在这里跑；重跑时这次能用、上次写
                     harnesses.json 时不能用的加进去（install-harnesses.json 记每次的结果）。Claude Code 没调通时（docs/install.md 没有 Claude Code 时）新服务的管家写成
-                    调通了的 Codex 或 Antigravity（core/butler_settings.py preset_harness，第一次启动前）；专项、整理专项这些
-                    开关照常写（负责人和辅助模型都能跑在它们上面），--showcase 也一样
+                    调通了的 Codex 或 Antigravity（core/butler_settings.py preset_harness，第一次启动前）；专项、整理专项等核心能力
+                    默认全部开启，负责人和辅助模型也能跑在它们上面
   4 飞书应用        默认手机扫码 3 步（建应用、授权、事件与回调一键订阅）+ Bot OpenAPI 自动注册斜杠命令（feishu/slash_commands.py），
                     无需浏览器和电脑端设备认证；显式加 ``--browser`` 时改用无头浏览器扫一次码（feishu/install_browser.py），
                     遇到浏览器起不来或条件访问拦截自动切回手机扫码
@@ -23,7 +23,7 @@
                     （core/welcome.py first_answer，最多 ANSWER_SECONDS，每到一步一行；Ctrl-C 不等，超时不算失败，只说该查什么）
 
 停下时（Fail，或命令超时、文件写不了）打印停在哪、下一步做什么和安装日志在哪；装好时最后几行写数据根、状态目录、主目录、
-服务开着的功能和多开的命令（演示套餐、单个开关），再请用户去私聊发一句话。
+服务默认开启的功能和常用命令，再请用户去私聊发一句话。
 幂等：已有的 lark-cli profile、授权、应用配置、服务都复用，只做缺的；``--reconfigure`` 才重来。
 浏览器登录态放本次运行的临时目录，结束时删掉（``--keep-login`` 留下并说明路径）。
 网页工作台（可选，默认不做）：``--web`` / ``--web-public ADDR``，或终端里在 Node 22+ 和 npm 都有、服务没开过它时问一次；要了就在
@@ -51,7 +51,7 @@ import time
 from pathlib import Path
 
 from covey.core import app_manifest, butler_settings, claude_retention, extensions, first_import, gateways, history_index, home, qr
-from covey.core import switches, upgrader, welcome
+from covey.core import upgrader, welcome
 from covey.core import env as cenv
 from covey.core.paths import REPO_ROOT, data_home, main_checkout
 from covey.core.process import service_key
@@ -61,12 +61,9 @@ from covey.feishu.app_config import remove, survey
 from covey.feishu.app_console import CONDITIONAL_ACCESS_CODE
 from covey.service import browser_setup, install_probe, web_selfhost
 from covey.service.app_check import draw, profile_app_id, profile_app_name
-from covey.service.manager import (PROXY_ENV_KEYS, SECRET_NAME, change_settings, manifest_path, persistable,
+from covey.service.manager import (PROXY_ENV_KEYS, SECRET_NAME, manifest_path, persistable,
                                    runtime_environment, service_environment, validate_environment)
 
-# What ./install switches on in the service it registers (docs/install.md): the code's default stays off (AGENTS.md rule 4).
-# One table with the 演示套餐 `--showcase` writes instead (core/switches.py SHOWCASE).
-INSTALL_SWITCHES = switches.INSTALL
 # Settings of a registered service a re-run does not carry over (keep_registered): dev-only names that must never be in a
 # manifest (the deploy pre-check stops them), and what this run decides itself (PATH, LANG, the proxy).
 NOT_KEPT = frozenset({"COVEY_EXTENSIONS", "COVEY_EXTENSION_PATH", "PATH", "LANG"}) | PROXY_ENV_KEYS
@@ -115,23 +112,10 @@ AGAIN = "重新运行 ./install，做完的步骤会复用"
 ACCOUNT_PREFIXES = {"claude": ("ANTHROPIC_", "CLAUDE_CODE_", "AWS_", "CLOUD_ML_", "GOOGLE_APPLICATION_CREDENTIALS"),
                     "codex": ("OPENAI_", "AZURE_OPENAI_", "CODEX_"),
                     "agy": ("GEMINI_", "GOOGLE_GEMINI_", "AGY_")}
-# The words the closing lines name a service's switches by (docs/install.md 装好以后, docs/configuration.md 演示套餐); every
-# switch of core/switches.py INSTALL and SHOWCASE has one (a test keeps them so), the ones on unset (DEFAULTS) are said on
-# unless the manifest sets them off.
-SWITCH_WORDS = {"COVEY_PROJECTS": "专项", "COVEY_PROJECT_AUTOWAKE": "叫醒负责人", "COVEY_PROJECT_ASK": "停住问你",
-                "COVEY_PROJECT_MEMORY": "专项记忆", "COVEY_TOPIC_FIRST": "话题优先", "COVEY_PROJECT_TRIAGE": "问题分流",
-                "COVEY_PROJECT_TIDY": "整理专项",
-                "COVEY_REVISIT": "到点回来看", "COVEY_MEMORY": "记忆",
-                "COVEY_KNOWLEDGE": "知识条目", "COVEY_COLLAB": "协作（开发中）", "COVEY_PINNED_OVERVIEW": "置顶的「手上的事」",
-                "COVEY_PINNED_TOPICS": "话题看板", "COVEY_DIGEST_TIMES": "早晚汇总", "COVEY_BUTLER_TRACKS": "管家同时做几件事",
-                "COVEY_DISPATCH_CARD": "派发卡", "COVEY_EVENT_TRANSPORT": "飞书 SDK 收消息（收下先落盘，重启不丢）",
-                "COVEY_CARD_TRANSPORT": "飞书 SDK 写卡片"}
-# pyproject.toml's ``feishu-sdk``: what the service's Python needs for switches.SDK_SWITCHES (a test keeps the two the same).
+# pyproject.toml's ``feishu-sdk``: installed on a fresh machine so feishu/sdk.py auto-detects and uses it (a test keeps the two the same).
 SDK_REQUIREMENTS = ("lark-oapi==1.7.4", "cryptography>=43")
 SDK_PROBE = ("import importlib.metadata as m, sys; import cryptography; "
              "sys.exit(0 if m.version('lark-oapi') == sys.argv[1] else 3)")
-PROJECT_PARTS = ("COVEY_PROJECT_AUTOWAKE", "COVEY_PROJECT_ASK", "COVEY_PROJECT_MEMORY", "COVEY_TOPIC_FIRST")
-PROJECT_SWITCHES = ("COVEY_PROJECTS", "COVEY_PROJECT_TIDY", *PROJECT_PARTS)  # What harness_lines turns on where 专项 is set off.
 HARNESS_TITLES = {"claude": "Claude Code", "codex": "Codex", "agy": "Antigravity", "dsh": "DeepSeek Harness"}
 # Besides Claude Code, the probed Harnesses that can run the butler and a project's lead (core/harness.py bridge_tools), in
 # the roster's order: where Claude Code did not answer, a new service's butler is preset to the first of them that did.
@@ -187,8 +171,6 @@ def parser():
     p.add_argument("--browser-login-dir", help=argparse.SUPPRESS)  # 验收用：浏览器从这份已登录的用户目录副本开始，跳过二维码
     p.add_argument("--no-autostart", action="store_true", help="没有 systemd/launchd 时不往 crontab 加开机自启的一行")
     p.add_argument("--no-start", action="store_true", help="只准备到飞书应用为止，不注册、不启动服务")
-    p.add_argument("--showcase", action="store_true", help="演示套餐：新装默认开的之外，再开协作（开发中）、置顶的手上的事和"
-                   "话题看板、早晚汇总、管家同时做几件事、派发卡（docs/configuration.md 演示套餐）")
     p.add_argument("--web", action="store_true", help="在这台机器上自托管网页工作台（要 Node 22+ 和 npm，约 1 GB、几分钟；"
                    "docs/install.md 网页工作台）")
     p.add_argument("--web-public", metavar="ADDR", help="网页工作台也开公网 HTTPS 直连（隐含 --web）：IP 或域名，逗号分隔；"
@@ -344,8 +326,8 @@ class Installer:
         self.browser_python, self.live_open, self.prepare_browser = None, False, prepare_browser
         self.working, self.extra, self.reasons, self.leftovers = [], [], {}, []
         self.set_up = []  # Of GATEWAY_HARNESSES, the ones set up here (set_up_harnesses)
-        self.switches_settled = False  # settle_switches ran
-        self.fresh = False  # settle_switches found no service registered for this app: a new one (D3 presets its butler)
+        self.env_settled = False  # settle_environment ran
+        self.fresh = False  # settle_environment found no service registered for this app: a new one (D3 presets its butler)
         self.app_id = ""
         self.web_build = None  # The page's build in the background (start_web_build): proc, folder, started, log, applied
         self.web_names, self.web_result = [], None  # The public addresses asked for; what web_selfhost.prepare returned
@@ -809,7 +791,7 @@ class Installer:
             else:
                 python = self.ensure_browser()
                 self.create_and_authorize(python, have_profile)
-            self.settle_switches()  # Before the app's needs are read: they follow the switches (slash /board, Pin scopes).
+            self.settle_environment()  # Before the app's needs are read: carry over registered settings or prepare a fresh one.
             self.sync_slash_commands()
             lacking = self.lacking()
             if lacking and reused and not self.interactive and not self.args.browser_login_dir:
@@ -1166,21 +1148,6 @@ class Installer:
         """The Harness a new service's butler is preset to (``butler_preset`` of the Harnesses that worked), '' for none."""
         return butler_preset(getattr(self, "working", ()))
 
-    def default_switches(self):
-        """The switches a new service starts with on (INSTALL_SWITCHES, core/switches.py INSTALL: 装好就开; with
-        ``--showcase`` the 演示套餐 SHOWCASE), whichever Harnesses work: put into this shell's environment, which the launch
-        saves in the manifest; one the environment already sets stays, under either spelling (``self.env`` holds the old
-        one: ``COVEY_PROJECTS=0`` is ``LARK_BRIDGE_PROJECTS`` there)."""
-        showcase = getattr(getattr(self, "args", None), "showcase", False)
-        table = dict(switches.SHOWCASE if showcase else INSTALL_SWITCHES)
-        wanted = [key for key in switches.SDK_SWITCHES if key in table and not str(cenv.get(key, "", self.env)).strip()]
-        if wanted and not self.feishu_sdk():
-            for key in wanted:
-                table.pop(key)
-        for key, value in table.items():
-            if not str(cenv.get(key, "", self.env)).strip():
-                self.env[key] = value
-
     def history_command(self):
         """A new service without a history command of its own gets the local index's (core/history_index.py, made by
         首次导入 once the service is up, start_import): its wrapper is written now and named by COVEY_HISTORY_CMD, so the
@@ -1243,9 +1210,8 @@ class Installer:
                 code, tail = 1, type(exc).__name__
             ok = code == 0 and has()
             if not ok:
-                self.note(f"飞书 SDK 没装上（{tail or '见 ' + str(self.log('feishu-sdk'))}）：收消息和写卡片照旧用 lark-cli，不影响使用。"
-                          f"装好后（{python} -m pip install {' '.join(SDK_REQUIREMENTS)}）再打开：python3 -B bin/covey_service.py set "
-                          "--state-dir <状态目录> COVEY_EVENT_TRANSPORT=sdk COVEY_CARD_TRANSPORT=sdk")
+                self.note(f"飞书 SDK 没装上（{tail or '见 ' + str(self.log('feishu-sdk'))}）：收消息和写卡片先用 lark-cli，不影响使用。"
+                          f"之后装好（{python} -m pip install {' '.join(SDK_REQUIREMENTS)}）并重启服务就会自动切到 SDK")
         self._feishu_sdk = ok
         return ok
 
@@ -1289,37 +1255,25 @@ class Installer:
             if not any(spelling in self.env for spelling in cenv.spellings(name)):
                 self.env[name] = value
 
-    def settle_switches(self):
-        """The switches the service will run with, settled once the app is known and before anything reads them (the
-        app's needs in feishu_app, the registration in start_service). A new service: INSTALL_SWITCHES, with ``--showcase``
-        the 演示套餐 (default_switches). A service registered for this app already: its manifest's settings this run does
-        not set are kept (keep_registered) and no new default is added (a re-run is safe); ``--showcase`` turns on what
-        the 演示套餐 has that the manifest lacks or has off (core/switches.py preset_changes) unless this shell sets it."""
-        if self.switches_settled:
+    def settle_environment(self):
+        """Settle the service environment once the app is known: a fresh service installs the Feishu SDK (auto-detected
+        at runtime) and wires the local history command; an existing service keeps its registered deployment settings."""
+        if self.env_settled:
             return
-        self.switches_settled = True
+        self.env_settled = True
         registered = self.registered_environment()
         self.fresh = registered is None
         if registered is None:
-            self.default_switches()
+            self.feishu_sdk()
             self.history_command()
             return
-        shell = set(self.env)
         self.keep_registered(registered)
-        if getattr(self.args, "showcase", False):
-            preset = switches.preset_changes("showcase", registered)
-            for name, value in preset.items():
-                spellings = cenv.spellings(name)
-                if not shell & set(spellings):
-                    for spelling in spellings:
-                        self.env.pop(spelling, None)
-                    self.env[spellings[-1]] = value
 
     def start_service(self, config_path):
         self.step(5, "注册并启动服务")
         self.precompile()
-        self.settle_switches()
-        self.finish_web()  # Its switches join this run's environment: the registration below writes them into the manifest.
+        self.settle_environment()
+        self.finish_web()  # Its deployment settings join this run's environment: the registration below writes them into the manifest.
         record = self.data / "install.json"
         now = self.fingerprint(config_path)
         try:
@@ -1327,10 +1281,7 @@ class Installer:
         except (OSError, ValueError):
             before = None
         if before == now and not self.args.reconfigure and self.service_up():
-            if getattr(self.args, "showcase", False):
-                self.showcase_running()
-            else:
-                self.note("服务已在运行，配置没变")
+            self.note("服务已在运行，配置没变")
             self.check_service_env()
             return
         # Hosting first (the unit's Manager takes the single-instance lock), then the registration; without systemd or
@@ -1374,19 +1325,6 @@ class Installer:
             self.note(f"没写成 upgrade.json（{exc.strerror or type(exc).__name__}）：网页上不能点一下升级、定时自动升级不会跑；"
                       "终端里的 scripts/upgrade.sh 照常能用")
 
-    def showcase_running(self):
-        """`--showcase` for a service running unchanged: the 演示套餐 goes into its manifest the way `covey_service.py set
-        --preset showcase` puts it (only the switches it lacks or has off, everything else as it is), never by registering
-        again from this shell, which would drop what was set with `covey_service.py set`. A refusal is only said."""
-        state = self.service_state()
-        registered = self.registered_environment() or {}
-        try:
-            changed = change_settings(self.data / "bridge-services", state, {}, preset="showcase")["changed"]
-        except (OSError, ValueError) as exc:
-            self.leftovers.append(f"演示套餐没打开（{exc}）；稍后运行 {self.showcase_command(state, registered)}")
-            return
-        self.note(f"服务已在运行：演示套餐打开了 {len(changed)} 个开关" if changed else "服务已在运行，演示套餐的开关都开着")
-
     def preset_butler(self, name):
         """D3: a new service where Claude Code did not answer gets its butler on ``name``, the first of BUTLER_HARNESSES
         that did (core/butler_settings.py preset_harness: the settings file under its state directory, written before its
@@ -1411,34 +1349,20 @@ class Installer:
         working = [*getattr(self, "working", ()), *getattr(self, "extra", ())]
         return "claude" if "claude" in working else next((h for h in BUTLER_HARNESSES if h in working), "claude")
 
-    def showcase_command(self, state, environment):
-        """The command that turns on the 演示套餐 for the service of ``state``, '' when ``environment`` (its manifest's) has it
-        all: `--preset showcase`."""
-        changes = switches.preset_changes("showcase", environment)
-        head = f"{self.entry('covey_service.py')} set --state-dir {state}"
-        return f"{head} --preset showcase" if changes else ""
-
     def harness_lines(self, state, environment):
         """D3, in the closing lines: what Claude Code not working means for this service (docs/install.md 没有 Claude Code
         时: the butler, a project's lead and the small model's judgments run on the Harness that works) and what to do once
         it works; with Claude Code working, a line while the butler's settings name Codex or Antigravity (a preset's or the
-        owner's choice). Where 专项
-        is set off on such a service (an older release installed with Codex only wrote it off), the command that turns it
-        and 整理专项 on, which need Claude Code no more."""
-        set_now = dict(switches.shown(environment))
-        projects = switches.is_on("COVEY_PROJECTS", set_now)
+        owner's choice)."""
         butler = self.butler_harness()
         title = HARNESS_TITLES.get(butler, butler)
-        turn_on = f"{self.entry('covey_service.py')} set --state-dir {state} " + " ".join(
-            f"{key}={switches.DEFAULTS[key]}" for key in PROJECT_SWITCHES)
-        more = "" if projects else f"；专项和整理专项没开，要开：{turn_on}"
         if "claude" in self.working:
             if butler in BUTLER_HARNESSES:
-                return [f"Claude Code 能用了：管家用的是 {title}，想换在飞书「设置」→「模型」的管家一段改" + more]
+                return [f"Claude Code 能用了：管家用的是 {title}，想换在飞书「设置」→「模型」的管家一段改"]
             return []
         if butler not in BUTLER_HARNESSES or butler not in self.working:
             return []
-        first = f"Claude Code 没调通：管家用 {title}，专项的负责人和整理专项、同时做几件事的辅助模型也用它" + more
+        first = f"Claude Code 没调通：管家用 {title}，专项的负责人和整理专项、同时做几件事的辅助模型也用它"
         then = ("装好并登录 Claude Code 以后：重新运行 ./install（它会把 Claude Code 加进启用的 Harness）；"
                 "想让管家用它，在「设置」→「模型」的管家一段换成 Claude Code")
         why = self.reasons.get("claude")  # What step 3 found (T766: a colleague saw only "没调通" and not why).
@@ -1540,56 +1464,33 @@ class Installer:
         return [line for line in done.stdout.splitlines() if line.strip()]
 
     def feature_words(self, environment):
-        """What the service runs with, in the words of docs/install.md 装好以后: the butler (its Harness working,
-        COVEY_BUTLER not off; one on another Harness than Claude Code says which) and the switches of SWITCH_WORDS it has on
-        (core/switches.py shown: its manifest's, either spelling; one of DEFAULTS it does not set is on)."""
-        set_now = dict(switches.shown(environment))
-
-        def on(key):
-            return switches.is_on(key, set_now)
-
+        """Built-in capabilities enabled by default (docs/install.md 装好以后), plus self-hosted web when enabled."""
         words = []
         butler = self.butler_harness()
-        if butler in self.working + self.extra and str(set_now.get("COVEY_BUTLER", "1")).strip().lower() not in switches.OFF_VALUES:
+        if butler in self.working + self.extra:
             words.append("管家" if butler == "claude" else f"管家（{HARNESS_TITLES.get(butler, butler)}）")
-        for key, word in SWITCH_WORDS.items():
-            if key in PROJECT_PARTS or not on(key) or (key == "COVEY_PROJECT_TIDY" and not on("COVEY_PROJECTS")):
-                continue
-            if key == "COVEY_PROJECTS":
-                parts = [SWITCH_WORDS[part] for part in PROJECT_PARTS if on(part)]
-                word += f"（{'、'.join(parts)}）" if parts else ""
-            elif key == "COVEY_PROJECT_TIDY" and switches.holds(key, set_now) == "suggest":
-                word += "（只提议）"
-            elif key == "COVEY_DIGEST_TIMES" and switches.holds(key, set_now) != switches.HIDDEN:
-                word += f"（{switches.holds(key, set_now).replace(',', '、')}）"
-            words.append(word)
+        words += ["专项与整理", "记忆与知识条目", "到点回来看与定时", "跨模型协作", "多设备", "置顶手上的事与话题看板",
+                  "早晚汇总（可在网页设置调整）"]
         if web_selfhost.enabled(environment):
             words.append("网页工作台")
         return words
 
     def closing_lines(self):
-        """Where the install put things, what the service runs with and the commands for more (docs/install.md 装好以后):
+        """Where the install put things, built-in capabilities and common commands (docs/install.md 装好以后):
         printed before the last line once a service is registered."""
         state = self.service_state()
         environment = self.registered_environment() or {}
-        service = self.entry("covey_service.py")
         lines = ["", "装在这里：", f"    数据根      {self.data}", f"    状态目录    {state}（日志 {state / 'bridge.log'}）"]
         if self.workdir:
             lines.append(f"    主目录      {self.workdir}")
         words = self.feature_words(environment)
         if words:
-            lines.append("已经开着：" + "、".join(words))
+            lines.append("默认已开：" + "、".join(words))
         lines += self.web_lines(environment)
         lines += self.harness_lines(state, environment)
-        lines.append("想多开：")
-        showcase = self.showcase_command(state, environment)
-        if showcase:
-            lines.append(f"    演示套餐  {showcase}")
         if not web_selfhost.enabled(environment):
-            lines.append("    网页工作台  ./install --web（在这台机器上自托管，约 1 GB、几分钟；要公网直连加 --web-public <IP或域名>）")
-        lines += [f"    单个开关  {service} set --state-dir {state} --dry-run COVEY_DIGEST_TIMES=09:30,21:30"
-                  "（先看会改什么，去掉 --dry-run 才改）",
-                  "    开关一览  docs/configuration.md「开关速查」",
+            lines.append("要开网页工作台：./install --web（在这台机器上自托管，约 1 GB、几分钟；要公网直连加 --web-public <IP或域名>）")
+        lines += ["个人习惯（早晚汇总时间、免打扰时段、自动升级）在网页「设置」里改；部署参数见 docs/configuration.md",
                   f"出问题时：{self.entry('covey_doctor.py')}（说哪里不对、下一步做什么）；升级：{self.path_of('scripts/upgrade.sh')}"
                   "（docs/deploy.md「日常升级」）"]
         return lines

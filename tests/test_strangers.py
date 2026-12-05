@@ -85,7 +85,7 @@ class StrangerTest(GroupFixture, UnifiedCase):
                 self.assertEqual(strangers.invite_url(), 'https://ext.example.com/invite')
 
     def test_with_the_switch_off_the_message_is_only_logged_as_before(self):
-        with mock.patch.dict(os.environ, {strangers.SWITCH: '0'}):
+        with mock.patch.object(strangers, 'enabled', return_value=False):
             self.send(direct('m1'))
         self.app.messenger.send_text.assert_not_called()
         self.assertFalse((self.ctx.state_dir / strangers.FOLDER).exists())

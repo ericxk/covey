@@ -1,12 +1,12 @@
 # 升级与部署
 
-本文写给要换服务运行的代码或配置的人：改了开关要重新注册、升级到新版本、出事回滚，以及自己维护固定 release 时部署脚本一步步做了什么。服务由哪些进程组成、数据放在哪里、日常的启停见[运维指南](operations.md)；开关和环境变量见[配置](configuration.md)。
+本文写给要换服务运行的代码或配置的人：改了部署参数要重新注册、升级到新版本、出事回滚，以及自己维护固定 release 时部署脚本一步步做了什么。服务由哪些进程组成、数据放在哪里、日常的启停见[运维指南](operations.md)；默认能力与部署参数见[配置](configuration.md)。
 
 命令都在服务正在运行的代码目录（`./install` 的检出，或 `releases/` 下的 release 目录）里执行，并假设已按[运维 · 找到数据根和 APP_ID](operations.md#找到数据根和-app_id)设好 `COVEY_DATA_HOME`、`APP_ID`、`STATE_DIR` 和 `SERVICE_ROOT`。
 
 | 要做的事 | 先做 | 再看 |
 | --- | --- | --- |
-| 改开关 | | `covey_service.py set`，见[配置 · 改开关三步](configuration.md#改开关三步) |
+| 改部署参数 | | `covey_service.py set`，见[配置 · 调整部署参数](configuration.md#调整部署参数) |
 | 改 Codex 参数 | [载入服务清单的环境](#载入服务清单的环境) | [改设置后重新注册](#改设置后重新注册) |
 | 升级到新版本（`./install` 装的、只有核心） | | `scripts/upgrade.sh`，见[日常升级](#日常升级) |
 | 升级到新版本（带扩展、要指定参数） | [载入服务清单的环境](#载入服务清单的环境) | [升级与回滚](#升级与回滚) |
@@ -18,7 +18,7 @@
 
 ## 载入服务清单的环境
 
-Bridge 用的环境变量都在服务清单里（[配置 · 服务清单里的环境变量](configuration.md#服务清单里的环境变量)），重新注册时清单里的变量整组换成执行注册的那个终端里的。所以改开关、重新注册、用 `deploy_bridge.sh` 升级之前，先在一个新终端里把清单现在的变量载入：
+Bridge 用的环境变量都在服务清单里（[配置 · 服务清单里的环境变量](configuration.md#服务清单里的环境变量)），重新注册时清单里的变量整组换成执行注册的那个终端里的。所以改部署参数、重新注册、用 `deploy_bridge.sh` 升级之前，先在一个新终端里把清单现在的变量载入：
 
 ```bash
 MANIFEST="$(python3 -I -c 'import glob, json, os, sys
@@ -38,11 +38,11 @@ for k, v in sorted(m["environment"].items()):
 
 ## 改设置后重新注册
 
-只改开关时用 `python3 -B bin/covey_service.py set --state-dir "$STATE_DIR" KEY=VALUE`（[改开关三步](configuration.md#改开关三步)）：它从清单读出现在的变量、只改这一个，再照下面的做法重新注册，不用先载入环境。改 Codex 的命令行参数，或要手工做时，在服务正在运行的代码目录里重新注册：
+只改环境变量时用 `python3 -B bin/covey_service.py set --state-dir "$STATE_DIR" KEY=VALUE`（[调整部署参数](configuration.md#调整部署参数)）：它从清单读出现在的变量、只改这一个，再照下面的做法重新注册，不用先载入环境。改 Codex 的命令行参数，或要手工做时，在服务正在运行的代码目录里重新注册：
 
 ```bash
 # 已按上一节载入清单的环境，再改要改的
-export COVEY_DIGEST_TIMES=08:00,22:00
+export COVEY_INVITE_URL=https://example.com/install
 # 服务仍从 ./install 的检出运行（没用 deploy_bridge.sh 升级过）：
 ./install
 # 服务从 releases/ 下的 release 运行：在那个 release 目录里，参数照清单命令抄
@@ -52,13 +52,13 @@ export COVEY_DIGEST_TIMES=08:00,22:00
 
 - `./install` 重跑时发现设置（或代码目录、代理、Harness）和上次注册的不一样才重新注册，一样就只说“服务已在运行，配置没变”。服务已经换到 release 运行之后不要再用 `./install` 改设置：它会把服务注册回检出目录。
 - 在别的代码目录里运行 bootstrap 等于换代码，那是升级，见[升级与回滚](#升级与回滚)。
-- 确认：`covey_service.py status` 的 `generation` 加一，`bridge.log` 有新的 `bridge started`。`restart` 不换清单，改开关不能只 `restart`。
+- 确认：`covey_service.py status` 的 `generation` 加一，`bridge.log` 有新的 `bridge started`。`restart` 不换清单，改部署参数不能只 `restart`。
 
 bootstrap 的参数和注册链路见[运维 · 注册与启动服务](operations.md#注册与启动服务)。
 
 ## 日常升级
 
-数据根里有 `upgrade.json` 时，网页「版本与更新」会提示新版本，点一下就照它把 Bridge 和网页一起升级，见 [web.md 版本与更新](web.md#版本与更新)；设了 `COVEY_AUTO_UPGRADE` 时每天到点自己安全地升一次，见[定时自动升级](#定时自动升级)。`upgrade.json` 由装好、升级好这台机器人的安装器写：扩展的安装器（比如 covey-internal 的 `./install`）写它自己的；只有核心时，在 git 检出里运行的 `./install` 和 `scripts/upgrade.sh` 写一份用 `scripts/upgrade.sh` 的（不覆盖扩展写的）。每个机器人的 `upgrade.json` 写在它自己的状态目录里，Bridge 先读这份，没有时才读数据根里的；数据根那份只在数据根里只有这一个机器人时跟着写，留给还没升到这一版的 Bridge。所以一个数据根挂几个机器人时，升级其中一个（扩展的 `./install upgrade --app-id <它>`、`scripts/upgrade.sh --state-dir <它的状态目录>`）只改它自己的，别的机器人的网页「版本与更新」和定时自动升级照旧查、升它们自己。`upgrade.json` 里写的总是主仓库目录：话题的 worktree（`git worktree add` 建的，分支没有上游，话题做完就删）不会变成更新源；在 worktree 里运行 `scripts/upgrade.sh`（或扩展的 `./install upgrade`、`./install status`）时交给主仓库目录里的那份接着做，主仓库目录顺带快进到上游的新提交。所以主仓库目录只跟主干、不在里面改代码，改代码在话题的 worktree 里，合进主干后由下一次升级把主仓库目录带上来。下面是在终端里升级。
+数据根里有 `upgrade.json` 时，网页「版本与更新」会提示新版本，点一下就照它把 Bridge 和网页一起升级，见 [web.md 版本与更新](web.md#版本与更新)；在网页设置「更新」里配置了每日自动升级时间时，每天到点自己安全地升一次，见[定时自动升级](#定时自动升级)。`upgrade.json` 由装好、升级好这台机器人的安装器写：扩展的安装器（比如 covey-internal 的 `./install`）写它自己的；只有核心时，在 git 检出里运行的 `./install` 和 `scripts/upgrade.sh` 写一份用 `scripts/upgrade.sh` 的（不覆盖扩展写的）。每个机器人的 `upgrade.json` 写在它自己的状态目录里，Bridge 先读这份，没有时才读数据根里的；数据根那份只在数据根里只有这一个机器人时跟着写，留给还没升到这一版的 Bridge。所以一个数据根挂几个机器人时，升级其中一个（扩展的 `./install upgrade --app-id <它>`、`scripts/upgrade.sh --state-dir <它的状态目录>`）只改它自己的，别的机器人的网页「版本与更新」和定时自动升级照旧查、升它们自己。`upgrade.json` 里写的总是主仓库目录：话题的 worktree（`git worktree add` 建的，分支没有上游，话题做完就删）不会变成更新源；在 worktree 里运行 `scripts/upgrade.sh`（或扩展的 `./install upgrade`、`./install status`）时交给主仓库目录里的那份接着做，主仓库目录顺带快进到上游的新提交。所以主仓库目录只跟主干、不在里面改代码，改代码在话题的 worktree 里，合进主干后由下一次升级把主仓库目录带上来。下面是在终端里升级。
 
 `./install` 装的机器人（只有核心、没有扩展）升级只要一条命令，在仓库里运行：
 
@@ -72,22 +72,20 @@ scripts/upgrade.sh              # 部署：机器人重启一次，成功后检�
 1. 检出要干净：有没提交的改动时停下（部署的是提交，不含这些改动；先提交或 `git stash`）。`git fetch` 上游（`--no-fetch` 不取），要升到的提交是当前分支的上游（没有上游时 `origin/main`，`--ref` 可改），它必须包含检出的 `HEAD`：检出里有它没有的提交时停下，从不强制拉取、不重置。
 2. 找到机器人：服务根里只有一个时就是它，几个时用 `--state-dir` 指定。现网已经是这个提交（从检出直接运行的，看检出的 `HEAD`）、数据根 `extensions/` 下的[个人扩展](#个人扩展)也和现网带的一样时只说“已经是最新”；只有个人扩展有新提交时照样升级，核心不变。现网 release 带扩展（`--ext-repo` 装的）时停下，照扩展自己的升级说明做。
 3. 核对依赖：服务清单里的 `python3` 是 3.10 以上，服务的 `PATH` 里有 `lark-cli`（没有只提示）。
-4. 照服务清单载入环境：清单里的变量原样，终端里别的本项目变量（`COVEY_*`、代理）不带进去，所以开关和代理都不变；`BASH_ENV`、`ENV` 也不带（bash 会先执行它们指向的文件，有的 ssh 会话里它指向 `.bashrc`，改了的 `PATH` 让预检报 `env_value_diff`）；`--workdir`、`--profile`、`--app-id`、`--state-dir`、`--harness-config` 和其余参数从清单的启动命令抄。先跑 `deploy_bridge.sh --check-only`，没过的项用中文写出来（有任务重启会被打断、另一个部署在跑、权限变量……），什么都不换；过了时，这个部署还在用 `0.2.0` 之后要删的兼容（`pre.deprecated_in_use`）提示一句，不拦（见[改名与兼容 · 弃用预告](compat.md#弃用预告)）；`--dry-run` 到此为止（只多说一行服务用的 `lark-cli` 和版本，见下一步）。
-5. lark-cli：默认不动，只说服务用的是哪个、什么版本；服务清单设了 `COVEY_LARK_CLI_UPDATE=1` 时，检查过了、新 Bridge 起来之前把 npm 全局装的 `lark-cli` 更新到最新（见下面[lark-cli 跟着升级](#lark-cli-跟着升级)），更新失败只提示，原来的照用，升级照常。没开时只有网页发布要的新版本例外：网页那步自己先更新。
-6. 部署：机器人重启，几秒后就收得到消息和点击，在跑的任务不中断、由新进程接管。日志在 `$COVEY_DATA_HOME/deploy-runs/<时间>/`（检查是 `<时间>-check/`）。成功后检出快进到这个提交；第一次升级时还有任务进程用着检出里的代码的，先不快进，下次运行时补上。最后列“升级后要你补的”：这一版起默认打开、服务清单没设的开关（`pre.switches_on`），和诊断列出的要手工补的事（`post.owner_todo`，即 `covey_doctor.py` 每个服务的 `todo`：事件通道还是 lark-cli、飞书应用缺的权限、网页发布要的 lark-cli 能力）。
+4. 照服务清单载入环境：清单里的变量原样，终端里别的本项目变量（`COVEY_*`、代理）不带进去，所以部署参数和代理都不变；`BASH_ENV`、`ENV` 也不带（bash 会先执行它们指向的文件，有的 ssh 会话里它指向 `.bashrc`，改了的 `PATH` 让预检报 `env_value_diff`）；`--workdir`、`--profile`、`--app-id`、`--state-dir`、`--harness-config` 和其余参数从清单的启动命令抄。先跑 `deploy_bridge.sh --check-only`，没过的项用中文写出来（有任务重启会被打断、另一个部署在跑、权限变量……），什么都不换；过了时，这个部署还在用 `0.2.0` 之后要删的兼容（`pre.deprecated_in_use`）提示一句，不拦（见[改名与兼容 · 弃用预告](compat.md#弃用预告)）；`--dry-run` 到此为止（只多说一行服务用的 `lark-cli` 和版本，见下一步）。
+5. lark-cli：检查过了、新 Bridge 起来之前默认把 npm 全局装的 `lark-cli` 更新到最新（见下面[lark-cli 跟着升级](#lark-cli-跟着升级)），不是 npm 全局装的或更新失败只提示，原来的照用，升级照常。
+6. 部署：机器人重启，几秒后就收得到消息和点击，在跑的任务不中断、由新进程接管。日志在 `$COVEY_DATA_HOME/deploy-runs/<时间>/`（检查是 `<时间>-check/`）。成功后检出快进到这个提交；第一次升级时还有任务进程用着检出里的代码的，先不快进，下次运行时补上。最后列“升级后要你补的”：诊断列出的要手工补的事（`post.owner_todo`，即 `covey_doctor.py` 每个服务的 `todo`：事件通道还是 lark-cli、飞书应用缺的权限、网页发布要的 lark-cli 能力）。
 7. 网页：用 `web/deploy/selfhost/build.sh` 自托管的网页（`./install --web` 装的）跟着换成新 release 的 `web/`（`web/deploy/selfhost/build.sh <目录> --restart`，Manager 几秒内拉起新版，日志在 `deploy-runs/<时间>-web/`）；Bridge 已经是最新、网页还是旧的时只补网页。别的办法部署的网页只提示，不动；`--no-web` 不动网页。最后写 `upgrade.json`（见上）。
 
 `scripts/upgrade.sh --status` 只查不换：取新提交，说现网、升级会部署的提交、新提交、网页要不要更新、现在为什么不能升（有没提交的改动、带扩展……），还有服务用的 `lark-cli` 和版本；加 `--json` 时最后一行是给 Bridge 的 JSON（网页「版本与更新」和定时自动升级读它；这时不看 `lark-cli`）。
 
-退出码：0 升级好了（或已经是最新、`--dry-run` 的检查都过了、`--status` 查完），1 某项检查没过（部署前停下的什么都没换），2 参数不对或找不到机器人，3 另一个部署正在跑（等它结束再运行），4 Bridge 升级好了、网页没更新上（不用回滚 Bridge，单独重跑日志里那条网页命令，或再运行一次）。再跑一次是安全的：已经是最新时不重启（设了 `COVEY_LARK_CLI_UPDATE=1` 时还看一眼 `lark-cli` 有没有新版，见[lark-cli 跟着升级](#lark-cli-跟着升级)）。
+退出码：0 升级好了（或已经是最新、`--dry-run` 的检查都过了、`--status` 查完），1 某项检查没过（部署前停下的什么都没换），2 参数不对或找不到机器人，3 另一个部署正在跑（等它结束再运行），4 Bridge 升级好了、网页没更新上（不用回滚 Bridge，单独重跑日志里那条网页命令，或再运行一次）。再跑一次是安全的：已经是最新时不重启（顺带看一眼 `lark-cli` 有没有新版，见[lark-cli 跟着升级](#lark-cli-跟着升级)）。
 
-升级以后服务从 `releases/` 下的 release 运行：改开关用 `covey_service.py set`（[改开关三步](configuration.md#改开关三步)），不要再用 `./install`，它会把服务注册回检出目录。它不升级 Manager 和内存看门狗，需要时见下面[部署新版本](#部署新版本)第 6、8 步；回滚、带扩展和要改启动参数的，照下一节手工用 `deploy_bridge.sh`。
+升级以后服务从 `releases/` 下的 release 运行：改部署参数用 `covey_service.py set`（[调整部署参数](configuration.md#调整部署参数)），不要再用 `./install`，它会把服务注册回检出目录。它不升级 Manager 和内存看门狗，需要时见下面[部署新版本](#部署新版本)第 6、8 步；回滚、带扩展和要改启动参数的，照下一节手工用 `deploy_bridge.sh`。
 
 ### lark-cli 跟着升级
 
-Covey 不要求某个版本的 `lark-cli`：机器人的凭据存在 lark-cli 的 profile 里，新装的服务收发消息走飞书 SDK，用到 lark-cli 命令的地方（云空间上传、代答查人、停机通知）只用它早就有的命令。`lark-cli` 默认由你自己升级（`lark-cli update`）。挑版本的只有扩展的网页发布，它要发布命令认 `--apply-reason`。太旧时网页那步（网页的部署脚本）先自己运行 `lark-cli update`，不管下面的开关开没开，因为不更新网页就发不了：更新的规矩和下面一样（只更新 npm 全局装的那份，输出以 `[lark-cli]` 开头），日志在网页那次运行的临时目录里（扩展的安装器是 `deploy-runs/<时间>-web/tmp/lark-cli-update-…/`）；更新后发布命令认了就接着发布。更新不了（不是 npm 全局装的、没网、没写权限）才在最前面停下，什么都没发，Bridge 照常升级；定时自动升级在私聊里说网页没升、怎么修。手工跑网页的部署脚本加 `--dry-run` 时只说真做时会更新，不动它。
-
-想让升级时顺带更新，在服务清单里设 `COVEY_LARK_CLI_UPDATE=1`（[改开关三步](configuration.md#改开关三步)）。没设时升级只说一行服务用的是哪个 `lark-cli`、什么版本，不联网、不改它（网页发布要的新版本除外，见上一段）。设了以后，终端里的 `scripts/upgrade.sh`、扩展的安装器（如 covey-internal 的 `./install upgrade`）、网页「版本与更新」和[定时自动升级](#定时自动升级)都在部署前的检查过了之后、新 Bridge 起来之前更新它（`covey/service/lark_cli_upgrade.py`），新 Bridge 和网页发布就用新版：
+Covey 机器人的凭据存在 lark-cli 的 profile 里，新装的服务收发消息默认自动走飞书 SDK，用到 lark-cli 命令的地方（云空间上传、代答查人、停机通知）与扩展的网页发布（需要发布命令认 `--apply-reason`）依赖本机的 `lark-cli`。终端里的 `scripts/upgrade.sh`、扩展的安装器（如 covey-internal 的 `./install upgrade`）、网页「版本与更新」和[定时自动升级](#定时自动升级)在部署前的检查过了之后、新 Bridge 起来之前默认自动更新 npm 全局装的那份 `lark-cli`（`covey/service/lark_cli_upgrade.py`），让新 Bridge 和网页发布用上新版：
 
 - 只更新 npm 全局装的那份：服务清单 `PATH` 里找到的第一个 `lark-cli` 要在同一个 `PATH` 的 `npm root -g` 下。是的就运行 `lark-cli update --json`：它查最新版本、`npm install -g @larksuite/cli@<版本>`、核对新的二进制，再把它自带的 lark-* Skills 同步到同一版本。已是最新时一秒左右，真有新版本时几分钟（大头是同步 Skills），最多等 10 分钟，超时按进程组停掉。代理和 npm 源用服务清单里的。注意它改的是整台机器的 `lark-cli`，同一台机器上别的程序也用它时一起变。
 - 不是 npm 全局的（`PATH` 前面另放的一份、别的办法装的）只说一句是哪个文件、为什么不动，不替你更新：`lark-cli update` 换的是全局那份，会让人以为服务用的也新了。要它跟着升级，就把那份从服务的 `PATH` 里去掉。`PATH` 里没有 `lark-cli` 或 `npm` 时也只提示。
@@ -98,26 +96,25 @@ Covey 不要求某个版本的 `lark-cli`：机器人的凭据存在 lark-cli �
 
 ### 定时自动升级
 
-不想每次手动升级时，在服务清单里设 `COVEY_AUTO_UPGRADE=05:00`（每天几点，按 Asia/Shanghai；[改开关三步](configuration.md#改开关三步)），要有 `upgrade.json`（状态目录或数据根里，见上；都没有时 Bridge 启动记一行 `auto upgrade: ... no upgrade.json ...: off`，什么都不做）。到点 Bridge 照 `upgrade.json` 做和网页上点「全部更新」一样的事，只是规矩更保守：
+不想每次手动升级时，在网页设置「更新」里设置每日自动升级时间（例如 `05:00`，按 Asia/Shanghai；保存在状态目录的 `main-thread.json`，留空或关闭则不自动升级），要有 `upgrade.json`（状态目录或数据根里，见上；都没有时 Bridge 启动记一行 `auto upgrade: ... no upgrade.json ...: off`，什么都不做）。旧服务清单里曾写过的 `COVEY_AUTO_UPGRADE` 会在首次升级启动时自动迁移进 `main-thread.json`。到点 Bridge 照 `upgrade.json` 做和网页上点「全部更新」一样的事，只是规矩更保守：
 
 - 先查（`upgrade.json` 的 `status`）：没有新版本就什么都不做，也不说；`status` 说现在不能升（检出有没提交的改动、和远端分叉、带扩展……）就不升，在私聊里说一次要人处理什么，第二天再试。
 - 有任务在跑，或重启会打断任务（`restart_blockers`）时不升：15 分钟后再看，最多再看 3 次；还是忙就放弃这一天，私聊里说一句，第二天同一时间再试。从不强行重启。
-- 升级本身先过部署前的检查（`deploy_bridge.sh --check-only`）才部署，网页跟着一起更新（扩展的安装器、`scripts/upgrade.sh` 都是这样）；设了 `COVEY_LARK_CLI_UPDATE=1` 时机器上的 `lark-cli` 也先更新（见[lark-cli 跟着升级](#lark-cli-跟着升级)，没更新上不影响升级）。lark-cli 太旧、网页发布不了时网页那步先自动更新它；更新不了 Bridge 也照常升级，私聊里说网页没升和怎么修。检查时另一个部署在跑、或刚好来了任务的，按上一条推迟；别的没过的、部署没成的，**不自动回滚**，私聊里说一句和日志位置，等人看过再升。
-- 升级会重启 Bridge，这一天的进度记在状态目录的 `upgrade/auto.json`，新起来的 Bridge 接着读结果（`upgrade/run.json`）；升完在私聊里发一条：升到哪个版本、有哪些新提交，或者网页没更新上、为什么。夜里不打扰的时段（`COVEY_QUIET_HOURS`）里攒到时段结束再发。日志在 `deploy-runs/<时间>-auto/`。
+- 升级本身先过部署前的检查（`deploy_bridge.sh --check-only`）才部署，网页跟着一起更新（扩展的安装器、`scripts/upgrade.sh` 都是这样），机器上的 npm 全局 `lark-cli` 也会先更新（见[lark-cli 跟着升级](#lark-cli-跟着升级)，没更新上不影响升级）。检查时另一个部署在跑、或刚好来了任务的，按上一条推迟；别的没过的、部署没成的，**不自动回滚**，私聊里说一句和日志位置，等人看过再升。
+- 升级会重启 Bridge，这一天的进度记在状态目录的 `upgrade/auto.json`，新起来的 Bridge 接着读结果（`upgrade/run.json`）；升完在私聊里发一条：升到哪个版本、有哪些新提交，或者网页没更新上、为什么。夜里不打扰时段（网页设置「常规」或跟随早晚汇总时间）里攒到时段结束再发。日志在 `deploy-runs/<时间>-auto/`。
 - 错过时间（那会儿 Bridge 没在运行）的，过了时间 2 小时就不再补，等第二天。
 - 诊断（`covey_doctor.py`、设置卡「诊断」）里看得到它：每天几点、最近一天升好了还是推迟、没升、为什么，和上次检查新版本时落后几个提交。同一个数据根有几个机器人都开着它，或某个机器人没有自己的 `upgrade.json`（照数据根那份升级，那份可能是别的机器人的）时，诊断各提示一行和怎么改（[健康诊断](troubleshooting.md#健康诊断)）。
 
-### 这个版本起默认开的功能
+### 全员默认能力与旧服务清单迁移
 
-以前默认关的一批开关，这个版本起不设就是开的：专项（负责人、专项卡、整理专项只提议、专项的记忆和问题分流、停住后问你）、记忆和知识条目、记忆自己长（用户说了“以后、别再、记住”这类话的一轮结束后用辅助模型读他的话记下，`COVEY_MEMORY_LEARN=0` 关）、到点回来看、早晚汇总（09:30 和 21:30）、置顶的「手上的事」和话题自动 Pin、派发卡、同时做几件事、管家规则、新话题带上最近话题的要点，菜单「看板」则每个部署都有。全部名字和各自怎么关见[配置 · 开关速查](configuration.md#开关速查)。
+Covey 现已取消用户面功能开关，将成熟能力统一打平为全员默认：管家、专项与负责人（含负责人话题串）、整理专项（只提议）、多参与者协作、记忆与知识条目、记忆自己长、到点回来看与条件回看、周期任务、早晚汇总（09:30 和 21:30）、置顶的「手上的事」和话题自动 Pin、派发卡、同时做几件事、管家规则、直答话题 `/agent`、回答图解与交互界面、仓库出口检查提示和多设备通道，全员行为一致，详见[配置 · 默认能力与配置边界](configuration.md#默认能力与配置边界)。
 
-帮同事升级时要知道：
+帮老服务升级时要知道：
 
-- 服务清单里已经设了的开关照旧生效，设成 `0` 的仍是关。只有从没设过它们的老服务，升级后会多出这些功能；`./install` 重跑也不再往清单里写它们，只写飞书 SDK 的两个开关。
-- 不想要的功能，升级前后都按[改开关三步](configuration.md#改开关三步)设成 `0`，早晚汇总设 `off`，整理专项设 `off`。夜里不打扰默认跟着早晚汇总（21:30 到 09:30），所以想保持没有夜里不打扰，设 `COVEY_QUIET_HOURS=off`。
-- 记忆自己长：清单里没设过 `COVEY_MEMORY_LEARN` 的服务升级后就开着，用户说了“以后、别再”这类话的那一轮结束后多一次辅助模型调用（最多 45 秒，在后台，不占话题）；辅助模型选了“不用模型”时不调，照旧靠检查点记。不要就设 `COVEY_MEMORY_LEARN=0`。
+- 早晚汇总时间、夜里不打扰时段、定时自动升级时间和代答发前检查已迁入网页设置（`<state>/main-thread.json`）；老服务清单里留着的旧环境变量会在首次启动时自动一次性迁移过去，不丢失原有设置。
+- 老服务清单里留着的已退役功能开关升级时直接忽略、不报错，不会卡住升级；如果想把清单瘦身，只保留部署参数，可以在升级确认运行正常后执行 `python3 -B bin/covey_service.py prune-env --state-dir "$STATE_DIR" --dry-run` 预览，确认无误再加 `--apply`。
 - 话题自动 Pin 要应用订阅“消息已读”事件，「手上的事」要置顶权限。升级后私聊里的「飞书应用待补」卡会提示，点一下补齐；不补也不影响别的功能，只是 Pin 和置顶不生效。
-- 后台的一问一答（同时做几件事的分流、整理专项等）现在经[辅助模型](configuration.md#辅助模型)，默认跟随管家；以前设过 `COVEY_JUDGE_GATEWAY` 的，这个变量不再读，清单里留着不报错。`COVEY_TURN_EXPORT`、`COVEY_HARNESS_PROBE`、`COVEY_BOARD`、`COVEY_PROJECT_STYLE_KEEP` 也一样，见[已下线的功能与旧配置](legacy.md#已下线的功能)。
+- 后台的一问一答（同时做几件事的分流、整理专项等）现在经[辅助模型](configuration.md#辅助模型)，默认跟随管家；以前设过 `COVEY_JUDGE_GATEWAY`、`COVEY_TURN_EXPORT`、`COVEY_HARNESS_PROBE`、`COVEY_BOARD`、`COVEY_PROJECT_STYLE_KEEP` 的，清单里留着也不报错，见[已下线的功能与旧配置](legacy.md#已下线的功能)。
 - 任务卡上的“下载请求与结果”整块下线，已发出的卡上的旧按钮点了只回一句说明。
 
 ### 稳定通道
@@ -143,7 +140,7 @@ scripts/deploy_bridge.sh --workdir /absolute/workspace --profile covey --app-id 
 - `--commit` 是要部署的提交（默认是检出的 `HEAD`）；服务换到 release 运行以后，检出就可以随意 `git pull` 了。`--workdir`、`--profile` 照清单命令里的抄（`./install` 装的 profile 默认是 `covey`）。`COVEY_DATA_HOME` 载入清单后就有（清单里写作 `LARK_BRIDGE_DATA_HOME`，两个名字都认）；`--run-dir` 和 `TMPDIR` 至少给一个，否则退出码 2。
 - 带扩展的部署：每个扩展检出加一对 `--ext-repo /absolute/<扩展检出> --ext-commit <提交>`（不写提交就是它的 `HEAD`），release 里会带上这些扩展，见[核心和扩展分开检出](#核心和扩展分开检出)。
 - 输出是一行 JSON：退出码 0 成功，1 某项检查没过（`error` 写明哪项；预检没过时什么都没换，部署后的检查没过看 `post`），2 参数不对，3 另一个部署正在跑（等它结束再跑一次）。先跑 `--check-only`，预检全过再去掉它。
-- 预检里最常见的是 `env_missing`、`env_extra`、`env_value_diff`：终端和清单的变量不一致，按上面重新载入。要改开关的，先按[改设置后重新注册](#改设置后重新注册)改完，再升级。只有 `PATH` 不一样、终端设了 `BASH_ENV`（或 `ENV`）时，是 bash 在脚本第一行之前执行了它指向的文件（有的 ssh 会话里是 `.bashrc`），结果里 `pre.shell_startup_env` 会写出来：`env -u BASH_ENV -u ENV` 重跑。
+- 预检里最常见的是 `env_missing`、`env_extra`、`env_value_diff`：终端和清单的变量不一致，按上面重新载入。要改部署参数的，先按[改设置后重新注册](#改设置后重新注册)改完，再升级。只有 `PATH` 不一样、终端设了 `BASH_ENV`（或 `ENV`）时，是 bash 在脚本第一行之前执行了它指向的文件（有的 ssh 会话里是 `.bashrc`），结果里 `pre.shell_startup_env` 会写出来：`env -u BASH_ENV -u ENV` 重跑。
 - 部署后它自己核对新 Bridge 起来、事件就绪、`covey_doctor --runtime-only` 通过、原来在跑的任务都被接管；`post.app_config` 报飞书应用还缺什么（不算失败，补法见[飞书应用配置](feishu-app.md)）。
 - 已知限制：脚本开头会 `unset HTTPS_PROXY`，所以清单里有大写 `HTTPS_PROXY` 的服务预检总报 `env_missing`。现在的 `./install` 把代理存成小写的 `https_proxy`；更早装的服务（在 `./install` 里输入过代理地址，或终端里设的是大写）清单里还是大写。先在载入清单的终端里 `export https_proxy="$HTTPS_PROXY"; unset HTTPS_PROXY`，按[改设置后重新注册](#改设置后重新注册)注册一次，代理就改存成小写的 `https_proxy`，之后照常部署。
 

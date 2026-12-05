@@ -11,23 +11,18 @@
 #      release（直接从检出运行的，是检出的 HEAD）已经是这个提交、数据根 extensions/ 下的个人扩展（docs/deploy.md 个人扩展）
 #      也和现网带的一样时说“已经是最新”就结束；现网 release 带扩展（--ext-repo 装的）时停下（按扩展自己的升级说明做）。
 #   3. 核对依赖：服务清单里的 python3 是 3.10+，服务的 PATH 里有 lark-cli（没有只提示）。
-#   4. 照服务清单载入环境（清单里的变量原样，终端里别的本项目变量不带进去，所以开关和代理都不变；BASH_ENV、ENV 也不带：
+#   4. 照服务清单载入环境（清单里的变量原样，终端里别的本项目变量不带进去，所以部署参数和代理都不变；BASH_ENV、ENV 也不带：
 #      bash 会先执行它们指向的文件，改了 PATH 预检就报 env_value_diff），从清单的启动命令抄出
 #      --workdir、--profile、--app-id、--state-dir、--harness-config 和其余参数，先跑 deploy_bridge.sh --check-only；
 #      --dry-run 到此为止，什么都不换（只说服务用的 lark-cli 和升级时会怎么更新它）。
-#   5. lark-cli：默认不动，只说服务用的是哪个、什么版本。服务清单设了 COVEY_LARK_CLI_UPDATE=1、服务的 PATH 找到的是
-#      npm 全局装的 lark-cli 时运行 lark-cli update，新 Bridge 起来就用新版
-#      （covey/service/lark_cli_upgrade.py，日志在 <数据根>/deploy-runs/<时间>-lark-cli/）；没网、没写权限、更新失败都只提示，
-#      原来的照用、升级照常；更新后跑不起来了才停下，在跑的 Bridge 不动。别的办法装的（PATH 前面另放的一份）只提示，不动。
-#      Bridge 已经是最新时也做这一步。开关没开时有一个例外，不在这里做：扩展的网页发布要发布命令认 --apply-reason，
-#      太旧时它的部署脚本自己先运行 lark-cli update（docs/deploy.md lark-cli 跟着升级）。
+#   5. lark-cli：默认顺带检查并更新 npm 全局安装的 lark-cli（非 npm 全局安装或更新失败只提示，不中断升级）。
 #   6. 部署：机器人重启（几秒内收不到消息和点击，在跑的任务不中断、由新进程接管），日志在 <数据根>/deploy-runs/<时间>/。
 #      成功后检出快进（git merge --ff-only）到这个提交；还有任务进程用着检出里的代码时先不快进，下次运行时补上。
-#      最后列“升级后要你补的”：这一版起默认打开、你的清单没设的开关，诊断（covey_doctor）列出的要你手工补的事。
+#      最后列“升级后要你补的”：诊断（covey_doctor）列出的要你手工补的事。
 #   7. 网页：用 web/deploy/selfhost/build.sh 自托管的网页跟着换成新 release 的 web/（--restart，Manager 拉起新版；
 #      covey/service/web_upgrade.py），Bridge 已经是最新时也补上；别的办法部署的网页只提示。--no-web 不动网页。
 #      最后写这个机器人的 upgrade.json（它的状态目录里；数据根只有它一个机器人时数据根里也写一份）：网页「版本与更新」和定时
-#      自动升级（COVEY_AUTO_UPGRADE）照它查新版本、升级；扩展的安装器写的不覆盖，同一数据根别的机器人的也不动。
+#      自动升级照它查新版本、升级；扩展的安装器写的不覆盖，同一数据根别的机器人的也不动。
 #
 # --status 只查不换（git fetch，不部署、不动检出）：现网、要升到的提交、新提交、网页要不要更新、为什么现在不能升（不带 --json
 # 时还说服务用的 lark-cli 和它的版本）；--json 时最后一行是给 Bridge 的 JSON（app/panels/self_upgrade.py）。
@@ -454,12 +449,9 @@ say(f"升级好了：机器人第 {post.get('generation') or '?'} 代，从 rele
 for found in result.get("personal_extensions") or []:
     say(f"    个人扩展 {Path(found['path']).name} {short(found['commit'])}：{'、'.join(found['packages'])}")
 if live_id is None:
-    say("以后改开关用 python3 -B bin/covey_service.py set（docs/configuration.md「改开关三步」）；不要再用 ./install 改，"
+    say("以后改服务部署参数用 python3 -B bin/covey_service.py set（docs/configuration.md）；不要再用 ./install 改，"
         "它会把服务注册回检出目录。")
-todo = [f"这一版起默认打开（你的服务清单没设）：{'、'.join(switches_on)}；不要哪个就 python3 -B bin/covey_service.py set "
-        f"--state-dir {state} <名字>=0（docs/configuration.md「默认已开」）"
-        for switches_on in [(result.get("pre") or {}).get("switches_on") or []] if switches_on]
-todo += list(post.get("owner_todo") or [])
+todo = list(post.get("owner_todo") or [])
 if todo:
     say("升级后要你补的：")
     for number, line in enumerate(todo, 1):

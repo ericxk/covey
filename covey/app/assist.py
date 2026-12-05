@@ -340,8 +340,8 @@ def allowed(topics, feature, harness, *, state=None) -> bool:
 # The calls ---------------------------------------------------------------------------------------------------------
 
 def claude_model(choice) -> str:
-    """The Claude Code model of a call through ``choice``: the setting's (``follow``), else COVEY_PROJECT_TIDY_MODEL, else
-    '' (Claude Code's own default: no ``--model``)."""
+    """The Claude Code model of a call through ``choice``: the setting's (``follow``), else '' (Claude Code's own
+    default: no ``--model``)."""
     return choice.follow or proposals.model()
 
 
@@ -419,12 +419,8 @@ def ask(feature, system, data, *, topics, limit, cwd, manual=False, state=None,
 
 def judge(message, *, topics, question="", log=print, environ=None, state=None):
     """分流's verdict on ``message`` (app/butler/track_judge.py ``judge``) through the route of TRACK: one Harness, one try (it is on
-    the owner's message's path); with none (不用模型, the named one unusable) a ``new`` Verdict whose ``why`` says why.
-    COVEY_TRACK_JUDGE=off or cmd: is the deployment's and comes first, as before."""
+    the owner's message's path); with none (不用模型, the named one unusable) a ``new`` Verdict whose ``why`` says why."""
     state = state_of(topics, state)
-    mode = track_judge.mode(environ)
-    if mode != CLAUDE:
-        return track_judge.judge(message, question=question, log=log, environ=environ)
     found = route(topics, TRACK, state=state)
     if found.first is None:
         verdict = track_judge.judge(message, question=question, log=log, environ=environ,

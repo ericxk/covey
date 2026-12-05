@@ -775,7 +775,7 @@ class LeadSideTest(Held):
         self.assertNotIn("project_escalate", names({triage.ENV: "0"}))
         self.assertIn("project_answer", names({triage.ENV: "1"}))
         self.assertIn("project_escalate", names({triage.ENV: "1"}))
-        self.assertEqual(names({}), names({triage.ENV: "1"}))  # Unset is on when topic_first is off.
+        self.assertEqual(names({}), names({triage.ENV: "0"}))  # Unset is always off.
         self.assertEqual(names({triage.ENV: "1"})[:-2], names({triage.ENV: "0"}))
         self.assertNotIn("project_answer", [tool["name"] for tool in butler_tool_specs.listed({triage.ENV: "1"})])  # Not the butler's.
 

@@ -16,6 +16,7 @@ import {
   ASSIST_LAYOUT,
   Item,
   LineView,
+  TimeRow,
   isModelRow,
   modelRowsOf,
   inPickerOf,
@@ -173,6 +174,14 @@ export const ConfigTab: React.FC<{ p: SettingsConfigPage; proxy?: SettingsProxyP
         ) : null}
         {(p.extensions ?? []).map((s: SettingsExtensionSection) => <ExtensionItem key={s.key} s={s} ops={ops} />)}
       </div>
+      {p.reminders?.length ? (
+        <>
+          <h3 className="st-h">提醒与汇总</h3>
+          <div className="st-list st-card">
+            {p.reminders.map((r: SettingsRow) => <TimeRow key={r.key} row={r} ops={ops} />)}
+          </div>
+        </>
+      ) : null}
       {p.topic.start_note ? <Note text={p.topic.start_note} /> : null}
       {p.topic.trusted ? <Trusted items={p.topic.trusted} ops={ops} /> : null}
     </>

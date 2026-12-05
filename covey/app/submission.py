@@ -10,7 +10,6 @@ from typing import Any
 
 from covey.core import gates
 from covey.core import agent_command, background, devices, failure, home, placement, timing, turn_source, web_sync
-from covey.core import env as cenv
 from covey.core.jobs import BridgeReplyJob, carry_device, find_job_record
 from covey.core.metrics import mark, run_start, took_text
 from covey.core.model_settings import recorded_model_settings, recorded_work_mode
@@ -62,20 +61,12 @@ def starts_unasked(ctx) -> bool:
 
 
 # 追问只发答案卡 (docs/cards.md): a topic's follow-up holds its task card back this many seconds at most (``quick_hold``).
-QUICK_ENV = "COVEY_QUICK_ANSWER_SECONDS"
 QUICK_SECONDS = 10
-QUICK_MAX = 120
 
 
 def quick_seconds(environ=None) -> int:
-    """COVEY_QUICK_ANSWER_SECONDS: how long a topic's follow-up holds its task card back (``quick_hold``); QUICK_SECONDS
-    when unset or not a whole number from 0 to QUICK_MAX; 0 holds none (every turn's card at once, as before)."""
-    raw = str(cenv.get(QUICK_ENV, "", environ) or "").strip()
-    try:
-        seconds = int(raw)
-    except ValueError:
-        return QUICK_SECONDS
-    return seconds if 0 <= seconds <= QUICK_MAX else QUICK_SECONDS
+    """How long a topic's follow-up holds its task card back (``quick_hold``)."""
+    return QUICK_SECONDS
 
 
 def follow_up(job) -> bool:

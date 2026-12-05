@@ -50,15 +50,12 @@ class LiveChannelCase(unittest.TestCase):
 class SwitchTest(LiveChannelCase):
     def test_off_without_the_switch_or_without_a_lock_root(self):
         os.environ.pop("COVEY_LIVE_CHANNEL")
+        self.assertTrue(live.enabled())  # Auto-enabled whenever COVEY_LOCK_ROOT is set.
+        os.environ.pop("COVEY_LOCK_ROOT")
         self.assertFalse(live.enabled())
         self.assertIsNone(live.connect(self.state))
         live.wrote(self.state / "jobs", "a.json", b"{}")  # No role: returns at once.
         self.assertIsNone(live.sender())
-        os.environ["COVEY_LIVE_CHANNEL"] = "1"
-        os.environ.pop("COVEY_LOCK_ROOT")
-        self.assertFalse(live.enabled())
-        self.assertTrue(live.wanted_without_root())
-        self.assertIsNone(live.connect(self.state))
         self.assertFalse(self.locks.exists())
 
     def test_the_old_spelling_turns_it_on_too(self):

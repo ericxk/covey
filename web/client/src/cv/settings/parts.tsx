@@ -162,7 +162,7 @@ export const Item: React.FC<{ label: string; hint?: string; desc?: React.ReactNo
 );
 
 /** 一行一个下拉：点了马上照选的画（乐观更新），有了结果以快照为准，没成功回到快照的值并浮一条原因 */
-const SelectControl: React.FC<{ row: SettingsRow; ops: Ops; mk?: (row: SettingsRow, option: string) => Record<string, unknown> }> = ({ row, ops, mk }) => {
+export const SelectControl: React.FC<{ row: SettingsRow; ops: Ops; mk?: (row: SettingsRow, option: string) => Record<string, unknown> }> = ({ row, ops, mk }) => {
   const s: Phase | undefined = ops.st[row.key];
   const [want, setWant] = useState<string | null>(null);
   useEffect(() => {
@@ -183,9 +183,94 @@ const SelectControl: React.FC<{ row: SettingsRow; ops: Ops; mk?: (row: SettingsR
 const SHORT_LABEL: Record<string, string> = { subagent: '子 Agent' };
 
 /** 一行设置（子 Agent 这类单独一项）：说明和生效时机都进名字的悬停提示 */
-export const LineView: React.FC<{ row: SettingsRow; ops: Ops; hint?: string }> = ({ row, ops, hint }) => (
-  <Item label={SHORT_LABEL[row.key] ?? row.label} hint={[hint, row.when ? `生效：${row.when}` : ''].filter(Boolean).join('；')}><SelectControl row={row} ops={ops} /></Item>
+export const LineView: React.FC<{ row: SettingsRow; ops: Ops; hint?: string; mk?: (row: SettingsRow, option: string) => Record<string, unknown> }> = ({ row, ops, hint, mk }) => (
+  <Item label={SHORT_LABEL[row.key] ?? row.label} hint={[hint, row.when ? `生效：${row.when}` : ''].filter(Boolean).join('；')}><SelectControl row={row} ops={ops} mk={mk} /></Item>
 );
+
+const CUSTOM_SENTINEL = '__custom__';
+
+export const timePlaceholder = (key: string): string => {
+  if (key === 'digest_times') return '如 09:30,21:30 或 off';
+  if (key === 'quiet_hours') return '如 23:00-08:30 或 off';
+  if (key === 'auto_upgrade') return '如 05:00，留空关闭';
+  return '';
+};
+
+/** 预设下拉 + 内联自定义输入的时间类设置行（早晚汇总、夜间免打扰、定时自动升级） */
+export const TimeRow: React.FC<{ row: SettingsRow; ops: Ops; hint?: string; placeholder?: string }> = ({ row, ops, hint, placeholder }) => {
+  const s: Phase | undefined = ops.st[row.key];
+  const busy: boolean = s?.phase === 'saving';
+  const [editing, setEditing] = useState<boolean>(false);
+  const [draft, setDraft] = useState<string>('');
+  const [want, setWant] = useState<string | null>(null);
+  useEffect(() => {
+    if (s?.phase !== 'saving') setWant(null);
+    if (s?.phase === 'done') setEditing(false);
+  }, [row.current, s?.phase]);
+  const saveCustom = (): void => {
+    const val = draft.trim();
+    if (val === row.current) {
+      setEditing(false);
+      return;
+    }
+    setWant(val);
+    void ops.run(row.key, { what: 'row', kind: row.kind, option: val });
+  };
+  const currentVal = want !== null ? want : row.current;
+  const shownText = row.options.find((o) => o.value === currentVal)?.text ?? (currentVal || row.text);
+  const fullHint = [hint, row.when ? `生效：${row.when}` : ''].filter(Boolean).join('；');
+  return (
+    <Item label={row.label} hint={fullHint || undefined}>
+      <div className={editing ? 'st-selc st-selc-wide' : 'st-selc'}>
+        {!row.editable ? (
+          <span className="st-one" title={row.text}>{row.text}</span>
+        ) : editing ? (
+          <div className="st-custom">
+            <input
+              className="st-in-t"
+              value={draft}
+              maxLength={80}
+              disabled={busy}
+              autoFocus
+              placeholder={placeholder ?? timePlaceholder(row.key)}
+              aria-label={`自定义${row.label}`}
+              onChange={(e: React.ChangeEvent<HTMLInputElement>) => setDraft(e.target.value)}
+              onKeyDown={(e: React.KeyboardEvent<HTMLInputElement>) => {
+                if (e.key === 'Enter' && !e.nativeEvent.isComposing) saveCustom();
+                if (e.key === 'Escape') setEditing(false);
+              }}
+            />
+            <button type="button" className="btn sm pri" disabled={busy} onClick={saveCustom}>保存</button>
+            <button type="button" className="btn sm txt" disabled={busy} onClick={() => setEditing(false)}>取消</button>
+          </div>
+        ) : (
+          <select
+            className="st-sel"
+            title={shownText}
+            value={currentVal}
+            disabled={busy}
+            aria-label={row.label}
+            onChange={(e: React.ChangeEvent<HTMLSelectElement>) => {
+              const v = e.target.value;
+              if (v === CUSTOM_SENTINEL) {
+                setDraft(row.current === 'off' ? '' : row.current);
+                setEditing(true);
+                return;
+              }
+              setWant(v);
+              void ops.run(row.key, { what: 'row', kind: row.kind, option: v });
+            }}
+          >
+            {row.options.some((o) => o.value === currentVal) ? null : <option value={currentVal}>{shownText}</option>}
+            {row.options.map((o) => <option key={o.value} value={o.value} title={o.text}>{o.text}</option>)}
+            <option value={CUSTOM_SENTINEL}>自定义…</option>
+          </select>
+        )}
+        <Receipt s={s} cell />
+      </div>
+    </Item>
+  );
+};
 
 /** 模型那几行（Harness、供应商、模型、思考预算）和别的行分开 */
 export const isModelRow = (r: SettingsRow): boolean => role(r.key) !== '';

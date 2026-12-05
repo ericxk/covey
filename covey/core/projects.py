@@ -82,15 +82,9 @@ def memory_enabled() -> bool:
     return enabled() and env_flag(MEMORY_ENV, True)
 
 
-# Off unset (1: on): the thread under a project's 专项卡 shows what its lead hands its topics and the task card of a lead's turn
-# the owner is in (docs/projects.md 负责人话题串, app/project/lead_thread.py, core/placement.py thread_card).
-THREAD_ENV = "COVEY_LEAD_THREAD"
-
-
 def thread_enabled() -> bool:
-    """Whether 专项 (``enabled``) and COVEY_LEAD_THREAD are on (read on every call). Off, a lead says nothing in its card's
-    thread and none of its turns has a task card, as before."""
-    return enabled() and env_flag(THREAD_ENV, False)
+    """负责人话题串随专项默认开启：负责人给成员派活和有用户参与的轮次进度卡都落在专项卡的话题串里。"""
+    return enabled()
 
 
 def valid_id(project_id) -> bool:
@@ -484,8 +478,6 @@ def active_count(state_dir) -> int:
 AUTOWAKE_ENV = "COVEY_PROJECT_AUTOWAKE"  # ``1``: every receipt wakes the lead; else only app/project/project_loop.py ALWAYS_WAKE's do.
 BUDGET_ENV = "COVEY_PROJECT_BUDGET"  # One project's token budget; none (no ``tokens`` pause) when unset or not a positive integer.
 # The older name: TOKEN in it makes the service manifest take it for a secret (service/manager.py SECRET_NAME), so a
-# ``launch`` dropped it without a word; still read when BUDGET_ENV is unset (a Manager started with it in its own environment).
-TOKENS_ENV = "COVEY_PROJECT_TOKENS"
 WAKE_PREFIX = "lead-"  # A wake-up turn's message id is ``lead-<project id>-<n>`` (``wake_id``).
 STALL_SECONDS = 30 * 60  # Idle this long: one reminder; as long again with nothing moving: the project is paused.
 # state_reason of a project a guard stopped, and what the owner's own turn may start again (a click on 停止专项 too).
@@ -506,7 +498,6 @@ REASON_WORDS = {
 
 
 ASK_ENV = "COVEY_PROJECT_ASK"  # On unset: a project a guard paused sends the owner a card (继续 / 收尾 / 停); 0/off: it only shows 停住.
-STALL_ENV = "COVEY_PROJECT_STALL_SECONDS"  # Seconds of idle for one reminder (and as long again for the pause); STALL_SECONDS when unset.
 
 
 def ask_enabled() -> bool:
@@ -515,29 +506,16 @@ def ask_enabled() -> bool:
 
 
 def stall_seconds() -> int:
-    """How long a project may be idle before the lead is reminded (and as long again before it is paused):
-    COVEY_PROJECT_STALL_SECONDS, else STALL_SECONDS (also for a value that is not a positive integer)."""
-    try:
-        value = int(str(cenv.get(STALL_ENV, "")).strip())
-    except ValueError:
-        return STALL_SECONDS
-    return value if value > 0 else STALL_SECONDS
+    """How long a project may be idle before the lead is reminded (and as long again before it is paused)."""
+    return STALL_SECONDS
 
 
-IDLE_ENV = "COVEY_PROJECT_IDLE_DAYS"  # Days a project may have nothing to do (and the owner not mention it) before it is folded away.
 DEFAULT_IDLE_DAYS = 7
 
 
 def idle_days():
-    """COVEY_PROJECT_IDLE_DAYS, else DEFAULT_IDLE_DAYS (also for a value that is not a positive number). A fraction is fine:
-    0.001 is about 86 seconds, for trying the fold out; a whole number comes back as an int."""
-    try:
-        value = float(str(cenv.get(IDLE_ENV, "")).strip())
-    except ValueError:
-        return DEFAULT_IDLE_DAYS
-    if not 0 < value < 36500:  # Also NaN and infinity.
-        return DEFAULT_IDLE_DAYS
-    return int(value) if value == int(value) else value
+    """Days a project may have nothing to do (and the owner not mention it) before it is folded away."""
+    return DEFAULT_IDLE_DAYS
 
 
 def idle_seconds() -> float:
@@ -566,9 +544,9 @@ def autowake_enabled() -> bool:
 
 
 def token_limit() -> int:
-    """One project's token budget: COVEY_PROJECT_BUDGET, else the older COVEY_PROJECT_TOKENS; 0, no budget, when neither is a
-    positive integer (a project is not paused for its tokens unless a deployment asks for it)."""
-    raw = str(cenv.get(BUDGET_ENV, "") or "").strip() or str(cenv.get(TOKENS_ENV, "") or "").strip()
+    """One project's token budget: COVEY_PROJECT_BUDGET; 0, no budget, when unset or not a positive integer
+    (a project is not paused for its tokens unless a deployment asks for it)."""
+    raw = str(cenv.get(BUDGET_ENV, "") or "").strip()
     try:
         value = int(raw)
     except ValueError:

@@ -51,14 +51,10 @@ class CoreProjectSlashTests(unittest.TestCase):
             "created_at": updated - 10, "updated_at": updated,
         }
 
-    def test_top_limit_respects_env_and_projects_switch(self):
+    def test_top_limit_respects_projects_switch(self):
         self.assertEqual(core.DEFAULT_TOP, 10)
         self.assertEqual(core.top_limit({}), 10)
-        self.assertEqual(core.top_limit({core.TOP_ENV: "3"}), 3)
-        self.assertEqual(core.top_limit({core.TOP_ENV: "0"}), 0)
-        self.assertEqual(core.top_limit({core.TOP_ENV: "off"}), 0)
-        self.assertEqual(core.top_limit({core.TOP_ENV: "99"}), core.MAX_TOP)
-        self.assertEqual(core.top_limit({projects.ENV: "0", core.TOP_ENV: "5"}), 0)
+        self.assertEqual(core.top_limit({projects.ENV: "0"}), 0)
 
     def test_command_name_and_spec_meet_feishu_platform_limits(self):
         mixed = self._rec("2837148da5c3", "产品打磨与CUA全面优化Covey")
@@ -266,7 +262,7 @@ class DynamicSlashApiTests(unittest.TestCase):
 class ProjectSlashEndToEndTests(UnifiedCase):
     def setUp(self):
         super().setUp()
-        self.env_patch = mock.patch.dict(os.environ, {projects.ENV: "1", butler.ENV: "1", core.TOP_ENV: "3"})
+        self.env_patch = mock.patch.dict(os.environ, {projects.ENV: "1", butler.ENV: "1"})
         self.env_patch.start()
         self.addCleanup(self.env_patch.stop)
         self.app.runtime.access.remember_owner_chat(CHAT)
@@ -576,7 +572,7 @@ class ProjectSlashEndToEndTests(UnifiedCase):
         self.app.project_slash.sync_dynamic(self.ctx, now=1000.0)
         self.assertEqual(len(self.app.project_slash.managed_map(self.ctx.state_dir)), 3)
 
-        with mock.patch.dict(os.environ, {core.TOP_ENV: "0"}):
+        with mock.patch.dict(os.environ, {projects.ENV: "0"}):
             # Must still start cleanup thread while stale managed commands remain.
             self.assertEqual([name for name, _ in self.app.project_slash.threads()], ["project-slash"])
             res = self.app.project_slash.sync_dynamic(self.ctx, force=True, now=1100.0)
@@ -639,7 +635,7 @@ class ProjectSlashEndToEndTests(UnifiedCase):
         write_json(self.app.project_slash.managed_path(self.ctx.state_dir), {
             "managed": {}, "ok": True, "last_digest": "non-empty-digest", "last_sync_at": time.time(),
         })
-        with mock.patch.dict(os.environ, {core.TOP_ENV: "0"}), \
+        with mock.patch.dict(os.environ, {projects.ENV: "0"}), \
                 mock.patch.object(self.app.project_slash, "sync_dynamic", side_effect=fake_sync), \
                 mock.patch.object(self.app.runtime.shutdown, "wait", return_value=False):
             self.app.project_slash.sync_loop(self.ctx)
@@ -697,7 +693,7 @@ class ProjectSlashEndToEndTests(UnifiedCase):
         write_json(self.app.project_slash.managed_path(self.ctx.state_dir), {
             "managed": {"p_old": {"project_id": "p1"}}, "ok": False, "last_digest": "x", "last_sync_at": 0,
         })
-        with mock.patch.dict(os.environ, {core.TOP_ENV: "0"}), \
+        with mock.patch.object(core, "top_limit", return_value=0), \
                 mock.patch.object(self.app.project_slash, "sync_dynamic", side_effect=always_fail), \
                 mock.patch.object(self.app.runtime.shutdown, "wait", side_effect=fake_wait):
             self.app.project_slash.sync_loop(self.ctx)
@@ -723,7 +719,7 @@ class ProjectSlashEndToEndTests(UnifiedCase):
         write_json(self.app.project_slash.managed_path(self.ctx.state_dir), {
             "managed": {"p_old": {"project_id": "p1"}}, "ok": False, "last_digest": "x", "last_sync_at": 0,
         })
-        with mock.patch.dict(os.environ, {core.TOP_ENV: "0"}), \
+        with mock.patch.object(core, "top_limit", return_value=0), \
                 mock.patch.object(self.app.project_slash, "sync_dynamic", side_effect=fake_sync), \
                 mock.patch.object(self.app.runtime.shutdown, "wait", return_value=False):
             self.app.project_slash.sync_loop(self.ctx)

@@ -4,7 +4,7 @@ import { ExternalLink } from 'lucide-react';
 import type { SettingsProxyContact, SettingsProxyPage, SettingsRow } from '@shared/api.interface';
 import { useTick } from '../ui';
 import { Confirm, Receipt, type Ops, type Phase } from '../settingsOps';
-import { Tag, role, Item } from './parts';
+import { Tag, role, Item, SelectControl } from './parts';
 
 /** 去飞书：只用在网页上做不了、非得去飞书卡上处理的地方（代答的网页登录要扫码）；有链接就在新窗口打开机器人，没有就写去哪里。
  * 各页顶上的「去飞书改」已下线（T970）：网页上能改的都在页面上，改不了的那一行说明里写着去哪 */
@@ -154,6 +154,11 @@ export const ProxyTab: React.FC<{ p: SettingsProxyPage; ops: Ops; feishu: string
           </Item>
         ) : null}
         {p.enabled && p.qr ? <LoginQr qr={p.qr} /> : null}
+        {p.reply_check ? (
+          <Item label={p.reply_check.label} hint={p.reply_check.when ? `生效：${p.reply_check.when}` : undefined} desc="自动回复发出前检查有无敏感或不妥内容">
+            <SelectControl row={p.reply_check} ops={ops} mk={proxyMk} />
+          </Item>
+        ) : null}
       </div>
       <Receipt s={s} />
       <Receipt s={ops.st['proxy:login']} />

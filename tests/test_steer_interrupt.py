@@ -204,7 +204,7 @@ class WatchTest(TopicFixture, unittest.TestCase):
         self.app.runtime.jobs.register(self.job)
         self.ctx = self.topic("om_run")  # The task's topic.
         self.assertEqual(self.ctx.topic_id, self.job.topic_id)
-        self.enterContext(mock.patch.dict(os.environ, {steer_interrupt.SWITCH: "0.3"}))
+        self.enterContext(mock.patch.object(steer_interrupt, "urgent_seconds", return_value=0.3))
         self.enterContext(mock.patch.object(steer_interrupt, "REPAINT_AT", (0.6,)))
 
     def stop_command(self, note, only=None):
@@ -260,7 +260,7 @@ class WatchTest(TopicFixture, unittest.TestCase):
         self.assertEqual(read_delivery(path)["status"], "read")
 
     def test_zero_turns_the_automatic_stop_off(self):
-        with mock.patch.dict(os.environ, {steer_interrupt.SWITCH: "0"}), \
+        with mock.patch.object(steer_interrupt, "urgent_seconds", return_value=0.0), \
                 mock.patch.object(steer_interrupt, "URGENT_SECONDS", 0.3):
             self.send("马上重发")
             wait_for(self, lambda: self.app.steering.show_steer_receipt.called)

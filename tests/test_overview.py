@@ -440,10 +440,10 @@ class OverviewTests(OverviewCase):
         self.job("om_a", 1, timings={"backend_started": NOW})
         plain_view = self.overview.view(self.ctx, "oc_dm", NOW)
         self.assertNotIn("web", plain_view)
+        with mock.patch.dict(os.environ, {web_sync.CONFIG_ENV: ""}):
+            self.assertNotIn("web", self.overview.view(self.ctx, "oc_dm", NOW))
         with mock.patch.dict(os.environ, {web_sync.CONFIG_ENV: str(config)}):
-            self.assertNotIn("web", self.overview.view(self.ctx, "oc_dm", NOW))  # The switch off.
-            with mock.patch.dict(os.environ, {web_sync.ENV: "1"}):
-                shown = self.overview.view(self.ctx, "oc_dm", NOW)
+            shown = self.overview.view(self.ctx, "oc_dm", NOW)
         self.assertEqual(shown["web"], "https://example.invalid/app/x")
         drawn = json.dumps(overview_card(shown, NOW, "14:40"), ensure_ascii=False)
         self.assertIn('"content": "打开网页"', drawn)

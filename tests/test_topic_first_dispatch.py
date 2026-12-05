@@ -236,7 +236,7 @@ class TriageDefaultTest(unittest.TestCase):
     def test_unset_it_is_the_opposite_of_topic_first_and_set_it_says(self):
         self.assertEqual(self.enabled(**ON), (False, "0"))
         self.assertEqual(self.enabled(), (False, "0"))
-        self.assertEqual(self.enabled(**{topic_first.SWITCH: "0"}), (True, ""))
+        self.assertEqual(self.enabled(**{topic_first.SWITCH: "0"}), (False, "0"))
         for value, on in (("1", True), ("0", False), ("off", False)):
             for switch in ({}, ON, {topic_first.SWITCH: "0"}):
                 with self.subTest(value=value, switch=switch):
@@ -253,8 +253,7 @@ class TriageDefaultTest(unittest.TestCase):
                 names = [tool["name"] for tool in butler_tool_specs.lead_tools(handed)]
                 self.assertEqual("project_answer" in names, triage.enabled())
                 self.assertEqual(handed.get(topic_first.SWITCH), env.get(topic_first.SWITCH))
-                first_on = topic_first.enabled()
-                self.assertEqual(handed.get(triage.ENV), env.get(triage.ENV) or ("0" if first_on else None))
+                self.assertEqual(handed.get(triage.ENV), env.get(triage.ENV) or "0")
 
 
 TOKENS = iter(f"{n:016x}" for n in range(0xd0, 0x100))
@@ -384,5 +383,5 @@ class ReviewFixesTest(LeadCase):
         names = lambda environ: {tool["name"] for tool in butler_tool_specs.lead_tools(environ)}  # noqa: E731
         self.assertNotIn("project_answer", names({topic_first.SWITCH: "1"}))
         self.assertNotIn("project_answer", names({}))
-        self.assertIn("project_answer", names({topic_first.SWITCH: "0"}))
+        self.assertNotIn("project_answer", names({topic_first.SWITCH: "0"}))
         self.assertIn("project_answer", names({topic_first.SWITCH: "1", "COVEY_PROJECT_TRIAGE": "1"}))

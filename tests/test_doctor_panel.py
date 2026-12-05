@@ -44,7 +44,7 @@ class RowsTests(unittest.TestCase):
         self.assertNotIn("detail", data["harnesses"]["codex"])  # No command output kept.
         rows = doctor_rows(data)
         self.assertEqual([(ok, what) for ok, what, _ in rows],
-                         [(True, "服务管理器在运行"), (True, "机器人正常"), ("info", "没设可选开关"), (True, "开机会自动拉起"),
+                         [(True, "服务管理器在运行"), (True, "机器人正常"), ("info", "没设额外部署参数"), (True, "开机会自动拉起"),
                           (True, "Claude Code 能调通"), (False, "Codex 调不通"), ("info", "同一服务根下还有 1 个机器人")])
         self.assertIn("第 463 代", rows[1][2])
         self.assertIn("连不上模型服务", rows[5][2])

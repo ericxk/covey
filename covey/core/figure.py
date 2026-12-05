@@ -6,8 +6,7 @@ A fragment is the figure alone (``<div class="fig">`` and its script). Each stat
 (assets/figure/figure.css) and ``window.FIG`` (the state's value under the ``--vary`` name, and ``theme``), shot by
 core/figure_shot.py under the interpreter that has Playwright, away from any network and file. Its Chinese comes from the
 machine's fonts, or from the font files under ``<data root>/fonts`` (FONT_FOLDER) through a fontconfig file of its own.
-``COVEY_FIGURES`` (default off) only tells the model about it (app/prompts.py); the command and the block work either
-way. Standard library only."""
+Standard library only."""
 from __future__ import annotations
 
 import argparse
@@ -25,10 +24,8 @@ from html import escape  # Not xml.sax.saxutils: it imports urllib.request, whic
 
 from covey.core import browser_env
 from covey.core import env as cenv
-from covey.core.process_env import env_flag
 from covey.core.rich_md import MAX_STATES
 
-SWITCH = "COVEY_FIGURES"
 ASSETS = Path(__file__).resolve().parents[1] / "assets" / "figure"
 SHOT = Path(__file__).resolve().with_name("figure_shot.py")
 FONT_FOLDER = "fonts"  # Under the data root: a font file that has Chinese, for a machine whose fonts have none.
@@ -65,8 +62,8 @@ def made(path) -> bool:
 
 
 def enabled() -> bool:
-    """Whether the model is told it can draw figures (app/prompts.py)."""
-    return env_flag(SWITCH, False)
+    """图解默认对所有话题开启（app/prompts.py）。"""
+    return True
 
 
 class FigureError(Exception):

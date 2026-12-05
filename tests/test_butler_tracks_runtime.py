@@ -477,7 +477,7 @@ class StopButtonTest(TracksCase):
 
 class CapacityTest(TracksCase):
     def test_at_the_limit_a_new_request_queues_behind_the_least_busy_track(self):
-        with mock.patch.dict(os.environ, {butler_tracks.MAX_ENV: "2"}):
+        with mock.patch.object(butler_tracks, "limit", return_value=2):
             self.send("om_1", LONG)
             self.run_job("om_1")
             self.send("om_2", "明天北京天气怎么样，要不要带伞呢")
@@ -673,7 +673,7 @@ class TurnTest(TracksCase):
             self.assertTrue(system)  # The rules at the system level (app/memory/rules_sent.py): never in front of the message.
             self.assertNotIn(rules, prompt)
             self.assertIn("同时在做的几件事之一" if options else "最近的对话：", prompt)
-        with mock.patch.dict(os.environ, {"COVEY_SYSTEM_RULES": "0"}):
+        with mock.patch("covey.app.memory.rules_sent.enabled", return_value=False):
             for options, fresh in ((forked, False), (None, True)):
                 with mock.patch.object(runtime_tracks, "fork_options", return_value=options):
                     prompt, rules, system, _ = self.claude.runs._prompt(_Live(ctx), job, None)

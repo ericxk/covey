@@ -358,15 +358,17 @@ class StartOrderTest(unittest.TestCase):
         self.assertEqual(seen["results"][1], ([("AGENTS.md", homes.OLD_AGENTS_TEXTS[0])], []))
 
     def test_the_sdk_connection_starts_once_the_identity_is_checked_and_before_the_recovery(self):
-        self.assertEqual(self.start({"COVEY_EVENT_TRANSPORT": "sdk"}),
-                         ["warm records", "connection thread", "init_target", "event connection", "wait for the connection",
-                          "ensure_started",
-                          "recover questions",
-                          "adopt and interrupt", "workers", "consume"])
+        with mock.patch("covey.feishu.sdk.available", return_value=True):
+            self.assertEqual(self.start({}),
+                             ["warm records", "connection thread", "init_target", "event connection", "wait for the connection",
+                              "ensure_started",
+                              "recover questions",
+                              "adopt and interrupt", "workers", "consume"])
 
     def test_lark_cli_consumers_start_with_the_workers_as_before(self):
-        self.assertEqual(self.start({}), ["warm records", "init_target", "ensure_started", "recover questions",
-                                          "adopt and interrupt", "workers", "consume"])
+        with mock.patch("covey.feishu.sdk.available", return_value=False):
+            self.assertEqual(self.start({}), ["warm records", "init_target", "ensure_started", "recover questions",
+                                              "adopt and interrupt", "workers", "consume"])
 
 
 class WorkerTargetsTest(unittest.TestCase):
@@ -384,7 +386,7 @@ class WorkerTargetsTest(unittest.TestCase):
         # The Feishu app's check (app/panels/app_setup.py), on unless COVEY_APP_CHECK=0; the owner's recalled or edited messages
         # (app/steer/source_watch.py), on unless COVEY_SOURCE_WATCH=0; 等用户的账's 对账 (app/panels/owner_ledger.py Reconcile), on
         # unless COVEY_LEDGER_RECONCILE=0.
-        app_setup = ["app-setup", "source-watch", "owner-ledger"]
+        app_setup = ["digest", "app-setup", "source-watch", "owner-ledger", "auto-upgrade"]
         # 工作区, 脱敏 and 群聊 are tabs of 设置; their old keys are off the app's menu (core/app_manifest.py STALE_MENU_KEYS) and
         # answered by one line of where they went (app/panels/bot_menu.py), last.
         menu = ["weekly_usage", *(["proxy_settings"] if proxy else []), "bridge_settings"]

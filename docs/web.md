@@ -14,7 +14,7 @@
 
 一键部署到全栈应用平台还会在你和机器人的私聊顶栏（和 Pin 同一排）自动建一个「工作台」标签，点开在飞书里内嵌打开网页，不跳外部浏览器：脚本以机器人身份调会话标签页接口，机器人的飞书应用要有 `im:chat.tabs:write_only`（已在默认权限清单里，升级后「飞书应用待补」卡会提示补）。还没和机器人私聊过或缺权限时只提示、不影响部署；老部署补建用部署脚本的 `--only-chat-tab`，命令和细节见 [web/README.md 的「部署」](../web/README.md#部署)。「工作台」排在「消息」后面（第 2 位）。想再固定到飞书左侧主导航，要在机器人的开发者后台手工开「网页应用」能力、主页填网页地址并发布版本，步骤见 [web/README.md 的「部署」](../web/README.md#部署)。自托管没有这一步，要的话在飞书里手动给私聊加一个网址标签。
 
-前两种由部署脚本或安装器写好配置，只需照所在小节设开关。自己写的网页应用，要准备：
+前两种由部署脚本或安装器写好配置，只需照所在小节配置部署参数。自己写的网页应用，要准备：
 
 - **接口地址和密钥**：网页应用开放接口的根地址（形如 `https://<域名>/app/<应用 id>/openapi`）和调用它的密钥。
 - **这台机器能访问那个地址**：Covey 不对外开端口，只主动去请求网页应用，所以机器上要能连上它（需要代理时和模型一样设在服务清单里）。
@@ -38,9 +38,9 @@
    - `groups`（可选，`false`）：网页不显示群里的话题（[数据约定 v61](#数据约定-v61群里的话题)）；没写时网页说自己是 v61 或更新就显示。改了 10 秒内读到。
    - `direct`（可选，`true`）：连网页时不走环境变量里的 https 代理。机器能直连网页、代理又慢时打开（实测一台开发机经代理上传约 0.1 MB/s，直连 4–7 MB/s）；没写照环境变量走代理，和以前一样。改了 10 秒内读到。
    - 可选 `page_url`：你在浏览器里打开网页工作台的地址（`https://` 开头，例如 `https://<域名>/app/<应用 id>`）。写了它，菜单「看板」、置顶的「手上的事」和早晚汇总最后一行多一个「打开网页」；不写就没有，卡片和原来一样。
-2. 服务清单里设 `COVEY_WEB=1` 和 `COVEY_WEB_CONFIG=<上面那个文件>`，重新注册服务（见[配置 · 改开关三步](configuration.md#改开关三步)）。
+2. 服务清单里设 `COVEY_WEB_CONFIG=<上面那个文件>`（配好它即自动启用网页同步），重新注册服务（见[配置 · 调整部署参数](configuration.md#调整部署参数)）。
 3. **确认连上了**：一两分钟内网页上出现你私聊里最近的话题，“最后同步”的时间在走；在网页上对一个话题说一句，飞书的话题里出现这一轮。`bridge.log` 里没有 `web sync … failed`。
-4. 关掉：设 `COVEY_WEB=0` 重新注册。网页上已有的内容留着，只是不再更新。
+4. 关掉：用 `covey_service.py unset` 去掉 `COVEY_WEB_CONFIG` 重新注册。网页上已有的内容留着，只是不再更新。
 
 开着时 Bridge 里多五条后台线程：`web-push`（快看：推在跑、等你、刚结束的话题）、`web-pass`（全量：一轮轮补读其余话题）、`web-inbox`（取网页上的操作，交给各自的车道执行）、`web-touch`（网页刚操作过的话题马上单独推）和 `web-reread`（快看读某个话题卡在网络盘上时，换个线程重读它）；没开时没有线程、没有请求，行为和没有这个功能时一样。
 
@@ -49,17 +49,17 @@
 不想依赖外面的网页应用时，网页也可以跑在同一台机器上：Manager 拉起一个只监听 `127.0.0.1` 的 Node 进程，Covey 通过回环地址（`http://127.0.0.1:端口/openapi`）和它说话。构建产物和部署说明在 `web/deploy/selfhost/README.md`。Covey 一侧：
 
 1. 构建网页：`bash web/deploy/selfhost/build.sh /absolute/path/to/covey-web`（把 `web/` 拷到那个目录、`npm ci`、构建，打印 `dist-selfhost` 的路径；详见 `web/deploy/selfhost/README.md`）。
-2. 备好密钥和配置：`python3 -B -m covey.service.web_selfhost --dir /absolute/path/to/covey-web/dist-selfhost`（可加 `--port`、`--data-root`、`--page-url`）。它在数据根的 `web/` 下生成开放接口密钥文件（权限 600，已存在不覆盖）和 `web.json`（`base_url` 为 `http://127.0.0.1:18650/openapi`，`page_url` 默认 `http://127.0.0.1:18650/`：飞书卡片「打开网页」打开的地址；从别的设备访问时用 `--page-url` 换成那边能打开的地址，已有的 `page_url` 不给参数时保留），并打印要设的开关。
-3. 服务清单里设打印出来的 `COVEY_WEB=1`、`COVEY_WEB_CONFIG`、`COVEY_WEB_SELFHOST=1`、`COVEY_WEB_SELFHOST_DIR`（端口不是默认的再设 `COVEY_WEB_SELFHOST_PORT`），重新注册服务。
+2. 备好密钥和配置：`python3 -B -m covey.service.web_selfhost --dir /absolute/path/to/covey-web/dist-selfhost`（可加 `--port`、`--data-root`、`--page-url`）。它在数据根的 `web/` 下生成开放接口密钥文件（权限 600，已存在不覆盖）和 `web.json`（`base_url` 为 `http://127.0.0.1:18650/openapi`，`page_url` 默认 `http://127.0.0.1:18650/`：飞书卡片「打开网页」打开的地址；从别的设备访问时用 `--page-url` 换成那边能打开的地址，已有的 `page_url` 不给参数时保留），并打印要设的部署参数。
+3. 服务清单里设打印出来的 `COVEY_WEB_CONFIG` 和 `COVEY_WEB_SELFHOST_DIR`（设了 `COVEY_WEB_SELFHOST_DIR` 即自动启用自托管进程；端口不是默认的再设 `COVEY_WEB_SELFHOST_PORT`），重新注册服务。
 4. Manager 之后拉起 `node <COVEY_WEB_SELFHOST_DIR>/server/selfhost/main.js`（`node` 按服务清单的 `PATH` 找），环境变量 `COVEY_WEB_HOST=127.0.0.1`、`COVEY_WEB_PORT`、`COVEY_WEB_DB_DIR=<数据根>/web/db`、`COVEY_WEB_KEY_FILE=<数据根>/web/web-openapi.key`；挂了按服务的退避（5 秒到 5 分钟）重启，Manager 退出时整组回收（Manager 被强杀时，网页进程发现父进程不在了几秒内自己退出，不占着端口），日志在 `<数据根>/web/logs/selfhost.log`（超过 10 MB 轮转）。机器上要有 `node`，找不到只在 `manager.log` 记一次、之后照退避重试。
 
-`base_url` 只接受 `https://`，唯一的例外是本机回环的 `http://127.0.0.1`、`http://localhost`、`http://[::1]`（可带端口）；其他 `http://` 一律拒绝，密钥不会走明文发到别的机器（早先的版本也收任意 `http://`；升级后这种配置读不进来，同步停住、日志里写明原因，改成 `https://` 即可）。要从别的设备访问，用下一节的公网直连，或在前面放自己的反向代理（也可以用 ssh 转发、Tailscale）并用 `https://`，写在 `page_url` 里；回环端口本身不要对外开。没设 `COVEY_WEB_SELFHOST` 时 Manager 不起线程、不起进程。
+`base_url` 只接受 `https://`，唯一的例外是本机回环的 `http://127.0.0.1`、`http://localhost`、`http://[::1]`（可带端口）；其他 `http://` 一律拒绝，密钥不会走明文发到别的机器（早先的版本也收任意 `http://`；升级后这种配置读不进来，同步停住、日志里写明原因，改成 `https://` 即可）。要从别的设备访问，用下一节的公网直连，或在前面放自己的反向代理（也可以用 ssh 转发、Tailscale）并用 `https://`，写在 `page_url` 里；回环端口本身不要对外开。没设 `COVEY_WEB_SELFHOST_DIR` 时 Manager 不起线程、不起进程。
 
 ### 公网直连（自带 HTTPS）
 
 要从别的设备直接打开，不想另搭反向代理时，网页进程可以自己在公网端口上听 HTTPS。本机回环的 HTTP 照旧一直开（Covey 同步靠它）。
 
-1. 备好密钥和配置时加 `--public`：`python3 -B -m covey.service.web_selfhost --dir /absolute/path/to/covey-web/dist-selfhost --public 203.0.113.10`（地址可以是 IPv4、IPv6、域名，逗号分隔写几个；`--public auto` 在终端里用本机的公网地址问一次确认，非终端要写明；端口用 `--public-port`，默认 18443；监听地址 `--bind`，默认 `0.0.0.0`）。命令会多打印要设的开关 `COVEY_WEB_SELFHOST_PUBLIC`（端口、监听地址不是默认时另设 `COVEY_WEB_SELFHOST_PUBLIC_PORT`、`COVEY_WEB_SELFHOST_BIND`），把 `page_url` 写成 `https://<第一个地址>:<端口>/`（IPv6 自动加方括号）；`--page-url` 优先。
+1. 备好密钥和配置时加 `--public`：`python3 -B -m covey.service.web_selfhost --dir /absolute/path/to/covey-web/dist-selfhost --public 203.0.113.10`（地址可以是 IPv4、IPv6、域名，逗号分隔写几个；`--public auto` 在终端里用本机的公网地址问一次确认，非终端要写明；端口用 `--public-port`，默认 18443；监听地址 `--bind`，默认 `0.0.0.0`）。命令会多打印要设的部署参数 `COVEY_WEB_SELFHOST_PUBLIC`（端口、监听地址不是默认时另设 `COVEY_WEB_SELFHOST_PUBLIC_PORT`、`COVEY_WEB_SELFHOST_BIND`），把 `page_url` 写成 `https://<第一个地址>:<端口>/`（IPv6 自动加方括号）；`--page-url` 优先。
 2. 在防火墙和云服务器的安全组里放行命令打印的 TCP 端口。
 3. 证书：不给就用网页进程生成的自签证书（`<数据根>/web/tls/`，EC P-256，有效期 397 天，名字写进 SAN，30 天内到期或地址变了会重建）。命令在构建产物里有 `server/selfhost/tls-cli.js` 时会先生成并打印指纹。浏览器第一次会警告“不安全”：核对页面的证书指纹和命令打印的一致，点“高级”→“继续访问”。有域名和证书时用 `--tls-cert`、`--tls-key`（绝对路径，一起给）换成自己的，浏览器就不会警告。网页不发 HSTS，所以自签证书能点“继续访问”。
 4. 重新注册服务，Manager 拉起带公网监听的网页进程（设置变了会重启它）。证书准备不了时只记日志、不开公网监听，回环照常，体检会说原因。
@@ -68,7 +68,7 @@
 
 ### 体检
 
-开了 `COVEY_WEB_SELFHOST=1` 的运行中的服务，`covey_doctor.py` 里多一行自托管网页（JSON 报告里是该服务的 `web_selfhost`；没开时没有这一项、不发请求）：构建产物在不在、`node` 在不在服务的 `PATH` 里、密钥文件在且权限 600、`web.json` 的 `base_url` 指向本机这个端口、回环的 `/healthz` 通不通；公网模式再看公网监听起没起来、证书和私钥在不在（私钥只看权限、不读内容）、证书 30 天内会不会过期、SAN 盖没盖住地址、公网端口连不连得上（从本机连，防火墙和安全组放行没有，只能从外面试）。正常时一行 `✓ 自托管网页在运行：本机 …，公网 https://…:18443/（自签证书到 YYYY-MM-DD）`，有问题每条一行 `✗` 或 `!` 加“下一步”。它不让服务变 degraded，也不影响退出码；设置卡的「诊断」标签不变。
+配了 `COVEY_WEB_SELFHOST_DIR` 的运行中的服务，`covey_doctor.py` 里多一行自托管网页（JSON 报告里是该服务的 `web_selfhost`；没配时没有这一项、不发请求）：构建产物在不在、`node` 在不在服务的 `PATH` 里、密钥文件在且权限 600、`web.json` 的 `base_url` 指向本机这个端口、回环的 `/healthz` 通不通；公网模式再看公网监听起没起来、证书和私钥在不在（私钥只看权限、不读内容）、证书 30 天内会不会过期、SAN 盖没盖住地址、公网端口连不连得上（从本机连，防火墙和安全组放行没有，只能从外面试）。正常时一行 `✓ 自托管网页在运行：本机 …，公网 https://…:18443/（自签证书到 YYYY-MM-DD）`，有问题每条一行 `✗` 或 `!` 加“下一步”。它不让服务变 degraded，也不影响退出码；设置卡的「诊断」标签不变。
 
 ### 备份与恢复
 
@@ -512,7 +512,7 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
 - **页面上一件事只说一遍**：不能升级时顶上写“现在不能更新”，原因只在下面红字里说一次（「检查更新」的回执只写“已检查：现在不能更新”，「全部更新」不能点的原因只在悬停提示里）；办成了的回执不另写。网页只在有更新、在更新时说网页会不会跟着更新。条目里不带本机路径：安装器话里的绝对路径换成最后一段（`no_paths`），日志写成数据根下的相对位置（`log_name`）。
 - 这条操作走自己的车道，查的这一两分钟不挡设置、开新话题这些。
 - 只有核心、在 git 检出里 `./install` 装的部署，安装器和 `scripts/upgrade.sh` 写一份用 `scripts/upgrade.sh --status --json` 和 `scripts/upgrade.sh` 的 `upgrade.json`（`by` 是 `covey`；不覆盖扩展写的），自托管网页跟着升级，见 [deploy.md 日常升级](deploy.md#日常升级)。
-- 网页上的查和升级，与[定时自动升级](deploy.md#定时自动升级)（`COVEY_AUTO_UPGRADE`，`app/panels/auto_upgrade.py`）用的是同一个升级器（`self_upgrade.shared`），同时只查一次；定时升级起的那次在 `run.json` 里 `by` 是 `auto`，日志在 `deploy-runs/<时间>-auto/`。
+- 网页上的查和升级，与[定时自动升级](deploy.md#定时自动升级)（网页设置「更新」里的时间，`app/panels/auto_upgrade.py`）用的是同一个升级器（`self_upgrade.shared`），同时只查一次；定时升级起的那次在 `run.json` 里 `by` 是 `auto`，日志在 `deploy-runs/<时间>-auto/`。
 
 ### 账号与额度
 
@@ -526,7 +526,7 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
 - **来源那一行的平均**（网关、外接来源折起来时；网关展开也有）：每列是“这一池现在还能用多少”——能用的号按这一列的剩余，用不了的号（用完、冷却、暂停、要重新登录、到期）按 0，读不到的号（含已重置还没有新读数的）不算，加起来除以算进去的号数；时刻那里写“N 个号平均”，悬停写算式（“（100+44+80+0+73+25）÷ 6 ≈ 54%”）、谁按 0 算、谁没算。两列同一个口径：周额度用完的号不能在 5 小时那列当 100% 算。组名旁“k/n 个能用”悬停列出用不了的号和原因。来源整份太旧时平均也写“—”。表头“5 小时剩余”“周剩余”悬停说这些口径。
 - **侧栏**：只在某个来源 `low`（见底）或有号要重新登录时，侧栏搜索框下多一行，点了到这一页；否则不出现。侧栏收起成窄条时，同样的条件下同一位置是一个带红点的小图标（悬停是那一行的字，点了也到这一页），不占底部「设置」和深浅色图标的位置。设置里的「账号与额度」标签只在 `ops` 有 `quota_refresh`、条目里有来源时出现。
 - **刷新**：Bridge 收到后先看 `<状态目录>/quota/refresh.json`：5 分钟内刚开始过一次就回“刚查过（HH:MM）…”，什么都不重读（回执之前仍重新推一次条目）；否则记下开始时刻，在 `quota-refresh` 线程里两边同时读：一边 `quota_sources.refresh(force=True)`（各来源同时读），一边 `probe_accounts(which="all")`（各个号的 `/usage` 同时查）再写 agy 的快照；回执立刻回“开始重新读取…”。哪一边读完就由这个线程自己把条目推给网页（`push_quota`，不等推送线程下一步），最多等 90 秒（`REFRESH_LIMIT`）就在 `refresh.json` 记结束时刻、条目的 `refresh.busy` 变回 false，还没读完的那边接着读，读到的由推送线程照常推。读的时候页面按钮锁着。同一个 Covey 只有一份冷却。agy 的 `/usage` 是唯一会去问备用号的，所以只在用户点的时候问。
-- **飞书提醒**（`app/panels/quota_notice.py`，`quota_watch` 线程每分钟看一次）：一个来源一个能用的号都没有了（带最早恢复时刻）、有号要重新登录，两种，各说一次，一两句加「去网页看」的链接（`page_url` 加 `/settings/quota`）。说过的记在 `<状态目录>/quota/notices.json`，那件事不成立了就忘掉，再出现算新的；一个状态目录的第一次只记下现状、不说；夜里按 `COVEY_QUIET_HOURS` 不发也不记，早上把还成立的合成一条发。
+- **飞书提醒**（`app/panels/quota_notice.py`，`quota_watch` 线程每分钟看一次）：一个来源一个能用的号都没有了（带最早恢复时刻）、有号要重新登录，两种，各说一次，一两句加「去网页看」的链接（`page_url` 加 `/settings/quota`）。说过的记在 `<状态目录>/quota/notices.json`，那件事不成立了就忘掉，再出现算新的；一个状态目录的第一次只记下现状、不说；夜里按免打扰时段（网页设置「常规」或早晚汇总时间）不发也不记，早上把还成立的合成一条发。
 
 ### 数据约定 v43：记忆中心与仓库
 
@@ -601,7 +601,7 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
 
 ### 数据约定 v46：常用路径与设备
 
-设置页「仓库」改叫「常用路径」（页的键还是 `repos`），收普通目录和设备上的路径；后来这两页并进「记忆」的「路径与设备」（`/settings/memory/paths`），再后来挪进设置的「工作空间」（`/settings/workspace`，旧地址带着参数跳过去），设置页不再画，`/settings/repos`、`/settings/workspace`、`/settings/nodes`、`/settings/devices` 跳过去，数据契约不变；「设备」页把 `devices.json`（[配置 · 多设备](configuration.md#多设备开发中默认关)）和监控节点并成一行一台，在网页上增删改、体检。新字段都可选，旧网页不认就照旧画；新网页遇到旧 Covey（没有 `kind`、`device`、`rows`）照旧画仓库表和节点列表。代码在 `app/web/web_settings.py`（`repos`、`add_repo`）、`app/web/web_panels.py`（`nodes_tab`、`device_rows`、`device_add` 等），前端 `web/client/src/cv/Workspace.tsx` 的「本机与设备」（`MachineCard.tsx`、`PathRows.tsx`，纯函数 `workspace.ts`、`pathsDevices.ts`、`reposPage.ts`、`devicesPage.ts`，单测 `npm run test:workspace`、`test:paths`、`test:repos`、`test:devices`），服务端校验 `workbench.memory-edit.ts` 的 `reposSettingsError`、`devicesSettingsError`。
+设置页「仓库」改叫「常用路径」（页的键还是 `repos`），收普通目录和设备上的路径；后来这两页并进「记忆」的「路径与设备」（`/settings/memory/paths`），再后来挪进设置的「工作空间」（`/settings/workspace`，旧地址带着参数跳过去），设置页不再画，`/settings/repos`、`/settings/workspace`、`/settings/nodes`、`/settings/devices` 跳过去，数据契约不变；「设备」页把 `devices.json`（[配置 · 多设备](configuration.md#多设备)）和监控节点并成一行一台，在网页上增删改、体检。新字段都可选，旧网页不认就照旧画；新网页遇到旧 Covey（没有 `kind`、`device`、`rows`）照旧画仓库表和节点列表。代码在 `app/web/web_settings.py`（`repos`、`add_repo`）、`app/web/web_panels.py`（`nodes_tab`、`device_rows`、`device_add` 等），前端 `web/client/src/cv/Workspace.tsx` 的「本机与设备」（`MachineCard.tsx`、`PathRows.tsx`，纯函数 `workspace.ts`、`pathsDevices.ts`、`reposPage.ts`、`devicesPage.ts`，单测 `npm run test:workspace`、`test:paths`、`test:repos`、`test:devices`），服务端校验 `workbench.memory-edit.ts` 的 `reposSettingsError`、`devicesSettingsError`。
 
 - **常用路径页**（`settings.repos`）：每条多 `kind`（`git` 仓库、`dir` 目录）和 `device`（设备别名，本机是空串；`tail` 是设备上的路径）；页上多 `devices`（能在上面加路径的设备：`devices.json` 里有 ssh 的，`{alias, title, access}`，多设备没开是空）。页签的字是 `常用路径`。网页按「在哪」（全部、本机、各台设备）和「类型」（全部、仓库、目录，两种都有才画）筛；目录和设备上的路径写法固定是原地改，下拉不能改。
 - **`repos_add`** 多一个可选 `device`（别名）：带了就是那台设备上的绝对路径，由设备查（至多 5 秒），也可以不带 `device`、直接把 `path` 写成 `别名:/绝对路径`。本机的路径不再要求有 `.git`：有就是仓库，没有就是目录。`repos_set` 把目录或设备上的路径改成 `worktree` 写法时回 failed。
@@ -693,11 +693,11 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
 
 ### 数据约定 v63：周期任务的条件满足时
 
-周期任务多一种规则“条件满足时”（Covey 开着 `COVEY_REVISIT_CHECKS` 时才有，见[使用指南 · 周期任务](usage.md#周期任务)）：每隔几分钟跑一条检查命令，从不满足变成满足时起管家一轮。代码在 `core/schedules.py`（`CHECK`、`check_of`）、`app/panels/schedules.py`（`check_view`、`found`）；网页在 `web/shared/schedules.ts`、`web/client/src/cv/schedules.ts`、`SchedulesPage.tsx`、`web/server/modules/workbench/workbench.schedules.ts`（`checkOf`）。
+周期任务多一种规则“条件满足时”（见[使用指南 · 周期任务](usage.md#周期任务)）：每隔几分钟跑一条检查命令，从不满足变成满足时起管家一轮。代码在 `core/schedules.py`（`CHECK`、`check_of`）、`app/panels/schedules.py`（`check_view`、`found`）；网页在 `web/shared/schedules.ts`、`web/client/src/cv/schedules.ts`、`SchedulesPage.tsx`、`web/server/modules/workbench/workbench.schedules.ts`（`checkOf`）。
 
 - **规则**：`rule.every` 多 `check`，这时 `at` 是空串、`days` 是 `[]`、`hours` 是 0，多 `minutes`（检查间隔，1–1440 分钟）；`rule_text` 写“条件满足时（每 5 分钟查一次）”，`next_at` 是下一次检查的时刻。
 - **条目**：`rule.every` 是 `check` 的条目多 `check`：`{run, run_text, when, cwd, errors, last}`，`run` 是参数列表（不经 shell），`run_text` 是照 shell 写法拼成的一行，`when` 是 `ok`（退出码 0 算满足）或 `changed`（结果变了算满足），`errors` 是连着出错几次，`last` 是最近一次检查 `{at, found: met|not|error, said}`，没查过是 `{}`（网页服务端理成 `null`）。连着出错 3 次 Covey 停用它，`paused_why` 写原因。
-- **limits**：多 `check`（布尔）：Covey 开着条件检查时为真，表单才列“条件满足时”；正在改的那一条本来就是的照列。
+- **limits**：多 `check`（布尔）：新版本 Covey 固定为真，表单列“条件满足时”；旧 Covey 不推时按假处理，正在改的那一条本来就是的照列。
 - **发件 `schedule_save`**：多可选的 `check`：`{run, when, cwd}`，`run` 是一行命令（Covey 照 shell 的写法拆成参数，有管道、分号、`&&`、重定向的不收）或参数列表，`when` 默认 `ok`，`cwd` 是绝对路径；规则是 `check` 时新建必带，改一条不带就沿用原来的命令；规则不是 `check` 时带了 Covey 回失败。网页服务端只核形状（一行 1–1000 字或 1–32 个字符串，`when`、`cwd` 的取值），能不能跑由 Covey 定。
 - **兼容**：都是可选字段。旧网页认不出 `check` 规则，照写 `rule_text`；旧 Covey 不推 `limits.check`，表单不列这一种。
 
@@ -712,7 +712,7 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
 
 ### 设置快照里的「能做什么」（`SettingsData.about`）
 
-设置快照（`settings` 条目，`SettingsData`）顶层新增可选字段 `about`，复用设置卡「诊断 → 能做什么」（`app/panels/about_panel.py` 的 `facts`）的结构，供网页 `/settings/about` 直接渲染机器的真实能力清单，不再需要把 24 项功能与 `COVEY_*` 环境变量塞在飞书卡片里：
+设置快照（`settings` 条目，`SettingsData`）顶层新增可选字段 `about`，复用设置卡「诊断 → 能做什么」（`app/panels/about_panel.py` 的 `facts`）的结构，供网页 `/settings/about` 直接渲染机器的真实能力清单，不再把整张功能清单塞在飞书卡片里：
 
 - **数据**：`about` 包含 `{host, harnesses, down, groups, features, extensions, state_dir}`。`groups` 为分组列表 `[[key, title], ...]`；`features` 每项为 `{name, group, good, on, line, switch}`；`state_dir` 只带末尾一段（`tail(..., PATH_SIZE)`，同常用路径，不传本机完整路径）。
 - **读取与容错**：作为 `WebSettings` 的可选块随快照构建（和 `launch` 一样读不到时整块省略，不写 `{"error"}`）；不是卡片页签，不进 `tabs`。
@@ -766,9 +766,9 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
 - **服务端透传与清理**：`ack` 校验 `data` 须为合法对象且不超过 `ACK_DATA_MAX_BYTES`（2 MiB，超限记为 `failed` 并附可读原因），暂存到该发件行的 `payload._data`；唤醒长轮询后在 `ack` 与 `upsert` 入口按 5 分钟节流异步清理 10 分钟前已消费的 `_data`（配部分索引避免全表扫）；`outboxOf` 等常规列表查询自动剥离 `_data` 并跳过 `steps_fetch` 行，仅 `GET /api/outbox/:opId` 经 `respond()` 流式返回经过整形的 `OutboxStatus.data`。
 - **前端体验与兼容**：点击「全部工具」或「加载全部 N 步」（含无用量指标但保留本地轨迹的较早轮次）后显示加载态并在客户端按 `topicKey:jobId` 轻量缓存（运行中 45 秒短 TTL 并与实时同步连续合并，遇 >80 步中间断层不跨断层拼接并静默重拉），叙事模式按总步骤预算分段展开并锚定视口；遇到旧版 Bridge（`settings.ops` 不含 `steps_fetch`）、本机离线或轨迹已清理时，平滑退回继续展示已同步步骤并给出温和提示。
 
-### 协作与三层记忆（契约，开发中）
+### 协作与三层记忆
 
-本节已实现（数据约定 v31），开关 `COVEY_COLLAB`（规则见[多参与者协作](architecture.md#多参与者协作开发中默认关)）。旧网页不认的字段和条目忽略；没带这些字段的操作和 v30 一样。**开关没开时**：不读 `collab/`，不推 `collab` 条目，一轮不带 `collab`，已推过的 `collab` 条目在下一次全量对时删掉；`say` 带了新字段也照单目标处理，要多选或引用协作的回 failed“协作没有打开（COVEY_COLLAB）”，`stop` 带了 `collab` 回 failed，**绝不**退成普通停止（那会停掉汇总方在跑的任务）。
+本节已实现（数据约定 v31），默认开启（规则见[多参与者协作](architecture.md#多参与者协作开发中默认关)）。旧网页不认的字段和条目忽略；没带这些字段的操作和 v30 一样。协作未启用或 Bridge 未装配 `collab` 部件时，不读 `collab/`、不推 `collab` 条目、一轮不带 `collab`，已推过的 `collab` 条目在下一次全量对时删掉；`say` 带了新字段也照单目标处理，要多选或引用协作的回 failed，`stop` 带了 `collab` 回 failed，**绝不**退成普通停止（那会停掉汇总方在跑的任务）。
 
 - **`say` 的三个可选字段**：
   - `payload.to`：点到的参与者（管家、负责人、话题的 `key`）的列表，按点的顺序；网页不从正文里的 @ 或 T 号猜收件人。

@@ -1,7 +1,7 @@
-"""网页设置页的设备和代答两页 (docs/web.md, COVEY_WEB=1; data contract v15): what app/web/web_settings.py pushes and changes for the
+"""网页设置页的设备和代答两页 (docs/web.md; data contract v15): what app/web/web_settings.py pushes and changes for the
 设置 card's 设备 tab (app/nodes/node_panel.py) and the bot menu's 代答 card (app/proxy/proxy_panel.py), through those panels' own code.
 
-- 设备 (shown with devices on, COVEY_DEVICES=1, or nodes there; data contract v46 ``rows``): devices.json and the node registry joined
+- 设备 (shown when devices or nodes are active; data contract v46 ``rows``): devices.json and the node registry joined
   by alias into one row a machine (``device_rows``: name, 用途, 可写 / 只读, its ssh and whether the last look reached it
   (``devices/<别名>/health.json``), its node's state, the last 体检 (``profile.json`` ``check``)); 添加 (checked first: the 体检 runs off
   the inbox and the device is written only when it passed; one without ssh is only watched), 改, 移除 (the entry out of devices.json,
@@ -462,6 +462,8 @@ def node_remove(ctx, panel, payload) -> str:
 
 # When a model row of 代答 takes effect (``when``, T970): new contact topics are bound to it, idle ones moved over (app/proxy/proxy.py sync_topics).
 PROXY_WHEN = "新联系人立即生效，已有对话空闲时切换"
+PROXY_REPLY_CHECK = "proxy_reply_check"
+REPLY_CHECK_OPTIONS = (("count", "仅记录，照常发送（默认）"), ("hold", "命中时先拦下，等你确认"), ("off", "关闭"))
 
 
 def proxy_tab(ctx, panel, row, limit) -> dict:
@@ -487,6 +489,11 @@ def proxy_tab(ctx, panel, row, limit) -> dict:
     def shown_rows(saved):
         return [{**row(each), "editable": True, "when": PROXY_WHEN}
                 for each in model_rows(saved, choices, panel.current(saved, choices), limit)]
+    check_mode = records.reply_check_mode(ctx.state_dir)
+    reply_check = {"key": "p_reply_check", "kind": PROXY_REPLY_CHECK, "label": "发前检查",
+                   "current": check_mode, "text": dict(REPLY_CHECK_OPTIONS).get(check_mode, check_mode),
+                   "options": [{"value": v, "text": t} for v, t in REPLY_CHECK_OPTIONS],
+                   "editable": True, "when": "下一条代答回复起生效"}
     return {"summary": " · ".join(["开着" if enabled else "关着", f"白名单 {len(contacts)} 个"] + ([f"暂停 {paused} 个"] if paused else [])),
             "enabled": enabled, "group": settings.get("group_name") or "", "login_ok": bool(enabled and seen and seen[0]),
             # T1001: ok, out (the sender's last +status said logged out) or unknown (off, or not checked yet).
@@ -496,6 +503,7 @@ def proxy_tab(ctx, panel, row, limit) -> dict:
             "problems": problems,
             # Every model row is the page's to change, through the card's ``pick`` (``proxy_change``), not the 设置 rows' EDITABLE.
             "rows": shown_rows(settings),
+            "reply_check": reply_check,
             **({"next": ahead} if (ahead := proxy_next(panel, settings, choices, shown_rows)) else {}),
             "contacts": [{"key": c["key"], "name": c.get("name") or "", "kind": kind_label(c), "paused": bool(c.get("paused")),
                           "from": groups.get(records.source_of(c) or "", "")} for c in contacts]}
@@ -583,6 +591,15 @@ def proxy_change(ctx, panel, payload) -> str:
             return proxy.commands.cmd_web_login(ctx)
         if op == "row":
             kind = payload.get("kind")
+            if kind == PROXY_REPLY_CHECK:
+                from covey.core import proxy as records
+                mode = records.parse_reply_check(payload.get("option"))
+                if mode is None:
+                    raise ValueError("发前检查选项不合法")
+                with records.LOCK:
+                    saved = records.read_settings(ctx.state_dir)
+                    records.write_settings(ctx.state_dir, {**saved, "reply_check": mode})
+                return "已保存：下一条代答回复起照这个来"
             if kind not in (cards.HARNESS, cards.PROVIDER, cards.TIER_MODEL, cards.TIER_BUDGET):
                 raise ValueError("没有这一行")
             words = panel.pick(ctx, kind, payload.get("option"))

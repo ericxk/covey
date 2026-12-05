@@ -525,7 +525,6 @@ DYNAMIC_ENV = {
     ("covey/core/ignored_env.py", "name"),  # ignored_env: IGNORED_ENV's, read only to name them.
     ("covey/service/manager.py", "spelling"),  # adopt_service_lock_root: COVEY_LOCK_ROOT's spellings it put there, taken out.
     ("covey/core/switches.py", "spelling"),  # shown: the spellings of KNOWN's names (each has its row), read from a manifest's environment.
-    ("covey/service/installer.py", "key"),  # default_switches: INSTALL_SWITCHES' literals, each with its own row.
     # A model gateway's variables are named by its configuration (core/gateways.py), not by the code.
     ("covey/core/gateways.py", "self.base_url_env"), ("covey/core/gateways.py", "variable"),
     ("covey/core/gateways.py", "self.key_file_env"),
@@ -867,16 +866,50 @@ def load_concepts():
     return concepts
 
 
+# Legacy feature-switch environment variables retained only during the step-2 test migration:
+# this set may only shrink, never grow.
+LEGACY_TEST_ONLY_ENV = frozenset({
+    "COVEY_BUTLER",
+    "COVEY_BUTLER_RULES",
+    "COVEY_BUTLER_TRACKS",
+    "COVEY_COLLAB",
+    "COVEY_DEVICES",
+    "COVEY_DISPATCH_CARD",
+    "COVEY_GROUP_CONTEXT",
+    "COVEY_KNOWLEDGE",
+    "COVEY_MEMORY",
+    "COVEY_MEMORY_LEARN",
+    "COVEY_PINNED_OVERVIEW",
+    "COVEY_PINNED_TOPICS",
+    "COVEY_PROJECTS",
+    "COVEY_PROJECT_ASK",
+    "COVEY_PROJECT_AUTOWAKE",
+    "COVEY_PROJECT_MEMORY",
+    "COVEY_PROJECT_TIDY",
+    "COVEY_PROJECT_TRIAGE",
+    "COVEY_PROJECT_UPGRADE",
+    "COVEY_REVISIT",
+    "COVEY_SCHEDULES",
+    "COVEY_TOPIC_FIRST",
+    "COVEY_WORKSPACE_GISTS",
+})
+
+
 class ConceptFreezeTest(unittest.TestCase):
     """AGENTS.md 概念清单: every setting, card button kind, Bridge tool, Harness, provider and glossary word of the core is
-    on tests/golden/concepts.json (scripts/concepts.py), so a new concept is added in sight, and in a 收敛期 (the list's
-    ``freeze``, none now) only with who allowed it."""
+    on tests/golden/concepts.json (scripts/concepts.py), and every non-system environment variable is classified in
+    ``env_categories`` so feature switches cannot creep back in."""
 
     def test_the_core_has_the_concepts_the_list_keeps_and_no_other(self):
         concepts = load_concepts()
         listed = concepts.load()
         text = concepts.report(listed, concepts.compare(listed, concepts.current()), concepts.frozen(listed))
         self.assertEqual(text, "", "\n" + text)
+
+    def test_legacy_test_only_env_list_never_grows(self):
+        concepts = load_concepts()
+        legacy = set(concepts.load().get("env_categories", {}).get("legacy_test_only", ()))
+        self.assertLessEqual(legacy, LEGACY_TEST_ONLY_ENV, f"do not add new legacy_test_only envs: {sorted(legacy - LEGACY_TEST_ONLY_ENV)}")
 
     def test_every_approved_concept_says_who_allowed_it_and_why(self):
         concepts = load_concepts()
@@ -888,9 +921,11 @@ class ConceptFreezeTest(unittest.TestCase):
     def test_in_the_freeze_write_refuses_a_new_concept_and_after_it_takes_it(self):
         concepts = load_concepts()
         listed = {"freeze": {"since": "2026-11-25", "until": "2026-12-09"},
-                  "concepts": {kind: ["old"] for kind in concepts.KINDS},
+                  "concepts": {kind: ["--old"] if kind == "settings" else ["old"] for kind in concepts.KINDS},
+                  "env_categories": {cat: [] for cat in concepts.ENV_CATEGORIES},
                   "approved": [{"kind": "tools", "name": "allowed", "by": "T1", "why": "w"}]}
-        now = {kind: ["old"] for kind in concepts.KINDS} | {"tools": ["allowed", "new", "old"], "terms": []}
+        now = ({kind: ["--old"] if kind == "settings" else ["old"] for kind in concepts.KINDS}
+               | {"tools": ["allowed", "new", "old"], "terms": []})
         self.assertTrue(concepts.frozen(listed, concepts.datetime.date(2026, 12, 9)))
         self.assertFalse(concepts.frozen(listed, concepts.datetime.date(2026, 12, 10)))
         diff = concepts.compare(listed, now)
@@ -903,6 +938,26 @@ class ConceptFreezeTest(unittest.TestCase):
         self.assertEqual([entry["name"] for entry in out["approved"]], ["allowed"])
         out, refused = concepts.written(listed, now, False)
         self.assertEqual((refused, out["concepts"]["tools"], out["approved"]), ([], ["allowed", "new", "old"], []))
+
+    def test_unclassified_env_var_is_refused_even_outside_freeze(self):
+        concepts = load_concepts()
+        listed = {
+            "concepts": {kind: ["COVEY_KEEP", "COVEY_OLD", "--flag"] if kind == "settings" else [] for kind in concepts.KINDS},
+            "env_categories": {cat: (["COVEY_KEEP", "COVEY_OLD"] if cat == "deploy" else []) for cat in concepts.ENV_CATEGORIES},
+            "approved": [],
+        }
+        now = {kind: ["COVEY_KEEP", "COVEY_NEW_SWITCH", "--flag", "--new-flag"] if kind == "settings" else [] for kind in concepts.KINDS}
+        diff = concepts.compare(listed, now)
+        self.assertEqual(diff["env_categories"]["unclassified"], ["COVEY_NEW_SWITCH"])
+        self.assertEqual(diff["env_categories"]["stale"], ["COVEY_OLD"])
+        msg = concepts.report(listed, diff, False)
+        self.assertIn("COVEY_NEW_SWITCH", msg)
+        self.assertIn("不要为功能新增环境变量开关", msg)
+        out, refused = concepts.written(listed, now, False)
+        self.assertEqual(refused, ["env:COVEY_NEW_SWITCH"])
+        self.assertNotIn("COVEY_NEW_SWITCH", out["concepts"]["settings"])
+        self.assertIn("--new-flag", out["concepts"]["settings"])
+        self.assertEqual(out["env_categories"]["deploy"], ["COVEY_KEEP"])
 
 class StandardLibraryTest(unittest.TestCase):
     """The core needs nothing but Python (pyproject.toml lists no dependencies) and CI installs nothing else: what a

@@ -21,7 +21,7 @@ def bridge_snapshot(runtime, workers):
     if connection.get('status') in {'stalled', 'disconnected', 'unresponsive'}:
         healthy = False
     availability = runtime.availability_health
-    transport = {'event_transport': 'sdk'} if ws_intake.enabled() else {}  # Only then: the default snapshot is unchanged.
+    transport = {'event_transport': 'sdk'} if ws_intake.active() else {}  # Only when SDK intake started.
     # The state directory's disk (core/storage_watch.py): a refused write, slow locks and reads, only when there are.
     storage = storage_watch.snapshot()
     channel = live.snapshot()  # The 本机实时通道 (app/turns/live.py), only when it is on: the default snapshot is unchanged.

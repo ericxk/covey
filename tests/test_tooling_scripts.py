@@ -735,25 +735,10 @@ class DeployExtensionTests(DeployFixture):
         self.assertEqual(code, 0, out)
         self.assertNotIn("shell_startup_env", out["pre"])
 
-    def test_the_switches_an_upgrade_turns_on_are_said(self):
-        from covey.core.switches import DEFAULTS
-        live = self.data / "releases" / "0123abcd"
-        (live / "covey" / "core").mkdir(parents=True)
-        (live / "covey" / "__init__.py").write_text("")
-        (live / "covey" / "core" / "__init__.py").write_text("")
-        (live / "covey" / "core" / "env.py").write_text("def has(name, environ=None):\n    return False\n")
-        kept = sorted(DEFAULTS)[:2]
-        (live / "covey" / "core" / "switches.py").write_text(f"DEFAULTS = {dict.fromkeys(kept, '1')!r}\n")
-        set_here = sorted(DEFAULTS)[2]
-        self.manifest({**runtime_environment(self.env), "LARK_BRIDGE_" + set_here.removeprefix("COVEY_"): "0"},
-                      self.args)
-        record = json.loads((self.services / "services" / "a.json").read_text())
-        record["command"][2] = str(live / "bin" / "covey_bridge.py")
-        (self.services / "services" / "a.json").write_text(json.dumps(record))
-        env = {**self.env, "LARK_BRIDGE_" + set_here.removeprefix("COVEY_"): "0"}
-        code, out = self.check("--allow-rollback", env=env)
+    def test_check_only_does_not_report_retired_switches_on(self):
+        code, out = self.check("--allow-rollback")
         self.assertEqual(code, 0, out)
-        self.assertEqual(out["pre"]["switches_on"], [name for name in sorted(DEFAULTS) if name not in kept + [set_here]])
+        self.assertNotIn("switches_on", out["pre"])
 
     def test_a_missing_checkout_or_commit_or_an_orphan_ext_commit_is_a_usage_error(self):
         code, out = self.check("--ext-repo", str(self.root / "nowhere"))

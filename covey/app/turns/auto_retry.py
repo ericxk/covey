@@ -41,7 +41,6 @@ from covey.app.turns.outbox import REDELIVER_LABEL, REDELIVER_NOTE, RETRY_NOTE, 
 from covey.cards.recovery import (FOLLOW_UP_NOTES, FOLLOW_UPS, OTHER_HARNESS, POLICY_STOP_LABEL, REPORT_NOTE, SWITCH_MODEL,
                                   failure_details, interrupted_summary, result_actions, result_note, retry_status, switch_route)
 from covey.core import gates
-from covey.core import env as cenv
 from covey.core import failure, turn_source
 from covey.core.harness import backend_capabilities
 from covey.core.jobs import find_job_record, job_key, select_job_records, update_job_record_if
@@ -53,7 +52,6 @@ from covey.core.topics import context_for_topic, message_topic, read_topic, topi
 CANCEL_KIND = "bridge_job_retry_cancel"
 RATE_LIMITED, INCOMPLETE, RESTARTED, SERVER_FAULT = "rate_limited", "incomplete", "restarted", "server_fault"
 QUOTA = "quota_exhausted"
-SWITCH = "COVEY_AUTO_RETRY_LONG"
 JITTER = 30  # Seconds at most added to every scheduled retry.
 RESET_AFTER = 60  # A retry at a limit's reset goes this long after it (and the jitter).
 MAX_RESET_WAIT = 6 * 3600  # A reset further off than this is not waited for on the clock: the ladder is.
@@ -138,8 +136,8 @@ class Planned(NamedTuple):
 
 
 def long_ladder() -> bool:
-    """Whether the long ladder, the fault kind, the resets and the jitter are on (COVEY_AUTO_RETRY_LONG, on unless 0)."""
-    return str(cenv.get(SWITCH, "1")).strip() != "0"
+    """长阶梯重试、临时故障重试、按重置点重试与随机抖动默认开启。"""
+    return True
 
 
 def delays_of(kind):

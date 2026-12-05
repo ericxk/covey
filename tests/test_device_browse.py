@@ -317,8 +317,7 @@ class OffTest(PickerCase):
     """With devices off nothing of this shows: the browser, the card and the cache key are the old ones."""
 
     def test_the_browser_stays_what_it_was_and_gpu1_colon_is_a_name_search(self):
-        for name in ("COVEY_DEVICES", "LARK_BRIDGE_DEVICES"):
-            self.assertNotIn(name, os.environ)
+        self.enterContext(mock.patch.dict(os.environ, {"COVEY_DEVICES": "0"}))
         self.prepare()
         (self.work / "gpu1:x").mkdir()
         self.picker.process(self.ctx, self.open_event)

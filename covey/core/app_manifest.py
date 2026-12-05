@@ -11,7 +11,7 @@ scripts.
 
 A scope that needs the tenant admin's review is never added unless asked (``review``): listed apart on
 the card, unticked. Nothing is removed but the stale floating-menu items (``STALE_MENU_KEYS``) and the four legacy
-menu slash commands when ``COVEY_MENU_SLASH_COMMANDS=0``: the app's other scopes, events, slash commands (including
+menu slash commands (``MENU_SLASH_KEYS``): the app's other scopes, events, slash commands (including
 ``/p`` and dynamic project shortcuts) and menu items stay.
 Standard library only.
 """
@@ -92,7 +92,6 @@ STALE_MENU_KEYS = {"manage_workspaces": "仓库", "redaction_dashboard": "脱敏
 # for ``command`` and rejects icons outside its AI/skill list (40000031); Chinese lives in ``description`` and ``i18n``.
 SLASH_ICON = "skill_outlined"
 SLASH_INVISIBLE = "\u200b\u200c\u200d\ufeff\u00a0"
-MENU_SLASH_ENV = "COVEY_MENU_SLASH_COMMANDS"
 MENU_SLASH_KEYS = frozenset({"weekly_usage", "digest_board", "proxy_settings", "bridge_settings"})
 
 
@@ -118,29 +117,26 @@ SLASH_COMMANDS = (
 
 
 def menu_slash_enabled(env=None) -> bool:
-    """Whether the four legacy menu slash commands (/usage, /board, /proxy, /settings) stay enabled."""
-    return env_flag(MENU_SLASH_ENV, True, env)
+    """四个旧菜单斜杠（/usage、/board、/proxy、/settings）已统一停用。"""
+    return False
 
 
 def slash_commands(env=None):
     """The slash commands this deployment registers, in panel order."""
     from covey.core import projects
 
-    menu = menu_slash_enabled(env)
     proxy = proxy_sender()
     proj = projects.enabled(env)
     return tuple(
         item for item in SLASH_COMMANDS
-        if (item.key not in MENU_SLASH_KEYS or menu)
+        if item.key not in MENU_SLASH_KEYS
         and (item.key != "proxy_settings" or proxy)
         and (item.key != "project_talk_picker" or proj)
     )
 
 
 def retired_slash_commands(env=None):
-    """Managed legacy menu slash commands to delete online when ``COVEY_MENU_SLASH_COMMANDS`` is off."""
-    if menu_slash_enabled(env):
-        return ()
+    """Managed legacy menu slash commands to delete online."""
     return tuple(item for item in SLASH_COMMANDS if item.key in MENU_SLASH_KEYS)
 
 

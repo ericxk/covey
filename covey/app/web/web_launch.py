@@ -1,4 +1,4 @@
-"""网页开新话题 (docs/web.md, COVEY_WEB=1; data contract v17 ``launch``): what the launch card offers a new topic of the
+"""网页开新话题 (docs/web.md; data contract v17 ``launch``): what the launch card offers a new topic of the
 owner's private chat, pushed for the page's chat box (``catalog``), and the page's ``launch`` that opens one with the choices made there
 (``launch``), started at once.
 

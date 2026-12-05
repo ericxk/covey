@@ -84,7 +84,7 @@ class SourceWatchTest(TopicFixture, unittest.TestCase):
         self.assertEqual([item.message_id for item in self.app.runtime.sources.snapshot()], ["om_a"])
 
     def test_nothing_is_watched_with_the_switch_off(self):
-        with mock.patch.dict("os.environ", {"COVEY_SOURCE_WATCH": "0"}):
+        with mock.patch("covey.app.steer.source_watch.enabled", return_value=False):
             self.receive("om_a", "one")
             self.assertEqual(self.watch.threads(), ())
         self.assertEqual(len(self.app.runtime.sources), 0)
@@ -313,7 +313,7 @@ class SourceWatchTest(TopicFixture, unittest.TestCase):
         self.assertEqual(len(again), 0)
 
     def test_nothing_is_written_with_the_switch_off(self):
-        with mock.patch.dict("os.environ", {"COVEY_SOURCE_WATCH": "0"}):
+        with mock.patch("covey.app.steer.source_watch.enabled", return_value=False):
             self.receive("om_a", "one")
         self.assertFalse((self.topic("om_a").state_dir / "source-book.json").exists())
 

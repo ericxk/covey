@@ -216,9 +216,8 @@ class IndexedStorageTest(unittest.TestCase):
         # listed once a minute. COVEY_LIST_SECONDS lists less often; a writer one of whose notes failed puts RELIST
         # before its next one, so a reader does not wait the whole interval for what the journal missed.
         from covey.core import store as store_module
-        self.assertEqual([store_module._list_seconds(raw) for raw in (None, "", "x", "0", "-5", "600")],
-                         [60.0] * 5 + [600.0])
-        self.assertEqual((store_module._index_seconds(60.0), store_module._index_seconds(600.0)), (30.0, 300.0))
+        self.assertEqual((store_module.LIST_SECONDS, store_module.INDEX_SECONDS, store_module.MARK_MISSES),
+                         (600.0, 300.0, True))
         self.assertFalse(store_module._record_name(store_module.RELIST))  # An older release skips the line.
         for marked in (True, False):
             with tempfile.TemporaryDirectory() as root, self.subTest(marked=marked):

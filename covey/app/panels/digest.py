@@ -1,4 +1,4 @@
-"""早晚汇总: at the times of day COVEY_DIGEST_TIMES lists (HH:MM, comma separated, Asia/Shanghai), one card
+"""早晚汇总: at the times of day configured in ``main-thread.json`` (``digest_times``, HH:MM, comma separated, Asia/Shanghai), one card
 at the top level of the owner's private chat listing what waits for the owner, what runs and what ended since the
 digest before (cards/digest.py). Unset or empty it is 09:30,21:30 (core/quiet_hours.py DIGEST_DEFAULT); off (or a value
 with no valid time) turns it off (docs/usage.md 早晚汇总): without a time there is no thread.
@@ -92,7 +92,6 @@ from covey.core.state import Unreadable, read_object, update_json, write_json
 from covey.core.statuses import RUNNING, TERMINAL
 from covey.core.topics import label_title
 
-ENV = "COVEY_DIGEST_TIMES"
 RECORD = "digest.json"
 ZONE = datetime.timezone(datetime.timedelta(hours=8))  # Asia/Shanghai, no summer time; no tz database needed.
 TICK = 30
@@ -128,10 +127,10 @@ def parse_times(raw, log=lambda _: None):
     return sorted(minutes)
 
 
-def configured(log=lambda _: None):
-    """The digest times COVEY_DIGEST_TIMES lists (``parse_times``; core/quiet_hours.py ``digest_times``: 09:30,21:30
-    unset), [] when it is ``off``: the digest is off."""
-    raw = quiet_hours.digest_times()
+def configured(log=lambda _: None, state_dir=None):
+    """The digest times main-thread.json lists (``parse_times``; core/quiet_hours.py ``digest_times``: 09:30,21:30
+    by default), [] when it is ``off``: the digest is off."""
+    raw = quiet_hours.digest_times(state_dir)
     return parse_times(raw, log) if raw else []
 
 
@@ -507,7 +506,7 @@ class Digest:
         lock."""
         now = time.time() if now is None else now
         last = read_object(record_path(ctx.state_dir, chat, RECORD)).get("last_slot")
-        view = collect(ctx.state_dir, chat, now, board_since(self.times(), now, last), now, board=dismissable(), asked=True)
+        view = collect(ctx.state_dir, chat, now, board_since(self.times(ctx.state_dir), now, last), now, board=dismissable(), asked=True)
         # Each block of the 看板 opens its topic (cards/board.py): the topic's applink, read outside any lock.
         # A 等你 row's opens the card it is acted on (core/board_read.py waits): the question card, the launch card.
         # The old ones' labels link through their ``url`` (cards/overview.py stale_line), plain for the band to lead with.
@@ -971,14 +970,12 @@ class Digest:
             return True
         return False
 
-    def times(self):
-        return configured(self.runtime.log)
+    def times(self, state_dir=None):
+        return configured(self.runtime.log, state_dir=state_dir)
 
     def threads(self):
-        """Its worker, only when COVEY_DIGEST_TIMES lists a time (app/unified.py worker_targets)."""
-        times = self.times()
-        return ((self.name, lambda ctx: every(self.runtime, TICK, self.tick, args=(ctx, times), isolate="digest")),
-                ) if times else ()
+        """Its worker, always started so web settings changes take effect without a restart (app/unified.py worker_targets)."""
+        return ((self.name, lambda ctx: every(self.runtime, TICK, self.tick, args=(ctx,), isolate="digest")),)
 
     def save(self, ctx, **fields):
         path = self.path(ctx)
@@ -986,8 +983,12 @@ class Digest:
             saved = read_object(path)
             write_json(path, {**saved, "schema_version": 1, **fields}, ensure_ascii=False)
 
-    def tick(self, ctx, times, now=None):
+    def tick(self, ctx, times=None, now=None):
         now = time.time() if now is None else now
+        if times is None:
+            times = self.times(ctx.state_dir)
+        if not times:
+            return
         record = read_object(self.path(ctx))
         last = record.get("last_slot")
         slot = due(times, now, last)

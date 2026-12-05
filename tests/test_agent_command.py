@@ -44,10 +44,8 @@ class WordsTest(unittest.TestCase):
                                                     {"tag": "img", "image_key": "img_1"}]]})
         self.assertEqual(agent_command.without_command("看下 /agents"), "看下 /agents")
 
-    def test_the_switch_is_off_unless_turned_on(self):
-        self.assertFalse(agent_command.enabled({}))
-        self.assertFalse(agent_command.enabled({agent_command.SWITCH: "0"}))
-        self.assertTrue(agent_command.enabled({agent_command.SWITCH: "1"}))
+    def test_agent_command_is_always_enabled(self):
+        self.assertTrue(agent_command.enabled({}))
 
     def test_stops_said_in_the_thread(self):
         for text in ("/stop", "/停止", "/停", "停", "停下。", "stop"):
@@ -183,9 +181,6 @@ class PlainPlanTest(unittest.TestCase):
 class OpenCase(UnifiedCase):
     def setUp(self):
         super().setUp()
-        switch = mock.patch.dict(os.environ, {agent_command.SWITCH: "1"})
-        switch.start()
-        self.addCleanup(switch.stop)
 
     def send(self, mid, content, **fields):
         """The owner's message ``mid`` through the Bridge, message details from the event alone."""
@@ -245,16 +240,12 @@ class OpenTest(OpenCase):
         self.assertIn(USAGE, self.said())
         self.assertEqual(self.queued(), [])
 
-    def test_with_the_switch_off_or_another_word_it_is_an_ordinary_message(self):
-        with mock.patch.dict(os.environ, {agent_command.SWITCH: "0"}):
-            self.send("om_o1", "/agent 看下日志")
-        self.assertFalse(agent_command.enabled({}))  # Unset is off too.
+    def test_another_word_is_an_ordinary_message(self):
         self.send("om_o2", "/agents 看下日志")
-        for mid in ("om_o1", "om_o2"):
-            self.assertFalse(agent_command.answer_only(self.ctx.state_dir, self.topic_of(mid)))
+        self.assertFalse(agent_command.answer_only(self.ctx.state_dir, self.topic_of("om_o2")))
         self.assertEqual(self.launch_cards(), 0)
-        self.assertEqual(self.cards_made(), 2)
-        self.assertEqual([job.message_id for job in self.queued()], ["om_o1", "om_o2"])
+        self.assertEqual(self.cards_made(), 1)
+        self.assertEqual([job.message_id for job in self.queued()], ["om_o2"])
 
     def test_a_message_in_its_thread_goes_on_quietly_without_the_command(self):
         self.send("om_a1", "/agent 提炼下今天的大事")
@@ -287,11 +278,10 @@ class OpenTest(OpenCase):
 
     def test_a_topic_marked_start_at_once_starts_with_no_launch_card_and_shows_its_task_card(self):
         from covey.core.topics import set_start_at_once
-        with mock.patch.dict(os.environ, {agent_command.SWITCH: "0"}):
-            app, target = self.app.topics.route(self.ctx, {"chat_id": "chat", "message_id": "om_x1"})
-            self.assertTrue(set_start_at_once(target.state_dir, target.topic_id))
-            self.assertFalse(set_start_at_once(target.state_dir, target.topic_id))  # Once.
-            self.send("om_x1", "看下日志")
+        app, target = self.app.topics.route(self.ctx, {"chat_id": "chat", "message_id": "om_x1"})
+        self.assertTrue(set_start_at_once(target.state_dir, target.topic_id))
+        self.assertFalse(set_start_at_once(target.state_dir, target.topic_id))  # Once.
+        self.send("om_x1", "看下日志")
         self.assertEqual(self.launch_cards(), 0)
         [job] = self.queued()
         self.assertFalse(job.card_deferred)  # An ordinary topic's turn: its task card as ever.
@@ -305,6 +295,20 @@ class OpenTest(OpenCase):
         self.assertIs(data["answer_only"], True)
         self.assertEqual(data["root_id"], "om_a1")
         self.assertTrue(data.get("model"))  # Bound as a launch card would have bound it.
+
+    def test_extension_taking_agent_command_yields_core_before_opening_a_topic(self):
+        seen = []
+
+        class FakeFeature:
+            def takes_agent_command(self, ctx, event, owner, *, bot_mentioned=False):
+                seen.append((owner, bot_mentioned, event.get("message_id")))
+                return True
+
+        self.app.extension_features = [FakeFeature()]
+        self.send("om_ext1", "/agent 交给扩展接管")
+        self.assertEqual(seen, [(True, False, "om_ext1")])
+        self.assertEqual(self.queued(), [])
+        self.assertEqual(self.topic_of("om_ext1"), "")
 
 
 if __name__ == "__main__":

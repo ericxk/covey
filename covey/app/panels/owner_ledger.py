@@ -23,13 +23,11 @@ import dataclasses
 from pathlib import Path
 
 from covey.core import board_read, owner_ledger, placement, triage
-from covey.core import env as cenv
 from covey.core.jobs import find_job_record
 from covey.core.owner_ledger import MIRROR, PROJECT, PROPOSAL, QUESTION, RESULT, START, STOP, STUCK, Entry
 from covey.core.store import directory_store
 from covey.core.text import cut
 
-SWITCH = "COVEY_LEDGER_RECONCILE"  # Seconds between two 对账 (unset: RECONCILE_EVERY; 0: none).
 RECONCILE_EVERY = 300
 START_WAIT = 90  # Seconds after the Bridge starts before the first 对账: the task runners it adopts settle first.
 GRACE = 180  # A card younger than this may still be on its way: not missing yet.
@@ -170,12 +168,8 @@ def ours(state, record) -> str:
 
 
 def every() -> int:
-    """Seconds between two 对账: COVEY_LEDGER_RECONCILE, RECONCILE_EVERY unset; 0 (or below): none."""
-    raw = str(cenv.get(SWITCH, "") or "").strip()
-    try:
-        return int(raw) if raw else RECONCILE_EVERY
-    except ValueError:
-        return RECONCILE_EVERY
+    """对账周期固定为 RECONCILE_EVERY（300 秒）。"""
+    return RECONCILE_EVERY
 
 
 class Reconcile:

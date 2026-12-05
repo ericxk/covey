@@ -339,17 +339,18 @@ class AboutTabTests(HubCase):
         return text_of(self.card())
 
     def test_it_says_what_is_on_and_how_to_get_what_is_not(self):
-        with mock.patch.dict(os.environ, {'COVEY_DIGEST_TIMES': '21:30,09:30', 'COVEY_MEMORY': '0', 'COVEY_KNOWLEDGE': '0'}):
+        with mock.patch.dict(os.environ, {'COVEY_MEMORY': '0', 'COVEY_KNOWLEDGE': '0'}):
             text = self.about()
         # Three groups by what the owner does with them (T647 D6), each line what it does for him first.
         work, safe, see = (text.index(title + '（开着 ') for title in ('交给它办事', '不断、不丢', '看得全、记得住'))
         self.assertLess(work, safe)
         self.assertLess(safe, see)
-        self.assertLess(see, text.index('到点在私聊发一张汇总卡（每天 09:30、21:30）'))
-        self.assertLess(see, text.index('没开：设 COVEY&#95;MEMORY=1 和 COVEY&#95;KNOWLEDGE=1'))
+        self.assertLess(see, text.index('到点在私聊发一张汇总卡（每天 09:30、21:30（网页设置可改））'))
+        self.assertIn('没开：当前未启用', text[see:])
         self.assertIn('Harness：', text)
         self.assertIn('没有启用扩展', text) if not about_panel.extensions.enabled() else None
-        self.assertIn('--state-dir ' + str(self.state).replace('_', '&#95;').replace('.', '&#46;'), text.replace('&#45;', '-'))
+        self.assertIn('核心功能已默认开启', text)
+        self.assertNotIn('COVEY&#95;MEMORY', text)
         self.assertNotIn('我本来想找你的事', text)  # 巡逻 is gone (T898).
         # Read only: the tab row's buttons and none of its own.
         self.assertEqual({v['kind'] for _, v in values(self.card())}, {TAB})
@@ -383,8 +384,8 @@ class AboutTabTests(HubCase):
     def test_it_lists_what_every_deployment_has_and_the_new_install_s_defaults(self):
         """T647 D6: 重启不打断, 换配置, 回退 and 限流后自动继续 were not listed; the 看板 ./install turns on read as off (only the
         digest's switch was read); 知识条目 was a feature of its own beside 记忆 (docs/glossary.md: one word, 记忆)."""
-        env = {'COVEY_DIGEST_TIMES': 'off', 'COVEY_REVISIT': '1', 'COVEY_MEMORY': '1',
-               'COVEY_KNOWLEDGE': '1'}
+        (self.state / 'main-thread.json').write_text(json.dumps({'digest_times': 'off'}))
+        env = {'COVEY_REVISIT': '1', 'COVEY_MEMORY': '1', 'COVEY_KNOWLEDGE': '1'}
         with mock.patch.dict(os.environ, env):
             rows = {row['name']: row for row in about_panel.features(about_panel.Probe(self.state, self.app.topics.apps,
                                                                                         self.app.runtime))}
@@ -399,7 +400,7 @@ class AboutTabTests(HubCase):
             self.assertTrue(row['good'], row['name'])  # What it does for him, on or off.
         with mock.patch.dict(os.environ, {'COVEY_MEMORY': '1', 'COVEY_KNOWLEDGE': '0'}):
             half = about_panel._memory(None)
-        self.assertEqual(half[:2], (True, '“记一下”的事还没开：设 COVEY_KNOWLEDGE=1'))
+        self.assertEqual(half[:2], (True, '知识条目未启用'))
 
     def test_without_claude_code_the_butler_runs_on_codex_and_without_any_it_says_how_to_get_one(self):
         """T664: no Harness named, no Claude Code: the butler runs on Codex (app/butler_harness.py); only with no Harness

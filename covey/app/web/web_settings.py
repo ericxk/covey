@@ -1,4 +1,4 @@
-"""网页工作台的设置页 (docs/web.md, COVEY_WEB=1; data contract v7 ``settings``): the 设置 card's tabs as one item the page
+"""网页工作台的设置页 (docs/web.md; data contract v7 ``settings``): the 设置 card's tabs as one item the page
 draws (``snapshot``), and the few changes the page may make (``change``, app/web/web_ops.py's ``settings``), both through the code the card
 itself draws and writes with. Nothing here is a second copy of a rule.
 
@@ -90,6 +90,7 @@ COARSE_SECONDS = 60  # WebSettings.stamps: a file that changes as the bot works 
 NOTE_LENGTH = cards.NOTE_LENGTH
 EDITABLE = frozenset({cards.TOPIC_HARNESS, cards.TOPIC_PROVIDER, cards.TOPIC_MODEL, cards.TOPIC_EFFORT,
                       cards.SUBAGENTS, cards.REPLY_DOC,
+                      cards.DIGEST_TIMES, cards.QUIET_HOURS, cards.AUTO_UPGRADE,
                       cards.HARNESS, cards.PROVIDER, cards.MODEL, cards.EFFORT, cards.COMPACT,
                       cards.ASSIST,
                       cards.ASSIST_PROVIDER, cards.ASSIST_MODEL, cards.ASSIST_EFFORT})
@@ -972,8 +973,12 @@ class WebSettings:
             self.env.runtime.log(f"web settings harness_next unreadable: {type(exc).__name__}")
             ahead = {}
         extensions = self.extensions(ctx)  # The extensions' own sections (v64): a page before it leaves them out.
+        reminders = rows_of([cards.digest_times_setting(settings), cards.quiet_hours_setting(settings)])
+        auto_upgrade = {**row(cards.auto_upgrade_setting(settings), True),
+                        "when": panel_rules.takes_effect(cards.AUTO_UPGRADE)}
         return {**found, "more": rows_of([cards.subagent_setting(settings)]) if sub else [],
                 "more_note": cards.SUBAGENT_NOTE if sub else "", "locked": cards.LOCKED if on else "",
+                "reminders": reminders, "auto_upgrade": auto_upgrade,
                 **({"next": ahead} if ahead else {}), **({"extensions": extensions} if extensions else {})}
 
     def harness_next(self, ctx, found, choices, chat) -> dict:
@@ -1173,6 +1178,12 @@ class WebSettings:
             raise ValueError(GONE)
         if kind in BUTLER_KINDS and not butler.enabled() and not projects.enabled():
             raise ValueError("管家没开，这一项现在不起作用")
+        if kind == cards.DIGEST_TIMES and butler_settings.parse_digest_times(option) is None:
+            raise ValueError("时间格式不对，请填逗号分隔的 24 小时制时间（如 09:30,21:30）或 off")
+        if kind == cards.QUIET_HOURS and butler_settings.parse_quiet_hours(option) is None:
+            raise ValueError("时段格式不对，请填起止时间（如 23:00-08:30）、留空跟随早晚汇总，或填 off")
+        if kind == cards.AUTO_UPGRADE and butler_settings.parse_auto_upgrade(option) is None:
+            raise ValueError("时间格式不对，请填 24 小时制时间（如 05:00）或留空关闭")
         return self.apply(ctx, kind, {"option": option})
 
     def change_untrust(self, ctx, payload) -> str:

@@ -60,12 +60,12 @@ def problems(text):
 
 class SwitchTest(unittest.TestCase):
     def test_only_one_turns_it_on_under_either_name(self):
+        self.assertTrue(devices.enabled({}))
         self.assertTrue(devices.enabled({"COVEY_DEVICES": "1"}))
         self.assertTrue(devices.enabled({"LARK_BRIDGE_DEVICES": "1"}))
-        self.assertTrue(devices.enabled({"COVEY_DEVICES": " 1 "}))
-        for value in ("", "0", "true", "yes", "2"):
+        self.assertTrue(devices.enabled({"COVEY_DEVICES": ""}))
+        for value in ("0", "off", "false", "no"):
             self.assertFalse(devices.enabled({"COVEY_DEVICES": value}), value)
-        self.assertFalse(devices.enabled({}))
         self.assertFalse(devices.enabled({"COVEY_DEVICES": "0", "LARK_BRIDGE_DEVICES": "1"}), "the new name wins")
 
     def test_the_file_is_the_one_named_or_devices_json_in_the_data_home(self):
@@ -83,7 +83,7 @@ class SwitchTest(unittest.TestCase):
             broken.write_text("this is not json")
             state = Path(temp) / "state"
             threads = threading.active_count()
-            environ = {"COVEY_DEVICES_FILE": str(broken), "COVEY_DATA_HOME": temp}
+            environ = {"COVEY_DEVICES": "0", "COVEY_DEVICES_FILE": str(broken), "COVEY_DATA_HOME": temp}
             with mock.patch.object(Path, "read_text", side_effect=AssertionError("a file was read")):
                 config = devices.load(environ)
                 self.assertFalse(config)

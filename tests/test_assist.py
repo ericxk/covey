@@ -216,7 +216,7 @@ class FollowedBudgetTest(Case):
             self.assertEqual(self.claude_asked, {"model": "opus", "effort": "xhigh"})  # The setting's comes first.
             self.setting(SETTINGS["claude"])
             self.call(topics, assist.TIDY)
-            self.assertEqual(self.claude_asked, {"model": "sonnet", "effort": ""})  # None named: the variable's.
+            self.assertEqual(self.claude_asked, {"model": "", "effort": ""})  # Retired env is ignored; uses Claude Code's own.
         self.call(topics, assist.TIDY)
         self.assertEqual(self.claude_asked, {"model": "", "effort": ""})  # Nothing: Claude Code's own.
         self.setting(butler_settings.AssistChoice(harness="claude", model="haiku", effort="low"))

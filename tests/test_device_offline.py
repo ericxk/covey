@@ -548,7 +548,7 @@ class ThreadTest(unittest.TestCase):
             self.addCleanup(patch.stop)
 
     def test_no_thread_while_the_switch_is_off(self):
-        with mock.patch.dict(os.environ, {"COVEY_DEVICES": "", "LARK_BRIDGE_DEVICES": ""}):
+        with mock.patch.dict(os.environ, {"COVEY_DEVICES": "0", "LARK_BRIDGE_DEVICES": "0"}):
             self.assertEqual(device_turns.Devices(self.runtime).threads(), ())
         with mock.patch.dict(os.environ, {"COVEY_DEVICES": "1"}):
             [(name, target)] = device_turns.Devices(self.runtime).threads()

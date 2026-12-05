@@ -127,10 +127,8 @@ class ProgressTest(unittest.TestCase):
         unknown = {"status": "running", "timings": {"backend_requested": NOW - 9000}}  # Nothing the monitor wrote.
         self.assertFalse(progress.progress(unknown, now=NOW)["maybe_stuck"])
 
-    def test_the_threshold_comes_from_the_environment(self):
-        for value, minutes in (("", 30), ("5", 5), ("0", 30), ("abc", 30), ("2000", 30), ("1440", 1440)):
-            with self.subTest(value):
-                self.assertEqual(progress.stuck_seconds({progress.STUCK_ENV: value}), minutes * 60)
+    def test_the_threshold_is_fixed_at_default_minutes(self):
+        self.assertEqual(progress.stuck_seconds({}), progress.STUCK_MINUTES * 60)
 
     def test_the_earlier_turns_are_the_done_ones_but_this(self):
         records = [{"job_id": 1, "status": "done", "timings": {"backend_requested": 0, "execution_finished": 600}},
@@ -276,7 +274,7 @@ class MonitorTest(unittest.TestCase):
 
     def test_the_card_is_told_once_when_it_may_be_stuck_and_once_when_it_moves_again(self):
         wall, told, updates = [NOW], [], []
-        with mock.patch.dict(os.environ, {progress.STUCK_ENV: "2"}):
+        with mock.patch.object(progress, "stuck_seconds", return_value=120):
             job, monitor = self.monitor(wall, stuck=told.append, updates=updates)
         monitor.tick()
         for seconds in (60, 119, 121, 150):
@@ -623,7 +621,7 @@ class BoardTest(unittest.TestCase):
         from covey.app.butler.butler import progress_words
         self.assertEqual(progress_words(running(), [], NOW), ["最近动静 2 分钟前在跑测试", "预计还要约 25 分钟"])
         self.assertEqual(progress_words(running(), [], NOW + 1200)[1], "第 3 步已做 22 分钟，此前平均每步约 9 分钟")
-        with mock.patch.dict(os.environ, {progress.STUCK_ENV: "1"}):
+        with mock.patch.object(progress, "stuck_seconds", return_value=60):
             self.assertEqual(progress_words(running(), [], NOW), ["可能卡住了（超过 1 分钟没有动静）"])
         self.assertEqual(progress_words(running(status="queued"), [], NOW), [])
 

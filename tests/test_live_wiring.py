@@ -202,7 +202,7 @@ class BridgeWriteTest(WiringCase):
 
 class OffTest(WiringCase):
     def test_off_no_socket_no_thread_and_the_runner_side_does_nothing(self):
-        os.environ.pop("COVEY_LIVE_CHANNEL")
+        os.environ.pop("COVEY_LOCK_ROOT")
         self.assertIsNone(live.start_hub(self.state, self.logs.append))
         self.assertEqual(self.logs, [])
         self.assertFalse(any(t.name in ("live-channel",) or t.name.startswith("store-follow-") for t in threading.enumerate()))
@@ -215,8 +215,7 @@ class OffTest(WiringCase):
     def test_asked_for_without_a_lock_root_it_says_so_and_stays_off(self):
         os.environ.pop("COVEY_LOCK_ROOT")
         self.assertIsNone(live.start_hub(self.state, self.logs.append))
-        self.assertEqual(len(self.logs), 1)
-        self.assertIn("COVEY_LOCK_ROOT", self.logs[0])
+        self.assertEqual(self.logs, [])
 
     def test_a_socket_a_dead_bridge_left_is_taken_over(self):
         hub = self.start()

@@ -424,7 +424,7 @@ class BackTest(Case):
         self.assertNotIn("交回 T12", kwargs.get("content", ""))
         self.assertIsNone(asks.wanted({asks.FIELD: {"ask": "x", "back": "yes"}}).get("back"))
         self.assertIn(asks.BACK_RULE, asks.rule())
-        with mock.patch.dict(os.environ, {turn_source.SWITCH: ""}):
+        with mock.patch.dict(os.environ, {turn_source.SWITCH: "0"}):
             self.assertNotIn(asks.BACK_RULE, asks.rule())
             self.assertNotIn("Bridge 会把结论交回", asks.butler_prompt("t", "T12", "", back=True))
 

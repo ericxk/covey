@@ -1364,9 +1364,9 @@ def settings_cards():
         # 诊断 (cards/doctor_card.py): service/doctor.py's report in words, read-only; one where every part needs a look.
         "doctor": doctor_card("c" * 24, view, summarize(doctor_report(), "k1", FROZEN - 300),
                               top=[tab_row("doctor", "c" * 24, tabs + ["doctor"])]),
-        # The switches the service has set (core/switches.py), a row of its own after the service's.
+        # The deployment settings the service has set (core/switches.py), a row of its own after the service's.
         "doctor_switches": doctor_card("c" * 24, view, summarize(doctor_report(switches=[
-            ["COVEY_BUTLER_TRACKS", "1"], ["COVEY_DIGEST_TIMES", "09:30,21:30"], ["COVEY_WEB_CONFIG", "已设"]]), "k1", FROZEN - 300),
+            ["COVEY_MAX_WORKERS", "6"], ["COVEY_FEISHU_DIRECT", "0"], ["COVEY_WEB_CONFIG", "已设"]]), "k1", FROZEN - 300),
                                        top=[tab_row("doctor", "c" * 24, tabs + ["doctor"])]),
         # Claude Code keeps few days of sessions (core/claude_retention.py): to know, with the fix; and fine at 90 days or more.
         "doctor_cleanup_low": doctor_card("c" * 24, view, summarize(doctor_report(claude_cleanup={
@@ -1443,17 +1443,13 @@ def about_tab_cards():
     from covey.cards.settings_hub import tab_row
     from covey.cards.welcome import BUTLER_WORDS, NO_CLAUDE
 
-    off = {"早晚汇总": "设 COVEY_DIGEST_TIMES=09:30,21:30（按北京时间）", "手上的事": "设 COVEY_PINNED_OVERVIEW=1",
-           "同时做几件事": "设 COVEY_BUTLER_TRACKS=1（要有管家）", "派发卡": "设 COVEY_DISPATCH_CARD=1",
-           "代答": "要一个带代答发送器的扩展（核心没有），再设 COVEY_PROXY_PROFILE",
-           "新话题带上最近话题的要点": "设 COVEY_WORKSPACE_GISTS=3（话题要点要整理专项开着才会写）",
-           "网页工作台": "要一个配套的网页应用，再设 COVEY_WEB=1 和 COVEY_WEB_CONFIG", "历史搜索": "设 COVEY_HISTORY_CMD=搜索命令的绝对路径",
-           "设备与机器状况": "设 COVEY_NODE_LISTEN=设备能连进来的监听地址"}
-    details = {"管家": ("", "COVEY_BUTLER"), "专项": ("", "COVEY_PROJECTS"),
-               "看板": ("", "COVEY_BOARD"), "记忆": ("", "COVEY_MEMORY、COVEY_KNOWLEDGE"),
-               "负责人自己往下推": ("", "COVEY_PROJECT_AUTOWAKE 等四个"), "限流后自动继续": ("", "COVEY_AUTO_RETRY_LONG")}
+    off = {"早晚汇总": "在网页「设置」→「模型」开启或设置时间",
+           "代答": "需要带代答发送器的扩展，并在部署里配好 COVEY_PROXY_PROFILE",
+           "网页工作台": "运行 ./install --web 自托管，或配好 COVEY_WEB_CONFIG 启用",
+           "历史搜索": "在部署里配好 COVEY_HISTORY_CMD（历史搜索命令路径）启用",
+           "设备与机器状况": "在部署里配好 COVEY_NODE_LISTEN 启用"}
     features = [{"name": name, "group": group, "good": good, "on": name not in off,
-                 "line": off.get(name) or details.get(name, ("", ""))[0], "switch": details.get(name, ("", ""))[1]}
+                 "line": off.get(name, ""), "switch": ""}
                 for name, group, good, _ in FEATURES]
     view = {"host": "devbox", "harnesses": ["Claude Code", "Codex"], "down": [["Codex", "没登录"]],
             "groups": [list(group) for group in GROUPS], "features": features, "extensions": [], "state_dir": "/absolute/state"}

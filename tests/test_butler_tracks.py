@@ -30,7 +30,7 @@ from covey.core.topics import remember_topic_message
 
 CHAT = "oc_dm"
 OTHER_CHAT = "oc_other"
-CLEAN = {butler_tracks.ENV: "0", "LARK_BRIDGE_MAIN_TRACKS": "0", butler_tracks.MAX_ENV: "", "LARK_BRIDGE_MAIN_TRACKS_MAX": ""}
+CLEAN = {butler_tracks.ENV: "0", "LARK_BRIDGE_MAIN_TRACKS": "0"}
 
 
 class Env(unittest.TestCase):
@@ -94,15 +94,8 @@ class SwitchTest(Env):
         with mock.patch.dict(os.environ, {"LARK_BRIDGE_MAIN_TRACKS": "0", butler_tracks.ENV: "1"}):
             self.assertTrue(butler_tracks.enabled())
 
-    def test_the_limit_is_3_unset_or_unreadable_and_held_to_2_to_4_otherwise(self):
+    def test_the_limit_is_fixed_at_3(self):
         self.assertEqual(butler_tracks.limit(), 3)
-        for value, wanted in (("", 3), ("x", 3), ("2.5", 3), ("3", 3), ("2", 2), ("4", 4), ("1", 2), ("0", 2), ("-3", 2),
-                              ("9", 4), (" 4 ", 4)):
-            with mock.patch.dict(os.environ, {butler_tracks.MAX_ENV: value}):
-                self.assertEqual(butler_tracks.limit(), wanted, value)
-        with mock.patch.dict(os.environ, {"LARK_BRIDGE_MAIN_TRACKS_MAX": "4"}):
-            del os.environ[butler_tracks.MAX_ENV]
-            self.assertEqual(butler_tracks.limit(), 4)
 
 
 class PredicateTest(Env):

@@ -33,12 +33,12 @@ def plan(manifest, release) -> dict | None:
     """How the service of ``manifest`` gets ``release``'s page: {"kind", "target", "argv"} for a self-hosted page build.sh built,
     {"kind", "note"} for a page made another way (not touched), None for a service without a page of its own here."""
     env = manifest.get("environment") if isinstance(manifest.get("environment"), dict) else {}
-    if value(env, "WEB_SELFHOST") != "1":
-        if value(env, "WEB") == "1" and value(env, "WEB_CONFIG"):
+    folder = value(env, "WEB_SELFHOST_DIR")
+    if not folder:
+        if value(env, "WEB_CONFIG"):
             return {"kind": "app", "note": "网页不是在这台机器上自托管的（另外部署的网页应用），没有替你更新：照你部署它时的办法把新的 web/ 发上去"}
         return None
-    folder = value(env, "WEB_SELFHOST_DIR")
-    target = Path(folder).parent if folder and Path(folder).is_absolute() else None
+    target = Path(folder).parent if Path(folder).is_absolute() else None
     if target is None or not (target / MARK).is_file():
         return {"kind": "selfhost", "note": f"自托管网页的目录（COVEY_WEB_SELFHOST_DIR={folder or '空'}）不是 "
                                             "web/deploy/selfhost/build.sh 建的，没有替你更新：照你建它时的办法重建"}

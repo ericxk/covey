@@ -277,11 +277,13 @@ class AntigravityTests(unittest.TestCase):
     def test_a_lower_room_keeps_the_tools_that_hand_work_on_and_none_names_them_all(self):
         sizes = self.sizes(self.BUTLER_ENV)
         room = sizes["topic_start"] + sizes["topic_send"]
-        eager, names = self.butler_home(COVEY_AGY_EAGER_BYTES=str(room))
+        with mock.patch("covey.backends.agy.home.EAGER_BYTES", room):
+            eager, names = self.butler_home()
         self.assertEqual(eager, ["topic_start", "topic_send"])
-        eager, names = self.butler_home(COVEY_AGY_EAGER_BYTES="0")
+        with mock.patch("covey.backends.agy.home.EAGER_BYTES", 0):
+            eager, names = self.butler_home()
         self.assertEqual((eager, len(names)), ([], len(sizes)))
-        eager, _names = self.butler_home(COVEY_AGY_EAGER_BYTES="lots")  # Not a number: the default.
+        eager, _names = self.butler_home()
         self.assertIn("project_send", eager)
 
     def test_a_leads_tools_are_all_loaded_up_front(self):
@@ -340,7 +342,7 @@ class AntigravityTests(unittest.TestCase):
         self.assertIn(f"out of conversation {SID}: ", said)
         self.assertIn("topic_start", said)
         self.assertNotIn("topics_list,", said)
-        self.assertIn("COVEY_AGY_EAGER_BYTES", said)
+        self.assertIn("fewer skills leave more room", said)
 
     def test_any_other_turn_keeps_the_real_home(self):
         _result, _events, _replies, _sessions, record = self.run_agy("ok")
@@ -844,12 +846,12 @@ class AntigravityTests(unittest.TestCase):
 
     def test_stall_minutes_switch(self):
         from covey.backends.agy.bridge import stall_seconds
-        for raw, seconds in ((None, 600.0), ("0", 0.0), ("3", 180.0), ("x", 600.0), ("-1", 600.0), ("9999", 600.0)):
+        for raw in (None, "0", "3", "x"):
             with self.subTest(raw=raw):
                 with mock.patch.dict(os.environ, {} if raw is None else {"COVEY_AGY_STALL_MINUTES": raw}):
                     if raw is None:
                         os.environ.pop("COVEY_AGY_STALL_MINUTES", None)
-                    self.assertEqual(stall_seconds(), seconds)
+                    self.assertEqual(stall_seconds(), 600.0)
 
     def test_agy_stops_commands_on_this_machine_only(self):
         self.assertTrue(backend_capabilities(self.backend, self.ctx).command_stop)

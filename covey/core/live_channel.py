@@ -26,7 +26,6 @@ from pathlib import Path
 import covey.core.env as cenv
 from covey.core import file_lock
 
-ENV = "COVEY_LIVE_CHANNEL"
 MAGIC = b"CVL1\n"  # Then one line of JSON (the header), then the body as it is.
 VERSION = 1
 FOLDERS = frozenset({"jobs", "questions", "held-notes"})  # core/store.py JOURNALED: the records sent as written.
@@ -48,13 +47,8 @@ SENT, HOLD, DROP = "sent", "hold", "drop"
 
 
 def enabled(environ=None) -> bool:
-    """COVEY_LIVE_CHANNEL=1 and COVEY_LOCK_ROOT set: the channel's only switch."""
-    return str(cenv.get(ENV, "", environ) or "").strip() == "1" and cenv.has(file_lock.LOCK_ROOT_ENV, environ)
-
-
-def wanted_without_root(environ=None) -> bool:
-    """COVEY_LIVE_CHANNEL=1 with no COVEY_LOCK_ROOT: asked for, off, said once by the Bridge."""
-    return str(cenv.get(ENV, "", environ) or "").strip() == "1" and not cenv.has(file_lock.LOCK_ROOT_ENV, environ)
+    """Enabled whenever COVEY_LOCK_ROOT is set (one writing host)."""
+    return cenv.has(file_lock.LOCK_ROOT_ENV, environ)
 
 
 def state_key(state_dir) -> str:

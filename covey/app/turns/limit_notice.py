@@ -28,7 +28,6 @@ import time
 from pathlib import Path
 
 from covey.app.turns import auto_retry
-from covey.core import env as cenv
 from covey.core.board_read import ended_at
 from covey.core.jobs import select_job_records
 from covey.core.locks import resource_lock
@@ -37,7 +36,6 @@ from covey.core.topics import label_title
 from covey.feishu.messenger import unsent_outcome
 from covey.feishu.transport import NOT_SENT, SENT, UNCERTAIN
 
-SWITCH = "COVEY_LIMIT_NOTICE"
 FOLDER = "limit-notices"
 WINDOW = 600  # Seconds from the first stop of a group: the stops of that window make one notice.
 SETTLE = 45  # Seconds after the last stop of a burst before its notice goes.
@@ -51,7 +49,7 @@ _last = {}  # state dir -> when ``tick`` last looked.
 
 
 def enabled() -> bool:
-    return str(cenv.get(SWITCH, "1")).strip() != "0"
+    return True
 
 
 def first_stop(record) -> bool:

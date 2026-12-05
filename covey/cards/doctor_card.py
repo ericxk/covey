@@ -58,12 +58,12 @@ def service_row(service) -> tuple:
 
 
 def switch_row(service) -> tuple:
-    """INFO row: the optional switches this service has set (core/switches.py), names and values as they read there; the tab
-    shows nothing more of the environment."""
+    """INFO row: the deployment settings this service has set (core/switches.py), names and values as shown there; the
+    tab shows nothing more of the environment."""
     pairs = [pair for pair in service.get("switches") or () if isinstance(pair, (list, tuple)) and len(pair) == 2]
     if not pairs:
-        return INFO, "没设可选开关", "功能都按默认；开关一览见 docs/configuration.md「开关速查」"
-    return INFO, f"设了 {len(pairs)} 个开关", "｜".join(f"{name}={value}" for name, value in pairs)
+        return INFO, "没设额外部署参数", "按默认配置运行；部署参数见 docs/configuration.md"
+    return INFO, f"设了 {len(pairs)} 项部署参数", "｜".join(f"{name}={value}" for name, value in pairs)
 
 
 def cleanup_row(found) -> tuple:
@@ -140,7 +140,7 @@ def upgrade_rows(found) -> list:
 # it with the commands.
 INSTANCE_NEXT = {"shared_state": "只留一份清单：在服务器上运行 covey_doctor.py 看下一步",
                  "shared_upgrader": "对它升级一次，写一份它自己的 upgrade.json",
-                 "auto_upgrade": "只给主力机器人留着 COVEY_AUTO_UPGRADE",
+                 "auto_upgrade": "只给主力机器人留着定时自动升级，别的去网页「设置 → 更新」关掉",
                  "idle": "不用了就在服务器上停掉它"}
 
 

@@ -5,7 +5,6 @@ turn before has not ended; at most so many an hour; errors in a row turn it off 
 could only come at a time: "when the training fails, look into it" was a look every hour that mostly found nothing (T1221)."""
 from __future__ import annotations
 
-import os
 import sys
 import time
 from pathlib import Path
@@ -37,7 +36,6 @@ class Inline:
 class CheckCase(base.Case):
     def setUp(self):
         super().setUp()
-        self.enterContext(mock.patch.dict(os.environ, {checks.SWITCH: "1"}))
         self.ctx = SimpleNamespace(state_dir=self.state, workdir=self.state, default_workdir=self.state)
         self.feature.executor = Inline()
         self.flag = self.state / "flag"
@@ -71,7 +69,7 @@ class SetTest(CheckCase):
                 schedules.save(self.state, CHAT, {**bad, **({"check": check} if check is not None else {})}, by="web")
         with self.assertRaisesRegex(ValueError, "只有"):
             schedules.save(self.state, CHAT, {**bad, "rule": {"every": "day", "at": "09:00"}, "check": {"run": ["true"]}}, by="web")
-        with mock.patch.dict(os.environ, {checks.SWITCH: "0"}):
+        with mock.patch.object(checks, "enabled", return_value=False):
             with self.assertRaisesRegex(ValueError, "执行频率"):
                 schedules.save(self.state, CHAT, {**bad, "check": {"run": ["true"]}}, by="web")
             self.assertFalse(schedules.view(self.state, CHAT, self.now)["limits"]["check"])
@@ -177,7 +175,7 @@ class FireTest(CheckCase):
 
     def test_off_a_check_is_not_run(self):
         _, record = self.set()
-        with mock.patch.dict(os.environ, {checks.SWITCH: "0"}):
+        with mock.patch.object(checks, "enabled", return_value=False):
             self.at(0)
         self.assertEqual(self.read(record)["check"]["runs"], 0)
 

@@ -142,6 +142,7 @@ const SettingsPage: React.FC = () => {
   const found: SearchGroup[] = useMemo(() => filterGroups(searchable, query), [searchable, query]);
   const counts: Record<string, number> = countByTab(found);
   const moreNote: string = snap && snap.data.config && !('error' in snap.data.config) ? snap.data.config.more_note : '';
+  const autoUpgradeRow = snap && snap.data.config && !('error' in snap.data.config) ? snap.data.config.auto_upgrade : undefined;
   // 「记忆」「更新」要等各自的数据取回来再判断有没有，免得刷新时先被跳到第一页
   // 旧地址 /settings/repos、/settings/nodes、/settings/devices 和 /settings/memory/paths（repos、devices、nodes）跳到「工作空间」，参数全带上（DESIGN 2.2）
   const moved: string | null = movedTo(tab, sub);
@@ -238,7 +239,7 @@ const SettingsPage: React.FC = () => {
                 ) : tab === UPGRADE_TAB.key ? (
                   <>
                     <h2 className="st-ph">{UPGRADE_TAB.label}</h2>
-                    <UpgradePanel />
+                    <UpgradePanel autoUpgrade={autoUpgradeRow} ops={ops} />
                   </>
                 ) : tab === QUOTA_TAB.key ? (
                   <>

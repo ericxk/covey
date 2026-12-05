@@ -8,7 +8,6 @@ without its picture; a topic has no picture, its T number is its badge (T638).""
 from __future__ import annotations
 
 import json
-import os
 from html import unescape
 import tempfile
 import unittest
@@ -490,7 +489,9 @@ class UploadTest(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.state = Path(self.tmp.name)
-        patch = mock.patch.dict(os.environ, {"COVEY_AVATARS": "1"})
+        from support import AVATAR_IMAGE_KEY
+
+        patch = mock.patch.object(uploads, "image_key", AVATAR_IMAGE_KEY)
         patch.start()
         self.addCleanup(patch.stop)
         uploads._failed.clear()
@@ -517,14 +518,12 @@ class UploadTest(unittest.TestCase):
         with mock.patch("covey.feishu.avatars.time.monotonic", return_value=10 ** 9):
             self.assertEqual("img_v3_late", uploads.image_key(self.state, "covey", "G-1", upload=upload))
 
-    def test_an_upload_that_raises_or_a_missing_picture_is_no_key_and_the_switch_turns_it_all_off(self):
+    def test_an_upload_that_raises_or_a_missing_picture_is_no_key(self):
         def boom(path, profile):
             raise OSError("no lark-cli")
         self.assertEqual("", uploads.image_key(self.state, "covey", "butler", upload=boom))
         self.assertEqual("", uploads.image_key(self.state, "covey", "nobody", upload=lambda *_: "img"))
         self.assertEqual("", uploads.image_key(None, "covey", "butler", upload=lambda *_: "img"))
-        with mock.patch.dict(os.environ, {"COVEY_AVATARS": "0"}):
-            self.assertEqual("", uploads.image_key(self.state, "covey", "butler", upload=lambda *_: "img"))
 
     def test_the_speaker_s_key_comes_from_who_speaks(self):
         from covey.app.turns import answer_cards

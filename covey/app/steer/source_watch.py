@@ -46,10 +46,8 @@ from pathlib import Path
 
 from covey.core import turn_source
 from covey.core.loops import every
-from covey.core.process_env import env_flag
 from covey.core.source_book import GRACE_SECONDS, MAX_AGE_SECONDS, Watched
 
-SWITCH = "COVEY_SOURCE_WATCH"
 WATCH_SECONDS = 15
 NOTES = "source-notes.json"  # {card message id: {chat_id, topic_id, job_id, profile, at, tries}}: the lines with 停止.
 NOTE_TRIES = 3  # Redraws of one line tried at most (one a round), then it is forgotten as it is.
@@ -58,7 +56,7 @@ RECALL_ERRORS = ("230011", "recall", "withdrawn")  # Feishu's refusal of a recal
 
 
 def enabled() -> bool:
-    return env_flag(SWITCH, True)
+    return True
 
 
 def preview(text) -> str:

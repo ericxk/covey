@@ -1,4 +1,4 @@
-"""定时自动升级 (docs/deploy.md 定时自动升级): with COVEY_AUTO_UPGRADE=HH:MM (Asia/Shanghai, as the 早晚汇总) and an upgrader set
+"""定时自动升级 (docs/deploy.md 定时自动升级): with ``auto_upgrade`` set in ``main-thread.json`` (HH:MM, Asia/Shanghai, as the 早晚汇总) and an upgrader set
 up (``upgrade.json`` in its state directory or the data home, core/upgrader.py), the Bridge upgrades itself and the web page once
 a day at that time, the safe way only:
 
@@ -21,12 +21,10 @@ from pathlib import Path
 
 from covey.app.panels import self_upgrade
 from covey.app.turns import detached
-from covey.core import env as cenv
-from covey.core import quiet_hours
+from covey.core import butler_settings, quiet_hours
 from covey.core.locks import resource_lock
-from covey.core.upgrader import AUTO, AUTO_ENV
+from covey.core.upgrader import AUTO
 
-ENV = AUTO_ENV  # COVEY_AUTO_UPGRADE
 RECORD = AUTO  # auto.json, under <state>/upgrade/, beside app/panels/self_upgrade.py's status.json and run.json.
 TICK_SECONDS = 60
 WINDOW_SECONDS = 2 * 3600  # A day's attempt starts in this long after its time: a Bridge down then does not upgrade at noon.
@@ -42,15 +40,17 @@ SILENT = (CURRENT, OTHER)  # Nothing to tell: nothing newer; the page's own upgr
 BUSY_WORDS = ("restart_blockers", "有任务重启会被打断")
 
 
-def at(environ=None):
-    """(hour, minute) of COVEY_AUTO_UPGRADE, None when unset, off or not HH:MM."""
-    raw = str(cenv.get(AUTO_ENV, "", environ) or "").strip()
+def at(state_dir=None):
+    """(hour, minute) of main-thread.json's ``auto_upgrade``, None when unset, off or not HH:MM."""
+    if state_dir is None:
+        return None
+    raw = butler_settings.load(state_dir).auto_upgrade.strip()
     match = quiet_hours.TIME.fullmatch(raw)
     return (int(match.group(1)), int(match.group(2))) if match else None
 
 
-def enabled(environ=None) -> bool:
-    return at(environ) is not None
+def enabled(state_dir=None) -> bool:
+    return at(state_dir) is not None
 
 
 def slot(now, hour, minute) -> float:
@@ -84,8 +84,9 @@ class AutoUpgrade:
     nothing runs, ``busy_words``); ``notify(text)``: sends one message to the owner, True when it went out, None when there is no
     owner's chat to send it to (nothing sent); ``log(line)``."""
 
-    def __init__(self, upgrader, *, busy, notify, log=lambda text: None, clock=time.time, environ=None) -> None:
-        self.upgrader, self.busy, self.notify, self.log, self.clock, self.environ = upgrader, busy, notify, log, clock, environ
+    def __init__(self, upgrader, *, busy, notify, log=lambda text: None, clock=time.time, state_dir=None) -> None:
+        self.upgrader, self.busy, self.notify, self.log, self.clock = upgrader, busy, notify, log, clock
+        self.state_dir = Path(state_dir) if state_dir is not None else Path(upgrader.folder).parent
 
     @property
     def path(self) -> Path:
@@ -104,7 +105,7 @@ class AutoUpgrade:
         """One look of the thread: carry today's attempt on, then tell the owner what ended, out of the quiet hours. What it did, for
         the log and the tests ('' nothing)."""
         now = self.clock() if now is None else now
-        when = at(self.environ)
+        when = at(self.state_dir)
         if when is None:
             return ""
         record = self.read()
@@ -193,7 +194,7 @@ class AutoUpgrade:
 
     def tell(self, record, now, when) -> None:
         """The day's end in one message, out of the quiet hours; written as being sent first, never sent again (AGENTS.md rule 1)."""
-        if quiet_hours.quiet(now, self.environ):
+        if quiet_hours.quiet(now, self.state_dir):
             return
         text = words(record, clock_words(*when))
         self.write({**record, "told": "sending"})
@@ -228,9 +229,7 @@ def words(record, clock) -> str:
 
 
 def targets(app) -> list:
-    """The ``auto-upgrade`` worker of the Bridge ``app`` (app/unified.py worker_targets), [] without the switch."""
-    if not enabled():
-        return []
+    """The ``auto-upgrade`` worker of the Bridge ``app`` (app/unified.py worker_targets); exits quietly without upgrade.json."""
     return [("auto-upgrade", lambda ctx: loop(app, ctx))]
 
 
@@ -238,10 +237,10 @@ def loop(app, ctx) -> None:
     runtime = app.runtime
     upgrader = self_upgrade.shared(ctx.state_dir, runtime.log)
     if not upgrader.on():
-        runtime.log(f"auto upgrade: {ENV} is set but there is no {self_upgrade.CONFIG} in the state dir or the data home: off")
         return
-    when = at()
-    runtime.log(f"auto upgrade: daily at {clock_words(*when)} (Asia/Shanghai)")
+    when = at(ctx.state_dir)
+    if when is not None:
+        runtime.log(f"auto upgrade: daily at {clock_words(*when)} (Asia/Shanghai)")
 
     def notify(text):
         chat = runtime.access.owner_chat()
@@ -251,7 +250,7 @@ def loop(app, ctx) -> None:
         return app.messenger.send_message(ctx.profile, chat, text, key, voice=app.voice)
 
     auto = AutoUpgrade(upgrader, busy=lambda: busy_words(ctx.state_dir), notify=notify,
-                       log=runtime.log)
+                       log=runtime.log, state_dir=ctx.state_dir)
     while not runtime.shutdown.is_set():
         try:
             auto.step()

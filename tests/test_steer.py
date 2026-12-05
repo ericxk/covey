@@ -686,7 +686,9 @@ class FerryAccelerationRetiredTest(TopicFixture, unittest.TestCase):
         was with the switch off: queued with COVEY_TOPIC_STEER=0, nothing steered; by default it goes into the
         running turn as any message does (app/steer/steering.py steer_on_arrival), its own words and nothing else."""
         self.start()
-        with mock.patch.dict(os.environ, {"COVEY_FERRY_AUTO_ACCELERATE": "1", "COVEY_TOPIC_STEER": "0"}):
+        with mock.patch("covey.app.steer.steering.topic_steer", return_value=False), \
+                mock.patch("covey.app.submission.topic_steer", return_value=False), \
+                mock.patch.dict(os.environ, {"COVEY_FERRY_AUTO_ACCELERATE": "1"}):
             self.receive("om_boost", "加速", root="om_run")
         queued = self.app.runtime.jobs.queue.get_nowait()
         self.assertEqual(queued.user_text, "加速")
@@ -1441,7 +1443,8 @@ class ArrivalSteerTest(TopicFixture, unittest.TestCase):
         self.assertEqual(self.drawn["om_after"][1], f"排队 · 这句话会在 #{self.running.job_id} 结束后单独执行")
 
     def test_with_the_switch_off_it_is_queued_as_before(self):
-        with mock.patch.dict(os.environ, {"COVEY_TOPIC_STEER": "0"}):
+        with mock.patch("covey.app.steer.steering.topic_steer", return_value=False), \
+                mock.patch("covey.app.submission.topic_steer", return_value=False):
             queued = self.say("om_next", "顺便看下日志")
         self.control.steer.assert_not_called()
         self.assertEqual(self.others(), [queued])
@@ -1568,7 +1571,7 @@ class ArrivalSteerTest(TopicFixture, unittest.TestCase):
         # Its own mark: a release before it reads every requeue_auto as the butler's.
         self.assertNotIn("requeue_auto", self.delivery("om_next"))
         self.assertEqual(self.said(), [])  # On its way to a round of its own: nothing to say.
-        with mock.patch.dict(os.environ, {"COVEY_TOPIC_STEER": "0"}):
+        with mock.patch("covey.app.steer.steering.topic_steer", return_value=False):
             detached.queue_lost(self.app, self.running, self.ctx)  # Off: the Bridge reads none of them.
         self.assertEqual(self.others(), [])
         with self.synchronous():
@@ -1631,7 +1634,7 @@ class ArrivalRuleTest(unittest.TestCase):
         self.assertTrue(steers_on_arrival(self.job(), [ended]))  # Ended, not gone yet: tried, the card says why.
         self.assertFalse(steers_on_arrival(self.job(steer_target_job_id=3), [self.target()]))  # Bound to another.
         self.assertFalse(steers_on_arrival(self.job(harness_capabilities=HarnessCapabilities()), [self.target()]))
-        with mock.patch.dict(os.environ, {"COVEY_TOPIC_STEER": "0"}):
+        with mock.patch("covey.app.submission.topic_steer", return_value=False):
             self.assertFalse(steers_on_arrival(self.job(), [self.target()]))
         with mock.patch("covey.app.submission.traits_of", return_value=butler.BUTLER):
             self.assertFalse(steers_on_arrival(self.job(), [self.target()]))  # The butler's go their own way.

@@ -44,7 +44,6 @@ from covey.app.proxy.proxy_commands import chat_info, search_people
 from covey.app.proxy.proxy_send import available
 from covey.cards.owner_send import (ASK, ASK_FIELD, ASK_LABEL, DROP, PICK, PICKS, SEND, TEXT_FIELD, editable,
                                     owner_send_card, top_card)
-from covey.core import env as cenv
 from covey.core import owner_send as records
 from covey.core import turn_source
 from covey.core.butler import is_butler_topic
@@ -61,7 +60,7 @@ OWNER_ONLY = "⚠️ 仅机器人的使用者可以发送或放弃代发草稿�
 CHANGED = "⚠️ 卡片刚更新过，草稿已经换了，这次点击没有执行。请看卡上现在的内容再点。"
 EMPTY = "⚠️ 正文是空的，没有发送。"
 TOO_LONG = f"⚠️ 正文超过 {records.TEXT_LIMIT} 字，没有发送。"
-OFF = "⚠️ 这一轮写了以你的身份发消息的草稿，但这个部署不能以你的身份发（没有代答发送器，或 COVEY_OWNER_SEND=0），没有发。"
+OFF = "⚠️ 这一轮写了以你的身份发消息的草稿，但这个部署没有配置代答发送器，没有发。"
 BLANK = "⚠️ 正文里还有没填的占位符（{shown}），没有发送。请在框里改掉再点发送。"
 BLANK_FIXED = "⚠️ 正文里还有没填的占位符（{shown}），没有发送；这条在卡上不能改，请在话题里说，让它重写草稿。"
 # 先问一句 (T604 #13): what the topic's model reads (``ask_message``), and the lines the topic gets when nothing was asked.
@@ -76,8 +75,8 @@ TOP_SETTLED = frozenset({"sent", "unsent", "uncertain", "declined", "superseded"
 
 
 def enabled() -> bool:
-    """Whether 代发 is offered: a sender (the ``proxy_sender`` hook) and COVEY_OWNER_SEND not 0."""
-    return available() and cenv.get("COVEY_OWNER_SEND", "1").strip() != "0"
+    """配置了代答发送器（proxy_sender 扩展）时默认开启代发。"""
+    return available()
 
 
 def allowed(job, ctx, access=None) -> str:

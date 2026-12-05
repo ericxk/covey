@@ -99,14 +99,12 @@ class UnstickTests(unittest.TestCase):
 
     def test_off_with_zero_minutes_it_only_says_what_waits(self):
         self.supplement("om_second")
-        with mock.patch.dict("os.environ", {unstick.SWITCH: "0"}):
-            self.assertEqual(unstick.hung_seconds(), 0)
+        self.assertEqual(unstick.hung_seconds(), unstick.HUNG_MINUTES * 60)
+        with mock.patch.object(unstick, "hung_seconds", return_value=0):
             self.assertFalse(self.check(7200, time.time()))
         self.assertFalse(self.job.cancel_event.is_set())
         self.assertEqual(len(self.lines), 1)
         self.assertNotIn("停下", self.lines[0][2])
-        with mock.patch.dict("os.environ", {unstick.SWITCH: "abc"}):
-            self.assertEqual(unstick.hung_seconds(), unstick.HUNG_MINUTES * 60)
 
     def test_the_stopped_turn_fails_with_its_reason_never_as_the_owners_stop(self):
         job = SimpleNamespace(job_id=41, topic_id="", chat_id="", cancel_event=threading.Event(), interrupted=False,
