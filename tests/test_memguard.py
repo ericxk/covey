@@ -357,5 +357,74 @@ class CopyTests(unittest.TestCase):
                          task_processes.short_command(argv, limit=10_000))
 
 
+class StatusDaemonScanTests(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.root, True)
+
+    def _add_proc(self, proc_root, pid, state, argv):
+        pdir = proc_root / str(pid)
+        pdir.mkdir(parents=True)
+        # Minimal /proc/<pid>/stat with enough fields for parse_stat (index 21 = rss).
+        fields = [state, '1', str(pid)] + ['0'] * 20
+        (pdir / 'stat').write_text(f'{pid} (python3) ' + ' '.join(fields) + '\n')
+        (pdir / 'cmdline').write_bytes(b'\0'.join(a.encode() for a in argv) + b'\0')
+
+    def test_status_detects_multiple_memguard_daemons_from_proc(self):
+        import contextlib
+        import io
+        proc_root = self.root / 'proc'
+        self._add_proc(proc_root, 101, 'S', ['python3', '-B', '/absolute/.local/libexec/lark-bridge/memguard.py',
+                                             'daemon', '--config', '/absolute/.config/lark-bridge-service/memguard.json'])
+        self._add_proc(proc_root, 202, 'S', ['python3', '-B', '/tmp/agy-home-abc/.local/libexec/lark-bridge/memguard.py',
+                                             'daemon', '--config=/tmp/agy-home-abc/.config/lark-bridge-service/memguard.json'])
+        self._add_proc(proc_root, 303, 'S', ['python3', '-B', '/absolute/.local/libexec/lark-bridge/memguard.py',
+                                             'run', '--config', '/absolute/.config/lark-bridge-service/memguard.json',
+                                             '--parent-pid', '101'])
+        self._add_proc(proc_root, 404, 'Z', ['python3', '-B', '/absolute/.local/libexec/lark-bridge/memguard.py',
+                                             'daemon', '--config', '/z/memguard.json'])
+        self._add_proc(proc_root, 505, 'S', ['python3', '-B', 'other.py', 'daemon'])
+
+        daemons = memguard.list_daemons(str(proc_root))
+        self.assertEqual(daemons, [
+            {'pid': 101, 'config': '/absolute/.config/lark-bridge-service/memguard.json'},
+            {'pid': 202, 'config': '/tmp/agy-home-abc/.config/lark-bridge-service/memguard.json'},
+        ])
+
+        cfg = self.root / 'memguard.json'
+        cfg.write_text(json.dumps({'owner': memguard.OWNER, 'enabled': True}))
+        buf = io.StringIO()
+        with mock.patch.object(memguard, 'query', return_value={'pid': 101}), \
+                mock.patch.object(memguard, 'list_daemons', return_value=daemons), \
+                mock.patch.object(memguard, 'rg_target', return_value=None), \
+                contextlib.redirect_stdout(buf):
+            self.assertEqual(memguard.cmd_status(SimpleNamespace(config=str(cfg))), 0)
+        report = json.loads(buf.getvalue())
+        self.assertTrue(report['running'])
+        self.assertEqual(report['extra_daemon_pids'], [202])
+        self.assertIn('202', report['warning'])
+
+        buf_ok = io.StringIO()
+        with mock.patch.object(memguard, 'query', return_value={'pid': 101}), \
+                mock.patch.object(memguard, 'list_daemons', return_value=[daemons[0]]), \
+                mock.patch.object(memguard, 'rg_target', return_value=None), \
+                contextlib.redirect_stdout(buf_ok):
+            self.assertEqual(memguard.cmd_status(SimpleNamespace(config=str(cfg))), 0)
+        ok_report = json.loads(buf_ok.getvalue())
+        self.assertEqual(ok_report['extra_daemon_pids'], [])
+        self.assertNotIn('warning', ok_report)
+
+        buf_orphan = io.StringIO()
+        with mock.patch.object(memguard, 'query', return_value=None), \
+                mock.patch.object(memguard, 'list_daemons', return_value=[daemons[1]]), \
+                mock.patch.object(memguard, 'rg_target', return_value=None), \
+                contextlib.redirect_stdout(buf_orphan):
+            self.assertEqual(memguard.cmd_status(SimpleNamespace(config=str(cfg))), 0)
+        orphan_report = json.loads(buf_orphan.getvalue())
+        self.assertFalse(orphan_report['running'])
+        self.assertEqual(orphan_report['extra_daemon_pids'], [202])
+        self.assertIn('202', orphan_report['warning'])
+
+
 if __name__ == '__main__':
     unittest.main()

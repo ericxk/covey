@@ -15,7 +15,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from covey.service.manager import Manager, instance_lock, is_owned, process_identity, read_json, register, runtime_environment, service_key, set_desired, terminate_owned
-from covey.service.boot import eligible, manager_health, mounted, watch
+from covey.service.boot import boot_address, eligible, manager_health, mounted, watch
 from covey.service.install import main as install_main, systemd_unit
 
 
@@ -364,6 +364,11 @@ class ServiceTests(unittest.TestCase):
 
     def test_boot_watchdog_restarts_real_manager_and_adopts_service(self):
         self.register()
+        isolated_home = self.root / 'isolated-home'
+        isolated_home.mkdir()
+        home_patch = mock.patch.dict(os.environ, {'HOME': str(isolated_home)})
+        home_patch.start()
+        self.addCleanup(home_patch.stop)
         hosting = mock.patch('covey.service.boot.hosting_job', return_value='test-job')  # PID 1 may be another user's
         hosting.start()
         self.addCleanup(hosting.stop)
@@ -385,6 +390,9 @@ class ServiceTests(unittest.TestCase):
             self.fail('watchdog recovery timed out')
         try:
             first = wait_for(lambda: manager_health(str(self.manager_root)))['process']
+            # Keep tests isolated from host HOME so real Manager runs never probe or spawn the host memguard.
+            first_env = Path(f"/proc/{first['pid']}/environ").read_bytes().split(b'\0')
+            self.assertIn(f'HOME={isolated_home}'.encode(), first_env)
             # Its output goes to its own log on the mount, which the Manager rotates.
             log = self.manager_root / 'manager.log'
             self.assertEqual(Path(os.readlink(f"/proc/{first['pid']}/fd/2")).resolve(), log.resolve())
@@ -393,6 +401,8 @@ class ServiceTests(unittest.TestCase):
             os.kill(first['pid'], signal.SIGKILL)
             second = wait_for(lambda: (h if (h := manager_health(str(self.manager_root)))
                                       and h['process'] != first else None))['process']
+            second_env = Path(f"/proc/{second['pid']}/environ").read_bytes().split(b'\0')
+            self.assertIn(f'HOME={isolated_home}'.encode(), second_env)
             self.assertNotEqual(second, first)
             self.assertTrue(is_owned(service))
             self.assertEqual(self.status()['process'], service)
@@ -559,6 +569,52 @@ class ServiceTests(unittest.TestCase):
             self.assertFalse(mounted('/missing/data/services', '/missing/data'))
             self.assertFalse(mounted('/different/data', '/missing/data'))
             self.assertTrue(mounted('/data/services', '/'))
+
+    def test_boot_address_resolves_symlink_config_and_blocks_duplicate_watch(self):
+        real_dir = self.root / 'real-config'
+        real_dir.mkdir()
+        real_cfg = real_dir / 'boot.json'
+        real_cfg.write_text(json.dumps({'enabled': True, 'devbox_id': 'test-job',
+                                        'root': '/missing/services', 'mountpoint': '/missing'}))
+        link_dir = self.root / 'symlink-home'
+        link_dir.mkdir()
+        (link_dir / 'cfg').symlink_to(real_dir)
+        link_cfg = link_dir / 'cfg' / 'boot.json'
+        self.assertEqual(boot_address(real_cfg), boot_address(link_cfg))
+        stop = threading.Event()
+        with mock.patch('covey.service.boot.hosting_job', return_value='test-job'):
+            first = threading.Thread(target=watch, args=(real_cfg,), kwargs={'stop': stop, 'interval': .02})
+            first.start()
+            try:
+                deadline = time.monotonic() + 5
+                while time.monotonic() < deadline:
+                    from covey.service.boot import boot_health
+                    if boot_health(link_cfg):
+                        break
+                    time.sleep(.02)
+                self.assertIsNotNone(boot_health(link_cfg))
+                dup_stop = threading.Event()
+                second = threading.Thread(target=watch, args=(link_cfg,), kwargs={'stop': dup_stop, 'interval': .02})
+                second.start()
+                second.join(timeout=3)
+                self.assertFalse(second.is_alive(), 'second watch through symlink must exit on singleton lock')
+            finally:
+                stop.set()
+                first.join(timeout=3)
+
+    def test_isolated_home_prevents_subprocess_from_touching_host_memguard(self):
+        isolated_home = self.root / 'isolated-home'
+        isolated_home.mkdir()
+        repo = Path(__file__).resolve().parents[1]
+        env = {**os.environ, 'HOME': str(isolated_home)}
+        done = subprocess.run(
+            [sys.executable, '-B', '-c',
+             'from covey.service import memguard; print(memguard.HOME); print(memguard.ensure())'],
+            cwd=repo, env=env, capture_output=True, text=True, timeout=30,
+        )
+        self.assertEqual(done.returncode, 0, done.stderr)
+        lines = done.stdout.strip().splitlines()
+        self.assertEqual(lines, [str(isolated_home), 'not_installed'])
 
     def test_installer_root_follows_service_root_unless_given(self):
         # Manager and doctor default to COVEY_SERVICE_ROOT; the installer must write the boot registration and its

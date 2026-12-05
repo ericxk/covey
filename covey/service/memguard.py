@@ -29,6 +29,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import pwd
 import queue
 import re
 import resource
@@ -44,7 +45,31 @@ import threading
 import time
 
 OWNER = 'lark-bridge-memguard'
-HOME = Path.home()
+SANDBOX_HOME_PREFIXES = ('agy-home-', 'agy-scratch-', 'agy-account-')
+
+
+def is_sandbox_home(home):
+    """Whether ``home`` is empty or points inside an isolated agy sandbox HOME."""
+    if not home or not str(home).strip():
+        return True
+    return any(part.startswith(SANDBOX_HOME_PREFIXES) for part in Path(str(home)).parts)
+
+
+def real_home(home=None):
+    """Return the user's real home, falling back to passwd when ``home`` (or $HOME) is a sandbox dir."""
+    candidate = os.environ.get('HOME') if home is None else str(home)
+    if not is_sandbox_home(candidate):
+        return Path(candidate)
+    try:
+        pw_dir = pwd.getpwuid(os.getuid()).pw_dir
+        if pw_dir:
+            return Path(pw_dir)
+    except (KeyError, OSError):
+        pass
+    return Path.home()
+
+
+HOME = real_home()
 INSTALLED = HOME / '.local/libexec/lark-bridge/memguard.py'
 CONFIG = HOME / '.config/lark-bridge-service/memguard.json'
 GUIDE = 'harness-bridge docs/operations.md 内存看门狗'
@@ -1090,8 +1115,61 @@ def load_config(path):
 
 
 def socket_name(config_path):
-    digest = hashlib.sha1(str(Path(config_path).absolute()).encode()).hexdigest()[:12]
+    digest = hashlib.sha1(str(Path(config_path).resolve()).encode()).hexdigest()[:12]
     return f'\0memory-guard-{os.getuid()}-{digest}'
+
+
+def daemon_entry(argv):
+    """If ``argv`` is a ``memguard.py daemon`` supervisor command, return its ``--config`` path (or ''); else None."""
+    cmd_idx = None
+    for i, arg in enumerate(argv):
+        if Path(arg).name in ('memguard.py', 'covey_memguard.py'):
+            cmd_idx = i + 1
+            break
+        if arg == '-m' and i + 1 < len(argv) and argv[i + 1] == 'covey.service.memguard':
+            cmd_idx = i + 2
+            break
+    if cmd_idx is None or cmd_idx >= len(argv) or argv[cmd_idx] != 'daemon':
+        return None
+    rest = argv[cmd_idx + 1:]
+    for i, arg in enumerate(rest):
+        if arg == '--config' and i + 1 < len(rest):
+            return rest[i + 1]
+        if arg.startswith('--config='):
+            return arg.split('=', 1)[1]
+    return ''
+
+
+def list_daemons(proc_root='/proc'):
+    """Live ``memguard.py daemon`` processes of the current user, read from ``proc_root``."""
+    uid = os.getuid()
+    found = []
+    try:
+        names = os.listdir(proc_root)
+    except OSError:
+        return found
+    for name in names:
+        if not name.isdigit():
+            continue
+        pid = int(name)
+        pdir = f'{proc_root}/{pid}'
+        try:
+            if os.stat(pdir).st_uid != uid:
+                continue
+        except OSError:
+            continue
+        st = parse_stat(f'{pdir}/stat', pid)
+        if not st or st['state'] == 'Z':
+            continue
+        raw = read_bytes(f'{pdir}/cmdline', 8192)
+        if not raw:
+            continue
+        argv = [part.decode('utf-8', 'replace') for part in raw.split(b'\0') if part]
+        config = daemon_entry(argv)
+        if config is not None:
+            found.append({'pid': pid, 'config': config})
+    found.sort(key=lambda item: item['pid'])
+    return found
 
 
 def query(config_path, request=b'status', timeout=5):
@@ -1154,27 +1232,30 @@ def serve(sock, state):
 
 
 def cmd_daemon(args):
-    cfg = load_config(args.config)
+    config_path = Path(args.config).resolve()
+    cfg = load_config(config_path)
     if not cfg.get('enabled'):
         return 0
     sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     try:
-        sock.bind(socket_name(args.config))
+        sock.bind(socket_name(config_path))
     except OSError:
         return 0  # another supervisor for this config already runs in this container
     sock.listen(4)
     limit_self(256)
     me = Path(__file__).resolve()
-    state = {'owner': OWNER, 'pid': os.getpid(), 'started_at': now_iso(), 'config': str(args.config),
+    state = {'owner': OWNER, 'pid': os.getpid(), 'started_at': now_iso(), 'config': str(config_path),
              'version': hashlib.sha256(me.read_bytes()).hexdigest()[:16], 'worker': None, 'restarts': 0,
              'stalls': 0, 'stopping': False, 'heartbeat': None, 'beat_mono': time.monotonic()}
     threading.Thread(target=serve, args=(sock, state), name='control', daemon=True).start()
     signal.signal(signal.SIGTERM, lambda *_: state.update(stopping=True))
     env = dict(os.environ, MALLOC_ARENA_MAX='2')
+    if is_sandbox_home(env.get('HOME')):
+        env['HOME'] = str(real_home(env.get('HOME')))
     backoff = 5
     while not state['stopping']:
         started = time.monotonic()
-        p = subprocess.Popen([sys.executable, '-B', str(me), 'run', '--config', str(args.config),
+        p = subprocess.Popen([sys.executable, '-B', str(me), 'run', '--config', str(config_path),
                               '--parent-pid', str(os.getpid())],
                              stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                              close_fds=True, env=env)
@@ -1222,7 +1303,7 @@ def cmd_daemon(args):
 
 
 def cmd_run(args):
-    cfg = load_config(args.config)
+    cfg = load_config(Path(args.config).resolve())
     if args.parent_pid:
         set_pdeathsig()
         if os.getppid() != args.parent_pid:
@@ -1300,7 +1381,11 @@ def spawn_daemon(python=None):
     """Start the installed copy's supervisor in a session of its own: it outlives whoever started it. Without a
     task's marker: started from a task's shell, it would be counted among what that task left running."""
     env = {k: v for k, v in os.environ.items() if k not in TASK_DIR_ENVS}
-    return subprocess.Popen([python or sys.executable, '-B', str(INSTALLED), 'daemon', '--config', str(CONFIG)],
+    if is_sandbox_home(env.get('HOME')):
+        env['HOME'] = str(real_home(env.get('HOME')))
+    installed = Path(INSTALLED).resolve()
+    config = Path(CONFIG).resolve()
+    return subprocess.Popen([python or sys.executable, '-B', str(installed), 'daemon', '--config', str(config)],
                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                             start_new_session=True, close_fds=True, env=env)
 
@@ -1427,13 +1512,20 @@ def rg_target(config_path=CONFIG):
 
 
 def cmd_status(args):
-    target = args.config or CONFIG
+    target = Path(args.config).resolve() if args.config else CONFIG.resolve()
     live = query(target)
+    daemons = list_daemons()
+    primary_pid = live.get('pid') if isinstance(live, dict) else None
+    extra_pids = [item['pid'] for item in daemons if item['pid'] != primary_pid]
     files = {str(p): p.exists() for p in (INSTALLED, CONFIG)}
     rg = rg_target(target)
-    print(json.dumps({'running': live is not None, 'daemon': live, 'files': files,
-                      'rg_guard': {'target': str(rg) if rg else None, 'state': rg_state(rg) if rg else 'missing'}},
-                     ensure_ascii=False, indent=1, default=str))
+    out = {'running': live is not None, 'daemon': live, 'daemons': daemons,
+           'extra_daemon_pids': extra_pids, 'files': files,
+           'rg_guard': {'target': str(rg) if rg else None, 'state': rg_state(rg) if rg else 'missing'}}
+    if extra_pids:
+        kind = 'multiple memguard daemons detected' if len(daemons) > 1 else 'unexpected memguard daemon detected'
+        out['warning'] = f"{kind}; extra pids: {', '.join(str(pid) for pid in extra_pids)}"
+    print(json.dumps(out, ensure_ascii=False, indent=1, default=str))
     return 0
 
 

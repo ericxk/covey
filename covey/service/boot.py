@@ -92,7 +92,7 @@ def manager_health(root):
 
 
 def boot_address(config_path):
-    name = hashlib.sha256(str(config_path).encode()).hexdigest()[:24]
+    name = hashlib.sha256(str(Path(config_path).resolve()).encode()).hexdigest()[:24]  # taste: ignore[TASTE017]
     return '\0lark-bridge-boot-' + str(os.getuid()) + '-' + name
 
 
@@ -197,6 +197,7 @@ class _ManagerWatch:
 
 
 def watch(config_path, *, stop=None, interval=10):
+    config_path = Path(config_path).resolve()
     stop = stop or threading.Event()
     singleton = socket.socket(socket.AF_UNIX)
     try:
@@ -261,7 +262,7 @@ def supervise(config_path, *, stop=None, interval=10):
 
 
 def pid1_start(config_path=None):
-    config_path = config_path or str(Path.home() / '.config/lark-bridge-service/boot.json')
+    config_path = str(Path(config_path or (Path.home() / '.config/lark-bridge-service/boot.json')).resolve())
     try:
         config = json.loads(Path(config_path).read_text())
         if eligible(config, os.getpid(), sys.argv, os.environ):

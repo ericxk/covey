@@ -7,6 +7,7 @@ import importlib.util
 import subprocess
 import tempfile
 import time
+from types import SimpleNamespace
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -530,6 +531,31 @@ class LandTest(unittest.TestCase):
         self.assertEqual(self.result("wait-ok")["state"], "merged")
         self.assertEqual((self.result("wait-bad")["state"], self.result("wait-bad")["reason"]), ("kicked", "web"))
         self.assertEqual(self.result("wait-bad")["failed"], ["web_view_guards"])
+
+    def test_start_driver_and_fire_hook_restore_sandbox_home(self):
+        real_home = "/real/owner/home"
+        sandbox = "/data/state/tmp/agy-home-0123456789abcdef"
+        with mock.patch.object(land.pwd, "getpwuid", return_value=SimpleNamespace(pw_dir=real_home)):
+            for prefix in ("agy-home-a1", "agy-scratch-b2", "agy-account-c3"):
+                self.assertEqual(land.host_env({"HOME": f"/x/tmp/{prefix}"})["HOME"], real_home)
+            self.assertEqual(land.host_env({"HOME": ""})["HOME"], real_home)
+            self.assertEqual(land.host_env({"HOME": "/custom/home"})["HOME"], "/custom/home")
+
+            state = land.home(self.clone)
+            with mock.patch.dict(land.os.environ, {"HOME": sandbox}, clear=False), \
+                    mock.patch.object(land, "driver_alive", return_value=False), \
+                    mock.patch.object(land.subprocess, "Popen") as popen:
+                land.start_driver(state, cwd=self.clone)
+            popen.assert_called_once()
+            self.assertEqual(popen.call_args.kwargs["env"]["HOME"], real_home)
+
+            out = self.root / "hook-home.out"
+            run("config", land.HOOK, f"sh -c 'printf %s \"$HOME\" > {out}'", cwd=self.clone)
+            with mock.patch.dict(land.os.environ, {"HOME": sandbox}, clear=False):
+                proc = land.fire_hook(state, "deadbeef", ["topic-a"], tested=True, cwd=self.clone)
+            self.assertIsNotNone(proc)
+            self.assertEqual(proc.wait(timeout=10), 0)
+            self.assertEqual(out.read_text(), real_home)
 
 
 if __name__ == "__main__":

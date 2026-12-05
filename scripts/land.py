@@ -37,6 +37,7 @@ import fcntl
 import hashlib
 import json
 import os
+import pwd
 import re
 import shlex
 import shutil
@@ -50,6 +51,7 @@ STATE = "covey-land"  # Under the shared git directory.
 MAP = "tests/test_map.json"
 WAIT = 540  # Seconds submit and wait wait by default: under a shell tool's ten minutes.
 REMOTE, MAIN = "origin", "main"
+SANDBOX_HOME_PREFIXES = ("agy-home-", "agy-scratch-", "agy-account-")
 # A command run after each batch lands (docs/testing.md 批量合入), as `git config covey.land-hook '<command>'` in the clone
 # sets it: unset, nothing runs. Filled in: {commit} (main's new head), {batch} (the names, comma separated) and {tested}
 # (1: this very commit passed the full suite in the batch, 0: it did not, or the batch moved onto a newer main).
@@ -768,6 +770,23 @@ def run_extension_checks(root: Path, cwd=None) -> tuple[dict, str, str]:
     return summary, err, "\n".join(tails[-30:])
 
 
+def host_env(base: dict[str, str] | None = None) -> dict[str, str]:
+    """Return a child environment with an isolated agy sandbox HOME restored to the OS user's real home."""
+    env = dict(os.environ if base is None else base)
+    current = env.get("HOME")
+    sandboxed = not current or not str(current).strip() or any(
+        part.startswith(SANDBOX_HOME_PREFIXES) for part in Path(str(current)).parts
+    )
+    if sandboxed:
+        try:
+            pw_dir = pwd.getpwuid(os.getuid()).pw_dir
+        except (KeyError, OSError):
+            pw_dir = ""
+        if pw_dir:
+            env["HOME"] = pw_dir
+    return env
+
+
 def fire_hook(state, head, names, *, tested, cwd=None):
     """Start the HOOK command, if set, detached from the driver (which goes on with the next batch) in the clone's
     main checkout, its output appended to covey-land/hook.log. One that cannot start is a line in driver.log: the batch
@@ -785,7 +804,7 @@ def fire_hook(state, head, names, *, tested, cwd=None):
             log.write(f"{now()} {shlex.join(args)}\n")
             log.flush()
             return subprocess.Popen(args, cwd=where, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
-                                    start_new_session=True)
+                                    start_new_session=True, env=host_env())
     except (OSError, ValueError) as error:
         print(f"land hook not started: {error}", flush=True)
         return None
@@ -993,7 +1012,7 @@ def start_driver(state: Path, cwd=None) -> None:
         return
     log = open(state / "driver.log", "a")
     subprocess.Popen([sys.executable, "-B", str(SCRIPT), "drive"], cwd=cwd or os.getcwd(), stdin=subprocess.DEVNULL,
-                     stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+                     stdout=log, stderr=subprocess.STDOUT, start_new_session=True, env=host_env())
     log.close()
 
 
