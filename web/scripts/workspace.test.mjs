@@ -323,3 +323,22 @@ test('页面源码：主目录、本机与设备、AGENTS.md 在首屏，提示�
   const css = src('workspace.css');
   assert.match(css.slice(css.indexOf('@media (max-width:1100px)')), /\.cv \.ws-turns-grid\{grid-template-columns:minmax\(0,1fr\)\}/u, '窄屏三栏叠成一栏');
 });
+
+test('工作空间待确认路径与环境建议默认收起为单行折叠条，首帧等待 review 就绪并同步载入文档', () => {
+  const ws = src('Workspace.tsx');
+  assert.match(ws, /data-testid="workspace-review-path-strip"/u);
+  assert.match(ws, /data-testid="workspace-review-path-toggle"/u);
+  assert.match(ws, /const wantSuggest: boolean = link\.at === 'suggest';/u);
+  assert.match(ws, /const \[pathOpen, setPathOpen\] = useState<boolean>\(wantSuggest\);/u);
+  assert.match(ws, /mode === 'loading' \|\| review\.loading/u, '首帧等待记忆模式与建议队列就绪');
+  assert.match(ws, /if \(!primed && loadingNow\)/u, '首帧画完后锁定，后台新键不卸载正在编辑的文档');
+  assert.match(ws, /className="ws-skel"/u);
+  assert.match(ws, /suggestOpen=\{link\.at === 'suggest'\}/u);
+  const doc = src('HomeDoc.tsx');
+  assert.match(doc, /data-testid="workspace-review-env-strip"/u);
+  assert.match(doc, /data-testid="workspace-review-env-toggle"/u);
+  assert.match(doc, /const \[envOpen, setEnvOpen\] = useState<boolean>\(suggestOpen\);/u);
+  assert.match(doc, /useLayoutEffect\(\(\) => \{/u, '首帧绘制前同步载入正文，避免编辑器高度突变推动下方区块');
+  const css = src('workspace.css');
+  assert.match(css, /\.cv \.ws-skel\{min-height:360px\}/u);
+});

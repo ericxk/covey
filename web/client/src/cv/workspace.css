@@ -3,6 +3,7 @@
    颜色只用 token（深浅色一套）；标签都是 pill（短标签规则在 tags.css），这里的新类名都不是短标签。≤640px 每块一张卡、按钮至少 40px 高、
    机器头的操作换到第二行、抽屉变成底部面板，不横向滚动。原来 pathsdevices.css 的 pd- 几条挪到这里。 */
 .cv .ws{display:flex;flex-direction:column;gap:20px;min-width:0;padding-bottom:40px;animation:ws-in .16s ease-out}
+.cv .ws-skel{min-height:360px}
 @keyframes ws-in{from{opacity:0}to{opacity:1}}
 @media (prefers-reduced-motion:reduce){.cv .ws{animation:none}}
 .cv .ws .mc-intro{margin-bottom:-6px}
@@ -79,6 +80,7 @@
 .cv .ws-save.failed i,.cv .ws-save.conflict i{background:var(--fail)}
 .cv .ws-save:empty{display:none}
 .cv .ws-envs{margin:0 0 12px}
+.cv .ws-envs .mc-rv-strip:last-child,.cv .ws-sgs .mc-rv-strip:last-child{margin-bottom:0}
 .cv .ws-doc{border:1px solid var(--line);border-radius:12px;background:var(--s1);padding:6px 0 0;min-width:0}
 .cv .ws-doc.ro{background:var(--s2)}
 .cv .ws-std{display:flex;align-items:flex-start;gap:10px;margin:6px 10px 8px;padding:10px 12px;border-radius:9px;background:var(--s2);border:1px dashed var(--line2)}

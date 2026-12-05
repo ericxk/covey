@@ -523,7 +523,18 @@ export const MemoryCenter: React.FC<{ index: MemoryIndex; sub?: string }> = ({ i
   const order: string[] = useMemo(() => index.scopes.filter((s) => s.key.startsWith('p:')).map((s) => s.key.slice(2)), [index.scopes]);
   const updated = useMemo(() => updatedOf(snap.data?.projects as Pick<SnapshotProject, 'key' | 'updated_at'>[] | undefined), [snap.data]);
   const hit: Located | null = useMemo(() => (link.code ? locate(pool, [], link.code) : null), [pool, link.code]);
-  const loading: boolean = got.loading && !pool.entries.length && !pool.review.length;
+  const needGlobal: boolean = !!index.revs['memory:global'];
+  const needTopics: boolean = !!index.revs['memory:topics'];
+  const primaryMissing: boolean = (needGlobal && got.data['memory:global'] === undefined)
+    || (needTopics && got.data['memory:topics'] === undefined);
+  const loadingNow: boolean = (got.loading && (primaryMissing || (!pool.entries.length && !pool.review.length)))
+    || (snap.isLoading && !snap.data);
+  const [primed, setPrimed] = useState<boolean>(!loadingNow);
+  useEffect(() => {
+    if (!loadingNow) setPrimed(true);
+  }, [loadingNow]);
+  // 仅首帧等待核心键与快照就绪，画完后锁定避免后台新键到达卸载编辑中的记忆画布
+  const loading: boolean = !primed && loadingNow;
   const snapProjects = useMemo(() => (snap.data?.projects ?? []).map((p: SnapshotProject) => ({ key: p.key, title: p.title, avatar: p.avatar, updated_at: p.updated_at })), [snap.data]);
   const known: Set<string> = useMemo(() => new Set<string>([...order, ...snapProjects.map((p) => p.key)]), [order, snapProjects]);
   // 专项的记忆在专项页里（B3）：?scope=p:<专项>、?code=<专项里的短码> 带过去（专项在快照里才去，不然留在这里当搜索结果看）
@@ -610,6 +621,15 @@ export const MemoryCenter: React.FC<{ index: MemoryIndex; sub?: string }> = ({ i
     return c ? (c.rule || 0) + (c.note || 0) : 0;
   }, [index.scopes]);
   if (away) return <div className="mc mc-embed" data-testid="memory-center"><p className="mc-empty">去专项页…</p></div>;
+  if (loading) {
+    return (
+      <div className="mc mc-embed" data-testid="memory-center">
+        <div className="mc-skel" aria-busy="true" aria-label="正在读取记忆">
+          <p className="mc-empty">读取中…</p>
+        </div>
+      </div>
+    );
+  }
 
   return (
         <div className="mc mc-embed" data-testid="memory-center">
@@ -632,10 +652,10 @@ export const MemoryCenter: React.FC<{ index: MemoryIndex; sub?: string }> = ({ i
                   <input type="search" value={query} placeholder="搜全部记忆（含各专项、话题）" aria-label="搜索记忆" onChange={(e: React.ChangeEvent<HTMLInputElement>) => setQuery(e.target.value)} />
                 </label>
                 <button type="button" className="mc-btn" onClick={() => { setQuery(''); window.requestAnimationFrame(() => canvas.current?.addLine(link.scope || 'global')); }} data-testid="memory-new"><Plus />记一条</button>
-                {!loading ? <SaveBar s={saveState} canvas={canvas} /> : null}
+                <SaveBar s={saveState} canvas={canvas} />
               </div>
               {notice}
-              {loading ? <p className="mc-empty">读取中…</p> : searching ? (
+              {searching ? (
                 <section className="mc-results" data-testid="memory-results">
                   {asDecision ? <div className="mc-focus"><span>打开的是你答过的一条决定</span><button type="button" className="mc-link" onClick={clearCode}>回到列表</button></div> : null}
                   {pathHits.length ? (
@@ -663,17 +683,13 @@ export const MemoryCenter: React.FC<{ index: MemoryIndex; sub?: string }> = ({ i
                   {!shown.length && !pathHits.length ? <p className="mc-empty">没有搜到“{q}”</p> : null}
                 </section>
               ) : <ReviewBlock rows={reviewRows} ctx={ctx} elsewhere={elsewhere} defaultOpen={link.review} />}
-              {!loading ? (
-                <>
-                  <MemoryCanvas ref={canvas} pool={pool} stale={got.stale} index={index} order={order} updated={updated} hidden={searching} onState={onState}
-                    scope="global" projects={snapProjects} />
-                  {!searching && empty ? (
-                    <p className="mc-empty">{total ? '还没有全局的规矩或资料。' : '还没有记忆。'}在对话里说“以后……”“记住……”就会记进来，也可以直接在上面添加。</p>
-                  ) : null}
-                  {!searching ? <ProjectIndex rows={rows} topics={topicCount} /> : null}
-                  {!searching ? <div className="mc-foot"><button type="button" className="mc-link" onClick={() => setView('log')} data-testid="memory-log-link">记录</button>{todo ? <span className="mc-sub">待审核 {todo}</span> : null}</div> : null}
-                </>
+              <MemoryCanvas ref={canvas} pool={pool} stale={got.stale} index={index} order={order} updated={updated} hidden={searching} onState={onState}
+                scope="global" projects={snapProjects} />
+              {!searching && empty ? (
+                <p className="mc-empty">{total ? '还没有全局的规矩或资料。' : '还没有记忆。'}在对话里说“以后……”“记住……”就会记进来，也可以直接在上面添加。</p>
               ) : null}
+              {!searching ? <ProjectIndex rows={rows} topics={topicCount} /> : null}
+              {!searching ? <div className="mc-foot"><button type="button" className="mc-link" onClick={() => setView('log')} data-testid="memory-log-link">记录</button>{todo ? <span className="mc-sub">待审核 {todo}</span> : null}</div> : null}
             </>
           )}
         </div>
@@ -688,7 +704,11 @@ export const MemoryPane: React.FC<{ sub?: string }> = ({ sub }) => {
   if (mode === 'v43' && index) return <MemoryCenter index={index} sub={sub} />;
   return (
     <div className="mc mc-embed">
-      {mode === 'loading' || idx.isLoading ? <p className="mc-empty">读取中…</p> : <p className="mc-empty">记忆功能未开启，或尚未同步数据。</p>}
+      {mode === 'loading' || idx.isLoading ? (
+        <div className="mc-skel" aria-busy="true" aria-label="正在读取记忆">
+          <p className="mc-empty">读取中…</p>
+        </div>
+      ) : <p className="mc-empty">记忆功能未开启，或尚未同步数据。</p>}
     </div>
   );
 };

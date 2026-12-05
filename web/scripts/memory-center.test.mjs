@@ -590,3 +590,13 @@ test('B1：⌘K 记忆命中带范围（专项的去专项页）；归工作空�
   assert.deepEqual(C.agentsTail({ text: '# 头\n\n## 搜索\n- a\n- b\n', own: null }).lines, ['## 搜索', '- a', '- b'], '头上的空行不画');
   assert.deepEqual(C.agentsTail(null), { where: '', lines: [] });
 });
+
+test('记忆页首帧等待全局/话题键与快照就绪并展示稳定高度占位，避免画布与索引块二次下推', () => {
+  const page = readFileSync(join(SRC, 'cv', 'MemoryCenter.tsx'), 'utf8');
+  assert.match(page, /const needGlobal: boolean = !!index\.revs\['memory:global'\];/u);
+  assert.match(page, /const needTopics: boolean = !!index\.revs\['memory:topics'\];/u);
+  assert.match(page, /const loading: boolean = !primed && loadingNow;/u, '首帧就绪后锁定，避免编辑途中卸回骨架');
+  assert.match(page, /className="mc-skel"/u);
+  const css = readFileSync(join(SRC, 'cv', 'memorycenter.css'), 'utf8');
+  assert.match(css, /\.cv \.mc-skel\{min-height:360px\}/u);
+});

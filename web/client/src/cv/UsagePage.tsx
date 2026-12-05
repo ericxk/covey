@@ -305,12 +305,18 @@ export const UsagePanel: React.FC = () => {
   const desktop: boolean = useIsDesktop();
   const { data: detail, isLoading: detailLoading } = useUsageDetail();
   const { data: u, isLoading } = useUsage();
-  const d: UsageDetailResponse | null = detail ?? (u ? plainDetail(u) : null);
+  // 等明细接口首次返回后再决定画完整拆分版还是按天降级版，避免先画无拆分表再插入拆分块引发首屏跳动
+  const pending: boolean = detailLoading || (!detail && isLoading);
+  const d: UsageDetailResponse | null = pending ? null : detail ?? (u ? plainDetail(u) : null);
   return (
     <div className="us-col us-in">
-      {d ? <Body d={d} detailed={!!detail} u={u} desktop={desktop} /> : (
+      {pending ? (
+        <div className="us-skel" aria-busy="true" aria-label="正在读取用量">
+          <p className="us-empty">正在读取用量…</p>
+        </div>
+      ) : d ? <Body d={d} detailed={!!detail} u={u} desktop={desktop} /> : (
         <p className="us-empty">
-          {isLoading || detailLoading ? '正在读取用量…' : <>尚未收到每日用量数据：Covey 更新后通常 1 分钟内同步。<br /><Link to="/">回看板</Link></>}
+          尚未收到每日用量数据：Covey 更新后通常 1 分钟内同步。<br /><Link to="/">回看板</Link>
         </p>
       )}
     </div>

@@ -104,6 +104,7 @@
 .us-table tbody tr:hover td{background:var(--hover)}
 .us-table .today{color:var(--t3);font-size:11px;margin-left:6px}
 .us-empty{padding:40px 0;text-align:center;color:var(--t3)}
+.us-skel{min-height:420px}
 }
 @media (max-width:767px){
   .cv .us-col{padding:12px 12px 40px}

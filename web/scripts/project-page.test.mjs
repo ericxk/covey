@@ -85,3 +85,11 @@ test('复盘摘要的数：和简报复盘条同一个 retroOf；开张至今按
   assert.equal(O.waited(6 * 86400 + 30 * 60), '6 天');
   assert.equal(O.waited(28 * H), '1 天 4 小时');
 });
+
+test('专项页顶部已有对话/简报/记忆页签栏时，二级栏不再重复渲染“查看简报 ›”', () => {
+  const page = src('ProjectPage.tsx');
+  assert.doesNotMatch(page, /查看简报/u);
+  assert.match(page, /前往管家 ›/u);
+  assert.match(page, /<ProjectTabs base=\{base\} view=\{view\} \/>/u);
+  assert.match(page, /<ProjectTabs base=\{base\} view=\{view\} mobile \/>/u);
+});

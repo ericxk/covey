@@ -256,6 +256,11 @@ const MachinesBlock: React.FC<{ nodes: SettingsNodesPage | null; nodesErr: strin
   const [range, setRange] = useRange();
   const [adding, setAdding] = useState<boolean>(false);
   const [peekSt, setPeekSt] = useState<Record<string, Phase>>({});
+  const wantSuggest: boolean = link.at === 'suggest';
+  const [pathOpen, setPathOpen] = useState<boolean>(wantSuggest);
+  useEffect(() => {
+    if (wantSuggest) setPathOpen(true);
+  }, [wantSuggest]);
   const ms: W.Machine[] = useMemo(() => W.machines(nodes, repos), [nodes, repos]);
   const rows = nodes?.rows ?? [];
   const onPeek = useCallback((name: string): void => {
@@ -292,9 +297,29 @@ const MachinesBlock: React.FC<{ nodes: SettingsNodesPage | null; nodesErr: strin
       {nodes?.error ? <p className="pd-err">设备配置解析失败：{nodes.error}</p> : null}
       {reposErr ? <p className="pd-err">常用路径读取失败：{reposErr}</p> : null}
       {review.path.length && review.ctx ? (
-        <ul className="mc-list ws-sgs" id="ws-suggest-path" data-testid="workspace-review-path">
-          {review.path.map((r: MemoryReviewItem) => <ReviewCard key={r.key} r={r} ctx={review.ctx as Ctx} here />)}
-        </ul>
+        <div className="ws-sgs" id="ws-suggest-path" data-testid="workspace-review-path">
+          <div className="mc-rv-strip" data-testid="workspace-review-path-strip">
+            <div className="mc-rv-strip-l">
+              <span>有 {review.path.length} 条待确认路径建议</span>
+            </div>
+            <div className="mc-rv-strip-r">
+              <button
+                type="button"
+                className="btn sm"
+                aria-expanded={pathOpen}
+                onClick={() => setPathOpen((v: boolean) => !v)}
+                data-testid="workspace-review-path-toggle"
+              >
+                {pathOpen ? '收起建议' : '展开逐条处理'}
+              </button>
+            </div>
+          </div>
+          {pathOpen ? (
+            <ul className="mc-list">
+              {review.path.map((r: MemoryReviewItem) => <ReviewCard key={r.key} r={r} ctx={review.ctx as Ctx} here />)}
+            </ul>
+          ) : null}
+        </div>
       ) : null}
       {ms.map((m: W.Machine) => <MachineCard key={m.orphan ? '?' : m.alias || 'local'} m={m} c={c} />)}
       {nodes ? <Pending p={nodes} /> : null}
@@ -345,7 +370,7 @@ export const WorkspacePane: React.FC = () => {
   // 链接指到的那一块、那一条：上面几块（AGENTS.md 全文、建议）都取回来、高度定了再滚过去一次，同一个目标只滚一次；
   // 滚完半秒后再对一次（监控图、预览后画出来会把下面的往下推），其间你自己滚过就不再动
   const target: string = W.targetOf(link, { env: review.env.length > 0, path: review.path.length > 0 });
-  const ready: boolean = (!home || files.isFetched) && !review.loading;
+  const ready: boolean = (!home || files.isFetched) && mode !== 'loading' && !review.loading;
   const scrolled = useRef<string>('');
   useEffect(() => {
     if (!target) {
@@ -374,8 +399,15 @@ export const WorkspacePane: React.FC = () => {
       window.removeEventListener('touchmove', mine);
     };
   }, [target, ready, advOpen, link.path, link.device, data, review.env.length, review.path.length]);
-  // 主目录的文件（这一轮会带什么、角色规则、技能和搜索排除都读它）取回来再一起画（T1253）：先画后补，整页被往下推一截（手机切页位移 0.4–0.8）
-  if (q.isLoading || (home && files.isLoading)) return <p className="mc-empty">读取中…</p>;
+  const loadingNow: boolean = q.isLoading || (home && files.isLoading) || mode === 'loading' || review.loading;
+  const [primed, setPrimed] = useState<boolean>(!loadingNow);
+  useEffect(() => {
+    if (!loadingNow) setPrimed(true);
+  }, [loadingNow]);
+  // 等设置、主目录文件与工作空间待确认建议全部就绪后再统一绘制首帧；首帧画完后锁定，避免后台新键到达卸载正在编辑的文档
+  if (!primed && loadingNow) {
+    return <div className="ws-skel" aria-busy="true" aria-label="正在读取工作空间"><p className="mc-empty">读取中…</p></div>;
+  }
   if (!data || !(PD.hasPaths(data) || home)) return <p className="mc-empty">尚未同步工作空间数据，请确认服务已升级。</p>;
   const oldHome: string = home ? '' : PD.homeLine(repos);
   return (
@@ -415,7 +447,7 @@ export const WorkspacePane: React.FC = () => {
           </div>
         </section>
       ) : null}
-      {home ? <HomeDocBlock home={home} envRows={review.env} ctx={review.ctx} /> : null}
+      {home ? <HomeDocBlock home={home} envRows={review.env} ctx={review.ctx} suggestOpen={link.at === 'suggest'} /> : null}
       {home ? (
         <section className="ws-adv" data-testid="workspace-advanced">
           <button

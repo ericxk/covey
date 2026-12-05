@@ -167,7 +167,6 @@ const ProjectPage: React.FC = () => {
   const { tone: pillTone, text: pillText } = projectPill(p, topics.map(listTone), lead);
   const started: string = m.startedAt ? `${dayKey(m.startedAt) === dayKey(Date.now() / 1000) ? '今天 ' : ''}${shortWhen(m.startedAt)} 起` : '';
   const selTopic: string | undefined = rest.startsWith('/t/') ? decodeURIComponent(rest.slice(3)) : undefined;
-  const briefTo: string = `${base}/brief`;
   const canEditAvatar: boolean = canProjectAvatar && p.status !== '已取消';
   const canRenameProj: boolean = canProjectRename && p.status !== '已取消';
   const canNewHere: boolean = canProjectNew && p.status !== '做完' && p.status !== '已取消';
@@ -262,7 +261,6 @@ const ProjectPage: React.FC = () => {
               head={
                 <div className="rm-lead-head">
                   <span className="rm-lead-links">
-                    <Link className="t3 rm-lead-note" to={briefTo}>查看简报 ›</Link>
                     <Link className="t3 rm-lead-note" to="/butler">前往管家 ›</Link>
                   </span>
                   <SessionChip topic={lead} />

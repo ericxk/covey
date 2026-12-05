@@ -1,4 +1,4 @@
-import React, { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
+import React, { forwardRef, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { GripVertical, History, Lock, Plus } from 'lucide-react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { EditorContent, useEditor, type Editor } from '@tiptap/react';
@@ -256,7 +256,7 @@ DocEditor.displayName = 'DocEditor';
 interface Saved { sha: string; text: string }
 interface Conflict { disk: string; sha: string; web: string; at: number }
 
-export const HomeDocBlock: React.FC<{ home: SettingsHomePage; envRows: MemoryReviewItem[]; ctx: Ctx | null }> = ({ home, envRows, ctx }) => {
+export const HomeDocBlock: React.FC<{ home: SettingsHomePage; envRows: MemoryReviewItem[]; ctx: Ctx | null; suggestOpen?: boolean }> = ({ home, envRows, ctx, suggestOpen = false }) => {
   const qc = useQueryClient();
   const q = useHomeFilesLive(true);
   const files: HomeFiles | null = q.data?.data ?? null;
@@ -279,7 +279,11 @@ export const HomeDocBlock: React.FC<{ home: SettingsHomePage; envRows: MemoryRev
   const [held, setHeld] = useState<string>(''); // 「在磁盘版基础上合并」之后：不自动存，等你看一眼点「保存」
   const [hist, setHist] = useState<boolean>(false);
   const [rulesOpen, setRulesOpen] = useState<boolean>(false);
+  const [envOpen, setEnvOpen] = useState<boolean>(suggestOpen);
   const [notice, setNotice] = useState<string>('');
+  useEffect(() => {
+    if (suggestOpen) setEnvOpen(true);
+  }, [suggestOpen]);
   const timer = useRef<number>(0);
   const busyRef = useRef<boolean>(false);
   const again = useRef<boolean>(false);
@@ -287,9 +291,9 @@ export const HomeDocBlock: React.FC<{ home: SettingsHomePage; envRows: MemoryRev
   st.current = { phase, saved, conflict, held };
   const editable: boolean = home.can.edit && !agents?.error && !!files;
 
-  // 第一次拿到文件、或磁盘上变了而网页没有没存的改动（终端里改的、建议写进去的、换回的）：换成磁盘上的
+  // 第一次拿到文件、或磁盘上变了而网页没有没存的改动（终端里改的、建议写进去的、换回的）：在首帧绘制前同步载入正文，避免编辑器高度从最小高度骤增推动下方区块
   const diskSha: string = agents?.sha ?? '';
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!files) return;
     const s = st.current;
     if (s.saved && s.saved.sha === diskSha) return;
@@ -409,9 +413,29 @@ export const HomeDocBlock: React.FC<{ home: SettingsHomePage; envRows: MemoryRev
       </div>
       <p className="ws-sub">每个话题启动时先读这份文件，写这台机器的目录约定、搜索规则、工具路径和仓库入口。点文字直接修改，自动保存。</p>
       {envRows.length && ctx ? (
-        <ul className="mc-list ws-envs" id="ws-suggest-env" data-testid="workspace-review">
-          {envRows.map((r: MemoryReviewItem) => <EnvCard key={r.key} r={r} ctx={ctx} home={home} agents={agents} busy={docBusy} />)}
-        </ul>
+        <div className="ws-envs" id="ws-suggest-env" data-testid="workspace-review">
+          <div className="mc-rv-strip" data-testid="workspace-review-env-strip">
+            <div className="mc-rv-strip-l">
+              <span>有 {envRows.length} 条待确认环境建议</span>
+            </div>
+            <div className="mc-rv-strip-r">
+              <button
+                type="button"
+                className="btn sm"
+                aria-expanded={envOpen}
+                onClick={() => setEnvOpen((v: boolean) => !v)}
+                data-testid="workspace-review-env-toggle"
+              >
+                {envOpen ? '收起建议' : '展开逐条处理'}
+              </button>
+            </div>
+          </div>
+          {envOpen ? (
+            <ul className="mc-list">
+              {envRows.map((r: MemoryReviewItem) => <EnvCard key={r.key} r={r} ctx={ctx} home={home} agents={agents} busy={docBusy} />)}
+            </ul>
+          ) : null}
+        </div>
       ) : null}
       {hist ? (
         <HistoryPanel file="AGENTS.md" files={files} now={agents?.text ?? ''} sha={diskSha} blocked={docBusy}

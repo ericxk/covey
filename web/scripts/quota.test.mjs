@@ -116,6 +116,8 @@ test('时刻那一列：数字等宽，宽度放得下“12月31日 15:02 恢复
   assert.match(css.match(/\.cv \.mq-c \.t\{([^}]*)\}/u)?.[1] ?? '', /font-variant-numeric:tabular-nums/u);
   const phone = css.slice(css.indexOf('@media (max-width:767px)'));
   assert.match(phone, /\.cv \.mq-c \.b,\.cv \.mq-c \.t\{grid-column:1\/-1\}/u);
+  assert.match(phone, /\.cv \.mq-sub \.mq-name\{padding-left:0\}/u, '手机上下堆叠时重置子项左缩进，避免名称与进度条错位');
+  assert.match(phone, /\.cv \.mq-name \.nodot\{display:none\}/u, '手机上下堆叠时隐藏空圆点占位');
   assert.equal(/\.mq-c \.b\{[^}]*grid-row/u.test(phone), false, '细条不钉在第 2 行：有池名时池名在上');
   // 表窄（768 的窄屏、1024 左右开着侧栏）时账号列和间距让一点，再窄时刻换到条下面；都写在手机那段前面，手机的排法压过它们
   assert.match(css.match(/\.cv \.mq\{([^}]*)\}/u)?.[1] ?? '', /container-type:inline-size/u);

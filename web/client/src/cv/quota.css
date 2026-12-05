@@ -75,6 +75,8 @@
 @media (max-width:767px){
   .cv .mq-row{grid-template-columns:1fr 1fr;gap:6px 12px;padding:10px 12px}
   .cv .mq-row>.mq-name{grid-column:1/-1}
+  .cv .mq-sub .mq-name{padding-left:0}
+  .cv .mq-name .nodot{display:none}
   .cv .mq-head{display:none}
   .cv .mq-c{grid-template-columns:auto 1fr;gap:2px 8px}
   .cv .mq-c .lab{display:inline}

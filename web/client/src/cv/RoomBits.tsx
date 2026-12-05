@@ -188,7 +188,7 @@ export const RelayTurn = React.memo(function RelayTurn({ t, topic, hl, onQuote }
         {open ? <ChevronDown /> : <ChevronRight />}
         <TopicBadge number={topic?.number} />
         <b>{name}</b>
-        <span className={t.status === 'failed' ? 'rm-bad' : 't3'}>{t.status === 'stopped' ? '已停止' : failed ? '停住了' : '做完'}</span>
+        <span className={t.status === 'failed' ? 'rm-st rm-bad' : 'rm-st t3'}>{t.status === 'stopped' ? '已停止' : failed ? '停住了' : '做完'}</span>
         <span className="rm-first">{open ? '' : firstParagraph(t.body, 120)}</span>
         <span className="t3 rm-tm">{shortWhen(t.room_at)}</span>
       </button>

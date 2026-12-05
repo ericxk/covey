@@ -1,6 +1,9 @@
 // 用量页和看板「本周用量」的数（client/src/cv/usageData.ts）：node --test scripts/usage.test.mjs
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { axisText, cachePct, dayWords, niceTicks, shownDays, spanOf, sumDays, tokText, weekWord, xTicks } from '../client/src/cv/usageData.ts';
 import { usageFromSnapshot } from '../shared/usage.ts';
 
@@ -211,4 +214,13 @@ test('评审补的边界：没有话题的任务不算话题数、不存在的�
   assert.equal(customRange('2026-04-31', '2026-05-02', b), null);
   assert.deepEqual(windowOf({ from: '2026-02-02', to: '2026-02-02', preset: null }, b), { from: '2026-02-01', to: '2026-02-14' });
   assert.deepEqual(windowOf({ from: '2026-02-02', to: '2026-02-02', preset: null }, { min: '2026-02-01', max: '2026-02-05' }), { from: '2026-02-01', to: '2026-02-05' });
+});
+
+test('用量页首帧等待明细就绪前渲染稳定高度占位，避免先画无拆分表再插入拆分块引起跳动', () => {
+  const cv = join(dirname(fileURLToPath(import.meta.url)), '..', 'client', 'src', 'cv');
+  const page = readFileSync(join(cv, 'UsagePage.tsx'), 'utf8');
+  assert.match(page, /const pending: boolean = detailLoading \|\| \(!detail && isLoading\);/u);
+  assert.match(page, /className="us-skel"/u);
+  const css = readFileSync(join(cv, 'usage.css'), 'utf8');
+  assert.match(css, /\.us-skel\{min-height:420px\}/u);
 });

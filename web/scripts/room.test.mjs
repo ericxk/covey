@@ -174,3 +174,14 @@ test('只看管家（onlyButler）：保留管家对话与独立话题回带/发
   assert.deepEqual(only.map((r) => r.key), [`${B}:1`, `${B}:2`, 'other:2', 'ob-o-loose']);
   assert.deepEqual(only.map((r) => r.seq), [1, 2, 3, 4]);
 });
+
+test('手机窄屏下专项中继行 .rm-rhead 拆成两行：首行编号标题状态时间，次行单行摘要', () => {
+  const bits = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'client', 'src', 'cv', 'RoomBits.tsx'), 'utf8');
+  assert.match(bits, /rm-st rm-bad/u);
+  const css = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'client', 'src', 'cv', 'room.css'), 'utf8');
+  const phone = css.slice(css.indexOf('@media (max-width:767px)'));
+  assert.match(phone, /\.rm-rhead\{[^}]*flex-wrap:wrap/u);
+  assert.match(phone, /\.rm-rhead b\{[^}]*max-width:none/u);
+  assert.match(phone, /\.rm-rhead \.rm-first\{[^}]*order:10;flex:1 0 100%/u);
+  assert.match(phone, /\.rm-rhead \.rm-first:empty\{display:none\}/u);
+});
