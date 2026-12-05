@@ -170,9 +170,34 @@ class RoutingTest(ButlerUnifiedCase):
         self.assertEqual(self.job_of('om_2').topic_id, BUTLER)
         self.assertEqual(self.job_of('om_2').reply_to_message_id, 'om_2')
 
-    def test_a_reply_to_a_message_no_topic_knows_opens_a_topic_as_ever(self):
-        self.send('om_2', root='om_old', parent_id='om_old')
-        self.assertNotEqual(self.record('om_2')['topic_id'], BUTLER)
+    def test_a_top_level_quote_of_an_unclaimed_message_goes_to_the_butler_while_an_unknown_thread_opens_a_topic(self):
+        from covey.core.topics import message_topic
+
+        seen = []
+        event = self.event('om_2', '处理这条转发', root='om_old', parent_id='om_old')
+        with mock.patch('covey.app.app.enrich_incoming_event') as enrich:
+            def capture(given, *args, **kwargs):
+                seen.append(given)
+                return SimpleNamespace(text='[引用合并转发]\n处理这条转发', display_text='处理这条转发', event=given)
+            enrich.side_effect = capture
+            self.app.handle_event(event, self.ctx)
+        self.assertEqual(self.job_of('om_2').topic_id, BUTLER)
+        self.assertEqual(self.job_of('om_2').reply_to_message_id, 'om_2')
+        self.assertEqual(seen[0]['parent_id'], 'om_old')
+        # The unclaimed quoted message itself is not aliased into the butler's topic.
+        self.assertEqual(message_topic(self.state, CHAT, 'om_old'), '')
+        self.done(self.job_of('om_2'))
+        # A legacy alias-less topic on disk is still not hijacked by the butler.
+        legacy_topic = self.open_topic('om_legacy')
+        (self.state / 'topics' / 'aliases' / f'{legacy_topic}.json').unlink(missing_ok=True)
+        self.assertEqual(message_topic(self.state, CHAT, 'om_legacy'), '')
+        self.send('om_legacy_quote', '继续这个老话题', root='om_legacy', parent_id='om_legacy')
+        self.assertEqual(self.record('om_legacy_quote')['topic_id'], legacy_topic)
+        # A reply inside an unknown thread opens its own topic and starts at once.
+        self.send('om_thr_reply', '线程内消息', root='om_thr', parent_id='om_thr', thread_id='omt_unknown')
+        rec = self.record('om_thr_reply')
+        self.assertNotEqual(rec['topic_id'], BUTLER)
+        self.assertNotEqual(rec['status'], 'waiting_workspace')
 
     def test_a_reply_to_the_pinned_overview_or_a_digest_goes_to_the_butler(self):
         # No topic sent them (the Bridge's own cards): a reply to one is not a new topic on it (docs/ui.md 5.3).
@@ -197,11 +222,14 @@ class RoutingTest(ButlerUnifiedCase):
         its own cards, as 手上的事 is (app/panels/pins.py remember_notice): a reply to it is the butler's, which starts on it as its
         settings say; a message no one kept is a topic's as ever."""
         self.assertTrue(remember_notice(self.state, CHAT, 'om_alert'))
-        self.send('om_ra', root='om_alert', parent_id='om_alert')
+        self.send('om_ra', root='om_alert', parent_id='om_alert', thread_id='omt_alert')
         self.assertEqual(self.job_of('om_ra').topic_id, BUTLER)
         self.done(self.job_of('om_ra'))
-        self.send('om_rb', root='om_other_alert', parent_id='om_other_alert')
+        self.send('om_rb', root='om_other_alert', parent_id='om_other_alert', thread_id='omt_other')
         self.assertNotEqual(self.record('om_rb')['topic_id'], BUTLER)
+        self.send('om_rc', root='om_other_top', parent_id='om_other_top')
+        self.assertEqual(self.job_of('om_rc').topic_id, BUTLER)
+        self.done(self.job_of('om_rc'))
         # The record keeps the newest NOTICES_KEPT; ids that are no message are not kept.
         for n in range(NOTICES_KEPT):
             remember_notice(self.state, CHAT, f'om_n{n}')
@@ -235,7 +263,7 @@ class RoutingTest(ButlerUnifiedCase):
     def test_app_for_logs_when_skipping_for_unknown_quote_or_missing_harness(self):
         self.send('om_seed')
         self.assertIsNone(self.app.butler.app_for(
-            self.ctx, {**self.event('om_q'), 'parent_id': 'om_unknown'}, True))
+            self.ctx, {**self.event('om_q'), 'parent_id': 'om_unknown', 'thread_id': 'omt_unknown'}, True))
         self.assertTrue(any('butler skipped' in line and 'reason=unknown_quote' in line and 'om_unknown' in line
                             for line in self.logs))
         self.settings(harness='missing')

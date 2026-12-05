@@ -6,13 +6,16 @@ session id core/session_state.py."""
 from __future__ import annotations
 
 import datetime as _dt
+import errno
 import json
+import logging
 import os
 import tempfile
 from contextlib import contextmanager
 from pathlib import Path
 
 from covey.core import file_cache, live_channel, storage_watch
+from covey.core.locks import shared_file_lock
 
 PRIVATE_DIR_MODE = 0o700
 PRIVATE_FILE_MODE = 0o600
@@ -117,15 +120,65 @@ def private_folder(state_dir, name):
         folder.rmdir()
 
 
-def claim_once(folder: Path, name: str) -> bool:
-    """True only for the first claim of ``name`` in ``folder``: an empty marker created
-    exclusively, so a later claim, from another process or after a restart, is False."""
+def _claim_fallback_write(target: Path, data: bytes) -> bool:
+    """Non-hardlink fallback for ``claim_once``: lock ``target`` and create/write exclusively."""
+    with shared_file_lock(target):
+        try:
+            direct_fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, PRIVATE_FILE_MODE)
+        except FileExistsError:
+            return False
+        written = False
+        try:
+            with os.fdopen(direct_fd, "wb") as handle:
+                handle.write(data)
+                handle.flush()
+                os.fsync(handle.fileno())
+            written = True
+        finally:
+            if not written:
+                try:
+                    target.unlink(missing_ok=True)
+                except OSError as cleanup_exc:
+                    logging.getLogger(__name__).warning("claim target cleanup failed path=%s error=%s", target, cleanup_exc)
+        return True
+
+
+def claim_once(folder: Path, name: str, content: bytes | str | None = None) -> bool:
+    """True only for the first claim of ``name`` in ``folder``: created exclusively so a later claim, from another
+    process or after a restart, is False. When ``content`` is provided, the full payload is written and synced to a
+    sibling temp file before ``os.link`` publishes it atomically, avoiding any empty-file crash window."""
     ensure_private_dir(folder)
+    target = folder / name
+    if content is None:
+        try:
+            os.close(os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, PRIVATE_FILE_MODE))
+        except FileExistsError:
+            return False
+        return True
+    data = content.encode("utf-8") if isinstance(content, str) else bytes(content)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{name}.", suffix=".claim", dir=folder)
+    tmp = Path(tmp_name)
     try:
-        os.close(os.open(folder / name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, PRIVATE_FILE_MODE))
-    except FileExistsError:
-        return False
-    return True
+        with os.fdopen(fd, "wb") as handle:
+            if _UMASK is None or _UMASK & PRIVATE_FILE_MODE:
+                os.fchmod(handle.fileno(), PRIVATE_FILE_MODE)
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+        try:
+            os.link(tmp, target)
+            return True
+        except FileExistsError:
+            return False
+        except OSError as exc:
+            if exc.errno not in (errno.EPERM, errno.ENOTSUP, errno.EOPNOTSUPP, errno.EXDEV):
+                raise
+            return _claim_fallback_write(target, data)
+    finally:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError as cleanup_exc:
+            logging.getLogger(__name__).warning("claim temp cleanup failed path=%s error=%s", tmp, cleanup_exc)
 
 
 def write_json(path: Path, value, **dumps) -> None:

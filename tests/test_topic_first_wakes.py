@@ -8,11 +8,13 @@ from __future__ import annotations
 
 import os
 import unittest
+from types import SimpleNamespace
 from unittest import mock
 
 from support import make_job
 from support.records import write_job, write_topic
 
+from covey.app.butler import butler_relay
 from covey.app.panels import revisits
 from covey.app.project import project_lead, project_loop
 from covey.app.prompts import WAIT_LEAD, WAIT_REVISIT
@@ -155,6 +157,58 @@ class QuietLookTest(Case):
         with mock.patch.dict(os.environ, {topic_first.SWITCH: "0"}):
             self.look(unchanged=True, revisit={"minutes": 5})
         self.assertEqual(len(project_loop.unread(self.state, PID)), 1)
+
+    def finish_via_relay(self, job_id=42, *, message=None, status="done", retry_of=None, **checkpoint):
+        message = message or self.message
+        path = self.state / f"checkpoint-{job_id}.json"
+        write_json(path, checkpoint)
+        write_job(self.state, job_key(message, job_id), topic_id=THREAD, chat_id=CHAT, job_id=job_id,
+                  message_id=message, status=status, checkpoint_path=str(path), retry_of=retry_of,
+                  final_text="阶段进展。")
+        gateway = SimpleNamespace(runtime=SimpleNamespace(log=self.logs.append))
+        job = make_job(job_id=job_id, chat_id=CHAT, message_id=message, topic_id=THREAD)
+        butler_relay.after_runner(gateway, job, SimpleNamespace(state_dir=self.state))
+
+    def test_butler_relay_settles_revisit_before_project_receipt_and_keeps_progress_reports(self):
+        first_on(self)
+        # Quiet revisit settles round 2 first and writes no thread_end.
+        self.finish_via_relay(job_id=42, unchanged=True, revisit={"minutes": 5})
+        self.assertEqual(project_loop.unread(self.state, PID), [])
+        self.assertEqual(records.read(self.state, THREAD)["round"], 2)
+        self.assertEqual(records.read(self.state, THREAD)["set_by"], job_key(self.message, 42))
+        # A revisit with real progress (no unchanged) settles the next revisit AND still reports to the lead.
+        next_msg = records.message_id({**records.read(self.state, THREAD), "tries": 1})
+        records.change(self.state, THREAD, lambda data: {**data, "state": records.FIRED, "message": next_msg, "tries": 1})
+        self.finish_via_relay(job_id=43, message=next_msg, revisit={"minutes": 5}, phase="第一批跑完，继续等")
+        self.assertEqual(records.read(self.state, THREAD)["round"], 3)
+        self.assertEqual([item["kind"] for item in project_loop.unread(self.state, PID)], ["thread_end"])
+
+    def test_first_turn_scheduling_revisit_still_reports_to_lead(self):
+        first_on(self)
+        records.change(self.state, THREAD, lambda _: None)
+        self.finish_via_relay(job_id=44, message="om_start", revisit={"minutes": 10}, phase="已提交训练")
+        self.assertEqual(records.read(self.state, THREAD)["round"], 1)
+        self.assertEqual([item["kind"] for item in project_loop.unread(self.state, PID)], ["thread_end"])
+
+    def test_a_retried_quiet_look_writes_no_receipt_while_a_retried_progress_look_reports(self):
+        first_on(self)
+        original = job_key(self.message, 41)
+        write_job(self.state, original, topic_id=THREAD, chat_id=CHAT, job_id=41, message_id=self.message,
+                  status="failed", auto_retry_state="queued")
+        self.finish_via_relay(job_id=42, message="auto-retry-41-1", retry_of=original,
+                              unchanged=True, revisit={"minutes": 5})
+        self.assertEqual(project_loop.unread(self.state, PID), [])
+        self.assertEqual(records.read(self.state, THREAD)["round"], 2)
+        self.assertEqual(records.read(self.state, THREAD)["set_by"], job_key(self.message, 42))
+        # A retried look that found progress (no unchanged) still writes thread_end.
+        next_msg = records.message_id({**records.read(self.state, THREAD), "tries": 1})
+        records.change(self.state, THREAD, lambda data: {**data, "state": records.FIRED, "message": next_msg, "tries": 1})
+        orig2 = job_key(next_msg, 43)
+        write_job(self.state, orig2, topic_id=THREAD, chat_id=CHAT, job_id=43, message_id=next_msg,
+                  status="failed", auto_retry_state="queued")
+        self.finish_via_relay(job_id=44, message="auto-retry-43-1", retry_of=orig2,
+                              revisit={"minutes": 5}, phase="阶段指标达标")
+        self.assertEqual([item["kind"] for item in project_loop.unread(self.state, PID)], ["thread_end"])
 
 
 class RetryHeldTest(Loop):

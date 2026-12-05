@@ -151,6 +151,213 @@ class RoutingTest(Case):
         self.assertIn("再发一次", sent[0][2])
         self.assertEqual(ledger.entry(self.state, MESSAGE)["fate"], "lost")
 
+    def test_uncommitted_in_flight_claim_is_released_on_error_and_reclaimed_after_dead_pid(self):
+        claimed, reclaimed = ledger.claim_in_flight(self.state, MESSAGE, event=EVENT)
+        self.assertEqual((claimed, reclaimed), (True, False))
+        # Marker immediately holds complete in-flight ownership JSON (never a 0-byte window).
+        saved = ledger.entry(self.state, MESSAGE)
+        self.assertEqual((saved["in_flight"], saved["completed"], saved["pid"], saved["message_id"]),
+                         (True, False, os.getpid(), MESSAGE))
+        # Same process still in-flight must NOT be reclaimed by a concurrent duplicate.
+        self.assertEqual(ledger.claim_in_flight(self.state, MESSAGE, event=EVENT), (False, False))
+        # Pre-side-effect handler error releases claim cleanly.
+        self.assertTrue(ledger.release_if_uncommitted(self.state, MESSAGE))
+        self.assertFalse(ledger.marker(self.state, MESSAGE).exists())
+        # Dead PID left in-flight without fate/job IS reclaimed on replay.
+        self.assertEqual(ledger.claim_in_flight(self.state, MESSAGE, event=EVENT), (True, False))
+        path = ledger.marker(self.state, MESSAGE)
+        saved = json.loads(path.read_text(encoding="utf-8"))
+        saved["pid"] = 99999999
+        path.write_text(json.dumps(saved, ensure_ascii=False), encoding="utf-8")
+        with mock.patch.object(ledger, "is_pid_alive", return_value=False):
+            self.assertEqual(ledger.claim_in_flight(self.state, MESSAGE, event=EVENT), (True, True))
+        # Once completed (or once a job exists), replay is never reclaimed and never falsely flagged as lost.
+        ledger.finish_claim(self.state, MESSAGE)
+        with mock.patch.object(ledger, "is_pid_alive", return_value=False):
+            self.assertEqual(ledger.claim_in_flight(self.state, MESSAGE, event=EVENT), (False, False))
+        self.assertFalse(ledger.lost_before(self.state, MESSAGE, now=time.time() + ledger.STALE_SECONDS + 10))
+
+    def test_claim_and_reclaim_tolerate_missing_boot_id_and_reclaim_across_reboot(self):
+        # On platforms without /proc/sys/kernel/random/boot_id (e.g. macOS), boot_id() raises FileNotFoundError.
+        with mock.patch.object(ledger, "boot_id", side_effect=FileNotFoundError("no procfs")):
+            self.assertEqual(ledger.claim_in_flight(self.state, "om_no_procfs", event={**EVENT, "message_id": "om_no_procfs"}),
+                             (True, False))
+            self.assertEqual(ledger.entry(self.state, "om_no_procfs")["boot"], "")
+            self.assertEqual(ledger.claim_in_flight(self.state, "om_no_procfs", event={**EVENT, "message_id": "om_no_procfs"}),
+                             (False, False))
+        # Different boot_id reclaims even if old_pid happens to match a live PID.
+        with mock.patch.object(ledger, "boot_id", return_value="boot-old"):
+            self.assertEqual(ledger.claim_in_flight(self.state, "om_reboot", event={**EVENT, "message_id": "om_reboot"}),
+                             (True, False))
+        with mock.patch.object(ledger, "boot_id", return_value="boot-new"):
+            self.assertEqual(ledger.claim_in_flight(self.state, "om_reboot", event={**EVENT, "message_id": "om_reboot"}),
+                             (True, True))
+
+    def test_empty_and_corrupt_partial_markers_are_reclaimed_unless_job_exists(self):
+        path = ledger.marker(self.state, MESSAGE)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        # Empty 0-byte marker left by an interrupted claim is reclaimed cleanly.
+        path.write_text("", encoding="utf-8")
+        self.assertEqual(ledger.claim_in_flight(self.state, MESSAGE, event=EVENT), (True, True))
+        saved = ledger.entry(self.state, MESSAGE)
+        self.assertEqual((saved["in_flight"], saved["pid"], saved["message_id"]), (True, os.getpid(), MESSAGE))
+        # Corrupt partial JSON without a committed job is also reclaimed cleanly.
+        path.write_text('{"in_flight": true', encoding="utf-8")
+        self.assertEqual(ledger.claim_in_flight(self.state, MESSAGE, event=EVENT), (True, True))
+        # If a job record already exists alongside an empty marker, replay does not duplicate.
+        path.write_text("", encoding="utf-8")
+        write_job(self.state, MESSAGE, job_id=11, topic_id="t1", chat_id=CHAT, status="running")
+        self.assertEqual(ledger.claim_in_flight(self.state, MESSAGE, event=EVENT), (False, False))
+
+    def test_claim_storage_error_propagates_leaves_no_partial_file_and_keeps_spooled_event(self):
+        import errno
+        from covey.core.state import claim_once
+        from covey.feishu import event_spool
+
+        folder = self.state / ledger.INBOUND_DIR
+        # Hard-link unsupported fallback still writes complete payload and rejects duplicates.
+        with mock.patch("covey.core.state.os.link", side_effect=OSError(errno.EPERM, "no link")):
+            self.assertTrue(claim_once(folder, "fallback-key", '{"ok":true}'))
+            self.assertEqual((folder / "fallback-key").read_text(encoding="utf-8"), '{"ok":true}')
+            self.assertFalse(claim_once(folder, "fallback-key", '{"ok":true}'))
+
+        # Non-EEXIST OSError during claim propagates, leaves no target/temp file, and fails spool instead of settling.
+        done_calls, fail_calls = [], []
+        with mock.patch("covey.core.state.os.link", side_effect=OSError(errno.ENOSPC, "no space")):
+            with self.assertRaises(OSError):
+                with event_spool.settling(lambda: done_calls.append("done"), on_error=lambda: fail_calls.append("fail")):
+                    ledger.claim_in_flight(self.state, "om_enospc", event={**EVENT, "message_id": "om_enospc"})
+        self.assertEqual((done_calls, fail_calls), ([], ["fail"]))
+        self.assertFalse(ledger.marker(self.state, "om_enospc").exists())
+        self.assertEqual(list(folder.glob("*.claim")), [])
+
+        # OSError during reclaim write also propagates so ws_intake retries instead of dropping.
+        path = ledger.marker(self.state, "om_reclaim_err")
+        path.write_text("", encoding="utf-8")
+        with mock.patch.object(ledger, "write_json", side_effect=OSError(errno.EIO, "io error")):
+            with self.assertRaises(OSError):
+                ledger.claim_in_flight(self.state, "om_reclaim_err", event={**EVENT, "message_id": "om_reclaim_err"})
+        # Once storage recovers, replay reclaims the empty marker cleanly.
+        self.assertEqual(ledger.claim_in_flight(self.state, "om_reclaim_err", event={**EVENT, "message_id": "om_reclaim_err"}),
+                         (True, True))
+
+    def test_card_routing_claims_atomically_releases_on_error_reclaims_empty_and_propagates_io_error(self):
+        routed = []
+        routing = CardRouting()
+        routing.pairing_file = None
+        routing.runtime = SimpleNamespace(
+            owner_open_id="ou_me",
+            log=lambda _: None,
+            access=SimpleNamespace(admit=lambda ev, c: SimpleNamespace(owner=True, group=False)),
+        )
+        routing._route_claimed_event = lambda ev, c, adm, acc, mid: routed.append(mid)
+        ctx = SimpleNamespace(state_dir=self.state)
+        path = ledger.marker(self.state, "om_route_empty")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("", encoding="utf-8")
+        routing._handle_event({**EVENT, "message_id": "om_route_empty"}, ctx)
+        self.assertEqual(routed, ["om_route_empty"])
+        self.assertTrue(ledger.entry(self.state, "om_route_empty").get("completed"))
+        # Second delivery after completion is skipped as duplicate.
+        routing._handle_event({**EVENT, "message_id": "om_route_empty"}, ctx)
+        self.assertEqual(routed, ["om_route_empty"])
+        # Pre-side-effect handler error releases the uncommitted claim so event_spool retry succeeds.
+        attempts = [0]
+
+        def flaky_route(ev, c, adm, acc, mid):
+            attempts[0] += 1
+            if attempts[0] == 1:
+                raise RuntimeError("transient route failure")
+            routed.append(mid)
+
+        routing._route_claimed_event = flaky_route
+        with self.assertRaises(RuntimeError):
+            routing._handle_event({**EVENT, "message_id": "om_route_retry"}, ctx)
+        self.assertFalse(ledger.marker(self.state, "om_route_retry").exists())
+        routing._handle_event({**EVENT, "message_id": "om_route_retry"}, ctx)
+        self.assertEqual(routed[-1], "om_route_retry")
+        self.assertTrue(ledger.entry(self.state, "om_route_retry").get("completed"))
+        # Storage error during claim propagates out of _handle_event so ws_intake retries.
+        with mock.patch("covey.core.state.os.link", side_effect=OSError("io fail")):
+            with self.assertRaises(OSError):
+                routing._handle_event({**EVENT, "message_id": "om_route_ioerr"}, ctx)
+
+    def test_claim_once_succeeds_even_when_temp_cleanup_raises_oserror(self):
+        from pathlib import Path
+        from covey.core.state import claim_once
+
+        folder = self.state / ledger.INBOUND_DIR
+        real_unlink = Path.unlink
+
+        def fail_claim_tmp(self_path, *args, **kwargs):
+            if self_path.name.endswith(".claim"):
+                raise OSError("stale nfs handle")
+            return real_unlink(self_path, *args, **kwargs)
+
+        with mock.patch.object(Path, "unlink", fail_claim_tmp), self.assertLogs("covey.core.state", level="WARNING") as logs:
+            self.assertTrue(claim_once(folder, "cleanup-ok", '{"ok":true}'))
+            self.assertEqual(ledger.claim_in_flight(self.state, "om_cleanup_ok", event={**EVENT, "message_id": "om_cleanup_ok"}),
+                             (True, False))
+        self.assertEqual((folder / "cleanup-ok").read_text(encoding="utf-8"), '{"ok":true}')
+        self.assertEqual(ledger.entry(self.state, "om_cleanup_ok")["message_id"], "om_cleanup_ok")
+        self.assertTrue(any("claim temp cleanup failed" in line for line in logs.output))
+
+    def test_non_hardlink_fallback_shares_file_lock_with_reclaim_abandoned(self):
+        import errno
+        import threading
+
+        opened_target = threading.Event()
+        allow_write = threading.Event()
+        real_open = os.open
+        target_path = ledger.marker(self.state, "om_fallback_race")
+
+        def slow_open(path, flags, *args, **kwargs):
+            fd = real_open(path, flags, *args, **kwargs)
+            if os.fspath(path) == str(target_path) and (flags & os.O_EXCL):
+                opened_target.set()
+                allow_write.wait(5)
+            return fd
+
+        second_result, reclaim_result = [], []
+        second_finished = threading.Event()
+        reclaim_finished = threading.Event()
+
+        def replay_worker():
+            second_result.append(ledger.claim_in_flight(
+                self.state, "om_fallback_race", event={**EVENT, "message_id": "om_fallback_race"},
+            ))
+            second_finished.set()
+
+        def reclaim_worker():
+            reclaim_result.append(ledger.reclaim_abandoned(
+                self.state, "om_fallback_race", event={**EVENT, "message_id": "om_fallback_race"},
+            ))
+            reclaim_finished.set()
+
+        with mock.patch("covey.core.state.os.link", side_effect=OSError(errno.EPERM, "no link")), \
+                mock.patch("covey.core.state.os.open", side_effect=slow_open):
+            first_result = []
+            t1 = threading.Thread(target=lambda: first_result.append(ledger.claim_in_flight(
+                self.state, "om_fallback_race", event={**EVENT, "message_id": "om_fallback_race"},
+            )))
+            t1.start()
+            self.assertTrue(opened_target.wait(5))
+            t2 = threading.Thread(target=replay_worker)
+            t3 = threading.Thread(target=reclaim_worker)
+            t2.start()
+            t3.start()
+            # Both replay and direct reclaim_abandoned must block on shared_file_lock instead of reading 0-byte target.
+            self.assertFalse(second_finished.wait(0.15))
+            self.assertFalse(reclaim_finished.is_set())
+            allow_write.set()
+            t1.join(5)
+            t2.join(5)
+            t3.join(5)
+        self.assertEqual(first_result, [(True, False)])
+        self.assertEqual(second_result, [(False, False)])
+        self.assertEqual(reclaim_result, [False])
+        self.assertEqual(ledger.entry(self.state, "om_fallback_race")["message_id"], "om_fallback_race")
+
 
 class CommandTest(Case):
     def run_cli(self, *args):

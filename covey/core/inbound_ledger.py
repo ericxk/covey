@@ -8,7 +8,7 @@ fates ``ignored``, ``refused``, ``answer``, ``held_note``, ``stop_word``, ``supp
 and ``lost``, with a reason.
 
 Reading is read-only: no lock, no Feishu request, nothing created. Writing (``received``, ``note``) is best effort, never
-raises, holds only a process-local lock for the one file and sends nothing (rules 1 and 2). A message whose marker holds no
+raises, holds the marker's shared file lock and sends nothing (rules 1 and 2). A message whose marker holds no
 fate and no job after ``STALE_SECONDS`` was taken in and never handled (a restart in between): ``where`` says so.
 
 Command line: ``bin/covey_inbound.py where <message id> --state <dir>`` and ``bin/covey_inbound.py recent --state <dir>``."""
@@ -24,8 +24,9 @@ from pathlib import Path
 
 from covey.core.deliveries import delivery_path, read_delivery
 from covey.core.jobs import job_file, read_job_record
-from covey.core.locks import resource_lock
-from covey.core.state import read_json, write_json
+from covey.core.locks import shared_file_lock
+from covey.core.procfs import boot_id
+from covey.core.state import claim_once, read_json, write_json
 from covey.core.store import directory_store
 from covey.core.topics import label_title
 
@@ -94,7 +95,7 @@ def note(state_dir, message_id, fate="", *, event=None, **fields) -> None:
         return
     path = marker(state_dir, message_id)
     try:
-        with resource_lock("inbound-ledger", str(path)):
+        with shared_file_lock(path):
             current = entry(state_dir, message_id)
             if not current:
                 event = event or {}
@@ -110,10 +111,135 @@ def note(state_dir, message_id, fate="", *, event=None, **fields) -> None:
 
 
 def received(state_dir, event) -> None:
-    """The message was claimed (app/clicks/card_routing.py): its entry, with no fate yet, and the message it quotes (``quoted``,
-    WAVE12 C2: whether a top-level message answered a question card is told by it)."""
+    """The message was claimed (app/clicks/card_routing.py): its entry, with no fate yet, and the message it quotes (``quoted``:
+    whether a top-level message answered a question card is told by it)."""
     quoted = str(event.get("parent_id") or event.get("reply_to") or "")
     note(state_dir, str(event.get("message_id") or event.get("id") or ""), event=event, **({"quoted": quoted} if quoted else {}))
+
+
+def _boot_id() -> str:
+    """Host boot id when available, '' on platforms without /proc/sys/kernel/random/boot_id."""
+    try:
+        return boot_id() or ""
+    except OSError:
+        return ""
+
+
+def is_pid_alive(pid) -> bool:
+    """Whether ``pid`` still exists on this host."""
+    if type(pid) is not int or pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+        return True
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+
+
+_EVENT_DEFAULTS = {"parent_id": "", "reply_to": "", "chat_id": "", "thread_id": "", "chat_type": "", "content": ""}
+_LEDGER_DEFAULTS = {"in_flight": False, "completed": False, "fate": "", "pid": None, "boot": "", "message_id": ""}
+
+
+def _event_fields(message_id, event) -> dict:
+    row = {**_EVENT_DEFAULTS, **event}
+    quoted = str(row["parent_id"] or row["reply_to"] or "")
+    return {"message_id": str(message_id), "chat_id": str(row["chat_id"] or ""),
+            "thread_id": str(row["thread_id"] or ""), "chat_type": str(row["chat_type"] or ""),
+            "text": preview(row["content"]), **({"quoted": quoted} if quoted else {})}
+
+
+def _in_flight_record(message_id, event=None, base=None) -> dict:
+    current = dict(base) if isinstance(base, dict) else {}
+    if event is not None and not current.get("message_id"):
+        current.update(_event_fields(message_id, event))
+    current.update(in_flight=True, completed=False, pid=os.getpid(), boot=_boot_id(), at=time.time())
+    return current
+
+
+def claim_in_flight(state_dir, message_id, event=None) -> tuple[bool, bool]:
+    """Atomically claim ``message_id`` with an in-flight ownership record, or reclaim an abandoned/partial marker.
+    Returns ``(claimed, reclaimed)``; propagates ``OSError`` so callers retry instead of settling and dropping."""
+    if not state_dir or not message_id:
+        return True, False
+    path = marker(state_dir, message_id)
+    payload = json.dumps(_in_flight_record(message_id, event=event), ensure_ascii=False)
+    if claim_once(path.parent, path.name, payload):
+        return True, False
+    if reclaim_abandoned(state_dir, message_id, event=event):
+        return True, True
+    return False, False
+
+
+def finish_claim(state_dir, message_id) -> None:
+    """Mark a claimed message's routing pass completed so future replays treat it as a duplicate."""
+    if not state_dir or not message_id:
+        return
+    path = marker(state_dir, message_id)
+    try:
+        with shared_file_lock(path):
+            current = entry(state_dir, message_id)
+            if not current or current.get("completed") is True:
+                return
+            current["in_flight"] = False
+            current["completed"] = True
+            write_json(path, current, ensure_ascii=False)
+    except (OSError, ValueError, TypeError):
+        pass
+
+
+def release_if_uncommitted(state_dir, message_id) -> bool:
+    """Remove an in-flight claim after a pre-side-effect handler error when neither a fate nor a job was recorded."""
+    if not state_dir or not message_id:
+        return False
+    path = marker(state_dir, message_id)
+    try:
+        with shared_file_lock(path):
+            row = {**_LEDGER_DEFAULTS, **entry(state_dir, message_id)}
+            if row["completed"] or row["fate"] or job_record(state_dir, message_id):
+                return False
+            path.unlink(missing_ok=True)
+            return True
+    except (OSError, ValueError, TypeError):
+        return False
+
+
+def reclaim_abandoned(state_dir, message_id, event=None) -> bool:
+    """Reclaim a marker left empty/corrupt or in-flight by a dead process before any fate or job was committed.
+    Propagates ``OSError`` so transient storage failures do not look like duplicates."""
+    if not state_dir or not message_id:
+        return False
+    path = marker(state_dir, message_id)
+    with shared_file_lock(path):
+        try:
+            raw = path.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            payload = json.dumps(_in_flight_record(message_id, event=event), ensure_ascii=False)
+            return claim_once(path.parent, path.name, payload)
+        current = None
+        if raw.strip():
+            try:
+                parsed = json.loads(raw)
+                if isinstance(parsed, dict):
+                    current = parsed
+            except ValueError:
+                current = None
+        if not current:
+            if job_record(state_dir, message_id):
+                return False
+            write_json(path, _in_flight_record(message_id, event=event), ensure_ascii=False)
+            return True
+        row = {**_LEDGER_DEFAULTS, **current}
+        if row["in_flight"] is not True or row["completed"] or row["fate"] or job_record(state_dir, message_id):
+            return False
+        old_pid, old_boot = row["pid"], str(row["boot"] or "")
+        now_boot = _boot_id()
+        same_boot = (not old_boot and not now_boot) or (old_boot == now_boot)
+        if same_boot and (old_pid == os.getpid() or is_pid_alive(old_pid)):
+            return False
+        write_json(path, _in_flight_record(message_id, event=event, base=current), ensure_ascii=False)
+        return True
 
 
 def lost_before(state_dir, message_id, now=None) -> bool:
@@ -121,8 +247,8 @@ def lost_before(state_dir, message_id, now=None) -> bool:
     it now, a replay after a restart, finds it so. The caller marks it ``lost`` and tells the owner once."""
     found = entry(state_dir, message_id)
     now = time.time() if now is None else now
-    return bool(found) and not found.get("fate") and now - float(found.get("at") or now) > STALE_SECONDS \
-        and not job_record(state_dir, message_id)
+    return bool(found) and not found.get("completed") and not found.get("fate") \
+        and now - float(found.get("at") or now) > STALE_SECONDS and not job_record(state_dir, message_id)
 
 
 def job_record(state_dir, key) -> dict | None:

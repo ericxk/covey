@@ -291,8 +291,8 @@ def after_runner(gateway, job, ctx) -> None:
     from covey.app.panels import revisits
     from covey.app.project import project_loop
 
+    revisits.after_runner(gateway.runtime.log, ctx.state_dir, job)  # 到点回来看: settle the topic's next look before project receipts read it.
     project_loop.after_runner(gateway.runtime.log, ctx.state_dir, job)  # A project's task: its tokens, a thread's receipt.
-    revisits.after_runner(gateway.runtime.log, ctx.state_dir, job)  # 到点回来看: the topic's next look (COVEY_REVISIT=1).
     try:
         if not butler.available():
             return

@@ -397,21 +397,23 @@ def silent(delivery) -> bool:
 
 
 def quiet_turn(state_dir, record) -> bool:
-    """Whether the ended turn of job ``record`` is a look ``silent`` kept back: a revisit turn, done, that found nothing new
-    (``"unchanged": true``) and asked for the next look within MAX_ROUND. Read from its record and checkpoint, before or
-    after ``settle`` set the next look (app/butler/butler_relay.py after_runner asks app/project/project_loop.py first). Never raises."""
+    """Whether the ended turn of job ``record`` is a look ``silent`` kept back: a revisit turn (or its automatic retry),
+    done, that found nothing new (``"unchanged": true``) and asked for the next look within MAX_ROUND. Read from its
+    record and checkpoint, before or after ``settle`` set the next look. Never raises."""
     try:
-        message = str(record.get("message_id") or "")
-        if not records.enabled() or not records.is_revisit(message) or record.get("status") != "done":
+        if not records.enabled() or record.get("status") != "done":
             return False
-        path = str(record.get("checkpoint_path") or "")
+        message, settled, waiting = lineage(Path(state_dir), record)
+        if waiting or not records.is_revisit(message) or settled.get("status") != "done":
+            return False
+        path = str(settled.get("checkpoint_path") or "")
         checkpoint = read_checkpoint(Path(path)) if path else {}
         if not records.unchanged(checkpoint) or records.wanted(checkpoint) is None:
             return False
-        current = records.read(state_dir, str(record.get("topic_id") or ""))
+        current = records.read(state_dir, str(settled.get("topic_id") or ""))
         if current.get("message") == message:
             return int(current.get("round") or 0) + 1 <= records.MAX_ROUND
-        return current.get("set_by") == job_key(message, record.get("job_id"))  # Settled: the next look is the one it set.
+        return current.get("set_by") == job_key(message, settled.get("job_id"))  # Settled: the next look is the one it set.
     except Exception:  # noqa: BLE001 - told as any turn's end is
         return False
 

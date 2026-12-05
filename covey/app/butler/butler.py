@@ -65,8 +65,8 @@ from covey.core.status_line import step_text
 from covey.core.steer import SteerRefused, SteerUncertain
 from covey.core.statuses import RUNNING
 from covey.core.text import cut
-from covey.core.topics import (message_topic, move_topic_message, remember_topic_message, retired_topic,
-                                        routed_topic, topic_file)
+from covey.core.topics import (message_topic, remember_topic_message, retired_topic,
+                                        routed_topic, topic_file, topic_key)
 from covey.feishu.message_parts import collect_message_parts_named, json_object, strip_paragraph_markup
 from covey.feishu.message_request import configure_top_level
 
@@ -343,19 +343,25 @@ class Butler:
             # A reply to a project lead's answer: the lead's (引用直达), as a quote of its 专项卡 is. The lead is of the
             # butler's family (core/butler.py is_butler_topic), so it stayed here and reached the butler.
             return None
-        # A reply to a message no topic knows opens a topic, as ever: its own, under it (core/topics.py _place), not
-        # one in the quoted message's thread; to one of the butler's stays here, and to
-        # 手上的事, an 早晚汇总 or an alert sent at the top level (no topic's: the Bridge's own, app/panels/pins.py panel_message) too.
+        # A top-level quote of a message no topic knows (an unclaimed merged forward, an older message, or a Bridge
+        # notice) stays with the butler so the quoted context reaches it instead of opening a stray topic; only a reply
+        # inside an unknown thread (not a panel card's) or quoting a legacy alias-less topic goes to its own topic.
         message = str(event.get("message_id") or "")
         if known:
             if not is_butler_topic(known[0], chat):
                 return None
-        elif any(above) and not pins.panel_message(ctx.state_dir, chat, above[0]):
-            self.runtime.log(
-                f"butler skipped message={message[-10:]} reason=unknown_quote "
-                f"parent={above[0][-10:]} root={above[1][-10:]} thread={above[2][-10:]}"
-            )
-            return None
+        else:
+            above_id = above[1] or above[0]
+            legacy = topic_key(chat, above_id) if above_id and not above[2] else ""
+            if legacy and not is_butler_topic(legacy, chat) and topic_file(ctx.state_dir, legacy).exists() \
+                    and not retired_topic(ctx.state_dir, legacy):
+                return None
+            if bool(above[2]) and not pins.panel_message(ctx.state_dir, chat, above[0]):
+                self.runtime.log(
+                    f"butler skipped message={message[-10:]} reason=unknown_quote "
+                    f"parent={above[0][-10:]} root={above[1][-10:]} thread={above[2][-10:]}"
+                )
+                return None
         name, app = self.harness_app(ctx.state_dir)
         if app is None:
             self.runtime.log(f"butler skipped message={message[-10:]} reason=harness_missing harness={name}")
@@ -383,27 +389,22 @@ class Butler:
                                                         text=event_text(event)[1]):
             return True  # 多路并行: a task of the family is live and the router placed the message.
         remember_topic_message(ctx.state_dir, butler_topic_id(chat), chat, message)
-        target = app.submission.event_context(app.harness.context, event)
-        routed = {}
-        if not is_butler_topic(target.topic_id, chat) and retired_topic(ctx.state_dir, target.topic_id):
-            # Its reply chain starts at a frozen front-desk topic's message (core/topics.py context_for_topic finds the
-            # root's alias first, and gave this message's to it): the butler's all the same, as a new message at
-            # the top level, never a turn in the frozen topic.
-            move_topic_message(ctx.state_dir, butler_topic_id(chat), chat, message)
-            target = app.submission.event_context(app.harness.context, {"chat_id": chat, "message_id": message})
-            routed = {"routed": True}
+        # Resolve from this message's own alias alone (like Tracks.enter) so quoting an unclaimed top-level message or
+        # a retired front-desk card never aliases the quoted message into the butler's topic while the full event
+        # (including parent_id) still reaches enrich_incoming_event.
+        target = app.submission.event_context(app.harness.context, {"chat_id": chat, "message_id": message})
         timing.mark("route")
         bare = bare_message(event)
         # 多路并行 saw no live task of the family (``Tracks.handle`` answered False): a turn queued while this message's
         # attachments were read (a handover, an answer's continuation) is none it chose, so the message is a track of its
-        # own then (``late``), never that turn's 补充 (T957).
+        # own then (``late``), never that turn's 补充.
         late = (functools.partial(self.tracks.fresh, ctx, app, chat, message, bare, time.time())
                 if self.tracks.enabled() else None)
         hold = self.hold_for(chat, bare)
         pending = self.begin_pending_bare(chat, event, message, target.topic_id) if hold else None
         app.handle_event(event, target, supplement=functools.partial(
             self.supplement, app, chat, bare=bare, quoted=tracks_module.quoted_id(event), late=late),
-                         hold=hold, **routed)
+                         hold=hold, routed=True)
         if pending is not None:
             self.finish_pending_bare(ctx, chat, pending)
         return True

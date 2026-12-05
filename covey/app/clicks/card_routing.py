@@ -24,7 +24,7 @@ from covey.core.harness import BridgeContext
 from covey.core.jobs import JOB_STOP_ACTION_KIND, harness_of
 from covey.core.locks import LOCK
 from covey.core.roster import RETIRED
-from covey.core.state import claim_once, read_json, write_durable_json
+from covey.core.state import read_json, write_durable_json
 from covey.core.store import directory_store, one_scan
 from covey.core.topics import has_topic_message, message_topic, read_topic
 from covey.feishu.events import with_parent
@@ -83,7 +83,11 @@ class CardRouting:
             return
         # Feishu delivers at least once: the same message again, even after a restart, is not a new task.
         message_id = str(event.get('message_id') or event.get('id') or '')
-        claimed = not message_id or claim_once(ctx.state_dir / INBOUND_DIR, hashlib.sha256(message_id.encode()).hexdigest())
+        claimed, reclaimed = inbound_ledger.claim_in_flight(
+            ctx.state_dir, message_id, event=event if admitted.owner else None,
+        )
+        if reclaimed:
+            self.runtime.log(f'reclaimed abandoned inbound message id={message_id[-10:]}')
         timing.mark('dedup')
         if not claimed:
             timing.outcome('duplicate')
@@ -91,14 +95,24 @@ class CardRouting:
             if admitted.owner and inbound_ledger.lost_before(ctx.state_dir, message_id):
                 self.tell_lost(ctx, event, message_id)
             return
-        if admitted.owner:
-            inbound_ledger.received(ctx.state_dir, event)  # Where it goes is noted as it is decided (core/inbound_ledger.py).
-        if admitted.owner and (not admitted.group or access.agent_chat(str(event.get('chat_id') or ''), True)) \
-                and not str(event.get('thread_id') or ''):
-            self.menu.owner_said(str(event.get('chat_id') or ''))  # The menu's cards there are no longer the newest.
+        try:
+            result = self._route_claimed_event(event, ctx, admitted, access, message_id)
+        except Exception:
+            if message_id and inbound_ledger.release_if_uncommitted(ctx.state_dir, message_id):
+                self.runtime.log(f'released uncommitted inbound claim id={message_id[-10:]}')
+            raise
+        if message_id:
+            inbound_ledger.finish_claim(ctx.state_dir, message_id)
+        return result
+
+    def _route_claimed_event(self, event, ctx, admitted, access, message_id):
+        chat_id = str(event.get('chat_id') or '')
+        thread_id = str(event.get('thread_id') or '')
+        if admitted.owner and (not admitted.group or access.agent_chat(chat_id, True)) and not thread_id:
+            self.menu.owner_said(chat_id)  # The menu's cards there are no longer the newest.
         if admitted.owner and admitted.group:
             # A group sends no read receipts: the owner's message there reads its board (app/panels/group_boards.py).
-            self.group_boards.owner_active(ctx, str(event.get('chat_id') or ''))
+            self.group_boards.owner_active(ctx, chat_id)
         bot_mentioned = False
         if admitted.group:
             before_strip = str(event.get('content') or '')
@@ -109,12 +123,12 @@ class CardRouting:
             else:
                 # The owner's @ opens a group no one opened yet to its members (app/access.py owner_message); there are
                 # no text commands (the bot menu).
-                access.owner_message(ctx, str(event.get('chat_id') or ''), self.runtime.owner_open_id)
+                access.owner_message(ctx, chat_id, self.runtime.owner_open_id)
         if admitted.group and not str(event.get('content') or '').strip():
             timing.outcome('ignored')
             access.ignore(event, 'empty')  # Only the bot's @ (an owner's may have opened the group).
             return
-        personal_group = admitted.group and access.agent_chat(str(event.get('chat_id') or ''), True)
+        personal_group = admitted.group and access.agent_chat(chat_id, True)
         if self.menu.handle_slash(ctx, event, admitted, personal_group=personal_group):
             inbound_ledger.note(ctx.state_dir, message_id, 'command')
             return
