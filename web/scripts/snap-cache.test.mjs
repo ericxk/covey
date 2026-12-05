@@ -295,3 +295,34 @@ test('数据等级（boot / live）：useSnapshotTier 导出、bootSafeTone 压�
   assert.match(readFileSync(join(CV, 'cv', 'chatTurn.tsx'), 'utf8'), /liveProgressNote\(/u);
   assert.match(readFileSync(join(CV, 'cv', 'TopicOverview.tsx'), 'utf8'), /liveProgressNote\(/u);
 });
+
+test('v76 IndexedDB v3 增量冷启：4 MB 预算内不裁话题并持久化顶层 sync 元信息，超限退回裁剪且去掉 sync，超 6 天窗口自动回退全量', () => {
+  assert.equal(S.IDB_VERSION, 3);
+  const full520 = snapshot(520);
+  const sync = { cursor: '2026-12-06T01:00:00.000Z', dataRev: 'abc.12-1796500000000', keysHash: '0123456789abcdef', questionsHash: 'fedcba9876543210', complete: true, maxVer: 9999 };
+  const entry = S.buildIdbEntry(SITE, WHO, full520, room(40), NOW, NOW, [], sync);
+  assert.equal(entry.v, 3);
+  assert.equal(entry.snapshot.topics.length, 521, '预算内全量保留全部话题，不裁员');
+  assert.equal('cursor' in entry.snapshot, false, 'cursor 不放进 snapshot 内部');
+  assert.deepEqual(entry.sync, sync);
+  assert.deepEqual(S.checkIdb(entry, SITE, WHO, NOW + 1000)?.sync, sync);
+  assert.deepEqual(S.validBootSync(entry, NOW + 1000), sync);
+  assert.equal(S.validBootSync(entry, NOW + S.BOOT_INC_MAX_AGE_MS + 1000), null, '超过 6 天安全窗口禁用增量冷启');
+
+  // 超出体积上限时自动降级裁剪并清除 sync，迫使下次冷启走全量轻快照
+  const tiny = S.buildIdbEntry(SITE, WHO, full520, room(40), NOW, NOW, [], sync, 1024);
+  assert.ok(tiny.snapshot.topics.length <= 150, '超限退回裁剪档位');
+  assert.equal(tiny.sync, undefined, '裁剪后的缓存绝不带增量游标');
+  assert.equal(S.validBootSync(tiny, NOW + 1000), null);
+
+  // 接线检查：seedBootSync 不提前置位 live，use-snapshot-cache 持久化 sync 元信息并保留 pendingOps 范围隔离
+  const snapHook = readFileSync(join(CV, 'hooks', 'use-snapshot.ts'), 'utf8');
+  const cacheHook = readFileSync(join(CV, 'hooks', 'use-snapshot-cache.ts'), 'utf8');
+  assert.match(snapHook, /export function seedBootSync\(/u);
+  assert.match(snapHook, /export function snapshotSyncMeta\(/u);
+  assert.match(snapHook, /revEpochConflict\(prevRev, res\.data_rev\)/u);
+  assert.match(snapHook, /pendingOps\.reconcileSnapshot\(prev\)/u);
+  assert.match(cacheHook, /seedBootSync\(e\)/u);
+  assert.match(cacheHook, /snapshotSyncMeta\(snap\)/u);
+  assert.match(cacheHook, /pendingOps\.setScope\(siteOf\(window\.location\), who\)/u);
+});

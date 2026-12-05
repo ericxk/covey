@@ -189,3 +189,74 @@ test('往上翻的起点不被增量带回的旧行拉低：话题按 seq、大�
   assert.equal(P.olderRoomBefore(first), 1031);
   assert.equal(P.olderTurnsBefore(page), 31);
 });
+
+test('v76 轮次与大厅单调 ver 防旧覆新、墓碑删除与首屏轻快照全字段补齐', () => {
+  const prev = resp([turn(1, { body: '新1', ver: 200 }), turn(2, { body: '待删2', ver: 150 })], {
+    topic: { ...topic, title: '新头', ver: 200 },
+    question: { token: 'q1', state: 'open', ver: 200 },
+  });
+  // 旧 ver 轮次、话题头、问题均不覆盖新 ver
+  const guarded = P.mergeTurnsInc(prev, resp([turn(1, { body: '旧1', ver: 100 })], {
+    cursor: 'c2',
+    topic: { ...topic, title: '旧头', ver: 100 },
+    question: { token: 'q1', state: 'open', ver: 100 },
+  }));
+  assert.equal(guarded.turns.find((t) => t.key === 'k1').body, '新1');
+  assert.equal(guarded.topic.title, '新头');
+  assert.equal(guarded.question.ver, 200);
+
+  // 轮次与问题墓碑精准删除（高 ver 删、低 ver 不误删）且 deleted 不留缓存
+  const deleted = P.mergeTurnsInc(prev, resp([], {
+    cursor: 'c3',
+    topic: { ...topic, title: '新头', ver: 200 },
+    question: { token: 'q1', state: 'open', ver: 200 },
+    deleted: [
+      { type: 'turn', key: 'k1', ver: 150 },
+      { type: 'turn', key: 'k2', ver: 200 },
+      { type: 'question', key: 'q1', ver: 250 },
+    ],
+  }));
+  assert.deepEqual(deleted.turns.map((t) => t.key), ['k1']);
+  assert.equal(deleted.question, null);
+  assert.equal('deleted' in deleted, false);
+
+  // 大厅同样应用轮次墓碑与 ver 保护
+  const roomPrev = { butler_key: 'b', turns: [turn(1, { topic_key: 'b', body: '大厅新', ver: 200 }), turn(2, { topic_key: 'b', ver: 150 })], outbox: [], cursor: null };
+  const roomNext = P.mergeRoomInc(roomPrev, {
+    butler_key: 'b',
+    turns: [turn(1, { topic_key: 'b', body: '大厅旧', ver: 100 })],
+    outbox: [],
+    cursor: 'rc2',
+    deleted: [{ type: 'turn', key: 'k2', ver: 200 }],
+  });
+  assert.deepEqual(roomNext.turns.map((t) => [t.key, t.body]), [['k1', '大厅新']]);
+  assert.equal('deleted' in roomNext, false);
+
+  // 首屏轻快照剥离的全部详情字段均由 withTurnsConfig 自动补齐
+  const light = { key: 't1', title: '轻', context: null, gist: { essence: '短要点' } };
+  const full = {
+    key: 't1',
+    config: { model: 'opus' },
+    session: { rounds: 3 },
+    repos: [{ name: 'covey' }],
+    actions: ['steer'],
+    context: { used: 1000, limit: 200000 },
+    queued_jobs: [{ job_id: '9', text: '排队' }],
+    queued_total: 2,
+    progress: { phase: '运行中' },
+    latest_failure: { title: '报错' },
+    gist: { essence: '短要点', goal: '目标', involves: 'covey', changed: '改动' },
+  };
+  const hydrated = P.withTurnsConfig(light, full);
+  assert.deepEqual(hydrated.config, full.config);
+  assert.deepEqual(hydrated.session, full.session);
+  assert.deepEqual(hydrated.repos, full.repos);
+  assert.deepEqual(hydrated.actions, full.actions);
+  assert.deepEqual(hydrated.context, full.context);
+  assert.deepEqual(hydrated.queued_jobs, full.queued_jobs);
+  assert.equal(hydrated.queued_total, 2);
+  assert.deepEqual(hydrated.progress, full.progress);
+  assert.deepEqual(hydrated.latest_failure, full.latest_failure);
+  assert.deepEqual(hydrated.gist, full.gist);
+  assert.equal(P.withTurnsConfig(hydrated, full), hydrated, '已完整时保持原对象引用不变');
+});

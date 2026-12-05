@@ -50,7 +50,7 @@ except ImportError:  # 单独拷出来的 web/：没法自动更新，照旧只�
 SCHEMA = HERE / "schema.sql"
 BRANCH = "sprint/default"
 KEY_NAME = "covey-sync"
-TABLES = ("projects", "topics", "turns", "questions", "outbox", "sync_state", "images", "uploads", "upload_parts", "collabs")
+TABLES = ("projects", "topics", "turns", "questions", "outbox", "sync_state", "images", "uploads", "upload_parts", "collabs", "sync_tombstones")
 # 覆盖进应用仓库时不带的：部署脚本自己、依赖和构建产物
 OVERLAY_SKIP = ("deploy", "node_modules", "dist", "README.md", "licenses")
 # 头像和 .env：.gitignore 把它们挡在 git 之外（头像从核心拷来，.env 从 .env.example 生成），但应用仓库里要有，所以强制 add
@@ -548,7 +548,7 @@ def step_schema(ctx: Ctx, uid: str) -> None:
         if len(have) == len(TABLES) and not ctx.args.reapply_schema:
             ctx.state["schema"] = True
             ctx.save()
-            say("4. 建表：10 张表都在了，跳过（要按 schema.sql 重新套一遍策略，加 --reapply-schema）")
+            say(f"4. 建表：{len(TABLES)} 张表都在了，跳过（要按 schema.sql 重新套一遍策略，加 --reapply-schema）")
             return
         if have and not ctx.state.get("adopted") and not ctx.args.reapply_schema:
             raise StepFailed(f"库里已经有一部分表（{', '.join(have)}），不像新应用：先去妙搭后台看一眼；确认要按 schema.sql 补齐，加 --reapply-schema。")

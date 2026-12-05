@@ -788,6 +788,16 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
 - **原地修改操作 `queue_edit`**：发件新增 `queue_edit`（`topic_key` 必填，`payload: {job_id, text, room?}`，`text` 上限 20000 字；仅保留在常规可写话题，不包含在 `LEFT_GROUP_OPS`）。Bridge 在 `job.execution_lock` 锁内二次校验该任务仍未开始且未撤回，原地更新内存 `user_text`、`prompt_text` 与 `history_snapshot`（自动保留原有附件块与启动前合并进来的补充后缀，不改变 FIFO 顺序），同步落盘到 `jobs/<key>.json`、`queued/<key>.json` 与 `history.jsonl`，锁外尽力刷新飞书任务卡的“当前请求”面板；若编辑期间任务恰好开始执行或已被撤回，明确拒收并由前端保留用户已编辑文本供一键复制或填入输入框。
 - **富文本下划线清理与兼容**：前端桌面端富文本输入导出 Markdown 时自动清理词中多余的 `\_` 转义（代码块与行内代码不动），消除标识名带反斜杠的问题；前端通过 `settings.ops` 包含 `queue_edit` 探测原地编辑能力，面对旧版 Bridge 自动隐藏「修改」入口、保留撤回与展示。
 
+### 数据约定 v76：单调版本同步、删除墓碑、首屏轻快照与增量冷启
+
+将跨端乱序防覆盖、删除同步与首屏传输瘦身收拢到协议层，减少 Bridge 侧内存串行等待并加速多话题工作台冷启动：
+
+- **单调版本 `ver`**：Bridge 在推送层开始读盘前为每个条目与删除动作打上进程内严格单调递增的整数 `ver`（毫秒时间戳乘以 1000 加同毫秒序号，兼容 PostgreSQL `bigint` 与 JS 安全整数，无需额外落盘计数文件）。服务端写入与 `trimTurns` 均按 `excluded.ver > t.ver` 守卫，内容相同仍按 `rev` 跳过；前端合并快照、轮次与大厅增量时同样遵守高 `ver` 不被低 `ver` 覆盖。老 Bridge 不带 `ver`（`ver = 0`）时服务端保持按 `rev` 兼容并在 `docs/compat.md` 登记退场条件。
+- **删话题联删与墓碑同步**：服务端删除话题时在同一条 CTE 中一并删除该话题下的 `turns` 与 `questions`（避免残留孤儿轮次），并向 `sync_tombstones` 写入轻量墓碑（保留 7 天，定期异步清理）。`/api/snapshot`（单 SQL 内联查询）、`/api/topics/:key/turns` 和 `/api/room` 增量响应按 `since` 返回可选 `deleted: SyncTombstone[]`，前端按 `ver` 校验后精准移除已删实体；写入侧同步以墓碑防复活，避免晚到的旧批把已删记录写回。
+- **最近交付索引**：为 `turns` 补齐 `ended_at` 表达式索引（`idx_turns_ended_at`），`workbench.stats.ts` 同步改写为可命中该索引的查询，避免每次整表解压。
+- **首屏“瘦身不裁员”轻快照**：`GET /api/snapshot?pinc=1&compact=1` 返回全部话题键（不截断话题数量，避免误删工作标签或误跳首页），同时对普通话题剥离 `repos`、`session`、`context` 并压缩 `gist` 为单句 `essence` / `goal`，对静止普通话题进一步剥离 `config`、`actions`、`queued_jobs`、`progress`、`latest_failure` 并将 `latest` 限至 120 字；打开话题页时由 `/api/topics/:key/turns` 自动补齐完整字段。
+- **IndexedDB v3 增量冷启**：前端在 IndexedDB 顶层独立持久化已确认的同步元信息（`cursor`、`dataRev`、`keysHash`、`questionsHash`、`complete`、`maxVer`），4 MB 预算内不裁话题；冷启动先以 `boot` 等级秒开渲染（保持标签清理、专项跳转与时间告警门控），随后直接带游标拉取增量快照平滑切入 `live`，遇到 `data_rev` 换库/倒退、增量断档或超过 6 天墓碑安全窗口时自动回退为全量轻快照。
+
 ### 协作与三层记忆
 
 本节已实现（数据约定 v31），默认开启（规则见[多参与者协作](architecture.md#多参与者协作开发中默认关)）。旧网页不认的字段和条目忽略；没带这些字段的操作和 v30 一样。协作未启用或 Bridge 未装配 `collab` 部件时，不读 `collab/`、不推 `collab` 条目、一轮不带 `collab`，已推过的 `collab` 条目在下一次全量对时删掉；`say` 带了新字段也照单目标处理，要多选或引用协作的回 failed，`stop` 带了 `collab` 回 failed，**绝不**退成普通停止（那会停掉汇总方在跑的任务）。
@@ -907,5 +917,6 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
 | v73 | 对话分享飞书文档与复用已同步图片：发件多 `share_doc`（将所选对话轮次导出为飞书云文档并通过回执 `data` 返回），`say` 多可选 `reuse_images`（直接复用已同步轮次图片不再重复上传），均可选 |
 | v74 | 会话状态扩展到普通话题并补齐上下文构成与实测效率（[会话体检](#话题条目)）：普通话题条目新增 `session`（`mode: window`、`next.code: window_high`），所有 `session` 新增可选 `window`、`metrics`（缓存命中、上轮变化、本会话累计、记忆条数）与轮末落盘的 `breakdown`（工具输出、对话、系统与工具、规则与记忆、思考估算构成）；网页电脑用分层仪表盘浮层、手机改贴底抽屉，旧网页或未采集构成的历史会话平滑退回 |
 | v75 | 对话区待执行气泡与排队消息原地修改（[数据约定 v75](#数据约定-v75对话区待执行气泡与排队消息原地修改)）：`queued_jobs` 正文上限提升至 4000 字并新增可选 `truncated`、`attachments`、`body_empty`；发件多 `queue_edit`（`{job_id, text}`）支持在任务启动前原地更新内容并保留队列顺序、附件块与同步飞书任务卡；前端改为对话区底部待执行气泡与可放大原地编辑器，按 `settings.ops` 自动探测旧版 Bridge 兼容降级 |
+| v76 | 单调版本同步、删除墓碑、首屏轻快照与增量冷启（[数据约定 v76](#数据约定-v76单调版本同步删除墓碑首屏轻快照与增量冷启)）：同步条目与删除新增单调 `ver` 防旧批覆盖；删话题联删 `turns` / `questions` 并写 `sync_tombstones` 经快照与轮次增量下发 `deleted`；补 `idx_turns_ended_at` 索引；`compact=1` 首屏保留全部话题键并剥离重字段，IndexedDB v3 持久化游标支持增量冷启与换库自动回退 |
 
 敏感词脱敏下线后版本不升：上表里 v14（`terms`）、v15（脱敏记录）、v36（负责人换配置的脱敏）提到的脱敏字段，以及 `config`、`ran_with`、`launch.models`、`switch`、`launch` 里的 `redaction`，新版 Covey 不再推、不再要求；网页两头都容忍旧数据里还带着它们，`settings` 的 `redaction`、`terms` 两种改动回“敏感词脱敏已下线”被拒。

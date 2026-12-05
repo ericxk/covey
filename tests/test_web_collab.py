@@ -287,7 +287,8 @@ class PushTest(CollabCase):
         self.assertEqual(self.items()[cid]["state"], "cancelled")
         (self.state / "collab" / f"{cid}.json").unlink()
         self.sync.push_once(T0 + 100)
-        self.assertIn({"type": "collab", "key": cid}, [row for batch in self.web.upserts for row in batch["deleted"]])
+        deleted = [row for batch in self.web.upserts for row in batch["deleted"]]
+        self.assertTrue(any(row.get("type") == "collab" and row.get("key") == cid and row.get("ver", 0) > 0 for row in deleted), deleted)
 
     def test_another_chats_collaboration_is_not_pushed(self):
         cid = self.helped()

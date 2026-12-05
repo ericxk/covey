@@ -71,7 +71,7 @@
 | 要删的 | `compat_report` 的项 | 怎么提前处理 |
 | --- | --- | --- |
 | `app/` 拆成子包后旧导入路径 `covey.app.<模块>` 的过渡别名（`covey/app/old_paths.py`：旧路径就是搬过去的同一个模块对象，`import` 和 `mock.patch` 都照常生效；Bridge、任务进程和测试在加载扩展之前装好；和子包同名的 `app/proxy/proxy.py`、`app/nodes/nodes.py`、`app/questions/questions.py`、`app/launch/launch.py`、`app/butler/butler.py` 没有旧路径） | 不计数（每个旧路径第一次用时 stderr 记一行 `covey: covey.app.<模块> moved to …`） | 外部扩展改用新路径（`python3 -B scripts/move_modules.py rewrite --root <扩展检出>` 一次改完，见[搬模块进子包](testing.md#搬模块进子包)）；拆完后只留一个版本 |
-| 网页工作台和同步侧对旧数据约定的兼容分支 | 不计数 | 见下面 |
+| 网页工作台和同步侧对旧数据约定的兼容分支 | 不计数 | 见下面（含服务端 `workbench.sync.service.ts` 对不带 `ver` 或 `ver = 0` 老 Bridge 的按 `rev` 兼容写入分支，清理期限：所有现网 Bridge 报到 v76 及以上并稳定运行一个发布周期或两周后删除） |
 | 能力位合并成模式字段之前的旧名（`core/harness.py` 的 `OLD_CAPABILITIES`：`questions`、`steering`、`collab`、`system_instructions`、`system_refresh`、`rate_limit_retry`、`fault_retry`、`incomplete_retry`、`command_stop`、`nudges`、`image_bytes`、`image_frame`）：读是只读属性，`HarnessCapabilities(...)` 和 `dataclasses.replace` 照收这些关键字；扩展 manifest 的 `HARNESSES` 里 `live_questions`、`paused_questions` 照收；`HarnessSpec.refuses_questions=False` 照样算“拒一题就结束这一轮” | 不计数 | 扩展和个人分支改写新字段：`question_mode`、`steer`、`consult`、`system_rules`、`retry`、`provides`（`stop_command`）、`tool_budget`、`images`、`question_refusal="ends_run"`，manifest 写 `question_mode`；对照表见 [架构 · 一次运行](architecture.md#一次运行) |
 
 **`0.2.0` 之后已经删掉的**（`CHANGELOG.md` 的「Removed 移除」）：这些在 `0.2.0` 里预告了一个版本后删掉。升级前的检查照样替你看这个部署还用不用：`scripts/upgrade.sh --dry-run`、`scripts/deploy_bridge.sh --check-only`（扩展的 `./install upgrade --check-only` 也走它）发现还在用时列在 `pre.deprecated_in_use` 里，写明哪一项、计数和在哪；只提示，不拦这次升级，但升级后那一项不再起作用，先照下表处理掉再升级。自己查：
@@ -93,7 +93,7 @@ python3 -B scripts/compat_report.py --state <状态目录> --deprecated   # 每�
 | 旧安装脚本 `scripts/setup_harness_bridge.sh` | 不计数 | 改用 `./install`；要手工控制每一步见[手工安装](manual-install.md) |
 | 记忆为回滚到 `memory_v2` 之前版本做的同步和导出（每次启动把旧版写的原则和知识条目再同步一遍、`scripts/memory_migrate.py --export-legacy`） | 不计数 | 回滚目标不能早于 `memory_v2`：更早的版本看不到之后记的记忆，它回滚期间写的全局原则和知识条目也不再补进来。第一次从 `principles.json`、`knowledge/` 导入的一次性迁移保留，老版本直接升上来照样能迁 |
 
-**网页数据约定的版本握手**：Bridge 推的 `settings` 条目带 `contract`（数据约定版本，`core/web_sync.py` 的 `CONTRACT_VERSION`）；网页的 `/sync/*` 响应带 `contract` 时，Bridge 第一次读到和版本变了时在 `bridge.log` 记一行 `web contract: page reports v<版本> (this Bridge v<版本>)`，不带时照旧（旧网页）。旧契约的兼容分支（`app/web_*.py`、`core/web_sync.py` 里注释写着 `retire when` 的）等在用的网页和 Covey 都报到新版本后，再预告一个版本集中删除。
+**网页数据约定的版本握手**：Bridge 推的 `settings` 条目带 `contract`（数据约定版本，`core/web_sync.py` 的 `CONTRACT_VERSION`）；网页的 `/sync/*` 响应带 `contract` 时，Bridge 第一次读到和版本变了时在 `bridge.log` 记一行 `web contract: page reports v<版本> (this Bridge v<版本>)`，不带时照旧（旧网页）。旧契约的兼容分支（`app/web_*.py`、`core/web_sync.py` 里注释写着 `retire when` 的，以及 `web/server/modules/workbench/workbench.sync.service.ts` 对 `ver = 0` 老 Bridge 按 `rev` 兼容写入与 `trimTurns` 兼容分支）等在用的网页和 Covey 都报到新版本（`ver = 0` 分支在全量 Bridge 升至 v76 及以上稳定运行一个发布周期或两周）后，再预告一个版本集中删除。
 
 不在其中的：`LARK_BRIDGE_<X>` 旧变量名（服务清单按旧名存，见[环境变量的旧名](#环境变量的旧名)），以及删功能时留下的 `harnesses.json` 选项名（`--claude-transport`、`--traex-*`、`--claude-profiles`，`compat_report` 的 `removed-options`），它们照常解析。
 

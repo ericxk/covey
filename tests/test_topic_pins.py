@@ -156,7 +156,7 @@ class PinOpTest(WebCase):
         for step in range(1, 4):
             again.push_once(T0 + step)
         deleted = [row for batch in self.web.upserts for row in batch["deleted"]]
-        self.assertNotIn({"type": "topic", "key": OTHER}, deleted)
+        self.assertFalse(any(row.get("type") == "topic" and row.get("key") == OTHER for row in deleted), deleted)
         # Unpinned, the next process's pass deletes it as any other month-old topic.
         topic_pins.set_pin(self.state, CHAT, OTHER, False, now=T0)
         third = WebSync(self.runtime, self.env)
@@ -164,7 +164,7 @@ class PinOpTest(WebCase):
         for step in range(4, 7):
             third.push_once(T0 + step)
         deleted = [row for batch in self.web.upserts for row in batch["deleted"]]
-        self.assertIn({"type": "topic", "key": OTHER}, deleted)
+        self.assertTrue(any(row.get("type") == "topic" and row.get("key") == OTHER and row.get("ver", 0) > 0 for row in deleted), deleted)
 
     def test_the_page_is_told_it_can_pin(self):
         from covey.app.web.web_settings import page_ops

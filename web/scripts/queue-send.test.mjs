@@ -11,8 +11,8 @@ import * as Co from '../client/src/cv/collab.ts';
 import * as Q from '../client/src/cv/queuedState.ts';
 import { CONTRACT_VERSION } from '../shared/api.interface.ts';
 
-test('数据约定版本已升级到 v75', () => {
-  assert.equal(CONTRACT_VERSION, 75);
+test('数据约定版本不低于 v75', () => {
+  assert.ok(CONTRACT_VERSION >= 75);
 });
 
 test('outbox 校验放行 say.delivery（steer / queue）并拒绝非法值', () => {

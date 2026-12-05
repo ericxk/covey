@@ -74,7 +74,7 @@ class AckItemsTest(WebCase):
         self.assertEqual((carried["key"], carried["data"]["unseen"]), (TOPIC, False))
         self.assertTrue(any(line.startswith("web op seen seq=2 ") and line.endswith("items=1") for line in self.logs))
         self.assertEqual(self.sync.sent[("topic", TOPIC)], carried["rev"])
-        self.assertEqual(self.sync.posting, {})  # Nothing left held.
+        self.assertGreater(carried.get("ver", 0), 0)
 
     def test_an_older_page_gets_them_by_upsert_and_is_asked_again_only_later(self):
         self.topic(lines=())
@@ -171,11 +171,12 @@ class AckItemsTest(WebCase):
     def test_collect_hot_pushes_quiet_topic_when_read_board_clears_unseen(self):
         from covey.core.topic_seen import record_reads
         self.topic(lines=())
-        self.sync.push_once(T0)
-        self.sync.push_hot(T0 + 1)
+        now = max(T0, time.time())
+        self.sync.push_once(now)
+        self.sync.push_hot(now + 1)
         self.assertTrue(self.web.items("topic")[-1]["data"]["unseen"])
-        record_reads(self.state, {TOPIC: T0 + 10}, now=T0 + 10)
-        self.sync.push_hot(T0 + app_collect.BOARD_SECONDS + 15)
+        record_reads(self.state, {TOPIC: now + 10}, now=now + 10)
+        self.sync.push_hot(now + app_collect.BOARD_SECONDS + 15)
         self.assertFalse(self.web.items("topic")[-1]["data"]["unseen"])
         self.assertEqual(self.web.items("topic")[-1]["data"]["tone"], "done")
 
@@ -201,22 +202,29 @@ class AckItemsTest(WebCase):
         self.assertIsNone(self.sync.tidy_stamps)
         self.assertTrue(self.sync.settings_due)
 
-    def test_a_settings_item_on_an_ack_holds_a_newer_build_back_until_the_ack_went(self):
+    def test_a_newer_settings_build_goes_immediately_and_supersedes_older_ack_bundle(self):
         self.sync.ack_items = True
         bundle = app_web.AckBundle("ack")
         self.sync.bundle_local.bundle = bundle
         try:
-            older = web_sync.item("settings", web_sync.TIDY_KEY, {"a": 1})
+            older = web_sync.item("settings", web_sync.TIDY_KEY, {"a": 1}, ver=100)
             self.assertTrue(self.sync.upsert({"items": [older], "deleted": []}).get("bundled"))
+            with self.sync.backlog_lock:
+                self.sync.mark_sent([older])
         finally:
             self.sync.bundle_local.bundle = None
-        newer = web_sync.item("settings", web_sync.TIDY_KEY, {"a": 2})
+        newer = web_sync.item("settings", web_sync.TIDY_KEY, {"a": 2}, ver=200)
         done = threading.Event()
-        threading.Thread(target=lambda: (self.sync.upsert({"items": [newer], "deleted": []}), done.set()), daemon=True).start()
-        self.assertFalse(done.wait(0.3))  # Held while the ack that carries the older one has not gone.
-        self.sync.release(bundle.whoses)
-        self.assertTrue(done.wait(3))
+        threading.Thread(target=lambda: (self.sync.post_batch([newer]), done.set()), daemon=True).start()
+        self.assertTrue(done.wait(1.0))  # No blocking wait: monotonic ver protects ordering.
         self.assertEqual(self.web.items("settings")[-1]["data"], {"a": 2})
+        self.assertEqual(self.sync.sent_ver[("settings", web_sync.TIDY_KEY)], 200)
+        # When the older ack builds its payload, the superseded ver=100 item is omitted.
+        self.sync.ledger = web_sync.Ledger(self.state, self.sync.client.settings().base_url)
+        self.sync.ledger.take("op-tidy", 1)
+        self.sync.ledger.finish("op-tidy", "done", "ok")
+        self.sync.ack("tidy_decide", 1, "op-tidy", "done", self.sync.ledger, bundle)
+        self.assertEqual(self.web.ack_items, [])
 
 
 class BeforeAckTest(WebCase):
@@ -259,56 +267,41 @@ class BeforeAckTest(WebCase):
         self.assertEqual((self.sync.tidy_stamps, self.sync.memory_stamps), (None, None))
 
 
-class ClaimTest(WebCase):
-    """A post holds the reads of its own topics (WebSync.claim), not every other thread's posting (the old post_lock)."""
+class MonotonicVerTest(WebCase):
+    """Monotonic ``ver`` replaces blocking per-topic claims: concurrent posts proceed freely without waiting, while stale reads never roll back local or server state."""
 
-    def row(self, topic, seq, body="x"):
-        return (web_sync.item("topic", topic, {"title": body}), topic, seq)
+    def test_ver_clock_is_strictly_monotonic_even_when_wall_clock_steps_back(self):
+        ticks = iter([1796500000.5, 1796500000.5, 1796500000.1, 1796500001.0])
+        clock = web_sync.VerClock(clock=lambda: next(ticks))
+        got = [clock.next() for _ in range(4)]
+        self.assertEqual(got, sorted(got))
+        self.assertEqual(len(set(got)), 4)
+        self.assertLess(got[-1], (1 << 53) - 1)  # Fits JS Number.MAX_SAFE_INTEGER.
 
-    def test_another_topics_batch_going_up_holds_nothing_up(self):
-        self.sync.posting[OTHER] = 1
-        try:
-            with self.sync.backlog_lock:
-                rows = self.sync.fresh_rows([(TOPIC, 5, [self.row(TOPIC, 5)[0]])])
-            self.assertEqual(self.sync.post_rows(rows, timeout=0.5), 1)
-        finally:
-            self.sync.release({OTHER})
-        self.assertEqual(self.web.items("topic")[-1]["key"], TOPIC)
-
-    def test_a_read_of_the_same_topic_waits_and_an_older_one_is_left_out(self):
-        self.sync.posting[TOPIC] = 1
+    def test_stale_ver_cannot_overwrite_newer_sent_ver_or_topic_items(self):
+        newer = web_sync.item("topic", TOPIC, {"title": "新"}, ver=500)
+        older = web_sync.item("topic", TOPIC, {"title": "旧"}, ver=300)
+        self.assertEqual(self.sync.post_batch([newer]), 1)
+        self.assertEqual(self.sync.post_batch([older]), 1)
+        self.assertEqual(self.sync.sent_ver[("topic", TOPIC)], 500)
+        self.assertEqual(self.sync.sent[("topic", TOPIC)], newer["rev"])
+        self.assertEqual(self.sync.topic_items[TOPIC]["data"]["title"], "新")
         with self.sync.backlog_lock:
-            old = self.sync.fresh_rows([(TOPIC, 5, [self.row(TOPIC, 5, "old")[0]])])
-            self.sync.fresh[TOPIC] = 6  # A newer read was chosen meanwhile by another thread.
-        self.assertEqual(self.sync.post_rows(old, timeout=0.1), 0)  # It waited for the one going up, then gave up.
-        self.sync.release({TOPIC})
-        self.assertEqual(self.sync.post_rows(old, timeout=0.5), 0)  # Free now, and older than the newest chosen: left out.
-        self.assertEqual(self.web.items("topic"), [])
-        self.assertEqual(self.sync.posting, {})
-
-    def test_a_batch_goes_without_a_topic_held_too_long_and_that_one_is_built_again(self):
-        self.sync.posting[TOPIC] = 1
-        try:
-            with self.sync.backlog_lock:
-                rows = self.sync.fresh_rows([(TOPIC, 5, [self.row(TOPIC, 5)[0]]), (OTHER, 5, [self.row(OTHER, 5)[0]])])
-            self.assertEqual(self.sync.post_rows(rows, timeout=0.1), 1)
-        finally:
-            self.sync.release({TOPIC})
-        self.assertEqual([each["key"] for each in self.web.items("topic")], [OTHER])
-        self.assertIn(TOPIC, self.sync.collector.dirty)  # The next quick look builds it.
+            self.assertEqual(self.sync.stamp_group_items([(TOPIC, 400, [older])]), [])
 
     def test_the_touch_goes_up_beside_a_quick_looks_long_batch(self):
         self.topic()
         self.sync.load_sent()
         gate, real = threading.Event(), self.sync.client.request
+        self.addCleanup(gate.set)
 
         def slow(method, path, body=None):
             if path.startswith("/sync/upsert") and any(each["key"] == "slow-batch" for each in body.get("items") or ()):
                 gate.wait(5)
             return real(method, path, body)
-        batch = [(web_sync.item("topic", "slow-batch", {"title": "x"}), OTHER, 1)]
+        batch = [web_sync.item("topic", "slow-batch", {"title": "x"}, ver=100)]
         with mock.patch.object(self.sync.client, "request", side_effect=slow):
-            worker = threading.Thread(target=self.sync.post_rows, args=(batch,), daemon=True)
+            worker = threading.Thread(target=self.sync.post_batch, args=(batch,), daemon=True)
             worker.start()
             time.sleep(0.1)
             self.sync.touch_soon([TOPIC])
@@ -604,7 +597,7 @@ class QuickLookReadsTest(WebCase):
         self.sync.push_hot(T0 + 1)
         kept = self.sync.shared.hot_prints[TOPIC]
         with self.sync.backlog_lock:
-            self.sync.fresh[TOPIC] = kept[1] + 100  # A touch's read went up since.
+            self.sync.whose_ver[TOPIC] = kept[1] + 100  # A touch's read went up since.
         before = len(self.web.upserts)
         self.sync.sent.clear()  # Whatever the page has: the kept items are older than its newest read.
         self.sync.push_hot(T0 + 2)

@@ -38,7 +38,7 @@ class ArchiveTest(WebCase):
         return rows[-1] if rows else None
 
     def deleted(self):
-        return [row for batch in self.web.upserts for row in batch["deleted"]]
+        return [{"type": row["type"], "key": row["key"]} for batch in self.web.upserts for row in batch["deleted"]]
 
     def fetch(self, seq, topic=OTHER):
         self.web.op("topic_fetch", seq, f"op-f{seq}", topic)

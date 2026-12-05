@@ -1,9 +1,10 @@
 /* 话题对话、大厅的分段取数（T1081，契约 K2、K3）：首屏只取最近一段（话题 30 轮、大厅 40 条），往上翻到顶再按 before 取更早的一段，
  * 并进同一份缓存。增量（after）照旧按 key 合并。游标不进缓存（每次都变，放进去对话会每秒整段重画），在 hooks/use-workbench.ts 的模块变量里。
  * 纯函数，单测在 scripts/feed-page.test.mjs。 */
-import type { CollabView, TurnView } from '@shared/api.interface';
+import type { CollabView, SyncTombstone, TurnView } from '@shared/api.interface';
 import type { RoomWire, TurnsWire } from '@client/src/api/workbench';
 import { equalTo } from '@client/src/lib/stable';
+import { tombstoneApplies } from './snapshotMerge';
 
 /** 响应里新建的小对象（话题头、问题、最近几条发件）和上一份内容一样（有限深度） */
 const same = (a: unknown, b: unknown): boolean => equalTo(a, b, 6);
@@ -42,11 +43,38 @@ function lower(a: number | undefined, b: number | undefined): number | undefined
   return a === undefined ? b : b === undefined ? a : Math.min(a, b);
 }
 
-/** 两段轮次按 key 合并：后来的盖掉先来的（同一轮的新内容），没变的沿用原来的对象 */
+const verOf = (v: { ver?: number } | undefined | null): number =>
+  (typeof v?.ver === 'number' && Number.isFinite(v.ver) && v.ver > 0 ? v.ver : 0);
+
+/** 两段轮次按 key 与单调 ver 合并：两方都带 ver > 0 时旧 ver 不覆盖新 ver；没变的沿用原来的对象 */
 function union(prev: readonly TurnView[], next: readonly TurnView[]): TurnView[] {
   const byKey = new Map<string, TurnView>(prev.map((t: TurnView) => [t.key, t]));
-  for (const t of next) byKey.set(t.key, t);
+  for (const t of next) {
+    const old: TurnView | undefined = byKey.get(t.key);
+    const ov: number = verOf(old);
+    const nv: number = verOf(t);
+    if (old && ov > 0 && nv > 0 && nv < ov) continue;
+    byKey.set(t.key, t);
+  }
   return [...byKey.values()];
+}
+
+/** 用响应附带的删除墓碑移除已删轮次（按 ver 校验，不删掉新建的更高版本）；没有要删的直接复用原数组引用 */
+function applyTurnTombstones(turns: TurnView[], deleted: readonly SyncTombstone[] | undefined): TurnView[] {
+  if (!deleted?.length || !turns.length) return turns;
+  const del = new Map<string, number>();
+  for (const d of deleted) {
+    if (d.type !== 'turn' || !d.key) continue;
+    const v: number = verOf(d);
+    const old: number | undefined = del.get(d.key);
+    if (old === undefined || v >= old) del.set(d.key, v);
+  }
+  if (!del.size) return turns;
+  const out: TurnView[] = turns.filter((t: TurnView) => {
+    const dv: number | undefined = del.get(t.key);
+    return dv === undefined || !tombstoneApplies(t, dv);
+  });
+  return out.length === turns.length ? turns : out;
 }
 
 /** 一样的两个数组（逐个是同一个对象）：沿用上一份，免得依赖它的组件白重算 */
@@ -54,8 +82,8 @@ function sameList<T>(a: readonly T[], b: readonly T[]): boolean {
   return a.length === b.length && a.every((x: T, i: number) => x === b[i]);
 }
 
-function withoutCursor<T extends { cursor?: string | null }>(r: T): Omit<T, 'cursor'> {
-  const { cursor: _cursor, ...rest } = r;
+function withoutCursor<T extends { cursor?: string | null; deleted?: unknown }>(r: T): Omit<T, 'cursor' | 'deleted'> {
+  const { cursor: _cursor, deleted: _deleted, ...rest } = r;
   return rest;
 }
 
@@ -76,16 +104,36 @@ export function cutAfter(turns: TurnView[], lastSeq: number | undefined): TurnVi
 export function mergeTurnsInc(prev: TurnsWire | undefined, res: TurnsWire): TurnsWire {
   const own = withoutCursor(res);
   if (!prev) return own;
-  const kept: TurnView[] = cutAfter(prev.turns, res.last_seq);
-  // 零变更短路（T1081 二期）：没有新轮次、没有要剪的，话题、问题、发件、协作、记忆都和上一份一样：直接还上一份（不用再逐层深比较整份对话）
-  if (!res.turns.length && kept === prev.turns && same(prev.topic, res.topic) && same(prev.question, res.question)
+  const cut: TurnView[] = cutAfter(prev.turns, res.last_seq);
+  const kept: TurnView[] = applyTurnTombstones(cut, res.deleted);
+  const nextTopic = verOf(prev.topic) > 0 && verOf(res.topic) > 0 && verOf(res.topic) < verOf(prev.topic)
+    ? prev.topic
+    : res.topic;
+  let nextQuestion = res.question;
+  if (prev.question && nextQuestion && prev.question.token === nextQuestion.token
+    && verOf(prev.question) > 0 && verOf(nextQuestion) > 0 && verOf(nextQuestion) < verOf(prev.question)) {
+    nextQuestion = prev.question;
+  }
+  if (nextQuestion && res.deleted?.some((d: SyncTombstone) => d.type === 'question' && d.key === nextQuestion?.token && tombstoneApplies(nextQuestion, verOf(d)))) {
+    nextQuestion = null;
+  }
+  const incomingTurns: TurnView[] = applyTurnTombstones(res.turns, res.deleted);
+  // 零变更短路：没有新轮次、没有裁剪与墓碑删除，话题、问题、发件、协作、记忆都和上一份一样：直接还上一份
+  if (!incomingTurns.length && kept === prev.turns && same(prev.topic, nextTopic) && same(prev.question, nextQuestion)
     && same(prev.outbox, res.outbox) && (!res.collabs?.length) && same(prev.memory, res.memory)) return prev;
-  const merged: TurnView[] = union(kept, res.turns).sort(bySeq);
+  const merged: TurnView[] = union(kept, incomingTurns).sort(bySeq);
   const turns: TurnView[] = sameList(merged, prev.turns) ? prev.turns : merged;
   const collabs: CollabView[] | undefined = prev.collabs || res.collabs ? mergeCollabs(prev.collabs, res.collabs) : undefined;
   // 增量只管新的，不管还有没有更早的：has_more 一律沿用上一份（新服务端在 after 响应里带不带它都一样），往上翻的下界也是（floor）
   const floor: number | undefined = floorOf(prev) ?? minSeq(prev.turns);
-  const { has_more: _hm, ...rest } = { ...own, turns, ...(collabs?.length ? { collabs } : {}), ...(floor === undefined ? {} : { floor }) };
+  const { has_more: _hm, ...rest } = {
+    ...own,
+    topic: nextTopic,
+    question: nextQuestion,
+    turns,
+    ...(collabs?.length ? { collabs } : {}),
+    ...(floor === undefined ? {} : { floor }),
+  };
   return (prev.has_more === undefined ? rest : { ...rest, has_more: prev.has_more }) as TurnsWire;
 }
 
@@ -112,17 +160,20 @@ export function roomNeedsFullRefetch(prev: Pick<RoomWire, 'butler_key'> | undefi
 /** 大厅的增量（after）并进上一份：轮次按 key 合并（同一轮的新内容覆盖旧的），协作按 key 合并，发件取最新的；has_more 沿用上一份。
  *  两端都有具体 butler_key 且不相等（真换了管家）时整份换掉；某次响应 butler_key 暂缺（null）或从 null 恢复时不丢弃已有历史 */
 export function mergeRoomInc(prev: RoomWire | undefined, res: RoomWire): RoomWire {
-  if (!prev) return { ...res, cursor: null };
-  if (prev.butler_key && res.butler_key && prev.butler_key !== res.butler_key) return { ...res, cursor: null };
+  const cleanRes = withoutCursor(res);
+  if (!prev) return { ...cleanRes, cursor: null };
+  if (prev.butler_key && res.butler_key && prev.butler_key !== res.butler_key) return { ...cleanRes, cursor: null };
   const butlerKey: string | null = res.butler_key ?? prev.butler_key;
-  // 零变更短路：没有新轮次、新协作，发件与管家键也一样：还上一份
-  if (butlerKey === prev.butler_key && !res.turns.length && !res.collabs?.length && same(prev.outbox, res.outbox)) return prev;
-  const merged: TurnView[] = union(prev.turns, res.turns);
+  const kept: TurnView[] = applyTurnTombstones(prev.turns, res.deleted);
+  const incomingTurns: TurnView[] = applyTurnTombstones(res.turns, res.deleted);
+  // 零变更短路：没有新轮次、没有墓碑删除、没有新协作，发件与管家键也一样：还上一份
+  if (butlerKey === prev.butler_key && !incomingTurns.length && kept === prev.turns && !res.collabs?.length && same(prev.outbox, res.outbox)) return prev;
+  const merged: TurnView[] = union(kept, incomingTurns);
   const turns: TurnView[] = sameList(merged, prev.turns) ? prev.turns : merged;
   const collabs: CollabView[] | undefined = prev.collabs || res.collabs ? mergeCollabs(prev.collabs, res.collabs) : undefined;
   // 往上翻的下界照上一份：增量带回的旧行不拉低它（floor）
   const floor: number | undefined = floorOf(prev) ?? minAt(prev.turns);
-  const { has_more: _hm, ...rest } = { ...res, butler_key: butlerKey, turns, cursor: null, ...(collabs?.length ? { collabs } : {}), ...(floor === undefined ? {} : { floor }) };
+  const { has_more: _hm, ...rest } = { ...cleanRes, butler_key: butlerKey, turns, cursor: null, ...(collabs?.length ? { collabs } : {}), ...(floor === undefined ? {} : { floor }) };
   const hasMore: boolean | undefined = prev.has_more === true || res.has_more === true ? true : prev.has_more;
   return (hasMore === undefined ? rest : { ...rest, has_more: hasMore }) as RoomWire;
 }
@@ -146,22 +197,71 @@ export function olderRoomBefore(prev: RoomWire | undefined): number | null {
  */
 export const hasOlder = (r: { has_more?: boolean } | undefined): boolean => r?.has_more === true;
 
+interface HydratableGist {
+  essence?: string;
+  goal?: string;
+  involves?: string;
+  changed?: string;
+  related?: unknown;
+  updated_at?: number;
+}
+
+interface HydratableTopic {
+  config?: unknown;
+  session?: unknown;
+  repos?: unknown;
+  actions?: unknown;
+  context?: unknown;
+  queued_jobs?: unknown;
+  queued_total?: unknown;
+  progress?: unknown;
+  latest_failure?: unknown;
+  gist?: HydratableGist;
+}
+
+function needFullGist(t: HydratableGist | undefined, full: HydratableGist | undefined): boolean {
+  if (!full) return false;
+  if (!t) return true;
+  if ((full.involves && !t.involves) || (full.changed && !t.changed) || (full.related && !t.related)
+    || (full.updated_at !== undefined && t.updated_at === undefined) || (full.goal && !t.goal)) return true;
+  if (full.essence && (!t.essence || full.essence.length > t.essence.length)) return true;
+  return false;
+}
+
 /**
- * 快照里的话题没带 config 或 session 时（compact=1 下 7 天前的归档普通话题）退回轮次接口回的完整 topic.config / topic.session：
- * 话题页的换配置栏（ConfigBar）与会话状态胶囊（SessionChip）照旧有东西画。快照里有就用快照的（更新得勤）；都没有原样返回
+ * 首屏轻快照（compact=1）对普通话题剥离了详情字段（config、session、repos、actions、context、queued_jobs、progress、
+ * latest_failure 与完整 gist）；打开话题页时自动用 /api/topics/:key/turns 返回的完整 topic 补齐，
+ * 快照里已有的新鲜字段优先保留；无缺口时原样返回以保持引用稳定。
  */
-export function withTurnsConfig<T extends { config?: unknown; session?: unknown }>(
+export function withTurnsConfig<T extends HydratableTopic>(
   t: T | undefined,
-  full: { config?: unknown; session?: unknown } | undefined,
+  full: HydratableTopic | undefined,
 ): T | undefined {
   if (!t || !full) return t;
   const needConfig: boolean = t.config === undefined && full.config !== undefined;
   const needSession: boolean = t.session === undefined && full.session !== undefined;
-  if (!needConfig && !needSession) return t;
+  const needRepos: boolean = t.repos === undefined && full.repos !== undefined;
+  const needActions: boolean = t.actions === undefined && full.actions !== undefined;
+  const needContext: boolean = (t.context === undefined || t.context === null) && full.context !== undefined && full.context !== null;
+  const needQueuedJobs: boolean = t.queued_jobs === undefined && full.queued_jobs !== undefined;
+  const needQueuedTotal: boolean = t.queued_total === undefined && full.queued_total !== undefined;
+  const needProgress: boolean = t.progress === undefined && full.progress !== undefined;
+  const needFailure: boolean = t.latest_failure === undefined && full.latest_failure !== undefined;
+  const needGist: boolean = needFullGist(t.gist, full.gist);
+  if (!needConfig && !needSession && !needRepos && !needActions && !needContext
+    && !needQueuedJobs && !needQueuedTotal && !needProgress && !needFailure && !needGist) return t;
   return {
     ...t,
     ...(needConfig ? { config: full.config } : {}),
     ...(needSession ? { session: full.session } : {}),
+    ...(needRepos ? { repos: full.repos } : {}),
+    ...(needActions ? { actions: full.actions } : {}),
+    ...(needContext ? { context: full.context } : {}),
+    ...(needQueuedJobs ? { queued_jobs: full.queued_jobs } : {}),
+    ...(needQueuedTotal ? { queued_total: full.queued_total } : {}),
+    ...(needProgress ? { progress: full.progress } : {}),
+    ...(needFailure ? { latest_failure: full.latest_failure } : {}),
+    ...(needGist ? { gist: full.gist } : {}),
   } as T;
 }
 

@@ -613,7 +613,8 @@ class CenterPushTest(WebCase):
         projects.set_state(self.state, PID, projects.CANCELLED)
         memstore.touch_rev(self.state)
         self.sync.push_memory_center()
-        self.assertIn({"type": "settings", "key": f"memory:p:{PID}"}, self.deleted())
+        self.assertTrue(any(row.get("type") == "settings" and row.get("key") == f"memory:p:{PID}" and row.get("ver", 0) > 0 for row in self.deleted()),
+                        self.deleted())
         self.assertNotIn(("settings", f"memory:p:{PID}"), self.sync.sent)
 
     def test_the_previews_and_import_pages_an_older_release_pushed_are_taken_back(self):

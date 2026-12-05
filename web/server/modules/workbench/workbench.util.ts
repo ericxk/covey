@@ -101,11 +101,25 @@ export function touchesSnapshot(type: string, key: string): boolean {
   return type === 'project' || type === 'topic' || type === 'turn' || type === 'question' || (type === 'settings' && key === 'asks');
 }
 
-/** 同一批里同一类同一个 key 出现几次时只留最后一次（整批 insert ... on conflict 不能在一条语句里改同一行两次），顺序照最后一次出现的位置 */
+/** 单调同步版本号：允许安全整数或数字串（pg bigint 驱动常返回串），非法或缺失一律回 0（兼容旧 Bridge） */
+export function verOf(v: unknown): number {
+  if (typeof v === 'number') return Number.isSafeInteger(v) && v > 0 ? v : 0;
+  if (typeof v === 'string' && /^\d{1,16}$/u.test(v.trim())) {
+    const n: number = Number(v.trim());
+    return Number.isSafeInteger(n) && n > 0 ? n : 0;
+  }
+  return 0;
+}
+
+/** 同一批里同一类同一个 key 出现几次时保留版本最大的一条（版本相同留后一条，整批 insert ... on conflict 不能在一条语句里改同一行两次） */
 export function lastOfEach(items: SyncItem[]): SyncItem[] {
-  const at = new Map<string, number>();
-  items.forEach((it: SyncItem, i: number) => at.set(it.key, i));
-  return items.filter((it: SyncItem, i: number) => at.get(it.key) === i);
+  const best = new Map<string, { idx: number; ver: number }>();
+  items.forEach((it: SyncItem, i: number) => {
+    const v: number = verOf(it.ver);
+    const prev = best.get(it.key);
+    if (!prev || v >= prev.ver) best.set(it.key, { idx: i, ver: v });
+  });
+  return items.filter((it: SyncItem, i: number) => best.get(it.key)?.idx === i);
 }
 
 /** K6（T1082）：?skip=1,2,3 → 不重复的非负整数 seq，最多 max 个；认不出的跳过 */

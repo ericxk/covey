@@ -3,9 +3,9 @@ import { useEffect, useMemo, useSyncExternalStore } from 'react';
 import type { ReportResponse, SearchResult, StatsResponse, UsageDetailResponse, UsageResponse, SnapshotResponse, SnapshotTopic } from '@shared/api.interface';
 import { fetchMe, fetchReport, fetchSearchResult, fetchStats, fetchSnapshot, fetchUsage, fetchUsageDetail, type Intent } from '@client/src/api/workbench';
 import { isSnapshotUnchanged, type SnapshotReply, type SnapshotWire } from '@shared/api.interface';
-import { bootEntry } from '@client/src/data/snapCache';
+import { bootEntry, validBootSync, type IdbEntry, type IdbSyncMeta } from '@client/src/data/snapCache';
 import {
-  calibFailed, calibGotFull, calibHidden, calibOffline, calibOk, calibOnline, calibStart, calibVisible, changedProjects, isSnapshot, mergeSnapshot, pagePollMs, planSnapshot, pollPage,
+  calibFailed, calibGotFull, calibHidden, calibOffline, calibOk, calibOnline, calibStart, calibVisible, changedProjects, isSnapshot, mergeSnapshot, pagePollMs, planSnapshot, pollPage, revEpochConflict,
   type Calib, type PollPage,
 } from '@client/src/data/snapshotMerge';
 import { setSyncedAt } from '@client/src/lib/syncMeta';
@@ -71,20 +71,51 @@ export const useSnapshotLive = (): boolean => useSyncExternalStore(subscribeFetc
 /** 当前快照数据等级（可订阅）：boot（本地缓存）/ live（线上快照已到达） */
 export const useSnapshotTier = (): SnapshotTier => useSyncExternalStore(subscribeFetched, snapshotTier, snapshotTier);
 
-/** 冷启动用的本地快照：同步时刻、编号表先用它的（入口读完本地快照、渲染之前调一次，见 client/src/index.tsx） */
+/** 读取当前已确认的同步游标元信息，供 IndexedDB 持久化以支持下次冷启直接走增量快照 */
+export function snapshotSyncMeta(snap: SnapshotResponse | undefined): IdbSyncMeta | null {
+  if (!snapFetched || !snapCursor || !snap) return null;
+  let maxVer = 0;
+  for (const t of snap.topics) if (typeof t.ver === 'number' && t.ver > maxVer) maxVer = t.ver;
+  for (const p of snap.projects) if (typeof p.ver === 'number' && p.ver > maxVer) maxVer = p.ver;
+  for (const q of snap.questions) if (typeof q.ver === 'number' && q.ver > maxVer) maxVer = q.ver;
+  return {
+    cursor: snapCursor,
+    dataRev,
+    keysHash,
+    questionsHash,
+    complete: true,
+    ...(maxVer > 0 ? { maxVer } : {}),
+  };
+}
+
+/** 用 IndexedDB 冷启条目里的同步元信息预置增量游标（仅在尚未收到线上快照时生效，保持 boot 等级不放开 live 门控） */
+export function seedBootSync(entry: IdbEntry | ReturnType<typeof bootEntry>): void {
+  if (snapFetched) return;
+  const sync: IdbSyncMeta | null = validBootSync(entry);
+  if (!sync) return;
+  snapCursor = sync.cursor;
+  dataRev = sync.dataRev;
+  keysHash = sync.keysHash;
+  questionsHash = sync.questionsHash;
+  calib = calibGotFull(calib, Date.now());
+}
+
+/** 冷启动用的本地快照：同步时刻、编号表与增量游标先用它的（入口读完本地快照、渲染之前调一次，见 client/src/index.tsx） */
 export function seedBootMeta(): void {
   const boot = bootEntry();
   if (boot) {
     setSyncedAt(boot.snapshot.synced_at);
     syncTopicIndex(boot.snapshot.topics);
-    // 本地缓存的就是精简快照：专项页挂上就取详情，不等首份线上快照（T1089 回归 A）
+    // 本地缓存的就是精简快照：专项页挂上就取详情，不等首份线上快照
     if (boot.snapshot.compact === true) markCompactSnap();
+    seedBootSync(boot);
   }
 }
 
-/** 取快照：能带 since 就取增量并进上一份，并不进去（缓存和响应对不上）就再取一份整份；要不要整份照 planSnapshot。
- * 取失败了记下来（calibFailed：按次数退避，连着失败满 10 分钟后的那次成功取整份）。数据没变（K1 的 unchanged）沿用上一份 */
+/** 取快照：能带 since 就取增量并进上一份，并不进去（缓存和响应对不上或库版本代际切换）就再取一份整份；要不要整份照 planSnapshot。
+ * 取失败了记下来（calibFailed：按次数退避，连着失败满 10 分钟后的那次成功取整份）。数据没变（unchanged）沿用上一份 */
 export async function fetchSnapshotMerged(qc: QueryClient, intent: Intent = 'poll'): Promise<SnapshotResponse> {
+  const prevRev: string | null = dataRev;
   const plan = planSnapshot(snapCursor, !!qc.getQueryData<SnapshotResponse>(SNAPSHOT_KEY), calib, Date.now());
   calib = plan.next;
   const get = async (since: string | null): Promise<SnapshotReply> => {
@@ -107,25 +138,30 @@ export async function fetchSnapshotMerged(qc: QueryClient, intent: Intent = 'pol
     if (r.compact === true) markCompactSnap();
     lastSnapAt = Date.now();
   };
-  // K1：数据没变（rev 命中）只回 { unchanged, data_rev, synced_at }：上一份和它的游标照用
+  // 数据没变（rev 命中且库代际未变）只回 { unchanged, data_rev, synced_at }：上一份和它的游标照用；冷启首包命中时同步驱动 pendingOps 收敛
   if (isSnapshotUnchanged(got)) {
-    dataRev = got.data_rev;
-    lastSnapAt = Date.now();
-    setSyncedAt(got.synced_at);
-    calib = calibOk(calib);
-    markFetched();
-    if (prev) return prev;
+    if (!revEpochConflict(prevRev, got.data_rev)) {
+      dataRev = got.data_rev;
+      lastSnapAt = Date.now();
+      setSyncedAt(got.synced_at);
+      calib = calibOk(calib);
+      if (prev) pendingOps.reconcileSnapshot(prev);
+      markFetched();
+      if (prev) return prev;
+    }
   }
   let res: SnapshotWire = isSnapshotUnchanged(got) ? (await get(null)) as SnapshotWire : got;
+  const epochReset: boolean = !!(res.partial && revEpochConflict(prevRev, res.data_rev));
   snapCursor = res.cursor ?? null;
   dataRev = res.data_rev ?? null;
   keep(res);
   let full: boolean = !res.partial && !res.projects_partial;
-  let out: SnapshotResponse | null = mergeSnapshot(prev, res);
+  let out: SnapshotResponse | null = epochReset ? null : mergeSnapshot(prev, res);
   if (!out) {
-    // 并不进去（增量断了档、K7 说集合没变却冒出新话题）：再取一份整份（不带哈希）
+    // 并不进去（增量断档、换库重置或集合哈希异常）：清空旧哈希并回退为全量轻快照
     keysHash = null;
     questionsHash = null;
+    dataRev = null;
     res = (await get(null)) as SnapshotWire;
     snapCursor = res.cursor ?? null;
     dataRev = res.data_rev ?? null;

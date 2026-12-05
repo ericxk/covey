@@ -186,3 +186,57 @@ test('use-snapshot（原 use-workbench）：取到快照后按 changedProjects �
   assert.match(wb, /if \(r\.compact === true\) markCompactSnap\(\);/u, '线上快照是精简版时置位');
   assert.doesNotMatch(wb, /refetchInterval[^\n]*projectKey|projectKey[^\n]*refetchInterval/u, '专项详情不加定时轮询');
 });
+
+test('v76 单调 ver 与删除墓碑：低 ver 绝不覆盖高 ver，墓碑按 ver 精准删除且不泄露进缓存，data_rev 换库/倒退可识别', () => {
+  const prev = snap([topic('a', 10, { title: '新a', ver: 200 }), topic('b', 8, { title: 'b', ver: 150 })], {
+    projects: [proj('p1', { title: '新专项', ver: 200 }), proj('p2', { title: '待删专项', ver: 100 })],
+    questions: [{ token: 'q1', topic_key: 'a', state: 'open', ver: 200 }, { token: 'q2', topic_key: 'b', state: 'open', ver: 100 }],
+  });
+
+  // 增量低 ver 不覆盖高 ver
+  const staleInc = S.mergeSnapshot(prev, snap([topic('a', 9, { title: '旧a', ver: 100 })], {
+    partial: true,
+    keys: ['a', 'b'],
+    projects_partial: true,
+    projects: [proj('p1', { title: '旧专项', ver: 100 })],
+    project_keys: ['p1', 'p2'],
+    questions: [{ token: 'q1', topic_key: 'a', state: 'open', ver: 100 }, { token: 'q2', topic_key: 'b', state: 'open', ver: 100 }],
+  }));
+  assert.equal(staleInc.topics.find((t) => t.key === 'a').title, '新a');
+  assert.equal(staleInc.projects.find((p) => p.key === 'p1').title, '新专项');
+  assert.equal(staleInc.questions.find((q) => q.token === 'q1').ver, 200);
+
+  // 整份晚到低 ver 同样不回滚高 ver
+  const staleFull = S.mergeSnapshot(prev, snap([topic('a', 9, { title: '整份旧a', ver: 120 }), topic('b', 8, { title: 'b', ver: 150 })], {
+    projects: [proj('p1', { title: '整份旧专项', ver: 120 })],
+    questions: [{ token: 'q1', topic_key: 'a', state: 'open', ver: 120 }],
+  }));
+  assert.equal(staleFull.topics.find((t) => t.key === 'a').title, '新a');
+  assert.equal(staleFull.projects[0].title, '新专项');
+
+  // 删除墓碑：高 ver 墓碑删除对应话题/专项/问题，低 ver 墓碑不误删高 ver 实体，deleted 字段不留进缓存
+  const tombRes = S.mergeSnapshot(prev, snap([], {
+    partial: true,
+    keys: ['a'],
+    projects_partial: true,
+    projects: [],
+    project_keys: ['p1'],
+    questions_unchanged: true,
+    deleted: [
+      { type: 'topic', key: 'a', ver: 150 },
+      { type: 'topic', key: 'b', ver: 200 },
+      { type: 'project', key: 'p2', ver: 200 },
+      { type: 'question', key: 'q2', ver: 200 },
+    ],
+  }));
+  assert.deepEqual(tombRes.topics.map((t) => t.key), ['a']);
+  assert.deepEqual(tombRes.projects.map((p) => p.key), ['p1']);
+  assert.deepEqual(tombRes.questions.map((q) => q.token), ['q1']);
+  assert.equal('deleted' in tombRes, false, 'deleted 墓碑不留在缓存快照里');
+
+  // data_rev 代际换库或序号倒退检测
+  assert.equal(S.revEpochConflict('abc.10-1000', 'abc.12-2000'), false, '同库递增正常');
+  assert.equal(S.revEpochConflict('abc.10-1000', 'xyz.1-2000'), true, 'base 变化说明换库');
+  assert.equal(S.revEpochConflict('abc.10-1000', 'abc.5-2000'), true, '同库序号倒退说明恢复备份');
+  assert.equal(S.revEpochConflict('abc.10-1000', 'abc.10-1000'), false);
+});

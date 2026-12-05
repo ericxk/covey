@@ -268,7 +268,7 @@ class ContractTest(WebCase):
         return [line for line in self.logs if line.startswith("web contract:")]
 
     def test_the_contract_this_covey_speaks_and_how_an_answer_says_one(self):
-        self.assertEqual(web_sync.CONTRACT_VERSION, 75)
+        self.assertEqual(web_sync.CONTRACT_VERSION, 76)
         self.assertEqual([web_sync.contract_of(answer) for answer in (
             {"contract": 58}, {"contract": 61}, {}, {"contract": "58"}, {"contract": 0}, {"contract": True}, None, [])],
             [58, 61, None, None, None, None, None, None])
@@ -279,13 +279,13 @@ class ContractTest(WebCase):
         self.web.contract = 58
         self.sync.inbox_once()
         self.sync.inbox_once()
-        self.assertEqual(self.contract_lines(), ["web contract: page reports v58 (this Bridge v75)"])
+        self.assertEqual(self.contract_lines(), ["web contract: page reports v58 (this Bridge v76)"])
         self.web.contract = 59
         self.sync.inbox_once()
         self.web.contract = None  # A page without it again (an older one behind the same address): the last one heard is kept.
         self.sync.inbox_once()
-        self.assertEqual(self.contract_lines(), ["web contract: page reports v58 (this Bridge v75)",
-                                                 "web contract: page reports v59 (this Bridge v75)"])
+        self.assertEqual(self.contract_lines(), ["web contract: page reports v58 (this Bridge v76)",
+                                                 "web contract: page reports v59 (this Bridge v76)"])
         self.assertEqual(self.sync.page_contract, 59)
 
 
@@ -391,7 +391,8 @@ class PushTest(WebCase):
         self.sync.push_once(T0)
         self.sync.collector.pushed_topics.add(("topic", OTHER))
         self.sync.push_once(T0 + 100)
-        self.assertIn({"type": "topic", "key": OTHER}, [row for batch in self.web.upserts for row in batch["deleted"]])
+        deleted = [row for batch in self.web.upserts for row in batch["deleted"]]
+        self.assertTrue(any(row.get("type") == "topic" and row.get("key") == OTHER and row.get("ver", 0) > 0 for row in deleted), deleted)
 
     def test_butler_and_lead_skipped_at_pass_start_are_not_deleted_when_pass_ends(self):
         self.topic(TOPIC, number=7, title="第一题")
@@ -622,8 +623,8 @@ class PushTest(WebCase):
         for step in range(1, 4):
             again.push_once(T0 + step)
         deleted = [row for batch in self.web.upserts for row in batch["deleted"]]
-        self.assertIn({"type": "topic", "key": OTHER}, deleted)
-        self.assertNotIn({"type": "topic", "key": TOPIC}, deleted)
+        self.assertTrue(any(row.get("type") == "topic" and row.get("key") == OTHER and row.get("ver", 0) > 0 for row in deleted), deleted)
+        self.assertFalse(any(row.get("type") == "topic" and row.get("key") == TOPIC for row in deleted), deleted)
 
     def test_what_was_sent_to_another_page_is_not_used(self):
         self.topic()
@@ -1454,7 +1455,7 @@ class RefusedItemTest(WebCase):
         items = [web_sync.item("turn", f"{TOPIC}:{n}", {"topic_key": TOPIC, "seq": n}) for n in range(1, 6)]
         bad = web_sync.item("turn", "bad", {"seq": 0})
         self.web.refused_keys = {"bad"}
-        self.assertEqual(self.sync.post_claimed(items[:3] + [bad] + items[3:], set()), 6)
+        self.assertEqual(self.sync.post_batch(items[:3] + [bad] + items[3:]), 6)
         self.assertEqual(sorted(each["key"] for each in self.web.items()), sorted(each["key"] for each in items))
         self.assertEqual(self.sync.sent[("turn", "bad")], bad["rev"])  # Not again until it changes.
         self.assertEqual([line for line in self.logs if "refused" in line],
@@ -4054,9 +4055,9 @@ class OpLaneTest(WebCase):
     def test_an_older_read_of_a_topic_is_never_posted_after_a_newer_one(self):
         item = lambda rev: {"type": "topic", "key": TOPIC, "rev": rev, "data": {}}  # noqa: E731
         with self.sync.backlog_lock:
-            self.assertEqual(self.sync.fresh_items([(TOPIC, 7, [item("after-answer")])]), [item("after-answer")])
-            self.assertEqual(self.sync.fresh_items([(TOPIC, 5, [item("before-answer")])]), [])  # The quick look read it before the touch.
-            self.assertEqual(self.sync.fresh[TOPIC], 7)
+            self.assertEqual(self.sync.stamp_group_items([(TOPIC, 7000, [item("after-answer")])]), [{**item("after-answer"), "ver": 7000}])
+            self.assertEqual(self.sync.stamp_group_items([(TOPIC, 5000, [item("before-answer")])]), [])  # The quick look read it before the touch.
+            self.assertEqual(self.sync.whose_ver[TOPIC], 7000)
 
 
 class TouchPastStuckTest(WebCase):
@@ -4310,25 +4311,37 @@ class AnswerBeforeAckTest(WebCase):
         self.sync.touch_once(T0 + 3)
         self.assertEqual(self.web.items("question")[-1]["data"]["state"], "open")
 
-    def test_a_batch_going_up_leaves_the_question_to_the_touch_and_the_ack_goes_on(self):
+    def test_a_batch_going_up_does_not_block_the_answered_question_and_higher_ver_wins(self):
         self.topic(status="waiting_user")
         self.question()
         self.sync.push_once(T0)
-        count = len(self.web.items("question"))
+        gate, real = threading.Event(), self.sync.client.request
+        self.addCleanup(gate.set)
+        older_item = web_sync.item("question", TOKEN, {"topic_key": TOPIC, "state": "open"}, ver=100)
+
+        def slow(method, path, body=None):
+            if path.startswith("/sync/upsert") and any(each.get("ver") == 100 for each in body.get("items") or ()):
+                gate.wait(5)
+            return real(method, path, body)
+
         self.answering()
         self.web.op("answer", 1, "op-q5", TOPIC, token=TOKEN, answers={"q1": "B"})
-        self.sync.posting[TOPIC] = 1  # A batch with a read of this topic is going up (WebSync.claim).
-        try:
-            with mock.patch.object(app_web, "QUESTION_WAIT", 0.05):
-                self.sync.inbox_once()
-                self.assertTrue(self.wait_for(lambda: not self.sync.op_lanes.lanes))
-        finally:
-            self.sync.release({TOPIC})
+        with mock.patch.object(self.sync.client, "request", side_effect=slow):
+            slow_post = threading.Thread(target=self.sync.post_batch, args=([older_item],), daemon=True)
+            slow_post.start()
+            time.sleep(0.05)
+            began = time.monotonic()
+            self.sync.inbox_once()
+            self.assertTrue(self.wait_for(lambda: not self.sync.op_lanes.lanes))
+            self.assertLess(time.monotonic() - began, 2.0)  # Question pushes immediately without waiting on slow older batch.
+            answered_ver = self.sync.sent_ver[("question", TOKEN)]
+            answered_rev = self.sync.sent[("question", TOKEN)]
+            self.assertGreater(answered_ver, 100)
+            gate.set()
+            slow_post.join(5)
         self.assertEqual(self.web.acks[0]["state"], "done")
-        self.assertEqual(len(self.web.items("question")), count)
-        self.sync.touch_soon([TOPIC])
-        self.assertGreater(self.sync.touch_once(T0 + 2), 0)
-        self.assertEqual(self.web.items("question")[-1]["data"]["state"], "answered")
+        self.assertEqual(self.sync.sent_ver[("question", TOKEN)], answered_ver)
+        self.assertEqual(self.sync.sent[("question", TOKEN)], answered_rev)
 
     def test_an_answer_that_failed_or_a_page_that_refuses_the_question_still_gets_its_ack(self):
         self.topic(status="waiting_user")

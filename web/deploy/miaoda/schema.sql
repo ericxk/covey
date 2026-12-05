@@ -1,4 +1,4 @@
--- 网页工作台的 10 张表（妙搭全栈应用的库）。由 deploy.py 执行，不要手工改了再执行。
+-- 网页工作台的 11 张表（妙搭全栈应用的库）。由 deploy.py 执行，不要手工改了再执行。
 --
 -- 谁能看：
 --   service_role（应用服务端：Covey 经开放接口推数据、取发件箱，网页 /api 背后的系统账号）全权；
@@ -16,6 +16,7 @@ CREATE TABLE IF NOT EXISTS projects (
   title text NOT NULL DEFAULT '',
   status varchar(16) NOT NULL DEFAULT '在做',
   rev varchar(64) NOT NULL DEFAULT '',
+  ver bigint NOT NULL DEFAULT 0,
   data jsonb NOT NULL DEFAULT '{}'::jsonb,
   updated_at double precision NOT NULL DEFAULT 0,
   _created_at TIMESTAMP(3) WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -26,6 +27,7 @@ CREATE TABLE IF NOT EXISTS projects (
 COMMENT ON TABLE projects IS 'Covey 推来的专项';
 -- 快照的专项增量（?since=&pinc=1）按它找改过的专项（T1082）
 CREATE INDEX IF NOT EXISTS idx_projects_touched ON projects(_updated_at);
+ALTER TABLE projects ADD COLUMN IF NOT EXISTS ver bigint NOT NULL DEFAULT 0;
 
 CREATE TABLE IF NOT EXISTS topics (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -36,6 +38,7 @@ CREATE TABLE IF NOT EXISTS topics (
   state varchar(16) NOT NULL DEFAULT '空闲',
   unseen boolean NOT NULL DEFAULT false,
   rev varchar(64) NOT NULL DEFAULT '',
+  ver bigint NOT NULL DEFAULT 0,
   data jsonb NOT NULL DEFAULT '{}'::jsonb,
   updated_at double precision NOT NULL DEFAULT 0,
   _created_at TIMESTAMP(3) WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -50,6 +53,7 @@ CREATE INDEX IF NOT EXISTS idx_topics_state ON topics(state);
 CREATE INDEX IF NOT EXISTS idx_topics_touched ON topics(_updated_at);
 -- 搜索按话题号找（T514、纯数字 514，数据约定 v68）
 CREATE INDEX IF NOT EXISTS idx_topics_number ON topics(number);
+ALTER TABLE topics ADD COLUMN IF NOT EXISTS ver bigint NOT NULL DEFAULT 0;
 
 CREATE TABLE IF NOT EXISTS turns (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -60,6 +64,7 @@ CREATE TABLE IF NOT EXISTS turns (
   status varchar(16) NOT NULL DEFAULT 'done',
   body text NOT NULL DEFAULT '',
   rev varchar(64) NOT NULL DEFAULT '',
+  ver bigint NOT NULL DEFAULT 0,
   data jsonb NOT NULL DEFAULT '{}'::jsonb,
   _created_at TIMESTAMP(3) WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
   _created_by user_profile DEFAULT (CASE WHEN current_setting('app.user_id', TRUE) = '' THEN NULL ELSE concat('(', current_setting('app.user_id', TRUE), ')')::user_profile END),
@@ -73,6 +78,9 @@ CREATE INDEX IF NOT EXISTS idx_turns_touched ON turns(_updated_at);
 CREATE INDEX IF NOT EXISTS idx_turns_topic_seq ON turns(topic_key, seq DESC);
 -- 大厅里发到私聊的话题结论：只收 relayed_at 是数的那些行（几百行），按它倒序；查询条件写成一样的才用得上（T1082）
 CREATE INDEX IF NOT EXISTS idx_turns_relayed ON turns(((data->>'relayed_at')::double precision) DESC) WHERE jsonb_typeof(data->'relayed_at') = 'number';
+-- 看板「最近交付」按结束时刻倒序查近 24 小时已结束轮次，避免每次整表解压 turns.data
+CREATE INDEX IF NOT EXISTS idx_turns_ended_at ON turns(((data->>'ended_at')::double precision) DESC) WHERE jsonb_typeof(data->'ended_at') = 'number';
+ALTER TABLE turns ADD COLUMN IF NOT EXISTS ver bigint NOT NULL DEFAULT 0;
 
 CREATE TABLE IF NOT EXISTS questions (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -81,6 +89,7 @@ CREATE TABLE IF NOT EXISTS questions (
   turn_key varchar(160),
   state varchar(16) NOT NULL DEFAULT 'open',
   rev varchar(64) NOT NULL DEFAULT '',
+  ver bigint NOT NULL DEFAULT 0,
   data jsonb NOT NULL DEFAULT '{}'::jsonb,
   _created_at TIMESTAMP(3) WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
   _created_by user_profile DEFAULT (CASE WHEN current_setting('app.user_id', TRUE) = '' THEN NULL ELSE concat('(', current_setting('app.user_id', TRUE), ')')::user_profile END),
@@ -90,6 +99,7 @@ CREATE TABLE IF NOT EXISTS questions (
 COMMENT ON TABLE questions IS 'Covey 推来的等你回答的问题';
 CREATE INDEX IF NOT EXISTS idx_questions_topic_key ON questions(topic_key);
 CREATE INDEX IF NOT EXISTS idx_questions_state ON questions(state);
+ALTER TABLE questions ADD COLUMN IF NOT EXISTS ver bigint NOT NULL DEFAULT 0;
 
 CREATE TABLE IF NOT EXISTS outbox (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -184,6 +194,7 @@ CREATE TABLE IF NOT EXISTS collabs (
   integrator varchar(128) NOT NULL DEFAULT '',
   state varchar(24) NOT NULL DEFAULT 'open',
   rev text NOT NULL DEFAULT '',
+  ver bigint NOT NULL DEFAULT 0,
   data jsonb NOT NULL DEFAULT '{}'::jsonb,
   updated_at double precision NOT NULL DEFAULT 0,
   _created_at TIMESTAMP(3) WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -195,6 +206,23 @@ COMMENT ON TABLE collabs IS 'Covey 推来的协作（一次多参与者的往返
 CREATE INDEX IF NOT EXISTS idx_collabs_integrator ON collabs(integrator);
 CREATE INDEX IF NOT EXISTS idx_collabs_updated ON collabs(updated_at DESC);
 CREATE INDEX IF NOT EXISTS idx_collabs_touched ON collabs(_updated_at);
+ALTER TABLE collabs ADD COLUMN IF NOT EXISTS ver bigint NOT NULL DEFAULT 0;
+
+CREATE TABLE IF NOT EXISTS sync_tombstones (
+  entity_type varchar(16) NOT NULL,
+  entity_key varchar(160) NOT NULL,
+  topic_key varchar(128),
+  ver bigint NOT NULL DEFAULT 0,
+  deleted_at TIMESTAMP(3) WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  _created_at TIMESTAMP(3) WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  _created_by user_profile DEFAULT (CASE WHEN current_setting('app.user_id', TRUE) = '' THEN NULL ELSE concat('(', current_setting('app.user_id', TRUE), ')')::user_profile END),
+  _updated_at TIMESTAMP(3) WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  _updated_by user_profile DEFAULT (CASE WHEN current_setting('app.user_id', TRUE) = '' THEN NULL ELSE concat('(', current_setting('app.user_id', TRUE), ')')::user_profile END),
+  PRIMARY KEY (entity_type, entity_key)
+);
+COMMENT ON TABLE sync_tombstones IS '轻量删除墓碑：记录近期被删的话题、专项、轮次与问题，供快照与轮次增量把删除传给浏览器';
+CREATE INDEX IF NOT EXISTS idx_sync_tombstones_deleted_at ON sync_tombstones(deleted_at);
+CREATE INDEX IF NOT EXISTS idx_sync_tombstones_topic ON sync_tombstones(topic_key, deleted_at) WHERE topic_key IS NOT NULL;
 
 ALTER TABLE projects ENABLE ROW LEVEL SECURITY;
 ALTER TABLE topics ENABLE ROW LEVEL SECURITY;
@@ -206,6 +234,7 @@ ALTER TABLE images ENABLE ROW LEVEL SECURITY;
 ALTER TABLE uploads ENABLE ROW LEVEL SECURITY;
 ALTER TABLE upload_parts ENABLE ROW LEVEL SECURITY;
 ALTER TABLE collabs ENABLE ROW LEVEL SECURITY;
+ALTER TABLE sync_tombstones ENABLE ROW LEVEL SECURITY;
 
 DROP POLICY IF EXISTS service_role_bypass_policy ON projects;
 DROP POLICY IF EXISTS service_role_bypass_policy ON topics;
@@ -217,6 +246,7 @@ DROP POLICY IF EXISTS service_role_bypass_policy ON images;
 DROP POLICY IF EXISTS service_role_bypass_policy ON uploads;
 DROP POLICY IF EXISTS service_role_bypass_policy ON upload_parts;
 DROP POLICY IF EXISTS service_role_bypass_policy ON collabs;
+DROP POLICY IF EXISTS service_role_bypass_policy ON sync_tombstones;
 CREATE POLICY service_role_bypass_policy ON projects TO service_role USING (true);
 CREATE POLICY service_role_bypass_policy ON topics TO service_role USING (true);
 CREATE POLICY service_role_bypass_policy ON turns TO service_role USING (true);
@@ -227,6 +257,7 @@ CREATE POLICY service_role_bypass_policy ON images TO service_role USING (true);
 CREATE POLICY service_role_bypass_policy ON uploads TO service_role USING (true);
 CREATE POLICY service_role_bypass_policy ON upload_parts TO service_role USING (true);
 CREATE POLICY service_role_bypass_policy ON collabs TO service_role USING (true);
+CREATE POLICY service_role_bypass_policy ON sync_tombstones TO service_role USING (true);
 
 DROP POLICY IF EXISTS "只有主人能看" ON projects;
 DROP POLICY IF EXISTS "只有主人能看" ON topics;
@@ -235,6 +266,7 @@ DROP POLICY IF EXISTS "只有主人能看" ON questions;
 DROP POLICY IF EXISTS "只有主人能看" ON sync_state;
 DROP POLICY IF EXISTS "只有主人能看" ON images;
 DROP POLICY IF EXISTS "只有主人能看" ON collabs;
+DROP POLICY IF EXISTS "只有主人能看" ON sync_tombstones;
 DROP POLICY IF EXISTS "只有主人能读写" ON outbox;
 DROP POLICY IF EXISTS "只有主人能读写" ON uploads;
 DROP POLICY IF EXISTS "只有主人能读写" ON upload_parts;
@@ -245,6 +277,7 @@ CREATE POLICY "只有主人能看" ON questions AS PERMISSIVE FOR SELECT TO auth
 CREATE POLICY "只有主人能看" ON sync_state AS PERMISSIVE FOR SELECT TO authenticated USING (current_setting('app.user_id', TRUE) = '<OWNER_UID>');
 CREATE POLICY "只有主人能看" ON images AS PERMISSIVE FOR SELECT TO authenticated USING (current_setting('app.user_id', TRUE) = '<OWNER_UID>');
 CREATE POLICY "只有主人能看" ON collabs AS PERMISSIVE FOR SELECT TO authenticated USING (current_setting('app.user_id', TRUE) = '<OWNER_UID>');
+CREATE POLICY "只有主人能看" ON sync_tombstones AS PERMISSIVE FOR SELECT TO authenticated USING (current_setting('app.user_id', TRUE) = '<OWNER_UID>');
 CREATE POLICY "只有主人能读写" ON outbox AS PERMISSIVE FOR ALL TO authenticated
   USING (current_setting('app.user_id', TRUE) = '<OWNER_UID>') WITH CHECK (current_setting('app.user_id', TRUE) = '<OWNER_UID>');
 CREATE POLICY "只有主人能读写" ON uploads AS PERMISSIVE FOR ALL TO authenticated

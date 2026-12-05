@@ -8,7 +8,7 @@
  * 第一次成功（断线重连）、离线满 10 分钟后网络恢复（online）、页面在后台待满 10 分钟又切回前台；另留 FULL_BACKSTOP_MS 的长兜底。
  * 单次失败按退避接着取增量（pollMs），不再整份重取。
  * 状态（上一次整份的时刻、待校准的原因、切到后台的时刻、失败的次数）由 hooks/use-workbench.ts 的模块变量拿着，这里只算。 */
-import type { SnapshotProject, SnapshotResponse, SnapshotTopic, SnapshotWire } from '@shared/api.interface';
+import type { QuestionView, SnapshotProject, SnapshotResponse, SnapshotTopic, SnapshotWire, SyncTombstone } from '@shared/api.interface';
 
 /**
  * 长兜底：没有别的理由时，距上一次整份满 30 分钟也取一次整份。增量靠服务端按 _updated_at 找变过的话题，照不到的边角
@@ -130,19 +130,110 @@ export function isSnapshot(v: unknown): v is SnapshotResponse {
 
 const byUpdatedDesc = (a: SnapshotTopic, b: SnapshotTopic): number => b.updated_at - a.updated_at;
 
+const verOf = (v: { ver?: number } | undefined | null): number =>
+  (typeof v?.ver === 'number' && Number.isFinite(v.ver) && v.ver > 0 ? v.ver : 0);
+
+/** 单调版本合并：两方都带 ver > 0 时，旧 ver 绝不覆盖新 ver；任一方无 ver（兼容旧服务端/老 Bridge）照旧替换 */
+function pickByVer<T extends { ver?: number }>(prev: T | undefined, next: T): T {
+  if (!prev) return next;
+  const pv: number = verOf(prev);
+  const nv: number = verOf(next);
+  if (pv > 0 && nv > 0 && nv < pv) return prev;
+  return next;
+}
+
+/** 删除墓碑是否对当前实体生效：墓碑 ver 不低于实体 ver（或任一方为 0 兼容旧数据）时应删除 */
+export function tombstoneApplies(entity: { ver?: number } | undefined, tombVer: number): boolean {
+  if (!entity) return false;
+  const ev: number = verOf(entity);
+  if (ev > 0 && tombVer > 0 && tombVer < ev) return false;
+  return true;
+}
+
 /**
- * 专项并进上一份（K1）：响应不是专项增量（没有 projects_partial）就是它自己的整份；增量时变过的盖掉旧的、没变的留着、
- * 不在 project_keys 里的拿掉，顺序照 project_keys；project_counts 里计数变了的换成带新计数的对象。
+ * 判断服务端 data_rev（格式 `<base>.<n>-<ms>` 或 `<n>-<ms>`）是否发生换库/重置或序号倒退：
+ * 发生冲突时增量游标不可信，调用方须回退到全量轻快照
+ */
+export function revEpochConflict(prevRev: string | null | undefined, nextRev: string | null | undefined): boolean {
+  if (!prevRev || !nextRev || prevRev === nextRev) return false;
+  const parse = (s: string): { base: string; n: number } | null => {
+    const dash: number = s.indexOf('-');
+    const head: string = dash >= 0 ? s.slice(0, dash) : s;
+    const dot: number = head.indexOf('.');
+    if (dot > 0) {
+      const n: number = Number(head.slice(dot + 1));
+      return Number.isFinite(n) ? { base: head.slice(0, dot), n } : null;
+    }
+    const n: number = Number(head);
+    return Number.isFinite(n) ? { base: '', n } : null;
+  };
+  const a = parse(prevRev);
+  const b = parse(nextRev);
+  if (!a || !b) return false;
+  if (a.base !== b.base) return true;
+  return b.n < a.n;
+}
+
+/** 从删除墓碑里按实体类型收出每个 key 的最大墓碑版本 */
+function tombstoneMap(deleted: readonly SyncTombstone[] | undefined, type: SyncTombstone['type']): Map<string, number> {
+  const m = new Map<string, number>();
+  for (const d of deleted ?? []) {
+    if (d.type !== type || !d.key) continue;
+    const v: number = verOf(d);
+    const old: number | undefined = m.get(d.key);
+    if (old === undefined || v >= old) m.set(d.key, v);
+  }
+  return m;
+}
+
+/** 用单调 ver 保护整份列表（不让晚到的旧整份把本地已收到的新 ver 回滚）；无冲突时原样复用数组引用 */
+function guardListByVer<T extends { ver?: number }>(
+  prev: readonly T[] | undefined,
+  next: T[],
+  keyOfItem: (x: T) => string,
+  del: Map<string, number>,
+): T[] {
+  let out: T[] = next;
+  if (prev?.length) {
+    const byKey = new Map<string, T>(prev.map((x: T) => [keyOfItem(x), x]));
+    let changed = false;
+    const guarded: T[] = out.map((x: T) => {
+      const picked: T = pickByVer(byKey.get(keyOfItem(x)), x);
+      if (picked !== x) changed = true;
+      return picked;
+    });
+    if (changed) out = guarded;
+  }
+  if (del.size) {
+    const filtered: T[] = out.filter((x: T) => {
+      const dv: number | undefined = del.get(keyOfItem(x));
+      return dv === undefined || !tombstoneApplies(x, dv);
+    });
+    if (filtered.length !== out.length) out = filtered;
+  }
+  return out;
+}
+
+/**
+ * 专项并进上一份（K1）：响应不是专项增量（没有 projects_partial）就是它自己的整份；增量时先应用删除墓碑、再按单调 ver 合并变过的、
+ * 没变的留着、不在 project_keys 里的拿掉，顺序照 project_keys；project_counts 里计数变了的换成带新计数的对象。
  * 并不出来（没带 project_keys、或 project_keys 里有专项上一份和响应里都没有）是 null：调用方改取整份。
  * 什么都没变时沿用上一份的数组（依赖它的侧栏、看板不重算）
  */
-function mergeProjects(prev: readonly SnapshotProject[], res: SnapshotWire): SnapshotProject[] | null {
+function mergeProjects(prev: readonly SnapshotProject[], res: SnapshotWire, del: Map<string, number>): SnapshotProject[] | null {
   let list: SnapshotProject[];
-  if (!res.projects_partial) list = res.projects;
+  if (!res.projects_partial) list = guardListByVer(prev, res.projects, (p: SnapshotProject) => p.key, del);
   else {
     if (!res.project_keys) return null;
     const byKey = new Map<string, SnapshotProject>(prev.map((p: SnapshotProject) => [p.key, p]));
-    for (const p of res.projects) byKey.set(p.key, p);
+    for (const [k, dv] of del) {
+      if (tombstoneApplies(byKey.get(k), dv)) byKey.delete(k);
+    }
+    for (const p of res.projects) {
+      const dv: number | undefined = del.get(p.key);
+      if (dv !== undefined && tombstoneApplies(p, dv)) continue;
+      byKey.set(p.key, pickByVer(byKey.get(p.key), p));
+    }
     list = [];
     for (const k of res.project_keys) {
       const p: SnapshotProject | undefined = byKey.get(k);
@@ -188,31 +279,59 @@ export function changedProjects(
  * 合出来的是一份和整份一样的数据（没有 partial、keys），游标是这次响应的。
  */
 export function mergeSnapshot(prev: SnapshotResponse | undefined, res: SnapshotWire): SnapshotResponse | null {
-  // K7：问题没变就沿用上一份的数组（同一个引用，依赖它的不重算）；没有上一份就并不进去
-  const questions: SnapshotResponse['questions'] | undefined = res.questions_unchanged ? prev?.questions : res.questions;
-  if (!questions) return null;
-  if (!res.partial && !res.projects_partial) return res.questions_unchanged ? { ...strip(res), questions } : strip(res);
+  const delTopics: Map<string, number> = tombstoneMap(res.deleted, 'topic');
+  const delProjects: Map<string, number> = tombstoneMap(res.deleted, 'project');
+  const delQuestions: Map<string, number> = tombstoneMap(res.deleted, 'question');
+  // K7：问题没变就沿用上一份的数组（同一个引用，依赖它的不重算）；有删除墓碑或新版本时按 ver 过滤与合并
+  const rawQuestions: QuestionView[] | undefined = res.questions_unchanged ? prev?.questions : res.questions;
+  if (!rawQuestions) return null;
+  const questions: QuestionView[] = res.questions_unchanged
+    ? guardListByVer(undefined, rawQuestions, (q: QuestionView) => q.token, delQuestions)
+    : guardListByVer(prev?.questions, rawQuestions, (q: QuestionView) => q.token, delQuestions);
+  if (!res.partial && !res.projects_partial) {
+    const base: SnapshotResponse = strip(res);
+    const topics: SnapshotTopic[] = guardListByVer(prev?.topics, base.topics, (t: SnapshotTopic) => t.key, delTopics);
+    const projects: SnapshotProject[] = guardListByVer(prev?.projects, base.projects, (p: SnapshotProject) => p.key, delProjects);
+    if (!res.questions_unchanged && topics === base.topics && projects === base.projects && questions === base.questions) return base;
+    return { ...base, topics, projects, questions };
+  }
   if (!prev) return null;
-  const projects: SnapshotProject[] | null = mergeProjects(prev.projects, res);
+  const projects: SnapshotProject[] | null = mergeProjects(prev.projects, res, delProjects);
   if (!projects) return null;
-  if (!res.partial) return { ...strip(res), projects, questions };
+  if (!res.partial) {
+    const base: SnapshotResponse = strip(res);
+    const topics: SnapshotTopic[] = guardListByVer(prev.topics, base.topics, (t: SnapshotTopic) => t.key, delTopics);
+    return { ...base, topics, projects, questions };
+  }
   let topics: SnapshotTopic[];
   if (res.keys_unchanged) {
-    // K7：话题集合没变（服务端按 key 字典序算的集合哈希），这次不带 keys：沿用上一份的话题，变过的盖掉，按 updated_at 倒序重排。
+    // K7：话题集合没变（服务端按 key 字典序算的集合哈希），这次不带 keys：沿用上一份的话题，先扣删除墓碑再按单调 ver 合并，按 updated_at 倒序重排。
     // 冒出上一份没有的 key（并发窗口的极端情况）就并不进去，调用方取一次整份
-    if (!res.topics.length) topics = prev.topics;
+    if (!res.topics.length && !delTopics.size) topics = prev.topics;
     else {
       const byKey = new Map<string, SnapshotTopic>(prev.topics.map((t: SnapshotTopic) => [t.key, t]));
+      for (const [k, dv] of delTopics) {
+        if (tombstoneApplies(byKey.get(k), dv)) byKey.delete(k);
+      }
       for (const t of res.topics) {
+        const dv: number | undefined = delTopics.get(t.key);
+        if (dv !== undefined && tombstoneApplies(t, dv)) continue;
         if (!byKey.has(t.key)) return null;
-        byKey.set(t.key, t);
+        byKey.set(t.key, pickByVer(byKey.get(t.key), t));
       }
       topics = [...byKey.values()].sort(byUpdatedDesc);
     }
   } else {
     if (!res.keys) return null;
     const byKey = new Map<string, SnapshotTopic>(prev.topics.map((t: SnapshotTopic) => [t.key, t]));
-    for (const t of res.topics) byKey.set(t.key, t);
+    for (const [k, dv] of delTopics) {
+      if (tombstoneApplies(byKey.get(k), dv)) byKey.delete(k);
+    }
+    for (const t of res.topics) {
+      const dv: number | undefined = delTopics.get(t.key);
+      if (dv !== undefined && tombstoneApplies(t, dv)) continue;
+      byKey.set(t.key, pickByVer(byKey.get(t.key), t));
+    }
     topics = [];
     for (const k of res.keys) {
       const t: SnapshotTopic | undefined = byKey.get(k);
@@ -221,15 +340,15 @@ export function mergeSnapshot(prev: SnapshotResponse | undefined, res: SnapshotW
     }
   }
   // 没有话题变过、顺序也没变：沿用上一份的数组，别让依赖它的组件白重算
-  const same: boolean = topics === prev.topics || (!res.topics.length && topics.length === prev.topics.length && topics.every((t: SnapshotTopic, i: number) => t === prev.topics[i]));
+  const same: boolean = topics === prev.topics || (!res.topics.length && !delTopics.size && topics.length === prev.topics.length && topics.every((t: SnapshotTopic, i: number) => t === prev.topics[i]));
   return { ...strip(res), projects, questions, topics: same ? prev.topics : topics };
 }
 
-/** 去掉增量的记号（partial、keys、专项增量的几项、unchanged、data_rev），合出来的是一份和整份一样的数据；游标留着（调用方另存） */
-const WIRE_ONLY: readonly string[] = ['partial', 'keys', 'projects_partial', 'project_keys', 'project_counts', 'data_rev', 'keys_hash', 'questions_hash', 'keys_unchanged', 'questions_unchanged'];
+/** 去掉增量的记号（partial、keys、专项增量的几项、unchanged、data_rev、deleted），合出来的是一份和整份一样的数据；游标留着（调用方另存） */
+const WIRE_ONLY: readonly string[] = ['partial', 'keys', 'projects_partial', 'project_keys', 'project_counts', 'data_rev', 'keys_hash', 'questions_hash', 'keys_unchanged', 'questions_unchanged', 'deleted'];
 function strip(res: SnapshotWire): SnapshotResponse {
   if (!WIRE_ONLY.some((k: string) => k in res)) return res as SnapshotResponse;
   const { partial: _p, keys: _k, projects_partial: _pp, project_keys: _pk, project_counts: _pc, data_rev: _r,
-    keys_hash: _kh, questions_hash: _qh, keys_unchanged: _ku, questions_unchanged: _qu, ...rest } = res;
+    keys_hash: _kh, questions_hash: _qh, keys_unchanged: _ku, questions_unchanged: _qu, deleted: _d, ...rest } = res;
   return rest as SnapshotResponse;
 }

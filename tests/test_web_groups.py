@@ -152,7 +152,7 @@ class ShownTest(GroupCase):
         for i in range(2, 5):
             self.sync.push_once(T0 + i * 100)
         deleted = [row for batch in self.web.upserts for row in batch["deleted"]]
-        self.assertIn({"type": "topic", "key": GTOPIC}, deleted)
+        self.assertTrue(any(row.get("type") == "topic" and row.get("key") == GTOPIC and row.get("ver", 0) > 0 for row in deleted), deleted)
 
     def test_a_group_the_access_does_not_list_is_not_read(self):
         self.group_topic(chat=OTHER_GROUP)

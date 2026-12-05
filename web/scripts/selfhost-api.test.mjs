@@ -1140,9 +1140,11 @@ test('灵敏度二期（T1082）：快照一条查询；K7 keys/questions 集合
   assert.deepEqual([full.projects.find((p) => p.key === 'p1').memory_count, full.compact], [0, true]);
   assert.equal(full.topics.find((t) => t.key === 'old1').config, undefined, '归档话题不带 config');
   assert.ok(full.topics.find((t) => t.key === 'old2').config, '等你的照带');
-  assert.ok(full.topics.find((t) => t.key === 'new1').config, '最近动过的照带');
+  assert.equal(full.topics.find((t) => t.key === 'new1').config, undefined, '静止普通话题在首屏轻快照剥离 config');
   const turnsOld = await (await api('/api/topics/old1/turns?limit=1', { cookie })).json();
   assert.equal(turnsOld.topic.config?.model, 'm', '话题页从轮次接口拿到完整 config');
+  const turnsNew1 = await (await api('/api/topics/new1/turns?limit=1', { cookie })).json();
+  assert.equal(turnsNew1.topic.config?.model, 'm', '静止普通话题打开后从轮次接口拿到完整 config');
 
   // 增量 + 两个哈希都对上：不发 keys、questions，回 *_unchanged；一条查询
   const mark = new Date().toISOString();
@@ -1196,6 +1198,132 @@ test('灵敏度二期（T1082）：快照一条查询；K7 keys/questions 集合
   const pj = await pres.json();
   assert.deepEqual([pj.memory.length, pj.library.length, pj.key], [1, 0, 'p2']);
   assert.equal((await api('/api/projects/没有这个', { cookie })).status, 404);
+});
+
+test('数据约定 v76：单调 ver 防旧批覆盖与老 Bridge 兼容、删话题联删与墓碑同步、首屏轻快照瘦身不裁员与过期游标回退', async () => {
+  const cookie = approved.session;
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const oneQuery = (res) => assert.match(res.headers.get('server-timing') ?? '', /db;dur=[\d.]+;desc="1q"/u, res.headers.get('server-timing'));
+  const nowS = Date.now() / 1000;
+  // 使用真实 16 位毫秒级 bigint 版本基数（> 2^31-1），同步验证 PostgreSQL 参数显式 bigint 绑定
+  const VB = 1796497130000000;
+
+  // 1. 单调 ver 防旧批覆盖（topic / turn / question / project / settings）且内容相同仍按 rev 跳过
+  await open('upsert', { method: 'POST', key: SECOND_KEY, body: { items: [
+    { type: 'project', key: 'p-v76', rev: 'pr-new', ver: VB + 2000, data: { title: '新版专项', status: '在做', updated_at: nowS } },
+    { type: 'topic', key: 't-v76', rev: 'tr-new', ver: VB + 2000, data: {
+      title: '新版话题', state: '空闲', number: 760, project_key: 'p-v76', updated_at: nowS,
+      config: { model: 'm-new', workspace: '/w' },
+      repos: [{ name: 'covey', mode: 'write' }],
+      session: { mode: 'window', turns: 4, tokens: 12000, window: 200000, next: { code: 'ok', what: 'none', when: '' } },
+      context: { used: 12000, limit: 200000 },
+      actions: ['steer', 'switch'],
+      progress: { phase: '已完成', next_step: '无' },
+      gist: { essence: '一句核心要点', goal: '完整目标', involves: 'covey', changed: '改了同步协议', related: [12, 34], updated_at: nowS },
+    } },
+    { type: 'turn', key: 't-v76:1', rev: 'u1-new', ver: VB + 2000, data: { topic_key: 't-v76', seq: 1, role: 'agent', status: 'done', body: '新版正文', started_at: nowS - 10, ended_at: nowS - 5 } },
+    { type: 'turn', key: 't-v76:2', rev: 'u2-new', ver: VB + 2000, data: { topic_key: 't-v76', seq: 2, role: 'agent', status: 'running', body: '新一轮在跑', started_at: nowS - 2 } },
+    { type: 'question', key: 'q-v76', rev: 'q-new', ver: VB + 2000, data: { topic_key: 't-v76', turn_key: 't-v76:2', state: 'open', questions: [{ question: '新版问题？', header: '确认', options: [] }] } },
+    { type: 'settings', key: 'asks', rev: 'ask-new', ver: VB + 2000, data: { waiting: 1, stopped: 0, stuck: 0 } },
+  ] } });
+
+  // 晚到的旧批（VB + 1000）绝不覆盖 VB + 2000，且旧话题 last_seq=1 绝不误删 VB + 2000 的第 2 轮
+  const staleRes = await open('upsert', { method: 'POST', key: SECOND_KEY, body: { items: [
+    { type: 'project', key: 'p-v76', rev: 'pr-old', ver: VB + 1000, data: { title: '旧版专项', status: '暂停', updated_at: nowS - 100 } },
+    { type: 'topic', key: 't-v76', rev: 'tr-old', ver: VB + 1000, data: { title: '旧版话题', state: '在做', number: 760, last_seq: 1, updated_at: nowS - 100 } },
+    { type: 'turn', key: 't-v76:1', rev: 'u1-old', ver: VB + 1000, data: { topic_key: 't-v76', seq: 1, role: 'agent', status: 'done', body: '旧版正文' } },
+    { type: 'question', key: 'q-v76', rev: 'q-old', ver: VB + 1000, data: { topic_key: 't-v76', state: 'open', questions: [{ question: '旧版问题？', header: '旧', options: [] }] } },
+    { type: 'settings', key: 'asks', rev: 'ask-old', ver: VB + 1000, data: { waiting: 99, stopped: 0, stuck: 0 } },
+  ] } });
+  assert.equal((await staleRes.json()).upserted, 0, '旧 ver 整批均被忽略');
+
+  // 相同 rev 即使 ver 更大也跳过写盘
+  const dupRes = await open('upsert', { method: 'POST', key: SECOND_KEY, body: { items: [
+    { type: 'topic', key: 't-v76', rev: 'tr-new', ver: VB + 2500, data: { title: '新版话题', state: '空闲', number: 760, updated_at: nowS } },
+  ] } });
+  assert.equal((await dupRes.json()).upserted, 0, '内容相同按 rev 跳过');
+
+  const checkTurns = await (await api('/api/topics/t-v76/turns', { cookie })).json();
+  assert.equal(checkTurns.topic.title, '新版话题');
+  assert.equal(checkTurns.topic.ver, VB + 2000);
+  assert.deepEqual(checkTurns.turns.map((u) => [u.key, u.body, u.ver]), [
+    ['t-v76:1', '新版正文', VB + 2000],
+    ['t-v76:2', '新一轮在跑', VB + 2000],
+  ], '旧批 last_seq 不得误删高 ver 轮次');
+  assert.equal(checkTurns.question?.questions?.[0]?.question, '新版问题？');
+  assert.equal(checkTurns.question?.ver, VB + 2000);
+
+  // 2. 老 Bridge 兼容：不带 ver（默认 0）且 rev 变化仍能正常写入
+  const legacyRes = await open('upsert', { method: 'POST', key: SECOND_KEY, body: { items: [
+    { type: 'turn', key: 't-v76:1', rev: 'u1-legacy', data: { topic_key: 't-v76', seq: 1, role: 'agent', status: 'done', body: '老Bridge更新', started_at: nowS - 10, ended_at: nowS - 5 } },
+  ] } });
+  assert.equal((await legacyRes.json()).upserted, 1, '不带 ver 的老 Bridge 按 rev 兼容写入');
+  const afterLegacy = await (await api('/api/topics/t-v76/turns', { cookie })).json();
+  assert.equal(afterLegacy.turns.find((u) => u.key === 't-v76:1')?.body, '老Bridge更新');
+
+  // 3. 首屏轻快照瘦身不裁员：静止普通话题保留在列表并剥离重字段，/turns 完整补回
+  const lightRes = await api('/api/snapshot?pinc=1&compact=1&rev=', { cookie });
+  oneQuery(lightRes);
+  const light = await lightRes.json();
+  const lightTopic = light.topics.find((t) => t.key === 't-v76');
+  assert.ok(lightTopic, '首屏轻快照保留全部话题键，不裁员');
+  assert.equal(lightTopic.ver, VB + 2000);
+  assert.equal(lightTopic.repos, undefined);
+  assert.equal(lightTopic.session, undefined);
+  assert.equal(lightTopic.context, null);
+  assert.equal(lightTopic.config, undefined);
+  assert.equal(lightTopic.actions, undefined);
+  assert.equal(lightTopic.progress, undefined);
+  assert.deepEqual(lightTopic.gist, { essence: '一句核心要点' }, 'gist 仅留一句要点');
+  assert.ok(checkTurns.topic.repos?.length === 1 && checkTurns.topic.session?.turns === 4 && checkTurns.topic.gist?.involves === 'covey', '/turns 完整补回详情字段');
+
+  // 4. 新版 last_seq 裁剪旧轮次并写入轮次墓碑，经 /turns 增量下发
+  const markTurn = new Date().toISOString();
+  await sleep(40);
+  await open('upsert', { method: 'POST', key: SECOND_KEY, body: { items: [
+    { type: 'topic', key: 't-v76', rev: 'tr-trim', ver: VB + 3000, data: { title: '新版话题', state: '空闲', number: 760, last_seq: 1, updated_at: nowS + 1 } },
+  ] } });
+  const turnDelta = await (await api(`/api/topics/t-v76/turns?after=1&since=${encodeURIComponent(markTurn)}`, { cookie })).json();
+  assert.ok(turnDelta.deleted?.some((d) => d.type === 'turn' && d.key === 't-v76:2' && d.ver >= VB + 3000), '裁剪轮次经 deleted 墓碑传给前端');
+
+  // 5. 删话题：低 ver 删不掉；高 ver 联删 turns 与 questions，写墓碑并防旧批复活，增量快照单 SQL 返回 deleted
+  const oldDel = await open('upsert', { method: 'POST', key: SECOND_KEY, body: { deleted: [{ type: 'topic', key: 't-v76', ver: VB + 2500 }] } });
+  assert.equal((await oldDel.json()).deleted, 0, '旧 ver 删除不能误删新版本话题');
+
+  const markDel = new Date().toISOString();
+  await sleep(40);
+  const realDel = await open('upsert', { method: 'POST', key: SECOND_KEY, body: { deleted: [{ type: 'topic', key: 't-v76', ver: VB + 4000 }] } });
+  assert.equal((await realDel.json()).deleted, 1, '删除话题返回删除话题条数 1');
+  assert.equal((await api('/api/topics/t-v76/turns', { cookie })).status, 404, '话题已删');
+
+  // 晚到的旧批（VB + 3500 <= 墓碑 VB + 4000）不得复活已删话题与轮次
+  const reviveRes = await open('upsert', { method: 'POST', key: SECOND_KEY, body: { items: [
+    { type: 'topic', key: 't-v76', rev: 'tr-revive', ver: VB + 3500, data: { title: '僵尸复活', state: '在做', updated_at: nowS + 2 } },
+    { type: 'turn', key: 't-v76:1', rev: 'u1-revive', ver: VB + 3500, data: { topic_key: 't-v76', seq: 1, role: 'agent', status: 'done', body: '僵尸轮次' } },
+  ] } });
+  assert.equal((await reviveRes.json()).upserted, 0, '墓碑阻止低 ver 旧批复活已删话题与轮次');
+
+  const snapDelRes = await api(`/api/snapshot?since=${encodeURIComponent(markDel)}&pinc=1&compact=1`, { cookie });
+  oneQuery(snapDelRes);
+  const snapDel = await snapDelRes.json();
+  assert.equal(snapDel.partial, true);
+  assert.ok(snapDel.deleted?.some((d) => d.type === 'topic' && d.key === 't-v76' && d.ver >= VB + 4000), '增量快照带回话题删除墓碑');
+  assert.ok(snapDel.deleted?.some((d) => d.type === 'question' && d.key === 'q-v76'), '删话题同步联删并带回问题墓碑');
+  assert.equal(snapDel.keys.includes('t-v76'), false);
+
+  // 6. 超过 6 天墓碑安全窗口的过期 since 自动回退为全量轻快照
+  const expiredSince = new Date(Date.now() - 8 * 86400 * 1000).toISOString();
+  const fbRes = await api(`/api/snapshot?since=${encodeURIComponent(expiredSince)}&pinc=1&compact=1`, { cookie });
+  oneQuery(fbRes);
+  const fb = await fbRes.json();
+  assert.equal(fb.partial, undefined, '超过 6 天安全窗口的游标自动回退为全量轻快照');
+  assert.ok(fb.topics.length >= 2);
+
+  // 7. 最近交付统计查询（走 ended_at 索引友好条件）照常返回有效结果
+  const statsRes = await api('/api/stats', { cookie });
+  assert.equal(statsRes.status, 200);
+  const stats = await statsRes.json();
+  assert.ok(typeof stats.deliveries?.topics === 'number' && Array.isArray(stats.deliveries?.items));
 });
 
 test('快照最新一轮与在跑那一轮（T1082 三期改 SQL 后照旧）：协助方那一行不算最新一轮；在跑的步骤、计划只取用得到的', async () => {

@@ -4,7 +4,7 @@
 /** 这份网页（服务端和页面同一个构建）实现到的数据约定版本，同 docs/web.md「数据约定的版本」表的最新一行。
  * 服务端在 /openapi/sync/upsert、/openapi/sync/inbox 的响应里带上 contract（T1165，版本握手的第一步）：Covey 读到就记下对面是哪一版，
  * 退役旧约定的兼容分支前先看在用的网页都到了哪一版；旧服务端没有这个键，Covey 当它是不知道版本的旧网页。数据约定升版本时这里一起改 */
-export const CONTRACT_VERSION = 75;
+export const CONTRACT_VERSION = 76;
 
 /** memory_fix（v31）已下线：Covey 早就不认（T908），网页也不再发（T1161），服务端按不认识的 kind 拒收；upgrade（v39）：检查更新、全部更新，见 UpgradePayload；quota_refresh（v42）：账号与额度的「刷新」，不带 topic_key、project_key，payload 空；topic_pin（v59）：网页侧栏的「置顶」，见 TopicPinPayload；topic_rename（v60）：给话题改名，见 TopicRenamePayload；topic_move（v66）：跨专项调整话题归属或移出专项，见 TopicMovePayload；project_rename（v66）：给专项改名，见 ProjectRenamePayload；project_avatar（v66）：更换专项负责人头像，见 ProjectAvatarPayload；topic_fetch（v68）：把超过 30 天、网页上已经没有的话题取回网页，要 topic_key、payload 空；steps_fetch（v70）：按需拉取某一轮的完整执行步骤与进展说明（通过回执 data 一次性返回，不膨胀常规同步库）；share_doc（v73）：把勾选的对话正文导出为飞书云文档并通过回执 data 返回文档链接；queue_edit（v75）：原地修改未开始排队任务的正文并保留排序与附件；v43：记忆中心与仓库（`memory:*` 键、MemoryEditPayloadV43、repos_* 设置操作、启动与换配置的 repos），全是可选字段，旧 Covey 不推新键时与 v42 行为相同 */
 export const OUTBOX_KINDS = ['say', 'answer', 'stop', 'reopen', 'seen', 'forget', 'tidy', 'tidy_decide', 'settings', 'dismiss', 'launch', 'switch', 'recover', 'project_finish', 'project_stop', 'memory_undo', 'revisit_cancel', 'memory_edit', 'upgrade', 'quota_refresh', 'schedule_save', 'schedule_remove', 'topic_pin', 'topic_rename', 'topic_move', 'project_rename', 'project_avatar', 'topic_fetch', 'steps_fetch', 'share_doc', 'queue_edit'] as const;
@@ -136,6 +136,8 @@ export interface QuestionView {
   closed_at?: number | null;
   /** 什么时候问的（秒，Covey v9）：大厅按它把问题排进时间线 */
   asked_at?: number | null;
+  /** Bridge 读盘起始时刻分配的单调版本号（防旧数据覆写新数据，老版本推送为 0 或省略） */
+  ver?: number;
 }
 
 export interface TopicBrief {
@@ -518,6 +520,8 @@ export interface TurnView {
   delivery?: TurnDelivery;
   /** v43：这一轮带了几条记忆（used 是标题，codes 是短码），没有就不带 */
   memory?: TurnMemory;
+  /** Bridge 读盘起始时刻分配的单调版本号（防旧数据覆写新数据） */
+  ver?: number;
 }
 
 export interface TopicDetailResponse {
@@ -601,6 +605,8 @@ export interface SnapshotProject {
   memory_count?: number;
   /** K1b：快照带 compact=1 时才有：专项文件的真实份数（这时 library 是空数组）。旧服务端没有，页面退回 library.length */
   library_count?: number;
+  /** Bridge 读盘起始时刻分配的单调版本号（防旧数据覆写新数据） */
+  ver?: number;
 }
 
 /** v41：动作的状态只有 open、dropped（Covey core/project_actions.py）；做完、在做、等你这些是网页按条目和话题算的，不存 */
@@ -743,6 +749,8 @@ export interface SnapshotTopic {
   queued_jobs?: QueuedJobView[];
   /** v72：实际排队总数超过 queued_jobs 展示上限时给出真实总条数，避免静默截断 */
   queued_total?: number;
+  /** Bridge 读盘起始时刻分配的单调版本号（防旧数据覆写新数据） */
+  ver?: number;
 }
 
 /** v72/v75：话题当前排在运行中任务后面的待执行消息（web_collect.py queued_jobs） */
@@ -928,6 +936,8 @@ export interface SnapshotResponse {
   questions_hash?: string;
   /** K7：请求带 since 且 qhash 和 questions_hash 一样时为 true，这时不发 questions（上一份的照用） */
   questions_unchanged?: true;
+  /** v76：增量快照携带的删除墓碑（since 之后删除的话题、专项、问题），供前端按版本删除本地记录 */
+  deleted?: SyncTombstone[];
 }
 
 /** K1：专项卡上的话题计数（SnapshotProject.counts 同一形状） */
@@ -970,6 +980,8 @@ export interface TurnsResponse {
   has_more?: boolean;
   /** 话题现在的 last_seq（Covey 推过才有）：服务端已删掉 seq 比它大的轮次，页面按它剪掉缓存里的这些行。旧服务端没有，页面照旧 */
   last_seq?: number;
+  /** v76：增量轮次携带的删除墓碑（since 之后被删的轮次或问题），供前端清理本地记录 */
+  deleted?: SyncTombstone[];
 }
 
 /** 大厅：管家、各负责人的对话和发到私聊的话题结论排在一条时间线上（按 room_at 排）；cursor 是增量取数的起点 */
@@ -983,6 +995,8 @@ export interface RoomResponse {
   collabs?: CollabView[];
   /** K3（T1082）：带 limit 或 before 时才有：时间线上比这一段最早那条还早的还有没有（再带 before=<这一段最早的时刻> 往前翻） */
   has_more?: boolean;
+  /** v76：大厅增量携带的轮次删除墓碑，供前端清理已删除的轮次 */
+  deleted?: SyncTombstone[];
 }
 
 export interface SearchHit {
@@ -1215,11 +1229,22 @@ export interface SyncItem {
   type: SyncType;
   key: string;
   rev?: string;
+  /** v76：Bridge 读盘起始时刻生成的单调整数版本号（毫秒时间戳 + 进程内序号）；旧版不带或为 0 */
+  ver?: number;
   data: Record<string, unknown>;
 }
 export interface SyncDeleted {
   type: SyncType;
   key: string;
+  /** v76：删除判定对应的单调版本；服务端仅删除库中版本不高于它的行 */
+  ver?: number;
+}
+/** v76：服务端落盘并在增量快照/轮次中回传给浏览器的删除墓碑 */
+export interface SyncTombstone {
+  type: SyncType;
+  key: string;
+  ver?: number;
+  topic_key?: string | null;
 }
 /** K5：一条同步条目的类型和 key（不带内容） */
 export type SyncRef = SyncDeleted;

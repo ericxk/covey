@@ -12,13 +12,14 @@ import {
   type InboxResponse,
   type SyncAckRequest,
   type SyncAckResponse,
+  type SyncDeleted,
   type SyncItem,
   type SyncRef,
   type SyncType,
   type SyncUpsertRequest,
   type SyncUpsertResponse,
 } from '@shared/api.interface';
-import { arr, asRows, clipBody, lastOfEach, missingTable, num, obj, str, touchesSnapshot } from './workbench.util';
+import { arr, asRows, clipBody, lastOfEach, missingTable, num, obj, str, touchesSnapshot, verOf } from './workbench.util';
 import { readRev } from './workbench.rev';
 import { wake, waitFor } from './workbench.wake';
 
@@ -31,8 +32,25 @@ const INBOX_STEP_MS = 200;
 export const SYNCED_EMPTY_MS = 30_000;
 /** v70：过期 steps_fetch 缓存（payload._data）的异步清理节流间隔（毫秒） */
 const STEPS_DATA_CLEAN_MS = 5 * 60_000;
+/** v76：删除墓碑表过期清理节流间隔（毫秒）与保留天数 */
+const TOMBSTONE_CLEAN_MS = 10 * 60_000;
+export const TOMBSTONE_KEEP_DAYS = 7;
 /** 整批写的类型和先后：话题先于轮次（话题的 last_seq 先删掉推丢了的旧轮次，再写新的轮次） */
 const BATCH_ORDER: SyncType[] = ['project', 'topic', 'turn', 'question', 'collab'];
+
+interface WrittenRow {
+  key: string;
+  ver: number;
+}
+interface TombstoneRow {
+  entity_type: string;
+  entity_key: string;
+  topic_key: string | null;
+  ver: number;
+}
+
+/** 按字符串绑定并显式转成 PostgreSQL bigint，避免超过 32 位 int4 的真实毫秒级 ver 触发参数溢出 */
+const sqlBigInt = (n: number): ReturnType<typeof sql> => sql`${String(verOf(n))}::bigint`;
 
 /** 每条要有合法的 type 和 key（settings 的 key 也要合法）；不合法抛 400 */
 function checkItems(items: SyncItem[]): void {
@@ -66,6 +84,8 @@ export class WorkbenchSyncService {
   private readonly logger = new Logger(WorkbenchSyncService.name);
   /** 还没建 collabs 表时只记一次（协作条目跳过，别的照常收） */
   private noCollabTable = false;
+  /** 还没建 sync_tombstones 表时只记一次（删除照常执行，墓碑写入与清理降级跳过） */
+  private noTombstoneTable = false;
   /** 妙搭模式没有登录表，第一次发现后不再查 */
   private noLoginTable = false;
   /** 整批写（jsonb_to_recordset）在这个库上用不了（语法、函数不认）时不再试，逐条写 */
@@ -75,6 +95,9 @@ export class WorkbenchSyncService {
   /** v70：上次异步清理过期 steps_fetch._data 的时刻（毫秒）与并发锁 */
   private lastStepsClean = 0;
   private cleaningStepsData = false;
+  /** v76：上次异步清理过期删除墓碑的时刻（毫秒）与并发锁 */
+  private lastTombstoneClean = 0;
+  private cleaningTombstones = false;
   /** data_rev 欠着一次加一：写库中途出错（可能已经写进去一部分）、加一那条语句没成功时记下，下一次推送不管写没写都补加。
    *  进程刚起来也算欠着（上一个进程可能死在写完数据、加一之前） */
   private pendingBump = true;
@@ -83,7 +106,7 @@ export class WorkbenchSyncService {
 
   async upsert(body: SyncUpsertRequest): Promise<SyncUpsertResponse> {
     const items: SyncItem[] = arr<SyncItem>(body?.items);
-    const deleted = arr<{ type: string; key: string }>(body?.deleted);
+    const deleted: SyncDeleted[] = arr<SyncDeleted>(body?.deleted);
     if (items.length + deleted.length > MAX_ITEMS) {
       throw new BadRequestException(`一批最多 ${MAX_ITEMS} 条`);
     }
@@ -99,7 +122,7 @@ export class WorkbenchSyncService {
       snap = wrote.snap;
       for (const d of deleted) {
         if (isSyncType(str(d?.type)) && str(d?.key) && (d.type !== 'settings' || isSettingsKey(d.key))) {
-          const n: number = await this.deleteOne(d.type, d.key);
+          const n: number = await this.deleteOne(d.type, d.key, verOf(d.ver));
           removed += n;
           if (n > 0 && touchesSnapshot(d.type, d.key)) snap = true;
         }
@@ -110,6 +133,7 @@ export class WorkbenchSyncService {
     }
     await this.touchSynced(wrote.n + removed > 0, snap);
     void this.maybeCleanStepsData();
+    if (removed > 0 || wrote.snap) void this.maybeCleanTombstones();
     return { ok: true, upserted: wrote.n, skipped: items.length - wrote.n, deleted: removed };
   }
 
@@ -156,6 +180,16 @@ export class WorkbenchSyncService {
           this.noCollabTable = true;
           return 0;
         }
+        if (!this.noTombstoneTable && missingTable(e)) {
+          this.noTombstoneTable = true;
+          this.logger.warn('sync_tombstones 表还没建：写入暂跳过墓碑防复活检查（请执行迁移脚本）');
+          try {
+            return await this.batchWrite(type, list);
+          } catch (retryErr) {
+            if (retryErr instanceof HttpException) throw retryErr;
+            this.logger.warn(`重试整批写 ${type} 仍出错，这一类改逐条写`);
+          }
+        }
         if (e instanceof HttpException) throw e;
         const code: string = String((e as { code?: unknown; cause?: { code?: unknown } })?.code ?? (e as { cause?: { code?: unknown } })?.cause?.code ?? '');
         if (code === '42883' || code === '42601' || code === '0A000') this.noBatch = true;
@@ -170,163 +204,236 @@ export class WorkbenchSyncService {
     return n;
   }
 
-  /** 整批写一类：一条 SQL，返回写进去的行数。列和逐条写（upsertOne）一一对应 */
+  /** 整批写一类：一条 SQL，返回写进去的行数。列和逐条写（upsertOne）一一对应。
+   *  写入守卫：单调版本 excluded.ver > <table>.ver 且内容 rev 变化才落库；
+   *  compat: old Bridge without ver (excluded.ver = 0) falls back to rev comparison; retire after v76 rollout (docs/compat.md). */
   private async batchWrite(type: SyncType, list: SyncItem[]): Promise<number> {
-    const rows = (pick: (it: SyncItem, d: Record<string, unknown>) => Record<string, unknown>): string =>
-      JSON.stringify(list.map((it: SyncItem) => pick(it, obj(it.data))));
+    const rows = (pick: (it: SyncItem, d: Record<string, unknown>, ver: number) => Record<string, unknown>): string =>
+      JSON.stringify(list.map((it: SyncItem) => pick(it, obj(it.data), verOf(it.ver))));
+    const alive = (entity: SyncType): ReturnType<typeof sql> => (
+      this.noTombstoneTable
+        ? sql``
+        : sql` where not exists (select 1 from sync_tombstones tb where tb.entity_type = ${entity} and tb.entity_key = x.key and x.ver > 0 and tb.ver >= x.ver)`
+    );
+    let written: WrittenRow[];
     switch (type) {
       case 'project':
-        return this.write(sql`insert into projects(key, title, status, rev, data, updated_at)
-          select x.key, x.title, x.status, x.rev, x.data, x.updated_at
-          from jsonb_to_recordset(${rows((it, d) => ({ key: it.key, title: str(d.title), status: str(d.status, '在做'), rev: str(it.rev), data: d, updated_at: num(d.updated_at) }))}::jsonb)
-            as x(key text, title text, status text, rev text, data jsonb, updated_at double precision)
+        written = await this.writeReturning(sql`insert into projects(key, title, status, rev, ver, data, updated_at)
+          select x.key, x.title, x.status, x.rev, x.ver, x.data, x.updated_at
+          from jsonb_to_recordset(${rows((it, d, ver) => ({ key: it.key, title: str(d.title), status: str(d.status, '在做'), rev: str(it.rev), ver, data: d, updated_at: num(d.updated_at) }))}::jsonb)
+            as x(key text, title text, status text, rev text, ver bigint, data jsonb, updated_at double precision)${alive('project')}
           order by x.key
           on conflict (key) do update set title = excluded.title, status = excluded.status,
-            rev = excluded.rev, data = excluded.data, updated_at = excluded.updated_at, _updated_at = now()
-          where projects.rev <> excluded.rev or excluded.rev = ''
-          returning 1 as n`);
+            rev = excluded.rev, ver = greatest(projects.ver, excluded.ver), data = excluded.data,
+            updated_at = excluded.updated_at, _updated_at = now()
+          where (excluded.ver = 0 or excluded.ver > projects.ver)
+            and (projects.rev <> excluded.rev or excluded.rev = '')
+          returning key, ver`);
+        break;
       case 'topic':
-        return this.write(sql`insert into topics(key, project_key, number, title, state, unseen, rev, data, updated_at)
-          select x.key, x.project_key, x.number, x.title, x.state, x.unseen, x.rev, x.data, x.updated_at
-          from jsonb_to_recordset(${rows((it, d) => ({
+        written = await this.writeReturning(sql`insert into topics(key, project_key, number, title, state, unseen, rev, ver, data, updated_at)
+          select x.key, x.project_key, x.number, x.title, x.state, x.unseen, x.rev, x.ver, x.data, x.updated_at
+          from jsonb_to_recordset(${rows((it, d, ver) => ({
             key: it.key, project_key: str(d.project_key) || null, number: typeof d.number === 'number' ? d.number : null, title: str(d.title),
-            state: str(d.state, '空闲'), unseen: d.unseen === true, rev: str(it.rev), data: d, updated_at: num(d.updated_at),
+            state: str(d.state, '空闲'), unseen: d.unseen === true, rev: str(it.rev), ver, data: d, updated_at: num(d.updated_at),
           }))}::jsonb)
-            as x(key text, project_key text, number integer, title text, state text, unseen boolean, rev text, data jsonb, updated_at double precision)
+            as x(key text, project_key text, number integer, title text, state text, unseen boolean, rev text, ver bigint, data jsonb, updated_at double precision)${alive('topic')}
           order by x.key
           on conflict (key) do update set project_key = excluded.project_key, number = excluded.number,
             title = excluded.title, state = excluded.state, unseen = excluded.unseen, rev = excluded.rev,
-            data = excluded.data, updated_at = excluded.updated_at, _updated_at = now()
-          where topics.rev <> excluded.rev or excluded.rev = ''
-          returning 1 as n`);
+            ver = greatest(topics.ver, excluded.ver), data = excluded.data, updated_at = excluded.updated_at, _updated_at = now()
+          where (excluded.ver = 0 or excluded.ver > topics.ver)
+            and (topics.rev <> excluded.rev or excluded.rev = '')
+          returning key, ver`);
+        break;
       case 'turn':
-        return this.write(sql`insert into turns(key, topic_key, seq, role, status, body, rev, data)
-          select x.key, x.topic_key, x.seq, x.role, x.status, x.body, x.rev, x.data
-          from jsonb_to_recordset(${rows((it, d) => ({
+        written = await this.writeReturning(sql`insert into turns(key, topic_key, seq, role, status, body, rev, ver, data)
+          select x.key, x.topic_key, x.seq, x.role, x.status, x.body, x.rev, x.ver, x.data
+          from jsonb_to_recordset(${rows((it, d, ver) => ({
             key: it.key, topic_key: str(d.topic_key), seq: num(d.seq), role: str(d.role, 'agent'), status: str(d.status, 'done'),
-            body: clipBody(str(d.body)), rev: str(it.rev), data: { ...d, body: undefined },
+            body: clipBody(str(d.body)), rev: str(it.rev), ver, data: { ...d, body: undefined },
           }))}::jsonb)
-            as x(key text, topic_key text, seq integer, role text, status text, body text, rev text, data jsonb)
+            as x(key text, topic_key text, seq integer, role text, status text, body text, rev text, ver bigint, data jsonb)${alive('turn')}
           order by x.key
           on conflict (key) do update set topic_key = excluded.topic_key, seq = excluded.seq,
             role = excluded.role, status = excluded.status, body = excluded.body, rev = excluded.rev,
-            data = excluded.data, _updated_at = now()
-          where turns.rev <> excluded.rev or excluded.rev = ''
-          returning 1 as n`);
+            ver = greatest(turns.ver, excluded.ver), data = excluded.data, _updated_at = now()
+          where (excluded.ver = 0 or excluded.ver > turns.ver)
+            and (turns.rev <> excluded.rev or excluded.rev = '')
+          returning key, ver`);
+        break;
       case 'question':
-        return this.write(sql`insert into questions(key, topic_key, turn_key, state, rev, data)
-          select x.key, x.topic_key, x.turn_key, x.state, x.rev, x.data
-          from jsonb_to_recordset(${rows((it, d) => ({
-            key: it.key, topic_key: str(d.topic_key), turn_key: str(d.turn_key) || null, state: str(d.state, 'open'), rev: str(it.rev), data: d,
+        written = await this.writeReturning(sql`insert into questions(key, topic_key, turn_key, state, rev, ver, data)
+          select x.key, x.topic_key, x.turn_key, x.state, x.rev, x.ver, x.data
+          from jsonb_to_recordset(${rows((it, d, ver) => ({
+            key: it.key, topic_key: str(d.topic_key), turn_key: str(d.turn_key) || null, state: str(d.state, 'open'), rev: str(it.rev), ver, data: d,
           }))}::jsonb)
-            as x(key text, topic_key text, turn_key text, state text, rev text, data jsonb)
+            as x(key text, topic_key text, turn_key text, state text, rev text, ver bigint, data jsonb)${alive('question')}
           order by x.key
           on conflict (key) do update set topic_key = excluded.topic_key, turn_key = excluded.turn_key,
-            state = excluded.state, rev = excluded.rev, data = excluded.data, _updated_at = now()
-          where questions.rev <> excluded.rev or excluded.rev = ''
-          returning 1 as n`);
+            state = excluded.state, rev = excluded.rev, ver = greatest(questions.ver, excluded.ver),
+            data = excluded.data, _updated_at = now()
+          where (excluded.ver = 0 or excluded.ver > questions.ver)
+            and (questions.rev <> excluded.rev or excluded.rev = '')
+          returning key, ver`);
+        break;
       case 'collab':
         if (this.noCollabTable) return 0;
-        return this.write(sql`insert into collabs(key, integrator, state, rev, data, updated_at)
-          select x.key, x.integrator, x.state, x.rev, x.data, x.updated_at
-          from jsonb_to_recordset(${rows((it, d) => ({
-            key: it.key, integrator: str(d.integrator), state: str(d.state, 'open'), rev: str(it.rev), data: d, updated_at: num(d.updated_at),
+        written = await this.writeReturning(sql`insert into collabs(key, integrator, state, rev, ver, data, updated_at)
+          select x.key, x.integrator, x.state, x.rev, x.ver, x.data, x.updated_at
+          from jsonb_to_recordset(${rows((it, d, ver) => ({
+            key: it.key, integrator: str(d.integrator), state: str(d.state, 'open'), rev: str(it.rev), ver, data: d, updated_at: num(d.updated_at),
           }))}::jsonb)
-            as x(key text, integrator text, state text, rev text, data jsonb, updated_at double precision)
+            as x(key text, integrator text, state text, rev text, ver bigint, data jsonb, updated_at double precision)
           order by x.key
           on conflict (key) do update set integrator = excluded.integrator, state = excluded.state, rev = excluded.rev,
-            data = excluded.data, updated_at = excluded.updated_at, _updated_at = now()
-          where collabs.rev <> excluded.rev or excluded.rev = ''
-          returning 1 as n`);
+            ver = greatest(collabs.ver, excluded.ver), data = excluded.data, updated_at = excluded.updated_at, _updated_at = now()
+          where (excluded.ver = 0 or excluded.ver > collabs.ver)
+            and (collabs.rev <> excluded.rev or excluded.rev = '')
+          returning key, ver`);
+        break;
       default:
         throw new Error(`不整批写 ${type}`);
     }
+    if (written.length) await this.clearTombstones(type, written);
+    return written.length;
   }
 
   /**
-   * Covey 数据约定 v12：话题带 last_seq，这个话题 seq 比它大的轮次是推丢了的旧行（在跑时按“轮数 + 1”推的一轮，
-   * 回答进来后落在更前的编号上），删掉；不然专项报告把同一个任务的 token 算两遍，还画成在跑。一批的话题一条语句删完，返回删了几行
+   * 话题带 last_seq 时删除 seq 更大的推丢旧轮次，并同步写入删除墓碑；
+   * 单调版本保护：旧批话题晚到（x.ver < topics.ver 或 x.ver < turns.ver）绝不误删新一轮（compat: x.ver = 0 按旧逻辑执行）。
    */
   private async trimTurns(topics: SyncItem[]): Promise<number> {
-    const trims: { key: string; last_seq: number }[] = [];
+    const byKey = new Map<string, { key: string; last_seq: number; ver: number }>();
     for (const it of topics) {
       const d: Record<string, unknown> = obj(it.data);
-      if (typeof d.last_seq === 'number' && Number.isFinite(d.last_seq) && d.last_seq >= 0) trims.push({ key: it.key, last_seq: Math.floor(d.last_seq) });
+      if (typeof d.last_seq === 'number' && Number.isFinite(d.last_seq) && d.last_seq >= 0) {
+        const ver: number = verOf(it.ver);
+        const prev = byKey.get(it.key);
+        if (!prev || ver >= prev.ver) byKey.set(it.key, { key: it.key, last_seq: Math.floor(d.last_seq), ver });
+      }
     }
+    const trims = [...byKey.values()];
     if (!trims.length) return 0;
+    let removed: TombstoneRow[] = [];
     if (!this.noBatch) {
       try {
-        return await this.write(sql`delete from turns u using jsonb_to_recordset(${JSON.stringify(trims)}::jsonb) as x(key text, last_seq integer)
-          where u.topic_key = x.key and u.seq > x.last_seq returning 1 as n`);
+        const res = await this.db.execute(sql`delete from turns u
+          using (
+            select x.key, x.last_seq, x.ver, coalesce(t.ver, 0) as tver
+            from jsonb_to_recordset(${JSON.stringify(trims)}::jsonb) as x(key text, last_seq integer, ver bigint)
+            left join topics t on t.key = x.key
+          ) q
+          where u.topic_key = q.key
+            and u.seq > q.last_seq
+            and (q.ver = 0 or (q.tver <= q.ver and u.ver <= q.ver))
+          returning 'turn'::text as entity_type, u.key as entity_key, u.topic_key, greatest(u.ver, q.ver) as ver`);
+        removed = asRows<TombstoneRow>(res);
+        if (removed.length) await this.recordTombstones(removed);
+        return removed.length;
       } catch (e) {
         if (e instanceof HttpException) throw e;
         this.logger.warn(`整批删旧轮次出错（${(e as Error)?.message || e}），改逐个话题删`);
       }
     }
-    let n = 0;
-    for (const t of trims) n += await this.write(sql`delete from turns where topic_key = ${t.key} and seq > ${t.last_seq} returning 1 as n`);
-    return n;
+    for (const t of trims) {
+      const v = sqlBigInt(t.ver);
+      const res = await this.db.execute(sql`delete from turns u
+        where u.topic_key = ${t.key}
+          and u.seq > ${t.last_seq}
+          and (${v} = 0 or (
+            coalesce((select ver from topics where key = ${t.key}), 0) <= ${v}
+            and u.ver <= ${v}
+          ))
+        returning 'turn'::text as entity_type, u.key as entity_key, u.topic_key, greatest(u.ver, ${v}) as ver`);
+      removed.push(...asRows<TombstoneRow>(res));
+    }
+    if (removed.length) await this.recordTombstones(removed);
+    return removed.length;
   }
 
-  /** 逐条写（整批写不行时、设置和登录条目）：返回 1 表示写入，0 表示 rev 相同被跳过 */
+  /** 逐条写（整批写不行时、设置和登录条目）：返回 1 表示写入，0 表示旧版本或 rev 相同被跳过 */
   private async upsertOne(it: SyncItem): Promise<number> {
     const d: Record<string, unknown> = obj(it.data);
     const rev: string = str(it.rev);
+    const ver: number = verOf(it.ver);
+    const verSql = sqlBigInt(ver);
     const json: string = JSON.stringify(d);
+    const aliveOne = (entity: SyncType): ReturnType<typeof sql> => (
+      this.noTombstoneTable || ver <= 0
+        ? sql``
+        : sql` where not exists (select 1 from sync_tombstones tb where tb.entity_type = ${entity} and tb.entity_key = ${it.key} and tb.ver >= ${verSql})`
+    );
+    let written: WrittenRow[] = [];
     switch (it.type) {
       case 'project':
-        return this.write(sql`insert into projects(key, title, status, rev, data, updated_at)
-          values (${it.key}, ${str(d.title)}, ${str(d.status, '在做')}, ${rev}, ${json}::jsonb, ${num(d.updated_at)})
+        written = await this.writeReturning(sql`insert into projects(key, title, status, rev, ver, data, updated_at)
+          select ${it.key}, ${str(d.title)}, ${str(d.status, '在做')}, ${rev}, ${verSql}, ${json}::jsonb, ${num(d.updated_at)}${aliveOne('project')}
           on conflict (key) do update set title = excluded.title, status = excluded.status,
-            rev = excluded.rev, data = excluded.data, updated_at = excluded.updated_at, _updated_at = now()
-          where projects.rev <> excluded.rev or excluded.rev = ''
-          returning 1 as n`);
+            rev = excluded.rev, ver = greatest(projects.ver, excluded.ver), data = excluded.data,
+            updated_at = excluded.updated_at, _updated_at = now()
+          where (excluded.ver = 0 or excluded.ver > projects.ver)
+            and (projects.rev <> excluded.rev or excluded.rev = '')
+          returning key, ver`);
+        break;
       case 'topic':
         // last_seq 的旧轮次已由 trimTurns 删过
-        return this.write(sql`insert into topics(key, project_key, number, title, state, unseen, rev, data, updated_at)
-          values (${it.key}, ${str(d.project_key) || null}, ${typeof d.number === 'number' ? d.number : null},
-            ${str(d.title)}, ${str(d.state, '空闲')}, ${d.unseen === true}, ${rev}, ${json}::jsonb, ${num(d.updated_at)})
+        written = await this.writeReturning(sql`insert into topics(key, project_key, number, title, state, unseen, rev, ver, data, updated_at)
+          select ${it.key}, ${str(d.project_key) || null}, ${typeof d.number === 'number' ? d.number : null},
+            ${str(d.title)}, ${str(d.state, '空闲')}, ${d.unseen === true}, ${rev}, ${verSql}, ${json}::jsonb, ${num(d.updated_at)}${aliveOne('topic')}
           on conflict (key) do update set project_key = excluded.project_key, number = excluded.number,
             title = excluded.title, state = excluded.state, unseen = excluded.unseen, rev = excluded.rev,
-            data = excluded.data, updated_at = excluded.updated_at, _updated_at = now()
-          where topics.rev <> excluded.rev or excluded.rev = ''
-          returning 1 as n`);
+            ver = greatest(topics.ver, excluded.ver), data = excluded.data, updated_at = excluded.updated_at, _updated_at = now()
+          where (excluded.ver = 0 or excluded.ver > topics.ver)
+            and (topics.rev <> excluded.rev or excluded.rev = '')
+          returning key, ver`);
+        break;
       case 'turn': {
         const body: string = clipBody(str(d.body));
         const rest: string = JSON.stringify({ ...d, body: undefined });
-        return this.write(sql`insert into turns(key, topic_key, seq, role, status, body, rev, data)
-          values (${it.key}, ${str(d.topic_key)}, ${num(d.seq)}, ${str(d.role, 'agent')},
-            ${str(d.status, 'done')}, ${body}, ${rev}, ${rest}::jsonb)
+        written = await this.writeReturning(sql`insert into turns(key, topic_key, seq, role, status, body, rev, ver, data)
+          select ${it.key}, ${str(d.topic_key)}, ${num(d.seq)}, ${str(d.role, 'agent')},
+            ${str(d.status, 'done')}, ${body}, ${rev}, ${verSql}, ${rest}::jsonb${aliveOne('turn')}
           on conflict (key) do update set topic_key = excluded.topic_key, seq = excluded.seq,
             role = excluded.role, status = excluded.status, body = excluded.body, rev = excluded.rev,
-            data = excluded.data, _updated_at = now()
-          where turns.rev <> excluded.rev or excluded.rev = ''
-          returning 1 as n`);
+            ver = greatest(turns.ver, excluded.ver), data = excluded.data, _updated_at = now()
+          where (excluded.ver = 0 or excluded.ver > turns.ver)
+            and (turns.rev <> excluded.rev or excluded.rev = '')
+          returning key, ver`);
+        break;
       }
       case 'question':
-        return this.write(sql`insert into questions(key, topic_key, turn_key, state, rev, data)
-          values (${it.key}, ${str(d.topic_key)}, ${str(d.turn_key) || null}, ${str(d.state, 'open')},
-            ${rev}, ${json}::jsonb)
+        written = await this.writeReturning(sql`insert into questions(key, topic_key, turn_key, state, rev, ver, data)
+          select ${it.key}, ${str(d.topic_key)}, ${str(d.turn_key) || null}, ${str(d.state, 'open')},
+            ${rev}, ${verSql}, ${json}::jsonb${aliveOne('question')}
           on conflict (key) do update set topic_key = excluded.topic_key, turn_key = excluded.turn_key,
-            state = excluded.state, rev = excluded.rev, data = excluded.data, _updated_at = now()
-          where questions.rev <> excluded.rev or excluded.rev = ''
-          returning 1 as n`);
+            state = excluded.state, rev = excluded.rev, ver = greatest(questions.ver, excluded.ver),
+            data = excluded.data, _updated_at = now()
+          where (excluded.ver = 0 or excluded.ver > questions.ver)
+            and (questions.rev <> excluded.rev or excluded.rev = '')
+          returning key, ver`);
+        break;
       case 'settings':
-        return this.writeSettings(it.key, rev, d);
-      case 'collab':
-        // v31：一次协作（docs/web.md 协作与三层记忆）。整条存进 data，读的时候按 shared/collab.ts 的 collabOf 认；
-        // 汇总方和状态另存一列，话题页按“汇总方或协助方”找它
-        return this.collabWrite(sql`insert into collabs(key, integrator, state, rev, data, updated_at)
-          values (${it.key}, ${str(d.integrator)}, ${str(d.state, 'open')}, ${rev}, ${json}::jsonb, ${num(d.updated_at)})
+        return this.writeSettings(it.key, rev, ver, d);
+      case 'collab': {
+        // 整条协作存进 data，汇总方和状态另存一列供话题页按参与方检索
+        const n: number = await this.collabWrite(sql`insert into collabs(key, integrator, state, rev, ver, data, updated_at)
+          values (${it.key}, ${str(d.integrator)}, ${str(d.state, 'open')}, ${rev}, ${verSql}, ${json}::jsonb, ${num(d.updated_at)})
           on conflict (key) do update set integrator = excluded.integrator, state = excluded.state, rev = excluded.rev,
-            data = excluded.data, updated_at = excluded.updated_at, _updated_at = now()
-          where collabs.rev <> excluded.rev or excluded.rev = ''
+            ver = greatest(collabs.ver, excluded.ver), data = excluded.data, updated_at = excluded.updated_at, _updated_at = now()
+          where (excluded.ver = 0 or excluded.ver > collabs.ver)
+            and (collabs.rev <> excluded.rev or excluded.rev = '')
           returning 1 as n`);
+        if (n > 0) await this.clearTombstones('collab', [{ key: it.key, ver }]);
+        return n;
+      }
       case 'login':
         return this.loginDecide(it.key, str(d.decision));
       default:
         return 0;
     }
+    if (written.length) await this.clearTombstones(it.type, written);
+    return written.length;
   }
 
   /** 自托管（T653）：用户在飞书点了允许或拒绝。只改还没处理、没过期的请求；妙搭模式没有 login_requests 表，跳过不报错（同 collabs） */
@@ -357,12 +464,18 @@ export class WorkbenchSyncService {
     }
   }
 
-  /** v7 设置快照、v15 本周用量、v16 整理专项建议：一行放进 sync_state（name = key，只有 settings、usage 和 tidy），rev 相同跳过 */
-  private async writeSettings(name: string, rev: string, data: Record<string, unknown>): Promise<number> {
-    const value: string = JSON.stringify({ rev, data, at: new Date().toISOString() });
+  /** 设置类条目存进 sync_state，按单调 ver 防旧写覆盖，rev 相同跳过；老 Bridge 无 ver（ver=0）兼容按 rev 写入 */
+  private async writeSettings(name: string, rev: string, ver: number, data: Record<string, unknown>): Promise<number> {
+    const verSql = sqlBigInt(ver);
+    const value: string = JSON.stringify({ rev, ver, data, at: new Date().toISOString() });
     return this.write(sql`insert into sync_state(name, value) values (${name}, ${value}::jsonb)
-      on conflict (name) do update set value = excluded.value, _updated_at = now()
-      where ${rev} = '' or sync_state.value->>'rev' is distinct from ${rev}
+      on conflict (name) do update set value = case
+          when ${verSql} > 0 then excluded.value
+          else jsonb_set(excluded.value, '{ver}', coalesce(sync_state.value->'ver', '0'::jsonb))
+        end,
+        _updated_at = now()
+      where (${verSql} = 0 or ${verSql} > (case when jsonb_typeof(sync_state.value->'ver') = 'number' then (sync_state.value->>'ver')::bigint else 0 end))
+        and (${rev} = '' or sync_state.value->>'rev' is distinct from ${rev})
       returning 1 as n`);
   }
 
@@ -370,27 +483,132 @@ export class WorkbenchSyncService {
     return asRows<{ n: number }>(await this.db.execute(query)).length;
   }
 
-  private async deleteOne(type: string, key: string): Promise<number> {
+  private async writeReturning(query: ReturnType<typeof sql>): Promise<WrittenRow[]> {
+    return asRows<{ key: string; ver: unknown }>(await this.db.execute(query)).map((r) => ({ key: str(r.key), ver: verOf(r.ver) }));
+  }
+
+  /** 实体重新写入（如 30 天外老话题被唤醒取回）时，清理版本不高于它的旧墓碑 */
+  private async clearTombstones(type: SyncType, written: WrittenRow[]): Promise<void> {
+    if (!written.length || this.noTombstoneTable) return;
+    try {
+      await this.db.execute(sql`delete from sync_tombstones s
+        using jsonb_to_recordset(${JSON.stringify(written)}::jsonb) as x(key text, ver bigint)
+        where s.entity_type = ${type}
+          and s.entity_key = x.key
+          and (x.ver = 0 or s.ver <= x.ver)`);
+    } catch (e) {
+      if (!missingTable(e)) throw e;
+      this.noTombstoneTable = true;
+      this.logger.warn('sync_tombstones 表还没建：墓碑清理暂跳过（请执行迁移脚本）');
+    }
+  }
+
+  /** 记录轻量删除墓碑（按 (entity_type, entity_key) 合并保留较大 ver），供快照与轮次增量把删除传给浏览器 */
+  private async recordTombstones(entries: TombstoneRow[]): Promise<void> {
+    if (!entries.length || this.noTombstoneTable) return;
+    const dedup = new Map<string, TombstoneRow>();
+    for (const row of entries) {
+      const k = `${row.entity_type}:${row.entity_key}`;
+      const v: number = verOf(row.ver);
+      const prev = dedup.get(k);
+      if (!prev || v >= prev.ver) {
+        dedup.set(k, {
+          entity_type: row.entity_type,
+          entity_key: row.entity_key,
+          topic_key: row.topic_key || null,
+          ver: v,
+        });
+      }
+    }
+    const list: TombstoneRow[] = [...dedup.values()];
+    try {
+      await this.db.execute(sql`insert into sync_tombstones(entity_type, entity_key, topic_key, ver, deleted_at, _updated_at)
+        select x.entity_type, x.entity_key, x.topic_key, x.ver, now(), now()
+        from jsonb_to_recordset(${JSON.stringify(list)}::jsonb)
+          as x(entity_type text, entity_key text, topic_key text, ver bigint)
+        order by x.entity_type, x.entity_key
+        on conflict (entity_type, entity_key) do update set
+          topic_key = coalesce(excluded.topic_key, sync_tombstones.topic_key),
+          ver = greatest(sync_tombstones.ver, excluded.ver),
+          deleted_at = now(),
+          _updated_at = now()`);
+    } catch (e) {
+      if (!missingTable(e)) throw e;
+      this.noTombstoneTable = true;
+      this.logger.warn('sync_tombstones 表还没建：删除墓碑写入暂跳过（请执行迁移脚本）');
+    }
+  }
+
+  private async deleteOne(type: string, key: string, delVer = 0): Promise<number> {
     if (type === 'login') return 0;
-    if (type === 'collab') return this.collabWrite(sql`delete from collabs where key = ${key} returning 1 as n`);
-    // 兼容旧版 Bridge 全量扫描竞态：管家话题与仍在册专项的负责人话题不随普通话题窗口淘汰删除
-    const q =
-      type === 'project'
-        ? sql`delete from projects where key = ${key} returning 1 as n`
-        : type === 'topic'
-          ? sql`delete from topics where key = ${key}
-              and coalesce(data->>'kind', '') <> 'butler'
-              and (
-                coalesce(data->>'kind', '') <> 'lead'
-                or not exists (select 1 from projects p where p.key = topics.project_key or p.data->>'lead_topic_key' = topics.key)
-              )
-              returning 1 as n`
-          : type === 'turn'
-            ? sql`delete from turns where key = ${key} returning 1 as n`
-            : type === 'settings'
-              ? sql`delete from sync_state where name = ${key} returning 1 as n`
-              : sql`delete from questions where key = ${key} returning 1 as n`;
-    return this.write(q);
+    const v = sqlBigInt(delVer);
+    if (type === 'collab') {
+      if (this.noCollabTable) return 0;
+      try {
+        const rows = asRows<{ key: string; ver: unknown }>(await this.db.execute(
+          sql`delete from collabs where key = ${key} and (${v} = 0 or ver <= ${v}) returning key, greatest(ver, ${v}) as ver`,
+        ));
+        if (rows.length) await this.recordTombstones(rows.map((r) => ({ entity_type: 'collab', entity_key: r.key, topic_key: null, ver: verOf(r.ver) })));
+        return rows.length;
+      } catch (e) {
+        if (!missingTable(e)) throw e;
+        this.noCollabTable = true;
+        this.logger.warn('collabs 表还没建：协作条目先跳过');
+        return 0;
+      }
+    }
+    if (type === 'topic') {
+      // 删除话题时在同一条 CTE 中一并删除该话题的 turns 与 questions，避免留下孤儿轮次，并同步写入墓碑；
+      // 保留管家与仍在册专项负责人的保护守卫，同时按 delVer 阻止旧扫描误删刚被唤醒的新版本话题。
+      const rows = asRows<TombstoneRow>(await this.db.execute(sql`with del_topic as (
+          delete from topics where key = ${key}
+            and (${v} = 0 or ver <= ${v})
+            and coalesce(data->>'kind', '') <> 'butler'
+            and (
+              coalesce(data->>'kind', '') <> 'lead'
+              or not exists (select 1 from projects p where p.key = topics.project_key or p.data->>'lead_topic_key' = topics.key)
+            )
+          returning key, greatest(ver, ${v}) as ver
+        ), del_turns as (
+          delete from turns where topic_key in (select key from del_topic)
+          returning key, topic_key, ver
+        ), del_questions as (
+          delete from questions where topic_key in (select key from del_topic)
+          returning key, topic_key, ver
+        )
+        select 'topic'::text as entity_type, key as entity_key, key as topic_key, ver from del_topic
+        union all
+        select 'turn'::text as entity_type, key as entity_key, topic_key, greatest(ver, ${v}) as ver from del_turns
+        union all
+        select 'question'::text as entity_type, key as entity_key, topic_key, greatest(ver, ${v}) as ver from del_questions`));
+      const topicRemoved: number = rows.filter((r) => r.entity_type === 'topic').length;
+      if (rows.length) await this.recordTombstones(rows);
+      return topicRemoved;
+    }
+    if (type === 'project') {
+      const rows = asRows<{ key: string; ver: unknown }>(await this.db.execute(
+        sql`delete from projects where key = ${key} and (${v} = 0 or ver <= ${v}) returning key, greatest(ver, ${v}) as ver`,
+      ));
+      if (rows.length) await this.recordTombstones(rows.map((r) => ({ entity_type: 'project', entity_key: r.key, topic_key: null, ver: verOf(r.ver) })));
+      return rows.length;
+    }
+    if (type === 'turn') {
+      const rows = asRows<{ key: string; topic_key: string; ver: unknown }>(await this.db.execute(
+        sql`delete from turns where key = ${key} and (${v} = 0 or ver <= ${v}) returning key, topic_key, greatest(ver, ${v}) as ver`,
+      ));
+      if (rows.length) await this.recordTombstones(rows.map((r) => ({ entity_type: 'turn', entity_key: r.key, topic_key: r.topic_key, ver: verOf(r.ver) })));
+      return rows.length;
+    }
+    if (type === 'settings') {
+      return this.write(sql`delete from sync_state where name = ${key}
+        and (${v} = 0 or (case when jsonb_typeof(value->'ver') = 'number' then (value->>'ver')::bigint else 0 end) <= ${v})
+        returning 1 as n`);
+    }
+    const rows = asRows<{ key: string; topic_key: string; ver: unknown }>(await this.db.execute(
+      sql`delete from questions where key = ${key} and (${v} = 0 or ver <= ${v}) returning key, topic_key, greatest(ver, ${v}) as ver`,
+    ));
+    if (rows.length) await this.recordTombstones(rows.map((r) => ({ entity_type: 'question', entity_key: r.key, topic_key: r.topic_key, ver: verOf(r.ver) })));
+    return rows.length;
   }
 
   /**
@@ -573,6 +791,26 @@ export class WorkbenchSyncService {
       this.logger.warn(`清理过期 steps_fetch 缓存失败：${(e as Error)?.message || String(e)}`);
     } finally {
       this.cleaningStepsData = false;
+    }
+  }
+
+  /** v76：异步节流清理超过保留窗（7 天）的旧删除墓碑，控制墓碑表体积有界 */
+  private async maybeCleanTombstones(): Promise<void> {
+    if (this.noTombstoneTable) return;
+    const now: number = Date.now();
+    if (this.cleaningTombstones || now - this.lastTombstoneClean < TOMBSTONE_CLEAN_MS) return;
+    this.cleaningTombstones = true;
+    this.lastTombstoneClean = now;
+    try {
+      await this.db.execute(sql`delete from sync_tombstones where deleted_at < now() - make_interval(days => ${TOMBSTONE_KEEP_DAYS})`);
+    } catch (e: unknown) {
+      if (missingTable(e)) {
+        this.noTombstoneTable = true;
+        return;
+      }
+      this.logger.warn(`清理过期删除墓碑失败：${(e as Error)?.message || String(e)}`);
+    } finally {
+      this.cleaningTombstones = false;
     }
   }
 

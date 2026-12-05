@@ -121,8 +121,13 @@ export function pickTopics(topics: readonly SnapshotTopic[], max: number): Snaps
 }
 
 /** 快照缩到这一档：去掉游标和增量的记号（存下的是不完整的，下次一定取整份） */
+function cleanSnapshotWire(s: SnapshotResponse): SnapshotResponse {
+  const { cursor: _cursor, partial: _partial, keys: _keys, deleted: _deleted, ...rest } = s as SnapshotResponse & { deleted?: unknown };
+  return rest as SnapshotResponse;
+}
+
 function trimSnapshot(s: SnapshotResponse, l: Limits): SnapshotResponse {
-  const { cursor: _cursor, partial: _partial, keys: _keys, ...rest } = s;
+  const rest: SnapshotResponse = cleanSnapshotWire(s);
   const topics: SnapshotTopic[] = pickTopics(s.topics, l.topics);
   return {
     ...rest,
@@ -270,9 +275,13 @@ export function settle(store: Store | null, who: string, booted: string | null):
   return booted !== null && booted !== who;
 }
 
-/* -- IndexedDB（T1081） ----------------------------------------------------------------------------------- */
+/* -- IndexedDB --------------------------------------------------------------------------------------------- */
 
-export const IDB_VERSION = 2;
+export const IDB_VERSION = 3;
+/** IndexedDB 增量冷启最大安全窗口（6 天，严格短于服务端 7 天墓碑保留期）；超过后冷启回退为全量轻快照 */
+export const BOOT_INC_MAX_AGE_MS = 6 * 86400 * 1000;
+/** IndexedDB 单条记录体积上限（4 MB）：全量轻快照优先不裁话题，超限时先丢轮次尾巴，再退回裁剪模式 */
+export const IDB_MAX_BYTES = 4 * 1024 * 1024;
 /** 存最近打开过的几个话题、每个存最后几轮 */
 const RECENT_TOPICS = 8;
 export const TAIL_TURNS = 25;
@@ -282,8 +291,19 @@ export const ROOM_TAIL = 25;
 const BOOT_WAIT_MS = 150;
 /** 在前台时最多多久写一次（数据变了才写） */
 export const SAVE_EVERY_MS = 60_000;
-/** IndexedDB 那份用的档位：快照同 localStorage 第一档，大厅只留最后 ROOM_TAIL 轮 */
+/** IndexedDB 极端超限兜底档位：快照同 localStorage 第一档，大厅只留最后 ROOM_TAIL 轮 */
 const IDB_LIMITS: Limits = { ...LADDER[0], roomTurns: ROOM_TAIL };
+
+/** 冷启增量续传所需的已确认同步元信息（独立存在顶层，不混进 snapshot 字段） */
+export interface IdbSyncMeta {
+  cursor: string;
+  dataRev: string | null;
+  keysHash: string | null;
+  questionsHash: string | null;
+  /** true 表示快照保留了全量话题与专项（未裁员），冷启可直接发增量快照请求 */
+  complete: boolean;
+  maxVer?: number;
+}
 
 /** 一个话题最后几轮（存下去的那份） */
 interface TopicTail {
@@ -294,6 +314,8 @@ interface TopicTail {
 export interface IdbEntry extends Entry {
   /** 最近打开过的话题：key → 最后几轮 */
   turns: Record<string, TopicTail>;
+  /** 增量冷启同步元信息（仅当快照完整未裁员且服务端返回了有效游标时写入） */
+  sync?: IdbSyncMeta;
 }
 
 /** 一个话题的对话只留最后 n 轮：去掉游标；裁掉了前面的就标 has_more（往上翻再按 K2 取，旧服务端回最近 200 轮） */
@@ -303,18 +325,68 @@ function tailTurns(r: TurnsWire, n: number = TAIL_TURNS): TurnsWire {
   return { ...rest, turns: r.turns.slice(-n), has_more: true };
 }
 
-/** 存进 IndexedDB 的一份：快照、大厅按 IDB_LIMITS 裁，话题按最近更新的留 RECENT_TOPICS 个、各留最后 TAIL_TURNS 轮 */
+/** 校验并整理同步元信息：游标必须是合法时间串且 complete 为真才可用于增量冷启 */
+function normalizeSyncMeta(sync: unknown): IdbSyncMeta | undefined {
+  if (!sync || typeof sync !== 'object') return undefined;
+  const s = sync as Partial<IdbSyncMeta>;
+  if (s.complete !== true || typeof s.cursor !== 'string' || !s.cursor || Number.isNaN(Date.parse(s.cursor))) return undefined;
+  return {
+    cursor: s.cursor,
+    dataRev: typeof s.dataRev === 'string' && s.dataRev ? s.dataRev : null,
+    keysHash: typeof s.keysHash === 'string' && s.keysHash ? s.keysHash : null,
+    questionsHash: typeof s.questionsHash === 'string' && s.questionsHash ? s.questionsHash : null,
+    complete: true,
+    ...(typeof s.maxVer === 'number' && Number.isFinite(s.maxVer) && s.maxVer > 0 ? { maxVer: s.maxVer } : {}),
+  };
+}
+
+/** 判断冷启条目是否具备增量冷启条件（未裁员、带有效游标且在 6 天墓碑安全窗口内） */
+export function validBootSync(e: IdbEntry | Entry | null | undefined, now: number = Date.now()): IdbSyncMeta | null {
+  if (!e || !('sync' in e) || !e.sync) return null;
+  if (e.at > now + 60000 || now - e.at > BOOT_INC_MAX_AGE_MS) return null;
+  return normalizeSyncMeta(e.sync) ?? null;
+}
+
+/**
+ * 存进 IndexedDB 的一份：在 IDB_MAX_BYTES 预算内完整保留全部话题与专项（不裁员）并附带 sync 元信息以支持冷启直接增量；
+ * 超出预算时先裁掉最近话题的轮次尾巴，仍超限时退回 IDB_LIMITS 裁剪并去掉 sync（下次冷启走全量轻快照）。
+ */
 export function buildIdbEntry(
   site: string, who: string, snapshot: SnapshotResponse, room: RoomResponse | null, at: number, roomAt: number,
   topics: readonly { key: string; at: number; data: TurnsWire }[],
+  sync: IdbSyncMeta | null = null,
+  maxBytes: number = IDB_MAX_BYTES,
 ): IdbEntry {
   const turns: Record<string, TopicTail> = {};
   [...topics].sort((a, b) => b.at - a.at).slice(0, RECENT_TOPICS).forEach((t) => {
     turns[t.key] = { at: t.at, data: tailTurns(t.data) };
   });
+  const roomTrimmed: RoomResponse | null = room ? trimRoom(room, IDB_LIMITS) : null;
+  const cleanSync: IdbSyncMeta | undefined = normalizeSyncMeta(sync);
+  const fullSnap: SnapshotResponse = cleanSnapshotWire(snapshot);
+  const fullEntry: IdbEntry = {
+    v: IDB_VERSION,
+    site,
+    who,
+    at,
+    roomAt: room ? roomAt : 0,
+    snapshot: fullSnap,
+    room: roomTrimmed,
+    turns,
+    ...(cleanSync ? { sync: cleanSync } : {}),
+  };
+  if (bytesOf(JSON.stringify(fullEntry)) <= maxBytes) return fullEntry;
+  const noTurnsEntry: IdbEntry = { ...fullEntry, turns: {} };
+  if (bytesOf(JSON.stringify(noTurnsEntry)) <= maxBytes) return noTurnsEntry;
   return {
-    v: IDB_VERSION, site, who, at, roomAt: room ? roomAt : 0,
-    snapshot: trimSnapshot(snapshot, IDB_LIMITS), room: room ? trimRoom(room, IDB_LIMITS) : null, turns,
+    v: IDB_VERSION,
+    site,
+    who,
+    at,
+    roomAt: room ? roomAt : 0,
+    snapshot: trimSnapshot(snapshot, IDB_LIMITS),
+    room: roomTrimmed,
+    turns: {},
   };
 }
 
@@ -327,7 +399,16 @@ export function checkIdb(e: unknown, site: string, who: string, now: number): Id
   const roomOk: boolean = !!x.room && isArr(x.room.turns) && isArr(x.room.outbox) && fresh(x.roomAt);
   const turns: Record<string, TopicTail> = {};
   for (const [k, t] of Object.entries(x.turns ?? {})) if (t && fresh(t.at) && t.data && isArr(t.data.turns)) turns[k] = t;
-  return { ...(x as IdbEntry), room: roomOk ? (x.room as RoomResponse) : null, roomAt: roomOk ? (x.roomAt as number) : 0, turns };
+  const sync: IdbSyncMeta | undefined = normalizeSyncMeta(x.sync);
+  const out: IdbEntry = {
+    ...(x as IdbEntry),
+    room: roomOk ? (x.room as RoomResponse) : null,
+    roomAt: roomOk ? (x.roomAt as number) : 0,
+    turns,
+  };
+  if (sync) out.sync = sync;
+  else delete out.sync;
+  return out;
 }
 
 let idbStore: UseStore | null | undefined;
