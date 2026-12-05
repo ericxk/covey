@@ -127,6 +127,35 @@ class ReplyTasteStatsTest(unittest.TestCase):
         self.assertEqual(ov["details_pct"], 100.0)
         self.assertEqual(ov["raw_path_sha_pct"], 100.0)
 
+    def test_distinguishes_hollow_bold_labels_and_tracks_flat_long_and_glued_headings(self):
+        hollow = "- **核心结论**：今天改完了。"
+        key_sentence = (
+            "结论一句话。\n\n"
+            "### 原因\n"
+            "- **核心原因：上传命中 HTTP 426 后流水线静默取消，但远程构图轮询完全不响应取消信号。**\n"
+            "- **防线一已合入主干（MR !194 / `7206ea6`）**：致命错误置位取消前立刻记 ERROR 日志。"
+        )
+        flat_wall = (
+            "这是一段很长的纯文本回复，里面没有任何加粗也没有任何标题，"
+            "用户扫过去只能看到一片同一字重的灰字，必须逐字从头读到尾才能找到重点。"
+        ) * 5
+        glued = (
+            "结论。\n\n"
+            "一、为什么卡住\n"
+            "- 触发源：命中 426 强制升级。\n"
+            "二、后续如何避免\n"
+            "- 防线一：已合入主干。"
+        )
+        self.assertTrue(stats.measure_text(hollow)["bold_list"])
+        m_key = stats.measure_text(key_sentence)
+        self.assertFalse(m_key["bold_list"])
+        self.assertFalse(m_key["flat_long"])
+        self.assertFalse(m_key["glued_heading"])
+        m_flat = stats.measure_text(flat_wall)
+        self.assertTrue(m_flat["flat_long"])
+        m_glued = stats.measure_text(glued)
+        self.assertTrue(m_glued["glued_heading"])
+
     def test_detects_cr_calques_and_scans_projects_and_git_commits(self):
         import subprocess
 

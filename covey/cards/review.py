@@ -406,8 +406,10 @@ _FENCE = re.compile(r" {0,3}(`{3,}|~{3,})([^`]*)")
 KEEP_FENCED = ("metrics", "figure", "ui", "diff", "patch")
 ONE_LINE_INLINE_CHARS = 60  # Longer multi-word commands stay fenced instead of turning into multi-line inline blobs.
 _HEADING_START = re.compile(r" {0,3}#{1,6}[ \t]+\S")
+_CN_SECTION = re.compile(r" {0,3}[一二三四五六七八九十]+、\S")
 _TABLE_LINE = re.compile(r" {0,3}\|.*\|[ \t]*$")
 _LIST_START = re.compile(r"(?:[-*+]|\d{1,9}[.)])[ \t]+\S")
+_ANY_LIST_LINE = re.compile(r"[ \t]*(?:[-*+]|\d{1,9}[.)])[ \t]+\S")
 _NON_PROSE = re.compile(r" {0,3}(?:[-*+][ \t]+|\d{1,9}[.)][ \t]+|>|#{1,6}[ \t]+|\||</?(?:details|summary)\b|[-*_]{3,}[ \t]*$)")
 _CARD_IMAGE = re.compile(r"!\[[^\]]*\]\(([^)\t\n\f\r ]+)\)")
 
@@ -464,7 +466,10 @@ def tidy_card_markdown(text: str) -> str:
                 (_TABLE_LINE.match(line) and not _TABLE_LINE.match(prev))
                 or (_TABLE_LINE.match(prev) and not _TABLE_LINE.match(line))
                 or (_HEADING_START.match(line) and not _HEADING_START.match(prev) and not prev_stripped.startswith(">"))
+                or (_CN_SECTION.match(line) and not _CN_SECTION.match(prev) and not prev_stripped.startswith(">"))
                 or (_LIST_START.match(line) and not _NON_PROSE.match(prev) and not prev_stripped.endswith((":", "：")))
+                or (_ANY_LIST_LINE.match(prev) and not _ANY_LIST_LINE.match(line)
+                    and not line.startswith((" ", "\t")) and not line.lstrip().startswith("</"))
             )
             if need_gap:
                 out.append("")

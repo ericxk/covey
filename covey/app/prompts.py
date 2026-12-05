@@ -56,6 +56,8 @@ def search_rules() -> tuple[str, ...]:
 # (T1261): listed as a menu, they were reached for in replies of any length.
 RICH_RULE = ("- 逐项校验清单、宽命令输出表或超过五六行的日志和明细，优先用 `<details><summary>标题</summary>...</details>` 收起，正文只留结论和关键发现；"
              "提示框（`> [!NOTE]`/`[!WARNING]`，最多两个）、`- [ ]` 清单和 `metrics` 指标条（只放实测数）只在长交付或方案对比时用，块里不再套块。")
+LEAD_FOLD_RULE = ("- 回答复杂问题或长汇报时，超过四五行的排查时间线、文件或开关清单和明细，优先用 "
+                  "`<details><summary>标题</summary>...</details>` 收起，正文只留结论和关键要点。")
 # 图解 (core/figure.py, COVEY_FIGURES, default off): beside RICH_RULE in a topic's first message when it is on; the
 # whole way of drawing one is in ``covey figure guide``, read when a figure is wanted, not carried by every turn.
 FIGURE_RULE = ("- 讲机制、讲参数怎么影响结果，看图比读字快的时候，可以画一张图解：先跑 `covey figure guide` 照着画、出图、看一眼图再放进回答；"
@@ -66,12 +68,15 @@ UI_RULE = ("- 要对比几组数、调一个参数看结果、几组数据一起
            "`covey ui check` 过了再放进回答；一句话或一张表能说清就不放，一条回答最多一个，结论照样写在正文。")
 
 
-# How a reply reads, by what it is for: positive partner tone, short paragraphs, no negative anti-pattern priming.
+# How a reply reads: conclusion first, short scannable bullets, restrained bold for key judgments, everyday Chinese.
 WRITING_RULES = (
-    "- 第一句写结论，或要用户定的事，单独成行。",
-    "- 按手机读起来轻松来排：每段只讲一个重点、约两三行，换话题就空行；有两三点以上信息就用短列表，每条一句话、约一两行，"
-    "不把几句话或括号细账塞进同一段或同一条，不加粗小标题。",
-    "- 有先后的步骤用编号；内容分几块且较长时用简洁小标题分段，短回答直接写，不堆加粗；几段话不放进一个引用块，卡片会吞掉段间空行。",
+    "- 第一句写结论，或要用户定的事，单独成行；较长回复里可以直接加粗首句结论。",
+    "- 按手机读起来轻松来排：除一两句话答完的简短回复外，默认用逐句短列表展开，少写大段连续文字；每条只讲一个重点、约一两行，"
+    "超过六七十字就拆成两条或二级缩进子项，不把几句话或括号细账塞进同一段或同一条。",
+    "- 用加粗帮眼睛抓视觉重心：每块挑 1 到 2 句最关键的判断或结论直接加粗，让读者只扫粗体就能抓住重点；"
+    "不要给每条机械套 `**标签：**` 空壳，也不要整段通篇不加粗变成一片灰字。",
+    "- 有先后的步骤用编号；内容分几块时用 `###` 简洁小标题分段并留出空行，不用裸 `一、二、` 紧贴列表写；"
+    "几段话不放进一个引用块，卡片会吞掉段间空行。",
     "- 正文里提交号写 7 到 8 位短号，文件写短文件名或仓库内相对路径（产物放检查点 artifacts），不贴整段本机绝对路径；"
     "多行命令、日志和 diff 放代码块，不用空格拼宽对齐表。",
     "- 写给人看的内容（回复、提交说明、MR/PR、代码注释和文档）都用日常口语，把动作和现象说清楚：业界通用英文词直接保留英文（如 sidecar），"
@@ -95,17 +100,17 @@ assert len(STYLE_RULE) <= STYLE_CHARS
 # these lines restate the reply contract on each resumed turn (``resume_reminders``), tailored by role.
 RESUME_HEAD = (
     "接着这个话题做，要追问就在这里问；报告留在本地，用户要发时再发。",
-    "只回复要发回飞书的正文：第一句写结论单独成行；多点信息用短列表，每条一句话，每段两三行、留清晰空行；"
+    "只回复要发回飞书的正文：第一句写结论单独成行；多点信息用逐句短列表，每条一两行、留清晰空行，每块加粗 1 到 2 句核心判断（不机械套短标签帽）；"
     "回复和写进仓库的提交、MR、注释、文档都用日常口语，通用英文词保留英文，不逐词硬译、不拼生造压缩词，也不照搬上文或旧文档里的简称；"
     "提交号写 7 到 8 位短号、文件写短名，细账和宽命令表收进 `<details>`。",
     "要确认之前，先把方案和决策背景写全，不缩成一句提问。",
 )
 RESUME_HEAD_BUTLER = (
-    "只回复要发回飞书的正文：第一句写结论单独成行；多点信息用短列表，每条一句话，每段两三行、留清晰空行；"
+    "只回复要发回飞书的正文：第一句写结论单独成行；多点信息用逐句短列表，每条一两行、关键判断句加粗、留清晰空行；"
     "用日常口语，通用英文词保留英文，不逐词硬译、不拼生造压缩词，也不照搬旧文档里的简称。",
 )
 RESUME_HEAD_LEAD = (
-    "用户在场的轮回复直发给他，第一句写结论单独成行，多点信息用短列表，每条一句话；"
+    "用户在场的轮回复直发给他，第一句写结论单独成行，多点信息用逐句短列表，每条一两行、每块加粗 1 到 2 句核心判断，长明细收进 `<details>`；"
     "叫醒轮回复不发给用户，只写几行调度记录，要定用 project_ask，要报用 project_note 标 report；"
     "用日常口语，通用英文词保留英文，不逐词硬译、不拼生造压缩词，也不照搬旧文档里的简称。",
 )
@@ -195,7 +200,7 @@ def constraints(backend_name: str, runtime_note: str = "", notes: tuple[str, ...
         "- 详略跟着请求走：用户要的完整方案、证据和决策背景都写全，不写空话。",
         "- 结论和数字只写查到的、跑出来的，推算的标明是推算；提交成功、排队中、进程还在、HTTP 200 都不算做完。",
         *WRITING_RULES,
-        *((RICH_RULE,) if topic else ()),
+        *((RICH_RULE,) if topic else (LEAD_FOLD_RULE,) if lead else ()),
         *((FIGURE_RULE,) if topic and core_figure.enabled() else ()),  # COVEY_FIGURES off: the rules as they were.
         *((UI_RULE,) if topic and ui_command.enabled() else ()),  # COVEY_UI off: the rules as they were.
         "- " + STYLE_RULE,

@@ -74,6 +74,32 @@ class AnswerCardTests(unittest.TestCase):
         self.assertIn("`…/20261204-demo-9532bac7/r1-ff-precheck/`", out)
         self.assertIn("```\nd7b8355352062ae8df3b66f042a5facd7d97d325\n", out)
         self.assertEqual(tidy_card_markdown("下面两点：\n- 一\n- 二\n\n\n\n结尾"), "下面两点：\n- 一\n- 二\n\n结尾")
+        # List followed by a column-0 Chinese numbered section or prose must get a blank line,
+        # otherwise CommonMark/Feishu treats it as a lazy continuation glued to the previous bullet.
+        glued = (
+            "总结论。\n"
+            "一、为什么卡住\n"
+            "- 触发源：命中 426。\n"
+            "  - 二级细节。\n"
+            "二、后续如何避免\n"
+            "- 防线一：已合入。\n"
+            "补充一句总结。"
+        )
+        self.assertEqual(
+            tidy_card_markdown(glued),
+            "总结论。\n\n"
+            "一、为什么卡住\n\n"
+            "- 触发源：命中 426。\n"
+            "  - 二级细节。\n\n"
+            "二、后续如何避免\n\n"
+            "- 防线一：已合入。\n\n"
+            "补充一句总结。",
+        )
+        # Indented continuation lines and closing details tags stay attached to the list block.
+        self.assertEqual(
+            tidy_card_markdown("<details><summary>明细</summary>\n- 第一条\n  续行说明\n</details>"),
+            "<details><summary>明细</summary>\n- 第一条\n  续行说明\n</details>",
+        )
 
     def test_the_task_card_s_preview_is_the_outcome_and_time_the_answer_card_s_the_lead(self):
         # Both read "✅ T325 · 1102 回流" under the topic in the chat (2026-11-02 review).

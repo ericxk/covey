@@ -117,6 +117,52 @@ class TurnsTest(Case):
                          butler_rules() + "\n" + role_rules.HEADS["butler"] + role_rules.NOTE + "\n- 先报结论。")
         self.assertNotIn("先报结论", project_lead.lead_rules(state_dir=self.state), "the butler's is not the lead's")
 
+    def test_reply_style_override_reaches_topic_lead_and_butler_but_not_proxy(self):
+        from covey.app.turns.runs import Runs
+        from covey.core.harness import BridgeContext
+
+        self.assertEqual(role_rules.read(self.state, role_rules.REPLY_STYLE), "")
+        self.assertEqual(role_rules.block(None, role_rules.REPLY_STYLE), "")
+        done = role_rules.save(self.state, role_rules.REPLY_STYLE, "- 用列表缩进，关键判断句加粗。", now=1_800_000_000)
+        self.assertTrue(done["changed"])
+        self.assertEqual((self.state / "rules" / "reply-style.md").read_text(), "- 用列表缩进，关键判断句加粗。\n")
+        expected_block = role_rules.HEADS[role_rules.REPLY_STYLE] + role_rules.STYLE_NOTE + "\n- 用列表缩进，关键判断句加粗。"
+        self.assertEqual(role_rules.block(self.state, role_rules.REPLY_STYLE), expected_block)
+
+        harness = types.SimpleNamespace(
+            spec=types.SimpleNamespace(prompt_agent_name="Claude Code"),
+            backend=types.SimpleNamespace(prompt_runtime_note=lambda _ctx: "权限由桥接器控制"),
+        )
+        runs = Runs(harness, runtime=types.SimpleNamespace(), interaction=None, forks=None, switch=None,
+                    cards=None, questions=None, compaction=None, rewinds=None, record_job_state=lambda *_: None)
+        base_ctx = BridgeContext(
+            profile=None, workspace_name="ws", default_workdir=self.state, workdir=self.state,
+            state_dir=self.state, history_path=self.state / "h.jsonl", session_path=self.state / "s",
+            sessions_dir=self.state / "sessions", model="claude", effort="high", timeout=60,
+            backend_cmd=["claude"], skip_permissions=True, topic_id="t1",
+        )
+        with mock.patch.object(runs, "backend_notes", return_value=()), \
+                mock.patch.object(runs, "principles", return_value=""), \
+                mock.patch.object(runs, "owner_turn", return_value=True), \
+                mock.patch.object(runs, "checkpoint_rules", return_value=""), \
+                mock.patch.object(runs, "waits_of", return_value=""):
+            with mock.patch("covey.app.turns.runs.proxy_topic", return_value=False):
+                for is_lead, is_slim in ((False, False), (True, False), (False, True)):
+                    with mock.patch.object(runs, "lead_turn", return_value=is_lead), \
+                            mock.patch.object(runs, "slim", return_value=is_slim):
+                        rules = runs._rules_text(base_ctx, None, fresh=False, library=True)
+                        self.assertIn(expected_block, rules)
+            with mock.patch("covey.app.turns.runs.proxy_topic", return_value=True), \
+                    mock.patch.object(runs, "lead_turn", return_value=False), \
+                    mock.patch.object(runs, "slim", return_value=False):
+                proxy_rules = runs._rules_text(base_ctx, None, fresh=False, library=True)
+                self.assertNotIn(expected_block, proxy_rules)
+
+        reset = role_rules.reset(self.state, role_rules.REPLY_STYLE, now=1_800_000_100)
+        self.assertTrue(reset["changed"])
+        self.assertEqual(role_rules.block(self.state, role_rules.REPLY_STYLE), "")
+        self.assertEqual(len(role_rules.history(self.state, role_rules.REPLY_STYLE)), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

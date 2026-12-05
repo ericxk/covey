@@ -32,7 +32,10 @@ CALQUE_RE = re.compile(
     r"|幽灵(?:背离|缺口|节点|实例|任务|告警)"
     r"|(?:未解释|混合|接流)背离|(?:单机|双机|边车|实机|独立|联合)?(?:首验|终验)"
 )
-BOLD_LIST_RE = re.compile(r"^\s*[-*]\s+\*\*[^*\n]+\*\*[：:]", re.M)
+BOLD_LIST_RE = re.compile(r"^\s*[-*]\s+\*\*[^*\n：:，。！？；（）()0-9]{1,6}\*\*[：:]", re.M)
+BOLD_SPAN_RE = re.compile(r"\*\*[^*\n]+\*\*")
+HEADING_LINE_RE = re.compile(r"^\s*#{1,6}\s+\S", re.M)
+CN_SECTION_LINE_RE = re.compile(r"^\s{0,3}[一二三四五六七八九十]+、\S")
 BOOKKEEPING_RE = re.compile(r"已按规则|未改动其他|零改动|全程未|需要说明的是|仅供参考|特此说明")
 OLD_ADDRESS_RE = re.compile(r"(?<![物女男])主人")
 CJK_RE = re.compile(r"[\u4e00-\u9fff]")
@@ -43,7 +46,7 @@ BLOCK_START_RE = re.compile(r"^\s*(?:[-*]|\d+[.)]|#|>\s|<details|\|)")
 FULL_SHA_RE = re.compile(r"(?<![0-9a-f/_=:-])[0-9a-f]{40}(?![0-9a-f/_=:-])")
 RAW_ABS_PATH_RE = re.compile(r"(?<![\w.~:/-])/(?:[^\s/'\"|;&<>()`$]+/){3,}[^\s/'\"|;&<>()`$]*")
 METRICS = ("jargon", "calque", "bold_list", "bookkeeping", "multi_paren", "old_address", "english_drift",
-           "long_para", "long_item", "details", "raw_path_sha")
+           "long_para", "long_item", "flat_long", "glued_heading", "details", "raw_path_sha")
 
 
 def epoch(value) -> float | None:
@@ -172,7 +175,13 @@ def measure_text(text: str, request: str = "") -> dict:
     multi_paren = any((para.count("（") + para.count("(")) >= 4 for para in prose.split("\n") if para.strip())
     paras = [p.strip() for p in re.split(r"\n\s*\n", no_fence) if p.strip()]
     long_para = any(len(p) > 120 for p in paras if not BLOCK_START_RE.match(p))
-    long_item = any(len(line.strip()) > 80 for line in no_fence.splitlines() if LIST_ITEM_RE.match(line))
+    no_fence_lines = no_fence.splitlines()
+    long_item = any(len(line.strip()) > 80 for line in no_fence_lines if LIST_ITEM_RE.match(line))
+    flat_long = (len(prose.strip()) >= 250 and not BOLD_SPAN_RE.search(no_fence) and not HEADING_LINE_RE.search(no_fence))
+    glued_heading = any(
+        LIST_ITEM_RE.match(no_fence_lines[i]) and CN_SECTION_LINE_RE.match(no_fence_lines[i + 1])
+        for i in range(len(no_fence_lines) - 1)
+    )
     no_links = LINK_RE.sub(" ", no_fence)
     has_sha = any(any(c.isdigit() for c in m.group(0)) and any("a" <= c <= "f" for c in m.group(0))
                   for m in FULL_SHA_RE.finditer(no_links))
@@ -188,6 +197,8 @@ def measure_text(text: str, request: str = "") -> dict:
         "english_drift": english_drift(request, reply),
         "long_para": long_para,
         "long_item": long_item,
+        "flat_long": flat_long,
+        "glued_heading": glued_heading,
         "details": "<details" in reply.lower(),
         "raw_path_sha": has_sha or has_raw_path,
     }
@@ -429,6 +440,7 @@ def render_table(report: dict, days: int) -> str:
                 f"簿记={s['bookkeeping_pct']:4.1f}% 多括号={s['multi_paren_pct']:4.1f}% "
                 f"旧称呼={s['old_address_pct']:4.1f}% 英文漂移={s['english_drift_pct']:4.1f}% "
                 f"长段={s['long_para_pct']:4.1f}% 长条={s['long_item_pct']:4.1f}% "
+                f"平长={s['flat_long_pct']:4.1f}% 粘行={s['glued_heading_pct']:4.1f}% "
                 f"折叠={s['details_pct']:4.1f}% 长径哈希={s['raw_path_sha_pct']:4.1f}%")
 
     lines = []

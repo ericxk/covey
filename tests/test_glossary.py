@@ -514,10 +514,13 @@ class RuleWritingTest(unittest.TestCase):
         for text in (topic, butler, lead):
             self.assertEqual(text.count(prompts.STYLE_RULE), 1)
             self.assertEqual(text.count(prompts.LANGUAGE_RULE), 1)
-        for topic_only in ("接着这个话题做", "报告留在本地", "写进仓库的提交", "<details>", "要确认之前，先把方案和决策背景写全"):
+        for topic_only in ("接着这个话题做", "报告留在本地", "写进仓库的提交", "要确认之前，先把方案和决策背景写全"):
             self.assertIn(topic_only, topic)
             self.assertNotIn(topic_only, butler)
             self.assertNotIn(topic_only, lead)
+        self.assertIn("<details>", topic)
+        self.assertIn("<details>", lead)
+        self.assertNotIn("<details>", butler)
         self.assertIn("叫醒轮回复不发给用户", lead)
         self.assertNotIn("叫醒轮回复不发给用户", butler)
         self.assertNotIn("叫醒轮回复不发给用户", topic)
@@ -535,7 +538,7 @@ class RuleWritingTest(unittest.TestCase):
         for line in prompts.WRITING_RULES:
             self.assertIn(line, rules)
         joined = "".join(prompts.WRITING_RULES)
-        for words in ("第一句写结论", "单独成行", "短列表", "不加粗小标题", "不堆加粗", "只取里面的事实和数字",
+        for words in ("第一句写结论", "单独成行", "逐句短列表", "视觉重心", "机械套", "只取里面的事实和数字",
                       "7 到 8 位短号", "本机绝对路径", "宽对齐表", "引用块", "“第一轮快测”", "“几组方案”", "“拦下来”", "“线上”",
                       "MR/PR", "sidecar", "四到七字生造词"):
             self.assertIn(words, joined)
@@ -553,6 +556,9 @@ class RuleWritingTest(unittest.TestCase):
         self.assertIn("<details>", prompts.RESUME_REMINDERS)
         self.assertIn("<details>", prompts.RICH_RULE)
         self.assertIn("只在长交付或方案对比时用", prompts.RICH_RULE)
+        self.assertIn(prompts.LEAD_FOLD_RULE, prompts.constraints("Claude Code", lead=True))
+        self.assertNotIn(prompts.LEAD_FOLD_RULE, prompts.constraints("Claude Code", butler=True))
+        self.assertNotIn(prompts.RICH_RULE, prompts.constraints("Claude Code", lead=True))
 
     def test_a_wake_up_turn_writes_a_few_lines_of_what_it_did(self):
         for text in (project_loop.WAKE_TEXT, project_lead.lead_rules()):

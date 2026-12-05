@@ -191,9 +191,11 @@ class Runs:
         return "\n\n".join(part for part in parts if part)
 
     def _rules_text(self, ctx: BridgeContext, job: ReplyJob | None, *, fresh: bool, library: bool) -> str:
+        from covey.core import role_rules
+
         is_lead = self.lead_turn(ctx, job)
         is_butler = self.slim(ctx, job) and not is_lead
-        return bridge_rules(
+        text = bridge_rules(
             backend_name=self.harness.spec.prompt_agent_name,
             workspace_name=ctx.workspace_name,
             workdir=ctx.workdir, device=ctx.device, remote_workdir=ctx.remote_workdir,
@@ -214,6 +216,11 @@ class Runs:
             lead=is_lead,
             butler=is_butler,
         )
+        if not proxy_topic(ctx):
+            style = role_rules.block(ctx.state_dir, role_rules.REPLY_STYLE)
+            if style:
+                text = f"{text}\n\n{style}"
+        return text
 
     @staticmethod
     def waits_of(ctx: BridgeContext, job: ReplyJob | None) -> str:
