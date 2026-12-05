@@ -87,6 +87,15 @@ def summarize(report, key, now) -> dict:
             data['owner_ledger'] = {'checked_at': ledger.get('checked_at'), 'counts': dict(ledger.get('counts') or {}),
                                     'missing': len(ledger.get('missing') or ()), 'tries': int(ledger.get('tries') or 0),
                                     'ok': int(ledger.get('ok') or 0), 'failed': int(ledger.get('failed') or 0)}
+        sync = mine.get('web_sync') if isinstance(mine.get('web_sync'), dict) else None
+        if sync:  # Web workbench sync status (service/doctor.py web_sync_row), plain values only.
+            problems = [p for p in sync.get('problems') or () if isinstance(p, dict)]
+            data['web_sync'] = {
+                'status': str(sync.get('status') or ''),
+                'contract': sync.get('contract'),
+                'problems': [{'what': str(p.get('what') or ''), 'level': str(p.get('level') or 'fault')}
+                             for p in problems[:3]],
+            }
     return data
 
 

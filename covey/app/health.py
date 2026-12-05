@@ -25,7 +25,9 @@ def bridge_snapshot(runtime, workers):
     # The state directory's disk (core/storage_watch.py): a refused write, slow locks and reads, only when there are.
     storage = storage_watch.snapshot()
     channel = live.snapshot()  # The 本机实时通道 (app/turns/live.py), only when it is on: the default snapshot is unchanged.
-    return {**transport, **({'storage': storage} if storage else {}), **({'live': channel} if channel else {}), 'schema_version': 1,
+    web_sync = getattr(runtime, 'web_sync_health', None)
+    return {**transport, **({'storage': storage} if storage else {}), **({'live': channel} if channel else {}),
+            **({'web_sync': dict(web_sync)} if isinstance(web_sync, dict) and web_sync else {}), 'schema_version': 1,
             'process': process_identity(os.getpid()),
             'status': 'ready' if healthy and not runtime.shutdown.is_set() else 'degraded',
             'consumers': consumers, 'workers': threads,

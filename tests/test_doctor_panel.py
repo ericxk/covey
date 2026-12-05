@@ -76,6 +76,22 @@ class RowsTests(unittest.TestCase):
         self.assertNotIn('"button"', json.dumps(card))
         self.assertLessEqual(element_count(card), CARD_NODES)
 
+    def test_web_sync_failure_surfaces_as_fault_on_doctor_card(self):
+        broken = report("k1", harness_probe={"claude": {"ok": True, "reason": "ok", "detail": "", "checked_at": NOW}},
+                        service={"web_sync": {
+                            "status": "degraded", "contract": 76,
+                            "problems": [{"what": "网页同步持续失败：push 连续失败 120 次（WebError: http 500）", "level": "fault"}],
+                        }})
+        data = summarize(broken, "k1", NOW)
+        rows = doctor_rows(data)
+        self.assertIn((False, "网页同步持续失败", "push 连续失败 120 次（WebError: http 500）"), rows)
+        card = doctor_card("t" * 24, {"revision": 1, "hub": True}, data)
+        self.assertTrue(card["header"]["subtitle"]["content"].startswith("1 项要看｜"))
+        healthy = report("k1", harness_probe={"claude": {"ok": True, "reason": "ok", "detail": "", "checked_at": NOW}},
+                         service={"web_sync": {"status": "ready", "contract": 76, "problems": []}})
+        ok_rows = doctor_rows(summarize(healthy, "k1", NOW))
+        self.assertIn((True, "网页同步正常", "协议 v76"), ok_rows)
+
 
 class DoctorTabTests(HubCase):
     def setUp(self):

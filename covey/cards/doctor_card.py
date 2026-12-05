@@ -169,6 +169,25 @@ def ledger_row(found) -> tuple:
     return (None if missing or failed else True), "待处理卡片齐全" if not missing else "有卡片未送达聊天", detail
 
 
+def web_sync_rows(found) -> list:
+    """Web workbench sync rows (``web_sync`` of the summary, service/doctor.py web_sync_row)."""
+    problems = [p for p in found.get("problems") or () if isinstance(p, dict)]
+    rows = []
+    for p in problems:
+        what = str(p.get("what") or "网页同步异常")
+        is_note = p.get("level") == "note"
+        title = "网页同步近期出错" if is_note else "网页同步持续失败"
+        detail = what.split("：", 1)[1] if "：" in what else what
+        rows.append((None if is_note else False, title, detail))
+    if any(ok is False for ok, _, _ in rows):
+        return rows
+    if found.get("status") == "ready":
+        contract = found.get("contract")
+        detail = f"协议 v{contract}" if isinstance(contract, int) and not isinstance(contract, bool) and contract > 0 else ""
+        return [(True, "网页同步正常", detail), *rows]
+    return rows
+
+
 def boot_row(boot) -> tuple:
     status, mode = boot.get("status"), boot.get("mode")
     if status == "ready" and boot.get("autostart") is False:
@@ -207,6 +226,7 @@ def doctor_rows(data) -> list:
             *([agy_custom_row(data["agy_custom_agents"])] if data.get("agy_custom_agents") else []),
             *([agy_baseline_row(data["agy_baseline"])] if data.get("agy_baseline") else []),
             *(upgrade_rows(data["upgrade"]) if data.get("upgrade") else []),
+            *(web_sync_rows(data["web_sync"]) if data.get("web_sync") else []),
             *([ledger_row(data["owner_ledger"])] if data.get("owner_ledger") else []),
             *(instance_rows(data["instances"]) if data.get("instances") else []), boot_row(data.get("boot") or {}),
             *harness_rows(data.get("harnesses"))]

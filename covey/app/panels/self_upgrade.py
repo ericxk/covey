@@ -93,7 +93,16 @@ try:
         tail = [line.rstrip() for line in got.read().splitlines() if line.strip()][-%d:]
 except OSError:
     tail = []
-update(code=code, finished_at=time.time(), tail=tail)
+web_failed = False
+for line in reversed(tail):
+    text = line.strip()
+    if text.startswith("[网页] 更新好了"):
+        break
+    if text.startswith("[网页] 没更新上"):
+        web_failed = True
+        break
+state = ("partial" if web_failed else "done") if code == 0 else ("partial" if code == 4 else "failed")
+update(state=state, code=code, finished_at=time.time(), tail=tail)
 """ % TAIL
 
 
@@ -552,7 +561,7 @@ class SelfUpgrade:
             process = self.popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                  cwd=str(log.parent), start_new_session=True)
         except OSError as exc:
-            write(self.run_path, {**record, "code": 127, "finished_at": self.clock(), "tail": [f"{type(exc).__name__}: {exc}"]})
+            write(self.run_path, {**record, "state": FAILED, "code": 127, "finished_at": self.clock(), "tail": [f"{type(exc).__name__}: {exc}"]})
             raise ValueError(f"升级没能开始：{type(exc).__name__}") from None
         threading.Thread(target=process.wait, daemon=True, name="self-upgrade-reaper").start()
         self.log(f"self upgrade: started pid={process.pid} {record['from']} -> {record['to']}")

@@ -467,6 +467,30 @@ class PushTest(WebCase):
         self.assertTrue(self.logs)
         self.assertNotIn(KEY, "\n".join(self.logs))
 
+    def test_loop_exposes_failures_to_runtime_health_and_clears_on_recovery(self):
+        attempts, observed = 0, []
+
+        def step():
+            nonlocal attempts
+            attempts += 1
+            if attempts <= 3:
+                raise WebError("http 500", 500)
+            observed.append(dict(self.runtime.web_sync_health["loops"]["push"]))
+            self.runtime.shutdown.set()
+            return 1
+
+        self.runtime.shutdown.wait = lambda seconds: self.runtime.shutdown.is_set()
+        self.sync.loop("push", step, lambda: 0)
+        self.assertEqual(attempts, 4)
+        self.assertEqual(observed[0]["failures"], 3)
+        self.assertEqual(observed[0]["last_error"], "WebError: http 500")
+        self.assertIsNotNone(observed[0]["failing_since"])
+        recovered = self.runtime.web_sync_health["loops"]["push"]
+        self.assertEqual(recovered["failures"], 0)
+        self.assertEqual(recovered["last_error"], "")
+        self.assertIsNone(recovered["failing_since"])
+        self.assertIsNotNone(recovered["last_ok_at"])
+
     def test_the_butler_conversation_is_one_topic_of_kind_butler_and_topics_say_topic(self):
         self.topic()
         self.butler_topic()

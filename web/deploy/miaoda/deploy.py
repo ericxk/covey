@@ -9,7 +9,7 @@ covey/service/lark_cli_upgrade.py 更新它，那个也只用标准库）。
   1. 建全栈应用（+create），或接着用进度文件里那个
   2. 开数据库（+features / +feature-enable）
   3. 拉应用的代码仓库（+init），把 web/ 覆盖进去，提交并推到 sprint/default
-  4. 建表（schema.sql，用户 ID 用 +user-id-convert 换出来填进去）；多环境的应用在 dev 建好后发布到 online
+  4. 建表（schema.sql，用户 ID 用 +user-id-convert 换出来填进去）；已有应用按序补跑 migrations/*.sql；多环境的应用在 dev 建好或迁好后发布到 online
   5. 写应用环境变量 COVEY_OWNER_USER_ID（dev 和 online）
   6. 建开放接口密钥（+openapi-key-create），只写进密钥文件（权限 600），不打印
   7. 发布（+release-create / +release-get），拿到线上地址
@@ -544,10 +544,13 @@ def render_migration(path: Path, owner_uid: str) -> str:
 
 
 def apply_pending_migrations(ctx: Ctx, uid: str) -> tuple[list[str], bool]:
-    """对已有应用按文件名顺序执行尚未记录的幂等迁移，并按需从 dev 发布到 online。"""
+    """对已有应用按文件名顺序执行尚未记录的幂等迁移，并按需从 dev 发布到 online。
+    所有待执行迁移均为幂等 SQL，仅在全部执行且发布到 online（或单库确认无需发布）完成后再记入 migrations_applied，
+    避免 dev 成功但 +db-env-migrate 失败时下次重跑被永久跳过。
+    """
     app = ctx.state["app_id"]
     raw_applied = ctx.state.get("migrations_applied")
-    applied = [str(name) for name in raw_applied] if isinstance(raw_applied, list) else []
+    applied = list(dict.fromkeys(str(name).strip() for name in raw_applied if str(name).strip())) if isinstance(raw_applied, list) else []
     applied_set = set(applied)
     pending = [path for path in migration_files() if path.name not in applied_set]
     if not pending:
@@ -557,11 +560,10 @@ def apply_pending_migrations(ctx: Ctx, uid: str) -> tuple[list[str], bool]:
         sql = render_migration(path, uid)
         cli(ctx, "apps", "+db-execute", "--app-id", app, "--sql", "-", "--yes", stdin=sql, write=True)
         ran.append(path.name)
-        if not ctx.args.dry_run:
-            applied.append(path.name)
-            ctx.state["migrations_applied"] = applied
-            ctx.save()
     migrated = publish_schema(ctx)
+    if not ctx.args.dry_run:
+        ctx.state["migrations_applied"] = applied + ran
+        ctx.save()
     return ran, migrated
 
 
@@ -586,6 +588,9 @@ def step_schema(ctx: Ctx, uid: str) -> None:
         ran, migrated = apply_pending_migrations(ctx, uid)
         if not ran:
             say("4. 建表：已建（迁移已是最新）")
+            return
+        if ctx.args.dry_run:
+            say(f"4. 建表：[不执行] 已有应用将按序补跑 {len(ran)} 个迁移（{', '.join(ran)}）并按需发布到 online")
             return
         say(f"4. 建表：已有应用已补跑 {len(ran)} 个迁移（{', '.join(ran)}）" + ("，已从 dev 发布到 online" if migrated else ""))
         return
@@ -612,6 +617,10 @@ def step_schema(ctx: Ctx, uid: str) -> None:
         ctx.state["schema"] = True
         ctx.state["migrations_applied"] = all_migrations
         ctx.save()
+    if ctx.args.dry_run:
+        action = "按 schema.sql 重套" if ctx.args.reapply_schema else "按 schema.sql 建表"
+        say(f"4. 建表：[不执行] 将{action}并按需发布到 online")
+        return
     say("4. 建表：" + ("已按 schema.sql 重套" if ctx.args.reapply_schema else "建好了")
         + ("，已从 dev 发布到 online" if migrated else ""))
 

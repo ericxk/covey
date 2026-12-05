@@ -140,6 +140,7 @@ def service_rows(row, state, root_arg) -> list:
         else:
             rows.append((NOTE, "设备读不出来", "看 docs/operations.md「多设备」"))
     rows += web_rows(_dict(row.get("web_selfhost")))
+    rows += web_sync_rows(_dict(row.get("web_sync")))
     rows += ledger_rows(_dict(row.get("owner_ledger")), state_arg)
     rows += agy_rows(_dict(row.get("agy_accounts")))
     custom = _dict(row.get("agy_custom_agents"))
@@ -328,6 +329,22 @@ def web_rows(web) -> list:
         text += f"，公网 https://{host}:{public.get('port')}/（{'自签证书' if public.get('tls') == 'self-signed' else '自己的证书'}"
         text += f"到 {until}）" if until else "）"
     return [(OK, text, ""), *rows]
+
+
+def web_sync_rows(sync) -> list:
+    """Web workbench sync rows (service/doctor.py ``web_sync_row``): one OK line when healthy, or one row per problem."""
+    if not sync:
+        return []
+    problems = [p for p in sync.get("problems") or () if isinstance(p, dict)]
+    rows = [(NOTE if p.get("level") == "note" else FAULT, str(p.get("what") or "网页同步异常"), str(p.get("next") or ""))
+            for p in problems]
+    if any(mark == FAULT for mark, _, _ in rows):
+        return rows
+    contract = sync.get("contract")
+    ver = f"（协议 v{contract}）" if isinstance(contract, int) and not isinstance(contract, bool) and contract > 0 else ""
+    if sync.get("status") == "ready":
+        return [(OK, f"网页同步正常{ver}", ""), *rows]
+    return rows
 
 
 def boot_row(boot, root_arg) -> tuple:

@@ -180,6 +180,8 @@ def main():
                 fail("failed_precondition", "应用未开启多环境")
             out({"ok": True, "data": {"changes": [{"type": "DDL", "table": "projects", "statement": "CREATE TABLE …"}] * s.get("pending", 0)}})
         if cmd == "+db-env-migrate":
+            if os.environ.get("FAKE_FAIL") == "db_migrate":
+                fail("migrate_error", "online schema publish timed out")
             s["migrated"] = s.get("pending", 0)
             s["pending"] = 0
             out({"ok": True, "data": {"count": s["migrated"]}})

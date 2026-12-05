@@ -235,12 +235,41 @@ class StartTests(Case):
             time.sleep(0.05)
         record = self_upgrade.read(up.run_path)
         self.assertEqual(record["code"], 4)
+        self.assertEqual(record["state"], "partial")
         self.assertTrue(record["pid"])
         self.assertIn("Bridge 升级完成", Path(record["log"]).read_text())
         last = up.view()["last"]
         self.assertEqual(last["state"], "partial")
         self.assertIn("平台发布在等审批", last["message"])
         self.assertEqual(last["tail"][-1], "[网页] 没更新上（Bridge 已经是新版，不用回滚）：平台发布在等审批")
+
+    def test_the_wrapper_and_spawn_error_write_terminal_state_in_run_json(self):
+        cases = (
+            ("done", "print('Bridge 升级完成')\nprint('[网页] 更新好了')\nraise SystemExit(0)\n", 0, "done"),
+            ("partial-code0", "print('[网页] 没更新上：待审批')\nraise SystemExit(0)\n", 0, "partial"),
+            ("failed", "print('停在这里：失败')\nraise SystemExit(1)\n", 1, "failed"),
+        )
+        for name, body, want_code, want_state in cases:
+            with self.subTest(name=name):
+                script = Path(self.home) / f"fake_{name}.py"
+                script.write_text(body, encoding="utf-8")
+                upgrader_file(self.home, run_argv=[sys.executable, "-B", str(script)])
+                up = SelfUpgrade(self.state, self.logs.append, home=self.home, run=answered(STATUS))
+                up.start(f"op-{name}")
+                deadline = time.time() + 30
+                while "code" not in self_upgrade.read(up.run_path) and time.time() < deadline:
+                    time.sleep(0.05)
+                record = self_upgrade.read(up.run_path)
+                self.assertEqual((record["code"], record["state"]), (want_code, want_state))
+                self.assertIsNone(up.running())
+
+        # Spawn OSError also leaves terminal state="failed", never "running".
+        upgrader_file(self.home)
+        up = self.up(run=answered(STATUS), popen=mock.Mock(side_effect=OSError("no exec")))
+        with self.assertRaisesRegex(ValueError, "升级没能开始"):
+            up.start("op-spawn-err")
+        record = self_upgrade.read(up.run_path)
+        self.assertEqual((record["code"], record["state"]), (127, "failed"))
 
     def test_the_page_gets_no_local_path(self):
         """T996: an installer's words name its checkout's path; the page (maybe hosted on another machine) gets the last part of a path,

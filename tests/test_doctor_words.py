@@ -136,6 +136,33 @@ class SummaryTest(unittest.TestCase):
         self.assertIn("✓ 自托管网页在运行", note_only)
         self.assertIn("! 证书 20 天后过期", note_only)
 
+    def test_web_sync_health_shows_ok_warning_and_fault_verdicts(self):
+        plain = said(report())
+        self.assertNotIn("网页同步", plain)
+        healthy = said(report(web_sync={"status": "ready", "contract": 76, "failing": {}, "problems": []}))
+        self.assertIn("✓ 网页同步正常（协议 v76）", healthy)
+        self.assertIn("结论：都正常", healthy)
+        warn = said(report(web_sync={
+            "status": "warning", "failing": {"push": {"failures": 4, "level": "note"}},
+            "problems": [{"what": "网页同步近期出错：push 连续失败 4 次（WebError: http 502）",
+                          "next": f"看日志：grep 'web sync' {STATE}/bridge.log", "level": "note"}],
+        }))
+        self.assertIn("! 网页同步近期出错：push 连续失败 4 次（WebError: http 502）", warn)
+        self.assertIn("结论：都正常，有 1 条提示", warn)
+        broken = report(web_sync={
+            "status": "degraded",
+            "failing": {"push": {"failures": 120, "level": "fault"}, "touch": {"failures": 120, "level": "fault"}},
+            "problems": [{"what": "网页同步持续失败：push 连续失败 120 次（已持续 1 小时 3 分钟，WebError: http 500）",
+                          "next": f"看日志：grep 'web sync' {STATE}/bridge.log；若刚升级过网页应用，请核对数据库迁移是否已执行并发布（见 web/deploy/）",
+                          "level": "fault"}],
+        })
+        broken["status"] = "degraded"
+        text = said(broken)
+        self.assertIn("✗ 网页同步持续失败：push 连续失败 120 次", text)
+        self.assertIn("数据库迁移", text)
+        self.assertIn("结论：机器人在运行；有 1 项要看", text)
+        self.assertNotIn("结论：都正常", text)
+
     def test_diagnose_has_the_page_row_only_for_a_running_service_that_asked(self):
         asked = {"environment": {"COVEY_WEB_SELFHOST_DIR": "/absolute/page", "COVEY_DATA_HOME": "/absolute/data"}}
         with mock.patch.object(doctor.web_selfhost, "check", return_value={"status": "ready", "problems": []}) as check:

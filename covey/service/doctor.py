@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import argparse
+from datetime import datetime
 import json
 import os
 from pathlib import Path
+import re
 import shlex
 import shutil
 import stat
@@ -21,6 +23,7 @@ from covey.feishu import sdk as feishu_sdk
 from covey.core.paths import service_root
 from covey.core import claude_retention
 from covey.core import env as cenv
+from covey.core import web_sync as core_web_sync
 from covey.core.file_lock import LOCK_ROOT_ENV
 from covey.core.ignored_env import loosened
 from covey.core.switches import shown as switches_set
@@ -288,6 +291,181 @@ def instances_row(root, manifests, now=None):
         return None
 
 
+WEB_SYNC_CORE_LOOPS = ('push', 'touch', 'inbox', 'pass', 'reread')
+WEB_SYNC_WARN_FAILURES = 3
+WEB_SYNC_FAULT_FAILURES = 10
+WEB_SYNC_FAULT_SECONDS = 300.0
+WEB_SYNC_LOG_TAIL_BYTES = 65536
+WEB_SYNC_LOG_RECENT_SECONDS = 1800.0
+_WEB_SYNC_LOG_FAIL_RE = re.compile(
+    r'^\[(?P<ts>[^\]]+)\]\s+web sync (?P<label>push|touch|inbox|pass|reread|upgrade) '
+    r'failed \((?P<count>\d+)\):\s*(?P<err>.*?)\s*$'
+)
+_WEB_SYNC_LOG_OK_RE = re.compile(
+    r'^\[(?P<ts>[^\]]+)\]\s+web sync (?P<label>push|touch|inbox|pass|reread|upgrade) recovered\b'
+)
+_BRIDGE_START_RE = re.compile(r'^\[(?P<ts>[^\]]+)\]\s+bridge started\b')
+
+
+def web_sync_duration(seconds: float) -> str:
+    """Format a failure duration in seconds as concise Chinese words."""
+    total = int(max(0.0, seconds))
+    if total >= 3600:
+        hours, rem = divmod(total, 3600)
+        minutes = rem // 60
+        return f'{hours} 小时 {minutes} 分钟' if minutes else f'{hours} 小时'
+    if total >= 60:
+        return f'{total // 60} 分钟'
+    return f'{total} 秒'
+
+
+def web_sync_log_loops(state_dir, now: float) -> dict:
+    """Read-only tail fallback for an older running Bridge whose health snapshot predates ``web_sync``."""
+    log_path = Path(state_dir) / 'bridge.log'
+    try:
+        with log_path.open('rb') as handle:
+            handle.seek(0, os.SEEK_END)
+            size = handle.tell()
+            truncated = size > WEB_SYNC_LOG_TAIL_BYTES
+            if truncated:
+                handle.seek(-WEB_SYNC_LOG_TAIL_BYTES, os.SEEK_END)
+            else:
+                handle.seek(0)
+            text = handle.read().decode('utf-8', errors='replace')
+    except OSError:
+        return {}
+    lines = text.splitlines()
+    if truncated and lines:
+        lines = lines[1:]
+    active: dict = {}
+    for line in lines:
+        if _BRIDGE_START_RE.match(line):
+            active.clear()
+            continue
+        ok_match = _WEB_SYNC_LOG_OK_RE.match(line)
+        if ok_match:
+            active.pop(ok_match.group('label'), None)
+            continue
+        fail_match = _WEB_SYNC_LOG_FAIL_RE.match(line)
+        if not fail_match:
+            continue
+        try:
+            at = datetime.fromisoformat(fail_match.group('ts')).timestamp()
+        except ValueError:
+            continue
+        if now - at > WEB_SYNC_LOG_RECENT_SECONDS:
+            continue
+        label = fail_match.group('label')
+        count = int(fail_match.group('count'))
+        prev = active.get(label)
+        since = prev['failing_since'] if prev and count >= prev['failures'] else at
+        active[label] = {
+            'failures': count,
+            'failing_since': since,
+            'last_error': fail_match.group('err').strip().rstrip(':').strip(),
+            'last_error_at': at,
+            'last_ok_at': None,
+        }
+    return active
+
+
+def web_sync_row(manifest, health, now=None) -> dict | None:
+    """Inspect web workbench sync health from the Bridge health snapshot (falling back to the tail of ``bridge.log``
+    for an older running Bridge without ``web_sync`` in its snapshot). Returns None when web sync is not configured
+    and absent from the snapshot.
+    """
+    now = time.time() if now is None else float(now)
+    environment = manifest.get('environment') or {}
+    configured = core_web_sync.enabled(environment)
+    snap = health.get('web_sync') if isinstance(health, dict) else None
+    if isinstance(snap, dict) and (snap.get('enabled') is True or isinstance(snap.get('loops'), dict)):
+        source = 'health'
+        loops = snap.get('loops') if isinstance(snap.get('loops'), dict) else {}
+        contract = snap.get('contract')
+    elif configured and manifest.get('state_dir'):
+        source = 'log'
+        loops = web_sync_log_loops(manifest['state_dir'], now)
+        contract = None
+        if not loops:
+            return None
+    else:
+        return None
+
+    order = {name: idx for idx, name in enumerate(WEB_SYNC_CORE_LOOPS)}
+    failing: dict = {}
+    for label in sorted(loops, key=lambda name: (order.get(name, len(order)), str(name))):
+        entry = loops.get(label)
+        if not isinstance(entry, dict):
+            continue
+        failures = entry.get('failures')
+        if not isinstance(failures, int) or isinstance(failures, bool) or failures <= 0:
+            continue
+        raw_since = entry.get('failing_since')
+        failing_since = float(raw_since) if isinstance(raw_since, (int, float)) and not isinstance(raw_since, bool) else None
+        failing_seconds = round(max(0.0, now - failing_since), 1) if failing_since is not None else 0.0
+        if label in WEB_SYNC_CORE_LOOPS:
+            if failures >= WEB_SYNC_FAULT_FAILURES or failing_seconds >= WEB_SYNC_FAULT_SECONDS:
+                level = 'fault'
+            elif failures >= WEB_SYNC_WARN_FAILURES:
+                level = 'note'
+            else:
+                continue
+        elif failures >= WEB_SYNC_FAULT_FAILURES or failing_seconds >= WEB_SYNC_FAULT_SECONDS:
+            level = 'note'
+        else:
+            continue
+        failing[str(label)] = {
+            'failures': failures,
+            'failing_seconds': failing_seconds,
+            'failing_since': failing_since,
+            'last_error': str(entry.get('last_error') or ''),
+            'last_error_at': entry.get('last_error_at'),
+            'last_ok_at': entry.get('last_ok_at'),
+            'level': level,
+        }
+
+    if source == 'log' and not failing:
+        return None
+
+    state_dir = manifest.get('state_dir')
+    log_path = f'{state_dir}/bridge.log' if state_dir else '<状态目录>/bridge.log'
+    problems: list[dict] = []
+    for level, prefix in (('fault', '网页同步持续失败：'), ('note', '网页同步近期出错：')):
+        items = [(name, info) for name, info in failing.items() if info['level'] == level]
+        if not items:
+            continue
+        parts = []
+        server_5xx = False
+        for name, info in items:
+            details = []
+            if info['failing_seconds'] >= 1.0:
+                details.append(f"已持续 {web_sync_duration(info['failing_seconds'])}")
+            if info['last_error']:
+                details.append(info['last_error'])
+                if any(code in info['last_error'] for code in ('http 500', 'http 502', 'http 503')):
+                    server_5xx = True
+            suffix = f"（{'，'.join(details)}）" if details else ''
+            parts.append(f"{name} 连续失败 {info['failures']} 次{suffix}")
+        if level == 'fault':
+            advice = (f"看日志：grep 'web sync' {log_path}；若刚升级过网页应用，请核对数据库迁移是否已执行并发布（见 web/deploy/）"
+                      if server_5xx else
+                      f"看日志：grep 'web sync' {log_path}；检查网页服务状态、网络代理与 web.json 配置")
+        else:
+            advice = f"看日志：grep 'web sync' {log_path}"
+        problems.append({'what': prefix + '；'.join(parts), 'next': advice, 'level': level})
+
+    if any(p['level'] == 'fault' for p in problems):
+        status = 'degraded'
+    elif problems:
+        status = 'warning'
+    else:
+        status = 'ready'
+    result = {'status': status, 'source': source, 'failing': failing, 'problems': problems}
+    if isinstance(contract, int) and not isinstance(contract, bool) and contract > 0:
+        result['contract'] = contract
+    return result
+
+
 def web_selfhost_row(manifest):
     """The self-hosted page's check (service/web_selfhost.py ``check``) for a running service whose manifest has COVEY_WEB_SELFHOST=1;
     None otherwise, so nothing is asked and the report is the same as before. Never makes the service degraded."""
@@ -441,6 +619,8 @@ def diagnose(root, *, check_events=True, probe=False):
             row['devices'] = found
         if (found := web_selfhost_row(manifest)) is not None:
             row['web_selfhost'] = found  # Like devices: said, never makes the service degraded.
+        if (found := web_sync_row(manifest, health)) is not None:
+            row['web_sync'] = found  # Sustained sync failures fail full doctor, never --runtime-only.
         if (found := ledger_row(manifest['state_dir'])) is not None:
             row['owner_ledger'] = found  # 等用户的账 and its 补发: said, never makes the service degraded.
         if (found := agy_row(manifest)) is not None:
@@ -472,9 +652,10 @@ def diagnose(root, *, check_events=True, probe=False):
         services.append(row)
     runtime_ok = manager_ok and bool(services) and all(s['status'] in {'ready', 'stopped'} for s in services)
     stopped_loose = any(s['status'] == 'stopped' and s.get('permission_env') for s in services)
+    web_sync_degraded = any((s.get('web_sync') or {}).get('status') == 'degraded' for s in services)
     boot = boot_report(root)
     report = {'schema_version': 1,
-              'status': 'ready' if runtime_ok and not stopped_loose and boot['status'] == 'ready' else 'degraded',
+              'status': 'ready' if runtime_ok and not stopped_loose and not web_sync_degraded and boot['status'] == 'ready' else 'degraded',
               'runtime_status': 'ready' if runtime_ok else 'degraded',
               'boot': boot, 'manager': manager, 'services': services,
               'model_access': 'probed' if probe else 'not_probed', 'harness_probe': probe_report(run=probe),

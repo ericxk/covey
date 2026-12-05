@@ -480,6 +480,58 @@ class DeployTest(unittest.TestCase):
         self.assertIn('CREATE POLICY "只有主人能看" ON sync_tombstones', self.fake()["sql_calls"][-1])
         self.assertEqual(self.fake()["migrated"], 25)
 
+    def test_pending_migration_not_marked_applied_when_online_publish_fails_and_retries_cleanly(self):
+        os.environ["FAKE_MULTIENV"] = "1"
+        os.environ["FAKE_FAIL"] = "db_migrate"
+        self.out.mkdir(parents=True, exist_ok=True)
+        (self.out / "web-key.txt").write_text("existing-key\n", encoding="utf-8")
+        initial = [p.name for p in deploy.migration_files()][:-1]
+        (self.out / "miaoda-deploy.json").write_text(json.dumps({
+            "app_id": "app_demo01", "adopted": True, "database": True, "schema": True, "env": True, "scope": True,
+            "migrations_applied": initial,
+        }), encoding="utf-8")
+        code, text = self.run_deploy("--yes")
+        self.assertEqual(code, 1, text)
+        self.assertIn("online schema publish timed out", text)
+        state = json.loads((self.out / "miaoda-deploy.json").read_text(encoding="utf-8"))
+        # 发布到 online 失败时不得提前写入 migrations_applied，避免下次重跑永久跳过 online 迁库
+        self.assertEqual(state["migrations_applied"], initial)
+        self.assertEqual(self.fake().get("migrated", 0), 0)
+
+        # 恢复后再跑：幂等重跑未发布迁移并完成 +db-env-migrate，且先迁库到 online 再 +release-create
+        os.environ.pop("FAKE_FAIL", None)
+        before_writes = len(self.writes())
+        code, text = self.run_deploy("--yes")
+        self.assertEqual(code, 0, text)
+        state = json.loads((self.out / "miaoda-deploy.json").read_text(encoding="utf-8"))
+        self.assertEqual(state["migrations_applied"], [p.name for p in deploy.migration_files()])
+        self.assertEqual(self.fake()["migrated"], 25)
+        second_writes = [c.split()[1] for c in self.writes()[before_writes:]]
+        self.assertLess(second_writes.index("+db-execute"), second_writes.index("+db-env-migrate"))
+        self.assertLess(second_writes.index("+db-env-migrate"), second_writes.index("+release-create"))
+
+    def test_dry_run_for_pending_migrations_and_reapply_schema_writes_nothing(self):
+        self.out.mkdir(parents=True, exist_ok=True)
+        initial = [p.name for p in deploy.migration_files()][:-1]
+        state_file = self.out / "miaoda-deploy.json"
+        original_state = json.dumps({
+            "app_id": "app_demo01", "adopted": True, "database": True, "schema": True, "env": True, "scope": True,
+            "migrations_applied": initial,
+        })
+        state_file.write_text(original_state, encoding="utf-8")
+        code, text = self.run_deploy("--dry-run")
+        self.assertEqual(code, 0, text)
+        self.assertEqual(self.writes(), [])
+        self.assertEqual(state_file.read_text(encoding="utf-8"), original_state)
+        self.assertIn("4. 建表：[不执行]", text)
+        self.assertIn(deploy.migration_files()[-1].name, text)
+
+        code, text = self.run_deploy("--dry-run", "--reapply-schema")
+        self.assertEqual(code, 0, text)
+        self.assertEqual(self.writes(), [])
+        self.assertEqual(state_file.read_text(encoding="utf-8"), original_state)
+        self.assertIn("4. 建表：[不执行] 将按 schema.sql 重套", text)
+
     def test_discovers_web_key_txt_in_out_dir_and_rejects_empty_key_or_corrupt_web_json(self):
         self.out.mkdir(parents=True, exist_ok=True)
         key_path = self.out / "web-key.txt"

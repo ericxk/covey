@@ -338,15 +338,58 @@ class WebSync:
         self.touch_marks = {}  # topic id -> (kind, seq, monotonic time) of the operation whose touch is due: its touch logs how long it took.
         self.pace = Pace(runtime.log)  # The quick looks' and the touches' step times, logged once a minute.
         self.down = {}  # thread name -> failures in a row.
+        self.health_lock = threading.Lock()
+        self.loop_health = {}  # thread name -> {failures, failing_since, last_error, last_error_at, last_ok_at}.
         self.images_wait, self.images_down = 0.0, 0  # push_images: no sending before this time; failures in a row.
 
     @property
     def stuck(self) -> dict:
         return self.shared.stuck
 
+    def _publish_health(self) -> None:
+        """Under ``health_lock``: expose bounded per-loop web sync health to the Bridge health snapshot."""
+        with self.contract_lock:
+            contract = self.page_contract
+        self.runtime.web_sync_health = {
+            "enabled": True,
+            "contract": contract,
+            "loops": {name: dict(state) for name, state in sorted(self.loop_health.items())},
+        }
+
+    def note_loop_ok(self, label: str, now: float | None = None) -> None:
+        at = time.time() if now is None else float(now)
+        with self.health_lock:
+            self.loop_health[label] = {
+                "failures": 0,
+                "failing_since": None,
+                "last_error": "",
+                "last_error_at": None,
+                "last_ok_at": at,
+            }
+            self._publish_health()
+
+    def note_loop_error(self, label: str, failed: int, exc: Exception, now: float | None = None) -> None:
+        at = time.time() if now is None else float(now)
+        detail = self.why(exc)
+        err = f"{type(exc).__name__}: {detail}" if detail else type(exc).__name__
+        with self.health_lock:
+            prev = self.loop_health.get(label) or {}
+            prev_since = prev.get("failing_since") if prev.get("failures") else None
+            since = float(prev_since) if isinstance(prev_since, (int, float)) and not isinstance(prev_since, bool) else at
+            self.loop_health[label] = {
+                "failures": int(failed),
+                "failing_since": since,
+                "last_error": err,
+                "last_error_at": at,
+                "last_ok_at": prev.get("last_ok_at"),
+            }
+            self._publish_health()
+
     def threads(self):
         if not web_sync.enabled():
             return ()
+        with self.health_lock:
+            self._publish_health()
         self.warm_home()
         upgrader = self.ops.self_upgrade
         # 版本与更新 (v39): its own thread, only with an upgrader set up (a check fetches two repositories, up to STATUS_SECONDS).
@@ -422,6 +465,7 @@ class WebSync:
                     self.pace.note(label, time.monotonic() - began)
                 if self.down.pop(label, 0):
                     self.runtime.log(f"web sync {label} recovered")
+                self.note_loop_ok(label)
                 wait = 0 if again and got else seconds()
             except Stuck as stuck:
                 left = [each for each in (*left, worker) if each.thread.is_alive()]
@@ -439,6 +483,7 @@ class WebSync:
                 worker, wait = Worker(f"web-{label}-step"), 0
             except Exception as exc:  # noqa: BLE001 - a failing page must not stop anything else
                 failed = self.down[label] = self.down.get(label, 0) + 1
+                self.note_loop_error(label, failed, exc)
                 if failed == 1 or failed % 10 == 0:
                     self.runtime.log(f"web sync {label} failed ({failed}): {type(exc).__name__}: {self.why(exc)}")
                 wait, backing = min(MAX_BACKOFF, 2 ** min(failed, 5)), True
@@ -674,6 +719,11 @@ class WebSync:
             self.page_contract = contract
         # What the next look draws for it: no wait for the next pass's scope (figures and ui blocks, look_rev with them).
         self.shared.page_figures, self.shared.page_ui = self.page_says(web_sync.FIGURES_FROM), self.page_says(web_sync.UI_FROM)
+        health_lock = getattr(self, "health_lock", None)
+        if health_lock is not None:
+            with health_lock:
+                if self.loop_health or getattr(self.runtime, "web_sync_health", None):
+                    self._publish_health()
         self.runtime.log(f"web contract: page reports v{contract} (this Bridge v{web_sync.CONTRACT_VERSION})")
 
     def post_hot(self, collector, sent, ask_ver=0) -> int:

@@ -318,6 +318,131 @@ class HealthTests(unittest.TestCase):
                 self.assertIn(f"service {old['id']}: LARK_BRIDGE_CODEX_SANDBOX=workspace-write is no longer read",
                               err.getvalue())
 
+    def test_doctor_reports_sustained_web_sync_failures_without_blocking_runtime_only(self):
+        from covey.app.health import bridge_snapshot
+        from covey.app.runtime import Runtime
+        from covey.app.web.web_push_client import WebError
+        from covey.app.web.web_sync import WebSync
+        from covey.service import doctor
+        from covey.service.manager import process_identity, register, save
+
+        identity = process_identity(os.getpid())
+        now = 1_795_600_000.0
+        runtime = Runtime(script_path=Path(__file__), log_sink=lambda _: None)
+        env = mock.Mock(state_dir=None)
+        sync = WebSync(runtime, env)
+        for n in range(1, 13):
+            sync.note_loop_error('push', n, WebError('http 500', 500), now=now - 1200 + n * 30)
+            sync.note_loop_error('touch', n, WebError('http 500', 500), now=now - 900 + n * 30)
+        snap = bridge_snapshot(runtime, {})
+        self.assertEqual(snap['web_sync']['loops']['push']['failures'], 12)
+        self.assertEqual(snap['web_sync']['loops']['push']['last_error'], 'WebError: http 500')
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            state = root / 'harness-cli_demo'
+            manifest = register(root, state, [sys.executable, '-c', 'pass'], workdir=root,
+                                environment={'COVEY_WEB_CONFIG': str(state / 'web' / 'web.json')})
+            save(root / 'status' / (service_key(state) + '.json'),
+                 {'process': identity, 'generation': manifest['generation']})
+            live_health = {'process': identity, 'status': 'ready', 'web_sync': snap['web_sync']}
+            with mock.patch.object(doctor, 'manager_health', return_value={'process': identity, 'lag': 0}), \
+                    mock.patch.object(doctor, 'query', return_value=live_health), \
+                    mock.patch.object(doctor, 'boot_report', return_value={'status': 'ready', 'mode': 'systemd-user'}), \
+                    mock.patch.object(doctor.time, 'time', return_value=now):
+                # Full doctor fails (exit 2) and flags web_sync as degraded; --runtime-only stays 0.
+                for argv, want_code in (([], 2), (['--runtime-only'], 0)):
+                    with mock.patch.object(sys, 'argv', ['covey_doctor.py', '--root', str(root), '--skip-events', *argv]), \
+                            mock.patch('sys.stdout', new_callable=io.StringIO) as out:
+                        code = doctor.main()
+                    report = json.loads(out.getvalue())
+                    self.assertEqual(code, want_code)
+                    self.assertEqual(report['runtime_status'], 'ready')
+                    self.assertEqual(report['status'], 'degraded')
+                    ws = report['services'][0]['web_sync']
+                    self.assertEqual(ws['status'], 'degraded')
+                    self.assertEqual(ws['source'], 'health')
+                    self.assertEqual(ws['failing']['push']['failures'], 12)
+                    self.assertEqual(ws['failing']['touch']['failures'], 12)
+                    self.assertEqual(ws['problems'][0]['level'], 'fault')
+                    self.assertIn('http 500', ws['problems'][0]['what'])
+                    self.assertIn('数据库迁移', ws['problems'][0]['next'])
+                    self.assertIn('web/deploy/', ws['problems'][0]['next'])
+
+                # Terminal summary never reports "都正常" while web sync is continuously failing.
+                with mock.patch.object(sys, 'argv', ['covey_doctor.py', '--root', str(root), '--skip-events', '--summary']), \
+                        mock.patch('sys.stdout', new_callable=io.StringIO) as out:
+                    code = doctor.main()
+                summary = out.getvalue()
+                self.assertEqual(code, 2)
+                self.assertNotIn('结论：都正常', summary)
+                self.assertIn('结论：机器人在运行；有 1 项要看', summary)
+                self.assertIn('✗ 网页同步持续失败：push 连续失败 12 次', summary)
+                self.assertIn('touch 连续失败 12 次', summary)
+
+            # Duration threshold (2 failures lasting >= 5 minutes) also triggers fault.
+            slow_row = doctor.web_sync_row(
+                manifest,
+                {'web_sync': {'enabled': True, 'loops': {
+                    'push': {'failures': 2, 'failing_since': now - 360, 'last_error': 'WebError: TimeoutError'},
+                }}},
+                now=now,
+            )
+            self.assertEqual(slow_row['status'], 'degraded')
+            self.assertEqual(slow_row['problems'][0]['level'], 'fault')
+
+            # Low retry count (3-9 failures, < 5 minutes) yields a warning note without marking degraded.
+            warn_row = doctor.web_sync_row(
+                manifest,
+                {'web_sync': {'enabled': True, 'loops': {
+                    'push': {'failures': 4, 'failing_since': now - 40, 'last_error': 'WebError: http 502'},
+                }}},
+                now=now,
+            )
+            self.assertEqual(warn_row['status'], 'warning')
+            self.assertEqual(warn_row['problems'][0]['level'], 'note')
+
+            # Once loops recover, doctor returns ready again.
+            sync.note_loop_ok('push', now=now + 10)
+            sync.note_loop_ok('touch', now=now + 10)
+            ok_row = doctor.web_sync_row(manifest, {'web_sync': bridge_snapshot(runtime, {})['web_sync']}, now=now + 10)
+            self.assertEqual(ok_row['status'], 'ready')
+            self.assertEqual(ok_row['problems'], [])
+
+    def test_doctor_web_sync_log_fallback_detects_older_bridge_and_clears_on_recovery_or_restart(self):
+        from datetime import datetime, timezone
+        from covey.service import doctor
+
+        now = datetime(2026, 12, 6, 6, 10, 0, tzinfo=timezone.utc).timestamp()
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp)
+            manifest = {'state_dir': str(state), 'environment': {'COVEY_WEB_CONFIG': str(state / 'web.json')}}
+            log = state / 'bridge.log'
+            log.write_text(
+                '[2026-12-06T05:02:02.000+00:00] bridge started pid=100 generation=20 release=8832b049\n'
+                '[2026-12-06T05:55:00.000+00:00] web sync push failed (10): WebError: http 500\n'
+                '[2026-12-06T06:06:40.000+00:00] web sync push failed (120): WebError: http 500\n'
+                '[2026-12-06T06:09:11.000+00:00] web sync touch failed (120): WebError: http 500\n',
+                encoding='utf-8',
+            )
+            found = doctor.web_sync_row(manifest, {'status': 'ready'}, now=now)
+            self.assertEqual(found['status'], 'degraded')
+            self.assertEqual(found['source'], 'log')
+            self.assertEqual(found['failing']['push']['failures'], 120)
+            self.assertEqual(found['failing']['touch']['failures'], 120)
+
+            # Recovery clears both channels.
+            with log.open('a', encoding='utf-8') as out:
+                out.write('[2026-12-06T06:09:40.000+00:00] web sync push recovered\n')
+                out.write('[2026-12-06T06:09:41.000+00:00] web sync touch recovered\n')
+            self.assertIsNone(doctor.web_sync_row(manifest, {'status': 'ready'}, now=now))
+
+            # Restart resets prior failures so stale pre-restart errors never false-alarm.
+            with log.open('a', encoding='utf-8') as out:
+                out.write('[2026-12-06T06:09:45.000+00:00] web sync push failed (50): WebError: http 500\n')
+                out.write('[2026-12-06T06:09:50.000+00:00] bridge started pid=200 generation=21 release=9999aaaa\n')
+            self.assertIsNone(doctor.web_sync_row(manifest, {'status': 'ready'}, now=now))
+
 
 if __name__ == '__main__':
     unittest.main()

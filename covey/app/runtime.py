@@ -213,8 +213,8 @@ class Runtime:
       the Bridge from them. ``runner``: inside a task runner, its link to the Bridge
       (app.detached.RunnerLink); ``in_runner`` says whether there is one.
     - ``adopted_keys``: jobs whose live task runner survived a restart.
-    - ``connection_health`` / ``availability_health``: the latest samples of the
-      connection and model-access watchers, reported by the health endpoint.
+    - ``connection_health`` / ``availability_health`` / ``web_sync_health``: the latest samples of the
+      connection, model-access and web-sync watchers, reported by the health endpoint.
     - ``sources``: the owner's messages read back for a recall or an edit (core/source_book.py, app/steer/source_watch.py).
     """
 
@@ -232,6 +232,7 @@ class Runtime:
         self.adopted_keys: frozenset | set = frozenset()
         self.connection_health: dict = {}
         self.availability_health: dict = {}
+        self.web_sync_health: dict = {}
         self.job_ended: list = []
         self.card_queues: list = []
         self.sources = SourceBook()
