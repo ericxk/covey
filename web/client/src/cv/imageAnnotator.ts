@@ -1,5 +1,5 @@
 /**
- * 网页端截屏与发送前裁切/标注/打码的纯逻辑层（不依赖 React，单测可直接导入验证）。
+ * 图片发送前裁切、画框、箭头、涂鸦、马赛克与文字标注的纯逻辑层（不依赖 React，单测可直接导入验证）。
  */
 
 export interface Rect {
@@ -14,7 +14,7 @@ export interface Point {
   y: number;
 }
 
-export type CaptureTool = 'crop' | 'rect' | 'arrow' | 'pen' | 'mosaic' | 'text';
+export type AnnotateTool = 'crop' | 'rect' | 'arrow' | 'pen' | 'mosaic' | 'text';
 export type ResizeHandle = 'nw' | 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w';
 
 export type Annotation =
@@ -24,13 +24,8 @@ export type Annotation =
   | { id: string; tool: 'mosaic'; rect: Rect; block: number }
   | { id: string; tool: 'text'; at: Point; text: string; color: string; size: number };
 
-export const CAPTURE_COLORS = ['#ef4444', '#f59e0b', '#22c55e', '#2563eb', '#111318', '#ffffff'] as const;
-export const CAPTURE_SIZES = [2, 4, 7] as const;
-
-export function canScreenCapture(): boolean {
-  return typeof navigator !== 'undefined'
-    && typeof navigator.mediaDevices?.getDisplayMedia === 'function';
-}
+export const ANNOTATE_COLORS = ['#ef4444', '#f59e0b', '#22c55e', '#2563eb', '#111318', '#ffffff'] as const;
+export const ANNOTATE_SIZES = [2, 4, 7] as const;
 
 export function normalizeRect(x1: number, y1: number, x2: number, y2: number): Rect {
   const x = Math.min(x1, x2);
@@ -39,11 +34,30 @@ export function normalizeRect(x1: number, y1: number, x2: number, y2: number): R
 }
 
 export function clampRect(r: Rect, maxW: number, maxH: number, minSide = 8): Rect {
-  const w = Math.max(minSide, Math.min(Math.round(r.w), maxW));
-  const h = Math.max(minSide, Math.min(Math.round(r.h), maxH));
-  const x = Math.max(0, Math.min(Math.round(r.x), Math.max(0, maxW - w)));
-  const y = Math.max(0, Math.min(Math.round(r.y), Math.max(0, maxH - h)));
+  const safeMaxW = Math.max(1, Math.round(maxW));
+  const safeMaxH = Math.max(1, Math.round(maxH));
+  const minW = Math.min(minSide, safeMaxW);
+  const minH = Math.min(minSide, safeMaxH);
+  const w = Math.max(minW, Math.min(Math.round(r.w), safeMaxW));
+  const h = Math.max(minH, Math.min(Math.round(r.h), safeMaxH));
+  const x = Math.max(0, Math.min(Math.round(r.x), Math.max(0, safeMaxW - w)));
+  const y = Math.max(0, Math.min(Math.round(r.y), Math.max(0, safeMaxH - h)));
   return { x, y, w, h };
+}
+
+/** 按容器可用宽高计算画布等比缩放尺寸（不放大超原图，避免竖图溢出或坐标系错位） */
+export function fitCanvasBox(imgW: number, imgH: number, stageW: number, stageH: number): { w: number; h: number } {
+  if (imgW <= 0 || imgH <= 0) return { w: 0, h: 0 };
+  if (stageW <= 0 || stageH <= 0) return { w: imgW, h: imgH };
+  const scale = Math.min(1, stageW / imgW, stageH / imgH);
+  return {
+    w: Math.max(1, Math.floor(imgW * scale)),
+    h: Math.max(1, Math.floor(imgH * scale)),
+  };
+}
+
+export function isFullCrop(r: Rect, imgW: number, imgH: number): boolean {
+  return r.x === 0 && r.y === 0 && r.w === imgW && r.h === imgH;
 }
 
 export function moveRect(r: Rect, dx: number, dy: number, maxW: number, maxH: number): Rect {
@@ -94,9 +108,16 @@ export function pointInRect(r: Rect, px: number, py: number): boolean {
   return px >= r.x && px <= r.x + r.w && py >= r.y && py <= r.y + r.h;
 }
 
-export function formatShotName(now: Date = new Date()): string {
+export function formatAnnotatedName(now: Date = new Date(), ext: 'png' | 'jpg' = 'png'): string {
   const pad = (n: number): string => String(n).padStart(2, '0');
-  return `截图-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}.png`;
+  return `标注图-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}.${ext}`;
+}
+
+export function annotatedFileName(filename: string | undefined, ext: 'png' | 'jpg', now: Date = new Date()): string {
+  if (filename && /\.(png|jpe?g|webp|gif|bmp)$/iu.test(filename)) {
+    return filename.replace(/\.[^.]+$/u, `.${ext}`);
+  }
+  return formatAnnotatedName(now, ext);
 }
 
 export interface MosaicCell {
@@ -212,46 +233,4 @@ export function drawAnnotation(
     });
   }
   ctx.restore();
-}
-
-/** 通过浏览器 Screen Capture API 抓一帧高清静态图，立刻释放共享轨道 */
-export async function captureScreenFrame(): Promise<{ url: string; width: number; height: number; cleanup: () => void }> {
-  if (!canScreenCapture()) {
-    throw new Error('当前浏览器或内嵌容器不支持网页直接截屏，可用系统或飞书快捷键截屏后 Ctrl/⌘+V 粘贴');
-  }
-  const stream = await navigator.mediaDevices.getDisplayMedia({
-    video: { displaySurface: 'monitor' } as MediaTrackConstraints,
-    audio: false,
-  });
-  const video = document.createElement('video');
-  video.muted = true;
-  video.playsInline = true;
-  video.srcObject = stream;
-  try {
-    await new Promise<void>((resolve, reject) => {
-      const onReady = (): void => resolve();
-      video.onloadedmetadata = () => {
-        void video.play().then(onReady).catch(reject);
-      };
-      video.onerror = () => reject(new Error('无法读取屏幕画面'));
-    });
-    // 等待浏览器合成一帧有效像素
-    await new Promise<void>((r) => window.requestAnimationFrame(() => window.requestAnimationFrame(() => r())));
-    const width = video.videoWidth || 1280;
-    const height = video.videoHeight || 720;
-    const canvas = document.createElement('canvas');
-    canvas.width = width;
-    canvas.height = height;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) throw new Error('浏览器画布初始化失败');
-    ctx.drawImage(video, 0, 0, width, height);
-    const blob = await new Promise<Blob>((resolve, reject) => {
-      canvas.toBlob((b) => (b ? resolve(b) : reject(new Error('截屏导出失败'))), 'image/png');
-    });
-    const url = URL.createObjectURL(blob);
-    return { url, width, height, cleanup: () => URL.revokeObjectURL(url) };
-  } finally {
-    stream.getTracks().forEach((track) => track.stop());
-    video.srcObject = null;
-  }
 }

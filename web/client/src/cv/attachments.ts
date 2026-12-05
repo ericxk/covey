@@ -201,7 +201,7 @@ export function useAttachments(conv: string): {
   );
   const add = (list: FileList | File[]): string => {
     const files: File[] = Array.from(list);
-    const room: number = UPLOAD_MAX_FILES - items.length;
+    const room: number = UPLOAD_MAX_FILES - getAttachments(conv).length;
     const notes: string[] = [];
     if (files.length > room) notes.push(`一句话最多 ${UPLOAD_MAX_FILES} 个附件，多的没加`);
     const next: Attachment[] = [];
@@ -231,7 +231,7 @@ export function useAttachments(conv: string): {
   };
   const retry = (key: string): void => {
     const f: File | undefined = blobs.get(key);
-    const a: Attachment | undefined = items.find((x: Attachment) => x.key === key);
+    const a: Attachment | undefined = getAttachments(conv).find((x: Attachment) => x.key === key);
     if (f && a) void upload(conv, key, f, a.name);
   };
   const clear = (): void => {

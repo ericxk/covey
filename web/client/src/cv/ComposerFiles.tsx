@@ -1,13 +1,14 @@
-/** 输入框的附件小卡、截屏与发送前标注钩子（从 Composer.tsx 搬出来，T1171）。 */
-import React, { Suspense, useRef, useState } from 'react';
+/** 输入框的附件小卡与发送前图片标注钩子（从 Composer.tsx 拆出）。 */
+import React, { Suspense, useEffect, useRef, useState } from 'react';
 import { FileText, Pencil, RotateCw, X } from 'lucide-react';
+import { ErrorBoundary } from 'react-error-boundary';
 import { toast } from 'sonner';
+import { UPLOAD_MAX_BYTES } from '@shared/api.interface';
 import { blobOf, useAttachments, type Attachment } from './attachments';
 import { fmtSize } from './composerText';
 import { DraftLightbox } from './DraftLightbox';
-import { canScreenCapture, captureScreenFrame } from './screenCapture';
 
-const ScreenCaptureLazy = React.lazy(() => import('./ScreenCapture').then((m) => ({ default: m.ScreenCapture })));
+const ImageAnnotatorLazy = React.lazy(() => import('./ImageAnnotator').then((m) => ({ default: m.ImageAnnotator })));
 
 /** 一个附件小卡：图片缩略图、文件图标 + 名字 + 大小；传的时候有进度，失败能重试，图片能裁切标注，随时能删 */
 const Chip: React.FC<{ a: Attachment; onRemove: () => void; onRetry: () => void; onOpen: () => void; onEdit?: () => void }> = ({ a, onRemove, onRetry, onOpen, onEdit }) => (
@@ -39,14 +40,24 @@ const Chip: React.FC<{ a: Attachment; onRemove: () => void; onRetry: () => void;
 );
 
 /**
- * 输入框的附件（从 Composer.tsx 搬出来，T1171）：加号选文件、粘贴图片、把文件拖进来，附件小卡和点开看大图；
- * 开新话题、答题时不带附件（noFiles 是那一句说明）。
+ * 输入框的附件钩子：加号选文件、粘贴图片、拖入文件，以及附件小卡、看大图和发送前图片标注；
+ * 答题时不带附件（noFiles 是对应说明）。
  */
 export function useComposerFiles({ att, noFiles }: { att: ReturnType<typeof useAttachments>; noFiles: string }) {
   const [drag, setDrag] = useState<boolean>(false);
   const [viewing, setViewing] = useState<number | null>(null);
-  const [editing, setEditing] = useState<{ url: string; name?: string; replaceKey?: string; fullSelect: boolean; cleanup: () => void } | null>(null);
+  const [editing, setEditing] = useState<{ url: string; name: string; replaceKey: string; cleanup: () => void } | null>(null);
+  const editingCleanupRef = useRef<(() => void) | null>(null);
   const pick = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    editingCleanupRef.current = editing?.cleanup ?? null;
+  }, [editing]);
+
+  useEffect(() => () => {
+    editingCleanupRef.current?.();
+  }, []);
+
   const addFiles = (list: FileList | File[] | null | undefined): void => {
     if (!list || !Array.from(list).length) return;
     if (noFiles) {
@@ -62,32 +73,21 @@ export function useComposerFiles({ att, noFiles }: { att: ReturnType<typeof useA
       return null;
     });
   };
-  const startCapture = async (): Promise<void> => {
+  const editImageChip = (a: Attachment): void => {
     if (noFiles) {
       toast.message(noFiles);
       return;
     }
-    if (!canScreenCapture()) {
-      toast.message('当前浏览器或内嵌容器不支持网页直接截屏，可用系统或飞书快捷键截屏后粘贴（粘贴后可点铅笔标注）');
-      return;
-    }
-    try {
-      const frame = await captureScreenFrame();
-      setEditing({ url: frame.url, fullSelect: false, cleanup: frame.cleanup });
-    } catch (e: unknown) {
-      const err = e as { name?: string; message?: string };
-      if (err?.name === 'AbortError' || err?.name === 'NotAllowedError') return;
-      toast.message(err?.message || '当前环境不支持网页直接截屏，可截屏后按 Ctrl/⌘+V 粘贴');
-    }
-  };
-  const editImageChip = (a: Attachment): void => {
     const f: File | undefined = blobOf(a.key);
     if (!f) {
-      toast.message('页面已刷新，原图不可编辑；重新粘贴即可裁切标注');
+      toast.message('页面已刷新，原图不可编辑；重新粘贴或上传即可裁切标注');
       return;
     }
     const url = URL.createObjectURL(f);
-    setEditing({ url, name: a.name, replaceKey: a.key, fullSelect: true, cleanup: () => URL.revokeObjectURL(url) });
+    setEditing((cur) => {
+      cur?.cleanup();
+      return { url, name: a.name, replaceKey: a.key, cleanup: () => URL.revokeObjectURL(url) };
+    });
   };
   const onPaste = (e: React.ClipboardEvent<HTMLTextAreaElement>): void => {
     const files: File[] = Array.from(e.clipboardData?.files ?? []);
@@ -137,27 +137,47 @@ export function useComposerFiles({ att, noFiles }: { att: ReturnType<typeof useA
               onRemove={() => att.remove(a.key)}
               onRetry={() => att.retry(a.key)}
               onOpen={() => openChip(a)}
-              onEdit={a.image && blobOf(a.key) ? () => editImageChip(a) : undefined}
+              onEdit={!noFiles && a.image && blobOf(a.key) ? () => editImageChip(a) : undefined}
             />
           ))}
           {viewing !== null && images[viewing] ? <DraftLightbox items={images} at={viewing} onAt={setViewing} onClose={() => setViewing(null)} /> : null}
         </div>
       ) : null}
       {editing ? (
-        <Suspense fallback={null}>
-          <ScreenCaptureLazy
-            imageUrl={editing.url}
-            filename={editing.name}
-            initialFullSelect={editing.fullSelect}
-            onCancel={closeEditing}
-            onConfirm={(file: File) => {
-              const oldKey = editing.replaceKey;
-              closeEditing();
-              if (oldKey) att.remove(oldKey);
-              addFiles([file]);
-            }}
-          />
-        </Suspense>
+        <ErrorBoundary
+          fallback={null}
+          onError={() => {
+            closeEditing();
+            toast.message('图片标注组件加载失败，请刷新页面后重试');
+          }}
+        >
+          <Suspense fallback={null}>
+            <ImageAnnotatorLazy
+              imageUrl={editing.url}
+              filename={editing.name}
+              onCancel={closeEditing}
+              onConfirm={(file: File) => {
+                if (noFiles) {
+                  closeEditing();
+                  toast.message(noFiles);
+                  return;
+                }
+                if (!file.size || file.size > UPLOAD_MAX_BYTES) {
+                  toast.message(
+                    file.size > UPLOAD_MAX_BYTES
+                      ? `标注后的图片超过 ${UPLOAD_MAX_BYTES / 1024 / 1024} MB 上限，已保留原图；可先裁切缩小后再保存`
+                      : '标注导出为空文件，已保留原图',
+                  );
+                  return;
+                }
+                const oldKey = editing.replaceKey;
+                closeEditing();
+                att.remove(oldKey);
+                addFiles([file]);
+              }}
+            />
+          </Suspense>
+        </ErrorBoundary>
       ) : null}
     </>
   ) : null;
@@ -173,5 +193,5 @@ export function useComposerFiles({ att, noFiles }: { att: ReturnType<typeof useA
       }}
     />
   );
-  return { drag, pick, addFiles, onPaste, dropProps, chips, fileInput, startCapture };
+  return { drag, pick, addFiles, onPaste, dropProps, chips, fileInput };
 }

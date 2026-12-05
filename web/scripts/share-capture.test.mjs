@@ -1,17 +1,24 @@
-// 网页截屏标注、长图/文档/网页分享纯逻辑与 XSS 安全防护单测。
+// 发送前图片标注、长图/文档/网页分享纯逻辑与 XSS 安全防护单测。
 // 跑：npm run test:share-capture
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { existsSync, readFileSync } from 'node:fs';
 import {
+  ANNOTATE_COLORS,
+  ANNOTATE_SIZES,
+  annotatedFileName,
   clampRect,
-  formatShotName,
+  drawAnnotation,
+  fitCanvasBox,
+  formatAnnotatedName,
   hitHandle,
+  isFullCrop,
   mosaicCells,
   moveRect,
   normalizeRect,
   pointInRect,
   resizeRect,
-} from '../client/src/cv/screenCapture.ts';
+} from '../client/src/cv/imageAnnotator.ts';
 import {
   escapeHtml,
   isSafeShareImageUrl,
@@ -29,10 +36,20 @@ import {
   selectableLeadProjects,
 } from '../client/src/cv/shareFormat.ts';
 
-test('截屏几何：选区规整、裁剪、拖拽、8 方向缩放命中与马赛克网格', () => {
+const readCv = (name) => readFileSync(new URL(`../client/src/cv/${name}`, import.meta.url), 'utf8');
+
+test('图片标注几何与画布适配：选区规整、超小图钳制、8 方向缩放、画布缩放与马赛克网格', () => {
   assert.deepEqual(normalizeRect(100, 80, 20, 10), { x: 20, y: 10, w: 80, h: 70 });
   assert.deepEqual(clampRect({ x: -10, y: 50, w: 120, h: 90 }, 100, 100), { x: 0, y: 10, w: 100, h: 90 });
+  assert.deepEqual(clampRect({ x: 2, y: 2, w: 3, h: 3 }, 4, 4, 8), { x: 0, y: 0, w: 4, h: 4 }, '图片小于最小边时不超过原图尺寸');
   assert.deepEqual(moveRect({ x: 10, y: 20, w: 40, h: 30 }, 80, 90, 100, 100), { x: 60, y: 70, w: 40, h: 30 });
+  assert.equal(isFullCrop({ x: 0, y: 0, w: 200, h: 100 }, 200, 100), true);
+  assert.equal(isFullCrop({ x: 10, y: 0, w: 190, h: 100 }, 200, 100), false);
+
+  // 画布等比适配：小图不放大，竖图按容器高收紧
+  assert.deepEqual(fitCanvasBox(300, 200, 800, 600), { w: 300, h: 200 });
+  assert.deepEqual(fitCanvasBox(400, 1000, 350, 400), { w: 160, h: 400 });
+  assert.deepEqual(fitCanvasBox(1000, 500, 400, 500), { w: 400, h: 200 });
 
   const box = { x: 40, y: 50, w: 100, h: 80 };
   assert.equal(hitHandle(box, 41, 51), 'nw');
@@ -46,7 +63,81 @@ test('截屏几何：选区规整、裁剪、拖拽、8 方向缩放命中与马
 
   const cells = mosaicCells({ x: 10, y: 10, w: 25, h: 25 }, 10, 100, 100);
   assert.equal(cells.length, 9);
-  assert.match(formatShotName(new Date('2026-12-05T15:30:45Z')), /^截图-\d{6}\.png$/u);
+  assert.ok(ANNOTATE_COLORS.length >= 6 && ANNOTATE_SIZES.length >= 3);
+  const sampleDate = new Date('2026-12-05T15:30:45Z');
+  assert.match(formatAnnotatedName(sampleDate), /^标注图-\d{6}\.png$/u);
+  assert.equal(annotatedFileName('photo.jpeg', 'jpg', sampleDate), 'photo.jpg');
+  assert.equal(annotatedFileName('demo.png', 'png', sampleDate), 'demo.png');
+  assert.match(annotatedFileName('noext', 'jpg', sampleDate), /^标注图-\d{6}\.jpg$/u);
+});
+
+test('图片标注绘制纯函数：裁切坐标偏移与马赛克无像素降级渲染', () => {
+  const ops = [];
+  const ctx = {
+    strokeStyle: '',
+    fillStyle: '',
+    lineCap: '',
+    lineJoin: '',
+    lineWidth: 0,
+    font: '',
+    textBaseline: '',
+    save: () => ops.push(['save']),
+    restore: () => ops.push(['restore']),
+    strokeRect: (x, y, w, h) => ops.push(['strokeRect', x, y, w, h]),
+    fillRect: (x, y, w, h) => ops.push(['fillRect', x, y, w, h, ctx.fillStyle]),
+    beginPath: () => ops.push(['beginPath']),
+    moveTo: (x, y) => ops.push(['moveTo', x, y]),
+    lineTo: (x, y) => ops.push(['lineTo', x, y]),
+    closePath: () => ops.push(['closePath']),
+    stroke: () => ops.push(['stroke']),
+    fill: () => ops.push(['fill']),
+    strokeText: (t, x, y) => ops.push(['strokeText', t, x, y]),
+    fillText: (t, x, y) => ops.push(['fillText', t, x, y]),
+  };
+
+  drawAnnotation(ctx, { id: 'r1', tool: 'rect', rect: { x: 50, y: 60, w: 30, h: 20 }, color: '#ef4444', size: 4 }, null, 10, 20);
+  assert.deepEqual(ops.find((o) => o[0] === 'strokeRect'), ['strokeRect', 40, 40, 30, 20]);
+
+  ops.length = 0;
+  drawAnnotation(ctx, { id: 'm1', tool: 'mosaic', rect: { x: 20, y: 20, w: 12, h: 12 }, block: 12 }, null, 5, 5);
+  assert.deepEqual(ops.find((o) => o[0] === 'fillRect'), ['fillRect', 15, 15, 12, 12, '#888888']);
+
+  ops.length = 0;
+  drawAnnotation(ctx, { id: 't1', tool: 'text', at: { x: 40, y: 50 }, text: '说明', color: '#ef4444', size: 4 }, null, 10, 15);
+  assert.deepEqual(ops.find((o) => o[0] === 'fillText'), ['fillText', '说明', 30, 35]);
+});
+
+test('输入框已移除网页截屏入口，完整保留粘贴/上传图片后的发送前标注与边界防护', () => {
+  const composer = readCv('Composer.tsx');
+  const files = readCv('ComposerFiles.tsx');
+  const annotator = readCv('ImageAnnotator.tsx');
+  const logic = readCv('imageAnnotator.ts');
+  const attachments = readCv('attachments.ts');
+
+  for (const oldName of ['ScreenCapture.tsx', 'screenCapture.ts', 'screenCapture.css']) {
+    assert.equal(existsSync(new URL(`../client/src/cv/${oldName}`, import.meta.url)), false, `旧截屏文件应已清理：${oldName}`);
+  }
+  for (const [label, src] of [['Composer.tsx', composer], ['ComposerFiles.tsx', files], ['ImageAnnotator.tsx', annotator], ['imageAnnotator.ts', logic]]) {
+    assert.doesNotMatch(src, /getDisplayMedia|captureScreenFrame|canScreenCapture|startCapture|截屏并标注/u, `${label} 不应残留网页截屏实现或入口`);
+  }
+  assert.doesNotMatch(composer, /\bScissors\b/u, 'Composer.tsx 不再引入剪刀截屏图标');
+
+  assert.match(files, /ImageAnnotatorLazy/u, 'ComposerFiles.tsx 保留图片标注弹层懒加载');
+  assert.match(files, /<ErrorBoundary/u, '懒加载标注弹层包有 ErrorBoundary 防整页崩溃');
+  assert.match(files, /onEdit=\{!noFiles && a\.image && blobOf\(a\.key\)/u, '非答题态图片附件小卡保留发送前标注按钮');
+  assert.match(files, /UPLOAD_MAX_BYTES/u, '替换附件前校验文件大小避免先删后拒丢原图');
+  assert.match(attachments, /UPLOAD_MAX_FILES - getAttachments\(conv\)\.length/u, '附件替换读取实时列表长度而非旧闭包');
+
+  assert.match(annotator, /aria-label="图片标注"/u, '标注弹层文案贴合图片标注场景');
+  assert.match(annotator, /useState<AnnotateTool>\('rect'\)/u, '默认进入画框标注模式');
+  assert.match(annotator, /setCrop\(\{ x: 0, y: 0, w, h \}\)/u, '默认选中整图');
+  assert.match(annotator, /window\.addEventListener\('keydown', onKey, true\)/u, '捕获阶段拦 Esc 防穿透收回底层放大框');
+  assert.match(annotator, /keyCode === 229/u, '兼容 Safari 与飞书内置浏览器中文输入法组字回车');
+  assert.match(annotator, /onPointerCancel=\{onPointerCancel\}/u, '处理触屏中断清理草稿状态');
+  assert.match(annotator, /exportCanvasBlob\(out, 'image\/jpeg'/u, 'PNG 超 20 MB 自动回退 JPEG 压缩');
+  for (const toolId of ["'crop'", "'rect'", "'arrow'", "'pen'", "'mosaic'", "'text'"]) {
+    assert.ok(annotator.includes(`id: ${toolId}`), `保留标注工具 ${toolId}`);
+  }
 });
 
 test('网页分享渲染器：严格转义 XSS、过滤危险协议与图片、支持代码块/表格/折叠块与 nonce', () => {
@@ -172,11 +263,11 @@ test('分享与转发格式化：去重图片、筛选可用负责人并构造�
   const projects = [
     { key: 'p-cancel', title: '已取消专项', status: '已取消', lead_topic_key: 'l0', updated_at: 500 },
     { key: 'p-nolead', title: '无负责人', status: '在做', updated_at: 400 },
-    { key: 'p-run', title: '前端优化', goal: '截屏工具', status: '在做', lead_topic_key: 'l1', updated_at: 200 },
+    { key: 'p-run', title: '前端优化', goal: '图片标注工具', status: '在做', lead_topic_key: 'l1', updated_at: 200 },
     { key: 'p-wait', title: '后端网关', goal: '鉴权', status: '等你', lead_topic_key: 'l2', updated_at: 100 },
   ];
   assert.deepEqual(selectableLeadProjects(projects).map((p) => p.key), ['p-wait', 'p-run']);
-  assert.deepEqual(selectableLeadProjects(projects, '截屏').map((p) => p.key), ['p-run']);
+  assert.deepEqual(selectableLeadProjects(projects, '标注').map((p) => p.key), ['p-run']);
   assert.equal(defaultShareTitle('大厅', [round]), '请排查这张报错截图');
 });
 
