@@ -2360,6 +2360,28 @@ class ExtrasTest(WebCase):
         self.assertEqual(ended["status"], "stopped")
         self.assertNotIn("failure", ended)
 
+    def test_group_member_and_unknown_cancelled_turns_read_failed_matching_topic_tone(self):
+        self.topic(status="cancelled", lines=(("user", "改一下"), ("assistant", "做到一半")))
+        write_job(self.state, f"k-{TOPIC[:4]}", message_id="m改一下", status_message="群成员停下了任务",
+                  cancel_requested_by="member", cancel_requested_by_id="ou_mem",
+                  timings={"backend_started": T0 - 60})
+        self.sync.push_once(T0)
+        topic_item = next(item["data"] for item in self.web.items("topic") if item["key"] == TOPIC)
+        turn_item = self.web.items("turn")[-1]["data"]
+        self.assertEqual(topic_item["tone"], "stopped")
+        self.assertEqual(turn_item["status"], "failed")
+        self.assertIn("群里有人停下了这一轮", turn_item["failure"]["title"])
+
+        # Legacy cancelled running turn without cancel_requested_by: topic tone is stopped, turn is failed (not manual stopped).
+        write_job(self.state, f"k-{TOPIC[:4]}", cancel_requested_by="", cancel_requested_by_id="")
+        self.sync.collector.touch(TOPIC)
+        self.sync.push_once(T0 + 1)
+        topic_legacy = [item["data"] for item in self.web.items("topic") if item["key"] == TOPIC][-1]
+        turn_legacy = self.web.items("turn")[-1]["data"]
+        self.assertEqual(topic_legacy["tone"], "stopped")
+        self.assertEqual(turn_legacy["status"], "failed")
+        self.assertNotIn("failure", turn_legacy)
+
     def test_a_continued_turn_is_not_running_and_an_unknown_status_is_idle(self):
         """2026-11-18: T75 (its last turn ``continued`` on 10-22) showed 在做 on the page for a month; so did a waiting_workspace task."""
         self.topic()

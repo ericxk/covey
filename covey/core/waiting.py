@@ -7,6 +7,7 @@ owner ledger, stale closer, project views, schedules, and collaboration checks.
 from __future__ import annotations
 
 import dataclasses
+from datetime import datetime
 from typing import Any, Callable, Iterable, Mapping
 
 from covey.core import triage
@@ -155,6 +156,15 @@ def _timestamp(record: Mapping[str, Any], *fields: str) -> float:
         value = record.get(name)
         if isinstance(value, (int, float)) and not isinstance(value, bool):
             return float(value)
+        if isinstance(value, str):
+            raw = value.strip()
+            if not raw:
+                continue
+            try:
+                dt = datetime.fromisoformat(raw[:-1] + "+00:00" if raw.endswith("Z") else raw)
+                return dt.timestamp()
+            except ValueError:
+                continue
     return 0.0
 
 
@@ -302,6 +312,7 @@ def waiting_on(
         picked_job = _newest_job(plain_wait_jobs)
         party, kind = OWNER, KIND_PLAIN_WAIT
         since = _timestamp(picked_job, "updated_at", "created_at")
+        card = str(picked_job.get("card_message_id") or "")
 
     only_set_aside = party == NONE and bool(set_aside_jobs)
     return TopicWait(

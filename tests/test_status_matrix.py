@@ -321,12 +321,45 @@ class StateMachineConcurrencyTest(unittest.TestCase):
     """Concurrency & invariant edge cases backed by unified waiting_on() and locked dispatch recheck."""
 
     def test_illegal_transition_must_not_pollute_business_fields_batch2(self):
-        # Batch 2 state-machine line: merge_job_record currently reverts status/status_message on illegal
-        # transitions but still writes unrelated business fields (e.g. delivery_ok=True onto a cancelled job).
-        current = {"status": "cancelled", "status_message": "已停止", "delivery_ok": False}
-        merged = merge_job_record(current, {"status": "waiting_user", "status_message": "wait", "delivery_ok": True})
+        # Illegal transitions must revert status-bound fields (status, status_message, delivery_ok),
+        # log a warning, and still preserve unrelated business fields in the same write.
+        current = {"key": "k_cancel", "status": "cancelled", "status_message": "已停止", "delivery_ok": False}
+        with self.assertLogs("covey.core.statuses", level="WARNING") as cm:
+            merged = merge_job_record(
+                current,
+                {
+                    "status": "waiting_user",
+                    "status_message": "wait",
+                    "delivery_ok": True,
+                    "memory_notes": ["记下一条结论"],
+                    "card_update_failures": 2,
+                },
+            )
         self.assertEqual(merged["status"], "cancelled")
+        self.assertEqual(merged["status_message"], "已停止")
         self.assertIs(merged["delivery_ok"], False)
+        self.assertEqual(merged["memory_notes"], ["记下一条结论"])
+        self.assertEqual(merged["card_update_failures"], 2)
+        self.assertTrue(any("rejected illegal job transition" in msg and "k_cancel" in msg for msg in cm.output))
+
+        # upsert_job_record also rejects non-terminal illegal transitions without corrupting timings while keeping unrelated fields.
+        with tempfile.TemporaryDirectory() as tmp:
+            state_dir = Path(tmp)
+            upsert_job_record(state_dir, "k_ws", status="waiting_workspace", timings={"received": 10.0})
+            with self.assertLogs("covey.core.statuses", level="WARNING"):
+                after = upsert_job_record(
+                    state_dir,
+                    "k_ws",
+                    status="done",
+                    status_message="bad jump",
+                    delivery_ok=True,
+                    timings={"delivered": 20.0},
+                    memory_notes=["保留业务字段"],
+                )
+            self.assertEqual(after["status"], "waiting_workspace")
+            self.assertNotIn("delivery_ok", after)
+            self.assertNotIn("delivered", after.get("timings", {}))
+            self.assertEqual(after["memory_notes"], ["保留业务字段"])
 
     def test_set_aside_restore_before_dispatch_must_block_queued_job_batch2(self):
         # Batch 2 state-machine line (waiting_on() + locked recheck in JobDispatch):

@@ -11,14 +11,25 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
+try:
+    from support.records import state_dir as _support_state_dir
+except ModuleNotFoundError:
+    try:
+        from tests.support.records import state_dir as _support_state_dir
+    except ImportError:
+        raise
+
 from covey.app.collab import collab_checks
 from covey.app.panels import owner_ledger, schedules
 from covey.app.project import dispatch_cards, project_lead, project_loop, tidy_facts
-from covey.app.questions.questions import Questions
+from covey.app.questions.questions import Questions, _topic_lock_for
 from covey.app.turns import detached
 from covey.app.turns.job_dispatch import JobDispatch
+from covey.app.web.web_collect import Collector, unasked
+from covey.app.web.web_ops import Ops
 from covey.core import board_read, projects, scheduler as scheduler_mod, store, waiting
 from covey.core.jobs import BridgeReplyJob, job_key, settle_ended_job_questions, upsert_job_record
+from covey.core.locks import topic_lock
 from covey.core.state import write_json
 from covey.core.statuses import merge_job_record
 from covey.core.store import directory_store, invalidate_directory
@@ -479,6 +490,85 @@ class ReceiptWakeCleanupTest(unittest.TestCase):
                 detached.finish_detached(gateway, app, job, ctx, rdir)
             self.assertFalse(detached.end_path(state, "om_end").exists())
             self.assertTrue(any("after_job" in line for line in logs))
+
+    def test_plain_wait_aligned_across_waiting_on_board_waits_and_web_tone(self):
+        state = Path(_support_state_dir(self))
+        chat, topic = "oc_plain", "t_plain"
+        now = 1796500000.0
+        key = job_key("om_pw1", 21)
+        upsert_job_record(
+            state, key, job_id=21, message_id="om_pw1", chat_id=chat, topic_id=topic,
+            status="waiting_user", card_message_id="om_card_pw", updated_at="2026-12-06T04:00:00Z",
+        )
+        job = json.loads((state / "jobs" / f"{key}.json").read_text(encoding="utf-8"))
+        # waiting_on parses ISO timestamp and exposes card_message_id for plain_wait.
+        w = waiting.waiting_on([job], [])
+        self.assertEqual((w.party, w.kind, w.waiting_owner, w.card), (waiting.OWNER, waiting.KIND_PLAIN_WAIT, True, "om_card_pw"))
+        self.assertGreater(w.since, 0.0)
+        # Web Collector.tone and unasked align with waiting_on: plain_wait reads waiting, not running.
+        self.assertFalse(unasked(job, []))
+        self.assertEqual(Collector.tone([job], job, [], False, None), "waiting")
+        # board_read.waits also counts plain_wait.
+        waits = board_read.waits(state, chat, now)
+        self.assertIn(topic, [item.topic for item in waits.all])
+        picked = next(item for item in waits.all if item.topic == topic)
+        self.assertEqual((picked.kind, picked.card), (waiting.KIND_PLAIN_WAIT, "om_card_pw"))
+
+        # Adding an unshown question switches waiting_on, web tone, and board_read.waits away from waiting.
+        tok = "a" * 16
+        qpath = state / "questions" / f"{tok}.json"
+        qpath.parent.mkdir(parents=True, exist_ok=True)
+        write_json(qpath, {"token": tok, "topic_id": topic, "chat_id": chat, "job_key": key,
+                           "status": "pending", "question_message_id": "", "created_at": now - 10})
+        invalidate_directory(qpath.parent, qpath.name)
+        qrow = json.loads(qpath.read_text(encoding="utf-8"))
+        self.assertTrue(unasked(job, [qrow]))
+        self.assertEqual(Collector.tone([job], job, [qrow], False, None), "running")
+        self.assertNotIn(topic, [item.topic for item in board_read.waits(state, chat, now).all])
+
+    def test_web_ops_asking_and_answer_with_words_ignore_unshown_question_cards(self):
+        state = Path(_support_state_dir(self))
+        chat, topic = "oc_ops", "t_ops"
+        qdir = state / "questions"
+        qdir.mkdir(parents=True, exist_ok=True)
+        unshown_tok = "1" * 16
+        write_json(qdir / f"{unshown_tok}.json", {
+            "token": unshown_tok, "topic_id": topic, "chat_id": chat, "status": "pending",
+            "display_pending": False, "question_message_id": "", "created_at": 100.0,
+            "questions": [{"id": "q0", "question": "未发出的题"}],
+        })
+        invalidate_directory(qdir)
+        self.assertFalse(Ops.asking(state, chat, topic))
+
+        # Adding a second shown card: Ops.asking becomes True and answer_with_words submits to the single shown card
+        # instead of falsely rejecting with "有几道题在等你".
+        shown_tok = "2" * 16
+        write_json(qdir / f"{shown_tok}.json", {
+            "token": shown_tok, "topic_id": topic, "chat_id": chat, "status": "pending",
+            "display_pending": False, "question_message_id": "om_shown", "created_at": 101.0,
+            "questions": [{"id": "q0", "question": "已发出的题"}],
+        })
+        invalidate_directory(qdir)
+        self.assertTrue(Ops.asking(state, chat, topic))
+        submitted = []
+        fake_app = SimpleNamespace(
+            questions=SimpleNamespace(submit_answer=lambda ctx, cid, tok, fields, mid, **kw: submitted.append((tok, fields))),
+        )
+        ops = Ops.__new__(Ops)
+        ops.env = SimpleNamespace(state_dir=state)
+        ops.topic = lambda s, c, t: (fake_app, SimpleNamespace(topic_id=t))
+        ops.web_by = lambda row: None
+        ops.answer_with_words(state, chat, topic, {"op_id": "op1"}, "选 A")
+        self.assertEqual(submitted, [(shown_tok, {"answer_0": "选 A"})])
+
+    def test_topic_lock_for_unifies_lock_key_by_topic_id(self):
+        state = Path(_support_state_dir(self))
+        topic = "t_lock_key"
+        base_ctx = SimpleNamespace(state_dir=state, topic_id=topic, history_path=state / "history.jsonl")
+        topic_ctx = SimpleNamespace(state_dir=state, topic_id=topic, history_path=state / "topics" / topic / "history.jsonl")
+        self.assertIs(_topic_lock_for(base_ctx).lock, topic_lock(topic_ctx).lock)
+        explicit_ctx = SimpleNamespace(state_dir=state, topic_id="other_topic", history_path=state / "history.jsonl")
+        self.assertIs(_topic_lock_for(explicit_ctx, topic_id=topic).lock, topic_lock(topic_ctx).lock)
 
 
 if __name__ == "__main__":

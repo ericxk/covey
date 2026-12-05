@@ -3,6 +3,21 @@ records' statuses, and how a job record merges a late write. Pure data and funct
 record stores (core/store.py, core/jobs.py) enforce them."""
 from __future__ import annotations
 
+import logging
+
+_log = logging.getLogger(__name__)
+
+# Fields tightly bound to a job's execution/delivery status transition: reverted when an illegal
+# status transition is rejected while unrelated business fields in the same write are preserved.
+STATUS_BOUND_FIELDS = frozenset({
+    'status', 'status_message', 'execution_status',
+    'delivery_ok', 'question_delivery_ok', 'resumed_by',
+    'interrupted_by', 'interrupted_at',
+    'failure_code', 'failure_detail', 'failure_said',
+    'verified_reply_authorized', 'verified_reply_state', 'result_retry_policy',
+    'timings', 'latency_ms',
+})
+
 
 QUESTION_TRANSITIONS = {
     'pending': {'submitting', 'cancelled', 'superseded', 'set_aside'},
@@ -132,7 +147,12 @@ def merge_job_record(current, fields):
         and not fields.get('policy_guard_finalized')
     )
     if illegal:
-        result = dict(current)
+        key = current.get('key')
+        if not key:
+            key = fields.get('key') or ''
+        reverted = sorted(k for k in fields if k in STATUS_BOUND_FIELDS)
+        _log.warning("rejected illegal job transition key=%s %s->%s; reverted=%s", key, old, new, reverted)
+        result = {**current, **{k: v for k, v in fields.items() if k not in STATUS_BOUND_FIELDS}}
     else:
         result = {**current, **fields}
         if delivery_repaired and new != 'interrupted':

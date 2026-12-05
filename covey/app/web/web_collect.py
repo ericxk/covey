@@ -21,7 +21,7 @@ from covey.app.web import web_images, web_pairing, web_room, web_said, web_sessi
 from covey.app.project import project_lead, project_loop
 from covey.app.proxy import owner_send
 from covey.app.project.project_facts import checkpoint_next, progress_line, rebound
-from covey.core import board_read, collab, collab_records, file_cache, look, memory_words, project_actions, project_checklist, project_library, project_memory, projects, revisits, store, topic_first, turn_source, web_sync
+from covey.core import board_read, collab, collab_records, failure, file_cache, look, memory_words, project_actions, project_checklist, project_library, project_memory, projects, revisits, store, topic_first, turn_source, waiting, web_sync
 from covey.core import owner_send as owner_send_records
 from covey.core import topic_pins
 from covey.core import memory as core_memory
@@ -169,11 +169,13 @@ def board_marks(running, asking, starting=None) -> frozenset:
 
 
 def unasked(latest, questions) -> bool:
-    """Whether ``latest`` waits for an answer (waiting_user) though none of its topic's ``questions`` asks the owner yet
-    (core/board_read.py asks): its card is on its way, its result goes first, or its project's lead has the question. That is
-    no 等我 on any card, so on the page it is 在做 (``word``, ``tone``) and its question is not open (app/web/web_pairing.py
-    question): the page counts what it lists (2026-11-29 T978: a topic drawn 等你 while 要你处理 said 0)."""
-    return latest is not None and latest.get("status") == "waiting_user" and not any(board_read.asks(row) for row in questions)
+    """Whether ``latest`` waits for an answer (waiting_user) while ``waiting_on`` says the owner is not the party waiting
+    (its card is on its way, held by a project's lead, submitting/uncertain, or already answered): reads as 在做 on the
+    page, while a plain ``waiting_user`` turn with no question record (``KIND_PLAIN_WAIT``) stays 等你."""
+    if latest is None or latest.get("status") != "waiting_user":
+        return False
+    wait = waiting.waiting_on((latest,), questions)
+    return not wait.waiting_owner and not wait.only_set_aside
 
 
 def estimate_of(job, turn) -> None:
@@ -1603,7 +1605,8 @@ class Collector:
         its word. May be stuck for a running turn that stopped moving, result for an ended one not seen (``unseen``)
         and done once seen, stopped for a failed one and for one stopped by anyone but the owner (core/look.py
         owner_stopped), cancelled for his own."""
-        if starts or any(board_read.asks(row) for row in questions):
+        wait = waiting.waiting_on(records or ([latest] if latest is not None else ()), questions)
+        if starts or wait.kind == waiting.KIND_QUESTION:
             return "waiting"
         live = next((record for record in reversed(records) if record.get("status") in LIVE), None)
         if live is None:
@@ -1750,8 +1753,8 @@ class Collector:
                 else:
                     turn.pop("failure", None)
                     if turn.get("role") == "agent" and entry_job.get("status") == "cancelled":
-                        # Owner-cancelled rounds return no failure view; mark their partial reply stopped so stats and reports ignore them.
-                        turn["status"] = "stopped"
+                        # Only owner-cancelled turns read stopped; stops by members, leads, guards or unknown sources stay failed.
+                        turn["status"] = "stopped" if failure.is_owner_cancel(entry_job) else "failed"
             if entry_job is not None:
                 estimate_of(entry_job, turn)
             if entry_job is not None and wakes.get(job_key(entry_job.get("message_id"), entry_job.get("job_id"))):
@@ -1765,7 +1768,8 @@ class Collector:
         elif latest is not None and latest.get("status") in ("failed", "interrupted", "cancelled") and (not rows or rows[-1].get("role") == "user"):
             at = epoch_seconds(latest.get("updated_at")) or 0
             ended = {"topic_key": topic, "seq": total + 1, "role": "agent", "body": web_sync.clip(latest.get("status_message") or ""),
-                     "status": "stopped" if latest.get("status") == "cancelled" else "failed", "job_id": str(latest.get("job_id") or ""),
+                     "status": "stopped" if (latest.get("status") == "cancelled" and failure.is_owner_cancel(latest)) else "failed",
+                     "job_id": str(latest.get("job_id") or ""),
                      "started_at": board_read.started_at(latest), "ended_at": at, "artifacts": []}
             fail = web_turns.failure_of(latest)
             if fail:  # A stop the owner did not make (官方拒绝, a guard) did not succeed either (data contract v10).

@@ -53,10 +53,11 @@ from covey.app.runner_ipc import answer_runner, forward_answer
 
 
 def _topic_lock_for(ctx, topic_id=""):
-    if getattr(ctx, "history_path", None) is not None:
-        return topic_lock(ctx)
     topic = str(topic_id or getattr(ctx, "topic_id", "") or "")
-    return topic_lock(SimpleNamespace(history_path=Path(ctx.state_dir) / "topics" / topic / "history.jsonl"))
+    state_dir = getattr(ctx, "state_dir", None)
+    if topic and state_dir is not None:
+        return topic_lock(SimpleNamespace(history_path=Path(state_dir) / "topics" / topic / "history.jsonl"))
+    return topic_lock(ctx)
 
 
 def question_path(ctx, token):

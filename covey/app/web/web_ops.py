@@ -631,13 +631,17 @@ class Ops:
         paths stay in the dedicated attachments field rather than ``answer_0`` so cards and decisions never record raw paths."""
         from covey.app.answers import ATTACHMENTS
         from covey.app.web import web_images
+        from covey.core import waiting as waiting_model
         from covey.core.store import directory_store
 
-        waiting = sorted((record for _, record in directory_store(state / "questions").query(chat_id=chat, topic_id=topic, status="pending")
-                          if record.get("status", "pending") == "pending" and not record.get("display_pending")),
+        pending = sorted((record for _, record in directory_store(state / "questions").query(chat_id=chat, topic_id=topic, status="pending")
+                          if record.get("status", "pending") == "pending"),
                          key=lambda record: record.get("created_at") or 0)
-        if any(triage.held(record) for record in waiting):
+        if any(triage.held(record) for record in pending):
             raise ValueError("这个问题还在专项负责人手上，到时间会转给你")
+        waiting = [record for record in pending if waiting_model.classify_question(record).asks_owner]
+        if not waiting:
+            raise ValueError("问题卡片还没发出来，暂时无法作为问题回答提交")
         if len(waiting) != 1 or len(waiting[0].get("questions") or []) != 1:
             raise ValueError("有几道题在等你，请在题目里逐题回答；如果不想逐题答、只发补充说明，可在题目下方填写后提交")
         record = waiting[0]
@@ -660,8 +664,9 @@ class Ops:
     @staticmethod
     def asking(state, chat, topic) -> bool:
         """Whether a question of ``topic`` is shown to the owner and waits for the answer."""
+        from covey.core import waiting as waiting_model
         from covey.core.store import directory_store
-        return any(row.get("status", "pending") == "pending" and not row.get("display_pending")
+        return any(waiting_model.classify_question(row).asks_owner
                    for _, row in directory_store(state / "questions").query(chat_id=chat, topic_id=topic, status="pending"))
 
     # -- answer ------------------------------------------------------------------------------------------------------------

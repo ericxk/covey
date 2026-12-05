@@ -49,7 +49,7 @@ import dataclasses
 import re
 from pathlib import Path
 
-from covey.core.jobs import jobs_dir, select_job_records, topic_job_records
+from covey.core.jobs import find_job_record, jobs_dir, select_job_records, topic_job_records
 from covey.core import avatars, file_cache, look, projects, turn_words, waiting
 from covey.core import progress as turn_progress
 from covey.core.butler import is_butler_topic, traits
@@ -199,9 +199,9 @@ def launch_card(state, topic_id, chat) -> str:
 @dataclasses.dataclass(frozen=True)
 class Wait:
     """One thing that waits for the owner: ``kind`` "question" (``record`` the question's, ``card`` its question card's
-    copy at the private chat's top level, else the card)
-    or "start" (``record`` the job's, waiting for 开始 on its topic's launch card, ``card`` that card); ``since`` when
-    it began to wait, epoch seconds."""
+    copy at the private chat's top level, else the card), "start" (``record`` the job's, waiting for 开始 on its topic's
+    launch card, ``card`` that card), or "plain_wait" (``record`` a waiting_user job with no question record yet,
+    aligned with ``core/waiting.py``); ``since`` when it began to wait, epoch seconds."""
     topic: str
     kind: str
     record: dict
@@ -238,7 +238,13 @@ def waits(state, chat, now, off=()) -> Waits:
     found = {}
     for _, row in directory_store(Path(state) / "questions").query(chat_id=chat, status="pending"):
         topic, at = row.get("topic_id") or "", row.get("created_at")
-        if (asks(row) and topic not in off and isinstance(at, (int, float))
+        if row.get("native_live_question") is True:
+            q_key = str(row.get("job_key") or "")
+            owner_job = find_job_record(Path(state), q_key) if q_key else None
+            asks_owner = waiting.classify_question(row, job=owner_job, job_checked=True).asks_owner
+        else:
+            asks_owner = asks(row)
+        if (asks_owner and topic not in off and isinstance(at, (int, float))
                 and at > (found[topic].since if topic in found else -1)):
             # Its copy at the private chat's top level when it has one (app/questions/question_display.py mirror), else its card.
             found[topic] = Wait(topic, "question", row, float(at),
@@ -246,6 +252,23 @@ def waits(state, chat, now, off=()) -> Waits:
     for topic, wait in starts(state, chat).items():
         if topic not in found and topic not in off:
             found[topic] = wait
+    waiting_topics: set[str] = set()
+    for record in select_job_records(state, None, chat_id=chat, status=frozenset({"waiting_user"})):
+        topic = str(record.get("topic_id") or "")
+        if topic and topic not in found and topic not in off and not is_channel(topic):
+            waiting_topics.add(topic)
+    for topic in waiting_topics:
+        records = sorted(topic_job_records(state, topic, chat_id=chat), key=job_number)
+        if any(r.get("status") in RUNNING for r in records):
+            continue
+        latest = next((r for r in reversed(records) if not unrun(r)), None)
+        if latest is None or latest.get("status") != "waiting_user":
+            continue
+        topic_qs = [row for _, row in directory_store(Path(state) / "questions").query(chat_id=chat, topic_id=topic)]
+        res = waiting.waiting_on((latest,), topic_qs)
+        if res.kind == waiting.KIND_PLAIN_WAIT:
+            since = res.since or started_at(latest) or now
+            found[topic] = Wait(topic, waiting.KIND_PLAIN_WAIT, latest, since, res.card)
     rows = sorted(found.values(), key=lambda wait: wait.since, reverse=True)
     return Waits([wait for wait in rows if now - wait.since <= QUESTION_AGE],
                  [wait for wait in rows if now - wait.since > QUESTION_AGE])

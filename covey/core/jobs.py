@@ -453,7 +453,7 @@ def upsert_job_record(state_dir: Path, key: str, **fields: Any) -> dict[str, Any
         record = merge_job_record(current, {**fields, "key": key, "updated_at": now})
         rejected = (
             'status' in fields
-            and current.get('status') in ENDED
+            and bool(current.get('status'))
             and record.get('status') != fields['status']
             and not fields.get('policy_guard_finalized')
         )

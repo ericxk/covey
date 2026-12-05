@@ -19,7 +19,7 @@ from covey.core import butler, card_limits, projects, turn_source
 from covey.core.attachments import ATTACHMENTS_HEADER, ListedAttachment
 from covey.core.jobs import BridgeReplyJob, job_key, job_path, read_job_record, record_bridge_job_state, upsert_job_record
 from covey.feishu.messenger import CardWriteOp, Messenger, Voice, deliver_card, not_updated_text
-from covey.feishu.transport import NOT_SENT, SENT, CardErrorCode, CardWriteError, Failure, card_error_code, set_failure
+from covey.feishu.transport import NOT_SENT, SENT, CardErrorCode, CardWriteError, Failure, card_error_code, classify, set_failure
 
 VOICE = Voice("test", "COVEY_TEST")
 
@@ -163,6 +163,20 @@ class CardErrorCodeAndDeliverCardTest(unittest.TestCase):
         other = CardWriteError("其他错误（230031）", code="300305")
         self.assertIs(other.error_code, CardErrorCode.NODES_OVER)
         self.assertIsNot(other.error_code, CardErrorCode.CARD_EXPIRED)
+
+    def test_card_error_code_str_and_rate_limit_classification(self):
+        # Python 3.12+ (str, Enum) compat: str() and f-string interpolation must return the raw Feishu code.
+        for code in CardErrorCode:
+            self.assertEqual(str(code), code.value)
+            self.assertEqual(f"{code}", code.value)
+
+        # All Feishu rate-limit codes (230020, 230429, 99991400) classify as retryable rate_limited.
+        for raw_code in ("230020", "230429", "99991400"):
+            failure = classify({"code": int(raw_code), "msg": "frequency limit"})
+            self.assertEqual(failure.category, "rate_limited", raw_code)
+            self.assertTrue(failure.retryable, raw_code)
+            self.assertFalse(failure.ambiguous, raw_code)
+            self.assertEqual(failure.code, raw_code)
 
 
 class OverPageFallbackAndLimitsTest(unittest.TestCase):
@@ -448,6 +462,38 @@ class StructuredHandoffTest(unittest.TestCase):
         self.assertEqual(hf["task_text"], "开一个专项跟进")
         self.assertEqual(len(hf["attachments"]), 1)
         self.assertEqual(hf["attachments"][0]["path"], str(doc.resolve()))
+
+    def test_handoff_record_exception_does_not_block_enqueue_or_leave_orphan_history(self):
+        chat = "oc_chat"
+        topic = "topic-hf-fail"
+        ctx = make_context(self.root, self.state, topic_id=topic)
+        ctx.history_path.parent.mkdir(parents=True, exist_ok=True)
+        logs = []
+        enqueued = {}
+
+        def fake_enqueue(tctx, text, cid, mid, **kwargs):
+            enqueued.update(mid=mid, kwargs=kwargs)
+            return SimpleNamespace(job_id=12, message_id=mid)
+
+        fake_app = SimpleNamespace(
+            harness=SimpleNamespace(context=ctx),
+            runtime=SimpleNamespace(jobs=SimpleNamespace(settling=lambda _: False)),
+            submission=SimpleNamespace(event_context=lambda base, ev: ctx, enqueue_chat_job=fake_enqueue),
+        )
+        env = SimpleNamespace(state_dir=self.state, runtime=SimpleNamespace(log=logs.append))
+        request = SimpleNamespace(id="req-hf", job_key="k-butler", args={})
+        record = {"title": "转交容错"}
+        owner = butler_handoff.Asked(said=(("帮我看下", 100.0),), message_id="om_owner_hf")
+        with (
+            mock.patch.object(butler_topics, "handed", return_value=(owner, [])),
+            mock.patch.object(butler_topics, "source_of", return_value=None),
+            mock.patch.object(butler_handoff, "build_handoff", side_effect=RuntimeError("boom")),
+        ):
+            refused = butler_topics._enqueue(env, fake_app, request, record, chat, "处理任务", {"chat_id": chat}, "tok1", "T99")
+        self.assertFalse(refused)
+        self.assertEqual(enqueued["mid"], "main-tok1")
+        self.assertNotIn("handoff", enqueued["kwargs"])
+        self.assertTrue(any("handoff record skipped" in line for line in logs))
 
 
 if __name__ == "__main__":

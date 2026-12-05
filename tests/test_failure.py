@@ -145,6 +145,28 @@ class ViewTest(unittest.TestCase):
                 self.assertIn("启动出错 BlockingIOError: Resource temporarily unavailable", view["detail"])
         self.assertIsNone(failure.failure_view(failed(runner_start_failed=True, cancel_requested_by="card")))
 
+    def test_group_member_stop_is_distinguished_from_owner_manual_stop(self):
+        self.assertTrue(failure.is_owner_cancel({"status": "cancelled", "cancel_requested_by": "card"}))
+        self.assertTrue(failure.is_owner_cancel({"status": "cancelled", "cancel_requested_by": "web"}))
+        self.assertTrue(failure.is_owner_cancel({"status": "cancelled", "cancel_requested_by": "owner"}))
+        self.assertTrue(failure.is_owner_cancel({"status": "cancelled", "cancel_requested_by": "ou_owner"}))
+        self.assertTrue(failure.is_owner_cancel({"status": "cancelled", "never_started": True}))
+        self.assertFalse(failure.is_owner_cancel({"status": "cancelled", "cancel_requested_by": "member"}))
+        self.assertFalse(failure.is_owner_cancel({"status": "cancelled", "cancel_requested_by": "lead"}))
+        self.assertFalse(failure.is_owner_cancel({"status": "cancelled"}))
+
+        member_rec = {"job_id": 9, "topic_id": "topic", "status": "cancelled",
+                      "cancel_requested_by": "member", "cancel_requested_by_id": "ou_mem"}
+        view = failure.failure_view(member_rec)
+        self.assertIsNotNone(view)
+        self.assertIn("群里有人停下了这一轮", view["title"])
+        self.assertEqual(view["actions"], ["continue"])
+
+        # A guard cancellation with an explicit failure_code keeps its error code instead of being masked.
+        guard_rec = {"job_id": 10, "topic_id": "topic", "status": "cancelled",
+                     "cancel_requested_by": "guard", "failure_code": "runaway_loop"}
+        self.assertEqual(failure.failure_code(guard_rec), "runaway_loop")
+
     def test_each_button_is_named_as_the_card_names_it(self):
         self.assertEqual(failure.label(failed(failure_code="timeout"), failure.CONTINUE), "检查并继续")
         undelivered = failed(execution_status="done", delivery_ok=False, final_text="回答")

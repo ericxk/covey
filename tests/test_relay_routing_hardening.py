@@ -1174,6 +1174,7 @@ class AttachmentPassthroughRegressionTest(ToolsCase):
         write_json(self.state / "questions" / f"{tok}.json", {
             "token": tok, "topic_id": THREAD, "chat_id": CHAT, "job_id": 50, "job_key": "k50",
             "status": "pending", "blocking": True, "display_pending": False, "created_at": self.at,
+            "question_message_id": "om_q50",
             "questions": [{"id": "q0", "question": "要哪张？"}],
         })
         submitted = []

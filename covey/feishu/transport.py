@@ -54,6 +54,9 @@ _root = None
 class CardErrorCode(str, Enum):
     """Structured Feishu refusal codes for card writes and message actions."""
 
+    def __str__(self) -> str:
+        return self.value
+
     NODES_OVER = card_limits.NODES_OVER  # >200 tagged nodes
     SIZE_OVER = card_limits.SIZE_OVER  # >30 KB (IM) or rendered size limit (CardKit)
     CARD_EXPIRED = "230031"  # >14 days: card can no longer be updated
@@ -222,7 +225,7 @@ def _classify(payload=None, *, returncode=1, exception=None):
         delay = min(3600, max(0, float(error.get('retry_after') or payload.get('retry_after') or 0)))
     except (ValueError, TypeError):
         delay = 0
-    if kind == 'rate_limit' or subtype in {'rate_limit', 'rate_limited'} or status == '429' or code == '99991400':
+    if kind == 'rate_limit' or subtype in {'rate_limit', 'rate_limited'} or status == '429' or code in RATE_LIMIT_CODES:
         return Failure('rate_limited', True, False, delay)
     if kind in {'auth', 'authentication', 'authorization', 'permission'} or status in {'401', '403'} or returncode == 3:
         return Failure('authentication')

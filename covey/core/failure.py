@@ -19,6 +19,7 @@ import datetime as _dt
 import math
 import re
 
+from covey.core import look
 from covey.core.model_policy import FALLBACK_MODELS, category_words, policy_where
 from covey.core.recovery import RETRY_LABEL, authorized, classify, saved_delivery
 from covey.core.result import INCOMPLETE_STATUS, STATUS_MESSAGES
@@ -91,6 +92,7 @@ OWN = {
                           (SWITCH_MODEL,)),
     "runaway_loop": ("这一轮触发了防死循环保护，我已自动停下，不会自动重试；建议先看原因或换个模型",
                      (DIAGNOSE, SWITCH_MODEL)),
+    "member_stopped": ("群里有人停下了这一轮；可以接着做", (CONTINUE,)),
 }
 SAID_CHARS = 300  # Of a Harness's own words for a failure (``said_of``), on the card.
 LONG_RUN = re.compile(r"(?=[A-Za-z0-9_+/=-]*\d)[A-Za-z0-9_+/=-]{24,}")  # A key's or an id's run: long, with a digit.
@@ -125,6 +127,15 @@ def clock(at):
         return ""
 
 
+def is_owner_cancel(record) -> bool:
+    """Whether ``record`` was stopped by the owner themselves (including legacy owner markers and queued/merged stops)."""
+    record = record or {}
+    if record.get("cancel_reason") == "butler_stop" or look.owner_stopped(record) is True:
+        return True
+    by = str(record.get("cancel_requested_by") or "")
+    return by == "owner" or by.startswith("ou_")
+
+
 def failure_code(record):
     """Why ``record``'s turn did not succeed, as an error code (core/result.py ERROR_CODES) or one of "policy",
     "restart", "interrupted", "incomplete", "failed" (PSEUDO); "" when it did, or the owner stopped it."""
@@ -134,19 +145,19 @@ def failure_code(record):
     if saved_delivery(record):  # A reply was saved: only it is sent, never the task run again (core/recovery.py).
         return "" if record.get("delivery_ok") is True or not authorized(record) else "undelivered"
     if (status in ("failed", "interrupted") and record.get("runner_start_failed") is True
-            and not record.get("cancel_requested_by")):
+            and not is_owner_cancel(record)):
         return START_FAILED  # Its card is the recovery card's START_FAILED (core/recovery.py), whatever ended it.
     if status == "interrupted":
         return "restart" if record.get("interrupted_by") in ("restart", "sigterm") else "interrupted"
     code = record.get("failure_code")
-    if status not in ("failed", "cancelled", "timed_out") or record.get("cancel_requested_by"):
+    if status not in ("failed", "cancelled", "timed_out") or is_owner_cancel(record):
         return ""
     if status == "failed" and record.get("execution_status") in ("done", "waiting_user"):
         return "undelivered"  # The turn ended well; its result or question did not go out.
     if isinstance(code, str) and code and code != "cancelled":
         return code
     if status == "cancelled":
-        return ""
+        return "member_stopped" if record.get("cancel_requested_by") == "member" else ""
     if record.get("auto_retry_state"):  # app/turns/auto_retry.py KINDS: a retried failure says its kind.
         kind = record.get("auto_retry_kind") or "rate_limited"
         if kind in ("rate_limited", "incomplete", "server_fault", "quota_exhausted"):
