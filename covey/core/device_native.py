@@ -73,49 +73,49 @@ if out["path"]:
         out["version"], out["version_code"] = (text.splitlines() or [""])[0][:200], done.returncode
     except (OSError, subprocess.SubprocessError) as exc:
         out["version_error"] = type(exc).__name__
-    err = tempfile.TemporaryFile()
-    started = time.time()
-    try:
-        child = subprocess.Popen([out["path"], "exec-server", "--listen", "stdio"], stdin=subprocess.PIPE,
-                                 stdout=subprocess.PIPE, stderr=err, env=env, cwd=home, start_new_session=True)
-    except OSError as exc:
-        out["error"] = "%s: %s" % (type(exc).__name__, exc)
-    else:
-        buf = b""
+    with tempfile.NamedTemporaryFile(prefix="covey-codex-probe-", suffix=".err") as err:
+        started = time.time()
         try:
-            child.stdin.write(line)
-            child.stdin.flush()
-        except OSError:
-            pass
-        while b"\n" not in buf:
-            left = started + seconds - time.time()
-            if left <= 0:
-                out["timed_out"] = True
-                break
-            if select.select([child.stdout], [], [], min(left, 0.5))[0]:
-                data = os.read(child.stdout.fileno(), 65536)
-                if not data:
-                    break
-                buf += data
-        out["answer_seconds"] = round(time.time() - started, 2)
-        out["answer"] = buf.split(b"\n")[0].decode("utf-8", "replace")[:20000]
-        try:
-            child.stdin.close()
-        except OSError:
-            pass
-        closed = time.time()
-        try:
-            out["exit"] = child.wait(5)
-        except subprocess.TimeoutExpired:
-            out["exit"] = None
+            child = subprocess.Popen([out["path"], "exec-server", "--listen", "stdio"], stdin=subprocess.PIPE,
+                                     stdout=subprocess.PIPE, stderr=err, env=env, cwd=home, start_new_session=True)
+        except OSError as exc:
+            out["error"] = "%s: %s" % (type(exc).__name__, exc)
+        else:
+            buf = b""
             try:
-                os.killpg(child.pid, 9)
+                child.stdin.write(line)
+                child.stdin.flush()
             except OSError:
                 pass
-            child.wait(5)
-        out["exit_seconds"] = round(time.time() - closed, 2)
-        err.seek(0)
-        out["stderr"] = err.read()[-600:].decode("utf-8", "replace")
+            while b"\n" not in buf:
+                left = started + seconds - time.time()
+                if left <= 0:
+                    out["timed_out"] = True
+                    break
+                if select.select([child.stdout], [], [], min(left, 0.5))[0]:
+                    data = os.read(child.stdout.fileno(), 65536)
+                    if not data:
+                        break
+                    buf += data
+            out["answer_seconds"] = round(time.time() - started, 2)
+            out["answer"] = buf.split(b"\n")[0].decode("utf-8", "replace")[:20000]
+            try:
+                child.stdin.close()
+            except OSError:
+                pass
+            closed = time.time()
+            try:
+                out["exit"] = child.wait(5)
+            except subprocess.TimeoutExpired:
+                out["exit"] = None
+                try:
+                    os.killpg(child.pid, 9)
+                except OSError:
+                    pass
+                child.wait(5)
+            out["exit_seconds"] = round(time.time() - closed, 2)
+            err.seek(0)
+            out["stderr"] = err.read()[-600:].decode("utf-8", "replace")
 print(json.dumps(out))
 '''
 

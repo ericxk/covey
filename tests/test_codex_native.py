@@ -15,6 +15,7 @@ import json
 import os
 import shutil
 import stat
+import sys
 import tempfile
 import threading
 import unittest
@@ -117,6 +118,44 @@ class ProbeTest(Case):
         self.assertEqual((record["executor"], record["exit"], record["why"]), ("0.172.0", 0, ""), record)
         self.assertTrue((home / ".covey" / "codex-exec").is_dir())  # Its own CODEX_HOME, never the device's ~/.codex.
         self.assertFalse((home / ".codex").exists())
+
+    def test_the_probe_keeps_stderr_file_linked_and_cleans_it_up(self):
+        """Filesystems without unlink-while-open (such as ByteFuse) reject TemporaryFile(); the probe's
+        stderr file stays linked while codex runs and is removed when the probe exits."""
+        bin_dir = self.root / "bin"
+        bin_dir.mkdir()
+        probe_tmp = self.root / "probe-tmp"
+        probe_tmp.mkdir(mode=0o700)
+        fake = bin_dir / "codex"
+        check = (
+            "import os, sys; from pathlib import Path; "
+            "st = os.fstat(2); "
+            "files = list(Path(os.environ['TMPDIR']).iterdir()); "
+            "assert st.st_nlink >= 1, f'unlinked stderr nlink={st.st_nlink}'; "
+            "assert any((p.stat().st_dev, p.stat().st_ino) == (st.st_dev, st.st_ino) for p in files), files; "
+            "sys.stderr.write('probe-stderr-ok')"
+        )
+        fake.write_text(
+            "#!/bin/sh\n"
+            'if [ "$1" = "--version" ]; then echo "codex-cli 0.172.0"; exit 0; fi\n'
+            f'"{sys.executable}" -c "{check}" || exit 2\n'
+            'read line; echo \'{"id":1,"result":{"environmentInfo":{"executorVersion":"0.172.0",'
+            '"platformOs":"linux","capabilities":{"x":true}}}}\'; cat >/dev/null; exit 0\n'
+        )
+        fake.chmod(fake.stat().st_mode | stat.S_IEXEC)
+        home = self.root / "devhome"
+        home.mkdir()
+        from support import exec_tempdir
+        with exec_tempdir() as runnable:
+            shutil.copy2(fake, Path(runnable) / "codex")
+            env = {"PATH": runnable + os.pathsep + os.environ.get("PATH", ""),
+                   "TMPDIR": str(probe_tmp), "TEMP": str(probe_tmp), "TMP": str(probe_tmp)}
+            transport = LocalTransport(home, env=env)
+            devices.push_file(transport, devices.shim_bytes())
+            record = device_native.handshake(transport, self.config.device("gpu1"), {}, hub="0.172.0",
+                                             hub_probe={}, now=lambda: 1.0)
+        self.assertEqual((record["ok"], record["exit"], record["why"]), (True, 0, ""), record)
+        self.assertEqual(list(probe_tmp.iterdir()), [])
 
     def test_a_read_only_device_is_never_run_on_and_the_step_never_fails_a_checkup(self):
         transport = mock.Mock()
