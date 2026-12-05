@@ -1,22 +1,14 @@
-"""The GitHub face of the repo, drawn again from files in it: the share cover (docs/media/brand/social-preview.png)
-and the flow animation in four files (docs/media/demo/flow-{zh,en}-{light,dark}.gif). The SVGs in docs/media/brand
-come from scripts/brand_svgs.py.
+"""The GitHub face of the repo, drawn again from files in it: the share cover (docs/media/brand/social-preview.png),
+the framed web showcase images (docs/media/showcase/*.png), and the flow animation in four files
+(docs/media/demo/flow-{zh,en}-{light,dark}.gif). The SVGs in docs/media/brand come from scripts/brand_svgs.py.
 
-    <python with Playwright> -B scripts/brand_assets.py social --out /absolute/docs/media [--browser /absolute/chrome]
-    <python with Playwright> -B scripts/brand_assets.py panels --work /absolute/dir        [--browser /absolute/chrome]
-    <python with Pillow>     -B scripts/brand_assets.py demo   --out /absolute/docs/media --work /absolute/dir
+    <python with Playwright> -B scripts/brand_assets.py social   --out /absolute/docs/media [--browser /absolute/chrome]
+    <python with Playwright> -B scripts/brand_assets.py showcase --out /absolute/docs/media [--shots /absolute/shots] [--browser /absolute/chrome]
+    <python with Playwright> -B scripts/brand_assets.py panels   --work /absolute/dir        [--browser /absolute/chrome]
+    <python with Pillow>     -B scripts/brand_assets.py demo     --out /absolute/docs/media --work /absolute/dir
                                                                 [--font /absolute/NotoSansCJK-Regular.ttc]
-    --out is the docs/media directory to write into (brand/ and demo/ below it); --shots (social) defaults to
-    docs/media/screenshots of this checkout, the card sketches that scripts/card_sketches.py --install writes.
-
-The cover is an HTML page (its temp file removed after) shot at 1280x640 with a headless Chromium: the wordmark and the
-two-language line on the left, on the right one whole question card and the top of the answer card under it, so no
-button is covered and the cards still read as cards in a 600 px thumbnail; under 1 MB.
-The animation is cut from the demo page (docs/demo/index.html, regenerate it first with scripts/card_sketches.py
---demo): `panels` shoots the four scenes' chat panels at 1x, all of one scale, 624 px wide, from it; `demo` frames them
-in a 640 px canvas of 476 px with a step bar (Chinese or English words, the cards stay Chinese) on a light or a #0d1117
-page, the panel with rounded corners and a thin border. Step 1 -> 2 is one scene (T7's row appears in place), the
-question card stays about 4.6 seconds, the whole loop about 12 seconds, each file about 100 KB. Demo data only.
+    --out is the docs/media directory to write into (brand/, showcase/ and demo/ below it); --shots defaults to
+    docs/media/screenshots of this checkout.
 """
 from __future__ import annotations
 
@@ -27,7 +19,18 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-BG = "#0d1117"
+BG = "#1a1917"
+STAGE = {
+    "light": ("#f4efe6", "#e3dacb", "#ffffff", "0 12px 32px rgba(60,40,20,.08)"),
+    "dark": ("#1a1917", "#2e2c29", "#121316", "0 14px 36px rgba(0,0,0,.38)"),
+}
+# (slug, light_shot, dark_shot, visible_css_height, bottom_pad) — crop height avoids half-cut lines at the bottom edge.
+SHOWCASE_SINGLE = (
+    ("project", "11-web-project.png", "11-web-project-dark.png", 830, 0),
+    ("workspace", "16-web-workspace-light.png", "16-web-workspace-dark.png", 764, 0),
+    ("memory", "15-web-memory-light.png", "15-web-memory-dark.png", 744, 18),
+    ("schedules", "17-web-schedules-light.png", "17-web-schedules-dark.png", 830, 0),
+)
 
 
 def mark_svg() -> str:
@@ -36,31 +39,92 @@ def mark_svg() -> str:
 
 def social_html(shots: Path) -> str:
     board = (shots / "10-web-board.png").as_uri()
-    phone = (shots / "13-web-phone.png").as_uri()
+    phone = (shots / "14-web-phone-topic-dark.png").as_uri()
     return f"""<!doctype html><meta charset=utf-8><style>
 *{{box-sizing:border-box}}body{{margin:0;width:1280px;height:640px;overflow:hidden;background:{BG};position:relative;
-font-family:"Noto Sans CJK SC","PingFang SC","Microsoft YaHei",sans-serif;color:#eef0f3}}
-.bg{{position:absolute;inset:0;background:radial-gradient(58% 85% at 78% 50%,rgba(226,168,110,.14),transparent 72%)}}
-.brand{{position:absolute;left:68px;top:92px;display:flex;align-items:center;gap:24px}}
-.brand svg{{width:92px;height:92px;display:block;border-radius:50%}}
-.brand b{{font:700 82px/1 "Noto Sans CJK SC","Helvetica Neue",Arial,sans-serif;letter-spacing:-2px}}
-.zh{{position:absolute;left:70px;top:234px;font-size:34px;font-weight:600;letter-spacing:-.2px}}
-.en{{position:absolute;left:70px;top:288px;font:400 21px/1.38 "Noto Sans CJK SC","Helvetica Neue",Arial,sans-serif;color:#a9b0bd;width:470px}}
-.pills{{position:absolute;left:70px;top:378px;display:grid;grid-template-columns:repeat(2,max-content);gap:10px 12px}}
-.pills span{{padding:7px 14px;border-radius:999px;background:#151921;border:1px solid #2b313c;color:#c7cdd7;font-size:15px}}
-.sub{{position:absolute;left:70px;bottom:54px;font:500 16.5px/1 "SF Mono","DejaVu Sans Mono",monospace;color:#868d9a}}
-.board{{position:absolute;left:594px;top:64px;width:646px;height:404px;border-radius:14px;border:1px solid #30363d;
-box-shadow:0 24px 60px rgba(0,0,0,.6);object-fit:cover;object-position:left top}}
-.phone{{position:absolute;right:40px;bottom:34px;width:206px;height:412px;border-radius:20px;border:1px solid #3a4250;
-box-shadow:0 24px 64px rgba(0,0,0,.72);object-fit:cover;object-position:center top}}
-</style><div class=bg></div>
+font-family:-apple-system,"PingFang SC","Noto Sans CJK SC","Microsoft YaHei",sans-serif;color:#ede8e0}}
+.brand{{position:absolute;left:56px;top:118px;display:flex;align-items:center;gap:20px}}
+.brand svg{{width:78px;height:78px;display:block;border-radius:50%}}
+.brand b{{font:700 74px/1 -apple-system,"PingFang SC","Helvetica Neue",sans-serif;letter-spacing:-2px}}
+.zh{{position:absolute;left:58px;top:244px;font-size:31px;font-weight:600;letter-spacing:-.2px;width:448px;line-height:1.35}}
+.en{{position:absolute;left:58px;top:344px;font:400 19.5px/1.48 -apple-system,"Helvetica Neue",sans-serif;color:#a19a90;width:440px}}
+.sub{{position:absolute;left:58px;bottom:56px;font:500 14.5px/1 "SF Mono",ui-monospace,monospace;color:#8c857c}}
+.board{{position:absolute;left:536px;top:64px;width:512px;height:320px;border-radius:12px;border:1px solid #32302d;
+box-shadow:0 16px 40px rgba(0,0,0,.45);object-fit:cover;object-position:left top}}
+.phone{{position:absolute;left:1072px;top:174px;width:160px;height:346px;border-radius:20px;border:1px solid #383632;
+box-shadow:0 18px 44px rgba(0,0,0,.55);object-fit:cover;object-position:center top}}
+</style>
 <img class=board src="{board}" alt="">
 <img class=phone src="{phone}" alt="">
 <div class=brand>{mark_svg()}<b>Covey</b></div>
 <div class=zh>一个人，带一支编程 Agent 队伍</div>
-<div class=en>One person, a whole team of coding agents — web workbench &amp; Feishu</div>
-<div class=pills><span>管家与专项负责人</span><span>分层与自学习记忆</span><span>统一主目录与常用路径</span><span>定时回看与多设备</span></div>
-<div class=sub>Claude Code · Codex · Antigravity · dsh · ACP</div>"""
+<div class=en>One person, a team of coding agents. Web workbench and Feishu.</div>
+<div class=sub>Claude Code · Codex · Antigravity · DeepSeek Harness · ACP</div>"""
+
+
+def showcase_hero_html(board: Path, phone: Path, theme: str) -> str:
+    bg, edge, _, shadow = STAGE[theme]
+    return f"""<!doctype html><meta charset=utf-8><style>
+*{{box-sizing:border-box}}body{{margin:0;width:1440px;height:744px;overflow:hidden;background:{bg};position:relative}}
+.desk{{position:absolute;left:56px;top:56px;width:1012px;height:632px;border-radius:12px;border:1px solid {edge};
+box-shadow:{shadow};object-fit:cover;object-position:left top;display:block}}
+.mob{{position:absolute;left:1106px;top:86px;width:278px;height:602px;border-radius:26px;border:1px solid {edge};
+box-shadow:{shadow};object-fit:cover;object-position:center top;display:block}}
+</style>
+<img class=desk src="{board.as_uri()}" alt="">
+<img class=mob src="{phone.as_uri()}" alt="">"""
+
+
+def showcase_single_html(shot: Path, theme: str, img_h: int, bottom_pad: int) -> tuple[str, int]:
+    bg, edge, surface, shadow = STAGE[theme]
+    frame_h = img_h + bottom_pad
+    canvas_h = frame_h + 112
+    html = f"""<!doctype html><meta charset=utf-8><style>
+*{{box-sizing:border-box}}body{{margin:0;width:1440px;height:{canvas_h}px;overflow:hidden;background:{bg};position:relative}}
+.frame{{position:absolute;left:56px;top:56px;width:1328px;height:{frame_h}px;border-radius:12px;border:1px solid {edge};
+box-shadow:{shadow};overflow:hidden;background:{surface}}}
+.frame img{{width:1328px;height:{img_h}px;object-fit:cover;object-position:left top;display:block}}
+</style>
+<div class=frame><img src="{shot.as_uri()}" alt=""></div>"""
+    return html, canvas_h
+
+
+def make_showcase(out: Path, shots: Path, browser: str | None) -> list[Path]:
+    """Render editorial warm-paper / warm-charcoal framed README showcase PNGs."""
+    from playwright.sync_api import sync_playwright
+    dest_dir = out / "showcase"
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    written: list[Path] = []
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp_dir = Path(tmp)
+        with sync_playwright() as p:
+            b = p.chromium.launch(executable_path=browser) if browser else p.chromium.launch()
+            for theme in ("light", "dark"):
+                board = shots / ("10-web-board-light.png" if theme == "light" else "10-web-board.png")
+                phone = shots / f"14-web-phone-topic-{theme}.png"
+                html_file = tmp_dir / f"hero-{theme}.html"
+                html_file.write_text(showcase_hero_html(board, phone, theme), encoding="utf-8")
+                page = b.new_page(viewport={"width": 1440, "height": 744}, device_scale_factor=1.5)
+                page.goto(html_file.as_uri())
+                page.wait_for_timeout(200)
+                dest = dest_dir / f"hero-{theme}.png"
+                page.screenshot(path=str(dest))
+                page.close()
+                written.append(dest)
+            for name, light_name, dark_name, img_h, bottom_pad in SHOWCASE_SINGLE:
+                for theme, fname in (("light", light_name), ("dark", dark_name)):
+                    html_doc, canvas_h = showcase_single_html(shots / fname, theme, img_h, bottom_pad)
+                    html_file = tmp_dir / f"{name}-{theme}.html"
+                    html_file.write_text(html_doc, encoding="utf-8")
+                    page = b.new_page(viewport={"width": 1440, "height": canvas_h}, device_scale_factor=1.5)
+                    page.goto(html_file.as_uri())
+                    page.wait_for_timeout(200)
+                    dest = dest_dir / f"{name}-{theme}.png"
+                    page.screenshot(path=str(dest))
+                    page.close()
+                    written.append(dest)
+            b.close()
+    return written
 
 
 def make_social(out: Path, shots: Path, browser: str | None) -> Path:
@@ -198,8 +262,8 @@ def make_demo(out: Path, work: Path, font_path: str) -> list[Path]:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("what", choices=["social", "panels", "demo"])
-    ap.add_argument("--out", help="absolute docs/media directory to write into (social, demo)")
+    ap.add_argument("what", choices=["social", "showcase", "panels", "demo"])
+    ap.add_argument("--out", help="absolute docs/media directory to write into (social, showcase, demo)")
     ap.add_argument("--work", help="absolute directory the panels are shot into (panels) and read from (demo)")
     ap.add_argument("--shots", default=str(ROOT / "docs/media/screenshots"))
     ap.add_argument("--browser", help="absolute path of a Chromium or headless_shell")
@@ -215,6 +279,8 @@ def main() -> int:
         ap.error(f"{a.what} needs --out")
     if a.what == "social":
         written = [make_social(Path(a.out), shots, a.browser)]
+    elif a.what == "showcase":
+        written = make_showcase(Path(a.out), shots, a.browser)
     else:
         if not a.work:
             ap.error("demo needs --work (the directory panels shot into)")

@@ -212,156 +212,111 @@ def hero(lang: str, th: str) -> str:
 
 
 def workflow(lang: str, th: str) -> str:
-    """Clean, quiet three-tier architecture diagram (surfaces -> Covey Bridge core -> harnesses & devices)."""
-    c = T[th]
+    """Compact widescreen editorial architecture diagram (960x468, ~2.05:1) matching the showcase stage."""
     zh = lang == "zh"
-    W, H = 1120, 680
-
-    def L(a: str, b: str) -> str:
-        return a if zh else b
-
+    L = (lambda a, b: a) if zh else (lambda a, b: b)
+    pal = (
+        dict(
+            board="#f7f3ec",
+            zone="#fbf8f3",
+            card="#ffffff",
+            stroke="#e6ded1",
+            text="#2b2722",
+            muted="#7a7065",
+            accent="#c2643a",
+            arrow="#8c8175",
+        )
+        if th == "light"
+        else dict(
+            board="#1d1c1a",
+            zone="#22211e",
+            card="#272623",
+            stroke="#383632",
+            text="#ede8e0",
+            muted="#a19a90",
+            accent="#d9814f",
+            arrow="#928b82",
+        )
+    )
+    W, H = 960, 468
+    title = L("Covey 怎么运转", "How Covey works")
     s = [
         f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {W} {H}" width="{W}" height="{H}" '
-        f'role="img" aria-label="{esc(L("Covey 整体架构：双入口、分层队伍与核心底座、多引擎多设备", "Covey architecture: two surfaces, agent team core, harnesses and devices"))}">'
+        f'role="img" aria-label="{esc(title)}">'
+        f"<title>{esc(title)}</title>"
     ]
     s.append(
         "<defs>"
-        f'<marker id="arr" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">'
-        f'<path d="M0,1 L9,5 L0,9 z" fill="{c["arrow"]}"/></marker>'
-        f'<marker id="arra" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">'
-        f'<path d="M0,1 L9,5 L0,9 z" fill="{c["accent"]}"/></marker>'
+        f'<marker id="arr" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto">'
+        f'<path d="M0,1 L9,5 L0,9 z" fill="{pal["arrow"]}"/></marker>'
+        f'<marker id="arra" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto">'
+        f'<path d="M0,1 L9,5 L0,9 z" fill="{pal["accent"]}"/></marker>'
         "</defs>"
     )
-    s.append(rect(0.5, 0.5, W - 1, H - 1, 16, c["bg"], c["stroke"], 1.2))
+    s.append(rect(0.5, 0.5, W - 1, H - 1, 16, pal["board"], pal["stroke"], 1.0))
 
-    def arrow(d: str, accent: bool = False, dash: bool = False) -> str:
-        col = c["accent"] if accent else c["arrow"]
+    def card(x: float, y: float, w: float, h: float, head: str, sub: str, accent: bool = False) -> None:
+        stroke = pal["accent"] if accent else pal["stroke"]
+        sw = 1.6 if accent else 1.0
+        s.append(rect(x, y, w, h, 10, pal["card"], stroke, sw))
+        s.append(txt(x + 18, y + (26 if h <= 60 else 28), head, 14.5, pal["text"], 600))
+        s.append(txt(x + 18, y + (46 if h <= 60 else 49), sub, 12, pal["muted"]))
+
+    def tier_label(y: float, label: str) -> None:
+        s.append(
+            f'<text x="38" y="{y}" font-family=\'{SANS}\' font-size="11.5" font-weight="600" '
+            f'letter-spacing="0.08em" fill="{pal["muted"]}">{esc(label)}</text>'
+        )
+
+    def arrow(d: str, accent: bool = False, dash: bool = False) -> None:
+        col = pal["accent"] if accent else pal["arrow"]
         mk = "arra" if accent else "arr"
-        ds = ' stroke-dasharray="4 4"' if dash else ""
-        return f'<path d="{d}" fill="none" stroke="{col}" stroke-width="1.4"{ds} marker-end="url(#{mk})"/>'
+        ds = ' stroke-dasharray="3.5 3.5"' if dash else ""
+        s.append(f'<path d="{d}" fill="none" stroke="{col}" stroke-width="1.25"{ds} marker-end="url(#{mk})"/>')
 
-    # ---- Top tier: two surfaces sharing one record store ----
-    s.append(txt(40, 30, L("双入口 · 读写同一份记录", "Two surfaces · one shared record store"), 12.5, c["muted"], 600))
+    # Tier 1: Entry (shared bidirectional zone wrapping Web + Feishu)
+    tier_label(70, L("入口", "ENTRY"))
+    s.append(rect(96, 26, 768, 80, 12, pal["zone"], pal["stroke"], 1.0))
+    card(112, 36, 356, 60, L("网页工作台", "Web workbench"), L("电脑上看全局", "The full picture at your desk"))
+    card(492, 36, 356, 60, L("飞书", "Feishu"), L("手机上提醒、拍板", "Nudges and decisions on your phone"))
 
-    s.append(rect(40, 44, 504, 78, 12, c["box"], c["stroke"], 1.1))
-    s.append(txt(60, 72, L("网页工作台（桌面 · 手机 PWA · 飞书内嵌标签）", "Web workbench (Desktop · Mobile PWA · Feishu chat tab)"), 15.5 if zh else 14.5, c["text"], 600))
-    s.append(txt(60, 98, L("看板 · 大厅 · 专项页 · 话题执行流 · 记忆 · 工作空间 · 周期任务", "Board · Room · Projects · Topic streams · Memory · Workspace · Schedules"), 12.5 if zh else 11.4, c["text2"]))
+    # Centered side-by-side bidirectional arrows between Entry and Team
+    arrow("M460,108 V148", accent=True)
+    s.append(txt(446, 132, L("说一句话", "Say one line"), 12, pal["accent"], 500, anchor="end"))
+    arrow("M500,148 V108", accent=True)
+    s.append(txt(514, 132, L("要拍板才找你", "Back to you for decisions"), 12, pal["accent"], 500))
 
-    s.append(rect(576, 44, 504, 78, 12, c["box"], c["stroke"], 1.1))
-    s.append(txt(596, 72, L("飞书（私聊 · 交互卡片 · 群聊）", "Feishu (Private chat · Interactive cards · Group chats)"), 15.5 if zh else 14.5, c["text"], 600))
-    s.append(txt(596, 98, L("零公网长连接 · 问题卡一键拍板 · /p 直达负责人 · 手机随时收提醒", "Zero-public-IP WebSocket · One-tap decisions · /p lead shortcuts · Mobile alerts"), 12.5 if zh else 11.4, c["text2"]))
+    # Tier 2: Team
+    tier_label(254, L("队伍", "TEAM"))
+    s.append(rect(96, 152, 768, 198, 12, pal["zone"], pal["stroke"], 1.0))
 
-    s.append(f'<path d="M292,124 V166" fill="none" stroke="{c["arrow"]}" stroke-width="1.4" marker-start="url(#arr)" marker-end="url(#arr)"/>')
-    s.append(txt(304, 150, L("双向同步（Bridge 主动出站）", "Two-way sync (outbound from Bridge)"), 12, c["muted"]))
-    s.append(f'<path d="M828,124 V166" fill="none" stroke="{c["arrow"]}" stroke-width="1.4" marker-start="url(#arr)" marker-end="url(#arr)"/>')
-    s.append(txt(840, 150, L("飞书 SDK 长连接 + CardKit", "Feishu SDK WebSocket + CardKit"), 12, c["muted"]))
+    card(112, 190, 206, 64, L("管家", "Butler"), L("接话、派活", "Takes it, hands it out"), accent=True)
+    card(378, 190, 206, 64, L("专项负责人", "Project lead"), L("拆活、盯到底", "Splits it, sees it through"))
 
-    # ---- Middle tier: Covey Bridge core ----
-    s.append(rect(24, 170, 1072, 314, 16, c["bg"], c["frame"], 1.4))
-    s.append(mark_group(44, 184, 30, f"w{lang}{th}"))
-    s.append(txt(84, 205, "Covey Bridge", 16.5, c["text"], 700))
-    s.append(txt(206, 205, L("运行在你自己开发机上的常驻服务 · 每轮任务独立进程，重启与升级不中断", "Always-on daemon on your own dev machine · One process per turn, survives restarts & upgrades"), 12.5 if zh else 12, c["muted"]))
+    # Stacked ghost cards behind Topics xN
+    s.append(rect(654, 198, 194, 62, 10, pal["zone"], pal["stroke"], 0.9))
+    s.append(rect(649, 194, 194, 62, 10, pal["zone"], pal["stroke"], 1.0))
+    card(644, 190, 194, 64, L("话题 ×N", "Topics ×N"), L("各干各的", "Each on its own"))
 
-    # Core left: warm-highlighted agent team
-    s.append(rect(44, 224, 540, 240, 12, c["core_bg"], c["core_stroke"], 1.2))
-    s.append(txt(64, 250, L("分层队伍 · 管家先接话，跨天多线交给负责人", "Layered agent team · Butler dispatches, leads own multi-day work"), 14.5 if zh else 13.5, c["accent"], 600))
+    arrow("M320,222 H374")
+    arrow("M586,222 H640")
+    arrow("M215,188 C215,168 741,168 741,187", dash=True)
+    s.append(txt(480, 169, L("小事直派", "Small jobs go direct"), 11, pal["muted"], 500, anchor="middle"))
 
-    # Butler box
-    s.append(rect(64, 268, 134, 96, 10, c["inner"], c["core_stroke"], 1.1))
-    s.append(txt(80, 294, L("管家", "Butler"), 15, c["text"], 600))
-    s.append(txt(80, 316, L("快答 / 补任务说明", "Quick reply / brief"), 11.5, c["text2"]))
-    s.append(txt(80, 334, L("分派话题与专项", "Opens topics & leads"), 11.5, c["text2"]))
-    s.append(txt(80, 352, L("合并带回结论", "Relays conclusions"), 11.5, c["muted"]))
+    card(112, 276, 356, 58, L("记忆", "Memory"), L("有出处、要审核", "Sourced, reviewed"))
+    card(492, 276, 356, 58, L("回看", "Revisits"), L("到点或条件满足再看", "On time or on a condition"))
 
-    # Ordinary topic box (top right inside core)
-    s.append(rect(236, 268, 150, 74, 10, c["inner"], c["stroke"], 1.1))
-    s.append(txt(250, 292, L("普通话题 × N", "Topics × N"), 14, c["text"], 600))
-    s.append(txt(250, 312, L("独立会话 · 独立进程", "Own session & process"), 11.5, c["text2"]))
-    s.append(txt(250, 330, L("单线任务默认直接做完", "Topic-first by default"), 11.5, c["muted"]))
+    # Arrow: Team -> Run
+    arrow("M480,352 V384")
+    s.append(txt(494, 372, L("从主目录出发", "From one home directory"), 12, pal["muted"], 500))
 
-    # Project lead box (bottom middle inside core)
-    s.append(rect(236, 356, 150, 90, 10, c["inner"], c["core_stroke"], 1.1))
-    s.append(txt(250, 380, L("专项负责人", "Project lead"), 14, c["text"], 600))
-    s.append(txt(250, 400, L("只读不写代码", "Read-only coordinator"), 11.5, c["text2"]))
-    s.append(txt(250, 418, L("拆活 · 派发 · 跟进收尾", "Splits, tracks, wraps up"), 11.5, c["text2"]))
-    s.append(txt(250, 436, L("独立选 Harness / 模型", "Own harness & model"), 11.5, c["muted"]))
-
-    # Project member topics + Question gate (right inside core)
-    s.append(rect(416, 268, 148, 74, 10, c["inner"], c["stroke"], 1.1))
-    s.append(txt(430, 292, L("问题卡确认", "Decision gate"), 14, c["orange"], 600))
-    s.append(txt(430, 312, L("部署 / 删除 / 花钱", "Deploy / delete / spend"), 11.5, c["text2"]))
-    s.append(txt(430, 330, L("外发 / 占机器必问你", "Send / reserve: ask first"), 11.5, c["muted"]))
-
-    s.append(rect(416, 356, 148, 90, 10, c["inner"], c["stroke"], 1.1))
-    s.append(txt(430, 380, L("专项的话题 × N", "Project topics × N"), 13.5 if zh else 13, c["text"], 600))
-    s.append(txt(430, 400, L("各自推进独立子线", "Parallel sub-tracks"), 11.5, c["text2"]))
-    s.append(txt(430, 418, L("做完回报叫醒负责人", "Receipts wake the lead"), 11.5, c["text2"]))
-    s.append(txt(430, 436, L("可随时换引擎接着聊", "Mid-run model switch"), 11.5, c["muted"]))
-
-    # Internal arrows in core
-    s.append(arrow("M198,302 H234", accent=True))
-    s.append(arrow("M198,334 H216 V400 H234", accent=True))
-    s.append(arrow("M386,400 H414", accent=True))
-    s.append(arrow("M386,302 H414", accent=False))
-    s.append(arrow("M490,356 V344", accent=False))
-
-    # Footer note inside left box
-    s.append(txt(64, 444, L("撞上限流或故障自动重试恢复", "Auto-retry on limits & faults"), 11.5 if zh else 11, c["muted"]))
-
-    # Core right: three vertical pillars (Memory / Unified Home & Repo Map / Revisits & Schedules)
-    px, pw = 602, 474
-    pillars = [
-        (
-            224,
-            L("分层记忆 · 有来源、要审核、会自己长", "Scoped memory · sourced, reviewed, self-learning"),
-            L("规矩 / 资料 / 决定 × 全局 / 专项 / 话题；冲突听范围小的", "Rules / Notes / Decisions × Global / Project / Topic; narrower wins"),
-            L("锁定来源（你说的 / 负责人记的 / 自动学的），推断全局与高危放行先进待审核", "Channel-locked provenance; inferred global & high-risk grants wait for your review"),
-        ),
-        (
-            308,
-            L("统一主目录与常用路径 · 告别开工前选目录", "Unified home & repo map · no directory picker upfront"),
-            L("新话题一律从主目录启动，按 repos.md 认识本机与远端仓库和目录", "Every topic starts in one home and finds local or remote repos via repos.md"),
-            L("改代码用 covey repo use --write 按话题建 worktree；外部话题屏蔽本地路径", "covey repo use --write isolates topic worktrees; external topics skip local paths"),
-        ),
-        (
-            392,
-            L("定时回看、条件回看与周期任务 · 交出去就能走开", "Revisits, conditional checks & schedules · hand off and walk away"),
-            L("等训练 / CI / 部署约好到点回来看，无变化静默续约、不刷屏打扰", "Topics schedule revisits and release slots; quiet re-arm when unchanged"),
-            L("中文规则周期任务交管家分派；可选条件命令（不经模型）满足即提前叫醒", "Human-readable schedules to butler; optional shell-free check commands wake early"),
-        ),
-    ]
-    for py, head, line1, line2 in pillars:
-        s.append(rect(px, py, pw, 72, 10, c["box"], c["stroke"], 1.1))
-        s.append(txt(px + 16, py + 23, head, 13.5 if zh else 12.8, c["text"], 600))
-        s.append(txt(px + 16, py + 43, line1, 11.8 if zh else 11.2, c["text2"]))
-        s.append(txt(px + 16, py + 61, line2, 11.5 if zh else 11.0, c["muted"]))
-
-    # Arrows from core to bottom execution tier
-    s.append(arrow("M210,484 V534"))
-    s.append(txt(222, 514, L("按各自能力统一调度", "Unified capability dispatch"), 12, c["muted"]))
-    s.append(arrow("M560,484 V534"))
-    s.append(txt(572, 514, L("免密 SSH + 单文件小程序", "SSH + single-file shim"), 12, c["muted"]))
-    s.append(arrow("M910,534 V486"))
-    s.append(txt(898, 514, L("TLS 主动连回（不开端口）", "Outbound TLS (no open ports)"), 12, c["muted"], anchor="end"))
-
-    # ---- Bottom tier: Harnesses & Multi-device ----
-    s.append(rect(40, 538, 340, 114, 12, c["box"], c["stroke"], 1.1))
-    s.append(txt(60, 566, L("本机多 Harness（不绑死厂商）", "Local harnesses (vendor-neutral)"), 14.5 if zh else 14, c["text"], 600))
-    s.append(txt(60, 592, "Claude Code · Codex · Antigravity", 12.5, c["text2"], 500, font=MONO))
-    s.append(txt(60, 612, L("DeepSeek Harness (dsh) · ACP（按需）", "DeepSeek Harness (dsh) · ACP (opt-in)"), 12.2 if zh else 11.8, c["text2"]))
-    s.append(txt(60, 636, L("前 4 个均可当管家与负责人；多账号额度池接力", "First 4 can run butler & leads · multi-account quota pools"), 11.5 if zh else 11, c["muted"]))
-
-    s.append(rect(400, 538, 340, 114, 12, c["box"], c["stroke"], 1.1))
-    s.append(txt(420, 566, L("多设备通道（开发中，按需开启）", "Device channel (in dev, opt-in)"), 14.5 if zh else 14, c["text"], 600))
-    s.append(txt(420, 592, "covey device · Codex exec-server", 12.5, c["text2"], 500, font=MONO))
-    s.append(txt(420, 612, L("跨机读写 / 跑命令 / 托管后台任务，远端免装 Harness", "Remote files, commands & jobs (no remote install)"), 12.2 if zh else 11.4, c["text2"]))
-    s.append(txt(420, 636, L("七道防护：只读默认 · 危险命令拦下 · 凭据隔离 · 审计", "7 safeguards: read-only default, blocked ops, secret isolation"), 11.5 if zh else 10.6, c["muted"]))
-
-    s.append(rect(760, 538, 320, 114, 12, c["box"], c["stroke"], 1.1))
-    s.append(txt(780, 566, L("常驻监控节点（按需开启）", "Always-on nodes (opt-in)"), 14.5 if zh else 14, c["text"], 600))
-    s.append(txt(780, 592, "Linux · macOS · WSL2 · GPU", 12.5, c["text2"], 500, font=MONO))
-    s.append(txt(780, 612, L("实时上报 CPU / 内存 / 磁盘 / GPU 与离线告警", "Live CPU, memory, disk, GPU metrics & offline alerts"), 12.2 if zh else 11.5, c["text2"]))
-    s.append(txt(780, 636, L("网页「工作空间」合一管理本机、设备与常用路径", "Unified with home & repo map in Web Workspace"), 11.5 if zh else 11, c["muted"]))
+    # Tier 3: Run
+    tier_label(422, L("执行", "RUN"))
+    s.append(rect(96, 388, 768, 58, 12, pal["card"], pal["stroke"], 1.0))
+    s.append(
+        txt(480, 413, "Claude Code · Codex · Antigravity · DeepSeek Harness · ACP", 14 if zh else 13.5, pal["text"], 600, anchor="middle")
+    )
+    s.append(txt(480, 434, L("本机 · 远端设备", "This machine · remote devices"), 12, pal["muted"], anchor="middle"))
 
     s.append("</svg>\n")
     return "\n".join(s)
