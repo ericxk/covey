@@ -101,9 +101,10 @@ OFFERED_KINDS = NEW_KINDS
 SNAPSHOT = re.compile(r"现网第\s*\d+\s*代|第\s*\d+\s*代(?:部署|发版|发布|版本)|余量\s*[约≈]?\s*\d+\s*卡|剩余\s*\d+\s*卡|"
                       r"(?:当前|目前|现在)(?:进度|已完成|完成)\s*\d+\s*[%/]|进度\s*\d+\s*%|"
                       r"(?<![A-Za-z0-9])T\d+\s*(?:负责|在做|在跑|接手|跟进)|"
+                      r"(?:优先|固定|默认)?(?:复用|交给|走|派给)\s*T\d+|"
                       r"(?<!每)(?:\d{1,2}\s*月\s*\d{1,2}\s*日|\d{1,2}-\d{1,2}|周[一二三四五六日天]|月底|月初)\s*(?:前|之前|以前)?\s*"
                       r"(?:完成|上线|交付|做完|发布|提测)")
-SNAPSHOT_REFUSED = ("这是会变的现状（发版号、线上版本、集群余量、进度、谁在做哪件、几号前交付这类），过后就过时，不要记进专项记忆：")
+SNAPSHOT_REFUSED = ("这是会变的现状或按 T 号钉死的分工（发版号、线上版本、集群余量、进度、固定交给某个 T 号、几号前交付这类），过后就过时，不要记进专项记忆：")
 BRIEF_PLACE = "写进项目简报（project_goal 的 background）或 project_note（专项卡上的进展）；记忆里只放长期成立的规矩和资料。"
 NOTE_PLACE = "写 project_note（专项卡上的进展）；记忆里只放长期成立的规矩和资料。"
 REMEMBER_KINDS = "kind 要是 rule 或 note（rule 规矩：以后照做的；note 资料：供参考的事实、联系人、做法）。"
@@ -112,10 +113,12 @@ ACTED_KEPT = 40  # The record's ``acted`` rows kept: one a lead turn that handed
 TRIAGE_OFF = "问题分流没有开：负责人不能替用户答题，也不能转交问题；话题里的问题会直接问用户。"
 CHECKLIST_OFF = "协作没有开（COVEY_COLLAB）：没有目标检查表，收尾照原来的规则。"
 BRIEF_OFF = "协作没有开（COVEY_COLLAB）：没有简报，不能带 background、action、item。"
-FINISH_NEXT = ("现在不能收尾。先安排补齐：project_topic_send 让原话题返工，或 project_topic_start 开新话题；核对过证据再用 project_checklist "
+FINISH_NEXT = ("现在不能收尾。先安排补齐：独立的补做或验收用 project_topic_start 开新话题，原话题交付有缺口再用 project_topic_send 返工；核对过证据再用 project_checklist "
                "把那一条标 done（写 evidence）；用户说不要了的标 dropped，gap 写用户怎么说的，evidence 写他的依据（msg:<消息 id> 或 "
                "ask:<问题 token>）；协作缺口处理完用 close_gaps 写怎么处理的。要用户定范围或取舍的，合成一个问题用 project_ask 问他。")
-HANDED = ("start", "send")  # What of ``acted`` is the lead handing out work (``finish_gate``); a stop, an answer or a question is not.
+HANDED = ("start", "send", "fork")  # What of ``acted`` is the lead handing out work (``finish_gate``); a stop, an answer or a question is not.
+SEND_DELIVERIES = ("queue", "steer")
+REUSE_REASONS = ("rework", "fix", "same_change")
 
 
 def lead(env, request) -> tuple:
@@ -235,7 +238,7 @@ def overlong(name, text, limit) -> str:
             "删掉或缩短这几行，其余照抄再调一次，不用整段重写；Bridge 不替你截断。")
 
 
-def acted(env, pid, request, what) -> None:
+def acted(env, pid, request, what, *, reuse="") -> None:
     """Note what the lead's turn ``request.job_key`` did (dispatch, stop, answer, escalate, ask, close_ask, checklist,
     goal, memory, style): one row a turn, ``{job, whats, at}``, each kind once in the order done. Read by
     ``project_loop.busy_turn`` and ``project_tools.finish_gate``."""
@@ -252,6 +255,9 @@ def acted(env, pid, request, what) -> None:
             rows.append(row)
         whats = row.get("whats") if isinstance(row.get("whats"), list) else [row["what"]] if row.get("what") else []
         row["whats"] = whats if what in whats else [*whats, what]
+        if reuse:
+            reuses = row.get("reuses") if isinstance(row.get("reuses"), list) else []
+            row["reuses"] = [*reuses, reuse]
         row.pop("what", None)
         del rows[:-ACTED_KEPT]
     projects.update(env.state_dir, pid, change)
@@ -449,6 +455,36 @@ def used_note(record, row) -> str:
     return f" 已带上{label}授权（凭证 {row['id']}，Bridge 写在交接说明开头）。" + spoke_note(record, row)
 
 
+def _reuse_guard(env, app, ctx, chat, topic, delivery, reuse) -> str:
+    """Refusal text when ``project_topic_send`` tries to steer without fix, interrupt auto-retry, or pile onto a heavy topic."""
+    state = Path(env.state_dir)
+    label = topic_label(state, topic) or topic[:8]
+    live = butler_topics.live_turn(app, ctx, chat)
+    stage = app.steering.steer_stage(live) if live is not None else "ended"
+    open_jobs = app.runtime.jobs.open_in_topic(topic, chat) if getattr(app, "runtime", None) else ()
+    queued_override = max(0, len(open_jobs) - 1) if open_jobs else None
+    load = project_lead.topic_load(state, topic, queued_override=queued_override)
+    if load["auto_retry"] and not reuse:
+        return (f"没有发给 {label}：它刚停住并已排自动重试，现在发消息会顶掉重试。"
+                "要等它自动接着做就先别发；要并行做另一件事用 project_topic_start；"
+                "确定要改由这次接手，补填 reuse（rework / fix / same_change）后再发。")
+    if delivery == "steer" and stage not in ("queued", "paused", "ended") and live is not None:
+        if reuse != "fix":
+            return (f"没有发给 {label}：任务 #{live.job_id} 正在跑，delivery=steer 会直接打断当前执行（Antigravity 会停掉并重启）。"
+                    "只是排下一轮请去掉 delivery 或写 delivery=queue；另一件事请用 project_topic_start；"
+                    "确属中途纠偏请同时填 delivery=steer 与 reuse=fix。")
+        if load["steers"] >= project_lead.HEAVY_STEERS:
+            return (f"没有发给 {label}：任务 #{live.job_id} 本轮已补充 {load['steers']} 次，继续中途插话容易反复打断当前任务。"
+                    "请改用默认 delivery=queue 排到下一轮、用 project_topic_start 另开话题，或用 project_topic_stop 停掉后重开。")
+    if load["heavy"] and not reuse:
+        why = "、".join(load["reasons"])
+        fork_hint = "（或它停下后用 project_topic_fork 带旧背景分叉）" if live is not None else "，或用 project_topic_fork 带旧背景分叉"
+        return (f"没有发给 {label}：这个话题负载较重（{why}），默认不再继续追加，避免不同任务堆进同一话题。"
+                f"另一件独立事请用 project_topic_start 新开并行话题{fork_hint}；"
+                "确属同一件事的返工、纠偏或续改未合入改动，补填 reuse（rework / fix / same_change）后重试（本次未收话题、未消耗授权凭证）。")
+    return ""
+
+
 def project_topic_send(env, request):
     pid, record = lead(env, request)
     active(record, "给话题加话")
@@ -456,16 +492,24 @@ def project_topic_send(env, request):
     if bad:
         return reply(False, f"没有转：派活说明带有禁用的旧称呼、施压词或黑话（{'、'.join(bad)}），请改成平实的日常中文后再发。",
                      refused="tone")
+    raw_delivery = str(request.args.get("delivery") or "").strip().lower()
+    delivery = raw_delivery or "queue"
+    if delivery not in SEND_DELIVERIES:
+        return reply(False, f"没有转：delivery 只能是 queue 或 steer，收到“{raw_delivery}”。")
+    reuse = str(request.args.get("reuse") or "").strip().lower()
+    if reuse and reuse not in REUSE_REASONS:
+        return reply(False, f"没有转：reuse 只能是 rework、fix 或 same_change，收到“{reuse}”。")
     place = place_of(record, request.args)
     chat = env.chat()
     found = butler_topics.find_topic(env, chat, request.args.get("thread"))
     if isinstance(found, str):
         return reply(False, found)
-    topic = found[1].topic_id
+    app, ctx, topic_data = found
+    topic = ctx.topic_id
     held, stopped = owner_held(env, request, record, topic, chat)
     if held:
         return reply(False, held, refused="owner_stopped")
-    spent = spent_quota(env, topic, found[2])
+    spent = spent_quota(env, topic, topic_data)
     if spent:
         return reply(False, spent)
     wrong = choice_error(request.args.get("attachments"))
@@ -477,6 +521,9 @@ def project_topic_send(env, request):
         approved(env, pid, record, request, topic, words)
     except ValueError as exc:
         return reply(False, f"没有转：{exc}", refused="approval")
+    guard = _reuse_guard(env, app, ctx, chat, topic, delivery, reuse)
+    if guard:
+        return reply(False, guard, refused="reuse")
     if topic not in (record.get("threads") or ()):
         refused = take_in(env, chat, pid, topic, request.args.get("text"))
         if refused:
@@ -486,7 +533,7 @@ def project_topic_send(env, request):
     except ValueError as exc:
         return reply(False, f"没有转：{exc}", refused="approval")
     args = {"topic": topic, "text": unforged(request.args.get("text")), "note": unforged(request.args.get("note")),
-            "attachments": request.args.get("attachments"), "memory": request.args.get("memory"),
+            "delivery": delivery, "attachments": request.args.get("attachments"), "memory": request.args.get("memory"),
             **({APPROVAL: head} if head else {})}
     try:
         answer = butler_topics.topic_send(env, dataclasses.replace(request, args=args))
@@ -499,11 +546,40 @@ def project_topic_send(env, request):
                   + handoff_echo(answer, request)
                   + used_note(record, row)
                   + (OWNER_LET_GO if stopped is not None else "")}
-        acted(env, pid, request, "send")
-        lead_thread.handed(env, pid, request, topic, "send")
+        acted(env, pid, request, "send", reuse=reuse)
+        what = "queue" if answer.get("data", {}).get("queued") else "send"
+        lead_thread.handed(env, pid, request, topic, what)
     elif row is not None:
         project_approvals.release(env.state_dir, pid, row["id"], request=req_id)
     return answer
+
+
+def project_topic_fork(env, request):
+    pid, record = lead(env, request)
+    active(record, "分叉话题")
+    bad = _bad_tone_words((request.args.get("prompt"), request.args.get("title")), check_pressure=True)
+    if bad:
+        return reply(False, f"没有分叉：派活说明带有禁用的旧称呼、施压词或黑话（{'、'.join(bad)}），请改成平实的日常中文后再派。",
+                     refused="tone")
+    place = place_of(record, request.args)
+    chat = env.chat()
+    found = butler_topics.find_topic(env, chat, request.args.get("thread"))
+    if isinstance(found, str):
+        return reply(False, found)
+    source_topic = found[1].topic_id
+    if source_topic not in (record.get("threads") or ()) or butler.is_lead(source_topic, chat):
+        label = topic_label(Path(env.state_dir), source_topic) or source_topic[:8]
+        return reply(False, f"{label} 不是这个专项的成员话题，不能从这里分叉。")
+    args = {"topic": source_topic, "title": request.args.get("title"),
+            "prompt": unforged(request.args.get("prompt")), "memory": request.args.get("memory")}
+    answer = butler_topics.topic_fork(env, dataclasses.replace(request, args=args))
+    topic = answer.get("data", {}).get("topic_id")
+    if topic:
+        projects.add_member(env.state_dir, pid, topic)
+        answer = {**answer, "text": answer["text"] + hang(env, pid, topic, request, place)}
+        acted(env, pid, request, "fork")
+        lead_thread.handed(env, pid, request, topic, "fork")
+    return answer if answer.get("ok") else {**answer, "text": "没有分叉：" + answer["text"]}
 
 
 # T990: the owner stopped a topic himself, and its lead handed it the next turn as if nothing had happened (AgentDock keeps a
@@ -1348,7 +1424,7 @@ def project_escalate(env, request):
 
 
 TOOLS = {"project_topic_start": project_topic_start, "project_topic_send": project_topic_send,
-         "project_topic_stop": project_topic_stop,
+         "project_topic_fork": project_topic_fork, "project_topic_stop": project_topic_stop,
          "project_note": project_note, "project_ask": project_ask, "project_ask_close": project_ask_close,
          "project_goal": project_goal, "project_remember": project_remember,
          "project_memory_revise": project_memory_revise, "project_style": project_style,

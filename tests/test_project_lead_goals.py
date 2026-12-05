@@ -504,7 +504,7 @@ class ChecklistToolTest(ToolsCase):
         refused = self.tool("project_finish", summary="两个话题都做完了")
         self.assertFalse(refused["ok"])
         self.assertEqual((refused["data"]["gate"], refused["data"]["unmet"], refused["data"]["gaps"]), ("checklist", ["c3"], []))
-        for words in ("c3「和原版基线对照」没满足", "project_topic_send 让原话题返工", "project_topic_start 开新话题"):
+        for words in ("c3「和原版基线对照」没满足", "project_topic_start 开新话题", "project_topic_send 返工"):
             self.assertIn(words, refused["text"])
         self.assertEqual(self.reload()["state"], projects.ACTIVE)
         # The lead arranges it: a topic for the baseline, named on the item.

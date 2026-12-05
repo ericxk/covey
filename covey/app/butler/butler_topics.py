@@ -925,7 +925,11 @@ def _open(env, request, path, record, chat, prompt, args):
             + ("（运行方式是独立 worktree，由启动卡创建）" if plan["run_mode"] == "worktree" else "")
             + ("（设备上的工作区只能用原目录运行，设置里的独立 worktree 用不了，启动卡预选了原目录）"
                if plan.get("worktree_wanted") else ""))
-    text += f"。可能重复：{'、'.join(twins)} 也在同一个仓库做相近的事（照开，没拦）" if twins else ""
+    if twins:
+        if lead_of(env, request) is not None:
+            text += f"。提示：{'、'.join(twins)} 也在同一个仓库（不同目标允许并行，注意后续合并分支）"
+        else:
+            text += f"。可能重复：{'、'.join(twins)} 也在同一个仓库做相近的事（照开，没拦）"
     said = str(record.get("memory_said") or "")
     text += ("。" + said.strip()) if said else ""
     text = joined(text, link_back(env, request, app.harness.context, record["topic_id"], text=prompt, after=0))
@@ -1162,8 +1166,10 @@ def topic_send(env, request):
     # Words handed to a topic are its words' sender's (the butler's, a lead's: WAVE12 C1), as a supplement or a next turn.
     data["handed"] = handed_summary(owner, items)
     source = source_of(env, request, owner)
+    delivery = str(request.args.get("delivery") or "").strip().lower() or "steer"
     job = live_turn(app, ctx, chat)
-    if job is not None and app.steering.steer_stage(job) == "paused":
+    stage = app.steering.steer_stage(job) if job is not None else "ended"
+    if job is not None and stage == "paused":
         # Its turn waits on a live question (app/runtime.py job_stage): words handed on are never its answer (C2).
         return done(path, record, reply(False, waiting_line(label, job, lead), **data, job_id=job.job_id, waiting=True))
     auto_started = False
@@ -1184,15 +1190,35 @@ def topic_send(env, request):
             if not isinstance(refreshed, str):
                 app, ctx, topic = refreshed
             job = live_turn(app, ctx, chat)
+            stage = app.steering.steer_stage(job) if job is not None else "ended"
             data["started"] = True
+    # Only a started/running job forks between queue and steer; a still-queued job merges cleanly without interruption.
+    queue_behind = job is not None and delivery == "queue" and stage != "queued"
     # 派活时挑带 (app/memory/memory_picks.py): what the call's ``memory`` names, carried from the turn it starts, or the next one.
-    picked = carry(env, ctx, request.args.get("memory"), lead, steered=job is not None)
+    picked = carry(env, ctx, request.args.get("memory"), lead, steered=job is not None and not queue_behind)
     started_prefix = f"已按预选配置替 {label} 开工，" if auto_started else ""
 
     def end(answer):
         if answer.get("ok"):  # Handed on: it may be the topic whose result goes back to the asking one (交回).
             answer = {**answer, "text": joined(answer["text"], link_back(env, request, ctx, ctx.topic_id, text=text))}
         return done(path, record, {**answer, "text": answer["text"] + picked} if picked else answer)
+
+    if queue_behind:
+        hand_line(env, ctx, chat, request, record, butler_handoff.NEXT, owner, text, items, token)
+        queued_job = None
+        if not (find_job_record(Path(env.state_dir), mid) or app.runtime.jobs.settling(mid)):
+            content = butler_handoff.shown(owner, text, items)
+            append_history(ctx.history_path, "user", content, {"message_id": mid})
+            sent = butler_handoff.handoff_prompt(butler_handoff.NEXT, label=label, title=title, task=text, owner=owner,
+                                                 items=items, extra=note)
+            queued_job = app.submission.enqueue_chat_job(ctx, content, chat, mid, prompt_content=sent, title=title,
+                                                         **({"source": source} if source else {}))
+            if queued_job is None:
+                return end(reply(False, f"{started_prefix}{label} 的下一轮没有提交：模型配置无法确认。", **data))
+        dispatch_card(env, request, ctx.topic_id, **project_hint(request))
+        extra = {"job_id": queued_job.job_id} if getattr(queued_job, "job_id", None) else {}
+        return end(reply(True, f"{started_prefix}已排到 {label} 的下一轮（在 #{job.job_id} 结束后执行，不打断当前任务）。",
+                         **data, **extra, after_job_id=job.job_id, steered=False, queued=True))
 
     if job is not None:
         steer = butler_handoff.handoff_prompt(butler_handoff.STEER, label=label, title=title, task=text, owner=owner,
@@ -1297,7 +1323,8 @@ def topic_fork(env, request):
         return reply(False, found)
     app, ctx, _ = found
     label = topic_label(Path(env.state_dir), ctx.topic_id) or arg_text(request.args.get("topic"))
-    if projects.enabled() and projects.is_member_topic(Path(env.state_dir), ctx.topic_id):
+    lead = lead_of(env, request)
+    if projects.enabled() and lead is None and projects.is_member_topic(Path(env.state_dir), ctx.topic_id):
         # A fork of a project's thread would be no thread of it, out of its lead's sight (W2-B): the lead decides.
         return reply(False, f"{label or '这个话题'} 是专项的话题，不能分叉：用 projects_list 查专项的 id，再用 project_send 把话交给"
                             "负责人，由它决定要不要再开话题。")
@@ -1313,10 +1340,13 @@ def topic_fork(env, request):
 def _fork(env, request, chat, app, ctx, label, path, token, record, title, prompt):
     """topic_fork's work once the topic is found and no same call came first: the fork and its first turn."""
     # Its turns on every Harness: one 🔁 换配置 moved to another has its finished turns on the one before.
+    lead = lead_of(env, request)
     records = chat_records(env.state_dir, ctx.topic_id, chat)
     if not record.get("fork_topic_id") and (live_turn(app, ctx, chat) is not None
                                             or any(r.get("status") in RUNNING for r in records)):
-        return reply(False, f"{label} 正在跑，现在不能分叉；要把话交给它，用 topic_send 作为补充。")
+        if lead is not None:
+            return reply(False, f"{label} 正在跑，现在不能分叉；要并行做另一件事，用 project_topic_start 新开话题并在说明里写清参考它的哪些结论。")
+        return reply(False, f"{label} 正在跑，现在不能分叉；要并行做另一件事用 topic_start 新开话题，要给同一件事加话用 topic_send。")
     source = next((r for r in records if r.get("status") in FINISHED), None)
     if source is None:
         return reply(False, f"{label} 还没有结束的任务，不能分叉。")
@@ -1327,7 +1357,7 @@ def _fork(env, request, chat, app, ctx, label, path, token, record, title, promp
     if "area_root" not in record:  # Decided once, as topic_start's (_open).
         record["area_root"], record["area_taken"] = place(env, request, chat)
         save(path, record)
-    forks = app.forks.create_fork(ctx, chat, source, click, area=record.get("area_root") or "")
+    forks = app.forks.create_fork(ctx, chat, source, click, area=record.get("area_root") or "", forward=lead is None)
     fork = next(f for f in forks if f.get("token") == fork_token(ctx.topic_id, click))
     record.update(fork_topic_id=fork["topic_id"], root_message_id=fork["root_id"])
     save(path, record)
@@ -1338,6 +1368,8 @@ def _fork(env, request, chat, app, ctx, label, path, token, record, title, promp
             new_topic["origin"] = {"kind": "main", "request": request.id, "job_key": request.job_key, "why": "",
                                    "user_requested": False, "title": title,
                                    "at": record["at"], "fork_of": ctx.topic_id, **said_in(env, request)}
+            if lead is not None:
+                new_topic["project"] = projects.project_field(lead[0], projects.MEMBER)
             write_json(Path(env.state_dir) / "topics" / fork["topic_id"] / "topic.json", new_topic,
                        ensure_ascii=False, indent=2)
     if "memory_said" not in record:  # 派活时挑带 (app/memory/memory_picks.py), once: before the fork's first turn.

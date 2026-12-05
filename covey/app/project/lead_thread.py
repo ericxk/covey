@@ -14,19 +14,21 @@ from covey.core import projects
 from covey.core.topics import remember_topic_message, route_message, topic_label
 
 SHOWN = 1500  # Characters of the lead's words a message shows; the rest is in the topic's own thread, and the message says so.
-HEADS = {"start": "→ {label} 开工", "send": "→ {label} 加话", "stop": "⏹ 停了 {label}"}
+HEADS = {"start": "→ {label} 开工", "send": "→ {label} 加话", "queue": "→ {label} 排到下一轮",
+         "fork": "→ {label} 分叉", "stop": "⏹ 停了 {label}"}
 
 
 def words(request, what, label) -> str:
-    """What the thread says of the lead's call ``request`` (``what``: start, send or stop) on the topic ``label`` (T12): a head
+    """What the thread says of the lead's call ``request`` (``what``: start, send, queue, fork or stop) on the topic ``label`` (T12): a head
     line, the task as the lead wrote it (``prompt`` or ``text``; a stop's ``why`` on its head line), then what came with it."""
     args = request.args
     head = HEADS[what].format(label=label)
     if what == "stop":
         why = " ".join(str(args.get("why") or "").split())
         return head + (f"：{why}" if why else "")
-    title = " ".join(str(args.get("title") or "").split()) if what == "start" else ""
-    body = str(args.get("prompt" if what == "start" else "text") or "").strip()
+    opens = what in ("start", "fork")
+    title = " ".join(str(args.get("title") or "").split()) if opens else ""
+    body = str(args.get("prompt" if opens else "text") or "").strip()
     if len(body) > SHOWN:
         body = body[:SHOWN] + f"…（还有 {len(body) - SHOWN} 字，全文在 {label} 的话题串里）"
     extra = []

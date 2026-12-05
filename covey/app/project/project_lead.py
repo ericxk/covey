@@ -41,7 +41,7 @@ from pathlib import Path
 from covey.app.project import project_approvals, project_context
 from covey.app.prompts import HANDOFF_EXAMPLE, HANDOFF_FOUR, HANDOFF_PLAIN, project_memory_lines
 from covey.app.project.triage_view import pack_block
-from covey.core import board_read, butler, collab, devices, project_actions, project_checklist, project_library, project_memory, projects, topic_first, triage
+from covey.core import board_read, butler, collab, deliveries, devices, project_actions, project_checklist, project_library, project_memory, projects, revisits, topic_first, triage
 from covey.core import memory as core_memory
 from covey.core import role_rules, turn_source
 from covey.core.checkpoint import (ASK_SHORT, checked, checkpoint_delivery, delivery_commits, read_checkpoint, short_commit,
@@ -70,6 +70,12 @@ LINE = 260
 RECEIPT_CHARS = 1200
 INBOX_ROWS = 20
 GOOD_ENDS = frozenset({"done", "waiting_user", "continued"})  # A turn that took its inbox and answered.
+HEAVY_TURNS = 12  # Non-revisit, non-retry turns in one topic before reuse requires an explicit reason.
+HEAVY_LEAD_24H = 4  # Lead-dispatched turns to the same topic within 24 hours.
+HEAVY_CTX_PCT = 60  # Latest context_tokens / context_window percentage.
+HEAVY_CTX_FALLBACK = 500_000  # Fallback context_tokens threshold when the backend omits context_window.
+HEAVY_STEERS = 2  # Mid-turn supplements already sent into the running job.
+LEAD_WINDOW_SECONDS = 24 * 3600
 
 # What the lead may do itself, on any Harness: read and search, and its Bridge tools; it changes nothing and runs no command
 # (the work is the threads'). Its turn is held to LEAD (core/harness.py): Claude Code gets Read, Grep and Glob, Codex its
@@ -158,7 +164,9 @@ TOOL_RULES = (
     "追加用 project_topic_send，并行话题不设上限。" + HANDOFF_RULE +
     "别的话题刚定下的关键决定写进任务说明；与该任务相关的全局资料（话题看不到）把短码填进 memory，由 Bridge 按原文带上。",
     "- 用户要求比较几种做法时，用 project_topic_start 开两个只出方案的话题并给同样说明（最好不同模型），两边结束后汇总取舍依据与未决问题。",
-    "- 派活前先查专项状态与 topics_list / topics_search：同一件事优先 project_topic_send 追加（不在专项里的会自动收进），确属独立任务再新开。",
+    "- 派活前先查专项状态与 topics_list / topics_search：一个话题只背一件有交付的事，做完就结束；同一仓库或系统里的下一批、"
+    "另一个问题、文档同步、升级和独立验收都是另一件事，用 project_topic_start 并行开。project_topic_send 只用于同一件事的纠偏、"
+    "核对不过的返工或接着改它还没合入的改动（正在跑的话题默认排到下一轮，不打断）；需要旧话题背景做另一件事用 project_topic_fork。",
     "- 有意义的判断或进展用 project_note 记在专项卡上，定下的决定标 decision；要告诉用户的才标 report（不每步都报）。"
     "标 report 的正文直接给用户看：" + REPORT_RULE + "正文和问题卡里用自然语言说清规矩或决定，不写记忆短码和内部编号。",
     "- 要用户定的事用 project_ask（每题写 kind、推荐项排第一且标“（推荐）”，一次最多 4 题，未答旧题自动合并，任何汇报风格都出卡）；不在回复里顺口问。"
@@ -191,13 +199,14 @@ def _line(rules, head) -> str:
 
 TOPIC_FIRST_LINES = {
     IDENTITY[1]: (
-        "- 你是专项负责人，把几条互相依赖的线合到一起：每条线由一个话题自己推进并自验，你负责拆分任务、衔接依赖、"
-        "裁决冲突和整体验收，不自己改文件、跑命令或联网（只读），也不转述原话或替 Bridge 记进度。",),
+        "- 你是专项负责人，把几条互相依赖的线合到一起：你负责拆分并行短话题、衔接依赖、裁决冲突、综合各线结论后再汇报，"
+        "以及整体验收（多个话题各改了分支要合流时，另开一个干净话题专门合并与验证），不自己改文件、跑命令或联网（只读），"
+        "也不转述原话或替 Bridge 记进度。",),
     TOOL_RULES[0]: (
-        "- 下文工具均为 Bridge MCP 工具（mcp__bridge__<工具名> 或 mcp_bridge_<工具名>）。一条线一个话题（project_topic_start / project_topic_send），并行不设上限。"
-        "任务说明只写薄边界（几百字以内）：" + HANDOFF_FOUR + "，再写和哪条线衔接；"
+        "- 下文工具均为 Bridge MCP 工具（mcp__bridge__<工具名> 或 mcp_bridge_<工具名>）。一件事一个短话题，新批次另开（project_topic_start / project_topic_fork），并行不设上限；project_topic_send 只做返工纠偏。"
+        "任务说明只写薄边界（几百字以内）：" + HANDOFF_FOUR + "，写清与哪条线衔接；"
         "用户本轮原话 Bridge 会附给话题，不用转述。" + HANDOFF_ASK + HANDOFF_PLAIN + HANDOFF_EXAMPLE +
-        "别的话题定下的决定写进任务说明；相关的全局资料把短码填进 memory 让 Bridge 原文带上。",
+        "别的话题的决定写进说明；相关全局资料把短码填进 memory。",
         "- 开工第一轮先拆分任务：定清拆成哪几条线、各自交付和依赖关系，用 project_note 标 decision 记一句。"
         "错了代价高且开工前能想清的事（资源规模、实验设计、耗时一天以上的路线、找谁、对外呈现），派活前用 project_ask 发一张问题卡（最多 4 题，推荐排第一）一次问清再派；"
         "只有一条线的按下方单线规则处理。",
@@ -228,7 +237,7 @@ TRIAGE_RULES = (
 COLLAB_RULES = (
     f"- 目标检查表：第一轮用 project_checklist 拆分完成标准，每条带不超 {project_checklist.SHORT} 字短标题（title）、交付话题、依赖、证据和缺口；"
     "标题、标准和动作名都用平常话写，不拼硬译简称（会反复带进后续每轮），目标变了再改。",
-    "- 收到 thread_end 或 collab_gap 时核对检查表：抽查产物、检查跨线冲突与前置依赖；有缺口安排返工或新开话题补齐，协作缺口处理完用 close_gaps 说明。",
+    "- 收到 thread_end 或 collab_gap 时核对检查表：抽查产物、检查跨线冲突与前置依赖；原话题交付有缺口才返工，上一轮已交付要推进下一件事则新开话题补齐，协作缺口处理完用 close_gaps 说明。",
     "- 核对过证据再标 done（写提交号、产物路径或自检）；未满足或有未关缺口时 project_finish 会拒绝。"
     "用户说不要了才标 dropped（evidence 写 msg:<id> 或 ask:<token>）；需定范围或取舍用 project_ask。",
     "- 下一步要用户亲自做时写 waiting_on=owner，gap 用动词写清要做什么并同一轮 project_ask 问他；要他去某话题说就把该话题挂到 topic/topics。",
@@ -469,12 +478,117 @@ def inbox_items(state_dir, project_id) -> list:
 
 # The pack.
 
+def _is_lead_turn(record) -> bool:
+    """Whether job record ``record`` was handed to the topic by a project lead."""
+    source = record.get("turn_source")
+    if isinstance(source, dict):
+        return source.get("kind") == turn_source.LEAD or source.get("via") == "lead"
+    return str(record.get("message_id") or "").startswith("main-")
+
+
+def _active_steers(state_dir, running_job) -> int:
+    """Count non-merged supplements sent into the currently running job."""
+    if not running_job:
+        return 0
+    key = str(running_job.get("key") or job_key(running_job.get("message_id"), running_job.get("job_id")))
+    if not key:
+        return 0
+    started = board_read.started_at(running_job) or 0.0
+    since = max(0.0, started - deliveries.CLOCK_SLACK) if started else 0.0
+    count = 0
+    for path in deliveries.written_since(state_dir, since):
+        item = deliveries.read_delivery(path)
+        if (isinstance(item, dict) and item.get("job_key") == key
+                and item.get("status") in {"sent", "read", "held"} and not item.get("merged")):
+            count += 1
+    return count
+
+
+def _write_branches(state_dir, topic_id) -> str:
+    """Short label of write-mode repository branches recorded on ``topic_id``, or ''."""
+    data = read_object(topic_file(Path(state_dir), topic_id))
+    repos = data.get("repos") if isinstance(data.get("repos"), list) else []
+    branches = []
+    for repo in repos:
+        if isinstance(repo, dict) and repo.get("mode") == "write":
+            branch = str(repo.get("branch") or "").strip()
+            if branch and branch not in branches:
+                branches.append(branch)
+    if not branches:
+        return ""
+    return branches[0] if len(branches) == 1 else f"{branches[0]} 等 {len(branches)} 个"
+
+
+def topic_load(state_dir, topic_id, records=None, *, now=None, queued_override=None) -> dict:
+    """Shared load summary for a member topic (used by both ``member_row`` and ``project_topic_send``'s guard)."""
+    now = time.time() if now is None else float(now)
+    if records is None:
+        records = sorted(topic_job_records(state_dir, topic_id), key=lambda r: int(r.get("job_id") or 0))
+    counted = [r for r in records
+               if not str(r.get("message_id") or "").startswith(revisits.PREFIX) and not r.get("retry_of")]
+    turns = len(counted)
+    cutoff = now - LEAD_WINDOW_SECONDS
+    lead_24h = sum(1 for r in counted if _is_lead_turn(r) and (epoch_seconds(r.get("created_at")) or 0.0) >= cutoff)
+    ctx_tokens, ctx_window, ctx_pct = 0, 0, None
+    for r in reversed(records):
+        tokens = r.get("context_tokens")
+        if type(tokens) is int and tokens > 0:
+            ctx_tokens = tokens
+            window = r.get("context_window")
+            if type(window) is int and window >= tokens:
+                ctx_window = window
+                ctx_pct = round(tokens * 100 / window)
+            break
+    live_jobs = [r for r in records if r.get("status") in RUNNING]
+    running_job = next((r for r in live_jobs if r.get("status") in {"running", "cancel_requested"}), None)
+    queued = max(0, len(live_jobs) - 1)
+    if queued_override is not None:
+        queued = max(queued, int(queued_override))
+    running_minutes = 0
+    if running_job is not None:
+        started = board_read.started_at(running_job) or 0.0
+        if started and now > started:
+            running_minutes = int((now - started) // 60)
+    steers = _active_steers(state_dir, running_job)
+    latest = records[-1] if records else {}
+    latest_status = str(latest.get("status") or "")
+    auto_retry = (latest_status in ENDED or latest_status == "continued") and latest.get("auto_retry_state") in ("pending", "submitting")
+    reasons = []
+    if lead_24h >= HEAVY_LEAD_24H:
+        reasons.append(f"近 24 小时已派 {lead_24h} 轮")
+    if turns >= HEAVY_TURNS:
+        reasons.append(f"累计 {turns} 轮")
+    if ctx_pct is not None and ctx_pct >= HEAVY_CTX_PCT:
+        reasons.append(f"上下文已占 {ctx_pct}%")
+    elif ctx_pct is None and ctx_tokens >= HEAVY_CTX_FALLBACK:
+        reasons.append(f"上下文约 {ctx_tokens // 1000}k")
+    if queued > 0:
+        reasons.append(f"已有 {queued} 轮在排队")
+    if steers >= HEAVY_STEERS:
+        reasons.append(f"本轮已补充 {steers} 次")
+    return {
+        "turns": turns,
+        "lead_24h": lead_24h,
+        "ctx_tokens": ctx_tokens,
+        "ctx_window": ctx_window,
+        "ctx_pct": ctx_pct,
+        "queued": queued,
+        "running_minutes": running_minutes,
+        "steers": steers,
+        "branch": _write_branches(state_dir, topic_id),
+        "auto_retry": auto_retry,
+        "reasons": reasons,
+        "heavy": bool(reasons),
+    }
+
+
 def member_row(state_dir, topic_id) -> dict:
-    """One member topic as the pack's table has it: label, title, status words, one sentence (an ended turn's: its checkpoint's
+    """One member topic as the pack's table has it: label, title, status words, load summary, one sentence (an ended turn's: its checkpoint's
     phase and delivery, else its reply's opening, core/checkpoint.py turn_summary), deliverables, whether a turn runs. With
     话题优先 on, a failed turn whose automatic retry is to come says so (the lead was not woken for it)."""
     records = sorted(topic_job_records(state_dir, topic_id), key=lambda r: int(r.get("job_id") or 0))
-    latest = records[-1] if records else {}
+    running_job = next((r for r in records if r.get("status") in {"running", "cancel_requested"}), None)
+    latest = running_job or (records[-1] if records else {})
     status = str(latest.get("status") or "")
     path = str(latest.get("checkpoint_path") or "")
     checkpoint = read_checkpoint(Path(path)) if path else {}
@@ -493,11 +607,15 @@ def member_row(state_dir, topic_id) -> dict:
         status_words, said = ("还没开工" if latest else "没有任务"), ""
     artifacts = checkpoint.get("artifacts")
     artifacts = [str(item) for item in artifacts if item] if isinstance(artifacts, list) else []
+    load = topic_load(state_dir, topic_id, records)
     return {"topic_id": topic_id, "label": topic_label(state_dir, topic_id) or topic_id[:8],
             "title": topic_title(state_dir, topic_id) or "（没有标题）", "status": status_words,
             "said": cut(said, LINE), "artifacts": artifacts[:3],
             "live": status in RUNNING or status == "waiting_user", "waiting": status == "waiting_user",
-            "ended": status in ENDED or status == "continued"}
+            "ended": status in ENDED or status == "continued",
+            "turns": load["turns"], "ctx_pct": load["ctx_pct"], "ctx_tokens": load["ctx_tokens"],
+            "steers": load["steers"], "queued": load["queued"], "running_minutes": load["running_minutes"],
+            "branch": load["branch"], "heavy": load["heavy"]}
 
 
 def member_rows(state_dir, record) -> list:
@@ -559,7 +677,27 @@ def deploy_block(state_dir, record) -> str:
 
 
 def thread_line(row) -> str:
-    parts = [f"{row['label']} · {row['title'][:40]} · {row['status']}"]
+    # Volatile live metrics (elapsed minutes, active steers, queued turns) only appear on live rows so ended rows keep stable digests for pack_sent dedup.
+    status = row["status"]
+    if row.get("live") and not row.get("waiting") and row.get("running_minutes", 0) >= 1:
+        status = f"{status} {row['running_minutes']} 分"
+    parts = [f"{row['label']} · {cut(row['title'], 40)} · {status}"]
+    if row.get("turns", 0) >= 2:
+        parts.append(f"{row['turns']} 轮")
+    ctx_pct = row.get("ctx_pct")
+    if ctx_pct is not None and ctx_pct >= 20:
+        parts.append(f"上下文 {ctx_pct}%")
+    elif ctx_pct is None and row.get("ctx_tokens", 0) >= 100_000:
+        parts.append(f"上下文 {row['ctx_tokens'] // 1000}k")
+    if row.get("live"):
+        if row.get("steers", 0) > 0:
+            parts.append(f"本轮补充 {row['steers']}")
+        if row.get("queued", 0) > 0:
+            parts.append(f"排队 {row['queued']}")
+    if row.get("branch"):
+        parts.append(f"分支 {row['branch']}")
+    if row.get("heavy"):
+        parts.append("较重，新事另开")
     if row["said"]:
         parts.append(row["said"])
     if row["artifacts"]:

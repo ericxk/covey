@@ -100,7 +100,8 @@ class OwnerWordsTest(LeadCase):
         job.execution_started = True
         job.backend_control = SimpleNamespace(steer=mock.Mock(return_value=None), remote=False)
         with mock.patch.dict(os.environ, ON):
-            answer = self.tool("project_topic_send", request_id="s1", thread=data["label"], text="顺便核对一遍")
+            answer = self.tool("project_topic_send", request_id="s1", thread=data["label"], text="顺便核对一遍",
+                               delivery="steer", reuse="fix")
         self.assertTrue(answer["ok"] and answer["data"]["steered"], answer)
         self.assert_quoted(job.backend_control.steer.call_args.args[0], WORDS, MORE, task="顺便核对一遍")
         self.app.runtime.unregister_reply_job(job)

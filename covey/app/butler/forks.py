@@ -81,11 +81,12 @@ class Forks:
         self.cards = cards
         self.sessions = sessions
 
-    def create_fork(self, ctx, chat, record, click_id, *, area=""):
-        """Open the new topic once per ``click_id`` (the butler's request, app/butler/butler_topics.py topic_fork);
+    def create_fork(self, ctx, chat, record, click_id, *, area="", forward=True):
+        """Open the new topic once per ``click_id`` (the butler's or lead's fork request, app/butler/butler_topics.py topic_fork);
         returns this source topic's forks. ``area``:
         the owner's question a 话题区 fork hangs under (app/butler/butler_topics.py place): no forwarded thread, no root
-        card; the question becomes the fork's root and its header goes in the question's thread."""
+        card; the question becomes the fork's root and its header goes in the question's thread. ``forward`` false
+        (a project lead's fork) opens from a short root card directly without forwarding the whole thread to the top level."""
         if record.get("status") not in FINISHED:
             raise ValueError("本轮完成后才能分叉")
         token = fork_token(ctx.topic_id, click_id)
@@ -100,12 +101,13 @@ class Forks:
             root, forwarded = area, False
             if area:  # The butler's message until now: from now on the fork's (its context makes the topic).
                 claim_area_root(ctx.state_dir, chat, area)
-            if not area:
+            if not area and forward:
                 item = message_item(fetch_message_detail(source["root_id"], ctx.profile), source["root_id"]) or {}
                 root = self.forward_thread(ctx, chat, item["thread_id"], token) if item.get("thread_id") else ""
                 forwarded = bool(root)
             if not root:
-                self.runtime.log(f"fork thread not forwarded topic={ctx.topic_id[:12]}; starting from a root card")
+                if forward:
+                    self.runtime.log(f"fork thread not forwarded topic={ctx.topic_id[:12]}; starting from a root card")
                 root = self.fork_root_card(ctx, chat, record, token, source_label)
             if not root:
                 raise ValueError("新话题的起始消息发送失败，未创建新话题；可稍后再点")

@@ -406,16 +406,26 @@ PROJECT_TOOLS = (
          "basis": BASIS_ARG,
          "approval": APPROVAL_ARG}}},
     {"name": "project_topic_send",
-     "description": "给一个已有话题加话：它正在跑就作为补充，已经停了就开它的下一轮。text 写要它补做或改的事。"
-                    "可以是这个专项的话题，也可以是用户私聊里还不在任何专项的普通话题：那样它先被收进这个专项（在跑的任务照跑），"
-                    "再加话。别的专项的话题、负责人话题、用户移出过专项的话题用不了。",
+     "description": "给已有话题发消息：在跑时默认排到下一轮（不打断），停了开下一轮。只用于同任务纠偏、核对不过的返工或接着改未合入改动；新事用 project_topic_start，要旧背景做新事用 project_topic_fork。不在专项的普通话题会先收进本专项。",
      "input_schema": {"type": "object", "required": ["thread", "text"], "properties": {
-         "thread": {"type": "string", "description": "话题的 T 号（如 T412）或 topic_id：这个专项的，或还不在任何专项的普通话题"},
-         "text": {"type": "string", "description": "交给话题的内容：要它做或补充的事"},
+         "thread": {"type": "string", "description": "话题的 T 号（如 T412）或 topic_id：本专项的或不在专项的普通话题"},
+         "text": {"type": "string", "description": "交给话题的内容：要它返工、纠偏或续改的事"},
          "note": {"type": "string", "description": "可选，一句背景（最多 100 字）"},
+         "delivery": {"type": "string", "enum": ["queue", "steer"],
+                      "description": "在跑时默认 queue 排下一轮；中途纠偏才写 steer"},
+         "reuse": {"type": "string", "enum": ["rework", "fix", "same_change"],
+                   "description": "被重载或纠偏拦下时填：rework 返工 / fix 纠偏 / same_change 续改未合入改动"},
          "attachments": LEAD_ATTACHMENTS,
          "memory": MEMORY_ARG,
          "approval": APPROVAL_ARG}}},
+    {"name": "project_topic_fork",
+     "description": "从本专项一个已有结束轮次的话题分叉出新话题并收进本专项（原话题不受影响）：需要旧话题背景但做另一件独立事时用。"
+                    "分叉只带只读仓库上下文，不接着改原话题的未合入改动；原话题正在跑时不能分叉（改用 project_topic_start）。",
+     "input_schema": {"type": "object", "required": ["thread", "title", "prompt"], "properties": {
+         "thread": THREAD,
+         "title": {"type": "string", "description": "新话题标题：中文、中文标点，20 字以内"},
+         "prompt": {"type": "string", "description": "交给新话题的任务说明。" + ASK_NOTE},
+         "memory": MEMORY_ARG}}},
     {"name": "project_topic_stop",
      "description": "用户要停这个专项里的某个话题时用：停掉它排队和在跑的任务，也收掉它还在等用户回答的问题（话题不再等回答），"
                     "话题仍记在专项里、算结束。只能停这个专项自己的话题；停掉的话题要接着做，再用 project_topic_send 给它加话。"
@@ -566,10 +576,10 @@ def with_evidence(tool) -> dict:
             "input_schema": {**schema, "required": [*schema["required"], "evidence"],
                              "properties": {**schema["properties"], "evidence": EVIDENCE}}}
 def with_brief(tool) -> dict:
-    """The lead's project_topic_start and project_topic_send with ``action`` and ``item``, and project_goal with ``background``
+    """The lead's project_topic_start, project_topic_send and project_topic_fork with ``action`` and ``item``, and project_goal with ``background``
     (neither text nor background required then), as the lead sees them with 协作 on; others as they are."""
     name, schema = tool["name"], tool["input_schema"]
-    if name in ("project_topic_start", "project_topic_send"):
+    if name in ("project_topic_start", "project_topic_send", "project_topic_fork"):
         return {**tool, "input_schema": {**schema, "properties": {**schema["properties"], "action": ACTION_ARG, "item": ITEM_ARG}}}
     if name == "project_goal":
         return {**tool, "input_schema": {**{key: value for key, value in schema.items() if key != "required"},
@@ -728,6 +738,7 @@ SECONDARY |= {"project_goal", "project_remember",
 SECONDARY |= {"project_ask_close"}  # Seldom (a card the owner settled elsewhere): agy reads its schema when it calls it.
 SECONDARY |= {DOWNGRADE_TOOL["name"]}  # 话题优先: at most once a project, in its first turns; agy reads its schema when it calls it.
 SECONDARY |= {"project_escalate"}  # Only when COVEY_PROJECT_TRIAGE=1 and a held question goes back to the owner.
+SECONDARY |= {"project_topic_fork"}  # A lead forks a finished member topic occasionally; agy reads its schema when called.
 assert SECONDARY | HANDING <= set(ALL_NAMES + BUTLER_PROJECT_NAMES + PROJECT_NAMES) and not SECONDARY & HANDING
 
 
