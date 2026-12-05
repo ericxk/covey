@@ -836,3 +836,128 @@ test('侧栏最近话题不因历史拖拽缓存冻结：自动丢弃 loose 脏�
   assert.match(side, /applySavedOrder\(view\.live,\s*\(x: SideProject\) => x\.p\.key,\s*sideOrder\.projects,\s*\{\s*newFirst:\s*true\s*\}\)/u);
   assert.match(side, /if \(d\.topicOrder\[targetGrp\.p\.key\]\?\.length\)/u);
 });
+
+test('侧栏四档话题排序（状态优先 / 最近活动 / 编号倒序 / 编号正序）、在跑防抖、手排清除与源码守卫', () => {
+  // 1. parseTopicSort 边界校验
+  assert.equal(P.parseTopicSort(null), 'status');
+  assert.equal(P.parseTopicSort(''), 'status');
+  assert.equal(P.parseTopicSort('unknown'), 'status');
+  assert.equal(P.parseTopicSort('status'), 'status');
+  assert.equal(P.parseTopicSort('recent'), 'recent');
+  assert.equal(P.parseTopicSort('number_desc'), 'number_desc');
+  assert.equal(P.parseTopicSort('number_asc'), 'number_asc');
+  assert.equal(P.SIDE_TOPIC_SORT_OPTIONS.length, 4);
+
+  // 2. sideTopicTone：qKeys 归 waiting，stoppedKeys 归 stopped，撤下看板的停住项折算 cancelled
+  const qKeys = new Set(['k_q']);
+  const stoppedKeys = new Set(['k_stop']);
+  assert.equal(P.sideTopicTone({ key: 'k_q', state: '做完', unseen: false, tone: 'done', board: '' }, { qKeys, stoppedKeys }), 'waiting');
+  assert.equal(P.sideTopicTone({ key: 'k_stop', state: '失败', unseen: false, tone: 'stopped', board: 'stopped' }, { qKeys, stoppedKeys }), 'stopped');
+  assert.equal(P.sideTopicTone({ key: 'k_old_stop', state: '失败', unseen: false, tone: 'stopped', board: '' }, { qKeys, stoppedKeys }), 'cancelled');
+  assert.equal(P.sideTopicTone({ key: 'k_legacy_stop', state: '失败', unseen: false, tone: 'stopped' }, { qKeys, stoppedKeys }), 'stopped');
+
+  // 3. topicActivityAt：在跑话题取本轮 started_at 防 2 秒同步抖动，缺 started_at 回退 updated_at
+  assert.equal(
+    P.topicActivityAt({ state: '在做', unseen: false, tone: 'running', updated_at: 9000, running: { started_at: 5000, step_label: '', step_kind: 'read', plan_done: 0, plan_total: 0 } }),
+    5000,
+  );
+  assert.equal(
+    P.topicActivityAt({ state: '在做', unseen: false, tone: 'running', updated_at: 9000, running: null }),
+    9000,
+  );
+
+  // 4. 四档排序完整核对
+  const mk = (key, number, tone, updated_at, extra = {}) => ({
+    key,
+    number,
+    state: tone === 'waiting' ? '等你' : tone === 'running' ? '在做' : tone === 'stopped' ? '失败' : tone === 'done' || tone === 'result' ? '做完' : '空闲',
+    unseen: tone === 'result',
+    tone,
+    updated_at,
+    running: null,
+    ...extra,
+  });
+  const list = [
+    mk('k_idle', 100, 'idle', 5000),
+    mk('k_done_new', 1320, 'done', 9500),
+    mk('k_result', 1200, 'result', 6000),
+    mk('k_run_early', 1300, 'running', 9999, { running: { started_at: 7000, step_label: '', step_kind: 'read', plan_done: 0, plan_total: 0 } }),
+    mk('k_run_late', 1250, 'running', 9800, { running: { started_at: 8000, step_label: '', step_kind: 'read', plan_done: 0, plan_total: 0 } }),
+    mk('k_stop', 1100, 'stopped', 4000, { board: 'stopped' }),
+    mk('k_wait', 1050, 'waiting', 3000),
+    mk('k_nonum', null, 'done', 9600),
+    mk('k_dismissed', 1080, 'stopped', 8500, { board: '' }),
+  ];
+  const ctx = { stoppedKeys: new Set(['k_stop']), qKeys: new Set() };
+
+  // 状态优先：waiting -> stopped -> running（按 started_at 倒序，不受 9999 vs 9800 抖动影响）-> result -> done -> cancelled -> idle
+  assert.deepEqual(
+    P.sortSideTopics(list, 'status', ctx).map((t) => t.key),
+    ['k_wait', 'k_stop', 'k_run_late', 'k_run_early', 'k_result', 'k_nonum', 'k_done_new', 'k_dismissed', 'k_idle'],
+  );
+
+  // 最近活动（纯时间倒序，不强制热态置顶，且在跑项按 started_at 稳定）
+  assert.deepEqual(
+    P.sortSideTopics(list, 'recent', ctx).map((t) => t.key),
+    ['k_nonum', 'k_done_new', 'k_dismissed', 'k_run_late', 'k_run_early', 'k_result', 'k_idle', 'k_stop', 'k_wait'],
+  );
+
+  // 编号倒序：T 号从大到小，未编号沉底
+  assert.deepEqual(
+    P.sortSideTopics(list, 'number_desc', ctx).map((t) => t.key),
+    ['k_done_new', 'k_run_early', 'k_run_late', 'k_result', 'k_stop', 'k_dismissed', 'k_wait', 'k_idle', 'k_nonum'],
+  );
+
+  // 编号正序：T 号从小到大，未编号仍沉底不抢 T100 前面
+  assert.deepEqual(
+    P.sortSideTopics(list, 'number_asc', ctx).map((t) => t.key),
+    ['k_idle', 'k_wait', 'k_dismissed', 'k_stop', 'k_result', 'k_run_late', 'k_run_early', 'k_done_new', 'k_nonum'],
+  );
+
+  // 4b. 在跑话题混入缺 running.started_at 项时保持严格弱序传递性（6 种输入排列输出完全一致）
+  const rA = mk('ra', 300, 'running', 9000, { running: { started_at: 1000, step_label: '', step_kind: 'read', plan_done: 0, plan_total: 0 } });
+  const rB = mk('rb', 200, 'running', 9100, { running: null });
+  const rC = mk('rc', 100, 'running', 9200, { running: { started_at: 2000, step_label: '', step_kind: 'read', plan_done: 0, plan_total: 0 } });
+  const perms = [
+    [rA, rB, rC], [rA, rC, rB], [rB, rA, rC], [rB, rC, rA], [rC, rA, rB], [rC, rB, rA],
+  ];
+  for (const perm of perms) {
+    assert.deepEqual(P.sortSideTopics(perm, 'status', ctx).map((t) => t.key), ['rb', 'rc', 'ra']);
+  }
+
+  // 5. 显式非状态排序时禁同专项拖拽重排，跨专项归属/置顶/移出不受影响
+  const canDrop = (pk) => pk === 'p1' || pk === 'p2';
+  assert.equal(P.topicDropMode({
+    srcKey: 't1', srcZone: 'project', srcProjectKey: 'p1', srcHasProject: true, srcIsChat: false,
+    targetKey: 't2', targetZone: 'project', targetProjectKey: 'p1', canPin: true, canMoveTopic: true, canDropIntoProject: canDrop,
+    canReorderProject: false,
+  }), 'none');
+  assert.equal(P.topicDropMode({
+    srcKey: 't1', srcZone: 'project', srcProjectKey: 'p1', srcHasProject: true, srcIsChat: false,
+    targetKey: 't3', targetZone: 'project', targetProjectKey: 'p2', canPin: true, canMoveTopic: true, canDropIntoProject: canDrop,
+    canReorderProject: false,
+  }), 'reparent');
+
+  // 6. 运行时 store：切换排序与清除专项手排顺序
+  P.saveTopicSort('number_desc');
+  assert.equal(P.getSideTopicSort(), 'number_desc');
+  P.saveTopicSort('status');
+  assert.equal(P.getSideTopicSort(), 'status');
+  P.saveTopicOrder('p1', ['t2', 't1']);
+  assert.deepEqual(P.getSideOrder().topics.p1, ['t2', 't1']);
+  P.clearTopicOrders();
+  assert.deepEqual(P.getSideOrder().topics, {});
+
+  // 7. 源码守卫：筛选条旁排序按钮、浮层菜单、四档项、清除手排与样式均到位
+  const side = readCv('Sidebar.tsx');
+  assert.match(side, /data-testid="side-sort-btn"/u);
+  assert.match(side, /data-testid="side-sort-menu"/u);
+  assert.match(side, /data-testid=\{`side-sort-opt-\$\{opt\.key\}`\}/u);
+  assert.match(side, /data-testid="side-sort-clear-manual"/u);
+  assert.match(side, /holdStill\(300\)/u);
+  assert.match(side, /useSideTopicSort\(\)/u);
+  assert.match(side, /canReorderProject:/u);
+  const css = readCv('scheme1.css');
+  assert.match(css, /\.cv \.qf-sort\b/u);
+  assert.match(css, /\.cv \.side-sort-pop\b/u);
+});

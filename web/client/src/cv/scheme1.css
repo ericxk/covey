@@ -1031,6 +1031,83 @@
   color: var(--t2);
 }
 
+.cv .qf-sort {
+  margin-left: auto;
+  border-color: var(--line);
+  color: var(--t2);
+}
+
+.cv .qf-sort-ic {
+  width: 12px;
+  height: 12px;
+  flex: none;
+}
+
+.cv .qf-sort.on {
+  border-color: var(--line2);
+  color: var(--a1);
+}
+
+.cv .side-sort-pop {
+  padding: 6px;
+}
+
+.cv .side-sort-hd {
+  padding: 4px 10px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--t3);
+  letter-spacing: 0.04em;
+}
+
+.cv .pj-mi.side-sort-opt {
+  padding: 6px 10px;
+}
+
+.cv .pj-mi.side-sort-opt.on {
+  background: var(--hover);
+}
+
+.cv .side-sort-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+}
+
+.cv .pj-mi.side-sort-opt .side-sort-row b {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--t1);
+}
+
+.cv .side-sort-chk {
+  width: 14px;
+  height: 14px;
+  flex: none;
+  color: var(--a1);
+}
+
+.cv .side-sort-sep {
+  height: 1px;
+  margin: 4px 6px;
+  background: var(--line);
+}
+
+.cv .pj-mi.side-sort-reset {
+  padding: 6px 10px;
+}
+
+.cv .pj-mi.side-sort-reset b {
+  font-weight: 500;
+  color: var(--t2);
+}
+
+.cv .pj-mi.side-sort-reset:hover b {
+  color: var(--t1);
+}
+
 .cv .a-side .a-tp {
   align-items: center;
   padding: 4px 8px;

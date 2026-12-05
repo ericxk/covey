@@ -1,8 +1,9 @@
 /** 电脑的侧栏（从 Shell.tsx 搬出来，T1171）：新话题、大厅、看板、周期任务、设置几个入口，专项分组和话题行、搜索、同步点，以及收起的窄条。 */
-import React, { createContext, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { createPortal } from 'react-dom';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
-import { CalendarClock, ChevronRight, Gauge, LayoutDashboard, PanelLeft, Pencil, Plus, Search, Settings, X } from 'lucide-react';
+import { ArrowUpDown, CalendarClock, Check, ChevronRight, Gauge, LayoutDashboard, PanelLeft, Pencil, Plus, RotateCcw, Search, Settings, X } from 'lucide-react';
 import type { SnapshotProject, SnapshotResponse, SnapshotTopic } from '@shared/api.interface';
 import { hoverPrefetch, hoverProject, useSettings, useSnapshot, useTidy, useQuota, useSchedules } from '@client/src/hooks/use-workbench';
 import { cancelPendingGo, clearIntent, intentProps, useNavOn } from '@client/src/lib/navIntent';
@@ -21,7 +22,8 @@ import { askCounts, asks, askSum, haltWords, isHalted, stoppedSet, type Asks } f
 import { PaneHandle } from './PaneHandle';
 import { TidyButton } from './Tidy';
 import { useHeld } from './sideHold';
-import { useFlip } from './flip';
+import { holdStill, useFlip } from './flip';
+import { portalRoot, useFloatingPop } from './useFloatingPop';
 import { SIDE_PANE } from './panes';
 import { capsuleOf } from './quota';
 import { schedulesOn } from './schedules';
@@ -48,14 +50,23 @@ import {
 } from './TitleEdit';
 import {
   applySavedOrder,
+  clearTopicOrders,
+  DEFAULT_SIDE_TOPIC_SORT,
   reorderKeys,
   savePinOrder,
   saveProjectOrder,
   saveTopicOrder,
+  saveTopicSort,
+  SIDE_TOPIC_SORT_OPTIONS,
+  sideTopicSortOption,
+  sortSideTopics,
   topicDropMode,
   useSideOrder,
+  useSideTopicSort,
   type DropEdge,
   type SideDragItem,
+  type SideTopicSort,
+  type SideTopicSortOption,
 } from './sidePrefs';
 import { withRenameIntents, type RenameIntent } from '@client/src/data/topicRename';
 import { isPinned, pinnedTopics, pinsShown, withPinIntents, type PinIntent } from '@client/src/data/topicPins';
@@ -140,6 +151,7 @@ interface SideDragActions {
   getTopic: () => SnapshotTopic | null;
   canMoveTopic: () => boolean;
   canDropIntoProject: (projectKey: string) => boolean;
+  canReorderProject: () => boolean;
   begin: (item: SideDragItem, topic?: SnapshotTopic | null) => void;
   hover: (target: SideDropTarget | null) => void;
   end: () => void;
@@ -301,6 +313,7 @@ const TopicRow = React.memo(function TopicRow({ t, active: here, stopped, mini, 
       canPin: !!pin,
       canMoveTopic: drag.canMoveTopic(),
       canDropIntoProject: drag.canDropIntoProject,
+      canReorderProject: drag.canReorderProject(),
     });
   };
   const row = (
@@ -485,13 +498,15 @@ const ProjectGroup: React.FC<{
   x: SideProject;
   snap: SnapshotResponse;
   stoppedKeys: ReadonlySet<string>;
+  qKeys: ReadonlySet<string>;
+  topicSort: SideTopicSort;
   now: number;
   filtering?: boolean;
   filteredTopics?: SnapshotTopic[];
   topicOrder?: readonly string[];
   draggableProject?: boolean;
   dragEnabled?: boolean;
-}> = ({ x, snap, stoppedKeys, now, filtering = false, filteredTopics, topicOrder, draggableProject = false, dragEnabled = false }) => {
+}> = ({ x, snap, stoppedKeys, qKeys, topicSort, now, filtering = false, filteredTopics, topicOrder, draggableProject = false, dragEnabled = false }) => {
   const loc = useLocation();
   const qc = useQueryClient();
   const drag: SideDragActions | null = useContext(SideDragCtx);
@@ -521,13 +536,16 @@ const ProjectGroup: React.FC<{
     if (here && !open) setOpen(true);
   }
   const show: boolean = filtering ? true : open;
-  const hot = (t: SnapshotTopic): boolean => isWaiting(t) || isRunning(t) || stoppedKeys.has(t.key);
-  const hotTopics: SnapshotTopic[] = sourceTopics.filter(hot).sort(byNumberDesc);
-  const calmTopics: SnapshotTopic[] = sourceTopics.filter((t: SnapshotTopic) => !hot(t));
-  const ordered: SnapshotTopic[] = filtering
-    ? [...hotTopics, ...calmTopics]
-    : [...hotTopics, ...applySavedOrder(calmTopics, (t: SnapshotTopic) => t.key, topicOrder, { newFirst: true })];
-  const n: number = filtering ? ordered.length : Math.max(SHOW_IN_GROUP, sourceTopics.filter(hot).length);
+  const hot = (t: SnapshotTopic): boolean => isWaiting(t) || isRunning(t) || qKeys.has(t.key) || stoppedKeys.has(t.key);
+  const sortCtx = { stoppedKeys, qKeys };
+  const hotTopics: SnapshotTopic[] = sortSideTopics(sourceTopics.filter(hot), 'status', sortCtx);
+  const calmTopics: SnapshotTopic[] = sortSideTopics(sourceTopics.filter((t: SnapshotTopic) => !hot(t)), 'status', sortCtx);
+  const ordered: SnapshotTopic[] = topicSort !== 'status'
+    ? sortSideTopics(sourceTopics, topicSort, sortCtx)
+    : filtering
+      ? [...hotTopics, ...calmTopics]
+      : [...hotTopics, ...applySavedOrder(calmTopics, (t: SnapshotTopic) => t.key, topicOrder, { newFirst: true })];
+  const n: number = filtering ? ordered.length : topicSort === 'status' ? Math.max(SHOW_IN_GROUP, hotTopics.length) : SHOW_IN_GROUP;
   let list: SnapshotTopic[] = all || filtering ? ordered : ordered.slice(0, n);
   if (activeTopic && !list.includes(activeTopic)) list = [...list, activeTopic];
   const lead: SnapshotTopic | undefined = snap.topics.find((t: SnapshotTopic) => t.key === p.lead_topic_key);
@@ -663,10 +681,12 @@ const ProjectGroup: React.FC<{
 const ChatGroup: React.FC<{
   g: SideGroup;
   stoppedKeys: ReadonlySet<string>;
+  qKeys: ReadonlySet<string>;
+  topicSort: SideTopicSort;
   now: number;
   filtering?: boolean;
   filteredTopics?: SnapshotTopic[];
-}> = ({ g, stoppedKeys, now, filtering = false, filteredTopics }) => {
+}> = ({ g, stoppedKeys, qKeys, topicSort, now, filtering = false, filteredTopics }) => {
   const loc = useLocation();
   const canPin: boolean = useCanPin();
   const to: string = groupTo(g.key);
@@ -686,9 +706,9 @@ const ChatGroup: React.FC<{
     if (here && !open) setOpen(true);
   }
   const show: boolean = filtering ? true : open;
-  const hot = (t: SnapshotTopic): boolean => isWaiting(t) || isRunning(t) || stoppedKeys.has(t.key);
-  const ordered: SnapshotTopic[] = [...sourceTopics.filter(hot).sort(byNumberDesc), ...sourceTopics.filter((t: SnapshotTopic) => !hot(t))];
-  const n: number = filtering ? ordered.length : Math.max(SHOW_IN_GROUP, sourceTopics.filter(hot).length);
+  const hot = (t: SnapshotTopic): boolean => isWaiting(t) || isRunning(t) || qKeys.has(t.key) || stoppedKeys.has(t.key);
+  const ordered: SnapshotTopic[] = sortSideTopics(sourceTopics, topicSort, { stoppedKeys, qKeys });
+  const n: number = filtering ? ordered.length : topicSort === 'status' ? Math.max(SHOW_IN_GROUP, sourceTopics.filter(hot).length) : SHOW_IN_GROUP;
   let list: SnapshotTopic[] = all || filtering ? ordered : ordered.slice(0, n);
   if (activeTopic && !list.includes(activeTopic)) list = [...list, activeTopic];
   const c = groupCount(g);
@@ -913,11 +933,183 @@ function sideView(data: SnapshotResponse, now: number, tidy: Parameters<typeof a
   const chats: SideGroup[] = sideGroups(topics, (t: SnapshotTopic) => isWaiting(t) || qKeys.has(t.key), (t: SnapshotTopic) => stoppedKeys.has(t.key), isRunning, steadyAt);
   const loose: SnapshotTopic[] = topics.filter((t: SnapshotTopic) => (!t.project_key || !ids.has(t.project_key)) && !t.chat).sort(byRecent);
   const looseHot: SnapshotTopic[] = loose.filter(hot).sort(byNumberDesc);
-  const numbered: SnapshotTopic[] = [...looseHot, ...loose.filter((t: SnapshotTopic) => !hot(t) && !!t.number)];
-  const unnumbered: SnapshotTopic[] = loose.filter((t: SnapshotTopic) => !hot(t) && !t.number);
+  const looseMain: SnapshotTopic[] = loose.filter((t: SnapshotTopic) => hot(t) || !!t.number);
+  const looseUnnumbered: SnapshotTopic[] = loose.filter((t: SnapshotTopic) => !hot(t) && !t.number);
   const pins: SnapshotTopic[] = pinnedTopics(topics);
-  return { topics, qKeys, logoChars, a, act, stoppedKeys, waitingCount, stoppedCount, resultCount, running, groups, live, old, hot, numbered, unnumbered, looseHot, pins, chats };
+  return { topics, qKeys, logoChars, a, act, stoppedKeys, waitingCount, stoppedCount, resultCount, running, groups, live, old, hot, looseMain, looseUnnumbered, looseHot, pins, chats };
 }
+
+const SIDE_SORT_POP_WIDTH = 216;
+const SIDE_SORT_HIDDEN_STYLE: React.CSSProperties = {
+  position: 'fixed',
+  left: 8,
+  top: 8,
+  width: SIDE_SORT_POP_WIDTH,
+  zIndex: 70,
+  visibility: 'hidden',
+};
+
+/** 筛选条旁的轻量话题排序按钮与浮层菜单：支持四档排序与可选清除专项手排顺序 */
+const SideSortMenu: React.FC<{
+  sort: SideTopicSort;
+  manualProjectCount: number;
+  onPick: (next: SideTopicSort) => void;
+  onClearManual: () => void;
+}> = ({ sort, manualProjectCount, onPick, onClearManual }) => {
+  const [open, setOpen] = useState<boolean>(false);
+  const btnRef = useRef<HTMLButtonElement>(null);
+  const popRef = useRef<HTMLDivElement>(null);
+  const menuId: string = React.useId();
+  const cur: SideTopicSortOption = sideTopicSortOption(sort);
+  const closeMenu = useCallback((): void => setOpen(false), []);
+  const closeAndFocus = useCallback((): void => {
+    setOpen(false);
+    btnRef.current?.focus();
+  }, []);
+  const popStyle = useFloatingPop({
+    open,
+    triggerRef: btnRef,
+    popRef,
+    width: SIDE_SORT_POP_WIDTH,
+    estHeight: manualProjectCount > 0 ? 248 : 196,
+    align: 'right',
+    prefer: 'below',
+    gap: 6,
+    onClose: closeMenu,
+  });
+
+  useEffect(() => {
+    if (!open) return undefined;
+    const raf: number = window.requestAnimationFrame(() => {
+      const checked: HTMLButtonElement | null = popRef.current?.querySelector<HTMLButtonElement>('[aria-checked="true"]') ?? null;
+      (checked ?? popRef.current?.querySelector<HTMLButtonElement>('button'))?.focus({ preventScroll: true });
+    });
+    // 捕获期拦截 Esc，确保焦点在标题/空白处或首帧尚未聚焦时也只关排序菜单，不穿透关闭窄桌面侧栏抽屉
+    const onEsc = (e: KeyboardEvent): void => {
+      if (e.key !== 'Escape') return;
+      e.preventDefault();
+      e.stopPropagation();
+      closeAndFocus();
+    };
+    document.addEventListener('keydown', onEsc, true);
+    return () => {
+      window.cancelAnimationFrame(raf);
+      document.removeEventListener('keydown', onEsc, true);
+    };
+  }, [open, closeAndFocus]);
+
+  const onMenuKeyDown = (e: React.KeyboardEvent<HTMLDivElement>): void => {
+    if (e.key === 'Tab') {
+      closeMenu();
+      return;
+    }
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      closeAndFocus();
+      return;
+    }
+    if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) return;
+    const btns: HTMLButtonElement[] = [...(popRef.current?.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"], [role="menuitem"]') ?? [])];
+    if (!btns.length) return;
+    e.preventDefault();
+    const curIdx: number = btns.indexOf(document.activeElement as HTMLButtonElement);
+    const nextIdx: number = e.key === 'Home'
+      ? 0
+      : e.key === 'End'
+        ? btns.length - 1
+        : e.key === 'ArrowDown'
+          ? (curIdx < 0 ? 0 : (curIdx + 1) % btns.length)
+          : (curIdx <= 0 ? btns.length - 1 : curIdx - 1);
+    btns[nextIdx]?.focus();
+  };
+
+  return (
+    <>
+      <button
+        ref={btnRef}
+        type="button"
+        className={`qf-btn qf-sort${sort !== DEFAULT_SIDE_TOPIC_SORT || open ? ' on' : ''}`}
+        aria-haspopup="menu"
+        aria-expanded={open}
+        aria-controls={open ? menuId : undefined}
+        aria-label={`侧边栏排序：${cur.label}`}
+        title={`话题排序：${cur.label}（点此切换）`}
+        data-testid="side-sort-btn"
+        onClick={() => setOpen((v: boolean) => !v)}
+      >
+        <ArrowUpDown className="qf-sort-ic" aria-hidden="true" />
+        <span>{cur.shortLabel}</span>
+      </button>
+      {open
+        ? createPortal(
+            <div
+              ref={popRef}
+              id={menuId}
+              className="pj-pop pj-pop-portal side-sort-pop"
+              role="menu"
+              tabIndex={-1}
+              aria-label="侧栏话题排序"
+              data-testid="side-sort-menu"
+              style={popStyle ?? SIDE_SORT_HIDDEN_STYLE}
+              onKeyDown={onMenuKeyDown}
+            >
+              <div className="side-sort-hd">话题排序</div>
+              {SIDE_TOPIC_SORT_OPTIONS.map((opt: SideTopicSortOption) => {
+                const active: boolean = opt.key === sort;
+                return (
+                  <button
+                    key={opt.key}
+                    type="button"
+                    role="menuitemradio"
+                    aria-checked={active}
+                    className={`pj-mi side-sort-opt${active ? ' on' : ''}`}
+                    data-testid={`side-sort-opt-${opt.key}`}
+                    onClick={() => {
+                      onPick(opt.key);
+                      closeAndFocus();
+                    }}
+                  >
+                    <span className="side-sort-row">
+                      <b>{opt.label}</b>
+                      {active ? <Check className="side-sort-chk" aria-hidden="true" /> : null}
+                    </span>
+                    <span>{opt.desc}</span>
+                  </button>
+                );
+              })}
+              {manualProjectCount > 0 ? (
+                <>
+                  <div className="side-sort-sep" role="separator" />
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="pj-mi side-sort-reset"
+                    data-testid="side-sort-clear-manual"
+                    onClick={() => {
+                      onClearManual();
+                      closeAndFocus();
+                    }}
+                  >
+                    <b>
+                      <RotateCcw aria-hidden="true" />
+                      清除专项手排顺序
+                    </b>
+                    <span>
+                      {sort === 'status'
+                        ? `当前 ${manualProjectCount} 个专项有手排顺序`
+                        : `暂存 ${manualProjectCount} 个专项，切回状态恢复`}
+                    </span>
+                  </button>
+                </>
+              ) : null}
+            </div>,
+            portalRoot(),
+          )
+        : null}
+    </>
+  );
+};
 
 const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; onToggle: () => void }> = ({ mini, narrowOpen = false, onToggle }) => {
   const qc = useQueryClient();
@@ -934,6 +1126,7 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; onToggle: () => v
   const projRenames = useProjectRenameIntents();
   const projAvatars = useProjectAvatarIntents();
   const sideOrder = useSideOrder();
+  const topicSort: SideTopicSort = useSideTopicSort();
   const finePointer: boolean = useMemo(() => isFinePointer(), []);
   const dragEnabled: boolean = !mini && finePointer;
   const zoneDrop = useZoneDropState();
@@ -972,7 +1165,24 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; onToggle: () => v
     () => (view ? applySavedOrder(view.pins, (t: SnapshotTopic) => t.key, sideOrder.pins) : []),
     [view, sideOrder.pins],
   );
-  const numbered: SnapshotTopic[] = view?.numbered ?? [];
+  const numbered = useMemo(
+    () => (view ? sortSideTopics(view.looseMain, topicSort, { stoppedKeys: view.stoppedKeys, qKeys: view.qKeys }) : []),
+    [view, topicSort],
+  );
+  const unnumbered = useMemo(
+    () => (view ? sortSideTopics(view.looseUnnumbered, topicSort, { stoppedKeys: view.stoppedKeys, qKeys: view.qKeys }) : []),
+    [view, topicSort],
+  );
+  const pickSort = (next: SideTopicSort): void => {
+    if (next === topicSort) return;
+    holdStill(300);
+    saveTopicSort(next);
+    setShown(LOOSE_PAGE);
+  };
+  const clearManualOrders = (): void => {
+    holdStill(300);
+    clearTopicOrders();
+  };
 
   // 最新数据放进 ref，保证 SideDragCtx 动作对象在整个生命周期里引用恒定，不击穿 TopicRow 的 React.memo
   const dragDepsRef = useRef({
@@ -985,7 +1195,9 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; onToggle: () => v
     groups: view?.groups ?? ([] as SideProject[]),
     topics: view?.topics ?? ([] as SnapshotTopic[]),
     stoppedKeys: view?.stoppedKeys ?? (new Set<string>() as ReadonlySet<string>),
+    qKeys: view?.qKeys ?? (new Set<string>() as ReadonlySet<string>),
     topicOrder: sideOrder.topics,
+    topicSort,
   });
   dragDepsRef.current = {
     qc,
@@ -997,7 +1209,9 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; onToggle: () => v
     groups: view?.groups ?? [],
     topics: view?.topics ?? [],
     stoppedKeys: view?.stoppedKeys ?? new Set<string>(),
+    qKeys: view?.qKeys ?? new Set<string>(),
     topicOrder: sideOrder.topics,
+    topicSort,
   };
 
   const dragActions = useMemo<SideDragActions>(() => {
@@ -1015,9 +1229,10 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; onToggle: () => v
       const d = dragDepsRef.current;
       const grp: SideProject | undefined = d.groups.find((g: SideProject) => g.p.key === projectKey);
       if (!grp) return [];
-      const hot = (t: SnapshotTopic): boolean => isWaiting(t) || isRunning(t) || d.stoppedKeys.has(t.key);
-      const hotTopics: SnapshotTopic[] = grp.topics.filter(hot).sort(byNumberDesc);
-      const calmTopics: SnapshotTopic[] = grp.topics.filter((t: SnapshotTopic) => !hot(t));
+      const hot = (t: SnapshotTopic): boolean => isWaiting(t) || isRunning(t) || d.qKeys.has(t.key) || d.stoppedKeys.has(t.key);
+      const sortCtx = { stoppedKeys: d.stoppedKeys, qKeys: d.qKeys };
+      const hotTopics: SnapshotTopic[] = sortSideTopics(grp.topics.filter(hot), 'status', sortCtx);
+      const calmTopics: SnapshotTopic[] = sortSideTopics(grp.topics.filter((t: SnapshotTopic) => !hot(t)), 'status', sortCtx);
       return [...hotTopics, ...applySavedOrder(calmTopics, (t: SnapshotTopic) => t.key, d.topicOrder[projectKey], { newFirst: true })].map((t: SnapshotTopic) => t.key);
     };
     return {
@@ -1025,6 +1240,7 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; onToggle: () => v
       getTopic: () => dragSnap.topic,
       canMoveTopic: () => dragDepsRef.current.canMoveTopic,
       canDropIntoProject,
+      canReorderProject: () => dragDepsRef.current.topicSort === 'status',
       begin: (item: SideDragItem, topic?: SnapshotTopic | null) => {
         setDragSnap({ item, topic: topic ?? null, over: null });
       },
@@ -1058,7 +1274,9 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; onToggle: () => v
             if (targetZone.zone === 'pinned') {
               savePinOrder(reorderKeys(d.pins.map((t: SnapshotTopic) => t.key), cur.key, targetTopic.key, edge));
             } else if (targetZone.zone === 'project' && targetZone.projectKey && cur.projectKey === targetZone.projectKey) {
-              saveTopicOrder(targetZone.projectKey, reorderKeys(projectOrderedKeys(targetZone.projectKey), cur.key, targetTopic.key, edge));
+              if (d.topicSort === 'status') {
+                saveTopicOrder(targetZone.projectKey, reorderKeys(projectOrderedKeys(targetZone.projectKey), cur.key, targetTopic.key, edge));
+              }
             } else if (targetZone.zone === 'project' && targetZone.projectKey && canDropIntoProject(targetZone.projectKey) && src) {
               const targetGrp: SideProject | undefined = d.groups.find((g: SideProject) => g.p.key === targetZone.projectKey);
               if (targetGrp) {
@@ -1112,9 +1330,9 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; onToggle: () => v
 
   const looseZone = useMemo<TopicZoneInfo>(() => ({ zone: 'loose', draggable: dragEnabled }), [dragEnabled]);
   if (!data || !view) return null;
-  const { topics, qKeys, logoChars, act, stoppedKeys, waitingCount, stoppedCount, resultCount, running, groups, old, hot, unnumbered, looseHot, chats } = view;
+  const { topics, qKeys, logoChars, act, stoppedKeys, waitingCount, stoppedCount, resultCount, running, groups, old, hot, looseHot, chats } = view;
   const showLooseDrop: boolean = dragEnabled && canMoveTopic && zoneDrop.kind === 'topic' && !!zoneDrop.topic?.project_key && !zoneDrop.topic.chat;
-  const shownN: number = Math.max(shown, looseHot.length);
+  const shownN: number = topicSort === 'status' ? Math.max(shown, looseHot.length) : shown;
   const isOn = (t: SnapshotTopic): boolean => loc.pathname === `/topics/${encodeURIComponent(t.key)}`;
   const inProject = (x: SideProject): boolean => {
     const base: string = `/projects/${encodeURIComponent(x.p.key)}`;
@@ -1164,7 +1382,7 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; onToggle: () => v
         .filter((it) => it.kids.length > 0 || (filter === 'all' && it.grpHit))
     : null;
   const filteredLoose: SnapshotTopic[] = filtering
-    ? [...numbered, ...unnumbered].filter((t: SnapshotTopic) => matchTopic(t))
+    ? sortSideTopics([...numbered, ...unnumbered].filter((t: SnapshotTopic) => matchTopic(t)), topicSort, { stoppedKeys, qKeys })
     : [];
   const filteredEmpty: boolean = filtering && !(filteredLive?.length || filteredOld?.length || filteredChats?.length || filteredLoose.length);
 
@@ -1210,6 +1428,12 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; onToggle: () => v
             <span>在做</span>
             <span className="qf-n">{running}</span>
           </button>
+          <SideSortMenu
+            sort={topicSort}
+            manualProjectCount={Object.keys(sideOrder.topics).length}
+            onPick={pickSort}
+            onClearManual={clearManualOrders}
+          />
         </div>
       ) : null}
       {!capsule && held && !mini ? (
@@ -1245,10 +1469,10 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; onToggle: () => v
                 </div>
               ) : null}
               {filteredLive?.map(({ x, kids }) => (
-                <ProjectGroup key={x.p.key} x={x} snap={data} stoppedKeys={stoppedKeys} now={now} filtering filteredTopics={kids} />
+                <ProjectGroup key={x.p.key} x={x} snap={data} stoppedKeys={stoppedKeys} qKeys={qKeys} topicSort={topicSort} now={now} filtering filteredTopics={kids} />
               ))}
               {filteredOld?.map(({ x, kids }) => (
-                <ProjectGroup key={x.p.key} x={x} snap={data} stoppedKeys={stoppedKeys} now={now} filtering filteredTopics={kids} />
+                <ProjectGroup key={x.p.key} x={x} snap={data} stoppedKeys={stoppedKeys} qKeys={qKeys} topicSort={topicSort} now={now} filtering filteredTopics={kids} />
               ))}
               {filteredChats?.length ? (
                 <div className="sec" id="side-groups">
@@ -1257,7 +1481,7 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; onToggle: () => v
                 </div>
               ) : null}
               {filteredChats?.map(({ g, kids }) => (
-                <ChatGroup key={g.key} g={g} stoppedKeys={stoppedKeys} now={now} filtering filteredTopics={kids} />
+                <ChatGroup key={g.key} g={g} stoppedKeys={stoppedKeys} qKeys={qKeys} topicSort={topicSort} now={now} filtering filteredTopics={kids} />
               ))}
               {filteredLoose.length ? (
                 <>
@@ -1312,7 +1536,7 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; onToggle: () => v
                 </div>
               ) : null}
               {live.map((x: SideProject) => (
-                <ProjectGroup key={x.p.key} x={x} snap={data} stoppedKeys={stoppedKeys} now={now} topicOrder={sideOrder.topics[x.p.key]} draggableProject dragEnabled={dragEnabled} />
+                <ProjectGroup key={x.p.key} x={x} snap={data} stoppedKeys={stoppedKeys} qKeys={qKeys} topicSort={topicSort} now={now} topicOrder={sideOrder.topics[x.p.key]} draggableProject dragEnabled={dragEnabled} />
               ))}
               {old.length ? (
                 <section className={`a-archive${oldOpen ? ' open' : ''}`} aria-label="更早的专项">
@@ -1324,7 +1548,7 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; onToggle: () => v
                   {oldOpen ? (
                     <div className="a-archive-list" id="side-earlier-projects">
                       {old.map((x: SideProject) => (
-                        <ProjectGroup key={x.p.key} x={x} snap={data} stoppedKeys={stoppedKeys} now={now} topicOrder={sideOrder.topics[x.p.key]} dragEnabled={dragEnabled} />
+                        <ProjectGroup key={x.p.key} x={x} snap={data} stoppedKeys={stoppedKeys} qKeys={qKeys} topicSort={topicSort} now={now} topicOrder={sideOrder.topics[x.p.key]} dragEnabled={dragEnabled} />
                       ))}
                     </div>
                   ) : null}
@@ -1336,7 +1560,7 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; onToggle: () => v
                   <span>{chats.length}</span>
                 </div>
               ) : null}
-              {chats.map((g: SideGroup) => <ChatGroup key={g.key} g={g} stoppedKeys={stoppedKeys} now={now} />)}
+              {chats.map((g: SideGroup) => <ChatGroup key={g.key} g={g} stoppedKeys={stoppedKeys} qKeys={qKeys} topicSort={topicSort} now={now} />)}
               <div
                 className={`sec a-sech${showLooseDrop && zoneDrop.overKind === 'loosezone' ? ' drag-over' : ''}`}
                 id="side-topics"

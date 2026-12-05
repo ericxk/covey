@@ -1,9 +1,40 @@
-/** 侧栏拖拽排序与本地交互偏好（专项顺序、置顶顺序、同专项子话题内顺序；「最近话题」始终按最新活动时间动态倒序，不冻结顺序） */
+/** 侧栏拖拽排序、话题排序设置与本地交互偏好（专项顺序、置顶顺序、同专项子话题内顺序、四档话题排序；「最近话题」不保留拖拽冻结缓存） */
 import { useSyncExternalStore } from 'react';
+import type { SnapshotTopic } from '@shared/api.interface';
+import { byNumberDesc, isRunning, isWaiting, toneOf, TONE_RANK, type ToneKey } from './lib';
 
 export const SIDE_PROJECT_ORDER_KEY = 'covey.sideProjectOrder.v1';
 export const SIDE_PIN_ORDER_KEY = 'covey.sidePinOrder.v1';
 export const SIDE_TOPIC_ORDER_KEY = 'covey.sideTopicOrder.v1';
+export const SIDE_TOPIC_SORT_KEY = 'covey.sideTopicSort.v1';
+
+export type SideTopicSort = 'status' | 'recent' | 'number_desc' | 'number_asc';
+
+export interface SideTopicSortOption {
+  readonly key: SideTopicSort;
+  readonly label: string;
+  readonly shortLabel: string;
+  readonly desc: string;
+}
+
+export const DEFAULT_SIDE_TOPIC_SORT: SideTopicSort = 'status';
+
+export const SIDE_TOPIC_SORT_OPTIONS: readonly SideTopicSortOption[] = [
+  { key: 'status', label: '状态优先', shortLabel: '状态', desc: '等你、停住、在做与未读在前' },
+  { key: 'recent', label: '最近活动', shortLabel: '时间', desc: '按最后活跃时间从新到旧' },
+  { key: 'number_desc', label: '编号倒序', shortLabel: '编号↓', desc: '按 T 号从大到小，位置固定' },
+  { key: 'number_asc', label: '编号正序', shortLabel: '编号↑', desc: '按 T 号从小到大' },
+];
+
+export type SortableSideTopic = Pick<
+  SnapshotTopic,
+  'key' | 'number' | 'state' | 'unseen' | 'updated_at' | 'tone' | 'board' | 'running'
+>;
+
+export interface SideSortContext {
+  readonly stoppedKeys?: ReadonlySet<string>;
+  readonly qKeys?: ReadonlySet<string>;
+}
 
 /** 侧栏拖拽载体（预留跨专项移入/移出与专项改名的扩展字段） */
 export type SideDragItem =
@@ -26,21 +57,27 @@ export interface TopicDropInput {
   canPin: boolean;
   canMoveTopic: boolean;
   canDropIntoProject: (projectKey: string) => boolean;
+  /** 同专项内子话题是否允许拖拽手排（显式按时间或编号排序时关闭，避免手排与所选规则冲突） */
+  canReorderProject?: boolean;
 }
 
 /**
  * 侧栏拖拽话题悬停在另一条话题行上时的真实操作判定（纯函数，避免视觉画线和松手行为打架）：
- * - 置顶区、同专项内支持排序（reorder）；「最近话题」始终按最新活动时间动态倒序，不支持区内拖拽冻结顺序（返回 none），跨区拖去置顶或拖进专项照常放行。
- * - 跨专项拖到另一专项子话题行：归入目标专项（reparent）。
- * - 拖入置顶区：仅支持置顶时排序（reorder），不再无权限误画线。
+ * - 置顶区始终支持拖拽排序（reorder）；同专项内仅在允许手排时支持排序（canReorderProject !== false）；
+ * - 「最近话题」不支持区内拖拽冻结顺序（返回 none），跨区拖去置顶或拖进专项照常放行；
+ * - 跨专项拖到另一专项子话题行：归入目标专项（reparent）；
+ * - 拖入置顶区：仅支持置顶时排序（reorder），不再无权限误画线；
  * - 已置顶项或专项子话题拖到独立话题行：按真实归属走移出专项（reparent）；取消置顶统一走图钉或右键菜单。
  */
 export function topicDropMode(i: TopicDropInput): TopicDropMode {
   if (i.srcKey === i.targetKey && i.srcZone === i.targetZone) return 'none';
   if (i.srcZone === i.targetZone) {
     if (i.targetZone === 'loose') return 'none';
-    if (i.targetZone !== 'project' || i.srcProjectKey === i.targetProjectKey) return 'reorder';
-    return i.targetProjectKey && i.canDropIntoProject(i.targetProjectKey) ? 'reparent' : 'none';
+    if (i.targetZone === 'project') {
+      if (i.srcProjectKey === i.targetProjectKey) return i.canReorderProject === false ? 'none' : 'reorder';
+      return i.targetProjectKey && i.canDropIntoProject(i.targetProjectKey) ? 'reparent' : 'none';
+    }
+    return 'reorder';
   }
   if (i.targetZone === 'pinned') return i.canPin ? 'reorder' : 'none';
   if (i.targetZone === 'project' && i.targetProjectKey) {
@@ -146,6 +183,86 @@ export function parseTopicOrderMap(raw: string | null): Record<string, string[]>
   }
 }
 
+/** 解析本地保存的话题排序方式，未知值一律回退默认的状态优先 */
+export function parseTopicSort(raw: string | null): SideTopicSort {
+  if (raw === 'status' || raw === 'recent' || raw === 'number_desc' || raw === 'number_asc') return raw;
+  return DEFAULT_SIDE_TOPIC_SORT;
+}
+
+/** 取指定排序模式的展示文案元信息 */
+export function sideTopicSortOption(sort: SideTopicSort): SideTopicSortOption {
+  return SIDE_TOPIC_SORT_OPTIONS.find((opt: SideTopicSortOption) => opt.key === sort) ?? SIDE_TOPIC_SORT_OPTIONS[0];
+}
+
+/** 侧栏列表口径下的话题状态：含待答问题与停住集合，已从看板撤下的停住话题折算为已停止 */
+export function sideTopicTone(
+  t: Pick<SortableSideTopic, 'key' | 'state' | 'unseen' | 'tone' | 'board'>,
+  ctx?: SideSortContext,
+): ToneKey {
+  if (isWaiting(t) || ctx?.qKeys?.has(t.key)) return 'waiting';
+  if (ctx?.stoppedKeys?.has(t.key)) return 'stopped';
+  const k: ToneKey = toneOf(t);
+  if (k === 'stopped' && typeof t.board === 'string' && t.board !== 'stopped') return 'cancelled';
+  return k;
+}
+
+/** 稳定的活跃时间戳：在跑话题优先取本轮开始时刻，避免每两秒快照同步互相换位 */
+export function topicActivityAt(
+  t: Pick<SortableSideTopic, 'state' | 'unseen' | 'tone' | 'updated_at' | 'running'>,
+): number {
+  if (isRunning(t)) {
+    const started: number | null | undefined = t.running?.started_at;
+    if (typeof started === 'number' && Number.isFinite(started) && started > 0) return started;
+  }
+  return t.updated_at;
+}
+
+/** 侧栏四档排序比较器：状态优先 / 最近活动 / 编号倒序 / 编号正序 */
+export function compareSideTopics(
+  a: SortableSideTopic,
+  b: SortableSideTopic,
+  sort: SideTopicSort,
+  ctx?: SideSortContext,
+): number {
+  if (sort === 'recent') {
+    return topicActivityAt(b) - topicActivityAt(a) || byNumberDesc(a, b);
+  }
+  if (sort === 'number_desc' || sort === 'number_asc') {
+    const na: number | null = typeof a.number === 'number' && Number.isFinite(a.number) && a.number > 0 ? a.number : null;
+    const nb: number | null = typeof b.number === 'number' && Number.isFinite(b.number) && b.number > 0 ? b.number : null;
+    if (na !== null && nb !== null) {
+      return (sort === 'number_desc' ? nb - na : na - nb) || a.key.localeCompare(b.key);
+    }
+    if (na !== null) return -1;
+    if (nb !== null) return 1;
+    return topicActivityAt(b) - topicActivityAt(a) || a.key.localeCompare(b.key);
+  }
+  const ta: ToneKey = sideTopicTone(a, ctx);
+  const tb: ToneKey = sideTopicTone(b, ctx);
+  const rankDiff: number = TONE_RANK[ta] - TONE_RANK[tb];
+  if (rankDiff !== 0) return rankDiff;
+  if (ta === 'running' && tb === 'running') {
+    const sa: number | null | undefined = a.running?.started_at;
+    const sb: number | null | undefined = b.running?.started_at;
+    const hasA: boolean = typeof sa === 'number' && Number.isFinite(sa) && sa > 0;
+    const hasB: boolean = typeof sb === 'number' && Number.isFinite(sb) && sb > 0;
+    if (hasA !== hasB) return hasA ? 1 : -1;
+    if (hasA && hasB && sb !== sa) return (sb as number) - (sa as number);
+    return byNumberDesc(a, b);
+  }
+  return topicActivityAt(b) - topicActivityAt(a) || byNumberDesc(a, b);
+}
+
+/** 按选定模式排列话题列表（纯函数，不修改原数组） */
+export function sortSideTopics<T extends SortableSideTopic>(
+  items: readonly T[],
+  sort: SideTopicSort,
+  ctx?: SideSortContext,
+): T[] {
+  if (items.length <= 1) return [...items];
+  return [...items].sort((a: T, b: T) => compareSideTopics(a, b, sort, ctx));
+}
+
 /* ---------- 运行时 store ---------- */
 
 let orderState: SideOrderState = (() => {
@@ -214,4 +331,51 @@ export function saveTopicOrder(bucket: string, keys: readonly string[]): void {
     /* 静默降级 */
   }
   orderListeners.forEach((fn: () => void) => fn());
+}
+
+/** 清除所有专项子话题的本地拖拽手排顺序，恢复按排序规则自动排列 */
+export function clearTopicOrders(): void {
+  if (!Object.keys(orderState.topics).length) return;
+  orderState = { ...orderState, topics: {} };
+  try {
+    window.localStorage.removeItem(SIDE_TOPIC_ORDER_KEY);
+  } catch {
+    /* 静默降级 */
+  }
+  orderListeners.forEach((fn: () => void) => fn());
+}
+
+let topicSortState: SideTopicSort = (() => {
+  try {
+    if (typeof window === 'undefined') return DEFAULT_SIDE_TOPIC_SORT;
+    return parseTopicSort(window.localStorage.getItem(SIDE_TOPIC_SORT_KEY));
+  } catch {
+    return DEFAULT_SIDE_TOPIC_SORT;
+  }
+})();
+
+const sortListeners = new Set<() => void>();
+
+export const getSideTopicSort = (): SideTopicSort => topicSortState;
+
+export const useSideTopicSort = (): SideTopicSort =>
+  useSyncExternalStore(
+    (cb: () => void) => {
+      sortListeners.add(cb);
+      return () => sortListeners.delete(cb);
+    },
+    getSideTopicSort,
+    () => topicSortState,
+  );
+
+export function saveTopicSort(next: SideTopicSort): void {
+  const valid: SideTopicSort = parseTopicSort(next);
+  if (topicSortState === valid) return;
+  topicSortState = valid;
+  try {
+    window.localStorage.setItem(SIDE_TOPIC_SORT_KEY, valid);
+  } catch {
+    /* 静默降级 */
+  }
+  sortListeners.forEach((fn: () => void) => fn());
 }

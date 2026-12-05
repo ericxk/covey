@@ -1318,9 +1318,11 @@ class PinnedSidebarTest(unittest.TestCase):
         self.assertLess(pinned, shell.index('id="side-projects"', pinned), "置顶在专项树上面")
         self.assertIn("<TopicRow key={t.key} t={t} active={isOn(t)} stopped={stoppedKeys.has(t.key)} pin bright />", shell)
         self.assertIn('<PinButton t={t} className="a-pinb" />', shell)
-        for drag_anchor in ('data-testid="side-quick-filters"', 'data-testid="side-pin-dropzone"',
+        for drag_anchor in ('data-testid="side-quick-filters"', 'data-testid="side-sort-btn"',
+                            'data-testid="side-sort-menu"', 'data-testid="side-sort-clear-manual"',
+                            'data-testid="side-pin-dropzone"',
                             'data-testid="side-loose-dropzone"', 'data-testid="side-drop-into-pill"',
-                            "saveProjectOrder(", "savePinOrder(", "saveTopicOrder("):
+                            "saveProjectOrder(", "savePinOrder(", "saveTopicOrder(", "saveTopicSort("):
             with self.subTest(drag_anchor=drag_anchor):
                 self.assertIn(drag_anchor, shell)
         pins = (REPO / "web" / "client" / "src" / "data" / "topicPins.ts").read_text(encoding="utf-8")
