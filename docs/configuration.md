@@ -49,7 +49,7 @@
 | [机器人停了告诉你](operations.md#机器人停了会告诉用户) | `COVEY_DOWN_NOTICE`（默认开） | Manager 连续 3 次拉不起机器人、启动出错持续 2 分钟，或机器人 10 分钟收不到飞书消息时，私聊里收到一条“⚠️ 机器人没起来…”，好了再收到一条“✅ 机器人恢复了” | `COVEY_DOWN_NOTICE=0` |
 | 菜单「看板」 | 没有开关 | 机器人菜单里一直有「看板」，应用里还没有这一项时「飞书应用待补」卡会补上（见[看板](usage.md#看板)） | 不能关 |
 | 飞书 `/` 面板旧菜单斜杠命令 | `COVEY_MENU_SLASH_COMMANDS`（默认开） | 飞书 `/` 面板保留 `/usage`、`/board`、`/proxy`、`/settings` 4 个旧菜单斜杠命令（`/proxy` 仅在启用代答发送器时出现）；关闭后停用并在同步时清掉线上这组旧斜杠命令，保留 `/p` 与活跃专项直达命令 | `COVEY_MENU_SLASH_COMMANDS=0` |
-| 飞书 `/` 面板活跃专项直达命令 | `COVEY_PROJECT_SLASH_TOP`（默认 5，范围 0 到 10；要专项开着） | 飞书 `/` 面板自动同步活跃度前 N 个进行中专项的 `/p_<...>` 直达命令；`0` 表示不同步，私聊仍可用 `/p` | `COVEY_PROJECT_SLASH_TOP=0` |
+| 飞书 `/` 面板活跃专项直达命令 | `COVEY_PROJECT_SLASH_TOP`（默认 10，范围 0 到 10；要专项开着） | 飞书 `/` 面板按最近有活动时间（含负责人与成员话题最新进展）自动同步前 N 个非取消专项（含近 14 天刚收尾）的 `/p_<...>` 直达命令；`0` 表示不同步，私聊仍可用 `/p` | `COVEY_PROJECT_SLASH_TOP=0` |
 | [代发](proxy.md#代发) | `COVEY_OWNER_SEND`（默认开） | 只在有代答发送器时才有：话题能起草“以用户身份发出”的消息，用户在卡上确认后发 | `COVEY_OWNER_SEND=0` |
 | [代答发前检查](proxy.md#发前闸门)（只记） | `COVEY_PROXY_REPLY_CHECK`（默认 `count`） | 只在有代答发送器时才有：回复里有本机路径、内部编号、像密钥的字符串、没填的占位符时，`bridge.log` 有 `proxy reply check`，`<state>/proxy/reply-checks.json` 计数；回复照常发。设 `hold` 才拦 | `COVEY_PROXY_REPLY_CHECK=off` |
 
@@ -277,7 +277,7 @@
 - 记录在 `<state>/digest.json`：最后发出的时间点 `last_slot`、发送中的 `pending`、最近 6 张发出的卡 `sent`。一个时间点只发一次：Bridge 在时间点停着、60 分钟内起来就补发一次，超过就跳过。卡先存再发；没确认的 60 秒后用同一个幂等键再发，最多 3 次。
 - 数据从记录读（`questions/`、`jobs/` 的索引），不持记录锁、不调模型，管家话题不列。
 - 一天里最后一个时间点是晚间汇总（`last_of_day`），私聊那张多“本周找你 N 次”（`app/panels/weekly_usage.py` 的 `reached`）和有代答发送器时的“今天代答发出 N 条”（`proxy_view`）；开着记忆、当天整理记忆收起了东西时再多“整理记忆”，另有一行“记忆：待审核 N 条”，见下文。群里的汇总没有这几样。
-- 菜单「看板」（事件 key `digest_board`）每个部署都有：发同一张卡、按现在取数，不改 `last_slot`；汇总关了时“做完”列最近一天的。卡的记录在 `<state>/digest-boards/`。开发者后台的机器人菜单和斜杠命令里要有这一项（「飞书应用待补」卡会补）；若部署希望整组下线 `/usage`、`/board`、`/proxy`、`/settings` 四个菜单斜杠命令改去网页查看，可设 `COVEY_MENU_SLASH_COMMANDS=0`，另可用 `COVEY_PROJECT_SLASH_TOP` 调整自动同步到飞书 `/` 面板的活跃专项数（默认 5，设 `0` 关闭，见[机器人菜单](usage.md#机器人菜单)）。
+- 菜单「看板」（事件 key `digest_board`）每个部署都有：发同一张卡、按现在取数，不改 `last_slot`；汇总关了时“做完”列最近一天的。卡的记录在 `<state>/digest-boards/`。开发者后台的机器人菜单和斜杠命令里要有这一项（「飞书应用待补」卡会补）；若部署希望整组下线 `/usage`、`/board`、`/proxy`、`/settings` 四个菜单斜杠命令改去网页查看，可设 `COVEY_MENU_SLASH_COMMANDS=0`，另可用 `COVEY_PROJECT_SLASH_TOP` 调整自动同步到飞书 `/` 面板的最近有活动专项数（默认 10，设 `0` 关闭，见[机器人菜单](usage.md#机器人菜单)）。
 - 两个时间也是[夜里不打扰](usage.md#早晚汇总)的时段（没设 `COVEY_QUIET_HOURS` 时），整理专项的定时也按它们。
 - 日志：`digest sent slot=HH:MM`、`digest not sent: nothing to list`、`digest not sent try=N`、`digest not sent after N tries; given up`、`digest card redrawn message=… cleared=N`、`digest board sent`。
 
@@ -662,7 +662,7 @@ covey device job stop gpu1 job-0123456789                      # 停整个进程
 | `COVEY_LEAD_THREAD` | `core/projects.py`（`thread_enabled`，要专项开着）、`app/project/lead_thread.py`（`handed`：`app/project/project_tools.py` 的 `project_topic_start`、`project_topic_send`、`project_topic_stop` 成功后调）、`core/placement.py`（`thread_card`：`app/clicks/cards.py` 的 `Cards.reveal`） | 不设：关，负责人不在专项卡的话题串里说话、哪一轮都没有任务卡，和原来一样；`1`：负责人每次开话题、给话题加话、停话题，在专项卡的话题串里记一条（任务说明原文，超过 1500 字的截断并注明全文在哪个话题），用户在场的轮跑过 90 秒后任务卡也发在这个串里，叫醒轮不发，见[专项 · 负责人话题串](projects.md#负责人话题串) | 否 |
 | `COVEY_PROJECT_STALL_SECONDS` | `core/projects.py`（`stall_seconds`）、`app/project/project_loop.py`（`ProjectLoop.stall`） | 1800：专项有负责人能推动的事却这么多秒没进展，提醒负责人一次，再过同样久就停住 | 否 |
 | `COVEY_PROJECT_IDLE_DAYS` | `core/projects.py`（`idle_days`）、`app/project/project_loop.py`（`ProjectLoop.rest`）、`app/project/project_cards.py`（`ProjectCards.fold`） | 7：专项没有要做的事、用户也这么多天没提它，就收起（专项卡缩成一行）；用户对它说话或管家交给它新的事时自动展开。可以写小数 | 否 |
-| `COVEY_PROJECT_SLASH_TOP` | `core/project_slash.py`（`top_limit`）、`app/project/project_slash.py`（`ProjectSlash.threads`、`sync_dynamic`） | 5：后台增量同步到飞书官方 `/` 面板的最近活跃专项条数（0 到 10，设 `0`/`off`/`false`/`no` 仅关闭动态专项同步，保留固定 `/p` 命令）；`COVEY_PROJECTS` 关闭时始终为 0 | 否 |
+| `COVEY_PROJECT_SLASH_TOP` | `core/project_slash.py`（`top_limit`）、`app/project/project_slash.py`（`ProjectSlash.threads`、`sync_dynamic`） | 10：后台按最近有活动时间（含负责人与成员话题最新作业时间）增量同步到飞书官方 `/` 面板的非取消专项条数（0 到 10，含在做、停住、收起和近 14 天刚收尾的专项，非在做项在描述里标清状态；设 `0`/`off`/`false`/`no` 仅关闭动态同步，保留固定 `/p` 命令）；`COVEY_PROJECTS` 关闭时始终为 0 | 否 |
 | `COVEY_PROGRESS_STUCK_MINUTES` | `core/progress.py`（`stuck_seconds`）、`core/longtask.py`（`TaskMonitor`） | 30：在跑的一轮这么多分钟没有任何动静就算“可能卡住了”：任务卡状态行、看板、汇总里这么写，状态行下出「看看」按钮。1 到 1440 | 否 |
 | `COVEY_WEB` | `core/web_sync.py`（`enabled`）、`core/web_backup.py`（`snapshot`）、`app/web/web_sync.py`（`WebSync.threads`）、`app/launch/home_switch.py`（`HomeSwitch.threads`：开着才有换主目录的线程，记录在时也有） | 空：关。`1`：开网页工作台同步，`web-push`、`web-pass`、`web-inbox`、`web-touch`、`web-reread` 五条线程（网页操作另在各自车道的短线程里做）；要同时设 `COVEY_WEB_CONFIG` | 否 |
 | `COVEY_WEB_CONFIG` | `core/web_sync.py`（`load_config`）、`core/web_backup.py`（`snapshot`）、`app/web/web_push_client.py`（`config_stamp`：文件变了才重读） | 空。指向一个 JSON：`base_url`（`https://`，或本机回环的 `http://127.0.0.1:端口`、`http://localhost`、`http://[::1]` 供自托管用，其他 `http://` 拒绝）、`key_file`（只从这个文件读密钥）、`push_seconds`（默认 1）、`poll_seconds`（默认 0.5）、`direct`（可选，`true` 时连网页不走环境变量里的 https 代理）；文件缺了或写错只记一行失败、退避重试 | 否 |

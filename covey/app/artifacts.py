@@ -32,7 +32,7 @@ from covey.core.locks import resource_lock, shared_file_lock
 from covey.core.state import private_folder, private_staging, read_json, write_json, write_private_text
 from covey.feishu.drive import DriveError, drive_call, drive_link, drive_upload, upload_chat_file
 from covey.feishu.message_request import reply_in_thread
-from covey.feishu.transport import classify, set_failure
+from covey.feishu.transport import CARD_EXPIRED, classify, set_failure
 
 DRIVE_ROOT_FOLDER = "Harness Bridge 产物"
 FOLDER = ("folder_token",)  # What a +create-folder answer must carry (drive_call ``need``).
@@ -422,8 +422,9 @@ class Artifacts:
                                                  drive_artifact_panel(drive_paths(record), record, ctx.topic_id, ledger))
                     except ValueError as exc:
                         self.runtime.log(f"artifact panel not refreshed after upload: {exc}")
-                        self.messenger.reply(ctx, chat, "产物已处理，但原卡片没能刷新；可再点一次“重新上传”刷新，"
-                                             "已上传的文件不会重复上传。", self.voice.key("artifact-refresh", eid), voice=self.voice)
+                        if f"（{CARD_EXPIRED}）" not in str(exc):
+                            self.messenger.reply(ctx, chat, "产物已处理，但原卡片没能刷新；可再点一次“重新上传”刷新，"
+                                                 "已上传的文件不会重复上传。", self.voice.key("artifact-refresh", eid), voice=self.voice)
                 self.in_background(retry)
                 return True
             if raw.get("kind") == "bridge_artifact_page":
@@ -433,7 +434,10 @@ class Artifacts:
                 return True
             text = self.send_artifact(ctx, record, str(raw.get("artifact_key") or ""))
         except (ValueError, OSError, subprocess.TimeoutExpired) as exc:
-            text = "文件发送暂未完成，请稍后重试。" if isinstance(exc, subprocess.TimeoutExpired) else str(exc)
+            if isinstance(exc, ValueError) and f"（{CARD_EXPIRED}）" in str(exc):
+                text = ""
+            else:
+                text = "文件发送暂未完成，请稍后重试。" if isinstance(exc, subprocess.TimeoutExpired) else str(exc)
         if text:
             self.messenger.reply(ctx, chat, text, self.voice.key("artifact-result", eid), voice=self.voice)
         return True

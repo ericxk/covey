@@ -24,7 +24,7 @@ from covey.app.card_lanes import after_ack
 from covey.app.project.project_talk import browse_card_lock, card_url_of, repaint_card, write_card_locked
 from covey.cards import project_slash as cards
 from covey.cards.steer_form import project_talk_sent
-from covey.core import app_manifest, inbound_ledger, project_slash as core, projects, timing
+from covey.core import app_manifest, file_cache, inbound_ledger, project_slash as core, projects, timing
 from covey.core.locks import resource_lock
 from covey.core.state import read_for_write, read_object, utc_now_iso, write_json
 from covey.core.text import cut
@@ -51,10 +51,18 @@ def _first_text(event: dict) -> str:
     return "\n".join(parts) if parts else ""
 
 
-def _project_rows(records: list[dict]) -> list[dict]:
+def _load_projects(state: Path, chat_id: str | None = None) -> tuple[list[dict], dict[str, float]]:
+    """Read project records and their lead/member topics' latest job activity via ``file_cache``."""
+    with file_cache.reading(keep=False):
+        recs = projects.records(state, chat_id)
+        activity = core.topic_activity_map(state, recs)
+    return recs, activity
+
+
+def _project_rows(records: list[dict], topic_activity: dict[str, float] | None = None) -> list[dict]:
     return [
         {"id": str(r["id"]), "name": str(r.get("name") or "专项"), "state": core.state_word(r)}
-        for r in core.usable_projects(records)
+        for r in core.usable_projects(records, topic_activity=topic_activity)
     ]
 
 
@@ -82,7 +90,8 @@ class ProjectSlash:
     def open_picker(self, ctx, chat_id, source, shown=None) -> str:
         """Send the minimal ``/p`` picker card in ``chat_id`` and report its message id to ``BotMenu``."""
         state = Path(ctx.state_dir)
-        rows = _project_rows(projects.records(state, chat_id))
+        recs, activity = _load_projects(state, chat_id)
+        rows = _project_rows(recs, topic_activity=activity)
         built = cards.picker_card(rows)
         cid, mid = self.messenger.create_and_send_card(
             ctx.profile, chat_id, built, self.voice.key("project-picker", source), voice=self.voice)
@@ -106,8 +115,11 @@ class ProjectSlash:
             if saved.get("kind") != "project_picker" or saved.get("chat_id") != chat_id or saved.get("sent"):
                 return ""
             folded = bool(saved.get("folded"))
-            built = (cards.picker_card(_project_rows(projects.records(state, chat_id)))
-                     if folded else cards.folded_picker_card())
+            if folded:
+                recs, activity = _load_projects(state, chat_id)
+                built = cards.picker_card(_project_rows(recs, topic_activity=activity))
+            else:
+                built = cards.folded_picker_card()
             if not write_card_locked(ctx, self.messenger, self.voice, message_id, saved, built,
                                      tag="project-picker", updates={"folded": not folded}):
                 return ""
@@ -142,13 +154,14 @@ class ProjectSlash:
         quoted = str(event.get("parent_id") or "")
         if not quoted:
             quoted = str(event.get("reply_to") or "")
-        chat_records = projects.records(ctx.state_dir, chat)
+        chat_records, activity = _load_projects(Path(ctx.state_dir), chat)
 
         if kind == "dynamic":
             return self._handle_dynamic(ctx, event, chat, mid, cmd, rest, chat_records, has_media=has_media, quoted=quoted)
-        return self._handle_fixed(ctx, event, chat, mid, rest, chat_records, has_media=has_media, quoted=quoted, menu=menu)
+        return self._handle_fixed(ctx, event, chat, mid, rest, chat_records, activity, has_media=has_media,
+                                  quoted=quoted, menu=menu)
 
-    def _handle_fixed(self, ctx, event, chat, mid, rest, chat_records, *, has_media, quoted, menu) -> bool:
+    def _handle_fixed(self, ctx, event, chat, mid, rest, chat_records, activity, *, has_media, quoted, menu) -> bool:
         if not rest:
             if not has_media and not quoted:
                 if menu is not None and core.FIXED_KEY in getattr(menu, "actions", ()):
@@ -160,13 +173,14 @@ class ProjectSlash:
                 return True
             stripped = self._strip_event(event, kw_tokens=0, has_quote=bool(quoted), has_media=has_media)
             self._send_pick_card(ctx, chat, mid, query="", candidates=[], all_records=chat_records,
-                                 preview="", source_event=stripped, has_body=True, has_media=has_media,
-                                 has_quote=bool(quoted), ambiguous=False)
+                                 activity=activity, preview="", source_event=stripped, has_body=True,
+                                 has_media=has_media, has_quote=bool(quoted), ambiguous=False)
             inbound_ledger.note(ctx.state_dir, mid, "command")
             timing.outcome("project_slash:pick_media")
             return True
 
-        status, keyword, matches, body_text, kw_tokens = core.split_fixed_args(chat_records, rest)
+        status, keyword, matches, body_text, kw_tokens = core.split_fixed_args(chat_records, rest,
+                                                                               topic_activity=activity)
         has_body = bool(body_text.strip() or has_media or quoted)
         if status == "unique":
             record = matches[0]
@@ -184,8 +198,8 @@ class ProjectSlash:
             stripped = (self._strip_event(event, kw_tokens=kw_tokens, has_quote=bool(quoted), has_media=has_media)
                         if has_body else None)
             self._send_pick_card(ctx, chat, mid, query=keyword, candidates=matches, all_records=chat_records,
-                                 preview=body_text, source_event=stripped, has_body=has_body, has_media=has_media,
-                                 has_quote=bool(quoted), ambiguous=True)
+                                 activity=activity, preview=body_text, source_event=stripped, has_body=has_body,
+                                 has_media=has_media, has_quote=bool(quoted), ambiguous=True)
             inbound_ledger.note(ctx.state_dir, mid, "command")
             timing.outcome("project_slash:ambiguous")
             return True
@@ -193,8 +207,8 @@ class ProjectSlash:
         stripped = (self._strip_event(event, kw_tokens=kw_tokens, has_quote=bool(quoted), has_media=has_media)
                     if has_body else None)
         self._send_pick_card(ctx, chat, mid, query=keyword, candidates=[], all_records=chat_records,
-                             preview=body_text, source_event=stripped, has_body=has_body, has_media=has_media,
-                             has_quote=bool(quoted), ambiguous=False)
+                             activity=activity, preview=body_text, source_event=stripped, has_body=has_body,
+                             has_media=has_media, has_quote=bool(quoted), ambiguous=False)
         inbound_ledger.note(ctx.state_dir, mid, "command")
         timing.outcome("project_slash:miss")
         return True
@@ -265,7 +279,7 @@ class ProjectSlash:
         return True
 
     def _send_pick_card(self, ctx, chat, mid, *, query, candidates, all_records, preview, source_event,
-                        has_body, has_media, has_quote, ambiguous) -> str:
+                        has_body, has_media, has_quote, ambiguous, activity=None) -> str:
         state = Path(ctx.state_dir)
         if ambiguous:
             cand_rows = [{"id": str(r["id"]), "name": str(r.get("name") or "专项"), "state": core.state_word(r)}
@@ -273,8 +287,8 @@ class ProjectSlash:
             built = cards.disambig_card(query, cand_rows, preview, has_media=has_media, has_quote=has_quote,
                                         has_body=has_body)
         else:
-            built = cards.not_found_card(query, _project_rows(all_records), preview, has_media=has_media,
-                                         has_quote=has_quote, has_body=has_body)
+            built = cards.not_found_card(query, _project_rows(all_records, topic_activity=activity), preview,
+                                         has_media=has_media, has_quote=has_quote, has_body=has_body)
         cid, card_mid = self.messenger.create_and_send_card(
             ctx.profile, chat, built, self.voice.key("project-pick", mid), voice=self.voice)
         if not card_mid:
@@ -328,7 +342,8 @@ class ProjectSlash:
         fields = form_fields(event) or {}
         pid = str(fields.get("project_id") or "").strip()
         text = str(fields.get("message") or "").strip()
-        rows = _project_rows(projects.records(state, chat))
+        recs, activity = _load_projects(state, chat)
+        rows = _project_rows(recs, topic_activity=activity)
         if not text:
             notice = "还没写要说的话。"
             self._repaint(ctx, chat, source, cards.picker_card(rows, selected_id=pid, notice=notice),
@@ -498,17 +513,16 @@ class ProjectSlash:
             try:
                 res = self.sync_dynamic(ctx)
                 if core.top_limit() <= 0:
-                    if res.get("skipped") in ("throttled", "busy"):
-                        failures = 0
-                    elif res.get("ok"):
-                        failures = 0
-                        if not self.managed_map(ctx.state_dir):
-                            saved = read_object(self.managed_path(ctx.state_dir))
-                            if not saved or (saved.get("ok") is True
-                                             and saved.get("last_digest") == core.specs_digest([])):
-                                return
-                    else:
-                        failed = True
+                    if res.get("skipped") not in ("throttled", "busy"):
+                        if res.get("ok"):
+                            failures = 0
+                            if not self.managed_map(ctx.state_dir):
+                                saved = read_object(self.managed_path(ctx.state_dir))
+                                if not saved or (saved.get("ok") is True
+                                                 and saved.get("last_digest") == core.specs_digest([])):
+                                    return
+                        else:
+                            failed = True
                 else:
                     failures = 0
             except Exception as exc:  # noqa: BLE001 - safe degradation, never disrupts main loop
@@ -531,12 +545,12 @@ class ProjectSlash:
         return managed if isinstance(managed, dict) else {}
 
     def desired_specs(self, state_dir, limit: int | None = None) -> tuple[list, dict[str, dict]]:
-        """``(specs, by_command_record)`` for the owner's private chat active Top-N projects."""
+        """``(specs, by_command_record)`` for the owner's private chat recently active Top-N projects."""
         owner_chat = self.runtime.access.owner_chat()
-        all_records = projects.records(state_dir, owner_chat or None)
+        all_records, activity = _load_projects(Path(state_dir), owner_chat or None)
         if not owner_chat and not all_records:
             return [], {}
-        chosen = core.top_projects(all_records, limit=limit)
+        chosen = core.top_projects(all_records, limit=limit, topic_activity=activity)
         specs, by_cmd = [], {}
         for rec in chosen:
             spec = core.command_spec(rec)

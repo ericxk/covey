@@ -52,7 +52,8 @@ class CoreProjectSlashTests(unittest.TestCase):
         }
 
     def test_top_limit_respects_env_and_projects_switch(self):
-        self.assertEqual(core.top_limit({}), 5)
+        self.assertEqual(core.DEFAULT_TOP, 10)
+        self.assertEqual(core.top_limit({}), 10)
         self.assertEqual(core.top_limit({core.TOP_ENV: "3"}), 3)
         self.assertEqual(core.top_limit({core.TOP_ENV: "0"}), 0)
         self.assertEqual(core.top_limit({core.TOP_ENV: "off"}), 0)
@@ -63,6 +64,9 @@ class CoreProjectSlashTests(unittest.TestCase):
         mixed = self._rec("2837148da5c3", "产品打磨与CUA全面优化Covey")
         pure_cn = self._rec("be0179bd853b", "推理服务快速部署与扩缩容")
         long_en = self._rec("abcdef012345", "SuperLongProjectNameWithManyAsciiWordsBeyondLimit")
+        paused = self._rec("111122223333", "停住的专项", state=projects.PAUSED, reason="owner")
+        folded = self._rec("222233334444", "收起的专项", state=projects.PAUSED, reason=projects.IDLE)
+        done = self._rec("333344445555", "刚收尾专项", state=projects.DONE, reason="已完成")
 
         self.assertEqual(core.command_name(mixed), "p_cua_covey_2837")
         self.assertEqual(core.command_name(pure_cn), "p_be0179")
@@ -71,11 +75,16 @@ class CoreProjectSlashTests(unittest.TestCase):
         self.assertLessEqual(len(long_cmd), 32)
         self.assertTrue(long_cmd.endswith("_abcd"))
 
-        for rec in (mixed, pure_cn, long_en):
+        for rec in (mixed, pure_cn, long_en, paused, folded, done):
             spec = core.command_spec(rec)
             self.assertRegex(spec.command, core.VALID_CMD_RE)
             self.assertLessEqual(len(spec.description), core.DESC_MAX)
             self.assertEqual(spec.icon_key, core.ICON_KEY)
+        self.assertEqual(core.command_spec(mixed).description, "产品打磨与CUA全面优化Covey · 负责人")
+        self.assertEqual(core.command_spec(paused).description, "停住的专项 · 停住 · 负责人")
+        self.assertEqual(core.command_spec(folded).description, "收起的专项 · 收起 · 负责人")
+        self.assertEqual(core.command_spec(done).description, "刚收尾专项 · 已收尾 · 负责人")
+        self.assertEqual(core.command_spec(done).en_description, "刚收尾专项 · Done · Lead")
 
     def test_parse_slash_accepts_fixed_aliases_and_dynamic_only(self):
         self.assertEqual(core.parse_slash("/p"), ("fixed", "p", ""))
@@ -90,32 +99,53 @@ class CoreProjectSlashTests(unittest.TestCase):
             with self.subTest(nope=nope):
                 self.assertIsNone(core.parse_slash(nope))
 
-    def test_match_query_and_split_args_prioritize_active_narrow_two_tokens_and_ignore_done_fuzzy(self):
+    def test_match_query_and_split_args_rank_by_recent_activity_and_include_recent_done(self):
+        now = 1_800_000_000.0
         recs = [
-            self._rec("2837148da5c3", "产品打磨与CUA全面优化Covey", updated=500),
-            self._rec("ea55a7eddec8", "优化Covey回复去AI味", updated=400),
-            self._rec("be0179bd853b", "推理服务快速部署与扩缩容", state=projects.PAUSED, updated=300),
-            self._rec("500812394853", "Covey体验优化归档", state=projects.DONE, updated=900),
+            self._rec("2837148da5c3", "产品打磨与CUA全面优化Covey", updated=now - 500),
+            self._rec("ea55a7eddec8", "优化Covey回复去AI味", updated=now - 400),
+            self._rec("be0179bd853b", "推理服务快速部署与扩缩容", state=projects.PAUSED, updated=now - 100),
+            self._rec("791b8d521111", "Covey体验与同事痛点", state=projects.DONE, updated=now - 200),
+            self._rec("500812394853", "Covey体验优化归档", state=projects.DONE, updated=now - projects.DONE_SHOWN - 3600),
+            self._rec("deadbeef1234", "Covey已取消专项", state=projects.CANCELLED, updated=now - 10),
         ]
+        # Strict recent-activity order (no ACTIVE > PAUSED > FOLDED bucketing); excludes old DONE & CANCELLED.
+        self.assertEqual(
+            [r["id"] for r in core.usable_projects(recs, now=now)],
+            ["be0179bd853b", "791b8d521111", "ea55a7eddec8", "2837148da5c3"],
+        )
+        self.assertEqual(
+            [r["id"] for r in core.top_projects(recs, limit=3, now=now)],
+            ["be0179bd853b", "791b8d521111", "ea55a7eddec8"],
+        )
+
         # Unique substring hit.
-        status, kw, hits, body, ntok = core.split_fixed_args(recs, "产品打磨 把清其余改掉")
+        status, kw, hits, body, ntok = core.split_fixed_args(recs, "产品打磨 把清其余改掉", now=now)
         self.assertEqual((status, kw, [r["id"] for r in hits], body, ntok),
                          ("unique", "产品打磨", ["2837148da5c3"], "把清其余改掉", 1))
 
-        # Ambiguous active Covey (DONE project excluded from fuzzy match!).
-        status, kw, hits, body, ntok = core.split_fixed_args(recs, "Covey 改一下")
+        # Ambiguous Covey includes recent DONE (within 14 days) in strict activity order; excludes old DONE & CANCELLED.
+        status, kw, hits, body, ntok = core.split_fixed_args(recs, "Covey 改一下", now=now)
         self.assertEqual(status, "ambiguous")
-        self.assertEqual([r["id"] for r in hits], ["2837148da5c3", "ea55a7eddec8"])
+        self.assertEqual([r["id"] for r in hits], ["791b8d521111", "ea55a7eddec8", "2837148da5c3"])
         self.assertEqual((body, ntok), ("改一下", 1))
 
+        # Recent DONE is also reachable by hex id prefix and multi-token match.
+        self.assertEqual(core.match_query(recs, "791b8d", now=now)[1][0]["id"], "791b8d521111")
+        self.assertEqual(core.match_query(recs, "Covey 痛点", now=now)[1][0]["id"], "791b8d521111")
+
         # Two-token narrowing resolves ambiguity cleanly.
-        status, kw, hits, body, ntok = core.split_fixed_args(recs, "Covey 去AI味 把这段改一下")
+        status, kw, hits, body, ntok = core.split_fixed_args(recs, "Covey 去AI味 把这段改一下", now=now)
         self.assertEqual((status, kw, [r["id"] for r in hits], body, ntok),
                          ("unique", "Covey 去AI味", ["ea55a7eddec8"], "把这段改一下", 2))
 
-        # Exact full name can still reach DONE project explicitly.
-        status, hits = core.match_query(recs, "Covey体验优化归档")
-        self.assertEqual((status, [r["id"] for r in hits]), ("unique", ["500812394853"]))
+        # Older DONE (> 14 days) is excluded from fuzzy match, still reachable by exact full name or exact id.
+        self.assertEqual(core.match_query(recs, "优化归档", now=now), ("none", []))
+        self.assertEqual(core.match_query(recs, "Covey体验优化归档", now=now)[1][0]["id"], "500812394853")
+        self.assertEqual(core.match_query(recs, "500812394853", now=now)[1][0]["id"], "500812394853")
+        # Cancelled project is never reachable even by exact name or id.
+        self.assertEqual(core.match_query(recs, "Covey已取消专项", now=now), ("none", []))
+        self.assertEqual(core.match_query(recs, "deadbeef1234", now=now), ("none", []))
 
     def test_strip_command_content_preserves_rich_post_images_and_multiline_body(self):
         plain = core.strip_command_content("/p 产品打磨 第一行\n第二行", kw_tokens=1)
@@ -183,6 +213,48 @@ class DynamicSlashApiTests(unittest.TestCase):
         # Never touched board, p or custom_tool.
         deleted_ids = [argv[argv.index("--command-id") + 1] for argv in calls if "+slash-command-delete" in argv]
         self.assertEqual(deleted_ids, ["c_old"])
+
+    def test_sync_dynamic_registers_ten_commands_oldest_first_without_recreating_existing(self):
+        specs = [
+            app_manifest.SlashCommand(f"project:{i:06x}", f"p_proj_{i:04x}", f"专项{i}", f"专项{i} · 负责人",
+                                      f"专项{i} · Lead", icon_key=core.ICON_KEY)
+            for i in range(10)
+        ]
+        # Existing 4 legacy menu commands + /p + 1 already matching dynamic command (= 15 total after sync).
+        existing = [
+            {"command_id": "c_u", "command": "usage", "description": {"default_value": "用量"}},
+            {"command_id": "c_b", "command": "board", "description": {"default_value": "看板"}},
+            {"command_id": "c_px", "command": "proxy", "description": {"default_value": "代答"}},
+            {"command_id": "c_s", "command": "settings", "description": {"default_value": "设置"}},
+            {"command_id": "c_p", "command": "p", "description": {"default_value": "负责人"}},
+            {"command_id": "c_0", "command": "p_proj_0000",
+             "description": {"default_value": "专项0 · 负责人", "i18n": {"zh_cn": "专项0 · 负责人", "en_us": "专项0 · Lead"}},
+             "icon": {"icon_key": core.ICON_KEY}},
+        ]
+        created_order = []
+
+        def runner(argv, **kw):
+            if "+slash-command-list" in argv:
+                return subprocess.CompletedProcess(argv, 0, json.dumps({"ok": True, "data": {"items": existing}}), "")
+            if "+slash-command-create" in argv:
+                cmd = argv[argv.index("--command") + 1]
+                created_order.append(cmd)
+                return subprocess.CompletedProcess(argv, 0, json.dumps({"ok": True, "data": {"command_id": "cid_" + cmd}}), "")
+            raise AssertionError(f"unexpected argv: {argv}")
+
+        res = slash_commands.sync_dynamic(
+            "covey", specs, managed_commands={"p_proj_0000"},
+            fixed_names={"usage", "board", "proxy", "settings", "p"}, runner=runner,
+        )
+        self.assertTrue(res["ok"])
+        self.assertEqual(len(res["wanted"]), 10)
+        self.assertEqual(res["unchanged"], ["p_proj_0000"])
+        self.assertEqual(len(res["synced"]), 9)
+        self.assertEqual(res["deleted"], [])
+        # Created oldest-activity first so Feishu's create_time-desc list places fresher projects higher.
+        self.assertEqual(created_order, [f"p_proj_{i:04x}" for i in range(9, 0, -1)])
+        # Result lists preserve desired activity order.
+        self.assertEqual(res["synced"], [f"p_proj_{i:04x}" for i in range(1, 10)])
 
     def test_delete_command_treats_not_found_as_idempotent_success(self):
         not_found = lambda argv, **kw: subprocess.CompletedProcess(
@@ -374,8 +446,8 @@ class ProjectSlashEndToEndTests(UnifiedCase):
         r1 = self.app.project_slash.sync_dynamic(self.ctx, now=1000.0)
         self.assertTrue(r1["ok"])
         self.assertEqual(len(synced_calls), 1)
-        # Only ACTIVE projects (p1, p2) synced, NOT PAUSED p3; fixed commands protected.
-        self.assertEqual(synced_calls[0][0], ["p_cua_covey_2837", "p_covey_ai_ea55"])
+        # Non-cancelled projects (active p1, p2 and idle-folded p3) all compete by recent activity; fixed protected.
+        self.assertEqual(synced_calls[0][0], ["p_cua_covey_2837", "p_covey_ai_ea55", "p_be0179"])
         self.assertIn("p", synced_calls[0][2])
         self.assertIn("board", synced_calls[0][2])
 
@@ -502,7 +574,7 @@ class ProjectSlashEndToEndTests(UnifiedCase):
 
         self.app.project_slash._sync_fn = fake_sync
         self.app.project_slash.sync_dynamic(self.ctx, now=1000.0)
-        self.assertEqual(len(self.app.project_slash.managed_map(self.ctx.state_dir)), 2)
+        self.assertEqual(len(self.app.project_slash.managed_map(self.ctx.state_dir)), 3)
 
         with mock.patch.dict(os.environ, {core.TOP_ENV: "0"}):
             # Must still start cleanup thread while stale managed commands remain.
@@ -510,7 +582,7 @@ class ProjectSlashEndToEndTests(UnifiedCase):
             res = self.app.project_slash.sync_dynamic(self.ctx, force=True, now=1100.0)
             self.assertTrue(res["ok"])
             self.assertEqual(synced_calls[-1][0], [])
-            self.assertEqual(len(res["deleted"]), 2)
+            self.assertEqual(len(res["deleted"]), 3)
             self.assertEqual(online, set())
             self.assertEqual(self.app.project_slash.managed_map(self.ctx.state_dir), {})
             # Once cleaned up, no idle thread starts on future boots.
@@ -631,6 +703,138 @@ class ProjectSlashEndToEndTests(UnifiedCase):
             self.app.project_slash.sync_loop(self.ctx)
         self.assertEqual(len(calls), ps_mod.TOP_ZERO_MAX_FAILURES)
         self.assertEqual(waits, [ps_mod.START_WAIT, 30, 60, 120, 240, 300])
+
+    def test_top_limit_zero_sync_loop_keeps_failure_count_across_throttled_and_busy(self):
+        from covey.app.project import project_slash as ps_mod
+
+        fail_res = {"ok": False, "error": "network", "synced": [], "unchanged": [], "deleted": [], "failed": []}
+        throttled_res = {"ok": True, "skipped": "throttled", "synced": [], "unchanged": [], "deleted": [], "failed": []}
+        busy_res = {"ok": True, "skipped": "busy", "synced": [], "unchanged": [], "deleted": [], "failed": []}
+        # Interleave throttled/busy between failures; failures must NOT reset and must stop at the 6th failure.
+        seq = [fail_res, throttled_res, fail_res, busy_res, fail_res, throttled_res,
+               fail_res, busy_res, fail_res, throttled_res, fail_res, fail_res]
+        calls = []
+
+        def fake_sync(ctx):
+            idx = len(calls)
+            calls.append(seq[idx])
+            return seq[idx]
+
+        write_json(self.app.project_slash.managed_path(self.ctx.state_dir), {
+            "managed": {"p_old": {"project_id": "p1"}}, "ok": False, "last_digest": "x", "last_sync_at": 0,
+        })
+        with mock.patch.dict(os.environ, {core.TOP_ENV: "0"}), \
+                mock.patch.object(self.app.project_slash, "sync_dynamic", side_effect=fake_sync), \
+                mock.patch.object(self.app.runtime.shutdown, "wait", return_value=False):
+            self.app.project_slash.sync_loop(self.ctx)
+        self.assertEqual(sum(1 for r in calls if not r.get("ok")), ps_mod.TOP_ZERO_MAX_FAILURES)
+        self.assertEqual(len(calls), 11)
+
+    def test_real_member_topic_job_activity_outranks_stale_project_updated_at(self):
+        from covey.core.jobs import upsert_job_record
+
+        # Backdate p1/p2/p3 records, then create a fresh job on p3's member topic at current time.
+        now = time.time()
+        member_tid = "m" * 32
+        for rec, age, extra in ((self.p1, 300, {}), (self.p2, 600, {}), (self.p3, 3600, {"threads": [member_tid]})):
+            write_json(projects.record_path(self.ctx.state_dir, rec["id"]), {
+                **projects.read_record(self.ctx.state_dir, rec["id"]),
+                **extra, "updated_at": now - age, "created_at": now - age - 10,
+            })
+        upsert_job_record(self.ctx.state_dir, "k_member_fresh", job_id=777, topic_id=member_tid,
+                          chat_id=CHAT, status="running")
+
+        specs, _ = self.app.project_slash.desired_specs(self.ctx.state_dir, limit=3)
+        self.assertEqual([s.command for s in specs], ["p_be0179", "p_cua_covey_2837", "p_covey_ai_ea55"])
+
+        self.send("/p", mid="m_fresh_order")
+        _, _, picker = self.sent_cards[0]
+        btns = [b for b in _buttons(picker) if (b.get("behaviors") or [{}])[0].get("value", {}).get("project_id")]
+        self.assertEqual(btns[0]["behaviors"][0]["value"]["project_id"], self.p3["id"])
+
+    def test_recent_done_project_appears_labeled_and_auto_reopens_across_all_three_paths(self):
+        from covey.app.project import project_loop
+
+        now = time.time()
+        recent_done = self._make_project("e0d47d6a1111", "Seed接入网关与扩缩", state=projects.DONE,
+                                         reason="已完成收尾", updated=now + 60)
+        old_done = self._make_project("500812399999", "远古归档专项", state=projects.DONE,
+                                      reason="旧收尾", updated=now - projects.DONE_SHOWN - 7200)
+        cancelled = self._make_project("deadbeef0000", "已降级专项", state=projects.CANCELLED,
+                                       reason=projects.DOWNGRADED, updated=now + 120)
+
+        # 1. /p picker card ranks recent_done first with “已收尾”, keeps ACTIVE clean (no “在做”), omits old/cancelled.
+        self.send("/p", mid="m_done_picker")
+        _, picker_mid, picker = self.sent_cards[0]
+        dumped = json.dumps(picker, ensure_ascii=False)
+        self.assertIn("Seed接入网关与扩缩", dumped)
+        self.assertIn("已收尾", dumped)
+        self.assertIn("收起", dumped)
+        self.assertNotIn("在做", dumped)
+        self.assertNotIn(old_done["name"], dumped)
+        self.assertNotIn(cancelled["name"], dumped)
+
+        # 2. desired_specs (/) Top-N includes recent_done with “已收尾 · 负责人” and excludes old/cancelled.
+        specs, _ = self.app.project_slash.desired_specs(self.ctx.state_dir, limit=10)
+        self.assertEqual(specs[0].command, "p_seed_e0d4")
+        self.assertEqual(specs[0].description, "Seed接入网关与扩缩 · 已收尾 · 负责人")
+        self.assertNotIn(core.command_name(old_done), [s.command for s in specs])
+        self.assertNotIn(core.command_name(cancelled), [s.command for s in specs])
+
+        # 3. Verify real DONE -> ACTIVE reopen on all 3 paths (using real owner_turn on submission).
+        harness_app = self.app.apps[self.app.topics.default]
+
+        def real_enqueue(ctx, content, chat, mid, **kw):
+            project_loop.owner_turn(ctx.state_dir, ctx.topic_id, chat, mid)
+            return BridgeReplyJob(
+                job_id=101, user_text=content, chat_id=chat, message_id=mid, topic_id=ctx.topic_id,
+                workspace_name=ctx.workspace_name, workdir=ctx.workdir, history_path=ctx.history_path,
+                session_path=ctx.session_path, sessions_dir=ctx.sessions_dir, timeout=60)
+
+        def real_handle(event, target, **kw):
+            self.lead_events.append((target.topic_id, event, kw))
+            real_enqueue(target, event["content"], event["chat_id"], event["message_id"])
+
+        harness_app.submission.enqueue_chat_job = mock.MagicMock(side_effect=real_enqueue)
+        harness_app.handle_event = real_handle
+
+        # Path A: /p picker inline submit reopens recent_done -> ACTIVE.
+        self.click({"kind": slash_cards.PICKER_SEND_KIND}, mid=picker_mid, event_id="ev_reopen_picker",
+                   form_value={"project_id": recent_done["id"], "message": "继续扩缩容"})
+        self.assertEqual(projects.read_record(self.ctx.state_dir, recent_done["id"])["state"], projects.ACTIVE)
+
+        # Path B: /p <keyword> <message> fuzzy match with image attachment reopens DONE -> ACTIVE.
+        projects.set_state(self.ctx.state_dir, recent_done["id"], projects.DONE, "再次收尾")
+        post = json.dumps({"zh_cn": {"content": [[{"tag": "text", "text": "/p 网关 补测扩缩"},
+                                                  {"tag": "img", "image_key": "img_reopen"}]]}}, ensure_ascii=False)
+        self.send(post, mid="om_reopen_fuzzy", message_type="post")
+        self.assertEqual(projects.read_record(self.ctx.state_dir, recent_done["id"])["state"], projects.ACTIVE)
+        self.assertIn("img_reopen", self.lead_events[-1][1]["content"])
+
+        # Path C: dynamic /p_<...> command reopens DONE -> ACTIVE.
+        projects.set_state(self.ctx.state_dir, recent_done["id"], projects.DONE, "三次收尾")
+        self.send("/p_seed_e0d4 再查一下", mid="om_reopen_dyn")
+        self.assertEqual(projects.read_record(self.ctx.state_dir, recent_done["id"])["state"], projects.ACTIVE)
+        self.assertEqual(self.lead_events[-1][1]["content"], "再查一下")
+
+    def test_slash_cards_meet_hard_limits_at_max_options_with_mixed_states(self):
+        from covey.core import card_limits
+
+        states = ("在做", "停住", "收起", "已收尾")
+        rows = [{"id": f"{i:012x}", "name": f"长专项名称测试第{i}号产品打磨与优化", "state": states[i % 4]}
+                for i in range(60)]
+        for name, built in (
+            ("picker", slash_cards.picker_card(rows)),
+            ("disambig", slash_cards.disambig_card("产品打磨", rows[:10], "请同步推进")),
+            ("not_found", slash_cards.not_found_card("未知", rows, "请同步推进")),
+        ):
+            with self.subTest(card=name):
+                self.assertIs(built.get("config", {}).get("enable_forward"), False)
+                self.assertIsNone(card_limits.check(built, message=True))
+                self.assertLessEqual(card_limits.element_count(built), card_limits.CARD_NODES)
+                dumped = json.dumps(built, ensure_ascii=False)
+                self.assertLessEqual(len(dumped.encode("utf-8")), card_limits.CARD_BYTES)
+                self.assertNotIn("在做", dumped)
 
 
 if __name__ == "__main__":

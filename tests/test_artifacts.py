@@ -568,6 +568,43 @@ class ArtifactTest(TopicFixture, unittest.TestCase):
             self.assertEqual([c.args[2] for c in update.call_args_list], ["click", "click-uploaded"])
             self.assertEqual(sent.called, refresh is not None)
 
+    def test_expired_230031_panel_update_does_not_double_send_or_contradict(self):
+        from covey.feishu.transport import Failure, set_failure
+
+        record = {**self.record, "job_id": 7, "card_id": "c_old", "card_message_id": "om_card_old", "card_sequence": 1}
+        expired_err = ValueError("卡片已超过 14 天无法更新（230031），请前往网页工作台查看或重新打开新卡操作")
+
+        # 1. Post-upload refresh hitting 230031 must NOT send the contradictory “再点一次重新上传” reply.
+        upload_ev = {"chat_id": "oc_chat", "event_id": "ev_up", "message_id": "om_card_old",
+                     "action_value": {"kind": "bridge_artifact_upload", "topic_id": self.ctx_topic.topic_id, "job_id": 7}}
+        with mock.patch.object(self.app.harness, "topic_records", return_value=[record]), \
+                mock.patch.object(self.app.artifacts, "upload_artifacts", return_value={"status": "done", "files": {}, "errors": {}}), \
+                mock.patch.object(self.app.artifacts, "in_background", side_effect=lambda target, *a: target(*a)), \
+                mock.patch.object(type(self.app.cards), "update_record_panel", side_effect=[None, expired_err]), \
+                mock.patch.object(self.app.messenger, "reply") as sent:
+            self.assertTrue(self.app.artifacts.artifact_action(self.ctx_topic, upload_ev))
+        sent.assert_not_called()
+
+        # 2. Initial upload update and page turn hitting real record_cards 230031 send only tell_not_updated (no extra reply).
+        page_ev = {"chat_id": "oc_chat", "event_id": "ev_pg", "message_id": "om_card_old",
+                   "action_value": {"kind": "bridge_artifact_page", "topic_id": self.ctx_topic.topic_id, "job_id": 7, "page": 1}}
+
+        def fail_230031(*args, **kwargs):
+            set_failure(Failure("api_rejected", code="230031", detail="expired"))
+            return None
+
+        for ev in (page_ev, upload_ev):
+            self.app.messenger._told = set()
+            with mock.patch.object(self.app.harness, "topic_records", return_value=[record]), \
+                    mock.patch.object(self.app.messenger, "write_card", side_effect=fail_230031), \
+                    mock.patch.object(self.app.messenger, "send_message", return_value=True) as told, \
+                    mock.patch.object(self.app.messenger, "reply") as extra_reply:
+                self.assertTrue(self.app.artifacts.artifact_action(self.ctx_topic, ev))
+            self.assertEqual(told.call_count, 1)
+            self.assertIn("卡片已超过 14 天无法更新（230031）", told.call_args.args[2])
+            self.assertNotIn("重新上传", told.call_args.args[2])
+            extra_reply.assert_not_called()
+
     def test_missing_drive_scope_is_reported_and_retryable(self):
         self.app.runtime.owner_open_id = "ou_owner"
         calls, patch = self.drive(fail="+create-folder")

@@ -37,9 +37,14 @@ def _media_suffix(has_quote: bool, has_media: bool) -> str:
     return ""
 
 
+def _shown_state(row: dict) -> str:
+    state = str(row.get("state") or "").strip()
+    return "" if state in ("", "在做") else state
+
+
 def _row_line(row: dict) -> dict:
     name = cut(row.get("name"), NAME_CHARS) or "专项"
-    state = str(row.get("state") or "").strip()
+    state = _shown_state(row)
     label = f"**{literal(name)}**" + (f"  {grey(literal(state))}" if state else "")
     return md(label)
 
@@ -51,7 +56,7 @@ def _select_options(rows: list[dict]) -> list[dict]:
         if not pid:
             continue
         name = cut(row.get("name"), NAME_CHARS) or "专项"
-        state = str(row.get("state") or "").strip()
+        state = _shown_state(row)
         text = f"{name} · {state}" if state else name
         options.append({"text": plain(text), "value": pid})
     return options
@@ -62,15 +67,15 @@ def picker_card(rows: list[dict], *, selected_id: str = "", text: str = "", noti
     head = panel_header("chat_outlined", "找专项负责人", "选一个专项发消息，或发 /p 关键词 正文直达")
     if not rows:
         body = [
-            md("**当前没有进行中的专项**"),
+            md("**当前没有可用的专项**"),
             note("直接发要做的事让管家安排，或在网页工作台查看全部工作。"),
         ]
-        return styled_panel(head, body, "找专项负责人 · 暂无进行中专项", forward=False)
+        return styled_panel(head, body, "找专项负责人 · 暂无可用专项", forward=False)
 
     elements: list[dict] = []
     if notice:
         elements.append(md(notice))
-    elements.append(note("最近活跃（点右侧拉起对话卡）"))
+    elements.append(note("最近有活动（点右侧拉起对话卡）"))
     for row in rows[:MAX_QUICK]:
         pid = str(row.get("id") or "")
         if not pid:
@@ -172,7 +177,7 @@ def not_found_card(
     title = f"**没找到「{literal(shown_q)}」对应的专项**" if shown_q else "**选一个专项发消息**"
     elements: list[dict] = [md(title + (f"\n{notice}" if notice else ""))]
     if not rows:
-        elements.append(note("当前没有进行中或停住的专项。直接发给管家安排，或在网页工作台查看全部。"))
+        elements.append(note("当前没有可用或近期收尾的专项。直接发给管家安排，或在网页工作台查看全部。"))
         if preview:
             elements.append(note("保留内容：" + cut(preview, PREVIEW_CHARS)))
         return card(elements, "未找到对应专项", default_width=True, update_multi=True, padding="12px",

@@ -1,14 +1,16 @@
 """Feishu slash shortcuts to reach project leads directly (docs/usage.md, docs/feishu-app.md):
 
 1. Fixed entry ``/p`` (aliases ``/lead``, ``/负责人``, ``/专项``):
-   - ``/p`` alone opens a minimal picker card (recent active projects + dropdown inline send).
-   - ``/p <keyword> <message>`` fuzzy-matches the chat's usable projects (active, waiting, paused, folded)
-     and delivers straight to the matched lead, or opens a lightweight pick card on ambiguity / miss while
-     preserving the owner's text, quote and attachments.
-2. Dynamic Top-N active project commands (``COVEY_PROJECT_SLASH_TOP``, default 5):
+   - ``/p`` alone opens a minimal picker card (recent activity quick buttons + dropdown inline send).
+   - ``/p <keyword> <message>`` fuzzy-matches the chat's usable projects (active, paused, folded, and recently
+     finished within ``projects.DONE_SHOWN``) ordered strictly by latest real activity, and delivers straight
+     to the matched lead (auto-reopening paused/folded/done), or opens a lightweight pick card on ambiguity /
+     miss while preserving the owner's text, quote and attachments.
+2. Dynamic Top-N project commands (``COVEY_PROJECT_SLASH_TOP``, default 10):
    - Registered on Feishu's official ``/`` panel under deterministic ASCII names ``p_<slug>_<id4>`` (or
-     ``p_<id6>`` for pure-Chinese names) with full Chinese project names in ``description`` (verified server
-     limits: command ``^[a-z][a-z0-9_-]{0,31}$``, description ``<= 100`` chars, icon ``chat_outlined``).
+     ``p_<id6>`` for pure-Chinese names) with full Chinese project names (and state tags for non-active
+     projects) in ``description`` (verified server limits: up to 100 commands per app, command
+     ``^[a-z][a-z0-9_-]{0,31}$``, description ``<= 100`` chars, icon ``chat_outlined``).
    - Embedding the project's short hex id suffix makes routing immune to Feishu's ~5-minute client menu cache
      and guarantees stale clicks never misdeliver to a different project.
 
@@ -17,14 +19,17 @@ from __future__ import annotations
 
 import hashlib
 import json
+from pathlib import Path
 import re
+import time
 from typing import Any
 
-from covey.core import app_manifest, env as cenv, projects
+from covey.core import app_manifest, env as cenv, jobs, projects
+from covey.core.state import epoch_seconds
 from covey.core.text import cut
 
 TOP_ENV = "COVEY_PROJECT_SLASH_TOP"
-DEFAULT_TOP = 5
+DEFAULT_TOP = 10
 MAX_TOP = 10
 ICON_KEY = "chat_outlined"
 FIXED_KEY = "project_talk_picker"
@@ -46,10 +51,11 @@ _ASCII_WORDS = re.compile(r"[A-Za-z0-9]+")
 _COMPACT_STRIP = re.compile(r"[\s\-_·•/\\:：,，。！？!?()（）【】\[\]「」《》]+")
 _HEX_RE = re.compile(r"^[0-9a-f]{4,32}$")
 _OFF_VALUES = frozenset({"0", "off", "false", "no"})
+_EN_STATE = {"停住": "Paused", "收起": "Folded", "已收尾": "Done"}
 
 
 def top_limit(environ=None) -> int:
-    """How many active projects to mirror onto Feishu's ``/`` command panel (0 disables dynamic sync)."""
+    """How many recently active projects to mirror onto Feishu's ``/`` command panel (0 disables dynamic sync)."""
     if not projects.enabled(environ):
         return 0
     raw = str(cenv.get(TOP_ENV, "", environ)).strip().lower()
@@ -64,36 +70,101 @@ def top_limit(environ=None) -> int:
     return max(0, min(MAX_TOP, value))
 
 
-def activity_at(record: dict[str, Any]) -> float:
-    """Latest activity timestamp of ``record`` for ranking active and usable projects."""
+def topic_activity_map(state_dir, records: list[dict[str, Any]]) -> dict[str, float]:
+    """Latest job ``updated_at`` per topic referenced by non-cancelled ``records`` (lead + member topics).
+
+    Uses ``jobs.directory_store`` indexed/carried fields (and ``file_cache`` when called inside
+    ``file_cache.reading()``) so warm lookups take milliseconds without reading or copying job JSON files."""
+    tids = {
+        tid
+        for record in records
+        if projects.state_of(record) != projects.CANCELLED
+        for tid in (record.get("lead_topic_id"), *(record.get("threads") or ()))
+        if isinstance(tid, str) and tid
+    }
+    if not tids:
+        return {}
+    latest: dict[str, float] = {}
+
+    def note(tid: str, raw_ts) -> None:
+        ts = epoch_seconds(raw_ts) or 0.0
+        if ts > latest.get(tid, 0.0):
+            latest[tid] = ts
+
+    def narrow(fields) -> bool:
+        tid = str(fields.get("topic_id") or "")
+        if tid not in tids:
+            return False
+        raw_ts = fields.get("updated_at")
+        if raw_ts is None:
+            return True  # Legacy .index without CARRIED updated_at: inspect full record in where().
+        note(tid, raw_ts)
+        return False
+
+    def where(record) -> bool:
+        tid = str(record.get("topic_id") or "")
+        if tid in tids:
+            raw_ts = record.get("updated_at")
+            if raw_ts is None:
+                raw_ts = record.get("created_at")
+            note(tid, raw_ts)
+        return False
+
+    store = jobs.directory_store(jobs.records_dir(Path(state_dir)))
+    store.query(where, narrow=narrow, topic_id=frozenset(tids))
+    return latest
+
+
+def activity_at(record: dict[str, Any], topic_activity: dict[str, float] | None = None) -> float:
+    """Latest real activity timestamp of ``record``: project timestamps plus lead/member topics' latest jobs."""
     best = 0.0
     for key in ("updated_at", "owner_lead_at", "owner_at", "created_at"):
         val = record.get(key)
         if isinstance(val, (int, float)) and not isinstance(val, bool) and val > best:
             best = float(val)
+    if topic_activity:
+        for tid in (record.get("lead_topic_id"), *(record.get("threads") or ())):
+            if isinstance(tid, str) and tid:
+                ts = topic_activity.get(tid, 0.0)
+                if ts > best:
+                    best = ts
     return best
 
 
-def usable_projects(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Projects the owner can target via ``/p``: active first, then paused, then idle-folded, newest first."""
-    kept = [r for r in records if projects.state_of(r) in (projects.ACTIVE, projects.PAUSED)]
+def is_recent_done(record: dict[str, Any], now: float | None = None,
+                   topic_activity: dict[str, float] | None = None) -> bool:
+    """Whether ``record`` is a finished (``DONE``) project within the ``projects.DONE_SHOWN`` (14-day) window."""
+    if projects.state_of(record) != projects.DONE:
+        return False
+    ref = time.time() if now is None else float(now)
+    last = activity_at(record, topic_activity)
+    return last > 0 and (ref - last) <= projects.DONE_SHOWN
 
-    def sort_key(record):
+
+def usable_projects(records: list[dict[str, Any]], now: float | None = None,
+                    topic_activity: dict[str, float] | None = None) -> list[dict[str, Any]]:
+    """Projects the owner can target via ``/p``: active, paused, folded, and recently finished (within 14 days),
+    strictly ordered by latest real activity descending (excluding cancelled/downgraded and older finished)."""
+    ref = time.time() if now is None else float(now)
+    kept = []
+    for record in records:
         state = projects.state_of(record)
-        rank = 0 if state == projects.ACTIVE else (2 if projects.folded(record) else 1)
-        return (rank, -activity_at(record), str(record.get("id") or ""))
+        if state in (projects.ACTIVE, projects.PAUSED):
+            kept.append(record)
+        elif state == projects.DONE and is_recent_done(record, now=ref, topic_activity=topic_activity):
+            kept.append(record)
+    kept.sort(key=lambda r: (-activity_at(r, topic_activity), str(r.get("id") or "")))
+    return kept
 
-    return sorted(kept, key=sort_key)
 
-
-def top_projects(records: list[dict[str, Any]], limit: int | None = None) -> list[dict[str, Any]]:
-    """Top-N currently active projects ordered by latest activity, for Feishu's ``/`` command panel."""
+def top_projects(records: list[dict[str, Any]], limit: int | None = None, *, now: float | None = None,
+                 topic_activity: dict[str, float] | None = None) -> list[dict[str, Any]]:
+    """Top-N recently active non-cancelled projects (including paused, folded, and recently finished within 14 days)
+    strictly ordered by latest real activity, for Feishu's ``/`` command panel."""
     cap = top_limit() if limit is None else max(0, min(MAX_TOP, int(limit)))
     if cap <= 0:
         return []
-    active = [r for r in records if projects.state_of(r) == projects.ACTIVE]
-    active.sort(key=lambda r: (-activity_at(r), str(r.get("id") or "")))
-    return active[:cap]
+    return usable_projects(records, now=now, topic_activity=topic_activity)[:cap]
 
 
 def command_name(record: dict[str, Any]) -> str:
@@ -126,11 +197,18 @@ def command_name(record: dict[str, Any]) -> str:
 
 
 def command_spec(record: dict[str, Any]) -> app_manifest.SlashCommand:
-    """``SlashCommand`` spec to register ``record`` on Feishu's ``/`` panel."""
+    """``SlashCommand`` spec to register ``record`` on Feishu's ``/`` panel (labels non-active states clearly)."""
     pid = str(record.get("id") or "")
     name = cut(record.get("name"), 36) or "专项"
-    desc = f"{name} · 负责人"[:DESC_MAX]
-    en_desc = f"{name} · Lead"[:DESC_MAX]
+    state = projects.state_of(record)
+    if state == projects.ACTIVE:
+        desc = f"{name} · 负责人"[:DESC_MAX]
+        en_desc = f"{name} · Lead"[:DESC_MAX]
+    else:
+        tag = state_word(record)
+        en_tag = _EN_STATE.get(tag, "Ended")
+        desc = f"{name} · {tag} · 负责人"[:DESC_MAX]
+        en_desc = f"{name} · {en_tag} · Lead"[:DESC_MAX]
     return app_manifest.SlashCommand(
         key=f"project:{pid}",
         command=command_name(record),
@@ -142,8 +220,9 @@ def command_spec(record: dict[str, Any]) -> app_manifest.SlashCommand:
 
 
 def specs_digest(specs: list[app_manifest.SlashCommand]) -> str:
-    """Stable short fingerprint of a list of dynamic slash specs for zero-call change detection."""
-    payload = [[s.command, s.description, s.en_description, s.icon_key] for s in specs]
+    """Order-insensitive fingerprint of dynamic slash specs so activity swaps among already-registered commands
+    make 0 API calls while membership, rename, or state-label changes trigger an incremental sync."""
+    payload = sorted([s.command, s.description, s.en_description, s.icon_key] for s in specs)
     return hashlib.sha256(json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()[:16]
 
 
@@ -178,8 +257,10 @@ def _compact(text: str) -> str:
     return _COMPACT_STRIP.sub("", str(text or "").lower())
 
 
-def match_query(records: list[dict[str, Any]], query: str) -> tuple[str, list[dict[str, Any]]]:
-    """Match ``query`` against usable projects (active, paused, folded), ordered active-recent first.
+def match_query(records: list[dict[str, Any]], query: str, *, now: float | None = None,
+                topic_activity: dict[str, float] | None = None) -> tuple[str, list[dict[str, Any]]]:
+    """Match ``query`` against usable projects (active, paused, folded, and recently finished within 14 days),
+    ordered strictly by latest real activity descending.
 
     Tiers (stops at first non-empty tier):
     1. Exact project id or hex id prefix (>= 4 chars)
@@ -187,12 +268,13 @@ def match_query(records: list[dict[str, Any]], query: str) -> tuple[str, list[di
     3. Case- and separator-insensitive substring of project name
     4. All whitespace-separated query tokens contained in project name
 
-    Falls back to ``done`` projects only on exact id or exact full name, so archived projects never
-    pollute everyday fuzzy matches. Returns ``("unique"|"ambiguous"|"none", matches)``."""
+    Falls back to older ``done`` projects (> 14 days) only on exact id or exact full name, so archived projects
+    never pollute everyday fuzzy matches. Returns ``("unique"|"ambiguous"|"none", matches)``."""
     cleaned = " ".join(str(query or "").split())
     if not cleaned:
         return ("none", [])
-    pool = usable_projects(records)
+    ref = time.time() if now is None else float(now)
+    pool = usable_projects(records, now=ref, topic_activity=topic_activity)
     low = cleaned.lower()
     compact_q = _compact(cleaned)
     tokens = [_compact(tok) for tok in cleaned.split() if _compact(tok)]
@@ -221,15 +303,16 @@ def match_query(records: list[dict[str, Any]], query: str) -> tuple[str, list[di
         if token_hits:
             return _finish(token_hits)
 
-    # Exact fallback onto DONE projects only (allows explicit reopen without colliding with active projects).
-    done_pool = [r for r in records if projects.state_of(r) == projects.DONE]
-    done_pool.sort(key=lambda r: (-activity_at(r), str(r.get("id") or "")))
+    # Exact fallback onto older DONE projects (> 14 days) only.
+    old_done = [r for r in records if projects.state_of(r) == projects.DONE
+                and not is_recent_done(r, now=ref, topic_activity=topic_activity)]
+    old_done.sort(key=lambda r: (-activity_at(r, topic_activity), str(r.get("id") or "")))
     if _HEX_RE.fullmatch(low):
-        exact_done_id = [r for r in done_pool if str(r.get("id") or "").lower() == low]
+        exact_done_id = [r for r in old_done if str(r.get("id") or "").lower() == low]
         if exact_done_id:
             return _finish(exact_done_id)
     if compact_q:
-        exact_done_name = [r for r in done_pool if _compact(r.get("name")) == compact_q]
+        exact_done_name = [r for r in old_done if _compact(r.get("name")) == compact_q]
         if exact_done_name:
             return _finish(exact_done_name)
 
@@ -252,7 +335,8 @@ def _pop_token(text: str) -> tuple[str, str, str]:
     return (tok, text[:m.end()], rem)
 
 
-def split_fixed_args(records: list[dict[str, Any]], rest: str) -> tuple[str, str, list[dict[str, Any]], str, int]:
+def split_fixed_args(records: list[dict[str, Any]], rest: str, *, now: float | None = None,
+                     topic_activity: dict[str, float] | None = None) -> tuple[str, str, list[dict[str, Any]], str, int]:
     """Split arguments after ``/p`` into ``(status, keyword, matches, body_text, kw_tokens_used)``.
 
     Starts with the first token as the project keyword. When the first token is ambiguous (or misses)
@@ -264,12 +348,12 @@ def split_fixed_args(records: list[dict[str, Any]], rest: str) -> tuple[str, str
     kw1, _, body1 = _pop_token(cleaned)
     if not kw1:
         return ("none", "", [], cleaned, 0)
-    status1, hits1 = match_query(records, kw1)
+    status1, hits1 = match_query(records, kw1, now=now, topic_activity=topic_activity)
     if status1 != "unique" and body1:
         kw2, _, body2 = _pop_token(body1)
         if kw2:
             combined = f"{kw1} {kw2}"
-            status2, hits2 = match_query(records, combined)
+            status2, hits2 = match_query(records, combined, now=now, topic_activity=topic_activity)
             if hits2 and (not hits1 or len(hits2) < len(hits1)):
                 return (status2, combined, hits2, body2, 2)
     return (status1, kw1, hits1, body1, 1)

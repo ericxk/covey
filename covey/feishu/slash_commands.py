@@ -120,20 +120,22 @@ def sync_dynamic(profile, desired_specs, managed_commands, *, fixed_names=(), ru
 
     by_name = {str(item.get("command") or ""): item for item in current if item.get("command")}
     desired_names = {spec.command for spec in specs}
-    synced, unchanged, deleted, failed = [], [], [], []
+    synced_set, unchanged_set, deleted, failed = set(), set(), [], []
     ids: dict[str, str] = {}
     scope_missing = False
 
-    for spec in specs:
+    # Create missing commands from oldest-activity to newest-activity so Feishu's create_time-desc list puts
+    # fresher projects first on initial registration, without deleting/recreating already-matching commands.
+    for spec in reversed(specs):
         existing = by_name.get(spec.command)
         if existing is not None and matches(existing, spec):
-            unchanged.append(spec.command)
+            unchanged_set.add(spec.command)
             if existing.get("command_id"):
                 ids[spec.command] = str(existing["command_id"])
             continue
         try:
             data = upsert_command(profile, spec, runner=runner)
-            synced.append(spec.command)
+            synced_set.add(spec.command)
             cid = str(data.get("command_id") or "")
             if not cid and existing is not None:
                 cid = str(existing.get("command_id") or "")
@@ -148,6 +150,9 @@ def sync_dynamic(profile, desired_specs, managed_commands, *, fixed_names=(), ru
         except (CliFailed, ValueError, OSError, subprocess.SubprocessError) as exc:
             detail = exc.reason() if isinstance(exc, CliFailed) else f"{type(exc).__name__}: {exc}"
             failed.append((spec.command, cut(detail, 200)))
+
+    synced = [spec.command for spec in specs if spec.command in synced_set]
+    unchanged = [spec.command for spec in specs if spec.command in unchanged_set]
 
     for cmd, item in by_name.items():
         if cmd in fixed or cmd in desired_names or cmd not in managed_set:
