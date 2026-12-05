@@ -731,7 +731,7 @@ class TouchedTest(Sandbox):
         (sub / ".git").write_text("gitdir: ../.git/modules/sub\n", encoding="utf-8")
         self.assertEqual(topic_repos.repo_of(sub), str(mod_git.resolve()))
         self.assertEqual(topic_repos.checkout_of(sub), (str(sub), True))
-        # Broken or dangling .git file is ignored and does not shadow a valid parent repository.
+        # Broken or dangling .git file stops upward search instead of misattributing to an outer repository.
         broken = self.home / "broken-wt"
         broken.mkdir()
         (broken / ".git").write_text("gitdir: /nonexistent/path/worktrees/x\n", encoding="utf-8")
@@ -739,9 +739,14 @@ class TouchedTest(Sandbox):
         self.assertEqual(topic_repos.checkout_of(broken), ("", False))
         shadow = valid / "dangling-sub"
         shadow.mkdir()
-        (shadow / ".git").write_text("garbage\n", encoding="utf-8")
-        self.assertEqual(topic_repos.repo_of(shadow), str((valid / ".git").resolve()))
-        self.assertEqual(topic_repos.checkout_of(shadow), (str(valid), False))
+        (shadow / ".git").write_text("gitdir: /nonexistent/path/worktrees/y\n", encoding="utf-8")
+        self.assertEqual(topic_repos.repo_of(shadow), "")
+        self.assertEqual(topic_repos.checkout_of(shadow), ("", False))
+        garbage = valid / "garbage-sub"
+        garbage.mkdir()
+        (garbage / ".git").write_text("garbage\n", encoding="utf-8")
+        self.assertEqual(topic_repos.repo_of(garbage), "")
+        self.assertEqual(topic_repos.checkout_of(garbage), ("", False))
         # Touched ignores files in a home with an empty .git directory and still detects valid child repos.
         trace = trace_of(("读取文件", str(plain / "a.txt")), ("读取文件", str(valid / "app.py")))
         found = topic_repos.touched(trace, [], workdir=self.home, home=self.home, skip=(self.data,), now=5.0)

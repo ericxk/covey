@@ -4,7 +4,9 @@ only. The boot watchdog (service/boot.py), the memory watchdog (service/memguard
 from __future__ import annotations
 
 from dataclasses import dataclass
+import os
 from pathlib import Path
+import subprocess
 
 
 @dataclass(frozen=True)
@@ -29,6 +31,32 @@ def stat(pid) -> Stat | None:
                     int(fields[3]), int(fields[19]), int(fields[21]))
     except (OSError, ValueError, IndexError):
         return None
+
+
+def proc_info(pid) -> tuple[str, int, str] | None:
+    """(state letter, process group, start marker) of ``pid``, or None when there is none.
+
+    Matches core/device_shim.py (which runs standalone on remote devices and cannot import covey).
+    """
+    info = stat(pid)
+    if info is not None:
+        return info.state, info.pgrp, str(info.start_ticks)
+    if os.path.isdir("/proc/self"):
+        return None  # Linux: the process is gone.
+    try:
+        out = subprocess.run(["ps", "-o", "state=,pgid=,lstart=", "-p", str(pid)], stdout=subprocess.PIPE,
+                             stderr=subprocess.DEVNULL, timeout=5).stdout.decode("utf-8", "replace").split(None, 2)
+        return out[0], int(out[1]), out[2].strip()
+    except (OSError, subprocess.SubprocessError, IndexError, ValueError):
+        return None
+
+
+def process_alive(pid, start=None) -> bool:
+    """Whether ``pid`` runs (a zombie does not count) and, given ``start``, is still the process that began then."""
+    if isinstance(pid, bool) or not isinstance(pid, int) or pid <= 0:
+        return False
+    info = proc_info(pid)
+    return bool(info) and info[0][:1] not in "ZX" and (start is None or info[2] == str(start))
 
 
 def boot_id() -> str:

@@ -37,7 +37,7 @@
 
 ### 路由
 
-`app/clicks/card_routing.py` 在启用的扩展的 `handle_event` 之后调 `Butler.handle_event`，用户身份来自 `Runtime.access`（规则 11）。消息的 `root_id`、`thread_id`、`parent_id` 按别名查话题：查到别的话题交给它；查到管家留在管家；都没填或顶层引用了一条无人认领的消息（`thread_id` 为空）时留在管家，只在不认识的话题串内回复才照旧开话题。
+`app/clicks/card_routing.py` 在启用的扩展的 `handle_event` 之后调 `Butler.handle_event`，用户身份来自 `Runtime.access`（规则 11）。消息的 `root_id`、`thread_id`、`parent_id` 按别名查话题：查到别的话题交给它；查到管家留在管家；都没填或顶层引用了一条无人认领的消息（`thread_id` 为空，且不对应旧版无别名话题记录）时留在管家，只在不认识的话题串内回复才照旧开话题。
 
 管家话题的 `topic.json` 带 `main_thread: true`（字段名沿用旧名，不改），没有根消息和 `topic_number`。每条消息都同步设置：模型和预算下一轮生效；换工作区要等没有任务在跑，并开新会话。
 

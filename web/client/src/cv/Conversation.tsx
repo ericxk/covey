@@ -317,7 +317,7 @@ export const Conversation: React.FC<{
   // 专项负责人待答问题（U5）：监测底部展开态 #a-question 是否已在滚动区可视范围内；
   // 首帧默认视为可视（页面自动贴底），仅当向上翻看历史离开问题卡后浮现顶部紧凑单行跳转条，避免双卡叠加遮挡与首屏跳动
   const askEl = useRef<HTMLDivElement>(null);
-  const askMounted: boolean = !!asking && (hold || (!!data && !isPlaceholderData));
+  const askMounted: boolean = !!question && (hold || (!!data && !isPlaceholderData));
   const [leadAskVisible, setLeadAskVisible] = useState<boolean>(true);
   const leadAskKey: string = room?.lead && asking ? `${topicKey}:${asking.token}` : '';
   useEffect(() => {

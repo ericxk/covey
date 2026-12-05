@@ -170,9 +170,7 @@ def _find(path: Path) -> str:
             if is_git_dir(git):
                 return str(git.resolve())
             if git.is_file():
-                found = _linked(git)
-                if found:
-                    return found
+                return _linked(git)
     except (OSError, ValueError):
         return ""
     return ""
@@ -207,7 +205,7 @@ def _linked(git: Path) -> str:
 def checkout_of(path) -> tuple[str, bool]:
     """(the top of the checkout ``path`` is in, whether it is a linked worktree): the nearest ancestor with a valid
     ``.git`` (a directory holding ``HEAD``: the repository itself; a ``gitdir:`` file pointing to a valid gitdir: a
-    worktree or submodule); ('', False) for none."""
+    worktree or submodule); ('', False) for none or when a ``.git`` file points to an invalid/missing gitdir."""
     try:
         start = Path(os.path.normpath(str(path)))
         for level, directory in enumerate([start, *start.parents]):
@@ -216,8 +214,8 @@ def checkout_of(path) -> tuple[str, bool]:
             git = directory / ".git"
             if is_git_dir(git):
                 return str(directory), False
-            if git.is_file() and _linked(git):
-                return str(directory), True
+            if git.is_file():
+                return (str(directory), True) if _linked(git) else ("", False)
     except (OSError, ValueError):
         pass
     return "", False

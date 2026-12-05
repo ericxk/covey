@@ -1180,14 +1180,21 @@ test('已停止话题不被协作事件行锁死为运行中（U3）：运行态
     },
   }), true);
 
-  // 源码守卫：Conversation / TopicPage / useConvStop / opTrack 均通过 isRunningTurn 判定运行轮次
-  for (const file of ['Conversation.tsx', 'TopicPage.tsx', 'useConvStop.ts', 'opTrack.ts']) {
+  // 源码守卫：Conversation / TopicPage / useConvStop / opTrack / ProjectBriefOne / reportData / use-turns 均通过 isRunningTurn 判定运行轮次
+  for (const file of ['Conversation.tsx', 'TopicPage.tsx', 'useConvStop.ts', 'opTrack.ts', 'ProjectBriefOne.tsx', 'reportData.ts']) {
     const src = readCv(file);
     assert.match(src, /\bisRunningTurn\b/u, `${file} 应使用 isRunningTurn 排除 event 行`);
   }
+  const useTurnsSrc = readFileSync(new URL('../client/src/hooks/use-turns.ts', import.meta.url), 'utf8');
+  assert.match(useTurnsSrc, /\bisRunningTurn\b/u, 'use-turns.ts 应使用 isRunningTurn 排除 event 行');
+  assert.doesNotMatch(useTurnsSrc, /t\.status === 'running'/u);
   assert.doesNotMatch(readCv('Conversation.tsx'), /turns\.some\(\(t: TurnView\) => t\.status === 'running'\)/u);
+  assert.match(readCv('Conversation.tsx'), /const askMounted: boolean = !!question && \(hold \|\| \(!!data && !isPlaceholderData\)\);/u);
   assert.doesNotMatch(readCv('TopicPage.tsx'), /turns\.some\(\(x: TurnView\) => x\.status === 'running'\)/u);
   assert.doesNotMatch(readCv('useConvStop.ts'), /t\.status === 'running'/u);
+  assert.doesNotMatch(readCv('ProjectBriefOne.tsx'), /t\.status === 'running'/u);
+  assert.doesNotMatch(readCv('reportData.ts'), /t\.status === 'running'/u);
+  assert.match(readCv('ProjectsPage.tsx'), /snap\.questions\.filter\(\(q\) => q\.state === 'open'\)\.map\(\(q\) => q\.topic_key\)/u);
 });
 
 test('窄桌面看板结论带防竖排塌陷（U4）与右栏多池额度样式守卫（U6）', () => {

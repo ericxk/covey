@@ -169,7 +169,10 @@ def claim_once(folder: Path, name: str, content: bytes | str | None = None) -> b
             os.link(tmp, target)
             return True
         except FileExistsError:
-            return False
+            try:
+                return os.path.samestat(os.stat(tmp), os.stat(target))
+            except OSError:
+                return False
         except OSError as exc:
             if exc.errno not in (errno.EPERM, errno.ENOTSUP, errno.EOPNOTSUPP, errno.EXDEV):
                 raise

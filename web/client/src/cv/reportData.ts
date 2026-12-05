@@ -1,4 +1,5 @@
 import type { ReportQuestion, ReportResponse, ReportTurn, SnapshotTopic } from '@shared/api.interface';
+import { isRunningTurn } from './lib';
 
 /** 专项报告要画的东西，全部从 /api/projects/:key/report 和快照里的话题算出来（纯函数，不碰页面） */
 
@@ -93,7 +94,7 @@ export function cacheShare(cache: number, input: number): number | null {
 const ENDED = new Set(['done', 'failed', 'stopped', 'interrupted', 'cancelled']);
 
 function endOf(t: ReportTurn, now: number): number {
-  if (t.status === 'running' || t.status === 'waiting') return now;
+  if (isRunningTurn(t) || t.status === 'waiting') return now;
   if (t.ended_at && t.ended_at >= (t.started_at ?? 0)) return t.ended_at;
   return (t.started_at ?? now) + (t.seconds || 5);
 }
@@ -151,7 +152,7 @@ export function buildReport(rep: ReportResponse | undefined, topics: SnapshotTop
     if (!t.started_at) continue;
     const prev: Round | undefined = lane.rounds[lane.rounds.length - 1];
     const failed: boolean = t.status === 'failed' || t.status === 'interrupted';
-    const live: boolean = t.status === 'running';
+    const live: boolean = isRunningTurn(t);
     const hold: boolean = t.status === 'waiting';
     const e: number = endOf(t, now);
     // 从历史里来的轮次 Covey 推的开始和结束是同一刻（只知道结束）：用这一轮的用时往回推，不然每轮都缩成一个点

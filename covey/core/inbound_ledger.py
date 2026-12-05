@@ -17,6 +17,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import logging
 import os
 import sys
 import time
@@ -25,7 +26,7 @@ from pathlib import Path
 from covey.core.deliveries import delivery_path, read_delivery
 from covey.core.jobs import job_file, read_job_record
 from covey.core.locks import shared_file_lock
-from covey.core.procfs import boot_id
+from covey.core.procfs import boot_id, proc_info, process_alive
 from covey.core.state import claim_once, read_json, write_json
 from covey.core.store import directory_store
 from covey.core.topics import label_title
@@ -139,7 +140,7 @@ def is_pid_alive(pid) -> bool:
 
 
 _EVENT_DEFAULTS = {"parent_id": "", "reply_to": "", "chat_id": "", "thread_id": "", "chat_type": "", "content": ""}
-_LEDGER_DEFAULTS = {"in_flight": False, "completed": False, "fate": "", "pid": None, "boot": "", "message_id": ""}
+_LEDGER_DEFAULTS = {"in_flight": False, "completed": False, "fate": "", "pid": None, "start": "", "boot": "", "message_id": ""}
 
 
 def _event_fields(message_id, event) -> dict:
@@ -154,8 +155,25 @@ def _in_flight_record(message_id, event=None, base=None) -> dict:
     current = dict(base) if isinstance(base, dict) else {}
     if event is not None and not current.get("message_id"):
         current.update(_event_fields(message_id, event))
-    current.update(in_flight=True, completed=False, pid=os.getpid(), boot=_boot_id(), at=time.time())
+    pid = os.getpid()
+    info = proc_info(pid) if os.path.isdir("/proc/self") else None
+    current.update(in_flight=True, completed=False, pid=pid, start=info[2] if info else "",
+                   boot=_boot_id(), at=time.time())
     return current
+
+
+def _holder_alive(row: dict) -> bool:
+    """Whether the process holding an in-flight claim is still the same live process."""
+    if row.get("in_flight") is not True:
+        return False
+    old_pid, old_boot, old_start = row.get("pid"), str(row.get("boot") or ""), str(row.get("start") or "")
+    now_boot = _boot_id()
+    same_boot = (not old_boot and not now_boot) or (old_boot == now_boot)
+    if not same_boot:
+        return False
+    if old_start and os.path.isdir("/proc/self"):
+        return process_alive(old_pid, old_start)
+    return old_pid == os.getpid() or is_pid_alive(old_pid)
 
 
 def claim_in_flight(state_dir, message_id, event=None) -> tuple[bool, bool]:
@@ -185,8 +203,8 @@ def finish_claim(state_dir, message_id) -> None:
             current["in_flight"] = False
             current["completed"] = True
             write_json(path, current, ensure_ascii=False)
-    except (OSError, ValueError, TypeError):
-        pass
+    except (OSError, ValueError, TypeError) as exc:
+        logging.getLogger(__name__).warning("finish_claim failed message_id=%s error=%s", message_id, exc)
 
 
 def release_if_uncommitted(state_dir, message_id) -> bool:
@@ -201,7 +219,8 @@ def release_if_uncommitted(state_dir, message_id) -> bool:
                 return False
             path.unlink(missing_ok=True)
             return True
-    except (OSError, ValueError, TypeError):
+    except (OSError, ValueError, TypeError) as exc:
+        logging.getLogger(__name__).warning("release_if_uncommitted failed message_id=%s error=%s", message_id, exc)
         return False
 
 
@@ -233,10 +252,7 @@ def reclaim_abandoned(state_dir, message_id, event=None) -> bool:
         row = {**_LEDGER_DEFAULTS, **current}
         if row["in_flight"] is not True or row["completed"] or row["fate"] or job_record(state_dir, message_id):
             return False
-        old_pid, old_boot = row["pid"], str(row["boot"] or "")
-        now_boot = _boot_id()
-        same_boot = (not old_boot and not now_boot) or (old_boot == now_boot)
-        if same_boot and (old_pid == os.getpid() or is_pid_alive(old_pid)):
+        if _holder_alive(row):
             return False
         write_json(path, _in_flight_record(message_id, event=event, base=current), ensure_ascii=False)
         return True
@@ -248,6 +264,7 @@ def lost_before(state_dir, message_id, now=None) -> bool:
     found = entry(state_dir, message_id)
     now = time.time() if now is None else now
     return bool(found) and not found.get("completed") and not found.get("fate") \
+        and not _holder_alive(found) \
         and now - float(found.get("at") or now) > STALE_SECONDS and not job_record(state_dir, message_id)
 
 
@@ -289,7 +306,8 @@ def where(state_dir, message_id, now=None) -> dict:
     """Where the owner's message ``message_id`` went: ``{"message_id", "kind", "says", ...}``. ``kind``: ``round`` (a turn of
     its own: ``job_id``, ``topic``, ``status``), ``merged`` (into a running or queued task's request: ``into``),
     ``answer``, ``held_note``, ``stop_word``, ``supplement``, ``ignored``, ``refused``, ``not_queued``, ``error``,
-    ``lost`` (taken in, never handled), ``pending`` (taken in just now) or ``unknown`` (nothing is known of it).
+    ``completed`` (routing finished without recording a fate), ``lost`` (taken in, never handled), ``pending`` (still
+    being handled) or ``unknown`` (nothing is known of it).
     ``says`` is the sentence the owner reads. Read only."""
     state = Path(state_dir)
     now = time.time() if now is None else now
@@ -333,7 +351,13 @@ def where(state_dir, message_id, now=None) -> dict:
         out["says"] = f"{base}{where_}" + (f"：{why}" if why else "")
         return out
     if found:
+        if found.get("completed"):
+            out.update(kind="completed", says="处理完了，没有记下去向")
+            return out
         late = now - float(found.get("at") or now) > STALE_SECONDS
+        if _holder_alive(found):
+            out.update(kind="pending", says="正在处理" if late else "刚收到，正在处理")
+            return out
         out.update(kind="lost" if late else "pending")
         out["says"] = ("收下后没有处理完（Bridge 可能在这中间重启），没有变成任何一轮；请再发一次" if late
                        else "刚收到，正在处理")

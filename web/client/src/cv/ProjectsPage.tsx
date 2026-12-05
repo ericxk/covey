@@ -311,7 +311,7 @@ const ProjectsPage: React.FC = () => {
   const [activeOnly, setActiveOnly] = useState<boolean>(false);
   if (!snap) return null;
   const topics: SnapshotTopic[] = snap.topics.filter((t: SnapshotTopic) => t.kind === 'topic');
-  const qKeys = new Set<string>(snap.questions.map((q) => q.topic_key));
+  const qKeys = new Set<string>(snap.questions.filter((q) => q.state === 'open').map((q) => q.topic_key));
   const projectIds = new Set<string>(snap.projects.map((p: SnapshotProject) => p.key));
   // 和侧栏一样读一个话题的状态：有题在等是等你；停住了跟看板走；其余按列表的颜色
   const toneFor = (t: SnapshotTopic): ToneKey => (qKeys.has(t.key) || isWaiting(t) ? 'waiting' : isStopped(t, now) ? 'stopped' : listTone(t));

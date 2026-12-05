@@ -14,7 +14,7 @@ import { useMemoryIndex, useTurns, useProjectFull } from '@client/src/hooks/use-
 import { getDraft, setDraft } from '@client/src/lib/conv-store';
 import { TopicBadge } from './RoleAvatar';
 import { useTick } from './ui';
-import { pref, setPref, topicHref } from './lib';
+import { isRunningTurn, pref, setPref, topicHref } from './lib';
 import { shortWhen } from './format';
 import { etaText, firstParagraph, progressNote } from './topicText';
 import { ACT_CLS, ACT_WORD, briefOf, isDoing, phaseOf, type ActionView, type Brief } from './briefData';
@@ -152,7 +152,7 @@ const LeadPanel: React.FC<{ lead: SnapshotTopic; p: SnapshotProject; base: strin
   const turns: TurnView[] = data?.turns ?? [];
   const lastSeq: number = turns.reduce((m: number, t: TurnView) => Math.max(m, t.seq), 0);
   const reply: TurnView | undefined = [...turns].reverse().find((t: TurnView) => t.role === 'agent');
-  const thinking: boolean = turns.some((t: TurnView) => t.status === 'running') || !!lead.running;
+  const thinking: boolean = turns.some(isRunningTurn) || !!lead.running;
   const answered: boolean = !!reply && !!sentAt && (reply.ended_at ?? 0) >= sentAt && !thinking;
   const send = (): void => {
     if (!text.trim()) return;

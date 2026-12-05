@@ -324,13 +324,29 @@ test('页面源码：主目录、本机与设备、AGENTS.md 在首屏，提示�
   assert.match(css.slice(css.indexOf('@media (max-width:1100px)')), /\.cv \.ws-turns-grid\{grid-template-columns:minmax\(0,1fr\)\}/u, '窄屏三栏叠成一栏');
 });
 
-test('工作空间待确认路径与环境建议默认收起为单行折叠条，首帧等待 review 就绪并同步载入文档', () => {
+test('工作空间待确认路径与环境建议默认收起为单行折叠条，首帧仅在 v43 下等 review 并设 1.5 秒兜底上限', () => {
+  assert.equal(W.REVIEW_WAIT_MS, 1500);
+  // memoryMode 还在 loading 或走旧版 v37 兜底时，绝不阻塞工作空间首屏
+  assert.equal(W.workspaceLoading({ settingsLoading: false, hasHome: true, filesLoading: false, memoryMode: 'loading', reviewLoading: true, reviewTimedOut: false }), false);
+  assert.equal(W.workspaceLoading({ settingsLoading: false, hasHome: true, filesLoading: false, memoryMode: 'v37', reviewLoading: true, reviewTimedOut: false }), false);
+  // v43 下等待 review.loading，但超过 1.5 秒兜底后立刻放行首屏
+  assert.equal(W.workspaceLoading({ settingsLoading: false, hasHome: true, filesLoading: false, memoryMode: 'v43', reviewLoading: true, reviewTimedOut: false }), true);
+  assert.equal(W.workspaceLoading({ settingsLoading: false, hasHome: true, filesLoading: false, memoryMode: 'v43', reviewLoading: true, reviewTimedOut: true }), false);
+  assert.equal(W.workspaceLoading({ settingsLoading: false, hasHome: true, filesLoading: false, memoryMode: 'v43', reviewLoading: false, reviewTimedOut: false }), false);
+  // 设置或主目录文件本身仍在加载时照常等待
+  assert.equal(W.workspaceLoading({ settingsLoading: true, hasHome: true, filesLoading: false, memoryMode: 'v43', reviewLoading: false, reviewTimedOut: true }), true);
+  assert.equal(W.workspaceLoading({ settingsLoading: false, hasHome: true, filesLoading: true, memoryMode: 'v43', reviewLoading: false, reviewTimedOut: true }), true);
+  assert.equal(W.workspaceLoading({ settingsLoading: false, hasHome: false, filesLoading: true, memoryMode: 'v43', reviewLoading: false, reviewTimedOut: true }), false);
+
   const ws = src('Workspace.tsx');
   assert.match(ws, /data-testid="workspace-review-path-strip"/u);
   assert.match(ws, /data-testid="workspace-review-path-toggle"/u);
   assert.match(ws, /const wantSuggest: boolean = link\.at === 'suggest';/u);
   assert.match(ws, /const \[pathOpen, setPathOpen\] = useState<boolean>\(wantSuggest\);/u);
-  assert.match(ws, /mode === 'loading' \|\| review\.loading/u, '首帧等待记忆模式与建议队列就绪');
+  assert.doesNotMatch(ws, /mode === 'loading' \|\| review\.loading/u, '不再在 memory:index 加载阶段阻塞工作空间首屏');
+  assert.match(ws, /const waitReview: boolean = mode === 'v43' && review\.loading;/u);
+  assert.match(ws, /W\.REVIEW_WAIT_MS/u);
+  assert.match(ws, /W\.workspaceLoading\(/u);
   assert.match(ws, /if \(!primed && loadingNow\)/u, '首帧画完后锁定，后台新键不卸载正在编辑的文档');
   assert.match(ws, /className="ws-skel"/u);
   assert.match(ws, /suggestOpen=\{link\.at === 'suggest'\}/u);

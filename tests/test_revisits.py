@@ -394,6 +394,48 @@ class SilentTest(unittest.TestCase):
         send_text.assert_not_called()
         relay.assert_not_called()
 
+    def test_auto_retry_of_revisit_with_unchanged_is_also_silent(self):
+        from covey.core.jobs import job_key
+        from support.records import write_job
+
+        state = self.ctx.state_dir
+        orig_key = job_key(self.message, 7)
+        write_job(state, orig_key, message_id=self.message, job_id=7, topic_id="t" * 64, chat_id="chat",
+                  status="failed", auto_retry_state="queued")
+        retry_msg = "auto-retry-7-1"
+        write_job(state, job_key(retry_msg, 8), message_id=retry_msg, job_id=8, topic_id="t" * 64, chat_id="chat",
+                  status="running", retry_of=orig_key)
+        retry_job = self.job(message=retry_msg, unchanged=True, revisit={"minutes": 5})
+        retry_job.job_id = 8
+        self.assertTrue(self.silent(retry_job))
+        # Deliver on the auto-retry turn holds back reply and relay, matching quiet_turn().
+        cards = mock.Mock()
+        cards.render_stream_final = lambda job, text, **kwargs: "✅ " + text
+        cards.exceeds_stream_card_limit = lambda text: False
+        cards.body_cut.return_value = False
+        send_text, relay = mock.Mock(return_value=True), mock.Mock()
+        delivery = TurnDelivery(retry_job, self.ctx, self.turn(), prefix="p",
+                                cards=cards, runtime=mock.Mock(), artifacts=mock.Mock(), questions=mock.Mock(),
+                                steering=mock.Mock(), record_job_state=mock.Mock(), send_text=send_text, relay=relay)
+        with mock.patch.object(TurnDelivery, "texts", return_value=("没有变化。", "没有变化。", False)), \
+                mock.patch("covey.app.turns.turn_delivery.close_streaming_reply_async"):
+            delivery.deliver(None)
+        self.assertTrue(delivery.silent and delivery.quiet_revisit)
+        send_text.assert_not_called()
+        relay.assert_not_called()
+        # A retry turn whose checkpoint has no next revisit (or belongs to an owner message) is not silenced.
+        end_retry = self.job(message=retry_msg, unchanged=True)
+        end_retry.job_id = 8
+        self.assertFalse(self.silent(end_retry))
+        owner_orig = job_key("om_owner_orig", 9)
+        write_job(state, owner_orig, message_id="om_owner_orig", job_id=9, topic_id="t" * 64, chat_id="chat",
+                  status="failed", auto_retry_state="queued")
+        write_job(state, job_key("auto-retry-9-1", 10), message_id="auto-retry-9-1", job_id=10, topic_id="t" * 64,
+                  chat_id="chat", status="running", retry_of=owner_orig)
+        owner_retry = self.job(message="auto-retry-9-1", unchanged=True, revisit={"minutes": 5})
+        owner_retry.job_id = 10
+        self.assertFalse(self.silent(owner_retry))
+
 
 if __name__ == "__main__":
     unittest.main()

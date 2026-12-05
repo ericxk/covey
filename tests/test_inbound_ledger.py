@@ -358,6 +358,65 @@ class RoutingTest(Case):
         self.assertEqual(reclaim_result, [False])
         self.assertEqual(ledger.entry(self.state, "om_fallback_race")["message_id"], "om_fallback_race")
 
+    def test_reclaim_reuses_pid_across_container_restart_when_start_differs_and_falls_back_without_proc(self):
+        msg = "om_pid_reuse"
+        self.assertEqual(ledger.claim_in_flight(self.state, msg, event={**EVENT, "message_id": msg}), (True, False))
+        saved = ledger.entry(self.state, msg)
+        self.assertTrue(saved.get("start"))
+        # Same host boot_id and same PID (even matching os.getpid()), but different process start ticks -> reclaimed.
+        path = ledger.marker(self.state, msg)
+        saved["start"] = "1" if saved["start"] != "1" else "2"
+        path.write_text(json.dumps(saved, ensure_ascii=False), encoding="utf-8")
+        self.assertEqual(ledger.claim_in_flight(self.state, msg, event={**EVENT, "message_id": msg}), (True, True))
+        # Without /proc/self (non-Linux platforms), claim leaves start empty and falls back to pid check.
+        msg2 = "om_no_proc_dir"
+        with mock.patch("covey.core.inbound_ledger.os.path.isdir", return_value=False):
+            self.assertEqual(ledger.claim_in_flight(self.state, msg2, event={**EVENT, "message_id": msg2}), (True, False))
+            self.assertEqual(ledger.entry(self.state, msg2)["start"], "")
+            self.assertEqual(ledger.claim_in_flight(self.state, msg2, event={**EVENT, "message_id": msg2}), (False, False))
+            path2 = ledger.marker(self.state, msg2)
+            row2 = json.loads(path2.read_text(encoding="utf-8"))
+            row2["pid"] = 99999999
+            path2.write_text(json.dumps(row2, ensure_ascii=False), encoding="utf-8")
+            with mock.patch.object(ledger, "is_pid_alive", return_value=False):
+                self.assertEqual(ledger.claim_in_flight(self.state, msg2, event={**EVENT, "message_id": msg2}), (True, True))
+
+    def test_where_and_lost_before_respect_completed_and_live_in_flight(self):
+        msg = "om_long_route"
+        self.assertEqual(ledger.claim_in_flight(self.state, msg, event={**EVENT, "message_id": msg}), (True, False))
+        late = time.time() + ledger.STALE_SECONDS + 30
+        # Live holder still in_flight past STALE_SECONDS is pending, not lost.
+        self.assertFalse(ledger.lost_before(self.state, msg, now=late))
+        self.assertEqual(self.says(msg, now=late)["kind"], "pending")
+        # Once holder is dead (start mismatch), stale in_flight becomes lost.
+        path = ledger.marker(self.state, msg)
+        saved = json.loads(path.read_text(encoding="utf-8"))
+        old_start = saved["start"]
+        saved["start"] = "999999999" if old_start != "999999999" else "888888888"
+        path.write_text(json.dumps(saved, ensure_ascii=False), encoding="utf-8")
+        self.assertTrue(ledger.lost_before(self.state, msg, now=late))
+        self.assertEqual(self.says(msg, now=late)["kind"], "lost")
+        # Restoring completed=True without a fate reports completed rather than lost.
+        saved["start"] = old_start
+        path.write_text(json.dumps(saved, ensure_ascii=False), encoding="utf-8")
+        ledger.finish_claim(self.state, msg)
+        self.assertFalse(ledger.lost_before(self.state, msg, now=late))
+        done = self.says(msg, now=late)
+        self.assertEqual(done["kind"], "completed")
+        self.assertIn("处理完了", done["says"])
+
+    def test_finish_claim_and_release_log_warning_on_oserror(self):
+        msg = "om_warn_log"
+        self.assertEqual(ledger.claim_in_flight(self.state, msg, event={**EVENT, "message_id": msg}), (True, False))
+        with mock.patch.object(ledger, "write_json", side_effect=OSError("disk full")), \
+                self.assertLogs("covey.core.inbound_ledger", level="WARNING") as logs:
+            ledger.finish_claim(self.state, msg)
+        self.assertTrue(any("finish_claim failed" in line for line in logs.output))
+        with mock.patch("pathlib.Path.unlink", side_effect=OSError("io error")), \
+                self.assertLogs("covey.core.inbound_ledger", level="WARNING") as logs:
+            self.assertFalse(ledger.release_if_uncommitted(self.state, msg))
+        self.assertTrue(any("release_if_uncommitted failed" in line for line in logs.output))
+
 
 class CommandTest(Case):
     def run_cli(self, *args):

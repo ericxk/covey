@@ -4,6 +4,7 @@ import { fetchRoom, fetchTurns, ROOM_FIRST, TURNS_FIRST, TURNS_PAGE, type Intent
 import { bootEntry } from '@client/src/data/snapCache';
 import { hasOlder, mergeRoomInc, mergeRoomOlder, mergeTurnsInc, mergeTurnsOlder, olderRoomBefore, olderTurnsBefore, roomNeedsFullRefetch } from '@client/src/data/feedPage';
 import { usePaneActive } from '@client/src/lib/keepAlive';
+import { isRunningTurn } from '@client/src/cv/lib';
 import { useIsDesktop } from './use-breakpoint';
 import { POLL_MS, SLOW_POLL_MS, KEEP_MS, SNAPSHOT_KEY, turnsKey, roomKey } from './query-shared';
 
@@ -12,7 +13,7 @@ export function afterOf(prev: TurnsResponse | undefined): number | null {
   if (!prev || !prev.turns.length) return null;
   const turns: TurnView[] = prev.turns;
   const maxSeq: number = turns[turns.length - 1].seq;
-  const live: TurnView | undefined = turns.slice(-5).find((t: TurnView) => t.status === 'running' || t.status === 'waiting');
+  const live: TurnView | undefined = turns.slice(-5).find((t: TurnView) => isRunningTurn(t) || t.status === 'waiting');
   return live ? Math.min(maxSeq, live.seq - 1) : maxSeq;
 }
 
@@ -64,7 +65,7 @@ export function useTurns(key: string, enabled = true) {
     queryFn: () => fetchMerged(qc, key),
     structuralSharing: keepCursor,
     enabled: enabled && !!key && live,
-    refetchInterval: (q): number => (q.state.data?.turns.some((t: TurnView) => t.status === 'running') ? (phone ? 2000 : POLL_MS) : (phone ? 5000 : SLOW_POLL_MS)),
+    refetchInterval: (q): number => (q.state.data?.turns.some(isRunningTurn) ? (phone ? 2000 : POLL_MS) : (phone ? 5000 : SLOW_POLL_MS)),
     staleTime: 500,
     gcTime: KEEP_MS,
     placeholderData: (prev: TurnsWire | undefined): TurnsWire | undefined => {
@@ -133,7 +134,7 @@ export function useRoomTurns(enabled = true, project: string | null = null) {
     structuralSharing: keepCursor,
     enabled: enabled && live,
     refetchInterval: (q): number => {
-      if (q.state.data?.turns.some((t: TurnView) => t.status === 'running')) return phone ? 2000 : POLL_MS;
+      if (q.state.data?.turns.some(isRunningTurn)) return phone ? 2000 : POLL_MS;
       const snap: SnapshotResponse | undefined = qc.getQueryData<SnapshotResponse>(SNAPSHOT_KEY);
       const busy: boolean = project
         ? !!snap?.topics.some((t: SnapshotTopic) => t.kind === 'lead' && t.project_key === project && t.state === '在做')

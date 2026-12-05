@@ -331,3 +331,18 @@ export function whenWord(sec: number): string {
 }
 export const historyLine = (r: HistoryRow): string =>
   [`${whenWord(r.at)} ${r.op === 'restore' ? '换回前' : '修改前'}的版本`, bytesWord(r.size), r.added || r.removed ? `改动 +${r.added} −${r.removed}` : ''].filter(Boolean).join(' · ');
+
+/** 工作空间首屏等待记忆建议的兜底上限（毫秒）：超过后直接先画页面，建议条到达再出现 */
+export const REVIEW_WAIT_MS = 1500;
+
+/** 工作空间首屏是否仍在等待数据：只等设置、主目录文件，以及 v43 模式下尚未超时的待确认建议 */
+export function workspaceLoading(o: {
+  settingsLoading: boolean;
+  hasHome: boolean;
+  filesLoading: boolean;
+  memoryMode: string;
+  reviewLoading: boolean;
+  reviewTimedOut: boolean;
+}): boolean {
+  return o.settingsLoading || (o.hasHome && o.filesLoading) || (o.memoryMode === 'v43' && o.reviewLoading && !o.reviewTimedOut);
+}

@@ -61,8 +61,8 @@ from covey.core.butler import traits
 from covey.core.checkpoint import read_checkpoint
 from covey.core.harness import backend_capabilities
 from covey.core.history_storage import append_history
-from covey.core.jobs import (context_for_record, find_job_record, harness_of, job_key, owner_stopped, topic_job_records,
-                             update_job_record_if)
+from covey.core.jobs import (STOP_SOURCES, context_for_record, find_job_record, harness_of, job_key, owner_stopped,
+                             topic_job_records, update_job_record_if)
 from covey.core.loops import every
 from covey.core.saved_results import load_authorized_reply
 from covey.core.state import read_object
@@ -778,11 +778,13 @@ class Collaboration:
                 if text:
                     self.answered(ctx, cid, ask_id, row, text, now)
                     return
-        if rows and rows[-1].get("status") == "cancelled":
-            if owner_stopped(rows[-1]):
+        ran = [row for row in rows if not row.get("merged_into_job_id") and not row.get("never_started")]
+        if ran and ran[-1].get("status") == "cancelled":
+            last = ran[-1]
+            if owner_stopped(last):
                 self.runtime.log(f"collab hand-back stopped collab={cid[:8]}: the owner stopped its helper's turn")
                 self.stop(ctx, cid, by="owner", now=now)
-            else:
+            elif str(last.get("cancel_requested_by") or "") in STOP_SOURCES:
                 self.runtime.log(f"collab hand-back ask cancelled collab={cid[:8]}: helper turn cancelled")
                 self.end_ask(ctx, cid, ask_id, collab.CANCELLED, STOPPED_REASON, now)
                 self.advance(ctx, cid, now)
@@ -1126,7 +1128,6 @@ class Collaboration:
         """Stop the job of ``message`` in ``topic`` if it is queued or running, as its card's 停止 would
         (app/project/project_clicks.py stop_task: a live task runner is told, else the Bridge cancels it)."""
         from covey.app.project.project_clicks import stop_task
-        from covey.core.jobs import STOP_SOURCES, harness_of
 
         if not topic or not message:
             return

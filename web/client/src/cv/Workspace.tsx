@@ -399,12 +399,26 @@ export const WorkspacePane: React.FC = () => {
       window.removeEventListener('touchmove', mine);
     };
   }, [target, ready, advOpen, link.path, link.device, data, review.env.length, review.path.length]);
-  const loadingNow: boolean = q.isLoading || (home && files.isLoading) || mode === 'loading' || review.loading;
+  const waitReview: boolean = mode === 'v43' && review.loading;
+  const [reviewTimedOut, setReviewTimedOut] = useState<boolean>(false);
+  useEffect(() => {
+    if (!waitReview || reviewTimedOut) return undefined;
+    const timer: number = window.setTimeout(() => setReviewTimedOut(true), W.REVIEW_WAIT_MS);
+    return () => window.clearTimeout(timer);
+  }, [waitReview, reviewTimedOut]);
+  const loadingNow: boolean = W.workspaceLoading({
+    settingsLoading: q.isLoading,
+    hasHome: !!home,
+    filesLoading: files.isLoading,
+    memoryMode: mode,
+    reviewLoading: review.loading,
+    reviewTimedOut,
+  });
   const [primed, setPrimed] = useState<boolean>(!loadingNow);
   useEffect(() => {
     if (!loadingNow) setPrimed(true);
   }, [loadingNow]);
-  // 等设置、主目录文件与工作空间待确认建议全部就绪后再统一绘制首帧；首帧画完后锁定，避免后台新键到达卸载正在编辑的文档
+  // 等设置、主目录文件与 v43 下的工作空间待确认建议（带兜底上限）就绪后再绘首帧；首帧画完后锁定，避免后台新键卸载正在编辑的文档
   if (!primed && loadingNow) {
     return <div className="ws-skel" aria-busy="true" aria-label="正在读取工作空间"><p className="mc-empty">读取中…</p></div>;
   }

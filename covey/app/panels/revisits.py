@@ -376,18 +376,25 @@ def keep_seen(state, topic, chat, record) -> None:
 
 
 def silent(delivery) -> bool:
-    """Whether the reply of the turn ``delivery`` (app/turns/turn_delivery.py TurnDelivery) is kept, not sent: a revisit turn,
-    done with its saved reply, that found nothing new and asks for the next look within MAX_ROUND. Never raises."""
+    """Whether the reply of the turn ``delivery`` (app/turns/turn_delivery.py TurnDelivery) is kept, not sent: a revisit turn
+    (or its automatic retry), done with its saved reply, that found nothing new and asks for the next look within MAX_ROUND.
+    Never raises."""
     job, turn = delivery.job, delivery.turn
     try:
-        if not records.enabled() or not records.is_revisit(job_field(job, "message_id")):
+        if not records.enabled():
             return False
         if turn.status != "done" or getattr(turn, "verified_delivery", None) is None \
                 or getattr(turn.verified_outcome, "status", "") != "completed":
             return False
+        state = Path(delivery.ctx.state_dir)
+        message_id = str(job_field(job, "message_id") or "")
+        record = find_job_record(state, job_key(message_id, job_field(job, "job_id"))) or {"message_id": message_id}
+        message, _, _ = lineage(state, record)
+        if not records.is_revisit(message):
+            return False
         checkpoint = read_checkpoint(Path(job.checkpoint_path)) if job.checkpoint_path else {}
         current = records.read(delivery.ctx.state_dir, job.topic_id)
-        if current.get("message") != job.message_id:
+        if current.get("message") != message:
             return False
         return (records.unchanged(checkpoint) and records.wanted(checkpoint) is not None
                 and int(current.get("round") or 0) + 1 <= records.MAX_ROUND)

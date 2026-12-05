@@ -782,15 +782,41 @@ class HandBackTest(Case):
         self.assertEqual(self.queued(), [])
 
     def test_non_owner_cancelled_helper_turn_and_explicit_stop_topic_settle_hand_back(self):
-        # 1. 非主人取消（如超时关闭、护栏停止，无 cancel_requested_by）时 follow 同样收口交回，不留 taken
+        # 1. 来源为空的 cancelled（如超时或中断、可能还会自动恢复）不提前收口，留给 24h 过期兜底
         self.linked()
-        job = self.helper_turn("om_h_stale")
-        upsert_job_record(self.state, job.message_id, status="cancelled")
+        job_unattributed = self.helper_turn("om_h_unattributed")
+        upsert_job_record(self.state, job_unattributed.message_id, status="cancelled")
+        self.app.runtime.unregister_reply_job(job_unattributed)
+        self.flow.after_runner(job_unattributed, self.ctx)
+        record = self.record()
+        self.assertEqual((record["state"], record["asks"][0]["state"]), (collab.OPEN, collab.TAKEN))
+        # 2. 明确来源的非主人停止（如 guard / lead / member 等在 STOP_SOURCES 中）时 follow 立即收口交回
+        job = self.helper_turn("om_h_guard")
+        upsert_job_record(self.state, job.message_id, status="cancelled", cancel_requested_by="guard")
         self.app.runtime.unregister_reply_job(job)
         self.flow.after_runner(job, self.ctx)
         record = self.record()
         self.assertEqual((record["state"], record["asks"][0]["state"]), (collab.CANCELLED, collab.CANCELLED))
         self.assertEqual(self.queued(), [])
+
+    def test_merged_supplement_or_withdrawn_queue_item_does_not_stop_hand_back(self):
+        self.linked()
+        running = self.helper_turn("om_h_run")
+        upsert_job_record(self.state, running.message_id, status="running")
+        # 帮手话题进行中收到一条并入补充记录（cancelled + merged_into_job_id）
+        merged = self.helper_turn("om_h_merged")
+        upsert_job_record(self.state, merged.message_id, status="cancelled", merged_into_job_id=running.job_id)
+        self.app.runtime.unregister_reply_job(merged)
+        self.flow.after_runner(merged, self.ctx)
+        record = self.record()
+        self.assertEqual((record["state"], record["asks"][0]["state"]), (collab.OPEN, collab.TAKEN))
+        # 帮手话题进行中收到一条队列撤回记录（cancelled + never_started）
+        withdrawn = self.helper_turn("om_h_withdrawn")
+        upsert_job_record(self.state, withdrawn.message_id, status="cancelled", never_started=True)
+        self.app.runtime.unregister_reply_job(withdrawn)
+        self.flow.after_runner(withdrawn, self.ctx)
+        record = self.record()
+        self.assertEqual((record["state"], record["asks"][0]["state"]), (collab.OPEN, collab.TAKEN))
 
     def test_stop_topic_settles_open_hand_back_even_after_failed_helper_turns(self):
         # 2. 帮手话题两轮失败后用户在网页点停止话题：stop_topic 立即收口遗留的 open 交回协作

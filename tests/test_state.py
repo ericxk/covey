@@ -181,5 +181,39 @@ class LineLogTests(unittest.TestCase):
             self.assertFalse(self.path.exists())
 
 
+class ClaimOnceTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.folder = Path(self.tmp.name)
+
+    def test_nfs_retransmit_eexist_for_same_inode_returns_true(self):
+        real_link = os.link
+
+        def link_then_eexist(src, dst):
+            real_link(src, dst)
+            raise FileExistsError("simulated NFS LINK RPC retransmission")
+
+        with mock.patch("covey.core.state.os.link", side_effect=link_then_eexist):
+            self.assertTrue(state.claim_once(self.folder, "retransmit", '{"ok":true}'))
+        self.assertEqual((self.folder / "retransmit").read_text(encoding="utf-8"), '{"ok":true}')
+        self.assertEqual(list(self.folder.glob("*.claim")), [])
+
+    def test_eexist_for_different_file_or_stat_error_returns_false(self):
+        self.assertTrue(state.claim_once(self.folder, "dup", '{"first":1}'))
+        self.assertFalse(state.claim_once(self.folder, "dup", '{"second":2}'))
+        self.assertEqual((self.folder / "dup").read_text(encoding="utf-8"), '{"first":1}')
+        real_stat = os.stat
+        target = self.folder / "dup"
+
+        def fail_target_stat(path, *args, **kwargs):
+            if os.fspath(path) == str(target):
+                raise OSError("stale handle")
+            return real_stat(path, *args, **kwargs)
+
+        with mock.patch("covey.core.state.os.stat", side_effect=fail_target_stat):
+            self.assertFalse(state.claim_once(self.folder, "dup", '{"third":3}'))
+
+
 if __name__ == "__main__":
     unittest.main()

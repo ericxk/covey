@@ -88,3 +88,17 @@ test('一打开看哪一段（T971）：最近 24 小时里有话题动过就看
   assert.equal(defaultWindow([lane('a', NOW - 30 * H, NOW - 29 * H), lane('b', NOW - 2 * H, NOW - H)], opts), '24h');
   assert.equal(defaultWindow([lane('a', NOW - 3 * H, NOW - 2 * H)], windows(NOW - 5 * H, NOW)), '24h');  // 开张不到一天：没有“全部”
 });
+
+test('协作事件行（role=event）即使 status=running 也不记为运行中轮次', () => {
+  const rep = {
+    project_key: 'p',
+    turns: [
+      turn('a', 1, { e: NOW - 60, started_at: NOW - 600, role: 'event', status: 'running', seconds: 10 }),
+      turn('b', 2, { e: NOW, started_at: NOW - 300, role: 'agent', status: 'running' }),
+    ],
+    questions: [],
+  };
+  const m = buildReport(rep, [topic('a', 1, '已停止'), topic('b', 2, '在做')], undefined, NOW, NOW - 10 * H);
+  assert.equal(m.lanes.find((l) => l.key === 'a').rounds[0].live, false);
+  assert.equal(m.lanes.find((l) => l.key === 'b').rounds[0].live, true);
+});

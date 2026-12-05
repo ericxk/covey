@@ -328,6 +328,28 @@ class StorageMaintenanceTest(unittest.TestCase):
         self.assertEqual(sorted(p.name for p in (self.state / "verified-results" / ".locks").iterdir()),
                          [fresh.name + ".lock"])
 
+    def test_inbound_messages_lock_files_are_reclaimed_unless_held(self):
+        from covey.core import maintenance_rules
+        from covey.core.locks import shared_file_lock
+
+        self.assertIn("inbound-messages", maintenance_rules.LOCK_DIRS)
+        now = __import__("time").time() + 8 * DAY
+        old = self.write("inbound-messages/old_hash", "{}")
+        fresh = self.write("inbound-messages/fresh_hash", "{}")
+        held = self.write("inbound-messages/held_hash", "{}")
+        for marker in (old, fresh, held):
+            with shared_file_lock(marker):
+                pass
+        orphan = self.write("inbound-messages/.locks/gone_hash.lock", "")
+        os.utime(fresh, (now, now))
+        with shared_file_lock(held):
+            plan = maintain(self.state, apply=True, now=now)
+        self.assertEqual(sorted(Path(name).name for name in plan["remove_locks"]), ["gone_hash", "old_hash"])
+        self.assertFalse((self.state / "inbound-messages" / ".locks" / "old_hash.lock").exists())
+        self.assertFalse(orphan.exists())
+        self.assertEqual(sorted(p.name for p in (self.state / "inbound-messages" / ".locks").iterdir()),
+                         ["fresh_hash.lock", "held_hash.lock"])
+
     def test_a_lock_file_removed_while_waiting_for_it_is_not_taken_as_held(self):
         from covey.core import locks
         record = self.write("jobs/r.json", "{}")
