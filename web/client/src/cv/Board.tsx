@@ -16,7 +16,7 @@ import { STATES } from './look.gen';
 import { TidyPanel } from './Tidy';
 import { etaText, FALLBACK_FAILURE, progressNote, splitTitle } from './topicText';
 import { askCounts, asks, askSum, BOARD_SWITCH_GATE_MS, boardLayoutSignature, groupShare, haltWords, type Asks } from './projectData';
-import { openQuestionKeys, openQuestionMap, selectRunningTopics, selectTopicView, selectUnreadResults } from './topicSelectors';
+import { isLeadTopic, openQuestionKeys, openQuestionMap, selectRunningTopics, selectTopicView, selectUnreadResults } from './topicSelectors';
 import { byMember, groupTag, isLeftGroup, starterWords, topicAllows } from './groups';
 import { DismissButton, RecoverActions, useBoardOn } from './RecoverBits';
 import { RoleAvatar, TopicBadge } from './RoleAvatar';
@@ -61,17 +61,17 @@ function useBoardSwitchGate<T>(value: T, sig: string, gateMs: number = BOARD_SWI
 const topicPath = (t: SnapshotTopic): string => (
   t.kind === 'butler'
     ? '/butler'
-    : t.kind === 'lead' && t.project_key
+    : isLeadTopic(t) && t.project_key
       ? `/projects/${encodeURIComponent(t.project_key)}/chat`
       : `/topics/${encodeURIComponent(t.key)}`
 );
 const tno = (t: SnapshotTopic): string => (t.number ? `T${t.number}` : '');
 /** 卡上写谁：话题是 T 号头像加标题，负责人是专项头像加“专项名 · 负责人”，管家是管家头像（和侧栏、大厅一套） */
 const whoName = (t: SnapshotTopic, p: SnapshotProject | undefined): string =>
-  t.kind === 'butler' ? '管家' : t.kind === 'lead' ? `${p?.title ?? '专项'} · 负责人` : t.title;
+  t.kind === 'butler' ? '管家' : isLeadTopic(t) ? `${p?.title ?? '专项'} · 负责人` : t.title;
 const Who: React.FC<{ t: SnapshotTopic; p: SnapshotProject | undefined }> = ({ t, p }) => (
   <>
-    {t.kind === 'butler' ? <RoleAvatar name="butler" size={22} /> : t.kind === 'lead' ? <RoleAvatar name={p?.avatar} size={22} /> : <TopicBadge number={t.number} />}
+    {t.kind === 'butler' ? <RoleAvatar name="butler" size={22} /> : isLeadTopic(t) ? <RoleAvatar name={p?.avatar} size={22} /> : <TopicBadge number={t.number} />}
     <span className="nb-who">{whoName(t, p)}</span>
     <GroupTag t={t} />
   </>
@@ -229,7 +229,7 @@ const RunRow: React.FC<{ t: SnapshotTopic; p?: SnapshotProject }> = ({ t, p }) =
   const pn = progressNote(prog, now);
   const note: string = live || !pn.stuck ? pn.text : '';
   const eta: string = etaText(prog?.eta_seconds);
-  const isLead: boolean = t.kind === 'lead';
+  const isLead: boolean = isLeadTopic(t);
   const where: string = topicPath(t);
   return (
     <div
@@ -343,7 +343,7 @@ const Board: React.FC = () => {
     const a: Asks = live ? found : { ...found, stuck: [] };
     // 在做（含排队与在跑/排队的专项负责人）与有结果没看（排除停住未读）统一经 topicSelectors 派生
     const running: SnapshotTopic[] = selectRunningTopics(snap, { qKeys, now, live });
-    const unseen: SnapshotTopic[] = selectUnreadResults(snap, { qKeys, now, live });
+    const unread: SnapshotTopic[] = selectUnreadResults(snap, { qKeys, now, live });
     return {
       snap,
       topics,
@@ -351,13 +351,13 @@ const Board: React.FC = () => {
       projectMap,
       a,
       running,
-      unseen,
-      sig: boardLayoutSignature(a, unseen, running),
+      unread,
+      sig: boardLayoutSignature(a, unread, running),
     };
   }, [snap, now, tidy, live]);
   const gated = useBoardSwitchGate(computed, computed?.sig ?? '');
   if (!gated) return null;
-  const { snap: viewSnap, topics, qBy, projectMap, a, running, unseen } = gated;
+  const { snap: viewSnap, topics, qBy, projectMap, a, running, unread } = gated;
   const { waiting, stopped, stuck, projects: halted } = a;
   // 数就是下面画出来的卡片数加整理面板里要你定的建议数（askCounts），不拿 Covey 另推的 asks 条目盖
   const c = askCounts(a);
@@ -377,15 +377,15 @@ const Board: React.FC = () => {
     n = act;
     words = '件事要你处理';
     if (share) wordsNode = <>件事要你处理<span className="nb-wg">（群里 {share}）</span></>;
-  } else if (unseen.length) {
-    n = unseen.length;
+  } else if (unread.length) {
+    n = unread.length;
     words = '个结果没看';
   } else if (running.length) {
     n = running.length;
     words = '件在做';
   }
   if (running.length && words !== '件在做') sub.push(`${running.length} 件在做`);
-  if (unseen.length && words !== '个结果没看') sub.push(`${unseen.length} 个结果没看`);
+  if (unread.length && words !== '个结果没看') sub.push(`${unread.length} 个结果没看`);
   if (!n) {
     if (stale) words = syncedAt ? `${shortWhen(syncedAt)} 时没有事要你处理` : '还没同步';
     else if (live) sub.push('现在没有在等你的事');
@@ -402,11 +402,11 @@ const Board: React.FC = () => {
       words={wordsNode ?? words}
       breathe={breathe}
       sub={staleLine ? <><span className="nb-stale">{staleLine}</span>{sub.length ? <><br />{sub.join('，')}</> : null}</> : sub.join('，')}
-      counts={[['waiting', c.waiting], ['stopped', c.stopped], ...(c.stuck ? [['stuck', c.stuck] as [ToneKey, number]] : []), ['result', unseen.length], ['running', running.length]]}
+      counts={[['waiting', c.waiting], ['stopped', c.stopped], ...(c.stuck ? [['stuck', c.stuck] as [ToneKey, number]] : []), ['result', unread.length], ['running', running.length]]}
     >
       {/* 只有 1 件时下面的卡就是它，结论带不再重复 */}
       {act > 1 && firstLine ? <TodoBar>{oneLineText(firstLine, 60)}</TodoBar> : null}
-      <StateBar legend={false} parts={[['waiting', c.waiting], ['stopped', c.stopped], ['stuck', c.stuck], ['result', unseen.length], ['running', running.length]]} />
+      <StateBar legend={false} parts={[['waiting', c.waiting], ['stopped', c.stopped], ['stuck', c.stuck], ['result', unread.length], ['running', running.length]]} />
     </ConclusionBand>
   );
   // 右栏顺序：最近交付 → Covey 定时回看 → 机器 → 用量一行 → 额度；块的内容和样式在 BoardRail.tsx
@@ -438,10 +438,10 @@ const Board: React.FC = () => {
               {/* 顺序照 docs/ui.md 5.1：要你处理（含等你在飞书确认的代发）→ 告诉你一声（有结果没看）→ 背景（在做）。
                   在做排最后：十几个在做时它占满一屏，排在前面会把代发和有结果挤出首屏（T973） */}
               <DraftPanel topics={topics} />
-              {unseen.length ? (
+              {unread.length ? (
                 <>
-                  <h2 className="nb-sh">{STATES.result.heading}<em>{unseen.length}</em></h2>
-                  <div className="nb-rows">{unseen.slice(0, 12).map((t: SnapshotTopic) => <ResultRow key={t.key} t={t} />)}</div>
+                  <h2 className="nb-sh">{STATES.result.heading}<em>{unread.length}</em></h2>
+                  <div className="nb-rows">{unread.slice(0, 12).map((t: SnapshotTopic) => <ResultRow key={t.key} t={t} />)}</div>
                 </>
               ) : null}
               {running.length ? (

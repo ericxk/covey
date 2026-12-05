@@ -10,6 +10,7 @@ import type {
   SnapshotResponse,
   SnapshotTopic,
   TopicViewGroup,
+  TurnView,
 } from '@shared/api.interface';
 import {
   isAnsweredQuestion,
@@ -232,3 +233,71 @@ export const isActiveChecklist = (it: { state?: string }): boolean => it.state !
 export const isDoneChecklist = (it: { state?: string }): boolean => it.state === 'done';
 export const isBlockedChecklist = (it: { state?: string }): boolean => it.state === 'blocked';
 export const isDroppedChecklist = (it: { state?: string }): boolean => it.state === 'dropped';
+
+/** 话题/轮次角色判断（统一收口，视图层不再直接比对 .kind === 'lead'） */
+export const isLeadTopic = (t: { kind?: string } | null | undefined): boolean => t?.kind === 'lead';
+export const isButlerTopic = (t: { kind?: string } | null | undefined): boolean => t?.kind === 'butler';
+export const isOrdinaryTopic = (t: { kind?: string } | null | undefined): boolean => !t?.kind || t.kind === 'topic';
+
+/** 发件箱操作回执状态判断（区分于话题/问题 state） */
+export const isOutboxDone = (o: { state?: string } | null | undefined): boolean => o?.state === 'done';
+export const isOutboxFailed = (o: { state?: string } | null | undefined): boolean => o?.state === 'failed';
+
+/** 停住的话题是否仍在看板上要你处理（优先读 Bridge 派生 view，无 view 或滞后快照回退 board） */
+export function selectStopPressing(t: TopicViewInput | null | undefined): boolean {
+  if (!t) return true;
+  if (t.view && (t.view.tone === 'stopped' || t.view.raw_tone === 'stopped')) {
+    return t.view.pressing;
+  }
+  return typeof t.board === 'string' ? t.board === 'stopped' : true;
+}
+
+/** 话题页运行态单一判定：轮次就绪后一律以 turns 中的真实运行轮为准；首帧轮次未到时回退 selectTopicView */
+export function resolveTopicRunning(opts: {
+  turnsReady: boolean;
+  turns: readonly Pick<TurnView, 'role' | 'status' | 'topic_key'>[];
+  topicKey?: string;
+  snapTopic?: TopicViewInput;
+  qKeys?: ReadonlySet<string>;
+}): boolean {
+  if (opts.turnsReady) {
+    return opts.turns.some(
+      (t) => isRunningTurnStatus(t) && (!opts.topicKey || !t.topic_key || t.topic_key === opts.topicKey),
+    );
+  }
+  if (!opts.snapTopic) return false;
+  const v: SelectedTopicView = selectTopicView(opts.snapTopic, { qKeys: opts.qKeys });
+  return v.doing || v.stuck;
+}
+
+/** 话题页头状态胶囊色调：基于统一选择器并结合 turns 真实运行态收敛，不再直接读原料 tone/unseen/board */
+export function resolveTopicHeadTone(opts: {
+  topic: TopicViewInput;
+  baseTone?: ToneKey;
+  turnsReady: boolean;
+  running: boolean;
+  failed: boolean;
+  pressing?: boolean;
+  lastStatus?: string;
+  snapLive: boolean;
+  qKeys?: ReadonlySet<string>;
+}): ToneKey {
+  const view: SelectedTopicView = selectTopicView(opts.topic, { qKeys: opts.qKeys, live: opts.snapLive });
+  const baseTone: ToneKey = opts.baseTone ?? view.tone;
+  const pressing: boolean = opts.pressing ?? selectStopPressing(opts.topic);
+  const baseLiveRun: boolean = baseTone === 'running' || baseTone === 'stuck';
+  if (opts.turnsReady && opts.running && !baseLiveRun) {
+    return 'running';
+  }
+  if (opts.turnsReady && !opts.running && baseLiveRun) {
+    if (opts.failed) return pressing ? 'stopped' : 'cancelled';
+    if (isManualStoppedTurn(opts.lastStatus)) return 'cancelled';
+    if (isWaitingTurn(opts.lastStatus)) return 'waiting';
+    if (isDoneTurn(opts.lastStatus)) return view.unreadResult || opts.topic.unseen === true ? 'result' : 'done';
+    return 'idle';
+  }
+  const resolved: ToneKey = opts.failed && !opts.running && !view.waiting
+    ? (pressing ? 'stopped' : 'cancelled')
+    : baseTone;
+  return !opts.snapLive && resolved === 'stuck' ? 'running' : resolved;
+}

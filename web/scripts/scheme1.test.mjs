@@ -347,7 +347,7 @@ test('工作标签栏菜单操作与拖拽排序纯函数（关闭其他/右侧/
 
 test('负责人对话运行态接通 liveTopic 与快轮询，且侧栏/标签栏恢复旋转转圈动画', () => {
   const conv = readCv('Conversation.tsx');
-  assert.match(conv, /roomKey=\{rt\.key\}[\s\S]{0,120}liveTopic=\{ag\.status === 'running' \? turnTopic\(rt\.topic_key\) : undefined\}/u);
+  assert.match(conv, /roomKey=\{rt\.key\}[\s\S]{0,120}liveTopic=\{isRunningTurn\(ag\) \? turnTopic\(rt\.topic_key\) : undefined\}/u);
   const turnsHook = readFileSync(join(CV, '..', 'hooks', 'use-turns.ts'), 'utf8');
   assert.match(turnsHook, /export function useRoomTurns[\s\S]*refetchInterval:\s*\(q\)/u);
   assert.match(turnsHook, /t\.kind === 'lead' && t\.project_key === project && t\.state === '在做'/u);
@@ -1267,10 +1267,15 @@ test('桌面侧栏只看活跃与分组计数纳入有待答或运行中的专�
 
   // 专项下无活跃子话题，仅负责人有待答问题：分组 waiting 必须计 1、leadLive 为真
   const c1 = SG.projectGroupCounts([mk('t1')], leadWait, new Set(), qKeys);
-  assert.deepEqual(c1, { waiting: 1, stopped: 0, running: 0, leadWaiting: true, leadRunning: false, leadLive: true });
-  // 负责人运行中 + 子话题在跑：running 合并计 2
-  const c2 = SG.projectGroupCounts([mk('t2', { state: '在做', tone: 'running' })], leadRun, new Set(), qKeys);
-  assert.deepEqual(c2, { waiting: 0, stopped: 0, running: 2, leadWaiting: false, leadRunning: true, leadLive: true });
+  assert.deepEqual(c1, { waiting: 1, stopped: 0, stuck: 0, running: 0, leadWaiting: true, leadRunning: false, leadLive: true });
+  // 负责人运行中 + 子话题在跑：running 合并计 2；普通卡住话题独立计 stuck，不混入 running
+  const c2 = SG.projectGroupCounts(
+    [mk('t2', { state: '在做', tone: 'running' }), mk('t3', { state: '可能卡住', tone: 'stuck' })],
+    leadRun,
+    new Set(),
+    qKeys,
+  );
+  assert.deepEqual(c2, { waiting: 0, stopped: 0, stuck: 1, running: 2, leadWaiting: false, leadRunning: true, leadLive: true });
 
   // 「只看活跃 N」在全量与单专项作用域均计入有待答/运行中的负责人
   const projects = [
@@ -1286,7 +1291,7 @@ test('桌面侧栏只看活跃与分组计数纳入有待答或运行中的专�
   // Sidebar.tsx 源码守卫：qKeys 统一经 openQuestionKeys 只算 open，分组计数/只看活跃/搜索过滤均接上 leadLive
   const side = readCv('Sidebar.tsx');
   assert.match(side, /openQuestionKeys\(data\)/u);
-  assert.match(side, /projectGroupCounts\(own, lead, stoppedKeys, qKeys\)/u);
+  assert.match(side, /projectGroupCounts\(own, lead, stoppedKeys, qKeys(?:,\s*snapLive)?\)/u);
   assert.match(side, /countScopeLive\(\{/u);
   assert.match(side, /x\.topics\.some\(hot\) \|\| x\.leadLive/u);
 });

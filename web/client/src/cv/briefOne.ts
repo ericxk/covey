@@ -3,7 +3,7 @@
 import type { ChecklistItem, QuestionView, SnapshotProject, SnapshotResponse, SnapshotTopic } from '@shared/api.interface';
 import { isDoing, itemName, type ActionView, type Brief, type OwnerRow } from './briefData';
 import { ownerSince, ownerTopic } from './progressData';
-import { isStopped } from './topicText';
+import { openQuestionKeys, openQuestionMap, selectProjectStatus, selectTopicView } from './topicSelectors';
 import type { Lane, ReportModel } from './reportData';
 
 /** 在你手上的一件：要你做什么、从什么时候等起、按钮去哪 */
@@ -55,7 +55,8 @@ function slowTopic(t: SnapshotTopic): boolean {
 
 export function oneBrief(b: Brief, p: Pick<SnapshotProject, 'key' | 'status' | 'lead_topic_key'>, snap: Pick<SnapshotResponse, 'topics' | 'questions'>,
   now: number = Date.now() / 1000): OneBrief {
-  const qBy = new Map<string, QuestionView>(snap.questions.filter((q: QuestionView) => q.state === 'open').map((q: QuestionView) => [q.topic_key, q]));
+  const qBy: Map<string, QuestionView> = openQuestionMap(snap);
+  const qKeys: Set<string> = openQuestionKeys(snap);
   const actName = (n: number): string => b.actions.find((v: ActionView) => v.n === n)?.action.title ?? '';
   const you: YouRow[] = [];
   for (const r of b.owner as OwnerRow[]) {
@@ -78,7 +79,9 @@ export function oneBrief(b: Brief, p: Pick<SnapshotProject, 'key' | 'status' | '
   // 已经在等你（有题、在等你）的话题上面按等你收过了，不重复。
   const listed = new Set<string>(you.map((r: YouRow) => r.topic?.key ?? ''));
   for (const t of b.members) {
-    if (!listed.has(t.key) && isStopped(t, now)) you.push({ key: `s:${t.key}`, kind: 'stopped', what: '已停住，待决定继续或结束', where: `T${t.number} ${t.title}`, since: t.updated_at, topic: t });
+    if (!listed.has(t.key) && selectTopicView(t, { qKeys, now }).stopped) {
+      you.push({ key: `s:${t.key}`, kind: 'stopped', what: '已停住，待决定继续或结束', where: `T${t.number} ${t.title}`, since: t.updated_at, topic: t });
+    }
   }
   you.sort((x: YouRow, y: YouRow) => (x.since || Infinity) - (y.since || Infinity));
 
@@ -90,7 +93,7 @@ export function oneBrief(b: Brief, p: Pick<SnapshotProject, 'key' | 'status' | '
     since: lastOf(v.topics) || v.action.at,
   }));
   const openActs: ActionView[] = b.actions.filter((v: ActionView) => v.state !== 'done');
-  if (!you.length && !run.length && !lead.length && openActs.length && ['在做', '等你'].includes(p.status)) {
+  if (!you.length && !run.length && !lead.length && openActs.length && selectProjectStatus(p).canStop) {
     lead.push({ key: 'stall', what: '没有在做的话题，也未收尾', where: `还有 ${openActs.length} 个动作未做完`, since: lastOf(b.members) });
   }
   lead.sort((x: LeadRow, y: LeadRow) => x.since - y.since);

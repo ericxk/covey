@@ -472,6 +472,7 @@ interface SideProject {
   leadLive: boolean;
   waiting: number;
   stopped: number;
+  stuck: number;
   running: number;
   last: number;
   /** 排先后用的最近活动（steadyAt：在跑的话题不算），last 里在跑的话题每次同步都变 */
@@ -665,8 +666,8 @@ const ProjectGroup: React.FC<{
   const sourceTopics: SnapshotTopic[] = filteredTopics ?? x.topics;
   const activeTopic: SnapshotTopic | undefined = sourceTopics.find((t: SnapshotTopic) => loc.pathname === `/topics/${encodeURIComponent(t.key)}`);
   const onProject: boolean = loc.pathname === base || loc.pathname.startsWith(`${base}/`);
-  // 有等你、停住、在做或未读话题（或专项自己被护栏停住）时默认展开；手动收起过的照手动的
-  const attention: boolean = x.waiting > 0 || x.stopped > 0 || x.running > 0 || isHalted(p);
+  // 有等你、停住、可能卡住、在做或专项自己被护栏停住时默认展开；手动收起过的照手动的
+  const attention: boolean = x.waiting > 0 || x.stopped > 0 || x.stuck > 0 || x.running > 0 || isHalted(p);
   const [open, setOpen] = useState<boolean>(() => {
     const saved: string = pref(`grp.${p.key}`, '');
     return saved ? saved === '1' : attention;
@@ -712,8 +713,14 @@ const ProjectGroup: React.FC<{
       : [...hotTopics, ...applySavedOrder(calmTopics, (t: SnapshotTopic) => t.key, topicOrder, { newFirst: true })];
   const lead: SnapshotTopic | undefined = x.lead ?? leadOf(snap, p);
   const halted: boolean = isHalted(p);
-  const cnt: React.ReactNode = x.waiting || x.stopped || halted
-    ? <em className={`a-cnt wait${halted ? ' halt' : ''}`} title={`${x.waiting} 等你 · ${x.stopped + (halted ? 1 : 0)} 停住了${halted ? `（专项${haltWords(p)}）` : ''}`}>{x.waiting + x.stopped + (halted ? 1 : 0)}</em>
+  const actCount: number = x.waiting + x.stopped + x.stuck + (halted ? 1 : 0);
+  const actTitle: string = [
+    x.waiting ? `${x.waiting} 等你` : '',
+    x.stopped + (halted ? 1 : 0) ? `${x.stopped + (halted ? 1 : 0)} 停住了${halted ? `（专项${haltWords(p)}）` : ''}` : '',
+    x.stuck ? `${x.stuck} 可能卡住` : '',
+  ].filter(Boolean).join(' · ');
+  const cnt: React.ReactNode = actCount > 0
+    ? <em className={`a-cnt wait${halted ? ' halt' : ''}`} title={actTitle}>{actCount}</em>
     : x.running ? <em className="a-cnt run" title={`${x.running} 在做`}>{x.running}</em> : null;
   const toggle = (): void => {
     const next: boolean = !show;
@@ -875,6 +882,7 @@ const ButlerGroup: React.FC<{
   snapLive: boolean;
   waiting: number;
   stopped: number;
+  stuck: number;
   running: number;
   now: number;
   launchOn: boolean;
@@ -895,7 +903,7 @@ const ButlerGroup: React.FC<{
   foldSignal?: FoldSignal;
   onOpenChange?: (open: boolean) => void;
 }> = ({
-  butlerTopic, numbered, hotKeys, stoppedKeys, qKeys, snapLive, waiting, stopped, running, now, launchOn,
+  butlerTopic, numbered, hotKeys, stoppedKeys, qKeys, snapLive, waiting, stopped, stuck, running, now, launchOn,
   canPin, looseZone, showLooseDrop, looseDropOver, onHoverLoose, onDropLoose, extraShown, onExpand,
   topicSort, filtering = false, filteredTopics, activeOnly = false, scoped = false, onToggleScope, foldSignal, onOpenChange,
 }) => {
@@ -934,10 +942,10 @@ const ButlerGroup: React.FC<{
   };
   const butlerRole = selectRoleActivity(butlerTopic, { qKeys, live: snapLive });
   const butlerBusy: boolean = butlerRole.live;
-  const waitSum: number = waiting + stopped + (butlerRole.waiting ? 1 : 0);
+  const waitSum: number = waiting + stopped + stuck + (butlerRole.waiting ? 1 : 0);
   const runSum: number = running + (butlerRole.running ? 1 : 0);
   const cnt: React.ReactNode = waitSum
-    ? <em className="a-cnt wait" title={`${waiting} 等你 · ${stopped} 停住了`}>{waitSum}</em>
+    ? <em className="a-cnt wait" title={`${waiting} 等你 · ${stopped} 停住了${stuck ? ` · ${stuck} 可能卡住` : ''}`}>{waitSum}</em>
     : runSum
       ? <em className="a-cnt run" title={`${runSum} 在做`}>{runSum}</em>
       : null;
@@ -1476,11 +1484,13 @@ const SideScopeMenu: React.FC<{
   );
 };
 
-/** 同步点：at 不给时读 lib/syncMeta.ts（只有同步时刻变了它才重画，不带着整份快照） */
+/** 同步点：at 不给时读 lib/syncMeta.ts（只有同步时刻变了它才重画，不带着整份快照）；冷启缓存态（live=false）只画不报警 */
 export const SyncDot: React.FC<{ at?: string | null }> = ({ at: given }) => {
+  const live: boolean = useSnapshotLive();
   const stored: string | null = useSyncedAt();
   const at: string | null | undefined = given === undefined ? stored : given;
   useTick(15000);
+  if (!live) return null;
   const age: number | null = ageMs(at);
   const fresh: boolean = age !== null && age <= 180000;
   return <i className="sync" title={at ? `最后同步 ${at}` : '还没同步'} style={fresh ? undefined : { background: 'var(--stop)', animation: 'none' }} />;
@@ -1527,7 +1537,7 @@ function sideView(data: SnapshotResponse, now: number, tidy: Parameters<typeof a
   const groups: SideProject[] = data.projects.map((p: SnapshotProject): SideProject => {
     const own: SnapshotTopic[] = topics.filter((t: SnapshotTopic) => t.project_key === p.key).sort(byRecent);
     const lead: SnapshotTopic | undefined = leadOf(data, p);
-    const counts = projectGroupCounts(own, lead, stoppedKeys, qKeys);
+    const counts = projectGroupCounts(own, lead, stoppedKeys, qKeys, snapLive);
     return {
       p,
       topics: own,
@@ -1538,8 +1548,8 @@ function sideView(data: SnapshotResponse, now: number, tidy: Parameters<typeof a
     };
   });
   const quiet = (x: SideProject): boolean =>
-    !x.waiting && !x.stopped && !x.running && !isHalted(x.p) && p2done(x.p, now - x.last > QUIET_DAYS * 86400);
-  const rank = (x: SideProject): number => (x.waiting || x.stopped || isHalted(x.p) ? 0 : x.running ? 1 : 2);
+    !x.waiting && !x.stopped && !x.stuck && !x.running && !isHalted(x.p) && p2done(x.p, now - x.last > QUIET_DAYS * 86400);
+  const rank = (x: SideProject): number => (x.waiting || x.stopped || x.stuck || isHalted(x.p) ? 0 : x.running ? 1 : 2);
   const live: SideProject[] = groups.filter((x: SideProject) => !quiet(x)).sort((a: SideProject, b: SideProject) => rank(a) - rank(b) || b.steady - a.steady || a.p.key.localeCompare(b.p.key));
   const old: SideProject[] = groups.filter(quiet).sort((a: SideProject, b: SideProject) => b.last - a.last);
   const hot = (t: SnapshotTopic): boolean => isLiveTopic(t, stoppedKeys, qKeys, snapLive);
@@ -1558,6 +1568,10 @@ function sideView(data: SnapshotResponse, now: number, tidy: Parameters<typeof a
   const looseHotKeys = new Set<string>(looseHot.map((t: SnapshotTopic) => t.key));
   const looseWaiting: number = looseWaitingKeys.size;
   const looseStopped: number = loose.filter((t: SnapshotTopic) => stoppedKeys.has(t.key) && !looseWaitingKeys.has(t.key)).length;
+  const looseStuck: number = loose.filter((t: SnapshotTopic) => {
+    const v = selectTopicView(t, { qKeys, stoppedKeys, live: snapLive });
+    return v.stuck && !v.waiting && !v.stopped;
+  }).length;
   const looseRunning: number = loose.filter((t: SnapshotTopic) => {
     const v = selectTopicView(t, { qKeys, stoppedKeys, live: snapLive });
     return v.doing && !v.waiting && !v.stopped;
@@ -1567,7 +1581,7 @@ function sideView(data: SnapshotResponse, now: number, tidy: Parameters<typeof a
   const pins: SnapshotTopic[] = pinnedTopics(topics);
   return {
     topics, qKeys, logoChars, a, act, stoppedKeys, running, groups, live, old,
-    hot, looseMain, looseUnnumbered, looseHot, looseHotKeys, looseWaiting, looseStopped, looseRunning, pins, chats,
+    hot, looseMain, looseUnnumbered, looseHot, looseHotKeys, looseWaiting, looseStopped, looseStuck, looseRunning, pins, chats,
   };
 }
 
@@ -1967,7 +1981,7 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; onToggle: () => v
 
   const looseZone = useMemo<TopicZoneInfo>(() => ({ zone: 'loose', draggable: dragEnabled }), [dragEnabled]);
   if (!data || !view) return null;
-  const { topics, qKeys, logoChars, act, stoppedKeys, running, groups, old, hot, looseHot, looseHotKeys, looseWaiting, looseStopped, looseRunning, chats } = view;
+  const { topics, qKeys, logoChars, act, stoppedKeys, running, groups, old, hot, looseHot, looseHotKeys, looseWaiting, looseStopped, looseStuck, looseRunning, chats } = view;
   const butlerTopic: SnapshotTopic | undefined = data.butler_key ? data.topics.find((t: SnapshotTopic) => t.key === data.butler_key) : undefined;
   const showLooseDrop: boolean = dragEnabled && canMoveTopic && zoneDrop.kind === 'topic' && !!zoneDrop.topic?.project_key && !zoneDrop.topic.chat;
   const shownN: number = topicSort === 'status' ? Math.max(shown, looseHot.length) : shown;
@@ -2011,7 +2025,7 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; onToggle: () => v
   const butlerPrefOpen: boolean = pref('grp.__butler__', '') !== '0';
   const livePrefOpen: boolean = live.some((x: SideProject) => {
     const saved: string = pref(`grp.${x.p.key}`, '');
-    const attention: boolean = x.waiting > 0 || x.stopped > 0 || x.running > 0 || isHalted(x.p);
+    const attention: boolean = x.waiting > 0 || x.stopped > 0 || x.stuck > 0 || x.running > 0 || isHalted(x.p);
     return saved ? saved === '1' : attention;
   });
   const chatPrefOpen: boolean = chats.some((g: SideGroup) => {
@@ -2126,7 +2140,7 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; onToggle: () => v
         {mini ? null : (
           <>
             <span className="name">Covey</span>
-            <SyncDot />
+            {snapLive ? <SyncDot /> : null}
             <span className="sp" />
           </>
         )}
@@ -2231,6 +2245,7 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; onToggle: () => v
                   snapLive={snapLive}
                   waiting={looseWaiting}
                   stopped={looseStopped}
+                  stuck={looseStuck}
                   running={looseRunning}
                   now={now}
                   launchOn={launchOn}
@@ -2360,6 +2375,7 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; onToggle: () => v
                   snapLive={snapLive}
                   waiting={looseWaiting}
                   stopped={looseStopped}
+                  stuck={looseStuck}
                   running={looseRunning}
                   now={now}
                   launchOn={launchOn}

@@ -67,5 +67,8 @@ test('服务端快照只留认得的键（门控表的，同 Covey core/gates.py
   assert.equal(HARNESS_ACTIONS[0], 'steer');
   const snap = read('server/modules/workbench/workbench.snapshot.ts');
   assert.match(snap, /t\.data->>'harness_title' as harness_title/u);
-  assert.match(snap, /when \$\{ARCHIVED\} then null else t\.data->'actions'/u); // 精简快照里归档的话题不带
+  assert.match(snap, /when \$\{QUIET_TOPIC\} then null else t\.data->'actions'/u); // 轻快照里静止普通话题不带，打开话题页由 /turns 补齐
+  assert.match(snap, /:\s*sql\.raw\(`t\.data->'actions'`\)/u);
+  assert.match(snap, /\$\{actions\} as harness_actions/u);
+  assert.match(read('client/src/data/feedPage.ts'), /needActions: boolean = t\.actions === undefined && full\.actions !== undefined/u);
 });

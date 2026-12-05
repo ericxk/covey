@@ -15,7 +15,7 @@ import { archivePath, convPath, daysAgo } from './quickSwitch';
 import { codeHref, hrefIn, KIND_WORD, kindOf, type TitleHit } from './memoryCenter';
 import { deviceHref, nodesOf, pathHref, reposOf, searchDevices, searchPaths, type DeviceHit, type PathHit } from './pathsDevices';
 import { getSearchIndex, searchMemoryIndexed } from './searchIndex';
-import { openQuestionKeys, selectTopicView, type SelectedTopicView } from './topicSelectors';
+import { isLeadTopic, openQuestionKeys, selectTopicView, type SelectedTopicView } from './topicSelectors';
 import { isMacPlatform } from './workTabs';
 import './search.css';
 
@@ -27,7 +27,7 @@ const FIELD_WORD: Record<string, string> = { number: '号', title: '标题', gis
 /** 一个会话一张：头一行是谁、哪里中了、命中几处、最近一次；下面最新的几处，每处点了到那一轮 */
 const GroupCard: React.FC<{ g: SearchGroup; terms: SearchTerm[]; view?: SelectedTopicView; project?: SnapshotProject; now: number }> = React.memo(function GroupCard({ g, terms, view, project, now }) {
   const qc = useQueryClient();
-  const title: string = g.kind === 'lead' ? `${project?.title ?? '专项'} · 负责人对话` : g.kind === 'butler' ? '大厅 · 管家' : g.title;
+  const title: string = isLeadTopic(g) ? `${project?.title ?? '专项'} · 负责人对话` : g.kind === 'butler' ? '大厅 · 管家' : g.title;
   const where: string = g.fields.filter((f) => f !== 'number').map((f) => FIELD_WORD[f]).join('、');
   const more: number = g.count - g.hits.length;
   return (

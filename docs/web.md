@@ -792,11 +792,12 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
 
 将跨端乱序防覆盖、删除同步与首屏传输瘦身收拢到协议层，减少 Bridge 侧内存串行等待并加速多话题工作台冷启动：
 
-- **单调版本 `ver`**：Bridge 在推送层开始读盘前为每个条目与删除动作打上进程内严格单调递增的整数 `ver`（毫秒时间戳乘以 1000 加同毫秒序号，兼容 PostgreSQL `bigint` 与 JS 安全整数，无需额外落盘计数文件）。服务端写入与 `trimTurns` 均按 `excluded.ver > t.ver` 守卫，内容相同仍按 `rev` 跳过；前端合并快照、轮次与大厅增量时同样遵守高 `ver` 不被低 `ver` 覆盖。老 Bridge 不带 `ver`（`ver = 0`）时服务端保持按 `rev` 兼容并在 `docs/compat.md` 登记退场条件。
+- **单调版本 `ver`**：Bridge 在推送层开始读盘前为每个条目与删除动作打上严格单调递增的整数 `ver`（毫秒时间戳乘以 1000 加同毫秒序号，兼容 PostgreSQL `bigint` 与 JS 安全整数，并在 `sent.json` 持久化最近上界作为重启保底，防止时钟回拨冻住页面）。服务端写入与 `trimTurns` 均按 `excluded.ver > t.ver` 守卫；内容 `rev` 相同但 `ver` 更大时仅推进 `ver = greatest(t.ver, excluded.ver)`（不改 `_updated_at` 也不计入 `upserted`），防止晚到的中间态造成 A-B-A 回退；前端合并快照、轮次与大厅增量时同样遵守高 `ver` 不被低 `ver` 覆盖。老 Bridge 不带 `ver`（`ver = 0`）时服务端保持按 `rev` 兼容并在 `docs/compat.md` 登记退场条件。
 - **删话题联删与墓碑同步**：服务端删除话题时在同一条 CTE 中一并删除该话题下的 `turns` 与 `questions`（避免残留孤儿轮次），并向 `sync_tombstones` 写入轻量墓碑（保留 7 天，定期异步清理）。`/api/snapshot`（单 SQL 内联查询）、`/api/topics/:key/turns` 和 `/api/room` 增量响应按 `since` 返回可选 `deleted: SyncTombstone[]`，前端按 `ver` 校验后精准移除已删实体；写入侧同步以墓碑防复活，避免晚到的旧批把已删记录写回。
 - **最近交付索引**：为 `turns` 补齐 `ended_at` 表达式索引（`idx_turns_ended_at`），`workbench.stats.ts` 同步改写为可命中该索引的查询，避免每次整表解压。
 - **首屏“瘦身不裁员”轻快照**：`GET /api/snapshot?pinc=1&compact=1` 返回全部话题键（不截断话题数量，避免误删工作标签或误跳首页），同时对普通话题剥离 `repos`、`session`、`context` 并压缩 `gist` 为单句 `essence` / `goal`，对静止普通话题进一步剥离 `config`、`actions`、`queued_jobs`、`progress`、`latest_failure` 并将 `latest` 限至 120 字；打开话题页时由 `/api/topics/:key/turns` 自动补齐完整字段。
 - **IndexedDB v3 增量冷启**：前端在 IndexedDB 顶层独立持久化已确认的同步元信息（`cursor`、`dataRev`、`keysHash`、`questionsHash`、`complete`、`maxVer`），4 MB 预算内不裁话题；冷启动先以 `boot` 等级秒开渲染（保持标签清理、专项跳转与时间告警门控），随后直接带游标拉取增量快照平滑切入 `live`，遇到 `data_rev` 换库/倒退、增量断档或超过 6 天墓碑安全窗口时自动回退为全量轻快照。
+- **妙搭存量库迁移、缺列降级与回退**：自托管启动时按 `web/server/selfhost/schema.ts` 自动补齐 `ver` 列、`idx_turns_ended_at` 与 `sync_tombstones`；妙搭已有部署运行 `web/deploy/miaoda/deploy.py --yes` 时会自动按顺序执行 `web/deploy/miaoda/migrations/` 下未执行过的幂等迁移（替换 `<OWNER_UID>` 补齐 `sync_tombstones` 的 `authenticated` 主人只读策略并从 dev 发布到 online），也可先用 `web/deploy/miaoda/deploy.py --reapply-schema --yes` 按 `web/deploy/miaoda/schema.sql` 完整重套。若新网页早于数据库迁移上线，服务端读（`snapshot`、`turns`、`room`）与写（`upsert`、`trimTurns`、`delete`）遇到 PostgreSQL 缺列错 `42703` 或缺表错 `42P01` 时会自动平滑退回无 `ver` 查询与按 `rev` 写入，不整站报错。回退步骤：如需回退 v76 网页代码，先发布旧版网页（旧版不读 `ver` 与 `sync_tombstones`，无需先改库）；若确认不再使用 v76 且需清理库结构，再在 dev 执行 `web/deploy/miaoda/migrations/20261206-sync-ver-tombstones-ended-at.sql` 头部的撤回 DDL（删除 `sync_tombstones`、`idx_turns_ended_at` 与 5 张表的 `ver` 列）并经 `+db-env-diff` / `+db-env-migrate` 发布到 online。
 
 ### 协作与三层记忆
 

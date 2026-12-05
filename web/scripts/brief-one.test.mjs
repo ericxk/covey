@@ -117,7 +117,7 @@ test('停住了跟看板走：开着看板时只认 board=stopped（几天前停
     topic('k3', 3, 'stopped', { board: 'stopped', updated_at: NOW - 4 * D }),     // 看板上还挂着：再久也算
     topic('k4', 4, 'stopped', { updated_at: NOW - 2 * D }),                       // 没开看板：三天内算
     topic('k5', 5, 'stopped', { updated_at: NOW - 4 * D }),                       // 没开看板：三天前的不算
-    topic('k6', 6, 'done', { board: 'stopped', latest_status: 'failed', updated_at: NOW - H }),  // 看板说停住就算
+    topic('k6', 6, 'done', { tone: undefined, state: '空闲', latest_status: 'failed', updated_at: NOW - H }), // 无 board 老数据：三天内最新轮失败算停住
   ];
   const o = build({}, ts);
   assert.deepEqual(o.you.map((r) => [r.kind, r.topic?.key]), [['stopped', 'k3'], ['stopped', 'k4'], ['stopped', 'k6']]);

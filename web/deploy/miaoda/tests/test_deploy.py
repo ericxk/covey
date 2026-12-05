@@ -39,9 +39,11 @@ class DeployTest(unittest.TestCase):
         self.out = self.tmp / "out"
         self.env = {"PATH": f"{bin_dir}:{os.environ['PATH']}", "FAKE_LARK_STATE": str(self.tmp / "fake.json"), "FAKE_OWNER": OWNER}
         self.saved_env = {k: os.environ.get(k) for k in ("PATH", "FAKE_LARK_STATE", "FAKE_OWNER", "FAKE_FAIL", "FAKE_RELEASE",
-                                                         "FAKE_MULTIENV", "FAKE_NPM_VERSION", "FAKE_OLD_CLI", "FAKE_GIT_URL", "FAKE_APP_TYPE")}
+                                                         "FAKE_MULTIENV", "FAKE_NPM_VERSION", "FAKE_OLD_CLI", "FAKE_GIT_URL", "FAKE_APP_TYPE",
+                                                         "FAKE_TABLES")}
         os.environ.update(self.env)
-        for k in ("FAKE_FAIL", "FAKE_RELEASE", "FAKE_MULTIENV", "FAKE_NPM_VERSION", "FAKE_OLD_CLI", "FAKE_GIT_URL", "FAKE_APP_TYPE"):
+        for k in ("FAKE_FAIL", "FAKE_RELEASE", "FAKE_MULTIENV", "FAKE_NPM_VERSION", "FAKE_OLD_CLI", "FAKE_GIT_URL", "FAKE_APP_TYPE",
+                  "FAKE_TABLES"):
             os.environ.pop(k, None)
         self.addCleanup(self.restore_env)
 
@@ -356,6 +358,127 @@ class DeployTest(unittest.TestCase):
         self.assertEqual(merged["base_url"], "https://fake.example.com/app/app_demo01/openapi")
         self.assertEqual(merged["page_url"], "https://fake.example.com/app/app_demo01")
         self.assertEqual(stat.S_IMODE(web_json.stat().st_mode), 0o600)
+        # 已有 schema=True 但尚未登记 migrations_applied 的老部署，会自动按序执行全部幂等迁移并补齐 authenticated 读策略
+        sql_calls = self.fake()["sql_calls"]
+        self.assertEqual(len(sql_calls), len(deploy.migration_files()))
+        self.assertIn('CREATE POLICY "只有主人能看" ON sync_tombstones', sql_calls[-1])
+        self.assertIn("100000000042", sql_calls[-1])
+        self.assertNotIn("<OWNER_UID>", sql_calls[-1])
+
+    def test_existing_app_runs_pending_migrations_in_order_and_reapply_schema_works(self):
+        os.environ["FAKE_MULTIENV"] = "1"
+        self.out.mkdir(parents=True, exist_ok=True)
+        key_path = self.out / "web-key.txt"
+        key_path.write_text("existing-prod-secret\n", encoding="utf-8")
+        key_path.chmod(0o600)
+        web_json = self.out / "web.json"
+        web_json.write_text(json.dumps({
+            "base_url": "https://fake.example.com/app/app_demo01/openapi",
+            "key_file": str(key_path),
+            "direct": True,
+            "poll_seconds": 0.5,
+        }), encoding="utf-8")
+        (self.out / "miaoda-deploy.json").write_text(json.dumps({
+            "app_id": "app_demo01", "adopted": True, "database": True, "schema": True, "env": True, "scope": True,
+            "migrations_applied": ["20261127-t876-blobs.sql", "20261201-sensitivity-indexes.sql"],
+        }), encoding="utf-8")
+
+        # 1. 仅按顺序补跑未执行过的后续迁移，并发布到 online，不覆盖密钥与直连配置
+        code, text = self.run_deploy("--yes", "--web-config", str(web_json))
+        self.assertEqual(code, 0, text)
+        sql_calls = self.fake()["sql_calls"]
+        self.assertEqual(len(sql_calls), 2)
+        self.assertIn("idx_topics_number", sql_calls[0])
+        self.assertIn("CREATE TABLE IF NOT EXISTS sync_tombstones", sql_calls[1])
+        self.assertIn("FOR SELECT TO authenticated", sql_calls[1])
+        self.assertIn("100000000042", sql_calls[1])
+        self.assertEqual(self.fake()["migrated"], 25)
+        state = json.loads((self.out / "miaoda-deploy.json").read_text(encoding="utf-8"))
+        self.assertEqual(state["migrations_applied"], [p.name for p in deploy.migration_files()])
+        self.assertEqual(json.loads(web_json.read_text(encoding="utf-8"))["direct"], True)
+
+        # 2. 再次重跑不再重复执行 +db-execute
+        before = len(self.fake()["sql_calls"])
+        code, text = self.run_deploy("--yes", "--web-config", str(web_json))
+        self.assertEqual(code, 0, text)
+        self.assertEqual(len(self.fake()["sql_calls"]), before)
+        self.assertIn("迁移已是最新", text)
+
+        # 3. 即使 schema=True，显式传 --reapply-schema 仍会重套完整 schema.sql 并发布到 online
+        code, text = self.run_deploy("--yes", "--reapply-schema", "--web-config", str(web_json))
+        self.assertEqual(code, 0, text)
+        self.assertEqual(len(self.fake()["sql_calls"]), before + 1)
+        self.assertEqual(self.fake()["sql_calls"][-1].count("CREATE TABLE IF NOT EXISTS"), len(deploy.TABLES))
+        self.assertIn("重套", text)
+
+    def test_step_schema_runs_pending_migrations_and_reapply_directly(self):
+        """直接驱动 step_schema 验证已有应用按序补迁移、重跑幂等跳过、--reapply-schema 生效与 11 表接管不跳过迁移。"""
+        import types
+        os.environ["FAKE_MULTIENV"] = "1"
+        self.out.mkdir(parents=True, exist_ok=True)
+        args = types.SimpleNamespace(dry_run=False, yes=True, profile=None, reapply_schema=False)
+        ctx = deploy.Ctx(
+            args=args,
+            out_dir=self.out,
+            state_path=self.out / "miaoda-deploy.json",
+            state={
+                "app_id": "app_demo01",
+                "adopted": True,
+                "schema": True,
+                "migrations_applied": ["20261127-t876-blobs.sql", "20261201-sensitivity-indexes.sql"],
+            },
+        )
+        with contextlib.redirect_stdout(io.StringIO()):
+            deploy.step_schema(ctx, "100000000042")
+        sql_calls = self.fake()["sql_calls"]
+        self.assertEqual(len(sql_calls), 2)
+        self.assertIn("idx_topics_number", sql_calls[0])
+        self.assertIn('CREATE POLICY "只有主人能看" ON sync_tombstones', sql_calls[1])
+        self.assertIn("100000000042", sql_calls[1])
+        self.assertNotIn("<OWNER_UID>", sql_calls[1])
+        self.assertEqual(self.fake()["migrated"], 25)
+        self.assertEqual(ctx.state["migrations_applied"], [p.name for p in deploy.migration_files()])
+
+        # 再跑一次不重复发 +db-execute
+        with contextlib.redirect_stdout(io.StringIO()):
+            deploy.step_schema(ctx, "100000000042")
+        self.assertEqual(len(self.fake()["sql_calls"]), 2)
+
+        # --reapply-schema 在 schema=True 时仍重套完整 schema.sql
+        ctx.args.reapply_schema = True
+        with contextlib.redirect_stdout(io.StringIO()):
+            deploy.step_schema(ctx, "100000000042")
+        self.assertEqual(len(self.fake()["sql_calls"]), 3)
+        self.assertEqual(self.fake()["sql_calls"][-1].count("CREATE TABLE IF NOT EXISTS"), len(deploy.TABLES))
+
+        # 已有全部 11 表但无 schema 标记时，同样按序执行全部迁移而不跳过
+        os.environ["FAKE_TABLES"] = ",".join(deploy.TABLES)
+        Path(os.environ["FAKE_LARK_STATE"]).unlink(missing_ok=True)
+        ctx2 = deploy.Ctx(
+            args=types.SimpleNamespace(dry_run=False, yes=True, profile=None, reapply_schema=False),
+            out_dir=self.out,
+            state_path=self.out / "miaoda-deploy-2.json",
+            state={"app_id": "app_demo01", "adopted": True},
+        )
+        with contextlib.redirect_stdout(io.StringIO()):
+            deploy.step_schema(ctx2, "100000000042")
+        self.assertEqual(len(self.fake()["sql_calls"]), len(deploy.migration_files()))
+        self.assertTrue(ctx2.state["schema"])
+        self.assertEqual(ctx2.state["migrations_applied"], [p.name for p in deploy.migration_files()])
+
+    def test_existing_app_with_all_tables_still_runs_migrations_when_state_has_no_schema_flag(self):
+        os.environ["FAKE_MULTIENV"] = "1"
+        os.environ["FAKE_TABLES"] = ",".join(deploy.TABLES)
+        self.out.mkdir(parents=True, exist_ok=True)
+        (self.out / "web-key.txt").write_text("existing-key\n", encoding="utf-8")
+        (self.out / "miaoda-deploy.json").write_text(json.dumps({
+            "app_id": "app_demo01", "adopted": True, "database": True, "env": True, "scope": True,
+        }), encoding="utf-8")
+        code, text = self.run_deploy("--yes")
+        self.assertEqual(code, 0, text)
+        self.assertEqual(len(self.fake()["sql_calls"]), len(deploy.migration_files()))
+        self.assertIn('CREATE POLICY "只有主人能看" ON sync_tombstones', self.fake()["sql_calls"][-1])
+        self.assertEqual(self.fake()["migrated"], 25)
 
     def test_discovers_web_key_txt_in_out_dir_and_rejects_empty_key_or_corrupt_web_json(self):
         self.out.mkdir(parents=True, exist_ok=True)
@@ -708,6 +831,17 @@ class MigrationTest(unittest.TestCase):
         self.assertIn("WHERE jsonb_typeof(data->'ended_at') = 'number'", mig)
         self.assertIn("jsonb_typeof(u.data->'ended_at') = 'number'", stats)
         self.assertIn("(u.data->>'ended_at')::double precision >", stats)
+
+    def test_v76_migration_has_authenticated_rls_matching_schema(self):
+        mig_lines = set(self.statements(self.MIGRATIONS / "20261206-sync-ver-tombstones-ended-at.sql"))
+        schema_lines = {ln.strip() for ln in deploy.SCHEMA.read_text(encoding="utf-8").splitlines()}
+        policy = "CREATE POLICY \"只有主人能看\" ON sync_tombstones AS PERMISSIVE FOR SELECT TO authenticated USING (current_setting('app.user_id', TRUE) = '<OWNER_UID>');"
+        self.assertIn('DROP POLICY IF EXISTS "只有主人能看" ON sync_tombstones;', mig_lines)
+        self.assertIn(policy, mig_lines)
+        self.assertIn(policy, schema_lines)
+        rendered = deploy.render_migration(self.MIGRATIONS / "20261206-sync-ver-tombstones-ended-at.sql", "100000000042")
+        self.assertIn("100000000042", rendered)
+        self.assertNotIn("<OWNER_UID>", rendered)
 
 
 class WebRevisionTest(unittest.TestCase):

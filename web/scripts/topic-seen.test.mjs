@@ -104,7 +104,8 @@ test('seen 失败回滚只恢复同一版结果，不覆盖已到达的新一轮
 test('前后端关键接线：Conversation 按可见态门控、sendOp 登记统一 pendingOps 并按失败回滚、use-snapshot 与 Sidebar 统一叠加', () => {
   const conv = read('cv/Conversation.tsx');
   assert.match(conv, /usePageVisible\(\)/u);
-  assert.match(conv, /!paneActive \|\| !pageVisible \|\| !topic\?\.unseen/u);
+  assert.match(conv, /const topicUnread: boolean = Boolean\(topicView\?\.unreadResult\);/u);
+  assert.match(conv, /!paneActive \|\| !pageVisible \|\| !topicUnread/u);
   assert.match(conv, /markSeenSent\(topicKey, seenSig\)/u);
 
   const sendOp = read('cv/sendOp.ts');

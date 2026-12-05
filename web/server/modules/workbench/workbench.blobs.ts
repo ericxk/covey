@@ -168,11 +168,8 @@ export class BlobPlace {
   }
 }
 
-/** 查询报“列不存在”（42703）：库还没迁到有路径列的版本 */
-export function missingColumn(e: unknown): boolean {
-  const err = e as { code?: unknown; cause?: { code?: unknown } } | null;
-  return err?.code === '42703' || err?.cause?.code === '42703';
-}
+/** 查询报“列不存在”（42703）：统一复用 workbench.util.ts 实现 */
+export { missingColumn } from './workbench.util';
 
 /** 文件存储里的路径：前缀分图片和附件，id 是内容哈希或随机编号，不含用户的任何信息 */
 export const imagePath = (id: string, v: 'thumb' | 'full', mime: string): string => `covey/images/${id}-${v}.${extOf(mime)}`;

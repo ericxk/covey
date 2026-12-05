@@ -28,7 +28,13 @@ UID = "100000000042"
 
 
 def load():
-    return json.loads(STATE.read_text()) if STATE.exists() else {"calls": [], "tables": [], "keys": [], "db": False, "env": {}, "polls": 0}
+    if STATE.exists():
+        data = json.loads(STATE.read_text())
+        data.setdefault("sql_calls", [])
+        return data
+    tables_raw = os.environ.get("FAKE_TABLES", "").strip()
+    init_tables = [t.strip() for t in tables_raw.split(",") if t.strip()] if tables_raw else []
+    return {"calls": [], "tables": init_tables, "keys": [], "db": False, "env": {}, "polls": 0, "sql_calls": []}
 
 
 def save(s):
@@ -165,6 +171,7 @@ def main():
             out({"ok": True, "data": {"items": [{"name": t} for t in s["tables"]]}})
         if cmd == "+db-execute":
             s["sql"] = stdin
+            s.setdefault("sql_calls", []).append(stdin)
             s["tables"] = sorted(set(s["tables"]) | set(re.findall(r"CREATE TABLE IF NOT EXISTS (\w+)", stdin)))
             s["pending"] = 25 if os.environ.get("FAKE_MULTIENV") else 0
             out({"ok": True, "data": [{"command": "BEGIN"}, {"command": "COMMIT"}]})

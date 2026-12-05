@@ -132,8 +132,12 @@ test('服务端 reposOf 与快照/查询接线：清洗合法 repos，仅普通�
   );
   assert.equal(reposOf(Array.from({ length: 25 }, (_, i) => ({ name: `r${i}`, mode: 'read', rules_read: false }))).length, 20);
   const snapSrc = readFileSync(new URL('../server/modules/workbench/workbench.snapshot.ts', import.meta.url), 'utf8');
-  assert.match(snapSrc, /t\.data->'repos' as repos/u);
+  assert.match(snapSrc, /case when \$\{ORDINARY_TOPIC\} then null else t\.data->'repos' end/u);
+  assert.match(snapSrc, /:\s*sql\.raw\(`t\.data->'repos'`\)/u);
+  assert.match(snapSrc, /\$\{repos\} as repos/u);
   assert.match(snapSrc, /const repos = reposOf\(r\.repos\);\s*\n\s*if \(repos\) out\.repos = repos;/u);
   const querySrc = readFileSync(new URL('../server/modules/workbench/workbench.query.service.ts', import.meta.url), 'utf8');
   assert.match(querySrc, /reposOf\(r\.data\?\.repos\)/u);
+  const feedSrc = readFileSync(new URL('../client/src/data/feedPage.ts', import.meta.url), 'utf8');
+  assert.match(feedSrc, /needRepos: boolean = t\.repos === undefined && full\.repos !== undefined/u);
 });

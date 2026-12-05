@@ -3,7 +3,7 @@ import { cacheShare, closedAt, sinceOf } from './reportData';
 import { PRESSING, type ToneKey } from './look.gen';
 import { byAsked, byNumberDesc, byRecent } from './lib';
 import { byMember } from './groups';
-import { isOpenProposal, openQuestionKeys, selectProjectStatus, selectTopicView } from './topicSelectors';
+import { isOpenProposal, openQuestionKeys, selectProjectStatus, selectTopicView, type TopicSelectOptions } from './topicSelectors';
 
 /* ---- 专项自己停住的口径（covey core/projects.py pause_tone、halted；docs/ui.md 2.2：护栏停住的专项是“停住了”的红） ---- */
 /** 护栏停住的专项（停住了，要你处理，能「继续」）：停住、不是你自己停的；认不得的原因也算（和 Covey 一样，不当成你停的） */
@@ -151,10 +151,15 @@ export function metrics(rep: ReportResponse | undefined, p: SnapshotProject, top
 
 /** 专项的胶囊：护栏停住的专项先说它自己（红色“停住了 · 原因”，docs/ui.md 2.2）；其余是话题里最急的那件（look 的 PRESSING；
  * 话题按列表里的颜色传进来，负责人按它自己的）；都不急时是专项自己的状态，灰色（你停的写“已停止”） */
-export function projectPill(p: SnapshotProject, tones: ToneKey[], lead: SnapshotTopic | undefined): { tone: ToneKey; text: string | undefined } {
+export function projectPill(
+  p: SnapshotProject,
+  tones: ToneKey[],
+  lead: SnapshotTopic | undefined,
+  opts?: TopicSelectOptions,
+): { tone: ToneKey; text: string | undefined } {
   if (isHalted(p)) return { tone: 'stopped', text: haltWords(p) };
   const normalized: ToneKey[] = tones.map((k: ToneKey) => (k === 'queued' ? 'running' : k));
-  const leadTone: ToneKey | null = lead ? selectTopicView(lead).tone : null;
+  const leadTone: ToneKey | null = lead ? selectTopicView(lead, opts).tone : null;
   const all: ToneKey[] = leadTone ? [...normalized, leadTone === 'queued' ? 'running' : leadTone] : normalized;
   const tone: ToneKey = PRESSING.find((k: ToneKey) => all.includes(k)) ?? 'idle';
   return { tone, text: tone === 'idle' ? haltWords(p) : undefined };

@@ -10,9 +10,9 @@ import { fetchWanted } from './ArchiveFetch';
 import { Dot } from './ui';
 import { RoleAvatar } from './RoleAvatar';
 import { isQuickSwitchOpen } from './QuickSwitch';
-import { listTone } from './topicText';
 import { groupTag } from './groups';
-import { bootSafeTone, type ToneKey } from './lib';
+import { type ToneKey } from './lib';
+import { openQuestionKeys, selectTopicView } from './topicSelectors';
 import { anchorPop, type AnchorPopBox, type RectBox } from './popPlace';
 import { portalRoot } from './useFloatingPop';
 import {
@@ -105,6 +105,8 @@ export const WorkTabBar: React.FC = () => {
     for (const p of snap?.projects ?? []) m.set(p.key, p);
     return m;
   }, [snap?.projects]);
+
+  const qKeys: Set<string> = useMemo(() => openQuestionKeys(snap), [snap]);
 
   const active: WorkTab | null = parseWorkRoute(loc.pathname);
   const activeId: string = active ? tabId(active) : '';
@@ -491,8 +493,9 @@ export const WorkTabBar: React.FC = () => {
 
             if (tb.type === 'butler') {
               const bt: SnapshotTopic | undefined = snap?.butler_key ? topicMap.get(snap.butler_key) : undefined;
-              const btTone: ToneKey | null = bt ? bootSafeTone(listTone(bt), live) : null;
-              const showDot: boolean = !!btTone && (btTone === 'waiting' || btTone === 'stopped' || btTone === 'stuck' || btTone === 'running' || btTone === 'result');
+              const btView = bt ? selectTopicView(bt, { qKeys, live }) : null;
+              const btTone: ToneKey | null = btView ? btView.tone : null;
+              const showDot: boolean = !!btView && (btView.waiting || btView.stopped || btView.stuck || btView.doing || btView.unreadResult);
               const ip = intentProps(to);
               return (
                 <div
@@ -544,8 +547,9 @@ export const WorkTabBar: React.FC = () => {
               const p: SnapshotProject | undefined = projectMap.get(tb.key);
               const title: string = p?.title ?? tb.key;
               const lead: SnapshotTopic | undefined = p?.lead_topic_key ? topicMap.get(p.lead_topic_key) : undefined;
-              const leadTone: ToneKey | null = lead ? bootSafeTone(listTone(lead), live) : null;
-              const showDot: boolean = !!leadTone && (leadTone === 'waiting' || leadTone === 'stopped' || leadTone === 'stuck' || leadTone === 'running' || leadTone === 'result');
+              const leadView = lead ? selectTopicView(lead, { qKeys, live }) : null;
+              const leadTone: ToneKey | null = leadView ? leadView.tone : null;
+              const showDot: boolean = !!leadView && (leadView.waiting || leadView.stopped || leadView.stuck || leadView.doing || leadView.unreadResult);
               const ip = intentProps(to);
               return (
                 <div
@@ -593,7 +597,8 @@ export const WorkTabBar: React.FC = () => {
               );
             }
             const t: SnapshotTopic | undefined = topicMap.get(tb.key);
-            const tone: ToneKey = t ? bootSafeTone(listTone(t), live) : 'idle';
+            const tView = t ? selectTopicView(t, { qKeys, live }) : null;
+            const tone: ToneKey = tView ? tView.tone : 'idle';
             const code: string = t?.number ? `T${t.number}` : '';
             const group: string = t?.chat ? groupTag(t) : '';
             const label: string = t ? (group ? `${group} · ${t.title}` : t.title) : tb.key;
@@ -605,7 +610,7 @@ export const WorkTabBar: React.FC = () => {
                 role="tab"
                 aria-selected={isOn}
                 style={dragStyle}
-                className={`wt-tab${isOn ? ' on' : ''}${t?.unseen ? ' unseen' : ''}${isDragging ? ' dragging' : ''}${badge ? ' has-hint' : ''}`}
+                className={`wt-tab${isOn ? ' on' : ''}${tView?.unreadResult ? ' unseen' : ''}${isDragging ? ' dragging' : ''}${badge ? ' has-hint' : ''}`}
                 onPointerDown={(e: React.PointerEvent<HTMLDivElement>) => onTabPointerDown(tb, e)}
                 onContextMenu={(e: React.MouseEvent) => onTabContextMenu(tb, e)}
                 onAuxClick={(e: React.MouseEvent) => { if (e.button === 1) onClose(tb, e); }}

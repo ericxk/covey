@@ -34,7 +34,7 @@ python3 web/deploy/miaoda/deploy.py --covey-state /absolute/path/to/covey-state 
 1. 建全栈应用 “Covey 网页工作台”（`--name` 可改）
 2. 开数据库
 3. 拉应用的代码仓库，把 `web/` 覆盖进去（平台自己的文件保留，`client/`、`server/`、`shared/` 里的模板残留删掉），提交并推到 `sprint/default`
-4. 建 10 张表，从建好那一刻起只有你能读（发件和附件只有你能写）；库是 dev/online 两套时，在 dev 建好后发布到 online
+4. 建 11 张表，从建好那一刻起只有你能读（发件和附件只有你能写）；已有应用重跑时自动按序执行 `migrations/` 下的幂等迁移；库是 dev/online 两套时，在 dev 建好或迁好后发布到 online
 5. 把你的妙搭用户 ID 写进应用环境变量 `COVEY_OWNER_USER_ID`（dev 和 online），网页靠它认用户
 6. 建开放接口密钥 `covey-sync`，只写进本机的密钥文件（权限 600），不打印
 7. 发布，拿到线上地址
@@ -103,7 +103,7 @@ python3 web/deploy/miaoda/deploy.py --covey-state /absolute/path/to/covey-state 
 
 ## 建表脚本
 
-`schema.sql` 是 10 张表的定义：
+`schema.sql` 是 11 张表的定义：
 
 - 每张表带妙搭要求的四个审计列；
 - 策略只有两类：应用服务端（service_role）全权，登录的人只认用户本人；
@@ -124,6 +124,23 @@ lark-cli apps +db-env-migrate --app-id <应用> --yes
 多环境应用发布网页（`+release-create`）时，平台会把 dev 上待发布的结构变更一起发到 online（online 的 `+db-changelog-list` 里多一条「发布数据库变更至线上」），不一定要等 `+db-env-migrate`。所以在 dev 执行了迁移，发网页前先 `+db-env-diff` 核对只剩预期的变更；还不想上线的结构变更，别在发网页前先放到 dev 上。
 
 只加列和索引，不动已有数据。历史图片搬进文件存储（`/openapi/sync/blobs/backfill`）和清掉库里的旧字节见 Covey `docs/web.md`「数据约定 v44」，清字节前先备份。
+
+## 已有部署升级到 v76
+
+v76 给 `projects`、`topics`、`turns`、`questions`、`collabs` 补了单调版本列 `ver`，给 `turns` 补了 `idx_turns_ended_at` 索引，并新增删除墓碑表 `sync_tombstones`（带 `service_role` 与 `authenticated` 主人只读策略）。
+
+- **自动迁移（推荐）**：直接重跑 `deploy.py --yes` 时，脚本会对照 `miaoda-deploy.json` 的 `migrations_applied`，按文件名顺序在 dev 执行尚未跑过的 `migrations/*.sql`（自动把 `<OWNER_UID>` 替换为当前主人的妙搭用户 ID），再经 `+db-env-diff` / `+db-env-migrate` 发布到 online，并保持既有 `web-key.txt` 与 `web.json` 参数不变。需要按最新 `schema.sql` 完整重套策略时，加 `--reapply-schema --yes`。
+- **手工迁移**：如需单独在 dev 执行并检查变更后再发布到 online：
+
+```bash
+sed "s/<OWNER_UID>/<主人的妙搭用户ID>/g" web/deploy/miaoda/migrations/20261206-sync-ver-tombstones-ended-at.sql \
+  | lark-cli apps +db-execute --app-id <应用> --environment dev --sql - --yes
+lark-cli apps +db-env-diff --app-id <应用>      # 核对只含 ver 列、idx_turns_ended_at 与 sync_tombstones
+lark-cli apps +db-env-migrate --app-id <应用> --yes
+```
+
+- **缺列平滑降级**：若新版网页早于数据库迁移上线，服务端遇到缺列错（`42703`）或缺墓碑表错（`42P01`）会自动退回无 `ver` 查询与按 `rev` 写入，页面照常打开、不报 500。
+- **回退步骤**：回退到旧版网页代码时无需改动数据库（旧版忽略新增的 `ver` 列与 `sync_tombstones` 表）。若确认彻底回退且需清理库结构，先切回旧版网页，再按 `migrations/20261206-sync-ver-tombstones-ended-at.sql` 头部的撤回 DDL 在 dev 删除 `sync_tombstones`、`idx_turns_ended_at` 与 5 张表的 `ver` 列，核对 `+db-env-diff` 后执行 `+db-env-migrate --yes` 发布到 online。
 
 ## 测试
 

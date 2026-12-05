@@ -19,11 +19,23 @@ import { Composer, type ComposerHandle } from './Composer';
 import { queueEnterHint } from './composerText';
 import { ConfigBar } from './ConfigBar';
 import { composerWords, useQuestionForm } from './Question';
-import { ctxLimitOk, harnessTitle, isRunning, isRunningTurn, isWaiting, queuedWords, resolveTopicRunning, steerQueues, toneOf } from './lib';
+import { ctxLimitOk, harnessTitle, queuedWords, steerQueues } from './lib';
+import {
+  isFailedTurn,
+  isLeadTopic,
+  isOpenQuestion,
+  isOutboxDone,
+  isOutboxFailed,
+  isRunningTurn,
+  openQuestionKeys,
+  resolveTopicRunning,
+  selectStopPressing,
+  selectTopicView,
+} from './topicSelectors';
 import { FailBox, stopWords } from './Timeline';
 import { opLine } from './opWords';
 import { AgentTurn, ChatRound, OwnerBubble } from './chatTurn';
-import { askBand, stopPressing } from './topicText';
+import { askBand } from './topicText';
 import { JumpRail } from './JumpRail';
 import { type Mark } from './jumpMarks';
 import * as U from './unread';
@@ -106,7 +118,7 @@ export const Conversation: React.FC<{
   const tq = useTurns(topicKey, !room || !!room.lead);
   // 专项页的负责人对话取这个专项自己的那份（T1144）：以前和大厅共用最近 40 条再筛，专项安静一阵，最近 40 条里没有它的就只剩一行
   const roomProject: string | null = room?.lead?.project ?? null;
-  const rq = useRoomTurns(!!room, roomProject);
+  const rq = useRoomTurns(!!room, roomProject, room ? (room.lead?.key ?? topicKey) : null);
   // 每次重算都给每一轮新建对象（{ ...turn, room_at }），按 key 找回上一次一样的那个（lib/stable.ts），没变的行不重画
   const prevRoom = useRef<RoomTurn[] | null>(null);
   const { roomTurns, hiddenByScope } = useMemo(() => {
@@ -179,12 +191,14 @@ export const Conversation: React.FC<{
     : room.lead && ownTurnsReady
       ? (tq.data?.turns ?? [])
       : turns;
+  const qKeys: Set<string> = useMemo(() => openQuestionKeys(snap), [snap]);
+  const topicView = topic ? selectTopicView(topic, { qKeys }) : null;
   const running: boolean = !room || room.lead
-    ? resolveTopicRunning({ turnsReady: ownTurnsReady, turns: ownTurns, topicKey: room?.lead ? topicKey : undefined, snapTopic: topic })
-    : (hasRunningTurn || (!!topic && isRunning(topic)));
+    ? resolveTopicRunning({ turnsReady: ownTurnsReady, turns: ownTurns, topicKey: room?.lead ? topicKey : undefined, snapTopic: topic, qKeys })
+    : (hasRunningTurn || Boolean(topicView && (topicView.doing || topicView.stuck)));
   // 轮次还没取到（或是上一个话题的占位）时，问题先用快照里这个话题开着的那张（T1081 三期：“去回答”第 0 帧就能画问题卡、点答）
   const snapAsk: QuestionView | null = useMemo(
-    () => (mode === 'topic' && !butler ? (snap?.questions.find((q: QuestionView) => q.topic_key === topicKey && q.state === 'open') ?? null) : null),
+    () => (mode === 'topic' && !butler ? (snap?.questions.find((q: QuestionView) => q.topic_key === topicKey && isOpenQuestion(q)) ?? null) : null),
     [mode, butler, snap?.questions, topicKey],
   );
   // 第 0 帧只画问题卡时先用快照里的题（T1120 F4：冷启从本地恢复的轮次缓存里可能是答过的旧题或空的）
@@ -212,12 +226,13 @@ export const Conversation: React.FC<{
   });
   const pageVisible: boolean = usePageVisible();
   const seenSig: string = topic ? seenToken(topic) : '';
+  const topicUnread: boolean = Boolean(topicView?.unreadResult);
   useEffect(() => {
-    if (butler || !paneActive || !pageVisible || !topic?.unseen || topic.kind !== 'topic' || !topicAllows(topic, 'seen')) return;
+    if (butler || !paneActive || !pageVisible || !topicUnread || !topic || topic.kind !== 'topic' || !topicAllows(topic, 'seen')) return;
     if (!markSeenSent(topicKey, seenSig)) return;
     // 乐观更新：侧栏、看板马上记为看过，Covey 没办成再改回（sendOp.sendQuiet）
     sendQuiet(qc, { op_id: newOpId(), kind: 'seen', topic_key: topicKey, payload: {} });
-  }, [butler, paneActive, pageVisible, topic?.unseen, topic?.kind, topic?.ops, seenSig, topicKey, qc]);
+  }, [butler, paneActive, pageVisible, topicUnread, topic, seenSig, topicKey, qc]);
 
   // 分组：你说的几句 + 回答（cv/collab.ts groupTurns）。话题页先放进协作往返和协助方的回执（topicRows；没有协作时原样）
   const rows: TurnView[] = useMemo(() => (room ? turns : topicRows(turns, collabs, topicKey)), [room, turns, collabs, topicKey]);
@@ -242,16 +257,16 @@ export const Conversation: React.FC<{
   const topicWho: string = harnessTitle(topic) || 'Covey';
   const topicFace: { kind: 'butler' | 'lead' | 'topic'; avatar?: string; number?: number | null } = topic?.kind === 'butler'
     ? { kind: 'butler' }
-    : topic?.kind === 'lead'
-      ? { kind: 'lead', avatar: snap?.projects.find((p: SnapshotProject) => p.key === topic.project_key)?.avatar }
+    : isLeadTopic(topic)
+      ? { kind: 'lead', avatar: snap?.projects.find((p: SnapshotProject) => p.key === topic?.project_key)?.avatar }
       : { kind: 'topic', number: topic?.number ?? null };
   // 不折叠
   const foldBelow: number = 0;
 
   // 有题在等时底部输入框就是回答，点名先放下（话题页）
-  const asking = question && question.state === 'open' ? question : null;
+  const asking = question && isOpenQuestion(question) ? question : null;
   const answering: boolean = !readonly && !butler && !!asking && asking.questions.length > 0 && !form.locked;
-  const waiting: boolean = !!asking || (!!topic && isWaiting(topic));
+  const waiting: boolean = !!asking || Boolean(topicView?.waiting);
   // 当前话题正在运行的那一轮任务号：用于停止与补充发件校验，避免延迟送达误停或并入下一轮
   const liveJobId: string = useMemo(() => {
     if (room?.lead && tq.data && !tq.isPlaceholderData) {
@@ -260,7 +275,7 @@ export const Conversation: React.FC<{
     }
     return runningTargetJobId(turns, topicKey);
   }, [room?.lead, tq.data, tq.isPlaceholderData, turns, topicKey]);
-  const steerTargetJobId: string = !butler && !answering && !(waiting && topic?.kind !== 'lead') && !steerQueues(topic, running)
+  const steerTargetJobId: string = !butler && !answering && !(waiting && !isLeadTopic(topic)) && !steerQueues(topic, running)
     ? liveJobId
     : '';
   const { route, onText, putQuote, quoteOf, sel, setSel, focusComposer, replyCollab, onMouseUp, canQueue: routeCanQueue } = useConvRoute({
@@ -281,22 +296,24 @@ export const Conversation: React.FC<{
   }, [room, roomTurns]);
   const busyTopic = (key: string): boolean => {
     const t: SnapshotTopic | undefined = turnTopic(key);
-    return !!t && (isRunning(t) || isWaiting(t));
+    if (!t) return false;
+    const tv = selectTopicView(t, { qKeys });
+    return tv.doing || tv.stuck || tv.waiting;
   };
 
   // 能停的：在跑的一轮（大厅里管家在跑的也算，F-B2），和还在排队的（F-B7，T1253）；停止钮、锁和“正在停…”都是同一套
-  const queuedNow: boolean = !!topic && toneOf(topic) === 'queued';
+  const queuedNow: boolean = Boolean(topicView?.queued);
   const stoppable: boolean = running || queuedNow;
   const now: number = useTick(60000);
   const { stop, stopping, stopLabel, stopTitle } = useConvStop({ topicKey, room, turns, running: stoppable, outbox, topic, targetJobId: liveJobId });
   // 专项页里点开的成员话题也有配置栏（话题页由 TopicPage 给）：和话题页一样能换配置，并透传停止入口给运行中提示条
   const leadBusy: boolean = room?.lead
     ? (running || queuedNow)
-    : ((!!topic && (isRunning(topic) || toneOf(topic) === 'queued'))
+    : (Boolean(topicView && (topicView.doing || topicView.stuck))
       || roomTurns.some((t: RoomTurn) => t.topic_key === topicKey && isRunningTurn(t)));
   const ownConfig: React.ReactNode = mode === 'topic' && !butler && topic?.kind === 'topic'
-    ? <ConfigBar topic={topic} workspace={data?.topic.workspace ?? ''} busy={running || toneOf(topic) === 'queued'} onStop={stoppable ? stop : undefined} stopping={stopping} stopLabel={stopLabel} />
-    : room?.lead && !butler && topic?.kind === 'lead'
+    ? <ConfigBar topic={topic} workspace={data?.topic.workspace ?? ''} busy={running || queuedNow} onStop={stoppable ? stop : undefined} stopping={stopping} stopLabel={stopLabel} />
+    : room?.lead && !butler && isLeadTopic(topic)
       ? <ConfigBar topic={topic} workspace={tq.data?.topic.workspace ?? ''} busy={leadBusy} />
       : undefined;
   // 大厅里负责人停住的那一轮点「换个模型」（v36 how=switch）：这一页没有它的配置栏，就去它的专项页展开（?switch=1）。
@@ -304,7 +321,7 @@ export const Conversation: React.FC<{
   const nav = useNavigate();
   const leadSwitch = (key: string): (() => void) | undefined => {
     const t: SnapshotTopic | undefined = turnTopic(key);
-    if (room?.lead || t?.kind !== 'lead' || !t.project_key) return undefined;
+    if (room?.lead || !isLeadTopic(t) || !t?.project_key) return undefined;
     const to: string = `/projects/${encodeURIComponent(t.project_key)}/chat?switch=1`;
     return () => { void nav(to); };
   };
@@ -389,16 +406,16 @@ export const Conversation: React.FC<{
   }
   const recentOps: OutboxView[] = outbox
     .filter((o: OutboxView) => o.kind !== 'say' && o.kind !== 'seen' && o.kind !== 'steps_fetch' && o.kind !== 'share_doc' && o.kind !== 'queue_edit')
-    .filter((o: OutboxView) => (o.state === 'done' ? (ageMs(o.created_at) ?? 0) < 60000 : o.state === 'failed' ? (ageMs(o.created_at) ?? 0) < 30 * 60000 : true))
+    .filter((o: OutboxView) => (isOutboxDone(o) ? (ageMs(o.created_at) ?? 0) < 60000 : isOutboxFailed(o) ? (ageMs(o.created_at) ?? 0) < 30 * 60000 : true))
     .slice(0, 3);
   // v62：在做、它的 Harness 收不了补充（actions 里没有 steer）时，说的话排到下一轮：占位和下面那行提示都明说（不静默当补充）
   const queued: { placeholder: string; hint: string } | null = !waiting && steerQueues(topic, running) ? queuedWords(topicWho, desktop) : null;
   // v72：普通话题与专项负责人支持 ⌘/Ctrl+Enter 排到下一轮（后端 >= v72 或当前已有排队消息时启用，兼容旧服务）
-  const canQueueSend: boolean = ((webContract ?? 0) >= 72 || queuedJobs.length > 0) && !readonly && !answering && !(waiting && topic?.kind !== 'lead')
+  const canQueueSend: boolean = ((webContract ?? 0) >= 72 || queuedJobs.length > 0) && !readonly && !answering && !(waiting && !isLeadTopic(topic))
     && !butler && (!room || !!room.lead) && topic?.kind !== 'butler' && routeCanQueue;
   const canQueueDelivery: boolean = canQueueSend && (running || queuedNow || queuedJobs.length > 0);
   // 运行中不支持插话的 Harness（如 Antigravity）：普通回车/发送同样排入队列，直接走 delivery='queue' 落进底部排队气泡
-  const autoQueue: boolean = !readonly && !answering && !(waiting && topic?.kind !== 'lead')
+  const autoQueue: boolean = !readonly && !answering && !(waiting && !isLeadTopic(topic))
     && !butler && (!room || !!room.lead) && topic?.kind !== 'butler' && routeCanQueue && steerQueues(topic, running);
   const canQueueAction: boolean = canQueueSend && running && !waiting && !steerQueues(topic, running);
   const queueBubbleOn: boolean = showQueuedBubbles && (running || queuedNow || queuedJobs.length > 0);
@@ -594,10 +611,10 @@ export const Conversation: React.FC<{
                     hl={hl?.seq ?? null}
                     who={topicWho}
                     avatar={faceEl(topicFace)}
-                    fail={g.agent && g.agent.status === 'failed' ? (() => {
+                    fail={g.agent && isFailedTurn(g.agent.status) ? (() => {
                       const ag: TurnView = g.agent;
                       const actionable: boolean = ag.seq === lastAgentSeq && !running && !asking && topicAllows(topic, 'recover');
-                      const pressing: boolean = !topic || stopPressing(topic);
+                      const pressing: boolean = !topic || selectStopPressing(topic);
                       const canSwitch: boolean = topic?.kind === 'topic' && topicAllows(topic, 'switch');
                       return keep(`tf|${oid(ag)}|${topicKey}|${actionable ? 1 : 0}|${pressing ? 1 : 0}|${canSwitch ? 1 : 0}`, () => (
                         <FailBox failure={ag.failure} turn={ag} topicKey={topicKey} actionable={actionable} pressing={pressing} canSwitch={canSwitch} />
@@ -605,7 +622,7 @@ export const Conversation: React.FC<{
                     })() : undefined}
                     hideBody={!!g.agent && stopWords(g.agent)}
                     topicKey={topicKey}
-                    liveTopic={g.agent?.status === 'running' ? topic : undefined}
+                    liveTopic={g.agent && isRunningTurn(g.agent) ? topic : undefined}
                   />
                 ) : room && rt && g.agent && speaker(rt, snap, butlerKey).kind === 'topic' ? (
                   <>
@@ -621,9 +638,9 @@ export const Conversation: React.FC<{
                     {g.agent && rt ? (() => {
                       const ag: TurnView = g.agent;
                       const sp: Speaker = speaker(rt, snap, butlerKey);
-                      const failed: boolean = ag.status === 'failed' && !!ag.failure;
+                      const failed: boolean = isFailedTurn(ag.status) && !!ag.failure;
                       const actionable: boolean = failed && roomLast.get(rt.topic_key) === rt.key && !busyTopic(rt.topic_key);
-                      const sw: string = failed && !room?.lead && turnTopic(rt.topic_key)?.kind === 'lead' ? (turnTopic(rt.topic_key)?.project_key ?? '') : '';
+                      const sw: string = failed && !room?.lead && isLeadTopic(turnTopic(rt.topic_key)) ? (turnTopic(rt.topic_key)?.project_key ?? '') : '';
                       return (
                         <AgentTurn
                           turn={ag}
@@ -633,7 +650,7 @@ export const Conversation: React.FC<{
                           onQuote={quoteFn(rt)}
                           roomKey={rt.key}
                           brief
-                          liveTopic={ag.status === 'running' ? turnTopic(rt.topic_key) : undefined}
+                          liveTopic={isRunningTurn(ag) ? turnTopic(rt.topic_key) : undefined}
                           // 停住的那一轮，正文是停下时的原话（已在技术详情里），不当回答画（同话题页）
                           hideBody={stopWords(ag)}
                           fail={failed ? keep(`rf|${oid(ag)}|${rt.topic_key}|${actionable ? 1 : 0}|${sw}`, () => (
@@ -675,11 +692,11 @@ export const Conversation: React.FC<{
             />
           ) : null}
           {recentOps.map((o: OutboxView) => (
-            <div className="mem" key={o.op_id} role={o.state === 'failed' ? 'alert' : undefined} style={{ justifyContent: 'center', color: o.state === 'failed' ? 'var(--fail)' : undefined }}>
+            <div className="mem" key={o.op_id} role={isOutboxFailed(o) ? 'alert' : undefined} style={{ justifyContent: 'center', color: isOutboxFailed(o) ? 'var(--fail)' : undefined }}>
               <span>{opLine(o)}</span>
             </div>
           ))}
-          {mode !== 'topic' && !asking && !running && !butler && !turns[turns.length - 1]?.failure && ((!!topic && toneOf(topic) === 'stopped') || turns[turns.length - 1]?.status === 'failed') ? (
+          {mode !== 'topic' && !asking && !running && !butler && !turns[turns.length - 1]?.failure && (Boolean(topicView?.stopped) || isFailedTurn(turns[turns.length - 1]?.status)) ? (
             <p className="t3" role="note" style={{ fontSize: 12, textAlign: 'center', margin: '10px 0' }}>这一轮没有做完。在下面写一句话，会开始下一轮。</p>
           ) : null}
           {/* 问题卡和对话一起出来（T1253）：第 0 帧（hold，只画页头和输入框）它先挂在 DOM 里但不显示，轮次没真取到也不画；
@@ -730,7 +747,7 @@ export const Conversation: React.FC<{
         maxSeq={maxSeq}
         onValue={onText}
         inputRef={input}
-        placeholder={waiting && !butler && topic?.kind !== 'lead' ? '写你的回答' : queued ? queued.placeholder : placeholder}
+        placeholder={waiting && !butler && !isLeadTopic(topic) ? '写你的回答' : queued ? queued.placeholder : placeholder}
         hint={queued?.hint ?? (canQueueAction && desktop ? queueEnterHint() : undefined)}
         wordsFor={answering ? (t: string) => composerWords(form, t) : undefined}
         onSubmit={answering ? answerFromComposer : undefined}

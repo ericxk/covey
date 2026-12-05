@@ -43,7 +43,7 @@ import {
   actionsOf, answersOf, asksOf, backgroundOf, chatOf, checklistOf, configOf, criteriaOf, deliveryOf, failureOf, gapsOf, gistOf, harnessActionsOf, opsOf, ownerSendOf, progressOf,
   projectNotesOf, progressNotesOf, queuedJobsOf, quoteOf, reposOf, revisitOf, sessionOf, starterOf, topicViewOf, wakeOf,
 } from './workbench.shapes';
-import { arr, asRows, jsonRows, missingTable, num, obj, oneLine, safeJson, setHash, str, unescapeHtml, verOf } from './workbench.util';
+import { arr, asRows, jsonRows, missingColumn, missingTable, num, obj, oneLine, safeJson, setHash, str, unescapeHtml, verOf } from './workbench.util';
 
 export interface ProjectRow {
   key: string;
@@ -148,8 +148,9 @@ const RUNNING_DATA = sql.raw(`jsonb_build_object('started_at', w.data->'started_
  * 首屏轻快照（compact=1）实行“瘦身不裁员”：保留全部话题行与侧栏/看板/导航所需轻字段，
  * 普通话题（非管家、非负责人）剥离 repos/session/context 并把 gist 压成一句 essence/goal；
  * 静止普通话题进一步剥离 config/actions/queued_jobs/progress/latest_failure 并将 latest 限到 120 字，打开话题页时由 /turns 补齐。 */
-function snapTopicsSql(preview: number, compact: boolean): ReturnType<typeof sql> {
+function snapTopicsSql(preview: number, compact: boolean, withVer = true): ReturnType<typeof sql> {
   const cap: number = Math.floor(preview);
+  const verCol = withVer ? sql`, t.ver` : sql``;
   const latest = compact
     ? sql.raw(`case when ${QUIET_TOPIC} then left(l.body || '', 120) else left(l.body || '', ${cap}) end`)
     : sql.raw(`left(l.body || '', ${cap})`);
@@ -183,7 +184,7 @@ function snapTopicsSql(preview: number, compact: boolean): ReturnType<typeof sql
   const session = compact
     ? sql.raw(`case when ${ORDINARY_TOPIC} then null else t.data->'session' end`)
     : sql.raw(`t.data->'session'`);
-  return sql`select t.key, t.number, t.title, t.project_key, t.state, t.unseen, t.updated_at, t.ver,
+  return sql`select t.key, t.number, t.title, t.project_key, t.state, t.unseen, t.updated_at${verCol},
   coalesce(nullif(t.data->>'kind', ''), 'topic') as kind, t.data->>'harness' as harness, t.data->>'model' as model,
   t.data->>'model_name' as model_name, ${latest} as latest, l.role as latest_role, l.status as latest_status, l.lkey as latest_key, l.ljob as latest_job, ${latestFailure} as latest_failure,
   t.data->>'round' as round,
@@ -225,7 +226,8 @@ const QUIET_TOPIC = `(${ORDINARY_TOPIC}
   and coalesce(t.data->>'tone', '') not in ('running', 'stuck', 'waiting', 'queued', 'stopped')
   and coalesce(t.data->>'board', '') not in ('wait', 'act', 'run', 'stop')
   and coalesce(t.data->'progress'->>'waiting', '') = '')`;
-const SNAP_TOPICS = snapTopicsSql(600, false);
+const SNAP_TOPICS = snapTopicsSql(600, false, true);
+const SNAP_TOPICS_LEGACY = snapTopicsSql(600, false, false);
 
 /** 删除墓碑安全增量窗口（6 天，严格短于服务端 7 天保留期）；超过该窗口的 since 自动回退为全量轻快照 */
 export const TOMBSTONE_SAFE_MS = 6 * 86400 * 1000;
@@ -412,6 +414,7 @@ function settingsData(v: unknown): Record<string, unknown> | null {
 }
 
 const TURN_COLS = sql`key, seq, role, status, body, data, ver`;
+const TURN_COLS_LEGACY = sql`key, seq, role, status, body, data`;
 
 interface TombstoneWireRow {
   type: string;
@@ -540,9 +543,13 @@ export function snapTopic(r: SnapTopicRow): SnapshotTopic {
 
 /** 快照和话题轮次的读：门面类（workbench.query.service.ts）转过来 */
 export class SnapshotReads {
+  private readonly db: Executes;
   private noTombstoneTable = false;
+  private noVerColumn = false;
 
-  constructor(private readonly db: Executes) {}
+  constructor(db: Executes) {
+    this.db = db;
+  }
 
   /**
    * 侧栏、看板、专项页的列表都从这里来：一条 SQL（T1082 二期：以前是先读版本、再并行 6 条，在平台 7 条连接的池子里一次占 6 条），
@@ -585,11 +592,19 @@ export class SnapshotReads {
     const agg = (body: ReturnType<typeof sql>, order: string): ReturnType<typeof sql> =>
       sql`(select coalesce(json_agg(x order by ${sql.raw(order)}), '[]'::json) from (${body}) x)`;
     const clientRev: string = wantRev ? String(opts.rev) : '';
-    const runSnap = (withTombstones: boolean): Promise<unknown> => {
-      const deletedCol = since && withTombstones
+    const runSnap = (withTombstones: boolean, withVer: boolean): Promise<unknown> => {
+      const deletedCol = since && withTombstones && withVer
         ? agg(sql`select entity_type as type, entity_key as key, topic_key, ver from sync_tombstones
             where deleted_at > ${since}::timestamptz and entity_type in ('topic', 'project', 'question') and ${gate}`, 'x.ver desc, x.key')
         : sql`'[]'::json`;
+      const projectSql = withVer
+        ? sql`select key, title, status, updated_at, ver, ${projectCols}${counts} from projects where ${gate}`
+        : sql`select key, title, status, updated_at, ${projectCols}${counts} from projects where ${gate}`;
+      const questionSql = withVer
+        ? sql`select key, topic_key, turn_key, state, data, ver, rev, floor(extract(epoch from _updated_at) * 1000)::bigint as touched
+            from questions where state = 'open' and ${gate}`
+        : sql`select key, topic_key, turn_key, state, data, rev, floor(extract(epoch from _updated_at) * 1000)::bigint as touched
+            from questions where state = 'open' and ${gate}`;
       // 一条语句：版本和游标、话题、轻量话题（算计数和 keys）、专项、开着的问题、asks 与删除墓碑。版本对上时其余各段整段跳过
       return this.db.execute(sql`with head as (
           select now() - make_interval(secs => ${CURSOR_OVERLAP_S}) as c, ${REV_SQL} as rev,
@@ -598,25 +613,30 @@ export class SnapshotReads {
           select (${clientRev} <> '' and ${clientRev} = (select rev from head)) as ok
         )
         select (select c from head) as c, (select rev from head) as rev, (select synced from head) as synced, (select ok from hit) as hit,
-          ${agg(sql`${snapTopicsSql(compact ? 160 : 600, compact)} where ${gate}${changed}`, 'x.updated_at desc, x.key')} as topics,
+          ${agg(sql`${snapTopicsSql(compact ? 160 : 600, compact, withVer)} where ${gate}${changed}`, 'x.updated_at desc, x.key')} as topics,
           ${since
             ? sql`(select coalesce(json_agg(json_build_array(key, project_key, state, coalesce(nullif(data->>'kind', ''), 'topic'), data->>'tone', data->>'board', data->'view') order by updated_at desc, key), '[]'::json)
                 from topics where ${gate})`
             : sql`'[]'::json`} as lights,
-          ${agg(sql`select key, title, status, updated_at, ver, ${projectCols}${counts} from projects where ${gate}`, 'x.updated_at desc, x.key')} as projects,
-          ${agg(sql`select key, topic_key, turn_key, state, data, ver, rev, floor(extract(epoch from _updated_at) * 1000)::bigint as touched
-            from questions where state = 'open' and ${gate}`, 'x.key')} as questions,
+          ${agg(projectSql, 'x.updated_at desc, x.key')} as projects,
+          ${agg(questionSql, 'x.key')} as questions,
           (select value from sync_state where name = 'asks' and ${gate}) as asks,
           ${deletedCol} as deleted`);
     };
     let res: unknown;
-    try {
-      res = await runSnap(!this.noTombstoneTable);
-    } catch (e: unknown) {
-      if (since && !this.noTombstoneTable && missingTable(e)) {
-        this.noTombstoneTable = true;
-        res = await runSnap(false);
-      } else {
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        res = await runSnap(!this.noTombstoneTable, !this.noVerColumn);
+        break;
+      } catch (e: unknown) {
+        if (attempt < 2 && since && !this.noTombstoneTable && missingTable(e)) {
+          this.noTombstoneTable = true;
+          continue;
+        }
+        if (attempt < 2 && !this.noVerColumn && missingColumn(e)) {
+          this.noVerColumn = true;
+          continue;
+        }
         throw e;
       }
     }
@@ -743,19 +763,41 @@ export class SnapshotReads {
     const limit: number = Math.min(Math.max(Math.floor(page.limit ?? TURNS_LIMIT_MAX), 1), TURNS_LIMIT_MAX);
     const before: number | null = after === null && typeof page.before === 'number' && Number.isInteger(page.before) && page.before >= 0 && page.before <= 2147483647 ? page.before : null;
     const older = before === null ? sql`` : sql` and seq < ${before}`;
-    const [cursorRes, headRes, turnRes, qRes, outbox] = await Promise.all([
-      this.db.execute(sql`select now() - make_interval(secs => ${CURSOR_OVERLAP_S}) as c`),
-      this.db.execute(sql`${SNAP_TOPICS} where t.key = ${key}`),
-      after === null
-        ? this.db.execute(sql`select ${TURN_COLS} from turns where topic_key = ${key} and seq in (
-              select distinct seq from turns where topic_key = ${key}${older} order by seq desc limit ${limit + 1})
-            order by seq asc, key asc`)
-        : this.db.execute(sql`select ${TURN_COLS} from turns where topic_key = ${key}
-            and (seq > ${after} or status = 'running'${changed}) order by seq asc limit 500`),
-      this.db.execute(sql`select key, topic_key, turn_key, state, data, ver from questions
-        where topic_key = ${key} and (state = 'open' or data->>'restorable' = 'true') order by _created_at desc limit 1`),
-      outboxOf(this.db, 'topic_key', key, 20),
-    ]);
+    const runCore = (withVer: boolean): Promise<[unknown, unknown, unknown, unknown, Awaited<ReturnType<typeof outboxOf>>]> => {
+      const turnCols = withVer ? TURN_COLS : TURN_COLS_LEGACY;
+      const qSql = withVer
+        ? sql`select key, topic_key, turn_key, state, data, ver from questions
+            where topic_key = ${key} and (state = 'open' or data->>'restorable' = 'true') order by _created_at desc limit 1`
+        : sql`select key, topic_key, turn_key, state, data from questions
+            where topic_key = ${key} and (state = 'open' or data->>'restorable' = 'true') order by _created_at desc limit 1`;
+      return Promise.all([
+        this.db.execute(sql`select now() - make_interval(secs => ${CURSOR_OVERLAP_S}) as c`),
+        this.db.execute(sql`${withVer ? SNAP_TOPICS : SNAP_TOPICS_LEGACY} where t.key = ${key}`),
+        after === null
+          ? this.db.execute(sql`select ${turnCols} from turns where topic_key = ${key} and seq in (
+                select distinct seq from turns where topic_key = ${key}${older} order by seq desc limit ${limit + 1})
+              order by seq asc, key asc`)
+          : this.db.execute(sql`select ${turnCols} from turns where topic_key = ${key}
+              and (seq > ${after} or status = 'running'${changed}) order by seq asc limit 500`),
+        this.db.execute(qSql),
+        outboxOf(this.db, 'topic_key', key, 20),
+      ]);
+    };
+    let cursorRes: unknown;
+    let headRes: unknown;
+    let turnRes: unknown;
+    let qRes: unknown;
+    let outbox: Awaited<ReturnType<typeof outboxOf>>;
+    try {
+      [cursorRes, headRes, turnRes, qRes, outbox] = await runCore(!this.noVerColumn);
+    } catch (e: unknown) {
+      if (!this.noVerColumn && missingColumn(e)) {
+        this.noVerColumn = true;
+        [cursorRes, headRes, turnRes, qRes, outbox] = await runCore(false);
+      } else {
+        throw e;
+      }
+    }
     const head: SnapTopicRow | undefined = asRows<SnapTopicRow>(headRes)[0];
     if (!head) throw new NotFoundException('没有这个话题');
     const [extraRes, collabs, delRes] = await Promise.all([
@@ -766,13 +808,17 @@ export class SnapshotReads {
         where (integrator = ${key} or data->'helpers' @> jsonb_build_array(${key}::text))
           ${after === null ? sql`` : sql`and (state = 'open' or _updated_at > now() - interval '2 hours')`}
         order by updated_at desc limit 20`)),
-      after !== null && since && !this.noTombstoneTable
+      after !== null && since && !this.noTombstoneTable && !this.noVerColumn
         ? this.db.execute(sql`select entity_type as type, entity_key as key, topic_key, ver from sync_tombstones
             where topic_key = ${key} and deleted_at > ${since}::timestamptz and entity_type in ('turn', 'question')
             order by ver desc, entity_key asc limit 200`)
             .catch((e: unknown) => {
               if (missingTable(e)) {
                 this.noTombstoneTable = true;
+                return [];
+              }
+              if (missingColumn(e)) {
+                this.noVerColumn = true;
                 return [];
               }
               throw e;

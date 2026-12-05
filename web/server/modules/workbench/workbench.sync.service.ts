@@ -19,7 +19,7 @@ import {
   type SyncUpsertRequest,
   type SyncUpsertResponse,
 } from '@shared/api.interface';
-import { arr, asRows, clipBody, lastOfEach, missingTable, num, obj, str, touchesSnapshot, verOf } from './workbench.util';
+import { arr, asRows, clipBody, lastOfEach, missingColumn, missingTable, num, obj, str, touchesSnapshot, verOf } from './workbench.util';
 import { readRev } from './workbench.rev';
 import { wake, waitFor } from './workbench.wake';
 
@@ -86,6 +86,8 @@ export class WorkbenchSyncService {
   private noCollabTable = false;
   /** 还没建 sync_tombstones 表时只记一次（删除照常执行，墓碑写入与清理降级跳过） */
   private noTombstoneTable = false;
+  /** 老库还没加 ver 列（42703）时只记一次（自动退回按 rev 写入、裁剪与删除，不整站 500） */
+  private noVerColumn = false;
   /** 妙搭模式没有登录表，第一次发现后不再查 */
   private noLoginTable = false;
   /** 整批写（jsonb_to_recordset）在这个库上用不了（语法、函数不认）时不再试，逐条写 */
@@ -169,31 +171,40 @@ export class WorkbenchSyncService {
     return { n, snap };
   }
 
+  private markNoVerColumn(): void {
+    if (!this.noVerColumn) {
+      this.logger.warn('库里缺少 ver 列（42703）：写入、裁剪与删除自动退回按 rev 兼容模式，请执行迁移脚本');
+    }
+    this.noVerColumn = true;
+  }
+
   /** 一类条目整批写；不行退回逐条（4 条一组并行，同以前） */
   private async writeGroup(type: SyncType, list: SyncItem[]): Promise<number> {
     if (!this.noBatch) {
-      try {
-        return await this.batchWrite(type, list);
-      } catch (e) {
-        if (type === 'collab' && missingTable(e)) {
-          if (!this.noCollabTable) this.logger.warn('collabs 表还没建：协作条目先跳过（见 collabs.sql）');
-          this.noCollabTable = true;
-          return 0;
-        }
-        if (!this.noTombstoneTable && missingTable(e)) {
-          this.noTombstoneTable = true;
-          this.logger.warn('sync_tombstones 表还没建：写入暂跳过墓碑防复活检查（请执行迁移脚本）');
-          try {
-            return await this.batchWrite(type, list);
-          } catch (retryErr) {
-            if (retryErr instanceof HttpException) throw retryErr;
-            this.logger.warn(`重试整批写 ${type} 仍出错，这一类改逐条写`);
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        try {
+          return await this.batchWrite(type, list);
+        } catch (e) {
+          if (type === 'collab' && missingTable(e)) {
+            if (!this.noCollabTable) this.logger.warn('collabs 表还没建：协作条目先跳过（见 collabs.sql）');
+            this.noCollabTable = true;
+            return 0;
           }
+          if (!this.noTombstoneTable && missingTable(e)) {
+            this.noTombstoneTable = true;
+            this.logger.warn('sync_tombstones 表还没建：写入暂跳过墓碑防复活检查（请执行迁移脚本）');
+            continue;
+          }
+          if (!this.noVerColumn && missingColumn(e)) {
+            this.markNoVerColumn();
+            continue;
+          }
+          if (e instanceof HttpException) throw e;
+          const code: string = String((e as { code?: unknown; cause?: { code?: unknown } })?.code ?? (e as { cause?: { code?: unknown } })?.cause?.code ?? '');
+          if (code === '42883' || code === '42601' || code === '0A000') this.noBatch = true;
+          this.logger.warn(`整批写 ${type} ${list.length} 条出错（${code || (e as Error)?.message || e}），这一类改逐条写`);
+          break;
         }
-        if (e instanceof HttpException) throw e;
-        const code: string = String((e as { code?: unknown; cause?: { code?: unknown } })?.code ?? (e as { cause?: { code?: unknown } })?.cause?.code ?? '');
-        if (code === '42883' || code === '42601' || code === '0A000') this.noBatch = true;
-        this.logger.warn(`整批写 ${type} ${list.length} 条出错（${code || (e as Error)?.message || e}），这一类改逐条写`);
       }
     }
     let n = 0;
@@ -206,22 +217,109 @@ export class WorkbenchSyncService {
 
   /** 整批写一类：一条 SQL，返回写进去的行数。列和逐条写（upsertOne）一一对应。
    *  写入守卫：单调版本 excluded.ver > <table>.ver 且内容 rev 变化才落库；
+   *  内容 rev 相同但 ver 更大时仅推进 ver = greatest(t.ver, excluded.ver)（不动 _updated_at、不计入 upserted），防止 A-B-A 晚到旧态回退；
+   *  老库缺少 ver 列时（this.noVerColumn）平滑退回纯 rev 写入。
    *  compat: old Bridge without ver (excluded.ver = 0) falls back to rev comparison; retire after v76 rollout (docs/compat.md). */
   private async batchWrite(type: SyncType, list: SyncItem[]): Promise<number> {
     const rows = (pick: (it: SyncItem, d: Record<string, unknown>, ver: number) => Record<string, unknown>): string =>
       JSON.stringify(list.map((it: SyncItem) => pick(it, obj(it.data), verOf(it.ver))));
     const alive = (entity: SyncType): ReturnType<typeof sql> => (
-      this.noTombstoneTable
+      this.noTombstoneTable || this.noVerColumn
         ? sql``
         : sql` where not exists (select 1 from sync_tombstones tb where tb.entity_type = ${entity} and tb.entity_key = x.key and x.ver > 0 and tb.ver >= x.ver)`
     );
     let written: WrittenRow[];
+    if (this.noVerColumn) {
+      switch (type) {
+        case 'project':
+          written = await this.writeReturning(sql`insert into projects(key, title, status, rev, data, updated_at)
+            select x.key, x.title, x.status, x.rev, x.data, x.updated_at
+            from jsonb_to_recordset(${rows((it, d) => ({ key: it.key, title: str(d.title), status: str(d.status, '在做'), rev: str(it.rev), data: d, updated_at: num(d.updated_at) }))}::jsonb)
+              as x(key text, title text, status text, rev text, data jsonb, updated_at double precision)
+            order by x.key
+            on conflict (key) do update set title = excluded.title, status = excluded.status,
+              rev = excluded.rev, data = excluded.data, updated_at = excluded.updated_at, _updated_at = now()
+            where (projects.rev <> excluded.rev or excluded.rev = '')
+            returning key, 0 as ver`);
+          break;
+        case 'topic':
+          written = await this.writeReturning(sql`insert into topics(key, project_key, number, title, state, unseen, rev, data, updated_at)
+            select x.key, x.project_key, x.number, x.title, x.state, x.unseen, x.rev, x.data, x.updated_at
+            from jsonb_to_recordset(${rows((it, d) => ({
+              key: it.key, project_key: str(d.project_key) || null, number: typeof d.number === 'number' ? d.number : null, title: str(d.title),
+              state: str(d.state, '空闲'), unseen: d.unseen === true, rev: str(it.rev), data: d, updated_at: num(d.updated_at),
+            }))}::jsonb)
+              as x(key text, project_key text, number integer, title text, state text, unseen boolean, rev text, data jsonb, updated_at double precision)
+            order by x.key
+            on conflict (key) do update set project_key = excluded.project_key, number = excluded.number,
+              title = excluded.title, state = excluded.state, unseen = excluded.unseen, rev = excluded.rev,
+              data = excluded.data, updated_at = excluded.updated_at, _updated_at = now()
+            where (topics.rev <> excluded.rev or excluded.rev = '')
+            returning key, 0 as ver`);
+          break;
+        case 'turn':
+          written = await this.writeReturning(sql`insert into turns(key, topic_key, seq, role, status, body, rev, data)
+            select x.key, x.topic_key, x.seq, x.role, x.status, x.body, x.rev, x.data
+            from jsonb_to_recordset(${rows((it, d) => ({
+              key: it.key, topic_key: str(d.topic_key), seq: num(d.seq), role: str(d.role, 'agent'), status: str(d.status, 'done'),
+              body: clipBody(str(d.body)), rev: str(it.rev), data: { ...d, body: undefined },
+            }))}::jsonb)
+              as x(key text, topic_key text, seq integer, role text, status text, body text, rev text, data jsonb)
+            order by x.key
+            on conflict (key) do update set topic_key = excluded.topic_key, seq = excluded.seq,
+              role = excluded.role, status = excluded.status, body = excluded.body, rev = excluded.rev,
+              data = excluded.data, _updated_at = now()
+            where (turns.rev <> excluded.rev or excluded.rev = '')
+            returning key, 0 as ver`);
+          break;
+        case 'question':
+          written = await this.writeReturning(sql`insert into questions(key, topic_key, turn_key, state, rev, data)
+            select x.key, x.topic_key, x.turn_key, x.state, x.rev, x.data
+            from jsonb_to_recordset(${rows((it, d) => ({
+              key: it.key, topic_key: str(d.topic_key), turn_key: str(d.turn_key) || null, state: str(d.state, 'open'), rev: str(it.rev), data: d,
+            }))}::jsonb)
+              as x(key text, topic_key text, turn_key text, state text, rev text, data jsonb)
+            order by x.key
+            on conflict (key) do update set topic_key = excluded.topic_key, turn_key = excluded.turn_key,
+              state = excluded.state, rev = excluded.rev, data = excluded.data, _updated_at = now()
+            where (questions.rev <> excluded.rev or excluded.rev = '')
+            returning key, 0 as ver`);
+          break;
+        case 'collab':
+          if (this.noCollabTable) return 0;
+          written = await this.writeReturning(sql`insert into collabs(key, integrator, state, rev, data, updated_at)
+            select x.key, x.integrator, x.state, x.rev, x.data, x.updated_at
+            from jsonb_to_recordset(${rows((it, d) => ({
+              key: it.key, integrator: str(d.integrator), state: str(d.state, 'open'), rev: str(it.rev), data: d, updated_at: num(d.updated_at),
+            }))}::jsonb)
+              as x(key text, integrator text, state text, rev text, data jsonb, updated_at double precision)
+            order by x.key
+            on conflict (key) do update set integrator = excluded.integrator, state = excluded.state, rev = excluded.rev,
+              data = excluded.data, updated_at = excluded.updated_at, _updated_at = now()
+            where (collabs.rev <> excluded.rev or excluded.rev = '')
+            returning key, 0 as ver`);
+          break;
+        default:
+          throw new Error(`不整批写 ${type}`);
+      }
+      return written.length;
+    }
     switch (type) {
       case 'project':
-        written = await this.writeReturning(sql`insert into projects(key, title, status, rev, ver, data, updated_at)
+        written = await this.writeReturning(sql`with src as (
+            select x.key, x.title, x.status, x.rev, x.ver, x.data, x.updated_at
+            from jsonb_to_recordset(${rows((it, d, ver) => ({ key: it.key, title: str(d.title), status: str(d.status, '在做'), rev: str(it.rev), ver, data: d, updated_at: num(d.updated_at) }))}::jsonb)
+              as x(key text, title text, status text, rev text, ver bigint, data jsonb, updated_at double precision)${alive('project')}
+          ), bumped as (
+            update projects t set ver = greatest(t.ver, x.ver)
+            from src x
+            where t.key = x.key and x.ver > t.ver and x.rev <> '' and t.rev = x.rev
+            returning t.key
+          )
+          insert into projects(key, title, status, rev, ver, data, updated_at)
           select x.key, x.title, x.status, x.rev, x.ver, x.data, x.updated_at
-          from jsonb_to_recordset(${rows((it, d, ver) => ({ key: it.key, title: str(d.title), status: str(d.status, '在做'), rev: str(it.rev), ver, data: d, updated_at: num(d.updated_at) }))}::jsonb)
-            as x(key text, title text, status text, rev text, ver bigint, data jsonb, updated_at double precision)${alive('project')}
+          from src x
+          where not exists (select 1 from bumped b where b.key = x.key)
           order by x.key
           on conflict (key) do update set title = excluded.title, status = excluded.status,
             rev = excluded.rev, ver = greatest(projects.ver, excluded.ver), data = excluded.data,
@@ -231,13 +329,23 @@ export class WorkbenchSyncService {
           returning key, ver`);
         break;
       case 'topic':
-        written = await this.writeReturning(sql`insert into topics(key, project_key, number, title, state, unseen, rev, ver, data, updated_at)
+        written = await this.writeReturning(sql`with src as (
+            select x.key, x.project_key, x.number, x.title, x.state, x.unseen, x.rev, x.ver, x.data, x.updated_at
+            from jsonb_to_recordset(${rows((it, d, ver) => ({
+              key: it.key, project_key: str(d.project_key) || null, number: typeof d.number === 'number' ? d.number : null, title: str(d.title),
+              state: str(d.state, '空闲'), unseen: d.unseen === true, rev: str(it.rev), ver, data: d, updated_at: num(d.updated_at),
+            }))}::jsonb)
+              as x(key text, project_key text, number integer, title text, state text, unseen boolean, rev text, ver bigint, data jsonb, updated_at double precision)${alive('topic')}
+          ), bumped as (
+            update topics t set ver = greatest(t.ver, x.ver)
+            from src x
+            where t.key = x.key and x.ver > t.ver and x.rev <> '' and t.rev = x.rev
+            returning t.key
+          )
+          insert into topics(key, project_key, number, title, state, unseen, rev, ver, data, updated_at)
           select x.key, x.project_key, x.number, x.title, x.state, x.unseen, x.rev, x.ver, x.data, x.updated_at
-          from jsonb_to_recordset(${rows((it, d, ver) => ({
-            key: it.key, project_key: str(d.project_key) || null, number: typeof d.number === 'number' ? d.number : null, title: str(d.title),
-            state: str(d.state, '空闲'), unseen: d.unseen === true, rev: str(it.rev), ver, data: d, updated_at: num(d.updated_at),
-          }))}::jsonb)
-            as x(key text, project_key text, number integer, title text, state text, unseen boolean, rev text, ver bigint, data jsonb, updated_at double precision)${alive('topic')}
+          from src x
+          where not exists (select 1 from bumped b where b.key = x.key)
           order by x.key
           on conflict (key) do update set project_key = excluded.project_key, number = excluded.number,
             title = excluded.title, state = excluded.state, unseen = excluded.unseen, rev = excluded.rev,
@@ -247,13 +355,23 @@ export class WorkbenchSyncService {
           returning key, ver`);
         break;
       case 'turn':
-        written = await this.writeReturning(sql`insert into turns(key, topic_key, seq, role, status, body, rev, ver, data)
+        written = await this.writeReturning(sql`with src as (
+            select x.key, x.topic_key, x.seq, x.role, x.status, x.body, x.rev, x.ver, x.data
+            from jsonb_to_recordset(${rows((it, d, ver) => ({
+              key: it.key, topic_key: str(d.topic_key), seq: num(d.seq), role: str(d.role, 'agent'), status: str(d.status, 'done'),
+              body: clipBody(str(d.body)), rev: str(it.rev), ver, data: { ...d, body: undefined },
+            }))}::jsonb)
+              as x(key text, topic_key text, seq integer, role text, status text, body text, rev text, ver bigint, data jsonb)${alive('turn')}
+          ), bumped as (
+            update turns t set ver = greatest(t.ver, x.ver)
+            from src x
+            where t.key = x.key and x.ver > t.ver and x.rev <> '' and t.rev = x.rev
+            returning t.key
+          )
+          insert into turns(key, topic_key, seq, role, status, body, rev, ver, data)
           select x.key, x.topic_key, x.seq, x.role, x.status, x.body, x.rev, x.ver, x.data
-          from jsonb_to_recordset(${rows((it, d, ver) => ({
-            key: it.key, topic_key: str(d.topic_key), seq: num(d.seq), role: str(d.role, 'agent'), status: str(d.status, 'done'),
-            body: clipBody(str(d.body)), rev: str(it.rev), ver, data: { ...d, body: undefined },
-          }))}::jsonb)
-            as x(key text, topic_key text, seq integer, role text, status text, body text, rev text, ver bigint, data jsonb)${alive('turn')}
+          from src x
+          where not exists (select 1 from bumped b where b.key = x.key)
           order by x.key
           on conflict (key) do update set topic_key = excluded.topic_key, seq = excluded.seq,
             role = excluded.role, status = excluded.status, body = excluded.body, rev = excluded.rev,
@@ -263,12 +381,22 @@ export class WorkbenchSyncService {
           returning key, ver`);
         break;
       case 'question':
-        written = await this.writeReturning(sql`insert into questions(key, topic_key, turn_key, state, rev, ver, data)
+        written = await this.writeReturning(sql`with src as (
+            select x.key, x.topic_key, x.turn_key, x.state, x.rev, x.ver, x.data
+            from jsonb_to_recordset(${rows((it, d, ver) => ({
+              key: it.key, topic_key: str(d.topic_key), turn_key: str(d.turn_key) || null, state: str(d.state, 'open'), rev: str(it.rev), ver, data: d,
+            }))}::jsonb)
+              as x(key text, topic_key text, turn_key text, state text, rev text, ver bigint, data jsonb)${alive('question')}
+          ), bumped as (
+            update questions t set ver = greatest(t.ver, x.ver)
+            from src x
+            where t.key = x.key and x.ver > t.ver and x.rev <> '' and t.rev = x.rev
+            returning t.key
+          )
+          insert into questions(key, topic_key, turn_key, state, rev, ver, data)
           select x.key, x.topic_key, x.turn_key, x.state, x.rev, x.ver, x.data
-          from jsonb_to_recordset(${rows((it, d, ver) => ({
-            key: it.key, topic_key: str(d.topic_key), turn_key: str(d.turn_key) || null, state: str(d.state, 'open'), rev: str(it.rev), ver, data: d,
-          }))}::jsonb)
-            as x(key text, topic_key text, turn_key text, state text, rev text, ver bigint, data jsonb)${alive('question')}
+          from src x
+          where not exists (select 1 from bumped b where b.key = x.key)
           order by x.key
           on conflict (key) do update set topic_key = excluded.topic_key, turn_key = excluded.turn_key,
             state = excluded.state, rev = excluded.rev, ver = greatest(questions.ver, excluded.ver),
@@ -279,12 +407,22 @@ export class WorkbenchSyncService {
         break;
       case 'collab':
         if (this.noCollabTable) return 0;
-        written = await this.writeReturning(sql`insert into collabs(key, integrator, state, rev, ver, data, updated_at)
+        written = await this.writeReturning(sql`with src as (
+            select x.key, x.integrator, x.state, x.rev, x.ver, x.data, x.updated_at
+            from jsonb_to_recordset(${rows((it, d, ver) => ({
+              key: it.key, integrator: str(d.integrator), state: str(d.state, 'open'), rev: str(it.rev), ver, data: d, updated_at: num(d.updated_at),
+            }))}::jsonb)
+              as x(key text, integrator text, state text, rev text, ver bigint, data jsonb, updated_at double precision)
+          ), bumped as (
+            update collabs t set ver = greatest(t.ver, x.ver)
+            from src x
+            where t.key = x.key and x.ver > t.ver and x.rev <> '' and t.rev = x.rev
+            returning t.key
+          )
+          insert into collabs(key, integrator, state, rev, ver, data, updated_at)
           select x.key, x.integrator, x.state, x.rev, x.ver, x.data, x.updated_at
-          from jsonb_to_recordset(${rows((it, d, ver) => ({
-            key: it.key, integrator: str(d.integrator), state: str(d.state, 'open'), rev: str(it.rev), ver, data: d, updated_at: num(d.updated_at),
-          }))}::jsonb)
-            as x(key text, integrator text, state text, rev text, ver bigint, data jsonb, updated_at double precision)
+          from src x
+          where not exists (select 1 from bumped b where b.key = x.key)
           order by x.key
           on conflict (key) do update set integrator = excluded.integrator, state = excluded.state, rev = excluded.rev,
             ver = greatest(collabs.ver, excluded.ver), data = excluded.data, updated_at = excluded.updated_at, _updated_at = now()
@@ -302,6 +440,7 @@ export class WorkbenchSyncService {
   /**
    * 话题带 last_seq 时删除 seq 更大的推丢旧轮次，并同步写入删除墓碑；
    * 单调版本保护：旧批话题晚到（x.ver < topics.ver 或 x.ver < turns.ver）绝不误删新一轮（compat: x.ver = 0 按旧逻辑执行）。
+   * 老库缺少 ver 列时平滑退回不带 ver 条件的裁剪。
    */
   private async trimTurns(topics: SyncItem[]): Promise<number> {
     const byKey = new Map<string, { key: string; last_seq: number; ver: number }>();
@@ -315,38 +454,68 @@ export class WorkbenchSyncService {
     }
     const trims = [...byKey.values()];
     if (!trims.length) return 0;
+    const runBatch = (): Promise<unknown> => (
+      this.noVerColumn
+        ? this.db.execute(sql`delete from turns u
+            using jsonb_to_recordset(${JSON.stringify(trims)}::jsonb) as x(key text, last_seq integer, ver bigint)
+            where u.topic_key = x.key and u.seq > x.last_seq
+            returning 'turn'::text as entity_type, u.key as entity_key, u.topic_key, x.ver as ver`)
+        : this.db.execute(sql`delete from turns u
+            using (
+              select x.key, x.last_seq, x.ver, coalesce(t.ver, 0) as tver
+              from jsonb_to_recordset(${JSON.stringify(trims)}::jsonb) as x(key text, last_seq integer, ver bigint)
+              left join topics t on t.key = x.key
+            ) q
+            where u.topic_key = q.key
+              and u.seq > q.last_seq
+              and (q.ver = 0 or (q.tver <= q.ver and u.ver <= q.ver))
+            returning 'turn'::text as entity_type, u.key as entity_key, u.topic_key, greatest(u.ver, q.ver) as ver`)
+    );
     let removed: TombstoneRow[] = [];
     if (!this.noBatch) {
-      try {
-        const res = await this.db.execute(sql`delete from turns u
-          using (
-            select x.key, x.last_seq, x.ver, coalesce(t.ver, 0) as tver
-            from jsonb_to_recordset(${JSON.stringify(trims)}::jsonb) as x(key text, last_seq integer, ver bigint)
-            left join topics t on t.key = x.key
-          ) q
-          where u.topic_key = q.key
-            and u.seq > q.last_seq
-            and (q.ver = 0 or (q.tver <= q.ver and u.ver <= q.ver))
-          returning 'turn'::text as entity_type, u.key as entity_key, u.topic_key, greatest(u.ver, q.ver) as ver`);
-        removed = asRows<TombstoneRow>(res);
-        if (removed.length) await this.recordTombstones(removed);
-        return removed.length;
-      } catch (e) {
-        if (e instanceof HttpException) throw e;
-        this.logger.warn(`整批删旧轮次出错（${(e as Error)?.message || e}），改逐个话题删`);
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        try {
+          const res = await runBatch();
+          removed = asRows<TombstoneRow>(res);
+          if (removed.length) await this.recordTombstones(removed);
+          return removed.length;
+        } catch (e) {
+          if (!this.noVerColumn && missingColumn(e)) {
+            this.markNoVerColumn();
+            continue;
+          }
+          if (e instanceof HttpException) throw e;
+          this.logger.warn(`整批删旧轮次出错（${(e as Error)?.message || e}），改逐个话题删`);
+          break;
+        }
       }
     }
     for (const t of trims) {
       const v = sqlBigInt(t.ver);
-      const res = await this.db.execute(sql`delete from turns u
-        where u.topic_key = ${t.key}
-          and u.seq > ${t.last_seq}
-          and (${v} = 0 or (
-            coalesce((select ver from topics where key = ${t.key}), 0) <= ${v}
-            and u.ver <= ${v}
-          ))
-        returning 'turn'::text as entity_type, u.key as entity_key, u.topic_key, greatest(u.ver, ${v}) as ver`);
-      removed.push(...asRows<TombstoneRow>(res));
+      const runOne = (): Promise<unknown> => (
+        this.noVerColumn
+          ? this.db.execute(sql`delete from turns u
+              where u.topic_key = ${t.key} and u.seq > ${t.last_seq}
+              returning 'turn'::text as entity_type, u.key as entity_key, u.topic_key, ${v} as ver`)
+          : this.db.execute(sql`delete from turns u
+              where u.topic_key = ${t.key}
+                and u.seq > ${t.last_seq}
+                and (${v} = 0 or (
+                  coalesce((select ver from topics where key = ${t.key}), 0) <= ${v}
+                  and u.ver <= ${v}
+                ))
+              returning 'turn'::text as entity_type, u.key as entity_key, u.topic_key, greatest(u.ver, ${v}) as ver`)
+      );
+      try {
+        removed.push(...asRows<TombstoneRow>(await runOne()));
+      } catch (e) {
+        if (!this.noVerColumn && missingColumn(e)) {
+          this.markNoVerColumn();
+          removed.push(...asRows<TombstoneRow>(await runOne()));
+        } else {
+          throw e;
+        }
+      }
     }
     if (removed.length) await this.recordTombstones(removed);
     return removed.length;
@@ -357,83 +526,184 @@ export class WorkbenchSyncService {
     const d: Record<string, unknown> = obj(it.data);
     const rev: string = str(it.rev);
     const ver: number = verOf(it.ver);
+    if (it.type === 'settings') return this.writeSettings(it.key, rev, ver, d);
+    if (it.type === 'login') return this.loginDecide(it.key, str(d.decision));
     const verSql = sqlBigInt(ver);
     const json: string = JSON.stringify(d);
-    const aliveOne = (entity: SyncType): ReturnType<typeof sql> => (
-      this.noTombstoneTable || ver <= 0
-        ? sql``
-        : sql` where not exists (select 1 from sync_tombstones tb where tb.entity_type = ${entity} and tb.entity_key = ${it.key} and tb.ver >= ${verSql})`
-    );
-    let written: WrittenRow[] = [];
-    switch (it.type) {
-      case 'project':
-        written = await this.writeReturning(sql`insert into projects(key, title, status, rev, ver, data, updated_at)
-          select ${it.key}, ${str(d.title)}, ${str(d.status, '在做')}, ${rev}, ${verSql}, ${json}::jsonb, ${num(d.updated_at)}${aliveOne('project')}
-          on conflict (key) do update set title = excluded.title, status = excluded.status,
-            rev = excluded.rev, ver = greatest(projects.ver, excluded.ver), data = excluded.data,
-            updated_at = excluded.updated_at, _updated_at = now()
-          where (excluded.ver = 0 or excluded.ver > projects.ver)
-            and (projects.rev <> excluded.rev or excluded.rev = '')
-          returning key, ver`);
-        break;
-      case 'topic':
-        // last_seq 的旧轮次已由 trimTurns 删过
-        written = await this.writeReturning(sql`insert into topics(key, project_key, number, title, state, unseen, rev, ver, data, updated_at)
-          select ${it.key}, ${str(d.project_key) || null}, ${typeof d.number === 'number' ? d.number : null},
-            ${str(d.title)}, ${str(d.state, '空闲')}, ${d.unseen === true}, ${rev}, ${verSql}, ${json}::jsonb, ${num(d.updated_at)}${aliveOne('topic')}
-          on conflict (key) do update set project_key = excluded.project_key, number = excluded.number,
-            title = excluded.title, state = excluded.state, unseen = excluded.unseen, rev = excluded.rev,
-            ver = greatest(topics.ver, excluded.ver), data = excluded.data, updated_at = excluded.updated_at, _updated_at = now()
-          where (excluded.ver = 0 or excluded.ver > topics.ver)
-            and (topics.rev <> excluded.rev or excluded.rev = '')
-          returning key, ver`);
-        break;
-      case 'turn': {
-        const body: string = clipBody(str(d.body));
-        const rest: string = JSON.stringify({ ...d, body: undefined });
-        written = await this.writeReturning(sql`insert into turns(key, topic_key, seq, role, status, body, rev, ver, data)
-          select ${it.key}, ${str(d.topic_key)}, ${num(d.seq)}, ${str(d.role, 'agent')},
-            ${str(d.status, 'done')}, ${body}, ${rev}, ${verSql}, ${rest}::jsonb${aliveOne('turn')}
-          on conflict (key) do update set topic_key = excluded.topic_key, seq = excluded.seq,
-            role = excluded.role, status = excluded.status, body = excluded.body, rev = excluded.rev,
-            ver = greatest(turns.ver, excluded.ver), data = excluded.data, _updated_at = now()
-          where (excluded.ver = 0 or excluded.ver > turns.ver)
-            and (turns.rev <> excluded.rev or excluded.rev = '')
-          returning key, ver`);
-        break;
+    const runOnce = async (): Promise<number> => {
+      if (this.noVerColumn) {
+        let written: WrittenRow[] = [];
+        switch (it.type) {
+          case 'project':
+            written = await this.writeReturning(sql`insert into projects(key, title, status, rev, data, updated_at)
+              values (${it.key}, ${str(d.title)}, ${str(d.status, '在做')}, ${rev}, ${json}::jsonb, ${num(d.updated_at)})
+              on conflict (key) do update set title = excluded.title, status = excluded.status,
+                rev = excluded.rev, data = excluded.data, updated_at = excluded.updated_at, _updated_at = now()
+              where (projects.rev <> excluded.rev or excluded.rev = '')
+              returning key, 0 as ver`);
+            break;
+          case 'topic':
+            written = await this.writeReturning(sql`insert into topics(key, project_key, number, title, state, unseen, rev, data, updated_at)
+              values (${it.key}, ${str(d.project_key) || null}, ${typeof d.number === 'number' ? d.number : null},
+                ${str(d.title)}, ${str(d.state, '空闲')}, ${d.unseen === true}, ${rev}, ${json}::jsonb, ${num(d.updated_at)})
+              on conflict (key) do update set project_key = excluded.project_key, number = excluded.number,
+                title = excluded.title, state = excluded.state, unseen = excluded.unseen, rev = excluded.rev,
+                data = excluded.data, updated_at = excluded.updated_at, _updated_at = now()
+              where (topics.rev <> excluded.rev or excluded.rev = '')
+              returning key, 0 as ver`);
+            break;
+          case 'turn': {
+            const body: string = clipBody(str(d.body));
+            const rest: string = JSON.stringify({ ...d, body: undefined });
+            written = await this.writeReturning(sql`insert into turns(key, topic_key, seq, role, status, body, rev, data)
+              values (${it.key}, ${str(d.topic_key)}, ${num(d.seq)}, ${str(d.role, 'agent')},
+                ${str(d.status, 'done')}, ${body}, ${rev}, ${rest}::jsonb)
+              on conflict (key) do update set topic_key = excluded.topic_key, seq = excluded.seq,
+                role = excluded.role, status = excluded.status, body = excluded.body, rev = excluded.rev,
+                data = excluded.data, _updated_at = now()
+              where (turns.rev <> excluded.rev or excluded.rev = '')
+              returning key, 0 as ver`);
+            break;
+          }
+          case 'question':
+            written = await this.writeReturning(sql`insert into questions(key, topic_key, turn_key, state, rev, data)
+              values (${it.key}, ${str(d.topic_key)}, ${str(d.turn_key) || null}, ${str(d.state, 'open')}, ${rev}, ${json}::jsonb)
+              on conflict (key) do update set topic_key = excluded.topic_key, turn_key = excluded.turn_key,
+                state = excluded.state, rev = excluded.rev, data = excluded.data, _updated_at = now()
+              where (questions.rev <> excluded.rev or excluded.rev = '')
+              returning key, 0 as ver`);
+            break;
+          case 'collab':
+            return this.collabWrite(sql`insert into collabs(key, integrator, state, rev, data, updated_at)
+              values (${it.key}, ${str(d.integrator)}, ${str(d.state, 'open')}, ${rev}, ${json}::jsonb, ${num(d.updated_at)})
+              on conflict (key) do update set integrator = excluded.integrator, state = excluded.state, rev = excluded.rev,
+                data = excluded.data, updated_at = excluded.updated_at, _updated_at = now()
+              where (collabs.rev <> excluded.rev or excluded.rev = '')
+              returning 1 as n`);
+          default:
+            return 0;
+        }
+        return written.length;
       }
-      case 'question':
-        written = await this.writeReturning(sql`insert into questions(key, topic_key, turn_key, state, rev, ver, data)
-          select ${it.key}, ${str(d.topic_key)}, ${str(d.turn_key) || null}, ${str(d.state, 'open')},
-            ${rev}, ${verSql}, ${json}::jsonb${aliveOne('question')}
-          on conflict (key) do update set topic_key = excluded.topic_key, turn_key = excluded.turn_key,
-            state = excluded.state, rev = excluded.rev, ver = greatest(questions.ver, excluded.ver),
-            data = excluded.data, _updated_at = now()
-          where (excluded.ver = 0 or excluded.ver > questions.ver)
-            and (questions.rev <> excluded.rev or excluded.rev = '')
-          returning key, ver`);
-        break;
-      case 'settings':
-        return this.writeSettings(it.key, rev, ver, d);
-      case 'collab': {
-        // 整条协作存进 data，汇总方和状态另存一列供话题页按参与方检索
-        const n: number = await this.collabWrite(sql`insert into collabs(key, integrator, state, rev, ver, data, updated_at)
-          values (${it.key}, ${str(d.integrator)}, ${str(d.state, 'open')}, ${rev}, ${verSql}, ${json}::jsonb, ${num(d.updated_at)})
-          on conflict (key) do update set integrator = excluded.integrator, state = excluded.state, rev = excluded.rev,
-            ver = greatest(collabs.ver, excluded.ver), data = excluded.data, updated_at = excluded.updated_at, _updated_at = now()
-          where (excluded.ver = 0 or excluded.ver > collabs.ver)
-            and (collabs.rev <> excluded.rev or excluded.rev = '')
-          returning 1 as n`);
-        if (n > 0) await this.clearTombstones('collab', [{ key: it.key, ver }]);
-        return n;
+      const aliveOne = (entity: SyncType): ReturnType<typeof sql> => (
+        this.noTombstoneTable || ver <= 0
+          ? sql``
+          : sql` and not exists (select 1 from sync_tombstones tb where tb.entity_type = ${entity} and tb.entity_key = ${it.key} and tb.ver >= ${verSql})`
+      );
+      let written: WrittenRow[] = [];
+      switch (it.type) {
+        case 'project':
+          written = await this.writeReturning(sql`with bumped as (
+              update projects set ver = greatest(ver, ${verSql})
+              where key = ${it.key} and ${verSql} > ver and ${rev} <> '' and rev = ${rev}
+              returning key
+            )
+            insert into projects(key, title, status, rev, ver, data, updated_at)
+            select ${it.key}, ${str(d.title)}, ${str(d.status, '在做')}, ${rev}, ${verSql}, ${json}::jsonb, ${num(d.updated_at)}
+            where not exists (select 1 from bumped)${aliveOne('project')}
+            on conflict (key) do update set title = excluded.title, status = excluded.status,
+              rev = excluded.rev, ver = greatest(projects.ver, excluded.ver), data = excluded.data,
+              updated_at = excluded.updated_at, _updated_at = now()
+            where (excluded.ver = 0 or excluded.ver > projects.ver)
+              and (projects.rev <> excluded.rev or excluded.rev = '')
+            returning key, ver`);
+          break;
+        case 'topic':
+          // last_seq 的旧轮次已由 trimTurns 删过
+          written = await this.writeReturning(sql`with bumped as (
+              update topics set ver = greatest(ver, ${verSql})
+              where key = ${it.key} and ${verSql} > ver and ${rev} <> '' and rev = ${rev}
+              returning key
+            )
+            insert into topics(key, project_key, number, title, state, unseen, rev, ver, data, updated_at)
+            select ${it.key}, ${str(d.project_key) || null}, ${typeof d.number === 'number' ? d.number : null},
+              ${str(d.title)}, ${str(d.state, '空闲')}, ${d.unseen === true}, ${rev}, ${verSql}, ${json}::jsonb, ${num(d.updated_at)}
+            where not exists (select 1 from bumped)${aliveOne('topic')}
+            on conflict (key) do update set project_key = excluded.project_key, number = excluded.number,
+              title = excluded.title, state = excluded.state, unseen = excluded.unseen, rev = excluded.rev,
+              ver = greatest(topics.ver, excluded.ver), data = excluded.data, updated_at = excluded.updated_at, _updated_at = now()
+            where (excluded.ver = 0 or excluded.ver > topics.ver)
+              and (topics.rev <> excluded.rev or excluded.rev = '')
+            returning key, ver`);
+          break;
+        case 'turn': {
+          const body: string = clipBody(str(d.body));
+          const rest: string = JSON.stringify({ ...d, body: undefined });
+          written = await this.writeReturning(sql`with bumped as (
+              update turns set ver = greatest(ver, ${verSql})
+              where key = ${it.key} and ${verSql} > ver and ${rev} <> '' and rev = ${rev}
+              returning key
+            )
+            insert into turns(key, topic_key, seq, role, status, body, rev, ver, data)
+            select ${it.key}, ${str(d.topic_key)}, ${num(d.seq)}, ${str(d.role, 'agent')},
+              ${str(d.status, 'done')}, ${body}, ${rev}, ${verSql}, ${rest}::jsonb
+            where not exists (select 1 from bumped)${aliveOne('turn')}
+            on conflict (key) do update set topic_key = excluded.topic_key, seq = excluded.seq,
+              role = excluded.role, status = excluded.status, body = excluded.body, rev = excluded.rev,
+              ver = greatest(turns.ver, excluded.ver), data = excluded.data, _updated_at = now()
+            where (excluded.ver = 0 or excluded.ver > turns.ver)
+              and (turns.rev <> excluded.rev or excluded.rev = '')
+            returning key, ver`);
+          break;
+        }
+        case 'question':
+          written = await this.writeReturning(sql`with bumped as (
+              update questions set ver = greatest(ver, ${verSql})
+              where key = ${it.key} and ${verSql} > ver and ${rev} <> '' and rev = ${rev}
+              returning key
+            )
+            insert into questions(key, topic_key, turn_key, state, rev, ver, data)
+            select ${it.key}, ${str(d.topic_key)}, ${str(d.turn_key) || null}, ${str(d.state, 'open')},
+              ${rev}, ${verSql}, ${json}::jsonb
+            where not exists (select 1 from bumped)${aliveOne('question')}
+            on conflict (key) do update set topic_key = excluded.topic_key, turn_key = excluded.turn_key,
+              state = excluded.state, rev = excluded.rev, ver = greatest(questions.ver, excluded.ver),
+              data = excluded.data, _updated_at = now()
+            where (excluded.ver = 0 or excluded.ver > questions.ver)
+              and (questions.rev <> excluded.rev or excluded.rev = '')
+            returning key, ver`);
+          break;
+        case 'collab': {
+          // 整条协作存进 data，汇总方和状态另存一列供话题页按参与方检索
+          const n: number = await this.collabWrite(sql`with bumped as (
+              update collabs set ver = greatest(ver, ${verSql})
+              where key = ${it.key} and ${verSql} > ver and ${rev} <> '' and rev = ${rev}
+              returning key
+            )
+            insert into collabs(key, integrator, state, rev, ver, data, updated_at)
+            select ${it.key}, ${str(d.integrator)}, ${str(d.state, 'open')}, ${rev}, ${verSql}, ${json}::jsonb, ${num(d.updated_at)}
+            where not exists (select 1 from bumped)
+            on conflict (key) do update set integrator = excluded.integrator, state = excluded.state, rev = excluded.rev,
+              ver = greatest(collabs.ver, excluded.ver), data = excluded.data, updated_at = excluded.updated_at, _updated_at = now()
+            where (excluded.ver = 0 or excluded.ver > collabs.ver)
+              and (collabs.rev <> excluded.rev or excluded.rev = '')
+            returning 1 as n`);
+          if (n > 0) await this.clearTombstones('collab', [{ key: it.key, ver }]);
+          return n;
+        }
+        default:
+          return 0;
       }
-      case 'login':
-        return this.loginDecide(it.key, str(d.decision));
-      default:
-        return 0;
+      if (written.length) await this.clearTombstones(it.type, written);
+      return written.length;
+    };
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      try {
+        return await runOnce();
+      } catch (e) {
+        if (it.type !== 'collab' && !this.noTombstoneTable && missingTable(e)) {
+          this.noTombstoneTable = true;
+          this.logger.warn('sync_tombstones 表还没建：逐条写入暂跳过墓碑检查（请执行迁移脚本）');
+          continue;
+        }
+        if (!this.noVerColumn && missingColumn(e)) {
+          this.markNoVerColumn();
+          continue;
+        }
+        throw e;
+      }
     }
-    if (written.length) await this.clearTombstones(it.type, written);
-    return written.length;
+    return 0;
   }
 
   /** 自托管（T653）：用户在飞书点了允许或拒绝。只改还没处理、没过期的请求；妙搭模式没有 login_requests 表，跳过不报错（同 collabs） */
@@ -464,11 +734,22 @@ export class WorkbenchSyncService {
     }
   }
 
-  /** 设置类条目存进 sync_state，按单调 ver 防旧写覆盖，rev 相同跳过；老 Bridge 无 ver（ver=0）兼容按 rev 写入 */
+  /** 设置类条目存进 sync_state，按单调 ver 防旧写覆盖，rev 相同但 ver 更大时仅抬高 jsonb.ver 防 A-B-A 回退；老 Bridge 无 ver（ver=0）兼容按 rev 写入 */
   private async writeSettings(name: string, rev: string, ver: number, data: Record<string, unknown>): Promise<number> {
     const verSql = sqlBigInt(ver);
     const value: string = JSON.stringify({ rev, ver, data, at: new Date().toISOString() });
-    return this.write(sql`insert into sync_state(name, value) values (${name}, ${value}::jsonb)
+    return this.write(sql`with bumped as (
+        update sync_state
+        set value = jsonb_set(value, '{ver}', to_jsonb(${verSql}))
+        where name = ${name}
+          and ${verSql} > (case when jsonb_typeof(value->'ver') = 'number' then (value->>'ver')::bigint else 0 end)
+          and ${rev} <> ''
+          and value->>'rev' = ${rev}
+        returning 1 as n
+      )
+      insert into sync_state(name, value)
+      select ${name}, ${value}::jsonb
+      where not exists (select 1 from bumped)
       on conflict (name) do update set value = case
           when ${verSql} > 0 then excluded.value
           else jsonb_set(excluded.value, '{ver}', coalesce(sync_state.value->'ver', '0'::jsonb))
@@ -542,73 +823,115 @@ export class WorkbenchSyncService {
   private async deleteOne(type: string, key: string, delVer = 0): Promise<number> {
     if (type === 'login') return 0;
     const v = sqlBigInt(delVer);
-    if (type === 'collab') {
-      if (this.noCollabTable) return 0;
-      try {
-        const rows = asRows<{ key: string; ver: unknown }>(await this.db.execute(
-          sql`delete from collabs where key = ${key} and (${v} = 0 or ver <= ${v}) returning key, greatest(ver, ${v}) as ver`,
-        ));
-        if (rows.length) await this.recordTombstones(rows.map((r) => ({ entity_type: 'collab', entity_key: r.key, topic_key: null, ver: verOf(r.ver) })));
-        return rows.length;
-      } catch (e) {
-        if (!missingTable(e)) throw e;
-        this.noCollabTable = true;
-        this.logger.warn('collabs 表还没建：协作条目先跳过');
-        return 0;
-      }
-    }
-    if (type === 'topic') {
-      // 删除话题时在同一条 CTE 中一并删除该话题的 turns 与 questions，避免留下孤儿轮次，并同步写入墓碑；
-      // 保留管家与仍在册专项负责人的保护守卫，同时按 delVer 阻止旧扫描误删刚被唤醒的新版本话题。
-      const rows = asRows<TombstoneRow>(await this.db.execute(sql`with del_topic as (
-          delete from topics where key = ${key}
-            and (${v} = 0 or ver <= ${v})
-            and coalesce(data->>'kind', '') <> 'butler'
-            and (
-              coalesce(data->>'kind', '') <> 'lead'
-              or not exists (select 1 from projects p where p.key = topics.project_key or p.data->>'lead_topic_key' = topics.key)
-            )
-          returning key, greatest(ver, ${v}) as ver
-        ), del_turns as (
-          delete from turns where topic_key in (select key from del_topic)
-          returning key, topic_key, ver
-        ), del_questions as (
-          delete from questions where topic_key in (select key from del_topic)
-          returning key, topic_key, ver
-        )
-        select 'topic'::text as entity_type, key as entity_key, key as topic_key, ver from del_topic
-        union all
-        select 'turn'::text as entity_type, key as entity_key, topic_key, greatest(ver, ${v}) as ver from del_turns
-        union all
-        select 'question'::text as entity_type, key as entity_key, topic_key, greatest(ver, ${v}) as ver from del_questions`));
-      const topicRemoved: number = rows.filter((r) => r.entity_type === 'topic').length;
-      if (rows.length) await this.recordTombstones(rows);
-      return topicRemoved;
-    }
-    if (type === 'project') {
-      const rows = asRows<{ key: string; ver: unknown }>(await this.db.execute(
-        sql`delete from projects where key = ${key} and (${v} = 0 or ver <= ${v}) returning key, greatest(ver, ${v}) as ver`,
-      ));
-      if (rows.length) await this.recordTombstones(rows.map((r) => ({ entity_type: 'project', entity_key: r.key, topic_key: null, ver: verOf(r.ver) })));
-      return rows.length;
-    }
-    if (type === 'turn') {
-      const rows = asRows<{ key: string; topic_key: string; ver: unknown }>(await this.db.execute(
-        sql`delete from turns where key = ${key} and (${v} = 0 or ver <= ${v}) returning key, topic_key, greatest(ver, ${v}) as ver`,
-      ));
-      if (rows.length) await this.recordTombstones(rows.map((r) => ({ entity_type: 'turn', entity_key: r.key, topic_key: r.topic_key, ver: verOf(r.ver) })));
-      return rows.length;
-    }
     if (type === 'settings') {
       return this.write(sql`delete from sync_state where name = ${key}
         and (${v} = 0 or (case when jsonb_typeof(value->'ver') = 'number' then (value->>'ver')::bigint else 0 end) <= ${v})
         returning 1 as n`);
     }
-    const rows = asRows<{ key: string; topic_key: string; ver: unknown }>(await this.db.execute(
-      sql`delete from questions where key = ${key} and (${v} = 0 or ver <= ${v}) returning key, topic_key, greatest(ver, ${v}) as ver`,
-    ));
-    if (rows.length) await this.recordTombstones(rows.map((r) => ({ entity_type: 'question', entity_key: r.key, topic_key: r.topic_key, ver: verOf(r.ver) })));
-    return rows.length;
+    const runDelete = async (): Promise<number> => {
+      if (type === 'collab') {
+        if (this.noCollabTable) return 0;
+        try {
+          const rows = asRows<{ key: string; ver: unknown }>(await this.db.execute(
+            this.noVerColumn
+              ? sql`delete from collabs where key = ${key} returning key, ${v} as ver`
+              : sql`delete from collabs where key = ${key} and (${v} = 0 or ver <= ${v}) returning key, greatest(ver, ${v}) as ver`,
+          ));
+          if (rows.length) await this.recordTombstones(rows.map((r) => ({ entity_type: 'collab', entity_key: r.key, topic_key: null, ver: verOf(r.ver) })));
+          return rows.length;
+        } catch (e) {
+          if (!missingTable(e)) throw e;
+          this.noCollabTable = true;
+          this.logger.warn('collabs 表还没建：协作条目先跳过');
+          return 0;
+        }
+      }
+      if (type === 'topic') {
+        // 删除话题时在同一条 CTE 中一并删除该话题的 turns 与 questions，避免留下孤儿轮次，并同步写入墓碑；
+        // 保留管家与仍在册专项负责人的保护守卫，同时按 delVer 阻止旧扫描误删刚被唤醒的新版本话题。
+        const rows = asRows<TombstoneRow>(await this.db.execute(
+          this.noVerColumn
+            ? sql`with del_topic as (
+                delete from topics where key = ${key}
+                  and coalesce(data->>'kind', '') <> 'butler'
+                  and (
+                    coalesce(data->>'kind', '') <> 'lead'
+                    or not exists (select 1 from projects p where p.key = topics.project_key or p.data->>'lead_topic_key' = topics.key)
+                  )
+                returning key, ${v} as ver
+              ), del_turns as (
+                delete from turns where topic_key in (select key from del_topic)
+                returning key, topic_key
+              ), del_questions as (
+                delete from questions where topic_key in (select key from del_topic)
+                returning key, topic_key
+              )
+              select 'topic'::text as entity_type, key as entity_key, key as topic_key, ver from del_topic
+              union all
+              select 'turn'::text as entity_type, key as entity_key, topic_key, ${v} as ver from del_turns
+              union all
+              select 'question'::text as entity_type, key as entity_key, topic_key, ${v} as ver from del_questions`
+            : sql`with del_topic as (
+                delete from topics where key = ${key}
+                  and (${v} = 0 or ver <= ${v})
+                  and coalesce(data->>'kind', '') <> 'butler'
+                  and (
+                    coalesce(data->>'kind', '') <> 'lead'
+                    or not exists (select 1 from projects p where p.key = topics.project_key or p.data->>'lead_topic_key' = topics.key)
+                  )
+                returning key, greatest(ver, ${v}) as ver
+              ), del_turns as (
+                delete from turns where topic_key in (select key from del_topic)
+                returning key, topic_key, ver
+              ), del_questions as (
+                delete from questions where topic_key in (select key from del_topic)
+                returning key, topic_key, ver
+              )
+              select 'topic'::text as entity_type, key as entity_key, key as topic_key, ver from del_topic
+              union all
+              select 'turn'::text as entity_type, key as entity_key, topic_key, greatest(ver, ${v}) as ver from del_turns
+              union all
+              select 'question'::text as entity_type, key as entity_key, topic_key, greatest(ver, ${v}) as ver from del_questions`,
+        ));
+        const topicRemoved: number = rows.filter((r) => r.entity_type === 'topic').length;
+        if (rows.length) await this.recordTombstones(rows);
+        return topicRemoved;
+      }
+      if (type === 'project') {
+        const rows = asRows<{ key: string; ver: unknown }>(await this.db.execute(
+          this.noVerColumn
+            ? sql`delete from projects where key = ${key} returning key, ${v} as ver`
+            : sql`delete from projects where key = ${key} and (${v} = 0 or ver <= ${v}) returning key, greatest(ver, ${v}) as ver`,
+        ));
+        if (rows.length) await this.recordTombstones(rows.map((r) => ({ entity_type: 'project', entity_key: r.key, topic_key: null, ver: verOf(r.ver) })));
+        return rows.length;
+      }
+      if (type === 'turn') {
+        const rows = asRows<{ key: string; topic_key: string; ver: unknown }>(await this.db.execute(
+          this.noVerColumn
+            ? sql`delete from turns where key = ${key} returning key, topic_key, ${v} as ver`
+            : sql`delete from turns where key = ${key} and (${v} = 0 or ver <= ${v}) returning key, topic_key, greatest(ver, ${v}) as ver`,
+        ));
+        if (rows.length) await this.recordTombstones(rows.map((r) => ({ entity_type: 'turn', entity_key: r.key, topic_key: r.topic_key, ver: verOf(r.ver) })));
+        return rows.length;
+      }
+      const rows = asRows<{ key: string; topic_key: string; ver: unknown }>(await this.db.execute(
+        this.noVerColumn
+          ? sql`delete from questions where key = ${key} returning key, topic_key, ${v} as ver`
+          : sql`delete from questions where key = ${key} and (${v} = 0 or ver <= ${v}) returning key, topic_key, greatest(ver, ${v}) as ver`,
+      ));
+      if (rows.length) await this.recordTombstones(rows.map((r) => ({ entity_type: 'question', entity_key: r.key, topic_key: r.topic_key, ver: verOf(r.ver) })));
+      return rows.length;
+    };
+    try {
+      return await runDelete();
+    } catch (e) {
+      if (!this.noVerColumn && missingColumn(e)) {
+        this.markNoVerColumn();
+        return runDelete();
+      }
+      throw e;
+    }
   }
 
   /**

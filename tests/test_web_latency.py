@@ -311,6 +311,119 @@ class MonotonicVerTest(WebCase):
             gate.set()
             worker.join(5)
 
+    def test_ver_clock_persists_max_ver_floor_across_restart_even_when_wall_clock_steps_back(self):
+        import json
+        from covey.core import http_upstream
+        self.topic()
+        self.assertGreater(self.sync.push_once(T0), 0)
+        sent_path = self.state / "web" / "sent.json"
+        saved = json.loads(sent_path.read_text(encoding="utf-8"))
+        floor = saved.get("max_ver", 0)
+        self.assertGreater(floor, 0)
+        # Simulate restart with wall clock stepped back 1 hour: next ver must stay strictly above persisted floor.
+        again = app_web.WebSync(self.runtime, self.env)
+        again.client.opener = http_upstream.opener(direct=True)
+        again.ver_clock._clock = lambda: T0 - 3600
+        self.assertGreater(again.ver_clock.next(), floor)
+        # Even when sent.json is older than 24h (so sent rows are dropped), same base_url still restores max_ver floor.
+        write_json(sent_path, {**saved, "since": T0 - 100_000, "max_ver": floor + 5000})
+        expired = app_web.WebSync(self.runtime, self.env)
+        expired.client.opener = http_upstream.opener(direct=True)
+        expired.ver_clock._clock = lambda: T0 - 7200
+        expired.load_sent(T0)
+        self.assertGreater(expired.ver_clock.next(), floor + 5000)
+
+    def test_prune_ver_maps_cleans_inactive_entries_without_evicting_active_ones(self):
+        base_mono = 10_000.0
+        with mock.patch("covey.app.web.web_sync.time.monotonic", return_value=base_mono):
+            active_item = web_sync.item("topic", TOPIC, {"title": "活跃"}, ver=500)
+            dead_item = web_sync.item("topic", "dead-topic", {"title": "已删"}, ver=700)
+            self.sync.post_batch([active_item, dead_item])
+            with self.sync.backlog_lock:
+                self.sync.whose_ver[TOPIC] = 500
+                self.sync.whose_ver_at[TOPIC] = base_mono
+                self.sync.whose_ver["dead-topic"] = 700
+                self.sync.whose_ver_at["dead-topic"] = base_mono
+                self.sync.sent_ver[("collab", "c-live")] = 800
+                self.sync.sent_ver_at[("collab", "c-live")] = base_mono
+                self.sync.whose_ver["collab:c-live"] = 800
+                self.sync.whose_ver_at["collab:c-live"] = base_mono
+                with self.sync.shared.lock:
+                    self.sync.shared.pushed_collabs.add("c-live")
+                # Simulate dead-topic deleted from sent and topic_items.
+                self.sync.sent.pop(("topic", "dead-topic"), None)
+                self.sync.topic_items.pop("dead-topic", None)
+                self.assertEqual(self.sync.prune_ver_maps(clock=base_mono + 10.0), 0)
+                self.assertIn(("topic", "dead-topic"), self.sync.sent_ver)
+                self.assertIn("dead-topic", self.sync.whose_ver)
+                removed = self.sync.prune_ver_maps(clock=base_mono + app_web.VER_KEEP_SECONDS + 1.0)
+                self.assertGreaterEqual(removed, 2)
+                self.assertNotIn(("topic", "dead-topic"), self.sync.sent_ver)
+                self.assertNotIn("dead-topic", self.sync.whose_ver)
+                self.assertIn(("topic", TOPIC), self.sync.sent_ver)
+                self.assertIn(TOPIC, self.sync.whose_ver)
+                self.assertIn(("collab", "c-live"), self.sync.sent_ver)
+                self.assertIn("collab:c-live", self.sync.whose_ver)
+
+    def test_patch_topic_reads_fresh_disk_instead_of_stamping_stale_cache_with_new_ver(self):
+        from covey.core.topics import set_topic_title
+        self.topic(lines=())
+        self.sync.push_once(T0)
+        # Update title on disk while leaving stale cached dict in topic_items.
+        set_topic_title(self.state, TOPIC, "磁盘最新标题")
+        stale = self.sync.topic_items[TOPIC]
+        self.sync.topic_items[TOPIC] = web_sync.item("topic", TOPIC, {**stale["data"], "title": "旧缓存标题"})
+        self.sync.shared.mark_seen(TOPIC)
+        self.assertEqual(self.sync.patch_topic(TOPIC, "seen"), 1)
+        latest = self.web.items("topic")[-1]
+        self.assertEqual(latest["data"]["title"], "磁盘最新标题")
+        self.assertFalse(latest["data"]["unseen"])
+        self.assertEqual(latest["data"]["tone"], "done")
+        self.assertEqual((latest["data"].get("view") or {}).get("tone"), "done")
+
+    def test_patch_projects_reads_fresh_disk_and_never_mutates_shared_project_cache(self):
+        pid = "p123456789ab"
+        projects.create(self.state, {
+            "id": pid, "chat_id": CHAT, "name": "旧专项名", "goal": "目标",
+            "state": projects.ACTIVE, "created_at": T0, "updated_at": T0,
+        })
+        self.sync.push_once(T0)
+        cached_before = self.sync.shared.project_rows.get(pid)
+        projects.set_name(self.state, pid, "新专项名")
+        self.assertEqual(self.sync.patch_projects([pid], "project_rename"), 1)
+        latest = next(item for item in reversed(self.web.items("project")) if item["key"] == pid)
+        self.assertEqual(latest["data"]["title"], "新专项名")
+        self.assertGreater(latest.get("ver", 0), 0)
+        cached_after = self.sync.shared.project_rows.get(pid)
+        self.assertIsNotNone(cached_after)
+        self.assertNotIn("avatar", cached_after[1]["data"])
+        if cached_before is not None:
+            self.assertNotEqual(cached_before[1]["data"].get("title"), "新专项名")
+
+    def test_stamp_group_items_passes_aba_same_rev_while_different_rev_is_inflight(self):
+        item_a = web_sync.item("topic", TOPIC, {"title": "状态A"}, ver=100)
+        item_b = web_sync.item("topic", TOPIC, {"title": "状态B"}, ver=200)
+        self.assertEqual(self.sync.post_batch([item_a]), 1)
+        entered, gate, real = threading.Event(), threading.Event(), self.sync.client.request
+        self.addCleanup(gate.set)
+
+        def slow(method, path, body=None):
+            if path.startswith("/sync/upsert") and any(each["rev"] == item_b["rev"] for each in body.get("items") or ()):
+                entered.set()
+                gate.wait(5)
+            return real(method, path, body)
+
+        with mock.patch.object(self.sync.client, "request", side_effect=slow):
+            worker = threading.Thread(target=self.sync.post_batch, args=([item_b],), daemon=True)
+            worker.start()
+            self.assertTrue(entered.wait(2.0))
+            with self.sync.backlog_lock:
+                aba = self.sync.stamp_group_items([(TOPIC, 300, [item_a])])
+            self.assertEqual(len(aba), 1)
+            self.assertEqual((aba[0]["rev"], aba[0]["ver"]), (item_a["rev"], 300))
+            gate.set()
+            worker.join(5)
+
 
 class TouchTest(WebCase):
     def test_the_touch_logs_from_the_operation_done_to_its_topic_on_the_page(self):

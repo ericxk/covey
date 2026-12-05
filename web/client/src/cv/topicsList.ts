@@ -55,9 +55,9 @@ interface TopicsView {
 
 type Snap = Pick<SnapshotResponse, 'topics' | 'projects' | 'questions'>;
 
-const fromStatus = (r: StatusRow, unseen: boolean): ListRow => ({
+const fromStatus = (r: StatusRow, unseen: boolean, hideSince: boolean): ListRow => ({
   key: r.key, to: r.to, kind: r.kind, tone: r.tone, title: r.title, sub: r.sub, number: r.number, avatar: r.avatar,
-  at: r.tone === 'running' ? undefined : r.since, plan: r.plan, unseen,
+  at: hideSince ? undefined : r.since, plan: r.plan, unseen,
 });
 
 /** T 号或标题里有这几个字（不分大小写）；“t12”“T12”“12”都算 T12 */
@@ -96,8 +96,12 @@ export function topicsView(
   const byKey = new Map<string, SnapshotTopic>(snap.topics.map((t: SnapshotTopic) => [t.key, t]));
   const unreadOf = (t: SnapshotTopic | undefined): boolean => (t ? selectTopicView(t, { qKeys }).unreadResult : false);
   const unseenOf = (key: string): boolean => unreadOf(byKey.get(key));
-  const act: ListRow[] = g.act.map((r: StatusRow) => fromStatus(r, unseenOf(r.key)));
-  const run: ListRow[] = g.running.map((r: StatusRow) => fromStatus(r, unseenOf(r.key)));
+  const act: ListRow[] = g.act.map((r: StatusRow) => fromStatus(r, unseenOf(r.key), false));
+  const run: ListRow[] = g.running.map((r: StatusRow) => {
+    const t: SnapshotTopic | undefined = byKey.get(r.key);
+    const v = t ? selectTopicView(t, { qKeys }) : null;
+    return fromStatus(r, unseenOf(r.key), v ? v.doing && !v.queued : true);
+  });
   const pins: SnapshotTopic[] = pinnedTopics(topics);
   const listed = new Set<string>([...act, ...run].map((r: ListRow) => r.key).concat(pins.map((t: SnapshotTopic) => t.key)));
   const recentRow = (t: SnapshotTopic): ListRow => ({

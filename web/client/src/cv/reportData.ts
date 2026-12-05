@@ -5,6 +5,7 @@ import {
   isEndedTurn,
   isFailedTurn,
   isHeldQuestion,
+  isLeadTopic,
   isManualStoppedTurn,
   isOpenQuestion,
   isRunningTurn,
@@ -161,7 +162,7 @@ export function buildReport(rep: ReportResponse | undefined, topics: SnapshotTop
     laneFor(t.key, `T${t.number}`, t.title, false, tv.word, tv.tone);
   });
   for (const t of turns) {
-    const isLead: boolean = t.kind === 'lead';
+    const isLead: boolean = isLeadTopic(t);
     const lane: Lane = laneFor(t.topic_key, isLead ? '负责人' : `T${t.number ?? ''}`, t.title, isLead, '');
     if (t.role === 'owner') {
       if (t.started_at) lane.said.push(t.started_at);
@@ -252,7 +253,7 @@ export function buildReport(rep: ReportResponse | undefined, topics: SnapshotTop
   const dues: number[] = lanes.map((l: Lane) => l.due ?? 0);
   const t1: number = Math.max(now, ...stamps, ...dues);
   // 同时在跑的话题数：只算话题，不算负责人
-  const edges: [number, number][] = rounds.filter((r: Round) => r.turn.kind !== 'lead').flatMap((r: Round): [number, number][] => [[r.s, 1], [r.e, -1]]);
+  const edges: [number, number][] = rounds.filter((r: Round) => !isLeadTopic(r.turn)).flatMap((r: Round): [number, number][] => [[r.s, 1], [r.e, -1]]);
   edges.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
   let cur = 0;
   let parallel = 0;
@@ -260,7 +261,7 @@ export function buildReport(rep: ReportResponse | undefined, topics: SnapshotTop
     cur += d;
     parallel = Math.max(parallel, cur);
   }
-  const topicRounds: Round[] = rounds.filter((r: Round) => r.turn.kind !== 'lead');
+  const topicRounds: Round[] = rounds.filter((r: Round) => !isLeadTopic(r.turn));
   const work: number = topicRounds.reduce((s: number, r: Round) => s + r.seconds, 0);
   let tokens = 0;
   let output = 0;

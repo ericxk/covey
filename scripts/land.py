@@ -68,7 +68,29 @@ WEB_CORE_TESTS = (
     "settings-search.test.mjs",
     "memory-center.test.mjs",
     "workspace.test.mjs",
+    "cross-view-consistency.test.mjs",
+    "view-raw-state-guard.test.mjs",
+    "snapshot-merge.test.mjs",
+    "snap-cache.test.mjs",
+    "op-track.test.mjs",
+    "send-handover.test.mjs",
+    "queue-send.test.mjs",
+    "launch-repos.test.mjs",
+    "harness-actions.test.mjs",
 )
+WEB_VIEW_GUARD_TESTS = (
+    "cross-view-consistency.test.mjs",
+    "view-raw-state-guard.test.mjs",
+)
+WEB_BRIDGE_GUARD_PATHS = (
+    "covey/app/web/web_collect.py",
+    "covey/core/waiting.py",
+)
+WEB_BUILD_TEST_FILES = frozenset({
+    "scripts/selfhost-api.test.mjs",
+    "scripts/selfhost-tls.test.mjs",
+})
+WEB_TEST_FILE_RE = re.compile(r"(scripts/[A-Za-z0-9._-]+\.test\.mjs)")
 GATE_SECONDS = 300
 EXT_SMOKE_SECONDS = 60
 EXT_PACKAGE_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
@@ -424,31 +446,87 @@ def run_taste_check(root: Path, base: str, env: dict[str, str]) -> tuple[bool, s
     return True, "; ".join(lines[:5]) or f"exit code {taste.returncode}", "\n".join(lines[-30:])
 
 
+def discover_web_tests(web_dir: Path, pkg: dict | None) -> list[str]:
+    """Collect all non-build web test files declared in package.json (plus WEB_CORE_TESTS fallback)."""
+    found: list[str] = []
+    seen: set[str] = set()
+    scripts = pkg.get("scripts") if isinstance(pkg, dict) else None
+    if isinstance(scripts, dict):
+        for key in sorted(scripts):
+            if not key.startswith("test:"):
+                continue
+            cmd = scripts.get(key)
+            if not isinstance(cmd, str) or "build:" in cmd or "npm run" in cmd:
+                continue
+            match = WEB_TEST_FILE_RE.search(cmd)
+            if not match:
+                continue
+            rel = match.group(1)
+            if rel in WEB_BUILD_TEST_FILES or rel in seen:
+                continue
+            if (web_dir / rel).is_file():
+                seen.add(rel)
+                found.append(rel)
+    for name in WEB_CORE_TESTS:
+        rel = f"scripts/{name}"
+        if rel in WEB_BUILD_TEST_FILES or rel in seen:
+            continue
+        if (web_dir / rel).is_file():
+            seen.add(rel)
+            found.append(rel)
+    return found
+
+
+def web_trigger_scope(root: Path, base: str) -> tuple[bool, bool]:
+    """Return ``(web_changed, bridge_guard_changed)`` for ``base...HEAD``."""
+    web_changed = bool(git("diff", "--name-only", f"{base}...HEAD", "--", "web", cwd=root, check=False).strip())
+    bridge_changed = bool(
+        git("diff", "--name-only", f"{base}...HEAD", "--", *WEB_BRIDGE_GUARD_PATHS, cwd=root, check=False).strip()
+    )
+    return web_changed, bridge_changed
+
+
 def run_web_checks(root: Path, base: str, only: set[str] | None = None) -> tuple[list[str], dict[str, str], dict[str, str], str, str]:
-    """Run conditional web/ gate checks (gen-look, core tests, npm run lint) using local or shared node_modules."""
+    """Run conditional web/ gate checks (gen-look, web tests, view guards, npm run lint) using local or shared node_modules."""
     web_dir = root / "web"
-    if only is None:
-        web_changed = bool(git("diff", "--name-only", f"{base}...HEAD", "--", "web", cwd=root, check=False).strip())
-        if not web_changed or not (web_dir / "scripts").is_dir():
-            return [], {}, {}, "", ""
-    elif not (web_dir / "scripts").is_dir():
+    if not (web_dir / "scripts").is_dir():
         return [], {}, {}, "", ""
 
+    web_changed = False
+    bridge_guard_changed = False
+    if only is None:
+        web_changed, bridge_guard_changed = web_trigger_scope(root, base)
+        if not web_changed and not bridge_guard_changed:
+            return [], {}, {}, "", ""
+
     gen_look = web_dir / "scripts" / "gen-look.mjs"
-    web_tests = [f"scripts/{name}" for name in WEB_CORE_TESTS if (web_dir / "scripts" / name).is_file()]
+    pkg: dict | None = None
     has_lint = False
     pkg_file = web_dir / "package.json"
     if pkg_file.is_file():
         try:
-            pkg = json.loads(pkg_file.read_text(encoding="utf-8"))
-            has_lint = isinstance(pkg, dict) and isinstance(pkg.get("scripts"), dict) and "lint" in pkg["scripts"]
+            parsed = json.loads(pkg_file.read_text(encoding="utf-8"))
+            if isinstance(parsed, dict):
+                pkg = parsed
+                has_lint = isinstance(pkg.get("scripts"), dict) and "lint" in pkg["scripts"]
         except (OSError, ValueError):
+            pkg = None
             has_lint = False
 
-    want_look = gen_look.is_file() and (only is None or "web_gen_look" in only)
-    want_tests = bool(web_tests) and (only is None or "web_core_tests" in only)
-    want_lint = has_lint and (only is None or "web_lint" in only)
-    if not (want_look or want_tests or want_lint):
+    web_tests = discover_web_tests(web_dir, pkg)
+    view_guard_tests = [f"scripts/{name}" for name in WEB_VIEW_GUARD_TESTS if (web_dir / "scripts" / name).is_file()]
+
+    if only is None:
+        want_look = gen_look.is_file() and web_changed
+        want_tests = bool(web_tests) and web_changed
+        want_view_guards = bool(view_guard_tests) and not web_changed and bridge_guard_changed
+        want_lint = has_lint and web_changed
+    else:
+        want_look = gen_look.is_file() and "web_gen_look" in only
+        want_tests = bool(web_tests) and "web_core_tests" in only
+        want_view_guards = bool(view_guard_tests) and "web_view_guards" in only and not want_tests
+        want_lint = has_lint and "web_lint" in only
+    if not (want_look or want_tests or want_view_guards or want_lint):
         return [], {}, {}, "", ""
 
     if not shutil.which("node"):
@@ -457,7 +535,7 @@ def run_web_checks(root: Path, base: str, only: set[str] | None = None) -> tuple
         return [], {}, {}, "npm is not on PATH; install Node 22+/npm before landing web/ changes", ""
 
     shared: Path | None = None
-    if want_tests or want_lint:
+    if want_tests or want_view_guards or want_lint:
         shared, checked, main_clone = find_web_node_modules(root)
         if shared is None:
             hint = f"cd {main_clone / 'web'} && npm ci --no-audit --no-fund"
@@ -484,20 +562,25 @@ def run_web_checks(root: Path, base: str, only: set[str] | None = None) -> tuple
                     lines = [line for line in (res.stdout + res.stderr).splitlines() if line.strip()]
                     failed["web_gen_look"] = "; ".join(lines[:5]) or f"exit code {res.returncode}"
                     tails.extend(lines[-20:])
-        if want_tests:
-            ran.append("web_core_tests")
+        for check_name, test_files in (
+            ("web_core_tests", web_tests if want_tests else []),
+            ("web_view_guards", view_guard_tests if want_view_guards else []),
+        ):
+            if not test_files:
+                continue
+            ran.append(check_name)
             alias = web_dir / "scripts" / "alias.mjs"
-            cmd = ["node", *(["--import", "./scripts/alias.mjs"] if alias.is_file() else []), "--test", *web_tests]
-            repro["web_core_tests"] = "(cd web && " + shlex.join(cmd) + ")"
+            cmd = ["node", *(["--import", "./scripts/alias.mjs"] if alias.is_file() else []), "--test", *test_files]
+            repro[check_name] = "(cd web && " + shlex.join(cmd) + ")"
             try:
                 res = subprocess.run(cmd, cwd=web_dir, stdin=subprocess.DEVNULL, capture_output=True, text=True,
                                      timeout=GATE_SECONDS)
             except subprocess.TimeoutExpired:
-                failed["web_core_tests"] = f"no result in {GATE_SECONDS} s"
+                failed[check_name] = f"no result in {GATE_SECONDS} s"
             else:
                 if res.returncode != 0:
                     lines = [line for line in (res.stdout + res.stderr).splitlines() if line.strip()]
-                    failed["web_core_tests"] = "; ".join(lines[:5]) or f"exit code {res.returncode}"
+                    failed[check_name] = "; ".join(lines[:5]) or f"exit code {res.returncode}"
                     tails.extend(lines[-20:])
         if want_lint:
             ran.append("web_lint")
@@ -759,8 +842,8 @@ def drive(cwd=None, why_prefix="批量合入") -> int:
             _, web_failed, _, web_env_err, web_tail = run_web_checks(batch, base)
             if web_env_err:
                 touched_web = [entry for entry, _ in applied
-                               if git("diff", "--name-only", f"{base}...{entry['commit']}", "--", "web",
-                                      cwd=cwd, check=False).strip()]
+                               if git("diff", "--name-only", f"{base}...{entry['commit']}", "--",
+                                      "web", *WEB_BRIDGE_GUARD_PATHS, cwd=cwd, check=False).strip()]
                 for entry in (touched_web or [entry for entry, _ in applied]):
                     finish(state, entry, "kicked", cwd=cwd, reason="web_env", failed=["web_env"],
                            tail=web_env_err, note=web_env_err)
@@ -921,8 +1004,8 @@ def gate(cwd=None) -> None:
     taste_script = root / "scripts" / "code_taste_check.py"
     web_dir = root / "web"
     base_ref = f"{REMOTE}/{MAIN}"
-    web_changed = bool(git("diff", "--name-only", f"{base_ref}...HEAD", "--", "web", cwd=cwd, check=False).strip())
-    if not names and not taste_script.is_file() and not (web_changed and (web_dir / "scripts").is_dir()):
+    web_changed, bridge_guard_changed = web_trigger_scope(root, base_ref)
+    if not names and not taste_script.is_file() and not ((web_changed or bridge_guard_changed) and (web_dir / "scripts").is_dir()):
         return
     env = _core_only_env({"PYTHONPATH": os.pathsep.join(filter(None, [str(root), os.environ.get("PYTHONPATH")]))})
     runs = [subprocess.Popen([sys.executable, "-B", "-m", "unittest", name], cwd=root / "tests", env=env,

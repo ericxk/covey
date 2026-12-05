@@ -55,9 +55,9 @@ from covey.app.web import web_files, web_images, web_memory, web_pairing, web_qu
 from covey.app.web.web_collect import Collector, Shared
 from covey.app.web.web_ops import TOKEN, Ops
 from covey.app.web.web_push_client import Client, WebError
-from covey.core import avatars, board_read, file_cache, projects, spaces, store, topic_gist, topic_pins, web_sync
+from covey.core import avatars, board_read, file_cache, projects, spaces, store, topic_gist, web_sync
 from covey.core.butler import butler_topic_id
-from covey.core.topics import custom_title, topic_file, topic_title
+from covey.core.topics import topic_file
 from covey.core.loops import Stuck, Worker
 from covey.core.state import epoch_seconds, read_object, write_json
 
@@ -73,6 +73,8 @@ GROUP_SCOPE_SECONDS, GROUP_NAME_SECONDS, GROUP_RETRY_SECONDS = 30.0, 86400.0, 36
 SENT_FILE = "sent.json"  # <state>/web/: what the page took (key -> rev), so a restart sends only what changed since.
 SENT_SAVE_SECONDS = 30.0  # It is written at most this often, and when a pass ends.
 SENT_KEEP_SECONDS = 86400.0  # Once a day ``sent`` starts empty again, so everything goes once (a page whose database was emptied fills again).
+VER_KEEP_SECONDS = 600.0  # Inactive sent_ver / whose_ver entries stay this long before pruning (outlives any hung read).
+VER_MAX_ENTRIES = 50000  # Soft upper bound on inactive sent_ver / whose_ver entries kept in memory.
 MAX_BACKOFF = 30
 STUCK_SECONDS = 60  # A step with no progress in this long is left behind (an NFS read can hold its thread for good); the next runs in a new thread.
 # The quick look's own limit: what runs, asks or just ended waits no longer than this for a read stuck on the network disk
@@ -123,6 +125,38 @@ PACED = ("push",)  # The loops whose step times are logged by loop(); a touch lo
 # The operations whose pushes go before their ack (WebSync.before_ack), and those whose topic item is put right with it (patch_topic).
 BEFORE_ACK = ("settings", "launch", "tidy_decide", "memory_edit", "upgrade", "quota_refresh", "schedule_save", "schedule_remove")
 PATCHES = ("seen", "dismiss", "topic_pin", "topic_rename", "topic_move")
+
+
+class PersistentVerClock(web_sync.VerClock):
+    """Monotonic version clock backed by a persisted high-water mark in ``sent.json`` so restarts or NTP clock
+    step-backs never emit a smaller ``ver`` than what the page already accepted."""
+
+    def __init__(self, floor_loader=None, clock=time.time) -> None:
+        super().__init__(clock=clock)
+        self._floor_loader = floor_loader
+        self._floor_loaded = floor_loader is None
+
+    def current(self) -> int:
+        with self._lock:
+            return self._last
+
+    def raise_floor(self, ver: int) -> None:
+        if isinstance(ver, bool) or not isinstance(ver, int) or ver <= 0:
+            return
+        with self._lock:
+            if ver > self._last:
+                self._last = ver
+
+    def next(self, now=None) -> int:
+        if not self._floor_loaded and self._floor_loader is not None:
+            floor = self._floor_loader()
+            if floor is not None:
+                with self._lock:
+                    if not self._floor_loaded:
+                        if floor > self._last:
+                            self._last = floor
+                        self._floor_loaded = True
+        return super().next(now=now)
 
 
 class Pace:
@@ -218,7 +252,7 @@ class WebSync:
         # topics that are not hot reach the page in seconds, not FULL_SECONDS later.
         self.scope_moved = False
         self.client = Client(heard=self.heard_answer)
-        self.ver_clock = web_sync.VerClock()
+        self.ver_clock = PersistentVerClock(floor_loader=self.read_persisted_max_ver)
         self.shared = Shared()  # The caches and what the page has, shared by the two collectors and kept by a new one (start_over).
         # Bind per-topic/project read sequence directly to VerClock so every build in Collector stamps its monotonic ver at disk-read start,
         # and hot_prints cache hits preserve their original read-time ver without modifying web_collect.py.
@@ -253,9 +287,13 @@ class WebSync:
         self.ops.steps_max_bytes = lambda: min(web_turns.FULL_STEPS_BYTES, max(400_000, self.client.batch_bytes() - 100_000))
         self.sent = {}  # (type, key) -> the rev pushed last.
         self.sent_ver = {}  # (type, key) -> highest monotonic ver recorded for sent/deleted items.
+        self.sent_ver_at = {}  # (type, key) -> monotonic timestamp of last sent_ver update (for idle pruning).
         self.whose_ver = {}  # whose (topic id / "project:<id>" / "collab:<id>") -> highest ver read alive.
+        self.whose_ver_at = {}  # whose -> monotonic timestamp of last whose_ver update (for idle pruning).
+        self.inflight_revs = {}  # (type, key) -> Counter({rev: count}) currently posted in flight (guards A-B-A dedup).
         # (type, key) -> (item, whose, ver): what a pass read and the page has not got, newest ver per key; sent a batch a quick look.
         self.backlog, self.backlog_lock = {}, threading.Lock()
+        self.sent_load_lock = threading.Lock()
         self.deletions = []  # [(del_ver, [{type, key}])] of the passes that ended, for the next quick look to send.
         self.pass_ver = 0  # Monotonic ver captured when the current full pass began (used for pass-end deletions).
         self.pass_ended = False  # A pass ended since the last quick look: that one posts, an empty batch too, so 最后同步 moves on.
@@ -350,6 +388,8 @@ class WebSync:
                       lambda: self.collector.moved, stuck=HOT_STUCK_SECONDS, wake=self.wake, where=lambda: self.collector.doing)
         finally:
             store.unlisten(self.heard)
+            if self.sent_changed and self.env.state_dir:
+                self.save_sent()
 
     def heard(self, folder, name) -> None:
         """core/store.py listen: this process wrote record ``name`` in ``folder`` (a card's answer, a job's start or end). A question
@@ -645,7 +685,8 @@ class WebSync:
             later, size = [], 0
             for name, entry in list(self.backlog.items()):
                 each, whose, ver = entry
-                if (ver and (ver < self.whose_ver.get(whose, 0) or ver < self.sent_ver.get(name, 0))) or sent.get(name) == each["rev"]:
+                if ((ver and (ver < self.whose_ver.get(whose, 0) or ver < self.sent_ver.get(name, 0)))
+                        or (sent.get(name) == each["rev"] and not self.other_rev_inflight(name, each["rev"]))):
                     del self.backlog[name]  # A newer read went out, or the page has it already.
                     continue
                 stamped = each if (not ver or each.get("ver") == ver) else {**each, "ver": ver}
@@ -673,6 +714,7 @@ class WebSync:
                     self.pass_ended = self.pass_ended or ended
         if deleted or (ended and not count):
             gone = {each["key"] for each in deleted if each["type"] == "topic"}
+            now_mono = time.monotonic()
             with self.backlog_lock:
                 for each in deleted:
                     name = (each["type"], each["key"])
@@ -683,8 +725,14 @@ class WebSync:
                             self.topic_items.pop(each["key"], None)
                         if dv > self.sent_ver.get(name, 0):
                             self.sent_ver[name] = dv
+                            self.sent_ver_at[name] = now_mono
+                            self.ver_clock.raise_floor(dv)
+                if gone:
+                    for name in [name for name in sent if name[0] == "turn" and name[1].split(":", 1)[0] in gone]:
+                        sent.pop(name, None)
                 for name, (each, whose, _ver) in list(self.backlog.items()):  # Nothing of a topic deleted goes after it.
-                    if whose in gone or name[1] in gone or str((each.get("data") or {}).get("topic_key") or "") in gone:
+                    if (whose in gone or name[1] in gone or str((each.get("data") or {}).get("topic_key") or "") in gone
+                            or (name[0] == "turn" and name[1].split(":", 1)[0] in gone)):
                         del self.backlog[name]
             self.sent_changed = True
         if collector is self.collector:
@@ -693,15 +741,66 @@ class WebSync:
             collector.mark("")
         return count
 
+    def other_rev_inflight(self, name, rev) -> bool:
+        """Under ``backlog_lock``: whether another ``rev`` for ``name`` is currently posted in flight (guards A-B-A dedup)."""
+        bucket = self.inflight_revs.get(name)
+        return bool(bucket) and any(other != rev for other in bucket)
+
+    def prune_ver_maps(self, clock=None, keep_seconds=VER_KEEP_SECONDS, max_entries=VER_MAX_ENTRIES) -> int:
+        """Under ``backlog_lock``: drop inactive ``sent_ver`` / ``whose_ver`` entries older than ``keep_seconds`` (or beyond
+        ``max_entries``), preserving every key referenced by ``sent``, ``backlog``, ``deletions``, ``inflight_revs``,
+        ``topic_items``, or ``shared`` pushed sets."""
+        now_mono = time.monotonic() if clock is None else clock
+        with self.shared.lock:
+            pushed_topics = set(self.shared.pushed_topics)
+            pushed_collabs = set(self.shared.pushed_collabs)
+        active_sent = set(self.sent) | set(self.backlog) | set(self.inflight_revs) | pushed_topics
+        active_sent |= {("collab", key) for key in pushed_collabs}
+        active_sent |= {("topic", key) for key in self.topic_items}
+        for _dv, rows in self.deletions:
+            for row in rows:
+                active_sent.add((row["type"], row["key"]))
+        active_whose = {key for kind, key in active_sent if kind == "topic"}
+        active_whose |= {f"{kind}:{key}" for kind, key in active_sent if kind in ("project", "collab")}
+        for _item, whose, _ver in self.backlog.values():
+            if whose:
+                active_whose.add(whose)
+        removed = 0
+        for store_map, seen_map, active in (
+            (self.sent_ver, self.sent_ver_at, active_sent),
+            (self.whose_ver, self.whose_ver_at, active_whose),
+        ):
+            for key in list(store_map):
+                seen_at = seen_map.setdefault(key, now_mono)
+                if key not in active and now_mono - seen_at >= keep_seconds:
+                    del store_map[key]
+                    seen_map.pop(key, None)
+                    removed += 1
+            if len(store_map) > max_entries:
+                inactive = [(seen_map.get(key, 0.0), store_map[key], key) for key in store_map if key not in active]
+                inactive.sort()
+                for _, _, key in inactive[:len(store_map) - max_entries]:
+                    del store_map[key]
+                    seen_map.pop(key, None)
+                    removed += 1
+            for key in list(seen_map):
+                if key not in store_map:
+                    seen_map.pop(key, None)
+        return removed
+
     def stamp_group_items(self, groups) -> list:
         """Under ``backlog_lock``: extract items from ``groups`` [(whose, ver, mine)] stamped with their read-time ``ver``,
-        recording ``whose_ver`` for alive reads and skipping items older than ``sent_ver`` or whose ``rev`` the page already has."""
+        recording ``whose_ver`` for alive reads and skipping items older than ``sent_ver`` or whose ``rev`` the page already has
+        (unless a different ``rev`` is currently in flight, so same-``rev`` A-B-A still advances server ``ver``)."""
         out = []
+        now_mono = time.monotonic()
         for whose, ver, mine in groups:
             if ver and ver < self.whose_ver.get(whose, 0):
                 continue
             if ver:
                 self.whose_ver[whose] = ver
+                self.whose_ver_at[whose] = now_mono
+                self.ver_clock.raise_floor(ver)
             for each in mine:
                 name = (each["type"], each["key"])
                 if ver and ver < self.sent_ver.get(name, 0):
@@ -709,13 +808,14 @@ class WebSync:
                 queued = self.backlog.get(name)
                 if queued is not None and (not ver or queued[2] <= ver):
                     del self.backlog[name]
-                if self.sent.get(name) != each["rev"]:
+                if self.sent.get(name) != each["rev"] or self.other_rev_inflight(name, each["rev"]):
                     out.append({**each, "ver": ver} if ver else dict(each))
         return out
 
     def mark_sent(self, items) -> None:
         """Under ``backlog_lock``: record pushed items into ``sent`` / ``sent_ver`` / ``topic_items`` without letting a slower
         older-version post roll back local cache state."""
+        now_mono = time.monotonic()
         for each in items:
             name = (each["type"], each["key"])
             ver = each.get("ver") or 0
@@ -724,7 +824,10 @@ class WebSync:
                 continue
             if ver > prev_ver:
                 self.sent_ver[name] = ver
+                self.sent_ver_at[name] = now_mono
+                self.ver_clock.raise_floor(ver)
             self.sent[name] = each["rev"]
+            self.sent_changed = True
             if each["type"] == "topic":
                 self.topic_items[each["key"]] = each
             queued = self.backlog.get(name)
@@ -735,12 +838,31 @@ class WebSync:
         """Post one batch of stamped ``items`` without holding any lock across HTTP; updates ``sent`` / ``sent_ver`` monotonically."""
         if not items:
             return 0
-        self.upsert({"items": items, "deleted": []}, lone=True)
+        tracked = [((each["type"], each["key"]), each["rev"]) for each in items]
+        with self.backlog_lock:
+            for name, rev in tracked:
+                bucket = self.inflight_revs.get(name)
+                if bucket is None:
+                    bucket = collections.Counter()
+                    self.inflight_revs[name] = bucket
+                bucket[rev] += 1
+        try:
+            self.upsert({"items": items, "deleted": []}, lone=True)
+        finally:
+            with self.backlog_lock:
+                for name, rev in tracked:
+                    bucket = self.inflight_revs.get(name)
+                    if bucket is not None:
+                        if bucket[rev] <= 1:
+                            bucket.pop(rev, None)
+                        else:
+                            bucket[rev] -= 1
+                        if not bucket:
+                            self.inflight_revs.pop(name, None)
         if collector is not None:
             collector.moved = time.monotonic()
         with self.backlog_lock:
             self.mark_sent(items)
-        self.sent_changed = True
         return len(items)
 
     def post_deletions(self, deletions, empty) -> list:
@@ -1123,7 +1245,7 @@ class WebSync:
                     queued = self.backlog.get(name)
                     if queued is not None and ver and queued[2] > ver:
                         continue
-                    if sent.get(name) != each["rev"]:
+                    if sent.get(name) != each["rev"] or self.other_rev_inflight(name, each["rev"]):
                         self.backlog[name] = ({**each, "ver": ver} if ver else dict(each), whose, ver)
                         put += 1
                     else:
@@ -1134,6 +1256,7 @@ class WebSync:
                 self.pass_ver = 0
                 self.pass_ended = True
                 self.last_full = max(self.last_full, now)
+                self.prune_ver_maps()
         if full:
             self.collector.projects_due, self.asks_full = True, True  # Every project built again, 要你处理 sent again if it was refused.
             self.last_full = now
@@ -1231,42 +1354,77 @@ class WebSync:
     def sent_path(self) -> Path:
         return Path(self.env.state_dir) / web_sync.FOLDER / SENT_FILE
 
-    def load_sent(self, now=None) -> None:
-        """What the page took before this process (save_sent), when it was saved for the same page less than SENT_KEEP_SECONDS ago:
-        a restart sends only what changed since, not every item again. Anything else (none, another page, too old, unreadable):
-        nothing, so everything goes once, as before."""
-        self.sent_loaded = True
-        now = time.time() if now is None else now
+    def read_persisted_max_ver(self):
+        """Read the persisted ``max_ver`` floor for the current target page from ``sent.json`` (None if state_dir is not ready)."""
+        if not self.env.state_dir:
+            return None
         try:
             base = self.client.settings().base_url
         except ValueError:
-            return
+            return 0
         data = read_object(self.sent_path())
-        since = data.get("since")
-        rows = data.get("sent")
-        if data.get("base_url") != base or not isinstance(since, (int, float)) or not 0 <= now - since < SENT_KEEP_SECONDS or not isinstance(rows, list):
-            return
-        self.sent_since = since
-        for row in rows:
-            if isinstance(row, list) and len(row) == 3 and all(isinstance(part, str) for part in row):
-                self.sent.setdefault((row[0], row[1]), row[2])
-        # The topics the page has count as pushed (Shared.pushed_topics), so the first pass's end deletes those it no longer takes:
-        # one that left the TOPIC_DAYS window while no process ran a pass to its end stayed on the page for good (2026-12-02 T1155:
-        # 62 month-old topics, their times put right minutes before a restart).
-        topics = {name for name in self.sent if name[0] == "topic"}
-        with self.shared.lock:
-            self.shared.pushed_topics |= topics
+        if data.get("base_url") != base:
+            return 0
+        val = data.get("max_ver")
+        return val if isinstance(val, int) and not isinstance(val, bool) and val > 0 else 0
+
+    def load_sent(self, now=None) -> None:
+        """What the page took before this process (save_sent), when it was saved for the same page less than SENT_KEEP_SECONDS ago:
+        a restart sends only what changed since, not every item again. Also restores ``max_ver`` onto ``ver_clock`` for the same
+        target page even after ``SENT_KEEP_SECONDS`` so a clock rollback across restarts never freezes updates."""
+        with self.sent_load_lock:
+            self.sent_loaded = True
+            now = time.time() if now is None else now
+            try:
+                base = self.client.settings().base_url
+            except ValueError:
+                return
+            data = read_object(self.sent_path())
+            if data.get("base_url") == base:
+                persisted_ver = data.get("max_ver")
+                if isinstance(persisted_ver, int) and not isinstance(persisted_ver, bool) and persisted_ver > 0:
+                    self.ver_clock.raise_floor(persisted_ver)
+            since = data.get("since")
+            rows = data.get("sent")
+            if data.get("base_url") != base or not isinstance(since, (int, float)) or not 0 <= now - since < SENT_KEEP_SECONDS or not isinstance(rows, list):
+                return
+            self.sent_since = since
+            with self.backlog_lock:
+                for row in rows:
+                    if isinstance(row, list) and len(row) == 3 and all(isinstance(part, str) for part in row):
+                        self.sent.setdefault((row[0], row[1]), row[2])
+                topics = {name for name in self.sent if name[0] == "topic"}
+            # The topics the page has count as pushed (Shared.pushed_topics), so the first pass's end deletes those it no longer takes:
+            # one that left the TOPIC_DAYS window while no process ran a pass to its end stayed on the page for good (2026-12-02 T1155:
+            # 62 month-old topics, their times put right minutes before a restart).
+            with self.shared.lock:
+                self.shared.pushed_topics |= topics
 
     def save_sent(self, now=None) -> None:
-        """``sent`` to <state>/web/sent.json for the next process (load_sent); a failure to write is only a slower next start."""
+        """``sent`` and ``max_ver`` to <state>/web/sent.json for the next process (load_sent); a failure to write is only a slower next start."""
         self.sent_saved, self.sent_changed = time.monotonic(), False
         try:
             base = self.client.settings().base_url
-            rows = [[kind, key, rev] for (kind, key), rev in list(self.sent.items())]
+            with self.backlog_lock:
+                rows = [[kind, key, rev] for (kind, key), rev in list(self.sent.items())]
+                max_ver = max(
+                    self.ver_clock.current(),
+                    max(self.sent_ver.values(), default=0),
+                    max(self.whose_ver.values(), default=0),
+                )
             path = self.sent_path()
             path.parent.mkdir(parents=True, exist_ok=True)
-            write_json(path, {"base_url": base, "since": self.sent_since, "saved_at": time.time() if now is None else now, "sent": rows},
-                       ensure_ascii=False)
+            write_json(
+                path,
+                {
+                    "base_url": base,
+                    "since": self.sent_since,
+                    "saved_at": time.time() if now is None else now,
+                    "max_ver": max_ver,
+                    "sent": rows,
+                },
+                ensure_ascii=False,
+            )
         except (OSError, ValueError):
             pass
 
@@ -2118,47 +2276,35 @@ class WebSync:
         self.touch_soon(topics)
 
     def patch_topic(self, topic, kind) -> int:
-        """The topic item the page has, with what a 看过 (``seen``: not unseen, 有结果 now 做完), a 置顶 (``topic_pin``: its ``pinned_at`` as
-        core/topic_pins.py has it now), an 改名 (``topic_rename``: its ``title`` and ``title_custom``) or a 不管了 (``dismiss``: off the board) changed in it, posted before the ack (riding on it when the page writes what an ack carries, K5): the page that sees
-        done shows it at once, not after the touch's whole build, which follows and puts right anything else. Nothing when the item
-        the page has is not the one kept (``topic_items``). How many went (0 or 1); never raises."""
-        read_ver = self.ver_clock.next()
-        with self.backlog_lock:
-            kept = self.topic_items.get(topic)
-            if kept is None or self.sent.get(("topic", topic)) != kept["rev"]:
-                return 0
-        data = dict(kept.get("data") or {})
-        if kind == "seen":
-            data["unseen"] = False
-            if data.get("tone") == "result":
-                data["tone"] = "done"
-            if data.get("board") == "result":
-                data["board"] = "done"
-        elif kind == "dismiss" and "board" in data:
-            data["board"] = ""
-        elif kind == "topic_rename" and data.get("kind") == "topic":
-            state = self.env.state_dir
-            data["title"] = topic_title(Path(state), topic) or data.get("title") or ""
-            if custom_title(state, topic):
-                data["title_custom"] = True
-            else:
-                data.pop("title_custom", None)
-        elif kind == "topic_pin" and data.get("kind") == "topic":
-            at = topic_pins.read(self.env.state_dir, self.topic_chat(topic)).get(topic)
-            if at is None:
-                data.pop("pinned_at", None)
-            else:
-                data["pinned_at"] = at
-        elif kind == "topic_move" and data.get("kind") == "topic":
-            found = projects.topic_project(Path(self.env.state_dir), topic)
-            data["project_key"] = found.id if found is not None else ""
-        made = web_sync.item("topic", topic, data, ver=read_ver)
-        if made["rev"] == kept["rev"]:
+        """Build ``topic`` freshly from disk with a read-start ``ver`` and post the topic item before the ack (riding on it
+        when the page writes what an ack carries, K5), so the page sees the change at once without ever stamping a cached old
+        item with a newer ``ver``. How many went (0 or 1); never raises."""
+        chat = self.runtime.access.owner_chat()
+        if not chat or not self.env.state_dir:
             return 0
+        now = time.time()
+        reader = Collector(self.env, None, self.runtime.log, self.images, shared=self.shared)
+        try:
+            with store.bounded(HOT_WAIT):
+                state = reader.look_begins(chat, now, reuse=True)
+                reader.read_projects(state, chat, reuse=True)
+                seq, mine = reader.build(state, chat, topic, now)
+        except (store.Busy, Exception) as exc:  # noqa: BLE001 - touch_once catches up after the ack
+            self.runtime.log(f"web sync topic before ack skipped ({kind}): {type(exc).__name__}: {exc}")
+            return 0
+        found = next((each for each in (mine or ()) if each.get("type") == "topic" and each.get("key") == topic), None)
+        if found is None:
+            return 0
+        made = {**found, "ver": seq} if seq else dict(found)
+        name = ("topic", topic)
         with self.backlog_lock:
-            if (self.topic_items.get(topic) is not kept or self.sent.get(("topic", topic)) != kept["rev"]
-                    or read_ver < self.sent_ver.get(("topic", topic), 0)):
+            if seq and (seq < self.whose_ver.get(topic, 0) or seq < self.sent_ver.get(name, 0)):
                 return 0
+            if self.sent.get(name) == made["rev"] and not self.other_rev_inflight(name, made["rev"]):
+                return 0
+            if seq:
+                self.whose_ver[topic] = seq
+                self.whose_ver_at[topic] = time.monotonic()
         try:
             return self.post_batch([made])
         except WebError as exc:
@@ -2166,8 +2312,9 @@ class WebSync:
             return 0
 
     def patch_projects(self, pids, kind) -> int:
-        """Push the affected project items with the ack (K5) after ``topic_move`` or ``project_rename``, and invalidate cached
-        memory-center/tidy stamps so the renamed project or moved membership updates on the next pass too. Never raises."""
+        """Freshly read affected project records from disk with a read-start ``ver`` and push them with the ack (K5) after
+        ``topic_move``, ``project_rename``, ``project_avatar``, or ``launch``, never mutating shared caches or stamping stale
+        items with a newer ``ver``. Never raises."""
         self.tidy_stamps = None
         if kind == "project_rename":
             self.center_stamps = None
@@ -2178,21 +2325,36 @@ class WebSync:
             return 0
         state = Path(self.env.state_dir)
         read_ver = self.ver_clock.next()
-        records, _ = self.collector.read_projects(state, chat)
-        built = self.collector.project_items(state, chat, records, force=wanted)
+        with self.backlog_lock:
+            states = {tid: str((it.get("data") or {}).get("state") or "") for tid, it in self.topic_items.items()}
+        try:
+            with store.bounded(HOT_WAIT):
+                reader = Collector(self.env, None, self.runtime.log, self.images, shared=self.shared)
+                reader.states = states
+                records = [record for record in projects.records(state, chat) if str(record.get("id") or "") in wanted]
+                built = reader.project_items(state, chat, records=records, force=wanted)
+        except (store.Busy, Exception) as exc:  # noqa: BLE001 - quick look catches up after the ack
+            self.runtime.log(f"web sync project before ack skipped ({kind}): {type(exc).__name__}: {exc}")
+            return 0
         sent = 0
         for item in built:
             pid = item.get("key")
             if pid not in wanted:
                 continue
+            data = dict(item["data"])
             name = avatars.lead_name(state, chat, pid)
             if name:
-                item["data"]["avatar"] = name
-                item["rev"] = web_sync.rev(item["data"])
-            stamped = {**item, "ver": read_ver}
+                data["avatar"] = name
+            stamped = web_sync.item("project", pid, data, ver=read_ver)
+            key = ("project", pid)
+            whose = f"project:{pid}"
             with self.backlog_lock:
-                if self.sent.get(("project", pid)) == stamped["rev"] or read_ver < self.sent_ver.get(("project", pid), 0):
+                if read_ver < self.whose_ver.get(whose, 0) or read_ver < self.sent_ver.get(key, 0):
                     continue
+                if self.sent.get(key) == stamped["rev"] and not self.other_rev_inflight(key, stamped["rev"]):
+                    continue
+                self.whose_ver[whose] = read_ver
+                self.whose_ver_at[whose] = time.monotonic()
             try:
                 sent += self.post_batch([stamped])
             except WebError as exc:

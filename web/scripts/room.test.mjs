@@ -116,7 +116,7 @@ test('专项页的负责人对话接上了负责人自己的题：底部完整�
   assert.match(src, /shouldShowAskJump\(/u);
   assert.match(src, /data-testid="lead-ask-jump"/u, '离开问题卡时显示紧凑单行跳转条');
   // 负责人在等你时输入框不写“写你的回答”：不引用问题卡对它说的话是它新的一轮，题照旧等着（和飞书一样）
-  assert.match(src, /waiting && !butler && topic\?\.kind !== 'lead' \? '写你的回答'/u);
+  assert.match(src, /waiting && !butler && !isLeadTopic\(topic\) \? '写你的回答'/u);
 });
 
 test('负责人调度（v68）：专项页的负责人对话画带 wake 的那一行，别的回执行不画；大厅里都不画', () => {

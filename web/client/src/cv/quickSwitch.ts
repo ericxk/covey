@@ -16,7 +16,7 @@ import {
   type IndexedTopic,
   type SnapshotSearchIndex,
 } from './searchIndex';
-import { selectTopicView } from './topicSelectors';
+import { isLeadTopic, selectTopicView } from './topicSelectors';
 
 export type QuickKind = 'topic' | 'project' | 'page' | 'memory' | 'turn' | 'archive' | 'all';
 /** 检索作用域：all 全部负责人，butler 管家名下独立话题，其余为专项 key */
@@ -338,7 +338,7 @@ export function quickSections(input: QuickInput): QuickSection[] {
         const view = hitTopic ? selectTopicView(hitTopic, { qKeys: input.qKeys, now: input.now }) : null;
         return {
           id: `g:${g.topic_key}`, kind: 'turn' as const,
-          title: g.kind === 'lead' ? `${projectTitle(projects, g.project_key) || '专项'} · 负责人` : g.kind === 'butler' ? '管家' : g.title,
+          title: isLeadTopic(g) ? `${projectTitle(projects, g.project_key) || '专项'} · 负责人` : g.kind === 'butler' ? '管家' : g.title,
           sub: g.hits[0].snippet, meta: g.count > 1 ? `${g.count} 处` : '', number: g.kind === 'topic' ? g.number : null,
           to: convPath(g.kind, g.topic_key, g.project_key, g.hits[0].seq),
           ...(view ? { tone: view.tone } : {}),

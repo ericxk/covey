@@ -59,6 +59,12 @@ export function missingTable(e: unknown): boolean {
   return err?.code === '42P01' || err?.cause?.code === '42P01';
 }
 
+/** 查询报“列不存在”（42703）：老库还没跑加列迁移。drizzle 可能把驱动的错包一层（cause） */
+export function missingColumn(e: unknown): boolean {
+  const err = e as { code?: unknown; cause?: { code?: unknown } } | null;
+  return err?.code === '42703' || err?.cause?.code === '42703';
+}
+
 /** 查询参数里的整数：不是整数、超出 [lo, hi] 就是 null（调用方用默认） */
 export function intParam(raw: unknown, lo: number, hi: number): number | null {
   if (raw === undefined || raw === null || raw === '') return null;

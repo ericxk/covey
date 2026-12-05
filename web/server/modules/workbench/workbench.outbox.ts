@@ -38,9 +38,11 @@ export async function outboxOf(db: Executes, column: 'topic_key' | 'project_key'
 /** 发件箱的写和查：门面类（workbench.query.service.ts）转过来 */
 export class OutboxStore {
   /** 挂着等回执的请求各自每 250 毫秒查一次：同一时刻的合成一条 `op_id in (...)`（T876） */
+  private readonly db: Executes;
   private readonly acks: Batcher<string, OutboxStatus>;
 
-  constructor(private readonly db: Executes) {
+  constructor(db: Executes) {
+    this.db = db;
     this.acks = new Batcher<string, OutboxStatus>(async (ids: string[]): Promise<Map<string, OutboxStatus>> => {
       const rows = asRows<OutboxStatus & { patched?: unknown; data?: unknown }>(await this.db.execute(sql`select op_id, kind, state, coalesce(message, '') as message,
           _created_at as created_at, payload->'_patched' as patched, payload->'_data' as data

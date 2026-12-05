@@ -3,9 +3,9 @@
 --   2. turns 补 ended_at 部分表达式索引 idx_turns_ended_at，匹配 workbench.stats.ts 的近 24 小时交付查询，避免整表解压 data；
 --   3. 新建轻量删除墓碑表 sync_tombstones 及时间/话题索引，供快照与轮次增量把删除事件传给浏览器。
 -- 兼容 PostgreSQL 17.5（妙搭线上库）与 PGlite 18.7（自托管），所有语句可重复执行。
--- 已有的妙搭部署：在 dev 环境执行，再发布到 online（多环境应用 online 禁 DDL）；如需同步为 sync_tombstones 补齐主人只读 RLS 策略，
---   可改用 deploy.py --reapply-schema 一次性套用最新 schema.sql：
---   lark-cli apps +db-execute --app-id <应用> --environment dev --sql - --yes < migrations/20261206-sync-ver-tombstones-ended-at.sql
+-- 已有的妙搭部署：运行 web/deploy/miaoda/deploy.py --yes 会自动按顺序执行 migrations/ 并替换 <OWNER_UID> 后发布到 online；
+--   也可在 dev 环境手工执行（先将 <OWNER_UID> 换为主人的妙搭用户 ID），再发布到 online（多环境应用 online 禁 DDL），或运行 deploy.py --reapply-schema：
+--   sed "s/<OWNER_UID>/<主人的妙搭用户ID>/g" migrations/20261206-sync-ver-tombstones-ended-at.sql | lark-cli apps +db-execute --app-id <应用> --environment dev --sql - --yes
 --   lark-cli apps +db-env-diff --app-id <应用>
 --   lark-cli apps +db-env-migrate --app-id <应用> --yes
 -- 撤回：
@@ -41,4 +41,6 @@ CREATE INDEX IF NOT EXISTS idx_sync_tombstones_topic ON sync_tombstones(topic_ke
 ALTER TABLE sync_tombstones ENABLE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS service_role_bypass_policy ON sync_tombstones;
 CREATE POLICY service_role_bypass_policy ON sync_tombstones TO service_role USING (true);
+DROP POLICY IF EXISTS "只有主人能看" ON sync_tombstones;
+CREATE POLICY "只有主人能看" ON sync_tombstones AS PERMISSIVE FOR SELECT TO authenticated USING (current_setting('app.user_id', TRUE) = '<OWNER_UID>');
 COMMIT;

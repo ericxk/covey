@@ -464,6 +464,73 @@ class LandTest(unittest.TestCase):
         self.assertEqual(bad_res["state"], "kicked")
         self.assertEqual(bad_res["reason"], "extension")
 
+    def test_web_gate_discovers_non_build_package_tests_and_triggers_view_guards_on_backend_view_edits(self):
+        self.commit(
+            self.clone, "add web package tests and backend view modules",
+            **{
+                "covey__app__web__web_collect.py": "VIEW = 'ok'\n",
+                "covey__core__waiting.py": "WAIT = 'ok'\n",
+                "web__package.json": (
+                    '{"name":"w","type":"module","scripts":{'
+                    '"lint":"node -e \\"process.exit(0)\\"",'
+                    '"test:consistency":"node --test scripts/cross-view-consistency.test.mjs",'
+                    '"test:view-guard":"node --test scripts/view-raw-state-guard.test.mjs",'
+                    '"test:extra":"node --test scripts/extra-new.test.mjs",'
+                    '"test:selfhost-api":"npm run build:selfhost:server && node --test scripts/selfhost-api.test.mjs"'
+                    '}}\n'
+                ),
+                "web__scripts__cross-view-consistency.test.mjs": (
+                    "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport fs from 'node:fs';\n"
+                    "test('consistency', () => { assert.ok(!fs.existsSync(new URL('../../BREAK_CONSISTENCY', import.meta.url))); });\n"
+                ),
+                "web__scripts__view-raw-state-guard.test.mjs": (
+                    "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport fs from 'node:fs';\n"
+                    "test('guard', () => { assert.ok(!fs.existsSync(new URL('../../BREAK_GUARD', import.meta.url))); });\n"
+                ),
+                "web__scripts__extra-new.test.mjs": (
+                    "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport fs from 'node:fs';\n"
+                    "test('extra', () => { assert.ok(!fs.existsSync(new URL('../BREAK_EXTRA', import.meta.url))); });\n"
+                ),
+                "web__scripts__selfhost-api.test.mjs": "throw new Error('must skip build-dependent test');\n",
+            },
+        )
+        run("push", "-q", "origin", "main", cwd=self.clone)
+        dep = self.clone / "web" / "node_modules" / "fake-dep"
+        dep.mkdir(parents=True)
+        (dep / "ok").write_text("1\n")
+
+        # 1. Editing web/ runs all non-build test:* scripts (including newly added test:extra) and skips selfhost-api.
+        wt_extra = self.topic("web-extra", **{"web__BREAK_EXTRA": "1\n"})
+        with mock.patch.dict(land.os.environ, {"COVEY_WEB_NODE_MODULES": "", "COVEY_WEB_SELFHOST_DIR": ""}):
+            with self.assertRaises(land.LandError) as ctx_extra:
+                land.gate(cwd=wt_extra)
+        self.assertIn("web_core_tests", str(ctx_extra.exception))
+
+        # 2. Editing only covey/app/web/web_collect.py triggers web_view_guards (consistency + view guard).
+        wt_collect_bad = self.topic("collect-bad", **{
+            "covey__app__web__web_collect.py": "VIEW = 'changed'\n",
+            "BREAK_CONSISTENCY": "1\n",
+        })
+        with mock.patch.dict(land.os.environ, {"COVEY_WEB_NODE_MODULES": "", "COVEY_WEB_SELFHOST_DIR": ""}):
+            with self.assertRaises(land.LandError) as ctx_collect:
+                land.gate(cwd=wt_collect_bad)
+        self.assertIn("web_view_guards", str(ctx_collect.exception))
+
+        # 3. Editing only covey/core/waiting.py or web_collect.py triggers web_view_guards and drive() bisects/kicks failures.
+        wt_wait_ok = self.topic("wait-ok", **{"covey__core__waiting.py": "WAIT = 'ok2'\n"})
+        wt_wait_bad = self.topic("wait-bad", **{
+            "covey__app__web__web_collect.py": "VIEW = 'bad'\n",
+            "BREAK_GUARD": "1\n",
+        })
+        with mock.patch.dict(land.os.environ, {"COVEY_WEB_NODE_MODULES": "", "COVEY_WEB_SELFHOST_DIR": ""}):
+            self.hand_in(wt_wait_ok)
+            with mock.patch.object(land, "gate"):
+                self.hand_in(wt_wait_bad)
+            self.assertEqual(land.drive(cwd=self.clone), 0)
+        self.assertEqual(self.result("wait-ok")["state"], "merged")
+        self.assertEqual((self.result("wait-bad")["state"], self.result("wait-bad")["reason"]), ("kicked", "web"))
+        self.assertEqual(self.result("wait-bad")["failed"], ["web_view_guards"])
+
 
 if __name__ == "__main__":
     unittest.main()

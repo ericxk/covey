@@ -1,6 +1,6 @@
 import { useCallback, useMemo, useSyncExternalStore } from 'react';
 import { replaceEqualDeep, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
-import type { SnapshotResponse, SnapshotTopic, TurnView, TurnsResponse } from '@shared/api.interface';
+import type { RoomResponse, SnapshotProject, SnapshotResponse, SnapshotTopic, TurnView, TurnsResponse } from '@shared/api.interface';
 import { fetchRoom, fetchTurns, ROOM_FIRST, TURNS_FIRST, TURNS_PAGE, type Intent, type RoomWire, type TurnsWire } from '@client/src/api/workbench';
 import { bootEntry } from '@client/src/data/snapCache';
 import { hasOlder, mergeRoomInc, mergeRoomOlder, mergeTurnsInc, mergeTurnsOlder, olderRoomBefore, olderTurnsBefore, roomNeedsFullRefetch } from '@client/src/data/feedPage';
@@ -132,9 +132,31 @@ export function loadOlderTurns(qc: QueryClient, key: string, untilSeq?: number):
   return p;
 }
 
+/** 推导大厅或专项负责人房间对账时允许认领的 viewKey 集合，避免房间同名文字误收独立话题页的乐观气泡 */
+export function roomViewKeys(
+  roomData: Pick<RoomResponse, 'butler_key'>,
+  project: string | null,
+  snap?: SnapshotResponse,
+  extraViewKey?: string | null,
+): string[] {
+  const keys = new Set<string>();
+  if (extraViewKey) keys.add(extraViewKey);
+  if (project) {
+    const proj: SnapshotProject | undefined = snap?.projects.find((p: SnapshotProject) => p.key === project);
+    if (proj?.lead_topic_key) keys.add(proj.lead_topic_key);
+    for (const t of snap?.topics ?? []) {
+      if (t.kind === 'lead' && t.project_key === project) keys.add(t.key);
+    }
+  } else {
+    if (roomData.butler_key) keys.add(roomData.butler_key);
+    if (snap?.butler_key) keys.add(snap.butler_key);
+  }
+  return [...keys];
+}
+
 /** 大厅的几路轮次：按 cursor 增量取，按 key 合并（同一轮的新内容覆盖旧的），发件取最新的。第一次只取最近 ROOM_FIRST 条（K3），往上翻再取。
  * project：专项页的负责人对话只取这个专项的（T1144；以前取大厅最近 40 条再在页面上筛，专项安静一阵就只剩一行） */
-export function useRoomTurns(enabled = true, project: string | null = null) {
+export function useRoomTurns(enabled = true, project: string | null = null, viewKey: string | null = null) {
   const qc: QueryClient = useQueryClient();
   const live: boolean = usePaneActive();
   const phone: boolean = !useIsDesktop();
@@ -156,11 +178,11 @@ export function useRoomTurns(enabled = true, project: string | null = null) {
         const full: RoomWire = await fetchRoom(null, { limit: ROOM_FIRST, intent: 'poll', project });
         const latest: RoomWire | undefined = qc.getQueryData<RoomWire>(key) ?? cur;
         const mergedFull: RoomWire = mergeRoomInc(latest, full);
-        pendingOps.reconcileRoom(mergedFull);
+        pendingOps.reconcileRoom(mergedFull, roomViewKeys(mergedFull, project, qc.getQueryData<SnapshotResponse>(SNAPSHOT_KEY), viewKey));
         return withCursor(mergedFull, full.cursor ?? res.cursor ?? null);
       }
       const merged: RoomWire = mergeRoomInc(cur, res);
-      pendingOps.reconcileRoom(merged);
+      pendingOps.reconcileRoom(merged, roomViewKeys(merged, project, qc.getQueryData<SnapshotResponse>(SNAPSHOT_KEY), viewKey));
       return withCursor(merged, res.cursor ?? after);
     },
     structuralSharing: keepCursor,

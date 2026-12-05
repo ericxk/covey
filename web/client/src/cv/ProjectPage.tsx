@@ -21,8 +21,8 @@ import { ProjectTitleEdit, useCanProjectAvatar, useCanProjectRename } from './Ti
 import { openAvatarPicker } from './ProjectAvatarPicker';
 import './recover.css';
 import './mproj.css';
-import { bootSafeTone, byUpdated, isRunning, isWaiting, toneOf } from './lib';
-import { listTone } from './topicText';
+import { byUpdated } from './lib';
+import { openQuestionKeys, selectProjectStatus, selectTopicView } from './topicSelectors';
 import './projects.css';
 import './projectmenu.css';
 
@@ -68,15 +68,18 @@ const HaltBar: React.FC<{ p: SnapshotProject }> = ({ p }) => {
 };
 
 /** 还没有负责人那一路时，退回 v1：话题列表 + 选中话题的对话 */
-const Fallback: React.FC<{ topics: SnapshotTopic[]; sel: string | undefined; desktop: boolean; live: boolean }> = ({ topics, sel, desktop, live }) => {
+const Fallback: React.FC<{ topics: SnapshotTopic[]; qKeys: ReadonlySet<string>; sel: string | undefined; desktop: boolean; live: boolean }> = ({ topics, qKeys, sel, desktop, live }) => {
   const list: SnapshotTopic[] = [...topics].sort(byUpdated);
-  const cur: SnapshotTopic | undefined = list.find((t: SnapshotTopic) => t.key === sel) ?? list.find(isWaiting) ?? list.find(isRunning) ?? list[0];
+  const cur: SnapshotTopic | undefined = list.find((t: SnapshotTopic) => t.key === sel)
+    ?? list.find((t: SnapshotTopic) => selectTopicView(t, { qKeys, live }).waiting)
+    ?? list.find((t: SnapshotTopic) => selectTopicView(t, { qKeys, live }).doing)
+    ?? list[0];
   const listEl = (
     <div className={desktop ? 'rp' : 'scroll'} style={desktop ? { order: -1, borderLeft: 0, borderRight: '1px solid var(--line)', width: 280 } : { padding: 12 }}>
       <div className="rps">
         {list.map((t: SnapshotTopic) => (
           <Link key={t.key} to={`/topics/${encodeURIComponent(t.key)}`} className={`row${cur?.key === t.key && desktop ? ' on' : ''}`}>
-            <i className={`dot tone-${bootSafeTone(toneOf(t), live)}`} /><TopicBadge number={t.number} /><span className="t">{t.title}</span>
+            <i className={`dot tone-${selectTopicView(t, { qKeys, live }).tone}`} /><TopicBadge number={t.number} /><span className="t">{t.title}</span>
           </Link>
         ))}
         {!list.length ? <p className="t3 a-pempty">这个专项还没有话题。</p> : null}
@@ -163,20 +166,24 @@ const ProjectPage: React.FC = () => {
         : rest.startsWith('/memory')
           ? 'memory'
           : 'chat';
+  const qKeys: Set<string> = openQuestionKeys(snap);
   const topics: SnapshotTopic[] = ownTopics(snap, p);
   const lead: SnapshotTopic | undefined = leadOf(snap, p);
   const view: View = asked === 'rail' && ((desktop && wide) || !lead) ? 'chat' : asked;
   const halted: boolean = isHalted(p);
+  const pStatus = selectProjectStatus(p);
   const m: ProjectMetrics = metrics(rep, p, topics);
-  const pillLead: SnapshotTopic | undefined = lead && !live && toneOf(lead) === 'stuck'
-    ? { ...lead, tone: 'running', state: '在做' }
-    : lead;
-  const { tone: pillTone, text: pillText } = projectPill(p, topics.map((x: SnapshotTopic) => bootSafeTone(listTone(x), live)), pillLead);
+  const { tone: pillTone, text: pillText } = projectPill(
+    p,
+    topics.map((x: SnapshotTopic) => selectTopicView(x, { qKeys, live }).tone),
+    lead,
+    { qKeys, live },
+  );
   const started: string = m.startedAt ? `${dayKey(m.startedAt) === dayKey(Date.now() / 1000) ? '今天 ' : ''}${shortWhen(m.startedAt)} 起` : '';
   const selTopic: string | undefined = rest.startsWith('/t/') ? decodeURIComponent(rest.slice(3)) : undefined;
-  const canEditAvatar: boolean = canProjectAvatar && p.status !== '已取消';
-  const canRenameProj: boolean = canProjectRename && p.status !== '已取消';
-  const canNewHere: boolean = canProjectNew && p.status !== '做完' && p.status !== '已取消';
+  const canEditAvatar: boolean = canProjectAvatar && pStatus.canEditMeta;
+  const canRenameProj: boolean = canProjectRename && pStatus.canEditMeta;
+  const canNewHere: boolean = canProjectNew && pStatus.canCreateTopic;
   const newTo: string = `/new?project=${encodeURIComponent(p.key)}`;
   const startRename: (() => void) | undefined = canRenameProj ? () => setRenaming(true) : undefined;
   const avatarTag: React.ReactNode = canEditAvatar ? (
@@ -290,7 +297,7 @@ const ProjectPage: React.FC = () => {
             ) : null}
           </>
         ) : (
-          <Fallback topics={topics} sel={selTopic} desktop={desktop} live={live} />
+          <Fallback topics={topics} qKeys={qKeys} sel={selTopic} desktop={desktop} live={live} />
         )}
       </div>
     </>

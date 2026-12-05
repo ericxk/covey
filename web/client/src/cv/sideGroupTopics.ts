@@ -60,27 +60,31 @@ export function leadActivity(
   return { waiting: role.waiting, running: role.running, live: role.live };
 }
 
-/** 专项分组活跃计数：合并子话题与有待答/运行中/排队的专项负责人，统一走 topicSelectors */
+/** 专项分组活跃计数：合并子话题与有待答/运行中/排队的专项负责人，统一走 topicSelectors；
+ *  普通话题的「可能卡住（stuck）」独立计入 stuck（属要你处理，不混入 running），与服务端 countProjectTopics 及 asks.stuck 口径一致。 */
 export function projectGroupCounts(
   own: readonly SnapshotTopic[],
   lead: SnapshotTopic | undefined,
   stoppedKeys: ReadonlySet<string>,
   qKeys: ReadonlySet<string>,
   live = true,
-): { waiting: number; stopped: number; running: number; leadWaiting: boolean; leadRunning: boolean; leadLive: boolean } {
+): { waiting: number; stopped: number; stuck: number; running: number; leadWaiting: boolean; leadRunning: boolean; leadLive: boolean } {
   const la = leadActivity(lead, qKeys, live);
   let topicWaiting = 0;
   let topicStopped = 0;
+  let topicStuck = 0;
   let topicRunning = 0;
   for (const t of own) {
     const v = selectTopicView(t, { stoppedKeys, qKeys, live });
     if (v.waiting) topicWaiting += 1;
     else if (v.stopped) topicStopped += 1;
-    else if (v.doing || v.stuck) topicRunning += 1;
+    else if (v.stuck) topicStuck += 1;
+    else if (v.doing) topicRunning += 1;
   }
   return {
     waiting: topicWaiting + (la.waiting ? 1 : 0),
     stopped: topicStopped,
+    stuck: topicStuck,
     running: topicRunning + (la.running ? 1 : 0),
     leadWaiting: la.waiting,
     leadRunning: la.running,

@@ -7,13 +7,22 @@ import { DismissButton, RecoverActions, useBoardOn } from './RecoverBits';
 import { DraftLines, LaterLine } from './LaterBits';
 import { Dot, useTick } from './ui';
 import { STOPPING_WORD } from './opWords';
-import { isFinished, isRunning, isWaiting, toneOf, toneWord, type ToneKey } from './lib';
+import { toneWord, type ToneKey } from './lib';
+import {
+  isFailedTurn,
+  isOpenQuestion,
+  isRunningTurn,
+  isWaitingTurn,
+  openQuestionKeys,
+  selectStopPressing,
+  selectTopicView,
+} from './topicSelectors';
 import { fmtDur, shortWhen } from './format';
 import { TopicMemory } from './MemoryPanel';
 import { RAIL_TABS, RAIL_TAB_KEY, changes, deliverables, readTab, tabCount, type ChangeRow, type Deliverable, type FileVersion, type RailTab } from './railTabs';
 import { MemoryList, useV43TopicEntries } from './MemoryList';
 import {
-  FALLBACK_FAILURE, ago, askBand, etaText, firstParagraph, firstSentence, groupRounds, isHelperTurn, lastAgent, lastDoneAgent, listTone, liveProgressNote, splitTitle, stopPressing, topicGoal, type Round,
+  FALLBACK_FAILURE, ago, askBand, etaText, firstParagraph, firstSentence, groupRounds, isHelperTurn, lastAgent, lastDoneAgent, liveProgressNote, splitTitle, topicGoal, type Round,
 } from './topicText';
 import { topicAllows } from './groups';
 import { scrollBehavior } from './scrollMotion';
@@ -40,20 +49,22 @@ interface ProgressView {
 function useProgressView(topicKey: string): ProgressView {
   const { data } = useTurns(topicKey);
   const { data: snap } = useSnapshot();
+  const qKeys: Set<string> = openQuestionKeys(snap);
   const topic: SnapshotTopic | undefined = snap?.topics.find((t: SnapshotTopic) => t.key === topicKey) ?? (data?.topic as SnapshotTopic | undefined);
+  const topicView = topic ? selectTopicView(topic, { qKeys }) : null;
   // v31：协助方答咨询的那几行不算这个话题自己的进度和结论（它自己的“有结果”和最近交付不变）
   const turns: TurnView[] = (data?.turns ?? []).filter((t: TurnView) => !isHelperTurn(t));
   const agents: TurnView[] = turns.filter((t: TurnView) => t.role !== 'owner' && t.role !== 'event');
-  const live: TurnView | undefined = agents.find((t: TurnView) => t.status === 'running');
+  const live: TurnView | undefined = agents.find(isRunningTurn);
   const last: TurnView | undefined = lastAgent(turns);
   const withPlan: TurnView | undefined = live?.plan?.length ? live : [...agents].reverse().find((t: TurnView) => t.plan?.length);
   const plan: PlanItem[] = withPlan?.plan ?? [];
   const progress: TopicProgress | undefined = topic?.progress ?? (data?.topic as SnapshotTopic | undefined)?.progress;
   const total: number = progress?.plan_total ?? plan.length;
   const done: number = progress?.plan_total ? (progress.plan_done ?? 0) : plan.filter((p: PlanItem) => p.state === 'done').length;
-  const failed: boolean = !live && last?.status === 'failed';
-  const waiting: boolean = !live && (last?.status === 'waiting' || (!!topic && isWaiting(topic)));
-  const pressing: boolean = !topic || stopPressing(topic);
+  const failed: boolean = !live && isFailedTurn(last?.status);
+  const waiting: boolean = !live && (isWaitingTurn(last?.status) || Boolean(topicView?.waiting));
+  const pressing: boolean = !topic || selectStopPressing(topic);
   return { topic, progress, plan, done, total, live, last, failed, waiting, pressing, rounds: groupRounds(turns, topic?.round ?? 0), turns };
 }
 
@@ -98,6 +109,8 @@ export const TopicOverview: React.FC<{ topicKey: string; mobile?: boolean; compa
   const headGo: boolean = useIsDesktop();
   const t: SnapshotTopic | undefined = v.topic;
   if (!t) return null;
+  const qKeys: Set<string> = openQuestionKeys(snap);
+  const tView = selectTopicView(t, { qKeys, live: snapLive });
   const p: TopicProgress | undefined = v.progress;
   // 目标用“本质”（对象 + 要达成的事，做完也不变）；要点与标题均为空时回退到首条用户提问，仍为空则不画目标行
   const goal: string = topicGoal(t, v.turns);
@@ -105,7 +118,7 @@ export const TopicOverview: React.FC<{ topicKey: string; mobile?: boolean; compa
   const doneRound: Round | undefined = doneT ? v.rounds.find((r: Round) => r.agent === doneT) : undefined;
   const concl: string = doneT ? firstParagraph(doneT.body, 220) : '';
   // 轮次尚未返回前先回退快照里的待答问题，首帧即锁定结论带与按钮高度，避免轮次到达时顶动下方对话
-  const snapAsk = snap?.questions.find((q) => q.topic_key === topicKey && q.state === 'open') ?? null;
+  const snapAsk = snap?.questions.find((q) => q.topic_key === topicKey && isOpenQuestion(q)) ?? null;
   const question = data ? (data.question ?? null) : snapAsk;
   const lastRound: Round | undefined = v.rounds.filter((r: Round) => !r.event).slice(-1)[0];
   // 停住的还在看板上（要你处理）才是“等你的事”；看板不列了，就只说原因和能做什么（T550 P1-4）
@@ -163,21 +176,21 @@ export const TopicOverview: React.FC<{ topicKey: string; mobile?: boolean; compa
         </span>
       </>
     );
-  } else if (question || isWaiting(t)) {
+  } else if (question || tView.waiting) {
     where = <b>等你</b>;
   } else if (v.last) {
     where = (
       <b className="a-plain">
-        {isFinished(t) ? `第 ${lastRound?.n ?? t.round} 轮做完了` : `${toneWord(listTone(t))} · 第 ${lastRound?.n ?? t.round} 轮`}
+        {tView.finished ? `第 ${lastRound?.n ?? t.round} 轮做完了` : `${tView.word} · 第 ${lastRound?.n ?? t.round} 轮`}
         <span className="a-mute"> · {shortWhen(v.last.ended_at ?? v.last.started_at, now)}</span>
       </b>
     );
   }
 
   if (compact) {
-    const tn: ToneKey = v.failed && !isRunning(t) && !question ? (pressing ? 'stopped' : 'cancelled') : question ? 'waiting' : toneOf(t);
+    const tn: ToneKey = v.failed && !tView.doing && !tView.stuck && !question ? (pressing ? 'stopped' : 'cancelled') : question ? 'waiting' : tView.tone;
     const line: string = (p?.stopping ? STOPPING_WORD : p?.phase)
-      || (v.live ? `在做第 ${lastRound?.n ?? t.round} 轮` : v.failed ? `第 ${lastRound?.n ?? t.round} 轮${pressing ? '停住了' : '已停止'}：${splitTitle((v.last?.failure ?? FALLBACK_FAILURE).title)[0]}` : question || isWaiting(t) ? '等你' : concl ? `最新结论：${concl}` : '');
+      || (v.live ? `在做第 ${lastRound?.n ?? t.round} 轮` : v.failed ? `第 ${lastRound?.n ?? t.round} 轮${pressing ? '停住了' : '已停止'}：${splitTitle((v.last?.failure ?? FALLBACK_FAILURE).title)[0]}` : question || tView.waiting ? '等你' : concl ? `最新结论：${concl}` : '');
     return (
       <section className="a-ov a-ovc" aria-label="话题总览（已收起）">
         <button type="button" className="a-ovmini" onClick={onExpand} aria-expanded="false" title="展开总览">
@@ -225,7 +238,7 @@ export const TopicOverview: React.FC<{ topicKey: string; mobile?: boolean; compa
 
   // 夜航 v2：顶部不再是三行表，而是一条结论带——一句大字（要你定的题、停住的原因或最新结论的第一句），
   // 两行补充，要你做的事带主按钮；“现在”收成带子底下一行；目标降成带子上方一行灰字。结论只在这里说一遍
-  const nowTone: ToneKey = question ? 'waiting' : v.failed ? (pressing ? 'stopped' : 'cancelled') : toneOf(t);
+  const nowTone: ToneKey = question ? 'waiting' : v.failed ? (pressing ? 'stopped' : 'cancelled') : tView.tone;
   let label: React.ReactNode;
   let head: string;
   let rest: string = '';
@@ -399,7 +412,7 @@ export const ProgressRail: React.FC<{ topicKey: string }> = ({ topicKey }) => {
         <div className="a-rbig">
           {/* 停住的跟看板走：点过不管了、看板不列了是灰的已停止，和页头、结论带一个说法 */}
           {/* 在做时不再写“在做”两个字（页头胶囊和输入框上沿的运行胶囊已经说了，T1253）：大字写这一轮跑了多久 */}
-          <b>{v.live ? (v.live.started_at ? `本轮已跑 ${fmtDur(now - v.live.started_at, false)}` : '刚开始') : t ? toneWord(listTone(t)) : ''}</b>
+          <b>{v.live ? (v.live.started_at ? `本轮已跑 ${fmtDur(now - v.live.started_at, false)}` : '刚开始') : t ? selectTopicView(t, { qKeys: openQuestionKeys(snap), live: snapLive }).word : ''}</b>
           {!v.live && eta ? <span>预计{eta}</span> : null}
         </div>
       )}

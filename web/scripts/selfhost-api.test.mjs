@@ -1237,15 +1237,23 @@ test('数据约定 v76：单调 ver 防旧批覆盖与老 Bridge 兼容、删话
   ] } });
   assert.equal((await staleRes.json()).upserted, 0, '旧 ver 整批均被忽略');
 
-  // 相同 rev 即使 ver 更大也跳过写盘
+  // 相同 rev 且 ver 更大时：不改内容、不计入 upserted，但把 ver 推进到 greatest(t.ver, excluded.ver)，阻止晚到的中间态（A-B-A）覆盖
   const dupRes = await open('upsert', { method: 'POST', key: SECOND_KEY, body: { items: [
     { type: 'topic', key: 't-v76', rev: 'tr-new', ver: VB + 2500, data: { title: '新版话题', state: '空闲', number: 760, updated_at: nowS } },
+    { type: 'settings', key: 'asks', rev: 'ask-new', ver: VB + 2500, data: { waiting: 1, stopped: 0, stuck: 0 } },
   ] } });
-  assert.equal((await dupRes.json()).upserted, 0, '内容相同按 rev 跳过');
+  assert.equal((await dupRes.json()).upserted, 0, '内容相同按 rev 跳过写入但应推进 ver');
+
+  // 晚到的中间态 B（VB + 2200，介于首次写 VB + 2000 与同 rev 推进的 VB + 2500 之间）必须被拦截，不出现 A-B-A 回退
+  const abaLate = await open('upsert', { method: 'POST', key: SECOND_KEY, body: { items: [
+    { type: 'topic', key: 't-v76', rev: 'tr-mid-aba', ver: VB + 2200, data: { title: '中间态回退', state: '在做', number: 760, updated_at: nowS } },
+    { type: 'settings', key: 'asks', rev: 'ask-mid-aba', ver: VB + 2200, data: { waiting: 88, stopped: 0, stuck: 0 } },
+  ] } });
+  assert.equal((await abaLate.json()).upserted, 0, 'A-B-A 晚到中间态被同 rev 抬高的 ver 拦截');
 
   const checkTurns = await (await api('/api/topics/t-v76/turns', { cookie })).json();
   assert.equal(checkTurns.topic.title, '新版话题');
-  assert.equal(checkTurns.topic.ver, VB + 2000);
+  assert.equal(checkTurns.topic.ver, VB + 2500);
   assert.deepEqual(checkTurns.turns.map((u) => [u.key, u.body, u.ver]), [
     ['t-v76:1', '新版正文', VB + 2000],
     ['t-v76:2', '新一轮在跑', VB + 2000],
@@ -1267,7 +1275,8 @@ test('数据约定 v76：单调 ver 防旧批覆盖与老 Bridge 兼容、删话
   const light = await lightRes.json();
   const lightTopic = light.topics.find((t) => t.key === 't-v76');
   assert.ok(lightTopic, '首屏轻快照保留全部话题键，不裁员');
-  assert.equal(lightTopic.ver, VB + 2000);
+  assert.equal(lightTopic.ver, VB + 2500);
+  assert.deepEqual(light.asks, { waiting: 1, stopped: 0, stuck: 0 }, 'settings 同样拦截 A-B-A 晚到中间态');
   assert.equal(lightTopic.repos, undefined);
   assert.equal(lightTopic.session, undefined);
   assert.equal(lightTopic.context, null);
@@ -1739,4 +1748,75 @@ test('500（T1161 D3）：生产环境（妙搭、自托管）不把调用栈和
   const dev = answer('development');
   assert.match(dev.body.error.stack, /boom/u, '开发环境照旧带调用栈');
   assert.equal(dev.body.error.cause, 'db down');
+});
+
+test('老库缺 ver 列与 sync_tombstones 表时：WorkbenchSyncService 写入、裁剪与删除平滑降级不报 500', async () => {
+  const req = createRequire(import.meta.url);
+  const { PGlite } = await import('@electric-sql/pglite');
+  const { PgDialect } = await import('drizzle-orm/pg-core');
+  const { WorkbenchSyncService } = req(join(WEB, 'dist-selfhost/server/modules/workbench/workbench.sync.service.js'));
+  const TS = 'timestamptz(3) NOT NULL DEFAULT CURRENT_TIMESTAMP';
+  const pg = new PGlite();
+  await pg.waitReady;
+  try {
+    await pg.exec([
+      `CREATE TABLE projects (key varchar(128) PRIMARY KEY, title text NOT NULL DEFAULT '', status varchar(16) NOT NULL DEFAULT '在做', rev varchar(64) NOT NULL DEFAULT '', data jsonb NOT NULL DEFAULT '{}'::jsonb, updated_at double precision NOT NULL DEFAULT 0, _created_at ${TS}, _updated_at ${TS})`,
+      `CREATE TABLE topics (key varchar(128) PRIMARY KEY, project_key varchar(128), number integer, title text NOT NULL DEFAULT '', state varchar(16) NOT NULL DEFAULT '空闲', unseen boolean NOT NULL DEFAULT false, rev varchar(64) NOT NULL DEFAULT '', data jsonb NOT NULL DEFAULT '{}'::jsonb, updated_at double precision NOT NULL DEFAULT 0, _created_at ${TS}, _updated_at ${TS})`,
+      `CREATE TABLE turns (key varchar(160) PRIMARY KEY, topic_key varchar(128) NOT NULL, seq integer NOT NULL DEFAULT 0, role varchar(16) NOT NULL DEFAULT 'agent', status varchar(16) NOT NULL DEFAULT 'done', body text NOT NULL DEFAULT '', rev varchar(64) NOT NULL DEFAULT '', data jsonb NOT NULL DEFAULT '{}'::jsonb, _created_at ${TS}, _updated_at ${TS})`,
+      `CREATE TABLE questions (key varchar(160) PRIMARY KEY, topic_key varchar(128) NOT NULL, turn_key varchar(160), state varchar(16) NOT NULL DEFAULT 'open', rev varchar(64) NOT NULL DEFAULT '', data jsonb NOT NULL DEFAULT '{}'::jsonb, _created_at ${TS}, _updated_at ${TS})`,
+      `CREATE TABLE sync_state (name varchar(64) PRIMARY KEY, value jsonb NOT NULL DEFAULT '{}'::jsonb, _created_at ${TS}, _updated_at ${TS})`,
+      `CREATE TABLE collabs (key varchar(128) PRIMARY KEY, integrator varchar(128) NOT NULL DEFAULT '', state varchar(24) NOT NULL DEFAULT 'open', rev text NOT NULL DEFAULT '', data jsonb NOT NULL DEFAULT '{}'::jsonb, updated_at double precision NOT NULL DEFAULT 0, _created_at ${TS}, _updated_at ${TS})`,
+    ].join(';\n') + ';');
+    const dialect = new PgDialect();
+    const db = {
+      execute(query) {
+        const { sql, params } = dialect.sqlToQuery(query);
+        return pg.query(sql, params);
+      },
+    };
+    const svc = new WorkbenchSyncService(db);
+    const nowS = Math.floor(Date.now() / 1000);
+    const first = await svc.upsert({
+      items: [
+        { type: 'project', key: 'p-leg', rev: 'pr1', ver: 1001, data: { title: '老库专项', status: '在做', updated_at: nowS } },
+        { type: 'topic', key: 't-leg', rev: 'tr1', ver: 1001, data: { project_key: 'p-leg', number: 1, title: '老库话题', state: '在做', updated_at: nowS } },
+        { type: 'turn', key: 't-leg:1', rev: 'u1', ver: 1001, data: { topic_key: 't-leg', seq: 1, role: 'agent', status: 'done', body: '第一轮' } },
+        { type: 'turn', key: 't-leg:2', rev: 'u2', ver: 1001, data: { topic_key: 't-leg', seq: 2, role: 'agent', status: 'done', body: '待裁剪' } },
+        { type: 'question', key: 'q-leg', rev: 'qr1', ver: 1001, data: { topic_key: 't-leg', turn_key: 't-leg:1', state: 'open', questions: [] } },
+        { type: 'collab', key: 'c-leg', rev: 'cr1', ver: 1001, data: { integrator: 't-leg', state: 'open', updated_at: nowS } },
+      ],
+    });
+    assert.equal(first.upserted, 6);
+    // 降级后仍保持整批写开启，同 rev 跳过
+    const dup = await svc.upsert({
+      items: [{ type: 'topic', key: 't-leg', rev: 'tr1', ver: 1002, data: { project_key: 'p-leg', number: 1, title: '老库话题', state: '在做', updated_at: nowS } }],
+    });
+    assert.equal(dup.upserted, 0);
+    // trimTurns 与改 rev 更新均平滑降级
+    const trim = await svc.upsert({
+      items: [{ type: 'topic', key: 't-leg', rev: 'tr2', ver: 1003, data: { project_key: 'p-leg', number: 1, title: '老库话题2', state: '空闲', last_seq: 1, updated_at: nowS + 1 } }],
+    });
+    assert.equal(trim.upserted, 1);
+    assert.equal((await pg.query("SELECT count(*)::int AS n FROM turns WHERE topic_key = 't-leg'")).rows[0].n, 1);
+    // 逐条写路径（模拟无 batch）同样平滑降级
+    const singleSvc = new WorkbenchSyncService(db);
+    singleSvc.noBatch = true;
+    const single = await singleSvc.upsert({
+      items: [{ type: 'topic', key: 't-leg', rev: 'tr3', ver: 1004, data: { project_key: 'p-leg', number: 1, title: '逐条更新', state: '空闲', updated_at: nowS + 2 } }],
+    });
+    assert.equal(single.upserted, 1);
+    // 删除话题联删 turns/questions，再删 project/collab 均不报 42703
+    const del = await svc.upsert({
+      deleted: [
+        { type: 'topic', key: 't-leg', ver: 1005 },
+        { type: 'project', key: 'p-leg', ver: 1005 },
+        { type: 'collab', key: 'c-leg', ver: 1005 },
+      ],
+    });
+    assert.equal(del.deleted, 3);
+    assert.equal((await pg.query("SELECT count(*)::int AS n FROM turns WHERE topic_key = 't-leg'")).rows[0].n, 0);
+    assert.equal((await pg.query("SELECT count(*)::int AS n FROM questions WHERE topic_key = 't-leg'")).rows[0].n, 0);
+  } finally {
+    await pg.close();
+  }
 });

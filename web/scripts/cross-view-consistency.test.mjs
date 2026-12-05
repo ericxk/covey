@@ -1,6 +1,10 @@
 // 跨视图一致性快照单测：用一份覆盖全部状态与角色的夹具，断言服务端计数、看板、侧栏、专项页、话题列表、⌘K、简报与报告完全一致
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { countProjectTopics, resolveTopicView } from '../shared/topicView.ts';
 import {
   openQuestionKeys,
@@ -185,9 +189,19 @@ for (const mode of [
       const serverCounts = countProjectTopics(snap.topics, p.key, qKeys);
       assert.equal(serverCounts.topics, own.length, `${p.key} topics`);
       assert.equal(serverCounts.waiting, sideCounts.waiting, `${p.key} waiting 服务端与侧栏一致`);
-      // p_main 含 1 个 t_stuck（侧栏分组把 stuck 归在做计数、服务端归 act，其余专项完全一致；剔除 stuck 后两者严格相等）
+      // 服务端、侧栏与 asks.stuck 三处对「可能卡住」严格同口径：普通 stuck 独立计入 stuck（属要你处理），不混入 running
+      assert.equal(serverCounts.running, sideCounts.running, `${p.key} running 服务端与侧栏严格相等（不含普通 stuck）`);
       const stuckInOwn = own.filter((t) => selectTopicView(t, { qKeys, now: NOW }).stuck).length;
-      assert.equal(serverCounts.running + stuckInOwn, sideCounts.running, `${p.key} running 服务端与侧栏一致`);
+      assert.equal(sideCounts.stuck, stuckInOwn, `${p.key} sideCounts.stuck 与 asks.stuck 同口径`);
+      assert.equal(
+        aLive.stuck.filter((t) => t.project_key === p.key).length,
+        sideCounts.stuck,
+        `${p.key} asks.stuck 与侧栏 stuck 一致`,
+      );
+      // 缓存态 live=false 时 stuck 统一降级为 running，侧栏与看板同样对齐
+      const sideCache = projectGroupCounts(own, lead, stoppedKeys, qKeys, false);
+      assert.equal(sideCache.stuck, 0, `${p.key} 缓存态不报 stuck`);
+      assert.equal(sideCache.running, sideCounts.running + stuckInOwn, `${p.key} 缓存态 stuck 折回 running`);
     }
 
     // 单独断言四个负责人专项：在跑、排队、等你都算 live，空闲不算
@@ -398,4 +412,59 @@ test('看板 300 ms 切换门闸配置与结构签名稳定性', () => {
   // 增减条目立即改变签名
   const sig3 = boardLayoutSignature(a, unseen, running.slice(0, -1));
   assert.notEqual(sig1, sig3);
+});
+
+test('跨端真值对照：Python topic_view 与 TS resolveTopicView 全部 240 组输入逐键一致', (ctx) => {
+  const repoRoot = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
+  const collectPy = join(repoRoot, 'covey', 'app', 'web', 'web_collect.py');
+  if (!existsSync(collectPy)) {
+    ctx.skip('独立 web/ 目录下无 covey Python 源码，跳过跨端实时对照');
+    return;
+  }
+  const pyCode = [
+    'import json',
+    'from covey.app.web.web_collect import topic_view',
+    'tones = ["waiting", "stopped", "stuck", "running", "queued", "result", "done", "cancelled", "idle", "unknown_x"]',
+    'kinds = ["topic", "lead", "butler"]',
+    'boards = [None, "", "stopped", "running"]',
+    'rows = []',
+    'for tone in tones:',
+    '    for kind in kinds:',
+    '        for board in boards:',
+    '            for by_member in (False, True):',
+    '                rows.append({"tone": tone, "kind": kind, "board": board, "by_member": by_member, "view": topic_view(tone, kind=kind, board=board, by_member=by_member)})',
+    'print(json.dumps(rows, ensure_ascii=False))',
+  ].join('\n');
+  const raw = execFileSync('python3', ['-B', '-c', pyCode], {
+    cwd: repoRoot,
+    env: { ...process.env, COVEY_EXTENSIONS: '', LARK_BRIDGE_EXTENSIONS: '', PYTHONPATH: repoRoot },
+    encoding: 'utf8',
+  });
+  const cases = JSON.parse(raw);
+  assert.equal(cases.length, 240);
+  for (const c of cases) {
+    const pyExpected = {
+      tone: c.view.tone,
+      raw_tone: c.view.raw_tone ?? c.view.tone,
+      group: c.view.group,
+      pressing: c.view.pressing,
+      live: c.view.live,
+      unread_result: c.view.unread_result,
+      sort_key: c.view.sort_key,
+    };
+    const baseInput = {
+      key: 'parity',
+      kind: c.kind,
+      state: '空闲',
+      unseen: c.tone === 'result',
+      tone: c.tone,
+      ...(c.board !== null ? { board: c.board } : {}),
+      ...(c.by_member ? { started_by: { by: 'member', name: '同事' } } : {}),
+    };
+    const tag = JSON.stringify({ tone: c.tone, kind: c.kind, board: c.board, by_member: c.by_member });
+    const tsFallback = resolveTopicView(baseInput, { live: true });
+    assert.deepEqual(tsFallback, pyExpected, `TS 回退路径与 Python topic_view 不一致：${tag}`);
+    const tsPushed = resolveTopicView({ ...baseInput, view: c.view }, { live: true });
+    assert.deepEqual(tsPushed, pyExpected, `TS 直读 Python view 路径与 Python topic_view 不一致：${tag}`);
+  }
 });

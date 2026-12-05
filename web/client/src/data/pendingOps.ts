@@ -6,7 +6,7 @@
  * - 等回执超时（timeout）不再静默回滚，转为 awaiting_confirm（展示“等 Covey 确认”），待服务端状态收敛或明确拒绝后干净回收；
  * - 未确认发件与关键操作持久化到浏览器 IndexedDB（按站点与登录身份隔离），刷新重开不丢，无痕或配额受限时平滑退回内存。
  */
-import { clear as idbClear, createStore, del as idbDel, get as idbGet, keys as idbKeys, set as idbSet, type UseStore } from 'idb-keyval';
+import { clear as idbClear, createStore, del as idbDel, get as idbGet, keys as idbKeys, promisifyRequest, set as idbSet, type UseStore } from 'idb-keyval';
 import {
   PROJECT_AVATARS,
   type OutboxKind,
@@ -162,6 +162,10 @@ export const isOverlayPhase = (phase: PendingOpPhase): boolean =>
 
 export const isUnconfirmedPhase = (phase: PendingOpPhase): boolean =>
   phase === 'sending' || phase === 'waiting' || phase === 'awaiting_confirm';
+
+/** 是否需要随 IndexedDB 跨刷新持久化：叠加态全部持久化，发送失败（unsent）的 say 气泡也保留到刷新后重发或删掉 */
+export const isDurableOp = (op: Pick<PendingOp, 'kind' | 'phase'>): boolean =>
+  DURABLE_KINDS.has(op.kind) && (isOverlayPhase(op.phase) || (op.kind === 'say' && op.phase === 'unsent'));
 
 /** 网页发出的排队/补充消息对应的 message_id（与后端 PREFIX = "web-" 一致） */
 export const pendingMessageId = (opId: string): string => `web-${opId}`;
@@ -747,6 +751,8 @@ export interface PendingOpsStorage {
   del: (key: string) => Promise<void>;
   keys: () => Promise<unknown[]>;
   clear: () => Promise<void>;
+  /** 可选单事务原子读改写：updater 返回 undefined 时在同一事务里删除 key */
+  update?: (key: string, updater: (prev: unknown) => unknown) => Promise<void>;
 }
 
 interface PersistedEnvelope {
@@ -776,6 +782,23 @@ function getDefaultStorage(): PendingOpsStorage | null {
     del: (k: string) => idbDel(k, st),
     keys: () => idbKeys(st),
     clear: () => idbClear(st),
+    update: (k: string, updater: (prev: unknown) => unknown) =>
+      st('readwrite', (store: IDBObjectStore) =>
+        new Promise<void>((resolve, reject) => {
+          const req: IDBRequest<unknown> = store.get(k);
+          req.onsuccess = () => {
+            try {
+              const next: unknown = updater(req.result);
+              if (next === undefined) store.delete(k);
+              else store.put(next, k);
+              resolve(promisifyRequest(store.transaction));
+            } catch (err) {
+              reject(err);
+            }
+          };
+          req.onerror = () => reject(req.error);
+        }),
+      ),
   };
 }
 
@@ -809,6 +832,7 @@ export function parsePersistedOps(raw: unknown, site: string, who: string, nowMs
     if (typeof op.createdAt !== 'number' || !Number.isFinite(op.createdAt)) continue;
     if (op.createdAt > nowMs + 60_000 || nowMs - op.createdAt >= PENDING_OP_TTL_MS) continue;
     const phase: PendingOpPhase = op.phase === 'sending' || op.phase === 'waiting' || op.phase === 'awaiting_confirm' || op.phase === 'done'
+      || (op.kind === 'say' && op.phase === 'unsent')
       ? op.phase
       : 'waiting';
     if (phase === 'done' && nowMs - (op.doneAt ?? op.updatedAt ?? op.createdAt) >= DONE_HOLD_MS) continue;
@@ -880,6 +904,8 @@ export function createPendingOpsStore(opts: {
   const nowFn = opts.now ?? Date.now;
 
   const map = new Map<string, PendingOp>();
+  /** 本标签页显式收敛、删除或替换掉的 opId，用于在多标签页读改写合并时不把本地已清掉的条目复活 */
+  const localRemoved = new Map<string, number>();
   const allSubs = createSubscribers();
   const snapSubs = createSubscribers();
   const topicSubs = new Map<string, ReturnType<typeof createSubscribers>>();
@@ -950,17 +976,58 @@ export function createPendingOpsStore(opts: {
     return [...keys];
   };
 
+  const markLocalRemoved = (opId: string): void => {
+    if (!opId) return;
+    localRemoved.delete(opId);
+    localRemoved.set(opId, nowFn());
+    if (localRemoved.size > MAX_PERSISTED_OPS * 4) {
+      const oldest: string | undefined = localRemoved.keys().next().value;
+      if (oldest) localRemoved.delete(oldest);
+    }
+  };
+
   const durableList = (): PendingOp[] => {
     const nowMs: number = nowFn();
     const out: PendingOp[] = [];
     for (const op of map.values()) {
-      if (!DURABLE_KINDS.has(op.kind)) continue;
-      if (!isOverlayPhase(op.phase)) continue;
+      if (!isDurableOp(op)) continue;
       if (op.phase === 'done' && nowMs - (op.doneAt ?? op.updatedAt) >= DONE_HOLD_MS) continue;
       if (nowMs - op.createdAt >= PENDING_OP_TTL_MS) continue;
       out.push(serializeForIdb(op));
     }
     return out.slice(-MAX_PERSISTED_OPS);
+  };
+
+  const mergePersistedEnvelope = (prevRaw: unknown, site: string, who: string, localItems: readonly PendingOp[], nowMs: number): PersistedEnvelope | undefined => {
+    const remoteItems: PendingOp[] = parsePersistedOps(prevRaw, site, who, nowMs);
+    const merged = new Map<string, PendingOp>();
+    for (const rop of remoteItems) {
+      if (localRemoved.has(rop.opId)) continue;
+      merged.set(rop.opId, rop);
+    }
+    for (const lop of localItems) {
+      const slot: string = overwriteSlot(lop);
+      if (slot) {
+        for (const [id, existing] of merged.entries()) {
+          if (id !== lop.opId && overwriteSlot(existing) === slot && existing.updatedAt <= lop.updatedAt) {
+            merged.delete(id);
+          }
+        }
+      }
+      const existing: PendingOp | undefined = merged.get(lop.opId);
+      if (!existing || lop.updatedAt >= existing.updatedAt) {
+        merged.set(lop.opId, lop);
+      }
+    }
+    const items: PendingOp[] = [...merged.values()].slice(-MAX_PERSISTED_OPS);
+    if (!items.length) return undefined;
+    return {
+      v: PENDING_OPS_VERSION,
+      site,
+      who,
+      savedAt: nowMs,
+      ops: items,
+    };
   };
 
   const doFlush = async (): Promise<boolean> => {
@@ -970,20 +1037,19 @@ export function createPendingOpsStore(opts: {
       memoryFallback = true;
       return false;
     }
-    const key: string = opsStorageKey(scopeSite, scopeWho);
+    const site: string = scopeSite;
+    const who: string = scopeWho;
+    const key: string = opsStorageKey(site, who);
     const items: PendingOp[] = durableList();
+    const nowMs: number = nowFn();
     try {
-      if (!items.length) {
-        await st.del(key);
+      if (st.update) {
+        await st.update(key, (prev: unknown) => mergePersistedEnvelope(prev, site, who, items, nowMs));
       } else {
-        const payload: PersistedEnvelope = {
-          v: PENDING_OPS_VERSION,
-          site: scopeSite,
-          who: scopeWho,
-          savedAt: nowFn(),
-          ops: items,
-        };
-        await st.set(key, payload);
+        const prev: unknown = await st.get(key);
+        const next: PersistedEnvelope | undefined = mergePersistedEnvelope(prev, site, who, items, nowMs);
+        if (next === undefined) await st.del(key);
+        else await st.set(key, next);
       }
       memoryFallback = false;
       return true;
@@ -1006,10 +1072,10 @@ export function createPendingOpsStore(opts: {
 
   const trimMemory = (): void => {
     if (map.size <= KEEP_MEMORY_OPS) return;
-    // 优先淘汰已终态的旧记录，绝不淘汰尚未确认的持久化操作
+    // 优先淘汰已终态的旧记录，绝不淘汰尚未确认的持久化操作或未处理的失败发件
     for (const [id, op] of map.entries()) {
       if (map.size <= KEEP_MEMORY_OPS) break;
-      if (!isUnconfirmedPhase(op.phase) && (!DURABLE_KINDS.has(op.kind) || op.phase === 'failed' || op.phase === 'unsent' || op.settled)) {
+      if (!isUnconfirmedPhase(op.phase) && (!isDurableOp(op) || op.phase === 'failed' || (op.settled && op.phase !== 'unsent'))) {
         map.delete(id);
       }
     }
@@ -1041,12 +1107,15 @@ export function createPendingOpsStore(opts: {
       for (const [id, existing] of map.entries()) {
         if (id !== op.opId && overwriteSlot(existing) === slot) {
           map.delete(id);
+          markLocalRemoved(id);
           emitOp(id);
           replaced = true;
         }
       }
       if (replaced && !op.superseded) nextOp = { ...op, superseded: true };
     }
+    if (isDurableOp(nextOp)) localRemoved.delete(nextOp.opId);
+    else if (prev && isDurableOp(prev)) markLocalRemoved(nextOp.opId);
     map.delete(nextOp.opId);
     map.set(nextOp.opId, nextOp);
     trimMemory();
@@ -1057,6 +1126,8 @@ export function createPendingOpsStore(opts: {
     const prev: PendingOp | undefined = map.get(opId);
     if (!prev) return undefined;
     const next: PendingOp = { ...prev, ...delta, updatedAt: delta.updatedAt ?? nowFn() };
+    if (isDurableOp(next)) localRemoved.delete(opId);
+    else if (isDurableOp(prev)) markLocalRemoved(opId);
     map.delete(opId);
     map.set(opId, next);
     notifyChange(prev, next, opId);
@@ -1068,6 +1139,8 @@ export function createPendingOpsStore(opts: {
     const prev: PendingOp | undefined = map.get(oldOpId);
     if (!prev) return map.get(newOpId);
     const next: PendingOp = { ...prev, opId: newOpId, updatedAt: nowFn() };
+    markLocalRemoved(oldOpId);
+    if (isDurableOp(next)) localRemoved.delete(newOpId);
     map.delete(oldOpId);
     map.delete(newOpId);
     map.set(newOpId, next);
@@ -1080,6 +1153,7 @@ export function createPendingOpsStore(opts: {
     const prev: PendingOp | undefined = map.get(opId);
     if (!prev) return false;
     map.delete(opId);
+    markLocalRemoved(opId);
     notifyChange(prev, undefined, opId);
     return true;
   };
@@ -1090,6 +1164,7 @@ export function createPendingOpsStore(opts: {
       const prev: PendingOp | undefined = map.get(id);
       if (!prev) continue;
       map.delete(id);
+      markLocalRemoved(id);
       removed.push(prev);
     }
     if (!removed.length) return 0;
@@ -1167,7 +1242,7 @@ export function createPendingOpsStore(opts: {
 
   const reconcileRoom = (data: RoomResponse, viewKeys?: readonly string[], nowMs: number = nowFn()): { removed: string[]; failed: PendingOp[] } => {
     const failed: PendingOp[] = syncOutboxRows(data.outbox ?? [], nowMs);
-    const keySet: ReadonlySet<string> | null = viewKeys?.length ? new Set(viewKeys) : null;
+    const keySet: ReadonlySet<string> | null = viewKeys !== undefined ? new Set(viewKeys) : null;
     const gone: string[] = [];
     for (const op of map.values()) {
       if (op.kind !== 'say') continue;
@@ -1252,6 +1327,7 @@ export function createPendingOpsStore(opts: {
     const changed: boolean = scopeSite !== site || scopeWho !== who;
     scopeSite = site;
     scopeWho = who;
+    if (changed) localRemoved.clear();
     const st: PendingOpsStorage | null = getStorage();
     if (!st) {
       memoryFallback = true;
@@ -1275,6 +1351,7 @@ export function createPendingOpsStore(opts: {
   };
 
   const clearStored = async (): Promise<void> => {
+    localRemoved.clear();
     clearMemory();
     const st: PendingOpsStorage | null = getStorage();
     if (!st) return;

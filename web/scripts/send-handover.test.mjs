@@ -849,8 +849,143 @@ test('源码收拢守卫：6 张零散旧意图表已彻底拆除，前后端接
   assert.match(readSrc('hooks/use-snapshot.ts'), /overlaySnapshot\(res\.data, snapOps\)/u);
   assert.match(readSrc('hooks/use-turns.ts'), /overlayTurns\(q\.data, topicOps\)/u);
   assert.match(readSrc('hooks/use-turns.ts'), /pendingOps\.reconcileTurns\(key, merged\)/u);
-  assert.match(readSrc('hooks/use-turns.ts'), /pendingOps\.reconcileRoom\(/u);
+  assert.match(readSrc('hooks/use-turns.ts'), /pendingOps\.reconcileRoom\(mergedFull, roomViewKeys\(/u);
+  assert.match(readSrc('hooks/use-turns.ts'), /pendingOps\.reconcileRoom\(merged, roomViewKeys\(/u);
   assert.match(readSrc('hooks/use-snapshot-cache.ts'), /pendingOps\.setScope\(/u);
   assert.match(readSrc('hooks/use-snapshot-cache.ts'), /resumePendingOps\(qc\)/u);
   assert.match(readSrc('hooks/use-snapshot-cache.ts'), /recheckAwaitingOps\(qc\)/u);
+});
+
+test('发送失败的 unsent 发件纳入持久化、多标签页读改写合并互不抹除、大厅对账按 viewKeys 防同名文字误收', async () => {
+  let clock = 1_760_000_000_000;
+  const mem = memoryStorage();
+
+  // 1. POST 失败（unsent）的 say 气泡必须持久化到 IndexedDB，刷新后仍可看到失败气泡并手动重发/删掉
+  const s1 = PO.createPendingOpsStore({ storage: () => mem.storage, now: () => clock });
+  await s1.setScope('https://covey.local', 'alice');
+  s1.upsert({
+    opId: 'op-unsent-say',
+    kind: 'say',
+    outboxKind: 'say',
+    topicKey: 't-net',
+    viewKey: 't-net',
+    phase: 'unsent',
+    message: '',
+    error: '网络不通',
+    createdAt: clock,
+    updatedAt: clock,
+    settled: true,
+    intent: { type: 'say', text: '断网前辛辛苦苦打的长消息', baseSeq: 5, targetTopicKey: 't-net' },
+  });
+  await s1.flush();
+  assert.equal(mem.map.size, 1, 'unsent say 必须落盘');
+
+  const sReload = PO.createPendingOpsStore({ storage: () => mem.storage, now: () => clock + 2000 });
+  assert.equal(await sReload.prime('https://covey.local', 'alice', 50), 1, '刷新后应恢复 unsent 发件');
+  const restoredSay = sReload.pendingSayOf('t-net');
+  assert.equal(restoredSay.length, 1);
+  assert.equal(restoredSay[0].phase, 'failed');
+  assert.equal(restoredSay[0].text, '断网前辛辛苦苦打的长消息');
+  assert.equal(restoredSay[0].error, '网络不通');
+  assert.equal(sReload.unconfirmedDurable().length, 0, 'unsent 不应进入重查 /outbox 的未确认清单');
+
+  // 2. 多标签页并发写入与清盘：Tab B 写入或收敛清空自身时，不得覆盖或删除 Tab A 尚未确认的发件
+  const tabA = PO.createPendingOpsStore({ storage: () => mem.storage, now: () => clock + 3000 });
+  const tabB = PO.createPendingOpsStore({ storage: () => mem.storage, now: () => clock + 3100 });
+  await tabA.setScope('https://covey.local', 'alice');
+  await tabB.setScope('https://covey.local', 'alice');
+  tabA.upsert({
+    opId: 'op-tab-a',
+    kind: 'say',
+    outboxKind: 'say',
+    topicKey: 't-a',
+    viewKey: 't-a',
+    phase: 'waiting',
+    message: '',
+    createdAt: clock + 3000,
+    updatedAt: clock + 3000,
+    settled: false,
+    intent: { type: 'say', text: '来自标签页 A', baseSeq: 1, targetTopicKey: 't-a' },
+  });
+  await tabA.flush();
+
+  tabB.upsert({
+    opId: 'op-tab-b',
+    kind: 'say',
+    outboxKind: 'say',
+    topicKey: 't-b',
+    viewKey: 't-b',
+    phase: 'waiting',
+    message: '',
+    createdAt: clock + 3100,
+    updatedAt: clock + 3100,
+    settled: false,
+    intent: { type: 'say', text: '来自标签页 B', baseSeq: 1, targetTopicKey: 't-b' },
+  });
+  await tabB.flush();
+
+  const mergedAfterTwoTabs = [...mem.map.values()][0];
+  assert.deepEqual(
+    mergedAfterTwoTabs.ops.map((o) => o.opId).sort(),
+    ['op-tab-a', 'op-tab-b', 'op-unsent-say'],
+    '两个标签页先后 flush 后应保留全部未确认条目',
+  );
+
+  // Tab B 自身操作收敛删除并 flush，只移除 op-tab-b，绝不删掉 Tab A 的 op-tab-a，且后续不再复活 op-tab-b
+  tabB.remove('op-tab-b');
+  tabB.remove('op-unsent-say');
+  await tabB.flush();
+  const afterTabBClear = [...mem.map.values()][0];
+  assert.deepEqual(
+    afterTabBClear.ops.map((o) => o.opId),
+    ['op-tab-a'],
+    'Tab B 清空自身后仍保留 Tab A 的未确认发件',
+  );
+
+  // Tab A 最后一条收敛后，双方全清则删除 IndexedDB key
+  tabA.remove('op-tab-a');
+  tabA.remove('op-unsent-say');
+  await tabA.flush();
+  assert.equal(mem.map.size, 0, '所有标签页条目全部收敛后应删掉 IndexedDB 键');
+
+  // 3. 大厅对账传入 viewKeys（含空数组）：同名文字绝不误收独立话题页的气泡
+  const sRoom = PO.createPendingOpsStore({ storage: () => mem.storage, now: () => clock + 4000 });
+  sRoom.upsert({
+    opId: 'op-topic-same-text',
+    kind: 'say',
+    outboxKind: 'say',
+    topicKey: 't-normal',
+    viewKey: 't-normal',
+    phase: 'waiting',
+    message: '',
+    createdAt: clock + 4000,
+    updatedAt: clock + 4000,
+    settled: false,
+    intent: { type: 'say', text: '收到', baseSeq: 1, targetTopicKey: 't-normal' },
+  });
+  sRoom.upsert({
+    opId: 'op-hall-same-text',
+    kind: 'say',
+    outboxKind: 'say',
+    topicKey: 't-butler',
+    viewKey: 't-butler',
+    phase: 'waiting',
+    message: '',
+    createdAt: clock + 4000,
+    updatedAt: clock + 4000,
+    settled: false,
+    intent: { type: 'say', text: '收到', baseSeq: 1, targetTopicKey: 't-butler', room: true },
+  });
+  const roomPayload = {
+    butler_key: 't-butler',
+    turns: [{ key: 't-butler:2', topic_key: 't-butler', seq: 2, role: 'owner', status: 'done', body: '收到', started_at: Math.floor((clock + 4000) / 1000) }],
+    outbox: [],
+  };
+  assert.deepEqual(sRoom.reconcileRoom(roomPayload, [], clock + 4500).removed, [], '空 viewKeys 不得退化为扫描全部话题');
+  assert.deepEqual(
+    sRoom.reconcileRoom(roomPayload, ['t-butler'], clock + 4500).removed,
+    ['op-hall-same-text'],
+    '大厅对账只收敛归属大厅的发件，绝不误收独立话题页的同名气泡',
+  );
+  assert.equal(sRoom.pendingSayOf('t-normal').length, 1, '独立话题页的同名发件气泡必须完好保留');
 });

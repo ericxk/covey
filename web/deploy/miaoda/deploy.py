@@ -48,6 +48,7 @@ try:
 except ImportError:  # 单独拷出来的 web/：没法自动更新，照旧只说怎么修
     lark_cli_upgrade = None
 SCHEMA = HERE / "schema.sql"
+MIGRATIONS = HERE / "migrations"
 BRANCH = "sprint/default"
 KEY_NAME = "covey-sync"
 TABLES = ("projects", "topics", "turns", "questions", "outbox", "sync_state", "images", "uploads", "upload_parts", "collabs", "sync_tombstones")
@@ -521,6 +522,49 @@ def render_schema(owner_uid: str) -> str:
     return sql
 
 
+def migration_files() -> list[Path]:
+    """按文件名顺序返回 migrations/ 下全部幂等迁移脚本。"""
+    if not MIGRATIONS.is_dir():
+        return []
+    return sorted(MIGRATIONS.glob("*.sql"))
+
+
+def render_migration(path: Path, owner_uid: str) -> str:
+    lines = [ln for ln in path.read_text(encoding="utf-8").splitlines() if ln.strip() and not ln.lstrip().startswith("--")]
+    raw = "\n".join(lines) + "\n"
+    if "<OWNER_UID>" in raw:
+        if not OWNER_UID_RE.match(owner_uid):
+            raise StepFailed("换出来的妙搭用户 ID 不像一个 ID（应是一串数字），停下没跑迁移。")
+        raw = raw.replace("<OWNER_UID>", owner_uid)
+    if not raw.startswith("BEGIN;") or not raw.rstrip().endswith("COMMIT;"):
+        raise StepFailed(f"迁移 {path.name} 去掉注释后第一句要是 BEGIN、最后一句要是 COMMIT（平台只这样才整段一个事务）。")
+    if re.search(r"<[A-Z_]+>", raw):
+        raise StepFailed(f"迁移 {path.name} 里还有没填的占位符。")
+    return raw
+
+
+def apply_pending_migrations(ctx: Ctx, uid: str) -> tuple[list[str], bool]:
+    """对已有应用按文件名顺序执行尚未记录的幂等迁移，并按需从 dev 发布到 online。"""
+    app = ctx.state["app_id"]
+    raw_applied = ctx.state.get("migrations_applied")
+    applied = [str(name) for name in raw_applied] if isinstance(raw_applied, list) else []
+    applied_set = set(applied)
+    pending = [path for path in migration_files() if path.name not in applied_set]
+    if not pending:
+        return [], False
+    ran: list[str] = []
+    for path in pending:
+        sql = render_migration(path, uid)
+        cli(ctx, "apps", "+db-execute", "--app-id", app, "--sql", "-", "--yes", stdin=sql, write=True)
+        ran.append(path.name)
+        if not ctx.args.dry_run:
+            applied.append(path.name)
+            ctx.state["migrations_applied"] = applied
+            ctx.save()
+    migrated = publish_schema(ctx)
+    return ran, migrated
+
+
 def owner_uid(ctx: Ctx) -> str:
     if ctx.state.get("owner_uid_known") and ctx.args.dry_run:
         return "0" * 16
@@ -537,26 +581,39 @@ def owner_uid(ctx: Ctx) -> str:
 
 def step_schema(ctx: Ctx, uid: str) -> None:
     app = ctx.state["app_id"]
-    if ctx.state.get("schema"):
-        say("4. 建表：已建")
+    all_migrations = [path.name for path in migration_files()]
+    if ctx.state.get("schema") and not ctx.args.reapply_schema:
+        ran, migrated = apply_pending_migrations(ctx, uid)
+        if not ran:
+            say("4. 建表：已建（迁移已是最新）")
+            return
+        say(f"4. 建表：已有应用已补跑 {len(ran)} 个迁移（{', '.join(ran)}）" + ("，已从 dev 发布到 online" if migrated else ""))
         return
     sql = render_schema(uid)
-    if not ctx.args.dry_run:
+    if not ctx.args.dry_run and not ctx.args.reapply_schema:
         listed = data(cli(ctx, "apps", "+db-table-list", "--app-id", app, "--page-size", "100"))
         names = {str(t.get("name") or t.get("table_name") or "") for t in (listed.get("items") or listed.get("tables") or []) if isinstance(t, dict)}
         have = [t for t in TABLES if t in names]
-        if len(have) == len(TABLES) and not ctx.args.reapply_schema:
+        if len(have) == len(TABLES):
             ctx.state["schema"] = True
             ctx.save()
-            say(f"4. 建表：{len(TABLES)} 张表都在了，跳过（要按 schema.sql 重新套一遍策略，加 --reapply-schema）")
+            ran, migrated = apply_pending_migrations(ctx, uid)
+            if ran:
+                say(f"4. 建表：{len(TABLES)} 张表都在，已按序执行 {len(ran)} 个迁移（{', '.join(ran)}）"
+                    + ("，已从 dev 发布到 online" if migrated else ""))
+            else:
+                say(f"4. 建表：{len(TABLES)} 张表都在且迁移已是最新（要按 schema.sql 重新套一遍策略，加 --reapply-schema）")
             return
-        if have and not ctx.state.get("adopted") and not ctx.args.reapply_schema:
+        if have and not ctx.state.get("adopted"):
             raise StepFailed(f"库里已经有一部分表（{', '.join(have)}），不像新应用：先去妙搭后台看一眼；确认要按 schema.sql 补齐，加 --reapply-schema。")
     cli(ctx, "apps", "+db-execute", "--app-id", app, "--sql", "-", "--yes", stdin=sql, write=True)
     migrated = publish_schema(ctx)
-    ctx.state["schema"] = True
-    ctx.save()
-    say("4. 建表：建好了" + ("，已从 dev 发布到 online" if migrated else ""))
+    if not ctx.args.dry_run:
+        ctx.state["schema"] = True
+        ctx.state["migrations_applied"] = all_migrations
+        ctx.save()
+    say("4. 建表：" + ("已按 schema.sql 重套" if ctx.args.reapply_schema else "建好了")
+        + ("，已从 dev 发布到 online" if migrated else ""))
 
 
 def publish_schema(ctx: Ctx) -> bool:

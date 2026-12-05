@@ -8,13 +8,22 @@ import { shortTime } from './format';
 import { Conversation } from './Conversation';
 import { Head } from './Shell';
 import { Pill } from './ui';
-import { engineText, harnessTitle, isRunningTurn, resolveTopicHeadTone, resolveTopicRunning, toneWord, type ToneKey } from './lib';
+import { engineText, harnessTitle, toneWord, type ToneKey } from './lib';
+import {
+  isFailedTurn,
+  isRunningTurn,
+  openQuestionKeys,
+  resolveTopicHeadTone,
+  resolveTopicRunning,
+  selectStopPressing,
+  selectTopicView,
+} from './topicSelectors';
 import { MobileProgress, MobileTopicMemory, ProgressRail, TopicOverview } from './TopicOverview';
 import { isRepoMode, repoLabel } from './launchRepos';
 import { TopicBadge } from './RoleAvatar';
 import { SessionChip } from './SessionChip';
 import { withTurnsConfig } from '../data/feedPage';
-import { lastAgent, listTone, stopPressing } from './topicText';
+import { lastAgent } from './topicText';
 import { enterHold, hasOpenAsk, topicKeyOf } from './topicSlot';
 import { headAction, type HeadAction } from './railTabs';
 import { PinButton, useCanPin } from './PinBits';
@@ -38,6 +47,7 @@ const ReadOnlyBar: React.FC<{ t: SnapshotTopic }> = ({ t }) => (
 /** 页头：T 号、标题、状态和轮次；右侧精简元信息、专项入口、按需「进度与产物」抽屉钮和主按钮 */
 const TopicHead: React.FC<{
   t: SnapshotTopic | undefined;
+  qKeys: ReadonlySet<string>;
   workspace: string;
   turnsReady: boolean;
   running: boolean;
@@ -45,7 +55,7 @@ const TopicHead: React.FC<{
   lastStatus?: string;
   drawerCount: string;
   onOpenDrawer: () => void;
-}> = ({ t, workspace, turnsReady, running, failed, lastStatus, drawerCount, onOpenDrawer }) => {
+}> = ({ t, qKeys, workspace, turnsReady, running, failed, lastStatus, drawerCount, onOpenDrawer }) => {
   const desktop: boolean = useIsDesktop();
   const canPin: boolean = useCanPin();
   const snapLive: boolean = useSnapshotLive();
@@ -57,13 +67,14 @@ const TopicHead: React.FC<{
   // 停住的跟看板走，且轮次就绪后与 turns 单源对齐，不再被滞后快照拖回“在做”
   const tn: ToneKey = resolveTopicHeadTone({
     topic: t,
-    baseTone: listTone(t),
+    baseTone: selectTopicView(t, { qKeys, live: snapLive }).tone,
     turnsReady,
     running,
     failed,
-    pressing: stopPressing(t),
+    pressing: selectStopPressing(t),
     lastStatus,
     snapLive,
+    qKeys,
   });
   const word: string = toneWord(tn);
   const stateText: string = t.round ? `${word} · 第 ${t.round} 轮` : word;
@@ -161,6 +172,7 @@ const TopicPage: React.FC = () => {
     window.addEventListener('keydown', onEsc);
     return () => window.removeEventListener('keydown', onEsc);
   }, [drawerOpen]);
+  const qKeys: Set<string> = openQuestionKeys(snap);
   // 精简快照里归档话题没有 config：退回轮次接口回的完整 topic.config（换配置栏照旧有东西画）
   const t: SnapshotTopic | undefined = withTurnsConfig(snap?.topics.find((x: SnapshotTopic) => x.key === key), data?.topic);
   const turnsReady: boolean = !!data && !isPlaceholderData;
@@ -169,8 +181,8 @@ const TopicPage: React.FC = () => {
   const hasRunningTurn: boolean = turns.some(isRunningTurn);
   const running: boolean = turnsReady
     ? hasRunningTurn
-    : resolveTopicRunning({ turnsReady: false, turns, snapTopic: t });
-  const failed: boolean = !running && last?.status === 'failed';
+    : resolveTopicRunning({ turnsReady: false, turns, snapTopic: t, qKeys });
+  const failed: boolean = !running && isFailedTurn(last?.status);
   const workspace: string = data?.topic.workspace ?? '';
   const hn: string = harnessTitle(t) || '它';
   const placeholder: string = running
@@ -193,7 +205,7 @@ const TopicPage: React.FC = () => {
     <div className="a-topic">
       <div className="a-center">
         {t && fetchWanted(loc.search) ? <ArchiveFetch topicKey={key} here /> : null}
-        <TopicHead t={t} workspace={workspace} turnsReady={turnsReady} running={running} failed={failed} lastStatus={last?.status} drawerCount={drawerCount} onOpenDrawer={() => setDrawerOpen(true)} />
+        <TopicHead t={t} qKeys={qKeys} workspace={workspace} turnsReady={turnsReady} running={running} failed={failed} lastStatus={last?.status} drawerCount={drawerCount} onOpenDrawer={() => setDrawerOpen(true)} />
         <Conversation
           key={key}
           topicKey={key}

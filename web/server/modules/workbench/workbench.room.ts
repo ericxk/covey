@@ -8,7 +8,7 @@ import { collabOf } from '@shared/collab';
 import type { Executes } from './workbench.guard';
 import { OUT_PAYLOAD } from './workbench.outbox';
 import { tombstonesOf, turnView, type PageOptions, type TurnRow } from './workbench.snapshot';
-import { asRows, jsonRows, missingTable, str } from './workbench.util';
+import { asRows, jsonRows, missingColumn, missingTable, str } from './workbench.util';
 
 /** K3：大厅只带 before 不带 limit 时一页多少条 */
 const ROOM_PAGE = 40;
@@ -70,9 +70,13 @@ const LEAD_ROW: Frag = sql.raw(`(u.role <> 'event' or jsonb_typeof(u.data->'wake
 
 /** 大厅的读：门面类（workbench.query.service.ts）转过来 */
 export class RoomReads {
+  private readonly db: Executes;
   private noTombstoneTable = false;
+  private noVerColumn = false;
 
-  constructor(private readonly db: Executes) {}
+  constructor(db: Executes) {
+    this.db = db;
+  }
 
   /** 大厅：管家的对话、各负责人的对话、结论发到私聊的话题轮次，一条时间线（前端按时间排）。
    * after 省略 = 各取最近一段；after 是上次的 cursor（行的 _updated_at），只取这之后改过的和在跑的。
@@ -93,48 +97,72 @@ export class RoomReads {
     const fresh = since ? sql`and (u._updated_at > ${since}::timestamptz or u.status = 'running')` : sql``;
     const keys: string[] = scope ? scopeKeys(scope) : [];
     const collabWhere: Frag[] = [...(since ? [sql`_updated_at > ${since}::timestamptz`] : []), ...(scope ? [collabIn(keys)] : [])];
-    const cols = sql`u.topic_key, u.key, u.seq, u.role, u.status, u.body, u.data, u.ver, u._updated_at as at`;
-    const butlerTurns = (): Promise<unknown> => {
-      if (!butler || (scope && !scope.lead)) return Promise.resolve([]);
-      // 专项：你说的那句没变、它的回答刚交给这位负责人时，你说的那句也要带上（页面靠回答认出它的去向）
-      if (scope) {
-        return this.db.execute(sql`select ${cols} from ${butlerToLead(butler, scope.lead)}
-          ${since ? sql`where (u._updated_at > ${since}::timestamptz or ans.at > ${since}::timestamptz or u.status = 'running')` : sql``}
-          order by u.seq desc limit ${ROOM_BUTLER}`);
-      }
-      return this.db.execute(sql`select * from (select ${cols} from turns u where u.topic_key = ${butler} ${fresh} order by u.seq desc limit ${ROOM_BUTLER}) x`);
-    };
     const delKeys: string[] = scope ? [...(butler ? [butler] : []), ...keys] : [];
     const delWhere: Frag = scope ? sql` and ${inKeys(sql`topic_key`, delKeys)}` : sql``;
-    const [mine, leads, relayed, outRes, collabRes, delRes] = await Promise.all([
-      butlerTurns(),
-      scope
-        ? this.db.execute(sql`select ${cols} from turns u where u.topic_key = ${scope.lead} and ${LEAD_ROW} ${fresh}
-            order by u.seq desc limit ${ROOM_LEAD}`)
-        : this.db.execute(sql`select * from (select ${cols}, row_number() over (partition by u.topic_key order by u.seq desc) as rn
-            from turns u where u.topic_key in (select key from topics where data->>'kind' = 'lead') ${fresh}) x where x.rn <= ${ROOM_LEAD}`),
-      this.db.execute(sql`select ${cols} from turns u
-          where ${RELAYED}${scope ? sql` and ${inKeys(sql`u.topic_key`, scope.topics)}` : sql``} ${fresh} order by ${RELAYED_AT} desc limit ${ROOM_RELAYED}`),
-      this.db.execute(sql`select seq::int as seq, op_id, kind, topic_key, project_key, ${OUT_PAYLOAD}, state, message, _created_at as created_at
-          from outbox where kind = 'say' and (payload->>'room' = 'true' or topic_key = ${butler ?? ''})${scope ? sql` and ${inKeys(sql`topic_key`, keys)}` : sql``}
-          order by seq desc limit 40`),
-      // v31：最近的协作，和轮次一样按 cursor（行的 _updated_at）增量取
-      this.db.execute(sql`select key, data, _updated_at as at from collabs${collabWhere.length ? sql` where ${sql.join(collabWhere, sql` and `)}` : sql``}
-          order by updated_at desc limit 40`)
-        .catch((e: unknown) => { if (missingTable(e)) return []; throw e; }),
-      since && !this.noTombstoneTable
-        ? this.db.execute(sql`select entity_type as type, entity_key as key, topic_key, ver, deleted_at as at from sync_tombstones
-            where entity_type = 'turn' and deleted_at > ${since}::timestamptz${delWhere}
-            order by ver desc, entity_key asc limit 200`)
-            .catch((e: unknown) => {
-              if (missingTable(e)) {
-                this.noTombstoneTable = true;
-                return [];
-              }
-              throw e;
-            })
-        : Promise.resolve([]),
-    ]);
+    const runQueries = (withVer: boolean): Promise<[unknown, unknown, unknown, unknown, unknown, unknown]> => {
+      const cols = withVer
+        ? sql`u.topic_key, u.key, u.seq, u.role, u.status, u.body, u.data, u.ver, u._updated_at as at`
+        : sql`u.topic_key, u.key, u.seq, u.role, u.status, u.body, u.data, u._updated_at as at`;
+      const butlerTurns = (): Promise<unknown> => {
+        if (!butler || (scope && !scope.lead)) return Promise.resolve([]);
+        // 专项：你说的那句没变、它的回答刚交给这位负责人时，你说的那句也要带上（页面靠回答认出它的去向）
+        if (scope) {
+          return this.db.execute(sql`select ${cols} from ${butlerToLead(butler, scope.lead)}
+            ${since ? sql`where (u._updated_at > ${since}::timestamptz or ans.at > ${since}::timestamptz or u.status = 'running')` : sql``}
+            order by u.seq desc limit ${ROOM_BUTLER}`);
+        }
+        return this.db.execute(sql`select * from (select ${cols} from turns u where u.topic_key = ${butler} ${fresh} order by u.seq desc limit ${ROOM_BUTLER}) x`);
+      };
+      return Promise.all([
+        butlerTurns(),
+        scope
+          ? this.db.execute(sql`select ${cols} from turns u where u.topic_key = ${scope.lead} and ${LEAD_ROW} ${fresh}
+              order by u.seq desc limit ${ROOM_LEAD}`)
+          : this.db.execute(sql`select * from (select ${cols}, row_number() over (partition by u.topic_key order by u.seq desc) as rn
+              from turns u where u.topic_key in (select key from topics where data->>'kind' = 'lead') ${fresh}) x where x.rn <= ${ROOM_LEAD}`),
+        this.db.execute(sql`select ${cols} from turns u
+            where ${RELAYED}${scope ? sql` and ${inKeys(sql`u.topic_key`, scope.topics)}` : sql``} ${fresh} order by ${RELAYED_AT} desc limit ${ROOM_RELAYED}`),
+        this.db.execute(sql`select seq::int as seq, op_id, kind, topic_key, project_key, ${OUT_PAYLOAD}, state, message, _created_at as created_at
+            from outbox where kind = 'say' and (payload->>'room' = 'true' or topic_key = ${butler ?? ''})${scope ? sql` and ${inKeys(sql`topic_key`, keys)}` : sql``}
+            order by seq desc limit 40`),
+        // v31：最近的协作，和轮次一样按 cursor（行的 _updated_at）增量取
+        this.db.execute(sql`select key, data, _updated_at as at from collabs${collabWhere.length ? sql` where ${sql.join(collabWhere, sql` and `)}` : sql``}
+            order by updated_at desc limit 40`)
+          .catch((e: unknown) => { if (missingTable(e)) return []; throw e; }),
+        since && !this.noTombstoneTable && withVer
+          ? this.db.execute(sql`select entity_type as type, entity_key as key, topic_key, ver, deleted_at as at from sync_tombstones
+              where entity_type = 'turn' and deleted_at > ${since}::timestamptz${delWhere}
+              order by ver desc, entity_key asc limit 200`)
+              .catch((e: unknown) => {
+                if (missingTable(e)) {
+                  this.noTombstoneTable = true;
+                  return [];
+                }
+                if (missingColumn(e)) {
+                  this.noVerColumn = true;
+                  return [];
+                }
+                throw e;
+              })
+          : Promise.resolve([]),
+      ]);
+    };
+    let mine: unknown;
+    let leads: unknown;
+    let relayed: unknown;
+    let outRes: unknown;
+    let collabRes: unknown;
+    let delRes: unknown;
+    try {
+      [mine, leads, relayed, outRes, collabRes, delRes] = await runQueries(!this.noVerColumn);
+    } catch (e: unknown) {
+      if (!this.noVerColumn && missingColumn(e)) {
+        this.noVerColumn = true;
+        [mine, leads, relayed, outRes, collabRes, delRes] = await runQueries(false);
+      } else {
+        throw e;
+      }
+    }
     const rows: RoomRow[] = [...asRows<RoomRow>(mine), ...asRows<RoomRow>(leads), ...asRows<RoomRow>(relayed)];
     const { turns, cursor: turnCursor } = this.roomTurns(rows, since);
     let cursor: string | null = turnCursor;
@@ -235,11 +263,21 @@ export class RoomReads {
     }
     const outOlder = before === null ? sql`` : sql` and _created_at < to_timestamp(${before})`;
     const keys: string[] = scope ? scopeKeys(scope) : [];
+    const fetchRows = async (withVer: boolean): Promise<unknown> => {
+      if (!take.length) return [];
+      const cols = withVer
+        ? sql`u.topic_key, u.key, u.seq, u.role, u.status, u.body, u.data, u.ver, u._updated_at as at`
+        : sql`u.topic_key, u.key, u.seq, u.role, u.status, u.body, u.data, u._updated_at as at`;
+      return this.db.execute(sql`select ${cols} from turns u where u.key in (${keyList(take)})`);
+    };
     const [rowRes, outRes, collabRes] = await Promise.all([
-      take.length
-        ? this.db.execute(sql`select u.topic_key, u.key, u.seq, u.role, u.status, u.body, u.data, u.ver, u._updated_at as at from turns u
-            where u.key in (${keyList(take)})`)
-        : Promise.resolve([]),
+      fetchRows(!this.noVerColumn).catch((e: unknown) => {
+        if (!this.noVerColumn && missingColumn(e)) {
+          this.noVerColumn = true;
+          return fetchRows(false);
+        }
+        throw e;
+      }),
       this.db.execute(sql`select seq::int as seq, op_id, kind, topic_key, project_key, ${OUT_PAYLOAD}, state, message, _created_at as created_at
           from outbox where kind = 'say' and (payload->>'room' = 'true' or topic_key = ${butler ?? ''})${scope ? sql` and ${inKeys(sql`topic_key`, keys)}` : sql``}${outOlder}
           order by seq desc limit ${before === null ? 40 : n}`),
