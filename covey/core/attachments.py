@@ -66,10 +66,11 @@ FORWARDED_IMAGE_BYTES = 20 * 1024 * 1024
 
 
 def path_candidates(prompt: str) -> list[str]:
-    """The words of ``prompt`` that may name an attachment's path: anything in backquotes, and what follows 图片: / 文件:
-    in brackets, in the order written (a word that is no path is for the caller to skip)."""
-    return (re.findall(r"`([^`\n]+)`", prompt)
-            + re.findall(r"\[(?:被回复)?(?:图片|文件): ([^\]\n]+)\]", prompt))
+    """The words of ``prompt`` that may name an attachment's path: anything in backquotes, then what follows 图片: / 文件:
+    in brackets, skipping the topic's root message block (TOPIC_ROOT_HEAD)."""
+    body = strip_topic_root(prompt)
+    return (re.findall(r"`([^`\n]+)`", body)
+            + re.findall(r"\[(?:被回复)?(?:图片|文件): ([^\]\n]+)\]", body))
 
 
 def referenced_files(prompt: str, *media_dirs: Path, state_dir=None) -> list[tuple[Path, list[str]]]:
@@ -221,19 +222,20 @@ def parse_attachment_block(text: str) -> list[ListedAttachment]:
 
 # One image or file of a quoted or forwarded message, on a line of its own (feishu/forward.py _resource_line), maybe
 # quoted again ("> ": app/butler/butler_handoff.py quote_lines).
-INLINE_LINE_RE = re.compile(r"\[(?:被回复)?(图片|文件): ([^\]\n]+)\](?:（(.*)）)?")
+INLINE_LINE_RE = re.compile(r"\[(被回复)?(图片|文件): ([^\]\n]+)\](?:（(.*)）)?")
 _QUOTE_MARKS = re.compile(r"^(?:>[ \t]?)+")
 # The topic's first message, which every reply in a topic quotes (feishu/forward.py render_replied_message_context): its
 # files are the topic's, not this message's. The block ends at the next one the Bridge writes.
 TOPIC_ROOT_HEAD = "话题起始消息（背景参考）："
 _BLOCK_HEADS = re.compile(r"(?:" + "|".join(re.escape(h) for h in (ATTACHMENTS_HEADER, FAILED_HEADER))
-                          + r"|提及信息[：:]|回复上下文[：:]|消息中有 \d+ 个飞书文档链接|用户原话|用户随后补充|用户在任务开始前补充[：:])")
+                          + r"|提及信息[：:]|回复上下文[：:]|消息中有 \d+ 个飞书文档链接|随附材料（不是用户的指令）[：:]"
+                          + r"|群里前面的消息|用户原话|用户随后补充|用户在任务开始前补充[：:])")
 
 
-def inline_attachments(text: str) -> list[ListedAttachment]:
-    """The images and files of the messages ``text`` quotes or forwards, each on a line of its own (``[图片: <path>]``,
-    ``[被回复文件: <path>]（name）``), in order; none of the topic's first message (TOPIC_ROOT_HEAD's block)."""
-    found, root = [], False
+def strip_topic_root(text: str) -> str:
+    """``text`` without its TOPIC_ROOT_HEAD block (the topic's first message quoted as background on every reply), so
+    downstream attachment extractors do not re-attach the root message's files on later turns."""
+    out, root = [], False
     for raw in str(text or "").split("\n"):
         line = _QUOTE_MARKS.sub("", raw.strip()).strip()
         if line == TOPIC_ROOT_HEAD:
@@ -241,11 +243,39 @@ def inline_attachments(text: str) -> list[ListedAttachment]:
             continue
         if root and _BLOCK_HEADS.match(line):
             root = False
-        if root:
-            continue
+        if not root:
+            out.append(raw)
+    return "\n".join(out)
+
+
+def redact_inline_attachments(text: str) -> str:
+    """Replace inline local attachment paths (``[图片: /path]``, ``[被回复文件: /path]（name）``) with pathless labels
+    (``[图片]``, ``[被回复文件（name）]``), preserving quote prefixes and non-path text."""
+    out = []
+    for raw in str(text or "").split("\n"):
+        prefix = ""
+        rest = raw
+        if match := _QUOTE_MARKS.match(raw):
+            prefix, rest = match.group(0), raw[match.end():]
+        stripped = rest.strip()
+        if (found := INLINE_LINE_RE.fullmatch(stripped)) and found[3].strip().startswith(("/", "~/")):
+            label = f"{found[1] or ''}{found[2]}"
+            named = f"（{found[4]}）" if found[4] else ""
+            out.append(f"{prefix}[{label}{named}]")
+        else:
+            out.append(raw)
+    return "\n".join(out)
+
+
+def inline_attachments(text: str) -> list[ListedAttachment]:
+    """The images and files of the messages ``text`` quotes or forwards, each on a line of its own (``[图片: <path>]``,
+    ``[被回复文件: <path>]（name）``), in order; none of the topic's first message (TOPIC_ROOT_HEAD's block)."""
+    found = []
+    for raw in strip_topic_root(text).split("\n"):
+        line = _QUOTE_MARKS.sub("", raw.strip()).strip()
         match = INLINE_LINE_RE.fullmatch(line)
         if match:
-            found.append(ListedAttachment("image" if match[1] == "图片" else "file", match[3] or "", match[2].strip()))
+            found.append(ListedAttachment("image" if match[2] == "图片" else "file", match[4] or "", match[3].strip()))
     return found
 
 

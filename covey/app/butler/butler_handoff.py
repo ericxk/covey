@@ -42,7 +42,7 @@ from pathlib import Path
 
 from covey.core.attachments import (ATTACHMENT_LINE_RE, ATTACHMENTS_HEADER, ATTACHMENTS_HINT, FAILED_HEADER, ListedAttachment,
                                              attachment_block, attachment_summary, listed_attachments, message_words,
-                                             received_dir)
+                                             received_dir, redact_inline_attachments)
 from covey.core.deliveries import CLOCK_SLACK, read_delivery
 from covey.core.jobs import find_job_record
 from covey.core import extensions
@@ -138,8 +138,9 @@ class Asked:
 def model_words(text) -> str:
     """What the model read of a message's model text (enrich_incoming_event's, a supplement's): the owner's words and the blocks
     the Bridge read for them (a merged forward's messages, the message he quoted, its root, the mentions, the document-link
-    note), without the list of the attachments he sent (ATTACHMENTS_HEADER, its lines and its hint): a handoff lists the
-    copies the topic got (``carry``) once, below its quote."""
+    note), without the list of the attachments he sent (ATTACHMENTS_HEADER, its lines and its hint) and without raw inline
+    local attachment paths: a handoff lists carried files once below its quote so filtered or deduplicated files never leak
+    through quoted text."""
     out, inside = [], False
     for line in str(text or "").split("\n"):
         stripped = line.strip()
@@ -150,7 +151,7 @@ def model_words(text) -> str:
             continue
         inside = False
         out.append(line)
-    return re.sub(r"\n{3,}", "\n\n", "\n".join(out)).strip()
+    return redact_inline_attachments(re.sub(r"\n{3,}", "\n\n", "\n".join(out)).strip())
 
 
 def _display_words(user_text, prompt):
@@ -204,9 +205,20 @@ def _supplements(state_dir, record, job_key, since, *, merged=False) -> list:
         if (isinstance(delivery, dict) and delivery.get("job_key") == job_key
                 and (not topic or delivery.get("topic_id") == topic)
                 and delivery.get("status") in {"sent", "read", "held"} and bool(delivery.get("merged")) is merged
-                and not delivery.get("requeue_auto") and not delivery.get("internal")):
+                and not delivery.get("requeue_auto") and not delivery.get("requeue_next")
+                and not delivery.get("internal")):
             found.append(delivery)
     return sorted(found, key=lambda delivery: float(delivery.get("saved_at") or 0))
+
+
+def _supplement_display(text) -> str:
+    """Display words of a supplement for cards and history: redact inline local paths and fold a raw merged-forward body
+    to its summary head so cards never leak local paths and ``materials`` keeps forwarded content under MATERIAL_HEAD."""
+    base = redact_inline_attachments(message_words(text))
+    if not _FORWARD_LEAD.match(base):
+        return base
+    count = re.search(r"共 (\d+) 条记录", base.split("\n", 1)[0])
+    return f"[合并转发 {count.group(1)} 条]" if count else "[合并转发]"
 
 
 def asked(state_dir, job_key) -> Asked:
@@ -218,7 +230,7 @@ def asked(state_dir, job_key) -> Asked:
         return Asked()
     prompt = str(record.get("prompt_text") or record.get("user_text") or "")
     first, *merged = prompt.split(MERGED)
-    words = [_display_words(record.get("user_text"), first)] + [message_words(part) for part in merged]
+    words = [_display_words(record.get("user_text"), first)] + [_supplement_display(part) for part in merged]
     timings = timings_of(record)
     at = epoch_seconds(record.get("created_at")) or next(
         (timings[stage] for stage in ("received", "queued") if isinstance(timings.get(stage), (int, float))), 0)
@@ -240,12 +252,21 @@ def asked(state_dir, job_key) -> Asked:
                           model_words(text), listed(text)))
     for delivery in _supplements(state_dir, record, job_key, at):
         text = str(delivery.get("text") or "")
-        said.append((message_words(text), float(delivery.get("saved_at") or 0)))
+        said.append((_supplement_display(text), float(delivery.get("saved_at") or 0)))
         full.append(model_words(text))
         texts.append(text)
         ids.append(str(delivery.get("mid") or ""))
         parts.append(Said(ids[-1], said[-1][0], said[-1][1], full[-1], listed(text)))
-    items = [item for text in texts for item in listed(text)]
+    items, seen = [], set()
+    for text in texts:
+        for item in listed(text):
+            try:
+                key = str(Path(item.path).resolve())
+            except (OSError, RuntimeError):
+                key = item.path
+            if key not in seen:
+                seen.add(key)
+                items.append(item)
     return Asked(tuple(said), tuple(items), roots, full=tuple(full), message_id=owner_message(record), ids=tuple(ids),
                  parts=tuple(parts))
 
@@ -304,6 +325,9 @@ def choice_error(value) -> str:
                                        or isinstance(item, str) and (item.strip() in ("all", "none")
                                                                      or re.fullmatch(r"(图片|文件)?\s*\d+", item.strip()))
                                        for item in value):
+        words = {item.strip() for item in value if isinstance(item, str)}
+        if "none" in words and len(value) > 1:
+            return "attachments 里写了 \"none\" 就不能再和其他项混写。"
         return ""
     return "attachments 只能是 \"all\"、\"none\" 或序号列表（如 [1, 2] 或 [\"图片 1\"]）。"
 

@@ -246,7 +246,7 @@ Bridge 进程 ── app/butler/butler_tools.py：pending → claim → 核对 j
 - **Bridge 的说明**（`note`，开头 `[Bridge 说明]`）：你在哪个话题；这件事是管家按用户哪条消息交来的；路由已经办完，直接做事；你的回复就是结论。
 - **任务说明**：管家写的 `prompt`/`text`，后跟“管家补充：note”。不用写“别发问题卡”：话题每一轮的执行约定里有[什么时候问](architecture.md#什么时候问)，`topic_start` 的 `prompt` 说明也这样告诉管家；负责人交来的，说明里只点部署、删除、花钱、对外发送、占机器照常问。
 - **用户原话**（`asked`）：管家这一轮记录的 `user_text` 加运行中收到的补充，按时间引用。
-- **附件**（`carry`）：用户消息自己带的（“收到的附件”一节）和它引用、合并转发的消息里的图片、文件（正文里的 `[图片: …]` 行，`core/attachments.py` 的 `listed_attachments`；话题起始消息的不算），只认管家话题 `incoming_media/` 或 `<state>/incoming_media/` 下的（负责人再交给话题时，管家交来的、存在别的话题 `incoming_media/` 里的也算它的）；按参数 `attachments`（`all`、`none`、序号）挑出，**只给路径，不复制**：附件一节列的就是 Bridge 下载时存的那个文件。目标话题的 Harness 从那里读（`core/attachments.py` 的 `received_dir`：本状态目录里任何话题的 `incoming_media/` 都认）：Claude Code 把图片读进这一轮的请求，Codex 给 `localImage` 路径、只读工具加上那个目录，Antigravity 自己按路径读，设备上的话题照旧把文件传到设备。补充只送文字。
+- **附件**（`carry`）：用户消息自己带的（“收到的附件”一节）和它引用、合并转发的消息里的图片、文件（正文里的 `[图片: …]` 行，`core/attachments.py` 的 `listed_attachments`；话题起始消息的不算，引用正文里的内联路径会在 `model_words` 中脱敏，避免绕过过滤），只认管家话题 `incoming_media/` 或 `<state>/incoming_media/` 下的（负责人再交给话题时，管家交来的、存在别的话题 `incoming_media/` 里的也算它的）；按参数 `attachments`（`all`、`none`、序号）挑出，**只给路径，不复制**：附件一节列的就是 Bridge 下载时存的那个文件。目标话题的 Harness 从那里读（`core/attachments.py` 的 `received_dir`：本状态目录里任何话题的 `incoming_media/` 都认，执行层 `Runs._prompt` 仅从本轮自身消息提取原生图片，新会话不会重发历史对话里的旧图）：Claude Code 把图片读进这一轮的请求，Codex 给 `localImage` 路径、只读工具加上那个目录，Antigravity 自己按路径读，设备上的话题照旧把文件传到设备。补充只送文字。
 
 #### 一轮几条消息
 
@@ -256,7 +256,7 @@ Bridge 进程 ── app/butler/butler_tools.py：pending → claim → 核对 j
 - 新话题挂在那条消息下面（`said_message`：第 2 条起是那条补充自己的 `om_` id，网页发的没有可挂的消息就用顶层小卡），派发卡也挂在它下面。
 - 转交的来源 `relay` 的 `origin.message_id`、话题 `origin.message_id` 记那一条：用户撤回或编辑那条补充时，为它开的话题也收到（`app/steer/source_watch.py` 的 `downstream_of` 对补充也查下游）。
 - 序号超出这一轮的消息数时工具直接拒绝，什么都不开不发。不填 `message` 时和原来一样，交整轮的话和附件，挂在开头那条下面。
-- **负责人交来的**（`project_topic_start`、`project_topic_send`，`app/butler/butler_topics.py` 的 `handed`）：Bridge 的说明、负责人写的任务说明，和负责人点名转的附件。不论负责人这一轮回的是不是你的消息，你对负责人说的原话、补充都不跟着转（负责人一轮常给几个话题派不同的活，或顺手提醒别的话题；`COVEY_TOPIC_FIRST=1` 时你在场那一轮的原话附在任务说明后面，见[派活带原话和分流](projects.md#派活带原话和分流)）；附件只转负责人在 `attachments` 里点名的（序号如 `["图片 1"]`，或 `["all"]`），不点名不转，这一轮有附件却没点名时，工具的回复会提醒负责人还没转、怎么补。卡、历史、串里那一行（“负责人转来消息/补充：”加任务说明和“附件：图片 N 张”，文字，不链回你的消息）显示的都是负责人的任务说明，网页标“负责人说”。负责人开的话题也不挂在你那条消息下面（`place`），那条消息仍归负责人。你在场时负责人派出去的活，结论照旧回到你那条消息下（[用户在等的结果](projects.md#用户在等的结果)）。
+- **负责人交来的**（`project_topic_start`、`project_topic_send`，`app/butler/butler_topics.py` 的 `handed`）：Bridge 的说明、负责人写的任务说明，和转给话题的附件。不论负责人这一轮回的是不是你的消息，你对负责人说的原话、补充都不跟着转（负责人一轮常给几个话题派不同的活，或顺手提醒别的话题；`COVEY_TOPIC_FIRST=1` 时你在场那一轮的原话附在任务说明后面，见[派活带原话和分流](projects.md#派活带原话和分流)）；附件默认转负责人这一轮收到的附件，仅在纯唤醒轮回退到用户最近一条输入本身所带附件，并对目标话题已收过的同路径文件自动去重（唤醒回退里写 `["all"]` 也会去重；传 `[]`/`["none"]` 不转，点名序号如 `["图片 1"]` 时按点名转发）。卡、历史、串里那一行（“负责人转来消息/补充：”加任务说明和“附件：图片 N 张”，文字，不链回你的消息）显示的都是负责人的任务说明，网页标“负责人说”。负责人开的话题也不挂在你那条消息下面（`place`），那条消息仍归负责人。你在场时负责人派出去的活，结论照旧回到你那条消息下（[用户在等的结果](projects.md#用户在等的结果)）。
 
 ## 话题
 

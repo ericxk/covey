@@ -504,3 +504,17 @@ class HandOnTest(ImagesCase):
         first, edit = [item["data"] for item in self.web.items("turn") if item["data"]["role"] == "owner"]
         self.assertEqual((first["body"], first["display"], first["edited"]), ("原来的话", "改过的话", True))
         self.assertTrue(edit["merged"])
+
+    def test_media_paths_skips_topic_root_and_handles_parenthesized_filenames(self):
+        root_img = png(self.media / "om_root-1.png")
+        paren_en = png(self.media / "web-0123456789abcdef-截图(1).png")
+        paren_zh = png(self.media / "web-0123456789abcdef-图（2）.png")
+        reply = "\n".join(("好的", "", "话题起始消息（背景参考）：", "- parent_id: `om_root`",
+                           f"[被回复图片: {root_img}]"))
+        self.assertEqual(web_images.media_paths(reply, self.state), [])
+        text = "\n".join((f"看 `{paren_en}` 和 {paren_zh}", f"（见 {paren_en}）"))
+        self.assertEqual(web_images.media_paths(text, self.state), [paren_en.resolve(), paren_zh.resolve()])
+        scrubbed = web_images.scrub(text)
+        self.assertNotIn("(1).png", scrubbed)
+        self.assertNotIn("（2）.png", scrubbed)
+        self.assertEqual(scrubbed, "看 （图片） 和 （图片）\n（见 （图片））")

@@ -691,7 +691,10 @@ class Steering(SteerForms, SteerReceiptFlow, SteerInterrupt):
             return False
         again = record.get("requeue") or {}
         mid = "requeue-" + str(record.get("token") or "")[:24]
-        if not self.hold(target, again.get("text") or "", chat, mid, again.get("source")):
+        from covey.core.attachments import attachment_block, listed_attachments
+
+        carried = "\n".join(attachment_block(listed_attachments(str(again.get("prompt") or ""))))
+        if not self.hold(target, again.get("text") or "", chat, mid, again.get("source"), carried):
             return False
         update_delivery(path, requeue_state="held", requeue_next=False)
         return True

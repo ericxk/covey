@@ -117,8 +117,9 @@ class HandedSteerTest(TopicFixture, unittest.TestCase):
         self.app.steering.hold = mock.Mock(return_value=True)  # app/app.py workspace_command: a held note.
         self.ended()
         self.assertEqual(self.others(), [])
-        target, words, chat, mid, source = self.app.steering.hold.call_args.args
-        self.assertEqual((target.topic_id, words, chat, source), (self.running.topic_id, "主人说：把文档也改了", "oc_chat", SOURCE))
+        target, words, chat, mid, source, attachments = self.app.steering.hold.call_args.args
+        self.assertEqual((target.topic_id, words, chat, source, attachments),
+                         (self.running.topic_id, "主人说：把文档也改了", "oc_chat", SOURCE, ""))
         self.assertTrue(mid.startswith("requeue-"))
         record = read_delivery(self.path())
         self.assertEqual((record["requeue_state"], record.get("requeue_next")), ("held", False))

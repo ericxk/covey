@@ -404,7 +404,14 @@ def answer_message(record, answers, feedback, notes):
         text += f"\n\n用户{head}\n" + record["supplement"]
         riders.append(head + record["supplement"])
     delivered = answers
-    extra_notes = [note for note in notes if not feedback or note_parts(note)[0].strip() != feedback]
+    skipped_self = False
+    extra_notes = []
+    for note in notes:
+        said_note, paths_note = note_parts(note)
+        if feedback and not skipped_self and said_note.strip() == feedback and paths_note.strip() == attachments.strip():
+            skipped_self = True
+            continue
+        extra_notes.append(note)
     # The owner's notes first, as before; then each relayed one's under whose it is (P1-6: they read as his).
     groups = [("用户另外补充", [note for note in extra_notes if note.get("by") not in RELAYED_HEADS], "")]
     groups += [(head, [note for note in extra_notes if note.get("by") == by], RELAYED_NOT_HIS)

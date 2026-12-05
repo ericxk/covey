@@ -223,22 +223,118 @@ def granted(request) -> str:
     return line.strip() if isinstance(line, str) else ""
 
 
+def _lead_turn_attachments(state_dir, job_key) -> tuple[tuple, tuple, bool, bool]:
+    """(attachments, roots, is_wake, owner_steered) for a lead turn, following automatic retries back to their origin job
+    so mid-run steer attachments from a failed attempt are preserved."""
+    from covey.app.butler import relay_targets
+    from covey.core.jobs import job_key as key_of
+
+    turn = butler_handoff.asked(state_dir, job_key)
+    record = find_job_record(Path(state_dir), str(job_key or "")) or {}
+    origin_record, origin_turn = {}, butler_handoff.Asked()
+    if record:
+        first, job_id = relay_targets._origin_job(state_dir, record)
+        if first and first != str(record.get("message_id") or ""):
+            origin_key = key_of(first, job_id)
+            origin_record = find_job_record(Path(state_dir), origin_key) or {}
+        elif record.get("retry_of"):
+            origin_key = str(record["retry_of"])
+            origin_record = find_job_record(Path(state_dir), origin_key) or {}
+        if origin_record:
+            origin_turn = butler_handoff.asked(state_dir, origin_key)
+    wake = projects.wake_turn(record) or projects.wake_turn(origin_record)
+    steered = len(turn.parts) > 1 or len(origin_turn.parts) > 1
+    merged, seen = [], set()
+    for item in (*origin_turn.attachments, *turn.attachments):
+        try:
+            key = str(Path(item.path).resolve())
+        except (OSError, RuntimeError):
+            key = item.path
+        if key not in seen:
+            seen.add(key)
+            merged.append(item)
+    roots = tuple(dict.fromkeys((*turn.roots, *origin_turn.roots)))
+    return tuple(merged), roots, wake, steered
+
+
+_UNSEEN_JOB_STATUSES = frozenset({"failed", "cancelled", "interrupted"})
+
+
+def _is_lead_owner_input(record) -> bool:
+    """Whether a lead topic's job record is a direct owner input (Feishu/web message, talk form, or question answer)."""
+    mid = str(record.get("message_id") or "")
+    own = (mid.startswith(turn_source.DIRECT)
+           or mid.startswith("talk-")
+           or (mid.startswith(placement.CONTINUATION) and turn_source.kind(record) == turn_source.ANSWER))
+    return own and turn_source.level(record) == turn_source.LEVEL_OWNER
+
+
+def _topic_delivered_attachments(state_dir, ctx, carried) -> set[Path]:
+    """Resolved paths of attachments already delivered to ``ctx``'s topic in an earlier turn (including an interrupted or
+    cancelled turn that already started executing), a pending held note, or a delivered supplement, so default and
+    wake-up wildcard forwarding do not re-attach the same files on later turns."""
+    topic_id = getattr(ctx, "topic_id", "") if ctx is not None else ""
+    if not topic_id or not carried:
+        return set()
+    from covey.core.attachments import listed_attachments
+    from covey.core.deliveries import CLOCK_SLACK, read_delivery, written_since
+    from covey.core.state import epoch_seconds
+
+    state = Path(state_dir)
+    records = topic_job_records(state, topic_id)
+    if not records:
+        return set()
+    seen: set[Path] = set()
+    earliest = 0.0
+    for record in records:
+        if record.get("status") in _UNSEEN_JOB_STATUSES:
+            timings = record.get("timings")
+            started = isinstance(timings, dict) and bool(timings.get("backend_started"))
+            if record.get("never_started") is True or (not started and not record.get("session_id")):
+                continue
+        created = epoch_seconds(record.get("created_at")) or 0.0
+        if created and (not earliest or created < earliest):
+            earliest = created
+        for item in listed_attachments(str(record.get("prompt_text") or "")):
+            try:
+                seen.add(Path(item.path).resolve())
+            except (OSError, RuntimeError):
+                continue
+    wanted = {Path(item.path).resolve() for item in carried}
+    if wanted <= seen:
+        return seen
+    for _, note in directory_store(state / "held-notes").query(topic_id=topic_id, status="held"):
+        for item in listed_attachments(str(note.get("attachments") or "")):
+            try:
+                seen.add(Path(item.path).resolve())
+            except (OSError, RuntimeError):
+                continue
+    if wanted <= seen:
+        return seen
+    since = max(0.0, earliest - CLOCK_SLACK) if earliest else 0.0
+    for path in written_since(state, since):
+        delivery = read_delivery(path)
+        if (isinstance(delivery, dict) and delivery.get("topic_id") == topic_id
+                and delivery.get("status") in {"sent", "read", "held"}
+                and not delivery.get("target_ended")
+                and not delivery.get("requeue_auto") and not delivery.get("requeue_next")):
+            for item in listed_attachments(str(delivery.get("text") or "")):
+                try:
+                    seen.add(Path(item.path).resolve())
+                except (OSError, RuntimeError):
+                    continue
+    return seen
+
+
 def handed(env, request, ctx):
     """(the owner's message the request's butler turn answers, the attachments of it the call hands ``ctx``'s
     topic, by the paths the Bridge saved them at: butler_handoff.carry). A project's lead's call hands on its own words (Asked with ``lead``; nothing
     said, but with 话题优先 on what the owner said in the lead's turn he is in, quoted after its task: ``lead_heard``) and
-    the files of its turn (all by default when ``attachments`` is omitted; none for ``[]``/``["none"]``; or only those named)."""
+    the files of its turn (all by default when ``attachments`` is omitted; none for ``[]``/``["none"]``; or only those named).
+    Default forwarding falls back to the latest owner input's attachments only on pure wake-up turns and skips files the
+    target topic already received (wildcard ``["all"]`` on wake-up fallback is deduplicated too)."""
     lead = lead_of(env, request)
     if lead is not None:
-        # The lead runs the project: what the owner said in its turn (a reply to its card, his supplements) is the lead's
-        # to act on, and one turn of it often opens several topics and reminds another of something else. Its task says
-        # what each is to do; the owner's words are never handed on as theirs (T856, 2026-11-27: T831, handed a reminder,
-        # got the owner's whole reply about two other documents, and the threads T852 to T855 opened in that turn and the
-        # next showed his words in place of their task). His files go on by default when ``attachments`` is omitted
-        # (falling back to saved kickoff/hand-on files on wake-up turns), or only those named; ``[]`` / ``["none"]``
-        # suppresses forwarding without adding a left-behind warning. 话题优先 (T993): his words of the turn he is in follow the task,
-        # headed by the line that the topic does only what its task says (butler_handoff.py LEAD_QUOTE); the card, the
-        # history and the thread still show the task alone.
         chosen = request.args.get("attachments")
         heard = lead_heard(env.state_dir, request.job_key) if topic_first.enabled() else butler_handoff.Asked()
         said = {"said": heard.said, "full": heard.full} if heard.said else {}
@@ -246,24 +342,37 @@ def handed(env, request, ctx):
         if chosen in ("none", [], ["none"]):
             return butler_handoff.Asked(lead=lead[1] or "专项", grant=grant, **said), []
         pick = "all" if chosen is None else chosen
-        turn = butler_handoff.asked(env.state_dir, request.job_key)
-        saved_att, saved_roots = lead_saved_attachments(env.state_dir, lead[0], request.job_key)
-        if turn.attachments and saved_att and chosen is None:
-            merged_att, seen_paths = list(turn.attachments), {item.path for item in turn.attachments}
-            for item in saved_att:
-                if item.path not in seen_paths:
-                    merged_att.append(item)
-                    seen_paths.add(item.path)
-            attachments = tuple(merged_att)
-            roots = tuple(dict.fromkeys((*turn.roots, *saved_roots)))
-        elif turn.attachments:
-            attachments, roots = turn.attachments, turn.roots
-        else:
-            attachments, roots = saved_att, saved_roots
+        attachments, roots, wake, steered = _lead_turn_attachments(env.state_dir, request.job_key)
+        used_fallback = False
+        if not attachments and wake and not steered:
+            attachments, roots = lead_saved_attachments(env.state_dir, lead[0], request.job_key)
+            used_fallback = bool(attachments)
+        elif attachments and chosen is None:
+            saved_att, saved_roots = lead_saved_attachments(env.state_dir, lead[0], request.job_key)
+            if saved_att:
+                merged_att = list(attachments)
+                seen_paths = {Path(item.path).resolve() for item in attachments}
+                for item in saved_att:
+                    try:
+                        resolved = Path(item.path).resolve()
+                    except (OSError, RuntimeError):
+                        resolved = None
+                    if resolved is None or resolved not in seen_paths:
+                        merged_att.append(item)
+                        if resolved is not None:
+                            seen_paths.add(resolved)
+                attachments = tuple(merged_att)
+                roots = tuple(dict.fromkeys((*roots, *saved_roots)))
         owner = butler_handoff.Asked(attachments=attachments, roots=roots, lead=lead[1] or "专项", grant=grant, **said)
         items = butler_handoff.picked(owner.attachments, pick)
-        return owner, butler_handoff.carry(items, owner.roots) if items else []
-    # A call that names one of the turn's messages (``message``, T957) hands on that message's words and files alone.
+        carried = butler_handoff.carry(items, owner.roots) if items else []
+        dedup = chosen is None or (used_fallback and (chosen == "all" or isinstance(chosen, list)
+                                                      and "all" in [str(entry).strip() for entry in chosen]))
+        if carried and dedup:
+            seen = _topic_delivered_attachments(env.state_dir, ctx, carried)
+            carried = [item for item in carried if Path(item.path).resolve() not in seen]
+        return owner, carried
+    # A call that names one of the turn's messages (``message``) hands on that message's words and files alone.
     owner, items = butler_handoff.chosen(butler_handoff.asked(env.state_dir, request.job_key), request.args.get("message"),
                                          request.args.get("attachments"))
     return owner, butler_handoff.carry(items, owner.roots) if items else []
@@ -277,30 +386,40 @@ def handed_summary(owner, items) -> dict:
 
 
 def lead_saved_attachments(state_dir, project_id, job_key) -> tuple[tuple, tuple]:
-    """Attachments carried into the project's relayed messages or kickoff, deduplicated by path."""
+    """Attachments carried by the project's single latest prior owner input (relayed hand-on, direct/answer/talk lead
+    turn, or kickoff origin when no later owner input exists), for wake-up dispatches and consecutive image turns when
+    ``attachments`` is omitted; returns ((), ()) when that latest prior owner input had no attachments."""
     from covey.core.attachments import attachments_from_dicts
+    from covey.core.state import epoch_seconds
 
     state = Path(state_dir)
     try:
         record = projects.read_record(state, project_id) if project_id else {}
     except (KeyError, OSError, ValueError):
         return (), ()
-    saved, seen = [], set()
-    for row in reversed(record.get("relayed") or ()):
-        if isinstance(row, dict) and row.get("attachments"):
-            for item in attachments_from_dicts(row["attachments"]):
-                if item.path and item.path not in seen:
-                    saved.append(item)
-                    seen.add(item.path)
-    origin = record.get("origin") if isinstance(record.get("origin"), dict) else {}
-    for item in attachments_from_dicts(origin.get("attachments")):
-        if item.path and item.path not in seen:
-            saved.append(item)
-            seen.add(item.path)
+    lead = str(record.get("lead_topic_id") or "")
+    candidates = []
+    for index, row in enumerate(record.get("relayed") or ()):
+        if not isinstance(row, dict):
+            continue
+        has_body = bool(str(row.get("text") or "").strip() or str(row.get("full") or "").strip())
+        items = attachments_from_dicts(row.get("attachments"))
+        if has_body or items:
+            candidates.append((float(row.get("at") or 0), index, "relayed", items))
+    for prior in topic_job_records(state, lead) if lead else ():
+        key = str(prior.get("key") or "")
+        if key and key != str(job_key or "") and _is_lead_owner_input(prior):
+            candidates.append((epoch_seconds(prior.get("created_at")) or 0, len(candidates), "job", key))
+    if candidates:
+        candidates.sort(key=lambda entry: (entry[0], entry[1]))
+        _, _, kind, payload = candidates[-1]
+        saved = payload if kind == "relayed" else list(butler_handoff.asked(state, payload).attachments)
+    else:
+        origin = record.get("origin") if isinstance(record.get("origin"), dict) else {}
+        saved = attachments_from_dicts(origin.get("attachments"))
     if not saved:
         return (), ()
     chat = str(record.get("chat_id") or "")
-    lead = str(record.get("lead_topic_id") or "")
     roots = [state / "incoming_media"]
     if lead:
         roots.insert(0, state / "topics" / lead / "incoming_media")
@@ -364,7 +483,7 @@ def _latest_project_words(state_dir, job) -> butler_handoff.Asked:
     except (KeyError, OSError, ValueError):
         return butler_handoff.Asked()
     candidates = []
-    for row in record.get("relayed") or ():
+    for index, row in enumerate(record.get("relayed") or ()):
         if not isinstance(row, dict):
             continue
         raw_text = str(row.get("text") or "")
@@ -373,16 +492,19 @@ def _latest_project_words(state_dir, job) -> butler_handoff.Asked:
         if text:
             full = raw_full or text
             at = float(row.get("at") or 0)
-            candidates.append((at, butler_handoff.Asked(said=((text, at),), full=(full,))))
+            candidates.append((at, index, "relayed", butler_handoff.Asked(said=((text, at),), full=(full,))))
+    current_key = str((job or {}).get("key") or "")
     for prior in topic_job_records(state, topic) if topic else ():
-        mid = str(prior.get("message_id") or "")
-        if mid.startswith(turn_source.DIRECT) and turn_source.level(prior) == turn_source.LEVEL_OWNER:
-            heard = _spoken(butler_handoff.asked(state, str(prior.get("key") or "")))
-            if heard.said:
-                candidates.append((epoch_seconds(prior.get("created_at")) or 0, heard))
-    if candidates:
-        candidates.sort(key=lambda item: item[0])
-        return candidates[-1][1]
+        key = str(prior.get("key") or "")
+        if key and key != current_key and _is_lead_owner_input(prior):
+            candidates.append((epoch_seconds(prior.get("created_at")) or 0, len(candidates), "job", key))
+    candidates.sort(key=lambda item: (item[0], item[1]))
+    for _, _, kind, payload in reversed(candidates):
+        if kind == "relayed":
+            return payload
+        heard = _spoken(butler_handoff.asked(state, payload))
+        if heard.said:
+            return heard
     return _origin_asked(state, record)
 
 
@@ -421,14 +543,26 @@ def _lead_heard(state_dir, job_key, seen: set[str]) -> butler_handoff.Asked:
         return _merge_asked(prior, ans)
     if projects.wake_turn(chain[0][1]) or projects.wake_turn(record):
         deliveries = Path(state_dir) / "interaction-deliveries"
+        has_deliveries = deliveries.is_dir() and any(deliveries.iterdir())
         steered = Asked()
-        if deliveries.is_dir() and any(deliveries.iterdir()):
-            wake_asked = asked(state_dir, key)
-            if len(wake_asked.said) > 1:
-                steered = _spoken(Asked(said=wake_asked.said[1:], full=wake_asked.full[1:]))
-        started = start_words(state_dir, chain[0][1])
+        seen_parts: set[tuple[str, str]] = set()
+        for wake_key, wake_rec in dict.fromkeys(((key, id(record)), (chain[0][0], id(chain[0][1])))):
+            rec = record if wake_rec == id(record) else chain[0][1]
+            if has_deliveries or butler_handoff.MERGED in str(rec.get("prompt_text") or ""):
+                wake_asked = asked(state_dir, wake_key)
+                if len(wake_asked.parts) > 1:
+                    fresh_parts = [part for part in wake_asked.parts[1:]
+                                   if (part.words, part.full) not in seen_parts
+                                   and not seen_parts.add((part.words, part.full))]
+                    if fresh_parts:
+                        extra = Asked(said=tuple((part.words, part.at) for part in fresh_parts),
+                                      full=tuple(part.full for part in fresh_parts))
+                        steered = _merge_asked(steered, _spoken(extra))
+        started = start_words(state_dir, record)
+        if not started.said and chain[0][1] is not record:
+            started = start_words(state_dir, chain[0][1])
         combined = _merge_asked(started, steered)
-        return combined if combined.said else _latest_project_words(state_dir, chain[0][1])
+        return combined if combined.said else _latest_project_words(state_dir, record)
     if turn_source.level(record) != turn_source.LEVEL_OWNER:
         return Asked()
     if len(chain) == 1 or first.startswith(turn_source.DIRECT):

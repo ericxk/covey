@@ -30,7 +30,7 @@ from pathlib import Path
 from covey.app.turns.turn_images import wanted
 from covey.core import web_sync
 from covey.core.attachments import (ATTACHMENT_LINE_RE, ATTACHMENTS_HEADER, ATTACHMENTS_HINT, FAILED_HEADER, attachment_summary,
-                                    listed_attachments)
+                                    listed_attachments, strip_topic_root)
 from covey.core.checkpoint import read_checkpoint
 from covey.core.state import read_object, write_json
 
@@ -51,7 +51,12 @@ BAD_KEPT = 2000
 MEDIA = "incoming_media"
 RAW_TYPES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp", ".gif": "image/gif"}
 # A path to a received file in plain words (a hand-on's "截图: /…/incoming_media/x.png"), in backquotes or not.
-PATH_RE = re.compile(r"`?(/[^\s`'\"<>()（）]*/" + MEDIA + r"/[^\s`'\"<>()（），。；]+)`?")
+# Backquoted paths allow parentheses directly (web_files.UNSAFE permits () and （） in uploaded filenames); bare paths
+# allow balanced parenthesized segments inside the filename while still stopping before an outer closing paren or bracket.
+PATH_RE = re.compile(
+    r"`(/[^`\n]*/" + MEDIA + r"/[^`\n]+)`"
+    r"|(/[^\s`'\"<>()（）\[\]]*/" + MEDIA + r"/(?:[^\s`'\"<>()（）\[\]，。；]|\([^\s`'\"<>()（）\[\]，。；]+\)|（[^\s`'\"<>()（）\[\]，。；]+）)+)"
+)
 IMAGE_WORD = "（图片）"
 
 try:  # Pillow is optional: without it only small images go up as they are.
@@ -108,10 +113,11 @@ def listed(text) -> str:
 
 def media_paths(text, state) -> list[Path]:
     """The received images ``text`` names (its attachment blocks and plain paths), in order, once each: files in
-    ``<state>/topics/<topic>/incoming_media/`` only."""
+    ``<state>/topics/<topic>/incoming_media/`` only, skipping TOPIC_ROOT_HEAD background blocks."""
     root = Path(state).resolve() / "topics"
     found, seen = [], set()
-    for raw in PATH_RE.findall(str(text or "")):
+    for match in PATH_RE.finditer(strip_topic_root(str(text or ""))):
+        raw = match.group(1) or match.group(2)
         path = Path(raw)
         if path.suffix.lower() not in RAW_TYPES and path.suffix.lower() not in (".bmp", ".tif", ".tiff"):
             continue

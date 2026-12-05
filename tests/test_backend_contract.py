@@ -466,6 +466,79 @@ class HarnessContractTests(unittest.TestCase):
         self.assertEqual([item.path for item in listed_attachments(text)], [
             "/s/incoming_media/own.png", "/s/incoming_media/fwd.png", "/s/incoming_media/a.bin", "/s/incoming_media/quoted.png"])
 
+    def test_topic_root_images_are_skipped_by_native_attachments_and_referenced_files(self):
+        from covey.core.attachments import ATTACHMENTS_HEADER, referenced_files
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            media = root / "incoming_media"
+            media.mkdir(parents=True)
+            own = media / "own.png"
+            topic_root = media / "root.png"
+            own.write_bytes(b"png")
+            topic_root.write_bytes(b"png")
+            reply_only = "\n".join(("好的收到", "", "话题起始消息（背景参考）：", "- parent_id: `om_root`",
+                                    f"[被回复图片: {topic_root}]", f"`{topic_root}`"))
+            self.assertEqual(native_image_attachments(reply_only, media), [])
+            self.assertEqual(referenced_files(reply_only, media), [])
+            with_own = "\n".join(("看新图", ATTACHMENTS_HEADER, f"- 图片 1: `{own}`", "",
+                                  "话题起始消息（背景参考）：", f"[被回复图片: {topic_root}]"))
+            self.assertEqual([item["path"] for item in native_image_attachments(with_own, media)], [str(own)])
+            self.assertEqual([path for path, _ in referenced_files(with_own, media)], [own])
+
+    def test_runs_prompt_ignores_historical_images_in_earlier_history_on_fresh_session(self):
+        from covey.app.turns.runs import Runs
+        from covey.core.attachments import ATTACHMENTS_HEADER
+        from covey.core.history_storage import append_history
+        from covey.core.jobs import BridgeReplyJob
+        from types import SimpleNamespace
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp).resolve()
+            topic_dir = state / "topics" / "t1"
+            media = topic_dir / "incoming_media"
+            media.mkdir(parents=True)
+            old_img = media / "om_old-1.png"
+            new_img = media / "om_new-1.png"
+            old_img.write_bytes(b"png")
+            new_img.write_bytes(b"png")
+            history = topic_dir / "history.jsonl"
+            append_history(history, "user", f"旧问题\n\n{ATTACHMENTS_HEADER}\n- 图片 1: `{old_img}`", {"message_id": "om_old"})
+            append_history(history, "assistant", "看过了", {"message_id": "om_a"})
+            ctx = SimpleNamespace(
+                state_dir=state, topic_id="t1", history_path=history, session_path=topic_dir / "session.json",
+                sessions_dir=state / "sessions", workdir=str(state), workspace_name="ws", device="",
+                remote_workdir="", model="claude-sonnet-4-6", effort="medium", work_mode="", options={},
+            )
+            harness = SimpleNamespace(
+                spec=SimpleNamespace(name="claude"),
+                backend=SimpleNamespace(capabilities=lambda _ctx: SimpleNamespace(
+                    system_rules=False, images=(0, 0), subagents=False)),
+                context=ctx,
+            )
+            runtime = SimpleNamespace(log=lambda _msg: None, access=None)
+            runs = Runs(
+                harness, runtime=runtime,
+                interaction=SimpleNamespace(),
+                forks=SimpleNamespace(fork_start=lambda c, h: (c, h)),
+                switch=SimpleNamespace(switch_handoff=lambda c, h, *_a, **_kw: (h, "")),
+                cards=SimpleNamespace(), questions=SimpleNamespace(), compaction=SimpleNamespace(),
+                rewinds=SimpleNamespace(), record_job_state=lambda *_a, **_kw: None,
+            )
+            runs.bridge_rules = lambda *_a, **_kw: f"规则里提到的旧路径 `{old_img}`"
+            live = SimpleNamespace(ctx=ctx, rules_session=False)
+            # Pure-text turn on fresh session must NOT re-attach old_img from earlier_history.
+            job_text = BridgeReplyJob(job_id=2, user_text="继续纯文字聊", prompt_text="继续纯文字聊",
+                                      chat_id="oc_1", message_id="om_cur", timeout=60, topic_id="t1")
+            prompt, _, _, attachments = runs._prompt(live, job_text, None)
+            self.assertIn(str(old_img), prompt)
+            self.assertEqual(attachments, [])
+            # Turn with its own new image attaches ONLY new_img, not old_img.
+            job_img = BridgeReplyJob(job_id=3, user_text="看新图",
+                                     prompt_text=f"看新图\n\n{ATTACHMENTS_HEADER}\n- 图片 1: `{new_img}`",
+                                     chat_id="oc_1", message_id="om_new", timeout=60, topic_id="t1")
+            live2 = SimpleNamespace(ctx=ctx, rules_session=False)
+            _, _, _, attachments2 = runs._prompt(live2, job_img, None)
+            self.assertEqual([item["path"] for item in attachments2], [str(new_img)])
+
     def test_words_in_backquotes_that_are_no_path_never_fail_the_turn(self):
         # T480/T481 (2026-11-11): a history holding `~$预算表.docx`, an Office lock file's name, failed every turn at
         # its start: pathlib's expanduser raised RuntimeError("Could not determine home directory").

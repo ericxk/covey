@@ -39,8 +39,13 @@ class MultiHopRelayHardeningTest(ToolsCase):
         enter_context(self, mock.patch.dict(os.environ, {topic_first.SWITCH: "1"}))
 
     def lead_turn(self, message_id, *, key="lead-job", prompt="原始指令", user_text="原始指令", **fields):
+        import datetime as _dt
+
+        raw_at = fields.pop("created_at", self.at)
+        created_at = (_dt.datetime.fromtimestamp(raw_at, tz=_dt.timezone.utc).isoformat()
+                      if isinstance(raw_at, (int, float)) else raw_at)
         write_job(self.state, key, message_id=message_id, topic_id=LEAD, chat_id=CHAT, job_id=10,
-                  user_text=user_text, prompt_text=prompt, created_at=self.at, **fields)
+                  user_text=user_text, prompt_text=prompt, created_at=created_at, **fields)
 
     def test_quoted_parts_preserves_attached_materials_across_lead_steer(self):
         owner = butler_handoff.Asked(
@@ -845,6 +850,399 @@ class HandoffFidelityTest(ToolsCase):
             handover = projects_app.Projects.handover(self.state, record)
         self.assertIn("读取失败", handover)
         self.assertNotIn(f"（原话全文见 {missing}）", handover)
+
+
+class AttachmentPassthroughRegressionTest(ToolsCase):
+    """End-to-end regressions for lead attachment fallback, per-topic deduplication, inline-path redaction,
+    fresh-session history isolation, held-note/feedback/web boundaries."""
+
+    def setUp(self):
+        super().setUp()
+        self.at = time.time() - 120
+        enter_context(self, mock.patch.dict(os.environ, {topic_first.SWITCH: "1"}))
+
+    def lead_turn(self, message_id, *, key="lead-job", prompt="原始指令", user_text="原始指令", **fields):
+        import datetime as _dt
+
+        raw_at = fields.pop("created_at", self.at)
+        created_at = (_dt.datetime.fromtimestamp(raw_at, tz=_dt.timezone.utc).isoformat()
+                      if isinstance(raw_at, (int, float)) else raw_at)
+        write_job(self.state, key, message_id=message_id, topic_id=LEAD, chat_id=CHAT, job_id=10,
+                  user_text=user_text, prompt_text=prompt, created_at=created_at, **fields)
+
+    def make_media(self, topic_id, *names) -> list[ListedAttachment]:
+        media = self.state / "topics" / topic_id / "incoming_media"
+        media.mkdir(parents=True, exist_ok=True)
+        out = []
+        for name in names:
+            path = media / name
+            path.write_bytes(b"\x89PNG fake")
+            out.append(ListedAttachment("image", name, str(path)))
+        return out
+
+    def test_follow_up_project_topic_send_dedups_already_delivered_images(self):
+        from covey.core.attachments import native_image_attachments
+
+        shots = self.make_media(butler.butler_topic_id(CHAT), *(f"om_k-{i}.png" for i in range(1, 7)))
+        butler_projects.relayed(
+            self.state, PID,
+            butler_handoff.Asked(message_id="om_k", said=(("看这六张图修页面", self.at - 60),), full=("看这六张图修页面",)),
+            "main-r1", steer=False, items=shots,
+        )
+        # Round 1: wake-up opens member topic -> receives all 6 images once.
+        self.lead_turn(f"lead-{PID}-1", key="lead-wake-1", prompt="[Bridge 唤醒]", user_text="[Bridge 唤醒]",
+                       turn_source=turn_source.stamp(turn_source.WAKE))
+        ans1 = self.tool("project_topic_start", job="lead-wake-1", request_id="m1",
+                         title="修页面", prompt="按六张图排查并修复", workspace="project", why="复现界面问题")
+        self.assertTrue(ans1["ok"], ans1)
+        job1 = self.job("m1")
+        self.assertIn("附件：图片 6 张", job1.user_text)
+        self.assertEqual(len(native_image_attachments(job1.prompt_text, job1.history_path.parent / "incoming_media",
+                                                      state_dir=self.state)), 6)
+        self.app.runtime.unregister_reply_job(job1)
+        write_job(self.state, job1.message_id, topic_id=ans1["data"]["topic_id"], chat_id=CHAT, status="done",
+                  prompt_text=job1.prompt_text, user_text=job1.user_text, created_at=self.at + 10)
+
+        # Round 2 & Round 3: later wake-ups follow up on the same member topic without attachments -> 0 duplicate images.
+        for idx in (2, 3):
+            wkey = f"lead-wake-{idx}"
+            self.lead_turn(f"lead-{PID}-{idx}", key=wkey, prompt="[Bridge 唤醒]", user_text="[Bridge 唤醒]",
+                           turn_source=turn_source.stamp(turn_source.WAKE))
+            ans = self.tool("project_topic_send", job=wkey, request_id=f"m{idx}",
+                            thread=ans1["data"]["label"], text=f"第 {idx} 轮补充检查")
+            self.assertTrue(ans["ok"], ans)
+            nxt = self.job(f"m{idx}")
+            self.assertNotIn("附件：", nxt.user_text)
+            self.assertNotIn("收到的附件", nxt.prompt_text)
+            self.assertEqual(native_image_attachments(nxt.prompt_text, nxt.history_path.parent / "incoming_media",
+                                                      state_dir=self.state), [])
+            self.app.runtime.unregister_reply_job(nxt)
+            write_job(self.state, nxt.message_id, topic_id=ans1["data"]["topic_id"], chat_id=CHAT, status="done",
+                      prompt_text=nxt.prompt_text, user_text=nxt.user_text, created_at=self.at + 10 * idx)
+
+        # A brand-new topic opened on the same wake-up has not seen the 6 images yet -> still receives them once.
+        fresh = self.tool("project_topic_start", job="lead-wake-3", request_id="m-fresh",
+                          title="另开验收", prompt="照图做验收", workspace="project", why="独立验收")
+        self.assertTrue(fresh["ok"], fresh)
+        self.assertIn("附件：图片 6 张", self.job("m-fresh").user_text)
+
+        # Explicit attachments=["图片 1"] on project_topic_send still honors the lead's explicit request.
+        explicit = self.tool("project_topic_send", job="lead-wake-3", request_id="m-explicit",
+                             thread=ans1["data"]["label"], text="再核对第一张图", attachments=["图片 1"])
+        self.assertTrue(explicit["ok"], explicit)
+        self.assertIn("附件：图片 1 张", self.job("m-explicit").user_text)
+
+    def test_non_wake_pure_text_and_newer_owner_turns_never_resurrect_old_images(self):
+        old_shots = self.make_media(butler.butler_topic_id(CHAT), "om_old-1.png", "om_old-2.png")
+        butler_projects.relayed(
+            self.state, PID,
+            butler_handoff.Asked(message_id="om_old", said=(("旧截图需求", self.at - 60),), full=("旧截图需求",)),
+            "main-old", steer=False, items=old_shots,
+        )
+        # 1. Non-wake pure-text direct owner turn -> must NOT fall back to old_shots.
+        self.lead_turn("om_direct_text", key="lead-direct-text", prompt="改一下超时配置", user_text="改一下超时配置",
+                       created_at=self.at - 10)
+        ans_direct = self.tool("project_topic_start", job="lead-direct-text", request_id="d1",
+                               title="改超时", prompt="修改超时参数", workspace="project", why="纯文字新需求")
+        self.assertTrue(ans_direct["ok"], ans_direct)
+        self.assertNotIn("收到的附件", self.job("d1").prompt_text)
+
+        # 2. Subsequent wake-up after that newer pure-text direct owner turn -> latest owner input has no images -> 0 images.
+        self.lead_turn(f"lead-{PID}-5", key="lead-wake-after-text", prompt="[Bridge 唤醒]", user_text="[Bridge 唤醒]",
+                       turn_source=turn_source.stamp(turn_source.WAKE), created_at=self.at)
+        ans_wake_text = self.tool("project_topic_start", job="lead-wake-after-text", request_id="d2",
+                                  title="补测超时", prompt="补超时单测", workspace="project", why="跟进纯文字需求")
+        self.assertTrue(ans_wake_text["ok"], ans_wake_text)
+        self.assertNotIn("收到的附件", self.job("d2").prompt_text)
+
+        # 3. Newer direct owner turn WITH a new image -> subsequent wake-up carries ONLY that new image, not old_shots.
+        new_shot = self.make_media(LEAD, "om_new-1.png")[0]
+        self.lead_turn("om_direct_img", key="lead-direct-img",
+                       prompt=f"看这张新图\n\n{ATTACHMENTS_HEADER}\n- 图片 1: `{new_shot.path}`",
+                       user_text="看这张新图\n附件：图片 1 张", created_at=self.at + 20)
+        self.lead_turn(f"lead-{PID}-6", key="lead-wake-after-new-img", prompt="[Bridge 唤醒]", user_text="[Bridge 唤醒]",
+                       turn_source=turn_source.stamp(turn_source.WAKE), created_at=self.at + 30)
+        ans_new = self.tool("project_topic_start", job="lead-wake-after-new-img", request_id="d3",
+                            title="按新图修", prompt="按新截图修改", workspace="project", why="跟进新图")
+        self.assertTrue(ans_new["ok"], ans_new)
+        self.assertIn(new_shot.path, self.job("d3").prompt_text)
+        self.assertNotIn(old_shots[0].path, self.job("d3").prompt_text)
+
+        # 4. Newer pure-text relayed entry supersedes older image -> wake-up gets 0 images.
+        butler_projects.relayed(
+            self.state, PID,
+            butler_handoff.Asked(message_id="om_relayed_text", said=(("不用图了改文档", self.at + 40),),
+                                 full=("不用图了改文档",)),
+            "main-text", steer=False, items=(),
+        )
+        self.lead_turn(f"lead-{PID}-7", key="lead-wake-after-relayed-text", prompt="[Bridge 唤醒]",
+                       user_text="[Bridge 唤醒]", turn_source=turn_source.stamp(turn_source.WAKE), created_at=self.at + 50)
+        ans_rt = self.tool("project_topic_start", job="lead-wake-after-relayed-text", request_id="d4",
+                           title="改文档", prompt="更新文档", workspace="project", why="纯文字转交")
+        self.assertTrue(ans_rt["ok"], ans_rt)
+        self.assertNotIn("收到的附件", self.job("d4").prompt_text)
+
+    def test_mid_wake_pure_text_steer_suppresses_old_fallback_and_retry_keeps_steer_images(self):
+        old_shot = self.make_media(butler.butler_topic_id(CHAT), "om_old-1.png")[0]
+        butler_projects.relayed(
+            self.state, PID,
+            butler_handoff.Asked(message_id="om_old", said=(("旧图", self.at - 60),), full=("旧图",)),
+            "main-old", steer=False, items=[old_shot],
+        )
+        # Mid-wake pure-text steer suppresses old fallback.
+        self.lead_turn(f"lead-{PID}-8", key="lead-wake-steered", prompt="[Bridge 唤醒]", user_text="[Bridge 唤醒]",
+                       turn_source=turn_source.stamp(turn_source.WAKE), created_at=self.at)
+        save_delivery(delivery_path(self.state, LEAD, "om_mid_text"),
+                      {"status": "sent", "text": "顺便只改文案", "topic_id": LEAD, "chat_id": CHAT, "job_id": 10,
+                       "job_key": "lead-wake-steered", "mid": "om_mid_text", "saved_at": self.at + 5})
+        ans = self.tool("project_topic_start", job="lead-wake-steered", request_id="sw1",
+                        title="改文案", prompt="只改文案", workspace="project", why="唤醒中补充纯文字")
+        self.assertTrue(ans["ok"], ans)
+        self.assertNotIn(old_shot.path, self.job("sw1").prompt_text)
+
+        # Auto-retry preserves a mid-run steer image from the failed origin attempt.
+        steer_shot = self.make_media(LEAD, "om_steer-1.png")[0]
+        origin_key = job_key("om_orig", 21)
+        write_job(self.state, origin_key, message_id="om_orig", topic_id=LEAD, chat_id=CHAT, job_id=21,
+                  user_text="先查一下", prompt_text="先查一下", status="failed", auto_retry_state="queued",
+                  created_at=self.at + 10)
+        save_delivery(delivery_path(self.state, LEAD, "om_steer_img"),
+                      {"status": "sent", "text": f"补一张图\n\n{ATTACHMENTS_HEADER}\n- 图片 1: `{steer_shot.path}`",
+                       "topic_id": LEAD, "chat_id": CHAT, "job_id": 21, "job_key": origin_key,
+                       "mid": "om_steer_img", "saved_at": self.at + 15})
+        retry_key = job_key("retry-21", 22)
+        write_job(self.state, retry_key, message_id="retry-21", topic_id=LEAD, chat_id=CHAT, job_id=22,
+                  user_text="先查一下", prompt_text="先查一下", retry_of=origin_key, created_at=self.at + 20)
+        ans_retry = self.tool("project_topic_start", job=retry_key, request_id="rt1",
+                              title="带图重试", prompt="按补充图修", workspace="project", why="自动重试保留补充图")
+        self.assertTrue(ans_retry["ok"], ans_retry)
+        self.assertIn(steer_shot.path, self.job("rt1").prompt_text)
+
+    def test_inline_forward_paths_redacted_in_quotes_relayed_and_supplements(self):
+        from covey.app.web import web_images
+        from covey.core.attachments import native_image_attachments
+
+        fwd = self.make_media(butler.butler_topic_id(CHAT), "om_fwd-1.png")[0]
+        raw_prompt = "\n".join(("请看转发里的图", "", "回复上下文：", "合并转发消息，共 1 条记录。",
+                                "[1] 发送者：user", f"[图片: {fwd.path}]"))
+        bkey = "butler-fwd-1"
+        write_job(self.state, bkey, message_id="om_fwd_top", topic_id=butler.butler_topic_id(CHAT), chat_id=CHAT,
+                  job_id=30, user_text="请看转发里的图", prompt_text=raw_prompt, created_at=self.at)
+        owner = butler_handoff.asked(self.state, bkey)
+        self.assertEqual([item.path for item in owner.attachments], [fwd.path])
+        self.assertNotIn(fwd.path, owner.model_words)
+        self.assertIn("[图片]", owner.model_words)
+
+        butler_projects.relayed(self.state, PID, owner, "main-fwd", steer=False, items=owner.attachments)
+        relayed_row = self.reload()["relayed"][-1]
+        self.assertNotIn(fwd.path, relayed_row.get("text", ""))
+        self.assertNotIn(fwd.path, relayed_row.get("full", ""))
+
+        # Explicit attachments=[] must NOT leak the inline path through LEAD_QUOTE / MATERIAL_HEAD.
+        self.lead_turn(f"lead-{PID}-9", key="lead-wake-fwd", prompt="[Bridge 唤醒]", user_text="[Bridge 唤醒]",
+                       turn_source=turn_source.stamp(turn_source.WAKE), created_at=self.at + 10)
+        ans = self.tool("project_topic_start", job="lead-wake-fwd", request_id="nf1",
+                        title="只看文字", prompt="只核对转发文字", workspace="project", why="排除转发图", attachments=[])
+        self.assertTrue(ans["ok"], ans)
+        prompt = self.job("nf1").prompt_text
+        self.assertNotIn(fwd.path, prompt)
+        self.assertEqual(native_image_attachments(prompt, self.job("nf1").history_path.parent / "incoming_media",
+                                                  state_dir=self.state), [])
+        self.assertEqual(web_images.listed(prompt), "")
+
+        # Merged-forward supplement must not leak local paths into owner.words (cards/history).
+        save_delivery(delivery_path(self.state, butler.butler_topic_id(CHAT), "om_sup_fwd"),
+                      {"status": "sent", "text": f"合并转发消息，共 2 条记录。\n[1] user\n[图片: {fwd.path}]",
+                       "topic_id": butler.butler_topic_id(CHAT), "chat_id": CHAT, "job_id": 30,
+                       "job_key": bkey, "mid": "om_sup_fwd", "saved_at": self.at + 5})
+        with_sup = butler_handoff.asked(self.state, bkey)
+        self.assertNotIn(fwd.path, with_sup.words)
+        self.assertIn("[合并转发 2 条]", with_sup.words)
+        # Cross-message duplicate attachment path is deduplicated in owner.attachments.
+        self.assertEqual(len(with_sup.attachments), 1)
+
+    def test_handover_words_requeue_next_choice_error_held_feedback_and_held_for_question(self):
+        from covey.app.answers import answer_message
+
+        # 1. handover_words stops at non-quoted tail (does not swallow background/attachments/BACK_NOTE).
+        prompt = butler_asks.butler_prompt(
+            "↪ T12 转给管家\n你在 T12 说：开头\nT12 转交说明：请建专项", "T12", "第一行\n第二行",
+            items=[ListedAttachment("image", "", "/s/incoming_media/a.png")], background="内部背景", back=True,
+        )
+        self.assertEqual(butler_topics.handover_words(prompt), "第一行\n第二行")
+
+        # 2. choice_error rejects contradictory ["all", "none"].
+        self.assertTrue(butler_handoff.choice_error(["all", "none"]))
+
+        # 3. _supplements excludes requeue_next=True deliveries.
+        shot = self.make_media(LEAD, "om_rn-1.png")[0]
+        self.lead_turn("om_base", key="lead-rn", prompt="普通问题", user_text="普通问题", created_at=self.at)
+        save_delivery(delivery_path(self.state, LEAD, "om_rn"),
+                      {"status": "sent", "text": f"未读图\n\n{ATTACHMENTS_HEADER}\n- 图片 1: `{shot.path}`",
+                       "topic_id": LEAD, "chat_id": CHAT, "job_id": 10, "job_key": "lead-rn",
+                       "mid": "om_rn", "saved_at": self.at + 5, "requeue_next": True})
+        self.assertEqual(butler_handoff.asked(self.state, "lead-rn").attachments, ())
+
+        # 4. answer_message preserves a second pure-image held note with identical summary text.
+        rec = {"questions": [{"id": "q1", "question": "怎么改？"}],
+               "attachments": f"{ATTACHMENTS_HEADER}\n- 图片 1: `/s/incoming_media/a.png`"}
+        notes = [
+            {"text": "附件：图片 1 张", "attachments": f"{ATTACHMENTS_HEADER}\n- 图片 1: `/s/incoming_media/a.png`"},
+            {"text": "附件：图片 1 张", "attachments": f"{ATTACHMENTS_HEADER}\n- 图片 1: `/s/incoming_media/b.png`"},
+        ]
+        _, text, _ = answer_message(rec, {"q1": {"answers": ["A"]}}, "附件：图片 1 张", notes)
+        self.assertIn("/s/incoming_media/a.png", text)
+        self.assertIn("/s/incoming_media/b.png", text)
+
+        # 5. held_for_question forwards attachments from again["prompt"] to hold().
+        from covey.app.steer.steering import Steering
+        captured = []
+        claude_app = self.app.apps["claude"]
+        steering = Steering(
+            claude_app.harness, runtime=claude_app.runtime, messenger=claude_app.messenger, cards=claude_app.cards,
+            record_job_state=lambda *a, **kw: None, enqueue_chat_job=lambda *a, **kw: None,
+            hold=lambda ctx, content, chat, mid, source, attachments="": captured.append((content, attachments)) or True,
+        )
+        dpath = delivery_path(self.state, THREAD, "main-h1")
+        drec = {"status": "sent", "topic_id": THREAD, "chat_id": CHAT, "mid": "main-h1", "token": "tok123",
+                "requeue": {"topic": True, "text": "修一下\n附件：图片 1 张",
+                            "prompt": f"修一下\n\n{ATTACHMENTS_HEADER}\n- 图片 1: `{shot.path}`"}}
+        save_delivery(dpath, drec)
+        self.assertTrue(steering.held_for_question(SimpleNamespace(topic_id=THREAD), CHAT, dpath, drec))
+        self.assertEqual(len(captured), 1)
+        self.assertIn(shot.path, captured[0][1])
+
+    def test_web_single_question_answer_keeps_paths_out_of_answer_field_and_say_collab_keeps_files(self):
+        from covey.app.answers import ATTACHMENTS
+        from covey.app.web.web_ops import Ops
+
+        shot = self.make_media(THREAD, "web-0123456789abcdef-shot.png")[0]
+        block = f"{ATTACHMENTS_HEADER}\n- 图片 1: `{shot.path}`"
+        tok = "a" * 16
+        write_json(self.state / "questions" / f"{tok}.json", {
+            "token": tok, "topic_id": THREAD, "chat_id": CHAT, "job_id": 50, "job_key": "k50",
+            "status": "pending", "blocking": True, "display_pending": False, "created_at": self.at,
+            "questions": [{"id": "q0", "question": "要哪张？"}],
+        })
+        submitted = []
+        fake_app = SimpleNamespace(
+            questions=SimpleNamespace(submit_answer=lambda ctx, chat, token, fields, mid, **kw: submitted.append(fields)),
+        )
+        ops = Ops.__new__(Ops)
+        ops.env = SimpleNamespace(state_dir=self.state)
+        ops.topic = lambda state, chat, topic: (fake_app, SimpleNamespace(topic_id=topic))
+        ops.web_by = lambda row: None
+        ops.answer_with_words(self.state, CHAT, THREAD, {"op_id": "op1"}, "按这张改", attachments=block)
+        self.assertEqual(len(submitted), 1)
+        self.assertEqual(submitted[0]["answer_0"], "按这张改")
+        self.assertEqual(submitted[0][ATTACHMENTS], block)
+        self.assertNotIn(shot.path, submitted[0]["answer_0"])
+
+        # Pure-attachment answer falls back to scrubbed summary in answer_0, keeping raw path in ATTACHMENTS only.
+        ops.answer_with_words(self.state, CHAT, THREAD, {"op_id": "op2"}, "", attachments=block)
+        self.assertEqual(submitted[1]["answer_0"], "附件：图片 1 张")
+        self.assertEqual(submitted[1][ATTACHMENTS], block)
+
+        # say_collab attaches uploaded files before calling gateway.start.
+        collab_calls = []
+        ops.picked = lambda p: ["t_helper"]
+        ops.quoted_collab = lambda p: ""
+        ops.collab_ready = lambda: SimpleNamespace(
+            start=lambda ctx, chat, root, integrator, asks, **kw: collab_calls.append((root, asks)) or {"ok": True},
+        )
+        ops.collab_ctx = lambda state, chat, owner: SimpleNamespace(topic_id=owner)
+        ops.attach = lambda state, topic, text, files: f"{text}\n\n{block}"
+        fake_route = SimpleNamespace(to="collab", reason="", owner=THREAD, helpers=("t_helper",), collab="")
+        with mock.patch("covey.app.collab.collab_checks.participant", side_effect=lambda s, c, k: SimpleNamespace(key=k)), \
+                mock.patch("covey.app.collab.collab_checks.label", return_value="T9"), \
+                mock.patch("covey.core.collab.route", return_value=fake_route):
+            ops.say_collab(self.state, CHAT, {"topic_key": THREAD, "op_id": "op3"},
+                           {"text": "帮我看图", "to": ["t_helper"],
+                            "files": [{"id": "0" * 16, "name": "shot.png", "mime": "image/png"}]})
+        self.assertEqual(len(collab_calls), 1)
+        self.assertIn(shot.path, collab_calls[0][0]["words"])
+        self.assertIn(shot.path, collab_calls[0][1][0]["question"])
+
+    def test_wake_fallback_wildcard_all_started_interrupted_held_notes_and_single_asked_call(self):
+        from covey.core.attachments import native_image_attachments
+
+        shots = self.make_media(butler.butler_topic_id(CHAT), "om_p1-1.png", "om_p1-2.png")
+        butler_projects.relayed(
+            self.state, PID,
+            butler_handoff.Asked(message_id="om_p1", said=(("看两张图", self.at - 60),), full=("看两张图",)),
+            "main-p1", steer=False, items=shots,
+        )
+        self.lead_turn(f"lead-{PID}-1", key="lead-p1-1", prompt="[Bridge 唤醒]", user_text="[Bridge 唤醒]",
+                       turn_source=turn_source.stamp(turn_source.WAKE))
+        ans1 = self.tool("project_topic_start", job="lead-p1-1", request_id="p1-open",
+                         title="首轮修图", prompt="按图修", workspace="project", why="核对")
+        self.assertTrue(ans1["ok"], ans1)
+        job1 = self.job("p1-open")
+        tid = ans1["data"]["topic_id"]
+        self.app.runtime.unregister_reply_job(job1)
+
+        # 1. Interrupted turn that ALREADY started executing (backend_started set) counts as seen.
+        write_job(self.state, job1.message_id, topic_id=tid, chat_id=CHAT, status="interrupted",
+                  timings={"backend_started": self.at + 5}, prompt_text=job1.prompt_text, user_text=job1.user_text)
+        self.lead_turn(f"lead-{PID}-2", key="lead-p1-2", prompt="[Bridge 唤醒]", user_text="[Bridge 唤醒]",
+                       turn_source=turn_source.stamp(turn_source.WAKE))
+        ans_all = self.tool("project_topic_send", job="lead-p1-2", request_id="p1-all",
+                            thread=ans1["data"]["label"], text="继续修", attachments=["all"])
+        self.assertTrue(ans_all["ok"], ans_all)
+        self.assertNotIn("收到的附件", self.job("p1-all").prompt_text)
+        self.assertEqual(native_image_attachments(self.job("p1-all").prompt_text,
+                                                  self.job("p1-all").history_path.parent / "incoming_media",
+                                                  state_dir=self.state), [])
+
+        # 2. Failed turn that NEVER started does NOT count as seen, UNLESS a pending held-note already holds those images.
+        ans2 = self.tool("project_topic_start", job="lead-p1-1", request_id="p1-open2",
+                         title="另一话题", prompt="再看", workspace="project", why="对照", attachments=[])
+        tid2 = ans2["data"]["topic_id"]
+        job2 = self.job("p1-open2")
+        self.app.runtime.unregister_reply_job(job2)
+        write_job(self.state, job2.message_id, topic_id=tid2, chat_id=CHAT, status="failed",
+                  prompt_text=job1.prompt_text, user_text=job1.user_text)
+        # No backend_started / session_id -> not seen yet, wait: add a pending held note holding the 2 images.
+        write_json(self.state / "held-notes" / "hn1.json", {
+            "token": "hn1", "topic_id": tid2, "chat_id": CHAT, "status": "held", "text": "已有补充",
+            "attachments": "\n".join(butler_handoff.attachment_block(shots)),
+        })
+        ans_hn = self.tool("project_topic_send", job="lead-p1-2", request_id="p1-hn",
+                           thread=ans2["data"]["label"], text="再加一句")
+        self.assertTrue(ans_hn["ok"], ans_hn)
+        self.assertNotIn("收到的附件", self.job("p1-hn").prompt_text)
+
+        # 3. Performance: with 8 historical direct owner turns in lead topic, lead_saved_attachments calls asked() at most once.
+        for n in range(8):
+            self.lead_turn(f"om_hist_{n}", key=f"lead-hist-{n}", prompt=f"历史消息 {n}", user_text=f"历史消息 {n}",
+                           created_at=self.at + 10 + n)
+        real_asked = butler_handoff.asked
+        with mock.patch.object(butler_handoff, "asked", wraps=real_asked) as spy:
+            res_att, _ = butler_topics.lead_saved_attachments(self.state, PID, "lead-p1-2")
+            self.assertEqual(res_att, ())
+            self.assertEqual(spy.call_count, 1)
+
+        # 4. Cross-turn image merge into an existing topic only sends the new image, skipping already-delivered ones.
+        img_old, img_new = self.make_media(LEAD, "merge-old.png", "merge-new.png")
+        projects.update(self.state, PID, lambda r: r.update(
+            relayed=[{"message_id": "om_m1", "text": "先看旧图", "at": self.at + 50, "job": "jm1", "steer": False,
+                      "attachments": attachment_dicts([img_old])}],
+        ))
+        self.lead_turn("om_merge_new", key="lead-merge-new", user_text="补发新图", created_at=self.at + 60,
+                       prompt=f"补发新图\n\n{ATTACHMENTS_HEADER}\n- 图片 1: `{img_new.path}`")
+        ans_init = self.tool("project_topic_start", job="lead-p1-1", request_id="m-init", title="先收旧图",
+                             prompt="先处理旧图", workspace="project", why="复核", attachments=[])
+        tid_m = ans_init["data"]["topic_id"]
+        job_m = self.job("m-init")
+        self.app.runtime.unregister_reply_job(job_m)
+        write_job(self.state, job_m.message_id, topic_id=tid_m, chat_id=CHAT, status="done",
+                  prompt_text=f"先处理旧图\n\n{ATTACHMENTS_HEADER}\n- 图片 1: `{img_old.path}`", user_text="先处理旧图")
+        ans_send = self.tool("project_topic_send", job="lead-merge-new", request_id="m-send",
+                             thread=ans_init["data"]["label"], text="把新图一起核对")
+        self.assertTrue(ans_send["ok"], ans_send)
+        sent_prompt = self.job("m-send").prompt_text
+        self.assertIn(img_new.path, sent_prompt)
+        self.assertNotIn(img_old.path, sent_prompt)
 
 
 if __name__ == "__main__":

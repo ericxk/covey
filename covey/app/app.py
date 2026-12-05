@@ -120,8 +120,8 @@ class BridgeApp:
         self.steering = Steering(harness, runtime=runtime, messenger=messenger, cards=self.cards,
                                  record_job_state=record_job_state, enqueue_chat_job=enqueue_chat_job,
                                  event_context=lambda ctx, event: self.submission.event_context(ctx, event),
-                                 hold=lambda ctx, content, chat, mid, source: self.workspace_command(
-                                     ctx, content, chat, mid, note_only=True, source=source))
+                                 hold=lambda ctx, content, chat, mid, source, attachments="": self.workspace_command(
+                                     ctx, content, chat, mid, attachments, note_only=True, source=source))
         self.controls = TaskControls(harness, runtime=runtime, messenger=messenger, cards=self.cards,
                                      questions=self.questions, artifacts=self.artifacts, models=self.models,
                                      steering=self.steering, record_job_state=record_job_state)
@@ -291,7 +291,7 @@ class BridgeApp:
                 and self.quick_ask(self, ctx, enriched.event, content)):
             timing.outcome("quick_ask")
             return
-        project_loop.heard(ctx.state_dir, ctx.topic_id, enriched.text)  # The owner's word in a project's thread: a receipt.
+        project_loop.heard(ctx.state_dir, ctx.topic_id, content)  # The owner's word in a project's thread: a receipt.
         project_context.owner_files(ctx.state_dir, ctx.topic_id, chat_id, enriched.text, ctx.history_path.parent / "incoming_media",
                                     self.runtime.log)  # A file to a project's lead: into its library (COVEY_PROJECT_MEMORY=1).
         prompt = (access.sender_label(event) + "\n\n" + enriched.text) if group else enriched.text

@@ -33,10 +33,10 @@ MESSAGE = {"type": "integer", "minimum": 1,
            "description": "可选，这件事出自用户这一轮第几条消息（开头那条是 1，补充的接着数）：只带那条的原话，话题挂在那条下面。"
                           "一轮里几条消息说的是不同的事时填"}
 MESSAGE_SHORT = {"type": "integer", "minimum": 1, "description": "可选，同 topic_start 的 message"}
-# A lead's project_topic_start and project_topic_send: the owner's files go on by default unless it passes [] / ["none"];
-# passing a subset forwards only those named (no left-behind warning). Short: agy's room.
+# A lead's project_topic_start and project_topic_send: the owner's files go on by default (skipping files already
+# delivered to the target topic) unless it passes [] / ["none"]; passing a subset forwards only those named. Short: agy's room.
 LEAD_ATTACHMENTS = {"type": "array", "items": {"type": "string"},
-                    "description": "可选，转给它的附件：不写全转，[]/[\"none\"]不转，[\"图片 1\"]只转指定"}
+                    "description": "可选，转给它的附件：不写转本轮未发过的，[]/[\"none\"]不转，[\"图片 1\"]只转指定"}
 # project_send's: which of the owner's files go to the lead (WAVE12 W2-B: one message for two projects or a project and a
 # topic). Short, as the lead's: agy's room for the butler's tools.
 SEND_ATTACHMENTS = {"type": "array", "items": {"type": "string"},

@@ -320,12 +320,14 @@ class Ops:
             return self.tell_butler(chat, row, self.attach(state, topic, text, files))
         lead = projects.lead_record(state, topic, chat)
         app = self.lead_app(state, lead) if lead else self.topic(state, chat, topic)[0]
-        text = self.attach(state, topic, text, files)
+        raw_text = text
+        attachments_block = self.attach(state, topic, "", files) if files else ""
+        text = "\n\n".join(part for part in (raw_text, attachments_block) if part)
         # A topic's words while its question waits answer it (``answer_with_words``). A lead's are a turn of its own and its question
         # waits on, as the owner's Feishu message to it that does not quote the question's card is (app/clicks/interaction.py: the butler's
-        # family answers at the top level); they were refused, while the page's box said to write there (T952).
+        # family answers at the top level); they were refused, while the page's box said to write there.
         if not lead and self.asking(state, chat, topic):
-            return self.answer_with_words(state, chat, topic, row, text)
+            return self.answer_with_words(state, chat, topic, row, raw_text, attachments=attachments_block)
         if lead and lead.get("state") == projects.DONE:  # His words open a finished project again (a steer reaches no owner_turn).
             projects.update(state, lead["id"], project_loop.owner_spoke)
         message = PREFIX + str(row.get("op_id"))
@@ -334,7 +336,9 @@ class Ops:
         where = app.submission.event_context(app.harness.context, {"chat_id": chat, "message_id": message})
         if where.topic_id != topic:
             raise ValueError("这个话题现在不能收话")
-        project_loop.heard(state, topic, text)  # The owner's word in a project's thread: a receipt, as a Feishu message makes.
+        from covey.app.web import web_images
+
+        project_loop.heard(state, topic, web_images.scrub(text))  # The owner's word in a project's thread: a receipt, as a Feishu message makes.
         # A group's topic (data contract v61): its model is told who speaks, as a message in the group starts (app/app.py).
         prompt = text if chat == self.runtime.access.owner_chat() else "发送者：用户\n\n" + text
         steering = app.steering
@@ -469,9 +473,12 @@ class Ops:
             note = f"（用户在网页上点了 {names}，想请他们办这件事：先找出这件事归谁，再按他的意思办。）\n"
             return self.tell_butler(chat, row, self.attach(state, butler_topic_id(chat), note + text, web_files.listed(payload.get("files"))))
         ctx = self.collab_ctx(state, chat, route.owner)
+        if route.collab and not picked:  # His words to the collaboration, no one picked: its integrator takes them as it takes his words.
+            return self.say(state, chat, {**row, "topic_key": route.owner}, plain)
+        files = web_files.listed(payload.get("files"))
+        if files:
+            text = self.attach(state, route.owner or topic or ctx.topic_id, text, files)
         if route.collab:
-            if not picked:  # His words to the collaboration, no one picked: its integrator takes them as it takes his words.
-                return self.say(state, chat, {**row, "topic_key": route.owner}, plain)
             said, refused = [], []
             for key in picked:
                 done = gateway.clarify(ctx, route.collab, key, text)
@@ -541,10 +548,14 @@ class Ops:
         return AnswerBy(party=turn_source.PARTY_OWNER, channel=WEB, open_id=self.runtime.owner_open_id or "",
                         message_id=PREFIX + str(row.get("op_id")))
 
-    def answer_with_words(self, state, chat, topic, row, text) -> str:
+    def answer_with_words(self, state, chat, topic, row, text, attachments="") -> str:
         """The owner's words to a topic waiting on a question, as a message in its thread in Feishu: the answer of the one question waiting
-        (written, as the card's answer box takes it); several, or one the lead holds, are refused and stay open."""
+        (written, as the card's answer box takes it); several, or one the lead holds, are refused and stay open. Local attachment
+        paths stay in the dedicated attachments field rather than ``answer_0`` so cards and decisions never record raw paths."""
+        from covey.app.answers import ATTACHMENTS
+        from covey.app.web import web_images
         from covey.core.store import directory_store
+
         waiting = sorted((record for _, record in directory_store(state / "questions").query(chat_id=chat, topic_id=topic, status="pending")
                           if record.get("status", "pending") == "pending" and not record.get("display_pending")),
                          key=lambda record: record.get("created_at") or 0)
@@ -555,15 +566,17 @@ class Ops:
         record = waiting[0]
         token = str(record.get("token"))
         app, ctx = self.topic(state, chat, topic)
+        answer_text = str(text or "").strip() or web_images.scrub(attachments)
+        fields = {"answer_0": answer_text, **({ATTACHMENTS: attachments} if attachments else {})}
         try:
-            app.questions.submit_answer(ctx, chat, token, {"answer_0": text}, PREFIX + str(row.get("op_id")),
+            app.questions.submit_answer(ctx, chat, token, fields, PREFIX + str(row.get("op_id")),
                                         by=self.web_by(row))  # The page is the owner's.
         except ValueError:
             latest = read_object(state / "questions" / (token + ".json"))
             if latest and latest.get("status", "pending") != "pending":
                 first = (latest.get("questions") or [{}])[0]
                 qid = str(first.get("id") or "0") if isinstance(first, dict) else "0"
-                return self.settled(state, latest, {"answers": {qid: text}})
+                return self.settled(state, latest, {"answers": {qid: answer_text}})
             raise
         return "已作为这道题的回答交给任务"
 

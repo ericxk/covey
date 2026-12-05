@@ -440,7 +440,9 @@ class Runs:
                        + self._context_note(ctx, job, session_id)
                        + self._repo_note(ctx, job) + owner_send.turn_note(ctx, job, getattr(self.runtime, "access", None))
                        + tool_limits.note(ctx))
-        attachments = self._image_attachments(ctx, prompt)
+        # Extract native image attachments only from this turn's own message so earlier_history, state_pack, rules,
+        # memory, and checkpoint notes never re-send historical images on fresh sessions or later turns.
+        attachments = self._image_attachments(ctx, job.prompt_text or job.user_text)
         if ctx.device:
             prompt, attachments, live.ctx = self._stage_attachments(ctx, job, prompt, attachments)
         prompt, attachments = self._fit_images(live.ctx, job, caps, prompt, attachments)
