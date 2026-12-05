@@ -697,17 +697,22 @@ def _owner_only_approval(record, topic=None) -> str:
         for item in devices_used
     )
     on_device = has_devices or bool(topic_data.get("device"))
+    from covey.app.project import project_approvals
+
+    origin = record.get("origin")
     for q in questions:
         options = q.get("options") or ()
         if (q.get("kind") == "deploy"
                 or isinstance(q.get("deploy"), dict)
-                or ask_kinds.question_kind(q) == "deploy"
-                or any(isinstance(opt, dict) and isinstance(opt.get("grants_approval"), bool) for opt in options)):
+                or ask_kinds.question_kind(q) == "deploy"):
             return "部署授权卡"
         texts = " ".join(str(q.get(k) or "") for k in ("header", "question", "context"))
         if (on_device and ask_kinds.question_kind(q) in ask_kinds.HIGH_RISK) or (
                 "--approved" in texts and "device" in texts.lower()) or "covey device" in texts:
             return "设备高危操作授权卡"
+        if ((origin == "project_ask" and project_approvals.approval_question(q))
+                or any(isinstance(opt, dict) and isinstance(opt.get("grants_approval"), bool) for opt in options)):
+            return "高危操作授权卡"
     return ""
 
 

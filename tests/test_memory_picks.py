@@ -59,6 +59,19 @@ class CheckTest(Case):
         taken, refused = self.check([mine.code])
         self.assertEqual((taken, len(refused)), ([], 1))
 
+    def test_lead_can_explicitly_pick_same_project_decision_while_other_project_and_butler_cannot(self):
+        dec = memstore.add_decision(self.state, scope="project", owner_key=PID, question="兼容旧字段多久？",
+                                    answer="保留 30 天双写", topic_key=T1, question_ref="t1-dec-1", now=time.time() - 30)
+        taken, refused = self.check([dec.code], project=PID)
+        self.assertEqual(([entry.code for entry in taken], refused), ([dec.code], []))
+        for scope_proj in ("", OTHER):
+            other_taken, other_refused = self.check([dec.code], project=scope_proj)
+            self.assertEqual((other_taken, len(other_refused)), ([], 1))
+        data = {}
+        memory_picks.remember(data, taken, "lead")
+        self.assertEqual([entry.code for entry, _ in memory_picks.entries_of(self.state, data, project=PID)], [dec.code])
+        self.assertEqual(memory_picks.entries_of(self.state, data, project=OTHER), [])
+
     def test_at_most_five_and_800_characters_with_what_the_topic_carries_already(self):
         made = [self.note(f"第 {i} 条：" + "字" * 100) for i in range(7)]
         taken, refused = self.check([entry.code for entry in made])

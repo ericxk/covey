@@ -47,7 +47,7 @@ from covey.core.deliveries import CLOCK_SLACK, read_delivery
 from covey.core.jobs import find_job_record
 from covey.core import extensions
 from covey.core.butler import butler_topic_id
-from covey.core.checkpoint import ASK_SHORT, MEMBER_DEPLOY_RULE
+from covey.core.checkpoint import ASK_SHORT, MEMBER_APPROVAL_RULE, MEMBER_DEPLOY_RULE
 from covey.core.metrics import timings_of
 from covey.core.state import epoch_seconds
 from covey.core.text import stamp
@@ -405,7 +405,7 @@ def lead_note(kind, name, project, noun, *, grant="") -> str:
     head = f"{NOTE} 你在{noun}{name}，这是专项「{project}」的一个话题。"
     done = ("你的回复就是这一轮的结论，由 Bridge 处理，不用转述给谁。"
             f"{ASK_SHORT}照常问用户；能撤回的按推荐做，影响外部行为或默认值的在结论里顺带写明怎么改回。"
-            + deploy_words())
+            + deploy_words() + MEMBER_APPROVAL_RULE)
     tail = f"{NOTE} {grant}" if grant else ""
     if kind == STEER:
         said = f"{NOTE} 专项「{project}」的负责人给{name or '本' + noun}转来补充，你仍在这一轮里：把它并进手上的工作。"

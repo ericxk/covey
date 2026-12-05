@@ -81,6 +81,12 @@ class AskToolTest(ToolsCase):
                                  ([{"id": "a", "question": "a?", "kind": "urgent"}], "kind 只能是"),
                                  ([{"id": "a", "question": "部署吗？", "kind": "deploy", "options": [{"label": "部署"}]}],
                                   "要给选项"),
+                                 ([{"id": "a", "question": "部署吗？", "kind": "deploy", "options": [{"label": "部署"}],
+                                    "deploy": {"commits": [], "target": "用户本机"}}],
+                                  "非空 commits 和 target"),
+                                 ([{"id": "a", "question": "部署吗？", "kind": "deploy", "options": [{"label": "部署"}],
+                                    "deploy": {"commits": [COMMIT], "target": ""}}],
+                                  "非空 commits 和 target"),
                                  ([{"id": "a", "question": "a?", "kind": "other"}, {"id": "a", "question": "b?", "kind": "other"}],
                                   "id 有重复"),
                                  ([{"id": str(n), "question": "q?", "kind": "other"} for n in range(5)], "一次最多问 4 题")):
@@ -175,6 +181,7 @@ class ApprovalTest(unittest.TestCase):
         later = time.time() + 73 * 3600
         self.assertIn("已过期", project_approvals.check(record, "A1", [], now=later)[1])
         projects.update(self.state, PID, lambda data: data["approvals"][0].update(topics=["topic-x"]))
+        self.assertIn("不能用来新开话题", project_approvals.check(self.record(), "A1", [], topic="")[1])
         self.assertIn("不包括这个话题", project_approvals.check(self.record(), "A1", [], topic="topic-y")[1])
         self.assertTrue(project_approvals.used(self.state, PID, "A1", topic="topic-x", job="lead-9", request="r9"))
         self.assertFalse(project_approvals.used(self.state, PID, "A1", topic="topic-x", job="lead-10", request="r10"))  # Once.
@@ -193,7 +200,39 @@ class ApprovalTest(unittest.TestCase):
     def test_the_head_line_names_his_time_the_batch_target_and_id(self):
         self.answered(["部署"])
         line = project_approvals.line(self.record()["approvals"][0])
-        self.assertRegex(line, r"^用户 \d\d-\d\d \d\d:\d\d 在问题卡上同意部署这一批：提交 abc1234def5678；目标 用户本机（凭证 A1）。$")
+        self.assertRegex(
+            line,
+            r"^用户 \d\d-\d\d \d\d:\d\d 在问题卡上同意部署这一批：提交 abc1234def5678；目标 用户本机（凭证 A1，仅限此操作与目标，超出须另问用户）。$",
+        )
+
+    def test_non_deploy_high_risk_question_issues_24h_single_use_approval_and_revokes_on_no(self):
+        occupy_q = {
+            "id": "occ", "header": "占卡训练", "question": "批准占用 8 卡跑 12 小时吗？", "kind": "occupy",
+            "options": [{"label": "同意占用（推荐）", "grants_approval": True}, {"label": "先不占", "grants_approval": False}],
+            "approval": {"topics": ["topic-train"], "target": "8 卡训练 12 小时"},
+        }
+        q_rec = question_record("tok_occ", questions=[occupy_q], status="submitting",
+                                answers={"occ": {"answers": ["同意占用（推荐）"]}})
+        done = project_approvals.note(self.state, q_rec, AnswerBy("owner", "card", open_id="ou_owner"))
+        self.assertEqual(done, {"granted": ["A1"], "revoked": []})
+        [row] = self.record()["approvals"]
+        self.assertEqual((row["kind"], row["target"], row["topics"]), ("occupy", "8 卡训练 12 小时", ["topic-train"]))
+        self.assertAlmostEqual(row["expires_at"] - row["approved_at"], project_approvals.ACTION_TTL)
+        found, why = project_approvals.check(self.record(), "A1", ["deadbeef"], topic="topic-train")
+        self.assertEqual((found["id"], why), ("A1", ""))
+        self.assertIn("不能用来新开话题", project_approvals.check(self.record(), "A1", [], topic="")[1])
+        self.assertIn("不包括这个话题", project_approvals.check(self.record(), "A1", [], topic="topic-other")[1])
+        self.assertIn("已过期", project_approvals.check(self.record(), "A1", [], topic="topic-train",
+                                                      now=time.time() + 25 * 3600)[1])
+        self.assertIn("同意占机器：目标 8 卡训练 12 小时（凭证 A1，仅此一次，仅限此操作与目标，超出须另问用户）",
+                      project_approvals.line(row))
+        self.assertIn("占机器授权 A1", "\n".join(project_approvals.active_lines(self.record())))
+        self.assertIn("同意占机器（凭证 A1，24 小时内有效", project_approvals.answer_line(self.state, q_rec))
+        rev = project_approvals.note(self.state, question_record("tok_occ2", questions=[occupy_q], status="submitting",
+                                                                 answers={"occ": {"answers": ["先不占"]}}),
+                                     AnswerBy("owner", "card", open_id="ou_owner"))
+        self.assertEqual(rev["revoked"], ["A1"])
+        self.assertEqual(self.record()["approvals"][0]["state"], "revoked")
 
 
 class HandoffTest(ToolsCase):
@@ -219,7 +258,10 @@ class HandoffTest(ToolsCase):
         self.assertIn("已带上部署授权（凭证 A1", answer["text"])
         prompt = self.job("s1").prompt_text
         head = prompt.split("任务说明（负责人整理）")[0]
-        self.assertRegex(head, r"\[Bridge 说明\] 用户 \d\d-\d\d \d\d:\d\d 在问题卡上同意部署这一批：提交 abc1234def5678；目标 用户本机（凭证 A1）。")
+        self.assertRegex(
+            head,
+            r"\[Bridge 说明\] 用户 \d\d-\d\d \d\d:\d\d 在问题卡上同意部署这一批：提交 abc1234def5678；目标 用户本机（凭证 A1，仅限此操作与目标，超出须另问用户）。",
+        )
         row = self.reload()["approvals"][0]
         self.assertEqual((row["state"], row["used_by"][0]["topic"]), ("consumed", data["topic_id"]))
         refused = self.refused("project_topic_send", thread=data["label"], text="再部署一次", approval=approval)
@@ -256,8 +298,63 @@ class HandoffTest(ToolsCase):
         answer = self.tool("project_topic_start", request_id="o2", title="部署", prompt=f"部署 {COMMIT}", readonly=False, why="x",
                            approval=approval)
         self.assertTrue(answer["ok"], answer)
-        self.assertIn("（凭证 A1）", self.job("o2").prompt_text.split("任务说明（负责人整理）")[0])
+        self.assertIn("（凭证 A1，仅限此操作与目标，超出须另问用户）",
+                      self.job("o2").prompt_text.split("任务说明（负责人整理）")[0])
+        row = self.reload()["approvals"][0]
+        self.assertEqual((row["state"], row["used_by"][0]["topic"]), ("consumed", answer["data"]["topic_id"]))
+
+    def test_atomic_claim_blocks_concurrent_reuse_and_rolls_back_on_failed_dispatch(self):
+        data = self.opened()
+        approval = self.approve()
+        observed = []
+        real_send = project_tools.butler_topics.topic_send
+
+        def spy_send(env, req):
+            observed.append(("state_before_dispatch", self.reload()["approvals"][0]["state"]))
+            second = self.refused("project_topic_send", request_id="s-dup", thread=data["label"],
+                                  text=f"重复部署 {COMMIT[:8]}", approval=approval)
+            observed.append(("second_dispatch", second))
+            return real_send(env, req)
+
+        with mock.patch.object(project_tools.butler_topics, "topic_send", side_effect=spy_send) as patched:
+            answer = self.tool("project_topic_send", request_id="s-first", thread=data["label"],
+                               text=f"部署 {COMMIT[:8]}", approval=approval)
+        self.assertTrue(answer["ok"], answer)
+        self.assertEqual(patched.call_count, 1)
+        self.assertEqual(observed[0], ("state_before_dispatch", "consumed"))
+        self.assertIn("已经用过", observed[1][1])
+
+        # Failed dispatch rolls back the claimed approval so the user's single-use approval is not burned.
+        approval2 = self.approve()
+        with mock.patch.object(project_tools.butler_topics, "topic_send", return_value={"ok": False, "text": "临时失败", "data": {}}):
+            failed = self.tool("project_topic_send", request_id="s-fail", thread=data["label"],
+                               text=f"部署 {COMMIT[:8]}", approval=approval2)
+        self.assertFalse(failed["ok"])
+        row2 = project_approvals.find(self.reload(), approval2)
+        self.assertEqual(row2["state"], "active")
+        self.assertEqual(row2["used_by"], [])
+
+    def test_non_deploy_high_risk_approval_flows_through_project_ask_and_topic_send(self):
+        data = self.opened()
+        asked = self.tool("project_ask", questions=[{
+            "id": "del1", "header": "删分支", "question": "删除旧特性分支吗？", "kind": "delete",
+            "options": [{"label": "删除（推荐）", "grants_approval": True}, {"label": "保留", "grants_approval": False}],
+            "approval": {"target": "删除旧特性分支"},
+        }])
+        self.assertTrue(asked["ok"], asked)
+        cp = checkpoint.read_checkpoint(checkpoint_file(self.state, "lead-job"))
+        q_rec = question_record("tok_del", questions=cp["questions"], status="submitting",
+                                answers={"del1": {"answers": ["删除（推荐）"]}})
+        approval_id = project_approvals.note(self.state, q_rec, AnswerBy("owner", "card", open_id="ou_user"))["granted"][0]
+        sent = self.tool("project_topic_send", request_id="del-send-1", thread=data["label"],
+                         text=f"基于 {COMMIT[:8]} 清理旧分支", approval=approval_id)
+        self.assertTrue(sent["ok"], sent)
+        self.assertIn("已带上删除授权（凭证 A1", sent["text"])
+        head = self.job("del-send-1").prompt_text.split("任务说明（负责人整理）")[0]
+        self.assertIn(checkpoint.MEMBER_APPROVAL_RULE, head)
+        self.assertIn("在问题卡上同意删除：目标 删除旧特性分支（凭证 A1，仅此一次，仅限此操作与目标，超出须另问用户）", head)
         self.assertEqual(self.reload()["approvals"][0]["state"], "consumed")
+        self.assertIn("已经用过", self.refused("project_topic_send", thread=data["label"], text="再删一次", approval=approval_id))
 
 
 class MemberDeployNoteTest(unittest.TestCase):

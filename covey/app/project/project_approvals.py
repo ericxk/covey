@@ -21,27 +21,52 @@ from __future__ import annotations
 import re
 import time
 
-from covey.core import projects, turn_source
-from covey.core.text import stamp
+from covey.core import ask_kinds, projects, turn_source
+from covey.core.text import cut, stamp
 
 FIELD = "approvals"
 KEPT = 20
-TTL = 72 * 3600  # WAVE12 §6.1 #10: an approval stands three days, then the lead asks again.
+TTL = 72 * 3600  # WAVE12 §6.1 #10: a deploy approval stands three days, then the lead asks again.
+ACTION_TTL = 24 * 3600  # Non-deploy high-risk approvals (delete/spend/send/occupy) stand 24 hours, single use.
 ACTIVE, CONSUMED, EXPIRED, REVOKED = "active", "consumed", "expired", "revoked"
 DEPLOY = "deploy"
+KIND_LABELS = {kind.key: kind.short for kind in ask_kinds.KINDS}
 SEQ = "approval_seq"  # The record's counter of approval ids (A1, A2…): an id is never given twice in a project.
 COMMIT = re.compile(r"(?<![0-9A-Za-z])[0-9a-f]{7,40}(?![0-9A-Za-z])")  # A commit id as a task names it (7 to 40 hex digits).
 TEXT = 200
+_ROW_DEFAULTS = {"id": "", "kind": "", "target": "", "topics": None, "commits": None, "used_by": None,
+                 "approved_at": 0, "expires_at": 0, "revoked_at": 0, "state": ""}
 
 
-def deploy_question(question) -> bool:
-    """Whether ``question`` (one of a question record's) asks to deploy a batch: ``kind`` deploy and a ``deploy`` object."""
-    return isinstance(question, dict) and question.get("kind") == DEPLOY and isinstance(question.get("deploy"), dict)
+def _clean_text(value) -> str:
+    return cut(" ".join(str(value or "").split()), TEXT)
 
 
 def _strings(value, limit=40) -> list:
-    return [" ".join(str(item).split())[:TEXT] for item in value if isinstance(item, str) and item.strip()][:limit] \
+    return [_clean_text(item) for item in value if isinstance(item, str) and item.strip()][:limit] \
         if isinstance(value, list) else []
+
+
+def deploy_question(question) -> bool:
+    """Whether ``question`` asks to deploy a batch: kind deploy, explicit options, and non-empty commits and target."""
+    if not isinstance(question, dict):
+        return False
+    plan = question.get("deploy")
+    options = question.get("options")
+    if question.get("kind") != DEPLOY or not isinstance(plan, dict) or not (isinstance(options, list) and options):
+        return False
+    return bool(_strings(plan.get("commits"))) and bool(_clean_text(plan.get("target")))
+
+
+def approval_question(question) -> bool:
+    """Whether ``question`` can issue a single-use approval token: deploy with non-empty commits/target, or any other
+    high-risk kind (``ask_kinds.HIGH_RISK``) with explicit selectable options."""
+    if not isinstance(question, dict):
+        return False
+    kind = question.get("kind")
+    if kind == DEPLOY:
+        return deploy_question(question)
+    return kind in ask_kinds.HIGH_RISK and isinstance(question.get("options"), list) and bool(question["options"])
 
 
 def granted(question, answer):
@@ -122,7 +147,7 @@ def note(state_dir, question, by, *, now=None, log=None) -> dict:
         from covey.app.answers import answer_by
 
         who = answer_by(by)
-        asked = [q for q in question.get("questions") or () if deploy_question(q)]
+        asked = [q for q in question.get("questions") or () if approval_question(q)]
         if not asked or question.get("origin") != "project_ask" or who is None or who.party != turn_source.PARTY_OWNER:
             return done
         if question.get("response_kind") == "feedback":
@@ -137,11 +162,23 @@ def note(state_dir, question, by, *, now=None, log=None) -> dict:
         def change(record):
             kept = record[FIELD] = rows(record)
             for q, yes in decided:
-                plan = q["deploy"]
-                commits = _strings(plan.get("commits"))
+                kind = str(q.get("kind") or DEPLOY)
+                plan = q["deploy"] if kind == DEPLOY else (q.get("approval") if isinstance(q.get("approval"), dict) else {})
+                commits = _strings(plan.get("commits")) if kind == DEPLOY else []
+                raw_target = plan.get("target")
+                if not raw_target and kind != DEPLOY:
+                    raw_target = q.get("header") if q.get("header") else q.get("question")
+                target = _clean_text(raw_target)
                 if yes is False:
                     for row in kept:
-                        if state_of(row, now) == ACTIVE and commits and _shares(row, commits):
+                        if state_of(row, now) != ACTIVE:
+                            continue
+                        row_kind = str(row.get("kind") or DEPLOY)
+                        if kind == DEPLOY and row_kind == DEPLOY and commits and _shares(row, commits):
+                            row.update(revoked_at=now, state=REVOKED)
+                            done["revoked"].append(row["id"])
+                        elif kind != DEPLOY and row_kind == kind and (
+                                (target and row.get("target") == target) or row.get("item") == str(q.get("id") or "")):
                             row.update(revoked_at=now, state=REVOKED)
                             done["revoked"].append(row["id"])
                     continue
@@ -150,13 +187,14 @@ def note(state_dir, question, by, *, now=None, log=None) -> dict:
                 seq = int(record.get(SEQ) or 0) + 1
                 record[SEQ] = seq
                 pick = (answers.get(q.get("id")) or {}).get("answers") or []
-                row = {"id": f"A{seq}", "kind": DEPLOY, "token": str(question.get("token") or ""), "item": str(q.get("id") or ""),
-                       "answer": "、".join(str(item) for item in pick if isinstance(item, str))[:TEXT],
+                ttl = TTL if kind == DEPLOY else ACTION_TTL
+                row = {"id": f"A{seq}", "kind": kind, "token": str(question.get("token") or ""), "item": str(q.get("id") or ""),
+                       "answer": _clean_text("、".join(str(item) for item in pick if isinstance(item, str))),
                        "commits": commits, "topics": _strings(plan.get("topics")),
-                       "target": " ".join(str(plan.get("target") or "").split())[:TEXT],
+                       "target": target,
                        "asked_at": float(question.get("created_at") or 0), "approved_at": now,
                        "by": {"party": who.party, "channel": who.channel, "message_id": who.message_id},
-                       "expires_at": now + TTL, "revoked_at": 0, "state": ACTIVE, "used_by": []}
+                       "expires_at": now + ttl, "revoked_at": 0, "state": ACTIVE, "used_by": []}
                 kept.append(row)
                 done["granted"].append(row["id"])
             del kept[:-KEPT]
@@ -186,39 +224,125 @@ def replayed(row, request, topic) -> bool:
 
 
 def check(record, approval_id, commits, *, topic="", request="", now=None) -> tuple:
-    """(the approval row, '') when ``approval_id`` is good for handing on a deploy of ``commits`` (those the task names) to
-    ``topic``; (None, why) else: not of this project, revoked, consumed (but by the request ``request`` itself: ``replayed``),
-    expired, for other topics, or a commit the task names is not in its batch."""
+    """(the approval row, '') when ``approval_id`` is good for handing on an approved high-risk action (with deploy
+    commit batch check) to ``topic``; (None, why) else: not of this project, revoked, consumed (but by the request
+    ``request`` itself: ``replayed``), expired, for other topics (or topic-restricted on a new topic start), or a commit
+    the task names is not in a deploy batch."""
     now = time.time() if now is None else now
     row = find(record, approval_id)
     if row is None:
-        return None, f"没有授权凭证 {approval_id}：只有这个专项里用户在问题卡上同意部署后 Bridge 给的凭证才算（别的专项的不算）。"
+        return None, f"没有授权凭证 {approval_id}：只有这个专项里用户在问题卡上同意后 Bridge 给的凭证才算（别的专项的不算）。"
+    view = {**_ROW_DEFAULTS, **row}
+    kind = str(view["kind"] or DEPLOY)
+    label = KIND_LABELS.get(kind, "高风险操作")
+    ttl_hours = (TTL if kind == DEPLOY else ACTION_TTL) // 3600
     state = state_of(row, now)
     if state == CONSUMED and replayed(row, request, topic):
         state = ACTIVE
     if state == REVOKED:
-        return None, f"授权凭证 {row['id']} 已撤销：用户后来对这一批说了不部署。要部署就用 project_ask 重新问用户。"
+        return None, f"授权凭证 {row['id']} 已撤销：用户后来对这项{label}说了不同意。要继续就用 project_ask 重新问用户。"
     if state == CONSUMED:
-        return None, f"授权凭证 {row['id']} 已经用过（一次授权只派一次部署）。要再部署就用 project_ask 重新问用户。"
+        return None, f"授权凭证 {row['id']} 已经用过（一次授权只派一次{label}）。要再做就用 project_ask 重新问用户。"
     if state == EXPIRED:
-        return None, f"授权凭证 {row['id']} 已过期（{TTL // 3600} 小时内有效）。要部署就用 project_ask 重新问用户。"
-    topics = _strings(row.get("topics"))
-    if topic and topics and topic not in topics:
-        return None, f"授权凭证 {row['id']} 只给 {'、'.join(topics)} 部署，不包括这个话题。"
-    batch = _strings(row.get("commits"))
-    outside = [commit for commit in commits if not any(_same_commit(commit, mine) for mine in batch)]
-    if outside:
-        return None, (f"任务说明里的提交 {'、'.join(outside)} 不在授权凭证 {row['id']} 的这一批里（{'、'.join(batch) or '没列提交'}）："
-                      "只派用户同意的那几个，或用 project_ask 重新问用户。")
+        return None, f"授权凭证 {row['id']} 已过期（{ttl_hours} 小时内有效）。要{label}就用 project_ask 重新问用户。"
+    topics = _strings(view["topics"])
+    if topics:
+        if not topic:
+            return None, f"授权凭证 {row['id']} 限定只能给 {'、'.join(topics)} 执行{label}，不能用来新开话题。"
+        if topic not in topics:
+            return None, f"授权凭证 {row['id']} 只给 {'、'.join(topics)} 执行{label}，不包括这个话题。"
+    if kind == DEPLOY:
+        batch = _strings(view["commits"])
+        if not batch:
+            return None, f"授权凭证 {row['id']} 没列提交列表，不能用于部署，请用 project_ask 重新问用户。"
+        outside = [commit for commit in commits if not any(_same_commit(commit, mine) for mine in batch)]
+        if outside:
+            return None, (f"任务说明里的提交 {'、'.join(outside)} 不在授权凭证 {row['id']} 的这一批里（{'、'.join(batch)}）："
+                          "只派用户同意的那几个，或用 project_ask 重新问用户。")
     return row, ""
 
 
+def claim(state_dir, project_id, approval_id, commits=(), *, topic="", job="", request="", now=None) -> tuple:
+    """Atomically validate ``approval_id`` and consume it under the project record's lock before dispatch.
+    Returns ``(row_copy, '')`` when claimed (or replayed by the same ``request``), else ``(None, why)``."""
+    now = time.time() if now is None else now
+    outcome: list[tuple[dict | None, str]] = []
+
+    def change(record):
+        row, why = check(record, approval_id, commits, topic=topic, request=request, now=now)
+        if row is None:
+            outcome.append((None, why))
+            return
+        if not (state_of(row, now) == CONSUMED and replayed(row, request, topic)):
+            row["used_by"] = [*(item for item in row.get("used_by") or () if isinstance(item, dict)),
+                              {"topic": str(topic or ""), "job": str(job or ""), "request": str(request or ""), "at": now}]
+            row["state"] = CONSUMED
+        outcome.append((dict(row), ""))
+
+    projects.update(state_dir, project_id, change)
+    if not outcome:
+        return None, "没有找到这个专项的记录，无法核验授权凭证。"
+    return outcome[0]
+
+
+def bind_topic(state_dir, project_id, approval_id, topic, request="") -> None:
+    """Record the newly created ``topic`` on the consumed ``used_by`` entry for ``approval_id`` after ``topic_start``."""
+    if not topic:
+        return
+
+    def change(record):
+        row = find(record, approval_id)
+        if row is None:
+            return
+        entries = [item for item in (row["used_by"] if "used_by" in row else ()) if isinstance(item, dict)]
+        empty = [item for item in reversed(entries) if not item.get("topic")]
+        chosen = next((item for item in empty if request and item.get("request") == request), empty[0] if empty else None)
+        if chosen is not None:
+            chosen["topic"] = str(topic)
+
+    projects.update(state_dir, project_id, change)
+
+
+def release(state_dir, project_id, approval_id, request="") -> bool:
+    """Roll back an unfulfilled ``claim`` when dispatch failed before creating a topic or queuing work, restoring
+    ``state`` to active if no other consumption remains and the approval was not revoked."""
+    if not approval_id:
+        return False
+    released = []
+
+    def change(record):
+        row = find(record, approval_id)
+        if row is None or row.get("state") != CONSUMED:
+            return
+        entries = [item for item in (row["used_by"] if "used_by" in row else ()) if isinstance(item, dict)]
+        if request:
+            kept = [item for item in entries if item.get("request") != request]
+        else:
+            kept = entries[:-1]
+        if len(kept) == len(entries):
+            return
+        row["used_by"] = kept
+        if not kept and not (row.get("revoked_at") or 0):
+            row["state"] = ACTIVE
+        released.append(row["id"])
+
+    projects.update(state_dir, project_id, change)
+    return bool(released)
+
+
 def line(row) -> str:
-    """The Bridge's head line of a handoff with approval ``row``: who said yes, when, to which commits and target, its id."""
-    commits = "、".join(_strings(row.get("commits"))) or "（问题卡上没列提交）"
-    target = str(row.get("target") or "").strip() or "（问题卡上没写目标）"
-    return (f"用户 {stamp(row.get('approved_at'), '%m-%d %H:%M', '')} 在问题卡上同意部署这一批：提交 {commits}；目标 {target}"
-            f"（凭证 {row.get('id')}）。")
+    """The Bridge's head line of a handoff with approval ``row``: who said yes, when, exact action/target scope, and id."""
+    view = {**_ROW_DEFAULTS, **row}
+    kind = str(view["kind"] or DEPLOY)
+    target = str(view["target"] or "").strip() or "（问题卡上没写目标）"
+    approved_at = stamp(view["approved_at"], "%m-%d %H:%M", "")
+    if kind == DEPLOY:
+        commits = "、".join(_strings(view["commits"])) or "（问题卡上没列提交）"
+        return (f"用户 {approved_at} 在问题卡上同意部署这一批：提交 {commits}；目标 {target}"
+                f"（凭证 {view['id']}，仅限此操作与目标，超出须另问用户）。")
+    label = KIND_LABELS.get(kind, "高风险操作")
+    return (f"用户 {approved_at} 在问题卡上同意{label}：目标 {target}"
+            f"（凭证 {view['id']}，仅此一次，仅限此操作与目标，超出须另问用户）。")
 
 
 def spoke_since(record, row) -> bool:
@@ -265,15 +389,38 @@ def answer_line(state_dir, question) -> str:
         return ""
     token = str(question.get("token") or "")
     made = [row for row in rows(found[1]) if row.get("token") == token and state_of(row) == ACTIVE]
-    lines = [f"[Bridge] 用户在问题卡上同意部署（凭证 {row['id']}，{TTL // 3600} 小时内有效、只能用一次）：派部署时 "
-             f"project_topic_send 或 project_topic_start 带 approval=\"{row['id']}\"，任务说明只写这一批的提交"
-             f"（{'、'.join(_strings(row.get('commits'))) or '问题卡上没列提交'}）。" for row in made]
+    lines = []
+    for row in made:
+        kind = str(row.get("kind") or DEPLOY)
+        if kind == DEPLOY:
+            lines.append(
+                f"[Bridge] 用户在问题卡上同意部署（凭证 {row['id']}，{TTL // 3600} 小时内有效、只能用一次）：派部署时 "
+                f"project_topic_send 或 project_topic_start 带 approval=\"{row['id']}\"，任务说明只写这一批的提交"
+                f"（{'、'.join(_strings(row.get('commits'))) or '问题卡上没列提交'}）。"
+            )
+        else:
+            label = KIND_LABELS.get(kind, "高风险操作")
+            lines.append(
+                f"[Bridge] 用户在问题卡上同意{label}（凭证 {row['id']}，{ACTION_TTL // 3600} 小时内有效、只能用一次）："
+                f"派活时 project_topic_send 或 project_topic_start 带 approval=\"{row['id']}\""
+                f"（目标：{row.get('target') or '问题卡上写明的对象'}）。"
+            )
     return "\n".join(lines)
 
 
 def active_lines(record, now=None) -> list:
-    """The pack's lines of the approvals still good: id, commits, target, until when."""
+    """The pack's lines of the approvals still good: id, kind, commits/target, until when."""
     now = time.time() if now is None else now
-    return [f"- 部署授权 {row['id']}：提交 {'、'.join(_strings(row.get('commits'))) or '（没列）'}；目标 "
-            f"{row.get('target') or '（没写）'}；{stamp(row.get('expires_at'), '%m-%d %H:%M', '')} 前有效，派部署时带 approval"
-            for row in rows(record) if state_of(row, now) == ACTIVE]
+    out = []
+    for row in rows(record):
+        if state_of(row, now) != ACTIVE:
+            continue
+        kind = str(row.get("kind") or DEPLOY)
+        until = stamp(row.get("expires_at"), "%m-%d %H:%M", "")
+        if kind == DEPLOY:
+            out.append(f"- 部署授权 {row['id']}：提交 {'、'.join(_strings(row.get('commits'))) or '（没列）'}；目标 "
+                       f"{row.get('target') or '（没写）'}；{until} 前有效，派部署时带 approval")
+        else:
+            label = KIND_LABELS.get(kind, "高风险操作")
+            out.append(f"- {label}授权 {row['id']}：目标 {row.get('target') or '（没写）'}；{until} 前有效，派活时带 approval")
+    return out

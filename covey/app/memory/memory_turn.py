@@ -53,8 +53,8 @@ WORDS = memory.CORRECTION_WORDS  # The owner's words that start a correction.
 SAVED_WORDS = ("记一下", "记住", "记下来")  # COVEY_KNOWLEDGE's own (app/memory/knowledge_collect.py): it takes those.
 RULE_CAPS = memory_review.RULE_CAPS  # (entries, characters) of a scope's rules: past them only titles (体检 says over_cap).
 POOL_CAPS = (10, 1000)  # Of the 全局 资料 in the butler's and a lead's rules (``pool_of``): past them only titles.
-DECISION_CHARS = 600
-DECISION_LINE = 240
+DECISION_CHARS = 1200
+DECISION_LINE = 360
 NOTES = 5
 NOTE_CHARS = memory_picks.CHARS
 LISTED = 10
@@ -396,7 +396,9 @@ def make_plan(state_dir, *, topic="", project="", owner=False, words="", title="
     rules, left = rules_of(state_dir, topic=topic, project=project, owner=owner, lead=lead)
     pooled, pool_left = pool_of(state_dir) if pool and owner else ([], [])
     picked = [] if pool else carried(state_dir, topic, project="" if lead else project)
-    decisions = decisions_of(state_dir, topic=topic, project="" if lead else project, now=now, cache=cache)
+    picked_refs = {entry.ref for entry, _ in picked}
+    decisions = [entry for entry in decisions_of(state_dir, topic=topic, project="" if lead else project, now=now, cache=cache)
+                 if entry.ref not in picked_refs]
     kept, shown = [], 0
     for entry in decisions:
         size = min(len(entry.text), DECISION_LINE)

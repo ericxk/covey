@@ -595,12 +595,12 @@ def lead_background(record) -> str:
 LEAD_MEMORY_HEAD = "专项记忆（每一轮都带，和专项的话题读到的是同一份）："
 
 # The pack's memory with COVEY_MEMORY on (T908 M5): the store's three kinds (core/memstore.py), named as every other reader
-# names them, each in the lead's own room (the member topics' turns carry 600 characters of decisions and 5 notes; the lead,
+# names them, each in the lead's own room (the member topics' turns carry 1200 characters of decisions and 5 notes; the lead,
 # who answers for the project, keeps the three parts' 1000, 1000 and 800 of core/memory.py PART_LIMITS). The 规矩 and 决定
 # are the pack's memory, versioned (``MEMORY_SAME``); the 资料 are what the questions handed to the lead and the owner's words
 # of the turn find (the project's name and goal when there are neither), said each turn, never part of the version.
 RULE_ROOM, DECISION_ROOM, NOTE_ROOM = (core_memory.PART_LIMITS[part] for part in core_memory.PARTS)
-DECISION_LINE = 240  # Characters of one decision the room counts (app/memory/memory_turn.py DECISION_LINE).
+DECISION_LINE = 360  # Characters of one decision the room counts (app/memory/memory_turn.py DECISION_LINE).
 STORE_HEAD = "专项记忆（每一轮都带；规矩和专项的话题读到的是同一份；每行开头〔〕里是短码）："
 STORE_RULES = "规矩（照做；标“负责人记的”是你整理的，不是用户原话，和用户的话冲突时让路）："
 STORE_DECISIONS = "用户的决定（用户答过的题，一题一条，只管那道题问的范围；换了批次、目标或扩大范围要重新问）："
@@ -620,7 +620,8 @@ def store_line(entry, *, new=False, where="") -> str:
     tags = [part for part in (where, "负责人记的" if entry.said != "owner" else "",
                               SOURCELESS[1:-1] if entry.said == "owner" and not _sourced(entry) else "", "新" if new else "")
             if part]
-    text = entry.text if len(entry.text) <= TEXT else entry.text[:TEXT - 1] + "…"
+    limit = DECISION_LINE if entry.kind == "decision" else TEXT
+    text = entry.text if len(entry.text) <= limit else entry.text[:limit - 1] + "…"
     return f"- 〔{entry.code or entry.ref}〕{text}" + (f"（{' · '.join(tags)}）" if tags else "")
 
 
@@ -1154,7 +1155,7 @@ def state_pack(state_dir, record, key, *, full, receipts=None, since=None, sent=
         out.append(waiting)
     granted = project_approvals.active_lines(record)
     if granted:
-        out.append("部署授权（用户在问题卡上同意的，派部署时用 approval 带上）：\n" + "\n".join(granted))
+        out.append("高危授权（用户在问题卡上同意的，派活时用 approval 带上）：\n" + "\n".join(granted))
     notes = []
     if core_memory.enabled():  # The store's three kinds (T908 M5); off, the three parts every reader read before.
         memory, notes = store_memory(state_dir, record, since=None if full else since, words=words)

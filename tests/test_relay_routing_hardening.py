@@ -255,7 +255,25 @@ class MultiHopRelayHardeningTest(ToolsCase):
                                               {"topic": PID, "answers": {"g1": "同意"}}, "main-qa-dep", 0.0))
         self.assertFalse(res_grant["ok"], res_grant)
         self.assertEqual(res_grant["data"].get("refused"), "owner_approval")
+        self.assertIn("高危操作授权卡", res_grant["text"])
         self.assertEqual(read_object(grant_path)["status"], "pending")
+
+        # 2b. Non-deploy project_ask high-risk question with options (even without explicit grants_approval): refused.
+        hr_token = "b" * 16
+        hr_path = self.state / "questions" / f"{hr_token}.json"
+        write_json(hr_path, {
+            "token": hr_token, "chat_id": CHAT, "topic_id": LEAD, "job_id": 15, "status": "pending",
+            "origin": "project_ask", "created_at": self.at + 6,
+            "questions": [{"id": "d1", "header": "删库", "question": "删除旧表吗？", "kind": "delete",
+                           "options": [{"label": "删除"}, {"label": "保留"}]}],
+        })
+        res_hr = butler_tools.question_answer(
+            self.env, butler_requests.Request("qa-hr", "question_answer",
+                                              {"topic": PID, "answers": {"d1": "删除"}}, "main-qa-dep", 0.0))
+        self.assertFalse(res_hr["ok"], res_hr)
+        self.assertEqual(res_hr["data"].get("refused"), "owner_approval")
+        self.assertIn("高危操作授权卡", res_hr["text"])
+        self.assertEqual(read_object(hr_path)["status"], "pending")
 
         # 3. Legacy device topic (topic["device"]) asking a high-risk delete approval: refused.
         dev_topic = "7" * 32

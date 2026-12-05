@@ -195,6 +195,38 @@ class DecisionTest(Case):
         self.decide("网关镜像要不要先发预发？", "先发预发", T1, time.time() - 60)
         self.assertRegex(self.tail(T1), r"- 网关镜像要不要先发预发？→先发预发（T7 · .* \[D[0-9A-Z]{4,6}\]")
 
+    def test_decision_budget_and_line_limit_carry_long_and_multiple_decisions(self):
+        from covey.app.project import project_lead
+
+        now = time.time()
+        for idx in range(3):
+            tail_marker = f"完整尾标{idx}"
+            ans = f"分阶段方案{idx}：" + ("保留原字段与灰度回退策略" * 16) + tail_marker
+            entry = self.decide(f"第{idx}批发布策略怎么定？", ans, LEAD, now - 60 + idx)
+            self.assertIn(tail_marker, project_lead.store_line(entry))
+        plan = memory_turn.make_plan(self.state, topic=T1, project=PID, owner=True, now=now)
+        self.assertEqual(len(plan.decisions), 3)
+        text = self.tail(T1)
+        for idx in range(3):
+            self.assertIn(f"完整尾标{idx}", text)
+
+    def test_explicitly_picked_same_project_decision_is_not_duplicated_in_decisions(self):
+        from covey.app.memory import memory_picks
+        from covey.core.state import read_object, write_json
+        from covey.core.topics import topic_file
+
+        now = time.time()
+        entry = self.decide("接口兼容保留多久？", "保留 30 天双写", LEAD, now - 30)
+        tpath = topic_file(self.state, T1)
+        data = read_object(tpath)
+        memory_picks.remember(data, [entry], "lead")
+        write_json(tpath, data, ensure_ascii=False, indent=2)
+        memory_turn._plans.clear()
+        plan = memory_turn.make_plan(self.state, topic=T1, project=PID, owner=True, now=now)
+        self.assertEqual([e.ref for e, _ in plan.picked], [entry.ref])
+        self.assertNotIn(entry.ref, [e.ref for e in plan.decisions])
+        self.assertEqual(self.tail(T1).count(entry.code), 1)
+
 
 class LeadRuleTest(Case):
     def test_a_leads_rule_unused_for_31_days_is_still_in_the_rules_block(self):

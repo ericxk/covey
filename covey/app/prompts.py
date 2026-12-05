@@ -496,6 +496,7 @@ TAIL_HEAD = "记忆 · 这一轮（决定只管它问的那一题、那个范围
 PICKED_HEAD = "{who}带给本话题的（用户说的照做）"
 PICKED_WHO = {"butler": "管家", "lead": "负责人"}
 LEGACY_ANSWER_HEAD = "主人答："  # What a decision began with before T1227 (app/project/project_context.py ANSWER_HEAD).
+DECISION_LINE = 360  # Characters of one decision carried in a turn's tail (app/memory/memory_turn.py DECISION_LINE).
 TAIL_LISTED = "相关但没带的：{items}（要用时按规矩块里的命令 show <短码> 看全文）"
 
 
@@ -561,7 +562,7 @@ def memory_tail_block(decisions=(), notes=(), listed=(), *, numbers=None, projec
             asked = str((entry.origin or {}).get("topic_key") or (entry.owner_key if entry.scope == "topic" else ""))
             where = f"T{numbers[asked]}" if numbers.get(asked) else ""
             text = entry.text.removeprefix(LEGACY_ANSWER_HEAD)
-            text = text if len(text) <= 240 else text[:239] + "…"
+            text = text if len(text) <= DECISION_LINE else text[:DECISION_LINE - 1] + "…"
             lines.append(f"- {text}" + (f"（{' · '.join(p for p in (where, _day(entry.at)) if p)}）"
                                         if where or entry.at else "") + f" [{entry.code}]")
     if notes:

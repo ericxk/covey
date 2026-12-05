@@ -266,13 +266,24 @@ def unforged(text):
 
 
 def approved(env, pid, record, request, topic, words) -> tuple:
-    """(the approval row, its head line) the call's ``approval`` names, checked for handing ``topic`` the task ``words``
-    (app/project/project_approvals.py check); (None, '') when it names none; ValueError saying why it is refused."""
+    """Read-only check of the call's ``approval`` before mutating membership; (None, '') when absent."""
     given = " ".join(str(request.args.get("approval") or "").split())
     if not given:
         return None, ""
     row, why = project_approvals.check(record, given, project_approvals.named_commits(*words), topic=topic,
                                        request=str(getattr(request, "id", "") or ""))
+    if row is None:
+        raise ValueError(why)
+    return row, project_approvals.line(row)
+
+
+def claim_approval(env, pid, request, topic, words) -> tuple:
+    """Atomically validate and consume the call's ``approval`` under the project record lock before dispatch."""
+    given = " ".join(str(request.args.get("approval") or "").split())
+    if not given:
+        return None, ""
+    row, why = project_approvals.claim(env.state_dir, pid, given, project_approvals.named_commits(*words), topic=topic,
+                                       job=str(request.job_key or ""), request=str(getattr(request, "id", "") or ""))
     if row is None:
         raise ValueError(why)
     return row, project_approvals.line(row)
@@ -402,31 +413,40 @@ def project_topic_start(env, request):
         return reply(False, f"没有开出话题：派活说明带有禁用的旧称呼、施压词或黑话（{'、'.join(bad)}），请改成平实的日常中文后再派。",
                      refused="tone")
     place = place_of(record, request.args)
+    req_id = str(getattr(request, "id", "") or "")
     try:
-        row, head = approved(env, pid, record, request, "", (request.args.get("prompt"), request.args.get("title")))
+        row, head = claim_approval(env, pid, request, "", (request.args.get("prompt"), request.args.get("title")))
     except ValueError as exc:
         return reply(False, f"没有开出话题：{exc}", refused="approval")
     args = {**handed_args(request.args), "user_requested": request.args.get("user_requested") is True,
             **({APPROVAL: head} if head else {})}
-    answer = butler_topics.topic_start(env, dataclasses.replace(request, args=args))
+    try:
+        answer = butler_topics.topic_start(env, dataclasses.replace(request, args=args))
+    except Exception:
+        if row is not None:
+            project_approvals.release(env.state_dir, pid, row["id"], request=req_id)
+        raise
     topic = answer.get("data", {}).get("topic_id")
     if topic:
+        if row is not None:
+            project_approvals.bind_topic(env.state_dir, pid, row["id"], topic, request=req_id)
         projects.add_member(env.state_dir, pid, topic)  # Again for a request that ran before: once only.
         answer = {**answer, "text": answer["text"] + hang(env, pid, topic, request, place)
                   + handoff_echo(answer, request)
-                  + used_note(env, pid, record, row, topic, request)}
+                  + used_note(record, row)}
         acted(env, pid, request, "start")
         lead_thread.handed(env, pid, request, topic, "start")
+    elif row is not None:
+        project_approvals.release(env.state_dir, pid, row["id"], request=req_id)
     return answer if answer.get("ok") else {**answer, "text": "没有开出话题：" + answer["text"]}
 
 
-def used_note(env, pid, record, row, topic, request) -> str:
-    """Consume the approval ``row`` (None: nothing) the hand-on to ``topic`` carried; the words to add to the answer."""
+def used_note(record, row) -> str:
+    """The words to add to the answer once the approval ``row`` (None: nothing) has been claimed and carried."""
     if row is None:
         return ""
-    project_approvals.used(env.state_dir, pid, row["id"], topic=topic, job=str(request.job_key or ""),
-                           request=str(getattr(request, "id", "") or ""))
-    return f" 已带上部署授权（凭证 {row['id']}，Bridge 写在交接说明开头）。" + spoke_note(record, row)
+    label = project_approvals.KIND_LABELS.get(str(row.get("kind") or project_approvals.DEPLOY), "高风险操作")
+    return f" 已带上{label}授权（凭证 {row['id']}，Bridge 写在交接说明开头）。" + spoke_note(record, row)
 
 
 def project_topic_send(env, request):
@@ -451,25 +471,38 @@ def project_topic_send(env, request):
     wrong = choice_error(request.args.get("attachments"))
     if wrong:  # Before an ordinary topic is taken in for nothing.
         return reply(False, wrong)
+    words = (request.args.get("text"), request.args.get("note"))
+    req_id = str(getattr(request, "id", "") or "")
     try:
-        row, head = approved(env, pid, record, request, topic, (request.args.get("text"), request.args.get("note")))
+        approved(env, pid, record, request, topic, words)
     except ValueError as exc:
         return reply(False, f"没有转：{exc}", refused="approval")
     if topic not in (record.get("threads") or ()):
         refused = take_in(env, chat, pid, topic, request.args.get("text"))
         if refused:
             return reply(False, refused)
+    try:
+        row, head = claim_approval(env, pid, request, topic, words)
+    except ValueError as exc:
+        return reply(False, f"没有转：{exc}", refused="approval")
     args = {"topic": topic, "text": unforged(request.args.get("text")), "note": unforged(request.args.get("note")),
             "attachments": request.args.get("attachments"), "memory": request.args.get("memory"),
             **({APPROVAL: head} if head else {})}
-    answer = butler_topics.topic_send(env, dataclasses.replace(request, args=args))
+    try:
+        answer = butler_topics.topic_send(env, dataclasses.replace(request, args=args))
+    except Exception:
+        if row is not None:
+            project_approvals.release(env.state_dir, pid, row["id"], request=req_id)
+        raise
     if answer.get("ok"):
         answer = {**answer, "text": answer["text"] + hang(env, pid, topic, request, place)
                   + handoff_echo(answer, request)
-                  + used_note(env, pid, record, row, topic, request)
+                  + used_note(record, row)
                   + (OWNER_LET_GO if stopped is not None else "")}
         acted(env, pid, request, "send")
         lead_thread.handed(env, pid, request, topic, "send")
+    elif row is not None:
+        project_approvals.release(env.state_dir, pid, row["id"], request=req_id)
     return answer
 
 
@@ -727,9 +760,15 @@ def ask_question(raw, index) -> dict:
     if kind == project_approvals.DEPLOY:
         if not isinstance(plan, dict) or not options:
             raise ValueError(f"{where}的 kind 是 deploy：要给选项（同意的那项可标 grants_approval）并填 deploy（commits、target）")
-        made["deploy"] = {"commits": project_approvals._strings(plan.get("commits")),
-                          "topics": project_approvals._strings(plan.get("topics")),
-                          "target": " ".join(str(plan.get("target") or "").split())[:200]}
+        commits = project_approvals._strings(plan.get("commits"))
+        target = cut(" ".join(str(plan.get("target") or "").split()), 200)
+        if not commits or not target:
+            raise ValueError(f"{where}的 kind 是 deploy：deploy 必须填非空 commits 和 target")
+        made["deploy"] = {"commits": commits, "topics": project_approvals._strings(plan.get("topics")), "target": target}
+    elif kind in ask_kinds.HIGH_RISK and isinstance(raw.get("approval"), dict):
+        scope = raw["approval"]
+        made["approval"] = {"topics": project_approvals._strings(scope.get("topics")),
+                            "target": cut(" ".join(str(scope.get("target") or "").split()), 200)}
     return made
 
 

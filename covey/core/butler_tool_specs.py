@@ -343,8 +343,8 @@ def butler_tools(tools) -> tuple:
 # thread of this project: T number or topic id.
 LEAD_ENV = "COVEY_PROJECT_LEAD"
 THREAD = {"type": "string", "description": "专项的话题：T 号（如 T412）或 topic_id，要是这个专项的话题"}
-# The deploy approval a lead hands a topic with (app/project/project_approvals.py): the Bridge checks it and heads the handoff with it.
-APPROVAL_ARG = {"type": "string", "description": "可选，派部署时填部署授权凭证（如 A3）"}
+# The approval a lead hands a topic with (app/project/project_approvals.py): the Bridge checks it and heads the handoff with it.
+APPROVAL_ARG = {"type": "string", "description": f"可选，派部署或已获用户同意的高危操作（{ASK_SHORT}）时填授权凭证（如 A3）"}
 # The lead's questions to the owner (WAVE12 C4): written into its turn's checkpoint, a question card at the turn's end.
 ASK_MAX = 4
 PROJECT_ASK = {
@@ -365,9 +365,12 @@ PROJECT_ASK = {
                 "options": {"type": "array", "items": {"type": "object", "required": ["label"], "properties": {
                     "label": {"type": "string"},
                     "description": {"type": "string"},
-                    "grants_approval": {"type": "boolean", "description": "kind 为 deploy 时：选它即同意部署"}}}},
+                    "grants_approval": {"type": "boolean", "description": f"kind 为高危操作（{ASK_SHORT}）时：选它即授予一次性凭证"}}}},
                 "deploy": {"type": "object", "properties": {
                     "commits": {"type": "array", "items": {"type": "string"}},
+                    "topics": {"type": "array", "items": {"type": "string"}},
+                    "target": {"type": "string"}}},
+                "approval": {"type": "object", "properties": {
                     "topics": {"type": "array", "items": {"type": "string"}},
                     "target": {"type": "string"}}}}}}}},
 }
@@ -724,6 +727,7 @@ SECONDARY |= {"project_goal", "project_remember",
               "project_topic_stop"}  # Stopping a member topic is as seldom as the butler's topic_stop, which is one too.
 SECONDARY |= {"project_ask_close"}  # Seldom (a card the owner settled elsewhere): agy reads its schema when it calls it.
 SECONDARY |= {DOWNGRADE_TOOL["name"]}  # 话题优先: at most once a project, in its first turns; agy reads its schema when it calls it.
+SECONDARY |= {"project_escalate"}  # Only when COVEY_PROJECT_TRIAGE=1 and a held question goes back to the owner.
 assert SECONDARY | HANDING <= set(ALL_NAMES + BUTLER_PROJECT_NAMES + PROJECT_NAMES) and not SECONDARY & HANDING
 
 
