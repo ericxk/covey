@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+import logging
 from pathlib import Path
 from typing import Any
 
@@ -14,6 +15,8 @@ from covey.feishu.message_parts import (CARD_NO_TEXT, collect_message_parts_name
                                         text_message_texts)
 from covey.feishu.message_read import (IncomingMedia, download_resource, fetch_detail_or_error,
                                                 fetch_resources, item_type, message_item, message_items)
+
+_log = logging.getLogger(__name__)
 
 
 MERGE_FORWARD_TYPE = "merge_forward"
@@ -209,20 +212,26 @@ def render_replied_message_context(
 
     if msg_type == MERGE_FORWARD_TYPE:
         lines.append(render_merge_forward_detail(parent_detail, parent_message_id=parent_id,
-            media_dir=media_dir, profile=profile, downloader=downloader,
+            media_dir=media_dir, profile=profile, downloader=(None if topic_root else downloader),
             message_detail_fetcher=message_detail_fetcher, owner_id=owner_id))
         return "\n".join(lines)
     body_text, specs = _merge_child_parts(item)
     resource_lines: list[str] = []
-    for kind, key, name, downloaded in fetch_resources(specs, [parent_id], media_dir=media_dir, profile=profile,
-                                                       downloader=downloader):
-        if kind == "image" and downloaded.local_path and is_card_fallback_image_file(downloaded.local_path):
-            try:
-                downloaded.local_path.unlink(missing_ok=True)
-            except OSError:
-                pass
-            continue
-        resource_lines.append(_resource_line("被回复", kind, name, downloaded, key))
+    if topic_root:
+        for kind, _key, name in specs:
+            label = "被回复图片" if kind == "image" else "被回复文件"
+            named = f"（{name}）" if name else ""
+            resource_lines.append(f"[{label}{named}]")
+    else:
+        for kind, key, name, downloaded in fetch_resources(specs, [parent_id], media_dir=media_dir, profile=profile,
+                                                           downloader=downloader):
+            if kind == "image" and downloaded.local_path and is_card_fallback_image_file(downloaded.local_path):
+                try:
+                    downloaded.local_path.unlink(missing_ok=True)
+                except OSError as exc:
+                    _log.warning("card fallback image cleanup failed path=%s error=%s", downloaded.local_path, exc)
+                continue
+            resource_lines.append(_resource_line("被回复", kind, name, downloaded, key))
     if body_text:
         lines.append(body_text)
     elif not resource_lines:
@@ -313,7 +322,8 @@ def _forward_message_lines(
     downloader: Any,
     fetcher: Any = None,
 ) -> list[str]:
-    """One forwarded message that is not itself a forward: its text, then its downloaded resources."""
+    """One forwarded message that is not itself a forward: its text, then its downloaded resources (or pathless
+    placeholders when ``downloader`` is None, e.g. a topic root background quote)."""
     msg_type = item_type(item).lower()
     item_id = str(item.get("message_id") or "")
     if msg_type == "interactive" and item_id and fetcher is not None and is_card_fallback_content(_body_content(item)):
@@ -324,8 +334,12 @@ def _forward_message_lines(
                 item = fetched
     lines: list[str] = []
     body_text, specs = _merge_child_parts(item)
-    resource_lines = _forward_resource_lines(item, specs, parent_message_id, state,
-                                             media_dir=media_dir, profile=profile, downloader=downloader)
+    if downloader is not None:
+        resource_lines = _forward_resource_lines(item, specs, parent_message_id, state,
+                                                 media_dir=media_dir, profile=profile, downloader=downloader)
+    else:
+        resource_lines = [f"[{'图片' if kind == 'image' else '文件'}{f'（{name}）' if name else ''}]"
+                          for kind, _key, name in specs]
     if body_text:
         lines.append(body_text)
         if FEISHU_HIDDEN_FORWARD in body_text:
@@ -431,7 +445,7 @@ def render_merge_forward_detail(
         else:
             lines.extend(_forward_message_lines(item, parent_message_id, state,
                                                 media_dir=media_dir, profile=profile, downloader=downloader,
-                                                fetcher=message_detail_fetcher))
+                                                fetcher=fetcher))
 
     return "\n".join(lines).strip()
 

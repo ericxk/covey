@@ -42,9 +42,10 @@ import re
 import time
 from pathlib import Path
 
-from covey.core.attachments import (ATTACHMENT_LINE_RE, ATTACHMENTS_HEADER, ATTACHMENTS_HINT, FAILED_HEADER, ListedAttachment,
-                                             attachment_block, attachment_summary, listed_attachments, message_words,
-                                             received_dir, redact_inline_attachments)
+from covey.core.attachments import (ATTACHMENT_LINE_RE, ATTACHMENTS_HEADER, ATTACHMENTS_HINT, FAILED_HEADER,
+                                    MEDIA_DIR, ListedAttachment, attachment_block, attachment_summary,
+                                    dedup_attachments, listed_attachments, message_words, received_dir,
+                                    redact_inline_attachments)
 from covey.core.deliveries import CLOCK_SLACK, read_delivery
 from covey.core.jobs import find_job_record
 from covey.core import extensions
@@ -139,30 +140,44 @@ class Asked:
         return "、".join(clocks)
 
 
+_QUOTE_PREFIX_RE = re.compile(r"^(?:[ \t]*>[ \t]*)+")
+_MEDIA_BACKTICK_RE = re.compile(r"`((?:/|~/)(?:[^`\n]*/)?%s/[^`\n]+)`" % re.escape(MEDIA_DIR))
+_MEDIA_IMAGE_SUFFIXES = frozenset({".png", ".jpg", ".jpeg", ".gif", ".webp"})
+
+
 def model_words(text) -> str:
     """What the model read of a message's model text (enrich_incoming_event's, a supplement's): the owner's words and the blocks
     the Bridge read for them (a merged forward's messages, the message he quoted, its root, the mentions, the document-link
-    note), without the list of the attachments he sent (ATTACHMENTS_HEADER, its lines and its hint) and without raw inline
-    local attachment paths: a handoff lists carried files once below its quote so filtered or deduplicated files never leak
-    through quoted text."""
-    out, inside = [], False
+    note), without the list of the attachments he sent (ATTACHMENTS_HEADER, its lines and its hint, including quoted copies)
+    and without raw inline local attachment paths: a handoff lists carried files once below its quote so filtered or
+    deduplicated files never leak through quoted text."""
+    out, inside, inside_depth = [], False, 0
     for line in str(text or "").split("\n"):
-        stripped = line.strip()
+        qmatch = _QUOTE_PREFIX_RE.match(line)
+        depth = qmatch.group(0).count(">") if qmatch else 0
+        stripped = (line[qmatch.end():] if qmatch else line).strip()
         if stripped == ATTACHMENTS_HEADER:
-            inside = True
+            inside, inside_depth = True, depth
             continue
-        if inside and (not stripped or ATTACHMENT_LINE_RE.fullmatch(stripped) or stripped == ATTACHMENTS_HINT):
+        if inside and depth == inside_depth and (
+                not stripped or ATTACHMENT_LINE_RE.fullmatch(stripped) or stripped == ATTACHMENTS_HINT):
             continue
         inside = False
         out.append(line)
-    return redact_inline_attachments(re.sub(r"\n{3,}", "\n\n", "\n".join(out)).strip())
+    cleaned = redact_inline_attachments(re.sub(r"\n{3,}", "\n\n", "\n".join(out)).strip())
+    return _MEDIA_BACKTICK_RE.sub(
+        lambda m: "[图片]" if Path(m.group(1)).suffix.lower() in _MEDIA_IMAGE_SUFFIXES else "[附件]",
+        cleaned,
+    )
 
 
 def _display_words(user_text, prompt):
     """The owner's words of a job's display text: without the "附件：…" line enrich_incoming_event adds when the
-    message had attachments."""
-    lines = str(user_text or "").strip().split("\n")
-    if lines[-1].startswith("附件：") and (ATTACHMENTS_HEADER in prompt or FAILED_HEADER in prompt):
+    message had attachments, and without embedded ATTACHMENTS_HEADER blocks or raw inline media paths (e.g. web sends)."""
+    raw = str(user_text or "")
+    cleaned = model_words(raw) if (ATTACHMENTS_HEADER in raw or f"/{MEDIA_DIR}/" in raw) else raw
+    lines = cleaned.strip().split("\n")
+    if lines and lines[-1].startswith("附件：") and (ATTACHMENTS_HEADER in prompt or FAILED_HEADER in prompt):
         lines = lines[:-1]
     return "\n".join(lines).strip()
 
@@ -261,16 +276,7 @@ def asked(state_dir, job_key) -> Asked:
         texts.append(text)
         ids.append(str(delivery.get("mid") or ""))
         parts.append(Said(ids[-1], said[-1][0], said[-1][1], full[-1], listed(text)))
-    items, seen = [], set()
-    for text in texts:
-        for item in listed(text):
-            try:
-                key = str(Path(item.path).resolve())
-            except (OSError, RuntimeError):
-                key = item.path
-            if key not in seen:
-                seen.add(key)
-                items.append(item)
+    items = dedup_attachments(item for text in texts for item in listed(text))
     return Asked(tuple(said), tuple(items), roots, full=tuple(full), message_id=owner_message(record), ids=tuple(ids),
                  parts=tuple(parts))
 
@@ -495,7 +501,10 @@ def materials(words, full) -> tuple:
     may be "[合并转发 3 条]" with what he typed after it), ``full`` what the model read of it (``model_words``). What came with
     them is a merged forward's messages and the blocks the Bridge added after his words (the message he quoted, its root, the
     mentions, the document-link note: core/attachments.py message_words); '' when ``full`` says no more than ``words``."""
-    words, full = str(words or ""), str(full or "")
+    raw_words = str(words or "")
+    raw_full = str(full or "")
+    words = model_words(raw_words) if f"/{MEDIA_DIR}/" in raw_words else raw_words
+    full = model_words(raw_full) if f"/{MEDIA_DIR}/" in raw_full else raw_full
     if not full or " ".join(full.split()) == " ".join(words.split()):
         return words, ""
     base = message_words(full)

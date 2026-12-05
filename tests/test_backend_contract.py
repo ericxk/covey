@@ -485,6 +485,113 @@ class HarnessContractTests(unittest.TestCase):
             self.assertEqual([item["path"] for item in native_image_attachments(with_own, media)], [str(own)])
             self.assertEqual([path for path, _ in referenced_files(with_own, media)], [own])
 
+    def test_strip_topic_root_depth_parse_redact_fingerprint_cap_and_handoff_sanitization(self):
+        from covey.app.butler import butler_handoff
+        from covey.core.attachments import (ATTACHMENTS_HEADER, FINGERPRINT_MAX_BYTES, ListedAttachment,
+                                            dedup_attachments, file_fingerprint, parse_attachment_block,
+                                            redact_inline_attachments, strip_topic_root)
+        from covey.core.deliveries import delivery_path, save_delivery
+        from covey.core.jobs import upsert_job_record
+
+        # strip_topic_root tracks quote nesting depth and skips quoted ATTACHMENTS_HEADER while keeping depth-0 tail.
+        root_with_block = (
+            "本轮纯文字\n\n"
+            "> 话题起始消息（背景参考）：\n"
+            "> > 回复上下文：\n"
+            "> [被回复图片: /s/topics/t1/incoming_media/root.png]\n"
+            f"> {ATTACHMENTS_HEADER}\n"
+            "> - 图片 1: `/s/topics/t1/incoming_media/root2.png`\n"
+            "负责人转给你的附件：保留此行\n"
+            f"{ATTACHMENTS_HEADER}\n"
+            "- 图片 1: `/s/topics/t1/incoming_media/keep.png`"
+        )
+        stripped = strip_topic_root(root_with_block)
+        self.assertNotIn("root.png", stripped)
+        self.assertNotIn("root2.png", stripped)
+        self.assertIn("负责人转给你的附件：保留此行", stripped)
+        self.assertIn("keep.png", stripped)
+
+        # parse_attachment_block skips TOPIC_ROOT_HEAD blocks.
+        self.assertEqual(parse_attachment_block(
+            f"话题起始消息（背景参考）：\n{ATTACHMENTS_HEADER}\n- 图片 1: `/s/incoming_media/r.png`"
+        ), [])
+        self.assertEqual([item.path for item in parse_attachment_block(root_with_block)],
+                         ["/s/topics/t1/incoming_media/keep.png"])
+
+        # redact_inline_attachments replaces inline tokens while preserving indentation, surrounding text, and non-paths.
+        self.assertEqual(
+            redact_inline_attachments("  - 请看 [图片: /s/a.png]（图1） 和 [文件: ~/b.pdf]（报告） 与 [图片: img_k]"),
+            "  - 请看 [图片（图1）] 和 [文件（报告）] 与 [图片: img_k]",
+        )
+
+        # model_words strips quoted attachment blocks and backtick incoming_media paths; _display_words and materials align.
+        quoted_leak = (
+            f"> {ATTACHMENTS_HEADER}\n"
+            "> - 图片 1: `/s/topics/t1/incoming_media/leak.png`\n"
+            "另见 `/s/topics/t1/incoming_media/backtick.png` 与 `~/s/incoming_media/doc.pdf`"
+        )
+        cleaned = butler_handoff.model_words(quoted_leak)
+        self.assertNotIn("leak.png", cleaned)
+        self.assertNotIn("backtick.png", cleaned)
+        self.assertNotIn("doc.pdf", cleaned)
+        self.assertIn("[图片]", cleaned)
+        self.assertIn("[附件]", cleaned)
+        self.assertNotIn("backtick.png", butler_handoff._display_words(
+            "看图 `/s/topics/t1/incoming_media/backtick.png`\n附件：图片 1 张", ATTACHMENTS_HEADER))
+        mat_words, _ = butler_handoff.materials("看 `/s/incoming_media/a.png`", "看 `/s/incoming_media/a.png`\n详情")
+        self.assertNotIn("incoming_media/a.png", mat_words)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp).resolve()
+            media = state / "topics" / "butler-t" / "incoming_media"
+            media.mkdir(parents=True)
+            dup_a = media / "om_1-1.png"
+            dup_b = media / "om_2-1.png"
+            diff_c = media / "om_3-1.png"
+            dup_a.write_bytes(b"\x89PNG-same-payload")
+            dup_b.write_bytes(b"\x89PNG-same-payload")
+            diff_c.write_bytes(b"\x89PNG-diff-payload")
+
+            deduped = dedup_attachments([
+                ListedAttachment("image", "a.png", str(dup_a)),
+                ListedAttachment("image", "b.png", str(dup_b)),
+                ListedAttachment("image", "c.png", str(diff_c)),
+            ])
+            self.assertEqual([item.path for item in deduped], [str(dup_a), str(diff_c)])
+
+            # asked() deduplicates identical cross-path attachments across initial turn and supplement.
+            upsert_job_record(
+                state, "j-dedup", message_id="om_1", topic_id="butler-t", chat_id="oc_1", job_id=1,
+                user_text="看图", prompt_text=f"看图\n\n{ATTACHMENTS_HEADER}\n- 图片 1: `{dup_a}`",
+                created_at="2026-12-06T00:00:00Z",
+            )
+            save_delivery(delivery_path(state, "butler-t", "om_2"), {
+                "status": "sent", "job_key": "j-dedup", "topic_id": "butler-t", "mid": "om_2",
+                "saved_at": 2e9, "text": f"补充\n\n{ATTACHMENTS_HEADER}\n- 图片 1: `{dup_b}`",
+            })
+            asked = butler_handoff.asked(state, "j-dedup")
+            self.assertEqual([item.path for item in asked.attachments], [str(dup_a)])
+
+            # Files exceeding 32 MiB skip fingerprinting without opening/reading the file.
+            huge_a = media / "huge_a.bin"
+            huge_b = media / "huge_b.bin"
+            for huge in (huge_a, huge_b):
+                with huge.open("wb") as handle:
+                    handle.truncate(FINGERPRINT_MAX_BYTES + 1)
+            with mock.patch.object(Path, "open", side_effect=AssertionError("must not read >32 MiB file")):
+                self.assertIsNone(file_fingerprint(huge_a))
+                huge_dedup = dedup_attachments([
+                    ListedAttachment("file", "huge_a.bin", str(huge_a)),
+                    ListedAttachment("file", "huge_b.bin", str(huge_b)),
+                    ListedAttachment("file", "huge_a_dup.bin", str(huge_a)),
+                ])
+            self.assertEqual([item.path for item in huge_dedup], [str(huge_a), str(huge_b)])
+
+            # Unreadable file logs warning and returns None.
+            with self.assertLogs("covey.core.attachments", level="WARNING") as logs:
+                self.assertIsNone(file_fingerprint(media / "nonexistent.png"))
+            self.assertTrue(any("attachment fingerprint failed" in line for line in logs.output))
+
     def test_runs_prompt_ignores_historical_images_in_earlier_history_on_fresh_session(self):
         from covey.app.turns.runs import Runs
         from covey.core.attachments import ATTACHMENTS_HEADER

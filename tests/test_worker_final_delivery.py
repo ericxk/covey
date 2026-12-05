@@ -28,6 +28,25 @@ class ChatFinalDeliveryTest(unittest.TestCase):
         self.assertIn("我开始读实际 diff", first)
         self.assertNotIn("距上次", first)
 
+    def test_turn_progress_does_not_upload_outgoing_images(self) -> None:
+        from unittest import mock
+        from covey.app.turns.worker import TurnProgress
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            ctx = SimpleNamespace(history_path=root / "history.jsonl", profile=None, workdir=str(root))
+            job = SimpleNamespace(job_id=7, message_id="om_p", progress=None, progress_body_cleared=False,
+                                  body_clear_pending=False)
+            recorded: list[tuple] = []
+            progress = TurnProgress(job, ctx, record_job_state=lambda *args: recorded.append(args))
+            with (mock.patch("covey.feishu.outgoing_images.upload_image", side_effect=AssertionError("must not upload")),
+                  mock.patch("covey.app.turns.turn_delivery.prepare_outgoing_markdown_images",
+                             side_effect=AssertionError("must not rewrite"))):
+                progress("生成图解 ![曲线](/tmp/chart.png)")
+            self.assertEqual(len(recorded), 1)
+            self.assertEqual(recorded[0][3], "生成图解 ![曲线](/tmp/chart.png)")
+            self.assertIn("chart.png", (root / "job-progress.jsonl").read_text(encoding="utf-8"))
+
     def test_chat_final_card_omits_inline_progress_timeline(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

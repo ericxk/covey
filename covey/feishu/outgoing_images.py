@@ -4,9 +4,13 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import subprocess
+import threading
+import time
+from collections import OrderedDict
 from pathlib import Path
 from typing import Any
 
@@ -14,6 +18,8 @@ from covey.core import env as cenv
 from covey.core import rich_md
 from covey.core.figure import made as figure_made
 from covey.feishu.transport import CliFailed, cli_json, data_of, lark_argv
+
+_log = logging.getLogger(__name__)
 
 
 MARKDOWN_IMAGE_RE = re.compile(r"!\[([^\]]*)\]\(([^)\s]+(?:\s+\"[^\"]*\")?)\)")
@@ -82,6 +88,48 @@ def resolve_local_image_path(target: str, base_dirs: list[Path]) -> Path | None:
     return None
 
 
+_UPLOAD_CACHE: OrderedDict[tuple[str, str, int, int], tuple[str, float]] = OrderedDict()
+_UPLOAD_CACHE_LOCK = threading.Lock()
+_UPLOAD_CACHE_MAX = 256
+_UPLOAD_CACHE_TTL = 6 * 3600.0
+
+
+def clear_upload_cache() -> None:
+    """Clear the in-process uploaded image key cache (used by tests and explicit resets)."""
+    with _UPLOAD_CACHE_LOCK:
+        _UPLOAD_CACHE.clear()
+
+
+def _upload_cached(path: Path, profile: str | None) -> str | None:
+    """Cache successful image uploads by ``(profile, real_path, size, mtime_ns)`` with LRU eviction and TTL so
+    delivering a standalone answer card does not upload the same figure/image twice."""
+    try:
+        real = path.resolve()
+        st = real.stat()
+        cache_key = (profile or "", str(real), st.st_size, st.st_mtime_ns)
+    except OSError as exc:
+        _log.warning("outgoing image stat failed path=%s error=%s", path, exc)
+        return upload_image(path, profile)
+    now = time.monotonic()
+    with _UPLOAD_CACHE_LOCK:
+        entry = _UPLOAD_CACHE.get(cache_key)
+        if entry is not None:
+            cached_key, cached_at = entry
+            if now - cached_at < _UPLOAD_CACHE_TTL:
+                _UPLOAD_CACHE.move_to_end(cache_key)
+                return cached_key
+            del _UPLOAD_CACHE[cache_key]
+    key = upload_image(path, profile)
+    if key:
+        now = time.monotonic()
+        with _UPLOAD_CACHE_LOCK:
+            _UPLOAD_CACHE[cache_key] = (key, now)
+            _UPLOAD_CACHE.move_to_end(cache_key)
+            while len(_UPLOAD_CACHE) > _UPLOAD_CACHE_MAX:
+                _UPLOAD_CACHE.popitem(last=False)
+    return key
+
+
 def figure_images(text: str, profile: str | None = None) -> str:
     """``text`` with the local pictures of its figures uploaded and named by their image key (the cards draw a key,
     cards/rich_body.py figure). A state whose picture ``covey figure`` did not draw (core/figure.py made: no other file
@@ -96,7 +144,7 @@ def figure_images(text: str, profile: str | None = None) -> str:
                 if not (path.suffix.lower() in IMAGE_SUFFIXES and figure_made(path)):
                     continue  # Only what ``covey figure`` drew goes up from a figure (core/figure.py made).
                 if path not in keys:
-                    keys[path] = upload_image(path, profile)
+                    keys[path] = _upload_cached(path, profile)
                 picture = keys[path] or ""
             if picture:
                 rows.append((label, picture, n == block.pick))
@@ -134,7 +182,7 @@ def prepare_outgoing_markdown_images(text: str, profile: str | None = None, base
         if not local_path:
             return match.group(0)
         if local_path not in cache:
-            cache[local_path] = upload_image(local_path, profile)
+            cache[local_path] = _upload_cached(local_path, profile)
         image_key = cache.get(local_path)
         if not image_key:
             return match.group(0)

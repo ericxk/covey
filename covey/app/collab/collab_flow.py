@@ -1028,7 +1028,10 @@ class Collaboration:
         head = HAND_BACK_HEAD if record.get("hand_back") else REPLY_HEAD
         rows = [head.format(job=root.get("job_id") or "?", short=record["id"][:8], why=why)]
         if root.get("words"):
-            rows.append(f"用户的原话（任务 #{root.get('job_id')}）：{root['words']}")
+            from covey.app.butler.butler_handoff import model_words
+
+            root_words = model_words(root["words"]) or str(root["words"]).strip()
+            rows.append(f"用户的原话（任务 #{root.get('job_id')}）：{root_words}")
         for ask in mine:
             who = labels.get(ask.get("to"), str(ask.get("to"))[:8])
             which = "澄清" if int(ask.get("number") or 1) > 1 else "做完交回的结论" if collab.topic_ask(ask) else "咨询"

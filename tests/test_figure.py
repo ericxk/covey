@@ -177,6 +177,12 @@ class ShotTest(unittest.TestCase):
 
 
 class UploadTest(unittest.TestCase):
+    def setUp(self):
+        outgoing_images.clear_upload_cache()
+
+    def tearDown(self):
+        outgoing_images.clear_upload_cache()
+
     def test_local_pictures_go_up_once_a_failed_state_is_left_out_none_left_is_the_caption(self):
         with tempfile.TemporaryDirectory() as directory:
             a, b, c = Path(directory) / "a.png", Path(directory) / "b.png", Path(directory) / "c.png"
@@ -192,6 +198,7 @@ class UploadTest(unittest.TestCase):
             self.assertEqual(found.states, (("1", "img_a"), ("3", "img_a")))
             self.assertEqual(found.pick, 0)  # The one shown first did not go up: the first left.
             self.assertTrue(out.startswith("讲一句。") and out.endswith("后面一句。"))
+            outgoing_images.clear_upload_cache()
             with mock.patch.object(outgoing_images, "upload_image", return_value=None):
                 self.assertEqual(outgoing_images.figure_images(text, "p"), "讲一句。\n\nbatch size 和算术强度\n\n后面一句。")
         self.assertEqual(outgoing_images.figure_images("没有图解", "p"), "没有图解")

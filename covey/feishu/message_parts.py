@@ -235,12 +235,14 @@ class _MessageParts:
                 self.file_keys.append(key)
                 self.names.setdefault(key, name)
         node = RENDERED_FILE_RE.sub("", node)
-        self.image_keys.extend(RENDERED_IMAGE_RE.findall(node))
+        if not self.in_speaker_row:
+            self.image_keys.extend(RENDERED_IMAGE_RE.findall(node))
         node = RENDERED_IMAGE_RE.sub("", node)
         found_images = IMAGE_KEY_RE.findall(node)
         found_files = FILE_KEY_RE.findall(node)
         if found_images or found_files:
-            self.image_keys.extend(found_images)
+            if not self.in_speaker_row:
+                self.image_keys.extend(found_images)
             self.file_keys.extend(found_files)
             display_text = re.sub(
                 r"\[(?:Image|File|Media)\s*:?\s*(?:img[_a-zA-Z0-9-]*|file[_a-zA-Z0-9-]*)?\]",

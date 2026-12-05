@@ -39,7 +39,7 @@ from covey.app.turns import auto_retry, context_summary, live, policy_retry, rep
 from covey.app.butler import butler_relay, butler_reply, butler_tracks, track_digest, unstick
 from covey.app.project import project_lead
 from covey.app.memory import rules_sent
-from covey.app.turns.turn_delivery import TurnDelivery, outgoing_markdown, show_outcome
+from covey.app.turns.turn_delivery import TurnDelivery, show_outcome
 from covey.app.turns.turn_images import TurnImages
 from covey.app.turns.turn_settle import TurnResult, settle_turn
 
@@ -63,7 +63,6 @@ class TurnProgress:
     def __call__(self, event: str, force: bool = False) -> None:
         if not str(event or "").strip():
             return
-        event = outgoing_markdown(event, self.ctx)
         rendered_event = format_received_progress_event(event, time.time())
         append_private_text(self.ctx.history_path.parent / "job-progress.jsonl", json.dumps(
             {"job_id": self.job.job_id, "message_id": self.job.message_id, "event": rendered_event}, ensure_ascii=False) + "\n")

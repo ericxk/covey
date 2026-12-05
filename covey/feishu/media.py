@@ -201,6 +201,13 @@ def _reply_context_lines(
                       and str(enriched_event.get("root_id") or "").strip() == parent_id)
         parent_detail = _saved_root(media_dir, parent_id) if fetch_message_details and topic_root else None
         if parent_detail is not None:
+            cached_item = message_item(parent_detail, parent_id)
+            if isinstance(cached_item, dict) and message_read.item_type(cached_item).lower() == "interactive":
+                cached_body = cached_item.get("body")
+                content = cached_body.get("content", "") if isinstance(cached_body, dict) else ""
+                if is_card_fallback_content(content):
+                    parent_detail = None
+        if parent_detail is not None:
             timing.note(parent="saved")
         else:
             parent_detail = (fetch_detail_or_error(fetcher, parent_id, profile) if fetch_message_details

@@ -914,7 +914,7 @@ class AttachmentPassthroughRegressionTest(ToolsCase):
         out = []
         for name in names:
             path = media / name
-            path.write_bytes(b"\x89PNG fake")
+            path.write_bytes(b"\x89PNG fake-" + name.encode("utf-8"))
             out.append(ListedAttachment("image", name, str(path)))
         return out
 

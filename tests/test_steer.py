@@ -978,6 +978,44 @@ class ReceiptActionTest(TopicFixture, unittest.TestCase):
         self.assertEqual(self.app.steering.enqueue_chat_job.call_count, 2)
         self.assertIn(REQUEUE_KIND, text_of(receipt_card(read_delivery(self.path))))
 
+    def test_requeue_delivery_dedups_history_for_queued_steer_and_receipt_key(self):
+        from covey.core.deliveries import QUEUED_STEER, delivery_token
+        from covey.core.history_storage import append_history
+
+        ctx = self.ctx_topic
+        state = ctx.state_dir
+        topic_id = ctx.topic_id
+        ctx.history_path.parent.mkdir(parents=True, exist_ok=True)
+        append_history(ctx.history_path, "user", "排队转补充的消息", {"message_id": "om_queued_1"})
+        append_history(ctx.history_path, "user", "带回执键的消息", {"message_id": "om_receipt_key"})
+        before = [json.loads(line)["message_id"] for line in ctx.history_path.read_text().splitlines()]
+
+        # Case 1: origin_mid has QUEUED_STEER prefix while history holds the bare message_id.
+        mid1 = QUEUED_STEER + "om_queued_1"
+        path1 = delivery_path(state, topic_id, mid1)
+        rec1 = {
+            "status": "refused", "text": "排队转补充的消息", "topic_id": topic_id, "chat_id": "oc_chat",
+            "job_id": 1, "job_key": "om_run", "token": delivery_token(topic_id, mid1),
+            "mid": mid1, "saved_at": time.time(), "requeue": {"text": "排队转补充的消息", "prompt": "排队转补充的消息"},
+        }
+        save_delivery(path1, rec1)
+        self.app.steering._requeue(ctx, "oc_chat", path1, rec1)
+
+        # Case 2: receipt["key"] matches existing history row even when mid differs.
+        mid2 = "steer-alt-2"
+        path2 = delivery_path(state, topic_id, mid2)
+        rec2 = {
+            "status": "refused", "text": "带回执键的消息", "topic_id": topic_id, "chat_id": "oc_chat",
+            "job_id": 1, "job_key": "om_run", "token": delivery_token(topic_id, mid2),
+            "mid": mid2, "receipt": {"kind": "job", "key": "om_receipt_key"}, "saved_at": time.time(),
+            "requeue": {"text": "带回执键的消息", "prompt": "带回执键的消息"},
+        }
+        save_delivery(path2, rec2)
+        self.app.steering._requeue(ctx, "oc_chat", path2, rec2)
+
+        after = [json.loads(line)["message_id"] for line in ctx.history_path.read_text().splitlines()]
+        self.assertEqual(after, before)
+
 
 class RunningTaskFormTest(QuestionFixture, unittest.TestCase):
 

@@ -5,14 +5,19 @@ carries (download_resource)."""
 from __future__ import annotations
 
 import json
+import logging
+import os
 import re
 import subprocess
+import uuid
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from covey.feishu import message_request
 from covey.feishu.transport import CliFailed, cli_json, data_of, lark_argv, run_cli
+
+_log = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -44,6 +49,14 @@ def download_resource(
     if re.fullmatch(r"\.[a-z0-9]{1,8}", named):
         suffix = named  # Keep the type visible to the model reading the file.
     output_name = f"{safe_slug(message_id)}-{index}-{safe_slug(file_key)}{suffix}"
+    output_path = media_dir / output_name
+    try:
+        if output_path.is_file() and output_path.stat().st_size > 0:
+            return IncomingMedia(key=file_key, kind=kind, local_path=output_path)
+    except OSError as exc:
+        _log.warning("download cache stat failed path=%s error=%s", output_path, exc)
+    tmp_name = f".dl-{os.getpid()}-{uuid.uuid4().hex[:12]}{suffix}"
+    tmp_path = media_dir / tmp_name
     argv = lark_argv(
         profile,
         "im",
@@ -57,20 +70,38 @@ def download_resource(
         "--type",
         kind,
         "--output",
-        f"./{output_name}",
+        f"./{tmp_name}",
         "--format",
         "json",
     )
+    moved = False
     try:
-        proc = run_cli(argv, runner=subprocess.run, cwd=str(media_dir), text=True, capture_output=True, timeout=60,
-                       check=False)
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        return IncomingMedia(key=file_key, kind=kind, error=_process_error(exc))
-    output_path = media_dir / output_name
-    if proc.returncode == 0 and output_path.exists():
-        return IncomingMedia(key=file_key, kind=kind, local_path=output_path)
-    detail = (proc.stderr or proc.stdout or f"download failed rc={proc.returncode}")[-500:]
-    return IncomingMedia(key=file_key, kind=kind, error=detail.strip())
+        try:
+            proc = run_cli(argv, runner=subprocess.run, cwd=str(media_dir), text=True, capture_output=True, timeout=60,
+                           check=False)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            return IncomingMedia(key=file_key, kind=kind, error=_process_error(exc))
+        if proc.returncode == 0 and tmp_path.is_file():
+            try:
+                size = tmp_path.stat().st_size
+            except OSError as exc:
+                return IncomingMedia(key=file_key, kind=kind, error=_process_error(exc))
+            if size > 0:
+                try:
+                    os.replace(tmp_path, output_path)
+                    moved = True
+                except OSError as exc:
+                    return IncomingMedia(key=file_key, kind=kind, error=_process_error(exc))
+                return IncomingMedia(key=file_key, kind=kind, local_path=output_path)
+            return IncomingMedia(key=file_key, kind=kind, error="downloaded resource is empty")
+        detail = (proc.stderr or proc.stdout or f"download failed rc={proc.returncode}")[-500:]
+        return IncomingMedia(key=file_key, kind=kind, error=detail.strip())
+    finally:
+        if not moved:
+            try:
+                tmp_path.unlink(missing_ok=True)
+            except OSError as exc:
+                _log.warning("download temp cleanup failed path=%s error=%s", tmp_path, exc)
 
 
 def _process_error(exc: Exception) -> str:

@@ -861,3 +861,21 @@ class HandBackTest(Case):
         self.assertEqual(collab_flow.waiting_note(self.state, "chat", self.helper), "")
         self.flow.stop(self.ctx, view["id"], by="card")
         self.assertEqual(collab_flow.waiting_note(self.state, "chat", self.integrator), "")
+
+    def test_reply_message_text_redacts_root_words_attachments(self):
+        from covey.core.attachments import ATTACHMENTS_HEADER
+
+        raw = (
+            "帮我看图\n\n"
+            f"{ATTACHMENTS_HEADER}\n"
+            "- 图片 1: `/s/topics/t1/incoming_media/a.png`\n"
+            "另见 [图片: /s/topics/t1/incoming_media/b.png] 和 `/s/topics/t1/incoming_media/c.png`"
+        )
+        text = self.flow.reply_message_text(
+            {"id": "12345678abcd", "root": {"job_id": 1, "words": raw}, "helpers": [], "asks": []},
+            {"asks": []},
+        )
+        self.assertIn("帮我看图", text)
+        self.assertNotIn("a.png", text)
+        self.assertNotIn("b.png", text)
+        self.assertNotIn("c.png", text)

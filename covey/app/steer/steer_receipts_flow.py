@@ -11,7 +11,7 @@ from pathlib import Path
 
 from covey.cards.steer_receipts import INTERRUPT_KIND, REQUEUE_KIND, receipt_card, requeuing, stage_line
 from covey.core import butler_opened
-from covey.core.deliveries import REQUEUE, offers, on_arrival, read_delivery, reconcile, update_delivery
+from covey.core.deliveries import QUEUED_STEER, REQUEUE, offers, on_arrival, read_delivery, reconcile, update_delivery
 from covey.core.history_storage import append_history, history_lines
 from covey.core.jobs import find_job_record
 from covey.core.statuses import RUNNING
@@ -201,7 +201,10 @@ class SteerReceiptFlow:
         shown_text = str(record["shown"]) if record.get("shown") else str(again["text"])
         if shown_text and isinstance(history_path, Path) and history_path.parent.exists():
             try:
-                known_mids = {mid for mid in (new_mid, origin_mid) if mid}
+                bare_origin = origin_mid.removeprefix(QUEUED_STEER) if origin_mid else ""
+                receipt = record.get("receipt")
+                receipt_key = str(receipt.get("key") or "") if isinstance(receipt, dict) else ""
+                known_mids = {mid for mid in (new_mid, origin_mid, bare_origin, receipt_key) if mid}
                 seen = False
                 if history_path.exists():
                     stream = history_lines(history_path)

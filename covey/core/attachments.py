@@ -7,6 +7,8 @@ from there (``native_image_attachments``, ``referenced_files`` with ``state_dir`
 from __future__ import annotations
 
 import base64
+import hashlib
+import logging
 import mimetypes
 import re
 from dataclasses import dataclass
@@ -14,8 +16,10 @@ from pathlib import Path
 
 from covey.core.paths import expand_user
 
+_log = logging.getLogger(__name__)
 IMAGE_TYPES = {"image/png", "image/jpeg", "image/gif", "image/webp"}
 MAX_IMAGE_BYTES = 5 * 1024 * 1024
+FINGERPRINT_MAX_BYTES = 32 * 1024 * 1024
 
 
 def encoded_size(size):
@@ -201,11 +205,75 @@ def attachment_block(items) -> list[str]:
     return [*lines, ATTACHMENTS_HINT]
 
 
+def file_fingerprint(path: Path, max_bytes: int = FINGERPRINT_MAX_BYTES) -> tuple[int, str] | None:
+    """``(size, sha256)`` of ``path`` for content-based attachment deduplication; None when unreadable or over
+    ``max_bytes``."""
+    try:
+        size = path.stat().st_size
+        if max_bytes and size > max_bytes:
+            return None
+        digest = hashlib.sha256()
+        read_bytes = 0
+        with path.open("rb") as stream:
+            for chunk in iter(lambda: stream.read(1 << 20), b""):
+                read_bytes += len(chunk)
+                if max_bytes and read_bytes > max_bytes:
+                    return None
+                digest.update(chunk)
+        return read_bytes, digest.hexdigest()
+    except OSError as exc:
+        _log.warning("attachment fingerprint failed path=%s error=%s", path, exc)
+        return None
+
+
+def dedup_attachments(items) -> tuple[ListedAttachment, ...]:
+    """Deduplicate ``ListedAttachment`` items by resolved path and, when file sizes match (up to
+    ``FINGERPRINT_MAX_BYTES``), SHA-256 content hash."""
+    out, seen_keys, by_size = [], set(), {}
+    for item in items:
+        try:
+            resolved = Path(str(item.path)).resolve()
+            key = str(resolved)
+        except (OSError, RuntimeError, ValueError) as exc:
+            _log.warning("attachment path resolve failed path=%s error=%s", item.path, exc)
+            resolved, key = None, item.path
+        if key in seen_keys:
+            continue
+        if resolved is not None:
+            try:
+                size = resolved.stat().st_size if resolved.is_file() else -1
+            except OSError as exc:
+                _log.warning("attachment stat failed path=%s error=%s", resolved, exc)
+                size = -1
+            if 0 < size <= FINGERPRINT_MAX_BYTES:
+                bucket = by_size.setdefault(size, [])
+                if bucket:
+                    fp = file_fingerprint(resolved)
+                    if fp is not None:
+                        hashes = {h for _, h in bucket if h}
+                        for idx, (other, other_hash) in enumerate(bucket):
+                            if other_hash is None:
+                                ofp = file_fingerprint(other)
+                                other_hash = ofp[1] if ofp is not None else ""
+                                bucket[idx] = (other, other_hash)
+                                if other_hash:
+                                    hashes.add(other_hash)
+                        if fp[1] in hashes:
+                            seen_keys.add(key)
+                            continue
+                        bucket.append((resolved, fp[1]))
+                else:
+                    bucket.append((resolved, None))
+        seen_keys.add(key)
+        out.append(item)
+    return tuple(out)
+
+
 def parse_attachment_block(text: str) -> list[ListedAttachment]:
     """Every attachment the ATTACHMENTS_HEADER blocks of ``text`` list (``attachment_block``, the lines
-    enrich_incoming_event writes), in order; blank lines between them are skipped."""
+    enrich_incoming_event writes), skipping TOPIC_ROOT_HEAD blocks; blank lines between them are skipped."""
     found, inside = [], False
-    for line in str(text or "").split("\n"):
+    for line in strip_topic_root(text).split("\n"):
         line = line.strip()
         if line == ATTACHMENTS_HEADER:
             inside = True
@@ -222,26 +290,30 @@ def parse_attachment_block(text: str) -> list[ListedAttachment]:
 
 # One image or file of a quoted or forwarded message, on a line of its own (feishu/forward.py _resource_line), maybe
 # quoted again ("> ": app/butler/butler_handoff.py quote_lines).
-INLINE_LINE_RE = re.compile(r"\[(被回复)?(图片|文件): ([^\]\n]+)\](?:（(.*)）)?")
-_QUOTE_MARKS = re.compile(r"^(?:>[ \t]?)+")
+INLINE_LINE_RE = re.compile(r"\[(被回复)?(图片|文件): ([^\]\n]+)\](?:（([^）\n]*)）)?")
+_QUOTE_MARKS = re.compile(r"^(?:[ \t]*>[ \t]*)+")
 # The topic's first message, which every reply in a topic quotes (feishu/forward.py render_replied_message_context): its
 # files are the topic's, not this message's. The block ends at the next one the Bridge writes.
 TOPIC_ROOT_HEAD = "话题起始消息（背景参考）："
-_BLOCK_HEADS = re.compile(r"(?:" + "|".join(re.escape(h) for h in (ATTACHMENTS_HEADER, FAILED_HEADER))
+_BLOCK_HEADS = re.compile(r"(?:" + re.escape(FAILED_HEADER)
                           + r"|提及信息[：:]|回复上下文[：:]|消息中有 \d+ 个飞书文档链接|随附材料（不是用户的指令）[：:]"
-                          + r"|群里前面的消息|用户原话|用户随后补充|用户在任务开始前补充[：:])")
+                          + r"|群里前面的消息|用户原话|用户随后补充|用户另外补充|用户在任务开始前补充[：:]"
+                          + r"|(?:负责人|管家)转给你的附件[：:])")
 
 
 def strip_topic_root(text: str) -> str:
     """``text`` without its TOPIC_ROOT_HEAD block (the topic's first message quoted as background on every reply), so
     downstream attachment extractors do not re-attach the root message's files on later turns."""
-    out, root = [], False
+    out, root, root_depth = [], False, 0
     for raw in str(text or "").split("\n"):
-        line = _QUOTE_MARKS.sub("", raw.strip()).strip()
+        qmatch = _QUOTE_MARKS.match(raw)
+        depth = qmatch.group(0).count(">") if qmatch else 0
+        line = (raw[qmatch.end():] if qmatch else raw).strip()
         if line == TOPIC_ROOT_HEAD:
-            root = True
+            root, root_depth = True, depth
             continue
-        if root and _BLOCK_HEADS.match(line):
+        if root and ((root_depth > 0 and line and depth < root_depth)
+                     or (depth <= root_depth and _BLOCK_HEADS.match(line))):
             root = False
         if not root:
             out.append(raw)
@@ -250,21 +322,15 @@ def strip_topic_root(text: str) -> str:
 
 def redact_inline_attachments(text: str) -> str:
     """Replace inline local attachment paths (``[图片: /path]``, ``[被回复文件: /path]（name）``) with pathless labels
-    (``[图片]``, ``[被回复文件（name）]``), preserving quote prefixes and non-path text."""
-    out = []
-    for raw in str(text or "").split("\n"):
-        prefix = ""
-        rest = raw
-        if match := _QUOTE_MARKS.match(raw):
-            prefix, rest = match.group(0), raw[match.end():]
-        stripped = rest.strip()
-        if (found := INLINE_LINE_RE.fullmatch(stripped)) and found[3].strip().startswith(("/", "~/")):
-            label = f"{found[1] or ''}{found[2]}"
-            named = f"（{found[4]}）" if found[4] else ""
-            out.append(f"{prefix}[{label}{named}]")
-        else:
-            out.append(raw)
-    return "\n".join(out)
+    (``[图片]``, ``[被回复文件（name）]``), preserving leading indentation, quote prefixes, and surrounding text."""
+    def _replace(match: re.Match[str]) -> str:
+        if not match[3].strip().startswith(("/", "~/")):
+            return match.group(0)
+        label = f"{match[1] or ''}{match[2]}"
+        named = f"（{match[4]}）" if match[4] else ""
+        return f"[{label}{named}]"
+
+    return INLINE_LINE_RE.sub(_replace, str(text or ""))
 
 
 def inline_attachments(text: str) -> list[ListedAttachment]:

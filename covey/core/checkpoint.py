@@ -559,11 +559,12 @@ def checkpoint_note(checkpoint: Path, previous: dict | None = None, *, shown: st
     """This turn's checkpoint file and, when continuing, the previous status to verify. ``shown``: the path to name when
     the file the model writes is not ``checkpoint`` (a task on a device writes its copy; the hub's is ``checkpoint``)."""
     if previous:
-        # The answers are in the message already, and "delivery":"unconfirmed" there reads as
-        # though they never arrived.
-        previous = {k: v for k, v in previous.items() if k != "saved_user_answers"}
+        # The answers are in the message already ("delivery":"unconfirmed" reads as unarrived), and show_images only
+        # belongs to the turn that posted it (leaving it in invites the resumed turn to copy and re-send old images).
+        omit = ("saved_user_answers", "show_images")
+        previous = {k: v for k, v in previous.items() if k not in omit}
         if isinstance(previous.get("checkpoint"), dict):
-            previous["checkpoint"] = {k: v for k, v in previous["checkpoint"].items() if k != "saved_user_answers"}
+            previous["checkpoint"] = {k: v for k, v in previous["checkpoint"].items() if k not in omit}
     # What the dead turn's subagents delivered is a block of its own (``subagents_note``), not JSON in the status.
     delivered = (previous or {}).get("subagents")
     previous = {k: v for k, v in previous.items() if k != "subagents"} if previous else previous

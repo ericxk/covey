@@ -160,6 +160,21 @@ class NoteTest(unittest.TestCase):
             self.assertEqual(subagents_note(odd), "", odd)
         self.assertEqual(checkpoint_note(Path("/c.json")), "本任务检查点文件：/c.json")
 
+    def test_checkpoint_note_strips_show_images_top_level_and_nested(self):
+        note = checkpoint_note(
+            Path("/c.json"),
+            {
+                "phase": "继续排查",
+                "show_images": [{"path": "/abs/qr.png", "urgent": True}],
+                "saved_user_answers": {"q1": "A"},
+                "checkpoint": {"phase": "继续排查", "show_images": [{"path": "/abs/nested.png"}]},
+            },
+        )
+        self.assertIn("继续排查", note)
+        self.assertNotIn("show_images", note)
+        self.assertNotIn("qr.png", note)
+        self.assertNotIn("nested.png", note)
+
     def test_the_checkpoint_rule_says_to_note_what_a_subagent_returns(self):
         self.assertIn("子 Agent 返回后记一句它的结论", CHECKPOINT_RULES)
         self.assertIn("登记进 artifacts", CHECKPOINT_RULES)
