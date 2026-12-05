@@ -213,7 +213,7 @@ const HaltCard: React.FC<{ p: SnapshotProject }> = ({ p }) => {
   );
 };
 
-/** 话题行 topic_row（在做，含排队与在跑的专项负责人）：状态点、头像、标题和一行“现在”，右边预计、步骤格和步数 */
+/** 话题行 topic_row（在做，含排队与在跑、排队或等你的专项负责人）：状态点、头像、标题和一行“现在”，右边预计、步骤格和步数 */
 const RunRow: React.FC<{ t: SnapshotTopic; p?: SnapshotProject }> = ({ t, p }) => {
   const nav = useNavigate();
   const qc = useQueryClient();
@@ -224,7 +224,8 @@ const RunRow: React.FC<{ t: SnapshotTopic; p?: SnapshotProject }> = ({ t, p }) =
   const prog = t.progress;
   const total: number = prog?.plan_total ?? r?.plan_total ?? 0;
   const done: number = prog?.plan_total ? (prog.plan_done ?? 0) : (r?.plan_done ?? 0);
-  const phase: string = prog?.phase || r?.plan_doing || (v.queued ? STATES.queued.word : STATES.running.word);
+  // 等你的负责人也排在在做里（专项照样在推进），这一行照实写“等你”
+  const phase: string = v.waiting ? STATES.waiting.word : prog?.phase || r?.plan_doing || (v.queued ? STATES.queued.word : STATES.running.word);
   // 本地缓存里的“多久没有动静，可能卡住了”是按上次关页时的数据对比当前时钟算出来的，线上快照到达前不提示卡住
   const pn = progressNote(prog, now);
   const note: string = live || !pn.stuck ? pn.text : '';
@@ -341,7 +342,7 @@ const Board: React.FC = () => {
     // 要你处理：和侧栏角标、手机标签栏同一个算法（projectData.ts asks -> topicSelectors）
     const found: Asks = asks(snap, now, tidy);
     const a: Asks = live ? found : { ...found, stuck: [] };
-    // 在做（含排队与在跑/排队的专项负责人）与有结果没看（排除停住未读）统一经 topicSelectors 派生
+    // 在做（含排队，以及在跑、排队或等你的专项负责人）与有结果没看（排除停住未读）统一经 topicSelectors 派生
     const running: SnapshotTopic[] = selectRunningTopics(snap, { qKeys, now, live });
     const unread: SnapshotTopic[] = selectUnreadResults(snap, { qKeys, now, live });
     return {

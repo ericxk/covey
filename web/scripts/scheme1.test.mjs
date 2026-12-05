@@ -1260,14 +1260,14 @@ test('桌面侧栏只看活跃与分组计数纳入有待答或运行中的专�
   const leadIdle = mk('lead-p4', { kind: 'lead', number: 0, state: '空闲', tone: 'idle' });
   const qKeys = new Set(['lead-p2']);
 
-  assert.deepEqual(SG.leadActivity(leadWait, qKeys), { waiting: true, running: false, live: true });
-  assert.deepEqual(SG.leadActivity(leadWaitByQ, qKeys), { waiting: true, running: false, live: true });
+  assert.deepEqual(SG.leadActivity(leadWait, qKeys), { waiting: true, running: true, live: true });
+  assert.deepEqual(SG.leadActivity(leadWaitByQ, qKeys), { waiting: true, running: true, live: true });
   assert.deepEqual(SG.leadActivity(leadRun, qKeys), { waiting: false, running: true, live: true });
   assert.deepEqual(SG.leadActivity(leadIdle, qKeys), { waiting: false, running: false, live: false });
 
   // 专项下无活跃子话题，仅负责人有待答问题：分组 waiting 必须计 1、leadLive 为真
   const c1 = SG.projectGroupCounts([mk('t1')], leadWait, new Set(), qKeys);
-  assert.deepEqual(c1, { waiting: 1, stopped: 0, stuck: 0, running: 0, leadWaiting: true, leadRunning: false, leadLive: true });
+  assert.deepEqual(c1, { waiting: 1, stopped: 0, stuck: 0, running: 1, leadWaiting: true, leadRunning: true, leadLive: true });
   // 负责人运行中 + 子话题在跑：running 合并计 2；普通卡住话题独立计 stuck，不混入 running
   const c2 = SG.projectGroupCounts(
     [mk('t2', { state: '在做', tone: 'running' }), mk('t3', { state: '可能卡住', tone: 'stuck' })],

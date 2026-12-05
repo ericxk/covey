@@ -142,7 +142,8 @@ export function selectProjectStatus(p: Pick<SnapshotProject, 'status'> & { statu
   return resolveProjectStatus(p);
 }
 
-/** 专项负责人或管家的活跃态（等待、在做含排队、活跃、展示态） */
+/** 专项负责人或管家的活跃态（等待、在做含排队、活跃、展示态）。
+ *  负责人等你时专项照样在推进：waiting 和 running 同时为真，既算要你处理也算在做（docs/web.md「统一派生视图」）；管家等你只算 waiting */
 export interface RoleActivity {
   waiting: boolean;
   running: boolean;
@@ -160,7 +161,7 @@ export function selectRoleActivity(
   }
   const v: SelectedTopicView = selectTopicView(roleTopic, opts);
   const waiting: boolean = v.waiting;
-  const running: boolean = !waiting && v.doing;
+  const running: boolean = isLeadTopic(roleTopic) ? waiting || v.doing : !waiting && v.doing;
   return {
     waiting,
     running,
@@ -170,7 +171,7 @@ export function selectRoleActivity(
   };
 }
 
-/** 全站「在做」列表：含普通话题（running / queued / 缓存态 stuck）以及在跑或排队的专项负责人，排除管家、等你与停住 */
+/** 全站「在做」列表：含普通话题（running / queued / 缓存态 stuck）以及在跑、排队或等你的专项负责人；排除管家、停住和等你的普通话题 */
 export function selectRunningTopics(
   snap: Pick<SnapshotResponse, 'topics' | 'questions'>,
   opts: TopicSelectOptions = {},
@@ -181,7 +182,8 @@ export function selectRunningTopics(
   for (const t of snap.topics) {
     if (t.kind === 'butler') continue;
     const v: SelectedTopicView = selectTopicView(t, merged);
-    if (!v.waiting && !v.stopped && v.doing) list.push(t);
+    if (v.stopped) continue;
+    if (v.waiting ? isLeadTopic(t) : v.doing) list.push(t);
   }
   return list.sort((a: SnapshotTopic, b: SnapshotTopic) => {
     const ka: number = a.kind === 'lead' ? 1 : 0;

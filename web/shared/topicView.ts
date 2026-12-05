@@ -199,8 +199,11 @@ export function countProjectTopics(
     if (kind === 'topic') topics += 1;
     const hasOpen: boolean = Boolean(item.key && openQuestionKeys?.has(item.key));
     const v: DerivedTopicView = resolveTopicView(item, { hasOpenQuestion: hasOpen });
-    if (v.tone === 'waiting') waiting += 1;
-    else if (v.group === 'running') running += 1;
+    if (v.tone === 'waiting') {
+      waiting += 1;
+      // 负责人等你时专项照样在推进：同时计入在做（和前端 selectRoleActivity 同一口径）
+      if (kind === 'lead') running += 1;
+    } else if (v.group === 'running') running += 1;
   }
   return { topics, waiting, running };
 }

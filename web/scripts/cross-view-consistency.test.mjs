@@ -163,15 +163,15 @@ for (const mode of [
     const runningLive = selectRunningTopics(snap, { qKeys, now: NOW, live: true });
     assert.deepEqual(
       runningLive.map((t) => t.key).sort(),
-      ['lead_queue', 'lead_run', 't_queue', 't_run'],
-      '排队普通话题与在跑/排队负责人必须全部计入全站「在做」',
+      ['lead_queue', 'lead_run', 'lead_wait', 't_queue', 't_run'],
+      '排队普通话题与在跑、排队、等你的负责人必须全部计入全站「在做」',
     );
 
     // 缓存态 live=false：stuck 折回在做，不误报卡住
     const runningCache = selectRunningTopics(snap, { qKeys, now: NOW, live: false });
     assert.deepEqual(
       runningCache.map((t) => t.key).sort(),
-      ['lead_queue', 'lead_run', 't_queue', 't_run', 't_stuck'],
+      ['lead_queue', 'lead_run', 'lead_wait', 't_queue', 't_run', 't_stuck'],
     );
 
     const unread = selectUnreadResults(snap, { qKeys, now: NOW, live: true });
@@ -207,8 +207,15 @@ for (const mode of [
     // 单独断言四个负责人专项：在跑、排队、等你都算 live，空闲不算
     assert.deepEqual(leadActivity(snap.topics.find((t) => t.key === 'lead_run'), qKeys), { waiting: false, running: true, live: true });
     assert.deepEqual(leadActivity(snap.topics.find((t) => t.key === 'lead_queue'), qKeys), { waiting: false, running: true, live: true });
-    assert.deepEqual(leadActivity(snap.topics.find((t) => t.key === 'lead_wait'), qKeys), { waiting: true, running: false, live: true });
+    assert.deepEqual(leadActivity(snap.topics.find((t) => t.key === 'lead_wait'), qKeys), { waiting: true, running: true, live: true });
     assert.deepEqual(leadActivity(snap.topics.find((t) => t.key === 'lead_idle'), qKeys), { waiting: false, running: false, live: false });
+    // 负责人等你同时计入在做：看板在做列表、侧栏专项分组和服务端专项计数三处一致
+    const runningKeys = selectRunningTopics(snap, { qKeys, now: NOW }).map((t) => t.key);
+    assert.ok(runningKeys.includes('lead_wait'), '等你的负责人在看板在做列表里');
+    assert.ok(!runningKeys.includes('t_wait'), '等你的普通话题不进在做');
+    const leadWaitCounts = countProjectTopics(snap.topics, 'p_lead_wait', qKeys);
+    assert.equal(leadWaitCounts.waiting, 1, '负责人等你计入专项等你数');
+    assert.equal(leadWaitCounts.running, 1, '负责人等你也计入专项在做数');
 
     // 3. 侧栏「只看活跃」与专项页同口径（含排队与 3 个活跃负责人）
     const normalTopics = snap.topics.filter((t) => t.kind === 'topic');
