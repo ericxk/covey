@@ -3,7 +3,7 @@ import { Link, Navigate, useLocation, useParams } from 'react-router-dom';
 import { FolderOpen, Play, Plus, X } from 'lucide-react';
 import type { SnapshotProject, SnapshotTopic } from '@shared/api.interface';
 import { useIsDesktop, useIsWide } from '@client/src/hooks/use-breakpoint';
-import { newOpId, useReport, useSettings, useSnapshot, useSnapshotLive } from '@client/src/hooks/use-workbench';
+import { newOpId, useReport, useSettings, useSnapshot, useSnapshotTier, type SnapshotTier } from '@client/src/hooks/use-workbench';
 import { dayKey, shortWhen } from './format';
 import { Conversation } from './Conversation';
 import { SessionChip } from './SessionChip';
@@ -22,7 +22,7 @@ import { openAvatarPicker } from './ProjectAvatarPicker';
 import { RENAME_MS } from '@client/src/data/topicRename';
 import './recover.css';
 import './mproj.css';
-import { byUpdated, isRunning, isWaiting, toneOf } from './lib';
+import { bootSafeTone, byUpdated, isRunning, isWaiting, toneOf } from './lib';
 import { listTone } from './topicText';
 import './projects.css';
 import './projectmenu.css';
@@ -69,7 +69,7 @@ const HaltBar: React.FC<{ p: SnapshotProject }> = ({ p }) => {
 };
 
 /** 还没有负责人那一路时，退回 v1：话题列表 + 选中话题的对话 */
-const Fallback: React.FC<{ topics: SnapshotTopic[]; sel: string | undefined; desktop: boolean }> = ({ topics, sel, desktop }) => {
+const Fallback: React.FC<{ topics: SnapshotTopic[]; sel: string | undefined; desktop: boolean; live: boolean }> = ({ topics, sel, desktop, live }) => {
   const list: SnapshotTopic[] = [...topics].sort(byUpdated);
   const cur: SnapshotTopic | undefined = list.find((t: SnapshotTopic) => t.key === sel) ?? list.find(isWaiting) ?? list.find(isRunning) ?? list[0];
   const listEl = (
@@ -77,7 +77,7 @@ const Fallback: React.FC<{ topics: SnapshotTopic[]; sel: string | undefined; des
       <div className="rps">
         {list.map((t: SnapshotTopic) => (
           <Link key={t.key} to={`/topics/${encodeURIComponent(t.key)}`} className={`row${cur?.key === t.key && desktop ? ' on' : ''}`}>
-            <i className={`dot tone-${toneOf(t)}`} /><TopicBadge number={t.number} /><span className="t">{t.title}</span>
+            <i className={`dot tone-${bootSafeTone(toneOf(t), live)}`} /><TopicBadge number={t.number} /><span className="t">{t.title}</span>
           </Link>
         ))}
         {!list.length ? <p className="t3 a-pempty">这个专项还没有话题。</p> : null}
@@ -120,7 +120,8 @@ const ProjectPage: React.FC = () => {
   const [drawerOpen, setDrawerOpen] = useState<boolean>(false);
   const [renaming, setRenaming] = useState<boolean>(false);
   const { data: snap } = useSnapshot();
-  const live: boolean = useSnapshotLive();
+  const tier: SnapshotTier = useSnapshotTier();
+  const live: boolean = tier === 'live';
   const launchCfg = useSettings().data?.data?.launch;
   const canProjectNew: boolean = Boolean(launchCfg && launchCfg.supports_project);
   const projectRenames = useProjectRenameIntents();
@@ -174,7 +175,10 @@ const ProjectPage: React.FC = () => {
   const view: View = asked === 'rail' && ((desktop && wide) || !lead) ? 'chat' : asked;
   const halted: boolean = isHalted(p);
   const m: ProjectMetrics = metrics(rep, p, topics);
-  const { tone: pillTone, text: pillText } = projectPill(p, topics.map(listTone), lead);
+  const pillLead: SnapshotTopic | undefined = lead && !live && toneOf(lead) === 'stuck'
+    ? { ...lead, tone: 'running', state: '在做' }
+    : lead;
+  const { tone: pillTone, text: pillText } = projectPill(p, topics.map((x: SnapshotTopic) => bootSafeTone(listTone(x), live)), pillLead);
   const started: string = m.startedAt ? `${dayKey(m.startedAt) === dayKey(Date.now() / 1000) ? '今天 ' : ''}${shortWhen(m.startedAt)} 起` : '';
   const selTopic: string | undefined = rest.startsWith('/t/') ? decodeURIComponent(rest.slice(3)) : undefined;
   const canEditAvatar: boolean = canProjectAvatar && p.status !== '已取消';
@@ -203,7 +207,7 @@ const ProjectPage: React.FC = () => {
     <>
       <Head
         title={<ProjectTitleEdit p={p} editing={renaming} onEditingChange={setRenaming} tapToEdit={desktop} />}
-        sub={<>{p.goal ? `目标：${projectNote(p)}` : projectNote(p)}</>}
+        sub={<>{!live ? '正在同步 · ' : ''}{p.goal ? `目标：${projectNote(p)}` : projectNote(p)}</>}
         badge={<Pill tone={pillTone} text={pillText} big />}
         tags={avatarTag}
         back={desktop ? undefined : '/projects'}
@@ -293,7 +297,7 @@ const ProjectPage: React.FC = () => {
             ) : null}
           </>
         ) : (
-          <Fallback topics={topics} sel={selTopic} desktop={desktop} />
+          <Fallback topics={topics} sel={selTopic} desktop={desktop} live={live} />
         )}
       </div>
     </>

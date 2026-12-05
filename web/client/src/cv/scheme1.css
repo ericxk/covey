@@ -839,6 +839,21 @@
   cursor: default;
 }
 
+.cv .wt-sync {
+  flex: none;
+  height: 22px;
+  margin-bottom: 8px;
+  padding: 0 8px;
+  border-radius: 999px;
+  background: var(--s2);
+  color: var(--t3);
+  font-size: 11px;
+  line-height: 22px;
+  display: inline-flex;
+  align-items: center;
+  white-space: nowrap;
+}
+
 .cv .wt-kbd-hint.on {
   background: var(--accent-bg);
   border-color: color-mix(in srgb, var(--a1) 45%, var(--line2));
@@ -3502,6 +3517,20 @@
   align-items: center;
   gap: 6px;
   min-width: 0;
+}
+
+.cv .wf-trunc-acts {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+
+.cv .ps-trunc-btn svg {
+  width: 12px;
+  height: 12px;
+  flex: none;
 }
 
 .cv .ps-trunc-btn {

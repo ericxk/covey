@@ -104,6 +104,31 @@ class StabilityRulesTest(unittest.TestCase):
         self.assertTrue({"topic", "running", "hall", "lead"} <= set(web_shots.STABLE_PAGES))
         self.assertTrue(set(web_shots.PHONE_FIRST) <= set(web_shots.STABLE_PAGES))
 
+    def test_console_errors_and_narrow_viewport_fail_stability(self):
+        looks = steady()
+        looks["narrow"] = {"board": look(), "hall": look()}
+        self.assertEqual(web_shots.stability_problems(looks), [])
+        looks["narrow"]["hall"]["console_errors"] = ["TypeError: demo boom"]
+        problems = web_shots.stability_problems(looks)
+        self.assertEqual(len(problems), 1)
+        self.assertIn("控制台有 1 条报错", problems[0])
+
+    def test_scale_fixture_matches_target_cardinality(self):
+        items = web_shots.demo_scale_items(1_796_000_000.0)
+        projects = [it for it in items if it["type"] == "project"]
+        topics = [it for it in items if it["type"] == "topic" and it["data"].get("kind") == "topic"]
+        butler_turns = [it for it in items if it["type"] == "turn" and it["data"].get("topic_key") != web_shots.SCALE_RUNNING_ID
+                        and not it["data"].get("topic_key", "").startswith("sc")]
+        running_turns = [it for it in items if it["type"] == "turn" and it["data"].get("topic_key") == web_shots.SCALE_RUNNING_ID
+                         and it["data"].get("role") == "agent"]
+        self.assertEqual(len(projects), web_shots.SCALE_COUNTS["projects"] - 1)
+        self.assertEqual(len(topics), web_shots.SCALE_COUNTS["topics"] - 6)
+        self.assertEqual(len(butler_turns), web_shots.SCALE_COUNTS["butler_turns"])
+        self.assertEqual(len(running_turns), 1)
+        self.assertEqual(running_turns[0]["data"]["total_steps"], web_shots.SCALE_COUNTS["running_steps"])
+        self.assertEqual(set(web_shots.SCALE_SIZES), {"desktop", "narrow", "phone"})
+        self.assertEqual(set(web_shots.SCALE_SWITCHES), {"desktop", "narrow", "phone"})
+
 
 class RouteSpy:
     """A Playwright route as static_router sees it: the request's URL, and what was done with it."""

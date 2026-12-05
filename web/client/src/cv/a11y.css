@@ -49,7 +49,8 @@
   .cv .feed-older-btn{min-height:44px}
 }
 
-/* 断网、连不上网页服务时页面顶上的一条（OfflineBar.tsx）：不挡操作，浮在主栏上沿 */
+/* 断网、连不上网页服务或冷启缓存同步时页面顶上的一条（OfflineBar.tsx）：不挡操作、零 CLS，浮在主栏上沿 */
 .cv .cv-offline{position:absolute;top:8px;left:50%;transform:translateX(-50%);z-index:40;display:flex;align-items:center;gap:6px;max-width:calc(100% - 24px);
   padding:6px 12px;border-radius:8px;background:var(--s3);border:1px solid var(--line2);color:var(--t1);font-size:13px;line-height:20px;pointer-events:none}
 .cv .cv-offline svg{flex:none;color:var(--t3)}
+.cv .cv-offline.cv-syncing{color:var(--t2);font-size:12px;padding:4px 10px}

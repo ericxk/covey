@@ -51,7 +51,7 @@ test('在做时收不了补充：明说会排到下一轮；能补充、没在�
 test('对话页接线：输入框的占位和提示走 steerQueues；名字不再按正则猜', () => {
   const conv = read('client/src/cv/Conversation.tsx');
   assert.match(conv, /steerQueues\(topic, running\)/u);
-  assert.match(conv, /hint=\{queued\?\.hint\}/u);
+  assert.match(conv, /hint=\{queued\?\.hint(?:\s*\?\?[^}]+)?\}/u);
   assert.match(conv, /harnessTitle\(topic\)/u);
   assert.match(read('client/src/cv/TopicPage.tsx'), /harnessTitle\(t\)/u);
   for (const file of ['client/src/cv/Conversation.tsx', 'client/src/cv/TopicPage.tsx', 'client/src/cv/turnBits.tsx']) {

@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { AlertTriangle, Check, ChevronDown, Clock, Loader2 } from 'lucide-react';
 import type { PlanItem, SnapshotProject, SnapshotTopic, StepView, TopicProgress, TurnFailure, TurnView } from '@shared/api.interface';
-import { useSnapshot, useTurns } from '@client/src/hooks/use-workbench';
+import { useSnapshot, useSnapshotLive, useTurns } from '@client/src/hooks/use-workbench';
 import { DismissButton, RecoverActions, useBoardOn } from './RecoverBits';
 import { DraftLines, LaterLine } from './LaterBits';
 import { Dot, useTick } from './ui';
@@ -13,7 +13,7 @@ import { TopicMemory } from './MemoryPanel';
 import { RAIL_TABS, RAIL_TAB_KEY, changes, deliverables, readTab, tabCount, type ChangeRow, type Deliverable, type FileVersion, type RailTab } from './railTabs';
 import { MemoryList, useV43TopicEntries } from './MemoryList';
 import {
-  FALLBACK_FAILURE, ago, askBand, etaText, firstParagraph, firstSentence, groupRounds, isHelperTurn, lastAgent, lastDoneAgent, listTone, progressNote, splitTitle, stopPressing, topicGoal, type Round,
+  FALLBACK_FAILURE, ago, askBand, etaText, firstParagraph, firstSentence, groupRounds, isHelperTurn, lastAgent, lastDoneAgent, listTone, liveProgressNote, splitTitle, stopPressing, topicGoal, type Round,
 } from './topicText';
 import { topicAllows } from './groups';
 import { scrollBehavior } from './scrollMotion';
@@ -89,7 +89,9 @@ export const SegBar: React.FC<{ done: number; total: number; state: SegState; cl
  * compact：用户往下滚时收成一行（状态 + 现在到哪），点开再展开 */
 export const TopicOverview: React.FC<{ topicKey: string; mobile?: boolean; compact?: boolean; onExpand?: () => void }> = ({ topicKey, mobile, compact, onExpand }) => {
   const v: ProgressView = useProgressView(topicKey);
+  const { data: snap } = useSnapshot();
   const { data } = useTurns(topicKey);
+  const snapLive: boolean = useSnapshotLive();
   const now: number = useTick(30000);
   const board: boolean = useBoardOn();
   // 电脑外壳的页头右上角已经有“去回答”（U33）：总览卡不再放第二个（T1253，一屏一个重点）；手机页头没有，照旧放
@@ -102,7 +104,9 @@ export const TopicOverview: React.FC<{ topicKey: string; mobile?: boolean; compa
   const doneT: TurnView | undefined = lastDoneAgent(v.turns);
   const doneRound: Round | undefined = doneT ? v.rounds.find((r: Round) => r.agent === doneT) : undefined;
   const concl: string = doneT ? firstParagraph(doneT.body, 220) : '';
-  const question = data?.question ?? null;
+  // 轮次尚未返回前先回退快照里的待答问题，首帧即锁定结论带与按钮高度，避免轮次到达时顶动下方对话
+  const snapAsk = snap?.questions.find((q) => q.topic_key === topicKey && q.state === 'open') ?? null;
+  const question = data ? (data.question ?? null) : snapAsk;
   const lastRound: Round | undefined = v.rounds.filter((r: Round) => !r.event).slice(-1)[0];
   // 停住的还在看板上（要你处理）才是“等你的事”；看板不列了，就只说原因和能做什么（T550 P1-4）
   const pressing: boolean = v.pressing;
@@ -112,8 +116,8 @@ export const TopicOverview: React.FC<{ topicKey: string; mobile?: boolean; compa
   let where: React.ReactNode = null;
   const stepPill: React.ReactNode = v.total > 0 ? <span className="a-step">步骤 {v.done}/{v.total}</span> : null;
   const eta: string = etaText(p?.eta_seconds);
-  // 在等命令、这步比平均慢、可能卡住（slow_step、command，同飞书任务卡的状态行）
-  const note = v.live ? progressNote(p, now) : { text: '', stuck: false };
+  // 在等命令、这步比平均慢、可能卡住（仅 live 快照态计算时间类告警，boot 缓存态不亮假警报）
+  const note = v.live ? liveProgressNote(p, now, snapLive) : { text: '', stuck: false };
   if (p?.phase || p?.last_activity || note.text) {
     const showPhase: boolean = !!p?.phase && !isNowHead;
     const hasSub: boolean = !!(stepPill || eta || p?.last_activity || note.text);
@@ -277,27 +281,26 @@ export const TopicOverview: React.FC<{ topicKey: string; mobile?: boolean; compa
   );
 };
 
-/** 手机：右栏变成总览下面的一条分段线；话题有记忆时（v31）下面一块“这个话题的记忆” */
+/** 手机：右栏变成总览下面的一条分段线（同步来自快照，避免异步记忆回填把对话整块顶下去导致首屏位移） */
 export const MobileProgress: React.FC<{ topicKey: string }> = ({ topicKey }) => {
   const v: ProgressView = useProgressView(topicKey);
+  if (v.total <= 0) return null;
+  return <SegBar done={v.done} total={v.total} state={segState(v)} className="a-mprog" />;
+};
+
+/** 手机与窄屏的话题记忆块：放在对话流末尾渲染，异步加载完成时不会推动上方已绘制的消息产生布局位移 */
+export const MobileTopicMemory: React.FC<{ topicKey: string }> = ({ topicKey }) => {
   const { data } = useTurns(topicKey);
-  // 话题记忆不挤在进话题的第一帧（看板“去回答”点下去那一帧，T1081 二期）：下一帧再取再画
   const [later, setLater] = useState<boolean>(false);
   useEffect(() => {
     const id: number = window.requestAnimationFrame(() => setLater(true));
     return () => window.cancelAnimationFrame(id);
   }, []);
   const v43 = useV43TopicEntries(topicKey, later);
-  const mem = Array.isArray(v43)
-    ? (v43.length ? <div className="a-mobmem"><MemoryList entries={v43} scope="topics" /></div> : null)
-    : data?.memory?.length ? <div className="a-mobmem"><TopicMemory topicKey={topicKey} items={data.memory} /></div> : null;
-  if (v.total <= 0) return mem;
-  return (
-    <>
-      <SegBar done={v.done} total={v.total} state={segState(v)} className="a-mprog" />
-      {mem}
-    </>
-  );
+  if (Array.isArray(v43)) {
+    return v43.length ? <div className="a-mobmem"><MemoryList entries={v43} scope="topics" /></div> : null;
+  }
+  return data?.memory?.length ? <div className="a-mobmem"><TopicMemory topicKey={topicKey} items={data.memory} /></div> : null;
 };
 
 /** 右栏只放进度：步骤清单、预计还要多久，加所在专项（“最近动静”和时间线重复，夜航 v2 去掉） */
@@ -342,6 +345,7 @@ const ChangesPanel: React.FC<{ rows: ChangeRow[] }> = ({ rows }) =>
 export const ProgressRail: React.FC<{ topicKey: string }> = ({ topicKey }) => {
   const v: ProgressView = useProgressView(topicKey);
   const { data: snap } = useSnapshot();
+  const snapLive: boolean = useSnapshotLive();
   const { data } = useTurns(topicKey);
   const v43 = useV43TopicEntries(topicKey);
   const now: number = useTick(v.live ? 1000 : 30000);
@@ -349,8 +353,8 @@ export const ProgressRail: React.FC<{ topicKey: string }> = ({ topicKey }) => {
   const p: TopicProgress | undefined = v.progress;
   const project: SnapshotProject | undefined = snap?.projects.find((x: SnapshotProject) => x.key === t?.project_key);
   const eta: string = etaText(p?.eta_seconds);
-  // 进度说明：可能卡住时说它多久没动静（阈值是 Covey 的设置，不写死 30 分钟）；在等命令、这步比平均慢也说一句
-  const note = v.live ? progressNote(p, now) : { text: '', stuck: false };
+  // 进度说明：可能卡住、在等命令、这步比平均慢只在 live 态计算，boot 缓存态不亮假警报
+  const note = v.live ? liveProgressNote(p, now, snapLive) : { text: '', stuck: false };
   const stuck: boolean = note.stuck;
   const turns: TurnView[] = useMemo(() => data?.turns ?? [], [data?.turns]);
   const files: Deliverable[] = useMemo(() => deliverables(turns), [turns]);

@@ -120,3 +120,26 @@ test('自定义时间输入前端预检与后端契约对齐（早晚汇总、�
   assert.equal(validateTimeInput('auto_upgrade', ''), '');
   assert.notEqual(validateTimeInput('auto_upgrade', '05:99'), '');
 });
+
+test('静态能力位驱动左栏：冷启 loading 期与异步接口加载后菜单结构完全不变，不插队、不改名', () => {
+  const settingsData = {
+    ops: ['memory_edit', 'quota_refresh', 'upgrade', 'schedule_save'],
+    about: {
+      host: 'dev', harnesses: [], down: [], groups: [], extensions: [], state_dir: '',
+      features: [{ name: '记忆', group: '', good: '', on: true, line: '', switch: '' }],
+    },
+  };
+  const loadingFlags = N.resolveStaticNavFlags(settingsData, 'loading');
+  const loadedFlags = N.resolveStaticNavFlags(settingsData, 'v43');
+  assert.deepEqual(loadingFlags, { memory: true, quota: true, upgrade: true, schedules: true });
+  assert.deepEqual(loadedFlags, loadingFlags);
+
+  // about 明确关闭记忆或异步返回 off 时不显示记忆项
+  const memOffData = { ...settingsData, about: { ...settingsData.about, features: [{ name: '记忆', group: '', good: '', on: false, line: '', switch: '' }] } };
+  assert.equal(N.resolveStaticNavFlags(memOffData, 'loading').memory, false);
+  assert.equal(N.resolveStaticNavFlags(settingsData, 'off').memory, false);
+
+  // 无升级与额度能力位时，直接落到“关于”而不先画后删
+  const bareFlags = N.resolveStaticNavFlags({ ops: ['settings'], about: null }, 'loading');
+  assert.deepEqual(bareFlags, { memory: false, quota: false, upgrade: false, schedules: false });
+});

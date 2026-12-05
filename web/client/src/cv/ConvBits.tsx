@@ -12,7 +12,7 @@ import { progressNote, saidLabel, shownText } from './topicText';
 import { Dot, useTick } from './ui';
 import { oneLine, type Mark } from './jumpMarks';
 import { SentImages, withoutImageLine } from './TurnImages';
-import { isPendingInQueueBubbles, pendingMessageId } from './queuedState';
+import { findEchoedTurn, pendingMessageId, visiblePendingItems } from './queuedState';
 import type { Group } from './collab';
 
 /** 标签页现在看得见吗（大厅的已读位置只在看着的时候往前推，T992） */
@@ -41,7 +41,7 @@ export const LivePill: React.FC<{ topic: SnapshotTopic }> = ({ topic }) => {
   const live: boolean = useSnapshotLive();
   const note = progressNote(topic.progress, now);
   const stuck: boolean = live && note.stuck;
-  const text: string = !live && note.stuck ? '' : note.text;
+  const text: string = live || topic.progress?.stopping ? note.text : '';
   return (
     <div className={`livepill${stuck ? ' stuck' : ''}`} role="status">
       <Dot tone={stuck ? 'stuck' : 'running'} />
@@ -64,9 +64,6 @@ export const ContextMeter: React.FC<{ used: number; limit: number }> = ({ used, 
     </span>
   );
 };
-
-/** 认回显时容的钟差：Covey 记下你那一行的时刻和本页发出的时刻不是一台机器的钟 */
-const ECHO_SKEW_MS = 120_000;
 
 /** 刚发出的一句话（T765 F3）：发送中时半透明；写进网页库（POST 成功）就画成正式的样子，旁边写“✓ 已发出”；
  * Covey 回执后写它的回执原话（“已开下一轮”“已作为补充交给在做的任务 #…”），没办成写原因，没办成的可以关掉（opWords.ts bubbleWords） */
@@ -113,20 +110,17 @@ export const PendingList: React.FC<{ topicKey: string; turns: TurnView[]; outbox
     for (const p of pending) {
       // 带附件的那一轮，Covey 在正文后面拼了附件块：比开头；只有附件没有字的，比“这之后来了你的一轮”
       // 补充进在跑的任务时，你那一行排在在跑那一轮前面、占了它原来的 seq（它挪到下一个）：同 seq 的，写下的时刻在发出之后（容两分钟钟差）也算回来了
-      const back: TurnView | undefined = turns.find((t: TurnView) => t.role === 'owner'
-        && (t.seq > p.baseSeq || (t.seq === p.baseSeq && (t.started_at ?? 0) * 1000 >= p.at - ECHO_SKEW_MS))
-        && (p.files?.length ? t.body.trim().startsWith(p.text.trim()) : t.body.trim() === p.text.trim()));
+      const back: TurnView | undefined = findEchoedTurn(p, turns, room);
       const echoed: boolean = !!back;
       // 你那一行回来了：接着画这里的本地图（T933）。Covey 的图没到时不退回“附件：图片 N 张”，到了也不用再取一遍、不闪
       if (back) keepLocalImages(back.key, localImagesOf(p.files));
       const inQueue: boolean = !!queuedJobs?.some((j: QueuedJobView) => j.message_id === pendingMessageId(p.id));
       const row: OutboxView | undefined = outbox.find((o: OutboxView) => o.op_id === p.id);
-      const landed: boolean = room && turns.some((t: TurnView) => t.key === `ob-${p.id}`);
-      if (echoed || landed || inQueue || (row?.state === 'done' && (ageMs(p.at) ?? 0) > 20000)) gone.push(p.id);
+      if (echoed || inQueue || (row?.state === 'done' && (ageMs(p.at) ?? 0) > 20000)) gone.push(p.id);
     }
     if (gone.length) removePending(topicKey, gone);
   }, [pending, turns, outbox, loaded, topicKey, room, queuedJobs]);
-  const visiblePending: Pending[] = pending.filter((p: Pending) => !isPendingInQueueBubbles(p, queueBubbleOn));
+  const visiblePending: Pending[] = visiblePendingItems(pending, { turns, queuedJobs, queueBubbleOn, room });
   return (
     <>
       {loaded && !turns.length && !visiblePending.length && !(queuedJobs?.length) ? <p className="t3" style={{ textAlign: 'center', padding: 24 }}>还没有对话。</p> : null}

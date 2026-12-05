@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { ChevronDown, ChevronRight } from 'lucide-react';
 import type { SnapshotTopic, StepView, TurnAnswer, TurnImage, TurnView } from '@shared/api.interface';
-import { useWebOps } from '@client/src/hooks/use-workbench';
+import { useSnapshotLive, useWebOps } from '@client/src/hooks/use-workbench';
 import { AnswerFoot } from './AnswerFoot';
 import { answerBrief, routeBreaks } from './answerBrief';
 import { ArtifactFold } from './ArtifactFold';
@@ -12,7 +12,7 @@ import { Pill, useTick } from './ui';
 import { canDo } from './webOps';
 import { ctxLimitOk, turnStats } from './lib';
 import { fmtDur, fmtTok, fmtWindow, shortWhen } from './format';
-import { isAnswerBody, progressNote, quotePreview, saidLabel, shownText } from './topicText';
+import { isAnswerBody, liveProgressNote, quotePreview, saidLabel, shownText } from './topicText';
 import { Notes, StartedChips } from './turnBits';
 import { STOPPING_WORD } from './opWords';
 import { SentImages, ShownImages, withoutImageLine, type DrawnImage } from './TurnImages';
@@ -164,6 +164,7 @@ export const AgentTurn = React.memo(function AgentTurn({ turn, hl, who, avatar, 
   liveTopic?: SnapshotTopic;
 }) {
   const ops = useWebOps();
+  const snapLive: boolean = useSnapshotLive();
   const live: boolean = turn.status === 'running';
   const now: number = useTick(live ? 1000 : 3600000);
   const [open, setOpen] = useState<boolean>(false);
@@ -192,7 +193,7 @@ export const AgentTurn = React.memo(function AgentTurn({ turn, hl, who, avatar, 
   const chip: boolean = !live && !!(st || hasFigs || hasProgressNotes || canLoadOlderSteps);
   const showProcess: boolean = open && (!!turn.steps?.length || hasFigs || hasProgressNotes || canLoadOlderSteps);
   const cur: StepView | undefined = live && turn.steps?.length ? ([...turn.steps].reverse().find((s: StepView) => s.status === 'running') ?? turn.steps[turn.steps.length - 1]) : undefined;
-  const liveNote = live && liveTopic ? progressNote(liveTopic.progress, now) : null;
+  const liveNote = live && liveTopic ? liveProgressNote(liveTopic.progress, now, snapLive) : null;
   const liveHeadline: string = turn.stopping
     ? STOPPING_WORD
     : cur

@@ -31,7 +31,7 @@ import { canDo } from './webOps';
 import { Head } from './Shell';
 import * as RP from './reposPage';
 import { MEMORY_TAB, WORKSPACE_TAB, memoryPending, movedTo, settingsTabs, settingsTabsLeft, withSearch, workspaceOn, workspacePending } from './pathsDevices';
-import { GENERAL_TAB, USAGE_TAB, aboutTargetPath, composeSettingsTabs, groupSettingsTabs } from './settingsNav';
+import { GENERAL_TAB, USAGE_TAB, aboutTargetPath, composeSettingsTabs, groupSettingsTabs, resolveStaticNavFlags } from './settingsNav';
 import { useSettingsOps, type Ops } from './settingsOps';
 import { MemoryPane } from './MemoryCenter';
 import { WorkspacePane } from './Workspace';
@@ -147,18 +147,19 @@ const SettingsPage: React.FC = () => {
     if (!sp.has('q')) setQueryState('');
   }, [loc.pathname, sp]);
 
-  const memoryOn: boolean = mem.mode === 'v43' || mem.mode === 'v37';
+  const staticNav = useMemo(() => resolveStaticNavFlags(snap?.data, mem.mode), [snap?.data, mem.mode]);
+  const memoryOn: boolean = staticNav.memory;
   const pending: number = mem.mode === 'v43' ? memoryPending(mem.index?.counts) : 0;
   const wsPending: number = mem.mode === 'v43' ? workspacePending(mem.index?.counts) : 0;
   const upgradable: boolean = canDo(snap?.data.ops, 'upgrade');
   const up = useUpgrade(upgradable);
-  const upgradeShown: boolean = upgradeOn(snap?.data.ops, up.data);
+  const upgradeShown: boolean = staticNav.upgrade;
   const covTabs: { key: string; label: string }[] = snap ? settingsTabsLeft(RP.tabsWithRepos(snap.data.tabs, snap.data)) : [];
   const oldWorkspace: boolean = covTabs.some((t) => t.key === WORKSPACE_TAB.key);
   const base: { key: string; label: string }[] = snap ? settingsTabs(covTabs, { workspace: workspaceOn(snap.data), memory: memoryOn }) : [];
   const quotable: boolean = canDo(snap?.data.ops, 'quota_refresh');
   const qt = useQuota(quotable);
-  const quotaShown: boolean = quotaOn(snap?.data.ops, qt.data);
+  const quotaShown: boolean = staticNav.quota;
   const about = aboutOf(snap?.data);
 
   const tabs: { key: string; label: string }[] = useMemo(() => (
@@ -171,8 +172,8 @@ const SettingsPage: React.FC = () => {
   ), [snap, base, quotaShown, upgradeShown, about]);
 
   const groups = useMemo(() => groupSettingsTabs(tabs), [tabs]);
-  const qMark: boolean = quotaShown && !!capsuleOf(qt.data?.data);
-  const mark: boolean = !!upgradeMark(up.data?.data);
+  const qMark: boolean = quotaOn(snap?.data.ops, qt.data) && !!capsuleOf(qt.data?.data);
+  const mark: boolean = upgradeOn(snap?.data.ops, up.data) && !!upgradeMark(up.data?.data);
   const first: string | undefined = tabs[0]?.key;
   const desktop: boolean = useIsDesktop();
   const lastWork: string = useLastWorkPath();
@@ -190,7 +191,8 @@ const SettingsPage: React.FC = () => {
     return '返回工作区';
   }, [lastWork, workSnap]);
 
-  const schedOn: boolean = schedulesOn(snap?.data.ops, useSchedules(canDo(snap?.data.ops, 'schedule_save')).data);
+  const schedQ = useSchedules(staticNav.schedules);
+  const schedOn: boolean = staticNav.schedules && schedulesOn(snap?.data.ops, schedQ.data);
   const searchable: SearchGroup[] = useMemo(() => (snap ? searchGroups(snap.data, tabs) : []), [snap, tabs]);
   const searching: boolean = query.trim().length > 0 && (desktop || !tab);
   const found: SearchGroup[] = useMemo(() => filterGroups(searchable, query), [searchable, query]);
@@ -209,7 +211,7 @@ const SettingsPage: React.FC = () => {
   if (sub && tab !== MEMORY_TAB.key) return <Navigate to={withSearch(`/settings/${tab}`, loc.search)} replace />;
 
   const waiting: boolean = (tab === MEMORY_TAB.key && mem.mode === 'loading')
-    || ((tab === UPGRADE_TAB.key || tab === ABOUT_TAB.key) && upgradable && up.isLoading)
+    || (tab === UPGRADE_TAB.key && upgradable && up.isLoading)
     || (tab === QUOTA_TAB.key && quotable && (qt.isLoading || (qt.isError && !qt.data)));
 
   // /settings/about：当存在“更新”页时合并跳转到 /settings/upgrade?at=about 自动展开“关于与能力”

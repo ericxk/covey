@@ -52,7 +52,14 @@ const markFetched = (): void => {
   for (const f of fetchedListeners) f();
 };
 
+/** 快照数据等级：boot 为本地冷启缓存（仅展示，不裁剪、不跳页、不计算时间类告警）；live 为首份线上快照已落地 */
+export type SnapshotTier = 'boot' | 'live';
+
+export const snapshotTierOf = (fetched: boolean): SnapshotTier => (fetched ? 'live' : 'boot');
+
 export const snapshotFetched = (): boolean => snapFetched;
+
+export const snapshotTier = (): SnapshotTier => snapshotTierOf(snapFetched);
 
 const subscribeFetched = (f: () => void): (() => void) => {
   fetchedListeners.add(f);
@@ -61,6 +68,9 @@ const subscribeFetched = (f: () => void): (() => void) => {
 
 /** 线上快照是否已到达（可订阅）：false 时页面上的快照来自本地缓存，只能用来渲染 */
 export const useSnapshotLive = (): boolean => useSyncExternalStore(subscribeFetched, snapshotFetched, snapshotFetched);
+
+/** 当前快照数据等级（可订阅）：boot（本地缓存）/ live（线上快照已到达） */
+export const useSnapshotTier = (): SnapshotTier => useSyncExternalStore(subscribeFetched, snapshotTier, snapshotTier);
 
 /** 冷启动用的本地快照：同步时刻、编号表先用它的（入口读完本地快照、渲染之前调一次，见 client/src/index.tsx） */
 export function seedBootMeta(): void {

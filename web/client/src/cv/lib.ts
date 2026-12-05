@@ -20,6 +20,46 @@ export const isWaiting = (t: Parameters<typeof toneOf>[0]): boolean => toneOf(t)
 export const isRunning = (t: Parameters<typeof toneOf>[0]): boolean => isRunningTone(toneOf(t));
 /** 判断轮次是否在跑一律用 isRunningTurn（排除 role='event' 的协作/系统事件行，避免已停止话题被协作事件锁死） */
 export const isRunningTurn = (t: { role?: string; status: string }): boolean => t.role !== 'event' && t.status === 'running';
+/** 缓存态（boot）下不展示“可能卡住”这类依赖时钟推进的红黄告警，统一温和降级为“在做” */
+export const bootSafeTone = (tone: ToneKey, live: boolean): ToneKey => (!live && tone === 'stuck' ? 'running' : tone);
+/** 话题页运行态单一判定：轮次数据就绪后一律以 turns 里的真实运行轮次为准，不再和低频快照做 OR 导致刚结束又闪回“在做”；仅首帧轮次尚未到达时暂用快照占位 */
+export function resolveTopicRunning(opts: {
+  turnsReady: boolean;
+  turns: readonly Pick<TurnView, 'role' | 'status' | 'topic_key'>[];
+  topicKey?: string;
+  snapTopic?: Pick<SnapshotTopic, 'state' | 'unseen'> & { tone?: string | null };
+}): boolean {
+  if (opts.turnsReady) {
+    return opts.turns.some((t) => isRunningTurn(t) && (!opts.topicKey || !t.topic_key || t.topic_key === opts.topicKey));
+  }
+  return !!opts.snapTopic && isRunning(opts.snapTopic);
+}
+/** 话题页头状态胶囊色调：轮次就绪后以 turns 真实运行态为准，避免滞后快照把已结束话题拖回“在做”或把刚开跑的压成“做完” */
+export function resolveTopicHeadTone(opts: {
+  topic: Pick<SnapshotTopic, 'state' | 'unseen' | 'board'> & { tone?: string | null };
+  baseTone: ToneKey;
+  turnsReady: boolean;
+  running: boolean;
+  failed: boolean;
+  pressing: boolean;
+  lastStatus?: string;
+  snapLive: boolean;
+}): ToneKey {
+  if (opts.turnsReady && opts.running && !isRunningTone(opts.baseTone)) {
+    return 'running';
+  }
+  if (opts.turnsReady && !opts.running && isRunningTone(opts.baseTone)) {
+    if (opts.failed) return opts.pressing ? 'stopped' : 'cancelled';
+    if (opts.lastStatus === 'stopped') return 'cancelled';
+    if (opts.lastStatus === 'waiting') return 'waiting';
+    if (opts.lastStatus === 'done') return opts.topic.unseen ? 'result' : 'done';
+    return 'idle';
+  }
+  const resolved: ToneKey = opts.failed && !opts.running && !isWaiting(opts.topic)
+    ? (opts.pressing ? 'stopped' : 'cancelled')
+    : opts.baseTone;
+  return bootSafeTone(resolved, opts.snapLive);
+}
 /** 排序用：要你处理的在前（look 的 PRESSING），其余按背景 */
 export const TONE_RANK: Record<ToneKey, number> = { waiting: 0, stopped: 1, stuck: 1, running: 2, result: 3, queued: 4, done: 5, cancelled: 6, idle: 7 };
 /** 做完了（看过没看过都算） */

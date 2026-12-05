@@ -194,6 +194,14 @@ export function progressNote(p: TopicProgress | undefined, now: number): { text:
   return { text: '', stuck: false };
 }
 
+/** 受数据等级约束的进度说明：boot 缓存态下不基于旧时间戳计算“可能卡住”等时间类告警，只保留停止中或纯状态说明 */
+export function liveProgressNote(p: TopicProgress | undefined, now: number, live: boolean): { text: string; stuck: boolean } {
+  if (!live) {
+    return p?.stopping ? { text: STOPPING_WORD, stuck: false } : { text: '', stuck: false };
+  }
+  return progressNote(p, now);
+}
+
 /** 页面上的状态字：look 的词表（等你、停住了、可能卡住、有结果、在做……） */
 export function stateWord(t: Pick<SnapshotTopic, 'state' | 'unseen' | 'tone'>): string {
   return toneWord(toneOf(t));

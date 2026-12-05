@@ -1,5 +1,6 @@
-/** 设置页单层分组左栏与手机首页共用的导航结构（方案 A，3 大组：常规与偏好 / 环境与记忆 / 运行与系统）。 */
-import type { SettingsTab } from '@shared/api.interface';
+/** 设置页单层分组左栏与手机首页共用的导航结构（3 大组：常规与偏好 / 环境与记忆 / 运行与系统）。 */
+import type { SettingsData, SettingsTab } from '@shared/api.interface';
+import { canDo } from './webOps';
 
 export type SettingsGroupKey = 'prefs' | 'work' | 'system';
 
@@ -77,6 +78,35 @@ export function composeSettingsTabs(opts: {
     push(opts.aboutTab);
   }
   return out;
+}
+
+/** 静态能力位驱动的导航开关：首帧即可确定左栏结构，不因异步子接口到达而插队或改名。 */
+export interface StaticSettingsNavFlags {
+  memory: boolean;
+  quota: boolean;
+  upgrade: boolean;
+  schedules: boolean;
+}
+
+export function resolveStaticNavFlags(
+  data: Pick<SettingsData, 'ops' | 'about'> | null | undefined,
+  memMode?: 'v43' | 'v37' | 'off' | 'loading',
+): StaticSettingsNavFlags {
+  const ops = data?.ops;
+  const aboutFeatures = Array.isArray(data?.about?.features) ? data.about.features : [];
+  const memFeature = aboutFeatures.find((f) => f && typeof f.name === 'string' && f.name === '记忆');
+  const staticMemory: boolean = memFeature ? memFeature.on === true : canDo(ops, 'memory_edit');
+  const memory: boolean = memMode === 'v43' || memMode === 'v37'
+    ? true
+    : memMode === 'off'
+      ? false
+      : staticMemory;
+  return {
+    memory,
+    quota: canDo(ops, 'quota_refresh'),
+    upgrade: canDo(ops, 'upgrade'),
+    schedules: canDo(ops, 'schedule_save'),
+  };
 }
 
 /** 旧链接 /settings/about：当存在“更新”页时合并跳转到 /settings/upgrade?at=about 自动展开“关于与能力”。 */

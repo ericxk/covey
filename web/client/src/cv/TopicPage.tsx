@@ -3,13 +3,13 @@ import { Link, useLocation } from 'react-router-dom';
 import { PanelRight, Share2, X } from 'lucide-react';
 import type { SnapshotTopic, TurnView } from '@shared/api.interface';
 import { useIsDesktop, useIsWide } from '@client/src/hooks/use-breakpoint';
-import { useSettings, useSnapshot, useTurns } from '@client/src/hooks/use-workbench';
+import { useSettings, useSnapshot, useSnapshotLive, useTurns } from '@client/src/hooks/use-workbench';
 import { shortTime } from './format';
 import { Conversation } from './Conversation';
 import { Head } from './Shell';
 import { Pill } from './ui';
-import { engineText, harnessTitle, isRunning, isRunningTurn, isWaiting, toneWord, type ToneKey } from './lib';
-import { MobileProgress, ProgressRail, TopicOverview } from './TopicOverview';
+import { engineText, harnessTitle, isRunningTurn, resolveTopicHeadTone, resolveTopicRunning, toneWord, type ToneKey } from './lib';
+import { MobileProgress, MobileTopicMemory, ProgressRail, TopicOverview } from './TopicOverview';
 import { isRepoMode, repoLabel } from './launchRepos';
 import { TopicBadge } from './RoleAvatar';
 import { SessionChip } from './SessionChip';
@@ -39,21 +39,36 @@ const ReadOnlyBar: React.FC<{ t: SnapshotTopic }> = ({ t }) => (
 const TopicHead: React.FC<{
   t: SnapshotTopic | undefined;
   workspace: string;
+  turnsReady: boolean;
+  running: boolean;
   failed: boolean;
+  lastStatus?: string;
   drawerCount: string;
   onOpenDrawer: () => void;
-}> = ({ t, workspace, failed, drawerCount, onOpenDrawer }) => {
+}> = ({ t, workspace, turnsReady, running, failed, lastStatus, drawerCount, onOpenDrawer }) => {
   const desktop: boolean = useIsDesktop();
   const canPin: boolean = useCanPin();
+  const snapLive: boolean = useSnapshotLive();
   const { data: settings } = useSettings();
   const launch = settings?.data?.launch;
   if (!t) return <Head title="话题" back="/" />;
   // 置顶（v59）：普通话题且允许置顶时显示；手机顶栏省略文字留出标题和会话胶囊空间
   const pin = canPin && t.kind === 'topic' && topicAllows(t, 'topic_pin') ? <PinButton t={t} className="btn sm a-hpin" label={desktop} /> : null;
-  // 停住的跟看板走：看板不列了（看过、点了不管了）就是灰的“已停止”，不再是红的“停住了”
-  const tn: ToneKey = failed && !isRunning(t) && !isWaiting(t) ? (stopPressing(t) ? 'stopped' : 'cancelled') : listTone(t);
+  // 停住的跟看板走，且轮次就绪后与 turns 单源对齐，不再被滞后快照拖回“在做”
+  const tn: ToneKey = resolveTopicHeadTone({
+    topic: t,
+    baseTone: listTone(t),
+    turnsReady,
+    running,
+    failed,
+    pressing: stopPressing(t),
+    lastStatus,
+    snapLive,
+  });
   const word: string = toneWord(tn);
   const stateText: string = t.round ? `${word} · 第 ${t.round} 轮` : word;
+  // 手机顶栏右侧已展示状态胶囊，副标题不再重复同一状态词
+  const mobileSub: string = [groupLine(t), t.round ? `第 ${t.round} 轮` : ''].filter(Boolean).join(' · ');
   const started: string = t.started_at ? `${shortTime(t.started_at).split(' ')[0]} 起` : '';
   const place: string = repoLabel(t.repos) || (launch && !isRepoMode(launch) ? workspace : '');
   const meta: string = [groupLine(t), engineText(t), place, started].filter(Boolean).join(' · ');
@@ -73,13 +88,13 @@ const TopicHead: React.FC<{
   return (
     <Head
       title={desktop || !t.number ? <TitleEdit t={t} /> : <><TopicBadge number={t.number} /><TitleEdit t={t} /></>}
-      sub={desktop ? undefined : t.chat ? `${groupLine(t)} · ${stateText}` : stateText}
+      sub={desktop ? undefined : (mobileSub || undefined)}
       back={desktop ? undefined : t.project_key ? `/projects/${encodeURIComponent(t.project_key)}` : '/'}
       tags={t.number && desktop ? <TopicBadge number={t.number} /> : undefined}
       badge={badgeEl}
       right={
         desktop ? (
-          <span className="a-hmeta">
+          <span className="a-hmeta" title={meta || undefined}>
             <span>{meta}</span>
             {t.project_key ? (
               <Link className="btn sm" to={`/projects/${encodeURIComponent(t.project_key)}`}>
@@ -114,7 +129,7 @@ const TopicPage: React.FC = () => {
   const wide: boolean = useIsWide();
   const desktop: boolean = useIsDesktop();
   const { data: snap } = useSnapshot();
-  const { data } = useTurns(key);
+  const { data, isPlaceholderData } = useTurns(key);
   // “去回答”第 0 帧（T1081 三期）：进一个有题在等的话题时，先只画页头、问题卡（快照里的题，能直接点答）和输入框；
   // 对话、总览、配置栏、右栏下一帧（rAF + 低优先级）再补。只在进这个话题的那一下决定，停在页里时来了新题不再“先收起来”
   // 地址带 ?seq=、?turn=、?collab=（要定位到某一轮）时不先收起对话（T1120 F1：收起的那一帧定位找不到目标，放开后落到页底）
@@ -148,9 +163,13 @@ const TopicPage: React.FC = () => {
   }, [drawerOpen]);
   // 精简快照里归档话题没有 config：退回轮次接口回的完整 topic.config（换配置栏照旧有东西画）
   const t: SnapshotTopic | undefined = withTurnsConfig(snap?.topics.find((x: SnapshotTopic) => x.key === key), data?.topic);
-  const turns: TurnView[] = data?.turns ?? [];
+  const turnsReady: boolean = !!data && !isPlaceholderData;
+  const turns: TurnView[] = turnsReady ? (data?.turns ?? []) : [];
   const last: TurnView | undefined = lastAgent(turns);
-  const running: boolean = (!!t && isRunning(t)) || turns.some(isRunningTurn);
+  const hasRunningTurn: boolean = turns.some(isRunningTurn);
+  const running: boolean = turnsReady
+    ? hasRunningTurn
+    : resolveTopicRunning({ turnsReady: false, turns, snapTopic: t });
   const failed: boolean = !running && last?.status === 'failed';
   const workspace: string = data?.topic.workspace ?? '';
   const hn: string = harnessTitle(t) || '它';
@@ -174,7 +193,7 @@ const TopicPage: React.FC = () => {
     <div className="a-topic">
       <div className="a-center">
         {t && fetchWanted(loc.search) ? <ArchiveFetch topicKey={key} here /> : null}
-        <TopicHead t={t} workspace={workspace} failed={failed} drawerCount={drawerCount} onOpenDrawer={() => setDrawerOpen(true)} />
+        <TopicHead t={t} workspace={workspace} turnsReady={turnsReady} running={running} failed={failed} lastStatus={last?.status} drawerCount={drawerCount} onOpenDrawer={() => setDrawerOpen(true)} />
         <Conversation
           key={key}
           topicKey={key}
@@ -195,6 +214,7 @@ const TopicPage: React.FC = () => {
               </>
             )
           }
+          tail={desktop && wide ? undefined : <MobileTopicMemory topicKey={key} />}
         />
       </div>
       {desktop && drawerOpen ? (

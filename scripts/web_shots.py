@@ -119,6 +119,12 @@ SAMPLE_JS = {
 VARIANTS = {"tidy": {"B": ("desktop", "phone")}}
 SIZES = {"desktop": dict(viewport={"width": 1440, "height": 900}, device_scale_factor=2),
          "phone": dict(viewport={"width": 390, "height": 844}, device_scale_factor=3, is_mobile=True, has_touch=True)}
+SCALE_SIZES = {"desktop": SIZES["desktop"],
+               "narrow": dict(viewport={"width": 1024, "height": 768}, device_scale_factor=1),
+               "phone": SIZES["phone"]}
+# 大样本稳定性夹具（--stability --scale）：500 话题、50 专项、1 个 1000 轮管家、1 个 200 步在跑话题
+SCALE_COUNTS = {"topics": 500, "projects": 50, "butler_turns": 1000, "running_steps": 200}
+SCALE_RUNNING_ID = "a" * 32
 # The README's screenshots: shot -> (its name in docs/media/screenshots, width in pixels).
 README = {
     "web-board-desktop-dark.png": ("10-web-board.png", 1600),
@@ -650,6 +656,197 @@ def demo_schedules(state, now):
         return [web_sync.item("settings", web_sync.SCHEDULES_KEY, schedules.view(state, CHAT, now))]
 
 
+def demo_scale_items(now):
+    """Build realistic scale sync items (500 topics, 50 projects, 1000 butler turns, 1 running topic with 200 steps)
+    using made-up demo words only; additive on top of ``demo_state`` (6 topics, 1 project)."""
+    if str(REPO) not in sys.path:
+        sys.path.insert(0, str(REPO))
+    from covey.core import web_sync
+    from covey.core.butler import butler_topic_id
+
+    items = []
+    butler_id = butler_topic_id(CHAT)
+    proj_ids = [PID]
+    extra_projects = SCALE_COUNTS["projects"] - 1
+    extra_topics = SCALE_COUNTS["topics"] - 6
+    member_buckets = {PID: ["7" * 32, "5" * 32, "9" * 32]}
+    for idx in range(1, extra_projects + 1):
+        pid = f"scproj{idx:06x}"
+        proj_ids.append(pid)
+        member_buckets[pid] = []
+
+    # 1. 494 个补充话题（含 1 个 200 步在跑话题 SCALE_RUNNING_ID），连同 demo_state 原有 6 个凑满 500 个话题
+    running_start = now - 960
+    running_steps = []
+    kinds = ("read", "search", "edit", "command", "think")
+    for step_idx in range(121, SCALE_COUNTS["running_steps"] + 1):
+        st_at = running_start + (step_idx - 120) * 8
+        is_last = step_idx == SCALE_COUNTS["running_steps"]
+        dur = 42 if step_idx % 23 == 0 else 5
+        running_steps.append({
+            "id": f"sc-step-{step_idx}",
+            "kind": kinds[step_idx % len(kinds)],
+            "label": f"执行演示检查步骤 #{step_idx}",
+            "started_at": st_at,
+            **({} if is_last else {"ended_at": st_at + dur}),
+            "status": "running" if is_last else "done",
+        })
+    running_notes = [
+        {
+            "id": f"sc-note-{n}",
+            "at": running_start + n * 30,
+            "text": f"已完成第 {n} 段演示校验，正在推进下一批模块检查。",
+        }
+        for n in range(1, 21)
+    ]
+    running_topic = {
+        "number": 503,
+        "title": "大样本 200 步长任务稳定性压测话题",
+        "project_key": proj_ids[1],
+        "state": "在做",
+        "tone": "running",
+        "board": "running",
+        "workspace": "demo-app",
+        "harness": "claude",
+        "harness_title": "Claude Code",
+        "actions": ["steer", "rewind", "compact"],
+        "model": "claude-opus-5-5",
+        "model_name": "Opus 5.5",
+        "updated_at": now - 5,
+        "started_at": running_start,
+        "unseen": False,
+        "kind": "topic",
+        "round": 2,
+        "last_seq": 2,
+        "progress": {"phase": "跑全量回归", "plan_done": 199, "plan_total": 200},
+        "queued_jobs": [
+            {"job_id": "9001", "message_id": "web-scale-q1", "text": "跑完后顺手检查窄屏标题栏", "created_at": now - 20},
+            {"job_id": "9002", "message_id": "web-scale-q2", "text": "汇总首屏位移指标并输出清单", "created_at": now - 10},
+        ],
+    }
+    member_buckets[proj_ids[1]].append(SCALE_RUNNING_ID)
+    items.append(web_sync.item("topic", SCALE_RUNNING_ID, running_topic))
+    items.append(web_sync.item("turn", f"{SCALE_RUNNING_ID}:1", {
+        "topic_key": SCALE_RUNNING_ID, "seq": 1, "role": "owner", "status": "done",
+        "body": "帮我跑完 200 步演示回归并核查每个模块的边界表现。", "started_at": running_start - 5, "ended_at": running_start - 5,
+    }))
+    items.append(web_sync.item("turn", f"{SCALE_RUNNING_ID}:2", {
+        "topic_key": SCALE_RUNNING_ID, "seq": 2, "role": "agent", "status": "running", "job_id": "8801",
+        "body": "正在按模块顺序执行 200 步演示检查，已完成前 199 步。",
+        "started_at": running_start,
+        "steps": running_steps,
+        "total_steps": SCALE_COUNTS["running_steps"],
+        "progress_notes": running_notes,
+    }))
+
+    for i in range(1, extra_topics):
+        tid = f"sc{i:030x}"
+        num = 10 + i
+        proj_key = proj_ids[1 + (i % extra_projects)] if i % 5 != 0 else ""
+        if proj_key:
+            member_buckets[proj_key].append(tid)
+        age = 60 + i * 3600
+        if i <= 3:
+            state, tone, board, unseen = "在做", "running", "running", False
+        elif i <= 9:
+            state, tone, board, unseen = "等你", "waiting", "waiting", False
+        elif i <= 18:
+            state, tone, board, unseen = "停住了", "stopped", "stopped", False
+        elif i <= 36:
+            state, tone, board, unseen = "做完", "result", "done", True
+        elif i % 11 == 0:
+            state, tone, board, unseen = "已停止", "cancelled", "done", False
+        else:
+            state, tone, board, unseen = "做完", "done", "done", False
+        harness = "codex" if i % 3 == 0 else "claude"
+        model = "gpt-6" if harness == "codex" else "claude-opus-5-5"
+        body = {
+            "number": num,
+            "title": f"演示模块 #{num} 接口校验与回归整理",
+            "project_key": proj_key,
+            "state": state,
+            "tone": tone,
+            "board": board,
+            "workspace": "demo-app",
+            "harness": harness,
+            "harness_title": TITLES[harness],
+            "actions": ["steer", "rewind"],
+            "model": model,
+            "model_name": "GPT-6" if harness == "codex" else "Opus 5.5",
+            "updated_at": now - age,
+            "started_at": now - age - 300,
+            "unseen": unseen,
+            "kind": "topic",
+            "round": 1 + (i % 4),
+            "last_seq": 2 if i <= 20 else 0,
+            **({"pinned_at": now - i * 10} if i <= 4 else {}),
+            "latest": f"第 {num} 号演示话题的最新进展摘要，确认基础流程正常。",
+            "latest_role": "agent",
+        }
+        items.append(web_sync.item("topic", tid, body))
+        if i <= 20:
+            items.append(web_sync.item("turn", f"{tid}:1", {
+                "topic_key": tid, "seq": 1, "role": "owner", "status": "done",
+                "body": f"请检查演示模块 #{num} 的主要路径。", "started_at": now - age - 200, "ended_at": now - age - 200,
+            }))
+            items.append(web_sync.item("turn", f"{tid}:2", {
+                "topic_key": tid, "seq": 2, "role": "agent", "status": "running" if tone == "running" else "done",
+                "body": f"已完成演示模块 #{num} 的例行核对，结论清晰。", "started_at": now - age - 180,
+                **({} if tone == "running" else {"ended_at": now - age}),
+            }))
+
+    # 2. 49 个补充专项 + 对应负责人主话题（凑满 50 专项）
+    for idx in range(1, extra_projects + 1):
+        pid = proj_ids[idx]
+        lead_key = f"sclead{idx:026x}"
+        p_age = idx * 43200
+        if idx <= 34:
+            p_status, p_reason = "在做", ""
+        elif idx <= 38:
+            p_status, p_reason = "停住了", "达到演示轮次护栏上限"
+        else:
+            p_status, p_reason = "做完", ""
+        items.append(web_sync.item("topic", lead_key, {
+            "number": 0, "title": f"演示专项 {idx:02d} 负责人", "project_key": pid, "state": "空闲", "tone": "idle",
+            "workspace": "demo-app", "harness": "claude", "harness_title": "Claude Code", "actions": ["steer"],
+            "model": "claude-opus-5-5", "model_name": "Opus 5.5", "updated_at": now - p_age, "started_at": now - p_age - 600,
+            "unseen": False, "kind": "lead", "round": 1, "last_seq": 0,
+        }))
+        items.append(web_sync.item("project", pid, {
+            "title": f"demo-app 演示专项 {idx:02d}",
+            "goal": f"推进第 {idx:02d} 组模块重构、补齐回归测试并保持首屏稳定",
+            "status": p_status,
+            "status_reason": p_reason,
+            "lead_topic_key": lead_key,
+            "topic_keys": member_buckets[pid],
+            "memory": [],
+            "memory_version": "1",
+            "library": [],
+            "started_at": now - p_age - 86400,
+            "updated_at": now - p_age,
+        }))
+
+    # 3. 1000 轮管家对话（seq 1..1000，交替 owner / agent，覆盖最近 14 天）
+    butler_n = SCALE_COUNTS["butler_turns"]
+    for seq in range(1, butler_n + 1):
+        role = "owner" if seq % 2 == 1 else "agent"
+        at = now - (butler_n - seq) * 900 - 30
+        body = (f"请帮忙查看演示批次 #{(seq + 1) // 2} 的推进状态。" if role == "owner"
+                else f"演示批次 #{seq // 2} 已核对完毕，关键任务均在按计划推进。")
+        items.append(web_sync.item("turn", f"{butler_id}:{seq}", {
+            "topic_key": butler_id, "seq": seq, "role": role, "status": "done",
+            "body": body, "started_at": at, "ended_at": at + 12,
+        }))
+    items.append(web_sync.item("topic", butler_id, {
+        "number": 0, "title": "管家", "project_key": "", "state": "空闲", "tone": "idle",
+        "workspace": "demo-app", "harness": "claude", "harness_title": "Claude Code", "actions": ["steer"],
+        "model": "claude-opus-5-5", "model_name": "Opus 5.5", "updated_at": now - 15,
+        "started_at": now - butler_n * 900, "unseen": False, "kind": "butler",
+        "round": butler_n // 2, "last_seq": butler_n,
+    }))
+    return items
+
+
 def push(state, base, key_file, now, extra=()):
     """Push the demo with Covey's own sync (two passes: what the first look learned, the lead's project, goes too), and
     本周用量 as app/web/web_settings.py counts it (the Bridge pushes it with its settings, which this demo has none of)."""
@@ -679,10 +876,12 @@ def push(state, base, key_file, now, extra=()):
              "history": weekly_usage.history(state, now, TITLES)}
     detail = weekly_usage.history(state, now, TITLES, detail=True)  # 用量明细 (v51), as app/web/web_settings.py usage_detail has it.
     detail = {"at": now, **{key: detail[key] for key in ("days", "first", "topics", "models", "projects")}}
-    sync.client.request("POST", "/sync/upsert", {"items": [web_sync.item("settings", web_sync.USAGE_KEY, usage),
-                                                           web_sync.item("settings", web_sync.USAGE_DETAIL_KEY, detail), *extra],
-                                                 "deleted": []})
-    return pushed
+    all_extra = [web_sync.item("settings", web_sync.USAGE_KEY, usage),
+                 web_sync.item("settings", web_sync.USAGE_DETAIL_KEY, detail), *extra]
+    chunk = 150
+    for off in range(0, len(all_extra), chunk):
+        sync.client.request("POST", "/sync/upsert", {"items": all_extra[off:off + chunk], "deleted": []})
+    return pushed + len(all_extra)
 
 
 def call(base, path, *, method="GET", body=None, headers=None):
@@ -758,6 +957,37 @@ STABLE_PAGES = {**PAGES, "running": "/topics/" + "8" * 32, "lead": f"/projects/{
                 # Every other route (U27): 话题 as a page, 设置 (a list on a phone) and its pages, 专项一览, 搜索, 新话题, 周期任务
                 "topics": "/topics", "settings": "/settings", "config": "/settings/config", "usage": "/settings/usage?r=7",
                 "projects": "/projects", "search": "/search", "new": "/new", "schedules": "/schedules"}
+SCALE_PAGES = {
+    "board": "/", "hall": "/butler", "project": f"/projects/{PID}", "topic": "/topics/" + "7" * 32,
+    "running": f"/topics/{SCALE_RUNNING_ID}", "topics": "/topics", "projects": "/projects",
+    "settings": "/settings", "config": "/settings/config", "quota": "/settings/quota", "memory": "/settings/memory",
+}
+SCALE_DATA = ("assist", "schedules", "usage", "drafts", "quota", "memory")
+# 客户端切页路线（SPA 导航不刷新整页）：依次点击站内链接检查切页位移与 0 报错
+SCALE_SWITCHES = {
+    "desktop": (
+        ("switch_hall", 'a[href="/butler"]', "/butler"),
+        ("switch_running", f'a[href="/topics/{SCALE_RUNNING_ID}"]', f"/topics/{SCALE_RUNNING_ID}"),
+        ("switch_projects", 'a[href="/projects"]', "/projects"),
+        ("switch_settings", 'a[href="/settings"]', "/settings"),
+        ("switch_quota", '[data-testid="settings-nav-quota"]', "/settings/quota"),
+        ("switch_back_work", '[data-testid="settings-back"]', "/"),
+    ),
+    "narrow": (
+        ("switch_hall", 'a[href="/butler"]', "/butler"),
+        ("switch_running", f'a[href="/topics/{SCALE_RUNNING_ID}"]', f"/topics/{SCALE_RUNNING_ID}"),
+        ("switch_projects", 'a[href="/projects"]', "/projects"),
+        ("switch_settings", 'a[href="/settings"]', "/settings"),
+        ("switch_quota", '[data-testid="settings-nav-quota"]', "/settings/quota"),
+    ),
+    "phone": (
+        ("switch_hall", '.nb-tabs a[href="/butler"]', "/butler"),
+        ("switch_topics", '.nb-tabs a[href="/topics"]', "/topics"),
+        ("switch_projects", '.nb-tabs a[href="/projects"]', "/projects"),
+        ("switch_settings", '.nb-tabs a[href="/settings"]', "/settings"),
+        ("switch_board", '.nb-tabs a[href="/"]', "/"),
+    ),
+}
 # The demo data those pages read, pushed as for --pages (设置's item, 周期任务, 用量), and 代发 drafts long enough to need
 # more than a phone's width (T1093: the 看板's row of them once made the whole page draggable sideways).
 STABLE_DATA = ("assist", "schedules", "usage", "drafts")
@@ -772,7 +1002,8 @@ PAGE_SCROLLERS = ".cv :is(.nb-scroll, .tl-page, .pl-page, .feed, .st-wrap, .st-m
 # 设置页的控件（T1237：扩展一节的几行套在量成 0 宽的盒子里，控件全被裁掉，那一节只剩大片空白）：画出来了的每个控件都要有宽度，
 # 也不被外面 overflow 是 hidden、clip 的盒子横着裁掉（auto、scroll 的能滚过去看，不算）
 SETTINGS_CONTROLS = ".cv :is(.st-wrap, .st-shell) :is(input, select, textarea, button)"
-LOOK = """() => { const PAGE_SCROLLERS = '""" + PAGE_SCROLLERS + """'; const de = document.documentElement; const h1 = document.querySelector('.cv .main .hd h1');
+LOOK = """() => { const PAGE_SCROLLERS = '""" + PAGE_SCROLLERS + """'; const de = document.documentElement;
+    const h1 = [...document.querySelectorAll('.cv .main .hd h1')].find((e) => !e.closest('.kp-off')) || null;
     const cut = (e) => { const r = e.getBoundingClientRect(); if (r.width < 1) return true;
       for (let p = e.parentElement; p && p !== document.body; p = p.parentElement) { const o = getComputedStyle(p).overflowX;
         if (o !== 'hidden' && o !== 'clip') continue; const q = p.getBoundingClientRect();
@@ -812,10 +1043,13 @@ def stability_problems(looks):
                 bad.append(f"{size} {name}: viewport 没禁缩放（{look['viewport']}）")
             if (look.get("feed_gap") or 0) > MAX_FEED_GAP:
                 bad.append(f"{size} {name}: 对话不满一屏却没从顶上排，上面空了 {look['feed_gap']}px")
-        if size == "desktop":
-            ys = {name: look["title_y"] for name, look in pages.items() if look["title_y"] is not None}
+            if look.get("console_errors"):
+                bad.append(f"{size} {name}: 控制台有 {len(look['console_errors'])} 条报错（{'；'.join(look['console_errors'][:3])}）")
+        if size in ("desktop", "narrow"):
+            ys = {name: look["title_y"] for name, look in pages.items()
+                  if not name.startswith("switch_") and look["title_y"] is not None}
             if ys and max(ys.values()) - min(ys.values()) > 1:
-                bad.append(f"desktop: 各页标题高度不一样 {ys}")
+                bad.append(f"{size}: 各页标题高度不一样 {ys}")
         if size == "phone":
             for name in ("topic", "running"):
                 look = pages.get(name)
@@ -831,27 +1065,56 @@ def stability_problems(looks):
     return bad
 
 
-def stability(base, cookie, out, browser):
-    """Measure every page of STABLE_PAGES on a desktop and a phone (dark), write stability.json, say what breaks the rules."""
+def stability(base, cookie, out, browser, *, scale=False):
+    """Measure every page of STABLE_PAGES (or SCALE_PAGES + SPA route switches on 1440/1024/390 when ``scale`` is true),
+    write stability.json, and return any rule violations."""
     from playwright.sync_api import sync_playwright
     looks = {}
+    sizes = SCALE_SIZES if scale else SIZES
+    pages = SCALE_PAGES if scale else STABLE_PAGES
     with sync_playwright() as pw:
         chromium = pw.chromium.launch(**({"executable_path": browser} if browser else {}))
-        for size, options in SIZES.items():
+        for size, options in sizes.items():
             context = chromium.new_context(locale="zh-CN", timezone_id="Asia/Shanghai", **options)
             context.add_cookies([{"name": cookie[0], "value": cookie[1], "url": base}])
             context.add_init_script("try { localStorage.setItem('covey.theme', 'dark'); } catch (e) {}")
             context.add_init_script(SHIFTS)
             page = context.new_page()
+            console_errors = []
+            def _clip(text):
+                return text[:200] + "…" if len(text) > 200 else text
+            page.on("console", lambda msg: console_errors.append(_clip(msg.text)) if msg.type == "error" else None)
+            page.on("pageerror", lambda err: console_errors.append(_clip(str(err))))
             looks[size] = {}
-            for name, path in STABLE_PAGES.items():
+            for name, path in pages.items():
+                console_errors.clear()
                 page.goto(base + path, wait_until="load")
                 page.wait_for_timeout(4000)
-                looks[size][name] = page.evaluate(LOOK)
+                measured = page.evaluate(LOOK)
+                if console_errors:
+                    measured["console_errors"] = list(console_errors)
+                looks[size][name] = measured
+            if scale and size in SCALE_SWITCHES:
+                page.goto(base + "/", wait_until="load")
+                page.wait_for_timeout(3000)
+                for step_name, selector, fallback_path in SCALE_SWITCHES[size]:
+                    console_errors.clear()
+                    page.evaluate("() => { window.__shifts = []; }")
+                    loc = page.locator(selector).first
+                    if loc.count() and loc.is_visible():
+                        loc.click()
+                    else:
+                        page.evaluate("(p) => { window.history.pushState({}, '', p); window.dispatchEvent(new PopStateEvent('popstate')); }", fallback_path)
+                    page.wait_for_timeout(2500)
+                    measured = page.evaluate(LOOK)
+                    if console_errors:
+                        measured["console_errors"] = list(console_errors)
+                    looks[size][step_name] = measured
             context.close()
         chromium.close()
     bad = stability_problems(looks)
-    (out / "stability.json").write_text(json.dumps({"looks": looks, "problems": bad}, ensure_ascii=False, indent=1), encoding="utf-8")
+    (out / "stability.json").write_text(json.dumps({"scale": scale, "counts": SCALE_COUNTS if scale else None,
+                                                    "looks": looks, "problems": bad}, ensure_ascii=False, indent=1), encoding="utf-8")
     return bad
 
 
@@ -1057,6 +1320,8 @@ def main(argv=None):
                              "same server, data and clock; exit 1 when a pixel or an element's computed style differs")
     parser.add_argument("--stability", action="store_true",
                         help="shoot nothing: check the page holds still (first-screen shift, title height, no page scroll or zoom, 16px phone input); exit 1 when it does not")
+    parser.add_argument("--scale", action="store_true",
+                        help="use realistic large-scale demo data (500 topics, 50 projects, 1000 butler turns, 200-step running topic) and check 1440/1024/390 first-screen + route switches")
     args = parser.parse_args(argv)
     out = Path(args.out).expanduser().resolve()
     if args.install:
@@ -1096,7 +1361,7 @@ def main(argv=None):
             demo_state(state, now)
             pages = [name for name in args.pages.split(",") if name]
             if args.stability:
-                pages = [*pages, *STABLE_DATA]
+                pages = [*pages, *(SCALE_DATA if args.scale else STABLE_DATA)]
             extra = demo_assist(state, now) if any(name in EXTRA for name in pages) else ()
             if "tidy" not in pages and extra:
                 from covey.core import web_sync as _ws
@@ -1130,6 +1395,8 @@ def main(argv=None):
                 extra = [web_sync.item("settings", web_sync.SETTINGS_KEY, {**each["data"], "home": block})
                          if each["type"] == "settings" and each["key"] == web_sync.SETTINGS_KEY else each for each in extra]
                 extra = [*extra, web_sync.item("settings", web_sync.HOME_FILES_KEY, files)]
+            if args.scale:
+                extra = [*extra, *demo_scale_items(now)]
             from unittest import mock
 
             from covey.app.proxy import owner_send
@@ -1137,8 +1404,8 @@ def main(argv=None):
             with mock.patch.object(owner_send, "available", return_value=True) if "drafts" in pages else contextlib.nullcontext():
                 print("pushed", push(state, base, key_file, now, extra), "items")
             if args.stability:
-                bad = stability(base, login(base, key_file.read_text().strip()), out, args.browser)
-                print("\n".join(bad) if bad else "页面稳定：首屏位移、标题高度、整页滚动和缩放、对话从顶上排、设置里的控件、手机输入框和标签栏都在规矩内", out / "stability.json")
+                bad = stability(base, login(base, key_file.read_text().strip()), out, args.browser, scale=args.scale)
+                print("\n".join(bad) if bad else "页面稳定：首屏位移、标题高度、整页滚动和缩放、对话从顶上排、设置里的控件、手机输入框和标签栏、控制台报错都在规矩内", out / "stability.json")
                 return 1 if bad else 0
             if args.against:
                 older = Path(args.against).expanduser().resolve()

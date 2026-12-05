@@ -4,7 +4,7 @@ import { createPortal } from 'react-dom';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { Folder, LayoutDashboard, MoreHorizontal, X } from 'lucide-react';
 import type { SnapshotProject, SnapshotTopic } from '@shared/api.interface';
-import { useSnapshot, useSnapshotLive } from '@client/src/hooks/use-workbench';
+import { useSnapshot, useSnapshotTier, type SnapshotTier } from '@client/src/hooks/use-workbench';
 import { cancelPendingGo, clearIntent, intentProps } from '@client/src/lib/navIntent';
 import { fetchWanted } from './ArchiveFetch';
 import { Dot } from './ui';
@@ -12,7 +12,7 @@ import { RoleAvatar } from './RoleAvatar';
 import { isQuickSwitchOpen } from './QuickSwitch';
 import { listTone } from './topicText';
 import { groupTag } from './groups';
-import { type ToneKey } from './lib';
+import { bootSafeTone, type ToneKey } from './lib';
 import { useProjectRenameIntents, useRenameIntents } from './TitleEdit';
 import { RENAME_MS } from '@client/src/data/topicRename';
 import { anchorPop, type AnchorPopBox, type RectBox } from './popPlace';
@@ -49,12 +49,23 @@ interface DragState {
 }
 
 const DRAG_THRESHOLD = 6;
+const SYNC_HINT_DELAY_MS = 250;
 
 export const WorkTabBar: React.FC = () => {
   const loc = useLocation();
   const nav = useNavigate();
   const { data: snap } = useSnapshot();
-  const live: boolean = useSnapshotLive();
+  const tier: SnapshotTier = useSnapshotTier();
+  const live: boolean = tier === 'live';
+  const [showSyncHint, setShowSyncHint] = useState<boolean>(false);
+  useEffect(() => {
+    if (live || !snap) {
+      setShowSyncHint(false);
+      return undefined;
+    }
+    const id: number = window.setTimeout(() => setShowSyncHint(true), SYNC_HINT_DELAY_MS);
+    return () => window.clearTimeout(id);
+  }, [live, snap]);
   const topicRenames = useRenameIntents();
   const projectRenames = useProjectRenameIntents();
   const tabs: readonly WorkTab[] = useWorkTabs();
@@ -492,7 +503,7 @@ export const WorkTabBar: React.FC = () => {
 
             if (tb.type === 'butler') {
               const bt: SnapshotTopic | undefined = snap?.butler_key ? topicMap.get(snap.butler_key) : undefined;
-              const btTone: ToneKey | null = bt ? listTone(bt) : null;
+              const btTone: ToneKey | null = bt ? bootSafeTone(listTone(bt), live) : null;
               const showDot: boolean = !!btTone && (btTone === 'waiting' || btTone === 'stopped' || btTone === 'stuck' || btTone === 'running' || btTone === 'result');
               const ip = intentProps(to);
               return (
@@ -545,7 +556,7 @@ export const WorkTabBar: React.FC = () => {
               const p: SnapshotProject | undefined = projectMap.get(tb.key);
               const title: string = p?.title ?? tb.key;
               const lead: SnapshotTopic | undefined = p?.lead_topic_key ? topicMap.get(p.lead_topic_key) : undefined;
-              const leadTone: ToneKey | null = lead ? listTone(lead) : null;
+              const leadTone: ToneKey | null = lead ? bootSafeTone(listTone(lead), live) : null;
               const showDot: boolean = !!leadTone && (leadTone === 'waiting' || leadTone === 'stopped' || leadTone === 'stuck' || leadTone === 'running' || leadTone === 'result');
               const ip = intentProps(to);
               return (
@@ -594,7 +605,7 @@ export const WorkTabBar: React.FC = () => {
               );
             }
             const t: SnapshotTopic | undefined = topicMap.get(tb.key);
-            const tone: ToneKey = t ? listTone(t) : 'idle';
+            const tone: ToneKey = t ? bootSafeTone(listTone(t), live) : 'idle';
             const code: string = t?.number ? `T${t.number}` : '';
             const group: string = t?.chat ? groupTag(t) : '';
             const label: string = t ? (group ? `${group} · ${t.title}` : t.title) : tb.key;
@@ -645,6 +656,12 @@ export const WorkTabBar: React.FC = () => {
           })}
         </div>
       </div>
+      {showSyncHint ? (
+        <span className="wt-sync" role="status" aria-live="polite" data-testid="work-tab-syncing">
+          <Dot tone="running" />
+          <span>正在同步</span>
+        </span>
+      ) : null}
       {tabs.length >= 2 ? (
         <span
           className={`wt-kbd-hint${altHeld ? ' on' : ''}`}

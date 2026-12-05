@@ -38,9 +38,12 @@
   .cv.cv .mcomp .mcomp-bar .mcfg .cfg-btn{padding:0 6px}
 }
 
-/* 2. 手机页头的胶囊：「成员」只留图标和人数，标题和副标题多让出地方 */
+/* 2. 手机页头的胶囊：「成员」只留图标和人数，标题和副标题多让出地方；话题页头标题与 T 号横向对齐并优雅省略 */
 .cv.m .mm-lbl{display:none}
 .cv.m .mm-btn{gap:4px}
+.cv .mtop h1{display:flex;align-items:center;gap:6px;min-width:0;font-size:15px;font-weight:600;line-height:1.3;color:var(--t1)}
+.cv .mtop h1 .a-tbadge{flex:none}
+.cv .mtop h1 .rn-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;display:block;font-size:inherit;color:inherit;line-height:inherit}
 
 /* 3. 设置（settings.css 在本文件之后载入，这里一律带 .cv.m 压过它）：选择按钮放不下就折成两行，不再每一段都截成“Antigra… · Gemini 4 N…”；弹层贴底，后面一层遮罩 */
 .cv .st-scrim{display:none}

@@ -4,7 +4,7 @@ import { useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { AlertCircle, Check, ChevronDown, ChevronUp, Code2, Copy, CornerDownLeft, Maximize2, Minimize2, Paperclip, Pencil, Type, X } from 'lucide-react';
 import { toast } from 'sonner';
 import { ErrorBoundary } from 'react-error-boundary';
-import type { OutboxRequest, OutboxView, QueueEditPayload, QueuedJobView, StopPayload } from '@shared/api.interface';
+import type { OutboxRequest, OutboxView, QueueEditPayload, QueuedJobView, StopPayload, TurnView } from '@shared/api.interface';
 import { newOpId } from '@client/src/hooks/use-workbench';
 import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
 import { copyText } from '@client/src/lib/clipboard';
@@ -598,6 +598,7 @@ export const QueuedBubbles: React.FC<{
   outbox: readonly OutboxView[];
   queueBubbleOn: boolean;
   roomLead?: boolean;
+  turns?: readonly TurnView[];
   canWithdraw: boolean;
   canEdit: boolean;
   onCopyToComposer?: (text: string) => void;
@@ -609,6 +610,7 @@ export const QueuedBubbles: React.FC<{
   outbox,
   queueBubbleOn,
   roomLead = false,
+  turns,
   canWithdraw,
   canEdit,
   onCopyToComposer,
@@ -655,7 +657,7 @@ export const QueuedBubbles: React.FC<{
     });
   }, [jobs]);
 
-  const entries: QueuedEntry[] = buildQueuedEntries(jobs, pending, queueBubbleOn);
+  const entries: QueuedEntry[] = buildQueuedEntries(jobs, pending, queueBubbleOn, turns ?? [], roomLead);
 
   const busyFromOutbox = new Set<string>(
     outbox

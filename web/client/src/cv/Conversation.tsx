@@ -19,7 +19,7 @@ import { Composer, type ComposerHandle } from './Composer';
 import { queueEnterHint } from './composerText';
 import { ConfigBar } from './ConfigBar';
 import { composerWords, useQuestionForm } from './Question';
-import { ctxLimitOk, harnessTitle, isRunning, isRunningTurn, isWaiting, queuedWords, steerQueues, toneOf } from './lib';
+import { ctxLimitOk, harnessTitle, isRunning, isRunningTurn, isWaiting, queuedWords, resolveTopicRunning, steerQueues, toneOf } from './lib';
 import { FailBox, stopWords } from './Timeline';
 import { opLine } from './opWords';
 import { AgentTurn, ChatRound, OwnerBubble } from './chatTurn';
@@ -81,6 +81,8 @@ export const Conversation: React.FC<{
   head?: React.ReactNode;
   /** 滚动区最上面的内容（手机话题页的总览） */
   lead?: React.ReactNode;
+  /** 滚动区最下面的内容（手机与窄屏话题记忆，异步加载完成时不推动上方消息） */
+  tail?: React.ReactNode;
   /** 输入框下面那行小字；不给就是上下文 */
   extra?: React.ReactNode;
   /** 话题页：输入框下沿的配置栏（换配置，v20） */
@@ -95,7 +97,7 @@ export const Conversation: React.FC<{
   hold?: boolean;
   /** v61：网页上只能看的话题（群里的话题，ops 里没有 say）：不画输入框，画这一块；问题卡照样画，选项点不动 */
   readonly?: React.ReactNode;
-}> = ({ topicKey, mode, who = '', placeholder, butler = false, head, lead, extra, config, onUserScroll, launch, room, hold = false, readonly }) => {
+}> = ({ topicKey, mode, who = '', placeholder, butler = false, head, lead, tail, extra, config, onUserScroll, launch, room, hold = false, readonly }) => {
   const desktop: boolean = useIsDesktop();
   const { data: snap } = useSnapshot();
   const webContract: number | undefined = useWebContract();
@@ -166,7 +168,20 @@ export const Conversation: React.FC<{
   const outbox: OutboxView[] = data?.outbox ?? [];
   const maxSeq: number = turns.length ? turns[turns.length - 1].seq : 0;
   const hasRunningTurn: boolean = turns.some(isRunningTurn);
-  const running: boolean = hasRunningTurn || (!!topic && isRunning(topic));
+  // 话题页与专项负责人对话在轮次数据就绪后，running 一律以 turns 单源为准，避免滞后快照把刚结束的话题闪回“在做”
+  const ownTurnsReady: boolean = !room
+    ? (!!tq.data && !tq.isPlaceholderData)
+    : room.lead
+      ? (!!tq.data && !tq.isPlaceholderData)
+      : false;
+  const ownTurns: TurnView[] = !room
+    ? turns
+    : room.lead && ownTurnsReady
+      ? (tq.data?.turns ?? [])
+      : turns;
+  const running: boolean = !room || room.lead
+    ? resolveTopicRunning({ turnsReady: ownTurnsReady, turns: ownTurns, topicKey: room?.lead ? topicKey : undefined, snapTopic: topic })
+    : (hasRunningTurn || (!!topic && isRunning(topic)));
   // 轮次还没取到（或是上一个话题的占位）时，问题先用快照里这个话题开着的那张（T1081 三期：“去回答”第 0 帧就能画问题卡、点答）
   const snapAsk: QuestionView | null = useMemo(
     () => (mode === 'topic' && !butler ? (snap?.questions.find((q: QuestionView) => q.topic_key === topicKey && q.state === 'open') ?? null) : null),
@@ -275,8 +290,10 @@ export const Conversation: React.FC<{
   const now: number = useTick(60000);
   const { stop, stopping } = useConvStop({ topicKey, room, turns, running: stoppable, outbox, topic, targetJobId: liveJobId });
   // 专项页里点开的成员话题也有配置栏（话题页由 TopicPage 给）：和话题页一样能换配置，并透传停止入口给运行中提示条
-  const leadBusy: boolean = (!!topic && (isRunning(topic) || toneOf(topic) === 'queued'))
-    || roomTurns.some((t: RoomTurn) => t.topic_key === topicKey && isRunningTurn(t));
+  const leadBusy: boolean = room?.lead
+    ? (running || queuedNow)
+    : ((!!topic && (isRunning(topic) || toneOf(topic) === 'queued'))
+      || roomTurns.some((t: RoomTurn) => t.topic_key === topicKey && isRunningTurn(t)));
   const ownConfig: React.ReactNode = mode === 'topic' && !butler && topic?.kind === 'topic'
     ? <ConfigBar topic={topic} workspace={data?.topic.workspace ?? ''} busy={running || toneOf(topic) === 'queued'} onStop={stoppable ? stop : undefined} stopping={stopping} />
     : room?.lead && !butler && topic?.kind === 'lead'
@@ -642,7 +659,7 @@ export const Conversation: React.FC<{
             );
           })}
           <PendingList topicKey={topicKey} turns={turns} outbox={outbox} loaded={loaded} room={!!room} queueBubbleOn={queueBubbleOn} queuedJobs={queuedJobs} />
-          {showQueuedBubbles ? (
+          {showQueuedBubbles && dataReady ? (
             <QueuedBubbles
               topicKey={topicKey}
               jobs={queuedJobs}
@@ -650,6 +667,7 @@ export const Conversation: React.FC<{
               outbox={outbox}
               queueBubbleOn={queueBubbleOn}
               roomLead={!!room?.lead}
+              turns={turns}
               canWithdraw={!readonly && topicAllows(topic, 'stop')}
               canEdit={canEditQueue}
               onCopyToComposer={readonly ? undefined : copyQueuedToComposer}
@@ -671,6 +689,7 @@ export const Conversation: React.FC<{
               <QuestionSlot topicKey={topicKey} form={form} onWrite={focusComposer} readonly={!!readonly} />
             </div>
           ) : null}
+          {!hold && dataReady ? tail : null}
         </div>
       </div>
       {showAskJump && asking ? (

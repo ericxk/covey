@@ -437,3 +437,42 @@ test('v62 Harness 自己的账号池（rotates）：额度页按它，不按 kin
   assert.equal((lib.match(/kind === 'agy'/gu) ?? []).length, 1); // 只剩 rotatesOf 里给旧 Covey 的兜底
   assert.match(panel, /rotatesOf\(s\)/u);
 });
+
+test('额度页细节收口：同池伴生窗口耗尽标灰受限、红点与均值口径行内解释、别名加邮箱与图例接线', () => {
+  // 同池 7d 已用完而 pool.state 仍为 ok 时，5h 满格也应标 off（受限灰条），避免亮黑 100% 误导
+  const agySrc = source({ id: 'agy', kind: 'agy', rotates: true });
+  const p = pool([win('5h', 1, { resets_at: undefined }), win('7d', 0, { resets_at: at(12, 0, 2) })], { key: 'gemini', label: 'Gemini', state: 'ok' });
+  const a = acct('副号 16', [p], { login: 'acct16@example.com', state: 'ok' });
+  const five = Q.cellOf(agySrc, p, '5h', NOW, a);
+  assert.equal(five.kind, 'bar');
+  assert.equal(five.pct, 100);
+  assert.equal(five.off, true);
+  assert.equal(five.tight, false);
+  assert.match(five.title, /^同池周用完，11月28日 12:00 恢复，当前受限/u);
+
+  // 全部可用但有账号低于 20% 且有账号待读时，行内补充解释红点与均值分母差异
+  const gw = source({
+    usable: 5,
+    total: 5,
+    accounts: [
+      acct('A1', [pool([win('5h', 0.8), win('7d', 0.8)])]),
+      acct('A2', [pool([win('5h', 0.12), win('7d', 0.6)])]),
+      acct('A3', [pool([win('5h', null), win('7d', 0.7)])]),
+      acct('A4', [pool([win('5h', 0.6), win('7d', 0.5)])]),
+      acct('A5', [pool([win('5h', 0.9), win('7d', 0.9)])]),
+    ],
+  });
+  const hints = Q.sourceInlineHints(gw, ['5h', '7d'], NOW, true);
+  assert.match(hints.warnTitle, /1 个低于 20%：A2/u);
+  assert.match(hints.note, /1 个低于 20%/u);
+  assert.match(hints.note, /1 个待读未计均值/u);
+  assert.match(hints.noteTitle, /A3/u);
+
+  const panel = read('Quota.tsx');
+  assert.match(panel, /mq-legend/u);
+  assert.match(panel, /mq-alias/u);
+  assert.match(panel, /mq-off short/u);
+  assert.match(panel, /sourceInlineHints\(/u);
+  assert.equal((panel.match(/<button/gu) ?? []).length, 1);
+  assert.match(read('quota.css'), /\.cv \.qb\.off i\{/u);
+});

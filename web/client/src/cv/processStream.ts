@@ -504,3 +504,53 @@ export function sliceChapterSteps(
     hidden: steps.length - visibleLimit,
   };
 }
+
+export interface FoldBarPlan {
+  /** 远程截断条与本地折叠条是否合并为单条展示 */
+  mergedIntoTrunc: boolean;
+  /** 合并态下追加在截断主文案后的本地折叠说明 */
+  mergedNote: string;
+  /** 本地展开按钮文案 */
+  expandLabel: string;
+  /** 是否有“展开全部本地项”副按钮 */
+  canExpandAllLocal: boolean;
+}
+
+/** 统一过程区顶部的远程截断条与本地分页折叠条：两者同时存在时合并为单条，避免双条叠放且步数口径互相冲突。 */
+export function buildFoldBarPlan(opts: {
+  mode: 'narrative' | 'plain';
+  truncated: boolean;
+  earlierOpen: boolean;
+  earlierCount: number;
+  earlierSteps: number;
+  totalLocalPlain: number;
+  allToolsOpen: boolean;
+  chapterStepBudget: number | null;
+}): FoldBarPlan {
+  const hasLocalEarlier: boolean = opts.earlierCount > 0;
+  const mergedIntoTrunc: boolean = opts.truncated && hasLocalEarlier;
+  if (!hasLocalEarlier) {
+    return { mergedIntoTrunc: false, mergedNote: '', expandLabel: '', canExpandAllLocal: false };
+  }
+  if (opts.mode === 'narrative') {
+    const batch: number = Math.min(CHAPTERS_PAGE_SIZE, opts.earlierCount);
+    const expandLabel: string = mergedIntoTrunc
+      ? `${opts.earlierOpen ? '再展开' : '展开'}较早 ${batch} 段`
+      : opts.earlierCount > CHAPTERS_PAGE_SIZE
+        ? `${opts.earlierOpen ? '再展开' : '展开'}较早 ${CHAPTERS_PAGE_SIZE} 段进展（还剩 ${opts.earlierCount} 段 · ${opts.earlierSteps} 步）`
+        : `${opts.earlierOpen ? '再展开' : '展开'}较早 ${opts.earlierCount} 段进展${opts.earlierSteps > 0 ? `（含 ${opts.earlierSteps} 个步骤）` : ''}`;
+    const mergedNote: string = `当前页折叠了 ${opts.earlierCount} 段较早进展`;
+    const canExpandAllLocal: boolean = opts.earlierCount > CHAPTERS_PAGE_SIZE
+      || (opts.allToolsOpen && opts.chapterStepBudget !== null && opts.earlierSteps > NARRATIVE_TOTAL_STEP_BUDGET);
+    return { mergedIntoTrunc, mergedNote, expandLabel, canExpandAllLocal };
+  }
+  const batch: number = Math.min(STEPS_PAGE_SIZE, opts.earlierCount);
+  const expandLabel: string = mergedIntoTrunc
+    ? `${opts.earlierOpen ? '再展开' : '展开'}较早 ${batch} 步`
+    : opts.earlierCount > STEPS_PAGE_SIZE
+      ? `${opts.earlierOpen ? '再展开' : '展开'}较早 ${STEPS_PAGE_SIZE} 步（还剩 ${opts.earlierCount} 步 / 共 ${opts.totalLocalPlain} 步）`
+      : `展开较早 ${opts.earlierCount} 步（共 ${opts.totalLocalPlain} 步）`;
+  const mergedNote: string = `当前页折叠了较早 ${opts.earlierCount} 步`;
+  const canExpandAllLocal: boolean = opts.earlierCount > STEPS_PAGE_SIZE;
+  return { mergedIntoTrunc, mergedNote, expandLabel, canExpandAllLocal };
+}

@@ -1,7 +1,11 @@
-import type { QueuedJobView, SayDelivery, StopPayload, TurnView } from '@shared/api.interface';
+import type { OutboxView, QueuedJobView, SayDelivery, StopPayload, TurnView } from '@shared/api.interface';
 import type { Pending } from '@client/src/lib/conv-store';
 
 const TARGET_JOB_RE = /^[1-9]\d{0,11}$/u;
+/** 认回显时容忍的跨机钟差（毫秒）：Covey 写下轮次的时钟与浏览器本机时钟可能存在偏差 */
+export const ECHO_SKEW_MS = 120_000;
+/** 停止回执返回 done 后若轮次仍短暂显示在跑，最多继续保持“正在停…”的毫秒数 */
+export const STOP_HOLD_MS = 15_000;
 
 /** 从轮次里找当前话题正在运行的任务号（仅认正整数；大厅/负责人对话按 topic_key 过滤） */
 export function runningTargetJobId(turns: readonly Pick<TurnView, 'role' | 'status' | 'job_id' | 'topic_key'>[], topicKey: string): string {
@@ -34,6 +38,69 @@ export const queuedJobKey = (job: Pick<QueuedJobView, 'job_id' | 'message_id'>):
 /** 这条乐观发送中的消息是否归属对话区底部的 QueuedBubbles（而非上方的 PendingList），两处共用同一判据保证互斥且完备 */
 export const isPendingInQueueBubbles = (p: Pick<Pending, 'delivery'>, queueBubbleOn: boolean): boolean =>
   queueBubbleOn && p.delivery === 'queue';
+
+/** 找到一条乐观发送消息在 turns 里对应的回显轮次（支持插话同 seq 容钟差、带附件前缀匹配与大厅 ob-<op_id> 匹配）。 */
+export function findEchoedTurn<T extends Pick<TurnView, 'key' | 'role' | 'seq' | 'body' | 'started_at'>>(
+  p: Pick<Pending, 'id' | 'text' | 'baseSeq' | 'at' | 'files'>,
+  turns: readonly T[],
+  room = false,
+): T | undefined {
+  const trimmed: string = p.text.trim();
+  const byOwner: T | undefined = turns.find((t: T) => t.role === 'owner'
+    && (t.seq > p.baseSeq || (t.seq === p.baseSeq && (t.started_at ?? 0) * 1000 >= p.at - ECHO_SKEW_MS))
+    && (p.files?.length ? t.body.trim().startsWith(trimmed) : t.body.trim() === trimmed));
+  if (byOwner) return byOwner;
+  if (room) return turns.find((t: T) => t.key === `ob-${p.id}`);
+  return undefined;
+}
+
+/** 当前渲染帧下这条待确认消息是否已被服务端承接（已进入 turns 或 queued_jobs）。 */
+export function isPendingHandedOff(
+  p: Pick<Pending, 'id' | 'text' | 'baseSeq' | 'at' | 'files'>,
+  turns: readonly Pick<TurnView, 'key' | 'role' | 'seq' | 'body' | 'started_at'>[],
+  queuedJobs?: readonly Pick<QueuedJobView, 'message_id'>[],
+  room = false,
+): boolean {
+  if (findEchoedTurn(p, turns, room)) return true;
+  const mid: string = pendingMessageId(p.id);
+  return !!queuedJobs?.some((j) => j.message_id === mid);
+}
+
+/** PendingList 在当前渲染帧实际展示的乐观气泡：与 QueuedBubbles 严格互斥，并同步隐藏已回显或已入队消息，消除 1 帧双气泡。 */
+export function visiblePendingItems(
+  pending: readonly Pending[],
+  opts: {
+    turns: readonly Pick<TurnView, 'key' | 'role' | 'seq' | 'body' | 'started_at'>[];
+    queuedJobs?: readonly Pick<QueuedJobView, 'message_id'>[];
+    queueBubbleOn: boolean;
+    room?: boolean;
+  },
+): Pending[] {
+  return pending.filter((p: Pending) => (
+    !isPendingInQueueBubbles(p, opts.queueBubbleOn)
+    && !isPendingHandedOff(p, opts.turns, opts.queuedJobs, !!opts.room)
+  ));
+}
+
+/** 停止按钮是否显示“正在停…”并锁定：仅绑定发起停止时的目标任务号，轮次一停立刻解锁，换到新任务也不误锁。 */
+export function computeStoppingState(opts: {
+  running: boolean;
+  liveJob: string;
+  outbox: readonly Pick<OutboxView, 'kind' | 'state' | 'payload'>[];
+  turnStopping: boolean;
+  topicStopping?: boolean;
+  stopOp: { id: string; posted: boolean; job: string } | null;
+  stopPhase?: string;
+  stopAt?: number;
+  nowMs: number;
+}): boolean {
+  const stopPending: boolean = opts.outbox.some((o) => o.kind === 'stop' && o.state === 'new' && !o.payload?.job_id && !o.payload?.collab);
+  const askedStop: boolean = opts.running && (!!opts.topicStopping || opts.turnStopping);
+  const opHeld: boolean = !!opts.stopOp
+    && (!opts.stopOp.job || opts.stopOp.job === opts.liveJob)
+    && (!opts.stopOp.posted || opts.stopPhase === 'waiting' || (opts.stopPhase === 'done' && opts.running && opts.nowMs - (opts.stopAt ?? 0) < STOP_HOLD_MS));
+  return stopPending || askedStop || opHeld;
+}
 
 /**
  * 判断一次发送的投递模式（`delivery`）：
@@ -72,11 +139,13 @@ export type QueuedEntry =
   | { kind: 'job'; key: string; job: QueuedJobView; index: number }
   | { kind: 'pending'; key: string; pending: Pending; index: number };
 
-/** 按严格先入先出（FIFO）合并服务端确认队列与尚未落库的乐观排队项，去重已落库的 web-<op_id> */
+/** 按严格先入先出（FIFO）合并服务端确认队列与尚未落库的乐观排队项，去重已落库的 web-<op_id> 及已直达 turns 的回显项 */
 export function buildQueuedEntries(
   jobs: readonly QueuedJobView[],
   pending: readonly Pending[],
   queueBubbleOn: boolean,
+  turns: readonly Pick<TurnView, 'key' | 'role' | 'seq' | 'body' | 'started_at'>[] = [],
+  room = false,
 ): QueuedEntry[] {
   const confirmed = new Set<string>();
   const out: QueuedEntry[] = [];
@@ -89,6 +158,7 @@ export function buildQueuedEntries(
       if (!isPendingInQueueBubbles(p, queueBubbleOn)) continue;
       const mid: string = pendingMessageId(p.id);
       if (confirmed.has(mid)) continue;
+      if (turns.length && findEchoedTurn(p, turns, room)) continue;
       out.push({ kind: 'pending', key: mid, pending: p, index: out.length });
     }
   }

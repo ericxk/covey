@@ -6,7 +6,7 @@ import { useSendOutbox, useTrackedOp } from './sendOp';
 import { errorText } from './format';
 import { isRunningTurn } from './lib';
 import { opWords } from './opWords';
-import { buildStopPayload, runningTargetJobId } from './queuedState';
+import { buildStopPayload, computeStoppingState, runningTargetJobId } from './queuedState';
 
 export { buildStopPayload, runningTargetJobId } from './queuedState';
 
@@ -77,11 +77,18 @@ export function useConvStop({ topicKey, room, turns, running, outbox, topic, tar
     // React 当它是点击里的更新）：放到下一个任务，请求发出以后再写“正在停…”；已经失败了的不写
     window.setTimeout(() => setStopOp((cur) => (stopFailed.current.has(id) || cur?.id === id ? cur : { id, posted: false, job })), 0);
   };
-  const stopPending: boolean = outbox.some((o: OutboxView) => o.kind === 'stop' && o.state === 'new' && !o.payload?.job_id && !o.payload?.collab);
-  // Covey 推来“已请求停止、还没停下”（v58，记录是 cancel_requested；刷新、别的窗口、飞书卡上点的停止也一样）
-  const askedStop: boolean = running && (!!topic?.progress?.stopping || turns.some((t: TurnView) => isRunningTurn(t) && !!t.stopping));
-  // 回执到了话题却还显示在跑（Covey 的新状态晚一步推来）也算正在停，最多再等 15 秒
-  const stopping: boolean = stopPending || askedStop || (!!stopOp && (!stopOp.job || stopOp.job === liveJob)
-    && (!stopOp.posted || stopTr?.phase === 'waiting' || (stopTr?.phase === 'done' && running && Date.now() - stopTr.at < 15000)));
+  const activeStopOp = stopOp && (!stopOp.job || stopOp.job === liveJob) ? stopOp : null;
+  const turnStopping: boolean = turns.some((t: TurnView) => isRunningTurn(t) && !!t.stopping);
+  const stopping: boolean = computeStoppingState({
+    running,
+    liveJob,
+    outbox,
+    turnStopping,
+    topicStopping: topic?.progress?.stopping,
+    stopOp: activeStopOp,
+    stopPhase: stopTr?.phase,
+    stopAt: stopTr?.at,
+    nowMs: Date.now(),
+  });
   return { stop, stopping };
 }

@@ -18,6 +18,7 @@ import {
   rotatesOf,
   rowNote,
   sourceAlert,
+  sourceInlineHints,
   sourceWarn,
   sumsOf,
   tablesOf,
@@ -41,7 +42,7 @@ const Bar: React.FC<{ c: Cell }> = ({ c }) => {
   if (c.kind === 'none') return null;
   const cls: string = c.kind === 'out' ? ' out' : c.tight ? ' tight' : '';
   return (
-    <span className={`qb${cls}${c.stale || c.off ? ' stale' : ''}`} role="img" aria-label={c.kind === 'out' ? '用完' : `剩 ${c.pct}%`}>
+    <span className={`qb${cls}${c.off ? ' off' : ''}${c.stale ? ' stale' : ''}`} role="img" aria-label={c.kind === 'out' ? '用完' : c.off ? `剩 ${c.pct}%（受限）` : `剩 ${c.pct}%`}>
       <i style={{ width: `${c.pct ?? 0}%` }} />
     </span>
   );
@@ -49,11 +50,11 @@ const Bar: React.FC<{ c: Cell }> = ({ c }) => {
 
 const CellView: React.FC<{ c: Cell; lab: string; pool?: string; dot?: boolean }> = ({ c, lab, pool, dot }) => (
   <div className={`mq-c${c.kind === 'out' ? ' out' : c.tight ? ' tight' : ''}${c.stale ? ' stale' : ''}${c.off ? ' off' : ''}${c.kind === 'none' ? ' none' : ''}`} title={c.title || undefined}>
-    {pool ? <span className="pool">{dot ? <i className="mq-pdot" aria-label="在用" /> : null}{pool}</span> : null}
+    {pool ? <span className="pool">{dot ? <i className="mq-pdot" aria-label="在用" title="当前正在使用此模型池" /> : null}{pool}</span> : null}
     <span className="lab">{lab}</span>
     <span className="n">{c.kind === 'none' ? '—' : c.kind === 'out' ? '用完' : `${c.pct}%`}</span>
     <span className="b"><Bar c={c} /></span>
-    <span className="t">{c.at}</span>
+    <span className="t">{c.off ? <em className="mq-off short">受限</em> : null}{c.at}</span>
   </div>
 );
 
@@ -75,12 +76,25 @@ const AccountRow: React.FC<{ s: QuotaSource; a: QuotaAccount; cols: QuotaCol[]; 
   const note: string = rowNote(a);
   // Harness 的账号池（rotatesOf）里用完的号 Harness 自己换掉，不算有事；要重新登录的照标
   const red: boolean = a.state === 'login_required' || (!rotatesOf(s) && accountWarn(s, a, now));
-  const mark: string = red ? 'reddot' : accountActive(a) ? 'dot' : 'nodot';
+  const active: boolean = accountActive(a);
+  const mark: string = red ? 'reddot' : active ? 'dot' : 'nodot';
+  const showAlias: boolean = Boolean(a.login && a.name && a.name !== a.login);
   return (
     <div className={`mq-row${sub ? ' mq-sub' : ''}${note ? ' login' : ''}`}>
       <div className="mq-name">
-        <i className={mark} aria-label={red ? '有事' : accountActive(a) ? '在用' : undefined} />
-        <span title={a.login ? a.name : undefined}>{nameOf(a)}</span>
+        <i
+          className={mark}
+          aria-label={red ? '额度偏低或冷却' : active ? '当前在用' : undefined}
+          title={red ? '该账号存在低于 20%、冷却或需重新登录项' : active ? '当前正在使用此账号' : undefined}
+        />
+        {showAlias ? (
+          <span className="mq-acct" title={`${a.name}（${a.login}）`}>
+            <span className="mq-alias">{a.name}</span>
+            <small className="mq-login">{a.login}</small>
+          </span>
+        ) : (
+          <span>{nameOf(a)}</span>
+        )}
       </div>
       {note ? <span className="msg">{note}</span> : cols.map((k: QuotaCol) => <Cells key={k} s={s} a={a} kind={k} now={now} />)}
     </div>
@@ -97,6 +111,7 @@ const SourceBlock: React.FC<{ s: QuotaSource; cols: QuotaCol[]; now: number }> =
   const alert: string = sourceAlert(s, now);
   const warn: boolean = sourceWarn(s, now);
   const sums: boolean = foldable && sumsOf(s) && (!open || s.kind === 'gateway') && s.accounts.length > 0;
+  const hints = sourceInlineHints(s, cols, now, sums);
   const toggle = (): void => setPicked(!open);
   return (
     <>
@@ -107,11 +122,12 @@ const SourceBlock: React.FC<{ s: QuotaSource; cols: QuotaCol[]; now: number }> =
         <div className="mq-name">
           {foldable ? <ChevronRight className={`mq-chev${open ? ' open' : ''}`} aria-hidden="true" /> : null}
           <b>{s.title}</b>
-          {foldable && warn ? <i className="reddot mq-gdot" aria-label="有号冷却或额度偏低" /> : null}
+          {foldable && warn ? <i className="reddot mq-gdot" aria-label="有号冷却或额度偏低" title={hints.warnTitle || '有账号冷却或额度低于 20%'} /> : null}
           {note ? <small title={usableTitle(s) || undefined}>{note}</small> : null}
           {s.link ? (
             <a className="mq-link qlink" href={s.link} target="_blank" rel="noopener noreferrer" onClick={(e: React.MouseEvent) => e.stopPropagation()}>运维台 <ExternalLink size={12} aria-hidden="true" /></a>
           ) : null}
+          {!alert && hints.note ? <small className="mq-hint" title={hints.noteTitle || undefined}>{hints.note}</small> : null}
           {alert ? <small className="mq-why" role="status">{alert}</small> : null}
         </div>
         {cols.map((k: QuotaCol) => (sums ? <CellView key={k} c={avgCell(s, k, now)} lab={LAB[k]} /> : <span key={k} />))}
@@ -136,6 +152,10 @@ export const QuotaPanel: React.FC = () => {
     <>
       <div className="mq-top mq-bar">
         <span className="mq-desc">各账号当前窗口剩余额度；点击来源可展开明细</span>
+        <span className="mq-legend" aria-hidden="true">
+          <span className="mq-leg"><i className="mq-dot-blue" />在用</span>
+          <span className="mq-leg"><i className="mq-dot-red" />低于 20% 或冷却</span>
+        </span>
         <span className="upd">
           {read ? <span title="最近一次读数">{read}</span> : null}
           {read ? <span className="qsep" aria-hidden="true">·</span> : null}
@@ -152,6 +172,7 @@ export const QuotaPanel: React.FC = () => {
       </div>
       {said ? <div className={`st-rc${bad ? ' bad' : ''}`} role={bad ? 'alert' : 'status'}>{said}</div> : null}
       {relogin ? <div className="mq-alert" role="alert"><i />{relogin}</div> : null}
+      {!d.sources.length ? <p className="st-faint">当前未配置额度来源，配置后将自动同步。</p> : null}
       {tablesOf(d.sources).map((t: QuotaTable) => (
         <div className={`mq mq-n${t.cols.length}`} key={t.cols.join()}>
           <div className="mq-row mq-head">

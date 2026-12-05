@@ -145,13 +145,40 @@ export const UpgradePanel: React.FC<{ about?: SettingsAbout | null; aboutOpenDef
   const scrolledKeyRef = useRef<string>('');
   const d: UpgradeData | undefined = q.data?.data;
   useEffect(() => {
-    if (!aboutOpenDefault || !d) return;
+    if (!aboutOpenDefault || !about) return;
     if (scrolledKeyRef.current === loc.key) return;
     scrolledKeyRef.current = loc.key;
     setAboutOpen(true);
     window.requestAnimationFrame(() => aboutRef.current?.scrollIntoView({ block: 'start' }));
-  }, [aboutOpenDefault, d, loc.key]);
-  if (!d) return <p className="st-faint">{q.isLoading ? '读取中…' : '尚未同步版本信息'}</p>;
+  }, [aboutOpenDefault, about, loc.key]);
+  const aboutSection: React.ReactNode = about ? (
+    <section ref={aboutRef} id="upgrade-about" className="up-about" data-testid="upgrade-about">
+      <button
+        type="button"
+        className="ws-adv-toggle"
+        aria-expanded={aboutOpen}
+        onClick={() => setAboutOpen((v: boolean) => !v)}
+        data-testid="upgrade-about-toggle"
+      >
+        {aboutOpen ? <ChevronDown aria-hidden="true" /> : <ChevronRight aria-hidden="true" />}
+        <span>关于与能力</span>
+        <span className="ws-adv-sub">本机环境 · 已启用能力 · 扩展清单</span>
+      </button>
+      {aboutOpen ? (
+        <div className="up-about-body">
+          <AboutTab about={about} embedded />
+        </div>
+      ) : null}
+    </section>
+  ) : null;
+  if (!d) {
+    return (
+      <>
+        <p className="st-faint">{q.isLoading ? '读取中…' : '尚未同步版本信息'}</p>
+        {aboutSection}
+      </>
+    );
+  }
   const web: string = webLine(d);
   const last = lastLine(d, now);
   const checked: string = checkedLine(d, now);
@@ -258,26 +285,7 @@ export const UpgradePanel: React.FC<{ about?: SettingsAbout | null; aboutOpenDef
         定时自动升级可在<Link className="st-inline-link" to="/settings/general">“通用”</Link>中设置。
       </p>
 
-      {about ? (
-        <section ref={aboutRef} id="upgrade-about" className="up-about" data-testid="upgrade-about">
-          <button
-            type="button"
-            className="ws-adv-toggle"
-            aria-expanded={aboutOpen}
-            onClick={() => setAboutOpen((v: boolean) => !v)}
-            data-testid="upgrade-about-toggle"
-          >
-            {aboutOpen ? <ChevronDown aria-hidden="true" /> : <ChevronRight aria-hidden="true" />}
-            <span>关于与能力</span>
-            <span className="ws-adv-sub">本机环境 · 已启用能力 · 扩展清单</span>
-          </button>
-          {aboutOpen ? (
-            <div className="up-about-body">
-              <AboutTab about={about} embedded />
-            </div>
-          ) : null}
-        </section>
-      ) : null}
+      {aboutSection}
     </>
   );
 };

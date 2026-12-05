@@ -155,6 +155,20 @@ function windowLines(pool: QuotaPool, kind: QuotaCol): string[] {
 const isOld = (source: QuotaSource, now: number): boolean => source.collected_at > 0 && now - source.collected_at > 2 * source.ttl;
 const OLD = (source: QuotaSource, now: number): Cell => NONE(`读数停在 ${whenWords(source.collected_at)}（${agoWords(source.collected_at, now)}），太旧不显示`);
 
+/** 同一模型池里是否有另一个未重置的窗口已经用完：用于给未耗尽的伴生窗口（如周已用完时的 5 小时 100%）标灰提示受限。 */
+function poolOtherSpentWords(pool: QuotaPool, kind: QuotaCol, now: number, checkedFallback: number): string {
+  for (const k of poolCols(pool)) {
+    if (k === kind) continue;
+    const ow: QuotaWindow | null = pickWindow(pool, k);
+    if (!ow || ow.left === null || ow.left > SPENT) continue;
+    const oChecked: number = ow.checked_at ?? checkedFallback;
+    if (ow.resets_at && ow.resets_at <= now && oChecked < ow.resets_at) continue;
+    const when: string = ow.resets_at ? `，${whenWords(ow.resets_at)} 恢复` : '';
+    return `${k === 'day' ? '今日额度' : KIND_WORDS[k]}用完${when}`;
+  }
+  return '';
+}
+
 export function cellOf(source: QuotaSource, pool: QuotaPool, kind: QuotaCol, now: number, account?: QuotaAccount): Cell {
   const w: QuotaWindow | null = pickWindow(pool, kind);
   const out: boolean = outKind(pool) === kind;
@@ -175,15 +189,21 @@ export function cellOf(source: QuotaSource, pool: QuotaPool, kind: QuotaCol, now
     const at: number = pool.available_at ?? w.resets_at ?? 0;
     return { kind: 'out', pct: 0, at: at ? `${whenWords(at)} 恢复` : '', stale, tight: false, off: false, title: lines.join('\n') };
   }
-  const why: string = account && usableOf(account, pool) === 'no' ? offWords(account, pool) : '';
-  if (why) lines.unshift(`当前不可用（${why}），仅展示窗口原始读数，均值按 0 计入`);
+  const accountOffWhy: string = account && usableOf(account, pool) === 'no' ? offWords(account, pool) : '';
+  const siblingSpentWhy: string = !accountOffWhy && account ? poolOtherSpentWords(pool, kind, now, source.collected_at) : '';
+  if (accountOffWhy) {
+    lines.unshift(`当前不可用（${accountOffWhy}），仅展示窗口原始读数，均值按 0 计入`);
+  } else if (siblingSpentWhy) {
+    lines.unshift(`同池${siblingSpentWhy}，当前受限（仅展示本窗口原始读数）`);
+  }
+  const off: boolean = Boolean(accountOffWhy || siblingSpentWhy);
   return {
     kind: 'bar',
     pct: pctOf(w.left),
     at: w.resets_at ? whenWords(w.resets_at) : w.left >= 0.995 ? '未开始计时' : '',
     stale,
-    tight: !why && w.left < TIGHT,
-    off: !!why,
+    tight: !off && w.left < TIGHT,
+    off,
     title: lines.join('\n'),
   };
 }
@@ -269,6 +289,62 @@ export function usableTitle(source: QuotaSource): string {
 
 /** 组名后的红点：有号有事 */
 export const sourceWarn = (source: QuotaSource, now: number): boolean => source.accounts.some((a: QuotaAccount) => accountWarn(source, a, now));
+
+/** 来源组行上的补充说明：解释红点原因（尤其全部可用但有号低于 20% 时）以及未计入均值的待读账号。 */
+export function sourceInlineHints(
+  source: QuotaSource,
+  cols: readonly QuotaCol[],
+  now: number,
+  showAvg: boolean,
+): { warnTitle: string; note: string; noteTitle: string } {
+  if (isOld(source, now)) return { warnTitle: '', note: '', noteTitle: '' };
+  const unavailable: string[] = [];
+  const tight: string[] = [];
+  for (const a of source.accounts) {
+    const p: QuotaPool | undefined = a.pools[0];
+    if (usableOf(a, p) === 'no') {
+      unavailable.push(`${nameOf(a)}（${offWords(a, p) || '不可用'}）`);
+    } else if (accountWarn(source, a, now)) {
+      tight.push(nameOf(a));
+    }
+  }
+  const warnParts: string[] = [];
+  if (unavailable.length) warnParts.push(`${unavailable.length} 个不可用：${unavailable.join('、')}`);
+  if (tight.length) warnParts.push(`${tight.length} 个低于 20%：${tight.join('、')}`);
+  const warnTitle: string = warnParts.join('；');
+
+  const notes: string[] = [];
+  const noteTitles: string[] = [];
+  // 全部可用但仍有红点时，显式交代低额度账号数量，消除“全可用却亮红点”的困惑
+  if (tight.length > 0 && unavailable.length === 0) {
+    notes.push(`${tight.length} 个低于 20%`);
+    noteTitles.push(`低于 20% 的账号：${tight.join('、')}`);
+  }
+  if (showAvg && source.accounts.length > 0) {
+    const skippedSet = new Set<string>();
+    const skippedDetails: string[] = [];
+    for (const k of cols) {
+      for (const a of source.accounts) {
+        const p: QuotaPool | undefined = a.pools[0];
+        const usable = usableOf(a, p);
+        if (usable === 'no') continue;
+        const c: Cell = p && usable === 'yes' ? cellOf(source, p, k, now, a) : NONE();
+        if (c.kind === 'none') {
+          const nm: string = nameOf(a);
+          if (!skippedSet.has(nm)) {
+            skippedSet.add(nm);
+            skippedDetails.push(`${nm}（${KIND_WORDS[k]}${c.at === '已重置' ? '已重置待读' : '暂缺读数'}）`);
+          }
+        }
+      }
+    }
+    if (skippedSet.size > 0) {
+      notes.push(`${skippedSet.size} 个待读未计均值`);
+      noteTitles.push(`未计入均值的账号：${skippedDetails.join('、')}`);
+    }
+  }
+  return { warnTitle, note: notes.join(' · '), noteTitle: noteTitles.join('\n') };
+}
 
 /** 折起来那一行写不写各列的平均：一池能互相顶替的号才写；各管各的（pooled 为 false）不写，平均没有意义 */
 export const sumsOf = (source: QuotaSource): boolean => source.pooled !== false;

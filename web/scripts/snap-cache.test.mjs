@@ -267,3 +267,29 @@ test('冷启缓存保护接线：useSnapshotLive 门控标签清理、专项自�
   const convBits = readFileSync(join(CV, 'cv', 'ConvBits.tsx'), 'utf8');
   assert.match(convBits, /const stuck: boolean = live && note\.stuck;/u);
 });
+
+test('数据等级（boot / live）：useSnapshotTier 导出、bootSafeTone 压平红警、liveProgressNote 屏蔽缓存态时间告警与顶栏温和提示', async () => {
+  const { bootSafeTone } = await import('../client/src/cv/lib.ts');
+  const { liveProgressNote } = await import('../client/src/cv/topicText.ts');
+  assert.equal(bootSafeTone('stuck', false), 'running');
+  assert.equal(bootSafeTone('stuck', true), 'stuck');
+  assert.equal(bootSafeTone('waiting', false), 'waiting');
+  assert.equal(bootSafeTone('done', false), 'done');
+
+  const slowProg = { maybe_stuck: true, last_activity_at: 1000 };
+  assert.deepEqual(liveProgressNote(slowProg, 2200, false), { text: '', stuck: false });
+  assert.equal(liveProgressNote(slowProg, 2200, true).stuck, true);
+  assert.deepEqual(liveProgressNote({ stopping: true }, 2200, false), { text: '正在停…', stuck: false });
+
+  const snapHook = readFileSync(join(CV, 'hooks', 'use-snapshot.ts'), 'utf8');
+  assert.match(snapHook, /export type SnapshotTier = 'boot' \| 'live';/u);
+  assert.match(snapHook, /export const snapshotTierOf =/u);
+  assert.match(snapHook, /export const useSnapshotTier =/u);
+  assert.match(readFileSync(join(CV, 'cv', 'Shell.tsx'), 'utf8'), /const snapTier: SnapshotTier = useSnapshotTier\(\);/u);
+  assert.match(readFileSync(join(CV, 'cv', 'OfflineBar.tsx'), 'utf8'), /data-testid="boot-sync-bar"/u);
+  assert.match(readFileSync(join(CV, 'cv', 'WorkTabBar.tsx'), 'utf8'), /data-testid="work-tab-syncing"/u);
+  assert.match(readFileSync(join(CV, 'cv', 'ProjectPage.tsx'), 'utf8'), /bootSafeTone\(/u);
+  assert.match(readFileSync(join(CV, 'cv', 'ProjectBriefOne.tsx'), 'utf8'), /liveProgressNote\(/u);
+  assert.match(readFileSync(join(CV, 'cv', 'chatTurn.tsx'), 'utf8'), /liveProgressNote\(/u);
+  assert.match(readFileSync(join(CV, 'cv', 'TopicOverview.tsx'), 'utf8'), /liveProgressNote\(/u);
+});

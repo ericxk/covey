@@ -334,7 +334,7 @@ a{color:inherit;text-decoration:none}
 .mtop{height:52px;flex:none;display:flex;align-items:center;gap:8px;padding:0 10px;border-bottom:1px solid var(--line);background:color-mix(in srgb,var(--s1) 70%,transparent)}
 .mtop .ib{width:34px;height:34px;padding:0;border:0;background:transparent;display:grid;place-items:center;color:var(--t2);cursor:pointer}
 .mtop .tt{flex:1;min-width:0}.mtop h1{font-size:15px;line-height:1.3;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.mtop .tt span{font-size:11px;color:var(--t3);display:block;line-height:1.2}
+.mtop .tt>span{font-size:11px;color:var(--t3);display:block;line-height:1.2}
 .mtop .tt .ms{display:flex;align-items:center;gap:2px;min-width:0}
 .mtop .tt .mst{display:block;flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .mtop .tt .msc{width:12px;height:12px;flex:none;color:var(--t3);transition:transform .15s}

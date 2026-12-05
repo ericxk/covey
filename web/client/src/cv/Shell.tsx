@@ -5,7 +5,7 @@ import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
 import { useIsDesktop, useIsWide } from '@client/src/hooks/use-breakpoint';
 import { useSnapshotCache } from '@client/src/hooks/use-snapshot-cache';
-import { abortPrefetch, setPollPath, snapshotFetched, topicOfPath, useSnapshot, useWarmup } from '@client/src/hooks/use-workbench';
+import { abortPrefetch, setPollPath, topicOfPath, useSnapshot, useSnapshotTier, useWarmup, type SnapshotTier } from '@client/src/hooks/use-workbench';
 import { cancelPendingGo, setNavigator, settleIntent, useNavIntentStore, type NavIntent, type NavOpts } from '@client/src/lib/navIntent';
 import { KeepAlivePool, type KeepDynamicSpec, type KeepSpec } from '@client/src/lib/keepAlive';
 import Board from './Board';
@@ -163,7 +163,8 @@ const Shell: React.FC = () => {
   // 冷启静默期：首份线上快照落地后再过 600 毫秒才放开动画、过渡和 FLIP（lib/bootQuiet.ts）；
   // 最多 3 秒：离线冷启（只有本地缓存、线上快照一直取不到）时不让动画一直关着
   const [booting, setBooting] = useState<boolean>(true);
-  const fetched: boolean = !!data && snapshotFetched();
+  const snapTier: SnapshotTier = useSnapshotTier();
+  const fetched: boolean = !!data && snapTier === 'live';
   const bootAt = useRef<number>(0);
   useEffect(() => {
     if (!booting) return undefined;
