@@ -20,16 +20,20 @@ export class StatsReads {
    * 查询出错时 .catch 给空，只是右栏不画最近交付。
    */
   async stats(): Promise<StatsResponse> {
-    const rows = await this.db.execute(sql`select x.* from (
-        select distinct on (t.key) t.key as topic_key, t.number, t.title, ${NUMF('u.data', 'ended_at')} as at,
+    // 只认每个普通话题最新一条非 owner/event 轮次为 done 且话题本身非手动停止，彻底排除用户手动停止的话题
+    const rows = await this.db.execute(sql`select x.topic_key, x.number, x.title, x.at, x.head_hex, x.artifacts, x.commit, x.deployed from (
+        select distinct on (t.key) t.key as topic_key, t.number, t.title, u.status as latest_status, ${NUMF('u.data', 'ended_at')} as at,
           encode(substring(convert_to(coalesce(u.body, ''), 'UTF8') from 1 for 900), 'hex') as head_hex,
           case when jsonb_typeof(u.data->'artifacts') = 'array' then jsonb_array_length(u.data->'artifacts') else 0 end as artifacts,
           coalesce(u.data->'delivery'->>'commit', '') as commit, coalesce(u.data->'delivery'->>'deployed', '') as deployed
         from turns u join topics t on t.key = u.topic_key
-        where u.role not in ('owner', 'event') and u.status = 'done'
-          and ${NUMF('u.data', 'ended_at')} > extract(epoch from now()) - 86400
+        where u.role not in ('owner', 'event')
           and coalesce(t.data->>'kind', '') not in ('butler', 'lead')
-        order by t.key, ${NUMF('u.data', 'ended_at')} desc) x
+          and coalesce(t.data->'view'->>'tone', t.data->>'tone', '') <> 'cancelled'
+          and t.state <> '已停止'
+        order by t.key, u.seq desc) x
+      where x.latest_status = 'done'
+        and x.at > extract(epoch from now()) - 86400
       order by x.at desc limit 200`).catch(() => []);
     return {
       deliveries: deliveriesOf(asRows<{ topic_key: string; number: number | null; title: string; at: number; head_hex: string | null; artifacts: number; commit: string; deployed: string }>(rows)

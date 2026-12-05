@@ -4,7 +4,8 @@ import type { DeliveryItem, QuotaSource, SettingsDeviceRow, SettingsNodesPage, S
 import { useQuota, useSettings, useUsage } from '@client/src/hooks/use-workbench';
 import { fmtTok, shortWhen } from './format';
 import { sourceAlert } from './quota';
-import { deliveryHead, deliveryState, machineRows, quotaGroups, usageLine, type MachineRow, type Meter, type QuotaGroup, type QuotaRow } from './railData';
+import { selectQuotaRowDisplay, selectQuotaSources, type SelectedQuotaGroup, type SelectedQuotaRow } from './quotaSelectors';
+import { deliveryHead, deliveryState, machineRows, quotaGroups, usageLine, type MachineRow, type Meter } from './railData';
 import { TopicBadge } from './RoleAvatar';
 import { useTick } from './ui';
 import { canDo } from './webOps';
@@ -84,7 +85,7 @@ const Quota: React.FC = () => {
   const on: boolean = canDo(ops, 'quota_refresh');
   const q = useQuota(on);
   const now: number = useTick(30000);
-  const sources: QuotaSource[] = on ? q.data?.data?.sources ?? [] : [];
+  const sources: QuotaSource[] = selectQuotaSources(ops, q.data);
   if (!sources.length) return null;
   return (
     <section className="br-card">
@@ -95,15 +96,14 @@ const Quota: React.FC = () => {
           <div key={s.id} className="br-qs">
             <div className="br-qsh"><b>{s.title}</b>{s.total ? <span>{s.usable}/{s.total} 可用</span> : null}</div>
             {alert ? <div className="br-qalert">{alert}</div> : null}
-            {quotaGroups(s, now).map((g: QuotaGroup) => {
-              const items: React.ReactNode = g.rows.map((r: QuotaRow) => {
-                const full: string = r.account && r.pool ? `${r.account} · ${r.pool}` : r.name;
-                const tip: string = r.note ? `${full} · ${r.note}` : full;
+            {quotaGroups(s, now).map((g: SelectedQuotaGroup) => {
+              const items: React.ReactNode = g.rows.map((r: SelectedQuotaRow) => {
+                const view = selectQuotaRowDisplay(r);
                 return (
-                  <div key={r.key} className={`br-q ${r.tone}`} title={tip}>
+                  <div key={r.key} className={`br-q ${r.tone}`} title={view.tip}>
                     <span className="br-qn">{r.name}</span>
-                    <span className="br-qb"><i style={{ width: `${r.tone === 'off' ? 0 : r.pct ?? 0}%` }} /></span>
-                    <span className="br-qr">{r.tone === 'off' ? r.note : r.pct === null ? r.note || '—' : `${r.pct}%${r.h5 !== null ? ` · 5h ${r.h5}%` : ''}`}</span>
+                    <span className="br-qb"><i style={{ width: view.barWidth }} /></span>
+                    <span className="br-qr">{view.rightText}</span>
                   </div>
                 );
               });
@@ -142,7 +142,7 @@ const Usage: React.FC = () => {
 export const BoardRail: React.FC<{ st: StatsResponse | undefined; topics: SnapshotTopic[] }> = ({ st, topics }) => {
   const settings = useSettings();
   const usage = useUsage();
-  if (!st || settings.isLoading || usage.isLoading) return null;
+  if (!st || settings.isLoading || usage.isLoading) return <div className="nb-rail-hold" aria-hidden="true" />;
   return (
     <>
       <Deliveries st={st} />

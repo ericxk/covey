@@ -5,7 +5,18 @@ import type {
   SearchArchiveHit, SearchGroup, SearchResult, SnapshotProject, SnapshotTopic, TopicKind,
 } from '@shared/api.interface';
 import { searchTerms, termsHitTopic, type SearchTerm } from '@shared/search';
-import { TONE_RANK, toneOf, toneWord, type ToneKey } from './lib';
+import type { ToneKey } from './lib';
+import {
+  getSearchIndex,
+  indexedTopicInScope,
+  pickTopRecent,
+  searchProjectsIndexed,
+  searchTopicsIndexed,
+  type IndexedProject,
+  type IndexedTopic,
+  type SnapshotSearchIndex,
+} from './searchIndex';
+import { selectTopicView } from './topicSelectors';
 
 export type QuickKind = 'topic' | 'project' | 'page' | 'memory' | 'turn' | 'archive' | 'all';
 /** 检索作用域：all 全部负责人，butler 管家名下独立话题，其余为专项 key */
@@ -68,17 +79,30 @@ export const PAGES: ReadonlyArray<{ title: string; to: string; words: string; su
   { title: '工作空间', to: '/settings/workspace', words: '工作空间 主目录 常用路径 设备 仓库 workspace repo', sub: '主目录、常用路径、设备' },
   { title: '用量', to: '/settings/usage', words: '用量 token usage 花费', sub: '每天的 token' },
 ];
+const INDEXED_PAGES: ReadonlyArray<{ page: typeof PAGES[number]; hayLower: string }> = PAGES.map((p) => ({
+  page: p,
+  hayLower: `${p.title} ${p.words}`.toLowerCase(),
+}));
 
 /** 按词匹配负责人（管家或某个专项），供 `@管家 词` / `@专项 词` 解析复用 */
 export function matchScopeToken(
   token: string,
   projects: readonly SnapshotProject[],
   hasButler: boolean,
+  indexedProjects?: readonly IndexedProject[],
 ): QuickScope | null {
   const tok: string = token.trim().toLowerCase();
   if (!tok) return null;
   if (hasButler && (tok === '管家' || tok === 'butler' || '管家'.startsWith(tok) || 'butler'.startsWith(tok))) {
     return 'butler';
+  }
+  if (indexedProjects) {
+    const exact = indexedProjects.find((p: IndexedProject) => p.keyLower === tok || p.titleLower === tok);
+    if (exact) return exact.key;
+    const starts = indexedProjects.find((p: IndexedProject) => p.titleLower.startsWith(tok));
+    if (starts) return starts.key;
+    const contains = indexedProjects.find((p: IndexedProject) => p.titleLower.includes(tok));
+    return contains ? contains.key : null;
   }
   const exact: SnapshotProject | undefined = projects.find(
     (p: SnapshotProject) => p.key.toLowerCase() === tok || p.title.toLowerCase() === tok,
@@ -95,12 +119,13 @@ export function parseAtScope(
   raw: string,
   projects: readonly SnapshotProject[],
   hasButler: boolean,
+  indexedProjects?: readonly IndexedProject[],
 ): ParsedAtScope {
   const trimmedStart: string = raw.trimStart();
   if (!trimmedStart.startsWith('@')) return { scope: null, rest: raw, prefix: null };
   const spaceMatch: RegExpExecArray | null = /^@(\S+)\s+([\s\S]*)$/u.exec(trimmedStart);
   if (spaceMatch) {
-    const matched: QuickScope | null = matchScopeToken(spaceMatch[1], projects, hasButler);
+    const matched: QuickScope | null = matchScopeToken(spaceMatch[1], projects, hasButler, indexedProjects);
     if (matched) return { scope: matched, rest: spaceMatch[2], prefix: null };
     return { scope: null, rest: raw, prefix: null };
   }
@@ -109,7 +134,7 @@ export function parseAtScope(
 }
 
 /** 专项名（负责人对话的标题写专项名） */
-const projectTitle = (projects: Map<string, SnapshotProject>, key: string | null | undefined): string => (key ? projects.get(key)?.title ?? '' : '');
+const projectTitle = (projects: ReadonlyMap<string, SnapshotProject>, key: string | null | undefined): string => (key ? projects.get(key)?.title ?? '' : '');
 
 /** 话题自己的字段（号以外）：标题、要点、群名，小写 */
 const ownHay = (t: SnapshotTopic): string =>
@@ -122,21 +147,12 @@ export function topicHit(t: SnapshotTopic, terms: readonly SearchTerm[], project
   return terms.some((x: SearchTerm) => (x.number !== null && x.number === t.number) || (!x.code && own.includes(x.text)));
 }
 
-/** 排序的档：号对上 0，标题打头 1，标题里有 2，别处 3 */
-function tier(t: SnapshotTopic, terms: readonly SearchTerm[]): number {
-  if (terms.some((x: SearchTerm) => x.number !== null && x.number === t.number)) return 0;
-  const title: string = t.title.toLowerCase();
-  if (terms.some((x: SearchTerm) => !x.code && title.startsWith(x.text))) return 1;
-  if (terms.some((x: SearchTerm) => !x.code && title.includes(x.text))) return 2;
-  return 3;
-}
-
-const topicItem = (t: SnapshotTopic, projects: Map<string, SnapshotProject>, hasButler: boolean): QuickItem => {
-  const tone: ToneKey = toneOf(t);
-  const sub: string = projectTitle(projects, t.project_key) || t.chat?.name || (hasButler ? '管家' : '');
+const indexedTopicItem = (entry: IndexedTopic, hasButler: boolean): QuickItem => {
+  const t: SnapshotTopic = entry.topic;
+  const sub: string = entry.projectTitle || t.chat?.name || (hasButler ? '管家' : '');
   return {
     id: `t:${t.key}`, kind: 'topic', title: t.title, sub,
-    meta: toneWord(tone), number: t.number, to: convPath('topic', t.key, t.project_key), tone,
+    meta: entry.word, number: t.number, to: convPath('topic', t.key, t.project_key), tone: entry.tone,
   };
 };
 
@@ -177,7 +193,7 @@ function archiveInScope(
   return Boolean(targetProject && r.project === targetProject.title);
 }
 
-/** 本地话题：只列普通话题（管家是大厅，负责人随专项），号对上的最前，再按标题、状态（等你、在做靠前）、置顶、最近 */
+/** 本地话题：只列普通话题（管家是大厅，负责人随专项），复用预建小写索引；号对上的最前，再按标题、统一状态优先级、置顶、最近 */
 export function matchTopics(
   topics: readonly SnapshotTopic[],
   projects: Map<string, SnapshotProject>,
@@ -185,28 +201,28 @@ export function matchTopics(
   n: number = QUICK_MOST.topics,
 ): SnapshotTopic[] {
   if (!terms.length) return [];
-  return topics
-    .filter((t: SnapshotTopic) => t.kind === 'topic' && topicHit(t, terms, projectTitle(projects, t.project_key)))
-    .map((t: SnapshotTopic) => ({ t, k: tier(t, terms), r: TONE_RANK[toneOf(t)] }))
-    .sort((a, b) => a.k - b.k || a.r - b.r || Number(!!b.t.pinned_at) - Number(!!a.t.pinned_at) || b.t.updated_at - a.t.updated_at)
-    .slice(0, n)
-    .map((x) => x.t);
+  const projectList: SnapshotProject[] = [...projects.values()];
+  const index: SnapshotSearchIndex = getSearchIndex(topics, projectList);
+  const hits: IndexedTopic[] = searchTopicsIndexed(index, terms, n);
+  return hits.map((entry: IndexedTopic) => entry.topic);
 }
 
 /** 本地专项：名字、目标里每个词都中（T 号不找专项） */
 export function matchProjects(projects: readonly SnapshotProject[], terms: readonly SearchTerm[], n: number = QUICK_MOST.projects): SnapshotProject[] {
   if (!terms.length || terms.some((x: SearchTerm) => x.code)) return [];
-  return projects
-    .filter((p: SnapshotProject) => terms.every((x: SearchTerm) => `${p.title} ${p.goal}`.toLowerCase().includes(x.text)))
-    .sort((a: SnapshotProject, b: SnapshotProject) => Number(b.title.toLowerCase().includes(terms[0].text)) - Number(a.title.toLowerCase().includes(terms[0].text)) || b.updated_at - a.updated_at)
-    .slice(0, n);
+  const index: SnapshotSearchIndex = getSearchIndex([], projects);
+  return searchProjectsIndexed(index, terms, n);
 }
 
 /** 常用页面：名字或别名里每个词都中；hasButler 为假（管家关着）时没有大厅 */
 export function matchPages(terms: readonly SearchTerm[], hasButler: boolean): typeof PAGES[number][] {
-  const pages = PAGES.filter((p) => hasButler || p.to !== '/butler');
-  if (!terms.length) return pages.slice(0, QUICK_MOST.pages);
-  return pages.filter((p) => terms.every((x: SearchTerm) => `${p.title} ${p.words}`.toLowerCase().includes(x.text))).slice(0, QUICK_MOST.pages);
+  const out: typeof PAGES[number][] = [];
+  for (let i = 0; i < INDEXED_PAGES.length && out.length < QUICK_MOST.pages; i += 1) {
+    const item = INDEXED_PAGES[i];
+    if (!hasButler && item.page.to === '/butler') continue;
+    if (!terms.length || terms.every((x: SearchTerm) => item.hayLower.includes(x.text))) out.push(item.page);
+  }
+  return out;
 }
 
 /** 多久以前（历史话题用，粗到天） */
@@ -222,21 +238,25 @@ export interface QuickInput {
   topics: readonly SnapshotTopic[];
   projects: readonly SnapshotProject[];
   hasButler: boolean;
-  /** 记忆标题表筛出来的（memoryCenter.ts searchTitles），已经带好地址 */
+  /** 记忆标题表筛出来的（已预建小写索引），已经带好地址 */
   memory: ReadonlyArray<{ code: string; title: string; to: string; kind: string }>;
   /** 服务端的结果（还没到是 null） */
   server: SearchResult | null;
   now: number;
+  /** 可选：外部已准备好的预建搜索索引（QuickSwitch.tsx 传入，零重复构索引） */
+  index?: SnapshotSearchIndex;
+  /** 可选：当前 open 问题所属话题集合，确保空态与搜索状态与看板/侧栏一致 */
+  qKeys?: ReadonlySet<string>;
 }
 
 /** 一屏的分组：有字时 话题 → 专项 → 页面 → 记忆 → 对话里提到 → 更早的话题 → 全部结果（T 号只在历史里时历史排最前）；
  *  没字时 置顶 → 等你和在做 → 最近 → 页面；限定负责人作用域时只返回该组内会话与穿透历史 */
 export function quickSections(input: QuickInput): QuickSection[] {
-  const projects = new Map<string, SnapshotProject>(input.projects.map((p: SnapshotProject) => [p.key, p]));
-  const projectIds = new Set<string>(projects.keys());
+  const index: SnapshotSearchIndex = input.index ?? getSearchIndex(input.topics, input.projects, input.qKeys, input.now);
+  const { projectMap: projects, projectIds } = index;
   const explicitScope: QuickScope = input.scope && input.scope !== 'all' ? input.scope : 'all';
   const parsed: ParsedAtScope = explicitScope === 'all'
-    ? parseAtScope(input.q, input.projects, input.hasButler)
+    ? parseAtScope(input.q, input.projects, input.hasButler, index.projects)
     : { scope: null, rest: input.q, prefix: null };
   const scope: QuickScope = explicitScope !== 'all' ? explicitScope : (parsed.scope ?? 'all');
   const queryText: string = explicitScope !== 'all' ? input.q : parsed.rest;
@@ -250,39 +270,52 @@ export function quickSections(input: QuickInput): QuickSection[] {
       ? []
       : matchPages(terms, input.hasButler).map((p) => ({ id: `p:${p.to}`, kind: 'page' as const, title: p.title, sub: p.sub, meta: '', number: null, to: p.to })),
   };
-  const own: SnapshotTopic[] = input.topics.filter(
-    (t: SnapshotTopic) => t.kind === 'topic' && topicInScope(t, scope, projectIds),
-  );
+
   if (!terms.length) {
-    const pinned: SnapshotTopic[] = own.filter((t: SnapshotTopic) => t.pinned_at).sort((a, b) => (a.pinned_at ?? 0) - (b.pinned_at ?? 0)).slice(0, QUICK_MOST.pinned);
-    const taken = new Set<string>(pinned.map((t: SnapshotTopic) => t.key));
-    const live: SnapshotTopic[] = own
-      .filter((t: SnapshotTopic) => !taken.has(t.key) && ['waiting', 'running', 'stuck', 'result'].includes(toneOf(t)))
-      .sort((a, b) => TONE_RANK[toneOf(a)] - TONE_RANK[toneOf(b)] || b.updated_at - a.updated_at)
-      .slice(0, QUICK_MOST.live);
-    live.forEach((t: SnapshotTopic) => taken.add(t.key));
-    const recentLimit: number = scoped ? QUICK_MOST.topics : QUICK_MOST.recent;
-    const recent: SnapshotTopic[] = own.filter((t: SnapshotTopic) => !taken.has(t.key)).sort((a, b) => b.updated_at - a.updated_at).slice(0, recentLimit);
+    let pinned: IndexedTopic[];
+    let live: IndexedTopic[];
+    let recent: IndexedTopic[];
+    if (!scoped) {
+      pinned = index.pinned.slice(0, QUICK_MOST.pinned);
+      live = index.live.slice(0, QUICK_MOST.live);
+      recent = index.recentTop.slice(0, QUICK_MOST.recent);
+    } else {
+      pinned = index.pinned
+        .filter((e: IndexedTopic) => indexedTopicInScope(e, scope, projectIds))
+        .slice(0, QUICK_MOST.pinned);
+      const taken = new Set<string>(pinned.map((e: IndexedTopic) => e.key));
+      live = index.live
+        .filter((e: IndexedTopic) => !taken.has(e.key) && indexedTopicInScope(e, scope, projectIds))
+        .slice(0, QUICK_MOST.live);
+      for (const e of live) taken.add(e.key);
+      recent = pickTopRecent(
+        index.topics,
+        QUICK_MOST.topics,
+        taken,
+        (e: IndexedTopic) => indexedTopicInScope(e, scope, projectIds),
+      );
+    }
     return [
-      { key: 'pinned', label: '置顶', items: pinned.map((t) => topicItem(t, projects, input.hasButler)) },
-      { key: 'live', label: '等你和在做', items: live.map((t) => topicItem(t, projects, input.hasButler)) },
-      { key: 'recent', label: '最近', items: recent.map((t) => topicItem(t, projects, input.hasButler)) },
+      { key: 'pinned', label: '置顶', items: pinned.map((e: IndexedTopic) => indexedTopicItem(e, input.hasButler)) },
+      { key: 'live', label: '等你和在做', items: live.map((e: IndexedTopic) => indexedTopicItem(e, input.hasButler)) },
+      { key: 'recent', label: '最近', items: recent.map((e: IndexedTopic) => indexedTopicItem(e, input.hasButler)) },
       pages,
     ].filter((s: QuickSection) => s.items.length);
   }
-  const local: SnapshotTopic[] = matchTopics(own, projects, terms);
-  const seen = new Set<string>(local.map((t: SnapshotTopic) => t.key));
+
+  const local: IndexedTopic[] = searchTopicsIndexed(index, terms, QUICK_MOST.topics, scope);
+  const seen = new Set<string>(local.map((e: IndexedTopic) => e.key));
   const topics: QuickSection = {
     key: 'topics',
     label: '话题',
     hint: local.length ? '含已折叠更早话题' : undefined,
-    items: local.map((t) => topicItem(t, projects, input.hasButler)),
+    items: local.map((e: IndexedTopic) => indexedTopicItem(e, input.hasButler)),
   };
   const projectHits: QuickSection = {
     key: 'projects', label: '专项',
     items: scoped
       ? []
-      : matchProjects(input.projects, terms).map((p: SnapshotProject) => ({
+      : searchProjectsIndexed(index, terms, QUICK_MOST.projects).map((p: SnapshotProject) => ({
           id: `j:${p.key}`, kind: 'project' as const, title: p.title, sub: p.goal, meta: p.counts?.topics ? `${p.counts.topics} 个话题` : '', number: null,
           to: `/projects/${encodeURIComponent(p.key)}`,
         })),
@@ -294,19 +327,23 @@ export function quickSections(input: QuickInput): QuickSection[] {
       : input.memory.slice(0, QUICK_MOST.memory).map((m) => ({ id: `m:${m.code}`, kind: 'memory' as const, title: m.title, sub: '', meta: m.kind, number: null, to: m.to })),
   };
   const server: SearchResult | null = input.server;
-  const chatKeys = new Set<string>(input.topics.filter((t: SnapshotTopic) => Boolean(t.chat)).map((t: SnapshotTopic) => t.key));
   const turns: QuickSection = {
     key: 'turns', label: '对话里提到',
     hint: '穿透正文',
     items: (server?.groups ?? [])
-      .filter((g: SearchGroup) => g.hits.length && !seen.has(g.topic_key) && turnInScope(g, scope, projectIds, chatKeys))
+      .filter((g: SearchGroup) => g.hits.length && !seen.has(g.topic_key) && turnInScope(g, scope, projectIds, index.chatKeys))
       .slice(0, QUICK_MOST.turns)
-      .map((g: SearchGroup) => ({
-        id: `g:${g.topic_key}`, kind: 'turn' as const,
-        title: g.kind === 'lead' ? `${projectTitle(projects, g.project_key) || '专项'} · 负责人` : g.kind === 'butler' ? '管家' : g.title,
-        sub: g.hits[0].snippet, meta: g.count > 1 ? `${g.count} 处` : '', number: g.kind === 'topic' ? g.number : null,
-        to: convPath(g.kind, g.topic_key, g.project_key, g.hits[0].seq),
-      })),
+      .map((g: SearchGroup) => {
+        const hitTopic: SnapshotTopic | undefined = index.allTopicsByKey.get(g.topic_key);
+        const view = hitTopic ? selectTopicView(hitTopic, { qKeys: input.qKeys, now: input.now }) : null;
+        return {
+          id: `g:${g.topic_key}`, kind: 'turn' as const,
+          title: g.kind === 'lead' ? `${projectTitle(projects, g.project_key) || '专项'} · 负责人` : g.kind === 'butler' ? '管家' : g.title,
+          sub: g.hits[0].snippet, meta: g.count > 1 ? `${g.count} 处` : '', number: g.kind === 'topic' ? g.number : null,
+          to: convPath(g.kind, g.topic_key, g.project_key, g.hits[0].seq),
+          ...(view ? { tone: view.tone } : {}),
+        };
+      }),
   };
   const archive: QuickSection = {
     key: 'archive', label: '更早的话题',
@@ -325,7 +362,7 @@ export function quickSections(input: QuickInput): QuickSection[] {
     items: [{ id: 'all', kind: 'all', title: `在搜索页看“${cleanQ}”的全部结果`, sub: '', meta: '', number: null, to: `/search?q=${encodeURIComponent(cleanQ)}` }],
   };
   const numbered: boolean = terms.some((x: SearchTerm) => x.number !== null);
-  const exactLocal: boolean = local.some((t: SnapshotTopic) => terms.some((x: SearchTerm) => x.number !== null && x.number === t.number));
+  const exactLocal: boolean = local.some((e: IndexedTopic) => terms.some((x: SearchTerm) => x.number !== null && x.number === e.number));
   const exactOld: boolean = archive.items.some((i: QuickItem) => terms.some((x: SearchTerm) => x.number !== null && x.number === i.number));
   const order: QuickSection[] = numbered && !exactLocal && exactOld
     ? [archive, topics, projectHits, pages, memory, turns]

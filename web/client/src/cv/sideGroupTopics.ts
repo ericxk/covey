@@ -4,7 +4,8 @@
  *  - 已读完结的话题默认留最近 GROUP_CALM_DEFAULT 条并视觉微弱退让，余量收进「更早的 N 个」原地按 GROUP_EXPAND_STEP 步进展开（无硬上限）；
  *  - 绝不折 1 条：折起前若只多出 1 条直接全露，不出现「更早的 1 个」。 */
 import type { SnapshotTopic } from '@shared/api.interface';
-import { byNumberDesc, isRunning, isWaiting, toneOf } from './lib';
+import { byNumberDesc } from './lib';
+import { selectIsLiveTopic, selectRoleActivity, selectTopicView } from './topicSelectors';
 
 /** 每个分组默认外露的近期已读完结话题条数 */
 export const GROUP_CALM_DEFAULT = 3;
@@ -39,44 +40,44 @@ export interface SelectGroupTopicsInput {
   expandStep?: number;
 }
 
-/** 判定话题是否属于「活的」：等你、停住了、可能卡住、在做，或有结果未读 */
+/** 判定话题是否属于「活的」：等你、停住了、可能卡住、在做（含排队），或有结果未读（排除失败停住且未读） */
 export function isLiveTopic(
   t: SnapshotTopic,
   stoppedKeys: ReadonlySet<string>,
   qKeys: ReadonlySet<string>,
+  live = true,
 ): boolean {
-  return (
-    isWaiting(t)
-    || isRunning(t)
-    || qKeys.has(t.key)
-    || stoppedKeys.has(t.key)
-    || toneOf(t) === 'result'
-    || Boolean(t.unseen)
-  );
+  return selectIsLiveTopic(t, { stoppedKeys, qKeys, live });
 }
 
-/** 判定专项负责人（kind === 'lead'）是否处于待答或运行中，口径与看板和手机端一致 */
+/** 判定专项负责人（kind === 'lead'）是否处于待答或运行中（含排队），口径与看板和手机端一致 */
 export function leadActivity(
   lead: SnapshotTopic | undefined,
   qKeys: ReadonlySet<string>,
+  live = true,
 ): { waiting: boolean; running: boolean; live: boolean } {
-  if (!lead) return { waiting: false, running: false, live: false };
-  const waiting: boolean = isWaiting(lead) || qKeys.has(lead.key);
-  const running: boolean = !waiting && isRunning(lead);
-  return { waiting, running, live: waiting || running };
+  const role = selectRoleActivity(lead, { qKeys, live });
+  return { waiting: role.waiting, running: role.running, live: role.live };
 }
 
-/** 专项分组活跃计数：合并子话题与有待答/运行中的专项负责人（避免负责人待答或运行中时分组计数漏算） */
+/** 专项分组活跃计数：合并子话题与有待答/运行中/排队的专项负责人，统一走 topicSelectors */
 export function projectGroupCounts(
   own: readonly SnapshotTopic[],
   lead: SnapshotTopic | undefined,
   stoppedKeys: ReadonlySet<string>,
   qKeys: ReadonlySet<string>,
+  live = true,
 ): { waiting: number; stopped: number; running: number; leadWaiting: boolean; leadRunning: boolean; leadLive: boolean } {
-  const la = leadActivity(lead, qKeys);
-  const topicWaiting: number = own.filter((t: SnapshotTopic) => isWaiting(t) || qKeys.has(t.key)).length;
-  const topicStopped: number = own.filter((t: SnapshotTopic) => stoppedKeys.has(t.key)).length;
-  const topicRunning: number = own.filter((t: SnapshotTopic) => isRunning(t) && !isWaiting(t) && !qKeys.has(t.key)).length;
+  const la = leadActivity(lead, qKeys, live);
+  let topicWaiting = 0;
+  let topicStopped = 0;
+  let topicRunning = 0;
+  for (const t of own) {
+    const v = selectTopicView(t, { stoppedKeys, qKeys, live });
+    if (v.waiting) topicWaiting += 1;
+    else if (v.stopped) topicStopped += 1;
+    else if (v.doing || v.stuck) topicRunning += 1;
+  }
   return {
     waiting: topicWaiting + (la.waiting ? 1 : 0),
     stopped: topicStopped,
@@ -103,15 +104,19 @@ export function countScopeLive(input: {
   return input.allTopicLive + leadLiveCount;
 }
 
-/** 活的话题按紧急度排序：等你 > 停住了 > 在做 > 有结果未读，同档按 T 号倒序 */
+/** 活的话题按紧急度排序：等你 > 停住了 > 在做（含排队）> 有结果未读，同档按 T 号倒序 */
 export function sortHotTopics(
   topics: readonly SnapshotTopic[],
   waitingKeys: ReadonlySet<string>,
   stoppedKeys: ReadonlySet<string>,
 ): SnapshotTopic[] {
-  const rank = (t: SnapshotTopic): number => (
-    waitingKeys.has(t.key) ? 0 : stoppedKeys.has(t.key) ? 1 : isRunning(t) ? 2 : 3
-  );
+  const rank = (t: SnapshotTopic): number => {
+    if (waitingKeys.has(t.key)) return 0;
+    if (stoppedKeys.has(t.key)) return 1;
+    const v = selectTopicView(t, { qKeys: waitingKeys, stoppedKeys });
+    if (v.doing || v.stuck) return 2;
+    return 3;
+  };
   return [...topics].sort((a: SnapshotTopic, b: SnapshotTopic) => rank(a) - rank(b) || byNumberDesc(a, b));
 }
 

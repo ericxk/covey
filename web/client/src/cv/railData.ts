@@ -1,7 +1,12 @@
 /* 看板右栏（T973 第二版，样张 A「交付优先」）每块写什么：最近交付的一行、机器的几个数、额度的每个号、用量一行。
  * 纯函数，单测在 scripts/rail-data.test.mjs。时间都是秒。 */
-import type { DeliveryItem, QuotaAccount, QuotaPool, QuotaSource, QuotaWindow, SettingsDeviceRow, SettingsNodeDot, UsageDay, UsageResponse } from '@shared/api.interface';
-import { offWords, SPENT, TIGHT, usableOf, type QuotaCol } from './quota';
+import type { DeliveryItem, QuotaSource, SettingsDeviceRow, SettingsNodeDot, UsageDay, UsageResponse } from '@shared/api.interface';
+import {
+  selectBoardQuotaGroups,
+  selectBoardQuotaRows,
+  type SelectedQuotaGroup,
+  type SelectedQuotaRow,
+} from './quotaSelectors';
 
 /** 结论的第一句：去掉 Markdown 记号和“结论”这类小标题，取第一行有字的话，到第一个句号（不超过 max 字） */
 export function deliveryHead(raw: string, max = 80): string {
@@ -63,82 +68,19 @@ export function machineRows(rows: SettingsDeviceRow[] | undefined): MachineRow[]
   });
 }
 
-/** 额度的一行：一个号（agy 一个号几个池时，每个池一行，名字后带池名）；pct 是周窗口剩余（没有周窗口用 5 小时，两样都没有用日窗口，
- * 与设置页「账号与额度」保持一致：有 5 小时或周窗口的来源不混入日窗口），h5 只在 5 小时偏紧时给 */
-export interface QuotaRow {
-  key: string;
-  name: string;
-  account: string;
-  pool: string;
-  pct: number | null;
-  h5: number | null;
-  tone: 'ok' | 'tight' | 'off';
-  note: string;
-}
+/** 额度的一行：经统一额度选择器 quotaSelectors.ts 派生（与设置页共享读数过旧与窗口优先级口径） */
+export type QuotaRow = SelectedQuotaRow;
 
 /** 看板右栏按账号分组后的额度块（单池来源不分组，account 为空串；多池来源按账号轻标题分组，子行只留池名） */
-export interface QuotaGroup {
-  key: string;
-  account: string;
-  rows: QuotaRow[];
-}
-
-const leftOf = (p: QuotaPool, kind: QuotaCol, source: QuotaSource, now: number): number | null => {
-  const lefts: number[] = p.windows
-    .filter((w: QuotaWindow) => w.kind === kind && w.left !== null)
-    .filter((w: QuotaWindow) => !(w.resets_at && w.resets_at <= now && (w.checked_at ?? source.collected_at) < w.resets_at))
-    .map((w: QuotaWindow) => w.left as number);
-  return lefts.length ? Math.min(...lefts) : null;
-};
+export type QuotaGroup = SelectedQuotaGroup;
 
 export function quotaRows(source: QuotaSource, now: number): QuotaRow[] {
-  const keys = new Set<string>(source.accounts.flatMap((a: QuotaAccount) => a.pools.map((p: QuotaPool) => p.key)));
-  const out: QuotaRow[] = [];
-  for (const a of source.accounts) {
-    const pools: (QuotaPool | undefined)[] = a.pools.length ? a.pools : [undefined];
-    for (const p of pools) {
-      const name: string = keys.size > 1 && p?.label ? `${a.name} · ${p.label}` : a.name;
-      const pool: string = p?.label ?? '';
-      const usable = usableOf(a, p);
-      if (usable === 'no') {
-        out.push({ key: `${a.name}|${p?.key ?? ''}`, name, account: a.name, pool, pct: null, h5: null, tone: 'off', note: offWords(a, p) || '用不了' });
-        continue;
-      }
-      const week: number | null = p ? leftOf(p, '7d', source, now) : null;
-      const five: number | null = p ? leftOf(p, '5h', source, now) : null;
-      const day: number | null = p && week === null && five === null ? leftOf(p, 'day', source, now) : null;
-      const main: number | null = week ?? five ?? day;
-      const spent: boolean = [week, five, day].some((v: number | null) => v !== null && v <= SPENT);
-      const tight: boolean = spent || [week, five, day].some((v: number | null) => v !== null && v < TIGHT);
-      const fiveLow: boolean = five !== null && five < TIGHT && week !== null;
-      out.push({
-        key: `${a.name}|${p?.key ?? ''}`, name, account: a.name, pool, pct: main === null ? null : Math.round(main * 100),
-        h5: fiveLow ? Math.round((five as number) * 100) : null, tone: usable === 'unknown' ? 'ok' : tight ? 'tight' : 'ok',
-        note: usable === 'unknown' ? '读不到' : '',
-      });
-    }
-  }
-  return out;
+  return selectBoardQuotaRows(source, now);
 }
 
 /** 看板右栏紧凑额度分组：当同一来源存在多个池时按账号分组，账号名占轻标题行、子行只显示池名，防止省略号吃掉关键区分词 */
 export function quotaGroups(source: QuotaSource, now: number): QuotaGroup[] {
-  const rows: QuotaRow[] = quotaRows(source, now);
-  if (!rows.length) return [];
-  const keys = new Set<string>(source.accounts.flatMap((a: QuotaAccount) => a.pools.map((p: QuotaPool) => p.key)));
-  if (keys.size <= 1) return [{ key: source.id, account: '', rows }];
-  const groups: QuotaGroup[] = [];
-  const by = new Map<string, QuotaGroup>();
-  for (const r of rows) {
-    let g: QuotaGroup | undefined = by.get(r.account);
-    if (!g) {
-      g = { key: `${source.id}|${r.account}`, account: r.account, rows: [] };
-      by.set(r.account, g);
-      groups.push(g);
-    }
-    g.rows.push({ ...r, name: r.pool || r.name });
-  }
-  return groups;
+  return selectBoardQuotaGroups(source, now);
 }
 
 /** 用量一行：本周（近 7 天）和今天的 token，近 7 天每天一根小柱（相对高度 0~1） */

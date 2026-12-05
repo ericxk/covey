@@ -5,16 +5,17 @@ import { ArrowRight, History, Search as SearchIcon, X } from 'lucide-react';
 import type { SearchArchiveHit, SearchGroup, SearchProjectHit, SearchTurnHit, SnapshotProject, SnapshotTopic } from '@shared/api.interface';
 import { SEARCH_GROUPS_MOST } from '@shared/api.interface';
 import { searchTerms, type SearchTerm } from '@shared/search';
-import { hoverPrefetch, useMemoryIndex, useSearchResult, useSettings, useSnapshot } from '@client/src/hooks/use-workbench';
+import { hoverPrefetch, useMemoryIndex, useSearchResult, useSettings, useSnapshot, useSnapshotLive } from '@client/src/hooks/use-workbench';
 import { shortWhen } from './format';
 import { Head } from './Shell';
-import { Dot } from './ui';
-import { toneOf, toneWord } from './lib';
+import { Dot, useTick } from './ui';
 import { TopicBadge } from './RoleAvatar';
 import { Marked } from './Marked';
 import { archivePath, convPath, daysAgo } from './quickSwitch';
-import { codeHref, hrefIn, KIND_WORD, kindOf, searchTitles, type TitleHit } from './memoryCenter';
+import { codeHref, hrefIn, KIND_WORD, kindOf, type TitleHit } from './memoryCenter';
 import { deviceHref, nodesOf, pathHref, reposOf, searchDevices, searchPaths, type DeviceHit, type PathHit } from './pathsDevices';
+import { getSearchIndex, searchMemoryIndexed } from './searchIndex';
+import { openQuestionKeys, selectTopicView, type SelectedTopicView } from './topicSelectors';
 import { isMacPlatform } from './workTabs';
 import './search.css';
 
@@ -24,10 +25,9 @@ const whoSaid = (h: SearchTurnHit): string => (h.role !== 'owner' ? '' : h.by ==
 const FIELD_WORD: Record<string, string> = { number: '号', title: '标题', gist: '要点', project: '专项名', chat: '群名' };
 
 /** 一个会话一张：头一行是谁、哪里中了、命中几处、最近一次；下面最新的几处，每处点了到那一轮 */
-const GroupCard: React.FC<{ g: SearchGroup; terms: SearchTerm[]; topic?: SnapshotTopic; project?: SnapshotProject; now: number }> = ({ g, terms, topic, project, now }) => {
+const GroupCard: React.FC<{ g: SearchGroup; terms: SearchTerm[]; view?: SelectedTopicView; project?: SnapshotProject; now: number }> = React.memo(function GroupCard({ g, terms, view, project, now }) {
   const qc = useQueryClient();
   const title: string = g.kind === 'lead' ? `${project?.title ?? '专项'} · 负责人对话` : g.kind === 'butler' ? '大厅 · 管家' : g.title;
-  const tone = topic ? toneOf(topic) : null;
   const where: string = g.fields.filter((f) => f !== 'number').map((f) => FIELD_WORD[f]).join('、');
   const more: number = g.count - g.hits.length;
   return (
@@ -36,7 +36,7 @@ const GroupCard: React.FC<{ g: SearchGroup; terms: SearchTerm[]; topic?: Snapsho
         {g.kind === 'topic' ? <TopicBadge number={g.number} /> : null}
         <b><Marked text={title} terms={terms} /></b>
         {g.kind === 'topic' && project ? <span className="sr-tag"><Marked text={project.title} terms={terms} /></span> : null}
-        {tone ? <span className="sr-st"><Dot tone={tone} />{toneWord(tone)}</span> : null}
+        {view ? <span className="sr-st"><Dot tone={view.tone} />{view.word}</span> : null}
         <span className="sr-meta">
           {where ? `${where}命中` : ''}
           {where && g.count ? ' · ' : ''}
@@ -57,7 +57,7 @@ const GroupCard: React.FC<{ g: SearchGroup; terms: SearchTerm[]; topic?: Snapsho
       ) : null}
     </section>
   );
-};
+});
 
 /** 搜索：按会话聚合（数据约定 v68）。T 号直达；话题和负责人、管家的对话一个会话一张，写命中几处、最新几处能直接点到那一轮；
  *  专项名和目标、超过 30 天的话题（点了取回）、记忆、常用路径、设备各一组。每条都是真实链接，能新标签打开 */
@@ -70,26 +70,49 @@ const SearchPage: React.FC = () => {
   const terms: SearchTerm[] = useMemo(() => searchTerms(term), [term]);
   const { data, isFetching, isError } = useSearchResult(term);
   const { data: snap } = useSnapshot();
+  const liveOnline: boolean = useSnapshotLive();
+  const now: number = useTick(60000);
   const nav = useNavigate();
   const qc = useQueryClient();
-  const topics = new Map<string, SnapshotTopic>((snap?.topics ?? []).map((t: SnapshotTopic) => [t.key, t]));
-  const projectMap = new Map<string, SnapshotProject>((snap?.projects ?? []).map((p: SnapshotProject) => [p.key, p]));
-  // 只有一个号、快照里有这个话题：直达（回车打开）；只在历史目录里：直达写“取回并打开”
+  const qKeys: Set<string> = useMemo(() => openQuestionKeys(snap), [snap]);
+  const searchIndex = useMemo(
+    () => getSearchIndex(snap?.topics ?? [], snap?.projects ?? [], qKeys, now),
+    [snap?.topics, snap?.projects, qKeys, now],
+  );
+  // 只有一个号、快照里有这个话题：O(1) 索引直达（回车打开）；只在历史目录里：直达写“取回并打开”
   const num: number | null = terms.length === 1 ? terms[0].number : null;
-  const direct: SnapshotTopic | undefined = num === null ? undefined : snap?.topics.find((t: SnapshotTopic) => t.kind === 'topic' && t.number === num);
+  const direct: SnapshotTopic | undefined = num === null ? undefined : searchIndex.byNumber.get(num)?.topic;
+  const directView: SelectedTopicView | null = useMemo(
+    () => (direct ? selectTopicView(direct, { qKeys, now, live: liveOnline }) : null),
+    [direct, qKeys, now, liveOnline],
+  );
   const oldDirect: SearchArchiveHit | undefined = num === null || direct ? undefined : data?.archived.find((r: SearchArchiveHit) => r.number === num);
-  const groups: SearchGroup[] = (data?.groups ?? []).filter((g: SearchGroup) => !(direct && g.topic_key === direct.key && !g.count));
-  const archived: SearchArchiveHit[] = (data?.archived ?? []).filter((r: SearchArchiveHit) => r !== oldDirect);
-  const projectHits: SearchProjectHit[] = data?.projects ?? [];
-  // v43：记忆的标题表在 memory:index 里（侧栏一直在取），客户端直接筛，不等服务端；B1：按标题表的范围（v53 的第 5 项）跳，
-  // 全局和话题的去设置的「记忆」，专项的去那个专项页的「记忆」页签
+  const groups: SearchGroup[] = useMemo(
+    () => (data?.groups ?? []).filter((g: SearchGroup) => !(direct && g.topic_key === direct.key && !g.count)),
+    [data?.groups, direct],
+  );
+  const archived: SearchArchiveHit[] = useMemo(
+    () => (data?.archived ?? []).filter((r: SearchArchiveHit) => r !== oldDirect),
+    [data?.archived, oldDirect],
+  );
+  const projectHits: SearchProjectHit[] = useMemo(() => data?.projects ?? [], [data?.projects]);
+  // v43：记忆的标题表走预建小写索引（searchIndex.ts），草稿输入时不重算
   const memIdx = useMemoryIndex().data?.data;
-  const projects: Set<string> = new Set((snap?.projects ?? []).map((p) => p.key));
-  const memHits: TitleHit[] = memIdx?.on ? searchTitles(memIdx.titles, term, 8, projects) : [];
-  // 常用路径和设备（设置条目里的 repos、nodes，侧栏一直在取）也在页面里直接筛，点了去「工作空间」并标出那一条
+  const memHits: TitleHit[] = useMemo(
+    () => (memIdx?.on && term ? searchMemoryIndexed(memIdx.titles, term, 8, searchIndex.projectIds) : []),
+    [memIdx, term, searchIndex.projectIds],
+  );
   const settings = useSettings().data?.data;
-  const pathHits: PathHit[] = searchPaths(reposOf(settings), term, 8);
-  const deviceHits: DeviceHit[] = searchDevices(nodesOf(settings), term, 8);
+  const pathHits: PathHit[] = useMemo(() => searchPaths(reposOf(settings), term, 8), [settings, term]);
+  const deviceHits: DeviceHit[] = useMemo(() => searchDevices(nodesOf(settings), term, 8), [settings, term]);
+  const groupViews: Map<string, SelectedTopicView> = useMemo(() => {
+    const out = new Map<string, SelectedTopicView>();
+    for (const g of groups) {
+      const t: SnapshotTopic | undefined = searchIndex.allTopicsByKey.get(g.topic_key);
+      if (t) out.set(g.topic_key, selectTopicView(t, { qKeys, now, live: liveOnline }));
+    }
+    return out;
+  }, [groups, searchIndex.allTopicsByKey, qKeys, now, liveOnline]);
   const hits: number = groups.reduce((n: number, g: SearchGroup) => n + g.count, 0);
   const total: number = groups.length + projectHits.length + archived.length + memHits.length + pathHits.length + deviceHits.length + (direct || oldDirect ? 1 : 0);
   const directTo: string | null = direct ? `/topics/${encodeURIComponent(direct.key)}` : oldDirect ? archivePath(oldDirect.key) : null;
@@ -107,7 +130,6 @@ const SearchPage: React.FC = () => {
     const q: string = v.trim();
     setParams(q ? { q } : {}, { replace: true });
   };
-  const now: number = Date.now() / 1000;
   const sub: string | undefined = term
     ? `“${term}” · ${isFetching && !data ? '搜索中…' : `${groups.length}${data?.more ? '+' : ''} 个会话${hits ? `、${hits} 处` : ''}${projectHits.length ? ` · ${projectHits.length} 个专项` : ''}`}`
     : undefined;
@@ -137,12 +159,12 @@ const SearchPage: React.FC = () => {
             ) : null}
           </label>
           {!term ? <p className="t3 sr-tip">按会话列出：话题、负责人和管家的对话里说过的话，专项名和目标，超过 30 天的话题，记忆、常用路径与设备。输入 T 号（如 T514）直达；几个词用空格分开，要都中。</p> : null}
-          {direct ? (
+          {direct && directView ? (
             <Link to={directTo ?? '/'} className="a-sdirect" {...hoverPrefetch(qc, direct.key)}>
               <span className="a-sdl">打开</span>
               <TopicBadge number={direct.number} />
               <b>{direct.title}</b>
-              <span className="a-sst"><Dot tone={toneOf(direct)} />{toneWord(toneOf(direct))}</span>
+              <span className="a-sst"><Dot tone={directView.tone} />{directView.word}</span>
               <ArrowRight />
               <span className="a-sdk">回车</span>
             </Link>
@@ -160,7 +182,7 @@ const SearchPage: React.FC = () => {
           {data && !total && !isFetching ? <p className="t3 sr-tip">没有找到。少写一个词，或换个说法再试。</p> : null}
           {groups.length ? <h3 className="a-ssec">会话<em>{groups.length}{data?.more ? '+' : ''}</em></h3> : null}
           {groups.map((g: SearchGroup) => (
-            <GroupCard key={g.topic_key} g={g} terms={terms} topic={topics.get(g.topic_key)} project={g.project_key ? projectMap.get(g.project_key) : undefined} now={now} />
+            <GroupCard key={g.topic_key} g={g} terms={terms} view={groupViews.get(g.topic_key)} project={g.project_key ? searchIndex.projectMap.get(g.project_key) : undefined} now={now} />
           ))}
           {data?.more ? <p className="t3 sr-tip">只列了最近的 {SEARCH_GROUPS_MOST} 个会话，多写一个词能找得更准。</p> : null}
           {projectHits.length ? <h3 className="a-ssec">专项<em>{projectHits.length}</em></h3> : null}

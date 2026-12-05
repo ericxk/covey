@@ -103,21 +103,25 @@ test('协作事件行（role=event）即使 status=running 也不记为运行中
   assert.equal(m.lanes.find((l) => l.key === 'b').rounds[0].live, true);
 });
 
-test('手动停止的轮次（stopped）不计入交付，也不计入工时超支', () => {
+test('手动停止的轮次（stopped / cancelled）不计入交付和工时超支，且该话题在时间轴归入停止组而非做完组', () => {
   const rep = {
     project_key: 'p',
     questions: [],
     turns: [
       turn('a', 1, { e: NOW - 3 * H, seconds: 600, estimate_seconds: 600, artifacts: 1 }),
-      turn('a', 1, { e: NOW - H, seconds: 3 * H, estimate_seconds: 600, artifacts: 2, status: 'stopped' }),
+      turn('a', 1, { e: NOW - 2 * H, seconds: 3 * H, estimate_seconds: 600, artifacts: 2, status: 'stopped' }),
+      turn('a', 1, { e: NOW - H, seconds: 4 * H, estimate_seconds: 600, artifacts: 2, status: 'cancelled' }),
     ],
   };
   const m = buildReport(rep, [topic('a', 1, '已停止')], undefined, NOW, NOW - 10 * H);
   const lane = m.lanes.find((l) => l.key === 'a');
-  assert.equal(lane.delivered.length, 1, '手动停掉的轮次带的产物不算交付');
+  assert.equal(lane.delivered.length, 1, '手动停掉的轮次（stopped/cancelled）带的产物不算交付');
   const plan = m.plans.find((p) => p.key === 'a');
   assert.deepEqual([plan.plan, plan.act], [600, 600], '预计和实际只比较未手动停止的轮次');
   assert.equal(planSummary(m).over.length, 0);
+  const g = groupLanes(m.lanes, windows(m.t0, NOW)[0]);
+  assert.deepEqual(g.done.map((l) => l.key), [], '手动停止话题不得归入做完组');
+  assert.deepEqual(g.idle.map((l) => l.key), ['a'], '手动停止话题归入停止组');
 });
 
 test('跨周时间轴刻度：按跨度与最大格数选择 2d/3d/5d/7d/14d 步长，短跨度保持小时级', () => {

@@ -94,7 +94,31 @@ FIRST_SECONDS = 600.0
 PROJECTS_FORCED = 2
 RECEIPT_FILES_KEPT = 8192
 TURNS_KEPT = 100  # The newest turns of a topic that are pushed.
-STATE_WORDS = {"done": "做完", "waiting_user": "等你", "cancelled": "已停止", "failed": "停住了", "interrupted": "停住了"}
+KNOWN_RECORD_STATUSES = frozenset({"done", "waiting_user", "cancelled", "failed", "interrupted"})
+# Legacy topic ``state`` text is looked up strictly from the canonical ``tone`` table (core/look.py STATES).
+# ``stuck``/``queued`` map to ``在做`` and ``result`` maps to ``做完`` to stay compatible with older pages and DB queries.
+STATE_BY_TONE = {
+    "waiting": look.word("waiting"),
+    "stopped": look.word("stopped"),
+    "stuck": look.word("running"),
+    "result": look.word("done"),
+    "running": look.word("running"),
+    "queued": look.word("running"),
+    "done": look.word("done"),
+    "cancelled": look.word("cancelled"),
+    "idle": look.word("idle"),
+}
+VIEW_SORT_KEYS = {
+    "waiting": 0,
+    "stopped": 1,
+    "stuck": 2,
+    "running": 3,
+    "queued": 4,
+    "result": 5,
+    "done": 6,
+    "cancelled": 7,
+    "idle": 8,
+}
 BUTLER_TITLE = "管家"
 LEAD_TITLE = "负责人"
 EXTRA_TURNS = 20  # The newest turns of a topic that get their process and plan; every kept turn gets its figures (each read from its trace file once).
@@ -1310,7 +1334,17 @@ class Collector:
         # on a launch card that can still start it (``form``, its record).
         form = board_read.launch_form(state, topic, chat) if latest and latest.get("status") == board_read.START else {}
         starts = bool(form)
-        word = self.word(records, latest, questions, starts)
+        live = next((record for record in reversed(records) if record.get("status") in LIVE), None)
+        progress = None
+        if live is not None:  # Its running turn's progress (core/progress.py), from the record the task monitor keeps.
+            progress = {**turn_progress.progress(live, now=now or time.time(), history=turn_progress.turn_seconds(
+                records, exclude=live.get("job_id"))), **checkpoint_fields(live)}
+            if live.get("status") == "cancel_requested":
+                progress["stopping"] = True  # Asked to stop, not stopped yet; the page says 正在停… where it says 在做.
+        raw_unseen = topic in self.unseen and not butler and not project
+        tone = self.tone(records, latest, questions, raw_unseen, progress, starts)
+        word = STATE_BY_TONE.get(tone, look.word("idle"))
+        unseen = not butler and not project and tone == "result"
         self.states[topic] = word
         label, title = ("", BUTLER_TITLE) if butler else ("", LEAD_TITLE) if project else board_read.topic_label(state, topic)
         data, stamp = self.kept_json(topic_file(state, topic))
@@ -1326,17 +1360,17 @@ class Collector:
         number = int(label[1:]) if label[1:].isdigit() else 0
         updated = max((epoch_seconds(record.get("updated_at")) or 0 for record in records), default=0)
         ran = [record for record in records if not board_read.unrun(record)]
-        # Waiting for 开始, it runs with what its launch card has chosen, not the binding it was given to wait with (the
-        # default Harness and workspace of a reply that opened it, 2026-11-21 T622: Codex and the default workspace on the
-        # page, Claude Code · Opus 5.5 · covey on the card). Else its binding's Harness, workspace and model (bound_model).
+        # Waiting for 开始, it runs with what its launch card has chosen, not the binding it was given to wait with.
+        # Else its binding's Harness, workspace and model (bound_model).
         bound = bound_model(data, latest)
         choice = launch_choice(form) or {"workspace": str(data.get("workspace_name") or ""), "harness": str(data.get("harness_id") or ""),
                                          "model": bound, "model_name": model_name(bound)}
+        kind = "butler" if butler else "lead" if project else "topic"
         body = {
             "number": number, "title": title, "project_key": (project["id"] if project else found.id if found else ""), "state": word,
             "workspace": choice["workspace"], "harness": choice["harness"],
-            "model": choice["model"], "model_name": choice["model_name"], "updated_at": updated, "unseen": topic in self.unseen and not butler and not project,
-            "kind": "butler" if butler else "lead" if project else "topic", "round": len(ran)}
+            "model": choice["model"], "model_name": choice["model_name"], "updated_at": updated, "unseen": unseen,
+            "kind": kind, "round": len(ran)}
         body.update(self.harness_of(choice["harness"], choice["model"], data))  # v62: harness_title and actions.
         if ran:
             body["started_at"] = board_read.started_at(ran[0])
@@ -1344,12 +1378,8 @@ class Collector:
         context = next((turn["context"] for turn in reversed(turns) if turn.get("context")), None)
         if context:
             body["context"] = context
-        live = next((record for record in reversed(records) if record.get("status") in LIVE), None)
-        if live is not None:  # Its running turn's progress (core/progress.py), from the record the task monitor keeps.
-            body["progress"] = {**turn_progress.progress(live, now=now or time.time(), history=turn_progress.turn_seconds(
-                records, exclude=live.get("job_id"))), **checkpoint_fields(live)}
-            if live.get("status") == "cancel_requested":
-                body["progress"]["stopping"] = True  # T1130: asked to stop, not stopped yet; the page says 正在停… where it says 在做.
+        if progress is not None:
+            body["progress"] = progress
         if queued_items:
             body["queued_jobs"] = queued_items
             if queued_total > len(queued_items):
@@ -1359,15 +1389,19 @@ class Collector:
                                                running=live is not None, now=now or time.time())
             if found_session:
                 body["session"] = found_session
-        body["tone"] = self.tone(records, latest, questions, body["unseen"], body.get("progress"), starts)
-        if self.board is not None and not (butler or project):
-            body["board"] = self.board.get(topic, "")
+        body["tone"] = tone
+        board_value = self.board.get(topic, "") if (self.board is not None and not (butler or project)) else None
+        if board_value is not None:
+            body["board"] = board_value
         if data.get("custom_title") and not (butler or project):
             body["title_custom"] = True  # v60: the owner named it (core/topics.py set_topic_title); ``title`` is that name.
         if topic in self.pinned and not (butler or project):
             body["pinned_at"] = self.pinned[topic]  # v59: 置顶 on the page's sidebar, when (core/topic_pins.py).
-        if chat in self.scope and not (butler or project):
-            body.update(self.group_fields(state, chat, topic))  # v61: the group it is in, who started it, what the page may do on it.
+        group_meta = self.group_fields(state, chat, topic) if (chat in self.scope and not (butler or project)) else {}
+        if group_meta:
+            body.update(group_meta)  # v61: the group it is in, who started it, what the page may do on it.
+        by_member = (group_meta.get("started_by") or {}).get("by") == "member"
+        body["view"] = topic_view(tone, kind=kind, board=board_value, by_member=by_member)
         # What it runs with, for 换配置 on the page (data contract v21, app/web/web_switch.py; a project's lead's too, v36); none while
         # it waits for 开始, its launch card's to choose (a switch now would bind it to what the card is about to replace).
         if not (butler or starts):
@@ -1559,30 +1593,17 @@ class Collector:
 
     @staticmethod
     def word(records, latest, questions, starts=False) -> str:
-        """The topic's state word. 等你 for 等我 (core/board_read.py waits: a question that ``asks``, or ``starts``, its
-        task waiting for 开始 on a launch card); running is what RUNNING says; a ``continued`` turn's outcome is its
-        follow-up's, so the turn before it speaks; any other status (one this does not know) is not running: 空闲."""
-        if starts or any(board_read.asks(row) for row in questions):
-            return "等你"
-        if any(record.get("status") in RUNNING for record in records):
-            return "在做"
-        if latest is not None and latest.get("status") == "continued":
-            latest = next((record for record in reversed(records) if record.get("status") in STATE_WORDS), None)
-        if latest is not None and board_read.set_aside(latest, questions):
-            latest = {**latest, "status": "done"}  # Its question set aside (不处理): a turn that ended, no 等你.
-        if unasked(latest, questions):
-            return "在做"
-        if latest is None:
-            return "已停止" if never_started(records) else "空闲"
-        return STATE_WORDS.get(latest.get("status"), "空闲")
+        """The topic's legacy Chinese ``state`` word, derived solely by looking up ``Collector.tone`` in ``STATE_BY_TONE``."""
+        tone = Collector.tone(records, latest, questions, False, None, starts=starts)
+        return STATE_BY_TONE.get(tone, look.word("idle"))
 
     @staticmethod
     def tone(records, latest, questions, unseen, progress, starts=False) -> str:
         """The topic's state as a core/look.py STATES key (data contract v5 ``tone``): the page colours by it, and says
-        its word. As ``word`` reads the records, and more: 可能卡住 for a running turn that may be stuck, 有结果 for an
-        ended one not seen (``unseen``) and 做完 once seen, 停住了 for a failed one and for one stopped by anyone but the
-        owner (core/look.py owner_stopped), 已停止 for his own."""
-        if starts or any(board_read.asks(row) for row in questions):  # 等我, as ``word``.
+        its word. May be stuck for a running turn that stopped moving, result for an ended one not seen (``unseen``)
+        and done once seen, stopped for a failed one and for one stopped by anyone but the owner (core/look.py
+        owner_stopped), cancelled for his own."""
+        if starts or any(board_read.asks(row) for row in questions):
             return "waiting"
         live = next((record for record in reversed(records) if record.get("status") in LIVE), None)
         if live is None:
@@ -1590,14 +1611,14 @@ class Collector:
         if live is not None:
             return look.record_tone(live, stuck=bool((progress or {}).get("maybe_stuck")))
         if latest is not None and latest.get("status") == "continued":
-            latest = next((record for record in reversed(records) if record.get("status") in STATE_WORDS), None)
+            latest = next((record for record in reversed(records) if record.get("status") in KNOWN_RECORD_STATUSES), None)
         if latest is not None and board_read.set_aside(latest, questions):
-            latest = {**latest, "status": "done"}  # As ``word``.
+            latest = {**latest, "status": "done"}
         if unasked(latest, questions):
-            return "running"  # As ``word``.
+            return "running"
         if latest is None and never_started(records):
             return "cancelled"  # Nothing ever ran and the last task was cancelled before it started: 已停止, not 空闲.
-        if latest is None or latest.get("status") not in STATE_WORDS:
+        if latest is None or latest.get("status") not in KNOWN_RECORD_STATUSES:
             return "idle"
         return look.record_tone(latest, seen=not unseen)
 
@@ -2597,6 +2618,47 @@ def later_and_drafts(state, topic) -> dict:
 
 DRAFT_WAITS = ("drafted", "unsent")  # A draft that waits for the owner's 确认 on its card (app/proxy/owner_send.py decide).
 DRAFTS_SHOWN = 5
+
+
+def topic_view(tone: str, *, kind: str = "topic", board: str | None = None, by_member: bool = False) -> dict:
+    """Derive the unified workbench ``view`` object from a topic's canonical ``tone`` and board placement.
+
+    Single source of truth shared with the web server and frontend:
+    - queued topics count as live and running (group="running");
+    - stopped/failed topics never count as unread_result even if unread;
+    - project leads waiting or running/queued count as live and participate in counts;
+    - group member-initiated topics stay visible in their group without pressing on the owner.
+    """
+    raw_tone = tone if tone in look.STATES else "idle"
+    if kind == "topic" and raw_tone == "stopped" and isinstance(board, str) and board != "stopped":
+        display_tone = "cancelled"
+    else:
+        display_tone = raw_tone
+    waiting = display_tone == "waiting"
+    stopped_pressing = kind == "topic" and display_tone == "stopped"
+    stuck_pressing = kind == "topic" and display_tone == "stuck"
+    unread_result = kind == "topic" and display_tone == "result"
+    doing = display_tone in ("running", "queued") or (kind != "topic" and display_tone == "stuck")
+    if waiting or stopped_pressing or stuck_pressing:
+        group = "act"
+    elif doing:
+        group = "running"
+    elif unread_result:
+        group = "result"
+    else:
+        group = "calm"
+    pressing = False if by_member else (group == "act")
+    out = {
+        "tone": display_tone,
+        "group": group,
+        "pressing": pressing,
+        "live": group != "calm",
+        "unread_result": unread_result,
+        "sort_key": VIEW_SORT_KEYS.get(display_tone, 8),
+    }
+    if display_tone != raw_tone:
+        out["raw_tone"] = raw_tone
+    return out
 
 
 def board_groups(rows, dismissed, asks=None) -> dict:

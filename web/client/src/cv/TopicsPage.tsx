@@ -3,14 +3,14 @@ import { Link, Navigate, useNavigate, useSearchParams } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import { Search, Sparkles, X } from 'lucide-react';
 import type { SnapshotTopic } from '@shared/api.interface';
-import { hoverPrefetch, useSnapshot, useTidy } from '@client/src/hooks/use-workbench';
+import { hoverPrefetch, useSnapshot, useSnapshotLive, useTidy } from '@client/src/hooks/use-workbench';
 import { VirtualRows, type RowProps } from '@client/src/lib/virtual';
 import { Head } from './Shell';
 import { RoleAvatar, TopicBadge } from './RoleAvatar';
 import { Dot, useTick } from './ui';
-import { pref, setPref, toneOf, toneWord, topicNumberOf, type ToneKey } from './lib';
-import { listTone } from './topicText';
+import { pref, setPref, topicNumberOf, type ToneKey } from './lib';
 import { asks } from './projectData';
+import { openQuestionKeys, selectRunningTopics, selectTopicView } from './topicSelectors';
 import { sinceWords } from './statusGroups';
 import { FILTERS, topicsView, type ListRow, type ListSection, type TopicFilter } from './topicsList';
 import { groupName } from './groups';
@@ -89,6 +89,7 @@ const Section: React.FC<{ s: ListSection; now: number; root: React.RefObject<HTM
 /** 话题页（/topics，T1022）：手机底部标签「话题」的一整页。顶上搜索和筛选，下面按组列全部话题 */
 const TopicsPage: React.FC = () => {
   const { data } = useSnapshot();
+  const live: boolean = useSnapshotLive();
   const { data: tidy } = useTidy();
   const now: number = useTick(60000);
   const nav = useNavigate();
@@ -113,9 +114,13 @@ const TopicsPage: React.FC = () => {
   };
   if (!group && scope === 'butler') return <Navigate to="/butler" replace />;
   if (!data) return null;
-  const a = asks(data, now, tidy);
-  const running: SnapshotTopic[] = data.topics.filter((t: SnapshotTopic) => t.kind === 'topic' && toneOf(t) === 'running');
-  const view = topicsView(data, a, running, filter, query, listTone, (t: SnapshotTopic) => toneWord(listTone(t)), group);
+  const found = asks(data, now, tidy);
+  const a = live ? found : { ...found, stuck: [] };
+  const qKeys: Set<string> = openQuestionKeys(data);
+  const running: SnapshotTopic[] = selectRunningTopics(data, { qKeys, now, live });
+  const toneFor = (t: SnapshotTopic): ToneKey => selectTopicView(t, { qKeys, now, live }).tone;
+  const wordFor = (t: SnapshotTopic): string => selectTopicView(t, { qKeys, now, live }).word;
+  const view = topicsView(data, a, running, filter, query, toneFor, wordFor, group);
   const chat = group ? data.topics.find((t: SnapshotTopic) => t.chat?.key === group)?.chat : undefined;
   const q: string = query.trim();
   const submit = (e: React.FormEvent): void => {

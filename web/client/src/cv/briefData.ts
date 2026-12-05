@@ -7,10 +7,17 @@
  * 动作没有条目时不算“做完”：话题都结束了是待核对，还没有话题是将要做。 */
 import type { BriefAction, ChecklistItem, ProjectGap, SnapshotProject, SnapshotResponse, SnapshotTopic } from '@shared/api.interface';
 import { STATES, type ToneKey } from './look.gen';
-import { isRunningTone, toneOf } from './lib';
 import { shortWhen, oneLineText } from './format';
 import { byId, cut, isMet, ownerWaits, topicNow } from './progressData';
-import { listTone } from './topicText';
+import {
+  isBlockedChecklist,
+  isDoneChecklist,
+  isDroppedAction,
+  isDroppedChecklist,
+  openQuestionKeys,
+  selectLatestIsFinal,
+  selectTopicView,
+} from './topicSelectors';
 
 /* ---- 动作状态 ---- */
 export type ActState = 'owner' | 'doing' | 'check' | 'done' | 'next';
@@ -19,19 +26,19 @@ export const ACT_WORD: Record<ActState, string> = { owner: '等你', doing: '在
 export const ACT_ICON: Record<ActState, string> = { owner: '!', doing: '▶', check: '◐', done: '✓', next: '○' };
 /** 样式类后缀（brief.css 的 .pb-s-*） */
 export const ACT_CLS: Record<ActState, string> = { owner: 'wait', doing: 'run', check: 'check', done: 'done', next: 'next' };
-export const TONE_CLS: Record<ToneKey, string> = { waiting: 'wait', stopped: 'stop', stuck: 'wait', result: 'done', running: 'run', queued: 'next', done: 'done', cancelled: 'next', idle: 'next' };
-/** 话题的状态词，和侧栏、专项列表一个口径（topicText.ts listTone）：看板已经不挂的旧停住写“已停止”，不写“停住了” */
-export const toneWordOf = (t: SnapshotTopic): string => STATES[listTone(t)].word;
+export const TONE_CLS: Record<ToneKey, string> = { waiting: 'wait', stopped: 'stop', stuck: 'wait', result: 'done', running: 'run', queued: 'run', done: 'done', cancelled: 'next', idle: 'next' };
+/** 话题的状态词，和侧栏、专项列表同一套选择器口径：看板已经不挂的旧停住写“已停止”，不写“停住了” */
+export const toneWordOf = (t: SnapshotTopic): string => selectTopicView(t).word;
 
 /* ---- 一条检查表条目此刻的样子 ---- */
 export type ItemKind = 'done' | 'wait' | 'stop' | 'next' | 'gone';
 export const ITEM_ICON: Record<ItemKind, string> = { done: '✓', wait: '!', stop: '⏸', next: '○', gone: '–' };
 export const ITEM_WORD: Record<ItemKind, string> = { done: '已达成', wait: '等你', stop: '卡住', next: '未完成', gone: '不做了' };
 export function itemKind(it: ChecklistItem): ItemKind {
-  if (it.state === 'dropped') return 'gone';
-  if (it.state === 'done') return 'done';
+  if (isDroppedChecklist(it)) return 'gone';
+  if (isDoneChecklist(it)) return 'done';
   if (ownerWaits(it)) return 'wait';
-  return it.state === 'blocked' ? 'stop' : 'next';
+  return isBlockedChecklist(it) ? 'stop' : 'next';
 }
 /** 页面和任务图上叫它的名字：负责人写的短标题，没有就用完成标准 */
 /** 条目的短名：有短标题（title）就用它；没有时从完成标准里取第一个 ：:，,（(；;。 之前的部分，超过 16 字截成 15 字加“…”
@@ -59,10 +66,14 @@ export const nextStepOf = (t: SnapshotTopic): string => {
   const n: string = clean(t.progress?.next_step);
   return !n || PLACEHOLDER.includes(n) || n.startsWith('无') ? '' : n;
 };
-/** 话题此刻在等用户：状态是等你、有题没答、或检查点写了 requires_user */
-export const waitsOwner = (t: SnapshotTopic, asked: ReadonlySet<string>): boolean => toneOf(t) === 'waiting' || asked.has(t.key) || !!clean(t.progress?.waiting);
-/** 话题在跑（含可能卡住）或排着队 */
-export const isDoing = (t: SnapshotTopic): boolean => isRunningTone(toneOf(t)) || toneOf(t) === 'queued';
+/** 话题此刻在等用户：统一走 topicSelectors（含 open 问题与检查点 requires_user） */
+export const waitsOwner = (t: SnapshotTopic, asked: ReadonlySet<string>): boolean =>
+  selectTopicView(t, { qKeys: asked }).waiting || !!clean(t.progress?.waiting);
+/** 话题在跑（含可能卡住）或排着队，统一走 topicSelectors */
+export const isDoing = (t: SnapshotTopic): boolean => {
+  const v = selectTopicView(t);
+  return v.doing || v.stuck;
+};
 /** 话题没结束：在跑、排队或在等用户 */
 const isLive = (t: SnapshotTopic, asked: ReadonlySet<string>): boolean => isDoing(t) || waitsOwner(t, asked);
 /** 第几步：在跑的带那一步的标题，别的只写第几步（网页拿不到结束话题的步骤标题） */
@@ -75,10 +86,9 @@ export function stepLine(t: SnapshotTopic): string {
 /** 回答开头只是“结论”“总结”这类的说法（“## 结论”标题、“**结论**：”，换不换行都一样）时，它不是结论本身 */
 const BARE_LEAD = /^(?:结论|总结|小结|结果|摘要|概要|汇报|进展|说明|TL;?DR|Summary|Result|Conclusion)s?(?:\s*[:：]\s*|\s+)(?=\S)/iu;
 const LAST_WORD = 120;
-/** 最后结论：话题最新一轮是它自己答的、已经结束时那一句（≤LAST_WORD 字），不用在跑那一轮中途的话。和看板一样去掉 Markdown 记号
- * （oneLineText），再去掉开头泛泛的“结论”二字 */
+/** 最后结论：话题最新一轮是它自己答的、非运行中且非手动停止时那一句（≤LAST_WORD 字），不用在跑或手动停掉的半截话 */
 export function lastWord(t: SnapshotTopic): string {
-  if (t.latest_role === 'owner' || t.latest_status === 'running') return '';
+  if (!selectLatestIsFinal(t)) return '';
   const s: string = oneLineText(t.latest ?? '', Number.MAX_SAFE_INTEGER).replace(BARE_LEAD, '');
   return s.length > LAST_WORD ? `${s.slice(0, LAST_WORD)}…` : s;
 }
@@ -180,7 +190,7 @@ function briefCtx(list: readonly ChecklistItem[] | undefined, snap: Pick<Snapsho
     const m: RegExpExecArray | null = /^[Tt]?(\d{1,6})$/u.exec(ref.trim());
     return (m && byNumber.get(Number(m[1]))) || ref;
   };
-  return { items, rev, topics, asked: new Set<string>(snap.questions.map((q: { topic_key: string }) => q.topic_key)), keyOf };
+  return { items, rev, topics, asked: openQuestionKeys(snap), keyOf };
 }
 
 /** 动作的状态（规则见文件头） */
@@ -423,7 +433,7 @@ export function briefOf(p: Pick<SnapshotProject, 'key' | 'goal' | 'checklist' | 
   const ctx: BriefCtx = briefCtx(p.checklist, snap);
   const { items, asked } = ctx;
   const members: SnapshotTopic[] = snap.topics.filter((t: SnapshotTopic) => t.kind === 'topic' && t.project_key === p.key);
-  const open: BriefAction[] = (p.actions ?? []).filter((a: BriefAction) => a.state !== 'dropped').sort((a: BriefAction, b: BriefAction) => numOf(a.id) - numOf(b.id));
+  const open: BriefAction[] = (p.actions ?? []).filter((a: BriefAction) => !isDroppedAction(a)).sort((a: BriefAction, b: BriefAction) => numOf(a.id) - numOf(b.id));
   // 话题 key → 它交付、参与的条目；话题 key → 它在哪些动作里
   const deliver = new Map<string, string[]>();
   for (const it of items.values()) {
@@ -465,7 +475,7 @@ export function briefOf(p: Pick<SnapshotProject, 'key' | 'goal' | 'checklist' | 
         at: t.updated_at,
         who: 'auto',
         topic: t,
-        text: `${toneWordOf(t)}${now2.total && toneOf(t) === 'running' ? ` 第 ${now2.done}/${now2.total} 步` : ''} → ${numbered(aa)}：${aa.map((v: ActionView) => ACT_WORD[v.state]).join('、')}`,
+        text: `${toneWordOf(t)}${now2.total && isDoing(t) ? ` 第 ${now2.done}/${now2.total} 步` : ''} → ${numbered(aa)}：${aa.map((v: ActionView) => ACT_WORD[v.state]).join('、')}`,
       };
     }),
     ...[...actions].filter((v: ActionView) => v.action.at > 0).sort((a: ActionView, b: ActionView) => b.action.at - a.action.at).slice(0, 3)

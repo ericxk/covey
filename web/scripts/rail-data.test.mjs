@@ -136,6 +136,17 @@ test('额度：只有日额度的号也有读数，偏紧或用完标红；同�
   ]);
 });
 
+test('额度：来源读数超过 2 倍 ttl 时与设置页同口径不画陈旧百分比', () => {
+  const rows = quotaRows(src([
+    acc('过旧号', [pool([win('7d', 0.12)])]),
+    acc('停用号', [pool([win('7d', 0.5)])], { state: 'login_required' }),
+  ], { collected_at: NOW - 2000, ttl: 600 }), NOW);
+  assert.deepEqual(rows.map((r) => [r.name, r.pct, r.tone, r.note]), [
+    ['过旧号', null, 'ok', ''],
+    ['停用号', null, 'off', '要重新登录'],
+  ]);
+});
+
 test('看板右栏顺序与窄屏折行：额度位于用量下方，收件箱卡片窄容器折行防标题消失', () => {
   const cvDir = join(dirname(fileURLToPath(import.meta.url)), '..', 'client', 'src', 'cv');
   const rail = readFileSync(join(cvDir, 'BoardRail.tsx'), 'utf8');

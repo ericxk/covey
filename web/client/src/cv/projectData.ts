@@ -1,33 +1,28 @@
 import type { ReportResponse, ReportTurn, SnapshotProject, SnapshotResponse, SnapshotTopic, TidyData, TidyProposal } from '@shared/api.interface';
 import { cacheShare, closedAt, sinceOf } from './reportData';
 import { PRESSING, type ToneKey } from './look.gen';
-import { byAsked, byNumberDesc, byRecent, isWaiting, toneOf } from './lib';
-import { isStopped } from './topicText';
+import { byAsked, byNumberDesc, byRecent } from './lib';
 import { byMember } from './groups';
+import { isOpenProposal, openQuestionKeys, selectProjectStatus, selectTopicView } from './topicSelectors';
 
-/* ---- 专项自己停住的口径（covey core/projects.py pause_tone、halted；docs/ui.md 2.2：护栏停住的专项是“停住了”的红） ----
- * Covey 推的专项 status 是中文：停住、收起、做完、已取消、等你、在做；停住时 status_reason 是护栏的原因
- * （token 用完了、连续唤醒次数到上限、很久没有动静），你自己停的是“主人停止”。 */
-const OWNER_STOP = '主人停止';
+/* ---- 专项自己停住的口径（covey core/projects.py pause_tone、halted；docs/ui.md 2.2：护栏停住的专项是“停住了”的红） ---- */
 /** 护栏停住的专项（停住了，要你处理，能「继续」）：停住、不是你自己停的；认不得的原因也算（和 Covey 一样，不当成你停的） */
-export const isHalted = (p: Pick<SnapshotProject, 'status' | 'status_reason'>): boolean => p.status === '停住' && p.status_reason !== OWNER_STOP;
+export const isHalted = (p: Pick<SnapshotProject, 'status' | 'status_reason'>): boolean => selectProjectStatus(p).halted;
 /** 专项自己的状态词表 key：护栏停住 stopped、你停的 cancelled、收起 idle；别的（在做、等你、做完）不归它说，是 '' */
 export function projectTone(p: Pick<SnapshotProject, 'status' | 'status_reason'>): ToneKey | '' {
-  if (p.status === '停住') return isHalted(p) ? 'stopped' : 'cancelled';
-  if (p.status === '收起') return 'idle';
-  if (p.status === '已取消') return 'cancelled';
-  return '';
+  return selectProjectStatus(p).tone as ToneKey | '';
 }
 /** 胶囊和卡上的字：护栏停住的“停住了 · token 用完了”，你停的“已停止” */
 export function haltWords(p: Pick<SnapshotProject, 'status' | 'status_reason'>): string {
-  if (!isHalted(p)) return p.status === '停住' ? '已停止' : p.status;
-  return p.status_reason ? `停住了 · ${p.status_reason}` : '停住了';
+  return selectProjectStatus(p).haltText;
 }
 
 /** 专项名下面那行灰字：目标；没写目标时用 Covey 给的一句状态说明（有问题等你回答、没有新的事）。
- * 停住的不用：原因已经在胶囊上（停住了 · token 用完了），你自己停的那句是内部的“主人停止”，不给人看 */
-export const projectNote = (p: Pick<SnapshotProject, 'goal' | 'status' | 'status_reason'>): string =>
-  (p.goal || (p.status === '停住' ? '' : p.status_reason) || '').replace(/^\s*目标\s*[:：]\s*/u, '');
+ * 停住的不用：原因已经在胶囊上（停住了 · token 用完了），你自己停的那句是内部说法，不给人看 */
+export const projectNote = (p: Pick<SnapshotProject, 'goal' | 'status' | 'status_reason'>): string => {
+  const st = selectProjectStatus(p);
+  return (p.goal || (st.halted || st.ownerStopped ? '' : p.status_reason) || '').replace(/^\s*目标\s*[:：]\s*/u, '');
+};
 
 /* ---- 要你处理（T647 P0-2）：看板、侧栏角标、手机标签栏共用这一个数，口径同 covey core/board_read.py Asks ----
  * - 等你：每个话题一件，有题在等或在等你点开始的；管家、负责人的题也算（要你定的事谁问都进等你）；整理专项要你定的建议每条一件
@@ -48,16 +43,17 @@ export interface Asks {
 }
 
 export function asks(snap: Pick<SnapshotResponse, 'topics' | 'projects' | 'questions'>, now: number, tidy?: Pick<TidyData, 'proposals'> | null): Asks {
-  const qKeys = new Set<string>(snap.questions.filter((q) => q.state === 'open').map((q) => q.topic_key));
-  // v61：群里同事开的话题不算（同事的题同事答），用户自己在群里开的照常算
-  const waits = (t: SnapshotTopic): boolean => (isWaiting(t) || qKeys.has(t.key)) && !byMember(t);
+  const qKeys: Set<string> = openQuestionKeys(snap);
+  // v61：群里同事开的话题不算（同事的题同事答），用户自己在群里开的照常算；统一经 topicSelectors 读态
+  const viewOf = (t: SnapshotTopic) => selectTopicView(t, { qKeys, now });
+  const waits = (t: SnapshotTopic): boolean => viewOf(t).waiting && !byMember(t);
   const topics: SnapshotTopic[] = snap.topics.filter((t: SnapshotTopic) => t.kind === 'topic' && !byMember(t));
   return {
     waiting: snap.topics.filter(waits).sort(byAsked),
-    stopped: topics.filter((t: SnapshotTopic) => !waits(t) && isStopped(t, now)).sort(byRecent),
-    stuck: topics.filter((t: SnapshotTopic) => !waits(t) && toneOf(t) === 'stuck').sort(byNumberDesc),
+    stopped: topics.filter((t: SnapshotTopic) => !waits(t) && viewOf(t).stopped).sort(byRecent),
+    stuck: topics.filter((t: SnapshotTopic) => !waits(t) && viewOf(t).stuck).sort(byNumberDesc),
     projects: snap.projects.filter(isHalted).sort((a: SnapshotProject, b: SnapshotProject) => b.updated_at - a.updated_at || a.key.localeCompare(b.key)),
-    proposals: (tidy?.proposals ?? []).filter((p: TidyProposal) => p.state === 'open'),
+    proposals: (tidy?.proposals ?? []).filter((p: TidyProposal) => isOpenProposal(p)),
   };
 }
 
@@ -81,9 +77,9 @@ export const askSum = (c: { waiting: number; stopped: number; stuck: number }): 
 
 /* ---- 专项的收尾、停止（v34，同飞书专项卡的停止专项、停住卡的收尾）：什么状态给哪颗；Covey 还会按守卫再核一次 ---- */
 /** 收尾：在做、等你的，和停住的（护栏停住、你停的、收起的；Covey 先叫醒负责人收尾） */
-export const canFinish = (p: Pick<SnapshotProject, 'status'>): boolean => ['在做', '等你', '停住', '收起'].includes(p.status);
+export const canFinish = (p: Pick<SnapshotProject, 'status'>): boolean => selectProjectStatus(p).canFinish;
 /** 停止：只给在做、等你的（停住了的再停没有意义；护栏停住的问你那张卡在飞书上） */
-export const canStop = (p: Pick<SnapshotProject, 'status'>): boolean => ['在做', '等你'].includes(p.status);
+export const canStop = (p: Pick<SnapshotProject, 'status'>): boolean => selectProjectStatus(p).canStop;
 
 /** 停住了的话题（看板、侧栏、专项一览都按它画红点） */
 export const stoppedSet = (a: Asks): Set<string> => new Set<string>(a.stopped.map((t: SnapshotTopic) => t.key));
@@ -157,15 +153,34 @@ export function metrics(rep: ReportResponse | undefined, p: SnapshotProject, top
  * 话题按列表里的颜色传进来，负责人按它自己的）；都不急时是专项自己的状态，灰色（你停的写“已停止”） */
 export function projectPill(p: SnapshotProject, tones: ToneKey[], lead: SnapshotTopic | undefined): { tone: ToneKey; text: string | undefined } {
   if (isHalted(p)) return { tone: 'stopped', text: haltWords(p) };
-  const all: ToneKey[] = lead ? [...tones, toneOf(lead)] : tones;
+  const normalized: ToneKey[] = tones.map((k: ToneKey) => (k === 'queued' ? 'running' : k));
+  const leadTone: ToneKey | null = lead ? selectTopicView(lead).tone : null;
+  const all: ToneKey[] = leadTone ? [...normalized, leadTone === 'queued' ? 'running' : leadTone] : normalized;
   const tone: ToneKey = PRESSING.find((k: ToneKey) => all.includes(k)) ?? 'idle';
   return { tone, text: tone === 'idle' ? haltWords(p) : undefined };
 }
 
-/** 按状态数话题：要紧的在前、做完在后，已停止、空闲、排队不单列；只留有的 */
+/** 按状态数话题：要紧的在前、做完在后，已停止、空闲不单列；排队归入在做；只留有的 */
 const COUNTED: readonly ToneKey[] = ['waiting', 'stopped', 'stuck', 'result', 'running', 'done'];
 export function toneCounts(tones: ToneKey[]): [ToneKey, number][] {
-  return COUNTED.map((k: ToneKey): [ToneKey, number] => [k, tones.filter((v: ToneKey) => v === k).length]).filter(([, n]) => n > 0);
+  const folded: ToneKey[] = tones.map((v: ToneKey) => (v === 'queued' ? 'running' : v));
+  return COUNTED.map((k: ToneKey): [ToneKey, number] => [k, folded.filter((v: ToneKey) => v === k).length]).filter(([, n]) => n > 0);
+}
+
+/** 看板分组切换防抖门闸时长（ms）：避免高频推送与短时状态翻转导致卡片反复跳动 */
+export const BOARD_SWITCH_GATE_MS = 300;
+
+/** 提取看板主分区条目结构签名：仅当分组集合或条目顺序改变时触发切换门闸，单行进度文字原地刷新不延迟 */
+export function boardLayoutSignature(a: Asks, unseen: readonly SnapshotTopic[], running: readonly SnapshotTopic[]): string {
+  return [
+    a.waiting.map((t: SnapshotTopic) => t.key).join(','),
+    a.stopped.map((t: SnapshotTopic) => t.key).join(','),
+    a.projects.map((p: SnapshotProject) => p.key).join(','),
+    a.stuck.map((t: SnapshotTopic) => t.key).join(','),
+    a.proposals.map((p) => p.id).join(','),
+    unseen.map((t: SnapshotTopic) => t.key).join(','),
+    running.map((t: SnapshotTopic) => t.key).join(','),
+  ].join('|');
 }
 
 export type { ReportTurn };

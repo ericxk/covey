@@ -85,3 +85,8 @@
 
 /* 冷启动本地缓存尚未包含目标专项时的轻量同步等待提示 */
 .cv .sync-wait{padding:24px;font-size:13px;color:var(--t3)}
+
+/* 看板防抖：主栏保留稳定滚动槽避免宽度跳动与容器查询抖动，桌面右栏固定最小高度并做布局隔离避免异步块撑高闪烁 */
+.cv .nb-scroll{scrollbar-gutter:stable}
+.cv:not(.m) .nb-rail{min-height:520px;contain:layout style}
+.cv .nb-rail-hold{min-height:520px}

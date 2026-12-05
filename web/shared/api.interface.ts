@@ -655,6 +655,20 @@ export interface ProjectNote {
   text: string;
 }
 
+/** 统一话题视图的四大分组：要你处理（act）、在做含排队（running）、有结果没看（result）、静默背景（calm） */
+export type TopicViewGroup = 'act' | 'running' | 'result' | 'calm';
+
+/** Covey 同步层统一派生的话题视图（服务端计数与前端各视图直读，消除多处各自推导） */
+export interface TopicView {
+  tone: string;
+  raw_tone?: string;
+  group: TopicViewGroup;
+  pressing: boolean;
+  live: boolean;
+  unread_result: boolean;
+  sort_key: number;
+}
+
 export interface SnapshotTopic {
   /** v43：同 TopicBrief；workspace 保留只读，旧话题显示用 */
   repos?: TopicRepo[];
@@ -692,8 +706,10 @@ export interface SnapshotTopic {
    * 网页按它上色、取词；旧 Bridge 推的数据没有它，退回看 state */
   tone?: string;
   /** v6：它在 Covey 看板上的哪一组（同 tone 的 key；空串＝不在看板上：看过 12 小时的结果、点了“不管了”的）。
-   * “要你处理”里的停住了和侧栏红点按它算，和看板一致；2026-12-03 起关了飞书 Pin 的 Covey 也推，更早的不推时退回看 tone */
+   * “要你处理”里的停住了和侧栏红点按它算，和看板一致；关了飞书 Pin 的 Covey 也推，更早的不推时退回看 tone */
   board?: string;
+  /** 统一派生视图（Covey 同步层按同一口径产出，服务端与前端直读；旧数据没有时由 shared/topicView.ts 同口径回退派生） */
+  view?: TopicView;
   /** v13：成员话题什么时候进的专项（秒）。专项报告只算它进来以后结束的轮次，和专项卡的 token 同一个口径；没有就从专项开始算 */
   joined_at?: number;
   /** v20：话题现在的配置（只有 kind=topic、Covey 读得到模型目录时才有）。有它且设置里有 launch 时，输入框下的配置栏能点开换配置。

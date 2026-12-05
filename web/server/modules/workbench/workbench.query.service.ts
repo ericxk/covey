@@ -39,6 +39,7 @@ import {
   type UsageResponse,
   type WaitingItem,
 } from '@shared/api.interface';
+import { countProjectTopics, resolveTopicView } from '@shared/topicView';
 import type { Executes } from './workbench.guard';
 import { OutboxStore, outboxOf } from './workbench.outbox';
 import { RoomReads } from './workbench.room';
@@ -47,7 +48,7 @@ import { SettingsReads } from './workbench.settings-read';
 import {
   LATEST_OWN, questionView, SnapshotReads, type PageOptions, type ProjectRow, type QuestionRow, type SnapshotOptions, type TurnRow,
 } from './workbench.snapshot';
-import { reposOf } from './workbench.shapes';
+import { reposOf, topicViewOf } from './workbench.shapes';
 import { StatsReads } from './workbench.stats';
 import { WB_DB } from './workbench.tokens';
 import { arr, asRows, num, obj, oneLine, str } from './workbench.util';
@@ -130,6 +131,21 @@ export class WorkbenchQueryService {
     );
     const briefs: TopicBrief[] = topicRows.map((r: TopicRow) => this.brief(r));
     const byKey = new Map<string, TopicBrief>(briefs.map((b: TopicBrief) => [b.key, b]));
+    const openKeys = new Set<string>(questionRows.map((q: QuestionRow) => q.topic_key));
+    const viewInputOf = (r: TopicRow) => ({
+      key: r.key,
+      project_key: r.project_key,
+      kind: str(r.data?.kind) || 'topic',
+      state: r.state,
+      unseen: r.unseen,
+      tone: str(r.data?.tone) || null,
+      board: typeof r.data?.board === 'string' ? r.data.board : null,
+      view: topicViewOf(r.data?.view),
+      latest_status: r.latest_status,
+      updated_at: num(r.updated_at),
+    });
+    const viewInputs = topicRows.map(viewInputOf);
+    const viewByKey = new Map(viewInputs.map((x) => [x.key, resolveTopicView(x, { hasOpenQuestion: openKeys.has(x.key) })]));
     const waiting: WaitingItem[] = [];
     const seen = new Set<string>();
     for (const q of questionRows) {
@@ -139,24 +155,24 @@ export class WorkbenchQueryService {
       waiting.push({ topic, question: questionView(q) });
     }
     for (const b of briefs) {
-      if (b.state === '等你' && !seen.has(b.key)) waiting.push({ topic: b, question: null });
+      if (viewByKey.get(b.key)?.tone === 'waiting' && !seen.has(b.key)) waiting.push({ topic: b, question: null });
     }
     const projects: ProjectBrief[] = projectRows.map((p: ProjectRow): ProjectBrief => {
-      const own: TopicBrief[] = briefs.filter((b: TopicBrief) => b.project_key === p.key);
+      const c = countProjectTopics(viewInputs, p.key, openKeys);
       return {
         key: p.key,
         title: p.title,
         status: p.status,
         status_reason: str(p.data?.status_reason),
         goal: str(p.data?.goal),
-        topic_count: own.length,
-        waiting_count: own.filter((b: TopicBrief) => b.state === '等你').length,
-        running_count: own.filter((b: TopicBrief) => b.state === '在做').length,
+        topic_count: c.topics,
+        waiting_count: c.waiting,
+        running_count: c.running,
         updated_at: num(p.updated_at),
       };
     });
-    const running: TopicBrief[] = briefs.filter((b: TopicBrief) => b.state === '在做');
-    const unseen: TopicBrief[] = briefs.filter((b: TopicBrief) => b.state === '做完' && b.unseen);
+    const running: TopicBrief[] = briefs.filter((b: TopicBrief) => viewByKey.get(b.key)?.group === 'running');
+    const unseen: TopicBrief[] = briefs.filter((b: TopicBrief) => viewByKey.get(b.key)?.unread_result === true);
     const shown = new Set<string>([...waiting.map((w: WaitingItem) => w.topic.key), ...running.map((b: TopicBrief) => b.key), ...unseen.map((b: TopicBrief) => b.key)]);
     const loose: TopicBrief[] = briefs.filter((b: TopicBrief) => !b.project_key && !shown.has(b.key));
     return {

@@ -11,6 +11,7 @@ import { plainPreview } from './briefOne';
 import { pinnedTopics } from '@client/src/data/topicPins';
 import { steadyAt } from './lib';
 import { byMember, groupSub, groupTag, groupTo, sideGroups, starterWords, type SideGroup } from './groups';
+import { openQuestionKeys, selectTopicView } from './topicSelectors';
 
 export type TopicFilter = 'all' | 'act' | 'running' | 'result' | 'groups';
 export const FILTERS: { key: TopicFilter; label: string }[] = [
@@ -90,16 +91,18 @@ export function topicsView(
   group = '',
 ): TopicsView {
   const g = statusGroups(a, snap, running);
+  const qKeys: Set<string> = openQuestionKeys(snap);
   const topics: SnapshotTopic[] = snap.topics.filter((t: SnapshotTopic) => t.kind === 'topic');
-  const seen = new Map<string, SnapshotTopic>(snap.topics.map((t: SnapshotTopic) => [t.key, t]));
-  const unseenOf = (key: string): boolean => !!seen.get(key)?.unseen;
+  const byKey = new Map<string, SnapshotTopic>(snap.topics.map((t: SnapshotTopic) => [t.key, t]));
+  const unreadOf = (t: SnapshotTopic | undefined): boolean => (t ? selectTopicView(t, { qKeys }).unreadResult : false);
+  const unseenOf = (key: string): boolean => unreadOf(byKey.get(key));
   const act: ListRow[] = g.act.map((r: StatusRow) => fromStatus(r, unseenOf(r.key)));
   const run: ListRow[] = g.running.map((r: StatusRow) => fromStatus(r, unseenOf(r.key)));
   const pins: SnapshotTopic[] = pinnedTopics(topics);
   const listed = new Set<string>([...act, ...run].map((r: ListRow) => r.key).concat(pins.map((t: SnapshotTopic) => t.key)));
   const recentRow = (t: SnapshotTopic): ListRow => ({
     key: t.key, to: `/topics/${encodeURIComponent(t.key)}`, kind: 'topic', tone: toneOf(t), title: t.title,
-    sub: recentSub(t, snap.projects, wordOf(t)), number: t.number, at: t.updated_at, unseen: t.unseen,
+    sub: recentSub(t, snap.projects, wordOf(t)), number: t.number, at: t.updated_at, unseen: unreadOf(t),
   });
   const byRecent = (x: SnapshotTopic, y: SnapshotTopic): number => y.updated_at - x.updated_at || (y.number ?? 0) - (x.number ?? 0);
   // v61：群里的话题按群分（groups.ts sideGroups，要紧的群在前），不进其余话题
@@ -116,10 +119,10 @@ export function topicsView(
   const hotOf = (t: SnapshotTopic): boolean => actKeys.has(t.key) || stopKeys.has(t.key) || runKeys.has(t.key);
   const groupRow = (g: SideGroup): ListRow => ({
     key: `g:${g.key}`, to: groupTo(g.key), kind: 'group', tone: g.waiting ? 'waiting' : g.stopped ? 'stopped' : g.running ? 'running' : 'idle',
-    title: g.name, sub: groupSub(g, wordOf, hotOf), number: null, at: g.steady || undefined, unseen: g.topics.some((t: SnapshotTopic) => t.unseen),
+    title: g.name, sub: groupSub(g, wordOf, hotOf), number: null, at: g.steady || undefined, unseen: g.topics.some((t: SnapshotTopic) => unreadOf(t)),
   });
   const rest: SnapshotTopic[] = topics.filter((t: SnapshotTopic) => !listed.has(t.key) && !t.chat).sort(byRecent);
-  const results: SnapshotTopic[] = topics.filter((t: SnapshotTopic) => t.unseen).sort(byRecent);
+  const results: SnapshotTopic[] = topics.filter((t: SnapshotTopic) => unreadOf(t)).sort(byRecent);
   const counts: Record<TopicFilter, number> = {
     all: topics.length, act: act.length, running: run.length, result: results.length, groups: topics.filter((t: SnapshotTopic) => !!t.chat).length,
   };

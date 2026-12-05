@@ -8,6 +8,7 @@ import { buildReport, ticks, type Lane, type Plan, type ReportModel, type Round 
 import { DONE_SHOWN, WAIT_LABEL, defaultWindow, groupLanes, lastAt, planSummary, segments, tickLabels, windows, type Overrun, type PlanSummary, type Seg, type Window } from './reportView';
 import { dayKey, fmtDur, fmtTok, hhmm, shortWhen } from './format';
 import { retroOf, waited, type Retro } from './briefOne';
+import { selectTopicView } from './topicSelectors';
 
 const GREY = '#6f7a99';
 const mins = (sec: number): string => `${Math.max(0, Math.round(sec / 60))} 分`;
@@ -28,7 +29,7 @@ const LaneRow: React.FC<{ l: Lane; w: Window; now: number; desktop: boolean; onO
   const segs: Seg[] = segments(l.rounds).filter((g: Seg) => g.e >= w.w0 && g.s <= w.w1);
   const waits = l.waits.filter((x) => x.e >= w.w0 && x.s <= w.w1);
   const longest = waits.reduce<(typeof waits)[number] | undefined>((a, x) => (!a || x.e - x.s > a.e - a.s ? x : a), undefined);
-  const doneAt: number | null = l.state === '做完' && l.rounds.length ? lastAt(l) : null;
+  const doneAt: number | null = selectTopicView({ tone: l.tone, state: l.state }).finished && l.rounds.length ? lastAt(l) : null;
   const wait: number = l.waits.reduce((s: number, x) => s + (x.e - x.s), 0);
   const work: number = l.rounds.reduce((s: number, r: Round) => s + r.seconds, 0);
   const name: string = l.title ? `${l.label} ${l.title}` : l.label;

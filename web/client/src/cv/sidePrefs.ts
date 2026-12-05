@@ -1,7 +1,8 @@
 /** 侧栏拖拽排序、话题排序设置与本地交互偏好（专项顺序、置顶顺序、同专项子话题内顺序、四档话题排序；「最近话题」不保留拖拽冻结缓存） */
 import { useSyncExternalStore } from 'react';
 import type { SnapshotTopic } from '@shared/api.interface';
-import { byNumberDesc, isRunning, isWaiting, toneOf, TONE_RANK, type ToneKey } from './lib';
+import { byNumberDesc, TONE_RANK, type ToneKey } from './lib';
+import { selectTopicView } from './topicSelectors';
 
 export const SIDE_PROJECT_ORDER_KEY = 'covey.sideProjectOrder.v1';
 export const SIDE_PIN_ORDER_KEY = 'covey.sidePinOrder.v1';
@@ -194,23 +195,20 @@ export function sideTopicSortOption(sort: SideTopicSort): SideTopicSortOption {
   return SIDE_TOPIC_SORT_OPTIONS.find((opt: SideTopicSortOption) => opt.key === sort) ?? SIDE_TOPIC_SORT_OPTIONS[0];
 }
 
-/** 侧栏列表口径下的话题状态：含待答问题与停住集合，已从看板撤下的停住话题折算为已停止 */
+/** 侧栏列表口径下的话题状态：统一走 topicSelectors（含待答问题与停住集合，已从看板撤下的停住话题折算为已停止） */
 export function sideTopicTone(
-  t: Pick<SortableSideTopic, 'key' | 'state' | 'unseen' | 'tone' | 'board'>,
+  t: Pick<SortableSideTopic, 'key' | 'state' | 'unseen' | 'tone' | 'board'> & { view?: SnapshotTopic['view'] },
   ctx?: SideSortContext,
 ): ToneKey {
-  if (isWaiting(t) || ctx?.qKeys?.has(t.key)) return 'waiting';
-  if (ctx?.stoppedKeys?.has(t.key)) return 'stopped';
-  const k: ToneKey = toneOf(t);
-  if (k === 'stopped' && typeof t.board === 'string' && t.board !== 'stopped') return 'cancelled';
-  return k;
+  return selectTopicView(t, { qKeys: ctx?.qKeys, stoppedKeys: ctx?.stoppedKeys }).tone;
 }
 
-/** 稳定的活跃时间戳：在跑话题优先取本轮开始时刻，避免每两秒快照同步互相换位 */
+/** 稳定的活跃时间戳：在做（含排队与卡住）优先取本轮开始时刻，避免每两秒快照同步互相换位 */
 export function topicActivityAt(
-  t: Pick<SortableSideTopic, 'state' | 'unseen' | 'tone' | 'updated_at' | 'running'>,
+  t: Pick<SortableSideTopic, 'state' | 'unseen' | 'tone' | 'updated_at' | 'running'> & { view?: SnapshotTopic['view'] },
 ): number {
-  if (isRunning(t)) {
+  const v = selectTopicView(t);
+  if (v.doing || v.stuck) {
     const started: number | null | undefined = t.running?.started_at;
     if (typeof started === 'number' && Number.isFinite(started) && started > 0) return started;
   }

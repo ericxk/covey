@@ -2,19 +2,25 @@ import React, { useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { ChevronRight, Plus, Sparkles } from 'lucide-react';
 import type { SnapshotProject, SnapshotResponse, SnapshotTopic } from '@shared/api.interface';
-import { useSettings, useSnapshot, useTidy } from '@client/src/hooks/use-workbench';
+import { useSettings, useSnapshot, useSnapshotLive, useTidy } from '@client/src/hooks/use-workbench';
 import { Head } from './Shell';
 import { TidyButton } from './Tidy';
 import { Dot, Pill, useTick } from './ui';
 import { STATES, TONE_KEYS } from './look.gen';
-import { byRecent, isRunningTone, isWaiting, pref, setPref, toneOf, TONE_RANK, type ToneKey } from './lib';
+import { byRecent, pref, setPref, TONE_RANK, type ToneKey } from './lib';
 import { fmtDur, shortWhen } from './format';
-import { isStopped, listTone } from './topicText';
-import { isHalted, leadOf, projectNote, projectPill, toneCounts } from './projectData';
+import { asks, isHalted, leadOf, projectNote, projectPill, stoppedSet, toneCounts } from './projectData';
 import { ACT_CLS, ACT_WORD, briefOf, type ActionView, type ActState, type Brief } from './briefData';
 import { cut } from './progressData';
 import { RoleAvatar, TopicBadge } from './RoleAvatar';
-import { GROUP_EXPAND_STEP, selectGroupTopics } from './sideGroupTopics';
+import { countScopeLive, GROUP_EXPAND_STEP, selectGroupTopics } from './sideGroupTopics';
+import {
+  openQuestionKeys,
+  selectProjectStatus,
+  selectRoleActivity,
+  selectTopicView,
+  type SelectedTopicView,
+} from './topicSelectors';
 import './projects.css';
 import './brief.css';
 import { StateIcon } from './StateIcon';
@@ -29,7 +35,6 @@ const ActPill: React.FC<{ state: ActState }> = ({ state }) => (
  *  活的话题全露、默认补最近 3 条已读完结微退让、组尾原地 +25 展开/收起，绝不出现管家专属跳页双标。 */
 
 const QUIET_DAYS = 3;
-const HOT: readonly ToneKey[] = ['waiting', 'stopped', 'stuck', 'running', 'result'];
 
 /** 一条细色条：按状态分段，段长是这个状态的话题数，要紧的在左（话题多时也不会挤出去） */
 const ToneBar: React.FC<{ tones: ToneKey[] }> = ({ tones }) => {
@@ -48,11 +53,13 @@ const ToneBar: React.FC<{ tones: ToneKey[] }> = ({ tones }) => {
 interface View {
   p: SnapshotProject;
   topics: SnapshotTopic[];
-  tones: Map<string, ToneKey>;
+  views: Map<string, SelectedTopicView>;
   hot: SnapshotTopic[];
   ordered: SnapshotTopic[];
   hotKeys: ReadonlySet<string>;
   lead: SnapshotTopic | undefined;
+  leadWait: boolean;
+  leadLive: boolean;
   last: number;
   rank: number;
 }
@@ -83,12 +90,12 @@ const BriefBlock: React.FC<{ b: Brief; base: string }> = ({ b, base }) => {
 /** 管家卡与专项卡共用的话题行列表与原地展开页脚 */
 const CardTopicList: React.FC<{
   ordered: readonly SnapshotTopic[];
-  tones: ReadonlyMap<string, ToneKey>;
+  views: ReadonlyMap<string, SelectedTopicView>;
   hotKeys: ReadonlySet<string>;
   now: number;
   activeOnly: boolean;
   leadWaitRow?: React.ReactNode;
-}> = ({ ordered, tones, hotKeys, now, activeOnly, leadWaitRow }) => {
+}> = ({ ordered, views, hotKeys, now, activeOnly, leadWaitRow }) => {
   const [extraShown, setExtraShown] = useState<number>(0);
   const [revealCalm, setRevealCalm] = useState<boolean>(false);
   const [wasActiveOnly, setWasActiveOnly] = useState<boolean>(activeOnly);
@@ -110,15 +117,16 @@ const CardTopicList: React.FC<{
     <div className="pl-hot">
       {leadWaitRow}
       {sel.shown.map((t: SnapshotTopic) => {
-        const k: ToneKey = tones.get(t.key) ?? listTone(t);
-        const sec: number | null = isRunningTone(k) && t.running?.started_at ? now - t.running.started_at : null;
+        const v: SelectedTopicView = views.get(t.key) ?? selectTopicView(t);
+        const k: ToneKey = v.tone;
+        const sec: number | null = (v.doing || v.stuck) && t.running?.started_at ? now - t.running.started_at : null;
         const calm: boolean = !hotKeys.has(t.key);
         return (
           <Link key={t.key} to={`/topics/${encodeURIComponent(t.key)}`} className={`pl-row${calm ? ' is-calm' : ''}`}>
-            {HOT.includes(k) ? <Dot tone={k} /> : null}
+            {v.live ? <Dot tone={k} /> : null}
             <TopicBadge number={t.number} />
             <span className="pl-tt">{t.title}</span>
-            <span className={`pl-st short tone-${k}`}>{sec ? fmtDur(sec, false) : calm ? shortWhen(t.updated_at, now) : STATES[k].word}</span>
+            <span className={`pl-st short tone-${k}`}>{sec ? fmtDur(sec, false) : calm ? shortWhen(t.updated_at, now) : v.word}</span>
           </Link>
         );
       })}
@@ -186,24 +194,29 @@ const CardTopicList: React.FC<{
 const ButlerCard: React.FC<{
   butlerTopic: SnapshotTopic | undefined;
   ordered: SnapshotTopic[];
-  tones: Map<string, ToneKey>;
+  views: ReadonlyMap<string, SelectedTopicView>;
   hot: SnapshotTopic[];
   hotKeys: ReadonlySet<string>;
+  qKeys: ReadonlySet<string>;
+  liveOnline: boolean;
   now: number;
   launchOn: boolean;
   activeOnly: boolean;
-}> = ({ butlerTopic, ordered, tones, hot, hotKeys, now, launchOn, activeOnly }) => {
-  const allTones: ToneKey[] = ordered.map((t: SnapshotTopic) => tones.get(t.key) ?? listTone(t));
+}> = ({ butlerTopic, ordered, views, hot, hotKeys, qKeys, liveOnline, now, launchOn, activeOnly }) => {
+  const allTones: ToneKey[] = ordered.map((t: SnapshotTopic) => (views.get(t.key) ?? selectTopicView(t, { qKeys, live: liveOnline })).tone);
   const counts: [ToneKey, number][] = toneCounts(allTones).filter(([k]) => k !== 'done');
   const last: number = Math.max(butlerTopic?.updated_at ?? 0, ...ordered.map((t: SnapshotTopic) => t.updated_at));
-  const btTone: ToneKey = butlerTopic ? toneOf(butlerTopic) : 'idle';
-  const pillTone: ToneKey = hot.some((t: SnapshotTopic) => ['waiting', 'stopped', 'stuck'].includes(tones.get(t.key) ?? 'idle'))
+  const btRole = selectRoleActivity(butlerTopic, { qKeys, live: liveOnline });
+  const hasPressing: boolean = hot.some((t: SnapshotTopic) => (views.get(t.key) ?? selectTopicView(t, { qKeys, live: liveOnline })).pressing);
+  const pillTone: ToneKey = hasPressing
     ? 'waiting'
-    : btTone === 'waiting' || btTone === 'running'
-      ? btTone
-      : hot.length
+    : btRole.waiting
+      ? 'waiting'
+      : btRole.running
         ? 'running'
-        : 'idle';
+        : hot.length
+          ? 'running'
+          : 'idle';
   return (
     <section className="pl-card pl-butler" data-testid="projects-butler-card">
       <div className="pl-top">
@@ -231,7 +244,7 @@ const ButlerCard: React.FC<{
       </div>
       <CardTopicList
         ordered={ordered}
-        tones={tones}
+        views={views}
         hotKeys={hotKeys}
         now={now}
         activeOnly={activeOnly}
@@ -244,12 +257,11 @@ const ProjectCard: React.FC<{ x: View; now: number; snap: SnapshotResponse; canN
   const { p, lead } = x;
   const brief: Brief = briefOf(p, snap, now);
   const base: string = `/projects/${encodeURIComponent(p.key)}`;
-  const tones: ToneKey[] = x.topics.map((t: SnapshotTopic) => x.tones.get(t.key) ?? listTone(t));
+  const tones: ToneKey[] = x.topics.map((t: SnapshotTopic) => (x.views.get(t.key) ?? selectTopicView(t)).tone);
   const pill = projectPill(p, tones, lead);
   const counts: [ToneKey, number][] = toneCounts(tones).filter(([k]) => k !== 'done');
   const goal: string = projectNote(p);
-  const leadWaits: boolean = !!lead && isWaiting(lead);
-  const canNewHere: boolean = canNew && p.status !== '做完' && p.status !== '已取消';
+  const canNewHere: boolean = canNew && selectProjectStatus(p).canCreateTopic;
   return (
     <section className="pl-card">
       <div className="pl-top">
@@ -284,11 +296,11 @@ const ProjectCard: React.FC<{ x: View; now: number; snap: SnapshotResponse; canN
       {!activeOnly ? <BriefBlock b={brief} base={base} /> : null}
       <CardTopicList
         ordered={x.ordered}
-        tones={x.tones}
+        views={x.views}
         hotKeys={x.hotKeys}
         now={now}
         activeOnly={activeOnly}
-        leadWaitRow={leadWaits && lead ? (
+        leadWaitRow={x.leadWait && lead ? (
           <Link to={base} className="pl-row">
             <Sparkles className="pl-lead" />
             <span className="pl-tt">负责人问你</span>
@@ -302,58 +314,72 @@ const ProjectCard: React.FC<{ x: View; now: number; snap: SnapshotResponse; canN
 
 const ProjectsPage: React.FC = () => {
   const { data: snap } = useSnapshot();
+  const liveOnline: boolean = useSnapshotLive();
   const launchCfg = useSettings().data?.data?.launch;
   const launchOn: boolean = !!launchCfg;
   const canProjectNew: boolean = launchOn && Boolean(launchCfg?.supports_project);
-  const tidyOn: boolean = !!useTidy().data;
+  const tidyData = useTidy().data;
+  const tidyOn: boolean = !!tidyData;
   const now: number = useTick(30000);
   const [oldOpen, setOldOpen] = useState<boolean>(() => pref('grp.old', '0') === '1');
   const [activeOnly, setActiveOnly] = useState<boolean>(false);
   if (!snap) return null;
   const topics: SnapshotTopic[] = snap.topics.filter((t: SnapshotTopic) => t.kind === 'topic');
-  const qKeys = new Set<string>(snap.questions.filter((q) => q.state === 'open').map((q) => q.topic_key));
+  const qKeys: Set<string> = openQuestionKeys(snap);
+  const foundAsks = asks(snap, now, tidyData);
+  const stoppedKeys: Set<string> = stoppedSet(foundAsks);
   const projectIds = new Set<string>(snap.projects.map((p: SnapshotProject) => p.key));
-  // 和侧栏一样读一个话题的状态：有题在等是等你；停住了跟看板走；其余按列表的颜色
-  const toneFor = (t: SnapshotTopic): ToneKey => (qKeys.has(t.key) || isWaiting(t) ? 'waiting' : isStopped(t, now) ? 'stopped' : listTone(t));
+  const viewFor = (t: SnapshotTopic): SelectedTopicView => selectTopicView(t, { qKeys, stoppedKeys, now, live: liveOnline });
   const butlerTopic: SnapshotTopic | undefined = snap.butler_key ? snap.topics.find((t: SnapshotTopic) => t.key === snap.butler_key) : undefined;
+  const butlerRole = selectRoleActivity(butlerTopic, { qKeys, live: liveOnline });
   const looseTopics: SnapshotTopic[] = topics.filter((t: SnapshotTopic) => (!t.project_key || !projectIds.has(t.project_key)) && !t.chat).sort(byRecent);
-  const looseTones = new Map<string, ToneKey>(looseTopics.map((t: SnapshotTopic) => [t.key, toneFor(t)]));
+  const looseViews = new Map<string, SelectedTopicView>(looseTopics.map((t: SnapshotTopic) => [t.key, viewFor(t)]));
   const looseHot: SnapshotTopic[] = looseTopics
-    .filter((t: SnapshotTopic) => HOT.includes(looseTones.get(t.key) as ToneKey))
-    .sort((a: SnapshotTopic, b: SnapshotTopic) => TONE_RANK[looseTones.get(a.key) as ToneKey] - TONE_RANK[looseTones.get(b.key) as ToneKey] || byRecent(a, b));
+    .filter((t: SnapshotTopic) => looseViews.get(t.key)?.live)
+    .sort((a: SnapshotTopic, b: SnapshotTopic) => (looseViews.get(a.key)?.sortKey ?? 8) - (looseViews.get(b.key)?.sortKey ?? 8) || byRecent(a, b));
   const looseHotKeys = new Set<string>(looseHot.map((t: SnapshotTopic) => t.key));
   const looseOrdered: SnapshotTopic[] = [...looseHot, ...looseTopics.filter((t: SnapshotTopic) => !looseHotKeys.has(t.key))];
 
   const views: View[] = snap.projects.map((p: SnapshotProject): View => {
     const own: SnapshotTopic[] = topics.filter((t: SnapshotTopic) => t.project_key === p.key).sort(byRecent);
-    const tones = new Map<string, ToneKey>(own.map((t: SnapshotTopic) => [t.key, toneFor(t)]));
-    const k = (t: SnapshotTopic): ToneKey => tones.get(t.key) as ToneKey;
-    const hot: SnapshotTopic[] = own.filter((t: SnapshotTopic) => HOT.includes(k(t))).sort((a: SnapshotTopic, b: SnapshotTopic) => TONE_RANK[k(a)] - TONE_RANK[k(b)] || byRecent(a, b));
+    const ownViews = new Map<string, SelectedTopicView>(own.map((t: SnapshotTopic) => [t.key, viewFor(t)]));
+    const vOf = (t: SnapshotTopic): SelectedTopicView => ownViews.get(t.key) as SelectedTopicView;
+    const hot: SnapshotTopic[] = own
+      .filter((t: SnapshotTopic) => vOf(t).live)
+      .sort((a: SnapshotTopic, b: SnapshotTopic) => vOf(a).sortKey - vOf(b).sortKey || byRecent(a, b));
     const hotKeys = new Set<string>(hot.map((t: SnapshotTopic) => t.key));
     const ordered: SnapshotTopic[] = [...hot, ...own.filter((t: SnapshotTopic) => !hotKeys.has(t.key))];
     const lead: SnapshotTopic | undefined = leadOf(snap, p);
-    const leadHot: boolean = !!lead && (isWaiting(lead) || isRunningTone(toneOf(lead)));
-    const waitN: number = hot.filter((t: SnapshotTopic) => ['waiting', 'stopped', 'stuck'].includes(k(t))).length + (lead && isWaiting(lead) ? 1 : 0);
+    const leadRole = selectRoleActivity(lead, { qKeys, live: liveOnline });
+    const waitN: number = hot.filter((t: SnapshotTopic) => vOf(t).pressing).length + (leadRole.waiting ? 1 : 0);
     return {
       p,
       topics: own,
-      tones,
+      views: ownViews,
       hot,
       ordered,
       hotKeys,
       lead,
-      last: Math.max(p.updated_at, ...own.map((t: SnapshotTopic) => t.updated_at)),
+      leadWait: leadRole.waiting,
+      leadLive: leadRole.live,
+      last: Math.max(p.updated_at, lead ? lead.updated_at : 0, ...own.map((t: SnapshotTopic) => t.updated_at)),
       // 护栏停住的专项自己就是一件停住了（要你处理），排最前
-      rank: waitN || isHalted(p) ? 0 : hot.length || leadHot ? 1 : 2,
+      rank: waitN || isHalted(p) ? 0 : hot.length || leadRole.live ? 1 : 2,
     };
   });
-  const quiet = (x: View): boolean => x.rank === 2 && (['做完', '收起', '已取消'].includes(x.p.status) || now - x.last > QUIET_DAYS * 86400);
+  const quiet = (x: View): boolean => x.rank === 2 && (selectProjectStatus(x.p).closed || now - x.last > QUIET_DAYS * 86400);
   const live: View[] = views.filter((x: View) => !quiet(x)).sort((a: View, b: View) => a.rank - b.rank || b.last - a.last || a.p.key.localeCompare(b.p.key));
   const old: View[] = views.filter(quiet).sort((a: View, b: View) => b.last - a.last);
   const act: number = live.filter((x: View) => x.rank === 0).length;
-  const totalLiveTopics: number = looseHot.length + views.reduce((n: number, x: View) => n + x.hot.length, 0);
+  // 与侧栏「只看活跃」同一套计数（含所有活跃普通话题 + 在跑/排队/等你的专项负责人）
+  const totalLiveTopics: number = countScopeLive({
+    scope: 'all',
+    looseLive: looseHot.length,
+    allTopicLive: topics.filter((t: SnapshotTopic) => viewFor(t).live).length,
+    projects: views.map((x: View) => ({ key: x.p.key, topicLive: x.hot.length, leadLive: x.leadLive })),
+  });
   const sub: string = views.length ? `${views.length} 个${act ? ` · ${act} 个要你处理` : ''}` : '';
-  const showButlerCard: boolean = Boolean(snap.butler_key) && (!activeOnly || looseHot.length > 0 || Boolean(butlerTopic && (isWaiting(butlerTopic) || isRunningTone(toneOf(butlerTopic)))));
+  const showButlerCard: boolean = Boolean(snap.butler_key) && (!activeOnly || looseHot.length > 0 || butlerRole.live);
   const visibleLive: View[] = activeOnly ? live.filter((x: View) => x.hot.length > 0 || x.rank < 2) : live;
   const activeEmpty: boolean = activeOnly && !showButlerCard && visibleLive.length === 0;
   const toggleOld = (): void => {
@@ -394,9 +420,11 @@ const ProjectsPage: React.FC = () => {
             <ButlerCard
               butlerTopic={butlerTopic}
               ordered={looseOrdered}
-              tones={looseTones}
+              views={looseViews}
               hot={looseHot}
               hotKeys={looseHotKeys}
+              qKeys={qKeys}
+              liveOnline={liveOnline}
               now={now}
               launchOn={launchOn}
               activeOnly={activeOnly}
@@ -423,7 +451,7 @@ const ProjectsPage: React.FC = () => {
                 ? old.map((x: View) => (
                     <Link key={x.p.key} to={`/projects/${encodeURIComponent(x.p.key)}`} className="pl-orow">
                       <span className="pl-tt">{x.p.title}</span>
-                      <span className="pl-om">{x.topics.length} 个话题 · {x.p.status || '空闲'} · {shortWhen(x.last, now)}</span>
+                      <span className="pl-om">{x.topics.length} 个话题 · {selectProjectStatus(x.p).haltText || STATES.idle.word} · {shortWhen(x.last, now)}</span>
                     </Link>
                   ))
                 : null}

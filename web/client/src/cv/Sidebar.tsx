@@ -10,14 +10,13 @@ import { cancelPendingGo, clearIntent, intentProps, useNavOn } from '@client/src
 import { isMacPlatform } from './workTabs';
 import { useSyncedAt } from '@client/src/lib/syncMeta';
 import { ageMs, shortWhen } from './format';
-import { byNumberDesc, byRecent, isRunning, isWaiting, pref, setPref, steadyAt, toneOf, toneWord, topicNumberOf, type ToneKey } from './lib';
+import { byNumberDesc, byRecent, pref, setPref, steadyAt, toneWord, topicNumberOf, type ToneKey } from './lib';
 import { Avatar, Dot, useTick } from './ui';
 import { RoleAvatar, TopicBadge } from './RoleAvatar';
 import { setCollapsed, useCollapsed } from './store';
 import { openQuickSwitch } from './QuickSwitch';
 import type { QuickScope } from './quickSwitch';
 import { ThemeToggle } from './ThemeToggle';
-import { listTone } from './topicText';
 import brandMark from './brand/covey.svg';
 import { askCounts, asks, askSum, haltWords, isHalted, leadOf, stoppedSet, type Asks } from './projectData';
 import { PaneHandle } from './PaneHandle';
@@ -26,7 +25,9 @@ import { useHeld } from './sideHold';
 import { holdStill, useFlip } from './flip';
 import { portalRoot, useFloatingPop } from './useFloatingPop';
 import { SIDE_PANE } from './panes';
-import { capsuleOf } from './quota';
+import { selectQuotaCapsule } from './quotaSelectors';
+import { openQuestionKeys, selectProjectStatus, selectRoleActivity, selectRunningTopics, selectTopicView } from './topicSelectors';
+import { getSearchIndex } from './searchIndex';
 import { schedulesOn } from './schedules';
 import { canDo } from './webOps';
 import { PinButton, useCanPin, usePinIntents, usePinTopic } from './PinBits';
@@ -187,8 +188,8 @@ const calcEdge = (e: React.DragEvent): DropEdge => {
 const isFinePointer = (): boolean =>
   typeof window === 'undefined' || !window.matchMedia || window.matchMedia('(pointer: fine)').matches;
 
-/** 侧栏话题行右下角画状态点的状态：要你处理、告诉你一声和在做的；做完、空闲、排队、已停止不画（灰点不带信息） */
-const LOUD: ReadonlySet<ToneKey> = new Set<ToneKey>(['waiting', 'stopped', 'stuck', 'result', 'running']);
+/** 侧栏话题行右下角画状态点的状态：要你处理、告诉你一声和在做的（含排队）；做完、空闲、已停止不画（灰点不带信息） */
+const LOUD: ReadonlySet<ToneKey> = new Set<ToneKey>(['waiting', 'stopped', 'stuck', 'result', 'running', 'queued']);
 
 /** 话题的头像（T645，和飞书私聊区、大厅一样）：自己颜色上的 T 号；状态是右下角一个点，同专项头像上负责人的状态点 */
 const TopicLogo: React.FC<{ n: number | null; tone: ToneKey }> = ({ n, tone }) => (
@@ -277,7 +278,9 @@ const TopicRow = React.memo(function TopicRow({ t, active: here, stopped, mini, 
   t: SnapshotTopic; active: boolean; stopped?: boolean; mini?: boolean; pin?: boolean; bright?: boolean; calm?: boolean; now?: number;
 }) {
   const qc = useQueryClient();
-  const tn: ToneKey = stopped ? 'stopped' : listTone(t);
+  const v = selectTopicView(t);
+  const tn: ToneKey = stopped ? 'stopped' : v.tone;
+  const unread: boolean = !stopped && v.unreadResult;
   const name: string = `${t.number ? `T${t.number} ` : ''}${t.title}`;
   const to: string = `/topics/${encodeURIComponent(t.key)}`;
   // 按下就亮（lib/navIntent.ts）：不等话题页画完
@@ -332,9 +335,9 @@ const TopicRow = React.memo(function TopicRow({ t, active: here, stopped, mini, 
   const row = (
     <Link
       to={to}
-      className={`a-tp${active ? ' on' : ''}${t.unseen ? ' unseen' : ''}${!bright && (tn === 'cancelled' || tn === 'idle') ? ' dim' : ''}${calm && !bright && !active ? ' is-calm' : ''}`}
+      className={`a-tp${active ? ' on' : ''}${unread ? ' unseen' : ''}${!bright && (v.cancelled || tn === 'idle') ? ' dim' : ''}${calm && !bright && !active ? ' is-calm' : ''}`}
       title={canRename && active ? `${name}（双击改名）` : name}
-      aria-label={t.unseen ? `${name}（做完还没看）` : name}
+      aria-label={unread ? `${name}（做完还没看）` : name}
       {...hoverPrefetch(qc, t.key)}
       {...intentProps(to)}
       onContextMenu={menuOn ? (e: React.MouseEvent) => onRowMenu(t, e, rid) : undefined}
@@ -344,7 +347,7 @@ const TopicRow = React.memo(function TopicRow({ t, active: here, stopped, mini, 
       <span className="a-tt">{t.title}</span>
       {/* v61：群里同事开的话题，行尾写是谁（用户自己开的不写） */}
       {byMember(t) ? <span className="a-tby">{starterWords(t).replace(/发起$/u, '')}</span> : when ? <span className="a-tmeta">{when}</span> : null}
-      {t.unseen ? <i className="a-blue" aria-label="做完还没看" /> : null}
+      {unread ? <i className="a-blue" aria-label="做完还没看" /> : null}
     </Link>
   );
   const hasPin: boolean = !!(pin && t.kind === 'topic');
@@ -687,8 +690,9 @@ const ProjectGroup: React.FC<{
   const { p } = x;
   const base: string = `/projects/${encodeURIComponent(p.key)}`;
   const canPin: boolean = useCanPin();
-  const canProjectRename: boolean = useCanProjectRename() && p.status !== '已取消';
-  const canProjectAvatar: boolean = useCanProjectAvatar() && p.status !== '已取消';
+  const pStatus = selectProjectStatus(p);
+  const canProjectRename: boolean = useCanProjectRename() && pStatus.canEditMeta;
+  const canProjectAvatar: boolean = useCanProjectAvatar() && pStatus.canEditMeta;
   const rid: string = React.useId();
   const editingProj: boolean = useRenaming(rid);
   const projDragCls: string = useProjectDragCls(p.key);
@@ -752,8 +756,9 @@ const ProjectGroup: React.FC<{
     setOpen(next);
     onOpenChange?.(next);
   };
-  const leadBusy: boolean = x.leadLive || (!!lead && (isRunning(lead) || isWaiting(lead) || qKeys.has(lead.key)));
-  const leadTone: ToneKey = x.leadWaiting || (!!lead && qKeys.has(lead.key)) ? 'waiting' : lead ? toneOf(lead) : 'idle';
+  const leadRole = selectRoleActivity(lead, { qKeys });
+  const leadBusy: boolean = x.leadLive || leadRole.live;
+  const leadTone: ToneKey = x.leadWaiting || leadRole.waiting ? 'waiting' : leadRole.tone;
   const zoneDraggable: boolean = dragEnabled && !filtering;
   const zoneValue = useMemo<TopicZoneInfo>(() => ({
     zone: 'project',
@@ -762,7 +767,7 @@ const ProjectGroup: React.FC<{
   }), [p.key, zoneDraggable]);
   const canDragProj: boolean = dragEnabled && draggableProject && !filtering && !!drag && !editingProj;
   const canAcceptDrop: boolean = dragEnabled && !filtering && !!drag && !editingProj;
-  const canNewHere: boolean = canNew && p.status !== '做完' && p.status !== '已取消';
+  const canNewHere: boolean = canNew && pStatus.canCreateTopic;
   const projectMenuOn: boolean = canProjectRename || canProjectAvatar || canNewHere || Boolean(onToggleScope);
   const projActCls: string = canProjectRename && canNewHere ? ' has-proj-two' : canProjectRename || canNewHere ? ' has-proj-edit' : '';
   const newTo: string = `/new?project=${encodeURIComponent(p.key)}`;
@@ -901,6 +906,8 @@ const ButlerGroup: React.FC<{
   numbered: SnapshotTopic[];
   hotKeys: ReadonlySet<string>;
   stoppedKeys: ReadonlySet<string>;
+  qKeys: ReadonlySet<string>;
+  snapLive: boolean;
   waiting: number;
   stopped: number;
   running: number;
@@ -923,7 +930,7 @@ const ButlerGroup: React.FC<{
   foldSignal?: FoldSignal;
   onOpenChange?: (open: boolean) => void;
 }> = ({
-  butlerTopic, numbered, hotKeys, stoppedKeys, waiting, stopped, running, now, launchOn,
+  butlerTopic, numbered, hotKeys, stoppedKeys, qKeys, snapLive, waiting, stopped, running, now, launchOn,
   canPin, looseZone, showLooseDrop, looseDropOver, onHoverLoose, onDropLoose, extraShown, onExpand,
   topicSort, filtering = false, filteredTopics, activeOnly = false, scoped = false, onToggleScope, foldSignal, onOpenChange,
 }) => {
@@ -960,9 +967,10 @@ const ButlerGroup: React.FC<{
     setOpen(next);
     onOpenChange?.(next);
   };
-  const butlerBusy: boolean = !!butlerTopic && (isRunning(butlerTopic) || isWaiting(butlerTopic));
-  const waitSum: number = waiting + stopped + (butlerTopic && isWaiting(butlerTopic) ? 1 : 0);
-  const runSum: number = running + (butlerTopic && isRunning(butlerTopic) ? 1 : 0);
+  const butlerRole = selectRoleActivity(butlerTopic, { qKeys, live: snapLive });
+  const butlerBusy: boolean = butlerRole.live;
+  const waitSum: number = waiting + stopped + (butlerRole.waiting ? 1 : 0);
+  const runSum: number = running + (butlerRole.running ? 1 : 0);
   const cnt: React.ReactNode = waitSum
     ? <em className="a-cnt wait" title={`${waiting} 等你 · ${stopped} 停住了`}>{waitSum}</em>
     : runSum
@@ -991,9 +999,9 @@ const ButlerGroup: React.FC<{
           <ChevronRight />
         </button>
         <Link to="/butler" className={`a-gname${on ? ' on' : ''}`} title="管家（全员时间线与独立话题）" {...intentProps('/butler')}>
-          <span className="a-project-avatar" title={butlerBusy && butlerTopic ? `管家 · ${toneWord(toneOf(butlerTopic))}` : '管家'}>
+          <span className="a-project-avatar" title={butlerBusy ? `管家 · ${butlerRole.word}` : '管家'}>
             <RoleAvatar name="butler" />
-            {butlerBusy && butlerTopic ? <i className={`tone-${toneOf(butlerTopic)}`} /> : null}
+            {butlerBusy ? <i className={`tone-${butlerRole.tone}`} /> : null}
           </span>
           <span className="a-gtitle">管家</span>
         </Link>
@@ -1180,7 +1188,8 @@ const LoadMore: React.FC<{ root: React.RefObject<HTMLDivElement>; at: number; le
   );
 };
 
-const p2done = (status: string, quietLong: boolean): boolean => ['做完', '收起', '已取消'].includes(status) || quietLong;
+const p2done = (p: Pick<SnapshotProject, 'status' | 'status_reason'>, quietLong: boolean): boolean =>
+  selectProjectStatus(p).closed || quietLong;
 
 const SideSearch: React.FC<{
   mini: boolean;
@@ -1198,10 +1207,11 @@ const SideSearch: React.FC<{
     if (!composing.current) setRaw(value);
   }, [value]);
   const { data } = useSnapshot();
-  // 输入的是 T 号、快照里有这个话题：回车直接打开它
+  // 输入的是 T 号、快照里有这个话题：回车直接打开它（走预建搜索索引 O(1) 直达）
   const direct = (q: string): SnapshotTopic | undefined => {
     const n: number | null = topicNumberOf(q);
-    return n === null ? undefined : data?.topics.find((t: SnapshotTopic) => t.kind === 'topic' && t.number === n);
+    if (n === null || !data) return undefined;
+    return getSearchIndex(data.topics, data.projects).byNumber.get(n)?.topic;
   };
   const mac: boolean = useMemo(() => isMacPlatform(), []);
   // ⌘K 是全站的快速切换（QuickSwitch.tsx）；这个框只在侧栏里即时筛
@@ -1517,7 +1527,7 @@ function useQuotaCapsule(): { capsule: string; held: string } {
   const ops: readonly string[] | undefined = settings.data?.data?.ops;
   const on: boolean = canDo(ops, 'quota_refresh');
   const q = useQuota(on);
-  const capsule: string = on ? capsuleOf(q.data?.data) : '';
+  const capsule: string = selectQuotaCapsule(ops, q.data);
   // 额度晚到时这一行插在导航上面，把整个侧栏往下推一截（T1253，看板首屏位移）：上次在这台浏览器上见过胶囊，就先按上次那句占着位置（看不见），
   // 取回来再换成真的；上次没有就照旧不占（多数时候额度没见底，不为它留空）
   const settled: boolean = (!!settings.data && !on) || q.isFetched || q.isError;
@@ -1542,12 +1552,12 @@ function sideView(data: SnapshotResponse, now: number, tidy: Parameters<typeof a
   const topics: SnapshotTopic[] = data.topics.filter((t: SnapshotTopic) => t.kind === 'topic');
   // 话题头像一样宽（按最长的号码，至少 T 加三位）：一列标题对成一条线，T7 和 T645 不会让标题错开
   const logoChars: number = topics.reduce((most: number, t: SnapshotTopic) => Math.max(most, t.number ? String(t.number).length + 1 : 0), 4);
-  const qKeys = new Set<string>(data.questions.filter((q) => q.state === 'open').map((q) => q.topic_key));
+  const qKeys: Set<string> = openQuestionKeys(data);
   const found: Asks = asks(data, now, tidy);
   const a: Asks = snapLive ? found : { ...found, stuck: [] };
   const act: number = askSum(askCounts(a));
   const stoppedKeys: Set<string> = stoppedSet(a);
-  const running: number = topics.filter((t: SnapshotTopic) => toneOf(t) === 'running' || (!snapLive && toneOf(t) === 'stuck')).length;
+  const running: number = selectRunningTopics(data, { qKeys, now, live: snapLive }).length;
   const ids = new Set<string>(data.projects.map((p: SnapshotProject) => p.key));
   const groups: SideProject[] = data.projects.map((p: SnapshotProject): SideProject => {
     const own: SnapshotTopic[] = topics.filter((t: SnapshotTopic) => t.project_key === p.key).sort(byRecent);
@@ -1563,19 +1573,30 @@ function sideView(data: SnapshotResponse, now: number, tidy: Parameters<typeof a
     };
   });
   const quiet = (x: SideProject): boolean =>
-    !x.waiting && !x.stopped && !x.running && !isHalted(x.p) && p2done(x.p.status, now - x.last > QUIET_DAYS * 86400);
+    !x.waiting && !x.stopped && !x.running && !isHalted(x.p) && p2done(x.p, now - x.last > QUIET_DAYS * 86400);
   const rank = (x: SideProject): number => (x.waiting || x.stopped || isHalted(x.p) ? 0 : x.running ? 1 : 2);
   const live: SideProject[] = groups.filter((x: SideProject) => !quiet(x)).sort((a: SideProject, b: SideProject) => rank(a) - rank(b) || b.steady - a.steady || a.p.key.localeCompare(b.p.key));
   const old: SideProject[] = groups.filter(quiet).sort((a: SideProject, b: SideProject) => b.last - a.last);
-  const hot = (t: SnapshotTopic): boolean => isLiveTopic(t, stoppedKeys, qKeys);
-  const chats: SideGroup[] = sideGroups(topics, (t: SnapshotTopic) => isWaiting(t) || qKeys.has(t.key), (t: SnapshotTopic) => stoppedKeys.has(t.key), isRunning, steadyAt);
+  const hot = (t: SnapshotTopic): boolean => isLiveTopic(t, stoppedKeys, qKeys, snapLive);
+  const chats: SideGroup[] = sideGroups(
+    topics,
+    (t: SnapshotTopic) => selectTopicView(t, { qKeys, live: snapLive }).waiting,
+    (t: SnapshotTopic) => stoppedKeys.has(t.key),
+    (t: SnapshotTopic) => selectTopicView(t, { qKeys, live: snapLive }).doing,
+    steadyAt,
+  );
   const loose: SnapshotTopic[] = topics.filter((t: SnapshotTopic) => (!t.project_key || !ids.has(t.project_key)) && !t.chat).sort(byRecent);
-  const looseWaitingKeys = new Set<string>(loose.filter((t: SnapshotTopic) => isWaiting(t) || qKeys.has(t.key)).map((t: SnapshotTopic) => t.key));
+  const looseWaitingKeys = new Set<string>(
+    loose.filter((t: SnapshotTopic) => selectTopicView(t, { qKeys, live: snapLive }).waiting).map((t: SnapshotTopic) => t.key),
+  );
   const looseHot: SnapshotTopic[] = sortHotTopics(loose.filter(hot), looseWaitingKeys, stoppedKeys);
   const looseHotKeys = new Set<string>(looseHot.map((t: SnapshotTopic) => t.key));
   const looseWaiting: number = looseWaitingKeys.size;
   const looseStopped: number = loose.filter((t: SnapshotTopic) => stoppedKeys.has(t.key) && !looseWaitingKeys.has(t.key)).length;
-  const looseRunning: number = loose.filter((t: SnapshotTopic) => isRunning(t) && !looseWaitingKeys.has(t.key) && !stoppedKeys.has(t.key)).length;
+  const looseRunning: number = loose.filter((t: SnapshotTopic) => {
+    const v = selectTopicView(t, { qKeys, stoppedKeys, live: snapLive });
+    return v.doing && !v.waiting && !v.stopped;
+  }).length;
   const looseMain: SnapshotTopic[] = loose.filter((t: SnapshotTopic) => hot(t) || !!t.number);
   const looseUnnumbered: SnapshotTopic[] = loose.filter((t: SnapshotTopic) => !hot(t) && !t.number);
   const pins: SnapshotTopic[] = pinnedTopics(topics);
@@ -1879,7 +1900,7 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; onToggle: () => v
       if ((src.project_key || null) === projectKey) return false;
       const grp: SideProject | undefined = d.groups.find((g: SideProject) => g.p.key === projectKey);
       if (!grp) return false;
-      return grp.p.status !== '做完' && grp.p.status !== '已取消';
+      return selectProjectStatus(grp.p).canCreateTopic;
     };
     const projectOrderedKeys = (projectKey: string): string[] => {
       const d = dragDepsRef.current;
@@ -2110,7 +2131,7 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; onToggle: () => v
 
   // 非搜索态下按负责人范围与「只看活跃」决定哪些分组可见（当前打开的会话保底露出）
   const butlerHasActive: boolean = looseHotKeys.size > 0
-    || Boolean(butlerTopic && (isRunning(butlerTopic) || isWaiting(butlerTopic)))
+    || selectRoleActivity(butlerTopic, { qKeys, live: snapLive }).live
     || loc.pathname === '/butler'
     || numbered.some(isOn);
   const showButlerInTree: boolean = allowButler && (!activeOnly || effectiveScope === 'butler' || butlerHasActive);
@@ -2246,6 +2267,8 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; onToggle: () => v
                   numbered={numbered}
                   hotKeys={looseHotKeys}
                   stoppedKeys={stoppedKeys}
+                  qKeys={qKeys}
+                  snapLive={snapLive}
                   waiting={looseWaiting}
                   stopped={looseStopped}
                   running={looseRunning}
@@ -2373,6 +2396,8 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; onToggle: () => v
                   numbered={numbered}
                   hotKeys={looseHotKeys}
                   stoppedKeys={stoppedKeys}
+                  qKeys={qKeys}
+                  snapLive={snapLive}
                   waiting={looseWaiting}
                   stopped={looseStopped}
                   running={looseRunning}

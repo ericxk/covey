@@ -2369,6 +2369,57 @@ class ExtrasTest(WebCase):
         states = {item["key"]: item["data"]["state"] for item in self.web.items("topic")}
         self.assertEqual((states[TOPIC], states[OTHER]), ("做完", "空闲"))
 
+    def test_topic_view_enforces_four_unified_rules_and_keeps_legacy_fields(self):
+        """Bridge 统一派生 view：排队计入在做、停住未读不算有结果没看、负责人计入活跃、已撤停住归静默。"""
+        # 1) 排队中的普通话题：view 计入 running 组且 live=True，旧 state 查表为「在做」
+        self.topic(status="queued")
+        self.sync.push_once(T0)
+        queued = next(item["data"] for item in self.web.items("topic") if item["key"] == TOPIC)
+        self.assertEqual((queued["tone"], queued["state"], queued["unseen"]), ("queued", "在做", False))
+        self.assertEqual(
+            queued["view"],
+            {"tone": "queued", "group": "running", "pressing": False, "live": True, "unread_result": False, "sort_key": 4},
+        )
+
+        # 2) 失败停住且未读：unseen 与 unread_result 恒为 False，归入 act 组 pressing=True
+        write_job(self.state, f"k-{TOPIC[:4]}", topic_id=TOPIC, chat_id=CHAT, status="failed", error="boom")
+        self.sync.collector.touch(TOPIC)
+        self.web.upserts.clear()
+        self.sync.push_once(T0 + 1)
+        stopped = next(item["data"] for item in self.web.items("topic") if item["key"] == TOPIC)
+        self.assertEqual((stopped["tone"], stopped["state"], stopped["board"], stopped["unseen"]), ("stopped", "停住了", "stopped", False))
+        self.assertEqual(
+            stopped["view"],
+            {"tone": "stopped", "group": "act", "pressing": True, "live": True, "unread_result": False, "sort_key": 1},
+        )
+
+        # 3) 撤出看板的旧停住：view.tone 折为 cancelled、保留 raw_tone=stopped、group=calm
+        dismissed_view = app_collect.topic_view("stopped", kind="topic", board="")
+        self.assertEqual(
+            dismissed_view,
+            {"tone": "cancelled", "raw_tone": "stopped", "group": "calm", "pressing": False, "live": False, "unread_result": False, "sort_key": 7},
+        )
+
+        # 4) 正常做完未读：唯一进入 result 组，兼容旧前端 state 仍为「做完」
+        self.topic(topic=OTHER, number=8, title="正常做完", status="done", lines=())
+        self.sync.collector.touch(OTHER)
+        self.web.upserts.clear()
+        self.sync.push_once(T0 + 2)
+        result = next(item["data"] for item in self.web.items("topic") if item["key"] == OTHER)
+        self.assertEqual((result["tone"], result["state"], result["unseen"]), ("result", "做完", True))
+        self.assertEqual(
+            result["view"],
+            {"tone": "result", "group": "result", "pressing": False, "live": True, "unread_result": True, "sort_key": 5},
+        )
+
+        # 5) 专项负责人在跑/排队/等你均计入 live；群里同事发起的等你话题 pressing=False
+        self.assertEqual(app_collect.topic_view("running", kind="lead")["group"], "running")
+        self.assertEqual(app_collect.topic_view("queued", kind="lead")["group"], "running")
+        self.assertTrue(app_collect.topic_view("queued", kind="lead")["live"])
+        self.assertEqual(app_collect.topic_view("waiting", kind="lead")["group"], "act")
+        member_wait = app_collect.topic_view("waiting", kind="topic", by_member=True)
+        self.assertEqual((member_wait["group"], member_wait["pressing"], member_wait["live"]), ("act", False, True))
+
     def test_a_topic_waiting_for_start_says_what_it_waits_for_and_runs_with(self):
         """2026-11-21 T622, a reply to a node's alert whose task waited 21 minutes for 开始 on its launch card: the page said
         等你 · 第 1 轮 over 再早的 1 轮网页上没有载入 and 第 2 轮 · 排队中… (the topic's ``round`` counted the task, no turn stood for

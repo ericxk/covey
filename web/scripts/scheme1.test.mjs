@@ -1195,7 +1195,7 @@ test('已停止话题不被协作事件行锁死为运行中（U3）：运行态
   assert.doesNotMatch(readCv('useConvStop.ts'), /t\.status === 'running'/u);
   assert.doesNotMatch(readCv('ProjectBriefOne.tsx'), /t\.status === 'running'/u);
   assert.doesNotMatch(readCv('reportData.ts'), /t\.status === 'running'/u);
-  assert.match(readCv('ProjectsPage.tsx'), /snap\.questions\.filter\(\(q\) => q\.state === 'open'\)\.map\(\(q\) => q\.topic_key\)/u);
+  assert.match(readCv('ProjectsPage.tsx'), /openQuestionKeys\(snap\)/u);
 });
 
 test('窄桌面看板结论带防竖排塌陷（U4）与右栏多池额度样式守卫（U6）', async () => {
@@ -1283,9 +1283,9 @@ test('桌面侧栏只看活跃与分组计数纳入有待答或运行中的专�
   assert.equal(SG.countScopeLive({ scope: 'p2', looseLive: 0, allTopicLive: 4, projects }), 3);
   assert.equal(SG.countScopeLive({ scope: 'butler', looseLive: 2, allTopicLive: 4, projects }), 2);
 
-  // Sidebar.tsx 源码守卫：qKeys 只算 open，分组计数/只看活跃/搜索过滤均接上 leadLive
+  // Sidebar.tsx 源码守卫：qKeys 统一经 openQuestionKeys 只算 open，分组计数/只看活跃/搜索过滤均接上 leadLive
   const side = readCv('Sidebar.tsx');
-  assert.match(side, /data\.questions\.filter\(\(q\) => q\.state === 'open'\)/u);
+  assert.match(side, /openQuestionKeys\(data\)/u);
   assert.match(side, /projectGroupCounts\(own, lead, stoppedKeys, qKeys\)/u);
   assert.match(side, /countScopeLive\(\{/u);
   assert.match(side, /x\.topics\.some\(hot\) \|\| x\.leadLive/u);

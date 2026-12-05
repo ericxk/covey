@@ -1,5 +1,7 @@
 import type { Lane, Plan, ReportModel, Round } from './reportData';
 import { dayKey, hhmm, mmdd } from './format';
+import { isManualStoppedTurn, selectTopicView } from './topicSelectors';
+import type { ToneKey } from './look.gen';
 
 /** 报告页三块要显示什么，从 buildReport 的结果再算一层（纯函数）：时间轴的窗口、分组和合并的段，预计 vs 实际的结论，token 的结论 */
 
@@ -80,10 +82,18 @@ export function segments(rounds: Round[]): Seg[] {
 
 const overlaps = (s: number, e: number, w0: number, w1: number): boolean => e >= w0 && s <= w1;
 
-/** 话题现在在做还是等你（快照里的状态），这类排最上 */
-const isLive = (l: Lane): boolean => l.state === '在做' || l.state === '等你' || l.rounds.some((r: Round) => r.live || r.hold);
-/** 没正经跑过：一轮都没有，或者停掉了且每轮都没做成 */
-const isIdle = (l: Lane): boolean => !l.rounds.length || (l.state === '已停止' && l.rounds.every((r: Round) => r.failed));
+const laneTone = (l: Lane): ToneKey => l.tone ?? selectTopicView({ state: l.state }).tone;
+/** 话题现在在做（含排队）还是等你，这类排最上 */
+const isLive = (l: Lane): boolean => {
+  const tn: ToneKey = laneTone(l);
+  return tn === 'running' || tn === 'queued' || tn === 'stuck' || tn === 'waiting' || l.rounds.some((r: Round) => r.live || r.hold);
+};
+/** 停止组或未跑过：一轮都没有、用户手动停止（cancelled），或全部轮次都未正常完成（失败/手动停止） */
+const isIdle = (l: Lane): boolean => (
+  !l.rounds.length
+  || laneTone(l) === 'cancelled'
+  || l.rounds.every((r: Round) => r.failed || Boolean(r.stopped) || isManualStoppedTurn(r.turn?.status))
+);
 export const lastAt = (l: Lane): number => Math.max(0, ...l.rounds.map((r: Round) => r.e));
 
 interface TimelineGroups {
@@ -160,7 +170,7 @@ export function planSummary(model: ReportModel): PlanSummary {
     if (!lane || p.plan <= 0) continue;
     const d: number = p.act - p.plan;
     const pct: number = d / p.plan;
-    const est: Round[] = lane.rounds.filter((r: Round) => (r.turn.estimate_seconds ?? 0) > 0);
+    const est: Round[] = lane.rounds.filter((r: Round) => (r.turn.estimate_seconds ?? 0) > 0 && !r.stopped && !isManualStoppedTurn(r.turn.status));
     const worst: Round | null = est.reduce<Round | null>((a, r) => (!a || r.seconds - (r.turn.estimate_seconds ?? 0) > a.seconds - (a.turn.estimate_seconds ?? 0) ? r : a), null);
     rows.push({ plan: p, lane, d, pct, over: d > OVER_SEC && pct > OVER_PCT, under: -d > OVER_SEC && -pct > OVER_PCT, worst, why: firstSentence(worst?.turn.head) });
   }

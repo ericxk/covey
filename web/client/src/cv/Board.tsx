@@ -1,21 +1,22 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import { Play } from 'lucide-react';
-import type { QuestionView, SnapshotProject, SnapshotResponse, SnapshotTopic, StatsResponse, UsageDay } from '@shared/api.interface';
+import type { QuestionView, SnapshotProject, SnapshotResponse, SnapshotTopic, StatsResponse } from '@shared/api.interface';
 import { useIsDesktop, useIsWide } from '@client/src/hooks/use-breakpoint';
-import { hoverPrefetch, newOpId, useSettings, useSnapshot, useSnapshotLive, useStats, useTidy, useUsage } from '@client/src/hooks/use-workbench';
+import { hoverPrefetch, newOpId, useSettings, useSnapshot, useSnapshotLive, useStats, useTidy } from '@client/src/hooks/use-workbench';
 import { useSyncedAt } from '@client/src/lib/syncMeta';
 import { intentButton } from '@client/src/lib/navIntent';
-import { oneLineText, fmtTok, shortWhen, staleWords, waitText } from './format';
+import { oneLineText, shortWhen, staleWords, waitText } from './format';
 import { cleanLabel, isRec, quickAnswerable } from './Question';
 import { Head, SyncDot } from './Shell';
-import { ConclusionBand, Dot, Pill, RollNum, Spark, StateBar, StepCells, TodoBar, useTick } from './ui';
-import { byNumberDesc, byRecent, toneOf, type ToneKey } from './lib';
-import { BRAND, STATES } from './look.gen';
+import { ConclusionBand, Dot, Pill, RollNum, StateBar, StepCells, TodoBar, useTick } from './ui';
+import { type ToneKey } from './lib';
+import { STATES } from './look.gen';
 import { TidyPanel } from './Tidy';
 import { etaText, FALLBACK_FAILURE, progressNote, splitTitle } from './topicText';
-import { askCounts, asks, askSum, groupShare, haltWords, isHalted, type Asks } from './projectData';
+import { askCounts, asks, askSum, BOARD_SWITCH_GATE_MS, boardLayoutSignature, groupShare, haltWords, type Asks } from './projectData';
+import { openQuestionKeys, openQuestionMap, selectRunningTopics, selectTopicView, selectUnreadResults } from './topicSelectors';
 import { byMember, groupTag, isLeftGroup, starterWords, topicAllows } from './groups';
 import { DismissButton, RecoverActions, useBoardOn } from './RecoverBits';
 import { RoleAvatar, TopicBadge } from './RoleAvatar';
@@ -27,7 +28,43 @@ import { ProjectOps } from './ProjectOps';
 import { BoardRail } from './BoardRail';
 import { useFlip } from './flip';
 
-const topicPath = (t: SnapshotTopic): string => `/topics/${encodeURIComponent(t.key)}`;
+/** 看板 300 ms 切换门闸：首帧即出；运行中若分组结构抖动，在门闸窗口内吸收瞬态翻转，满 300 ms 稳定后一次性落定 */
+function useBoardSwitchGate<T>(value: T, sig: string, gateMs: number = BOARD_SWITCH_GATE_MS): T {
+  const [shown, setShown] = useState<{ sig: string; value: T }>(() => ({ sig, value }));
+  const timer = useRef<number | null>(null);
+  const shownSigRef = useRef<string>(shown.sig);
+  shownSigRef.current = shown.sig;
+  useEffect(() => {
+    if (sig === shownSigRef.current) {
+      if (timer.current !== null) {
+        window.clearTimeout(timer.current);
+        timer.current = null;
+      }
+      setShown((prev) => (prev.value === value ? prev : { sig, value }));
+      return undefined;
+    }
+    if (timer.current !== null) window.clearTimeout(timer.current);
+    timer.current = window.setTimeout(() => {
+      timer.current = null;
+      setShown({ sig, value });
+    }, gateMs);
+    return () => {
+      if (timer.current !== null) {
+        window.clearTimeout(timer.current);
+        timer.current = null;
+      }
+    };
+  }, [sig, value, gateMs]);
+  return shown.sig === sig ? value : shown.value;
+}
+
+const topicPath = (t: SnapshotTopic): string => (
+  t.kind === 'butler'
+    ? '/butler'
+    : t.kind === 'lead' && t.project_key
+      ? `/projects/${encodeURIComponent(t.project_key)}/chat`
+      : `/topics/${encodeURIComponent(t.key)}`
+);
 const tno = (t: SnapshotTopic): string => (t.number ? `T${t.number}` : '');
 /** 卡上写谁：话题是 T 号头像加标题，负责人是专项头像加“专项名 · 负责人”，管家是管家头像（和侧栏、大厅一套） */
 const whoName = (t: SnapshotTopic, p: SnapshotProject | undefined): string =>
@@ -176,39 +213,39 @@ const HaltCard: React.FC<{ p: SnapshotProject }> = ({ p }) => {
   );
 };
 
-/** 话题行 topic_row（在做，夜航 v2 的表格行）：状态点、T 号头像、标题和一行“现在”，右边预计、步骤格和步数；只有一条发丝线。
- * “现在”那行后面跟进度说明：在等一条命令跑完、这步比平均慢（slow_step、command，同飞书任务卡） */
-const RunRow: React.FC<{ t: SnapshotTopic }> = ({ t }) => {
+/** 话题行 topic_row（在做，含排队与在跑的专项负责人）：状态点、头像、标题和一行“现在”，右边预计、步骤格和步数 */
+const RunRow: React.FC<{ t: SnapshotTopic; p?: SnapshotProject }> = ({ t, p }) => {
   const nav = useNavigate();
   const qc = useQueryClient();
   const now: number = useTick(30000);
   const live: boolean = useSnapshotLive();
+  const v = selectTopicView(t, { live });
   const r = t.running;
-  const p = t.progress;
-  const total: number = p?.plan_total ?? r?.plan_total ?? 0;
-  const done: number = p?.plan_total ? (p.plan_done ?? 0) : (r?.plan_done ?? 0);
-  // “现在”只认检查点写的阶段和计划里在做的那一步（同侧栏在做组）；不拿最新一轮的进展说明原文：那是模型边做边写的过程话，
-  // 可能是英文或半句，进展另由下面的 progressNote 说
-  const phase: string = p?.phase || r?.plan_doing || '在做';
+  const prog = t.progress;
+  const total: number = prog?.plan_total ?? r?.plan_total ?? 0;
+  const done: number = prog?.plan_total ? (prog.plan_done ?? 0) : (r?.plan_done ?? 0);
+  const phase: string = prog?.phase || r?.plan_doing || (v.queued ? STATES.queued.word : STATES.running.word);
   // 本地缓存里的“多久没有动静，可能卡住了”是按上次关页时的数据对比当前时钟算出来的，线上快照到达前不提示卡住
-  const pn = progressNote(p, now);
+  const pn = progressNote(prog, now);
   const note: string = live || !pn.stuck ? pn.text : '';
-  const eta: string = etaText(p?.eta_seconds);
+  const eta: string = etaText(prog?.eta_seconds);
+  const isLead: boolean = t.kind === 'lead';
+  const where: string = topicPath(t);
   return (
     <div
       className="nb-trow tone-running"
       role="link"
       tabIndex={0}
-      onClick={() => nav(topicPath(t))}
-      onKeyDown={(e: React.KeyboardEvent) => { if (e.key === 'Enter') nav(topicPath(t)); }}
-      {...hoverPrefetch(qc, t.key)}
+      onClick={() => nav(where)}
+      onKeyDown={(e: React.KeyboardEvent) => { if (e.key === 'Enter') nav(where); }}
+      {...(isLead ? {} : hoverPrefetch(qc, t.key))}
     >
-      <Dot tone="running" />
-      <TopicBadge number={t.number} />
+      <Dot tone={v.queued ? 'queued' : 'running'} />
+      {isLead ? <RoleAvatar name={p?.avatar} size={22} /> : <TopicBadge number={t.number} />}
       <span className="nb-tt">
-        <b>{t.title}<GroupTag t={t} /></b>
+        <b>{isLead ? whoName(t, p) : t.title}<GroupTag t={t} /></b>
         {/* 正在停（v58）时没有阶段就只写“正在停…”，不拼成“在做 · 正在停…” */}
-        <small>{note ? (p?.stopping && !(p?.phase || r?.plan_doing) ? note : `${phase} · ${note}`) : phase}</small>
+        <small>{note ? (prog?.stopping && !(prog?.phase || r?.plan_doing) ? note : `${phase} · ${note}`) : phase}</small>
       </span>
       <span className="nb-eta">{eta}</span>
       {total ? <StepCells done={done} total={total} /> : <span />}
@@ -295,20 +332,36 @@ const Board: React.FC = () => {
   // 手机不做 FLIP（T1081 二期：点去回答时还要再等它 200 毫秒的动画，且手机看板一屏装不下几张卡）
   const flipMain = useFlip<HTMLDivElement>('.nb-act, .nb-rows > *, .nb-sh, .br-card, .br-drow', desktop);
   const flipRail = useFlip<HTMLElement>('.br-card, .br-drow', desktop);
-  if (!snap) return null;
-  const topics: SnapshotTopic[] = snap.topics.filter((t: SnapshotTopic) => t.kind === 'topic');
-  const qBy = new Map<string, QuestionView>(snap.questions.map((q: QuestionView) => [q.topic_key, q]));
-  // 要你处理：和侧栏角标、手机标签栏同一个算法（projectData.ts asks，口径同 covey board_read）：管家、负责人的题也算，护栏停住的专项算停住了，
-  // 整理专项要你定的建议算等你（下面的整理面板画它们）
-  const found: Asks = asks(snap, now, tidy);
-  const a: Asks = live ? found : { ...found, stuck: [] };
+  const computed = useMemo(() => {
+    if (!snap) return null;
+    const topics: SnapshotTopic[] = snap.topics.filter((t: SnapshotTopic) => t.kind === 'topic');
+    const qKeys: Set<string> = openQuestionKeys(snap);
+    const qBy: Map<string, QuestionView> = openQuestionMap(snap);
+    const projectMap = new Map<string, SnapshotProject>(snap.projects.map((p: SnapshotProject) => [p.key, p]));
+    // 要你处理：和侧栏角标、手机标签栏同一个算法（projectData.ts asks -> topicSelectors）
+    const found: Asks = asks(snap, now, tidy);
+    const a: Asks = live ? found : { ...found, stuck: [] };
+    // 在做（含排队与在跑/排队的专项负责人）与有结果没看（排除停住未读）统一经 topicSelectors 派生
+    const running: SnapshotTopic[] = selectRunningTopics(snap, { qKeys, now, live });
+    const unseen: SnapshotTopic[] = selectUnreadResults(snap, { qKeys, now, live });
+    return {
+      snap,
+      topics,
+      qBy,
+      projectMap,
+      a,
+      running,
+      unseen,
+      sig: boardLayoutSignature(a, unseen, running),
+    };
+  }, [snap, now, tidy, live]);
+  const gated = useBoardSwitchGate(computed, computed?.sig ?? '');
+  if (!gated) return null;
+  const { snap: viewSnap, topics, qBy, projectMap, a, running, unseen } = gated;
   const { waiting, stopped, stuck, projects: halted } = a;
   // 数就是下面画出来的卡片数加整理面板里要你定的建议数（askCounts），不拿 Covey 另推的 asks 条目盖
   const c = askCounts(a);
   const act: number = askSum(c);
-  // 缓存态不单列“可能卡住”，仍归入在做列表正常展示
-  const running: SnapshotTopic[] = topics.filter((t: SnapshotTopic) => (toneOf(t) === 'running' || (!live && toneOf(t) === 'stuck')) && !qBy.has(t.key)).sort(byNumberDesc);
-  const unseen: SnapshotTopic[] = topics.filter((t: SnapshotTopic) => toneOf(t) === 'result').sort(byRecent);
   // Covey 停推了（超过 3 分钟没同步）：右上和结论带都照实说；缓存态不按旧时间戳报停推
   const stale: string = live ? staleWords(syncedAtIso, now * 1000) : '';
   const syncedAt: number | null = syncedAtIso ? Date.parse(syncedAtIso) / 1000 : null;
@@ -341,7 +394,7 @@ const Board: React.FC = () => {
   if (!act && n) sub.unshift('暂无待处理');
   // 停推的那句单独一行在最前（灰字），不和件数挤在一句里折行
   const staleLine: string = stale && syncedAt ? `Covey ${stale}，数据停留在 ${shortWhen(syncedAt)}` : '';
-  const firstLine: string = firstAsk(a, qBy, snap);
+  const firstLine: string = firstAsk(a, qBy, viewSnap);
   const band = (
     <ConclusionBand
       label={<span className="nb-l1t">{stale && syncedAt ? `${shortWhen(syncedAt)} 时` : '现在'}</span>}
@@ -375,10 +428,10 @@ const Board: React.FC = () => {
               {band}
               {waiting.length + stopped.length + halted.length + stuck.length ? (
                 <div className="nb-actgrid">
-                  {waiting.map((t: SnapshotTopic) => <ActCard key={t.key} t={t} tone="waiting" q={qBy.get(t.key)} snap={snap} />)}
-                  {stopped.map((t: SnapshotTopic) => <ActCard key={t.key} t={t} tone="stopped" snap={snap} />)}
+                  {waiting.map((t: SnapshotTopic) => <ActCard key={t.key} t={t} tone="waiting" q={qBy.get(t.key)} snap={viewSnap} />)}
+                  {stopped.map((t: SnapshotTopic) => <ActCard key={t.key} t={t} tone="stopped" snap={viewSnap} />)}
                   {halted.map((p: SnapshotProject) => <HaltCard key={p.key} p={p} />)}
-                  {stuck.map((t: SnapshotTopic) => <ActCard key={t.key} t={t} tone="stuck" snap={snap} />)}
+                  {stuck.map((t: SnapshotTopic) => <ActCard key={t.key} t={t} tone="stuck" snap={viewSnap} />)}
                 </div>
               ) : null}
               <TidyPanel />
@@ -394,7 +447,7 @@ const Board: React.FC = () => {
               {running.length ? (
                 <>
                   <h2 className="nb-sh">{STATES.running.heading}<em><RollNum value={running.length} /></em></h2>
-                  <div className="nb-rows">{running.map((t: SnapshotTopic) => <RunRow key={t.key} t={t} />)}</div>
+                  <div className="nb-rows">{running.map((t: SnapshotTopic) => <RunRow key={t.key} t={t} p={t.project_key ? projectMap.get(t.project_key) : undefined} />)}</div>
                 </>
               ) : null}
               {!desktop || !wide ? <div className="nb-mrail">{rail}</div> : null}

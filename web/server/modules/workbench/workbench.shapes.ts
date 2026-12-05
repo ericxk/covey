@@ -41,6 +41,7 @@ import {
   type TopicRepo,
   type TopicStarter,
   type TopicSlowStep,
+  type TopicView,
   type TurnAnswer,
   type TurnAutoRetry,
   type TurnFailure,
@@ -48,6 +49,7 @@ import {
   type TurnQuote,
   type TurnWake,
 } from '@shared/api.interface';
+import { isCanonicalTone, isTopicViewGroup, VIEW_SORT_KEYS } from '@shared/topicView';
 import { finite, isObj, obj, str, unescapeHtml } from './workbench.util';
 
 /** v69：一轮执行过程中的中文进展说明 [{id, at, text}]；形状不对或为空时返回 undefined */
@@ -537,6 +539,26 @@ export function deliveryOf(v: unknown): TurnDelivery | undefined {
   if (deployed) out.deployed = deployed;
   if (verified) out.verified = verified;
   return Object.keys(out).length ? out : undefined;
+}
+
+/** 话题统一派生视图（web_collect.py topic_view）：tone 与 group 合法才收，旧数据未推时返 undefined 由上层同口径回退 */
+export function topicViewOf(v: unknown): TopicView | undefined {
+  if (!isObj(v)) return undefined;
+  const d: Record<string, unknown> = obj(v);
+  if (!isCanonicalTone(d.tone) || !isTopicViewGroup(d.group)) return undefined;
+  const rawTone: string | undefined = isCanonicalTone(d.raw_tone) && d.raw_tone !== d.tone ? d.raw_tone : undefined;
+  const sortKey: number = typeof d.sort_key === 'number' && Number.isInteger(d.sort_key) && d.sort_key >= 0
+    ? d.sort_key
+    : VIEW_SORT_KEYS[d.tone];
+  return {
+    tone: d.tone,
+    ...(rawTone ? { raw_tone: rawTone } : {}),
+    group: d.group,
+    pressing: d.pressing === true,
+    live: d.live === true,
+    unread_result: d.unread_result === true,
+    sort_key: sortKey,
+  };
 }
 
 /** v34：Covey 算好的要你处理 {waiting, stopped, stuck}（settings 类条目 asks）：三个都是非负整数才认 */

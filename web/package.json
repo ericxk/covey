@@ -114,7 +114,10 @@
     "test:settings-nav": "node --import ./scripts/alias.mjs --test scripts/settings-nav.test.mjs",
     "test:scheme1": "node --import ./scripts/alias.mjs --test scripts/scheme1.test.mjs",
     "test:share-capture": "node --import ./scripts/alias.mjs --test scripts/share-capture.test.mjs",
-    "test:topic-question": "node --import ./scripts/alias.mjs --test scripts/topic-question.test.mjs"
+    "test:topic-question": "node --import ./scripts/alias.mjs --test scripts/topic-question.test.mjs",
+    "test:consistency": "node --import ./scripts/alias.mjs --test scripts/cross-view-consistency.test.mjs",
+    "test:view-guard": "node --import ./scripts/alias.mjs --test scripts/view-raw-state-guard.test.mjs",
+    "test:search-perf": "node --import ./scripts/alias.mjs --test scripts/search-index-perf.test.mjs"
   },
   "dependencies": {
     "@electric-sql/pglite": "^0.5.17",

@@ -9,11 +9,13 @@ import { ArrowRight, Clock, FileText, FolderKanban, History, LayoutGrid, Search,
 import type { SearchResult, SnapshotProject } from '@shared/api.interface';
 import { searchTerms } from '@shared/search';
 import { hoverPrefetch, useMemoryIndex, useSearchResult, useSnapshot } from '@client/src/hooks/use-workbench';
-import { codeHref, hrefIn, KIND_WORD, kindOf, searchTitles, type TitleHit } from './memoryCenter';
+import { codeHref, hrefIn, KIND_WORD, kindOf } from './memoryCenter';
 import { flatItems, moveIndex, parseAtScope, quickSections, type QuickItem, type QuickScope, type QuickSection } from './quickSwitch';
+import { getSearchIndex, searchMemoryIndexed, type IndexedProject, type SnapshotSearchIndex } from './searchIndex';
+import { openQuestionKeys } from './topicSelectors';
 import { Marked } from './Marked';
 import { RoleAvatar, TopicBadge } from './RoleAvatar';
-import { Dot } from './ui';
+import { Dot, useTick } from './ui';
 import { portalRoot } from './useFloatingPop';
 import { isMacPlatform } from './workTabs';
 import './quickswitch.css';
@@ -73,43 +75,47 @@ const Panel: React.FC<{ startScope: QuickScope; onClose: (restore?: boolean) => 
   const list = useRef<HTMLDivElement>(null);
   const { data: snap } = useSnapshot();
   const memIdx = useMemoryIndex().data?.data;
+  const now: number = useTick(60000);
+  const navMoved = useRef<boolean>(false);
 
   const projects: readonly SnapshotProject[] = useMemo(() => snap?.projects ?? [], [snap?.projects]);
+  const topics = useMemo(() => snap?.topics ?? [], [snap?.topics]);
+  const qKeys: Set<string> = useMemo(() => openQuestionKeys(snap), [snap]);
+  const searchIndex: SnapshotSearchIndex = useMemo(
+    () => getSearchIndex(topics, projects, qKeys, now),
+    [topics, projects, qKeys, now],
+  );
   const hasButler: boolean = Boolean(snap?.butler_key);
   const parsed = useMemo(
-    () => (scope === 'all' ? parseAtScope(q, projects, hasButler) : { scope: null, rest: q, prefix: null }),
-    [scope, q, projects, hasButler],
+    () => (scope === 'all' ? parseAtScope(q, projects, hasButler, searchIndex.projects) : { scope: null, rest: q, prefix: null }),
+    [scope, q, projects, hasButler, searchIndex.projects],
   );
   const effectiveQ: string = (scope === 'all' ? parsed.rest : q).trim();
 
   const scopeOptions: ScopeChipOption[] = useMemo(() => {
     const out: ScopeChipOption[] = [{ scope: 'all', label: '全部负责人' }];
     if (hasButler) out.push({ scope: 'butler', label: '管家', avatar: 'butler' });
-    const sorted: SnapshotProject[] = [...projects].sort((a: SnapshotProject, b: SnapshotProject) => {
-      const aDone: number = ['做完', '收起', '已取消'].includes(a.status) ? 1 : 0;
-      const bDone: number = ['做完', '收起', '已取消'].includes(b.status) ? 1 : 0;
-      return aDone - bDone || b.updated_at - a.updated_at;
-    });
-    for (const p of sorted) {
-      out.push({ scope: p.key, label: p.title, avatar: p.avatar });
+    for (const ip of searchIndex.projects) {
+      out.push({ scope: ip.key, label: ip.project.title, avatar: ip.project.avatar });
     }
     if (parsed.prefix !== null) {
       const pfx: string = parsed.prefix.toLowerCase();
       return out.filter((o: ScopeChipOption) => {
         if (o.scope === 'all') return !pfx;
         if (o.scope === 'butler') return '管家'.includes(pfx) || 'butler'.includes(pfx);
-        return o.label.toLowerCase().includes(pfx) || o.scope.toLowerCase().includes(pfx);
+        const ip: IndexedProject | undefined = searchIndex.projects.find((x: IndexedProject) => x.key === o.scope);
+        return ip ? ip.titleLower.includes(pfx) || ip.keyLower.includes(pfx) : false;
       }).slice(0, 8);
     }
     return out.slice(0, 8);
-  }, [hasButler, projects, parsed.prefix]);
+  }, [hasButler, searchIndex.projects, parsed.prefix]);
 
   const activeScopeOpt: ScopeChipOption | undefined = useMemo(() => {
     if (scope === 'all') return undefined;
     if (scope === 'butler') return { scope: 'butler', label: '管家', avatar: 'butler' };
-    const p: SnapshotProject | undefined = projects.find((x: SnapshotProject) => x.key === scope);
+    const p: SnapshotProject | undefined = searchIndex.projectMap.get(scope);
     return p ? { scope: p.key, label: p.title, avatar: p.avatar } : undefined;
-  }, [scope, projects]);
+  }, [scope, searchIndex.projectMap]);
 
   useEffect(() => {
     const id: number = window.setTimeout(() => setAsked(effectiveQ), DEBOUNCE_MS);
@@ -118,24 +124,31 @@ const Panel: React.FC<{ startScope: QuickScope; onClose: (restore?: boolean) => 
   const { data: found, isFetching } = useSearchResult(asked);
   const server: SearchResult | null = asked && asked === effectiveQ ? found ?? null : null;
   const sections: QuickSection[] = useMemo(() => {
-    const projSet: Set<string> = new Set(projects.map((p) => p.key));
-    const mem: TitleHit[] = memIdx?.on && effectiveQ && scope === 'all' ? searchTitles(memIdx.titles, effectiveQ, 4, projSet) : [];
+    const mem = memIdx?.on && effectiveQ && scope === 'all'
+      ? searchMemoryIndexed(memIdx.titles, effectiveQ, 4, searchIndex.projectIds)
+      : [];
     return quickSections({
       q: scope === 'all' ? q : effectiveQ,
       scope,
-      topics: snap?.topics ?? [],
+      topics,
       projects,
       hasButler,
       server,
-      now: Date.now() / 1000,
-      memory: mem.map((m: TitleHit) => ({ code: m.code, title: m.title, kind: KIND_WORD[kindOf(m)], to: m.scope ? hrefIn(m.scope, m.code) : codeHref(m.code) })),
+      now,
+      index: searchIndex,
+      qKeys,
+      memory: mem.map((m) => ({ code: m.code, title: m.title, kind: KIND_WORD[kindOf(m)], to: m.scope ? hrefIn(m.scope, m.code) : codeHref(m.code) })),
     });
-  }, [q, effectiveQ, scope, snap, projects, hasButler, memIdx, server]);
-  const items: QuickItem[] = flatItems(sections);
+  }, [q, effectiveQ, scope, topics, projects, hasButler, memIdx, server, now, searchIndex, qKeys]);
+  const items: QuickItem[] = useMemo(() => flatItems(sections), [sections]);
   const terms = useMemo(() => searchTerms(effectiveQ), [effectiveQ]);
-  useEffect(() => setActive(0), [q, scope]);
+  useEffect(() => {
+    navMoved.current = false;
+    setActive(0);
+  }, [q, scope]);
   const pick: number = Math.min(active, Math.max(items.length - 1, 0));
   useEffect(() => {
+    if (!navMoved.current) return;
     list.current?.querySelector<HTMLElement>(`[data-i="${pick}"]`)?.scrollIntoView({ block: 'nearest' });
   }, [pick]);
 
@@ -147,7 +160,7 @@ const Panel: React.FC<{ startScope: QuickScope; onClose: (restore?: boolean) => 
 
   const handleInputChange = (val: string): void => {
     if (scope === 'all' && !composing.current) {
-      const hit = parseAtScope(val, projects, hasButler);
+      const hit = parseAtScope(val, projects, hasButler, searchIndex.projects);
       if (hit.scope) {
         setScope(hit.scope);
         setQ(hit.rest);
@@ -190,6 +203,7 @@ const Panel: React.FC<{ startScope: QuickScope; onClose: (restore?: boolean) => 
     }
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
       e.preventDefault();
+      navMoved.current = true;
       setActive(moveIndex(pick, e.key === 'ArrowDown' ? 1 : -1, items.length));
       return;
     }

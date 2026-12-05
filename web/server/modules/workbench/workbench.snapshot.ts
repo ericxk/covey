@@ -26,19 +26,21 @@ import {
   type SnapshotWire,
   type StepView,
   type TopicKind,
+  type TopicView,
   type TurnImage,
   type TurnRanWith,
   type TurnsResponse,
   type TurnView,
 } from '@shared/api.interface';
 import { collabOf, turnCollabOf } from '@shared/collab';
+import { countProjectTopics } from '@shared/topicView';
 import type { Executes } from './workbench.guard';
 import { turnMemoryOf } from './workbench.memory-edit';
 import { outboxOf } from './workbench.outbox';
 import { REV_SQL, syncedOf } from './workbench.rev';
 import {
   actionsOf, answersOf, asksOf, backgroundOf, chatOf, checklistOf, configOf, criteriaOf, deliveryOf, failureOf, gapsOf, gistOf, harnessActionsOf, opsOf, ownerSendOf, progressOf,
-  projectNotesOf, progressNotesOf, queuedJobsOf, quoteOf, reposOf, revisitOf, sessionOf, starterOf, wakeOf,
+  projectNotesOf, progressNotesOf, queuedJobsOf, quoteOf, reposOf, revisitOf, sessionOf, starterOf, topicViewOf, wakeOf,
 } from './workbench.shapes';
 import { arr, asRows, jsonRows, missingTable, num, obj, oneLine, safeJson, setHash, str, unescapeHtml } from './workbench.util';
 
@@ -82,6 +84,7 @@ interface SnapTopicRow {
   latest_failure: unknown;
   tone: string | null;
   board: string | null;
+  view?: unknown;
   joined_at: number | string | null;
   config: unknown;
   revisit: unknown;
@@ -153,7 +156,7 @@ function snapTopicsSql(preview: number, trimArchived: boolean): ReturnType<typeo
   t.data->>'model_name' as model_name, left(l.body || '', ${sql.raw(String(Math.floor(preview)))}) as latest, l.role as latest_role, l.status as latest_status, l.lkey as latest_key, l.ljob as latest_job, l.failure as latest_failure,
   t.data->>'round' as round,
   case when jsonb_typeof(t.data->'started_at') = 'number' then (t.data->>'started_at')::float8 end as started_at,
-  t.data->'context' as context, t.data->'gist' as gist, t.data->'progress' as progress, t.data->>'tone' as tone, t.data->>'board' as board,
+  t.data->'context' as context, t.data->'gist' as gist, t.data->'progress' as progress, t.data->>'tone' as tone, t.data->>'board' as board, t.data->'view' as view,
   case when jsonb_typeof(t.data->'joined_at') = 'number' then (t.data->>'joined_at')::float8 end as joined_at, ${config} as config,
   case when jsonb_typeof(t.data->'pinned_at') = 'number' then (t.data->>'pinned_at')::float8 end as pinned_at,
   (t.data->>'title_custom') = 'true' as title_custom,
@@ -165,15 +168,16 @@ function snapTopicsSql(preview: number, trimArchived: boolean): ReturnType<typeo
     ${LATEST_OWN(`(coalesce(nullif(u.data->>'display', ''), u.body) || '') as body, u.role, u.status, u.key as lkey, u.data->>'job_id' as ljob, u.data->'failure' as failure`)}
   ) l on true
   left join lateral (
-    select ${RUNNING_DATA} as data from turns w where (t.state = '在做' or t.data->>'tone' in ('running', 'stuck'))
+    select ${RUNNING_DATA} as data from turns w where (t.data->'view'->>'group' = 'running' or t.state = '在做' or t.data->>'tone' in ('running', 'stuck', 'queued'))
       and w.topic_key = t.key and w.status = 'running' and w.role <> 'owner'
       order by w.seq desc limit 1
   ) r on true`;
 }
 
 /** K1b（T1082 二期）：compact=1 时算“归档”、不带 config 的话题：普通话题（不是负责人、管家），7 天没动，不在做、不等你、没有未读、没置顶（v59），
- *  tone 也不是在跑、卡住、等你、排队（看板上一个都不出现）。话题页的 config 用 /api/topics/:key/turns 回的 topic.config */
+ *  view.live 不为真且 tone 也不是在跑、卡住、等你、排队（看板上一个都不出现）。话题页的 config 用 /api/topics/:key/turns 回的 topic.config */
 const ARCHIVED = `(coalesce(nullif(t.data->>'kind', ''), 'topic') = 'topic' and t.updated_at < extract(epoch from now()) - 604800
+  and coalesce(t.data->'view'->>'live', '') <> 'true'
   and t.state not in ('在做', '等你') and not t.unseen and coalesce(t.data->>'tone', '') not in ('running', 'stuck', 'waiting', 'queued')
   and jsonb_typeof(t.data->'pinned_at') is distinct from 'number')`;
 const SNAP_TOPICS = snapTopicsSql(600, false);
@@ -241,6 +245,8 @@ function topicExtras(r: SnapTopicRow): Partial<SnapshotTopic> {
   if (failure) out.latest_failure = failure;
   if (r.tone) out.tone = r.tone;
   if (typeof r.board === 'string') out.board = r.board;
+  const view: TopicView | undefined = topicViewOf(r.view);
+  if (view) out.view = view;
   if (r.joined_at !== null && r.joined_at !== undefined && Number(r.joined_at) > 0) out.joined_at = Number(r.joined_at);
   // v60 改名：title 是用户起的名字
   if ((r.kind === 'topic' || !r.kind) && r.title_custom === true) out.title_custom = true;
@@ -506,7 +512,7 @@ export class SnapshotReads {
       select (select c from head) as c, (select rev from head) as rev, (select synced from head) as synced, (select ok from hit) as hit,
         ${agg(sql`${snapTopicsSql(compact ? 240 : 600, compact)} where ${gate}${changed}`, 'x.updated_at desc, x.key')} as topics,
         ${since
-          ? sql`(select coalesce(json_agg(json_build_array(key, project_key, state, coalesce(nullif(data->>'kind', ''), 'topic')) order by updated_at desc, key), '[]'::json)
+          ? sql`(select coalesce(json_agg(json_build_array(key, project_key, state, coalesce(nullif(data->>'kind', ''), 'topic'), data->>'tone', data->>'board', data->'view') order by updated_at desc, key), '[]'::json)
               from topics where ${gate})`
           : sql`'[]'::json`} as lights,
         ${agg(sql`select key, title, status, updated_at, ${projectCols}${counts} from projects where ${gate}`, 'x.updated_at desc, x.key')} as projects,
@@ -520,23 +526,30 @@ export class SnapshotReads {
     const cursor: string = new Date(row?.c ?? Date.now()).toISOString();
     const all: SnapshotTopic[] = jsonRows<SnapTopicRow>(row?.topics).map((r: SnapTopicRow) => snapTopic(r));
     // 网页里 kind=butler 的话题只留一个（updated_at 最新，已按它倒序）。增量时变过的只是一部分，最新的那个要从所有话题里找
-    interface Light { key: string; project_key: string | null; state: string; kind: string }
-    // 轻量话题按 [key, project_key, state, kind] 的数组从库里出来（T1082 三期：不带键名，增量每拍少传约 50 KB）
+    interface Light { key: string; project_key: string | null; state: string; kind: string; tone?: string | null; board?: string | null; view?: TopicView }
+    // 轻量话题按紧凑数组从库里出来（不带键名，省带宽），附带 view 供服务端直数专项计数
     const lights: Light[] = since
-      ? jsonRows<unknown[]>(row?.lights).map((a: unknown[]): Light => ({ key: str(a[0]), project_key: typeof a[1] === 'string' ? a[1] : null, state: str(a[2]), kind: str(a[3]) }))
+      ? jsonRows<unknown[]>(row?.lights).map((a: unknown[]): Light => {
+        const view: TopicView | undefined = topicViewOf(a[6]);
+        return {
+          key: str(a[0]),
+          project_key: typeof a[1] === 'string' ? a[1] : null,
+          state: str(a[2]),
+          kind: str(a[3]),
+          tone: typeof a[4] === 'string' ? a[4] : null,
+          board: typeof a[5] === 'string' ? a[5] : null,
+          ...(view ? { view } : {}),
+        };
+      })
       : [];
     const butlerKey: string | undefined = since ? lights.find((t: Light) => t.kind === 'butler')?.key : all.find((t: SnapshotTopic) => t.kind === 'butler')?.key;
     const topics: SnapshotTopic[] = all.filter((t: SnapshotTopic) => t.kind !== 'butler' || t.key === butlerKey);
-    // 专项卡上的话题计数要算所有话题，不只是变过的
+    type QuestionSnapRow = QuestionRow & { rev?: string; touched?: number };
+    const questionRows: QuestionSnapRow[] = jsonRows<QuestionSnapRow>(row?.questions);
+    const openQuestionKeys = new Set<string>(questionRows.map((q: QuestionSnapRow) => q.topic_key));
+    // 专项卡上的话题计数直接数 view（成员与负责人在跑、排队或等你均纳入，旧数据由 shared/topicView.ts 同口径回退）
     const counted: Light[] = since ? lights.filter((t: Light) => t.kind !== 'butler' || t.key === butlerKey) : topics;
-    const countsOf = (key: string): ProjectCounts => {
-      const own: Light[] = counted.filter((t: Light) => (t.project_key || null) === key && t.kind !== 'lead');
-      return {
-        topics: own.length,
-        waiting: own.filter((t: Light) => t.state === '等你').length,
-        running: own.filter((t: Light) => t.state === '在做').length,
-      };
-    };
+    const countsOf = (key: string): ProjectCounts => countProjectTopics(counted, key, openQuestionKeys);
     type ProjectSnapRow = ProjectRow & { changed?: boolean; memory_count?: number; library_count?: number };
     const projectRows: ProjectSnapRow[] = jsonRows<ProjectSnapRow>(row?.projects);
     const projects: SnapshotProject[] = projectRows.filter((p: ProjectSnapRow) => !pinc || p.changed === true).map((p: ProjectSnapRow): SnapshotProject => {
@@ -575,8 +588,6 @@ export class SnapshotReads {
       };
     });
     const asked: SettingsAsks | undefined = asksOf(settingsData(row?.asks));
-    type QuestionSnapRow = QuestionRow & { rev?: string; touched?: number };
-    const questionRows: QuestionSnapRow[] = jsonRows<QuestionSnapRow>(row?.questions);
     // K7：集合哈希。keys 按 key 排（话题增删才变，两个在跑的话题 updated_at 换先后不变）；问题按 key 排，带 rev 和改动时刻（内容变了也变）
     const keysHash: string = setHash(counted.map((t: Light) => t.key));
     const questionsHash: string = setHash(questionRows.map((q: QuestionSnapRow) => `${q.key}:${str(q.rev)}:${num(q.touched)}`));
