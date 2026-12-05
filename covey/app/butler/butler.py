@@ -65,6 +65,7 @@ from covey.core.status_line import step_text
 from covey.core.steer import SteerRefused, SteerUncertain
 from covey.core.statuses import RUNNING
 from covey.core.text import cut
+from covey.core.message_ref import is_feishu_message_id
 from covey.core.topics import (message_topic, remember_topic_message, retired_topic,
                                         routed_topic, topic_file, topic_key)
 from covey.feishu.message_parts import collect_message_parts_named, json_object, strip_paragraph_markup
@@ -549,7 +550,7 @@ class Butler:
         inbound_ledger.note(ctx.state_dir, message, "supplement", topic_id=job.topic_id, job_id=job.job_id)
         if target is not None:
             self.tracks.noted("merged", chat, message, ctx=ctx, app=app)
-        elif message.startswith("om_"):
+        elif is_feishu_message_id(message):
             # Joined the turn under way with no task card or reply to say so: the message itself does (THUMBSUP, as a
             # merged one of 同时做几件事 has; docs/architecture.md 用户消息的去向). A failure is a log line.
             butler_reactions.put(app.messenger, ctx.profile, message, butler_reactions.MERGED, "joined", self.runtime.log)

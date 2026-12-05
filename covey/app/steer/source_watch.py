@@ -46,6 +46,7 @@ from pathlib import Path
 
 from covey.core import turn_source
 from covey.core.loops import every
+from covey.core.message_ref import is_feishu_message_id
 from covey.core.source_book import GRACE_SECONDS, MAX_AGE_SECONDS, Watched
 
 WATCH_SECONDS = 15
@@ -139,7 +140,7 @@ def steer_target(runtime, state_dir, chat_id, message_id):
 def note(app, ctx, event, message_id, chat_id, sender, text, *, steered=False) -> None:
     """The owner's message ``message_id``, just taken in by ``app`` as a task or (``steered``) a supplement, watched."""
     runtime = app.runtime
-    if (not enabled() or runtime.in_runner or not str(message_id).startswith("om_")
+    if (not enabled() or runtime.in_runner or not is_feishu_message_id(message_id)
             or not runtime.access.is_owner(sender)):
         return
     steer = steer_target(runtime, ctx.state_dir, chat_id, message_id) if steered else None
@@ -157,7 +158,7 @@ def note(app, ctx, event, message_id, chat_id, sender, text, *, steered=False) -
 def note_kind(runtime, app_name, ctx, message_id, chat_id, sender, text, kind) -> None:
     """The owner's message ``message_id`` was taken in as the answer to a waiting question (``kind`` ``answer``) or kept as a
     held note (``held``), by the Harness ``app_name`` (app/clicks/interaction.py): watched for its recall."""
-    if (not enabled() or runtime.in_runner or not str(message_id).startswith("om_")
+    if (not enabled() or runtime.in_runner or not is_feishu_message_id(message_id)
             or not runtime.access.is_owner(sender)):
         return
     from covey.core.attachments import message_words

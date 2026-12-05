@@ -41,6 +41,7 @@ from covey.core.text import cut
 from covey.core.topics import remember_topic_message, topic_file, topic_label, topic_title
 from covey.core import look
 from covey.core.board_read import START
+from covey.core.message_ref import is_feishu_message_id
 from covey.core.turn_words import BLANK_PHASES, START_LINE, request_line
 from covey.feishu.messenger import unsent_outcome
 from covey.feishu.transport import NOT_SENT
@@ -63,7 +64,7 @@ def record_path(state_dir, topic_id) -> Path:
 def card_message(state_dir, topic_id) -> str:
     """The message of ``topic_id``'s status card, '' without one sent."""
     message = str(read_object(record_path(state_dir, topic_id)).get("message_id") or "")
-    return message if message.startswith("om_") else ""
+    return message if is_feishu_message_id(message) else ""
 
 
 def retry_due(record, now) -> bool:
@@ -160,7 +161,7 @@ class StatusCards:
             return ""
         data = read_object(topic_file(Path(state_dir), topic_id))
         root = str(data.get("root_id") or "")
-        return root if root.startswith("om_") and data.get("chat_id") in (None, "", chat) else ""
+        return root if is_feishu_message_id(root) and data.get("chat_id") in (None, "", chat) else ""
 
     def ensure(self, ctx, chat, rows, now):
         """{topic: its card's message} for ``rows`` (the ones the board pins), each card sent or brought up to date

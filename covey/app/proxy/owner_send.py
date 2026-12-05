@@ -51,6 +51,7 @@ from covey.core.butler import is_butler_topic
 from covey.core.checkpoint import read_checkpoint
 from covey.core.jobs import context_for_job, find_job_record
 from covey.core.locks import resource_lock
+from covey.core.message_ref import is_feishu_message_id
 from covey.core.topics import proxy_topic, topic_label
 from covey.feishu.cardkit import extract_card_id
 
@@ -392,7 +393,7 @@ class OwnerSend:
                 top.profile, record["chat_id"], line,
                 self.proxy.voice.key("owner-send-top", record["id"]), voice=self.proxy.voice,
                 card=small, on_sent=sent.append)
-            top_mid = sent[0] if sent else (returned if isinstance(returned, str) and returned.startswith("om_") else "")
+            top_mid = sent[0] if sent else (returned if isinstance(returned, str) and is_feishu_message_id(returned) else "")
             if top_mid:
                 with self.lock(ctx, record["id"]):
                     current = records.read(ctx.state_dir, record["id"])

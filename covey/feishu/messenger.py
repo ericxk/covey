@@ -13,8 +13,8 @@ from typing import Any
 from covey.core import card_limits
 from covey.core.card_sequence import file_card, reserve
 from covey.core.locks import resource_lock
+from covey.core.message_ref import feishu_reply_id, is_feishu_message_id
 from covey.core.state import read_json, write_json
-from covey.core.text import feishu_reply_id
 from covey.core.topics import remember_topic_message, topic_label, topic_title
 from covey.feishu import cardkit, sdk
 from covey.feishu.delivery import safe_idempotency_key, send_message_with_fallback
@@ -22,7 +22,6 @@ from covey.feishu.message_request import message_argv, runner as message_runner
 from covey.feishu.transport import (CARD_EXPIRED, NOT_SENT, SENT, UNCERTAIN, CardWriteError, Failure, call, data_of,
                                     last_failure, lark_argv, message_id_of, outcome, reason, run_cli, set_failure)
 
-_MESSAGE_ID = re.compile(r"om_[A-Za-z0-9_-]+")
 _PATH_ID = re.compile(r"[A-Za-z0-9_-]+")  # An id put in an API path (a reaction id) as it is.
 
 DEFAULT_MESSAGE_CHUNK_LIMIT = 12000
@@ -221,7 +220,7 @@ class Messenger:
         method, path, body, params = request
         argv = lark_argv(profile, *args, "--as", "bot", *(["--yes"] if yes else []), "--format", "json")
         execute = None
-        if (sdk.enabled(profile) and ids and _MESSAGE_ID.fullmatch(str(ids[0]))
+        if (sdk.enabled(profile) and ids and is_feishu_message_id(ids[0])
                 and all(_PATH_ID.fullmatch(str(part)) for part in ids[1:])):
             execute = sdk.runner_or_none(profile, method, path, body, params, log=self.log, label="Message",
                                          cli_errors=True)

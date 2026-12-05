@@ -42,6 +42,7 @@ from covey.core.card_sequence import CardHandle, reserve
 from covey.core.jobs import job_path, read_job_record
 from covey.core.statuses import ENDED
 from covey.core.loops import every
+from covey.core.message_ref import is_feishu_message_id
 from covey.core.topics import remember_topic_message, route_message
 
 
@@ -115,7 +116,7 @@ def finishing_answer(state_dir, record) -> tuple[str, bool]:
     if not job or job.get("status") not in ENDED:
         return "", False
     for message in (job.get("answer_message_id"), job.get("card_message_id")):
-        if str(message or "").startswith("om_"):
+        if is_feishu_message_id(message):
             return str(message), True
     return "", True
 

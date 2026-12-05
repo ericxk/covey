@@ -26,6 +26,7 @@ from covey.cards.held_note import ANSWER_REQUIRED, feedback_chooser, note_card, 
 from covey.core.locks import resource_lock
 from covey.core.state import keyed_json_path, write_private_text
 from covey.core.history_storage import append_history
+from covey.core.message_ref import is_feishu_message_id
 from covey.core.store import directory_store
 from covey.feishu.messenger import CardAbout
 
@@ -76,7 +77,7 @@ class HeldNotes:
     @staticmethod
     def top_of(note) -> str:
         """The message a note's reactions are on: its own, when it was typed outside the topic's thread; else ''."""
-        return str(note.get("message_id") or "") if note.get("top") is True and str(note.get("message_id") or "").startswith("om_") else ""
+        return str(note.get("message_id") or "") if note.get("top") is True and is_feishu_message_id(note.get("message_id")) else ""
 
     @staticmethod
     def note_path(ctx, token):

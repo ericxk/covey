@@ -42,6 +42,7 @@ from covey.app.panels.overview import UNSET_PHASES
 from covey.core import ask_kinds, butler_requests, butler, butler_settings, butler_tracks, devices, principles, projects, triage, turn_words
 from covey.core import topics
 from covey.core.butler import butler_topic_id
+from covey.core import limits
 from covey.core.butler_opened import done, record_path
 from covey.core.checkpoint import (checkpoint_delivery, checkpoint_steps, current_step, step_words, turn_summary)
 from covey.core.checkpoint import current as current_checkpoint
@@ -65,8 +66,8 @@ RECENT = TOOLS_AGE  # recent: what moved in the last three days (not the unseen 
 GROUPS = ("waiting", "result", "running", "recent")
 ALIASES = {"unread": "result"}  # The group's name in an older release's tool schema (a session may hold it).
 GROUP_NAMES = turn_words.GROUP_NAMES
-LIMIT, MAX_LIMIT = 20, 60
-TURNS, MAX_TURNS = 2, 5
+LIMIT, MAX_LIMIT = limits.TOPICS_LIST_DEFAULT, limits.TOPICS_LIST_MAX
+TURNS, MAX_TURNS = limits.TOPIC_READ_DEFAULT, limits.TOPIC_READ_MAX
 ASK_CHARS = 120  # Of 在问什么 / 最后一句 in a list row.
 TEXT_CHARS = 300  # Of the owner's message in topic_read.
 RESULT_CHARS = 500  # Of a result's opening in topic_read.

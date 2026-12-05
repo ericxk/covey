@@ -47,6 +47,7 @@ from covey.core import role_rules, turn_source
 from covey.core.checkpoint import (ASK_SHORT, checked, checkpoint_delivery, delivery_commits, read_checkpoint, short_commit,
                                    turn_summary)
 from covey.core.harness import CONSULT, LEAD, PROXY, READ, TOOL_LIMIT
+from covey.core import limits
 from covey.core.jobs import job_key, job_path, owner_stopped, read_job_record, topic_job_records, upsert_job_record
 from covey.core.locks import resource_lock
 from covey.core.state import epoch_seconds, read_for_write, read_object, write_json
@@ -60,15 +61,15 @@ from covey.core.web_sync import PREFIX as WEB_PREFIX
 # one day (T776) ended between 99K and 316K; 300K lets all but the longest go on and read the cache.
 RESET_TOKENS = 300_000
 RESET_IDLE = 24 * 3600  # Idle this long: the cached prompt is long gone, a new session costs no more.
-DECISIONS = 10  # Entries of the decision log in the pack.
-NOTES_KEPT, DECISIONS_KEPT = 100, 50  # What the record keeps of each list (the memory is core/project_memory.py's).
-TEXT = 200  # Characters of one goal, decision or memory entry (a note's copy in the decision log too).
+DECISIONS = limits.PROJECT_DECISIONS_IN_PACK  # Entries of the decision log in the pack.
+NOTES_KEPT, DECISIONS_KEPT = limits.PROJECT_NOTES_KEPT, limits.PROJECT_DECISIONS_KEPT  # What the record keeps of each list (the memory is core/project_memory.py's).
+TEXT = limits.PROJECT_GOAL_ZI  # Characters of one goal, decision or memory entry (a note's copy in the decision log too).
 # 字 of one note or finish summary (project_note, project_finish), counted as the lead counts them (core/text.py zi_count):
 # the owner gets it whole (app/project/project_loop.py report_out), so one longer is refused, not cut (app/project/project_tools.py text_of strict).
-NOTE_TEXT = 600
-LINE = 260
-RECEIPT_CHARS = 1200
-INBOX_ROWS = 20
+NOTE_TEXT = limits.PROJECT_NOTE_ZI
+LINE = limits.PROJECT_LINE_CHARS
+RECEIPT_CHARS = limits.PROJECT_RECEIPT_CHARS
+INBOX_ROWS = limits.PROJECT_INBOX_ROWS
 GOOD_ENDS = frozenset({"done", "waiting_user", "continued"})  # A turn that took its inbox and answered.
 HEAVY_TURNS = 12  # Non-revisit, non-retry turns in one topic before reuse requires an explicit reason.
 HEAVY_LEAD_24H = 4  # Lead-dispatched turns to the same topic within 24 hours.

@@ -29,7 +29,8 @@ from covey.core import gates
 from covey.core.harness import backend_capabilities
 from covey.core.locks import resource_lock
 from covey.core.history_storage import append_history
-from covey.core.text import literal, normalize_reply_target
+from covey.core.message_ref import feishu_message_id, is_feishu_message_id, normalize_reply_target
+from covey.core.text import literal
 from covey.core.topics import load_topic, message_topic, remember_topic_message
 from covey.core.steer import SteerNotReady, SteerRefused, SteerUncertain
 from covey.app.nodes import device_files
@@ -188,13 +189,16 @@ class Steering(SteerForms, SteerReceiptFlow, SteerInterrupt):
         if getattr(queued, "top_message", ""):
             return False  # A message quoted from outside the topic's thread: steer_queued_job said it (top_steered).
         saved = read_delivery(delivery_path(ctx.state_dir, queued.topic_id, QUEUED_STEER + mid)) or {}
+        target = feishu_message_id(mid)
+        if not target:
+            return False
         if saved.get("status") == "held":  # The task is starting: the message waits, DONE comes once it is in (settle_steer).
-            return butler_reactions.put(self.messenger, ctx.profile, mid, butler_reactions.QUEUED, "supplement held",
+            return butler_reactions.put(self.messenger, ctx.profile, target, butler_reactions.QUEUED, "supplement held",
                                         self.runtime.log)
         if saved.get("status") not in ("sent", "read"):
             return False
         try:
-            if self.messenger.react(ctx.profile, mid, DONE):
+            if self.messenger.react(ctx.profile, target, DONE):
                 return True
         except Exception as exc:  # noqa: BLE001 - the card is the receipt
             self.runtime.log(f"supplement reaction failed job=#{queued.job_id}: {type(exc).__name__}")
@@ -571,7 +575,7 @@ class Steering(SteerForms, SteerReceiptFlow, SteerInterrupt):
         if top:
             # Held for its task (排队中 on the message): sent, or not (a turn of its own puts its reactions on after this).
             butler_reactions.top_settled(self.messenger, ctx.profile, top, record.get("status"), self.runtime.log)
-        elif record and on_arrival(record) and str(record["receipt"].get("key") or "").startswith("om_"):
+        elif record and on_arrival(record) and is_feishu_message_id(record["receipt"].get("key")):
             # A topic's message that went in as it arrived has no card of its own (B7): its reactions are its receipt.
             butler_reactions.top_settled(self.messenger, ctx.profile, str(record["receipt"]["key"]),
                                          record.get("status"), self.runtime.log)

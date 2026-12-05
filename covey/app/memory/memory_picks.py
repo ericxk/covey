@@ -11,11 +11,11 @@ carries them whole at the tail of its message, the Bridge's own words over them 
 app/prompts.py memory_tail_block): what a lead wrote in a task is never one. Standard library and core/ only."""
 from __future__ import annotations
 
-from covey.core import memory_words, memstore
+from covey.core import limits, memory_words, memstore
 
 KEY = "memory_carried"  # topic.json: [{code, ref, by}], the oldest first.
-MAX = 5  # Entries a topic carries this way, and a call may name.
-CHARS = 800  # Their characters together (app/memory/memory_turn.py NOTE_CHARS, the tail's notes).
+MAX = limits.MEMORY_PICKS_MAX  # Entries a topic carries this way, and a call may name.
+CHARS = limits.MEMORY_PICKS_CHARS  # Their characters together (app/memory/memory_turn.py NOTE_CHARS, the tail's notes).
 BY = ("butler", "lead")
 
 

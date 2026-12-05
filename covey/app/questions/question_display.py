@@ -32,6 +32,7 @@ from covey.core.turn_source import PARTY_OWNER
 from covey.core.jobs import find_job_record
 from covey.core.state import read_object, write_private_text
 from covey.core.store import update_question
+from covey.core.message_ref import is_feishu_message_id
 from covey.core.topics import route_message, topic_label, topic_title
 from covey.feishu.messenger import CardAbout
 
@@ -531,7 +532,7 @@ class QuestionDisplay:
         key = str(record.get("job_key") or "")
         job = find_job_record(ctx.state_dir, key) if key else None
         if (not job or not placement.aside(ctx.state_dir, job)
-                or (not placement.cardless(ctx.state_dir, job) and str(job.get("card_message_id") or "").startswith("om_"))):
+                or (not placement.cardless(ctx.state_dir, job) and is_feishu_message_id(job.get("card_message_id")))):
             return None
         from covey.app.turns.answer_cards import asked
         try:

@@ -40,7 +40,7 @@ from covey.app.answers import TOOL, AnswerBy, AnswerIncomplete, answer_fields
 from covey.core.butler import is_butler_topic
 from covey.cards.question_cards import triage_element
 from covey.core import memory as core_memory
-from covey.core import ask_kinds, memory_words, project_gates, project_memory, projects, triage, turn_source
+from covey.core import ask_kinds, limits, memory_words, project_gates, project_memory, projects, triage, turn_source
 from covey.core.jobs import find_job_record, saved_job, upsert_job_record
 from covey.core.state import keyed_json_path, read_object
 from covey.core.store import directory_store, update_question
@@ -529,7 +529,7 @@ def receipt(state_dir, project, record, now) -> None:
 MSG = "msg:"  # A ground that names the owner's own message in the project: msg:<message id>.
 MESSAGE_ID = re.compile(r"[0-9A-Za-z_\-]{4,128}")
 SPLIT = re.compile(r"[,，、;；\s]+")  # Grounds given as one string (the schema asks for a list).
-GROUNDS_MAX = 6
+GROUNDS_MAX = limits.GROUNDS_MAX
 GROUND_TEXT = 40  # Characters of a ground's words in the answer's note.
 NO_GROUNDS = ("要写 evidence：你依据的专项记忆条目 id（专项状态里专项记忆每行开头〔〕里的）或用户原话 msg:<消息 id>；"
               "没有依据就用 project_escalate 转给用户。")

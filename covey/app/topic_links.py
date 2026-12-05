@@ -23,6 +23,7 @@ from urllib.parse import quote
 
 from covey.core.jobs import topic_job_records
 from covey.core.locks import resource_lock
+from covey.core.message_ref import is_feishu_message_id
 from covey.core.state import read_object, write_json
 
 LINKS = "topic-links.json"
@@ -131,7 +132,7 @@ def _read_message(message_id, profile, fetch) -> dict:
 def _where(state_dir, topic_id, message_id, profile, fetch) -> dict:
     """{thread_id, position, thread_position} of ``message_id``, read once and kept (``_save``); {} when it cannot
     be read. An older entry (one message a topic, no thread_position) still answers for its message."""
-    if not str(message_id).startswith("om_"):
+    if not is_feishu_message_id(message_id):
         return {}
     entry = read_object(_path(state_dir)).get(topic_id) or {}
     known = (entry.get("messages") or {}).get(message_id) if isinstance(entry.get("messages"), dict) else None

@@ -36,7 +36,7 @@ from covey.app.butler import config_basis
 from covey.app.butler.butler_env import arg_text, reply
 from covey.app.card_lanes import after_ack
 from covey.cards import batch_switch as cards
-from covey.core import butler, butler_settings, devices, projects
+from covey.core import butler, butler_settings, devices, limits, projects
 from covey.core.butler_opened import request_token
 from covey.core.locks import resource_lock
 from covey.core.process import is_owned, process_identity
@@ -47,7 +47,7 @@ from covey.feishu.transport import NOT_SENT
 
 FOLDER = "batch-switch"
 INBOUND = "inbound-messages"
-MOST = 20  # Topics one call may switch.
+MOST = limits.BATCH_SWITCH_MAX  # Topics one call may switch.
 NO_CHAT = "还不知道用户和机器人的私聊（用户还没在私聊里发过消息），没有执行。"
 SENT = ("已在私聊发出批量换配置卡：{count} 个话题，用户点「确认更换」后才换，结果写在那张卡上。{skipped}"
         "告诉用户确认卡在私聊里，别说已经换了。")

@@ -47,6 +47,7 @@ from covey.core.jobs import job_key, topic_job_records, upsert_job_record
 from covey.core.paths import entry_script
 from covey.core.process import device_of
 from covey.core.state import epoch_seconds
+from covey.core.text import zi_count
 from covey.core.topics import load_topic, proxy_topic, topic_number
 
 WORDS = memory.CORRECTION_WORDS  # The owner's words that start a correction.
@@ -124,9 +125,10 @@ def pick_rules(found, scope, caps=None) -> tuple[list, list]:
     count, chars = caps or RULE_CAPS[scope]
     picked, over, used = [], [], 0
     for entry in sorted(found, key=_room_order):
-        if (count is None or len(picked) < count) and used + len(entry.text) <= chars:
+        size = zi_count(entry.text)
+        if (count is None or len(picked) < count) and used + size <= chars:
             picked.append(entry)
-            used += len(entry.text)
+            used += size
         else:
             over.append(entry)
     return sorted(picked, key=_rule_order), sorted(over, key=_rule_order)

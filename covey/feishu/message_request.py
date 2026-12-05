@@ -12,7 +12,8 @@ from __future__ import annotations
 import json
 import re
 
-from covey.core.text import feishu_reply_id, local_links
+from covey.core.message_ref import feishu_reply_id, is_feishu_message_id
+from covey.core.text import local_links
 from covey.feishu import sdk
 from covey.feishu.transport import lark_argv
 
@@ -29,7 +30,6 @@ _IMAGE = re.compile(r"!\[[^\]]*\]\(([^)\t\n\f\r ]+)\)")
 _REMOTE_IMAGE = re.compile(r"!\[[^\]]*\]\((https?://[^)\t\n\f\r ]+)\)")
 _SURROGATE = re.compile("[\ud800-\udfff]")
 _CHAT_ID = re.compile(r"oc_[A-Za-z0-9_-]+")
-_MESSAGE_ID = re.compile(r"om_[A-Za-z0-9_-]+")
 _VALUE_FLAGS = {"--as", "--chat-id", "--message-id", "--msg-type", "--content", "--text", "--markdown",
                 "--idempotency-key", "--format"}
 # (chat_id, message_id) -> whether a reply to that message stays at the chat's top level, quoting it, instead of
@@ -158,7 +158,7 @@ def from_argv(argv):
         path, params = "/open-apis/im/v1/messages", {"receive_id_type": "chat_id"}
         body["receive_id"] = flags["--chat-id"]
     elif shortcut == "+messages-reply" and "--chat-id" not in flags:
-        if not _MESSAGE_ID.fullmatch(flags.get("--message-id", "")):
+        if not is_feishu_message_id(flags.get("--message-id", "")):
             return None
         path, params = f"/open-apis/im/v1/messages/{flags['--message-id']}/reply", None
         if flags.get("--reply-in-thread"):
@@ -179,7 +179,7 @@ def runner(argv, log):
 
 def read_runner(profile, message_id, params):
     """The in-process ``GET /open-apis/im/v1/messages/<id>``; None to spawn lark-cli."""
-    if not _MESSAGE_ID.fullmatch(message_id) or not sdk.enabled(profile):
+    if not is_feishu_message_id(message_id) or not sdk.enabled(profile):
         return None
     return sdk.runner_or_none(profile, "GET", f"/open-apis/im/v1/messages/{message_id}", None, params,
                               label="Message", cli_errors=True)

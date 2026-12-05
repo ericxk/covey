@@ -51,7 +51,7 @@ import sys
 import time
 from pathlib import Path
 
-from covey.core import memory_rev, projects, turn_source
+from covey.core import limits, memory_rev, projects, turn_source
 from covey.core.state import Unreadable, read_json, write_json
 
 KINDS = ("decision", "constraint", "contact", "fact", "style")
@@ -59,8 +59,8 @@ LEGACY_KINDS = {"practice": "constraint", "pitfall": "constraint"}  # What the l
 SOURCES = ("lead", "owner", "owner_answer", "owner_fix")  # Who wrote an entry, as the path that wrote it knows.
 OWNERS = ("owner", "owner_answer", "owner_fix")  # The owner's own words (core/memory.py: 你说的); the rest is the lead's.
 ANSWERS = ("owner_answer", "owner_fix")  # The owner's answers to a question: a line each, kept long, the first to go when full.
-TEXT = 200
-ANSWER_TEXT = 600
+TEXT = limits.MEMORY_TEXT_CHARS
+ANSWER_TEXT = limits.MEMORY_DECISION_CHARS
 MAX_ENTRIES = 120
 MAX_BYTES = 64 * 1024
 MAX_TOMBSTONES = 20
@@ -121,7 +121,7 @@ def kind_of(kind) -> str:
 
 
 def clean(text, limit=TEXT) -> str:
-    return " ".join(str(text or "").split())[:limit]
+    return limits.cut_zi(text, limit)
 
 
 def _origin(value) -> dict:

@@ -92,6 +92,7 @@ from covey.core.board_read import seconds, started_at, top_read
 from covey.core.locks import resource_lock
 from covey.core.butler import traits
 from covey.core.state import read_object, write_json
+from covey.core.message_ref import is_feishu_message_id
 from covey.core.topic_seen import enabled
 
 RECORD = "pinned-topics.json"
@@ -140,7 +141,7 @@ def remember_notice(state, chat, message) -> bool:
     butler's, which starts on it as its settings say, not a topic opened on the alert to wait for 开始 on a launch card
     (2026-11-21 T622, a reply to a disk alert, waited so for 21 minutes). The newest NOTICES_KEPT are kept. The
     message is out already: False when it could not be kept, never raised."""
-    if not (state and chat and str(message or "").startswith("om_")):
+    if not (state and chat and is_feishu_message_id(message)):
         return False
     path = record_path(state, chat, NOTICES)
     try:
@@ -229,7 +230,7 @@ def aimed(state, chat, row):
     if lead:
         return project_aimed(state, chat, row, lead)
     answer = str((row.get("record") or {}).get("answer_message_id") or "")
-    if (row["group"] != "result" or not answer.startswith("om_") or not traits(row["topic"], chat).has_thread
+    if (row["group"] != "result" or not is_feishu_message_id(answer) or not traits(row["topic"], chat).has_thread
             or status_pinned(state, chat, row["topic"])):
         return row
     return {**row, "message_id": answer}
@@ -246,7 +247,7 @@ def project_aimed(state, chat, row, project):
         return {**row, "message_id": card}
     thread = str((row.get("record") or {}).get("topic_id") or "")
     answer = str((row.get("record") or {}).get("answer_message_id") or "")
-    if answer.startswith("om_") and thread and traits(thread, chat).has_thread and not status_pinned(state, chat, thread):
+    if is_feishu_message_id(answer) and thread and traits(thread, chat).has_thread and not status_pinned(state, chat, thread):
         return {**row, "message_id": answer}
     return {**row, "message_id": card} if card else row
 

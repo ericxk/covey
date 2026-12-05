@@ -8,7 +8,7 @@ Every handler answers {"ok": bool, "text": what the model reads, "data": {...}};
 """
 from __future__ import annotations
 
-from covey.core import ask_kinds, topic_first
+from covey.core import ask_kinds, limits, topic_first
 from covey.core import env as cenv
 from covey.core.checkpoint import ASK_SHORT
 from covey.core.process_env import env_flag
@@ -59,15 +59,15 @@ START_OWN = f"（{DISPATCH_OWN}），而不是在自己这一轮里做；只读�
 START_BUTLER = (f"（{DISPATCH_BUTLER}），不要先自己试一试；只有几秒能答完的快答才自己答（怎么算快答见管家规则），"
                 "拿不准就派出去，用户明确说“你直接做”时例外。")
 # 完成标准 (core/criteria.py): each turn of the topic marks them, its answer card shows those not met.
-CRITERIA = {"type": "array", "maxItems": 4, "items": {"type": "string"},
-            "description": "可选，做完的标准，1 到 4 条，每条一句话：用户说的，或这件事做完必须满足的（如“全量测试通过”"
+CRITERIA = {"type": "array", "maxItems": limits.CRITERIA_MAX, "items": {"type": "string"},
+            "description": f"可选，做完的标准，1 到 {limits.CRITERIA_MAX} 条，每条一句话：用户说的，或这件事做完必须满足的（如“全量测试通过”"
                            "“合进 main 并推送”）。话题每轮结束逐条核对，没满足的显示在答案卡上。问答、查询、调研不写"}
-CRITERIA_CHANGE = {"type": "array", "maxItems": 4, "items": {"type": "string"},
-                   "description": "可选，用户要改这个话题的完成标准时给出新的 1 到 4 条（给空数组就去掉）；不改不填"}
+CRITERIA_CHANGE = {"type": "array", "maxItems": limits.CRITERIA_MAX, "items": {"type": "string"},
+                   "description": f"可选，用户要改这个话题的完成标准时给出新的 1 到 {limits.CRITERIA_MAX} 条（给空数组就去掉）；不改不填"}
 
 # 主目录启动 (docs/configuration.md 主目录与常用路径): a topic starts in the home and names the repositories it uses (the repo
 # map's names, core/repomap.py); ``workspace`` is an older session's argument, taken as one repository read. Short: agy's room.
-REPOS_ARG = {"type": "array", "maxItems": 10, "description": "可选，要用的仓库（repos_list 的名字），write 是要改它",
+REPOS_ARG = {"type": "array", "maxItems": limits.REPOS_MAX, "description": "可选，要用的仓库（repos_list 的名字），write 是要改它",
              "items": {"type": "object", "required": ["name", "mode"], "properties": {
                  "name": {"type": "string"}, "mode": {"type": "string", "enum": ["read", "write"]}}}}
 WORKSPACE_ARG = {"type": "string", "description": "旧参数，同 repos 里只读的一项"}
@@ -82,7 +82,7 @@ LIGHT_ARG = {"type": "boolean", "description": "纯只读快查填 true"}
 # 派活时挑带 (docs/butler.md, app/memory/memory_picks.py): the owner's 资料 the topic is to act on, by short code, from the 全局
 # 「相关时才带」 the butler's and a lead's rules carry (app/prompts.py POOL_HEAD says what to pick) and a lead's project; the
 # Bridge checks each and carries those it takes whole at the tail of the topic's turns. Short: agy's room (EAGER_BYTES).
-MEMORY_ARG = {"type": "array", "maxItems": 5, "items": {"type": "string"}, "description": "可选，“相关时才带”里要话题照做的短码"}
+MEMORY_ARG = {"type": "array", "maxItems": limits.MEMORY_PICKS_MAX, "items": {"type": "string"}, "description": "可选，“相关时才带”里要话题照做的短码"}
 
 # 记忆 (docs/butler.md 记忆): one set of tools for the owner's 规矩 and 资料 (app/butler/butler_knowledge.py memory_save,
 # memory_revise, memory_search), always listed; a save quotes the owner's words of the turn (T908 M3a). The principle_*
@@ -98,14 +98,14 @@ MEMORY_TOOLS = (
                     "（相关时才带，管家和负责人派活时挑给话题）。text 用用户的说法写一句，用户只管某类事时照写那一类，不写机密，"
                     "不写“今天”“现在”这类会过时的说法。一次性的要求（只对这件事、这一轮）不记，意思相同的不重复记。记完回复“已记下：……”。",
      "input_schema": {"type": "object", "required": ["text", "kind", "scope", "quote"], "properties": {
-         "text": {"type": "string", "description": "一句话，200 字内"},
+         "text": {"type": "string", "description": f"一句话，{limits.MEMORY_TEXT_CHARS} 字内（{ZI_RULE}）"},
          "quote": {"type": "string", "description": "用户这一轮原话里说这件事的一段，一字不改"},
          "kind": {"type": "string", "enum": list(MEMORY_KINDS)},
          "scope": {"type": "string", "enum": list(MEMORY_SCOPES)},
          "project": {"type": "string", "description": "scope 为 project 时写：专项 id 或名字"},
          "topic": {"type": "string", "description": "scope 为 topic 时写：话题 T 号或 id"},
-         "title": {"type": "string", "description": "可选，标题，40 字内"},
-         "why": {"type": "string", "description": "可选，为什么，200 字内"}}}},
+         "title": {"type": "string", "description": f"可选，标题，{limits.MEMORY_TITLE_CHARS} 字内"},
+         "why": {"type": "string", "description": f"可选，为什么，{limits.MEMORY_WHY_CHARS} 字内"}}}},
     {"name": "memory_revise",
      "description": "改一条记忆（key 是短码或旧 id，如 R7K2M、p1a2b3c）：update 改正文或标题；supersede 用新的替代，旧的收进历史；"
                     "retire 不再成立或已办完，收进历史。先用 memory_search 找到 key，对不上是哪条时问用户。"
@@ -114,14 +114,15 @@ MEMORY_TOOLS = (
          "key": {"type": "string", "description": "记忆的短码或旧 id"},
          "action": {"type": "string", "enum": ["update", "supersede", "retire"]},
          "text": {"type": "string", "description": "update、supersede 的新正文"},
-         "title": {"type": "string", "description": "可选，新标题，40 字内"},
+         "title": {"type": "string", "description": f"可选，新标题，{limits.MEMORY_TITLE_CHARS} 字内"},
          "quote": {"type": "string", "description": "改用户定的规矩时必填：用户这一轮原话里说这件事的一段，一字不改"}}}},
     {"name": "memory_search",
      "description": "查记忆（规矩、决定、资料）：query 写几个词或一句话，留空列最近的；每行是短码 · 类型 · 范围 · 正文。"
                     "查以前定过什么、某条记过没有时先用它，没找到再 topics_search。",
      "input_schema": {"type": "object", "required": ["query"], "properties": {
          "query": {"type": "string", "description": "搜索词"},
-         "limit": {"type": "integer", "minimum": 1, "maximum": 30, "description": "最多几条，默认 10"}}}},
+         "limit": {"type": "integer", "minimum": 1, "maximum": limits.MEMORY_SEARCH_MAX,
+                   "description": f"最多几条，默认 {limits.MEMORY_SEARCH_DEFAULT}"}}}},
 )
 
 # 周期任务 (core/schedules.py, app/panels/schedules.py): in TOOLS, taken out of the list when COVEY_SCHEDULES is off (the Bridge hands
@@ -145,15 +146,15 @@ SCHEDULE_TOOLS = (
                     "回复里告诉用户规则（中文）和下一次时间，网页「周期任务」里能看、改、停。",
      "input_schema": {"type": "object", "properties": {
          "id": {"type": "string", "description": "改、停、删时填：schedules_list 里的 id；新建不填"},
-         "title": {"type": "string", "description": "标题，说是哪件事：中文，20 字以内"},
-         "prompt": {"type": "string", "description": "到点要做的事和全部背景（最多 2000 字）：到点那一轮看不到现在的对话"},
+         "title": {"type": "string", "description": f"标题，说是哪件事：中文，{limits.SCHEDULE_TITLE_CHARS} 字以内"},
+         "prompt": {"type": "string", "description": f"到点要做的事和全部背景（最多 {limits.SCHEDULE_PROMPT_CHARS} 字）：到点那一轮看不到现在的对话"},
          "every": {"type": "string", "enum": ["day", "workday", "week", "hours", "check"],
                    "description": "day 每天，workday 工作日（周一到周五，不认节假日），week 每周的某几天（填 days），"
                                   "hours 每天从 at 起每隔几小时（填 hours），check 条件满足时（填 run、minutes，不填 at）"},
          "at": {"type": "string", "description": "几点，HH:MM（北京时间），如 09:00"},
          "days": {"type": "array", "items": {"type": "integer", "minimum": 1, "maximum": 7},
                   "description": "every 是 week 时填：星期几，1 是周一，7 是周日"},
-         "hours": {"type": "integer", "minimum": 1, "maximum": 12, "description": "every 是 hours 时填：每隔几小时"},
+         "hours": {"type": "integer", "minimum": 1, "maximum": limits.SCHEDULE_HOURS_MAX, "description": "every 是 hours 时填：每隔几小时"},
          "minutes": {"type": "integer", "minimum": 1, "maximum": 1440, "description": "every 是 check 时填：每隔几分钟查一次，默认 5"},
          "run": {"type": "array", "items": {"type": "string"},
                  "description": "every 是 check 时填：检查命令和参数，如 [\"gh\",\"pr\",\"checks\",\"123\"]；不经 shell，"
@@ -174,7 +175,7 @@ TOOLS = (
                                   "running 在做，recent 最近 3 天动过的（默认），all 全部"},
          "query": {"type": "string", "description": "按 T 号、标题（首条消息的第一行）、工作区过滤；"
                                                     "按链接、路径、内容找是哪个话题做的，用 topics_search"},
-         "limit": {"type": "integer", "minimum": 1, "maximum": 60, "description": "最多几行，默认 20"}}}},
+         "limit": {"type": "integer", "minimum": 1, "maximum": limits.TOPICS_LIST_MAX, "description": f"最多几行，默认 {limits.TOPICS_LIST_DEFAULT}"}}}},
     {"name": "topics_search",
      "description": "按线索找是哪个话题的哪一轮做的：飞书文档链接或 token、文件路径、关键词，一次 1 到 5 条。"
                     "搜用户私聊里所有话题的每一轮（用户的话、结果、检查点的产物和做完的步骤等），不只标题和首条消息。"
@@ -183,9 +184,9 @@ TOOLS = (
                     "用户说“之前话题给的文档/文件/结果”时先用它，链接和路径比关键词准；wiki 链接没命中时，"
                     "先查出它对应的 docx token 再搜，或读文档取标题里的词再搜。两个以上话题都像时问用户。",
      "input_schema": {"type": "object", "required": ["clues"], "properties": {
-         "clues": {"type": "array", "minItems": 1, "maxItems": 5, "items": {"type": "string"},
+         "clues": {"type": "array", "minItems": 1, "maxItems": limits.TOPICS_SEARCH_CLUES_MAX, "items": {"type": "string"},
                    "description": "线索：飞书链接（取其中的 token）、token、文件路径、关键词"},
-         "limit": {"type": "integer", "minimum": 1, "maximum": 30, "description": "最多列几轮，默认 10"}}}},
+         "limit": {"type": "integer", "minimum": 1, "maximum": limits.TOPICS_SEARCH_MAX, "description": f"最多列几轮，默认 {limits.TOPICS_SEARCH_DEFAULT}"}}}},
     {"name": "topic_read",
      "description": "读一个话题最近几轮：用户的问题、结论（结果的开头）、检查点（阶段、做完的步骤、产物、下一步、在等用户什么、"
                     "每一步的状态和开始、做完的时间与用时、提交/部署/自检），"
@@ -194,8 +195,8 @@ TOOLS = (
      "input_schema": {"type": "object", "required": ["topic"], "properties": {
          "topic": TOPIC,
          "job": {"type": "string", "description": "可选，轮次编号（如 2906 或 #2906）：读这一轮，turns 是到它为止的几轮"},
-         "turns": {"type": "integer", "minimum": 1, "maximum": 5,
-                   "description": "几轮，默认最近 2 轮；给了 job 时默认 1"}}}},
+         "turns": {"type": "integer", "minimum": 1, "maximum": limits.TOPIC_READ_MAX,
+                   "description": f"几轮，默认最近 {limits.TOPIC_READ_DEFAULT} 轮；给了 job 时默认 1"}}}},
     {"name": "repos_list",
      "description": "列出常用路径：名字、状态（可写/只读/冻结）、用途、路径、最近用它的话题。开话题要写 repos 前用它。",
      "input_schema": {"type": "object", "properties": {}}},
@@ -221,7 +222,7 @@ TOOLS = (
                     + DONE,
      "input_schema": {"type": "object", "required": ["title", "prompt", "user_requested", "why"],
                       "properties": {
-         "title": {"type": "string", "description": "话题的标题，说是哪件事：中文、中文标点（：，不用半角 : ,），20 字以内"},
+         "title": {"type": "string", "description": f"话题的标题，说是哪件事：中文、中文标点（：，不用半角 : ,），{limits.TOPIC_DISPATCH_TITLE_CHARS} 字以内"},
          "prompt": {"type": "string", "description": TASK},
          "attachments": ATTACHMENTS,
          "message": MESSAGE,
@@ -244,9 +245,9 @@ TOOLS = (
      "input_schema": {"type": "object", "required": ["topic", "text"], "properties": {
          "topic": TOPIC,
          "text": {"type": "string", "description": "交给话题的内容：用户这次要它做或补充的事，不含路由用语和本机路径"},
-         "note": {"type": "string", "description": "可选，一句背景（最多 100 字）：写在你卡上“转给”那一行，也交给话题的模型；"
+         "note": {"type": "string", "description": f"可选，一句背景（最多 {limits.SEND_NOTE_CHARS} 字）：写在你卡上“转给”那一行，也交给话题的模型；"
                                                    "不写路径，不写给用户看的话"},
-         "title": {"type": "string", "description": "可选，开下一轮时任务卡上的标题，中文，20 字以内；不填用话题原来的标题"},
+         "title": {"type": "string", "description": f"可选，开下一轮时任务卡上的标题，中文，{limits.TOPIC_DISPATCH_TITLE_CHARS} 字以内；不填用话题原来的标题"},
          "criteria": CRITERIA_CHANGE,
          "attachments": ATTACHMENTS,
          "message": MESSAGE_SHORT,
@@ -254,7 +255,7 @@ TOOLS = (
     {"name": "topic_fork",
      "description": "从一个已有话题分叉出新话题：新话题带着原话题的背景，原话题不受影响。相关但不是同一件事、又需要原话题的上下文时用。",
      "input_schema": {"type": "object", "required": ["topic", "title", "prompt"], "properties": {
-         "topic": TOPIC, "title": {"type": "string", "description": "新话题的标题，说是哪件事：中文、中文标点，20 字以内"},
+         "topic": TOPIC, "title": {"type": "string", "description": f"新话题的标题，说是哪件事：中文、中文标点，{limits.TOPIC_DISPATCH_TITLE_CHARS} 字以内"},
          "prompt": {"type": "string", "description": TASK},
          "attachments": ATTACHMENTS,
          "message": MESSAGE_SHORT,
@@ -277,14 +278,14 @@ TOOLS = (
      "description": "用户要给某个话题改名时（“T12 改名 发布流水线”“把 T12 叫做 …”）用：之后卡片、看板、网页和你都用这个名字。"
                     "title 给空字符串是恢复成自动的标题。管家和负责人的对话不能改名，专项在专项卡上改名。",
      "input_schema": {"type": "object", "required": ["topic", "title"], "properties": {
-         "topic": TOPIC, "title": {"type": "string", "description": "新名字，40 字内；空字符串＝恢复成自动的标题"}}}},
+         "topic": TOPIC, "title": {"type": "string", "description": f"新名字，{limits.TOPIC_TITLE_CHARS} 字内；空字符串＝恢复成自动的标题"}}}},
     # W0-7 (T892): the butler stops an ordinary topic as a lead stops a member (app/butler/butler_tools.py topic_stop).
     {"name": "topic_stop",
      "description": "用户要某个普通话题不再做时（“T412 停掉”“别做了”“不要了”），真停掉它：排队和在跑的任务停下，"
                     "等用户回答的问题和没开工的启动卡收掉；话题还在，用户在里面说一句就接着做。只从看板撤下、任务照跑的用 topic_priority。"
                     "专项的话题不能用它停：用 project_send 交给负责人，写明停哪个。",
      "input_schema": {"type": "object", "required": ["topic"], "properties": {
-         "topic": TOPIC, "why": {"type": "string", "description": "可选，一句为什么停（用用户的说法，120 字内），写进收掉的问题和任务"}}}},
+         "topic": TOPIC, "why": {"type": "string", "description": f"可选，一句为什么停（用用户的说法，{limits.STOP_WHY_CHARS} 字内），写进收掉的问题和任务"}}}},
     *MEMORY_TOOLS,
     {"name": "settings_panel",
      "description": "用户要看或改管家的设置时，在私聊里发出设置卡；设置只能由用户在卡上改，你不能改。",
@@ -296,7 +297,7 @@ TOOLS = (
                     "用户点「确认更换」后才换，你不能直接换。不填的项沿用话题原来的（换了 Harness 用设置里的默认）。"
                     "发出后告诉用户卡在私聊里、点了才换。负责人只能换本专项的话题。",
      "input_schema": {"type": "object", "required": ["topics", "basis"], "properties": {
-         "topics": {"type": "array", "minItems": 1, "maxItems": 20, "items": {"type": "string"}, "description": "话题的 T 号"},
+         "topics": {"type": "array", "minItems": 1, "maxItems": limits.BATCH_SWITCH_MAX, "items": {"type": "string"}, "description": "话题的 T 号"},
          "harness": {"type": "string", "description": "换到哪个 Harness：claude、codex 等"},
          "model": {"type": "string", "description": "换到哪个模型"},
          "effort": {"type": "string", "description": "思考预算"},
@@ -346,11 +347,11 @@ THREAD = {"type": "string", "description": "专项的话题：T 号（如 T412�
 # The approval a lead hands a topic with (app/project/project_approvals.py): the Bridge checks it and heads the handoff with it.
 APPROVAL_ARG = {"type": "string", "description": f"可选，派部署或已获用户同意的高危操作（{ASK_SHORT}）时填授权凭证（如 A3）"}
 # The lead's questions to the owner (WAVE12 C4): written into its turn's checkpoint, a question card at the turn's end.
-ASK_MAX = 4
+ASK_MAX = limits.ASK_MAX
 PROJECT_ASK = {
     "name": "project_ask",
     "description": f"问用户要他定的事（{ASK_SHORT}，范围、取舍，或用户说过要自己定的）：这一轮结束时 Bridge 发问题卡、进“等你”，"
-                   "任何汇报风格都发，用户答了会接着叫你。一次最多 4 题，你之前问了还没答的会并进来。"
+                   f"任何汇报风格都发，用户答了会接着叫你。一次最多 {limits.ASK_MAX} 题，你之前问了还没答的会并进来。"
                    "部署一批时 kind 写 deploy、填 deploy；用户同意后 Bridge 给授权凭证，派部署时用 approval 带上。",
     "input_schema": {"type": "object", "required": ["questions"], "properties": {
         "summary": {"type": "string", "description": "一句话：要用户定什么"},
@@ -382,7 +383,7 @@ PROJECT_ASK_CLOSE = {
                    "上面状态列着你还在等答的卡和它们的 token。",
     "input_schema": {"type": "object", "required": ["reason"], "properties": {
         "token": {"type": "string", "description": "要收的那张卡的 token（上面状态里有）；只有一张在等时可不填"},
-        "reason": {"type": "string", "description": "一句话：为什么不用用户再答（最多 120 字，写在收起的卡上给用户看）"}}},
+        "reason": {"type": "string", "description": f"一句话：为什么不用用户再答（最多 {limits.STOP_WHY_CHARS} 字，写在收起的卡上给用户看）"}}},
 }
 
 PROJECT_TOOLS = (
@@ -390,7 +391,7 @@ PROJECT_TOOLS = (
      "description": "为这个专项开一个话题去做一件事，马上返回，不要等它做完：话题结束后会有下一轮叫醒你。"
                     "prompt 是交给话题的任务说明，写法见负责人规则。话题从主目录直接开工。",
      "input_schema": {"type": "object", "required": ["title", "prompt", "why"], "properties": {
-         "title": {"type": "string", "description": "话题的标题，说是哪件事：中文、中文标点，20 字以内"},
+         "title": {"type": "string", "description": f"话题的标题，说是哪件事：中文、中文标点，{limits.TOPIC_DISPATCH_TITLE_CHARS} 字以内"},
          "prompt": {"type": "string", "description": "交给话题的任务说明。" + ASK_NOTE},
          "repos": REPOS_ARG,
          "workspace": WORKSPACE_ARG,
@@ -410,7 +411,7 @@ PROJECT_TOOLS = (
      "input_schema": {"type": "object", "required": ["thread", "text"], "properties": {
          "thread": {"type": "string", "description": "话题的 T 号（如 T412）或 topic_id：本专项的或不在专项的普通话题"},
          "text": {"type": "string", "description": "交给话题的内容：要它返工、纠偏或续改的事"},
-         "note": {"type": "string", "description": "可选，一句背景（最多 100 字）"},
+         "note": {"type": "string", "description": f"可选，一句背景（最多 {limits.SEND_NOTE_CHARS} 字）"},
          "delivery": {"type": "string", "enum": ["queue", "steer"],
                       "description": "在跑时默认 queue 排下一轮；中途纠偏才写 steer"},
          "reuse": {"type": "string", "enum": ["rework", "fix", "same_change"],
@@ -423,7 +424,7 @@ PROJECT_TOOLS = (
                     "分叉只带只读仓库上下文，不接着改原话题的未合入改动；原话题正在跑时不能分叉（改用 project_topic_start）。",
      "input_schema": {"type": "object", "required": ["thread", "title", "prompt"], "properties": {
          "thread": THREAD,
-         "title": {"type": "string", "description": "新话题标题：中文、中文标点，20 字以内"},
+         "title": {"type": "string", "description": f"新话题标题：中文、中文标点，{limits.TOPIC_DISPATCH_TITLE_CHARS} 字以内"},
          "prompt": {"type": "string", "description": "交给新话题的任务说明。" + ASK_NOTE},
          "memory": MEMORY_ARG}}},
     {"name": "project_topic_stop",
@@ -433,30 +434,30 @@ PROJECT_TOOLS = (
      "input_schema": {"type": "object", "required": ["thread"], "properties": {
          "thread": THREAD, "why": {"type": "string", "description": "可选，一句话：用户为什么要停"}}}},
     {"name": "project_note",
-     "description": "在专项卡上记一条进展（最多 600 字）。report 为 true 的要告诉用户：Bridge 按风格把原文发给他（里程碑和完成、"
+     "description": f"在专项卡上记一条进展（最多 {limits.PROJECT_NOTE_ZI} 字）。report 为 true 的要告诉用户：Bridge 按风格把原文发给他（里程碑和完成、"
                     "话题结束、或详细时才发），照 Markdown 显示，按规则里汇报那条写，不写标题和表格；"
                     "塞满编号、括号或内部叫法的会被退回，改好再记。kind：milestone 里程碑，thread 单话题结果（防重复），note 一般进展。要用户定用 project_ask。"
-                    "decision 为 true 时也记进决定日志（之后每一轮都看到最近 10 条）。别每步都记。",
+                    f"decision 为 true 时也记进决定日志（之后每一轮都看到最近 {limits.PROJECT_DECISIONS_IN_PACK} 条）。别每步都记。",
      "input_schema": {"type": "object", "required": ["text"], "properties": {
-         "text": {"type": "string", "description": "最多 600 字（" + ZI_RULE + "）：结论一行，下面两三条短列表"},
+         "text": {"type": "string", "description": f"{limits.LIMIT_PROJECT_NOTE.within_words(include_rule=True)}：结论一行，下面两三条短列表"},
          "report": {"type": "boolean", "description": "要告诉用户为 true；默认 false，只放在卡上"},
          "kind": {"type": "string", "enum": ["milestone", "thread", "note"], "description": "默认 note"},
          "decision": {"type": "boolean", "description": "这是一条定下来的决定为 true"}}}},
     PROJECT_ASK,
     PROJECT_ASK_CLOSE,
     {"name": "project_goal",
-     "description": "写下这个专项的目标和完成标准：给用户看的一两句（要做成什么、做到什么算完，最多 200 字），网页工作台的专项标题下就显示它。"
+     "description": f"写下这个专项的目标和完成标准：给用户看的一两句（要做成什么、做到什么算完，最多 {limits.PROJECT_GOAL_ZI} 字），网页工作台的专项标题下就显示它。"
                     "第一轮写一次；用户改了要求、目标变了再更新。只写目标，不写进度、状态和派活的安排。",
      "input_schema": {"type": "object", "required": ["text"], "properties": {
-         "text": {"type": "string", "description": "目标和完成标准，一两句，最多 200 字"}}}},
+         "text": {"type": "string", "description": f"目标和完成标准，一两句，{limits.LIMIT_PROJECT_GOAL.within_words(include_rule=True)}"}}}},
     {"name": "project_remember",
      "description": "记进专项记忆：本专项长期适用的规矩（rule）或资料（note：事实、联系人、做法）。"
-                    "负责人记的规矩最多 10 条、共 1000 字（不含用户自己定的规矩），超了会被拒绝，需先用 project_memory_revise 合并或降为资料。"
-                    "正文最多 200 字，超了直接拒绝不截断；只记用户说过的或定下的，不写机密；同文不重复记；用户删掉的不再记回去。",
+                    f"负责人记的规矩最多 {limits.LEAD_RULE_MAX_COUNT} 条、共 {limits.LEAD_RULE_MAX_ZI} 字（不含用户自己定的规矩），超了会被拒绝，需先用 project_memory_revise 合并或降为资料。"
+                    f"正文最多 {limits.MEMORY_TEXT_CHARS} 字，超了直接拒绝不截断；只记用户说过的或定下的，不写机密；同文不重复记；用户删掉的不再记回去。",
      "input_schema": {"type": "object", "required": ["kind", "text"], "properties": {
          "kind": {"type": "string", "enum": ["rule", "note"]},
-         "title": {"type": "string", "description": "可选，标题，40 字内"},
-         "text": {"type": "string", "description": "一句话，最多 200 字（" + ZI_RULE + "），超了直接拒绝不截断"}}}},
+         "title": {"type": "string", "description": f"可选，标题，{limits.MEMORY_TITLE_CHARS} 字内"},
+         "text": {"type": "string", "description": f"一句话，{limits.LIMIT_MEMORY_TEXT.within_words(include_rule=True)}，超了直接拒绝不截断"}}}},
     {"name": "project_memory_revise",
      "description": "改专项记忆里已有的一条（id 是专项记忆每行开头〔〕里的）：内容变了、记错了、两条说的是一件事，都用它，"
                     "不要再追加一条“XXX 作废”。op：update 改这条的正文或种类（改之前的原文留在修改记录里）；"
@@ -467,7 +468,7 @@ PROJECT_TOOLS = (
          "op": {"type": "string", "enum": ["update", "supersede", "retire"],
                     "description": "update 改正文或种类；supersede 用新条或已有的一条替代旧的；retire 收进历史"},
          "id": {"type": "string", "description": "要处理的那条的 id"},
-         "text": {"type": "string", "description": "update、supersede 的新正文，一句话，最多 200 字（" + ZI_RULE + "），超了直接拒绝不截断"},
+         "text": {"type": "string", "description": f"update、supersede 的新正文，一句话，{limits.LIMIT_MEMORY_TEXT.within_words(include_rule=True)}，超了直接拒绝不截断"},
          "kind": {"type": "string", "enum": ["decision", "constraint", "contact", "fact"], "description": "可选，新的种类"},
          "by": {"type": "string", "description": "supersede 用：已有的一条的 id，由它替代旧的（合并重复）；和 text 二选一"},
          "why": {"type": "string", "description": "可选，一句话：为什么改（记进修改记录）"}}}},
@@ -482,7 +483,7 @@ PROJECT_TOOLS = (
      "description": "目标和完成标准都达到、话题都结束了，收尾：专项记为做完。还有话题在跑或等用户时会拒绝；整理专项建出来、用户还没在里面说过话、你也没派过活的专项也会拒绝。"
                     "summary 写做成了什么，会作为做完的汇报发给用户：第一行一句话写结论，细节另起行。",
      "input_schema": {"type": "object", "required": ["summary"], "properties": {
-         "summary": {"type": "string", "description": "最多 600 字（" + ZI_RULE + "）：第一行写结论，细节可以另起行"}}}},
+         "summary": {"type": "string", "description": f"{limits.LIMIT_PROJECT_NOTE.within_words(include_rule=True)}：第一行写结论，细节可以另起行"}}}},
 )
 # The lead's two tools of the question triage (COVEY_PROJECT_TRIAGE=1 in the server's environment: ``lead_tools``; app/project/triage.py):
 # a member topic's choice question is held for the lead, which answers it or hands it back to the owner.
@@ -502,7 +503,7 @@ TRIAGE_TOOLS = (
                     "手机上用户只看得到这张卡：能写就写 context（这题在改什么）和 recommend（你推荐哪个选项，原文）、if_not（不选它的代价）。",
      "input_schema": {"type": "object", "required": ["thread", "why"], "properties": {
          "thread": THREAD, "why": {"type": "string", "description": "一句话：为什么要用户定"},
-         "context": {"type": "string", "description": "可选，背景一句话：这题在改什么、为什么现在问（最多 120 字）"},
+         "context": {"type": "string", "description": f"可选，背景一句话：这题在改什么、为什么现在问（最多 {limits.STOP_WHY_CHARS} 字）"},
          "recommend": {"type": "string", "description": "可选，你推荐的选项（写选项原文）"},
          "if_not": {"type": "string", "description": "可选，一句话：不选推荐项的代价（写了 recommend 才有用）"}}}},
 )
@@ -513,10 +514,10 @@ COLLAB_ENV = "COVEY_COLLAB"
 CHECKLIST_ITEM = {"type": "object", "properties": {
     "id": {"type": "string", "description": "条目 id（如 c2）；新加的不填"},
     "criterion": {"type": "string", "description": "完成标准，一句话；新加的必填"},
-    "title": {"type": "string", "description": "短标题，不超过 14 字，网页上就用它叫这一条；新加的必填，已有条目缺的要补"},
+    "title": {"type": "string", "description": f"短标题，不超过 {limits.CHECKLIST_SHORT_TITLE_CHARS} 字，网页上就用它叫这一条；新加的必填，已有条目缺的要补"},
     "topic": {"type": "string", "description": "主要交付它的话题（T 号）；没派的不填，空串清掉"},
-    "topics": {"type": "array", "items": {"type": "string"}, "description": "也参与的话题，整组替换，最多 6 个"},
-    "needs": {"type": "array", "items": {"type": "string"}, "description": "依赖的条目 id，最多 6 个"},
+    "topics": {"type": "array", "items": {"type": "string"}, "description": f"也参与的话题，整组替换，最多 {limits.CHECKLIST_TOPICS_MAX} 个"},
+    "needs": {"type": "array", "items": {"type": "string"}, "description": f"依赖的条目 id，最多 {limits.CHECKLIST_NEEDS_MAX} 个"},
     "evidence": {"type": "string", "description": "证据：提交号、产物路径、检查点自检；done 必填"},
     "gap": {"type": "string", "description": "还缺什么、下一步谁做；blocked 写卡在哪，dropped 写为什么不要"},
     # Not "": Gemini refuses a declaration with an empty enum value (agy's leads failed each turn with 400, T839).
@@ -526,7 +527,7 @@ CHECKLIST_ITEM = {"type": "object", "properties": {
 ACTION_ITEM = {"type": "object", "properties": {
     "id": {"type": "string", "description": "动作 id（如 a3）；新加的不填"},
     "title": {"type": "string", "description": "动作名；新加的必填"},
-    "note": {"type": "string", "description": "现状一句，80 字内"},
+    "note": {"type": "string", "description": f"现状一句，{limits.ACTION_NOTE_CHARS} 字内"},
     "items": {"type": "array", "items": {"type": "string"}, "description": "条目 id，整组替换"},
     "topics": {"type": "array", "items": {"type": "string"}, "description": "话题 T 号，整组替换"},
     "state": {"type": "string", "enum": ["open", "dropped"]}}}
@@ -534,7 +535,8 @@ CHECKLIST_TOOLS = (
     {"name": "project_checklist",
      "description": "维护目标检查表的条目和简报的动作；缺口处理完用 close_gaps 写怎么处理的。不传参数是查看。",
      "input_schema": {"type": "object", "properties": {
-         "items": {"type": "array", "items": CHECKLIST_ITEM, "description": "新加或改的条目，最多 20 条；改的只写要改的项"},
+         "items": {"type": "array", "items": CHECKLIST_ITEM,
+                   "description": f"新加或改的条目（未满足最多 {limits.CHECKLIST_OPEN_MAX} 条、含已完成共最多 {limits.CHECKLIST_TOTAL_MAX} 条）；改的只写要改的项"},
          "actions": {"type": "array", "items": ACTION_ITEM, "description": "新加或改的动作，写法同 items"},
          "close_gaps": {"type": "array", "items": {"type": "object", "required": ["gap", "how"], "properties": {
              "gap": {"type": "string", "description": "缺口 id（如 g1a2b3c）"},
@@ -543,8 +545,8 @@ CHECKLIST_TOOLS = (
 # 简报 (with COVEY_COLLAB=1 too, app/project/project_tools.py): the goal's background, and a topic opened or fed on an action or an item.
 ACTION_ARG = {"type": "string", "description": "动作 id"}
 ITEM_ARG = {"type": "string", "description": "条目 id"}
-BACKGROUND_ARG = {"type": "string", "description": "背景，300 字内"}
-EVIDENCE = {"type": "array", "minItems": 1, "maxItems": 6, "items": {"type": "string"},
+BACKGROUND_ARG = {"type": "string", "description": f"背景，{limits.PROJECT_BACKGROUND_CHARS} 字内"}
+EVIDENCE = {"type": "array", "minItems": 1, "maxItems": limits.GROUNDS_MAX, "items": {"type": "string"},
             "description": "替用户答题的依据：专项记忆条目的 id（上面专项记忆每行开头〔〕里的，如 0123456789abcdef-2），"
                            "或用户在这个专项里的原话 msg:<消息 id>（上面“用户在专项里说过的话”里的）。"
                            "只有用户说的、仍有效的才算依据；负责人记的、作废、做完、被替代或只限当次的会被拒绝，"
@@ -559,7 +561,7 @@ DOWNGRADE_TOOL = {
                    "专项取消，它的话题变回普通话题、自己做完，你这一轮结束后就退出。专项里有两个以上话题时会拒绝。"
                    "why 写一句为什么只有一条线。",
     "input_schema": {"type": "object", "required": ["why"], "properties": {
-        "why": {"type": "string", "description": "一句话：为什么只有一条线（最多 200 字）"}}}}
+        "why": {"type": "string", "description": f"一句话：为什么只有一条线（最多 {limits.TOPIC_WHY_CHARS} 字）"}}}}
 TOPIC_FIRST_TOOLS = (DOWNGRADE_TOOL,)
 PROJECT_NAMES = tuple(tool["name"] for tool in PROJECT_TOOLS + TRIAGE_TOOLS + CHECKLIST_TOOLS + TOPIC_FIRST_TOOLS)
 # How a project's lead asks the owner (WAVE12 C4, W1-A), as a backend's own words for a lead's turn say it
@@ -635,7 +637,7 @@ SEND_PROJECT_FIRST = {"type": "boolean", "description": "这件事满足管家�
                                                         "这个话题会转成专项（只在转成专项打开时生效）；只有一条线的、一般的补充、拿不准的都不要填"}
 BUTLER_PROJECT_TOOLS = (
     {"name": "projects_list",
-     "description": "列出用户的专项：id、名字、状态（在做、停住、收起、做完、已取消；收起是没有要做的事放久了，有新的事会自动展开）、专项的话题的 T 号、负责人最近记的一句。在做的专项都列出（最近有动静的在前），停住和收起的列最近 30 个，做完的列最近 3 个。"
+     "description": f"列出用户的专项：id、名字、状态（在做、停住、收起、做完、已取消；收起是没有要做的事放久了，有新的事会自动展开）、专项的话题的 T 号、负责人最近记的一句。在做的专项都列出（最近有动静的在前），停住和收起的列最近 {limits.PROJECT_LIST_PAUSED} 个，做完的列最近 {limits.PROJECT_LIST_ENDED} 个。"
                     "用户问专项进展、要给专项加话、或要判断某件事是不是已有专项的一部分时先用它（每一轮的快照里也列着在做的和收起的专项）。",
      "input_schema": {"type": "object", "properties": {}}},
     {"name": "project_send",

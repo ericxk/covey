@@ -56,6 +56,7 @@ from covey.core import memory, memory_gate, memstore, project_memory, projects, 
 from covey.core.butler_opened import handed_on
 from covey.core.checkpoint import read_checkpoint
 from covey.core.jobs import find_job_record, upsert_job_record
+from covey.core.message_ref import BRIDGE_SYNTHETIC_PREFIXES
 from covey.core.state import read_object
 from covey.core.text import cut
 from covey.core.topics import label_title, proxy_topic
@@ -63,9 +64,8 @@ from covey.core.topics import label_title, proxy_topic
 # Cues said in a complaint as often as in a rule (core/memory.py CUES): they do not make a quote one of "from now on" (``refusal``).
 NOT_LASTING = ("总是", "老是", "说过", "默认")
 LASTING = tuple(word for word in memory.CUES if word not in NOT_LASTING)
-# Message ids the Bridge makes up for a turn nobody spoke: 回看, a hand-on, 复核, a lead woken, an automatic 检查并继续
-# (app/turns/auto_retry.py), the web page's 恢复 (app/web/web_ops.py RECOVER_PREFIX): the words of the last two are an earlier turn's, read then.
-BRIDGE_IDS = ("revisit-", "main-", "review-", "lead-", "auto-retry-", "recover-")
+# Synthetic IDs created for Bridge-initiated turns where no owner spoke (excludes owner-authored synthetic IDs like web-/answer-).
+BRIDGE_IDS = BRIDGE_SYNTHETIC_PREFIXES
 BRIDGE_TEXT = ("[Bridge", "【Bridge")  # What the Bridge starts its own messages with (叫醒, 唤醒, 说明, 协作…).
 PER_TURN = 2  # Lines remembered, and lines struck out, a turn.
 # The model's time a turn (app/assist.py ask): a thread of its own after the reply went out, the owner waits on nothing.

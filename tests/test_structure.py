@@ -2168,3 +2168,222 @@ class CodeTasteGuardTest(unittest.TestCase):
                          "新增了只调用一次的 <=3 行顶层私有小助手，请直接内联（白名单只减不增）")
         self.assertEqual(sorted(found_params - allowed_params), [],
                          "新增了超过 10 个参数的顶层函数，请收敛成数据类或配置对象（白名单只减不增）")
+
+
+CARD_WRITE_ALLOWLIST = REPO / "tests" / "golden" / "card_write_allowlist.json"
+CARD_SIZE_MAGIC_INTS = frozenset({24_000, 25_000, 28_000, 29_000, 30_000})
+CARD_SIZE_NAME_RE = re.compile(
+    r"(?:"
+    r"^(?:ANSWER_CARD_BYTES|SENT_BYTES|CARD_TEXT_BYTES|CARD_LIMIT|card_limit|"
+    r"OLD_SNAPSHOT_BYTES|TRACE_BYTES|SAMPLE_BYTES|FILE_BYTES|"
+    r"TRACE_ELEMENTS|WRAPPER_NODES|NODE_SHARE|PAGE_NODES|RESULT_NODES|PAGE_FLOOR|"
+    r"PANEL_NODES_FLOOR|PANEL_FLOOR|MIN_BODY_COST|TRACE_COST|WRAPPER_COST|"
+    r"MAX_PAGES|MIN_ROOM|STREAM_PROGRESS_STATUS_MAX_CHARS)$"
+    r"|(?:CARD|NODE|ELEMENT|PANEL|PAGE)_(?:.*(?:BYTES|SIZE|LIMIT|NODES|ELEMENTS|COST|FLOOR|PAGES|ROOM|MARGIN))$"
+    r")",
+    re.IGNORECASE,
+)
+DIRECT_CARD_WRITE_METHODS = frozenset({
+    "patch_card",
+    "put_card",
+    "write_card",
+    "create_card",
+    "send_card",
+    "send_card_to_user",
+    "create_and_send_card",
+})
+DIRECT_CARD_WRITE_EXEMPT = frozenset({
+    "covey/feishu/messenger.py",
+    "covey/feishu/cardkit.py",
+    "covey/feishu/delivery.py",
+})
+
+
+def scan_card_size_literals(sources) -> set[str]:
+    """Find hardcoded Feishu card size/page/node/cost literals outside covey/core/card_limits.py."""
+    found: set[str] = set()
+    for rel, source in sources:
+        if rel == "covey/core/card_limits.py" or rel.startswith("covey/backends/"):
+            continue
+        tree = parse(source)
+        stack: list[str] = []
+        seen_lines: set[int] = set()
+        in_cards = rel.startswith("covey/cards/")
+        in_card_or_app = in_cards or rel.startswith("covey/app/")
+
+        def matches_name(name: str) -> bool:
+            if CARD_SIZE_NAME_RE.search(name):
+                return True
+            return in_cards and name == "MARGIN"
+
+        def visit(node):
+            scoped = isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef))
+            if scoped:
+                stack.append(node.name)
+            if isinstance(node, ast.Assign):
+                names = []
+                for target in node.targets:
+                    if isinstance(target, ast.Name):
+                        names.append(target.id)
+                    elif isinstance(target, ast.Attribute):
+                        names.append(target.attr)
+                    elif isinstance(target, ast.Tuple):
+                        names.extend(elt.id for elt in target.elts if isinstance(elt, ast.Name))
+                vals = node.value.elts if isinstance(node.value, ast.Tuple) else [node.value]
+                paired = vals if len(vals) == len(names) else [node.value] * len(names)
+                for name, val in zip(names, paired):
+                    sym = ".".join([*stack, name]) if stack else name
+                    if isinstance(val, ast.Constant) and type(val.value) is int:
+                        if matches_name(name) or (in_card_or_app and val.value in CARD_SIZE_MAGIC_INTS):
+                            found.add(f"{rel}:{sym}")
+                            seen_lines.add(node.lineno)
+                    elif isinstance(val, ast.Dict) and name == "LIMITS":
+                        keys = {k.value for k in val.keys if isinstance(k, ast.Constant) and isinstance(k.value, str)}
+                        if {"nodes", "bytes"} <= keys:
+                            found.add(f"{rel}:{sym}")
+                            seen_lines.add(node.lineno)
+            elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+                if isinstance(node.value, ast.Constant) and type(node.value.value) is int:
+                    name = node.target.id
+                    sym = ".".join([*stack, name]) if stack else name
+                    if matches_name(name) or (in_card_or_app and node.value.value in CARD_SIZE_MAGIC_INTS):
+                        found.add(f"{rel}:{sym}")
+                        seen_lines.add(node.lineno)
+            elif in_card_or_app and isinstance(node, ast.Constant) and type(node.value) is int:
+                if node.value in CARD_SIZE_MAGIC_INTS and node.lineno not in seen_lines:
+                    scope = ".".join(stack) or "<module>"
+                    found.add(f"{rel}:{scope}@literal({node.value})")
+            for child in ast.iter_child_nodes(node):
+                visit(child)
+            if scoped:
+                stack.pop()
+
+        visit(tree)
+    return found
+
+
+def scan_direct_card_writes(sources) -> dict[str, int]:
+    """Count direct calls or references (including functools.partial) to low-level card write methods."""
+    keys: list[str] = []
+    for rel, source in sources:
+        if rel in DIRECT_CARD_WRITE_EXEMPT:
+            continue
+        tree = parse(source)
+        stack: list[str] = []
+
+        def visit(node):
+            scoped = isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef))
+            if scoped:
+                stack.append(node.name)
+            if isinstance(node, ast.Attribute) and node.attr in DIRECT_CARD_WRITE_METHODS:
+                scope = ".".join(stack) or "<module>"
+                keys.append(f"{rel}::{scope}::{node.attr}")
+            for child in ast.iter_child_nodes(node):
+                visit(child)
+            if scoped:
+                stack.pop()
+
+        visit(tree)
+    return counted(keys)
+
+
+class CardLimitsAndDirectWriteTest(unittest.TestCase):
+    """Shrink-only guards backed by tests/golden/card_write_allowlist.json:
+    no new scattered card size/page/node/cost literals outside core/card_limits.py,
+    and no new direct calls/bindings to low-level card write APIs outside feishu/(messenger|cardkit|delivery).py."""
+
+    def _package_sources(self):
+        sources = [
+            (path.relative_to(REPO).as_posix(), read(path))
+            for path in sorted(PACKAGE.rglob("*.py"))
+            if "__pycache__" not in path.parts
+        ]
+        check_script = REPO / "scripts" / "cardkit_check.py"
+        if check_script.is_file():
+            sources.append((check_script.relative_to(REPO).as_posix(), read(check_script)))
+        return sources
+
+    def test_no_new_card_size_literals_outside_card_limits(self):
+        import json
+
+        allowed = set(json.loads(read(CARD_WRITE_ALLOWLIST))["card_size_literals"])
+        found = scan_card_size_literals(self._package_sources())
+        self.assertEqual(
+            sorted(found - allowed),
+            [],
+            "新增了散落的飞书卡片尺寸/节点/页数字面量，请统一引用 covey/core/card_limits.py（白名单只减不增）",
+        )
+        self.assertEqual(
+            sorted(allowed - found),
+            [],
+            "这些散落卡片尺寸字面量已清理，请从 tests/golden/card_write_allowlist.json 移除",
+        )
+
+    def test_no_new_direct_card_writes(self):
+        import json
+
+        allowed = json.loads(read(CARD_WRITE_ALLOWLIST))["direct_card_writes"]
+        pkg_only = [
+            (path.relative_to(REPO).as_posix(), read(path))
+            for path in sorted(PACKAGE.rglob("*.py"))
+            if "__pycache__" not in path.parts
+        ]
+        found = scan_direct_card_writes(pkg_only)
+        new, stale_items = against(found, allowed)
+        self.assertEqual(
+            new,
+            {},
+            "新增了直接调用底层写卡接口（patch_card/put_card 等）的位置，请走统一写卡封装（白名单只减不增）",
+        )
+        self.assertEqual(
+            stale_items,
+            {},
+            "这些直接写卡点已收口，请从 tests/golden/card_write_allowlist.json 删减对应白名单",
+        )
+
+    def test_scanners_catch_new_literals_direct_writes_partials_and_stale_entries(self):
+        sample = [
+            ("covey/core/card_limits.py", "CARD_BYTES = 30_000\nCARD_NODES = 200\n"),
+            ("covey/cards/new_card.py", textwrap.dedent("""\
+                from covey.core import card_limits
+                SAFE_BYTES = card_limits.CARD_BYTES - 1500
+                CUSTOM_CARD_BYTES = 28_000
+                MAX_PAGES = 6
+                def f(x):
+                    return min(x, 25_000)
+            """)),
+            ("covey/app/new_panel.py", textwrap.dedent("""\
+                import functools
+                def paint(messenger, cid):
+                    fn = functools.partial(messenger.patch_card, cid)
+                    messenger.put_card(cid, {})
+                    return fn
+            """)),
+            ("covey/feishu/messenger.py", "def p(self):\n    return self.patch_card(1, 2, {})\n"),
+        ]
+        lits = scan_card_size_literals(sample)
+        self.assertEqual(
+            lits,
+            {
+                "covey/cards/new_card.py:CUSTOM_CARD_BYTES",
+                "covey/cards/new_card.py:MAX_PAGES",
+                "covey/cards/new_card.py:f@literal(25000)",
+            },
+        )
+        writes = scan_direct_card_writes(sample)
+        self.assertEqual(
+            writes,
+            {
+                "covey/app/new_panel.py::paint::patch_card": 1,
+                "covey/app/new_panel.py::paint::put_card": 1,
+            },
+        )
+        new, stale_items = against(
+            writes,
+            {
+                "covey/app/new_panel.py::paint::patch_card": 1,
+                "covey/app/old_panel.py::gone::put_card": 1,
+            },
+        )
+        self.assertEqual(new, {"covey/app/new_panel.py::paint::put_card": 1})
+        self.assertEqual(stale_items, {"covey/app/old_panel.py::gone::put_card": 1})

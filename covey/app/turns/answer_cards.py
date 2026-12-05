@@ -37,6 +37,7 @@ from covey.core.locks import resource_lock
 from covey.core.metrics import job_took
 from covey.core.state import keyed_json_path, read_json, read_object, write_json
 from covey.core.text import feishu_reply_id
+from covey.core.message_ref import is_feishu_message_id
 from covey.core.topics import topic_label
 from covey.feishu.message_request import optimize_markdown
 from covey.feishu.transport import last_failure
@@ -203,7 +204,7 @@ def ask_link(state_dir, chat, topic_id, message_id, profile=None, fetch=None, ch
     cannot be read. ``chat_place``: its place in the chat first (the butler's own turns, ``ask_url``)."""
     from covey.app.topic_links import message_link, place_of, thread_link
 
-    if not str(message_id or "").startswith("om_"):
+    if not is_feishu_message_id(message_id):
         return ""
     if fetch is None:
         from covey.feishu.message_read import fetch_message_detail as fetch
@@ -223,7 +224,7 @@ def turn_messages(record) -> list:
     """The messages of ``record``'s turn in its topic's thread, its task card first, then its answer card."""
     progress = _get(record, "progress")
     return [m for m in (_get(record, "card_message_id") or getattr(progress, "message_id", ""),
-                        _get(record, "answer_message_id")) if str(m or "").startswith("om_")]
+                        _get(record, "answer_message_id")) if is_feishu_message_id(m)]
 
 
 def owner_message(state_dir, record) -> str:
@@ -255,7 +256,7 @@ def owner_message(state_dir, record) -> str:
     asking = find_job_record(Path(state_dir), str(question.get("job_key") or "")) if question.get("job_key") else None
     for found in (str((asking or {}).get("reaction_message") or (asking or {}).get("message_id") or ""),
                   str(question.get("mirror_message_id") or ""), str(question.get("question_message_id") or "")):
-        if found.startswith("om_"):
+        if is_feishu_message_id(found):
             return found
     return ""
 

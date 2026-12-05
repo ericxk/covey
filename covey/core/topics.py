@@ -11,7 +11,7 @@ import threading
 from pathlib import Path
 from typing import Any
 
-from covey.core import devices, butler, file_cache, projects
+from covey.core import devices, butler, file_cache, limits, projects
 from covey.core.text import feishu_reply_id, normalize_reply_target
 from covey.core.history_storage import history_lines
 from covey.core.jobs import topic_job_records
@@ -422,7 +422,7 @@ def shown_title(text: Any) -> str:
     return _HALF_WIDTH.sub(lambda match: _FULL_WIDTH[match.group(1) or match.group(2)], text)
 
 
-TITLE_CHARS = 40  # Of a title the owner gives a topic (``set_topic_title``).
+TITLE_CHARS = limits.TOPIC_TITLE_CHARS  # Of a title the owner gives a topic (``set_topic_title``).
 
 
 def topic_title(state_dir: Path, topic_id: str) -> str:

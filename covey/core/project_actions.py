@@ -20,16 +20,16 @@ from __future__ import annotations
 import re
 import time
 
-from covey.core import project_checklist as checklist
+from covey.core import limits, project_checklist as checklist
 
 FIELD = "actions"
 OPEN, DROPPED = "open", "dropped"
 STATES = (OPEN, DROPPED)
-MAX_OPEN = 10  # Actions not dropped.
-TITLE = 30  # Characters of an action's title.
-NOTE = 80  # Characters of the lead's line on how it stands.
-TOPICS = 30  # Topics one action may have.
-BACKGROUND = 300  # Characters of the project's background (the record's ``lead_background``, app/project/project_tools.py project_goal).
+MAX_OPEN = limits.ACTION_OPEN_MAX  # Actions not dropped.
+TITLE = limits.ACTION_TITLE_CHARS  # Characters of an action's title.
+NOTE = limits.ACTION_NOTE_CHARS  # Characters of the lead's line on how it stands.
+TOPICS = limits.ACTION_TOPICS_MAX  # Topics one action may have.
+BACKGROUND = limits.PROJECT_BACKGROUND_CHARS  # Characters of the project's background (the record's ``lead_background``, app/project/project_tools.py project_goal).
 ACTION_ID = re.compile(r"a([1-9][0-9]{0,3})")
 # What an action reads as (``state``) and the words for it; the topics' states ``state`` is given.
 OWNER, DOING, DONE, CHECK, NEXT = "owner", "doing", "done", "check", "next"

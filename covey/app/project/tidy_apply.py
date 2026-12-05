@@ -16,6 +16,7 @@ from covey.core import projects
 from covey.core.card_sequence import file_card, reserve
 from covey.core.locks import resource_lock
 from covey.core.state import read_object, write_json
+from covey.core.message_ref import is_feishu_message_id
 from covey.core.topics import label_title, topic_file
 
 
@@ -176,7 +177,7 @@ class Applier:
         drawn = self.status_card(ctx, topic, [name, topic, pid] if name else None) or drawn
         if name and not drawn:
             root = str(read_object(topic_file(Path(ctx.state_dir), topic)).get("root_id") or "")
-            if root.startswith("om_"):
+            if is_feishu_message_id(root):
                 self.messenger.send_message(ctx.profile, chat, f"已归进专项「{name}」",
                                             self.voice.safe_key(self.voice.key("tidy-joined", f"{topic[:16]}-{pid}")),
                                             reply_to_message_id=root, voice=self.voice, card=cards.joined_card(name, topic, pid))

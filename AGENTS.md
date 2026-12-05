@@ -532,6 +532,7 @@
 | `core/jobs.py` | Shared durable job-state helpers for the Feishu bridge scripts |
 | `core/knowledge.py` | 知识条目: short entries the owner asked to be remembered ("记一下"), kept in one place so every Harness reads them … |
 | `core/limit_reset.py` | When a model limit resets, and what a passing server fault looks like, read off Claude Code's own output … |
+| `core/limits.py` | Shared business and tool limits: single source of truth for lengths, counts, and sizing rules |
 | `core/listen.py` | Where a local server listens (`parse_bind`: `[::]:10601`, `0.0.0.0:10601` or a bare port, meaning `[::]` |
 | `core/live_book.py` | The Bridge's copy of running tasks' traces and checkpoints, as the 本机实时通道 brings them |
 | `core/live_channel.py` | The 本机实时通道: what a task runner writes reaches the Bridge's memory as it is written, over a Unix datagram … |
@@ -555,6 +556,7 @@
 | `core/memory_words.py` | What the owner reads where a reply names a memory short code: the entry's title, never the code |
 | `core/memstore.py` | The one memory store: every entry, whatever file holds it, as one `Entry` with a short code |
 | `core/menu_choice.py` | A model menu's entries and the choices on them |
+| `core/message_ref.py` | Authoritative Feishu message ID checks and synthetic ID unwrapping |
 | `core/metrics.py` | Content-free job timings |
 | `core/migrate.py` | One-time migrations of old records, so the code that reads records needs no compat branch for them |
 | `core/model_names.py` | How model ids read: a readable name from an id, the budget a preset id ends with and where a budget ranks |

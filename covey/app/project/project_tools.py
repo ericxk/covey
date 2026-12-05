@@ -77,17 +77,18 @@ from covey.core import turn_source
 from covey.core import project_checklist as checklist
 from covey.core import project_proposals as proposals
 from covey.core.checkpoint import read_checkpoint
+from covey.core import limits
 from covey.core.jobs import checkpoint_file, find_job_record, stopped_by_owner, topic_job_records, upsert_job_record
 from covey.core.locks import resource_lock
 from covey.core.state import read_object, write_private_text
 from covey.core.store import directory_store
-from covey.core.text import ZI_RULE, cut, kept_lines, zi_count
+from covey.core.text import cut, kept_lines, zi_count
 from covey.core.topics import topic_label
 
 KINDS = ("milestone", "thread", "note")  # project_note's. Its W0-2 ``ask`` is asked with project_ask one release more (``project_note``).
 ASK_ORIGIN = "project_ask"  # A question record's and a checkpoint's ``origin``: the lead asked it with project_ask.
-ASK_MAX = 4  # Questions on one card of the lead's (core/butler_tool_specs.py PROJECT_ASK maxItems).
-OVERLONG_ROWS = 5  # The longest lines a refusal of an overlong note names (``overlong``).
+ASK_MAX = limits.ASK_MAX  # Questions on one card of the lead's (core/butler_tool_specs.py PROJECT_ASK maxItems).
+OVERLONG_ROWS = limits.OVERLONG_ROWS  # The longest lines a refusal of an overlong note names (``overlong``).
 FORGED = "〔负责人写的〕"  # Before a line of the lead's own words that starts with "[Bridge" (``unforged``).
 APPROVAL = "_approval_line"  # The verified approval line project_topic_start/send hand app/butler/butler_topics.py (never the lead's).
 NEW_KINDS = ("rule", "note")  # core/memstore.py's: a 规矩 and a 资料 of the project (``project_remember`` with a ``title``).
@@ -228,14 +229,8 @@ def text_of(args, name="text", limit=project_lead.TEXT, *, strict=False, lines=F
 
 def overlong(name, text, limit) -> str:
     """Why ``text`` (over ``limit`` 字, zi_count) is refused: by how much, how 字 are counted, and its longest lines with
-    theirs, so the lead cuts those once and copies the rest. Told only the total in characters, a lead rewrote the whole
-    and guessed again, 739 → 662 → 618, each try a turn at its thinking budget, while it believed it was at 480 (T1129)."""
-    rows = sorted(((zi_count(line), at, line) for at, line in enumerate(text.split("\n"), 1) if line.strip()),
-                  key=lambda row: (-row[0], row[1]))[:OVERLONG_ROWS]
-    longest = "；".join(f"第 {at} 行 {size} 字「{cut(line.strip(), 12)}」" for size, at, line in rows)
-    size = zi_count(text)
-    return (f"{name} 最多 {limit} 字（这次 {size} 字，至少要删 {size - limit} 字；{ZI_RULE}，换行不算）。最长的几行：{longest}。"
-            "删掉或缩短这几行，其余照抄再调一次，不用整段重写；Bridge 不替你截断。")
+    theirs, so the lead cuts those once and copies the rest."""
+    return limits.overlong_message(name, text, limit, OVERLONG_ROWS)
 
 
 def acted(env, pid, request, what, *, reuse="") -> None:
@@ -1026,8 +1021,8 @@ def remember_new(state, pid, kind, text, request):
     rules is refused (``room_refusal``), as are the gate's refusals (a state of the moment: the brief's). A new rule is a line
     on the lead's card (the job's ``lead_notes``). ValueError for what is refused (a title too long, memstore's)."""
     title = " ".join(str(request.args.get("title") or "").split())
-    if len(title) > memstore.TITLE_CHARS:
-        raise ValueError(f"title 最多 {memstore.TITLE_CHARS} 个字，这次 {len(title)} 个：写一句短的标题。")
+    if zi_count(title) > limits.MEMORY_TITLE_CHARS:
+        raise ValueError(f"title 最多 {limits.MEMORY_TITLE_CHARS} 个字，这次 {zi_count(title)} 个：写一句短的标题。")
     if kind == "rule":
         full = room_refusal(state, pid, text)
         if full:

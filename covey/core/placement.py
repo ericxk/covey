@@ -22,6 +22,7 @@ from dataclasses import dataclass
 from covey.core import agent_command, butler, projects, turn_source, web_sync
 from covey.core.jobs import job_field
 from covey.core.butler import Traits
+from covey.core.message_ref import is_feishu_message_id
 
 TOP, THREAD, CARD, NONE = "top", "thread", "card", ""
 AREA, TOPICS = "area", "topics"  # The layouts.
@@ -225,4 +226,4 @@ def marked(state_dir, job) -> bool:
     """Whether ``job`` is ``quiet`` and one of the owner's own messages, which takes the turn's reactions
     (app/butler_reactions.py): an answer's continuation has no message of the owner's, its question card says how it
     goes (app/questions/question_display.py update_continuation). Never raises."""
-    return owner_message(job).startswith("om_") and quiet(state_dir, job)
+    return is_feishu_message_id(owner_message(job), unwrap_edit=True) and quiet(state_dir, job)

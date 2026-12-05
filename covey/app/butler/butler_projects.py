@@ -18,7 +18,7 @@ from pathlib import Path
 from covey.app.butler import butler
 from covey.app.project import project_facts
 from covey.app.butler.butler_env import arg_text, reply
-from covey.core import butler_opened, project_library, project_proposals, projects, topic_first, turn_source
+from covey.core import butler_opened, limits, project_library, project_proposals, projects, topic_first, turn_source
 from covey.core.butler_opened import done
 from covey.core.jobs import find_job_record
 from covey.core.state import read_object
@@ -30,8 +30,8 @@ NO_CHAT = "还不知道用户和机器人的私聊（用户还没在私聊里发
 OFF_WORDS = "专项没有开（COVEY_PROJECTS）。"
 STATE_WORDS = {projects.ACTIVE: "在做", projects.PAUSED: "停住", projects.DONE: "做完", projects.CANCELLED: "已取消"}
 FOLDED_WORDS = "收起"  # A project paused for being idle (core/projects.py ``folded``): the state the butler hears.
-LISTED_ENDED = 3  # Projects that ended, listed after the ones that are on.
-LISTED_PAUSED = 30  # Projects stopped or folded away, listed after the ones on: the newest; folded ones pile up over months.
+LISTED_ENDED = limits.PROJECT_LIST_ENDED  # Projects that ended, listed after the ones that are on.
+LISTED_PAUSED = limits.PROJECT_LIST_PAUSED  # Projects stopped or folded away, listed after the ones on: the newest; folded ones pile up over months.
 
 
 def butler_only(env, request):

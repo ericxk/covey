@@ -10,10 +10,11 @@ import json
 import re
 from pathlib import Path
 
+from covey.core import limits
 from covey.core.state import read_object
 
 KEY = "criteria"
-MAX_ITEMS = 4
+MAX_ITEMS = limits.CRITERIA_MAX
 ITEM_CHARS = 80
 MET, UNMET, UNCHECKED = "满足", "没满足", "没查"
 STATES = (MET, UNMET, UNCHECKED)

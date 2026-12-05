@@ -27,7 +27,7 @@ import secrets
 import time
 from pathlib import Path
 
-from covey.core import revisit_checks as checks
+from covey.core import limits, revisit_checks as checks
 from covey.core.locks import resource_lock
 from covey.core.process_env import env_flag
 from covey.core.quiet_hours import ZONE
@@ -37,8 +37,8 @@ SWITCH = "COVEY_SCHEDULES"
 FOLDER = "schedules"
 EVERY = ("day", "workday", "week", "hours")
 CHECK = "check"  # The rule of a schedule whose time is its check's (core/revisit_checks.py), with the switch on.
-HOURS_MAX = 12
-TITLE_CHARS, PROMPT_CHARS, COUNT = 20, 2000, 30
+HOURS_MAX = limits.SCHEDULE_HOURS_MAX
+TITLE_CHARS, PROMPT_CHARS, COUNT = limits.SCHEDULE_TITLE_CHARS, limits.SCHEDULE_PROMPT_CHARS, limits.SCHEDULE_COUNT
 RUNS_KEPT = 20
 FIRED, SKIPPED, FAILED = "fired", "skipped", "failed"
 BUTLER = "butler"

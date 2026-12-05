@@ -43,6 +43,7 @@ from covey.app.launch import repo_peers
 from covey.app.project import dispatch_cards
 from covey.app.memory import memory_picks
 from covey.app.butler.forks import FINISHED, fork_token
+from covey.core import limits
 from covey.app.harnesses import chat_records
 from covey.app.butler.butler_env import arg_text, reply
 from covey.app.butler.butler_model_choice import resolve
@@ -658,8 +659,8 @@ def device_refusal(workspace, value) -> str:
                                  retired=devices.START_RETIRED.split("；", 1)[0])
 
 
-REPOS_MAX = 10
-REPO_NAME_CHARS = 64
+REPOS_MAX = limits.REPOS_MAX
+REPO_NAME_CHARS = limits.REPO_NAME_CHARS
 REPO_MODES = ("read", "write")
 NO_WRITE = {"frozen": "已冻结", "readonly": "只读"}  # core/repomap.py STATUSES a topic may not write to.
 
@@ -783,7 +784,9 @@ def topic_start(env, request):
     if not chat:
         return reply(False, NO_CHAT)
     args = request.args
-    title, prompt, why = arg_text(args.get("title"), 40), arg_text(args.get("prompt")), arg_text(args.get("why"), 200)
+    title = arg_text(args.get("title"), limits.TOPIC_TITLE_CHARS)
+    prompt = arg_text(args.get("prompt"))
+    why = arg_text(args.get("why"), limits.TOPIC_WHY_CHARS)
     if not title or not prompt:
         return reply(False, "title 和 prompt 都不能为空。")
     if butler_handoff.choice_error(args.get("attachments")):
@@ -1126,7 +1129,7 @@ def topic_send(env, request):
     chat = env.chat()
     if not chat:
         return reply(False, NO_CHAT)
-    text, note = arg_text(request.args.get("text")), arg_text(request.args.get("note"), 100)
+    text, note = arg_text(request.args.get("text")), arg_text(request.args.get("note"), limits.SEND_NOTE_CHARS)
     if not text:
         return reply(False, "text 不能为空：写这次交给它的事。")
     if butler_handoff.choice_error(request.args.get("attachments")):
@@ -1155,7 +1158,7 @@ def topic_send(env, request):
     changed = set_criteria(env, ctx, request.args.get("criteria"))
     if changed is not None:
         data["criteria"] = changed
-    title = arg_text(request.args.get("title"), 20) or topic_title(Path(env.state_dir), ctx.topic_id)
+    title = arg_text(request.args.get("title"), limits.TOPIC_DISPATCH_TITLE_CHARS) or topic_title(Path(env.state_dir), ctx.topic_id)
     owner, items = handed(env, request, ctx)
     # Words handed to a topic are its words' sender's (the butler's, a lead's: WAVE12 C1), as a supplement or a next turn.
     data["handed"] = handed_summary(owner, items)
@@ -1305,7 +1308,7 @@ def topic_fork(env, request):
     chat = env.chat()
     if not chat:
         return reply(False, NO_CHAT)
-    title, prompt = arg_text(request.args.get("title"), 40), arg_text(request.args.get("prompt"))
+    title, prompt = arg_text(request.args.get("title"), limits.TOPIC_TITLE_CHARS), arg_text(request.args.get("prompt"))
     if not title or not prompt:
         return reply(False, "title 和 prompt 都不能为空。")
     if butler_handoff.choice_error(request.args.get("attachments")):

@@ -31,15 +31,15 @@ from pathlib import Path
 from covey.app.butler.butler_env import reply
 from covey.app.butler.butler_tools import label, title, when
 from covey.core.board_read import job_number
-from covey.core import butler, butler_tracks, collab, projects
+from covey.core import butler, butler_tracks, collab, limits, projects
 from covey.core.checkpoint import read_checkpoint
 from covey.core.jobs import jobs_dir
 from covey.core.store import directory_store
 from covey.core.statuses import ENDED
 from covey.core.text import stamp
 
-LIMIT, MAX_LIMIT = 10, 30  # Turns shown.
-MAX_CLUES = 5
+LIMIT, MAX_LIMIT = limits.TOPICS_SEARCH_DEFAULT, limits.TOPICS_SEARCH_MAX  # Turns shown.
+MAX_CLUES = limits.TOPICS_SEARCH_CLUES_MAX
 SNIPPET = 70  # Characters each side of a match.
 TITLE_CHARS = 30
 PREFIX = 8  # A token written shortened: at least its first 8 characters, then "…" or "...".

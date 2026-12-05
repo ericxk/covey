@@ -42,7 +42,7 @@ import secrets
 import time
 from dataclasses import dataclass, field
 
-from covey.core import memory_usage, memstore
+from covey.core import limits, memory_usage, memstore
 
 TYPES = memstore.REVIEW_TYPES  # learn, conflict, migrate, path, env, archive
 ENV_DONE = "已写进主目录 AGENTS.md"  # Why the entry an accepted AGENTS.md 建议 came from was voided.
@@ -66,7 +66,7 @@ class ReviewItem:
 
 EXPIRE_DAYS = memstore.REVIEW_DAYS  # An open item older than this is ``expired`` (kept, never deleted).
 # A scope's rules past either number are over the cap: (entries, characters).
-RULE_CAPS = {"global": (15, 1200), "project": (10, 1000), "topic": (5, 400)}
+RULE_CAPS = dict(limits.MEMORY_RULE_CAPS)
 ACTIONS = ("accept", "reject", "keep_left", "keep_right", "keep_both")
 # Never by accept_all, only one at a time: an AGENTS.md 建议 is written once previewed; a 收起建议 puts away lines of the owner's
 # (one 一键全采 must not put away his rules on the small model's word, T1039).

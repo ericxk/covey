@@ -27,6 +27,7 @@ from pathlib import Path
 
 from covey.core import env as cenv, file_cache
 from covey.core.process_env import env_flag
+from covey.core import limits
 from covey.core.locks import resource_lock
 from covey.core import state as cstate
 from covey.core.state import keyed_json_path, read_object, write_json
@@ -63,7 +64,7 @@ LOOP_WINDOW = 10 * 60
 MAX_ACTIVE = 50
 DONE_SHOWN = 14 * 86400  # A finished project stays in the butler's snapshot this long: the owner's words for it still reach its lead.
 
-NAME_CHARS = 60
+NAME_CHARS = limits.PROJECT_NAME_CHARS
 GOAL_CHARS = 2000
 ID_RE = re.compile(r"[0-9a-z]{6,32}")
 TOPIC_RE = re.compile(r"[0-9a-f]{16,128}")

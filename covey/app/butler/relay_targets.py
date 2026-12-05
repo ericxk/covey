@@ -19,6 +19,7 @@ from covey.core.jobs import find_job_record, job_field, job_key, topic_job_recor
 from covey.core.state import read_object
 from covey.core.statuses import retry_queued
 from covey.core.store import directory_store
+from covey.core.message_ref import is_feishu_message_id
 from covey.core.topics import load_topic, topic_label, topic_origin
 
 PREFIX = "main-"  # A butler tool's synthetic message id (app/butler/butler_topics.py).
@@ -58,7 +59,7 @@ def _quote_of(state_dir, record) -> str:
     if quote:
         return quote
     kept = str(record.get("message_id") or "")
-    return kept if kept.startswith("om_") else ""
+    return kept if is_feishu_message_id(kept) else ""
 
 
 def _opened(state_dir, message_id, job_id, topic_id):
@@ -104,9 +105,9 @@ def _owner_message(job) -> str:
     """The Feishu message the job record ``job`` answers: its reply_to_message_id, else its own message id; '' for
     neither an ``om_`` one."""
     reply_to = str(job.get("reply_to_message_id") or "")
-    if not reply_to.startswith("om_"):
+    if not is_feishu_message_id(reply_to):
         reply_to = str(job.get("message_id") or "")
-    return reply_to if reply_to.startswith("om_") else ""
+    return reply_to if is_feishu_message_id(reply_to) else ""
 
 
 def butler_job_owner_message(state_dir, butler_job_key) -> str:
@@ -131,7 +132,7 @@ def said_message(state_dir, butler_job_key, message=None) -> str:
         parts = butler_handoff.asked(state_dir, butler_job_key).parts
         if number <= len(parts):
             mid = parts[number - 1].id
-            return mid if mid.startswith("om_") else ""
+            return mid if is_feishu_message_id(mid) else ""
     return butler_job_owner_message(state_dir, butler_job_key)
 
 
@@ -178,19 +179,15 @@ def relay_quote(state_dir, butler_job_key) -> str:
     what it hands out comes back quoting that message, W2-C)."""
     for _, record in _handed_up(state_dir, butler_job_key):
         card = str(record.get("card_message_id") or "")
-        if card.startswith("om_"):
+        if is_feishu_message_id(card):
             return card
-        owner = _owner_message(record) or _started_by(record)
+        owner = _owner_message(record)
+        if not owner and projects.wake_turn(record):
+            origin_mid = turn_source.origin(record).get("message_id", "")
+            owner = origin_mid if is_feishu_message_id(origin_mid) else ""
         if owner:
             return owner
     return ""
-
-
-def _started_by(job) -> str:
-    """The owner's Feishu message a lead's wake-up ``job`` carries in its source (app/project/project_loop.py started_by), '' for
-    none."""
-    found = turn_source.origin(job).get("message_id", "") if projects.wake_turn(job) else ""
-    return found if found.startswith("om_") else ""
 
 
 def _asker(state_dir, key):
@@ -230,7 +227,7 @@ def web_root(state_dir, topic_id, chat=""):
         return None
     origin = data.get("origin") if isinstance(data, dict) else None
     root = str(data.get("root_id") or "") if isinstance(data, dict) else ""
-    if not isinstance(origin, dict) or origin.get("kind") != "web" or not root.startswith("om_"):
+    if not isinstance(origin, dict) or origin.get("kind") != "web" or not is_feishu_message_id(root):
         return None
     opened_in = str(data.get("chat_id") or "")
     if chat and opened_in != str(chat):
@@ -351,7 +348,7 @@ def _lead_handed(state_dir, job, topic_id, chat, *, outcome=""):
         # 找负责人 form (``talk-…``) or into a wake-up as a supplement. A lead's turn has no task card of its own, so the
         # lead's answer to him (the "出结果直接发到这里" it gave) is where the result comes back.
         answer = str(lead_job.get("answer_message_id") or "")
-        reply_to = answer if answer.startswith("om_") else ""
+        reply_to = answer if is_feishu_message_id(answer) else ""
     if not reply_to:
         # The lead has not answered yet, or a wake-up's turn stopped: the project's card when available.
         project_ref = projects.topic_project(state_dir, lead_topic)
@@ -460,6 +457,6 @@ def turn_card(state_dir, job, outcome) -> str:
         rows = directory_store(Path(state_dir) / "questions").query(job_id=job_field(job, "job_id"),
                                                                     topic_id=job_field(job, "topic_id"))
         for _, row in sorted(rows, key=lambda pair: pair[1].get("created_at") or 0, reverse=True):
-            if str(row.get("question_message_id") or "").startswith("om_"):
+            if is_feishu_message_id(row.get("question_message_id")):
                 return str(row["question_message_id"])
     return str(job_field(job, "card_message_id") or "")

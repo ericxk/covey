@@ -38,6 +38,7 @@ from covey.core import failure
 from covey.core.jobs import find_job_record, job_field, job_key, topic_job_records
 from covey.core.state import read_object, write_json
 from covey.core.store import directory_store
+from covey.core.message_ref import is_feishu_message_id
 from covey.core.topics import topic_file, topic_label
 
 # RELAY (cards/topic_actions.py): the mark in a stopped relay's button value: its click redraws the relay's card.
@@ -192,7 +193,7 @@ def settle(state_dir, messenger, profile, key, record, *, note="", clicked=None)
     built = copy.deepcopy(saved.get("card")) if isinstance(saved.get("card"), dict) else None
     message = str(saved.get("message_id") or "")
     element = area(state_dir, record, saved)
-    if built is None or not message.startswith("om_") or element is None or not replace_element(built, AREA_ID, element):
+    if built is None or not is_feishu_message_id(message) or element is None or not replace_element(built, AREA_ID, element):
         return False
     label = topic_label(Path(state_dir), str(record.get("topic_id") or "")) or "话题"
     replace_element(built, NOTE_ID, stop_note(label, note if element.get("tag") == "column_set" else ""))

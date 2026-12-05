@@ -73,6 +73,7 @@ from covey.core import timing
 from covey.core.metrics import mark
 from covey.core.model_settings import ModelSettings
 from covey.core.history_storage import append_history
+from covey.core.message_ref import is_feishu_message_id
 from covey.core.topics import context_for_topic, has_topic_message, remember_topic_message
 from covey.feishu.media import enrich_incoming_event
 from covey.feishu.messenger import Messenger, Voice
@@ -218,7 +219,7 @@ class BridgeApp:
             reply_ctx = (dataclasses.replace(target, reply_to_message_id="")
                          if placement.aside(target.state_dir, job)
                          and (placement.cardless(target.state_dir, job)
-                              or not str(getattr(job, "card_message_id", "") or "").startswith("om_"))
+                              or not is_feishu_message_id(getattr(job, "card_message_id", "")))
                          else target)
             self.messenger.reply(reply_ctx, job.chat_id, message,
                                  self.key("unexpected", job.message_id), voice=self.voice)

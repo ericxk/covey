@@ -37,22 +37,22 @@ import hashlib
 import re
 import time
 
-from covey.core import collab
+from covey.core import collab, limits
 
 FIELD = "checklist"
 OPEN, DONE, BLOCKED, DROPPED = "open", "done", "blocked", "dropped"
 STATES = (OPEN, DONE, BLOCKED, DROPPED)
 MET = frozenset({DONE, DROPPED})  # What project_finish lets through; ``dropped`` only because the owner let it go.
 STATE_WORDS = {OPEN: "没满足", DONE: "满足", BLOCKED: "卡住", DROPPED: "不做了"}
-MAX_ITEMS = 20  # Items not met (open, blocked) at once (W2-C: the met ones do not count against it).
-MAX_TOTAL = 100  # Items in all, met or not: the record does not grow without end.
-TEXT = 200  # Characters of a criterion, an evidence, a gap.
-HOW = 120  # Characters of how a gap was dealt with.
-NEEDS = 6  # Items one item may wait on.
-CLOSED_KEPT = 100  # Closed gaps the record remembers.
-TITLE = 24  # Characters of a short title the record keeps.
-SHORT = 14  # Characters a short title is to keep to (the owner's word, T1003): the lead is told to cut a longer one.
-TOPICS = 6  # Topics besides ``topic`` that took part in one item.
+MAX_ITEMS = limits.CHECKLIST_OPEN_MAX  # Items not met (open, blocked) at once (W2-C: the met ones do not count against it).
+MAX_TOTAL = limits.CHECKLIST_TOTAL_MAX  # Items in all, met or not: the record does not grow without end.
+TEXT = limits.CHECKLIST_TEXT_CHARS  # Characters of a criterion, an evidence, a gap.
+HOW = limits.CHECKLIST_HOW_CHARS  # Characters of how a gap was dealt with.
+NEEDS = limits.CHECKLIST_NEEDS_MAX  # Items one item may wait on.
+CLOSED_KEPT = limits.CHECKLIST_CLOSED_KEPT  # Closed gaps the record remembers.
+TITLE = limits.CHECKLIST_TITLE_CHARS  # Characters of a short title the record keeps.
+SHORT = limits.CHECKLIST_SHORT_TITLE_CHARS  # Characters a short title is to keep to: the lead is told to cut a longer one.
+TOPICS = limits.CHECKLIST_TOPICS_MAX  # Topics besides ``topic`` that took part in one item.
 OWNER = "owner"
 WAITING_ON = (OWNER, "")  # What ``waiting_on`` may be: the owner does the next step, or not (None: the lead never said).
 # What the lead may write for it: ``none`` is kept as "" (the web page and older releases read that), and "" itself as

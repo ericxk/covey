@@ -68,6 +68,7 @@ from covey.core.jobs import find_job_record, job_field, job_key, owner_stopped
 from covey.core.state import read_object
 from covey.core.store import directory_store
 from covey.core.topics import route_message, topic_title
+from covey.core.message_ref import is_feishu_message_id
 from covey.core.trace import stage_notes, with_stage_notes
 
 STOPPED_STATUSES = frozenset({"failed", "cancelled"})
@@ -303,7 +304,7 @@ def after_runner(gateway, job, ctx) -> None:
         key = job_key(str(job_field(job, "message_id")), job_field(job, "job_id"))
         areas = areas_of(state, key)
         card = str((find_job_record(state, key) or {}).get("card_message_id") or "")
-        if len(areas) == 1 and card.startswith("om_"):
+        if len(areas) == 1 and is_feishu_message_id(card):
             # Still the butler's message, so a relay quoting it stays at the top level; quoting it goes to
             # the topic.
             route_message(state, str(job_field(job, "chat_id")), card, next(iter(areas)),

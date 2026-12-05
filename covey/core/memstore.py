@@ -36,10 +36,11 @@ import time
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 
-from covey.core import file_cache, knowledge, memory_rev, principles, project_memory, projects, turn_source
+from covey.core import file_cache, knowledge, limits, memory_rev, principles, project_memory, projects, turn_source
 from covey.core.locks import shared_file_lock
 from covey.core.state import epoch_seconds, read_json, read_object, write_json, write_private_text
 from covey.core.state import read_for_write as state_read_for_write
+from covey.core.text import zi_count
 
 KINDS = ("rule", "decision", "note")
 SCOPES = ("global", "project", "topic")
@@ -48,9 +49,9 @@ GONE = ("archived", "void")  # An entry no longer in force that is not a decisio
 SAID = ("owner", "summary")  # 你定的 (the owner's words or confirmed by him) / 别人总结的.
 BY = ("owner", "lead", "butler", "learn", "import", "bridge", "web")
 
-TITLE_CHARS = 40
-TEXT_CHARS = 200  # A rule's and a note's.
-DECISION_CHARS = 600  # A decision's: the question and the answer as given.
+TITLE_CHARS = limits.MEMORY_TITLE_CHARS
+TEXT_CHARS = limits.MEMORY_TEXT_CHARS  # A rule's and a note's.
+DECISION_CHARS = limits.MEMORY_DECISION_CHARS  # A decision's: the question and the answer as given.
 
 CODE_LETTERS = {"rule": "R", "decision": "D", "note": "N"}
 CODE_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"  # Crockford base32: no I, L, O, U.
@@ -252,9 +253,10 @@ def touch_rev(state_dir, now: float | None = None) -> None:
 
 
 def clean(text, limit=None) -> str:
-    """One line: whitespace runs, newlines too, become one space; cut to ``limit``."""
-    text = " ".join(str(text or "").split())
-    return text[:limit] if limit else text
+    """One line: whitespace runs, newlines too, become one space; cut to ``limit`` zi when given."""
+    if limit:
+        return limits.cut_zi(text, limit)
+    return " ".join(str(text or "").split())
 
 
 def limit_of(kind: str) -> int:
@@ -835,12 +837,12 @@ def _check(kind, scope, owner_key, title, text, why, said, by, status):
     text, title, why = clean(text), clean(title), clean(why)
     if not text:
         raise ValueError("正文是空的")
-    if len(text) > limit_of(kind):
-        raise ValueError(f"一条最多 {limit_of(kind)} 字，这条 {len(text)} 字")
-    if len(title) > TITLE_CHARS:
+    if zi_count(text) > limit_of(kind):
+        raise ValueError(f"一条最多 {limit_of(kind)} 字，这条 {zi_count(text)} 字")
+    if zi_count(title) > TITLE_CHARS:
         raise ValueError(f"标题最多 {TITLE_CHARS} 字")
-    if len(why) > TEXT_CHARS:
-        raise ValueError(f"原因最多 {TEXT_CHARS} 字")
+    if zi_count(why) > limits.MEMORY_WHY_CHARS:
+        raise ValueError(f"原因最多 {limits.MEMORY_WHY_CHARS} 字")
     return text, title or auto_title(text, kind), why
 
 
@@ -1098,7 +1100,7 @@ def change(state_dir, key: str, *, action: str = "edit", base: str = "", who: st
         fields["text"] = clean(fields["text"])
         if not fields["text"]:
             raise ValueError("正文是空的")
-        if len(fields["text"]) > limit_of(fields.get("kind") or entry.kind):
+        if zi_count(fields["text"]) > limit_of(fields.get("kind") or entry.kind):
             raise ValueError(f"一条最多 {limit_of(fields.get('kind') or entry.kind)} 字")
     if fields.get("title") is not None:
         fields["title"] = clean(fields["title"], TITLE_CHARS) or auto_title(fields.get("text") or entry.text)

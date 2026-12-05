@@ -163,7 +163,9 @@ class WriteTest(Case):
         self.assertEqual({row["action"] for row in memstore.log_read(self.state)}, {"add"})
         self.assertIn(t.ref, {e.ref for e in memstore.entries(self.state)})
         with self.assertRaises(ValueError):
-            memstore.add(self.state, kind="rule", scope="global", text="x" * 201)
+            memstore.add(self.state, kind="rule", scope="global", text="字" * 201)
+        with self.assertRaises(ValueError):
+            memstore.add(self.state, kind="rule", scope="global", text="x" * 401)
         with self.assertRaises(ValueError):
             memstore.add(self.state, kind="decision", scope="global", text="走 add_decision")
         with self.assertRaises(ValueError):

@@ -31,6 +31,7 @@ import time
 from covey.core import butler_tracks, placement
 from covey.core.butler import traits
 from covey.core.jobs import job_field
+from covey.core.message_ref import is_feishu_message_id
 from covey.core.topics import message_topic, proxy_topic
 
 ON_IT, DONE, GOT, FAILED = "OnIt", "DONE", "Get", "CrossMark"
@@ -93,7 +94,7 @@ def owner_quiet(state_dir, chat, message) -> bool:
     ``placement.marked`` says of a job), from the topic its alias names. Never raises."""
     try:
         topic = message_topic(state_dir, chat, message)
-        return message.startswith("om_") and bool(topic) and placement.plan(
+        return is_feishu_message_id(message) and bool(topic) and placement.plan(
             state_dir, {"topic_id": topic, "chat_id": chat}).row.quiet
     except Exception:  # noqa: BLE001 - no reaction
         return False
@@ -191,7 +192,7 @@ def top_message(ctx, event) -> str:
     try:
         message = str(event.get("message_id") or event.get("id") or "")
         root = str(getattr(ctx, "reply_to_message_id", "") or "")
-        if not message.startswith("om_") or not root or root == message:
+        if not is_feishu_message_id(message) or not root or root == message:
             return ""
         if str(event.get("thread_id") or "") and str(event.get("root_id") or "") in ("", root):
             return ""  # In the topic's own thread: its cards are there.
@@ -208,7 +209,7 @@ def top_of(job) -> str:
         top = str(job_field(job, "top_message") or "")
     except Exception:  # noqa: BLE001 - none
         return ""
-    return top if top.startswith("om_") else ""
+    return top if is_feishu_message_id(top) else ""
 
 
 def steered_top(record) -> str:

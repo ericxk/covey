@@ -30,7 +30,7 @@ from pathlib import Path
 from covey.app.memory import memory_proof
 from covey.app.butler.butler_env import reply
 from covey.app.butler.butler_tools import workspace_spaces
-from covey.core import knowledge, memory_gate, memstore, projects
+from covey.core import knowledge, limits, memory_gate, memstore, projects
 from covey.core.jobs import job_path, read_job_record
 from covey.core.process import stop_group
 from covey.core.state import read_object
@@ -325,7 +325,9 @@ def memory_revise(env, args, request=None):
 KIND_WORDS = {"rule": "规矩", "decision": "决定", "note": "资料"}
 SEARCH_STATUS = ("active", "done", "archived")
 STATE_WORDS = {"done": "（已办）", "archived": "（已收起）"}
-SEARCH_LIMIT, SEARCH_MAX, SEARCH_TEXT = 8, 20, 120
+SEARCH_LIMIT = limits.MEMORY_SEARCH_DEFAULT
+SEARCH_MAX = limits.MEMORY_SEARCH_MAX
+SEARCH_TEXT = limits.MEMORY_SEARCH_TEXT_CHARS
 
 
 LEAD_ELSEWHERE = "负责人只能查本专项的记忆（本专项和它的话题的）：{what}不是这个专项的，这次没有查。"
