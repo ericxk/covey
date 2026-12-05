@@ -503,31 +503,34 @@ export const Composer: React.FC<{
             {area}
           </div>
           <div className="mcomp-bar" data-testid="mobile-composer-bar">
-            <button type="button" className="pl" onClick={() => pick.current?.click()} disabled={!!noFiles} aria-label="添加图片或文件" title={noFiles || '添加图片或文件'} style={{ border: 0 }}>
-              <Plus />
-            </button>
-            {config ? <div className="mcfg">{config}</div> : null}
-            {/* 轻量和富文本两种输入框（T1081）：手机默认轻量（原生文本框，打字不卡），点这里换成边写边渲染，记在本机 */}
-            {source ? null : (
-              <button type="button" className={`pl cp-mode${mode === 'rich' ? ' on' : ''}`} onClick={() => { setRichPref(mode !== 'rich'); window.requestAnimationFrame(focus); }}
-                aria-pressed={mode === 'rich'} aria-label={mode === 'rich' ? '换成轻量输入' : '换成富文本输入'} title={mode === 'rich' ? '换成轻量输入（原生文本框）' : '换成富文本输入（边写边渲染）'} style={{ border: 0 }}>
-                <Type />
+            <div className="cp-left">
+              <button type="button" className="pl" onClick={() => pick.current?.click()} disabled={!!noFiles} aria-label="添加图片或文件" title={noFiles || '添加图片或文件'} style={{ border: 0 }}>
+                <Plus />
               </button>
-            )}
-            <span className="sp" />
-            {onStop ? (
-              <button type="button" className="stopb" onClick={onStop} disabled={stopping} aria-label={stopping ? '正在停' : '停止'}>
-                <Square /> {stopping ? STOPPING_WORD : '停止'}
+              {config ? <div className="mcfg">{config}</div> : null}
+              {/* 轻量和富文本两种输入框：手机默认轻量（原生文本框，打字不卡），点这里换成边写边渲染，记在本机 */}
+              {source ? null : (
+                <button type="button" className={`pl cp-mode${mode === 'rich' ? ' on' : ''}`} onClick={() => { setRichPref(mode !== 'rich'); window.requestAnimationFrame(focus); }}
+                  aria-pressed={mode === 'rich'} aria-label={mode === 'rich' ? '换成轻量输入' : '换成富文本输入'} title={mode === 'rich' ? '换成轻量输入（原生文本框）' : '换成富文本输入（边写边渲染）'} style={{ border: 0 }}>
+                  <Type />
+                </button>
+              )}
+            </div>
+            <div className="cp-right">
+              {onStop ? (
+                <button type="button" className="stopb" onClick={onStop} disabled={stopping} aria-label={stopping ? '正在停' : '停止'}>
+                  <Square /> {stopping ? STOPPING_WORD : '停止'}
+                </button>
+              ) : null}
+              {showQueueBtn ? (
+                <button type="button" className="cp-qbtn m" onClick={() => submit('queue')} disabled={!sendable} aria-label="排到下一轮" title={route?.blocked || '排到下一轮执行'} data-testid="composer-queue-send">
+                  <ListEnd aria-hidden="true" /> 排队
+                </button>
+              ) : null}
+              <button type="button" className="send" onClick={() => submit('steer')} disabled={!sendable} aria-label={sendLabel} title={route?.blocked || route?.title || (showQueueBtn ? '补充到当前轮' : sendLabel)} style={{ border: 0 }}>
+                <ArrowUp />
               </button>
-            ) : null}
-            {showQueueBtn ? (
-              <button type="button" className="cp-qbtn m" onClick={() => submit('queue')} disabled={!sendable} aria-label="排到下一轮" title={route?.blocked || '排到下一轮执行'} data-testid="composer-queue-send">
-                <ListEnd aria-hidden="true" /> 排队
-              </button>
-            ) : null}
-            <button type="button" className="send" onClick={() => submit('steer')} disabled={!sendable} aria-label={sendLabel} title={route?.blocked || route?.title || (showQueueBtn ? '补充到当前轮' : sendLabel)} style={{ border: 0 }}>
-              <ArrowUp />
-            </button>
+            </div>
           </div>
         </div>
       </div>
@@ -544,27 +547,30 @@ export const Composer: React.FC<{
         {chips}
         {area}
         <div className="bar">
-          {plus}
-          {route?.chip && !fresh ? <span className="cp-chip">{route.chip}</span> : null}
-          {config ?? <span className="t3" style={{ fontSize: 12 }}>{extra}</span>}
-          {config && extra ? <span className="t3 cp-extra" style={{ fontSize: 12 }}>{extra}</span> : null}
-          <span className="sp" />
-          {tools}
-          {onStop ? (
-            <button type="button" className="stopb" onClick={onStop} disabled={stopping} aria-label={stopping ? '正在停' : undefined}>
-              <Square /> {stopping ? STOPPING_WORD : '停止'}
+          <div className="cp-left">
+            {plus}
+            {route?.chip && !fresh ? <span className="cp-chip">{route.chip}</span> : null}
+            {config ?? (extra ? <span className="t3 cp-extra-solo" style={{ fontSize: 12 }}>{extra}</span> : null)}
+            {config && extra ? <span className="t3 cp-extra" style={{ fontSize: 12 }}>{extra}</span> : null}
+          </div>
+          <div className="cp-right">
+            {tools}
+            {onStop ? (
+              <button type="button" className="stopb" onClick={onStop} disabled={stopping} aria-label={stopping ? '正在停' : undefined}>
+                <Square /> {stopping ? STOPPING_WORD : '停止'}
+              </button>
+            ) : null}
+            {showQueueBtn ? (
+              <button type="button" className="cp-qbtn" onClick={() => submit('queue')} disabled={!sendable} aria-label="排到下一轮" title={route?.blocked || `排到下一轮执行（${QUEUE_KEY}）`} data-testid="composer-queue-send">
+                <ListEnd aria-hidden="true" />
+                <span>排队</span>
+                {sendOnEnter ? <kbd className="cp-qkbd">{queueShortKey}</kbd> : null}
+              </button>
+            ) : null}
+            <button type="button" className="send" onClick={() => submit('steer')} disabled={!sendable} aria-label={sendLabel} title={route?.blocked || `${route?.title ? `${route.title}：` : ''}${showQueueBtn ? '补充到当前轮' : sendLabel}${sendOnEnter ? `（${SEND_KEY}）` : ''}`} style={{ border: 0 }}>
+              <ArrowUp />
             </button>
-          ) : null}
-          {showQueueBtn ? (
-            <button type="button" className="cp-qbtn" onClick={() => submit('queue')} disabled={!sendable} aria-label="排到下一轮" title={route?.blocked || `排到下一轮执行（${QUEUE_KEY}）`} data-testid="composer-queue-send">
-              <ListEnd aria-hidden="true" />
-              <span>排队</span>
-              {sendOnEnter ? <kbd className="cp-qkbd">{queueShortKey}</kbd> : null}
-            </button>
-          ) : null}
-          <button type="button" className="send" onClick={() => submit('steer')} disabled={!sendable} aria-label={sendLabel} title={route?.blocked || `${route?.title ? `${route.title}：` : ''}${showQueueBtn ? '补充到当前轮' : sendLabel}${sendOnEnter ? `（${SEND_KEY}）` : ''}`} style={{ border: 0 }}>
-            <ArrowUp />
-          </button>
+          </div>
         </div>
         {drag ? <div className="cp-drop">松开就加进附件</div> : null}
       </div>

@@ -12,7 +12,10 @@
 .cv .mcomp.drag .in{outline:2px dashed color-mix(in srgb,var(--a1) 70%,transparent)}
 .cv .cp-drop{position:absolute;inset:0;border-radius:14px;display:grid;place-items:center;background:color-mix(in srgb,var(--s1) 82%,transparent);color:var(--t1);font-size:13px;pointer-events:none}
 
-.cv .composer .bar{min-width:0}
+/* 底栏左右分栏：右侧操作区永不收缩换行，左侧信息区按空间优先级省略 */
+.cv .composer .bar{min-width:0;justify-content:space-between;container-type:inline-size;container-name:composer-bar}
+.cv .composer .bar .cp-left{display:flex;align-items:center;gap:6px;flex:1 1 0;min-width:0}
+.cv .composer .bar .cp-right{display:flex;align-items:center;gap:6px;flex:none}
 .cv .cp-ic{width:28px;height:28px;flex:none;display:grid;place-items:center;border-radius:8px;border:0;background:transparent;color:var(--t2);cursor:pointer}
 .cv .cp-ic svg{width:16px;height:16px}
 .cv .cp-ic:hover:not(:disabled){background:var(--s3);color:var(--t1)}
@@ -20,6 +23,8 @@
 .cv .cp-ic:disabled{opacity:.4;cursor:not-allowed}
 .cv .mcomp .pl:disabled{opacity:.4}
 .cv .cp-extra{flex:none;white-space:nowrap}
+.cv .cp-extra-solo{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.cv .cp-chip:empty{display:none}
 /* 上下文用量（T753）：字前面一条 32px 的细条，过八成变橙（快满了，下一轮可能先压缩） */
 .cv .cp-ctx{display:inline-flex;align-items:center;gap:6px}
 .cv .cp-ctxbar{width:32px;height:4px;border-radius:2px;background:rgba(255,255,255,.16);overflow:hidden;flex:none}
@@ -99,13 +104,13 @@
 .cv .um-file svg{width:12px;height:12px}
 
 /* 配置栏：点开换配置。面板浮在输入框上面，和输入框一样宽 */
-.cv .cfg{min-width:0;display:inline-flex}
-.cv .cfg-ro{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.cv .cfg{flex:0 1 auto;min-width:0;display:inline-flex}
+.cv .cfg-ro{flex:0 1 auto;min-width:0;max-width:100%;display:inline-flex;align-items:center;overflow:hidden;white-space:nowrap}
 .cv .cfg-btn{display:inline-flex;align-items:center;gap:4px;min-width:0;max-width:100%;padding:4px 8px;border-radius:8px;border:1px solid transparent;background:transparent;color:var(--t3);font-size:12px;cursor:pointer}
 .cv .cfg-btn:hover,.cv .cfg-btn.on{border-color:var(--line2);background:var(--s2);color:var(--t1)}
 .cv .cfg-btn svg{width:14px;height:14px;flex:none}
-.cv .cfg-tx{display:flex;min-width:0;overflow:hidden;white-space:nowrap}
-/* 放不下时先截前一段（主目录 x / 仓库 a、b），Harness 和模型名那段留全；只有它自己都放不下才截它（T1156） */
+.cv .cfg-tx{display:flex;flex:0 1 auto;min-width:0;overflow:hidden;white-space:nowrap}
+/* 放不下时先截前一段（主目录 x / 仓库 a、b），Harness 和模型名那段留全；只有它自己都放不下才截它 */
 .cv .cfg-where{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis}
 .cv .cfg-eng{flex:0 0 auto;max-width:100%;overflow:hidden;text-overflow:ellipsis}
 .cv .cfg-pop{position:absolute;left:0;right:0;bottom:calc(100% + 8px);z-index:30;max-height:min(70vh,620px);overflow-y:auto;border-radius:12px;border:1px solid var(--line2);background:var(--s1);box-shadow:0 18px 48px -12px rgba(0,0,0,.55);padding:10px 12px 0}
@@ -172,9 +177,25 @@
 .cv .cp-qbtn svg{width:13px;height:13px;flex:none;opacity:.85}
 .cv .cp-qbtn:hover:not(:disabled){background:var(--s3);color:var(--t1);border-color:color-mix(in srgb,var(--a1) 45%,var(--line2))}
 .cv .cp-qbtn:disabled{opacity:.42;cursor:not-allowed}
-.cv .cp-qkbd{font-family:var(--mono,monospace);font-size:11px;line-height:1;padding:2px 4px;border-radius:4px;background:var(--s2);color:var(--t3);border:1px solid var(--line)}
+.cv .cp-qkbd{flex:none;font-family:var(--mono,monospace);font-size:11px;line-height:1;padding:2px 4px;border-radius:4px;background:var(--s2);color:var(--t3);border:1px solid var(--line)}
 .cv .cp-qbtn:hover:not(:disabled) .cp-qkbd{color:var(--t2)}
-.cv .cp-qbtn.m{height:36px;padding:0 12px;border-radius:999px;font-size:13px}
+.cv .cp-qbtn.m{height:36px;padding:0 10px;gap:4px;border-radius:999px;font-size:13px}
+/* 桌面运行中底栏渐进降级：优先保住右侧操作按钮与模型名，空间不足时依次收起次要提示 */
+.cv .composer .bar:has(.cp-chip .rc) .cfg-busy-note{display:none}
+.cv .composer .bar:has(.stopb):has(.cp-qbtn) .cfg-where{display:none}
+@container composer-bar (max-width:720px){
+  .cv .composer .bar .cfg-busy-note{display:none}
+}
+@container composer-bar (max-width:660px){
+  .cv .composer .bar .cp-qkbd{display:none}
+  .cv .composer .bar .cp-ctxbar{display:none}
+}
+@container composer-bar (max-width:560px){
+  .cv .composer .bar :is(.cfg,.cfg-ro)~.cp-extra{display:none}
+}
+@container composer-bar (max-width:440px){
+  .cv .composer .bar .cp-right .cp-ic{display:none}
+}
 
 /* 输入框上沿的待执行队列条（v72）：与输入框等宽，展示排在当前轮次后面的消息并支持单条撤回 */
 .cv .qstrip{flex:none;width:calc(100% - 40px);max-width:800px;margin:0 auto 2px;padding:8px 12px;border-radius:12px;background:var(--s2);border:1px solid var(--line2);display:flex;flex-direction:column;gap:6px}

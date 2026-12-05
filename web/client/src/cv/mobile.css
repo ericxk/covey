@@ -11,9 +11,10 @@
 .cv.cv .mcomp{margin-top:2px;margin-left:10px;margin-right:10px;padding:0;border-radius:16px;border:1px solid var(--line2);background:var(--s2);display:flex;flex-direction:column;align-items:stretch;gap:0}
 .cv.cv .mcomp:focus-within{border-color:color-mix(in srgb,var(--a1) 55%,var(--line2))}
 .cv.cv .mcomp .in{width:100%;min-height:40px;padding:10px 12px 4px;border:0;border-radius:0;background:transparent;box-shadow:none;display:block;color:var(--t1)}
-.cv.cv .mcomp .mcomp-bar{display:flex;align-items:center;gap:8px;padding:4px 8px 6px;min-width:0}
-.cv.cv .mcomp .mcomp-bar .sp{flex:1;min-width:4px}
-.cv.cv .mcomp .mcomp-bar .pl{width:36px;height:36px;border-radius:8px;background:transparent;box-shadow:none;color:var(--t2);display:inline-flex;align-items:center;justify-content:center;flex:none;cursor:pointer}
+.cv.cv .mcomp .mcomp-bar{display:flex;align-items:center;justify-content:space-between;gap:6px;padding:4px 8px 6px;min-width:0;container-type:inline-size;container-name:mcomp-bar}
+.cv.cv .mcomp .mcomp-bar .cp-left{display:flex;align-items:center;gap:4px;flex:1 1 0;min-width:0}
+.cv.cv .mcomp .mcomp-bar .cp-right{display:flex;align-items:center;gap:6px;flex:none}
+.cv.cv .mcomp .mcomp-bar .pl{width:34px;height:36px;border-radius:8px;background:transparent;box-shadow:none;color:var(--t2);display:inline-flex;align-items:center;justify-content:center;flex:none;cursor:pointer}
 .cv.cv .mcomp .mcomp-bar .pl:hover:not(:disabled){background:var(--hover);color:var(--t1)}
 .cv.cv .mcomp .mcomp-bar .pl svg{width:16px;height:16px}
 .cv.cv .mcomp .mcomp-bar .mcfg{margin:0;flex:0 1 auto;min-width:0}
@@ -22,9 +23,20 @@
 .cv.cv .mcomp .mcomp-bar .mcfg .cfg-where{display:none}
 .cv.cv .mcomp .mcomp-bar .mcfg .cfg-busy-note{display:none}
 .cv.cv .mcomp .mcomp-bar .mcfg .cfg-ro{line-height:30px;font-size:12px}
-.cv.cv .mcomp .mcomp-bar .stopb{height:36px;padding:0 10px;border-radius:999px;flex:none}
+.cv.cv .mcomp .mcomp-bar .stopb{height:36px;padding:0 10px;gap:4px;border-radius:999px;flex:none;white-space:nowrap}
+.cv.cv .mcomp .mcomp-bar .cp-qbtn.m{height:36px;padding:0 10px;gap:4px;border-radius:999px;font-size:13px;flex:none;white-space:nowrap}
 .cv.cv .mcomp .mcomp-bar .send{width:36px;height:36px;border-radius:50%;flex:none}
 .cv.cv .mcomp .mcomp-bar .send svg{width:16px;height:16px}
+@container mcomp-bar (max-width:340px){
+  .cv.cv .mcomp .mcomp-bar:has(.stopb):has(.cp-qbtn) .cp-mode{display:none}
+}
+@container mcomp-bar (max-width:310px){
+  .cv.cv .mcomp .mcomp-bar{gap:4px;padding:4px 6px 6px}
+  .cv.cv .mcomp .mcomp-bar .cp-right{gap:4px}
+  .cv.cv .mcomp .mcomp-bar .pl{width:32px}
+  .cv.cv .mcomp .mcomp-bar .stopb,.cv.cv .mcomp .mcomp-bar .cp-qbtn.m{padding:0 8px}
+  .cv.cv .mcomp .mcomp-bar .mcfg .cfg-btn{padding:0 6px}
+}
 
 /* 2. 手机页头的胶囊：「成员」只留图标和人数，标题和副标题多让出地方 */
 .cv.m .mm-lbl{display:none}

@@ -212,7 +212,7 @@ a{color:inherit;text-decoration:none}
 .composer .ph{color:var(--t3);padding:2px 2px 8px}
 .composer .bar{display:flex;align-items:center;gap:8px;color:var(--t2)}
 .composer .bar .sp{flex:1}
-.send{width:30px;height:30px;border-radius:9px;display:grid;place-items:center;background:linear-gradient(135deg,var(--a1),var(--a2));color:#fff;box-shadow:0 4px 14px -3px rgba(124,108,255,.8)}
+.send{width:30px;height:30px;flex:none;border-radius:9px;display:grid;place-items:center;background:linear-gradient(135deg,var(--a1),var(--a2));color:#fff;box-shadow:0 4px 14px -3px rgba(124,108,255,.8)}
 .hint{text-align:center;color:var(--t3);font-size:12px;margin-bottom:8px}
 
 /* ---------- 右侧栏 ---------- */
@@ -417,8 +417,8 @@ a{color:inherit;text-decoration:none}
 .stp.done .nm{color:var(--t2)}
 .hd .tags{display:flex;gap:6px;align-items:center}
 .sbtn{width:30px;height:30px;border-radius:9px;display:grid;place-items:center;background:var(--s3);color:var(--t2);box-shadow:inset 0 0 0 1px var(--line2)}
-.stopb{height:30px;padding:0 12px;border-radius:9px;display:inline-flex;align-items:center;gap:6px;color:var(--fail);box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--fail) 40%,transparent);background:color-mix(in srgb,var(--fail) 8%,transparent);font-size:13px}
-.stopb svg{width:12px;height:12px;fill:currentColor}
+.stopb{height:30px;padding:0 12px;border-radius:9px;display:inline-flex;align-items:center;justify-content:center;gap:6px;flex:none;white-space:nowrap;line-height:1;color:var(--fail);box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--fail) 40%,transparent);background:color-mix(in srgb,var(--fail) 8%,transparent);font-size:13px}
+.stopb svg{width:12px;height:12px;flex:none;fill:currentColor}
 .stopb:disabled{opacity:.6;cursor:default}
 .pill.big{height:22px}
 &.light .gn::before{background:var(--s3)}

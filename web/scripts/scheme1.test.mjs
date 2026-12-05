@@ -1136,3 +1136,26 @@ test('侧栏静默/已取消子话题（.dim）初次加载即保留话题身份
   }
   assert.ok(topicColor(1314), '带编号话题应直接按编号产出确定性颜色');
 });
+
+test('输入框运行中底栏守卫：停止/排队/发送不收缩折行，桌面与手机左右分栏按优先级省略左侧信息', async () => {
+  const { default: postcss } = await import('postcss');
+  const declsOf = (file, selector) => {
+    const out = {};
+    postcss.parse(readCv(file)).walkRules((r) => {
+      if (r.parent?.type === 'atrule' && r.parent.name === 'container') return;
+      if (r.selector.split(',').map((s) => s.trim()).includes(selector)) {
+        r.each((d) => { if (d.type === 'decl') out[d.prop] = d.value.trim(); });
+      }
+    });
+    return out;
+  };
+  const stopb = declsOf('covey.css', '.stopb');
+  assert.equal(stopb.flex, 'none', '停止按钮不可被底栏挤窄');
+  assert.equal(stopb['white-space'], 'nowrap', '停止按钮文字不可折行');
+  assert.equal(declsOf('covey.css', '.stopb svg').flex, 'none');
+  assert.equal(declsOf('covey.css', '.send').flex, 'none');
+  assert.equal(declsOf('composer.css', '.cv .composer .bar .cp-left')['min-width'], '0');
+  assert.equal(declsOf('composer.css', '.cv .composer .bar .cp-right').flex, 'none');
+  assert.equal(declsOf('mobile.css', '.cv.cv .mcomp .mcomp-bar .cp-right').flex, 'none');
+  assert.equal(declsOf('mobile.css', '.cv.cv .mcomp .mcomp-bar .stopb')['white-space'], 'nowrap');
+});

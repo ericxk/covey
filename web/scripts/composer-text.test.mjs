@@ -125,3 +125,69 @@ test('设置和侧栏里文字输入框的回车先判中文输入法组字（T1
   assert.match(side, /onCompositionEnd=\{\(e: React\.CompositionEvent<HTMLInputElement>\) => \{\s*composing\.current = false;/u, '组字结束再提交筛选');
   assert.match(side, /if \(e\.key !== 'Enter' \|\| e\.nativeEvent\.isComposing \|\| composing\.current\) return;/u, '侧栏搜索组字时回车不跳转');
 });
+
+test('运行中输入框底栏：停止/排队/发送按钮永不收缩换行，左右分栏且窄宽按优先级省略左侧次要信息', async () => {
+  const { default: postcss } = await import('postcss');
+  const cv = join(dirname(fileURLToPath(import.meta.url)), '../client/src/cv');
+  const read = (f) => readFileSync(join(cv, f), 'utf8');
+  const declsOf = (file, selector) => {
+    const out = {};
+    postcss.parse(read(file)).walkRules((r) => {
+      if (r.parent?.type === 'atrule' && r.parent.name === 'container') return;
+      if (r.selector.split(',').map((s) => s.trim()).includes(selector)) {
+        r.each((d) => { if (d.type === 'decl') out[d.prop] = d.value.trim(); });
+      }
+    });
+    return out;
+  };
+
+  // 基础按钮不收缩、单行不折行
+  const stopb = declsOf('covey.css', '.stopb');
+  assert.equal(stopb.flex, 'none');
+  assert.equal(stopb['white-space'], 'nowrap');
+  assert.equal(stopb['line-height'], '1');
+  assert.equal(declsOf('covey.css', '.stopb svg').flex, 'none');
+  assert.equal(declsOf('covey.css', '.send').flex, 'none');
+
+  // 桌面底栏左右分栏与容器自适应降级
+  const compCss = read('composer.css');
+  const bar = declsOf('composer.css', '.cv .composer .bar');
+  assert.equal(bar['min-width'], '0');
+  assert.equal(bar['container-type'], 'inline-size');
+  const dLeft = declsOf('composer.css', '.cv .composer .bar .cp-left');
+  assert.equal(dLeft.flex, '1 1 0');
+  assert.equal(dLeft['min-width'], '0');
+  assert.equal(declsOf('composer.css', '.cv .composer .bar .cp-right').flex, 'none');
+  assert.equal(declsOf('composer.css', '.cv .cfg').flex, '0 1 auto');
+  assert.equal(declsOf('composer.css', '.cv .cfg')['min-width'], '0');
+  assert.equal(declsOf('composer.css', '.cv .cp-qbtn').flex, 'none');
+  assert.equal(declsOf('composer.css', '.cv .cp-qbtn')['white-space'], 'nowrap');
+  assert.equal(declsOf('composer.css', '.cv .cp-chip:empty').display, 'none');
+  assert.match(compCss, /\.cv \.composer \.bar:has\(\.cp-chip \.rc\) \.cfg-busy-note\{display:none\}/u);
+  assert.match(compCss, /\.cv \.composer \.bar:has\(\.stopb\):has\(\.cp-qbtn\) \.cfg-where\{display:none\}/u);
+  assert.match(compCss, /@container composer-bar \(max-width:720px\)\{[\s\S]*?\.cfg-busy-note\{display:none\}/u);
+  assert.match(compCss, /@container composer-bar \(max-width:660px\)\{[\s\S]*?\.cp-qkbd\{display:none\}[\s\S]*?\.cp-ctxbar\{display:none\}/u);
+  assert.match(compCss, /@container composer-bar \(max-width:560px\)\{[\s\S]*?\.cp-extra\{display:none\}/u);
+  assert.match(compCss, /@container composer-bar \(max-width:440px\)\{[\s\S]*?\.cp-right \.cp-ic\{display:none\}/u);
+
+  // 手机底栏左右分栏与极窄运行态收起富文本切换钮
+  const mobCss = read('mobile.css');
+  const mbar = declsOf('mobile.css', '.cv.cv .mcomp .mcomp-bar');
+  assert.equal(mbar['min-width'], '0');
+  assert.equal(mbar['container-type'], 'inline-size');
+  assert.equal(declsOf('mobile.css', '.cv.cv .mcomp .mcomp-bar .cp-left').flex, '1 1 0');
+  assert.equal(declsOf('mobile.css', '.cv.cv .mcomp .mcomp-bar .cp-right').flex, 'none');
+  const mStop = declsOf('mobile.css', '.cv.cv .mcomp .mcomp-bar .stopb');
+  assert.equal(mStop.flex, 'none');
+  assert.equal(mStop['white-space'], 'nowrap');
+  const mQ = declsOf('mobile.css', '.cv.cv .mcomp .mcomp-bar .cp-qbtn.m');
+  assert.equal(mQ.flex, 'none');
+  assert.equal(mQ['white-space'], 'nowrap');
+  assert.equal(declsOf('mobile.css', '.cv.cv .mcomp .mcomp-bar .send').flex, 'none');
+  assert.match(mobCss, /@container mcomp-bar \(max-width:340px\)\{[\s\S]*?:has\(\.stopb\):has\(\.cp-qbtn\) \.cp-mode\{display:none\}/u);
+
+  // 组件结构：桌面与手机底栏均按 cp-left / cp-right 分组
+  const compTsx = read('Composer.tsx');
+  assert.equal((compTsx.match(/className="cp-left"/gu) || []).length, 2);
+  assert.equal((compTsx.match(/className="cp-right"/gu) || []).length, 2);
+});
