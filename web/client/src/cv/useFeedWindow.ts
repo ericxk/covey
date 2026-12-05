@@ -6,7 +6,7 @@ import { loadOlderRoom, loadOlderTurns } from '@client/src/hooks/use-workbench';
 import { getFeedWin, setFeedWin } from '@client/src/lib/conv-store';
 import * as F from './scrollFollow';
 import * as U from './unread';
-import type { RoomTurn } from './room';
+import { resolveRoomSeqTarget, type RoomTurn } from './room';
 import { locateAction, type LocateAction } from './topicSlot';
 import type { Group } from './collab';
 
@@ -170,22 +170,23 @@ export function useFeedWindow({ topicKey, desktop, groups, hall, anchor, roomTur
   // 刻度导航（JumpRail）点的跳转：和链接里的 ?seq= 走同一条路（展开那一轮、滚过去、闪一下），不改地址；换了地址就以地址为准
   const [jump, setJump] = useState<{ seq: number; topicKey?: string; id: number; at: string } | null>(null);
   const jumpNow: boolean = !!jump && jump.at === location.key;
-  const wantTarget: HlTarget | null = (() => {
-    if (jump && jumpNow) return { seq: jump.seq, topicKey: jump.topicKey || (room ? topicKey : undefined) };
+  const wantTarget: { seq: number; topicKey?: string; raw: boolean } | null = (() => {
+    if (jump && jumpNow) return { seq: jump.seq, topicKey: jump.topicKey || (room ? topicKey : undefined), raw: false };
     const params = new URLSearchParams(location.search);
     const turnKey: string | null = params.get('turn');
     if (turnKey) {
       const hit: TurnView | undefined = turns.find((t: TurnView) => t.key === turnKey);
-      if (hit) return { seq: hit.seq, topicKey: room ? (hit.topic_key || topicKey) : undefined };
+      if (hit) return { seq: hit.seq, topicKey: room ? (hit.topic_key || topicKey) : undefined, raw: false };
     }
     const v: string | null = params.get('seq');
     if (v && Number.isFinite(Number(v))) {
-      return { seq: Number(v), topicKey: room ? topicKey : undefined };
+      return { seq: Number(v), topicKey: room ? topicKey : undefined, raw: !!room };
     }
     return null;
   })();
   const wantSeq: number | null = wantTarget?.seq ?? null;
   const wantTopicKey: string | null = wantTarget?.topicKey ?? null;
+  const wantRawRoomSeq: boolean = !!wantTarget?.raw;
   const doneFor = useRef<string>('');
   const roomFetchedFor = useRef<string>('');
   useEffect(() => {
@@ -193,13 +194,15 @@ export function useFeedWindow({ topicKey, desktop, groups, hall, anchor, roomTur
     if (wantSeq === null || hold || !loaded) return;
     const id = `${location.key}:${wantTopicKey ?? ''}:${wantSeq}:${jumpNow ? jump?.id : ''}`;
     if (doneFor.current === id) return;
-    const el: Element | null = findSeqElement(box.current, wantSeq, wantTopicKey);
-    // 不在画出来的那一段（末屏窗口化）：在更早的组里就把窗口放到它；还没取到就往前取到它（K2/K3），取到了再来
-    const matchTurn = (t: TurnView): boolean => t.seq === wantSeq && (!wantTopicKey || t.topic_key === wantTopicKey);
-    const gi: number = el ? -1 : groups.findIndex((g: Group) => g.owner.some(matchTurn) || (!!g.agent && matchTurn(g.agent)));
     const fetchTopicKey: string = wantTopicKey ?? topicKey;
-    const canFetchRoom: boolean = !!room && older && !!roomTurns.length && roomFetchedFor.current !== id
-      && !roomTurns.some((t: RoomTurn) => t.topic_key === fetchTopicKey && t.seq === wantSeq);
+    const resolved = wantRawRoomSeq ? resolveRoomSeqTarget(roomTurns, fetchTopicKey, wantSeq) : null;
+    const targetSeq: number | null = resolved ? resolved.displaySeq : wantSeq;
+    const el: Element | null = targetSeq !== null ? findSeqElement(box.current, targetSeq, wantTopicKey) : null;
+    // 不在画出来的那一段（末屏窗口化）：在更早的组里就把窗口放到它；还没取到就往前取到它（K2/K3），取到了再来
+    const matchTurn = (t: TurnView): boolean => t.seq === targetSeq && (!wantTopicKey || t.topic_key === wantTopicKey);
+    const gi: number = el || targetSeq === null ? -1 : groups.findIndex((g: Group) => g.owner.some(matchTurn) || (!!g.agent && matchTurn(g.agent)));
+    const canFetchRoom: boolean = !!room && wantRawRoomSeq && older && !!roomTurns.length && roomFetchedFor.current !== id
+      && !resolved?.loaded;
     const canFetchTopic: boolean = !room && older && !!turns.length && wantSeq < turns[0].seq;
     const act: LocateAction = locateAction({ hold, loaded, found: !!el, groupIndex: gi, start, canFetchOlder: canFetchTopic || canFetchRoom });
     if (act === 'expand') setWin(groups.length - gi + 2);
@@ -207,12 +210,12 @@ export function useFeedWindow({ topicKey, desktop, groups, hall, anchor, roomTur
     else if (act === 'fetch') {
       if (room) {
         roomFetchedFor.current = id;
-        void loadOlderRoom(qc, roomProject, { topicKey: fetchTopicKey, seq: wantSeq });
+        void loadOlderRoom(qc, roomProject, { topicKey: fetchTopicKey, seq: resolved?.fetchSeq ?? wantSeq });
       } else {
         void loadOlderTurns(qc, topicKey, wantSeq);
       }
     }
-    if (act !== 'scroll' || !el) return;
+    if (act !== 'scroll' || !el || targetSeq === null) return;
     doneFor.current = id;
     // 长的一轮居中会把开头滚出去（看着像被上面的概览卡盖住）：比半屏高就从开头露出来
     const feed: Element | null | undefined = box.current;
@@ -220,7 +223,7 @@ export function useFeedWindow({ topicKey, desktop, groups, hall, anchor, roomTur
     el.scrollIntoView({ block: tall ? 'start' : 'center' });
     fs.current = F.unfollow(fs.current);
     syncLatest();
-    setHl({ seq: wantSeq, topicKey: wantTopicKey ?? undefined });
+    setHl({ seq: targetSeq, topicKey: wantTopicKey ?? undefined });
     const t: number = window.setTimeout(() => setHl(null), 3000);
     return () => window.clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps

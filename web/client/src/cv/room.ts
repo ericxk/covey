@@ -208,6 +208,32 @@ export function onlyLead(rows: RoomTurn[], lead: string, project: string, snap: 
   }).map((t: RoomTurn, i: number) => ({ ...t, seq: i + 1 }));
 }
 
+export interface RoomSeqResolution {
+  /** 已在当前 roomTurns 中命中的重编显示序号（供 DOM data-seq 查找、展开窗口与高亮）；尚未加载时为 null */
+  displaySeq: number | null;
+  /** 传给 loadOlderRoom 向服务端往前补拉的原始序号 */
+  fetchSeq: number;
+  /** 是否已在当前 roomTurns 中找到目标轮次 */
+  loaded: boolean;
+}
+
+/**
+ * 大厅与负责人页把原始轮次重编为 1..N（原序号保留在 orig_seq）。
+ * 外部链接 / 搜索传来的 ?seq= 是主说话人（管家或负责人）的原始序号：
+ * 按 topic_key + orig_seq（兼容无 orig_seq 的单测数据回退 t.seq）解析成当前重编序号，避免错位或误判已加载。
+ */
+export function resolveRoomSeqTarget(
+  roomTurns: readonly RoomTurn[],
+  topicKey: string,
+  rawSeq: number,
+): RoomSeqResolution {
+  const hit: RoomTurn | undefined = roomTurns.find(
+    (t: RoomTurn) => !t.synth && t.topic_key === topicKey && (t.orig_seq ?? t.seq) === rawSeq,
+  );
+  if (hit) return { displaySeq: hit.seq, fetchSeq: rawSeq, loaded: true };
+  return { displaySeq: null, fetchSeq: rawSeq, loaded: false };
+}
+
 /**
  * 专项页的负责人对话（T952）：负责人自己在等你答的题，和话题页上同一道题一样画——顶上“等你 · 要你定”、底下问题面板、输入框就是回答。
  * 题和它的发件行（交过回答的锁住）都从负责人自己的对话（`own`，/api/topics/<负责人>）读，发件行再并上大厅的；

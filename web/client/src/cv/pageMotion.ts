@@ -88,7 +88,7 @@ export function usePageMotion<T extends HTMLElement>(phone: boolean): RefObject<
   return ref;
 }
 
-const EDITABLE = 'input:not([type=checkbox]):not([type=radio]):not([type=range]):not([type=button]):not([type=submit]), textarea, select, [contenteditable=true]';
+const EDITABLE = 'input:not([type=checkbox]):not([type=radio]):not([type=range]):not([type=button]):not([type=submit]), textarea, select, [contenteditable=true], [contenteditable=""]';
 
 /** 手机端二级聊天页（带返回键的话题页与专项详情页，不含 /projects 列表页）隐藏底部导航栏，释放输入与对话高度 */
 export const hidePhoneTabs = (pathname: string): boolean => pathname.startsWith('/topics/') || pathname.startsWith('/projects/');

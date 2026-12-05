@@ -4,20 +4,11 @@
    上沿一条细线和对话区分开；配置栏仍在 .mdock 里，点开照常弹贴底整宽抽屉 */
 .cv .mdock{flex:none;display:flex;flex-direction:column;min-width:0;padding-top:8px;border-top:1px solid var(--line)}
 .cv .lx-newbox .mdock{padding-top:0;border-top:0}
-.cv .mdock .mcomp{margin-top:2px}
-.cv .mdock-row{display:flex;align-items:center;gap:8px;min-width:0;margin:0 12px 6px}
-.cv .mdock-row .mcfg{flex:1;min-width:0;margin:0}
-.cv .mdock-row .mcroute{flex:none;padding:0}
-.cv .mdock>.mcfg{margin:0 12px 6px}
 .cv .mdock .mcfg>.cfg{display:flex;min-width:0}
-.cv .mdock .mcfg .cfg-btn{height:30px;padding:0 10px 0 12px;gap:6px;border-color:var(--line2);border-radius:15px;background:var(--s2);color:var(--t2);font-size:12px}
-.cv .mdock .mcfg .cfg-btn.on{border-color:var(--a1);color:var(--t1)}
-.cv .mdock .mcfg .cfg-ro{display:block;line-height:30px;padding:0 4px}
 .cv .mdock .rm-invite{height:30px;padding:0 12px;gap:4px;border-radius:15px;font-size:12px;white-space:nowrap}
 .cv .mdock .rm-invite svg{width:14px;height:14px}
 .cv .mdock .mcroute{margin:0 10px 4px}
 .cv.cv .mcomp{margin-top:2px;margin-left:10px;margin-right:10px;padding:0;border-radius:16px;border:1px solid var(--line2);background:var(--s2);display:flex;flex-direction:column;align-items:stretch;gap:0}
-.cv.m.kb-open .mcomp{margin-bottom:6px}
 .cv.cv .mcomp:focus-within{border-color:color-mix(in srgb,var(--a1) 55%,var(--line2))}
 .cv.cv .mcomp .in{width:100%;min-height:40px;padding:10px 12px 4px;border:0;border-radius:0;background:transparent;box-shadow:none;display:block;color:var(--t1)}
 .cv.cv .mcomp .mcomp-bar{display:flex;align-items:center;gap:8px;padding:4px 8px 6px;min-width:0}
@@ -27,6 +18,7 @@
 .cv.cv .mcomp .mcomp-bar .pl svg{width:16px;height:16px}
 .cv.cv .mcomp .mcomp-bar .mcfg{margin:0;flex:0 1 auto;min-width:0}
 .cv.cv .mcomp .mcomp-bar .mcfg .cfg-btn{height:30px;padding:0 8px;gap:4px;border-color:var(--line);border-radius:999px;background:var(--s1);color:var(--t2);font-size:12px;max-width:100%}
+.cv.cv .mcomp .mcomp-bar .mcfg .cfg-btn.on{border-color:var(--a1);color:var(--t1)}
 .cv.cv .mcomp .mcomp-bar .mcfg .cfg-where{display:none}
 .cv.cv .mcomp .mcomp-bar .mcfg .cfg-busy-note{display:none}
 .cv.cv .mcomp .mcomp-bar .mcfg .cfg-ro{line-height:30px;font-size:12px}

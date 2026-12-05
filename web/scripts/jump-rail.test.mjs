@@ -75,3 +75,22 @@ test('一行字：去掉 Markdown 记号、压成一行、截断', () => {
   assert.equal(J.oneLine('一二三四五六', 3), '一二三…');
   assert.equal(J.oneLine('frontier_llm 不动', 100), 'frontier_llm 不动');
 });
+
+test('刻度位置解析：带 topicKey 且未挂到 DOM（窗口外）返回 null，不回退到无 topicKey 的同 seq 错指其他说话人', () => {
+  const marks = [
+    { seq: 3, topicKey: 'butler' },
+    { seq: 3, topicKey: 'lead-a' },
+    { seq: 5, topicKey: 'lead-a' },
+  ];
+  // 只有 lead-a 的 seq=3、5 挂在 DOM 里，butler 的 seq=3 还在窗口外未挂载
+  const nodes = [
+    { seq: 3, topicKey: 'lead-a', top: 420 },
+    { seq: 5, topicKey: 'lead-a', top: 960 },
+  ];
+  assert.deepEqual(J.resolveMarkTops(marks, nodes), [null, 420, 960]);
+  // 单话题页刻度不带 topicKey：继续按 seq 匹配
+  assert.deepEqual(
+    J.resolveMarkTops([{ seq: 1 }, { seq: 3 }, { seq: 5 }], [{ seq: 3, top: 200 }, { seq: 5, top: 600 }]),
+    [null, 200, 600],
+  );
+});

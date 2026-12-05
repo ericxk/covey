@@ -129,3 +129,27 @@ test('负责人调度（v68）：专项页的负责人对话画带 wake 的那�
   const hall = R.buildRoom({ turns, outbox: [], snap, butler: B });
   assert.deepEqual(mine(hall).map((r) => r.role), ['agent'], '大厅只有负责人的回答');
 });
+
+test('大厅与负责人页外部 ?seq= 按原始 orig_seq + topic_key 映射到重编显示序号，未加载时不误命中重编序号', () => {
+  // 模拟服务端原始 seq 较大（管家 12/13，负责人 41/42，子话题回带 12），经 buildRoom/onlyLead 后被重编为 1..N
+  const turns = [
+    turn(T, 12, 'agent', 90, { relayed_at: 90 }),
+    turn(B, 12, 'owner', 100),
+    turn(B, 13, 'agent', 105),
+    turn(L, 41, 'owner', 110),
+    turn(L, 42, 'agent', 115),
+  ];
+  const hall = R.buildRoom({ turns, outbox: [], snap, butler: B });
+  // 管家原始 seq=13 在 hall 中被重编后 seq !== 13，必须准确映射到它的重编 displaySeq
+  const butler13 = hall.find((r) => !r.synth && r.topic_key === B && r.orig_seq === 13);
+  assert.ok(butler13 && butler13.seq !== 13, '管家原始 seq=13 已在时间线重编');
+  assert.deepEqual(R.resolveRoomSeqTarget(hall, B, 13), { displaySeq: butler13.seq, fetchSeq: 13, loaded: true });
+  // 外部 ?seq=1 是管家更早未拉取的历史，尽管 hall 里已有重编后的 seq=1（其他轮次或合成项），绝不能误命中
+  assert.deepEqual(R.resolveRoomSeqTarget(hall, B, 1), { displaySeq: null, fetchSeq: 1, loaded: false });
+  // 负责人页 onlyLead 再重编一次后，外部 ?seq=42 仍按 orig_seq 准确映射，不被子话题或管家同序号干扰
+  const leadRows = R.onlyLead(hall, L, 'p1', snap, B);
+  const lead42 = leadRows.find((r) => !r.synth && r.topic_key === L && r.orig_seq === 42);
+  assert.ok(lead42 && lead42.seq !== 42);
+  assert.deepEqual(R.resolveRoomSeqTarget(leadRows, L, 42), { displaySeq: lead42.seq, fetchSeq: 42, loaded: true });
+  assert.deepEqual(R.resolveRoomSeqTarget(leadRows, L, 12), { displaySeq: null, fetchSeq: 12, loaded: false }, '不误把子话题/管家的 orig_seq=12 当成负责人自己的');
+});

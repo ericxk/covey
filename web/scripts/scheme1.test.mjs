@@ -565,4 +565,12 @@ test('顶部标签栏 Option/Alt +1..+9 角标、拖拽防误切、?fetch=1 豁�
   assert.doesNotMatch(s1css, /\.a-tp\.dim \.a-tlogo \.a-tbadge:not\(\.none\)[\s\S]{0,60}opacity:\s*0\.72/u);
   assert.doesNotMatch(s1css, /\.cv \.wt-x\s*\{[^}]*opacity:\s*0\.7/u);
   assert.doesNotMatch(s1css, /\.cv \.wt-kbd-hint\.on\s*\{[^}]*font-weight:\s*600/u);
+
+  // 8. 第三轮复核守卫：外部 ?seq= 走 resolveRoomSeqTarget 原始序号映射；JumpRail 走 resolveMarkTops 不回退无 topicKey；清理 mobile.css/pageMotion 边角
+  assert.match(fw, /resolveRoomSeqTarget\(roomTurns, fetchTopicKey, wantSeq\)/u);
+  assert.match(readCv('JumpRail.tsx'), /resolveMarkTops\(marks, nodes\)/u);
+  assert.doesNotMatch(readCv('JumpRail.tsx'), /atBySeq\.get\(m\.seq\)/u);
+  assert.match(readCv('pageMotion.ts'), /\[contenteditable=""\]/u);
+  assert.doesNotMatch(readCv('mobile.css'), /\.mdock-row/u);
+  assert.doesNotMatch(readCv('mobile.css'), /\.cv\.m\.kb-open \.mcomp/u);
 });

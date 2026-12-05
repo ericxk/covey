@@ -1,5 +1,5 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { activeIndex, cardTop, gap, pickIndex, tickLength, type Mark } from './jumpMarks';
+import { activeIndex, cardTop, gap, pickIndex, resolveMarkTops, tickLength, type Mark } from './jumpMarks';
 import './jumprail.css';
 
 /** 刻度区上下留的空：底下躲开「回到最新」 */
@@ -36,21 +36,11 @@ export const JumpRail: React.FC<{
     const measure = (): void => {
       raf = 0;
       const base: number = el.getBoundingClientRect().top - el.scrollTop;
-      const atByTopic = new Map<string, number>();
-      const atBySeq = new Map<number, number>();
+      const nodes: { seq: number; topicKey?: string; top: number }[] = [];
       el.querySelectorAll<HTMLElement>('[data-seq]').forEach((x: HTMLElement) => {
-        const s = Number(x.dataset.seq);
-        const top: number = x.getBoundingClientRect().top - base;
-        if (!atBySeq.has(s)) atBySeq.set(s, top);
-        const tk: string | undefined = x.dataset.topicKey;
-        if (tk) {
-          const k = `${tk}:${s}`;
-          if (!atByTopic.has(k)) atByTopic.set(k, top);
-        }
+        nodes.push({ seq: Number(x.dataset.seq), topicKey: x.dataset.topicKey, top: x.getBoundingClientRect().top - base });
       });
-      const tops: (number | null)[] = marks.map((m: Mark) => (
-        m.topicKey ? (atByTopic.get(`${m.topicKey}:${m.seq}`) ?? atBySeq.get(m.seq) ?? null) : (atBySeq.get(m.seq) ?? null)
-      ));
+      const tops: (number | null)[] = resolveMarkTops(marks, nodes);
       setActive(activeIndex(tops, { top: el.scrollTop, client: el.clientHeight, height: el.scrollHeight }));
       setBoxH(el.clientHeight);
     };

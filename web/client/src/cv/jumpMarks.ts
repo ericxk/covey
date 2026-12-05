@@ -70,6 +70,28 @@ export function activeIndex(tops: (number | null)[], view: { top: number; client
   return hit >= 0 ? hit : first;
 }
 
+/**
+ * 按刻度列表解析每个刻度在滚动区中的纵坐标（纯函数，供 JumpRail 与单测）：
+ * 刻度带 topicKey（大厅/负责人混排）时严格按 (topicKey, seq) 匹配，窗口外未挂载返回 null，绝不回落到无 topicKey 的 seq 错指其他说话人。
+ */
+export function resolveMarkTops(
+  marks: readonly Pick<Mark, 'seq' | 'topicKey'>[],
+  nodes: readonly { seq: number; topicKey?: string; top: number }[],
+): (number | null)[] {
+  const atByTopic = new Map<string, number>();
+  const atBySeq = new Map<number, number>();
+  for (const n of nodes) {
+    if (!atBySeq.has(n.seq)) atBySeq.set(n.seq, n.top);
+    if (n.topicKey) {
+      const k = `${n.topicKey}:${n.seq}`;
+      if (!atByTopic.has(k)) atByTopic.set(k, n.top);
+    }
+  }
+  return marks.map((m) => (
+    m.topicKey ? (atByTopic.get(`${m.topicKey}:${m.seq}`) ?? null) : (atBySeq.get(m.seq) ?? null)
+  ));
+}
+
 /** 预览卡的顶边：和指着的刻度对齐（卡片标题那一行对着刻度），不出滚动区上下沿 */
 export function cardTop(tickY: number, cardH: number, boxH: number, pad = 8): number {
   const want: number = tickY - 22;
