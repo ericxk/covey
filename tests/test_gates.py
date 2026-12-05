@@ -50,7 +50,7 @@ OLD = {
                    bridge_tools=True, read_only=True, collab=True, question_tool="AskUserQuestion", nudges=True,
                    tool_budget=True, system_instructions=True, system_refresh="compaction"),
     # session_files went: nothing read a Codex turn's subagents (tests/test_harness_scenarios.py's gap until T1217).
-    "codex": dict(questions=True, steering=True, native_fork=True, bridge_tools=True, read_only=True,
+    "codex": dict(questions=True, steering=True, steer_reads=True, native_fork=True, bridge_tools=True, read_only=True,
                   collab=True, rate_limit_retry=True, fault_retry=True, ask_once=True, question_tool="request_user_input",
                   system_instructions=True),
     "agy": dict(steering=True, steer_reads=True, command_stop=True, bridge_tools=True, collab=True, read_only=True,

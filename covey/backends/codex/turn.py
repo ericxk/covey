@@ -9,7 +9,7 @@ import re
 import subprocess
 import time
 
-from covey.backends.codex.rpc import RpcError, failed, request_identifier
+from covey.backends.codex.rpc import MODEL_STEP_ITEMS, RpcError, failed, request_identifier
 from covey.core.harness import JobCancelled
 from covey.core import gateways, quota_hold
 from covey.core.limit_reset import FAULT_STATUSES, account_fault
@@ -182,7 +182,7 @@ def completed_turn_reply(rpc, turn):
     text = "\n\n".join(t for _, t in selected).strip()
     if not text or len(text.encode("utf-8")) > MAX_REPLY_BYTES:
         raise failed("output_missing")
-    return text, tuple(mid for mid, _ in selected)
+    return text, tuple(mid for mid, _ in selected), turn["items"]
 
 
 def answer_server_request(rpc, row, p, method, generation_clock, event):
@@ -205,38 +205,45 @@ def answer_server_request(rpc, row, p, method, generation_clock, event):
                  "message": "Unsupported or mismatched server request"}})
 
 
-def end_turn(rpc, state, turn, ctx, started, cancel, text):
+def end_turn(rpc, state, turn, ctx, started, cancel, text, event=None):
     """The root turn's turn/completed: (status, code, text, native_question, paused_turn_id, finished).
     A turn that paused for a question or failed ends the loop without turn_finished (``finished``
     False). Raises when the turn cannot be trusted, was stopped or ran out of time."""
+    confirmed = []
+    status = turn.get("status")
+    turn_error = turn.get("error")
     with rpc.input_lock:
         if rpc.control_error:
             raise failed("identity_mismatch")
-        if turn.get("status") == "interrupted" and rpc.pause_for_question:
-            if turn.get("error") is not None or not _matches_question_pause(rpc, state, rpc.turn_id):
+        if status == "interrupted" and rpc.pause_for_question:
+            if turn_error is not None or not _matches_question_pause(rpc, state, rpc.turn_id):
                 raise failed("root_incomplete")
             rpc.accepting_input = False
             return "completed", "", rpc.pause_for_question, True, rpc.turn_id, False
-        if turn.get("status") == "interrupted":
+        if status == "interrupted":
             raise JobCancelled("任务已停止")
-        if turn.get("status") != "completed":
-            rpc.turn_error = turn.get("error")  # Its words: the card's kind of error and the run's log (appserver.py).
-            code = codex_failure_code(turn.get("error"))
+        if status != "completed":
+            rpc.turn_error = turn_error  # Its words: the card's kind of error and the run's log (appserver.py).
+            code = codex_failure_code(turn_error)
             if code == "quota_exhausted":
-                note_spent(ctx, turn.get("error"))
+                note_spent(ctx, turn_error)
             return "failed", code, text, False, "", False
         if rpc.user_requests:
             raise failed("root_incomplete")
-        text, mids = completed_turn_reply(rpc, turn)
+        text, mids, items = completed_turn_reply(rpc, turn)
         if cancel is not None and cancel.is_set():
             raise JobCancelled("任务已停止")
         if ctx.timeout > 0 and time.monotonic() - started > ctx.timeout:
             raise subprocess.TimeoutExpired("codex app-server", ctx.timeout)
         rpc.accepting_input = False
+        confirmed = rpc.confirm_steers_from_items(items)
         boundary = ("app-server", rpc.thread_id, rpc.turn_id, *rpc.input_ids)
         state.preserve(rpc.thread_id, boundary, mids, text)
         rpc.turn_id = ""
-        return "completed", "", text, False, "", True
+    if event is not None:
+        for mid in confirmed:
+            event("steer_read", {"event_id": mid}, rpc)
+    return "completed", "", text, False, "", True
 
 
 def output_item_started(method, p):
@@ -262,7 +269,14 @@ def on_item(method, p, row, adapter, generation_clock, event, rpc):
     item = p.get("item")
     if not isinstance(item, dict):
         return
-    if method == "item/started" and item.get("type") == "reasoning":
+    item_type = item.get("type")
+    if item_type == "userMessage":
+        rpc.note_steer_item(item.get("clientId"))
+        return
+    if method == "item/started" and item_type in MODEL_STEP_ITEMS:
+        for mid in rpc.take_read_steers():
+            event("steer_read", {"event_id": mid}, rpc)
+    if method == "item/started" and item_type == "reasoning":
         # Reasoning that streams no text gives no first token; its start alone says the model is at
         # work (not "等待模型开始输出" for 29 s). Only the type is read, never its fields.
         event("model_reasoning", {}, rpc)
@@ -417,7 +431,7 @@ def read_turn(rpc, request, ctx, state, adapter, generation_clock, first_token_s
             turn = p.get("turn")
             if not isinstance(turn, dict) or turn.get("id") != rpc.turn_id:
                 continue
-            return end_turn(rpc, state, turn, ctx, started, cancel, text)
+            return end_turn(rpc, state, turn, ctx, started, cancel, text, event=event)
         # Root message bodies and tool progress both require the current turn.
         if p.get("turnId") != rpc.turn_id:
             continue

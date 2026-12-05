@@ -91,7 +91,7 @@ class CodexBackend(BackendRuntime):
         # a request_user_input interrupts the turn, which resumes with the answer. No session_files: nothing here reads a
         # Codex turn's subagents off its rollout (no ``subagent_report``), so no gate needs them (core/gates.py SUBAGENTS).
         return for_device(HarnessCapabilities(question_mode=gates.PAUSED, question_tool=QUESTION_TOOL, steer=gates.LIVE,
-                                              native_fork=True, bridge_tools=True, read_only=True,
+                                              steer_reads=True, native_fork=True, bridge_tools=True, read_only=True,
                                               consult=True, retry=frozenset({gates.RATE_LIMITED, gates.SERVER_FAULT}),
                                               ask_once=True,
                                               # The bridge rules in a new thread's developerInstructions, kept from its

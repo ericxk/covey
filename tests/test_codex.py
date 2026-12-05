@@ -43,6 +43,7 @@ from covey.backends.codex.rpc import AppServer, RpcError
 from covey.backends.codex.bridge import CodexBackend
 from covey.backends.codex.workspace_reader import WorkspaceReader
 from covey.core.harness import RunRequest, RunResult
+from covey.core.steer import SteerRefused
 
 
 class CodexVerifiedReplyTests(CodexRunCase):
@@ -323,6 +324,101 @@ class CodexVerifiedReplyTests(CodexRunCase):
         self.assertIn("steer:steer-1", result.public_reply.boundary)
         with self.assertRaises(Exception):
             rpc.steer("too late", "late")
+
+    def test_codex_steer_read_and_tail_unread_contract(self):
+        """Codex declares steer_reads=True, emits steer_read once a new model step starts after a steered
+        userMessage, and leaves tail-end unread steers unacknowledged so worker.py can mark and requeue them."""
+        self.assertTrue(CodexBackend().capabilities(codex_context(self.root, "app-server")).steer_reads)
+        rows = [
+            {"method": "item/started", "params": {"threadId": SID, "turnId": TURN,
+                "item": {"type": "userMessage", "id": "u-live", "clientId": "steer-live", "content": []}}},
+            {"method": "item/started", "params": {"threadId": SID, "turnId": TURN,
+                "item": {"type": "reasoning", "id": "r1", "summary": [], "content": []}}},
+            finished(turn([
+                {"type": "userMessage", "id": "u-live", "clientId": "steer-live", "content": []},
+                {"type": "userMessage", "id": "u-mid", "clientId": "steer-mid", "content": []},
+                agent("a1", "Updated answer", "final_answer"),
+                {"type": "userMessage", "id": "u-tail", "clientId": "steer-tail", "content": []},
+            ])),
+        ]
+        rpc = FakeRpc(rows)
+
+        def control(owner):
+            if owner is not None:
+                owner.steer("live steer", "steer-live")
+                owner.steer("mid steer", "steer-mid")
+                owner.steer("tail steer", "steer-tail")
+                owner.steer("missing steer", "steer-missing")
+
+        result = self.run_rpc(rpc, control_hook=control)
+        self.assertFalse(result.is_error)
+        read_ids = [data["event_id"] for kind, data in self.events if kind == "steer_read"]
+        self.assertEqual(read_ids, ["steer-live", "steer-mid"])
+        self.assertNotIn("steer-tail", read_ids)
+        self.assertNotIn("steer-missing", read_ids)
+
+    def test_old_tool_completion_and_model_token_delta_do_not_falsely_mark_steer_read(self):
+        """A pre-steer tool item/completed or streaming bridge/modelToken from an earlier message must not mark
+        a tail-window steered userMessage as read when no new model step follows it."""
+        rows = [
+            {"method": "item/started", "params": {"threadId": SID, "turnId": TURN,
+                "item": {"type": "commandExecution", "id": "cmd-old", "command": "pytest"}}},
+            {"method": "item/started", "params": {"threadId": SID, "turnId": TURN,
+                "item": {"type": "userMessage", "id": "u-tail", "clientId": "steer-tail", "content": []}}},
+            {"method": "item/completed", "params": {"threadId": SID, "turnId": TURN,
+                "item": {"type": "commandExecution", "id": "cmd-old", "command": "pytest"}}},
+            {"method": "bridge/modelToken", "params": {"threadId": SID, "turnId": TURN}},
+            finished(turn([
+                agent("a1", "Previous answer", "final_answer"),
+                {"type": "userMessage", "id": "u-tail", "clientId": "steer-tail", "content": []},
+            ])),
+        ]
+        rpc = FakeRpc(rows)
+
+        def control(owner):
+            if owner is not None:
+                owner.steer("tail steer", "steer-tail")
+
+        result = self.run_rpc(rpc, control_hook=control)
+        self.assertFalse(result.is_error)
+        read_ids = [data["event_id"] for kind, data in self.events if kind == "steer_read"]
+        self.assertEqual(read_ids, [])
+
+    def test_tail_turn_steer_refusal_raises_steer_refused_without_failing_turn(self):
+        """When Codex refuses a tail-window turn/steer before injecting it, AppServer raises SteerRefused
+        without poisoning control_error so the completing turn still delivers normally."""
+        for rpc_err in (
+            {"code": -32600, "message": "no active turn to steer"},
+            {"code": -32602, "message": "expected active turn id mismatch"},
+            {"code": -32600, "message": "cannot steer", "data": {"activeTurnNotSteerable": "compact"}},
+            {"code": -32600, "message": "rpc failed", "codexErrorInfo": {"activeTurnNotSteerable": "review"}},
+            {"code": -32600, "message": "rpc failed", "data": {"codexErrorInfo": "activeTurnNotSteerable"}},
+            {"code": -32600, "message": "active turn uses a different output schema"},
+        ):
+            with self.subTest(rpc_err=rpc_err):
+                rpc = FakeRpc([finished()])
+                original = rpc.request
+
+                def request(method, params, timeout=30, _orig=original, _err=rpc_err):
+                    if method == "turn/steer":
+                        raise RpcError("Codex RPC 请求失败", rpc_error=_err)
+                    return _orig(method, params, timeout)
+
+                rpc.request = request
+                raised = []
+
+                def control(owner):
+                    if owner is not None:
+                        try:
+                            owner.steer("tail note", "steer-late")
+                        except SteerRefused as exc:
+                            raised.append(exc)
+
+                result = self.run_rpc(rpc, control_hook=control)
+                self.assertEqual(len(raised), 1)
+                self.assertFalse(rpc.control_error)
+                self.assertFalse(result.is_error)
+                self.assertEqual(result.text, "Verified answer")
 
     def test_resume_identity_mismatch_does_not_submit_turn(self):
         rpc = FakeRpc([], start_sid=OTHER)

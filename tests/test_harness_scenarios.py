@@ -1101,6 +1101,7 @@ PROOFS = {
               "codex": "test_codex.CodexVerifiedReplyTests.test_steering_revokes_and_advances_generation_before_input",
               "agy": "test_agy.AntigravityTests.test_a_supplement_stops_the_turn_and_the_conversation_goes_on_with_it"},
     "steer_reads": {"claude": "test_steer.ClaudeSteerTest.test_the_replayed_supplement_reports_that_the_model_took_it",
+                    "codex": "test_codex.CodexVerifiedReplyTests.test_codex_steer_read_and_tail_unread_contract",
                     "agy": "test_agy.AntigravityTests."
                            "test_a_supplement_waits_for_the_running_step_and_the_next_process_reads_it_after_it"},
     "system_rules": {"claude": "test_rules_sent.ChannelTest.test_claude_code_appends_them_on_every_invocation",

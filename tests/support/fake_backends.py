@@ -135,6 +135,8 @@ class FakeRpc(AppServer):
         self.accepting_input = True
         self.reply_state = None
         self.input_ids = []
+        self.steers_pending = []
+        self.steers_seen = []
         self.control_error = False
         self.cleanup_confirmed = False
         self.thread_id = self.turn_id = ""

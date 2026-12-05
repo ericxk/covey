@@ -787,7 +787,7 @@ class Steering(SteerForms, SteerReceiptFlow, SteerInterrupt):
         return gates.allows(backend_capabilities(getattr(self.harness, "backend", None), ctx), gates.STOP_COMMANDS, ctx)
 
     def reports_reads(self, ctx):
-        """Whether this Harness's tasks report a supplement read (steer_read): Claude's do."""
+        """Whether this Harness's tasks report a supplement read (steer_read): Claude, Codex and Antigravity do."""
         return getattr(backend_capabilities(getattr(self.harness, "backend", None), ctx), "steer_reads", False) is True
 
     def end_unread_steers(self, ctx, job, *, listed=False):
