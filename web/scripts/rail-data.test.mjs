@@ -92,7 +92,7 @@ test('看板右栏额度分组（U6）：单池来源保持扁平，多池来源
       pool([win('7d', 1.0)], { key: '3p', label: 'Claude/GPT' }),
     ]),
     acc('副号', [
-      pool([win('7d', 0)], { key: 'gemini', label: 'Gemini', state: 'spent' }),
+      pool([win('7d', 0, { resets_at: at('12-08', 14, 5) })], { key: 'gemini', label: 'Gemini', state: 'spent', available_at: at('12-08', 14, 5) }),
       pool([win('7d', 0)], { key: '3p', label: 'Claude/GPT', state: 'spent' }),
     ], { state: 'spent' }),
   ], { id: 'agy', kind: 'agy', title: 'Antigravity' }), NOW);
@@ -100,6 +100,8 @@ test('看板右栏额度分组（U6）：单池来源保持扁平，多池来源
     ['主号', ['Gemini', 'Claude/GPT']],
     ['副号', ['Gemini', 'Claude/GPT']],
   ]);
+  assert.equal(multi[1].rows[0].tone, 'off');
+  assert.equal(multi[1].rows[0].note, '周用完，12月8日 14:05 恢复');
 });
 
 test('用量一行：近 7 天合计、今天、每天相对高度；没数据不画', () => {

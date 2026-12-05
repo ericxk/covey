@@ -39,7 +39,8 @@
 .cv .mq-fold:focus-visible{outline:2px solid var(--a1);outline-offset:-2px}
 .cv .mq-chev{width:12px;height:12px;color:var(--t3);transition:transform .15s;flex:none}
 .cv .mq-chev.open{transform:rotate(90deg)}
-.cv .mq-link{font-size:12px;color:var(--t3);margin-left:6px;font-weight:400}
+.cv .mq-link{display:inline-flex;align-items:center;gap:4px;font-size:12px;color:var(--t3);margin-left:6px;font-weight:400}
+.cv .mq-link svg{flex:none}
 .cv .mq-sub .mq-name{padding-left:16px}
 .cv .mq-c .lab{display:none;font-size:12px;color:var(--t3)}
 /* 进度条：剩余画实心；用完是空槽；读不到不画 */

@@ -1198,7 +1198,8 @@ test('已停止话题不被协作事件行锁死为运行中（U3）：运行态
   assert.match(readCv('ProjectsPage.tsx'), /snap\.questions\.filter\(\(q\) => q\.state === 'open'\)\.map\(\(q\) => q\.topic_key\)/u);
 });
 
-test('窄桌面看板结论带防竖排塌陷（U4）与右栏多池额度样式守卫（U6）', () => {
+test('窄桌面看板结论带防竖排塌陷（U4）与右栏多池额度样式守卫（U6）', async () => {
+  const { default: postcss } = await import('postcss');
   const v2 = readCv('v2.css');
   assert.match(v2, /\.nb-band\{[^}]*container-type:inline-size/u);
   assert.match(v2, /\.nb-w\{[^}]*white-space:nowrap/u);
@@ -1209,6 +1210,43 @@ test('窄桌面看板结论带防竖排塌陷（U4）与右栏多池额度样式
   assert.doesNotMatch(railCss, /minmax\(0,76px\)/u);
   assert.match(railCss, /\.cv \.br-qah\{/u);
   assert.match(readCv('BoardRail.tsx'), /quotaGroups\(s, now\)/u);
+
+  // 右栏额度行防溢出：普通行保持单池 88px 与多池 8px+80px 进度条左沿严格对齐，右列用 minmax(0,auto) + 省略收敛；
+  // 用完态（.off）隐藏空进度条改为两列 fit-content + minmax(0,1fr)，避免跨天长恢复时间戳出卡片右边框
+  const declsOf = (cssText, selector) => {
+    const out = {};
+    postcss.parse(cssText).walkRules((r) => {
+      if (r.selector.split(',').map((s) => s.trim()).includes(selector)) {
+        r.each((d) => { if (d.type === 'decl') out[d.prop] = d.value.trim(); });
+      }
+    });
+    return out;
+  };
+  const brQ = declsOf(railCss, '.cv .br-q');
+  const brQgQ = declsOf(railCss, '.cv .br-qg .br-q');
+  const brQOff = declsOf(railCss, '.cv .br-q.off');
+  const brQgQOff = declsOf(railCss, '.cv .br-qg .br-q.off');
+  const brQOffBar = declsOf(railCss, '.cv .br-q.off .br-qb');
+  const brQn = declsOf(railCss, '.cv .br-qn');
+  const brQr = declsOf(railCss, '.cv .br-qr');
+  assert.equal(brQ['grid-template-columns'], '88px minmax(44px,1fr) minmax(0,auto)');
+  assert.equal(brQgQ['padding-left'], '8px');
+  assert.equal(brQgQ['grid-template-columns'], '80px minmax(44px,1fr) minmax(0,auto)');
+  assert.equal(brQOff['grid-template-columns'], 'fit-content(88px) minmax(0,1fr)');
+  assert.equal(brQgQOff['grid-template-columns'], 'fit-content(80px) minmax(0,1fr)');
+  assert.equal(brQOffBar.display, 'none');
+  assert.equal(brQn['min-width'], '0');
+  assert.equal(brQr['min-width'], '0');
+  assert.equal(brQr.overflow, 'hidden');
+  assert.equal(brQr['text-overflow'], 'ellipsis');
+  assert.equal(brQr['text-align'], 'right');
+
+  // 设置页额度来源旁「运维台」外链改为 inline-flex，防止 SVG block 默认样式把外链图标挤换行
+  const quotaCss = readCv('quota.css');
+  const mqLink = declsOf(quotaCss, '.cv .mq-link');
+  assert.equal(mqLink.display, 'inline-flex');
+  assert.equal(mqLink['align-items'], 'center');
+  assert.equal(declsOf(quotaCss, '.cv .mq-link svg').flex, 'none');
 });
 
 test('桌面侧栏只看活跃与分组计数纳入有待答或运行中的专项负责人（U7）', async () => {

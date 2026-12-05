@@ -260,6 +260,9 @@ test('页面接线：只有一个「刷新」按钮，没有暂停、只用这�
   }
   assert.equal((panel.match(/<button/gu) ?? []).length, 1);
   assert.match(panel, /rel="noopener noreferrer"/u); // 运维台链接
+  const qcss = read('quota.css');
+  assert.match(qcss, /\.cv \.mq-link\{[^}]*display:inline-flex;[^}]*align-items:center/u);
+  assert.match(qcss, /\.cv \.mq-link svg\{flex:none\}/u);
   const settings = read('Settings.tsx');
   assert.match(settings, /canDo\(snap\?\.data\.ops, 'quota_refresh'\)/u);
   assert.match(settings, /useQuota\(quotable\)/u);
