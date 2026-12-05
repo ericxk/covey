@@ -708,6 +708,9 @@ def stop_topic(env, app, ctx, chat, request, *, by, reason, note) -> tuple:
     retired = max(asks, waiting)
     binding.retire_open_questions(env.topics, app, ctx, chat, reason=reason, job_status="cancelled", by=by,
                                   message=note + (f"：{why}" if why else ""))
+    collab_part = getattr(env, "collab", None)
+    if collab_part is not None and hasattr(collab_part, "stop_topic"):
+        collab_part.stop_topic(ctx, chat, topic, by=by)
     return stopped, retired, close_open_launches(ctx, chat, getattr(env, "messenger", None), note), put_off(env, app, ctx, chat)
 
 

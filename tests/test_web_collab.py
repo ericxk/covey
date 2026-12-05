@@ -41,6 +41,10 @@ class Gateway:
         self.calls.append(("stop", collab_id, by))
         return {"collab": {}}
 
+    def stop_topic(self, ctx, chat, topic, *, by="owner"):
+        self.calls.append(("stop_topic", chat, topic, by))
+        return 1 if getattr(self, "stop_topic_hits", False) else 0
+
 
 class CollabCase(WebCase):
     def setUp(self):
@@ -202,6 +206,15 @@ class StopTest(CollabCase):
         self.assertIn("尚未开启协作", self.acked()[1])
         self.assertEqual((self.gateway.calls, self.app.stopped), ([], []))
 
+    def test_stopping_a_topic_also_settles_its_open_hand_back_collab(self):
+        self.gateway.stop_topic_hits = True
+        self.web.op("stop", 1, "op-t5", TOPIC)
+        self.sync.inbox_once()
+        state, message = self.acked()
+        self.assertEqual(state, "done")
+        self.assertIn("协助交回", message)
+        self.assertIn(("stop_topic", CHAT, TOPIC, "web"), self.gateway.calls)
+
 
 class MemoryFixTest(CollabCase):
     """v31's ``memory_fix`` is gone (T908 M3b): an older page's correction is refused as an operation not known, and the line
@@ -323,6 +336,34 @@ class PushTest(CollabCase):
         self.collaboration(integrator=OTHER, helpers=(TOPIC,), asks=[(TOPIC, [collab.NOT_TAKEN], {"reason": "x"})])
         self.sync.push_once(T0)
         self.assertEqual([key for key in self.items("turn") if "collab" in key], [])
+
+    def test_ended_collab_or_inactive_topic_ask_never_leaves_running_event_row(self):
+        # 1. 协作已结束但 ask 状态滞留 taken 时，事件行必须收口为 done
+        cid_ended = self.collaboration(
+            cid="d" * 24,
+            integrator=OTHER,
+            helpers=(TOPIC,),
+            asks=[(TOPIC, [collab.QUEUED, collab.TAKEN], {})],
+            state=collab.CANCELLED,
+        )
+        # 2. 交回（TOPIC_ASK）在帮手话题已停止/无运行任务时，不向前端推送 status=running 的事件行
+        cid_handback = self.collaboration(
+            cid="e" * 24,
+            integrator=OTHER,
+            helpers=(TOPIC,),
+            asks=[(TOPIC, [collab.QUEUED, collab.TAKEN], {"mode": collab.TOPIC_ASK})],
+            hand_back=True,
+        )
+        self.sync.collector.touch(TOPIC)
+        self.sync.push_once(T0)
+        ended_line = self.items("turn")[f"{TOPIC}:collab-{cid_ended}"]
+        self.assertEqual(ended_line["status"], "done")
+        self.assertGreater(ended_line["ended_at"], 0)
+        self.assertIn("没能协助", ended_line["body"])
+        hb_line = self.items("turn")[f"{TOPIC}:collab-{cid_handback}"]
+        self.assertEqual(hb_line["role"], "event")
+        self.assertEqual(hb_line["status"], "done")
+        self.assertGreater(hb_line["ended_at"], 0)
 
     def test_without_the_switch_nothing_is_read_pushed_or_marked(self):
         cid = self.helped()

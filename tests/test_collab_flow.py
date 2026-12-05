@@ -781,6 +781,30 @@ class HandBackTest(Case):
         self.assertEqual((record["state"], record["stopped_by"]), (collab.CANCELLED, "owner"))
         self.assertEqual(self.queued(), [])
 
+    def test_non_owner_cancelled_helper_turn_and_explicit_stop_topic_settle_hand_back(self):
+        # 1. 非主人取消（如超时关闭、护栏停止，无 cancel_requested_by）时 follow 同样收口交回，不留 taken
+        self.linked()
+        job = self.helper_turn("om_h_stale")
+        upsert_job_record(self.state, job.message_id, status="cancelled")
+        self.app.runtime.unregister_reply_job(job)
+        self.flow.after_runner(job, self.ctx)
+        record = self.record()
+        self.assertEqual((record["state"], record["asks"][0]["state"]), (collab.CANCELLED, collab.CANCELLED))
+        self.assertEqual(self.queued(), [])
+
+    def test_stop_topic_settles_open_hand_back_even_after_failed_helper_turns(self):
+        # 2. 帮手话题两轮失败后用户在网页点停止话题：stop_topic 立即收口遗留的 open 交回协作
+        self.linked()
+        job = self.helper_turn("om_h_fail")
+        upsert_job_record(self.state, job.message_id, status="failed")
+        self.app.runtime.unregister_reply_job(job)
+        self.flow.after_runner(job, self.ctx)
+        self.assertEqual(self.record()["asks"][0]["state"], collab.TAKEN)
+        closed = self.flow.stop_topic(self.ctx, "chat", self.helper, by="web")
+        self.assertEqual(closed, 1)
+        record = self.record()
+        self.assertEqual((record["state"], record["asks"][0]["state"]), (collab.CANCELLED, collab.CANCELLED))
+
     def test_a_day_with_no_answer_ends_it_with_a_line_and_no_continuation(self):
         self.linked()
         self.flow.tick(self.ctx, now=time.time() + collab.TOPIC_WINDOW_SECONDS + 60)

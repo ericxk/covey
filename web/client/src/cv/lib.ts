@@ -18,6 +18,8 @@ export const toneWord = (k: ToneKey): string => STATES[k].word;
 export const isRunningTone = (k: ToneKey): boolean => k === 'running' || k === 'stuck';
 export const isWaiting = (t: Parameters<typeof toneOf>[0]): boolean => toneOf(t) === 'waiting';
 export const isRunning = (t: Parameters<typeof toneOf>[0]): boolean => isRunningTone(toneOf(t));
+/** 是否是正在执行的真实轮次（排除 role='event' 的协作/系统事件行，避免已停止话题被协作事件锁死） */
+export const isRunningTurn = (t: Pick<TurnView, 'role' | 'status'>): boolean => t.role !== 'event' && t.status === 'running';
 /** 排序用：要你处理的在前（look 的 PRESSING），其余按背景 */
 export const TONE_RANK: Record<ToneKey, number> = { waiting: 0, stopped: 1, stuck: 1, running: 2, result: 3, queued: 4, done: 5, cancelled: 6, idle: 7 };
 /** 做完了（看过没看过都算） */

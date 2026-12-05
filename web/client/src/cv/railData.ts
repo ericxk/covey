@@ -67,10 +67,19 @@ export function machineRows(rows: SettingsDeviceRow[] | undefined): MachineRow[]
 export interface QuotaRow {
   key: string;
   name: string;
+  account: string;
+  pool: string;
   pct: number | null;
   h5: number | null;
   tone: 'ok' | 'tight' | 'off';
   note: string;
+}
+
+/** 看板右栏按账号分组后的额度块（单池来源不分组，account 为空串；多池来源按账号轻标题分组，子行只留池名） */
+export interface QuotaGroup {
+  key: string;
+  account: string;
+  rows: QuotaRow[];
 }
 
 const leftOf = (p: QuotaPool, kind: '5h' | '7d', source: QuotaSource, now: number): number | null => {
@@ -88,9 +97,10 @@ export function quotaRows(source: QuotaSource, now: number): QuotaRow[] {
     const pools: (QuotaPool | undefined)[] = a.pools.length ? a.pools : [undefined];
     for (const p of pools) {
       const name: string = keys.size > 1 && p?.label ? `${a.name} · ${p.label}` : a.name;
+      const pool: string = p?.label ?? '';
       const usable = usableOf(a, p);
       if (usable === 'no') {
-        out.push({ key: `${a.name}|${p?.key ?? ''}`, name, pct: null, h5: null, tone: 'off', note: offWords(a, p) || '用不了' });
+        out.push({ key: `${a.name}|${p?.key ?? ''}`, name, account: a.name, pool, pct: null, h5: null, tone: 'off', note: offWords(a, p) || '用不了' });
         continue;
       }
       const week: number | null = p ? leftOf(p, '7d', source, now) : null;
@@ -100,13 +110,33 @@ export function quotaRows(source: QuotaSource, now: number): QuotaRow[] {
       const tight: boolean = spent || (week !== null && week < TIGHT) || (five !== null && five < TIGHT);
       const fiveLow: boolean = five !== null && five < TIGHT && week !== null;
       out.push({
-        key: `${a.name}|${p?.key ?? ''}`, name, pct: main === null ? null : Math.round(main * 100),
+        key: `${a.name}|${p?.key ?? ''}`, name, account: a.name, pool, pct: main === null ? null : Math.round(main * 100),
         h5: fiveLow ? Math.round((five as number) * 100) : null, tone: usable === 'unknown' ? 'ok' : tight ? 'tight' : 'ok',
         note: usable === 'unknown' ? '读不到' : '',
       });
     }
   }
   return out;
+}
+
+/** 看板右栏紧凑额度分组：当同一来源存在多个池时按账号分组，账号名占轻标题行、子行只显示池名，防止省略号吃掉关键区分词 */
+export function quotaGroups(source: QuotaSource, now: number): QuotaGroup[] {
+  const rows: QuotaRow[] = quotaRows(source, now);
+  if (!rows.length) return [];
+  const keys = new Set<string>(source.accounts.flatMap((a: QuotaAccount) => a.pools.map((p: QuotaPool) => p.key)));
+  if (keys.size <= 1) return [{ key: source.id, account: '', rows }];
+  const groups: QuotaGroup[] = [];
+  const by = new Map<string, QuotaGroup>();
+  for (const r of rows) {
+    let g: QuotaGroup | undefined = by.get(r.account);
+    if (!g) {
+      g = { key: `${source.id}|${r.account}`, account: r.account, rows: [] };
+      by.set(r.account, g);
+      groups.push(g);
+    }
+    g.rows.push({ ...r, name: r.pool || r.name });
+  }
+  return groups;
 }
 
 /** 用量一行：本周（近 7 天）和今天的 token，近 7 天每天一根小柱（相对高度 0~1） */

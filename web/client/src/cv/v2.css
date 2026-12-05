@@ -42,7 +42,7 @@ b,strong{font-weight:600}
 .a-cnt.wait{background:none;color:var(--st-waiting)}
 
 /* ---------- 看板结论带：唯一有底色和大字的一块；“炫”只在带子里面（顶沿高光、右侧淡出的细网格） ---------- */
-.nb-band{border:0;border-radius:16px;padding:24px 32px 20px;margin-bottom:16px;background:var(--band-bg);box-shadow:var(--band-edge);position:relative;overflow:hidden}
+.nb-band{border:0;border-radius:16px;padding:24px 32px 20px;margin-bottom:16px;background:var(--band-bg);box-shadow:var(--band-edge);position:relative;overflow:hidden;container-type:inline-size}
 .nb-band::after{content:"";position:absolute;inset:0;pointer-events:none;
   background-image:linear-gradient(var(--band-grid) 1px,transparent 1px),linear-gradient(90deg,var(--band-grid) 1px,transparent 1px);background-size:32px 32px;
   /* 右侧的细网格：以前整块套 mask-image 往左淡出（大横幅离屏遮罩，点进看板那一帧很贵）；现在网格只铺右半边，起头一段由面板色压淡，不用遮罩 */
@@ -51,14 +51,14 @@ b,strong{font-weight:600}
 .nb-l1{font-size:12px;letter-spacing:.04em}
 .nb-main{display:flex;align-items:flex-end;gap:24px;margin-top:4px}
 .nb-left{flex:1;min-width:0}
-.nb-l2{align-items:baseline;gap:12px;margin:0}
+.nb-l2{align-items:baseline;flex-wrap:wrap;gap:12px;margin:0}
 .nb-n{font:600 72px/72px var(--mono);letter-spacing:-.04em;background:var(--num-grad);-webkit-background-clip:text;background-clip:text;color:transparent}
-.nb-w{font-size:28px;line-height:36px;font-weight:600;color:var(--t1)}
+.nb-w{font-size:28px;line-height:36px;font-weight:600;color:var(--t1);white-space:nowrap;word-break:keep-all}
 .nb-l3{font-size:13px;color:var(--t3);margin-top:6px}
 .nb-counts{display:flex;gap:28px;flex:none;padding-bottom:4px}
 .nb-counts>span{display:flex;flex-direction:column;align-items:center;gap:2px}
 .nb-counts b{font:600 20px/24px var(--mono);color:var(--t1)}
-.nb-counts em{font-style:normal;font-size:12px;color:var(--t2);display:flex;align-items:center;gap:6px}
+.nb-counts em{font-style:normal;font-size:12px;color:var(--t2);display:flex;align-items:center;gap:6px;white-space:nowrap}
 .nb-counts em i{width:6px;height:6px;border-radius:50%;background:var(--c)}
 .nb-counts .zero b,.nb-counts .zero em{color:var(--t4)}
 .nb-counts .zero em i{opacity:.35}
@@ -142,6 +142,14 @@ b,strong{font-weight:600}
 &.light .composer{box-shadow:0 10px 30px rgba(20,25,45,.12)}
 }
 
+/* 中栏容器较窄时（含 1024×768 三栏并排与侧栏/右栏拖宽场景）切为标题在上、4 列计数在下的上下堆叠，避免中文主标题挤成单字竖排 */
+@container (max-width:600px){
+  .cv .nb-main{flex-direction:column;align-items:stretch;gap:12px}
+  .cv .nb-counts{justify-content:space-between;gap:12px;padding-bottom:0}
+}
+@container (max-width:340px){
+  .cv .nb-w{white-space:normal}
+}
 @media (max-width:767px){
   .cv .nb-band{padding:16px 16px 16px}
   .cv .nb-main{flex-direction:column;align-items:stretch;gap:12px}

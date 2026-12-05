@@ -43,7 +43,11 @@
 .cv .br-qsh b{font-weight:500;color:var(--t1)}
 .cv .br-qsh span{font-size:12px;color:var(--t3)}
 .cv .br-qalert{margin:0 0 4px;font-size:12px;line-height:17px;color:var(--t3)}
-.cv .br-q{display:grid;grid-template-columns:minmax(0,76px) 1fr auto;align-items:center;gap:8px;height:21px;font-size:12px;color:var(--t2)}
+.cv .br-qg{margin-top:4px}
+.cv .br-qg:first-of-type{margin-top:0}
+.cv .br-qah{font-size:11px;line-height:16px;font-weight:500;color:var(--t3);margin:2px 0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.cv .br-q{display:grid;grid-template-columns:88px minmax(44px,1fr) auto;align-items:center;gap:8px;height:21px;font-size:12px;color:var(--t2)}
+.cv .br-qg .br-q{padding-left:8px;grid-template-columns:80px minmax(44px,1fr) auto}
 .cv .br-qn{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .cv .br-qb{height:4px;border-radius:2px;background:var(--hover);overflow:hidden}
 .cv .br-qb i{display:block;height:4px;border-radius:2px;background:var(--t3)}

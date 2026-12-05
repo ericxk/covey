@@ -4,7 +4,7 @@ import type { DeliveryItem, QuotaSource, SettingsDeviceRow, SettingsNodesPage, S
 import { useQuota, useSettings, useUsage } from '@client/src/hooks/use-workbench';
 import { fmtTok, shortWhen } from './format';
 import { sourceAlert } from './quota';
-import { deliveryHead, deliveryState, machineRows, quotaRows, usageLine, type MachineRow, type Meter, type QuotaRow } from './railData';
+import { deliveryHead, deliveryState, machineRows, quotaGroups, usageLine, type MachineRow, type Meter, type QuotaGroup, type QuotaRow } from './railData';
 import { TopicBadge } from './RoleAvatar';
 import { useTick } from './ui';
 import { canDo } from './webOps';
@@ -95,13 +95,26 @@ const Quota: React.FC = () => {
           <div key={s.id} className="br-qs">
             <div className="br-qsh"><b>{s.title}</b>{s.total ? <span>{s.usable}/{s.total} 可用</span> : null}</div>
             {alert ? <div className="br-qalert">{alert}</div> : null}
-            {quotaRows(s, now).map((r: QuotaRow) => (
-              <div key={r.key} className={`br-q ${r.tone}`} title={r.note || undefined}>
-                <span className="br-qn">{r.name}</span>
-                <span className="br-qb"><i style={{ width: `${r.tone === 'off' ? 0 : r.pct ?? 0}%` }} /></span>
-                <span className="br-qr">{r.tone === 'off' ? r.note : r.pct === null ? r.note || '—' : `${r.pct}%${r.h5 !== null ? ` · 5h ${r.h5}%` : ''}`}</span>
-              </div>
-            ))}
+            {quotaGroups(s, now).map((g: QuotaGroup) => {
+              const items: React.ReactNode = g.rows.map((r: QuotaRow) => {
+                const full: string = r.account && r.pool ? `${r.account} · ${r.pool}` : r.name;
+                const tip: string = r.note ? `${full} · ${r.note}` : full;
+                return (
+                  <div key={r.key} className={`br-q ${r.tone}`} title={tip}>
+                    <span className="br-qn">{r.name}</span>
+                    <span className="br-qb"><i style={{ width: `${r.tone === 'off' ? 0 : r.pct ?? 0}%` }} /></span>
+                    <span className="br-qr">{r.tone === 'off' ? r.note : r.pct === null ? r.note || '—' : `${r.pct}%${r.h5 !== null ? ` · 5h ${r.h5}%` : ''}`}</span>
+                  </div>
+                );
+              });
+              if (!g.account) return <React.Fragment key={g.key}>{items}</React.Fragment>;
+              return (
+                <div key={g.key} className="br-qg" data-testid="board-quota-group">
+                  <div className="br-qah" title={g.account}>{g.account}</div>
+                  {items}
+                </div>
+              );
+            })}
           </div>
         );
       })}

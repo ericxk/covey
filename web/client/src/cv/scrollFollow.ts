@@ -127,6 +127,15 @@ interface Edges {
 export const questionInView = (panel: Edges | null, view: Edges): boolean =>
   !!panel && panel.top < view.bottom - 1 && panel.bottom > view.top + 1;
 
+/** 专项负责人对话顶部「等你 · 去回答」单行跳转条显示条件：底部完整问题卡已挂载且滚出可视区时才显示 */
+export const shouldShowAskJump = (p: {
+  isLeadRoom: boolean;
+  hasAsking: boolean;
+  hold: boolean;
+  mounted: boolean;
+  questionVisible: boolean;
+}): boolean => p.isLeadRoom && p.hasAsking && !p.hold && p.mounted && !p.questionVisible;
+
 /** 键盘上哪些键是往上、往下看 */
 export const keyDir = (key: string, shift: boolean = false): 'up' | 'down' | null => {
   if (key === 'ArrowUp' || key === 'PageUp' || key === 'Home' || (key === ' ' && shift)) return 'up';

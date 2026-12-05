@@ -778,9 +778,14 @@ class Collaboration:
                 if text:
                     self.answered(ctx, cid, ask_id, row, text, now)
                     return
-        if rows and rows[-1].get("status") == "cancelled" and owner_stopped(rows[-1]):
-            self.runtime.log(f"collab hand-back stopped collab={cid[:8]}: the owner stopped its helper's turn")
-            self.stop(ctx, cid, by="owner", now=now)
+        if rows and rows[-1].get("status") == "cancelled":
+            if owner_stopped(rows[-1]):
+                self.runtime.log(f"collab hand-back stopped collab={cid[:8]}: the owner stopped its helper's turn")
+                self.stop(ctx, cid, by="owner", now=now)
+            else:
+                self.runtime.log(f"collab hand-back ask cancelled collab={cid[:8]}: helper turn cancelled")
+                self.end_ask(ctx, cid, ask_id, collab.CANCELLED, STOPPED_REASON, now)
+                self.advance(ctx, cid, now)
 
     def answered(self, ctx, cid, ask_id, job, text, now=None) -> None:
         """Topic ask ``ask_id`` answered by ``job``, a turn of the helper's own topic that ended done, ``text`` its authorized
@@ -819,6 +824,30 @@ class Collaboration:
             for ask in record.get("asks") or ():
                 if collab.topic_ask(ask) and ask.get("to") == topic and ask.get("state") == collab.TAKEN:
                     self.follow(ctx, record["id"], ask["id"])
+
+    def stop_topic(self, ctx, chat, topic, *, by="owner", now=None) -> int:
+        """A helper topic was explicitly stopped (on the web page, by the butler or a lead): settle any open ``TOPIC_ASK``
+        waiting on it right away instead of leaving a stale ``taken`` ask running until the 24h window expires."""
+        if not enabled() or not topic or collab.is_channel(topic):
+            return 0
+        now = time.time() if now is None else now
+        owner_stop = by == "owner" or owner_stopped({"cancel_requested_by": str(by or "")})
+        closed = 0
+        for record in records.records(ctx.state_dir, chat=chat, open_only=True):
+            asks = [ask for ask in record.get("asks") or ()
+                    if collab.topic_ask(ask) and ask.get("to") == topic and ask.get("state") in PENDING]
+            if not asks:
+                continue
+            cid = record["id"]
+            if owner_stop:
+                self.stop(ctx, cid, by=str(by or "owner"), now=now)
+                closed += len(asks)
+                continue
+            for ask in asks:
+                self.end_ask(ctx, cid, ask["id"], collab.CANCELLED, STOPPED_REASON, now)
+                closed += 1
+            self.advance(ctx, cid, now)
+        return closed
 
     def settle_ask(self, ctx, job, now=None) -> None:
         """An ask's turn ended (``job`` its record): replied with its authorized reply, queued once more after a failure

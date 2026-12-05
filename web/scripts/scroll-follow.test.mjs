@@ -199,6 +199,15 @@ test('键盘方向', () => {
   assert.equal(F.keyDir('a'), null);
 });
 
+test('专项负责人待答顶部单行跳转条（U5）：仅在底部问题卡已挂载且滚出可视区时显示', () => {
+  assert.equal(F.shouldShowAskJump({ isLeadRoom: true, hasAsking: true, hold: false, mounted: true, questionVisible: true }), false);
+  assert.equal(F.shouldShowAskJump({ isLeadRoom: true, hasAsking: true, hold: false, mounted: true, questionVisible: false }), true);
+  assert.equal(F.shouldShowAskJump({ isLeadRoom: false, hasAsking: true, hold: false, mounted: true, questionVisible: false }), false);
+  assert.equal(F.shouldShowAskJump({ isLeadRoom: true, hasAsking: false, hold: false, mounted: true, questionVisible: false }), false);
+  assert.equal(F.shouldShowAskJump({ isLeadRoom: true, hasAsking: true, hold: true, mounted: true, questionVisible: false }), false);
+  assert.equal(F.shouldShowAskJump({ isLeadRoom: true, hasAsking: true, hold: false, mounted: false, questionVisible: false }), false);
+});
+
 test('问题卡露在可视区里（哪怕只露上沿一截）不画「回到最新」：窄屏话题页按钮会压住问题卡上沿', () => {
   const view = { top: 52, bottom: 660 };
   assert.equal(F.questionInView(null, view), false, '没有问题卡照旧');

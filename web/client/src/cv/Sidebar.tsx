@@ -19,7 +19,7 @@ import type { QuickScope } from './quickSwitch';
 import { ThemeToggle } from './ThemeToggle';
 import { listTone } from './topicText';
 import brandMark from './brand/covey.svg';
-import { askCounts, asks, askSum, haltWords, isHalted, stoppedSet, type Asks } from './projectData';
+import { askCounts, asks, askSum, haltWords, isHalted, leadOf, stoppedSet, type Asks } from './projectData';
 import { PaneHandle } from './PaneHandle';
 import { TidyButton } from './Tidy';
 import { useHeld } from './sideHold';
@@ -75,7 +75,7 @@ import { withSeenIntents, type SeenIntent } from '@client/src/data/topicSeen';
 import { useSeenIntents } from '@client/src/lib/conv-store';
 import { settingsTo } from './pathsDevices';
 import { HallIcon, useHere, usePending, pendingWords, useUpgradeMark, onBoard, onHall } from './shellNav';
-import { GROUP_EXPAND_STEP, isLiveTopic, selectGroupTopics, sortHotTopics } from './sideGroupTopics';
+import { countScopeLive, GROUP_EXPAND_STEP, isLiveTopic, projectGroupCounts, selectGroupTopics, sortHotTopics } from './sideGroupTopics';
 import { byMember, groupCount, groupTo, sideGroups, starterWords, type SideGroup } from './groups';
 import { useIsWide } from '@client/src/hooks/use-breakpoint';
 
@@ -498,6 +498,10 @@ function withSideIntents(
 interface SideProject {
   p: SnapshotProject;
   topics: SnapshotTopic[];
+  lead: SnapshotTopic | undefined;
+  leadWaiting: boolean;
+  leadRunning: boolean;
+  leadLive: boolean;
   waiting: number;
   stopped: number;
   running: number;
@@ -737,7 +741,7 @@ const ProjectGroup: React.FC<{
     : filtering
       ? [...hotTopics, ...calmTopics]
       : [...hotTopics, ...applySavedOrder(calmTopics, (t: SnapshotTopic) => t.key, topicOrder, { newFirst: true })];
-  const lead: SnapshotTopic | undefined = snap.topics.find((t: SnapshotTopic) => t.key === p.lead_topic_key);
+  const lead: SnapshotTopic | undefined = x.lead ?? leadOf(snap, p);
   const halted: boolean = isHalted(p);
   const cnt: React.ReactNode = x.waiting || x.stopped || halted
     ? <em className={`a-cnt wait${halted ? ' halt' : ''}`} title={`${x.waiting} 等你 · ${x.stopped + (halted ? 1 : 0)} 停住了${halted ? `（专项${haltWords(p)}）` : ''}`}>{x.waiting + x.stopped + (halted ? 1 : 0)}</em>
@@ -748,7 +752,8 @@ const ProjectGroup: React.FC<{
     setOpen(next);
     onOpenChange?.(next);
   };
-  const leadBusy: boolean = !!lead && (isRunning(lead) || isWaiting(lead));
+  const leadBusy: boolean = x.leadLive || (!!lead && (isRunning(lead) || isWaiting(lead) || qKeys.has(lead.key)));
+  const leadTone: ToneKey = x.leadWaiting || (!!lead && qKeys.has(lead.key)) ? 'waiting' : lead ? toneOf(lead) : 'idle';
   const zoneDraggable: boolean = dragEnabled && !filtering;
   const zoneValue = useMemo<TopicZoneInfo>(() => ({
     zone: 'project',
@@ -826,9 +831,9 @@ const ProjectGroup: React.FC<{
             {...hoverProject(qc, p.key)}
             onDoubleClick={canProjectRename && loc.pathname === base ? (e: React.MouseEvent) => { e.preventDefault(); e.stopPropagation(); startRename(rid); } : undefined}
           >
-            <span className="a-project-avatar" title={leadBusy && lead ? `负责人 · ${toneWord(toneOf(lead))}` : '负责人'}>
+            <span className="a-project-avatar" title={leadBusy ? `负责人 · ${toneWord(leadTone)}` : '负责人'}>
               <RoleAvatar name={p.avatar} />
-              {leadBusy && lead ? <i className={`tone-${toneOf(lead)}`} /> : null}
+              {leadBusy ? <i className={`tone-${leadTone}`} /> : null}
             </span>
             <span className="a-gtitle">{p.title}</span>
           </Link>
@@ -1537,7 +1542,7 @@ function sideView(data: SnapshotResponse, now: number, tidy: Parameters<typeof a
   const topics: SnapshotTopic[] = data.topics.filter((t: SnapshotTopic) => t.kind === 'topic');
   // 话题头像一样宽（按最长的号码，至少 T 加三位）：一列标题对成一条线，T7 和 T645 不会让标题错开
   const logoChars: number = topics.reduce((most: number, t: SnapshotTopic) => Math.max(most, t.number ? String(t.number).length + 1 : 0), 4);
-  const qKeys = new Set<string>(data.questions.map((q) => q.topic_key));
+  const qKeys = new Set<string>(data.questions.filter((q) => q.state === 'open').map((q) => q.topic_key));
   const a: Asks = asks(data, now, tidy);
   const act: number = askSum(askCounts(a));
   const stoppedKeys: Set<string> = stoppedSet(a);
@@ -1545,14 +1550,15 @@ function sideView(data: SnapshotResponse, now: number, tidy: Parameters<typeof a
   const ids = new Set<string>(data.projects.map((p: SnapshotProject) => p.key));
   const groups: SideProject[] = data.projects.map((p: SnapshotProject): SideProject => {
     const own: SnapshotTopic[] = topics.filter((t: SnapshotTopic) => t.project_key === p.key).sort(byRecent);
+    const lead: SnapshotTopic | undefined = leadOf(data, p);
+    const counts = projectGroupCounts(own, lead, stoppedKeys, qKeys);
     return {
       p,
       topics: own,
-      waiting: own.filter((t: SnapshotTopic) => isWaiting(t) || qKeys.has(t.key)).length,
-      stopped: own.filter((t: SnapshotTopic) => stoppedKeys.has(t.key)).length,
-      running: own.filter(isRunning).length,
-      last: Math.max(p.updated_at, ...own.map((t: SnapshotTopic) => t.updated_at)),
-      steady: Math.max(p.started_at ?? 0, ...own.map(steadyAt)),
+      lead,
+      ...counts,
+      last: Math.max(p.updated_at, lead ? lead.updated_at : 0, ...own.map((t: SnapshotTopic) => t.updated_at)),
+      steady: Math.max(p.started_at ?? 0, lead ? steadyAt(lead) : 0, ...own.map(steadyAt)),
     };
   });
   const quiet = (x: SideProject): boolean =>
@@ -2050,12 +2056,17 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; onToggle: () => v
     setFoldTick((n: number) => n + 1);
   };
 
-  // 当前作用域下的活话题总数（显示在「只看活跃 N」按钮上）
-  const liveTopicCount: number = effectiveScope === 'butler'
-    ? looseHotKeys.size
-    : scopedProject
-      ? scopedProject.topics.filter(hot).length
-      : topics.filter(hot).length;
+  // 当前作用域下的活跃总数（显示在「只看活跃 N」按钮上，纳入有待答或运行中的专项负责人）
+  const liveTopicCount: number = countScopeLive({
+    scope: effectiveScope,
+    looseLive: looseHotKeys.size,
+    allTopicLive: topics.filter(hot).length,
+    projects: groups.map((x: SideProject) => ({
+      key: x.p.key,
+      topicLive: x.topics.filter(hot).length,
+      leadLive: x.leadLive,
+    })),
+  });
 
   const kw: string = treeQuery.trim().toLowerCase();
   const filtering: boolean = kw.length > 0;
@@ -2077,13 +2088,13 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; onToggle: () => v
     ? live
         .filter((x: SideProject) => allowProject(x.p.key))
         .map((x: SideProject) => ({ x, kids: x.topics.filter((t: SnapshotTopic) => matchTopic(t, x.p.title)), projHit: kw ? x.p.title.toLowerCase().includes(kw) : false }))
-        .filter((it) => it.kids.length > 0 || (!activeOnly && it.projHit))
+        .filter((it) => it.kids.length > 0 || (it.projHit && (!activeOnly || it.x.leadLive || isHalted(it.x.p))))
     : null;
   const filteredOld = filtering
     ? old
         .filter((x: SideProject) => allowProject(x.p.key))
         .map((x: SideProject) => ({ x, kids: x.topics.filter((t: SnapshotTopic) => matchTopic(t, x.p.title)), projHit: kw ? x.p.title.toLowerCase().includes(kw) : false }))
-        .filter((it) => it.kids.length > 0 || (!activeOnly && it.projHit))
+        .filter((it) => it.kids.length > 0 || (it.projHit && (!activeOnly || it.x.leadLive || isHalted(it.x.p))))
     : null;
   const filteredChats = filtering && allowChats
     ? chats
@@ -2103,7 +2114,7 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; onToggle: () => v
   const showButlerInTree: boolean = allowButler && (!activeOnly || effectiveScope === 'butler' || butlerHasActive);
   const showProjectInTree = (x: SideProject): boolean => (
     allowProject(x.p.key)
-    && (!activeOnly || effectiveScope === x.p.key || x.topics.some(hot) || isHalted(x.p) || inProject(x))
+    && (!activeOnly || effectiveScope === x.p.key || x.topics.some(hot) || x.leadLive || isHalted(x.p) || inProject(x))
   );
   const showChatInTree = (g: SideGroup): boolean => (
     allowChats

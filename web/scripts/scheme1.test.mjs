@@ -1159,3 +1159,88 @@ test('输入框运行中底栏守卫：停止/排队/发送不收缩折行，桌
   assert.equal(declsOf('mobile.css', '.cv.cv .mcomp .mcomp-bar .cp-right').flex, 'none');
   assert.equal(declsOf('mobile.css', '.cv.cv .mcomp .mcomp-bar .stopb')['white-space'], 'nowrap');
 });
+
+test('已停止话题不被协作事件行锁死为运行中（U3）：运行态判定统一排除 role===event', async () => {
+  const { isRunningTurn } = await import('../client/src/cv/lib.ts');
+  assert.equal(isRunningTurn({ role: 'event', status: 'running' }), false);
+  assert.equal(isRunningTurn({ role: 'agent', status: 'running' }), true);
+  assert.equal(isRunningTurn({ role: 'agent', status: 'failed' }), false);
+
+  // opTrack.expectation 的 stop 在仅余 role='event', status='running' 时认定已停下
+  const stopExp = K.expectation({ op_id: 'op1', kind: 'stop', topic_key: 't168', payload: {} }, new Set(), '已请 #2 停下');
+  assert.ok(stopExp);
+  assert.equal(stopExp({
+    turns: {
+      topic: { key: 't168', state: '已停止' },
+      turns: [
+        { key: 't168:1', seq: 1, role: 'agent', status: 'failed', job_id: '2', body: '' },
+        { key: 't168:collab-c1', seq: 1, role: 'event', status: 'running', job_id: '', body: '正在协助 T166' },
+      ],
+      question: null,
+    },
+  }), true);
+
+  // 源码守卫：Conversation / TopicPage / useConvStop / opTrack 均通过 isRunningTurn 判定运行轮次
+  for (const file of ['Conversation.tsx', 'TopicPage.tsx', 'useConvStop.ts', 'opTrack.ts']) {
+    const src = readCv(file);
+    assert.match(src, /\bisRunningTurn\b/u, `${file} 应使用 isRunningTurn 排除 event 行`);
+  }
+  assert.doesNotMatch(readCv('Conversation.tsx'), /turns\.some\(\(t: TurnView\) => t\.status === 'running'\)/u);
+  assert.doesNotMatch(readCv('TopicPage.tsx'), /turns\.some\(\(x: TurnView\) => x\.status === 'running'\)/u);
+  assert.doesNotMatch(readCv('useConvStop.ts'), /t\.status === 'running'/u);
+});
+
+test('窄桌面看板结论带防竖排塌陷（U4）与右栏多池额度样式守卫（U6）', () => {
+  const v2 = readCv('v2.css');
+  assert.match(v2, /\.nb-band\{[^}]*container-type:inline-size/u);
+  assert.match(v2, /\.nb-w\{[^}]*white-space:nowrap/u);
+  assert.match(v2, /@container \(max-width:600px\)\{[\s\S]*\.cv \.nb-main\{flex-direction:column/u);
+  const night = readCv('night.css');
+  assert.match(night, /@media \(max-width:1199px\)\{[\s\S]*\.cv \.nb-scroll\{/u);
+  const railCss = readCv('boardrail.css');
+  assert.doesNotMatch(railCss, /minmax\(0,76px\)/u);
+  assert.match(railCss, /\.cv \.br-qah\{/u);
+  assert.match(readCv('BoardRail.tsx'), /quotaGroups\(s, now\)/u);
+});
+
+test('桌面侧栏只看活跃与分组计数纳入有待答或运行中的专项负责人（U7）', async () => {
+  const SG = await import('../client/src/cv/sideGroupTopics.ts');
+  const mk = (key, extra = {}) => ({
+    key, kind: 'topic', number: 1, title: key, updated_at: 1000, state: '做完', tone: 'done', unseen: false, project_key: 'p1', ...extra,
+  });
+  const leadWait = mk('lead-p1', { kind: 'lead', number: 0, state: '等你', tone: 'waiting' });
+  const leadWaitByQ = mk('lead-p2', { kind: 'lead', number: 0, state: '空闲', tone: 'idle' });
+  const leadRun = mk('lead-p3', { kind: 'lead', number: 0, state: '在做', tone: 'running' });
+  const leadIdle = mk('lead-p4', { kind: 'lead', number: 0, state: '空闲', tone: 'idle' });
+  const qKeys = new Set(['lead-p2']);
+
+  assert.deepEqual(SG.leadActivity(leadWait, qKeys), { waiting: true, running: false, live: true });
+  assert.deepEqual(SG.leadActivity(leadWaitByQ, qKeys), { waiting: true, running: false, live: true });
+  assert.deepEqual(SG.leadActivity(leadRun, qKeys), { waiting: false, running: true, live: true });
+  assert.deepEqual(SG.leadActivity(leadIdle, qKeys), { waiting: false, running: false, live: false });
+
+  // 专项下无活跃子话题，仅负责人有待答问题：分组 waiting 必须计 1、leadLive 为真
+  const c1 = SG.projectGroupCounts([mk('t1')], leadWait, new Set(), qKeys);
+  assert.deepEqual(c1, { waiting: 1, stopped: 0, running: 0, leadWaiting: true, leadRunning: false, leadLive: true });
+  // 负责人运行中 + 子话题在跑：running 合并计 2
+  const c2 = SG.projectGroupCounts([mk('t2', { state: '在做', tone: 'running' })], leadRun, new Set(), qKeys);
+  assert.deepEqual(c2, { waiting: 0, stopped: 0, running: 2, leadWaiting: false, leadRunning: true, leadLive: true });
+
+  // 「只看活跃 N」在全量与单专项作用域均计入有待答/运行中的负责人
+  const projects = [
+    { key: 'p1', topicLive: 0, leadLive: true },
+    { key: 'p2', topicLive: 3, leadLive: false },
+    { key: 'p3', topicLive: 1, leadLive: true },
+  ];
+  assert.equal(SG.countScopeLive({ scope: 'all', looseLive: 0, allTopicLive: 4, projects }), 6);
+  assert.equal(SG.countScopeLive({ scope: 'p1', looseLive: 0, allTopicLive: 4, projects }), 1);
+  assert.equal(SG.countScopeLive({ scope: 'p2', looseLive: 0, allTopicLive: 4, projects }), 3);
+  assert.equal(SG.countScopeLive({ scope: 'butler', looseLive: 2, allTopicLive: 4, projects }), 2);
+
+  // Sidebar.tsx 源码守卫：qKeys 只算 open，分组计数/只看活跃/搜索过滤均接上 leadLive
+  const side = readCv('Sidebar.tsx');
+  assert.match(side, /data\.questions\.filter\(\(q\) => q\.state === 'open'\)/u);
+  assert.match(side, /projectGroupCounts\(own, lead, stoppedKeys, qKeys\)/u);
+  assert.match(side, /countScopeLive\(\{/u);
+  assert.match(side, /x\.topics\.some\(hot\) \|\| x\.leadLive/u);
+});

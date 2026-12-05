@@ -8,7 +8,7 @@ import { shortTime } from './format';
 import { Conversation } from './Conversation';
 import { Head } from './Shell';
 import { Pill } from './ui';
-import { engineText, harnessTitle, isRunning, isWaiting, toneWord, type ToneKey } from './lib';
+import { engineText, harnessTitle, isRunning, isRunningTurn, isWaiting, toneWord, type ToneKey } from './lib';
 import { MobileProgress, ProgressRail, TopicOverview } from './TopicOverview';
 import { repoLabel } from './launchRepos';
 import { TopicBadge } from './RoleAvatar';
@@ -147,7 +147,7 @@ const TopicPage: React.FC = () => {
   const t: SnapshotTopic | undefined = withTurnsConfig(snap?.topics.find((x: SnapshotTopic) => x.key === key), data?.topic);
   const turns: TurnView[] = data?.turns ?? [];
   const last: TurnView | undefined = lastAgent(turns);
-  const running: boolean = (!!t && isRunning(t)) || turns.some((x: TurnView) => x.status === 'running');
+  const running: boolean = (!!t && isRunning(t)) || turns.some(isRunningTurn);
   const failed: boolean = !running && last?.status === 'failed';
   const workspace: string = data?.topic.workspace ?? '';
   const hn: string = harnessTitle(t) || '它';

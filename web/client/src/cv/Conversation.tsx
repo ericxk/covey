@@ -13,24 +13,24 @@ import { sendQuiet } from './sendOp';
 import { markSeenSent, setDraft } from '@client/src/lib/conv-store';
 import { ageMs, dateDividerLabel, dayKey, fmtDur, loadErrorText, shortWhen } from './format';
 import { byMember, starterWords, topicAllows } from './groups';
-import { useTick } from './ui';
+import { Dot, useTick } from './ui';
 import type { LaunchBox } from './launch';
 import { Composer, type ComposerHandle } from './Composer';
 import { queueEnterHint } from './composerText';
 import { ConfigBar } from './ConfigBar';
 import { composerWords, useQuestionForm } from './Question';
-import { ctxLimitOk, harnessTitle, isRunning, isWaiting, queuedWords, steerQueues, toneOf } from './lib';
+import { ctxLimitOk, harnessTitle, isRunning, isRunningTurn, isWaiting, queuedWords, steerQueues, toneOf } from './lib';
 import { FailBox, stopWords } from './Timeline';
 import { opLine } from './opWords';
 import { AgentTurn, ChatRound, OwnerBubble } from './chatTurn';
-import { stopPressing } from './topicText';
+import { askBand, stopPressing } from './topicText';
 import { JumpRail } from './JumpRail';
 import { type Mark } from './jumpMarks';
 import * as U from './unread';
 import './images.css';
 import './unread.css';
 import { buildRoom, onlyButler, onlyLead, roomQuestion, speaker, type RoomTurn, type Speaker } from './room';
-import { AskBand, ProjectEvent, QuestionRow, RelayTurn, RoleAvatar, RouteWho, SelectionQuote, toQuestion } from './RoomBits';
+import { ProjectEvent, QuestionRow, RelayTurn, RoleAvatar, RouteWho, SelectionQuote, toQuestion } from './RoomBits';
 import { CollabBlock, CollabReceipt } from './CollabBits';
 import { pickQuestion } from './topicSlot';
 import { groupTurns, knownKey, mentionInfo, receiptOf, roomCollabs, topicRows, type Group, type MentionInfo } from './collab';
@@ -39,6 +39,7 @@ import { QueuedBubbles } from './QueuedBubbles';
 import { canDo } from './webOps';
 
 import { useFeedScroll } from './useFeedScroll';
+import { shouldShowAskJump } from './scrollFollow';
 import { groupKey, isHlMatch, useFeedWindow, type HlTarget } from './useFeedWindow';
 import { useConvRoute } from './useConvRoute';
 import { useConvStop } from './useConvStop';
@@ -160,7 +161,7 @@ export const Conversation: React.FC<{
   const turns: TurnView[] = useMemo(() => (isPlaceholderData ? [] : (data?.turns ?? [])), [data, isPlaceholderData]);
   const outbox: OutboxView[] = data?.outbox ?? [];
   const maxSeq: number = turns.length ? turns[turns.length - 1].seq : 0;
-  const hasRunningTurn: boolean = turns.some((t: TurnView) => t.status === 'running');
+  const hasRunningTurn: boolean = turns.some(isRunningTurn);
   const running: boolean = hasRunningTurn || (!!topic && isRunning(topic));
   // 轮次还没取到（或是上一个话题的占位）时，问题先用快照里这个话题开着的那张（T1081 三期：“去回答”第 0 帧就能画问题卡、点答）
   const snapAsk: QuestionView | null = useMemo(
@@ -259,7 +260,7 @@ export const Conversation: React.FC<{
   const { stop, stopping } = useConvStop({ topicKey, room, turns, running: stoppable, outbox, topic });
   // 专项页里点开的成员话题也有配置栏（话题页由 TopicPage 给）：和话题页一样能换配置，并透传停止入口给运行中提示条
   const leadBusy: boolean = (!!topic && (isRunning(topic) || toneOf(topic) === 'queued'))
-    || roomTurns.some((t: RoomTurn) => t.topic_key === topicKey && t.status === 'running');
+    || roomTurns.some((t: RoomTurn) => t.topic_key === topicKey && isRunningTurn(t));
   const ownConfig: React.ReactNode = mode === 'topic' && !butler && topic?.kind === 'topic'
     ? <ConfigBar topic={topic} workspace={data?.topic.workspace ?? ''} busy={running || toneOf(topic) === 'queued'} onStop={stoppable ? stop : undefined} stopping={stopping} />
     : room?.lead && !butler && topic?.kind === 'lead'
@@ -312,6 +313,35 @@ export const Conversation: React.FC<{
       forwardRound: findRound(forwardKey),
     };
   }, [shareKey, forwardKey, groups, mode, topicWho, room, snap, butlerKey, who, topic]);
+
+  // 专项负责人待答问题（U5）：监测底部展开态 #a-question 是否已在滚动区可视范围内；
+  // 首帧默认视为可视（页面自动贴底），仅当向上翻看历史离开问题卡后浮现顶部紧凑单行跳转条，避免双卡叠加遮挡与首屏跳动
+  const askEl = useRef<HTMLDivElement>(null);
+  const askMounted: boolean = !!asking && (hold || (!!data && !isPlaceholderData));
+  const [leadAskVisible, setLeadAskVisible] = useState<boolean>(true);
+  const leadAskKey: string = room?.lead && asking ? `${topicKey}:${asking.token}` : '';
+  useEffect(() => {
+    setLeadAskVisible(true);
+  }, [leadAskKey]);
+  useEffect(() => {
+    if (!room?.lead || !askMounted || hold || !paneActive) {
+      setLeadAskVisible(true);
+      return undefined;
+    }
+    const root: HTMLDivElement | null = box.current;
+    const target: HTMLDivElement | null = askEl.current;
+    if (!root || !target || typeof IntersectionObserver === 'undefined') return undefined;
+    const io = new IntersectionObserver(
+      (entries: IntersectionObserverEntry[]) => {
+        const entry: IntersectionObserverEntry | undefined = entries[entries.length - 1];
+        if (!entry || root.clientHeight <= 0 || root.closest('.kp-off')) return;
+        setLeadAskVisible(entry.isIntersecting);
+      },
+      { root, threshold: 0 },
+    );
+    io.observe(target);
+    return () => io.disconnect();
+  }, [room?.lead, askMounted, hold, paneActive, leadAskKey]);
 
   if (isError && !data) {
     return (
@@ -391,6 +421,14 @@ export const Conversation: React.FC<{
     return keep(`rt|${oid(o)}|${butlerKey ?? ''}|${sig}`, () => <RouteWho t={o} snap={snap} butler={butlerKey} />);
   };
 
+  const showAskJump: boolean = shouldShowAskJump({
+    isLeadRoom: !!room?.lead,
+    hasAsking: !!asking,
+    hold,
+    mounted: askMounted,
+    questionVisible: typeof IntersectionObserver === 'undefined' ? askSeen : leadAskVisible,
+  });
+
   return (
     <TurnActionsCtx.Provider value={turnActions}>
     <div className="conv">
@@ -403,7 +441,6 @@ export const Conversation: React.FC<{
           ) : null}
         </div>
       ) : null}
-      {room?.lead && asking ? <AskBand q={asking} /> : null}
       <div className="feedwrap">
       <div
         // 对话都从顶上排（T1070：以前电脑上贴底排，消息少时顶上空一大块）；对话还没到时占位撑满（T1002：以前占位贴底，对话一到整块从底下跳到顶上）
@@ -609,12 +646,22 @@ export const Conversation: React.FC<{
           {/* 问题卡和对话一起出来（T1253）：第 0 帧（hold，只画页头和输入框）它先挂在 DOM 里但不显示，轮次没真取到也不画；
               以前第 0 帧它画在顶上，下一帧对话补进来就被推下去一大截（话题页首屏位移电脑 0.19、手机 0.37） */}
           {question && (hold || (!!data && !isPlaceholderData)) ? (
-            <div id="a-question" className={readonly ? 'q-ro' : undefined} aria-disabled={readonly ? true : undefined} style={hold ? { visibility: 'hidden' } : undefined}>
+            <div id="a-question" ref={askEl} className={readonly ? 'q-ro' : undefined} aria-disabled={readonly ? true : undefined} style={hold ? { visibility: 'hidden' } : undefined}>
               <QuestionSlot topicKey={topicKey} form={form} onWrite={focusComposer} readonly={!!readonly} />
             </div>
           ) : null}
         </div>
       </div>
+      {showAskJump && asking ? (
+        <div className="ask-jump-wrap" role="region" aria-label="待答问题快捷跳转">
+          <button type="button" className="ask-jump" onClick={toQuestion} data-testid="lead-ask-jump">
+            <Dot tone="waiting" />
+            <span className="ask-jump-l">等你</span>
+            <span className="ask-jump-q">{askBand(asking).head}</span>
+            <span className="ask-jump-go">去回答 ›</span>
+          </button>
+        </div>
+      ) : null}
       {marks.length > 1 ? (
         <JumpRail marks={marks} feed={box} onJump={(seq: number, tk?: string) => setJump((j) => ({ seq, topicKey: tk, id: (j?.id ?? 0) + 1, at: location.key }))} />
       ) : null}

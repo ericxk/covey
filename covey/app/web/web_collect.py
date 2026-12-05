@@ -1212,26 +1212,32 @@ class Collector:
         if prompt:
             data["body"] = data["display"] = CONTINUED_WORDS
 
-    def helper_rows(self, topic, turns, last) -> list:
+    def helper_rows(self, topic, turns, last, *, topic_live=True) -> list:
         """[(collaboration id, turn)]: a line of role event in the topic of a helper of each collaboration, 已协助 T3（看这次协作） (正在协助
         while an ask waits or runs, 没能协助 when none was answered), that changes nothing else of the topic. Its seq is the latest turn
         started by then and never past ``last`` (the page drops what is: data contract v12), its place under the key
-        ``<topic>:collab-<id>`` where no turn of the topic has one."""
+        ``<topic>:collab-<id>`` where no turn of the topic has one.
+
+        An ended collaboration never emits ``status="running"`` even if an ask record lagged behind, and a ``TOPIC_ASK``
+        (交回) only marks its event row ``running`` while the helper topic itself is active (``topic_live``)."""
         out = []
         for record in self.collab_helpers.get(topic) or ():
             asks = [ask for ask in record.get("asks") or () if ask.get("to") == topic and ask.get("state") != collab.NOT_TAKEN]
             if not asks or not turns or not last:
                 continue
             label = (record.get("integrator") or {}).get("label") or "汇总方"
-            live = any(ask.get("state") in (collab.CHECKING, collab.QUEUED, collab.TAKEN) for ask in asks)
+            collab_open = record.get("state") == collab.OPEN
+            pending = [ask for ask in asks if ask.get("state") in (collab.CHECKING, collab.QUEUED, collab.TAKEN)]
+            live = collab_open and bool(pending)
+            running = live and any(not collab.topic_ask(ask) or topic_live for ask in pending)
             helped = any(ask.get("state") in (collab.REPLIED, collab.READ) for ask in asks)
             at = float(record.get("created_at") or 0) if live else max(float(ask.get("updated_at") or 0) for ask in asks)
             before = [turn["seq"] for turn in turns if (turn.get("started_at") or 0) <= at]
             seq = min(max(before, default=min(turn["seq"] for turn in turns)), last)
             words = f"正在协助 {label}" if live else f"已协助 {label}" if helped else f"没能协助 {label}"
             out.append((str(record["id"]), {"topic_key": topic, "seq": seq, "role": "event", "body": f"{words}（看这次协作）",
-                                            "status": "running" if live else "done", "job_id": "", "started_at": int(at),
-                                            "ended_at": 0 if live else int(at), "artifacts": [],
+                                            "status": "running" if running else "done", "job_id": "", "started_at": int(at),
+                                            "ended_at": 0 if running else int(at), "artifacts": [],
                                             "collab": {"key": str(record["id"]), "role": "helper"}}))
         return out
 
@@ -1344,7 +1350,9 @@ class Collector:
         out = [web_sync.item("topic", topic, body)]
         out += [web_sync.item("turn", f"{topic}:{turn['seq']}", turn) for turn in turns]
         if not butler:
-            out += [web_sync.item("turn", f"{topic}:collab-{cid}", turn) for cid, turn in self.helper_rows(topic, turns, body["last_seq"])]
+            topic_live = body["tone"] in ("running", "stuck", "queued", "waiting")
+            out += [web_sync.item("turn", f"{topic}:collab-{cid}", turn)
+                    for cid, turn in self.helper_rows(topic, turns, body["last_seq"], topic_live=topic_live)]
         for row in questions:
             made = owner_question(state, chat, web_pairing.question(row, topic, count, body["project_key"], number, records, questions))
             if made:

@@ -1048,9 +1048,13 @@ class Ops:
         from covey.app.launch.launch import close_open_launches
         starts = bool(board_read.launch_card(state, topic, chat))
         if job is None and not waiting and not starts:
-            # Only an automatic retry or a 到点回来看 left: the stop takes them back, as the butler's and the lead's do.
+            # Only an automatic retry, 到点回来看, or open hand-back collaboration left: stopping the topic settles them.
+            collab_part = self.collab
+            settled_collab = collab_part.stop_topic(ctx, chat, topic, by="web") if hasattr(collab_part, "stop_topic") else 0
             if project_tools.put_off(self.env, app, ctx, chat):
                 return "排着的自动重试和到点回来看已撤掉"
+            if settled_collab:
+                return "已停止该话题的协助交回"
             raise ValueError("这个话题现在没有在做、排队或等你的任务")
         said = []
         if job is not None:
@@ -1083,6 +1087,9 @@ class Ops:
         # (app/project/project_tools.py put_off, T990): with it left, the owner's stop on the page was undone by a retry.
         if project_tools.put_off(self.env, app, ctx, chat):
             said.append("排着的自动重试和到点回来看已撤掉")
+        collab_part = self.collab
+        if hasattr(collab_part, "stop_topic"):
+            collab_part.stop_topic(ctx, chat, topic, by="web")
         return "；".join(said)
 
     def cancel_queued_job(self, state, chat, row, raw_job: str) -> str:

@@ -10,6 +10,7 @@
  * 单次取数一超过 300 毫秒就永远落不了地，反而慢到 11–14 秒。 */
 import type { OutboxRequest, OutboxStatus, OutboxView, QuestionView, RoomResponse, SnapshotProject, SnapshotResponse, SnapshotTopic, TurnsResponse } from '@shared/api.interface';
 import { OP_WAIT_MS } from './opWords';
+import { isRunningTurn } from './lib';
 
 /** 带给服务端的 wait（秒）：新服务端最多挂这么久等回执，旧服务端不认、马上回 */
 export const SERVER_WAIT_S = 5;
@@ -100,7 +101,7 @@ export interface View {
 type Expect = (v: View) => boolean;
 
 const bodyOf = (p: Record<string, unknown> | undefined, k: string): string => (typeof p?.[k] === 'string' ? (p[k] as string).trim() : '');
-const isRunning = (t: TurnsResponse): boolean => t.topic.state === '在做' || t.turns.some((x) => x.status === 'running');
+const isRunning = (t: TurnsResponse): boolean => t.topic.state === '在做' || t.turns.some(isRunningTurn);
 /** 快照里还算没停下的话题状态：在做、可能卡住、排队 */
 const LIVE_TONES: ReadonlySet<string> = new Set(['running', 'stuck', 'queued']);
 
@@ -148,7 +149,7 @@ export function expectation(body: Pick<OutboxRequest, 'op_id' | 'kind' | 'topic_
       const job: string = /#(\d+)/u.exec(receipt)?.[1] ?? '';
       return (v: View): boolean => {
         if (v.turns) {
-          const live = v.turns.turns.filter((x) => x.status === 'running');
+          const live = v.turns.turns.filter(isRunningTurn);
           const ended: boolean = job ? !live.some((x) => x.job_id === job) && (live.length > 0 || v.turns.topic.state !== '在做') : !isRunning(v.turns);
           return ended && v.turns.question?.state !== 'open';
         }

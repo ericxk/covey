@@ -1,7 +1,7 @@
 // 看板右栏（client/src/cv/railData.ts）：最近交付的一句结论和状态、机器的几个数、额度每个号一行、用量一行。跑：npm run test:boardrail
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { deliveryHead, deliveryState, machineRows, meters, quotaRows, usageLine } from '../client/src/cv/railData.ts';
+import { deliveryHead, deliveryState, machineRows, meters, quotaGroups, quotaRows, usageLine } from '../client/src/cv/railData.ts';
 import { deliveriesOf } from '../shared/deliveries.ts';
 
 // 2026-11-29 10:30（上海）
@@ -78,6 +78,28 @@ test('额度：agy 一个号几个池时每池一行，名字带池名；已重�
   const t = pool([win('7d', 0.9)], { key: '3p', label: 'Claude/GPT' });
   const rows = quotaRows(src([acc('主号', [g(0.05), t])], { kind: 'agy', title: 'agy' }), NOW);
   assert.deepEqual(rows.map((r) => [r.name, r.tone, r.pct]), [['主号 · Gemini', 'ok', 40], ['主号 · Claude/GPT', 'ok', 90]]);
+});
+
+test('看板右栏额度分组（U6）：单池来源保持扁平，多池来源按账号分组且子行仅展示清晰池名', () => {
+  const single = quotaGroups(src([acc('Codex 主号', [pool([win('7d', 0.2)])])], { id: 'codex', kind: 'codex', title: 'Codex' }), NOW);
+  assert.equal(single.length, 1);
+  assert.equal(single[0].account, '');
+  assert.deepEqual(single[0].rows.map((r) => [r.name, r.pct]), [['Codex 主号', 20]]);
+
+  const multi = quotaGroups(src([
+    acc('主号', [
+      pool([win('7d', 0.24)], { key: 'gemini', label: 'Gemini' }),
+      pool([win('7d', 1.0)], { key: '3p', label: 'Claude/GPT' }),
+    ]),
+    acc('副号', [
+      pool([win('7d', 0)], { key: 'gemini', label: 'Gemini', state: 'spent' }),
+      pool([win('7d', 0)], { key: '3p', label: 'Claude/GPT', state: 'spent' }),
+    ], { state: 'spent' }),
+  ], { id: 'agy', kind: 'agy', title: 'Antigravity' }), NOW);
+  assert.deepEqual(multi.map((g) => [g.account, g.rows.map((r) => r.name)]), [
+    ['主号', ['Gemini', 'Claude/GPT']],
+    ['副号', ['Gemini', 'Claude/GPT']],
+  ]);
 });
 
 test('用量一行：近 7 天合计、今天、每天相对高度；没数据不画', () => {

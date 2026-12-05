@@ -107,11 +107,14 @@ test('专项页的负责人对话（T952）：负责人自己在等你的题照�
   assert.deepEqual(R.roomQuestion(true, undefined, hall), { question: null, ops: hall });
 });
 
-test('专项页的负责人对话接上了负责人自己的题：顶上“等你 · 要你定”、底下问题面板；不再一律 question: null（T952）', () => {
+test('专项页的负责人对话接上了负责人自己的题：底部完整问题卡可视时隐藏顶部重复摘要卡，滚出可视区后浮现单行跳转条（T952 / U5）', () => {
   const src = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'client', 'src', 'cv', 'Conversation.tsx'), 'utf8');
   assert.doesNotMatch(src, /question: null, outbox: rq\.data\.outbox/u);
   assert.match(src, /roomQuestion\(!!room\.lead, tq\.data/u);
-  assert.match(src, /room\?\.lead && asking \? <AskBand q=\{asking\} \/>/u);
+  assert.doesNotMatch(src, /<AskBand\b/u, '不再在底部问题卡上方无条件叠画整块 AskBand');
+  assert.match(src, /IntersectionObserver/u, '监听底部 #a-question 在滚动区内的可视状态');
+  assert.match(src, /shouldShowAskJump\(/u);
+  assert.match(src, /data-testid="lead-ask-jump"/u, '离开问题卡时显示紧凑单行跳转条');
   // 负责人在等你时输入框不写“写你的回答”：不引用问题卡对它说的话是它新的一轮，题照旧等着（和飞书一样）
   assert.match(src, /waiting && !butler && topic\?\.kind !== 'lead' \? '写你的回答'/u);
 });

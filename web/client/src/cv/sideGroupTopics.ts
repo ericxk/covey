@@ -55,6 +55,54 @@ export function isLiveTopic(
   );
 }
 
+/** 判定专项负责人（kind === 'lead'）是否处于待答或运行中，口径与看板和手机端一致 */
+export function leadActivity(
+  lead: SnapshotTopic | undefined,
+  qKeys: ReadonlySet<string>,
+): { waiting: boolean; running: boolean; live: boolean } {
+  if (!lead) return { waiting: false, running: false, live: false };
+  const waiting: boolean = isWaiting(lead) || qKeys.has(lead.key);
+  const running: boolean = !waiting && isRunning(lead);
+  return { waiting, running, live: waiting || running };
+}
+
+/** 专项分组活跃计数：合并子话题与有待答/运行中的专项负责人（避免负责人待答或运行中时分组计数漏算） */
+export function projectGroupCounts(
+  own: readonly SnapshotTopic[],
+  lead: SnapshotTopic | undefined,
+  stoppedKeys: ReadonlySet<string>,
+  qKeys: ReadonlySet<string>,
+): { waiting: number; stopped: number; running: number; leadWaiting: boolean; leadRunning: boolean; leadLive: boolean } {
+  const la = leadActivity(lead, qKeys);
+  const topicWaiting: number = own.filter((t: SnapshotTopic) => isWaiting(t) || qKeys.has(t.key)).length;
+  const topicStopped: number = own.filter((t: SnapshotTopic) => stoppedKeys.has(t.key)).length;
+  const topicRunning: number = own.filter((t: SnapshotTopic) => isRunning(t) && !isWaiting(t) && !qKeys.has(t.key)).length;
+  return {
+    waiting: topicWaiting + (la.waiting ? 1 : 0),
+    stopped: topicStopped,
+    running: topicRunning + (la.running ? 1 : 0),
+    leadWaiting: la.waiting,
+    leadRunning: la.running,
+    leadLive: la.live,
+  };
+}
+
+/** 桌面侧栏当前作用域下「只看活跃 N」计数：纳入有待答或运行中的专项负责人（kind === 'lead'） */
+export function countScopeLive(input: {
+  scope: string;
+  looseLive: number;
+  allTopicLive: number;
+  projects: readonly { key: string; topicLive: number; leadLive: boolean }[];
+}): number {
+  if (input.scope === 'butler') return input.looseLive;
+  if (input.scope !== 'all') {
+    const found = input.projects.find((p) => p.key === input.scope);
+    return found ? found.topicLive + (found.leadLive ? 1 : 0) : 0;
+  }
+  const leadLiveCount: number = input.projects.reduce((sum: number, p) => sum + (p.leadLive ? 1 : 0), 0);
+  return input.allTopicLive + leadLiveCount;
+}
+
 /** 活的话题按紧急度排序：等你 > 停住了 > 在做 > 有结果未读，同档按 T 号倒序 */
 export function sortHotTopics(
   topics: readonly SnapshotTopic[],
