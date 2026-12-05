@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowDown } from 'lucide-react';
 import { toast } from 'sonner';
-import type { CollabView, SayFile, SnapshotResponse, SnapshotTopic } from '@shared/api.interface';
+import type { CollabView, SayDelivery, SayFile, SnapshotResponse, SnapshotTopic } from '@shared/api.interface';
 import { newOpId } from '@client/src/hooks/use-workbench';
 import { afterSend } from '@client/src/lib/idle';
 import { useSendOutbox } from './sendOp';
@@ -151,7 +151,8 @@ export function useConvRoute({ room, topicKey, mode, butler, topic, answering, s
     return undefined;
   });
   useEffect(() => () => clearMentionEnv(), []);
-  const routeSend = (raw: string, files: SayFile[]): boolean => {
+  const isDirectHere = (p: Plan): boolean => p.chip === '' && (!p.topicKey || p.topicKey === topicKey);
+  const routeSend = (raw: string, files: SayFile[], delivery?: SayDelivery): boolean => {
     // 正文里的胶囊记号发出去是纯文字 @T586、@管家：模型读得到谁做什么
     const value: string = plainMentions(raw);
     // 名单读最新的（planRef）：输入框发之前刚把编辑器里的字交出来（RichText flush → onText），这一帧的 picks 可能还是旧的
@@ -167,12 +168,13 @@ export function useConvRoute({ room, topicKey, mode, butler, topic, answering, s
       toast.error(stray);
       return false;
     }
+    const effectiveDelivery: SayDelivery | undefined = delivery === 'queue' && isDirectHere(curPlan) ? 'queue' : undefined;
     // 话题页没点人也没引用：和原来一样，就是对这个话题说
     if (!room && !cur.picks.length && !cur.quote) {
-      say(value, maxSeq, files);
+      say(value, maxSeq, files, effectiveDelivery);
       return true;
     }
-    const payload: Record<string, unknown> = sayPayload(value, files, cur, curPlan);
+    const payload: Record<string, unknown> = sayPayload(value, files, cur, curPlan, effectiveDelivery);
     const body: string = typeof payload.text === 'string' ? payload.text : '';
     const target: string | null = curPlan.topicKey;
     if (!target || (!body && !files.length)) return false;
@@ -186,7 +188,7 @@ export function useConvRoute({ room, topicKey, mode, butler, topic, answering, s
       { onSuccess: () => patchPending(topicKey, id, { phase: 'sent' }), onError: (e: Error) => patchPending(topicKey, id, { phase: 'failed', error: errorText(e) }) },
     );
     afterSend(() => {
-      addPending(topicKey, { id, text: body, at, baseSeq: base, phase: 'sending', ...(files0.length ? { files: files0 } : {}) });
+      addPending(topicKey, { id, text: body, at, baseSeq: base, phase: 'sending', ...(effectiveDelivery === 'queue' ? { delivery: 'queue' } : {}), ...(files0.length ? { files: files0 } : {}) });
       // 多选只管这一句：发出去就清掉，下一句不自动发给同样几位
       setQuote(null);
       setPicks([]);
@@ -208,7 +210,7 @@ export function useConvRoute({ room, topicKey, mode, butler, topic, answering, s
       setActive((i: number) => (i + (e.key === 'ArrowDown' ? 1 : found.length - 1)) % found.length);
       return true;
     }
-    if ((e.key === 'Enter' && !e.metaKey && !e.ctrlKey) || e.key === 'Tab') {
+    if ((e.key === 'Enter' && !e.shiftKey && !e.altKey) || e.key === 'Tab') {
       e.preventDefault();
       pickKey(found[Math.min(active, found.length - 1)].key);
       return true;
@@ -268,5 +270,5 @@ export function useConvRoute({ room, topicKey, mode, butler, topic, answering, s
       setSel({ x, y: Math.max(r.top - 6, 40), turn: t, text: words });
     }, 0);
   };
-  return { route, onText, putQuote, quoteOf, sel, setSel, focusComposer, replyCollab, onMouseUp };
+  return { route, onText, putQuote, quoteOf, sel, setSel, focusComposer, replyCollab, onMouseUp, canQueue: isDirectHere(sayPlan) };
 }

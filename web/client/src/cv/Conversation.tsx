@@ -2,10 +2,10 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { ArrowDown, ChevronRight } from 'lucide-react';
 import { toast } from 'sonner';
-import type { CollabView, OutboxView, QuestionView, SnapshotProject, SnapshotTopic, TurnView } from '@shared/api.interface';
+import type { CollabView, OutboxView, QueuedJobView, QuestionView, SnapshotProject, SnapshotTopic, TurnView } from '@shared/api.interface';
 import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
 import { useQueryClient } from '@tanstack/react-query';
-import { newOpId, useRoomTurns, useSnapshot, useTurns } from '@client/src/hooks/use-workbench';
+import { newOpId, useRoomTurns, useSnapshot, useTurns, useWebContract } from '@client/src/hooks/use-workbench';
 import { stableList } from '@client/src/lib/stable';
 import { hasOlder, withTurnsConfig } from '../data/feedPage';
 import { sendQuiet } from './sendOp';
@@ -15,6 +15,7 @@ import { byMember, starterWords, topicAllows } from './groups';
 import { useTick } from './ui';
 import type { LaunchBox } from './launch';
 import { Composer, type ComposerHandle } from './Composer';
+import { queueEnterHint } from './composerText';
 import { ConfigBar } from './ConfigBar';
 import { composerWords, useQuestionForm } from './Question';
 import { ctxLimitOk, harnessTitle, isRunning, isWaiting, queuedWords, steerQueues, toneOf } from './lib';
@@ -32,7 +33,7 @@ import { AskBand, ProjectEvent, QuestionRow, RelayTurn, RoleAvatar, RouteWho, Se
 import { CollabBlock, CollabReceipt } from './CollabBits';
 import { pickQuestion } from './topicSlot';
 import { groupTurns, knownKey, mentionInfo, receiptOf, roomCollabs, topicRows, type Group, type MentionInfo } from './collab';
-import { UnreadLine, LivePill, ContextMeter, PendingList, QuestionSlot, chatMarks } from './ConvBits';
+import { UnreadLine, LivePill, ContextMeter, PendingList, QueuedStrip, QuestionSlot, chatMarks } from './ConvBits';
 
 import { useFeedScroll } from './useFeedScroll';
 import { groupKey, isHlMatch, useFeedWindow, type HlTarget } from './useFeedWindow';
@@ -58,6 +59,8 @@ function oid(o: object | null | undefined): number {
 
 /** 没有协作时用同一个空数组（免得每次重算对话的分组） */
 const NO_COLLABS: CollabView[] = [];
+/** 没有排队消息时用同一个空数组 */
+const NO_QUEUED: QueuedJobView[] = [];
 
 /** 一个对话：话题、负责人、管家共用，都是聊天样式（T623：话题页不再有“第 N 轮”的行）。mode=topic 时回答的人是话题的 Harness，没做完的一轮带原因和按钮。 */
 export const Conversation: React.FC<{
@@ -86,6 +89,7 @@ export const Conversation: React.FC<{
 }> = ({ topicKey, mode, who = '', placeholder, butler = false, head, lead, extra, config, onUserScroll, launch, room, hold = false, readonly }) => {
   const desktop: boolean = useIsDesktop();
   const { data: snap } = useSnapshot();
+  const webContract: number | undefined = useWebContract();
   // 大厅不读管家自己的轮次（走 /api/room）：以前大厅开着时另外每 2 秒取一份管家的 200 轮（T1081）
   const tq = useTurns(topicKey, !room || !!room.lead);
   // 专项页的负责人对话取这个专项自己的那份（T1144）：以前和大厅共用最近 40 条再筛，专项安静一阵，最近 40 条里没有它的就只剩一行
@@ -204,7 +208,7 @@ export const Conversation: React.FC<{
   // 有题在等时底部输入框就是回答，点名先放下（话题页）
   const asking = question && question.state === 'open' ? question : null;
   const answering: boolean = !readonly && !butler && !!asking && asking.questions.length > 0 && !form.locked;
-  const { route, onText, putQuote, quoteOf, sel, setSel, focusComposer, replyCollab, onMouseUp } = useConvRoute({
+  const { route, onText, putQuote, quoteOf, sel, setSel, focusComposer, replyCollab, onMouseUp, canQueue: routeCanQueue } = useConvRoute({
     room, topicKey, mode, butler, topic, answering, snap, butlerKey, collabs, collabMap, maxSeq, input, roomTurns,
   });
   // 一滚动就收起“引用这段”（滚动本身怎么认在 useFeedScroll）
@@ -266,6 +270,17 @@ export const Conversation: React.FC<{
   const waiting: boolean = !!asking || (!!topic && isWaiting(topic));
   // v62：在做、它的 Harness 收不了补充（actions 里没有 steer）时，说的话排到下一轮：占位和下面那行提示都明说（不静默当补充）
   const queued: { placeholder: string; hint: string } | null = !waiting && steerQueues(topic, running) ? queuedWords(topicWho, desktop) : null;
+  const queuedJobs: QueuedJobView[] = tq.data && !tq.isPlaceholderData
+    ? (tq.data.topic.queued_jobs ?? NO_QUEUED)
+    : (topic?.queued_jobs ?? NO_QUEUED);
+  const queuedTotal: number | undefined = tq.data && !tq.isPlaceholderData
+    ? tq.data.topic.queued_total
+    : topic?.queued_total;
+  // v72：普通话题与专项负责人支持 ⌘/Ctrl+Enter 排到下一轮（仅后端 >= v72、非待答普通话题、非协作路由时启用，兼容旧服务）
+  const canQueueSend: boolean = (webContract ?? 0) >= 72 && !readonly && !answering && !(waiting && topic?.kind !== 'lead')
+    && !butler && (!room || !!room.lead) && topic?.kind !== 'butler' && routeCanQueue;
+  const canQueueDelivery: boolean = canQueueSend && (running || queuedJobs.length > 0);
+  const canQueueAction: boolean = canQueueSend && running && !waiting && !steerQueues(topic, running);
   // 有题在等、还没交时 answering 为真（上面算的）：底部输入框就是回答（和飞书一样，话题里的一句话就是这道题的回答；几道题时随回答一起发出）。
   // 占位字、提示和能不能交都跟着输入框里的字变：交给输入框自己按它的字算（wordsFor、canSubmitFor），这里不订阅草稿
   const answerFromComposer = (value: string): boolean => {
@@ -508,7 +523,7 @@ export const Conversation: React.FC<{
               </React.Fragment>
             );
           })}
-          <PendingList topicKey={topicKey} turns={turns} outbox={outbox} loaded={loaded} room={!!room} />
+          <PendingList topicKey={topicKey} turns={turns} outbox={outbox} loaded={loaded} room={!!room} running={running} queuedJobs={queuedJobs} />
           {recentOps.map((o: OutboxView) => (
             <div className="mem" key={o.op_id} role={o.state === 'failed' ? 'alert' : undefined} style={{ justifyContent: 'center', color: o.state === 'failed' ? 'var(--fail)' : undefined }}>
               <span>{opLine(o)}</span>
@@ -547,6 +562,17 @@ export const Conversation: React.FC<{
           <span>该群话题由 {starterWords(topic).replace(/发起$/u, '')} 发起，网页发出的回复与操作会同步到群聊</span>
         </div>
       ) : null}
+      {!butler && (!room || !!room.lead) ? (
+        <QueuedStrip
+          topicKey={topicKey}
+          jobs={queuedJobs}
+          total={queuedTotal}
+          outbox={outbox}
+          running={running}
+          roomLead={!!room?.lead}
+          canWithdraw={!readonly && topicAllows(topic, 'stop')}
+        />
+      ) : null}
       {/* 话题在等你、题还没画出来时，话题里的一句话就是那道题的回答；负责人不是（和飞书一样，不引用问题卡的话是它新的一轮，题照旧等着；T952） */}
       {readonly ?? <Composer
         key={topicKey}
@@ -555,7 +581,7 @@ export const Conversation: React.FC<{
         onValue={onText}
         inputRef={input}
         placeholder={waiting && !butler && topic?.kind !== 'lead' ? '写你的回答' : queued ? queued.placeholder : placeholder}
-        hint={queued?.hint}
+        hint={queued?.hint ?? (canQueueAction && desktop ? queueEnterHint() : undefined)}
         wordsFor={answering ? (t: string) => composerWords(form, t) : undefined}
         onSubmit={answering ? answerFromComposer : undefined}
         canSubmitFor={answering ? (t: string) => form.complete(t) : undefined}
@@ -565,6 +591,9 @@ export const Conversation: React.FC<{
         sendLabel={answering ? '提交回答' : '发送'}
         onStop={stoppable ? stop : undefined}
         stopping={stopping}
+        queueSend={canQueueSend}
+        queueDelivery={canQueueDelivery}
+        queueAction={canQueueAction}
         extra={extra !== undefined ? extra : topic?.context && !topic.session ? <ContextMeter used={topic.context.used} limit={ctxLimitOk(topic.context) ? topic.context.limit : 0} /> : undefined}
       />}
     </div>

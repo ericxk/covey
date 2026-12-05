@@ -66,15 +66,25 @@ test('选中几行一起缩进', () => {
 const key = (mods = '', extra = {}) => ({
   key: 'Enter', shiftKey: mods.includes('s'), ctrlKey: mods.includes('c'), metaKey: mods.includes('m'), altKey: mods.includes('a'), ...extra,
 });
-test('收着时 Enter 发送，带修饰键的 Enter 换行', () => {
+test('收着时 Enter 发送，未开排队时带修饰键的 Enter 换行', () => {
   assert.equal(C.enterAction(key(), true), 'send');
   for (const m of ['s', 'c', 'm', 'a', 'cs']) assert.equal(C.enterAction(key(m), true), 'break', m);
 });
-test('放大后几种 Enter 都换行，不发送', () => {
-  for (const m of ['', 's', 'c', 'm', 'a']) assert.equal(C.enterAction(key(m), false), 'break', m);
+test('开启排队发送后，⌘/Ctrl+Enter 走 queue，Shift/Alt+Enter 仍换行', () => {
+  assert.equal(C.enterAction(key(), true, true), 'send');
+  assert.equal(C.enterAction(key('m'), true, true), 'queue');
+  assert.equal(C.enterAction(key('c'), true, true), 'queue');
+  for (const m of ['s', 'a', 'ms', 'cs', 'ma', 'ca']) assert.equal(C.enterAction(key(m), true, true), 'break', m);
+});
+test('放大后几种 Enter 都换行，不发送也不排队', () => {
+  for (const m of ['', 's', 'c', 'm', 'a']) {
+    assert.equal(C.enterAction(key(m), false), 'break', m);
+    assert.equal(C.enterAction(key(m), false, true), 'break', m);
+  }
 });
 test('组字时的回车、别的键交给编辑器', () => {
   assert.equal(C.enterAction(key('', { isComposing: true }), true), null);
+  assert.equal(C.enterAction(key('m', { isComposing: true }), true, true), null);
   assert.equal(C.enterAction(key('', { keyCode: 229 }), true), null);
   assert.equal(C.enterAction({ ...key(), key: 'a' }, true), null);
 });
@@ -83,8 +93,12 @@ test('源码框里在光标处换行', () => {
   assert.deepEqual(C.lineBreak('abc', 1, 2), { value: 'a\nc', start: 2, end: 2 });
 });
 
-test('提示语和文件大小', () => {
+test('提示语、排队键名和文件大小', () => {
   assert.equal(C.ENTER_HINT, 'Enter 发送 · Shift+Enter 换行');
+  assert.equal(C.modEnterKey('MacIntel'), '⌘+Enter');
+  assert.equal(C.modEnterKey('Win32'), 'Ctrl+Enter');
+  assert.equal(C.modEnterKey('Linux x86_64'), 'Ctrl+Enter');
+  assert.equal(C.queueEnterHint('⌘+Enter'), 'Enter 补充当前轮 · ⌘+Enter 排到下一轮 · Shift+Enter 换行');
   assert.equal(C.fmtSize(500), '500 B');
   assert.equal(C.fmtSize(12 * 1024), '12 KB');
   assert.equal(C.fmtSize(3.4 * 1024 * 1024), '3.4 MB');

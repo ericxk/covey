@@ -115,6 +115,8 @@ UNSTARTED_WORDS = "没开工，已取消"  # The line under the owner's words wh
 # The line under the owner's words whose task waits for 开始 on its launch card (``start_turn``); the page puts 等你： before it.
 START_WORDS = "在启动卡上点开始，这一轮才会开工"
 LIVE = ("running", "cancel_requested")  # The statuses whose turn has a topic.data progress.
+QUEUED_TEXT_CHARS = 300  # Max characters kept per queued follow-up preview in topic.queued_jobs (data contract v72).
+QUEUED_JOBS_MAX = 20  # Max queued follow-ups carried in a topic snapshot.
 REPLY_MESSAGE = re.compile(r"collab-([0-9a-f]{24})-reply-\d+(?:-r\d+)?")  # core/collab.py reply_message: the integrator's continuation turn.
 CONTINUED_WORDS = "（协作的答复到齐，接着汇总）"  # What the page shows of the long prompt the Bridge wrote for that turn.
 NOTES_SHOWN = 10  # The newest milestones and decisions a project item carries (its 进度 tab on the page, docs/web.md 专项条目).
@@ -197,6 +199,60 @@ def live_notes_body(notes, limit=web_sync.BODY_BYTES) -> str:
     omitted = len(cleaned) - len(kept)
     prefix = f"（已省略较早 {omitted} 条进展说明）\n\n" if omitted > 0 else ""
     return prefix + "\n\n".join(kept)
+
+
+def active_live_job(records, questions):
+    """The one active turn shown in ``turns``: running first, else the oldest queued task, else one waiting for an answer."""
+    job = next((record for record in reversed(records) if record.get("status") in LIVE), None)
+    if job is None:
+        job = next((record for record in records if record.get("status") == "queued"), None)
+    if job is None:
+        job = next((record for record in reversed(records) if record.get("status") in RUNNING or (
+            record.get("status") == "waiting_user" and not board_read.set_aside(record, questions))), None)
+    return job
+
+
+def queued_jobs_of(records, active, butler=False) -> tuple:
+    """(oldest QUEUED_JOBS_MAX queued user jobs behind ``active``, total count) for ``topic.queued_jobs`` (data contract v72)."""
+    if butler or active is None:
+        return [], 0
+    out = []
+    for record in records:
+        if record is active or record.get("status") != "queued":
+            continue
+        mid = str(record.get("message_id") or "")
+        if projects.is_wake(mid):
+            continue
+        jid = str(record.get("job_id") or "")
+        if not jid:
+            continue
+        text = web_images.scrub(str(record.get("user_text") or "")).strip()
+        if not text:
+            continue
+        clipped = text[:QUEUED_TEXT_CHARS - 1].rstrip() + "…" if len(text) > QUEUED_TEXT_CHARS else text
+        out.append({
+            "job_id": jid,
+            "message_id": mid,
+            "text": clipped,
+            "created_at": epoch_seconds(record.get("created_at")) or epoch_seconds(record.get("updated_at")) or 0,
+        })
+    return out[:QUEUED_JOBS_MAX], len(out)
+
+
+def hidden_queued_mids(records, active, butler=False) -> set:
+    """Message ids of user rows held out of ``turns``: all jobs queued behind ``active`` and withdrawn queued jobs."""
+    hidden = set()
+    for record in records:
+        mid = str(record.get("message_id") or "")
+        if not mid:
+            continue
+        if (not butler and active is not None and record is not active
+                and record.get("status") == "queued" and not projects.is_wake(mid)):
+            hidden.add(mid)
+        elif (record.get("status") == "cancelled" and record.get("never_started")
+              and not record.get("merged_into_job_id") and record.get("steer_target_job_id")):
+            hidden.add(mid)
+    return hidden
 
 
 class Shared:
@@ -1093,6 +1149,7 @@ class Collector:
         label, title = ("", BUTLER_TITLE) if butler else ("", LEAD_TITLE) if project else board_read.topic_label(state, topic)
         data, stamp = self.kept_json(topic_file(state, topic))
         found = None if butler else project_of(data)  # projects.topic_project's reading of the same topic.json.
+        queued_items, queued_total = queued_jobs_of(records, active_live_job(records, questions), butler=butler)
         turns, count = self.turns(state, topic, records, latest, word, project, now, questions, form=form, butler=butler)
         turns = [owner_turn(state, chat, turn) for turn in turns]  # Display only: the history keeps the model's words.
         self.put_ran_with(turns, records, data)
@@ -1123,6 +1180,10 @@ class Collector:
                 records, exclude=live.get("job_id"))), **checkpoint_fields(live)}
             if live.get("status") == "cancel_requested":
                 body["progress"]["stopping"] = True  # T1130: asked to stop, not stopped yet; the page says 正在停… where it says 在做.
+        if queued_items:
+            body["queued_jobs"] = queued_items
+            if queued_total > len(queued_items):
+                body["queued_total"] = queued_total
         if (butler and butler_on()) or project:  # Data contract v47: 会话体检, how far its session is from a compaction or a new one (app/web/web_session.py).
             found_session = web_session.health(state, topic, records, butler=butler, model=choice["model"], running=live is not None,
                                                now=now or time.time())
@@ -1393,7 +1454,11 @@ class Collector:
         (its progress notes as the body), waits (for an answer, or for 开始 on the launch card ``form``: ``start_turn``) or ended without an
         answer. The newest EXTRA_TURNS answers of a task also carry its process, plan and figures (core web_turns.py). A project's lead
         (``project``, its record) has its own reading: ``lead_turns``."""
+        active = active_live_job(records, questions)
+        hidden = hidden_queued_mids(records, active, butler=butler)
         rows = self.rows(state, topic)
+        if hidden:
+            rows = [row for row in rows if str(row.get("message_id") or "") not in hidden]
         wakes = {}
         if project is not None:
             wakes = web_pairing.lead_starts(state, project, records, came=lambda member: self.first_came(state, member),
@@ -1458,10 +1523,7 @@ class Collector:
         # queued while a lead turn runs), and never emit a second live_turn when this job already
         # produced an assistant turn in entries/history (running about to flip, or waiting_user
         # that already wrote its final reply alongside a question card).
-        job = next((record for record in reversed(records) if record.get("status") in LIVE), None)
-        if job is None:
-            job = next((record for record in reversed(records) if record.get("status") in RUNNING or (
-                record.get("status") == "waiting_user" and not board_read.set_aside(record, questions))), None)
+        job = active
         if job is not None:
             jid = str(job.get("job_id") or "")
             if (any(entry_job is job or (jid and entry_job is not None and str(entry_job.get("job_id") or "") == jid)
@@ -1481,8 +1543,8 @@ class Collector:
                 ended["failure"], ended["status"] = fail, "failed"
             self.mark_collab(ended, latest.get("message_id"))
             out.append(ended)
-        elif records and records[-1].get("status") == "cancelled" and records[-1].get("never_started") and rows \
-                and rows[-1].get("role") == "user":
+        elif (records and records[-1].get("status") == "cancelled" and records[-1].get("never_started")
+              and str(records[-1].get("message_id") or "") not in hidden and rows and rows[-1].get("role") == "user"):
             # The owner's last words were never run: their task waited for 开始 (or in the queue) and was cancelled. Without a
             # line for it the page drew 排队中… under them for good (launch cards closed by a stop, say).
             unstarted = records[-1]
@@ -1518,7 +1580,7 @@ class Collector:
         (``answered``): the turns that answered a question card get its ``answers``. An owner line says who said it and
         what the page shows of it (``said``)."""
         out, by_message = [], {}
-        for row, job, asked in web_pairing.pair(rows, records, questions):
+        for row, job, asked in web_pairing.order_queued_users(web_pairing.pair(rows, records, questions)):
             at = epoch_seconds(row.get("time")) or 0
             owner = row.get("role") == "user"
             if owner:
@@ -1633,15 +1695,22 @@ class Collector:
         line of the page's own (role event, ``wake``: why it woke and its 调度记录, with the topics it started), so the page shows the
         lead at work without the record filling it (data contract v68). What a wake-up turn nobody sees started is a line of its own (role
         event); so is a member's end (the inbox's ``thread_end`` receipt). All in the order they happened."""
-        out, shown, waking, woke = [], set(), False, ""
+        out, shown, waking, woke, floor = [], set(), False, "", 0.0
         running = {job_key(job.get("message_id"), job.get("job_id")) for job in records if job.get("status") in RUNNING or job.get("status") == "waiting_user"}
         reported = self.reported_by(state, topic, project)
-        for row, job, asked in web_pairing.pair(rows, records, questions):
+        for row, job, asked in web_pairing.order_queued_users(web_pairing.pair(rows, records, questions)):
             at = epoch_seconds(row.get("time")) or 0
             if row.get("role") == "user":
                 waking = projects.is_wake(row.get("message_id"))
                 woke = str(row.get("content") or "") if waking else ""
                 if not waking:
+                    timings = timings_of(job) if job is not None else {}
+                    started = next((timings[stage] for stage in ("backend_requested", "backend_started", "dispatched") if stage in timings), None)
+                    if started is not None and started > at:
+                        at = started - 0.001
+                    if at < floor:
+                        at = floor
+                    floor = max(floor, at)
                     row = self.owner_row(row, topic, at, job)
                     data = {"role": "owner", "body": web_sync.clip(row.get("display_content") or row.get("content")), "status": "done",
                             "job_id": "", "started_at": at, "ended_at": at, "artifacts": []}
@@ -1657,11 +1726,13 @@ class Collector:
                 started = (wakes.get(key) or []) if key else []
                 if key:
                     shown.add(key)  # What it started rides on its line, not a line of its own.
+                floor = max(floor, at)
                 out.append((at, wake_entry(woke, str(row.get("content") or ""), at, started), None))
                 continue
             waking = False
             if key:
                 shown.add(key)
+            floor = max(floor, at)
             data = {"role": "agent", "body": web_sync.clip(self.ui_words(self.figure_words(row.get("content"), topic, at))), "status": "done",
                     "job_id": "", "started_at": at,
                     "ended_at": at, "artifacts": []}

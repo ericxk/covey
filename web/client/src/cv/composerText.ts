@@ -130,17 +130,21 @@ interface EnterKey {
 }
 
 /**
- * Enter 在输入框里做什么，和飞书聊天一样（T761）：
- * - 收着时（sendOnEnter）：Enter 发送；Shift / Ctrl / ⌘ / Alt + Enter 换行。
- * - 放大后、触屏手机上：几种 Enter 都换行，只有发送钮发。
- * 换行都是另起一段（列表里续下一项、空项结束列表、代码块里换行），和以前的 Enter 一样：下一行行首打“- ”“1. ”“# ”照样变样子。
- * 以前 Shift+Enter 是段内的软换行，软换行后面打的“* ”不在段首，不变列表（T761 用户贴图后那条就是这样）。
- * 'send' 发送；'break' 换行；null 不是 Enter，或在组字（中文输入法选字时的回车，Safari 上是 keyCode 229），交给编辑器。
+ * Enter 在输入框里做什么，和飞书聊天一样：
+ * - 收着时（sendOnEnter）：Enter 发送；modQueue 为真时 ⌘ / Ctrl + Enter 排到下一轮发送，Shift / Alt + Enter 换行；
+ *   modQueue 为假时（旧服务、管家大厅、答题等）Shift / Ctrl / ⌘ / Alt + Enter 均换行。
+ * - 放大后、触屏手机上：几种 Enter 都换行，只有按钮发。
+ * 换行都是另起一段（列表里续下一项、空项结束列表、代码块里换行）：下一行行首打“- ”“1. ”“# ”照样变样子。
+ * 'send' 发送；'queue' 排到下一轮发送；'break' 换行；null 不是 Enter，或在组字（中文输入法选字时的回车，Safari 上是 keyCode 229），交给编辑器。
  */
-export function enterAction(e: EnterKey, sendOnEnter: boolean): 'send' | 'break' | null {
+export function enterAction(e: EnterKey, sendOnEnter: boolean, modQueue = false): 'send' | 'queue' | 'break' | null {
   if (e.key !== 'Enter' || e.isComposing || e.keyCode === 229) return null;
+  if (!sendOnEnter) return 'break';
   const plain: boolean = !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey;
-  return plain && sendOnEnter ? 'send' : 'break';
+  if (plain) return 'send';
+  const modOnly: boolean = (e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey;
+  if (modQueue && modOnly) return 'queue';
+  return 'break';
 }
 
 /** 源码框里在光标处换一行（Ctrl / ⌘ + Enter 浏览器自己不换） */
@@ -148,12 +152,20 @@ export function lineBreak(value: string, start: number, end: number): TextEdit {
   return { value: `${value.slice(0, start)}\n${value.slice(end)}`, start: start + 1, end: start + 1 };
 }
 
-/** 发送键和换行键的说法（提示行、问题面板、发送钮的说明共用） */
+/** 排队发送键的说法：Mac 上是 ⌘+Enter，别处是 Ctrl+Enter */
+export function modEnterKey(platform: string): string {
+  return /Mac|iPhone|iPad|iPod/u.test(platform) ? '⌘+Enter' : 'Ctrl+Enter';
+}
+
+/** 发送键、排队发送键和换行键的说法（提示行、问题面板、发送钮的说明共用） */
 export const SEND_KEY = 'Enter';
+export const QUEUE_KEY: string = modEnterKey(typeof navigator === 'undefined' ? '' : navigator.platform || navigator.userAgent || '');
 export const BREAK_KEY = 'Shift+Enter';
-/** 输入框下面那行小字：收着时、放大后 */
+/** 输入框下面那行小字：收着时、放大后、运行中支持排队时 */
 export const ENTER_HINT = `${SEND_KEY} 发送 · ${BREAK_KEY} 换行`;
 export const BIG_HINT = '放大时 Enter 换行，点发送钮发出';
+export const queueEnterHint = (modKey: string = QUEUE_KEY): string =>
+  `${SEND_KEY} 补充当前轮 · ${modKey} 排到下一轮 · ${BREAK_KEY} 换行`;
 
 /** 文件大小：12 KB、3.4 MB */
 export function fmtSize(bytes: number): string {

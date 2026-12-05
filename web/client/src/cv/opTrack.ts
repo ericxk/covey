@@ -117,7 +117,10 @@ export function expectation(body: Pick<OutboxRequest, 'op_id' | 'kind' | 'topic_
       const text: string = bodyOf(p, 'text');
       const mine = (turns: ReadonlyArray<{ key: string; role: string; body: string }> | undefined): boolean =>
         !!turns?.some((t) => !before.has(t.key) && (t.key === `ob-${body.op_id}` || (t.role === 'owner' && (text ? t.body.trim().startsWith(text) : true))));
-      return (v: View): boolean => mine(v.turns?.turns) || mine(v.room?.turns);
+      const queued = (jobs: ReadonlyArray<{ message_id: string }> | undefined): boolean =>
+        !!jobs?.some((j) => j.message_id === `web-${body.op_id}`);
+      return (v: View): boolean => mine(v.turns?.turns) || mine(v.room?.turns)
+        || (p?.delivery === 'queue' && (queued(v.turns?.topic.queued_jobs) || queued(v.snap?.topics.find((x) => x.key === body.topic_key)?.queued_jobs)));
     }
     case 'answer': {
       const token: string = bodyOf(p, 'token');
@@ -130,10 +133,18 @@ export function expectation(body: Pick<OutboxRequest, 'op_id' | 'kind' | 'topic_
     }
     case 'stop': {
       if (p?.collab) return null;
+      const key: string = body.topic_key ?? '';
+      const withdrawJob: string = bodyOf(p, 'job_id');
+      if (withdrawJob) {
+        return (v: View): boolean => {
+          if (v.turns) return !(v.turns.topic.queued_jobs ?? []).some((q) => q.job_id === withdrawJob);
+          const t = v.snap?.topics.find((x) => x.key === key);
+          return !!v.snap && !(t?.queued_jobs ?? []).some((q) => q.job_id === withdrawJob);
+        };
+      }
       // 话题页开着看它的轮次；没开着（看板、专项页上停的）看快照里这个话题还在不在做、排队。
       // 回执写着停的是哪个任务（“已转给任务进程停止 #4”）：那个任务不在跑了就算停下，后面排着的接着开跑也一样（Neon 评审 #6）。
       // 还要等它等你回答的题收掉（只在等你时点的停止，Neon 评审 #5）
-      const key: string = body.topic_key ?? '';
       const job: string = /#(\d+)/u.exec(receipt)?.[1] ?? '';
       return (v: View): boolean => {
         if (v.turns) {
@@ -214,6 +225,15 @@ export function optimisticTopic(body: Pick<OutboxRequest, 'kind'> & Partial<Pick
   }
   if (body.kind === 'stop') {
     if (body.payload?.collab) return null;
+    const withdrawJob: string = bodyOf(body.payload, 'job_id');
+    if (withdrawJob) {
+      if (!t.queued_jobs?.some((q) => q.job_id === withdrawJob)) return null;
+      const next = t.queued_jobs.filter((q) => q.job_id !== withdrawJob);
+      const out: SnapshotTopic = { ...t };
+      if (next.length) out.queued_jobs = next;
+      else delete out.queued_jobs;
+      return out;
+    }
     if (t.progress?.stopping || !LIVE_TONES.has(t.tone ?? '')) return null;
     return { ...t, progress: { ...(t.progress ?? {}), stopping: true } };
   }

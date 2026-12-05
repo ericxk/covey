@@ -159,3 +159,9 @@ export function useMemoryKeys(keys: readonly { key: string; rev: string }[]): { 
 export function useWebOps(): readonly string[] | undefined {
   return useSettings().data?.data?.ops;
 }
+
+/** Covey 侧当前声明的数据约定版本（settings.contract）；旧 Covey 或尚未拉到时是 undefined */
+export function useWebContract(): number | undefined {
+  const v: unknown = useSettings().data?.data?.contract;
+  return typeof v === 'number' && Number.isFinite(v) ? v : undefined;
+}

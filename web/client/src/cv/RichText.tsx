@@ -4,6 +4,7 @@ import StarterKit from '@tiptap/starter-kit';
 import { Markdown } from '@tiptap/markdown';
 import { Placeholder } from '@tiptap/extensions';
 import { TaskItem, TaskList } from '@tiptap/extension-list';
+import type { SayDelivery } from '@shared/api.interface';
 import { enterAction } from './composerText';
 import { mentionAt, OBJ } from './room';
 import { Mention } from './MentionNode';
@@ -79,10 +80,12 @@ export const RichText = forwardRef<
     value: string;
     onChange: (md: string) => void;
     placeholder: string;
-    /** Enter 发送（enterAction 说 send 时） */
-    onSubmit: () => void;
+    /** Enter 或 ⌘/Ctrl+Enter 发送 */
+    onSubmit: (delivery?: SayDelivery) => void;
     /** 收着时 true：Enter 发送；放大后、手机上 false：Enter 换行 */
     sendOnEnter: boolean;
+    /** 允许 ⌘/Ctrl+Enter 排到下一轮发送 */
+    modQueue?: boolean;
     onFiles: (files: File[]) => void;
     className?: string;
     /** 大厅（T624）：按键先给它（@ 候选的上下键、回车、Esc），返回 true 就不再往下走 */
@@ -94,12 +97,12 @@ export const RichText = forwardRef<
     /** 编辑器建好、挂进页面了 */
     onShown?: () => void;
   }
->(({ value, onChange, placeholder, onSubmit, sendOnEnter, onFiles, className, onKey, onTrigger, hidden, onShown }, ref) => {
+>(({ value, onChange, placeholder, onSubmit, sendOnEnter, modQueue = false, onFiles, className, onKey, onTrigger, hidden, onShown }, ref) => {
   const last = useRef<string>(value);
   const box = useRef<HTMLDivElement | null>(null);
   // 编辑器只建一次：回调走 ref，拿到的总是最新的
-  const cb = useRef({ onChange, onSubmit, sendOnEnter, onFiles, onKey, onTrigger, onShown });
-  cb.current = { onChange, onSubmit, sendOnEnter, onFiles, onKey, onTrigger, onShown };
+  const cb = useRef({ onChange, onSubmit, sendOnEnter, modQueue, onFiles, onKey, onTrigger, onShown });
+  cb.current = { onChange, onSubmit, sendOnEnter, modQueue, onFiles, onKey, onTrigger, onShown };
   const edRef = useRef<Editor | null>(null);
   // 占位字也走 ref：TipTap 的 extension.options 每次读都是一份新拷贝，改它不会进插件（T952：题后到时输入框还写着旧的占位）
   const hint = useRef<string>(placeholder);
@@ -158,10 +161,10 @@ export const RichText = forwardRef<
       handleKeyDown: (view, e: KeyboardEvent): boolean => {
         if (replayed.has(e)) return false;
         if (!e.isComposing && cb.current.onKey?.(e)) return true;
-        const act = enterAction(e, cb.current.sendOnEnter);
-        if (act === 'send') {
+        const act = enterAction(e, cb.current.sendOnEnter, cb.current.modQueue);
+        if (act === 'send' || act === 'queue') {
           e.preventDefault();
-          cb.current.onSubmit();
+          cb.current.onSubmit(act === 'queue' ? 'queue' : 'steer');
           return true;
         }
         if (act === 'break' && (e.shiftKey || e.ctrlKey || e.metaKey || e.altKey)) {

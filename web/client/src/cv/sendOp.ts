@@ -152,9 +152,9 @@ export async function trackOp(qc: QueryClient, body: OutboxRequest, o: { gone?: 
     : { ms: o.ms, gone: o.gone });
   if (mark && shouldUndo(r.phase, !!o.gone?.())) {
     dropOptimistic(qc, mark);
-    if (!o.quiet && r.phase === 'failed' && (body.kind === 'stop' || body.kind === 'answer')) {
-      toast.error(opWords('failed', r.message));
-    }
+  }
+  if (!o.quiet && !o.gone?.() && r.phase === 'failed' && (body.kind === 'stop' || body.kind === 'answer')) {
+    toast.error(opWords('failed', r.message));
   }
   if (r.phase === 'timeout') {
     patchTracked(body.op_id, { phase: 'timeout', settled: true });

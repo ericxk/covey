@@ -38,7 +38,7 @@ import { outboxOf } from './workbench.outbox';
 import { REV_SQL, syncedOf } from './workbench.rev';
 import {
   actionsOf, answersOf, asksOf, backgroundOf, chatOf, checklistOf, configOf, criteriaOf, deliveryOf, failureOf, gapsOf, gistOf, harnessActionsOf, opsOf, ownerSendOf, progressOf,
-  projectNotesOf, progressNotesOf, revisitOf, sessionOf, starterOf, wakeOf,
+  projectNotesOf, progressNotesOf, queuedJobsOf, revisitOf, sessionOf, starterOf, wakeOf,
 } from './workbench.shapes';
 import { arr, asRows, jsonRows, missingTable, num, obj, oneLine, safeJson, setHash, str, unescapeHtml } from './workbench.util';
 
@@ -96,6 +96,9 @@ interface SnapTopicRow {
   /** v62：Harness 声明的名字、它在下一轮的配置下能做什么（门控表）；旧 Covey 推的是 null */
   harness_title?: string | null;
   harness_actions?: unknown;
+  /** v72：排在当前运行任务后面的待执行消息列表与总数 */
+  queued_jobs?: unknown;
+  queued_total?: number | string | null;
 }
 export interface TurnRow {
   key: string;
@@ -138,6 +141,10 @@ function snapTopicsSql(preview: number, trimArchived: boolean): ReturnType<typeo
   const config = trimArchived ? sql.raw(`case when ${ARCHIVED} then null else t.data->'config' end`) : sql.raw(`t.data->'config'`);
   // v62 actions：只有输入框旁的提示读它（在做的话题），归档的话题不会在做，精简快照不带
   const actions = trimArchived ? sql.raw(`case when ${ARCHIVED} then null else t.data->'actions' end`) : sql.raw(`t.data->'actions'`);
+  const queuedJobs = trimArchived ? sql.raw(`case when ${ARCHIVED} then null else t.data->'queued_jobs' end`) : sql.raw(`t.data->'queued_jobs'`);
+  const queuedTotal = trimArchived
+    ? sql.raw(`case when ${ARCHIVED} then null when jsonb_typeof(t.data->'queued_total') = 'number' then (t.data->>'queued_total')::int end`)
+    : sql.raw(`case when jsonb_typeof(t.data->'queued_total') = 'number' then (t.data->>'queued_total')::int end`);
   return sql`select t.key, t.number, t.title, t.project_key, t.state, t.unseen, t.updated_at,
   coalesce(nullif(t.data->>'kind', ''), 'topic') as kind, t.data->>'harness' as harness, t.data->>'model' as model,
   t.data->>'model_name' as model_name, left(l.body || '', ${sql.raw(String(Math.floor(preview)))}) as latest, l.role as latest_role, l.status as latest_status, l.lkey as latest_key, l.ljob as latest_job, l.failure as latest_failure,
@@ -148,7 +155,7 @@ function snapTopicsSql(preview: number, trimArchived: boolean): ReturnType<typeo
   case when jsonb_typeof(t.data->'pinned_at') = 'number' then (t.data->>'pinned_at')::float8 end as pinned_at,
   (t.data->>'title_custom') = 'true' as title_custom,
   t.data->'chat' as chat, t.data->'started_by' as started_by, t.data->'ops' as ops,
-  t.data->>'harness_title' as harness_title, ${actions} as harness_actions,
+  t.data->>'harness_title' as harness_title, ${actions} as harness_actions, ${queuedJobs} as queued_jobs, ${queuedTotal} as queued_total,
   t.data->'revisit' as revisit, t.data->'owner_send' as owner_send, t.data->'session' as session, r.data as rdata
   from topics t left join lateral (
     ${LATEST_OWN(`(coalesce(nullif(u.data->>'display', ''), u.body) || '') as body, u.role, u.status, u.key as lkey, u.data->>'job_id' as ljob, u.data->'failure' as failure`)}
@@ -244,6 +251,13 @@ function topicExtras(r: SnapTopicRow): Partial<SnapshotTopic> {
   if (r.harness_title) out.harness_title = Array.from(r.harness_title).slice(0, 60).join('');
   const can = harnessActionsOf(r.harness_actions);
   if (can) out.actions = can;
+  // v72：排在运行中任务后面的待执行消息（及超限时总条数）
+  const queuedJobs = queuedJobsOf(r.queued_jobs);
+  if (queuedJobs) {
+    out.queued_jobs = queuedJobs;
+    const total = Number(r.queued_total);
+    if (Number.isInteger(total) && total > queuedJobs.length) out.queued_total = total;
+  }
   // v20 话题现在的配置；v36 起负责人也带（它的换配置）。管家的不在这里换
   const config = r.kind === 'topic' || r.kind === 'lead' || !r.kind ? configOf(r.config) : undefined;
   if (config) out.config = config;

@@ -308,6 +308,9 @@ class Ops:
 
     def say(self, state, chat, row, payload) -> str:
         topic, text = str(row.get("topic_key") or ""), str(payload.get("text") or "").strip()
+        delivery = str(payload.get("delivery") or "steer").strip().lower()
+        if delivery not in ("steer", "queue"):
+            raise ValueError("不支持的发送方式")
         files = web_files.listed(payload.get("files"))
         if not text and not files:
             raise ValueError("话是空的")
@@ -344,7 +347,7 @@ class Ops:
         steering = app.steering
         # The task that runs, not a message queued behind it (app/runtime.py supplement_target).
         live = supplement_target_of(self.runtime.jobs.topic_jobs(topic, chat), steering.steer_stage)
-        if live is not None and steering.steer_stage(live) != "paused":
+        if delivery != "queue" and live is not None and steering.steer_stage(live) != "paused":
             try:
                 requeue = {
                     "text": text,
@@ -369,6 +372,9 @@ class Ops:
                             job_id=getattr(queued, "job_id", None), event={"chat_id": chat, "content": text})
         if queued is None:
             raise ValueError("话题现在排不上这一轮，话已记进历史但没有开始")
+        if delivery == "queue" and live is not None and steering.steer_stage(live) != "ended":
+            ahead = getattr(queued, "steer_target_job_id", 0) or getattr(live, "job_id", 0)
+            return f"已排到下一轮，将在 #{ahead} 结束后执行" if ahead else "已排到下一轮"
         return "已开下一轮"
 
     # -- say to several, or to a collaboration ------------------------------------------------------------------------------
@@ -988,9 +994,13 @@ class Ops:
 
     def stop(self, state, chat, row, payload) -> str:
         """停止 on the page: the topic's task at work (``supplement_target_of``) asked to stop as its card's 停止 does, sent on to its task runner
-        when one runs it; then the question it waits on and a launch card not started yet are closed. Failed when it has none of these."""
+        when one runs it; then the question it waits on and a launch card not started yet are closed. With ``job_id`` (data contract v71),
+        withdraws only that unstarted queued task without stopping the running one. Failed when it has none of these."""
         if payload.get("collab"):
             return self.stop_collab(state, chat, str(payload.get("collab")))
+        raw_job = payload.get("job_id")
+        if raw_job is not None and str(raw_job).strip():
+            return self.cancel_queued_job(state, chat, row, str(raw_job).strip())
         from covey.app import runner_ipc
         topic = str(row.get("topic_key") or "")
         app, ctx = self.topic(state, chat, topic)
@@ -1038,6 +1048,31 @@ class Ops:
         if project_tools.put_off(self.env, app, ctx, chat):
             said.append("排着的自动重试和到点回来看已撤掉")
         return "；".join(said)
+
+    def cancel_queued_job(self, state, chat, row, raw_job: str) -> str:
+        """Withdraw one unstarted queued task ``raw_job`` of the topic (data contract v71), leaving any running task alone."""
+        if not raw_job.isdigit() or int(raw_job) <= 0:
+            raise ValueError("任务编号不合法")
+        job_id = int(raw_job)
+        topic = str(row.get("topic_key") or "")
+        app, _ = self.topic(state, chat, topic)
+        target = next((each for each in self.runtime.jobs.topic_jobs(topic, chat) if int(each.job_id) == job_id), None)
+        if target is None:
+            disk = next((r for r in topic_job_records(state, topic, chat_id=chat) if str(r.get("job_id") or "") == raw_job), None)
+            if disk is not None and disk.get("status") == "cancelled" and disk.get("never_started"):
+                return f"排队任务 #{job_id} 已经撤回"
+            raise ValueError(f"排队任务 #{job_id} 已开始或已结束，未撤回")
+        if getattr(target, "cancelled_before_start", False):
+            return f"排队任务 #{job_id} 已经撤回"
+        if job_stage(target) != "queued":
+            raise ValueError(f"任务 #{job_id} 已经开始执行，如需停下请点停止")
+        message = PREFIX + str(row.get("op_id"))
+        remember_topic_message(state, topic, chat, message)
+        stop_ctx = app.submission.event_context(app.harness.context, {"chat_id": chat, "message_id": message})
+        action = {"kind": JOB_STOP_ACTION_KIND, "job_id": str(target.job_id), "message_id": target.message_id, "by": "web"}
+        if not app.controls.cancel_reply_job_from_card(stop_ctx, action, chat, message, queued_only=True):
+            raise ValueError(f"任务 #{job_id} 已经开始执行，如需停下请点停止")
+        return f"已撤回排队的任务 #{job_id}"
 
     def stop_collab(self, state, chat, collab_id) -> str:
         """Only the collaboration ``collab_id`` stopped (``Collaboration.stop``): its asks waiting or running and its continuation turn;

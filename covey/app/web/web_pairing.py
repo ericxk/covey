@@ -80,6 +80,55 @@ def pair(rows, records, questions=()):
         yield row, job, asked
 
 
+def _job_id_of(record) -> int:
+    try:
+        return int((record or {}).get("job_id") or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def order_queued_users(paired) -> list:
+    """Move queued user rows written before an earlier task replied right after that reply, before supplements.
+
+    When a message queues while an earlier task runs, its user line enters history.jsonl before that earlier
+    task writes its reply. Keeping it right after the latest earlier reply (and before any supplement rows of
+    the queued turn) preserves execution order and keeps ``seq`` stable from running through completion.
+    """
+    out = list(paired)
+    moved = True
+    while moved:
+        moved = False
+        for idx, entry in enumerate(out):
+            row, own, _ = entry
+            if row.get("role") != "user":
+                continue
+            uid = _job_id_of(own)
+            if uid <= 0:
+                continue
+            last_earlier = -1
+            for pos in range(idx + 1, len(out)):
+                other_row, other_job, _ = out[pos]
+                if other_row.get("role") == "user":
+                    continue
+                oid = _job_id_of(other_job)
+                if 0 < oid < uid:
+                    last_earlier = pos
+            if last_earlier < 0:
+                continue
+            target = last_earlier + 1
+            while target < len(out) and out[target][0].get("role") == "user":
+                other_uid = _job_id_of(out[target][1])
+                if 0 < other_uid < uid:
+                    target += 1
+                else:
+                    break
+            out.pop(idx)
+            out.insert(target - 1, entry)
+            moved = True
+            break
+    return out
+
+
 def ran_at(record, at) -> bool:
     """Whether an answer line written at ``at`` can be the task ``record``'s: it had started by then (2 s for the clocks) and was
     last written at most PAIR_SLACK seconds before (its line is written as its result goes out, then its record)."""

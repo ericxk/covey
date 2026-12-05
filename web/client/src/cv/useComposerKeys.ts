@@ -1,17 +1,19 @@
 import React, { useEffect } from 'react';
+import type { SayDelivery } from '@shared/api.interface';
 import { enterAction, lineBreak, listEnter, listIndent, type TextEdit } from './composerText';
 import type { ComposerRoute } from './Composer';
 
 /**
- * 输入框的按键（从 Composer.tsx 搬出来，T1171）：Enter 发送还是换行照 composerText.ts 的 enterAction，列表里续下一项、Tab 缩进；
+ * 输入框的按键：Enter 发送、⌘/Ctrl+Enter 按需排到下一轮、Shift+Enter 换行，列表里续下一项、Tab 缩进；
  * 放大时 Esc 收回。
  */
-export function useComposerKeys({ big, setBig, route, sendOnEnter, submit, caret, change, fromShown }: {
+export function useComposerKeys({ big, setBig, route, sendOnEnter, modQueue = false, submit, caret, change, fromShown }: {
   big: boolean;
   setBig: (v: boolean) => void;
   route?: ComposerRoute | null;
   sendOnEnter: boolean;
-  submit: () => void;
+  modQueue?: boolean;
+  submit: (delivery?: SayDelivery) => void;
   caret: React.MutableRefObject<{ start: number; end: number } | null>;
   change: (v: string) => void;
   fromShown: (v: string) => string;
@@ -40,10 +42,10 @@ export function useComposerKeys({ big, setBig, route, sendOnEnter, submit, caret
       apply(listIndent(el.value, el.selectionStart, el.selectionEnd, e.shiftKey), e);
       return;
     }
-    const act = enterAction({ key: e.key, shiftKey: e.shiftKey, ctrlKey: e.ctrlKey, metaKey: e.metaKey, altKey: e.altKey, keyCode: e.keyCode }, sendOnEnter);
-    if (act === 'send') {
+    const act = enterAction({ key: e.key, shiftKey: e.shiftKey, ctrlKey: e.ctrlKey, metaKey: e.metaKey, altKey: e.altKey, keyCode: e.keyCode }, sendOnEnter, modQueue);
+    if (act === 'send' || act === 'queue') {
       e.preventDefault();
-      submit();
+      submit(act === 'queue' ? 'queue' : 'steer');
       return;
     }
     if (act !== 'break') return;

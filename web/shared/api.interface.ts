@@ -4,7 +4,7 @@
 /** 这份网页（服务端和页面同一个构建）实现到的数据约定版本，同 docs/web.md「数据约定的版本」表的最新一行。
  * 服务端在 /openapi/sync/upsert、/openapi/sync/inbox 的响应里带上 contract（T1165，版本握手的第一步）：Covey 读到就记下对面是哪一版，
  * 退役旧约定的兼容分支前先看在用的网页都到了哪一版；旧服务端没有这个键，Covey 当它是不知道版本的旧网页。数据约定升版本时这里一起改 */
-export const CONTRACT_VERSION = 71;
+export const CONTRACT_VERSION = 72;
 
 /** memory_fix（v31）已下线：Covey 早就不认（T908），网页也不再发（T1161），服务端按不认识的 kind 拒收；upgrade（v39）：检查更新、全部更新，见 UpgradePayload；quota_refresh（v42）：账号与额度的「刷新」，不带 topic_key、project_key，payload 空；topic_pin（v59）：网页侧栏的「置顶」，见 TopicPinPayload；topic_rename（v60）：给话题改名，见 TopicRenamePayload；topic_move（v66）：跨专项调整话题归属或移出专项，见 TopicMovePayload；project_rename（v66）：给专项改名，见 ProjectRenamePayload；project_avatar（v66）：更换专项负责人头像，见 ProjectAvatarPayload；topic_fetch（v68）：把超过 30 天、网页上已经没有的话题取回网页，要 topic_key、payload 空；steps_fetch（v70）：按需拉取某一轮的完整执行步骤与进展说明（通过回执 data 一次性返回，不膨胀常规同步库）；v43：记忆中心与仓库（`memory:*` 键、MemoryEditPayloadV43、repos_* 设置操作、启动与换配置的 repos），全是可选字段，旧 Covey 不推新键时与 v42 行为相同 */
 export const OUTBOX_KINDS = ['say', 'answer', 'stop', 'reopen', 'seen', 'forget', 'tidy', 'tidy_decide', 'settings', 'dismiss', 'launch', 'switch', 'recover', 'project_finish', 'project_stop', 'memory_undo', 'revisit_cancel', 'memory_edit', 'upgrade', 'quota_refresh', 'schedule_save', 'schedule_remove', 'topic_pin', 'topic_rename', 'topic_move', 'project_rename', 'project_avatar', 'topic_fetch', 'steps_fetch'] as const;
@@ -703,6 +703,18 @@ export interface SnapshotTopic {
   /** v62：它的 Harness 在它下一轮的配置（模型、所在设备）下能做什么，HARNESS_ACTIONS 里的键，Covey 按门控表（core/gates.py actions）算；
    * 网页按它决定交互，不按 Harness 名字猜。没有这个键是旧 Covey：照旧不提示 */
   actions?: HarnessAction[];
+  /** v72：排在当前运行任务后面、尚未开始的待执行消息（按入队顺序，最多前 20 条）；空闲或没有排队时不带 */
+  queued_jobs?: QueuedJobView[];
+  /** v72：实际排队总数超过 queued_jobs 展示上限时给出真实总条数，避免静默截断 */
+  queued_total?: number;
+}
+
+/** v72：话题当前排在运行中任务后面的待执行消息（web_collect.py queued_jobs） */
+export interface QueuedJobView {
+  job_id: string;
+  message_id: string;
+  text: string;
+  created_at: number;
 }
 
 /** v62：门控表的功能（Covey core/gates.py FEATURES 的键，顺序同表；tests/test_overhaul_contract.py 对照两边）。网页现在读 steer：
@@ -1581,6 +1593,8 @@ export interface SayQuote {
   seq?: number;
   collab?: string;
 }
+/** v72：话题运行中时的发送方式；缺省或 steer 为补充到当前轮，queue 为排到下一轮执行 */
+export type SayDelivery = 'steer' | 'queue';
 /** outbox kind=say 的 payload；有附件时 text 可以为空。
  * v31：to 是点到的参与者（管家、负责人、话题的 key，按点的顺序；网页不从正文里的 @ 或 T 号猜）；integrator 是用户选的汇总方
  * （to 里的一位或当前话题，只在和 route 的默认不同时带）；quote 是结构化引用。交给谁、谁汇总由 Covey 按 core/collab.py 的 route 定 */
@@ -1592,10 +1606,15 @@ export interface SayPayload {
   to?: string[];
   integrator?: string;
   quote?: SayQuote;
+  /** v72：运行中时的发送方式；queue 表示不插进当前轮，排在当前任务后面顺序执行 */
+  delivery?: SayDelivery;
 }
-/** outbox kind=stop 的 payload（v31）：带 collab 时只停这次协作排队和在跑的咨询轮，不停接收方别的工作 */
+/** outbox kind=stop 的 payload（v31）：带 collab 时只停这次协作排队和在跑的咨询轮，不停接收方别的工作；
+ * v72：带 job_id 时只撤回该任务号对应的未开始排队任务，不停止当前正在运行的一轮 */
 export interface StopPayload {
   collab?: string;
+  /** v72：仅撤回该未开始排队任务，不停止正在运行的主任务 */
+  job_id?: string;
   /** 专项页负责人的对话发的停止（T1130）：页面自己用，回执后连大厅一起取；Covey 不认这个键，照旧停 */
   room?: boolean;
 }
@@ -1650,6 +1669,8 @@ export interface SettingsData {
   feishu: string;
   /** v34：这个 Covey 认的网页操作；有 project_finish、project_stop、memory_undo 才画收尾、停止和记忆的「不对」，有 revisit_cancel（v35）才画定时回看的「取消」，有 upgrade（v39）才画「版本与更新」，有 quota_refresh（v42）才画「账号与额度」 */
   ops?: string[];
+  /** Covey 侧当前声明的数据约定版本（core/web_sync.py CONTRACT_VERSION） */
+  contract?: number;
   config?: SettingsConfigPage | SettingsError;
   /** v21 及以前：新话题、管家两页（v22 起并进 config） */
   topic?: SettingsTopicPage | SettingsError;

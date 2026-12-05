@@ -128,6 +128,8 @@ export interface Pending {
   baseSeq: number;
   phase: 'sending' | 'sent' | 'failed';
   error?: string;
+  /** v71：按排队模式发出（先画在输入框上方的待执行队列条，不混进当前运行轮气泡） */
+  delivery?: 'steer' | 'queue';
   /** v20：带的附件（气泡里列名字）；图片另带本地地址和尺寸（T933：发出就看得到图，不等 Covey 传上来） */
   files?: PendingFile[];
 }

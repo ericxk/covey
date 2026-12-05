@@ -17,6 +17,7 @@ import {
   type OwnerSendDraft,
   type ProjectGap,
   type ProjectNote,
+  type QueuedJobView,
   type SessionHealth,
   type SessionNext,
   type SettingsAsks,
@@ -99,6 +100,29 @@ export function stepsFetchResultOf(v: unknown): StepsFetchResult | undefined {
     ...(notes ? { progress_notes: notes } : {}),
     ...(typeof o.complete === 'boolean' ? { complete: o.complete } : {}),
   };
+}
+
+const QUEUED_JOBS_MAX = 20;
+
+/** v72：话题排在运行中任务后面的待执行消息列表（取队头）；形状不对或为空时返回 undefined */
+export function queuedJobsOf(v: unknown): QueuedJobView[] | undefined {
+  if (!Array.isArray(v) || !v.length) return undefined;
+  const out: QueuedJobView[] = [];
+  for (const item of v.slice(0, QUEUED_JOBS_MAX)) {
+    if (!isObj(item)) continue;
+    const o: Record<string, unknown> = obj(item);
+    const jobId: string = typeof o.job_id === 'number' && Number.isInteger(o.job_id) ? String(o.job_id) : str(o.job_id).trim();
+    const text: string = str(o.text).trim().slice(0, 300);
+    if (!/^[1-9]\d{0,11}$/u.test(jobId) || !text) continue;
+    const atVal: number | undefined = finite(o.created_at);
+    out.push({
+      job_id: jobId,
+      message_id: str(o.message_id).trim().slice(0, 128),
+      text,
+      created_at: atVal !== undefined && atVal > 0 ? atVal : 0,
+    });
+  }
+  return out.length ? out : undefined;
 }
 
 /** v68：负责人没对外汇报的唤醒轮（event 行）的 wake：为什么醒、调度记录原文；不是对象就没有 */

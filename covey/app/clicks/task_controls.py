@@ -524,12 +524,14 @@ class TaskControls(Redelivery):
         message_id: str,
         others: int = 0,
         operator: str = "",
+        queued_only: bool = False,
     ) -> bool:
         """The stop of a task by its card or a stop word. ``others``: how many other tracks of the butler are still
         going (多路并行, app/butler/butler_tracks.py), said at the end of the text reply; 0 says nothing of it. An action ``by``
         RECALLED is the owner's recall of the task's message (app/steer/source_watch.py): the card says so, and no text reply
         goes out (it would quote a message that is gone). ``operator``: the open_id of who clicked, '' for a stop of no
-        click; the record says whose stop it was (``stopper``)."""
+        click; the record says whose stop it was (``stopper``). ``queued_only``: only cancel an unstarted queued job,
+        returning False without touching it if it has already started or cannot be found."""
         also = f"还有 {others} 件事在做。" if others > 0 else ""
         recalled = action.get("by") == RECALLED
         # The page's stop (app/web/web_ops.py Ops.stop) and a project card's stop (app/project/project_clicks.py
@@ -545,7 +547,7 @@ class TaskControls(Redelivery):
         if job is None and quiet:
             if not recalled:
                 self.runtime.log(f"job stop from the page: #{job_id} not running nor queued here")
-            return True
+            return not queued_only
         if job is None:
             self.messenger.reply(
                 ctx,
@@ -557,10 +559,10 @@ class TaskControls(Redelivery):
             return True
         if job.chat_id != chat_id or (ctx.topic_id and job.topic_id != ctx.topic_id):
             self.runtime.log(f"ignored job stop action for mismatched chat job=#{job.job_id} chat={chat_id}")
-            return True
+            return not queued_only
         ctx = context_for_job(ctx, job)
         if job.cancel_event.is_set() and quiet:
-            return True
+            return bool(getattr(job, "cancelled_before_start", False)) if queued_only else True
         if job.cancel_event.is_set() and getattr(job.progress, "stop_shown", False):
             # Its card says 正在停止 (Cards.show_stopping): no words beside it.
             self.runtime.log(f"job stop again job=#{job.job_id}: its card says it is stopping")
@@ -574,18 +576,24 @@ class TaskControls(Redelivery):
                 voice=self.voice,
             )
             return True
+        if queued_only and job.execution_started:
+            return False
         if others > 0:
             # A task with a card gets no text reply: its stopped text says it (app/turns/worker.py ``_others_note``).
             job.stop_others = others
-        if not job.execution_started:
+        if not queued_only and not job.execution_started:
             # A queued card leaves streaming before anything writes it (its cancelled state's repaint does, below).
             self.cards.leave_streaming(ctx, job)
         with job.execution_lock:
             queued_cancel = not job.execution_started
+            if queued_only and not queued_cancel:
+                return False
             if queued_cancel:
                 job.cancelled_before_start = True
             job.cancel_event.set()
         if queued_cancel:
+            if queued_only:
+                self.cards.leave_streaming(ctx, job)
             # Who took it out of the queue, kept as a running one's stop is (T990: a lead's or 代答's was read as the owner's).
             job.cancel_requested_by, job.cancel_requested_by_id = self.stopper(action, operator)
             self.record_job_state(ctx, job, "cancelled", RECALLED_QUEUED if recalled else "已取消排队，未执行")

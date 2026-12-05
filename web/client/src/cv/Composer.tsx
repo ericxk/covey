@@ -1,8 +1,8 @@
 import React, { Suspense, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { ArrowUp, Code2, Maximize2, Minimize2, Plus, Square, Type } from 'lucide-react';
+import { ArrowUp, Code2, ListEnd, Maximize2, Minimize2, Plus, Square, Type } from 'lucide-react';
 import { toast } from 'sonner';
 import { ErrorBoundary } from 'react-error-boundary';
-import type { SayFile, SayPayload } from '@shared/api.interface';
+import type { SayDelivery, SayFile, SayPayload } from '@shared/api.interface';
 import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
 import { useSendOutbox } from './sendOp';
 import { STOPPING_WORD } from './opWords';
@@ -14,7 +14,7 @@ import { newOpId, snapshotFetched } from '@client/src/hooks/use-workbench';
 const RICH_PRELOAD_MS = 5000;
 import { errorText } from './format';
 import { localImage, useAttachments, type Attachment } from './attachments';
-import { BIG_HINT, composerMaxHeight, ENTER_HINT, SEND_KEY } from './composerText';
+import { BIG_HINT, composerMaxHeight, ENTER_HINT, QUEUE_KEY, SEND_KEY } from './composerText';
 import type { LaunchBox } from './launch';
 import { LaunchLine, LaunchNote, LaunchPanel } from './LaunchPanel';
 import { pref, setPref } from './lib';
@@ -41,22 +41,22 @@ const RICH_PREF = 'composer_rich';
 /** 浏览器支持 CSS field-sizing（文本框随内容长高，不用每个按键量一遍整页） */
 const fieldSizing: boolean = typeof CSS !== 'undefined' && typeof CSS.supports === 'function' && CSS.supports('field-sizing', 'content');
 
-/** 对话题说一句（发件箱 say）：先进“刚发出”的气泡，结果跟着发件行走。输入框和「继续」这类按钮共用。v20：可带附件（已传完的） */
-export function useSay(topicKey: string): (text: string, baseSeq: number, files?: SayFile[]) => void {
+/** 对话题说一句（发件箱 say）：先进“刚发出”的气泡，结果跟着发件行走。输入框和「继续」这类按钮共用。v20：可带附件（已传完的）；v71：可带 delivery=queue 排到下一轮 */
+export function useSay(topicKey: string): (text: string, baseSeq: number, files?: SayFile[], delivery?: SayDelivery) => void {
   const send = useSendOutbox();
-  return (text: string, baseSeq: number, files: SayFile[] = []): void => {
+  return (text: string, baseSeq: number, files: SayFile[] = [], delivery?: SayDelivery): void => {
     const value: string = text.trim();
     if (!value && !files.length) return;
     const id: string = newOpId();
     const shown: PendingFile[] = files.map((f: SayFile) => ({ name: f.name, mime: f.mime, ...(f.mime.startsWith('image/') ? localImage(f.id) ?? {} : {}) }));
     const at: number = Date.now();
-    const payload: SayPayload = { text: value, ...(files.length ? { files } : {}) };
+    const payload: SayPayload = { text: value, ...(files.length ? { files } : {}), ...(delivery === 'queue' ? { delivery: 'queue' } : {}) };
     // 先发请求、下一个任务再画“发送中”的气泡（T1081，同停止按钮）：气泡区单独订阅（Conversation 的 PendingList），不带整段对话重画
     send.mutate(
       { op_id: id, kind: 'say', topic_key: topicKey, payload: { ...payload } },
       { onSuccess: () => patchPending(topicKey, id, { phase: 'sent' }), onError: (e: Error) => patchPending(topicKey, id, { phase: 'failed', error: errorText(e) }) },
     );
-    afterSend(() => addPending(topicKey, { id, text: value, at, baseSeq, phase: 'sending', ...(shown.length ? { files: shown } : {}) }));
+    afterSend(() => addPending(topicKey, { id, text: value, at, baseSeq, phase: 'sending', ...(delivery === 'queue' ? { delivery: 'queue' } : {}), ...(shown.length ? { files: shown } : {}) }));
   };
 }
 
@@ -71,6 +71,8 @@ export interface KeyLike {
   key: string;
   metaKey: boolean;
   ctrlKey: boolean;
+  shiftKey?: boolean;
+  altKey?: boolean;
   preventDefault: () => void;
 }
 
@@ -89,7 +91,7 @@ export interface ComposerHandle {
 export interface ComposerRoute {
   top: React.ReactNode;
   keys?: (e: KeyLike) => boolean;
-  send: (text: string, files: SayFile[]) => boolean;
+  send: (text: string, files: SayFile[], delivery?: SayDelivery) => boolean;
   /** 光标前正在打 @（查询词和位置）或不在打（null）：@ 候选跟着它；组字（中文输入法）时不会给 */
   onTrigger?: (t: Trigger | null) => void;
   /** 底栏左侧的小胶囊（由谁汇总）；手机放输入框上方一行 */
@@ -137,7 +139,13 @@ export const Composer: React.FC<{
   launchOnly?: boolean;
   /** 大厅给（T624）：输入框上沿的 @、引用条和 @ 候选；发出交给 route.send（它决定交给谁），返回 true 才清空 */
   route?: ComposerRoute | null;
-}> = ({ topicKey, maxSeq, placeholder: givenPlaceholder, hint: givenHint, onStop, stopping = false, extra, config, value, onValue, onSubmit, canSubmit: givenCan, canSubmitFor, wordsFor, sendLabel: baseLabel = '发送', inputRef, launch, route, launchOnly = false }) => {
+  /** v72：允许 ⌘/Ctrl+Enter 发送（普通话题、专项负责人且后端 >= v72；空闲时照常发，运行中时排到下一轮） */
+  queueSend?: boolean;
+  /** v72：当前处于运行中或已有排队消息，⌘/Ctrl+Enter 发出时携带 delivery='queue'（空闲时不带，避免闪进队列条） */
+  queueDelivery?: boolean;
+  /** v72：当前有运行中的轮次且支持补充，在发送钮旁展示可点的「排队」入口 */
+  queueAction?: boolean;
+}> = ({ topicKey, maxSeq, placeholder: givenPlaceholder, hint: givenHint, onStop, stopping = false, extra, config, value, onValue, onSubmit, canSubmit: givenCan, canSubmitFor, wordsFor, sendLabel: baseLabel = '发送', inputRef, launch, route, launchOnly = false, queueSend = false, queueDelivery = false, queueAction = false }) => {
   // 草稿在 lib/composerStore.ts，按话题订阅：打字只有输入框自己（和读它的问题面板）重画
   const draft: string = useDraft(topicKey);
   const text: string = value ?? draft;
@@ -357,7 +365,8 @@ export const Composer: React.FC<{
     att.clear();
     setBig(false);
   };
-  const submit = (): void => {
+  const submit = (requested?: SayDelivery): void => {
+    const delivery: SayDelivery | undefined = requested === 'queue' && queueSend && queueDelivery && !fresh && !onSubmit ? 'queue' : undefined;
     // 编辑器里的字是空闲时才转成 Markdown 的（RichText flush）：发之前先要一份最新的
     const flushed: string | undefined = liveRich ? rich.current?.flush?.() : undefined;
     const text: string = flushed ?? textNow;
@@ -391,18 +400,21 @@ export const Composer: React.FC<{
         toast.message(route.blocked);
         return;
       }
-      if (route.send(text, att.files)) done();
+      if (route.send(text, att.files, delivery)) done();
       return;
     }
-    say(text, maxSeq, att.files);
+    say(text, maxSeq, att.files, delivery);
     done();
   };
+  const modQueue: boolean = queueSend && !fresh && !onSubmit;
+  const showQueueBtn: boolean = queueAction && !fresh && !onSubmit;
+  const queueShortKey: string = QUEUE_KEY.startsWith('⌘') ? '⌘↵' : 'Ctrl↵';
   const sendable: boolean = onSubmit
     ? !!canSubmit
     : fresh
       ? !!text.trim() && box?.phase !== 'sending' && att.ready
       : (!!text.trim() || att.items.length > 0) && att.ready && !route?.blocked;
-  const onKeyDown = useComposerKeys({ big, setBig, route, sendOnEnter, submit, caret, change, fromShown });
+  const onKeyDown = useComposerKeys({ big, setBig, route, sendOnEnter, modQueue, submit, caret, change, fromShown });
   // 原生文本框（轻量、源码，也是编辑器还没加载到时先顶上的那个）
   const textArea = (
     <textarea
@@ -440,6 +452,7 @@ export const Composer: React.FC<{
               placeholder={placeholder}
               onSubmit={submit}
               sendOnEnter={sendOnEnter}
+              modQueue={modQueue}
               onKey={route?.keys}
               onTrigger={route?.onTrigger}
               onFiles={addFiles}
@@ -507,7 +520,12 @@ export const Composer: React.FC<{
                 <Square /> {stopping ? STOPPING_WORD : '停止'}
               </button>
             ) : null}
-            <button type="button" className="send" onClick={submit} disabled={!sendable} aria-label={sendLabel} title={route?.blocked || route?.title || sendLabel} style={{ border: 0 }}>
+            {showQueueBtn ? (
+              <button type="button" className="cp-qbtn m" onClick={() => submit('queue')} disabled={!sendable} aria-label="排到下一轮" title={route?.blocked || '排到下一轮执行'} data-testid="composer-queue-send">
+                <ListEnd aria-hidden="true" /> 排队
+              </button>
+            ) : null}
+            <button type="button" className="send" onClick={() => submit('steer')} disabled={!sendable} aria-label={sendLabel} title={route?.blocked || route?.title || (showQueueBtn ? '补充到当前轮' : sendLabel)} style={{ border: 0 }}>
               <ArrowUp />
             </button>
           </div>
@@ -537,7 +555,14 @@ export const Composer: React.FC<{
               <Square /> {stopping ? STOPPING_WORD : '停止'}
             </button>
           ) : null}
-          <button type="button" className="send" onClick={submit} disabled={!sendable} aria-label={sendLabel} title={route?.blocked || `${route?.title ? `${route.title}：` : ''}${sendLabel}${sendOnEnter ? `（${SEND_KEY}）` : ''}`} style={{ border: 0 }}>
+          {showQueueBtn ? (
+            <button type="button" className="cp-qbtn" onClick={() => submit('queue')} disabled={!sendable} aria-label="排到下一轮" title={route?.blocked || `排到下一轮执行（${QUEUE_KEY}）`} data-testid="composer-queue-send">
+              <ListEnd aria-hidden="true" />
+              <span>排队</span>
+              {sendOnEnter ? <kbd className="cp-qkbd">{queueShortKey}</kbd> : null}
+            </button>
+          ) : null}
+          <button type="button" className="send" onClick={() => submit('steer')} disabled={!sendable} aria-label={sendLabel} title={route?.blocked || `${route?.title ? `${route.title}：` : ''}${showQueueBtn ? '补充到当前轮' : sendLabel}${sendOnEnter ? `（${SEND_KEY}）` : ''}`} style={{ border: 0 }}>
             <ArrowUp />
           </button>
         </div>

@@ -6,7 +6,7 @@
  *   后面再加人不偷偷改掉已经写出来的汇总方，移除人时重算。
  * - 协作往返和协助方的回执：协作条目放进对话的哪里、每次咨询怎么说。
  */
-import type { CollabAsk, CollabView, SayFile, SayQuote, SnapshotProject, SnapshotResponse, SnapshotTopic, TurnView } from '@shared/api.interface';
+import type { CollabAsk, CollabView, SayDelivery, SayFile, SayQuote, SnapshotProject, SnapshotResponse, SnapshotTopic, TurnView } from '@shared/api.interface';
 import {
   ASK_LIVE, ASK_WORDS, BUTLER, COLLAB, COLLAB_WORDS, DESK, DIRECT, IN_TOPIC, LEAD, REFUSED, ROOM, ROUTER, TOPIC, route,
   type Participant, type QuoteOf, type Route,
@@ -321,8 +321,8 @@ export function quoted(text: string, quote: QuoteRef | null): string {
   return `> 引用 ${quote.who}：\n${clipped.split('\n').map((l: string) => `> ${l}`).join('\n')}\n\n${body}`;
 }
 
-/** say 的 payload：话（带引用块）、附件；点了人才带 to（按点的顺序），选了不同的汇总方才带 integrator，引用了才带 quote */
-export function sayPayload(text: string, files: SayFile[], input: PlanInput, p: Plan): Record<string, unknown> {
+/** say 的 payload：话（带引用块）、附件；点了人才带 to（按点的顺序），选了不同的汇总方才带 integrator，引用了才带 quote，排队发带 delivery */
+export function sayPayload(text: string, files: SayFile[], input: PlanInput, p: Plan, delivery?: SayDelivery): Record<string, unknown> {
   const q: QuoteRef | null = input.quote;
   return {
     text: quoted(text, q),
@@ -331,6 +331,7 @@ export function sayPayload(text: string, files: SayFile[], input: PlanInput, p: 
     ...(input.picks.length ? { to: [...input.picks] } : {}),
     ...(p.integrator ? { integrator: p.integrator } : {}),
     ...(q ? { quote: { topic_key: q.topic_key, ...(q.seq ? { seq: q.seq } : {}), ...(q.collab && p.collab ? { collab: q.collab } : {}) } } : {}),
+    ...(delivery === 'queue' ? { delivery: 'queue' } : {}),
   };
 }
 

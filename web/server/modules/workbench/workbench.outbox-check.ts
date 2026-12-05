@@ -425,13 +425,21 @@ export function checkOutbox(kind: string, payload: Record<string, unknown>, req:
   if (!str(req.topic_key)) throw new BadRequestException(`${kind} 要 topic_key`);
   if (kind === 'seen') return;
   if (kind === 'stop') {
-    // v31：带 collab 时只停这次协作排队和在跑的咨询轮
+    // v31：带 collab 时只停这次协作排队和在跑的咨询轮；v72：带 job_id 时只撤回未开始的排队任务
     if (payload.collab !== undefined && !isId(payload.collab)) throw new BadRequestException('stop 的 collab 不合法');
+    if (payload.job_id !== undefined) {
+      const job: string = typeof payload.job_id === 'number' && Number.isInteger(payload.job_id) ? String(payload.job_id) : str(payload.job_id).trim();
+      if (!/^[1-9]\d{0,11}$/u.test(job)) throw new BadRequestException('stop 的 job_id 要是任务号');
+      payload.job_id = job;
+    }
     return;
   }
   if (kind === 'say') {
     const files: SayFile[] = sayFiles(payload.files);
     if (!str(payload.text).trim() && !files.length) throw new BadRequestException('话不能为空');
+    if (payload.delivery !== undefined && payload.delivery !== 'steer' && payload.delivery !== 'queue') {
+      throw new BadRequestException('say 的 delivery 只能是 steer 或 queue');
+    }
     sayRouting(payload, str(req.topic_key));
     return;
   }
