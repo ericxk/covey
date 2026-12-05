@@ -5,7 +5,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import type { LaunchData, LaunchModel, SnapshotTopic, SwitchPayload } from '@shared/api.interface';
 import { newOpId, useSettings } from '@client/src/hooks/use-workbench';
-import { isRepoMode, repoLabel, switchPayload } from './launchRepos';
+import { configWhere, isRepoMode, switchPayload } from './launchRepos';
 import { LaunchPanel, type PanelBox } from './LaunchPanel';
 import { engineText } from './lib';
 import { opWords } from './opWords';
@@ -139,8 +139,8 @@ export const ConfigBar: React.FC<{
   }, [open, phase]);
 
   const model: LaunchModel | undefined = all && config ? all.models.find((m: LaunchModel) => m.key === config.model) : undefined;
-  // 话题用到了仓库（新 Covey 在后台记下的，只读）时写“仓库 a、b”；还没用到：新 Covey（没有 workspaces）写“主目录 x”，旧 Covey 照旧写工作区
-  const where: string = repoLabel(topic?.repos) || ((config?.workspace ?? workspace) ? `${all && isRepoMode(all) ? '主目录' : '工作区'} ${config?.workspace ?? workspace}` : '');
+  // 话题实际关联仓库时写“仓库 a、b”；去工作区模式下未关联仓库与负责人对话不再回退拼出“主目录 x”，旧 Covey 照旧写工作区
+  const where: string = configWhere(all, topic?.repos, config?.workspace ?? workspace, lead);
   const engine: string = model ? `${model.harness_title} · ${topic?.model_name || model.label}` : engineText(topic);
   const label: string = [where, engine].filter(Boolean).join(' · ');
   if (!all || !data || !config || !base || (topic && !topicAllows(topic, 'switch'))) {
@@ -234,7 +234,7 @@ export const ConfigBar: React.FC<{
         title={busy ? (lead ? '负责人运行中，请等待本轮结束' : '运行中暂不可换配置，请先停止当前任务') : lead ? '更换负责人配置' : '更换话题配置'}
         data-testid="config-bar"
       >
-        {/* 两段（T1156）：放不下时先截“主目录 x / 仓库 a、b”，Harness 和模型名留全 */}
+        {/* 两段：放不下时先截“仓库 a、b / 工作区 x”，Harness 和模型名留全 */}
         <span className="cfg-tx" title={label}>
           {where && engine ? <span className="cfg-where">{where} · </span> : null}
           <span className="cfg-eng">{engine || where}</span>

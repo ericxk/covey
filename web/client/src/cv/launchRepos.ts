@@ -15,10 +15,25 @@ type WithPlace = { workspace?: string; run_mode?: string; device?: string; repos
 export const isRepoMode = (d: LaunchData): boolean => !d.workspaces;
 
 /** 话题用到的仓库（Covey 记下的，只读显示）：“仓库 a、b”，最多列 2 个，多了写“仓库 a、b 等 N 个”；没有是空串 */
-export function repoLabel(repos: { name: string }[] | undefined): string {
+export function repoLabel(repos: readonly { name: string }[] | undefined): string {
   const names: string[] = (repos ?? []).map((r) => r.name);
   if (!names.length) return '';
   return `仓库 ${names.slice(0, 2).join('、')}${names.length > 2 ? ` 等 ${names.length} 个` : ''}`;
+}
+
+/** 输入框配置栏的地点前缀：负责人不展示；去工作区模式仅在话题实际关联仓库时写“仓库 a、b”，
+ *  未关联仓库时不回退拼出“主目录 x”；旧版工作区模式无仓库时照旧写“工作区 x” */
+export function configWhere(
+  all: LaunchData | undefined,
+  repos: readonly { name: string }[] | undefined,
+  workspace: string,
+  lead = false,
+): string {
+  if (lead) return '';
+  const repo: string = repoLabel(repos);
+  if (repo) return repo;
+  if (all && !isRepoMode(all) && workspace) return `工作区 ${workspace}`;
+  return '';
 }
 
 /** 新 Covey 的 payload 清洗：删掉 workspace、run_mode、device、repos（不留空串、不留 undefined 键） */

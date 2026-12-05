@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import * as R from '../client/src/cv/launchRepos.ts';
 import * as S from '../client/src/cv/switchConfig.ts';
+import { reposOf } from '../server/modules/workbench/workbench.shapes.ts';
 
 const m = (key, extra = {}) => ({
   key, harness: key.split(':')[0], harness_title: key.split(':')[0], provider: '', provider_title: '自带', label: key,
@@ -112,4 +113,27 @@ test('开新话题直归专项：仅在显式传非空 projectKey 且后端支�
   assert.ok(!('project_key' in R.launchPayload(withProj, pre, '开工', [], false, '')));
   assert.ok(!('project_key' in R.launchPayload(withProj, pre, '开工', [], false, null)));
   assert.ok(!('project_key' in R.launchPayload({ ...NEW, supports_project: false }, pre, '开工', [], false, 'proj0001')));
+});
+
+test('服务端 reposOf 与快照/查询接线：清洗合法 repos，仅普通话题透传', () => {
+  assert.equal(reposOf(null), undefined);
+  assert.equal(reposOf([]), undefined);
+  assert.equal(reposOf([{ name: '  ' }, 'bad']), undefined);
+  assert.deepEqual(
+    reposOf([
+      { name: 'covey', mode: 'write', worktree_tail: 'covey', branch: 'topic/T1-abcd', rules_read: true, extra: 1 },
+      { name: 'docs', mode: 'other', worktree_tail: '', branch: '', rules_read: 'yes' },
+      { name: '' },
+    ]),
+    [
+      { name: 'covey', mode: 'write', worktree_tail: 'covey', branch: 'topic/T1-abcd', rules_read: true },
+      { name: 'docs', mode: 'read', rules_read: false },
+    ],
+  );
+  assert.equal(reposOf(Array.from({ length: 25 }, (_, i) => ({ name: `r${i}`, mode: 'read', rules_read: false }))).length, 20);
+  const snapSrc = readFileSync(new URL('../server/modules/workbench/workbench.snapshot.ts', import.meta.url), 'utf8');
+  assert.match(snapSrc, /t\.data->'repos' as repos/u);
+  assert.match(snapSrc, /const repos = reposOf\(r\.repos\);\s*\n\s*if \(repos\) out\.repos = repos;/u);
+  const querySrc = readFileSync(new URL('../server/modules/workbench/workbench.query.service.ts', import.meta.url), 'utf8');
+  assert.match(querySrc, /reposOf\(r\.data\?\.repos\)/u);
 });

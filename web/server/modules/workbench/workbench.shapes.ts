@@ -38,6 +38,7 @@ import {
   type TopicChat,
   type TopicGist,
   type TopicProgress,
+  type TopicRepo,
   type TopicStarter,
   type TopicSlowStep,
   type TurnAnswer,
@@ -341,6 +342,31 @@ export function configOf(v: unknown): TopicConfig | undefined {
 
 /* ---- v34：到点回来看、代发草稿、完成标准与改动；形状不对就当没有 ---- */
 const clip = (v: unknown, n: number): string => Array.from(str(v).trim()).slice(0, n).join('');
+
+const REPOS_MAX = 20;
+
+/** v43：话题用到的仓库 [{name, mode, worktree_tail?, branch?, rules_read}]；形状不对或为空时返回 undefined */
+export function reposOf(v: unknown): TopicRepo[] | undefined {
+  if (!Array.isArray(v) || !v.length) return undefined;
+  const out: TopicRepo[] = [];
+  for (const item of v) {
+    if (!isObj(item)) continue;
+    const d: Record<string, unknown> = obj(item);
+    const name: string = clip(d.name, 64);
+    if (!name) continue;
+    const worktreeTail: string = clip(d.worktree_tail, 120);
+    const branch: string = clip(d.branch, 120);
+    out.push({
+      name,
+      mode: d.mode === 'write' ? 'write' : 'read',
+      ...(worktreeTail ? { worktree_tail: worktreeTail } : {}),
+      ...(branch ? { branch } : {}),
+      rules_read: d.rules_read === true,
+    });
+    if (out.length >= REPOS_MAX) break;
+  }
+  return out.length ? out : undefined;
+}
 
 /** 话题的定时回看 {at, what, set_at?, running?}：at 是正数秒；set_at 是正数秒（v35，取消时核对）；running 只认 true（Covey 正在回看） */
 export function revisitOf(v: unknown): TopicRevisit | undefined {

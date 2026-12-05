@@ -47,6 +47,7 @@ import { SettingsReads } from './workbench.settings-read';
 import {
   LATEST_OWN, questionView, SnapshotReads, type PageOptions, type ProjectRow, type QuestionRow, type SnapshotOptions, type TurnRow,
 } from './workbench.snapshot';
+import { reposOf } from './workbench.shapes';
 import { StatsReads } from './workbench.stats';
 import { WB_DB } from './workbench.tokens';
 import { arr, asRows, num, obj, oneLine, str } from './workbench.util';
@@ -91,6 +92,8 @@ export class WorkbenchQueryService {
   }
 
   private brief(r: TopicRow): TopicBrief {
+    const kind: string = str(r.data?.kind);
+    const repos = !kind || kind === 'topic' ? reposOf(r.data?.repos) : undefined;
     return {
       key: r.key,
       number: r.number,
@@ -102,6 +105,7 @@ export class WorkbenchQueryService {
       harness: str(r.data?.harness),
       model: str(r.data?.model),
       ...(str(r.data?.model_name) ? { model_name: str(r.data?.model_name) } : {}),
+      ...(repos ? { repos } : {}),
       latest: oneLine(r.latest ?? ''),
       latest_role: r.latest_role ?? '',
       latest_status: r.latest_status ?? '',

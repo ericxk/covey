@@ -272,6 +272,44 @@ test('登录后：读看板、话题、发一句', async () => {
   assert.equal(forged.status, 400);
 });
 
+test('话题 repos 透传：snapshot、turns 与 brief（topic、home、project）一致返回合法仓库且过滤负责人', async () => {
+  const cookie = approved.session;
+  const now = Date.now() / 1000;
+  const rawRepos = [
+    { name: 'covey', mode: 'write', worktree_tail: 'covey', branch: 'topic/T9-abcd', rules_read: true },
+    { name: 'docs', mode: 'read', rules_read: false },
+    { name: '' },
+  ];
+  const wantRepos = [
+    { name: 'covey', mode: 'write', worktree_tail: 'covey', branch: 'topic/T9-abcd', rules_read: true },
+    { name: 'docs', mode: 'read', rules_read: false },
+  ];
+  const pushed = await open('upsert', {
+    method: 'POST',
+    key: SECOND_KEY,
+    body: {
+      items: [
+        { type: 'topic', key: 't-repos', rev: 'r1', data: { title: '带仓库的话题', state: '在做', number: 9, project_key: 'p1', updated_at: now, workspace: 'workplace', repos: rawRepos } },
+        { type: 'turn', key: 't-repos:1', rev: 'r1', data: { topic_key: 't-repos', seq: 1, role: 'owner', status: 'done', body: '修仓库透传' } },
+        { type: 'topic', key: 't-lead-repos', rev: 'r1', data: { title: '负责人', kind: 'lead', state: '空闲', project_key: 'p1', updated_at: now, workspace: 'workplace', repos: rawRepos } },
+      ],
+    },
+  });
+  assert.equal(pushed.status < 300, true, await pushed.clone().text());
+  const snap = await (await api('/api/snapshot', { cookie })).json();
+  assert.deepEqual(snap.topics.find((t) => t.key === 't-repos')?.repos, wantRepos);
+  assert.equal(snap.topics.find((t) => t.key === 't-lead-repos')?.repos, undefined);
+  const turns = await (await api('/api/topics/t-repos/turns', { cookie })).json();
+  assert.deepEqual(turns.topic.repos, wantRepos);
+  const detail = await (await api('/api/topics/t-repos', { cookie })).json();
+  assert.deepEqual(detail.topic.repos, wantRepos);
+  const home = await (await api('/api/home', { cookie })).json();
+  assert.deepEqual(home.running.find((t) => t.key === 't-repos')?.repos, wantRepos);
+  const proj = await (await api('/api/projects/p1', { cookie })).json();
+  assert.deepEqual(proj.topics.find((t) => t.key === 't-repos')?.repos, wantRepos);
+  assert.equal(proj.topics.find((t) => t.key === 't-lead-repos')?.repos, undefined);
+});
+
 test('没刷新的旧页面：快照和发件带这一版的构建时刻；旧页面发的话拦下（409，写明刷新），新页面、没带的照收', async () => {
   const cookie = approved.session;
   const snap = await api('/api/snapshot', { cookie });

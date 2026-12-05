@@ -83,6 +83,7 @@ class WorkspaceGistsTests(unittest.TestCase):
         used, other = self.state / "used", self.state / "other"
         for repo in (used, other):
             (repo / ".git").mkdir(parents=True)
+            (repo / ".git" / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
         self.topic("a" * 16, 1, "同一个仓库的事")
         self.declared("a" * 16, [("used", str(used))])
         self.topic("b" * 16, 2, "别的仓库的事")
@@ -101,6 +102,7 @@ class WorkspaceGistsTests(unittest.TestCase):
         repository is not one of its topics, nor does this topic read by one it only read."""
         used = self.state / "used"
         (used / ".git").mkdir(parents=True)
+        (used / ".git" / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
         self.topic("a" * 16, 1, "只看过一眼")
         write_json(topic_file(self.state, "a" * 16), {**read_object(topic_file(self.state, "a" * 16)), "home_start": True,
                                                      "repos": [{"name": "used", "path": str(used), "mode": "read"}]})

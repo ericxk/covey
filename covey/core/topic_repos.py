@@ -156,51 +156,67 @@ def repo_of(workdir, now=None) -> str:
     return found
 
 
+def is_git_dir(git: Path) -> bool:
+    """Whether ``git`` is a valid git metadata directory (contains a ``HEAD`` file)."""
+    return git.is_dir() and (git / "HEAD").is_file()
+
+
 def _find(path: Path) -> str:
     try:
         for level, directory in enumerate([path, *path.parents]):
             if level > DEPTH or str(directory) == "/":
                 return ""
             git = directory / ".git"
-            if git.is_dir():
+            if is_git_dir(git):
                 return str(git.resolve())
             if git.is_file():
-                return _linked(git)
+                found = _linked(git)
+                if found:
+                    return found
     except (OSError, ValueError):
         return ""
     return ""
 
 
 def _linked(git: Path) -> str:
-    """The main repository's ``.git`` of a worktree's ``.git`` file ("gitdir: <main>/.git/worktrees/<name>"), else its own path."""
+    """The main repository's ``.git`` of a worktree's ``.git`` file ("gitdir: <main>/.git/worktrees/<name>"), else its
+    resolved gitdir when it holds a valid ``HEAD`` file (e.g. a submodule); '' when invalid."""
     try:
         text = git.read_text(encoding="utf-8", errors="replace").strip()
     except OSError:
         return ""
     if not text.startswith("gitdir:"):
         return ""
-    target = Path(text[len("gitdir:"):].strip())
+    raw = text.splitlines()[0][len("gitdir:"):].strip()
+    if not raw:
+        return ""
+    target = Path(raw)
     if not target.is_absolute():
         target = git.parent / target
-    parts = target.resolve().parts
+    resolved = target.resolve()
+    if not is_git_dir(resolved):
+        return ""
+    parts = resolved.parts
     if "worktrees" not in parts:
-        return str(target.resolve())
+        return str(resolved)
     last = len(parts) - 1 - parts[::-1].index("worktrees")  # <main>/.git/worktrees/<name>: the main may be under a "worktrees" too.
-    return str(Path(*parts[:last]))
+    main = Path(*parts[:last])
+    return str(main) if is_git_dir(main) else ""
 
 
 def checkout_of(path) -> tuple[str, bool]:
-    """(the top of the checkout ``path`` is in, whether it is a linked worktree): the nearest ancestor with ``.git``
-    (a directory: the repository itself; a file: a worktree of it); ('', False) for none."""
+    """(the top of the checkout ``path`` is in, whether it is a linked worktree): the nearest ancestor with a valid
+    ``.git`` (a directory holding ``HEAD``: the repository itself; a ``gitdir:`` file pointing to a valid gitdir: a
+    worktree or submodule); ('', False) for none."""
     try:
         start = Path(os.path.normpath(str(path)))
         for level, directory in enumerate([start, *start.parents]):
             if level > DEPTH or str(directory) == "/":
                 return "", False
             git = directory / ".git"
-            if git.is_dir():
+            if is_git_dir(git):
                 return str(directory), False
-            if git.is_file():
+            if git.is_file() and _linked(git):
                 return str(directory), True
     except (OSError, ValueError):
         pass

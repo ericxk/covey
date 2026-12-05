@@ -72,6 +72,7 @@ def codex_session(root, cwd, sid, request, answer, *, days_ago=0.0):
 def git_repo(path, guide="这是一个演示仓库，用来跑首次导入的测试。"):
     path.mkdir(parents=True, exist_ok=True)
     (path / ".git").mkdir(exist_ok=True)
+    (path / ".git" / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
     (path / "README.md").write_text(f"# demo\n\n{guide}\n", encoding="utf-8")
     return path
 
@@ -90,6 +91,7 @@ class World(unittest.TestCase):
         self.tree = self.work / "app-wt"
         self.tree.mkdir()
         (self.app / ".git" / "worktrees" / "app-wt").mkdir(parents=True)
+        (self.app / ".git" / "worktrees" / "app-wt" / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
         (self.tree / ".git").write_text(f"gitdir: {self.app}/.git/worktrees/app-wt\n", encoding="utf-8")
         self.enterContext(mock.patch.dict(os.environ, {"COVEY_DATA_HOME": str(self.root / "data")}))
         # The test runner's temporary files are on /dev/shm, a temporary root core/path_memory.py never notes.

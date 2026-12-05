@@ -310,10 +310,27 @@ def excluded(name: str, patterns) -> bool:
     return any(fnmatch.fnmatch(name + "/", pattern) or fnmatch.fnmatch(name, pattern.rstrip("/")) for pattern in patterns)
 
 
+def _same_dir(first, second) -> bool:
+    """Whether ``first`` and ``second`` refer to the same directory (normalized or resolved through symlinks)."""
+    if not first or not second:
+        return False
+    left, right = os.path.normpath(str(first)), os.path.normpath(str(second))
+    if left == right:
+        return True
+    try:
+        return os.path.realpath(left) == os.path.realpath(right)
+    except (OSError, ValueError):
+        return False
+
+
 def discover(home, patterns=EXCLUDE) -> list[Repo]:
-    """The git repositories one level under ``home``: a directory with a ``.git`` directory (a ``.git`` file is a
-    worktree of another, not listed), its name not matching ``patterns``."""
+    """The git repositories one level under ``home``: a directory with a valid ``.git`` directory (containing ``HEAD``;
+    a ``.git`` file is a worktree of another, not listed), never ``home`` itself or the data root, its name not matching
+    ``patterns``."""
+    from covey.core.paths import data_home
+
     found = []
+    skip = (home, data_home())
     try:
         entries = sorted(Path(home).iterdir())
     except OSError:
@@ -322,7 +339,8 @@ def discover(home, patterns=EXCLUDE) -> list[Repo]:
         if entry.name.startswith(".") or excluded(entry.name, patterns):
             continue
         try:
-            if entry.is_symlink() or not entry.is_dir() or not (entry / ".git").is_dir():
+            if (entry.is_symlink() or any(_same_dir(entry, root) for root in skip)
+                    or not topic_repos.is_git_dir(entry / ".git")):
                 continue
         except OSError:
             continue
@@ -347,16 +365,26 @@ def _workspaces(state_dir) -> tuple[dict, dict]:
 
 
 def migrate_from_workspaces(state_dir, home, *, write_mode="worktree") -> list[Repo]:
-    """The repositories the old workspace list names (``workspace-config.json``; a device's ``alias:/path`` value and a
-    directory that is no git repository's top are left out), with their notes (``main-thread.json``
-    ``workspace_notes``); a note that says the repository is frozen (``冻结``) makes it ``frozen``."""
+    """The repositories the old workspace list names (``workspace-config.json``; a device's ``alias:/path`` value, the
+    home directory itself, the data root, and a directory that is no valid git repository's top are left out), with
+    their notes (``main-thread.json`` ``workspace_notes``); a note that says the repository is frozen (``冻结``) makes
+    it ``frozen``."""
+    from covey.core.paths import data_home
+
     spaces, notes = _workspaces(state_dir)
+    skip = (home, data_home())
     found = []
     for name, directory in spaces.items():
-        if not directory.startswith("/") or not (Path(directory) / ".git").is_dir():
+        if not directory.startswith("/"):
+            continue
+        target = Path(directory)
+        try:
+            if any(_same_dir(target, root) for root in skip) or not topic_repos.is_git_dir(target / ".git"):
+                continue
+        except OSError:
             continue
         note = notes.get(name, "")
-        found.append(Repo(name=name, path=str(Path(directory)), note=note, status="frozen" if "冻结" in note else "active",
+        found.append(Repo(name=name, path=str(target), note=note, status="frozen" if "冻结" in note else "active",
                           write_mode=write_mode, added_by="migrate"))
     return found
 

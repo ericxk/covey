@@ -265,6 +265,38 @@ class RepoMapTest(Sandbox):
         repos = repomap.read(self.state)
         self.assertEqual([(r.name, r.path, r.added_by, r.last_used) for r in repos], [("a", "/absolute/a", "owner", 100.0)])
 
+    def test_empty_git_dir_home_and_data_root_are_skipped_by_discover_and_migrate(self):
+        valid = make_repo(self.home / "valid")
+        (self.home / "empty-git" / ".git").mkdir(parents=True)  # Empty .git directory without HEAD.
+        (self.home / "dir-head" / ".git" / "HEAD").mkdir(parents=True)  # HEAD is a directory, not a file.
+        # Even if the home itself or the data root has a valid .git/HEAD, neither may enter repos.json.
+        init_git_repo(self.home)
+        init_git_repo(self.data)
+        home_link = self.root / "home-alias"
+        home_link.symlink_to(self.home)
+        data_link = self.home / "bridge-data-link"
+        data_link.symlink_to(self.data)
+        tree = self.home / "valid-wt"
+        run_git(valid, "worktree", "add", str(tree), "-b", "wt-skip")
+        self.assertEqual([r.name for r in repomap.discover(self.home)], ["valid"])
+        (self.state / "workspace-config.json").write_text(json.dumps({
+            "default": "home",
+            "workspaces": {
+                "home": str(self.home),
+                "home_alias": str(home_link),
+                "data_root": str(self.data),
+                "data_link": str(data_link),
+                "empty_git": str(self.home / "empty-git"),
+                "dir_head": str(self.home / "dir-head"),
+                "wt": str(tree),
+                "valid": str(valid),
+            },
+        }))
+        migrated = repomap.migrate_from_workspaces(self.state, self.home)
+        self.assertEqual([r.name for r in migrated], ["valid"])
+        repomap.migrate_v1(self.state, self.home)
+        self.assertEqual([r.name for r in repomap.read(self.state)], ["valid"])
+
 
 class MapWriterTest(Sandbox):
     """core/repomap.py ``update`` is the map's one writer (T870): what a newer release wrote kept, a file that cannot be read
@@ -673,6 +705,47 @@ class TouchedTest(Sandbox):
         pending = {"repos": [{"name": "core", "path": str(core), "mode": "write"}]}  # Its worktree not made yet.
         self.assertEqual(topic_repos.writable_roots(pending), [str(core / ".git")])  # Never its main checkout.
         self.assertEqual(topic_repos.writable_roots(pending, inplace=[str(core)]), [str(core / ".git"), str(core)])
+
+    def test_repo_detection_requires_git_head_and_supports_worktree_and_submodule(self):
+        # Empty .git dir on home must not match home or plain files under it, and must not block real child repos.
+        (self.home / ".git").mkdir()
+        plain = self.home / "notes"
+        plain.mkdir()
+        self.assertEqual(topic_repos.repo_of(self.home), "")
+        self.assertEqual(topic_repos.repo_of(plain), "")
+        self.assertEqual(topic_repos.checkout_of(plain), ("", False))
+        valid = make_repo(self.home / "valid")
+        self.assertEqual(topic_repos.repo_of(valid / "app.py"), str((valid / ".git").resolve()))
+        self.assertEqual(topic_repos.checkout_of(valid / "app.py"), (str(valid), False))
+        # Real linked worktree (.git file pointing to <main>/.git/worktrees/<name>).
+        tree = self.data / "worktrees" / "T7-wt" / "valid"
+        run_git(valid, "worktree", "add", str(tree), "-b", "topic/wt-check")
+        self.assertEqual(topic_repos.repo_of(tree / "app.py"), str((valid / ".git").resolve()))
+        self.assertEqual(topic_repos.checkout_of(tree / "app.py"), (str(tree), True))
+        # Submodule (.git file with relative gitdir pointing to a valid gitdir with HEAD).
+        mod_git = valid / ".git" / "modules" / "sub"
+        mod_git.mkdir(parents=True)
+        (mod_git / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+        sub = valid / "sub"
+        sub.mkdir()
+        (sub / ".git").write_text("gitdir: ../.git/modules/sub\n", encoding="utf-8")
+        self.assertEqual(topic_repos.repo_of(sub), str(mod_git.resolve()))
+        self.assertEqual(topic_repos.checkout_of(sub), (str(sub), True))
+        # Broken or dangling .git file is ignored and does not shadow a valid parent repository.
+        broken = self.home / "broken-wt"
+        broken.mkdir()
+        (broken / ".git").write_text("gitdir: /nonexistent/path/worktrees/x\n", encoding="utf-8")
+        self.assertEqual(topic_repos.repo_of(broken), "")
+        self.assertEqual(topic_repos.checkout_of(broken), ("", False))
+        shadow = valid / "dangling-sub"
+        shadow.mkdir()
+        (shadow / ".git").write_text("garbage\n", encoding="utf-8")
+        self.assertEqual(topic_repos.repo_of(shadow), str((valid / ".git").resolve()))
+        self.assertEqual(topic_repos.checkout_of(shadow), (str(valid), False))
+        # Touched ignores files in a home with an empty .git directory and still detects valid child repos.
+        trace = trace_of(("读取文件", str(plain / "a.txt")), ("读取文件", str(valid / "app.py")))
+        found = topic_repos.touched(trace, [], workdir=self.home, home=self.home, skip=(self.data,), now=5.0)
+        self.assertEqual([r.name for r in found], ["valid"])
 
 
 class ReposTurnTest(Sandbox):

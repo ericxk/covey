@@ -25,6 +25,7 @@ class Case(unittest.TestCase):
         self.state.mkdir()
         self.repo = self.root / "repo"
         (self.repo / ".git").mkdir(parents=True)
+        (self.repo / ".git" / "HEAD").write_text("ref: refs/heads/main\n")
         (self.repo / "pkg" / "sub").mkdir(parents=True)
         self.now = time.time()
 
@@ -55,6 +56,7 @@ class RepoTest(Case):
         tree = self.root / "tree"
         tree.mkdir()
         (self.repo / ".git" / "worktrees" / "tree").mkdir(parents=True)
+        (self.repo / ".git" / "worktrees" / "tree" / "HEAD").write_text("ref: refs/heads/main\n")
         (tree / ".git").write_text(f"gitdir: {self.repo}/.git/worktrees/tree\n")
         self.assertEqual(repo_peers.repo_of(tree), str(self.repo / ".git"))
         (tree / ".git").write_text("garbage")
@@ -63,6 +65,7 @@ class RepoTest(Case):
 
     def test_it_is_cached_and_bounded(self):
         self.assertTrue(repo_peers.repo_of(self.repo))
+        (self.repo / ".git" / "HEAD").unlink()
         (self.repo / ".git").rmdir()
         self.assertTrue(repo_peers.repo_of(self.repo))  # Cached.
         self.assertEqual(repo_peers.repo_of(self.repo, self.now + repo_peers.TTL + 1), "")
@@ -71,6 +74,7 @@ class RepoTest(Case):
             deep = deep / f"d{n}"
         deep.mkdir(parents=True)
         (self.root / ".git").mkdir()
+        (self.root / ".git" / "HEAD").write_text("ref: refs/heads/main\n")
         self.assertEqual(repo_peers.repo_of(deep), "")  # Too far below its repository.
 
 
@@ -95,6 +99,7 @@ class NoteTest(Case):
         self.topic("elsewhere", 30, "别处")
         other = self.root / "other-repo"
         (other / ".git").mkdir(parents=True)
+        (other / ".git" / "HEAD").write_text("ref: refs/heads/main\n")
         self.job("elsewhere", other)
         self.topic("done", 32, "做完了")
         self.job("done", self.repo, status="done")
@@ -132,6 +137,7 @@ class RepoAwareTest(Case):
     def make_repo(self, name):
         repo = self.root / name
         (repo / ".git").mkdir(parents=True)
+        (repo / ".git" / "HEAD").write_text("ref: refs/heads/main\n")
         return repo
 
     def test_a_write_repository_of_the_topic_counts_beyond_its_workdir(self):
@@ -160,6 +166,7 @@ class RepoAwareTest(Case):
         tree = self.root / "wt"
         tree.mkdir()
         (covey / ".git" / "worktrees" / "wt").mkdir(parents=True)
+        (covey / ".git" / "worktrees" / "wt" / "HEAD").write_text("ref: refs/heads/main\n")
         (tree / ".git").write_text(f"gitdir: {covey}/.git/worktrees/wt\n")
         write_topic(self.state, topic_id="mine", repos=[{"name": "covey", "path": str(covey), "mode": "write",
                                                          "worktree": str(tree)}])

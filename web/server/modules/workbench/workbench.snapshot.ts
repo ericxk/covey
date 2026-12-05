@@ -38,7 +38,7 @@ import { outboxOf } from './workbench.outbox';
 import { REV_SQL, syncedOf } from './workbench.rev';
 import {
   actionsOf, answersOf, asksOf, backgroundOf, chatOf, checklistOf, configOf, criteriaOf, deliveryOf, failureOf, gapsOf, gistOf, harnessActionsOf, opsOf, ownerSendOf, progressOf,
-  projectNotesOf, progressNotesOf, queuedJobsOf, quoteOf, revisitOf, sessionOf, starterOf, wakeOf,
+  projectNotesOf, progressNotesOf, queuedJobsOf, quoteOf, reposOf, revisitOf, sessionOf, starterOf, wakeOf,
 } from './workbench.shapes';
 import { arr, asRows, jsonRows, missingTable, num, obj, oneLine, safeJson, setHash, str, unescapeHtml } from './workbench.util';
 
@@ -89,6 +89,8 @@ interface SnapTopicRow {
   session: unknown;
   pinned_at: number | string | null;
   title_custom: boolean | null;
+  /** v43：话题实际用到的仓库（仅普通话题） */
+  repos?: unknown;
   /** v61 群里的话题：所在的群、谁开的、网页能做的操作（私聊的话题三个都是 null） */
   chat?: unknown;
   started_by?: unknown;
@@ -155,6 +157,7 @@ function snapTopicsSql(preview: number, trimArchived: boolean): ReturnType<typeo
   case when jsonb_typeof(t.data->'joined_at') = 'number' then (t.data->>'joined_at')::float8 end as joined_at, ${config} as config,
   case when jsonb_typeof(t.data->'pinned_at') = 'number' then (t.data->>'pinned_at')::float8 end as pinned_at,
   (t.data->>'title_custom') = 'true' as title_custom,
+  t.data->'repos' as repos,
   t.data->'chat' as chat, t.data->'started_by' as started_by, t.data->'ops' as ops,
   t.data->>'harness_title' as harness_title, ${actions} as harness_actions, ${queuedJobs} as queued_jobs, ${queuedTotal} as queued_total,
   t.data->'revisit' as revisit, t.data->'owner_send' as owner_send, ${session} as session, r.data as rdata
@@ -239,8 +242,10 @@ function topicExtras(r: SnapTopicRow): Partial<SnapshotTopic> {
   if ((r.kind === 'topic' || !r.kind) && r.title_custom === true) out.title_custom = true;
   // v59 置顶：只有普通话题有
   if ((r.kind === 'topic' || !r.kind) && r.pinned_at !== null && r.pinned_at !== undefined && Number(r.pinned_at) > 0) out.pinned_at = Number(r.pinned_at);
-  // v61 群里的话题：所在的群、谁开的、能做哪些操作（只有普通话题有）
+  // v43 话题用到的仓库与 v61 群里的话题：所在的群、谁开的、能做哪些操作（只有普通话题有）
   if (r.kind === 'topic' || !r.kind) {
+    const repos = reposOf(r.repos);
+    if (repos) out.repos = repos;
     const chat = chatOf(r.chat);
     if (chat) out.chat = chat;
     const starter = starterOf(r.started_by);

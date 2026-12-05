@@ -3,14 +3,14 @@ import { Link, useLocation } from 'react-router-dom';
 import { PanelRight, Share2, X } from 'lucide-react';
 import type { SnapshotTopic, TurnView } from '@shared/api.interface';
 import { useIsDesktop, useIsWide } from '@client/src/hooks/use-breakpoint';
-import { useSnapshot, useTurns } from '@client/src/hooks/use-workbench';
+import { useSettings, useSnapshot, useTurns } from '@client/src/hooks/use-workbench';
 import { shortTime } from './format';
 import { Conversation } from './Conversation';
 import { Head } from './Shell';
 import { Pill } from './ui';
 import { engineText, harnessTitle, isRunning, isRunningTurn, isWaiting, toneWord, type ToneKey } from './lib';
 import { MobileProgress, ProgressRail, TopicOverview } from './TopicOverview';
-import { repoLabel } from './launchRepos';
+import { isRepoMode, repoLabel } from './launchRepos';
 import { TopicBadge } from './RoleAvatar';
 import { SessionChip } from './SessionChip';
 import { withTurnsConfig } from '../data/feedPage';
@@ -45,6 +45,8 @@ const TopicHead: React.FC<{
 }> = ({ t, workspace, failed, drawerCount, onOpenDrawer }) => {
   const desktop: boolean = useIsDesktop();
   const canPin: boolean = useCanPin();
+  const { data: settings } = useSettings();
+  const launch = settings?.data?.launch;
   if (!t) return <Head title="话题" back="/" />;
   // 置顶（v59）：普通话题且允许置顶时显示；手机顶栏省略文字留出标题和会话胶囊空间
   const pin = canPin && t.kind === 'topic' && topicAllows(t, 'topic_pin') ? <PinButton t={t} className="btn sm a-hpin" label={desktop} /> : null;
@@ -53,7 +55,8 @@ const TopicHead: React.FC<{
   const word: string = toneWord(tn);
   const stateText: string = t.round ? `${word} · 第 ${t.round} 轮` : word;
   const started: string = t.started_at ? `${shortTime(t.started_at).split(' ')[0]} 起` : '';
-  const meta: string = [groupLine(t), engineText(t), repoLabel(t.repos) || workspace, started].filter(Boolean).join(' · ');
+  const place: string = repoLabel(t.repos) || (launch && !isRepoMode(launch) ? workspace : '');
+  const meta: string = [groupLine(t), engineText(t), place, started].filter(Boolean).join(' · ');
   const act: HeadAction | null = headAction(tn);
   const shown: HeadAction | null = act && topicAllows(t, act.target === 'question' ? 'answer' : 'recover') ? act : null;
   const go = (): void => {

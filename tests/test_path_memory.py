@@ -414,6 +414,8 @@ class HintTests(Base):
         foo = make_git(self.work / "foo")
         tree = self.work / "tree"
         tree.mkdir()
+        (foo / ".git" / "worktrees" / "tree").mkdir(parents=True)
+        (foo / ".git" / "worktrees" / "tree" / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
         (tree / ".git").write_text(f"gitdir: {foo}/.git/worktrees/tree\n", encoding="utf-8")  # A linked worktree of foo.
         job, _ = self.turn(text=f"看 {self.home} 和 /tmp/x 和 {foo}")
         repomap.write(self.state, [repomap.Repo(name="core", path=str(self.work / "core"))])

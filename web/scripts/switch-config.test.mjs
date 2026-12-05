@@ -2,6 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import * as S from '../client/src/cv/switchConfig.ts';
+import { configWhere } from '../client/src/cv/launchRepos.ts';
 
 const m = (key, extra = {}) => ({
   key, harness: key.split(':')[0], harness_title: key.split(':')[0], provider: '', provider_title: '自带', label: key,
@@ -113,4 +114,23 @@ test('手机上换配置是整宽贴底的抽屉，窄容器里格子一行一�
   // 只认 .mcfg 的直接子元素：抽屉里的格子组也叫 .st-gr.cfg，写成后代选择器会把它改成 flex、四格挤成一行
   assert.match(mobile, /\.cv \.mdock \.mcfg>\.cfg\{display:flex;min-width:0\}/u);
   assert.doesNotMatch(mobile, /\.mcfg \.cfg\{/u);
+  assert.match(bar, /configWhere\(all, topic\?\.repos, config\?\.workspace \?\? workspace, lead\)/u);
+  assert.doesNotMatch(bar, /['"`]主目录['"`]/u, '去工作区模式不再回退拼出“主目录 xxx”');
+});
+
+test('配置栏地点前缀：仓库模式未关联仓库与负责人不回退“主目录 xxx”，有仓库照常显示，旧工作区模式兼容', () => {
+  const repoMode = { models: D.models, preselect: { model: 'claude:opus', effort: 'high', work_mode: '' } };
+  const repos = [{ name: 'covey', mode: 'write', rules_read: true }];
+  assert.equal(configWhere(repoMode, repos, 'workplace', false), '仓库 covey');
+  assert.equal(configWhere(repoMode, [], 'workplace', false), '');
+  assert.equal(configWhere(repoMode, undefined, 'workplace', false), '');
+  assert.equal(configWhere(repoMode, repos, 'workplace', true), '', '负责人对话不显示仓库或主目录');
+  assert.equal(configWhere(repoMode, undefined, 'workplace', true), '');
+  // 设置尚未载入时不闪烁“工作区 workplace”，已有仓库则直接显示
+  assert.equal(configWhere(undefined, undefined, 'workplace', false), '');
+  assert.equal(configWhere(undefined, repos, 'workplace', false), '仓库 covey');
+  // 旧工作区模式普通话题照旧显示工作区，负责人不显示
+  assert.equal(configWhere(D, undefined, 'covey', false), '工作区 covey');
+  assert.equal(configWhere(D, repos, 'covey', false), '仓库 covey');
+  assert.equal(configWhere(D, undefined, 'covey', true), '');
 });
