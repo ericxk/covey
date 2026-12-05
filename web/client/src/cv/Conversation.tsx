@@ -361,11 +361,15 @@ export const Conversation: React.FC<{
   const waiting: boolean = !!asking || (!!topic && isWaiting(topic));
   // v62：在做、它的 Harness 收不了补充（actions 里没有 steer）时，说的话排到下一轮：占位和下面那行提示都明说（不静默当补充）
   const queued: { placeholder: string; hint: string } | null = !waiting && steerQueues(topic, running) ? queuedWords(topicWho, desktop) : null;
-  // v72：普通话题与专项负责人支持 ⌘/Ctrl+Enter 排到下一轮（仅后端 >= v72、非待答普通话题、非协作路由时启用，兼容旧服务）
-  const canQueueSend: boolean = (webContract ?? 0) >= 72 && !readonly && !answering && !(waiting && topic?.kind !== 'lead')
+  // v72：普通话题与专项负责人支持 ⌘/Ctrl+Enter 排到下一轮（后端 >= v72 或当前已有排队消息时启用，兼容旧服务）
+  const canQueueSend: boolean = ((webContract ?? 0) >= 72 || queuedJobs.length > 0) && !readonly && !answering && !(waiting && topic?.kind !== 'lead')
     && !butler && (!room || !!room.lead) && topic?.kind !== 'butler' && routeCanQueue;
-  const canQueueDelivery: boolean = canQueueSend && (running || queuedJobs.length > 0);
+  const canQueueDelivery: boolean = canQueueSend && (running || queuedNow || queuedJobs.length > 0);
+  // 运行中不支持插话的 Harness（如 Antigravity）：普通回车/发送同样排入队列，直接走 delivery='queue' 落进底部排队气泡
+  const autoQueue: boolean = !readonly && !answering && !(waiting && topic?.kind !== 'lead')
+    && !butler && (!room || !!room.lead) && topic?.kind !== 'butler' && routeCanQueue && steerQueues(topic, running);
   const canQueueAction: boolean = canQueueSend && running && !waiting && !steerQueues(topic, running);
+  const queueBubbleOn: boolean = showQueuedBubbles && (running || queuedNow || queuedJobs.length > 0);
   const canEditQueue: boolean = !readonly && topicAllows(topic, 'say') && canDo(webOps, 'queue_edit');
   const copyQueuedToComposer = (text: string): void => {
     setDraft(topicKey, text);
@@ -621,14 +625,14 @@ export const Conversation: React.FC<{
               </React.Fragment>
             );
           })}
-          <PendingList topicKey={topicKey} turns={turns} outbox={outbox} loaded={loaded} room={!!room} running={running} queuedJobs={queuedJobs} />
+          <PendingList topicKey={topicKey} turns={turns} outbox={outbox} loaded={loaded} room={!!room} queueBubbleOn={queueBubbleOn} queuedJobs={queuedJobs} />
           {showQueuedBubbles ? (
             <QueuedBubbles
               topicKey={topicKey}
               jobs={queuedJobs}
               total={queuedTotal}
               outbox={outbox}
-              running={running}
+              queueBubbleOn={queueBubbleOn}
               roomLead={!!room?.lead}
               canWithdraw={!readonly && topicAllows(topic, 'stop')}
               canEdit={canEditQueue}
@@ -704,6 +708,7 @@ export const Conversation: React.FC<{
         queueSend={canQueueSend}
         queueDelivery={canQueueDelivery}
         queueAction={canQueueAction}
+        autoQueue={autoQueue}
         extra={extra !== undefined ? extra : topic?.context && !topic.session ? <ContextMeter used={topic.context.used} limit={ctxLimitOk(topic.context) ? topic.context.limit : 0} /> : undefined}
       />}
       {shareKey && shareData?.shareRound ? (

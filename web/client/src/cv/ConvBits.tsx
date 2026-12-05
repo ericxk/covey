@@ -11,6 +11,7 @@ import { progressNote, saidLabel, shownText } from './topicText';
 import { Dot, useTick } from './ui';
 import { oneLine, type Mark } from './jumpMarks';
 import { SentImages, withoutImageLine } from './TurnImages';
+import { isPendingInQueueBubbles, pendingMessageId } from './queuedState';
 import type { Group } from './collab';
 
 /** 标签页现在看得见吗（大厅的已读位置只在看着的时候往前推，T992） */
@@ -100,7 +101,7 @@ const PendingBubble: React.FC<{ p: Pending; row: OutboxView | undefined; onClose
  * 刚发出的那几句（T1081：单独订阅 pending，不带着整段对话重画）：发话时只有这一块跟着变。认回显（你那一行回来了、大厅里落成 ob-<op_id>、
  * 排进 topic.queued_jobs、回执办好过了 20 秒）就收掉。对话还空着、也没有刚发的，写“还没有对话。”
  */
-export const PendingList: React.FC<{ topicKey: string; turns: TurnView[]; outbox: OutboxView[]; loaded: boolean; room: boolean; running?: boolean; queuedJobs?: readonly QueuedJobView[] }> = React.memo(function PendingList({ topicKey, turns, outbox, loaded, room, running = false, queuedJobs }) {
+export const PendingList: React.FC<{ topicKey: string; turns: TurnView[]; outbox: OutboxView[]; loaded: boolean; room: boolean; queueBubbleOn?: boolean; queuedJobs?: readonly QueuedJobView[] }> = React.memo(function PendingList({ topicKey, turns, outbox, loaded, room, queueBubbleOn = false, queuedJobs }) {
   const pending: Pending[] = usePending(topicKey);
   useEffect(() => {
     if (!pending.length || !loaded) return;
@@ -114,14 +115,14 @@ export const PendingList: React.FC<{ topicKey: string; turns: TurnView[]; outbox
       const echoed: boolean = !!back;
       // 你那一行回来了：接着画这里的本地图（T933）。Covey 的图没到时不退回“附件：图片 N 张”，到了也不用再取一遍、不闪
       if (back) keepLocalImages(back.key, localImagesOf(p.files));
-      const inQueue: boolean = !!queuedJobs?.some((j: QueuedJobView) => j.message_id === `web-${p.id}`);
+      const inQueue: boolean = !!queuedJobs?.some((j: QueuedJobView) => j.message_id === pendingMessageId(p.id));
       const row: OutboxView | undefined = outbox.find((o: OutboxView) => o.op_id === p.id);
       const landed: boolean = room && turns.some((t: TurnView) => t.key === `ob-${p.id}`);
       if (echoed || landed || inQueue || (row?.state === 'done' && (ageMs(p.at) ?? 0) > 20000)) gone.push(p.id);
     }
     if (gone.length) removePending(topicKey, gone);
   }, [pending, turns, outbox, loaded, topicKey, room, queuedJobs]);
-  const visiblePending: Pending[] = pending.filter((p: Pending) => !(p.delivery === 'queue' && (running || (queuedJobs?.length ?? 0) > 0)));
+  const visiblePending: Pending[] = pending.filter((p: Pending) => !isPendingInQueueBubbles(p, queueBubbleOn));
   return (
     <>
       {loaded && !turns.length && !visiblePending.length && !(queuedJobs?.length) ? <p className="t3" style={{ textAlign: 'center', padding: 24 }}>还没有对话。</p> : null}

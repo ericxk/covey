@@ -18,6 +18,7 @@ import { BIG_HINT, composerMaxHeight, ENTER_HINT, QUEUE_KEY, SEND_KEY } from './
 import type { LaunchBox } from './launch';
 import { LaunchLine, LaunchNote, LaunchPanel } from './LaunchPanel';
 import { pref, setPref } from './lib';
+import { resolveSayDelivery } from './queuedState';
 import type { EditHandle, Trigger } from './RichText';
 import { mentionAt } from './room';
 import { fromLite, liteText, mentionsIn, mentionToken, plainMentions } from './mention';
@@ -145,7 +146,9 @@ export const Composer: React.FC<{
   queueDelivery?: boolean;
   /** v72：当前有运行中的轮次且支持补充，在发送钮旁展示可点的「排队」入口 */
   queueAction?: boolean;
-}> = ({ topicKey, maxSeq, placeholder: givenPlaceholder, hint: givenHint, onStop, stopping = false, extra, config, value, onValue, onSubmit, canSubmit: givenCan, canSubmitFor, wordsFor, sendLabel: baseLabel = '发送', inputRef, launch, route, launchOnly = false, queueSend = false, queueDelivery = false, queueAction = false }) => {
+  /** 运行中不支持插话的 Harness（如 Antigravity）：普通回车/发送也会由 Covey 排到下一轮 */
+  autoQueue?: boolean;
+}> = ({ topicKey, maxSeq, placeholder: givenPlaceholder, hint: givenHint, onStop, stopping = false, extra, config, value, onValue, onSubmit, canSubmit: givenCan, canSubmitFor, wordsFor, sendLabel: baseLabel = '发送', inputRef, launch, route, launchOnly = false, queueSend = false, queueDelivery = false, queueAction = false, autoQueue = false }) => {
   // 草稿在 lib/composerStore.ts，按话题订阅：打字只有输入框自己（和读它的问题面板）重画
   const draft: string = useDraft(topicKey);
   const text: string = value ?? draft;
@@ -366,7 +369,14 @@ export const Composer: React.FC<{
     setBig(false);
   };
   const submit = (requested?: SayDelivery): void => {
-    const delivery: SayDelivery | undefined = requested === 'queue' && queueSend && queueDelivery && !fresh && !onSubmit ? 'queue' : undefined;
+    const delivery: SayDelivery | undefined = resolveSayDelivery({
+      requested,
+      autoQueue,
+      queueSend,
+      queueDelivery,
+      fresh,
+      hasCustomSubmit: !!onSubmit,
+    });
     // 编辑器里的字是空闲时才转成 Markdown 的（RichText flush）：发之前先要一份最新的
     const flushed: string | undefined = liveRich ? rich.current?.flush?.() : undefined;
     const text: string = flushed ?? textNow;
@@ -527,7 +537,7 @@ export const Composer: React.FC<{
                   <ListEnd aria-hidden="true" /> 排队
                 </button>
               ) : null}
-              <button type="button" className="send" onClick={() => submit('steer')} disabled={!sendable} aria-label={sendLabel} title={route?.blocked || route?.title || (showQueueBtn ? '补充到当前轮' : sendLabel)} style={{ border: 0 }}>
+              <button type="button" className="send" onClick={() => submit('steer')} disabled={!sendable} aria-label={sendLabel} title={route?.blocked || route?.title || (showQueueBtn ? '补充到当前轮' : autoQueue ? '排到下一轮' : sendLabel)} style={{ border: 0 }}>
                 <ArrowUp />
               </button>
             </div>
@@ -567,7 +577,7 @@ export const Composer: React.FC<{
                 {sendOnEnter ? <kbd className="cp-qkbd">{queueShortKey}</kbd> : null}
               </button>
             ) : null}
-            <button type="button" className="send" onClick={() => submit('steer')} disabled={!sendable} aria-label={sendLabel} title={route?.blocked || `${route?.title ? `${route.title}：` : ''}${showQueueBtn ? '补充到当前轮' : sendLabel}${sendOnEnter ? `（${SEND_KEY}）` : ''}`} style={{ border: 0 }}>
+            <button type="button" className="send" onClick={() => submit('steer')} disabled={!sendable} aria-label={sendLabel} title={route?.blocked || `${route?.title ? `${route.title}：` : ''}${showQueueBtn ? '补充到当前轮' : autoQueue ? '排到下一轮' : sendLabel}${sendOnEnter ? `（${SEND_KEY}）` : ''}`} style={{ border: 0 }}>
               <ArrowUp />
             </button>
           </div>

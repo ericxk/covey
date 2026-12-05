@@ -15,8 +15,11 @@ import { Md } from './Md';
 import { SentImages } from './TurnImages';
 import { BREAK_KEY, QUEUE_KEY, SEND_KEY, enterAction, lineBreak, listEnter, listIndent } from './composerText';
 import { pref } from './lib';
+import { buildQueuedEntries, cleanQueuedEscapes, queuedStatusLabel, type QueuedEntry } from './queuedState';
 import type { EditHandle } from './RichText';
 import './queuedBubbles.css';
+
+export { cleanQueuedEscapes } from './queuedState';
 
 const loadRich = (): Promise<typeof import('./RichText')> => import('./RichText');
 const RichLazy = React.lazy(() => loadRich().then((m) => ({ default: m.RichText })));
@@ -31,18 +34,6 @@ const hasSelectionText = (): boolean => {
   if (typeof window === 'undefined') return false;
   return !!window.getSelection?.()?.toString().trim();
 };
-
-/** 历史遗留带词中下划线转义的文本在进入编辑框前顺手清理（代码块与行内代码不动） */
-export function cleanQueuedEscapes(md: string): string {
-  let fence = false;
-  return md.split('\n').map((line: string) => {
-    if (/^\s*(```|~~~)/u.test(line)) fence = !fence;
-    if (fence) return line;
-    return line.split(/(`[^`]*`)/u).map((part: string) => (
-      part.startsWith('`') ? part : part.replace(/(?<=[\p{L}\p{N}])\\_(?=[\p{L}\p{N}])/gu, '_')
-    )).join('');
-  }).join('\n');
-}
 
 interface EditingSession {
   jobId: string;
@@ -73,6 +64,7 @@ const QueuedEditor: React.FC<{
   const [richLive, setRichLive] = useState<boolean>(false);
   const richRef = useRef<EditHandle | null>(null);
   const areaRef = useRef<HTMLTextAreaElement | null>(null);
+  const cardRef = useRef<HTMLDivElement | null>(null);
   const caretRef = useRef<{ start: number; end: number } | null>(null);
   const scrimDownRef = useRef<boolean>(false);
 
@@ -97,7 +89,10 @@ const QueuedEditor: React.FC<{
   }, [useRich]);
 
   useEffect(() => {
-    const raf: number = window.requestAnimationFrame(focusEditor);
+    const raf: number = window.requestAnimationFrame(() => {
+      focusEditor();
+      if (!expanded) cardRef.current?.scrollIntoView({ block: 'end' });
+    });
     return () => window.cancelAnimationFrame(raf);
   }, [expanded, source, useRich, focusEditor]);
 
@@ -236,6 +231,7 @@ const QueuedEditor: React.FC<{
 
   const editorCard = (
     <div
+      ref={cardRef}
       className={`qbe${expanded ? ' expanded' : ''}${gone ? ' gone' : ''}`}
       data-testid={expanded ? 'queued-editor-expanded' : 'queued-editor-inline'}
       onClick={(e: React.MouseEvent) => e.stopPropagation()}
@@ -433,30 +429,44 @@ const QueuedEditor: React.FC<{
   return editorCard;
 };
 
-/** 单条已入队的待执行气泡 */
-const QueuedBubbleItem: React.FC<{
-  job: QueuedJobView;
-  index: number;
+/** 单条待执行气泡（统一承载乐观发送中与服务端已确认两种状态，保持同一 React key 与 DOM 节点原地升级不闪跳） */
+const QueuedBubbleCard: React.FC<{
+  entry: QueuedEntry;
   totalShown: number;
+  outboxRow: OutboxView | undefined;
   canEdit: boolean;
   canWithdraw: boolean;
   withdrawing: boolean;
   editing: boolean;
   onStartEdit: () => void;
   onWithdraw: () => void;
-}> = ({ job, index, totalShown, canEdit, canWithdraw, withdrawing, editing, onStartEdit, onWithdraw }) => {
+  onClosePending: () => void;
+}> = ({ entry, totalShown, outboxRow, canEdit, canWithdraw, withdrawing, editing, onStartEdit, onWithdraw, onClosePending }) => {
   const bodyRef = useRef<HTMLDivElement | null>(null);
   const [overflow, setOverflow] = useState<boolean>(false);
   const [opened, setOpened] = useState<boolean>(false);
+  const job: QueuedJobView | null = entry.kind === 'job' ? entry.job : null;
+  const isJob: boolean = job !== null;
+  const pendingItem: Pending | null = entry.kind === 'pending' ? entry.pending : null;
+  const tr = useTrackedOp(pendingItem?.id);
+  const pendingWords = pendingItem ? bubbleWords(pendingItem, outboxRow, tr) : null;
+  const failed: boolean = pendingWords?.tone === 'bad';
+  const imgs: LocalImage[] = pendingItem ? localImagesOf(pendingItem.files) : [];
+
+  const bodySigText: string = job ? job.text : (pendingItem?.text ?? '');
+  const bodySigAtt: number = job ? (job.attachments?.length ?? 0) : (pendingItem?.files?.length ?? 0);
 
   useLayoutEffect(() => {
     const el: HTMLDivElement | null = bodyRef.current;
-    if (!el) return;
+    if (!el || !isJob) {
+      setOverflow(false);
+      return;
+    }
     setOverflow(el.scrollHeight > BUBBLE_FOLD_PX);
-  }, [job.text, job.attachments]);
+  }, [isJob, bodySigText, bodySigAtt]);
 
-  const editable: boolean = canEdit && !job.truncated && !withdrawing && !editing;
-  const statusLabel: string = totalShown === 1 ? '排队中 · 下轮执行' : `排队中 · 第 ${index + 1} 条`;
+  const editable: boolean = !!job && canEdit && !job.truncated && !withdrawing && !editing;
+  const statusLabel: string = failed && pendingWords ? pendingWords.text : queuedStatusLabel(entry.index, totalShown);
 
   const onBubbleClick = (e: React.MouseEvent<HTMLDivElement>): void => {
     if (!editable || hasSelectionText()) return;
@@ -466,36 +476,55 @@ const QueuedBubbleItem: React.FC<{
   };
 
   return (
-    <div className={`qb-wrap${index === 0 ? ' first' : ' later'}`} data-testid={`queued-job-${job.job_id}`}>
+    <div
+      className={`qb-wrap${isJob ? '' : ' pending'}${entry.index === 0 ? ' first' : ' later'}${failed ? ' bad' : ''}`}
+      data-testid={job ? `queued-job-${job.job_id}` : 'queued-pending-bubble'}
+    >
       <div
         className={`qb-bubble${editable ? ' editable' : ''}${overflow && !opened ? ' folded' : ''}`}
         onClick={onBubbleClick}
         title={editable ? '点击修改这条排队消息' : undefined}
       >
         <div ref={bodyRef} className="qb-body">
-          {job.body_empty && job.attachments?.length ? (
-            <div className="um-files">
-              {job.attachments.map((att: string, i: number) => (
-                <span className="um-file" key={`${i}-${att}`}>
-                  <Paperclip aria-hidden="true" /> {att}
-                </span>
-              ))}
-            </div>
-          ) : (
+          {job ? (
+            job.body_empty && job.attachments?.length ? (
+              <div className="um-files">
+                {job.attachments.map((att: string, i: number) => (
+                  <span className="um-file" key={`${i}-${att}`}>
+                    <Paperclip aria-hidden="true" /> {att}
+                  </span>
+                ))}
+              </div>
+            ) : (
+              <>
+                <Md body={job.text} said />
+                {job.attachments?.length ? (
+                  <div className="um-files">
+                    {job.attachments.map((att: string, i: number) => (
+                      <span className="um-file" key={`${i}-${att}`}>
+                        <Paperclip aria-hidden="true" /> {att}
+                      </span>
+                    ))}
+                  </div>
+                ) : null}
+              </>
+            )
+          ) : pendingItem ? (
             <>
-              <Md body={job.text} said />
-              {job.attachments?.length ? (
+              {pendingItem.text ? <Md body={pendingItem.text} said /> : null}
+              {pendingItem.files?.some((f: PendingFile) => !f.src) ? (
                 <div className="um-files">
-                  {job.attachments.map((att: string, i: number) => (
-                    <span className="um-file" key={`${i}-${att}`}>
-                      <Paperclip aria-hidden="true" /> {att}
+                  {pendingItem.files.filter((f: PendingFile) => !f.src).map((f: PendingFile, i: number) => (
+                    <span className="um-file" key={`${i}-${f.name}`}>
+                      <Paperclip aria-hidden="true" /> {f.name}
                     </span>
                   ))}
                 </div>
               ) : null}
             </>
-          )}
+          ) : null}
         </div>
+        {imgs.length ? <SentImages images={imgs} /> : null}
         {overflow ? (
           <button
             type="button"
@@ -511,80 +540,40 @@ const QueuedBubbleItem: React.FC<{
         ) : null}
       </div>
       <div className="qb-meta">
-        <span className="qb-st">
-          <i className="qb-dot" aria-hidden="true" />
+        <span className={`qb-st${failed ? ' bad' : ''}`} role={failed ? 'alert' : undefined}>
+          {!failed ? <i className="qb-dot" aria-hidden="true" /> : null}
           <span>{statusLabel}</span>
         </span>
-        {canEdit && job.truncated ? (
+        {job && canEdit && job.truncated ? (
           <span className="qb-note" title="正文超出 4000 字同步上限，暂仅支持撤回重发">超长仅可撤回</span>
         ) : null}
-        {canEdit && !job.truncated ? (
+        {job && canEdit && !job.truncated ? (
           <button
             type="button"
             className="qb-act"
             disabled={withdrawing}
             onClick={onStartEdit}
-            aria-label={`修改第 ${index + 1} 条排队消息`}
+            aria-label={`修改第 ${entry.index + 1} 条排队消息`}
             data-testid={`queued-edit-${job.job_id}`}
           >
             <Pencil aria-hidden="true" />
             <span>修改</span>
           </button>
         ) : null}
-        {canWithdraw ? (
+        {job && canWithdraw ? (
           <button
             type="button"
             className="qb-act del"
             disabled={withdrawing}
             onClick={onWithdraw}
-            aria-label={`撤回第 ${index + 1} 条排队消息`}
+            aria-label={`撤回第 ${entry.index + 1} 条排队消息`}
             data-testid={`queued-withdraw-${job.job_id}`}
           >
             <span>{withdrawing ? '撤回中…' : '撤回'}</span>
           </button>
         ) : null}
-      </div>
-    </div>
-  );
-};
-
-/** 刚按排队模式发出、尚未落入 topic.queued_jobs 的乐观待执行气泡 */
-const QueuedPendingBubble: React.FC<{
-  index: number;
-  totalShown: number;
-  p: Pending;
-  row: OutboxView | undefined;
-  onClose: () => void;
-}> = ({ index, totalShown, p, row, onClose }) => {
-  const tr = useTrackedOp(p.id);
-  const w = bubbleWords(p, row, tr);
-  const failed: boolean = w.tone === 'bad';
-  const imgs: LocalImage[] = localImagesOf(p.files);
-  const note: string = failed ? w.text : w.tone === 'ok' ? '已入队 · 下轮执行' : totalShown === 1 ? '排队中…' : `排队中 · 第 ${index + 1} 条`;
-  return (
-    <div className={`qb-wrap pending${index === 0 ? ' first' : ' later'}${failed ? ' bad' : ''}`} data-testid="queued-pending-bubble">
-      <div className="qb-bubble">
-        <div className="qb-body">
-          {p.text ? <Md body={p.text} said /> : null}
-          {p.files?.some((f: PendingFile) => !f.src) ? (
-            <div className="um-files">
-              {p.files.filter((f: PendingFile) => !f.src).map((f: PendingFile, i: number) => (
-                <span className="um-file" key={`${i}-${f.name}`}>
-                  <Paperclip aria-hidden="true" /> {f.name}
-                </span>
-              ))}
-            </div>
-          ) : null}
-        </div>
-        {imgs.length ? <SentImages images={imgs} /> : null}
-      </div>
-      <div className="qb-meta">
-        <span className={`qb-st${failed ? ' bad' : ''}`} role={failed ? 'alert' : undefined}>
-          {!failed ? <i className="qb-dot" aria-hidden="true" /> : null}
-          <span>{note}</span>
-        </span>
         {failed ? (
-          <button type="button" className="qb-act del" aria-label="关闭" onClick={onClose}>
+          <button type="button" className="qb-act del" aria-label="关闭" onClick={onClosePending}>
             <X aria-hidden="true" />
           </button>
         ) : null}
@@ -599,7 +588,7 @@ export const QueuedBubbles: React.FC<{
   jobs: readonly QueuedJobView[];
   total?: number;
   outbox: readonly OutboxView[];
-  running: boolean;
+  queueBubbleOn: boolean;
   roomLead?: boolean;
   canWithdraw: boolean;
   canEdit: boolean;
@@ -609,7 +598,7 @@ export const QueuedBubbles: React.FC<{
   jobs,
   total: serverTotal,
   outbox,
-  running,
+  queueBubbleOn,
   roomLead = false,
   canWithdraw,
   canEdit,
@@ -647,8 +636,7 @@ export const QueuedBubbles: React.FC<{
     });
   }, [jobs]);
 
-  const queuedPending: Pending[] = pending.filter((p: Pending) =>
-    p.delivery === 'queue' && (running || jobs.length > 0) && !jobs.some((j: QueuedJobView) => j.message_id === `web-${p.id}`));
+  const entries: QueuedEntry[] = buildQueuedEntries(jobs, pending, queueBubbleOn);
 
   const busyFromOutbox = new Set<string>(
     outbox
@@ -735,19 +723,19 @@ export const QueuedBubbles: React.FC<{
 
   const editingLiveIndex: number = editing ? jobs.findIndex((j: QueuedJobView) => j.job_id === editing.jobId) : -1;
   const editingGone: boolean = !!editing && editingLiveIndex < 0 && !saving;
-  const shownCount: number = jobs.length + queuedPending.length;
+  const shownCount: number = entries.length;
   if (!shownCount && !editing) return null;
 
   const extraCount: number = serverTotal && serverTotal > jobs.length ? serverTotal - jobs.length : 0;
 
   return (
     <div className="qb-list" role="region" aria-label="排队中的消息" data-testid="queued-bubbles">
-      {jobs.map((job: QueuedJobView, i: number) => (
-        editing?.jobId === job.job_id ? (
-          <div className={`qb-wrap editing${i === 0 ? ' first' : ' later'}`} key={job.job_id} data-testid={`queued-job-${job.job_id}`}>
+      {entries.map((entry: QueuedEntry) => (
+        entry.kind === 'job' && editing?.jobId === entry.job.job_id ? (
+          <div className={`qb-wrap editing${entry.index === 0 ? ' first' : ' later'}`} key={entry.key} data-testid={`queued-job-${entry.job.job_id}`}>
             <QueuedEditor
               session={editing}
-              liveIndex={i}
+              liveIndex={entry.index}
               gone={false}
               saving={saving}
               saveError={saveError}
@@ -757,17 +745,18 @@ export const QueuedBubbles: React.FC<{
             />
           </div>
         ) : (
-          <QueuedBubbleItem
-            key={job.job_id}
-            job={job}
-            index={i}
+          <QueuedBubbleCard
+            key={entry.key}
+            entry={entry}
             totalShown={shownCount}
+            outboxRow={entry.kind === 'pending' ? outbox.find((o: OutboxView) => o.op_id === entry.pending.id) : undefined}
             canEdit={canEdit}
             canWithdraw={canWithdraw}
-            withdrawing={!!withdrawing[job.job_id] || busyFromOutbox.has(job.job_id)}
+            withdrawing={entry.kind === 'job' && (!!withdrawing[entry.job.job_id] || busyFromOutbox.has(entry.job.job_id))}
             editing={!!editing}
-            onStartEdit={() => startEdit(job, i, shownCount)}
-            onWithdraw={() => withdraw(job)}
+            onStartEdit={() => { if (entry.kind === 'job') startEdit(entry.job, entry.index, shownCount); }}
+            onWithdraw={() => { if (entry.kind === 'job') withdraw(entry.job); }}
+            onClosePending={() => { if (entry.kind === 'pending') removePending(topicKey, [entry.pending.id]); }}
           />
         )
       ))}
@@ -785,16 +774,6 @@ export const QueuedBubbles: React.FC<{
           />
         </div>
       ) : null}
-      {queuedPending.map((p: Pending, i: number) => (
-        <QueuedPendingBubble
-          key={p.id}
-          index={jobs.length + i}
-          totalShown={shownCount}
-          p={p}
-          row={outbox.find((o: OutboxView) => o.op_id === p.id)}
-          onClose={() => removePending(topicKey, [p.id])}
-        />
-      ))}
       {extraCount > 0 ? (
         <div className="qb-overflow" data-testid="queued-overflow">还有 {extraCount} 条排队消息排在后面</div>
       ) : null}

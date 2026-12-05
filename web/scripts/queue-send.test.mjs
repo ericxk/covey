@@ -2,19 +2,13 @@
 // 跑：npm run test:queue-send
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import ts from 'typescript';
 import * as C from '../server/modules/workbench/workbench.outbox-check.ts';
 import * as S from '../server/modules/workbench/workbench.shapes.ts';
 import * as T from '../client/src/cv/opTrack.ts';
 import * as W from '../client/src/cv/opWords.ts';
 import * as Co from '../client/src/cv/collab.ts';
+import * as Q from '../client/src/cv/queuedState.ts';
 import { CONTRACT_VERSION } from '../shared/api.interface.ts';
-
-const qbSrc = readFileSync(new URL('../client/src/cv/QueuedBubbles.tsx', import.meta.url), 'utf8');
-const cleanBody = qbSrc.slice(qbSrc.indexOf('export function cleanQueuedEscapes'), qbSrc.indexOf('interface EditingSession'));
-const cleanJs = ts.transpileModule(cleanBody, { compilerOptions: { module: ts.ModuleKind.ES2022, target: ts.ScriptTarget.ES2022 } }).outputText;
-const { cleanQueuedEscapes } = await import(`data:text/javascript,${encodeURIComponent(cleanJs)}`);
 
 test('数据约定版本已升级到 v75', () => {
   assert.equal(CONTRACT_VERSION, 75);
@@ -76,17 +70,19 @@ test('queuedJobsOf 保留队头 20 条合法正整数任务、4000 字上限并�
   assert.equal(S.queuedJobsOf(many)?.[19].job_id, '20');
 });
 
-test('opTrack：say(delivery=queue) 认 topic.queued_jobs 里的 web-<op_id>', () => {
-  const exp = T.expectation(
-    { op_id: 'op9', kind: 'say', topic_key: 't1', payload: { text: '排到下一轮', delivery: 'queue' } },
-    new Set(['k1']),
-  );
-  assert.ok(exp);
-  assert.equal(exp({ turns: { topic: { key: 't1', state: '在做', queued_jobs: [] }, turns: [] } }), false);
-  assert.equal(
-    exp({ turns: { topic: { key: 't1', state: '在做', queued_jobs: [{ job_id: '5', message_id: 'web-op9', text: '排到下一轮', created_at: 1 }] }, turns: [] } }),
-    true,
-  );
+test('opTrack：say 在落入 topic.queued_jobs（含自动排队兜底）时均识别 web-<op_id>', () => {
+  for (const payload of [{ text: '排到下一轮', delivery: 'queue' }, { text: '自动排队消息' }]) {
+    const exp = T.expectation(
+      { op_id: 'op9', kind: 'say', topic_key: 't1', payload },
+      new Set(['k1']),
+    );
+    assert.ok(exp);
+    assert.equal(exp({ turns: { topic: { key: 't1', state: '在做', queued_jobs: [] }, turns: [] } }), false);
+    assert.equal(
+      exp({ turns: { topic: { key: 't1', state: '在做', queued_jobs: [{ job_id: '5', message_id: 'web-op9', text: payload.text, created_at: 1 }] }, turns: [] } }),
+      true,
+    );
+  }
 });
 
 test('opTrack：stop(job_id) 只撤回对应排队条目，不把正在跑的主任务标成正在停', () => {
@@ -146,7 +142,7 @@ test('opTrack：queue_edit 原地乐观更新正文、保留顺序与附件，�
 test('opLine、sayPayload 与历史排队词中下划线清理', () => {
   assert.equal(W.opLine({ kind: 'stop', payload: { job_id: '5' }, state: 'new', message: '' }), '撤回排队消息：已发出，等 Covey 处理…');
   assert.equal(W.opLine({ kind: 'queue_edit', payload: { job_id: '5', text: '新内容' }, state: 'new', message: '' }), '修改排队消息：已发出，等 Covey 处理…');
-  assert.equal(cleanQueuedEscapes('再看 case009\\_a6c4733dad91 和 `raw\\_id`'), '再看 case009_a6c4733dad91 和 `raw\\_id`');
+  assert.equal(Q.cleanQueuedEscapes('再看 case009\\_a6c4733dad91 和 `raw\\_id`'), '再看 case009_a6c4733dad91 和 `raw\\_id`');
   const payload = Co.sayPayload(
     '下一轮跑全量',
     [],
@@ -155,4 +151,62 @@ test('opLine、sayPayload 与历史排队词中下划线清理', () => {
     'queue',
   );
   assert.equal(payload.delivery, 'queue');
+});
+
+test('resolveSayDelivery：运行中不支持插话（autoQueue）按回车/发送自动走排队，支持插话仅显式排队才走排队', () => {
+  // Antigravity 运行中（autoQueue=true）：普通回车或点发送按钮传 requested='steer'，也必须走 queue，避免先落入 PendingList 跳到第 1 条前面
+  assert.equal(Q.resolveSayDelivery({ requested: 'steer', autoQueue: true, queueSend: true, queueDelivery: true, fresh: false, hasCustomSubmit: false }), 'queue');
+  assert.equal(Q.resolveSayDelivery({ requested: undefined, autoQueue: true, queueSend: true, queueDelivery: true, fresh: false, hasCustomSubmit: false }), 'queue');
+  assert.equal(Q.resolveSayDelivery({ requested: 'queue', autoQueue: true, queueSend: true, queueDelivery: true, fresh: false, hasCustomSubmit: false }), 'queue');
+
+  // Claude Code / Codex 运行中（autoQueue=false）：回车/发送保持补充当前轮，仅 ⌘+Enter / 排队按钮走 queue
+  assert.equal(Q.resolveSayDelivery({ requested: 'steer', autoQueue: false, queueSend: true, queueDelivery: true, fresh: false, hasCustomSubmit: false }), undefined);
+  assert.equal(Q.resolveSayDelivery({ requested: 'queue', autoQueue: false, queueSend: true, queueDelivery: true, fresh: false, hasCustomSubmit: false }), 'queue');
+
+  // 新话题、答题提交、旧服务端或空闲态均不带 queue
+  assert.equal(Q.resolveSayDelivery({ requested: 'steer', autoQueue: true, queueSend: true, queueDelivery: true, fresh: true, hasCustomSubmit: false }), undefined);
+  assert.equal(Q.resolveSayDelivery({ requested: 'queue', autoQueue: true, queueSend: true, queueDelivery: true, fresh: false, hasCustomSubmit: true }), undefined);
+  assert.equal(Q.resolveSayDelivery({ requested: 'steer', autoQueue: true, queueSend: false, queueDelivery: true, fresh: false, hasCustomSubmit: false }), undefined);
+  assert.equal(Q.resolveSayDelivery({ requested: 'steer', autoQueue: true, queueSend: true, queueDelivery: false, fresh: false, hasCustomSubmit: false }), undefined);
+});
+
+test('多条连续排队合并与稳定 key：乐观项始终排在已入队消息后面，确认后原地复用同一 key 不重挂不乱序', () => {
+  const job1 = { job_id: '81', message_id: 'web-op1', text: '第一个问题', created_at: 100 };
+  const p2 = { id: 'op2', text: '第二个问题', at: 200, baseSeq: 3, phase: 'sending', delivery: 'queue' };
+  const p3 = { id: 'op3', text: '第三个问题', at: 300, baseSeq: 3, phase: 'sending', delivery: 'queue' };
+  const pSteer = { id: 'op-s', text: '插话补充', at: 250, baseSeq: 3, phase: 'sending' };
+
+  // 互斥判定：排队乐观项归 QueuedBubbles，不进 PendingList；普通 steer 归 PendingList，不进 QueuedBubbles
+  assert.equal(Q.isPendingInQueueBubbles(p2, true), true);
+  assert.equal(Q.isPendingInQueueBubbles(pSteer, true), false);
+  assert.equal(Q.isPendingInQueueBubbles(p2, false), false);
+
+  // 第 2、3 条刚发出：严格按 [job1, p2, p3] 排在队列末尾，稳定 key 均为 web-<op_id>
+  const before = Q.buildQueuedEntries([job1], [p2, pSteer, p3], true);
+  assert.deepEqual(
+    before.map((e) => [e.kind, e.key, e.index]),
+    [
+      ['job', 'web-op1', 0],
+      ['pending', 'web-op2', 1],
+      ['pending', 'web-op3', 2],
+    ],
+  );
+
+  // 第 2 条被后端确认落库，但 PendingList 的 useEffect 尚未清掉 p2：原地升级为 job，key 和顺序完全不变且不重复
+  const job2 = { job_id: '82', message_id: 'web-op2', text: '第二个问题', created_at: 201 };
+  const after = Q.buildQueuedEntries([job1, job2], [p2, pSteer, p3], true);
+  assert.deepEqual(
+    after.map((e) => [e.kind, e.key, e.index]),
+    [
+      ['job', 'web-op1', 0],
+      ['job', 'web-op2', 1],
+      ['pending', 'web-op3', 2],
+    ],
+  );
+
+  // 状态文案在乐观态与确认态一致，绝不把第 2 条错标成下轮执行
+  assert.equal(Q.queuedStatusLabel(0, 1), '排队中 · 下轮执行');
+  assert.equal(Q.queuedStatusLabel(0, 2), '排队中 · 第 1 条');
+  assert.equal(Q.queuedStatusLabel(1, 2), '排队中 · 第 2 条');
+  assert.equal(Q.queuedStatusLabel(2, 3), '排队中 · 第 3 条');
 });

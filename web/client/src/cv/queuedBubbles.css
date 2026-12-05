@@ -1,8 +1,8 @@
 /* 对话区底部的待执行排队气泡与原地/放大编辑器（方案 A，双主题 + 电脑/手机适配） */
 .cv .qb-list{display:flex;flex-direction:column;align-items:flex-end;gap:10px;margin:16px 0 8px}
-.cv .qb-wrap{display:flex;flex-direction:column;align-items:flex-end;gap:4px;max-width:min(86%,640px);width:fit-content}
+.cv .qb-wrap{display:flex;flex-direction:column;align-items:flex-end;gap:4px;max-width:min(86%,640px);width:fit-content;transition:opacity .16s ease}
 .cv .qb-wrap.editing{width:min(100%,640px);max-width:100%}
-.cv .qb-wrap.pending{opacity:.82}
+.cv .qb-wrap.pending{opacity:.88}
 .cv .qb-wrap.pending.bad{opacity:1}
 @media (max-width:767px){
   .cv .qb-wrap{max-width:92%}
@@ -28,7 +28,7 @@
 .cv .qb-more svg{width:13px;height:13px;flex:none}
 
 /* 气泡下沿的状态与轻操作行：克制常驻（不依赖悬停），手机端靠 a11y.css 自动扩到 44px 点击热区 */
-.cv .qb-meta{display:flex;align-items:center;justify-content:flex-end;flex-wrap:wrap;gap:6px;padding:0 2px;font-size:12px;line-height:20px;color:var(--t3)}
+.cv .qb-meta{display:flex;align-items:center;justify-content:flex-end;flex-wrap:wrap;gap:6px;min-height:22px;padding:0 2px;font-size:12px;line-height:20px;color:var(--t3)}
 .cv .qb-st{display:inline-flex;align-items:center;gap:6px;color:var(--t3);white-space:nowrap}
 .cv .qb-st.bad{color:var(--fail);white-space:normal}
 .cv .qb-dot{width:6px;height:6px;border-radius:50%;background:var(--a1);opacity:.85;flex:none}
@@ -43,7 +43,7 @@
 .cv .qb-overflow{align-self:flex-end;font-size:12px;color:var(--t3);padding:2px 4px}
 
 /* ---------- 原地展开与放大编辑框 ---------- */
-.cv .qbe{width:100%;display:flex;flex-direction:column;gap:8px;padding:10px 12px;border-radius:14px;
+.cv .qbe{width:100%;display:flex;flex-direction:column;gap:8px;padding:10px 12px;border-radius:14px;scroll-margin-bottom:16px;
   background:var(--s2);border:1.5px solid color-mix(in srgb,var(--a1) 72%,var(--line2));box-shadow:var(--shadow-sm)}
 .cv.light .qbe{background:var(--s1);border-color:var(--a1)}
 .cv .qbe.gone{border-color:color-mix(in srgb,var(--wait) 65%,var(--line2))}

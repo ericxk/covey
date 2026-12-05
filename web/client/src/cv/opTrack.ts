@@ -121,7 +121,8 @@ export function expectation(body: Pick<OutboxRequest, 'op_id' | 'kind' | 'topic_
       const queued = (jobs: ReadonlyArray<{ message_id: string }> | undefined): boolean =>
         !!jobs?.some((j) => j.message_id === `web-${body.op_id}`);
       return (v: View): boolean => mine(v.turns?.turns) || mine(v.room?.turns)
-        || (p?.delivery === 'queue' && (queued(v.turns?.topic.queued_jobs) || queued(v.snap?.topics.find((x) => x.key === body.topic_key)?.queued_jobs)));
+        || queued(v.turns?.topic?.queued_jobs)
+        || queued(v.snap?.topics.find((x) => x.key === body.topic_key)?.queued_jobs);
     }
     case 'answer': {
       const token: string = bodyOf(p, 'token');
