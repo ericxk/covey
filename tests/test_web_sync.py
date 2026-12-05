@@ -66,6 +66,8 @@ class Web:
         self.limits = None  # A dict: a page of data contract v44, which says what it takes in its upsert answers; None: an older one.
         self.uploads = {}  # id -> (meta, [part bytes]): the files the owner uploaded on the page (data contract v21).
         self.contract = None  # A number: a page that says its data contract version in every answer (the handshake); None: an older one.
+        self.max_seq = None  # True: a page that says its outbox's highest seq on /sync/inbox; a number: says that one; None: an older one.
+        self.refused_keys = set()  # Keys of items or deletions the page refuses: a batch with one of them is refused whole (400).
         self.server = LoopbackServer(self.handle, "web-fake").__enter__()
         test.addCleanup(self.server.__exit__)
 
@@ -76,6 +78,9 @@ class Web:
             status, answer = self.fail, {"ok": False}
         elif handler.headers.get("Authorization") != "Bearer " + KEY:
             status, answer = 401, {"ok": False}
+        elif handler.path.startswith("/sync/upsert") and any(
+                each.get("key") in self.refused_keys for part in ("items", "deleted") for each in json.loads(body).get(part) or ()):
+            status, answer = 400, {"ok": False, "message": "每条要有合法的 type 和 key"}
         elif handler.path.startswith("/sync/upsert"):
             self.upserts.append(json.loads(body))
             if self.limits is not None:
@@ -90,6 +95,8 @@ class Web:
                 answer["skipping"] = True
             if self.waited is not None:
                 answer["waited"] = self.waited
+            if self.max_seq is not None:
+                answer["max_seq"] = max((row["seq"] for row in self.outbox), default=0) if self.max_seq is True else self.max_seq
         elif handler.path.startswith("/sync/upload"):
             query = dict(part.split("=", 1) for part in handler.path.split("?", 1)[1].split("&"))
             found = self.uploads.get(query["id"])
@@ -1365,7 +1372,7 @@ class InboxTest(WebCase):
         again.inbox_once()
         self.assertEqual(len(self.app.queued), 1)
         # A crash between "taken" and "done": the ledger says received.
-        web_sync.Ledger(self.state).take("op-18", 2)
+        web_sync.Ledger(self.state, self.web.server.base_url).take("op-18", 2)
         self.web.op("say", 2, "op-18", TOPIC, text="半路")
         third = WebSync(self.runtime, self.env)
         third.client.opener = http_upstream.opener(direct=True)
@@ -1381,20 +1388,100 @@ class InboxTest(WebCase):
         real = web_ops.Ops.run
 
         def run(ops, row):
-            seen.append(web_sync.Ledger(self.state).get("op-19"))
+            seen.append(web_sync.Ledger(self.state, self.web.server.base_url).get("op-19"))
             return real(ops, row)
         with mock.patch.object(web_ops.Ops, "run", run):
             self.sync.inbox_once()
         self.assertEqual((seen[0]["state"], seen[0]["seq"]), ("received", 1))
-        self.assertEqual(web_sync.Ledger(self.state).get("op-19")["state"], "done")
+        self.assertEqual(web_sync.Ledger(self.state, self.web.server.base_url).get("op-19")["state"], "done")
+
+    def test_a_ledger_of_another_page_starts_empty(self):
+        """The seqs are the old page's database's: kept, ``after`` stayed above every seq of the new page and none of its operations
+        came, with no error anywhere."""
+        old = web_sync.Ledger(self.state, "https://old.example.invalid/openapi")
+        old.take("op-old", 50)
+        old.finish("op-old", "done", "")
+        old.acked(["op-old"])
+        self.topic()
+        self.web.op("say", 1, "op-new", TOPIC, text="新网页上说的")
+        self.assertEqual(self.sync.inbox_once(), 1)
+        self.assertEqual([text for _, _, text in self.app.queued], ["新网页上说的"])
+        self.assertTrue(any("address changed" in line and "1 operations" in line for line in self.logs))
+        saved = json.loads((self.state / web_sync.FOLDER / web_sync.LEDGER).read_text())
+        self.assertEqual((saved["base_url"], sorted(saved["ops"])), (self.web.server.base_url, ["op-new"]))
+
+    def test_a_ledger_from_before_the_address_was_written_is_this_page_s(self):
+        path = self.state / web_sync.FOLDER / web_sync.LEDGER
+        path.parent.mkdir(parents=True, exist_ok=True)
+        write_json(path, {"ops": {"op-1": {"seq": 7, "state": "done", "message": "", "acked": True}}})
+        ledger = web_sync.Ledger(self.state, self.web.server.base_url)
+        self.assertEqual((ledger.after(), ledger.dropped), (7, 0))
+
+    def test_a_page_whose_newest_seq_is_below_after_is_asked_from_the_start(self):
+        """A database rebuilt or restored from a backup under the same address: its seqs start lower than what was taken."""
+        ledger = self.sync.ledger = web_sync.Ledger(self.state, self.web.server.base_url)
+        ledger.take("op-done", 40)
+        ledger.finish("op-done", "done", "已开下一轮")
+        ledger.acked(["op-done"])
+        self.topic()
+        self.web.op("say", 2, "op-done", TOPIC, text="备份里还没回执的那条")  # Done before the backup was taken: acked again, not done.
+        self.web.op("say", 3, "op-b", TOPIC, text="重建以后说的")
+        self.assertEqual(self.sync.inbox_once(), 0)  # An older page says no max_seq: nothing changes.
+        self.assertEqual(ledger.after(), 40)
+        self.web.max_seq = True
+        self.assertEqual(self.sync.inbox_once(), 0)
+        self.assertTrue(any("newest operation is #3, below #40" in line for line in self.logs))
+        self.assertEqual(ledger.after(), 0)
+        self.assertEqual(self.sync.inbox_once(), 1)
+        self.assertEqual([text for _, _, text in self.app.queued], ["重建以后说的"])
+        self.assertEqual([(r["op_id"], r["state"]) for r in self.web.acks], [("op-done", "done"), ("op-b", "done")])
+        self.assertEqual(ledger.after(), 3)
 
     def test_after_stays_below_an_operation_whose_ack_did_not_go(self):
-        ledger = web_sync.Ledger(self.state)
+        ledger = web_sync.Ledger(self.state, self.web.server.base_url)
         ledger.take("a", 5)
         ledger.finish("a", "done", "")
         self.assertEqual(ledger.after(), 4)
         ledger.acked(["a"])
         self.assertEqual(ledger.after(), 5)
+
+
+class RefusedItemTest(WebCase):
+    """One item the page does not take (a batch with it is refused whole, 400) held every topic, turn and deletion behind it for
+    good: the batch goes again in halves, the one refused is logged and left out."""
+
+    def test_only_the_refused_item_is_left_out(self):
+        items = [web_sync.item("turn", f"{TOPIC}:{n}", {"topic_key": TOPIC, "seq": n}) for n in range(1, 6)]
+        bad = web_sync.item("turn", "bad", {"seq": 0})
+        self.web.refused_keys = {"bad"}
+        self.assertEqual(self.sync.post_claimed(items[:3] + [bad] + items[3:], set()), 6)
+        self.assertEqual(sorted(each["key"] for each in self.web.items()), sorted(each["key"] for each in items))
+        self.assertEqual(self.sync.sent[("turn", "bad")], bad["rev"])  # Not again until it changes.
+        self.assertEqual([line for line in self.logs if "refused" in line],
+                         ["web sync: the page refused the item turn bad (http 400); left out until it changes"])
+        posts = [path for method, path, _ in self.web.seen if method == "POST"]
+        self.assertLessEqual(len(posts), 1 + 2 * 3)  # Halves down to the one: about two requests a level.
+
+    def test_a_refused_deletion_is_left_out_and_the_others_go(self):
+        self.web.refused_keys = {"gone-bad"}
+        self.sync.post_halves({"items": [], "deleted": [{"type": "topic", "key": "gone-ok"}, {"type": "topic", "key": "gone-bad"}]})
+        self.assertEqual([batch["deleted"] for batch in self.web.upserts], [[{"type": "topic", "key": "gone-ok"}]])
+        self.assertTrue(any("refused the deletion of topic gone-bad" in line for line in self.logs))
+
+    def test_one_item_alone_is_still_raised_for_the_caller(self):
+        """The pushes of one item (tidy, memory, upgrade ...) handle a refusal themselves: an older page that does not know the key."""
+        self.web.refused_keys = {"bad"}
+        with self.assertRaises(WebError) as caught:
+            self.sync.upsert({"items": [web_sync.item("turn", "bad", {"seq": 0})], "deleted": []})
+        self.assertEqual(caught.exception.status, 400)
+        self.assertEqual(self.sync.post_halves({"items": [web_sync.item("turn", "bad", {"seq": 0})], "deleted": []}, True),
+                         {"ok": True, "refused": 1})
+
+    def test_a_page_that_fails_otherwise_is_not_split(self):
+        self.web.fail = 500
+        with self.assertRaises(WebError):
+            self.sync.post_halves({"items": [web_sync.item("turn", f"k{n}", {"seq": n}) for n in range(4)], "deleted": []}, True)
+        self.assertEqual(len([1 for method, _, _ in self.web.seen if method == "POST"]), 1)
 
 
 class FilesTest(WebCase):
@@ -3831,7 +3918,7 @@ class OpLaneTest(WebCase):
         self.assertEqual(self.sync.ledger.get("op-r1")["state"], "done")
 
     def test_one_taken_by_an_earlier_process_is_still_failed_as_uncertain(self):
-        self.sync.ledger = web_sync.Ledger(self.state)
+        self.sync.ledger = web_sync.Ledger(self.state, self.web.server.base_url)
         self.sync.ledger.take("op-u1", 1)
         self.web.op("say", 1, "op-u1", TOPIC, text="a")
         self.sync.inbox_once()

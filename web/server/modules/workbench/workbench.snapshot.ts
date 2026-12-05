@@ -178,8 +178,12 @@ const ARCHIVED = `(coalesce(nullif(t.data->>'kind', ''), 'topic') = 'topic' and 
   and jsonb_typeof(t.data->'pinned_at') is distinct from 'number')`;
 const SNAP_TOPICS = snapTopicsSql(600, false);
 
-/** 快照游标往前留多少秒，保证并发写入、同一秒里的写入不漏 */
-const CURSOR_OVERLAP_S = 5;
+/**
+ * 快照和轮次增量的游标往前留多少秒，保证并发写入、同一秒里的写入不漏。写入行的 _updated_at 是语句开始的时刻，一条写入从开始到提交
+ * 可能等行锁、写几 MB 的一批，超过 5 秒时提交前取过增量的页面就再也取不到这一行（快照要等半小时一次的整份兜底，轮次没有兜底）。
+ * 留 60 秒：重叠的部分前端按 key 合并，内容没变的行结构共享后不重画
+ */
+export const CURSOR_OVERLAP_S = 60;
 
 /** K1（T1082）：GET /api/snapshot 的可选参数（见 snapshotFor()） */
 export interface SnapshotOptions {
@@ -613,6 +617,8 @@ export class SnapshotReads {
    * K2（T1082）：不带 after 时，limit（1..200，默认 200）是取最近几轮（按不同的 seq 数，同一个 seq 的几行一起给），before 是只取 seq
    * 比它小的（往前翻）；响应带 has_more
    * （比这次最早那一轮还早的有没有）。带 before 时不带 cursor：翻页不推进增量的游标。带 after 时 limit、before 不起作用。
+   * 每次响应都带话题现在的 last_seq（Covey 推过才有）：服务端删掉 seq 比它大的轮次（推丢了的旧“在跑”行，trimTurns），增量里不会说，
+   * 页面按它剪掉自己缓存里的这些行。
    */
   async turns(key: string, after: number | null, sinceRaw: string | null = null, page: PageOptions = {}): Promise<TurnsResponse> {
     const sinceMs: number = sinceRaw ? Date.parse(sinceRaw) : NaN;
@@ -637,7 +643,7 @@ export class SnapshotReads {
     const head: SnapTopicRow | undefined = asRows<SnapTopicRow>(headRes)[0];
     if (!head) throw new NotFoundException('没有这个话题');
     const [extraRes, collabs] = await Promise.all([
-      this.db.execute(sql`select t.data->>'workspace' as workspace, t.data->'memory' as memory,
+      this.db.execute(sql`select t.data->>'workspace' as workspace, t.data->'memory' as memory, t.data->'last_seq' as last_seq,
         (select title from projects p where p.key = t.project_key) as project_title from topics t where t.key = ${key}`),
       // v31：它当汇总方或协助方的协作；增量取时只带还开着的和两小时内动过的（页面按 key 合并，漏一次轮询也补得上）
       collabRows(() => this.db.execute(sql`select key, data from collabs
@@ -645,7 +651,8 @@ export class SnapshotReads {
           ${after === null ? sql`` : sql`and (state = 'open' or _updated_at > now() - interval '2 hours')`}
         order by updated_at desc limit 20`)),
     ]);
-    const extra = asRows<{ workspace: string | null; project_title: string | null; memory: unknown }>(extraRes)[0];
+    const extra = asRows<{ workspace: string | null; project_title: string | null; memory: unknown; last_seq: unknown }>(extraRes)[0];
+    const lastSeq: unknown = extra?.last_seq;
     const q: QuestionRow | undefined = asRows<QuestionRow>(qRes)[0];
     const memory: MemoryItem[] = arr<MemoryItem>(extra?.memory);
     let rows: TurnRow[] = asRows<TurnRow>(turnRes);
@@ -663,6 +670,7 @@ export class SnapshotReads {
       ...(collabs.length ? { collabs } : {}),
       ...(memory.length ? { memory } : {}),
       ...(after === null ? { has_more: hasMore } : {}),
+      ...(typeof lastSeq === 'number' && Number.isInteger(lastSeq) && lastSeq >= 0 ? { last_seq: lastSeq } : {}),
     };
   }
 }

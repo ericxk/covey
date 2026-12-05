@@ -950,6 +950,8 @@ export interface TurnsResponse {
   cursor?: string;
   /** K2（T1082）：不带 after 取最近一段（或带 before 往前翻）时才有：比这次最早那一轮还早的轮次还有没有 */
   has_more?: boolean;
+  /** 话题现在的 last_seq（Covey 推过才有）：服务端已删掉 seq 比它大的轮次，页面按它剪掉缓存里的这些行。旧服务端没有，页面照旧 */
+  last_seq?: number;
 }
 
 /** 大厅：管家、各负责人的对话和发到私聊的话题结论排在一条时间线上（按 room_at 排）；cursor 是增量取数的起点 */
@@ -1269,6 +1271,8 @@ export interface InboxResponse {
   skipping?: true;
   /** 这个网页实现到的数据约定版本（CONTRACT_VERSION，T1165）；旧服务端没有 */
   contract?: number;
+  /** 发件表现在最大的 seq（空表是 0）。Covey 的 after 比它大时（库重建过、恢复过旧备份）从头取；旧服务端没有，Covey 照旧 */
+  max_seq?: number;
 }
 /** K6：GET /openapi/sync/inbox?skip=<seq,seq,…> 最多带几个 seq（多了的不认） */
 export const INBOX_SKIP_MAX = 64;

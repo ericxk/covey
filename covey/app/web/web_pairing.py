@@ -5,6 +5,7 @@ one read of the disk they make is lead_starts' (a member's task records), as the
 from __future__ import annotations
 
 import time
+from bisect import bisect_left
 
 from covey.app.web import web_images, web_said
 from covey.app.web.web_said import NOT_ANSWERED  # turn.data answers' choice of a question the owner chose not to answer (data contract v4).
@@ -112,6 +113,96 @@ def _ran_before(earlier, later) -> bool:
     return eid < lid
 
 
+class _Latest:
+    """The latest two positions (of different job ids) among the non-user rows added so far whose key is below a given one: a
+    Fenwick tree over the keys' ranks, so that order_queued_users finds every user row's earlier reply in O(log H), not by a scan.
+    Two, not one: a query that must leave out the user row's own job id still has the next latest."""
+
+    def __init__(self, keys) -> None:
+        self.keys = sorted(set(keys))
+        self.tree = [()] * (len(self.keys) + 1)
+
+    def add(self, key, pos, jid) -> None:
+        at = bisect_left(self.keys, key) + 1
+        while at < len(self.tree):
+            self.tree[at] = _latest_two(self.tree[at], ((pos, jid),))
+            at += at & -at
+
+    def below(self, key=None) -> tuple:
+        """((pos, jid), ...) latest first, of the rows whose key is below ``key`` (None: all of them)."""
+        at = len(self.keys) if key is None else bisect_left(self.keys, key)
+        found = ()
+        while at > 0:
+            found = _latest_two(found, self.tree[at])
+            at -= at & -at
+        return found
+
+
+def _latest_two(one, other) -> tuple:
+    found = []
+    for pos, jid in sorted((*one, *other), reverse=True):
+        if not found or jid != found[0][1]:
+            found.append((pos, jid))
+            if len(found) == 2:
+                break
+    return tuple(found)
+
+
+def _latest_not(found, jid) -> int:
+    """The position of the latest of ``found`` (_Latest.below) whose job id is not ``jid``; -1 when none."""
+    return next((pos for pos, other in found if other != jid), -1)
+
+
+def _earlier_replies(out) -> dict:
+    """{index of a user row with a task: index of the last non-user row after it whose task ran before that user row's
+    (``_ran_before``)} for the user rows that have one. ``_ran_before`` compares execution starts when both tasks have one and
+    job ids otherwise, so the non-user rows go into four trees by what is known of their task (a start or not, queued or not);
+    each user row asks the one or two that answer for its own task, and the rows are walked from the end so that only the rows
+    after it are in them."""
+    starts = {}
+
+    def start(record):
+        if id(record) not in starts:
+            starts[id(record)] = _exec_start(record)
+        return starts[id(record)]
+
+    replies = [(pos, job, _job_id_of(job)) for pos, (row, job, _) in enumerate(out) if row.get("role") != "user"]
+    replies = [(pos, job, jid, start(job)) for pos, job, jid in replies if jid > 0]
+    by_start = _Latest((began, jid) for _, _, jid, began in replies if began is not None)
+    started = _Latest(jid for _, _, jid, began in replies if began is not None)
+    unstarted = _Latest(jid for _, _, jid, began in replies if began is None)
+    unstarted_run = _Latest(jid for _, job, jid, began in replies if began is None and job.get("status") != "queued")
+    by_pos = {pos: (job, jid, began) for pos, job, jid, began in replies}
+    found = {}
+    for pos in range(len(out) - 1, -1, -1):
+        row, job, _ = out[pos]
+        if row.get("role") != "user":
+            if pos not in by_pos:
+                continue
+            job, jid, began = by_pos[pos]
+            if began is None:
+                unstarted.add(jid, pos, jid)
+                if job.get("status") != "queued":
+                    unstarted_run.add(jid, pos, jid)
+            else:
+                by_start.add((began, jid), pos, jid)
+                started.add(jid, pos, jid)
+            continue
+        jid = _job_id_of(job)
+        if jid <= 0:
+            continue
+        began = start(job)
+        if began is not None:  # Earlier: one that started before it (the job id breaks a tie), or never started and is not queued with a lower job id.
+            last = max(_latest_not(by_start.below((began, jid)), jid), _latest_not(unstarted_run.below(jid), jid))
+        elif job.get("status") == "queued":  # Earlier: any that started, or never did with a lower job id.
+            last = max(_latest_not(started.below(), jid), _latest_not(unstarted.below(jid), jid))
+        else:  # Not started, not queued: a lower job id.
+            last = max(_latest_not(started.below(jid), jid), _latest_not(unstarted.below(jid), jid))
+        if last >= 0:
+            found[pos] = last
+    return found
+
+
 def order_queued_users(paired) -> list:
     """Move queued user rows written before an earlier task replied right after that reply, before supplements.
 
@@ -119,37 +210,38 @@ def order_queued_users(paired) -> list:
     first), its user line enters history.jsonl before those earlier turns reply. Keeping it right after the latest
     earlier reply (and before any supplement rows of the queued turn) preserves execution order and keeps ``seq``
     stable from running through completion.
+
+    A user row goes after the last non-user row after it whose task ran before its own, past the user rows right there whose task
+    also ran before its own. Non-user rows never move and a moved row has no such reply after it any more, so each row moves at
+    most once, to a reply known from the start (``_earlier_replies``), and the rows move in the order they come: the user rows
+    after each reply are put together in that order, and the rows that moved left out where they were. O(H log H) for H rows,
+    where moving one at a time and scanning again from the top after each was O(H²) and more (2.9 s for 500 turns with 10
+    queued ones).
     """
     out = list(paired)
-    moved = True
-    while moved:
-        moved = False
-        for idx, entry in enumerate(out):
-            row, own, _ = entry
-            if row.get("role") != "user":
-                continue
-            if _job_id_of(own) <= 0:
-                continue
-            last_earlier = -1
-            for pos in range(idx + 1, len(out)):
-                other_row, other_job, _ = out[pos]
-                if other_row.get("role") == "user":
-                    continue
-                if _ran_before(other_job, own):
-                    last_earlier = pos
-            if last_earlier < 0:
-                continue
-            target = last_earlier + 1
-            while target < len(out) and out[target][0].get("role") == "user":
-                if _ran_before(out[target][1], own):
-                    target += 1
-                else:
-                    break
-            out.pop(idx)
-            out.insert(target - 1, entry)
-            moved = True
-            break
-    return out
+    target = _earlier_replies(out)
+    if not target:
+        return out
+    after = {-1: []}  # The user rows after each non-user row (-1: before the first) as (entry, its index when it is one that moves).
+    last = -1
+    for pos, entry in enumerate(out):
+        if entry[0].get("role") != "user":
+            last = pos
+            after[pos] = []
+        else:
+            after[last].append((entry, pos))
+    for pos in sorted(target):
+        entry, rows = out[pos], after[target[pos]]
+        at = 0
+        while at < len(rows) and _ran_before(rows[at][0][1], entry[1]):
+            at += 1
+        rows.insert(at, (entry, None))
+    ordered = []
+    for pos, rows in after.items():
+        if pos >= 0:
+            ordered.append(out[pos])
+        ordered.extend(entry for entry, was in rows if was not in target)
+    return ordered
 
 
 def ran_at(record, at) -> bool:

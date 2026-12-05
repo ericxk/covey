@@ -800,7 +800,7 @@ class WebSync:
             return 0
         carried = False
         try:
-            carried = bool(self.upsert({"items": items, "deleted": []}).get("carried"))
+            carried = bool(self.upsert({"items": items, "deleted": []}, lone=True).get("carried"))
             if collector is not None:
                 collector.moved = time.monotonic()
             with self.backlog_lock:
@@ -839,17 +839,18 @@ class WebSync:
                 self.posting[whose] = self.posting.get(whose, 0) + 1
         try:
             if deleted or empty:
-                self.upsert({"items": [], "deleted": deleted})
+                self.upsert({"items": [], "deleted": deleted}, lone=True)
         finally:
             self.release(whoses)
         return deleted
 
-    def upsert(self, body, carry=True) -> dict:
+    def upsert(self, body, carry=True, lone=False) -> dict:
         """POST /sync/upsert, or, for an operation's push before its ack to a page that writes what an ack carries (K5,
         ``AckBundle`` mode "ack"), its items kept for that ack ({"bundled": True}, ``bundled``): the caller marks them the page's
         either way, and an ack that does not get there takes them back (``unbundle``). A ``settings`` item another operation's ack
         carries is posted only once that ack has gone (ACK_HOLD_WAIT at most): its build is newer. Urgent (Client.urgent) inside an
-        operation."""
+        operation. A batch the page refuses goes again in halves (``post_halves``; ``lone``: a batch of one item it refuses is left
+        out too, not raised)."""
         items = body.get("items") or []
         carried, alone = (False, False) if body.get("deleted") or not carry else self.carry(items)
         if alone:
@@ -860,13 +861,38 @@ class WebSync:
             with self.post_cond:
                 self.post_cond.wait_for(lambda: not any(key in self.posting for key in held), ACK_HOLD_WAIT)
         try:
-            answer = self.client.request("POST", "/sync/upsert", body)
+            answer = self.post_halves(body, lone)
         except WebError:
             if carried:  # Not taken: its copy does not ride on the ack either.
                 mine = {id(each) for each in items}
                 bundle.items = [each for each in bundle.items if id(each) not in mine]
             raise
         return {**answer, "carried": True} if carried else answer
+
+    def post_halves(self, body, lone=False) -> dict:
+        """POST /sync/upsert. The page refuses a whole batch (400) for one item or deletion it does not take, so one bad item held up
+        every topic, turn and deletion behind it for good. A refused batch goes again in two halves, down to the one the page refuses:
+        that one is logged and left out (the caller marks it sent like the rest, so it goes again only once it changes, or with the
+        day's full push), the rest goes. A batch of one item is raised as before unless ``lone`` (the topics' and deletions'
+        pushes): the other pushes of one item handle a refusal themselves (an older page that does not know the key). The halves'
+        answers in one, with ``refused``: how many were left out."""
+        try:
+            return self.client.request("POST", "/sync/upsert", body)
+        except WebError as exc:
+            parts = [("items", each) for each in body.get("items") or ()] + [("deleted", each) for each in body.get("deleted") or ()]
+            if exc.status != 400 or not parts or (len(parts) == 1 and not lone):
+                raise
+            if len(parts) == 1:
+                kind, each = parts[0]
+                what = "deletion of" if kind == "deleted" else "item"
+                self.runtime.log(f"web sync: the page refused the {what} {each.get('type')} {each.get('key')} "
+                                 f"({self.why(exc) or exc.status}); left out until it changes")
+                return {"ok": True, "refused": 1}
+        half = len(parts) // 2
+        answers = [self.post_halves({"items": [each for kind, each in side if kind == "items"],
+                                     "deleted": [each for kind, each in side if kind == "deleted"]}, True)
+                   for side in (parts[:half], parts[half:])]
+        return {**answers[0], **answers[1], "refused": sum(answer.get("refused") or 0 for answer in answers)}
 
     @staticmethod
     def held_key(each) -> str:
@@ -1915,15 +1941,30 @@ class WebSync:
         next ask waits poll_seconds as before."""
         if not self.env.state_dir:
             return 0
-        if self.ledger is None:
-            self.ledger = web_sync.Ledger(self.env.state_dir)
+        try:
+            base = self.client.settings().base_url
+        except ValueError:
+            base = ""  # No page configured: the request below fails with what is wrong with it, nothing is taken.
+        if self.ledger is None or self.ledger.base_url != base:
+            self.ledger = web_sync.Ledger(self.env.state_dir, base)
+            if self.ledger.dropped:
+                self.runtime.log(f"web sync inbox: the page's address changed; the {self.ledger.dropped} operations taken from the "
+                                 "old page are forgotten and its operations are asked for from the start")
         ledger = self.ledger
         with self.inflight_lock:
             doing = list(self.inflight_seq.values())
+        after = ledger.after()
         with self.client.urgent():
-            data = self.client.request("GET", f"/sync/inbox?after={ledger.after()}&limit=100&wait={INBOX_WAIT:g}"
+            data = self.client.request("GET", f"/sync/inbox?after={after}&limit=100&wait={INBOX_WAIT:g}"
                                               f"{web_sync.skip_param(doing)}")
         fetched = time.time()
+        top = data.get("max_seq")
+        if isinstance(top, int) and not isinstance(top, bool) and 0 <= top < after:
+            # The page's database is behind what was taken from it (rebuilt, or restored from a backup): asking after ``after`` would
+            # never get its operations. A page from before ``max_seq`` does not say it; nothing changes for it.
+            forgot = ledger.restart()
+            self.runtime.log(f"web sync inbox: the page's newest operation is #{top}, below #{after} taken before (its database was "
+                             f"rebuilt or restored); {forgot} seqs forgotten, asking from the start")
         late, handed, fresh, busy = [], [], 0, False
         for row in data.get("items") or ():
             op_id, seq = str(row.get("op_id") or ""), row.get("seq")

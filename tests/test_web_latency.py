@@ -354,7 +354,7 @@ class TouchTest(WebCase):
             self.assertEqual(reads, [CHAT, CHAT])
 
     def test_an_operation_on_a_project_has_the_touch_read_them_again(self):
-        self.sync.ledger = web_sync.Ledger(self.state)
+        self.sync.ledger = web_sync.Ledger(self.state, self.web.server.base_url)
         with mock.patch.object(self.sync.ops, "run", return_value=("done", "ok")):
             self.sync.do_op({"op_id": "op-p1", "seq": 1, "kind": "project_stop", "project_key": "p" * 12}, time.time())
             self.assertEqual(self.sync.shared.generation, 1)

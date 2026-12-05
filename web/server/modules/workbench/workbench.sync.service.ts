@@ -436,6 +436,7 @@ export class WorkbenchSyncService {
    * 取发件箱。waitMs 不是 null（Covey 带了 wait）：没有新操作就挂着，每 200 毫秒查一次库（同进程里 POST /api/outbox 写入会提前叫醒），
    * 最多等 waitMs 毫秒，有了马上返回；响应里带 waited: true，Covey 靠它认出这个服务端支持 wait。不带 wait 时和以前完全一样。
    * K6（T1082）：skip 不是 null（Covey 带了 skip）：这几个 seq（Covey 已经取走、还没回执的）不再返回，响应带 skipping: true。
+   * 每次都带 max_seq（发件表现在最大的 seq，空表是 0）：换过库、恢复过旧备份后 Covey 记着的 after 会比它大，靠它发现并从头取。
    */
   async inbox(
     after: number,
@@ -445,7 +446,10 @@ export class WorkbenchSyncService {
     skip: number[] | null = null,
   ): Promise<InboxResponse> {
     const got: InboxResponse = await this.inboxRows(after, limit, waitMs, aborted, skip ?? []);
-    return skip === null ? got : { ...got, skipping: true };
+    // 取完再查最大 seq：它不会比这次给出去的小。Covey 的 after 比它还大说明这个库重建过或从旧备份恢复过，Covey 据此从头取
+    const top = asRows<{ n: string | number | null }>(await this.db.execute(sql`select max(seq) as n from outbox`))[0]?.n;
+    const withTop: InboxResponse = { ...got, max_seq: top === null || top === undefined ? 0 : Number(top) };
+    return skip === null ? withTop : { ...withTop, skipping: true };
   }
 
   private async inboxRows(after: number, limit: number, waitMs: number | null, aborted: () => boolean, skip: number[]): Promise<InboxResponse> {

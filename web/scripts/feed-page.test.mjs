@@ -29,6 +29,38 @@ test('增量里什么都没变：轮次数组沿用上一份（依赖它的分�
   assert.equal(m.turns, prev.turns);
 });
 
+test('服务端按 last_seq 删掉的轮次（推丢了的旧“在跑”行），增量带回 last_seq 后页面也剪掉；响应里带回的行照收', () => {
+  const ghost = turn(42, { status: 'running', body: '' });
+  const prev = resp([...turns(30, 41), ghost], { has_more: true });
+  const m = P.mergeTurnsInc(prev, resp([], { cursor: 'c3', last_seq: 41 }));
+  assert.deepEqual(m.turns.map((t) => t.seq), turns(30, 41).map((t) => t.seq));
+  assert.equal(m.turns.some((t) => t.status === 'running'), false, '幽灵“在跑”行不留');
+  assert.equal(m.turns[0], prev.turns[0], '没剪的行沿用原来的对象');
+  assert.equal(m.last_seq, 41);
+  // 回答落在更前的编号上：同一次增量带回新的 41，旧的 42 剪掉
+  const moved = P.mergeTurnsInc(resp([...turns(30, 40), ghost]), resp([turn(41, { body: '答完' })], { last_seq: 41 }));
+  assert.deepEqual(moved.turns.map((t) => t.seq), turns(30, 41).map((t) => t.seq));
+  assert.equal(moved.turns.at(-1).body, '答完');
+  // 响应里比 last_seq 还大的行服务端还有（话题条目和轮次分批到的空当），照收，下一拍再看
+  assert.deepEqual(P.mergeTurnsInc(prev, resp([turn(43)], { last_seq: 41 })).turns.map((t) => t.seq).slice(-2), [41, 43]);
+});
+
+test('没有要剪的、旧服务端不带 last_seq：照旧，什么都没变时还是沿用上一份', () => {
+  const prev = resp(turns(1, 30));
+  assert.equal(P.mergeTurnsInc(prev, resp([], { last_seq: 30 })).turns, prev.turns);
+  assert.equal(P.mergeTurnsInc(prev, resp([])).turns, prev.turns);
+  assert.equal(P.cutAfter(prev.turns, undefined), prev.turns);
+  assert.equal(P.cutAfter(prev.turns, 30), prev.turns);
+  assert.deepEqual(P.cutAfter(prev.turns, 0), []);
+});
+
+test('冷启动从本地快照放进来的话题：第一次取最近一段、整份换掉（不按 after 并进去），之后才按 after 取增量', () => {
+  const src = readFileSync(new URL('../client/src/hooks/use-turns.ts', import.meta.url), 'utf8');
+  assert.match(src, /const seeded: boolean = !!prev && !fetchedTopics\.has\(key\);/u);
+  assert.match(src, /const after: number \| null = seeded \? null : afterOf\(prev\);/u);
+  assert.match(src, /fetchedTopics\.add\(key\);\n  if \(seeded\) return withCursor\(mergeTurnsInc\(undefined, res\), res\.cursor \?\? null\);/u);
+});
+
 test('往上翻取到的更早一段：并在前面，话题和发件照上一份，has_more 照这一段；旧服务端（没有 has_more）就是到顶了', () => {
   const prev = resp(turns(31, 60), { has_more: true, outbox: [{ op_id: 'o' }] });
   const older = resp(turns(1, 30), { has_more: true, outbox: [] });

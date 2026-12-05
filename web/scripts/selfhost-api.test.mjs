@@ -131,7 +131,7 @@ test('开放接口：没有密钥、错密钥、格式不对都拒绝，对的�
   assert.equal((await fetch(`${base}/openapi/sync/inbox`, { headers: { authorization: KEY } })).status, 401);
   const ok = await open('inbox');
   assert.equal(ok.status, 200);
-  assert.deepEqual(await ok.json(), { items: [], contract: CONTRACT_VERSION });
+  assert.deepEqual(await ok.json(), { items: [], max_seq: 0, contract: CONTRACT_VERSION });
 });
 
 test('大小写换个写法也绕不过：/OPENAPI 照样要密钥，/API 照样要会话', async () => {
@@ -394,7 +394,7 @@ test('更快的取数（v38）：取件 wait 挂着等、快照 since 增量、�
   // 没有新操作：挂到 wait 秒才回，带 waited: true
   const t0 = Date.now();
   const idle = await (await open(`inbox?after=${after}&wait=1`, { key: SECOND_KEY })).json();
-  assert.deepEqual(idle, { items: [], waited: true, contract: CONTRACT_VERSION });
+  assert.deepEqual(idle, { items: [], waited: true, max_seq: after, contract: CONTRACT_VERSION });
   assert.ok(Date.now() - t0 >= 900 && Date.now() - t0 < 2500, `挂了 ${Date.now() - t0} 毫秒`);
   // 挂着的时候页面发了一条：马上回来，不用等满
   const held = open(`inbox?after=${after}&wait=8`, { key: SECOND_KEY }).then((r) => r.json());
@@ -405,7 +405,8 @@ test('更快的取数（v38）：取件 wait 挂着等、快照 since 增量、�
   assert.ok(got.waited && got.items.some((i) => i.op_id === 'wait-1'), JSON.stringify(got));
   assert.ok(Date.now() - t1 < 1500, `发出后 ${Date.now() - t1} 毫秒才取到`);
   // wait 上限 10 秒、不是数就不等
-  assert.deepEqual(await (await open(`inbox?after=999999&wait=abc`, { key: SECOND_KEY })).json(), { items: [], waited: true, contract: CONTRACT_VERSION });
+  const far = await (await open(`inbox?after=999999&wait=abc`, { key: SECOND_KEY })).json();
+  assert.deepEqual({ ...far, max_seq: undefined }, { items: [], waited: true, max_seq: undefined, contract: CONTRACT_VERSION });
 
   // 快照：每次都带 cursor；since 是现在（什么都没变）时 topics 为空、keys 是全部话题
   const full = await (await api('/api/snapshot', { cookie })).json();
@@ -633,6 +634,33 @@ test('灵敏度（T1082）：K2 轮次分页、K3 大厅按时间线分页和 ET
   const detail = await api('/api/usage/detail', { cookie });
   assert.equal(detail.status, 200);
   assert.equal(await detail.text(), '');
+});
+
+test('同步止血：取件带 max_seq（after 比它大也照回）；轮次增量带话题的 last_seq，服务端删掉的旧“在跑”行不再出现；旧话题没推过 last_seq 不带；整批里一条不合法整批 400', async () => {
+  const cookie = approved.session;
+  const first = await (await open('inbox?after=0&limit=1', { key: SECOND_KEY })).json();
+  assert.equal(Number.isInteger(first.max_seq), true, JSON.stringify(first));
+  const far = await (await open(`inbox?after=${first.max_seq + 1000}&limit=10`, { key: SECOND_KEY })).json();
+  assert.deepEqual([far.items.length, far.max_seq], [0, first.max_seq], '库重建、恢复旧备份后 Covey 的 after 比 max_seq 大：靠它发现');
+
+  const t0 = 1764547200;
+  const row = (n, extra = {}) => ({ type: 'turn', key: `tg:${n}`, rev: `r${n}`, data: { topic_key: 'tg', seq: n, role: n % 2 ? 'owner' : 'agent', status: 'done', body: `第 ${n} 轮`, started_at: t0 + n, ...extra } });
+  const head = (lastSeq, rev) => ({ type: 'topic', key: 'tg', rev, data: { title: '剪行话题', state: '在做', number: 31, updated_at: t0, last_seq: lastSeq } });
+  let up = await open('upsert', { method: 'POST', key: SECOND_KEY, body: { items: [head(4, 'a'), row(1), row(2), row(3), row(4, { status: 'running', body: '' })] } });
+  assert.equal(up.status < 300, true);
+  const all = await (await api('/api/topics/tg/turns', { cookie })).json();
+  assert.deepEqual([all.turns.map((t) => t.seq), all.last_seq], [[1, 2, 3, 4], 4]);
+  // 回答进来落在更前的编号上：话题的 last_seq 变 3，服务端删掉 4；页面增量（after=3）拿不到删除，靠 last_seq 剪
+  up = await open('upsert', { method: 'POST', key: SECOND_KEY, body: { items: [head(3, 'b'), row(3, { body: '答完' })] } });
+  assert.equal(up.status < 300, true);
+  const inc = await (await api(`/api/topics/tg/turns?after=3&since=${encodeURIComponent(all.cursor)}`, { cookie })).json();
+  assert.equal(inc.last_seq, 3);
+  assert.equal(inc.turns.some((t) => t.seq === 4), false, '服务端那一行已经删了');
+  const old = await (await api('/api/topics/t1/turns', { cookie })).json();
+  assert.equal('last_seq' in old, false, '没推过 last_seq 的话题不带');
+
+  const bad = await open('upsert', { method: 'POST', key: SECOND_KEY, body: { items: [row(5), { type: 'nope', key: 'x', rev: 'r', data: {} }] } });
+  assert.equal(bad.status, 400, '整批拒（Covey 对半拆开重发，单条坏的跳过）');
 });
 
 test('数据约定 v70（steps_fetch）：按需拉取 664 步经回执 data 返回，常规列表剥离 _data 且不占话题 outbox 槽位', async () => {

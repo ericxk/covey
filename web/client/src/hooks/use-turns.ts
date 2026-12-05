@@ -38,18 +38,27 @@ export function keepCursor(old: unknown, next: unknown): unknown {
   return r;
 }
 
-/** 取一个话题的轮次：有缓存就按 after（和 since 游标）取增量并进去；没有就只取最近 limit 轮（K2，旧服务端回 200 轮） */
+/**
+ * 页面打开以后从服务端取过轮次的话题。没取过却已经有缓存的，是冷启动时从本地快照（IndexedDB）放进来的上次的尾巴：里面可能还有
+ * 关页面之后服务端删掉的“在跑”行，按 after 取增量带不回删除，所以第一次取最近一段、整份换掉它
+ */
+const fetchedTopics = new Set<string>();
+
+/** 取一个话题的轮次：有缓存就按 after（和 since 游标）取增量并进去；没有、或缓存是冷启动放进来的，取最近 limit 轮（K2，旧服务端回 200 轮） */
 export async function fetchMerged(
   qc: QueryClient, key: string, o: { limit?: number; intent?: Intent; signal?: AbortSignal } = {},
 ): Promise<TurnsWire> {
   const prev: TurnsWire | undefined = qc.getQueryData<TurnsWire>(turnsKey(key));
-  const after: number | null = afterOf(prev);
+  const seeded: boolean = !!prev && !fetchedTopics.has(key);
+  const after: number | null = seeded ? null : afterOf(prev);
   // since：排在在跑那一轮前面、后来才补全的行（你那一行的图后传上来）也要换新的；只按 after 取，它们要刷新页面才看得到（2026-11-28 T932）
-  const res: TurnsWire = await fetchTurns(key, after, prev ? cursorOf(prev) : null, {
+  const res: TurnsWire = await fetchTurns(key, after, prev && !seeded ? cursorOf(prev) : null, {
     intent: o.intent ?? (prev ? 'poll' : 'user'),
     ...(o.signal ? { signal: o.signal } : {}),
     ...(after === null ? { limit: o.limit ?? TURNS_FIRST } : {}),
   });
+  fetchedTopics.add(key);
+  if (seeded) return withCursor(mergeTurnsInc(undefined, res), res.cursor ?? null);
   // 合并进此刻缓存里的那份（取的途中往上翻并进来的更早一段不被盖掉）；游标挂在合出来的这份上
   return withCursor(mergeTurnsInc(qc.getQueryData<TurnsWire>(turnsKey(key)) ?? prev, res), res.cursor ?? null);
 }

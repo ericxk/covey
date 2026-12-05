@@ -325,14 +325,23 @@ def image_bytes(limits, rate=None) -> int:
 # -- the ledger -----------------------------------------------------------------------------------------------------------------
 
 class Ledger:
-    """<state>/web/inbox.json: {"ops": {op_id: {seq, state, message, acked}}}. One thread uses it (the inbox's); a lock keeps a test's
-    second one honest. ``state``: received (taken, not done), done, failed."""
+    """<state>/web/inbox.json: {"base_url", "ops": {op_id: {seq, state, message, acked}}}. One thread uses it (the inbox's); a lock
+    keeps a test's second one honest. ``state``: received (taken, not done), done, failed.
 
-    def __init__(self, state_dir) -> None:
+    The seqs are the page's database's, so the ledger is of one page (``base_url``): one written for another page starts empty
+    (``dropped``: how many it had), else ``after`` would stay above every seq of the new one and no operation would come; one from
+    before the page was written down is taken as this page's. A database rebuilt or restored from a backup under the same address
+    is caught by ``restart``."""
+
+    def __init__(self, state_dir, base_url) -> None:
         self.path = Path(state_dir) / FOLDER / LEDGER
         self.lock = threading.Lock()
+        self.base_url = base_url
         data = read_object(self.path)
-        self.ops = data.get("ops") if isinstance(data.get("ops"), dict) else {}
+        ops = data.get("ops") if isinstance(data.get("ops"), dict) else {}
+        same = data.get("base_url") in (None, base_url)
+        self.ops = ops if same else {}
+        self.dropped = 0 if same else len(ops)
 
     def get(self, op_id) -> dict | None:
         with self.lock:
@@ -361,6 +370,17 @@ class Ledger:
         pending = [row["seq"] for row in rows if not row.get("acked")]
         return (min(pending) - 1) if pending else max((row["seq"] for row in rows), default=0)
 
+    def restart(self) -> int:
+        """The page's database has no seq as high as ``after`` (rebuilt, or restored from an older backup): the seqs written down
+        say nothing of it any more, so ``after`` starts again from 0. The op_ids stay, so an operation the backup hands out again
+        is acknowledged with what came of it, not done twice. How many seqs were forgotten."""
+        with self.lock:
+            numbered = [op_id for op_id, row in self.ops.items() if row.get("seq") is not None]
+            for op_id in numbered:
+                self.ops[op_id] = {**self.ops[op_id], "seq": None}
+            self._save()
+        return len(numbered)
+
     def _set(self, op_id, row) -> None:
         with self.lock:
             self.ops[op_id] = row
@@ -371,7 +391,7 @@ class Ledger:
             old = sorted((name for name, row in self.ops.items() if row.get("acked")), key=lambda name: self.ops[name].get("seq") or 0)
             for name in old[:len(self.ops) - LEDGER_KEPT]:
                 self.ops.pop(name, None)
-        write_json(self.path, {"ops": self.ops}, ensure_ascii=False)
+        write_json(self.path, {"base_url": self.base_url, "ops": self.ops}, ensure_ascii=False)
 
 
 # -- the topics fetched back (topic_fetch, v68) ---------------------------------------------------------------------------------

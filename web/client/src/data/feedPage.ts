@@ -60,16 +60,27 @@ function withoutCursor<T extends { cursor?: string | null }>(r: T): Omit<T, 'cur
 }
 
 /**
- * 话题的增量（after）并进上一份：轮次按 key 合并、按 seq 排；协作按 key 合并；话题、问题、发件、记忆照响应的；
+ * 剪掉 seq 比 lastSeq 大的轮次：服务端按话题的 last_seq 删掉推丢了的旧行（在跑时按“轮数 + 1”推的一轮，回答进来后落在更前的编号上），
+ * 增量不说删除，不剪的话那条“在跑”一直留在页面上，停止钮、补充模式跟着它。没带 last_seq（旧服务端）或没有要剪的，原样还回去
+ */
+export function cutAfter(turns: TurnView[], lastSeq: number | undefined): TurnView[] {
+  if (typeof lastSeq !== 'number' || !turns.some((t: TurnView) => t.seq > lastSeq)) return turns;
+  return turns.filter((t: TurnView) => t.seq <= lastSeq);
+}
+
+/**
+ * 话题的增量（after）并进上一份：上一份里 seq 比响应的 last_seq 大的先剪掉（cutAfter），再按 key 合并、按 seq 排，响应里带回来的行
+ * 照收（它们服务端还有）；协作按 key 合并；话题、问题、发件、记忆照响应的；
  * 还有没有更早的（has_more）沿用上一份（增量不管更早的）。没有上一份就是响应自己。游标不留在缓存里。
  */
 export function mergeTurnsInc(prev: TurnsWire | undefined, res: TurnsWire): TurnsWire {
   const own = withoutCursor(res);
   if (!prev) return own;
-  // 零变更短路（T1081 二期）：没有新轮次，话题、问题、发件、协作、记忆都和上一份一样：直接还上一份（不用再逐层深比较整份对话）
-  if (!res.turns.length && same(prev.topic, res.topic) && same(prev.question, res.question) && same(prev.outbox, res.outbox)
-    && (!res.collabs?.length) && same(prev.memory, res.memory)) return prev;
-  const merged: TurnView[] = union(prev.turns, res.turns).sort(bySeq);
+  const kept: TurnView[] = cutAfter(prev.turns, res.last_seq);
+  // 零变更短路（T1081 二期）：没有新轮次、没有要剪的，话题、问题、发件、协作、记忆都和上一份一样：直接还上一份（不用再逐层深比较整份对话）
+  if (!res.turns.length && kept === prev.turns && same(prev.topic, res.topic) && same(prev.question, res.question)
+    && same(prev.outbox, res.outbox) && (!res.collabs?.length) && same(prev.memory, res.memory)) return prev;
+  const merged: TurnView[] = union(kept, res.turns).sort(bySeq);
   const turns: TurnView[] = sameList(merged, prev.turns) ? prev.turns : merged;
   const collabs: CollabView[] | undefined = prev.collabs || res.collabs ? mergeCollabs(prev.collabs, res.collabs) : undefined;
   // 增量只管新的，不管还有没有更早的：has_more 一律沿用上一份（新服务端在 after 响应里带不带它都一样），往上翻的下界也是（floor）
