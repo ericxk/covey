@@ -236,9 +236,9 @@ def overlong(name, text, limit) -> str:
 
 
 def acted(env, pid, request, what) -> None:
-    """Note what the lead's turn ``request.job_key`` did (``what``: start, send, stop, answer, escalate, ask, close_ask): one row a turn,
-    ``{job, whats, at}``, each kind once in the order done. app/project/project_loop.py report_out says it in a wake-up turn's report
-    line under the styles that tell each step; app/project/project_tools.py finish_gate reads that the lead handed out work."""
+    """Note what the lead's turn ``request.job_key`` did (dispatch, stop, answer, escalate, ask, close_ask, checklist,
+    goal, memory, style): one row a turn, ``{job, whats, at}``, each kind once in the order done. Read by
+    ``project_loop.busy_turn`` and ``project_tools.finish_gate``."""
     key = str(getattr(request, "job_key", "") or "")
     if not key:
         return
@@ -820,6 +820,7 @@ def project_goal(env, request):
         if background:
             data["lead_background"] = {"text": background, **stamp}
     projects.update(env.state_dir, pid, change)
+    acted(env, pid, request, "goal")
     return reply(True, "；".join(([f"已记下专项的目标：{text}"] if text else []) + ([f"已记下专项的背景：{background}"] if background else [])))
 
 
@@ -840,7 +841,10 @@ def project_remember(env, request):
         raise ValueError("用户删掉过这条专项记忆，不再记回去。")
     if SNAPSHOT.search(text):
         raise ValueError(snapshot_refused())
-    return remember_new(state, pid, kind, text, request)
+    result = remember_new(state, pid, kind, text, request)
+    if result["data"]["new"]:
+        acted(env, pid, request, "memory")
+    return result
 
 
 def lead_room(state, pid) -> tuple[int, int]:
@@ -990,16 +994,19 @@ def project_memory_revise(env, request):
     state = Path(env.state_dir)
     entry_id, decision = memory_key(state, pid, entry_id)
     if decision is not None:
-        return revise_decision(state, action, decision, args, common["origin"])
+        result = revise_decision(state, action, decision, args, common["origin"])
+        acted(env, pid, request, "memory")
+        return result
     by = str(args.get("by") or "").strip()
     if by:
         by = memory_key(state, pid, by)[0]
     ref, because = f"project:{pid}:{entry_id}", {"job": common["origin"]["job"]}
-    was = memstore.find(state, ref)  # In the memory's 记录 as every other change is (T908 M3b).
+    was = memstore.find(state, ref)
     try:
         if action == "update":
             row = project_memory.update(state, pid, entry_id, text=text, kind=kind or "", **common)
             memstore.noted(state, was, ref, who="lead", action="edit", because=because)
+            acted(env, pid, request, "memory")
             return reply(True, f"已改专项记忆：{row['text']}。改之前的原文留在修改记录里。", id=row["id"])
         if action == "supersede":
             old, new, made = project_memory.supersede(state, pid, entry_id, text=text, kind=kind or "",
@@ -1008,11 +1015,13 @@ def project_memory_revise(env, request):
             if made:
                 memstore.noted(state, None, f"project:{pid}:{new['id']}", who="lead", action="add", because=because, token=token)
             memstore.noted(state, was, ref, who="lead", action="supersede", because=because, token=token)
+            acted(env, pid, request, "memory")
             return reply(True, f"已用{'新写的' if made else '已有的'}一条替代原来那条：{new['text']}；"
                          "旧的收进历史，不再每轮带上，仍可查。", id=new["id"], old=old["id"], new=made)
         row = project_memory.retire(state, pid, entry_id, **common)
         memstore.noted(state, was, ref, who="lead", action="settle" if was is not None and was.kind == "decision" else "archive",
                        because=because)
+        acted(env, pid, request, "memory")
         return reply(True, f"已把这条专项记忆收进历史，不再每轮带上，仍可查：{row['text']}", id=row["id"])
     except KeyError:
         raise ValueError("专项记录不在了") from None
@@ -1031,6 +1040,7 @@ def project_style(env, request):
     # One style line in the memory (the last word the owner gave), written with the record's style field.
     project_memory.set_style(env.state_dir, pid, text, also=lambda data: data.__setitem__("style", now))
     project_lead.keep_style(env.state_dir, now)  # The next project starts from it.
+    acted(env, pid, request, "style")
     return reply(True, "已改风格：" + "；".join(f"{name}={value}" for name, value in now.items()), style=now)
 
 
@@ -1190,6 +1200,8 @@ def project_checklist(env, request):
             told = (f"；这些依据 Bridge 核对不上（不是用户在这个专项里说的话或他本人答过的题）：{'、'.join(unproven)}"
                     if unproven else "")
             return reply(False, f"{what}没有改：{exc}{told}")
+        if changed:
+            acted(env, pid, request, "checklist")
     else:
         changed = []
     members = project_lead.member_rows(state, record)

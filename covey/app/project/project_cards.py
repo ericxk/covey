@@ -139,10 +139,10 @@ def update_ask(state_dir, project_id, **fields) -> dict:
 
 
 def ask_note(ask) -> str:
-    """What the pause card says of the topics that were at work: a ``tokens`` pause asked them to stop, a ``wakes`` one left them."""
+    """What the pause card says of the topics that were at work: a ``tokens`` pause asked them to stop, a wake guard left them."""
     if ask.get("reason") == "tokens":
         return f"在做的 {int(ask['halted'])} 个话题已请它们停下。" if type(ask.get("halted")) is int and ask["halted"] > 0 else ""
-    return "在做的话题不受影响，还在继续做。" if ask.get("reason") == "wakes" else ""
+    return "在做的话题不受影响，还在继续做。" if ask.get("reason") in projects.WAKE_REASONS else ""
 
 
 class ProjectCards:

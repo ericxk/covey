@@ -377,7 +377,9 @@ class GuardTest(Loop):
         self.update(wakes={"count": 6, "streak": 6, "last_at": NOW, "recent": [], "idle": 6, "idle_recent": []})
         self.receipt()
         self.loop.tick(NOW + 5)
-        self.assertEqual((self.reload()["state"], self.reload()["state_reason"]), (projects.PAUSED, "wakes"))
+        record = self.reload()
+        self.assertEqual((record["state"], record["state_reason"]), (projects.PAUSED, "wake_idle"))
+        self.assertIn("空转", project_loop.pause_words(record, "wake_idle", NOW + 5))
         self.assertEqual(self.queued, [])
 
     def test_twelve_idle_wakes_in_an_hour_pause_it_but_not_after_the_hour(self):
@@ -386,47 +388,48 @@ class GuardTest(Loop):
                            "idle_recent": [NOW + i for i in range(12)]})
         self.receipt()
         self.loop.tick(NOW + 100)
-        self.assertEqual(self.reload()["state_reason"], "wakes")
+        self.assertEqual(self.reload()["state_reason"], "wake_idle")
+        self.assertIn("1 小时", project_loop.pause_words(self.reload(), "wake_idle", NOW + 100))
         self.update(state=projects.ACTIVE, state_reason="")
         self.loop.tick(NOW + 2 * HOUR)
         self.assertEqual(len(self.queued), 1)
 
-    def test_sixty_wakes_in_an_hour_pause_it_whatever_they_did(self):
+    def test_healthy_progress_has_no_hourly_or_daily_total_wake_cap(self):
+        # Normal multi-line projects waking steadily all day are never paused for total wake count.
         self.autowake()
-        self.update(wakes={"count": 60, "streak": 60, "last_at": NOW, "recent": [NOW + i for i in range(60)]})
+        spread_hour = [NOW - 3500 + i * 60 for i in range(58)]  # ~1 wake/min over an hour, 10 within 10 min (< LOOP_WAKES).
+        self.update(wakes={"count": 200, "streak": 200, "last_at": spread_hour[-1], "recent": spread_hour[-10:]})
+        self.assertEqual(project_loop.hold(self.reload(), NOW), "")
         self.receipt()
         self.loop.tick(NOW + 100)
-        self.assertEqual(self.reload()["state_reason"], "wakes")
+        self.assertEqual((self.reload()["state"], len(self.queued)), (projects.ACTIVE, 1))
 
-    def test_a_hundred_and_twenty_wakes_in_a_day_pause_it_and_say_how_to_go_on(self):
-        # With no token budget (the default) the hourly limit alone let a busy lead run some 1440 turns a day.
+    def test_burst_wakes_within_ten_minutes_pause_as_wake_loop(self):
         self.autowake()
-        spread = [NOW - DAY + 600 + i * 600 for i in range(projects.MAX_WAKES_DAY)]  # 120 over the last day, ~6 an hour.
-        self.update(wakes={"count": 120, "streak": 120, "last_at": spread[-1], "recent": [t for t in spread if NOW - t < HOUR],
-                           "day": spread})
-        self.assertEqual(project_loop.hold(self.reload(), NOW), "wakes")
-        self.assertEqual(project_loop.pause_words(self.reload(), "wakes", NOW),
-                         "负责人 24 小时里自己跑了 120 轮，到了每天 120 轮的上限；点“继续”就从头计数")
+        burst = [NOW - 300 + i * 20 for i in range(projects.LOOP_WAKES)]
+        self.update(wakes={"count": 12, "streak": 12, "last_at": burst[-1], "recent": burst})
+        self.assertEqual(project_loop.hold(self.reload(), NOW), "wake_loop")
+        self.assertIn("死循环", project_loop.pause_words(self.reload(), "wake_loop", NOW))
         self.receipt()
         self.loop.tick(NOW + 1)
-        self.assertEqual((self.reload()["state"], self.reload()["state_reason"]), (projects.PAUSED, "wakes"))
+        self.assertEqual((self.reload()["state"], self.reload()["state_reason"]), (projects.PAUSED, "wake_loop"))
         self.assertEqual(self.queued, [])
-        # A day later the oldest have dropped out of the window; the owner's word starts every count again.
-        self.assertEqual(project_loop.hold(self.reload(), NOW + DAY), "")
-        self.assertEqual(project_loop.stepped_in(self.reload())["day"], [])
+        # Once the 10-minute window passes, the burst drops out.
+        self.assertEqual(project_loop.hold(self.reload(), NOW + projects.LOOP_WINDOW), "")
 
-    def test_a_wake_up_is_counted_for_the_day_too(self):
+    def test_wake_keeps_only_recent_loop_window(self):
         self.autowake()
-        self.update(wakes={"count": 3, "streak": 3, "last_at": NOW - 2 * DAY, "recent": [], "day": [NOW - 2 * DAY, NOW - 600]})
+        old = NOW - projects.LOOP_WINDOW - 60
+        recent = NOW - 60
+        self.update(wakes={"count": 3, "streak": 3, "last_at": recent, "recent": [old, recent]})
         self.receipt()
         self.loop.tick(NOW + 5)
         self.assertEqual(len(self.queued), 1)
-        self.assertEqual(project_loop.wakes_of(self.reload())["day"], [NOW - 600, NOW + 5])  # The one older than a day left.
+        self.assertEqual(project_loop.wakes_of(self.reload())["recent"], [recent, NOW + 5])
 
     def test_a_lead_that_works_at_every_wake_up_is_not_paused_for_waking_often(self):
-        # W2-C: thirty wake-ups in a row (the guard of before) each handing out work: the project runs on.
         self.autowake()
-        self.update(wakes={"count": 30, "streak": 30, "last_at": NOW, "recent": [NOW + i for i in range(30)]})
+        self.update(wakes={"count": 30, "streak": 30, "last_at": NOW - 900, "recent": [NOW - 900 + i * 180 for i in range(5)]})
         self.receipt()
         self.loop.tick(NOW + 100)
         self.assertEqual((self.reload()["state"], len(self.queued)), (projects.ACTIVE, 1))
@@ -451,12 +454,93 @@ class GuardTest(Loop):
         self.update(notes=[{"id": "n1", "job": key_of(7), "text": "进展", "at": NOW}])
         ended(7)
         self.assertEqual(project_loop.wakes_of(self.reload())["idle"], 0)  # A note of its own is something done too.
-        for number in range(8, 14):
+        self.update(acted=[{"job": key_of(8), "whats": ["checklist"], "at": NOW}])
+        ended(8)
+        self.assertEqual(project_loop.wakes_of(self.reload())["idle"], 0)  # Updating checklist/goal/memory counts as work.
+        for number in range(9, 15):
             ended(number)
         self.assertEqual(project_loop.wakes_of(self.reload())["idle"], 6)
-        self.assertEqual(project_loop.hold(self.reload(), time.time()), "wakes")
-        ended(13)  # Counted once a turn, as its tokens are.
+        self.assertEqual(project_loop.hold(self.reload(), time.time()), "wake_idle")
+        ended(14)  # Counted once a turn, as its tokens are.
         self.assertEqual(project_loop.wakes_of(self.reload())["idle"], 6)
+
+    def test_checking_member_progress_while_other_lines_continue_is_not_idle(self):
+        # Reproduces multi-line projects checking thread_end receipts while sibling topics run or have armed revisits.
+        from covey.core import revisits as revisit_records
+
+        self.update(threads=[THREAD])
+        write_job(self.state, "member-running", topic_id=THREAD, chat_id=CHAT, job_id=100, status="running", message_id="m-run")
+        for number in range(1, 9):
+            key = job_key(projects.wake_id(PID, number), number)
+            project_lead.add_receipt(self.state, PID, "thread_end", f"T41 的任务 #{number} 做完：阶段推进", thread=THREAD)
+            project_lead.take_receipts(self.state, PID, key)
+            write_job(self.state, key, topic_id=LEAD, chat_id=CHAT, job_id=number, status="done",
+                      message_id=projects.wake_id(PID, number))
+            project_loop.after_runner(self.logs.append, self.state, SimpleNamespace(
+                topic_id=LEAD, chat_id=CHAT, message_id=projects.wake_id(PID, number), job_id=number))
+        self.assertEqual(project_loop.wakes_of(self.reload())["idle"], 0)
+        self.assertEqual(project_loop.hold(self.reload(), time.time()), "")
+
+        # Also works when no task is currently executing but a member topic has an armed revisit timer.
+        write_job(self.state, "member-running", topic_id=THREAD, chat_id=CHAT, job_id=100, status="done", message_id="m-run")
+        revisit_records.change(self.state, THREAD, lambda _: revisit_records.armed(
+            THREAD, CHAT, {"minutes": 10, "look": "回看"}, by="m-run", round_=1, now=NOW))
+        key = job_key(projects.wake_id(PID, 9), 9)
+        project_lead.add_receipt(self.state, PID, "thread_end", "T41 的任务 #100 做完：已约回看", thread=THREAD)
+        project_lead.take_receipts(self.state, PID, key)
+        write_job(self.state, key, topic_id=LEAD, chat_id=CHAT, job_id=9, status="done",
+                  message_id=projects.wake_id(PID, 9))
+        project_loop.after_runner(self.logs.append, self.state, SimpleNamespace(
+            topic_id=LEAD, chat_id=CHAT, message_id=projects.wake_id(PID, 9), job_id=9))
+        self.assertEqual(project_loop.wakes_of(self.reload())["idle"], 0)
+
+        # Once a stalled reminder or a failed member receipt arrives and the lead still does nothing, it counts as idle.
+        revisit_records.change(self.state, THREAD, lambda _: None)
+        key_stall = job_key(projects.wake_id(PID, 10), 10)
+        project_lead.add_receipt(self.state, PID, "stalled", "已经 30 分钟没有动静")
+        project_lead.take_receipts(self.state, PID, key_stall)
+        write_job(self.state, key_stall, topic_id=LEAD, chat_id=CHAT, job_id=10, status="done",
+                  message_id=projects.wake_id(PID, 10))
+        project_loop.after_runner(self.logs.append, self.state, SimpleNamespace(
+            topic_id=LEAD, chat_id=CHAT, message_id=projects.wake_id(PID, 10), job_id=10))
+        self.assertEqual(project_loop.wakes_of(self.reload())["idle"], 1)
+
+        write_job(self.state, "member-fail", topic_id=THREAD, chat_id=CHAT, job_id=101, status="failed", message_id="m-fail")
+        write_job(self.state, "member-other", topic_id=THREAD, chat_id=CHAT, job_id=102, status="running", message_id="m-other")
+        key_fail = job_key(projects.wake_id(PID, 11), 11)
+        project_lead.add_receipt(self.state, PID, "thread_end", "T41 的任务 #101 停住了：报错", thread=THREAD)
+        project_lead.take_receipts(self.state, PID, key_fail)
+        write_job(self.state, key_fail, topic_id=LEAD, chat_id=CHAT, job_id=11, status="done",
+                  message_id=projects.wake_id(PID, 11))
+        project_loop.after_runner(self.logs.append, self.state, SimpleNamespace(
+            topic_id=LEAD, chat_id=CHAT, message_id=projects.wake_id(PID, 11), job_id=11))
+        self.assertEqual(project_loop.wakes_of(self.reload())["idle"], 2)
+
+    def test_consecutive_failed_wakes_pause_as_wake_failed_without_counting_idle(self):
+        def run_failed(number, **extra):
+            key = job_key(projects.wake_id(PID, number), number)
+            write_job(self.state, key, topic_id=LEAD, chat_id=CHAT, job_id=number, status="failed",
+                      message_id=projects.wake_id(PID, number), **extra)
+            project_loop.after_runner(self.logs.append, self.state, SimpleNamespace(
+                topic_id=LEAD, chat_id=CHAT, message_id=projects.wake_id(PID, number), job_id=number))
+
+        # A failed wake with auto_retry pending is skipped so one rate-limit isn't double-counted.
+        run_failed(1, failure_code="rate_limited", auto_retry_state="pending")
+        self.assertEqual((project_loop.wakes_of(self.reload())["failed"], project_loop.wakes_of(self.reload())["idle"]), (0, 0))
+        for number in range(2, 8):
+            run_failed(number, failure_code="rate_limited")
+        wakes = project_loop.wakes_of(self.reload())
+        self.assertEqual((wakes["failed"], wakes["idle"]), (6, 0))
+        self.assertEqual(project_loop.hold(self.reload(), NOW), "wake_failed")
+        self.assertIn("失败", project_loop.pause_words(self.reload(), "wake_failed", NOW))
+        # A subsequent completed wake resets failed.
+        key_ok = job_key(projects.wake_id(PID, 8), 8)
+        self.update(acted=[{"job": key_ok, "whats": ["send"], "at": NOW}])
+        write_job(self.state, key_ok, topic_id=LEAD, chat_id=CHAT, job_id=8, status="done",
+                  message_id=projects.wake_id(PID, 8))
+        project_loop.after_runner(self.logs.append, self.state, SimpleNamespace(
+            topic_id=LEAD, chat_id=CHAT, message_id=projects.wake_id(PID, 8), job_id=8))
+        self.assertEqual(project_loop.wakes_of(self.reload())["failed"], 0)
 
     def test_a_wake_up_the_owner_stopped_counts_for_nothing_and_his_own_turn_clears_the_counts(self):
         self.update(wakes={"count": 4, "streak": 4, "last_at": NOW, "recent": [NOW], "idle": 4, "idle_recent": [NOW] * 4})
@@ -473,7 +557,7 @@ class GuardTest(Loop):
     def test_a_record_from_before_reads_as_no_idle_wake_up_yet(self):
         record = {"wakes": {"count": 3, "streak": 3, "last_at": NOW, "recent": [NOW]}}
         self.assertEqual(project_loop.wakes_of(record),
-                         {"count": 3, "streak": 3, "recent": [NOW], "last_at": NOW, "day": [], "idle": 0, "idle_recent": []})
+                         {"count": 3, "streak": 3, "recent": [NOW], "last_at": NOW, "idle": 0, "idle_recent": [], "failed": 0})
         self.assertEqual(project_loop.hold(record, NOW + 1), "")
 
     def test_the_owners_turn_clears_the_counts_and_starts_a_paused_project(self):
@@ -554,7 +638,7 @@ class NoBudgetTest(Loop):
         self.update(tokens_used=50 * BUDGET, wakes={"count": 6, "streak": 6, "last_at": NOW, "recent": [], "idle": 6})
         self.receipt()
         self.loop.tick(NOW + 5)
-        self.assertEqual((self.reload()["state"], self.reload()["state_reason"]), (projects.PAUSED, "wakes"))
+        self.assertEqual((self.reload()["state"], self.reload()["state_reason"]), (projects.PAUSED, "wake_idle"))
 
     def test_an_older_tokens_pause_card_still_answers_and_reads_once_the_budget_is_gone(self):
         self.no_budget()
@@ -895,16 +979,21 @@ class PauseAskTest(Loop):
         self.update(wakes={"count": 30, "streak": 30, "last_at": NOW, "recent": [], "idle": 6}, threads=[THREAD])
         self.receipt()
         self.loop.tick(NOW + 5)
-        self.assertEqual(self.reload()["pause_ask"]["why"], "负责人自己跑了 6 轮，都没派活、没提问，也没记进展")
+        self.assertEqual(self.reload()["pause_ask"]["why"], "负责人连续 6 轮唤醒都在空转，没派活、没更新进度，也没有话题在推进")
         self.stop.assert_not_called()
         self.update(state=projects.ACTIVE, state_reason="", pause_ask=None,
-                    wakes={"count": 12, "streak": 3, "last_at": NOW, "recent": [NOW] * 12, "idle": 1, "idle_recent": [NOW] * 12})
+                    wakes={"count": 12, "streak": 3, "last_at": NOW, "recent": [], "idle": 1, "idle_recent": [NOW] * 12})
         self.loop.tick(NOW + 100)
-        self.assertEqual(self.reload()["pause_ask"]["why"], "负责人一小时里自己跑的 12 轮都没派活、没提问，也没记进展")
+        self.assertEqual(self.reload()["pause_ask"]["why"], "负责人最近 1 小时里有 12 轮唤醒都在空转，没有实质推进")
         self.update(state=projects.ACTIVE, state_reason="", pause_ask=None,
-                    wakes={"count": 60, "streak": 3, "last_at": NOW, "recent": [NOW] * 60, "idle": 0, "idle_recent": []})
+                    wakes={"count": 12, "streak": 12, "last_at": NOW, "recent": [NOW] * 12, "idle": 0, "idle_recent": []})
         self.loop.tick(NOW + 200)
-        self.assertEqual(self.reload()["pause_ask"]["why"], "负责人一小时里自己跑了 60 轮")
+        self.assertEqual(self.reload()["pause_ask"]["why"], "负责人最近 10 分钟里连续被唤醒 12 轮，疑似陷入死循环")
+        self.update(state=projects.ACTIVE, state_reason="", pause_ask=None,
+                    wakes={"count": 6, "streak": 6, "last_at": NOW, "recent": [], "idle": 0, "idle_recent": [], "failed": 6})
+        self.loop.tick(NOW + 300)
+        self.assertEqual(self.reload()["pause_ask"]["why"], "负责人连续 6 轮唤醒都失败了")
+        self.stop.assert_not_called()
 
     def test_a_stall_pause_says_how_long_nothing_moved(self):
         self.ask_on()
@@ -980,7 +1069,7 @@ class PauseAskTest(Loop):
         self.assertIn("owner_at", record)
         [item] = project_loop.unread(self.state, PID)
         self.assertEqual(item["kind"], "owner_choice")
-        self.assertIn("自己跑的轮数到了上限", item["text"])
+        self.assertIn("触发了唤醒保护", item["text"])
         self.update(state=projects.PAUSED, state_reason=projects.OWNER_STOP)  # The owner's own stop: not the 看板's 继续.
         self.assertEqual(project_loop.resume(self.state, PID, CHAT), "moved")
         self.assertEqual(self.reload()["state"], projects.PAUSED)
@@ -1940,10 +2029,17 @@ class RelayRaceTest(DeliverCase):
 
 class CardWordsTest(Loop):
     def test_a_paused_project_says_why(self):
-        for reason, words in (("tokens", "token 用完了"), ("wakes", "自己跑的轮数到了上限"), ("stalled", "很久没有动静")):
+        for reason, words in (
+                ("tokens", "token 用完了"),
+                ("wake_idle", "负责人连续空转"),
+                ("wake_loop", "疑似陷入唤醒死循环"),
+                ("wake_failed", "负责人连续失败"),
+                ("wakes", "触发了唤醒保护"),
+                ("stalled", "很久没有动静"),
+        ):
             self.update(state=projects.PAUSED, state_reason=reason)
             self.assertEqual(facts(self.state, self.reload(), NOW).lead_state, f"停住了 · {words}")
-            self.assertEqual(facts(self.state, self.reload(), NOW).status, "stopped")  # 停住了 · why, red (P0-3).
+            self.assertEqual(facts(self.state, self.reload(), NOW).status, "stopped")
             self.assertEqual(facts(self.state, self.reload(), NOW).reason, words)
         self.update(state=projects.PAUSED, state_reason="主人停止")
         self.assertEqual(facts(self.state, self.reload(), NOW).lead_state, "空闲")

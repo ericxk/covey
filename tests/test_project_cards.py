@@ -445,9 +445,9 @@ class RefreshTest(CardCase):
         self.assertEqual(state_tag(self.put.call_args.args[2])[0], "已停止")
         self.assertIsNone(find_element(self.put.call_args.args[2], "pj_stop"))
         projects.set_state(self.state, PID, projects.ACTIVE)
-        projects.set_state(self.state, PID, projects.PAUSED, "wakes")  # A guard's: 停住了 and why, in red.
+        projects.set_state(self.state, PID, projects.PAUSED, "wake_idle")  # A guard's: 停住了 and why, in red.
         self.tick(1030.0)
-        self.assertEqual(state_tag(self.put.call_args.args[2]), ("停住了 · 自己跑的轮数到了上限", "red"))
+        self.assertEqual(state_tag(self.put.call_args.args[2]), ("停住了 · 负责人连续空转", "red"))
 
     def test_a_thread_that_failed_or_was_stopped_by_the_lead_is_停住了_on_the_card(self):
         self.job(T1, 1, "failed", status_message="任务异常（transport_error）")
@@ -1023,7 +1023,8 @@ class AskCardTest(CardCase):
     def test_the_tokens_card_says_what_became_of_the_topics_and_the_wakes_card_that_they_go_on(self):
         self.assertEqual(project_cards.ask_note({"reason": "tokens", "halted": 2}), "在做的 2 个话题已请它们停下。")
         self.assertEqual(project_cards.ask_note({"reason": "tokens", "halted": 0}), "")
-        self.assertIn("还在继续做", project_cards.ask_note({"reason": "wakes"}))
+        for reason in projects.WAKE_REASONS:
+            self.assertIn("还在继续做", project_cards.ask_note({"reason": reason}))
         self.assertEqual(project_cards.ask_note({"reason": "stalled"}), "")
 
     def test_after_the_choice_the_card_is_written_as_one_line_saying_what_was_chosen_and_once(self):

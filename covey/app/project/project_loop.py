@@ -11,14 +11,15 @@ when something happened since it last looked, and the mechanical checks that sto
   COVEY_PROJECT_AUTOWAKE=1. After a restart the same look finds the receipts on disk again (``take_receipts`` gives
   back what a turn that did not end well had taken). ``lead_free`` tells app/project/triage.py whether the lead can take a member's
   question now; when it cannot, the question goes to the owner at once.
-- Guards, any of which pauses the project with ``state_reason`` ``tokens``, ``wakes`` or ``stalled`` (core/projects.py
-  GUARD_REASONS) and wakes it no more: the lead's and the members' tokens over COVEY_PROJECT_BUDGET, only when a deployment
-  sets it (``tokens_used`` is added once per task by ``after_runner`` all the same, the 专项卡 shows it); 6 idle wake-ups in a
-  row with nobody stepping in (a wake-up turn that handed out nothing, asked nothing and wrote no note, ``idle_turn``), or 12
-  in the last hour, or 60 wake-ups of any kind in the last hour (W2-C: a lead that works at every wake-up runs on); no task and no
-  receipt for 30 minutes, which first wakes the lead with a ``stalled`` receipt and, as long again with nothing moving,
-  pauses (only a project with something to do, ``has_work``, can stall). The owner's own turn in the lead's topic (``owner_turn``) clears the counts and starts a project a guard or the
-  owner's stop paused (a ``tokens`` pause gets a new budget from there, ``token_floor``).
+- Guards, any of which pauses the project with ``state_reason`` in ``core/projects.py`` ``GUARD_REASONS`` and wakes it no
+  more: the lead's and the members' tokens over COVEY_PROJECT_BUDGET, only when a deployment sets it (``tokens_used`` is added
+  once per task by ``after_runner`` all the same, the 专项卡 shows it); ``wake_idle`` for 6 idle wake-ups in a row or 12 in the
+  last hour (a completed wake-up that neither changed project state nor watched healthy external progress, ``idle_turn``);
+  ``wake_failed`` for 6 consecutive failed wake-ups; ``wake_loop`` for 12 wake-ups within 10 minutes (runaway loop); ``stalled``
+  for no task and no receipt for 30 minutes, which first wakes the lead with a ``stalled`` receipt and, as long again with
+  nothing moving, pauses (only a project with something to do, ``has_work``, can stall). Healthy multi-line progress has no
+  hourly or daily wake cap. The owner's own turn in the lead's topic (``owner_turn``) clears the counts and starts a project a
+  guard or the owner's stop paused (a ``tokens`` pause gets a new budget from there, ``token_floor``).
 - A project with nothing to do (``has_work``: no task queued, running or waiting for the owner in the lead's or a member's topic, no
   question waiting, no receipt unread) and nothing said or done for COVEY_PROJECT_IDLE_DAYS days (default 7, ``fold``) is
   folded away: PAUSED with ``state_reason`` ``idle`` (``projects.IDLE``) and ``idle`` ({at, days}); no pause card, no question. The owner's own
@@ -32,7 +33,7 @@ when something happened since it last looked, and the mechanical checks that sto
   keeps when he last spoke in the project, ``owner_lead_at`` when he last spoke to it (app/project/project_tools.py finish_gate).
 - With COVEY_PROJECT_ASK=1 a pause a guard made is also put to the owner (``pause``): the record gets ``pause_ask`` ({reason,
   why, at, choice, card}), app/project/project_cards.py sends the card (继续 / 收尾 / 停) and ``answer_pause`` is what a click does
-  to the record. A ``tokens`` pause also stops the member topics' running tasks; a ``wakes`` pause leaves them running; a
+  to the record. A ``tokens`` pause also stops the member topics' running tasks; a wake-guard pause leaves them running; a
   ``stalled`` one has none. 继续 and 收尾 start the project again (``reopen``, what the owner's own turn does too) and leave an
   ``owner_choice`` receipt, which always wakes the lead.
 - Receipts: ``after_runner`` (the Bridge, once a task's runner is gone: rule 8 keeps a task process to its own card and
@@ -117,7 +118,10 @@ MAX_LEFT = 3  # Left-behind looks still stuck: with this many the next waits for
 LEFT_WAIT = 300
 START_WAIT = 20  # After the Bridge starts: its own recovery of interrupted turns goes first.
 HOUR = 3600
-DAY = 24 * HOUR  # The daily limit's window (core/projects.py MAX_WAKES_DAY).
+DAY = 24 * HOUR  # Window for matching external topic watch notes.
+SUCCESS_ENDS = frozenset({"done", "waiting_user", "continued"})  # Lead wake-up outcomes that finished normally.
+PROGRESS_RECEIPTS = frozenset({"thread_end", "external_end", "owner_said", "collab_answered"})
+ACTION_REQUIRED_RECEIPTS = frozenset({"stalled", "question"})
 # The reply of a wake-up turn reaches no one (T1261: 六成 of a lead's replies, written as a third person's report, came back
 # as its own context): a few lines of what it did and what it waits for. What the owner is to read goes by project_note.
 WAKE_TEXT = ("[Bridge 唤醒] 收件箱有新回执，用户这一轮不在。按回执决定下一步："
@@ -172,38 +176,39 @@ def _times(given) -> list:
 
 
 def wakes_of(record) -> dict:
-    """The record's ``wakes`` ({count, last_at, streak, recent, day, idle, idle_recent}) with each missing or invalid part at
-    none: ``streak`` and ``recent`` (when each was queued, the last hour's) count every wake-up, ``day`` the same over the
-    last DAY, ``idle`` the idle ones in a row and ``idle_recent`` when each of them ended (``idle_turn``). A record from
-    before W2-C has no ``idle``, one from before the daily limit no ``day``: none so far."""
+    """The record's ``wakes`` ({count, last_at, streak, recent, idle, idle_recent, failed}) with each missing or invalid
+    part at none: ``recent`` tracks wake-ups in ``projects.LOOP_WINDOW`` for runaway loop detection, ``idle`` and
+    ``idle_recent`` track genuine idle wake-ups, and ``failed`` tracks consecutive failed wake-ups."""
     given = record.get("wakes") if isinstance(record.get("wakes"), dict) else {}
     number = lambda value: value if type(value) is int and value >= 0 else 0  # noqa: E731
     return {"count": number(given.get("count")), "streak": number(given.get("streak")), "recent": _times(given.get("recent")),
             "last_at": float(given["last_at"]) if isinstance(given.get("last_at"), (int, float)) else 0.0,
-            "day": _times(given.get("day")), "idle": number(given.get("idle")), "idle_recent": _times(given.get("idle_recent"))}
+            "idle": number(given.get("idle")), "idle_recent": _times(given.get("idle_recent")),
+            "failed": number(given.get("failed"))}
 
 
 def stepped_in(record) -> dict:
     """``record``'s ``wakes`` once someone stepped in (the owner's turn, his word in a member topic, his choice on a pause
-    card): every count of a run of wake-ups starts again, the number of the next wake-up goes on."""
-    return {**wakes_of(record), "streak": 0, "recent": [], "day": [], "idle": 0, "idle_recent": []}
+    card): every guard counter starts again, the number of the next wake-up goes on."""
+    return {**wakes_of(record), "streak": 0, "recent": [], "idle": 0, "idle_recent": [], "failed": 0}
 
 
 def hold(record, now) -> str:
-    """The guard a project is over now ('' for none): ``tokens`` (only with a budget, COVEY_PROJECT_BUDGET), or ``wakes``:
-    IDLE_WAKES idle wake-ups in a row, IDLE_WAKES_HOUR in the last hour, or MAX_WAKES_HOUR wake-ups of any kind in the last
-    hour, MAX_WAKES_DAY in the last day (core/projects.py; W2-C: a lead that hands out work, asks or notes at every wake-up
-    runs on, up to those two)."""
+    """The guard a project is over now ('' for none): ``tokens`` (only with a budget, COVEY_PROJECT_BUDGET),
+    ``wake_failed`` (FAIL_WAKES failed wake-ups in a row), ``wake_idle`` (IDLE_WAKES idle wake-ups in a row or
+    IDLE_WAKES_HOUR in the last hour), or ``wake_loop`` (LOOP_WAKES wake-ups within LOOP_WINDOW)."""
     floor = record.get("token_floor") if type(record.get("token_floor")) is int else 0
     used = record.get("tokens_used") if type(record.get("tokens_used")) is int else 0
     limit = projects.token_limit()
     if limit and used - floor >= limit:
         return "tokens"
     wakes = wakes_of(record)
-    if (wakes["idle"] >= projects.IDLE_WAKES or within(wakes["idle_recent"], now) >= projects.IDLE_WAKES_HOUR
-            or within(wakes["recent"], now) >= projects.MAX_WAKES_HOUR
-            or within(wakes["day"], now, DAY) >= projects.MAX_WAKES_DAY):
-        return "wakes"
+    if wakes["failed"] >= projects.FAIL_WAKES:
+        return "wake_failed"
+    if wakes["idle"] >= projects.IDLE_WAKES or within(wakes["idle_recent"], now) >= projects.IDLE_WAKES_HOUR:
+        return "wake_idle"
+    if within(wakes["recent"], now, projects.LOOP_WINDOW) >= projects.LOOP_WAKES:
+        return "wake_loop"
     return ""
 
 
@@ -214,27 +219,61 @@ def within(times, now, span=None) -> int:
 
 
 def busy_turn(record, key) -> bool:
-    """Whether the lead's turn ``key`` did something (``record``: the project's): it handed out, stopped, answered or asked
-    (an ``acted`` row, app/project/project_tools.py acted) or wrote a note (a ``notes`` row of its own, project_note)."""
+    """Whether the lead's turn ``key`` changed project state (``record``: the project's): an ``acted`` row (dispatch,
+    stop, answer, ask, checklist, goal, memory, style) or a ``notes`` row of its own."""
     return any(isinstance(row, dict) and row.get("job") == key for field in ("acted", "notes") for row in record.get(field) or ())
 
 
-def idle_turn(record, key, job, now) -> None:
+def watchful_wait(state_dir, record, key) -> bool:
+    """Whether a completed wake-up turn ``key`` without write tool calls was a healthy check-and-wait: it consumed fresh
+    external progress receipts (without any stall reminder, held question, collab gap, or failed member task) while member
+    topics are still running, awaiting retry, armed for revisit, or waiting on the owner."""
+    pid = str(record.get("id") or "")
+    if not pid:
+        return False
+    taken = project_lead.taken_receipts(state_dir, pid, key)
+    if not taken:
+        return False
+    saw_progress = False
+    for item in taken:
+        kind = item.get("kind")
+        if kind in ACTION_REQUIRED_RECEIPTS or collab.RECEIPT_WAKES.get(kind) is True:
+            return False
+        if kind == "thread_end" and receipt_status(state_dir, item) == "failed":
+            return False
+        if kind in PROGRESS_RECEIPTS:
+            saw_progress = True
+    if not saw_progress:
+        return False
+    members = [topic for topic in record.get("threads") or () if isinstance(topic, str)]
+    lead = str(record.get("lead_topic_id") or "")
+    topics = [lead, *members] if lead else members
+    return (bool(record.get(RETRY_HELD)) or open_turns(state_dir, members)
+            or has_armed_revisit(state_dir, record) or has_question(state_dir, topics))
+
+
+def idle_turn(record, key, job, now, waiting=False) -> None:
     """Edit ``record`` in place: the lead's turn ``key`` (its job record ``job``) has ended, counted for the wake-up guard
-    (``hold``). A wake-up the owner was not in (``projects.woken``) that did nothing (``busy_turn``) is one more idle
-    one; one that did something starts the run again; a turn the owner was in (his own, or a wake-up with his words or
-    message) starts every count again (``stepped_in``); one he stopped changes nothing."""
-    if projects.woken(job):
-        if owner_stopped(job):
-            return
-        wakes = wakes_of(record)
-        if busy_turn(record, key):
-            record["wakes"] = {**wakes, "idle": 0}
-        else:
-            record["wakes"] = {**wakes, "idle": wakes["idle"] + 1,
-                               "idle_recent": [t for t in wakes["idle_recent"] if now - t < HOUR][-projects.IDLE_WAKES_HOUR:] + [now]}
+    (``hold``). A wake-up the owner was in starts every counter again; one he stopped changes nothing. A failed wake-up
+    increments ``failed`` (unless an automatic retry is queued or pending) instead of counting as idle; a completed wake-up
+    resets ``failed`` and resets ``idle`` when it acted (``busy_turn``) or watched ongoing external progress (``waiting``)."""
+    if not projects.woken(job):
+        record["wakes"] = stepped_in(record)
         return
-    record["wakes"] = stepped_in(record)
+    if owner_stopped(job):
+        return
+    wakes = wakes_of(record)
+    status = str(job.get("status") or "")
+    if status not in SUCCESS_ENDS:
+        if job.get("auto_retry_state") in RETRY_AHEAD:
+            return
+        record["wakes"] = {**wakes, "failed": wakes["failed"] + 1}
+        return
+    if busy_turn(record, key) or waiting:
+        record["wakes"] = {**wakes, "idle": 0, "failed": 0}
+        return
+    record["wakes"] = {**wakes, "idle": wakes["idle"] + 1, "failed": 0,
+                       "idle_recent": [t for t in wakes["idle_recent"] if now - t < HOUR][-projects.IDLE_WAKES_HOUR:] + [now]}
 
 
 def record_tokens(record) -> int:
@@ -891,18 +930,20 @@ def pause_words(record, reason, now, idle=0) -> str:
     if reason == "tokens":
         limit = projects.token_limit()  # 0 once the budget is gone again: an older pause is still worded.
         return f"token 用到上限 {projects.count_words(limit)}" if limit else "token 用到上限"
-    if reason == "wakes":
+    if reason in projects.WAKE_REASONS:
         wakes = wakes_of(record)
-        if wakes["idle"] >= projects.IDLE_WAKES:
-            return f"负责人自己跑了 {wakes['idle']} 轮，都没派活、没提问，也没记进展"
-        idle_hour = within(wakes["idle_recent"], now)
-        if idle_hour >= projects.IDLE_WAKES_HOUR:
-            return f"负责人一小时里自己跑的 {idle_hour} 轮都没派活、没提问，也没记进展"
-        hour = within(wakes["recent"], now)
-        if hour < projects.MAX_WAKES_HOUR and within(wakes["day"], now, DAY) >= projects.MAX_WAKES_DAY:
-            return (f"负责人 24 小时里自己跑了 {within(wakes['day'], now, DAY)} 轮，到了每天 {projects.MAX_WAKES_DAY} 轮的上限；"
-                    "点“继续”就从头计数")
-        return f"负责人一小时里自己跑了 {hour} 轮"
+        if reason == "wake_failed" or (reason == "wakes" and wakes["failed"] >= projects.FAIL_WAKES):
+            return f"负责人连续 {wakes['failed']} 轮唤醒都失败了"
+        if reason == "wake_idle" or (reason == "wakes" and (
+                wakes["idle"] >= projects.IDLE_WAKES or within(wakes["idle_recent"], now) >= projects.IDLE_WAKES_HOUR)):
+            if wakes["idle"] >= projects.IDLE_WAKES:
+                return f"负责人连续 {wakes['idle']} 轮唤醒都在空转，没派活、没更新进度，也没有话题在推进"
+            idle_hour = within(wakes["idle_recent"], now)
+            return f"负责人最近 1 小时里有 {idle_hour} 轮唤醒都在空转，没有实质推进"
+        if reason == "wake_loop" or (reason == "wakes" and within(wakes["recent"], now, projects.LOOP_WINDOW) >= projects.LOOP_WAKES):
+            burst = within(wakes["recent"], now, projects.LOOP_WINDOW)
+            return f"负责人最近 {projects.LOOP_WINDOW // 60} 分钟里连续被唤醒 {burst} 轮，疑似陷入死循环"
+        return projects.REASON_WORDS.get(reason, "触发了唤醒保护")
     return f"{idle_words(idle)}没有进展"
 
 
@@ -1008,8 +1049,10 @@ def after_runner(log, state_dir, job) -> None:
         if found is not None and not (is_lead and not projects.is_lead_topic(state_dir, topic, chat)):
             ended = is_member and status in RECEIPT_ENDS
             whole = kept_reply(log, state_dir, found.id, topic, key, record) if ended else ""  # Whether or not it is the first look.
-            # A lead's turn counts for the wake-up guard once, as its tokens do (``idle_turn``, W2-C).
-            guard = (lambda data: idle_turn(data, key, record, time.time())) if is_lead else None
+            # Compute healthy check-and-wait outside the project record lock (no disk I/O under the lock).
+            waiting = (is_lead and projects.woken(record) and not owner_stopped(record) and status in SUCCESS_ENDS
+                       and watchful_wait(state_dir, projects.read_record(state_dir, found.id), key))
+            guard = (lambda data: idle_turn(data, key, record, time.time(), waiting=waiting)) if is_lead else None
             if ended and held:
                 guard = lambda data: hold_end(data, key, topic, time.time())  # noqa: E731
             first = count_tokens(state_dir, found.id, key, record_tokens(record), also=guard)
@@ -1316,7 +1359,7 @@ class ProjectLoop:
             self.runtime.log(f"project lead follow failed project={str(record.get('id'))[:8]}: {type(exc).__name__}")
 
     def pause(self, record, reason, now=None, idle=0) -> None:
-        """The project paused by a guard (``reason``: tokens, wakes, stalled). With COVEY_PROJECT_ASK=1 the same write keeps
+        """The project paused by a guard (``reason``: tokens, wake_idle, wake_loop, wake_failed, stalled). With COVEY_PROJECT_ASK=1 the same write keeps
         ``pause_ask`` for app/project/project_cards.py to put to the owner, and a ``tokens`` pause stops the member topics' tasks."""
         if self.behind():
             return
@@ -1520,8 +1563,7 @@ class ProjectLoop:
         def change(data):
             wakes = wakes_of(data)
             data["wakes"] = {**wakes, "count": wakes["count"] + 1, "streak": wakes["streak"] + 1, "last_at": now,
-                             "recent": [t for t in wakes["recent"] if now - t < HOUR][-projects.MAX_WAKES_HOUR:] + [now],
-                             "day": [t for t in wakes["day"] if now - t < DAY][-projects.MAX_WAKES_DAY:] + [now]}
+                             "recent": [t for t in wakes["recent"] if now - t < projects.LOOP_WINDOW][-projects.LOOP_WAKES:] + [now]}
             mine.append(data["wakes"]["count"])
         projects.update(self.env.state_dir, pid, change)
         message = projects.wake_id(pid, mine[0])

@@ -49,12 +49,13 @@ LEAD, MEMBER = "lead", "thread"  # topic.json project.role. A project topic is a
 LEAD_OWN = "lead_own"
 ROLES = (LEAD, MEMBER)
 
-# The wake-up guard (app/project/project_loop.py hold): not read here. A lead's wake-up turn that handed out nothing, asked nothing and
-# wrote no note (no ``acted`` row, no ``notes`` row of its own) is an idle one (W2-C): IDLE_WAKES of them in a row with no one
-# stepping in, or IDLE_WAKES_HOUR in the last hour, pause the project; a lead that works at every wake-up is not paused for
-# waking often, only by MAX_WAKES_HOUR wake-ups in an hour, whatever they did (the safety net).
+# The wake-up guard (app/project/project_loop.py hold): no fixed total cap for healthy progress. Only genuine
+# runaway loops, repeated failures, or repeated idle wake-ups with no external progress pause the project.
 IDLE_WAKES = 6
 IDLE_WAKES_HOUR = 12
+FAIL_WAKES = 6
+LOOP_WAKES = 12
+LOOP_WINDOW = 10 * 60
 # Projects active at the same time: a guard against a runaway, not a quota for the owner to manage. A new project at the
 # limit first folds the quietest one away (app/project/project_loop.py make_room); a folded or stopped one does not count.
 MAX_ACTIVE = 50
@@ -486,17 +487,22 @@ BUDGET_ENV = "COVEY_PROJECT_BUDGET"  # One project's token budget; none (no ``to
 # ``launch`` dropped it without a word; still read when BUDGET_ENV is unset (a Manager started with it in its own environment).
 TOKENS_ENV = "COVEY_PROJECT_TOKENS"
 WAKE_PREFIX = "lead-"  # A wake-up turn's message id is ``lead-<project id>-<n>`` (``wake_id``).
-MAX_WAKES_HOUR = 60  # Wake-ups in the last hour, whoever stepped in or not, idle or not.
-# Wake-ups in the last day (24 hours), however busy each was: with no token budget set (the default) the hourly one alone
-# would let a lead run some 1440 turns a day on its own. The owner's word starts it again, as it does the hourly one.
-MAX_WAKES_DAY = 120
 STALL_SECONDS = 30 * 60  # Idle this long: one reminder; as long again with nothing moving: the project is paused.
 # state_reason of a project a guard stopped, and what the owner's own turn may start again (a click on 停止专项 too).
-GUARD_REASONS = ("tokens", "wakes", "stalled")
+# ``wakes`` is kept so records paused by older releases stay halted, worded, and resumable.
+WAKE_REASONS = ("wake_idle", "wake_loop", "wake_failed", "wakes")
+GUARD_REASONS = ("tokens", *WAKE_REASONS, "stalled")
 OWNER_STOP = "主人停止"
 IDLE = "idle"  # state_reason of a project folded away for want of work (PAUSED + this; the owner's word or new work opens it again).
 RESUMABLE = (*GUARD_REASONS, OWNER_STOP, IDLE)
-REASON_WORDS = {"tokens": "token 用完了", "wakes": "自己跑的轮数到了上限", "stalled": "很久没有动静"}
+REASON_WORDS = {
+    "tokens": "token 用完了",
+    "wake_idle": "负责人连续空转",
+    "wake_loop": "疑似陷入唤醒死循环",
+    "wake_failed": "负责人连续失败",
+    "wakes": "触发了唤醒保护",
+    "stalled": "很久没有动静",
+}
 
 
 ASK_ENV = "COVEY_PROJECT_ASK"  # On unset: a project a guard paused sends the owner a card (继续 / 收尾 / 停); 0/off: it only shows 停住.

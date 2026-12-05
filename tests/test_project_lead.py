@@ -1615,6 +1615,40 @@ class RecordToolsTest(ToolsCase):
             projects.update(self.state, PID, lambda record: (clear(record), record.update(origin={"kind": kind})))
             self.assertEqual(project_tools.finish_gate(self.reload()), "")
 
+    def test_state_updating_lead_tools_record_acted_without_opening_finish_gate(self):
+        from covey.core import turn_source
+
+        projects.update(self.state, PID, lambda record: record.update(origin={"kind": "tidy", "proposal": "p"}))
+        # Read-only calls leave acted empty.
+        self.tool("project_style")
+        self.assertEqual(self.reload().get("acted") or [], [])
+        with mock.patch.dict(os.environ, {turn_source.SWITCH: "1"}):
+            self.tool("project_checklist")
+            self.assertEqual(self.reload().get("acted") or [], [])
+            self.tool("project_checklist", items=[{"criterion": "完成验收", "title": "完成验收"}])
+            self.assertTrue(project_loop.busy_turn(self.reload(), "lead-job"))
+            self.assertIn("checklist", self.reload()["acted"][-1]["whats"])
+        self.tool("project_goal", text="迁完账单库")
+        self.tool("project_style", detail="全")
+        projects.update(self.state, PID, lambda record: record.pop("acted", None))
+        remembered = self.tool("project_remember", kind="note", text="新库在二号机房")
+        self.assertEqual(self.reload()["acted"][-1]["whats"], ["memory"])
+        # Duplicate remember leaves acted untouched.
+        projects.update(self.state, PID, lambda record: record.pop("acted", None))
+        self.tool("project_remember", kind="note", text="新库在二号机房")
+        self.assertEqual(self.reload().get("acted") or [], [])
+        self.tool("project_memory_revise", op="update", id=remembered["data"]["id"], text="新库迁到三号机房")
+        self.assertEqual(self.reload()["acted"][-1]["whats"], ["memory"])
+        # Re-run checklist/goal/style in one turn to check all four kinds stay outside finish_gate.
+        with mock.patch.dict(os.environ, {turn_source.SWITCH: "1"}):
+            self.tool("project_checklist", items=[{"criterion": "补齐验收", "title": "补齐验收"}])
+        self.tool("project_goal", text="迁完账单库并验完")
+        self.tool("project_style", detail="简")
+        whats = set(self.reload()["acted"][-1]["whats"])
+        self.assertTrue({"checklist", "goal", "style", "memory"} <= whats)
+        # None of these count as handing out work for tidy projects' finish_gate.
+        self.assertIn("收进来的话题做完不等于专项完成", project_tools.finish_gate(self.reload()))
+
     def test_the_triage_tools_say_it_is_off_without_the_switch(self):
         for name, args in (("project_answer", {"thread": "T1", "answers": {}}), ("project_escalate", {"thread": "T1", "why": "x"})):
             answer = self.tool(name, **args)

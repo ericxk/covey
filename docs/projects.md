@@ -257,10 +257,10 @@
 
 ## 专项停住后问用户
 
-`COVEY_PROJECT_ASK` 开着时，护栏停住专项（`state_reason` 是 `tokens`、`wakes`、`stalled`，见[架构 · 专项](architecture.md#专项)），`ProjectLoop.pause` 在同一次写记录里加一份 `pause_ask`：`{reason, why, at, choice, halted, card}`。`ProjectCards` 看到它，在专项卡所在的位置发一张**停住卡**（`cards/project_card.py` 的 `ask_card`）：
+`COVEY_PROJECT_ASK` 开着时，护栏停住专项（`state_reason` 是 `tokens`、`wake_idle`、`wake_loop`、`wake_failed`、`stalled`，兼容旧记录 `wakes`，见[架构 · 专项](architecture.md#专项)），`ProjectLoop.pause` 在同一次写记录里加一份 `pause_ask`：`{reason, why, at, choice, halted, card}`。`ProjectCards` 看到它，在专项卡所在的位置发一张**停住卡**（`cards/project_card.py` 的 `ask_card`）：
 
 - 卡头专项名 + 红色“停住了”标签（护栏停的算停住了，见 [UI 规范](ui.md#3-状态词表)；橙色只给等你和可能卡住）。
-- `pa_why` 一句话写为什么停（`project_loop.pause_words`）：“token 用到上限 1000 万”（只在设了 `COVEY_PROJECT_BUDGET` 时有，默认没有 token 上限）、“负责人自己跑了 6 轮，都没派活、没提问，也没记进展”、“负责人一小时里自己跑的 12 轮都没派活、没提问，也没记进展”、“负责人一小时里自己跑了 60 轮”、“负责人 24 小时里自己跑了 120 轮，到了每天 120 轮的上限；点“继续”就从头计数”、“62 分钟没有进展”。
+- `pa_why` 一句话写为什么停（`project_loop.pause_words`）：“token 用到上限 1000 万”（只在设了 `COVEY_PROJECT_BUDGET` 时有，默认没有 token 上限）、“负责人连续 6 轮唤醒都在空转，没派活、没更新进度，也没有话题在推进”、“负责人最近 1 小时里有 12 轮唤醒都在空转，没有实质推进”、“负责人最近 10 分钟里连续被唤醒 12 轮，疑似陷入死循环”、“负责人连续 6 轮唤醒都失败了”、“62 分钟没有进展”。
 - `pa_note` 写在做的话题怎么样了；三个按钮 `pa_go` 继续、`pa_wrap` 收尾、`pa_stop` 停。
 
 **三个按钮**：`bridge_project_ask_continue`、`bridge_project_ask_finish`（`bot_only`：它们让负责人再跑一轮）、`bridge_project_ask_stop`（不是 `bot_only`，和停止专项一样），`handler` 都是 `controls.project_ask`。点击先在记录锁里记选择（只有专项还因这个原因停着、这张卡是当前这次停住的卡、还没选过才算数；否则回一句“选择已经做过了”“这是之前一次停住的卡”等，什么都不改），再做事：
@@ -271,9 +271,9 @@
 
 其余规则：
 
-- **在做的话题**：`tokens` 停住时同时请专项的话题里排队、在跑的任务停下（把卡上“停止”的点击转给任务进程），数记进 `pause_ask.halted`，卡上写“在做的 N 个话题已请它们停下”；`wakes` 停住不停它们，卡上写“不受影响”；`stalled` 本来就没有。
+- **在做的话题**：`tokens` 停住时同时请专项的话题里排队、在跑的任务停下（把卡上“停止”的点击转给任务进程），数记进 `pause_ask.halted`，卡上写“在做的 N 个话题已请它们停下”；唤醒保护（`wake_idle`、`wake_loop`、`wake_failed` 及旧 `wakes`）停住不停它们，卡上写“不受影响”；`stalled` 本来就没有。
 - **点了以后**：这张卡整卡写成一行（“你选了继续 / 收尾 / 停”），专项卡下一次刷新自然变成在做或停住。专项被别处处理了（你在负责人话题里直接说话、负责人收尾）而没点，这张卡缩成“已在别处处理”。每张卡的写入用它自己的 sequence（`pause_ask.card`）。
-- **试用**：设 `COVEY_PROJECT_BUDGET=<小数>` 一会儿就停住；`COVEY_PROJECT_STALL_SECONDS=60` 并保持 `COVEY_PROJECT_AUTOWAKE` 开着，一个有任务排队或有没读的回执、却没有动静的专项约两分钟后停住（没有要做的事、或只在等你回答的专项不会停滞）。唤醒次数的上限不能调。
+- **试用**：设 `COVEY_PROJECT_BUDGET=<小数>` 一会儿就停住；`COVEY_PROJECT_STALL_SECONDS=60` 并保持 `COVEY_PROJECT_AUTOWAKE` 开着，一个有任务排队或有没读的回执、却没有动静的专项约两分钟后停住（没有要做的事、或只在等你回答的专项不会停滞）。唤醒保护不设环境变量开关，全员默认一致。
 
 ## 负责人问用户与外发三通道
 
