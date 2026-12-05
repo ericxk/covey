@@ -323,13 +323,10 @@
   min-width: 46px;
 }
 
-/* 静默/已取消话题行（.dim）：去掉半透明压暗，改回中性灰底高对比（深浅色均 ≥ 8:1，与 a11y.css 对齐） */
+/* 静默/已取消话题行（.dim）：只保留完整不透明度（覆盖旧规则的半透明压暗），延续同色浅底彩字（--tc），不再洗成中性灰；深浅色 12 种身份色在默认底与悬停底对比度均 ≥ 5:1 */
 .cv.cv .a-side .a-tp.dim .a-tlogo .a-tbadge:not(.none),
 .cv.cv.light .a-side .a-tp.dim .a-tlogo .a-tbadge:not(.none) {
   opacity: 1;
-  background: var(--s3);
-  color: var(--t2);
-  border-color: var(--line);
 }
 
 /* 对话消息头、移动话题顶栏与大厅引用/胶囊：话题 T 号作为真实头像清晰可见（权重高于按需加载的 room.css / unify.css） */

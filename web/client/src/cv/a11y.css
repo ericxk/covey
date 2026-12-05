@@ -19,8 +19,8 @@
    别处的 T 号是实心深底白字（v3.css），不在这条里 */
 .cv.cv.light .a-side .a-tlogo .a-tbadge:not(.none){color:color-mix(in srgb,var(--tc) 72%,#000)}
 .cv.cv.light .a-side :is(.a-tp,.ss-row).on .a-tlogo .a-tbadge:not(.none){color:#fff}
-/* 侧栏里变淡的行（.dim）：T 号原来整块半透明（2.4–3.3:1），改成中性灰底、次一档的字，淡下去但读得清 */
-.cv.cv .a-side .a-tp.dim .a-tlogo .a-tbadge:not(.none){opacity:1;background:var(--s3);color:var(--t2)}
+/* 侧栏里变淡的行（.dim）：T 号保留话题身份色（--tc），只取消旧规则的半透明压暗，避免对比度跌破 4.5:1 */
+.cv.cv .a-side .a-tp.dim .a-tlogo .a-tbadge:not(.none){opacity:1}
 
 /* 记忆的“规矩”标签：浅色里靛字配靛色浅底 4.36:1，字压深一档 */
 .cv.light .mc-rtag.rule{color:color-mix(in srgb,var(--a1) 82%,#000)}

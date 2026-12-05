@@ -1028,3 +1028,70 @@ test('方案 A 置顶管家海量散话题治理、管家工作标签与快捷�
   assert.match(readCv('ProjectPage.tsx'), /data-testid="project-new-topic-btn"/u);
   assert.match(readCv('TopicsPage.tsx'), /scope === 'butler'/u);
 });
+
+test('侧栏静默/已取消子话题（.dim）初次加载即保留话题身份色（--tc），深浅主题均不洗成中性灰且满足对比度', async () => {
+  const { default: postcss } = await import('postcss');
+  const { TOPIC_COLORS, topicColor } = await import('../client/src/cv/look.gen.ts');
+
+  const collectDimBadgeDecls = (file) => {
+    const out = [];
+    postcss.parse(readCv(file)).walkRules((r) => {
+      const sels = r.selector.split(',').map((s) => s.trim());
+      if (!sels.some((s) => /\.a-tp\.dim\b/u.test(s) && /\.a-tbadge:not\(\.none\)/u.test(s))) return;
+      const decls = {};
+      r.each((d) => {
+        if (d.type === 'decl') decls[d.prop] = d.value.trim();
+      });
+      out.push({ sels, decls });
+    });
+    return out;
+  };
+
+  for (const file of ['a11y.css', 'scheme1.css']) {
+    const rules = collectDimBadgeDecls(file);
+    assert.ok(rules.length > 0, `${file} 应保留 .a-tp.dim T 号胶囊不透明度兜底规则`);
+    for (const { decls } of rules) {
+      assert.equal(decls.opacity, '1', `${file} 的 .a-tp.dim T 号胶囊必须保持 opacity: 1`);
+      assert.equal(decls.background, undefined, `${file} 不得把 .a-tp.dim T 号胶囊洗成中性灰底`);
+      assert.equal(decls.color, undefined, `${file} 不得把 .a-tp.dim T 号胶囊文字覆盖为中性灰`);
+      assert.equal(decls['border-color'], undefined, `${file} 不得把 .a-tp.dim T 号胶囊边框覆盖为中性灰`);
+    }
+  }
+
+  // 确认 scheme1.css 同时覆盖深色与浅色 .a-tp.dim 兜底，且默认侧栏与选中态配色规则仍在
+  const s1 = readCv('scheme1.css');
+  assert.match(s1, /\.cv\.cv \.a-side \.a-tp\.dim \.a-tlogo \.a-tbadge:not\(\.none\)/u);
+  assert.match(s1, /\.cv\.cv\.light \.a-side \.a-tp\.dim \.a-tlogo \.a-tbadge:not\(\.none\)/u);
+  assert.match(s1, /\.cv\.cv :is\([\s\S]*?\.a-side \.a-tlogo[\s\S]*?\) \.a-tbadge:not\(\.none\) \{\s*background: color-mix\(in srgb, var\(--tc, var\(--a1\)\) 26%, transparent\);/u);
+  assert.match(s1, /\.cv\.cv\.light :is\([\s\S]*?\.a-side \.a-tlogo[\s\S]*?\) \.a-tbadge:not\(\.none\) \{\s*background: color-mix\(in srgb, var\(--tc, var\(--a1\)\) 14%, transparent\);/u);
+  assert.match(s1, /\.cv\.cv \.a-side :is\(\.a-tp\.on, \.ss-row\.on\) \.a-tlogo \.a-tbadge:not\(\.none\)/u);
+
+  // 校验 12 种身份色在深色/浅色侧栏底色与悬停底色下均满足 WCAG AA（≥ 4.5:1）
+  const hex2rgb = (h) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16));
+  const mix = (c1, pct, c2) => c1.map((v, i) => v * (pct / 100) + c2[i] * (1 - pct / 100));
+  const lum = (rgb) => {
+    const ch = (v) => {
+      const n = v / 255;
+      return n <= 0.03928 ? n / 12.92 : ((n + 0.055) / 1.055) ** 2.4;
+    };
+    return 0.2126 * ch(rgb[0]) + 0.7152 * ch(rgb[1]) + 0.0722 * ch(rgb[2]);
+  };
+  const ratio = (a, b) => {
+    const [la, lb] = [lum(a), lum(b)];
+    return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05);
+  };
+  for (const tcHex of TOPIC_COLORS) {
+    const tc = hex2rgb(tcHex);
+    for (const baseHex of ['#0e1013', '#22262e']) {
+      const bg = mix(tc, 26, hex2rgb(baseHex));
+      const fg = mix(tc, 52, [255, 255, 255]);
+      assert.ok(ratio(fg, bg) >= 4.5, `深色模式 ${tcHex} 在 ${baseHex} 上对比度不足 4.5:1`);
+    }
+    for (const baseHex of ['#f5f6f8', '#eceef2']) {
+      const bg = mix(tc, 14, hex2rgb(baseHex));
+      const fg = mix(tc, 76, [0, 0, 0]);
+      assert.ok(ratio(fg, bg) >= 4.5, `浅色模式 ${tcHex} 在 ${baseHex} 上对比度不足 4.5:1`);
+    }
+  }
+  assert.ok(topicColor(1314), '带编号话题应直接按编号产出确定性颜色');
+});
