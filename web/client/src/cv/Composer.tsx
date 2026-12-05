@@ -58,12 +58,12 @@ export function useSay(topicKey: string): (text: string, baseSeq: number, files?
       ...(delivery === 'queue' ? { delivery: 'queue' } : {}),
       ...(target ? { target_job_id: target } : {}),
     };
-    // 先发请求、下一个任务再画“发送中”的气泡（T1081，同停止按钮）：气泡区单独订阅（Conversation 的 PendingList），不带整段对话重画
+    // 先发请求、下一个任务再画“发送中”的气泡（气泡区单独订阅 PendingList，不带整段对话重画）
     send.mutate(
       { op_id: id, kind: 'say', topic_key: topicKey, payload: { ...payload } },
       { onSuccess: () => patchPending(topicKey, id, { phase: 'sent' }), onError: (e: Error) => patchPending(topicKey, id, { phase: 'failed', error: errorText(e) }) },
     );
-    afterSend(() => addPending(topicKey, { id, text: value, at, baseSeq, phase: 'sending', ...(delivery === 'queue' ? { delivery: 'queue' } : {}), ...(shown.length ? { files: shown } : {}) }));
+    afterSend(() => addPending(topicKey, { id, text: value, at, baseSeq, phase: 'sending', ...(delivery === 'queue' ? { delivery: 'queue' } : {}), ...(shown.length ? { files: shown } : {}) }, topicKey, false, target || undefined));
   };
 }
 
@@ -128,8 +128,10 @@ export const Composer: React.FC<{
   placeholder: string;
   hint?: React.ReactNode;
   onStop?: () => void;
-  /** 停止已经发出、话题还没停下：停止钮禁用，写“正在停…”（T765 F2） */
+  /** 停止已经发出、话题还没停下：停止钮禁用，写“正在停…”或“等 Covey 确认” */
   stopping?: boolean;
+  stopLabel?: string;
+  stopTitle?: string;
   extra?: React.ReactNode;
   config?: React.ReactNode;
   value?: string;
@@ -158,7 +160,7 @@ export const Composer: React.FC<{
   autoQueue?: boolean;
   /** 当前话题正在运行的任务号：发送补充时带上，任务已结束则由后端拦截不误并入下一轮 */
   targetJobId?: string;
-}> = ({ topicKey, maxSeq, placeholder: givenPlaceholder, hint: givenHint, onStop, stopping = false, extra, config, value, onValue, onSubmit, canSubmit: givenCan, canSubmitFor, wordsFor, sendLabel: baseLabel = '发送', inputRef, launch, route, launchOnly = false, queueSend = false, queueDelivery = false, queueAction = false, autoQueue = false, targetJobId }) => {
+}> = ({ topicKey, maxSeq, placeholder: givenPlaceholder, hint: givenHint, onStop, stopping = false, stopLabel, stopTitle, extra, config, value, onValue, onSubmit, canSubmit: givenCan, canSubmitFor, wordsFor, sendLabel: baseLabel = '发送', inputRef, launch, route, launchOnly = false, queueSend = false, queueDelivery = false, queueAction = false, autoQueue = false, targetJobId }) => {
   // 草稿在 lib/composerStore.ts，按话题订阅：打字只有输入框自己（和读它的问题面板）重画
   const draft: string = useDraft(topicKey);
   const text: string = value ?? draft;
@@ -551,8 +553,8 @@ export const Composer: React.FC<{
             </div>
             <div className="cp-right">
               {onStop ? (
-                <button type="button" className="stopb" onClick={onStop} disabled={stopping} aria-label={stopping ? '正在停' : '停止'}>
-                  <Square /> {stopping ? STOPPING_WORD : '停止'}
+                <button type="button" className="stopb" onClick={onStop} disabled={stopping} aria-label={stopping ? (stopLabel || '正在停') : '停止'} title={stopping && stopTitle ? stopTitle : undefined}>
+                  <Square /> {stopping ? (stopLabel || STOPPING_WORD) : '停止'}
                 </button>
               ) : null}
               {showQueueBtn ? (
@@ -589,8 +591,8 @@ export const Composer: React.FC<{
           <div className="cp-right">
             {tools}
             {onStop ? (
-              <button type="button" className="stopb" onClick={onStop} disabled={stopping} aria-label={stopping ? '正在停' : undefined}>
-                <Square /> {stopping ? STOPPING_WORD : '停止'}
+              <button type="button" className="stopb" onClick={onStop} disabled={stopping} aria-label={stopping ? (stopLabel || '正在停') : undefined} title={stopping && stopTitle ? stopTitle : undefined}>
+                <Square /> {stopping ? (stopLabel || STOPPING_WORD) : '停止'}
               </button>
             ) : null}
             {showQueueBtn ? (

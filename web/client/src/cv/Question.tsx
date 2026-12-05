@@ -4,10 +4,11 @@ import { toast } from 'sonner';
 import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
 import type { OutboxView, QuestionItem, QuestionOption, QuestionView } from '@shared/api.interface';
 import { newOpId } from '@client/src/hooks/use-workbench';
-import { useSendOutbox, useTrackedOp } from './sendOp';
+import { isOverlayPhase, type PendingOp } from '@client/src/data/pendingOps';
+import { useSendOutbox, useTopicOverlayOps, useTrackedOp } from './sendOp';
 import { errorText, shortWhen } from './format';
 import { BREAK_KEY, SEND_KEY } from './composerText';
-import { opWords } from './opWords';
+import { AWAITING_CONFIRM_WORD, opWords } from './opWords';
 import { answerAct, priorAnswer } from './opTrack';
 import { afterSend } from '@client/src/lib/idle';
 import { isRecommended, withoutRecommended } from './recommended';
@@ -118,6 +119,8 @@ export interface QuestionForm {
   failedMsg: string;
   /** 没办成是因为请求本身没发出去（网络、校验），不是 Covey 说不行 */
   unsent: boolean;
+  /** 等待回执超时后进入“等 Covey 确认”，保持锁定不静默回滚 */
+  awaitingConfirm: boolean;
   locked: boolean;
   pending: boolean;
   /** 几道题没答完就按了 Enter：面板上标出没答的题 */
@@ -133,22 +136,49 @@ export function useQuestionForm(topicKey: string, question: QuestionView | null,
   // 换了一张题：选过的、写过的都清掉
   const cur = state.token === token ? state : { token, choices: {}, nudged: false };
   const ans = useAnswer(topicKey);
+  const topicOps: readonly PendingOp[] = useTopicOverlayOps(topicKey);
   const [askedFor, setAskedFor] = useState<string>('');
   const own: boolean = askedFor === token;
-  // 不是这里刚发的：刷新、换页面回来或另一个窗口之前交过、新状态还没推来的（T837），照发件行锁住、写同一行字
+  // 刷新或切换回来时，从统一 pendingOps 薄层读取这张题尚未收敛的答题/不处理/撤销操作
+  const pendingOp: PendingOp | undefined = (() => {
+    if (!token) return undefined;
+    let latest: PendingOp | undefined;
+    for (const op of topicOps) {
+      if (op.intent.type === 'answer' && op.intent.token === token && isOverlayPhase(op.phase)) {
+        if (question?.state === 'open' && op.intent.act === 'restore') continue;
+        if (!latest || op.createdAt >= latest.createdAt) latest = op;
+      }
+    }
+    return latest;
+  })();
+  // 不是这里刚发的：刷新、换页面回来或另一个窗口之前交过、新状态还没推来的，照发件行或 pendingOps 锁住、写同一行字
   const prior: OutboxView | null = !own && token ? priorAnswer(ops, token) : null;
-  const opId: string = own ? ans.opId : prior?.op_id ?? '';
+  const opId: string = own ? ans.opId : pendingOp?.opId ?? prior?.op_id ?? '';
   const row: OutboxView | undefined = opId ? ops.find((o: OutboxView) => o.op_id === opId) : undefined;
   // 跟踪器问到的回执比话题的发件行早到（发件行要等下一次取话题）：两边谁先到听谁的
   const tr = useTrackedOp(opId || undefined);
   const got: string = row && row.state !== 'new' ? row.state : tr?.phase === 'done' || tr?.phase === 'failed' ? tr.phase : '';
-  const unsent: boolean = own && !!opId && !!ans.error;
-  const failedMsg: string = unsent ? ans.error : got === 'failed' ? (row && row.state === 'failed' ? row.message : tr?.message) || '' : '';
-  const phase: QuestionForm['phase'] = !opId ? 'idle' : unsent || got === 'failed' ? 'failed' : got === 'done' ? 'done' : !own || ans.posted ? 'sent' : 'sending';
-  // 动作发出后锁住，等页面更新；等满了没回音（timeout）放开，再点一次 Covey 会说定过没有
-  const closing: boolean = own || !!prior;
-  const gaveUp: boolean = tr?.phase === 'timeout';
-  const locked: boolean = (closing && !gaveUp && (phase === 'sending' || phase === 'sent' || phase === 'done')) || (ans.pending && askedFor === token);
+  const unsent: boolean = (own && !!opId && !!ans.error) || (!own && pendingOp?.phase === 'unsent');
+  const failedMsg: string = unsent
+    ? (own ? ans.error : pendingOp?.error || '')
+    : got === 'failed'
+      ? (row && row.state === 'failed' ? row.message : tr?.message) || ''
+      : '';
+  const awaitingConfirm: boolean = !unsent && !got && (tr?.awaitingConfirm === true || tr?.phase === 'timeout' || pendingOp?.phase === 'awaiting_confirm');
+  const phase: QuestionForm['phase'] = !opId
+    ? 'idle'
+    : unsent || got === 'failed'
+      ? 'failed'
+      : got === 'done'
+        ? 'done'
+        : own
+          ? (ans.posted ? 'sent' : 'sending')
+          : pendingOp?.phase === 'sending'
+            ? 'sending'
+            : 'sent';
+  // 动作发出后锁住直到服务端状态收敛或明确拒绝；等满没回音（timeout）保持锁定并温和展示“等 Covey 确认”，不静默回滚闪跳
+  const closing: boolean = own || !!prior || (!!pendingOp && pendingOp.intent.type === 'answer' && pendingOp.intent.act !== 'restore');
+  const locked: boolean = (closing && (phase === 'sending' || phase === 'sent' || phase === 'done')) || (ans.pending && askedFor === token);
   const items: QuestionItem[] = question?.questions ?? [];
   const single: boolean = items.length === 1;
   const choice = (q: QuestionItem): Choice => cur.choices[q.id] ?? NONE;
@@ -242,10 +272,11 @@ export function useQuestionForm(topicKey: string, question: QuestionView | null,
       ans.stop();
       afterSend(() => setAskedFor(token));
     },
-    act: own ? ans.act : prior ? answerAct(prior) : '',
+    act: own ? ans.act : pendingOp?.intent.type === 'answer' ? pendingOp.intent.act : prior ? answerAct(prior) : '',
     phase,
     failedMsg,
     unsent,
+    awaitingConfirm,
     locked,
     pending: ans.pending,
     nudged: cur.nudged,
@@ -463,10 +494,11 @@ export const QuestionPanel: React.FC<{ form: QuestionForm; text: string; onWrite
   );
 };
 
-/** 动作发出后的一行（说法同 opWords，P1-C2）：没办成的原因、已发出等 Covey、已执行 */
+/** 动作发出后的一行：没办成的原因、已发出等 Covey、超时等 Covey 确认、已执行 */
 const PhaseLine: React.FC<{ form: QuestionForm }> = ({ form }) => {
   if (form.phase === 'failed') return <div role="alert" style={{ color: 'var(--fail)', fontSize: 12, marginTop: 6 }}>{opWords(form.unsent ? 'unsent' : 'failed', form.failedMsg)}，可以再试一次</div>;
   if (form.phase === 'sending') return <div role="status" className="t3" style={{ fontSize: 12, marginTop: 6 }}>{opWords('sending')}</div>;
+  if (form.phase === 'sent' && form.awaitingConfirm) return <div role="status" className="t3" title={opWords('timeout')} style={{ fontSize: 12, marginTop: 6 }}>{AWAITING_CONFIRM_WORD}</div>;
   if (form.phase === 'sent') return <div role="status" className="t3" style={{ fontSize: 12, marginTop: 6 }}>{opWords('waiting')}</div>;
   if (form.phase !== 'done') return null;
   const words: string = form.act === 'aside' ? '已暂不处理，等待刷新' : form.act === 'restore' ? '已撤销，等待刷新'

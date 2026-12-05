@@ -223,17 +223,18 @@ test('改回：缓存里还是放进去的那个对象才换回；增量期间�
   assert.equal(K.undoOptimistic(undefined, got.mark), null);
 });
 
-test('什么时候改回：没办成要；等满了没回音要；组件卸了才停问的不算；办成了不改回', () => {
+test('什么时候改回：只有服务端明确拒绝（failed）才回滚；等满没回音（timeout）转为等 Covey 确认不静默回滚；办成了不改回', () => {
   assert.equal(K.shouldUndo('failed', false), true);
-  assert.equal(K.shouldUndo('timeout', false), true);
+  assert.equal(K.shouldUndo('timeout', false), false);
   assert.equal(K.shouldUndo('timeout', true), false);
   assert.equal(K.shouldUndo('done', false), false);
 });
 
-test('发件跟踪接上乐观更新：trackOp 先放、回执后按 shouldUndo 改回；seen 走 sendQuiet（看板、话题页都换了）', () => {
+test('发件跟踪接上统一 pendingOps：trackOp 登记意图、失败按 shouldUndo 撤回、超时转 awaiting_confirm；seen 走 sendQuiet', () => {
   const so = read('cv/sendOp.ts');
-  assert.match(so, /const mark: Optimistic \| null = putOptimistic\(qc, body\);/u);
-  assert.match(so, /if \(mark && shouldUndo\(r\.phase, !!o\.gone\?\.\(\)\)\) \{\s*dropOptimistic\(qc, mark\);/u);
+  assert.match(so, /registerPendingOp\(qc, body, 'waiting'\)/u);
+  assert.match(so, /if \(shouldUndo\(r\.phase, !!o\.gone\?\.\(\)\)\)/u);
+  assert.match(so, /phase: 'awaiting_confirm'/u);
   assert.match(so, /export function sendQuiet\(qc: QueryClient, body: OutboxRequest\): void/u);
   for (const f of ['cv/Board.tsx', 'cv/Conversation.tsx']) {
     const src = read(f);
@@ -340,5 +341,5 @@ test('写操作改到专项（T1089 回归 B）：操作带的 project_key、记
 
 test('sendOp：办成了才按 projectsTouched 失效专项详情，只重取开着的（refetchType active）', () => {
   const src = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '../client/src/cv/sendOp.ts'), 'utf8');
-  assert.match(src, /if \(r\.phase === 'done'\) \{\n {4}for \(const k of projectsTouched\(body, r\.patchedItems\)\) void qc\.invalidateQueries\(\{ queryKey: k === ANY_PROJECT \? \['project'\] : projectKey\(k\), refetchType: 'active' \}, no\);/u);
+  assert.match(src, /if \(r\.phase === 'done'\) \{\n\s+for \(const k of projectsTouched\(body, r\.patchedItems\)\) void qc\.invalidateQueries\(\{ queryKey: k === ANY_PROJECT \? \['project'\] : projectKey\(k\), refetchType: 'active' \}, no\);/u);
 });

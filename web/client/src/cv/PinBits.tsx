@@ -1,24 +1,26 @@
-/** 置顶（v59）的按钮和发操作：侧栏话题行悬停露出的图钉、话题页页头的图钉都走这里（topicPins.ts 是纯函数）。
- *  点了先记下“点的结果”（PinIntent），侧栏和页头按它马上画，不等发件、回执和同步，也不管侧栏正被鼠标冻住（sideHold.ts）；
- *  再发 topic_pin：没办成就去掉记下的、退回原样并说原因。钉上给一句“在侧栏最上面的「置顶」里”（从下面的列表钉的时候置顶区常在视野外）；
- *  取消置顶给 5 秒「撤销」，撤销带回原来的置顶时间，回到原来的位置。
- *  网页按设置的 ops 里有没有 topic_pin 决定画不画（旧 Bridge 没有这个操作）。 */
-import React, { useSyncExternalStore } from 'react';
+/** 置顶的按钮和发操作：侧栏话题行悬停露出的图钉、话题页页头的图钉都走这里（topicPins.ts 是纯函数）。
+ *  点了通过 sendOp 先写入统一 pendingOps 薄层，侧栏和页头在视图读取前即时叠加，不管侧栏正被鼠标冻住；
+ *  仅在请求未发出或 Covey 明确拒绝时回滚并说明原因；超时进入“等 Covey 确认”，不闪回原样。
+ *  取消置顶给 5 秒「撤销」，撤销带回原来的置顶时间，回到原来的位置。 */
+import React from 'react';
 import { useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { Pin } from 'lucide-react';
 import { toast } from 'sonner';
 import type { SnapshotResponse, SnapshotTopic } from '@shared/api.interface';
 import { SNAPSHOT_KEY, newOpId, useSettings } from '@client/src/hooks/use-workbench';
-import { sendOp } from './sendOp';
+import { isOverlayPhase, overlaySnapshot, pendingOps, type PendingOp } from '@client/src/data/pendingOps';
+import { INTENT_MS, PIN_LIMIT, isPinned, pinnedTopics } from '@client/src/data/topicPins';
+import { AWAITING_CONFIRM_WORD } from './opWords';
+import { sendOp, useTopicOverlayOps } from './sendOp';
 import { holdStill } from './flip';
 import { canDo } from './webOps';
-import { INTENT_MS, PIN_LIMIT, isPinned, pinnedTopics, withPinIntents, type PinIntent } from '@client/src/data/topicPins';
 
 const UNDO_MS = 5000;
-const STILL_MS = 1500;  // 点了以后这么久里侧栏的挪动不滑动（flip.ts holdStill）：先按点的画，回执、同步随后到，位置不变
+const STILL_MS = 1500; // 点了以后这么久里侧栏的挪动不滑动（flip.ts holdStill）：先按点的画，回执、同步随后到，位置不变
+const PINNED_MS = 3000;
+const FULL = `最多置顶 ${PIN_LIMIT} 个话题，先取消一个`;
 
-/** 点的那一行留在鼠标底下：量下它在屏幕上的位置，等置顶区多一行或少一行画好以后（下一帧画之前），侧栏按它挪了多少滚回去。
- *  侧栏已经往下滚过时浏览器自己会补（滚动锚定），量到的差是 0，什么也不做；在最上面时浏览器不补，靠这里（T1173） */
+/** 点的那一行留在鼠标底下：量下它在屏幕上的位置，等置顶区多一行或少一行画好以后（下一帧画之前），侧栏按它挪了多少滚回去。 */
 function keepInPlace(row: Element | null): () => void {
   const box: HTMLElement | null = row ? (row.closest('.side-scroll') as HTMLElement | null) : null;
   if (!row || !box) return () => undefined;
@@ -31,51 +33,43 @@ function keepInPlace(row: Element | null): () => void {
     });
   };
 }
-const PINNED_MS = 3000;
-const FULL = `最多置顶 ${PIN_LIMIT} 个话题，先取消一个`;
 
-let intents: ReadonlyMap<string, PinIntent> = new Map();
-const listeners = new Set<() => void>();
-function putIntent(key: string, v: PinIntent | null): void {
-  const next = new Map(intents);
-  if (v) next.set(key, v);
-  else next.delete(key);
-  intents = next;
-  listeners.forEach((l: () => void) => l());
-}
-
-/** 还作数的点击（侧栏、页头叠到快照上画） */
-export const usePinIntents = (): ReadonlyMap<string, PinIntent> =>
-  useSyncExternalStore(
-    (cb: () => void) => {
-      listeners.add(cb);
-      return () => listeners.delete(cb);
-    },
-    () => intents,
-  );
-
-/** 这个部署能不能置顶：Bridge 认 topic_pin（v59） */
+/** 这个部署能不能置顶：Bridge 认 topic_pin */
 export function useCanPin(): boolean {
   const ops: readonly string[] | undefined = useSettings().data?.data?.ops;
   return canDo(ops, 'topic_pin');
 }
 
-/** 话题现在算不算置顶：先看还作数的点击，再看快照 */
-export function pinnedNow(t: SnapshotTopic, now: ReadonlyMap<string, PinIntent> = intents): boolean {
-  return isPinned(withPinIntents([t], now, Date.now())[0]);
+function latestPinOp(ops: readonly PendingOp[]): PendingOp | undefined {
+  let latest: PendingOp | undefined;
+  for (const op of ops) {
+    if (op.intent.type === 'topic_pin' && isOverlayPhase(op.phase)) {
+      if (!latest || op.createdAt >= latest.createdAt) latest = op;
+    }
+  }
+  return latest;
+}
+
+/** 话题现在算不算置顶：先看统一 pendingOps 中生效的置顶意图，再看快照 */
+export function pinnedNow(t: SnapshotTopic, ops: readonly PendingOp[] = pendingOps.topicOverlayOps(t.key)): boolean {
+  const op: PendingOp | undefined = latestPinOp(ops);
+  if (op && op.intent.type === 'topic_pin') return op.intent.pinned;
+  return isPinned(t);
 }
 
 function pinOp(qc: QueryClient, t: SnapshotTopic, pinned: boolean, at?: number, row: Element | null = null): void {
   const cached: SnapshotResponse | undefined = qc.getQueryData<SnapshotResponse>(SNAPSHOT_KEY);
-  if (pinned && cached && pinnedTopics(withPinIntents(cached.topics, intents, Date.now())).length >= PIN_LIMIT) {
+  const effectiveSnap: SnapshotResponse | undefined = overlaySnapshot(cached, pendingOps.snapshotOps());
+  if (pinned && effectiveSnap && pinnedTopics(effectiveSnap.topics).length >= PIN_LIMIT) {
     toast.error(FULL);
     return;
   }
-  const was: number | undefined = withPinIntents([t], intents, Date.now())[0].pinned_at;
-  const mark: PinIntent = { pinned, at: at ?? Date.now() / 1000, t: Date.now() };
+  const curTopic: SnapshotTopic = effectiveSnap?.topics.find((x: SnapshotTopic) => x.key === t.key) ?? t;
+  const was: number | undefined = curTopic.pinned_at;
   holdStill(STILL_MS);
   const keep = keepInPlace(row);
-  putIntent(t.key, mark);
+  const payload: Record<string, unknown> = pinned ? (at === undefined ? { pinned } : { pinned, at }) : { pinned };
+  const promise = sendOp({ op_id: newOpId(), kind: 'topic_pin', topic_key: t.key, payload }, qc, undefined, undefined, INTENT_MS);
   keep();
   const name: string = `${t.number ? `T${t.number} ` : ''}${t.title}`;
   if (!pinned && typeof was === 'number') {
@@ -83,11 +77,9 @@ function pinOp(qc: QueryClient, t: SnapshotTopic, pinned: boolean, at?: number, 
   } else if (pinned && at === undefined) {
     toast.success(`已置顶：${name}`, { description: '在侧栏最上面的「置顶」里', duration: PINNED_MS });
   }
-  const payload: Record<string, unknown> = pinned ? (at === undefined ? { pinned } : { pinned, at }) : { pinned };
-  void sendOp({ op_id: newOpId(), kind: 'topic_pin', topic_key: t.key, payload }, qc, undefined, undefined, INTENT_MS).then((r) => {
+  void promise.then((r) => {
     if (r.phase === 'done') return;
-    if (intents.get(t.key) === mark) putIntent(t.key, null);
-    if (r.phase === 'timeout') toast.message('置顶还在发件箱里，Covey 收到后会改');
+    if (r.phase === 'timeout') toast.message(`${AWAITING_CONFIRM_WORD}：置顶留在发件箱里，Covey 收到后会生效`);
     else toast.error(r.message || (pinned ? '没置顶成' : '没取消成'));
   });
 }
@@ -98,12 +90,11 @@ export function usePinTopic(): (t: SnapshotTopic, pinned: boolean, row?: Element
   return (t: SnapshotTopic, pinned: boolean, row: Element | null = null) => pinOp(qc, t, pinned, undefined, row);
 }
 
-/** 图钉按钮（开关）：已置顶是强调色的实心图钉，没置顶是空心的；不用划掉的图钉（T1173 用户反馈：钉上以后行尾露出划掉的图钉，
- *  看着像“没钉”，看不出哪些钉了）。label：页头那种带字的，写“已置顶”或“置顶”。className 给位置（侧栏行尾 a-pinb、页头 btn sm） */
+/** 图钉按钮（开关）：已置顶是强调色的实心图钉，没置顶是空心的 */
 export const PinButton: React.FC<{ t: SnapshotTopic; className?: string; label?: boolean }> = ({ t, className, label }) => {
-  usePinIntents();
+  const ops: readonly PendingOp[] = useTopicOverlayOps(t.key);
   const pin = usePinTopic();
-  const on: boolean = pinnedNow(t);
+  const on: boolean = pinnedNow(t, ops);
   return (
     <button
       type="button"

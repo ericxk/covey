@@ -10,8 +10,7 @@ import {
 } from '@client/src/data/snapshotMerge';
 import { setSyncedAt } from '@client/src/lib/syncMeta';
 import { syncTopicIndex } from '@client/src/lib/topicIndex';
-import { seenIntentsNow } from '@client/src/lib/conv-store';
-import { withSeenIntents } from '@client/src/data/topicSeen';
+import { overlaySnapshot, pendingOps, type PendingOp } from '@client/src/data/pendingOps';
 import { usePaneActive } from '@client/src/lib/keepAlive';
 import { isCompactSnap, markCompactSnap, subscribeCompactSnap } from '@client/src/lib/compactSnap';
 import { KEEP_MS, SNAPSHOT_KEY, quietWhenHidden, ROOM_KEY, projectKey } from './query-shared';
@@ -142,8 +141,8 @@ export async function fetchSnapshotMerged(qc: QueryClient, intent: Intent = 'pol
   // 只失效 active 的：没开着专项页时一个请求也不发，静置流量不变
   if (isCompactSnap()) for (const k of changedProjects(prev, res)) void qc.invalidateQueries({ queryKey: projectKey(k), refetchType: 'active' }, no);
   const { cursor: _cursor, ...data } = out;
-  const topics: SnapshotTopic[] = withSeenIntents(data.topics, seenIntentsNow(), Date.now()) as SnapshotTopic[];
-  if (topics !== data.topics) data.topics = topics;
+  // 先用原始服务端快照驱动 pendingOps 收敛，再更新编号索引；视图叠加留到 useSnapshot 读取前执行
+  pendingOps.reconcileSnapshot(data);
   syncTopicIndex(data.topics);
   return { ...data, synced_at: null };
 }
@@ -223,21 +222,28 @@ function watchPage(qc: QueryClient): () => void {
 
 const anyRunning = (data: SnapshotResponse | undefined): boolean => (data?.topics ?? []).some((t: SnapshotTopic) => t.state === '在做' || t.tone === 'running');
 
+/** 订阅会影响快照视图的生效中乐观意图（不含 say 气泡，发消息不引起侧栏/看板重绘） */
+export const useSnapshotOps = (): readonly PendingOp[] =>
+  useSyncExternalStore(pendingOps.subscribeSnapshot, pendingOps.snapshotOps, pendingOps.snapshotOps);
+
 export const useSnapshot = () => {
   const qc: QueryClient = useQueryClient();
   const live: boolean = usePaneActive();
+  const snapOps: readonly PendingOp[] = useSnapshotOps();
   useEffect(() => watchPage(qc), [qc]);
-  return useQuery<SnapshotResponse>({
+  const res = useQuery<SnapshotResponse>({
     queryKey: SNAPSHOT_KEY,
     queryFn: () => fetchSnapshotMerged(qc),
     ...quietWhenHidden(live),
     refetchInterval: (q): number => pagePollMs(calib, page, Date.now() - touchedAt, anyRunning(q.state.data)),
     staleTime: 500,
     gcTime: KEEP_MS,
-    // 首屏本地快照（T992，data/snapCache.ts）：冷启动先用上一次存下的画出来；更新时刻是存下的那一刻，已经过了 staleTime，所以马上照常取整份
+    // 首屏本地快照（data/snapCache.ts）：冷启动先用上一次存下的画出来；更新时刻是存下的那一刻，已经过了 staleTime，所以马上照常取整份
     initialData: (): SnapshotResponse | undefined => bootEntry()?.snapshot,
     initialDataUpdatedAt: (): number | undefined => bootEntry()?.at,
   });
+  const data: SnapshotResponse | undefined = useMemo(() => overlaySnapshot(res.data, snapOps), [res.data, snapOps]);
+  return useMemo(() => (data === res.data ? res : { ...res, data }), [res, data]);
 };
 
 /** 编号 → 话题（正文里 T12 链到它）。Markdown 不再用它（读 lib/topicIndex.ts 的小表），留给几处要整条话题的 */

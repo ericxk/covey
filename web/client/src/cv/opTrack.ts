@@ -9,6 +9,7 @@
  * 取数一律“上一次还没回来就跳过”（cancelRefetch: false，在 sendOp.ts 的 pull 里）：CUA 第一版每 300 毫秒取整份快照并取消在途请求，
  * 单次取数一超过 300 毫秒就永远落不了地，反而慢到 11–14 秒。 */
 import type { OutboxRequest, OutboxStatus, OutboxView, QuestionView, RoomResponse, SnapshotProject, SnapshotResponse, SnapshotTopic, TurnsResponse } from '@shared/api.interface';
+import { turnSourceOp } from '@client/src/data/pendingOps';
 import { OP_WAIT_MS } from './opWords';
 import { isRunningTurn } from './lib';
 
@@ -116,8 +117,12 @@ export function expectation(body: Pick<OutboxRequest, 'op_id' | 'kind' | 'topic_
   switch (body.kind) {
     case 'say': {
       const text: string = bodyOf(p, 'text');
-      const mine = (turns: ReadonlyArray<{ key: string; role: string; body: string }> | undefined): boolean =>
-        !!turns?.some((t) => !before.has(t.key) && (t.key === `ob-${body.op_id}` || (t.role === 'owner' && (text ? t.body.trim().startsWith(text) : true))));
+      const mine = (turns: ReadonlyArray<{ key: string; role: string; body: string; source_op?: string; message_id?: string }> | undefined): boolean =>
+        !!turns?.some((t) => {
+          const srcOp: string = turnSourceOp(t);
+          if (srcOp) return srcOp === body.op_id;
+          return !before.has(t.key) && t.role === 'owner' && (text ? t.body.trim().startsWith(text) : true);
+        });
       const queued = (jobs: ReadonlyArray<{ message_id: string }> | undefined): boolean =>
         !!jobs?.some((j) => j.message_id === `web-${body.op_id}`);
       return (v: View): boolean => mine(v.turns?.turns) || mine(v.room?.turns)
@@ -385,8 +390,8 @@ export function undoOptimistic(snap: SnapshotResponse | undefined, mark: Optimis
   return changed ? { ...snap, topics, projects, questions } : null;
 }
 
-/** 回执以后要不要改回：没办成要；等满了没回音也要（Covey 没收下，看板照它原来的样子），但组件卸了才停问的那种不算 */
-export const shouldUndo = (phase: TrackResult['phase'], gone: boolean): boolean => phase === 'failed' || (phase === 'timeout' && !gone);
+/** 回执以后要不要改回：只有服务端明确拒绝（failed）才回滚；等满没回音（timeout）进入“等 Covey 确认”不静默回滚，防止按钮和状态闪跳 */
+export const shouldUndo = (phase: TrackResult['phase'], _gone = false): boolean => phase === 'failed';
 
 /** 一条 answer 发件是哪种动作：提交回答、不处理（aside）、撤销不处理（restore） */
 export const answerAct = (o: Pick<OutboxView, 'payload'>): 'answer' | 'aside' | 'restore' =>

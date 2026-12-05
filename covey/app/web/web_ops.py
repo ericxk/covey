@@ -138,6 +138,24 @@ def stop_note(state_dir, chat, private) -> str:
     return f"{GROUP_STOP_NOTE}：{by_line.text(by_line.person(state_dir, chat), time.time())}"
 
 
+def _stamp_job_source_op(state: Path, job_key: str, op_id: str, *, supplement: bool = False) -> None:
+    """Record the originating web ``op_id`` on an existing job record for exact echo reconciliation."""
+    clean_key, clean_op = str(job_key or "").strip(), str(op_id or "").strip()
+    if not clean_key or not clean_op:
+        return
+    existing = find_job_record(state, clean_key)
+    if existing is None:
+        return
+    if supplement:
+        raw_ops = existing.get("source_ops")
+        ops = [item for item in raw_ops if isinstance(item, str) and item] if isinstance(raw_ops, list) else []
+        if clean_op not in ops:
+            ops = (ops + [clean_op])[-32:]
+        upsert_job_record(state, clean_key, source_ops=ops, last_source_op=clean_op)
+        return
+    upsert_job_record(state, clean_key, source_op=clean_op)
+
+
 def _target_job_id(payload) -> int | None:
     """Optional running target job id from the page; None when omitted so older pages stay compatible."""
     raw = payload.get("target_job_id")
@@ -366,7 +384,8 @@ class Ops:
             return self.answer_with_words(state, chat, topic, row, raw_text, attachments=attachments_block)
         if lead and lead.get("state") == projects.DONE:  # His words open a finished project again (a steer reaches no owner_turn).
             projects.update(state, lead["id"], project_loop.owner_spoke)
-        message = PREFIX + str(row.get("op_id"))
+        op_id = str(row.get("op_id") or "").strip()
+        message = PREFIX + op_id
         owner = self.runtime.owner_open_id or ""
         remember_topic_message(state, topic, chat, message)
         where = app.submission.event_context(app.harness.context, {"chat_id": chat, "message_id": message})
@@ -392,6 +411,7 @@ class Ops:
                 }
                 saved = steering.deliver_steer(where, live, prompt, message, shown=text,
                                                asked=message_words(text), requeue=requeue)
+                _stamp_job_source_op(state, str(getattr(live, "message_id", "") or ""), op_id, supplement=True)
                 inbound_ledger.note(state, message, "supplement", topic_id=topic, job_id=live.job_id,
                                     event={"chat_id": chat, "content": text})
                 return (f"已并进排队中的任务 #{live.job_id}，它开始时一起处理" if (saved or {}).get("merged")
@@ -402,8 +422,14 @@ class Ops:
                 if target_live is not None and steering.steer_stage(target_live) == "ended":
                     raise ValueError(f"那一轮（#{target_job_id}）已经结束，这条补充未发送；如需开启新一轮请重新发送") from exc
                 self.runtime.log(f"web say queued instead job=#{live.job_id}: {exc}")
-        append_history(where.history_path, "user", text, {"message_id": message, "chat_id": chat, **({"sender_id": owner} if owner else {})})
+        append_history(where.history_path, "user", text, {
+            "message_id": message,
+            "chat_id": chat,
+            **({"sender_id": owner} if owner else {}),
+        })
         queued = app.submission.enqueue_chat_job(where, text, chat, message, prompt_content=prompt, sender_id=owner)
+        if queued is not None:
+            _stamp_job_source_op(state, message, op_id)
         inbound_ledger.note(state, message, "job" if queued is not None else "not_queued", topic_id=topic,
                             job_id=getattr(queued, "job_id", None), event={"chat_id": chat, "content": text})
         if queued is None:

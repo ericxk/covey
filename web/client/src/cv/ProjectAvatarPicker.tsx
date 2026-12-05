@@ -8,7 +8,7 @@ import { useSnapshot } from '@client/src/hooks/use-workbench';
 import { RoleAvatar } from './RoleAvatar';
 import { anchorPop, type AnchorPopBox, type RectBox } from './popPlace';
 import { mainBoundsOf, portalRoot } from './useFloatingPop';
-import { changeProjectAvatar, useProjectAvatarIntents, withProjectAvatarIntents } from './TitleEdit';
+import { changeProjectAvatar } from './TitleEdit';
 
 interface PickerState {
   projectKey: string;
@@ -39,14 +39,10 @@ export const ProjectAvatarPicker: React.FC = () => {
   const cur: PickerState | null = useSyncExternalStore(subscribe, () => state);
   const qc = useQueryClient();
   const { data: snap } = useSnapshot();
-  const intents = useProjectAvatarIntents();
   const popRef = useRef<HTMLDivElement>(null);
   const [box, setBox] = useState<AnchorPopBox | null>(null);
 
-  const projects: readonly SnapshotProject[] = useMemo(
-    () => (snap ? withProjectAvatarIntents(snap.projects, intents, Date.now()) : []),
-    [snap, intents],
-  );
+  const projects: readonly SnapshotProject[] = snap?.projects ?? [];
   const target: SnapshotProject | undefined = cur ? projects.find((p: SnapshotProject) => p.key === cur.projectKey) : undefined;
 
   const usedByOthers = useMemo(() => {

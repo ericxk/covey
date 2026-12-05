@@ -192,7 +192,13 @@ export function useConvRoute({ room, topicKey, mode, butler, topic, answering, s
       { onSuccess: () => patchPending(topicKey, id, { phase: 'sent' }), onError: (e: Error) => patchPending(topicKey, id, { phase: 'failed', error: errorText(e) }) },
     );
     afterSend(() => {
-      addPending(topicKey, { id, text: body, at, baseSeq: base, phase: 'sending', ...(effectiveDelivery === 'queue' ? { delivery: 'queue' } : {}), ...(files0.length ? { files: files0 } : {}) });
+      addPending(
+        topicKey,
+        { id, text: body, at, baseSeq: base, phase: 'sending', ...(effectiveDelivery === 'queue' ? { delivery: 'queue' } : {}), ...(files0.length ? { files: files0 } : {}) },
+        target,
+        !!room,
+        directTargetJob || undefined,
+      );
       // 多选只管这一句：发出去就清掉，下一句不自动发给同样几位
       setQuote(null);
       setPicks([]);

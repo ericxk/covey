@@ -5,7 +5,8 @@ import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import { ArrowUpDown, CalendarClock, Check, ChevronRight, ChevronsDownUp, ChevronsUpDown, EyeOff, Filter, Gauge, LayoutDashboard, PanelLeft, Pencil, Plus, RotateCcw, Search, Settings, X } from 'lucide-react';
 import type { SnapshotProject, SnapshotResponse, SnapshotTopic } from '@shared/api.interface';
-import { hoverPrefetch, hoverProject, useSettings, useSnapshot, useSnapshotLive, useTidy, useQuota, useSchedules } from '@client/src/hooks/use-workbench';
+import { hoverPrefetch, hoverProject, useSettings, useSnapshot, useSnapshotLive, useSnapshotOps, useTidy, useQuota, useSchedules } from '@client/src/hooks/use-workbench';
+import { overlaySnapshot } from '@client/src/data/pendingOps';
 import { cancelPendingGo, clearIntent, intentProps, useNavOn } from '@client/src/lib/navIntent';
 import { isMacPlatform } from './workTabs';
 import { useSyncedAt } from '@client/src/lib/syncMeta';
@@ -30,7 +31,7 @@ import { openQuestionKeys, selectProjectStatus, selectRoleActivity, selectRunnin
 import { getSearchIndex } from './searchIndex';
 import { schedulesOn } from './schedules';
 import { canDo } from './webOps';
-import { PinButton, useCanPin, usePinIntents, usePinTopic } from './PinBits';
+import { PinButton, useCanPin, usePinTopic } from './PinBits';
 import { SideMenu, onButlerMenu, onProjectMenu, onRowMenu, startRename, stopRename, useRenaming, useSideMenuOn } from './SideMenu';
 import {
   moveTopicToProject,
@@ -40,15 +41,6 @@ import {
   useCanProjectRename,
   useCanRename,
   useCanTopicMove,
-  useProjectAvatarIntents,
-  useProjectRenameIntents,
-  useRenameIntents,
-  useTopicMoveIntents,
-  withProjectAvatarIntents,
-  withProjectRenameIntents,
-  withTopicMoveIntents,
-  type AvatarIntent,
-  type MoveIntent,
 } from './TitleEdit';
 import {
   applySavedOrder,
@@ -70,10 +62,7 @@ import {
   type SideTopicSort,
   type SideTopicSortOption,
 } from './sidePrefs';
-import { withRenameIntents, type RenameIntent } from '@client/src/data/topicRename';
-import { isPinned, pinnedTopics, pinsShown, withPinIntents, type PinIntent } from '@client/src/data/topicPins';
-import { withSeenIntents, type SeenIntent } from '@client/src/data/topicSeen';
-import { useSeenIntents } from '@client/src/lib/conv-store';
+import { isPinned, pinnedTopics, pinsShown } from '@client/src/data/topicPins';
 import { settingsTo } from './pathsDevices';
 import { HallIcon, useHere, usePending, pendingWords, useUpgradeMark, onBoard, onHall } from './shellNav';
 import { countScopeLive, GROUP_EXPAND_STEP, isLiveTopic, projectGroupCounts, selectGroupTopics, sortHotTopics } from './sideGroupTopics';
@@ -473,30 +462,6 @@ const MiniTopics: React.FC<{ hotOnes: SnapshotTopic[]; pins: SnapshotTopic[]; is
     </>
   );
 };
-
-/** 快照叠上刚改的话题名、专项名、专项头像、归属调整与已读状态：侧栏被鼠标冻住时也即时生效 */
-function withSideIntents(
-  snap: SnapshotResponse | undefined,
-  pins: ReadonlyMap<string, PinIntent>,
-  renames: ReadonlyMap<string, RenameIntent>,
-  moves: ReadonlyMap<string, MoveIntent>,
-  seen: ReadonlyMap<string, SeenIntent>,
-  projRenames: ReadonlyMap<string, RenameIntent>,
-  projAvatars: ReadonlyMap<string, AvatarIntent>,
-): SnapshotResponse | undefined {
-  if (!snap) return snap;
-  const now: number = Date.now();
-  let topics: readonly SnapshotTopic[] = snap.topics;
-  if (pins.size) topics = withPinIntents(topics, pins, now) as SnapshotTopic[];
-  if (renames.size) topics = withRenameIntents(topics, renames, now) as SnapshotTopic[];
-  if (moves.size) topics = withTopicMoveIntents(topics, moves, now);
-  if (seen.size) topics = withSeenIntents(topics, seen, now) as SnapshotTopic[];
-  let projects: readonly SnapshotProject[] = snap.projects;
-  if (projRenames.size) projects = withProjectRenameIntents(projects, projRenames, now);
-  projects = withProjectAvatarIntents(projects, projAvatars, now);
-  if (topics === snap.topics && projects === snap.projects) return snap;
-  return { ...snap, topics: topics as SnapshotTopic[], projects: projects as SnapshotProject[] };
-}
 
 interface SideProject {
   p: SnapshotProject;
@@ -1785,23 +1750,18 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; onToggle: () => v
   const fresh = useSnapshot().data;
   const snapLive: boolean = useSnapshotLive();
   const hold = useHeld(fresh);
-  const intents = usePinIntents();
+  const snapOps = useSnapshotOps();
   const canPin: boolean = useCanPin();
   const canMoveTopic: boolean = useCanTopicMove();
   const pinTopic = usePinTopic();
-  const renames = useRenameIntents();
-  const topicMoves = useTopicMoveIntents();
-  const seenIntents = useSeenIntents();
-  const projRenames = useProjectRenameIntents();
-  const projAvatars = useProjectAvatarIntents();
   const sideOrder = useSideOrder();
   const topicSort: SideTopicSort = useSideTopicSort();
   const finePointer: boolean = useMemo(() => isFinePointer(), []);
   const dragEnabled: boolean = !mini && finePointer;
   const zoneDrop = useZoneDropState();
   const data = useMemo(
-    () => withSideIntents(hold.view, intents, renames, topicMoves, seenIntents, projRenames, projAvatars),
-    [hold.view, intents, renames, topicMoves, seenIntents, projRenames, projAvatars],
+    () => overlaySnapshot(hold.view, snapOps),
+    [hold.view, snapOps],
   );
   const flip = useFlip<HTMLDivElement>('.ss-row, .ss-h, .ss-more, .a-tp, .sec');
   const loc = useLocation();

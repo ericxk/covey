@@ -12,6 +12,7 @@ import { ErrorBoundary } from 'react-error-boundary';
 import RoutesComponent from './app.tsx';
 import { Toaster } from '@client/src/components/ui/sonner';
 import { primeBoot } from '@client/src/data/snapCache';
+import { primePendingOps } from '@client/src/data/pendingOps';
 import { seedBootMeta } from '@client/src/hooks/use-workbench';
 
 type ErrorRenderer = React.ComponentType<{ error: Error; resetErrorBoundary: (...args: any[]) => void }>;
@@ -24,10 +25,13 @@ export const AppBody: React.FC<{ ErrorRender: ErrorRenderer }> = ({ ErrorRender 
   </ErrorBoundary>
 );
 
-/** 先读本地快照（IndexedDB，最多等 150 毫秒，data/snapCache.ts primeBoot）再画：冷启第一帧就有上次的看板、大厅和最近的话题 */
+/** 先读本地快照与未确认操作（IndexedDB，最多等 150 毫秒）再画：冷启第一帧就有上次的看板、大厅、最近话题及待确认发件 */
 export function mountApp(app: React.ReactElement): void {
+  const opsReady: Promise<number> = primePendingOps();
   void primeBoot().finally(() => {
-    seedBootMeta();
-    createRoot(document.getElementById('root')!).render(app);
+    void opsReady.finally(() => {
+      seedBootMeta();
+      createRoot(document.getElementById('root')!).render(app);
+    });
   });
 }

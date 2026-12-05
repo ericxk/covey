@@ -1,8 +1,10 @@
+import { useCallback, useMemo, useSyncExternalStore } from 'react';
 import { replaceEqualDeep, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
 import type { SnapshotResponse, SnapshotTopic, TurnView, TurnsResponse } from '@shared/api.interface';
 import { fetchRoom, fetchTurns, ROOM_FIRST, TURNS_FIRST, TURNS_PAGE, type Intent, type RoomWire, type TurnsWire } from '@client/src/api/workbench';
 import { bootEntry } from '@client/src/data/snapCache';
 import { hasOlder, mergeRoomInc, mergeRoomOlder, mergeTurnsInc, mergeTurnsOlder, olderRoomBefore, olderTurnsBefore, roomNeedsFullRefetch } from '@client/src/data/feedPage';
+import { overlayTurns, pendingOps, type PendingOp } from '@client/src/data/pendingOps';
 import { usePaneActive } from '@client/src/lib/keepAlive';
 import { isRunningTurn } from '@client/src/cv/lib';
 import { useIsDesktop } from './use-breakpoint';
@@ -58,23 +60,38 @@ export async function fetchMerged(
     ...(after === null ? { limit: o.limit ?? TURNS_FIRST } : {}),
   });
   fetchedTopics.add(key);
-  if (seeded) return withCursor(mergeTurnsInc(undefined, res), res.cursor ?? null);
-  // 合并进此刻缓存里的那份（取的途中往上翻并进来的更早一段不被盖掉）；游标挂在合出来的这份上
-  return withCursor(mergeTurnsInc(qc.getQueryData<TurnsWire>(turnsKey(key)) ?? prev, res), res.cursor ?? null);
+  const merged: TurnsWire = seeded
+    ? mergeTurnsInc(undefined, res)
+    : mergeTurnsInc(qc.getQueryData<TurnsWire>(turnsKey(key)) ?? prev, res);
+  // 用原始服务端轮次与发件箱回执回收已收敛的 pendingOps（绝不对照已叠加视图）
+  pendingOps.reconcileTurns(key, merged);
+  return withCursor(merged, res.cursor ?? null);
 }
+
+const NOOP_UNSUB = (): void => undefined;
+const NO_OPS: readonly PendingOp[] = [];
 
 /** 一个话题的对话：合并进每话题自己的缓存；没有缓存时先拿快照里的头部当占位，不出骨架。enabled=false 不取（大厅不读管家的轮次） */
 export function useTurns(key: string, enabled = true) {
   const qc: QueryClient = useQueryClient();
   const live: boolean = usePaneActive();
-  // 手机慢一拍（T1081 二期：在跑 2 秒、安静 5 秒），省主线程和流量；电脑照旧 1 秒、2 秒
+  // 手机慢一拍（在跑 2 秒、安静 5 秒），省主线程和流量；电脑照旧 1 秒、2 秒
   const phone: boolean = !useIsDesktop();
-  return useQuery<TurnsWire>({
+  const subscribe = useCallback(
+    (cb: () => void) => (key ? pendingOps.subscribeTopicOverlay(key, cb) : NOOP_UNSUB),
+    [key],
+  );
+  const topicOps: readonly PendingOp[] = useSyncExternalStore(
+    subscribe,
+    () => (key ? pendingOps.topicOverlayOps(key) : NO_OPS),
+    () => (key ? pendingOps.topicOverlayOps(key) : NO_OPS),
+  );
+  const q = useQuery<TurnsWire>({
     queryKey: turnsKey(key),
     queryFn: () => fetchMerged(qc, key),
     structuralSharing: keepCursor,
     enabled: enabled && !!key && live,
-    refetchInterval: (q): number => (q.state.data?.turns.some(isRunningTurn) ? (phone ? 2000 : POLL_MS) : (phone ? 5000 : SLOW_POLL_MS)),
+    refetchInterval: (query): number => (query.state.data?.turns.some(isRunningTurn) ? (phone ? 2000 : POLL_MS) : (phone ? 5000 : SLOW_POLL_MS)),
     staleTime: 500,
     gcTime: KEEP_MS,
     placeholderData: (prev: TurnsWire | undefined): TurnsWire | undefined => {
@@ -85,6 +102,8 @@ export function useTurns(key: string, enabled = true) {
       return { topic: { ...t, workspace: '', project_title: null }, turns: [], question: null, outbox: [] };
     },
   });
+  const data: TurnsWire | undefined = useMemo(() => overlayTurns(q.data, topicOps), [q.data, topicOps]);
+  return useMemo(() => (data === q.data ? q : { ...q, data }), [q, data]);
 }
 
 /** 往上翻到顶：取更早的一段并进缓存（K2）。untilSeq：一直取到这一轮也在里面（跳到 ?seq= 那一轮）。返回取到了没有。
@@ -136,9 +155,13 @@ export function useRoomTurns(enabled = true, project: string | null = null) {
       if (after && cur && roomNeedsFullRefetch(cur, res)) {
         const full: RoomWire = await fetchRoom(null, { limit: ROOM_FIRST, intent: 'poll', project });
         const latest: RoomWire | undefined = qc.getQueryData<RoomWire>(key) ?? cur;
-        return withCursor(mergeRoomInc(latest, full), full.cursor ?? res.cursor ?? null);
+        const mergedFull: RoomWire = mergeRoomInc(latest, full);
+        pendingOps.reconcileRoom(mergedFull);
+        return withCursor(mergedFull, full.cursor ?? res.cursor ?? null);
       }
-      return withCursor(mergeRoomInc(cur, res), res.cursor ?? after);
+      const merged: RoomWire = mergeRoomInc(cur, res);
+      pendingOps.reconcileRoom(merged);
+      return withCursor(merged, res.cursor ?? after);
     },
     structuralSharing: keepCursor,
     enabled: enabled && live,

@@ -1,19 +1,22 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef } from 'react';
 import { toast } from 'sonner';
-import type { OutboxView, SnapshotTopic, TurnView, StopPayload } from '@shared/api.interface';
+import type { OutboxView, SnapshotTopic, TurnView } from '@shared/api.interface';
 import { newOpId } from '@client/src/hooks/use-workbench';
-import { useSendOutbox, useTrackedOp } from './sendOp';
+import { isOverlayPhase, pendingOps, type PendingOp } from '@client/src/data/pendingOps';
+import { useSendOutbox, useTopicOverlayOps } from './sendOp';
 import { errorText } from './format';
 import { isRunningTurn } from './lib';
-import { opWords } from './opWords';
+import { AWAITING_CONFIRM_WORD, opWords, STOPPING_WORD } from './opWords';
 import { buildStopPayload, computeStoppingState, runningTargetJobId } from './queuedState';
 
 export { buildStopPayload, runningTargetJobId } from './queuedState';
 
 const TARGET_JOB_RE = /^[1-9]\d{0,11}$/u;
+const STOP_DONE_HOLD_MS = 15000;
 
 /**
- * 停止按钮：点了就写“正在停…”并禁用，直到话题不在跑、停止失败或等满了没回音。
+ * 停止按钮：点击后进入统一 pendingOps 薄层并展示“正在停…”，
+ * 等满超时不静默回滚，转为温和的“等 Covey 确认”，直到话题停止或服务端明确拒绝才释放。
  */
 export function useConvStop({ topicKey, room, turns, running, outbox, topic, targetJobId }: {
   topicKey: string;
@@ -24,71 +27,86 @@ export function useConvStop({ topicKey, room, turns, running, outbox, topic, tar
   topic: SnapshotTopic | undefined;
   /** 可选覆盖：专项负责人对话优先从自身轮次算出正在运行的任务号 */
   targetJobId?: string;
-}): { stop: () => void; stopping: boolean } {
-  // 停止：点了就写“正在停…”并禁用，直到话题不在跑（running 为假，按钮自己没了）、停止失败或等满了没回音。
-  // 停止单用一个 mutation：和发言共用时，停止的 POST 还没回来又发了一句，react-query 只回调最后一次，停止的 onSuccess
-  // 丢了，posted 一直是 false，这个话题的停止钮就一直锁着。
-  // 记下点的时候在跑的是哪个任务（job）：“正在停…”只对它算，停下后排着的接着开跑、或 15 秒内新开一轮，停止钮照常能点
+}): { stop: () => void; stopping: boolean; stopLabel: string; stopTitle: string } {
   const stopSend = useSendOutbox();
-  const [stopOp, setStopOp] = useState<{ id: string; posted: boolean; job: string } | null>(null);
-  const stopTr = useTrackedOp(stopOp?.id);
-  // 没发出去的停止（请求失败可能比下面那个 0 毫秒的定时器还早回来，不记下就会被它复活成永远锁着的“正在停…”）和这一帧里刚点过的
-  const stopFailed = useRef<Set<string>>(new Set());
+  const topicOps: readonly PendingOp[] = useTopicOverlayOps(topicKey);
+  // 同一帧连点防重
   const stopClicked = useRef<string>('');
   const liveJob: string = useMemo(
     () => (targetJobId && TARGET_JOB_RE.test(targetJobId.trim()) ? targetJobId.trim() : runningTargetJobId(turns, topicKey)),
     [targetJobId, turns, topicKey],
   );
-  // 话题停下了，这次停止就办完了
+
+  // 取本话题最新生效的停止操作，并按目标任务号过滤，避免旧任务的停止记录误锁新一轮
+  const latestStop: PendingOp | undefined = useMemo(() => {
+    let best: PendingOp | undefined;
+    for (const op of topicOps) {
+      if (op.kind !== 'stop' || op.intent.type !== 'stop' || !isOverlayPhase(op.phase)) continue;
+      if (!best || op.createdAt >= best.createdAt) best = op;
+    }
+    return best;
+  }, [topicOps]);
+
+  const stopJob: string = latestStop && latestStop.intent.type === 'stop' ? (latestStop.intent.targetJobId ?? '') : '';
+  const activeStop: PendingOp | undefined = latestStop && (!stopJob || stopJob === liveJob) ? latestStop : undefined;
+
+  // 话题停下了，清理不再需要的停止意图（仍在发 POST 的除外）
   useEffect(() => {
-    if (!running) setStopOp(null);
-  }, [running]);
-  // 回执办成后最多锁 15 秒：到点重画一次，不靠别的数据刚好变了才放开
+    if (!running && latestStop && latestStop.phase !== 'sending') {
+      pendingOps.remove(latestStop.opId);
+    }
+  }, [running, latestStop]);
+
+  // 回执办成后最多锁 15 秒：到点清理并放开，不依赖别的数据变化
   useEffect(() => {
-    if (!stopOp || stopTr?.phase !== 'done') return undefined;
-    const timer: number = window.setTimeout(() => setStopOp((cur) => (cur?.id === stopOp.id ? null : cur)), Math.max(0, 15000 - (Date.now() - stopTr.at)));
+    if (!activeStop || activeStop.phase !== 'done') return undefined;
+    const at: number = activeStop.doneAt ?? activeStop.createdAt;
+    const wait: number = Math.max(0, STOP_DONE_HOLD_MS - (Date.now() - at));
+    const timer: number = window.setTimeout(() => {
+      const cur: PendingOp | undefined = pendingOps.get(activeStop.opId);
+      if (cur && cur.phase === 'done') pendingOps.remove(activeStop.opId);
+    }, wait);
     return () => window.clearTimeout(timer);
-  }, [stopOp, stopTr?.phase, stopTr?.at]);
+  }, [activeStop]);
+
   const stop = (): void => {
-    if (stopClicked.current) return; // 同一帧里连点：只发一条
+    if (stopClicked.current) return;
     const id: string = newOpId();
     const job: string = liveJob;
     stopClicked.current = id;
-    const settled = (): void => {
+    const release = (): void => {
       if (stopClicked.current === id) stopClicked.current = '';
     };
     stopSend.mutate(
-      // 专项页负责人的对话看的是大厅的轮次：带上 room，回执后连大厅一起取；带上 target_job_id 防止延迟送达误停下一轮
       { op_id: id, kind: 'stop', topic_key: topicKey, payload: { ...buildStopPayload(!!room?.lead, job) } },
       {
-        onSuccess: () => {
-          settled();
-          setStopOp({ id, posted: true, job });
-        },
+        onSuccess: () => release(),
         onError: (e: Error) => {
-          settled();
-          stopFailed.current.add(id);
-          setStopOp((cur) => (cur?.id === id ? null : cur));
+          release();
           toast.error(opWords('unsent', errorText(e)));
         },
       },
     );
-    // 点击里直接 setState 会在请求发出去之前先整页重画一遍（话题页很大，慢机器上晚发几百毫秒；微任务里 setState 也一样，
-    // React 当它是点击里的更新）：放到下一个任务，请求发出以后再写“正在停…”；已经失败了的不写
-    window.setTimeout(() => setStopOp((cur) => (stopFailed.current.has(id) || cur?.id === id ? cur : { id, posted: false, job })), 0);
   };
-  const activeStopOp = stopOp && (!stopOp.job || stopOp.job === liveJob) ? stopOp : null;
+
   const turnStopping: boolean = turns.some((t: TurnView) => isRunningTurn(t) && !!t.stopping);
+  const stopOpView = activeStop ? { id: activeStop.opId, posted: activeStop.phase !== 'sending', job: stopJob } : null;
   const stopping: boolean = computeStoppingState({
     running,
     liveJob,
     outbox,
     turnStopping,
     topicStopping: topic?.progress?.stopping,
-    stopOp: activeStopOp,
-    stopPhase: stopTr?.phase,
-    stopAt: stopTr?.at,
+    stopOp: stopOpView,
+    stopPhase: activeStop?.phase,
+    stopAt: activeStop?.doneAt ?? activeStop?.createdAt,
     nowMs: Date.now(),
   });
-  return { stop, stopping };
+  const awaitingConfirm: boolean = activeStop?.phase === 'awaiting_confirm';
+  return {
+    stop,
+    stopping,
+    stopLabel: awaitingConfirm ? AWAITING_CONFIRM_WORD : STOPPING_WORD,
+    stopTitle: awaitingConfirm ? opWords('timeout') : '',
+  };
 }

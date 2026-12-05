@@ -228,7 +228,10 @@ test('输入框发的话的气泡：写进网页库就是正式的样子“✓ �
   const bad = O.bubbleWords({ phase: 'sent' }, { state: 'failed', message: '话题不在了' });
   assert.deepEqual([bad.text, bad.tone], ['没办成：话题不在了', 'bad']);
   assert.equal(O.bubbleWords({ phase: 'failed', error: 'Network Error' }).text, '没发出去：Network Error');
-  assert.equal(O.bubbleWords({ phase: 'sent' }, undefined, { phase: 'timeout', message: '' }).text, '✓ 已发出', '等满了没回音：操作还在发件箱里，仍写已发出');
+  const timed = O.bubbleWords({ phase: 'sent' }, undefined, { phase: 'timeout', message: '' });
+  assert.equal(timed.text, O.AWAITING_CONFIRM_WORD, '等满了没回音：温和展示“等 Covey 确认”，不静默回滚');
+  assert.equal(timed.tone, 'wait');
+  assert.equal(timed.title, O.opWords('timeout'));
 });
 
 /* ---------- 源码里的约定（旧写法不许回来） ---------- */
@@ -273,7 +276,7 @@ test('各处自己的等法都换成了跟踪器：opDelay、设置页的密问�
 test('点了就锁、锁到有结果：看板快速答题走跟踪器；问题卡等 POST 回来才写“已发出”；停止写“正在停…”', () => {
   const board = read('cv/Board.tsx');
   assert.doesNotMatch(board, /ans\.send\(/u);
-  assert.match(board, /disabled=\{quickOp\.busy \|\| quickOp\.phase === 'done'\}/u);
+  assert.match(board, /disabled=\{quickOp\.busy \|\| quickOp\.phase === 'done' \|\| quickOp\.phase === 'timeout'\}/u);
   const q = read('cv/Question.tsx');
   assert.match(q, /ans\.posted \? 'sent' : 'sending'/u);
   assert.match(q, /form\.phase === 'sending'/u);
@@ -290,20 +293,19 @@ test('同一件事在页面上有几处按钮（停住的一轮、右栏总览�
   const so = read('cv/sendOp.ts');
   assert.match(so, /export function useOutboxOp\(shareKey\?: string\)/u);
   assert.match(so, /\(\) => !keep && !shareKey && !alive\.current/u);
-  // 停止：先发请求，再写“正在停…”（点击里直接 setState 会先整页重画一遍）
+  // 停止：统一收拢到 pendingOps（同一帧防连点、只对点的时候在跑的任务锁着、15 秒到点放开、超时显示等 Covey 确认）
   const conv = read('cv/useConvStop.ts');
-  assert.match(conv, /window\.setTimeout\(\(\) => setStopOp\(/u);
-  // Neon 评审 #3（T1130）：失败比 0 毫秒定时器先回来时不复活；同一帧连点只发一条；只对点的时候在跑的那个任务锁着；15 秒到点放开
-  assert.match(conv, /stopFailed\.current\.has\(id\) \|\| cur\?\.id === id \? cur : \{ id, posted: false, job \}/u);
+  assert.match(conv, /useTopicOverlayOps\(topicKey\)/u);
   assert.match(conv, /if \(stopClicked\.current\) return;/u);
-  assert.match(conv, /\(!stopOp\.job \|\| stopOp\.job === liveJob\)/u);
-  assert.match(conv, /Math\.max\(0, 15000 - \(Date\.now\(\) - stopTr\.at\)\)/u);
+  assert.match(conv, /\(!stopJob \|\| stopJob === liveJob\)/u);
+  assert.match(conv, /STOP_DONE_HOLD_MS - \(Date\.now\(\) - at\)/u);
+  assert.match(conv, /awaitingConfirm \? AWAITING_CONFIRM_WORD : STOPPING_WORD/u);
   // 专项页负责人的对话：停止带 room，并附带当前运行任务号，回执后连大厅一起取
   assert.match(conv, /payload: \{ \.\.\.buildStopPayload\(!!room\?\.lead, job\) \}/u);
   assert.deepEqual(K.pullPlan({ kind: 'stop', topic_key: 'lead', payload: { room: true } }).follow.map(K.pullId), ['turns:lead', 'room']);
 });
 
-test('交过的题等新状态时，题面照话题的发件行锁住：刷新、换页面回来、另一个窗口都不让再点一次（T837）', () => {
+test('交过的题等新状态时，题面照话题的发件行与 pendingOps 锁住：刷新、换页面回来、另一个窗口都不让再点一次（T837）', () => {
   // 11-26 T732：回答 18:17 交给了任务，网页 3 分半后才收到新状态；页面重开后题又能点，用户点了“不处理”，回“这题你已经答过了”
   const op = (seq, payload, state) => ({ seq, op_id: `op-${seq}`, kind: 'answer', topic_key: 't', project_key: null, payload, state, message: '', created_at: '' });
   const ans = op(257, { token: 'tk', answers: { q1: '你自己点呗' }, note: '' }, 'done');
@@ -317,11 +319,12 @@ test('交过的题等新状态时，题面照话题的发件行锁住：刷新�
   assert.equal(K.answerAct(aside), 'aside');
   assert.equal(K.priorAnswer([ans, aside], 'tk'), aside); // 按 seq 取最新的一条
   assert.equal(K.priorAnswer([restore, aside, ans], 'tk'), null); // 撤销了不处理：题又开着
-  // 题面：锁不锁、那一行字不只看这个组件发过什么，也看发件行
+  // 题面：锁不锁、那一行字不只看这个组件发过什么，也看发件行与统一 pendingOps（刷新可恢复、超时不解锁）
   const q = read('cv/Question.tsx');
   assert.match(q, /const prior: OutboxView \| null = !own && token \? priorAnswer\(ops, token\) : null;/u);
-  assert.match(q, /const closing: boolean = own \|\| !!prior;/u);
-  assert.match(q, /act: own \? ans\.act : prior \? answerAct\(prior\) : ''/u);
+  assert.match(q, /const closing: boolean = own \|\| !!prior \|\| \(!!pendingOp/u);
+  assert.match(q, /act: own \? ans\.act : pendingOp\?\.intent\.type === 'answer' \? pendingOp\.intent\.act : prior \? answerAct\(prior\) : ''/u);
+  assert.match(q, /AWAITING_CONFIRM_WORD/u);
 });
 
 test('记忆回执后只重取 memory:index（和旧键 memory），带 rev 的数据键不重取：rev 走 A→B→A，缓存里不残留 B 的内容', async () => {
@@ -403,5 +406,5 @@ test('seen 不挂长轮询（T1081）：wait=0，隔 1.5 秒、3 秒、再 10 �
   assert.ok(c.calls.every((x) => x.waitSec === 0), '不带 wait');
   assert.deepEqual(c.calls.slice(0, 4).map((x) => x.at), [1500, 4500, 7500, 17500]);
   assert.ok(c.calls.length <= 9, `问了 ${c.calls.length} 次`);
-  assert.match(read('cv/sendOp.ts'), /\(\) => void trackOp\(qc, body, \{ quiet: true \}\)/u);
+  assert.match(read('cv/sendOp.ts'), /void trackOp\(qc, trackedBody, \{ quiet: true \}\);/u);
 });

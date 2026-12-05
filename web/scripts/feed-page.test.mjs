@@ -58,7 +58,8 @@ test('冷启动从本地快照放进来的话题：第一次取最近一段、�
   const src = readFileSync(new URL('../client/src/hooks/use-turns.ts', import.meta.url), 'utf8');
   assert.match(src, /const seeded: boolean = !!prev && !fetchedTopics\.has\(key\);/u);
   assert.match(src, /const after: number \| null = seeded \? null : afterOf\(prev\);/u);
-  assert.match(src, /fetchedTopics\.add\(key\);\n  if \(seeded\) return withCursor\(mergeTurnsInc\(undefined, res\), res\.cursor \?\? null\);/u);
+  assert.match(src, /fetchedTopics\.add\(key\);\n  const merged: TurnsWire = seeded\n    \? mergeTurnsInc\(undefined, res\)/u);
+  assert.match(src, /return withCursor\(merged, res\.cursor \?\? null\);/u);
 });
 
 test('往上翻取到的更早一段：并在前面，话题和发件照上一份，has_more 照这一段；旧服务端（没有 has_more）就是到顶了', () => {

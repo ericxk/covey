@@ -288,14 +288,14 @@ export const Conversation: React.FC<{
   const queuedNow: boolean = !!topic && toneOf(topic) === 'queued';
   const stoppable: boolean = running || queuedNow;
   const now: number = useTick(60000);
-  const { stop, stopping } = useConvStop({ topicKey, room, turns, running: stoppable, outbox, topic, targetJobId: liveJobId });
+  const { stop, stopping, stopLabel, stopTitle } = useConvStop({ topicKey, room, turns, running: stoppable, outbox, topic, targetJobId: liveJobId });
   // 专项页里点开的成员话题也有配置栏（话题页由 TopicPage 给）：和话题页一样能换配置，并透传停止入口给运行中提示条
   const leadBusy: boolean = room?.lead
     ? (running || queuedNow)
     : ((!!topic && (isRunning(topic) || toneOf(topic) === 'queued'))
       || roomTurns.some((t: RoomTurn) => t.topic_key === topicKey && isRunningTurn(t)));
   const ownConfig: React.ReactNode = mode === 'topic' && !butler && topic?.kind === 'topic'
-    ? <ConfigBar topic={topic} workspace={data?.topic.workspace ?? ''} busy={running || toneOf(topic) === 'queued'} onStop={stoppable ? stop : undefined} stopping={stopping} />
+    ? <ConfigBar topic={topic} workspace={data?.topic.workspace ?? ''} busy={running || toneOf(topic) === 'queued'} onStop={stoppable ? stop : undefined} stopping={stopping} stopLabel={stopLabel} />
     : room?.lead && !butler && topic?.kind === 'lead'
       ? <ConfigBar topic={topic} workspace={tq.data?.topic.workspace ?? ''} busy={leadBusy} />
       : undefined;
@@ -741,6 +741,8 @@ export const Conversation: React.FC<{
         sendLabel={answering ? '提交回答' : '发送'}
         onStop={stoppable ? stop : undefined}
         stopping={stopping}
+        stopLabel={stopLabel}
+        stopTitle={stopTitle}
         queueSend={canQueueSend}
         queueDelivery={canQueueDelivery}
         queueAction={canQueueAction}

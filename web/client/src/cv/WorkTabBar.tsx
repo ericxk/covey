@@ -13,8 +13,6 @@ import { isQuickSwitchOpen } from './QuickSwitch';
 import { listTone } from './topicText';
 import { groupTag } from './groups';
 import { bootSafeTone, type ToneKey } from './lib';
-import { useProjectRenameIntents, useRenameIntents } from './TitleEdit';
-import { RENAME_MS } from '@client/src/data/topicRename';
 import { anchorPop, type AnchorPopBox, type RectBox } from './popPlace';
 import { portalRoot } from './useFloatingPop';
 import {
@@ -66,8 +64,6 @@ export const WorkTabBar: React.FC = () => {
     const id: number = window.setTimeout(() => setShowSyncHint(true), SYNC_HINT_DELAY_MS);
     return () => window.clearTimeout(id);
   }, [live, snap]);
-  const topicRenames = useRenameIntents();
-  const projectRenames = useProjectRenameIntents();
   const tabs: readonly WorkTab[] = useWorkTabs();
   const stripRef = useRef<HTMLDivElement>(null);
   const menuBtnRef = useRef<HTMLButtonElement>(null);
@@ -97,26 +93,18 @@ export const WorkTabBar: React.FC = () => {
     syncRouteToWorkTabs(loc.pathname, loc.search);
   }, [loc.pathname, loc.search, nav]);
 
-  // 快照就绪后，清理已经不存在的话题或专项标签（至少存在话题数据时才清理，避免骨架期误清）
+  // 快照就绪后，清理已经不存在的话题或专项标签（useSnapshot 已叠加 pendingOps 中的改名等意图）
   const topicMap = useMemo(() => {
-    const now: number = Date.now();
     const m = new Map<string, SnapshotTopic>();
-    for (const t of snap?.topics ?? []) {
-      const it = topicRenames.get(t.key);
-      m.set(t.key, it && now - it.t <= RENAME_MS && it.title ? { ...t, title: it.title } : t);
-    }
+    for (const t of snap?.topics ?? []) m.set(t.key, t);
     return m;
-  }, [snap?.topics, topicRenames]);
+  }, [snap?.topics]);
 
   const projectMap = useMemo(() => {
-    const now: number = Date.now();
     const m = new Map<string, SnapshotProject>();
-    for (const p of snap?.projects ?? []) {
-      const it = projectRenames.get(p.key);
-      m.set(p.key, it && now - it.t <= RENAME_MS && it.title ? { ...p, title: it.title } : p);
-    }
+    for (const p of snap?.projects ?? []) m.set(p.key, p);
     return m;
-  }, [snap?.projects, projectRenames]);
+  }, [snap?.projects]);
 
   const active: WorkTab | null = parseWorkRoute(loc.pathname);
   const activeId: string = active ? tabId(active) : '';

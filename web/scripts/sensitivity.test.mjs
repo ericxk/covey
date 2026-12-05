@@ -126,8 +126,10 @@ test('接线：Markdown 不订阅快照；同步时刻、游标不进快照缓�
   const wb = hooks();
   assert.match(wb, /return \{ \.\.\.data, synced_at: null \};/u, '快照缓存里不放同步时刻');
   // 游标挂在落进缓存的那份数据对象上（取回来的结果被撤回时游标不前进，结构共享沿用旧对象时游标跟过去）
-  assert.match(wb, /return withCursor\(mergeTurnsInc\(/u, '轮次游标不进缓存的数据');
-  assert.match(wb, /return withCursor\(mergeRoomInc\(/u, '大厅游标不进缓存的数据');
+  assert.match(wb, /mergeTurnsInc\(/u, '话题增量合并');
+  assert.match(wb, /return withCursor\(merged, res\.cursor \?\? null\);/u, '轮次游标不进缓存的数据');
+  assert.match(wb, /mergeRoomInc\(/u, '大厅增量合并');
+  assert.match(wb, /return withCursor\(merged, res\.cursor \?\? after\);/u, '大厅游标不进缓存的数据');
   assert.equal((wb.match(/structuralSharing: keepCursor/gu) ?? []).length, 3, '话题、大厅、预取都让游标跟着进缓存的对象走');
   assert.doesNotMatch(wb, /turnsCursor|roomCursor/u);
   // 专项页的负责人对话（T1144）同一处带上 project，取的是这个专项最近的一段

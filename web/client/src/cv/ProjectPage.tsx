@@ -17,9 +17,8 @@ import { haltWords, isHalted, leadOf, metrics, ownTopics, projectNote, projectPi
 import { RoleAvatar, TopicBadge } from './RoleAvatar';
 import { ProjectMenu, ProjectOps } from './ProjectOps';
 import { useOutboxOp } from './sendOp';
-import { ProjectTitleEdit, useCanProjectAvatar, useCanProjectRename, useProjectAvatarIntents, useProjectRenameIntents, withProjectAvatarIntents } from './TitleEdit';
+import { ProjectTitleEdit, useCanProjectAvatar, useCanProjectRename } from './TitleEdit';
 import { openAvatarPicker } from './ProjectAvatarPicker';
-import { RENAME_MS } from '@client/src/data/topicRename';
 import './recover.css';
 import './mproj.css';
 import { bootSafeTone, byUpdated, isRunning, isWaiting, toneOf } from './lib';
@@ -124,8 +123,6 @@ const ProjectPage: React.FC = () => {
   const live: boolean = tier === 'live';
   const launchCfg = useSettings().data?.data?.launch;
   const canProjectNew: boolean = Boolean(launchCfg && launchCfg.supports_project);
-  const projectRenames = useProjectRenameIntents();
-  const projectAvatars = useProjectAvatarIntents();
   const canProjectAvatar: boolean = useCanProjectAvatar();
   const canProjectRename: boolean = useCanProjectRename();
   const rest: string = loc.pathname.slice(`/projects/${encodeURIComponent(key)}`.length);
@@ -147,14 +144,10 @@ const ProjectPage: React.FC = () => {
   }, [drawerOpen]);
 
   if (!snap) return null;
-  const projectsWithAvatars: readonly SnapshotProject[] = withProjectAvatarIntents(snap.projects, projectAvatars, Date.now());
-  const rawProj: SnapshotProject | undefined = projectsWithAvatars.find((x: SnapshotProject) => x.key === key);
+  const rawProj: SnapshotProject | undefined = snap.projects.find((x: SnapshotProject) => x.key === key);
   // 本地缓存是裁剪过的子集，找不到专项不代表它不存在；等线上快照到达后再决定是否回看板
   if (!rawProj) return live ? <Navigate to="/" replace /> : <SyncingPage />;
-  const renameIntent = projectRenames.get(rawProj.key);
-  const p: SnapshotProject = renameIntent && Date.now() - renameIntent.t <= RENAME_MS && renameIntent.title
-    ? { ...rawProj, title: renameIntent.title }
-    : rawProj;
+  const p: SnapshotProject = rawProj;
   const base: string = `/projects/${encodeURIComponent(key)}`;
   // compat(旧地址跳转，L8)：旧书签和已发出的飞书卡片、文档里的旧链接跳到简报或对话；/chat 始终进对话，/brief 始终进简报
   if (rest.startsWith('/progress') || rest.startsWith('/graph')) return <Navigate to={`${base}/brief`} replace />;

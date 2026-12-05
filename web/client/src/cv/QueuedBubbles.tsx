@@ -9,8 +9,9 @@ import { newOpId } from '@client/src/hooks/use-workbench';
 import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
 import { copyText } from '@client/src/lib/clipboard';
 import { localImagesOf, removePending, usePending, type LocalImage, type Pending, type PendingFile } from '@client/src/lib/conv-store';
-import { sendOp, useTrackedOp, type OpResult } from './sendOp';
-import { bubbleWords, opWords } from './opWords';
+import { isOverlayPhase, type PendingOp } from '@client/src/data/pendingOps';
+import { sendOp, useTopicOverlayOps, useTrackedOp, type OpResult } from './sendOp';
+import { AWAITING_CONFIRM_WORD, bubbleWords, opWords } from './opWords';
 import { Md } from './Md';
 import { SentImages } from './TurnImages';
 import { BREAK_KEY, QUEUE_KEY, SEND_KEY, enterAction, lineBreak, listEnter, listIndent } from './composerText';
@@ -445,11 +446,12 @@ const QueuedBubbleCard: React.FC<{
   canEdit: boolean;
   canWithdraw: boolean;
   withdrawing: boolean;
+  awaitingEdit: boolean;
   editing: boolean;
   onStartEdit: () => void;
   onWithdraw: () => void;
   onClosePending: () => void;
-}> = ({ entry, totalShown, outboxRow, canEdit, canWithdraw, withdrawing, editing, onStartEdit, onWithdraw, onClosePending }) => {
+}> = ({ entry, totalShown, outboxRow, canEdit, canWithdraw, withdrawing, awaitingEdit, editing, onStartEdit, onWithdraw, onClosePending }) => {
   const bodyRef = useRef<HTMLDivElement | null>(null);
   const [overflow, setOverflow] = useState<boolean>(false);
   const [opened, setOpened] = useState<boolean>(false);
@@ -474,7 +476,18 @@ const QueuedBubbleCard: React.FC<{
   }, [isJob, bodySigText, bodySigAtt]);
 
   const editable: boolean = !!job && canEdit && !job.truncated && !withdrawing && !editing;
-  const statusLabel: string = failed && pendingWords ? pendingWords.text : queuedStatusLabel(entry.index, totalShown);
+  const pendingAwaiting: boolean = !!pendingWords && pendingWords.text === AWAITING_CONFIRM_WORD;
+  const baseLabel: string = queuedStatusLabel(entry.index, totalShown);
+  const statusLabel: string = failed && pendingWords
+    ? pendingWords.text
+    : pendingAwaiting || awaitingEdit
+      ? `${baseLabel} · ${AWAITING_CONFIRM_WORD}`
+      : baseLabel;
+  const statusTitle: string | undefined = pendingAwaiting
+    ? pendingWords?.title || undefined
+    : awaitingEdit
+      ? opWords('timeout')
+      : undefined;
 
   const onBubbleClick = (e: React.MouseEvent<HTMLDivElement>): void => {
     if (!editable || hasSelectionText()) return;
@@ -548,7 +561,7 @@ const QueuedBubbleCard: React.FC<{
         ) : null}
       </div>
       <div className="qb-meta">
-        <span className={`qb-st${failed ? ' bad' : ''}`} role={failed ? 'alert' : undefined}>
+        <span className={`qb-st${failed ? ' bad' : ''}`} role={failed ? 'alert' : undefined} title={statusTitle}>
           {!failed ? <i className="qb-dot" aria-hidden="true" /> : null}
           <span>{statusLabel}</span>
         </span>
@@ -618,7 +631,7 @@ export const QueuedBubbles: React.FC<{
 }) {
   const qc: QueryClient = useQueryClient();
   const pending: Pending[] = usePending(topicKey);
-  const [withdrawing, setWithdrawing] = useState<Record<string, string>>({});
+  const topicOps: readonly PendingOp[] = useTopicOverlayOps(topicKey);
   const [editing, setEditing] = useState<QueuedEditingSession | null>(null);
   const [saving, setSaving] = useState<boolean>(false);
   const [saveError, setSaveError] = useState<string>('');
@@ -645,57 +658,46 @@ export const QueuedBubbles: React.FC<{
     setSaveError('');
   }, [topicKey]);
 
-  useEffect(() => {
-    setWithdrawing((cur: Record<string, string>) => {
-      let changed = false;
-      const next: Record<string, string> = {};
-      for (const [jid, opId] of Object.entries(cur)) {
-        if (jobs.some((j: QueuedJobView) => j.job_id === jid)) next[jid] = opId;
-        else changed = true;
-      }
-      return changed ? next : cur;
-    });
-  }, [jobs]);
-
   const entries: QueuedEntry[] = buildQueuedEntries(jobs, pending, queueBubbleOn, turns ?? [], roomLead);
 
+  const activeDropIds = new Set<string>();
+  let awaitingDropCount = 0;
+  const awaitingEditIds = new Set<string>();
+  for (const op of topicOps) {
+    if (!isOverlayPhase(op.phase)) continue;
+    if (op.intent.type === 'queue_drop') {
+      activeDropIds.add(op.intent.jobId);
+      if (op.phase === 'awaiting_confirm') awaitingDropCount += 1;
+    } else if (op.intent.type === 'queue_edit' && op.phase === 'awaiting_confirm') {
+      awaitingEditIds.add(op.intent.jobId);
+    }
+  }
   const busyFromOutbox = new Set<string>(
     outbox
       .filter((o: OutboxView) => o.kind === 'stop' && o.state === 'new' && typeof o.payload?.job_id === 'string' && o.payload.job_id)
       .map((o: OutboxView) => String(o.payload.job_id)),
   );
 
-  const releaseWithdraw = (jobId: string, opId: string): void => {
-    if (!alive.current) return;
-    setWithdrawing((cur: Record<string, string>) => {
-      if (cur[jobId] !== opId) return cur;
-      const rest: Record<string, string> = { ...cur };
-      delete rest[jobId];
-      return rest;
-    });
-  };
-
   const withdraw = (job: QueuedJobView): void => {
-    if (withdrawing[job.job_id] || busyFromOutbox.has(job.job_id)) return;
+    if (activeDropIds.has(job.job_id) || busyFromOutbox.has(job.job_id)) return;
     const id: string = newOpId();
-    setWithdrawing((cur: Record<string, string>) => ({ ...cur, [job.job_id]: id }));
     const body: OutboxRequest = {
       op_id: id,
       kind: 'stop',
       topic_key: topicKey,
       payload: { job_id: job.job_id, ...(roomLead ? { room: true } : {}) } satisfies StopPayload,
     };
-    void sendOp(body, qc, undefined, () => !alive.current).then(async (r: OpResult) => {
+    // 不随卡片隐藏中断回执跟踪：卡片已通过 pendingOps 乐观收起，仅在失败时撤回并提示
+    void sendOp(body, qc).then(async (r: OpResult) => {
       if (r.phase === 'unsent') {
-        if (alive.current) toast.error(opWords('unsent', r.message));
+        toast.error(opWords('unsent', r.message));
       } else if (r.phase === 'timeout') {
-        if (alive.current) toast.error(opWords('timeout'));
+        toast.message(`${AWAITING_CONFIRM_WORD}：撤回请求留在发件箱里，Covey 收到后会处理`);
       } else if (r.phase === 'failed') {
-        if (alive.current) toast.error(opWords('failed', r.message));
+        toast.error(opWords('failed', r.message));
       } else if (r.phase === 'done') {
         await r.settled;
       }
-      releaseWithdraw(job.job_id, id);
     });
   };
 
@@ -720,8 +722,7 @@ export const QueuedBubbles: React.FC<{
       topic_key: topicKey,
       payload: { job_id: targetId, text: nextText, ...(roomLead ? { room: true } : {}) } satisfies QueueEditPayload,
     };
-    void sendOp(body, qc, undefined, () => !alive.current).then(async (r: OpResult) => {
-      if (!alive.current) return;
+    void sendOp(body, qc).then(async (r: OpResult) => {
       if (r.phase === 'done') {
         await r.settled;
         if (!alive.current) return;
@@ -729,18 +730,25 @@ export const QueuedBubbles: React.FC<{
         setEditing((cur: QueuedEditingSession | null) => (cur?.jobId === targetId ? null : cur));
         return;
       }
+      if (r.phase === 'timeout') {
+        // 超时不回滚也不打断：改动已叠在排队气泡并持久化，温和关闭编辑器等待服务端确认
+        toast.message(`${AWAITING_CONFIRM_WORD}：修改留在发件箱里，Covey 收到后会生效`);
+        if (!alive.current) return;
+        setSaving(false);
+        setEditing((cur: QueuedEditingSession | null) => (cur?.jobId === targetId ? null : cur));
+        return;
+      }
+      if (!alive.current) return;
       setSaving(false);
       const msg: string = r.phase === 'unsent'
         ? opWords('unsent', r.message)
-        : r.phase === 'timeout'
-          ? opWords('timeout')
-          : opWords('failed', r.message);
+        : opWords('failed', r.message);
       setSaveError(msg);
     });
   };
 
   const shownCount: number = entries.length;
-  if (!shownCount && !editing) return null;
+  if (!shownCount && !editing && awaitingDropCount === 0) return null;
 
   const extraCount: number = serverTotal && serverTotal > jobs.length ? serverTotal - jobs.length : 0;
   const renderRows: QueuedRenderRow[] = buildQueuedRenderRows(entries, editing, saving);
@@ -781,7 +789,8 @@ export const QueuedBubbles: React.FC<{
             outboxRow={pendingId ? outbox.find((o: OutboxView) => o.op_id === pendingId) : undefined}
             canEdit={canEdit}
             canWithdraw={canWithdraw}
-            withdrawing={entry.kind === 'job' && (!!withdrawing[entry.job.job_id] || busyFromOutbox.has(entry.job.job_id))}
+            withdrawing={entry.kind === 'job' && (activeDropIds.has(entry.job.job_id) || busyFromOutbox.has(entry.job.job_id))}
+            awaitingEdit={entry.kind === 'job' && awaitingEditIds.has(entry.job.job_id)}
             editing={!!editing}
             onStartEdit={() => { if (entry.kind === 'job') startEdit(entry.job, entry.key, entry.index, shownCount); }}
             onWithdraw={() => { if (entry.kind === 'job') withdraw(entry.job); }}
@@ -789,6 +798,11 @@ export const QueuedBubbles: React.FC<{
           />
         );
       })}
+      {awaitingDropCount > 0 ? (
+        <div className="qb-overflow" role="status" title={opWords('timeout')} data-testid="queued-drop-awaiting">
+          撤回排队消息 · {AWAITING_CONFIRM_WORD}
+        </div>
+      ) : null}
       {extraCount > 0 ? (
         <div className="qb-overflow" data-testid="queued-overflow">还有 {extraCount} 条排队消息排在后面</div>
       ) : null}

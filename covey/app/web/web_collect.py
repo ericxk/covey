@@ -1804,12 +1804,29 @@ class Collector:
         return {"topic_key": topic, "seq": seq, "role": "agent", "status": "waiting", "body": web_sync.clip("\n\n".join(lines)),
                 "job_id": str(job.get("job_id") or ""), "started_at": board_read.started_at(job), "ended_at": 0, "artifacts": []}
 
+    @staticmethod
+    def _attach_owner_source_op(data, row, job, *, own: bool) -> None:
+        """Expose structured ``source_op`` (and ``web-<op_id>`` ``message_id``) on web-originated owner turns."""
+        raw = str(row.get("source_op") or "").strip()
+        if not raw and own and job is not None:
+            raw = str(job.get("source_op") or "").strip()
+        if not raw:
+            mid = str(row.get("message_id") or "").strip()
+            if mid.startswith(web_sync.PREFIX):
+                raw = mid[len(web_sync.PREFIX):].strip()
+        if not raw:
+            return
+        data["source_op"] = raw
+        if not data.get("message_id"):
+            data["message_id"] = web_sync.PREFIX + raw
+
     def _owner_entry(self, row, job, asked, topic, at, by_message, answered, *, include_topic_root: bool = False) -> tuple:
         row = self.owner_row(row, topic, at, job)
         body = row.get("display_content") if row.get("display_content") else row.get("content")
         data = {"role": "owner", "body": web_sync.clip(body), "status": "done", "job_id": "",
                 "started_at": at, "ended_at": at, "artifacts": []}
         own = job is not None and row.get("message_id") and str(job.get("message_id") or "") == str(row.get("message_id"))
+        self._attach_owner_source_op(data, row, job, own=bool(own))
         prompt = str(job.get("prompt_text") or "") if own else ""
         self.said(data, row, asked, prompt=prompt, include_topic_root=include_topic_root)
         self.spoke(data, row, job, topic)
@@ -1998,6 +2015,7 @@ class Collector:
                     data = {"role": "owner", "body": web_sync.clip(row.get("display_content") or row.get("content")), "status": "done",
                             "job_id": "", "started_at": at, "ended_at": at, "artifacts": []}
                     own = job is not None and row.get("message_id") and str(job.get("message_id") or "") == str(row.get("message_id"))
+                    self._attach_owner_source_op(data, row, job, own=bool(own))
                     self.said(data, row, asked, prompt=str(job.get("prompt_text") or "") if own else "")
                     web_pairing.put_images(data, row.get("images"))
                     web_pairing.put_answers(data, answered, job, True)

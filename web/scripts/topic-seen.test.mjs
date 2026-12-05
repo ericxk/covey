@@ -101,20 +101,21 @@ test('seen 失败回滚只恢复同一版结果，不覆盖已到达的新一轮
   assert.equal(restoreSeenTopic(r5Done, intent), r5Done);
 });
 
-test('前后端关键接线：Conversation 按可见态门控、sendOp 先写意图并回滚、use-snapshot 与 Sidebar 叠上已读意图', () => {
+test('前后端关键接线：Conversation 按可见态门控、sendOp 登记统一 pendingOps 并按失败回滚、use-snapshot 与 Sidebar 统一叠加', () => {
   const conv = read('cv/Conversation.tsx');
   assert.match(conv, /usePageVisible\(\)/u);
   assert.match(conv, /!paneActive \|\| !pageVisible \|\| !topic\?\.unseen/u);
   assert.match(conv, /markSeenSent\(topicKey, seenSig\)/u);
 
   const sendOp = read('cv/sendOp.ts');
-  assert.match(sendOp, /beginSeen\(qc, body\.topic_key\)/u);
-  assert.match(sendOp, /rollbackSeen\(qc, body\.topic_key/u);
+  assert.match(sendOp, /registerPendingOp\(qc, body, 'sending'\)/u);
+  assert.match(sendOp, /clearSeenDedupeIfNeeded\(/u);
 
   const snap = read('hooks/use-snapshot.ts');
-  assert.match(snap, /withSeenIntents\(data\.topics, seenIntentsNow\(\), Date\.now\(\)\)/u);
+  assert.match(snap, /pendingOps\.reconcileSnapshot\(data\)/u);
+  assert.match(snap, /overlaySnapshot\(res\.data, snapOps\)/u);
 
   const side = read('cv/Sidebar.tsx');
-  assert.match(side, /const seenIntents = useSeenIntents\(\);/u);
-  assert.match(side, /if \(seen\.size\) topics = withSeenIntents\(topics, seen, now\)/u);
+  assert.match(side, /const snapOps = useSnapshotOps\(\);/u);
+  assert.match(side, /overlaySnapshot\(hold\.view, snapOps\)/u);
 });

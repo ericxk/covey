@@ -39,22 +39,27 @@ export function opWords(phase: OpPhase, message?: string | null): string {
   }
 }
 
-/** 输入框发的话，气泡里写的几个词：写进网页库了（POST 成功）、Covey 回执后写它的原话 */
+/** 输入框发的话，气泡里写的几个词：写进网页库了（POST 成功）、等 Covey 确认（超时不回滚）、Covey 回执后写它的原话 */
 export const SENT_WORD = '✓ 已发出';
+export const AWAITING_CONFIRM_WORD = '等 Covey 确认';
 const SENT_TITLE = '已写进发件箱：Covey 在线马上办，不在线时回来接着办';
 
 /** 输入框发出去的一句话的气泡：phase 是网页库这一步（sending 还在发、sent 写进去了、failed 没发出去），row 是发件箱那一行，tracked 是跟踪器问到的回执。
- * 回执（办好了）写 Covey 的原话（plainReceipt），不是笼统的“已执行”；tone：wait 还没回音、ok 办好了、bad 没办成 */
+ * 回执（办好了）写 Covey 的原话（plainReceipt），不是笼统的“已执行”；超时进入 awaitingConfirm 时温和展示“等 Covey 确认”，不静默回滚。
+ * tone：wait 还没回音、ok 办好了、bad 没办成 */
 export function bubbleWords(
-  p: { phase: 'sending' | 'sent' | 'failed'; error?: string },
+  p: { phase: 'sending' | 'sent' | 'failed'; error?: string; awaitingConfirm?: boolean },
   row?: { state: string; message?: string | null },
-  tracked?: { phase: OpPhase; message?: string | null },
+  tracked?: { phase: OpPhase | 'awaiting_confirm'; message?: string | null },
 ): { text: string; tone: 'wait' | 'ok' | 'bad'; faded: boolean; title: string } {
   if (p.phase === 'failed') return { text: opWords('unsent', p.error), tone: 'bad', faded: false, title: '' };
   const state: string = row && row.state !== 'new' ? row.state : tracked?.phase === 'done' || tracked?.phase === 'failed' ? tracked.phase : '';
   const message: string | null | undefined = row && row.state !== 'new' ? row.message : tracked?.message;
   if (state === 'failed') return { text: opWords('failed', message), tone: 'bad', faded: false, title: '' };
   if (state === 'done') return { text: opWords('done', message), tone: 'ok', faded: false, title: '' };
+  if (p.awaitingConfirm || tracked?.phase === 'timeout' || tracked?.phase === 'awaiting_confirm') {
+    return { text: AWAITING_CONFIRM_WORD, tone: 'wait', faded: false, title: opWords('timeout') };
+  }
   if (p.phase === 'sent') return { text: SENT_WORD, tone: 'wait', faded: false, title: SENT_TITLE };
   return { text: opWords('sending'), tone: 'wait', faded: true, title: '' };
 }

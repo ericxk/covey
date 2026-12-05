@@ -1,9 +1,9 @@
 import type { OutboxView, QueuedJobView, SayDelivery, StopPayload, TurnView } from '@shared/api.interface';
-import type { Pending } from '@client/src/lib/conv-store';
+import { ECHO_SKEW_MS, findEchoedTurn, pendingMessageId, turnSourceOp, type Pending } from '@client/src/data/pendingOps';
+
+export { ECHO_SKEW_MS, findEchoedTurn, pendingMessageId, turnSourceOp };
 
 const TARGET_JOB_RE = /^[1-9]\d{0,11}$/u;
-/** 认回显时容忍的跨机钟差（毫秒）：Covey 写下轮次的时钟与浏览器本机时钟可能存在偏差 */
-export const ECHO_SKEW_MS = 120_000;
 /** 停止回执返回 done 后若轮次仍短暂显示在跑，最多继续保持“正在停…”的毫秒数 */
 export const STOP_HOLD_MS = 15_000;
 
@@ -28,9 +28,6 @@ export function buildStopPayload(roomLead: boolean, targetJobId: string): StopPa
   };
 }
 
-/** 网页发出的排队消息在后端对应的 message_id（与 web_ops.py PREFIX = "web-" 一致） */
-export const pendingMessageId = (opId: string): string => `web-${opId}`;
-
 /** 排队气泡的稳定 React key：有 message_id 时优先用它，保证乐观项与服务端确认项复用同一 DOM 节点、不卸载重挂 */
 export const queuedJobKey = (job: Pick<QueuedJobView, 'job_id' | 'message_id'>): string =>
   job.message_id || `job:${job.job_id}`;
@@ -39,25 +36,12 @@ export const queuedJobKey = (job: Pick<QueuedJobView, 'job_id' | 'message_id'>):
 export const isPendingInQueueBubbles = (p: Pick<Pending, 'delivery'>, queueBubbleOn: boolean): boolean =>
   queueBubbleOn && p.delivery === 'queue';
 
-/** 找到一条乐观发送消息在 turns 里对应的回显轮次（支持插话同 seq 容钟差、带附件前缀匹配与大厅 ob-<op_id> 匹配）。 */
-export function findEchoedTurn<T extends Pick<TurnView, 'key' | 'role' | 'seq' | 'body' | 'started_at'>>(
-  p: Pick<Pending, 'id' | 'text' | 'baseSeq' | 'at' | 'files'>,
-  turns: readonly T[],
-  room = false,
-): T | undefined {
-  const trimmed: string = p.text.trim();
-  const byOwner: T | undefined = turns.find((t: T) => t.role === 'owner'
-    && (t.seq > p.baseSeq || (t.seq === p.baseSeq && (t.started_at ?? 0) * 1000 >= p.at - ECHO_SKEW_MS))
-    && (p.files?.length ? t.body.trim().startsWith(trimmed) : t.body.trim() === trimmed));
-  if (byOwner) return byOwner;
-  if (room) return turns.find((t: T) => t.key === `ob-${p.id}`);
-  return undefined;
-}
+type EchoTurnLike = Pick<TurnView, 'key' | 'role' | 'seq' | 'body' | 'started_at' | 'source_op' | 'message_id'>;
 
 /** 当前渲染帧下这条待确认消息是否已被服务端承接（已进入 turns 或 queued_jobs）。 */
 export function isPendingHandedOff(
   p: Pick<Pending, 'id' | 'text' | 'baseSeq' | 'at' | 'files'>,
-  turns: readonly Pick<TurnView, 'key' | 'role' | 'seq' | 'body' | 'started_at'>[],
+  turns: readonly EchoTurnLike[],
   queuedJobs?: readonly Pick<QueuedJobView, 'message_id'>[],
   room = false,
 ): boolean {
@@ -70,7 +54,7 @@ export function isPendingHandedOff(
 export function visiblePendingItems(
   pending: readonly Pending[],
   opts: {
-    turns: readonly Pick<TurnView, 'key' | 'role' | 'seq' | 'body' | 'started_at'>[];
+    turns: readonly EchoTurnLike[];
     queuedJobs?: readonly Pick<QueuedJobView, 'message_id'>[];
     queueBubbleOn: boolean;
     room?: boolean;
@@ -82,7 +66,7 @@ export function visiblePendingItems(
   ));
 }
 
-/** 停止按钮是否显示“正在停…”并锁定：仅绑定发起停止时的目标任务号，轮次一停立刻解锁，换到新任务也不误锁。 */
+/** 停止按钮是否显示“正在停…”/“等 Covey 确认”并锁定：仅绑定发起停止时的目标任务号，轮次一停立刻解锁，换到新任务也不误锁。 */
 export function computeStoppingState(opts: {
   running: boolean;
   liveJob: string;
@@ -98,7 +82,12 @@ export function computeStoppingState(opts: {
   const askedStop: boolean = opts.running && (!!opts.topicStopping || opts.turnStopping);
   const opHeld: boolean = !!opts.stopOp
     && (!opts.stopOp.job || opts.stopOp.job === opts.liveJob)
-    && (!opts.stopOp.posted || opts.stopPhase === 'waiting' || (opts.stopPhase === 'done' && opts.running && opts.nowMs - (opts.stopAt ?? 0) < STOP_HOLD_MS));
+    && (
+      !opts.stopOp.posted
+      || opts.stopPhase === 'waiting'
+      || ((opts.stopPhase === 'awaiting_confirm' || opts.stopPhase === 'timeout') && opts.running)
+      || (opts.stopPhase === 'done' && opts.running && opts.nowMs - (opts.stopAt ?? 0) < STOP_HOLD_MS)
+    );
   return stopPending || askedStop || opHeld;
 }
 
@@ -144,7 +133,7 @@ export function buildQueuedEntries(
   jobs: readonly QueuedJobView[],
   pending: readonly Pending[],
   queueBubbleOn: boolean,
-  turns: readonly Pick<TurnView, 'key' | 'role' | 'seq' | 'body' | 'started_at'>[] = [],
+  turns: readonly EchoTurnLike[] = [],
   room = false,
 ): QueuedEntry[] {
   const confirmed = new Set<string>();

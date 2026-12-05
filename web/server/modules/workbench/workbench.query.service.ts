@@ -237,6 +237,8 @@ export class WorkbenchQueryService {
     }
     const turns: TurnView[] = turnRows.map((r: TurnRow): TurnView => {
       const d: Record<string, unknown> = obj(r.data);
+      const messageId: string = typeof d.message_id === 'string' && d.message_id && d.message_id.length <= 160 ? d.message_id : '';
+      const sourceOp: string = typeof d.source_op === 'string' && d.source_op && d.source_op.length <= 128 ? d.source_op : '';
       return {
         key: r.key,
         seq: r.seq,
@@ -247,6 +249,8 @@ export class WorkbenchQueryService {
         started_at: typeof d.started_at === 'number' ? d.started_at : null,
         ended_at: typeof d.ended_at === 'number' ? d.ended_at : null,
         artifacts: artifactsOf(d.artifacts),
+        ...(messageId ? { message_id: messageId } : {}),
+        ...(sourceOp ? { source_op: sourceOp } : {}),
       };
     });
     return {

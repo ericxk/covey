@@ -7,9 +7,42 @@ import { fileURLToPath } from 'node:url';
 import * as Q from '../client/src/cv/queuedState.ts';
 import * as L from '../client/src/cv/lib.ts';
 import * as P from '../client/src/cv/processStream.ts';
+import * as PO from '../client/src/data/pendingOps.ts';
+import * as TS from '../client/src/cv/topicSelectors.ts';
+import * as W from '../client/src/cv/opWords.ts';
 
-const CV = join(dirname(fileURLToPath(import.meta.url)), '..', 'client', 'src', 'cv');
+const SRC = join(dirname(fileURLToPath(import.meta.url)), '..', 'client', 'src');
+const CV = join(SRC, 'cv');
 const readCv = (name) => readFileSync(join(CV, name), 'utf8');
+const readSrc = (rel) => readFileSync(join(SRC, rel), 'utf8');
+
+function memoryStorage(opts = {}) {
+  const map = new Map();
+  const failSet = () => opts.failSet?.() ?? false;
+  const failGet = () => opts.failGet?.() ?? false;
+  return {
+    map,
+    storage: {
+      async get(key) {
+        if (failGet()) throw new Error('SecurityError');
+        return map.get(key);
+      },
+      async set(key, val) {
+        if (failSet()) throw new Error('QuotaExceededError');
+        map.set(key, structuredClone(val));
+      },
+      async del(key) {
+        map.delete(key);
+      },
+      async keys() {
+        return [...map.keys()];
+      },
+      async clear() {
+        map.clear();
+      },
+    },
+  };
+}
 
 /** 模拟对话区同一渲染帧的三个气泡槽位：正式轮次（turns）、PendingList、QueuedBubbles。 */
 function inspectFrame(frame, textMatch) {
@@ -304,4 +337,520 @@ test('过程区折叠栏归一与源码接线：远程截断和本地折叠同�
   assert.match(readCv('QueuedBubbles.tsx'), /buildQueuedEntries\(jobs, pending, queueBubbleOn, turns \?\? \[\], roomLead\)/u);
   assert.match(readCv('Conversation.tsx'), /resolveTopicRunning\(/u);
   assert.match(readCv('TopicPage.tsx'), /resolveTopicHeadTone\(/u);
+});
+
+test('补充发件（say / steer）按 op_id 精确对账：跨机大钟差、正文被改写、连发同文案不误吞，旧后端回退兼容', () => {
+  const t0 = 1_765_001_000_000;
+  const baseTurns = [
+    { key: 't4:1', seq: 1, role: 'owner', status: 'done', body: '主任务', started_at: Math.floor(t0 / 1000) - 60 },
+    { key: 't4:2', seq: 2, role: 'agent', status: 'running', job_id: '70', body: '运行中', started_at: Math.floor(t0 / 1000) - 55 },
+  ];
+  const p1 = { id: 'op-steer-1', text: '继续查一下日志', baseSeq: 2, at: t0 };
+  const p2 = { id: 'op-steer-2', text: '继续查一下日志', baseSeq: 2, at: t0 + 1000 };
+
+  // 第 0 帧：用户连续发了两条相同文案的补充
+  const f0 = inspectFrame({ turns: baseTurns, pending: [p1, p2], queuedJobs: [], queueBubbleOn: true }, '继续查一下日志');
+  assert.equal(f0.count, 2, '未回显前两条乐观气泡各自独立呈现');
+
+  // 第 1 帧：第 1 条带 source_op='op-steer-1' 回显（且有 15 分钟极端钟差 + 正文被后端附带说明），必须只认领 p1，绝不误吞 p2
+  const turns1 = [
+    baseTurns[0],
+    {
+      key: 't4:2-s1',
+      seq: 2,
+      role: 'owner',
+      status: 'done',
+      body: '继续查一下日志\n\n（附：已附带上下文）',
+      started_at: Math.floor((t0 - 15 * 60_000) / 1000),
+      source_op: 'op-steer-1',
+      message_id: 'web-op-steer-1',
+    },
+    { ...baseTurns[1], seq: 3 },
+  ];
+  const f1 = inspectFrame({ turns: turns1, pending: [p1, p2], queuedJobs: [], queueBubbleOn: true }, (s) => s.startsWith('继续查一下日志'));
+  assert.equal(f1.count, 2, 'p1 由 turns 接管，p2 留在 pending，总数仍严格为 2，不双显也不闪消失');
+  assert.deepEqual(f1.matched.map((x) => `${x.slot}:${x.key}`), ['turns:t4:2-s1', 'pending:op-steer-2']);
+
+  // 第 2 帧：第 2 条只通过 message_id='web-op-steer-2'（走 snapshot 白名单透传）回显，同样精确对账
+  const turns2 = [
+    ...turns1.slice(0, 2),
+    {
+      key: 't4:3-s2',
+      seq: 3,
+      role: 'owner',
+      status: 'done',
+      body: '继续查一下日志',
+      started_at: Math.floor((t0 - 15 * 60_000) / 1000),
+      message_id: 'web-op-steer-2',
+    },
+    { ...baseTurns[1], seq: 4 },
+  ];
+  const f2 = inspectFrame({ turns: turns2, pending: [p1, p2], queuedJobs: [], queueBubbleOn: true }, (s) => s.startsWith('继续查一下日志'));
+  assert.equal(f2.count, 2, '两条均由 turns 接管，同帧零双气泡');
+  assert.deepEqual(f2.matched.map((x) => x.slot), ['turns', 'turns']);
+
+  // 兼容旧后端（无 source_op / message_id）仍可按正文 + seq + 钟差回退认领，但带有其他 source_op 的轮次绝不误领
+  const pOld = { id: 'op-old', text: '旧后端消息', baseSeq: 2, at: t0 };
+  const otherOpTurn = { key: 't4:9', seq: 9, role: 'owner', status: 'done', body: '旧后端消息', started_at: Math.floor(t0 / 1000) + 1, source_op: 'op-someone-else' };
+  assert.equal(PO.findEchoedTurn(pOld, [otherOpTurn], false), undefined, '带有不同 source_op 的轮次不得误认领');
+  const legacyTurn = { key: 't4:10', seq: 10, role: 'owner', status: 'done', body: '旧后端消息', started_at: Math.floor(t0 / 1000) + 2 };
+  assert.equal(PO.findEchoedTurn(pOld, [legacyTurn], false), legacyTurn, '无 source_op 的旧轮次平滑退回正文匹配');
+});
+
+test('统一 pendingOps 薄层：停止 / 答题 / 不管了 / 改排队 / 撤排队超时展示“等 Covey 确认”不回滚，收敛后干净回收且兼容 topicSelectors', () => {
+  let clock = 1_765_002_000_000;
+  const store = PO.createPendingOpsStore({ storage: () => null, now: () => clock });
+  const baseTopic = (key, extra = {}) => ({
+    key,
+    title: `话题 ${key}`,
+    updated_at: Math.floor(clock / 1000),
+    state: '在做',
+    tone: 'running',
+    kind: 'topic',
+    unseen: false,
+    board: 'stopped',
+    round: 3,
+    latest_job_id: '88',
+    view: {
+      tone: 'running',
+      group: 'running',
+      unseen: false,
+      board: 'stopped',
+    },
+    ...extra,
+  });
+
+  // 1) 停止 → 超时（awaiting_confirm，不回滚）→ 服务端轮次结束干净回收
+  const stopReq = { op_id: 'op-stop-1', kind: 'stop', topic_key: 't-stop', payload: { target_job_id: '88' } };
+  store.upsert({
+    opId: stopReq.op_id,
+    kind: 'stop',
+    outboxKind: 'stop',
+    topicKey: 't-stop',
+    phase: 'waiting',
+    message: '',
+    createdAt: clock,
+    updatedAt: clock,
+    settled: false,
+    intent: PO.buildIntentFromOutbox(stopReq, { nowMs: clock }),
+  });
+  store.patch('op-stop-1', { phase: 'awaiting_confirm' });
+  const stopSnap = {
+    synced_at: 's',
+    butler_key: null,
+    projects: [],
+    topics: [baseTopic('t-stop')],
+    questions: [],
+  };
+  const stopOverlaid = PO.overlaySnapshot(stopSnap, store.snapshotOps(), clock + 65_000);
+  assert.equal(stopOverlaid.topics[0].progress?.stopping, true, '停止超时后仍维持 stopping 叠加不回滚');
+  assert.equal(
+    Q.computeStoppingState({
+      running: true,
+      liveJob: '88',
+      outbox: [],
+      turnStopping: false,
+      topicStopping: false,
+      stopOp: { id: 'op-stop-1', posted: true, job: '88' },
+      stopPhase: 'awaiting_confirm',
+      stopAt: clock,
+      nowMs: clock + 65_000,
+    }),
+    true,
+    'awaiting_confirm 期间停止按钮保持锁定显示等 Covey 确认',
+  );
+  const stopTurnsEnded = {
+    topic: { ...baseTopic('t-stop', { state: '已停止', tone: 'cancelled' }), workspace: '', project_title: null },
+    turns: [{ key: 't-stop:1', seq: 1, role: 'agent', status: 'failed', job_id: '88', body: '已停' }],
+    question: null,
+    outbox: [],
+  };
+  const recStop = store.reconcileTurns('t-stop', stopTurnsEnded, clock + 70_000);
+  assert.deepEqual(recStop.removed, ['op-stop-1'], '服务端停止落地后干净回收');
+  assert.equal(store.activeStopOf('t-stop'), undefined);
+
+  // 2) 答题（answer）→ 视图与 topicSelectors 同步离开“等你”→ 超时不回滚 → 收敛后回收 / 失败立即恢复
+  const qView = { token: 'tk-1', topic_key: 't-ask', state: 'open', questions: [] };
+  const askSnap = {
+    synced_at: 's',
+    butler_key: null,
+    projects: [],
+    topics: [baseTopic('t-ask', {
+      state: '等你',
+      tone: 'waiting',
+      view: { tone: 'waiting', group: 'waiting', unseen: false, board: 'waiting' },
+    })],
+    questions: [qView],
+  };
+  const ansReq = { op_id: 'op-ans-1', kind: 'answer', topic_key: 't-ask', payload: { token: 'tk-1', answers: { q1: 'A' } } };
+  store.upsert({
+    opId: ansReq.op_id,
+    kind: 'answer',
+    outboxKind: 'answer',
+    topicKey: 't-ask',
+    phase: 'awaiting_confirm',
+    message: '',
+    createdAt: clock,
+    updatedAt: clock,
+    settled: false,
+    intent: PO.buildIntentFromOutbox(ansReq, { nowMs: clock }),
+  });
+  const askOverlaid = PO.overlaySnapshot(askSnap, store.snapshotOps(), clock + 65_000);
+  assert.equal(askOverlaid.questions.length, 0, '答题后待答问题从快照立即收起');
+  const openQs = TS.openQuestionKeys(askOverlaid);
+  const askView = TS.selectTopicView(askOverlaid.topics[0], { qKeys: openQs, live: true });
+  assert.equal(askView.tone, 'running', 'topicSelectors 读取叠加后快照立刻切为 running');
+  assert.equal(askView.waiting, false);
+  store.reconcileSnapshot({
+    ...askSnap,
+    topics: [baseTopic('t-ask', { state: '在做', tone: 'running', view: { tone: 'running', group: 'running', unseen: false, board: '' } })],
+    questions: [],
+  }, clock + 70_000);
+  assert.equal(store.get('op-ans-1'), undefined, '服务端确认答题后干净回收');
+
+  // 3) 不管了（dismiss）→ 超时保持 board='' 不闪回看板 → 收敛回收；失败才恢复
+  const disSnap = {
+    synced_at: 's',
+    butler_key: null,
+    projects: [],
+    topics: [baseTopic('t-dis', {
+      state: '停住了',
+      tone: 'stopped',
+      board: 'stopped',
+      view: { tone: 'stopped', group: 'stopped', unseen: false, board: 'stopped' },
+    })],
+    questions: [],
+  };
+  store.upsert({
+    opId: 'op-dis-1',
+    kind: 'dismiss',
+    outboxKind: 'dismiss',
+    topicKey: 't-dis',
+    phase: 'awaiting_confirm',
+    message: '',
+    createdAt: clock,
+    updatedAt: clock,
+    settled: false,
+    intent: { type: 'dismiss' },
+  });
+  const disOverlaid = PO.overlaySnapshot(disSnap, store.snapshotOps(), clock + 65_000);
+  assert.equal(disOverlaid.topics[0].board, '', '不管了超时仍保持移除看板状态');
+  const disView = TS.selectTopicView(disOverlaid.topics[0], { live: true });
+  assert.equal(disView.pressing, false);
+  assert.equal(disView.stopped, false);
+  // 滞后快照仍带旧 board='stopped'，不会回收也不会闪回
+  assert.deepEqual(store.reconcileSnapshot(disSnap, clock + 66_000), []);
+  // 服务端明确拒绝（failed）才撤销叠加
+  store.patch('op-dis-1', { phase: 'failed', message: '看板已关闭', settled: true });
+  assert.equal(PO.overlaySnapshot(disSnap, store.snapshotOps(), clock + 67_000).topics[0].board, 'stopped');
+
+  // 4) 改排队（queue_edit）与撤排队（queue_drop）→ 同时叠加 snapshot 与 turns → 超时不闪回 → 收敛回收
+  const qJobs = [
+    { job_id: '201', message_id: 'web-q1', text: '旧排队文案', created_at: 100 },
+    { job_id: '202', message_id: 'web-q2', text: '要撤回的消息', created_at: 101 },
+  ];
+  const qTurns = {
+    topic: { ...baseTopic('t-q', { queued_jobs: qJobs, queued_total: 2 }), workspace: '', project_title: null },
+    turns: [{ key: 't-q:1', seq: 1, role: 'agent', status: 'running', job_id: '200', body: '跑着' }],
+    question: null,
+    outbox: [],
+  };
+  const editReq = { op_id: 'op-qe-1', kind: 'queue_edit', topic_key: 't-q', payload: { job_id: '201', text: '新排队文案' } };
+  const dropReq = { op_id: 'op-qd-1', kind: 'stop', topic_key: 't-q', payload: { job_id: '202' } };
+  store.upsert({
+    opId: 'op-qe-1',
+    kind: 'queue_edit',
+    outboxKind: 'queue_edit',
+    topicKey: 't-q',
+    phase: 'awaiting_confirm',
+    message: '',
+    createdAt: clock,
+    updatedAt: clock,
+    settled: false,
+    intent: PO.buildIntentFromOutbox(editReq, { nowMs: clock }),
+  });
+  store.upsert({
+    opId: 'op-qd-1',
+    kind: 'queue_drop',
+    outboxKind: 'stop',
+    topicKey: 't-q',
+    phase: 'awaiting_confirm',
+    message: '',
+    createdAt: clock + 1,
+    updatedAt: clock + 1,
+    settled: false,
+    intent: PO.buildIntentFromOutbox(dropReq, { nowMs: clock + 1 }),
+  });
+  const qOverlaid = PO.overlayTurns(qTurns, store.topicOverlayOps('t-q'), clock + 65_000);
+  assert.deepEqual(qOverlaid.topic.queued_jobs.map((j) => `${j.job_id}:${j.text}`), ['201:新排队文案']);
+  assert.equal(qOverlaid.topic.queued_total, 1);
+  // 服务端收敛后干净回收
+  const qConverged = {
+    ...qTurns,
+    topic: { ...qTurns.topic, queued_jobs: [{ job_id: '201', message_id: 'web-q1', text: '新排队文案', created_at: 100 }], queued_total: 1 },
+  };
+  assert.deepEqual(store.reconcileTurns('t-q', qConverged, clock + 70_000).removed.sort(), ['op-qd-1', 'op-qe-1']);
+});
+
+test('收拢 6 类元数据意图（seen / pin / rename / move / project_rename / project_avatar）与连续反悔防复活', () => {
+  let clock = 1_765_003_000_000;
+  const store = PO.createPendingOpsStore({ storage: () => null, now: () => clock });
+  const snap = {
+    synced_at: 's',
+    butler_key: null,
+    projects: [{ key: 'p1', title: '原专项', status: '在做', avatar: 'sea-octopus' }],
+    topics: [{
+      key: 't1',
+      title: '原话题',
+      updated_at: Math.floor(clock / 1000),
+      state: '做完',
+      tone: 'result',
+      kind: 'topic',
+      unseen: true,
+      round: 4,
+      latest_job_id: '90',
+      project_key: null,
+      view: { tone: 'result', group: 'done', unseen: true, board: '' },
+    }],
+    questions: [],
+  };
+  const ops = [
+    { op_id: 'op-seen', kind: 'seen', topic_key: 't1', payload: {} },
+    { op_id: 'op-pin1', kind: 'topic_pin', topic_key: 't1', payload: { pinned: true, at: 12345 } },
+    { op_id: 'op-ren', kind: 'topic_rename', topic_key: 't1', payload: { title: '新话题名' } },
+    { op_id: 'op-mov', kind: 'topic_move', topic_key: 't1', payload: { project_key: 'p1' } },
+    { op_id: 'op-pren', kind: 'project_rename', project_key: 'p1', payload: { title: '新专项名' } },
+    { op_id: 'op-pav', kind: 'project_avatar', project_key: 'p1', payload: { avatar: 'sea-whale' } },
+  ];
+  for (const req of ops) {
+    clock += 10;
+    const intent = PO.buildIntentFromOutbox(req, { topic: snap.topics[0], nowMs: clock });
+    store.upsert({
+      opId: req.op_id,
+      kind: intent.type,
+      outboxKind: req.kind,
+      ...(req.topic_key ? { topicKey: req.topic_key } : {}),
+      ...(req.project_key ? { projectKey: req.project_key } : {}),
+      phase: 'waiting',
+      message: '',
+      createdAt: clock,
+      updatedAt: clock,
+      settled: false,
+      intent,
+    });
+  }
+  const out = PO.overlaySnapshot(snap, store.snapshotOps(), clock + 100);
+  assert.equal(out.topics[0].unseen, false);
+  assert.equal(TS.selectTopicView(out.topics[0], { live: true }).unreadResult, false);
+  assert.equal(out.topics[0].pinned_at, 12345);
+  assert.equal(out.topics[0].title, '新话题名');
+  assert.equal(out.topics[0].project_key, 'p1');
+  assert.equal(out.projects[0].title, '新专项名');
+  assert.equal(out.projects[0].avatar, 'sea-whale');
+
+  // 连续反悔取消置顶：后发 unpin 覆盖先发 pin，旧快照（未置顶）到达也不提前清除 waiting 中的 unpin，避免 op-pin1 复活
+  clock += 10;
+  store.upsert({
+    opId: 'op-pin2',
+    kind: 'topic_pin',
+    outboxKind: 'topic_pin',
+    topicKey: 't1',
+    phase: 'waiting',
+    message: '',
+    createdAt: clock,
+    updatedAt: clock,
+    settled: false,
+    intent: { type: 'topic_pin', pinned: false, at: clock / 1000 },
+  });
+  assert.equal(store.get('op-pin1'), undefined, '同槽位旧置顶意图已被新意图替代');
+  assert.equal(PO.overlaySnapshot(snap, store.snapshotOps(), clock + 50).topics[0].pinned_at, undefined);
+  store.reconcileSnapshot(snap, clock + 60);
+  assert.ok(store.get('op-pin2'), '被覆写的 waiting 意图不被旧快照提前清掉');
+  store.patch('op-pin2', { phase: 'done', doneAt: clock + 100 });
+  store.reconcileSnapshot(snap, clock + 110);
+  assert.equal(store.get('op-pin2'), undefined, '收到 done 后与服务端一致立即回收');
+});
+
+test('IndexedDB 持久化（S2 刷新不丢）：落盘剔除 blob:、刷新恢复逐帧单气泡、回执收敛清盘、多账号隔离、过期清理与配额降级', async () => {
+  let clock = 1_765_004_000_000;
+  let quotaBroken = false;
+  const mem = memoryStorage({ failSet: () => quotaBroken, failGet: () => quotaBroken });
+
+  // 会话 1：发普通消息（带本地图 blob:）+ 排队消息 + 停止操作，落盘后模拟浏览器刷新
+  const s1 = PO.createPendingOpsStore({ storage: () => mem.storage, now: () => clock });
+  await s1.setScope('https://covey.local', 'alice');
+  s1.upsert({
+    opId: 'op-refresh-say',
+    kind: 'say',
+    outboxKind: 'say',
+    topicKey: 't-ref',
+    viewKey: 't-ref',
+    phase: 'waiting',
+    message: '',
+    createdAt: clock,
+    updatedAt: clock,
+    settled: false,
+    intent: {
+      type: 'say',
+      text: '刷新前发出去的补充说明',
+      baseSeq: 2,
+      files: [{ name: 'shot.png', mime: 'image/png', src: 'blob:ephemeral-url', w: 640, h: 480 }],
+    },
+  });
+  s1.upsert({
+    opId: 'op-refresh-q',
+    kind: 'say',
+    outboxKind: 'say',
+    topicKey: 't-ref',
+    viewKey: 't-ref',
+    phase: 'awaiting_confirm',
+    message: '',
+    createdAt: clock + 50,
+    updatedAt: clock + 50,
+    settled: false,
+    intent: { type: 'say', text: '刷新前排队的下一轮', baseSeq: 2, delivery: 'queue' },
+  });
+  s1.upsert({
+    opId: 'op-refresh-dis',
+    kind: 'dismiss',
+    outboxKind: 'dismiss',
+    topicKey: 't-other',
+    phase: 'awaiting_confirm',
+    message: '',
+    createdAt: clock + 80,
+    updatedAt: clock + 80,
+    settled: false,
+    intent: { type: 'dismiss' },
+  });
+  assert.equal(await s1.flush(), true);
+  assert.equal(mem.map.size, 1);
+  // 校验落盘数据已剔除仅本次会话有效的 blob: src
+  const storedRaw = [...mem.map.values()][0];
+  const storedSay = storedRaw.ops.find((o) => o.opId === 'op-refresh-say');
+  assert.equal(storedSay.intent.files[0].name, 'shot.png');
+  assert.equal(storedSay.intent.files[0].src, undefined, 'blob: 地址不得落盘');
+
+  // 会话 2（模拟刷新）：新建全新 store 实例，按同一 site + who 恢复
+  const s2 = PO.createPendingOpsStore({ storage: () => mem.storage, now: () => clock + 3000 });
+  const restored = await s2.prime('https://covey.local', 'alice', 50);
+  assert.equal(restored, 3, '刷新后 3 条未确认操作全部恢复');
+  const pendingAfterReload = s2.pendingSayOf('t-ref');
+  assert.equal(pendingAfterReload.length, 2);
+  assert.equal(pendingAfterReload[1].awaitingConfirm, true);
+  assert.equal(W.bubbleWords(pendingAfterReload[1]).text, W.AWAITING_CONFIRM_WORD);
+
+  // 刷新后第 0 帧：服务端尚未推回 -> 各自只渲染 1 个气泡
+  const runTurns = [
+    { key: 't-ref:1', seq: 1, role: 'owner', status: 'done', body: '旧问题', started_at: Math.floor(clock / 1000) - 20 },
+    { key: 't-ref:2', seq: 2, role: 'agent', status: 'running', job_id: '99', body: '在做', started_at: Math.floor(clock / 1000) - 10 },
+  ];
+  const fReload0 = inspectFrame({ turns: runTurns, pending: pendingAfterReload, queuedJobs: [], queueBubbleOn: true }, '刷新前发出去的补充说明');
+  const fReloadQ0 = inspectFrame({ turns: runTurns, pending: pendingAfterReload, queuedJobs: [], queueBubbleOn: true }, '刷新前排队的下一轮');
+  assert.equal(fReload0.count, 1);
+  assert.equal(fReload0.matched[0].slot, 'pending');
+  assert.equal(fReloadQ0.count, 1);
+  assert.equal(fReloadQ0.matched[0].slot, 'queued:pending');
+
+  // 刷新后第 1 帧：服务端带 source_op 回显 + queued_jobs 带 web-op-refresh-q -> 同帧零双显且自动回收清空
+  const serverTurns = {
+    topic: {
+      key: 't-ref',
+      title: '刷新测试',
+      updated_at: Math.floor(clock / 1000) + 5,
+      state: '在做',
+      tone: 'running',
+      kind: 'topic',
+      unseen: false,
+      workspace: '',
+      project_title: null,
+      queued_jobs: [{ job_id: '301', message_id: 'web-op-refresh-q', text: '刷新前排队的下一轮', created_at: Math.floor(clock / 1000) }],
+    },
+    turns: [
+      runTurns[0],
+      { key: 't-ref:2-s', seq: 2, role: 'owner', status: 'done', body: '刷新前发出去的补充说明\n\n附件：shot.png', started_at: Math.floor(clock / 1000) + 1, source_op: 'op-refresh-say' },
+      { ...runTurns[1], seq: 3 },
+    ],
+    question: null,
+    outbox: [],
+  };
+  const fReload1 = inspectFrame({
+    turns: serverTurns.turns,
+    pending: pendingAfterReload,
+    queuedJobs: serverTurns.topic.queued_jobs,
+    queueBubbleOn: true,
+  }, (s) => s.startsWith('刷新前发出去的补充说明'));
+  const fReloadQ1 = inspectFrame({
+    turns: serverTurns.turns,
+    pending: pendingAfterReload,
+    queuedJobs: serverTurns.topic.queued_jobs,
+    queueBubbleOn: true,
+  }, '刷新前排队的下一轮');
+  assert.equal(fReload1.count, 1, '刷新恢复后的补充回显瞬间仅 1 个气泡');
+  assert.equal(fReload1.matched[0].slot, 'turns');
+  assert.equal(fReloadQ1.count, 1, '刷新恢复后的排队确认瞬间仅 1 个气泡');
+  assert.equal(fReloadQ1.matched[0].slot, 'queued:job');
+
+  const rec = s2.reconcileTurns('t-ref', serverTurns, clock + 5000);
+  assert.deepEqual(rec.removed.sort(), ['op-refresh-q', 'op-refresh-say']);
+  s2.reconcileSnapshot({ synced_at: 's', butler_key: null, projects: [], topics: [{ key: 't-other', title: 'o', updated_at: 1, state: '已停止', kind: 'topic', unseen: false, board: '' }], questions: [] }, clock + 5000);
+  await s2.flush();
+  assert.equal(mem.map.size, 0, '全部操作收敛后自动清理 IndexedDB 记录');
+
+  // 多账号隔离：bob 登录后不读取 alice 的条目，并自动清理他账号残留键
+  s1.upsert({
+    opId: 'op-alice-only',
+    kind: 'dismiss',
+    outboxKind: 'dismiss',
+    topicKey: 't-a',
+    phase: 'waiting',
+    message: '',
+    createdAt: clock,
+    updatedAt: clock,
+    settled: false,
+    intent: { type: 'dismiss' },
+  });
+  await s1.flush();
+  const sBob = PO.createPendingOpsStore({ storage: () => mem.storage, now: () => clock + 1000 });
+  assert.equal(await sBob.prime('https://covey.local', 'bob', 50), 0, '不同账号隔离，不读取他人待确认操作');
+  await sBob.setScope('https://covey.local', 'bob');
+  assert.equal(mem.map.size, 0, '切换账号作用域后自动清理他账号旧记录');
+
+  // 超过 TTL（24h）自动丢弃
+  await s1.flush();
+  const sExpired = PO.createPendingOpsStore({ storage: () => mem.storage, now: () => clock + PO.PENDING_OP_TTL_MS + 1000 });
+  assert.equal(await sExpired.prime('https://covey.local', 'alice', 50), 0, '超时过期条目自动丢弃');
+
+  // 无痕模式 / 配额受限平滑退回内存，不抛异常且核心叠加照常工作
+  quotaBroken = true;
+  const sFallback = PO.createPendingOpsStore({ storage: () => mem.storage, now: () => clock });
+  await sFallback.setScope('https://covey.local', 'alice');
+  sFallback.upsert({
+    opId: 'op-mem-only',
+    kind: 'dismiss',
+    outboxKind: 'dismiss',
+    topicKey: 't-mem',
+    phase: 'waiting',
+    message: '',
+    createdAt: clock,
+    updatedAt: clock,
+    settled: false,
+    intent: { type: 'dismiss' },
+  });
+  assert.equal(await sFallback.flush(), false);
+  assert.equal(sFallback.isMemoryFallback(), true, '存储配额/隐私受限时平滑标记退回内存');
+  assert.equal(sFallback.get('op-mem-only')?.kind, 'dismiss', '退回内存后意图仍照常生效');
+});
+
+test('源码收拢守卫：6 张零散旧意图表已彻底拆除，前后端接线完整', () => {
+  assert.doesNotMatch(readCv('PinBits.tsx'), /let intents\b|usePinIntents\b/u);
+  assert.doesNotMatch(readCv('TitleEdit.tsx'), /let (renames|projRenames|topicMoves|projAvatars)\b|useRenameIntents|useProjectRenameIntents|useTopicMoveIntents|useProjectAvatarIntents/u);
+  assert.doesNotMatch(readSrc('lib/conv-store.ts'), /const seenIntents|const pending = new Map|useSeenIntents/u);
+  assert.doesNotMatch(readCv('Sidebar.tsx'), /withSideIntents|usePinIntents|useRenameIntents|useSeenIntents/u);
+  assert.match(readSrc('hooks/use-snapshot.ts'), /overlaySnapshot\(res\.data, snapOps\)/u);
+  assert.match(readSrc('hooks/use-turns.ts'), /overlayTurns\(q\.data, topicOps\)/u);
+  assert.match(readSrc('hooks/use-turns.ts'), /pendingOps\.reconcileTurns\(key, merged\)/u);
+  assert.match(readSrc('hooks/use-turns.ts'), /pendingOps\.reconcileRoom\(/u);
+  assert.match(readSrc('hooks/use-snapshot-cache.ts'), /pendingOps\.setScope\(/u);
+  assert.match(readSrc('hooks/use-snapshot-cache.ts'), /resumePendingOps\(qc\)/u);
+  assert.match(readSrc('hooks/use-snapshot-cache.ts'), /recheckAwaitingOps\(qc\)/u);
 });

@@ -689,3 +689,55 @@ class WebQueueCollectAndPairingTest(WebCase):
         self.assertEqual(q["5"].get("attachments"), ["附件：文件 1 个"])
         self.assertTrue(q["5"]["text"])
         self.assertNotIn("/fake/secret", json.dumps(q["5"], ensure_ascii=False))
+
+    def test_say_and_steer_write_source_op_and_collect_exposes_it_on_web_turns(self):
+        write_topic(self.state, topic_id=TOPIC, chat_id=CHAT, harness_id="claude", topic_number=9,
+                    origin={"title": "source_op 对账"}, workspace_name="ws1")
+        hpath = self.state / "topics" / TOPIC / "history.jsonl"
+        append_history(hpath, "user", "飞书发起的首轮", {"message_id": "om_feishu_1"})
+        append_history(hpath, "user", "网页补充一条", {"message_id": "web-op-steer-1", "source_op": "op-steer-1"})
+        append_history(hpath, "user", "仅靠前缀的旧历史", {"message_id": "web-op-legacy-2"})
+        append_history(hpath, "assistant", "首轮回复", {"job_id": 1})
+        append_history(hpath, "assistant", "新轮次回复", {"job_id": 2})
+        write_job(self.state, "om_feishu_1", topic_id=TOPIC, chat_id=CHAT, job_id=1, message_id="om_feishu_1",
+                  status="done", user_text="飞书发起的首轮", model="opus")
+        write_job(self.state, "web-op-q9", topic_id=TOPIC, chat_id=CHAT, job_id=2, message_id="web-op-q9",
+                  status="done", user_text="网页新轮次无历史行", source_op="op-q9", model="opus")
+
+        # 验证 web_ops.say 在 steer 与入队时都会写入结构化 source_op
+        running = make_live_job(1, "om_feishu_1", started=True)
+        self.jobs[TOPIC] = [running]
+        self.web.op("say", 1, "op-steer-live", TOPIC, text="实时补充一句")
+        self.assertEqual(self.sync.inbox_once(), 1)
+        rec_run = read_job_record(job_path(self.state, "om_feishu_1"))
+        self.assertEqual(rec_run.get("last_source_op"), "op-steer-live")
+        self.assertIn("op-steer-live", rec_run.get("source_ops") or [])
+
+        # 验证新入队任务也会落盘 source_op 到 history.jsonl 和已有 job 记录
+        orig_enqueue = self.app.submission.enqueue_chat_job
+
+        def enqueue_and_persist(ctx, content, chat, message, **fields):
+            job = orig_enqueue(ctx, content, chat, message, **fields)
+            write_job(self.state, message, topic_id=ctx.topic_id, chat_id=chat, job_id=job.job_id,
+                      message_id=message, status="queued", user_text=content, model="opus")
+            return job
+
+        self.app.submission = SimpleNamespace(event_context=self.app.event_context, enqueue_chat_job=enqueue_and_persist)
+        self.web.op("say", 2, "op-new-q", TOPIC, text="排到下一轮的新话", delivery="queue")
+        self.assertEqual(self.sync.inbox_once(), 1)
+        rec_new = read_job_record(job_path(self.state, "web-op-new-q"))
+        self.assertEqual(rec_new.get("source_op"), "op-new-q")
+        hist_rows = recent_history(hpath, 20)
+        new_hist = next(r for r in hist_rows if r.get("message_id") == "web-op-new-q")
+        self.assertEqual(new_hist.get("content"), "排到下一轮的新话")
+
+        # 验证 web_collect 仅对网页来源 owner 轮次透出 source_op 与 web-<op_id> message_id，不污染飞书轮次
+        _, turns = self._topic_and_turns()
+        by_body = {t["body"]: t for t in turns if t["role"] == "owner"}
+        self.assertNotIn("source_op", by_body["飞书发起的首轮"])
+        self.assertEqual(by_body["网页补充一条"].get("source_op"), "op-steer-1")
+        self.assertEqual(by_body["网页补充一条"].get("message_id"), "web-op-steer-1")
+        self.assertEqual(by_body["仅靠前缀的旧历史"].get("source_op"), "op-legacy-2")
+        self.assertEqual(by_body["仅靠前缀的旧历史"].get("message_id"), "web-op-legacy-2")
+        self.assertEqual(by_body["网页新轮次无历史行"].get("source_op"), "op-q9")
+        self.assertEqual(by_body["网页新轮次无历史行"].get("message_id"), "web-op-q9")

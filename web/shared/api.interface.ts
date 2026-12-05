@@ -458,8 +458,10 @@ export interface TurnView {
   stopping?: boolean;
   /** v31 新增，可选：这一轮属于哪次协作、是汇总方还是协助方 */
   collab?: TurnCollab;
-  /** v31 新增，可选：这一轮用户那句话的消息 id（记忆的“查看原文”按它找） */
+  /** v31 新增，可选：这一轮用户那句话的消息 id（记忆的“查看原文”按它找，网页发件为 web-<op_id>） */
   message_id?: string;
+  /** 网页发件/补充对应的稳定 op_id，供前端精确对账回收乐观气泡 */
+  source_op?: string;
   /** v27 新增，可选：这一轮用的 Harness、供应商、模型、思考、工作区 */
   ran_with?: TurnRanWith;
   /** v19 新增，可选：这一轮的图 */

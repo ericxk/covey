@@ -3,6 +3,8 @@ import { useQueryClient, type Query, type QueryClient } from '@tanstack/react-qu
 import type { RoomResponse, SnapshotResponse } from '@shared/api.interface';
 import type { TurnsWire } from '@client/src/api/workbench';
 import { bootTurns, bootWho, buildIdbEntry, dropBoot, clearStored, onLateBoot, pruneIdb, saveIdb, SAVE_EVERY_MS, settle, siteOf, storeNow, whoOf, type IdbEntry } from '@client/src/data/snapCache';
+import { pendingOps } from '@client/src/data/pendingOps';
+import { recheckAwaitingOps, resumePendingOps } from '@client/src/cv/sendOp';
 import { setSyncedAt } from '@client/src/lib/syncMeta';
 import { syncTopicIndex } from '@client/src/lib/topicIndex';
 import { getSyncedAt } from '@client/src/lib/syncMeta';
@@ -51,10 +53,12 @@ export function useSnapshotCache(): void {
       // 画出来的是别的身份留下的：整份清掉、整页重来（查询的初始数据是建它时拿的，reset 会把它还原回来）
       dropBoot();
       clearStored();
+      void pendingOps.clearStored();
       window.location.reload();
       return;
     }
     whoRef.current = who;
+    void pendingOps.setScope(siteOf(window.location), who).then(() => resumePendingOps(qc));
     whenIdle(() => void pruneIdb(siteOf(window.location), who), 5000);
   }, [who, qc]);
 
@@ -63,6 +67,7 @@ export function useSnapshotCache(): void {
     whoRef.current = null;
     dropBoot();
     clearStored();
+    void pendingOps.clearStored();
   }, [status]);
 
   useEffect(() => {
@@ -110,13 +115,23 @@ export function useSnapshotCache(): void {
       if ((k === SNAPSHOT_KEY[0] || k === ROOM_KEY[0] || k === 'turns') && ev.type === 'updated' && ev.action.type === 'success') sched();
     });
     const onHide = (): void => {
-      if (document.visibilityState === 'hidden') flush();
+      if (document.visibilityState === 'hidden') {
+        flush();
+        void pendingOps.flush();
+      } else {
+        recheckAwaitingOps(qc);
+      }
+    };
+    const onOnline = (): void => {
+      recheckAwaitingOps(qc);
     };
     document.addEventListener('visibilitychange', onHide);
+    window.addEventListener('online', onOnline);
     window.addEventListener('pagehide', flush);
     return () => {
       off();
       document.removeEventListener('visibilitychange', onHide);
+      window.removeEventListener('online', onOnline);
       window.removeEventListener('pagehide', flush);
       if (timer !== undefined) window.clearTimeout(timer);
       cancelIdle?.();

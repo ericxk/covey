@@ -1,6 +1,8 @@
 import { useSyncExternalStore } from 'react';
 import { createSubscribers } from '@client/src/lib/subscribers';
-import { SEEN_INTENT_MS, type SeenIntent } from '@client/src/data/topicSeen';
+import { pendingOps, type Pending, type PendingFile, type PendingOp, type PendingOpPhase } from '@client/src/data/pendingOps';
+
+export type { Pending, PendingFile };
 
 /** 每个对话在页面里的小状态：滚动位置、草稿、刚发出还没回来的话。切换对话、重载与保活切回都不丢；草稿与滚动位置另存进 localStorage。 */
 
@@ -124,49 +126,6 @@ export const clearSeenSent = (key: string, token?: string): void => {
   if (token === undefined || seenSent.get(key) === token) seenSent.delete(key);
 };
 
-/** 正在生效的已读意图：防止并发快照轮询或侧栏鼠标悬停冻结把未读蓝点冲回来 */
-let seenIntents: ReadonlyMap<string, SeenIntent> = new Map();
-const seenListeners = createSubscribers();
-export const seenIntentsNow = (): ReadonlyMap<string, SeenIntent> => seenIntents;
-export const getSeenIntent = (key: string): SeenIntent | undefined => seenIntents.get(key);
-export function putSeenIntent(key: string, v: SeenIntent | null, nowMs: number = Date.now()): void {
-  const next = new Map<string, SeenIntent>();
-  for (const [k, it] of seenIntents.entries()) {
-    if (k !== key && nowMs - it.t < SEEN_INTENT_MS) next.set(k, it);
-  }
-  if (v) next.set(key, v);
-  seenIntents = next;
-  seenListeners.emit();
-}
-export function useSeenIntents(): ReadonlyMap<string, SeenIntent> {
-  return useSyncExternalStore(
-    (cb: () => void) => seenListeners.subscribe(cb),
-    () => seenIntents,
-  );
-}
-
-export interface Pending {
-  id: string;
-  text: string;
-  at: number;
-  /** 发出时这个话题已有的最大 seq；之后出现同文的 owner 轮就算回来了 */
-  baseSeq: number;
-  phase: 'sending' | 'sent' | 'failed';
-  error?: string;
-  /** v71：按排队模式发出（先画在输入框上方的待执行队列条，不混进当前运行轮气泡） */
-  delivery?: 'steer' | 'queue';
-  /** v20：带的附件（气泡里列名字）；图片另带本地地址和尺寸（T933：发出就看得到图，不等 Covey 传上来） */
-  files?: PendingFile[];
-}
-
-export interface PendingFile {
-  name: string;
-  mime: string;
-  src?: string;
-  w?: number;
-  h?: number;
-}
-
 /** 你那一行回来了、Covey 的图还没到时先画的本地图：轮次 key -> 图；Covey 的图一到那一行就用它的（chatTurn） */
 export interface LocalImage {
   id: string;
@@ -193,34 +152,78 @@ export function useLocalImages(turnKey: string): LocalImage[] {
   );
 }
 
-const EMPTY: Pending[] = [];
-const pending = new Map<string, Pending[]>();
-const listeners = createSubscribers();
-const emit = (): void => listeners.emit();
+/** 提前到达的发送态补丁（当 POST 响应早于 afterSend 时暂存，避免 addPending 把 sent/failed 覆盖回 sending） */
+const earlySayPhase = new Map<string, { phase: PendingOpPhase; error?: string }>();
 
-export function addPending(key: string, p: Pending): void {
-  pending.set(key, [...(pending.get(key) ?? EMPTY), p]);
-  emit();
+/** 写入一条待确认发件（直接落进统一的 pendingOps 薄层并按作用域持久化到 IndexedDB） */
+export function addPending(key: string, p: Pending, targetTopicKey?: string, room?: boolean, targetJobId?: string): void {
+  const existing: PendingOp | undefined = pendingOps.get(p.id);
+  const early = earlySayPhase.get(p.id);
+  earlySayPhase.delete(p.id);
+  const basePhase: PendingOpPhase = p.phase === 'failed' ? 'unsent' : p.phase === 'sent' ? 'waiting' : 'sending';
+  const phase: PendingOpPhase = existing && existing.phase !== 'sending'
+    ? existing.phase
+    : early
+      ? early.phase
+      : basePhase;
+  const error: string | undefined = existing?.error ?? early?.error ?? p.error;
+  pendingOps.upsert({
+    opId: p.id,
+    kind: 'say',
+    outboxKind: 'say',
+    topicKey: targetTopicKey || existing?.topicKey || key,
+    viewKey: key,
+    phase,
+    message: existing?.message ?? '',
+    ...(error ? { error } : {}),
+    createdAt: p.at,
+    updatedAt: Date.now(),
+    ...(existing?.doneAt ? { doneAt: existing.doneAt } : {}),
+    settled: existing?.settled ?? false,
+    intent: {
+      type: 'say',
+      text: p.text,
+      baseSeq: p.baseSeq,
+      ...(p.delivery ? { delivery: p.delivery } : {}),
+      ...(targetJobId ? { targetJobId } : existing?.intent.type === 'say' && existing.intent.targetJobId ? { targetJobId: existing.intent.targetJobId } : {}),
+      ...(room ? { room: true } : {}),
+      targetTopicKey: targetTopicKey || key,
+      ...(p.files?.length ? { files: p.files } : {}),
+    },
+  });
 }
-export function patchPending(key: string, id: string, patch: Partial<Pending>): void {
-  const cur: Pending[] = pending.get(key) ?? EMPTY;
-  pending.set(
-    key,
-    cur.map((p: Pending) => (p.id === id ? { ...p, ...patch } : p)),
-  );
-  emit();
+
+export function patchPending(_key: string, id: string, patch: Partial<Pending>): void {
+  const nextPhase: PendingOpPhase | undefined = patch.phase === 'failed'
+    ? 'unsent'
+    : patch.phase === 'sent'
+      ? 'waiting'
+      : patch.phase === 'sending'
+        ? 'sending'
+        : undefined;
+  const cur: PendingOp | undefined = pendingOps.get(id);
+  if (!cur) {
+    if (nextPhase) earlySayPhase.set(id, { phase: nextPhase, ...(patch.error ? { error: patch.error } : {}) });
+    return;
+  }
+  const delta: Partial<PendingOp> = {};
+  if (nextPhase) {
+    // 已经进入 done / failed / awaiting_confirm 的不退回 waiting
+    if (nextPhase === 'unsent' || cur.phase === 'sending') delta.phase = nextPhase;
+  }
+  if (patch.error !== undefined) delta.error = patch.error;
+  if (patch.awaitingConfirm) delta.phase = 'awaiting_confirm';
+  if (Object.keys(delta).length) pendingOps.patch(id, delta);
 }
-export function removePending(key: string, ids: string[]): void {
-  const cur: Pending[] = pending.get(key) ?? EMPTY;
-  const next: Pending[] = cur.filter((p: Pending) => !ids.includes(p.id));
-  if (next.length === cur.length) return;
-  pending.set(key, next);
-  emit();
+
+export function removePending(_key: string, ids: string[]): void {
+  for (const id of ids) earlySayPhase.delete(id);
+  pendingOps.removeMany(ids);
 }
 
 export function usePending(key: string): Pending[] {
   return useSyncExternalStore(
-    (cb: () => void) => listeners.subscribe(cb),
-    () => pending.get(key) ?? EMPTY,
+    (cb: () => void) => pendingOps.subscribePendingSay(key, cb),
+    () => pendingOps.pendingSayOf(key) as Pending[],
   );
 }

@@ -6,8 +6,9 @@ import { newOpId, useSettings, useSnapshot } from '@client/src/hooks/use-workben
 import { boardOn } from './lib';
 import { useTick } from './ui';
 import { autoRetryWords, recoverPayload, recoverPlan, type RecoverButton, type RecoverPlan } from './recover';
-import { useOutboxOp, type OpResult } from './sendOp';
-import { opWords } from './opWords';
+import { isOverlayPhase, type PendingOp } from '@client/src/data/pendingOps';
+import { useOutboxOp, useTopicOverlayOps, type OpResult } from './sendOp';
+import { AWAITING_CONFIRM_WORD, opWords } from './opWords';
 import { openSwitch } from './switchOpen';
 import './recover.css';
 
@@ -116,7 +117,7 @@ export const RecoverActions: React.FC<{
         </span>
       )}
       {op.line ? (
-        <span className={`rc-said${op.phase === 'failed' || op.phase === 'unsent' ? ' bad' : ''}`} role={op.phase === 'failed' || op.phase === 'unsent' ? 'alert' : 'status'}>
+        <span className={`rc-said${op.phase === 'failed' || op.phase === 'unsent' ? ' bad' : ''}`} role={op.phase === 'failed' || op.phase === 'unsent' ? 'alert' : 'status'} title={op.title || undefined}>
           {op.line}
         </span>
       ) : null}
@@ -130,12 +131,29 @@ export const RecoverActions: React.FC<{
  * 点了以后按钮收起，原地写 Covey 的回执；没回音照 opWords 说，不当成失败。
  */
 export const DismissButton: React.FC<{ topicKey: string; className?: string }> = ({ topicKey, className }) => {
-  // 话题页上停住的一轮和右栏总览各有一个：点一处，另一处也收起、写同一句话
+  // 话题页上停住的一轮和右栏总览各有一个：点一处，另一处也收起、写同一句话；刷新恢复也从 pendingOps 接上
   const op = useOutboxOp(`dismiss:${topicKey}`);
+  const topicOps: readonly PendingOp[] = useTopicOverlayOps(topicKey);
+  const activeDismiss: PendingOp | undefined = topicOps.find(
+    (x: PendingOp) => x.kind === 'dismiss' && isOverlayPhase(x.phase),
+  );
   const failed: boolean = op.phase === 'failed' || op.phase === 'unsent';
+  const hideBtn: boolean = op.busy || op.phase === 'done' || op.phase === 'timeout' || !!activeDismiss;
+  const line: string = op.line || (
+    activeDismiss?.phase === 'awaiting_confirm'
+      ? AWAITING_CONFIRM_WORD
+      : activeDismiss?.phase === 'sending'
+        ? opWords('sending')
+        : activeDismiss?.phase === 'waiting'
+          ? opWords('waiting')
+          : activeDismiss?.phase === 'done'
+            ? opWords('done', activeDismiss.message)
+            : ''
+  );
+  const title: string = op.title || (activeDismiss?.phase === 'awaiting_confirm' ? opWords('timeout') : '');
   return (
     <>
-      {op.busy || op.phase === 'done' ? null : (
+      {hideBtn ? null : (
         <button
           type="button"
           className={className ?? 'btn sm txt'}
@@ -145,7 +163,7 @@ export const DismissButton: React.FC<{ topicKey: string; className?: string }> =
           不管了
         </button>
       )}
-      {op.line ? <span className={`rc-said${failed ? ' bad' : ''}`} role={failed ? 'alert' : 'status'}>{op.line}</span> : null}
+      {line ? <span className={`rc-said${failed ? ' bad' : ''}`} role={failed ? 'alert' : 'status'} title={title || undefined}>{line}</span> : null}
     </>
   );
 };

@@ -38,7 +38,8 @@ export const ConfigBar: React.FC<{
   busy: boolean;
   onStop?: () => void;
   stopping?: boolean;
-}> = ({ topic, workspace, busy, onStop, stopping = false }) => {
+  stopLabel?: string;
+}> = ({ topic, workspace, busy, onStop, stopping = false, stopLabel }) => {
   const { data: settings } = useSettings();
   const all: LaunchData | undefined = settings?.data?.launch;
   const lead: boolean = topic?.kind === 'lead';
@@ -259,7 +260,7 @@ export const ConfigBar: React.FC<{
               <span>{lead ? '负责人运行中，请等待本轮结束后再换配置' : '运行中暂不可换配置，请先停止当前任务'}</span>
               {!lead && onStop ? (
                 <button type="button" className="btn sm" disabled={stopping} onClick={onStop} data-testid="config-stop-first">
-                  {stopping ? '正在停…' : '先停止再换'}
+                  {stopping ? (stopLabel || '正在停…') : '先停止再换'}
                 </button>
               ) : null}
             </div>
