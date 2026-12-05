@@ -109,7 +109,8 @@ def _task_monitor(ctx, job, *, cards, runtime, record_job_state, send_text, pref
     the reminder of a turn that asked for a revisit and runs on (app/panels/revisits.py Linger); None: no reminder."""
     # The images the task lists to show at once (app/turns/turn_images.py), in the voice of its task card's writer.
     messenger = getattr(cards, "messenger", None)
-    images = (TurnImages(ctx, job, messenger=messenger, voice=cards.voice, log=runtime.log)
+    images = (TurnImages(ctx, job, messenger=messenger, voice=cards.voice, log=runtime.log,
+                         access=getattr(runtime, "access", None))
               if messenger is not None and getattr(cards, "voice", None) is not None else None)
     lingering = revisits.linger(ctx, job, interaction, runtime.log)
 

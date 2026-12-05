@@ -36,6 +36,7 @@ import re
 import time
 from pathlib import Path
 
+from covey.app.access import top_level_allowed
 from covey.app.answers import ask_id, ask_title
 from covey.app.card_actions import form_fields
 from covey.app.card_lanes import after_ack
@@ -367,9 +368,12 @@ class OwnerSend:
             self.top_line(ctx, record, state=state)
 
     def top_line(self, ctx, record, state="drafted") -> None:
-        """A small card at the chat's top level for a draft in its topic; remembers ``top_message_id`` under the
-        record lock so settled states can refresh it in place (``refresh_top``). Never raises."""
+        """A small card at the chat's top level for a draft in its topic (personal spaces only: never in a team,
+        external or proxy group); remembers ``top_message_id`` under the record lock so settled states can refresh it
+        in place (``refresh_top``). Never raises."""
         try:
+            if not top_level_allowed(ctx.state_dir, record.get("chat_id"), ctx, getattr(self.proxy.runtime, "access", None)):
+                return
             who = record.get("to_label") or "别人"
             if state == "unresolved":
                 line = " · ".join(p for p in (record.get("topic_label"), f"代发草稿没找到收件人（{who}），没有发出") if p)

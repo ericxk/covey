@@ -55,6 +55,7 @@ from covey.core.proxy import read_contacts, read_settings
 from covey.core import spaces
 from covey.core.spaces import CHAT_ID, OPEN_ID
 from covey.core.state import epoch_seconds, read_object, utc_now_iso, write_json
+from covey.core.topics import proxy_topic
 from covey.feishu.mentions import drop_mentions, mention_id, quote_label_lines
 from covey.feishu.transport import call, lark_argv
 
@@ -70,6 +71,29 @@ class Admission:
     """A message the Bridge serves: from the owner or not, in a group or a direct chat."""
     owner: bool
     group: bool
+
+
+def top_level_allowed(state_dir, chat_id, ctx=None, access=None) -> bool:
+    """Whether a topic in ``chat_id`` may also send notices or images to the chat's top level: the owner's private
+    chat and personal groups only, never a team, external or proxy group."""
+    chat = str(chat_id or '')
+    if not chat:
+        return False
+    if ctx is not None and proxy_topic(ctx):
+        return False
+    if access is not None:
+        if access.agent_chat(chat):
+            return True
+        if access.proxy_chat(chat) or access.owner_chat():
+            return False
+    if state_dir is None:
+        return True
+    kind = spaces.read_space(state_dir, chat).get('kind')
+    if kind == spaces.PERSONAL:
+        return True
+    if read_group(state_dir, chat) or kind in (spaces.TEAM, spaces.PROXY):
+        return False
+    return True
 
 
 def chat_info(profile, chat_id, log=lambda _: None):

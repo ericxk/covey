@@ -45,11 +45,12 @@ class Case(unittest.TestCase):
         self.addCleanup(sync.stop)
         self.logs = []
 
-    def images(self, topic="t476", message="om_turn", wall=None):
+    def images(self, topic="t476", message="om_turn", wall=None, *, chat=CHAT, access=None):
         """The sender of a turn; ``wall`` says when its readings are (now, unset)."""
-        job = make_job(job_id=3690, message_id=message, chat_id=CHAT, topic_id=topic)
+        job = make_job(job_id=3690, message_id=message, chat_id=chat, topic_id=topic)
         return TurnImages(self.ctx, job, messenger=self.messenger, voice=mock.Mock(), log=self.logs.append,
-                          link=self.links, **({"wall": wall} if wall else {}))
+                          link=self.links, **({"wall": wall} if wall else {}),
+                          **({"access": access} if access is not None else {}))
 
     def rewrite(self, data, ago=5.0):
         """A new picture in the same file (a QR code refreshed), written ``ago`` seconds before now."""
@@ -165,6 +166,10 @@ class SendTest(Case):
 
         second = self.root / "extra.png"
         second.write_bytes(PNG + b" 2")
+        # A butler-opened 话题区 mirrors its question card to the top level, so one confirmation image is promoted there.
+        write_json(self.ctx.state_dir / "topics" / "t476" / "topic.json",
+                   {"chat_id": CHAT, "root_id": "om_topic_root", "topic_number": 476,
+                    "origin": {"kind": "main", "request": "req1", "job_key": "k1", "message_id": "om_owner"}})
         prev = butler.configure_state(self.ctx.state_dir)
         self.addCleanup(butler.configure_state, prev)
         with mock.patch.dict(os.environ, {butler.ENV: "1"}):
@@ -195,6 +200,86 @@ class SendTest(Case):
         with mock.patch.dict(os.environ, {butler.ENV: "0"}):
             self.images(message="om_wait_3")({FIELD: [str(self.image)], "requires_user": True}, final=True)
             self.assertEqual([where for where, _ in self.sent() if where == ""], [])
+
+    def test_private_topic_without_question_mirror_target_does_not_promote(self):
+        from covey.core import butler, projects
+
+        prev = butler.configure_state(self.ctx.state_dir)
+        self.addCleanup(butler.configure_state, prev)
+        with mock.patch.dict(os.environ, {butler.ENV: "1", projects.ENV: "1"}):
+            # An un-relayed direct topic (no butler/web origin, not a project member) mirrors no question card.
+            self.images(message="om_direct")({FIELD: [str(self.image)], "requires_user": True}, final=True)
+            self.assertEqual([where for where, _ in self.sent() if where == ""], [])
+
+            # A project member topic does mirror its question card to the private chat's top level, so it promotes one.
+            self.messenger.reset_mock()
+            write_json(self.ctx.state_dir / "topics" / "t476" / "topic.json",
+                       {"chat_id": CHAT, "root_id": "om_topic_root", "topic_number": 476,
+                        "project": {"id": "proj01", "role": projects.MEMBER}})
+            self.images(message="om_member")({FIELD: [str(self.image)], "requires_user": True}, final=True)
+            self.assertEqual([what for where, what in self.sent() if where == "" and not what.startswith("note: ")], ["qr.png"])
+
+    def test_group_topics_never_send_images_to_chat_top_level(self):
+        from covey.app.access import Access
+        from covey.core import butler, groups, spaces
+
+        team = "oc_team_group"
+        write_json(self.ctx.state_dir / "topics" / "t_group" / "topic.json",
+                   {"chat_id": team, "root_id": "om_topic_root", "topic_number": 501})
+        groups.save_group(self.ctx.state_dir, team, lambda rec: {**rec, "active": True, "external": False})
+
+        runtime = SimpleNamespace(state_dir=self.ctx.state_dir, owner_open_id="ou_owner", log=self.logs.append)
+        access = Access(runtime)
+        access.remember_owner_chat(CHAT)
+        prev = butler.configure_state(self.ctx.state_dir)
+        self.addCleanup(butler.configure_state, prev)
+
+        with mock.patch.dict(os.environ, {butler.ENV: "1"}):
+            # 1. Waiting-user promotion stays in the group topic's thread only, nothing at the group's top level.
+            for label, acc in (("disk_only", None), ("with_access", access)):
+                with self.subTest(label):
+                    self.messenger.reset_mock()
+                    sender = self.images(topic="t_group", message=f"om_grp_{label}", chat=team, access=acc)
+                    sender({FIELD: [{"path": str(self.image), "note": "图 1 · 方案 A", "urgent": False}]})
+                    sender({FIELD: [{"path": str(self.image), "note": "图 1 · 方案 A", "urgent": False}],
+                            "requires_user": True}, final=True)
+                    self.assertEqual(self.sent(), [("om_topic_root", "note: 图 1 · 方案 A"), ("om_topic_root", "qr.png")])
+
+            # 2. Urgent images in a team group also stay in the topic's thread only.
+            self.messenger.reset_mock()
+            self.images(topic="t_group", message="om_grp_urgent", chat=team, access=access)(
+                {FIELD: [{"path": str(self.image), "note": "扫码登录", "urgent": True}]})
+            self.assertEqual(self.sent(), [("om_topic_root", "note: 扫码登录"), ("om_topic_root", "qr.png")])
+
+            # 3. Even when the thread image send fails, a group topic never falls back to the group's top level.
+            self.messenger.reset_mock()
+            self.messenger.send_image.side_effect = lambda profile, chat, path, key, **kwargs: ""
+            self.images(topic="t_group", message="om_grp_fail", chat=team, access=access)({FIELD: [str(self.image)]})
+            self.assertEqual([where for where, _ in self.sent()], ["om_topic_root", "om_topic_root"])
+            self.assertTrue(any("thread=- top=-" in line for line in self.logs), self.logs)
+
+            # 4. A proxy topic never sends to the proxy group's top level either.
+            self.messenger.reset_mock()
+            self.messenger.send_image.side_effect = lambda profile, chat, path, key, **kwargs: "om_img_1"
+            proxy_dir = self.ctx.state_dir / "topics" / "t_proxy"
+            write_json(proxy_dir / "topic.json", {"chat_id": "oc_proxy", "root_id": "om_topic_root", "proxy": "p2p:ou_x"})
+            proxy_ctx = make_context(self.root, reply_to_message_id="om_topic_root")
+            proxy_ctx.history_path = proxy_dir / "history.jsonl"
+            proxy_job = make_job(job_id=3691, message_id="om_proxy_urgent", chat_id="oc_proxy", topic_id="t_proxy")
+            TurnImages(proxy_ctx, proxy_job, messenger=self.messenger, voice=mock.Mock(), log=self.logs.append,
+                       link=self.links, access=access)({FIELD: [{"path": str(self.image), "note": "扫码", "urgent": True}]})
+            self.assertEqual([where for where, _ in self.sent()], ["om_topic_root", "om_topic_root"])
+
+            # 5. A personal group (spaces.personal_groups) still allows top-level urgent & promoted images.
+            personal = "oc_personal_group"
+            write_json(self.ctx.state_dir / "topics" / "t_personal" / "topic.json",
+                       {"chat_id": personal, "root_id": "om_topic_root", "topic_number": 500,
+                        "origin": {"kind": "main", "request": "req2", "job_key": "k2", "message_id": "om_owner"}})
+            access.spaces = spaces.Settings(personal_groups=frozenset({personal}))
+            self.messenger.reset_mock()
+            self.images(topic="t_personal", message="om_personal_wait", chat=personal, access=access)(
+                {FIELD: [{"path": str(self.image), "note": "个人群样张"}], "requires_user": True}, final=True)
+            self.assertEqual([where for where, _ in self.sent()], ["om_topic_root", "om_topic_root", "", ""])
 
 
 class MonitorTest(Case):

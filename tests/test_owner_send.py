@@ -128,6 +128,21 @@ class CollectTests(OwnerSendCase):
         self.assertIn("等你确认", top.args[2])
         self.assertFalse(top.kwargs.get("reply_to_message_id"))
 
+    def test_group_topic_draft_skips_top_level_notice(self):
+        from covey.core import groups
+
+        team = "oc_team_group"
+        groups.save_group(self.state, team, lambda rec: {**rec, "active": True, "external": False})
+        self.finished([{"id": "zs", "to": {"email": "zhangsan@example.com"}, "text": "AK 开好了", "why": "交付"}],
+                      key="om_grp_job", chat_id=team)
+        with mock.patch("covey.app.proxy.proxy_commands.user_cli", lark([ZHANG])):
+            self.owner.collect(SimpleNamespace(message_id="om_grp_job", job_id=9, topic_id=TOPIC, chat_id=team), self.ctx)
+        record = records.read(self.state, records.record_id("om_grp_job", "zs"))
+        self.assertEqual(record["status"], "drafted")
+        self.assertEqual(record["message_id"], "om_draft")
+        self.assertNotIn("top_message_id", record)
+        self.app.messenger.send_message.assert_not_called()
+
     def test_read_twice_drafts_once(self):
         self.draft()
         with mock.patch("covey.app.proxy.proxy_commands.user_cli", lark([ZHANG])):
