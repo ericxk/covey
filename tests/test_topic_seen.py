@@ -133,6 +133,15 @@ class ReadEventTests(UnifiedCase):
         self.read("om_answer", read_time=str(self.ms - 30_000))
         self.assertEqual(read_seen(self.state), {"t1": (self.ms + 30_000) / 1000})
 
+    def test_read_receipt_notifies_on_seen_callback_only_when_read_time_advances(self):
+        self.assertEqual(self.app.topic_seen.on_seen, self.app.web_sync.topics_seen)
+        notified = []
+        self.app.topic_seen.on_seen = notified.append
+        self.read("om_answer")
+        self.read("om_answer", read_time=str(self.ms - 5_000))
+        self.read("om_answer", read_time=str(self.ms + 10_000))
+        self.assertEqual(notified, [["t1"], ["t1"]])
+
     def test_someone_else_reading_records_nothing(self):
         self.read("om_answer", reader="ou_other")
         self.read("om_answer", reader="")

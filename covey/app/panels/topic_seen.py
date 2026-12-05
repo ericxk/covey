@@ -30,6 +30,7 @@ class TopicSeen:
 
     def __init__(self, runtime, consume):
         self.runtime, self.consume = runtime, consume
+        self.on_seen = None
 
     def threads(self):
         """Its consumer, only when switched on (app/unified.py worker_targets)."""
@@ -53,4 +54,6 @@ class TopicSeen:
             if topic:
                 reads[topic] = max(seconds, reads.get(topic, 0))
         if reads:
-            record_reads(ctx.state_dir, reads)
+            moved = record_reads(ctx.state_dir, reads)
+            if moved and self.on_seen is not None:
+                self.on_seen(list(moved))

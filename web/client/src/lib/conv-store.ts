@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from 'react';
 import { createSubscribers } from '@client/src/lib/subscribers';
+import { SEEN_INTENT_MS, type SeenIntent } from '@client/src/data/topicSeen';
 
 /** 每个对话在页面里的小状态：滚动位置、草稿、刚发出还没回来的话。切换对话、重载与保活切回都不丢；草稿与滚动位置另存进 localStorage。 */
 
@@ -112,13 +113,37 @@ export const setScroll = (key: string, s: ScrollState, immediate = false): void 
  *  T1081：放进 composerStore（按话题订阅、合并着写盘），这里转一下，老的调用照旧 */
 export { getDraft, setDraft, useDraft, flushDrafts } from './composerStore';
 
-/** 每个会话只发一次 seen */
-const seenSent = new Set<string>();
-export const markSeenSent = (key: string): boolean => {
-  if (seenSent.has(key)) return false;
-  seenSent.add(key);
+/** 每个话题的每一版结果只发一次 seen；换了新一轮结果后允许再次发送，发失败时清理重试 */
+const seenSent = new Map<string, string>();
+export const markSeenSent = (key: string, token = ''): boolean => {
+  if (seenSent.get(key) === token) return false;
+  seenSent.set(key, token);
   return true;
 };
+export const clearSeenSent = (key: string, token?: string): void => {
+  if (token === undefined || seenSent.get(key) === token) seenSent.delete(key);
+};
+
+/** 正在生效的已读意图：防止并发快照轮询或侧栏鼠标悬停冻结把未读蓝点冲回来 */
+let seenIntents: ReadonlyMap<string, SeenIntent> = new Map();
+const seenListeners = createSubscribers();
+export const seenIntentsNow = (): ReadonlyMap<string, SeenIntent> => seenIntents;
+export const getSeenIntent = (key: string): SeenIntent | undefined => seenIntents.get(key);
+export function putSeenIntent(key: string, v: SeenIntent | null, nowMs: number = Date.now()): void {
+  const next = new Map<string, SeenIntent>();
+  for (const [k, it] of seenIntents.entries()) {
+    if (k !== key && nowMs - it.t < SEEN_INTENT_MS) next.set(k, it);
+  }
+  if (v) next.set(key, v);
+  seenIntents = next;
+  seenListeners.emit();
+}
+export function useSeenIntents(): ReadonlyMap<string, SeenIntent> {
+  return useSyncExternalStore(
+    (cb: () => void) => seenListeners.subscribe(cb),
+    () => seenIntents,
+  );
+}
 
 export interface Pending {
   id: string;

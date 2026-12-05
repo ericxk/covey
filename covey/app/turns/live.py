@@ -105,6 +105,16 @@ class Hub:
         self.last_at = time.monotonic()
         self.dropped[pid] = int(header.get("d") or 0)
         if kind == "rec":
+            if header["f"] == "jobs":
+                try:
+                    parsed = json.loads(body) if body else {}
+                except (ValueError, TypeError):
+                    parsed = {}
+                if isinstance(parsed, dict) and (parsed.get("status") in ENDED or parsed.get("status") == "waiting_user"):
+                    topic = str(parsed.get("topic_id") or "")
+                    if topic:
+                        file_cache.drop(self.state / "topics" / topic / "history.jsonl")
+                        file_cache.drop(self.state / "topics" / topic / "topic.json")
             store = self.store(header["f"])
             store.apply(header["r"], body, rev=header.get("rev"), mono=header["m"], origin="live")
             if header["f"] == "jobs" and (store.records.get(header["r"]) or {}).get("status") in ENDED:

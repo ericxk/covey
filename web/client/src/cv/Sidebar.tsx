@@ -70,6 +70,8 @@ import {
 } from './sidePrefs';
 import { withRenameIntents, type RenameIntent } from '@client/src/data/topicRename';
 import { isPinned, pinnedTopics, pinsShown, withPinIntents, type PinIntent } from '@client/src/data/topicPins';
+import { withSeenIntents, type SeenIntent } from '@client/src/data/topicSeen';
+import { useSeenIntents } from '@client/src/lib/conv-store';
 import { settingsTo } from './pathsDevices';
 import { HallIcon, useHere, usePending, pendingWords, useUpgradeMark, onBoard, onHall } from './shellNav';
 import { BUTLER_STEP, selectButlerTopics, sortLooseHot } from './butlerSide';
@@ -459,12 +461,13 @@ const MiniTopics: React.FC<{ hotOnes: SnapshotTopic[]; pins: SnapshotTopic[]; is
   );
 };
 
-/** 快照叠上刚改的话题名、专项名、专项头像与归属调整（TitleEdit.tsx）：侧栏被鼠标冻住时也即时生效 */
+/** 快照叠上刚改的话题名、专项名、专项头像、归属调整与已读状态：侧栏被鼠标冻住时也即时生效 */
 function withSideIntents(
   snap: SnapshotResponse | undefined,
   pins: ReadonlyMap<string, PinIntent>,
   renames: ReadonlyMap<string, RenameIntent>,
   moves: ReadonlyMap<string, MoveIntent>,
+  seen: ReadonlyMap<string, SeenIntent>,
   projRenames: ReadonlyMap<string, RenameIntent>,
   projAvatars: ReadonlyMap<string, AvatarIntent>,
 ): SnapshotResponse | undefined {
@@ -474,6 +477,7 @@ function withSideIntents(
   if (pins.size) topics = withPinIntents(topics, pins, now) as SnapshotTopic[];
   if (renames.size) topics = withRenameIntents(topics, renames, now) as SnapshotTopic[];
   if (moves.size) topics = withTopicMoveIntents(topics, moves, now);
+  if (seen.size) topics = withSeenIntents(topics, seen, now) as SnapshotTopic[];
   let projects: readonly SnapshotProject[] = snap.projects;
   if (projRenames.size) projects = withProjectRenameIntents(projects, projRenames, now);
   projects = withProjectAvatarIntents(projects, projAvatars, now);
@@ -1305,6 +1309,7 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; onToggle: () => v
   const pinTopic = usePinTopic();
   const renames = useRenameIntents();
   const topicMoves = useTopicMoveIntents();
+  const seenIntents = useSeenIntents();
   const projRenames = useProjectRenameIntents();
   const projAvatars = useProjectAvatarIntents();
   const sideOrder = useSideOrder();
@@ -1313,8 +1318,8 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; onToggle: () => v
   const dragEnabled: boolean = !mini && finePointer;
   const zoneDrop = useZoneDropState();
   const data = useMemo(
-    () => withSideIntents(hold.view, intents, renames, topicMoves, projRenames, projAvatars),
-    [hold.view, intents, renames, topicMoves, projRenames, projAvatars],
+    () => withSideIntents(hold.view, intents, renames, topicMoves, seenIntents, projRenames, projAvatars),
+    [hold.view, intents, renames, topicMoves, seenIntents, projRenames, projAvatars],
   );
   const flip = useFlip<HTMLDivElement>('.ss-row, .ss-h, .ss-more, .a-tp, .sec');
   const loc = useLocation();

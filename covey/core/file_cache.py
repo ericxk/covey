@@ -263,6 +263,14 @@ class Cache:
                 continue
             self._drop(key)
 
+    def drop(self, path) -> None:
+        """Forget a cached file entry so the next read fetches fresh data from disk."""
+        key = str(path)
+        with self.lock:
+            entry = self.entries.pop(key, None)
+            if entry is not None and entry.has_data and entry.data is not None:
+                self.total -= len(entry.data)
+
     # This process's writes -------------------------------------------------------------------------------------------
 
     def wrote(self, path, data):
@@ -585,6 +593,13 @@ def wrote(path, data) -> None:
         cache.wrote(path, data)
     except Exception:  # noqa: BLE001 - the copy never fails a write
         pass
+
+
+def drop(path) -> None:
+    """Forget ``path``'s cached copy so the next read goes straight to disk."""
+    cache = _cache
+    if cache is not None:
+        cache.drop(path)
 
 
 def reset():

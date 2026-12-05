@@ -1225,9 +1225,32 @@ class BridgeSideTests(UnifiedCase):
     def test_a_start_takes_the_pending_relay_of_a_runner_that_exited_while_no_bridge_watched(self):
         app, ctx, directory = self.stranded()
         with mock.patch.object(detached, "after_job"), \
-                mock.patch.object(type(app.controls), "take_left_relay") as taken:
+                mock.patch.object(type(app.controls), "take_left_relay") as taken, \
+                mock.patch.object(detached, "tell_page") as told:
             self.app.notify_stale_jobs(self.ctx)
         self.assertEqual([call.args[1].message_id for call in taken.call_args_list], ["task-7"])
+        self.assertEqual([call.args[1].message_id for call in told.call_args_list], ["task-7"])
+
+    def test_tell_page_drops_cached_topic_history_before_notifying_web_sync(self):
+        from covey.core import file_cache
+        self.addCleanup(file_cache.reset)
+        app, ctx, directory = self.stranded()
+        job = runner_spawn.load_job(json.loads((directory / rd.HANDOFF).read_text())["job"])
+        history = Path(ctx.state_dir) / "topics" / job.topic_id / "history.jsonl"
+        history.parent.mkdir(parents=True, exist_ok=True)
+        history.write_text(json.dumps({"role": "user", "content": "ask"}) + "\n", encoding="utf-8")
+        file_cache.enable()
+        with file_cache.reading():
+            self.assertEqual(len(file_cache.read_text(history).splitlines()), 1)
+        with history.open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps({"role": "assistant", "content": "answer"}) + "\n")
+        observed = []
+        self.app.web_sync = SimpleNamespace(
+            task_ended=lambda tid: observed.append((tid, len(file_cache.read_text(history).splitlines()))),
+        )
+        with file_cache.reading():
+            detached.tell_page(self.app, job, ctx)
+        self.assertEqual(observed, [(job.topic_id, 2)])
 
     def test_a_bridge_that_watched_its_runner_end_runs_the_end_and_no_start_runs_it_again(self):
         app, ctx, directory = self.stranded()

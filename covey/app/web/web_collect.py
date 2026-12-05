@@ -278,6 +278,8 @@ class Shared:
         self.unpaired = {}  # topic id -> its answer turns with no task record, as last logged (count_unpaired).
         self.unseen = set()
         self.board = None  # topic id -> its group on the board (``board_groups``), with the board off too (its rules' defaults).
+        self.recent_seen = {}  # topic id -> monotonic time marked seen via web op, guarding in-flight board reads.
+        self.recent_dismissed = {}  # topic id -> monotonic time dismissed via web op, guarding in-flight board reads.
         self.asks = None  # 要你处理 as every card counts it ({waiting, stopped, stuck}, core/board_read.py Asks.counts), data contract v34.
         # 群里的话题 (data contract v61): topic id -> the group it is in, as the looks found it (Collector.chat_for); 要你处理 of the
         # groups' topics the owner started ({waiting, stopped, stuck}, ``read_group_boards``), None while no group is shown; and
@@ -375,6 +377,30 @@ class Shared:
             if full:
                 self.projects_full = clock
         return sorted(found, key=lambda record: (record.get("created_at") or 0, record["id"]))
+
+    def mark_seen(self, topic, now=None) -> None:
+        """Immediately reflect a web ``seen`` op in shared board state so follow-up touch builds do not revert it."""
+        key = str(topic)
+        if not key:
+            return
+        at = time.monotonic() if now is None else now
+        with self.lock:
+            self.recent_seen[key] = at
+            if key in self.unseen:
+                self.unseen = self.unseen - {key}
+            if self.board is not None and self.board.get(key) == "result":
+                self.board = {**self.board, key: "done"}
+
+    def mark_dismissed(self, topic, now=None) -> None:
+        """Immediately reflect a web ``dismiss`` op in shared board state so follow-up touch builds do not revert it."""
+        key = str(topic)
+        if not key:
+            return
+        at = time.monotonic() if now is None else now
+        with self.lock:
+            self.recent_dismissed[key] = at
+            if self.board is not None and self.board.get(key):
+                self.board = {**self.board, key: ""}
 
     def built(self, topics) -> None:
         """``topics`` were built and their items handed to the push: the page has them, and the pass under way has seen them."""
@@ -560,17 +586,34 @@ class Collector:
         the board laid (COVEY_PINNED_TOPICS or COVEY_PINNED_OVERVIEW off) it is read as the 看板 card reads it then (``board``
         False: the rules' defaults, the topics taken off still left out), so the page's 停住了 is the card's: 2026-12-03 the
         page drew every stop of three days red (a project's members its lead had stopped too) while the card said none."""
+        began = time.monotonic()
         read = board_read.read(state, chat, now, keep=pins.kept(state, chat) if pins.laid() else ())
         looked = pins.PinnedTopics(None, None)
         looked.look(state, chat, now, read, board=pins.laid())
-        self.unseen = set(looked.unseen)
+        unseen = set(looked.unseen)
         asked = self.asked(state, chat, now, looked)
-        self.board = board_groups(looked.rows, looked.dismissed, asked)
-        self.asks = dict(asked.counts()) if asked is not None else None
-        self.read_group_boards(state, now)
-        self.board_due, self.shared.board_at = False, now
+        board = board_groups(looked.rows, looked.dismissed, asked)
+        self.read_group_boards(state, now, unseen=unseen, board=board)
+        with self.shared.lock:
+            cutoff = began - 120.0
+            for key in [k for k, at in self.shared.recent_seen.items() if at < cutoff]:
+                self.shared.recent_seen.pop(key, None)
+            for key in [k for k, at in self.shared.recent_dismissed.items() if at < cutoff]:
+                self.shared.recent_dismissed.pop(key, None)
+            for key, at in self.shared.recent_seen.items():
+                if at >= began:
+                    unseen.discard(key)
+                    if board.get(key) == "result":
+                        board[key] = "done"
+            for key, at in self.shared.recent_dismissed.items():
+                if at >= began and board.get(key):
+                    board[key] = ""
+            self.unseen = unseen
+            self.board = board
+            self.asks = dict(asked.counts()) if asked is not None else None
+            self.board_due, self.shared.board_at = False, now
 
-    def read_group_boards(self, state, now) -> None:
+    def read_group_boards(self, state, now, *, unseen=None, board=None) -> None:
         """The board's reading of each group shown (``scope``, data contract v61), after the chat's: each topic's group and its result
         unseen, as the chat's are read (``read_board``), and 要你处理 of the groups' topics the owner started himself (``group_asks``:
         a member's question is the member's to answer). Read only, as the chat's: a group keeps no board record of its own, so its
@@ -592,9 +635,15 @@ class Collector:
                 asked = owner_ledger.of(state, group, now, looked).asks
             except (OSError, ValueError, KeyError, TypeError, AttributeError):
                 continue
-            self.unseen = set(self.unseen) | set(looked.unseen)
-            if self.board is not None:
-                self.board = {**self.board, **board_groups(looked.rows, looked.dismissed, asked)}
+            if unseen is not None:
+                unseen |= set(looked.unseen)
+            else:
+                self.unseen = set(self.unseen) | set(looked.unseen)
+            group_board = board_groups(looked.rows, looked.dismissed, asked)
+            if board is not None:
+                board.update(group_board)
+            elif self.board is not None:
+                self.board = {**self.board, **group_board}
             for key, found in (("waiting", asked.waiting), ("stopped", asked.stopped), ("stuck", asked.stuck)):
                 for topic in found:
                     if topic not in topics and self.started_by_owner(state, group, topic):
@@ -748,8 +797,15 @@ class Collector:
         # Not only when topics come and go: one that runs, asks and runs on (answered on its card) stays hot all along (``board_marks``).
         if (self.board_due or hot != self.hot or marks != self.marks or touched
                 or now - self.shared.board_at >= BOARD_SECONDS):
+            had_board = self.board is not None
+            prev_unseen = set(self.unseen)
+            prev_board = dict(self.board) if had_board else None
             self.mark("board")
             self.read_board(state, chat, now)
+            if had_board:
+                touched |= prev_unseen ^ set(self.unseen)
+                if self.board is not None:
+                    touched |= {t for t in set(prev_board) | set(self.board) if prev_board.get(t) != self.board.get(t)}
         quick = [topic for topic in hot | self.hot | touched if topic not in family and topic not in out]
         looked = [topic for topic in family if (topic in hot or topic in self.hot or topic in touched) and topic not in out]
         groups, _, _ = self.build_each(state, chat, [*quick, *looked], now, hot=set(quick) - touched)
@@ -1467,6 +1523,27 @@ class Collector:
         answered = web_pairing.answered(questions, records)
         entries = (self.lead_entries(state, topic, project, rows, records, wakes, answered, questions) if project is not None
                    else self.entries(rows, records, answered, questions, topic=topic))
+        if (file_cache.active() is not None and latest is not None
+                and latest.get("status") in ("done", "waiting_user")):
+            jid = str(latest.get("job_id") or "")
+            paired = (any(entry_job is latest or (jid and entry_job is not None and str(entry_job.get("job_id") or "") == jid)
+                          for _, _, entry_job in entries)
+                      or any(row.get("role") == "assistant" and jid and str(row.get("job_id") or "") == jid for row in rows))
+            updated = epoch_seconds(latest.get("updated_at")) or 0
+            if not paired and (not updated or abs((now or time.time()) - updated) <= max(file_cache.COLD_EVERY * 2, 120)):
+                path = state / "topics" / topic / "history.jsonl"
+                cached = file_cache.stamp(path)
+                with file_cache.bypass():
+                    disk = file_cache.stamp(path)
+                if disk != cached:
+                    file_cache.drop(path)
+                    with self.shared.lock:
+                        self.history.pop(topic, None)
+                    rows = self.rows(state, topic)
+                    if hidden:
+                        rows = [row for row in rows if str(row.get("message_id") or "") not in hidden]
+                    entries = (self.lead_entries(state, topic, project, rows, records, wakes, answered, questions) if project is not None
+                               else self.entries(rows, records, answered, questions, topic=topic))
         total = len(entries)
         self.count_unpaired(topic, entries)
         before = web_pairing.retried(records, entries)

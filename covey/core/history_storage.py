@@ -12,6 +12,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
+from covey.core import file_cache
 from covey.core.locks import resource_lock
 from covey.core.logs import append_private_text
 from covey.core.state import write_private_text
@@ -142,6 +143,7 @@ def append_history(path: Path, role: str, content: str, event: dict[str, Any] | 
             if value not in (None, "", [], {}):
                 record[key] = value
     append_private_text(path, json.dumps(record, ensure_ascii=False) + "\n")
+    file_cache.drop(path)
 
 
 def recent_history(path: Path, limit: int = 12) -> list[dict[str, Any]]:
@@ -224,3 +226,4 @@ def restore_rounds(path: Path, lines: list[str]) -> None:
     """Put back what drop_last_round took (撤销回退)."""
     if lines:
         append_private_text(path, "".join(lines))
+        file_cache.drop(path)

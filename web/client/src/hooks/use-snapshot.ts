@@ -10,6 +10,8 @@ import {
 } from '@client/src/data/snapshotMerge';
 import { setSyncedAt } from '@client/src/lib/syncMeta';
 import { syncTopicIndex } from '@client/src/lib/topicIndex';
+import { seenIntentsNow } from '@client/src/lib/conv-store';
+import { withSeenIntents } from '@client/src/data/topicSeen';
 import { usePaneActive } from '@client/src/lib/keepAlive';
 import { isCompactSnap, markCompactSnap, subscribeCompactSnap } from '@client/src/lib/compactSnap';
 import { KEEP_MS, SNAPSHOT_KEY, quietWhenHidden, ROOM_KEY, projectKey } from './query-shared';
@@ -113,6 +115,8 @@ export async function fetchSnapshotMerged(qc: QueryClient, intent: Intent = 'pol
   // 只失效 active 的：没开着专项页时一个请求也不发，静置流量不变
   if (isCompactSnap()) for (const k of changedProjects(prev, res)) void qc.invalidateQueries({ queryKey: projectKey(k), refetchType: 'active' }, no);
   const { cursor: _cursor, ...data } = out;
+  const topics: SnapshotTopic[] = withSeenIntents(data.topics, seenIntentsNow(), Date.now()) as SnapshotTopic[];
+  if (topics !== data.topics) data.topics = topics;
   syncTopicIndex(data.topics);
   return { ...data, synced_at: null };
 }

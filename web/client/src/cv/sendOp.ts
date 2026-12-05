@@ -4,6 +4,8 @@ import { toast } from 'sonner';
 import type { OutboxRequest, OutboxResponse, OutboxStatus, RoomResponse, SnapshotResponse, TurnsResponse } from '@shared/api.interface';
 import { fetchOutboxStatus, postOutbox } from '@client/src/api/workbench';
 import { MEMORY_KEY, QUOTA_KEY, ROOM_KEY, SCHEDULES_KEY, SETTINGS_KEY, SNAPSHOT_KEY, TIDY_KEY, UPGRADE_KEY, projectKey, turnsKey } from '@client/src/hooks/use-workbench';
+import { makeSeenIntent, restoreSeenTopic, withSeenIntents, type SeenIntent } from '@client/src/data/topicSeen';
+import { clearSeenSent, getSeenIntent, markSeenSent, putSeenIntent } from '@client/src/lib/conv-store';
 import { errorText } from './format';
 import { opWords, type OpPhase } from './opWords';
 import {
@@ -136,6 +138,54 @@ function dropOptimistic(qc: QueryClient, mark: Optimistic): void {
   qc.setQueryData<SnapshotResponse>(SNAPSHOT_KEY, (prev: SnapshotResponse | undefined) => undoOptimistic(prev, mark) ?? prev);
 }
 
+/** 立刻记下已读意图并刷新缓存（发 POST 之前就生效，避免并发快照和侧栏悬停冻结把蓝点闪回） */
+function beginSeen(qc: QueryClient, topicKey: string): SeenIntent | null {
+  const snap: SnapshotResponse | undefined = qc.getQueryData<SnapshotResponse>(SNAPSHOT_KEY);
+  const turns: TurnsResponse | undefined = qc.getQueryData<TurnsResponse>(turnsKey(topicKey));
+  const cur = snap?.topics.find((x) => x.key === topicKey) ?? turns?.topic;
+  if (!cur) return null;
+  const now: number = Date.now();
+  const intent: SeenIntent | null = makeSeenIntent(cur, now);
+  if (!intent) return null;
+  markSeenSent(topicKey, intent.token);
+  putSeenIntent(topicKey, intent, now);
+  const single = new Map<string, SeenIntent>([[topicKey, intent]]);
+  qc.setQueryData<SnapshotResponse>(SNAPSHOT_KEY, (prev: SnapshotResponse | undefined) => {
+    if (!prev) return prev;
+    const topics = withSeenIntents(prev.topics, single, now);
+    return topics === prev.topics ? prev : { ...prev, topics: topics as SnapshotResponse['topics'] };
+  });
+  qc.setQueryData<TurnsResponse>(turnsKey(topicKey), (prev: TurnsResponse | undefined) => {
+    if (!prev?.topic) return prev;
+    const [nextTopic] = withSeenIntents([prev.topic], single, now);
+    return nextTopic === prev.topic ? prev : { ...prev, topic: nextTopic as TurnsResponse['topic'] };
+  });
+  return intent;
+}
+
+/** seen 发件失败或超时后回滚已读意图、去重记录与缓存 */
+function rollbackSeen(qc: QueryClient, topicKey: string, expected?: SeenIntent): void {
+  const cur: SeenIntent | undefined = getSeenIntent(topicKey);
+  if (!cur || (expected && cur !== expected)) return;
+  putSeenIntent(topicKey, null);
+  clearSeenSent(topicKey, cur.token);
+  qc.setQueryData<SnapshotResponse>(SNAPSHOT_KEY, (prev: SnapshotResponse | undefined) => {
+    if (!prev) return prev;
+    const i: number = prev.topics.findIndex((t) => t.key === topicKey);
+    if (i < 0) return prev;
+    const restored = restoreSeenTopic(prev.topics[i], cur);
+    if (restored === prev.topics[i]) return prev;
+    const topics = prev.topics.slice();
+    topics[i] = restored;
+    return { ...prev, topics };
+  });
+  qc.setQueryData<TurnsResponse>(turnsKey(topicKey), (prev: TurnsResponse | undefined) => {
+    if (!prev?.topic) return prev;
+    const restored = restoreSeenTopic(prev.topic, cur);
+    return restored === prev.topic ? prev : { ...prev, topic: restored };
+  });
+}
+
 /**
  * 发成功的操作交给它：先做乐观更新（seen、dismiss，见 opTrack.optimisticTopic；没办成或等满了没回音再改回），问回执（opTrack.trackReceipt），回执一到就返回（done、failed、timeout），同时开始拉数据（opTrack.settle：
  * 这个话题的轮次、大厅、快照各取一次，之后约 3 秒内（stop 最多 15 秒，opTrack.SETTLE_LONG）每 500 毫秒只取这个话题的轮次，直到看到预期的新状态）；
@@ -155,6 +205,9 @@ export async function trackOp(qc: QueryClient, body: OutboxRequest, o: { gone?: 
   }
   if (!o.quiet && !o.gone?.() && r.phase === 'failed' && (body.kind === 'stop' || body.kind === 'answer')) {
     toast.error(opWords('failed', r.message));
+  }
+  if (body.kind === 'seen' && body.topic_key && shouldUndo(r.phase, !!o.gone?.())) {
+    rollbackSeen(qc, body.topic_key);
   }
   if (r.phase === 'timeout') {
     patchTracked(body.op_id, { phase: 'timeout', settled: true });
@@ -182,9 +235,12 @@ export async function trackOp(qc: QueryClient, body: OutboxRequest, o: { gone?: 
  * Covey 回执没办成或一分钟没回音再改回去。seen 回执后不取数（pullPlan），只问一两次回执（服务端挂着等）
  */
 export function sendQuiet(qc: QueryClient, body: OutboxRequest): void {
+  const seenIntent: SeenIntent | null = body.kind === 'seen' && body.topic_key ? beginSeen(qc, body.topic_key) : null;
   postOutbox(body).then(
     () => void trackOp(qc, body, { quiet: true }),
-    () => undefined,
+    () => {
+      if (seenIntent && body.topic_key) rollbackSeen(qc, body.topic_key, seenIntent);
+    },
   );
 }
 

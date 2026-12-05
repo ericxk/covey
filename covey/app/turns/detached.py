@@ -32,7 +32,7 @@ import threading
 import time
 from pathlib import Path
 
-from covey.core import timing
+from covey.core import file_cache, timing
 from covey.core.state import read_json, write_json
 from covey.core.store import invalidate_directory
 from covey.app.turns import live
@@ -339,6 +339,8 @@ def tell_page(gateway, job, ctx) -> None:
     if sync is None or not getattr(job, "topic_id", "") or not callable(getattr(sync, "task_ended", None)):
         return
     invalidate_directory(Path(ctx.state_dir) / "jobs", job_file(ctx.state_dir, job.message_id).name)
+    file_cache.drop(Path(ctx.state_dir) / "topics" / job.topic_id / "history.jsonl")
+    file_cache.drop(Path(ctx.state_dir) / "topics" / job.topic_id / "topic.json")
     sync.task_ended(job.topic_id)
 
 
@@ -453,6 +455,7 @@ def end_stranded(gateway, ctx) -> None:
                 job = load_job(handoff["job"])
                 after_job(gateway, app, job, app.harness.context)
                 app.controls.take_left_relay(app.harness.context, job)  # A 做完了 left waiting when its runner exited.
+                tell_page(gateway, job, app.harness.context)
                 gateway.runtime.log(f"turn end run at start job=#{saved.get('job_id')}: "
                                     "its runner exited while no Bridge watched it")
         except Exception as exc:  # noqa: BLE001 - one turn's end never holds up the start or the others

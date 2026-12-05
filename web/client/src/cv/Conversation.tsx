@@ -8,6 +8,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { newOpId, useRoomTurns, useSnapshot, useTurns, useWebContract } from '@client/src/hooks/use-workbench';
 import { stableList } from '@client/src/lib/stable';
 import { hasOlder, withTurnsConfig } from '../data/feedPage';
+import { seenToken } from '../data/topicSeen';
 import { sendQuiet } from './sendOp';
 import { markSeenSent } from '@client/src/lib/conv-store';
 import { ageMs, dateDividerLabel, dayKey, fmtDur, loadErrorText, shortWhen } from './format';
@@ -33,7 +34,7 @@ import { AskBand, ProjectEvent, QuestionRow, RelayTurn, RoleAvatar, RouteWho, Se
 import { CollabBlock, CollabReceipt } from './CollabBits';
 import { pickQuestion } from './topicSlot';
 import { groupTurns, knownKey, mentionInfo, receiptOf, roomCollabs, topicRows, type Group, type MentionInfo } from './collab';
-import { UnreadLine, LivePill, ContextMeter, PendingList, QueuedStrip, QuestionSlot, chatMarks } from './ConvBits';
+import { UnreadLine, LivePill, ContextMeter, PendingList, QueuedStrip, QuestionSlot, chatMarks, usePageVisible } from './ConvBits';
 
 import { useFeedScroll } from './useFeedScroll';
 import { groupKey, isHlMatch, useFeedWindow, type HlTarget } from './useFeedWindow';
@@ -165,16 +166,17 @@ export const Conversation: React.FC<{
   const input = useRef<ComposerHandle>(null);
   const form = useQuestionForm(topicKey, butler ? null : question, roomAsk ? roomAsk.ops : outbox);
 
-  useEffect(() => {
-    if (butler || !topic?.unseen || topic.kind !== 'topic') return;
-    if (!markSeenSent(topicKey)) return;
-    // 乐观更新：侧栏、看板马上记为看过，Covey 没办成再改回（sendOp.sendQuiet）
-    sendQuiet(qc, { op_id: newOpId(), kind: 'seen', topic_key: topicKey, payload: {} });
-  }, [butler, topic?.unseen, topic?.kind, topicKey, qc]);
-
   const { box, askSeen, userAt, hall, anchor, paneActive, fs, syncLatest, unread, lineKey, stage, onScroll: scrolled, onWheel, onTouchStart, onTouchMove, onKeyDown, onPointerDown, toUnread, toLatest } = useFeedScroll({
     topicKey, mode, desktop, hold, loaded, dataReady, hasExplicitTarget, turns, question, running, room, butler, roomTurns, rq, errorNoData: isError && !data, onUserScroll,
   });
+  const pageVisible: boolean = usePageVisible();
+  const seenSig: string = topic ? seenToken(topic) : '';
+  useEffect(() => {
+    if (butler || !paneActive || !pageVisible || !topic?.unseen || topic.kind !== 'topic' || !topicAllows(topic, 'seen')) return;
+    if (!markSeenSent(topicKey, seenSig)) return;
+    // 乐观更新：侧栏、看板马上记为看过，Covey 没办成再改回（sendOp.sendQuiet）
+    sendQuiet(qc, { op_id: newOpId(), kind: 'seen', topic_key: topicKey, payload: {} });
+  }, [butler, paneActive, pageVisible, topic?.unseen, topic?.kind, topic?.ops, seenSig, topicKey, qc]);
 
   // 分组：你说的几句 + 回答（cv/collab.ts groupTurns）。话题页先放进协作往返和协助方的回执（topicRows；没有协作时原样）
   const rows: TurnView[] = useMemo(() => (room ? turns : topicRows(turns, collabs, topicKey)), [room, turns, collabs, topicKey]);

@@ -78,6 +78,7 @@
     "test:status": "node --import ./scripts/alias.mjs --test scripts/status-groups.test.mjs",
     "test:topics": "node --import ./scripts/alias.mjs --test scripts/topics-list.test.mjs",
     "test:pins": "node --import ./scripts/alias.mjs --test scripts/topic-pins.test.mjs",
+    "test:seen": "node --import ./scripts/alias.mjs --test scripts/topic-seen.test.mjs",
     "test:optrack": "node --import ./scripts/alias.mjs --test scripts/op-track.test.mjs",
     "test:snapmerge": "node --import ./scripts/alias.mjs --test scripts/snapshot-merge.test.mjs",
     "test:upgrade": "node --import ./scripts/alias.mjs --test scripts/upgrade.test.mjs",

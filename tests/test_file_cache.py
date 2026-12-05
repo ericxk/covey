@@ -327,5 +327,32 @@ class PageUrlTest(CacheCase):
             self.assertEqual(web_sync.page_url(self.root / "missing.json"), "")
 
 
+class DropTest(CacheCase):
+    def test_drop_clears_cached_file_and_history_append_invalidates_copy(self):
+        from covey.core.history_storage import append_history
+        cache = file_cache.enable()
+        history = self.root / "topics" / "t1" / "history.jsonl"
+        history.parent.mkdir(parents=True)
+        history.write_text(json.dumps({"role": "user", "content": "hi"}) + "\n", encoding="utf-8")
+        with file_cache.reading():
+            before = file_cache.read_text(history)
+        self.assertEqual(len(before.splitlines()), 1)
+        # External append bypasses file_cache until dropped.
+        with history.open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps({"role": "assistant", "content": "reply-1"}) + "\n")
+        with file_cache.reading():
+            self.assertEqual(len(file_cache.read_text(history).splitlines()), 1)
+        file_cache.drop(history)
+        self.assertEqual(cache.state()["bytes"], 0)
+        with file_cache.reading():
+            after_drop = file_cache.read_text(history)
+        self.assertEqual(len(after_drop.splitlines()), 2)
+        # Bridge's own append_history drops the cached entry immediately.
+        append_history(history, "user", "next")
+        with file_cache.reading():
+            after_append = file_cache.read_text(history)
+        self.assertEqual(len(after_append.splitlines()), 3)
+
+
 if __name__ == "__main__":
     unittest.main()

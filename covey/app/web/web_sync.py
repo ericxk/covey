@@ -895,6 +895,15 @@ class WebSync:
         if topic and web_sync.enabled():
             self.touch_soon([topic])
 
+    def topics_seen(self, topics) -> None:
+        """Topics read in Feishu (app/panels/topic_seen.py): wake the quick look so the page drops the unread dot at once."""
+        if not topics or not web_sync.enabled():
+            return
+        for topic in topics:
+            if topic:
+                self.collector.touch(str(topic))
+        self.wake.set()
+
     def touch_soon(self, topics) -> None:
         """The page acted on ``topics``: the touch thread builds and pushes them at once (touch_once)."""
         with self.touch_lock:
@@ -2003,6 +2012,11 @@ class WebSync:
                 if row.get("project_key") or kind in ("launch", "project_finish", "project_stop", "say", "stop", "topic_move", "project_rename", "project_avatar"):
                     with self.shared.lock:  # It may have changed a project or a collaboration: the touch reads them again.
                         self.shared.generation += 1
+                if state == "done" and row.get("topic_key"):
+                    if kind == "seen":
+                        self.shared.mark_seen(str(row["topic_key"]))
+                    elif kind == "dismiss":
+                        self.shared.mark_dismissed(str(row["topic_key"]))
                 self.expect_images(row, touched)
                 for topic in touched:
                     self.collector.touch(topic)
@@ -2151,6 +2165,8 @@ class WebSync:
             data["unseen"] = False
             if data.get("tone") == "result":
                 data["tone"] = "done"
+            if data.get("board") == "result":
+                data["board"] = "done"
         elif kind == "dismiss" and "board" in data:
             data["board"] = ""
         elif kind == "topic_rename" and data.get("kind") == "topic":

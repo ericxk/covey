@@ -2,6 +2,7 @@
 the disk, the Bridge's own write is in memory before its listeners hear, and with the channel off nothing starts."""
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import subprocess
@@ -198,6 +199,29 @@ class BridgeWriteTest(WiringCase):
         self.addCleanup(unlisten, callback)
         upsert_job_record(self.state, "om_b", status="running", topic_id="t", job_id=1)
         self.assertEqual(seen, [["running"]])
+
+    def test_live_ended_job_drops_cached_history_before_listeners_wake(self):
+        topic = "t_live_drop"
+        history = self.state / "topics" / topic / "history.jsonl"
+        history.parent.mkdir(parents=True)
+        history.write_text(json.dumps({"role": "user", "content": "ask"}) + "\n", encoding="utf-8")
+        hub = self.start()
+        with file_cache.reading():
+            self.assertEqual(len(file_cache.read_text(history).splitlines()), 1)
+        with history.open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps({"role": "assistant", "content": "done-reply", "job_id": 9}) + "\n")
+        seen_lines = []
+
+        def callback(folder, name):
+            if folder == "jobs":
+                with file_cache.reading():
+                    seen_lines.append(len(file_cache.read_text(history).splitlines()))
+
+        listen(callback)
+        self.addCleanup(unlisten, callback)
+        body = json.dumps({"key": "om_9", "job_id": 9, "topic_id": topic, "status": "done"}).encode("utf-8")
+        hub.dispatch({"t": "rec", "f": "jobs", "r": "om_9.json", "m": 1}, body, os.getpid())
+        self.assertEqual(seen_lines, [2])
 
 
 class OffTest(WiringCase):

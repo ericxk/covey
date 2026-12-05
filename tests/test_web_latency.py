@@ -119,6 +119,66 @@ class AckItemsTest(WebCase):
         self.assertIs(self.sync.ack_items, True)  # It knows them: the next ones ride on the ack again.
         self.assertTrue(any("ack items not written" in line for line in self.logs))
 
+    def test_seen_op_followed_by_touch_once_does_not_revert_unseen(self):
+        self.topic(lines=())
+        self.sync.push_once(T0)
+        self.assertTrue(self.web.items("topic")[-1]["data"]["unseen"])
+        self.web.writes_acks = True
+        self.seen(1)
+        self.assertFalse(self.web.items("topic")[-1]["data"]["unseen"])
+        self.assertEqual(self.web.items("topic")[-1]["data"]["tone"], "done")
+        # touch_once runs before the next quick look's read_board: it must keep unseen=False.
+        self.sync.touch_once(T0 + 1)
+        self.assertFalse(self.web.items("topic")[-1]["data"]["unseen"])
+        self.assertEqual(self.web.items("topic")[-1]["data"]["tone"], "done")
+
+    def test_seen_op_after_restart_without_topic_items_clears_unseen_via_touch_once(self):
+        self.topic(lines=())
+        self.sync.push_once(T0)
+        self.assertTrue(self.web.items("topic")[-1]["data"]["unseen"])
+        # Simulate Bridge restart: sent.json is loaded, but in-memory topic_items is empty.
+        self.sync.topic_items.clear()
+        self.seen(1)
+        self.sync.touch_once(T0 + 1)
+        self.assertFalse(self.web.items("topic")[-1]["data"]["unseen"])
+        self.assertEqual(self.web.items("topic")[-1]["data"]["tone"], "done")
+
+    def test_stale_file_cache_history_is_bypassed_when_done_job_has_no_reply_turn(self):
+        import json
+        from covey.core import file_cache
+        from covey.core.jobs import upsert_job_record
+        self.addCleanup(file_cache.reset)
+        self.topic(status="running", lines=(("user", "请检查"),))
+        file_cache.enable()
+        with file_cache.reading():
+            self.sync.push_once(T0)
+        # External detached runner appends reply line 2 without going through file_cache, then marks job done.
+        history = self.state / "topics" / TOPIC / "history.jsonl"
+        with history.open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps({
+                "role": "assistant", "content": "第5轮完整回复", "job_id": 7,
+                "time": "2026-12-05T15:58:44+08:00",
+            }, ensure_ascii=False) + "\n")
+        upsert_job_record(self.state, f"k-{TOPIC[:4]}", status="done", delivery_ok=True,
+                          updated_at=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(T0 + 5)))
+        with file_cache.reading():
+            self.sync.push_hot(T0 + 6)
+        topic_data = self.web.items("topic")[-1]["data"]
+        turns = [each["data"] for each in self.web.items("turn") if each["data"].get("topic_key") == TOPIC]
+        self.assertEqual(topic_data["last_seq"], 2)
+        self.assertTrue(any(t.get("seq") == 2 and t.get("role") == "agent" and "第5轮完整回复" in t.get("body", "") for t in turns))
+
+    def test_collect_hot_pushes_quiet_topic_when_read_board_clears_unseen(self):
+        from covey.core.topic_seen import record_reads
+        self.topic(lines=())
+        self.sync.push_once(T0)
+        self.sync.push_hot(T0 + 1)
+        self.assertTrue(self.web.items("topic")[-1]["data"]["unseen"])
+        record_reads(self.state, {TOPIC: T0 + 10}, now=T0 + 10)
+        self.sync.push_hot(T0 + app_collect.BOARD_SECONDS + 15)
+        self.assertFalse(self.web.items("topic")[-1]["data"]["unseen"])
+        self.assertEqual(self.web.items("topic")[-1]["data"]["tone"], "done")
+
     def test_the_inbox_says_once_whether_the_page_skips(self):
         release = threading.Event()
         self.web.waited, self.web.skips = True, True
