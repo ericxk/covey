@@ -4,7 +4,7 @@ import React, { useEffect, useLayoutEffect, useRef, useState, useSyncExternalSto
 import { createPortal } from 'react-dom';
 import { useNavigate } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
-import { ExternalLink, FolderInput, FolderOutput, Link2, Pen, Pin, Plus, Smile } from 'lucide-react';
+import { ExternalLink, Filter, FolderInput, FolderOutput, Link2, Pen, Pin, Plus, Smile } from 'lucide-react';
 import { toast } from 'sonner';
 import type { SnapshotProject, SnapshotTopic } from '@shared/api.interface';
 import { isPinned } from '@client/src/data/topicPins';
@@ -34,6 +34,16 @@ type Menu =
       y: number;
       href: string;
       rid: string;
+      scoped?: boolean;
+      onToggleScope?: () => void;
+    }
+  | {
+      kind: 'butler';
+      x: number;
+      y: number;
+      href: string;
+      scoped?: boolean;
+      onToggleScope?: () => void;
     };
 
 const SETTLE_MS = 300;
@@ -84,12 +94,44 @@ export function onRowMenu(t: SnapshotTopic, e: React.MouseEvent, rid: string): v
   openMenu({ kind: 'topic', t, x: e.clientX, y: e.clientY, row, href: a?.href ?? '', rid });
 }
 
-/** 专项行上的右键：开专项菜单（原地改名、新标签页打开、复制链接） */
-export function onProjectMenu(p: SnapshotProject, e: React.MouseEvent, rid: string): void {
+/** 专项行上的右键：开专项菜单（只看此组、新建话题、原地改名、更换头像、新标签页打开、复制链接） */
+export function onProjectMenu(
+  p: SnapshotProject,
+  e: React.MouseEvent,
+  rid: string,
+  opts?: { scoped?: boolean; onToggleScope?: () => void },
+): void {
   e.preventDefault();
   const row: Element | null = (e.currentTarget as Element).closest('.a-grph') ?? (e.currentTarget as Element);
   const a: HTMLAnchorElement | null = row?.querySelector('a.a-gname') ?? null;
-  openMenu({ kind: 'project', p, x: e.clientX, y: e.clientY, href: a?.href ?? '', rid });
+  openMenu({
+    kind: 'project',
+    p,
+    x: e.clientX,
+    y: e.clientY,
+    href: a?.href ?? '',
+    rid,
+    scoped: opts?.scoped,
+    onToggleScope: opts?.onToggleScope,
+  });
+}
+
+/** 管家行上的右键：与专项对称，支持只看此组、新建话题、新标签页打开、复制链接 */
+export function onButlerMenu(
+  e: React.MouseEvent,
+  opts?: { scoped?: boolean; onToggleScope?: () => void },
+): void {
+  e.preventDefault();
+  const row: Element | null = (e.currentTarget as Element).closest('.a-grph') ?? (e.currentTarget as Element);
+  const a: HTMLAnchorElement | null = row?.querySelector('a.a-gname') ?? null;
+  openMenu({
+    kind: 'butler',
+    x: e.clientX,
+    y: e.clientY,
+    href: a?.href ?? '',
+    scoped: opts?.scoped,
+    onToggleScope: opts?.onToggleScope,
+  });
 }
 
 /** 菜单本身：固定在鼠标处（贴边时往里收），点别处、Esc、滚动、换页都收起 */
@@ -114,7 +156,7 @@ export const SideMenu: React.FC = () => {
       return undefined;
     }
     const fit = (): void => {
-      const w: number = box.current?.offsetWidth || (m.kind === 'project' ? 200 : 224);
+      const w: number = box.current?.offsetWidth || (m.kind === 'topic' ? 224 : 200);
       const h: number = box.current?.offsetHeight || 200;
       const left: number = Math.max(8, Math.min(m.x, window.innerWidth - w - 8));
       const top: number = Math.max(8, Math.min(m.y, window.innerHeight - h - 8));
@@ -159,6 +201,56 @@ export const SideMenu: React.FC = () => {
     closeMenu();
     f();
   };
+  if (m.kind === 'butler') {
+    const W = 200;
+    const left: number = pos?.left ?? Math.max(8, Math.min(m.x, window.innerWidth - W - 8));
+    const top: number = pos?.top ?? Math.max(8, Math.min(m.y, window.innerHeight - 160 - 8));
+    const launchOn: boolean = Boolean(launchCfg);
+    return createPortal(
+      <div ref={box} className="pj-pop tp-ctx" role="menu" aria-label="管家的菜单" data-testid="side-butler-menu" style={{ position: 'fixed', left, top, right: 'auto', width: W, zIndex: 75 }}>
+        {m.onToggleScope ? (
+          <button
+            type="button"
+            role="menuitem"
+            className="pj-mi"
+            data-testid="side-menu-scope-toggle"
+            onClick={act(() => m.onToggleScope?.())}
+          >
+            <b><Filter aria-hidden="true" />{m.scoped ? '恢复全部负责人' : '只看此组'}</b>
+          </button>
+        ) : null}
+        {launchOn ? (
+          <button
+            type="button"
+            role="menuitem"
+            className="pj-mi"
+            data-testid="side-menu-butler-new"
+            onClick={act(() => { void nav('/new'); })}
+          >
+            <b><Plus aria-hidden="true" />新建话题</b>
+          </button>
+        ) : null}
+        {m.href ? (
+          <>
+            <button type="button" role="menuitem" className="pj-mi" onClick={act(() => window.open(m.href, '_blank', 'noopener,noreferrer'))}>
+              <b><ExternalLink aria-hidden="true" />在新标签页打开</b>
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              className="pj-mi"
+              onClick={act(() => {
+                void navigator.clipboard?.writeText(m.href).then(() => toast.message('已复制链接'), () => toast.error('没复制成'));
+              })}
+            >
+              <b><Link2 aria-hidden="true" />复制链接</b>
+            </button>
+          </>
+        ) : null}
+      </div>,
+      portalRoot(),
+    );
+  }
   if (m.kind === 'project') {
     const W = 200;
     const left: number = pos?.left ?? Math.max(8, Math.min(m.x, window.innerWidth - W - 8));
@@ -168,6 +260,17 @@ export const SideMenu: React.FC = () => {
     const canNewInProj: boolean = canProjectNew && m.p.status !== '做完' && m.p.status !== '已取消';
     return createPortal(
       <div ref={box} className="pj-pop tp-ctx" role="menu" aria-label={`专项 ${m.p.title} 的菜单`} data-testid="side-project-menu" style={{ position: 'fixed', left, top, right: 'auto', width: W, zIndex: 75 }}>
+        {m.onToggleScope ? (
+          <button
+            type="button"
+            role="menuitem"
+            className="pj-mi"
+            data-testid="side-menu-scope-toggle"
+            onClick={act(() => m.onToggleScope?.())}
+          >
+            <b><Filter aria-hidden="true" />{m.scoped ? '恢复全部负责人' : '只看此组'}</b>
+          </button>
+        ) : null}
         {canNewInProj ? (
           <button
             type="button"

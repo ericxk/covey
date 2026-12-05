@@ -20,7 +20,6 @@ export const FILTERS: { key: TopicFilter; label: string }[] = [
   { key: 'result', label: '有结果' },
   { key: 'groups', label: '群聊' },
 ];
-export const BUTLER_FILTERS: { key: TopicFilter; label: string }[] = FILTERS.filter((f) => f.key !== 'groups');
 
 /** 一行：要你处理、在做两组用 statusGroups 的行（管家、负责人、停住的专项也在里面）；其余话题是 kind topic 的行 */
 export interface ListRow {
@@ -89,24 +88,13 @@ export function topicsView(
   toneOf: (t: SnapshotTopic) => string,
   wordOf: (t: SnapshotTopic) => string,
   group = '',
-  scope = '',
 ): TopicsView {
   const g = statusGroups(a, snap, running);
-  const allTopics: SnapshotTopic[] = snap.topics.filter((t: SnapshotTopic) => t.kind === 'topic');
-  const butlerScope: boolean = scope === 'butler';
-  const projectIds = new Set<string>(snap.projects.map((p: SnapshotProject) => p.key));
-  const topics: SnapshotTopic[] = butlerScope
-    ? allTopics.filter((t: SnapshotTopic) => (!t.project_key || !projectIds.has(t.project_key)) && !t.chat)
-    : allTopics;
-  const scopedKeys = new Set<string>(topics.map((t: SnapshotTopic) => t.key));
+  const topics: SnapshotTopic[] = snap.topics.filter((t: SnapshotTopic) => t.kind === 'topic');
   const seen = new Map<string, SnapshotTopic>(snap.topics.map((t: SnapshotTopic) => [t.key, t]));
   const unseenOf = (key: string): boolean => !!seen.get(key)?.unseen;
-  const act: ListRow[] = g.act
-    .filter((r: StatusRow) => !butlerScope || scopedKeys.has(r.key))
-    .map((r: StatusRow) => fromStatus(r, unseenOf(r.key)));
-  const run: ListRow[] = g.running
-    .filter((r: StatusRow) => !butlerScope || scopedKeys.has(r.key))
-    .map((r: StatusRow) => fromStatus(r, unseenOf(r.key)));
+  const act: ListRow[] = g.act.map((r: StatusRow) => fromStatus(r, unseenOf(r.key)));
+  const run: ListRow[] = g.running.map((r: StatusRow) => fromStatus(r, unseenOf(r.key)));
   const pins: SnapshotTopic[] = pinnedTopics(topics);
   const listed = new Set<string>([...act, ...run].map((r: ListRow) => r.key).concat(pins.map((t: SnapshotTopic) => t.key)));
   const recentRow = (t: SnapshotTopic): ListRow => ({
@@ -118,10 +106,13 @@ export function topicsView(
   const actKeys = new Set<string>(a.waiting.map((t: SnapshotTopic) => t.key));
   const stopKeys = new Set<string>([...a.stopped, ...a.stuck].map((t: SnapshotTopic) => t.key));
   const runKeys = new Set<string>(running.map((t: SnapshotTopic) => t.key));
-  const chats: SideGroup[] = butlerScope
-    ? []
-    : sideGroups(topics, (t: SnapshotTopic) => actKeys.has(t.key), (t: SnapshotTopic) => stopKeys.has(t.key),
-        (t: SnapshotTopic) => runKeys.has(t.key), steadyAt);
+  const chats: SideGroup[] = sideGroups(
+    topics,
+    (t: SnapshotTopic) => actKeys.has(t.key),
+    (t: SnapshotTopic) => stopKeys.has(t.key),
+    (t: SnapshotTopic) => runKeys.has(t.key),
+    steadyAt,
+  );
   const hotOf = (t: SnapshotTopic): boolean => actKeys.has(t.key) || stopKeys.has(t.key) || runKeys.has(t.key);
   const groupRow = (g: SideGroup): ListRow => ({
     key: `g:${g.key}`, to: groupTo(g.key), kind: 'group', tone: g.waiting ? 'waiting' : g.stopped ? 'stopped' : g.running ? 'running' : 'idle',
@@ -130,7 +121,7 @@ export function topicsView(
   const rest: SnapshotTopic[] = topics.filter((t: SnapshotTopic) => !listed.has(t.key) && !t.chat).sort(byRecent);
   const results: SnapshotTopic[] = topics.filter((t: SnapshotTopic) => t.unseen).sort(byRecent);
   const counts: Record<TopicFilter, number> = {
-    all: topics.length, act: act.length, running: run.length, result: results.length, groups: butlerScope ? 0 : topics.filter((t: SnapshotTopic) => !!t.chat).length,
+    all: topics.length, act: act.length, running: run.length, result: results.length, groups: topics.filter((t: SnapshotTopic) => !!t.chat).length,
   };
   if (group) {  // 一个群的话题（/topics?group=）：不管筛选和搜索，按最近排
     const g: SideGroup | undefined = chats.find((x: SideGroup) => x.key === group);

@@ -938,6 +938,14 @@
   border-bottom: 0;
 }
 
+.cv .a-side .side-search-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0 10px 8px;
+  min-width: 0;
+}
+
 .cv .a-side .search {
   margin: 0 10px 8px;
   height: 32px;
@@ -947,8 +955,141 @@
   padding: 0 8px;
 }
 
+.cv .a-side .side-search-row .search {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  gap: 4px;
+}
+
+.cv .a-side .search.has-scope {
+  padding-left: 6px;
+}
+
 .cv .a-side .search:focus-within {
   border-color: var(--a1);
+}
+
+.cv.cv .a-side .search .s1-scope-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 112px;
+  height: 22px;
+  padding: 0 4px 0 6px;
+  border-radius: 5px;
+  border: 1px solid color-mix(in srgb, var(--a1) 35%, var(--line2));
+  background: color-mix(in srgb, var(--a1) 12%, var(--s1));
+  color: var(--accent-t);
+  font-size: 11px;
+  font-weight: 500;
+  flex: none;
+  min-width: 0;
+}
+
+.cv.cv .a-side .search .s1-scope-chip-t {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cv .s1-scope-chip-x {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  padding: 0;
+  border: 0;
+  border-radius: 3px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  flex: none;
+}
+
+.cv .s1-scope-chip-x:hover {
+  background: color-mix(in srgb, var(--a1) 20%, transparent);
+}
+
+.cv .s1-scope-chip-x svg {
+  width: 10px;
+  height: 10px;
+}
+
+.cv .s1-scope-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: var(--bg-canvas);
+  color: var(--t3);
+  cursor: pointer;
+  flex: none;
+}
+
+.cv .s1-scope-btn svg {
+  width: 14px;
+  height: 14px;
+}
+
+.cv .s1-scope-btn:hover {
+  background: var(--hover);
+  color: var(--t1);
+  border-color: var(--line2);
+}
+
+.cv .s1-scope-btn.on {
+  border-color: var(--a1);
+  background: color-mix(in srgb, var(--a1) 12%, var(--bg-canvas));
+  color: var(--accent-t);
+}
+
+.cv .side-scope-pop {
+  padding: 6px;
+  max-height: 380px;
+  overflow-y: auto;
+}
+
+.cv .pj-mi.side-scope-opt {
+  padding: 6px 10px;
+}
+
+.cv .pj-mi.side-scope-opt.on {
+  background: var(--hover);
+}
+
+.cv .side-scope-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+}
+
+.cv .side-scope-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--t1);
+}
+
+.cv .side-scope-cnt {
+  font-family: var(--mono);
+  font-size: 11px;
+  font-style: normal;
+  color: var(--t3);
+  flex: none;
 }
 
 .cv .s1-sclr {
@@ -977,11 +1118,26 @@
 
 .cv .qf-bar {
   display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
+  align-items: center;
+  gap: 6px;
   padding: 0 10px 8px;
   border-bottom: 1px solid var(--line);
   flex: none;
+}
+
+.cv .qf-seg {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  border-radius: 7px;
+  border: 1px solid var(--line);
+  background: var(--s2);
+  gap: 2px;
+  min-width: 0;
+}
+
+.cv:not(.light) .qf-seg {
+  background: var(--s1);
 }
 
 .cv .qf-btn {
@@ -989,11 +1145,11 @@
   align-items: center;
   gap: 4px;
   min-height: 24px;
-  padding: 2px 6px;
+  padding: 2px 8px;
   border-radius: 5px;
   border: 1px solid transparent;
   background: transparent;
-  color: var(--t3);
+  color: var(--t2);
   font-size: 12px;
   font-weight: 500;
   cursor: pointer;
@@ -1012,10 +1168,11 @@
   box-shadow: var(--shadow-sm);
 }
 
-.cv .qf-btn .dot {
-  width: 6px;
-  height: 6px;
-  flex: none;
+.cv:not(.light) .qf-seg .qf-btn.on {
+  background: var(--s4);
+  border-color: color-mix(in srgb, var(--line2) 55%, var(--line));
+  color: var(--t1);
+  box-shadow: none;
 }
 
 .cv .qf-n {
@@ -1124,6 +1281,26 @@
   font-size: 13px;
   line-height: 1.4;
   -webkit-line-clamp: 1;
+}
+
+.cv .a-side .a-tp:not(.is-calm):not(.dim) .a-tt {
+  color: var(--t1);
+  font-weight: 500;
+}
+
+.cv .a-side .a-tp.is-calm .a-tt {
+  color: var(--t2);
+  font-weight: 400;
+}
+
+.cv .a-side .a-tp.is-calm .a-tmeta {
+  color: var(--t4);
+}
+
+.cv .a-side .a-grpb > .a-tpw,
+.cv .a-side .a-grpb > .a-tp {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 28px;
 }
 
 .cv .a-side .a-tp .a-blue {
@@ -2017,50 +2194,200 @@
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--a1) 40%, var(--line2));
 }
 
-.cv.cv .a-butler-foot {
+.cv.cv .a-side .a-sec-r {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+  flex: none;
+}
+
+.cv.cv .a-side .a-sec-cnt {
+  font: 11px/18px var(--mono);
+  letter-spacing: 0;
+  color: var(--t3);
+}
+
+.cv.cv .a-side .a-sec-fold {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--t3);
+  cursor: pointer;
+  flex: none;
+}
+
+.cv.cv .a-side .a-sec-fold svg {
+  width: 13px;
+  height: 13px;
+}
+
+.cv.cv .a-side .a-sec-fold:hover {
+  background: var(--hover);
+  color: var(--t1);
+}
+
+.cv.cv .a-side .a-sec-reset {
+  margin-left: auto;
+  padding: 2px 6px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--accent-t);
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0;
+  cursor: pointer;
+}
+
+.cv.cv .a-side .a-sec-reset:hover {
+  background: var(--hover);
+}
+
+.cv.cv .a-exp-div {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 4px 4px 2px;
+  padding: 4px 6px 2px;
+  border-top: 1px dashed var(--line2);
+  font-size: 11px;
+  color: var(--t3);
+}
+
+.cv.cv .a-exp-act {
+  min-height: 24px;
+  padding: 2px 6px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--t3);
+  font-size: 11px;
+  cursor: pointer;
+  flex: none;
+}
+
+.cv.cv .a-exp-act:hover {
+  background: var(--hover);
+  color: var(--t1);
+}
+
+.cv.cv .a-gfoot-more-row {
+  padding: 0;
+  gap: 4px;
+}
+
+.cv.cv .a-gfoot-more-row .a-gmore {
+  flex: 1;
+  min-width: 0;
+}
+
+.cv.cv .a-gmore {
+  color: var(--t3);
+  font-size: 12px;
+  border-radius: 6px;
+  min-height: 26px;
+}
+
+.cv.cv .a-gmore:hover {
+  background: var(--hover);
+  color: var(--t1);
+}
+
+.cv.cv .a-gfoot {
   display: flex;
   align-items: center;
   gap: 6px;
-  padding: 4px 8px 6px 10px;
+  padding: 4px 8px;
   font-size: 12px;
   color: var(--t3);
   min-width: 0;
 }
 
-.cv.cv .a-butler-acts {
+.cv.cv .a-gfoot-acts {
   display: flex;
   align-items: center;
+  justify-content: space-between;
   gap: 8px;
   flex: 1;
   min-width: 0;
 }
 
-.cv.cv .a-butler-btn {
+.cv.cv .a-gfoot-more {
+  min-height: 24px;
   background: none;
   border: 0;
-  padding: 2px 0;
+  padding: 2px 4px;
+  margin-left: -4px;
+  border-radius: 4px;
   font: inherit;
-  color: var(--t3);
+  color: var(--t2);
   cursor: pointer;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
-.cv.cv .a-butler-btn:hover {
+.cv.cv .a-gfoot-more:hover {
+  background: var(--hover);
   color: var(--t1);
 }
 
-.cv.cv .a-butler-all {
-  margin-left: auto;
+.cv.cv .a-gfoot-done {
+  font-size: 11px;
   color: var(--t3);
-  text-decoration: none;
   white-space: nowrap;
-  flex-shrink: 0;
 }
 
-.cv.cv .a-butler-all:hover {
-  color: var(--a1);
+.cv.cv .a-gfoot-btn {
+  min-height: 24px;
+  background: none;
+  border: 0;
+  padding: 2px 6px;
+  border-radius: 4px;
+  font: inherit;
+  font-size: 11px;
+  color: var(--t3);
+  cursor: pointer;
+  white-space: nowrap;
+  flex: none;
+}
+
+.cv.cv .a-gfoot-btn:hover {
+  background: var(--hover);
+  color: var(--t1);
+}
+
+.cv.cv .a-gfoot-calm {
+  justify-content: space-between;
+  padding: 4px 6px 4px 8px;
+  font-size: 11px;
+}
+
+.cv.cv .a-gfoot-calm .a-gfoot-btn {
+  color: var(--accent-t);
+  font-weight: 500;
+}
+
+.cv.cv .a-gfoot-note {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--t3);
+  min-width: 0;
+}
+
+.cv.cv .a-gfoot-note svg {
+  width: 12px;
+  height: 12px;
+  flex: none;
 }
 
 /* 管家页头「全部 / 只看管家」切换与收起提示条 */

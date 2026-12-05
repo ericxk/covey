@@ -9,6 +9,7 @@ import { cancelPendingGo, clearIntent, intentProps } from '@client/src/lib/navIn
 import { fetchWanted } from './ArchiveFetch';
 import { Dot } from './ui';
 import { RoleAvatar } from './RoleAvatar';
+import { isQuickSwitchOpen } from './QuickSwitch';
 import { listTone } from './topicText';
 import { groupTag } from './groups';
 import { type ToneKey } from './lib';
@@ -165,7 +166,7 @@ export const WorkTabBar: React.FC = () => {
   // 类浏览器快捷键：Ctrl+Tab / Ctrl+Shift+Tab、Cmd+1..9（macOS）、Option/Alt+1..9（物理键 e.code）、Option+[ / ]、Option+W
   useEffect(() => {
     const onKey = (e: KeyboardEvent): void => {
-      if (isSettingsPath(loc.pathname)) return;
+      if (e.defaultPrevented || isQuickSwitchOpen() || isSettingsPath(loc.pathname)) return;
       const act = matchTabShortcut(e, tabs, activeId, mac);
       if (!act) return;
       e.preventDefault();

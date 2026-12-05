@@ -1,5 +1,5 @@
 /* ⌘K 快速切换（数据约定 v68）：本地秒出的部分（话题、专项、页面、记忆标题）和服务端补的部分（对话正文、超过 30 天的话题）
- * 怎么筛、怎么排、点了去哪。纯函数，组件在 QuickSwitch.tsx，单测在 scripts/quick-switch.test.mjs。
+ * 怎么筛、怎么排、点了去哪，以及 @负责人 / 作用域范围过滤。纯函数，组件在 QuickSwitch.tsx，单测在 scripts/quick-switch.test.mjs。
  * 说法和服务端一样（shared/search.ts）：几个词都要中；T514 只认号；纯数字号和字面都认；只中专项名的话题不一个个列（专项本身列出来）。 */
 import type {
   SearchArchiveHit, SearchGroup, SearchResult, SnapshotProject, SnapshotTopic, TopicKind,
@@ -8,6 +8,9 @@ import { searchTerms, termsHitTopic, type SearchTerm } from '@shared/search';
 import { TONE_RANK, toneOf, toneWord, type ToneKey } from './lib';
 
 export type QuickKind = 'topic' | 'project' | 'page' | 'memory' | 'turn' | 'archive' | 'all';
+/** 检索作用域：all 全部负责人，butler 管家名下独立话题，其余为专项 key */
+export type QuickScope = 'all' | 'butler' | string;
+
 export interface QuickItem {
   id: string;
   kind: QuickKind;
@@ -25,7 +28,18 @@ export interface QuickItem {
 export interface QuickSection {
   key: string;
   label: string;
+  /** 分组头右侧轻量提示（如「穿透折叠与归档」） */
+  hint?: string;
   items: QuickItem[];
+}
+
+export interface ParsedAtScope {
+  /** 已确定的作用域（输入 `@管家 词` 或 `@专项名 词` 时命中），否则为 null */
+  scope: QuickScope | null;
+  /** 去掉 `@负责人 ` 前缀后的纯检索词 */
+  rest: string;
+  /** 正在输入 `@xxx`（尚未敲空格）时的前缀词，用来过滤作用域胶囊 */
+  prefix: string | null;
 }
 
 /** 每组最多几条：本地话题、专项、页面、记忆，服务端的对话正文、历史话题；空着时置顶、等你和在做、最近各几条 */
@@ -55,6 +69,45 @@ export const PAGES: ReadonlyArray<{ title: string; to: string; words: string; su
   { title: '用量', to: '/settings/usage', words: '用量 token usage 花费', sub: '每天的 token' },
 ];
 
+/** 按词匹配负责人（管家或某个专项），供 `@管家 词` / `@专项 词` 解析复用 */
+export function matchScopeToken(
+  token: string,
+  projects: readonly SnapshotProject[],
+  hasButler: boolean,
+): QuickScope | null {
+  const tok: string = token.trim().toLowerCase();
+  if (!tok) return null;
+  if (hasButler && (tok === '管家' || tok === 'butler' || '管家'.startsWith(tok) || 'butler'.startsWith(tok))) {
+    return 'butler';
+  }
+  const exact: SnapshotProject | undefined = projects.find(
+    (p: SnapshotProject) => p.key.toLowerCase() === tok || p.title.toLowerCase() === tok,
+  );
+  if (exact) return exact.key;
+  const starts: SnapshotProject | undefined = projects.find((p: SnapshotProject) => p.title.toLowerCase().startsWith(tok));
+  if (starts) return starts.key;
+  const contains: SnapshotProject | undefined = projects.find((p: SnapshotProject) => p.title.toLowerCase().includes(tok));
+  return contains ? contains.key : null;
+}
+
+/** 解析输入框开头的 `@负责人` 语法：`@管家 环境变量` 抽出 scope='butler'、rest='环境变量'；只输入 `@管` 时返回 prefix='管' 供胶囊筛选 */
+export function parseAtScope(
+  raw: string,
+  projects: readonly SnapshotProject[],
+  hasButler: boolean,
+): ParsedAtScope {
+  const trimmedStart: string = raw.trimStart();
+  if (!trimmedStart.startsWith('@')) return { scope: null, rest: raw, prefix: null };
+  const spaceMatch: RegExpExecArray | null = /^@(\S+)\s+([\s\S]*)$/u.exec(trimmedStart);
+  if (spaceMatch) {
+    const matched: QuickScope | null = matchScopeToken(spaceMatch[1], projects, hasButler);
+    if (matched) return { scope: matched, rest: spaceMatch[2], prefix: null };
+    return { scope: null, rest: raw, prefix: null };
+  }
+  const partial: string = trimmedStart.slice(1);
+  return { scope: null, rest: '', prefix: partial };
+}
+
 /** 专项名（负责人对话的标题写专项名） */
 const projectTitle = (projects: Map<string, SnapshotProject>, key: string | null | undefined): string => (key ? projects.get(key)?.title ?? '' : '');
 
@@ -78,16 +131,59 @@ function tier(t: SnapshotTopic, terms: readonly SearchTerm[]): number {
   return 3;
 }
 
-const topicItem = (t: SnapshotTopic, projects: Map<string, SnapshotProject>): QuickItem => {
+const topicItem = (t: SnapshotTopic, projects: Map<string, SnapshotProject>, hasButler: boolean): QuickItem => {
   const tone: ToneKey = toneOf(t);
+  const sub: string = projectTitle(projects, t.project_key) || t.chat?.name || (hasButler ? '管家' : '');
   return {
-    id: `t:${t.key}`, kind: 'topic', title: t.title, sub: projectTitle(projects, t.project_key) || t.chat?.name || '',
+    id: `t:${t.key}`, kind: 'topic', title: t.title, sub,
     meta: toneWord(tone), number: t.number, to: convPath('topic', t.key, t.project_key), tone,
   };
 };
 
+/** 判定话题是否落在所选负责人作用域内 */
+export function topicInScope(
+  t: SnapshotTopic,
+  scope: QuickScope,
+  projectIds: ReadonlySet<string>,
+): boolean {
+  if (!scope || scope === 'all') return true;
+  if (scope === 'butler') return (!t.project_key || !projectIds.has(t.project_key)) && !t.chat;
+  return t.project_key === scope;
+}
+
+/** 判定服务端会话命中是否落在所选负责人作用域内（管家范围排除群聊会话） */
+function turnInScope(
+  g: SearchGroup,
+  scope: QuickScope,
+  projectIds: ReadonlySet<string>,
+  chatKeys: ReadonlySet<string>,
+): boolean {
+  if (!scope || scope === 'all') return true;
+  if (scope === 'butler') {
+    return g.kind === 'butler'
+      || (g.kind === 'topic' && !chatKeys.has(g.topic_key) && (!g.project_key || !projectIds.has(g.project_key)));
+  }
+  return g.project_key === scope;
+}
+
+/** 判定 30 天前归档话题是否落在所选负责人作用域内 */
+function archiveInScope(
+  r: SearchArchiveHit,
+  scope: QuickScope,
+  targetProject: SnapshotProject | undefined,
+): boolean {
+  if (!scope || scope === 'all') return true;
+  if (scope === 'butler') return !r.project;
+  return Boolean(targetProject && r.project === targetProject.title);
+}
+
 /** 本地话题：只列普通话题（管家是大厅，负责人随专项），号对上的最前，再按标题、状态（等你、在做靠前）、置顶、最近 */
-export function matchTopics(topics: readonly SnapshotTopic[], projects: Map<string, SnapshotProject>, terms: readonly SearchTerm[], n: number = QUICK_MOST.topics): SnapshotTopic[] {
+export function matchTopics(
+  topics: readonly SnapshotTopic[],
+  projects: Map<string, SnapshotProject>,
+  terms: readonly SearchTerm[],
+  n: number = QUICK_MOST.topics,
+): SnapshotTopic[] {
   if (!terms.length) return [];
   return topics
     .filter((t: SnapshotTopic) => t.kind === 'topic' && topicHit(t, terms, projectTitle(projects, t.project_key)))
@@ -121,6 +217,8 @@ export function daysAgo(at: number, now: number): string {
 
 export interface QuickInput {
   q: string;
+  /** 可选负责人范围（'all' | 'butler' | projectKey），也可通过输入 `@管家 词` 自动解析 */
+  scope?: QuickScope;
   topics: readonly SnapshotTopic[];
   projects: readonly SnapshotProject[];
   hasButler: boolean;
@@ -132,50 +230,76 @@ export interface QuickInput {
 }
 
 /** 一屏的分组：有字时 话题 → 专项 → 页面 → 记忆 → 对话里提到 → 更早的话题 → 全部结果（T 号只在历史里时历史排最前）；
- *  没字时 置顶 → 等你和在做 → 最近 → 页面 */
+ *  没字时 置顶 → 等你和在做 → 最近 → 页面；限定负责人作用域时只返回该组内会话与穿透历史 */
 export function quickSections(input: QuickInput): QuickSection[] {
-  const terms: SearchTerm[] = searchTerms(input.q);
   const projects = new Map<string, SnapshotProject>(input.projects.map((p: SnapshotProject) => [p.key, p]));
+  const projectIds = new Set<string>(projects.keys());
+  const explicitScope: QuickScope = input.scope && input.scope !== 'all' ? input.scope : 'all';
+  const parsed: ParsedAtScope = explicitScope === 'all'
+    ? parseAtScope(input.q, input.projects, input.hasButler)
+    : { scope: null, rest: input.q, prefix: null };
+  const scope: QuickScope = explicitScope !== 'all' ? explicitScope : (parsed.scope ?? 'all');
+  const queryText: string = explicitScope !== 'all' ? input.q : parsed.rest;
+  const scoped: boolean = scope !== 'all';
+  const targetProject: SnapshotProject | undefined = scoped && scope !== 'butler' ? projects.get(scope) : undefined;
+
+  const terms: SearchTerm[] = searchTerms(queryText);
   const pages: QuickSection = {
     key: 'pages', label: '页面',
-    items: matchPages(terms, input.hasButler).map((p) => ({ id: `p:${p.to}`, kind: 'page' as const, title: p.title, sub: p.sub, meta: '', number: null, to: p.to })),
+    items: scoped
+      ? []
+      : matchPages(terms, input.hasButler).map((p) => ({ id: `p:${p.to}`, kind: 'page' as const, title: p.title, sub: p.sub, meta: '', number: null, to: p.to })),
   };
-  const own: SnapshotTopic[] = input.topics.filter((t: SnapshotTopic) => t.kind === 'topic');
+  const own: SnapshotTopic[] = input.topics.filter(
+    (t: SnapshotTopic) => t.kind === 'topic' && topicInScope(t, scope, projectIds),
+  );
   if (!terms.length) {
     const pinned: SnapshotTopic[] = own.filter((t: SnapshotTopic) => t.pinned_at).sort((a, b) => (a.pinned_at ?? 0) - (b.pinned_at ?? 0)).slice(0, QUICK_MOST.pinned);
     const taken = new Set<string>(pinned.map((t: SnapshotTopic) => t.key));
     const live: SnapshotTopic[] = own
-      .filter((t: SnapshotTopic) => !taken.has(t.key) && ['waiting', 'running', 'stuck'].includes(toneOf(t)))
+      .filter((t: SnapshotTopic) => !taken.has(t.key) && ['waiting', 'running', 'stuck', 'result'].includes(toneOf(t)))
       .sort((a, b) => TONE_RANK[toneOf(a)] - TONE_RANK[toneOf(b)] || b.updated_at - a.updated_at)
       .slice(0, QUICK_MOST.live);
     live.forEach((t: SnapshotTopic) => taken.add(t.key));
-    const recent: SnapshotTopic[] = own.filter((t: SnapshotTopic) => !taken.has(t.key)).sort((a, b) => b.updated_at - a.updated_at).slice(0, QUICK_MOST.recent);
+    const recentLimit: number = scoped ? QUICK_MOST.topics : QUICK_MOST.recent;
+    const recent: SnapshotTopic[] = own.filter((t: SnapshotTopic) => !taken.has(t.key)).sort((a, b) => b.updated_at - a.updated_at).slice(0, recentLimit);
     return [
-      { key: 'pinned', label: '置顶', items: pinned.map((t) => topicItem(t, projects)) },
-      { key: 'live', label: '等你和在做', items: live.map((t) => topicItem(t, projects)) },
-      { key: 'recent', label: '最近', items: recent.map((t) => topicItem(t, projects)) },
+      { key: 'pinned', label: '置顶', items: pinned.map((t) => topicItem(t, projects, input.hasButler)) },
+      { key: 'live', label: '等你和在做', items: live.map((t) => topicItem(t, projects, input.hasButler)) },
+      { key: 'recent', label: '最近', items: recent.map((t) => topicItem(t, projects, input.hasButler)) },
       pages,
     ].filter((s: QuickSection) => s.items.length);
   }
-  const local: SnapshotTopic[] = matchTopics(input.topics, projects, terms);
+  const local: SnapshotTopic[] = matchTopics(own, projects, terms);
   const seen = new Set<string>(local.map((t: SnapshotTopic) => t.key));
-  const topics: QuickSection = { key: 'topics', label: '话题', items: local.map((t) => topicItem(t, projects)) };
+  const topics: QuickSection = {
+    key: 'topics',
+    label: '话题',
+    hint: local.length ? '含已折叠更早话题' : undefined,
+    items: local.map((t) => topicItem(t, projects, input.hasButler)),
+  };
   const projectHits: QuickSection = {
     key: 'projects', label: '专项',
-    items: matchProjects(input.projects, terms).map((p: SnapshotProject) => ({
-      id: `j:${p.key}`, kind: 'project' as const, title: p.title, sub: p.goal, meta: p.counts?.topics ? `${p.counts.topics} 个话题` : '', number: null,
-      to: `/projects/${encodeURIComponent(p.key)}`,
-    })),
+    items: scoped
+      ? []
+      : matchProjects(input.projects, terms).map((p: SnapshotProject) => ({
+          id: `j:${p.key}`, kind: 'project' as const, title: p.title, sub: p.goal, meta: p.counts?.topics ? `${p.counts.topics} 个话题` : '', number: null,
+          to: `/projects/${encodeURIComponent(p.key)}`,
+        })),
   };
   const memory: QuickSection = {
     key: 'memory', label: '记忆',
-    items: input.memory.slice(0, QUICK_MOST.memory).map((m) => ({ id: `m:${m.code}`, kind: 'memory' as const, title: m.title, sub: '', meta: m.kind, number: null, to: m.to })),
+    items: scoped
+      ? []
+      : input.memory.slice(0, QUICK_MOST.memory).map((m) => ({ id: `m:${m.code}`, kind: 'memory' as const, title: m.title, sub: '', meta: m.kind, number: null, to: m.to })),
   };
   const server: SearchResult | null = input.server;
+  const chatKeys = new Set<string>(input.topics.filter((t: SnapshotTopic) => Boolean(t.chat)).map((t: SnapshotTopic) => t.key));
   const turns: QuickSection = {
     key: 'turns', label: '对话里提到',
+    hint: '穿透正文',
     items: (server?.groups ?? [])
-      .filter((g: SearchGroup) => g.hits.length && !seen.has(g.topic_key))
+      .filter((g: SearchGroup) => g.hits.length && !seen.has(g.topic_key) && turnInScope(g, scope, projectIds, chatKeys))
       .slice(0, QUICK_MOST.turns)
       .map((g: SearchGroup) => ({
         id: `g:${g.topic_key}`, kind: 'turn' as const,
@@ -186,14 +310,19 @@ export function quickSections(input: QuickInput): QuickSection[] {
   };
   const archive: QuickSection = {
     key: 'archive', label: '更早的话题',
-    items: (server?.archived ?? []).slice(0, QUICK_MOST.archive).map((r: SearchArchiveHit) => ({
-      id: `a:${r.key}`, kind: 'archive' as const, title: r.title, sub: r.project || r.essence, meta: daysAgo(r.at, input.now), number: r.number,
-      to: archivePath(r.key), fetch: true,
-    })),
+    hint: '30 天前归档穿透',
+    items: (server?.archived ?? [])
+      .filter((r: SearchArchiveHit) => archiveInScope(r, scope, targetProject))
+      .slice(0, QUICK_MOST.archive)
+      .map((r: SearchArchiveHit) => ({
+        id: `a:${r.key}`, kind: 'archive' as const, title: r.title, sub: r.project || r.essence || (input.hasButler ? '管家' : ''), meta: daysAgo(r.at, input.now), number: r.number,
+        to: archivePath(r.key), fetch: true,
+      })),
   };
+  const cleanQ: string = queryText.trim();
   const all: QuickSection = {
     key: 'all', label: '',
-    items: [{ id: 'all', kind: 'all', title: `在搜索页看“${input.q.trim()}”的全部结果`, sub: '', meta: '', number: null, to: `/search?q=${encodeURIComponent(input.q.trim())}` }],
+    items: [{ id: 'all', kind: 'all', title: `在搜索页看“${cleanQ}”的全部结果`, sub: '', meta: '', number: null, to: `/search?q=${encodeURIComponent(cleanQ)}` }],
   };
   const numbered: boolean = terms.some((x: SearchTerm) => x.number !== null);
   const exactLocal: boolean = local.some((t: SnapshotTopic) => terms.some((x: SearchTerm) => x.number !== null && x.number === t.number));

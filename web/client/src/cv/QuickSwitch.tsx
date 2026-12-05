@@ -1,32 +1,36 @@
-/* ⌘K 快速切换（数据约定 v68）：居中一个框，打字时本地秒出话题、专项、页面和记忆，停笔约 0.2 秒再问服务端补对话正文和超过 30 天的话题。
- * ↑↓ 选、回车打开（打开成顶部的标签页）、⌘回车去搜索页看全部、Esc 关。侧栏的搜索框照旧只在侧栏里即时筛。
+/* ⌘K 快速切换（数据约定 v68）：居中一个框，支持 @负责人 / 作用域范围胶囊即时过滤，打字秒出本地话题（含已折叠更早）、专项、页面和记忆，
+ * 停笔约 0.2 秒再问服务端补对话正文和超过 30 天的归档话题。↑↓ 选、回车打开、⌘1–9 直达前 9 项、⌘回车去搜索页、Esc 关。
  * 怎么筛怎么排在 quickSwitch.ts，这里只管画和键盘。 */
 import React, { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
 import { useNavigate } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
-import { ArrowRight, Clock, FileText, FolderKanban, History, LayoutGrid, Search, StickyNote } from 'lucide-react';
-import type { SearchResult } from '@shared/api.interface';
+import { ArrowRight, Clock, FileText, FolderKanban, History, LayoutGrid, Search, StickyNote, X } from 'lucide-react';
+import type { SearchResult, SnapshotProject } from '@shared/api.interface';
 import { searchTerms } from '@shared/search';
 import { hoverPrefetch, useMemoryIndex, useSearchResult, useSnapshot } from '@client/src/hooks/use-workbench';
 import { codeHref, hrefIn, KIND_WORD, kindOf, searchTitles, type TitleHit } from './memoryCenter';
-import { flatItems, moveIndex, quickSections, type QuickItem, type QuickSection } from './quickSwitch';
+import { flatItems, moveIndex, parseAtScope, quickSections, type QuickItem, type QuickScope, type QuickSection } from './quickSwitch';
 import { Marked } from './Marked';
-import { TopicBadge } from './RoleAvatar';
+import { RoleAvatar, TopicBadge } from './RoleAvatar';
 import { Dot } from './ui';
 import { portalRoot } from './useFloatingPop';
 import { isMacPlatform } from './workTabs';
 import './quickswitch.css';
 
-/* 开关放在模块里：⌘K、侧栏的按钮、手机话题页的搜索都能叫它 */
+/* 开关放在模块里：⌘K、侧栏的按钮、手机话题页的搜索都能叫它；支持可选初始作用域 */
 let opened = false;
+let initialScope: QuickScope = 'all';
 const subs = new Set<() => void>();
-const setOpened = (v: boolean): void => {
+const setOpened = (v: boolean, scope: QuickScope = 'all'): void => {
+  initialScope = v ? scope : 'all';
   if (opened === v) return;
   opened = v;
   subs.forEach((f: () => void) => f());
 };
-export const openQuickSwitch = (): void => setOpened(true);
+export const openQuickSwitch = (scope: QuickScope = 'all'): void => setOpened(true, scope);
+/** 快切弹窗当前是否打开（供顶栏工作标签快捷键避让，避免 ⌘1–9 双触发） */
+export const isQuickSwitchOpen = (): boolean => opened;
 const useOpened = (): boolean =>
   useSyncExternalStore(
     (cb: () => void) => {
@@ -49,11 +53,18 @@ const ICONS: Record<QuickItem['kind'], React.ReactNode> = {
   all: <Search aria-hidden="true" />,
 };
 
+interface ScopeChipOption {
+  scope: QuickScope;
+  label: string;
+  avatar?: string;
+}
+
 /** onClose(false)：去了别的页，焦点不回原处（原处多半在藏起来的页里） */
-const Panel: React.FC<{ onClose: (restore?: boolean) => void }> = ({ onClose }) => {
+const Panel: React.FC<{ startScope: QuickScope; onClose: (restore?: boolean) => void }> = ({ startScope, onClose }) => {
   const nav = useNavigate();
   const qc = useQueryClient();
   const mac: boolean = useMemo(() => isMacPlatform(), []);
+  const [scope, setScope] = useState<QuickScope>(startScope);
   const [q, setQ] = useState<string>('');
   const [asked, setAsked] = useState<string>('');
   const [active, setActive] = useState<number>(0);
@@ -62,34 +73,121 @@ const Panel: React.FC<{ onClose: (restore?: boolean) => void }> = ({ onClose }) 
   const list = useRef<HTMLDivElement>(null);
   const { data: snap } = useSnapshot();
   const memIdx = useMemoryIndex().data?.data;
+
+  const projects: readonly SnapshotProject[] = useMemo(() => snap?.projects ?? [], [snap?.projects]);
+  const hasButler: boolean = Boolean(snap?.butler_key);
+  const parsed = useMemo(
+    () => (scope === 'all' ? parseAtScope(q, projects, hasButler) : { scope: null, rest: q, prefix: null }),
+    [scope, q, projects, hasButler],
+  );
+  const effectiveQ: string = (scope === 'all' ? parsed.rest : q).trim();
+
+  const scopeOptions: ScopeChipOption[] = useMemo(() => {
+    const out: ScopeChipOption[] = [{ scope: 'all', label: '全部负责人' }];
+    if (hasButler) out.push({ scope: 'butler', label: '管家', avatar: 'butler' });
+    const sorted: SnapshotProject[] = [...projects].sort((a: SnapshotProject, b: SnapshotProject) => {
+      const aDone: number = ['做完', '收起', '已取消'].includes(a.status) ? 1 : 0;
+      const bDone: number = ['做完', '收起', '已取消'].includes(b.status) ? 1 : 0;
+      return aDone - bDone || b.updated_at - a.updated_at;
+    });
+    for (const p of sorted) {
+      out.push({ scope: p.key, label: p.title, avatar: p.avatar });
+    }
+    if (parsed.prefix !== null) {
+      const pfx: string = parsed.prefix.toLowerCase();
+      return out.filter((o: ScopeChipOption) => {
+        if (o.scope === 'all') return !pfx;
+        if (o.scope === 'butler') return '管家'.includes(pfx) || 'butler'.includes(pfx);
+        return o.label.toLowerCase().includes(pfx) || o.scope.toLowerCase().includes(pfx);
+      }).slice(0, 8);
+    }
+    return out.slice(0, 8);
+  }, [hasButler, projects, parsed.prefix]);
+
+  const activeScopeOpt: ScopeChipOption | undefined = useMemo(() => {
+    if (scope === 'all') return undefined;
+    if (scope === 'butler') return { scope: 'butler', label: '管家', avatar: 'butler' };
+    const p: SnapshotProject | undefined = projects.find((x: SnapshotProject) => x.key === scope);
+    return p ? { scope: p.key, label: p.title, avatar: p.avatar } : undefined;
+  }, [scope, projects]);
+
   useEffect(() => {
-    const id: number = window.setTimeout(() => setAsked(q.trim()), DEBOUNCE_MS);
+    const id: number = window.setTimeout(() => setAsked(effectiveQ), DEBOUNCE_MS);
     return () => window.clearTimeout(id);
-  }, [q]);
+  }, [effectiveQ]);
   const { data: found, isFetching } = useSearchResult(asked);
-  const server: SearchResult | null = asked && asked === q.trim() ? found ?? null : null;
+  const server: SearchResult | null = asked && asked === effectiveQ ? found ?? null : null;
   const sections: QuickSection[] = useMemo(() => {
-    const projects: Set<string> = new Set((snap?.projects ?? []).map((p) => p.key));
-    const mem: TitleHit[] = memIdx?.on && q.trim() ? searchTitles(memIdx.titles, q.trim(), 4, projects) : [];
+    const projSet: Set<string> = new Set(projects.map((p) => p.key));
+    const mem: TitleHit[] = memIdx?.on && effectiveQ && scope === 'all' ? searchTitles(memIdx.titles, effectiveQ, 4, projSet) : [];
     return quickSections({
-      q, topics: snap?.topics ?? [], projects: snap?.projects ?? [], hasButler: !!snap?.butler_key, server, now: Date.now() / 1000,
+      q: scope === 'all' ? q : effectiveQ,
+      scope,
+      topics: snap?.topics ?? [],
+      projects,
+      hasButler,
+      server,
+      now: Date.now() / 1000,
       memory: mem.map((m: TitleHit) => ({ code: m.code, title: m.title, kind: KIND_WORD[kindOf(m)], to: m.scope ? hrefIn(m.scope, m.code) : codeHref(m.code) })),
     });
-  }, [q, snap, memIdx, server]);
+  }, [q, effectiveQ, scope, snap, projects, hasButler, memIdx, server]);
   const items: QuickItem[] = flatItems(sections);
-  const terms = useMemo(() => searchTerms(q), [q]);
-  useEffect(() => setActive(0), [q]);
+  const terms = useMemo(() => searchTerms(effectiveQ), [effectiveQ]);
+  useEffect(() => setActive(0), [q, scope]);
   const pick: number = Math.min(active, Math.max(items.length - 1, 0));
   useEffect(() => {
     list.current?.querySelector<HTMLElement>(`[data-i="${pick}"]`)?.scrollIntoView({ block: 'nearest' });
   }, [pick]);
+
+  const pickScope = (next: QuickScope): void => {
+    setScope(next);
+    if (q.trimStart().startsWith('@')) setQ('');
+    input.current?.focus();
+  };
+
+  const handleInputChange = (val: string): void => {
+    if (scope === 'all' && !composing.current) {
+      const hit = parseAtScope(val, projects, hasButler);
+      if (hit.scope) {
+        setScope(hit.scope);
+        setQ(hit.rest);
+        return;
+      }
+    }
+    setQ(val);
+  };
+
   const go = (it: QuickItem | undefined): void => {
     if (!it) return;
     onClose(false);
     nav(it.to);
   };
+
+  const onDialogKey = (e: React.KeyboardEvent<HTMLDivElement>): void => {
+    if (e.nativeEvent.isComposing || composing.current || e.keyCode === 229) return;
+    if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && /^[1-9]$/u.test(e.key)) {
+      e.preventDefault();
+      e.stopPropagation();
+      const target: QuickItem | undefined = items[Number(e.key) - 1];
+      if (target && target.kind !== 'all') go(target);
+    }
+  };
+
   const onKey = (e: React.KeyboardEvent<HTMLInputElement>): void => {
     if (e.nativeEvent.isComposing || composing.current || e.keyCode === 229) return;
+    if (e.key === 'Backspace' && !q && scope !== 'all') {
+      e.preventDefault();
+      setScope('all');
+      return;
+    }
+    if (e.key === 'Tab' && parsed.prefix !== null) {
+      const cand: ScopeChipOption | undefined = scopeOptions.find((o: ScopeChipOption) => o.scope !== 'all');
+      if (cand) {
+        e.preventDefault();
+        pickScope(cand.scope);
+        return;
+      }
+    }
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
       e.preventDefault();
       setActive(moveIndex(pick, e.key === 'ArrowDown' ? 1 : -1, items.length));
@@ -102,41 +200,97 @@ const Panel: React.FC<{ onClose: (restore?: boolean) => void }> = ({ onClose }) 
     }
     if (e.key !== 'Enter') return;
     e.preventDefault();
-    if ((e.metaKey || e.ctrlKey) && q.trim()) {
+    if (parsed.prefix !== null) {
+      const cand: ScopeChipOption | undefined = scopeOptions.find((o: ScopeChipOption) => o.scope !== 'all');
+      if (cand) pickScope(cand.scope);
+      return;
+    }
+    if ((e.metaKey || e.ctrlKey) && effectiveQ) {
       onClose(false);
-      nav(`/search?q=${encodeURIComponent(q.trim())}`);
+      nav(`/search?q=${encodeURIComponent(effectiveQ)}`);
       return;
     }
     go(items[pick]);
   };
-  const waiting: boolean = !!q.trim() && (asked !== q.trim() || (isFetching && !server));
+  const waiting: boolean = !!effectiveQ && (asked !== effectiveQ || (isFetching && !server));
   let i = -1;
   return (
     <div className="qs-scrim" role="presentation" onMouseDown={(e: React.MouseEvent) => { if (e.target === e.currentTarget) onClose(); }}>
-      <div className="qs" role="dialog" aria-modal="true" aria-label="快速切换" data-testid="quick-switch">
+      <div className="qs" role="dialog" aria-modal="true" aria-label="快速切换" data-testid="quick-switch" onKeyDown={onDialogKey}>
         <label className="qs-in">
           <Search aria-hidden="true" />
+          {activeScopeOpt ? (
+            <span className="qs-chip" data-testid="qs-scope-chip">
+              {activeScopeOpt.avatar ? <RoleAvatar name={activeScopeOpt.avatar} size={14} /> : null}
+              <span className="qs-chip-t">{activeScopeOpt.label}</span>
+              <button
+                type="button"
+                className="qs-chip-x"
+                aria-label="清除负责人范围"
+                onClick={(e: React.MouseEvent) => {
+                  e.preventDefault();
+                  setScope('all');
+                  input.current?.focus();
+                }}
+              >
+                <X aria-hidden="true" />
+              </button>
+            </span>
+          ) : null}
           <input
             ref={input}
             autoFocus
             value={q}
-            placeholder="搜话题、专项、T 号或对话里的话"
+            placeholder={activeScopeOpt ? `在「${activeScopeOpt.label}」下搜话题、T 号或正文…` : '搜话题、专项、T 号或输入 @负责人'}
             aria-label="快速切换"
             role="combobox"
             aria-expanded="true"
             aria-controls="qs-list"
             aria-activedescendant={items.length ? `qs-${pick}` : undefined}
             onCompositionStart={() => { composing.current = true; }}
-            onCompositionEnd={() => { composing.current = false; }}
-            onChange={(e: React.ChangeEvent<HTMLInputElement>) => setQ(e.target.value)}
+            onCompositionEnd={(e: React.CompositionEvent<HTMLInputElement>) => {
+              composing.current = false;
+              handleInputChange(e.currentTarget.value);
+            }}
+            onChange={(e: React.ChangeEvent<HTMLInputElement>) => handleInputChange(e.target.value)}
             onKeyDown={onKey}
           />
           <kbd>Esc</kbd>
         </label>
+        {hasButler || projects.length > 0 ? (
+          <div className="qs-scopes" role="group" aria-label="负责人范围筛选" data-testid="qs-scopes">
+            <div className="qs-scopes-list">
+              {scopeOptions.length > 0 ? scopeOptions.map((opt: ScopeChipOption) => {
+                const on: boolean = scope === opt.scope;
+                return (
+                  <button
+                    key={opt.scope}
+                    type="button"
+                    className={`qs-scope-btn${on ? ' on' : ''}`}
+                    aria-pressed={on}
+                    data-testid={`qs-scope-${opt.scope === 'all' ? 'all' : opt.scope === 'butler' ? 'butler' : 'project'}`}
+                    onClick={() => pickScope(opt.scope)}
+                  >
+                    {opt.avatar ? <RoleAvatar name={opt.avatar} size={14} /> : null}
+                    <span>{opt.label}</span>
+                  </button>
+                );
+              }) : (
+                <span className="qs-scopes-none" data-testid="qs-scope-nomatch">没有匹配的负责人 “@{parsed.prefix}”</span>
+              )}
+            </div>
+            <span className="qs-scopes-tip">输入 @ 切换范围</span>
+          </div>
+        ) : null}
         <div className="qs-list" id="qs-list" role="listbox" ref={list} aria-label="结果">
           {sections.map((s: QuickSection) => (
             <div key={s.key} className="qs-sec" role="group" aria-label={s.label || '全部结果'}>
-              {s.label ? <div className="qs-h">{s.label}</div> : null}
+              {s.label ? (
+                <div className="qs-h">
+                  <span>{s.label}</span>
+                  {s.hint ? <span className="qs-h-hint">{s.hint}</span> : null}
+                </div>
+              ) : null}
               {s.items.map((it: QuickItem) => {
                 i += 1;
                 const n: number = i;
@@ -163,6 +317,7 @@ const Panel: React.FC<{ onClose: (restore?: boolean) => void }> = ({ onClose }) 
                       {it.tone ? <Dot tone={it.tone} /> : null}
                       {it.meta}
                       {it.fetch ? <span className="qs-fetch">取回</span> : null}
+                      {n < 9 && it.kind !== 'all' ? <kbd className="qs-num">{mac ? `⌘${n + 1}` : `Ctrl+${n + 1}`}</kbd> : null}
                     </span>
                     {n === pick ? <ArrowRight className="qs-go" aria-hidden="true" /> : null}
                   </div>
@@ -170,14 +325,14 @@ const Panel: React.FC<{ onClose: (restore?: boolean) => void }> = ({ onClose }) 
               })}
             </div>
           ))}
-          {q.trim() && !items.some((x: QuickItem) => x.kind !== 'all') && !waiting ? <p className="qs-empty">没有找到。试试别的词，或按 {mac ? '⌘回车' : 'Ctrl+回车'} 去搜索页。</p> : null}
+          {effectiveQ && !items.some((x: QuickItem) => x.kind !== 'all') && !waiting ? <p className="qs-empty">没有找到。试试别的词，或按 {mac ? '⌘回车' : 'Ctrl+回车'} 去搜索页。</p> : null}
         </div>
         <div className="qs-foot">
           <span><kbd>↑</kbd><kbd>↓</kbd> 选择</span>
           <span><kbd>回车</kbd> 打开</span>
+          <span><kbd>{mac ? '⌘' : 'Ctrl'}</kbd><kbd>1–9</kbd> 直达</span>
           <span><kbd>{mac ? '⌘' : 'Ctrl'}</kbd><kbd>回车</kbd> 全部结果</span>
-          <span><kbd>{mac ? '⌥' : 'Alt'}</kbd><kbd>1–9</kbd> 切标签</span>
-          <span className="qs-state" aria-live="polite">{waiting ? <><Clock aria-hidden="true" />在搜对话正文…</> : server?.more ? '对话只列了最近的会话' : ''}</span>
+          <span className="qs-state" aria-live="polite">{waiting ? <><Clock aria-hidden="true" />在搜对话与归档…</> : server?.more ? '对话只列了最近的会话' : ''}</span>
         </div>
       </div>
     </div>
@@ -194,7 +349,7 @@ export const QuickSwitch: React.FC = () => {
       if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'k') {
         e.preventDefault();
         if (!opened) back.current = document.activeElement as HTMLElement | null;
-        setOpened(!opened);
+        setOpened(!opened, 'all');
       }
     };
     window.addEventListener('keydown', on);
@@ -216,5 +371,5 @@ export const QuickSwitch: React.FC = () => {
     restore.current = again;
     setOpened(false);
   };
-  return createPortal(<Panel onClose={close} />, portalRoot());
+  return createPortal(<Panel startScope={initialScope} onClose={close} />, portalRoot());
 };

@@ -1111,7 +1111,7 @@ class PhoneNavTest(unittest.TestCase):
         page = self.read("TopicsPage.tsx")
         self.assertIn('<Head title="话题"', page)
         self.assertIn('className="tl-search"', page)
-        self.assertIn("activeFilters.map(", page)
+        self.assertIn("FILTERS.map(", page)
         self.assertIn("{ key: 'act', label: '要你处理' }", self.read("topicsList.ts"))
 
     def test_new_topics_start_on_clean_draft_page(self):
@@ -1485,20 +1485,27 @@ class WebColourRulesTest(unittest.TestCase):
 
 
 class ButlerQuickLaunchTest(unittest.TestCase):
-    """U46: pinned 管家 node atop 专项 tree with overflow cap and /topics?scope=butler escape hatch, clean /new draft page
-    supporting project_key, Butler header 全部 / 只看管家 toggle without composer mode switcher, and mobile parity."""
+    """U46: pinned 管家 node atop 专项 tree sharing one unified grouping rule across Butler/Projects/Chats (all live topics
+    shown without hard cap, 3 recent read-completed topics visually receded, never-fold-1 rule, inline +25 unlimited expansion,
+    no /topics?scope=butler escape-hatch page), slim 全部 / 只看活跃 toggle, single-icon lead scope filter, collapse-all button,
+    ⌘K scoped search with @lead & ⌘1-9 direct jump, clean /new draft page, Butler header 全部 / 只看管家 toggle, and mobile parity."""
 
     WEB_CV = REPO / "web" / "client" / "src" / "cv"
 
     def read(self, name):
         return (self.WEB_CV / name).read_text(encoding="utf-8")
 
-    def test_scheme_a_wiring_and_overflow_guards(self):
+    def test_unified_sidebar_grouping_and_quick_launch(self):
         side = self.read("Sidebar.tsx")
         self.assertIn('data-testid="side-butler-group"', side)
         self.assertIn('data-testid="side-butler-new-btn"', side)
-        self.assertIn('data-testid="side-butler-all-link"', side)
         self.assertIn('data-testid="side-project-new-btn"', side)
+        self.assertIn('data-testid="side-group-more"', side)
+        self.assertIn('data-testid="side-scope-btn"', side)
+        self.assertIn('data-testid="side-collapse-all-btn"', side)
+        self.assertIn('data-testid="side-filter-active"', side)
+        self.assertNotIn('side-butler-all-link', side)
+        self.assertNotIn('/topics?scope=butler', side)
         tree = side[side.index("<SideDragCtx.Provider"):]
         self.assertLess(tree.index("<ButlerGroup"), tree.index("{live.map("))
         butler = self.read("ButlerPage.tsx")
@@ -1511,12 +1518,17 @@ class ButlerQuickLaunchTest(unittest.TestCase):
         projects = self.read("ProjectsPage.tsx")
         self.assertIn('data-testid="projects-butler-card"', projects)
         self.assertIn('data-testid="projects-card-new-btn"', projects)
+        self.assertIn('data-testid="projects-active-toggle"', projects)
+        self.assertNotIn('scope=butler', projects)
         tab_bar = self.read("TabBar.tsx")
         self.assertIn("<span>管家</span>", tab_bar)
-        butler_side = self.read("butlerSide.ts")
-        self.assertIn("export const BUTLER_DEFAULT = 6;", butler_side)
-        self.assertIn("export const BUTLER_HOT_CAP = 8;", butler_side)
-        self.assertIn("export const BUTLER_MAX_INLINE = 20;", butler_side)
+        group_topics = self.read("sideGroupTopics.ts")
+        self.assertIn("export const GROUP_CALM_DEFAULT = 3;", group_topics)
+        self.assertIn("export const GROUP_EXPAND_STEP = 25;", group_topics)
+        self.assertFalse((self.WEB_CV / "butlerSide.ts").exists())
+        qs = self.read("QuickSwitch.tsx")
+        self.assertIn('data-testid="qs-scopes"', qs)
+        self.assertIn('data-testid="qs-scope-chip"', qs)
 
 
 RULES = {"U1": "BandTest", "U2": "HeaderTest", "U3": "SpeakerRowTest", "U4": "QuestionButtonsTest", "U5": "ModelChoiceTest",

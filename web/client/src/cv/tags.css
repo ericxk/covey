@@ -12,7 +12,7 @@
   .st-tag, .st-cnt, .st-when, .lx-tag, .rm-tno, .mm2-tag, .fm-pill, .ws-rr-cnt,
   .g-tag, .a-tby, .ss-g, .a-drop-pill,
   .sr-tag, .sr-fetch, .wk-tag, .qs-fetch,
-  .ps-fail-tag, .ps-slow-tag, .wt-sbadge, .wt-kbd-hint, .a-loose-pill
+  .ps-fail-tag, .ps-slow-tag, .wt-sbadge, .wt-kbd-hint, .a-loose-pill, .side-scope-cnt, .a-sec-cnt
 ){white-space:nowrap;flex-shrink:0}
 
 /* 问题卡的选项：序号一列、文字一列、徽标一列。徽标在自己的列里，有没有它，序号和文字的左边都不动 */

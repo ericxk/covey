@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { archivePath, convPath, flatItems, matchPages, matchProjects, matchTopics, moveIndex, quickSections } from '../client/src/cv/quickSwitch.ts';
+import { archivePath, convPath, flatItems, matchPages, matchProjects, matchTopics, moveIndex, parseAtScope, quickSections } from '../client/src/cv/quickSwitch.ts';
 import { searchTerms } from '../shared/search.ts';
 
 const CV = join(dirname(fileURLToPath(import.meta.url)), '..', 'client', 'src', 'cv');
@@ -95,7 +95,44 @@ test('上下键绕回', () => {
   assert.equal(moveIndex(2, 1, 0), 0);
 });
 
-test('接法：外壳挂快切，侧栏不再抢 ⌘K、角标点了打开快切；搜索页走按会话聚合；负责人调度是折叠的一行；老话题先取回', () => {
+test('作用域与 @负责人 语法：限定管家或指定专项时同步过滤本地话题、服务端正文与 30 天归档', () => {
+  assert.deepEqual(parseAtScope('@管家 发布', PROJECTS, true), { scope: 'butler', rest: '发布', prefix: null });
+  assert.deepEqual(parseAtScope('@产品 弹窗', PROJECTS, true), { scope: 'p1', rest: '弹窗', prefix: null });
+  assert.deepEqual(parseAtScope('@管', PROJECTS, true), { scope: null, rest: '', prefix: '管' });
+  assert.deepEqual(parseAtScope('@不存在 词', PROJECTS, true), { scope: null, rest: '@不存在 词', prefix: null });
+
+  const server = {
+    terms: ['发布'],
+    groups: [
+      { topic_key: 'x1', number: 88, title: '管家正文命中', kind: 'topic', project_key: null, fields: [], count: 1, hits: [{ seq: 2, role: 'agent', by: null, snippet: '管家发布', at: 1 }], at: 1 },
+      { topic_key: 'g_chat', number: 89, title: '群聊正文命中', kind: 'topic', project_key: null, fields: [], count: 1, hits: [{ seq: 3, role: 'agent', by: null, snippet: '群聊发布', at: 1 }], at: 1 },
+      { topic_key: 'lead', number: null, title: '负责人', kind: 'lead', project_key: 'p1', fields: [], count: 1, hits: [{ seq: 9, role: 'agent', by: null, snippet: '专项发布', at: 2 }], at: 2 },
+    ],
+    projects: [],
+    archived: [
+      { key: 'old_b', number: 178, title: '管家老发布', project: '', essence: '', at: 960 * 86400 },
+      { key: 'old_p', number: 179, title: '专项老发布', project: '产品打磨 Covey', essence: '', at: 950 * 86400 },
+    ],
+    more: false,
+  };
+  const chatTopic = topic('g_chat', 89, '群聊里的话题', { chat: { key: 'c_1', space: 'team', name: '测试群' } });
+
+  // 通过 @管家 前缀限定只看管家散话题、管家正文（排除群聊正文）和无专项归档
+  const butlerRes = quickSections({ ...base, topics: [...TOPICS, chatTopic], q: '@管家 发布', server });
+  assert.deepEqual(butlerRes.map((x) => x.key), ['topics', 'turns', 'archive', 'all']);
+  assert.deepEqual(butlerRes[0].items.map((i) => i.id), ['t:d', 't:a']);
+  assert.deepEqual(butlerRes[1].items.map((i) => i.id), ['g:x1']);
+  assert.deepEqual(butlerRes[2].items.map((i) => i.id), ['a:old_b']);
+  assert.equal(butlerRes.at(-1).items[0].to, '/search?q=%E5%8F%91%E5%B8%83');
+
+  // 通过显式 scope='p1' 限定只看专项 p1 下的话题、负责人正文与专项归档
+  const projRes = quickSections({ ...base, q: '发布', scope: 'p1', server });
+  assert.deepEqual(projRes.map((x) => x.key), ['turns', 'archive', 'all']);
+  assert.deepEqual(projRes[0].items.map((i) => i.id), ['g:lead']);
+  assert.deepEqual(projRes[1].items.map((i) => i.id), ['a:old_p']);
+});
+
+test('接法：外壳挂快切，侧栏不再抢 ⌘K、角标点了打开快切；支持作用域胶囊与 ⌘1–9 直达；搜索页走按会话聚合；负责人调度是折叠的一行；老话题先取回', () => {
   assert.match(src('Shell.tsx'), /<QuickSwitch \/>/);
   const side = src('Sidebar.tsx');
   assert.doesNotMatch(side, /e\.key\.toLowerCase\(\) === 'k'/);
@@ -104,6 +141,8 @@ test('接法：外壳挂快切，侧栏不再抢 ⌘K、角标点了打开快切
   assert.match(qs, /e\.key\.toLowerCase\(\) === 'k'/);
   assert.match(qs, /e\.nativeEvent\.isComposing/);
   assert.match(qs, /role="listbox"/);
+  assert.match(qs, /data-testid="qs-scopes"/);
+  assert.match(qs, /\/\^\[1-9\]\$\/u\.test\(e\.key\)/);
   assert.match(src('Search.tsx'), /useSearchResult\(term\)/);
   assert.match(src('Conversation.tsx'), /g\.agent\.wake\) \{\n\s+return <React\.Fragment key=\{g\.agent\.key\}>\{daySep\}<WakeLine/);
   assert.match(src('WakeLine.tsx'), /aria-expanded=\{open\}/);

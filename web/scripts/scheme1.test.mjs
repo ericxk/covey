@@ -542,11 +542,12 @@ test('顶部标签栏 Option/Alt +1..+9 角标、拖拽防误切、?fetch=1 豁�
   const devHits = PD.searchDevices({ rows: [{ alias: 'office-mac', title: '办公 Mac', note: '跑浏览器验收', local: false, access: 'write' }] }, 'mac 验收');
   assert.equal(devHits.length, 1);
 
-  // 6. WakeLine 去内部词、Workspace 深链含 advOpen、侧栏统一「停住了」与零位移放置区
+  // 6. WakeLine 去内部词、Workspace 深链含 advOpen、侧栏精简「只看活跃」与零位移放置区
   assert.doesNotMatch(readCv('WakeLine.tsx'), /Bridge/u);
   assert.match(readCv('WakeLine.tsx'), /hl = false/u);
   assert.match(readCv('Workspace.tsx'), /\[target, ready, advOpen,/u);
-  assert.match(readCv('Sidebar.tsx'), /<span>停住了<\/span>/u);
+  assert.match(readCv('Sidebar.tsx'), /<span>只看活跃<\/span>/u);
+  assert.doesNotMatch(readCv('Sidebar.tsx'), /<span>失败<\/span>/u);
   assert.match(readCv('Sidebar.tsx'), /a-pin-drop-float/u);
   assert.match(readCv('Sidebar.tsx'), /a-loose-pill/u);
 
@@ -962,51 +963,80 @@ test('侧栏四档话题排序（状态优先 / 最近活动 / 编号倒序 / �
   assert.match(css, /\.cv \.side-sort-pop\b/u);
 });
 
-test('方案 A 置顶管家海量散话题治理、管家工作标签与快捷开新话题接线（U46）', async () => {
-  const B = await import('../client/src/cv/butlerSide.ts');
-  const mk = (i) => ({ key: `loose_${i}`, kind: 'topic', number: 1000 - i, title: `散话题 ${i}`, updated_at: 10000 - i, state: '空闲', unseen: false, project_key: null });
+test('管家与全部分组统一减法规则（活的全露、最近 3 条微退让、绝不折 1 条、+25 无上限展开、范围筛选与移动端同口径，U46）', async () => {
+  const G = await import('../client/src/cv/sideGroupTopics.ts');
+  const mk = (i, extra = {}) => ({
+    key: `loose_${i}`, kind: 'topic', number: 1000 - i, title: `散话题 ${i}`,
+    updated_at: 10000 - i, state: '做完', tone: 'done', unseen: false, project_key: null, ...extra,
+  });
 
-  // 1. 456 个散话题、0 个要紧：默认最多展示 6 条，确保下方 5 个活跃专项首屏可见
-  const many = Array.from({ length: 456 }, (_, i) => mk(i));
-  const calm = B.selectButlerTopics({ numbered: many, hotKeys: new Set(), activeKey: '', expanded: 0 });
-  assert.equal(calm.shown.length, B.BUTLER_DEFAULT);
-  assert.equal(calm.hiddenTotal, 450);
-  assert.equal(calm.hiddenHot, 0);
-  assert.equal(calm.canExpandMore, true);
-  assert.equal(calm.nextExpand, 16);
+  // 1. 605 个散话题（2 活 + 603 已完结）：默认露 5 条（2 活 + 3 近期已完结），其余 600 条收进单行「更早的 600 个」
+  const many = Array.from({ length: 605 }, (_, i) => mk(i, i < 2 ? { state: '在做', tone: 'running' } : {}));
+  const hot2 = new Set(['loose_0', 'loose_1']);
+  const overview = G.selectGroupTopics({ ordered: many, hotKeys: hot2, activeKey: '', extraShown: 0 });
+  assert.equal(overview.shown.length, 2 + G.GROUP_CALM_DEFAULT);
+  assert.equal(overview.hiddenCount, 600);
+  assert.equal(overview.isExpanded, false);
+  assert.equal(overview.nextStepCount, G.GROUP_EXPAND_STEP);
+  assert.equal(overview.nextExtra, G.GROUP_EXPAND_STEP);
 
-  // 2. 19 个要紧散话题：首屏硬上限 8 条，显式报告其余 11 个要紧话题，不顶穿专项列表
+  // 2. 19 个活话题：活话题始终全露绝不截断（无 8 条硬上限）+ 最近 3 条已完结
   const hot19 = new Set(many.slice(0, 19).map((t) => t.key));
-  const busy = B.selectButlerTopics({ numbered: many, hotKeys: hot19, activeKey: '', expanded: 0 });
-  assert.equal(busy.shown.length, B.BUTLER_HOT_CAP);
-  assert.equal(busy.hiddenHot, 11);
-  assert.equal(busy.hiddenTotal, 448);
+  const busy = G.selectGroupTopics({ ordered: many, hotKeys: hot19, activeKey: '', extraShown: 0 });
+  assert.equal(busy.shown.length, 19 + G.GROUP_CALM_DEFAULT);
+  assert.equal(busy.hiddenCount, 605 - 22);
 
-  // 3. 当前打开的散话题在 6 条之外：额外保底展示，不挤占前 6 个默认名额
-  const active = B.selectButlerTopics({ numbered: many, hotKeys: new Set(), activeKey: 'loose_200', expanded: 0 });
-  assert.equal(active.shown.length, B.BUTLER_DEFAULT + 1);
+  // 3. 当前打开的旧话题保底外露，不挤占前 3 条近期已完结名额
+  const active = G.selectGroupTopics({ ordered: many, hotKeys: hot2, activeKey: 'loose_200', extraShown: 0 });
+  assert.equal(active.shown.length, 2 + G.GROUP_CALM_DEFAULT + 1);
   assert.equal(active.shown.at(-1).key, 'loose_200');
-  assert.equal(active.hiddenTotal, 449);
+  assert.equal(active.hiddenCount, 599);
 
-  // 4. 有界就地展开：上限 20 条，到顶后不再内联扩展，引导跳 /topics?scope=butler
-  const exp1 = B.selectButlerTopics({ numbered: many, hotKeys: new Set(), activeKey: '', expanded: 16 });
-  assert.equal(exp1.shown.length, 16);
-  assert.equal(exp1.canExpandMore, true);
-  assert.equal(exp1.nextExpand, 20);
+  // 4. 绝不折 1 条（Orca 规则）：总共 4 条已完结直接全露，不出现「更早的 1 个」；29 条已完结首展 26 条一步展全
+  const calm4 = Array.from({ length: 4 }, (_, i) => mk(i));
+  const noFold1 = G.selectGroupTopics({ ordered: calm4, hotKeys: new Set(), activeKey: '', extraShown: 0 });
+  assert.equal(noFold1.shown.length, 4);
+  assert.equal(noFold1.hiddenCount, 0);
+  const calm29 = Array.from({ length: 29 }, (_, i) => mk(i));
+  const nearStep = G.selectGroupTopics({ ordered: calm29, hotKeys: new Set(), activeKey: '', extraShown: 0 });
+  assert.equal(nearStep.hiddenCount, 26);
+  assert.equal(nearStep.nextStepCount, 26);
+  const afterNear = G.selectGroupTopics({ ordered: calm29, hotKeys: new Set(), activeKey: '', extraShown: nearStep.nextExtra });
+  assert.equal(afterNear.shown.length, 29);
+  assert.equal(afterNear.hiddenCount, 0);
+
+  // 5. 原地 +25 无上限展开（无 20 条上限）：25 -> 50 -> 75 连续步进并产出展开分割线 key
+  const exp1 = G.selectGroupTopics({ ordered: many, hotKeys: hot2, activeKey: '', extraShown: 25 });
+  assert.equal(exp1.shown.length, 2 + G.GROUP_CALM_DEFAULT + 25);
+  assert.equal(exp1.expandedCount, 25);
+  assert.equal(exp1.expandedDividerKey, 'loose_5');
+  assert.equal(exp1.hiddenCount, 575);
   assert.equal(exp1.isExpanded, true);
-  const expMax = B.selectButlerTopics({ numbered: many, hotKeys: new Set(), activeKey: '', expanded: 20 });
-  assert.equal(expMax.shown.length, B.BUTLER_MAX_INLINE);
-  assert.equal(expMax.canExpandMore, false);
+  const exp2 = G.selectGroupTopics({ ordered: many, hotKeys: hot2, activeKey: '', extraShown: exp1.nextExtra });
+  assert.equal(exp2.shown.length, 2 + G.GROUP_CALM_DEFAULT + 50);
+  assert.equal(exp2.expandedCount, 50);
+  assert.equal(exp2.hiddenCount, 550);
 
-  // 5. sortLooseHot：等你 > 停住了 > 在做，同档按 T 号倒序
-  const hotSorted = B.sortLooseHot(
-    [mk(1), mk(2), mk(3), mk(4)],
+  // 5b. 保底 activeKey 恰在第 4 条（calmList[3]）时，展开分割线跳过已露出的 activeKey 且 expandedCount 只计新增条数
+  const calm7 = Array.from({ length: 7 }, (_, i) => mk(i));
+  const atFourth = G.selectGroupTopics({ ordered: calm7, hotKeys: new Set(), activeKey: 'loose_3', extraShown: 25 });
+  assert.equal(atFourth.expandedCount, 3);
+  assert.equal(atFourth.expandedDividerKey, 'loose_4');
+
+  // 6. 「只看活跃」模式：隐藏已完结话题并汇报 hiddenCalmCount，当前打开的已完结话题仍保底可见
+  const actOnly = G.selectGroupTopics({ ordered: many, hotKeys: hot2, activeKey: 'loose_200', activeOnly: true });
+  assert.deepEqual(actOnly.shown.map((t) => t.key), ['loose_0', 'loose_1', 'loose_200']);
+  assert.equal(actOnly.hiddenCalmCount, 602);
+
+  // 7. sortHotTopics：等你 > 停住了 > 在做 > 有结果未读，同档按 T 号倒序
+  const hotSorted = G.sortHotTopics(
+    [mk(1, { tone: 'running', state: '在做' }), mk(2, { tone: 'stopped', state: '失败' }), mk(3, { tone: 'waiting', state: '等你' }), mk(4, { tone: 'result', unseen: true })],
     new Set(['loose_3']),
     new Set(['loose_2']),
   );
   assert.deepEqual(hotSorted.map((t) => t.key), ['loose_3', 'loose_2', 'loose_1', 'loose_4']);
 
-  // 6. 顶栏工作标签支持管家，动态保活池排除 butler 避免和 KEEP_DESKTOP 重挂
+  // 8. 顶栏工作标签支持管家，动态保活池排除 butler 避免和 KEEP_DESKTOP 重挂
   assert.deepEqual(WT.parseWorkRoute('/butler'), { type: 'butler', key: 'butler' });
   assert.equal(WT.tabPath({ type: 'butler', key: 'butler' }), '/butler');
   assert.deepEqual(WT.parseStoredTabs('[{"type":"butler","key":"butler"},{"type":"topic","key":"t1"}]'), [
@@ -1018,15 +1048,26 @@ test('方案 A 置顶管家海量散话题治理、管家工作标签与快捷�
   const shell = readCv('Shell.tsx');
   assert.match(shell, /parsed && parsed\.type !== 'butler' \? tabId\(parsed\) : null/u);
 
-  // 7. 关键界面接线
+  // 9. 关键界面接线：统一分组、去除 /topics?scope=butler 跳转、保留管家页头与新话题草稿、补齐范围筛选与一键折叠
+  const side = readCv('Sidebar.tsx');
+  assert.doesNotMatch(side, /side-butler-all-link|scope=butler|butlerSide/u);
+  assert.match(side, /data-testid="side-scope-btn"/u);
+  assert.match(side, /data-testid="side-collapse-all-btn"/u);
+  assert.match(side, /data-testid="side-filter-active"/u);
+  assert.match(side, /data-testid="side-group-more"/u);
+  assert.match(side, /data-testid="side-group-hide-calm"/u);
+  assert.match(readCv('WorkTabBar.tsx'), /isQuickSwitchOpen\(\)/u);
   assert.match(readCv('ButlerPage.tsx'), /data-testid="butler-scope-toggle"/u);
   assert.doesNotMatch(readCv('ButlerPage.tsx'), /launch=\{/u);
   assert.match(readCv('NewTopic.tsx'), /data-testid="new-topic-target"/u);
   assert.doesNotMatch(readCv('NewTopic.tsx'), /<Navigate to="\/butler"/u);
-  assert.match(readCv('ProjectsPage.tsx'), /data-testid="projects-butler-card"/u);
-  assert.match(readCv('ProjectsPage.tsx'), /data-testid="projects-card-new-btn"/u);
+  const projPage = readCv('ProjectsPage.tsx');
+  assert.match(projPage, /data-testid="projects-butler-card"/u);
+  assert.match(projPage, /data-testid="projects-card-new-btn"/u);
+  assert.match(projPage, /data-testid="projects-active-toggle"/u);
+  assert.doesNotMatch(projPage, /scope=butler/u);
   assert.match(readCv('ProjectPage.tsx'), /data-testid="project-new-topic-btn"/u);
-  assert.match(readCv('TopicsPage.tsx'), /scope === 'butler'/u);
+  assert.match(readCv('TopicsPage.tsx'), /scope === 'butler'\) return <Navigate to="\/butler" replace \/>/u);
 });
 
 test('侧栏静默/已取消子话题（.dim）初次加载即保留话题身份色（--tc），深浅主题均不洗成中性灰且满足对比度', async () => {
