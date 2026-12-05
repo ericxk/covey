@@ -413,6 +413,7 @@ def project_topic_start(env, request):
     if topic:
         projects.add_member(env.state_dir, pid, topic)  # Again for a request that ran before: once only.
         answer = {**answer, "text": answer["text"] + hang(env, pid, topic, request, place)
+                  + handoff_echo(answer, request)
                   + used_note(env, pid, record, row, topic, request)}
         acted(env, pid, request, "start")
         lead_thread.handed(env, pid, request, topic, "start")
@@ -464,6 +465,7 @@ def project_topic_send(env, request):
     answer = butler_topics.topic_send(env, dataclasses.replace(request, args=args))
     if answer.get("ok"):
         answer = {**answer, "text": answer["text"] + hang(env, pid, topic, request, place)
+                  + handoff_echo(answer, request)
                   + used_note(env, pid, record, row, topic, request)
                   + (OWNER_LET_GO if stopped is not None else "")}
         acted(env, pid, request, "send")
@@ -513,6 +515,26 @@ def owner_held(env, request, record, topic, chat) -> tuple:
         return "", stopped
     label = topic_label(state, topic) or topic[:8]
     return OWNER_STOPPED.format(label=label, job=stopped.get("job_id") or "?"), stopped
+
+
+def handoff_echo(answer, request) -> str:
+    """Explicitly report carried owner words length and attachments in the dispatch receipt so omissions are visible."""
+    data = answer["data"] if isinstance(answer, dict) and isinstance(answer.get("data"), dict) else None
+    meta = data.get("handed") if data is not None else None
+    if not isinstance(meta, dict):
+        return ""
+    words_chars = int(meta["words_chars"] or 0) if "words_chars" in meta else 0
+    raw_atts = meta["attachments"] if "attachments" in meta else ()
+    attachments = [str(name) for name in raw_atts or () if name]
+    parts = []
+    if words_chars > 0:
+        parts.append(f"用户原话 {words_chars} 字")
+    if attachments:
+        parts.append(f"附件 {len(attachments)} 个（{'、'.join(attachments[:5])}"
+                     + (f" 等共 {len(attachments)} 个" if len(attachments) > 5 else "") + "）")
+    elif request.args.get("attachments") in ("none", [], ["none"]):
+        parts.append("已按要求跳过附件")
+    return f" 已透传：{'，'.join(parts)}。" if parts else ""
 
 
 def spent_quota(env, topic, data) -> str:

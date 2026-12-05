@@ -247,9 +247,19 @@ def handed(env, request, ctx):
             return butler_handoff.Asked(lead=lead[1] or "专项", grant=grant, **said), []
         pick = "all" if chosen is None else chosen
         turn = butler_handoff.asked(env.state_dir, request.job_key)
-        attachments, roots = turn.attachments, turn.roots
-        if not attachments:
-            attachments, roots = lead_saved_attachments(env.state_dir, lead[0], request.job_key)
+        saved_att, saved_roots = lead_saved_attachments(env.state_dir, lead[0], request.job_key)
+        if turn.attachments and saved_att and chosen is None:
+            merged_att, seen_paths = list(turn.attachments), {item.path for item in turn.attachments}
+            for item in saved_att:
+                if item.path not in seen_paths:
+                    merged_att.append(item)
+                    seen_paths.add(item.path)
+            attachments = tuple(merged_att)
+            roots = tuple(dict.fromkeys((*turn.roots, *saved_roots)))
+        elif turn.attachments:
+            attachments, roots = turn.attachments, turn.roots
+        else:
+            attachments, roots = saved_att, saved_roots
         owner = butler_handoff.Asked(attachments=attachments, roots=roots, lead=lead[1] or "专项", grant=grant, **said)
         items = butler_handoff.picked(owner.attachments, pick)
         return owner, butler_handoff.carry(items, owner.roots) if items else []
@@ -259,9 +269,15 @@ def handed(env, request, ctx):
     return owner, butler_handoff.carry(items, owner.roots) if items else []
 
 
+def handed_summary(owner, items) -> dict:
+    """Compact factual summary of what ``handed`` actually passed to a child topic."""
+    words_text = owner.model_words or owner.words
+    names = [item.name or Path(item.path).name for item in items or ()]
+    return {"words_chars": len(words_text), "attachments": names}
+
+
 def lead_saved_attachments(state_dir, project_id, job_key) -> tuple[tuple, tuple]:
-    """Attachments carried into the project's latest owner hand-on or kickoff, for wake-up dispatches when the wake-up
-    turn itself received no new files; ((), ()) when none."""
+    """Attachments carried into the project's relayed messages or kickoff, deduplicated by path."""
     from covey.core.attachments import attachments_from_dicts
 
     state = Path(state_dir)
@@ -269,15 +285,18 @@ def lead_saved_attachments(state_dir, project_id, job_key) -> tuple[tuple, tuple
         record = projects.read_record(state, project_id) if project_id else {}
     except (KeyError, OSError, ValueError):
         return (), ()
-    saved = []
+    saved, seen = [], set()
     for row in reversed(record.get("relayed") or ()):
         if isinstance(row, dict) and row.get("attachments"):
-            saved = attachments_from_dicts(row["attachments"])
-            if saved:
-                break
-    if not saved:
-        origin = record.get("origin") if isinstance(record.get("origin"), dict) else {}
-        saved = attachments_from_dicts(origin.get("attachments"))
+            for item in attachments_from_dicts(row["attachments"]):
+                if item.path and item.path not in seen:
+                    saved.append(item)
+                    seen.add(item.path)
+    origin = record.get("origin") if isinstance(record.get("origin"), dict) else {}
+    for item in attachments_from_dicts(origin.get("attachments")):
+        if item.path and item.path not in seen:
+            saved.append(item)
+            seen.add(item.path)
     if not saved:
         return (), ()
     chat = str(record.get("chat_id") or "")
@@ -291,19 +310,49 @@ def lead_saved_attachments(state_dir, project_id, job_key) -> tuple[tuple, tuple
 
 
 def _merge_asked(*parts: butler_handoff.Asked) -> butler_handoff.Asked:
-    said, full = [], []
+    said, full, seen = [], [], set()
     for part in parts:
         if not part.said:
             continue
         part_full = part.full if len(part.full) == len(part.said) else tuple(w for w, _ in part.said)
-        said.extend(part.said)
-        full.extend(part_full)
+        for pair, whole in zip(part.said, part_full):
+            sig = (pair[0].strip(), str(whole or "").strip())
+            if sig in seen or not (sig[0] or sig[1]):
+                continue
+            seen.add(sig)
+            said.append(pair)
+            full.append(whole)
     return butler_handoff.Asked(said=tuple(said), full=tuple(full)) if said else butler_handoff.Asked()
 
 
+def _origin_asked(state: Path, record: dict) -> butler_handoff.Asked:
+    raw_origin = record.get("origin")
+    origin = {"job_key": "", "message": None, "request_file": "", "text": "",
+              **(raw_origin if isinstance(raw_origin, dict) else {})}
+    origin_key = str(origin["job_key"] or "")
+    if origin_key:
+        owner = butler_handoff.asked(state, origin_key)
+        number = butler_handoff.message_number(origin["message"])
+        heard = _spoken(owner.only(number) if number is not None else owner)
+        if heard.said:
+            return heard
+    created_at = float(record.get("created_at") or 0)
+    req_file = str(origin["request_file"] or "")
+    full_file = projects.read_full_text_file(req_file)
+    if full_file:
+        return butler_handoff.Asked(said=((full_file, created_at),), full=(full_file,))
+    text = str(origin["text"] or "").strip()
+    if req_file and full_file is None:
+        notice = projects.unreadable_full_text_notice(req_file, text)
+        return butler_handoff.Asked(said=((notice, created_at),), full=(notice,))
+    if text:
+        return butler_handoff.Asked(said=((text, created_at),), full=(text,))
+    return butler_handoff.Asked()
+
+
 def _latest_project_words(state_dir, job) -> butler_handoff.Asked:
-    """Latest owner directive recorded on ``job``'s project (relayed from butler, owner turn in lead topic, or direct
-    start origin), for follow-on/rework wake-up dispatches so child topics keep the owner's standing requirements."""
+    """Latest owner directive recorded on ``job``'s project (relayed from butler, owner turn in lead topic, or kickoff
+    origin), for follow-on/rework wake-up and answer-continuation dispatches."""
     from covey.core.jobs import topic_job_records
     from covey.core.state import epoch_seconds
 
@@ -334,25 +383,22 @@ def _latest_project_words(state_dir, job) -> butler_handoff.Asked:
     if candidates:
         candidates.sort(key=lambda item: item[0])
         return candidates[-1][1]
-    origin = record.get("origin") if isinstance(record.get("origin"), dict) else {}
-    origin_key = str(origin.get("job_key") or "")
-    if origin_key:
-        owner = butler_handoff.asked(state, origin_key)
-        number = butler_handoff.message_number(origin.get("message"))
-        heard = _spoken(owner.only(number) if number is not None else owner)
-        if heard.said:
-            return heard
-    return butler_handoff.Asked()
+    return _origin_asked(state, record)
 
 
-def lead_heard(state_dir, job_key) -> butler_handoff.Asked:
-    """What the owner said in the lead's turn ``job_key`` when he is in it, for its hand-ons to quote (话题优先, the caller
-    checks the switch): Asked with ``said`` and ``full`` alone. Covers his direct turn in the lead's topic, the butler's
-    project_send hand-on, kickoff wake-ups, mid-wake-up supplements, and follow-on wake-up dispatches (latest project
-    owner directive). Asked() for a relay carrying no message of his, a revisit, or a project with no owner words."""
+def _strip_bridge_lines(text: str) -> str:
+    lines = [line for line in str(text or "").split("\n") if not line.lstrip().startswith("[Bridge")]
+    return re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
+
+
+def _lead_heard(state_dir, job_key, seen: set[str]) -> butler_handoff.Asked:
     from covey.app.butler import relay_targets
+    from covey.core import butler_opened
     from covey.core.jobs import job_key as key_of
 
+    if not job_key or job_key in seen:
+        return butler_handoff.Asked()
+    seen.add(job_key)
     Asked, asked = butler_handoff.Asked, butler_handoff.asked
     chain = list(relay_targets._handed_up(state_dir, job_key))
     if not chain:
@@ -362,6 +408,17 @@ def lead_heard(state_dir, job_key) -> butler_handoff.Asked:
     if first != str(record.get("message_id") or ""):
         origin = find_job_record(Path(state_dir), key_of(first, job_id))
         key, record = (key_of(first, job_id), origin) if origin else (key, record)
+    if first.startswith(placement.CONTINUATION) and turn_source.kind(record) == turn_source.ANSWER:
+        raw_ans = _spoken(asked(state_dir, key))
+        ans_fulls = raw_ans.full if len(raw_ans.full) == len(raw_ans.said) else tuple(w for w, _ in raw_ans.said)
+        pairs = [(_strip_bridge_lines(w), at, _strip_bridge_lines(f)) for (w, at), f in zip(raw_ans.said, ans_fulls)]
+        pairs = [(w, at, f) for w, at, f in pairs if w or f]
+        ans = (Asked(said=tuple((w or f, at) for w, at, f in pairs), full=tuple(f or w for w, _, f in pairs))
+               if pairs else Asked())
+        prior = _lead_heard(state_dir, chain[1][0], seen) if len(chain) > 1 else Asked()
+        if not prior.said:
+            prior = _latest_project_words(state_dir, record)
+        return _merge_asked(prior, ans)
     if projects.wake_turn(chain[0][1]) or projects.wake_turn(record):
         deliveries = Path(state_dir) / "interaction-deliveries"
         steered = Asked()
@@ -374,15 +431,24 @@ def lead_heard(state_dir, job_key) -> butler_handoff.Asked:
         return combined if combined.said else _latest_project_words(state_dir, chain[0][1])
     if turn_source.level(record) != turn_source.LEVEL_OWNER:
         return Asked()
-    if len(chain) == 1:  # No hand-on started it: his own message (or his answer to the lead's question), if it is one.
-        own = first.startswith(turn_source.DIRECT) or (
-            first.startswith(placement.CONTINUATION) and turn_source.kind(record) == turn_source.ANSWER)
-        return _spoken(asked(state_dir, key)) if own else Asked()
+    if len(chain) == 1 or first.startswith(turn_source.DIRECT):
+        return _spoken(asked(state_dir, key)) if first.startswith(turn_source.DIRECT) else Asked()
     owner = asked(state_dir, chain[1][0])  # The butler's turn that took his message.
     if not owner.message_id:
         return Asked()
-    number = butler_handoff.message_number(by_token(state_dir, first.removeprefix(relay_targets.PREFIX)).get("message"))
+    requeued = (butler_opened.resolve_requeued(state_dir, first, str(record.get("topic_id") or ""))
+                if first.startswith("requeue-") else None)
+    opened_rec = requeued[1] if requeued is not None else by_token(state_dir, first.removeprefix(relay_targets.PREFIX))
+    number = butler_handoff.message_number(opened_rec.get("message"))
     return _spoken(owner.only(number) if number is not None else owner)
+
+
+def lead_heard(state_dir, job_key) -> butler_handoff.Asked:
+    """What the owner said in the lead's turn ``job_key`` when he is in it, for its hand-ons to quote (话题优先, the caller
+    checks the switch): Asked with ``said`` and ``full`` alone. Covers his direct turn in the lead's topic, the butler's
+    project_send hand-on (and requeued hand-ons), answer continuations (merging prior original request + owner answer),
+    kickoff wake-ups, mid-wake-up supplements, and follow-on wake-up dispatches."""
+    return _lead_heard(state_dir, str(job_key or ""), set())
 
 
 def start_words(state_dir, job) -> butler_handoff.Asked:
@@ -396,44 +462,48 @@ def start_words(state_dir, job) -> butler_handoff.Asked:
         record = projects.read_record(state_dir, found.id) if found is not None else {}
     except (KeyError, OSError, ValueError):
         return butler_handoff.Asked()
-    meta = record.get("origin") if isinstance(record.get("origin"), dict) else {}
-    key = str(meta.get("job_key") or "")
-    if key:
-        owner = butler_handoff.asked(state_dir, key)
-        number = butler_handoff.message_number(meta.get("message"))
-        return _spoken(owner.only(number) if number is not None else owner)
-    text = str(meta.get("text") or "").strip()
-    if text:
-        return butler_handoff.Asked(said=((text, float(record.get("created_at") or 0)),), full=(text,))
-    return butler_handoff.Asked()
+    return _origin_asked(Path(state_dir), record)
 
 
 def handover_words(text) -> str:
     """The owner's words of a 话题转交管家 message (app/butler/butler_asks.py ``message_text``: "↪ T12 转给管家", "你在 T12 说：…",
     "T12 的理解：…", then his message whole after ``WHOLE_HEAD`` when it was longer): his message whole when it is there,
-    else what follows 说：; never the topic's reading of it. ``text`` as it is for any other message."""
+    else what follows 说：; never the topic's reading, background or trailing notes. ``text`` as it is for any other message."""
     lines = str(text or "").split("\n")
     if not lines or not lines[0].startswith("↪ ") or "转给管家" not in lines[0]:
         return text
     for at, line in enumerate(lines):
         if line.startswith("用户在 ") and "的原话全文" in line:
-            return "\n".join(line[2:] if line.startswith("> ") else line for line in lines[at + 1:]).strip()
+            body = []
+            for after in lines[at + 1:]:
+                if after.startswith(">"):
+                    body.append(after[1:].removeprefix(" "))
+                elif body:
+                    break
+                else:
+                    body.append(after)
+                    break
+            return "\n".join(body).strip()
     said = [line.split("说：", 1)[1] for line in lines[1:2] if line.startswith("你在 ") and "说：" in line]
     return "\n".join(said).strip()
 
 
 def _spoken(owner) -> butler_handoff.Asked:
     """``owner``'s words for a lead's hand-on to quote: Asked with ``said`` and ``full`` alone, a supplement whose text is a
-    hand-on of the Bridge's (NOTE first: the butler's project_send into the lead's running turn) as the owner's words it quotes
-    (butler_handoff.quoted_words), one that quotes none left out; Asked() when no words of his are left."""
+    hand-on of the Bridge's (NOTE first: the butler's project_send into the lead's running turn) unpacked segment-by-segment
+    so multi-message hand-ons never demote later user words into materials; Asked() when no words of his are left."""
     Asked, NOTE = butler_handoff.Asked, butler_handoff.NOTE
     full = owner.full if len(owner.full) == len(owner.said) else tuple(words for words, _ in owner.said)
     said, kept = [], []
     for (words, at), whole in zip(owner.said, full):
         if str(words).startswith(NOTE) or str(whole).startswith(NOTE):
-            words, whole = butler_handoff.quoted_parts(whole or words)
-            if not words and not whole:
-                continue
+            segments = butler_handoff.quoted_segments(whole or words)
+            for seg_words, seg_full in segments:
+                seg_words, seg_full = handover_words(seg_words), handover_words(seg_full)
+                if seg_words.strip() or seg_full.strip():
+                    said.append((seg_words, at))
+                    kept.append(seg_full)
+            continue
         words, whole = handover_words(words), handover_words(whole)  # A topic's hand-on to the butler: his words alone.
         said.append((words, at))
         kept.append(whole)
@@ -726,7 +796,8 @@ def _open(env, request, path, record, chat, prompt, args):
     text += ("。" + said.strip()) if said else ""
     text = joined(text, link_back(env, request, app.harness.context, record["topic_id"], text=prompt, after=0))
     return done(path, record, reply(True, text, topic_id=record["topic_id"], label=label, root_message_id=root,
-                                     started=bool(plan["start"])))
+                                     started=bool(plan["start"]),
+                                     **({"handed": record["handed"]} if record.get("handed") else {})))
 
 
 def _place(env, request, path, record, chat, token):
@@ -822,6 +893,7 @@ def _enqueue(env, app, request, record, chat, prompt, event, token, label) -> bo
         return False
     ctx = app.submission.event_context(app.harness.context, event)
     owner, items = handed(env, request, ctx)
+    record["handed"] = handed_summary(owner, items)
     content = butler_handoff.shown(owner, prompt, items)
     sent = butler_handoff.handoff_prompt(butler_handoff.START, label=label, title=record["title"], task=prompt, owner=owner,
                                        items=items)
@@ -954,6 +1026,7 @@ def topic_send(env, request):
     title = arg_text(request.args.get("title"), 40) or topic_title(Path(env.state_dir), ctx.topic_id)
     owner, items = handed(env, request, ctx)
     # Words handed to a topic are its words' sender's (the butler's, a lead's: WAVE12 C1), as a supplement or a next turn.
+    data["handed"] = handed_summary(owner, items)
     source = source_of(env, request, owner)
     job = live_turn(app, ctx, chat)
     if job is not None and app.steering.steer_stage(job) == "paused":

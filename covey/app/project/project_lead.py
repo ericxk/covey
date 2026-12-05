@@ -317,17 +317,20 @@ _RECEIPT_TAIL_RE = re.compile(r"（(?:全文|原话全文见)\s+[^）]+）$")
 
 
 def clip_receipt(text, limit=RECEIPT_CHARS) -> str:
-    """Collapse whitespace and clip ``text`` to ``limit`` characters with an ellipsis, keeping a trailing full-text file
-    reference intact when present."""
-    body = " ".join(str(text or "").split())
+    """Trim redundant intra-line whitespace while preserving line breaks, clipping to ``limit`` characters with an
+    ellipsis and keeping a trailing full-text file reference intact when present."""
+    lines = [" ".join(line.split()) for line in str(text or "").splitlines()]
+    body = "\n".join(line for line in lines if line)
     if len(body) <= limit:
         return body
     match = _RECEIPT_TAIL_RE.search(body)
     if match and len(match.group(0)) < limit - 20:
         tail = match.group(0)
         head = body[:match.start()].rstrip()
-        return cut(head, limit - len(tail)) + tail
-    return cut(body, limit)
+        room = max(1, limit - len(tail))
+        clipped = head if len(head) <= room else head[:room - 1].rstrip() + "…"
+        return clipped + tail
+    return body[:max(1, limit - 1)].rstrip() + "…"
 
 
 def add_receipt(state_dir, project_id, kind, text, thread="", at=None, relayed=False, message_id="") -> dict:
@@ -835,6 +838,40 @@ def owner_word_lines(state_dir, record) -> list:
             for at, message, text, via in rows[:OWNER_WORDS_SHOWN]]
 
 
+def origin_pointer_lines(record) -> list:
+    """Lossless pointers to kickoff full-text file, recent relayed messages (when triage is off), and
+    deduplicated attachment paths for session creation or rebuild."""
+    from covey.core.attachments import attachments_from_dicts
+
+    row = {"origin": None, "relayed": (), **record}
+    raw_origin = row["origin"]
+    origin = {"request_file": "", "attachments": (), **(raw_origin if isinstance(raw_origin, dict) else {})}
+    lines, att_paths = [], []
+    req_file = str(origin["request_file"] or "")
+    if req_file:
+        lines.append(f"- 建专项原话全文：`{req_file}`")
+    for item in attachments_from_dicts(origin["attachments"]):
+        if item.path and item.path not in att_paths:
+            att_paths.append(item.path)
+    triage_on = triage.enabled()
+    for relayed_row in (row["relayed"] or ())[-OWNER_WORDS_SHOWN:]:
+        if not isinstance(relayed_row, dict):
+            continue
+        item_row = {"text": "", "full": "", "at": 0, "attachments": (), **relayed_row}
+        if not triage_on:
+            text = str(item_row["text"] or item_row["full"] or "").strip()
+            if text:
+                lines.append(f"- [转交 · {stamp(item_row['at'])}] {cut(text, OWNER_WORDS_TEXT)}")
+        for item in attachments_from_dicts(item_row["attachments"]):
+            if item.path and item.path not in att_paths:
+                att_paths.append(item.path)
+    if att_paths:
+        shown_paths = "、".join(f"`{p}`" for p in att_paths[-10:])
+        more = f"（共 {len(att_paths)} 个，列最近 10 个）" if len(att_paths) > 10 else ""
+        lines.append(f"- 已留底附件路径：{shown_paths}{more}")
+    return lines
+
+
 BRIEF_EMPTY = "还没写简报：project_goal 写背景，project_checklist 的 actions 拆 3–8 个动作"
 BRIEF_BACKGROUND = 120  # Characters of the background the pack says, once, in a new session.
 BRIEF_UNMET = 5  # Items an action's line names as not met; the others are counted.
@@ -1139,6 +1176,9 @@ def state_pack(state_dir, record, key, *, full, receipts=None, since=None, sent=
     if words:
         out.append(OWNER_WORDS_HEAD + "\n" + "\n".join(words))
     if full:
+        origin_lines = origin_pointer_lines(record)
+        if origin_lines:
+            out.append("原始需求与转交留底（重建会话时可按路径直读全文与附件）：\n" + "\n".join(origin_lines))
         struck = project_memory.tombstones(state_dir, record)
         if struck:
             out.append("用户删掉的记忆（近 30 天，不要再记回去）：\n" + "\n".join(f"- [{row['kind']}] {row['text']}" for row in struck[-10:]))

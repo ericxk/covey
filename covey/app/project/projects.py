@@ -46,7 +46,7 @@ from covey.core import turn_source
 from covey.core.jobs import find_job_record, topic_job_records
 from covey.core.locks import LOCK, resource_lock, topic_lock
 from covey.core.loops import every
-from covey.core.state import read_object, write_json
+from covey.core.state import read_object, write_json, write_private_text
 from covey.core.text import cut
 from covey.core.topics import (mark_home, move_topic_message, route_message, set_topic_project, start_marks, topic_file,
                                topic_label, topic_title)
@@ -251,11 +251,41 @@ class Projects:
             if not project_loop.make_room(state, self.env.runtime.log).ok:
                 self.env.runtime.log(f"project upgrade skipped: {projects.MAX_ACTIVE} projects are on topic={topic[:12]}")
                 return ""
+            from covey.app.butler import butler_handoff, butler_topics
+            from covey.core.attachments import attachment_dicts
+
             note = NOTES["rounds"].format(rounds) if why == "rounds" else NOTES[BUTLER]
+            records = sorted(topic_job_records(state, topic), key=lambda row: int(row.get("job_id") or 0))
+            first_key = str(records[0].get("key") or "") if records else ""
+            trigger_key = str(dispatch.get("mid") or "")
+            owner = butler_handoff.asked(state, first_key) if first_key else butler_handoff.Asked()
+            spoken = butler_topics._spoken(owner) if owner.said else butler_handoff.Asked()
+            carried = butler_handoff.carry(owner.attachments, owner.roots) if owner.attachments else []
+            if trigger_key and trigger_key != first_key:
+                trig_owner = butler_handoff.asked(state, trigger_key)
+                seen_paths = {item.path for item in carried}
+                for item in (butler_handoff.carry(trig_owner.attachments, trig_owner.roots)
+                             if trig_owner.attachments else ()):
+                    if item.path not in seen_paths:
+                        carried.append(item)
+                        seen_paths.add(item.path)
+                if not spoken.said and trig_owner.said:
+                    spoken = butler_topics._spoken(trig_owner)
+            items = attachment_dicts(carried)
+            goal_text = str(dispatch.get("request") or "")
+            full_text = spoken.model_words or spoken.words or goal_text
+            request_file = ""
+            if len(full_text) > project_lead.RECEIPT_CHARS - 240:
+                req_path = projects.folder(state) / pid / "origin-request.md"
+                write_private_text(req_path, full_text)
+                request_file = str(req_path)
             made = projects.new_record(
                 chat_id=dispatch.get("chat_id"), name=topic_title(state, topic) or cut(dispatch.get("request"), 30) or "专项",
-                goal=str(dispatch.get("request") or ""), project_id=pid,
-                origin={"kind": "upgrade", "token": token, "topic_id": topic, "why": why, "rounds": rounds, "note": note})
+                goal=goal_text, project_id=pid,
+                origin={"kind": "upgrade", "token": token, "topic_id": topic, "why": why, "rounds": rounds, "note": note,
+                        **({"job_key": first_key} if first_key else {}),
+                        **({"request_file": request_file} if request_file else {}),
+                        **({"attachments": items} if items else {})})
             made["steps"] = {"record": round(time.time(), 3)}
             made["ask"] = {key: value for key, value in (("text", dispatch.get("request")), ("at", dispatch.get("ask_at")),
                                                          ("url", dispatch.get("ask_url"))) if value}
@@ -539,8 +569,12 @@ class Projects:
             text += "\n已挂进这个专项的话题（用户要收进来的，你接手跟进）：" + "；".join(joined)
         if missed:
             text += "\n用户要收、但没挂上的：" + "；".join(missed)
-        if origin.get("request_file"):
-            text += f"（原话全文见 {origin['request_file']}）"
+        req_file = str(origin["request_file"] or "") if "request_file" in origin else ""
+        if req_file:
+            if projects.read_full_text_file(req_file) is None:
+                text += "\n" + projects.unreadable_full_text_notice(req_file)
+            else:
+                text += f"（原话全文见 {req_file}）"
         return text
 
     @staticmethod
@@ -583,15 +617,29 @@ class Projects:
     @staticmethod
     def handover(state, record) -> str:
         """What the lead is told it takes over: the topic, what the owner asked for, how it stands."""
-        topic = record["origin"]["topic_id"]
+        from covey.app.butler.butler_handoff import summary
+        from covey.core.attachments import attachments_from_dicts
+
+        origin = record.get("origin") or {}
+        topic = origin["topic_id"]
         label, title = topic_label(state, topic), topic_title(state, topic)
         parts = ["接手一个已在进行的事：话题 " + " ".join(part for part in (label, f"「{cut(title, 30)}」" if title else "") if part)]
         if record.get("goal"):
             parts.append("用户要的：" + cut(record["goal"], 600))
+        attachments = attachments_from_dicts(origin.get("attachments"))
+        if attachments:
+            parts.append(f"用户随附附件：{summary(attachments)}（本机路径列在唤醒消息下方）")
         job = project_facts.newest_job(state, topic) or {}
         if job:
             parts.append("现在：" + cut(" ".join(part for part in (str(job.get("status") or ""), str(job.get("status_message") or "")) if part), 120))
-        return "；".join(parts)
+        text = "；".join(parts)
+        req_file = str(origin["request_file"] or "") if "request_file" in origin else ""
+        if req_file:
+            if projects.read_full_text_file(req_file) is None:
+                text += "\n" + projects.unreadable_full_text_notice(req_file)
+            else:
+                text += f"（原话全文见 {req_file}）"
+        return text
 
     # Direct ----------------------------------------------------------------------------------------------------------
 
@@ -632,10 +680,9 @@ class Projects:
             request_file = ""
             if len(full_text) > spill_budget:
                 req_path = projects.folder(state) / pid / "origin-request.md"
-                req_path.parent.mkdir(parents=True, exist_ok=True)
-                req_path.write_text(full_text, encoding="utf-8")
+                write_private_text(req_path, full_text)
                 request_file = str(req_path)
-            origin_text = cut(full_text, spill_budget) if request_file else full_text
+            origin_text = project_lead.clip_receipt(full_text, spill_budget) if request_file else full_text
             number = butler_handoff.message_number(args.get("message"))
             made = projects.new_record(
                 chat_id=chat, name=title, goal=prompt, project_id=pid,

@@ -702,5 +702,132 @@ class WokenStallAndExternalWatchTest(Case):
         self.assertIn("c6（边车首验）", unread[0]["text"])
 
 
+class HandoffFidelityTest(ToolsCase):
+    def setUp(self):
+        super().setUp()
+        self.at = time.time() - 60
+        enter_context(self, mock.patch.dict(os.environ, {topic_first.SWITCH: "1"}))
+
+    def test_quoted_segments_and_handover_words_preserve_boundaries(self):
+        owner = butler_handoff.Asked(
+            message_id="om_multi",
+            said=(("先修 A 问题", self.at), ("再顺手把 B 也核对下", self.at + 5)),
+            full=("先修 A 问题\n\n回复上下文：\n- parent_id: `om_ref`\n- 被回复消息：原始报错", "再顺手把 B 也核对下"),
+        )
+        prompt = butler_projects.lead_prompt("迁移账单", "按要求处理", owner)
+        segments = butler_handoff.quoted_segments(prompt)
+        self.assertEqual(len(segments), 2)
+        self.assertEqual(segments[0][0], "先修 A 问题")
+        self.assertIn("原始报错", segments[0][1])
+        self.assertEqual(segments[1], ("再顺手把 B 也核对下", "再顺手把 B 也核对下"))
+        spoken = butler_topics._spoken(butler_handoff.Asked(said=((prompt, self.at),), full=(prompt,)))
+        self.assertEqual([w for w, _ in spoken.said], ["先修 A 问题", "再顺手把 B 也核对下"])
+
+        handover = (
+            "↪ T12 转给管家\n"
+            "你在 T12 说：短摘要\n"
+            "T12 的理解：内部理解\n"
+            "用户在 T12 的原话全文：\n"
+            "> 第一行原话\n"
+            "> 第二行原话\n"
+            "背景说明：不应被吞进去\n"
+            "返回提示：尾巴"
+        )
+        self.assertEqual(butler_topics.handover_words(handover), "第一行原话\n第二行原话")
+
+    def test_answer_continuation_merges_prior_directive_and_strips_bridge_lines(self):
+        projects.update(self.state, PID, lambda r: r.update(
+            origin={"kind": "direct", "text": "必须保留全部旧接口兼容性"}
+        ))
+        ans_key = job_key("answer-q1", 31)
+        write_job(
+            self.state, ans_key, message_id="answer-q1", topic_id=LEAD, chat_id=CHAT, job_id=31,
+            user_text="[Bridge] 以下是用户的回答：\n采用方案 B\n[Bridge] 凭证 A1 有效",
+            prompt_text="[Bridge] 以下是用户的回答：\n采用方案 B\n[Bridge] 凭证 A1 有效",
+            created_at=self.at + 10,
+            turn_source=turn_source.stamp(turn_source.ANSWER),
+        )
+        heard = butler_topics.lead_heard(self.state, ans_key)
+        self.assertEqual([w for w, _ in heard.said], ["必须保留全部旧接口兼容性", "采用方案 B"])
+        self.assertNotIn("[Bridge]", heard.model_words)
+
+    def test_cross_turn_attachments_merge_and_handoff_echo_reports_counts(self):
+        media = self.state / "topics" / LEAD / "incoming_media"
+        media.mkdir(parents=True, exist_ok=True)
+        img1 = media / "turn1.png"
+        img2 = media / "turn2.png"
+        img1.write_bytes(b"\x89PNG-1")
+        img2.write_bytes(b"\x89PNG-2")
+        projects.update(self.state, PID, lambda r: r.update(
+            origin={"kind": "direct", "text": "看两张图",
+                    "attachments": attachment_dicts([ListedAttachment("image", "图片 1", str(img1))])},
+            relayed=[{"message_id": "om_r1", "text": "先看第一张", "at": self.at, "job": "j1", "steer": False,
+                      "attachments": attachment_dicts([ListedAttachment("image", "图片 1", str(img1))])}],
+        ))
+        write_job(self.state, "lead-job", message_id="om_lead_2", topic_id=LEAD, chat_id=CHAT, job_id=12,
+                  user_text="补发第二张",
+                  prompt_text=f"补发第二张\n\n{ATTACHMENTS_HEADER}\n- 图片 2: `{img2}`",
+                  created_at=self.at + 20)
+        ans = self.tool("project_topic_start", request_id="merge-att-1", title="核对两张图", prompt="对比两张截图", why="核对")
+        self.assertTrue(ans["ok"], ans)
+        self.assertIn("已透传：", ans["text"])
+        self.assertIn("附件 2 个", ans["text"])
+        prompt = self.job("merge-att-1").prompt_text
+        self.assertIn(str(img1), prompt)
+        self.assertIn(str(img2), prompt)
+
+    def test_relayed_dedup_clip_receipt_newlines_and_state_pack_origin_pointers(self):
+        owner1 = butler_handoff.Asked(message_id="om_same", said=(("第一条", self.at),), full=("第一条",))
+        owner2 = butler_handoff.Asked(message_id="om_same", said=(("第二条", self.at + 5),), full=("第二条",))
+        butler_projects.relayed(self.state, PID, owner1, "job-a", steer=False)
+        butler_projects.relayed(self.state, PID, owner2, "job-b", steer=True)
+        relayed = self.reload().get("relayed") or []
+        self.assertEqual(len(relayed), 2)
+
+        multi = "第一段要求   很多空格\n第二段要求\n（原话全文见 /tmp/origin-request.md）"
+        clipped = project_lead.clip_receipt(multi, limit=200)
+        self.assertIn("第一段要求 很多空格\n第二段要求", clipped)
+
+        req_file = self.state / "projects" / PID / "origin-request.md"
+        req_file.parent.mkdir(parents=True, exist_ok=True)
+        req_file.write_text("完整原文第一行\n完整原文第二行", encoding="utf-8")
+        att_path = str(self.state / "incoming_media" / "spec.pdf")
+        projects.update(self.state, PID, lambda r: r.update(
+            origin={"kind": "direct", "text": "摘要", "request_file": str(req_file),
+                    "attachments": attachment_dicts([ListedAttachment("file", "spec.pdf", att_path)])},
+        ))
+        pack = project_lead.state_pack(self.state, self.reload(), "lead-pack-1", full=True)
+        self.assertIn("原始需求与转交留底", pack)
+        self.assertIn(str(req_file), pack)
+        self.assertIn(att_path, pack)
+
+    def test_unreadable_full_text_file_logs_warning_and_marks_incomplete_context(self):
+        self.assertEqual(projects.read_full_text_file(""), "")
+        missing = str(self.state / "projects" / PID / "missing-origin-request.md")
+        with self.assertLogs("covey.core.projects", level="WARNING") as logs:
+            self.assertIsNone(projects.read_full_text_file(missing))
+        self.assertTrue(any("project full-text file unreadable" in line for line in logs.output))
+
+        record = {
+            **self.reload(),
+            "origin": {"kind": "direct", "text": "截短后的开头摘要…", "request_file": missing, "topic_id": THREAD},
+        }
+        with self.assertLogs("covey.core.projects", level="WARNING"):
+            asked = butler_topics._origin_asked(self.state, record)
+        self.assertIn("读取失败", asked.words)
+        self.assertIn("内容不完整", asked.words)
+        self.assertIn("截短后的开头摘要…", asked.words)
+
+        with self.assertLogs("covey.core.projects", level="WARNING"):
+            started = projects_app.Projects.started(self.state, record)
+        self.assertIn("读取失败", started)
+        self.assertNotIn(f"（原话全文见 {missing}）", started)
+
+        with self.assertLogs("covey.core.projects", level="WARNING"):
+            handover = projects_app.Projects.handover(self.state, record)
+        self.assertIn("读取失败", handover)
+        self.assertNotIn(f"（原话全文见 {missing}）", handover)
+
+
 if __name__ == "__main__":
     unittest.main()

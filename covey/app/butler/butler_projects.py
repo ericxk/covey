@@ -279,7 +279,7 @@ def relayed(state_dir, project_id, owner, job_key, *, steer, items=(), log=None)
 
     def change(record):
         rows = [item for item in record.get(RELAYED) or () if isinstance(item, dict)
-                and item.get("message_id") != row["message_id"]]
+                and not (item.get("message_id") == row["message_id"] and str(item.get("job") or "") == row["job"])]
         record[RELAYED] = [*rows, row][-RELAYED_KEPT:]
         record["owner_lead_at"] = time.time()
     try:

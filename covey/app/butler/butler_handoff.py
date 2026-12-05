@@ -480,32 +480,47 @@ def materials(words, full) -> tuple:
     return (words, material) if material else (full, "")
 
 
+def quoted_segments(text) -> list[tuple[str, str]]:
+    """List of ``(owner's own words, full text including MATERIAL_HEAD)`` for each quote block in a handoff starting
+    with NOTE; empty list for any other text or one that quotes nothing."""
+    text = str(text or "")
+    if not text.startswith(NOTE):
+        return []
+    blocks: list[tuple[list[str], list[str]]] = []
+    mode = ""
+    for line in text.split("\n"):
+        if line.startswith(QUOTE_HEADS):
+            blocks.append(([], []))
+            mode = "words"
+        elif line == MATERIAL_HEAD and blocks:
+            mode = "material"
+            if blocks[-1][1] and blocks[-1][1][-1] != "":
+                blocks[-1][1].append("")
+        elif mode == "words" and line.startswith(">"):
+            body = line[1:].removeprefix(" ")
+            blocks[-1][0].append(body)
+            blocks[-1][1].append(body)
+        elif mode == "material" and line.startswith(">"):
+            blocks[-1][1].append(line[1:].removeprefix(" "))
+        else:
+            mode = ""
+    segments = []
+    for word_lines, full_lines in blocks:
+        words = "\n".join(word_lines).strip()
+        full = "\n".join(full_lines).strip()
+        if words or full:
+            segments.append((words, full or words))
+    return segments
+
+
 def quoted_parts(text) -> tuple[str, str]:
     """(owner's own words, full text including attached materials under MATERIAL_HEAD) quoted by a handoff starting
     with NOTE; ('', '') for any other text or one that quotes nothing."""
-    text = str(text or "")
-    if not text.startswith(NOTE):
+    segments = quoted_segments(text)
+    if not segments:
         return "", ""
-    quotes, full_quotes, mode = [], [], ""
-    for line in text.split("\n"):
-        if line.startswith(QUOTE_HEADS):
-            quotes.append([])
-            full_quotes.append([])
-            mode = "words"
-        elif line == MATERIAL_HEAD and full_quotes:
-            mode = "material"
-            if full_quotes[-1] and full_quotes[-1][-1] != "":
-                full_quotes[-1].append("")
-        elif mode == "words" and line.startswith(">"):
-            body = line[1:].removeprefix(" ")
-            quotes[-1].append(body)
-            full_quotes[-1].append(body)
-        elif mode == "material" and line.startswith(">"):
-            full_quotes[-1].append(line[1:].removeprefix(" "))
-        else:
-            mode = ""
-    words = "\n\n".join("\n".join(lines).strip() for lines in quotes if "".join(lines).strip())
-    full = "\n\n".join("\n".join(lines).strip() for lines in full_quotes if "".join(lines).strip())
+    words = "\n\n".join(part for part, _ in segments if part)
+    full = "\n\n".join(part for _, part in segments if part)
     return words, full or words
 
 

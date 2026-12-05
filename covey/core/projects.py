@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import copy
 import hashlib
+import logging
 import re
 import threading
 import time
@@ -31,6 +32,7 @@ from covey.core import state as cstate
 from covey.core.state import keyed_json_path, read_object, write_json
 
 ENV = "COVEY_PROJECTS"  # ``1``: on; anything else, unset too: off.
+logger = logging.getLogger(__name__)
 FOLDER = "projects"
 SCHEMA = 1
 
@@ -633,3 +635,22 @@ def reason_words(record) -> str:
     """What the card says of a project a guard paused ('' for any other record): 停住了 and the guard's words."""
     words = stop_reason(record)
     return f"停住了 · {words}" if words else ""
+
+
+def read_full_text_file(path) -> str | None:
+    """Read a companion full-text file (such as origin-request.md) verbatim; returns '' when no path is given,
+    or None (with a warning log) on OSError so callers explicitly surface incomplete fallback context."""
+    if not path:
+        return ""
+    try:
+        return Path(path).read_text(encoding="utf-8").strip()
+    except OSError as exc:
+        logger.warning("project full-text file unreadable path=%s error=%s", path, exc)
+        return None
+
+
+def unreadable_full_text_notice(path, fallback_text: str = "") -> str:
+    """Build an explicit downstream notice when a full-text file cannot be read and only truncated text remains."""
+    if fallback_text:
+        return f"（注：原文全文文件 `{path}` 读取失败，以下仅为截短摘要，内容不完整）\n{fallback_text}"
+    return f"（注：原文全文文件 `{path}` 读取失败，当前内容不完整）"
