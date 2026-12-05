@@ -310,8 +310,9 @@ class BridgeApp:
         append_history(ctx.history_path, "user", prompt, {**enriched.event, "display_content": content})
         timing.mark("history")
         # A topic's message while its task runs goes into that task (app/submission.py steers_on_arrival).
+        apply_hold = hold if (hold and not self.runtime.jobs.topic_jobs(ctx.topic_id, chat_id)) else 0
         submit = dict(prompt_content=sent, received_at=received_at, sender_id=sender, steer=supplement is None,
-                      **({"hold": hold} if hold else {}), **({"top": top} if top else {}))
+                      **({"hold": apply_hold} if apply_hold else {}), **({"top": top} if top else {}))
         try:
             try:
                 job = self.submission.enqueue_chat_job(ctx, content, chat_id, message_id, **submit)

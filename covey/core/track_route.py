@@ -14,7 +14,8 @@ order, and answers a ``Decision(action, target, why)``; the first rule that matc
 5. it quotes something that ended (an answer, a relay, the owner's own old message): ``new``, a follow-up on its own track;
 6. no quote, exactly one track waits for an answer, and the text is short with no question mark or is an option
    (OPTION_WORDS): ``merge`` into it as the answer;
-7. no quote, only attachments or a link (``bare``): ``merge`` into the newest track;
+7. no quote, only attachments or a link (``bare``): ``merge`` into the newest track unless it waits for an answer
+   (``paused``), in which case ``new``;
 8. no quote, the newest track's last owner message is less than CORRECTION_SECONDS old and the text starts with a
    CORRECTION_PREFIXES word: ``merge`` into the newest track;
 9. the rest: ``ask_judge`` (app/butler/track_judge.py asks a small model); with ``judge`` false (switch off, no model) it is ``new``.
@@ -194,6 +195,8 @@ def route(message: Message) -> Decision:
         return Decision(MERGE, paused[0].track, "6", paused[0].job_id, answers=True)
     latest = newest(joinable)
     if message.bare:
+        if latest.phase == PAUSED:
+            return Decision(NEW, None, "7")
         return Decision(MERGE, latest.track, "7", latest.job_id)
     if (latest.last_owner_at and 0 <= message.now - latest.last_owner_at < CORRECTION_SECONDS
             and text.startswith(CORRECTION_PREFIXES)):

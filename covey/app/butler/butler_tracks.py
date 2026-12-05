@@ -198,11 +198,12 @@ class Tracks:
     def route(self, ctx, event, chat, text, bare, entries, now, message) -> route.Decision:
         """``decide``'s decision before ``unasked``: the rules', the bare words', or the small model's."""
         decision = route.route(message)
-        if decision.why == "9" and decision.action in (route.ASK_JUDGE, route.NEW) and not bare and text.strip():
+        if ((decision.why == "9" and decision.action in (route.ASK_JUDGE, route.NEW))
+                or (decision.why == "6" and decision.answers)) and not bare and text.strip():
             held = self.bare.get(chat)  # Words right after a forward, a file or a link: they go where it went.
             if held and now - held[1] <= BARE_SECONDS and not quoted_id(event):
                 target = self.newest_of(entries, held[0], joins=True)
-                if target is not None:
+                if target is not None and target.live.phase != route.PAUSED:
                     return route.Decision(route.MERGE, held[0], "bare", target.live.job_id)
         if decision.action != route.ASK_JUDGE:
             return decision
@@ -335,7 +336,9 @@ class Tracks:
         job = None if decision.answers or entry is None else entry.job
         supplement = functools.partial(self.main.supplement, app, chat, bare=bare, target=job, quoted=quoted_id(event), fresh=(
             None if decision.answers or job is None else lambda: self.fresh(ctx, app, chat, message, bare, now)))
-        app.handle_event(event, step_ctx, supplement=supplement, routed=True)
+        app.handle_event(event, step_ctx, supplement=supplement, hold=contract.HOLD_SECONDS if bare else 0, routed=True)
+        if bare and (self.bare.get(chat) or (slot, 0))[0] == slot:
+            self.bare[chat] = (slot, time.time())
 
     def start(self, ctx, app, event, chat, message, decision, bare, now) -> None:
         """A request of its own on a track. A free track that a turn took while the message's attachments were read (a
@@ -357,8 +360,11 @@ class Tracks:
             event = {**event, "message_type": "text", "content": json.dumps({"text": decision.text}, ensure_ascii=False)}
         late = functools.partial(self.main.supplement, app, chat, bare=bare, late=functools.partial(
             self.fresh, ctx, app, chat, message, bare, now)) if free else None
-        app.handle_event(event, step_ctx, hold=self.main.hold_for(chat, bare) if slot == 0 else 0, routed=True,
+        hold = self.main.hold_for(chat, bare) if slot == 0 else (contract.HOLD_SECONDS if bare and free else 0)
+        app.handle_event(event, step_ctx, hold=hold, routed=True,
                          **({"supplement": late} if late is not None else {}))
+        if bare and (self.bare.get(chat) or (slot, 0))[0] == slot:
+            self.bare[chat] = (slot, time.time())
 
     def kept_for(self, ctx, app, event, chat, decision, entries, now):
         """The track a reply to one of its answers goes back to (the router's rule 5: the message quotes something that
@@ -382,7 +388,7 @@ class Tracks:
         entries = self.entries(ctx, chat, now)
         slot, free = self.pick_slot(ctx, chat, entries, app.harness, now)
         step_ctx = self.enter(ctx, app, chat, message, slot, free=free)
-        self.remember_bare(chat, slot, bare, now)
+        self.remember_bare(chat, slot, bare, time.time())
         if not free:
             self.noted("queued", chat, message, ctx=ctx, app=app, behind=behind_of(entries, slot))
         return step_ctx

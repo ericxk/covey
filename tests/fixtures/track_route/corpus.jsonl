@@ -40,7 +40,7 @@
 {"id": "r7-link", "text": "https://example.com/spec", "live": [["running", "整理缓存淘汰策略的对比表", 300, 200]], "quote": "none", "bare": true, "enabled": true, "label": "merge", "rule": "7", "note": ""}
 {"id": "r7-image", "text": "", "live": [["running", "整理缓存淘汰策略的对比表", 90, 20]], "quote": "none", "bare": true, "enabled": true, "label": "merge", "rule": "7", "note": ""}
 {"id": "r7-file", "text": "", "live": [["running", "整理缓存淘汰策略的对比表", 400, 300], ["running", "查一下示例城市今天的天气", 100, 30]], "quote": "none", "bare": true, "enabled": true, "label": "merge", "rule": "7", "note": "the newest one"}
-{"id": "r7-forward", "text": "", "live": [["running", "整理缓存淘汰策略的对比表", 400, 300], ["paused", "把示例项目的 README 翻译成英文", 100, 80]], "quote": "none", "bare": true, "enabled": true, "label": "merge", "rule": "7", "note": ""}
+{"id": "r7-forward", "text": "", "live": [["running", "整理缓存淘汰策略的对比表", 400, 300], ["paused", "把示例项目的 README 翻译成英文", 100, 80]], "quote": "none", "bare": true, "enabled": true, "label": "new", "rule": "7", "note": "bare forward does not hijack a paused task waiting for an answer"}
 {"id": "r7-link-new", "text": "https://example.com/other", "live": [["running", "整理缓存淘汰策略的对比表", 300, 200]], "quote": "none", "bare": true, "enabled": true, "label": "new", "rule": "7", "note": "a link for something else"}
 {"id": "r8-budui", "text": "不对，是英文版", "live": [["running", "整理缓存淘汰策略的对比表", 90, 20]], "quote": "none", "bare": false, "enabled": true, "label": "merge", "rule": "8", "note": ""}
 {"id": "r8-wo-shi-shuo", "text": "我是说用表格", "live": [["running", "整理缓存淘汰策略的对比表", 90, 20]], "quote": "none", "bare": false, "enabled": true, "label": "merge", "rule": "8", "note": ""}

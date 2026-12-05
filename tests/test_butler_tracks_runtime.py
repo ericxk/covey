@@ -326,6 +326,31 @@ class RouteTest(TracksCase):
         self.assertIn("帮我看看这张卡里写了什么", job.prompt_text)
         self.assertEqual(job.start_held_until, 0)
 
+    def test_bare_forward_during_paused_task_opens_buffered_slot_and_takes_follow_up(self):
+        self.send("om_1", LONG)
+        first = self.run_job("om_1", Control(paused=True))
+        self.send("om_2", "{}", message_type="interactive")
+        second = self.job_of("om_2")
+        self.assertIsNotNone(second)
+        self.assertEqual(self.slot_of("om_2"), 1)
+        self.assertGreater(second.start_held_until, 0)  # Slot >= 1 buffers bare forwards for follow-up words.
+        self.assertEqual(first.backend_control.sent, [])  # Paused task was NOT hijacked.
+        self.send("om_3", "帮我看看上面这条转发的需求怎么处理合适", message_type="text")
+        self.judge.assert_not_called()
+        self.assertIsNone(self.job_of("om_3"))
+        self.assertIn("帮我看看上面这条转发的需求怎么处理合适", second.prompt_text)
+        self.assertEqual(second.start_held_until, 0)
+
+    def test_bare_merge_fallback_to_busy_slot_does_not_hold_queued_job(self):
+        from covey.core.steer import SteerRefused
+        self.send("om_1", LONG)
+        self.run_job("om_1", Control(error=SteerRefused("backend refused")))
+        with mock.patch.object(self.app.butler.tracks, "pick_slot", return_value=(0, False)):
+            self.send("om_2", "{}", message_type="interactive")
+        queued = self.job_of("om_2")
+        self.assertIsNotNone(queued)
+        self.assertEqual(queued.start_held_until, 0)
+
     def test_the_router_runs_the_judge_only_when_it_cannot_tell(self):
         self.send("om_1", LONG)
         self.run_job("om_1")

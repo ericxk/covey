@@ -180,7 +180,7 @@ class RuleSixTest(unittest.TestCase):
 
     def test_an_attachment_message_is_not_the_answer_of_this_rule(self):
         decision = say("", *self.paused, bare=True)
-        self.assertEqual((decision.action, decision.why), (MERGE, "7"))
+        self.assertEqual((decision.action, decision.why), (NEW, "7"))
         self.assertEqual(say("   ", *self.paused).action, ASK_JUDGE)  # No words, nothing flagged bare: the judge or new.
 
 
@@ -188,6 +188,12 @@ class RuleSevenTest(unittest.TestCase):
     def test_a_bare_message_joins_the_newest_track(self):
         decision = say("https://example.com/a", job(1, started=400), job(2, started=60), job(3, started=200), bare=True)
         self.assertEqual((decision.action, decision.target, decision.why, decision.job_id), (MERGE, 2, "7", "j2"))
+
+    def test_a_bare_message_does_not_merge_into_a_paused_track(self):
+        decision = say("", job(1, "paused", started=20, owner=5), bare=True)
+        self.assertEqual((decision.action, decision.target, decision.why), (NEW, None, "7"))
+        mixed = say("", job(1, "running", started=400), job(2, "paused", started=60), bare=True)
+        self.assertEqual((mixed.action, mixed.target, mixed.why), (NEW, None, "7"))
 
     def test_a_tie_in_start_time_takes_the_larger_track(self):
         self.assertEqual(say("", job(1, started=100), job(3, started=100), job(2, started=100), bare=True).target, 3)
