@@ -252,8 +252,14 @@ test('全量分项计数与结构化拦下项：消除总数与分项矛盾，�
   assert.equal(zeroWeb.web_count, 0);
   assert.equal(U.summarizeChanges(zeroWeb), '共 5 项更新（核心 5 项）');
 
+  // 老版 Bridge 未提供 web_count 时不按标题正则猜测网页数，且截断时明示“最近 20 条含…”
   const truncated = view({ count: 39, changes: twenty });
-  assert.equal(U.summarizeChanges(truncated), '共 39 项更新（最近 20 条含核心 11 项 · 扩展 9 项，含网页工作台改动 4 项）');
+  assert.equal(U.summarizeChanges(truncated), '共 39 项更新（最近 20 条含核心 11 项 · 扩展 9 项）');
+  // 真实报错里裸露的 docs/ 相对路径应保留，仅清理“按上面”和整句括注提示
+  assert.equal(
+    U.cleanWebText('冲突文件 docs/deploy.md 未提交（各项含义见核心 docs/deploy.md「升级与回滚」）'),
+    '冲突文件 docs/deploy.md 未提交',
+  );
 
   const blocked = view({
     available: false,

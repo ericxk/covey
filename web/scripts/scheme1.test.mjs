@@ -99,7 +99,8 @@ test('更新页 lastLine 与摘要：正常状态与 partial 不再误标红，�
   const fail = U.lastLine({ ...base, last: { state: 'failed', message: '拉取失败', at: now - 60, log: '', tail: [] } }, now);
   assert.equal(fail?.bad, true);
   assert.equal(fail?.tone, 'bad');
-  assert.match(U.summarizeChanges(base), /共 2 项更新.*核心 1 项 · 扩展 1 项.*网页工作台改动 1 项/u);
+  assert.match(U.summarizeChanges({ ...base, core_count: 1, ext_count: 1, web_count: 1 }), /共 2 项更新.*核心 1 项 · 扩展 1 项.*网页工作台改动 1 项/u);
+  assert.equal(U.summarizeChanges(base), '共 2 项更新（核心 1 项 · 扩展 1 项）');
 });
 
 test('群聊权限（T1274 对齐）：活跃群话题省略 ops 全放行，退群后按 ops 限制并给出清晰文案', () => {

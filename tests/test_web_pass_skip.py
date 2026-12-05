@@ -289,6 +289,24 @@ class VolatileTest(SkipCase):
         third = self.full_pass(T0 + 2 * STEP)
         self.assertIn(lead, third)
 
+        # A DONE project's lead is skipped when unchanged, and rebuilds immediately when a member's in-memory state moves.
+        done_pid = "d0ne12345678"
+        done_lead = projects.lead_topic_id(CHAT, done_pid)
+        done_member = "e" * 32
+        done_rec = projects.new_record(chat_id=CHAT, name="已完成专项", project_id=done_pid, now=T0)
+        done_rec["state"] = projects.DONE
+        done_rec["threads"] = [done_member]
+        write_json(projects.record_path(self.state, done_pid), done_rec)
+        write_json(self.state / "topics" / done_member / "topic.json",
+                   {"chat_id": CHAT, "label": "T2", "title": "收尾成员", "project": {"id": done_pid, "role": projects.MEMBER}})
+        write_job(self.state, "k-d-lead", topic_id=done_lead, status="done", message_id="m-dl", updated_at=T0)
+        append_history(self.state / "topics" / done_lead / "history.jsonl", "user", "做完了", {"message_id": "m-dl"})
+        self.sync.shared.states[done_member] = "在做"
+        self.assertIn(done_lead, self.full_pass(T0 + 3 * STEP))
+        self.assertNotIn(done_lead, self.full_pass(T0 + 4 * STEP))
+        self.sync.shared.states[done_member] = "做完"
+        self.assertIn(done_lead, self.full_pass(T0 + 5 * STEP))
+
     def test_artifacts_going_up_are_read_again_at_the_next_pass_and_those_that_failed_or_went_up_are_not(self):
         self.topic()
         cases = {"going": [{"name": "report.md", "uploading": True}], "failed": [{"name": "report.md", "error": "上传超时"}],

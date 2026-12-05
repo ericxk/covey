@@ -193,21 +193,45 @@ def real_home(script, home) -> str:
     return script
 
 
+def _first_segment_tokens(command: str) -> list[str]:
+    """Tokens of the first shell command segment before any unquoted ``;``, ``&&``, ``||``, ``|`` or newline."""
+    first_line = str(command).splitlines()[0] if str(command).splitlines() else ""
+    try:
+        lexer = shlex.shlex(first_line, posix=True, punctuation_chars=";&|")
+        lexer.whitespace_split = True
+        tokens = []
+        for tok in lexer:
+            if tok in (";", "&&", "||", "|"):
+                break
+            tokens.append(tok)
+        return tokens
+    except ValueError:
+        return []
+
+
 def _inspect_hook(command: str, home) -> dict:
     """Classify one PreInvocation command hook into {script, state, fix?} without false-positiving on env prefixes or
-    inline shell commands that do not depend on $HOME."""
+    inline shell commands that do not depend on $HOME, while still checking an explicit script in a compound command's first segment."""
     inline, code = _inline_shell(command)
     if inline:
         if HOME_VAR_RE.search(code):
             fix = HOME_VAR_RE.sub(lambda _: str(home), code)
             if fix != code:
                 return {"script": code, "state": "variable", "fix": fix}
-        # Simple single-command inline wrapper such as ``bash -c 'exec /abs/hook.sh "$@"'``: check its target script.
-        if code and not _has_unquoted_shell_ops(code) and not SHELL_OP_RE.search(code):
-            target = script_of(code)
+        # Inspect the first segment when it explicitly names a script path or runs an interpreter with a script argument.
+        seg = _strip_env_prefix(_first_segment_tokens(code))
+        if seg and seg[0] == "exec":
+            seg = _strip_env_prefix(seg[1:])
+        if seg and not SHELL_OP_RE.search(seg[0]):
+            if INTERPRETER.fullmatch(os.path.basename(seg[0])):
+                args = [w for w in seg[1:] if not w.startswith("-")]
+                target = args[0] if args else ""
+            elif "/" in seg[0]:
+                target = seg[0]
+            else:
+                target = ""
             if target and "$" not in target and not target.startswith("~"):
-                state = script_state(target)
-                return {"script": target, "state": state}
+                return {"script": target, "state": script_state(target)}
         return {"script": code or str(command).strip(), "state": "ok"}
     script = script_of(command)
     state = script_state(script)
@@ -262,8 +286,7 @@ def agy_baseline(home) -> dict:
     elif not hooks:
         problems.append(f"{config / HOOKS} 没登记 PreInvocation 轻推钩子：agy 长时间不说话时没有东西提醒它")
     problems += [HOOK_WORDS[hook["state"]].format(**{"fix": "真实主目录下的绝对路径", **hook})
-                 for hook in hooks if hook["state"] in HOOK_WORDS
-                 and not (hook["state"] == "variable" and hook.get("fix") == hook.get("script"))]
+                 for hook in hooks if hook["state"] in HOOK_WORDS]
     row = {"config": str(config), "rule": rule, "hooks_file": hooks_file, "hooks": hooks, "problems": problems}
     if problems:
         row["advice"] = AGY_ADVICE

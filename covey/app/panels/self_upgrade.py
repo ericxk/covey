@@ -44,30 +44,11 @@ SPAWN_SECONDS = 30  # A run whose wrapper has not written its pid yet counts as 
 CHANGES = 20  # The newest commits the page lists.
 BLOCKERS = 10  # Structured blocker items kept for status or the last failed pre-check.
 TAIL = 8  # The last lines of an upgrade's output kept for the page.
-WEB_CHANGE_RE = re.compile(r"网页|工作台|web|界面|UI", re.I)
-# Terminal-only instructions that make no sense on the web page (e.g. "按上面“拦下”的项处理", repo-relative docs paths).
+# Terminal-only scroll hints and parenthetical doc-reference notes; keep bare paths inside real git errors intact.
 TERMINAL_HINT_RE = re.compile(
     r"[。；，\s]*按上面[“\"']?拦下[”\"']?的项处理(?:（[^）]*）|\([^)]*\))?"
     r"|[（(][^）)]*docs/[\w./-]+[^）)]*[）)]"
-    r"|\bdocs/[\w./-]+"
 )
-PRECHECK_META = {
-    "rollback": ("当前运行版本与目标版本存在分叉或回退", "先确认本地分叉提交，再在终端执行升级或显式回滚"),
-    "restart_blockers": ("仍有任务或操作阻断服务重启", "等待当前任务结束或处理完阻断项后再试"),
-    "creating_worktree": ("有工作区正在创建", "等待工作区创建完成后再重试"),
-    "proxy_sending": ("本地代理正在发送消息", "稍候片刻再重试"),
-    "env_missing": ("服务缺少现网已有的环境变量", "核对服务环境变量配置，补齐后再试"),
-    "env_extra": ("当前环境多出未登记的环境变量", "清理多余环境变量后再试"),
-    "env_value_diff": ("服务环境变量值与现网不一致", "核对服务环境变量值，确认一致后再试"),
-    "permission_env": ("权限环境变量与现网不一致", "核对服务权限配置后再试"),
-    "command_diff": ("服务启动命令与现网配置不一致", "核对启动参数后再试"),
-    "core_lock_mismatch": ("核心与扩展版本锁定不一致", "先同步扩展与核心仓库后再升级"),
-    "extension_env": ("扩展所需的环境变量不完整", "补齐扩展所需环境变量后再试"),
-    "extension_checks": ("扩展自检未通过", "修复报错扩展，或先暂时停用该扩展后再升级"),
-    "personal_problems": ("个人扩展仓库状态异常", "修复数据根扩展目录下的异常仓库后再试"),
-    "dropped_config": ("服务配置包含已废弃参数", "移除已废弃配置项后再升级"),
-    "archive": ("现网目录或归档校验未通过", "在终端核对现网发布目录状态后再试"),
-}
 DONE, PARTIAL, FAILED = "done", "partial", "failed"
 RUNNING = "running"
 WEB_UNDONE, DEPLOY_RUNNING = 4, 3  # The exit codes ``run`` gives meaning to (the extension's dev/install.py upgrade).
@@ -261,35 +242,21 @@ def clean_blockers(items) -> list[dict]:
     return out
 
 
-def _detail_text(value) -> str:
-    if isinstance(value, str):
-        return value.strip()
-    if isinstance(value, list):
-        return "；".join(str(item).strip() for item in value if str(item).strip())
-    if isinstance(value, dict):
-        return "；".join(f"{k}: {v}" for k, v in value.items() if v not in (None, "", [], {}))
-    return "" if value is True else str(value)
-
-
 def tail_blockers(tail) -> list[dict]:
-    """Extract structured blocker items from an upgrade log's tail ([拦下] lines or legacy summary JSON)."""
-    items = []
-    for line in tail or ():
+    """Extract structured blocker items from an upgrade log's tail (machine-readable [拦下JSON] line or legacy summary JSON)."""
+    for line in reversed(tail or ()):
         text = str(line).strip()
-        if not text.startswith("[拦下]"):
+        if not text.startswith(upgrader.BLOCKER_JSON_PREFIX):
             continue
-        body = text.removeprefix("[拦下]").strip()
-        parts = [part.strip() for part in body.split("；") if part.strip()]
-        if not parts:
+        raw_json = text[len(upgrader.BLOCKER_JSON_PREFIX):].strip()
+        try:
+            parsed = json.loads(raw_json)
+        except ValueError:
             continue
-        action = ""
-        if len(parts) >= 2 and parts[-1].startswith("建议："):
-            action = parts.pop().removeprefix("建议：").strip()
-        title = parts[0]
-        detail = "；".join(parts[1:])
-        items.append({"code": "precheck", "title": title, "detail": detail, "action": action})
-    if items:
-        return clean_blockers(items)
+        if isinstance(parsed, list):
+            cleaned = clean_blockers(parsed)
+            if cleaned:
+                return cleaned
     for line in reversed(tail or ()):
         text = str(line)
         pos = text.find("拦下：{")
@@ -300,14 +267,10 @@ def tail_blockers(tail) -> list[dict]:
             found, _ = json.JSONDecoder().raw_decode(raw_json)
         except ValueError:
             continue
-        if not isinstance(found, dict):
-            continue
-        parsed = []
-        for key, value in found.items():
-            title, action = PRECHECK_META.get(str(key), (f"升级前检查未通过（{key}）", "展开升级日志查看具体原因"))
-            parsed.append({"code": str(key), "title": title, "detail": _detail_text(value), "action": action})
-        if parsed:
-            return clean_blockers(parsed)
+        if isinstance(found, dict):
+            cleaned = clean_blockers(upgrader.precheck_blockers({"pre": found}))
+            if cleaned:
+                return cleaned
     return []
 
 
@@ -329,8 +292,6 @@ def clean_status(found) -> dict:
     if core_count is None and ext_count is None and len(changes) >= total and total > 0:
         ext_count = sum(1 for row in changes if row["repo"] == "covey-internal")
         core_count = len(changes) - ext_count
-        if web_count is None:
-            web_count = sum(1 for row in changes if WEB_CHANGE_RE.search(row["subject"]))
     blockers = clean_blockers(found.get("blockers"))
     cleaned = {"live": str(found.get("live") or ""), "latest": str(found.get("latest") or ""),
                "bridge": found.get("bridge") is True,
@@ -560,8 +521,10 @@ class SelfUpgrade:
         last = None
         if "code" in run:
             state, message = outcome(run)
-            tail = [versions.clip(no_paths(line), 300) for line in run.get("tail") or ()][-TAIL:]
-            last_blockers = tail_blockers(run.get("tail") or ()) if state == FAILED else []
+            raw_tail = run.get("tail") or ()
+            tail = [versions.clip(no_paths(line), 300) for line in raw_tail
+                    if not str(line).strip().startswith(upgrader.BLOCKER_JSON_PREFIX)][-TAIL:]
+            last_blockers = tail_blockers(raw_tail) if state == FAILED else []
             last = {"state": state, "message": clean_web_text(message, 300), "at": run.get("finished_at") or 0,
                     "release": run.get("to") or "", "log": log_name(run.get("log"), home),
                     "tail": tail}

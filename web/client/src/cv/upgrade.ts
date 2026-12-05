@@ -84,12 +84,11 @@ export function confirmWords(d: UpgradeData): string {
 /** 文字里的本机绝对路径只留最后一段（新 Covey 推来时已经去掉了，旧的还带着） */
 export const noPaths = (text: string): string => text.replace(/(?<![\w.~/])\/(?:[\w.@+-]+\/)+([\w.@+-]+)\/?/gu, '$1');
 
-/** 去掉只对终端有意义的提示（如“按上面‘拦下’的项处理”和仓库内 docs/*.md 相对路径） */
+/** 去掉本机绝对路径与旧版 Bridge 遗留的终端括注提示（保留报错中正常的仓库相对路径） */
 export function cleanWebText(text: string): string {
   return noPaths(text)
     .replace(/[。；，\s]*按上面[“"']?拦下[”"']?的项处理(?:（[^）]*）|\([^)]*\))?/gu, '')
     .replace(/[（(][^）)]*docs\/[\w./-]+[^）)]*[）)]/gu, '')
-    .replace(/\bdocs\/[\w./-]+/gu, '')
     .replace(/[；，\s]+$/gu, '')
     .trim();
 }
@@ -163,22 +162,19 @@ export function lastLine(d: UpgradeData, now: number): { text: string; bad: bool
   return { text: `上次没更新上${when}${msg ? `：${msg}` : ''}`, bad: true, tone: 'bad' };
 }
 
-/** 把原始提交列表归类成一句人话摘要：优先使用后端截断前统计的全量分项计数，旧版截断数据时明示范围 */
+/** 把原始提交列表归类成一句人话摘要：优先使用后端截断前统计的全量分项计数；网页改动数只信后端按 web/ 路径的统计，未提供时不猜测 */
 export function summarizeChanges(d: Pick<UpgradeData, 'changes' | 'count' | 'core_count' | 'ext_count' | 'web_count'>): string {
   const total: number = Math.max(d.count, d.changes.length);
   if (!total) return '';
   const hasFull: boolean = typeof d.core_count === 'number' || typeof d.ext_count === 'number';
   let coreN = 0;
   let extN = 0;
-  let webN = 0;
+  const webN: number = typeof d.web_count === 'number' && d.web_count > 0 ? d.web_count : 0;
   if (hasFull) {
     coreN = d.core_count ?? 0;
     extN = d.ext_count ?? 0;
-    webN = d.web_count ?? 0;
   } else {
     for (const c of d.changes) {
-      const subj: string = c.subject || '';
-      if (/网页|工作台|web|界面|UI/iu.test(subj)) webN += 1;
       if (c.repo === 'covey-internal') extN += 1;
       else coreN += 1;
     }

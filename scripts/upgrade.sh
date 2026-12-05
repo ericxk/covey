@@ -67,7 +67,6 @@ PRE_WORDS = {
 
 
 CHANGES = 20  # The newest commits --status lists.
-WEB_CHANGE_RE = re.compile(r"网页|工作台|web|界面|UI", re.I)
 NOISE = ("Test map rebuilt",)  # Commits that change no behaviour, left out of what --status says is new.
 outlook = {"live": "", "latest": "", "bridge": False, "web": None, "count": 0, "core_count": 0, "ext_count": 0,
            "web_count": 0, "changes": [], "blocked": "", "blockers": [],
@@ -289,7 +288,7 @@ if live_commit and target and git("cat-file", "-e", f"{live_commit}^{{commit}}")
     web_shas = {line.strip()[:8] for line in git("log", "--format=%H", f"{live_commit}..{target}", "--", "web/").stdout.splitlines() if line.strip()}
 outlook["count"], outlook["changes"] = len(rows), rows[:CHANGES]
 outlook["core_count"], outlook["ext_count"] = len(rows), 0
-outlook["web_count"] = sum(1 for row in rows if row["sha"][:8] in web_shas or WEB_CHANGE_RE.search(row["subject"]))
+outlook["web_count"] = sum(1 for row in rows if row["sha"][:8] in web_shas)
 live_manifest = versions.read_manifest(data / "releases" / live_id) if live_id else {}
 outlook["live_version"] = live_manifest.get("version") or versions.describe_commit(repo, live_commit)
 outlook["latest_version"] = versions.describe_commit(repo, target)

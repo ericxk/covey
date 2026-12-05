@@ -27,6 +27,57 @@ FOLDER, STATUS, RUN, AUTO = "upgrade", "status.json", "run.json", "auto.json"
 SPAWN_SECONDS = 30
 TAIL_LINES = 8
 _FULL_SHA = re.compile(r"[0-9a-f]{40}")
+BLOCKER_JSON_PREFIX = "[拦下JSON] "
+PRECHECK_SAID_ONLY = frozenset({
+    "deploy_running", "env_names", "live_release", "extension_env_note", "extension_notes", "extension_disable",
+    "personal_notes", "switches_on", "shell_startup_env", "shell_startup_note", "deprecated_in_use",
+})
+# Authoritative mapping of deploy_bridge.sh blocking pre-check keys -> (title, suggested action), shared by self_upgrade and installers.
+PRECHECK_META = {
+    "rollback": ("当前运行版本与目标版本存在分叉或回退", "先确认本地分叉提交，再在终端执行升级或显式回滚"),
+    "restart_blockers": ("仍有任务或操作阻断服务重启", "等待当前任务结束或处理完阻断项后再试"),
+    "creating_worktree": ("有工作区正在创建", "等待工作区创建完成后再重试"),
+    "proxy_sending": ("本地代理正在发送消息", "稍候片刻再重试"),
+    "env_missing": ("服务缺少现网已有的环境变量", "核对服务环境变量配置，补齐后再试"),
+    "env_extra": ("当前环境多出未登记的环境变量", "清理多余环境变量后再试"),
+    "env_value_diff": ("服务环境变量值与现网不一致", "核对服务环境变量值，确认一致后再试"),
+    "permission_env": ("权限环境变量与现网不一致", "核对服务权限配置后再试"),
+    "command_diff": ("服务启动命令与现网配置不一致", "核对启动参数后再试"),
+    "core_lock_mismatch": ("核心与扩展版本锁定不一致", "先同步扩展与核心仓库后再升级"),
+    "extension_env": ("扩展所需的环境变量不完整", "补齐扩展所需环境变量后再试"),
+    "extension_checks": ("扩展自检未通过", "修复报错扩展，或先暂时停用该扩展后再升级"),
+    "personal_problems": ("个人扩展仓库状态异常", "修复数据根扩展目录下的异常仓库后再试"),
+    "dropped_config": ("服务配置包含已废弃参数", "移除已废弃配置项后再升级"),
+    "archive": ("现网目录或归档校验未通过", "在终端核对现网发布目录状态后再试"),
+}
+
+
+def blocker_detail(value, limit: int = 200) -> str:
+    """Format one deploy_bridge.sh pre-check value into a bounded plain string with explicit ellipsis on truncation."""
+    if isinstance(value, str):
+        text = value.strip()
+    elif isinstance(value, list):
+        text = "；".join(str(item).strip() for item in value if str(item).strip())
+    elif isinstance(value, dict):
+        text = "；".join(f"{k}: {v}" for k, v in value.items() if v not in (None, "", [], {}))
+    else:
+        text = "" if value is True else str(value).strip()
+    return (text[:limit - 1].rstrip() + "…") if len(text) > limit else text
+
+
+def precheck_blockers(result: dict) -> list[dict]:
+    """Build structured blocker entries ({code, title, detail, action}) from a deploy_bridge.sh pre-check JSON result."""
+    pre = result.get("pre") or {}
+    items = []
+    for key, value in pre.items():
+        if not value or key in PRECHECK_SAID_ONLY:
+            continue
+        title, action = PRECHECK_META.get(str(key), (f"升级前检查未通过（{key}）", "展开升级日志查看具体原因"))
+        items.append({"code": str(key), "title": title, "detail": blocker_detail(value), "action": action})
+    if not items and result.get("error"):
+        items.append({"code": "precheck_error", "title": "升级前检查失败", "detail": blocker_detail(result["error"]),
+                      "action": "展开升级日志查看具体原因"})
+    return items
 
 
 def places(home, state_dir=None) -> list:

@@ -298,12 +298,19 @@ class StartTests(Case):
         self.assertNotIn("/abs/", cleaned["blockers"][0]["detail"])
         self.assertNotIn("docs/deploy.md", cleaned["blockers"][0]["action"])
 
-        # 2. Untruncated >20 changes without explicit counts computes full counts before slicing to 20.
+        # 2. Untruncated >20 changes without explicit counts computes core/ext counts only (never guesses web_count from titles).
         many = [{"repo": "covey" if i < 20 else "covey-internal", "sha": f"{i:08x}",
-                 "subject": "网页优化" if i < 3 else f"fix {i}", "at": 1795600000 - i} for i in range(25)]
+                 "subject": "网页优化 build UI" if i < 3 else f"fix {i}", "at": 1795600000 - i} for i in range(25)]
         computed = self_upgrade.clean_status({**STATUS, "count": 25, "changes": many})
         self.assertEqual(len(computed["changes"]), self_upgrade.CHANGES)
-        self.assertEqual((computed["core_count"], computed["ext_count"], computed["web_count"]), (20, 5, 3))
+        self.assertEqual((computed["core_count"], computed["ext_count"]), (20, 5))
+        self.assertNotIn("web_count", computed)
+
+        # Bare docs/... paths inside genuine git errors are preserved while parenthetical doc hints are removed.
+        self.assertEqual(
+            self_upgrade.clean_web_text("冲突文件 docs/deploy.md 未提交（各项含义见核心 docs/deploy.md「升级与回滚」）"),
+            "冲突文件 docs/deploy.md 未提交",
+        )
 
         # 3. Already truncated legacy status (< count) without counts does not fabricate misleading subcounts.
         legacy = self_upgrade.clean_status({**STATUS, "count": 39, "changes": many[:20]})
@@ -328,18 +335,24 @@ class StartTests(Case):
         self.assertEqual(last["blockers"][0]["code"], "rollback")
         self.assertEqual(last["blockers"][0]["detail"], "17d5e0f1 is not ancestor")
 
-        # 5. New structured [拦下] lines in tail are parsed cleanly into last.blockers.
+        # 5. Machine-readable [拦下JSON] line preserves exact code & semicolons inside detail, and is hidden from displayed tail.
+        payload = json.dumps([
+            {"code": "extension_checks", "title": "扩展自检未通过",
+             "detail": "covey_mine：缺少模块 A；依赖 B 不可用", "action": "先停用异常扩展再重试"},
+        ], ensure_ascii=False)
         self_upgrade.write(up.run_path, {
             "state": "failed", "code": 1, "finished_at": self.now,
             "tail": [
-                "[拦下] 扩展自检未通过；covey_mine 导入失败；建议：先停用异常扩展再重试",
+                "[拦下] 扩展自检未通过；covey_mine：缺少模块 A；依赖 B 不可用；建议：先停用异常扩展再重试",
+                f"[拦下JSON] {payload}",
                 "预检没过，什么都没换：扩展自检未通过",
             ],
         })
         last2 = up.view()["last"]
-        self.assertEqual(last2["blockers"][0]["title"], "扩展自检未通过")
-        self.assertEqual(last2["blockers"][0]["detail"], "covey_mine 导入失败")
+        self.assertEqual(last2["blockers"][0]["code"], "extension_checks")
+        self.assertEqual(last2["blockers"][0]["detail"], "covey_mine：缺少模块 A；依赖 B 不可用")
         self.assertEqual(last2["blockers"][0]["action"], "先停用异常扩展再重试")
+        self.assertFalse(any("[拦下JSON]" in line for line in last2["tail"]))
 
     def test_cli_upgrade_record_refreshes_last_and_skips_active_page_wrapper(self):
         from covey.core import upgrader

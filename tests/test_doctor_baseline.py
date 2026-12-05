@@ -150,10 +150,12 @@ class AgyBaselineTests(Case):
         self.assertEqual(found["problems"], [])
         self.assertTrue(all(h["state"] == "ok" for h in found["hooks"]), found["hooks"])
 
-        # Inline shell referencing $HOME still warns with a real changed fix; missing inline target warns missing.
+        # Inline shell referencing $HOME still warns with a real changed fix; missing inline/compound targets warn missing/relative.
         self.hooks({
             "inline-home": hook("bash -c 'python3 $HOME/.gemini/config/hooks/nudge.py'"),
             "inline-missing": hook(f"sh -c 'exec {self.root}/missing-hook.sh \"$@\"'"),
+            "compound-missing": hook(f"{self.root}/missing-compound.sh && echo done"),
+            "compound-relative": hook("python3 hooks/rel.py | cat"),
         })
         found2 = agy_baseline(self.home)
         by_name = {h["name"]: h for h in found2["hooks"]}
@@ -161,7 +163,9 @@ class AgyBaselineTests(Case):
         self.assertNotEqual(by_name["inline-home"]["fix"], by_name["inline-home"]["script"])
         self.assertIn(str(self.home), by_name["inline-home"]["fix"])
         self.assertEqual(by_name["inline-missing"]["state"], "missing")
-        self.assertEqual(len(found2["problems"]), 2)
+        self.assertEqual(by_name["compound-missing"]["state"], "missing")
+        self.assertEqual(by_name["compound-relative"]["state"], "relative")
+        self.assertEqual(len(found2["problems"]), 4)
 
 
 class AgyRowTests(Case):

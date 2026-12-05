@@ -50,7 +50,7 @@ TOPIC_DAYS = 30  # A full look takes the topics with a job written within this m
 # this long after its last build, for what its inputs cannot say (``limit``: each topic's own, between half of it and all of it): an
 # upload's ledger 重新上传 rewrote, an image another topic sent up, one gone with its message after KEEP_DAYS.
 REBUILD_SECONDS = 1800.0
-CANCELLED_REBUILD_SECONDS = 6 * 3600.0  # Cancelled projects are final: avoid rebuilding unchanged big leads every 15-30 min.
+CLOSED_REBUILD_SECONDS = 6 * 3600.0  # Closed (done/cancelled) projects skip forced rebuilds every 15-30 min unless inputs move.
 CLOSED_PROJECT_STATES = frozenset({projects.CANCELLED, projects.DONE})
 FOLDER_SECONDS = 60.0  # A folder the pass reads whole (Collector.folder) is listed again at least this often, changed or not.
 MENU_SECONDS = 60.0  # How long the model menu a topic's ``config`` reads is kept (Collector.menu).
@@ -1063,7 +1063,12 @@ class Collector:
         lead_mark = None
         if lead_project is not None:
             pid = str(lead_project.get("id") or "")
-            lead_mark = (web_sync.rev(lead_project), file_stamp(project_lead.inbox_dir(state, pid)) if pid else None)
+            members = [t for t in lead_project.get("threads") or () if isinstance(t, str)]
+            lead_mark = (
+                web_sync.rev(lead_project),
+                file_stamp(project_lead.inbox_dir(state, pid)) if pid else None,
+                tuple(self.states.get(t) for t in members),
+            )
         return web_sync.rev([records, questions, files, involved, joined, lead_mark,
                              [self.room.relayed_at(record) for record in records],
                              self.board.get(topic, "") if self.board is not None else None, topic in self.unseen,
@@ -1102,7 +1107,12 @@ class Collector:
         lead_mark = None
         if lead_project is not None:
             pid = str(lead_project.get("id") or "")
-            lead_mark = (web_sync.rev(lead_project), file_stamp(project_lead.inbox_dir(state, pid)) if pid else None)
+            members = [t for t in lead_project.get("threads") or () if isinstance(t, str)]
+            lead_mark = (
+                web_sync.rev(lead_project),
+                file_stamp(project_lead.inbox_dir(state, pid)) if pid else None,
+                tuple(self.states.get(t) for t in members),
+            )
         return web_sync.rev([records, questions, files, involved, joined, lead_mark,
                              [self.room.relayed_at(record) for record in records],
                              self.board.get(topic, "") if self.board is not None else None, topic in self.unseen,
@@ -1129,8 +1139,8 @@ class Collector:
                 self.shared.prints.pop(topic, None)
             else:
                 lead_project = self.leads.get(topic)
-                horizon = (CANCELLED_REBUILD_SECONDS
-                           if lead_project is not None and lead_project.get("state") == projects.CANCELLED
+                horizon = (CLOSED_REBUILD_SECONDS
+                           if lead_project is not None and lead_project.get("state") in CLOSED_PROJECT_STATES
                            else limit(topic))
                 self.shared.prints[topic] = (inputs, tuple(((each["type"], each["key"]), each["rev"]) for each in items),
                                              min(self.due, now + horizon))
