@@ -35,7 +35,7 @@ from covey.core.logs import append_private_text
 from covey.core.butler import worded
 from covey.app import butler_reactions
 from covey.app.panels import quota_return, revisits
-from covey.app.turns import auto_retry, live, policy_retry, repos_turn
+from covey.app.turns import auto_retry, context_summary, live, policy_retry, repos_turn
 from covey.app.butler import butler_relay, butler_reply, butler_tracks, track_digest, unstick
 from covey.app.project import project_lead
 from covey.app.memory import rules_sent
@@ -235,6 +235,7 @@ def process_bridge_reply_job(job: Any, ctx: Any, *, harness, runtime, messenger,
     # What the turn's session now has of the rules and of a lead's pack: only after a turn that ended well (app/memory/rules_sent.py).
     rules_sent.settle(ctx, job, turn.status, runtime.log)
     if turn.status in ("done", "waiting_user"):
+        context_summary.settle(ctx, job, harness, runtime.log)
         project_lead.pack_settle(ctx, job, runtime.log)
     if turn.status != "waiting_user":  # A track of the butler keeps its session a while, or forgets it (app/butler/butler_tracks.py).
         butler_tracks.release_pointer(ctx, job, harness, runtime, status=turn.status)

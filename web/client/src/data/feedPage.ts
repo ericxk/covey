@@ -126,12 +126,22 @@ export function olderRoomBefore(prev: RoomWire | undefined): number | null {
 export const hasOlder = (r: { has_more?: boolean } | undefined): boolean => r?.has_more === true;
 
 /**
- * 快照里的话题没带 config 时（compact=1 下 7 天前的归档普通话题，T1082 二期）退回轮次接口回的完整 topic.config：
- * 话题页的换配置栏（ConfigBar）照旧有东西画。快照里有 config 就用快照的（更新得勤）；都没有原样返回
+ * 快照里的话题没带 config 或 session 时（compact=1 下 7 天前的归档普通话题）退回轮次接口回的完整 topic.config / topic.session：
+ * 话题页的换配置栏（ConfigBar）与会话状态胶囊（SessionChip）照旧有东西画。快照里有就用快照的（更新得勤）；都没有原样返回
  */
-export function withTurnsConfig<T extends { config?: unknown }>(t: T | undefined, full: { config?: unknown } | undefined): T | undefined {
-  if (!t || t.config !== undefined || full?.config === undefined) return t;
-  return { ...t, config: full.config } as T;
+export function withTurnsConfig<T extends { config?: unknown; session?: unknown }>(
+  t: T | undefined,
+  full: { config?: unknown; session?: unknown } | undefined,
+): T | undefined {
+  if (!t || !full) return t;
+  const needConfig: boolean = t.config === undefined && full.config !== undefined;
+  const needSession: boolean = t.session === undefined && full.session !== undefined;
+  if (!needConfig && !needSession) return t;
+  return {
+    ...t,
+    ...(needConfig ? { config: full.config } : {}),
+    ...(needSession ? { session: full.session } : {}),
+  } as T;
 }
 
 /** 按 key 合并两份协作（后来的覆盖先来的），最近动过的在前 */

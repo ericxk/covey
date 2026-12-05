@@ -12,6 +12,7 @@ import { engineText, harnessTitle, isRunning, isWaiting, toneWord, type ToneKey 
 import { MobileProgress, ProgressRail, TopicOverview } from './TopicOverview';
 import { repoLabel } from './launchRepos';
 import { TopicBadge } from './RoleAvatar';
+import { SessionChip } from './SessionChip';
 import { withTurnsConfig } from '../data/feedPage';
 import { lastAgent, listTone, stopPressing } from './topicText';
 import { enterHold, hasOpenAsk, topicKeyOf } from './topicSlot';
@@ -45,8 +46,8 @@ const TopicHead: React.FC<{
   const desktop: boolean = useIsDesktop();
   const canPin: boolean = useCanPin();
   if (!t) return <Head title="话题" back="/" />;
-  // 置顶（v59）：普通话题且允许置顶时显示
-  const pin = canPin && t.kind === 'topic' && topicAllows(t, 'topic_pin') ? <PinButton t={t} className="btn sm a-hpin" label /> : null;
+  // 置顶（v59）：普通话题且允许置顶时显示；手机顶栏省略文字留出标题和会话胶囊空间
+  const pin = canPin && t.kind === 'topic' && topicAllows(t, 'topic_pin') ? <PinButton t={t} className="btn sm a-hpin" label={desktop} /> : null;
   // 停住的跟看板走：看板不列了（看过、点了不管了）就是灰的“已停止”，不再是红的“停住了”
   const tn: ToneKey = failed && !isRunning(t) && !isWaiting(t) ? (stopPressing(t) ? 'stopped' : 'cancelled') : listTone(t);
   const word: string = toneWord(tn);
@@ -84,6 +85,7 @@ const TopicHead: React.FC<{
             ) : null}
             {t.chat?.open_url ? <a className="btn sm" href={t.chat.open_url} target="_blank" rel="noreferrer">在飞书打开</a> : null}
             {pin}
+            <SessionChip topic={t} />
             <button type="button" className="btn sm tdr-btn" onClick={onOpenDrawer} data-testid="topic-drawer-open">
               <PanelRight aria-hidden="true" />
               <span>进度与产物</span>
@@ -91,7 +93,12 @@ const TopicHead: React.FC<{
             </button>
             {shown ? <button type="button" className="btn pri sm a-hact" onClick={go}>{shown.label}</button> : null}
           </span>
-        ) : pin ?? undefined
+        ) : t.session || pin ? (
+          <span className="a-mright">
+            <SessionChip topic={t} />
+            {pin}
+          </span>
+        ) : undefined
       }
     />
   );

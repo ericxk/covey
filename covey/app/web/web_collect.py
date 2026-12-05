@@ -1240,9 +1240,9 @@ class Collector:
             body["queued_jobs"] = queued_items
             if queued_total > len(queued_items):
                 body["queued_total"] = queued_total
-        if (butler and butler_on()) or project:  # Data contract v47: 会话体检, how far its session is from a compaction or a new one (app/web/web_session.py).
-            found_session = web_session.health(state, topic, records, butler=butler, model=choice["model"], running=live is not None,
-                                               now=now or time.time())
+        if not butler or butler_on():  # Data contract v47 / v74: 会话状态 for butler, lead and ordinary topics (app/web/web_session.py).
+            found_session = web_session.health(state, topic, records, butler=butler, lead=bool(project), model=choice["model"],
+                                               running=live is not None, now=now or time.time())
             if found_session:
                 body["session"] = found_session
         body["tone"] = self.tone(records, latest, questions, body["unseen"], body.get("progress"), starts)

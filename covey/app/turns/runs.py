@@ -35,7 +35,7 @@ from covey.app.turns.recovery_cards import paint_answered
 from covey.app.launch.switch_handoff import capped, relay_handoff
 from covey.cards.trace_view import BRIDGE_NOTE
 from covey.core.attachments import encoded_size, fit_images, native_image_attachments
-from covey.core import criteria, devices, gateways, quota_hold, topic_first, turn_source, turn_words
+from covey.core import context_breakdown, criteria, devices, gateways, quota_hold, topic_first, turn_source, turn_words
 from covey.core.checkpoint import (BUTLER_CHECKPOINT_RULE, LEAD_RULE, TOPIC_GIST_RULE, ask_from_reply, audit_recovery,
                                             checkpoint_note, checkpoint_rules, gist_note, images_note, needs_owner,
                                             normalize_questions, question_summary, read_checkpoint, release_user_wait)
@@ -430,6 +430,8 @@ class Runs:
         prompt = self._with_rules(ctx, job, prompt, rules, system=system, fresh=fresh, rules_session=live.rules_session)
         # A Harness that reads them again at every turn keeps the session's own there (its cache), the turn's told above.
         rules = rules_sent.system_text(job.rules_plan, rules) if system else rules
+        job.covey_rules_tokens = context_breakdown.estimate_rules_tokens(rules, None if ctx.device else ctx.workdir)
+        job.covey_rules_in_chat = not live.rules_session
         self._note_rules(ctx, job, fresh=fresh)
         if ctx.options.get(TOOL_LIMIT) == CONSULT:
             # A 协作 ask: no checkpoint file, no context or repository note; its limit's words last.

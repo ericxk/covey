@@ -24,3 +24,14 @@ class AntigravitySessionStore:
             return None
         own = sorted((native_home().parent / STORES).glob(f"*/conversations/{session_id}*"))
         return next(iter(own + sorted(self.sessions_dir(workdir).glob(f"{session_id}*"))), None)
+
+    def log_transcript(self, workdir, session_id) -> Path | None:
+        """The conversation's JSONL transcript under brain/<id>/.system_generated/logs, or None."""
+        if not isinstance(session_id, str) or not UUID_RE.fullmatch(session_id):
+            return None
+        logs = native_home() / "brain" / session_id / ".system_generated" / "logs"
+        for name in ("transcript_full.jsonl", "transcript.jsonl"):
+            candidate = logs / name
+            if candidate.is_file():
+                return candidate
+        return None

@@ -139,12 +139,13 @@ const RUNNING_DATA = sql.raw(`jsonb_build_object('started_at', w.data->'started_
  * T1082 三期：在跑那一轮的条件挪进 lateral 里（不在做的话题不再去扫它的轮次），data 只拼用得到的三样（RUNNING_DATA）。 */
 function snapTopicsSql(preview: number, trimArchived: boolean): ReturnType<typeof sql> {
   const config = trimArchived ? sql.raw(`case when ${ARCHIVED} then null else t.data->'config' end`) : sql.raw(`t.data->'config'`);
-  // v62 actions：只有输入框旁的提示读它（在做的话题），归档的话题不会在做，精简快照不带
+  // v62 actions、v72 queued_jobs 与 v74 session：归档的老普通话题在精简快照里不带，打开话题页时由 /api/topics/:key/turns 补回
   const actions = trimArchived ? sql.raw(`case when ${ARCHIVED} then null else t.data->'actions' end`) : sql.raw(`t.data->'actions'`);
   const queuedJobs = trimArchived ? sql.raw(`case when ${ARCHIVED} then null else t.data->'queued_jobs' end`) : sql.raw(`t.data->'queued_jobs'`);
   const queuedTotal = trimArchived
     ? sql.raw(`case when ${ARCHIVED} then null when jsonb_typeof(t.data->'queued_total') = 'number' then (t.data->>'queued_total')::int end`)
     : sql.raw(`case when jsonb_typeof(t.data->'queued_total') = 'number' then (t.data->>'queued_total')::int end`);
+  const session = trimArchived ? sql.raw(`case when ${ARCHIVED} then null else t.data->'session' end`) : sql.raw(`t.data->'session'`);
   return sql`select t.key, t.number, t.title, t.project_key, t.state, t.unseen, t.updated_at,
   coalesce(nullif(t.data->>'kind', ''), 'topic') as kind, t.data->>'harness' as harness, t.data->>'model' as model,
   t.data->>'model_name' as model_name, left(l.body || '', ${sql.raw(String(Math.floor(preview)))}) as latest, l.role as latest_role, l.status as latest_status, l.lkey as latest_key, l.ljob as latest_job, l.failure as latest_failure,
@@ -156,7 +157,7 @@ function snapTopicsSql(preview: number, trimArchived: boolean): ReturnType<typeo
   (t.data->>'title_custom') = 'true' as title_custom,
   t.data->'chat' as chat, t.data->'started_by' as started_by, t.data->'ops' as ops,
   t.data->>'harness_title' as harness_title, ${actions} as harness_actions, ${queuedJobs} as queued_jobs, ${queuedTotal} as queued_total,
-  t.data->'revisit' as revisit, t.data->'owner_send' as owner_send, t.data->'session' as session, r.data as rdata
+  t.data->'revisit' as revisit, t.data->'owner_send' as owner_send, ${session} as session, r.data as rdata
   from topics t left join lateral (
     ${LATEST_OWN(`(coalesce(nullif(u.data->>'display', ''), u.body) || '') as body, u.role, u.status, u.key as lkey, u.data->>'job_id' as ljob, u.data->'failure' as failure`)}
   ) l on true
@@ -266,8 +267,8 @@ function topicExtras(r: SnapTopicRow): Partial<SnapshotTopic> {
   if (revisit) out.revisit = revisit;
   const drafts = ownerSendOf(r.owner_send);
   if (drafts) out.owner_send = drafts;
-  // v47 会话体检：只有管家和负责人有
-  const session = r.kind === 'butler' || r.kind === 'lead' ? sessionOf(r.session) : undefined;
+  // v47 / v71 会话状态：管家、负责人与普通话题均透传
+  const session = sessionOf(r.session);
   if (session) out.session = session;
   return out;
 }

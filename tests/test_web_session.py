@@ -149,5 +149,58 @@ class LeadTest(unittest.TestCase):
         self.assertEqual(project_lead.rebuild(self.state, LEAD, "", "claude-opus-5", NOW, "s1", records=[]), ("", ""))
 
 
+class TopicTest(unittest.TestCase):
+    def setUp(self):
+        self.state = state_dir(self)
+        self.topic = "d" * 32
+
+    def health(self, records, running=False):
+        return web_session.health(self.state, self.topic, records, butler=False, lead=False, running=running, now=NOW)
+
+    def test_ordinary_topic_uses_window_mode_metrics_and_breakdown(self):
+        bd = {"estimated": True, "total": 520_000, "items": [
+            {"key": "tools", "tokens": 312_000, "pct": 60},
+            {"key": "chat", "tokens": 130_000, "pct": 25},
+            {"key": "system", "tokens": 52_000, "pct": 10, "residual": True},
+            {"key": "rules", "tokens": 26_000, "pct": 5},
+        ]}
+        records = [
+            turn(1, tokens=480_000, context_window=1_000_000, input_tokens=500_000, output_tokens=5_000, cache_read_tokens=400_000),
+            turn(2, tokens=520_000, context_window=1_000_000, input_tokens=600_000, output_tokens=8_000, cache_read_tokens=510_000,
+                 memory_ids=[{"n": "R1"}, {"n": "R2"}], context_breakdown=bd),
+        ]
+        found = self.health(records)
+        self.assertEqual((found["mode"], found["threshold"], found["turns"], found["window"]), ("window", 0, 2, 1_000_000))
+        self.assertNotIn("idle_reset", found)
+        self.assertEqual(found["next"], {"code": "below", "what": "none", "when": ""})
+        self.assertEqual(found["metrics"], {"cache_hit": 85.0, "delta": 40_000, "session_total": 1_113_000, "memory_count": 2})
+        self.assertEqual(found["breakdown"], bd)
+
+    def test_ordinary_topic_window_high_and_manual_compaction(self):
+        high = [turn(1, tokens=720_000, context_window=1_000_000)]
+        self.assertEqual(self.health(high)["next"], {"code": "window_high", "what": "none", "when": ""})
+        folder = Path(self.state) / "topics" / self.topic
+        write_json(folder / compaction.FLAG, {"at": NOW, "job_id": 1})
+        self.assertEqual(self.health(high)["next"], {"code": "pending", "what": "compact", "when": "before_turn"})
+        self.assertEqual(self.health(high, running=True)["next"]["code"], "running")
+
+    def test_delta_skips_stale_turns_and_breakdown_deduplicates_keys(self):
+        records = [
+            turn(1, tokens=100_000),
+            turn(2, tokens=150_000),
+            turn(3, status="failed"),  # Latest ended turn has no context_tokens: delta must not report turn 2 - turn 1.
+        ]
+        found = self.health(records)
+        self.assertNotIn("delta", found.get("metrics", {}))
+
+        dup_bd = {"estimated": True, "total": 100_000, "items": [
+            {"key": "tools", "tokens": 60_000, "pct": 60},
+            {"key": "tools", "tokens": 20_000, "pct": 20},
+            {"key": "chat", "tokens": 40_000, "pct": 40},
+        ]}
+        deduped = self.health([turn(1, tokens=100_000, context_breakdown=dup_bd)])
+        self.assertEqual([it["key"] for it in deduped["breakdown"]["items"]], ["tools", "chat"])
+
+
 if __name__ == "__main__":
     unittest.main()

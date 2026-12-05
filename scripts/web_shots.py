@@ -71,7 +71,7 @@ EXTRA = {"pins": "/", "pinlist": "/topics", "assist": "/settings/config", "proxy
          "devices": "/settings/workspace?at=devices", "rules": "/settings/workspace?at=rules", "turns": "/settings/workspace?at=turns", "usage": "/settings/usage?r=today", "usage30": "/settings/usage?r=30",
          "usage_cal": "/settings/usage?r=7", "usage_table": "/settings/usage?r=7",
          "schedules": "/schedules", "schedule_form": "/schedules",
-         "session": "/butler", "leadsession": f"/projects/{PID}/chat",
+         "session": "/butler", "leadsession": f"/projects/{PID}/chat", "topicsession": "/topics/" + "7" * 32,
          # The rest of the page's routes, for --against (a change of styles reaches every page): 专项一览, 搜索, 新话题, 话题.
          "projects": "/projects", "search": "/search", "new": "/new", "topics": "/topics",
          "settings": "/settings",  # Shot only when named. 设置 itself: a list on a phone (U27), its first tab on a computer.
@@ -90,9 +90,10 @@ PREPARE = {"quota": "() => { for (const row of document.querySelectorAll('.mq-fo
            "usage_cal": "() => document.querySelector('.us-pick')?.click()",
            # The list with a schedule's 最近 N 次 opened: a time skipped and why, a catch-up that failed.
            "schedules": "() => { for (const b of document.querySelectorAll('button')) { if (b.textContent.includes('最近')) b.click(); } }",
-           # 会话体检 (docs/ui.md U21): the chip on the 大厅's head and on a project's 对话, opened.
+           # 会话状态 (docs/ui.md U21): the chip on 大厅, 专项对话 and 话题页, opened.
            "session": "() => document.querySelector('[data-testid=session-chip]')?.click()",
            "leadsession": "() => document.querySelector('[data-testid=session-chip]')?.click()",
+           "topicsession": "() => document.querySelector('[data-testid=session-chip]')?.click()",
            # 角色规则 (docs/ui.md U31): 负责人 picked and a line added to its addition, so the count before a save shows.
            "rules": """() => { for (const b of document.querySelectorAll('[role=radio]')) { if (b.textContent === '负责人') b.click(); }
                const ta = document.querySelector('[data-testid=role-text-lead]'); if (!ta) return;
@@ -164,9 +165,16 @@ def demo_state(state, now):
                 workdir="/absolute/demo-app")
     write_job(state, "k-butler", topic_id=owner, chat_id=CHAT, job_id=31, status="done", model="claude-opus-5-5",
               harness_id="claude", message_id="om_butler_1", started_at=now - 1500, finished_at=now - 1480,
-              input_tokens=42_000, output_tokens=1_200, cache_read_tokens=38_000,
-              # 会话体检 (app/web/web_session.py): its session and where its next turn starts from.
+              input_tokens=118_000, output_tokens=3_200, cache_read_tokens=106_000,
+              # 会话状态 (app/web/web_session.py): its session, breakdown and where its next turn starts from.
               session_id="demo-butler-session", context_tokens=67_000,
+              memory_ids=[{"n": "R1"}, {"n": "R2"}, {"n": "R3"}, {"n": "R4"}],
+              context_breakdown={"estimated": True, "total": 67_000, "items": [
+                  {"key": "tools", "tokens": 28_000, "pct": 42},
+                  {"key": "chat", "tokens": 18_000, "pct": 27},
+                  {"key": "system", "tokens": 13_000, "pct": 19},
+                  {"key": "rules", "tokens": 8_000, "pct": 12},
+              ]},
               timings={"backend_started": now - 1500, "execution_finished": now - 1480})
     history(owner, [("user", "今天把 demo-app 的登录页做掉，顺便给订单接口补集成测试"),
                     ("assistant", "开了两件：T7 做登录页，T8 补订单接口的集成测试。T5 停在模型额度上，等你决定换不换模型。")])
@@ -177,7 +185,7 @@ def demo_state(state, now):
     write_topic(state, topic_id=lead, chat_id=CHAT, harness_id="claude", project=projects.project_field(PID, projects.LEAD))
     write_job(state, "k-lead", topic_id=lead, chat_id=CHAT, job_id=41, status="done", model="claude-opus-5-5",
               harness_id="claude", message_id="om_lead_1", started_at=now - 900, finished_at=now - 870,
-              input_tokens=64_000, output_tokens=2_100, cache_read_tokens=55_000,
+              input_tokens=340_000, output_tokens=8_500, cache_read_tokens=295_000,
               session_id="demo-lead-session", context_tokens=228_000, session_rebuild_reason="tokens",
               timings={"backend_started": now - 900, "execution_finished": now - 870})
     history(lead, [("user", "这个专项先把登录页做出来"),
@@ -199,6 +207,15 @@ def demo_state(state, now):
 
     t7, t8, t5, t6, t9, t4 = ("7" * 32, "8" * 32, "5" * 32, "6" * 32, "9" * 32, "4" * 32)
     topic(t7, 7, "给 demo-app 加登录页", member=True, status="waiting_user", started_at=now - 420,
+          tokens=(860_000, 24_000), session_id="demo-t7-session", context_tokens=529_000, context_window=1_000_000,
+          memory_ids=[{"n": "R1"}, {"n": "R2"}, {"n": "R3"}, {"n": "R4"}, {"n": "R5"}],
+          context_breakdown={"estimated": True, "total": 529_000, "items": [
+              {"key": "tools", "tokens": 270_000, "pct": 51},
+              {"key": "chat", "tokens": 140_000, "pct": 26},
+              {"key": "system", "tokens": 75_000, "pct": 14},
+              {"key": "rules", "tokens": 44_000, "pct": 9},
+          ]},
+          timings={"backend_started": now - 420, "execution_finished": now - 200},
           rows=[("user", "给 demo-app 加个登录页，邮箱加密码就行"),
                 ("assistant", "登录表单和校验写好了，测试也过了。登录成功以后跳到哪里，需要你定一下。")])
     write_json(state / "questions" / "tokdemo0007.json", {

@@ -336,6 +336,7 @@
 | `app/turns/answer_cards.py` | The cards a finished turn's answer went out on: what they say under the answer and keeping their 产物 up to date |
 | `app/turns/answer_delivery.py` | TurnDelivery's answer card sent on its own |
 | `app/turns/auto_retry.py` | Automatic 检查并继续 after a turn that ended without a reply as one of KINDS |
+| `app/turns/context_summary.py` | Capture a finished turn's estimated context breakdown into its job record (worker side) |
 | `app/turns/detached.py` | Run each task in its own process so a bridge restart or deploy does not stop it |
 | `app/turns/diag_summary.py` | 复制诊断 next to 看原因 under a turn that did not succeed |
 | `app/turns/home_turn.py` | The home's part of a turn: the static home block of the rules and what the Harness's environment adds |
@@ -382,7 +383,7 @@
 | `app/web/web_quota.py` | 账号与额度 on the web page |
 | `app/web/web_room.py` | What the web page's room needs beside the butler's and the leads' turns |
 | `app/web/web_said.py` | Who said a topic's owner line and the words the web page shows for it |
-| `app/web/web_session.py` | 会话体检 on the web page |
+| `app/web/web_session.py` | 会话状态 on the web page |
 | `app/web/web_settings.py` | 网页工作台的设置页 (docs/web.md |
 | `app/web/web_switch.py` | 网页换配置 (docs/web.md |
 | `app/web/web_sync.py` | 网页工作台同步: pushes the state of the owner's projects, topics, turns and questions to the web page (网页应用) and … |
@@ -484,6 +485,7 @@
 | `core/collab.py` | 多参与者协作的契约: who owns the delivery of what the owner said (`route`), the states of a collaboration and of each … |
 | `core/collab_records.py` | 协作记录: one file a collaboration, <state>/collab/<id>.json, written by the Bridge alone, under its lock and … |
 | `core/completion.py` | One post-root deadline, independent of model-request retry policy |
+| `core/context_breakdown.py` | Estimate how a session's active context window breaks down across tool output, chat, system/tools, rules and … |
 | `core/criteria.py` | A topic's completion criteria (完成标准) |
 | `core/defaults.py` | Product defaults, separate from provider-native default metadata |
 | `core/deliveries.py` | Supplements sent into a running task: one delivery record each |

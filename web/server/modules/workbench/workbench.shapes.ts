@@ -17,8 +17,12 @@ import {
   type OwnerSendDraft,
   type ProjectGap,
   type ProjectNote,
+  type BreakdownKey,
   type QueuedJobView,
+  type SessionBreakdown,
+  type SessionBreakdownItem,
   type SessionHealth,
+  type SessionMetrics,
   type SessionNext,
   type SettingsAsks,
   type StepView,
@@ -324,15 +328,57 @@ export function revisitOf(v: unknown): TopicRevisit | undefined {
   return { at, what: clip(d.what, 200), ...(setAt !== undefined && setAt > 0 ? { set_at: setAt } : {}), ...(d.running === true ? { running: true } : {}) };
 }
 
+const SESSION_MODES: readonly string[] = ['compact', 'rebuild', 'window'];
 const SESSION_WHAT: readonly string[] = ['compact', 'rebuild', 'none'];
 const SESSION_WHEN: readonly string[] = ['now', 'idle', 'before_turn', 'after_turn', ''];
+const BREAKDOWN_KEYS: readonly string[] = ['tools', 'chat', 'system', 'rules', 'thinking'];
 
-/** v47 会话体检：形状不对（没有 mode、next）就不带；数都要是非负的有限数，时刻没有就是 null */
+function sessionMetricsOf(v: unknown): SessionMetrics | undefined {
+  if (!isObj(v)) return undefined;
+  const d: Record<string, unknown> = obj(v);
+  const out: SessionMetrics = {};
+  const hit: number | undefined = finite(d.cache_hit);
+  if (hit !== undefined && hit >= 0 && hit <= 100) out.cache_hit = Math.round(hit * 10) / 10;
+  const delta: number | undefined = finite(d.delta);
+  if (delta !== undefined) out.delta = Math.round(delta);
+  const total: number = Math.round(finite(d.session_total) ?? 0);
+  if (total > 0) out.session_total = total;
+  const mem: number = Math.round(finite(d.memory_count) ?? 0);
+  if (mem > 0) out.memory_count = mem;
+  return Object.keys(out).length ? out : undefined;
+}
+
+function sessionBreakdownOf(v: unknown): SessionBreakdown | undefined {
+  if (!isObj(v)) return undefined;
+  const d: Record<string, unknown> = obj(v);
+  const total: number = Math.round(finite(d.total) ?? 0);
+  if (total <= 0 || !Array.isArray(d.items)) return undefined;
+  const items: SessionBreakdownItem[] = [];
+  const seen = new Set<string>();
+  for (const raw of d.items.slice(0, 6)) {
+    if (!isObj(raw)) continue;
+    const r: Record<string, unknown> = obj(raw);
+    const key: string = str(r.key);
+    const tok: number = Math.round(finite(r.tokens) ?? 0);
+    const pct: number | undefined = finite(r.pct);
+    if (!BREAKDOWN_KEYS.includes(key) || seen.has(key) || tok <= 0 || pct === undefined || pct < 0 || pct > 100) continue;
+    seen.add(key);
+    items.push({
+      key: key as BreakdownKey,
+      tokens: tok,
+      pct: Math.round(pct),
+      ...(r.residual === true ? { residual: true } : {}),
+    });
+  }
+  return items.length ? { estimated: true, total, items } : undefined;
+}
+
+/** v47 / v74 会话状态：形状不对（没有合法 mode、next）就不带；数都要是非负有限数，时刻没有就是 null */
 export function sessionOf(v: unknown): SessionHealth | undefined {
   if (!isObj(v)) return undefined;
   const d: Record<string, unknown> = obj(v);
   const n: Record<string, unknown> = obj(d.next);
-  if ((d.mode !== 'compact' && d.mode !== 'rebuild') || !isObj(d.next) || !SESSION_WHAT.includes(str(n.what)) || !SESSION_WHEN.includes(str(n.when))) {
+  if (!SESSION_MODES.includes(str(d.mode)) || !isObj(d.next) || !SESSION_WHAT.includes(str(n.what)) || !SESSION_WHEN.includes(str(n.when))) {
     return undefined;
   }
   const count = (x: unknown): number => Math.max(0, Math.round(finite(x) ?? 0));
@@ -344,11 +390,18 @@ export function sessionOf(v: unknown): SessionHealth | undefined {
   if (n.before !== undefined) next.before = clip(n.before, 60);
   if (n.after !== undefined) next.after = clip(n.after, 60);
   const tokens: number = count(d.tokens);
+  const win: number = count(d.window);
   const reset: number = count(d.idle_reset);
+  const metrics: SessionMetrics | undefined = sessionMetricsOf(d.metrics);
+  const breakdown: SessionBreakdown | undefined = sessionBreakdownOf(d.breakdown);
   return {
-    mode: d.mode, threshold: count(d.threshold), turns: count(d.turns), started_at: at(d.started_at), started_why: clip(d.started_why, 24),
+    mode: d.mode as SessionHealth['mode'], threshold: count(d.threshold), turns: count(d.turns), started_at: at(d.started_at), started_why: clip(d.started_why, 24),
     compactions: count(d.compactions), compacted_at: at(d.compacted_at), tokens: tokens > 0 ? tokens : null, ended_at: at(d.ended_at),
-    ...(reset > 0 ? { idle_reset: reset } : {}), next,
+    ...(win > 0 ? { window: win } : {}),
+    ...(reset > 0 ? { idle_reset: reset } : {}),
+    ...(metrics ? { metrics } : {}),
+    ...(breakdown ? { breakdown } : {}),
+    next,
   };
 }
 

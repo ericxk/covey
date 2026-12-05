@@ -804,9 +804,11 @@ class LaunchNoReposTest(unittest.TestCase):
 
 
 class SessionChipTest(unittest.TestCase):
-    """U21: the 会话体检 of the butler and a lead is a chip on the web page's head (the 大厅's, a project's 对话), its ring and how much
-    is used; open, a line each for 上下文, 压缩, 会话 and 下一轮. Its colours say states only (grey, the brand's indigo with a dot when the
-    next turn compacts or starts anew, the running blue): never the waiting orange. The composer's 上下文 line gives way to it."""
+    """U21: the 会话状态 of the butler, a lead and an ordinary topic is a chip on the web page's head (大厅, 专项对话,
+    话题页 desktop & phone), its ring and how much is used; desktop opens a layered dashboard popover and mobile opens a
+    bottom sheet with scrim: hero gauge + segmented breakdown bar, concise breakdown rows, measured efficiency metrics,
+    and compact 压缩/会话/下一轮 rows. Its colours say states only (grey, brand colour with a dot when due/high, running
+    blue) plus cool breakdown segments: never waiting orange or fail red. The composer's 上下文 line gives way to it."""
 
     WEB_CV = REPO / "web" / "client" / "src" / "cv"
 
@@ -815,15 +817,26 @@ class SessionChipTest(unittest.TestCase):
         self.assertRegex(butler, r"<SessionChip topic=\{t\} />\s*<MemberMenu />")
         project = (self.WEB_CV / "ProjectPage.tsx").read_text(encoding="utf-8")
         self.assertRegex(project, r'<div className="rm-lead-head">[\s\S]*?<SessionChip topic=\{lead\} />\s*</div>')
+        topic = (self.WEB_CV / "TopicPage.tsx").read_text(encoding="utf-8")
+        self.assertGreaterEqual(topic.count("<SessionChip topic={t} />"), 2)
+        snap_ts = (REPO / "web" / "server" / "modules" / "workbench" / "workbench.snapshot.ts").read_text(encoding="utf-8")
+        self.assertIn("const session = sessionOf(r.session);", snap_ts)
         self.assertIn("topic?.context && !topic.session ? <ContextMeter", (self.WEB_CV / "Conversation.tsx").read_text(encoding="utf-8"))
 
-    def test_a_chip_and_a_line_each(self):
+    def test_a_chip_layered_popover_and_mobile_sheet(self):
         chip = (self.WEB_CV / "SessionChip.tsx").read_text(encoding="utf-8")
         self.assertIn('className={`sx-btn${open ? \' on\' : \'\'}`}', chip)
         self.assertIn('<span className="sx-n">{v.short}</span>', chip)
+        self.assertIn('open: open && desktop', chip)
+        self.assertIn('enabled: desktop', chip)
+        self.assertIn('className="sx-fill"', chip)
+        self.assertIn('className="sx-sheet"', chip)
+        self.assertIn('className="sx-scrim"', chip)
+        self.assertIn('data-testid="session-breakdown"', chip)
+        self.assertIn('data-testid="session-metrics"', chip)
         words = (self.WEB_CV / "sessionHealth.ts").read_text(encoding="utf-8")
-        self.assertIn("const rows: HealthRow[] = [ctx, compactWords(s, now), start, { label: '下一轮'", words)
-        for label in ("上下文", "压缩", "会话"):
+        self.assertIn("t.kind !== 'butler' && t.kind !== 'lead' && t.kind !== 'topic'", words)
+        for label in ("压缩", "会话", "下一轮"):
             self.assertIn(f"label: '{label}'", words)
 
     def test_colours_say_states_only(self):
@@ -832,6 +845,7 @@ class SessionChipTest(unittest.TestCase):
         self.assertNotIn("--fail", css)
         self.assertIn(".sx-ring.near .sx-arc,.sx-ring.due .sx-arc{stroke:var(--a1)}", css)
         self.assertIn(".sx-ring.now .sx-arc{stroke:var(--run)}", css)
+        self.assertIn(".sx-ring.fresh .sx-track,.sx-ring.unknown .sx-track{stroke-dasharray:2.4 2.4}", css)
 
 
 class ProgressLineTest(unittest.TestCase):
@@ -1333,7 +1347,7 @@ class PinnedSidebarTest(unittest.TestCase):
         self.assertIn("(a.pinned_at as number) - (b.pinned_at as number)", pins)
         css = self.read("sidebar.css")
         self.assertIn(".a-tpw:hover .a-pinb, .a-tpw:focus-within .a-pinb { opacity:1; pointer-events:auto; }", css)
-        self.assertIn('<PinButton t={t} className="btn sm a-hpin" label />', self.read("TopicPage.tsx"))
+        self.assertIn('<PinButton t={t} className="btn sm a-hpin" label={desktop} />', self.read("TopicPage.tsx"))
         # 钉住的行尾常驻实心图钉，不用划掉的图钉
         self.assertIn(".a-tpw.pinned .a-pinb { opacity:1; pointer-events:auto;", css)
         bits = self.read("PinBits.tsx")
