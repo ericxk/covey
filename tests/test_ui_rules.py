@@ -1427,7 +1427,10 @@ class WebColourRulesTest(unittest.TestCase):
     and never paint page headers with a red background."""
 
     WEB_CV = REPO / "web" / "client" / "src" / "cv"
-    RED_TOKEN = re.compile(r"var\(--fail\)|#(?:f2555a|ef4444|dc2626)\b", re.IGNORECASE)
+    RED_TOKEN = re.compile(
+        r"var\(--(?:fail|fail-t|st-stopped)\)|#(?:f2555a|f6656a|f87171|ff6b6b|ef4444|dc2626|c81e1e|b91c1c|e5484d)\b",
+        re.IGNORECASE,
+    )
     SOFT_TINT = re.compile(r"color-mix\(|rgba?\(", re.IGNORECASE)
     HEADER_SEL = re.compile(r"(?:^|[,\s])(?:\.hd|\.mtop|\.st-topbar)(?:$|[,\s{:.])")
 

@@ -196,7 +196,7 @@ python3 -B scripts/web_shots.py --out /absolute/shots --install                 
 - 整页不能上下滚、不横向溢出（工作台自己管滚动）；各页自己竖着滚的滚动区（看板、话题、专项一览、对话、设置这些，`PAGE_SCROLLERS`）也不横向溢出：html、body 不滚，横向越界的是它们，手指能把整页左右拖、露出右边一大块空白（看板的代发草稿在手机上撑宽过一行；演示数据带两条比手机还宽的代发草稿，`demo_drafts`）。手机上这几个滚动区另有 `overflow-x:hidden` 兜底（`mobile.css` 第 8 节），越界照样在这里报；电脑各页标题在同一高度（[UI 规范](ui.md#13-拍板记录) U25）；
 - 对话（话题页、大厅、专项页里的负责人对话）不满一屏时从顶上排：第一块离对话区上沿不超过 `MAX_FEED_GAP`（48px）；
 - 设置各页画出来的输入框、下拉和按钮（`SETTINGS_CONTROLS`）都有宽度，也不被外面 `overflow` 是 `hidden`、`clip` 的盒子横着裁掉（`auto`、`scroll` 的能滚过去，不算）：扩展自己的一节曾把几行套在带 `container-type:inline-size` 的盒子里，放进按内容收缩宽度的一列后量成 0 宽，控件全被裁掉、那一节只剩大片空白。演示数据的「模型」页带一节扩展设置（一个文字框、三个下拉）；
-- 手机上：一级页（看板、大厅、专项、话题、设置；`PHONE_FIRST`）都有底部标签栏（U27）、话题页没有（U24），话题页输入框至少 16px（iOS 对更小的字聚焦时整页放大），`viewport` 禁缩放、`html` 的 `touch-action` 只留滑动。
+- 手机上：一级页（看板、大厅、专项、话题、设置；`PHONE_FIRST`）都有底部标签栏（U27）、话题页和专项详情页没有（U24），话题页输入框至少 16px（iOS 对更小的字聚焦时整页放大），`viewport` 禁缩放、`html` 的 `touch-action` 只留滑动。
 
 改了网页的样子或外壳（`web/client/src/cv/` 的页面、`Shell.tsx`、`feel.css`、入口 HTML）时，截图验收前跑一次；规则本身的单测在 `tests/test_web_stability.py`。
 
