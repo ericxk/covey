@@ -326,13 +326,17 @@ def _topic_delivered_attachments(state_dir, ctx, carried) -> set[Path]:
     return seen
 
 
+SAVED_ATTACHMENT_TTL = 24 * 3600  # Wake-up fallback only reuses owner attachments saved within 24 hours.
+
+
 def handed(env, request, ctx):
     """(the owner's message the request's butler turn answers, the attachments of it the call hands ``ctx``'s
     topic, by the paths the Bridge saved them at: butler_handoff.carry). A project's lead's call hands on its own words (Asked with ``lead``; nothing
     said, but with 话题优先 on what the owner said in the lead's turn he is in, quoted after its task: ``lead_heard``) and
     the files of its turn (all by default when ``attachments`` is omitted; none for ``[]``/``["none"]``; or only those named).
-    Default forwarding falls back to the latest owner input's attachments only on pure wake-up turns and skips files the
-    target topic already received (wildcard ``["all"]`` on wake-up fallback is deduplicated too)."""
+    Default forwarding falls back to the latest owner input's attachments (within SAVED_ATTACHMENT_TTL) only on pure wake-up
+    turns with no attachments of their own, and skips files the target topic already received (wildcard ``["all"]`` on wake-up
+    fallback is deduplicated too)."""
     lead = lead_of(env, request)
     if lead is not None:
         chosen = request.args.get("attachments")
@@ -347,22 +351,6 @@ def handed(env, request, ctx):
         if not attachments and wake and not steered:
             attachments, roots = lead_saved_attachments(env.state_dir, lead[0], request.job_key)
             used_fallback = bool(attachments)
-        elif attachments and chosen is None:
-            saved_att, saved_roots = lead_saved_attachments(env.state_dir, lead[0], request.job_key)
-            if saved_att:
-                merged_att = list(attachments)
-                seen_paths = {Path(item.path).resolve() for item in attachments}
-                for item in saved_att:
-                    try:
-                        resolved = Path(item.path).resolve()
-                    except (OSError, RuntimeError):
-                        resolved = None
-                    if resolved is None or resolved not in seen_paths:
-                        merged_att.append(item)
-                        if resolved is not None:
-                            seen_paths.add(resolved)
-                attachments = tuple(merged_att)
-                roots = tuple(dict.fromkeys((*roots, *saved_roots)))
         owner = butler_handoff.Asked(attachments=attachments, roots=roots, lead=lead[1] or "专项", grant=grant, **said)
         items = butler_handoff.picked(owner.attachments, pick)
         carried = butler_handoff.carry(items, owner.roots) if items else []
@@ -387,8 +375,8 @@ def handed_summary(owner, items) -> dict:
 
 def lead_saved_attachments(state_dir, project_id, job_key) -> tuple[tuple, tuple]:
     """Attachments carried by the project's single latest prior owner input (relayed hand-on, direct/answer/talk lead
-    turn, or kickoff origin when no later owner input exists), for wake-up dispatches and consecutive image turns when
-    ``attachments`` is omitted; returns ((), ()) when that latest prior owner input had no attachments."""
+    turn, or kickoff origin when no later owner input exists), for wake-up dispatches when the turn has no attachments of its
+    own; returns ((), ()) when that latest prior owner input had no attachments or is older than SAVED_ATTACHMENT_TTL."""
     from covey.core.attachments import attachments_from_dicts
     from covey.core.state import epoch_seconds
 
@@ -398,6 +386,7 @@ def lead_saved_attachments(state_dir, project_id, job_key) -> tuple[tuple, tuple
     except (KeyError, OSError, ValueError):
         return (), ()
     lead = str(record.get("lead_topic_id") or "")
+    now = time.time()
     candidates = []
     for index, row in enumerate(record.get("relayed") or ()):
         if not isinstance(row, dict):
@@ -412,10 +401,15 @@ def lead_saved_attachments(state_dir, project_id, job_key) -> tuple[tuple, tuple
             candidates.append((epoch_seconds(prior.get("created_at")) or 0, len(candidates), "job", key))
     if candidates:
         candidates.sort(key=lambda entry: (entry[0], entry[1]))
-        _, _, kind, payload = candidates[-1]
+        latest_at, _, kind, payload = candidates[-1]
+        if latest_at and now - latest_at > SAVED_ATTACHMENT_TTL:
+            return (), ()
         saved = payload if kind == "relayed" else list(butler_handoff.asked(state, payload).attachments)
     else:
         origin = record.get("origin") if isinstance(record.get("origin"), dict) else {}
+        origin_at = float(origin.get("at") or 0) or epoch_seconds(record.get("created_at")) or 0.0
+        if origin_at and now - origin_at > SAVED_ATTACHMENT_TTL:
+            return (), ()
         saved = attachments_from_dicts(origin.get("attachments"))
     if not saved:
         return (), ()
@@ -1161,7 +1155,7 @@ def topic_send(env, request):
     changed = set_criteria(env, ctx, request.args.get("criteria"))
     if changed is not None:
         data["criteria"] = changed
-    title = arg_text(request.args.get("title"), 40) or topic_title(Path(env.state_dir), ctx.topic_id)
+    title = arg_text(request.args.get("title"), 20) or topic_title(Path(env.state_dir), ctx.topic_id)
     owner, items = handed(env, request, ctx)
     # Words handed to a topic are its words' sender's (the butler's, a lead's: WAVE12 C1), as a supplement or a next turn.
     data["handed"] = handed_summary(owner, items)

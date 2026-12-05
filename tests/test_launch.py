@@ -1147,3 +1147,65 @@ class WebLaunchTests(LaunchCase):
         with mock.patch.object(butler_topics, 'declared_repos', create=True, side_effect=ValueError('没有这个仓库')):
             with self.assertRaisesRegex(ValueError, '没有这个仓库'):
                 self.plan(repos=[{'name': 'nope', 'mode': 'write'}])
+
+    def test_web_launch_and_switch_normalize_default_effort_and_model_settings_blocks_leak(self):
+        import dataclasses
+        from types import SimpleNamespace
+        from covey.app.web import web_launch, web_switch
+        from covey.core.model_settings import ModelSettings
+        from covey.core.topics import load_topic
+
+        # 1. web_launch translates menu placeholder "default" to "" via budget_effort().
+        no_level = {'harness': 'codex', 'model': 'solo-model', 'label': 'Solo', 'levels': []}
+        with mock.patch('covey.app.launch_models.available_models', return_value={'codex:solo-model': no_level}):
+            plan = web_launch.plan_of(self.env, self.web_ctx, 'chat', {'model': 'codex:solo-model', 'effort': 'default'})
+        self.assertEqual((plan['model'], plan['effort'], plan['preference_effort']), ('solo-model', '', 'default'))
+
+        # 2. web_switch translates menu placeholder "default" to "" via budget_effort().
+        from covey.core.state import write_json
+        from covey.core.topics import topic_file, topic_key
+        tid = topic_key('chat', 'om_sw')
+        write_json(topic_file(self.ctx.state_dir, tid), {
+            'topic_id': tid, 'chat_id': 'chat', 'root_id': 'om_sw', 'harness_id': 'codex', 'binding_revision': 1,
+            'workspace_locked': True, 'harness_locked': True, 'model_settings_snapshot': True,
+            'model': 'codex-model', 'effort': 'high', 'workspace_name': 'project',
+            'workdir': str(self.work), 'run_mode': 'direct',
+        })
+        with mock.patch('covey.app.launch_models.available_models', return_value={'codex:solo-model': no_level}), \
+                mock.patch('covey.app.card_lanes.after_ack'):
+            web_switch.switch(self.env, 'op-sw-def', 'chat', tid, {'model': 'codex:solo-model', 'effort': 'default'})
+        switched = load_topic(self.ctx.state_dir, tid)
+        self.assertEqual((switched['model'], switched['effort']), ('solo-model', ''))
+
+        # 3. ModelSettings.prepare_submission_context strips literal "default" on every Harness and runs normalizer on non-empty models.
+        seen = []
+
+        class FakeBackend:
+            def normalize_model_settings(self, ctx, model, effort):
+                seen.append((model, effort))
+                if effort == 'bogus':
+                    raise ValueError('bad effort')
+                return model, effort
+
+        harness = SimpleNamespace(spec=SimpleNamespace(name='fake'), backend=FakeBackend(),
+                                  refuse_while_unavailable=lambda: None)
+        ms = ModelSettings(harness)
+        locked = dataclasses.replace(
+            self.ctx, topic_id=tid, history_path=topic_file(self.ctx.state_dir, tid).parent / 'history.jsonl',
+            model='m1', effort='default',
+        )
+        out = ms.prepare_submission_context(locked)
+        self.assertEqual((out.model, out.effort), ('m1', ''))
+        self.assertEqual(seen, [('m1', '')])
+        with self.assertRaisesRegex(ValueError, 'bad effort'):
+            ms.prepare_submission_context(dataclasses.replace(locked, effort='bogus'))
+        # Backend without normalize_model_settings (Codex) still strips literal "default" to "".
+        plain_ms = ModelSettings(SimpleNamespace(spec=SimpleNamespace(name='codex'), backend=SimpleNamespace(),
+                                                 refuse_while_unavailable=lambda: None))
+        self.assertEqual(plain_ms.prepare_submission_context(locked).effort, '')
+
+        # 4. Codex appserver omits "model" when ctx.model is empty.
+        from covey.backends.codex import appserver
+        empty_ctx = dataclasses.replace(self.ctx, model='', effort='')
+        params = appserver.thread_params(empty_ctx, 'hi', None, '')
+        self.assertNotIn('model', params)

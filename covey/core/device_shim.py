@@ -30,6 +30,7 @@ gone groups a killed ``exec`` left behind (``gc_marks``).
 from __future__ import annotations
 
 import base64
+import errno
 import fnmatch
 import hashlib
 import json
@@ -154,16 +155,42 @@ def write_json(path, value):
 
 
 def create_exclusive(path, data):
-    """Create ``path`` with ``data`` whole, or return False when it exists (a hard link is atomic)."""
-    tmp = "%s.new%d" % (path, os.getpid())
+    """Create ``path`` with ``data`` whole, or return False when it exists.
+
+    Uses an atomic hard link when supported and falls back to ``O_CREAT | O_EXCL`` on filesystems
+    where ``os.link`` fails with EPERM/ENOTSUP/EOPNOTSUPP/EXDEV.
+    """
+    tmp = "%s.new%d.%s" % (path, os.getpid(), os.urandom(4).hex())
     write_file(tmp, data)
     try:
         os.link(tmp, path)
         return True
     except FileExistsError:
         return False
+    except OSError as exc:
+        if exc.errno not in (errno.EPERM, errno.ENOTSUP, errno.EOPNOTSUPP, errno.EXDEV):
+            raise
     finally:
-        os.unlink(tmp)
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    except FileExistsError:
+        return False
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+        return True
+    except BaseException:
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+        raise
 
 
 def read_json(path):
@@ -1321,7 +1348,16 @@ def cmd_put(req, wire):
         raise Fail("sha_mismatch", "the segment's sha256 differs from the header's")
     if offset == 0 and whole and os.path.isfile(path) and os.path.getsize(path) == total and sha256_of(path) == whole:
         return {"same": True, "written": 0}
-    part = path + ".covey-part"
+    done = offset + count >= total
+    single = offset == 0 and done
+    if single:
+        part = "%s.covey-part.%d.%s" % (path, os.getpid(), os.urandom(4).hex())
+    else:
+        tid = req.get("transfer_id")
+        if isinstance(tid, str) and re.fullmatch(r"[A-Za-z0-9._-]{1,64}", tid):
+            part = "%s.covey-part.%s" % (path, tid)
+        else:
+            part = path + ".covey-part"
     if offset == 0:
         os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
         fd = os.open(part, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode)
@@ -1333,15 +1369,22 @@ def cmd_put(req, wire):
         if have != offset:
             raise Fail("bad_offset", "the partial file holds %d bytes, not %d" % (have, offset))
         fd = os.open(part, os.O_WRONLY | os.O_APPEND)
-    with os.fdopen(fd, "ab") as handle:
-        handle.write(data)
-    done = offset + count >= total
-    if done:
-        if whole and sha256_of(part) != whole:
-            os.unlink(part)
-            raise Fail("sha_mismatch", "the assembled file's sha256 differs from total_sha256")
-        os.chmod(part, mode)
-        os.replace(part, path)
+    try:
+        with os.fdopen(fd, "ab") as handle:
+            handle.write(data)
+        if done:
+            if whole and sha256_of(part) != whole:
+                os.unlink(part)
+                raise Fail("sha_mismatch", "the assembled file's sha256 differs from total_sha256")
+            os.chmod(part, mode)
+            os.replace(part, path)
+    except BaseException:
+        if single:
+            try:
+                os.unlink(part)
+            except OSError:
+                pass
+        raise
     return {"same": False, "written": count, "done": done}
 
 

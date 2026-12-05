@@ -158,7 +158,7 @@ class TopicStartTest(ButlerTopicsCase):
         codex = self.app.apps["codex"]
         default = codex.models.configured_context(codex.harness.context).model  # The Bridge's own default.
         self.assertEqual((topic["harness_id"], topic["model"], topic["effort"], topic["workspace_name"]),
-                         ("codex", default, "high", "project"))
+                         ("codex", default or "codex-model", "high", "project"))
         self.assertTrue(topic["workspace_locked"] and topic["harness_locked"])
         self.assertEqual(topic["binding_revision"], 1)
         self.assertEqual(topic["origin"], {"kind": "main", "request": "r1", "job_key": "main-job",
@@ -484,7 +484,7 @@ class TopicDefaultsTest(ButlerTopicsCase):
         self.launched("claude:opus", "max")
         self.defaults(harness="codex")
         bridge = self.own("codex")
-        self.assertEqual(self.resolved(), ("codex", bridge.model, bridge.effort,
+        self.assertEqual(self.resolved(), ("codex", bridge.model or "gpt", bridge.effort,
                                            {"harness": "settings", "model": "bridge", "effort": "bridge"}))
         self.defaults(harness="claude", model="opus", effort="max")
         self.assertEqual(self.resolved(harness="codex", model="gpt")[1:3], ("gpt", bridge.effort))
@@ -494,9 +494,9 @@ class TopicDefaultsTest(ButlerTopicsCase):
 
     def test_with_nothing_set_the_last_launch_then_the_bridge(self):
         self.assertEqual(self.resolved()[3], {"harness": "bridge", "model": "bridge", "effort": "bridge"})
-        self.launched("claude:gone", "max")  # A model no longer on the menu: the Bridge's model.
+        self.launched("claude:gone", "max")  # A model no longer on the menu: the Bridge's model, validated against catalog.
         name, model, _, sources = self.resolved()
-        self.assertEqual((name, model, sources["model"]), ("claude", self.own("claude").model, "bridge"))
+        self.assertEqual((name, model, sources["model"]), ("claude", "opus", "bridge"))
         # 模型原生默认 names no budget: the one the 设置 card would save (its 推荐), T718.
         self.launched("claude:opus", "default")
         self.assertEqual(self.resolved(), ("claude", "opus", "xhigh",
@@ -1492,3 +1492,39 @@ class NumberedTopicTest(unittest.TestCase):
         self.assertEqual(butler_topics.numbered_topic(self.state, CHAT, 6), "")
         write_json(self.state / "topics" / ("6" * 32) / "topic.json", {"topic_id": "6" * 32, "chat_id": CHAT, "topic_number": 6})
         self.assertEqual(butler_topics.numbered_topic(self.state, CHAT, 6), "6" * 32)
+
+
+class TitleAndCatalogFallbackTest(ButlerTopicsCase):
+    MENU = TopicDefaultsTest.MENU
+
+    def test_stale_bridge_default_model_falls_back_to_live_catalog_first_model(self):
+        import dataclasses
+        from covey.app.butler import butler_model_choice
+
+        codex = self.app.apps["codex"]
+        stale = dataclasses.replace(codex.harness.context, model="gpt-6-astra")
+        with mock.patch.object(codex.models, "configured_context", return_value=stale):
+            got = butler_model_choice.resolve(
+                self.app.topics, self.ctx.state_dir, CHAT, butler_settings.TopicDefaults(),
+                {"harness": "codex"}, choices=self.MENU,
+            )
+        self.assertEqual((got["harness"], got["model"], got["sources"]["model"]), ("codex", "gpt", "bridge"))
+
+    def test_topic_send_clips_title_to_20_chars_matching_prompt(self):
+        import time
+        from covey.core import butler_requests
+
+        with mock.patch("covey.app.butler.butler_model_choice.available_models", return_value=self.MENU):
+            started = self.start("s1", harness="codex", model="gpt", effort="high")
+        self.assertTrue(started["ok"], started)
+        tid = started["data"]["topic_id"]
+        job = self.job("s1")
+        self.app.apps["codex"].runtime.unregister_reply_job(job)
+        self.app.apps["codex"].runtime.jobs.queue.get_nowait()  # Drain s1 so we inspect s2's clipped title.
+        long_title = "标" * 35
+        req = butler_requests.Request("s2", "topic_send", {"topic": tid, "text": "继续检查", "title": long_title},
+                                      created_at=time.time(), job_key="main-job")
+        ans = butler_topics.topic_send(self.env, req)
+        self.assertTrue(ans["ok"], ans)
+        queued = self.app.apps["codex"].runtime.jobs.queue.get_nowait()
+        self.assertEqual(len(queued.title), 20)

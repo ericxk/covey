@@ -176,6 +176,10 @@ class ClaudeBackend(BackendRuntime):
     def refresh_model_catalog(self, ctx):
         return with_extension_models(model_catalog(self, ctx, self.child_env(ctx), refresh=True))
 
+    # normalize_model_settings probes the live claude CLI when its 60s cache misses (up to 30s), so skip it on the
+    # synchronous message-consumer path for already-bound non-empty models; worker-side checks still run.
+    normalize_non_empty_on_submit = False
+
     def normalize_model_settings(self, ctx, model, effort):
         if not model:
             return model, effort

@@ -80,18 +80,51 @@ WORKTREE_STATUS = 'creating_worktree'
 OPEN_FORMS = frozenset({'ready', MANAGING})
 
 
+# Retry states shared by automatic retries (auto_retry_state) and safety-fallback retries (policy_retry_state).
+RETRY_PENDING_STATES = frozenset({'pending', 'submitting'})
+RETRY_AHEAD_STATES = frozenset({'pending', 'submitting', 'queued'})
+
+
+def retry_pending(job, include_queued: bool = False) -> bool:
+    """Whether ``job`` has an automatic or safety-fallback retry pending (or already queued when ``include_queued``)."""
+    if not isinstance(job, dict):
+        return False
+    states = RETRY_AHEAD_STATES if include_queued else RETRY_PENDING_STATES
+    return job.get('auto_retry_state') in states or job.get('policy_retry_state') in states
+
+
+def retry_queued(job) -> bool:
+    """Whether ``job`` has already queued an automatic or safety-fallback retry."""
+    if not isinstance(job, dict):
+        return False
+    return job.get('auto_retry_state') == 'queued' or job.get('policy_retry_state') == 'queued'
+
+
 def merge_job_record(current, fields):
     """Terminal execution state cannot be reverted by a late heartbeat."""
     result = {**current, **fields}
-    recovery = fields.get('status') == 'continued' and bool(fields.get('resumed_by'))
+    old, new = current.get('status'), fields.get('status', current.get('status'))
+    failed_delivery = (
+        old == 'failed'
+        and (
+            current.get('delivery_ok') is False
+            or current.get('question_delivery_ok') is False
+            or bool(current.get('checkpoint_question_error'))
+            or bool(current.get('checkpoint_question_registration_pending'))
+        )
+    )
+    recovery = (
+        fields.get('status') == 'continued'
+        and bool(fields.get('resumed_by'))
+        and (old == 'waiting_user' or failed_delivery)
+    )
     saved_reply = bool(current.get('final_text')) or (
         current.get('checkpoint_question_deferred') is True and current.get('final_text') == '')
-    delivery_repaired = (current.get('status') in {'failed', 'interrupted'} and fields.get('delivery_ok') is True
+    delivery_repaired = (old in {'failed', 'interrupted'} and fields.get('delivery_ok') is True
         and saved_reply and fields.get('status') == current.get('execution_status', 'done'))
-    deferred_delivery_failed = (current.get('status') in {'running', 'waiting_user'}
+    deferred_delivery_failed = (old in {'running', 'waiting_user'}
         and fields.get('status') == 'failed' and fields.get('question_delivery_ok') is False
         and current.get('checkpoint_question_deferred') is True and current.get('execution_status') == 'waiting_user')
-    old, new = current.get('status'), fields.get('status', current.get('status'))
     if old in JOB_TRANSITIONS and new != old and new not in JOB_TRANSITIONS[old] and not (recovery or delivery_repaired or deferred_delivery_failed):
         result['status'] = current['status']
         result['status_message'] = current.get('status_message', '')

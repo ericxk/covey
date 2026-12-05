@@ -24,6 +24,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 import threading
@@ -366,11 +367,44 @@ def outcome(run) -> tuple:
     return FAILED, cleaned_why or f"退出码 {code}，请查看日志"
 
 
+def run_status_command(argv, *, capture_output=True, text=True, timeout=STATUS_SECONDS,
+                       stdin=subprocess.DEVNULL, cwd=None) -> subprocess.CompletedProcess:
+    """Run the upgrader's status command in its own process group so timeouts terminate child processes too."""
+    stdout = subprocess.PIPE if capture_output else None
+    stderr = subprocess.PIPE if capture_output else None
+    proc = subprocess.Popen(argv, stdin=stdin, stdout=stdout, stderr=stderr, text=text,
+                            cwd=cwd, start_new_session=True)
+    try:
+        out, err = proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(proc.pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+        try:
+            out, err = proc.communicate(timeout=2)
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            out, err = proc.communicate()
+        raise subprocess.TimeoutExpired(argv, timeout, output=out, stderr=err)
+    except BaseException:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        proc.communicate()
+        raise
+    return subprocess.CompletedProcess(argv, proc.returncode, out, err)
+
+
 class SelfUpgrade:
     """This deployment's upgrade from the page. ``state_dir``: the Bridge's; ``home``: the data home (``data_home()`` by default);
     ``log(text)``: the Bridge's log."""
 
-    def __init__(self, state_dir, log=lambda text: None, home=None, popen=subprocess.Popen, run=subprocess.run,
+    def __init__(self, state_dir, log=lambda text: None, home=None, popen=subprocess.Popen, run=run_status_command,
                  clock=time.time) -> None:
         self.state = Path(state_dir)
         self.folder = self.state / FOLDER
@@ -397,14 +431,13 @@ class SelfUpgrade:
     # -- checking --------------------------------------------------------------------------------------------------------
 
     def check(self) -> dict:
-        """Run ``status`` once (or wait for the one running) and keep its answer; the status kept, with ``error`` when this one failed
-        (the fields of the check before stay). Never raises."""
+        """Run ``status`` once (or return the cached status immediately if another check is running) and keep its answer;
+        the status kept, with ``error`` when this one failed (the fields of the check before stay). Never raises."""
         cfg = self.config()
         if cfg is None:
             return {}
         if not self.check_lock.acquire(blocking=False):
-            with self.check_lock:  # Another one runs: its answer is this one's.
-                return read(self.status_path)
+            return read(self.status_path)
         self.checking = True
         try:
             if self.running():

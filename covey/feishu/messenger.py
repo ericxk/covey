@@ -19,8 +19,8 @@ from covey.core.topics import remember_topic_message, topic_label, topic_title
 from covey.feishu import cardkit, sdk
 from covey.feishu.delivery import safe_idempotency_key, send_message_with_fallback
 from covey.feishu.message_request import message_argv, runner as message_runner
-from covey.feishu.transport import (CARD_EXPIRED, NOT_SENT, SENT, UNCERTAIN, Failure, call, data_of, last_failure,
-                                    lark_argv, message_id_of, outcome, reason, run_cli, set_failure)
+from covey.feishu.transport import (CARD_EXPIRED, NOT_SENT, SENT, UNCERTAIN, CardWriteError, Failure, call, data_of,
+                                    last_failure, lark_argv, message_id_of, outcome, reason, run_cli, set_failure)
 
 _MESSAGE_ID = re.compile(r"om_[A-Za-z0-9_-]+")
 _PATH_ID = re.compile(r"[A-Za-z0-9_-]+")  # An id put in an API path (a reaction id) as it is.
@@ -510,7 +510,7 @@ class Messenger:
                                           voice=voice, chat_id=chat_id,
                                           what=(about.what if about else "") or "卡片")
                     if update_only:
-                        raise ValueError(f"{reason(failure)}，请前往网页工作台查看或重新打开新卡操作")
+                        raise CardWriteError(f"{reason(failure)}，请前往网页工作台查看或重新打开新卡操作", code=CARD_EXPIRED)
                     return False
                 if update_only:
                     raise ValueError("卡片更新失败，未创建新卡；请稍后重试")

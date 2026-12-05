@@ -360,6 +360,62 @@ class DropTest(CacheCase):
                 self.assertEqual(read_object(self.folder / "a.json")["n"], 1)
                 self.assertEqual(file_cache.names(self.folder, dots=False), ["a.json"])
 
+    def test_in_place_write_with_same_inode_reloads_in_listed_folder(self):
+        cache = file_cache.enable()
+        target = self.folder / "a.json"
+        before_ino = target.stat().st_ino
+        with file_cache.reading():
+            file_cache.paths(self.folder)
+            self.assertEqual(read_object(target)["n"], 1)
+        # In-place write keeps the exact same inode (common on non-NFSv4 / FUSE filesystems) while changing size & mtime.
+        with target.open("w", encoding="utf-8") as handle:
+            handle.write(json.dumps({"id": "a", "n": 42, "extra": "changed-in-place"}))
+        self.assertEqual(target.stat().st_ino, before_ino)
+        now_ns = time.time_ns() + 2 * 10**9
+        os.utime(target, ns=(now_ns, now_ns))
+        os.utime(self.folder, ns=(now_ns, now_ns))
+        with cache.lock:
+            for entry in cache.entries.values():
+                entry.checked_at = 0.0
+                entry.listed_at = 0.0
+        cache.round()
+        with file_cache.reading():
+            self.assertEqual(read_object(target)["n"], 42)
+
+    def test_background_refresh_and_wrote_hook_log_rate_limited_warnings(self):
+        now = [100.0]
+        cache = file_cache.Cache(clock=lambda: now[0])
+        calls = [0]
+
+        def broken_round():
+            calls[0] += 1
+            if calls[0] == 3:
+                now[0] += file_cache.ERROR_LOG_INTERVAL + 1
+            if calls[0] >= 3:
+                cache.stopped.set()
+            raise RuntimeError("disk vanished")
+
+        cache.round = broken_round
+        with mock.patch.object(cache.stopped, "wait", side_effect=lambda _: cache.stopped.is_set()), \
+                self.assertLogs("covey.core.file_cache", level="WARNING") as logs:
+            cache.run()
+        self.assertEqual(len(logs.output), 2)
+        self.assertTrue(all("file cache refresh failed" in line for line in logs.output))
+
+        # wrote() hook also logs and rate-limits warnings instead of silently passing.
+        file_cache._cache = cache
+        try:
+            with mock.patch.object(cache, "wrote", side_effect=RuntimeError("boom")), \
+                    self.assertLogs("covey.core.file_cache", level="WARNING") as wrote_logs:
+                file_cache.wrote(self.folder / "a.json", b"{}")
+                file_cache.wrote(self.folder / "a.json", b"{}")
+                now[0] += file_cache.ERROR_LOG_INTERVAL + 1
+                file_cache.wrote(self.folder / "a.json", b"{}")
+            self.assertEqual(len(wrote_logs.output), 2)
+            self.assertTrue(all("file cache wrote hook failed" in line for line in wrote_logs.output))
+        finally:
+            file_cache._cache = None
+
 
 if __name__ == "__main__":
     unittest.main()

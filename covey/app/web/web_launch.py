@@ -185,7 +185,7 @@ def plan_of(env, ctx, chat, payload) -> dict:
     from covey.app.launch_models import run_choice
     from covey.app.launch.launch_submit import home_binding, home_selection
     from covey.core import devices
-    from covey.core.menu_choice import chosen_work_mode
+    from covey.core.menu_choice import budget_effort, chosen_work_mode
     from covey.core.workspaces import RUN_MODES, resolve_binding
     harness, key, choice, effort, work_mode = model_choice(env, ctx, payload)
     repos = repos_of(env, ctx, payload)
@@ -208,7 +208,7 @@ def plan_of(env, ctx, chat, payload) -> dict:
         name, binding = resolve_binding(Path(ctx.state_dir), ctx.default_workdir, workspace)
     if binding.device:
         raise ValueError(devices.START_RETIRED)  # An older page's workspace on a device (D2Y4T).
-    model, run_effort = run_choice(choice, effort)
+    model, run_effort = run_choice(choice, budget_effort(choice, effort))
     return {"harness": harness, "model": model, "model_key": key, "effort": run_effort, "preference_effort": effort,
             "label": str(choice.get("label") or model), "work_mode": chosen_work_mode(choice, work_mode),
             "workspace": name, "workdir": str(binding.workdir), "run_mode": run_mode,

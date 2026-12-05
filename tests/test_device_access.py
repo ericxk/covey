@@ -588,5 +588,25 @@ class TurnEndsTest(ChannelCase):
         self.assertIsNone(repos_turn.settle_devices(self.ctx(), job, self.root / "none", later=True))
 
 
+class DeviceCliLockRootTest(unittest.TestCase):
+    def test_main_adopts_lock_root_before_opening_channel_and_refuses_on_conflict(self):
+        from covey.core import device_cli
+
+        order = []
+        with mock.patch.object(device_cli.devices, "enabled", return_value=True), \
+                mock.patch.object(device_cli, "adopt_for_command", side_effect=lambda: order.append("adopt")), \
+                mock.patch.object(device_cli.access, "turn_from_env", side_effect=lambda: order.append("turn") or SimpleNamespace()), \
+                mock.patch.object(device_cli.access, "Channel", side_effect=lambda t: SimpleNamespace(close=lambda: None)), \
+                mock.patch.object(device_cli, "run", return_value=0):
+            rc = device_cli.main(["list"])
+        self.assertEqual(rc, 0)
+        self.assertEqual(order, ["adopt", "turn"])
+
+        with mock.patch.object(device_cli.devices, "enabled", return_value=True), \
+                mock.patch.object(device_cli, "adopt_for_command", side_effect=ValueError("lock root mismatch")):
+            rc = device_cli.main(["list"])
+        self.assertEqual(rc, device_cli.REFUSED)
+
+
 if __name__ == "__main__":
     unittest.main()

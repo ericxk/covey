@@ -227,7 +227,7 @@ def thread_params(ctx, session_id, instructions="", process=None, prompt=""):
         devices, device_env = device_args(ctx)
         args += devices
     params = {
-        "model": ctx.model,
+        **({"model": ctx.model} if ctx.model else {}),
         "cwd": cwd,
         "approvalPolicy": "never",
         "sandbox": sandbox_mode(ctx),
@@ -331,7 +331,7 @@ def start_turn(rpc, request, ctx, prompt, session_id):
             "input": [{"type": "text", "text": "\n\n".join(filter(None, (prompt, device_note(ctx),
                                                                          turn_instructions(ctx))))}]
                      + [{"type": "localImage", "path": path} for path in image_paths(ctx, request.inputs.attachments)],
-            "model": ctx.model,
+            **({"model": ctx.model} if ctx.model else {}),
             **({"effort": ctx.effort} if ctx.effort else {}),
             # A read-only turn says so for the turn too, whatever the thread resumed with; any other turn sends nothing
             # here, as before (its thread/resume's sandbox holds).

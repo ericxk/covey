@@ -78,6 +78,7 @@ Rules 1 and 5 (AGENTS.md): records are written under their own lock, nothing is 
 reply that goes out is the saved, authorized one."""
 from __future__ import annotations
 
+import hashlib
 import re
 import threading
 import time
@@ -98,7 +99,7 @@ from covey.core.jobs import (find_job_record, job_field, job_key, job_path, owne
                               update_job_record_if)
 from covey.core.loops import Stuck, Worker
 from covey.core.state import read_object
-from covey.core.statuses import ENDED, NOT_ENDED, RUNNING
+from covey.core.statuses import ENDED, NOT_ENDED, RUNNING, retry_pending, retry_queued
 from covey.core.store import directory_store, one_scan
 from covey.core.text import cut
 from covey.core.topics import load_topic, remember_topic_message, topic_label
@@ -162,6 +163,7 @@ RETRY_AHEAD = (*RETRY_COMING, "queued")  # A member's failed turn whose retry is
 RETRY_HELD = "retry_held"  # The record's [{key, topic, at}]: the member turns whose thread_end waits for their retry.
 RETRY_HELD_KEPT = 50
 TAKEN_OVER = ("manual", "new_message", "stopped")  # app/turns/auto_retry.py CANCELLED: a newer turn went on, or the topic was stopped.
+POLICY_TAKEN_OVER = ("manual", "new_message", "owner")  # app/turns/policy_retry.py CANCELLED: newer turn or explicit stop.
 DOWN_LADDER = (60, 180, 600)  # The lead's turns that did not start, 1, 2, 3 or more in a row: the next wake waits this long.
 # A lead's turn that failed in a way the next one fails the same (``stuck``): a refusal of its content, a model its
 # account cannot use, a login or an account block. T872, 2026-11-27: a lead on a model its account had lost woke every
@@ -263,7 +265,7 @@ def idle_turn(record, key, job, now, waiting=False) -> None:
     wakes = wakes_of(record)
     status = str(job.get("status") or "")
     if status not in SUCCESS_ENDS:
-        if job.get("auto_retry_state") in RETRY_AHEAD:
+        if retry_pending(job, include_queued=True):
             return
         record["wakes"] = {**wakes, "failed": wakes["failed"] + 1}
         return
@@ -320,6 +322,7 @@ def inbox(state_dir, project_id) -> list:
         found.append((item, bool(item.get("id")) and not done and (not taker or project_lead.gives_back(job))))
     with _settled_lock:
         _settled[str(folder)] = settled  # Only the files still there.
+    found.sort(key=lambda pair: project_lead.receipt_order(pair[0]))
     return found
 
 
@@ -1076,22 +1079,29 @@ def after_runner(log, state_dir, job) -> None:
         is_lead = found is not None and found.role == projects.LEAD
         is_member = found is not None and found.role == projects.MEMBER
         whole = ""
-        held = status in RECEIPT_ENDS and topic_first.enabled() and record.get("auto_retry_state") in RETRY_AHEAD
+        held = status in RECEIPT_ENDS and topic_first.enabled() and retry_pending(record, include_queued=True)
         quiet = status in RECEIPT_ENDS and not held and topic_first.enabled() and revisits.quiet_turn(state_dir, record)
         if found is not None and not (is_lead and not projects.is_lead_topic(state_dir, topic, chat)):
+            proj = projects.read_record(state_dir, found.id)
+            if not proj:
+                return
+            counted = proj.get("token_jobs") if isinstance(proj.get("token_jobs"), list) else []
+            already_counted = key in counted
             ended = is_member and status in RECEIPT_ENDS
             whole = kept_reply(log, state_dir, found.id, topic, key, record) if ended else ""  # Whether or not it is the first look.
+            # Write the deterministic thread_end receipt before marking token_jobs so a crash between the two
+            # never permanently drops the receipt on retry.
+            if not already_counted and ended and not (held or quiet):
+                end_receipt(state_dir, found.id, topic, key, record, whole)
             # Compute healthy check-and-wait outside the project record lock (no disk I/O under the lock).
             waiting = (is_lead and projects.woken(record) and not owner_stopped(record) and status in SUCCESS_ENDS
-                       and watchful_wait(state_dir, projects.read_record(state_dir, found.id), key))
+                       and watchful_wait(state_dir, proj, key))
             guard = (lambda data: idle_turn(data, key, record, time.time(), waiting=waiting)) if is_lead else None
             if ended and held:
                 guard = lambda data: hold_end(data, key, topic, time.time())  # noqa: E731
             first = count_tokens(state_dir, found.id, key, record_tokens(record), also=guard)
             if first and ended and (held or quiet):
                 log(f"project receipt held job=#{record.get('job_id')}: " + ("its retry is to come" if held else "a quiet look"))
-            elif first and ended:
-                end_receipt(state_dir, found.id, topic, key, record, whole)
             elif first and is_member and status == "waiting_user" and topic_first.enabled() and not triage.enabled():
                 asked_receipt(state_dir, found.id, topic, record)  # 话题优先: the lead knows what the owner was asked; wakes no one.
             if first and is_member:
@@ -1164,6 +1174,11 @@ def notify_external_watchers(log, state_dir, topic, chat, record, whole="") -> i
     return sent
 
 
+def end_receipt_id(key: str) -> str:
+    """Deterministic inbox receipt id derived from a member job key so retried receipt writes stay idempotent."""
+    return "end-" + hashlib.sha256(str(key).encode("utf-8")).hexdigest()[:16]
+
+
 def end_receipt(state_dir, project_id, topic, key, record, whole) -> dict:
     """The ``thread_end`` receipt of the member turn ``key`` (``record``, ended): "T12 的任务 #41 做完：<turn_summary>（全文 <path>）",
     ``whole`` where its whole reply is kept ('' for none)."""
@@ -1177,8 +1192,9 @@ def end_receipt(state_dir, project_id, topic, key, record, whole) -> dict:
     room = max(80, min(END_SUMMARY_CHARS, RECEIPT_CHARS - len(head) - len(art_note) - len(tail) - 2))
     said = turn_summary(record, cp, room)
     body = head + (f"：{said}" if said else "") + art_note + tail
-    return project_lead.add_receipt(state_dir, project_id, "thread_end", body,
-                                    thread=topic, relayed=relayed_to_owner(state_dir, key))
+    return project_lead.add_receipt(state_dir, project_id, "thread_end", body, thread=topic,
+                                    relayed=relayed_to_owner(state_dir, key),
+                                    receipt_id=end_receipt_id(key), job=key)
 
 
 def asked_receipt(state_dir, project_id, topic, record) -> dict:
@@ -1527,7 +1543,7 @@ class ProjectLoop:
         for item in record.get(RETRY_HELD) or ():
             key = str(item.get("key") or "") if isinstance(item, dict) else ""
             job = find_job_record(state, key) if key else None
-            if job is None or job.get("auto_retry_state") not in RETRY_COMING:
+            if job is None or not retry_pending(job):
                 settled[key] = job or {}
         if not settled:
             return
@@ -1546,8 +1562,9 @@ class ProjectLoop:
         for item in mine:
             key = str(item.get("key") or "") if isinstance(item, dict) else ""
             job = settled.get(key) or {}
-            if (not job or job.get("auto_retry_state") == "queued" or job.get("retried_by")
-                    or job.get("auto_retry_note") in TAKEN_OVER):
+            if (not job or retry_queued(job) or job.get("retried_by")
+                    or job.get("auto_retry_note") in TAKEN_OVER
+                    or job.get("policy_retry_note") in POLICY_TAKEN_OVER):
                 continue
             topic = str(job.get("topic_id") or item.get("topic") or "")
             end_receipt(state, pid, topic, key, job, kept_reply(self.runtime.log, state, pid, topic, key, job))
@@ -1821,6 +1838,8 @@ def limit_wait(state_dir, record, pending, now) -> tuple:
     ended = board_read.ended_at(latest) if latest else 0.0
     if any(item.get("kind") in OWN_WAKES and float(item.get("at") or 0) > ended for item in pending):
         return "", 0.0
+    if latest and latest.get("policy_retry_state") in RETRY_COMING and now - ended < LIMIT_REST:
+        return "retry", max(now + TICK, ended + 60)
     if latest and stuck(latest):
         row = next((n for n, job in enumerate(turns) if not stuck(job)), len(turns))
         until = ended + DOWN_LADDER[min(row, len(DOWN_LADDER)) - 1]

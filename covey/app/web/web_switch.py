@@ -223,7 +223,7 @@ def switch(env, op_id, chat, topic_id, payload) -> str:
     from covey.app.launch_models import available_models, run_choice
     from covey.app.web.web_launch import base_app, model_choice
     from covey.core import devices
-    from covey.core.menu_choice import chosen_work_mode
+    from covey.core.menu_choice import budget_effort, chosen_work_mode
     from covey.core.topics import topic_label, update_repos
     state = Path(env.state_dir)
     lead = lead_harness.target(env.topics, state, str(topic_id or ""), chat)  # A project's lead (v36), else None.
@@ -273,8 +273,10 @@ def switch(env, op_id, chat, topic_id, payload) -> str:
         return f"已换配置：{moved}，会话不变"
     if key == current["model"] and budget == current["effort"]:
         model, effort = str(topic.get("model") or ""), str(topic.get("effort") or "")  # The topic's own, untouched (a preset, a default).
+        if effort == "default":
+            effort = ""
     else:
-        model, effort = run_choice(choice, budget)
+        model, effort = run_choice(choice, budget_effort(choice, budget))
     work_mode = chosen_work_mode(choice, mode)
     where = place["workdir"] if place else str(topic.get("workdir") or "")
     if place is None and devices.is_device_value(where):  # A place chosen now was checked in _place.

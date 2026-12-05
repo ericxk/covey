@@ -89,7 +89,7 @@ from covey.core.jobs import (find_job_record, job_field, job_key, owner_stopped,
                              topic_job_records)
 from covey.core.loops import every
 from covey.core.projects import topic_project
-from covey.core.statuses import ENDED, NOT_ENDED
+from covey.core.statuses import ENDED, NOT_ENDED, retry_pending, retry_queued
 from covey.core.steer import SteerRefused, SteerUncertain
 from covey.core.topic_seen import read_seen, record_reads
 from covey.core.topics import label_title, load_topic, remember_topic_message
@@ -291,9 +291,9 @@ def lineage(state, record):
         return str(record.get("message_id") or ""), record, False
     current = origin
     for _ in range(HOPS):
-        if current.get("auto_retry_state") in ("pending", "submitting"):
+        if retry_pending(current):
             return message, current, True
-        if current.get("auto_retry_state") != "queued":
+        if not retry_queued(current):
             break
         found = select_job_records(state, lambda r, key=current["key"]: r.get("retry_of") == key)
         if not found or found[0].get("status") not in ENDED:

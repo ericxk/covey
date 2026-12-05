@@ -417,6 +417,35 @@ class RoutingTest(Case):
             self.assertFalse(ledger.release_if_uncommitted(self.state, msg))
         self.assertTrue(any("release_if_uncommitted failed" in line for line in logs.output))
 
+    def test_live_claim_raises_retryable_claim_held_error_and_note_logs_warning(self):
+        routed = []
+        routing = CardRouting()
+        routing.pairing_file = None
+        routing.runtime = SimpleNamespace(
+            owner_open_id="ou_me",
+            log=lambda _: None,
+            access=SimpleNamespace(admit=lambda ev, c: SimpleNamespace(owner=True, group=False)),
+        )
+        routing._route_claimed_event = lambda ev, c, adm, acc, mid: routed.append(mid)
+        ctx = SimpleNamespace(state_dir=self.state)
+        msg = "om_live_held"
+        # Live uncommitted claim by current process must raise retryable ClaimHeldError instead of dropping silently.
+        self.assertEqual(ledger.claim_in_flight(self.state, msg, event={**EVENT, "message_id": msg}), (True, False))
+        self.assertTrue(ledger.held_by_live_holder(self.state, msg))
+        with self.assertRaises(ledger.ClaimHeldError):
+            routing._handle_event({**EVENT, "message_id": msg}, ctx)
+        self.assertEqual(routed, [])
+        # Once committed, subsequent delivery is skipped cleanly as duplicate (no exception).
+        ledger.finish_claim(self.state, msg)
+        self.assertFalse(ledger.held_by_live_holder(self.state, msg))
+        routing._handle_event({**EVENT, "message_id": msg}, ctx)
+        self.assertEqual(routed, [])
+        # note() write failure logs a warning instead of being silently swallowed.
+        with mock.patch.object(ledger, "write_json", side_effect=OSError("nfs down")), \
+                self.assertLogs("covey.core.inbound_ledger", level="WARNING") as logs:
+            ledger.note(self.state, msg, "skipped", detail="test")
+        self.assertTrue(any("note failed" in line for line in logs.output))
+
 
 class CommandTest(Case):
     def run_cli(self, *args):

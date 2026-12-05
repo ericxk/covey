@@ -107,8 +107,8 @@ def note(state_dir, message_id, fate="", *, event=None, **fields) -> None:
                 current.update(fate=fate, fate_at=time.time())
             current.update({key: value for key, value in fields.items() if value not in (None, "")})
             write_json(path, current, ensure_ascii=False)
-    except (OSError, ValueError, TypeError):
-        pass  # The message is handled either way; only the answer of ``where`` is poorer.
+    except (OSError, ValueError, TypeError) as exc:
+        logging.getLogger(__name__).warning("inbound note failed message_id=%s fate=%s error=%s", message_id, fate, exc)
 
 
 def received(state_dir, event) -> None:
@@ -174,6 +174,24 @@ def _holder_alive(row: dict) -> bool:
     if old_start and os.path.isdir("/proc/self"):
         return process_alive(old_pid, old_start)
     return old_pid == os.getpid() or is_pid_alive(old_pid)
+
+
+class ClaimHeldError(OSError):
+    """Retryable error raised when an inbound message's claim is still held by a live holder."""
+
+
+def held_by_live_holder(state_dir, message_id) -> bool:
+    """Whether ``message_id`` currently has an uncommitted in-flight claim held by a live process."""
+    if not state_dir or not message_id:
+        return False
+    found = entry(state_dir, message_id)
+    if not found:
+        return False
+    if found.get("completed") or found.get("fate") is not None:
+        return False
+    if job_record(state_dir, message_id):
+        return False
+    return _holder_alive(found)
 
 
 def claim_in_flight(state_dir, message_id, event=None) -> tuple[bool, bool]:

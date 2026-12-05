@@ -19,12 +19,21 @@ import collections
 import contextlib
 import functools
 import itertools
+import logging
 import os
 import threading
 import time
 from pathlib import Path
 
 from covey.core import storage_watch
+
+LOG = logging.getLogger(__name__)
+ERROR_LOG_INTERVAL = 60.0  # Rate-limit background refresh and write-hook warning logs.
+
+
+def _short_err(exc: Exception, limit: int = 200) -> str:
+    msg = str(exc)
+    return msg if len(msg) <= limit else msg[:limit - 1] + "…"
 
 HOT_EVERY = 1.0  # A file read again within HOT_FOR seconds of its last read, and lately, is looked at this often (the quick look's).
 HOT_FOR = 15.0
@@ -87,15 +96,15 @@ def _read(path):
 
 
 def _list(path):
-    """{name: (stamp, is_symlink, is_dir)} of the folder's entries; None when it cannot be listed. An entry's stamp is its inode
-    as the listing gives it, (inode, 0, 0), no stat a file: every writer renames a new file in (a new inode), and a stat of each
-    of the thousands in main-thread/relays was most of the slow listings of 12-02 (T1137)."""
+    """{name: (stamp, is_symlink, is_dir)} of the folder's entries; None when it cannot be listed.
+    Each entry carries (inode, mtime_ns, size) so in-place writes on non-NFSv4 filesystems are detected."""
     try:
         with storage_watch.watched("列目录 " + storage_watch.named(path)), os.scandir(path) as entries:
             found = {}
             for entry in entries:
                 try:
-                    stamp = (entry.inode(), 0, 0)
+                    stat = entry.stat(follow_symlinks=True)
+                    stamp = (stat.st_ino, stat.st_mtime_ns, stat.st_size)
                 except OSError:
                     stamp = None
                 try:
@@ -109,8 +118,8 @@ def _list(path):
 
 
 def _same_file(one, other) -> bool:
-    """Whether two stamps name one file: its inode (a listing's stamp has no time or size; a write's has its negative inode)."""
-    return one is not None and other is not None and one[0] == other[0]
+    """Whether two stamps describe the same unchanged file state: (inode, mtime_ns, size)."""
+    return one is not None and other is not None and one == other
 
 
 def _skipped(path) -> bool:
@@ -135,6 +144,8 @@ class Cache:
         self.evicted = 0
         self.gone = 0  # Kept files whose folder's listing no longer has them.
         self.busy_since = None
+        self._error_logged_at = -ERROR_LOG_INTERVAL
+        self._wrote_error_logged_at = -ERROR_LOG_INTERVAL
 
     # What the readers ask (``keep``: KEEP's, a new one is kept; PEEK's take what is kept, keep nothing new) --------------
 
@@ -311,8 +322,11 @@ class Cache:
         while not self.stopped.wait(TICK):
             try:
                 self.round()
-            except Exception:  # noqa: BLE001 - the next round tries again; the readers keep what they had
-                pass
+            except Exception as exc:  # noqa: BLE001 - the next round tries again; the readers keep what they had
+                now = self.clock()
+                if now - self._error_logged_at >= ERROR_LOG_INTERVAL:
+                    self._error_logged_at = now
+                    LOG.warning("file cache refresh failed: %s: %s", type(exc).__name__, _short_err(exc))
 
     def round(self):
         """One look at each one due: a folder's stat, then its listing when it moved (and its kept files read again when theirs
@@ -595,8 +609,12 @@ def wrote(path, data) -> None:
         return
     try:
         cache.wrote(path, data)
-    except Exception:  # noqa: BLE001 - the copy never fails a write
-        pass
+    except Exception as exc:  # noqa: BLE001 - the copy never fails a write
+        now = cache.clock()
+        if now - cache._wrote_error_logged_at >= ERROR_LOG_INTERVAL:
+            cache._wrote_error_logged_at = now
+            LOG.warning("file cache wrote hook failed for %s: %s: %s", os.path.basename(str(path)),
+                        type(exc).__name__, _short_err(exc))
 
 
 def drop(path) -> None:

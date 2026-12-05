@@ -17,7 +17,7 @@ from covey.core.checkpoint import read_checkpoint
 from covey.core.harness import BridgeContext
 from covey.core.jobs import BridgeReplyJob as ReplyJob
 from covey.core.jobs import (MEMBER, RECALLED, STOP_SOURCES, carry_device, context_for_job, find_job_record,
-                             parse_job_stop_action_value, upsert_job_record)
+                             parse_job_stop_action_value, transition_job_record, upsert_job_record)
 from covey.core.model_settings import recorded_work_mode, strict_recorded_model_settings
 from covey.core.model_policy import retried_line
 from covey.core.process import signal_group
@@ -418,16 +418,19 @@ class TaskControls(Redelivery):
             return None
         if not is_answer_continuation(job) and self._still_asked(ctx, previous):
             return None
-        if job.recovery_context is None and previous.get("checkpoint_path"):
-            job.recovery_context = read_checkpoint(Path(previous["checkpoint_path"]))
-        upsert_job_record(
+        updated = transition_job_record(
             ctx.state_dir,
             previous["key"],
+            {"waiting_user"},
             status="continued",
             status_message="已收到回答，后续任务继续处理",
             resumed_by=job.message_id,
         )
         timing.mark("ack_upsert")
+        if updated is None:
+            return None
+        if job.recovery_context is None and previous.get("checkpoint_path"):
+            job.recovery_context = read_checkpoint(Path(previous["checkpoint_path"]))
         if not previous.get("card_id"):
             return None
         return functools.partial(self.paint_answered, ctx, job.chat_id, job.job_id, previous)

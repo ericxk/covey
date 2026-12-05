@@ -17,7 +17,7 @@ from covey.core.locks import resource_lock
 from covey.core.state import keyed_json_path, read_json
 from covey.core.topics import topic_label
 from covey.feishu.delivery import refused_outright
-from covey.feishu.transport import CARD_EXPIRED, last_failure, reason
+from covey.feishu.transport import CARD_EXPIRED, CardWriteError, last_failure, reason
 
 
 RECORD_SUMMARY_CHARS = 40  # The most of a status line written from the record that its card's preview says.
@@ -101,7 +101,7 @@ class RecordCards:
                 source = str(record.get("card_message_id") or "")
             self.cards.messenger.tell_not_updated(ctx.profile, source, failure, outcome,
                                                   voice=self.cards.voice, chat_id=chat, what="卡片")
-            raise ValueError(f"{reason(failure)}，请前往网页工作台查看或重新打开新卡操作")
+            raise CardWriteError(f"{reason(failure)}，请前往网页工作台查看或重新打开新卡操作", code=CARD_EXPIRED)
         raise ValueError("翻页更新失败，请在原卡片重试")
 
     def repaint_browse_card(self, ctx, chat, mid, source, card):

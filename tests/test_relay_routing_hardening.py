@@ -774,7 +774,7 @@ class HandoffFidelityTest(ToolsCase):
         self.assertEqual([w for w, _ in heard.said], ["必须保留全部旧接口兼容性", "采用方案 B"])
         self.assertNotIn("[Bridge]", heard.model_words)
 
-    def test_cross_turn_attachments_merge_and_handoff_echo_reports_counts(self):
+    def test_cross_turn_attachments_do_not_merge_when_turn_has_own_attachments(self):
         media = self.state / "topics" / LEAD / "incoming_media"
         media.mkdir(parents=True, exist_ok=True)
         img1 = media / "turn1.png"
@@ -782,7 +782,7 @@ class HandoffFidelityTest(ToolsCase):
         img1.write_bytes(b"\x89PNG-1")
         img2.write_bytes(b"\x89PNG-2")
         projects.update(self.state, PID, lambda r: r.update(
-            origin={"kind": "direct", "text": "看两张图",
+            origin={"kind": "direct", "text": "看两张图", "at": self.at,
                     "attachments": attachment_dicts([ListedAttachment("image", "图片 1", str(img1))])},
             relayed=[{"message_id": "om_r1", "text": "先看第一张", "at": self.at, "job": "j1", "steer": False,
                       "attachments": attachment_dicts([ListedAttachment("image", "图片 1", str(img1))])}],
@@ -794,10 +794,36 @@ class HandoffFidelityTest(ToolsCase):
         ans = self.tool("project_topic_start", request_id="merge-att-1", title="核对两张图", prompt="对比两张截图", why="核对")
         self.assertTrue(ans["ok"], ans)
         self.assertIn("已透传：", ans["text"])
-        self.assertIn("附件 2 个", ans["text"])
+        self.assertIn("附件 1 个", ans["text"])
         prompt = self.job("merge-att-1").prompt_text
-        self.assertIn(str(img1), prompt)
+        self.assertNotIn(str(img1), prompt)
         self.assertIn(str(img2), prompt)
+
+    def test_wake_saved_attachments_expire_after_24_hours(self):
+        media = self.state / "topics" / LEAD / "incoming_media"
+        media.mkdir(parents=True, exist_ok=True)
+        img1 = media / "old.png"
+        img1.write_bytes(b"\x89PNG-old")
+        stale_at = time.time() - butler_topics.SAVED_ATTACHMENT_TTL - 120
+        projects.update(self.state, PID, lambda r: r.update(
+            origin={"kind": "direct", "text": "旧图", "at": stale_at,
+                    "attachments": attachment_dicts([ListedAttachment("image", "旧图", str(img1))])},
+            relayed=[{"message_id": "om_r_old", "text": "旧图", "at": stale_at, "job": "j_old", "steer": False,
+                      "attachments": attachment_dicts([ListedAttachment("image", "旧图", str(img1))])}],
+        ))
+        write_job(self.state, "lead-job", message_id=f"lead-{PID}-9", topic_id=LEAD, chat_id=CHAT, job_id=13,
+                  user_text="唤醒", prompt_text="唤醒", created_at=time.time(),
+                  turn_source=turn_source.stamp(turn_source.WAKE))
+        saved, roots = butler_topics.lead_saved_attachments(self.state, PID, "lead-job")
+        self.assertEqual((saved, roots), ((), ()))
+        # Fresh saved attachment within 24h is still returned for pure wake-up fallback.
+        fresh_at = time.time() - 60
+        projects.update(self.state, PID, lambda r: r.update(
+            relayed=[{"message_id": "om_r_new", "text": "新图", "at": fresh_at, "job": "j_new", "steer": False,
+                      "attachments": attachment_dicts([ListedAttachment("image", "新图", str(img1))])}],
+        ))
+        saved_fresh, _ = butler_topics.lead_saved_attachments(self.state, PID, "lead-job")
+        self.assertEqual(len(saved_fresh), 1)
 
     def test_relayed_dedup_clip_receipt_newlines_and_state_pack_origin_pointers(self):
         owner1 = butler_handoff.Asked(message_id="om_same", said=(("第一条", self.at),), full=("第一条",))

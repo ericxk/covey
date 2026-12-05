@@ -37,7 +37,8 @@ from covey.core.harness import provides
 from covey.core.jobs import context_for_job, find_job_record, job_key
 from covey.core.locks import resource_lock
 from covey.core.process import is_owned, process_identity, terminate_owned
-from covey.core.state import ensure_private_dir, read_object, write_json
+from covey.core.state import ensure_private_dir, read_for_write, read_object, write_json
+from covey.core.text import cut
 
 IDLE_SECONDS = 90.0
 STOP_SECONDS = 15  # The runner's own stop closes Claude Code in about 3 s; then its group is killed.
@@ -45,6 +46,8 @@ CHILD_SECONDS = 3
 DIR = Path("main-thread") / "compacting"
 MARK = "compacting.json"
 COMPACTED = "compacted.json"
+FAILS = "compact-fails.json"
+MAX_FAILS = 3
 ARG = "--compact-only"
 # The compaction runner's exit status, and what the Bridge's line says of it.
 DONE, NOT_DONE, CANCELLED, NOTHING = 0, 3, 4, 5
@@ -62,6 +65,60 @@ def compacted_at(topic_dir) -> float:
     """When the topic's session was last compacted between its turns (0: never)."""
     value = read_object(Path(topic_dir) / COMPACTED).get("at")
     return float(value) if isinstance(value, (int, float)) else 0.0
+
+
+def fails_path(request_path: Path) -> Path:
+    """Per-topic consecutive idle-compaction failure counter, kept beside compact-next.json so taking the request never clears it."""
+    return Path(request_path).parent / FAILS
+
+
+def _session_identity(app, ctx, request=None) -> tuple[str, str]:
+    req = request if isinstance(request, dict) else {}
+    spec = getattr(getattr(app, "harness", None), "spec", None)
+    harness = str(req.get("harness") or (spec.name if spec is not None else ""))
+    session = str(req.get("session_id") or "")
+    if not session and hasattr(app, "sessions"):
+        try:
+            session = app.sessions.read_session_id(ctx.session_path) or ""
+        except (OSError, ValueError, AttributeError, TypeError):
+            session = ""
+    return harness, session
+
+
+def fail_count(request_path: Path, harness: str, session_id: str) -> int:
+    """Consecutive idle-compaction failures recorded for ``(harness, session_id)``."""
+    data = read_object(fails_path(request_path))
+    if str(data.get("harness") or "") != str(harness or "") or str(data.get("session_id") or "") != str(session_id or ""):
+        return 0
+    count = data.get("count")
+    return count if type(count) is int and count > 0 else 0
+
+
+def record_failure(request_path: Path, harness: str, session_id: str, *, error: str = "", started_at=None) -> int:
+    """Increment consecutive idle-compaction failure count for ``(harness, session_id)`` under the request lock."""
+    path = fails_path(request_path)
+    current = read_for_write(path)
+    same = (str(current.get("harness") or "") == str(harness or "")
+            and str(current.get("session_id") or "") == str(session_id or ""))
+    if same and started_at is not None and current.get("last_started_at") == started_at:
+        count = current.get("count")
+        return count if type(count) is int and count > 0 else 0
+    prev = current.get("count") if same and type(current.get("count")) is int and current["count"] > 0 else 0
+    count = prev + 1
+    write_json(path, {
+        "harness": str(harness or ""),
+        "session_id": str(session_id or ""),
+        "count": count,
+        "last_error": cut(error, 300),
+        **({"last_started_at": started_at} if started_at is not None else {}),
+        "updated_at": time.time(),
+    }, ensure_ascii=False)
+    return count
+
+
+def clear_failures(request_path: Path) -> None:
+    """Remove any recorded consecutive idle-compaction failures for the topic."""
+    fails_path(request_path).unlink(missing_ok=True)
 
 
 def put_back(request_path: Path, request, *, failed) -> None:
@@ -93,8 +150,16 @@ def after_runner(gateway, app, job, ctx, launch) -> None:
     target = context_for_job(ctx, job)
     if not provides(app.backend, target, gates.COMPACT_SESSION):
         return
-    if target.device or app.compaction.request(target) is None:
+    if target.device:
         return  # A device's session is not ours to compact (backends/claude/compaction.py compact_before_turn).
+    req = app.compaction.request(target)
+    if req is None:
+        return
+    harness, session = _session_identity(app, target, req)
+    fails = fail_count(Compaction.path(target).absolute(), harness, session)
+    if fails >= MAX_FAILS:
+        runtime.log(f"idle compaction paused topic={job.topic_id[:12]} session={session} failures={fails}: reached limit {MAX_FAILS}")
+        return
     token = object()
     with _waiting_lock:
         _waiting[job.topic_id] = token
@@ -129,8 +194,14 @@ def start(gateway, app, job, ctx, launch):
         request = app.compaction.request(ctx)
         if request is None or request.get("failed") or read_object(mark) or runtime.jobs.in_topic(job.topic_id):
             return None
+        harness, session = _session_identity(app, ctx, request)
+        fails = fail_count(request_path, harness, session)
+        if fails >= MAX_FAILS:
+            runtime.log(f"idle compaction paused topic={job.topic_id[:12]} session={session} failures={fails}: reached limit {MAX_FAILS}")
+            return None
         ensure_private_dir(directory)
-        marker = {"schema_version": 1, "topic_id": job.topic_id, "started_at": time.time(),
+        started_at = time.time()
+        marker = {"schema_version": 1, "topic_id": job.topic_id, "started_at": started_at,
                   "job": job_key(job.message_id, job.job_id), "request_path": str(request_path), "request": request,
                   "handoff": launch.handoff()}
         write_json(mark, marker, ensure_ascii=False)
@@ -145,6 +216,14 @@ def start(gateway, app, job, ctx, launch):
     runtime.log(f"idle compaction started topic={job.topic_id[:12]} after job=#{job.job_id} pid={process.pid}")
     status = process.wait()
     runtime.log(f"idle compaction {OUTCOMES.get(status, 'failed')} topic={job.topic_id[:12]} status={status}")
+    if status == DONE:
+        with resource_lock("record", request_path):
+            clear_failures(request_path)
+    elif status not in (CANCELLED, NOTHING):
+        with resource_lock("record", request_path):
+            fails = record_failure(request_path, harness, session, error=f"exit status {status}", started_at=started_at)
+        if fails >= MAX_FAILS:
+            runtime.log(f"idle compaction paused topic={job.topic_id[:12]} session={session} failures={fails}: reached limit {MAX_FAILS}")
     return status
 
 

@@ -526,7 +526,7 @@ class UpgradePushTest(WebCase):
         self.assertEqual(self.sync.push_upgrade(), 1)
         self.assertEqual(self.pushed()[-1]["data"]["checked_at"], 0)  # Not checked yet.
         self.assertEqual(self.sync.push_upgrade(), 0)  # Nothing changed.
-        self.assertEqual(self.sync.ops.self_upgrade.run_status.__name__, "run")
+        self.assertEqual(self.sync.ops.self_upgrade.run_status.__name__, "run_status_command")
         self.sync.ops.self_upgrade.run_status = answered(STATUS)
         self.web.op("upgrade", 1, "op-u1", action="check")
         self.assertEqual(self.sync.inbox_once(), 1)
@@ -538,3 +538,42 @@ class UpgradePushTest(WebCase):
         self.assertTrue(data["available"])
         self.assertEqual(data["latest"], "aaaaaaaa-cccccccc")
         self.assertEqual(self.sync.lane_of({"kind": "upgrade", "op_id": "x"}), "upgrade")
+
+
+class CheckHardeningTest(Case):
+    def test_check_returns_cached_status_immediately_when_lock_is_held(self):
+        upgrader_file(self.home)
+        up = self.up(run=answered(STATUS))
+        cached = {"live": "11111111", "latest": "22222222", "checked_at": 100.0, "error": ""}
+        self_upgrade.write(up.status_path, cached)
+        up.check_lock.acquire()
+        try:
+            began = time.monotonic()
+            got = up.check()
+            elapsed = time.monotonic() - began
+        finally:
+            up.check_lock.release()
+        self.assertLess(elapsed, 0.5)
+        self.assertEqual(got["live"], "11111111")
+
+    def test_run_status_command_kills_entire_process_group_on_timeout(self):
+        marker = self.state / "grandchild.pid"
+        script = (
+            "import subprocess, sys, time\n"
+            "p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
+            "open(sys.argv[1], 'w').write(str(p.pid))\n"
+            "time.sleep(60)\n"
+        )
+        with self.assertRaises(subprocess.TimeoutExpired):
+            self_upgrade.run_status_command([sys.executable, "-c", script, str(marker)], timeout=0.6)
+        pid = int(marker.read_text().strip())
+        deadline = time.monotonic() + 5
+        alive = True
+        while time.monotonic() < deadline:
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                alive = False
+                break
+            time.sleep(0.05)
+        self.assertFalse(alive, f"grandchild pid {pid} survived status command timeout")

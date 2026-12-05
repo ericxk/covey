@@ -90,6 +90,10 @@ class CardRouting:
             self.runtime.log(f'reclaimed abandoned inbound message id={message_id[-10:]}')
         timing.mark('dedup')
         if not claimed:
+            if message_id and inbound_ledger.held_by_live_holder(ctx.state_dir, message_id):
+                timing.outcome('held')
+                self.runtime.log(f'inbound message id={message_id} still held by live holder; deferring for retry')
+                raise inbound_ledger.ClaimHeldError(f'inbound message {message_id} is held by a live holder')
             timing.outcome('duplicate')
             self.runtime.log(f'duplicate message id={message_id} skipped')
             if admitted.owner and inbound_ledger.lost_before(ctx.state_dir, message_id):

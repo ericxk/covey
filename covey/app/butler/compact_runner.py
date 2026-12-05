@@ -13,6 +13,7 @@ import signal
 import sys
 import threading
 import time
+import traceback
 from pathlib import Path
 
 from covey.app import runner_ipc
@@ -28,6 +29,7 @@ from covey.core.jobs import context_for_job, job_key
 from covey.core.locks import resource_lock
 from covey.core.process import JobCancelled, process_identity
 from covey.core.state import read_object, write_json
+from covey.core.text import cut, error_reason, redact
 from covey.core.topics import topic_file
 
 def compact_main(directory) -> int:
@@ -41,7 +43,11 @@ def compact_main(directory) -> int:
     request_path = Path(marker.get("request_path") or "")
     if not marker.get("request_path"):
         return idle.NOTHING
-    outcome, session, log = idle.NOTHING, "", print
+    outcome, session, log, error_detail = idle.NOTHING, "", print, ""
+    req_meta = marker.get("request") if isinstance(marker.get("request"), dict) else {}
+    harness = str(handoff.get("harness") or "")
+    if not harness:
+        harness = str(req_meta.get("harness") or "")
     try:
         gateway = UnifiedBridgeApp(script_path=Path(handoff["script_path"]), task_runner=True)
         gateway.runtime.runner = runner_ipc.RunnerLink(mark.parent)  # In a runner: no job starts here.
@@ -83,20 +89,33 @@ def compact_main(directory) -> int:
             done = app.backend.compact_session(RunRequest(target, "", session, callbacks=RunCallbacks(process=observe),
                                                           inputs=RunInputs(cancel), instructions=rules))
             outcome = idle.DONE if done else idle.CANCELLED if cancel.is_set() else idle.NOT_DONE
+            if outcome == idle.NOT_DONE:
+                error_detail = "compact_session returned False"
     except JobCancelled:
         outcome = idle.CANCELLED
     except Exception as exc:  # noqa: BLE001 - the request goes back, failed: the next turn compacts first
-        log(f"idle compaction failed: {type(exc).__name__}")
+        error_detail = error_reason(exc, 300)
+        tail = [cut(redact(line), 240, strip=True) for line in traceback.format_exc().splitlines() if line.strip()][-6:]
+        log(f"idle compaction failed: {error_detail}" + (f" | trace: {' / '.join(tail)}" if tail else ""))
         outcome = idle.NOT_DONE
+    paused_count = 0
+    tracked_session = session or str(req_meta.get("session_id") or "")
     with resource_lock("record", request_path):
         if outcome == idle.DONE:
             topic = str(marker.get("topic_id") or "")
             write_json(topic_file(state_of(mark), topic).parent / idle.COMPACTED,
                        {"at": time.time(), "session_id": session, "job": marker.get("job")}, ensure_ascii=False)
+            idle.clear_failures(request_path)
+        elif outcome == idle.NOT_DONE:
+            paused_count = idle.record_failure(request_path, harness, tracked_session,
+                                               error=error_detail, started_at=marker.get("started_at"))
         if read_object(mark).get("started_at") == marker.get("started_at"):
             mark.unlink(missing_ok=True)
             if outcome != idle.DONE:
                 idle.put_back(request_path, marker.get("request"), failed=outcome == idle.NOT_DONE)
+    if paused_count >= idle.MAX_FAILS:
+        log(f"idle compaction paused topic={str(marker.get('topic_id') or '')[:12]} session={tracked_session} "
+            f"failures={paused_count}: {error_detail}")
     log(f"idle compaction {idle.OUTCOMES[outcome]} session={session}")
     return outcome
 

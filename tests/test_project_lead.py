@@ -2156,3 +2156,29 @@ class ReportShapeTest(ToolsCase):
             self.assertEqual(project_tools.report_fix(text), "", text)
             self.assertTrue(self.tool("project_note", text=text, report=True)["ok"], text)
 
+
+class MemoryLimitAlignmentTest(ToolsCase):
+    def test_memory_text_over_limit_is_refused_by_zi_count_and_tool_spec_documents_rule_caps(self):
+        from covey.core import butler_tool_specs, memstore
+
+        spec = next(tool for tool in butler_tool_specs.PROJECT_TOOLS if tool["name"] == "project_remember")
+        self.assertIn("最多 10 条、共 1000 字", spec["description"])
+        # Over 200 zi is refused explicitly rather than silently truncated.
+        too_long = "规" * 201
+        refused = self.refused("project_remember", kind="rule", text=too_long)
+        self.assertIn("最多 200 字", refused)
+        self.assertIn("Bridge 不替你截断", refused)
+        # project_memory_revise also refuses over 200 zi instead of silently slicing.
+        entry_id = self.tool("project_remember", kind="note", text="先核对基准数")["data"]["ref"].rsplit(":", 1)[-1]
+        revise_refused = self.refused("project_memory_revise", op="update", id=entry_id, text="改" * 201)
+        self.assertIn("最多 200 字", revise_refused)
+        # lead_room counts by zi_count (160 ASCII chars = 80 zi, not 160).
+        self.tool("project_remember", kind="rule", text="a" * 160)
+        count, used = project_tools.lead_room(self.state, PID)
+        self.assertEqual((count, used), (1, 80))
+        # revise_decision refuses over DECISION_CHARS instead of silently slicing.
+        dec = memstore.add_decision(self.state, scope="project", owner_key=PID,
+                                    text="先走方案一", said="summary", by="lead")
+        dec_refused = self.refused("project_memory_revise", op="update", id=dec.code, text="定" * (memstore.DECISION_CHARS + 1))
+        self.assertIn(f"最多 {memstore.DECISION_CHARS} 字", dec_refused)
+

@@ -2181,5 +2181,109 @@ class WiringTest(UnifiedCase):
         self.assertEqual(after.call_args.args[1:], (self.state, job))
 
 
+class DeterministicReceiptAndPolicyRetryTest(unittest.TestCase):
+    def setUp(self):
+        import tempfile
+        from pathlib import Path
+
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.state = Path(self.tmp.name)
+        mock.patch.dict(os.environ, {**ON, "COVEY_TOPIC_FIRST": "1"}).start()
+        self.addCleanup(mock.patch.stopall)
+        projects.create(self.state, projects.new_record(chat_id="chat", name="止血专项", project_id=PID, now=NOW))
+        self.topic = "a" * 32
+        write_json(self.state / "topics" / self.topic / "topic.json", {
+            "topic_id": self.topic, "chat_id": "chat", "topic_number": 9,
+            "project": projects.project_field(PID, projects.MEMBER),
+        })
+        projects.add_member(self.state, PID, self.topic)
+
+    def test_deterministic_thread_end_receipt_written_before_token_jobs_and_sorted_chronologically(self):
+        from covey.core.jobs import job_key, upsert_job_record
+
+        key = job_key("om_done", 41)
+        upsert_job_record(self.state, key, job_id=41, message_id="om_done", chat_id="chat", topic_id=self.topic,
+                          status="done", final_text="跑完了", input_tokens=100, output_tokens=50)
+        job = make_job(job_id=41, chat_id="chat", message_id="om_done", topic_id=self.topic)
+        # Write an earlier timestamp receipt first, then fail count_tokens on the first after_runner call.
+        early = project_lead.add_receipt(self.state, PID, "owner_said", "先跑一次", thread=self.topic, at=time.time() - 10)
+        with mock.patch.object(project_loop, "count_tokens", side_effect=OSError("simulated crash")):
+            project_loop.after_runner(lambda _: None, self.state, job)
+        # Receipt already persisted on disk under deterministic id even though token_jobs was not updated yet.
+        rid = project_loop.end_receipt_id(key)
+        self.assertTrue((project_lead.inbox_dir(self.state, PID) / f"{rid}.json").is_file())
+        self.assertEqual(projects.read_record(self.state, PID).get("token_jobs") or [], [])
+        # Mark it taken by a lead turn, then replay after_runner: no duplicate and taken_by stays intact.
+        taken = project_lead.take_receipts(self.state, PID, "lead-turn-1")
+        self.assertEqual([item["id"] for item in taken], [early["id"], rid])
+        project_loop.after_runner(lambda _: None, self.state, job)
+        later = project_lead.add_receipt(self.state, PID, "owner_said", "后续", thread=self.topic, at=time.time() + 10)
+        ordered = [item["id"] for item in project_lead.inbox_items(self.state, PID)]
+        self.assertEqual(ordered, [early["id"], rid, later["id"]])
+        self.assertEqual([item["id"] for item, _ in project_loop.inbox(self.state, PID)], ordered)
+        self.assertEqual(projects.read_record(self.state, PID)["token_jobs"], [key])
+        self.assertEqual(projects.read_record(self.state, PID)["tokens_used"], 150)
+        # Replaying after_runner after token_jobs was committed does not overwrite taken_by.
+        saved = json.loads((project_lead.inbox_dir(self.state, PID) / f"{rid}.json").read_text())
+        self.assertEqual(saved["taken_by"], "lead-turn-1")
+
+    def test_retry_pending_covers_policy_retry_across_project_revisit_relay_and_put_off(self):
+        from covey.app.butler import relay_targets
+        from covey.app.panels import revisits as revisits_panel
+        from covey.app.project import project_tools
+        from covey.core import revisits as revisit_records
+        from covey.core.jobs import find_job_record, job_key, upsert_job_record
+        from covey.core.statuses import retry_pending, retry_queued
+
+        self.assertTrue(retry_pending({"policy_retry_state": "pending"}))
+        self.assertTrue(retry_pending({"policy_retry_state": "submitting"}))
+        self.assertFalse(retry_pending({"policy_retry_state": "queued"}))
+        self.assertTrue(retry_pending({"policy_retry_state": "queued"}, include_queued=True))
+        self.assertTrue(retry_queued({"policy_retry_state": "queued"}))
+
+        # 1. after_runner holds thread_end while policy_retry_state is pending, and topic_load/member_row see it.
+        key = job_key("om_refused", 50)
+        upsert_job_record(self.state, key, job_id=50, message_id="om_refused", chat_id="chat", topic_id=self.topic,
+                          status="cancelled", policy_stop=True, policy_retry_state="pending", policy_retry_model="claude-opus-4-8")
+        project_loop.after_runner(lambda _: None, self.state, make_job(job_id=50, chat_id="chat", message_id="om_refused", topic_id=self.topic))
+        self.assertEqual(project_loop.unread(self.state, PID), [])
+        self.assertEqual(len(projects.read_record(self.state, PID).get(project_loop.RETRY_HELD) or []), 1)
+        self.assertTrue(project_lead.topic_load(self.state, self.topic)["auto_retry"])
+        self.assertIn("已排自动重试", project_lead.member_row(self.state, self.topic)["status"])
+
+        # 2. idle_turn does not count policy_retry pending as a failed wake.
+        rec = {"wakes": {"count": 1, "streak": 1, "recent": [], "last_at": NOW, "idle": 0, "idle_recent": [], "failed": 0}}
+        project_loop.idle_turn(rec, "wake-1", {"message_id": f"lead-{PID}-1", "status": "cancelled", "policy_retry_state": "pending"}, NOW)
+        self.assertEqual(rec["wakes"]["failed"], 0)
+
+        # 3. put_off cancels pending policy_retry with reason "owner", and held_ends suppresses stale thread_end.
+        env = SimpleNamespace(state_dir=self.state, runtime=SimpleNamespace(log=lambda _: None), topics=SimpleNamespace(apps={}))
+        ctx = SimpleNamespace(state_dir=self.state, topic_id=self.topic)
+        cancelled = project_tools.put_off(env, None, ctx, "chat")
+        self.assertEqual(cancelled, 1)
+        updated = find_job_record(self.state, key)
+        self.assertEqual((updated["policy_retry_state"], updated["policy_retry_note"]), ("cancelled", "owner"))
+        loop = project_loop.ProjectLoop(SimpleNamespace(log=lambda _: None, shutdown=mock.Mock()), SimpleNamespace(state_dir=self.state))
+        loop.held_ends(projects.read_record(self.state, PID), self.state)
+        self.assertEqual(project_loop.unread(self.state, PID), [])
+
+        # 4. revisits.lineage waits on pending policy_retry and follows queued policy_retry.
+        rev_msg = revisit_records.PREFIX + "abc123"
+        rev_key = job_key(rev_msg, 60)
+        upsert_job_record(self.state, rev_key, job_id=60, message_id=rev_msg, chat_id="chat", topic_id=self.topic,
+                          status="cancelled", policy_retry_state="pending")
+        self.assertTrue(revisits_panel.lineage(self.state, find_job_record(self.state, rev_key))[2])
+        retry_key = job_key("policy-retry-60", 61)
+        upsert_job_record(self.state, rev_key, policy_retry_state="queued", retried_by=retry_key)
+        upsert_job_record(self.state, retry_key, job_id=61, message_id="policy-retry-60", chat_id="chat", topic_id=self.topic,
+                          status="done", retry_of=rev_key)
+        msg_out, settled_rec, waiting = revisits_panel.lineage(self.state, find_job_record(self.state, retry_key))
+        self.assertEqual((msg_out, settled_rec["job_id"], waiting), (rev_msg, 61, False))
+
+        # 5. relay_targets._origin_job follows policy_retry_state == "queued" back to the original job.
+        self.assertEqual(relay_targets._origin_job(self.state, find_job_record(self.state, retry_key)), (rev_msg, 60))
+
+
 if __name__ == "__main__":
     unittest.main()

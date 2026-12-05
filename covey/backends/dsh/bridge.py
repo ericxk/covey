@@ -225,6 +225,10 @@ class DshBackend(BackendRuntime):
             raise ValueError(f"{found.display} 当前没有 dsh 可用的模型")
         return catalog
 
+    # normalize_model_settings calls connection.check_model (up to 20s HTTP fetch on cache miss); keep non-empty model
+    # validation on the worker path (run() calls check_model) so message submission never blocks.
+    normalize_non_empty_on_submit = False
+
     def normalize_model_settings(self, ctx, model, effort):
         found = self.gateway()
         if not model:

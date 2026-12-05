@@ -14,6 +14,7 @@ import sys
 from covey.core import device_access as access
 from covey.core import device_transport as dt
 from covey.core import devices
+from covey.core.lock_root import adopt_for_command
 from covey.core.state import read_object
 from covey.core.topics import topic_file
 
@@ -219,12 +220,16 @@ def main(argv=None) -> int:
     try:
         if not devices.enabled():
             raise access.Refused("设备通道没开（服务的 COVEY_DEVICES 不是 1）")
+        adopt_for_command()
         channel = access.Channel(access.turn_from_env())
     except access.Refused as exc:
         print(f"[covey device] {exc}", file=sys.stderr)
         return REFUSED
     except devices.DeviceConfigError as exc:
         print(f"[covey device] devices.json 有错，先改好：{exc}", file=sys.stderr)
+        return REFUSED
+    except ValueError as exc:
+        print(f"[covey device] {exc}", file=sys.stderr)
         return REFUSED
     try:
         return run(args, channel)

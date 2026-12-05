@@ -30,6 +30,7 @@ from covey.core.session_state import read_session_id
 from covey.core.state import read_object, write_json
 
 FLAG = "compact-next.json"
+FAILS_FLAG = "compact-fails.json"
 FALLBACK = 1.5  # A context this many times the threshold compacts before the next turn, idle or not.
 
 
@@ -108,6 +109,10 @@ class Compaction:
             return ctx  # A turn after ↩️ 回退 (app/launch/rewind.py) leaves the request to the next.
         path = self.path(ctx)
         with resource_lock("record", path.absolute()):
+            fails_file = path.parent / FAILS_FLAG
+            fails_data = read_object(fails_file)
+            if fails_data.get("count") and self.stale(fails_data, ctx, session_id):
+                fails_file.unlink(missing_ok=True)
             found = read_object(path)
             if found.get("at") and self.stale(found, ctx, session_id):
                 path.unlink(missing_ok=True)

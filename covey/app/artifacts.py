@@ -34,7 +34,7 @@ from covey.core.text import feishu_reply_id
 from covey.core.topics import resolve_reply_target
 from covey.feishu.drive import DriveError, drive_call, drive_link, drive_upload, upload_chat_file
 from covey.feishu.message_request import reply_in_thread
-from covey.feishu.transport import CARD_EXPIRED, classify, set_failure
+from covey.feishu.transport import CARD_EXPIRED, CardWriteError, classify, set_failure
 
 DRIVE_ROOT_FOLDER = "Harness Bridge 产物"
 FOLDER = ("folder_token",)  # What a +create-folder answer must carry (drive_call ``need``).
@@ -430,7 +430,7 @@ class Artifacts:
                                                  drive_artifact_panel(drive_paths(record), record, ctx.topic_id, ledger))
                     except ValueError as exc:
                         self.runtime.log(f"artifact panel not refreshed after upload: {exc}")
-                        if f"（{CARD_EXPIRED}）" not in str(exc):
+                        if not (isinstance(exc, CardWriteError) and exc.code == CARD_EXPIRED):
                             self.messenger.reply(ctx, chat, "产物已处理，但原卡片没能刷新；可再点一次“重新上传”刷新，"
                                                  "已上传的文件不会重复上传。", self.voice.key("artifact-refresh", eid), voice=self.voice)
                 self.in_background(retry)
@@ -442,7 +442,7 @@ class Artifacts:
                 return True
             text = self.send_artifact(ctx, record, str(raw.get("artifact_key") or ""))
         except (ValueError, OSError, subprocess.TimeoutExpired) as exc:
-            if isinstance(exc, ValueError) and f"（{CARD_EXPIRED}）" in str(exc):
+            if isinstance(exc, CardWriteError) and exc.code == CARD_EXPIRED:
                 text = ""
             else:
                 text = "文件发送暂未完成，请稍后重试。" if isinstance(exc, subprocess.TimeoutExpired) else str(exc)

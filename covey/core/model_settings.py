@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import dataclasses
+import logging
 import os
 from pathlib import Path
 
 from covey.core.topics import read_topic, workspace_locked
 from covey.core.state import read_json
+
+LOG = logging.getLogger(__name__)
 
 
 def model_catalog(root=None):
@@ -118,11 +121,19 @@ class ModelSettings:
             return ctx  # Initial messages wait for all three selections.
         # A topic on a removed provider's model is frozen (core/migrate.py retired-topics): its message never comes here.
         self.harness.refuse_while_unavailable()
+        effort = "" if ctx.effort == "default" else ctx.effort
+        if effort != ctx.effort:
+            ctx = dataclasses.replace(ctx, effort=effort)
         normalizer = getattr(self.harness.backend, "normalize_model_settings", None)
         if not ctx.model and callable(normalizer):
             model, effort = normalizer(ctx, ctx.model, ctx.effort)
             return dataclasses.replace(ctx, model=model, effort=effort)
         model, effort = self.effort_preset(ctx, ctx.model, ctx.effort)
+        if callable(normalizer) and getattr(self.harness.backend, "normalize_non_empty_on_submit", True):
+            try:
+                model, effort = normalizer(ctx, model, effort)
+            except (RuntimeError, OSError) as exc:
+                LOG.warning("model settings normalize skipped for %s/%s: %s", self.harness.spec.name, model, type(exc).__name__)
         if (model, effort) != (ctx.model, ctx.effort):
             return dataclasses.replace(ctx, model=model, effort=effort)
         return ctx

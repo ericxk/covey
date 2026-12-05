@@ -569,12 +569,13 @@ class ArtifactTest(TopicFixture, unittest.TestCase):
             self.assertEqual(sent.called, refresh is not None)
 
     def test_expired_230031_panel_update_does_not_double_send_or_contradict(self):
-        from covey.feishu.transport import Failure, set_failure
+        from covey.feishu.transport import CARD_EXPIRED, CardWriteError, Failure, set_failure
 
         record = {**self.record, "job_id": 7, "card_id": "c_old", "card_message_id": "om_card_old", "card_sequence": 1}
-        expired_err = ValueError("卡片已超过 14 天无法更新（230031），请前往网页工作台查看或重新打开新卡操作")
+        expired_err = CardWriteError("expired card without Chinese code text", code=CARD_EXPIRED)
 
-        # 1. Post-upload refresh hitting 230031 must NOT send the contradictory “再点一次重新上传” reply.
+        # 1. Post-upload refresh hitting structured CARD_EXPIRED must NOT send the contradictory “再点一次重新上传” reply,
+        # even when the exception message wording does not contain “（230031）”.
         upload_ev = {"chat_id": "oc_chat", "event_id": "ev_up", "message_id": "om_card_old",
                      "action_value": {"kind": "bridge_artifact_upload", "topic_id": self.ctx_topic.topic_id, "job_id": 7}}
         with mock.patch.object(self.app.harness, "topic_records", return_value=[record]), \
@@ -584,6 +585,16 @@ class ArtifactTest(TopicFixture, unittest.TestCase):
                 mock.patch.object(self.app.messenger, "reply") as sent:
             self.assertTrue(self.app.artifacts.artifact_action(self.ctx_topic, upload_ev))
         sent.assert_not_called()
+
+        # Plain ValueError merely mentioning the Chinese text without structured CardWriteError code still falls back to reply.
+        plain_err = ValueError("卡片已超过 14 天无法更新（230031）")
+        with mock.patch.object(self.app.harness, "topic_records", return_value=[record]), \
+                mock.patch.object(self.app.artifacts, "upload_artifacts", return_value={"status": "done", "files": {}, "errors": {}}), \
+                mock.patch.object(self.app.artifacts, "in_background", side_effect=lambda target, *a: target(*a)), \
+                mock.patch.object(type(self.app.cards), "update_record_panel", side_effect=[None, plain_err]), \
+                mock.patch.object(self.app.messenger, "reply") as sent_plain:
+            self.assertTrue(self.app.artifacts.artifact_action(self.ctx_topic, upload_ev))
+        sent_plain.assert_called_once()
 
         # 2. Initial upload update and page turn hitting real record_cards 230031 send only tell_not_updated (no extra reply).
         page_ev = {"chat_id": "oc_chat", "event_id": "ev_pg", "message_id": "om_card_old",

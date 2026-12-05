@@ -1374,3 +1374,48 @@ class QuestionDeliveryTest(unittest.TestCase):
             harness.run(job)
             self.assertFalse(harness.sent)
             self.assertEqual(harness.card_updates[-1].count("用哪个数据集？"), 1)
+
+
+class StatusesAndTransitionGuardTest(TopicFixture, unittest.TestCase):
+    def test_merge_job_record_only_allows_continued_from_waiting_or_failed_delivery(self):
+        from covey.core.statuses import merge_job_record
+
+        # Allowed: waiting_user -> continued, and delivery-failed failed -> continued.
+        self.assertEqual(
+            merge_job_record({"status": "waiting_user"}, {"status": "continued", "resumed_by": "ans-1"})["status"],
+            "continued",
+        )
+        for reason in (
+            {"delivery_ok": False},
+            {"question_delivery_ok": False},
+            {"checkpoint_question_error": "send failed"},
+            {"checkpoint_question_registration_pending": True},
+        ):
+            merged = merge_job_record({"status": "failed", **reason}, {"status": "continued", "resumed_by": "ans-2"})
+            self.assertEqual(merged["status"], "continued", reason)
+        # Blocked: cancelled, done, interrupted, and ordinary failed without delivery error.
+        for terminal in (
+            {"status": "cancelled"},
+            {"status": "done"},
+            {"status": "interrupted"},
+            {"status": "failed", "delivery_ok": True},
+        ):
+            merged = merge_job_record(terminal, {"status": "continued", "resumed_by": "ans-3"})
+            self.assertEqual(merged["status"], terminal["status"], terminal)
+
+    def test_acknowledge_waiting_answer_and_checkpoint_questions_skip_terminal_jobs(self):
+        from covey.core.jobs import BridgeReplyJob, transition_job_record
+
+        ctx = self.topic("om_term")
+        upsert_job_record(ctx.state_dir, "job-cancelled", job_id=11, message_id="job-cancelled", chat_id="oc_chat",
+                          topic_id=ctx.topic_id, status="cancelled", card_id="card-1")
+        # 1. task_controls.acknowledge_waiting_answer skips cancelled job (does not revert to continued or return repaint).
+        followup = BridgeReplyJob(job_id=12, user_text="继续", chat_id="oc_chat", message_id="ans-1", timeout=0,
+                                  topic_id=ctx.topic_id, harness_id="claude", binding_revision=1)
+        self.assertIsNone(self.app.controls.acknowledge_waiting_answer(ctx, followup))
+        self.assertEqual(find_job_record(ctx.state_dir, "job-cancelled")["status"], "cancelled")
+        # 2. transition_job_record used by checkpoint_questions refuses to move cancelled -> continued.
+        updated = transition_job_record(ctx.state_dir, "job-cancelled", {"waiting_user"},
+                                        status="continued", resumed_by="ans-1")
+        self.assertIsNone(updated)
+        self.assertEqual(find_job_record(ctx.state_dir, "job-cancelled")["status"], "cancelled")

@@ -70,6 +70,32 @@ WEB_CORE_TESTS = (
     "workspace.test.mjs",
 )
 GATE_SECONDS = 300
+EXT_SMOKE_SECONDS = 60
+EXT_PACKAGE_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+EXT_IMPORT_SNIPPET = (
+    "import importlib, sys\n"
+    "from covey.core import extensions, providers, roster\n"
+    "from covey.app.unified import UnifiedBridgeApp\n"
+    "loaded = extensions.load()\n"
+    "if not loaded:\n"
+    "    sys.exit('no extensions loaded')\n"
+    "problems = []\n"
+    "for ext in loaded:\n"
+    "    for err in extensions.import_problems(ext):\n"
+    "        problems.append(f'{ext.package}: {err}')\n"
+    "    for hname, cfg in ext.harnesses.items():\n"
+    "        for field in ('module', 'store_module'):\n"
+    "            mod = cfg.get(field)\n"
+    "            if mod:\n"
+    "                try:\n"
+    "                    importlib.import_module(mod)\n"
+    "                except Exception as exc:\n"
+    "                    problems.append(f'{ext.package}.{hname}.{field} ({mod}): {type(exc).__name__}: {exc}')\n"
+    "if problems:\n"
+    "    sys.exit('extension import problems: ' + '; '.join(problems))\n"
+    "names = ', '.join(ext.package for ext in loaded)\n"
+    "print(f'extension smoke ok: {names} (harnesses={len(roster.NAMES)}, providers={len(providers.PROVIDERS)}, app={UnifiedBridgeApp.__name__})')\n"
+)
 # unittest's lines as test_map.py prints them: "FAIL: name (test_x.Case.test_y)", and a module whose child process
 # ended without its report "ERROR: test_x (exit code 3)".
 FAILED = re.compile(r"^(?:FAIL|ERROR): (?:.*?\((test_\w+(?:\.\w+)+)\)|(test_\w+) \()", re.M)
@@ -489,6 +515,176 @@ def run_web_checks(root: Path, base: str, only: set[str] | None = None) -> tuple
     return ran, failed, repro, "", "\n".join(tails[-30:])
 
 
+def _read_enabled_packages(folder: Path) -> list[str]:
+    """Package names listed in ``folder/enabled`` whose ``<pkg>/manifest.py`` exists."""
+    enabled_file = folder / "enabled"
+    if not enabled_file.is_file():
+        return []
+    packages: list[str] = []
+    try:
+        lines = enabled_file.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return []
+    for raw in lines:
+        name = raw.split("#", 1)[0].strip()
+        if name and EXT_PACKAGE_RE.match(name) and (folder / name / "manifest.py").is_file() and name not in packages:
+            packages.append(name)
+    return packages
+
+
+def discover_extensions(root: Path, cwd=None) -> tuple[list[Path], list[str]]:
+    """Locate companion extension checkout(s) on this machine without hardcoding names or scanning arbitrary trees.
+
+    Returns ``(paths, packages)``, or ``([], [])`` on standalone core clones so open-source runs stay self-contained.
+    """
+    env_path = os.environ.get("COVEY_EXTENSION_PATH", "").strip()
+    env_exts = os.environ.get("COVEY_EXTENSIONS")
+    if env_path:
+        dirs = [Path(item).expanduser().resolve() for item in env_path.split(os.pathsep) if item.strip()]
+        dirs = [item for item in dirs if item.is_dir()]
+        if not dirs:
+            return [], []
+        if env_exts is not None:
+            wanted = [item.strip() for item in env_exts.split(",") if item.strip()]
+            packages = [pkg for pkg in wanted if any((folder / pkg / "manifest.py").is_file() for folder in dirs)]
+            return (dirs, packages) if packages else ([], [])
+        packages = []
+        for folder in dirs:
+            found = _read_enabled_packages(folder) or [
+                p.parent.name for p in sorted(folder.glob("*/manifest.py")) if EXT_PACKAGE_RE.match(p.parent.name)
+            ]
+            for pkg in found:
+                if pkg not in packages:
+                    packages.append(pkg)
+        return (dirs, packages) if packages else ([], [])
+
+    if env_exts == "":
+        return [], []
+
+    candidates: list[Path] = []
+    seen: set[str] = set()
+
+    def consider(folder: Path) -> None:
+        try:
+            resolved = folder.resolve()
+        except OSError:
+            return
+        key = str(resolved)
+        if key not in seen and resolved.is_dir():
+            seen.add(key)
+            candidates.append(resolved)
+
+    hook_cmd = git("config", "--get", HOOK, cwd=cwd or root, check=False).strip()
+    if hook_cmd:
+        try:
+            tokens = shlex.split(hook_cmd)
+        except ValueError:
+            tokens = []
+        for token in tokens:
+            if os.sep not in token and "/" not in token:
+                continue
+            probe = Path(token).expanduser()
+            for ancestor in (probe, probe.parent, probe.parent.parent, probe.parent.parent.parent):
+                consider(ancestor)
+
+    common_raw = git("rev-parse", "--git-common-dir", cwd=cwd or root, check=False).strip()
+    if common_raw:
+        common = Path(common_raw)
+        common = ((Path(cwd or root) / common).resolve() if not common.is_absolute() else common.resolve())
+        main_clone = common.parent
+        parent = main_clone.parent
+        if parent.is_dir():
+            try:
+                siblings = sorted(parent.iterdir())
+            except OSError:
+                siblings = []
+            for sib in siblings:
+                if sib == main_clone or sib.name.startswith(".") or sib.name.endswith("-data"):
+                    continue
+                if sib.is_dir():
+                    consider(sib)
+
+    ext_dirs: list[Path] = []
+    packages = []
+    for cand in candidates:
+        found = _read_enabled_packages(cand)
+        if found:
+            ext_dirs.append(cand)
+            for pkg in found:
+                if pkg not in packages:
+                    packages.append(pkg)
+    return ext_dirs, packages
+
+
+def run_extension_checks(root: Path, cwd=None) -> tuple[dict, str, str]:
+    """Run fast companion-extension import and core contract smoke checks against ``root``.
+
+    Skips cleanly when no companion extension checkout exists (standalone open-source clone).
+    Returns ``(summary_dict, error_summary, output_tail)``.
+    """
+    if not (root / "covey" / "core" / "extensions.py").is_file():
+        return {"status": "skipped", "reason": "no_core_extensions"}, "", ""
+    ext_dirs, packages = discover_extensions(root, cwd)
+    if not ext_dirs or not packages:
+        return {"status": "skipped", "reason": "no_companion_extension"}, "", ""
+
+    began = time.monotonic()
+    env = dict(os.environ)
+    env["COVEY_EXTENSION_PATH"] = os.pathsep.join(str(folder) for folder in ext_dirs)
+    env["COVEY_EXTENSIONS"] = ",".join(packages)
+    env["PYTHONPATH"] = str(root)
+
+    ran: list[str] = []
+    failures: list[str] = []
+    tails: list[str] = []
+
+    ran.append("ext_import_smoke")
+    try:
+        res = subprocess.run([sys.executable, "-B", "-c", EXT_IMPORT_SNIPPET], cwd=root, env=env,
+                             stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=EXT_SMOKE_SECONDS)
+    except subprocess.TimeoutExpired:
+        failures.append(f"ext_import_smoke: no result in {EXT_SMOKE_SECONDS} s")
+    else:
+        out = res.stdout + res.stderr
+        lines = [line for line in out.splitlines() if line.strip()]
+        if res.returncode != 0:
+            failures.append("ext_import_smoke: " + ("; ".join(lines[-5:]) or f"exit code {res.returncode}"))
+            tails.extend(lines[-25:])
+
+    hook_test = root / "tests" / "test_extension_hooks.py"
+    if not failures and hook_test.is_file():
+        ran.append("test_extension_hooks")
+        try:
+            res = subprocess.run([sys.executable, "-B", "-m", "unittest", "test_extension_hooks"],
+                                 cwd=root / "tests", env=env, stdin=subprocess.DEVNULL,
+                                 capture_output=True, text=True, timeout=EXT_SMOKE_SECONDS)
+        except subprocess.TimeoutExpired:
+            failures.append(f"test_extension_hooks: no result in {EXT_SMOKE_SECONDS} s")
+        else:
+            out = res.stdout + res.stderr
+            lines = [line for line in out.splitlines() if line.strip()]
+            if res.returncode not in (0, 5):
+                bad = [line for line in lines if line.startswith(("FAIL:", "ERROR:"))]
+                failures.append("test_extension_hooks: " + ("; ".join(bad[:5]) or "; ".join(lines[-5:]) or f"exit code {res.returncode}"))
+                tails.extend(lines[-25:])
+
+    elapsed = round(time.monotonic() - began, 2)
+    err = " | ".join(failures)
+    summary = {
+        "status": "failed" if failures else "passed",
+        "mode": "smoke",
+        "packages": packages,
+        "checks": ran,
+        "elapsed_s": elapsed,
+    }
+    if failures:
+        print(f"extension check FAILED ({elapsed:.2f}s, mode=smoke, packages={','.join(packages)}): {err}", flush=True)
+    else:
+        print(f"extension check passed ({elapsed:.2f}s, mode=smoke, packages={','.join(packages)}, checks={','.join(ran)})",
+              flush=True)
+    return summary, err, "\n".join(tails[-30:])
+
+
 def fire_hook(state, head, names, *, tested, cwd=None):
     """Start the HOOK command, if set, detached from the driver (which goes on with the next batch) in the clone's
     main checkout, its output appended to covey-land/hook.log. One that cannot start is a line in driver.log: the batch
@@ -611,6 +807,28 @@ def drive(cwd=None, why_prefix="批量合入") -> int:
                         continue
                     notes["flaky"] = sorted(failed)  # Failed in the full run only, not again.
                 git("checkout", "-q", "--detach", "-f", applied[-1][1], cwd=batch)
+            write(state / "driver.json", {"pid": os.getpid(), "at": now(), "base": base, "batch": names,
+                                          "phase": "extension check"})
+            ext_summary, ext_err, ext_tail = run_extension_checks(batch, cwd)
+            if ext_summary.get("status") != "skipped":
+                notes["ext_check"] = ext_summary
+            if ext_err:
+                git("checkout", "-q", "--detach", "-f", base, cwd=batch)
+                _, base_ext_err, _ = run_extension_checks(batch, cwd)
+                if base_ext_err:
+                    notes["mains_own_ext"] = base_ext_err
+                    git("checkout", "-q", "--detach", "-f", applied[-1][1], cwd=batch)
+                else:
+                    write(state / "driver.json", {"pid": os.getpid(), "at": now(), "base": base, "batch": names,
+                                                  "phase": "bisecting extension"})
+                    found = bisect_applied(batch, applied, lambda: run_extension_checks(batch, cwd)[1])
+                    if found:
+                        index, detail = found
+                        finish(state, applied[index][0], "kicked", cwd=cwd, reason="extension",
+                               failed=["extension_smoke"], tail=ext_tail or detail,
+                               note="整批合并复验时扩展校验未通过，二分下来是这个分支带进来的；修好后重新交卷")
+                        continue
+                    git("checkout", "-q", "--detach", "-f", applied[-1][1], cwd=batch)
             if git("status", "--porcelain", "--", MAP, cwd=batch).strip():
                 git("add", "--", MAP, cwd=batch)
                 git("commit", "-q", "-m", f"Test map rebuilt for the batch of {', '.join(names)}", cwd=batch)
@@ -660,6 +878,8 @@ def push(batch: Path, base: str, cwd, why: str, tries=3) -> tuple[str, bool] | N
                 return None
             _, web_failed, _, web_env_err, _ = run_web_checks(batch, moved)
             if web_failed or web_env_err:
+                return None
+            if run_extension_checks(batch, cwd)[1]:
                 return None
         base, moved_onto = moved, True
     return None
@@ -743,6 +963,12 @@ def gate(cwd=None) -> None:
         failed.append(f"{check_name}: {detail}")
         if check_name in web_repro:
             repro_cmds.append(web_repro[check_name])
+
+    ext_summary, ext_err, _ = run_extension_checks(root, cwd)
+    if ext_summary.get("status") != "skipped":
+        ran_names.append(f"extension_smoke({','.join(ext_summary['packages'])})")
+        if ext_err:
+            failed.append(f"extension_smoke: {ext_err}")
 
     if failed:
         repro = f" (reproduce with `{' && '.join(repro_cmds)}`, fix, commit, hand in again)" if repro_cmds else ""

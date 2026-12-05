@@ -141,9 +141,13 @@ def resolve(topics, state_dir, chat, defaults, args=None, choices=None):
             model, sources["model"] = key.partition(":")[2], LAST
     if not model:
         model, sources["model"] = base.model, BRIDGE
-    key = key or (f"{name}:{model}" if f"{name}:{model}" in choices else "")
-    if model in ("", NATIVE):
-        # Whatever the Harness picks itself is no model its cards can name (T716 read 默认模型 on Antigravity).
+    if not key and model:
+        found = find_choice(choices, f"{name}:{model}")
+        if found and found[0] in listed:
+            key = found[0]
+    if model in ("", NATIVE) or (sources.get("model") == BRIDGE and listed and not key):
+        # Whatever the Harness picks itself — or a stale bridge default gone from the live catalog — falls back to the
+        # Harness's first explicit catalog model.
         named = next(iter(explicit(listed)), "")
         if named:
             key, model = named, named.partition(":")[2]

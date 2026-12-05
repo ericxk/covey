@@ -224,7 +224,7 @@ class ButlerPanelTests(UnifiedCase):
         base = default.models.configured_context(default.harness.context)
         self.ask('r1')
         self.part('topic')
-        self.assertEqual(shown('Harness'), f"系统默认：{default.spec.title} · {base.model} · {base.effort}")
+        self.assertEqual(shown('Harness'), f"系统默认：{default.spec.title} · {base.model or 'Codex Model'} · {base.effort}")
         write_json(chat_defaults_path(self.ctx.state_dir, 'dm'), {'chat_id': 'dm', 'model_choice': 'codex:codex-model',
                                                                    'effort': 'xhigh'})
         self.ask('r2')

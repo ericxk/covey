@@ -17,6 +17,7 @@ from covey.cards.relay_card import WAITING
 from covey.core import butler_opened, placement, projects, revisits, triage, turn_source, web_sync
 from covey.core.jobs import find_job_record, job_field, job_key, topic_job_records
 from covey.core.state import read_object
+from covey.core.statuses import retry_queued
 from covey.core.store import directory_store
 from covey.core.topics import load_topic, topic_label, topic_origin
 
@@ -82,12 +83,12 @@ def _opened(state_dir, message_id, job_id, topic_id):
 
 
 def _origin_job(state_dir, job):
-    """The job's (message_id, job_id): its own, or the one its automatic retry chain started from."""
+    """The job's (message_id, job_id): its own, or the one its automatic or policy retry chain started from."""
     message_id, job_id = str(job_field(job, "message_id")), job_field(job, "job_id")
     for _ in range(RETRY_HOPS):
         record = find_job_record(Path(state_dir), job_key(message_id, job_id)) or {}
         previous = find_job_record(Path(state_dir), str(record.get("retry_of") or "")) if record.get("retry_of") else None
-        if not previous or previous.get("auto_retry_state") != "queued":
+        if not previous or not retry_queued(previous):
             break
         message_id, job_id = str(previous.get("message_id") or ""), previous.get("job_id") or ""
     return message_id, job_id

@@ -33,7 +33,7 @@ from covey.core import gateways
 STATE_DIR_NAME = "codex-lark-bridge"
 
 # Literal defaults: the COVEY_CODEX_* variables that set them are no longer read (core/ignored_env.py).
-DEFAULT_MODEL = "gpt-6-astra"
+DEFAULT_MODEL = ""
 DEFAULT_REASONING_EFFORT = "max"
 DEFAULT_SANDBOX = "danger-full-access"
 DEFAULT_CODEX_CMD = "codex"

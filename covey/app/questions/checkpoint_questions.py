@@ -9,7 +9,7 @@ import json
 
 from covey.core import memory_words, ui_samples
 from covey.core.checkpoint import normalize_questions
-from covey.core.jobs import upsert_job_record
+from covey.core.jobs import transition_job_record, upsert_job_record
 from covey.core.locks import resource_lock
 from covey.cards.elements import md
 from covey.cards.question_cards import question_element
@@ -135,12 +135,13 @@ class CheckpointQuestions:
                         path, {"pending"}, status="superseded", superseded_by=newer["token"],
                         continuation_job_id=continuation["job_id"])
                 if retired:
-                    upsert_job_record(ctx.state_dir, previous["key"], status="continued",
+                    updated = transition_job_record(
+                        ctx.state_dir, previous["key"], {"waiting_user"}, status="continued",
                         status_message="相同问题已在后续卡片回答，无需重复提交",
                         resumed_by=continuation["message_id"], superseded_question_by=newer["token"])
                     scoped = dataclasses.replace(ctx, topic_id=old["topic_id"])
                     self.questions.paint_question_state(scoped, retired)
-                    if previous.get("card_id"):
+                    if updated is not None and previous.get("card_id"):
                         try:
                             self.cards.update_record_panel(scoped, old["chat_id"], "question-superseded-" + old["token"],
                                 {"message_id": previous.get("card_message_id", "")}, previous,

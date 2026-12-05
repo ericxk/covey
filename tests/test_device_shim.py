@@ -1072,5 +1072,61 @@ class QueueSanityTest(unittest.TestCase):
             frames.close()
 
 
+class NonNfsv4ShimTest(unittest.TestCase):
+    def _load_shim(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("covey_device_shim_mod", SHIM)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
+
+    def test_create_exclusive_falls_back_when_hardlink_not_supported(self):
+        import errno
+        from unittest import mock
+
+        shim = self._load_shim()
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            for idx, code in enumerate((errno.EPERM, errno.ENOTSUP, errno.EOPNOTSUPP, errno.EXDEV)):
+                target = root / f"claim-{idx}-{code}.json"
+                with mock.patch.object(shim.os, "link", side_effect=OSError(code, "no link")):
+                    self.assertTrue(shim.create_exclusive(str(target), b'{"ok":1}'))
+                    self.assertFalse(shim.create_exclusive(str(target), b'{"ok":2}'))
+                self.assertEqual(target.read_bytes(), b'{"ok":1}')
+            self.assertEqual([p.name for p in root.glob("*.new*")], [])
+
+    def test_single_chunk_cmd_put_uses_unique_temp_file_and_cleans_up_on_sha_mismatch(self):
+        import hashlib
+        import io
+        from types import SimpleNamespace
+
+        shim = self._load_shim()
+
+        def make_wire(payload: bytes):
+            buf = io.BytesIO(payload)
+            return SimpleNamespace(exact=lambda n: buf.read(n))
+
+        with tempfile.TemporaryDirectory() as folder:
+            target = Path(folder) / "out.bin"
+            # Pre-existing stale .covey-part must not interfere with single-chunk put.
+            stale_part = Path(str(target) + ".covey-part")
+            stale_part.write_bytes(b"stale-partial-data")
+            body = b"hello-unique-put"
+            sha = hashlib.sha256(body).hexdigest()
+            res = shim.cmd_put({"path": str(target), "len": len(body), "offset": 0, "total": len(body),
+                                "sha256": sha, "total_sha256": sha}, make_wire(body + b"\n"))
+            self.assertTrue(res["done"])
+            self.assertEqual(target.read_bytes(), body)
+            # Stale fixed .covey-part was untouched because single-chunk put used its own unique temp path.
+            self.assertEqual(stale_part.read_bytes(), b"stale-partial-data")
+            stale_part.unlink()
+            # SHA mismatch on total_sha256 cleans up the unique temp file cleanly.
+            with self.assertRaises(shim.Fail) as ctx:
+                shim.cmd_put({"path": str(target), "len": len(body), "offset": 0, "total": len(body),
+                              "sha256": sha, "total_sha256": "0" * 64}, make_wire(body + b"\n"))
+            self.assertEqual(ctx.exception.code, "sha_mismatch")
+            self.assertEqual(list(Path(folder).glob("*.covey-part*")), [])
+
+
 if __name__ == "__main__":
     unittest.main()

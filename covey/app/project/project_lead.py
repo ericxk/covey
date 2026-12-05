@@ -50,7 +50,7 @@ from covey.core.harness import CONSULT, LEAD, PROXY, READ, TOOL_LIMIT
 from covey.core.jobs import job_key, job_path, owner_stopped, read_job_record, topic_job_records, upsert_job_record
 from covey.core.locks import resource_lock
 from covey.core.state import epoch_seconds, read_for_write, read_object, write_json
-from covey.core.statuses import ENDED, RUNNING
+from covey.core.statuses import ENDED, RUNNING, retry_pending
 from covey.core.text import cut, kept_lines, last_line, stamp
 from covey.core.topics import topic_file, topic_label, topic_title
 from covey.core.turn_words import RESULTS, UNSET_PHASES
@@ -342,20 +342,39 @@ def clip_receipt(text, limit=RECEIPT_CHARS) -> str:
     return body[:max(1, limit - 1)].rstrip() + "…"
 
 
-def add_receipt(state_dir, project_id, kind, text, thread="", at=None, relayed=False, message_id="") -> dict:
+def receipt_order(item) -> tuple[float, str]:
+    """Chronological sort key for inbox receipts so deterministic ids sort at their timestamp alongside timestamp ids."""
+    at = item.get("at")
+    when = float(at) if isinstance(at, (int, float)) and not isinstance(at, bool) else 0.0
+    return when, str(item.get("id") or "")
+
+
+def add_receipt(state_dir, project_id, kind, text, thread="", at=None, relayed=False, message_id="",
+                receipt_id="", job="") -> dict:
     """One receipt in the inbox (what a member's turn did, a question held, what the owner said in a member topic): a file of
-    its own, named in the order they came, so writers never share one. ``label``: its topic's number (T12) as it is when
+    its own, named in the order they came (or by a caller-supplied deterministic ``receipt_id``, idempotent under lock so
+    crash-retried writers never duplicate or clobber ``taken_by``). ``label``: its topic's number (T12) as it is when
     written, kept when it has one (W2-C: the pack names the topic so, not by its id). ``relayed``: the member turn's result
     went to the owner already (app/project/project_loop.py after_runner), kept only when true. ``message_id``: the owner's message a
     ``start`` came of (app/project/projects.py step_receipt; app/project/project_loop.py started_by), kept only when given."""
     stamp = now_of(at)
     thread = str(thread or "")
     label = topic_label(Path(state_dir), thread) if thread else ""
-    item = {"id": f"{int(stamp * 1000):013d}-{secrets.token_hex(2)}", "kind": str(kind)[:20], "thread": thread,
+    rid = str(receipt_id or "").strip()
+    item = {"id": rid or f"{int(stamp * 1000):013d}-{secrets.token_hex(2)}", "kind": cut(kind, 20), "thread": thread,
             **({"label": label} if label else {}),
             "text": clip_receipt(text, RECEIPT_CHARS), "at": stamp, "taken_by": "",
-            **({"relayed": True} if relayed else {}), **({"message_id": str(message_id)} if message_id else {})}
-    write_json(inbox_dir(state_dir, project_id) / (item["id"] + ".json"), item, ensure_ascii=False, indent=1)
+            **({"relayed": True} if relayed else {}), **({"message_id": str(message_id)} if message_id else {}),
+            **({"job": str(job)} if job else {})}
+    path = inbox_dir(state_dir, project_id) / (item["id"] + ".json")
+    if rid:
+        with resource_lock("record", path):
+            existing = read_for_write(path)
+            if existing.get("id"):
+                return existing
+            write_json(path, item, ensure_ascii=False, indent=1)
+        return item
+    write_json(path, item, ensure_ascii=False, indent=1)
     return item
 
 
@@ -430,6 +449,7 @@ def _waiting(state_dir, project_id, key) -> list:
             continue  # Settled by the Bridge (``settle_receipt``): no turn's to read, nor counted as left.
         if item.get("id") and takers[taker]:
             found.append((path, item))
+    found.sort(key=lambda pair: receipt_order(pair[1]))
     return found
 
 
@@ -463,7 +483,9 @@ def taken_receipts(state_dir, project_id, key) -> list:
         paths = sorted(inbox_dir(state_dir, project_id).glob("*.json"))
     except OSError:
         return []
-    return [item for item in (read_object(path) for path in paths) if key and item.get("taken_by") == key]
+    rows = [item for item in (read_object(path) for path in paths) if key and item.get("taken_by") == key]
+    rows.sort(key=receipt_order)
+    return rows
 
 
 def inbox_items(state_dir, project_id) -> list:
@@ -473,7 +495,9 @@ def inbox_items(state_dir, project_id) -> list:
         paths = sorted(inbox_dir(state_dir, project_id).glob("*.json"))
     except OSError:
         return []
-    return [item for item in (read_object(path) for path in paths) if item.get("id")]
+    rows = [item for item in (read_object(path) for path in paths) if item.get("id")]
+    rows.sort(key=receipt_order)
+    return rows
 
 
 # The pack.
@@ -552,7 +576,7 @@ def topic_load(state_dir, topic_id, records=None, *, now=None, queued_override=N
     steers = _active_steers(state_dir, running_job)
     latest = records[-1] if records else {}
     latest_status = str(latest.get("status") or "")
-    auto_retry = (latest_status in ENDED or latest_status == "continued") and latest.get("auto_retry_state") in ("pending", "submitting")
+    auto_retry = (latest_status in ENDED or latest_status == "continued") and retry_pending(latest)
     reasons = []
     if lead_24h >= HEAVY_LEAD_24H:
         reasons.append(f"近 24 小时已派 {lead_24h} 轮")
@@ -601,7 +625,7 @@ def member_row(state_dir, topic_id) -> dict:
     elif status in ENDED or status == "continued":
         status_words, said = RESULTS.get(status, "已结束"), turn_summary(latest, checkpoint, LINE)
         from covey.core import topic_first  # 话题优先: its end waits for the retry (app/project/project_loop.py RETRY_HELD).
-        if topic_first.enabled() and latest.get("auto_retry_state") in ("pending", "submitting"):
+        if topic_first.enabled() and retry_pending(latest):
             status_words += "，已排自动重试（到点接着做；这时给它加话会顶掉重试）"
     else:
         status_words, said = ("还没开工" if latest else "没有任务"), ""

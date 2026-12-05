@@ -1746,6 +1746,51 @@ class IdleCompactionTest(ButlerUnifiedCase):
         self.assertNotIn('failed', self.request())
         self.assertNotIn('compact_first', self.claude.compaction.turn_context(self.target, self.job, SID).options)
 
+    def test_three_consecutive_failures_pause_across_request_unlinks_and_log_traceback(self):
+        self.done(self.job)
+        pointer = self.target.session_path
+        revision, current = capture_session_state(pointer, self.claude.spec.session_pattern)
+        compare_and_set_session(pointer, self.claude.spec.session_pattern, revision, current, SID)
+        req_path = self.claude.compaction.path(self.target).absolute()
+        backend = mock.Mock()
+        backend.capabilities.return_value = HarnessCapabilities(system_instructions=True, system_refresh="compaction")
+        runs = SimpleNamespace(bridge_rules=lambda ctx, job, system=False: "RULES" if system else "")
+        app = SimpleNamespace(harness=self.claude.harness, sessions=self.claude.sessions, backend=backend, runs=runs)
+        gateway = SimpleNamespace(runtime=SimpleNamespace(runner=None, log=self.lines.append, owner_open_id=None),
+                                  build_parser=lambda: SimpleNamespace(parse_args=lambda argv: argv),
+                                  build_context=lambda args: None, apps={'claude': app})
+        self.addCleanup(signal.signal, signal.SIGTERM, signal.getsignal(signal.SIGTERM))
+        # Simulate 3 turns where compact-next.json is unlinked by turn_context between each failure.
+        for attempt in range(1, idle_compaction.MAX_FAILS + 1):
+            self.claude.compaction.set_requested(self.target, attempt, tokens=220_000, threshold=200_000, idle=True)
+            backend.compact_session.side_effect = RuntimeError(f'boom #{attempt} api_key=sk-verysecret')
+            # Run start() with a child process whose wait() runs compact_main in-process, mirroring live execution.
+            with mock.patch.object(compact_runner, 'UnifiedBridgeApp', return_value=gateway):
+                proc = SimpleNamespace(pid=os.getpid(), wait=lambda: compact_runner.compact_main(self.mark.parent))
+                launch = SimpleNamespace(handoff=lambda: {'script_path': '/bin/true', 'argv': [],
+                                                          'harness': 'claude', 'job': {}, 'owner': ''},
+                                         spawn=lambda d: proc)
+                with mock.patch.object(compact_runner.runner_spawn, 'load_job', return_value=self.job):
+                    status = idle_compaction.start(self.app, self.claude, self.job, self.target, launch)
+            self.assertEqual(status, idle_compaction.NOT_DONE)
+            self.assertEqual(idle_compaction.fail_count(req_path, 'claude', SID), attempt)
+            # Next turn takes and unlinks compact-next.json; compact-fails.json must survive!
+            self.assertTrue(self.claude.compaction.turn_context(self.target, self.job, SID).options.get('compact_first'))
+            self.assertFalse(req_path.exists())
+            self.assertEqual(idle_compaction.fail_count(req_path, 'claude', SID), attempt)
+        # Runner log includes redacted error message and traceback tail.
+        self.assertTrue(any('RuntimeError' in line and 'boom #1' in line and 'trace:' in line for line in self.lines), self.lines)
+        self.assertFalse(any('sk-verysecret' in line for line in self.lines), self.lines)
+        # 4th attempt is paused and does not spawn a runner.
+        self.claude.compaction.set_requested(self.target, 4, tokens=220_000, threshold=200_000, idle=True)
+        spawned = []
+        launch = SimpleNamespace(handoff=lambda: {}, spawn=lambda d: spawned.append(d))
+        self.assertIsNone(idle_compaction.start(self.app, self.claude, self.job, self.target, launch))
+        self.assertEqual(spawned, [])
+        self.assertTrue(any('idle compaction paused' in line for line in self.lines), self.lines)
+        # A brand-new session resets the counter cleanly.
+        self.assertEqual(idle_compaction.fail_count(req_path, 'claude', 'other-session-id'), 0)
+
 
 if __name__ == '__main__':
     unittest.main()

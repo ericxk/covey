@@ -716,10 +716,11 @@ def stop_topic(env, app, ctx, chat, request, *, by, reason, note) -> tuple:
 
 def put_off(env, app, ctx, chat) -> int:
     """What would wake the topic of ``ctx`` later, taken back as its stop means (T990: with nothing running, a stop left them and
-    the topic went on when they came): its automatic retries waiting (app/turns/auto_retry.py ``cancel``, ``stopped``) and its
-    到点回来看 (app/panels/revisits.py ``drop``); how many. Never raises."""
+    the topic went on when they came): its automatic retries waiting (app/turns/auto_retry.py ``cancel``, ``stopped``), its
+    policy fallback retries waiting (app/turns/policy_retry.py ``cancel``, ``owner``), and its 到点回来看
+    (app/panels/revisits.py ``drop``); how many. Never raises."""
     from covey.app.panels import revisits
-    from covey.app.turns import auto_retry
+    from covey.app.turns import auto_retry, policy_retry
 
     topic, log = ctx.topic_id, getattr(getattr(env, "runtime", None), "log", None)
     count = 0
@@ -731,13 +732,19 @@ def put_off(env, app, ctx, chat) -> int:
         if log is not None:
             log(f"stop of topic={topic[-8:]}: retries not read: {type(exc).__name__}")
     for job in jobs:
-        if not auto_retry.pending(job):
-            continue
-        try:
-            count += bool(auto_retry.cancel(apps.get(job.get("backend")) or app, ctx, job, "stopped"))
-        except Exception as exc:  # noqa: BLE001 - one retry's card never keeps the others or the revisit
-            if log is not None:
-                log(f"stop of topic={topic[-8:]}: retry of job #{job.get('job_id')} not taken back: {type(exc).__name__}")
+        owner_app = apps.get(job.get("backend")) or app
+        if auto_retry.pending(job):
+            try:
+                count += bool(auto_retry.cancel(owner_app, ctx, job, "stopped"))
+            except Exception as exc:  # noqa: BLE001 - one retry's card never keeps the others or the revisit
+                if log is not None:
+                    log(f"stop of topic={topic[-8:]}: retry of job #{job.get('job_id')} not taken back: {type(exc).__name__}")
+        if policy_retry.pending(job):
+            try:
+                count += bool(policy_retry.cancel(owner_app, ctx, job, "owner"))
+            except Exception as exc:  # noqa: BLE001 - one retry's card never keeps the others or the revisit
+                if log is not None:
+                    log(f"stop of topic={topic[-8:]}: policy retry of job #{job.get('job_id')} not taken back: {type(exc).__name__}")
     return count + bool(revisits.drop(ctx.state_dir, topic, "the topic was stopped", log))  # Never raises.
 
 
@@ -951,7 +958,7 @@ def project_goal(env, request):
         raise ValueError(BRIEF_OFF)
     if turn_source.enabled() and not background and not str(request.args.get("text") or "").strip():
         raise ValueError("text（目标）和 background（背景）至少给一个")
-    text = text_of(request.args) if not background or str(request.args.get("text") or "").strip() else ""
+    text = text_of(request.args, limit=project_lead.TEXT, strict=True) if not background or str(request.args.get("text") or "").strip() else ""
     stamp = {"at": time.time(), "job": str(request.job_key or "")}
 
     def change(data):
@@ -974,7 +981,7 @@ def project_remember(env, request):
     kind = request.args.get("kind")
     if kind not in NEW_KINDS:
         raise ValueError(REMEMBER_KINDS)
-    text = text_of(request.args)
+    text = text_of(request.args, limit=project_lead.TEXT, strict=True)
     state = Path(env.state_dir)
     legacy = "constraint" if kind == "rule" else "fact"
     if any(row["kind"] == legacy and row["text"] == text for row in project_memory.tombstones(state, record)):
@@ -988,9 +995,9 @@ def project_remember(env, request):
 
 
 def lead_room(state, pid) -> tuple[int, int]:
-    """(rules, characters) of the lead's rules in force in the project (负责人记的: not the owner's)."""
+    """(rules, zi_count) of the lead's rules in force in the project (负责人记的: not the owner's)."""
     rules = [entry for entry in memstore.entries(state, scope="project", owner_key=pid, kinds=("rule",)) if entry.said != "owner"]
-    return len(rules), sum(len(entry.text) for entry in rules)
+    return len(rules), sum(zi_count(entry.text) for entry in rules)
 
 
 def room_refusal(state, pid, text) -> str:
@@ -1003,7 +1010,7 @@ def room_refusal(state, pid, text) -> str:
            for entry in memstore.entries(state, scope="project", owner_key=pid, kinds=("rule",))):
         return ""
     count, used = lead_room(state, pid)
-    if count < most and used + len(text) <= chars:
+    if count < most and used + zi_count(text) <= chars:
         return ""
     return (f"负责人记的规矩已占满这个专项的名额（{most} 条 / {chars:,} 字，现在 {count} 条 {used:,} 字），没有记。"
             "先用 project_memory_revise 把说同一件事的合并（supersede，by 写要留的那条），或把不用每轮照做的改成资料"
@@ -1097,7 +1104,9 @@ def revise_decision(state, action, entry, args, origin):
     if action == "update":
         if not mine:
             raise ValueError("这是用户的决定，不能改正文；办完了用 retire 收进历史，用户有了新的答复就用 supersede（by 写那条新答复的短码）。")
-        text = " ".join(str(args.get("text") or "").split())[:memstore.DECISION_CHARS]
+        text = " ".join(str(args.get("text") or "").split())
+        if text and zi_count(text) > memstore.DECISION_CHARS:
+            raise ValueError(overlong("text", text, memstore.DECISION_CHARS))
         made = memstore.edit(state, entry.ref, text=text or None, who="lead", because=because)
         return reply(True, f"已改专项记忆：{made.text}。", id=made.code)
     if action == "retire":
@@ -1127,7 +1136,7 @@ def project_memory_revise(env, request):
     if kind and kind not in MEMORY_KINDS:
         raise ValueError("kind 要是 " + "、".join(OFFERED_KINDS) + " 之一")
     kind = ("constraint" if kind == "rule" else "fact") if kind in NEW_KINDS else kind
-    text = " ".join(str(args.get("text") or "").split())[:project_lead.TEXT]
+    text = " ".join(str(args.get("text") or "").split())
     if text and SNAPSHOT.search(text):
         raise ValueError(snapshot_refused())
     common = {"why": why, "origin": {"job": str(request.job_key or "")}, "allow": revise_refusal}
@@ -1137,6 +1146,8 @@ def project_memory_revise(env, request):
         result = revise_decision(state, action, decision, args, common["origin"])
         acted(env, pid, request, "memory")
         return result
+    if text and zi_count(text) > project_lead.TEXT:
+        raise ValueError(overlong("text", text, project_lead.TEXT))
     by = str(args.get("by") or "").strip()
     if by:
         by = memory_key(state, pid, by)[0]

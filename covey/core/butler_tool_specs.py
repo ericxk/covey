@@ -451,11 +451,12 @@ PROJECT_TOOLS = (
          "text": {"type": "string", "description": "目标和完成标准，一两句，最多 200 字"}}}},
     {"name": "project_remember",
      "description": "记进专项记忆：本专项长期适用的规矩（rule）或资料（note：事实、联系人、做法）。"
-                    "只记用户说过的或定下的，不写机密；同文不重复记；用户删掉的不再记回去。",
+                    "负责人记的规矩最多 10 条、共 1000 字（不含用户自己定的规矩），超了会被拒绝，需先用 project_memory_revise 合并或降为资料。"
+                    "正文最多 200 字，超了直接拒绝不截断；只记用户说过的或定下的，不写机密；同文不重复记；用户删掉的不再记回去。",
      "input_schema": {"type": "object", "required": ["kind", "text"], "properties": {
          "kind": {"type": "string", "enum": ["rule", "note"]},
          "title": {"type": "string", "description": "可选，标题，40 字内"},
-         "text": {"type": "string", "description": "一句话，200 字内"}}}},
+         "text": {"type": "string", "description": "一句话，最多 200 字（" + ZI_RULE + "），超了直接拒绝不截断"}}}},
     {"name": "project_memory_revise",
      "description": "改专项记忆里已有的一条（id 是专项记忆每行开头〔〕里的）：内容变了、记错了、两条说的是一件事，都用它，"
                     "不要再追加一条“XXX 作废”。op：update 改这条的正文或种类（改之前的原文留在修改记录里）；"
@@ -466,7 +467,7 @@ PROJECT_TOOLS = (
          "op": {"type": "string", "enum": ["update", "supersede", "retire"],
                     "description": "update 改正文或种类；supersede 用新条或已有的一条替代旧的；retire 收进历史"},
          "id": {"type": "string", "description": "要处理的那条的 id"},
-         "text": {"type": "string", "description": "update、supersede 的新正文，一句话，最多 200 字"},
+         "text": {"type": "string", "description": "update、supersede 的新正文，一句话，最多 200 字（" + ZI_RULE + "），超了直接拒绝不截断"},
          "kind": {"type": "string", "enum": ["decision", "constraint", "contact", "fact"], "description": "可选，新的种类"},
          "by": {"type": "string", "description": "supersede 用：已有的一条的 id，由它替代旧的（合并重复）；和 text 二选一"},
          "why": {"type": "string", "description": "可选，一句话：为什么改（记进修改记录）"}}}},

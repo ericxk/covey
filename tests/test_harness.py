@@ -105,7 +105,7 @@ class HarnessDefaultModelTest(unittest.TestCase):
                 "    args = parser.parse_args([]); print(*(getattr(args, key) for key in keys))")],
             text=True, capture_output=True, check=True, env=env)
         self.assertEqual(probe.stdout.splitlines(), [
-            "gpt-6-astra max danger-full-access codex 0", "claude-fable-5 xhigh claude 0 True False",
+            " max danger-full-access codex 0", "claude-fable-5 xhigh claude 0 True False",
             "dsh", "False False"])
 
 

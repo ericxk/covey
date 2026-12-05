@@ -68,6 +68,14 @@ AUDIT_REJECTED = "230028"
 # publish_card): by Feishu's code first, else by the failure's category. Feishu's own message (``detail``) follows only an
 # unknown code, cut short; it never carries the request's content.
 CARD_NODES_OVER, CARD_SIZE_OVER, CARD_EXPIRED = "300305", "200860", "230031"
+
+
+class CardWriteError(ValueError):
+    """A card write refusal carrying Feishu's structured error code."""
+
+    def __init__(self, message: str, code: str = "") -> None:
+        super().__init__(message)
+        self.code = str(code or "")
 CODE_REASONS = {CARD_NODES_OVER: "卡片超过飞书一张卡 200 个组件的上限", CARD_SIZE_OVER: "卡片超过飞书一张卡的大小上限",
                 CARD_EXPIRED: "卡片已超过 14 天无法更新",
                 AUDIT_REJECTED: "内容里有邮箱或手机号，被飞书的安全审核拦下"}

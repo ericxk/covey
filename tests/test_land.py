@@ -393,6 +393,77 @@ class LandTest(unittest.TestCase):
         self.assertTrue(dangling.is_symlink())
         self.assertEqual(land.os.readlink(dangling), str(self.root / "nonexistent-node-modules"))
 
+    def test_companion_extension_smoke_passes_skips_standalone_and_bisects_breakage(self):
+        # Standalone clone without companion extension skips cleanly.
+        with mock.patch.dict(land.os.environ, {"COVEY_EXTENSION_PATH": ""}, clear=False):
+            land.os.environ.pop("COVEY_EXTENSIONS", None)
+            summary, err, _ = land.run_extension_checks(self.clone)
+        self.assertEqual((summary["status"], err), ("skipped", ""))
+
+        # Install minimal core extension loader stubs in the throwaway repo and a companion sibling extension.
+        for rel, body in (
+            ("covey/__init__.py", ""),
+            ("covey/core/__init__.py", ""),
+            ("covey/core/contract.py", "KEEP = 'ok'\n"),
+            ("covey/core/roster.py", "NAMES = ('demo',)\n"),
+            ("covey/core/providers.py", "PROVIDERS = ()\n"),
+            ("covey/app/__init__.py", ""),
+            ("covey/app/unified.py", "class UnifiedBridgeApp:\n    pass\n"),
+            ("covey/core/extensions.py", (
+                "import importlib, os, sys\n"
+                "from dataclasses import dataclass, field\n"
+                "@dataclass\n"
+                "class Extension:\n"
+                "    package: str\n"
+                "    harnesses: dict = field(default_factory=dict)\n"
+                "    hooks: dict = field(default_factory=dict)\n"
+                "def load():\n"
+                "    for p in os.environ.get('COVEY_EXTENSION_PATH', '').split(os.pathsep):\n"
+                "        if p and p not in sys.path: sys.path.insert(0, p)\n"
+                "    out = []\n"
+                "    for pkg in [x.strip() for x in os.environ.get('COVEY_EXTENSIONS', '').split(',') if x.strip()]:\n"
+                "        m = importlib.import_module(pkg + '.manifest')\n"
+                "        out.append(Extension(pkg, getattr(m, 'HARNESSES', {}), getattr(m, 'HOOKS', {})))\n"
+                "    return out\n"
+                "def import_problems(ext):\n"
+                "    bad = []\n"
+                "    for name, mod in ext.hooks.items():\n"
+                "        try: importlib.import_module(mod)\n"
+                "        except Exception as exc: bad.append(f'{name}: {type(exc).__name__}: {exc}')\n"
+                "    return bad\n"
+            )),
+        ):
+            dest = self.clone / rel
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_text(body, encoding="utf-8")
+        run("add", "-A", cwd=self.clone)
+        run("commit", "-q", "-m", "add minimal core extension stubs", cwd=self.clone)
+        run("push", "-q", "origin", "main", cwd=self.clone)
+        ext_dir = self.root / "companion-ext"
+        (ext_dir / "demo_ext").mkdir(parents=True)
+        (ext_dir / "enabled").write_text("demo_ext\n", encoding="utf-8")
+        (ext_dir / "demo_ext" / "__init__.py").write_text("", encoding="utf-8")
+        (ext_dir / "demo_ext" / "manifest.py").write_text("HOOKS = {'deploy_check': 'demo_ext.hook'}\n", encoding="utf-8")
+        (ext_dir / "demo_ext" / "hook.py").write_text("from covey.core.contract import KEEP\nassert KEEP == 'ok'\n", encoding="utf-8")
+
+        good = self.topic("ext-good", **{"x.txt": "clean\n"})
+        bad = self.topic("ext-bad", **{"covey__core__contract.py": "RENAMED = 'oops'\n"})
+        clean_env = {k: v for k, v in land.os.environ.items() if k not in ("COVEY_EXTENSION_PATH", "COVEY_EXTENSIONS")}
+        with mock.patch.dict(land.os.environ, clean_env, clear=True):
+            # Queue good branch via submit (runs gate with extension smoke) and queue bad branch directly to test batch bisect.
+            self.hand_in(good)
+            # Queue bad branch bypassing gate to test drive()'s extension bisection.
+            with mock.patch.object(land, "gate"):
+                self.hand_in(bad)
+            self.assertEqual(land.drive(cwd=self.clone), 0)
+        good_res = self.result("ext-good")
+        bad_res = self.result("ext-bad")
+        self.assertEqual(good_res["state"], "merged")
+        self.assertEqual(good_res["ext_check"]["status"], "passed")
+        self.assertEqual(good_res["ext_check"]["packages"], ["demo_ext"])
+        self.assertEqual(bad_res["state"], "kicked")
+        self.assertEqual(bad_res["reason"], "extension")
+
 
 if __name__ == "__main__":
     unittest.main()
