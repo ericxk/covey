@@ -13,14 +13,20 @@ from __future__ import annotations
 
 import json
 import os
+import re
+import time
 from pathlib import Path
 
 from covey.core.state import atomic_write_bytes
 
 NAME = "upgrade.json"
 # What a bot's upgrades leave in its state directory, under FOLDER: the last check (app/panels/self_upgrade.py ``check``), the last
-# upgrade from the page (``start``) and the day's attempt of the daily automatic upgrade (app/panels/auto_upgrade.py).
+# upgrade from the page or CLI (``start`` / ``record_cli_upgrade``) and the day's attempt of the daily automatic upgrade
+# (app/panels/auto_upgrade.py).
 FOLDER, STATUS, RUN, AUTO = "upgrade", "status.json", "run.json", "auto.json"
+SPAWN_SECONDS = 30
+TAIL_LINES = 8
+_FULL_SHA = re.compile(r"[0-9a-f]{40}")
 
 
 def places(home, state_dir=None) -> list:
@@ -72,3 +78,48 @@ def write(home, state_dir, record, *, alone, keep=lambda found: False) -> list:
         atomic_write_bytes(path, (json.dumps(record, ensure_ascii=False, indent=2) + "\n").encode("utf-8"), notify=False)
         written.append(path)
     return written
+
+
+def normalize_release(release) -> str:
+    """Shorten a bare 40-character core commit SHA to 8 characters to match upgrader status fields."""
+    text = str(release or "").strip()
+    return text[:8] if _FULL_SHA.fullmatch(text) else text
+
+
+def record_cli_upgrade(state_dir, home, release, previous="", code=0, log="", tail=(), scope="all", now=None) -> bool:
+    """Record a completed CLI or hot-update upgrade into ``<state>/upgrade/run.json`` so the web settings page clears
+    older failure notices. Skips when no upgrader or prior run record exists, or while a page/auto wrapper is active."""
+    state = Path(state_dir)
+    run_path = state / FOLDER / RUN
+    if not run_path.exists() and used(Path(home), state) is None:
+        return False
+    now = time.time() if now is None else float(now)
+    try:
+        existing = json.loads(run_path.read_text())
+    except (OSError, ValueError):
+        existing = {}
+    if isinstance(existing, dict) and existing.get("state") == "running" and "code" not in existing:
+        pid = existing.get("pid")
+        if pid:
+            try:
+                os.kill(int(pid), 0)
+                return False
+            except (OSError, ValueError, TypeError):
+                pass
+        elif now - float(existing.get("started_at") or 0) < SPAWN_SECONDS:
+            return False
+    outcome_state = "done" if code == 0 else "partial" if code == 4 else "failed"
+    record = {
+        "state": outcome_state,
+        "by": "cli",
+        "scope": str(scope or "all"),
+        "from": normalize_release(previous),
+        "to": normalize_release(release),
+        "code": int(code),
+        "finished_at": now,
+        "log": str(log or ""),
+        "tail": [str(line).rstrip() for line in tail if str(line).strip()][-TAIL_LINES:],
+    }
+    run_path.parent.mkdir(parents=True, exist_ok=True)
+    atomic_write_bytes(run_path, (json.dumps(record, ensure_ascii=False) + "\n").encode("utf-8"), notify=False)
+    return True

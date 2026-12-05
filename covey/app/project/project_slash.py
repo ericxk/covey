@@ -263,13 +263,17 @@ class ProjectSlash:
         name = cut(record.get("name"), 30) or "专项"
         notice_key = error_key or message_id
         if projects.state_of(record) == projects.CANCELLED:
-            self.messenger.send_message(ctx.profile, chat, f"专项「{name}」已结束，不能再发消息。",
+            reason = f"专项「{name}」已结束，不能再发消息。"
+            self.messenger.send_message(ctx.profile, chat, reason,
                                         self.voice.key("project-slash-closed", notice_key), voice=self.voice)
+            inbound_ledger.note(ctx.state_dir, message_id, "refused", reason=reason)
             return False
         found = butler_projects.lead_target(SimpleNamespace(state_dir=ctx.state_dir, topics=self.env.topics), record)
         if found is None:
-            self.messenger.send_message(ctx.profile, chat, f"专项「{name}」的负责人话题读不到，这次没有发出。",
+            reason = f"专项「{name}」的负责人话题读不到，这次没有发出。"
+            self.messenger.send_message(ctx.profile, chat, reason,
                                         self.voice.key("project-slash-no-lead", notice_key), voice=self.voice)
+            inbound_ledger.note(ctx.state_dir, message_id, "not_queued", reason=reason)
             return False
         app, lead_ctx = found
         if lead:

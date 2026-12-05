@@ -270,10 +270,18 @@ def write_upgrader():
 
 
 def web_step(release):
-    """The page after the Bridge (covey/service/web_upgrade.py); 4 when an update was tried and did not go through, else 0."""
+    """(exit_code, outcome, output_lines) for the page step after the Bridge (covey/service/web_upgrade.py)."""
     if args.no_web:
-        return 0
-    return 4 if web_upgrade.update(data, manifest, release, say) == web_upgrade.FAILED else 0
+        return 0, None, []
+    lines = []
+
+    def emit(line=""):
+        say(line)
+        if line:
+            lines.append(line)
+
+    result_kind = web_upgrade.update(data, manifest, release, emit)
+    return (4 if result_kind == web_upgrade.FAILED else 0), result_kind, lines
 
 
 def lark_cli_step():
@@ -337,7 +345,14 @@ if live_commit == target and not personal_changed:  # A service run from the che
     lark_cli_step()
     fast_forward()
     write_upgrader()
-    sys.exit(web_step(data / "releases" / live_id if live_id is not None else repo))
+    web_code, web_outcome, web_lines = web_step(data / "releases" / live_id if live_id is not None else repo)
+    if web_outcome in (web_upgrade.DONE, web_upgrade.FAILED):
+        try:
+            upgrader.record_cli_upgrade(state, data, live_id or short(target), previous=outlook["live"], code=web_code,
+                                        tail=web_lines, scope="all")
+        except OSError as exc:
+            say(f"没更新设置页升级状态（{type(exc).__name__}）：不影响已完成的更新")
+    sys.exit(web_code)
 
 # ---- 3. dependencies
 python = command[0] if command else "python3"
@@ -458,5 +473,15 @@ if todo:
         say(f"    {number}. {line}")
 fast_forward()
 write_upgrader()
-sys.exit(web_step(data / "releases" / release))
+web_code, web_outcome, web_lines = web_step(data / "releases" / release)
+tail_lines = [f"升级好了：机器人第 {post.get('generation') or '?'} 代，release {short(release) if len(release) == 40 else release}",
+              *web_lines]
+try:
+    upgrader.record_cli_upgrade(
+        state, data, release, previous=outlook["live"], code=web_code, log=str(deploy_dir / "bootstrap.log"),
+        tail=tail_lines, scope="bridge" if args.no_web or web_outcome in (None, web_upgrade.MANUAL) else "all",
+    )
+except OSError as exc:
+    say(f"没更新设置页升级状态（{type(exc).__name__}）：不影响已完成的更新")
+sys.exit(web_code)
 PY

@@ -832,6 +832,33 @@ class ProjectSlashEndToEndTests(UnifiedCase):
                 self.assertLessEqual(len(dumped.encode("utf-8")), card_limits.CARD_BYTES)
                 self.assertNotIn("在做", dumped)
 
+    def test_direct_deliver_failure_records_terminal_ledger_fate_and_avoids_false_lost_alert(self):
+        from covey.core import inbound_ledger
+
+        # Unreadable lead topic: /p direct delivery fails, notifies owner, and marks ledger not_queued.
+        topic_file(self.ctx.state_dir, self.p1["lead_topic_id"]).unlink()
+        self.send("/p 产品打磨 负责人坏了测试", mid="om_no_lead")
+        self.assertEqual(self.lead_events, [])
+        row = inbound_ledger.entry(self.ctx.state_dir, "om_no_lead")
+        self.assertEqual(row["fate"], "not_queued")
+        self.assertIn("负责人话题读不到", row["reason"])
+        late = time.time() + inbound_ledger.STALE_SECONDS + 10
+        self.assertFalse(inbound_ledger.lost_before(self.ctx.state_dir, "om_no_lead", now=late))
+
+        # Cancelled project in deliver_event marks ledger refused and avoids false lost_before.
+        cancelled = self._make_project("deadbeef1234", "已取消专项", state=projects.CANCELLED, updated=time.time())
+        inbound_ledger.received(self.ctx.state_dir, {
+            "message_id": "om_cancelled", "chat_id": CHAT, "chat_type": "p2p", "content": "/p 已取消专项 测试",
+        })
+        ok = self.app.project_slash.deliver_event(
+            self.ctx, CHAT, cancelled, {"message_id": "om_cancelled", "chat_id": CHAT, "content": "测试"}, "om_cancelled",
+        )
+        self.assertFalse(ok)
+        row_c = inbound_ledger.entry(self.ctx.state_dir, "om_cancelled")
+        self.assertEqual(row_c["fate"], "refused")
+        self.assertIn("已结束", row_c["reason"])
+        self.assertFalse(inbound_ledger.lost_before(self.ctx.state_dir, "om_cancelled", now=late))
+
 
 if __name__ == "__main__":
     unittest.main()

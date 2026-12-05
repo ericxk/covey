@@ -222,13 +222,17 @@ def available(status) -> bool:
 
 
 def outcome(run) -> tuple:
-    """(state, message) of an upgrade from the page that ended, by its exit code and the last lines it said. The message is the
-    detail only: the page says the state itself (上次更新好了, 只更新了机器人, 没更新成)."""
+    """(state, message) of an upgrade from the page or CLI that ended, by its exit code and the last lines it said.
+    The message is the detail only: the page says the state itself (上次更新好了, 只更新了机器人, 没更新成)."""
     code, tail = run.get("code"), [str(line).strip() for line in run.get("tail") or ()]
 
     def said(*starts):
         return next((line for line in reversed(tail) if line.startswith(starts)), "")
     if code == 0:
+        if run.get("by") == "cli":
+            if run.get("scope") == "bridge":
+                return DONE, "服务已通过命令行更新"
+            return DONE, "服务与网页已通过命令行更新" + ("，刷新页面即可生效" if said("[网页] 更新好了") else "")
         return DONE, "服务与网页均已更新" + ("，刷新页面即可生效" if said("[网页] 更新好了") else "")
     if code == WEB_UNDONE:
         why = said("[网页] 没更新上", "[网页]").removeprefix("[网页]").strip()
@@ -305,16 +309,33 @@ class SelfUpgrade:
             self.checking = False
             self.check_lock.release()
 
+    def resolve_running_release(self) -> str:
+        """The release id under ``<data home>/releases/`` this process runs from, or '' when run from a checkout."""
+        try:
+            rel = Path(__file__).resolve().relative_to(((self.home or data_home()) / "releases").resolve())
+        except (OSError, ValueError):
+            return ""
+        return upgrader.normalize_release(rel.parts[0]) if len(rel.parts) > 1 else ""
+
     def due(self, now=None) -> bool:
-        """Whether the thread checks now: the first time FIRST_CHECK_SECONDS after the start, then CHECK_SECONDS apart, and
-        AFTER_RUN_SECONDS after an upgrade from the page ended later than the last check."""
+        """Whether the thread checks now: the first time FIRST_CHECK_SECONDS after the start, then CHECK_SECONDS apart,
+        AFTER_RUN_SECONDS after an upgrade ended later than the last check, or AFTER_RUN_SECONDS after starting on a
+        different release than the last check saw (at most once before normal CHECK_SECONDS throttling resumes)."""
         now = self.clock() if now is None else now
-        checked = read(self.status_path).get("checked_at") or 0
+        status = read(self.status_path)
+        checked = status.get("checked_at") or 0
         run = read(self.run_path)
         if run.get("finished_at") and run["finished_at"] > checked and now - run["finished_at"] >= AFTER_RUN_SECONDS:
             return True
         if self.running():
             return False
+        running_rel = self.resolve_running_release()
+        status_live = status.get("live")
+        if (running_rel and status_live
+                and checked < self.started
+                and running_rel != upgrader.normalize_release(status_live)
+                and now - self.started >= AFTER_RUN_SECONDS):
+            return True
         if now - self.started < FIRST_CHECK_SECONDS:
             return False
         return now - checked >= CHECK_SECONDS
@@ -382,6 +403,21 @@ class SelfUpgrade:
         elif run.get("state") == RUNNING and running is None:
             last = {"state": FAILED, "message": "升级进程不见了，没有留下结果（结果不确定）：看日志", "at": run.get("started_at") or 0,
                     "release": run.get("to") or "", "log": log_name(run.get("log"), home), "tail": []}
+        if last is not None and last["state"] != DONE:
+            checked_at = float(status.get("checked_at") or 0)
+            run_at = float(last["at"] or 0)
+            live = upgrader.normalize_release(shown["live"])
+            if live and checked_at > run_at:
+                web = shown["web"]
+                web_ok = web is None or web["current"] or web["manual"]
+                run_from = upgrader.normalize_release(run.get("from"))
+                run_to = upgrader.normalize_release(run.get("to"))
+                if last["state"] == PARTIAL and (web_ok or (run_to and live != run_to)):
+                    last = None
+                elif last["state"] == FAILED and (
+                    (run_from and live != run_from) or (run_to and live == run_to and web_ok)
+                ):
+                    last = None
         return {**shown, "available": available(shown) and running is None,
                 "checked_at": status.get("checked_at") or 0, "checking": self.checking,
                 "error": no_paths(status.get("error") or ""),

@@ -639,5 +639,16 @@ post["errors_after_start"] = [line[:300] for line in after or []
                               if "Traceback" in line or " failed" in line or "ERROR" in line][:10]
 ok = (bool(started) and post["ready_lines"] >= 2 and post["cmdline_release"] and doctor.returncode == 0
       and post["workers_proxy"] in (True, "absent") and not pending)
+if ok:
+    try:
+        sys.path.insert(0, sys.argv[1])
+        from covey.core import upgrader
+        short_rel = upgrader.normalize_release(release_id)
+        upgrader.record_cli_upgrade(
+            S, DATA, release_id, previous=live_id or "", code=0, log=str(run / "bootstrap.log"),
+            tail=[f"Bridge 升级完成（第 {post.get('generation') or '?'} 代，release {short_rel}）"], scope="bridge",
+        )
+    except (OSError, ImportError, ValueError) as exc:
+        print(f"warning: failed to update upgrade run status: {exc}", file=sys.stderr)
 finish(ok=ok, post=post)
 PY

@@ -273,6 +273,106 @@ class StartTests(Case):
         self.assertIn("退出码 2", self_upgrade.outcome({"code": 2, "tail": []})[1])
         line = "[网页] 没更新上（Bridge 已经是新版，不用回滚）：平台发布在等审批"
         self.assertEqual(self_upgrade.outcome({"code": 4, "tail": ["Bridge 升级完成。", line]}), ("partial", "平台发布在等审批"))
+        self.assertEqual(self_upgrade.outcome({"code": 0, "by": "cli", "scope": "bridge", "tail": []}),
+                         ("done", "服务已通过命令行更新"))
+        self.assertEqual(self_upgrade.outcome({"code": 0, "by": "cli", "scope": "all", "tail": ["[网页] 更新好了"]}),
+                         ("done", "服务与网页已通过命令行更新，刷新页面即可生效"))
+
+    def test_cli_upgrade_record_refreshes_last_and_skips_active_page_wrapper(self):
+        from covey.core import upgrader
+
+        # Without upgrade.json or run.json, CLI deploy does not create unused upgrade records.
+        self.assertFalse(upgrader.record_cli_upgrade(self.state, self.home, "1" * 40, now=self.now))
+        self.assertFalse((self.state / upgrader.FOLDER / upgrader.RUN).exists())
+
+        upgrader_file(self.home)
+        up = self.up(run=answered(STATUS))
+        up.check()
+        # Seed a stale partial failure from an earlier release.
+        self_upgrade.write(up.run_path, {
+            "state": "running", "by": "page", "from": "00000000-11111111", "to": "22222222-33333333",
+            "code": 4, "finished_at": self.now - 3600, "tail": ["[网页] 没更新上（Bridge 已经是新版，不用回滚）：旧报错"],
+        })
+        self.now += 10
+        self.assertTrue(upgrader.record_cli_upgrade(
+            self.state, self.home, "ffffffff-11111111", previous="aaaaaaaa-bbbbbbbb", code=0,
+            log=str(self.home / "deploy-runs" / "cli-1" / "bootstrap.log"),
+            tail=["Bridge 升级完成（第 45 代）"], scope="bridge", now=self.now,
+        ))
+        last = up.view()["last"]
+        self.assertEqual(last["state"], "done")
+        self.assertEqual(last["message"], "服务已通过命令行更新")
+        self.assertEqual(last["release"], "ffffffff-11111111")
+        self.assertEqual(last["log"], "deploy-runs/cli-1/bootstrap.log")
+        self.now += self_upgrade.AFTER_RUN_SECONDS
+        self.assertTrue(up.due())  # Triggers a fresh status check after CLI upgrade.
+
+        # Active page wrapper must never be clobbered by CLI recording.
+        self_upgrade.write(up.run_path, {"state": "running", "op_id": "op-live", "pid": os.getpid(), "started_at": self.now})
+        self.assertFalse(upgrader.record_cli_upgrade(self.state, self.home, "99999999-aaaaaaaa", now=self.now))
+        self.assertEqual(self_upgrade.read(up.run_path)["op_id"], "op-live")
+
+    def test_stale_partial_or_failed_run_is_cleared_after_live_release_moves_on(self):
+        upgrader_file(self.home)
+        up = self.up()
+        # Partial failure: Bridge moved R1 -> R2, web failed on R2.
+        self_upgrade.write(up.run_path, {
+            "state": "running", "by": "page", "from": "11111111-aaaaaaaa", "to": "22222222-bbbbbbbb",
+            "code": 4, "finished_at": self.now, "tail": ["[网页] 没更新上（Bridge 已经是新版，不用回滚）：旧报错"],
+        })
+        # Status checked BEFORE run finished -> keep showing partial warning.
+        self_upgrade.write(up.status_path, {
+            **STATUS, "live": "11111111-aaaaaaaa", "web": {"kind": "app", "current": False, "manual": False},
+            "checked_at": self.now - 10,
+        })
+        self.assertEqual(up.view()["last"]["state"], "partial")
+        # Status checked AFTER run finished, still on R2 with web lagging -> keep showing partial warning.
+        self_upgrade.write(up.status_path, {
+            **STATUS, "live": "22222222-bbbbbbbb", "web": {"kind": "app", "current": False, "manual": False},
+            "checked_at": self.now + 60,
+        })
+        self.assertEqual(up.view()["last"]["state"], "partial")
+        # Web later caught up on R2 -> stale partial warning cleared.
+        self_upgrade.write(up.status_path, {
+            **STATUS, "live": "22222222-bbbbbbbb", "web": {"kind": "app", "current": True, "manual": False},
+            "checked_at": self.now + 120,
+        })
+        self.assertIsNone(up.view()["last"])
+        # Or live moved on to R3 via CLI -> stale R2 partial warning cleared even if web status differs.
+        self_upgrade.write(up.status_path, {
+            **STATUS, "live": "33333333-cccccccc", "web": {"kind": "app", "current": False, "manual": False},
+            "checked_at": self.now + 180,
+        })
+        self.assertIsNone(up.view()["last"])
+
+        # Failed upgrade: stuck on R1 -> keep showing failed error while live stays R1, clear once live moves off R1.
+        self_upgrade.write(up.run_path, {
+            "state": "running", "by": "page", "from": "11111111-aaaaaaaa", "to": "22222222-bbbbbbbb",
+            "code": 1, "finished_at": self.now, "tail": ["预检没过"],
+        })
+        self_upgrade.write(up.status_path, {
+            **STATUS, "live": "11111111-aaaaaaaa", "checked_at": self.now + 60,
+        })
+        self.assertEqual(up.view()["last"]["state"], "failed")
+        self_upgrade.write(up.status_path, {
+            **STATUS, "live": "33333333-cccccccc", "checked_at": self.now + 120,
+        })
+        self.assertIsNone(up.view()["last"])
+
+    def test_due_rechecks_promptly_when_running_release_differs_from_last_status(self):
+        upgrader_file(self.home)
+        up = self.up(run=answered(STATUS))
+        self_upgrade.write(up.status_path, {**STATUS, "live": "aaaaaaaa-bbbbbbbb", "checked_at": self.now - 600})
+        with mock.patch.object(up, "resolve_running_release", return_value="ffffffff-22222222"):
+            self.assertFalse(up.due())
+            self.now += self_upgrade.AFTER_RUN_SECONDS
+            self.assertTrue(up.due())
+            # Once a check runs after startup (even if it fails and leaves live stale), fall back to CHECK_SECONDS.
+            self_upgrade.write(up.status_path, {
+                **STATUS, "live": "aaaaaaaa-bbbbbbbb", "checked_at": self.now, "error": "network down",
+            })
+            self.now += 60
+            self.assertFalse(up.due())
 
 
 class OpTests(Case):

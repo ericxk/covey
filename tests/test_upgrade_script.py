@@ -526,6 +526,31 @@ class StatusAndWebTests(UpgradeCase):
         self.assertEqual(code, 0, out)
         self.assertIn("没有替你更新", out)
 
+    def test_cli_upgrade_refreshes_stale_run_record_for_settings_page(self):
+        self.selfhost()
+        run_path = self.state / "upgrade" / "run.json"
+        run_path.parent.mkdir(parents=True, exist_ok=True)
+        run_path.write_text(json.dumps({
+            "state": "running", "by": "page", "from": "00000000", "to": "11111111", "code": 4,
+            "finished_at": 1700000000.0, "tail": ["[网页] 没更新上（Bridge 已经是新版，不用回滚）：旧报错"],
+        }))
+        # Partial CLI failure updates run.json to the new partial error.
+        code, out = self.upgrade(FAKE_BUILD_FAIL="1")
+        self.assertEqual(code, 4, out)
+        partial = json.loads(run_path.read_text())
+        self.assertEqual((partial["by"], partial["state"], partial["code"], partial["to"]),
+                         ("cli", "partial", 4, self.newer[:8]))
+        # Subsequent CLI run finishes the web step and refreshes run.json to done.
+        release = self.data / "releases" / self.newer
+        (release / "bin").mkdir(parents=True, exist_ok=True)
+        self.manifest(entry=release / "bin" / "covey_bridge.py")
+        code, out = self.upgrade()
+        self.assertEqual(code, 0, out)
+        done = json.loads(run_path.read_text())
+        self.assertEqual((done["by"], done["state"], done["code"], done["to"]),
+                         ("cli", "done", 0, self.newer[:8]))
+        self.assertTrue(any("[网页] 更新好了" in line for line in done["tail"]))
+
 
 if __name__ == "__main__":
     unittest.main()
