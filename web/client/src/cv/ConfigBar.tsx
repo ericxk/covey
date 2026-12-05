@@ -8,6 +8,7 @@ import { newOpId, useSettings } from '@client/src/hooks/use-workbench';
 import { configWhere, isRepoMode, switchPayload } from './launchRepos';
 import { LaunchPanel, type PanelBox } from './LaunchPanel';
 import { engineText } from './lib';
+import { formatModelName } from './modelName';
 import { opWords } from './opWords';
 import { sendOp, type OpResult } from './sendOp';
 import { onOpenSwitch, type OpenWhy } from './switchOpen';
@@ -142,7 +143,9 @@ export const ConfigBar: React.FC<{
   const model: LaunchModel | undefined = all && config ? all.models.find((m: LaunchModel) => m.key === config.model) : undefined;
   // 话题实际关联仓库时写“仓库 a、b”；去工作区模式下未关联仓库与负责人对话不再回退拼出“主目录 x”，旧 Covey 照旧写工作区
   const where: string = configWhere(all, topic?.repos, config?.workspace ?? workspace, lead);
-  const engine: string = model ? `${model.harness_title} · ${topic?.model_name || model.label}` : engineText(topic);
+  const rawModel: string = topic?.model_name || model?.label || '';
+  const shownModel: string = formatModelName(rawModel) || rawModel;
+  const engine: string = model ? [model.harness_title, shownModel].filter(Boolean).join(' · ') : engineText(topic);
   const label: string = [where, engine].filter(Boolean).join(' · ');
   if (!all || !data || !config || !base || (topic && !topicAllows(topic, 'switch'))) {
     return (

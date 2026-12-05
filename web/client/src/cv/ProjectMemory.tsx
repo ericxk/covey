@@ -6,7 +6,7 @@ import type { MemoryEntry, MemoryGlobalData, MemoryIndex, MemoryProjectData, Sna
 import { useMemoryIndex, useMemoryKeys, useMemoryMode, useSnapshot } from '@client/src/hooks/use-workbench';
 import { MemoryCanvas, type CanvasHandle, type SaveState } from './MemoryCanvas';
 import { ReviewBlock, SaveBar, useMemoryActions, type Ctx, hitRowOf } from './MemoryCenter';
-import { decisionsOf, decisionWords, poolOf, reviewOf, searchMemory, splitHits, type KeyRev, type Pool, type SearchHit } from './memoryCenter';
+import { decisionsOf, decisionWords, poolOf, projectMemoryLoading, reviewOf, searchMemory, splitHits, type KeyRev, type Pool, type SearchHit } from './memoryCenter';
 import { mmdd } from './memoryShared';
 import { inScope, type CanvasScope } from './memoryCanvas';
 import './memorycenter.css';
@@ -95,7 +95,20 @@ const Body: React.FC<{ p: SnapshotProject; index: MemoryIndex }> = ({ p, index }
   const [query, setQuery] = useState<string>('');
   const [saveState, setSaveState] = useState<SaveState>({ phase: 'idle', text: '', changed: 0, canSave: false, canUndo: false });
   const onState = useCallback((s: SaveState) => setSaveState(s), []);
-  const loading: boolean = got.loading && !pool.entries.length && !pool.review.length;
+  const loadingNow: boolean = projectMemoryLoading({
+    revs: index.revs,
+    projectKey: p.key,
+    loaded: got.data,
+    fetching: got.loading,
+    mineCount: mine.length,
+    reviewCount: review.length,
+  });
+  const [primed, setPrimed] = useState<boolean>(!loadingNow);
+  useEffect(() => {
+    if (!loadingNow) setPrimed(true);
+  }, [loadingNow]);
+  // 仅首帧等待当前专项键与全局待审核键到位，渲染后锁定避免后台增量刷新卸载编辑中的画布
+  const loading: boolean = !primed && loadingNow;
   const code: string = (sp.get('code') ?? '').trim().slice(0, 32);
   const target: MemoryEntry | undefined = code ? mine.find((e) => e.code.toLowerCase() === code.toLowerCase()) : undefined;
   const ctx: Ctx = { pool, index, receipts, run, focus: '' };
@@ -128,6 +141,16 @@ const Body: React.FC<{ p: SnapshotProject; index: MemoryIndex }> = ({ p, index }
   const hitRow = hitRowOf(ctx, locateHit, false);
   const empty: boolean = !mine.some((e) => e.status === 'active') && !review.length;
 
+  if (loading) {
+    return (
+      <div className="mc pm" data-testid="project-memory">
+        <div className="mc-skel" aria-busy="true" aria-label="正在读取记忆">
+          <p className="mc-empty">读取中…</p>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="mc pm" data-testid="project-memory">
       <p className="mc-intro">
@@ -139,10 +162,10 @@ const Body: React.FC<{ p: SnapshotProject; index: MemoryIndex }> = ({ p, index }
           <input type="search" value={query} placeholder="搜这个专项的记忆" aria-label="搜这个专项的记忆" onChange={(e: React.ChangeEvent<HTMLInputElement>) => setQuery(e.target.value)} />
         </label>
         <button type="button" className="mc-btn" onClick={() => { setQuery(''); window.requestAnimationFrame(() => canvas.current?.addLine(scope)); }} data-testid="memory-new"><Plus />记一条</button>
-        {!loading ? <SaveBar s={saveState} canvas={canvas} /> : null}
+        <SaveBar s={saveState} canvas={canvas} />
       </div>
       {notice}
-      {loading ? <p className="mc-empty">读取中…</p> : q ? (
+      {q ? (
         <section className="mc-results" data-testid="memory-results">
           {main.length ? <ul className="mc-list" data-testid="memory-hits">{main.map(hitRow)}</ul> : null}
           {dhits.length ? <h3 className="mc-h mc-rh">上次你答过 · {dhits.length}</h3> : null}
@@ -150,14 +173,10 @@ const Body: React.FC<{ p: SnapshotProject; index: MemoryIndex }> = ({ p, index }
           {!hits.length ? <p className="mc-empty">这个专项里没有搜到“{q}”</p> : null}
         </section>
       ) : <ReviewBlock rows={review} ctx={ctx} />}
-      {!loading ? (
-        <>
-          <MemoryCanvas ref={canvas} pool={pool} stale={got.stale} index={index} order={order} updated={updated} hidden={!!q} onState={onState}
-            scope={scope} projects={others} />
-          {!q ? <Decisions rows={decisions} focus={target?.kind === 'decision' ? code : ''} /> : null}
-          {!q && empty ? <p className="mc-empty">这个专项还没有记忆。在负责人或这个专项的话题里说“以后……”“记住……”，或直接在上面一节里写。</p> : null}
-        </>
-      ) : null}
+      <MemoryCanvas ref={canvas} pool={pool} stale={got.stale} index={index} order={order} updated={updated} hidden={!!q} onState={onState}
+        scope={scope} projects={others} />
+      {!q ? <Decisions rows={decisions} focus={target?.kind === 'decision' ? code : ''} /> : null}
+      {!q && empty ? <p className="mc-empty">这个专项还没有记忆。在负责人或这个专项的话题里说“以后……”“记住……”，或直接在上面一节里写。</p> : null}
     </div>
   );
 };
@@ -169,9 +188,13 @@ export const ProjectMemory: React.FC<{ p: SnapshotProject }> = ({ p }) => {
   const idx = useMemoryIndex();
   return (
     <div className="pm-scroll">
-      {mode === 'v43' && index ? <Body p={p} index={index} /> : (
+      {mode === 'v43' && index ? <Body key={p.key} p={p} index={index} /> : (
         <div className="mc pm">
-          {mode === 'loading' || idx.isLoading ? <p className="mc-empty">读取中…</p> : mode === 'v37' ? (
+          {mode === 'loading' || idx.isLoading ? (
+            <div className="mc-skel" aria-busy="true" aria-label="正在读取记忆">
+              <p className="mc-empty">读取中…</p>
+            </div>
+          ) : mode === 'v37' ? (
             <p className="mc-empty">这个版本的 Covey 还不能按专项看记忆，去<Link to="/settings/memory">「设置 → 记忆」</Link>看。</p>
           ) : <p className="mc-empty">记忆没开，或者 Covey 还没推送记忆。</p>}
         </div>

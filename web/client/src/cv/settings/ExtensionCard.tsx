@@ -2,6 +2,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import type { SettingsExtensionRow, SettingsExtensionSection, SettingsRow } from '@shared/api.interface';
 import { Receipt, type Ops, type Phase } from '../settingsOps';
+import { formatModelOptions } from '../modelName';
 import { EXT_LAYOUT, Item } from './parts';
 import { ModelPicker } from './ModelPicker';
 
@@ -64,6 +65,9 @@ const ExtSelectItem: React.FC<{ section: string; row: SettingsExtensionRow; ops:
     if (ops.st[id]?.phase !== 'saving') setWant(null);
   }, [row.value, ops.st, id]);
   const val = want ?? row.value;
+  const selectOptions = row.id === 'model'
+    ? formatModelOptions((row.options ?? []).map((o) => ({ value: o.value, text: o.label })))
+    : (row.options ?? []).map((o) => ({ value: o.value, text: o.label }));
   return (
     <Item label={row.label} desc={row.hint}>
       <div className="st-selc">
@@ -78,7 +82,9 @@ const ExtSelectItem: React.FC<{ section: string; row: SettingsExtensionRow; ops:
             void ops.run(id, { what: 'extension', section, row: row.id, value: next });
           }}
         >
-          {(row.options ?? []).map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+          {selectOptions.map((o) => (
+            <option key={o.value} value={o.value}>{o.text}</option>
+          ))}
         </select>
         <Receipt s={ops.st[id]} cell />
       </div>

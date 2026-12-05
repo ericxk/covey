@@ -1,6 +1,7 @@
 import type { SnapshotTopic, StepView, TurnView } from '@shared/api.interface';
 
 import { STATES, TONE_KEYS, type ToneKey } from './look.gen';
+import { formatModelName } from './modelName';
 
 export type { ToneKey } from './look.gen';
 
@@ -73,9 +74,9 @@ export const harnessName = (h: string, title?: string): string =>
 /** 话题（或带 harness 的条目）的 Harness 显示名，见 harnessName */
 export const harnessTitle = (t: { harness?: string; harness_title?: string } | null | undefined): string =>
   t ? harnessName(t.harness ?? '', t.harness_title) : '';
-/** “Claude Code · Opus 5.5”：模型用 Covey 推的可读名（v7 model_name），旧数据没有时才用原值 */
+/** “Claude Code · Opus 5.5”：模型用 Covey 推的可读名（v7 model_name），并统一格式化裸露的内部模型代号 */
 export const engineText = (t: { harness?: string; harness_title?: string; model?: string; model_name?: string } | null | undefined): string =>
-  t ? [harnessTitle(t), t.model_name ?? t.model ?? ''].filter(Boolean).join(' · ') : '';
+  t ? [harnessTitle(t), formatModelName(t.model_name ?? t.model ?? '')].filter(Boolean).join(' · ') : '';
 /** v62：话题的 Harness 能不能做 action（Covey 按门控表算的 actions）；旧 Covey 不推 actions 时是 undefined（不知道） */
 export const harnessCan = (t: { actions?: readonly string[] } | null | undefined, action: string): boolean | undefined =>
   Array.isArray(t?.actions) ? t.actions.includes(action) : undefined;

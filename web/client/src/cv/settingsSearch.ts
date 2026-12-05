@@ -4,6 +4,7 @@ import type {
   SettingsHomePage, SettingsNodesPage, SettingsProxyContact, SettingsProxyPage, SettingsReposPage, SettingsRow,
 } from '@shared/api.interface';
 import { ABOUT_TAB, aboutOf } from './about';
+import { formatModelName, formatModelSentence } from './modelName';
 import { GENERAL_TAB, aboutTargetPath } from './settingsNav';
 
 /** 一段怎么画：模型分组、单行下拉、时间行、扩展卡、群、白名单、代答开关、快捷跳转链接 */
@@ -34,8 +35,14 @@ const has = (hay: string, terms: string[]): boolean => terms.every((t: string) =
 
 const isPage = <T>(p: T | SettingsError | undefined): p is T => !!p && typeof p === 'object' && typeof (p as SettingsError).error !== 'string';
 const isModelRowKey = (k: string): boolean => /^(?:t_|r_|l_|a_|p_|e_)?(harness|provider|model|effort)$/u.test(k) || k === 'assist';
+const isModelValueKey = (k: string): boolean => /^(?:t_|r_|l_|a_|p_|e_)?model$/u.test(k);
 
-const rowHay = (r: SettingsRow): string => norm([r.label, r.text, r.when ?? ''].join(' '));
+const rowHay = (r: SettingsRow): string => norm([
+  r.label,
+  r.text,
+  isModelValueKey(r.key) ? formatModelName(r.text) : '',
+  r.when ?? '',
+].join(' '));
 const rows = (list: SettingsRow[] | undefined): SearchItem[] =>
   (list ?? []).map((r: SettingsRow) => ({ kind: 'row' as const, key: r.key, row: r, hay: rowHay(r) }));
 
@@ -102,7 +109,7 @@ export function searchGroups(data: SettingsData, tabs: ReadonlyArray<{ key: stri
     add('topic', cfg.topic.title, 'topic', cfg.topic.note ?? '', rows(topicRows));
     if (cfg.main) add('main', cfg.main.title, 'main', cfg.main.note ?? '', rows(cfg.main.rows));
     if (cfg.lead) add('lead', cfg.lead.title, 'lead', cfg.lead.note ?? '', rows(cfg.lead.rows));
-    if (cfg.assist) add('assist', cfg.assist.title, 'assist', [cfg.assist.note ?? '', cfg.assist.words].join(' '), rows(cfg.assist.rows));
+    if (cfg.assist) add('assist', cfg.assist.title, 'assist', [cfg.assist.note ?? '', cfg.assist.words, formatModelSentence(cfg.assist.words)].join(' '), rows(cfg.assist.rows));
     add('more', '子 Agent', 'line', cfg.more_note ?? '', rows(cfg.more));
     // 当没有“通用”页签（旧单测仅传 config/proxy）时，提醒仍归 config 下可搜
     if (!genLabel && cfg.reminders?.length) {
@@ -121,7 +128,7 @@ export function searchGroups(data: SettingsData, tabs: ReadonlyArray<{ key: stri
         ext.title,
         ext.note ?? '',
         ...ext.rows.flatMap((r) => [r.label, r.value, r.hint ?? '']),
-        ...(ext.model_rows ?? []).flatMap((r) => [r.label, r.text, r.when ?? '']),
+        ...(ext.model_rows ?? []).flatMap((r) => [r.label, r.text, isModelValueKey(r.key) ? formatModelName(r.text) : '', r.when ?? '']),
       ].join(' '));
       out.push({
         id: `${targetTab}:ext:${ext.key}`,

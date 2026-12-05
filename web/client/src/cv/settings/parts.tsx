@@ -3,6 +3,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Clock } from 'lucide-react';
 import type { SettingsRow, SettingsTone } from '@shared/api.interface';
 import { pickKind } from '../launch';
+import { formatModelRow } from '../modelName';
 import { Receipt, type Ops, type Phase } from '../settingsOps';
 import { timePlaceholder, validateTimeInput } from '../settingsNav';
 
@@ -59,10 +60,11 @@ const RowView: React.FC<{ row: SettingsRow; ops: Ops; mk?: (row: SettingsRow, op
   useEffect(() => {
     if (s?.phase !== 'saving') setWant(null);
   }, [row.current, s?.phase]);
+  const displayRow: SettingsRow = role(row.key) === 'model' ? formatModelRow(row) : row;
   const shown: SettingsRow =
     want !== null
-      ? { ...row, current: want, text: row.options.find((o) => o.value === want)?.text ?? row.text }
-      : row;
+      ? { ...displayRow, current: want, text: displayRow.options.find((o) => o.value === want)?.text ?? displayRow.text }
+      : displayRow;
   return (
     <div className={cell ? `st-cell${WIDE.has(row.key) ? ' wd' : ''}${row.key === 'subagent' ? ' x2' : ''}${busy ? ' saving' : ''}${stale ? ' upd' : ''}` : 'st-r'}>
       <div className="st-l" title={row.when ? `生效：${row.when}` : undefined}>{row.label}</div>
@@ -81,7 +83,7 @@ const RowView: React.FC<{ row: SettingsRow; ops: Ops; mk?: (row: SettingsRow, op
             }}
           />
         ) : (
-          <div className="st-ro"><span className="st-val" title={`${row.text}（网页上只读，在飞书设置卡上改）`}>{row.text}</span></div>
+          <div className="st-ro"><span className="st-val" title={`${displayRow.text}（网页上只读，在飞书设置卡上改）`}>{displayRow.text}</span></div>
         )}
         <Receipt s={s} cell={cell} />
       </div>
@@ -174,12 +176,13 @@ export const SelectControl: React.FC<{ row: SettingsRow; ops: Ops; mk?: (row: Se
   useEffect(() => {
     if (s?.phase !== 'saving') setWant(null);
   }, [row.current, s?.phase]);
-  const shown: SettingsRow = want !== null ? { ...row, current: want, text: row.options.find((o) => o.value === want)?.text ?? row.text } : row;
+  const displayRow: SettingsRow = role(row.key) === 'model' ? formatModelRow(row) : row;
+  const shown: SettingsRow = want !== null ? { ...displayRow, current: want, text: displayRow.options.find((o) => o.value === want)?.text ?? displayRow.text } : displayRow;
   return (
     <div className="st-selc">
       {row.editable ? (
         <Choice compact row={shown} busy={false} onPick={(v: string) => { setWant(v); void ops.run(row.key, mk ? mk(row, v) : { what: 'row', kind: row.kind, option: v }); }} />
-      ) : <span className="st-one" title={`${row.text}（网页上只读，在飞书设置卡上改）`}>{row.text}</span>}
+      ) : <span className="st-one" title={`${displayRow.text}（网页上只读，在飞书设置卡上改）`}>{displayRow.text}</span>}
       <Receipt s={s} cell />
     </div>
   );

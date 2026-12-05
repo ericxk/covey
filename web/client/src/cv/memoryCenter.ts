@@ -644,6 +644,24 @@ export function decisionWords(e: Pick<MemoryEntry, 'text' | 'title'>): string {
   return t.replace(/\s*→\s*/gu, ' → ');
 }
 
+/** 专项记忆页首帧加载判定：在专项数据键与全局待审核键未全部到位前保持骨架态，避免先画空画布再插条产生布局位移 */
+export function projectMemoryLoading(opts: {
+  revs: Record<string, string>;
+  projectKey: string;
+  loaded: Record<string, unknown>;
+  fetching: boolean;
+  mineCount: number;
+  reviewCount: number;
+}): boolean {
+  if (!opts.fetching) return false;
+  const pkey = `memory:p:${opts.projectKey}`;
+  const needProject: boolean = !!opts.revs[pkey];
+  const needGlobal: boolean = !!opts.revs['memory:global'];
+  const missing: boolean = (needProject && opts.loaded[pkey] === undefined)
+    || (needGlobal && opts.loaded['memory:global'] === undefined);
+  return missing || (!opts.mineCount && !opts.reviewCount);
+}
+
 /* ---------- 设置里的「专项记忆」索引（B3） ---------- */
 export interface ProjectRow {
   id: string;

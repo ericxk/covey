@@ -10,6 +10,7 @@
 .cv .mcv-ghead:empty{display:none}
 .cv .mcv-gh{display:flex;align-items:center;gap:8px;width:100%;min-height:40px;padding:12px 2px 2px;border:0;border-top:1px solid var(--line);background:none;color:var(--t1);text-align:left;font:inherit;cursor:pointer;box-sizing:border-box}
 .cv .mcv-gh.static{cursor:default}
+.cv .mcv-sec{min-width:0}
 .cv .mcv-sec:first-child .mcv-gh{border-top:0;padding-top:4px}
 .cv .mcv-gt{flex:0 1 auto;min-width:0;font-size:14px;line-height:20px;font-weight:600;overflow-wrap:anywhere}
 .cv .mcv-gn{flex-shrink:0;white-space:nowrap;font-size:12px;color:var(--t2)}
@@ -40,8 +41,10 @@
 .cv .mcv-tags{display:flex;align-items:center;gap:4px;flex-shrink:0;padding-top:2px;user-select:none}
 .cv .mcv-tags:empty{display:none}
 .cv .mcv-tag{flex-shrink:0;white-space:nowrap;font-size:11px;line-height:18px;padding:0 6px;border-radius:5px;background:var(--s3);color:var(--t2)}
-.cv .mcv-count{flex-shrink:0;white-space:nowrap;font:11px/18px var(--mono);color:var(--t2)}
+/* 字数计数仅在编辑态（聚焦当前条或存在未保存修改）显示，只读浏览态隐藏 */
+.cv .mcv-count{display:none;flex-shrink:0;white-space:nowrap;padding-top:2px;font:11px/18px var(--mono);color:var(--t2);user-select:none}
 .cv .mcv-count.over{color:var(--fail)}
+.cv .ProseMirror-focused .mcv-item.cur .mcv-count.show,.cv .mcv-item.is-dirty .mcv-count.show{display:inline}
 /* 改过没存：行首一个小点（存出去等回音时淡一点；超字数是红的） */
 .cv .mcv-item.is-dirty::after,.cv .mcv-item.is-sent::after{content:'';position:absolute;left:10px;top:13px;width:6px;height:6px;border-radius:3px;background:var(--a1);opacity:.75;pointer-events:none}
 .cv .mcv-item.is-sent::after{opacity:.3}
@@ -85,7 +88,7 @@
 .cv :is(.mcv-mini,.mcv-gh,.mcv-sh,.mcv-add):focus-visible{outline:2px solid var(--a1);outline-offset:1px}
 
 /* 每节末尾一行「＋ 记一条」 */
-.cv .mcv-foot{display:flex;padding:0 0 2px}
+.cv .mcv-foot{display:flex;min-height:28px;padding:0 0 2px;box-sizing:border-box}
 .cv .mcv-add{border:0;background:none;padding:4px 8px 4px 24px;min-height:26px;color:var(--t2);font:inherit;font-size:12px;cursor:pointer;white-space:nowrap;border-radius:6px;opacity:.75}
 .cv .mcv-add:hover{opacity:1;color:var(--t1)}
 
@@ -128,6 +131,7 @@
   .cv .mcv-meta{gap:6px 8px;padding-top:6px}
   .cv .mcv-mini{height:40px;min-width:40px;padding:0 12px;font-size:13px}
   .cv .mcv-gh,.cv .mcv-sh{min-height:40px}
+  .cv .mcv-foot{min-height:42px}
   .cv .mcv-add{min-height:40px;padding-left:12px}
   .cv .mcv-shelf summary{padding:10px 2px 10px 12px}
   .cv .mcv-shelf li{padding-left:12px}

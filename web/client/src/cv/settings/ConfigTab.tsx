@@ -5,6 +5,7 @@ import type { SettingsConfigPage, SettingsExtensionSection, SettingsMainPage, Se
 import { useTick } from '../ui';
 import { Note, type Ops } from '../settingsOps';
 import { recentLines, type RecentLine } from '../assistRecent';
+import { formatModelSentence } from '../modelName';
 import { whenLine } from '../settingsSearch';
 import {
   Top,
@@ -75,7 +76,7 @@ export const ConfigTab: React.FC<{ p: SettingsConfigPage; hasProxy?: boolean; op
   const topicModel: SettingsRow[] = p.topic.rows.filter(isModelRow);
   const topicEff: string = whenLine(topicModel);
   const assistEff: string = whenLine(p.assist?.rows ?? []);
-  const assistWords: string = p.assist ? assistNow(p.assist) : '';
+  const assistWords: string = p.assist ? formatModelSentence(assistNow(p.assist)) : '';
   const isProxyExt = (s: SettingsExtensionSection): boolean =>
     s.tab === 'proxy' || (!s.tab && s.key === 'agent_anywhere' && !!hasProxy);
   const configExts: SettingsExtensionSection[] = (p.extensions ?? []).filter((s: SettingsExtensionSection) => !isProxyExt(s));

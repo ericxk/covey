@@ -200,9 +200,10 @@ function decorations(state: EditorState, bus: CanvasBus): DecorationSet {
     const cls: string[] = [];
     if (head > x.pos && head < x.pos + x.node.nodeSize) cls.push('cur');
     if (!x.node.content.size) cls.push('is-empty');
+    const dirty: boolean = !meta.sent && V.dirtyOf(it, meta.key ? bus.baseline.get(meta.key) : undefined);
     if (meta.sent) cls.push('is-sent');
-    else if (V.dirtyOf(it, meta.key ? bus.baseline.get(meta.key) : undefined)) cls.push('is-dirty');
-    if (V.chars(V.clean(it.text)) > bus.limit) cls.push('is-over');
+    else if (dirty) cls.push('is-dirty');
+    if (dirty && V.chars(V.clean(it.text)) > bus.limit) cls.push('is-over');
     if (cls.length) out.push(Decoration.node(x.pos, x.pos + x.node.nodeSize, { class: cls.join(' ') }));
   });
   return DecorationSet.create(state.doc, out);

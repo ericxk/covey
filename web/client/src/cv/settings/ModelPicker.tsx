@@ -5,6 +5,7 @@ import type { SettingsRow } from '@shared/api.interface';
 import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
 import { Receipt, type Ops, type Phase } from '../settingsOps';
 import { portalRoot, useFloatingPop } from '../useFloatingPop';
+import { formatModelRow } from '../modelName';
 import { role, Grid, Eff } from './parts';
 
 /** 选模型：按钮上写 Harness · 模型 · 思考预算，点开弹层里是原来的联动格子（Harness → 供应商 → 模型 → 思考预算），点外面或 Esc 收起 */
@@ -18,7 +19,8 @@ export const ModelPicker: React.FC<{ title: string; rows: SettingsRow[]; layout:
   useEffect(() => {
     if (ahead && !aheadOn) setAhead(null);
   }, [ahead, aheadOn]);
-  const rows: SettingsRow[] = aheadOn && ahead ? ahead.rows : pushed;
+  const rawRows: SettingsRow[] = aheadOn && ahead ? ahead.rows : pushed;
+  const rows: SettingsRow[] = rawRows.map((r: SettingsRow) => (role(r.key) === 'model' ? formatModelRow(r) : r));
   const picked = (row: SettingsRow, option: string): void => {
     const found: SettingsRow[] | undefined = role(row.key) === 'harness' ? next?.[option] : undefined;
     setAhead(found ? { key: row.key, option, rows: found } : null);

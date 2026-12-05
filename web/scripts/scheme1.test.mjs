@@ -1213,9 +1213,11 @@ test('窄桌面看板结论带防竖排塌陷（U4）与右栏多池额度样式
 
   // 右栏额度行防溢出：普通行保持单池 88px 与多池 8px+80px 进度条左沿严格对齐，右列用 minmax(0,auto) + 省略收敛；
   // 用完态（.off）隐藏空进度条改为两列 fit-content + minmax(0,1fr)，避免跨天长恢复时间戳出卡片右边框
-  const declsOf = (cssText, selector) => {
+  const declsOf = (cssText, selector, inMedia = false) => {
     const out = {};
     postcss.parse(cssText).walkRules((r) => {
+      const underMedia = r.parent?.type === 'atrule' && r.parent.name === 'media';
+      if (underMedia !== inMedia) return;
       if (r.selector.split(',').map((s) => s.trim()).includes(selector)) {
         r.each((d) => { if (d.type === 'decl') out[d.prop] = d.value.trim(); });
       }
@@ -1313,4 +1315,203 @@ test('processStream 空值保护：缺 label、detail 或 progressNotes[].text �
   assert.equal(model.shownSteps, 1);
   assert.equal(model.chapters.length, 1);
   assert.equal(model.chapters[0].text, '继续排查');
+});
+
+test('看板等你卡长选项按钮折行、专项记忆页只读隐藏计数与防位移、设置页模型名人类可读格式化', async () => {
+  const { default: postcss } = await import('postcss');
+  const MC = await import('../client/src/cv/memoryCenter.ts');
+  const MN = await import('../client/src/cv/modelName.ts');
+  const SS = await import('../client/src/cv/settingsSearch.ts');
+  const { engineText } = await import('../client/src/cv/lib.ts');
+
+  const declsOf = (cssText, selector, inMedia = false) => {
+    const out = {};
+    postcss.parse(cssText).walkRules((r) => {
+      const underMedia = r.parent?.type === 'atrule' && r.parent.name === 'media';
+      if (underMedia !== inMedia) return;
+      if (r.selector.split(',').map((s) => s.trim()).includes(selector)) {
+        r.each((d) => { if (d.type === 'decl') out[d.prop] = d.value.trim(); });
+      }
+    });
+    return out;
+  };
+
+  // 1. 窄桌面（1024 px）与手机（390 px）看板等你卡快速选项按钮：支持多行折行、左对齐且零横向溢出
+  const v3 = readCv('v3.css');
+  const optsBox = declsOf(v3, '.cv .nb-opts');
+  const optsBtn = declsOf(v3, '.cv .nb-opts .btn');
+  assert.equal(optsBox['min-width'], '0');
+  assert.equal(optsBox['max-width'], '100%');
+  assert.equal(optsBtn['max-width'], '100%');
+  assert.equal(optsBtn.height, 'auto');
+  assert.equal(optsBtn['white-space'], 'normal');
+  assert.equal(optsBtn['text-align'], 'left');
+  assert.equal(optsBtn['overflow-wrap'], 'anywhere');
+  assert.equal(optsBtn.flex, '0 1 auto');
+  assert.match(v3, /&:not\(\.m\)\s+\.nb-act\s+\.nb-opts\{[^}]*min-width:0;max-width:100%\}/u);
+  const mobileCss = readCv('mobile.css');
+  const mOptsBtn = declsOf(mobileCss, '.cv.m .nb-opts .btn');
+  assert.equal(mOptsBtn['white-space'], 'normal');
+  assert.equal(mOptsBtn['max-width'], '100%');
+  assert.equal(mOptsBtn['min-height'], '40px');
+
+  // 2. 专项记忆页：只读态隐藏字数计数、仅编辑态或未保存修改显示；首帧未收齐专项键前保持骨架态防止加载位移
+  assert.equal(MC.projectMemoryLoading({
+    revs: { 'memory:global': 'r1', 'memory:p:demo01': 'r2' },
+    projectKey: 'demo01',
+    loaded: { 'memory:global': { entries: [{}] } },
+    fetching: true,
+    mineCount: 0,
+    reviewCount: 0,
+  }), true, '仅全局键已缓存而专项键未到时，必须继续保持加载骨架态');
+  assert.equal(MC.projectMemoryLoading({
+    revs: { 'memory:global': 'r1', 'memory:p:demo01': 'r2' },
+    projectKey: 'demo01',
+    loaded: { 'memory:global': { entries: [] }, 'memory:p:demo01': { entries: [] } },
+    fetching: true,
+    mineCount: 1,
+    reviewCount: 0,
+  }), false, '核心键已齐且有内容时可立即渲染');
+  assert.equal(MC.projectMemoryLoading({
+    revs: { 'memory:global': 'r1' },
+    projectKey: 'empty01',
+    loaded: { 'memory:global': { entries: [] } },
+    fetching: false,
+    mineCount: 0,
+    reviewCount: 0,
+  }), false, '请求全部结束后不卡在骨架态');
+
+  const mcvCss = readCv('memorycanvas.css');
+  assert.equal(declsOf(mcvCss, '.cv .mcv-count').display, 'none');
+  assert.equal(declsOf(mcvCss, '.cv .ProseMirror-focused .mcv-item.cur .mcv-count.show').display, 'inline');
+  assert.equal(declsOf(mcvCss, '.cv .mcv-item.is-dirty .mcv-count.show').display, 'inline');
+  assert.equal(declsOf(mcvCss, '.cv .mcv-foot')['min-height'], '28px');
+  assert.equal(declsOf(mcvCss, '.cv .mcv-foot', true)['min-height'], '42px');
+  assert.equal(declsOf(readCv('memorycenter.css'), '.cv .pm-scroll')['scrollbar-gutter'], 'stable');
+  assert.match(readCv('canvasItem.ts'), /body\.append\(this\.contentDOM, this\.tags, this\.count\)/u);
+  assert.match(readCv('canvasKeys.ts'), /if \(dirty && V\.chars\(V\.clean\(it\.text\)\) > bus\.limit\) cls\.push\('is-over'\)/u);
+  const pmSrc = readCv('ProjectMemory.tsx');
+  assert.match(pmSrc, /projectMemoryLoading\(/u);
+  assert.match(pmSrc, /className="mc-skel"/u);
+  assert.match(pmSrc, /<Body key=\{p\.key\} p=\{p\} index=\{index\} \/>/u);
+
+  // 3. 模型展示名统一格式化：覆盖管家和负责人、辅助模型等全部展示位，底层配置键值保持不变
+  for (const [raw, want] of [
+    ['gemini-4-neon 261118', 'Gemini 4 Neon'],
+    ['flux/gemini-4-neon-261118', 'Gemini 4 Neon'],
+    ['team-plan:86:gemini-4-neon-261118', 'Gemini 4 Neon'],
+    ['gemini-4-neon', 'Gemini 4 Neon'],
+    ['Gemini 4 Neon 261118', 'Gemini 4 Neon'],
+    ['gemini-4-neon-2026-11-18', 'Gemini 4 Neon'],
+    ['claude-opus-5-5', 'Opus 5.5'],
+    ['router/claude-opus-5-5', 'Opus 5.5'],
+    ['claude-opus-4-7[1m]', 'Opus 4.7'],
+    ['acme/gpt-6-astra', 'GPT-6 Astra'],
+    ['gpt-6-astra_reasoning_xhigh', 'GPT-6 Astra'],
+    ['gpt56_sol_reasoning_max', 'GPT-5.6 Sol'],
+    ['ali-deepseek-v4.1-flash', 'DeepSeek V4.1 Flash'],
+    ['系统默认：gemini-4-neon 261118', '系统默认：Gemini 4 Neon'],
+    ['跟上次一样: gemini-4-neon 261118', '跟上次一样: Gemini 4 Neon'],
+    ['Gemini 4 Neon', 'Gemini 4 Neon'],
+    ['Opus 5.5', 'Opus 5.5'],
+    ['V4', 'V4'],
+    ['默认', '默认'],
+    ['未选', '未选'],
+    ['自动（跟随管家）', '自动（跟随管家）'],
+  ]) {
+    assert.equal(MN.formatModelName(raw), want, raw);
+  }
+  assert.equal(
+    MN.formatModelSentence('现在：Antigravity · gemini-4-neon 261118 · xhigh。'),
+    '现在：Antigravity · Gemini 4 Neon · xhigh。',
+  );
+  assert.equal(
+    MN.formatModelSentence('现在：跟随管家，Codex · gpt-6-astra · ultra。'),
+    '现在：跟随管家，Codex · GPT-6 Astra · ultra。',
+  );
+  assert.equal(
+    MN.formatModelSentence('现在：轻的判断用 Codex · gpt-6-luna，整理用 Codex · gpt-6-astra。'),
+    '现在：轻的判断用 Codex · GPT-6 Luna，整理用 Codex · GPT-6 Astra。',
+  );
+  assert.equal(MN.formatModelName('gpt-6-astra_reasoning_ultra'), 'GPT-6 Astra');
+  assert.equal(MN.formatModelName('gpt-6-astra_reasoning_ultracode'), 'GPT-6 Astra');
+
+  // formatModelRow：保留 current 与 option.value 底层键值，单版本去日期、重名多版本按日期或原始差异消歧不塌缩
+  const mainRow = MN.formatModelRow({
+    key: 'model',
+    kind: 'bridge_main_model',
+    label: '模型',
+    current: 'flux/gemini-4-neon-261118',
+    text: 'gemini-4-neon 261118',
+    editable: true,
+    options: [
+      { value: 'flux/gemini-4-neon-261118', text: 'gemini-4-neon 261118' },
+      { value: 'claude-opus-5-5', text: 'claude-opus-5-5' },
+    ],
+  });
+  assert.equal(mainRow.current, 'flux/gemini-4-neon-261118');
+  assert.equal(mainRow.text, 'Gemini 4 Neon');
+  assert.deepEqual(mainRow.options, [
+    { value: 'flux/gemini-4-neon-261118', text: 'Gemini 4 Neon' },
+    { value: 'claude-opus-5-5', text: 'Opus 5.5' },
+  ]);
+
+  const dupRow = MN.formatModelRow({
+    key: 'a_model',
+    kind: 'bridge_main_assist_model',
+    label: '模型',
+    current: 'flux/gemini-4-neon-261118',
+    text: 'gemini-4-neon 261118',
+    editable: true,
+    options: [
+      { value: 'flux/gemini-4-neon-261118', text: 'gemini-4-neon 261118' },
+      { value: 'flux/gemini-4-neon-261201', text: 'gemini-4-neon 261201' },
+    ],
+  });
+  assert.equal(dupRow.current, 'flux/gemini-4-neon-261118');
+  assert.equal(dupRow.text, 'Gemini 4 Neon (261118)');
+  assert.deepEqual(dupRow.options.map((o) => [o.value, o.text]), [
+    ['flux/gemini-4-neon-261118', 'Gemini 4 Neon (261118)'],
+    ['flux/gemini-4-neon-261201', 'Gemini 4 Neon (261201)'],
+  ]);
+
+  // 非日期差异（如带 [1m] 上下文窗口）与日期后带 [1m] 的重名消歧
+  const ctxDup = MN.formatModelOptions([
+    { value: 'claude-opus-4-7', text: 'claude-opus-4-7' },
+    { value: 'claude-opus-4-7[1m]', text: 'claude-opus-4-7[1m]' },
+  ]);
+  assert.deepEqual(ctxDup.map((o) => o.text), ['claude-opus-4-7', 'claude-opus-4-7[1m]']);
+  const dateCtxDup = MN.formatModelOptions([
+    { value: 'claude-opus-4-7-20260401[1m]', text: 'claude-opus-4-7-20260401[1m]' },
+    { value: 'claude-opus-4-7-20260501[1m]', text: 'claude-opus-4-7-20260501[1m]' },
+  ]);
+  assert.deepEqual(dateCtxDup.map((o) => o.text), ['Opus 4.7 (20260401)', 'Opus 4.7 (20260501)']);
+
+  // 只读模型行源码守卫：RowView 与 SelectControl 的只读分支均输出 displayRow.text
+  const partsSrc = readCv('settings/parts.tsx');
+  assert.match(partsSrc, /<span className="st-val" title=\{`\$\{displayRow\.text\}（网页上只读/u);
+  assert.match(partsSrc, /<span className="st-one" title=\{`\$\{displayRow\.text\}（网页上只读/u);
+
+  assert.equal(engineText({ harness: 'agy', harness_title: 'Antigravity', model: 'flux/gemini-4-neon-261118' }), 'Antigravity · Gemini 4 Neon');
+  const namedAssist = SS.searchGroups({
+    tabs: [{ key: 'config', label: '模型' }],
+    feishu: '',
+    config: {
+      summary: '', locked: '', more_note: '', more: [],
+      topic: { title: '新话题', rows: [{ key: 't_model', kind: 'k1', label: '模型', current: 'gemini-4-neon', text: 'Gemini 4 Neon', options: [], editable: true }] },
+      main: { title: '管家和负责人', on: true, rows: [{ key: 'model', kind: 'k2', label: '模型', current: 'flux/gemini-4-neon-261118', text: 'gemini-4-neon 261118', options: [], editable: true }] },
+      assist: { title: '辅助模型', rows: [{ key: 'a_model', kind: 'k3', label: '模型', current: 'flux/gemini-4-neon-261118', text: 'gemini-4-neon 261118', options: [], editable: true }] },
+    },
+  }, [{ key: 'config', label: '模型' }]);
+  assert.deepEqual(SS.filterGroups(namedAssist, 'Gemini 4 Neon').map((g) => g.id), ['config:topic', 'config:main', 'config:assist']);
+  const autoAssist = SS.searchGroups({
+    tabs: [{ key: 'config', label: '模型' }],
+    feishu: '',
+    config: {
+      summary: '', locked: '', more_note: '', more: [],
+      topic: { title: '新话题', rows: [] },
+      assist: { title: '辅助模型', words: '现在：Antigravity · gemini-4-neon 261118 · xhigh。', rows: [{ key: 'assist', kind: 'k3', label: 'Harness', current: 'auto', text: '自动（跟随管家）', options: [], editable: true }] },
+    },
+  }, [{ key: 'config', label: '模型' }]);
+  assert.deepEqual(SS.filterGroups(autoAssist, '辅助模型 Gemini 4 Neon').map((g) => g.id), ['config:assist']);
 });

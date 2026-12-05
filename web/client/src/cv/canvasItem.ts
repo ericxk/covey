@@ -11,6 +11,7 @@ class ItemView implements NodeView {
   dom: HTMLElement;
   contentDOM: HTMLElement;
   private tags: HTMLElement;
+  private count: HTMLElement;
   private hov: HTMLElement;
   private meta: HTMLElement;
   private sig = '';
@@ -27,7 +28,9 @@ class ItemView implements NodeView {
     this.contentDOM = el('div', 'mcv-text');
     this.tags = el('span', 'mcv-tags');
     this.tags.contentEditable = 'false';
-    body.append(this.contentDOM, this.tags);
+    this.count = el('span', 'mcv-count short');
+    this.count.contentEditable = 'false';
+    body.append(this.contentDOM, this.tags, this.count);
     this.hov = el('span', 'mcv-hov');
     this.hov.contentEditable = 'false';
     this.meta = el('div', 'mcv-meta');
@@ -67,7 +70,9 @@ class ItemView implements NodeView {
     if (sig === this.sig) return;
     this.sig = sig;
     this.tags.replaceChildren(...tags.map((t: string) => el('span', 'mcv-tag short', t)));
-    if (near) this.tags.append(el('span', `mcv-count short${n > limit ? ' over' : ''}`, `${n}/${limit}`));
+    this.count.textContent = near ? `${n}/${limit}` : '';
+    this.count.classList.toggle('show', near);
+    this.count.classList.toggle('over', n > limit);
     const from: string = V.fromLine(it);
     const link = (cls: string): HTMLElement | null => {
       if (!from) return null;
@@ -127,7 +132,7 @@ class ItemView implements NodeView {
     const t = e.target as HTMLElement | null;
     if (!t || t === this.dom) return false;
     if (t.closest?.('[data-drag]')) return e.type === 'mousedown' || e.type === 'click';
-    return !!t.closest?.('.mcv-meta, .mcv-hov, .mcv-tags');
+    return !!t.closest?.('.mcv-meta, .mcv-hov, .mcv-tags, .mcv-count');
   }
   ignoreMutation(m: MutationRecord | { type: 'selection'; target: globalThis.Node }): boolean {
     if (m.type === 'selection') return false;

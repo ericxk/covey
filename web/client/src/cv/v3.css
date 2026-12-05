@@ -52,7 +52,7 @@
 &:not(.m) .nb-act .nb-acth{grid-area:h;display:flex;flex-direction:column;align-items:flex-start;gap:4px}
 &:not(.m) .nb-act .nb-actt{grid-area:t}
 &:not(.m) .nb-act .nb-clamp2{grid-area:r;color:var(--t3);margin:0}
-&:not(.m) .nb-act .nb-opts{grid-area:o}
+&:not(.m) .nb-act .nb-opts{grid-area:o;min-width:0;max-width:100%}
 &:not(.m) .nb-act :is(.nb-btns,.rc-acts){grid-area:b;justify-content:flex-end}
 }
 
@@ -82,6 +82,10 @@
   .cv:not(.m) .nb-act{grid-template-columns:88px minmax(0,1fr);grid-template-areas:"h t" "h r" "h o" "h b"}
   .cv:not(.m) .nb-act :is(.nb-btns,.rc-acts){justify-content:flex-start;flex-wrap:wrap;margin-top:6px}
 }
+
+/* 看板等你卡快速选项按钮：支持多行自动折行，防止窄桌面与手机下长文案超出卡片边界被裁断 */
+.cv .nb-opts{min-width:0;max-width:100%}
+.cv .nb-opts .btn{max-width:100%;height:auto;min-height:26px;padding-top:4px;padding-bottom:4px;white-space:normal;text-align:left;justify-content:flex-start;overflow-wrap:anywhere;line-height:1.35;flex:0 1 auto}
 
 /* 冷启动本地缓存尚未包含目标专项时的轻量同步等待提示 */
 .cv .sync-wait{padding:24px;font-size:13px;color:var(--t3)}
