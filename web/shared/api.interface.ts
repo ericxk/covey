@@ -2083,6 +2083,13 @@ export interface UpgradeRelease {
   highlights: string[];
   breaking?: string[];
 }
+/** 结构化拦下项：状态检查或预检未通过时逐条展示在网页上 */
+export interface UpgradeBlocker {
+  code: string;
+  title: string;
+  detail?: string;
+  action?: string;
+}
 /** 上一次从网页点的升级：done 全好；partial Bridge 升好了、网页没更新上；failed 没升成。tail 是升级输出最后几行 */
 export interface UpgradeLast {
   state: 'done' | 'partial' | 'failed' | string;
@@ -2092,6 +2099,7 @@ export interface UpgradeLast {
   version?: string;
   log?: string;
   tail?: string[];
+  blockers?: UpgradeBlocker[];
 }
 export interface UpgradeData {
   /** Bridge 现在跑的 release */
@@ -2114,6 +2122,12 @@ export interface UpgradeData {
   web: UpgradeWeb | null;
   /** 新提交数（两个库合计） */
   count: number;
+  /** 全量核心改动数（在 changes 截断为 20 条前统计）；旧版 Bridge 未推送时省略 */
+  core_count?: number;
+  /** 全量扩展改动数（在 changes 截断为 20 条前统计）；旧版 Bridge 未推送时省略 */
+  ext_count?: number;
+  /** 全量网页工作台改动数（在 changes 截断为 20 条前统计）；旧版 Bridge 未推送时省略 */
+  web_count?: number;
   /** 最新的至多 20 个，新的在前 */
   changes: UpgradeChange[];
   /** 上次检查的时刻，秒；0 没查过 */
@@ -2123,6 +2137,8 @@ export interface UpgradeData {
   error: string;
   /** 现在不能升级的原因；空串能升级 */
   blocked: string;
+  /** 结构化拦下项列表；有值时网页按清单渲染 */
+  blockers?: UpgradeBlocker[];
   running: UpgradeRunning | null;
   last: UpgradeLast | null;
 }

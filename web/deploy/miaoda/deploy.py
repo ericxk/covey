@@ -335,8 +335,31 @@ def npm_major() -> int:
 
 
 def web_revision() -> str:
+    """识别当前 web/ 对应的核心提交短号：优先读 release 根目录的 RELEASE_MANIFEST，否则仅当 git 仓库根目录
+    位于当前目录树内时才查 git，不向上穿透到父目录的无关仓库。"""
+    manifest = WEB.parent / "RELEASE_MANIFEST"
     try:
-        return subprocess.run(["git", "-C", str(WEB), "rev-parse", "--short", "HEAD"], text=True, capture_output=True, check=True).stdout.strip()
+        for line in manifest.read_text(encoding="utf-8").splitlines():
+            parts = line.split()
+            if len(parts) >= 2 and parts[0] == "core" and re.fullmatch(r"[0-9a-fA-F]{7,40}", parts[1]):
+                return parts[1][:8].lower()
+    except OSError:
+        pass
+    try:
+        top_out = subprocess.run(
+            ["git", "-C", str(WEB), "rev-parse", "--show-toplevel"],
+            text=True, capture_output=True, check=True,
+        ).stdout.strip()
+        if not top_out:
+            return "本地"
+        top = Path(top_out).resolve()
+        root = WEB.parent.resolve()
+        if top != root and root not in top.parents:
+            return "本地"
+        return subprocess.run(
+            ["git", "-C", str(WEB), "rev-parse", "--short", "HEAD"],
+            text=True, capture_output=True, check=True,
+        ).stdout.strip() or "本地"
     except (OSError, subprocess.CalledProcessError):
         return "本地"
 

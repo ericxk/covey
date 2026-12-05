@@ -47,3 +47,10 @@
 .cv .up-rel-ul{margin:4px 0 0;padding-left:16px;display:flex;flex-direction:column;gap:4px;font-size:13px;line-height:1.55;color:var(--t2)}
 .cv .up-rel-brk{margin-top:8px;padding:6px 10px;border-radius:6px;background:var(--s2,rgba(127,127,127,.08));font-size:12px;line-height:1.5;color:var(--t2)}
 .cv .up-rel-bl{font-weight:600;color:var(--wait)}
+
+/* 结构化拦下原因清单：与设置页色调一致，逐条展示原因与处理建议 */
+.cv .up-blockers{list-style:none;margin:4px 0 0;padding:0;display:flex;flex-direction:column;gap:6px}
+.cv .up-blocker{padding:8px 12px;border-radius:8px;border:1px solid color-mix(in srgb,var(--fail) 24%,var(--line));background:color-mix(in srgb,var(--fail) 6%,transparent);display:flex;flex-direction:column;gap:2px}
+.cv .up-blocker-t{font-size:13px;font-weight:600;line-height:1.45;color:var(--t1)}
+.cv .up-blocker-d{font-size:12px;line-height:1.5;color:var(--t2);overflow-wrap:anywhere}
+.cv .up-blocker-a{font-size:12px;line-height:1.5;color:var(--t3)}

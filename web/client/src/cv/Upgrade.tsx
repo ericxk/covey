@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import { ChevronDown, ChevronRight } from 'lucide-react';
-import type { SettingsAbout, UpgradeChange, UpgradeData, UpgradePayload, UpgradeRelease } from '@shared/api.interface';
+import type { SettingsAbout, UpgradeBlocker, UpgradeChange, UpgradeData, UpgradePayload, UpgradeRelease } from '@shared/api.interface';
 import { newOpId, useUpgrade } from '@client/src/hooks/use-workbench';
 import { clock, shortTime } from './format';
 import { useOutboxOp, type OutboxOp } from './sendOp';
@@ -9,13 +9,15 @@ import { AboutTab } from './settings/AboutTab';
 import { useTick } from './ui';
 import {
   blockedLine,
+  blockerItems,
   canCheck,
   channelLabel,
   checkedLine,
+  cleanWebText,
   confirmWords,
+  lastBlockerItems,
   lastLine,
   moreChanges,
-  noPaths,
   receiptShown,
   releaseHashLine,
   runState,
@@ -29,6 +31,21 @@ import './upgrade.css';
 /* 设置页「更新」页签（数据约定 v39 / v71）：现网和最新的版本号、更新通道、结构化发布说明、网页会不会跟着更新；
  * 「全部更新」把机器人和网页一起换成新版，「检查更新」叫 Covey 马上查一次。两颗按钮都发 upgrade 操作，按钮锁到回执（useOutboxOp），
  * 之后的进度看条目的 running、last。一件事只说一遍：不能更新的原因只在红字里，按钮不能点的原因只在悬停提示里，办成了的回执不再写。 */
+
+const BlockerList: React.FC<{ items: UpgradeBlocker[]; testId: string }> = ({ items, testId }) => {
+  if (!items.length) return null;
+  return (
+    <ul className="up-blockers" data-testid={testId} role="status">
+      {items.map((item: UpgradeBlocker, idx: number) => (
+        <li key={`${item.code}-${idx}`} className="up-blocker">
+          <div className="up-blocker-t">{item.title}</div>
+          {item.detail ? <div className="up-blocker-d">{item.detail}</div> : null}
+          {item.action ? <div className="up-blocker-a">建议：{item.action}</div> : null}
+        </li>
+      ))}
+    </ul>
+  );
+};
 
 const ReleaseBlock: React.FC<{ rel: UpgradeRelease }> = ({ rel }) => (
   <div className="up-rel" data-testid="upgrade-release">
@@ -143,6 +160,8 @@ export const UpgradePanel: React.FC<{ about?: SettingsAbout | null; aboutOpenDef
   const chText: string = channelLabel(d.channel);
   const hashLine: string = releaseHashLine(d);
   const releases: UpgradeRelease[] = d.releases ?? [];
+  const blockers: UpgradeBlocker[] = blockerItems(d);
+  const lastBlockers: UpgradeBlocker[] = lastBlockerItems(d);
   const said: string = receiptShown(run.phase) ? run.line : receiptShown(check.phase) ? check.line : '';
   const saidBad: boolean = run.phase === 'failed' || run.phase === 'unsent' || check.phase === 'failed' || check.phase === 'unsent';
   const webKindText: string = d.web ? (d.web.kind === 'miaoda' ? '托管网页' : d.web.kind === 'selfhost' ? '自托管网页' : '网页工作台') : '未启用网页同步';
@@ -160,8 +179,8 @@ export const UpgradePanel: React.FC<{ about?: SettingsAbout | null; aboutOpenDef
           </div>
           <Buttons d={d} run={run} check={check} />
           {said ? <div className={`st-rc${saidBad ? ' bad' : ''}`} role={saidBad ? 'alert' : 'status'}>{said}</div> : null}
-          {d.error ? <div className="st-rc bad">上次检查失败：{noPaths(d.error)}</div> : null}
-          {d.blocked ? <div className="up-warn" role="status">{blockedLine(d)}</div> : null}
+          {d.error ? <div className="st-rc bad">上次检查失败：{cleanWebText(d.error)}</div> : null}
+          {blockers.length ? <BlockerList items={blockers} testId="upgrade-blockers" /> : d.blocked ? <div className="up-warn" role="status">{blockedLine(d)}</div> : null}
         </div>
         {d.running ? (
           <div className="st-r up-run">
@@ -176,6 +195,7 @@ export const UpgradePanel: React.FC<{ about?: SettingsAbout | null; aboutOpenDef
             <div className="st-l">上次更新</div>
             <div className="up-v">
               <span className={last.bad ? 'up-bad' : last.tone === 'warn' ? 'st-warn' : 'st-usev'} data-testid="upgrade-last-line">{last.text}</span>
+              <BlockerList items={lastBlockers} testId="upgrade-last-blockers" />
               <Tail lines={d.last?.tail ?? []} log={d.last?.log ?? ''} />
             </div>
           </div>

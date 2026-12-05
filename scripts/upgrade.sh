@@ -67,8 +67,10 @@ PRE_WORDS = {
 
 
 CHANGES = 20  # The newest commits --status lists.
+WEB_CHANGE_RE = re.compile(r"网页|工作台|web|界面|UI", re.I)
 NOISE = ("Test map rebuilt",)  # Commits that change no behaviour, left out of what --status says is new.
-outlook = {"live": "", "latest": "", "bridge": False, "web": None, "count": 0, "changes": [], "blocked": "",
+outlook = {"live": "", "latest": "", "bridge": False, "web": None, "count": 0, "core_count": 0, "ext_count": 0,
+           "web_count": 0, "changes": [], "blocked": "", "blockers": [],
            "live_version": "", "latest_version": "", "channel": "", "releases": []}  # --status
 
 
@@ -101,9 +103,16 @@ def report():
     sys.exit(0)
 
 
+def add_blocker(code, title, detail="", action=""):
+    outlook["blockers"].append({"code": code, "title": title, **({"detail": detail} if detail else {}),
+                                **({"action": action} if action else {})})
+
+
 def stop(code, why, next_step=""):
     if args.status:  # What would stop an upgrade now is what --status says blocks it.
         outlook["blocked"] = outlook["blocked"] or (why + (f"（{next_step}）" if next_step else ""))[:300]
+        if not outlook["blockers"]:
+            add_blocker("status_stop", why, action=next_step)
         report()
     say(f"升级停在这里：{why}")
     if next_step:
@@ -155,6 +164,7 @@ if dirty:  # Each line is "XY path": the leading space of X matters, so the outp
     if not args.status:  # --status goes on: what an upgrade would deploy is still worth saying.
         stop(1, why, "先提交或 git stash，再运行 scripts/upgrade.sh（升级部署的是提交，不含没提交的改动）")
     outlook["blocked"] = why + "：先提交或 git stash"
+    add_blocker("dirty", why, action="先提交或 git stash 保存本地改动")
 if args.versions:
     if not args.no_fetch:
         git("fetch", "--quiet", "--tags", "origin")
@@ -185,7 +195,7 @@ if not ref:
 if not args.no_fetch:
     remotes = git("remote").stdout.split()
     remote = ref.split("/", 1)[0] if "/" in ref and ref.split("/", 1)[0] in remotes else None
-    fetched = git("fetch", "--quiet", "--tags", *([remote] if remote else []))
+    fetched = git("fetch", "--quiet", "--tags", *([remote] if remote else []), timeout=30)
     if fetched.returncode:
         stop(1, "git fetch 没成功：" + " ".join((fetched.stderr or fetched.stdout).split())[-300:],
              "检查网络或代理后再试；只用本地已有的提交时加 --no-fetch")
@@ -199,6 +209,7 @@ if git("merge-base", "--is-ancestor", head, target).returncode:
     if not args.status:
         stop(1, why, "要部署检出现在的提交：scripts/upgrade.sh --ref HEAD；要跟上游一致，先自己处理这些提交（本脚本不强制拉取、不重置）")
     outlook["blocked"] = outlook["blocked"] or why
+    add_blocker("ahead", why, action="先处理本地额外提交，或在终端显式指定升级目标")
 newer = git("rev-list", "--count", f"{head}..{target}").stdout.strip() or "0"
 outlook["latest"] = short(target)
 
@@ -273,7 +284,12 @@ personal_live = [found["commit"] for found in personal_extensions.in_release(dat
 personal_changed = personal_now != personal_live
 outlook["bridge"] = live_commit != target or personal_changed
 rows = commits(live_commit, target)
+web_shas = set()
+if live_commit and target and git("cat-file", "-e", f"{live_commit}^{{commit}}").returncode == 0:
+    web_shas = {line.strip()[:8] for line in git("log", "--format=%H", f"{live_commit}..{target}", "--", "web/").stdout.splitlines() if line.strip()}
 outlook["count"], outlook["changes"] = len(rows), rows[:CHANGES]
+outlook["core_count"], outlook["ext_count"] = len(rows), 0
+outlook["web_count"] = sum(1 for row in rows if row["sha"][:8] in web_shas or WEB_CHANGE_RE.search(row["subject"]))
 live_manifest = versions.read_manifest(data / "releases" / live_id) if live_id else {}
 outlook["live_version"] = live_manifest.get("version") or versions.describe_commit(repo, live_commit)
 outlook["latest_version"] = versions.describe_commit(repo, target)

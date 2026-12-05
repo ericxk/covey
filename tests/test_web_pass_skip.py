@@ -254,6 +254,41 @@ class VolatileTest(SkipCase):
         self.assertEqual(self.deleted(), [])
         self.assertIn(("topic", LEAD), self.sync.shared.pushed_topics)
 
+    def test_a_cancelled_large_project_lead_is_skipped_when_unchanged_and_rebuilt_when_changed(self):
+        from covey.core import projects
+        from covey.app.project import project_lead
+
+        pid = "c0ffee123456"
+        lead = projects.lead_topic_id(CHAT, pid)
+        members = [f"m{i:031x}" for i in range(12)]
+        record = projects.new_record(chat_id=CHAT, name="已取消大专项", project_id=pid, now=T0)
+        record["state"] = projects.CANCELLED
+        record["threads"] = members
+        write_json(projects.record_path(self.state, pid), record)
+        for member in members:
+            write_json(self.state / "topics" / member / "topic.json",
+                       {"chat_id": CHAT, "label": "T1", "title": "子话题", "project": {"id": pid, "role": projects.MEMBER}})
+        write_job(self.state, "k-c-lead", topic_id=lead, status="done", message_id="m-cl", updated_at=T0)
+        append_history(self.state / "topics" / lead / "history.jsonl", "user", "结束", {"message_id": "m-cl"})
+
+        first = self.full_pass(T0)
+        self.assertIn(lead, first)
+        self.assertIn(("topic", lead), self.sync.shared.pushed_topics)
+
+        # Unchanged second pass skips the cancelled lead entirely without reading member topic.json files.
+        with mock.patch.object(app_collect, "read_object", wraps=app_collect.read_object) as reads:
+            second = self.full_pass(T0 + STEP)
+        self.assertNotIn(lead, second)
+        self.assertEqual(self.deleted(), [])
+        self.assertIn(("topic", lead), self.sync.shared.pushed_topics)
+        member_reads = [str(call.args[0]) for call in reads.call_args_list if any(m in str(call.args[0]) for m in members)]
+        self.assertEqual(member_reads, [])
+
+        # A new receipt in the project's inbox still invalidates inputs() and rebuilds the lead.
+        project_lead.add_receipt(self.state, pid, "thread_end", "T1 完成", thread=members[0], at=T0 + STEP + 1)
+        third = self.full_pass(T0 + 2 * STEP)
+        self.assertIn(lead, third)
+
     def test_artifacts_going_up_are_read_again_at_the_next_pass_and_those_that_failed_or_went_up_are_not(self):
         self.topic()
         cases = {"going": [{"name": "report.md", "uploading": True}], "failed": [{"name": "report.md", "error": "上传超时"}],

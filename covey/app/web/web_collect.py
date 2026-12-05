@@ -50,6 +50,8 @@ TOPIC_DAYS = 30  # A full look takes the topics with a job written within this m
 # this long after its last build, for what its inputs cannot say (``limit``: each topic's own, between half of it and all of it): an
 # upload's ledger 重新上传 rewrote, an image another topic sent up, one gone with its message after KEEP_DAYS.
 REBUILD_SECONDS = 1800.0
+CANCELLED_REBUILD_SECONDS = 6 * 3600.0  # Cancelled projects are final: avoid rebuilding unchanged big leads every 15-30 min.
+CLOSED_PROJECT_STATES = frozenset({projects.CANCELLED, projects.DONE})
 FOLDER_SECONDS = 60.0  # A folder the pass reads whole (Collector.folder) is listed again at least this often, changed or not.
 MENU_SECONDS = 60.0  # How long the model menu a topic's ``config`` reads is kept (Collector.menu).
 # The quick look reads the board again at least this often (``Shared.board_at``), whatever its indexes say: 可能卡住 comes with time,
@@ -303,6 +305,7 @@ class Shared:
         self.receipts = {}  # project id -> {receipt file name: its row} (thread_end only).
         self.numbers = {}  # topic id -> its T number once it has one (a number is never changed): a project's rows name it.
         self.project_rows = {}  # project id -> (what it was built from, its item) (Collector.project_items).
+        self.project_stamps_at = {}  # project id -> monotonic clock when project_stamp() was last stat'ed for a closed project.
         self.job_seqs = {}  # topic id -> {job id: seq of its answer turn}, of a topic in a collaboration (the evidence's seq).
         self.states = {}  # topic id -> its state word, from its last build (a project's 等你 reads it).
         self.unpaired = {}  # topic id -> its answer turns with no task record, as last logged (count_unpaired).
@@ -410,7 +413,9 @@ class Shared:
             with self.lock:
                 old = self.project_files.get(path.name)
                 prev_lead = self.project_leads.get(path.name)
-            record = old[1] if old is not None and old[0] == mark and mark is not None and not full else read_object(path)
+            closed_cached = (old is not None and old[0] == mark and mark is not None
+                             and old[1].get("state") in CLOSED_PROJECT_STATES)
+            record = old[1] if (old is not None and old[0] == mark and mark is not None and (not full or closed_cached)) else read_object(path)
             # One that did not read as its record (a passing error of the network disk, a file half written) is read again next time.
             valid = record.get("id") == path.stem
             kept[path.name] = (mark if valid else None, record)
@@ -866,7 +871,13 @@ class Collector:
         self.mark("projects")
         seq = self.shared.next_seq()
         if self.projects_due:
-            self.projects_left, self.projects_due = {str(record.get("id")) for record in records}, False
+            with self.shared.lock:
+                cached_rows = set(self.shared.project_rows)
+            self.projects_left = {
+                str(record.get("id")) for record in records
+                if not (record.get("state") in CLOSED_PROJECT_STATES and record.get("id") in cached_rows)
+            }
+            self.projects_due = False
         forced = set(sorted(self.projects_left)[:PROJECTS_FORCED])
         made = self.project_items(state, chat, records, force=forced) + self.collab_items()
         self.projects_left -= forced
@@ -958,7 +969,11 @@ class Collector:
                     left.add(topic)
                 else:
                     looked.append(topic)
-        groups, failed, kept = self.build_each(state, chat, [*slice_, *looked], now, sent=sent, always=set(family))
+        # Active/paused leads and the butler are rebuilt every pass; terminal (cancelled/done) leads use inputs() so
+        # unchanged archived/cancelled big projects do not hammer the disk re-reading dozens of member topics every 60 s.
+        always = {topic for topic in family
+                  if topic not in self.leads or self.leads[topic].get("state") not in CLOSED_PROJECT_STATES}
+        groups, failed, kept = self.build_each(state, chat, [*slice_, *looked], now, sent=sent, always=always)
         # Built, or left unbuilt as the page has it: the page has them, and this pass has seen them.
         self.shared.built([topic for topic, _, mine in groups if topic in slice_ or mine] + kept)
         with self.shared.lock:  # Left to the quick look, stuck, or its build raised: still on the page, not deleted at the pass's end.
@@ -1044,7 +1059,13 @@ class Collector:
         involved = sorted((cid, web_sync.rev(record)) for cid, record in self.collab_now.items()
                           if topic in parties(record)) if topic in self.collab_topics else []
         joined = sorted((pid, projects.joined_at(record, topic)) for pid, record in self.projects.items() if projects.joined_at(record, topic))
-        return web_sync.rev([records, questions, files, involved, joined, [self.room.relayed_at(record) for record in records],
+        lead_project = self.leads.get(topic)
+        lead_mark = None
+        if lead_project is not None:
+            pid = str(lead_project.get("id") or "")
+            lead_mark = (web_sync.rev(lead_project), file_stamp(project_lead.inbox_dir(state, pid)) if pid else None)
+        return web_sync.rev([records, questions, files, involved, joined, lead_mark,
+                             [self.room.relayed_at(record) for record in records],
                              self.board.get(topic, "") if self.board is not None else None, topic in self.unseen,
                              self.later.get(topic), self.drafts.get(topic), self.pinned.get(topic), self.look_rev,
                              self.scope.get(chat) if chat in self.scope else None])
@@ -1077,7 +1098,13 @@ class Collector:
         involved = sorted((cid, web_sync.rev(record)) for cid, record in self.collab_now.items()
                           if topic in parties(record)) if topic in self.collab_topics else []
         joined = sorted((pid, projects.joined_at(record, topic)) for pid, record in self.projects.items() if projects.joined_at(record, topic))
-        return web_sync.rev([records, questions, files, involved, joined, [self.room.relayed_at(record) for record in records],
+        lead_project = self.leads.get(topic)
+        lead_mark = None
+        if lead_project is not None:
+            pid = str(lead_project.get("id") or "")
+            lead_mark = (web_sync.rev(lead_project), file_stamp(project_lead.inbox_dir(state, pid)) if pid else None)
+        return web_sync.rev([records, questions, files, involved, joined, lead_mark,
+                             [self.room.relayed_at(record) for record in records],
                              self.board.get(topic, "") if self.board is not None else None, topic in self.unseen,
                              self.later.get(topic), self.drafts.get(topic), self.pinned.get(topic), self.look_rev,
                              self.scope.get(chat) if chat in self.scope else None])
@@ -1101,8 +1128,12 @@ class Collector:
             if inputs is None:
                 self.shared.prints.pop(topic, None)
             else:
+                lead_project = self.leads.get(topic)
+                horizon = (CANCELLED_REBUILD_SECONDS
+                           if lead_project is not None and lead_project.get("state") == projects.CANCELLED
+                           else limit(topic))
                 self.shared.prints[topic] = (inputs, tuple(((each["type"], each["key"]), each["rev"]) for each in items),
-                                             min(self.due, now + limit(topic)))
+                                             min(self.due, now + horizon))
 
     # -- collaborations (COVEY_COLLAB=1) ---------------------------------------------------------------------------------------
 
@@ -2154,17 +2185,32 @@ class Collector:
         its folder: memory, meta, library), or with ``force`` (a pass started: True, every one; a set, those projects): a quick look
         every second reads no project's memory."""
         out = []
+        clock = time.monotonic()
+        first = topic_first.enabled()
         for record in projects.records(state, chat) if records is None else records:
             pid = record["id"]
             members = [topic for topic in record.get("threads") or () if isinstance(topic, str)]
             lead = str(record.get("lead_topic_id") or "")
             word, why = self.project_state(record, [lead, *members])
-            basis = (web_sync.rev(record), word, why, project_stamp(state, str(pid)))
-            first = topic_first.enabled()
-            if first:  # 进度一行 reads its members: built again when one of them changes state too (a pass builds it anyway).
-                basis += (tuple(self.states.get(topic) for topic in members),)
+            forced_this = force is True or (isinstance(force, (set, frozenset)) and str(pid) in force)
+            rec_rev = web_sync.rev(record)
+            pstate = record.get("state")
+            member_states = tuple(self.states.get(topic) for topic in members) if (first and pstate != projects.CANCELLED) else None
             kept = self.shared.project_rows.get(pid)
-            if kept is not None and kept[0] == basis and not (force is True or (isinstance(force, (set, frozenset)) and str(pid) in force)):
+            if kept is not None and not forced_this and pstate in CLOSED_PROJECT_STATES:
+                checked_at = self.shared.project_stamps_at.get(pid, 0.0)
+                head_ok = kept[0][:3] == (rec_rev, word, why)
+                tail_ok = (len(kept[0]) == 4) if member_states is None else (len(kept[0]) == 5 and kept[0][4] == member_states)
+                if head_ok and tail_ok and clock - checked_at < PROJECTS_SECONDS:
+                    out.append(kept[1])
+                    continue
+            basis = (rec_rev, word, why, project_stamp(state, str(pid)))
+            if member_states is not None:  # 进度一行 reads its members: built again when one of them changes state too.
+                basis += (member_states,)
+            if pstate in CLOSED_PROJECT_STATES:
+                with self.shared.lock:
+                    self.shared.project_stamps_at[pid] = clock
+            if kept is not None and kept[0] == basis and not forced_this:
                 out.append(kept[1])
                 continue
             try:

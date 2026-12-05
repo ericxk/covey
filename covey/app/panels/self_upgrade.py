@@ -42,7 +42,32 @@ AFTER_RUN_SECONDS = 30  # After an upgrade from the page ended: what is new now,
 STATUS_SECONDS = 180  # A check fetches two repositories.
 SPAWN_SECONDS = 30  # A run whose wrapper has not written its pid yet counts as under way this long after its start.
 CHANGES = 20  # The newest commits the page lists.
+BLOCKERS = 10  # Structured blocker items kept for status or the last failed pre-check.
 TAIL = 8  # The last lines of an upgrade's output kept for the page.
+WEB_CHANGE_RE = re.compile(r"网页|工作台|web|界面|UI", re.I)
+# Terminal-only instructions that make no sense on the web page (e.g. "按上面“拦下”的项处理", repo-relative docs paths).
+TERMINAL_HINT_RE = re.compile(
+    r"[。；，\s]*按上面[“\"']?拦下[”\"']?的项处理(?:（[^）]*）|\([^)]*\))?"
+    r"|[（(][^）)]*docs/[\w./-]+[^）)]*[）)]"
+    r"|\bdocs/[\w./-]+"
+)
+PRECHECK_META = {
+    "rollback": ("当前运行版本与目标版本存在分叉或回退", "先确认本地分叉提交，再在终端执行升级或显式回滚"),
+    "restart_blockers": ("仍有任务或操作阻断服务重启", "等待当前任务结束或处理完阻断项后再试"),
+    "creating_worktree": ("有工作区正在创建", "等待工作区创建完成后再重试"),
+    "proxy_sending": ("本地代理正在发送消息", "稍候片刻再重试"),
+    "env_missing": ("服务缺少现网已有的环境变量", "核对服务环境变量配置，补齐后再试"),
+    "env_extra": ("当前环境多出未登记的环境变量", "清理多余环境变量后再试"),
+    "env_value_diff": ("服务环境变量值与现网不一致", "核对服务环境变量值，确认一致后再试"),
+    "permission_env": ("权限环境变量与现网不一致", "核对服务权限配置后再试"),
+    "command_diff": ("服务启动命令与现网配置不一致", "核对启动参数后再试"),
+    "core_lock_mismatch": ("核心与扩展版本锁定不一致", "先同步扩展与核心仓库后再升级"),
+    "extension_env": ("扩展所需的环境变量不完整", "补齐扩展所需环境变量后再试"),
+    "extension_checks": ("扩展自检未通过", "修复报错扩展，或先暂时停用该扩展后再升级"),
+    "personal_problems": ("个人扩展仓库状态异常", "修复数据根扩展目录下的异常仓库后再试"),
+    "dropped_config": ("服务配置包含已废弃参数", "移除已废弃配置项后再升级"),
+    "archive": ("现网目录或归档校验未通过", "在终端核对现网发布目录状态后再试"),
+}
 DONE, PARTIAL, FAILED = "done", "partial", "failed"
 RUNNING = "running"
 WEB_UNDONE, DEPLOY_RUNNING = 4, 3  # The exit codes ``run`` gives meaning to (the extension's dev/install.py upgrade).
@@ -203,6 +228,89 @@ def clean_releases(items) -> list[dict]:
     return out
 
 
+def _non_neg_int(value) -> int | None:
+    return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else None
+
+
+def clean_web_text(text, limit=300) -> str:
+    """Strip local absolute paths and terminal-only doc/scroll hints from installer messages shown on the page."""
+    cleaned = TERMINAL_HINT_RE.sub("", no_paths(text)).strip()
+    cleaned = re.sub(r"[；，\s]+$", "", cleaned)
+    return versions.clip(cleaned, limit)
+
+
+def clean_blockers(items) -> list[dict]:
+    """Bounded structured blocker items for the page ({code, title, detail?, action?}), empty titles dropped."""
+    out = []
+    for raw in items or ():
+        if not isinstance(raw, dict):
+            continue
+        title = clean_web_text(raw.get("title") or "", 200)
+        if not title:
+            continue
+        entry = {"code": versions.clip(str(raw.get("code") or "blocked").strip(), 48) or "blocked", "title": title}
+        detail = clean_web_text(raw.get("detail") or "", 300)
+        action = clean_web_text(raw.get("action") or "", 300)
+        if detail:
+            entry["detail"] = detail
+        if action:
+            entry["action"] = action
+        out.append(entry)
+        if len(out) >= BLOCKERS:
+            break
+    return out
+
+
+def _detail_text(value) -> str:
+    if isinstance(value, str):
+        return value.strip()
+    if isinstance(value, list):
+        return "；".join(str(item).strip() for item in value if str(item).strip())
+    if isinstance(value, dict):
+        return "；".join(f"{k}: {v}" for k, v in value.items() if v not in (None, "", [], {}))
+    return "" if value is True else str(value)
+
+
+def tail_blockers(tail) -> list[dict]:
+    """Extract structured blocker items from an upgrade log's tail ([拦下] lines or legacy summary JSON)."""
+    items = []
+    for line in tail or ():
+        text = str(line).strip()
+        if not text.startswith("[拦下]"):
+            continue
+        body = text.removeprefix("[拦下]").strip()
+        parts = [part.strip() for part in body.split("；") if part.strip()]
+        if not parts:
+            continue
+        action = ""
+        if len(parts) >= 2 and parts[-1].startswith("建议："):
+            action = parts.pop().removeprefix("建议：").strip()
+        title = parts[0]
+        detail = "；".join(parts[1:])
+        items.append({"code": "precheck", "title": title, "detail": detail, "action": action})
+    if items:
+        return clean_blockers(items)
+    for line in reversed(tail or ()):
+        text = str(line)
+        pos = text.find("拦下：{")
+        if pos < 0:
+            continue
+        raw_json = text[pos + len("拦下："):].strip()
+        try:
+            found, _ = json.JSONDecoder().raw_decode(raw_json)
+        except ValueError:
+            continue
+        if not isinstance(found, dict):
+            continue
+        parsed = []
+        for key, value in found.items():
+            title, action = PRECHECK_META.get(str(key), (f"升级前检查未通过（{key}）", "展开升级日志查看具体原因"))
+            parsed.append({"code": str(key), "title": title, "detail": _detail_text(value), "action": action})
+        if parsed:
+            return clean_blockers(parsed)
+    return []
+
+
 def clean_status(found) -> dict:
     """What the page reads of ``status``'s answer, each field of its type (a newer installer's extra fields are dropped)."""
     web = found.get("web") if isinstance(found.get("web"), dict) else None
@@ -213,17 +321,35 @@ def clean_status(found) -> dict:
             changes.append({"repo": versions.clip(each.get("repo") or "", 60), "sha": str(each.get("sha") or "")[:12],
                             "subject": versions.clip(each["subject"], 300),
                             "at": at if isinstance(at, (int, float)) and not isinstance(at, bool) else 0})
-    count = found.get("count")
+    count = _non_neg_int(found.get("count"))
+    total = count if count is not None else len(changes)
+    core_count = _non_neg_int(found.get("core_count"))
+    ext_count = _non_neg_int(found.get("ext_count"))
+    web_count = _non_neg_int(found.get("web_count"))
+    if core_count is None and ext_count is None and len(changes) >= total and total > 0:
+        ext_count = sum(1 for row in changes if row["repo"] == "covey-internal")
+        core_count = len(changes) - ext_count
+        if web_count is None:
+            web_count = sum(1 for row in changes if WEB_CHANGE_RE.search(row["subject"]))
+    blockers = clean_blockers(found.get("blockers"))
     cleaned = {"live": str(found.get("live") or ""), "latest": str(found.get("latest") or ""),
                "bridge": found.get("bridge") is True,
                "web": None if web is None else {"kind": str(web.get("kind") or ""), "current": web.get("current") is True,
                                                 "manual": web.get("manual") is True},
-               "count": count if isinstance(count, int) and not isinstance(count, bool) and count >= 0 else len(changes),
-               "changes": changes[:CHANGES], "blocked": versions.clip(found.get("blocked") or "", 300),
+               "count": total,
+               "changes": changes[:CHANGES], "blocked": clean_web_text(found.get("blocked") or "", 300),
                "live_version": versions.clip(found.get("live_version") or "", 48),
                "latest_version": versions.clip(found.get("latest_version") or "", 48),
                "channel": versions.clip(found.get("channel") or "", 24),
                "releases": clean_releases(found.get("releases"))}
+    if core_count is not None:
+        cleaned["core_count"] = core_count
+    if ext_count is not None:
+        cleaned["ext_count"] = ext_count
+    if web_count is not None:
+        cleaned["web_count"] = web_count
+    if blockers:
+        cleaned["blockers"] = blockers
     return cleaned
 
 
@@ -271,7 +397,12 @@ def outcome(run) -> tuple:
     if code == DEPLOY_RUNNING:
         return FAILED, "已有部署任务运行中，请等待结束后重试"
     why = said("停在这里", "预检没过", "部署没有全部通过") or (tail[-1] if tail else "")
-    return FAILED, why or f"退出码 {code}，请查看日志"
+    cleaned_why = clean_web_text(why, 300)
+    if cleaned_why.startswith("预检没过"):
+        blockers = tail_blockers(tail)
+        if blockers and "：" not in cleaned_why:
+            cleaned_why = f"{cleaned_why}：{'；'.join(item['title'] for item in blockers[:3])}"
+    return FAILED, cleaned_why or f"退出码 {code}，请查看日志"
 
 
 class SelfUpgrade:
@@ -423,15 +554,19 @@ class SelfUpgrade:
         logs under the data home relative to it."""
         status, run = read(self.status_path), read(self.run_path)
         shown = clean_status(status)
-        shown["blocked"] = no_paths(shown["blocked"])
+        shown["blocked"] = clean_web_text(shown["blocked"], 300)
         running = self.running()
         home = self.home or data_home()
         last = None
         if "code" in run:
             state, message = outcome(run)
-            last = {"state": state, "message": no_paths(message), "at": run.get("finished_at") or 0,
+            tail = [versions.clip(no_paths(line), 300) for line in run.get("tail") or ()][-TAIL:]
+            last_blockers = tail_blockers(run.get("tail") or ()) if state == FAILED else []
+            last = {"state": state, "message": clean_web_text(message, 300), "at": run.get("finished_at") or 0,
                     "release": run.get("to") or "", "log": log_name(run.get("log"), home),
-                    "tail": [versions.clip(no_paths(line), 300) for line in run.get("tail") or ()][-TAIL:]}
+                    "tail": tail}
+            if last_blockers:
+                last["blockers"] = last_blockers
             if run.get("to_version"):
                 last["version"] = str(run["to_version"])
         elif run.get("state") == RUNNING and running is None:

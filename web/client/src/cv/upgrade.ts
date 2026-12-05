@@ -1,6 +1,6 @@
 /* 「版本与更新」（数据约定 v39，Covey 推的设置条目 upgrade）：从条目算出页面上的每一句话、按钮能不能点。纯函数，单测在 scripts/upgrade.test.mjs。
  * 只在 Covey 认 upgrade 操作（settings.ops）且推过这个条目时出现；旧 Covey 两样都没有，页面上什么都不多。 */
-import type { UpgradeData, UpgradeResponse } from '@shared/api.interface';
+import type { UpgradeBlocker, UpgradeData, UpgradeResponse } from '@shared/api.interface';
 import { ago } from './topicText';
 import { canDo } from './webOps';
 
@@ -31,7 +31,7 @@ export function upgradeHeadline(d: UpgradeData): string {
   if (d.running) return '正在更新';
   if (d.checking) return '正在检查更新…';
   if (!d.checked_at) return '尚未检查更新';
-  if (d.blocked) return '暂不可更新';
+  if (d.blocked || d.blockers?.length) return '暂不可更新';
   if (!d.available) return '已经是最新';
   if (d.bridge && d.latest_version && d.releases?.length) {
     return d.releases.length > 1 ? `有 ${d.releases.length} 个新版本（最新 ${d.latest_version}）` : `有新版本 ${d.latest_version}`;
@@ -84,14 +84,52 @@ export function confirmWords(d: UpgradeData): string {
 /** 文字里的本机绝对路径只留最后一段（新 Covey 推来时已经去掉了，旧的还带着） */
 export const noPaths = (text: string): string => text.replace(/(?<![\w.~/])\/(?:[\w.@+-]+\/)+([\w.@+-]+)\/?/gu, '$1');
 
-/** 不能更新的原因，页面上红字那一行 */
-export const blockedLine = (d: UpgradeData): string => noPaths(d.blocked);
+/** 去掉只对终端有意义的提示（如“按上面‘拦下’的项处理”和仓库内 docs/*.md 相对路径） */
+export function cleanWebText(text: string): string {
+  return noPaths(text)
+    .replace(/[。；，\s]*按上面[“"']?拦下[”"']?的项处理(?:（[^）]*）|\([^)]*\))?/gu, '')
+    .replace(/[（(][^）)]*docs\/[\w./-]+[^）)]*[）)]/gu, '')
+    .replace(/\bdocs\/[\w./-]+/gu, '')
+    .replace(/[；，\s]+$/gu, '')
+    .trim();
+}
+
+function cleanBlockerList(items: readonly UpgradeBlocker[] | undefined): UpgradeBlocker[] {
+  const out: UpgradeBlocker[] = [];
+  for (const item of items ?? []) {
+    const title: string = cleanWebText(item.title || '');
+    if (!title) continue;
+    const detail: string = cleanWebText(item.detail || '');
+    const action: string = cleanWebText(item.action || '');
+    out.push({
+      code: item.code || 'blocked',
+      title,
+      ...(detail ? { detail } : {}),
+      ...(action ? { action } : {}),
+    });
+  }
+  return out;
+}
+
+/** 结构化拦下原因清单（状态检查阶段） */
+export const blockerItems = (d: Pick<UpgradeData, 'blockers'>): UpgradeBlocker[] => cleanBlockerList(d.blockers);
+
+/** 上次更新预检失败的结构化拦下原因清单 */
+export const lastBlockerItems = (d: Pick<UpgradeData, 'last'>): UpgradeBlocker[] => cleanBlockerList(d.last?.blockers);
+
+/** 不能更新的原因，页面上红字那一行（有结构化拦下项但无纯文本时由标题拼接） */
+export function blockedLine(d: Pick<UpgradeData, 'blocked' | 'blockers'>): string {
+  const plain: string = cleanWebText(d.blocked || '');
+  if (plain) return plain;
+  const items: UpgradeBlocker[] = blockerItems(d);
+  return items.map((b: UpgradeBlocker) => b.title).join('；');
+}
 
 /** 「全部更新」能不能点；不能点时 why 是原因（按钮的悬停提示，页面上不再写一遍） */
 export function runState(d: UpgradeData): { ok: boolean; why: string } {
   if (d.running) return { ok: false, why: '正在更新中' };
   if (d.checking) return { ok: false, why: '正在检查更新' };
-  if (d.blocked) return { ok: false, why: blockedLine(d) };
+  if (d.blocked || d.blockers?.length) return { ok: false, why: blockedLine(d) };
   if (!d.available) return { ok: false, why: d.checked_at ? '已经是最新' : '请先检查更新' };
   return { ok: true, why: '' };
 }
@@ -111,7 +149,7 @@ export function lastLine(d: UpgradeData, now: number): { text: string; bad: bool
   if (!l) return null;
   const st: string = (l.state || '').trim().toLowerCase();
   const when: string = l.at ? `（${ago(l.at, now)}）` : '';
-  const msg: string = l.message.trim();
+  const msg: string = cleanWebText(l.message || '');
   if (st === 'done' || st === 'ok' || st === 'success') {
     return { text: `上次更新完了${when}${msg ? `：${msg}` : ''}`, bad: false, tone: 'ok' };
   }
@@ -125,25 +163,36 @@ export function lastLine(d: UpgradeData, now: number): { text: string; bad: bool
   return { text: `上次没更新上${when}${msg ? `：${msg}` : ''}`, bad: true, tone: 'bad' };
 }
 
-/** 把原始提交列表归类成一句人话摘要，避免首屏直接铺满原始 git log */
-export function summarizeChanges(d: Pick<UpgradeData, 'changes' | 'count'>): string {
+/** 把原始提交列表归类成一句人话摘要：优先使用后端截断前统计的全量分项计数，旧版截断数据时明示范围 */
+export function summarizeChanges(d: Pick<UpgradeData, 'changes' | 'count' | 'core_count' | 'ext_count' | 'web_count'>): string {
   const total: number = Math.max(d.count, d.changes.length);
   if (!total) return '';
-  let webN = 0;
+  const hasFull: boolean = typeof d.core_count === 'number' || typeof d.ext_count === 'number';
   let coreN = 0;
   let extN = 0;
-  for (const c of d.changes) {
-    const subj: string = c.subject || '';
-    if (/网页|工作台|web|界面|UI/iu.test(subj)) webN += 1;
-    if (c.repo === 'covey-internal') extN += 1;
-    else coreN += 1;
+  let webN = 0;
+  if (hasFull) {
+    coreN = d.core_count ?? 0;
+    extN = d.ext_count ?? 0;
+    webN = d.web_count ?? 0;
+  } else {
+    for (const c of d.changes) {
+      const subj: string = c.subject || '';
+      if (/网页|工作台|web|界面|UI/iu.test(subj)) webN += 1;
+      if (c.repo === 'covey-internal') extN += 1;
+      else coreN += 1;
+    }
   }
   const parts: string[] = [];
   if (coreN && extN) parts.push(`核心 ${coreN} 项 · 扩展 ${extN} 项`);
   else if (coreN) parts.push(`核心 ${coreN} 项`);
   else if (extN) parts.push(`扩展 ${extN} 项`);
   if (webN) parts.push(`含网页工作台改动 ${webN} 项`);
-  return `共 ${total} 项更新${parts.length ? `（${parts.join('，')}）` : ''}`;
+  if (!parts.length) return `共 ${total} 项更新`;
+  if (!hasFull && d.changes.length < total) {
+    return `共 ${total} 项更新（最近 ${d.changes.length} 条含${parts.join('，')}）`;
+  }
+  return `共 ${total} 项更新（${parts.join('，')}）`;
 }
 
 /** 列出来的之外还有几个新提交（count 是两个库合计） */

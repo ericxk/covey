@@ -1,17 +1,43 @@
 /* 数据约定 v39 / v71：版本与更新。Covey 推来的 settings 条目 upgrade（jsonb）理成页面要的形状，形状不对的字段当没有；
  * 发件 upgrade 的 payload 校验。纯函数，单测在 scripts/upgrade.test.mjs。 */
-import { UPGRADE_ACTIONS, type UpgradeAction, type UpgradeChange, type UpgradeData, type UpgradeLast, type UpgradeRelease, type UpgradeRunning, type UpgradeWeb } from '@shared/api.interface';
+import { UPGRADE_ACTIONS, type UpgradeAction, type UpgradeBlocker, type UpgradeChange, type UpgradeData, type UpgradeLast, type UpgradeRelease, type UpgradeRunning, type UpgradeWeb } from '@shared/api.interface';
 import { cut, isObj, obj, seconds, str } from './workbench.util';
 
 /** 正整数（提交数、行数这类），别的当 0：和 workbench.util.ts 的 count（非负）不同，0 也当没有 */
 const count = (v: unknown): number => (typeof v === 'number' && Number.isInteger(v) && v > 0 ? v : 0);
+/** 非负整数（分项计数允许为 0），缺失或非法返回 undefined */
+const nonNeg = (v: unknown): number | undefined => (typeof v === 'number' && Number.isInteger(v) && v >= 0 ? v : undefined);
 
-/** 列出来的新提交最多几个，升级输出最后几行最多几行，正式版本条目最多几条 */
+/** 列出来的新提交最多几个，升级输出最后几行最多几行，正式版本条目最多几条，结构化拦下项最多几条 */
 export const UPGRADE_CHANGES = 20;
 export const UPGRADE_TAIL = 20;
 export const UPGRADE_RELEASES = 8;
 export const UPGRADE_HIGHLIGHTS = 8;
 export const UPGRADE_BREAKING = 4;
+export const UPGRADE_BLOCKERS = 10;
+
+function blockerOf(v: unknown): UpgradeBlocker | null {
+  if (!isObj(v)) return null;
+  const b: Record<string, unknown> = obj(v);
+  const title: string = cut(b.title, 200);
+  if (!title) return null;
+  const code: string = cut(b.code, 48) || 'blocked';
+  const detail: string = cut(b.detail, 300);
+  const action: string = cut(b.action, 300);
+  return {
+    code,
+    title,
+    ...(detail ? { detail } : {}),
+    ...(action ? { action } : {}),
+  };
+}
+
+function blockersOf(v: unknown): UpgradeBlocker[] {
+  return (Array.isArray(v) ? v : [])
+    .map(blockerOf)
+    .filter((b: UpgradeBlocker | null): b is UpgradeBlocker => b !== null)
+    .slice(0, UPGRADE_BLOCKERS);
+}
 
 function webOf(v: unknown): UpgradeWeb | null {
   if (!isObj(v)) return null;
@@ -31,6 +57,7 @@ function lastOf(v: unknown): UpgradeLast | null {
   const state: string = str(l.state);
   if (!state) return null;
   const tail: string[] = Array.isArray(l.tail) ? l.tail.filter((x: unknown) => typeof x === 'string').slice(-UPGRADE_TAIL).map((x: string) => x.slice(0, 400)) : [];
+  const blockers: UpgradeBlocker[] = blockersOf(l.blockers);
   return {
     state: state.slice(0, 20),
     message: cut(l.message, 600),
@@ -39,6 +66,7 @@ function lastOf(v: unknown): UpgradeLast | null {
     ...(str(l.version) ? { version: cut(l.version, 48) } : {}),
     ...(str(l.log) ? { log: cut(l.log, 500) } : {}),
     ...(tail.length ? { tail } : {}),
+    ...(blockers.length ? { blockers } : {}),
   };
 }
 
@@ -91,6 +119,10 @@ export function upgradeOf(v: unknown): UpgradeData | undefined {
   const liveVersion: string = cut(d.live_version, 48);
   const latestVersion: string = cut(d.latest_version, 48);
   const channel: string = cut(d.channel, 24);
+  const coreCount: number | undefined = nonNeg(d.core_count);
+  const extCount: number | undefined = nonNeg(d.ext_count);
+  const webCount: number | undefined = nonNeg(d.web_count);
+  const blockers: UpgradeBlocker[] = blockersOf(d.blockers);
   return {
     live,
     latest: cut(d.latest, 80),
@@ -102,11 +134,15 @@ export function upgradeOf(v: unknown): UpgradeData | undefined {
     bridge: d.bridge === true,
     web: webOf(d.web),
     count: Math.max(count(d.count), changes.length),
+    ...(coreCount !== undefined ? { core_count: coreCount } : {}),
+    ...(extCount !== undefined ? { ext_count: extCount } : {}),
+    ...(webCount !== undefined ? { web_count: webCount } : {}),
     changes,
     checked_at: seconds(d.checked_at),
     checking: d.checking === true,
     error: cut(d.error, 600),
     blocked: cut(d.blocked, 600),
+    ...(blockers.length ? { blockers } : {}),
     running: runningOf(d.running),
     last: lastOf(d.last),
   };

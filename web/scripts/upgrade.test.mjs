@@ -234,3 +234,51 @@ test('数据约定 v71：语义化版本号、更新通道与结构化发布说�
   // 没有版本号的旧数据不画构建辅助行
   assert.equal(U.releaseHashLine(view()), '');
 });
+
+test('全量分项计数与结构化拦下项：消除总数与分项矛盾，过滤终端路径与“按上面”提示', () => {
+  const twenty = Array.from({ length: 20 }, (_, i) => ({
+    repo: i < 11 ? 'covey' : 'covey-internal',
+    sha: `abcd${String(i).padStart(4, '0')}`,
+    subject: i < 4 ? `网页改进 ${i}` : `fix ${i}`,
+    at: NOW - i * 60,
+  }));
+  const full = view({ count: 39, core_count: 25, ext_count: 14, web_count: 6, changes: twenty });
+  assert.equal(full.core_count, 25);
+  assert.equal(full.ext_count, 14);
+  assert.equal(full.web_count, 6);
+  assert.equal(U.summarizeChanges(full), '共 39 项更新（核心 25 项 · 扩展 14 项，含网页工作台改动 6 项）');
+  const zeroWeb = view({ count: 5, core_count: 5, ext_count: 0, web_count: 0, changes: twenty.slice(0, 5) });
+  assert.equal(zeroWeb.ext_count, 0);
+  assert.equal(zeroWeb.web_count, 0);
+  assert.equal(U.summarizeChanges(zeroWeb), '共 5 项更新（核心 5 项）');
+
+  const truncated = view({ count: 39, changes: twenty });
+  assert.equal(U.summarizeChanges(truncated), '共 39 项更新（最近 20 条含核心 11 项 · 扩展 9 项，含网页工作台改动 4 项）');
+
+  const blocked = view({
+    available: false,
+    blocked: '预检没过，什么都没换。按上面“拦下”的项处理（各项含义见核心 docs/deploy.md「升级与回滚」）',
+    blockers: [
+      { code: 'rollback', title: '当前运行版本与目标版本存在分叉', detail: '/absolute/x/covey 本地分叉', action: '处理分叉后再试（见 docs/deploy.md）' },
+      { code: 'bad', title: '' },
+    ],
+    last: {
+      state: 'failed',
+      message: '预检没过，什么都没换。按上面“拦下”的项处理（各项含义见核心 docs/deploy.md「升级与回滚」）',
+      at: NOW - 60,
+      blockers: [{ code: 'rollback', title: '现网版本分叉', detail: '17d5e0f1 不在主干', action: '先合入或回退本地改动' }],
+    },
+  });
+  assert.equal(blocked.blockers.length, 1);
+  assert.equal(U.blockedLine(blocked), '预检没过，什么都没换');
+  assert.equal(U.blockerItems(blocked)[0].detail, 'covey 本地分叉');
+  assert.equal(U.blockerItems(blocked)[0].action, '处理分叉后再试');
+  const last = U.lastLine(blocked, NOW);
+  assert.ok(last && !last.text.includes('按上面') && !last.text.includes('docs/deploy.md'));
+  assert.equal(U.lastBlockerItems(blocked)[0].title, '现网版本分叉');
+
+  const panel = read('Upgrade.tsx');
+  assert.match(panel, /upgrade-blockers/u);
+  assert.match(panel, /upgrade-last-blockers/u);
+  assert.match(panel, /cleanWebText/u);
+});

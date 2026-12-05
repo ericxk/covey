@@ -199,6 +199,8 @@ class Cache:
                 raise FileNotFoundError(2, "No such file or directory", key)
             stamp = row[0] if listed else None
         if not listed:
+            if not keep:
+                return _read(key)
             stamp = _stamp_of(key)
         data = None if stamp is None else _read(key)  # Raises as the open did: not kept then.
         if keep:
@@ -220,6 +222,8 @@ class Cache:
             if entry is not None and entry.names is not None:
                 self._use(key, entry, keep)
                 return entry.names
+        if not keep:
+            return _list(key) or {}
         stamp = _stamp_of(key)
         names = (_list(key) if stamp is not None else None) or {}
         if keep:

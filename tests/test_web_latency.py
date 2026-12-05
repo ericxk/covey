@@ -737,6 +737,45 @@ class ProjectsBuildTest(WebCase):
         self.assertLessEqual(set(pids), set().union(*forced))  # Every one, a few a look.
         self.assertEqual(collector.projects_left, set())
 
+    def test_cancelled_project_is_not_forced_or_restated_every_second(self):
+        pid = "c0ffee654321"
+        path = projects.folder(self.state) / f"{pid}.json"
+        rec = {"id": pid, "chat_id": CHAT, "name": "已取消大专项", "state": projects.CANCELLED,
+               "threads": [f"t{i:031x}" for i in range(10)], "created_at": 1}
+        write_json(path, rec)
+        self.topic()
+        self.sync.push_once(T0)
+        collector = self.sync.collector
+        # Warm cache once.
+        collector.project_items(self.state, CHAT, [rec])
+        # projects_due does not schedule an already-cached cancelled project into projects_left.
+        collector.projects_due = True
+        rebuilt = []
+        real_entries = app_collect.project_memory.entries
+
+        def spy_entries(state, record):
+            rebuilt.append(record["id"])
+            return real_entries(state, record)
+
+        with mock.patch.object(app_collect, "project_stamp", wraps=app_collect.project_stamp) as stamped, \
+                mock.patch.object(app_collect.project_memory, "entries", side_effect=spy_entries):
+            self.sync.push_hot(T0 + 1)
+            self.sync.push_hot(T0 + 2)
+        self.assertNotIn(pid, collector.projects_left)
+        self.assertNotIn(pid, rebuilt)
+        self.assertNotIn(pid, [call.args[1] for call in stamped.call_args_list])
+
+        # Shared.project_records does not re-read an unchanged cancelled project file on full refresh.
+        shared = Shared()
+        with mock.patch.object(app_collect, "read_object", wraps=app_collect.read_object) as read:
+            shared.project_records(self.state, CHAT)
+            first_reads = sum(1 for call in read.call_args_list if str(call.args[0]).endswith(f"{pid}.json"))
+            self.assertEqual(first_reads, 1)
+            with mock.patch.object(app_collect, "PROJECTS_SECONDS", -1):
+                shared.project_records(self.state, CHAT)
+            after_reads = sum(1 for call in read.call_args_list if str(call.args[0]).endswith(f"{pid}.json"))
+            self.assertEqual(after_reads, 1)
+
     def test_a_projects_receipts_are_read_again_only_when_they_changed(self):
         from covey.app.project import project_lead
         pid = "a1b2c3d4e5f6"

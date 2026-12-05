@@ -128,6 +128,40 @@ class AgyBaselineTests(Case):
         self.assertEqual(script_of("/opt/hook.sh arg"), "/opt/hook.sh")
         self.assertEqual(script_of("bash"), "")
         self.assertEqual(script_of("python3 'unclosed"), "'unclosed")  # shlex refuses it: split on spaces.
+        self.assertEqual(script_of("FLUX_SOCKET_PATH=/x/hooks.sock /opt/flux/hook --event pre"), "/opt/flux/hook")
+        self.assertEqual(script_of("env FOO=1 -u BAR python3 -I /a/b.py --flag"), "/a/b.py")
+
+    def test_env_prefix_inline_shell_and_noop_fix_do_not_false_positive(self):
+        self.rule()
+        bin_file = self.script()
+        orca_cmd = (
+            'ORCA_HOOK_AGENT_PID="${PPID:-}"; export ORCA_HOOK_AGENT_PID; '
+            "if [ -n \"${ORCA_PANE_KEY-}${ORCA_AGENT_PANE-}\" ] && [ -f '/opt/orca/hook.sh' ]; "
+            "then ORCA_ANTIGRAVITY_EVENT='PreInvocation' /bin/sh '/opt/orca/hook.sh'; else :; fi"
+        )
+        self.hooks({
+            "flux-island-antigravity": hook(f"FLUX_SOCKET_PATH=/absolute/flux.sock {bin_file} --event pre"),
+            "env-wrapped": hook(f"env FOO=1 BAR=2 python3 -I {bin_file}"),
+            "orca-status": hook(orca_cmd),
+            "inline-exec-ok": hook(f"bash -c 'exec {bin_file} \"$@\"'"),
+            "non-home-var": hook("$CUSTOM_TOOL_DIR/hook.sh"),
+        })
+        found = agy_baseline(self.home)
+        self.assertEqual(found["problems"], [])
+        self.assertTrue(all(h["state"] == "ok" for h in found["hooks"]), found["hooks"])
+
+        # Inline shell referencing $HOME still warns with a real changed fix; missing inline target warns missing.
+        self.hooks({
+            "inline-home": hook("bash -c 'python3 $HOME/.gemini/config/hooks/nudge.py'"),
+            "inline-missing": hook(f"sh -c 'exec {self.root}/missing-hook.sh \"$@\"'"),
+        })
+        found2 = agy_baseline(self.home)
+        by_name = {h["name"]: h for h in found2["hooks"]}
+        self.assertEqual(by_name["inline-home"]["state"], "variable")
+        self.assertNotEqual(by_name["inline-home"]["fix"], by_name["inline-home"]["script"])
+        self.assertIn(str(self.home), by_name["inline-home"]["fix"])
+        self.assertEqual(by_name["inline-missing"]["state"], "missing")
+        self.assertEqual(len(found2["problems"]), 2)
 
 
 class AgyRowTests(Case):

@@ -569,5 +569,57 @@ class MigrationTest(unittest.TestCase):
             self.assertIn(f"CREATE INDEX IF NOT EXISTS {name} ", selfhost)
 
 
+class WebRevisionTest(unittest.TestCase):
+    """web_revision() 优先读取 release 根的 RELEASE_MANIFEST，绝不跨目录向上拾取父仓库 git 提交号。"""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="covey-webrev-test-"))
+        self.addCleanup(subprocess.run, ["rm", "-rf", str(self.tmp)])
+
+    def init_git(self, repo: Path) -> str:
+        repo.mkdir(parents=True, exist_ok=True)
+        subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+        subprocess.run(["git", "config", "user.name", "Test"], cwd=repo, check=True)
+        subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=repo, check=True)
+        (repo / "marker.txt").write_text("hi\n", encoding="utf-8")
+        subprocess.run(["git", "add", "marker.txt"], cwd=repo, check=True)
+        subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=repo, check=True)
+        return subprocess.run(["git", "rev-parse", "--short", "HEAD"], cwd=repo, text=True, capture_output=True, check=True).stdout.strip()
+
+    def test_prefers_release_manifest_over_parent_git_repo(self):
+        from unittest import mock
+        parent_sha = self.init_git(self.tmp)
+        release = self.tmp / "releases" / "130648c3-6607c8fe"
+        web_dir = release / "web"
+        web_dir.mkdir(parents=True)
+        (release / "RELEASE_MANIFEST").write_text(
+            "core 130648c3c1b10075572b048c6fe785540328a0d8\nextension 6607c8feeaa907ade4d485ce109bd47c21826403 covey_internal\n",
+            encoding="utf-8",
+        )
+        with mock.patch.object(deploy, "WEB", web_dir):
+            rev = deploy.web_revision()
+        self.assertEqual(rev, "130648c3")
+        self.assertNotEqual(rev, parent_sha)
+
+    def test_does_not_climb_into_parent_git_repo_when_manifest_missing(self):
+        from unittest import mock
+        parent_sha = self.init_git(self.tmp)
+        web_dir = self.tmp / "releases" / "plain" / "web"
+        web_dir.mkdir(parents=True)
+        with mock.patch.object(deploy, "WEB", web_dir):
+            rev = deploy.web_revision()
+        self.assertEqual(rev, "本地")
+        self.assertNotEqual(rev, parent_sha)
+
+    def test_reads_git_head_for_normal_repo_checkout(self):
+        from unittest import mock
+        checkout = self.tmp / "covey"
+        sha = self.init_git(checkout)
+        web_dir = checkout / "web"
+        web_dir.mkdir()
+        with mock.patch.object(deploy, "WEB", web_dir):
+            self.assertEqual(deploy.web_revision(), sha)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -40,7 +40,12 @@ GEMINI, CONFIG, RULES, HOOKS = ".gemini", "config", "GEMINI.md", "hooks.json"
 PROGRESS_WORDS = ("中途汇报",)
 PRE_INVOCATION = "PreInvocation"
 # What a hook's command may start with before the script it runs: the script is the first word after it that is no option.
-INTERPRETER = re.compile(r"(python[\d.]*|bash|sh|zsh|node)")
+INTERPRETER = re.compile(r"(python[\d.]*|bash|sh|zsh|dash|ksh|node)")
+SHELL_INTERPRETER = re.compile(r"(bash|sh|zsh|dash|ksh)")
+ENV_ASSIGN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+ENV_VALUE_OPTS = frozenset({"-u", "--unset", "-C", "--chdir", "-S", "--split-string"})
+HOME_VAR_RE = re.compile(r"\$\{HOME\}|\$HOME(?![A-Za-z0-9_])|(?<![\w./-])~(?=/|$)")
+SHELL_OP_RE = re.compile(r"(?:^|\s)(?:if|then|else|elif|fi|for|while|case|esac)\b")
 HOOK_WORDS = {
     "variable": "钩子 {name} 的脚本写成 {script}：Covey 每轮给 agy 一个临时主目录，在那里展开可能找不到它；改成 {fix}",
     "relative": "钩子 {name} 的脚本 {script} 不是绝对路径",
@@ -87,12 +92,85 @@ def rule_state(paths) -> str:
     return "unreadable" if unreadable else "missing"
 
 
+def _strip_env_prefix(words: list[str]) -> list[str]:
+    """Strip leading KEY=VAL assignments and ``env`` wrapper (with its flags/assignments) before the actual command."""
+    i = 0
+    while i < len(words):
+        word = words[i]
+        if ENV_ASSIGN.match(word):
+            i += 1
+            continue
+        if os.path.basename(word) == "env":
+            i += 1
+            while i < len(words):
+                opt = words[i]
+                if opt == "--":
+                    i += 1
+                    break
+                if opt in ENV_VALUE_OPTS:
+                    i += 2
+                    continue
+                if opt.startswith("-") or ENV_ASSIGN.match(opt):
+                    i += 1
+                    continue
+                break
+            continue
+        break
+    return words[i:]
+
+
+def _has_unquoted_shell_ops(command: str) -> bool:
+    """Whether ``command`` contains unquoted shell control operators (;, &&, ||, |, newline)."""
+    text = str(command)
+    if "\n" in text:
+        return True
+    try:
+        lexer = shlex.shlex(text, posix=True, punctuation_chars=";&|")
+        lexer.whitespace_split = True
+        for tok in lexer:
+            if tok in (";", "&&", "||", "|"):
+                return True
+    except ValueError:
+        return False
+    return False
+
+
+def _inline_shell(command: str) -> tuple[bool, str]:
+    """Detect ``bash/sh -c <code>`` or compound shell snippets passed to /bin/sh -c; returns (is_inline, code)."""
+    text = str(command).strip()
+    if _has_unquoted_shell_ops(text):
+        return True, text
+    try:
+        words = _strip_env_prefix(shlex.split(text))
+    except ValueError:
+        return False, ""
+    if not words or not SHELL_INTERPRETER.fullmatch(os.path.basename(words[0])):
+        return False, ""
+    i = 1
+    while i < len(words):
+        word = words[i]
+        if word == "--":
+            return False, ""
+        if word == "-c" or (word.startswith("-") and not word.startswith("--") and "c" in word[1:]):
+            rest = words[i + 1:]
+            return True, (rest[0] if rest else "")
+        if word.startswith("-"):
+            i += 1
+            continue
+        return False, ""
+    return False, ""
+
+
 def script_of(command) -> str:
-    """The script a hook's ``command`` runs: its first word, or the first word after an interpreter that is no option."""
+    """The script a hook's ``command`` runs: after stripping leading KEY=VAL and ``env``, its first word or the first
+    non-option word after an interpreter (skipping ``exec`` when present)."""
     try:
         words = shlex.split(str(command))
     except ValueError:
         words = str(command).split()
+    words = _strip_env_prefix(words)
+    if words and words[0] == "exec":
+        words = _strip_env_prefix(words[1:])
     if words and INTERPRETER.fullmatch(os.path.basename(words[0])):
         words = [word for word in words[1:] if not word.startswith("-")]
     return words[0] if words else ""
@@ -115,6 +193,32 @@ def real_home(script, home) -> str:
     return script
 
 
+def _inspect_hook(command: str, home) -> dict:
+    """Classify one PreInvocation command hook into {script, state, fix?} without false-positiving on env prefixes or
+    inline shell commands that do not depend on $HOME."""
+    inline, code = _inline_shell(command)
+    if inline:
+        if HOME_VAR_RE.search(code):
+            fix = HOME_VAR_RE.sub(lambda _: str(home), code)
+            if fix != code:
+                return {"script": code, "state": "variable", "fix": fix}
+        # Simple single-command inline wrapper such as ``bash -c 'exec /abs/hook.sh "$@"'``: check its target script.
+        if code and not _has_unquoted_shell_ops(code) and not SHELL_OP_RE.search(code):
+            target = script_of(code)
+            if target and "$" not in target and not target.startswith("~"):
+                state = script_state(target)
+                return {"script": target, "state": state}
+        return {"script": code or str(command).strip(), "state": "ok"}
+    script = script_of(command)
+    state = script_state(script)
+    if state == "variable":
+        fix = real_home(script, home)
+        if fix == script:
+            return {"script": script, "state": "ok"}
+        return {"script": script, "state": "variable", "fix": fix}
+    return {"script": script, "state": state}
+
+
 def nudge_hooks(path) -> tuple:
     """('ok' | 'missing' | 'unreadable', [{name, script, state}]): the PreInvocation command hooks that are on in ``path``
     (agy's hooks.json: {name: {"enabled", "PreInvocation": [{"type": "command", "command"}]}})."""
@@ -130,15 +234,13 @@ def nudge_hooks(path) -> tuple:
     if not isinstance(data, dict):
         return "unreadable", []
     hooks = []
+    home = Path(path).parents[2]  # <home>/.gemini/config/hooks.json
     for name, spec in data.items():
         if not isinstance(spec, dict) or spec.get("enabled") is False or not isinstance(spec.get(PRE_INVOCATION), list):
             continue
         for one in spec[PRE_INVOCATION]:
             if isinstance(one, dict) and one.get("type", "command") == "command" and str(one.get("command") or "").strip():
-                script = script_of(one["command"])
-                hooks.append({"name": str(name), "script": script, "state": script_state(script)})
-                if hooks[-1]["state"] == "variable":
-                    hooks[-1]["fix"] = real_home(script, Path(path).parents[2])  # <home>/.gemini/config/hooks.json
+                hooks.append({"name": str(name), **_inspect_hook(str(one["command"]), home)})
     return "ok", hooks
 
 
@@ -160,7 +262,8 @@ def agy_baseline(home) -> dict:
     elif not hooks:
         problems.append(f"{config / HOOKS} 没登记 PreInvocation 轻推钩子：agy 长时间不说话时没有东西提醒它")
     problems += [HOOK_WORDS[hook["state"]].format(**{"fix": "真实主目录下的绝对路径", **hook})
-                 for hook in hooks if hook["state"] in HOOK_WORDS]
+                 for hook in hooks if hook["state"] in HOOK_WORDS
+                 and not (hook["state"] == "variable" and hook.get("fix") == hook.get("script"))]
     row = {"config": str(config), "rule": rule, "hooks_file": hooks_file, "hooks": hooks, "problems": problems}
     if problems:
         row["advice"] = AGY_ADVICE

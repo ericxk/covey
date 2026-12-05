@@ -278,6 +278,69 @@ class StartTests(Case):
         self.assertEqual(self_upgrade.outcome({"code": 0, "by": "cli", "scope": "all", "tail": ["[网页] 更新好了"]}),
                          ("done", "服务与网页已通过命令行更新，刷新页面即可生效"))
 
+    def test_full_counts_and_structured_blockers_scrub_terminal_hints(self):
+        # 1. Explicit full counts (including 0) and structured blockers are preserved.
+        raw = {
+            **STATUS,
+            "count": 39,
+            "core_count": 25,
+            "ext_count": 14,
+            "web_count": 0,
+            "blocked": "当前版本分叉（见核心 docs/deploy.md「升级与回滚」）",
+            "blockers": [{"code": "rollback", "title": "当前版本存在分叉", "detail": "/abs/a/b 分叉",
+                          "action": "先处理本地改动（见 docs/deploy.md）"}],
+        }
+        cleaned = self_upgrade.clean_status(raw)
+        self.assertEqual((cleaned["count"], cleaned["core_count"], cleaned["ext_count"], cleaned["web_count"]),
+                         (39, 25, 14, 0))
+        self.assertNotIn("docs/deploy.md", cleaned["blocked"])
+        self.assertEqual(len(cleaned["blockers"]), 1)
+        self.assertNotIn("/abs/", cleaned["blockers"][0]["detail"])
+        self.assertNotIn("docs/deploy.md", cleaned["blockers"][0]["action"])
+
+        # 2. Untruncated >20 changes without explicit counts computes full counts before slicing to 20.
+        many = [{"repo": "covey" if i < 20 else "covey-internal", "sha": f"{i:08x}",
+                 "subject": "网页优化" if i < 3 else f"fix {i}", "at": 1795600000 - i} for i in range(25)]
+        computed = self_upgrade.clean_status({**STATUS, "count": 25, "changes": many})
+        self.assertEqual(len(computed["changes"]), self_upgrade.CHANGES)
+        self.assertEqual((computed["core_count"], computed["ext_count"], computed["web_count"]), (20, 5, 3))
+
+        # 3. Already truncated legacy status (< count) without counts does not fabricate misleading subcounts.
+        legacy = self_upgrade.clean_status({**STATUS, "count": 39, "changes": many[:20]})
+        self.assertNotIn("core_count", legacy)
+        self.assertNotIn("ext_count", legacy)
+
+        # 4. Legacy pre-check failure tail with "按上面" and docs/deploy.md is cleaned and decoded into last.blockers.
+        upgrader_file(self.home)
+        up = self.up(run=answered(STATUS))
+        up.check()
+        self_upgrade.write(up.run_path, {
+            "state": "failed", "code": 1, "finished_at": self.now,
+            "tail": [
+                'ok=False；error=pre-checks failed: [\'rollback\']；拦下：{"rollback": "17d5e0f1 is not ancestor"}',
+                "预检没过，什么都没换。按上面“拦下”的项处理（各项含义见核心 docs/deploy.md「升级与回滚」）",
+            ],
+        })
+        last = up.view()["last"]
+        self.assertNotIn("按上面", last["message"])
+        self.assertNotIn("docs/deploy.md", last["message"])
+        self.assertIn("当前运行版本与目标版本存在分叉或回退", last["message"])
+        self.assertEqual(last["blockers"][0]["code"], "rollback")
+        self.assertEqual(last["blockers"][0]["detail"], "17d5e0f1 is not ancestor")
+
+        # 5. New structured [拦下] lines in tail are parsed cleanly into last.blockers.
+        self_upgrade.write(up.run_path, {
+            "state": "failed", "code": 1, "finished_at": self.now,
+            "tail": [
+                "[拦下] 扩展自检未通过；covey_mine 导入失败；建议：先停用异常扩展再重试",
+                "预检没过，什么都没换：扩展自检未通过",
+            ],
+        })
+        last2 = up.view()["last"]
+        self.assertEqual(last2["blockers"][0]["title"], "扩展自检未通过")
+        self.assertEqual(last2["blockers"][0]["detail"], "covey_mine 导入失败")
+        self.assertEqual(last2["blockers"][0]["action"], "先停用异常扩展再重试")
+
     def test_cli_upgrade_record_refreshes_last_and_skips_active_page_wrapper(self):
         from covey.core import upgrader
 

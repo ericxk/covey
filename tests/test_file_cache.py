@@ -353,6 +353,13 @@ class DropTest(CacheCase):
             after_append = file_cache.read_text(history)
         self.assertEqual(len(after_append.splitlines()), 3)
 
+    def test_peek_mode_skips_redundant_stat_on_uncached_reads_and_listings(self):
+        file_cache.enable()
+        with mock.patch.object(file_cache, "_stamp_of", side_effect=AssertionError("redundant stat in peek mode")):
+            with file_cache.reading(keep=False):
+                self.assertEqual(read_object(self.folder / "a.json")["n"], 1)
+                self.assertEqual(file_cache.names(self.folder, dots=False), ["a.json"])
+
 
 if __name__ == "__main__":
     unittest.main()
