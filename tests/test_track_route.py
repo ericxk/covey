@@ -185,9 +185,28 @@ class RuleSixTest(unittest.TestCase):
 
 
 class RuleSevenTest(unittest.TestCase):
-    def test_a_bare_message_joins_the_newest_track(self):
-        decision = say("https://example.com/a", job(1, started=400), job(2, started=60), job(3, started=200), bare=True)
+    def test_a_bare_message_joins_only_a_recent_non_paused_track(self):
+        decision = say("https://example.com/a", job(1, started=400, owner=200),
+                       job(2, started=60, owner=track_route.BARE_MERGE_SECONDS),
+                       job(3, started=200, owner=200), bare=True)
         self.assertEqual((decision.action, decision.target, decision.why, decision.job_id), (MERGE, 2, "7", "j2"))
+        stale = say("", job(1, started=400, owner=200),
+                    job(2, started=120, owner=track_route.BARE_MERGE_SECONDS + 1), bare=True)
+        self.assertEqual((stale.action, stale.target, stale.why), (NEW, None, "7"))
+
+    def test_merge_forward_uses_tighter_window_than_ordinary_bare_attachments(self):
+        # Within FORWARD_MERGE_SECONDS: both ordinary bare attachment and merge_forward merge.
+        recent = job(1, started=60, owner=track_route.FORWARD_MERGE_SECONDS)
+        self.assertEqual(say("", recent, bare=True, forward=True).action, MERGE)
+        self.assertEqual(say("", recent, bare=True, forward=False).action, MERGE)
+        # Between FORWARD_MERGE_SECONDS and BARE_MERGE_SECONDS: ordinary image/link still merges, merge_forward opens NEW.
+        mid = job(1, started=90, owner=track_route.FORWARD_MERGE_SECONDS + 15)
+        self.assertLessEqual(track_route.FORWARD_MERGE_SECONDS + 15, track_route.BARE_MERGE_SECONDS)
+        self.assertEqual(say("", mid, bare=True, forward=False).action, MERGE)
+        self.assertEqual(say("", mid, bare=True, forward=True), Decision(NEW, None, "7"))
+        # Unknown last_owner_at or clock skew never merges.
+        self.assertEqual(say("", LiveJob(1, "j1", "running", "x", NOW - 10, 0), bare=True), Decision(NEW, None, "7"))
+        self.assertEqual(say("", LiveJob(1, "j1", "running", "x", NOW - 10, NOW + 5), bare=True), Decision(NEW, None, "7"))
 
     def test_a_bare_message_does_not_merge_into_a_paused_track(self):
         decision = say("", job(1, "paused", started=20, owner=5), bare=True)
@@ -196,7 +215,8 @@ class RuleSevenTest(unittest.TestCase):
         self.assertEqual((mixed.action, mixed.target, mixed.why), (NEW, None, "7"))
 
     def test_a_tie_in_start_time_takes_the_larger_track(self):
-        self.assertEqual(say("", job(1, started=100), job(3, started=100), job(2, started=100), bare=True).target, 3)
+        self.assertEqual(say("", job(1, started=100, owner=10), job(3, started=100, owner=10),
+                             job(2, started=100, owner=10), bare=True).target, 3)
 
     def test_bare_with_a_quote_follows_the_quote(self):
         self.assertEqual(say("", job(1), job(2), quote=Quote(track_route.Q_ENDED), bare=True).action, NEW)
@@ -263,9 +283,9 @@ class PropertyTest(unittest.TestCase):
                  (job(1, "paused"), job(2, "paused")), (job(4, "starting", started=0, owner=0),)]
         quotes = [Quote(kind, track, job_id, text) for kind in sorted(track_route.QUOTE_KINDS) + ["bogus"]
                   for track, job_id, text in ((None, "", ""), (1, "j1", "原文"), (9, "j9", ""))]
-        for text, live, quote, bare, judge, enabled in itertools.product(
-                texts, lives, quotes, (False, True), (False, True), (False, True)):
-            decision = route(Message(text, live, quote, enabled, NOW, bare, judge))
+        for text, live, quote, bare, forward, judge, enabled in itertools.product(
+                texts, lives, quotes, (False, True), (False, True), (False, True), (False, True)):
+            decision = route(Message(text, live, quote, enabled, NOW, bare, judge, forward))
             self.assertIn(decision.action, {LEGACY, STOP, MERGE, NEW, ASK_JUDGE})
             self.assertEqual(decision.action == LEGACY, not enabled or not live, (text, live, quote, enabled))
             if decision.action in (MERGE, STOP):

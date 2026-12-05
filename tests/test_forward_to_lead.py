@@ -25,6 +25,8 @@ class FakeJob:
         self.cancelled_before_start = False
         self.cancel_event = threading.Event()
         self.answer_finalized = False
+        self.execution_started = False
+        self.execution_lock = threading.Lock()
         self.start_held_until = time.time() + hold
 
 
@@ -214,6 +216,76 @@ class ForwardToLeadFlowTests(unittest.TestCase):
             butler.finish_pending_bare(ctx, chat, entry)
             self.assertTrue(late_job.cancelled_before_start)
             self.assertEqual(late_job.start_held_until, 0)
+
+    def test_started_bare_job_cannot_be_claimed_or_extended(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp)
+            chat = "oc_owner"
+            _make_project(state, chat, "projstart1", "推理加速", "a" * 32)
+            butler, _slash, jobs, _messenger, ctx = self._build_env(state)
+
+            mf_event = {"message_id": "om_mf_started", "chat_id": chat, "message_type": "merge_forward", "content": "{}"}
+            entry = butler.begin_pending_bare(chat, mf_event, "om_mf_started", "b" * 32)
+            held_job = FakeJob("om_mf_started", hold=30.0)
+            jobs.add("b" * 32, chat, held_job)
+            with mock.patch.object(butler_contract, "FORWARD_PICK_WAIT_SECONDS", 60):
+                butler.finish_pending_bare(ctx, chat, entry)
+
+            held_job.execution_started = True
+            self.assertFalse(butler.is_pending_bare_held(chat, "om_mf_started"))
+            self.assertFalse(butler.extend_pending_bare(chat, "om_mf_started", 45.0))
+            self.assertIsNone(butler.claim_pending_bare(chat, message_id="om_mf_started"))
+            self.assertFalse(held_job.cancelled_before_start)
+            self.assertFalse(held_job.cancel_event.is_set())
+
+    def test_claim_pending_bare_rechecks_execution_started_under_execution_lock(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp)
+            chat = "oc_owner"
+            _make_project(state, chat, "projrace1", "推理加速", "a" * 32)
+            butler, _slash, jobs, _messenger, ctx = self._build_env(state)
+
+            mf_event = {"message_id": "om_mf_lock", "chat_id": chat, "message_type": "merge_forward", "content": "{}"}
+            entry = butler.begin_pending_bare(chat, mf_event, "om_mf_lock", "b" * 32)
+            held_job = FakeJob("om_mf_lock", hold=30.0)
+            jobs.add("b" * 32, chat, held_job)
+            with mock.patch.object(butler_contract, "FORWARD_PICK_WAIT_SECONDS", 60):
+                butler.finish_pending_bare(ctx, chat, entry)
+
+            # Worker acquires execution_lock first and marks execution_started before claim enters execution_lock.
+            held_job.execution_lock.acquire()
+            result = []
+
+            def claimer() -> None:
+                result.append(butler.claim_pending_bare(chat, message_id="om_mf_lock"))
+
+            thread = threading.Thread(target=claimer)
+            thread.start()
+            time.sleep(0.05)
+            held_job.execution_started = True
+            held_job.execution_lock.release()
+            thread.join(timeout=5.0)
+            self.assertFalse(thread.is_alive())
+            self.assertEqual(result, [None])
+            self.assertFalse(held_job.cancelled_before_start)
+            self.assertFalse(held_job.cancel_event.is_set())
+
+    def test_finish_pending_bare_does_not_cancel_already_started_job(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp)
+            chat = "oc_owner"
+            _make_project(state, chat, "projfin1", "推理加速", "a" * 32)
+            butler, _slash, jobs, _messenger, ctx = self._build_env(state)
+
+            mf_event = {"message_id": "om_mf_fin", "chat_id": chat, "message_type": "merge_forward", "content": "{}"}
+            entry = butler.begin_pending_bare(chat, mf_event, "om_mf_fin", "b" * 32)
+            self.assertIsNotNone(butler.claim_pending_bare(chat, message_id="om_mf_fin"))
+            started_job = FakeJob("om_mf_fin", hold=30.0)
+            started_job.execution_started = True
+            jobs.add("b" * 32, chat, started_job)
+            butler.finish_pending_bare(ctx, chat, entry)
+            self.assertFalse(started_job.cancelled_before_start)
+            self.assertFalse(started_job.cancel_event.is_set())
 
     def test_pure_merge_forward_posts_routing_card_after_wait_and_handles_pick_or_butler(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

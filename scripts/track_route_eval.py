@@ -67,7 +67,7 @@ def message_of(case: dict, *, judge: bool = True) -> Message:
     live = tuple(LiveJob(i, f"j{i}", phase, request, NOW - started, NOW - owner)
                  for i, (phase, request, started, owner) in enumerate(case["live"], 1))
     return Message(case["text"], live, quote_of(case.get("quote")), case.get("enabled", True), NOW,
-                   bool(case.get("bare")), judge)
+                   bool(case.get("bare")), judge, bool(case.get("forward")))
 
 
 def outcome(case: dict, decision, judge: str, ask) -> str:

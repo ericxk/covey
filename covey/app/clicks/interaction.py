@@ -19,6 +19,7 @@ from covey.core.trace import CONTEXT_FIELDS, task_trace
 from covey.core.turn_words import retry_hint
 from covey.core.jobs import job_key, quick_held, upsert_job_record
 from covey.core.locks import card_lock
+from covey.core.message_ref import is_feishu_message_id
 from covey.cards.question_cards import (ASK_KIND, DRAFT, FORM_FIELDS, PICK, RESTORE_KIND, SET_ASIDE_KIND, SET_ASIDE_SETTLED, SKIP_ALL_KIND, folded,
                                         folded_refusal, question_feedback_card)
 from covey.app.card_lanes import after_ack
@@ -410,6 +411,33 @@ class Interaction:
             self.questions.hold_note(ctx, chat, content, mid, waiting, attachments=attachments, by=note_by(source),
                                      **({"top": top} if top else {}))
             return True
+        top_level = butler_contract.traits(ctx.topic_id, chat).top_level
+        if top_level and (undelivered or withheld):
+            # Top-level private chat and lead topics accept new requests and synthetic handovers even when an older
+            # turn's result or question card failed to deliver; only a reply explicitly quoting that card or one of
+            # its turn's Feishu messages is blocked.
+            matched_undelivered = [
+                job for job in undelivered
+                if quoted and quoted in {
+                    str(job.get(field) or "")
+                    for field in ("card_message_id", "message_id", "reply_to_message_id")
+                    if is_feishu_message_id(job.get(field))
+                }
+            ]
+            matched_withheld = [row for row in withheld if quoted and quoted in card_messages(ctx.state_dir, row)]
+            if not matched_undelivered and not matched_withheld:
+                parts = []
+                if undelivered:
+                    jobs = [str(job.get("job_id") or "?") for job in undelivered]
+                    parts.append("jobs=" + ",".join(jobs[:5]) + (f"(+{len(jobs) - 5})" if len(jobs) > 5 else ""))
+                if withheld:
+                    tokens = [str(row.get("token") or "")[:10] for row in withheld]
+                    parts.append("tokens=" + ",".join(tokens[:5]) + (f"(+{len(tokens) - 5})" if len(tokens) > 5 else ""))
+                self.runtime.log(
+                    f"top_level skipped undelivered/withheld topic={ctx.topic_id[-8:]} mid={str(mid)[-10:]} "
+                    f"note_only={note_only} {' '.join(parts)}"
+                )
+            undelivered, withheld = matched_undelivered, matched_withheld
         if undelivered or withheld:
             text = ("这一轮有一道问题要你答，但问题卡没发出来，刚又试了一次也没成功；本条没有续接或排队。可以先停止这个任务，再在这里接着说。"
                     if not undelivered and triage_flow.ENV is not None and any(triage_flow.unshown(row) for _, row in rows)
@@ -426,11 +454,11 @@ class Interaction:
         pending = self.questions.pending_questions(ctx, chat)
         timing.mark("cmd_pending")
         blocking = pending
-        if pending and not note_only and butler_contract.traits(ctx.topic_id, chat).top_level:
+        if pending and top_level:
             # The butler's family answers at the chat's top level, where every new request of the owner's is written too: a
             # message answers a question there only when it quotes that question's card (its own or its copy, C2's third
-            # condition; the 1eb6728490 swallow took a new request for an answer). Any other is a turn of its own; the
-            # questions wait on.
+            # condition; the 1eb6728490 swallow took a new request for an answer). Synthetic handovers without a matching
+            # quote also pass through rather than being held on an unrelated top-level question.
             blocking = [record for record in pending if quoted and quoted in card_messages(ctx.state_dir, record)]
             if not blocking:
                 return False

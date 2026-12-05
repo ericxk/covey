@@ -350,6 +350,20 @@ class TopicWordsTest(QuestionFixture, unittest.TestCase):
         [note] = self.notes()
         self.assertNotIn("by", note)  # His own words.
 
+    def test_ordinary_topic_still_refuses_when_withheld_or_undelivered(self):
+        self.path.write_text(json.dumps({**self.record, "display_pending": True}))
+        with mock.patch.object(self.app.interaction.messenger, "reply") as reply:
+            self.assertTrue(self.app.interaction.interactive_command(self.ctx_topic, "继续", "oc_chat", "om_sub_1", by=OWNER))
+            self.assertEqual(reply.call_count, 1)
+
+        self.path.unlink()
+        upsert_job_record(self.ctx_topic.state_dir, "om_sub_old", job_id=19, topic_id=self.ctx_topic.topic_id,
+                          chat_id="oc_chat", status="waiting_user", message_id="om_sub_old",
+                          checkpoint_question_deferred=True, question_delivery_ok=False)
+        with mock.patch.object(self.app.interaction.messenger, "reply") as reply:
+            self.assertTrue(self.app.interaction.interactive_command(self.ctx_topic, "继续", "oc_chat", "om_sub_2", by=OWNER))
+            self.assertEqual(reply.call_count, 1)
+
 
 class SourcesMatrixTest(QuestionFixture, unittest.TestCase):
     """§5.2 W1-B 必过 3: four sources (the owner, the butler, a lead, a group member) × a question waiting or none."""
@@ -474,6 +488,78 @@ class TopLevelAnswerTest(QuestionFixture, unittest.TestCase):
             self.assertFalse(self.app.interaction.interactive_command(self.ctx_topic, "全部", "oc_chat", "om_x", by=OWNER,
                                                                       quoted="om_somewhere_else"))
         submit.assert_not_called()
+
+    def test_top_level_skips_unquoted_withheld_and_undelivered_with_anchors_and_log(self):
+        self.path.write_text(json.dumps({**self.record, "question_message_id": "om_qcard", "mirror_message_id": "om_qtop",
+                                         "display_pending": True, "at_top": True}))
+        logs = []
+        self.app.runtime.log = logs.append
+        with mock.patch.object(self.app.interaction.messenger, "reply") as reply:
+            self.assertFalse(self.app.interaction.interactive_command(
+                self.ctx_topic, "[合并转发 3 条]", "oc_chat", "om_mf_unquoted", by=OWNER))
+            reply.assert_not_called()
+            self.assertTrue(any("top_level skipped undelivered/withheld" in line and self.token[:10] in line for line in logs))
+            self.assertTrue(self.app.interaction.interactive_command(
+                self.ctx_topic, "选 A", "oc_chat", "om_mf_quoted_q", by=OWNER, quoted="om_qcard"))
+            self.assertEqual(reply.call_count, 1)
+
+        # Quiet butler turn (< 90s) has no card_message_id: quoting its message_id or reply_to_message_id still blocks,
+        # while unquoted requests pass through and log the skipped job.
+        self.path.unlink()
+        logs.clear()
+        upsert_job_record(self.ctx_topic.state_dir, "om_quiet_ask", job_id=9, topic_id=self.ctx_topic.topic_id,
+                          chat_id="oc_chat", status="waiting_user", message_id="om_quiet_ask",
+                          reply_to_message_id="om_quiet_reply", card_message_id="",
+                          checkpoint_question_deferred=True, question_delivery_ok=False)
+        with mock.patch.object(self.app.interaction.messenger, "reply") as reply:
+            self.assertFalse(self.app.interaction.interactive_command(
+                self.ctx_topic, "新任务", "oc_chat", "om_new_req", by=OWNER))
+            reply.assert_not_called()
+            self.assertTrue(any("top_level skipped undelivered/withheld" in line and "jobs=" in line for line in logs))
+            for anchor in ("om_quiet_ask", "om_quiet_reply"):
+                with self.subTest(anchor=anchor):
+                    self.assertTrue(self.app.interaction.interactive_command(
+                        self.ctx_topic, "选 A", "oc_chat", f"om_q_{anchor}", by=OWNER, quoted=anchor))
+            self.assertEqual(reply.call_count, 2)
+
+        # Synthetic message_id (e.g. lead-proj-1) is never treated as a valid Feishu quote anchor, while card_message_id is.
+        upsert_job_record(self.ctx_topic.state_dir, "lead-proj-1", job_id=10, topic_id=self.ctx_topic.topic_id,
+                          chat_id="oc_chat", status="waiting_user", message_id="lead-proj-1",
+                          card_message_id="om_task_card", checkpoint_question_deferred=True,
+                          question_delivery_ok=False)
+        with mock.patch.object(self.app.interaction.messenger, "reply") as reply:
+            self.assertFalse(self.app.interaction.interactive_command(
+                self.ctx_topic, "新任务", "oc_chat", "om_syn_quote", by=OWNER, quoted="lead-proj-1"))
+            reply.assert_not_called()
+            self.assertTrue(self.app.interaction.interactive_command(
+                self.ctx_topic, "选 A", "oc_chat", "om_q_task_card", by=OWNER, quoted="om_task_card"))
+            self.assertEqual(reply.call_count, 1)
+
+    def test_top_level_note_only_is_not_blocked_by_stuck_or_unrelated_questions(self):
+        # Synthetic handover / note_only call to top-level butler or lead must pass through stuck display_pending cards
+        # and unrelated open questions rather than being refused or trapped as a held note.
+        update_question(self.path, lambda row: {**row, "question_message_id": "om_qcard",
+                                                "display_pending": True, "at_top": True})
+        with mock.patch.object(self.app.interaction.messenger, "reply") as reply:
+            self.assertFalse(self.app.interaction.interactive_command(
+                self.ctx_topic, "↪ T12 转给管家", "oc_chat", "main-handover-1", note_only=True,
+                source=turn_source.stamp("relay")))
+            reply.assert_not_called()
+
+        update_question(self.path, lambda row: {**row, "display_pending": False})
+        with mock.patch.object(self.app.questions, "hold_note") as hold, \
+                mock.patch.object(self.app.questions, "submit_answer") as submit:
+            self.assertFalse(self.app.interaction.interactive_command(
+                self.ctx_topic, "↪ T12 转给管家", "oc_chat", "main-handover-2", note_only=True,
+                source=turn_source.stamp("relay")))
+            hold.assert_not_called()
+            submit.assert_not_called()
+            # Explicitly quoting the open top-level question card with note_only=True still holds as a note, never answers.
+            self.assertTrue(self.app.interaction.interactive_command(
+                self.ctx_topic, "补充一句", "oc_chat", "main-handover-3", note_only=True,
+                source=turn_source.stamp("relay"), quoted="om_qcard"))
+            hold.assert_called_once()
+            submit.assert_not_called()
 
 
 class TracksTest(unittest.TestCase):

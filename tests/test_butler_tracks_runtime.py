@@ -351,6 +351,27 @@ class RouteTest(TracksCase):
         self.assertIsNotNone(queued)
         self.assertEqual(queued.start_held_until, 0)
 
+    def test_stale_running_task_is_not_hijacked_by_merge_forward_or_late_image(self):
+        from covey.core import track_route
+
+        self.send("om_1", LONG)
+        first = self.run_job("om_1")
+        # 45 s old: past FORWARD_MERGE_SECONDS (30 s), still within BARE_MERGE_SECONDS (60 s).
+        first.timings["received"] = time.time() - (track_route.FORWARD_MERGE_SECONDS + 15)
+        self.send("om_mf", "{}", message_type="merge_forward")
+        self.assertEqual(self.slot_of("om_mf"), 1)
+        self.assertEqual(first.backend_control.sent, [])
+
+        # Reset: an ordinary image at 45 s still merges, while at 90 s (> BARE_MERGE_SECONDS) it opens a new track.
+        self.app.runtime.jobs.unregister(self.job_of("om_mf"))
+        self.send("om_img_recent", "{}", message_type="image")
+        self.assertEqual([mid for _, mid in first.backend_control.sent], ["om_img_recent"])
+
+        first.timings["received"] = time.time() - (track_route.BARE_MERGE_SECONDS + 30)
+        self.app.butler.tracks.last_owner.pop(first.job_id, None)
+        self.send("om_img_late", "{}", message_type="image")
+        self.assertEqual(self.slot_of("om_img_late"), 1)
+
     def test_the_router_runs_the_judge_only_when_it_cannot_tell(self):
         self.send("om_1", LONG)
         self.run_job("om_1")

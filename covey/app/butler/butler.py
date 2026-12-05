@@ -28,6 +28,7 @@ since: everything on a new session, after a compaction (before the turn or idle,
 """
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import functools
 import re
@@ -166,13 +167,17 @@ class Butler:
             entry["job"] = job
             if entry["claimed"]:
                 if job is not None:
-                    job.cancelled_before_start = True
-                    job.cancel_event.set()
-                    job.start_held_until = 0
+                    lock = getattr(job, "execution_lock", None)
+                    with lock if lock is not None else contextlib.nullcontext():
+                        if not getattr(job, "execution_started", False):
+                            job.cancelled_before_start = True
+                            job.cancel_event.set()
+                            job.start_held_until = 0
                 if self._pending_bare.get(chat) is entry:
                     self._pending_bare.pop(chat, None)
                 return
-            if job is None or not ((getattr(job, "start_held_until", 0) or 0) > time.time()):
+            if (job is None or getattr(job, "execution_started", False)
+                    or not ((getattr(job, "start_held_until", 0) or 0) > time.time())):
                 if self._pending_bare.get(chat) is entry:
                     self._pending_bare.pop(chat, None)
                 return
@@ -187,7 +192,8 @@ class Butler:
         job = entry.get("job")
         if job is None:
             return now - float(entry.get("at") or 0) <= contract.HOLD_SECONDS
-        if getattr(job, "cancelled_before_start", False) or job.cancel_event.is_set() or getattr(job, "answer_finalized", False):
+        if (getattr(job, "cancelled_before_start", False) or job.cancel_event.is_set()
+                or getattr(job, "answer_finalized", False) or getattr(job, "execution_started", False)):
             return False
         return (getattr(job, "start_held_until", 0) or 0) > now
 
@@ -210,7 +216,11 @@ class Butler:
             job = entry.get("job")
             if job is None:
                 return False
-            job.start_held_until = max(float(getattr(job, "start_held_until", 0) or 0), now + extra_seconds)
+            lock = getattr(job, "execution_lock", None)
+            with lock if lock is not None else contextlib.nullcontext():
+                if not self._is_entry_held(entry, now):
+                    return False
+                job.start_held_until = max(float(getattr(job, "start_held_until", 0) or 0), now + extra_seconds)
             if pick_card_mid:
                 entry["pick_card_mid"] = pick_card_mid
             if on_settled is not None:
@@ -234,12 +244,17 @@ class Butler:
             if not self._is_entry_held(entry, now):
                 self._pending_bare.pop(chat, None)
                 return None
-            entry["claimed"] = True
             job = entry.get("job")
             if job is not None:
-                job.cancelled_before_start = True
-                job.cancel_event.set()
-                job.start_held_until = 0
+                lock = getattr(job, "execution_lock", None)
+                with lock if lock is not None else contextlib.nullcontext():
+                    if not self._is_entry_held(entry, now):
+                        self._pending_bare.pop(chat, None)
+                        return None
+                    job.cancelled_before_start = True
+                    job.cancel_event.set()
+                    job.start_held_until = 0
+            entry["claimed"] = True
             self._pending_bare.pop(chat, None)
             self.tracks.bare.pop(chat, None)
             return dict(entry)

@@ -14,8 +14,8 @@ order, and answers a ``Decision(action, target, why)``; the first rule that matc
 5. it quotes something that ended (an answer, a relay, the owner's own old message): ``new``, a follow-up on its own track;
 6. no quote, exactly one track waits for an answer, and the text is short with no question mark or is an option
    (OPTION_WORDS): ``merge`` into it as the answer;
-7. no quote, only attachments or a link (``bare``): ``merge`` into the newest track unless it waits for an answer
-   (``paused``), in which case ``new``;
+7. no quote, only attachments, a forward or a link (``bare``): ``merge`` into the newest non-paused track only when
+   the owner spoke to it within BARE_MERGE_SECONDS (or FORWARD_MERGE_SECONDS for a merged forward), else ``new``;
 8. no quote, the newest track's last owner message is less than CORRECTION_SECONDS old and the text starts with a
    CORRECTION_PREFIXES word: ``merge`` into the newest track;
 9. the rest: ``ask_judge`` (app/butler/track_judge.py asks a small model); with ``judge`` false (switch off, no model) it is ``new``.
@@ -74,6 +74,12 @@ OPTION_PATTERNS = (
 )
 QUESTION_MARKS = ("?", "？")
 
+# Rule 7: a bare message (only attachments, forward or link) merges into the newest non-paused track only if the owner
+# spoke to it recently, preventing an older running task from hijacking a fresh attachment or forward. Merged forwards
+# use a tighter window than ordinary images/files/links because they more often start a separate topic.
+BARE_MERGE_SECONDS = 60
+FORWARD_MERGE_SECONDS = 30
+
 # Rule 8: a correction of what the owner just said, started within CORRECTION_SECONDS of it.
 CORRECTION_SECONDS = 180
 CORRECTION_PREFIXES = ("不对", "不是", "错了", "我是说", "我的意思是", "补充", "另外", "改成", "换成", "等一下", "对，", "对,",
@@ -123,6 +129,7 @@ class Message:
     now: float = 0
     bare: bool = False
     judge: bool = True
+    forward: bool = False  # True when a bare message is a merged forward (tighter Rule 7 window).
 
 
 @dataclasses.dataclass(frozen=True)
@@ -195,9 +202,11 @@ def route(message: Message) -> Decision:
         return Decision(MERGE, paused[0].track, "6", paused[0].job_id, answers=True)
     latest = newest(joinable)
     if message.bare:
-        if latest.phase == PAUSED:
-            return Decision(NEW, None, "7")
-        return Decision(MERGE, latest.track, "7", latest.job_id)
+        window = FORWARD_MERGE_SECONDS if message.forward else BARE_MERGE_SECONDS
+        if (latest.phase != PAUSED and latest.last_owner_at
+                and 0 <= message.now - latest.last_owner_at <= window):
+            return Decision(MERGE, latest.track, "7", latest.job_id)
+        return Decision(NEW, None, "7")
     if (latest.last_owner_at and 0 <= message.now - latest.last_owner_at < CORRECTION_SECONDS
             and text.startswith(CORRECTION_PREFIXES)):
         return Decision(MERGE, latest.track, "8", latest.job_id)

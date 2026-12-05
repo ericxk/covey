@@ -1559,6 +1559,9 @@ class RecordToolsTest(ToolsCase):
         self.assertIn("project_memory_revise", rules)
         self.assertIn("不再追加“作废”条", rules)
         self.assertIn("瞬时现状", rules)
+        self.assertIn("复用还没存成文件的现场", rules)
+        self.assertIn("不要给正在跑的话题硬塞新活加急，默认排到下一轮，不打断", rules)
+        self.assertFalse(hasattr(project_lead, "release_receipt"))
 
     def test_the_style_changes_by_the_items_given_and_leaves_one_line_in_the_memory(self):
         shown = self.tool("project_style")

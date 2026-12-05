@@ -949,6 +949,20 @@ class AwaitedWithoutFeishuMessageTest(AwaitedCase):
         self.assertIsNotNone(stopped_no_card)
         self.assertEqual((CHAT, ""), (stopped_no_card["chat_id"], stopped_no_card["reply_to"]))
 
+    def test_paused_project_wake_up_relays_only_for_guard_reasons(self):
+        from covey.core import projects
+        self.lead_said(projects.wake_id(self.PID, 4))
+        for reason in projects.GUARD_REASONS:
+            with self.subTest(guard_reason=reason):
+                projects.update(self.state, self.PID, lambda r: r.update(state=projects.PAUSED, state_reason=reason))
+                target = relay_targets.awaited_target(self.state, self.job())
+                self.assertIsNotNone(target)
+                self.assertEqual("om_project_card", target["reply_to"])
+        for reason in (projects.OWNER_STOP, projects.IDLE, "unknown", ""):
+            with self.subTest(excluded_reason=reason):
+                projects.update(self.state, self.PID, lambda r: r.update(state=projects.PAUSED, state_reason=reason))
+                self.assertIsNone(relay_targets.awaited_target(self.state, self.job()))
+
 
 OWNER_WORDS = "刚发的这个仓库能不能帮上产线？仓库评估的负责人来看吧"
 HANDED_WORDS = "管家整理的说明：评估仓库对产线的用处"
@@ -1119,6 +1133,116 @@ class HandedLeadTest(HandedLeadCase):
         projects.update(self.state, self.PID, lambda record: record.update(style={"report": "each_thread"}, notes=[note]))
         self.assertTrue(project_loop.told_already(self.state, self.PID, wake))
         self.assertFalse(project_loop.reported(self.state, self.lead_topic, wake))
+
+    def test_retry_hops_aligned_with_chain_retries(self):
+        from covey.core import failure
+
+        self.assertEqual(relay_targets.RETRY_HOPS, failure.CHAIN_RETRIES + 2)
+        self.opened("r_deep", plan={"start": True}, topic_id=TOPIC, job_key=job_key(OWNER, 5))
+        prev_key = job_key("main-r_deep", 1)
+        upsert_job_record(self.state, prev_key, job_id=1, message_id="main-r_deep", chat_id=CHAT, topic_id=TOPIC,
+                          status="failed", auto_retry_state="queued")
+        for step in range(2, failure.CHAIN_RETRIES + 2):
+            mid = f"auto-retry-1-{step}"
+            cur_key = job_key(mid, step)
+            upsert_job_record(self.state, cur_key, job_id=step, message_id=mid, chat_id=CHAT, topic_id=TOPIC,
+                              status="failed" if step < failure.CHAIN_RETRIES + 1 else "done",
+                              auto_retry_state="queued" if step < failure.CHAIN_RETRIES + 1 else "",
+                              retry_of=prev_key)
+            prev_key = cur_key
+        final_mid = f"auto-retry-1-{failure.CHAIN_RETRIES + 1}"
+        self.assertEqual("main-r_deep", relay_targets.origin_message(self.state, self.job(final_mid, failure.CHAIN_RETRIES + 1)))
+
+    def test_relay_quote_top_message_and_answer_continuation_fallbacks(self):
+        from covey.core import projects, turn_source
+
+        # top_message fallback (real Feishu id only).
+        top_key = job_key("talk-top1", 20)
+        upsert_job_record(self.state, top_key, job_id=20, message_id="talk-top1", chat_id=CHAT, topic_id=self.lead_topic,
+                          status="done", top_message="om_top_anchor")
+        self.assertEqual("om_top_anchor", relay_targets.relay_quote(self.state, top_key))
+        bad_top = job_key("talk-top2", 21)
+        upsert_job_record(self.state, bad_top, job_id=21, message_id="talk-top2", chat_id=CHAT, topic_id=self.lead_topic,
+                          status="done", top_message="web-not-feishu")
+        self.assertEqual("", relay_targets.relay_quote(self.state, bad_top))
+
+        # Owner answer continuation walks back through _handed_up to asking turn's card.
+        write_json(self.state / "questions" / "qwalk.json", {
+            "token": "qwalk", "job_key": job_key(OWNER, 5), "status": "answered",
+            "question_message_id": "om_qwalk_card",
+        })
+        ans_key = job_key("answer-qwalk", 22)
+        upsert_job_record(self.state, ans_key, job_id=22, message_id="answer-qwalk", chat_id=CHAT, topic_id=self.lead_topic,
+                          status="done", turn_source=turn_source.stamp(turn_source.ANSWER, origin={"question": "qwalk"}))
+        self.assertEqual("om_butler_card", relay_targets.relay_quote(self.state, ans_key))
+
+        # Stops before a quiet wake-up and falls back to the question card (mirror first, then question_message_id).
+        wake_mid = projects.wake_id(self.PID, 9)
+        wake_key = job_key(wake_mid, 23)
+        upsert_job_record(self.state, wake_key, job_id=23, message_id=wake_mid, chat_id=CHAT, topic_id=self.lead_topic,
+                          status="waiting_user", turn_source=turn_source.stamp(turn_source.WAKE))
+        write_json(self.state / "questions" / "qwake.json", {
+            "token": "qwake", "job_key": wake_key, "status": "answered",
+            "question_message_id": "om_qwake_card", "mirror_message_id": "om_qwake_mirror",
+        })
+        wake_ans = job_key("answer-qwake", 24)
+        upsert_job_record(self.state, wake_ans, job_id=24, message_id="answer-qwake", chat_id=CHAT, topic_id=self.lead_topic,
+                          status="done", turn_source=turn_source.stamp(turn_source.ANSWER, origin={"question": "qwake"}))
+        self.assertEqual("om_qwake_mirror", relay_targets.relay_quote(self.state, wake_ans))
+        self.assertEqual(24, relay_targets._asker(self.state, wake_ans)["job_id"])
+
+        # Path traversal tokens are rejected and cyclic answer chains terminate cleanly.
+        (self.state / "escape.json").write_text('{"job_key": "om_escape", "question_message_id": "om_evil"}', encoding="utf-8")
+        for bad_mid in ("answer-../escape", "answer-.hidden", "answer-sub/q", "answer-sub\\q"):
+            self.assertEqual({}, relay_targets._question_by_answer_id(self.state, bad_mid))
+
+        cyc1, cyc2 = job_key("answer-qcyc1", 25), job_key("answer-qcyc2", 26)
+        write_json(self.state / "questions" / "qcyc1.json", {"token": "qcyc1", "job_key": cyc2, "status": "answered"})
+        write_json(self.state / "questions" / "qcyc2.json", {"token": "qcyc2", "job_key": cyc1, "status": "answered"})
+        upsert_job_record(self.state, cyc1, job_id=25, message_id="answer-qcyc1", chat_id=CHAT, topic_id=self.lead_topic,
+                          status="done", turn_source=turn_source.stamp(turn_source.ANSWER, origin={"question": "qcyc1"}))
+        upsert_job_record(self.state, cyc2, job_id=26, message_id="answer-qcyc2", chat_id=CHAT, topic_id=self.lead_topic,
+                          status="done", turn_source=turn_source.stamp(turn_source.ANSWER, origin={"question": "qcyc2"}))
+        self.assertEqual("", relay_targets.relay_quote(self.state, cyc1))
+
+    def test_member_answer_continuation_relays_owner_answer_with_lead_quote_but_blocks_lead_proxy_answer(self):
+        from covey.core import triage, turn_source
+
+        lead = self.handed_lead_turn()
+        self.member_turn(lead, "t_ask")
+        asking_key = job_key("main-t_ask", 9)
+        upsert_job_record(self.state, asking_key, job_id=9, message_id="main-t_ask", chat_id=CHAT, topic_id=TOPIC,
+                          status="waiting_user")
+
+        # Owner self-answered continuation walks back via _answer_opened and preserves lead's quote anchor.
+        write_json(self.state / "questions" / "qmem_owner.json", {
+            "token": "qmem_owner", "job_key": asking_key, "status": "answered", "answer_event": "ev-owner",
+        })
+        owner_ans = job_key("answer-qmem_owner", 30)
+        upsert_job_record(self.state, owner_ans, job_id=30, message_id="answer-qmem_owner", chat_id=CHAT, topic_id=TOPIC,
+                          status="done", turn_source=turn_source.stamp(turn_source.ANSWER, origin={"question": "qmem_owner"}))
+        target = relay_targets.awaited_target(self.state, self.job("answer-qmem_owner", 30))
+        self.assertIsNotNone(target)
+        self.assertEqual(("om_butler_card", "follow", lead), (target["reply_to"], target["kind"], target["main_key"]))
+
+        # Stamped lead proxy answer (ANSWER_FOR) does NOT walk back and does NOT relay.
+        write_json(self.state / "questions" / "qmem_lead1.json", {
+            "token": "qmem_lead1", "job_key": asking_key, "status": "answered", "answer_event": "lead-tool-1",
+        })
+        lead_ans1 = job_key("answer-qmem_lead1", 31)
+        upsert_job_record(self.state, lead_ans1, job_id=31, message_id="answer-qmem_lead1", chat_id=CHAT, topic_id=TOPIC,
+                          status="done", turn_source=turn_source.stamp(turn_source.ANSWER_FOR, origin={"question": "qmem_lead1"}))
+        self.assertIsNone(relay_targets.awaited_target(self.state, self.job("answer-qmem_lead1", 31)))
+
+        # Legacy unstamped lead proxy answer (triage.ANSWERED or lead- answer_event) also does NOT walk back.
+        write_json(self.state / "questions" / "qmem_lead2.json", {
+            "token": "qmem_lead2", "job_key": asking_key, "status": "answered",
+            "triage": {"state": triage.ANSWERED, "by": "lead"},
+        })
+        lead_ans2 = job_key("answer-qmem_lead2", 32)
+        upsert_job_record(self.state, lead_ans2, job_id=32, message_id="answer-qmem_lead2", chat_id=CHAT, topic_id=TOPIC,
+                          status="done")
+        self.assertIsNone(relay_targets.awaited_target(self.state, self.job("answer-qmem_lead2", 32)))
 
 
 class HandedLeadDeliverTest(HandedLeadCase):

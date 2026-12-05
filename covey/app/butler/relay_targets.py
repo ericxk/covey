@@ -14,7 +14,7 @@ from types import SimpleNamespace
 
 from covey.app.turns import answer_cards
 from covey.cards.relay_card import WAITING
-from covey.core import butler_opened, placement, projects, revisits, triage, turn_source, web_sync
+from covey.core import butler_opened, failure, placement, projects, revisits, triage, turn_source, web_sync
 from covey.core.jobs import find_job_record, job_field, job_key, topic_job_records
 from covey.core.state import read_object
 from covey.core.statuses import retry_queued
@@ -24,7 +24,8 @@ from covey.core.topics import load_topic, topic_label, topic_origin
 
 PREFIX = "main-"  # A butler tool's synthetic message id (app/butler/butler_topics.py).
 REQUEUE_PREFIX = "requeue-"  # An unread handed supplement queued as its own turn (app/steer/steer_receipts_flow.py).
-RETRY_HOPS = 5
+ANSWER_PREFIX = "answer-"  # A question card answer continuation (app/questions/questions.py).
+RETRY_HOPS = failure.CHAIN_RETRIES + 2
 # Jobs ``_handed_up`` reads up a chain of hand-ons: a project member's turn is two hand-ons below the owner's message (the
 # butler's project_send to the lead, the lead's project_topic_start), the rest is room for an end to a loop of records.
 HAND_HOPS = 4
@@ -136,14 +137,36 @@ def said_message(state_dir, butler_job_key, message=None) -> str:
     return butler_job_owner_message(state_dir, butler_job_key)
 
 
+def _question_by_answer_id(state_dir, message_id) -> dict:
+    """Read the question record for an ``answer-<token>`` continuation message id; {} on invalid token or missing file."""
+    mid = str(message_id or "")
+    if not mid.startswith(ANSWER_PREFIX):
+        return {}
+    token = mid.removeprefix(ANSWER_PREFIX)
+    if not token or "/" in token or "\\" in token or token.startswith(".") or ".." in token:
+        return {}
+    return read_object(Path(state_dir) / "questions" / f"{token}.json")
+
+
+def _is_lead_answer(record, question) -> bool:
+    """Whether an ``answer-<token>`` turn was answered by a lead on the owner's behalf rather than by the owner."""
+    if turn_source.of(record) is not None:
+        return turn_source.kind(record) == turn_source.ANSWER_FOR or turn_source.level(record) != turn_source.LEVEL_OWNER
+    answer_by = question.get("answer_by") if isinstance(question, dict) else None
+    return (triage.state(question) == triage.ANSWERED
+            or str((question or {}).get("answer_event") or "").startswith("lead-")
+            or (isinstance(answer_by, dict) and answer_by.get("party") == "lead"))
+
+
 def _handed_up(state_dir, key):
     """The jobs from the job ``key`` up the hand-ons it came from, each as (key, record): a job whose message id (that of
     its automatic retry chain's first, ``_origin_job``) is a hand-on's, "main-<token>", came from the job its
     main-thread/opened record names (``job_key``), as a lead's turn the butler's project_send started came from the
     butler's turn that took the owner's message (T812, 2026-11-26: T806, handed on by such a turn, relayed nothing).
-    Stops at a job no hand-on started (the owner's own turn, a lead's wake-up), one whose record is gone or is of
-    another chat, one read already, and after HAND_HOPS jobs."""
-    seen, chat, key = set(), "", str(key or "")
+    Also steps through owner-answered ``answer-<token>`` continuations (stopping before a quiet wake-up or a lead's
+    proxy answer). Stops at a job no hand-on started, one whose record is gone or is of another chat, one read already,
+    and after HAND_HOPS jobs."""
+    seen, seen_answers, chat, key = set(), set(), "", str(key or "")
     while key and key not in seen and len(seen) < HAND_HOPS:
         seen.add(key)
         record = find_job_record(Path(state_dir), key)
@@ -155,8 +178,11 @@ def _handed_up(state_dir, key):
         chat = chat or where
         yield key, record
         message_id = str(record.get("message_id") or "")
-        if not message_id.startswith((PREFIX, REQUEUE_PREFIX)) and record.get("retry_of"):
-            message_id = _origin_job(state_dir, record)[0]
+        origin_rec = record
+        if not message_id.startswith((PREFIX, REQUEUE_PREFIX, ANSWER_PREFIX)) and record.get("retry_of"):
+            orig_mid, orig_jid = _origin_job(state_dir, record)
+            message_id = orig_mid
+            origin_rec = find_job_record(Path(state_dir), job_key(orig_mid, orig_jid)) or record
         if message_id.startswith(PREFIX):
             token = message_id[len(PREFIX):]
             key = str(butler_opened.by_token(state_dir, token).get("job_key") or "")
@@ -166,6 +192,17 @@ def _handed_up(state_dir, key):
         elif message_id.startswith(REQUEUE_PREFIX):
             requeued = butler_opened.resolve_requeued(state_dir, message_id, str(record.get("topic_id") or ""))
             key = str(requeued[1].get("job_key") or "") if requeued is not None else ""
+        elif message_id.startswith(ANSWER_PREFIX):
+            if message_id in seen_answers:
+                return
+            seen_answers.add(message_id)
+            question = _question_by_answer_id(state_dir, message_id)
+            if not question or _is_lead_answer(origin_rec, question):
+                return
+            prior_key = str(question.get("job_key") or "")
+            prior = find_job_record(Path(state_dir), prior_key) if prior_key and prior_key not in seen else None
+            # Stop before a quiet wake-up so the owner's answer stays the quoted ask rather than the Bridge's wake prompt.
+            key = prior_key if prior and not projects.woken(prior) else ""
         else:
             return
 
@@ -174,9 +211,10 @@ def relay_quote(state_dir, butler_job_key) -> str:
     """What a relay of the butler job ``butler_job_key``'s hand-on quotes: its card at the top level (``relay``),
     else the owner's message it answers; for a job with neither that was handed on itself (a lead's turn the butler's
     project_send started: no card of its own, message id "main-<token>"), the same of the job it came from, up the
-    chain (``_handed_up``). '' when none is known: never for a chain that starts at a wake-up of the lead's, but for the
-    first turn of a project the owner started or upgraded himself (its ``wake`` source carries his message, WAVE12 C5:
-    what it hands out comes back quoting that message, W2-C)."""
+    chain (``_handed_up``), falling back to ``top_message`` or the question card of an owner-answered continuation.
+    '' when none is known: never for a chain that starts at a wake-up of the lead's, but for the first turn of a
+    project the owner started or upgraded himself (its ``wake`` source carries his message)."""
+    answer_turns = []
     for _, record in _handed_up(state_dir, butler_job_key):
         card = str(record.get("card_message_id") or "")
         if is_feishu_message_id(card):
@@ -187,6 +225,25 @@ def relay_quote(state_dir, butler_job_key) -> str:
             owner = origin_mid if is_feishu_message_id(origin_mid) else ""
         if owner:
             return owner
+        top = str(record.get("top_message") or "")
+        if is_feishu_message_id(top):
+            return top
+        mid = str(record.get("message_id") or "")
+        origin_rec = record
+        if not mid.startswith(ANSWER_PREFIX) and record.get("retry_of"):
+            orig_mid, orig_jid = _origin_job(state_dir, record)
+            mid = orig_mid
+            origin_rec = find_job_record(Path(state_dir), job_key(orig_mid, orig_jid)) or record
+        if mid.startswith(ANSWER_PREFIX):
+            answer_turns.append((mid, origin_rec))
+    for mid, rec in answer_turns:
+        question = _question_by_answer_id(state_dir, mid)
+        if not question or _is_lead_answer(rec, question):
+            continue
+        for field in ("mirror_message_id", "question_message_id"):
+            target = str(question.get(field) or "")
+            if is_feishu_message_id(target):
+                return target
     return ""
 
 
@@ -326,10 +383,40 @@ def awaited_target(state_dir, job, outcome=""):
             or asked_outside(state_dir, job, topic_id, chat, outcome=outcome))
 
 
+def _answer_opened(state_dir, message_id, job_id, topic_id, job=None):
+    """Walk back a member topic's owner-answered ``answer-<question>`` continuation turns (within the same topic) to the
+    hand-on record that started the chain so a member turn finishing after an owner answer still relays as ``follow``
+    with its quote anchor. Stops on a lead's proxy answer or a cycle."""
+    seen_mids, seen_keys = set(), set()
+    current = str(message_id or "")
+    cur_record = find_job_record(Path(state_dir), job_key(current, job_id)) or job
+    while current.startswith(ANSWER_PREFIX) and current not in seen_mids and len(seen_mids) < HAND_HOPS:
+        seen_mids.add(current)
+        question = _question_by_answer_id(state_dir, current)
+        if not question or _is_lead_answer(cur_record, question):
+            return None
+        prior_key = str(question.get("job_key") or "")
+        if not prior_key or prior_key in seen_keys:
+            return None
+        seen_keys.add(prior_key)
+        prior = find_job_record(Path(state_dir), prior_key)
+        if not prior or str(prior.get("topic_id") or "") != topic_id:
+            return None
+        prior_mid, prior_job_id = _origin_job(state_dir, prior)
+        found = _opened(state_dir, prior_mid, prior_job_id, topic_id)
+        if found is not None:
+            return found[0], "follow", found[2]
+        current = prior_mid
+        cur_record = find_job_record(Path(state_dir), job_key(prior_mid, prior_job_id)) or prior
+    return None
+
+
 def _lead_handed(state_dir, job, topic_id, chat, *, outcome=""):
     """``awaited_target`` of a member's turn the lead handed on; None for any other."""
     message_id, job_id = _origin_job(state_dir, job)
     found = _opened(state_dir, message_id, job_id, topic_id)
+    if found is None and message_id.startswith(ANSWER_PREFIX):
+        found = _answer_opened(state_dir, message_id, job_id, topic_id, job=job)
     if found is None:
         return None
     token, kind, record = found
@@ -339,8 +426,12 @@ def _lead_handed(state_dir, job, topic_id, chat, *, outcome=""):
     target_chat = str(record.get("chat_id") or chat)
     if (not lead_topic or not projects.is_lead_topic(state_dir, lead_topic, target_chat or None)):
         return None
+    project_ref = projects.topic_project(state_dir, lead_topic)
+    project = projects.read_record(state_dir, project_ref.id) if project_ref is not None else {}
     woken = projects.woken(lead_job)
-    if woken and outcome != "stopped":
+    guard_paused = (project.get("state") == projects.PAUSED
+                    and project.get("state_reason") in projects.GUARD_REASONS)
+    if woken and outcome != "stopped" and not guard_paused:
         return None
     reply_to = relay_quote(state_dir, lead_key)
     if not reply_to and not woken:
@@ -350,9 +441,7 @@ def _lead_handed(state_dir, job, topic_id, chat, *, outcome=""):
         answer = str(lead_job.get("answer_message_id") or "")
         reply_to = answer if is_feishu_message_id(answer) else ""
     if not reply_to:
-        # The lead has not answered yet, or a wake-up's turn stopped: the project's card when available.
-        project_ref = projects.topic_project(state_dir, lead_topic)
-        project = projects.read_record(state_dir, project_ref.id) if project_ref is not None else {}
+        # The lead has not answered yet, or a wake-up's turn stopped/finished while guard-paused: quote the project's card.
         reply_to = projects.card_message(project)
     if not reply_to:
         # Without a quote or project card, still relay unless the hand-on chain itself never reached a real turn in this
@@ -377,13 +466,9 @@ def _owner_direct_outside(state_dir, message_id, record) -> bool:
                 and turn_source.level(record) == turn_source.LEVEL_OWNER)
     if web_sync.is_web_message(message_id):
         return True
-    if message_id.startswith("answer-"):
-        token = message_id.removeprefix("answer-")
-        if not token or "/" in token or token.startswith("."):
-            return False
-        question = read_object(Path(state_dir) / "questions" / (token + ".json"))
-        return (bool(question) and triage.state(question) != triage.ANSWERED
-                and not str(question.get("answer_event") or "").startswith("lead-"))
+    if message_id.startswith(ANSWER_PREFIX):
+        question = _question_by_answer_id(state_dir, message_id)
+        return bool(question) and not _is_lead_answer(record, question)
     return False
 
 

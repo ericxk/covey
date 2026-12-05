@@ -190,9 +190,10 @@ class Tracks:
     def decide(self, ctx, app, event, chat, text, bare, entries, now) -> route.Decision:
         """The router's decision, the small model asked when the rules say so (never under a lock) and the live tasks
         read again after it."""
+        kind = str(event.get("message_type") or "").strip().lower()
         message = route.Message(
             text=text, live=tuple(entry.live for entry in entries), quote=self.quote(ctx, event, chat, entries),
-            now=now, bare=bare, judge=track_judge.mode() != "off")
+            now=now, bare=bare, judge=track_judge.mode() != "off", forward=bare and kind == "merge_forward")
         return unasked(self.route(ctx, event, chat, text, bare, entries, now, message))
 
     def route(self, ctx, event, chat, text, bare, entries, now, message) -> route.Decision:
