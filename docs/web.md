@@ -416,6 +416,7 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
 | `topic_move`（v66） | `topic_key`，`payload` 是 `{project_key}`（目标专项 id 或 `null`/空串移出为独立话题），只认用户且开启专项：把私聊普通话题归入专项、跨专项转移或移出专项。先校验源/目标专项均未结束再变更；移出时记录防自动吸回标记，移入时清除该标记。回执前随 K5 推送更新后的话题与受影响专项条目；管家、负责人、群聊、代答、已下线话题及已结束专项回 failed |
 | `project_rename`（v66） | `project_key`，`payload` 是 `{title}`（非空、60 字内），只认用户且开启专项：给专项就地改名，同时写入 `name_by: "owner"` 避免被整理专项覆盖且不改 `updated_at`。回执前随 K5 推送更新后的专项条目并刷新记忆中心与整理面板标题缓存；已取消专项或空名称回 failed |
 | `topic_fetch`（v68） | `topic_key`，`payload` 空：把超过 30 天、网页上已经没有的话题（[历史话题目录](#数据约定-v68搜索历史话题目录与负责人调度)里的）取回网页，记进 `<state>/web/fetched.json`，之后 7 天（`FETCH_DAYS`）全量一遍不删它，像置顶的一样；操作的 touch 马上构建并推上去。只认用户、你私聊里的话题，代答的话题回 failed |
+| `steps_fetch`（v70） | `topic_key`，`payload` 为 `{job_id}`，只认用户（含已退群的只读查看）：按需拉取某一轮的完整执行步骤与进展说明（覆盖运行中、已结束、gzip 归档及本地仍保留轨迹的较早轮次），通过回执 `data` 一次性返回给 `GET /api/outbox/:opId`，不改写 `turns` 表也不触发常规同步重推 |
 | `project_avatar`（v66） | `project_key`，`payload` 是 `{avatar}`（须来自 `PROJECT_AVATARS` / `avatars.POOL`），只认用户且开启专项：为专项负责人更换头像并写入 `<state>/avatars.json`，网页与飞书卡片共享同一份映射；回执前随 K5 推送更新后的专项条目；已取消专项或非法头像名回 failed |
 | `tidy` | `{scope}`：开始一次整理专项，回 done“已开始整理，进度和结果显示在整理面板上”；正在整理时写进度；整理专项没开时回 failed |
 | `tidy_decide`（v16） | `proposal` 是提议 id，`choice` 是 `ok` 或 `decline`：走那张卡自己的点击，卡原地重画成一样的结果；已经定过的回 failed |
@@ -757,6 +758,14 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
 - **前端绘制**：运行态与回顾态均按 `at` 时间戳把 `steps` 交织归入对应中文进展章节，步骤默认折叠、带 64px 耗时微条、支持点开完整命令与慢步骤筛选；默认展开最近 4 节并提供展开全部，不套内嵌滚动条。
 - **兼容**：`progress_notes` 为可选字段；旧快照没有它时自动退回按纯 `steps` 时间线展示，旧网页忽略该字段。
 
+### 数据约定 v70：按需拉取完整执行步骤
+
+常规同步与网页数据库继续只保留每轮最近 80 步与最近 40 条进展说明（保持首屏与同步轻量）；当用户主动点击「全部工具」或「加载全部 N 步」（以及查看本地仍保留轨迹的较早轮次）时，通过只读发件 `steps_fetch` 一次性向 Bridge 拉取完整步骤与进展说明：
+
+- **发件与回执**：`POST /api/outbox` 发 `{kind: "steps_fetch", topic_key, payload: {job_id}}`；Bridge 在只读车道执行 `Ops.steps_fetch`，优先读取运行态内存轨迹（`live.book()`），否则通过 `load_trace` 读取本地 `.jsonl` / `.jsonl.gz` 或归档轨迹，经 `web_turns.full_process` 组装 `{steps, total_steps, progress_notes?, complete}` 后随 `POST /openapi/sync/ack` 的 `results[].data` 传回，不改写 `turns` 表也不触发话题重推。
+- **服务端透传与清理**：`ack` 将合法且不超过 `ACK_DATA_MAX_BYTES`（2 MiB）的 `data` 暂存到该发件行的 `payload._data`，并在下次按需回执时清理 10 分钟前已消费的 `_data`；`outboxOf` 等常规列表查询自动剥离 `_data` 并跳过 `steps_fetch` 行，仅 `GET /api/outbox/:opId` 返回经过整形的 `OutboxStatus.data`。
+- **前端体验与兼容**：点击「全部工具」或「加载全部 N 步」后显示加载态并在客户端按 `topicKey:jobId` 轻量缓存、与运行态实时同步增量合并，面对数百步长任务按分段流畅展开；遇到旧版 Bridge（`settings.ops` 不含 `steps_fetch`）、本机离线或轨迹已清理时，平滑退回继续展示已同步的最近 80 步并给出温和提示。
+
 ### 协作与三层记忆（契约，开发中）
 
 本节已实现（数据约定 v31），开关 `COVEY_COLLAB`（规则见[多参与者协作](architecture.md#多参与者协作开发中默认关)）。旧网页不认的字段和条目忽略；没带这些字段的操作和 v30 一样。**开关没开时**：不读 `collab/`，不推 `collab` 条目，一轮不带 `collab`，已推过的 `collab` 条目在下一次全量对时删掉；`say` 带了新字段也照单目标处理，要多选或引用协作的回 failed“协作没有打开（COVEY_COLLAB）”，`stop` 带了 `collab` 回 failed，**绝不**退成普通停止（那会停掉汇总方在跑的任务）。
@@ -870,5 +879,6 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
 | v67 | 智能 UI（[数据约定 v67](#数据约定-v67智能-ui)）：回答正文原样带 `ui` 块，网页原生组件实时重算；旧网页与超长正文降级为标题、说明与默认指标 |
 | v68 | 搜索、历史话题目录与负责人调度（[数据约定 v68](#数据约定-v68搜索历史话题目录与负责人调度)）：`/api/search?v=2` 按会话聚合；`settings` 多键 `topic_archive`（只推给说了 v68 的网页）；发件多 `topic_fetch`；负责人没对外汇报的唤醒轮是一行事件带 `wake`，可选 |
 | v69 | 叙事主线交织执行过程（[数据约定 v69](#数据约定-v69叙事主线交织执行过程)）：轮次 `turn` 多可选字段 `progress_notes`（`[{id, at, text}]`，受最近 40 条与 20 KB 上限约束，过期轮次随 `steps` 同步省略），前端在运行态与回顾态按 `at` 时间戳将 `steps` 交织挂载到对应中文进展章节下，无该字段时自动向后兼容旧快照 |
+| v70 | 按需拉取完整执行步骤（[数据约定 v70](#数据约定-v70按需拉取完整执行步骤)）：常规同步继续保持最近 80 步轻量；发件多只读 `steps_fetch`（`{job_id}`），Bridge 经 `ack` 的 `results[].data` 一次性回传完整 `steps` 与 `progress_notes` 供 `GET /api/outbox/:opId` 读取（`OutboxStatus.data`），常规列表自动剥离且 10 分钟后清理；旧版 Bridge 或离线时平滑退回展示已同步步骤 |
 
 敏感词脱敏下线后版本不升：上表里 v14（`terms`）、v15（脱敏记录）、v36（负责人换配置的脱敏）提到的脱敏字段，以及 `config`、`ran_with`、`launch.models`、`switch`、`launch` 里的 `redaction`，新版 Covey 不再推、不再要求；网页两头都容忍旧数据里还带着它们，`settings` 的 `redaction`、`terms` 两种改动回“敏感词脱敏已下线”被拒。

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { useMutation, useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
-import type { OutboxRequest, OutboxResponse, RoomResponse, SnapshotResponse, TurnsResponse } from '@shared/api.interface';
+import type { OutboxRequest, OutboxResponse, OutboxStatus, RoomResponse, SnapshotResponse, TurnsResponse } from '@shared/api.interface';
 import { fetchOutboxStatus, postOutbox } from '@client/src/api/workbench';
 import { MEMORY_KEY, QUOTA_KEY, ROOM_KEY, SCHEDULES_KEY, SETTINGS_KEY, SNAPSHOT_KEY, TIDY_KEY, UPGRADE_KEY, projectKey, turnsKey } from '@client/src/hooks/use-workbench';
 import { errorText } from './format';
@@ -20,6 +20,8 @@ export interface OpResult {
   phase: Extract<OpPhase, 'done' | 'failed' | 'unsent' | 'timeout'>;
   message: string;
   settled?: Promise<boolean>;
+  /** v70：只读按需拉取（如 steps_fetch）随回执返回的数据 */
+  data?: OutboxStatus['data'];
 }
 
 /* ---------- 跟踪器的小仓库：谁发的、等到哪一步，按 op_id 读（按钮锁到有结果、气泡写回执都读它） ---------- */
@@ -172,7 +174,7 @@ export async function trackOp(qc: QueryClient, body: OutboxRequest, o: { gone?: 
   }
   const settled: Promise<boolean> = settle(deps, plan, r, expectation(body, before, r.message), settleMs(body.kind)).catch(() => false);
   void settled.then(() => patchTracked(body.op_id, { settled: true }));
-  return { phase: r.phase, message: r.message, settled };
+  return { phase: r.phase, message: r.message, settled, ...(r.data ? { data: r.data } : {}) };
 }
 
 /**

@@ -20,6 +20,8 @@ import {
   type SessionHealth,
   type SessionNext,
   type SettingsAsks,
+  type StepView,
+  type StepsFetchResult,
   type TopicRevisit,
   type TurnCriterion,
   type TurnDelivery,
@@ -38,13 +40,13 @@ import {
   type TurnProgressNote,
   type TurnWake,
 } from '@shared/api.interface';
-import { finite, isObj, obj, str } from './workbench.util';
+import { finite, isObj, obj, str, unescapeHtml } from './workbench.util';
 
 /** v69：一轮执行过程中的中文进展说明 [{id, at, text}]；形状不对或为空时返回 undefined */
-export function progressNotesOf(v: unknown): TurnProgressNote[] | undefined {
+export function progressNotesOf(v: unknown, limit = 40): TurnProgressNote[] | undefined {
   if (!Array.isArray(v) || !v.length) return undefined;
   const out: TurnProgressNote[] = [];
-  for (const item of v.slice(-40)) {
+  for (const item of v.slice(-Math.max(1, limit))) {
     if (!isObj(item)) continue;
     const o: Record<string, unknown> = obj(item);
     const text: string = str(o.text).trim().slice(0, 1500);
@@ -57,6 +59,46 @@ export function progressNotesOf(v: unknown): TurnProgressNote[] | undefined {
     });
   }
   return out.length ? out : undefined;
+}
+
+const STEPS_FETCH_MAX = 3000;
+const STEPS_FETCH_NOTES_MAX = 400;
+
+/** v70：steps_fetch 回执里的完整执行过程 {steps, total_steps, progress_notes?, complete?}；形状不对返回 undefined */
+export function stepsFetchResultOf(v: unknown): StepsFetchResult | undefined {
+  if (!isObj(v)) return undefined;
+  const o: Record<string, unknown> = obj(v);
+  const rawSteps: unknown[] = Array.isArray(o.steps) ? o.steps : [];
+  const steps: StepView[] = [];
+  for (const item of rawSteps.slice(-STEPS_FETCH_MAX)) {
+    if (!isObj(item)) continue;
+    const d: Record<string, unknown> = obj(item);
+    const label: string = unescapeHtml(str(d.label)).slice(0, 200);
+    if (!label) continue;
+    const st: number | undefined = finite(d.started_at);
+    const en: number | undefined = finite(d.ended_at);
+    const id: string = str(d.id).trim().slice(0, 80);
+    const detail: string = str(d.detail).slice(0, 600);
+    steps.push({
+      ...(id ? { id } : {}),
+      kind: str(d.kind, 'other').slice(0, 32),
+      label,
+      ...(detail ? { detail } : {}),
+      started_at: st !== undefined && st > 0 ? st : null,
+      ended_at: en !== undefined && en > 0 ? en : null,
+      status: str(d.status, 'done').slice(0, 24),
+    });
+  }
+  const notes: TurnProgressNote[] | undefined = progressNotesOf(o.progress_notes, STEPS_FETCH_NOTES_MAX);
+  if (!steps.length && !notes?.length) return undefined;
+  const rawTotal: number | undefined = finite(o.total_steps);
+  const totalSteps: number = rawTotal !== undefined && rawTotal >= steps.length ? Math.round(rawTotal) : steps.length;
+  return {
+    steps,
+    total_steps: totalSteps,
+    ...(notes ? { progress_notes: notes } : {}),
+    ...(typeof o.complete === 'boolean' ? { complete: o.complete } : {}),
+  };
 }
 
 /** v68：负责人没对外汇报的唤醒轮（event 行）的 wake：为什么醒、调度记录原文；不是对象就没有 */

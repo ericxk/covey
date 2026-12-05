@@ -8,7 +8,7 @@
  *     直到看到预期的新状态（你的那一轮出现了、问题收起了、话题停了…）。
  * 取数一律“上一次还没回来就跳过”（cancelRefetch: false，在 sendOp.ts 的 pull 里）：CUA 第一版每 300 毫秒取整份快照并取消在途请求，
  * 单次取数一超过 300 毫秒就永远落不了地，反而慢到 11–14 秒。 */
-import type { OutboxRequest, OutboxView, QuestionView, RoomResponse, SnapshotProject, SnapshotResponse, SnapshotTopic, TurnsResponse } from '@shared/api.interface';
+import type { OutboxRequest, OutboxStatus, OutboxView, QuestionView, RoomResponse, SnapshotProject, SnapshotResponse, SnapshotTopic, TurnsResponse } from '@shared/api.interface';
 import { OP_WAIT_MS } from './opWords';
 
 /** 带给服务端的 wait（秒）：新服务端最多挂这么久等回执，旧服务端不认、马上回 */
@@ -69,8 +69,8 @@ export const pullId = (p: Pull): string => (p.t === 'turns' ? `turns:${p.key}` :
  */
 export function pullPlan(body: Pick<OutboxRequest, 'kind' | 'topic_key' | 'payload'>, turnsActive = true): { all: Pull[]; follow: Pull[]; done?: Pull[] } {
   const kind: string = body.kind;
-  // seen、topic_pin（v59）、topic_rename（v60）、topic_move / project_rename / project_avatar（v66）：回执前 Covey 已随 K5 推上来，乐观更新也先改好了，不用再轮询
-  if (kind === 'seen' || kind === 'topic_pin' || kind === 'topic_rename' || kind === 'topic_move' || kind === 'project_rename' || kind === 'project_avatar') return { all: [], follow: [] };
+  // seen、topic_pin（v59）、topic_rename（v60）、topic_move / project_rename / project_avatar（v66）、steps_fetch（v70 只读按需拉取）：不用再轮询刷新列表
+  if (kind === 'seen' || kind === 'topic_pin' || kind === 'topic_rename' || kind === 'topic_move' || kind === 'project_rename' || kind === 'project_avatar' || kind === 'steps_fetch') return { all: [], follow: [] };
   const own: Pull[] = [];
   if (body.topic_key) own.push({ t: 'turns', key: body.topic_key });
   if (body.payload?.room === true) own.push({ t: 'room' });
@@ -352,8 +352,8 @@ export function priorAnswer(ops: ReadonlyArray<OutboxView>, token: string): Outb
 export interface TrackDeps {
   now: () => number;
   sleep: (ms: number) => Promise<void>;
-  /** 问一次回执；waitSec 是带给服务端的 wait。网络出错就抛。patched（K5）：Covey 在回执里一起写进了这次操作改的条目 */
-  status: (opId: string, waitSec: number) => Promise<{ state: string; message?: string; patched?: unknown }>;
+  /** 问一次回执；waitSec 是带给服务端的 wait。网络出错就抛。patched（K5）：Covey 在回执里一起写进了这次操作改的条目；data（v70）：只读按需拉取的结果 */
+  status: (opId: string, waitSec: number) => Promise<{ state: string; message?: string; patched?: unknown; data?: OutboxStatus['data'] }>;
   /** 取一份数据；上一次还没回来就跳过（不取消它） */
   pull: (p: Pull) => Promise<void>;
   /** 读缓存里这几份数据此刻的样子（预期的新状态用） */
@@ -368,6 +368,8 @@ interface TrackResult {
   patched?: boolean;
   /** 随带的是哪几条（只有 type 和 key，正文在库里）：按它补取对应的数据（patchedPulls） */
   patchedItems?: { type: string; key: string }[];
+  /** v70：只读按需拉取操作（steps_fetch）随回执返回的结果数据 */
+  data?: OutboxStatus['data'];
 }
 
 /**
@@ -437,11 +439,12 @@ export async function trackReceipt(
       const r = await d.status(opId, o.waitSec ?? SERVER_WAIT_S);
       if (r.state === 'done' || r.state === 'failed') {
         const p = r.patched as { items?: unknown } | null | undefined;
-        if (!p || typeof p !== 'object') return { phase: r.state, message: r.message ?? '' };
+        const extra = r.data ? { data: r.data } : {};
+        if (!p || typeof p !== 'object') return { phase: r.state, message: r.message ?? '', ...extra };
         const items = (Array.isArray(p.items) ? p.items : []).filter(
           (x: unknown): x is { type: string; key: string } => !!x && typeof (x as { type?: unknown }).type === 'string' && typeof (x as { key?: unknown }).key === 'string',
         );
-        return { phase: r.state, message: r.message ?? '', patched: true, patchedItems: items };
+        return { phase: r.state, message: r.message ?? '', patched: true, patchedItems: items, ...extra };
       }
     } catch {
       /* 取不到就接着问 */

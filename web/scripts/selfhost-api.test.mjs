@@ -597,6 +597,83 @@ test('灵敏度（T1082）：K2 轮次分页、K3 大厅按时间线分页和 ET
   assert.equal(await detail.text(), '');
 });
 
+test('数据约定 v70（steps_fetch）：按需拉取 664 步经回执 data 返回，常规列表剥离 _data 且不占话题 outbox 槽位', async () => {
+  const cookie = approved.session;
+  // 形状校验：缺 job_id、非数字、多余字段、带 project_key 一律 400
+  for (const bad of [
+    { op_id: 'sf-bad-1', kind: 'steps_fetch', topic_key: 't9', payload: {} },
+    { op_id: 'sf-bad-2', kind: 'steps_fetch', topic_key: 't9', payload: { job_id: 'abc' } },
+    { op_id: 'sf-bad-3', kind: 'steps_fetch', topic_key: 't9', payload: { job_id: '42', extra: 1 } },
+    { op_id: 'sf-bad-4', kind: 'steps_fetch', topic_key: 't9', project_key: 'p1', payload: { job_id: '42' } },
+  ]) {
+    const res = await api('/api/outbox', { method: 'POST', cookie, body: bad });
+    assert.equal(res.status, 400, JSON.stringify(bad));
+  }
+
+  // 正常发件 → Bridge 取件 → 回执带 664 步与 48 条进展说明
+  const opId = 'sf-ok-664';
+  const post = await api('/api/outbox', { method: 'POST', cookie, body: { op_id: opId, kind: 'steps_fetch', topic_key: 't9', payload: { job_id: '1325' } } });
+  assert.equal(post.status, 201);
+  const posted = await post.json();
+  assert.equal(posted.op_id, opId);
+
+  const inbox = await (await open('inbox?after=0&limit=50', { key: SECOND_KEY })).json();
+  const row = inbox.items.find((x) => x.op_id === opId);
+  assert.ok(row, 'inbox 取到 steps_fetch 发件');
+  assert.equal(row.kind, 'steps_fetch');
+  assert.equal(row.payload.job_id, '1325');
+
+  const t0 = 1764547200;
+  const fullSteps = Array.from({ length: 664 }, (_, i) => ({
+    id: `s${i + 1}`,
+    kind: i % 3 === 0 ? 'command' : 'read',
+    label: `执行命令：第 ${i + 1} 步 &amp; 核对`,
+    detail: `echo step-${i + 1}`,
+    started_at: t0 + i * 2,
+    ended_at: t0 + i * 2 + (i % 50 === 0 ? 7.5 : 0.8),
+    status: 'done',
+  }));
+  const fullNotes = Array.from({ length: 48 }, (_, i) => ({
+    id: `pn-${i + 1}`,
+    at: t0 + i * 25,
+    text: `第 ${i + 1} 段进展说明`,
+  }));
+  const ack = await open('ack', {
+    method: 'POST',
+    key: SECOND_KEY,
+    body: {
+      results: [{
+        seq: row.seq,
+        op_id: opId,
+        state: 'done',
+        message: '已加载全部 664 步',
+        data: { steps: fullSteps, total_steps: 664, progress_notes: fullNotes, complete: true },
+      }],
+    },
+  });
+  assert.equal(ack.status, 201);
+  assert.equal((await ack.json()).updated, 1);
+
+  // GET /api/outbox/:opId 拿到完整 664 步与 48 条进展，并还原 label 的 HTML 实体
+  const stRes = await api(`/api/outbox/${opId}`, { cookie });
+  assert.equal(stRes.status, 200);
+  const st = await stRes.json();
+  assert.equal(st.state, 'done');
+  assert.ok(st.data, '回执携带 data');
+  assert.equal(st.data.total_steps, 664);
+  assert.equal(st.data.complete, true);
+  assert.equal(st.data.steps.length, 664);
+  assert.equal(st.data.steps[0].id, 's1');
+  assert.equal(st.data.steps[0].label, '执行命令：第 1 步 & 核对');
+  assert.equal(st.data.steps[663].id, 's664');
+  assert.equal(st.data.progress_notes.length, 48);
+
+  // 常规话题轮次接口绝不返回 steps_fetch 行与 _data 大负载
+  const turnsRes = await (await api('/api/topics/t9/turns', { cookie })).json();
+  assert.equal(turnsRes.outbox.some((o) => o.op_id === opId || o.kind === 'steps_fetch'), false);
+  assert.doesNotMatch(JSON.stringify(turnsRes.outbox), /_data|step-664/u);
+});
+
 test('专项页的负责人对话（T1144）：/api/room?project= 只取这个专项的那部分来分页、增量；大厅最近几条全是别人的也照样有', async () => {
   const cookie = approved.session;
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));

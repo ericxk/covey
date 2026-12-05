@@ -3,6 +3,7 @@ import type { Executes } from './workbench.guard';
 import { WB_DB } from './workbench.tokens';
 import { sql } from 'drizzle-orm';
 import {
+  ACK_DATA_MAX_BYTES,
   ACK_ITEMS_MAX,
   ACK_ITEMS_MAX_BYTES,
   isSettingsKey,
@@ -498,12 +499,36 @@ export class WorkbenchSyncService {
       } else if (!itemsError) itemsUpserted = 0;
     }
     let updated = 0;
+    let hasData = false;
     if (results.length) {
-      const rows: string = JSON.stringify(results.map((r: AckResult) => ({ op_id: str(r.op_id), state: r.state, message: str(r.message) })));
-      const extra = patched ? sql`, payload = outbox.payload || jsonb_build_object('_patched', ${JSON.stringify(patched)}::jsonb)` : sql``;
+      const prepared = results.map((r: AckResult) => {
+        let data: Record<string, unknown> | null = null;
+        if (r.data !== undefined && r.data !== null) {
+          if (typeof r.data === 'object' && !Array.isArray(r.data)) {
+            const bytes: number = Buffer.byteLength(JSON.stringify(r.data), 'utf8');
+            if (bytes <= ACK_DATA_MAX_BYTES) data = r.data as Record<string, unknown>;
+            else this.logger.warn(`回执 ${str(r.op_id)} 的 data 超过 ${ACK_DATA_MAX_BYTES} 字节（${bytes}），已跳过`);
+          } else {
+            this.logger.warn(`回执 ${str(r.op_id)} 的 data 不是对象，已跳过`);
+          }
+        }
+        if (data) hasData = true;
+        return { op_id: str(r.op_id), state: r.state, message: str(r.message), data };
+      });
+      const rows: string = JSON.stringify(prepared);
+      const patchedExpr = patched ? sql` || jsonb_build_object('_patched', ${JSON.stringify(patched)}::jsonb)` : sql``;
+      const dataExpr = hasData ? sql` || case when x.data is not null then jsonb_build_object('_data', x.data) else '{}'::jsonb end` : sql``;
+      const extra = patched || hasData ? sql`, payload = outbox.payload${patchedExpr}${dataExpr}` : sql``;
       updated = await this.write(sql`update outbox set state = x.state, message = x.message, acked_at = now(), _updated_at = now()${extra}
-        from jsonb_to_recordset(${rows}::jsonb) as x(op_id text, state text, message text)
+        from jsonb_to_recordset(${rows}::jsonb) as x(op_id text, state text, message text, data jsonb)
         where outbox.op_id = x.op_id and outbox.state = 'new' returning 1 as n`);
+      if (hasData && updated > 0) {
+        // 清理 10 分钟前已消费的按需步骤数据，避免大回包长期滞留 outbox 表
+        await this.db.execute(sql`update outbox set payload = payload - '_data'
+          where kind = 'steps_fetch' and payload->'_data' is not null and acked_at < now() - interval '10 minutes'`).catch((e: unknown) => {
+          this.logger.warn(`清理过期 steps_fetch 缓存失败：${(e as Error)?.message || String(e)}`);
+        });
+      }
     }
     // 叫醒挂着等这条回执的浏览器请求（GET /api/outbox/:opId?wait=）
     if (updated > 0) wake('ack');

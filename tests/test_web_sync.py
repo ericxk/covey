@@ -261,7 +261,7 @@ class ContractTest(WebCase):
         return [line for line in self.logs if line.startswith("web contract:")]
 
     def test_the_contract_this_covey_speaks_and_how_an_answer_says_one(self):
-        self.assertEqual(web_sync.CONTRACT_VERSION, 69)
+        self.assertEqual(web_sync.CONTRACT_VERSION, 70)
         self.assertEqual([web_sync.contract_of(answer) for answer in (
             {"contract": 58}, {"contract": 61}, {}, {"contract": "58"}, {"contract": 0}, {"contract": True}, None, [])],
             [58, 61, None, None, None, None, None, None])
@@ -272,13 +272,13 @@ class ContractTest(WebCase):
         self.web.contract = 58
         self.sync.inbox_once()
         self.sync.inbox_once()
-        self.assertEqual(self.contract_lines(), ["web contract: page reports v58 (this Bridge v69)"])
+        self.assertEqual(self.contract_lines(), ["web contract: page reports v58 (this Bridge v70)"])
         self.web.contract = 59
         self.sync.inbox_once()
         self.web.contract = None  # A page without it again (an older one behind the same address): the last one heard is kept.
         self.sync.inbox_once()
-        self.assertEqual(self.contract_lines(), ["web contract: page reports v58 (this Bridge v69)",
-                                                 "web contract: page reports v59 (this Bridge v69)"])
+        self.assertEqual(self.contract_lines(), ["web contract: page reports v58 (this Bridge v70)",
+                                                 "web contract: page reports v59 (this Bridge v70)"])
         self.assertEqual(self.sync.page_contract, 59)
 
 
@@ -1860,6 +1860,67 @@ class ExtrasTest(WebCase):
         # Under the cap, total_steps is omitted so ordinary turns stay compact.
         small = {"steps": {f"s{i}": steps[f"s{i}"] for i in range(5)}, "step_order": [f"s{i}" for i in range(5)], "started_at": T0}
         self.assertNotIn("total_steps", web_turns.extras(self.state, {"key": "k-small"}, True, T0 + 10, small))
+
+    def test_steps_fetch_returns_full_steps_and_notes_without_bloating_routine_sync(self):
+        from covey.app.web.web_settings import page_ops
+        from covey.core.trace_store import compress_trace, save_trace, trace_path
+        self.runtime.access.is_owner = lambda open_id: open_id == "ou_owner"
+        steps = {f"s{i}": {"title": "执行命令", "detail": f"echo step {i}", "status": "done", "started": T0 + i, "ended": T0 + i + 0.5}
+                 for i in range(664)}
+        notes = {f"n{i}": {"title": "进展说明", "detail": f"第 {i} 阶段核对完成", "status": "note", "started": T0 + i * 10}
+                 for i in range(1, 56)}
+        order = [*notes.keys(), *(f"s{i}" for i in range(664))]
+        snapshot = {"steps": {**notes, **steps}, "step_order": order, "started_at": T0}
+        self.topic(status="running", lines=(("user", "跑 664 步长任务"),))
+        job_key = f"k-{TOPIC[:4]}"
+        write_job(self.state, job_key, job_id=1325, status="running", timings={"backend_started": T0})
+        save_trace(self.state, job_key, snapshot)
+        self.sync.push_once(T0 + 700)
+        # Routine sync stays lightweight: newest 80 steps and 40 progress notes.
+        synced = self.web.items("turn")[-1]["data"]
+        self.assertEqual(len(synced["steps"]), web_turns.STEPS_KEPT)
+        self.assertEqual(synced["total_steps"], 664)
+        self.assertEqual(len(synced["progress_notes"]), web_turns.PROGRESS_NOTES_KEPT)
+        self.assertIn("steps_fetch", page_ops(self.state))
+        self.assertIn("steps_fetch", web_sync.LEFT_GROUP_OPS)
+
+        upserts_before = len(self.web.upserts)
+        self.web.op("steps_fetch", 1, "op-sf-1", TOPIC, job_id="1325")
+        self.sync.inbox_once()
+        ack = self.web.acks[-1]
+        self.assertEqual((ack["op_id"], ack["state"]), ("op-sf-1", "done"))
+        self.assertEqual(len(self.web.upserts), upserts_before, "steps_fetch is read-only and never re-pushes turns")
+        self.assertNotIn("data", self.sync.ledger.ops["op-sf-1"], "ledger must stay lightweight without step payloads")
+        data = ack["data"]
+        self.assertEqual((len(data["steps"]), data["total_steps"], data["complete"]), (664, 664, True))
+        self.assertEqual((data["steps"][0]["id"], data["steps"][-1]["id"]), ("s0", "s663"))
+        self.assertEqual(len(data["progress_notes"]), 55)
+        self.assertEqual((data["progress_notes"][0]["id"], data["progress_notes"][-1]["id"]), ("n1", "n55"))
+
+        # Older finished turn whose trace was gzipped still loads all 664 steps on demand.
+        write_job(self.state, job_key, job_id=1325, status="done", timings={"backend_started": T0, "execution_finished": T0 + 700})
+        saved = compress_trace(self.state, job_key, older_than=time.time() + 60, finished=lambda: True)
+        self.assertGreater(saved, 0)
+        self.assertFalse(trace_path(self.state, job_key).exists())
+        self.web.op("steps_fetch", 2, "op-sf-gz", TOPIC, job_id="1325")
+        self.sync.inbox_once()
+        gz_ack = self.web.acks[-1]
+        self.assertEqual((gz_ack["op_id"], gz_ack["state"]), ("op-sf-gz", "done"))
+        self.assertEqual(len(gz_ack["data"]["steps"]), 664)
+
+        # Purged trace file degrades gracefully with a clear message and no data.
+        trace_path(self.state, job_key).with_name(trace_path(self.state, job_key).name + ".gz").unlink()
+        self.web.op("steps_fetch", 3, "op-sf-gone", TOPIC, job_id="1325")
+        self.sync.inbox_once()
+        gone_ack = self.web.acks[-1]
+        self.assertEqual((gone_ack["op_id"], gone_ack["state"]), ("op-sf-gone", "failed"))
+        self.assertIn("已清理", gone_ack["message"])
+        self.assertNotIn("data", gone_ack)
+
+        # Unknown job_id on this topic is rejected cleanly.
+        self.web.op("steps_fetch", 4, "op-sf-miss", TOPIC, job_id="9999")
+        self.sync.inbox_once()
+        self.assertEqual(self.web.acks[-1]["state"], "failed")
 
     def test_live_turn_unescapes_committed_notes_and_keeps_newest_within_budget(self):
         from covey.app.web.web_collect import live_notes_body

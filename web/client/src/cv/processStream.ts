@@ -1,4 +1,4 @@
-import type { StepView, TurnProgressNote } from '@shared/api.interface';
+import type { StepView, StepsFetchResult, TurnProgressNote } from '@shared/api.interface';
 import { fmtDur } from './format';
 import { splitLiveProgress, turnTotalSteps } from './lib';
 
@@ -18,6 +18,12 @@ const LEAD_STEP_GRACE_SEC = 3;
 /** 纯工具轮次默认最多展示的步骤条数（超出则折起较早步骤，顺主页面自然展开） */
 export const STEPS_ONLY_KEEP = 8;
 const STEPS_ONLY_FOLD_AT = 12;
+/** 长任务分段展开步长：一次多渲染这么多步，避免手机端瞬间挂载 600–1000 个步骤行卡顿 */
+export const STEPS_PAGE_SIZE = 80;
+/** 叙事模式下单次多展开的章节数 */
+export const CHAPTERS_PAGE_SIZE = 16;
+/** 单一章节内部工具过多时，单次展示的步骤数 */
+export const CHAPTER_STEP_PAGE = 80;
 
 /** 旧版 Covey 推的是卡片用的转义文本（&amp;、COVEY\_CORE）；这里再还原一次反斜杠和漏网的实体 */
 export const plainStepText = (s: string): string =>
@@ -90,6 +96,8 @@ export function fmtStepDur(sec: number): string {
 export interface ProcessStepItem {
   step: StepView;
   key: string;
+  /** 从第 1 步起的真实序号（截断时按 totalSteps 对齐到末尾） */
+  index: number;
   parts: StepParts;
   dur: number;
   running: boolean;
@@ -149,6 +157,65 @@ function finalizeChapter(id: string, at: number | null, text: string, steps: Pro
  * 2. 旧运行态只有 turn.body 无 progress_notes 时，自动拆成进展章节并把 steps 挂在末章（100% 向后兼容）；
  * 3. 无中文进展的纯工具轮次进入 steps-only 紧凑全宽列表，彻底取代横向甘特与嵌套滚框。
  */
+/**
+ * 将按需拉取的完整步骤与进展说明（v70 steps_fetch）同常规实时同步数据合并：
+ * - 历史步骤 1..N 全部保留；
+ * - 运行中轮次新推来的步骤按 id 原地刷新状态并追加到末尾，持续实时跳动；
+ * - 进展说明同理按 id 去重合并，保持时间先后顺序。
+ */
+export function mergeFullProcess(
+  fetched: StepsFetchResult | null | undefined,
+  syncedSteps?: StepView[],
+  syncedTotalSteps?: number,
+  syncedNotes?: TurnProgressNote[],
+): {
+  steps: StepView[] | undefined;
+  totalSteps: number | undefined;
+  progressNotes: TurnProgressNote[] | undefined;
+} {
+  if (!fetched) {
+    return { steps: syncedSteps, totalSteps: syncedTotalSteps, progressNotes: syncedNotes };
+  }
+  const mergedSteps: StepView[] = fetched.steps.slice();
+  const byId = new Map<string, number>();
+  for (let i = 0; i < mergedSteps.length; i += 1) {
+    const id: string | undefined = mergedSteps[i].id;
+    if (id) byId.set(id, i);
+  }
+  if (syncedSteps?.length) {
+    for (const s of syncedSteps) {
+      const idx: number | undefined = s.id ? byId.get(s.id) : undefined;
+      if (idx !== undefined) {
+        mergedSteps[idx] = s;
+      } else {
+        if (s.id) byId.set(s.id, mergedSteps.length);
+        mergedSteps.push(s);
+      }
+    }
+  }
+  const totalSteps: number = Math.max(fetched.total_steps, mergedSteps.length, syncedTotalSteps ?? 0);
+
+  let progressNotes: TurnProgressNote[] | undefined;
+  if (fetched.progress_notes?.length || syncedNotes?.length) {
+    const mergedNotes: TurnProgressNote[] = (fetched.progress_notes ?? []).slice();
+    const noteById = new Map<string, number>();
+    for (let i = 0; i < mergedNotes.length; i += 1) {
+      noteById.set(mergedNotes[i].id, i);
+    }
+    for (const n of syncedNotes ?? []) {
+      const idx: number | undefined = noteById.get(n.id);
+      if (idx !== undefined) {
+        mergedNotes[idx] = n;
+      } else {
+        noteById.set(n.id, mergedNotes.length);
+        mergedNotes.push(n);
+      }
+    }
+    progressNotes = mergedNotes;
+  }
+  return { steps: mergedSteps, totalSteps, progressNotes };
+}
+
 export function buildProcessModel(input: {
   steps?: StepView[];
   totalSteps?: number;
@@ -160,13 +227,16 @@ export function buildProcessModel(input: {
   now: number;
 }): ProcessModel {
   const rawSteps: StepView[] = input.steps ?? [];
+  const totalSteps: number = turnTotalSteps({ steps: rawSteps, total_steps: input.totalSteps });
+  const indexOffset: number = Math.max(0, totalSteps - rawSteps.length);
   const stepItems: ProcessStepItem[] = rawSteps.map((s: StepView, idx: number): ProcessStepItem => {
     const running: boolean = s.status === 'running';
     const failed: boolean = s.status === 'failed';
     const dur: number = stepDuration(s, input.now);
     return {
       step: s,
-      key: s.id || `step-${idx}`,
+      key: s.id || `step-${indexOffset + idx}`,
+      index: indexOffset + idx + 1,
       parts: stepParts(s),
       dur,
       running,
@@ -176,7 +246,6 @@ export function buildProcessModel(input: {
   });
 
   const shownSteps: number = stepItems.length;
-  const totalSteps: number = turnTotalSteps({ steps: rawSteps, total_steps: input.totalSteps });
   const truncated: boolean = totalSteps > shownSteps;
   const toolSec: number = stepItems.reduce((sum: number, item: ProcessStepItem) => sum + item.dur, 0);
   const maxStepDur: number = stepItems.reduce((m: number, item: ProcessStepItem) => Math.max(m, item.dur), 1);
@@ -301,13 +370,26 @@ export function filterChaptersSlow(chapters: ProcessChapter[], slowOnly: boolean
   return out;
 }
 
-/** 叙事章节折叠计算（零嵌套滚框：点击展开后顺主页面自然流淌） */
+/** 叙事章节折叠计算（零嵌套滚框：点击展开后按 maxShown 分段流畅展开） */
 export function sliceChapters(
   chapters: ProcessChapter[],
-  opts: { live: boolean; brief?: boolean; expandedEarlier: boolean; slowOnly: boolean },
+  opts: { live: boolean; brief?: boolean; expandedEarlier: boolean; slowOnly: boolean; maxShown?: number },
 ): { shown: ProcessChapter[]; earlierCount: number; earlierSteps: number } {
-  if (opts.expandedEarlier || opts.slowOnly) {
+  if (opts.slowOnly) {
     return { shown: chapters, earlierCount: 0, earlierSteps: 0 };
+  }
+  if (opts.expandedEarlier) {
+    const cap: number | undefined = opts.maxShown;
+    if (!cap || chapters.length <= cap) {
+      return { shown: chapters, earlierCount: 0, earlierSteps: 0 };
+    }
+    const hidden: ProcessChapter[] = chapters.slice(0, chapters.length - cap);
+    const earlierSteps: number = hidden.reduce((sum: number, c: ProcessChapter) => sum + c.steps.length, 0);
+    return {
+      shown: chapters.slice(chapters.length - cap),
+      earlierCount: hidden.length,
+      earlierSteps,
+    };
   }
   const keep: number = opts.live ? (opts.brief ? 1 : 2) : (chapters.length > 8 ? 4 : chapters.length);
   if (chapters.length <= keep) {
@@ -322,16 +404,38 @@ export function sliceChapters(
   };
 }
 
-/** 纯工具模式下较早步骤折叠计算（顺主页面自然展开） */
+/** 纯工具模式下较早步骤折叠计算（支持按 maxShown 分段展开，避免百步级一次挂载卡顿） */
 export function slicePlainSteps(
   steps: ProcessStepItem[],
-  opts: { expandedEarlier: boolean; slowOnly: boolean },
+  opts: { expandedEarlier: boolean; slowOnly: boolean; maxShown?: number },
 ): { shown: ProcessStepItem[]; earlierCount: number } {
-  if (opts.expandedEarlier || opts.slowOnly || steps.length <= STEPS_ONLY_FOLD_AT) {
+  if (opts.slowOnly || steps.length <= STEPS_ONLY_FOLD_AT) {
     return { shown: steps, earlierCount: 0 };
+  }
+  if (opts.expandedEarlier) {
+    const cap: number | undefined = opts.maxShown;
+    if (!cap || steps.length <= cap) {
+      return { shown: steps, earlierCount: 0 };
+    }
+    return {
+      shown: steps.slice(steps.length - cap),
+      earlierCount: steps.length - cap,
+    };
   }
   return {
     shown: steps.slice(steps.length - STEPS_ONLY_KEEP),
     earlierCount: steps.length - STEPS_ONLY_KEEP,
+  };
+}
+
+/** 单一章节内部工具过多时按最近 visibleLimit 条分段，返回待展示步骤与剩余更早条数 */
+export function sliceChapterSteps(
+  steps: ProcessStepItem[],
+  visibleLimit: number,
+): { shown: ProcessStepItem[]; hidden: number } {
+  if (steps.length <= visibleLimit) return { shown: steps, hidden: 0 };
+  return {
+    shown: steps.slice(steps.length - visibleLimit),
+    hidden: steps.length - visibleLimit,
   };
 }

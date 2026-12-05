@@ -4,13 +4,14 @@ import { sql } from 'drizzle-orm';
 import { isOutboxKind, isSyncType, type OutboxRequest, type OutboxResponse, type OutboxStatus, type OutboxView, type SayFile, type SyncRef } from '@shared/api.interface';
 import { Batcher, type Executes } from './workbench.guard';
 import { checkOutbox, sayFiles } from './workbench.outbox-check';
+import { stepsFetchResultOf } from './workbench.shapes';
 import { arr, asRows, num, obj, safeJson, str } from './workbench.util';
 import { wake, waitFor } from './workbench.wake';
 
 /** 挂着等回执时多久查一次库（毫秒） */
 const OUTBOX_STEP_MS = 250;
-/** 发件的 payload 给页面时去掉 K5 记在里面的 _patched（回执随带了哪些条目，只给 GET /api/outbox/:opId 用） */
-export const OUT_PAYLOAD = sql.raw(`payload - '_patched' as payload`);
+/** 发件的 payload 给页面时去掉内部字段 _patched（K5）和 _data（v70 按需步骤回包），只给 GET /api/outbox/:opId 用 */
+export const OUT_PAYLOAD = sql.raw(`payload - '_patched' - '_data' as payload`);
 
 /** K5：发件 payload 里记的 _patched（{items: [{type, key}], data_rev}）→ OutboxStatus.patched；没有、形状不对是 undefined */
 function patchedOf(v: unknown): OutboxStatus['patched'] | undefined {
@@ -28,7 +29,7 @@ export async function outboxOf(db: Executes, column: 'topic_key' | 'project_key'
   const res =
     column === 'topic_key'
       ? await db.execute(sql`select seq::int as seq, op_id, kind, topic_key, project_key, ${OUT_PAYLOAD}, state, message,
-          _created_at as created_at from outbox where topic_key = ${key} order by seq desc limit ${n}`)
+          _created_at as created_at from outbox where topic_key = ${key} and kind <> 'steps_fetch' order by seq desc limit ${n}`)
       : await db.execute(sql`select seq::int as seq, op_id, kind, topic_key, project_key, ${OUT_PAYLOAD}, state, message,
           _created_at as created_at from outbox where project_key = ${key} order by seq desc limit ${n}`);
   return asRows<OutboxView>(res);
@@ -41,12 +42,15 @@ export class OutboxStore {
 
   constructor(private readonly db: Executes) {
     this.acks = new Batcher<string, OutboxStatus>(async (ids: string[]): Promise<Map<string, OutboxStatus>> => {
-      const rows = asRows<OutboxStatus & { patched?: unknown }>(await this.db.execute(sql`select op_id, kind, state, coalesce(message, '') as message,
-          _created_at as created_at, payload->'_patched' as patched
+      const rows = asRows<OutboxStatus & { patched?: unknown; data?: unknown }>(await this.db.execute(sql`select op_id, kind, state, coalesce(message, '') as message,
+          _created_at as created_at, payload->'_patched' as patched, payload->'_data' as data
         from outbox where op_id in (${sql.join(ids.map((x: string) => sql`${x}`), sql`, `)})`));
-      return new Map(rows.map(({ patched, ...r }): [string, OutboxStatus] => {
+      return new Map(rows.map(({ patched, data, ...r }): [string, OutboxStatus] => {
         const p: OutboxStatus['patched'] | undefined = patchedOf(patched);
-        return [r.op_id, p ? { ...r, patched: p } : r];
+        const d: OutboxStatus['data'] | undefined = data !== undefined && data !== null
+          ? stepsFetchResultOf(typeof data === 'string' ? safeJson(data) : data)
+          : undefined;
+        return [r.op_id, { ...r, ...(p ? { patched: p } : {}), ...(d ? { data: d } : {}) }];
       }));
     });
   }

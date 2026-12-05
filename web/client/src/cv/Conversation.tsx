@@ -253,7 +253,7 @@ export const Conversation: React.FC<{
     );
   }
   const recentOps: OutboxView[] = outbox
-    .filter((o: OutboxView) => o.kind !== 'say' && o.kind !== 'seen')
+    .filter((o: OutboxView) => o.kind !== 'say' && o.kind !== 'seen' && o.kind !== 'steps_fetch')
     .filter((o: OutboxView) => (o.state === 'done' ? (ageMs(o.created_at) ?? 0) < 60000 : o.state === 'failed' ? (ageMs(o.created_at) ?? 0) < 30 * 60000 : true))
     .slice(0, 3);
   const waiting: boolean = !!asking || (!!topic && isWaiting(topic));

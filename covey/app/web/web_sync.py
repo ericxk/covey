@@ -51,7 +51,7 @@ from pathlib import Path
 
 from covey.app import card_lanes, topic_links
 from covey.app.panels import schedules, self_upgrade
-from covey.app.web import web_files, web_images, web_memory, web_pairing, web_quota
+from covey.app.web import web_files, web_images, web_memory, web_pairing, web_quota, web_turns
 from covey.app.web.web_collect import Collector, Shared
 from covey.app.web.web_ops import TOKEN, Ops
 from covey.app.web.web_push_client import Client, WebError
@@ -256,6 +256,7 @@ class WebSync:
         self.ops.quota_pushed = lambda: self.push_quota(full=True, wait=SETTINGS_LOCK_WAIT)  # 刷新: each side as it ends.
         self.ops.shown = self.shown_groups  # 群里的话题 (v61): loaded on demand so early inbox ops do not race the first push.
         self.ops.groups_changed = lambda: setattr(self, "scope_read", None)  # A group's 不管了: its record is read again at once.
+        self.ops.steps_max_bytes = lambda: min(web_turns.FULL_STEPS_BYTES, max(400_000, self.client.batch_bytes() - 100_000))
         self.sent = {}  # (type, key) -> the rev pushed last.
         # (type, key) -> (item, whose, seq): what a pass read and the page has not got, the newest read of each; sent a batch a quick look.
         self.backlog, self.backlog_lock = {}, threading.Lock()
@@ -1960,6 +1961,8 @@ class WebSync:
         else the one of the chat-wide ones (settings, launch, tidy, memory)."""
         if row.get("kind") == "upgrade":
             return "upgrade"
+        if row.get("kind") == "steps_fetch":
+            return "read:" + str(row.get("topic_key") or "")
         if row.get("topic_key"):
             return "topic:" + str(row["topic_key"])
         if row.get("project_key"):
@@ -1973,44 +1976,48 @@ class WebSync:
         began = time.monotonic()
         queued = (began - self.inflight.get(op_id, began)) * 1000
         bundle = None
+        touched = []
+        later = []
         try:
             with card_lanes.collecting() as later:
                 state, message = self.ops.run(row)
+            op_data = self.ops.pop_op_data(op_id)
             ledger.finish(op_id, state, message)
             ran = time.monotonic()
-            touched = [str(row["topic_key"])] if row.get("topic_key") else []
-            opened = self.ops.opened_topic(row)
-            if opened:  # Else the page waits a minute for the topic it has just opened.
-                touched.append(opened)
-            if row.get("project_key") or kind in ("launch", "project_finish", "project_stop", "say", "stop", "topic_move", "project_rename", "project_avatar"):
-                with self.shared.lock:  # It may have changed a project or a collaboration: the touch reads them again.
-                    self.shared.generation += 1
-            self.expect_images(row, touched)
-            for topic in touched:
-                self.collector.touch(topic)
-            with self.touch_lock:
+            if kind != "steps_fetch":
+                touched = [str(row["topic_key"])] if row.get("topic_key") else []
+                opened = self.ops.opened_topic(row)
+                if opened:  # Else the page waits a minute for the topic it has just opened.
+                    touched.append(opened)
+                if row.get("project_key") or kind in ("launch", "project_finish", "project_stop", "say", "stop", "topic_move", "project_rename", "project_avatar"):
+                    with self.shared.lock:  # It may have changed a project or a collaboration: the touch reads them again.
+                        self.shared.generation += 1
+                self.expect_images(row, touched)
                 for topic in touched:
-                    self.touch_marks[topic] = (kind, seq, ran)
-            self.wake.set()  # The quick look builds what the operation touched now, not at its next tick.
-            mode = self.ack_mode()
-            bundle = AckBundle(mode) if mode else None
-            self.bundle_local.bundle = bundle
-            try:
-                with self.client.urgent():
-                    if kind in BEFORE_ACK:
-                        self.before_ack(kind, row)  # The page reads the new settings, the tidy list, the memory when it sees done.
-                    if kind == "answer":
-                        self.push_question(row)  # Closed questions go up on both done and stale-conflict failed acks.
-                    if kind in PATCHES and state == "done" and row.get("topic_key"):
-                        self.patch_topic(str(row["topic_key"]), kind)  # 看过, 不管了, 移动归属: the topic's item on the page with the ack.
-                    if kind in ("topic_move", "project_rename", "project_avatar") and state == "done":
-                        self.patch_projects(self.ops.pop_touched_projects(op_id), kind)
-                    else:
-                        self.ops.pop_touched_projects(op_id)
-            finally:
-                self.bundle_local.bundle = None
+                    self.collector.touch(topic)
+                with self.touch_lock:
+                    for topic in touched:
+                        self.touch_marks[topic] = (kind, seq, ran)
+                self.wake.set()  # The quick look builds what the operation touched now, not at its next tick.
+                mode = self.ack_mode()
+                bundle = AckBundle(mode) if mode else None
+                self.bundle_local.bundle = bundle
+                try:
+                    with self.client.urgent():
+                        if kind in BEFORE_ACK:
+                            self.before_ack(kind, row)  # The page reads the new settings, the tidy list, the memory when it sees done.
+                        if kind == "answer":
+                            self.push_question(row)  # Closed questions go up on both done and stale-conflict failed acks.
+                        if kind in PATCHES and state == "done" and row.get("topic_key"):
+                            self.patch_topic(str(row["topic_key"]), kind)  # 看过, 不管了, 移动归属: the topic's item on the page with the ack.
+                        if kind in ("topic_move", "project_rename", "project_avatar") and state == "done":
+                            self.patch_projects(self.ops.pop_touched_projects(op_id), kind)
+                        else:
+                            self.ops.pop_touched_projects(op_id)
+                finally:
+                    self.bundle_local.bundle = None
             pushed = time.monotonic()
-            self.ack(kind, seq, op_id, state, ledger, bundle)
+            self.ack(kind, seq, op_id, state, ledger, bundle, data=op_data)
             acked = time.monotonic()
             written = epoch_seconds(row.get("created_at")) if row.get("created_at") else None
             wait = f"wait={max(0.0, fetched - written) * 1000:.0f}ms " if written else ""
@@ -2018,6 +2025,7 @@ class WebSync:
             self.runtime.log(f"web op {kind} seq={seq} {wait}queue={queued:.0f}ms run={(ran - began) * 1000:.0f}ms "
                              f"push={(pushed - ran) * 1000:.0f}ms ack={(acked - pushed) * 1000:.0f}ms{rode}")
         finally:
+            self.ops.pop_op_data(op_id)
             if bundle is not None:
                 self.release(bundle.whoses)
             with self.inflight_lock:
@@ -2039,7 +2047,7 @@ class WebSync:
             return "probe"
         return None
 
-    def ack(self, kind, seq, op_id, state, ledger, bundle) -> None:
+    def ack(self, kind, seq, op_id, state, ledger, bundle, data=None) -> None:
         """POST /sync/ack of one operation, with the items its pushes left for it (``bundle``, K5). Whether the page wrote them is
         learned from its answer (core/web_sync.py ack_took); items that rode on the ack alone and were not written go by /sync/upsert
         right after, or are taken back (``unbundle``) when that fails too. A failed ack: the page hands the row out again and the next
@@ -2048,8 +2056,10 @@ class WebSync:
         if bundle is not None:
             with self.backlog_lock:  # One posted newer meanwhile (another thread's, after ACK_HOLD_WAIT) is not put back by the ack.
                 items = [each for each in bundle.items if self.sent.get((each["type"], each["key"])) == each["rev"]]
-        body = {"results": [{"seq": seq, "op_id": op_id, "state": state, "message": ledger.get(op_id)["message"]}],
-                **({"items": items} if items else {})}
+        entry = {"seq": seq, "op_id": op_id, "state": state, "message": ledger.get(op_id)["message"]}
+        if data is not None:
+            entry["data"] = data
+        body = {"results": [entry], **({"items": items} if items else {})}
         alone = bundle is not None and bundle.mode == "ack"
         try:
             try:

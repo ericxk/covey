@@ -98,7 +98,7 @@ import threading
 import time
 from pathlib import Path
 
-from covey.app.turns import auto_retry, policy_retry
+from covey.app.turns import auto_retry, live, policy_retry
 from covey.app.project import project_clicks, project_lead, project_loop, project_members, project_tools
 from covey.app.memory import memory_collect, memory_proof
 from covey.app.answers import WEB, AnswerBy, AnswerIncomplete, answer_fields, skip_all_fields, submitted_answer
@@ -106,7 +106,7 @@ from covey.app.binding import stale_job_card
 from covey.app.card_lanes import after_ack
 from covey.app.runtime import job_stage, supplement_target_of
 from covey.app.panels import quota_watch, schedules, self_upgrade
-from covey.app.web import web_files, web_memory, web_quota
+from covey.app.web import web_files, web_memory, web_quota, web_turns
 from covey.app.web.web_settings import WebSettings
 from covey.app.web.web_turns import STOP_AUTO_RETRY
 from covey.core import board_read, by_line, inbound_ledger, collab, collab_records, failure, home_files, memstore, project_memory, projects, revisits, triage, turn_source, web_sync
@@ -116,8 +116,10 @@ from covey.core.butler import is_butler_root
 from covey.core.history_storage import append_history
 from covey.core.jobs import JOB_STOP_ACTION_KIND, find_job_record, topic_job_records
 from covey.core.state import read_object
+from covey.core.statuses import NOT_ENDED
 from covey.core.steer import SteerRefused, SteerUncertain
 from covey.core.topics import TITLE_CHARS, remember_topic_message, set_topic_title, topic_file, topic_title
+from covey.core.trace_store import load_trace, trace_path
 from covey.cards.question_cards import SET_ASIDE, SUPPLEMENT
 from covey.feishu.events import REPLY_CONTEXT
 
@@ -186,6 +188,8 @@ class Ops:
         self.groups_changed = lambda: None  # A group's record changed (its 不管了): app/web/web_sync.py reads the groups again.
         self._touched_lock = threading.Lock()
         self._touched_projects = {}  # op_id -> list of project ids modified by topic_move / project_rename (for K5 ack push).
+        self._op_data = {}  # op_id -> ephemeral read-only payload carried on /sync/ack (steps_fetch, v70).
+        self.steps_max_bytes = lambda: web_turns.FULL_STEPS_BYTES
 
     def _note_projects(self, op_id: str, *pids) -> None:
         ids = [str(p) for p in pids if p]
@@ -197,6 +201,18 @@ class Ops:
     def pop_touched_projects(self, op_id: str) -> list:
         with self._touched_lock:
             return self._touched_projects.pop(op_id, [])
+
+    def _set_op_data(self, op_id: str, data: dict) -> None:
+        if not op_id:
+            return
+        with self._touched_lock:
+            self._op_data[op_id] = data
+            while len(self._op_data) > 32:
+                self._op_data.pop(next(iter(self._op_data)))
+
+    def pop_op_data(self, op_id: str):
+        with self._touched_lock:
+            return self._op_data.pop(op_id, None)
 
     @property
     def runtime(self):
@@ -235,7 +251,8 @@ class Ops:
                        "schedule_remove": self.schedule_remove,
                        "topic_pin": self.topic_pin, "topic_rename": self.topic_rename,
                        "topic_move": self.topic_move, "project_rename": self.project_rename,
-                       "project_avatar": self.project_avatar, "topic_fetch": self.topic_fetch}.get(kind)
+                       "project_avatar": self.project_avatar, "topic_fetch": self.topic_fetch,
+                       "steps_fetch": self.steps_fetch}.get(kind)
             if handler is None:
                 raise ValueError(f"不认识的操作：{kind[:20]}")
             chat = self.runtime.access.owner_chat()
@@ -754,6 +771,56 @@ class Ops:
         if data.get("proxy"):
             raise ValueError("代答的话题不在网页上")
         return "已取回网页，稍等就能看到它的对话" if web_sync.fetch(state, topic, time.time()) else "已经取回过了，正在刷新它的对话"
+
+    # -- steps_fetch -------------------------------------------------------------------------------------------------------
+
+    def steps_fetch(self, state, chat, row, payload) -> str:
+        """Full steps and progress notes of one turn (data contract v70 ``steps_fetch``): read-only on-demand lookup."""
+        if self.runtime.access.is_owner(self.runtime.owner_open_id or "") is not True:
+            raise ValueError("只有机器人的使用者能查看完整步骤")
+        topic = str(row.get("topic_key") or "")
+        job_id = str(payload.get("job_id") or "").strip()
+        if not TOPIC_ID.fullmatch(topic):
+            raise ValueError("没有话题编号")
+        if not job_id.isdigit():
+            raise ValueError("缺少有效的任务编号")
+        if not is_butler_root(topic, chat):
+            data = read_object(topic_file(state, topic))
+            if data:
+                if data.get("chat_id") != chat:
+                    raise ValueError("这个话题不认识，或不在你的私聊里")
+                if data.get("proxy"):
+                    raise ValueError("代答的话题不在网页上")
+            elif not projects.lead_record(state, topic, chat):
+                raise ValueError("这个话题不认识，或不在你的私聊里")
+        record = next((each for each in topic_job_records(state, topic, chat_id=chat)
+                       if str(each.get("job_id") or "") == job_id), None)
+        if record is None:
+            found = find_job_record(state, job_id)
+            if found and str(found.get("topic_id") or "") == topic and str(found.get("chat_id") or "") == chat:
+                record = found
+        if record is None:
+            raise ValueError("找不到这一轮的本地记录，暂时只能查看已同步步骤")
+        snapshot = None
+        key = str(record.get("key") or "")
+        if key and record.get("status") in NOT_ENDED:
+            book = live.book()
+            if book is not None:
+                try:
+                    snapshot = book.trace(trace_path(state, key).stem)
+                except (OSError, ValueError):
+                    snapshot = None
+        if snapshot is None:
+            snapshot = load_trace(state, record)
+        if not isinstance(snapshot, dict) or not snapshot:
+            raise ValueError("这一轮的完整轨迹文件已清理，暂时只能查看已同步步骤")
+        result = web_turns.full_process(snapshot, max_bytes=self.steps_max_bytes())
+        if not result["steps"] and not result.get("progress_notes"):
+            raise ValueError("这一轮没有可展示的执行步骤")
+        self._set_op_data(str(row.get("op_id") or ""), result)
+        if result["complete"]:
+            return f"已加载全部 {result['total_steps']} 步"
+        return f"已加载最近 {len(result['steps'])} 步（共 {result['total_steps']} 步）"
 
     # -- topic_rename ------------------------------------------------------------------------------------------------------
 

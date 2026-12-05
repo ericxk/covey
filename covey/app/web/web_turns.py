@@ -29,6 +29,7 @@ one turn, and never raises."""
 from __future__ import annotations
 
 import html
+import json
 import re
 import time
 from pathlib import Path
@@ -50,6 +51,11 @@ PROGRESS_NOTES_KEPT = 40
 PROGRESS_NOTE_CHARS = 1500
 PROGRESS_NOTES_BYTES = 20_000
 PROGRESS_NOTE_TITLE = "进展说明"
+# On-demand full step fetch (data contract v70 ``steps_fetch``): bounded for ack transport safety while fitting multi-hour turns.
+FULL_STEPS_MAX = 3000
+FULL_STEPS_BYTES = 1_500_000
+FULL_NOTES_MAX = 400
+FULL_NOTES_BYTES = 250_000
 RUNNING_STEP = 10  # Seconds: the 用时 of a running turn moves by this much.
 LABEL_CHARS = 80
 CHECKPOINT_TITLE = "更新检查点"  # core/trace.py CHECKPOINT_STEP: a command that writes the task's checkpoint.
@@ -114,11 +120,11 @@ def steps_of(snapshot) -> list:
     return _all_steps(snapshot)[-STEPS_KEPT:]
 
 
-def progress_notes_of(snapshot) -> list:
+def progress_notes_of(snapshot, max_items=PROGRESS_NOTES_KEPT, max_bytes=PROGRESS_NOTES_BYTES) -> list:
     """Timestamped progress notes of the snapshot, oldest first (data contract v69 ``progress_notes``).
 
-    Keeps the newest notes within ``PROGRESS_NOTES_KEPT`` and ``PROGRESS_NOTES_BYTES`` so long turns stay bounded while
-    preserving the exact ``started`` timestamp needed to interleave each note with the tool calls it triggered."""
+    Keeps the newest notes within ``max_items`` and ``max_bytes`` so routine sync stays bounded while on-demand
+    ``steps_fetch`` (v70) can pull the full narrative trail."""
     snapshot = snapshot if isinstance(snapshot, dict) else {}
     steps = snapshot.get("steps")
     if not isinstance(steps, dict):
@@ -141,17 +147,40 @@ def progress_notes_of(snapshot) -> list:
         rows.append({"id": str(key), "at": at, "text": raw})
     if not rows:
         return []
-    rows = rows[-PROGRESS_NOTES_KEPT:]
+    rows = rows[-max_items:]
     kept = []
     used = 0
     for row in reversed(rows):
         size = len(row["text"].encode("utf-8")) + 48
-        if kept and used + size > PROGRESS_NOTES_BYTES:
+        if kept and used + size > max_bytes:
             break
         kept.append(row)
         used += size
     kept.reverse()
     return kept
+
+
+def full_process(snapshot, max_steps=FULL_STEPS_MAX, max_bytes=FULL_STEPS_BYTES) -> dict:
+    """Full steps and progress notes for on-demand ``steps_fetch`` (data contract v70), bounded to fit one ack."""
+    rows = _all_steps(snapshot)
+    total = len(rows)
+    budget = max(64_000, int(max_bytes))
+    notes = progress_notes_of(snapshot, max_items=FULL_NOTES_MAX, max_bytes=min(FULL_NOTES_BYTES, budget // 4))
+    notes_bytes = len(json.dumps(notes, ensure_ascii=False).encode("utf-8")) if notes else 0
+    step_budget = max(32_000, budget - notes_bytes - 4096)
+    kept = []
+    used = 0
+    for row in reversed(rows[-max(1, int(max_steps)):]):
+        size = len(json.dumps(row, ensure_ascii=False).encode("utf-8")) + 2
+        if kept and used + size > step_budget:
+            break
+        kept.append(row)
+        used += size
+    kept.reverse()
+    out = {"steps": kept, "total_steps": total, "complete": len(kept) == total}
+    if notes:
+        out["progress_notes"] = notes
+    return out
 
 
 def plain_words(text) -> str:

@@ -65,6 +65,16 @@ export function sayFiles(v: unknown): SayFile[] {
   });
 }
 
+/** v70：按需拉取某一轮的完整步骤：要 topic_key、不带 project_key，payload 只有任务号 job_id */
+export function stepsFetchShape(payload: Record<string, unknown>, topicKey: string, projectKey: string): { job_id: string } | { error: string } {
+  if (!topicKey || projectKey) return { error: 'steps_fetch 要 topic_key、不带 project_key' };
+  const extra = Object.keys(payload).filter((k: string) => k !== 'job_id');
+  if (extra.length) return { error: `steps_fetch 不认识 ${extra[0]}` };
+  const job: string = typeof payload.job_id === 'number' && Number.isInteger(payload.job_id) ? String(payload.job_id) : str(payload.job_id).trim();
+  if (!/^\d{1,12}$/u.test(job)) return { error: 'steps_fetch 要任务号 job_id' };
+  return { job_id: job };
+}
+
 /** v33：recover 操作的形状（没成功的一轮上的按钮：检查并继续、现在重试、看原因、拆小再试、停止自动重试）：
  * 要 topic_key、不带 project_key，payload 只有 job_id（任务号，数字或数字串）和 action。能不能做由 Covey 按记录定，这里只挡形状不对的。
  * 对就返回规整后的任务号，不对返回原因（400 的消息） */
@@ -351,6 +361,13 @@ export function checkOutbox(kind: string, payload: Record<string, unknown>, req:
     // v68：把历史话题目录里的老话题取回网页；话题网页上本来就没有，是不是你的由 Covey 核
     if (!str(req.topic_key) || str(req.project_key)) throw new BadRequestException('topic_fetch 要 topic_key、不带 project_key');
     if (Object.keys(payload).length) throw new BadRequestException('topic_fetch 的 payload 要是空的');
+    return;
+  }
+  if (kind === 'steps_fetch') {
+    // v70：按需拉取某一轮的完整执行步骤与进展说明（只读）
+    const shape = stepsFetchShape(payload, str(req.topic_key), str(req.project_key));
+    if ('error' in shape) throw new BadRequestException(shape.error);
+    payload.job_id = shape.job_id;
     return;
   }
   if (kind === 'dismiss') {

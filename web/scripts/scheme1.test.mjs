@@ -574,3 +574,92 @@ test('顶部标签栏 Option/Alt +1..+9 角标、拖拽防误切、?fetch=1 豁�
   assert.doesNotMatch(readCv('mobile.css'), /\.mdock-row/u);
   assert.doesNotMatch(readCv('mobile.css'), /\.cv\.m\.kb-open \.mcomp/u);
 });
+
+test('长任务按需加载（v70 steps_fetch）：664 步实时合并、真实序号 1..664、分段展开与旧版/离线优雅退回守卫', async () => {
+  const PS = await import('../client/src/cv/processStream.ts');
+  const OT = await import('../client/src/cv/opTrack.ts');
+  const T0 = 1776000000;
+
+  const mkStep = (i, dur = 1, status = 'done') => ({
+    id: `s${i}`,
+    kind: i % 2 === 0 ? 'command' : 'read',
+    label: `执行命令：第 ${i} 步`,
+    started_at: T0 + i * 2,
+    ended_at: status === 'running' ? null : T0 + i * 2 + dur,
+    status,
+  });
+
+  // 1. 截断态（80 / 664）：步骤序号对齐到 585..664
+  const synced80 = Array.from({ length: 80 }, (_, idx) => mkStep(585 + idx, idx === 79 ? 0 : 1, idx === 79 ? 'running' : 'done'));
+  const truncModel = PS.buildProcessModel({ steps: synced80, totalSteps: 664, live: true, now: T0 + 1400 });
+  assert.equal(truncModel.truncated, true);
+  assert.equal(truncModel.steps[0].index, 585);
+  assert.equal(truncModel.steps[79].index, 664);
+
+  // 2. 按需拉取 664 步后，运行态继续推来 664 完成 + 新增 665/666：无缝合并，1..666 连续且慢步骤统计覆盖全量
+  const fetched664 = {
+    steps: Array.from({ length: 664 }, (_, idx) => mkStep(idx + 1, idx === 9 || idx === 600 ? 8.5 : 0.8, idx === 663 ? 'running' : 'done')),
+    total_steps: 664,
+    progress_notes: Array.from({ length: 30 }, (_, idx) => ({ id: `pn-${idx + 1}`, at: T0 + idx * 44, text: `阶段 ${idx + 1}` })),
+    complete: true,
+  };
+  const newerLive = [mkStep(664, 1.2, 'done'), mkStep(665, 9.0, 'done'), mkStep(666, 0, 'running')];
+  const merged = PS.mergeFullProcess(fetched664, newerLive, 666, [{ id: 'pn-31', at: T0 + 1330, text: '阶段 31' }]);
+  assert.equal(merged.steps.length, 666);
+  assert.equal(merged.totalSteps, 666);
+  assert.equal(merged.steps[0].id, 's1');
+  assert.equal(merged.steps[663].status, 'done');
+  assert.equal(merged.steps[665].status, 'running');
+  assert.equal(merged.progressNotes.length, 31);
+
+  const fullModel = PS.buildProcessModel({
+    steps: merged.steps,
+    totalSteps: merged.totalSteps,
+    progressNotes: merged.progressNotes,
+    live: true,
+    now: T0 + 1340,
+  });
+  assert.equal(fullModel.truncated, false);
+  assert.equal(fullModel.shownSteps, 666);
+  assert.equal(fullModel.steps[0].index, 1);
+  assert.equal(fullModel.steps[665].index, 666);
+  assert.equal(fullModel.slowCount, 3, '慢步骤统计覆盖第 10、601、665 步全量');
+
+  // 3. 分段展开：纯工具 666 步按 maxShown=80 分段，避免手机端一次渲染 666 行
+  const p1 = PS.slicePlainSteps(fullModel.steps, { expandedEarlier: true, slowOnly: false, maxShown: 80 });
+  assert.equal(p1.shown.length, 80);
+  assert.equal(p1.earlierCount, 586);
+  assert.equal(p1.shown[0].index, 587);
+  const pAll = PS.slicePlainSteps(fullModel.steps, { expandedEarlier: true, slowOnly: false, maxShown: 666 });
+  assert.equal(pAll.shown.length, 666);
+  assert.equal(pAll.earlierCount, 0);
+  assert.equal(pAll.shown[0].index, 1);
+
+  // 4. 章节与单章内分段展开
+  const c1 = PS.sliceChapters(fullModel.chapters, { live: true, expandedEarlier: true, slowOnly: false, maxShown: 16 });
+  assert.equal(c1.shown.length, 16);
+  assert.equal(c1.earlierCount, fullModel.chapters.length - 16);
+  const bigBucket = PS.sliceChapterSteps(fullModel.steps.slice(0, 200), 80);
+  assert.equal(bigBucket.shown.length, 80);
+  assert.equal(bigBucket.hidden, 120);
+
+  // 5. opTrack：steps_fetch 不触发常规快照/轮次轮询，且 trackReceipt 原样透传 data
+  assert.deepEqual(OT.pullPlan({ kind: 'steps_fetch', topic_key: 't1', payload: { job_id: '1' } }, true), { all: [], follow: [] });
+  let clock = 0;
+  const rec = await OT.trackReceipt({
+    now: () => clock,
+    sleep: async (ms) => { clock += ms; },
+    status: async () => ({ state: 'done', message: '已加载全部 664 步', data: fetched664 }),
+  }, 'op-sf');
+  assert.equal(rec.phase, 'done');
+  assert.equal(rec.data?.steps.length, 664);
+
+  // 6. 前端接线守卫：chatTurn 传 topicKey/jobId，Waterfall 具备按需拉取、降级文案与 content-visibility
+  const ct = readCv('chatTurn.tsx');
+  const wf = readCv('Waterfall.tsx');
+  assert.match(ct, /<ProcessStream[\s\S]*?topicKey=\{turn\.topic_key \?\? topicKey\}[\s\S]*?jobId=\{turn\.job_id\}/u);
+  assert.match(wf, /kind: 'steps_fetch'/u);
+  assert.match(wf, /canDo\(ops, 'steps_fetch'\)/u);
+  assert.match(wf, /当前 Covey 版本暂不支持加载更早步骤/u);
+  assert.match(readCv('scheme1.css'), /content-visibility:\s*auto/u);
+});

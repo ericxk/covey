@@ -181,6 +181,8 @@ export const AgentTurn = React.memo(function AgentTurn({ turn, hl, who, avatar, 
       ) : null}
       {hasLiveCard ? (
         <ProcessStream
+          topicKey={turn.topic_key ?? topicKey}
+          jobId={turn.job_id}
           steps={turn.steps}
           totalSteps={turn.total_steps}
           progressNotes={turn.progress_notes}
@@ -197,6 +199,8 @@ export const AgentTurn = React.memo(function AgentTurn({ turn, hl, who, avatar, 
       ) : null}
       {!live && showProcess ? (
         <ProcessStream
+          topicKey={turn.topic_key ?? topicKey}
+          jobId={turn.job_id}
           steps={turn.steps}
           totalSteps={turn.total_steps}
           progressNotes={turn.progress_notes}
