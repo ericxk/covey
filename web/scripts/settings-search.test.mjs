@@ -21,9 +21,9 @@ const DATA = {
 
 const ids = (found) => found.map((g) => `${g.id}:${g.items.map((i) => i.key).join(',')}`);
 
-test('能搜的段：配置的新话题、管家、辅助模型、子 Agent，群聊的群，代答的开关、模型、白名单；不在页签里的页不搜', () => {
+test('能搜的段：配置的新话题、管家、辅助模型、子 Agent，代答的开关、模型、白名单，旧群聊的群；不在页签里的页不搜', () => {
   const all = S.searchGroups(DATA, TABS);
-  assert.deepEqual(all.map((g) => g.id), ['config:topic', 'config:main', 'config:assist', 'config:more', 'groups:list', 'proxy:switch', 'proxy:model', 'proxy:contacts']);
+  assert.deepEqual(all.map((g) => g.id), ['config:topic', 'config:main', 'config:assist', 'config:more', 'proxy:switch', 'proxy:model', 'proxy:contacts', 'groups:list']);
   assert.deepEqual(S.searchGroups(DATA, [{ key: 'config', label: '配置' }]).map((g) => g.tab), ['config', 'config', 'config', 'config']);
   assert.deepEqual(S.searchGroups({ ...DATA, config: { error: '读不出来' } }, TABS).map((g) => g.tab).includes('config'), false);
 });
@@ -32,7 +32,7 @@ test('按名字、当前值、生效时机过滤；大小写不论；没有词�
   const g = S.searchGroups(DATA, TABS);
   assert.deepEqual(ids(S.filterGroups(g, 'sonnet')), ['config:more:subagent']);
   assert.deepEqual(ids(S.filterGroups(g, '压缩')), ['config:main:compact']);
-  assert.deepEqual(ids(S.filterGroups(g, '马上')), ['groups:list:g1', 'proxy:model:p_model']);
+  assert.deepEqual(ids(S.filterGroups(g, '马上')), ['proxy:model:p_model', 'groups:list:g1']);
   assert.deepEqual(S.filterGroups(g, '   '), []);
   assert.deepEqual(S.filterGroups(g, '找不到的东西'), []);
 });

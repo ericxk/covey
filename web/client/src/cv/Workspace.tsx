@@ -381,7 +381,7 @@ export const WorkspacePane: React.FC = () => {
   return (
     <div className="mc mc-embed ws" data-testid="workspace">
       <p className="mc-intro" data-testid="workspace-intro">
-        管理主目录、可用设备与环境约定。个人偏好与授权在<Link to={PD.MEMORY_TO}>「记忆」</Link>里。
+        管理主目录、设备与环境约定；个人偏好与授权在<Link to={PD.MEMORY_TO}>“记忆”</Link>里。
       </p>
       {review.notice}
       {home ? <SwitchBanner home={home} ops={ops} onRetry={(to: string) => setDrawer(to)} /> : null}
@@ -390,6 +390,31 @@ export const WorkspacePane: React.FC = () => {
       ) : null}
       <MachinesBlock nodes={nodes} nodesErr={PD.errorOf(data.nodes)} repos={repos} reposErr={PD.errorOf(data.repos)} ops={ops} link={link}
         review={review} peeks={files.data?.data.peek ?? {}} />
+      {data.config && !('error' in data.config) && data.config.topic.trusted?.length ? (
+        <section className="st-sec" id="ws-trusted" data-testid="workspace-trusted">
+          <h3 className="st-h">已授权目录</h3>
+          <div className="st-list st-card">
+            {data.config.topic.trusted.map((t: { key: string; text: string }) => (
+              <div key={t.key} className="st-item">
+                <div className="st-item-t">
+                  <div className="st-item-l">{t.text}</div>
+                  <Receipt s={ops.st[`untrust:${t.key}`]} />
+                </div>
+                <div className="st-item-c">
+                  <button
+                    type="button"
+                    className="st-link danger"
+                    disabled={ops.st[`untrust:${t.key}`]?.phase === 'saving'}
+                    onClick={() => void ops.run(`untrust:${t.key}`, { what: 'untrust', key: t.key })}
+                  >
+                    移除
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </section>
+      ) : null}
       {home ? <HomeDocBlock home={home} envRows={review.env} ctx={review.ctx} /> : null}
       {home ? (
         <section className="ws-adv" data-testid="workspace-advanced">

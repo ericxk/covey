@@ -3,8 +3,8 @@
 import type { QuotaAccount, QuotaData, QuotaPool, QuotaResponse, QuotaSource, QuotaWindow } from '@shared/api.interface';
 import { canDo } from './webOps';
 
-/** 设置页里的页签；Covey 有额度来源才有 */
-export const QUOTA_TAB = { key: 'quota', label: '账号与额度' } as const;
+/** 设置页里的页签；Covey 有额度来源才有（4 字菜单名，与运行与系统分组对齐） */
+export const QUOTA_TAB = { key: 'quota', label: '账号额度' } as const;
 
 /** 剩余不到这个比例就红 */
 export const TIGHT = 0.2;

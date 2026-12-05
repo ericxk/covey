@@ -25,19 +25,19 @@ const FeatureRow: React.FC<{ f: SettingsAboutFeature }> = ({ f }) => {
  * 设置页「能做什么」（只读，/settings/about；飞书设置卡上点进来）：这台机器能用哪些 Harness、哪些现在用不了和原因，
  * 按组列功能（组名后写开着几项，开着的在前），扩展，最后一段写怎么改开关。about 缺了（旧 Covey）写一句还没同步，不报错。
  */
-export const AboutTab: React.FC<{ about: SettingsAbout | null }> = ({ about }) => {
+export const AboutTab: React.FC<{ about: SettingsAbout | null; embedded?: boolean }> = ({ about, embedded }) => {
   if (!about) {
-    return <p className="st-faint" data-testid="about-missing">这一页的内容还没同步过来：Covey 升级到带「能做什么」的版本后会推上来，飞书设置卡上照旧能看。</p>;
+    return <p className="st-faint" data-testid="about-missing">这一页的内容还没同步过来：升级到支持“关于与能力”的版本后会推上来，飞书设置卡上照旧能看。</p>;
   }
   const groups: AboutGroup[] = aboutGroups(about);
   return (
-    <div className="ab" data-testid="about">
+    <div className={embedded ? 'ab ab-embed' : 'ab'} data-testid="about">
       <section className="st-sec">
         <h3 className="st-h">这台机器{about.host ? <span className="ab-meta">{about.host}</span> : null}</h3>
         <div className="st-list st-card">
           <div className="st-item">
             <div className="st-item-t">
-              <div className="st-item-l">能用的 Harness</div>
+              <div className="st-item-l">可用运行环境</div>
               <div className="st-item-d st-now">{about.harnesses.length ? about.harnesses.join('、') : '一个都没启用'}</div>
             </div>
           </div>
@@ -68,7 +68,7 @@ export const AboutTab: React.FC<{ about: SettingsAbout | null }> = ({ about }) =
         </div>
       </section>
       <section className="st-sec">
-        <p className="st-note">这一页只读。核心功能已默认开启；早晚汇总、免打扰、自动升级、代答等个人习惯可在本页对应设置项里调整。</p>
+        <p className="st-note">这一节只读。核心功能已全员默认开启；早晚汇总、夜间免打扰、定时自动升级可在“通用”中调整，代答相关可在“代答”中调整。</p>
       </section>
     </div>
   );

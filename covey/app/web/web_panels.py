@@ -551,28 +551,68 @@ def web_login_state(state_dir, now=None) -> dict:
     return {"qr": shown}
 
 
-def proxy_add(ctx, panel, email) -> str:
-    """添加 by e-mail (T1001): the one person the owner's contact search finds with exactly ``email`` (the 代答 card's lookup,
-    app/proxy/proxy_commands.py), into the whitelist."""
+def proxy_add(ctx, panel, query, *, group_members: bool = False, email_only: bool = False) -> str:
+    """添加联系人或群到代答白名单：兼容旧版 email 参数（严格邮箱校验）与新版 query 参数（姓名、邮箱、群名或 ou_/oc_ ID，可批量加入群成员）。"""
     from covey.app.proxy.proxy_commands import EMAIL
+    from covey.core import proxy as records
     proxy = panel.proxy
-    email = str(email or "").strip()
-    if not EMAIL.fullmatch(email) or len(email) > 200:
-        raise ValueError("邮箱格式不对")
+    raw = str(query or "").strip()
+    if email_only:
+        if not EMAIL.fullmatch(raw) or len(raw) > 200:
+            raise ValueError("邮箱格式不对")
+    elif not raw or len(raw) > 200:
+        raise ValueError("请输入姓名、邮箱、群名或 ou_/oc_ ID")
     settings = proxy.settings(ctx)
     if not settings.get("user_profile"):
         raise ValueError("部署没配好你的飞书身份（COVEY_PROXY_PROFILE），查不了联系人")
-    item, = proxy.commands.lookup(settings["user_profile"], [(email, [email])])
-    people = [c for c in item["candidates"] if c["kind"] == "p2p" and c.get("email", "").lower() == email.lower()]
+    profile = settings["user_profile"]
+    if (email_only or EMAIL.fullmatch(raw)) and not group_members:
+        item, = proxy.commands.lookup(profile, [(raw, [raw])])
+        people = [c for c in item["candidates"] if c["kind"] == "p2p" and c.get("email", "").lower() == raw.lower()]
+        if item["state"] == "error":
+            raise ValueError(f"没查成：{item.get('error') or '通讯录查询失败'}")
+        if len(people) != 1:
+            raise ValueError("没找到这个邮箱" if not people else "这个邮箱对上了不止一个人，请改用姓名或飞书 ID")
+        return proxy.commands.add_contact(ctx, settings, people[0])
+
+    if len(records.parse_names(raw)) > 1:
+        raise ValueError("一次只能添加一个联系人或群")
+    item = proxy.commands.lookup(profile, [(raw, [raw])])[0]
     if item["state"] == "error":
         raise ValueError(f"没查成：{item.get('error') or '通讯录查询失败'}")
-    if len(people) != 1:
-        raise ValueError("没找到这个邮箱" if not people else "这个邮箱对上了不止一个人，请到飞书代答卡上按名字选")
-    return proxy.commands.add_contact(ctx, settings, people[0])
+    candidates = item.get("candidates") or []
+    if group_members:
+        candidates = [c for c in candidates if c["kind"] == "group"]
+    if not candidates:
+        raise ValueError("没找到匹配的群" if group_members else f"没找到“{raw}”，请核对姓名、邮箱或飞书 ID")
+    if item["state"] != "unique" or len(candidates) > 1:
+        hints = []
+        for c in candidates[:4]:
+            tag = c["email"] if c["kind"] == "p2p" and "email" in c and c["email"] else c["target"]
+            hints.append(f"{c['name']}（{tag}）" if tag else c["name"])
+        more = f" 等 {len(candidates)} 个" if len(candidates) > 4 else ""
+        prefix = "找到近似结果，请核对后输入完整姓名、邮箱或飞书 ID：" if len(candidates) == 1 else "匹配到多个结果，请填更精确的邮箱或飞书 ID："
+        raise ValueError(prefix + "、".join(hints) + more)
+    picked = candidates[0]
+    if picked["kind"] == "group" and group_members:
+        users, total, _bots, whole = proxy.commands.group_members(profile, picked["target"])
+        owner_id = str(settings.get("owner_user_id") or "")
+        founds = [{"kind": "p2p", "target": u["open_id"], "name": u["name"] or u["open_id"]}
+                  for u in users if u["open_id"] != owner_id]
+        if not founds:
+            raise ValueError(f"群“{picked['name']}”里没有可加入的其他成员")
+        source = {"chat_id": picked["target"], "name": picked["name"]}
+        added, listed = proxy.commands.add_contacts(ctx, settings, founds, source=source)
+        extra = f"（群共 {total} 人，列表未拉全）" if not whole else ""
+        if not added:
+            return f"群“{picked['name']}”的 {len(listed)} 位成员都已在白名单{extra}。"
+        skipped = f"，另有 {len(listed)} 位已在白名单" if listed else ""
+        return f"已从群“{picked['name']}”加入 {len(added)} 位成员{skipped}{extra}。"
+    return proxy.commands.add_contact(ctx, settings, picked)
 
 
 def proxy_change(ctx, panel, payload) -> str:
-    """开启, 关闭, 添加 (by e-mail), 扫码登录, a model row, 暂停, 恢复, 移除: the card's own (app/proxy/proxy_panel.py, app/proxy/proxy_commands.py)."""
+    """开启, 关闭, 添加 (by e-mail/query/group), 扫码登录, a model row, 暂停, 恢复, 移除: the card's own (app/proxy/proxy_panel.py, app/proxy/proxy_commands.py)."""
     from covey.cards import proxy_panel as cards
     proxy = panel.proxy
     op = str(payload.get("op") or "")
@@ -586,7 +626,9 @@ def proxy_change(ctx, panel, payload) -> str:
                 return "代答已经是关闭的"
             return proxy.commands.cmd_disable(ctx, "", "", "")
         if op == "add":
-            return proxy_add(ctx, panel, payload.get("email"))
+            has_query = payload.get("query") is not None
+            target = payload.get("query") if has_query else payload.get("email")
+            return proxy_add(ctx, panel, target, group_members=bool(payload.get("group_members")), email_only=not has_query)
         if op == "login":
             return proxy.commands.cmd_web_login(ctx)
         if op == "row":

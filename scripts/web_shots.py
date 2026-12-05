@@ -751,10 +751,10 @@ SHIFTS = """(() => { window.__shifts = []; try { new PerformanceObserver((list) 
     if (!e.hadRecentInput) window.__shifts.push({ v: e.value, n: (e.sources || []).map((s) => s.node && s.node.className
     ? String(s.node.className).slice(0, 40) : '').slice(0, 3) }); }).observe({ type: 'layout-shift', buffered: true }); } catch (e) {} })();"""
 # 各页自己竖着滚的那个滚动区（html、body 不滚，T1093）：横向越界时手指能把整页左右拖，露出右边一大块空白
-PAGE_SCROLLERS = ".cv :is(.nb-scroll, .tl-page, .pl-page, .feed, .st-wrap, .lx-page, .scroll, .a-prmob)"
+PAGE_SCROLLERS = ".cv :is(.nb-scroll, .tl-page, .pl-page, .feed, .st-wrap, .st-main, .st-gnav, .lx-page, .scroll, .a-prmob)"
 # 设置页的控件（T1237：扩展一节的几行套在量成 0 宽的盒子里，控件全被裁掉，那一节只剩大片空白）：画出来了的每个控件都要有宽度，
 # 也不被外面 overflow 是 hidden、clip 的盒子横着裁掉（auto、scroll 的能滚过去看，不算）
-SETTINGS_CONTROLS = ".cv .st-wrap :is(input, select, textarea, button)"
+SETTINGS_CONTROLS = ".cv :is(.st-wrap, .st-shell) :is(input, select, textarea, button)"
 LOOK = """() => { const PAGE_SCROLLERS = '""" + PAGE_SCROLLERS + """'; const de = document.documentElement; const h1 = document.querySelector('.cv .main .hd h1');
     const cut = (e) => { const r = e.getBoundingClientRect(); if (r.width < 1) return true;
       for (let p = e.parentElement; p && p !== document.body; p = p.parentElement) { const o = getComputedStyle(p).overflowX;

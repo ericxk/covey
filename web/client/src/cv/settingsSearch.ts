@@ -1,117 +1,302 @@
-/* 设置页的搜索（T970，借 AgentDock 的设置中心）：顶上一个搜索框，按设置的名字、说明、当前值和生效时机过滤，跨页签列出命中的；
- * 命中的那一段（分组）整段列出（段名或说明命中），否则只列命中的几项。纯函数，单测 npm run test:settings-search。 */
+/* 设置页的搜索（方案 A）：按设置名字、说明、当前值和生效时机过滤，覆盖通用、模型、代答、扩展、工作空间、记忆、用量、账号额度与更新关于。纯函数，单测 npm run test:settings-search。 */
 import type {
-  SettingsConfigPage, SettingsData, SettingsError, SettingsGroupItem, SettingsGroupsPage, SettingsHomePage, SettingsNodesPage, SettingsProxyContact, SettingsProxyPage,
-  SettingsReposPage, SettingsRow,
+  SettingsConfigPage, SettingsData, SettingsError, SettingsExtensionSection, SettingsGroupItem, SettingsGroupsPage,
+  SettingsHomePage, SettingsNodesPage, SettingsProxyContact, SettingsProxyPage, SettingsReposPage, SettingsRow,
 } from '@shared/api.interface';
-import { ABOUT_TAB, ABOUT_TO, aboutOf } from './about';
+import { ABOUT_TAB, aboutOf } from './about';
+import { GENERAL_TAB, aboutTargetPath } from './settingsNav';
 
-/** 一段怎么画：几种格子（同配置页各段的 layout）、一项一行、时间选择行、群、白名单、代答开关 */
-type GroupLook = 'topic' | 'main' | 'lead' | 'assist' | 'proxy' | 'line' | 'time' | 'groups' | 'contacts' | 'proxy-switch' | 'links';
+/** 一段怎么画：模型分组、单行下拉、时间行、扩展卡、群、白名单、代答开关、快捷跳转链接 */
+type GroupLook = 'topic' | 'main' | 'lead' | 'assist' | 'proxy' | 'line' | 'time' | 'ext' | 'groups' | 'contacts' | 'proxy-switch' | 'links';
 
 export type SearchItem =
   | { kind: 'row'; key: string; row: SettingsRow; hay: string }
+  | { kind: 'ext'; key: string; section: SettingsExtensionSection; hay: string }
   | { kind: 'group'; key: string; group: SettingsGroupItem; hay: string }
   | { kind: 'contact'; key: string; contact: SettingsProxyContact; hay: string }
   | { kind: 'switch'; key: string; on: boolean; hay: string }
-  /** 工作空间的一项（B1）：名字、现在的样子，点了去工作空间那一块（to） */
   | { kind: 'link'; key: string; label: string; value: string; to: string; hay: string };
 
 export interface SearchGroup {
-  /** 'config:topic'、'groups:list'… */
   id: string;
   tab: string;
   tabLabel: string;
   title: string;
   look: GroupLook;
-  /** 这一段的说明（只用来匹配：段名或说明命中，整段列出） */
   note: string;
-  /** links 段里每行跳转那一下写什么，缺省“去<分类名>” */
   go?: string;
   items: SearchItem[];
 }
 
-/** 小写、空白并成一个空格 */
 const norm = (s: string): string => s.toLowerCase().replace(/\s+/gu, ' ').trim();
-/** 搜索词按空格拆开，每个都要中 */
 const termsOf = (q: string): string[] => norm(q).split(' ').filter((t: string) => t.length > 0);
 const has = (hay: string, terms: string[]): boolean => terms.every((t: string) => hay.includes(t));
 
 const isPage = <T>(p: T | SettingsError | undefined): p is T => !!p && typeof p === 'object' && typeof (p as SettingsError).error !== 'string';
+const isModelRowKey = (k: string): boolean => /^(?:t_|r_|l_|a_|p_|e_)?(harness|provider|model|effort)$/u.test(k) || k === 'assist';
 
-/** 一行设置能搜到的字：名字、当前值、生效时机 */
 const rowHay = (r: SettingsRow): string => norm([r.label, r.text, r.when ?? ''].join(' '));
-
 const rows = (list: SettingsRow[] | undefined): SearchItem[] =>
   (list ?? []).map((r: SettingsRow) => ({ kind: 'row' as const, key: r.key, row: r, hay: rowHay(r) }));
 
-/** 设置条目里能搜的各段，按页签和页面上的顺序；只看 tabs 里有的页签（下线的、搬走的页不搜） */
+/** 设置条目里能搜的各段，按页签和页面上的顺序；只看 tabs 里有的页签 */
 export function searchGroups(data: SettingsData, tabs: ReadonlyArray<{ key: string; label: string }>): SearchGroup[] {
   const label = (key: string): string | null => tabs.find((t) => t.key === key)?.label ?? null;
   const out: SearchGroup[] = [];
+  const cfg = isPage<SettingsConfigPage>(data.config) ? data.config : null;
+  const genLabel: string | null = label(GENERAL_TAB.key);
   const cfgLabel: string | null = label('config');
-  if (cfgLabel && isPage<SettingsConfigPage>(data.config)) {
-    const c: SettingsConfigPage = data.config;
+  const pxLabel: string | null = label('proxy');
+  const upLabel: string | null = label('upgrade');
+  const aboutLabel: string | null = label(ABOUT_TAB.key);
+
+  // 1) 通用：外观、话题排序、提醒与定时（早晚汇总、夜间免打扰、定时自动升级）、对话行为（长回答）
+  if (genLabel) {
+    out.push({
+      id: 'general:look',
+      tab: GENERAL_TAB.key,
+      tabLabel: genLabel,
+      title: '外观与浏览',
+      look: 'links',
+      go: '去通用',
+      note: '外观 主题 深色 浅色 排序 侧栏 话题排序',
+      items: [
+        { kind: 'link', key: 'general:theme', label: '外观', value: '深色 / 浅色主题切换', to: '/settings/general', hay: norm('外观 主题 深色 浅色 dark light theme') },
+        { kind: 'link', key: 'general:sort', label: '话题排序', value: '状态优先、最近活动、编号倒序或正序', to: '/settings/general', hay: norm('话题排序 侧栏 排序 状态优先 最近活动 编号倒序 编号正序') },
+      ],
+    });
+    if (cfg) {
+      const timeRows: SettingsRow[] = [...(cfg.reminders ?? []), ...(cfg.auto_upgrade ? [cfg.auto_upgrade] : [])];
+      if (timeRows.length) {
+        out.push({
+          id: 'general:reminders',
+          tab: GENERAL_TAB.key,
+          tabLabel: genLabel,
+          title: '提醒与定时',
+          look: 'time',
+          note: '早晚汇总 夜间免打扰 安静时段 提醒 定时自动升级 自动更新',
+          items: rows(timeRows),
+        });
+      }
+      const behaviorRows: SettingsRow[] = cfg.topic.rows.filter((r: SettingsRow) => !isModelRowKey(r.key));
+      if (behaviorRows.length) {
+        out.push({
+          id: 'general:behavior',
+          tab: GENERAL_TAB.key,
+          tabLabel: genLabel,
+          title: '对话行为',
+          look: 'line',
+          note: '长回答 云文档 卡片 展示',
+          items: rows(behaviorRows),
+        });
+      }
+    }
+  }
+
+  // 2) 模型（config）
+  if (cfgLabel && cfg) {
     const add = (id: string, title: string, look: GroupLook, note: string, items: SearchItem[]): void => {
       if (items.length) out.push({ id: `config:${id}`, tab: 'config', tabLabel: cfgLabel, title, look, note, items });
     };
-    add('topic', c.topic.title, 'topic', c.topic.note ?? '', rows(c.topic.rows));
-    if (c.main) add('main', c.main.title, 'main', c.main.note ?? '', rows(c.main.rows));
-    if (c.lead) add('lead', c.lead.title, 'lead', c.lead.note ?? '', rows(c.lead.rows));
-    if (c.assist) add('assist', c.assist.title, 'assist', [c.assist.note ?? '', c.assist.words].join(' '), rows(c.assist.rows));
-    add('more', '子 Agent', 'line', c.more_note ?? '', rows(c.more)); // Claude Code 子 Agent（配置页里排在“用哪个模型”一段）
-    if (c.reminders?.length) add('reminders', '提醒与汇总', 'time', '早晚汇总 夜间免打扰 安静时段 提醒', rows(c.reminders));
+    const topicRows = genLabel ? cfg.topic.rows.filter((r: SettingsRow) => isModelRowKey(r.key)) : cfg.topic.rows;
+    add('topic', cfg.topic.title, 'topic', cfg.topic.note ?? '', rows(topicRows));
+    if (cfg.main) add('main', cfg.main.title, 'main', cfg.main.note ?? '', rows(cfg.main.rows));
+    if (cfg.lead) add('lead', cfg.lead.title, 'lead', cfg.lead.note ?? '', rows(cfg.lead.rows));
+    if (cfg.assist) add('assist', cfg.assist.title, 'assist', [cfg.assist.note ?? '', cfg.assist.words].join(' '), rows(cfg.assist.rows));
+    add('more', '子 Agent', 'line', cfg.more_note ?? '', rows(cfg.more));
+    // 当没有“通用”页签（旧单测仅传 config/proxy）时，提醒仍归 config 下可搜
+    if (!genLabel && cfg.reminders?.length) {
+      add('reminders', '提醒与汇总', 'time', '早晚汇总 夜间免打扰 安静时段 提醒', rows(cfg.reminders));
+    }
   }
+
+  // 扩展（按 tab 归属到 proxy 或 config，全部纳入搜索）
+  if (cfg?.extensions?.length) {
+    for (const ext of cfg.extensions) {
+      const wantsProxy = ext.tab === 'proxy' || (!ext.tab && ext.key === 'agent_anywhere');
+      const targetTab = wantsProxy && pxLabel ? 'proxy' : (cfgLabel ? 'config' : null);
+      const targetLabel = targetTab ? label(targetTab) : null;
+      if (!targetTab || !targetLabel) continue;
+      const hay = norm([
+        ext.title,
+        ext.note ?? '',
+        ...ext.rows.flatMap((r) => [r.label, r.value, r.hint ?? '']),
+        ...(ext.model_rows ?? []).flatMap((r) => [r.label, r.text, r.when ?? '']),
+      ].join(' '));
+      out.push({
+        id: `${targetTab}:ext:${ext.key}`,
+        tab: targetTab,
+        tabLabel: targetLabel,
+        title: ext.title,
+        look: 'ext',
+        note: ext.note ?? '',
+        items: [{ kind: 'ext', key: `ext:${ext.key}`, section: ext, hay }],
+      });
+    }
+  }
+
+  // 3) 代答（proxy）
+  if (pxLabel && isPage<SettingsProxyPage>(data.proxy)) {
+    const p: SettingsProxyPage = data.proxy;
+    out.push({
+      id: 'proxy:switch',
+      tab: 'proxy',
+      tabLabel: pxLabel,
+      title: '开关',
+      look: 'proxy-switch',
+      note: '开启 关闭',
+      items: [{ kind: 'switch', key: 'proxy', on: p.enabled, hay: norm(`代答 ${p.enabled ? '开着 开启' : '关着 关闭'}`) }],
+    });
+    if (p.rows.length) out.push({ id: 'proxy:model', tab: 'proxy', tabLabel: pxLabel, title: '代答话题的模型', look: 'proxy', note: '', items: rows(p.rows) });
+    if (p.reply_check) out.push({ id: 'proxy:reply_check', tab: 'proxy', tabLabel: pxLabel, title: '发前检查', look: 'line', note: '代答 发前检查 拦截 仅记录', items: rows([p.reply_check]) });
+    const people: SearchItem[] = p.contacts.map((c: SettingsProxyContact) => ({
+      kind: 'contact' as const,
+      key: c.key,
+      contact: c,
+      hay: norm([c.name, c.kind, c.from ?? '', c.paused ? '已暂停' : ''].join(' ')),
+    }));
+    if (people.length) out.push({ id: 'proxy:contacts', tab: 'proxy', tabLabel: pxLabel, title: '白名单', look: 'contacts', note: '暂停 恢复 移除 联系人 群成员', items: people });
+  }
+
+  // 4) 工作空间
   const wsLabel: string | null = label('workspace');
-  if (wsLabel && !(isPage(data.workspace) && !data.repos)) {  // 旧 Covey 的「工作区」页（没推 repos）不是这一页
+  if (wsLabel && !(isPage(data.workspace) && !data.repos)) {
     const items: SearchItem[] = workspaceItems(data);
-    if (items.length) out.push({ id: 'workspace:all', tab: 'workspace', tabLabel: wsLabel, title: '工作空间', look: 'links', note: '主目录 产物目录 缓存和临时文件 AGENTS.md 角色规则 搜索排除 技能 常用路径 设备', items });
+    if (cfg?.topic.trusted?.length) {
+      items.push({
+        kind: 'link',
+        key: 'workspace:trusted',
+        label: '已授权目录',
+        value: `${cfg.topic.trusted.length} 个记住的工作区`,
+        to: '/settings/workspace',
+        hay: norm(['已授权目录 记住的工作区 信任', ...cfg.topic.trusted.map((t) => t.text)].join(' ')),
+      });
+    }
+    if (items.length) {
+      out.push({
+        id: 'workspace:all',
+        tab: 'workspace',
+        tabLabel: wsLabel,
+        title: '工作空间',
+        look: 'links',
+        note: '主目录 产物目录 缓存和临时文件 AGENTS.md 角色规则 搜索排除 技能 常用路径 设备 已授权目录',
+        items,
+      });
+    }
   }
+
+  // 5) 记忆 / 用量 / 账号额度 / 更新 快捷导航命中
+  const memLabel: string | null = label('memory');
+  if (memLabel) {
+    out.push({
+      id: 'memory:all',
+      tab: 'memory',
+      tabLabel: memLabel,
+      title: '长期记忆',
+      look: 'links',
+      go: '去记忆',
+      note: '记忆 长期规矩 工作资料 待审核 变更日志 偏好 授权',
+      items: [
+        { kind: 'link', key: 'memory:canvas', label: '长期规矩与工作资料', value: '查看和编辑跨任务个人偏好与授权', to: '/settings/memory', hay: norm('记忆 长期规矩 工作资料 偏好 授权 画布') },
+        { kind: 'link', key: 'memory:review', label: '待审核记忆', value: '确认或忽略系统学到的偏好', to: '/settings/memory/review', hay: norm('待审核 记忆 审批 采纳') },
+      ],
+    });
+  }
+
+  const usageLabel: string | null = label('usage');
+  if (usageLabel) {
+    out.push({
+      id: 'usage:all',
+      tab: 'usage',
+      tabLabel: usageLabel,
+      title: '用量统计',
+      look: 'links',
+      go: '看用量',
+      note: '用量 token 消耗 缓存命中 每日明细 统计',
+      items: [
+        { kind: 'link', key: 'usage:overview', label: '用量与明细', value: '按日、话题、专项和模型统计消耗', to: '/settings/usage', hay: norm('用量 token 消耗 每日明细 缓存命中 统计') },
+      ],
+    });
+  }
+
+  const quotaLabel: string | null = label('quota');
+  if (quotaLabel) {
+    out.push({
+      id: 'quota:all',
+      tab: 'quota',
+      tabLabel: quotaLabel,
+      title: '账号与额度',
+      look: 'links',
+      go: '看额度',
+      note: '账号 额度 5 小时 周剩余 日剩余 刷新 冷却',
+      items: [
+        { kind: 'link', key: 'quota:overview', label: '各来源剩余额度', value: '查看账号池状态与重置倒计时', to: '/settings/quota', hay: norm('账号 额度 剩余 重置 冷却 刷新 账号池') },
+      ],
+    });
+  }
+
+  // 旧群聊页签（兼容）
   const grpLabel: string | null = label('groups');
   if (grpLabel && isPage<SettingsGroupsPage>(data.groups)) {
     const items: SearchItem[] = data.groups.items.map((g: SettingsGroupItem) => ({
-      kind: 'group' as const, key: g.key, group: g,
+      kind: 'group' as const,
+      key: g.key,
+      group: g,
       hay: norm([g.name, g.space, g.state?.text ?? '', g.free ? `免@ ${g.free}` : '', g.when ?? ''].join(' ')),
     }));
     if (items.length) out.push({ id: 'groups:list', tab: 'groups', tabLabel: grpLabel, title: '群', look: 'groups', note: '停用 启用 免@', items });
   }
-  const pxLabel: string | null = label('proxy');
-  if (pxLabel && isPage<SettingsProxyPage>(data.proxy)) {
-    const p: SettingsProxyPage = data.proxy;
-    out.push({ id: 'proxy:switch', tab: 'proxy', tabLabel: pxLabel, title: '开关', look: 'proxy-switch', note: '开启 关闭',
-      items: [{ kind: 'switch', key: 'proxy', on: p.enabled, hay: norm(`代答 ${p.enabled ? '开着 开启' : '关着 关闭'}`) }] });
-    if (p.rows.length) out.push({ id: 'proxy:model', tab: 'proxy', tabLabel: pxLabel, title: '代答话题的模型', look: 'proxy', note: '', items: rows(p.rows) });
-    if (p.reply_check) out.push({ id: 'proxy:reply_check', tab: 'proxy', tabLabel: pxLabel, title: '发前检查', look: 'line', note: '代答 发前检查 拦截 仅记录', items: rows([p.reply_check]) });
-    const people: SearchItem[] = p.contacts.map((c: SettingsProxyContact) => ({
-      kind: 'contact' as const, key: c.key, contact: c, hay: norm([c.name, c.kind, c.from ?? '', c.paused ? '已暂停' : ''].join(' ')),
-    }));
-    if (people.length) out.push({ id: 'proxy:contacts', tab: 'proxy', tabLabel: pxLabel, title: '白名单', look: 'contacts', note: '暂停 恢复 移除', items: people });
+
+  // 更新与关于（有更新页时，自动升级若未在通用页出现则仍挂在更新下；“关于与能力”合并挂到更新页或独立关于页）
+  if (upLabel) {
+    if (!genLabel && cfg?.auto_upgrade) {
+      out.push({ id: 'upgrade:auto_upgrade', tab: 'upgrade', tabLabel: upLabel, title: '定时自动升级', look: 'time', note: '定时自动升级 每天 自动更新', items: rows([cfg.auto_upgrade]) });
+    }
+    out.push({
+      id: 'upgrade:check',
+      tab: 'upgrade',
+      tabLabel: upLabel,
+      title: '版本检查与升级',
+      look: 'links',
+      go: '去更新',
+      note: '更新 版本 升级 检查更新 全部更新 提交记录',
+      items: [
+        { kind: 'link', key: 'upgrade:panel', label: '检查更新与版本状态', value: '查看机器人服务和网页工作台版本', to: '/settings/upgrade', hay: norm('更新 版本 升级 检查更新 全部更新') },
+      ],
+    });
   }
-  const upLabel: string | null = label('upgrade');
-  if (upLabel && isPage<SettingsConfigPage>(data.config) && data.config.auto_upgrade) {
-    out.push({ id: 'upgrade:auto_upgrade', tab: 'upgrade', tabLabel: upLabel, title: '定时自动升级', look: 'time', note: '定时自动升级 每天 自动更新', items: rows([data.config.auto_upgrade]) });
-  }
-  // 「能做什么」（只读）：Harness、用不了的、每项功能、扩展各一行，点了去那一页；搜“能做什么”“扩展”“Harness”整段列出
-  const aboutLabel: string | null = label(ABOUT_TAB.key);
+
   const about = aboutOf(data);
-  if (aboutLabel && about) {
+  const aboutHostTab = upLabel ? 'upgrade' : aboutLabel ? ABOUT_TAB.key : null;
+  const aboutHostLabel = upLabel ?? aboutLabel;
+  if (aboutHostTab && aboutHostLabel && about) {
+    const targetTo = aboutTargetPath(!!upLabel);
     const items: SearchItem[] = [];
     const add = (key: string, lab: string, value: string): void => {
-      items.push({ kind: 'link', key: `about:${key}`, label: lab, value, to: ABOUT_TO, hay: norm([lab, value].join(' ')) });
+      items.push({ kind: 'link', key: `about:${key}`, label: lab, value, to: targetTo, hay: norm([lab, value].join(' ')) });
     };
-    add('harnesses', '能用的 Harness', about.harnesses.join('、'));
+    add('harnesses', '可用运行环境', about.harnesses.join('、'));
     for (const [name, why] of about.down) add(`down:${name}`, name, `用不了：${why}`);
     for (const f of about.features) add(`f:${f.name}`, f.name, `${f.on ? '开着' : '没开'}${f.good ? ` · ${f.good}` : ''}`);
     if (about.extensions.length) add('extensions', '扩展', about.extensions.join('、'));
-    out.push({ id: 'about:all', tab: ABOUT_TAB.key, tabLabel: aboutLabel, title: 'Harness、功能和扩展', look: 'links', go: '看详情', note: '能做什么 功能 能力 扩展 Harness 这台机器', items });
+    out.push({
+      id: 'about:all',
+      tab: aboutHostTab,
+      tabLabel: aboutHostLabel,
+      title: '关于与能力',
+      look: 'links',
+      go: '看详情',
+      note: '能做什么 关于 功能 能力 扩展 Harness 这台机器',
+      items,
+    });
   }
   return out;
 }
 
-/* ---------- 工作空间（B1）：主目录、产物目录、缓存和临时文件、AGENTS.md、搜索排除、技能、常用路径、本机与设备，一项一行，点了去那一块 ---------- */
+/* ---------- 工作空间（B1） ---------- */
 const WS_TO = '/settings/workspace';
 const at = (where: string): string => `${WS_TO}?at=${where}`;
-/** 工作空间能搜的几行：主目录块（v52 home）有才有主目录那几项，常用路径、设备推了才有；每项另带几个别的叫法，“缓存”“tmpdir”“.ignore”也能搜到 */
+
 export function workspaceItems(data: Pick<SettingsData, 'home' | 'repos' | 'nodes'>): SearchItem[] {
   const out: SearchItem[] = [];
   const add = (key: string, label: string, value: string, to: string, also: string): void => {
@@ -142,11 +327,6 @@ export function workspaceItems(data: Pick<SettingsData, 'home' | 'repos' | 'node
   return out;
 }
 
-/**
- * 按搜索词过滤：一项要中所有词，词可以落在页签名、段名或这一项自己的字上（“管家 模型”找到管家那段的模型）；段名中了整段列出
- * （命中的分组展开）。一项都没中时再看各段的说明，说明中了的段整段列出（说明长、词又常见，“管家 模型”不该把提到管家的几段都拉进来）。
- * 没有词时什么都不列。
- */
 export function filterGroups(groups: SearchGroup[], q: string): SearchGroup[] {
   const terms: string[] = termsOf(q);
   if (!terms.length) return [];
@@ -160,14 +340,12 @@ export function filterGroups(groups: SearchGroup[], q: string): SearchGroup[] {
   return groups.filter((g: SearchGroup) => has(`${head(g)} ${norm(g.note)}`, terms));
 }
 
-/** 每个页签命中几项（页签上的小数字） */
 export function countByTab(found: SearchGroup[]): Record<string, number> {
   const n: Record<string, number> = {};
   for (const g of found) n[g.tab] = (n[g.tab] ?? 0) + g.items.length;
   return n;
 }
 
-/** 一组设置的生效时机：都一样写一句；不一样时最多的那句在前，其余写“哪几项：什么时候” */
 export function whenLine(list: SettingsRow[]): string {
   const by = new Map<string, string[]>();
   for (const r of list) {
@@ -181,6 +359,5 @@ export function whenLine(list: SettingsRow[]): string {
   return [ordered[0][0], ...ordered.slice(1).map(([w, labels]: [string, string[]]) => `${labels.join('、')}：${w}`)].join('；');
 }
 
-/** 群、白名单这类一列一样的：去重后的生效时机 */
 export const sameWhen = (list: ReadonlyArray<{ when?: string }>): string =>
   [...new Set(list.map((x) => (x.when ?? '').trim()).filter((w: string) => w.length > 0))].join('；');

@@ -235,8 +235,24 @@ export function checkSettings(payload: Record<string, unknown>): void {
     } else if (op === 'pause' || op === 'resume' || op === 'remove') {
       if (!str(payload.contact) || str(payload.contact).length > 200) throw new BadRequestException(`proxy ${op} 要 contact`);
     } else if (op === 'add') {
+      const query: string = str(payload.query).trim();
       const email: string = str(payload.email).trim();
-      if (!email || email.length > 200 || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/u.test(email)) throw new BadRequestException('proxy add 要 email');
+      if (payload.group_members !== undefined && typeof payload.group_members !== 'boolean') {
+        throw new BadRequestException('proxy add 的 group_members 要是布尔');
+      }
+      if (query) {
+        if (query.length > 200) throw new BadRequestException('proxy add 的 query 最多 200 字');
+      } else if (!email || email.length > 200 || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/u.test(email)) {
+        throw new BadRequestException('proxy add 要 query 或 email');
+      }
+    }
+  } else if (what === 'extension') {
+    const section: string = str(payload.section).trim();
+    const row: string = str(payload.row).trim();
+    if (!section || section.length > 60) throw new BadRequestException('extension 要 section');
+    if (!row || row.length > 60) throw new BadRequestException('extension 要 row');
+    if (typeof payload.value !== 'string' || payload.value.length > 200) {
+      throw new BadRequestException('extension 要 value（字符串，最多 200 字）');
     }
   }
 }

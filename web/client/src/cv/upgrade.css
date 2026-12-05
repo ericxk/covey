@@ -1,8 +1,8 @@
 /* 「版本与更新」（Upgrade.tsx）和侧栏、手机底栏「设置」旁的“有新版本”小标记。版式沿用设置页的 st-*，这里只补这一页自己的几块 */
 /* .st-r.up-head：盖过设置页 .st-r 的两栏（128px 那栏放不下 release 号），桌面和手机都是一句话在上、按钮在下 */
-.cv .st-r.up-head{display:flex;flex-direction:column;align-items:stretch;gap:10px;grid-template-columns:none}
+.cv .st-r.up-head{display:flex;flex-direction:column;align-items:stretch;gap:12px;grid-template-columns:none}
 .cv .up-hl{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 12px}
-.cv .up-big{font-size:15px;font-weight:600;color:var(--t1)}
+.cv .up-big{font-size:16px;font-weight:600;color:var(--t1)}
 .cv .up-big.on{color:var(--accent-t)}
 .cv .up-acts{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
 .cv .up-confirm{display:flex;flex-direction:column;gap:8px}
@@ -10,15 +10,17 @@
 .cv .up-v{display:flex;flex-direction:column;gap:4px;min-width:0;padding-top:4px}
 .cv .up-bad{font-size:12px;line-height:1.5;color:var(--fail)}
 .cv .up-tail .st-link svg{width:14px;height:14px}
-.cv .up-pre{margin:6px 0 0;padding:8px 10px;border-radius:8px;background:var(--s2,rgba(127,127,127,.08));font-size:12px;line-height:1.5;color:var(--t2);white-space:pre-wrap;overflow-wrap:anywhere;max-height:260px;overflow:auto}
+.cv .up-pre{margin:8px 0 0;padding:8px 12px;border-radius:6px;background:var(--bg-subtle);font-size:12px;line-height:1.5;color:var(--t2);white-space:pre-wrap;overflow-wrap:anywhere;max-height:260px;overflow:auto}
 .cv .up-list{list-style:none;margin:0;padding:0}
-.cv .up-ch{display:flex;align-items:baseline;gap:10px;padding:8px 16px;border-top:1px solid var(--line);font-size:13px;line-height:1.5}
+.cv .up-ch{display:flex;align-items:baseline;gap:12px;padding:8px 16px;border-top:1px solid var(--line);font-size:13px;line-height:1.5}
 .cv .up-ch:first-child{border-top:0}
 .cv .up-sha{font-family:var(--mono,ui-monospace,monospace);font-size:12px;color:var(--t3)}
 .cv .up-subj{flex:1;min-width:0;color:var(--t1);overflow-wrap:anywhere}
 .cv .up-meta{font-size:12px;color:var(--t3)}
+.cv .up-about{margin-top:20px}
+.cv .up-about-body{padding-top:8px}
 @media (max-width:640px){
-  .cv .up-ch{flex-wrap:wrap;gap:2px 10px}
+  .cv .up-ch{flex-wrap:wrap;gap:4px 8px}
   .cv .up-subj{flex-basis:100%;order:3}
 }
 

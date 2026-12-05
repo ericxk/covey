@@ -62,7 +62,7 @@ test('以前的记忆页地址一步到位：/memory、/memory/<页签> 进设�
   assert.equal(P.memoryMoved('log'), '/settings/memory/log');
 });
 
-test('两处角标：常用路径建议和 AGENTS.md 建议归工作空间（counts.workspace），记忆是其余的（迁移项都不算），「设置」上是两者之和；点「设置」先记忆、再工作空间、再更新', () => {
+test('两处角标：常用路径建议和 AGENTS.md 建议归工作空间（counts.workspace），记忆是其余的（迁移项都不算），「设置」上是两者之和；点「设置」固定进 /settings 不劫持跳走', () => {
   const c = { rule: 1, decision: 0, note: 0, pending: 7, migrate: 2, workspace: 3 };
   assert.equal(P.workspacePending(c), 3);
   assert.equal(P.memoryPending(c), 2);
@@ -72,9 +72,9 @@ test('两处角标：常用路径建议和 AGENTS.md 建议归工作空间（cou
   assert.equal(P.memoryPending(null) + P.workspacePending(undefined), 0);
   assert.equal(P.splitsWorkspace(c), true);
   assert.equal(P.splitsWorkspace({ pending: 1 }), false);
-  assert.equal(P.settingsTo(1, 3, '有新版本'), '/settings/memory');
-  assert.equal(P.settingsTo(0, 3, '有新版本'), '/settings/workspace');
-  assert.equal(P.settingsTo(0, 0, '有新版本'), '/settings/upgrade');
+  assert.equal(P.settingsTo(1, 3, '有新版本'), '/settings');
+  assert.equal(P.settingsTo(0, 3, '有新版本'), '/settings');
+  assert.equal(P.settingsTo(0, 0, '有新版本'), '/settings');
   assert.equal(P.settingsTo(0, 0, ''), '/settings');
 });
 

@@ -16,6 +16,7 @@ export interface Phase {
 export interface Ops {
   st: Record<string, Phase>;
   run: (id: string, payload: Record<string, unknown>) => Promise<void>;
+  clear?: (id: string) => void;
 }
 
 export function useSettingsOps(): Ops {
@@ -36,11 +37,13 @@ export function useSettingsOps(): Ops {
       const put = (p: Phase): void => {
         if (alive.current && seq.current[id] === mine) setSt((s: Record<string, Phase>) => ({ ...s, [id]: p }));
       };
-      // 失败的提示 8 秒后收起（还是这一条才收）
-      const fade = (message: string): void => {
+      // 保存成功提示 2.5 秒后自动收起；失败提示保持常驻直到下次操作或手动收起，避免用户漏看报错
+      const fadeDone = (message: string): void => {
         window.setTimeout(() => {
-          if (alive.current) setSt((s: Record<string, Phase>) => (s[id]?.phase === 'failed' && s[id].message === message ? { ...s, [id]: { phase: 'done', message: '' } } : s));
-        }, 8000);
+          if (alive.current) {
+            setSt((s: Record<string, Phase>) => (s[id]?.phase === 'done' && s[id].message === message ? { ...s, [id]: { phase: 'done', message: '' } } : s));
+          }
+        }, 2500);
       };
       put({ phase: 'saving', message: '' });
       // Covey 回执前已经推了新快照：跟踪器问到回执就重取设置（opTrack.pullPlan），取回来了才算保存完（格子在这之前显示“保存中”）
@@ -48,7 +51,6 @@ export function useSettingsOps(): Ops {
       if (r.phase === 'unsent') {
         const message = opWords('unsent', r.message);
         put({ phase: 'failed', message });
-        fade(message);
         return;
       }
       if (r.phase === 'timeout') {
@@ -56,32 +58,46 @@ export function useSettingsOps(): Ops {
         return;
       }
       await r.settled;
-      const message = r.phase === 'done' ? plainReceipt(r.message) : opWords('failed', r.message);
+      const message = r.phase === 'done' ? (plainReceipt(r.message) || '已保存') : opWords('failed', r.message);
       put({ phase: r.phase, message });
-      if (r.phase === 'failed') fade(message);
+      if (r.phase === 'done' && message) fadeDone(message);
     },
     [qc],
   );
-  return { st, run };
+  const clear = useCallback((id: string): void => {
+    setSt((s: Record<string, Phase>) => {
+      if (!(id in s)) return s;
+      const next = { ...s };
+      delete next[id];
+      return next;
+    });
+  }, []);
+  return { st, run, clear };
 }
 
 export const Receipt: React.FC<{ s?: Phase; cell?: boolean }> = ({ s, cell }) => {
   if (!s) return null;
   if (cell) {
-    // 配置页的格子：保存中、成功都不占位（格子自己有转圈和半透明）；失败是格子下方浮着的一条，不撑高格子
-    return s.phase === 'failed' ? <div className="st-pop" role="alert">{s.message}</div> : s.phase === 'late' ? <div className="st-pop late" role="status">{s.message}</div> : null;
+    // 统一轻回执：保存成功浮 2.5 秒短确认（不撑高行高），失败常驻红框
+    if (s.phase === 'failed') return <div className="st-pop" role="alert">{s.message}</div>;
+    if (s.phase === 'late') return <div className="st-pop late" role="status">{s.message}</div>;
+    if (s.phase === 'done' && s.message) return <div className="st-pop ok" role="status">{s.message}</div>;
+    return null;
   }
   if (s.phase === 'saving') return <div className="st-rc">保存中…</div>;
-  if (s.phase === 'failed') return <div className="st-rc bad">{s.message}</div>;
-  return s.message ? <div className="st-rc">{s.message}</div> : null;
+  if (s.phase === 'failed') return <div className="st-rc bad" role="alert">{s.message}</div>;
+  if (s.phase === 'late') return <div className="st-rc warn" role="status">{s.message}</div>;
+  return s.message ? <div className="st-rc ok" role="status">{s.message}</div> : null;
 };
 
-/** 两步确认：先点“移除”，行内换成“确认移除 / 取消”；文案写清楚丢什么 */
-export const Confirm: React.FC<{ text: string; ok: string; busy?: boolean; onOk: () => void; onNo: () => void }> = ({ text, ok, busy, onOk, onNo }) => (
+/** 两步确认：先点危险动作，行内展开具体动作按钮与取消；文案写清后果 */
+export const Confirm: React.FC<{ text: string; ok: string; tone?: 'danger' | 'pri'; busy?: boolean; onOk: () => void; onNo: () => void }> = ({ text, ok, tone = 'danger', busy, onOk, onNo }) => (
   <div className="st-edit st-ask">
     <span className="st-usev">{text}</span>
-    <button type="button" className={`btn sm${ok === "确定改" ? " pri" : " danger"}`} disabled={busy} onClick={onOk}>{ok}</button>
-    <button type="button" className="btn sm st-quiet" onClick={onNo}>取消</button>
+    <span className="st-ask-acts">
+      <button type="button" className={`btn sm ${tone}`} disabled={busy} onClick={onOk}>{ok}</button>
+      <button type="button" className="btn sm st-quiet" onClick={onNo}>取消</button>
+    </span>
   </div>
 );
 

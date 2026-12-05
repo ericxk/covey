@@ -79,9 +79,8 @@ export const memoryPending = (c: Pick<MemoryCounts, 'pending' | 'migrate' | 'wor
   Math.max(0, num(c?.pending) - num(c?.migrate) - workspacePending(c));
 /** Covey 分没分（v53 起 counts 带 workspace）：分了，记忆页就不再画常用路径建议和 AGENTS.md 建议（它们在工作空间）；旧 Covey 照旧画在记忆页 */
 export const splitsWorkspace = (c: Pick<MemoryCounts, 'workspace'> | null | undefined): boolean => typeof c?.workspace === 'number';
-/** 点左下「设置」去哪：记忆有待审核先去「记忆」，再是工作空间有建议去「工作空间」，再是有新版本去「更新」（upMark 非空），都没有就是设置首页 */
-export const settingsTo = (memory: number, workspace: number, upMark: string): string =>
-  (memory ? MEMORY_TO : workspace ? WORKSPACE_TO : upMark ? '/settings/upgrade' : '/settings');
+/** 点左下「设置」去哪：固定进入 /settings（不再被待审核数暗中劫持跳走，待审核项由左栏角标清晰提醒） */
+export const settingsTo = (_memory: number, _workspace: number, _upMark: string): string => '/settings';
 
 /** 链接里指到的那一条：?path=<名字> 是常用路径，?device=<别名> 是设备，?at=devices 滚到本机与设备（以后 home、agents、skills、suggest 各一块） */
 export interface PathsLink { path: string; device: string; at: string }

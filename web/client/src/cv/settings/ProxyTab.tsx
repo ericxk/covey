@@ -1,19 +1,20 @@
-/** 设置页「代答」页签（从 Settings.tsx 搬出来，T1171）：开关、登录、白名单和按邮箱加人。 */
-import React, { useState } from 'react';
+/** 设置页「代答」页签（方案 A）：开关、登录、发前检查、代答模型（回归本页）、白名单（支持搜人/群与整群成员）以及共用登录态的扩展（如任意会话 /agent）。 */
+import React, { useEffect, useState } from 'react';
 import { ExternalLink } from 'lucide-react';
-import type { SettingsProxyContact, SettingsProxyPage, SettingsRow } from '@shared/api.interface';
+import type { SettingsExtensionSection, SettingsProxyContact, SettingsProxyPage, SettingsRow } from '@shared/api.interface';
+import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
 import { useTick } from '../ui';
 import { Confirm, Receipt, type Ops, type Phase } from '../settingsOps';
-import { Tag, role, Item, SelectControl } from './parts';
+import { whenLine } from '../settingsSearch';
+import { Tag, Item, SelectControl, PROXY_LAYOUT } from './parts';
+import { ModelPicker } from './ModelPicker';
+import { ExtensionCard } from './ExtensionCard';
 
-/** 去飞书：只用在网页上做不了、非得去飞书卡上处理的地方（代答的网页登录要扫码）；有链接就在新窗口打开机器人，没有就写去哪里。
- * 各页顶上的「去飞书改」已下线（T970）：网页上能改的都在页面上，改不了的那一行说明里写着去哪 */
 const FeishuLink: React.FC<{ feishu: string; text: string }> = ({ feishu, text }) =>
   feishu ? (
     <a className="st-link" href={feishu} target="_blank" rel="noopener noreferrer">{text}<ExternalLink /></a>
   ) : <span className="st-faint">在飞书机器人菜单里处理</span>;
 
-/* ---------- 代答（v15）：开关、登录状态、问题、模型几行、白名单 ---------- */
 export const ContactRow: React.FC<{ c: SettingsProxyContact; ops: Ops }> = ({ c, ops }) => {
   const [ask, setAsk] = useState<boolean>(false);
   const id = `contact:${c.key}`;
@@ -39,78 +40,106 @@ export const ContactRow: React.FC<{ c: SettingsProxyContact; ops: Ops }> = ({ c,
   );
 };
 
-/** 代答的模型几行改的是代答的设置（proxy），不是配置页的行 */
+/** 代答的模型与发前检查改的是 proxy 设置 */
 export const proxyMk = (row: SettingsRow, option: string): Record<string, unknown> => ({ what: 'proxy', op: 'row', kind: row.kind, option });
 
-/** 代答的开关（T1001）：开启直接开；关闭先确认一句后果。搜索结果里的代答一段也用它 */
-export const ProxyToggle: React.FC<{ enabled: boolean; ops: Ops }> = ({ enabled, ops }) => {
+/** 代答总开关：开启直接开；关闭在行下方整行展开确认，不挤在右侧窄列里 */
+export const ProxyToggle: React.FC<{ enabled: boolean; ops: Ops; onAskDisable?: () => void }> = ({ enabled, ops, onAskDisable }) => {
   const s: Phase | undefined = ops.st['proxy:toggle'];
-  const [ask, setAsk] = useState<boolean>(false);
+  const [inlineAsk, setInlineAsk] = useState<boolean>(false);
   const send = (on: boolean): void => {
-    setAsk(false);
+    setInlineAsk(false);
     void ops.run('proxy:toggle', { what: 'proxy', op: on ? 'enable' : 'disable' });
   };
-  if (ask) {
-    return <Confirm text="关掉后新消息不再代答，白名单保留" ok="关闭代答" busy={s?.phase === 'saving'} onOk={() => send(false)} onNo={() => setAsk(false)} />;
+  if (inlineAsk && !onAskDisable) {
+    return <Confirm text="关掉后新消息不再代答，白名单保留" ok="关闭代答" busy={s?.phase === 'saving'} onOk={() => send(false)} onNo={() => setInlineAsk(false)} />;
   }
   return (
-    <button type="button" role="switch" aria-checked={enabled} aria-label={enabled ? '关闭代答' : '开启代答'} title={enabled ? '关闭代答' : '开启代答'}
-      className={`st-switch${enabled ? ' on' : ''}`} disabled={s?.phase === 'saving'} onClick={() => (enabled ? setAsk(true) : send(true))}>
+    <button
+      type="button"
+      role="switch"
+      aria-checked={enabled}
+      aria-label={enabled ? '关闭代答' : '开启代答'}
+      title={enabled ? '关闭代答' : '开启代答'}
+      className={`st-switch${enabled ? ' on' : ''}`}
+      disabled={s?.phase === 'saving'}
+      onClick={() => (enabled ? (onAskDisable ? onAskDisable() : setInlineAsk(true)) : send(true))}
+    >
       <i aria-hidden="true" />
     </button>
   );
 };
 
-/** 代答一行的状况：开着 · 白名单 7 · 暂停 1 · 记在群「代答」 */
 const proxyLine = (p: SettingsProxyPage): string => {
   const paused: number = p.contacts.filter((c: SettingsProxyContact) => c.paused).length;
-  return [p.enabled ? '开着' : '关着', `白名单 ${p.contacts.length}`, paused ? `暂停 ${paused}` : '', p.enabled && p.group ? `记在群「${p.group}」` : '']
+  return [p.enabled ? '开着' : '关着', `白名单 ${p.contacts.length}`, paused ? `暂停 ${paused}` : '', p.enabled && p.group ? `记在群“${p.group}”` : '']
     .filter(Boolean).join(' · ');
 };
 
-/** 登录一行：已登录（绿点）；未登录（橙字，回复发不出去）；还没查过。旧版 Covey 只推 login_ok */
 const loginOf = (p: SettingsProxyPage): 'ok' | 'out' | 'unknown' => p.login ?? (p.login_ok ? 'ok' : 'unknown');
 
-const EMAIL_RE = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
-
-/** 白名单顶上的添加（T1001）：输入邮箱，Covey 以你的身份在通讯录里查到正好这一个人就加进来；写错了在框下面说 */
+/** 白名单添加：支持姓名、邮箱、群名或 ou_/oc_ ID，并可勾选批量加入整群成员；仅在成功后清空输入，失败保留内容便于修改 */
 const ContactAdd: React.FC<{ ops: Ops }> = ({ ops }) => {
   const [text, setText] = useState<string>('');
-  const [bad, setBad] = useState<boolean>(false);
+  const [groupMembers, setGroupMembers] = useState<boolean>(false);
+  const [bad, setBad] = useState<string>('');
   const s: Phase | undefined = ops.st['proxy:add'];
   const busy: boolean = s?.phase === 'saving';
+
+  useEffect(() => {
+    if (s?.phase === 'done') {
+      setText('');
+      setGroupMembers(false);
+      setBad('');
+    }
+  }, [s?.phase]);
+
   const add = (): void => {
-    const email: string = text.trim();
-    if (!EMAIL_RE.test(email)) {
-      setBad(true);
+    const query: string = text.trim();
+    if (!query) {
+      setBad('请输入姓名、邮箱、群名或 ID');
       return;
     }
-    setBad(false);
-    void ops.run('proxy:add', { what: 'proxy', op: 'add', email });
-    setText('');
+    setBad('');
+    void ops.run('proxy:add', { what: 'proxy', op: 'add', query, ...(groupMembers ? { group_members: true } : {}) });
   };
+
   return (
     <div className="st-addc">
       <div className="st-addr">
-        <input className="st-in-t" type="email" value={text} maxLength={200} disabled={busy} placeholder="输入邮箱添加，如 name@example.com" aria-label="按邮箱添加到白名单"
-          onChange={(e: React.ChangeEvent<HTMLInputElement>) => { setText(e.target.value); setBad(false); }}
-          onKeyDown={(e: React.KeyboardEvent) => { if (e.key === 'Enter' && !e.nativeEvent.isComposing) add(); }} />
+        <input
+          className="st-in-t"
+          type="text"
+          value={text}
+          maxLength={200}
+          disabled={busy}
+          placeholder="姓名、邮箱、群名或飞书 ID"
+          aria-label="按姓名、邮箱、群名或飞书 ID 添加到白名单"
+          onChange={(e: React.ChangeEvent<HTMLInputElement>) => { setText(e.target.value); if (bad) setBad(''); }}
+          onKeyDown={(e: React.KeyboardEvent) => { if (e.key === 'Enter' && !e.nativeEvent.isComposing) add(); }}
+        />
         <button type="button" className="btn pri" disabled={busy || !text.trim()} onClick={add}>添加</button>
       </div>
-      {bad ? <p className="st-bad">邮箱格式不对</p> : null}
+      <label className="st-chk">
+        <input
+          type="checkbox"
+          checked={groupMembers}
+          disabled={busy}
+          onChange={(e: React.ChangeEvent<HTMLInputElement>) => setGroupMembers(e.target.checked)}
+        />
+        <span>若输入的是群名或群 ID，批量加入群内成员</span>
+      </label>
+      {bad ? <p className="st-bad" role="alert">{bad}</p> : null}
       <Receipt s={s} />
     </div>
   );
 };
 
-/** 二维码还剩多久：“2:41 后失效” */
 const leftWords = (until: number, now: number): string => {
   const left: number = Math.max(0, Math.round(until - now));
   return `${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')} 后失效`;
 };
 
-/** 登录一行右边（T1001）：发送器支持时就在这里扫码登录（没登录写“扫码登录”，登录了写“重新登录”），二维码出在这一行下面；
- * 不支持时没登录才给“去飞书扫码” */
 const LoginAction: React.FC<{ p: SettingsProxyPage; ops: Ops; feishu: string; login: 'ok' | 'out' | 'unknown' }> = ({ p, ops, feishu, login }) => {
   const s: Phase | undefined = ops.st['proxy:login'];
   const busy: boolean = s?.phase === 'saving' || p.qr?.state === 'starting' || p.qr?.state === 'waiting';
@@ -121,8 +150,7 @@ const LoginAction: React.FC<{ p: SettingsProxyPage; ops: Ops; feishu: string; lo
   );
 };
 
-/** 二维码（T1001）：网页发起的扫码登录在等扫码时，登录一行下面一块：二维码、用飞书手机端扫、还剩多久；没成写原因 */
-const LoginQr: React.FC<{ qr: NonNullable<SettingsProxyPage['qr']> }> = ({ qr }) => {
+const LoginQr: React.FC<{ qr: NonNullable<SettingsProxyPage['qr']>; desktop: boolean }> = ({ qr, desktop }) => {
   const now: number = useTick(1000);
   if (qr.state === 'starting') return <div className="st-qr"><span className="st-faint">正在生成二维码…</span></div>;
   if (qr.state === 'failed') return <div className="st-qr"><span className="st-bad">登录失败：{qr.words || '未获取到结果'}</span></div>;
@@ -133,27 +161,61 @@ const LoginQr: React.FC<{ qr: NonNullable<SettingsProxyPage['qr']> }> = ({ qr })
       <div>
         <b>用飞书手机端扫码</b>
         <p className="st-faint">{qr.until ? leftWords(qr.until, now) : ''}{qr.until ? ' · ' : ''}扫码后自动更新状态</p>
+        {!desktop ? <p className="st-faint">当前在手机上不方便扫本机屏幕，可在电脑浏览器打开本页扫码，或去飞书私聊发“代答”登录。</p> : null}
       </div>
     </div>
   );
 };
 
-/** 代答（T1001）：一张卡两行——代答（状况 + 开关）、登录（开着时才有，能就地扫码）；白名单一张卡，顶上按邮箱添加。模型挪到了「模型」页 */
-export const ProxyTab: React.FC<{ p: SettingsProxyPage; ops: Ops; feishu: string }> = ({ p, ops, feishu }) => {
+export const ProxyTab: React.FC<{
+  p: SettingsProxyPage;
+  extensions?: SettingsExtensionSection[];
+  ops: Ops;
+  feishu: string;
+}> = ({ p, extensions = [], ops, feishu }) => {
+  const desktop: boolean = useIsDesktop();
+  const [askDisable, setAskDisable] = useState<boolean>(false);
   const s: Phase | undefined = ops.st['proxy:toggle'];
   const probs: string[] = p.problems ?? [];
   const login: 'ok' | 'out' | 'unknown' = loginOf(p);
+  const proxyEff: string = whenLine(p.rows ?? []);
+  const proxyExts: SettingsExtensionSection[] = extensions.filter((ex) => ex.tab === 'proxy' || (!ex.tab && ex.key === 'agent_anywhere'));
+
   return (
     <>
       <div className="st-list st-card">
-        <Item label="代答" desc={proxyLine(p)}><ProxyToggle enabled={p.enabled} ops={ops} /></Item>
+        <Item label="代答开关" desc={proxyLine(p)}>
+          <ProxyToggle enabled={p.enabled} ops={ops} onAskDisable={() => setAskDisable(true)} />
+        </Item>
+        {askDisable && p.enabled ? (
+          <div className="st-confirm-row">
+            <Confirm
+              text="关掉后新消息不再代答，白名单保留"
+              ok="关闭代答"
+              busy={s?.phase === 'saving'}
+              onOk={() => {
+                setAskDisable(false);
+                void ops.run('proxy:toggle', { what: 'proxy', op: 'disable' });
+              }}
+              onNo={() => setAskDisable(false)}
+            />
+          </div>
+        ) : null}
         {p.enabled ? (
-          <Item label="登录" tone={login === 'out' ? 'warn' : undefined}
-            desc={login === 'ok' ? <><i className="st-dot ok" aria-hidden="true" />已登录</> : login === 'out' ? '未登录，回复无法发出' : '未检查'}>
+          <Item
+            label="登录状态"
+            tone={login === 'out' ? 'warn' : undefined}
+            desc={login === 'ok' ? <><i className="st-dot ok" aria-hidden="true" />已登录</> : login === 'out' ? '未登录，回复无法发出' : '未检查'}
+          >
             <LoginAction p={p} ops={ops} feishu={feishu} login={login} />
           </Item>
         ) : null}
-        {p.enabled && p.qr ? <LoginQr qr={p.qr} /> : null}
+        {p.enabled && p.qr ? <LoginQr qr={p.qr} desktop={desktop} /> : null}
+        {p.rows.length ? (
+          <Item label="默认模型" hint={proxyEff || undefined} desc="所有白名单联系人共用此模型">
+            <ModelPicker title="代答话题的模型" rows={p.rows} layout={PROXY_LAYOUT} ops={ops} mk={proxyMk} eff={proxyEff} next={p.next} />
+          </Item>
+        ) : null}
         {p.reply_check ? (
           <Item label={p.reply_check.label} hint={p.reply_check.when ? `生效：${p.reply_check.when}` : undefined} desc="自动回复发出前检查有无敏感或不妥内容">
             <SelectControl row={p.reply_check} ops={ops} mk={proxyMk} />
@@ -163,11 +225,18 @@ export const ProxyTab: React.FC<{ p: SettingsProxyPage; ops: Ops; feishu: string
       <Receipt s={s} />
       <Receipt s={ops.st['proxy:login']} />
       {probs.length ? <ul className="st-problems">{probs.map((t: string, i: number) => <li key={i}>{t}</li>)}</ul> : null}
-      <h3 className="st-h">白名单</h3>
-      <div className="st-list st-card">
-        <ContactAdd ops={ops} />
-        {p.contacts.length ? p.contacts.map((c) => <ContactRow key={c.key} c={c} ops={ops} />) : <div className="st-r st-tr"><span className="st-faint">白名单还是空的：在上面搜联系人加进来</span></div>}
-      </div>
+
+      <section className="st-sec">
+        <h3 className="st-h">白名单</h3>
+        <div className="st-list st-card">
+          <ContactAdd ops={ops} />
+          {p.contacts.length ? p.contacts.map((c) => <ContactRow key={c.key} c={c} ops={ops} />) : (
+            <div className="st-r st-tr"><span className="st-faint">白名单还是空的：在上方输入姓名、邮箱、群名或 ID 添加</span></div>
+          )}
+        </div>
+      </section>
+
+      {proxyExts.map((ex: SettingsExtensionSection) => <ExtensionCard key={ex.key} s={ex} ops={ops} />)}
     </>
   );
 };

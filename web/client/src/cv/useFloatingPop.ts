@@ -22,7 +22,7 @@ export function portalRoot(): Element {
 }
 
 export function mainBoundsOf(trigger: HTMLElement | null, vw: number, edge: number): { left: number; right: number } {
-  const main: HTMLElement | null = trigger?.closest<HTMLElement>('.main') ?? null;
+  const main: HTMLElement | null = trigger?.closest<HTMLElement>('.st-main, .main') ?? null;
   if (!main) return { left: edge, right: vw - edge };
   const r: DOMRect = main.getBoundingClientRect();
   return {
@@ -80,7 +80,7 @@ export function useFloatingPop(opts: FloatingPopOptions): CSSProperties | undefi
   }, [open, enabled, triggerRef, popRef, width, estHeight, align, prefer, gap, edge]);
 
   useEffect(() => {
-    if (!open || !onClose) return undefined;
+    if (!open || !enabled || !onClose) return undefined;
     const away = (e: PointerEvent): void => {
       const target = e.target as Node | null;
       if (!target) return;
@@ -96,7 +96,7 @@ export function useFloatingPop(opts: FloatingPopOptions): CSSProperties | undefi
       document.removeEventListener('pointerdown', away, true);
       document.removeEventListener('keydown', esc);
     };
-  }, [open, onClose, triggerRef, popRef]);
+  }, [open, enabled, onClose, triggerRef, popRef]);
 
   if (!open || !enabled || !box) return undefined;
   return {

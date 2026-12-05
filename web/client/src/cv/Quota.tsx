@@ -134,8 +134,8 @@ export const QuotaPanel: React.FC = () => {
   const read: string = readWords(d);
   return (
     <>
-      <div className="mq-top">
-        <h3 className="st-h">账号与额度</h3>
+      <div className="mq-top mq-bar">
+        <span className="mq-desc">各账号当前窗口剩余额度；点击来源可展开明细</span>
         <span className="upd">
           {read ? <span title="最近一次读数">{read}</span> : null}
           {read ? <span className="qsep" aria-hidden="true">·</span> : null}

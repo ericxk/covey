@@ -84,7 +84,7 @@ const RangeBar: React.FC<{ r: Range; b: Bounds; asOf: string; onChange: (r: Rang
     enabled: desktop,
     triggerRef: box,
     popRef: pop,
-    width: 292,
+    width: 304,
     estHeight: 320,
     align: 'left',
     onClose: close,
@@ -111,7 +111,7 @@ const RangeBar: React.FC<{ r: Range; b: Bounds; asOf: string; onChange: (r: Rang
     <div className="us-ranges">
       <div className="us-seg" role="group" aria-label="看哪几天" ref={box}>
         {PRESETS.map((p: Preset) => (
-          <button key={String(p)} type="button" aria-pressed={r.preset === p} onClick={() => onChange(presetRange(p, b))}>{presetWord(p)}</button>
+          <button key={String(p)} type="button" aria-pressed={r.preset === p} onClick={() => { setOpen(false); onChange(presetRange(p, b)); }}>{presetWord(p)}</button>
         ))}
         <button type="button" className="us-pick" aria-pressed={custom} aria-expanded={open} aria-label="选日期" onClick={() => setOpen(!open)}>
           <CalendarDays size={14} />{custom ? <span>{isOneDay(r) ? mmdd(r.from) : `${mmdd(r.from)} – ${mmdd(r.to)}`}</span> : null}
@@ -123,13 +123,18 @@ const RangeBar: React.FC<{ r: Range; b: Bounds; asOf: string; onChange: (r: Rang
                   b={b}
                   r={r}
                   popRef={pop}
-                  style={popStyle ?? { position: 'fixed', left: 8, top: 8, width: 292, zIndex: 70, visibility: 'hidden' }}
+                  style={popStyle ?? { position: 'fixed', left: 8, top: 8, width: 304, zIndex: 70, visibility: 'hidden' }}
                   onClose={() => setOpen(false)}
                   onDone={(x: Range) => { setOpen(false); onChange(x); }}
                 />,
                 portalRoot(),
               )
-            : <Calendar b={b} r={r} onClose={() => setOpen(false)} onDone={(x: Range) => { setOpen(false); onChange(x); }} />
+            : (
+              <>
+                <div className="st-scrim" aria-hidden="true" onClick={() => setOpen(false)} />
+                <Calendar b={b} r={r} onClose={() => setOpen(false)} onDone={(x: Range) => { setOpen(false); onChange(x); }} />
+              </>
+            )
           : null}
       </div>
       <span className="us-when" title={asOf ? `更新于 ${asOf}` : undefined}>
@@ -287,7 +292,7 @@ const Body: React.FC<{ d: UsageDetailResponse; detailed: boolean; u: UsageRespon
         />
       </div>
       {detailed ? <Breakdown d={d} days={days} total={t.tokens} scope={scope} /> : null}
-      <h2 className="us-sec">每日明细</h2>
+      <h3 className="us-sec">每日明细</h3>
       <DayTable d={d} days={shown} today={today} r={r} detailed={detailed} onPick={pickDay} />
     </>
   );

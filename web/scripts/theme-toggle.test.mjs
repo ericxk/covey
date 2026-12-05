@@ -65,7 +65,7 @@ test('侧栏底部常驻：展开、收起都画，不挑 mini', () => {
   assert.ok(foot.indexOf('<ThemeToggle />') < foot.indexOf('<Avatar />'), '在头像前面');
 });
 
-test('手机（T1022）：顶栏不放切换按钮，设置首页最下面一行「外观」两个选项，照旧经 setLight 记在这台浏览器上', () => {
+test('手机（T1022）与设置「通用」页：顶栏不放切换按钮，外观切换统一收进设置「通用」页并经 setLight 记在浏览器上', () => {
   // 页头搬进了 Head.tsx（T1171），是那个文件的最后一个声明：切到文件末尾（原来切到 Shell.tsx 里它后面的“两侧栏拖过的宽度”）
   const src = read('Head.tsx');
   const head = src.slice(src.indexOf('export const Head'));
@@ -74,18 +74,17 @@ test('手机（T1022）：顶栏不放切换按钮，设置首页最下面一行
   // 电脑上的页面头不另放：侧栏底部那个一直在
   const desktop = block(head, '<div className="hd">', 'div');
   assert.doesNotMatch(desktop, /ThemeToggle/u);
-  const home = read('SettingsHome.tsx');
-  assert.match(home, /<span className="shome-t">外观<\/span>/u);
-  assert.match(home, /onClick=\{\(\) => setLight\(false\)\}>深色<\/button>/u);
-  assert.match(home, /onClick=\{\(\) => setLight\(true\)\}>浅色<\/button>/u);
-  assert.match(home, /role="radiogroup" aria-label="外观"/u);
+  const general = read('settings/GeneralTab.tsx');
+  assert.match(general, /label="外观"/u);
+  assert.match(general, /onClick=\{\(\) => setLight\(false\)\}[\s\S]*?>\s*深色\s*<\/button>/u);
+  assert.match(general, /onClick=\{\(\) => setLight\(true\)\}[\s\S]*?>\s*浅色\s*<\/button>/u);
+  assert.match(general, /role="radiogroup" aria-label="外观"/u);
 });
 
-test('电脑的设置页不另有一块「外观」（手机的设置首页在 SettingsHome.tsx）', () => {
-  // 页签和零件拆进 settings/（T1171）：整个设置页都不许有
-  const src = ['Settings.tsx', 'settings/parts.tsx', 'settings/ModelPicker.tsx', 'settings/ConfigTab.tsx', 'settings/LegacyTabs.tsx', 'settings/ProxyTab.tsx', 'settings/SearchResults.tsx'].map(read).join('\n');
+test('设置页其余子页不重复放外观切换（仅「通用」页承载）', () => {
+  const src = ['Settings.tsx', 'SettingsHome.tsx', 'settings/parts.tsx', 'settings/ModelPicker.tsx', 'settings/ConfigTab.tsx', 'settings/LegacyTabs.tsx', 'settings/ProxyTab.tsx', 'settings/SearchResults.tsx'].map(read).join('\n');
   assert.doesNotMatch(src, /Appearance/u);
-  assert.doesNotMatch(src, /外观/u);
+  assert.doesNotMatch(src, /ThemeToggle/u);
   assert.doesNotMatch(src, /setLight/u);
 });
 

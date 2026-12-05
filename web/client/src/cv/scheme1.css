@@ -1349,27 +1349,16 @@
   padding: 16px;
 }
 
-/* ---------- 6. 扁平设置外壳（无双侧栏嵌套 + 一键返回刚才的工作区） ---------- */
-.cv .st-topbar {
-  height: 52px;
-  flex: none;
-  padding: 0 20px;
-  border-bottom: 1px solid var(--line);
-  background: var(--bg-canvas);
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  min-width: 0;
-}
-
+/* ---------- 6. 设置页返回按钮与单层扁平卡片（主布局由 settings.css .st-shell 承接） ---------- */
 .cv .st-back {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
+  width: 100%;
   height: 32px;
-  padding: 0 10px;
+  padding: 0 8px;
   border-radius: 6px;
-  border: 1px solid var(--line2);
+  border: 1px solid var(--line);
   background: var(--bg-canvas);
   color: var(--t1);
   font-size: 13px;
@@ -1377,87 +1366,26 @@
   text-decoration: none;
   flex: none;
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .cv .st-back:hover {
-  background: var(--bg-subtle);
+  background: var(--hover);
 }
 
 .cv .st-back svg {
   width: 14px;
   height: 14px;
-}
-
-.cv .st-flattabs {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  overflow-x: auto;
-  scrollbar-width: none;
-}
-
-.cv .st-flattabs::-webkit-scrollbar {
-  display: none;
-}
-
-.cv .st-flattab {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  height: 32px;
-  padding: 0 10px;
-  border-radius: 6px;
-  font-size: 13px;
-  font-weight: 500;
-  color: var(--t3);
-  text-decoration: none;
-  white-space: nowrap;
-  flex: none;
-  border: 1px solid transparent;
-}
-
-.cv .st-flattab:hover {
-  background: var(--hover);
-  color: var(--t1);
-}
-
-.cv .st-flattab.on {
-  background: var(--bg-subtle);
-  border-color: var(--line);
-  color: var(--t1);
-  font-weight: 600;
-}
-
-.cv .st-flattab.dim {
-  opacity: 0.45;
-}
-
-.cv .st-topsearch {
-  width: 220px;
   flex: none;
 }
 
-.cv .st-topsearch .st-search {
-  margin: 0;
-  height: 32px;
-}
-
-.cv .st-in.st-a.st-flat,
-.cv .st-in.st-flat {
-  max-width: 860px;
-  margin: 0 auto;
-  padding: 20px 24px 48px;
-  display: block;
-}
-
-.cv .st-in.st-flat .st-body {
-  max-width: none;
+.cv .st-back span {
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 /* 卡片扁平单层：不再出现卡片套卡片 */
-.cv .st-a .st-list.st-card,
 .cv .st-flat .st-list.st-card,
 .cv .st-list,
 .cv .ws-card,
@@ -2387,20 +2315,6 @@
 }
 
 /* ---------- 9. 窄桌面与手机适配 ---------- */
-@media (max-width: 1023px) {
-  .cv .st-topbar {
-    padding: 0 12px;
-    gap: 8px;
-  }
-
-  .cv .st-topsearch {
-    width: 160px;
-  }
-
-  .cv .st-in.st-flat {
-    padding: 16px 16px 40px;
-  }
-}
 
 /* 方案 1「叙事主线交织流」（Waterfall.tsx / ProcessStream + chatTurn.tsx）：
    - 整块对齐对话正文列宽（740px 外列 / 700px 内宽），彻底淘汰横向大甘特与 280px 固定高度嵌套滚动框；

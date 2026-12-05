@@ -1,36 +1,104 @@
-/** 设置页的搜索框和搜索结果（从 Settings.tsx 搬出来，T1171）。 */
-import React, { useEffect, useRef } from 'react';
+/** 设置页的搜索框和搜索结果：修复点击跳转链接后未清空搜索词的卡死 Bug，补齐 compact 与 next 透传，手机端不显示键盘快捷键徽章。 */
+import React, { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Search, X } from 'lucide-react';
-import type { SettingsRow } from '@shared/api.interface';
-import { Receipt, type Ops } from '../settingsOps';
+import type { SettingsConfigPage, SettingsProxyPage, SettingsRow } from '@shared/api.interface';
+import { Confirm, Receipt, type Ops } from '../settingsOps';
 import { sameWhen, whenLine, type SearchGroup, type SearchItem } from '../settingsSearch';
-import { TOPIC_LAYOUT, MAIN_LAYOUT, LEAD_LAYOUT, PROXY_LAYOUT, ASSIST_LAYOUT, Eff, Item, LineView, TimeRow, isModelRow } from './parts';
+import {
+  TOPIC_LAYOUT, MAIN_LAYOUT, LEAD_LAYOUT, PROXY_LAYOUT, ASSIST_LAYOUT,
+  Eff, Item, LineView, TimeRow, isModelRow, modelRowsOf, inPickerOf,
+} from './parts';
 import { ModelPicker } from './ModelPicker';
 import { ContactRow, proxyMk, ProxyToggle } from './ProxyTab';
+import { ExtensionCard } from './ExtensionCard';
 import { GroupRow } from './LegacyTabs';
 
-/* ---------- 搜索（T970，借 AgentDock 的设置中心）：跨页签列出命中的设置，各段照原样能直接改 ---------- */
-const LOOK_LAYOUT: Partial<Record<SearchGroup['look'], string[][]>> = { topic: TOPIC_LAYOUT, main: MAIN_LAYOUT, lead: LEAD_LAYOUT, assist: ASSIST_LAYOUT, proxy: PROXY_LAYOUT };
+const LOOK_LAYOUT: Partial<Record<SearchGroup['look'], string[][]>> = {
+  topic: TOPIC_LAYOUT, main: MAIN_LAYOUT, lead: LEAD_LAYOUT, assist: ASSIST_LAYOUT, proxy: PROXY_LAYOUT,
+};
 
 const rowsOf = (items: SearchItem[]): SettingsRow[] => items.flatMap((it: SearchItem) => (it.kind === 'row' ? [it.row] : []));
 
-const FoundGroup: React.FC<{ g: SearchGroup; ops: Ops; moreNote: string }> = ({ g, ops, moreNote }) => {
+export interface SearchNextContext {
+  configNext?: SettingsConfigPage['next'];
+  proxyNext?: SettingsProxyPage['next'];
+}
+
+const nextForLook = (look: SearchGroup['look'], ctx?: SearchNextContext): Record<string, SettingsRow[]> | undefined => {
+  if (!ctx) return undefined;
+  if (look === 'topic') return modelRowsOf(ctx.configNext?.topic);
+  if (look === 'main') return inPickerOf(ctx.configNext?.main);
+  if (look === 'assist') return ctx.configNext?.assist;
+  if (look === 'proxy') return ctx.proxyNext;
+  return undefined;
+};
+
+const ProxySwitchSearchCard: React.FC<{ on: boolean; ops: Ops }> = ({ on, ops }) => {
+  const [askDisable, setAskDisable] = useState<boolean>(false);
+  const s = ops.st['proxy:toggle'];
+  return (
+    <div className="st-list st-card">
+      <Item label="代答开关" desc={on ? '开着' : '关着'}>
+        <ProxyToggle enabled={on} ops={ops} onAskDisable={() => setAskDisable(true)} />
+      </Item>
+      {askDisable && on ? (
+        <div className="st-confirm-row">
+          <Confirm
+            text="关掉后新消息不再代答，白名单保留"
+            ok="关闭代答"
+            busy={s?.phase === 'saving'}
+            onOk={() => {
+              setAskDisable(false);
+              void ops.run('proxy:toggle', { what: 'proxy', op: 'disable' });
+            }}
+            onNo={() => setAskDisable(false)}
+          />
+        </div>
+      ) : null}
+      <Receipt s={s} />
+    </div>
+  );
+};
+
+const FoundGroup: React.FC<{
+  g: SearchGroup;
+  ops: Ops;
+  moreNote: string;
+  nextCtx?: SearchNextContext;
+  onNavigate?: () => void;
+}> = ({ g, ops, moreNote, nextCtx, onNavigate }) => {
   const rows: SettingsRow[] = rowsOf(g.items);
   const layout: string[][] | undefined = LOOK_LAYOUT[g.look];
   let body: React.ReactNode = null;
   if (layout) {
-    const model: SettingsRow[] = rows.filter(isModelRow);
+    const inPicker = (r: SettingsRow): boolean => (g.look === 'main' ? isModelRow(r) || r.key === 'compact' : isModelRow(r));
+    const model: SettingsRow[] = rows.filter(inPicker);
     const eff: string = whenLine(model);
     body = (
       <div className="st-list st-card">
         {model.length ? (
           <Item label={g.title}>
-            <ModelPicker title={`${g.title}的模型`} rows={model} layout={layout} ops={ops} eff={eff} mk={g.look === 'proxy' ? proxyMk : undefined} />
+            <ModelPicker
+              title={`${g.title}的模型`}
+              rows={model}
+              layout={layout}
+              ops={ops}
+              eff={eff}
+              next={nextForLook(g.look, nextCtx)}
+              mk={g.look === 'proxy' ? proxyMk : undefined}
+            />
           </Item>
         ) : null}
-        {rows.filter((r: SettingsRow) => !isModelRow(r)).map((r: SettingsRow) => <LineView key={r.key} row={r} ops={ops} />)}
+        {rows.filter((r: SettingsRow) => !inPicker(r)).map((r: SettingsRow) => <LineView key={r.key} row={r} ops={ops} />)}
       </div>
+    );
+  } else if (g.look === 'ext') {
+    const exts = g.items.flatMap((it: SearchItem) => (it.kind === 'ext' ? [it.section] : []));
+    return (
+      <>
+        {exts.map((sec) => <ExtensionCard key={sec.key} s={sec} ops={ops} />)}
+      </>
     );
   } else if (g.look === 'line') {
     const rowHint: string = g.id === 'config:more' ? moreNote : g.note;
@@ -38,7 +106,6 @@ const FoundGroup: React.FC<{ g: SearchGroup; ops: Ops; moreNote: string }> = ({ 
     body = <div className="st-list st-card">{rows.map((r: SettingsRow) => <LineView key={r.key} row={r} ops={ops} hint={rowHint} mk={mk} />)}</div>;
   } else if (g.look === 'time') {
     body = <div className="st-list st-card">{rows.map((r: SettingsRow) => <TimeRow key={r.key} row={r} ops={ops} hint={g.note} />)}</div>;
-  // compat(v21 的新话题页、管家页和已下线的群聊页，L4)：旧 Covey 推 topic、main、groups 页时照旧画；retire when 在用的 Covey 都报到 ≥ v22、且都是群聊页下线之后的版本（版本握手），再预告一个版本后删
   } else if (g.look === 'groups') {
     const groups = g.items.flatMap((it: SearchItem) => (it.kind === 'group' ? [it.group] : []));
     body = (
@@ -55,20 +122,15 @@ const FoundGroup: React.FC<{ g: SearchGroup; ops: Ops; moreNote: string }> = ({ 
         {g.items.flatMap((it: SearchItem) => (it.kind === 'link' ? [
           <Item key={it.key} label={it.label} desc={it.value}>
             {g.tab === 'workspace'
-              ? <Link className="st-link" to={it.to} data-testid="settings-workspace-hit">{g.go ?? `去${g.tabLabel}`}</Link>
-              : <Link className="st-link" to={it.to} data-testid={`settings-${g.tab}-hit`}>{g.go ?? `去${g.tabLabel}`}</Link>}
+              ? <Link className="st-link" to={it.to} onClick={onNavigate} data-testid="settings-workspace-hit">{g.go ?? `去${g.tabLabel}`}</Link>
+              : <Link className="st-link" to={it.to} onClick={onNavigate} data-testid={`settings-${g.tab}-hit`}>{g.go ?? `去${g.tabLabel}`}</Link>}
           </Item>,
         ] : []))}
       </div>
     );
   } else if (g.look === 'proxy-switch') {
     const on: boolean = g.items.some((it: SearchItem) => it.kind === 'switch' && it.on);
-    body = (
-      <div className="st-list st-card">
-        <Item label="代答" desc={on ? '开着' : '关着'}><ProxyToggle enabled={on} ops={ops} /></Item>
-        <Receipt s={ops.st['proxy:toggle']} />
-      </div>
-    );
+    body = <ProxySwitchSearchCard on={on} ops={ops} />;
   }
   return (
     <section className="st-sec">
@@ -78,26 +140,34 @@ const FoundGroup: React.FC<{ g: SearchGroup; ops: Ops; moreNote: string }> = ({ 
   );
 };
 
-export const SearchResults: React.FC<{ found: SearchGroup[]; q: string; ops: Ops; moreNote: string }> = ({ found, q, ops, moreNote }) => {
+export const SearchResults: React.FC<{
+  found: SearchGroup[];
+  q: string;
+  ops: Ops;
+  moreNote: string;
+  nextCtx?: SearchNextContext;
+  onNavigate?: () => void;
+}> = ({ found, q, ops, moreNote, nextCtx, onNavigate }) => {
   const n: number = found.reduce((a: number, g: SearchGroup) => a + g.items.length, 0);
   if (!n) {
     return (
       <div className="st-empty">
-        <p>没有找到「{q.trim()}」</p>
-        <p className="st-faint">可按名称、当前值或生效时机搜索</p>
+        <p>没有找到“{q.trim()}”</p>
+        <p className="st-faint">可按名称、当前值、说明或生效时机搜索</p>
       </div>
     );
   }
+  const hasEditable: boolean = found.some((g: SearchGroup) => g.look !== 'links');
   return (
     <>
-      <p className="st-found">找到 {n} 项，修改即自动保存</p>
-      {found.map((g: SearchGroup) => <FoundGroup key={g.id} g={g} ops={ops} moreNote={moreNote} />)}
+      <p className="st-found">{hasEditable ? `找到 ${n} 项，修改即自动保存` : `找到 ${n} 项，点击直达对应页面`}</p>
+      {found.map((g: SearchGroup) => <FoundGroup key={g.id} g={g} ops={ops} moreNote={moreNote} nextCtx={nextCtx} onNavigate={onNavigate} />)}
     </>
   );
 };
 
-/** 顶上的搜索框：/ 聚焦，Esc 清空 */
-export const SearchBox: React.FC<{ q: string; onChange: (v: string) => void }> = ({ q, onChange }) => {
+/** 设置搜索框：电脑端支持 / 聚焦与 Esc 清空；手机端不渲染键盘快捷键徽章 */
+export const SearchBox: React.FC<{ q: string; onChange: (v: string) => void; showShortcut?: boolean }> = ({ q, onChange, showShortcut = true }) => {
   const box = useRef<HTMLInputElement>(null);
   useEffect(() => {
     const onKey = (e: KeyboardEvent): void => {
@@ -128,7 +198,8 @@ export const SearchBox: React.FC<{ q: string; onChange: (v: string) => void }> =
           }
         }}
       />
-      {q ? <button type="button" className="st-clear" aria-label="清空搜索" onClick={() => onChange('')}><X aria-hidden="true" /></button> : <kbd>/</kbd>}
+      {q ? <button type="button" className="st-clear" aria-label="清空搜索" onClick={() => onChange('')}><X aria-hidden="true" /></button>
+        : showShortcut ? <kbd>/</kbd> : null}
     </label>
   );
 };

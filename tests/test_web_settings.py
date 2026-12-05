@@ -757,6 +757,38 @@ class WebSettingsTest(SettingsCase):
                                             web_settings.LIMIT)
             self.assertEqual(data["login"], login, (seen, enabled))
 
+    def test_the_proxy_whitelist_supports_query_and_group_members_batch_add(self):
+        from covey.app.web import web_panels
+        group = {"kind": "group", "target": "oc_team", "key": "group:oc_team", "name": "产品 研发群"}
+        p1 = {"kind": "p2p", "target": "ou_a", "key": "p2p:ou_a", "name": "张三", "email": "a@example.com"}
+        p2 = {"kind": "p2p", "target": "ou_b", "key": "p2p:ou_b", "name": "张三丰", "email": "b@example.com"}
+        commands = mock.Mock(
+            lookup=mock.Mock(side_effect=[
+                [{"state": "choices", "candidates": [p1, p2]}],
+                [{"state": "choices", "candidates": [p1]}],
+                [{"state": "unique", "candidates": [group]}],
+                [{"state": "unique", "candidates": [group]}],
+            ]),
+            add_contact=lambda ctx, settings, c: f"已加入白名单：{c['name']}。",
+            group_members=mock.Mock(return_value=([{"open_id": "ou_owner", "name": "我自己"}, {"open_id": "ou_a", "name": "张三"}, {"open_id": "ou_b", "name": "李四"}], 3, 0, True)),
+            add_contacts=mock.Mock(return_value=([{"key": "p2p:ou_a"}, {"key": "p2p:ou_b"}], [])),
+        )
+        proxy = mock.Mock(commands=commands, settings=lambda ctx: {"enabled": True, "user_profile": "me", "owner_user_id": "ou_owner"})
+        panel = mock.Mock(proxy=proxy)
+        ctx = self.web.context()
+        with self.assertRaisesRegex(ValueError, "一次只能添加一个"):
+            web_panels.proxy_change(ctx, panel, {"op": "add", "query": "张三, 李四"})
+        with self.assertRaisesRegex(ValueError, "匹配到多个结果"):
+            web_panels.proxy_change(ctx, panel, {"op": "add", "query": "张三"})
+        with self.assertRaisesRegex(ValueError, "近似结果"):
+            web_panels.proxy_change(ctx, panel, {"op": "add", "query": "张"})
+        self.assertEqual(web_panels.proxy_change(ctx, panel, {"op": "add", "query": "产品 研发群"}), "已加入白名单：产品 研发群。")
+        self.assertEqual(commands.lookup.call_args.args[1], [("产品 研发群", ["产品 研发群"])])
+        receipt = web_panels.proxy_change(ctx, panel, {"op": "add", "query": "产品 研发群", "group_members": True})
+        self.assertIn("加入 2 位成员", receipt)
+        founds_passed = commands.add_contacts.call_args.args[2]
+        self.assertEqual([x["target"] for x in founds_passed], ["ou_a", "ou_b"])
+
     def test_the_pages_qr_login_state_and_a_sender_that_cannot_show_its_qr_on_the_page(self):
         """T1001: the page's QR login as <proxy>/web-login.json says it (a QR past its time is expired, no image), an hour at most;
         a sender whose login cannot hand its QR to the page is refused with where to log in instead."""

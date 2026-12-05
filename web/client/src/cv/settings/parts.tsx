@@ -1,9 +1,12 @@
 /** 设置页的零件（从 Settings.tsx 搬出来，T1171）：标签、格子、一行一项的卡片行、下拉、模型行的挑法；各页签共用。 */
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Clock } from 'lucide-react';
 import type { SettingsRow, SettingsTone } from '@shared/api.interface';
 import { pickKind } from '../launch';
 import { Receipt, type Ops, type Phase } from '../settingsOps';
+import { timePlaceholder, validateTimeInput } from '../settingsNav';
+
+export { timePlaceholder, validateTimeInput };
 
 /* ---------- 零件 ---------- */
 const TONE: Record<SettingsTone, string> = { green: 'result', orange: 'waiting', red: 'stopped', neutral: 'queued', blue: 'running' };
@@ -45,7 +48,7 @@ const Choice: React.FC<{ row: SettingsRow; busy: boolean; onPick: (v: string) =>
 };
 
 /** 字长的项：手机上占整行 */
-const WIDE: Set<string> = new Set(['t_model', 'model', 'r_model', 'l_model', 'a_model', 't_space', 'space', 'subagent', 'assist']);
+const WIDE: Set<string> = new Set(['t_model', 'model', 'r_model', 'l_model', 'a_model', 'p_model', 'e_model', 't_space', 'space', 'subagent', 'assist']);
 
 const RowView: React.FC<{ row: SettingsRow; ops: Ops; mk?: (row: SettingsRow, option: string) => Record<string, unknown>; cell?: boolean; stale?: boolean; onPicked?: (row: SettingsRow, option: string) => void }> = ({ row, ops, mk, cell, stale, onPicked }) => {
   const s: Phase | undefined = ops.st[row.key];
@@ -94,7 +97,7 @@ export const Rows: React.FC<{ rows: SettingsRow[]; ops: Ops; head?: React.ReactN
 );
 
 /** 联动：Harness → 供应商 → 模型 → 思考预算。同一组里前面的项正在保存，后面的项在新快照到来前显示“更新中…”；辅助模型的 Harness 行 key 是 assist */
-const LINK = /^(?:t_|r_|l_|a_|p_)?(harness|provider|model|effort)$/;
+const LINK = /^(?:t_|r_|l_|a_|p_|e_)?(harness|provider|model|effort)$/;
 
 const LINK_ORDER: string[] = ['harness', 'provider', 'model', 'effort'];
 
@@ -141,6 +144,9 @@ export const PROXY_LAYOUT: string[][] = [['p_harness', 'p_provider', 'p_model', 
 /** 辅助模型（T884）：分流、整理专项、记忆自己长这些后台活都用这一个；T924 起和上面几段一样，选了 Harness 再选供应商、模型、思考预算；管家关着也能改 */
 export const ASSIST_LAYOUT: string[][] = [['assist', 'a_provider', 'a_model', 'a_effort']];
 
+/** 扩展模型配置（如任意会话 /agent）：同模型选择器联动格子 */
+export const EXT_LAYOUT: string[][] = [['e_harness', 'e_provider', 'e_model', 'e_effort']];
+
 /** 生效时机（T970）：一组设置下面一行灰字，前面一个小钟；Covey 推了 when 才有（settingsSearch.whenLine 拼这一句） */
 export const Eff: React.FC<{ text: string }> = ({ text }) => (text ? <p className="st-eff"><Clock aria-hidden="true" />{text}</p> : null);
 
@@ -182,33 +188,49 @@ export const SelectControl: React.FC<{ row: SettingsRow; ops: Ops; mk?: (row: Se
 /** 行上显示的名字比 Covey 推的短的几项：子 Agent 只在用 Claude Code 时才有（T1001），不用再写 Claude Code */
 const SHORT_LABEL: Record<string, string> = { subagent: '子 Agent' };
 
-/** 一行设置（子 Agent 这类单独一项）：说明和生效时机都进名字的悬停提示 */
-export const LineView: React.FC<{ row: SettingsRow; ops: Ops; hint?: string; mk?: (row: SettingsRow, option: string) => Record<string, unknown> }> = ({ row, ops, hint, mk }) => (
-  <Item label={SHORT_LABEL[row.key] ?? row.label} hint={[hint, row.when ? `生效：${row.when}` : ''].filter(Boolean).join('；')}><SelectControl row={row} ops={ops} mk={mk} /></Item>
+/** 一行设置（子 Agent、长回答等单独一项）：简短说明常驻在标题下（不靠悬停） */
+export const LineView: React.FC<{ row: SettingsRow; ops: Ops; hint?: string; desc?: React.ReactNode; mk?: (row: SettingsRow, option: string) => Record<string, unknown> }> = ({ row, ops, hint, desc, mk }) => (
+  <Item
+    label={SHORT_LABEL[row.key] ?? row.label}
+    hint={[hint, row.when ? `生效：${row.when}` : ''].filter(Boolean).join('；')}
+    desc={desc ?? (hint && hint.length <= 28 ? hint : undefined)}
+  >
+    <SelectControl row={row} ops={ops} mk={mk} />
+  </Item>
 );
 
 const CUSTOM_SENTINEL = '__custom__';
 
-export const timePlaceholder = (key: string): string => {
-  if (key === 'digest_times') return '如 09:30,21:30 或 off';
-  if (key === 'quiet_hours') return '如 23:00-08:30 或 off';
-  if (key === 'auto_upgrade') return '如 05:00，留空关闭';
-  return '';
-};
-
 /** 预设下拉 + 内联自定义输入的时间类设置行（早晚汇总、夜间免打扰、定时自动升级） */
-export const TimeRow: React.FC<{ row: SettingsRow; ops: Ops; hint?: string; placeholder?: string }> = ({ row, ops, hint, placeholder }) => {
+export const TimeRow: React.FC<{ row: SettingsRow; ops: Ops; hint?: string; desc?: React.ReactNode; placeholder?: string }> = ({ row, ops, hint, desc, placeholder }) => {
   const s: Phase | undefined = ops.st[row.key];
   const busy: boolean = s?.phase === 'saving';
   const [editing, setEditing] = useState<boolean>(false);
   const [draft, setDraft] = useState<string>('');
+  const [bad, setBad] = useState<string>('');
   const [want, setWant] = useState<string | null>(null);
+  const prevPhaseRef = useRef<Phase['phase'] | undefined>(s?.phase);
   useEffect(() => {
     if (s?.phase !== 'saving') setWant(null);
-    if (s?.phase === 'done') setEditing(false);
+    if (prevPhaseRef.current === 'saving' && s?.phase === 'done') {
+      setEditing(false);
+      setBad('');
+    }
+    prevPhaseRef.current = s?.phase;
   }, [row.current, s?.phase]);
+  const cancelCustom = (): void => {
+    setEditing(false);
+    setBad('');
+    ops.clear?.(row.key);
+  };
   const saveCustom = (): void => {
     const val = draft.trim();
+    const err = validateTimeInput(row.key, val);
+    if (err) {
+      setBad(err);
+      return;
+    }
+    setBad('');
     if (val === row.current) {
       setEditing(false);
       return;
@@ -220,28 +242,31 @@ export const TimeRow: React.FC<{ row: SettingsRow; ops: Ops; hint?: string; plac
   const shownText = row.options.find((o) => o.value === currentVal)?.text ?? (currentVal || row.text);
   const fullHint = [hint, row.when ? `生效：${row.when}` : ''].filter(Boolean).join('；');
   return (
-    <Item label={row.label} hint={fullHint || undefined}>
+    <Item label={row.label} hint={fullHint || undefined} desc={desc}>
       <div className={editing ? 'st-selc st-selc-wide' : 'st-selc'}>
         {!row.editable ? (
           <span className="st-one" title={row.text}>{row.text}</span>
         ) : editing ? (
-          <div className="st-custom">
-            <input
-              className="st-in-t"
-              value={draft}
-              maxLength={80}
-              disabled={busy}
-              autoFocus
-              placeholder={placeholder ?? timePlaceholder(row.key)}
-              aria-label={`自定义${row.label}`}
-              onChange={(e: React.ChangeEvent<HTMLInputElement>) => setDraft(e.target.value)}
-              onKeyDown={(e: React.KeyboardEvent<HTMLInputElement>) => {
-                if (e.key === 'Enter' && !e.nativeEvent.isComposing) saveCustom();
-                if (e.key === 'Escape') setEditing(false);
-              }}
-            />
-            <button type="button" className="btn sm pri" disabled={busy} onClick={saveCustom}>保存</button>
-            <button type="button" className="btn sm txt" disabled={busy} onClick={() => setEditing(false)}>取消</button>
+          <div className="st-custom-wrap">
+            <div className="st-custom">
+              <input
+                className="st-in-t"
+                value={draft}
+                maxLength={80}
+                disabled={busy}
+                autoFocus
+                placeholder={placeholder ?? timePlaceholder(row.key)}
+                aria-label={`自定义${row.label}`}
+                onChange={(e: React.ChangeEvent<HTMLInputElement>) => { setDraft(e.target.value); if (bad) setBad(''); }}
+                onKeyDown={(e: React.KeyboardEvent<HTMLInputElement>) => {
+                  if (e.key === 'Enter' && !e.nativeEvent.isComposing) saveCustom();
+                  if (e.key === 'Escape') cancelCustom();
+                }}
+              />
+              <button type="button" className="btn sm pri" disabled={busy} onClick={saveCustom}>保存</button>
+              <button type="button" className="btn sm txt" disabled={busy} onClick={cancelCustom}>取消</button>
+            </div>
+            {bad ? <div className="st-bad" role="alert">{bad}</div> : null}
           </div>
         ) : (
           <select
@@ -254,6 +279,7 @@ export const TimeRow: React.FC<{ row: SettingsRow; ops: Ops; hint?: string; plac
               const v = e.target.value;
               if (v === CUSTOM_SENTINEL) {
                 setDraft(row.current === 'off' ? '' : row.current);
+                setBad('');
                 setEditing(true);
                 return;
               }

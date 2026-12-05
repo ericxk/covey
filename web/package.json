@@ -109,6 +109,7 @@
     "test:groups": "node --import ./scripts/alias.mjs --test scripts/groups.test.mjs",
     "test:harness": "node --import ./scripts/alias.mjs --test scripts/harness-actions.test.mjs",
     "test:about": "node --import ./scripts/alias.mjs --test scripts/about.test.mjs",
+    "test:settings-nav": "node --import ./scripts/alias.mjs --test scripts/settings-nav.test.mjs",
     "test:scheme1": "node --import ./scripts/alias.mjs --test scripts/scheme1.test.mjs"
   },
   "dependencies": {

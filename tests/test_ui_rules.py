@@ -70,8 +70,9 @@ HEADER_EXEMPT = {"recovery.stopped": "测试样本把“T70 · #431”当成（�
 BAND_EXEMPT = {"digest.asked_folded": "再点一次菜单的看板，原来那张收成一行（app/panels/digest.py fold_board），不再是看板"}
 
 
-SETTINGS_PARTS = ("Settings.tsx", "settings/parts.tsx", "settings/ModelPicker.tsx", "settings/ConfigTab.tsx", "settings/LegacyTabs.tsx",
-                  "settings/ProxyTab.tsx", "settings/SearchResults.tsx")
+SETTINGS_PARTS = ("Settings.tsx", "settingsNav.ts", "settings/parts.tsx", "settings/ModelPicker.tsx",
+                  "settings/GeneralTab.tsx", "settings/ConfigTab.tsx", "settings/ExtensionCard.tsx",
+                  "settings/LegacyTabs.tsx", "settings/ProxyTab.tsx", "settings/SearchResults.tsx")
 
 
 def settings_tsx() -> str:
@@ -465,101 +466,97 @@ class MoreFoldTest(unittest.TestCase):
 
 
 class WebSettingsLayoutTest(unittest.TestCase):
-    """U14/U16: the web page's 设置 uses a flat independent top bar (back to workspace, horizontal category tabs 模型/工作空间/记忆/代答/用量/账号与额度/更新,
-    search box and theme toggle on the right, single-column width with a uniform page heading on every tab); a setting a row in a card
-    (its name on the left, its control on the right; one frame, none in another); 「模型」 is one card, a row a role (新话题, 子 Agent only
-    while Claude Code is used, 管家和负责人 with 压缩阈值 in its popover, 代答, 辅助模型 with its latest outcome always open under it),
-    a button each that opens their linked choices; no line of words under a row (its words are the name's tooltip); 代答 has its switch,
-    its login and the whitelist with an e-mail box on top; no tab has 去飞书改 (read off the page's source, as the page's own tests do)."""
+    """U14/U16 (Scheme A): the web page's 设置 uses a single-level grouped left sidebar (back to workspace + search + 3 groups:
+    常规与偏好 [通用、模型、代答] / 环境与记忆 [工作空间、记忆] / 运行与系统 [用量、账号额度、更新与关于]) and a 760px single-column
+    content pane with uniform page headings; single-layer 8px cards, visible concise descriptions under labels; 「通用」 holds appearance,
+    topic sort, reminders/auto-upgrade, reply_doc and selfhost sessions; 「模型」 holds models only; 「代答」 holds switch, login, reply_check,
+    proxy model, query/group whitelist add, and shared-login extensions; 「能做什么」 folds into 更新与关于."""
 
     def setUp(self):
         cv = REPO / "web" / "client" / "src" / "cv"
         self.tsx = settings_tsx()
         self.css = (cv / "settings.css").read_text(encoding="utf-8")
 
-    def test_flat_topbar_and_single_column_width(self):
-        """Settings uses a flat top bar with back-to-workspace, horizontal category tabs, topbar search, theme toggle, and page headings."""
-        self.assertIn('<div className="st-in st-a st-flat">', self.tsx)
-        logic = (REPO / "web" / "client" / "src" / "cv" / "pathsDevices.ts").read_text(encoding="utf-8")
-        self.assertIn("return [...covTabs.slice(0, 1), ...mid, ...covTabs.slice(1)];", logic)
-        self.assertIn("const mid: SettingsTab[] = [...(on.workspace && !oldWorkspace ? [WORKSPACE_TAB] : []), ...(on.memory ? [MEMORY_TAB] : [])];", logic)
-        self.assertIn('<header className="st-topbar"', self.tsx)
-        self.assertIn('<nav className="st-flattabs" aria-label="设置分类">', self.tsx)
+    def test_grouped_left_rail_and_single_column_width(self):
+        """Settings uses a single-level grouped left rail with back-to-workspace, search, 3 groups, and uniform page headings."""
+        self.assertIn('<div className="st-shell" data-testid="settings-shell">', self.tsx)
+        self.assertIn('<aside className="st-rail" aria-label="设置导航" data-testid="settings-rail">', self.tsx)
+        self.assertIn('<nav className="st-gnav" aria-label="设置分类">', self.tsx)
         self.assertIn('data-testid="settings-back"', self.tsx)
-        self.assertIn('<div className="st-topsearch">', self.tsx)
-        self.assertIn("<ThemeToggle />", self.tsx)
-        for heading in ("{WORKSPACE_TAB.label}", "{MEMORY_TAB.label}", "{USAGE_TAB.label}", "{ABOUT_TAB.label}",
-                        "{UPGRADE_TAB.label}", "{QUOTA_TAB.label}"):
+        self.assertIn('<div className="st-in st-flat">', self.tsx)
+        for group_label in ("'常规与偏好'", "'环境与记忆'", "'运行与系统'"):
+            self.assertIn(group_label, self.tsx)
+        for heading in ("{WORKSPACE_TAB.label}", "{MEMORY_TAB.label}", "{USAGE_TAB.label}", "{QUOTA_TAB.label}", "更新与关于", "{pageTitle}"):
             with self.subTest(heading=heading):
                 self.assertIn(f'<h2 className="st-ph">{heading}</h2>', self.tsx)
         self.assertNotIn("' wide'", self.tsx)
         self.assertNotIn(".st-in.wide", self.css)
+        self.assertNotIn('<header className="st-topbar"', self.tsx)
 
     def test_one_card_a_role_a_row(self):
-        """T1001: no 用哪个模型 / 后台活 sections; 子 Agent right under 新话题 (it is which model a Claude Code turn's subagents run
-        on), then 管家和负责人, 代答 and 辅助模型, whose latest outcome is open right under it (no 看明细)."""
+        """模型 tab holds model roles only (新话题, 子 Agent, 管家和负责人 with 压缩阈值, 辅助模型 with RecentRuns); reminders/proxy moved out."""
         config = self.tsx[self.tsx.index("const ConfigTab"):self.tsx.index("const MainTab")]
-        for gone in ('<h3 className="st-h">用哪个模型</h3>', '<h3 className="st-h">后台活</h3>', "RecentSummary", "看明细"):
-            self.assertNotIn(gone, self.tsx)
-        order = ["默认的模型`", "{p.more.map(", "<RolesItems ", 'title="代答话题的模型"', "<ModelPicker title={`${p.assist.title}`}",
-                 "<RecentRuns "]
+        for gone in ('<h3 className="st-h">用哪个模型</h3>', '<h3 className="st-h">后台活</h3>', "RecentSummary", "看明细", "提醒与汇总"):
+            self.assertNotIn(gone, config)
+        order = ["默认的模型`", "{p.more.map(", "<RolesItems ", "<ModelPicker title={`${p.assist.title}`}", "<RecentRuns "]
         at = [config.index(part) for part in order]
         self.assertEqual(at, sorted(at))
         roles = self.tsx[self.tsx.index("const RolesItems"):self.tsx.index("const assistNow")]
-        self.assertIn("isModelRow(r) || r.key === 'compact'", roles)  # 压缩阈值 in the popover, 压缩 30 万 on the button.
+        self.assertIn("isModelRow(r) || r.key === 'compact'", roles)
         self.assertIn("`压缩 ${compact.text}`", self.tsx)
 
     def test_cards_with_a_row_a_setting_and_model_buttons(self):
         self.assertIn('<h3 className="st-h">白名单</h3>', self.tsx)
+        self.assertIn('<h3 className="st-h">外观与浏览</h3>', self.tsx)
+        self.assertIn('<h3 className="st-h">提醒与定时</h3>', self.tsx)
         self.assertNotIn("后台和子任务", self.tsx)
         self.assertIn("<RolesItems main={p.main} lead={p.lead} ops={ops} next={inPickerOf(p.next?.main)} />", self.tsx)
-        self.assertEqual(self.tsx.count("<ModelPicker title="), 6)  # 新话题, 管家和负责人, 负责人 (an older Covey's), 代答, 辅助模型, a search hit
-        self.assertRegex(self.css, r"\.cv \.st-a \.st-list\.st-card\{border:1px solid var\(--line2\);border-radius:12px")
+        self.assertEqual(self.tsx.count("<ModelPicker"), 7)  # 新话题, 管家和负责人, 负责人 (compat), 辅助模型, 扩展模型, 代答, 搜索命中
+        self.assertIn("border-radius:8px;background:var(--bg-canvas)", self.css)
         self.assertRegex(self.css, r"\.cv \.st-item\{display:flex")
-        self.assertNotIn(".st-gr.cfg>.st-cell{display:grid", self.css.split("/* A 版")[1])  # No cells framed in the card.
         self.assertNotIn("去飞书改", self.tsx.replace("「去飞书改」已下线", ""))
         self.assertNotIn("FeishuBtn", self.tsx)
 
-    def test_proxy_switch_login_and_add_by_email(self):
+    def test_proxy_switch_login_model_and_query_add(self):
         tab = (REPO / "web" / "client" / "src" / "cv" / "settings" / "ProxyTab.tsx").read_text(encoding="utf-8")
-        proxy = tab[tab.index("const ProxyTab"):]  # The tab is the last thing of its file (it ran up to 搜索 in Settings.tsx before T1171).
-        self.assertIn('<Item label="代答" desc={proxyLine(p)}><ProxyToggle enabled={p.enabled} ops={ops} /></Item>', proxy)
-        self.assertIn('<Item label="登录"', proxy)
+        proxy = tab[tab.index("export const ProxyTab"):]
+        self.assertIn('<Item label="代答开关" desc={proxyLine(p)}>', proxy)
+        self.assertIn('label="登录状态"', proxy)
+        self.assertIn('label="默认模型"', proxy)
+        self.assertIn("<ModelPicker", proxy)
         self.assertIn("<ContactAdd ops={ops} />", proxy)
-        self.assertNotIn("<ModelPicker", proxy)  # Its model is a row of 模型.
+        self.assertIn("<ExtensionCard", proxy)
         self.assertNotIn("代答卡上做", self.tsx)
         self.assertIn('role="switch"', self.tsx)
-        self.assertIn("op: 'add', email", self.tsx)
+        self.assertIn("op: 'add', query", self.tsx)
 
 
 class WebSettingsSearchTest(unittest.TestCase):
-    """U20: the web page's 设置 has a search box on the right of its flat top bar that lists the settings found across tabs, each section as
-    it is drawn, the top-bar tabs counting what they hold and dimming empty ones. When a change takes effect is said once, in the receipt
-    of the save and at the foot of a model button's popover, and in the name's tooltip of a row of its own; no grey line under each row."""
+    """U20 (Scheme A): left rail search synced to URL ?q=, clears on link navigation, counts hits per item, hides kbd on mobile;
+    when/descriptions visible without relying on hover."""
 
     def setUp(self):
         cv = REPO / "web" / "client" / "src" / "cv"
         self.tsx = settings_tsx()
         self.css = (cv / "settings.css").read_text(encoding="utf-8")
-        self.scheme1 = (cv / "scheme1.css").read_text(encoding="utf-8")
 
     def test_search_box_results_and_counts(self):
-        self.assertIn('<div className="st-topsearch">', self.tsx)
-        self.assertIn("<SearchBox q={query} onChange={setQuery} />", self.tsx)
-        self.assertRegex(self.tsx, r"\{searching \? <SearchResults found=\{found\}")
+        self.assertIn('<div className="st-rail-search">', self.tsx)
+        self.assertIn("<SearchBox q={query} onChange={setQuery} showShortcut />", self.tsx)
+        self.assertIn("onNavigate={clearSearch}", self.tsx)
+        self.assertIn("sp.get('q')", self.tsx)
         self.assertIn('<span className="st-tabn">{counts[t.key]}</span>', self.tsx)
         self.assertIn("searching && !counts[t.key] ? 'dim' : ''", self.tsx)
-        for selector in (".cv .st-topbar {", ".cv .st-flattabs {", ".cv .st-topsearch {", ".cv .st-flattab.dim {"):
+        for selector in (".cv .st-shell{", ".cv .st-rail{", ".cv .st-gnav{", ".cv .st-gitem.dim{"):
             with self.subTest(selector=selector):
-                self.assertIn(selector, self.scheme1)
+                self.assertIn(selector, self.css)
 
-    def test_when_said_once_not_under_each_row(self):
+    def test_when_said_once_and_visible_descriptions(self):
         for line in ("const topicEff: string = whenLine(topicModel);", "const mainEff: string = whenLine(mainModel);",
-                     "const proxyEff: string = whenLine(proxyRows);", "<Eff text={eff ?? ''} />"):
+                     "const proxyEff: string = whenLine(p.rows ?? []);", "<Eff text={eff ?? ''} />"):
             self.assertIn(line, self.tsx)
         self.assertNotIn("st-item-e", self.tsx)
         self.assertNotIn(".st-item-e", self.css)
-        self.assertNotIn("eff={", self.tsx[self.tsx.index("const Item:"):self.tsx.index("/** 一行一个下拉")])
         self.assertIn("row.when ? `生效：${row.when}` : ''", self.tsx)
         self.assertIn('title={row.when ? `生效：${row.when}` : undefined}', self.tsx)
 
@@ -654,12 +651,12 @@ class MemoryPathsTest(unittest.TestCase):
         self.assertIn('data-testid="settings-pending"', shell)
         self.assertIn('data-testid="tab-settings-pending"', shell)
         self.assertIn("return { memory, workspace, total: memory + workspace };", shell)
-        # 侧栏左下角的「设置」先去待处理的那一类；手机底栏的「设置」去设置首页（U27），待处理数标在列表那一行上
+        # 侧栏左下角的「设置」固定进 /settings，待审核数通过角标提示（U18 方案 A）
         self.assertEqual(shell.count("settingsTo(pend.memory, pend.workspace, "), 1)
         self.assertIn('<Link to="/settings" className=', shell)
         self.assertIn("marks={{ pending, workspace: oldWorkspace ? 0 : wsPending, upgrade: mark, quota: qMark }}", settings_tsx())
         logic = self.read("pathsDevices.ts")
-        self.assertIn("(memory ? MEMORY_TO : workspace ? WORKSPACE_TO : upMark ? '/settings/upgrade' : '/settings')", logic)
+        self.assertIn("export const settingsTo = (_memory: number, _workspace: number, _upMark: string): string => '/settings';", logic)
         self.assertIn("Math.max(0, num(c?.pending) - num(c?.migrate) - workspacePending(c))", logic)
         self.assertIn("export const workspacePending = (c: Pick<MemoryCounts, 'workspace'> | null | undefined): number => num(c?.workspace);", logic)
 
@@ -1115,9 +1112,9 @@ class PhoneNavTest(unittest.TestCase):
         tsx = settings_tsx()
         self.assertIn("if (!desktop && !tab) {", tsx)
         self.assertIn("<SettingsHome", tsx)
-        self.assertIn('<Head title={label} back="/settings" />', tsx)
+        self.assertIn('<Head title={pageTitle} back="/settings" />', tsx)
         home = self.read("SettingsHome.tsx")
-        self.assertIn('<span className="shome-t">外观</span>', home)
+        self.assertIn('data-testid={`settings-home-group-${grp.key}`}', home)
         self.assertIn('data-testid="settings-home-schedules"', home)
         self.assertIn('<div className="st-scrim" aria-hidden="true" onClick={() => setOpen(false)} />', tsx)
         self.assertIn(".cv.m .st-popx{left:0;right:0;bottom:0;", self.read("mobile.css"))

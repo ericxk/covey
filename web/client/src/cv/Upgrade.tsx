@@ -1,11 +1,11 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
+import { Link, useLocation } from 'react-router-dom';
 import { ChevronDown, ChevronRight } from 'lucide-react';
-import type { SettingsRow, UpgradeChange, UpgradeData, UpgradePayload, UpgradeRelease } from '@shared/api.interface';
+import type { SettingsAbout, UpgradeChange, UpgradeData, UpgradePayload, UpgradeRelease } from '@shared/api.interface';
 import { newOpId, useUpgrade } from '@client/src/hooks/use-workbench';
 import { clock, shortTime } from './format';
 import { useOutboxOp, type OutboxOp } from './sendOp';
-import type { Ops } from './settingsOps';
-import { TimeRow } from './settings/parts';
+import { AboutTab } from './settings/AboutTab';
 import { useTick } from './ui';
 import {
   blockedLine,
@@ -116,13 +116,24 @@ const Buttons: React.FC<{ d: UpgradeData; run: OutboxOp; check: OutboxOp }> = ({
   );
 };
 
-export const UpgradePanel: React.FC<{ autoUpgrade?: SettingsRow; ops?: Ops }> = ({ autoUpgrade, ops }) => {
+export const UpgradePanel: React.FC<{ about?: SettingsAbout | null; aboutOpenDefault?: boolean }> = ({ about, aboutOpenDefault = false }) => {
+  const loc = useLocation();
   const q = useUpgrade();
   const now: number = useTick(30000);
   const run: OutboxOp = useOutboxOp('upgrade:run');
   const check: OutboxOp = useOutboxOp('upgrade:check');
   const [showRaw, setShowRaw] = useState<boolean>(false);
+  const [aboutOpen, setAboutOpen] = useState<boolean>(aboutOpenDefault);
+  const aboutRef = useRef<HTMLElement>(null);
+  const scrolledKeyRef = useRef<string>('');
   const d: UpgradeData | undefined = q.data?.data;
+  useEffect(() => {
+    if (!aboutOpenDefault || !d) return;
+    if (scrolledKeyRef.current === loc.key) return;
+    scrolledKeyRef.current = loc.key;
+    setAboutOpen(true);
+    window.requestAnimationFrame(() => aboutRef.current?.scrollIntoView({ block: 'start' }));
+  }, [aboutOpenDefault, d, loc.key]);
   if (!d) return <p className="st-faint">{q.isLoading ? '读取中…' : '尚未同步版本信息'}</p>;
   const web: string = webLine(d);
   const last = lastLine(d, now);
@@ -134,8 +145,8 @@ export const UpgradePanel: React.FC<{ autoUpgrade?: SettingsRow; ops?: Ops }> = 
   const releases: UpgradeRelease[] = d.releases ?? [];
   const said: string = receiptShown(run.phase) ? run.line : receiptShown(check.phase) ? check.line : '';
   const saidBad: boolean = run.phase === 'failed' || run.phase === 'unsent' || check.phase === 'failed' || check.phase === 'unsent';
-  const webKindText: string = d.web ? (d.web.kind === 'miaoda' ? '妙搭网页' : d.web.kind === 'selfhost' ? '自托管网页' : '网页工作台') : '未启用网页同步';
-  const webStatusText: string = web || (d.web ? (d.web.manual ? '需手动更新' : '已是最新版本') : '当前仅更新机器人');
+  const webKindText: string = d.web ? (d.web.kind === 'miaoda' ? '托管网页' : d.web.kind === 'selfhost' ? '自托管网页' : '网页工作台') : '未启用网页同步';
+  const webStatusText: string = web || (d.web ? (d.web.current || !d.available ? '已是最新版本' : (d.web.manual ? '需手动更新' : '可同步更新')) : '当前仅更新机器人');
   return (
     <>
       <div className="st-list">
@@ -156,7 +167,7 @@ export const UpgradePanel: React.FC<{ autoUpgrade?: SettingsRow; ops?: Ops }> = 
           <div className="st-r up-run">
             <div className="st-l">更新中</div>
             <div className="up-v">
-              <span className="st-usev">{d.running.started_at ? `${clock(d.running.started_at)} 开始` : '已开始'}，机器人重启期间网页会短暂断开几秒</span>
+              <span className="st-usev">{d.running.started_at ? `${clock(d.running.started_at)} 开始` : '已开始'}，重启期间页面会短暂重连</span>
             </div>
           </div>
         ) : null}
@@ -181,7 +192,7 @@ export const UpgradePanel: React.FC<{ autoUpgrade?: SettingsRow; ops?: Ops }> = 
           </div>
           <div className="up-comp-v">{versionLine(d).replace(/-/g, '\u2011')}</div>
           <div className="up-comp-s">
-            {d.available && d.bridge ? '更新时将重启数秒，运行中的任务不会中断' : '当前运行版本正常'}
+            {d.available && d.bridge ? '升级时平滑重启，运行中的任务不会中断' : '当前运行版本正常'}
             {hashLine ? ` · ${hashLine}` : ''}
           </div>
         </div>
@@ -222,13 +233,30 @@ export const UpgradePanel: React.FC<{ autoUpgrade?: SettingsRow; ops?: Ops }> = 
           ) : null}
         </>
       ) : null}
-      {autoUpgrade && ops ? (
-        <>
-          <h3 className="st-h">定时自动升级</h3>
-          <div className="st-list st-card">
-            <TimeRow row={autoUpgrade} ops={ops} hint="每天到点检查更新，空闲时自动升级重启" />
-          </div>
-        </>
+
+      <p className="st-note">
+        定时自动升级可在<Link className="st-inline-link" to="/settings/general">“通用”</Link>中设置。
+      </p>
+
+      {about ? (
+        <section ref={aboutRef} id="upgrade-about" className="up-about" data-testid="upgrade-about">
+          <button
+            type="button"
+            className="ws-adv-toggle"
+            aria-expanded={aboutOpen}
+            onClick={() => setAboutOpen((v: boolean) => !v)}
+            data-testid="upgrade-about-toggle"
+          >
+            {aboutOpen ? <ChevronDown aria-hidden="true" /> : <ChevronRight aria-hidden="true" />}
+            <span>关于与能力</span>
+            <span className="ws-adv-sub">本机环境 · 已启用能力 · 扩展清单</span>
+          </button>
+          {aboutOpen ? (
+            <div className="up-about-body">
+              <AboutTab about={about} embedded />
+            </div>
+          ) : null}
+        </section>
       ) : null}
     </>
   );

@@ -65,10 +65,11 @@ test('设置搜索：推了 about 才有这一段；搜“能做什么”“扩�
   assert.equal(S.searchGroups(data, [{ key: 'config', label: '配置' }]).some((x) => x.id === 'about:all'), false);
 });
 
-test('入口：设置页目录最后一项、手机首页有图标、直接打开不跳走；没推时一句还没同步，不用“暂无”开头', () => {
+test('入口：有“更新”页时合并进“更新与关于”且 /settings/about 自动跳转展开；无更新页时退回独立“关于”，没推时一句还没同步', () => {
   const page = read('../client/src/cv/Settings.tsx');
-  assert.match(page, /about \? \[\.\.\.withUpgrade, ABOUT_TAB\] : withUpgrade/);
-  assert.match(page, /tab !== ABOUT_TAB\.key && \(desktop \?/);
+  assert.match(page, /tab === ABOUT_TAB\.key && upgradeShown/);
+  assert.match(page, /aboutTargetPath\(true\)/);
+  assert.match(page, /<UpgradePanel about=\{about\} aboutOpenDefault=\{sp\.get\('at'\) === 'about'\} \/>/);
   assert.match(page, /<AboutTab about=\{about\} \/>/);
   assert.match(read('../client/src/cv/SettingsHome.tsx'), /\n {2}about: Info,\n/);
   const view = read('../client/src/cv/settings/AboutTab.tsx');

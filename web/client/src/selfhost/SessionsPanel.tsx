@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { clearStored } from '@client/src/data/snapCache';
+import { Confirm } from '@client/src/cv/settingsOps';
 import { axiosForBackend } from './getAxiosForBackend';
 
 interface Row {
@@ -14,7 +15,7 @@ interface Row {
 
 const when = (iso: string): string => new Date(iso).toLocaleString('zh-CN', { hour12: false });
 
-/** 设置页的“已登录的浏览器”：只在自托管构建里出现（Settings.tsx 按构建期常量 __SELFHOST__ 判断） */
+/** 设置页「通用」里的“账号安全”（仅自托管构建 __SELFHOST__） */
 const SessionsPanel: React.FC = () => {
   const [rows, setRows] = useState<Row[] | null>(null);
   const [busy, setBusy] = useState<boolean>(false);
@@ -22,12 +23,12 @@ const SessionsPanel: React.FC = () => {
   const [err, setErr] = useState<string>('');
 
   const load = useCallback(async (): Promise<void> => {
+    setErr('');
     try {
       const res = await axiosForBackend.get<{ sessions: Row[] }>('/api/auth/sessions');
       setRows(res.data.sessions);
-      setErr('');
     } catch {
-      setErr('读取失败');
+      setErr('读取已登录设备失败，请重试');
     }
   }, []);
   useEffect(() => {
@@ -36,38 +37,71 @@ const SessionsPanel: React.FC = () => {
 
   const logoutAll = async (): Promise<void> => {
     setBusy(true);
+    setErr('');
     try {
       await axiosForBackend.post('/api/auth/logout-all');
       clearStored();
-      window.location.reload();
+      window.location.assign('/');
     } catch {
-      setErr('登出失败');
+      setErr('全部登出失败，请稍后重试');
       setBusy(false);
     }
   };
 
   return (
     <>
-      <h3 className="st-h">已登录的浏览器</h3>
-      <div className="st-list">
-        {rows === null ? <p className="st-faint">{err || '读取中…'}</p> : rows.map((r) => (
-          <div className="st-r st-cell" key={r.id}>
-            <div className="st-l">{r.browser} · {r.os}{r.current ? '（当前）' : ''}</div>
-            <div className="st-faint">来源 {r.ip || '未知'}，登录于 {when(r.created_at)}，最近使用 {when(r.last_used_at)}</div>
+      <h3 className="st-h">账号安全</h3>
+      <p className="st-lead">登录 30 天有效；怀疑设备异常可全部登出。</p>
+      <div className="st-list st-card">
+        {rows === null ? (
+          <div className="st-item">
+            <div className="st-item-t">
+              <span className={err ? 'st-bad' : 'st-faint'}>{err || '读取中…'}</span>
+            </div>
+            {err ? <button type="button" className="btn sm" onClick={() => void load()}>重试</button> : null}
+          </div>
+        ) : rows.length === 0 ? (
+          <div className="st-item">
+            <span className="st-faint">当前没有其他已登录设备</span>
+          </div>
+        ) : rows.map((r) => (
+          <div className="st-item" key={r.id}>
+            <div className="st-item-t">
+              <div className="st-item-l">{r.browser} · {r.os}{r.current ? '（当前）' : ''}</div>
+              <div className="st-item-d">来源 {r.ip || '未知'} · 登录于 {when(r.created_at)} · 最近使用 {when(r.last_used_at)}</div>
+            </div>
           </div>
         ))}
-      </div>
-      {err && rows !== null ? <p className="st-note">{err}</p> : null}
-      <p className="st-note">登录 30 天有效。换了设备或怀疑别人登录过，就全部登出，再重新用飞书登录。</p>
-      {asking ? (
-        <div className="st-r">
-          <span className="st-l">登出所有浏览器（包括当前这个）？</span>
-          <button type="button" className="st-opt" disabled={busy} onClick={() => void logoutAll()}>登出全部</button>
-          <button type="button" className="st-opt" disabled={busy} onClick={() => setAsking(false)}>取消</button>
+        <div className="st-item">
+          <div className="st-item-t">
+            <div className="st-item-l">全部登出</div>
+            <div className="st-item-d">清除所有浏览器登录态，需重新用飞书登录</div>
+          </div>
+          {!asking ? (
+            <div className="st-item-c">
+              <button type="button" className="btn sm danger" disabled={busy} onClick={() => setAsking(true)}>全部登出</button>
+            </div>
+          ) : null}
         </div>
-      ) : (
-        <button type="button" className="st-opt" disabled={busy} onClick={() => setAsking(true)}>全部登出</button>
-      )}
+        {asking ? (
+          <div className="st-confirm-row">
+            <Confirm
+              text="登出所有已登录浏览器（包括当前设备）？"
+              ok="确认全部登出"
+              busy={busy}
+              onOk={() => void logoutAll()}
+              onNo={() => setAsking(false)}
+            />
+          </div>
+        ) : null}
+      </div>
+      {err && rows !== null ? (
+        <p className="st-bad" role="alert">
+          {err}
+          {' '}
+          <button type="button" className="st-link" onClick={() => void load()}>重试</button>
+        </p>
+      ) : null}
     </>
   );
 };

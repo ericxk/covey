@@ -1338,9 +1338,17 @@ export interface SettingsExtensionRow {
 }
 export interface SettingsExtensionSection {
   key: string;
+  /** 目标分组页签（默认 config；如任意会话 /agent 归入 proxy） */
+  tab?: string;
   title: string;
   note?: string;
   rows: SettingsExtensionRow[];
+  /** 可选：标准模型选择器行（Harness → 供应商 → 模型 → 思考预算），有则用 ModelPicker 统一渲染 */
+  model_rows?: SettingsRow[];
+  /** 可选：按 Harness 预计算的模型行，用于乐观联动预览 */
+  model_next?: Record<string, SettingsRow[]>;
+  /** 可选：模型生效时机说明 */
+  model_when?: string;
 }
 /** 后台活最近一次的一行：每个功能一行，只有原因码和说法，没有原话 */
 export interface SettingsAssistRecent {
