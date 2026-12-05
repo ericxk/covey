@@ -518,3 +518,77 @@ class HandOnTest(ImagesCase):
         self.assertNotIn("(1).png", scrubbed)
         self.assertNotIn("（2）.png", scrubbed)
         self.assertEqual(scrubbed, "看 （图片） 和 （图片）\n（见 （图片））")
+
+
+class CardFallbackDisplayTest(ImagesCase):
+    """Web workbench display filters Feishu card downgrade copy and default rocket placeholder images
+    while keeping genuine card images and user discussions intact."""
+
+    def test_clean_card_fallback_strips_standalone_copy_and_adjusts_attachment_count(self):
+        self.assertEqual(
+            web_images.clean_card_fallback("请升级至最新版本客户端，以查看内容\n看看这个问题\n附件：图片 1 张", dropped_images=1),
+            "看看这个问题",
+        )
+        self.assertEqual(
+            web_images.clean_card_fallback("请升级至最新版本客户端，以查看内容\n附件：图片 1 张", dropped_images=1),
+            web_images.CARD_PLACEHOLDER_WORD,
+        )
+        self.assertEqual(
+            web_images.clean_card_fallback("请升级至最新版本客户端，以查看内容\n看看截图\n附件：图片 2 张", dropped_images=1),
+            "看看截图\n附件：图片 1 张",
+        )
+        self.assertEqual(
+            web_images.clean_card_fallback("附件：图片 1 张、文件 1 个（a.pdf）", dropped_images=1),
+            "附件：文件 1 个（a.pdf）",
+        )
+        # Ordinary sentences mentioning the fallback wording stay untouched.
+        sentence = "排查转发卡片时为什么会出现“请升级至最新版本客户端，以查看内容”"
+        self.assertEqual(web_images.clean_card_fallback(sentence), sentence)
+
+    def test_handed_downgraded_card_hides_rocket_image_and_keeps_genuine_chart(self):
+        import hashlib
+        from covey.feishu import message_parts
+
+        rocket = png(self.media / "om_card-1-img_v3_rocket.png", size=(64, 32), color=(180, 180, 180))
+        chart = png(self.media / "om_card-2-img_v3_chart.png", size=(320, 80), color=(20, 120, 220))
+        rocket_bytes = rocket.read_bytes()
+        rocket_sha = hashlib.sha256(rocket_bytes).hexdigest()
+        rocket_id = rocket_sha[:32]
+
+        with (mock.patch.object(message_parts, "CARD_FALLBACK_IMAGE_SIZES", frozenset({len(rocket_bytes)})),
+              mock.patch.object(message_parts, "CARD_FALLBACK_IMAGE_SHA256S", frozenset({rocket_sha})),
+              mock.patch.object(message_parts, "CARD_FALLBACK_IMAGE_IDS", frozenset({rocket_id}))):
+            write_topic(self.state, topic_id=TOPIC, chat_id=CHAT, harness_id="claude", topic_number=7, origin={"title": "排查"},
+                        workspace_name="ws1")
+            prompt_rocket_only = "\n".join([
+                "[Bridge 说明] 管家转来", "附件：图片 1 张（见下方“收到的附件”）", "", ATTACHMENTS_HEADER,
+                attachment_line("image", 1, rocket), ATTACHMENTS_HINT,
+            ])
+            write_job(self.state, "k-rocket", topic_id=TOPIC, chat_id=CHAT, job_id=7, status="done", model="opus",
+                      message_id="main-rocket", prompt_text=prompt_rocket_only,
+                      user_text="请升级至最新版本客户端，以查看内容\n帮我看看这个问题\n附件：图片 1 张")
+            prompt_mixed = "\n".join([
+                "[Bridge 说明] 管家转来", "附件：图片 2 张（见下方“收到的附件”）", "", ATTACHMENTS_HEADER,
+                attachment_line("image", 1, rocket), attachment_line("image", 2, chart), ATTACHMENTS_HINT,
+            ])
+            write_job(self.state, "k-mixed", topic_id=TOPIC, chat_id=CHAT, job_id=8, status="done", model="opus",
+                      message_id="main-mixed", prompt_text=prompt_mixed,
+                      user_text="报警详情\n请升级至最新版本客户端，以查看内容\n附件：图片 2 张")
+            history = self.state / "topics" / TOPIC / "history.jsonl"
+            append_history(history, "user", "请升级至最新版本客户端，以查看内容\n帮我看看这个问题\n附件：图片 1 张",
+                           {"message_id": "main-rocket"})
+            append_history(history, "assistant", "好的", {"message_id": "om_a1", "job_id": 7})
+            append_history(history, "user", "报警详情\n请升级至最新版本客户端，以查看内容\n附件：图片 2 张",
+                           {"message_id": "main-mixed"})
+            append_history(history, "assistant", "已看图表", {"message_id": "om_a2", "job_id": 8})
+
+            self.sync.push_once(T0)
+            self.sync.push_once(T0 + 1)
+            owners = [item["data"] for item in self.web.items("turn") if item["data"]["role"] == "owner"]
+            first, second = owners[-2], owners[-1]
+            self.assertEqual(first["body"], "帮我看看这个问题")
+            self.assertNotIn("images", first)
+            self.assertEqual(second["body"], "报警详情\n附件：图片 1 张")
+            self.assertEqual([each["id"] for each in second["images"]], [web_images.file_id(chart)])
+            self.assertNotIn((rocket_id, "thumb"), self.web.images)
+            self.assertNotIn((rocket_id, "full"), self.web.images)

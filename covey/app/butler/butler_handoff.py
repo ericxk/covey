@@ -51,6 +51,7 @@ from covey.core.checkpoint import ASK_SHORT, MEMBER_APPROVAL_RULE, MEMBER_DEPLOY
 from covey.core.metrics import timings_of
 from covey.core.state import epoch_seconds
 from covey.core.text import stamp
+from covey.feishu.message_parts import is_card_fallback_image_file
 
 START, NEXT, STEER, FORK = "start", "next", "steer", "fork"
 NOTE = "[Bridge 说明]"
@@ -364,6 +365,8 @@ def carry(items, roots) -> list:
             continue
         source = Path(item.path).resolve()
         if source in seen or not source.is_file():
+            continue
+        if item.kind == "image" and is_card_fallback_image_file(source):
             continue
         seen.add(source)
         carried.append(ListedAttachment(item.kind, item.name, str(source)))

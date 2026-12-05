@@ -226,7 +226,7 @@ def queued_jobs_of(records, active, butler=False) -> tuple:
         jid = str(record.get("job_id") or "")
         if not jid:
             continue
-        text = web_images.scrub(str(record.get("user_text") or "")).strip()
+        text = web_images.clean_card_fallback(web_images.scrub(str(record.get("user_text") or ""))).strip()
         if not text:
             continue
         clipped = text[:QUEUED_TEXT_CHARS - 1].rstrip() + "…" if len(text) > QUEUED_TEXT_CHARS else text
@@ -1742,16 +1742,24 @@ class Collector:
         task it started (``job``, paired by its message id), under "收到的附件", and so are those of a merged forward or of the
         message it quotes ("[图片: …]" lines)."""
         content = str(row.get("content") or "")
-        clean = {**row, "content": web_images.scrub(content)}
-        if row.get("display_content"):
-            clean["display_content"] = web_images.scrub(row["display_content"])
-        clean["images"] = []
+        own = job is not None and row.get("message_id") and str(job.get("message_id") or "") == str(row.get("message_id"))
+        prompt = str(job.get("prompt_text") or "") if own else ""
+        images: list = []
+        dropped = 0
         if self.images is not None:
-            clean["images"] = self.images.sent(content, topic, at, self.now)
-            own = job is not None and row.get("message_id") and str(job.get("message_id") or "") == str(row.get("message_id"))
-            prompt = str(job.get("prompt_text") or "") if own else ""
-            if not clean["images"] and own and ("附件：" in content or "图片: /" in prompt):
-                clean["images"] = self.images.sent(web_images.listed(prompt), topic, at, self.now)
+            images, dropped = self.images.sent_with_dropped(content, topic, at, self.now)
+            if not images and not dropped and own and ("附件：" in content or "图片: /" in prompt):
+                images, dropped = self.images.sent_with_dropped(web_images.listed(prompt), topic, at, self.now)
+        else:
+            from covey.feishu.message_parts import is_card_fallback_image_file
+            source = (content if "/" + web_images.MEDIA + "/" in content
+                      else web_images.listed(prompt) if own and ("附件：" in content or "图片: /" in prompt) else "")
+            if source:
+                dropped = sum(1 for path in web_images.media_paths(source, self.state) if is_card_fallback_image_file(path))
+        clean = {**row, "content": web_images.clean_card_fallback(web_images.scrub(content), dropped)}
+        if row.get("display_content"):
+            clean["display_content"] = web_images.clean_card_fallback(web_images.scrub(row["display_content"]), dropped)
+        clean["images"] = images
         return clean
 
     def said(self, data, row, asked) -> None:

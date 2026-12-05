@@ -687,3 +687,224 @@ class SpeakerRowPictureTest(unittest.TestCase):
                                            downloader=self.download, _state=state)
         self.assertEqual((self.fetched, state["images"]), (["img_shot"], 1))
         self.assertNotIn("img_face", text)
+
+
+class CardFallbackFilterTest(unittest.TestCase):
+    """Feishu sends legacy-client downgrade copy and a grey rocket placeholder image for forwarded Card 2.0
+    interactive messages unless fetched with card_msg_content_type=user_card_content."""
+
+    DOWNGRADED_CARD = {
+        "title": None,
+        "elements": [[
+            {"tag": "img", "image_key": "img_v3_rocket_placeholder"},
+            {"tag": "text", "text": "请升级至最新版本客户端，以查看内容"},
+            {"tag": "text", "text": ""},
+        ]],
+    }
+    REAL_CARD = {
+        "body": {
+            "elements": [
+                {
+                    "tag": "column_set",
+                    "element_id": "speaker_row",
+                    "columns": [
+                        {"tag": "column", "elements": [{"tag": "img", "img_key": "img_v3_avatar"}]},
+                        {"tag": "column", "elements": [{"tag": "markdown", "content": "**专项 · 负责人**"}]},
+                    ],
+                },
+                {"tag": "markdown", "content": "卡片里的真实分析正文"},
+                {"tag": "img", "img_key": "img_v3_real_chart"},
+            ],
+        },
+    }
+
+    def test_whole_card_downgrade_drops_upgrade_copy_and_rocket_key(self) -> None:
+        from covey.feishu import message_parts
+        self.assertTrue(message_parts.is_card_fallback_content(self.DOWNGRADED_CARD))
+        self.assertFalse(message_parts.is_card_fallback_content(self.REAL_CARD))
+        texts, images, files = collect_message_parts(self.DOWNGRADED_CARD)
+        self.assertEqual((texts, images, files), ([], [], []))
+
+    def test_partial_card_downgrade_keeps_real_text_and_chart_image(self) -> None:
+        argos = {
+            "title": "[critical] cpu使用率>80%",
+            "elements": [
+                [{"tag": "text", "text": "服务: demo-svc"}],
+                [{"tag": "img", "image_key": "img_v3_monitor_chart"}],
+                [{"tag": "text", "text": "Argos根因分析"}, {"tag": "text", "text": "[分析完成]"}],
+                [{"tag": "text", "text": "请升级至最新版本客户端，以查看内容"}],
+                [{"tag": "text", "text": "已确认报警"}],
+            ],
+        }
+        texts, images, files = collect_message_parts(argos)
+        self.assertIn("服务: demo-svc", texts)
+        self.assertIn("已确认报警", texts)
+        self.assertNotIn("请升级至最新版本客户端，以查看内容", texts)
+        self.assertEqual(images, ["img_v3_monitor_chart"])
+        self.assertEqual(files, [])
+
+    def test_plain_text_and_post_discussing_upgrade_copy_are_preserved(self) -> None:
+        plain = {"text": "请升级至最新版本客户端，以查看内容"}
+        post = {"zh_cn": {"content": [[{"tag": "text", "text": "请升级至最新版本客户端，以查看内容"}]]}}
+        self.assertEqual(collect_message_parts(post)[0], ["请升级至最新版本客户端，以查看内容"])
+        with tempfile.TemporaryDirectory() as tmp:
+            enriched_text = enrich_incoming_event(
+                {"message_id": "om_plain", "message_type": "text", "content": json.dumps(plain, ensure_ascii=False)},
+                Path(tmp),
+            )
+            enriched_post = enrich_incoming_event(
+                {"message_id": "om_post", "message_type": "post", "content": json.dumps(post, ensure_ascii=False)},
+                Path(tmp),
+            )
+        self.assertEqual(enriched_text.text, "请升级至最新版本客户端，以查看内容")
+        self.assertEqual(enriched_post.text, "请升级至最新版本客户端，以查看内容")
+
+    def test_enrich_fetches_user_card_content_for_interactive_even_with_reply_context(self) -> None:
+        from unittest import mock
+        from covey.app.steer.source_watch import same_words
+        from covey.feishu import forward, message_read
+
+        calls: list[str] = []
+        downloaded: list[str] = []
+        card_item = merge_item("interactive", self.REAL_CARD, message_id="om_card_1")
+
+        def fake_fetch(message_id: str, _profile=None) -> dict:
+            calls.append(message_id)
+            return message_detail(card_item)
+
+        def fake_download(**kw):
+            downloaded.append(kw["file_key"])
+            return IncomingMedia(key=kw["file_key"], kind=kw["kind"],
+                                 local_path=Path(kw["media_dir"]) / f"{kw['file_key']}.png")
+
+        event = {
+            "message_id": "om_card_1",
+            "message_type": "interactive",
+            "content": json.dumps(self.DOWNGRADED_CARD, ensure_ascii=False),
+            REPLY_CONTEXT: True,
+        }
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(message_read, "download_resource", side_effect=fake_download):
+            enriched = enrich_incoming_event(event, Path(tmp), fetch_message_details=True,
+                                             message_detail_fetcher=fake_fetch)
+        self.assertEqual(calls, ["om_card_1"])
+        self.assertEqual(downloaded, ["img_v3_real_chart"])
+        self.assertIn("卡片里的真实分析正文", enriched.text)
+        self.assertNotIn("请升级至最新版本客户端", enriched.text)
+        self.assertNotIn("img_v3_rocket_placeholder", enriched.text)
+        self.assertNotIn("img_v3_avatar", enriched.text)
+        # Inbound words match source_watch read-back so replying to the card does not trigger a false edit notice.
+        from covey.core.attachments import message_words
+        self.assertTrue(same_words(message_words(enriched.text), forward.message_text(card_item)))
+
+    def test_enrich_downgraded_card_without_detail_falls_back_cleanly(self) -> None:
+        from unittest import mock
+        from covey.feishu import message_parts, message_read
+
+        downloaded: list[str] = []
+        event = {
+            "message_id": "om_card_offline",
+            "message_type": "interactive",
+            "content": json.dumps(self.DOWNGRADED_CARD, ensure_ascii=False),
+            REPLY_CONTEXT: True,
+        }
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(
+            message_read, "download_resource", side_effect=lambda **kw: downloaded.append(kw["file_key"])
+        ):
+            enriched = enrich_incoming_event(event, Path(tmp), fetch_message_details=True,
+                                             message_detail_fetcher=lambda *_: {"ok": False, "error": "timeout"})
+        self.assertEqual(downloaded, [])
+        self.assertEqual(enriched.text, message_parts.CARD_NO_TEXT)
+        self.assertEqual(enriched.display_text, message_parts.CARD_NO_TEXT)
+        self.assertNotIn("elements", enriched.text)
+        self.assertNotIn("请升级", enriched.text)
+
+    def test_merge_forward_refreshes_downgraded_card_child_and_drops_fallback_when_unavailable(self) -> None:
+        from covey.feishu.forward import new_forward_state
+        child = merge_item("interactive", self.DOWNGRADED_CARD, message_id="om_child_card", sender_type="app")
+        refreshed_item = merge_item("interactive", self.REAL_CARD, message_id="om_child_card", sender_type="app")
+        fetched: list[str] = []
+        downloaded: list[str] = []
+
+        def fake_fetch(mid: str, _profile=None) -> dict:
+            fetched.append(mid)
+            return message_detail(refreshed_item)
+
+        def fake_download(**kw):
+            downloaded.append(kw["file_key"])
+            return IncomingMedia(key=kw["file_key"], kind=kw["kind"],
+                                 local_path=Path("/tmp/media") / f"{kw['file_key']}.png")
+
+        state = new_forward_state()
+        rendered = render_merge_forward_detail(
+            message_detail(child),
+            parent_message_id="om_fwd",
+            media_dir=Path("/tmp/media"),
+            message_detail_fetcher=fake_fetch,
+            downloader=fake_download,
+            _state=state,
+        )
+        self.assertEqual(fetched, ["om_child_card"])
+        self.assertEqual(downloaded, ["img_v3_real_chart"])
+        self.assertIn("卡片里的真实分析正文", rendered)
+        self.assertNotIn("请升级至最新版本客户端", rendered)
+        self.assertEqual(state["images"], 1)
+
+        # Without a working detail fetch, the downgraded child stays clean with zero images counted.
+        downloaded.clear()
+        state2 = new_forward_state()
+        fallback_rendered = render_merge_forward_detail(
+            message_detail(child),
+            parent_message_id="om_fwd",
+            media_dir=Path("/tmp/media"),
+            message_detail_fetcher=lambda *_: {"ok": False, "error": "denied"},
+            downloader=fake_download,
+            _state=state2,
+        )
+        self.assertEqual(downloaded, [])
+        self.assertEqual(state2["images"], 0)
+        self.assertIn("[卡片消息，无可提取文本]", fallback_rendered)
+        self.assertNotIn("请升级", fallback_rendered)
+
+    def test_downloaded_rocket_placeholder_and_handoff_carry_are_filtered_by_hash(self) -> None:
+        import hashlib
+        from unittest import mock
+        from covey.app.butler import butler_handoff
+        from covey.core.attachments import ListedAttachment
+        from covey.feishu import message_parts, message_read
+
+        fake_rocket = b"\x89PNG\r\n\x1a\nFAKE_ROCKET_BYTES"
+        fake_digest = hashlib.sha256(fake_rocket).hexdigest()
+        real_bytes = b"\x89PNG\r\n\x1a\nREAL_IMAGE_BYTES_LONGER"
+
+        with tempfile.TemporaryDirectory() as tmp:
+            media_dir = Path(tmp) / "incoming_media"
+            media_dir.mkdir()
+            rocket_path = media_dir / "om_x-1-img_v3_rocket.png"
+            real_path = media_dir / "om_x-2-img_v3_real.png"
+
+            def fake_download(**kw):
+                out = rocket_path if kw["file_key"] == "img_v3_rocket" else real_path
+                out.write_bytes(fake_rocket if kw["file_key"] == "img_v3_rocket" else real_bytes)
+                return IncomingMedia(key=kw["file_key"], kind=kw["kind"], local_path=out)
+
+            with (mock.patch.object(message_parts, "CARD_FALLBACK_IMAGE_SIZES", frozenset({len(fake_rocket)})),
+                  mock.patch.object(message_parts, "CARD_FALLBACK_IMAGE_SHA256S", frozenset({fake_digest})),
+                  mock.patch.object(message_read, "download_resource", side_effect=fake_download)):
+                enriched = enrich_incoming_event(
+                    {"message_id": "om_x", "message_type": "interactive",
+                     "content": json.dumps({"elements": [[{"tag": "img", "image_key": "img_v3_rocket"},
+                                                          {"tag": "img", "image_key": "img_v3_real"}]]})},
+                    media_dir,
+                )
+                self.assertFalse(rocket_path.exists())
+                self.assertTrue(real_path.exists())
+                self.assertIn(str(real_path), enriched.text)
+                self.assertEqual(enriched.display_text, "附件：图片 1 张")
+
+                # Re-create rocket file to verify butler_handoff.carry also filters legacy on-disk rocket files.
+                rocket_path.write_bytes(fake_rocket)
+                carried = butler_handoff.carry(
+                    [ListedAttachment("image", "", str(rocket_path)), ListedAttachment("image", "", str(real_path))],
+                    (media_dir,),
+                )
+                self.assertEqual([Path(item.path) for item in carried], [real_path.resolve()])

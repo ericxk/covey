@@ -33,6 +33,8 @@ from covey.core.attachments import (ATTACHMENT_LINE_RE, ATTACHMENTS_HEADER, ATTA
                                     listed_attachments, strip_topic_root)
 from covey.core.checkpoint import read_checkpoint
 from covey.core.state import read_object, write_json
+from covey.feishu.message_parts import (is_card_fallback_image_file, is_card_fallback_image_id,
+                                        strip_card_fallback_lines)
 
 LEDGER_FILE = "images.json"
 PER_TURN = 9
@@ -58,6 +60,9 @@ PATH_RE = re.compile(
     r"|(/[^\s`'\"<>()（）\[\]]*/" + MEDIA + r"/(?:[^\s`'\"<>()（）\[\]，。；]|\([^\s`'\"<>()（）\[\]，。；]+\)|（[^\s`'\"<>()（）\[\]，。；]+）)+)"
 )
 IMAGE_WORD = "（图片）"
+CARD_PLACEHOLDER_WORD = "[卡片消息]"
+_ATTACHMENT_IMAGE_RE = re.compile(r"^附件：图片 (\d+) 张(?:、(.+))?$")
+_ATTACHMENT_IMAGE_FAILED_RE = re.compile(r"^附件：图片 (\d+) 张(，.+)$")
 
 try:  # Pillow is optional: without it only small images go up as they are.
     from PIL import Image, ImageOps
@@ -105,10 +110,46 @@ def scrub(text) -> str:
     return "\n".join(out).rstrip()
 
 
+def clean_card_fallback(text, dropped_images: int = 0) -> str:
+    """Remove standalone Feishu card upgrade fallback lines from displayed owner text and adjust
+    ``附件：图片 N 张`` summary lines by ``dropped_images`` filtered fallback placeholders."""
+    raw = str(text or "")
+    cleaned = strip_card_fallback_lines(raw)
+    changed = cleaned != raw
+    remaining = max(0, int(dropped_images or 0))
+    if remaining and cleaned:
+        out = []
+        for line in cleaned.split("\n"):
+            stripped = line.strip()
+            match = (_ATTACHMENT_IMAGE_RE.fullmatch(stripped) or _ATTACHMENT_IMAGE_FAILED_RE.fullmatch(stripped)) if remaining else None
+            if match:
+                count = int(match.group(1))
+                rest = match.group(2) or ""
+                taken = min(count, remaining)
+                left = count - taken
+                remaining -= taken
+                changed = True
+                if left:
+                    sep = "" if rest.startswith("，") else ("、" if rest else "")
+                    out.append(f"附件：图片 {left} 张{sep}{rest}")
+                elif rest:
+                    out.append(f"附件：{rest.lstrip('，')}")
+                continue
+            out.append(line)
+        cleaned = "\n".join(out).strip()
+    if not cleaned and (changed or dropped_images > 0):
+        return CARD_PLACEHOLDER_WORD
+    return cleaned
+
+
 def listed(text) -> str:
     """The images ``text`` lists (a task's prompt): under "收到的附件" and those of the messages it quotes or forwards
     (core/attachments.py listed_attachments), one backquoted path a line; '' for none."""
     return "\n".join(f"`{item.path}`" for item in listed_attachments(text) if item.kind == "image")
+
+
+def _is_fallback_sent(path, ident="") -> bool:
+    return (bool(ident) and is_card_fallback_image_id(ident)) or is_card_fallback_image_file(path)
 
 
 def media_paths(text, state) -> list[Path]:
@@ -279,15 +320,26 @@ class WebImages:
 
     def sent(self, text, topic, at, now) -> list:
         """The refs of the images the owner's line ``text`` (said at ``at``) came with."""
+        return self.sent_with_dropped(text, topic, at, now)[0]
+
+    def sent_with_dropped(self, text, topic, at, now) -> tuple[list, int]:
+        """(refs, dropped_fallback_count) of the images the owner's line ``text`` came with."""
         text = str(text or "")
         if "/" + MEDIA + "/" not in text:
-            return []
+            return [], 0
         paths = self.named.get(text)
         if paths is None:
             if len(self.named) > 4096:
                 self.named.clear()
             paths = self.named[text] = media_paths(text, self.state)
-        return self.refs([(path, "") for path in paths], "sent", topic, at, now, stable=True)
+        kept, dropped = [], 0
+        for path in paths:
+            cached = self.files.get(str(path))
+            if _is_fallback_sent(path, cached[2] if cached else ""):
+                dropped += 1
+                continue
+            kept.append((path, ""))
+        return self.refs(kept, "sent", topic, at, now, stable=True), dropped
 
     def shown(self, record, topic, at, now) -> list:
         """The refs of the images the task ``record`` showed its owner (its checkpoint's ``show_images``); none of a device's task."""
@@ -314,11 +366,15 @@ class WebImages:
         expires = (at or now) + KEEP_DAYS * 86400
         out = []
         for path, note in images:
+            if kind == "sent":
+                cached = self.files.get(str(path))
+                if _is_fallback_sent(path, cached[2] if cached else ""):
+                    continue
             if expires < now:  # Its message is older than KEEP_DAYS: the page has dropped it, nothing to hash or send.
                 out.append({"id": "", "kind": kind, "gone": True, **({"note": note} if note else {})})
                 continue
             ident = self.known(path, stable)
-            if ident is None or ident in self.bad:
+            if ident is None or ident in self.bad or (kind == "sent" and is_card_fallback_image_id(ident)):
                 continue
             ref = {"id": ident, "kind": kind}
             if note:
