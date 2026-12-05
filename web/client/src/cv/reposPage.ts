@@ -55,9 +55,11 @@ export function tabsWithRepos(tabs: SettingsTab[], data: Pick<SettingsData, 'rep
   return tabs.map((t) => (t.key === 'workspace' ? { ...REPOS_TAB } : t));
 }
 
-/** …/tail：tail 已经是尾部几段；空的不写（路径与设备 pathsDevices.ts 也用它，T1171 合并） */
+/** 绝对路径原样展示，相对尾部或已有省略前缀的路径统一写成 …/tail，空串返回空 */
 export function tailText(tail: string | undefined): string {
-  const t: string = (tail ?? '').trim().replace(/^(?:…|\.\.\.)?\/*/u, '');
+  const raw: string = (tail ?? '').trim();
+  if (raw === '/' || /^\/[^/]/u.test(raw)) return raw;
+  const t: string = raw.replace(/^(?:…|\.\.\.)?\/*/u, '');
   return t ? `…/${t}` : '';
 }
 

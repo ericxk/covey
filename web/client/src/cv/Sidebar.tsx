@@ -5,7 +5,7 @@ import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import { ArrowUpDown, CalendarClock, Check, ChevronRight, ChevronsDownUp, ChevronsUpDown, EyeOff, Filter, Gauge, LayoutDashboard, PanelLeft, Pencil, Plus, RotateCcw, Search, Settings, X } from 'lucide-react';
 import type { SnapshotProject, SnapshotResponse, SnapshotTopic } from '@shared/api.interface';
-import { hoverPrefetch, hoverProject, useSettings, useSnapshot, useTidy, useQuota, useSchedules } from '@client/src/hooks/use-workbench';
+import { hoverPrefetch, hoverProject, useSettings, useSnapshot, useSnapshotLive, useTidy, useQuota, useSchedules } from '@client/src/hooks/use-workbench';
 import { cancelPendingGo, clearIntent, intentProps, useNavOn } from '@client/src/lib/navIntent';
 import { isMacPlatform } from './workTabs';
 import { useSyncedAt } from '@client/src/lib/syncMeta';
@@ -1538,15 +1538,16 @@ function useSchedulesNav(): boolean {
 }
 
 /** 侧栏要画的全部分组和计数（纯计算，Sidebar 里按快照 useMemo）：话题、要你处理、专项分组（在做的、更早的）、不属于专项的话题 */
-function sideView(data: SnapshotResponse, now: number, tidy: Parameters<typeof asks>[2]) {
+function sideView(data: SnapshotResponse, now: number, tidy: Parameters<typeof asks>[2], snapLive = true) {
   const topics: SnapshotTopic[] = data.topics.filter((t: SnapshotTopic) => t.kind === 'topic');
   // 话题头像一样宽（按最长的号码，至少 T 加三位）：一列标题对成一条线，T7 和 T645 不会让标题错开
   const logoChars: number = topics.reduce((most: number, t: SnapshotTopic) => Math.max(most, t.number ? String(t.number).length + 1 : 0), 4);
   const qKeys = new Set<string>(data.questions.filter((q) => q.state === 'open').map((q) => q.topic_key));
-  const a: Asks = asks(data, now, tidy);
+  const found: Asks = asks(data, now, tidy);
+  const a: Asks = snapLive ? found : { ...found, stuck: [] };
   const act: number = askSum(askCounts(a));
   const stoppedKeys: Set<string> = stoppedSet(a);
-  const running: number = topics.filter((t: SnapshotTopic) => toneOf(t) === 'running').length;
+  const running: number = topics.filter((t: SnapshotTopic) => toneOf(t) === 'running' || (!snapLive && toneOf(t) === 'stuck')).length;
   const ids = new Set<string>(data.projects.map((p: SnapshotProject) => p.key));
   const groups: SideProject[] = data.projects.map((p: SnapshotProject): SideProject => {
     const own: SnapshotTopic[] = topics.filter((t: SnapshotTopic) => t.project_key === p.key).sort(byRecent);
@@ -1761,6 +1762,7 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; onToggle: () => v
   const pend = usePending();
   const pending: number = pend.total;
   const fresh = useSnapshot().data;
+  const snapLive: boolean = useSnapshotLive();
   const hold = useHeld(fresh);
   const intents = usePinIntents();
   const canPin: boolean = useCanPin();
@@ -1809,7 +1811,7 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; onToggle: () => v
   const [oldOpen, setOldOpen] = useState<boolean>(() => pref('grp.old', '0') === '1');
   const [oldWas, setOldWas] = useState<string>('');
   const settingsHref: string = settingsTo(pend.memory, pend.workspace, mini ? upMark : '');
-  const view = useMemo(() => (data ? sideView(data, now, tidy) : null), [data, now, tidy]);
+  const view = useMemo(() => (data ? sideView(data, now, tidy, snapLive) : null), [data, now, tidy, snapLive]);
   const live = useMemo(
     () => (view ? applySavedOrder(view.live, (x: SideProject) => x.p.key, sideOrder.projects, { newFirst: true }) : []),
     [view, sideOrder.projects],

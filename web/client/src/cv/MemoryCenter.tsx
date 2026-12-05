@@ -37,6 +37,7 @@ import {
   indexTitle,
   keepInMemoryOp,
   keepOp,
+  keysOnDemand,
   keysToLoad,
   locate,
   logLine,
@@ -447,7 +448,12 @@ export function useMemoryActions(pool: Pool): { receipts: Record<string, Receipt
 
 /* ---------- 设置里的「专项记忆」索引（B3）：画布下面一张可折叠的小块，一个专项一行，点了去专项页的「记忆」页签 ---------- */
 const INDEX_PREF = 'mem.projects';
-const ProjectIndex: React.FC<{ rows: ProjectRow[]; topics: number }> = ({ rows, topics }) => {
+const ProjectIndex: React.FC<{
+  rows: ProjectRow[];
+  topics: number;
+  onTopics: (() => void) | null;
+  topicsLoading?: boolean;
+}> = ({ rows, topics, onTopics, topicsLoading = false }) => {
   const [open, setOpenRaw] = useState<boolean>(() => pref(INDEX_PREF, '1') !== '0');
   const [all, setAll] = useState<boolean>(false);
   const setOpen = (v: boolean): void => {
@@ -482,7 +488,11 @@ const ProjectIndex: React.FC<{ rows: ProjectRow[]; topics: number }> = ({ rows, 
           {rows.length > shown.length ? (
             <button type="button" className="mc-link mc-pidx-more" onClick={() => setAll(true)} data-testid="memory-project-index-more">再看 {rows.length - shown.length} 个</button>
           ) : null}
-          {topics ? <p className="mc-pidx-foot">话题记忆 {topics} 条（仅在对应话题生效，折叠在页面底部）</p> : null}
+          {topics ? (
+            <p className="mc-pidx-foot">
+              话题记忆 {topics} 条（仅在对应话题生效，{onTopics ? <button type="button" className="mc-link" onClick={onTopics} data-testid="memory-topics-open">展开看</button> : topicsLoading ? '正在加载…' : '折叠在页面底部'}）
+            </p>
+          ) : null}
         </div>
       ) : null}
     </section>
@@ -507,15 +517,37 @@ export const MemoryCenter: React.FC<{ index: MemoryIndex; sub?: string }> = ({ i
   const [sp, setSp] = useSearchParams();
   const navigate = useNavigate();
   const snap = useSnapshot();
-  const keys = useMemo(() => keysToLoad(index), [index]);
-  const got = useMemoryKeys(keys);
-  const pool: Pool = useMemo(() => poolOf(
-    got.data['memory:global'] as MemoryGlobalData | undefined,
-    got.data['memory:topics'] as MemoryTopicsData | undefined,
-    keys.filter((k) => projectKeyOf(k.key)).map((k) => got.data[k.key] as MemoryProjectData | undefined),
-  ), [got.data, keys]);
   const link = parseLink(sub, sp);
   const [query, setQuery] = useState<string>('');
+  // 挂载只拉全局记忆，搜索/短码定位再拉全量，展开话题记忆时按需拉取话题汇总，加载过后保留避免画面闪动
+  const [deepOnce, setDeepOnce] = useState<boolean>(false);
+  const [topicsOnce, setTopicsOnce] = useState<boolean>(false);
+  const deep: boolean = deepOnce || !!query.trim() || !!link.code;
+  const withTopics: boolean = topicsOnce || link.scope === 'topics';
+  useEffect(() => {
+    if (deep && !deepOnce) setDeepOnce(true);
+    if (withTopics && !topicsOnce) setTopicsOnce(true);
+  }, [deep, deepOnce, withTopics, topicsOnce]);
+  const all = useMemo(() => keysToLoad(index), [index]);
+  const keys = useMemo(() => keysOnDemand(all, { search: deep, topics: withTopics, scope: link.scope }), [all, deep, withTopics, link.scope]);
+  const got = useMemoryKeys(keys);
+  const snapProjects = useMemo(() => (snap.data?.projects ?? []).map((p: SnapshotProject) => ({ key: p.key, title: p.title, avatar: p.avatar, updated_at: p.updated_at })), [snap.data]);
+  const pool: Pool = useMemo(() => {
+    const base: Pool = poolOf(
+      got.data['memory:global'] as MemoryGlobalData | undefined,
+      got.data['memory:topics'] as MemoryTopicsData | undefined,
+      keys.filter((k) => projectKeyOf(k.key)).map((k) => got.data[k.key] as MemoryProjectData | undefined),
+    );
+    // 挂载阶段不拉各专项数据键，用 index.scopes 与快照里的专项标题兜底，避免待审核迁移组丢失专项名
+    const projects: Record<string, string> = {};
+    for (const s of index.scopes) {
+      if (s.key.startsWith('p:') && s.title) projects[s.key.slice(2)] = s.title;
+    }
+    for (const p of snapProjects) {
+      if (p.title) projects[p.key] = p.title;
+    }
+    return { ...base, projects: { ...projects, ...base.projects } };
+  }, [got.data, keys, index.scopes, snapProjects]);
   const { receipts, run, notice } = useMemoryActions(pool);
   const [saveState, setSaveState] = useState<SaveState>({ phase: 'idle', text: '', changed: 0, canSave: false, canUndo: false });
   const canvas = useRef<CanvasHandle | null>(null);
@@ -524,9 +556,10 @@ export const MemoryCenter: React.FC<{ index: MemoryIndex; sub?: string }> = ({ i
   const updated = useMemo(() => updatedOf(snap.data?.projects as Pick<SnapshotProject, 'key' | 'updated_at'>[] | undefined), [snap.data]);
   const hit: Located | null = useMemo(() => (link.code ? locate(pool, [], link.code) : null), [pool, link.code]);
   const needGlobal: boolean = !!index.revs['memory:global'];
-  const needTopics: boolean = !!index.revs['memory:topics'];
+  const needTopics: boolean = keys.some((k) => k.key === 'memory:topics');
+  const topicsLoading: boolean = needTopics && got.data['memory:topics'] === undefined;
   const primaryMissing: boolean = (needGlobal && got.data['memory:global'] === undefined)
-    || (needTopics && got.data['memory:topics'] === undefined);
+    || topicsLoading;
   const loadingNow: boolean = (got.loading && (primaryMissing || (!pool.entries.length && !pool.review.length)))
     || (snap.isLoading && !snap.data);
   const [primed, setPrimed] = useState<boolean>(!loadingNow);
@@ -535,7 +568,6 @@ export const MemoryCenter: React.FC<{ index: MemoryIndex; sub?: string }> = ({ i
   }, [loadingNow]);
   // 仅首帧等待核心键与快照就绪，画完后锁定避免后台新键到达卸载编辑中的记忆画布
   const loading: boolean = !primed && loadingNow;
-  const snapProjects = useMemo(() => (snap.data?.projects ?? []).map((p: SnapshotProject) => ({ key: p.key, title: p.title, avatar: p.avatar, updated_at: p.updated_at })), [snap.data]);
   const known: Set<string> = useMemo(() => new Set<string>([...order, ...snapProjects.map((p) => p.key)]), [order, snapProjects]);
   // 专项的记忆在专项页里（B3）：?scope=p:<专项>、?code=<专项里的短码> 带过去（专项在快照里才去，不然留在这里当搜索结果看）
   const away: string = useMemo(() => {
@@ -620,6 +652,13 @@ export const MemoryCenter: React.FC<{ index: MemoryIndex; sub?: string }> = ({ i
     const c = index.scopes.find((x) => x.key === 'topics')?.counts;
     return c ? (c.rule || 0) + (c.note || 0) : 0;
   }, [index.scopes]);
+  // 未加载话题记忆时，点击展开设置 ?scope=topics 触发按需拉取并滚动到话题分组
+  const openTopics = (): void => {
+    const q2 = new URLSearchParams(sp);
+    q2.delete('code');
+    q2.set('scope', 'topics');
+    setSp(q2, { replace: true });
+  };
   if (away) return <div className="mc mc-embed" data-testid="memory-center"><p className="mc-empty">去专项页…</p></div>;
   if (loading) {
     return (
@@ -680,7 +719,11 @@ export const MemoryCenter: React.FC<{ index: MemoryIndex; sub?: string }> = ({ i
                   {decisionHits.length > decisionsShown.length ? (
                     <button type="button" className="mc-link mc-more" onClick={() => setAllDecisions(true)} data-testid="memory-decisions-more">再看 {decisionHits.length - decisionsShown.length} 条答过的</button>
                   ) : null}
-                  {!shown.length && !pathHits.length ? <p className="mc-empty">没有搜到“{q}”</p> : null}
+                  {!shown.length && !pathHits.length ? (
+                    <p className="mc-empty" role="status">{got.loading ? '正在加载各专项记忆并搜索…' : `没有搜到“${q}”`}</p>
+                  ) : got.loading ? (
+                    <p className="mc-sub" role="status">正在加载其余专项记忆…</p>
+                  ) : null}
                 </section>
               ) : <ReviewBlock rows={reviewRows} ctx={ctx} elsewhere={elsewhere} defaultOpen={link.review} />}
               <MemoryCanvas ref={canvas} pool={pool} stale={got.stale} index={index} order={order} updated={updated} hidden={searching} onState={onState}
@@ -688,7 +731,7 @@ export const MemoryCenter: React.FC<{ index: MemoryIndex; sub?: string }> = ({ i
               {!searching && empty ? (
                 <p className="mc-empty">{total ? '还没有全局的规矩或资料。' : '还没有记忆。'}在对话里说“以后……”“记住……”就会记进来，也可以直接在上面添加。</p>
               ) : null}
-              {!searching ? <ProjectIndex rows={rows} topics={topicCount} /> : null}
+              {!searching ? <ProjectIndex rows={rows} topics={topicCount} onTopics={needTopics ? null : openTopics} topicsLoading={topicsLoading} /> : null}
               {!searching ? <div className="mc-foot"><button type="button" className="mc-link" onClick={() => setView('log')} data-testid="memory-log-link">记录</button>{todo ? <span className="mc-sub">待审核 {todo}</span> : null}</div> : null}
             </>
           )}

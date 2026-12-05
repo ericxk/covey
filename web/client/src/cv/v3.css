@@ -45,7 +45,7 @@
 & .nb-band{background:var(--s2);box-shadow:none;border:0}
 & .nb-band::after{display:none}
 &:not(.m) .nb-actgrid{display:flex;flex-direction:column;gap:0;border-radius:14px;box-shadow:0 0 0 1px var(--line);overflow:hidden}
-&:not(.m) .nb-act{display:grid;grid-template-columns:88px minmax(0,1fr) auto;grid-template-areas:"h t b" "h r b" "h o b";column-gap:16px;row-gap:2px;align-items:center;
+&:not(.m) .nb-act{display:grid;grid-template-columns:88px minmax(160px,1fr) auto;grid-template-areas:"h t b" "h r b" "h o b";column-gap:16px;row-gap:2px;align-items:center;
   border:0;border-radius:0;border-bottom:1px solid var(--line);background:var(--s1);box-shadow:none;padding:12px 16px;animation:none}
 &:not(.m) .nb-act:last-child{border-bottom:0}
 &:not(.m) .nb-act:hover{background:var(--s2)}
@@ -74,3 +74,14 @@
    深色下“暗着”的话题头像（opacity .55）白字只有 3.0:1，提到 .8。 */
 .cv.light{--t4:#67635a;--run:#1d4ed8;--wait:#9a3f08;--fail:#b91c1c}
 .cv .a-tp.dim .a-tbadge{opacity:.8}
+
+/* 看板“要你处理”收件箱行：窄桌面下按钮列按内容撑开会把中间标题列压到 0 宽，
+   列表容器窄于 660px 时把按钮折到标题和原因下方，避免标题消失或原因竖折成单字 */
+.cv:not(.m) .nb-actgrid{container-type:inline-size}
+@container (max-width:660px){
+  .cv:not(.m) .nb-act{grid-template-columns:88px minmax(0,1fr);grid-template-areas:"h t" "h r" "h o" "h b"}
+  .cv:not(.m) .nb-act :is(.nb-btns,.rc-acts){justify-content:flex-start;flex-wrap:wrap;margin-top:6px}
+}
+
+/* 冷启动本地缓存尚未包含目标专项时的轻量同步等待提示 */
+.cv .sync-wait{padding:24px;font-size:13px;color:var(--t3)}

@@ -4,7 +4,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { Play } from 'lucide-react';
 import type { QuestionView, SnapshotProject, SnapshotResponse, SnapshotTopic, StatsResponse, UsageDay } from '@shared/api.interface';
 import { useIsDesktop, useIsWide } from '@client/src/hooks/use-breakpoint';
-import { hoverPrefetch, newOpId, useSettings, useSnapshot, useStats, useTidy, useUsage } from '@client/src/hooks/use-workbench';
+import { hoverPrefetch, newOpId, useSettings, useSnapshot, useSnapshotLive, useStats, useTidy, useUsage } from '@client/src/hooks/use-workbench';
 import { useSyncedAt } from '@client/src/lib/syncMeta';
 import { intentButton } from '@client/src/lib/navIntent';
 import { oneLineText, fmtTok, shortWhen, staleWords, waitText } from './format';
@@ -182,14 +182,17 @@ const RunRow: React.FC<{ t: SnapshotTopic }> = ({ t }) => {
   const nav = useNavigate();
   const qc = useQueryClient();
   const now: number = useTick(30000);
+  const live: boolean = useSnapshotLive();
   const r = t.running;
   const p = t.progress;
   const total: number = p?.plan_total ?? r?.plan_total ?? 0;
   const done: number = p?.plan_total ? (p.plan_done ?? 0) : (r?.plan_done ?? 0);
   // “现在”只认检查点写的阶段和计划里在做的那一步（同侧栏在做组）；不拿最新一轮的进展说明原文：那是模型边做边写的过程话，
-  // 可能是英文或半句（T959 曾显示“Now implement: …”），进展另由下面的 progressNote 说
+  // 可能是英文或半句，进展另由下面的 progressNote 说
   const phase: string = p?.phase || r?.plan_doing || '在做';
-  const note: string = progressNote(p, now).text;
+  // 本地缓存里的“多久没有动静，可能卡住了”是按上次关页时的数据对比当前时钟算出来的，线上快照到达前不提示卡住
+  const pn = progressNote(p, now);
+  const note: string = live || !pn.stuck ? pn.text : '';
   const eta: string = etaText(p?.eta_seconds);
   return (
     <div
@@ -244,9 +247,13 @@ const ResultRow: React.FC<{ t: SnapshotTopic }> = ({ t }) => {
   );
 };
 
-/** 最后同步的时刻；超过 3 分钟后面跟一句灰字“N 分钟没同步”（docs/ui.md 第 7 节，不用橙色） */
-const Updated: React.FC<{ at: string | null | undefined }> = ({ at }) => {
+/** 线上快照到达前替代同步时刻显示：避免拿上次关页时的旧缓存算“几小时没同步” */
+const SYNCING = '正在同步最新状态…';
+
+/** 最后同步的时刻；超过 3 分钟后面跟一句灰字“N 分钟没同步”；线上快照到达前只显示正在同步 */
+const Updated: React.FC<{ at: string | null | undefined; live: boolean }> = ({ at, live }) => {
   const now: number = useTick(15000);
+  if (!live) return <p className="nb-updated" role="status">{SYNCING}</p>;
   const stale: string = staleWords(at, now * 1000);
   const t: string = at ? shortWhen(Date.parse(at) / 1000, now) : '';
   return <p className={`nb-updated${stale && at ? ' stale' : ''}`}>{t ? `更新于 ${t}${stale ? ` · ${stale}` : ''}` : '还没同步'}</p>;
@@ -266,6 +273,8 @@ function firstAsk(a: Asks, qBy: Map<string, QuestionView>, snap: SnapshotRespons
 const Board: React.FC = () => {
   const desktop: boolean = useIsDesktop();
   const { data: snap } = useSnapshot();
+  // 线上快照到达前画的是本地缓存：正常渲染卡片和列表，但不按时间触发“多久没同步”“可能卡住”类告警
+  const live: boolean = useSnapshotLive();
   // 同步时刻单独订阅（lib/syncMeta.ts）：Covey 每推一批它就变，不再带着整份快照换新
   const syncedAtIso: string | null = useSyncedAt();
   // 768–1023 的电脑外壳右栏挪到主栏下面（T1253），和手机同一处
@@ -291,15 +300,17 @@ const Board: React.FC = () => {
   const qBy = new Map<string, QuestionView>(snap.questions.map((q: QuestionView) => [q.topic_key, q]));
   // 要你处理：和侧栏角标、手机标签栏同一个算法（projectData.ts asks，口径同 covey board_read）：管家、负责人的题也算，护栏停住的专项算停住了，
   // 整理专项要你定的建议算等你（下面的整理面板画它们）
-  const a: Asks = asks(snap, now, tidy);
+  const found: Asks = asks(snap, now, tidy);
+  const a: Asks = live ? found : { ...found, stuck: [] };
   const { waiting, stopped, stuck, projects: halted } = a;
-  // 数就是下面画出来的卡片数加整理面板里要你定的建议数（askCounts），不拿 Covey 另推的 asks 条目盖（T978）
+  // 数就是下面画出来的卡片数加整理面板里要你定的建议数（askCounts），不拿 Covey 另推的 asks 条目盖
   const c = askCounts(a);
   const act: number = askSum(c);
-  const running: SnapshotTopic[] = topics.filter((t: SnapshotTopic) => toneOf(t) === 'running' && !qBy.has(t.key)).sort(byNumberDesc);
+  // 缓存态不单列“可能卡住”，仍归入在做列表正常展示
+  const running: SnapshotTopic[] = topics.filter((t: SnapshotTopic) => (toneOf(t) === 'running' || (!live && toneOf(t) === 'stuck')) && !qBy.has(t.key)).sort(byNumberDesc);
   const unseen: SnapshotTopic[] = topics.filter((t: SnapshotTopic) => toneOf(t) === 'result').sort(byRecent);
-  // Covey 停推了（超过 3 分钟没同步）：右上和结论带都照实说，不再写“已同步”“暂无待处理”（T647 P1-C1）
-  const stale: string = staleWords(syncedAtIso, now * 1000);
+  // Covey 停推了（超过 3 分钟没同步）：右上和结论带都照实说；缓存态不按旧时间戳报停推
+  const stale: string = live ? staleWords(syncedAtIso, now * 1000) : '';
   const syncedAt: number | null = syncedAtIso ? Date.parse(syncedAtIso) / 1000 : null;
   // 结论带：按 look 的 PRESSING 说最急的；等你、停住了时数字旁的点慢慢呼吸
   const breathe: ToneKey | null = c.waiting ? 'waiting' : c.stopped ? 'stopped' : null;
@@ -324,7 +335,8 @@ const Board: React.FC = () => {
   if (unseen.length && words !== '个结果没看') sub.push(`${unseen.length} 个结果没看`);
   if (!n) {
     if (stale) words = syncedAt ? `${shortWhen(syncedAt)} 时没有事要你处理` : '还没同步';
-    else sub.push('现在没有在等你的事');
+    else if (live) sub.push('现在没有在等你的事');
+    else sub.push(SYNCING);
   }
   if (!act && n) sub.unshift('暂无待处理');
   // 停推的那句单独一行在最前（灰字），不和件数挤在一句里折行
@@ -344,14 +356,19 @@ const Board: React.FC = () => {
       <StateBar legend={false} parts={[['waiting', c.waiting], ['stopped', c.stopped], ['stuck', c.stuck], ['result', unseen.length], ['running', running.length]]} />
     </ConclusionBand>
   );
-  // 右栏（T973 第二版，样张 A「交付优先」）：最近交付 → Covey 定时回看 → 机器 → 额度 → 用量一行；块的内容和样式在 BoardRail.tsx
+  // 右栏顺序：最近交付 → Covey 定时回看 → 机器 → 用量一行 → 额度；块的内容和样式在 BoardRail.tsx
   const rail = <BoardRail st={st} topics={topics} />;
   // 卡和行里的 T 号头像一样宽（按最长的号码，至少 T 加三位），标题对成一条线（同侧栏 --tw）
   const logoChars: number = topics.reduce((most: number, t: SnapshotTopic) => Math.max(most, t.number ? String(t.number).length + 1 : 0), 4);
   return (
     <div className="a-board nb-board" style={{ '--tw': logoChars } as React.CSSProperties}>
       <div className="a-center">
-        <Head title="看板" right={<span className={`nb-synced${stale ? ' stale' : ''}`}><SyncDot at={syncedAtIso} />{stale || (desktop ? '已同步' : '')}</span>} />
+        <Head
+          title="看板"
+          right={live
+            ? <span className={`nb-synced${stale ? ' stale' : ''}`}><SyncDot at={syncedAtIso} />{stale || (desktop ? '已同步' : '')}</span>
+            : <span className="nb-synced" role="status">{SYNCING}</span>}
+        />
         <div className="a-scroll nb-scroll" ref={flipMain}>
           {tidyReady ? (
             <>
@@ -387,7 +404,7 @@ const Board: React.FC = () => {
                   <span>在飞书发一条任务，或点左侧新建话题。</span>
                 </div>
               ) : null}
-              <Updated at={syncedAtIso} />
+              <Updated at={syncedAtIso} live={live} />
             </>
           ) : null}
         </div>

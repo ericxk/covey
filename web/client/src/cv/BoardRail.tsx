@@ -13,7 +13,7 @@ import { DEVICES_AT, WORKSPACE_TO } from './pathsDevices';
 import { pctText } from './deviceMonitor';
 import './boardrail.css';
 
-/* 看板右栏（T973 第二版，用户选的样张 A「交付优先」）：最近交付 → Covey 定时回看 → 机器 → 额度 → 用量一行。
+/* 看板右栏：最近交付 → Covey 定时回看 → 机器 → 用量一行 → 额度。
  * 每块是一张浅底圆角卡，一事项一行，时刻和百分比右对齐成一列；颜色只给状态（已上线、偏紧、用完、吃紧），没数据的块整块不画。
  * 做法参考 Persona 的 Overview（Tasks in progress、Computers）和 Collie 的小本本（今日产物、下一条定时），见 docs/ui.md 5.2。 */
 
@@ -137,8 +137,8 @@ const Usage: React.FC = () => {
   );
 };
 
-/** 右栏几块的数据（统计、设置、用量）各取各的：先到的先画，后到的块插在上面会把下面的整块往下推（看板首屏位移 0.18，T1253）。
- * 等这三份都取回来（成功或出错都算）再一起画；额度跟着设置里的开关取，它在这几块的最下面一档，不再等它 */
+/** 右栏几块的数据（统计、设置、用量）各取各的：先到的先画，后到的块插在上面会把下面的整块往下推。
+ * 等这三份都取回来（成功或出错都算）再一起画；额度跟着设置里的开关取，不等它，所以放在最下面：它晚到也只往下长，不推上面的块 */
 export const BoardRail: React.FC<{ st: StatsResponse | undefined; topics: SnapshotTopic[] }> = ({ st, topics }) => {
   const settings = useSettings();
   const usage = useUsage();
@@ -148,8 +148,8 @@ export const BoardRail: React.FC<{ st: StatsResponse | undefined; topics: Snapsh
       <Deliveries st={st} />
       <RevisitPanel topics={topics} />
       <Machines />
-      <Quota />
       <Usage />
+      <Quota />
     </>
   );
 };

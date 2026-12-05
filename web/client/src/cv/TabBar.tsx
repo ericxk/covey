@@ -2,7 +2,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import { FolderOpen, LayoutDashboard, ListTree, Settings } from 'lucide-react';
-import { useSnapshot, useTidy } from '@client/src/hooks/use-workbench';
+import { useSnapshot, useSnapshotLive, useTidy } from '@client/src/hooks/use-workbench';
 import { intentProps } from '@client/src/lib/navIntent';
 import { useTick } from './ui';
 import { askCounts, asks, askSum } from './projectData';
@@ -65,10 +65,15 @@ export const TabBar: React.FC = () => {
   const loc = useLocation();
   const gap: number = usePlatformBadge().gap;
   const { data } = useSnapshot();
+  const snapLive: boolean = useSnapshotLive();
   const now: number = useTick(60000);
   const { data: tidy } = useTidy();
-  // 和看板、侧栏同一个数（projectData.ts asks）；只在快照、整理建议、分钟钟点变了时算（T1081 三期）
-  const act: number = useMemo(() => (data ? askSum(askCounts(asks(data, now, tidy))) : 0), [data, now, tidy]);
+  // 和看板、侧栏同一个数（projectData.ts asks），缓存态同样不把可能卡住计入红警角标
+  const act: number = useMemo(() => {
+    if (!data) return 0;
+    const found = asks(data, now, tidy);
+    return askSum(askCounts(snapLive ? found : { ...found, stuck: [] }));
+  }, [data, now, tidy, snapLive]);
   const upMark: string = useUpgradeMark();
   const pend = usePending();
   const pending: number = pend.total;

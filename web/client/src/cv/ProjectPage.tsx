@@ -3,7 +3,7 @@ import { Link, Navigate, useLocation, useParams } from 'react-router-dom';
 import { FolderOpen, Play, Plus, X } from 'lucide-react';
 import type { SnapshotProject, SnapshotTopic } from '@shared/api.interface';
 import { useIsDesktop, useIsWide } from '@client/src/hooks/use-breakpoint';
-import { newOpId, useReport, useSettings, useSnapshot } from '@client/src/hooks/use-workbench';
+import { newOpId, useReport, useSettings, useSnapshot, useSnapshotLive } from '@client/src/hooks/use-workbench';
 import { dayKey, shortWhen } from './format';
 import { Conversation } from './Conversation';
 import { SessionChip } from './SessionChip';
@@ -103,6 +103,14 @@ function projectKeyOfPath(pathname: string): string {
   }
 }
 
+/** 冷启动时本地缓存里还没有这个专项：保留路由并提示正在同步，等待线上快照 */
+const SyncingPage: React.FC = () => (
+  <>
+    <Head title="专项" back="/projects" />
+    <p className="sync-wait" role="status">正在同步最新状态…</p>
+  </>
+);
+
 const ProjectPage: React.FC = () => {
   const params = useParams();
   const loc = useLocation();
@@ -112,6 +120,7 @@ const ProjectPage: React.FC = () => {
   const [drawerOpen, setDrawerOpen] = useState<boolean>(false);
   const [renaming, setRenaming] = useState<boolean>(false);
   const { data: snap } = useSnapshot();
+  const live: boolean = useSnapshotLive();
   const launchCfg = useSettings().data?.data?.launch;
   const canProjectNew: boolean = Boolean(launchCfg && launchCfg.supports_project);
   const projectRenames = useProjectRenameIntents();
@@ -139,7 +148,8 @@ const ProjectPage: React.FC = () => {
   if (!snap) return null;
   const projectsWithAvatars: readonly SnapshotProject[] = withProjectAvatarIntents(snap.projects, projectAvatars, Date.now());
   const rawProj: SnapshotProject | undefined = projectsWithAvatars.find((x: SnapshotProject) => x.key === key);
-  if (!rawProj) return <Navigate to="/" replace />;
+  // 本地缓存是裁剪过的子集，找不到专项不代表它不存在；等线上快照到达后再决定是否回看板
+  if (!rawProj) return live ? <Navigate to="/" replace /> : <SyncingPage />;
   const renameIntent = projectRenames.get(rawProj.key);
   const p: SnapshotProject = renameIntent && Date.now() - renameIntent.t <= RENAME_MS && renameIntent.title
     ? { ...rawProj, title: renameIntent.title }

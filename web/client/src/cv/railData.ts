@@ -1,7 +1,7 @@
 /* 看板右栏（T973 第二版，样张 A「交付优先」）每块写什么：最近交付的一行、机器的几个数、额度的每个号、用量一行。
  * 纯函数，单测在 scripts/rail-data.test.mjs。时间都是秒。 */
 import type { DeliveryItem, QuotaAccount, QuotaPool, QuotaSource, QuotaWindow, SettingsDeviceRow, SettingsNodeDot, UsageDay, UsageResponse } from '@shared/api.interface';
-import { offWords, SPENT, TIGHT, usableOf } from './quota';
+import { offWords, SPENT, TIGHT, usableOf, type QuotaCol } from './quota';
 
 /** 结论的第一句：去掉 Markdown 记号和“结论”这类小标题，取第一行有字的话，到第一个句号（不超过 max 字） */
 export function deliveryHead(raw: string, max = 80): string {
@@ -63,7 +63,8 @@ export function machineRows(rows: SettingsDeviceRow[] | undefined): MachineRow[]
   });
 }
 
-/** 额度的一行：一个号（agy 一个号几个池时，每个池一行，名字后带池名）；pct 是周窗口剩余（没有周窗口用 5 小时），h5 只在 5 小时偏紧时给 */
+/** 额度的一行：一个号（agy 一个号几个池时，每个池一行，名字后带池名）；pct 是周窗口剩余（没有周窗口用 5 小时，两样都没有用日窗口，
+ * 与设置页「账号与额度」保持一致：有 5 小时或周窗口的来源不混入日窗口），h5 只在 5 小时偏紧时给 */
 export interface QuotaRow {
   key: string;
   name: string;
@@ -82,7 +83,7 @@ export interface QuotaGroup {
   rows: QuotaRow[];
 }
 
-const leftOf = (p: QuotaPool, kind: '5h' | '7d', source: QuotaSource, now: number): number | null => {
+const leftOf = (p: QuotaPool, kind: QuotaCol, source: QuotaSource, now: number): number | null => {
   const lefts: number[] = p.windows
     .filter((w: QuotaWindow) => w.kind === kind && w.left !== null)
     .filter((w: QuotaWindow) => !(w.resets_at && w.resets_at <= now && (w.checked_at ?? source.collected_at) < w.resets_at))
@@ -105,9 +106,10 @@ export function quotaRows(source: QuotaSource, now: number): QuotaRow[] {
       }
       const week: number | null = p ? leftOf(p, '7d', source, now) : null;
       const five: number | null = p ? leftOf(p, '5h', source, now) : null;
-      const main: number | null = week ?? five;
-      const spent: boolean = (week !== null && week <= SPENT) || (five !== null && five <= SPENT);
-      const tight: boolean = spent || (week !== null && week < TIGHT) || (five !== null && five < TIGHT);
+      const day: number | null = p && week === null && five === null ? leftOf(p, 'day', source, now) : null;
+      const main: number | null = week ?? five ?? day;
+      const spent: boolean = [week, five, day].some((v: number | null) => v !== null && v <= SPENT);
+      const tight: boolean = spent || [week, five, day].some((v: number | null) => v !== null && v < TIGHT);
       const fiveLow: boolean = five !== null && five < TIGHT && week !== null;
       out.push({
         key: `${a.name}|${p?.key ?? ''}`, name, account: a.name, pool, pct: main === null ? null : Math.round(main * 100),

@@ -103,7 +103,8 @@ const Timeline: React.FC<{ model: ReportModel; lead: Lane | undefined; now: numb
   };
   const toggle = (k: string): void => setOpen((o) => ({ ...o, [k]: !o[k] }));
   const nowIn: boolean = now >= w.w0 && now <= w.w1 + 60;
-  const axis: number[] = ticks(w.w0, w.w1);
+  // 手机端宽度较窄，限制刻度数防止日期标签重叠
+  const axis: number[] = ticks(w.w0, w.w1, desktop ? 6 : 4);
   const axisText: string[] = tickLabels(axis, now);
   const row = (l: Lane) => <LaneRow key={l.key} l={l} w={w} now={now} desktop={desktop} onOpen={onOpen} />;
   const tn = (ls: Lane[]): string => ls.map((l: Lane) => l.label).join('、');

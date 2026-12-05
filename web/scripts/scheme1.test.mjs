@@ -1290,3 +1290,22 @@ test('桌面侧栏只看活跃与分组计数纳入有待答或运行中的专�
   assert.match(side, /countScopeLive\(\{/u);
   assert.match(side, /x\.topics\.some\(hot\) \|\| x\.leadLive/u);
 });
+
+test('processStream 空值保护：缺 label、detail 或 progressNotes[].text 时不抛错', async () => {
+  const PS = await import('../client/src/cv/processStream.ts');
+  assert.equal(PS.plainStepText(undefined), '');
+  assert.equal(PS.plainStepText(null), '');
+  assert.equal(PS.plainStepText('读取文件：COVEY\\_CORE &amp; test'), '读取文件：COVEY_CORE & test');
+  const badStep = { id: '', kind: 'command', label: undefined, detail: null, started_at: 100, ended_at: 101, status: 'done' };
+  assert.deepEqual(PS.stepParts(badStep), { name: '', tag: '', verb: '', more: '' });
+  assert.equal(PS.stepMatchKey(badStep), 'fp:command|100|');
+  const model = PS.buildProcessModel({
+    steps: [badStep, null],
+    progressNotes: [{ id: 'n1', at: 100, text: undefined }, { id: 'n2', at: 101, text: '继续排查' }],
+    live: false,
+    now: 120,
+  });
+  assert.equal(model.shownSteps, 1);
+  assert.equal(model.chapters.length, 1);
+  assert.equal(model.chapters[0].text, '继续排查');
+});

@@ -4,7 +4,7 @@ import { createPortal } from 'react-dom';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { Folder, LayoutDashboard, MoreHorizontal, X } from 'lucide-react';
 import type { SnapshotProject, SnapshotTopic } from '@shared/api.interface';
-import { useSnapshot } from '@client/src/hooks/use-workbench';
+import { useSnapshot, useSnapshotLive } from '@client/src/hooks/use-workbench';
 import { cancelPendingGo, clearIntent, intentProps } from '@client/src/lib/navIntent';
 import { fetchWanted } from './ArchiveFetch';
 import { Dot } from './ui';
@@ -54,6 +54,7 @@ export const WorkTabBar: React.FC = () => {
   const loc = useLocation();
   const nav = useNavigate();
   const { data: snap } = useSnapshot();
+  const live: boolean = useSnapshotLive();
   const topicRenames = useRenameIntents();
   const projectRenames = useProjectRenameIntents();
   const tabs: readonly WorkTab[] = useWorkTabs();
@@ -110,11 +111,12 @@ export const WorkTabBar: React.FC = () => {
   const activeId: string = active ? tabId(active) : '';
   const fetchingTopicKey: string = active?.type === 'topic' && fetchWanted(loc.search) ? active.key : '';
 
+  // 只在收到线上快照后再清理失效标签：冷启动本地缓存只保留部分话题，拿缓存裁剪会误删仍在的工作标签
   useEffect(() => {
-    if (!snap || (!snap.topics.length && !snap.projects.length)) return;
+    if (!live || !snap || (!snap.topics.length && !snap.projects.length)) return;
     const keep: ReadonlySet<string> | undefined = fetchingTopicKey ? new Set([fetchingTopicKey]) : undefined;
     pruneWorkTabs(new Set(topicMap.keys()), new Set(projectMap.keys()), keep, Boolean(snap.butler_key));
-  }, [snap, topicMap, projectMap, fetchingTopicKey]);
+  }, [live, snap, topicMap, projectMap, fetchingTopicKey]);
 
   const mac: boolean = useMemo(() => isMacPlatform(), []);
 

@@ -27,9 +27,9 @@ export const CHAPTER_STEP_PAGE = 60;
 /** 叙事模式点「全部工具」时单次展开的跨章节总步骤预算，防止 16×80 一次挂载上千行 */
 export const NARRATIVE_TOTAL_STEP_BUDGET = 160;
 
-/** 旧版 Covey 推的是卡片用的转义文本（&amp;、COVEY\_CORE）；这里再还原一次反斜杠和漏网的实体 */
-export const plainStepText = (s: string): string =>
-  s
+/** 旧版 Covey 推的是卡片用的转义文本（&amp;、COVEY\_CORE）；这里还原反斜杠与实体，并兜底缺 label/detail 的空值 */
+export const plainStepText = (s: string | null | undefined): string =>
+  (s ?? '')
     .replace(/\\([`*_[\]\\])/gu, '$1')
     .replace(/&lt;/gu, '<')
     .replace(/&gt;/gu, '>')
@@ -162,7 +162,7 @@ function finalizeChapter(id: string, at: number | null, text: string, steps: Pro
 /** 步骤去重键：优先用 StepView.id，缺省时按类型+开始时刻+标题生成稳定指纹，避免无 id 时重复追加 */
 export function stepMatchKey(step: StepView): string {
   if (step.id) return `id:${step.id}`;
-  return `fp:${step.kind}|${step.started_at ?? ''}|${step.label}`;
+  return `fp:${step.kind}|${step.started_at ?? ''}|${step.label ?? ''}`;
 }
 
 export interface MergedProcess {
@@ -277,7 +277,7 @@ export function buildProcessModel(input: {
   elapsed?: number | null;
   now: number;
 }): ProcessModel {
-  const rawSteps: StepView[] = input.steps ?? [];
+  const rawSteps: StepView[] = (input.steps ?? []).filter((s): s is StepView => Boolean(s));
   const totalSteps: number = turnTotalSteps({ steps: rawSteps, total_steps: input.totalSteps });
   const indexOffset: number = typeof input.startIndex === 'number' && Number.isFinite(input.startIndex) && input.startIndex >= 1
     ? Math.round(input.startIndex) - 1
@@ -317,7 +317,7 @@ export function buildProcessModel(input: {
     ? Math.max(0, totalSec - toolSec)
     : null;
 
-  const pnotes: TurnProgressNote[] = (input.progressNotes ?? []).filter((n: TurnProgressNote) => !!n.text.trim());
+  const pnotes: TurnProgressNote[] = (input.progressNotes ?? []).filter((n: TurnProgressNote) => !!(n?.text ?? '').trim());
   if (pnotes.length) {
     const buckets: ProcessStepItem[][] = pnotes.map(() => []);
     const leadBucket: ProcessStepItem[] = [];

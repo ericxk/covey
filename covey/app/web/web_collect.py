@@ -1728,6 +1728,9 @@ class Collector:
                         turn["status"] = "failed"
                 else:
                     turn.pop("failure", None)
+                    if turn.get("role") == "agent" and entry_job.get("status") == "cancelled":
+                        # Owner-cancelled rounds return no failure view; mark their partial reply stopped so stats and reports ignore them.
+                        turn["status"] = "stopped"
             if entry_job is not None:
                 estimate_of(entry_job, turn)
             if entry_job is not None and wakes.get(job_key(entry_job.get("message_id"), entry_job.get("job_id"))):

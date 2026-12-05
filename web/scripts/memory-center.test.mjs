@@ -147,6 +147,20 @@ test('拉哪些键：全局、话题、有记忆的专项；没有记忆的专�
   assert.ok(MEMORY_KEY_RE.test('memory:previews') && MEMORY_KEY_RE.test('memory:import:3'));
 });
 
+test('记忆页按需拉取：挂载只拉全局记忆，展开话题、指定单专项或搜索时再按需加拉', () => {
+  const all = [
+    { key: 'memory:global', rev: 'g1' },
+    { key: 'memory:p:a1', rev: 'pa1' },
+    { key: 'memory:p:b2', rev: 'pb2' },
+    { key: 'memory:topics', rev: 't1' },
+  ];
+  assert.deepEqual(C.keysOnDemand(all, { search: false, topics: false, scope: '' }).map((k) => k.key), ['memory:global']);
+  assert.deepEqual(C.keysOnDemand(all, { search: false, topics: true, scope: '' }).map((k) => k.key), ['memory:global', 'memory:topics']);
+  assert.deepEqual(C.keysOnDemand(all, { search: false, topics: false, scope: 'topics' }).map((k) => k.key), ['memory:global', 'memory:topics']);
+  assert.deepEqual(C.keysOnDemand(all, { search: false, topics: false, scope: 'p:a1' }).map((k) => k.key), ['memory:global', 'memory:p:a1']);
+  assert.deepEqual(C.keysOnDemand(all, { search: true, topics: false, scope: '' }).map((k) => k.key), ['memory:global', 'memory:p:a1', 'memory:p:b2', 'memory:topics']);
+});
+
 test('分组：全局、专项（最近活跃在前）、话题；没有在用规矩的专项不出现；决定不在分组里', () => {
   const entries = [
     E('R1'), E('R2', { said: 'summary', by: 'learn' }), E('N1', { kind: 'note', said: 'summary', by: 'learn' }),
@@ -550,9 +564,13 @@ test('B3：专项记忆索引——有记忆的在前按最近改动排，没有
   assert.equal(C.rowCounts(rows[0]), '规矩 6 · 资料 2 · 决定 3');
   assert.equal(C.rowCounts(rows[1]), '规矩 2 · 决定 1');
   assert.equal(C.rowCounts(rows[2]), '还没有');
-  assert.equal(C.indexTitle(rows), '专项记忆 · 2 个专项 · 14 条');
+  assert.equal(C.indexTitle(rows), '专项记忆 · 4 个专项 · 14 条（2 个还没有记忆）');
+  assert.equal(C.indexTitle(rows.slice(0, 2)), '专项记忆 · 2 个专项 · 14 条');
   assert.equal(C.INDEX_SHOWN, 8);
   const page = readFileSync(join(SRC, 'cv', 'MemoryCenter.tsx'), 'utf8');
+  assert.match(page, /keysOnDemand\(all, \{ search: deep, topics: withTopics, scope: link\.scope \}\)/u);
+  assert.match(page, /data-testid="memory-topics-open"/u);
+  assert.match(page, /正在加载各专项记忆并搜索/u);
   assert.match(page, /rows\.slice\(0, INDEX_SHOWN\)/u);
   assert.match(page, /再看 \{rows\.length - shown\.length\} 个/u);
   assert.match(page, /pref\(INDEX_PREF, '1'\) !== '0'/u, '默认展开，折起来记在本浏览器');
@@ -591,10 +609,10 @@ test('B1：⌘K 记忆命中带范围（专项的去专项页）；归工作空�
   assert.deepEqual(C.agentsTail(null), { where: '', lines: [] });
 });
 
-test('记忆页首帧等待全局/话题键与快照就绪并展示稳定高度占位，避免画布与索引块二次下推', () => {
+test('记忆页首帧等待全局键与快照就绪并展示稳定高度占位，话题键仅按需加载', () => {
   const page = readFileSync(join(SRC, 'cv', 'MemoryCenter.tsx'), 'utf8');
   assert.match(page, /const needGlobal: boolean = !!index\.revs\['memory:global'\];/u);
-  assert.match(page, /const needTopics: boolean = !!index\.revs\['memory:topics'\];/u);
+  assert.match(page, /const needTopics: boolean = keys\.some\(\(k\) => k\.key === 'memory:topics'\);/u);
   assert.match(page, /const loading: boolean = !primed && loadingNow;/u, '首帧就绪后锁定，避免编辑途中卸回骨架');
   assert.match(page, /className="mc-skel"/u);
   const css = readFileSync(join(SRC, 'cv', 'memorycenter.css'), 'utf8');

@@ -1,6 +1,9 @@
 // 看板右栏（client/src/cv/railData.ts）：最近交付的一句结论和状态、机器的几个数、额度每个号一行、用量一行。跑：npm run test:boardrail
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { deliveryHead, deliveryState, machineRows, meters, quotaGroups, quotaRows, usageLine } from '../client/src/cv/railData.ts';
 import { deliveriesOf } from '../shared/deliveries.ts';
 
@@ -113,4 +116,31 @@ test('用量一行：近 7 天合计、今天、每天相对高度；没数据�
   assert.equal(u.bars[6], 1);
   assert.equal(usageLine({ days: [] }), null);
   assert.equal(usageLine(null), null);
+});
+
+test('额度：只有日额度的号也有读数，偏紧或用完标红；同时有周/5h 窗口时不混入日窗口', () => {
+  const day = (left) => ({ kind: 'day', label: '日', left, resets_at: NOW + 3600, checked_at: NOW - 60 });
+  const rows = quotaRows(src([
+    acc('日号', [pool([day(1.0)])]),
+    acc('日号中', [pool([day(0.42)])]),
+    acc('日号紧', [pool([day(0.05)])]),
+    acc('周号', [pool([win('7d', 0.7), day(0.01)])]),
+    acc('五小时号', [pool([win('5h', 0.55), day(0.01)])]),
+  ], { id: 'd', kind: 'codex', title: '日额度' }), NOW);
+  assert.deepEqual(rows.map((r) => [r.name, r.pct, r.tone]), [
+    ['日号', 100, 'ok'],
+    ['日号中', 42, 'ok'],
+    ['日号紧', 5, 'tight'],
+    ['周号', 70, 'ok'],
+    ['五小时号', 55, 'ok'],
+  ]);
+});
+
+test('看板右栏顺序与窄屏折行：额度位于用量下方，收件箱卡片窄容器折行防标题消失', () => {
+  const cvDir = join(dirname(fileURLToPath(import.meta.url)), '..', 'client', 'src', 'cv');
+  const rail = readFileSync(join(cvDir, 'BoardRail.tsx'), 'utf8');
+  assert.match(rail, /<Usage \/>\s*<Quota \/>/u);
+  const v3 = readFileSync(join(cvDir, 'v3.css'), 'utf8');
+  assert.match(v3, /\.cv:not\(\.m\) \.nb-actgrid\{container-type:inline-size\}/u);
+  assert.match(v3, /@container \(max-width:660px\)\{[\s\S]*grid-template-areas:"h t" "h r" "h o" "h b"/u);
 });

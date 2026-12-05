@@ -5,7 +5,7 @@ import { STATES, TONE_KEYS, type ToneKey } from './look.gen';
 export type { ToneKey } from './look.gen';
 
 /** v4 及更早的数据没有 tone，只有中文 state：只在这里换一次，别处一律看 tone */
-const V4_STATE: Record<string, ToneKey> = { 等你: 'waiting', 在做: 'running', 失败: 'stopped', 已停止: 'cancelled', 空闲: 'idle' };
+const V4_STATE: Record<string, ToneKey> = { 等你: 'waiting', 在做: 'running', 失败: 'stopped', 停住了: 'stopped', 可能卡住: 'stuck', 已停止: 'cancelled', 空闲: 'idle' };
 
 /** 话题此刻的状态（数据约定 v5 的 tone，core/look.py STATES 的 key） */
 export function toneOf(t: Pick<SnapshotTopic, 'state' | 'unseen'> & { tone?: string | null }): ToneKey {

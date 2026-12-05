@@ -169,7 +169,8 @@ export function buildReport(rep: ReportResponse | undefined, topics: SnapshotTop
       turn: t,
     };
     lane.rounds.push(r);
-    if (t.artifacts > 0 && !live && !hold) lane.delivered.push({ at: e, text: t.artifact ? `交付 ${t.artifact}` : `交付 ${t.artifacts} 个产物` });
+    // 手动停止的轮次不算交付
+    if (t.artifacts > 0 && !live && !hold && t.status !== 'stopped') lane.delivered.push({ at: e, text: t.artifact ? `交付 ${t.artifact}` : `交付 ${t.artifacts} 个产物` });
     if (live && t.estimate_seconds) lane.due = t.started_at + t.estimate_seconds;
   }
   // 等你：只有还开着的题等到现在；关掉的题等到关掉那一刻。负责人先接手（held）、替你答（lead）的题没等过你
@@ -255,7 +256,8 @@ export function buildReport(rep: ReportResponse | undefined, topics: SnapshotTop
   const plans: Plan[] = lanes
     .filter((l: Lane) => !l.lead && l.rounds.length)
     .map((l: Lane): Plan => {
-      const est: Round[] = l.rounds.filter((r: Round) => (r.turn.estimate_seconds ?? 0) > 0);
+      // 超支统计只比较未手动停止的轮次，避免把中途停掉的轮次记成工时超支
+      const est: Round[] = l.rounds.filter((r: Round) => (r.turn.estimate_seconds ?? 0) > 0 && r.turn.status !== 'stopped');
       return {
         key: l.key,
         label: l.label,
@@ -295,11 +297,16 @@ export function buildReport(rep: ReportResponse | undefined, topics: SnapshotTop
   };
 }
 
-/** 时间轴的刻度：按跨度挑 5/10/15/30/60/120… 分钟一格，对齐整点 */
-export function ticks(t0: number, t1: number): number[] {
+const DAY = 86400;
+/** 刻度可选步长：5 分钟到 12 小时，再到 1、2、3、5、7、14 天，避免跨周专项挤成密排条码 */
+const TICK_STEPS: readonly number[] = [300, 600, 900, 1800, 3600, 7200, 10800, 21600, 43200, DAY, 2 * DAY, 3 * DAY, 5 * DAY, 7 * DAY, 14 * DAY];
+
+/** 时间轴的刻度：按跨度选最小步长并把格数控制在上限以内（桌面最多 6 格，手机最多 4 格），对齐整点或整天 */
+export function ticks(t0: number, t1: number, most = 6): number[] {
   const span: number = Math.max(t1 - t0, 60);
-  const steps: number[] = [300, 600, 900, 1800, 3600, 7200, 10800, 21600, 43200, 86400];
-  const step: number = steps.find((s: number) => span / s <= 6) ?? 86400;
+  const cap: number = Math.max(2, most);
+  const picked: number | undefined = TICK_STEPS.find((s: number) => span / s <= cap);
+  const step: number = picked ?? Math.max(14 * DAY, Math.ceil(span / (cap * DAY)) * DAY);
   const out: number[] = [];
   for (let v = Math.ceil(t0 / step) * step; v <= t1; v += step) out.push(v);
   return out;

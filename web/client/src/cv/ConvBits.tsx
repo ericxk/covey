@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Paperclip } from 'lucide-react';
 import type { OutboxView, QueuedJobView, SnapshotTopic, TurnView } from '@shared/api.interface';
+import { useSnapshotLive } from '@client/src/hooks/use-workbench';
 import { useTrackedOp } from './sendOp';
 import { keepLocalImages, localImagesOf, removePending, useDraft, usePending, type LocalImage, type Pending, type PendingFile } from '@client/src/lib/conv-store';
 import { ageMs, fmtWindow, shortWhen } from './format';
@@ -35,13 +36,16 @@ export const UnreadLine: React.FC = () => (
 /** 输入框上沿的运行胶囊（T753，学 Granola、Persona）：话题在跑时写它此刻在干什么（progressNote：在等一条命令跑完 · 已 59 分钟），
  *  没有细节时写阶段或“在做”；可能卡住时换成可能卡住的点。自己每秒刷新，不带着整段对话重画 */
 export const LivePill: React.FC<{ topic: SnapshotTopic }> = ({ topic }) => {
-  // 写的是“已 1 分钟、已 30 秒”这种粗粒度，5 秒一刷就够（T1081 二期：以前每秒带着胶囊重画）
+  // 写的是“已 1 分钟、已 30 秒”这种粗粒度，5 秒一刷就够
   const now: number = useTick(5000);
+  const live: boolean = useSnapshotLive();
   const note = progressNote(topic.progress, now);
+  const stuck: boolean = live && note.stuck;
+  const text: string = !live && note.stuck ? '' : note.text;
   return (
-    <div className={`livepill${note.stuck ? ' stuck' : ''}`} role="status">
-      <Dot tone={note.stuck ? 'stuck' : 'running'} />
-      <span>{note.text || topic.progress?.phase || '在做'}</span>
+    <div className={`livepill${stuck ? ' stuck' : ''}`} role="status">
+      <Dot tone={stuck ? 'stuck' : 'running'} />
+      <span>{text || topic.progress?.phase || '在做'}</span>
     </div>
   );
 };

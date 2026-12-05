@@ -235,3 +235,35 @@ test('接线（T1081）：入口先读本地快照再渲染；写在后台、关
   assert.match(hook, /pruneIdb\(siteOf\(window\.location\), who\)/u);
   assert.doesNotMatch(hook, /SNAP_DEBOUNCE_MS/u, '不再有新数据就 350 毫秒写一次');
 });
+
+test('裁剪优先保留按 tone 判定的停住了、可能卡住、在做、等你话题，不受中文状态文案变动影响', () => {
+  const topics = [
+    ...Array.from({ length: 20 }, (_, i) => topic(i + 1, '做完', { tone: 'done' })),
+    topic(21, '停住了', { tone: 'stopped' }),
+    topic(22, '停住了'),
+    topic(23, '在做', { tone: 'stuck' }),
+    topic(24, '等你', { tone: 'waiting' }),
+  ];
+  const kept = S.pickTopics(topics, 10).map((t) => t.key);
+  for (const k of ['t21', 't22', 't23', 't24']) assert.ok(kept.includes(k), `${k} 应在裁剪后保留`);
+  assert.equal(kept.length, 10);
+});
+
+test('冷启缓存保护接线：useSnapshotLive 门控标签清理、专项自动跳转与缓存态时间告警', () => {
+  const snapHook = readFileSync(join(CV, 'hooks', 'use-snapshot.ts'), 'utf8');
+  assert.match(snapHook, /export const useSnapshotLive = \(\): boolean => useSyncExternalStore/u);
+  const tabBar = readFileSync(join(CV, 'cv', 'WorkTabBar.tsx'), 'utf8');
+  assert.match(tabBar, /if \(!live \|\| !snap \|\| \(!snap\.topics\.length && !snap\.projects\.length\)\) return;/u);
+  const proj = readFileSync(join(CV, 'cv', 'ProjectPage.tsx'), 'utf8');
+  assert.match(proj, /if \(!rawProj\) return live \? <Navigate to="\/" replace \/> : <SyncingPage \/>;/u);
+  const board = readFileSync(join(CV, 'cv', 'Board.tsx'), 'utf8');
+  assert.match(board, /const a: Asks = live \? found : \{ \.\.\.found, stuck: \[\] \};/u);
+  assert.match(board, /const stale: string = live \? staleWords\(syncedAtIso, now \* 1000\) : '';/u);
+  assert.match(board, /const note: string = live \|\| !pn\.stuck \? pn\.text : '';/u);
+  const side = readFileSync(join(CV, 'cv', 'Sidebar.tsx'), 'utf8');
+  assert.match(side, /const a: Asks = snapLive \? found : \{ \.\.\.found, stuck: \[\] \};/u);
+  const mobileTabs = readFileSync(join(CV, 'cv', 'TabBar.tsx'), 'utf8');
+  assert.match(mobileTabs, /snapLive \? found : \{ \.\.\.found, stuck: \[\] \}/u);
+  const convBits = readFileSync(join(CV, 'cv', 'ConvBits.tsx'), 'utf8');
+  assert.match(convBits, /const stuck: boolean = live && note\.stuck;/u);
+});

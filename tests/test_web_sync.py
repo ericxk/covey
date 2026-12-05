@@ -2249,6 +2249,16 @@ class ExtrasTest(WebCase):
         self.assertIn("官方安全策略", answer["failure"]["title"])
         self.assertEqual(answer["failure"]["actions"], ["split", "switch_model"])
 
+    def test_an_answer_line_the_owner_stopped_is_stopped_not_done(self):
+        """An owner-cancelled turn that already wrote an answer line must be marked stopped, not done."""
+        self.topic(status="cancelled", lines=(("user", "改一下"), ("assistant", "改到一半的说明")))
+        write_job(self.state, f"k-{TOPIC[:4]}", message_id="m改一下", status_message="本轮已停止", cancel_requested_by="owner",
+                  timings={"backend_started": T0 - 60})
+        self.sync.push_once(T0)
+        answer = self.web.items("turn")[-1]["data"]
+        self.assertEqual((answer["role"], answer["status"]), ("agent", "stopped"))
+        self.assertNotIn("failure", answer)
+
     def test_a_stop_without_an_answer_line_is_failed_unless_the_owner_made_it(self):
         policy = {"kind": "refusal", "category": "frontier_llm", "scope": "main", "evidence": "refusal_stop"}
         self.topic(status="cancelled", lines=(("user", "改一下"),))

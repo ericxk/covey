@@ -2,7 +2,7 @@
 // 轮次起止往回推、连着几轮合成一段、时间轴分组、预计 vs 实际的结论。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { buildReport } from '../client/src/cv/reportData.ts';
+import { buildReport, ticks } from '../client/src/cv/reportData.ts';
 import { defaultWindow, firstSentence, groupLanes, planSummary, segments, windows } from '../client/src/cv/reportView.ts';
 
 const NOW = 1_800_000_000;
@@ -101,4 +101,40 @@ test('协作事件行（role=event）即使 status=running 也不记为运行中
   const m = buildReport(rep, [topic('a', 1, '已停止'), topic('b', 2, '在做')], undefined, NOW, NOW - 10 * H);
   assert.equal(m.lanes.find((l) => l.key === 'a').rounds[0].live, false);
   assert.equal(m.lanes.find((l) => l.key === 'b').rounds[0].live, true);
+});
+
+test('手动停止的轮次（stopped）不计入交付，也不计入工时超支', () => {
+  const rep = {
+    project_key: 'p',
+    questions: [],
+    turns: [
+      turn('a', 1, { e: NOW - 3 * H, seconds: 600, estimate_seconds: 600, artifacts: 1 }),
+      turn('a', 1, { e: NOW - H, seconds: 3 * H, estimate_seconds: 600, artifacts: 2, status: 'stopped' }),
+    ],
+  };
+  const m = buildReport(rep, [topic('a', 1, '已停止')], undefined, NOW, NOW - 10 * H);
+  const lane = m.lanes.find((l) => l.key === 'a');
+  assert.equal(lane.delivered.length, 1, '手动停掉的轮次带的产物不算交付');
+  const plan = m.plans.find((p) => p.key === 'a');
+  assert.deepEqual([plan.plan, plan.act], [600, 600], '预计和实际只比较未手动停止的轮次');
+  assert.equal(planSummary(m).over.length, 0);
+});
+
+test('跨周时间轴刻度：按跨度与最大格数选择 2d/3d/5d/7d/14d 步长，短跨度保持小时级', () => {
+  const D = 86400;
+  const t1 = 1_800_000_000;
+  const wide16d = ticks(t1 - 16 * D, t1);
+  assert.ok(wide16d.length <= 6, `宽屏 16 天刻度数 ${wide16d.length}`);
+  assert.equal(wide16d[1] - wide16d[0], 3 * D);
+  const narrow16d = ticks(t1 - 16 * D, t1, 4);
+  assert.ok(narrow16d.length <= 4, `窄屏 16 天刻度数 ${narrow16d.length}`);
+  assert.equal(narrow16d[1] - narrow16d[0], 5 * D);
+  const span10d = ticks(t1 - 10 * D, t1);
+  assert.equal(span10d[1] - span10d[0], 2 * D);
+  const span60d = ticks(t1 - 60 * D, t1);
+  assert.equal(span60d[1] - span60d[0], 14 * D);
+  const span120d = ticks(t1 - 120 * D, t1, 6);
+  assert.ok(span120d.length <= 6, `超长 120 天刻度数 ${span120d.length}`);
+  const hours = ticks(t1 - 3 * H, t1);
+  assert.equal(hours[1] - hours[0], 1800);
 });

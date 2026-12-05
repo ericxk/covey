@@ -40,10 +40,27 @@ export const useCompactSnap = (): boolean => useSyncExternalStore(subscribeCompa
 /** 上一次从线上取到快照的时刻（一碰页面、离它 2 秒以上就补取） */
 let lastSnapAt = 0;
 
-/** 这次打开网页以后从线上取到过快照没有（预热等它） */
+/** 这次打开网页以后从线上取到过快照没有（预热等它）。冷启动先画的是本地缓存，缓存里的话题和专项可能早就不在了、
+ * 同步时刻也是上次关页时的：删标签、找不到专项跳走、按时间亮的“多久没同步”“可能卡住”都要等它变成 true 才做 */
 let snapFetched = false;
 
+const fetchedListeners = new Set<() => void>();
+
+const markFetched = (): void => {
+  if (snapFetched) return;
+  snapFetched = true;
+  for (const f of fetchedListeners) f();
+};
+
 export const snapshotFetched = (): boolean => snapFetched;
+
+const subscribeFetched = (f: () => void): (() => void) => {
+  fetchedListeners.add(f);
+  return () => fetchedListeners.delete(f);
+};
+
+/** 线上快照是否已到达（可订阅）：false 时页面上的快照来自本地缓存，只能用来渲染 */
+export const useSnapshotLive = (): boolean => useSyncExternalStore(subscribeFetched, snapshotFetched, snapshotFetched);
 
 /** 冷启动用的本地快照：同步时刻、编号表先用它的（入口读完本地快照、渲染之前调一次，见 client/src/index.tsx） */
 export function seedBootMeta(): void {
@@ -87,7 +104,7 @@ export async function fetchSnapshotMerged(qc: QueryClient, intent: Intent = 'pol
     lastSnapAt = Date.now();
     setSyncedAt(got.synced_at);
     calib = calibOk(calib);
-    snapFetched = true;
+    markFetched();
     if (prev) return prev;
   }
   let res: SnapshotWire = isSnapshotUnchanged(got) ? (await get(null)) as SnapshotWire : got;
@@ -109,7 +126,7 @@ export async function fetchSnapshotMerged(qc: QueryClient, intent: Intent = 'pol
   }
   if (full) calib = calibGotFull(calib, Date.now());
   calib = calibOk(calib);
-  snapFetched = true;
+  markFetched();
   setSyncedAt(res.synced_at);
   // 专项有改动（增量里带回来了，或整份时 updated_at、记忆条数、文件份数变了）：开着的专项页重取一次详情（T1089 回归 B）。
   // 只失效 active 的：没开着专项页时一个请求也不发，静置流量不变

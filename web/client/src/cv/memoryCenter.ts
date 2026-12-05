@@ -62,6 +62,15 @@ export function keysToLoad(idx: Pick<MemoryIndex, 'revs'> & Partial<Pick<MemoryI
 }
 export const projectKeyOf = (key: string): string => (key.startsWith('memory:p:') ? key.slice('memory:p:'.length) : '');
 
+/** 记忆页按需拉取键：挂载只拉全局记忆（memory:index 由侧栏与外层维护）；
+ * 点开话题记忆加拉 memory:topics，指定单个专项加拉该专项，搜索或短码定位时再拉全量 */
+export function keysOnDemand(all: readonly KeyRev[], want: { search: boolean; topics: boolean; scope: string }): KeyRev[] {
+  return all.filter((k: KeyRev) => k.key === 'memory:global'
+    || want.search
+    || (k.key === 'memory:topics' && (want.topics || want.scope === 'topics'))
+    || (want.scope.startsWith('p:') && k.key === `memory:${want.scope}`));
+}
+
 /* ---------- 合成一池 ---------- */
 export interface Pool {
   entries: MemoryEntry[];
@@ -700,10 +709,11 @@ export function projectRows(
 /** 一行的条数：规矩 6 · 资料 2 · 决定 3（0 的不写）；一条都没有写“还没有” */
 export const rowCounts = (r: Pick<ProjectRow, 'rule' | 'note' | 'decision'>): string =>
   [r.rule ? `规矩 ${r.rule}` : '', r.note ? `资料 ${r.note}` : '', r.decision ? `决定 ${r.decision}` : ''].filter(Boolean).join(' · ') || '还没有';
-/** 索引的标题行：专项记忆 · 3 个专项 · 14 条（数的是有记忆的专项） */
+/** 索引的标题行：专项数与下方列表条目总数保持一致，空专项用括号标出 */
 export function indexTitle(rows: Pick<ProjectRow, 'total'>[]): string {
-  const have: Pick<ProjectRow, 'total'>[] = rows.filter((r) => r.total > 0);
-  return `专项记忆 · ${have.length} 个专项 · ${have.reduce((n, r) => n + r.total, 0)} 条`;
+  const none: number = rows.filter((r) => r.total <= 0).length;
+  const n: number = rows.reduce((sum, r) => sum + Math.max(0, r.total), 0);
+  return `专项记忆 · ${rows.length} 个专项 · ${n} 条${none ? `（${none} 个还没有记忆）` : ''}`;
 }
 
 /* ---------- 记录 ---------- */

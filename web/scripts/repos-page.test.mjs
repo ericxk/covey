@@ -37,7 +37,13 @@ test('页签：既没有 repos 也没有 workspace 不加', () => {
 test('T985：搬走的旧函数不再导出（跳转、标签、概要在 pathsDevices.ts）', () => {
   for (const k of ['repoRedirect', 'summaryText', 'statusLabel', 'placeTags', 'reposPageOf']) assert.equal(R[k], undefined, k);
   assert.equal(R.tailText('…/a/b'), '…/a/b');
-  assert.equal(R.tailText('/a/b'), '…/a/b');
+  assert.equal(R.tailText('.../a/b'), '…/a/b');
+  assert.equal(R.tailText('work/demo-repo'), '…/work/demo-repo');
+  assert.equal(R.tailText('/a/b'), '/a/b');
+  assert.equal(R.tailText('/srv/work/project/covey'), '/srv/work/project/covey');
+  assert.equal(R.tailText('/'), '/');
+  assert.equal(R.tailText('   '), '');
+  assert.equal(R.tailText(undefined), '');
 });
 test('状态下拉：可用、只读、已冻结', () => {
   assert.deepEqual(R.STATUS_OPTIONS.map((o) => o.text), ['可用', '只读', '已冻结']);
