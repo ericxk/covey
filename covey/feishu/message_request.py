@@ -12,7 +12,7 @@ from __future__ import annotations
 import json
 import re
 
-from covey.core.text import local_links
+from covey.core.text import feishu_reply_id, local_links
 from covey.feishu import sdk
 from covey.feishu.transport import lark_argv
 
@@ -62,6 +62,7 @@ def message_argv(profile, *, chat_id="", user_id="", reply_to="", in_thread=True
     tail = ["--idempotency-key", key, "--format", "json"]
     if user_id:
         return lark_argv(profile, "im", "+messages-send", "--user-id", user_id, *content, "--as", "bot", *tail)
+    reply_to = feishu_reply_id(reply_to)
     thread = ["--reply-in-thread"] if in_thread and reply_in_thread(chat_id, reply_to) else []
     target = ["--message-id", reply_to, *thread] if reply_to else ["--chat-id", chat_id]
     return lark_argv(profile, "im", "+messages-reply" if reply_to else "+messages-send", "--as", "bot", *target,

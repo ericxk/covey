@@ -26,6 +26,7 @@ from covey.core.card_sequence import LEASE, adopt, raise_card_sequence, reserve
 from covey.core import gates
 from covey.core.jobs import job_path, read_job_record
 from covey.core.locks import card_lock
+from covey.core.text import normalize_reply_target
 from covey.feishu.cardkit import extract_card_id, json_log_summary
 from covey.feishu.delivery import refused_outright
 from covey.feishu.transport import last_failure
@@ -38,8 +39,9 @@ CARD_FACTS = ("harness_capabilities", "topic_label", "model_label", "workspace_l
 
 def card_target(job) -> str:
     """The message ``job``'s task card replies to: a project's lead's 专项卡 when the card goes in that card's thread
-    (``card_reply_to``, app/clicks/cards.py reveal, COVEY_LEAD_THREAD), else the message the turn answers."""
-    return getattr(job, "card_reply_to", "") or job.reply_to_message_id
+    (``card_reply_to``, app/clicks/cards.py reveal, COVEY_LEAD_THREAD), else the message the turn answers (with
+    synthetic IDs unwrapped or cleared)."""
+    return normalize_reply_target(getattr(job, "card_reply_to", "")) or normalize_reply_target(job.reply_to_message_id)
 
 
 @dataclass

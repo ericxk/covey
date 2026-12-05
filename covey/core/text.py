@@ -753,3 +753,33 @@ def compact_card_tokens(text) -> str:
         at = fence.end()
     out.append(_CARD_TOKEN.sub(_compact_card_match, text[at:]))
     return "".join(out)
+
+
+_FEISHU_MESSAGE_ID = re.compile(r"om_[A-Za-z0-9_-]+")
+# Synthetic message IDs generated internally for turns without a Feishu message of their own.
+_SYNTHETIC_MESSAGE_PREFIXES = (
+    "recall-", "web-", "lead-", "project-lead-", "collab-", "requeue-", "answer-", "ask-",
+    "main-", "revisit-", "recover-", "quick-", "retry-", "cron-", "schedule-", "wake-",
+)
+
+
+def normalize_reply_target(value) -> str:
+    """Resolve ``value`` for internal reply targeting: unwrap synthetic edit IDs (``edit-<id>-<stamp>``) to their
+    original message ID and clear known synthetic prefixes that have no Feishu message to reply to."""
+    raw = str(value or "").strip()
+    while raw.startswith("edit-"):
+        rest = raw[len("edit-"):]
+        unwrapped = rest.rsplit("-", 1)[0] if "-" in rest else rest
+        if not unwrapped or unwrapped == raw:
+            return ""
+        raw = unwrapped
+    if not raw or raw.startswith(_SYNTHETIC_MESSAGE_PREFIXES):
+        return ""
+    return raw
+
+
+def feishu_reply_id(value) -> str:
+    """Resolve ``value`` to a real Feishu message ID (``om_...``) suitable for Feishu's reply API, or '' to send at
+    top level. Unwraps ``edit-om_...-<stamp>`` first and rejects every non-``om_`` ID at the Feishu wire boundary."""
+    raw = normalize_reply_target(value)
+    return raw if _FEISHU_MESSAGE_ID.fullmatch(raw) else ""

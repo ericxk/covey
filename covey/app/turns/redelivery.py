@@ -8,7 +8,8 @@ import functools
 import hashlib
 from pathlib import Path
 
-from covey.app.turns import saved_send
+from covey.app.artifact_policy import drive_paths
+from covey.app.turns import answer_cards, saved_send
 from covey.app.turns.outbox import PAUSED_REASON, needs_question, record_attempt
 from covey.cards.relay_card import STOPPED
 from covey.core import placement
@@ -19,6 +20,7 @@ from covey.core.jobs import find_job_record, upsert_job_record
 from covey.core.saved_results import (authorized_delivery, display_saved_reply,
                                                paused_question_delivery, paused_question_delivery_key,
                                                saved_delivery_key, saved_delivery_kind)
+from covey.core.topics import resolve_reply_target
 from covey.core.turn_words import retry_hint
 from covey.feishu.delivery import card_tried, markdown_tried
 from covey.feishu.transport import NOT_SENT, Failure, last_failure, set_failure
@@ -107,14 +109,28 @@ class Redelivery:
                                   harness=self.harness, cards=getattr(self, "cards", None), runtime=self.runtime,
                                   voice=self.voice, paged=not cards or not markdown_tried(**route))
 
+    def _start_missing_artifacts(self, ctx, saved_job, record) -> None:
+        """Start cloud-space artifact upload after redelivery if the failed initial delivery never started one."""
+        artifacts = getattr(self, "artifacts", None)
+        if artifacts is None or not drive_paths(record):
+            return
+        voice = getattr(artifacts, "voice", None)
+        if voice is not None and answer_cards.ledger_of(ctx.state_dir, record, voice) is not None:
+            return
+        if hasattr(artifacts, "attach_artifact_controls"):
+            artifacts.attach_artifact_controls(ctx, saved_job)
+        if not getattr(saved_job, "artifact_controls_attached", False) and hasattr(artifacts, "in_background"):
+            artifacts.in_background(artifacts.publish_artifacts, ctx, saved_job, record, False)
+
     def redeliver_verified_result(self, ctx, chat_id, record):
         set_failure(None)
         try:
             with authorized_delivery(ctx, record, self.harness.spec.name, chat_id) as (reply, outcome, record):
                 if record.get("delivery_ok") is True and not needs_question(record):
                     return "该结果已送达；不会重新执行任务或恢复原生会话。"
-                saved_job = rebuilt_job(record, chat_id, ctx.topic_id,
-                                        record.get("reply_to_message_id") or ctx.reply_to_message_id)
+                reply_to = resolve_reply_target(ctx.state_dir, ctx.topic_id,
+                                                record.get("reply_to_message_id"), ctx.reply_to_message_id)
+                saved_job = rebuilt_job(record, chat_id, ctx.topic_id, reply_to)
                 delivery_ctx = delivery_context(ctx, record, saved_job)
                 text = display_saved_reply(reply, outcome)
                 answer_message = ""
@@ -132,20 +148,26 @@ class Redelivery:
                         dataclasses.replace(ctx, reply_to_message_id=saved_job.reply_to_message_id), saved_job,
                         text, outgoing, send=self.send_message, artifacts=self.artifacts, log=self.runtime.log)
                     if sent and outgoing.files and hasattr(self.artifacts, "refresh_answer_cards"):
-                        # Drawn as the upload stood at the first send: its 产物 as they are now (never raises).
-                        self.artifacts.refresh_answer_cards(ctx, record)
+                        voice = getattr(self.artifacts, "voice", None)
+                        has_ledger = voice is not None and answer_cards.ledger_of(ctx.state_dir, record, voice) is not None
+                        if has_ledger or not hasattr(self.artifacts, "attach_artifact_controls"):
+                            # Drawn as the upload stood at the first send: its 产物 as they are now (never raises).
+                            self.artifacts.refresh_answer_cards(ctx, record)
                 if not sent:
                     self.attempted(ctx, record['key'], last_failure())
                     return "保存的结果仍未能发送，请稍后重试；不会重新执行任务。"
                 upsert_job_record(ctx.state_dir, record["key"], delivery_ok=True,
                     status='waiting_user' if needs_question(record) else outcome.job_status,
                     status_message="保存的结果已重新投递；执行事实与续接限制不变",
+                    **({"reply_to_message_id": reply_to} if reply_to != (record.get("reply_to_message_id") or "") else {}),
                     **({"answer_message_id": answer_message} if answer_message else {}))
                 if needs_question(record):
                     if not self.questions.deliver_checkpoint_questions(delivery_ctx, saved_job, False):
+                        self._start_missing_artifacts(ctx, saved_job, record)
                         self.attempted(ctx, record['key'], last_failure())
                         return '正文已送达，问题卡仍未送达；不会重新执行任务。'
                     upsert_job_record(ctx.state_dir, record['key'], question_delivery_ok=True, status='waiting_user')
+                self._start_missing_artifacts(ctx, saved_job, record)
                 self.attempted(ctx, record['key'], None, delivered=True, text=text)
                 return "保存的结果已重新投递；没有调用模型或恢复原生会话。"
         except Exception as exc:
@@ -159,8 +181,9 @@ class Redelivery:
             with paused_question_delivery(ctx, record, self.harness.spec.name, chat_id) as current:
                 if current.get("delivery_ok") is True and current.get("question_delivery_ok") is True:
                     return "原生问题已送达，请回答问题；不会重新执行任务。"
-                saved_job = rebuilt_job(current, chat_id, ctx.topic_id,
-                                        current.get("reply_to_message_id") or ctx.reply_to_message_id)
+                reply_to = resolve_reply_target(ctx.state_dir, ctx.topic_id,
+                                                current.get("reply_to_message_id"), ctx.reply_to_message_id)
+                saved_job = rebuilt_job(current, chat_id, ctx.topic_id, reply_to)
                 delivery_ctx = delivery_context(ctx, record, saved_job)
                 text = current["final_text"]
                 if current.get("delivery_ok") is not True:
@@ -217,8 +240,10 @@ class Redelivery:
 
     def redeliver_failed_delivery(self, ctx, chat_id, message_id, record):
         """Send again a result (or its question forms) whose delivery failed; the model does not run again."""
+        reply_to = resolve_reply_target(ctx.state_dir, ctx.topic_id,
+                                        record.get("reply_to_message_id"), ctx.reply_to_message_id)
         saved_job = rebuilt_job(record, chat_id, ctx.topic_id,
-            record.get("reply_to_message_id") or ctx.reply_to_message_id,
+            reply_to,
             checkpoint_path=record.get("checkpoint_path") or "",
             checkpoint_question_error=record.get("checkpoint_question_error") or "",
             checkpoint_question_registration_pending=record.get("checkpoint_question_registration_pending", False),
@@ -293,6 +318,8 @@ class Redelivery:
             return ("正文已重新投递，问题卡仍未能发送，请稍后重试。" if original_ok
                     else f"原始回复仍未能完整发送，问题卡也未送达；请稍后{retry_hint()}。")
         upsert_job_record(ctx.state_dir, record["key"], status=execution_status,
-                          status_message=REDELIVERED_STATUS, delivery_ok=True, question_delivery_ok=True)
+                          status_message=REDELIVERED_STATUS, delivery_ok=True, question_delivery_ok=True,
+                          **({"reply_to_message_id": reply_to} if reply_to != (record.get("reply_to_message_id") or "") else {}))
+        self._start_missing_artifacts(ctx, saved_job, record)
         self.delivered_relay(ctx, record["key"], text)  # The top level's 做完了 or 等你, which the first send never sent.
         return REDELIVERED_STATUS + "。"

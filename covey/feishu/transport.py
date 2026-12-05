@@ -205,10 +205,30 @@ def _receipt_path(uuid):
     return _root / (hashlib.sha256(uuid.encode()).hexdigest() + '.json') if _root and uuid else None
 
 
+def _invalid_reply_target_receipt(saved) -> bool:
+    """Whether ``saved`` only records a definite pre-send validation refusal for an invalid message ID.
+    Nothing was delivered to or consumed by Feishu, so retrying with a repaired reply target may reuse the key."""
+    if not isinstance(saved, dict) or saved.get('delivered'):
+        return False
+    if saved.get('uncertain_since'):
+        return False
+    failure = saved.get('failure')
+    if not isinstance(failure, dict) or failure.get('ambiguous'):
+        return False
+    detail = str(failure.get('detail') or '').lower()
+    return failure.get('category') == 'validation' and 'invalid message id' in detail
+
+
 def tried(uuid):
-    """Whether a write under ``uuid`` was ever tried here (its receipt exists), whatever came of it."""
+    """Whether a write under ``uuid`` was ever tried here (its receipt exists), whatever came of it.
+    A receipt that only recorded a definite pre-send invalid-message-ID refusal does not count as tried."""
     path = _receipt_path(uuid)
-    return path is not None and path.exists()
+    if path is None or not path.exists():
+        return False
+    try:
+        return not _invalid_reply_target_receipt(read_json(path))
+    except (OSError, ValueError):
+        return True
 
 
 @contextmanager
@@ -220,9 +240,12 @@ def receipt(argv, uuid):
     with resource_lock('delivery-receipt', path or fingerprint):
         saved = read_json(path) if path and path.exists() else {}
         if saved and saved.get('fingerprint') != fingerprint:
-            set_failure(Failure('idempotency_conflict'))
-            yield None, None
-            return
+            if _invalid_reply_target_receipt(saved):
+                saved = {}
+            else:
+                set_failure(Failure('idempotency_conflict'))
+                yield None, None
+                return
         saved.setdefault('fingerprint', fingerprint)
         yield path, saved
 

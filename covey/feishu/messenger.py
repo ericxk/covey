@@ -14,6 +14,7 @@ from covey.core import card_limits
 from covey.core.card_sequence import file_card, reserve
 from covey.core.locks import resource_lock
 from covey.core.state import read_json, write_json
+from covey.core.text import feishu_reply_id
 from covey.core.topics import remember_topic_message, topic_label, topic_title
 from covey.feishu import cardkit, sdk
 from covey.feishu.delivery import safe_idempotency_key, send_message_with_fallback
@@ -278,13 +279,14 @@ class Messenger:
                  f"code={getattr(failure, 'code', '') or '-'}")
         local = self._outcomes()
         told = self.__dict__.setdefault("_told", set())
-        if voice is None or not message_id or getattr(local, "telling", False) or message_id in told:
+        target = feishu_reply_id(message_id)
+        if voice is None or not (target or chat_id) or getattr(local, "telling", False) or message_id in told:
             return
         told.add(message_id)
         local.telling = True
         try:
             self.send_message(profile, chat_id, not_updated_text(what, failure, how, where),
-                              voice.safe_key(voice.key("card-not-updated", message_id)), reply_to_message_id=message_id,
+                              voice.safe_key(voice.key("card-not-updated", message_id)), reply_to_message_id=target,
                               voice=voice)
         except Exception as exc:  # noqa: BLE001 - the card's outcome is what the caller asks about
             self.log(f"card not updated line not sent ({type(exc).__name__})")
@@ -393,7 +395,10 @@ class Messenger:
     def reply_image(self, profile, message_id, path):
         """The image file ``path`` as a reply to ``message_id``, run in its folder (lark-cli takes the image by a
         relative path); what it ran. Raises OSError or SubprocessError when it could not run."""
-        return run_cli(lark_argv(profile, "im", "+messages-reply", "--as", "bot", "--message-id", message_id,
+        target = feishu_reply_id(message_id)
+        if not target:
+            raise ValueError(f"invalid reply target for image: {message_id!r}")
+        return run_cli(lark_argv(profile, "im", "+messages-reply", "--as", "bot", "--message-id", target,
                                  "--image", path.name), runner=subprocess.run, cwd=str(path.parent),
                        capture_output=True, text=True, timeout=60, check=False)
 

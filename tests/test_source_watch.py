@@ -438,6 +438,36 @@ class SourceWatchTest(TopicFixture, unittest.TestCase):
         self.round(detail("om_held", deleted=True))
         self.assertEqual([n["status"] for n in notes.held_notes(ctx, "oc_chat", "held", "withdrawn")], ["withdrawn"])
 
+    def test_unread_edited_and_recalled_butler_supplements_stay_in_butler_topic(self):
+        from covey.core.butler import butler_topic_id
+        from covey.core.deliveries import delivery_path, save_delivery
+        from covey.core.topics import topic_file
+
+        butler_id = butler_topic_id("oc_chat")
+        tpath = topic_file(self.ctx.state_dir, butler_id)
+        tpath.parent.mkdir(parents=True, exist_ok=True)
+        tpath.write_text(json.dumps({"topic_id": butler_id, "chat_id": "oc_chat", "root_id": "",
+                                     "workspace_name": self.ctx.workspace_name, "workdir": str(self.ctx.workdir)}))
+        topics_before = {p.parent.name for p in (self.ctx.state_dir / "topics").glob("*/topic.json")}
+        inline = SimpleNamespace(CARD_UPDATES="card-updates", start=lambda _kind, fn, *a: fn(*a))
+        with mock.patch("covey.core.butler.enabled", return_value=True), \
+                mock.patch("covey.app.steer.steering.background", inline):
+            for mid, expected_reply in (("edit-om_b1-2000", "om_b1"), ("recall-om_b2", "")):
+                path = delivery_path(self.ctx.state_dir, butler_id, mid)
+                rec = {"mid": mid, "token": f"tok-{mid}", "topic_id": butler_id, "chat_id": "oc_chat",
+                       "job_key": "om_b1", "status": "sent", "target_ended": True,
+                       "requeue": {"text": "改后的内容", "prompt": "改后的内容"}}
+                save_delivery(path, rec)
+                ended = SimpleNamespace(topic_id=butler_id, chat_id="oc_chat", job_id=1, message_id="om_b1",
+                                        timings={}, cancel_event=SimpleNamespace(is_set=lambda: False))
+                bctx = self.app.submission.rootless_context(self.ctx, json.loads(tpath.read_text()))
+                self.app.steering.requeue_lost(bctx, ended, [rec])
+                queued = self.app.runtime.jobs.queue.get_nowait()
+                self.assertEqual(queued.topic_id, butler_id)
+                self.assertEqual(queued.reply_to_message_id, expected_reply)
+        topics_after = {p.parent.name for p in (self.ctx.state_dir / "topics").glob("*/topic.json")}
+        self.assertEqual(topics_after, topics_before)
+
 
 def walk(node):
     if isinstance(node, dict):

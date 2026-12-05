@@ -356,6 +356,7 @@ class SourceWatch:
         from covey.core import butler_opened
         from covey.core.jobs import RECALLED
         from covey.core.state import read_object
+        from covey.core.text import feishu_reply_id
         from covey.core.topics import topic_file
 
         state = Path(base.state_dir)
@@ -369,8 +370,8 @@ class SourceWatch:
             if found.get("topic_id") and found["topic_id"] != item.topic_id:
                 topics.setdefault(str(found["topic_id"]), str(found.get("chat_id") or item.chat_id))
         for topic, chat in topics.items():
-            root = str(read_object(topic_file(state, topic)).get("root_id") or "")
-            if not root.startswith("om_") or not self.runtime.sources.claim(item, "recall-mark", topic):
+            root = feishu_reply_id(read_object(topic_file(state, topic)).get("root_id"))
+            if not root or not self.runtime.sources.claim(item, "recall-mark", topic):
                 continue
             live = self.runtime.jobs.open_in_topic(topic, chat)
             job = live[-1] if live else None
@@ -518,13 +519,14 @@ class SourceWatch:
         """``text`` in the thread of the topic ``topic_id`` (at the top level of the chat for the butler's), once by the key ``name`` and ``suffix`` make."""
         from covey.core.butler import is_butler_topic
         from covey.core.state import read_object
+        from covey.core.text import feishu_reply_id
         from covey.core.topics import topic_file
 
         root = ""
         if topic_id and not is_butler_topic(topic_id, chat_id):
-            root = str(read_object(topic_file(Path(base.state_dir), topic_id)).get("root_id") or "")
+            root = feishu_reply_id(read_object(topic_file(Path(base.state_dir), topic_id)).get("root_id"))
         self.messenger.send_message(base.profile, chat_id, text, self.voice.safe_key(self.voice.key(name, suffix)),
-                                    reply_to_message_id=root if root.startswith("om_") else "", voice=self.voice)
+                                    reply_to_message_id=root, voice=self.voice)
 
     def supplement(self, app, base, job, text, mid) -> bool:
         """``text`` into ``job`` as a supplement of its own (``mid``); whether it went or may have (rule 6: never again)."""

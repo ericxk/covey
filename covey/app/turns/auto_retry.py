@@ -47,7 +47,7 @@ from covey.core.jobs import find_job_record, job_key, select_job_records, update
 from covey.core.metrics import run_seconds
 from covey.core.result import INCOMPLETE_STATUS, STATUS_MESSAGES
 from covey.core.saved_results import has_saved_reply
-from covey.core.topics import context_for_topic, message_topic, read_topic, topic_label
+from covey.core.topics import context_for_topic, message_topic, read_topic, resolve_reply_target, topic_label
 
 CANCEL_KIND = "bridge_job_retry_cancel"
 RATE_LIMITED, INCOMPLETE, RESTARTED, SERVER_FAULT = "rate_limited", "incomplete", "restarted", "server_fault"
@@ -536,7 +536,8 @@ def retry_context(owner, record, topic):
     root, chat = str(topic.get("root_id") or ""), record["chat_id"]
     if not root and message_topic(owner.harness.context.state_dir, chat, record["message_id"]) != record["topic_id"]:
         ctx = topic_target(owner, chat, {**topic, "topic_id": topic.get("topic_id") or record["topic_id"]})
-        return dataclasses.replace(ctx, reply_to_message_id=str(record.get("reply_to_message_id") or ""))
+        return dataclasses.replace(ctx, reply_to_message_id=resolve_reply_target(
+            owner.harness.context.state_dir, record["topic_id"], record.get("reply_to_message_id")))
     event = {"chat_id": chat, "message_id": root or record["message_id"], "root_id": root}
     return owner.models.configured_context(context_for_topic(owner.harness.context, event, owner.store.sessions_dir))
 

@@ -317,10 +317,13 @@ class AppSetup:
 
     def reply_image(self, ctx, message_id, path, folder):
         """``path`` (a PNG in the run's folder) as an image reply under the card; never one from elsewhere."""
+        from covey.core.text import feishu_reply_id
+
         try:
-            if folder.resolve() not in path.resolve().parents or not path.is_file():
+            target = feishu_reply_id(message_id)
+            if not target or folder.resolve() not in path.resolve().parents or not path.is_file():
                 return
-            run_cli(lark_argv(ctx.profile, "im", "+messages-reply", "--as", "bot", "--message-id", message_id,
+            run_cli(lark_argv(ctx.profile, "im", "+messages-reply", "--as", "bot", "--message-id", target,
                               "--image", path.name), runner=subprocess.run, cwd=str(path.parent),
                     capture_output=True, text=True, timeout=60, check=False)
         except (OSError, subprocess.SubprocessError) as exc:

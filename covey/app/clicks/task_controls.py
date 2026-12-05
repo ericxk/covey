@@ -23,7 +23,7 @@ from covey.core.model_policy import retried_line
 from covey.core.process import signal_group
 from covey.core.state import utc_now_iso
 from covey.core.history_storage import recent_history
-from covey.core.topics import remember_topic_message, retired_text, retired_topic
+from covey.core.topics import remember_topic_message, resolve_reply_target, retired_text, retired_topic
 from covey.core.turn_words import retry_hint
 from covey.app.answers import ASK_PREFIX
 
@@ -238,7 +238,8 @@ class TaskControls(Redelivery):
             record["chat_id"],
             card,
             self.voice.key("recover-card", record["key"]),
-            reply_to_message_id="" if top else record.get("reply_to_message_id") or "",
+            reply_to_message_id=("" if top else resolve_reply_target(
+                ctx.state_dir, str(record.get("topic_id") or ""), record.get("reply_to_message_id"))),
             **({"in_thread": False} if top else {}),
             voice=self.voice,
         )
@@ -278,8 +279,10 @@ class TaskControls(Redelivery):
         if restart and not questions:
             record = auto_retry.schedule_restart(ctx, record)
         if not self.show_recovery_card(ctx, record):
+            reply_to = resolve_reply_target(ctx.state_dir, str(record.get("topic_id") or ""),
+                                            record.get("reply_to_message_id"))
             self.messenger.send_message(ctx.profile, str(record.get("chat_id") or ""), notice, key,
-                                        reply_to_message_id=str(record.get("reply_to_message_id") or ""), voice=self.voice)
+                                        reply_to_message_id=reply_to, voice=self.voice)
 
     def relay_unfinished(self, ctx, key):
         """After ``report_unfinished`` of job ``key`` (a runner's end, app/turns/detached.py finish_detached; the Bridge's

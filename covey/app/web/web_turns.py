@@ -311,7 +311,11 @@ def artifacts_of(state, record, now=None) -> list:
     files, errors = ledger.get("files"), ledger.get("errors")
     files, errors = files if isinstance(files, dict) else {}, errors if isinstance(errors, dict) else {}
     now = time.time() if now is None else now
-    going = ledger.get("status") == "uploading" or (not ledger and now - (epoch_seconds(record.get("updated_at")) or 0) < UPLOAD_WAIT)
+    ended_undelivered = (record.get("delivery_ok") is False
+                         or str(record.get("status") or "") in {"failed", "cancelled", "interrupted"})
+    going = (ledger.get("status") == "uploading"
+             or (not ledger and not ended_undelivered
+                 and now - (epoch_seconds(record.get("updated_at")) or 0) < UPLOAD_WAIT))
     out = []
     for raw in paths:
         key = artifact_key(raw)

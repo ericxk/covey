@@ -11,7 +11,8 @@ import threading
 from pathlib import Path
 from typing import Any
 
-from covey.core import collab, devices, butler, file_cache, projects, web_sync
+from covey.core import devices, butler, file_cache, projects
+from covey.core.text import feishu_reply_id, normalize_reply_target
 from covey.core.history_storage import history_lines
 from covey.core.jobs import topic_job_records
 from covey.core.locks import LOCK, resource_lock
@@ -25,6 +26,27 @@ from covey.core.turn_words import request_line
 _LOCK = threading.RLock()
 # (state dir, topic id) -> its T number: given once and never changed, so kept from its first read.
 _numbers: dict[tuple[str, str], int] = {}
+
+
+def resolve_reply_target(state_dir: Path | None, topic_id: str, *candidates: Any) -> str:
+    """Return the best reply target among ``candidates`` (unwrapping ``edit-om_...`` and clearing synthetic IDs),
+    preferring a real Feishu ``om_...`` ID (including ``topic_id``'s ``root_id``) before falling back to any other
+    non-synthetic target or '' (chat top level)."""
+    pool = list(candidates)
+    if state_dir and topic_id:
+        try:
+            pool.append(load_topic(Path(state_dir), str(topic_id)).get("root_id"))
+        except (OSError, ValueError):
+            pass
+    for candidate in pool:
+        target = feishu_reply_id(candidate)
+        if target:
+            return target
+    for candidate in pool:
+        target = normalize_reply_target(candidate)
+        if target:
+            return target
+    return ""
 
 
 def _key(chat_id: str, identifier: str) -> str:
@@ -586,12 +608,10 @@ def _entered(ctx: Any, topic_id: str, path: Path, data: dict, message_id: str, s
     binding = devices.bind_workdir(ctx, data["workdir"], strict=False)
     workdir = binding.workdir
     # The butler's topic has no root: each message is answered quoting it, at the chat's top level.
+    # Unwrap synthetic edit IDs to their real Feishu message ID, and clear non-om_ synthetic IDs so no
+    # reply call ever passes a synthetic key to Feishu.
     top_level = butler.traits(topic_id, data.get("chat_id")).top_level
-    reply_to = message_id if top_level else str(data.get("root_id") or "")
-    if projects.own_message(reply_to) or web_sync.is_web_message(reply_to) or collab.own_message(reply_to):
-        # A project's lead woken or handed the butler's words, words typed on the web page, a turn of 协作: Feishu has no
-        # such message, so the answer is a new top-level message.
-        reply_to = ""
+    reply_to = normalize_reply_target(message_id if top_level else data.get("root_id"))
     return dataclasses.replace(
         ctx, topic_id=topic_id, reply_to_message_id=reply_to,
         workspace_name=data["workspace_name"], workdir=workdir,

@@ -1226,6 +1226,57 @@ class RedeliveryTest(Case):
         self.assertEqual(calls, [("message", "k"), ("file", "全文")])
         self.assertFalse(restore(paint=lambda: 1 / 0))  # Never raises: not restored.
 
+    def test_redelivery_repairs_synthetic_reply_target_and_starts_missing_artifact_upload(self):
+        from covey.app.clicks.task_controls import TaskControls
+        from covey.feishu import transport
+        from covey.feishu.delivery import safe_idempotency_key
+
+        self.assertEqual(answer_cards.owner_message(self.state, {"message_id": "edit-om_1-2000"}), "om_1")
+        first = self.first()
+        previous = transport.configure_receipts(self.state)
+        self.addCleanup(transport.configure_receipts, previous)
+        receipt = transport._receipt_path(safe_idempotency_key(f"{first[0]}-card", fallback=VOICE.key_prefix))
+        receipt.parent.mkdir(parents=True, exist_ok=True)
+        write_json(receipt, {
+            "fingerprint": "old-edit-argv",
+            "failure": {"category": "validation", "retryable": False, "ambiguous": False,
+                        "detail": 'invalid message ID "edit-om_1-2000": must start with om_'},
+        })
+        dirty_record = {**self.record, "message_id": "edit-om_1-2000", "reply_to_message_id": "edit-om_1-2000",
+                        "chat_id": "oc_1", "topic_id": "t1", "delivery_ok": False, "status": "failed",
+                        "execution_status": "done", "card_message_id": "om_card", "model": "claude-opus-5-5",
+                        "effort": "xhigh", "workspace_name": self.ctx.workspace_name,
+                        "timings": {"backend_started": 100.0, "execution_finished": 860.0}}
+        controls = TaskControls.__new__(TaskControls)
+        controls.harness = SimpleNamespace(spec=SimpleNamespace(name="claude", title="Claude Code",
+                                                                idempotency_prefix="p"))
+        controls.messenger, controls.voice, controls.cards = mock.Mock(), VOICE, mock.Mock()
+        controls.messenger.reply.side_effect = lambda ctx, chat, text, key, voice, card=None, on_card=None: (
+            on_card is not None and on_card("om_answer")) or True
+        controls.cards.model_label.return_value = ""
+        attached, published = mock.Mock(), mock.Mock()
+        controls.artifacts = SimpleNamespace(
+            voice=VOICE, send_result_file=lambda c, j, text: False,
+            refresh_answer_cards=mock.Mock(), attach_artifact_controls=attached,
+            in_background=lambda fn, *a: fn(*a), publish_artifacts=published,
+        )
+        controls.runtime = mock.Mock()
+        controls.runtime.access.owner_chat.return_value = "oc_1"
+        authorized = mock.MagicMock()
+        authorized.return_value.__enter__.return_value = (self.reply, SimpleNamespace(job_status="completed", notice=str),
+                                                          dirty_record)
+        dirty_ctx = dataclasses.replace(self.ctx, reply_to_message_id="edit-om_1-2000")
+        with mock.patch("covey.app.turns.redelivery.authorized_delivery", authorized), \
+                mock.patch("covey.app.turns.redelivery.display_saved_reply", return_value=self.reply.text), \
+                mock.patch("covey.app.turns.redelivery.upsert_job_record") as upsert, \
+                mock.patch("covey.app.turns.redelivery.needs_question", return_value=False):
+            result = controls.redeliver_verified_result(dirty_ctx, "oc_1", dirty_record)
+        self.assertIn("已重新投递", result)
+        self.assertEqual(controls.messenger.reply.call_args.args[0].reply_to_message_id, "om_1")
+        self.assertEqual(upsert.call_args.kwargs["reply_to_message_id"], "om_1")
+        attached.assert_called_once()
+        published.assert_called_once()
+
 
 if __name__ == "__main__":
     unittest.main()

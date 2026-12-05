@@ -30,6 +30,8 @@ from covey.core import background
 from covey.core.jobs import find_job_record, job_field, job_key, upsert_job_record
 from covey.core.locks import resource_lock, shared_file_lock
 from covey.core.state import private_folder, private_staging, read_json, write_json, write_private_text
+from covey.core.text import feishu_reply_id
+from covey.core.topics import resolve_reply_target
 from covey.feishu.drive import DriveError, drive_call, drive_link, drive_upload, upload_chat_file
 from covey.feishu.message_request import reply_in_thread
 from covey.feishu.transport import CARD_EXPIRED, classify, set_failure
@@ -327,11 +329,15 @@ class Artifacts:
         given, a restored reply over the one sent before it), its figures as their captions (a file draws no picture)."""
         key = job_key(job.message_id, job.job_id)
         path = write_result_file(ctx.state_dir, key, rich_md.ui_summaries(rich_md.figure_captions(text)), replace=True)
+        topic_id = str(getattr(job, "topic_id", "") or getattr(ctx, "topic_id", "") or "")
         record = {
             "key": key,
+            "topic_id": topic_id,
             "workdir": str(ctx.workdir),
             "result_file_path": str(path),
-            "reply_to_message_id": job.reply_to_message_id if ctx.reply_to_message_id else "",
+            "reply_to_message_id": (resolve_reply_target(ctx.state_dir, topic_id,
+                                                         job.reply_to_message_id, ctx.reply_to_message_id)
+                                    if ctx.reply_to_message_id else ""),
             "chat_id": job.chat_id,
         }
         try:
@@ -369,7 +375,9 @@ class Artifacts:
                     file_key = upload_chat_file(ctx.profile, source.name, temp)
                     saved = {"file_key": file_key, "sha256": digest, "source": str(source)}
                     write_json(ledger, saved)
-                reply_to = str(record.get("reply_to_message_id") or "")
+                raw_reply = str(record.get("reply_to_message_id") or "")
+                topic_id = str(record.get("topic_id") or getattr(ctx, "topic_id", "") or "")
+                reply_to = feishu_reply_id(resolve_reply_target(ctx.state_dir, topic_id, raw_reply)) if raw_reply else ""
                 content = {"msg_type": "file", "content": json.dumps({"file_key": saved["file_key"]}),
                            "uuid": self.voice.safe_key("artifact-" + ledger.stem)}
                 if reply_to:

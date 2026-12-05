@@ -36,6 +36,7 @@ from covey.core.diff import missing_in_repos
 from covey.core.locks import resource_lock
 from covey.core.metrics import job_took
 from covey.core.state import keyed_json_path, read_json, read_object, write_json
+from covey.core.text import feishu_reply_id
 from covey.core.topics import topic_label
 from covey.feishu.message_request import optimize_markdown
 from covey.feishu.transport import last_failure
@@ -235,8 +236,9 @@ def owner_message(state_dir, record) -> str:
     from covey.core.jobs import find_job_record
 
     mid = str(_get(record, "reaction_message") or _get(record, "message_id") or "")
-    if mid.startswith("om_"):
-        return mid
+    resolved = feishu_reply_id(mid)
+    if resolved:
+        return resolved
     if butler_opened.handed_on(mid):
         token = mid.removeprefix(butler_opened.HANDED)
         if not token or "/" in token or token.startswith("."):

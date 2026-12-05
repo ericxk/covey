@@ -29,8 +29,8 @@ from covey.core import gates
 from covey.core.harness import backend_capabilities
 from covey.core.locks import resource_lock
 from covey.core.history_storage import append_history
-from covey.core.text import literal
-from covey.core.topics import load_topic
+from covey.core.text import literal, normalize_reply_target
+from covey.core.topics import load_topic, message_topic, remember_topic_message
 from covey.core.steer import SteerNotReady, SteerRefused, SteerUncertain
 from covey.app.nodes import device_files
 from covey.app import butler_reactions
@@ -729,9 +729,13 @@ class Steering(SteerForms, SteerReceiptFlow, SteerInterrupt):
                             continue
                         record = self._requeue(target, chat_id, path, record)
                     else:
+                        if record.get("topic_id") and not message_topic(ctx.state_dir, chat_id, mid):
+                            # Synthetic butler supplement IDs (e.g. edited/recalled messages) have no inbound alias yet;
+                            # keep them routed to the butler topic instead of spawning a stray topic with a synthetic root.
+                            remember_topic_message(ctx.state_dir, str(record["topic_id"]), chat_id, mid)
                         event = {"chat_id": chat_id, "message_id": mid}
-                        target = (self.event_context(self.harness.context, event) if self.event_context is not None
-                                  else dataclasses.replace(ctx, reply_to_message_id=mid))
+                        target = (self.event_context(self.harness.context or ctx, event) if self.event_context is not None
+                                  else dataclasses.replace(ctx, reply_to_message_id=normalize_reply_target(mid)))
                         record = self._requeue(target, chat_id, path, record, message_id=mid)
                 except HarnessChanged:
                     update_delivery(path, requeue_state="")
@@ -789,8 +793,9 @@ class Steering(SteerForms, SteerReceiptFlow, SteerInterrupt):
         if not mid or not chat:
             return
         try:
-            self.messenger.reply(dataclasses.replace(ctx, reply_to_message_id=mid), chat, SUPPLEMENT_LOST,
-                                 self.voice.key("main-supplement-requeue-failed", mid), voice=self.voice)
+            self.messenger.reply(dataclasses.replace(ctx, reply_to_message_id=normalize_reply_target(mid)), chat,
+                                 SUPPLEMENT_LOST, self.voice.key("main-supplement-requeue-failed", mid),
+                                 voice=self.voice)
         except Exception as exc:  # noqa: BLE001 - the record already cleared requeue_auto
             self.runtime.log(f"main thread supplement failed notice not sent message={mid[-10:]}: {type(exc).__name__}")
 
@@ -809,8 +814,9 @@ class Steering(SteerForms, SteerReceiptFlow, SteerInterrupt):
         if not mid or not chat:
             return
         try:
-            self.messenger.reply(dataclasses.replace(ctx, reply_to_message_id=mid), chat, SUPPLEMENT_UNCERTAIN,
-                                 self.voice.key("main-supplement-requeue", mid), voice=self.voice)
+            self.messenger.reply(dataclasses.replace(ctx, reply_to_message_id=normalize_reply_target(mid)), chat,
+                                 SUPPLEMENT_UNCERTAIN, self.voice.key("main-supplement-requeue", mid),
+                                 voice=self.voice)
         except Exception as exc:  # noqa: BLE001 - the record says uncertain; nothing is queued again
             self.runtime.log(f"main thread supplement notice not sent message={mid[-10:]}: {type(exc).__name__}")
 
@@ -834,8 +840,8 @@ class Steering(SteerForms, SteerReceiptFlow, SteerInterrupt):
         mid = str(record.get("mid") or "")
         if not mid or internal(record):  # The Bridge's own reminder (W2-A): no message of his to answer under.
             return
-        self.messenger.reply(dataclasses.replace(ctx, reply_to_message_id=mid), job.chat_id, SUPPLEMENT_LOST,
-                             self.voice.key("main-supplement-lost", mid), voice=self.voice)
+        self.messenger.reply(dataclasses.replace(ctx, reply_to_message_id=normalize_reply_target(mid)), job.chat_id,
+                             SUPPLEMENT_LOST, self.voice.key("main-supplement-lost", mid), voice=self.voice)
 
     def stops_commands(self, ctx):
         """Whether this Harness's tasks can have the command they wait on stopped for a supplement (its run handle's

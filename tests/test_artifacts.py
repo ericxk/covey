@@ -629,3 +629,27 @@ class ArtifactTest(TopicFixture, unittest.TestCase):
             self.app.artifacts.send_artifact(self.ctx_topic, self.record, artifact_key(str(self.file)))
         self.assertEqual(upload.call_count, 1)
         self.assertEqual(send.calls[0].data["uuid"], send.calls[1].data["uuid"])
+
+    def test_send_artifact_repairs_synthetic_reply_targets_and_falls_back_to_root_or_chat(self):
+        from covey.core.topics import topic_file
+
+        upload_ok = subprocess.CompletedProcess([], 0, '{"data":{"file_key":"file-test"}}', "")
+        edited = {**self.record, "key": "art-edit", "reply_to_message_id": "edit-om_a-2000"}
+        with mock.patch("covey.feishu.drive.subprocess.run", return_value=upload_ok), FakeCardKit({"data": {}}) as send:
+            self.assertEqual(self.app.artifacts.send_artifact(self.ctx_topic, edited, artifact_key(str(self.file))), "")
+        self.assertEqual(send.last.path, "/open-apis/im/v1/messages/om_a/reply")
+
+        recalled = {**self.record, "key": "art-recall", "reply_to_message_id": "recall-om_gone"}
+        with mock.patch("covey.feishu.drive.subprocess.run", return_value=upload_ok), FakeCardKit({"data": {}}) as send:
+            self.assertEqual(self.app.artifacts.send_artifact(self.ctx_topic, recalled, artifact_key(str(self.file))), "")
+        self.assertEqual(send.last.path, "/open-apis/im/v1/messages/om_a/reply")
+
+        tpath = topic_file(self.ctx.state_dir, self.ctx_topic.topic_id)
+        data = json.loads(tpath.read_text())
+        data["root_id"] = "recall-om_gone"
+        tpath.write_text(json.dumps(data))
+        top_only = {**self.record, "key": "art-top", "reply_to_message_id": "recall-om_gone"}
+        with mock.patch("covey.feishu.drive.subprocess.run", return_value=upload_ok), FakeCardKit({"data": {}}) as send:
+            self.assertEqual(self.app.artifacts.send_artifact(self.ctx_topic, top_only, artifact_key(str(self.file))), "")
+        self.assertEqual(send.last.path, "/open-apis/im/v1/messages")
+        self.assertEqual(send.last.data["receive_id"], "oc_chat")

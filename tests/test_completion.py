@@ -55,6 +55,36 @@ class DeliveryTests(unittest.TestCase):
         self.assertTrue(logs[0].startswith('delivery failed category=idempotency_conflict code=- op=lark-cli'), logs)
         self.assertNotIn('BODY_SENTINEL', logs[0])
 
+    def test_invalid_message_id_validation_receipt_allows_repaired_resend_without_weakening_conflicts(self):
+        bad_argv = ['lark-cli', 'im', '+messages-reply', '--message-id', 'edit-om_1-2000', '--idempotency-key', 'k-edit']
+        good_argv = ['lark-cli', 'im', '+messages-reply', '--message-id', 'om_1', '--idempotency-key', 'k-edit']
+        refused = subprocess.CompletedProcess(
+            bad_argv, 1, '',
+            json.dumps({'ok': False, 'error': {'type': 'validation',
+                                               'message': 'invalid message ID "edit-om_1-2000": must start with om_'}}),
+        )
+        with mock.patch.object(transport.subprocess, 'run', return_value=refused):
+            self.assertIsNone(transport.call(bad_argv, uuid='k-edit'))
+        self.assertEqual(transport.last_failure().category, 'validation')
+        self.assertFalse(transport.tried('k-edit'))
+        with mock.patch.object(transport.subprocess, 'run', return_value=self.success()) as send:
+            self.assertIsNotNone(transport.call(good_argv, uuid='k-edit'))
+            self.assertEqual(send.call_count, 1)
+        self.assertTrue(transport.tried('k-edit'))
+        # Once delivered, any different argv still fails closed with idempotency_conflict.
+        self.assertIsNone(transport.call(good_argv + ['extra'], uuid='k-edit'))
+        self.assertEqual(transport.last_failure().category, 'idempotency_conflict')
+        # Non-message-ID validation failures still fail closed on argv change.
+        other_refused = subprocess.CompletedProcess(
+            ['lark-cli', 'im', '+messages-send'], 1, '',
+            json.dumps({'ok': False, 'error': {'type': 'validation', 'message': 'invalid content'}}),
+        )
+        with mock.patch.object(transport.subprocess, 'run', return_value=other_refused):
+            self.assertIsNone(transport.call(['lark-cli', 'im', '+messages-send', 'a'], uuid='k-other'))
+        self.assertTrue(transport.tried('k-other'))
+        self.assertIsNone(transport.call(['lark-cli', 'im', '+messages-send', 'b'], uuid='k-other'))
+        self.assertEqual(transport.last_failure().category, 'idempotency_conflict')
+
     def test_expired_ambiguous_write_requires_reconciliation_without_sending(self):
         with mock.patch.object(transport.subprocess, 'run', side_effect=subprocess.TimeoutExpired('cli', 1)), \
              mock.patch.object(transport.time, 'sleep'):

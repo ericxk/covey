@@ -86,6 +86,17 @@ class ArtifactsTest(WebCase):
         self.assertEqual(web_turns.artifacts_of(self.state, record, at + 5), [{"name": "REPORT.md", "uploading": True}])
         self.assertEqual(web_turns.artifacts_of(self.state, record, at + web_turns.UPLOAD_WAIT + 1), [{"name": "REPORT.md"}])
 
+    def test_failed_or_undelivered_turn_without_ledger_does_not_show_uploading(self):
+        for fields in ({"delivery_ok": False, "status": "failed"}, {"status": "failed"},
+                       {"status": "cancelled"}, {"status": "interrupted"}):
+            with self.subTest(fields=fields):
+                record = self.answered(artifacts=(REPORT,), **fields)
+                at = epoch_seconds(record["updated_at"])
+                self.assertEqual(web_turns.artifacts_of(self.state, record, at + 5), [{"name": "REPORT.md"}])
+        delivered = self.answered(artifacts=(REPORT,), delivery_ok=True, status="done")
+        at = epoch_seconds(delivered["updated_at"])
+        self.assertEqual(web_turns.artifacts_of(self.state, delivered, at + 5), [{"name": "REPORT.md", "uploading": True}])
+
     def test_a_turn_without_artifacts_has_none_and_is_read_once(self):
         record = self.answered(artifacts=())
         with mock.patch.object(web_turns, "artifacts_of", wraps=web_turns.artifacts_of) as read:

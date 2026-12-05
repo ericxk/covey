@@ -177,7 +177,7 @@ def quiet(state_dir, job) -> bool:
     try:
         row = plan(state_dir, job).row
         return row.quiet and (row.task_card == NONE or owner_message(job).startswith(
-            ("om_", CONTINUATION, projects.WAKE_PREFIX, web_sync.PREFIX)))
+            ("om_", "edit-om_", CONTINUATION, projects.WAKE_PREFIX, web_sync.PREFIX)))
     except Exception:  # noqa: BLE001 - as before: the card at once
         return False
 
