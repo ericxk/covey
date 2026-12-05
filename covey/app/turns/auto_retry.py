@@ -252,6 +252,9 @@ def plan_and_cap(harness, ctx, job, turn, now=None):
     if done >= len(ladder):
         return None, 0
     record = find_job_record(ctx.state_dir, job_key(job.message_id, job.job_id)) or {}
+    from covey.core.statuses import RETRY_AHEAD_STATES
+    if record.get("policy_retry_state") in RETRY_AHEAD_STATES:
+        return None, 0
     if (has_saved_reply(ctx, record) or record.get("result_retry_policy") == "native_answer_once"
             or record.get("paused_question_delivery") is not None):
         return None, 0  # 检查并继续 would redeliver or refuse it, not queue it again.
@@ -286,6 +289,9 @@ def plan_restart(record, now=None):
     spec = KINDS[RESTARTED]
     if not turn_source.behavior(record).own_delivery:
         return None  # A 协作 ask's turn: its collaboration record queues it again (app/collab/collab_flow.py).
+    from covey.core.statuses import RETRY_AHEAD_STATES
+    if record.get("policy_retry_state") in RETRY_AHEAD_STATES:
+        return None
     if (record.get("status") != "interrupted" or record.get("interrupted_by") not in ("restart", "sigterm")
             or record.get("kind") != "chat" or not record.get("topic_id") or record.get("cancel_requested_by")
             or record.get("retried_by") or record.get("auto_retry_state") in ("pending", "submitting")

@@ -191,7 +191,12 @@ def receiver_now(runtime, state, chat, topic) -> str:
     records = topic_job_records(Path(state), topic, chat_id=chat)
     if any(record.get("status") in RUNNING for record in records):
         return BUSY
-    if any(record.get("status") == "waiting_user" for record in records):
+    from covey.core import waiting
+    from covey.core.store import directory_store
+
+    topic_qs = [row for _, row in directory_store(Path(state) / "questions").query(topic_id=topic, chat_id=chat)]
+    wait = waiting.waiting_on(records, topic_qs)
+    if wait.waiting_owner or wait.blocks_queue:
         return WAITING_OWNER
     if runtime is not None and runtime.jobs.open_in_topic(topic, chat):
         return BUSY  # Registered here before its record says so.

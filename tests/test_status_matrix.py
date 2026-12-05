@@ -317,10 +317,9 @@ def _make_controls(state_dir: Path, records: list[dict]) -> TaskControls:
     )
 
 
-class Batch2StateMachineExpectedFailureTest(unittest.TestCase):
-    """Reproducible concurrency & invariant edge cases scheduled for Batch 2 (waiting_on() + locked recheck)."""
+class StateMachineConcurrencyTest(unittest.TestCase):
+    """Concurrency & invariant edge cases backed by unified waiting_on() and locked dispatch recheck."""
 
-    @unittest.expectedFailure
     def test_illegal_transition_must_not_pollute_business_fields_batch2(self):
         # Batch 2 state-machine line: merge_job_record currently reverts status/status_message on illegal
         # transitions but still writes unrelated business fields (e.g. delivery_ok=True onto a cancelled job).
@@ -329,7 +328,6 @@ class Batch2StateMachineExpectedFailureTest(unittest.TestCase):
         self.assertEqual(merged["status"], "cancelled")
         self.assertIs(merged["delivery_ok"], False)
 
-    @unittest.expectedFailure
     def test_set_aside_restore_before_dispatch_must_block_queued_job_batch2(self):
         # Batch 2 state-machine line (waiting_on() + locked recheck in JobDispatch):
         # User set_aside question Q -> scheduler dequeues queued job B -> before JobDispatch runs B,
@@ -386,7 +384,6 @@ class Batch2StateMachineExpectedFailureTest(unittest.TestCase):
                 dispatch._process_reply_job(job, SimpleNamespace(state_dir=state_dir))
             self.assertEqual(started, [], "queued job must not start after question was restored to pending")
 
-    @unittest.expectedFailure
     def test_answer_continuation_in_incoming_beats_plain_queued_job_batch2(self):
         # Batch 2 state-machine line (locked recheck & draining incoming before eligible()):
         # Answer continuation C is already enqueued in scheduler.incoming, while plain queued job B is in
@@ -411,7 +408,6 @@ class Batch2StateMachineExpectedFailureTest(unittest.TestCase):
             "plain queued job must not become eligible while an answer continuation is already queued in incoming",
         )
 
-    @unittest.expectedFailure
     def test_uncertain_question_wait_semantics_consistent_between_scheduler_and_stale_batch2(self):
         # Batch 2 state-machine line (unified waiting_on()):
         # An uncertain question blocks the scheduler queue (OPEN_QUESTIONS), yet stale_records ignores it,
@@ -437,7 +433,6 @@ class Batch2StateMachineExpectedFailureTest(unittest.TestCase):
                 "an uncertain blocking question past STALE_DAYS must be surfaced",
             )
 
-    @unittest.expectedFailure
     def test_stop_auto_retry_cancels_both_retries_when_both_pending_batch2(self):
         # Batch 2 state-machine line: if a record ever has both auto_retry_state='pending' and
         # policy_retry_state='pending', stop_auto_retry returns immediately after cancelling auto_retry

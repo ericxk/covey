@@ -15,6 +15,7 @@ import functools
 import json
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 from covey.core.checkpoint import read_checkpoint, release_user_wait
 from covey.app import butler_reactions
@@ -24,9 +25,10 @@ from covey.app.nodes import device_files
 from covey.app.card_lanes import after_ack
 from covey.core.turn_words import retry_hint
 from covey.app.turns.outbox import AUDIT_REFUSED_NOTE
-from covey.core.jobs import find_job_record, transition_job_record, upsert_job_record, list_job_records
-from covey.core import background, project_checklist, topic_first, triage, turn_source
-from covey.core.locks import resource_lock
+from covey.core.jobs import (find_job_record, list_job_records, settle_ended_job_questions,
+                             transition_job_record, upsert_job_record)
+from covey.core import background, project_checklist, topic_first, triage, turn_source, waiting
+from covey.core.locks import resource_lock, topic_lock
 from covey.core.run_dir import run_dir, runner_alive
 from covey.cards.elements import md
 from covey.cards.question_cards import (FIELD_PREFIXES, FOLDED, FORM_FIELDS, FORM_PAGE, SET_ASIDE, SET_ASIDE_ANSWER,
@@ -48,6 +50,13 @@ from covey.core.store import directory_store, transition_question, update_questi
 from covey.core.statuses import NOT_ENDED, OPEN_QUESTIONS, QUESTION_TRANSITIONS, TERMINAL, merge_job_record
 from covey.app.turns.detached import live_keys
 from covey.app.runner_ipc import answer_runner, forward_answer
+
+
+def _topic_lock_for(ctx, topic_id=""):
+    if getattr(ctx, "history_path", None) is not None:
+        return topic_lock(ctx)
+    topic = str(topic_id or getattr(ctx, "topic_id", "") or "")
+    return topic_lock(SimpleNamespace(history_path=Path(ctx.state_dir) / "topics" / topic / "history.jsonl"))
 
 
 def question_path(ctx, token):
@@ -139,23 +148,27 @@ class Questions:
         is not settled yet (core/statuses.py ``OPEN_QUESTIONS``). Answered ones do not count: answered
         AskUserQuestion forms must not keep a turn-end checkpoint question from being asked."""
         rows = directory_store(ctx.state_dir / "questions").query(job_id=job_id)
-        return any(row.get("status", "pending") in OPEN_QUESTIONS
+        return any(waiting.classify_question(row).status in OPEN_QUESTIONS
                    and not str(row.get("request_id") or "").startswith("checkpoint-") for _, row in rows)
 
     def pending_questions(self, ctx, chat, include_held=False):
-        from covey.core import triage
-
         rows = directory_store(ctx.state_dir / "questions").query(topic_id=ctx.topic_id, chat_id=chat, status="pending")
-        return sorted((row for _, row in rows
-                       if (not row.get("display_pending") or (include_held and triage.held(row)))
-                       and (not row.get("body_delivery_required") or
-                            (row.get("body_delivery_confirmed") and self.checkpoints.result_delivered(ctx, row)))),
-                      key=lambda r: r.get("created_at", 0))
+        matched = []
+        for _, row in rows:
+            qstate = waiting.classify_question(row)
+            visible = qstate.asks_owner or (not row.get("display_pending") and (
+                not row.get("body_delivery_required") or row.get("body_delivery_confirmed") is True))
+            if not visible and not (include_held and qstate.triage_held):
+                continue
+            if row.get("body_delivery_required") and not self.checkpoints.result_delivered(ctx, row):
+                continue
+            matched.append(row)
+        return sorted(matched, key=lambda r: r.get("created_at", 0))
 
     def answer_in_flight(self, ctx, chat):
         """An answer of this topic is being sent: saved, its continuation or native answer not settled."""
-        return bool(directory_store(ctx.state_dir / "questions").query(topic_id=ctx.topic_id, chat_id=chat,
-                                                                       status="submitting"))
+        rows = directory_store(ctx.state_dir / "questions").query(topic_id=ctx.topic_id, chat_id=chat, status="submitting")
+        return any(waiting.classify_question(row).in_flight for _, row in rows)
 
     def paint_question_state(self, ctx, record):
         return self.display.paint(ctx, record)
@@ -174,14 +187,16 @@ class Questions:
         self.runtime.log(f"question folded token={record['token']} job=#{record['job_id']} by=#{newer['job_id']}")
         said = f"这组问题已收起：后面 #{newer['job_id']} 又提了问题"
         if (job and transition_job_record(ctx.state_dir, job["key"], {"waiting_user"}, status="continued",
-                                          status_message=said, superseded_question_by=newer["token"])
-                and job.get("card_id")):
-            try:
-                self.cards.update_record_panel(ctx, record["chat_id"], "question-folded-" + record["token"],
-                    {"message_id": job.get("card_message_id", "")}, job,
-                    md(said + "。", element_id=self.cards.stream.element_id))
-            except Exception as exc:  # noqa: BLE001 - the question's own card says it
-                self.runtime.log(f"Folded question task display failed: {type(exc).__name__}")
+                                          status_message=said, superseded_question_by=newer["token"],
+                                          resumed_by=newer.get("job_key") or newer["token"])):
+            settle_ended_job_questions(ctx.state_dir, {**job, "status": "continued"}, reason=FOLDED)
+            if job.get("card_id"):
+                try:
+                    self.cards.update_record_panel(ctx, record["chat_id"], "question-folded-" + record["token"],
+                        {"message_id": job.get("card_message_id", "")}, job,
+                        md(said + "。", element_id=self.cards.stream.element_id))
+                except Exception as exc:  # noqa: BLE001 - the question's own card says it
+                    self.runtime.log(f"Folded question task display failed: {type(exc).__name__}")
         return True
 
     def submit_answer(self, ctx, chat, token, fields, event_id, *, top="", by=None):
@@ -568,13 +583,13 @@ class Questions:
         return True
 
     def set_aside(self, ctx, chat, token, event_id, *, by=""):
-        """不处理 on question ``token``'s form (T604 #15): every question 不回答此题 with nothing added (as a 补充说明 alone
-        would skip them, without it), saved and nothing sent; the record turns SET_ASIDE, so it leaves 等你 everywhere (core/board_read.py
-        asks reads pending ones only) and a message of the topic is no answer to it. The topic's next turn takes it as its
-        answer (``take_set_aside``); until then ``restore`` (撤销) opens the form again. Its task waits as it did.
-        ValueError when it can no longer be set aside; False when it already is (the same click again)."""
+        """不处理 on question ``token``'s form: every question 不回答此题 with nothing added, saved and nothing sent;
+        the record turns SET_ASIDE, so it leaves 等你 everywhere and a message of the topic is no answer to it.
+        The topic's next turn takes it as its answer (``take_set_aside``); until then ``restore`` (撤销) opens
+        the form again. Its task waits as it did. ValueError when it can no longer be set aside; False when it
+        already is (the same click again)."""
         path = question_path(ctx, token)
-        with question_card_lock(path):
+        with _topic_lock_for(ctx):
             record = scoped_question(ctx, chat, token)
             if folded(record):
                 raise QuestionFolded(folded_refusal(record))
@@ -590,7 +605,8 @@ class Questions:
                                          set_aside_by=by, set_aside_event=event_id)
             if record is None:
                 raise ValueError(SET_ASIDE_SETTLED)
-            self.paint_question_state(ctx, record)
+        with question_card_lock(path):
+            self.paint_question_state(ctx, scoped_question(ctx, chat, token))
         self.runtime.log(f"question set aside token={token[:10]} job=#{record.get('job_id')}")
         return True
 
@@ -603,18 +619,18 @@ class Questions:
             for key in ("answers", "response_kind", "set_aside_at", "set_aside_by", "set_aside_event", "answered_at"):
                 current.pop(key, None)
             return {**current, "status": "pending", "restored_at": time.time(), "restore_event": event_id}
-        with question_card_lock(path):
+        with _topic_lock_for(ctx):
             record = scoped_question(ctx, chat, token)
             if record.get("status") == "pending":
                 return False
             restored = update_question(path, back, expected={SET_ASIDE}) if record.get("status") == SET_ASIDE else None
-            if restored is None:
-                current = scoped_question(ctx, chat, token)
-                self.paint_question_state(ctx, current)  # Shows where it went instead.
-                taken = current.get("continuation_job_id") if current.get("status") == "answered" else None
-                raise ValueError(f"这组题已经随 #{taken} 告诉了模型，撤不回了；有话直接在话题里说" if taken
-                                 else "这组问题已经取消了，撤不回；有话直接在话题里说")
-            self.paint_question_state(ctx, restored)
+        with question_card_lock(path):
+            current = scoped_question(ctx, chat, token)
+            self.paint_question_state(ctx, current)
+        if restored is None:
+            taken = current.get("continuation_job_id") if current.get("status") == "answered" else None
+            raise ValueError(f"这组题已经随 #{taken} 告诉了模型，撤不回了；有话直接在话题里说" if taken
+                             else "这组问题已经取消了，撤不回；有话直接在话题里说")
         self.runtime.log(f"question set aside undone token={token[:10]} job=#{restored.get('job_id')}")
         return True
 

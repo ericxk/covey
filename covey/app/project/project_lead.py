@@ -617,12 +617,29 @@ def member_row(state_dir, topic_id) -> dict:
     status = str(latest.get("status") or "")
     path = str(latest.get("checkpoint_path") or "")
     checkpoint = read_checkpoint(Path(path)) if path else {}
-    if status in RUNNING:
+    from covey.core import waiting
+    from covey.core.store import directory_store
+    topic_qs = ([row for _, row in directory_store(Path(state_dir) / "questions").query(topic_id=topic_id)]
+                if status in RUNNING or status == "waiting_user" else ())
+    wait = waiting.waiting_on((latest,), topic_qs) if latest and (topic_qs or status == "waiting_user") else None
+    is_live = status in RUNNING or status == "waiting_user"
+    is_waiting = status == "waiting_user"
+    if status in RUNNING and wait is not None and wait.actionable_owner:
+        status_words, said = "等用户回答", last_line(latest.get("status_message"))
+        is_live, is_waiting = True, True
+    elif status in RUNNING:
         phase = str(latest.get("phase") or "")
         status_words = "在做"
         said = phase if phase and phase not in UNSET_PHASES else str(latest.get("user_text") or "").split("\n", 1)[0]
     elif status == "waiting_user":
-        status_words, said = "等用户回答", last_line(latest.get("status_message"))
+        if wait is not None and wait.only_set_aside:
+            status_words, said = "已结束", turn_summary(latest, checkpoint, LINE)
+            is_live, is_waiting = False, False
+        elif wait is not None and wait.party == waiting.LEAD:
+            status_words, said = "等负责人分流", last_line(latest.get("status_message"))
+            is_live, is_waiting = True, False
+        else:
+            status_words, said = "等用户回答", last_line(latest.get("status_message"))
     elif status in ENDED or status == "continued":
         status_words, said = RESULTS.get(status, "已结束"), turn_summary(latest, checkpoint, LINE)
         from covey.core import topic_first  # 话题优先: its end waits for the retry (app/project/project_loop.py RETRY_HELD).
@@ -636,8 +653,8 @@ def member_row(state_dir, topic_id) -> dict:
     return {"topic_id": topic_id, "label": topic_label(state_dir, topic_id) or topic_id[:8],
             "title": topic_title(state_dir, topic_id) or "（没有标题）", "status": status_words,
             "said": cut(said, LINE), "artifacts": artifacts[:3],
-            "live": status in RUNNING or status == "waiting_user", "waiting": status == "waiting_user",
-            "ended": status in ENDED or status == "continued",
+            "live": is_live, "waiting": is_waiting,
+            "ended": status in ENDED or status == "continued" or (wait is not None and wait.only_set_aside),
             "turns": load["turns"], "ctx_pct": load["ctx_pct"], "ctx_tokens": load["ctx_tokens"],
             "steers": load["steers"], "queued": load["queued"], "running_minutes": load["running_minutes"],
             "branch": load["branch"], "heavy": load["heavy"]}

@@ -92,14 +92,14 @@ from covey.app.turns import auto_retry
 from covey.app.project import lead_harness, project_context, project_lead, triage as triage_flow
 from covey.app.artifacts import write_result_file
 from covey.core import (board_read, collab, collab_records, failure, project_checklist, projects, quota_hold, topic_first, triage,
-                        turn_source)
+                        turn_source, waiting)
 from covey.core.checkpoint import read_checkpoint, turn_summary
 from covey.core.history_storage import append_history
 from covey.core.jobs import (find_job_record, job_field, job_key, job_path, owner_stopped, read_job_record, topic_job_records,
                               update_job_record_if)
 from covey.core.loops import Stuck, Worker
 from covey.core.state import read_object
-from covey.core.statuses import ENDED, NOT_ENDED, RUNNING, retry_pending, retry_queued
+from covey.core.statuses import ENDED, NOT_ENDED, OPEN_QUESTIONS, RUNNING, retry_pending, retry_queued
 from covey.core.store import directory_store, one_scan
 from covey.core.text import cut
 from covey.core.topics import load_topic, remember_topic_message, topic_label
@@ -404,8 +404,13 @@ triage_flow.LEAD_FREE = lead_free  # app/project/triage.py _route asks it (it ma
 
 
 def has_question(state_dir, topics) -> bool:
-    """Whether any of ``topics`` has a question card shown and not answered."""
-    return any(True for topic in topics for _ in directory_store(Path(state_dir) / "questions").query(topic_id=topic, status="pending"))
+    """Whether any of ``topics`` has an open question waiting on the owner or unconfirmed delivery."""
+    store = directory_store(Path(state_dir) / "questions")
+    for topic in topics:
+        rows = [row for _, row in store.query(topic_id=topic, status=OPEN_QUESTIONS)]
+        if rows and waiting.waiting_on((), rows).party in (waiting.OWNER, waiting.UNCERTAIN):
+            return True
+    return False
 
 
 def open_checklist_work(record) -> list[str]:
@@ -1085,18 +1090,23 @@ def after_runner(log, state_dir, job) -> None:
             proj = projects.read_record(state_dir, found.id)
             if not proj:
                 return
-            counted = proj.get("token_jobs") if isinstance(proj.get("token_jobs"), list) else []
-            already_counted = key in counted
             ended = is_member and status in RECEIPT_ENDS
+            taken_over = (
+                retry_queued(record)
+                or bool(record.get("retried_by"))
+                or record.get("auto_retry_note") in TAKEN_OVER
+                or record.get("policy_retry_note") in POLICY_TAKEN_OVER
+            )
             whole = kept_reply(log, state_dir, found.id, topic, key, record) if ended else ""  # Whether or not it is the first look.
             # Write the deterministic thread_end receipt before marking token_jobs so a crash between the two
-            # never permanently drops the receipt on retry.
-            if not already_counted and ended and not (held or quiet):
+            # never permanently drops the receipt, and a turn first counted as waiting_user still emits thread_end
+            # when it later reaches a terminal status.
+            if ended and not (held or quiet or taken_over):
                 end_receipt(state_dir, found.id, topic, key, record, whole)
             # Compute healthy check-and-wait outside the project record lock (no disk I/O under the lock).
-            waiting = (is_lead and projects.woken(record) and not owner_stopped(record) and status in SUCCESS_ENDS
-                       and watchful_wait(state_dir, proj, key))
-            guard = (lambda data: idle_turn(data, key, record, time.time(), waiting=waiting)) if is_lead else None
+            waiting_ok = (is_lead and projects.woken(record) and not owner_stopped(record) and status in SUCCESS_ENDS
+                          and watchful_wait(state_dir, proj, key))
+            guard = (lambda data: idle_turn(data, key, record, time.time(), waiting=waiting_ok)) if is_lead else None
             if ended and held:
                 guard = lambda data: hold_end(data, key, topic, time.time())  # noqa: E731
             first = count_tokens(state_dir, found.id, key, record_tokens(record), also=guard)
@@ -1547,28 +1557,36 @@ class ProjectLoop:
                 settled[key] = job or {}
         if not settled:
             return
-        mine = []
+        done_keys = set()
+        for item in record.get(RETRY_HELD) or ():
+            key = str(item.get("key") or "") if isinstance(item, dict) else ""
+            if key not in settled:
+                continue
+            job = settled.get(key) or {}
+            if (not job or retry_queued(job) or job.get("retried_by")
+                    or job.get("auto_retry_note") in TAKEN_OVER
+                    or job.get("policy_retry_note") in POLICY_TAKEN_OVER):
+                done_keys.add(key)
+                continue
+            topic = str(job.get("topic_id") or item.get("topic") or "")
+            try:
+                # Write the deterministic receipt before dropping RETRY_HELD so a failure or crash retries cleanly.
+                end_receipt(state, pid, topic, key, job, kept_reply(self.runtime.log, state, pid, topic, key, job))
+                self.runtime.log(f"project receipt of job #{job.get('job_id')} written: its retry will not come")
+                done_keys.add(key)
+            except Exception as exc:  # noqa: BLE001 - keep in RETRY_HELD for next tick
+                self.runtime.log(f"project held receipt failed job=#{job.get('job_id')}: {type(exc).__name__}")
+        if not done_keys:
+            return
 
         def change(data):
-            kept = []
-            for item in data.get(RETRY_HELD) or ():
-                key = str(item.get("key") or "") if isinstance(item, dict) else ""
-                (mine if key in settled else kept).append(item)
+            kept = [item for item in data.get(RETRY_HELD) or ()
+                    if (str(item.get("key") or "") if isinstance(item, dict) else "") not in done_keys]
             if kept:
                 data[RETRY_HELD] = kept
             else:
                 data.pop(RETRY_HELD, None)
         projects.update(state, pid, change, stamp=False)  # The loop's bookkeeping: no move of the project.
-        for item in mine:
-            key = str(item.get("key") or "") if isinstance(item, dict) else ""
-            job = settled.get(key) or {}
-            if (not job or retry_queued(job) or job.get("retried_by")
-                    or job.get("auto_retry_note") in TAKEN_OVER
-                    or job.get("policy_retry_note") in POLICY_TAKEN_OVER):
-                continue
-            topic = str(job.get("topic_id") or item.get("topic") or "")
-            end_receipt(state, pid, topic, key, job, kept_reply(self.runtime.log, state, pid, topic, key, job))
-            self.runtime.log(f"project receipt of job #{job.get('job_id')} written: its retry will not come")
 
     def rest(self, record, state, now) -> None:
         """Nothing to do: folded away once ``projects.idle_seconds()`` have passed since anything happened (a task ended, a receipt came, the
@@ -1647,33 +1665,45 @@ class ProjectLoop:
     def wake(self, record, now, pending=()) -> None:
         """One wake-up turn queued (its number counted first: a lost one is looked for again, never doubled); ``pending``,
         the receipts it is for, may carry the owner's message (``started_by``)."""
-        pid, mine = record["id"], []
+        pid, mine, prev_last = record["id"], [], []
         if self.behind():
             return
         self.waiting.pop(pid, None)  # A wait that begins again later is logged again.
 
         def change(data):
             wakes = wakes_of(data)
+            prev_last.append(wakes["last_at"])
             data["wakes"] = {**wakes, "count": wakes["count"] + 1, "streak": wakes["streak"] + 1, "last_at": now,
                              "recent": [t for t in wakes["recent"] if now - t < projects.LOOP_WINDOW][-projects.LOOP_WAKES:] + [now]}
             mine.append(data["wakes"]["count"])
         projects.update(self.env.state_dir, pid, change)
         message = projects.wake_id(pid, mine[0])
-        if self.enqueue(record, message, started_by(pending)):
+        error = ""
+        try:
+            queued = bool(self.enqueue(record, message, started_by(pending)))
+        except Exception as exc:  # noqa: BLE001 - roll back wake quota and back off on enqueue failure
+            queued = False
+            error = f" error={type(exc).__name__}"
+        if queued:
             self.enqueue_waits.pop(pid, None)
             self.runtime.log(f"project woken project={pid[:8]} message={message}")
         else:
+            last_before = prev_last[0] if prev_last else 0.0
+
             def rollback(data):
                 wakes = wakes_of(data)
                 recent = list(wakes["recent"])
-                if recent and recent[-1] == now:
-                    recent.pop()
-                data["wakes"] = {**wakes, "streak": max(0, wakes["streak"] - 1), "recent": recent}
+                for idx in range(len(recent) - 1, -1, -1):
+                    if recent[idx] == now:
+                        recent.pop(idx)
+                        break
+                restored_last = last_before if wakes["last_at"] == now else wakes["last_at"]
+                data["wakes"] = {**wakes, "streak": max(0, wakes["streak"] - 1), "recent": recent, "last_at": restored_last}
             projects.update(self.env.state_dir, pid, rollback, stamp=False)
             fails = self.enqueue_waits.get(pid, (0, 0.0, 0.0))[0] + 1
             wait = DOWN_LADDER[min(fails, len(DOWN_LADDER)) - 1]
             self.enqueue_waits[pid] = (fails, now + wait, now)
-            self.runtime.log(f"project wake not queued project={pid[:8]} message={message} backoff={wait}s")
+            self.runtime.log(f"project wake not queued project={pid[:8]} message={message} backoff={wait}s{error}")
 
     def enqueue(self, record, message, owner="") -> bool:
         """The wake-up turn queued as a message in the lead's topic (an alias makes the message the topic's). ``owner``: the

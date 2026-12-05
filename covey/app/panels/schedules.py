@@ -110,6 +110,19 @@ def topic_words(state, topic) -> str:
     return label or cut(title, 20) or "一个话题"
 
 
+def _job_set_aside(state, job) -> bool:
+    if job.get("status") != "waiting_user":
+        return False
+    topic_id = job.get("topic_id")
+    if not topic_id:
+        return False
+    from covey.core import waiting
+    from covey.core.store import directory_store
+
+    qs = [row for _, row in directory_store(Path(state) / "questions").query(topic_id=topic_id)]
+    return waiting.waiting_on((job,), qs).only_set_aside
+
+
 def unfinished(state, record, now) -> str:
     """Why the turn the schedule queued last, or one the butler handed on from it, has not ended ('' when none is open): it is
     queued, running or waits for the owner's answer; queued less than LOST seconds ago with no job record yet counts as
@@ -123,9 +136,9 @@ def unfinished(state, record, now) -> str:
     if job is None:
         return f"上一次（{at}）还没开始" if now - float(current.get("fired_at") or 0) < LOST else ""
     status = str(job.get("status") or "")
-    if status in NOT_ENDED:
+    if status in NOT_ENDED and not _job_set_aside(state, job):
         return f"上一次（{at}）{'在等你' if status == 'waiting_user' else '还没跑完'}"
-    open_ = handed_on(state, message)
+    open_ = [item for item in handed_on(state, message) if not _job_set_aside(state, item)]
     if not open_:
         return ""
     where = topic_words(state, str(open_[0].get("topic_id") or ""))
@@ -149,10 +162,13 @@ def run_view(state, entry, now, latest=False) -> dict:
         elif status in ("running", "cancel_requested"):
             state_ = "running"
         elif status == "waiting_user":
-            state_, why = "running", "在等你"
+            if _job_set_aside(state, job):
+                state_ = "done"
+            else:
+                state_, why = "running", "在等你"
         elif status in ("done", "continued"):
             state_ = "done"
-            open_ = handed_on(state, entry.get("message")) if latest else []
+            open_ = [item for item in handed_on(state, entry.get("message")) if not _job_set_aside(state, item)] if latest else []
             if open_:
                 where = topic_words(state, str(open_[0].get("topic_id") or ""))
                 waits = str(open_[0].get("status") or "") == "waiting_user"

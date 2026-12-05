@@ -1497,19 +1497,29 @@ class QuestionCardLifecycleTest(TopicFixture, unittest.TestCase):
         self.assertIn(STALE_NOTE, card)
         self.assertNotIn('提交回答', card)
 
-    def test_an_answer_whose_delivery_is_unconfirmed_is_never_closed_as_unhandled(self):
+    def test_an_answer_whose_delivery_is_in_flight_is_not_closed_while_abandoned_uncertain_is(self):
         from covey.app.stale import close_stale_records
         self.record['harness_id'] = 'claude'
         self.path.write_text(json.dumps(self.record))
         record = self.publish()
-        record.update(status='uncertain', answers={})
+        # Transient submitting answers are never closed by stale maintenance.
+        record.update(status='submitting', answers={})
         self.path.write_text(json.dumps(record))
         gateway = SimpleNamespace(apps={'claude': self.app}, runtime=self.app.runtime)
         with FakeCardKit({}) as put, \
                 mock.patch('covey.app.stale._topic_context', return_value=self.ctx):
             self.assertEqual(close_stale_records(gateway, self.ctx, {'stale_questions': [record['token']],
                                                                      'stale_jobs': []}), [])
-        self.assertEqual((json.loads(self.path.read_text())['status'], put.calls), ('uncertain', []))
+        self.assertEqual((json.loads(self.path.read_text())['status'], put.calls), ('submitting', []))
+        # Abandoned uncertain questions surfaced past STALE_DAYS are closed cleanly so the topic unblocks.
+        record.update(status='uncertain', answers={})
+        self.path.write_text(json.dumps(record))
+        with FakeCardKit({}) as put, \
+                mock.patch('covey.app.stale._topic_context', return_value=self.ctx):
+            self.assertEqual(close_stale_records(gateway, self.ctx, {'stale_questions': [record['token']],
+                                                                     'stale_jobs': []}), ['question of job #1'])
+        self.assertEqual(json.loads(self.path.read_text())['status'], 'cancelled')
+        self.assertEqual(len(put.calls), 1)
 
     def test_continuation_updates_saved_question_once_and_rejects_other_topic(self):
         record = self.publish()

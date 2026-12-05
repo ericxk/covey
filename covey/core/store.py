@@ -13,7 +13,7 @@ from pathlib import Path
 
 from covey.core import storage_watch, timing
 from covey.core.locks import resource_lock
-from covey.core.statuses import NOT_ENDED, QUESTION_TRANSITIONS
+from covey.core.statuses import NOT_ENDED, OPEN_QUESTIONS, QUESTION_TRANSITIONS
 from covey.core.state import atomic_write_bytes
 
 FRESH_SECONDS = 1.0  # A scan older than this is redone whatever the directory says.
@@ -48,7 +48,10 @@ PATIENCE = 1.0
 # minutes the web page took a task its runner had started for queued (排队, out of 在做) and the butler said so (2026-12-01
 # T1133: the jobs catch-up stuck 20:39-20:46 and 20:47-20:49). While one is stuck these are read again by name, on a thread
 # of their own, at most every LIVE_EVERY seconds (JsonDirectoryStore._keep_live).
-LIVE = {"jobs": lambda fields: fields.get("status") in NOT_ENDED}
+LIVE = {
+    "jobs": lambda fields: fields.get("status") in NOT_ENDED,
+    "questions": lambda fields: fields.get("status", "pending") in OPEN_QUESTIONS | {"set_aside"},
+}
 LIVE_EVERY = 1.0
 # The Bridge with the 本机实时通道 (core/live_channel.py) on: its stores of JOURNALED folders ``follow`` the disk on a
 # thread of their own, every FOLLOW_SECONDS (FRESH_SECONDS: another process's write that does not come by the channel

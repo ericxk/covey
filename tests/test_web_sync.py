@@ -3396,7 +3396,7 @@ class TurnJobsTest(WebCase):
 
     def test_a_task_interrupted_and_retried_is_part_of_the_turn_the_retry_answers(self):
         # T488 11-18: task 4598 spent 137M tokens, the bridge's restart interrupted it, and the automatic retry 4624 answered.
-        self.topic(lines=())
+        self.topic(status="interrupted", lines=())
         with mock.patch("covey.core.jobs.utc_now_iso", return_value=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(T0 - 600))):
             write_job(self.state, f"k-{TOPIC[:4]}", message_id="om_go", status="interrupted", timings={"backend_started": T0 - 900})
         write_job(self.state, "k-retry", topic_id=TOPIC, chat_id=CHAT, job_id=8, status="done", message_id="auto-retry-7-1",

@@ -16,7 +16,7 @@ from covey.cards.switch_form import UNCHANGED
 from covey.cards.topic_actions import SWITCH_OPEN
 from covey.core import projects
 from covey.core.checkpoint import release_user_wait
-from covey.core.jobs import housekeep_job_record, upsert_job_record
+from covey.core.jobs import find_job_record, housekeep_job_record, upsert_job_record
 from covey.core.statuses import RUNNING
 from covey.core.state import read_json, write_json
 from covey.core.session_state import capture_session_state, compare_and_set_session
@@ -197,7 +197,7 @@ def switch_topic(topics, ctx, chat, form, name, model, effort, work_mode="", *, 
 
 # The questions retire_open_questions cancels: the open ones, and those the owner set aside (不处理, T604 #15), which the next
 # turn would otherwise take as answers to questions no model of the new binding asked.
-OPEN_FOR_THE_OWNER = frozenset({"pending", "set_aside"})
+OPEN_FOR_THE_OWNER = frozenset({"pending", "set_aside", "uncertain"})
 
 
 def retire_open_questions(topics, old_app, ctx, chat, *, reason="switched", message="话题已更换配置，由新模型接着处理",
@@ -221,8 +221,14 @@ def retire_open_questions(topics, old_app, ctx, chat, *, reason="switched", mess
             continue
         # question_card_lock's key, without importing app/questions/question_display.py here.
         with resource_lock("question-card", str(Path(path).absolute())):
-            updated = transition_question(path, OPEN_FOR_THE_OWNER, status="cancelled", cancel_reason=reason,
-                                          cancelled_at=time.time(), **extra)
+            queued = (find_job_record(ctx.state_dir, "answer-" + str(record["token"]))
+                      if record.get("status") == "uncertain" and record.get("token") else None)
+            if queued:
+                updated = transition_question(path, {"uncertain"}, status="answered", delivery_state="queued",
+                                              continuation_job_id=queued.get("job_id"))
+            else:
+                updated = transition_question(path, OPEN_FOR_THE_OWNER, status="cancelled", cancel_reason=reason,
+                                              cancelled_at=time.time(), **extra)
             if updated and old_app is not None:
                 try:
                     old_app.questions.paint_question_state(ctx, updated)
@@ -239,6 +245,8 @@ def retire_open_questions(topics, old_app, ctx, chat, *, reason="switched", mess
         if wanted is not None and (record["key"] not in ended or record["key"] in still):
             continue
         stopper = {"cancel_requested_by": by} if by and job_status == "cancelled" else {}
+        if job_status == "continued":
+            stopper = {**stopper, "resumed_by": reason}
         if housekeeping:
             housekeep_job_record(ctx.state_dir, record["key"], when=lambda current: current.get("status") == "waiting_user",
                                  status=job_status, status_message=message, **stopper)

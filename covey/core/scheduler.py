@@ -12,12 +12,12 @@ import queue
 import threading
 import time
 from pathlib import Path
-from covey.core import env as cenv, storage_watch, turn_source
+from covey.core import env as cenv, storage_watch, turn_source, waiting
 from covey.core.metrics import mark
-from covey.core.statuses import OPEN_QUESTIONS, RUNNING
 from covey.core.store import directory_store
 
 ANSWER_PREFIX = "answer-"  # An answer continuation's message_id prefix (app/questions/questions.py).
+DEFERRED = object()  # Returned by a worker when a pre-start recheck finds the topic blocked again.
 
 WORKERS_ENV = "COVEY_MAX_WORKERS"
 DEFAULT_WORKERS = 32
@@ -77,31 +77,9 @@ def is_answer_continuation(job) -> bool:
 def question_blocks_queue(questions, waiting_jobs=(), jobs_by_key=None) -> bool:
     """Whether an ordinary topic's open blocking questions or ``waiting_user`` turns hold back queued follow-ups.
 
-    - Any blocking question in ``OPEN_QUESTIONS`` (pending, submitting, uncertain) holds the queue, except an orphaned
-      live native question whose own task record is no longer in ``RUNNING``.
-    - A ``waiting_user`` turn with no recorded questions yet (plain checkpoint question, or ``questions/`` still
-      catching up) holds the queue; one whose own recorded questions are all settled (e.g. ``set_aside`` or cancelled)
-      does not.
+    Delegates to ``core/waiting.py`` ``waiting_on()`` so queue blocking shares one read model with all other readers.
     """
-    for row in questions:
-        if row.get("status", "pending") not in OPEN_QUESTIONS or row.get("blocking", True) is False:
-            continue
-        if row.get("native_live_question") is True:
-            key = str(row.get("job_key") or "")
-            if not key:
-                continue
-            lookup = jobs_by_key() if callable(jobs_by_key) else (jobs_by_key or {})
-            if (lookup.get(key) or {}).get("status") not in RUNNING:
-                continue
-        return True
-    for record in waiting_jobs:
-        if record.get("status") != "waiting_user":
-            continue
-        key, number = record.get("key"), record.get("job_id")
-        mine = [q for q in questions if (q.get("job_key") == key if key and q.get("job_key") else q.get("job_id") == number)]
-        if not mine:
-            return True
-    return False
+    return waiting.waiting_on(waiting_jobs, questions, jobs_by_key=jobs_by_key).blocks_queue
 
 
 def topic_waiting_for_question(state_dir, chat_id, topic_id) -> bool:
@@ -115,7 +93,8 @@ def topic_waiting_for_question(state_dir, chat_id, topic_id) -> bool:
     from covey.core import projects
     from covey.core.butler import traits
     state = Path(state_dir)
-    if traits(topic_id, chat_id).top_level or projects.is_lead_topic(state, topic_id, chat_id):
+    top = traits(topic_id, chat_id).top_level or projects.is_lead_topic(state, topic_id, chat_id)
+    if top:
         return False
     all_questions = [row for _, row in directory_store(state / "questions").query(topic_id=topic_id, chat_id=chat_id)]
     cache = {}
@@ -129,10 +108,10 @@ def topic_waiting_for_question(state_dir, chat_id, topic_id) -> bool:
             }
         return cache["jobs"]
 
-    if question_blocks_queue(all_questions, jobs_by_key=lookup):
+    if waiting.waiting_on((), all_questions, jobs_by_key=lookup, top_level=False).blocks_queue:
         return True
     waiting_jobs = [r for _, r in directory_store(state / "jobs").query(topic_id=topic_id, chat_id=chat_id, status="waiting_user")]
-    return question_blocks_queue(all_questions, waiting_jobs=waiting_jobs, jobs_by_key=lookup)
+    return waiting.waiting_on(waiting_jobs, all_questions, jobs_by_key=lookup, top_level=False).blocks_queue
 
 
 class WorkspaceScheduler:
@@ -160,7 +139,29 @@ class WorkspaceScheduler:
             return False
         return ordinary < topic_limit(self.max_workers) or self.keeps(job)
 
+    def _drain_incoming(self):
+        """Move every already-queued item from ``incoming`` into ``pending`` without blocking, dropping cancelled ones."""
+        if self.incoming is None:
+            return
+        while True:
+            try:
+                queued = self.incoming.get_nowait()
+            except queue.Empty:
+                break
+            if getattr(queued, "cancelled_before_start", False):
+                self.roles.pop(queued.message_id, None)
+                self.incoming.task_done()
+            else:
+                self.pending.append(queued)
+
+    def _requeue_deferred(self, job):
+        """Put a deferred job back into ``pending`` ahead of later jobs of its topic to preserve FIFO order."""
+        key = topic_key(job)
+        pos = next((i for i, other in enumerate(self.pending) if topic_key(other) == key), 0)
+        self.pending.insert(pos, job)
+
     def eligible(self, index):
+        self._drain_incoming()
         job = self.pending[index]
         key = topic_key(job)
         if (getattr(job, "start_held_until", 0) or 0) > time.time():
@@ -179,18 +180,26 @@ class WorkspaceScheduler:
         return True
 
     def execute(self, job):
+        deferred = False
         try:
             mark(job, 'dispatched')
-            self.process(job)
+            deferred = self.process(job) is DEFERRED
         except Exception as exc:  # noqa: BLE001 - keep other workspaces running.
             storage_watch.note_failure(exc, "workspace job")
             self.log(f"workspace job failed: {exc}")
         finally:
+            requeued = False
             with self.lock:
                 self.active.pop(job.message_id, None)
                 self.reserved.discard(job.message_id)
-                self.roles.pop(job.message_id, None)
-            self.incoming.task_done()
+                if (deferred and not getattr(job, "cancelled_before_start", False)
+                        and (self.shutdown is None or not self.shutdown.is_set())):
+                    self._requeue_deferred(job)
+                    requeued = True
+                else:
+                    self.roles.pop(job.message_id, None)
+            if not requeued and self.incoming is not None:
+                self.incoming.task_done()
 
     def run(self):
         threads = []
@@ -198,11 +207,7 @@ class WorkspaceScheduler:
             try:
                 job = self.incoming.get(timeout=0.1)
                 self.pending.append(job)
-                while True:
-                    try:
-                        self.pending.append(self.incoming.get_nowait())
-                    except queue.Empty:
-                        break
+                self._drain_incoming()
             except queue.Empty:
                 pass
             cancelled = [job for job in self.pending if getattr(job, "cancelled_before_start", False)]
@@ -211,6 +216,7 @@ class WorkspaceScheduler:
                 self.roles.pop(job.message_id, None)
                 self.incoming.task_done()
             with self.lock:
+                self._drain_incoming()
                 for index in range(len(self.pending)):
                     if len(self.active) >= self.max_workers:
                         break

@@ -14,6 +14,8 @@ from covey.core import failure, timing, turn_source
 from covey.core.harness import backend_capabilities
 from covey.core.jobs import (context_for_job, find_job_record, harness_of, running_job_records,
                                       upsert_job_record)
+from covey.core.locks import topic_lock
+from covey.core.scheduler import DEFERRED, is_answer_continuation, topic_waiting_for_question
 from covey.core.statuses import RUNNING
 from covey.core.state import utc_now_iso
 from covey.core.store import directory_store
@@ -60,15 +62,25 @@ class JobDispatch:
         if job.topic_id and (data.get('harness_id') != name or (job.binding_revision and data.get('binding_revision') != job.binding_revision)):
             app.record_job_state(record_ctx, job, 'failed', '话题绑定与入队快照不一致，未执行任务')
             app.runtime.unregister_reply_job(job)
+            project_loop.after_runner(self.runtime.log, ctx.state_dir, job)
             return
         if self.refuse_source(app, job, record_ctx):
             return
-        if (not self.runtime.in_runner and job.topic_id
-                and directory_store(ctx.state_dir / 'questions').query(
-                    topic_id=job.topic_id, chat_id=job.chat_id, status='set_aside')):
-            # A queued follow-up paused behind a question card that was later set aside takes those set-aside questions
-            # before starting, just as a freshly submitted turn would.
-            answered = app.controls.acknowledge_waiting_answer(record_ctx, job)
+        if not self.runtime.in_runner and job.topic_id:
+            answered = None
+            with topic_lock(record_ctx):
+                if job.cancelled_before_start:
+                    app.runtime.unregister_reply_job(job)
+                    return
+                if (not is_answer_continuation(job)
+                        and topic_waiting_for_question(ctx.state_dir, job.chat_id, job.topic_id)):
+                    self.runtime.log(f'queued job #{job.job_id} deferred before start: topic waits on open question')
+                    return DEFERRED
+                if directory_store(ctx.state_dir / 'questions').query(
+                        topic_id=job.topic_id, chat_id=job.chat_id, status='set_aside'):
+                    # A queued follow-up paused behind a question card that was later set aside takes those set-aside
+                    # questions under the topic lock before starting, just as a freshly submitted turn would.
+                    answered = app.controls.acknowledge_waiting_answer(record_ctx, job)
             if answered is not None:
                 try:
                     answered()
@@ -90,6 +102,7 @@ class JobDispatch:
             self.runtime.log(f'backend startup failed job=#{job.job_id} harness={name}: {reason}')
             app.record_job_state(record_ctx, job, 'failed', failure.STARTUP_FAILED + reason)
             app.runtime.unregister_reply_job(job)
+            project_loop.after_runner(self.runtime.log, ctx.state_dir, job)
             if project_loop.quiet_start(ctx.state_dir, job):
                 # A lead's wake-up after its turn that did not start either: the owner was told then, the loop tries
                 # again a while apart (app/project/project_loop.py limit_wait). Not a message and a card at each try.

@@ -15,6 +15,7 @@ Command line: ``bin/covey_inbound.py where <message id> --state <dir>`` and ``bi
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import hashlib
 import json
 import logging
@@ -176,6 +177,22 @@ def _holder_alive(row: dict) -> bool:
     return old_pid == os.getpid() or is_pid_alive(old_pid)
 
 
+CLAIM_CLAIMED = "claimed"
+CLAIM_IN_FLIGHT = "in_flight"
+CLAIM_COMPLETED = "completed"
+
+
+@dataclasses.dataclass(frozen=True)
+class ClaimOutcome:
+    """Atomic three-state result of claiming an inbound message: claimed, in_flight, or completed."""
+    state: str
+    reclaimed: bool = False
+
+    @property
+    def claimed(self) -> bool:
+        return self.state == CLAIM_CLAIMED
+
+
 class ClaimHeldError(OSError):
     """Retryable error raised when an inbound message's claim is still held by a live holder."""
 
@@ -187,25 +204,65 @@ def held_by_live_holder(state_dir, message_id) -> bool:
     found = entry(state_dir, message_id)
     if not found:
         return False
-    if found.get("completed") or found.get("fate") is not None:
+    if found.get("completed") or bool(found.get("fate")):
         return False
     if job_record(state_dir, message_id):
         return False
     return _holder_alive(found)
 
 
-def claim_in_flight(state_dir, message_id, event=None) -> tuple[bool, bool]:
-    """Atomically claim ``message_id`` with an in-flight ownership record, or reclaim an abandoned/partial marker.
-    Returns ``(claimed, reclaimed)``; propagates ``OSError`` so callers retry instead of settling and dropping."""
+def _classify_or_reclaim_locked(state_dir, message_id, path: Path, event=None) -> ClaimOutcome:
+    """Under ``shared_file_lock(path)``, atomically classify or reclaim an existing inbound marker."""
+    for _ in range(3):
+        try:
+            raw = path.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            payload = json.dumps(_in_flight_record(message_id, event=event), ensure_ascii=False)
+            if claim_once(path.parent, path.name, payload):
+                return ClaimOutcome(CLAIM_CLAIMED, reclaimed=False)
+            continue
+        current = None
+        if raw.strip():
+            try:
+                parsed = json.loads(raw)
+                if isinstance(parsed, dict):
+                    current = parsed
+            except ValueError:
+                current = None
+        if not current:
+            if job_record(state_dir, message_id):
+                return ClaimOutcome(CLAIM_COMPLETED)
+            write_json(path, _in_flight_record(message_id, event=event), ensure_ascii=False)
+            return ClaimOutcome(CLAIM_CLAIMED, reclaimed=True)
+        row = {**_LEDGER_DEFAULTS, **current}
+        if row["completed"] or row["fate"] or job_record(state_dir, message_id):
+            return ClaimOutcome(CLAIM_COMPLETED)
+        if row["in_flight"] is not True:
+            return ClaimOutcome(CLAIM_COMPLETED)
+        if _holder_alive(row):
+            return ClaimOutcome(CLAIM_IN_FLIGHT)
+        write_json(path, _in_flight_record(message_id, event=event, base=current), ensure_ascii=False)
+        return ClaimOutcome(CLAIM_CLAIMED, reclaimed=True)
+    return ClaimOutcome(CLAIM_IN_FLIGHT)
+
+
+def claim_in_flight(state_dir, message_id, event=None) -> ClaimOutcome:
+    """Atomically claim ``message_id`` with an in-flight ownership record, or classify/reclaim an existing marker.
+
+    Returns a three-state ``ClaimOutcome``:
+    - ``CLAIM_CLAIMED`` (``reclaimed=False`` for new, ``True`` for reclaimed dead/corrupt/empty markers);
+    - ``CLAIM_IN_FLIGHT`` when another live process currently holds the uncommitted claim;
+    - ``CLAIM_COMPLETED`` when another handler already finished, noted a fate, or created a job record.
+    Propagates ``OSError`` so callers retry instead of settling and dropping.
+    """
     if not state_dir or not message_id:
-        return True, False
+        return ClaimOutcome(CLAIM_CLAIMED, reclaimed=False)
     path = marker(state_dir, message_id)
     payload = json.dumps(_in_flight_record(message_id, event=event), ensure_ascii=False)
     if claim_once(path.parent, path.name, payload):
-        return True, False
-    if reclaim_abandoned(state_dir, message_id, event=event):
-        return True, True
-    return False, False
+        return ClaimOutcome(CLAIM_CLAIMED, reclaimed=False)
+    with shared_file_lock(path):
+        return _classify_or_reclaim_locked(state_dir, message_id, path, event=event)
 
 
 def finish_claim(state_dir, message_id) -> None:
@@ -249,31 +306,7 @@ def reclaim_abandoned(state_dir, message_id, event=None) -> bool:
         return False
     path = marker(state_dir, message_id)
     with shared_file_lock(path):
-        try:
-            raw = path.read_text(encoding="utf-8")
-        except FileNotFoundError:
-            payload = json.dumps(_in_flight_record(message_id, event=event), ensure_ascii=False)
-            return claim_once(path.parent, path.name, payload)
-        current = None
-        if raw.strip():
-            try:
-                parsed = json.loads(raw)
-                if isinstance(parsed, dict):
-                    current = parsed
-            except ValueError:
-                current = None
-        if not current:
-            if job_record(state_dir, message_id):
-                return False
-            write_json(path, _in_flight_record(message_id, event=event), ensure_ascii=False)
-            return True
-        row = {**_LEDGER_DEFAULTS, **current}
-        if row["in_flight"] is not True or row["completed"] or row["fate"] or job_record(state_dir, message_id):
-            return False
-        if _holder_alive(row):
-            return False
-        write_json(path, _in_flight_record(message_id, event=event, base=current), ensure_ascii=False)
-        return True
+        return _classify_or_reclaim_locked(state_dir, message_id, path, event=event).claimed
 
 
 def lost_before(state_dir, message_id, now=None) -> bool:

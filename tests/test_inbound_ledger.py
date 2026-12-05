@@ -152,62 +152,69 @@ class RoutingTest(Case):
         self.assertEqual(ledger.entry(self.state, MESSAGE)["fate"], "lost")
 
     def test_uncommitted_in_flight_claim_is_released_on_error_and_reclaimed_after_dead_pid(self):
-        claimed, reclaimed = ledger.claim_in_flight(self.state, MESSAGE, event=EVENT)
-        self.assertEqual((claimed, reclaimed), (True, False))
+        outcome = ledger.claim_in_flight(self.state, MESSAGE, event=EVENT)
+        self.assertEqual(outcome, ledger.ClaimOutcome(ledger.CLAIM_CLAIMED, False))
         # Marker immediately holds complete in-flight ownership JSON (never a 0-byte window).
         saved = ledger.entry(self.state, MESSAGE)
         self.assertEqual((saved["in_flight"], saved["completed"], saved["pid"], saved["message_id"]),
                          (True, False, os.getpid(), MESSAGE))
-        # Same process still in-flight must NOT be reclaimed by a concurrent duplicate.
-        self.assertEqual(ledger.claim_in_flight(self.state, MESSAGE, event=EVENT), (False, False))
+        # Same process still in-flight must report CLAIM_IN_FLIGHT (never CLAIM_COMPLETED or reclaimed).
+        self.assertEqual(ledger.claim_in_flight(self.state, MESSAGE, event=EVENT),
+                         ledger.ClaimOutcome(ledger.CLAIM_IN_FLIGHT, False))
         # Pre-side-effect handler error releases claim cleanly.
         self.assertTrue(ledger.release_if_uncommitted(self.state, MESSAGE))
         self.assertFalse(ledger.marker(self.state, MESSAGE).exists())
         # Dead PID left in-flight without fate/job IS reclaimed on replay.
-        self.assertEqual(ledger.claim_in_flight(self.state, MESSAGE, event=EVENT), (True, False))
+        self.assertEqual(ledger.claim_in_flight(self.state, MESSAGE, event=EVENT),
+                         ledger.ClaimOutcome(ledger.CLAIM_CLAIMED, False))
         path = ledger.marker(self.state, MESSAGE)
         saved = json.loads(path.read_text(encoding="utf-8"))
         saved["pid"] = 99999999
         path.write_text(json.dumps(saved, ensure_ascii=False), encoding="utf-8")
         with mock.patch.object(ledger, "is_pid_alive", return_value=False):
-            self.assertEqual(ledger.claim_in_flight(self.state, MESSAGE, event=EVENT), (True, True))
-        # Once completed (or once a job exists), replay is never reclaimed and never falsely flagged as lost.
+            self.assertEqual(ledger.claim_in_flight(self.state, MESSAGE, event=EVENT),
+                             ledger.ClaimOutcome(ledger.CLAIM_CLAIMED, True))
+        # Once completed (or once a job exists), replay reports CLAIM_COMPLETED and is never flagged as lost.
         ledger.finish_claim(self.state, MESSAGE)
         with mock.patch.object(ledger, "is_pid_alive", return_value=False):
-            self.assertEqual(ledger.claim_in_flight(self.state, MESSAGE, event=EVENT), (False, False))
+            self.assertEqual(ledger.claim_in_flight(self.state, MESSAGE, event=EVENT),
+                             ledger.ClaimOutcome(ledger.CLAIM_COMPLETED, False))
         self.assertFalse(ledger.lost_before(self.state, MESSAGE, now=time.time() + ledger.STALE_SECONDS + 10))
 
     def test_claim_and_reclaim_tolerate_missing_boot_id_and_reclaim_across_reboot(self):
         # On platforms without /proc/sys/kernel/random/boot_id (e.g. macOS), boot_id() raises FileNotFoundError.
         with mock.patch.object(ledger, "boot_id", side_effect=FileNotFoundError("no procfs")):
             self.assertEqual(ledger.claim_in_flight(self.state, "om_no_procfs", event={**EVENT, "message_id": "om_no_procfs"}),
-                             (True, False))
+                             ledger.ClaimOutcome(ledger.CLAIM_CLAIMED, False))
             self.assertEqual(ledger.entry(self.state, "om_no_procfs")["boot"], "")
             self.assertEqual(ledger.claim_in_flight(self.state, "om_no_procfs", event={**EVENT, "message_id": "om_no_procfs"}),
-                             (False, False))
+                             ledger.ClaimOutcome(ledger.CLAIM_IN_FLIGHT, False))
         # Different boot_id reclaims even if old_pid happens to match a live PID.
         with mock.patch.object(ledger, "boot_id", return_value="boot-old"):
             self.assertEqual(ledger.claim_in_flight(self.state, "om_reboot", event={**EVENT, "message_id": "om_reboot"}),
-                             (True, False))
+                             ledger.ClaimOutcome(ledger.CLAIM_CLAIMED, False))
         with mock.patch.object(ledger, "boot_id", return_value="boot-new"):
             self.assertEqual(ledger.claim_in_flight(self.state, "om_reboot", event={**EVENT, "message_id": "om_reboot"}),
-                             (True, True))
+                             ledger.ClaimOutcome(ledger.CLAIM_CLAIMED, True))
 
     def test_empty_and_corrupt_partial_markers_are_reclaimed_unless_job_exists(self):
         path = ledger.marker(self.state, MESSAGE)
         path.parent.mkdir(parents=True, exist_ok=True)
         # Empty 0-byte marker left by an interrupted claim is reclaimed cleanly.
         path.write_text("", encoding="utf-8")
-        self.assertEqual(ledger.claim_in_flight(self.state, MESSAGE, event=EVENT), (True, True))
+        self.assertEqual(ledger.claim_in_flight(self.state, MESSAGE, event=EVENT),
+                         ledger.ClaimOutcome(ledger.CLAIM_CLAIMED, True))
         saved = ledger.entry(self.state, MESSAGE)
         self.assertEqual((saved["in_flight"], saved["pid"], saved["message_id"]), (True, os.getpid(), MESSAGE))
         # Corrupt partial JSON without a committed job is also reclaimed cleanly.
         path.write_text('{"in_flight": true', encoding="utf-8")
-        self.assertEqual(ledger.claim_in_flight(self.state, MESSAGE, event=EVENT), (True, True))
-        # If a job record already exists alongside an empty marker, replay does not duplicate.
+        self.assertEqual(ledger.claim_in_flight(self.state, MESSAGE, event=EVENT),
+                         ledger.ClaimOutcome(ledger.CLAIM_CLAIMED, True))
+        # If a job record already exists alongside an empty marker, replay reports CLAIM_COMPLETED.
         path.write_text("", encoding="utf-8")
         write_job(self.state, MESSAGE, job_id=11, topic_id="t1", chat_id=CHAT, status="running")
-        self.assertEqual(ledger.claim_in_flight(self.state, MESSAGE, event=EVENT), (False, False))
+        self.assertEqual(ledger.claim_in_flight(self.state, MESSAGE, event=EVENT),
+                         ledger.ClaimOutcome(ledger.CLAIM_COMPLETED, False))
 
     def test_claim_storage_error_propagates_leaves_no_partial_file_and_keeps_spooled_event(self):
         import errno
@@ -239,7 +246,7 @@ class RoutingTest(Case):
                 ledger.claim_in_flight(self.state, "om_reclaim_err", event={**EVENT, "message_id": "om_reclaim_err"})
         # Once storage recovers, replay reclaims the empty marker cleanly.
         self.assertEqual(ledger.claim_in_flight(self.state, "om_reclaim_err", event={**EVENT, "message_id": "om_reclaim_err"}),
-                         (True, True))
+                         ledger.ClaimOutcome(ledger.CLAIM_CLAIMED, True))
 
     def test_card_routing_claims_atomically_releases_on_error_reclaims_empty_and_propagates_io_error(self):
         routed = []
@@ -297,7 +304,7 @@ class RoutingTest(Case):
         with mock.patch.object(Path, "unlink", fail_claim_tmp), self.assertLogs("covey.core.state", level="WARNING") as logs:
             self.assertTrue(claim_once(folder, "cleanup-ok", '{"ok":true}'))
             self.assertEqual(ledger.claim_in_flight(self.state, "om_cleanup_ok", event={**EVENT, "message_id": "om_cleanup_ok"}),
-                             (True, False))
+                             ledger.ClaimOutcome(ledger.CLAIM_CLAIMED, False))
         self.assertEqual((folder / "cleanup-ok").read_text(encoding="utf-8"), '{"ok":true}')
         self.assertEqual(ledger.entry(self.state, "om_cleanup_ok")["message_id"], "om_cleanup_ok")
         self.assertTrue(any("claim temp cleanup failed" in line for line in logs.output))
@@ -353,37 +360,43 @@ class RoutingTest(Case):
             t1.join(5)
             t2.join(5)
             t3.join(5)
-        self.assertEqual(first_result, [(True, False)])
-        self.assertEqual(second_result, [(False, False)])
+        self.assertEqual(first_result, [ledger.ClaimOutcome(ledger.CLAIM_CLAIMED, False)])
+        self.assertEqual(second_result, [ledger.ClaimOutcome(ledger.CLAIM_IN_FLIGHT, False)])
         self.assertEqual(reclaim_result, [False])
         self.assertEqual(ledger.entry(self.state, "om_fallback_race")["message_id"], "om_fallback_race")
 
     def test_reclaim_reuses_pid_across_container_restart_when_start_differs_and_falls_back_without_proc(self):
         msg = "om_pid_reuse"
-        self.assertEqual(ledger.claim_in_flight(self.state, msg, event={**EVENT, "message_id": msg}), (True, False))
+        self.assertEqual(ledger.claim_in_flight(self.state, msg, event={**EVENT, "message_id": msg}),
+                         ledger.ClaimOutcome(ledger.CLAIM_CLAIMED, False))
         saved = ledger.entry(self.state, msg)
         self.assertTrue(saved.get("start"))
         # Same host boot_id and same PID (even matching os.getpid()), but different process start ticks -> reclaimed.
         path = ledger.marker(self.state, msg)
         saved["start"] = "1" if saved["start"] != "1" else "2"
         path.write_text(json.dumps(saved, ensure_ascii=False), encoding="utf-8")
-        self.assertEqual(ledger.claim_in_flight(self.state, msg, event={**EVENT, "message_id": msg}), (True, True))
+        self.assertEqual(ledger.claim_in_flight(self.state, msg, event={**EVENT, "message_id": msg}),
+                         ledger.ClaimOutcome(ledger.CLAIM_CLAIMED, True))
         # Without /proc/self (non-Linux platforms), claim leaves start empty and falls back to pid check.
         msg2 = "om_no_proc_dir"
         with mock.patch("covey.core.inbound_ledger.os.path.isdir", return_value=False):
-            self.assertEqual(ledger.claim_in_flight(self.state, msg2, event={**EVENT, "message_id": msg2}), (True, False))
+            self.assertEqual(ledger.claim_in_flight(self.state, msg2, event={**EVENT, "message_id": msg2}),
+                             ledger.ClaimOutcome(ledger.CLAIM_CLAIMED, False))
             self.assertEqual(ledger.entry(self.state, msg2)["start"], "")
-            self.assertEqual(ledger.claim_in_flight(self.state, msg2, event={**EVENT, "message_id": msg2}), (False, False))
+            self.assertEqual(ledger.claim_in_flight(self.state, msg2, event={**EVENT, "message_id": msg2}),
+                             ledger.ClaimOutcome(ledger.CLAIM_IN_FLIGHT, False))
             path2 = ledger.marker(self.state, msg2)
             row2 = json.loads(path2.read_text(encoding="utf-8"))
             row2["pid"] = 99999999
             path2.write_text(json.dumps(row2, ensure_ascii=False), encoding="utf-8")
             with mock.patch.object(ledger, "is_pid_alive", return_value=False):
-                self.assertEqual(ledger.claim_in_flight(self.state, msg2, event={**EVENT, "message_id": msg2}), (True, True))
+                self.assertEqual(ledger.claim_in_flight(self.state, msg2, event={**EVENT, "message_id": msg2}),
+                                 ledger.ClaimOutcome(ledger.CLAIM_CLAIMED, True))
 
     def test_where_and_lost_before_respect_completed_and_live_in_flight(self):
         msg = "om_long_route"
-        self.assertEqual(ledger.claim_in_flight(self.state, msg, event={**EVENT, "message_id": msg}), (True, False))
+        self.assertEqual(ledger.claim_in_flight(self.state, msg, event={**EVENT, "message_id": msg}),
+                         ledger.ClaimOutcome(ledger.CLAIM_CLAIMED, False))
         late = time.time() + ledger.STALE_SECONDS + 30
         # Live holder still in_flight past STALE_SECONDS is pending, not lost.
         self.assertFalse(ledger.lost_before(self.state, msg, now=late))
@@ -407,7 +420,8 @@ class RoutingTest(Case):
 
     def test_finish_claim_and_release_log_warning_on_oserror(self):
         msg = "om_warn_log"
-        self.assertEqual(ledger.claim_in_flight(self.state, msg, event={**EVENT, "message_id": msg}), (True, False))
+        self.assertEqual(ledger.claim_in_flight(self.state, msg, event={**EVENT, "message_id": msg}),
+                         ledger.ClaimOutcome(ledger.CLAIM_CLAIMED, False))
         with mock.patch.object(ledger, "write_json", side_effect=OSError("disk full")), \
                 self.assertLogs("covey.core.inbound_ledger", level="WARNING") as logs:
             ledger.finish_claim(self.state, msg)
@@ -430,7 +444,8 @@ class RoutingTest(Case):
         ctx = SimpleNamespace(state_dir=self.state)
         msg = "om_live_held"
         # Live uncommitted claim by current process must raise retryable ClaimHeldError instead of dropping silently.
-        self.assertEqual(ledger.claim_in_flight(self.state, msg, event={**EVENT, "message_id": msg}), (True, False))
+        self.assertEqual(ledger.claim_in_flight(self.state, msg, event={**EVENT, "message_id": msg}),
+                         ledger.ClaimOutcome(ledger.CLAIM_CLAIMED, False))
         self.assertTrue(ledger.held_by_live_holder(self.state, msg))
         with self.assertRaises(ledger.ClaimHeldError):
             routing._handle_event({**EVENT, "message_id": msg}, ctx)
@@ -445,6 +460,29 @@ class RoutingTest(Case):
                 self.assertLogs("covey.core.inbound_ledger", level="WARNING") as logs:
             ledger.note(self.state, msg, "skipped", detail="test")
         self.assertTrue(any("note failed" in line for line in logs.output))
+
+    def test_three_state_claim_distinguishes_in_flight_completed_legacy_and_empty_fate(self):
+        # Legacy marker written without in_flight/completed flags is treated as CLAIM_COMPLETED.
+        legacy_msg = "om_legacy_done"
+        ledger.received(self.state, {**EVENT, "message_id": legacy_msg})
+        self.assertEqual(ledger.claim_in_flight(self.state, legacy_msg, event={**EVENT, "message_id": legacy_msg}),
+                         ledger.ClaimOutcome(ledger.CLAIM_COMPLETED, False))
+        # Empty-string fate on a live in_flight record must still be recognized as live in-flight, not completed.
+        empty_fate_msg = "om_empty_fate"
+        self.assertEqual(ledger.claim_in_flight(self.state, empty_fate_msg, event={**EVENT, "message_id": empty_fate_msg}),
+                         ledger.ClaimOutcome(ledger.CLAIM_CLAIMED, False))
+        path = ledger.marker(self.state, empty_fate_msg)
+        row = json.loads(path.read_text(encoding="utf-8"))
+        row["fate"] = ""
+        path.write_text(json.dumps(row, ensure_ascii=False), encoding="utf-8")
+        self.assertTrue(ledger.held_by_live_holder(self.state, empty_fate_msg))
+        self.assertEqual(ledger.claim_in_flight(self.state, empty_fate_msg, event={**EVENT, "message_id": empty_fate_msg}),
+                         ledger.ClaimOutcome(ledger.CLAIM_IN_FLIGHT, False))
+        # A non-empty fate transitions the marker to CLAIM_COMPLETED.
+        ledger.note(self.state, empty_fate_msg, "command")
+        self.assertFalse(ledger.held_by_live_holder(self.state, empty_fate_msg))
+        self.assertEqual(ledger.claim_in_flight(self.state, empty_fate_msg, event={**EVENT, "message_id": empty_fate_msg}),
+                         ledger.ClaimOutcome(ledger.CLAIM_COMPLETED, False))
 
 
 class CommandTest(Case):

@@ -446,7 +446,8 @@ class SendTest(Case):
 
 
     def test_a_card_that_cannot_be_made_is_unsent_and_never_submitting(self):
-        # T441 #3270 (11-08): a part of the card raised before the send, and the relay was lost with no record.
+        # A card build failure leaves the record unsent (never submitting), and a later retry can send it once
+        # card building succeeds, bounded by RETRIES attempts when failures persist.
         from covey.app.butler import relay_send
         path = relay_send.relay_path(self.state, job_key("main-t1", 9))
         for name in ("relay_card", "linked"):
@@ -457,12 +458,23 @@ class SendTest(Case):
             send.assert_not_called()
             saved = read_object(path)
             self.assertEqual(("unsent", "AttributeError", DONE), (saved["state"], saved["error"], saved["outcome"]))
+            self.assertEqual(saved["tries"], 1)
             self.assertRegex(log.call_args.args[0], r"^main relay state=unsent outcome=done job=\S+ kind=start "
                                                     r"error=AttributeError$")
-            # Kept as it is: nothing sends it later, the next call included.
-            self.assertEqual("unsent", relay(self.state, self.job(), DONE, send=send, text=REPLY))
-            send.assert_not_called()
             self.assertFalse(butler_relay.relayed(self.state, {"key": job_key("main-t1", 9)}))
+            # Once card building recovers, an unsent relay is redelivered cleanly.
+            self.assertEqual("sent", relay(self.state, self.job(), DONE, send=send, text=REPLY))
+            self.assertEqual(send.call_count, 1)
+            self.assertTrue(butler_relay.relayed(self.state, {"key": job_key("main-t1", 9)}))
+        # Repeated card-building failures stop retrying once tries exceeds RETRIES.
+        path.unlink(missing_ok=True)
+        send = self.send()
+        with mock.patch.object(relay_send, "relay_card", side_effect=AttributeError("x")):
+            for _ in range(relay_send.RETRIES + 2):
+                self.assertEqual("unsent", relay(self.state, self.job(), DONE, send=send, text=REPLY))
+        self.assertFalse(relay_send.again(read_object(path)))
+        self.assertEqual("unsent", relay(self.state, self.job(), DONE, send=send, text=REPLY))
+        send.assert_not_called()
 
 
     def test_a_stop_the_owner_pressed_is_recorded_not_sent(self):

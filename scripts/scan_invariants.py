@@ -416,8 +416,18 @@ def scan_state_dir(
     for tpath in turn_end_files:
         age = _file_age(tpath, clock)
         if age > stale_seconds:
-            add("queue_job_mismatch", "stale_turn_end_file",
-                {"slug": _short_id(tpath.stem, 24), "age_s": int(age)})
+            slug = tpath.stem
+            found = jobs_by_slug.get(slug)
+            rdir = state_dir / "runs" / slug
+            still_running = (
+                found is not None
+                and str(found[0].get("status") or "") in NOT_ENDED - {"waiting_user", "waiting_workspace"}
+                and (rdir / "runner.json").exists()
+                and not (rdir / "exit.json").exists()
+            )
+            if not still_running:
+                add("queue_job_mismatch", "stale_turn_end_file",
+                    {"slug": _short_id(slug, 24), "age_s": int(age)})
 
     # Category 4: open questions under ended job / frozen topic / ended project lead.
     topic_cache: dict[str, dict | None] = {}
@@ -477,7 +487,13 @@ def scan_state_dir(
             continue
 
         token_jobs = set(str(k) for k in (proj.get("token_jobs") or ()) if k)
-        retry_held = proj.get("retry_held") if isinstance(proj.get("retry_held"), dict) else {}
+        raw_held = proj.get("retry_held")
+        if isinstance(raw_held, dict):
+            retry_held = set(str(k) for k in raw_held.keys() if k)
+        elif isinstance(raw_held, list):
+            retry_held = {str(item.get("key") or "") for item in raw_held if isinstance(item, dict) and item.get("key")}
+        else:
+            retry_held = set()
         receipt_ids, receipt_jobs, thread_tags = _load_inbox_matches(state_dir / "projects" / pid, parse_errors)
 
         for tid in member_ids:

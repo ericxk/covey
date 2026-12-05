@@ -23,7 +23,8 @@ LINK = "https://example.feishu.cn/file/boxcnREPORT"
 class ArtifactsTest(WebCase):
     def answered(self, artifacts=(REPORT, PATCH, SECRET), **fields):
         """T7 with one answered turn whose checkpoint lists ``artifacts``; its job record."""
-        self.topic()
+        (self.state / "jobs" / f"k-{TOPIC[:4]}.json").unlink(missing_ok=True)
+        self.topic(status=fields.get("status", "done"))
         checkpoint = self.state / "checkpoint.json"
         write_json(checkpoint, {"phase": "做完", "artifacts": list(artifacts)})
         return write_job(self.state, f"k-{TOPIC[:4]}", checkpoint_path=str(checkpoint), workdir="/abs/work", **fields)

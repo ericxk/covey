@@ -102,7 +102,6 @@ def retry_queued(job) -> bool:
 
 def merge_job_record(current, fields):
     """Terminal execution state cannot be reverted by a late heartbeat."""
-    result = {**current, **fields}
     old, new = current.get('status'), fields.get('status', current.get('status'))
     failed_delivery = (
         old == 'failed'
@@ -125,9 +124,20 @@ def merge_job_record(current, fields):
     deferred_delivery_failed = (old in {'running', 'waiting_user'}
         and fields.get('status') == 'failed' and fields.get('question_delivery_ok') is False
         and current.get('checkpoint_question_deferred') is True and current.get('execution_status') == 'waiting_user')
-    if old in JOB_TRANSITIONS and new != old and new not in JOB_TRANSITIONS[old] and not (recovery or delivery_repaired or deferred_delivery_failed):
-        result['status'] = current['status']
-        result['status_message'] = current.get('status_message', '')
+    illegal = (
+        old in JOB_TRANSITIONS
+        and new != old
+        and new not in JOB_TRANSITIONS[old]
+        and not (recovery or delivery_repaired or deferred_delivery_failed)
+        and not fields.get('policy_guard_finalized')
+    )
+    if illegal:
+        result = dict(current)
+    else:
+        result = {**current, **fields}
+        if delivery_repaired and new != 'interrupted':
+            result.pop('interrupted_by', None)
+            result.pop('interrupted_at', None)
     if current.get('policy_guard_finalized') or fields.get('policy_guard_finalized'):
         result.update(status='cancelled', execution_status='cancelled', native_resume_allowed=False,
                       verified_reply_authorized=False, verified_reply_state='revoked', auto_retry_state='cancelled')

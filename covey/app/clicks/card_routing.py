@@ -83,17 +83,17 @@ class CardRouting:
             return
         # Feishu delivers at least once: the same message again, even after a restart, is not a new task.
         message_id = str(event.get('message_id') or event.get('id') or '')
-        claimed, reclaimed = inbound_ledger.claim_in_flight(
+        outcome = inbound_ledger.claim_in_flight(
             ctx.state_dir, message_id, event=event if admitted.owner else None,
         )
-        if reclaimed:
+        if outcome.reclaimed:
             self.runtime.log(f'reclaimed abandoned inbound message id={message_id[-10:]}')
         timing.mark('dedup')
-        if not claimed:
-            if message_id and inbound_ledger.held_by_live_holder(ctx.state_dir, message_id):
-                timing.outcome('held')
-                self.runtime.log(f'inbound message id={message_id} still held by live holder; deferring for retry')
-                raise inbound_ledger.ClaimHeldError(f'inbound message {message_id} is held by a live holder')
+        if outcome.state == inbound_ledger.CLAIM_IN_FLIGHT:
+            timing.outcome('held')
+            self.runtime.log(f'inbound message id={message_id} still held by live holder; deferring for retry')
+            raise inbound_ledger.ClaimHeldError(f'inbound message {message_id} is held by a live holder')
+        if outcome.state == inbound_ledger.CLAIM_COMPLETED:
             timing.outcome('duplicate')
             self.runtime.log(f'duplicate message id={message_id} skipped')
             if admitted.owner and inbound_ledger.lost_before(ctx.state_dir, message_id):

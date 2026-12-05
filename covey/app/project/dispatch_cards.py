@@ -157,12 +157,13 @@ def current_job(state_dir, record) -> dict | None:
 
 
 def question_words(state_dir, topic_id) -> str:
+    from covey.core import waiting
     from covey.core.store import directory_store
 
-    rows = [row for _, row in directory_store(Path(state_dir) / "questions").query(topic_id=topic_id, status="pending")
-            if not row.get("display_pending")]
-    rows.sort(key=lambda row: row.get("created_at") or 0, reverse=True)
-    return ask_words(rows[0]) if rows else ""
+    rows = [row for _, row in directory_store(Path(state_dir) / "questions").query(topic_id=topic_id, status="pending")]
+    shown = [row for row in rows if waiting.classify_question(row).asks_owner or not row.get("display_pending")]
+    shown.sort(key=lambda row: row.get("created_at") or 0, reverse=True)
+    return ask_words(shown[0]) if shown else ""
 
 
 ASK_WORDS = "要你定："  # Before a waiting job's question in the fold (docs/ui.md 5.2: 问题卡的“要你定：xxx”).
@@ -173,13 +174,31 @@ def status_of(state_dir, record, job, now) -> tuple[str, str]:
     core/look.py STATES (a job that failed, was interrupted or stopped by someone other than the owner 停住了, the
     owner's own stop 已停止, core/look.py record_tone); why it stopped as the 看板 says it (core/board_read.py ended_line)
     when its record has no status line."""
+    from covey.core import waiting
+    from covey.core.store import directory_store
+
     if job is None:
         return (RUNNING, "排队中，还没开始") if record.get("starts") else (WAITING, "等你在话题里点启动卡上的开始")
     status, message = str(job.get("status") or ""), words(job.get("status_message"))
+    topic_id = record.get("topic_id")
+    if not topic_id:
+        topic_id = job.get("topic_id")
+    topic_qs = ([row for _, row in directory_store(Path(state_dir) / "questions").query(topic_id=topic_id)]
+                if topic_id and status in ("waiting_user", "running") else ())
+    wait = waiting.waiting_on((job,), topic_qs) if topic_qs or status == "waiting_user" else None
     if status == "waiting_workspace":
         return WAITING, "等你在话题里点启动卡上的开始"
     if status == "waiting_user":
-        asked = question_words(state_dir, record.get("topic_id"))
+        if wait is not None and wait.only_set_aside:
+            return DONE, message or "暂不处理"
+        if wait is not None and wait.party == waiting.LEAD:
+            return RUNNING, "等待负责人分流"
+        if wait is not None and wait.kind in (waiting.KIND_UNCERTAIN, waiting.KIND_SUBMITTING):
+            return RUNNING, "回答提交中"
+        asked = ask_words(wait.question) if wait is not None and wait.question is not None else question_words(state_dir, topic_id)
+        return WAITING, ASK_WORDS + asked if asked else message or "有问题要你定"
+    if status == "running" and wait is not None and wait.actionable_owner and wait.question is not None:
+        asked = ask_words(wait.question)
         return WAITING, ASK_WORDS + asked if asked else message or "有问题要你定"
     if status == "done":
         return DONE, message or "做完了"

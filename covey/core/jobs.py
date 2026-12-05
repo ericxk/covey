@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import re
 import threading
+import time
 import dataclasses
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -15,8 +16,8 @@ from covey.core import look
 from covey.core.state import ensure_private_dir, utc_now_iso, write_private_text
 from covey.core.locks import resource_lock
 from covey.core.metrics import durations
-from covey.core.statuses import ENDED, NOT_ENDED, RUNNING, merge_job_record
-from covey.core.store import directory_store
+from covey.core.statuses import ENDED, NOT_ENDED, OPEN_QUESTIONS, RUNNING, merge_job_record
+from covey.core.store import directory_store, transition_question
 
 JOB_STOP_ACTION_KIND = "bridge_job_stop"
 # A stop's ``by`` (the click's value) when the owner recalled the message the task came from (app/steer/source_watch.py):
@@ -448,7 +449,13 @@ def upsert_job_record(state_dir: Path, key: str, **fields: Any) -> dict[str, Any
         current = existing or {}
         now = utc_now_iso()
         record = merge_job_record(current, {**fields, "key": key, "updated_at": now})
-        if 'timings' in fields:
+        rejected = (
+            'status' in fields
+            and current.get('status') in ENDED
+            and record.get('status') != fields['status']
+            and not fields.get('policy_guard_finalized')
+        )
+        if 'timings' in fields and not rejected:
             record['timings'] = {**fields['timings'], **current.get('timings', {})}
             record['latency_ms'] = durations(record['timings'])
         record.setdefault("created_at", now)
@@ -729,6 +736,54 @@ def interrupted_fields(record: dict[str, Any], status_message: str, cause: str =
             and not record.get("policy_stop") and not record.get("policy_guard_requested")):
         fields.update(final_text=None, delivery_ok=None)
     return fields
+
+
+def settle_ended_job_questions(state_dir, job_record, *, reason="job_ended", keep_recoverable_checkpoint=True) -> list:
+    """Close hanging pending or uncertain questions owned by a job that already reached an ended state.
+
+    Preserves recoverable deferred checkpoint questions on ``failed`` jobs while redelivery can still
+    re-open them; promotes ``uncertain`` answers whose continuation job already exists to ``answered``.
+    """
+    if not isinstance(job_record, dict) or job_record.get("status") not in ENDED:
+        return []
+    state = Path(state_dir)
+    topic_id = job_record.get("topic_id")
+    if not topic_id:
+        return []
+    status = job_record.get("status")
+    recoverable_failed = (
+        keep_recoverable_checkpoint
+        and status == "failed"
+        and not job_record.get("checkpoint_question_stopped")
+        and job_record.get("delivery_error") != "audit_rejected"
+        and not job_record.get("retried_by")
+    )
+    key, number = job_record.get("key"), job_record.get("job_id")
+    rows = directory_store(state / "questions").query(topic_id=topic_id, status=OPEN_QUESTIONS)
+    settled = []
+    for path, row in rows:
+        q_key = row.get("job_key")
+        mine = (q_key == key) if (key and q_key) else (number is not None and row.get("job_id") == number)
+        if not mine:
+            continue
+        qstatus = row.get("status", "pending")
+        if qstatus == "submitting":
+            continue
+        if recoverable_failed and qstatus == "pending" and row.get("body_delivery_required") and row.get("display_pending"):
+            continue
+        if qstatus == "uncertain" and row.get("token"):
+            queued = find_job_record(state, "answer-" + str(row["token"]))
+            if queued:
+                updated = transition_question(path, {"uncertain"}, status="answered", delivery_state="queued",
+                                              continuation_job_id=queued.get("job_id"))
+                if updated is not None:
+                    settled.append(updated)
+                continue
+        updated = transition_question(path, {"pending", "uncertain"}, status="cancelled", cancel_reason=reason,
+                                      cancelled_at=time.time())
+        if updated is not None:
+            settled.append(updated)
+    return settled
 
 
 def recover_stale_jobs(state_dir: Path, backend: str, keep=frozenset()) -> list[dict[str, Any]]:

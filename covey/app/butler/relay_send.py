@@ -70,9 +70,9 @@ def send_outcome(send) -> str:
 
 
 def again(saved) -> bool:
-    """Whether the relay record ``saved`` is one a relay of its job sends again: FAILED (surely not sent), at most RETRIES
-    times."""
-    return saved.get("state") == FAILED and int(saved.get("tries") or 0) <= RETRIES
+    """Whether the relay record ``saved`` may be sent again: FAILED or UNSENT (surely not sent to Feishu),
+    bounded by RETRIES attempts."""
+    return saved.get("state") in (FAILED, UNSENT) and int(saved.get("tries") or 0) <= RETRIES
 
 
 def remember_sent(state_dir, chat_id, topic_id, messages, *, skip_errors=False) -> None:
@@ -166,21 +166,26 @@ def dispatch_note(state_dir, target, outcome, state, message_id="", reason="") -
 
 def record_unsent(state_dir, path, key, job, outcome, error, log=None, target=None):
     """A relay that failed before its record said ``submitting`` (its card could not be made, or what it needs could
-    not be read): the record ``unsent`` with ``error``, when there is none yet, and one log line; nothing is sent, now
-    or later (an old release's ``send_once`` reading it returns its state too). The record's state."""
+    not be read): the record ``unsent`` with ``error`` and bounded attempt count so later retries can still send it
+    once card building recovers. The record's state."""
     return record_only(state_dir, path, key, job, outcome, UNSENT, log, target, error=str(error))
 
 
 def record_only(state_dir, path, key, job, outcome, state, log=None, target=None, **why):
-    """The record at ``path`` written ``state`` with ``why`` (UNSENT, SKIPPED), when there is none yet, under the lock,
-    and one log line ``main relay state=…``; nothing is sent. The record's state."""
+    """The record at ``path`` written ``state`` with ``why`` (UNSENT, SKIPPED), when there is none yet (or incrementing
+    ``tries`` on a retryable UNSENT), under the lock, and one log line ``main relay state=…``; nothing is sent."""
     with lock(state_dir):
         saved = read_object(path)
         if saved:
-            return saved.get("state") or "uncertain"
+            if not (state == UNSENT and again(saved)):
+                return saved.get("state") or "uncertain"
+            tries = int(saved.get("tries") or 0) + 1
+        else:
+            tries = 1 if state == UNSENT else 0
         record = {"state": state, "outcome": outcome, "job_key": key, "job_id": job_field(job, "job_id"),
                   "topic_id": job_field(job, "topic_id"), "chat_id": (target or {}).get("chat_id")
-                  or job_field(job, "chat_id"), "kind": (target or {}).get("kind") or "", **why, "at": time.time()}
+                  or job_field(job, "chat_id"), "kind": (target or {}).get("kind") or "", **why,
+                  **({"tries": tries} if tries else {}), "at": time.time()}
         write_json(path, record, ensure_ascii=False, indent=1)
     if state == SKIPPED and target:
         dispatch_note(state_dir, target, outcome, state, reason=why.get("why", ""))

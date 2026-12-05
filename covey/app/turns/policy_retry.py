@@ -62,6 +62,9 @@ def eligible(record, event):
     such a retry, not stopped by the owner, not retried otherwise, not already on that model or another provider's."""
     found = fallback_model(event)
     model = str(record.get("model") or "")
+    from covey.core.statuses import RETRY_AHEAD_STATES
+    if record.get("auto_retry_state") in RETRY_AHEAD_STATES:
+        return None
     if (found is None or record.get("backend") != FALLBACK_HARNESS or (record.get("kind") or "chat") != "chat"
             or not record.get("topic_id") or butler.is_butler_topic(record.get("topic_id"), record.get("chat_id"))
             or record.get("policy_retry") or record.get("policy_retry_state")

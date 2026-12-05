@@ -11,7 +11,7 @@ import time
 from types import SimpleNamespace
 from pathlib import Path
 
-from covey.core import by_line, placement, recovery, timing, turn_source
+from covey.core import by_line, placement, recovery, timing, turn_source, waiting
 from covey.core.butler import traits, worded
 from covey.core.checkpoint import read_checkpoint
 from covey.core.harness import BridgeContext
@@ -32,7 +32,7 @@ from covey.cards.review import recent_user_questions
 from covey.core.saved_results import has_saved_reply, load_authorized_reply
 from covey.core.locks import LOCK, topic_lock
 from covey.core.scheduler import is_answer_continuation
-from covey.core.statuses import OPEN_QUESTIONS
+from covey.core.statuses import OPEN_QUESTIONS, retry_pending
 from covey.core.store import directory_store
 from covey.app import butler_reactions
 from covey.app.turns import auto_retry, policy_retry, subagent_recovery
@@ -134,12 +134,12 @@ def left_stopped(state_dir, record) -> bool:
     app/butler/butler_relay.py settle_missing relays as 停住了."""
     if not record or record.get("status") != "interrupted" or record.get("retried_by"):
         return False
-    if auto_retry.pending(record) or record.get("auto_retry_state") == "submitting" or auto_retry.plan_restart(record):
+    if retry_pending(record) or auto_retry.plan_restart(record):
         return False
     if record.get("outbox_version") == 1 and record.get("outbox_state") not in ("paused", "delivered"):
         return False  # Its saved reply is still the outbox's to send (app/turns/outbox.py): a 停住了 now would hold its 做完了 back.
     rows = directory_store(Path(state_dir) / "questions").query(job_id=record.get("job_id"), topic_id=record.get("topic_id"))
-    return not any(row.get("status", "pending") in OPEN_QUESTIONS for _, row in rows)
+    return not any(waiting.classify_question(row).status in OPEN_QUESTIONS for _, row in rows)
 
 
 class TaskControls(Redelivery):
@@ -379,21 +379,23 @@ class TaskControls(Redelivery):
         return True
 
     def stop_auto_retry(self, ctx, chat_id, job_id, *, operator_id=""):
-        """停止自动重试 on a failed task card: cancel its pending automatic retry."""
+        """停止自动重试 on a failed task card: cancel any pending automatic or fallback-model retries."""
         record = next((r for r in self.harness.topic_records(ctx, chat_id) if r.get("job_id") == job_id), None)
-        if record is not None and auto_retry.cancel(self, ctx, record, "stopped"):
-            by = by_line.line(ctx.state_dir, chat_id, operator_id, time.time())
-            text = f"已停止任务 #{job_id} 的自动重试。需要时点任务卡上的“检查并继续”。"
-            return f"{text}\n{by}" if by else text
-        if (record or {}).get("auto_retry_state") in {"submitting", "queued"}:
-            return "自动重试已经开始；要停止它，在新的任务卡上点“停止”。"
+        stopped_auto = record is not None and auto_retry.cancel(self, ctx, record, "stopped")
+        stopped_policy = False
         if record is not None and policy_retry.pending(record):
             # 不用重试 after a safety refusal: the same button, the retry on another model (app/turns/policy_retry.py).
             app = SimpleNamespace(runtime=self.runtime, cards=self.cards, controls=self, harness=self.harness)
-            if policy_retry.cancel(app, ctx, record, "owner"):
-                by = by_line.line(ctx.state_dir, chat_id, operator_id, time.time())
+            stopped_policy = bool(policy_retry.cancel(app, ctx, record, "owner"))
+        if stopped_auto or stopped_policy:
+            by = by_line.line(ctx.state_dir, chat_id, operator_id, time.time())
+            if stopped_auto:
+                text = f"已停止任务 #{job_id} 的自动重试。需要时点任务卡上的“检查并继续”。"
+            else:
                 text = f"不换模型重试了，任务 #{job_id} 停在这里；需要时点“拆小再试”或“换个模型”。"
-                return f"{text}\n{by}" if by else text
+            return f"{text}\n{by}" if by else text
+        if (record or {}).get("auto_retry_state") in {"submitting", "queued"}:
+            return "自动重试已经开始；要停止它，在新的任务卡上点“停止”。"
         if (record or {}).get("policy_retry_state") in {"submitting", "queued"}:
             return "换模型重试已经开始；要停止它，在新的任务卡上点“停止”。"
         return f"任务 #{job_id} 没有待执行的自动重试。"
@@ -441,10 +443,8 @@ class TaskControls(Redelivery):
         rows = directory_store(ctx.state_dir / "questions").query(
             topic_id=previous.get("topic_id"), chat_id=previous.get("chat_id"), status=OPEN_QUESTIONS,
         )
-        return any(
-            row.get("job_key") == previous.get("key") and row.get("blocking", True) is not False
-            for _, row in rows
-        )
+        mine = [row for _, row in rows if waiting.question_for_job(row, previous)]
+        return waiting.waiting_on((), mine).blocks_queue
 
     def paint_answered(self, ctx, chat, job_id, previous):
         paint_answered(self.cards, self.runtime.log, ctx, chat, job_id, previous)

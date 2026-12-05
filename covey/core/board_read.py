@@ -50,7 +50,7 @@ import re
 from pathlib import Path
 
 from covey.core.jobs import jobs_dir, select_job_records, topic_job_records
-from covey.core import avatars, file_cache, look, projects, turn_words
+from covey.core import avatars, file_cache, look, projects, turn_words, waiting
 from covey.core import progress as turn_progress
 from covey.core.butler import is_butler_topic, traits
 from covey.core.collab import is_channel
@@ -172,20 +172,14 @@ def asks(record) -> bool:
     """Whether question ``record`` waits for the owner (等我): pending; shown (not ``display_pending``, so not one held
     for a project's lead, app/project/triage.py, nor one whose result must come first and has not); its card sent (the card
     every reader opens). The one test of a question every reader of 等我 takes (``waits``, and the web page's word)."""
-    return (record.get("status", "pending") == "pending" and not record.get("display_pending")
-            and (not record.get("body_delivery_required") or record.get("body_delivery_confirmed") is True)
-            and bool(record.get("question_message_id")) and bool(record.get("topic_id")))
+    return waiting.classify_question(record).asks_owner
 
 
 def set_aside(record, questions) -> bool:
     """Whether job ``record`` waits for an answer (waiting_user) only on questions the owner set aside (不处理, T604 #15,
     app/questions/questions.py set_aside): one of ``questions`` (its topic's records) is set aside and none of its own ``asks``.
     It is no 等我 then, and its turn reads as one that ended (the web page's word, tone and turns)."""
-    if record.get("status") != "waiting_user":
-        return False
-    key, number = record.get("key"), record.get("job_id")
-    mine = [q for q in questions if (q.get("job_key") == key if key and q.get("job_key") else q.get("job_id") == number)]
-    return any(q.get("status") == "set_aside" for q in mine) and not any(asks(q) for q in mine)
+    return waiting.job_set_aside(record, questions)
 
 
 def launch_form(state, topic_id, chat) -> dict:
@@ -307,12 +301,11 @@ def job_number(record):
 def topic_questions(state, chat, include_held=False) -> dict:
     """topic_id -> its pending question records that wait for the owner (``asks``), plus held triage questions
     when ``include_held`` is True, oldest first."""
-    from covey.core import triage
-
     found = {}
     rows = directory_store(Path(state) / "questions").query(chat_id=chat, status="pending")
     for _, row in sorted(rows, key=lambda item: item[1].get("created_at") or 0):
-        if asks(row) or (include_held and triage.held(row)):  # As 等我 counts a question (``waits``).
+        qstate = waiting.classify_question(row)
+        if qstate.asks_owner or (include_held and qstate.triage_held):  # As 等我 counts a question (``waits``).
             found.setdefault(row["topic_id"], []).append(row)
     return found
 

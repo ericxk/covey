@@ -223,11 +223,13 @@ class Redelivery:
         reply. What the click hears."""
         path = Path(saved_job.checkpoint_path) if saved_job.checkpoint_path else None
         asked = question_summary(read_checkpoint(path)) if path else ""
-        upsert_job_record(ctx.state_dir, record["key"], status="failed", question_delivery_ok=False,
-                          checkpoint_question_stopped=True, checkpoint_question_tries=tries,
-                          checkpoint_question_registration_pending=False,
-                          checkpoint_question_error="问题登记失败（" + type(exc).__name__ + "）",
-                          status_message=QUESTION_STOPPED_STATUS)
+        updated = upsert_job_record(ctx.state_dir, record["key"], status="failed", question_delivery_ok=False,
+                                    checkpoint_question_stopped=True, checkpoint_question_tries=tries,
+                                    checkpoint_question_registration_pending=False,
+                                    checkpoint_question_error="问题登记失败（" + type(exc).__name__ + "）",
+                                    status_message=QUESTION_STOPPED_STATUS)
+        from covey.core.jobs import settle_ended_job_questions
+        settle_ended_job_questions(ctx.state_dir, updated, reason="question_stopped", keep_recoverable_checkpoint=False)
         if path is not None:
             try:
                 release_user_wait(path)

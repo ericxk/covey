@@ -47,7 +47,7 @@ from covey.app.clicks.task_card import bind_record
 from covey.core.card_sequence import adopt
 from covey.app.nodes import devices as device_turns
 from covey.core.jobs import (DEVICE_LOST_STATUS, SIGTERM_STATUS, context_for_job, find_job_record,
-                                      interrupted_fields, job_file, job_key, upsert_job_record)
+                                      interrupted_fields, job_file, job_key, settle_ended_job_questions, upsert_job_record)
 from covey.core.deliveries import lost
 from covey.core.statuses import RUNNING
 from covey.core.run_dir import (DONE, EXIT, HANDOFF, INBOX, QUEUED, READ_PAUSES, ack, live_dirs,
@@ -275,10 +275,12 @@ def not_started(gateway, app, job, ctx, exc) -> None:
             record = upsert_job_record(ctx.state_dir, job.message_id, status="failed", execution_status="failed",
                                        runner_start_failed=True, runner_start_error=reason,
                                        status_message="task runner could not be started; the job did not run")
+            settle_ended_job_questions(ctx.state_dir, record, reason="runner_start_failed", keep_recoverable_checkpoint=False)
             app.controls.report_unfinished(context_for_job(ctx, job), record,
                                            f"任务 #{job.job_id} 未能启动（{reason}），没有执行。在原话题{retry_hint()} 检查后继续。",
                                            app.key("runner-start-failed", job.message_id),
                                            keep_question_forms=False, restart=False)
+            butler_relay.after_runner(gateway, job, ctx)
     finally:
         app.runtime.unregister_reply_job(job)
 
@@ -374,59 +376,82 @@ def tell_page(gateway, job, ctx) -> None:
 
 
 def finish_detached(gateway, app, job, ctx, directory: Path) -> None:
-    if requested(ctx.state_dir, job.message_id):
-        app.runtime.unregister_reply_job(job)
-        tell_page(gateway, job, ctx)
-        queue_lost(app, job, ctx)
-        collab_after(gateway, job, ctx)  # A 协作 turn the guard stopped: its record settles it.
-        butler_relay.after_runner(gateway, job, ctx)
-        app.controls.take_left_relay(ctx, job)  # A 做完了 its runner left waiting for others of its chat.
-        end_done(ctx.state_dir, job.message_id)
-        return  # The guard owns the stopped runner's final card and notice.
     try:
-        record = find_job_record(ctx.state_dir, job.message_id)
-        outcome = read_exit(directory)
-        app.runtime.log(f"task runner ended job=#{job.job_id} status={(record or {}).get('status')} exit={outcome.get('status', 'none')}")
-        if record and record.get("status") in RUNNING:
-            start_failed = unstarted(record, directory, ctx.state_dir)
-            # A runner a SIGTERM ended (a container shutting down) left its turn this way.
-            cause = "sigterm" if not start_failed and record.get("status_message") == SIGTERM_STATUS else ""
-            if not start_failed and record.get("status_message") == DEVICE_LOST_STATUS:
-                cause = "device_lost"  # Its device stayed away past the patience: not continued by itself (the device may be gone).
-            updated = upsert_job_record(ctx.state_dir, job.message_id, runner_start_failed=start_failed,
-                                        **interrupted_fields(record, "task runner exited before this job started"
-                                                             if start_failed else
-                                                             "task runner exited before this job reached a terminal state",
-                                                             cause))
-            app.controls.report_unfinished(context_for_job(ctx, job), updated,
-                                           device_notice(updated, job.job_id, directory),
-                                           app.key("runner-lost", job.message_id),
-                                           keep_question_forms=False, restart=cause in ("sigterm", "restart"))
-            # Nothing goes on by itself (no automatic retry, no live question): a turn the butler handed on says
-            # 停住了 at the top level, which its runner never sent (app/butler/butler_relay.py settle_missing).
-            app.controls.relay_unfinished(context_for_job(ctx, job), job.message_id)
-        # A turn on a device the runner left without seeing its Agent end (the runner was killed, the link was lost, a stop
-        # could not be told): the device may still run it. Registered, never reaped here (core/device_reap.py).
-        if record:
-            device_turns.register_left(app.runtime.log, ctx.state_dir, record, directory)
+        if requested(ctx.state_dir, job.message_id):
+            app.runtime.unregister_reply_job(job)
+            for label, step in (
+                ("tell_page", lambda: tell_page(gateway, job, ctx)),
+                ("queue_lost", lambda: queue_lost(app, job, ctx)),
+                ("collab_after", lambda: collab_after(gateway, job, ctx)),
+                ("butler_relay", lambda: butler_relay.after_runner(gateway, job, ctx)),
+                ("take_left_relay", lambda: app.controls.take_left_relay(ctx, job)),
+            ):
+                try:
+                    step()
+                except Exception as exc:  # noqa: BLE001 - finish every post-exit hook and clear turn-ends
+                    app.runtime.log(f"policy-stopped post-exit {label} failed job=#{job.job_id}: {type(exc).__name__}")
+            return  # The guard owns the stopped runner's final card and notice.
+        try:
+            record = find_job_record(ctx.state_dir, job.message_id)
+            outcome = read_exit(directory)
+            app.runtime.log(f"task runner ended job=#{job.job_id} status={(record or {}).get('status')} exit={outcome.get('status', 'none')}")
+            if record and record.get("status") in RUNNING:
+                start_failed = unstarted(record, directory, ctx.state_dir)
+                # A runner a SIGTERM ended (a container shutting down) left its turn this way.
+                cause = "sigterm" if not start_failed and record.get("status_message") == SIGTERM_STATUS else ""
+                if not start_failed and record.get("status_message") == DEVICE_LOST_STATUS:
+                    cause = "device_lost"  # Its device stayed away past the patience: not continued by itself (the device may be gone).
+                updated = upsert_job_record(ctx.state_dir, job.message_id, runner_start_failed=start_failed,
+                                            **interrupted_fields(record, "task runner exited before this job started"
+                                                                 if start_failed else
+                                                                 "task runner exited before this job reached a terminal state",
+                                                                 cause))
+                settle_ended_job_questions(ctx.state_dir, updated, reason="interrupted", keep_recoverable_checkpoint=False)
+                app.controls.report_unfinished(context_for_job(ctx, job), updated,
+                                               device_notice(updated, job.job_id, directory),
+                                               app.key("runner-lost", job.message_id),
+                                               keep_question_forms=False, restart=cause in ("sigterm", "restart"))
+                # Nothing goes on by itself (no automatic retry, no live question): a turn the butler handed on says
+                # 停住了 at the top level, which its runner never sent (app/butler/butler_relay.py settle_missing).
+                app.controls.relay_unfinished(context_for_job(ctx, job), job.message_id)
+            # A turn on a device the runner left without seeing its Agent end (the runner was killed, the link was lost, a stop
+            # could not be told): the device may still run it. Registered, never reaped here (core/device_reap.py).
+            if record:
+                device_turns.register_left(app.runtime.log, ctx.state_dir, record, directory)
+        finally:
+            _sync_turn_records(ctx.state_dir, job, app.runtime.log)
+            app.runtime.unregister_reply_job(job)
+        for label, step in (
+            ("tell_page", lambda: tell_page(gateway, job, ctx)),
+            ("close_forms", lambda: close_forms_sent_after_handoff(app, job, ctx, directory)),
+        ):
+            try:
+                step()
+            except Exception as exc:  # noqa: BLE001 - isolate post-exit hook so after_job and end_done still run
+                app.runtime.log(f"runner post-exit {label} failed job=#{job.job_id}: {type(exc).__name__}")
+        for payload in take(Path(directory) / INBOX):
+            # Requests that arrived as the runner exited: the card and record are the bridge's again.
+            try:
+                kind = payload.get("kind")
+                if kind == "card_event":
+                    gateway.handle_card_action_event(payload["event"], gateway.harnesses[gateway.topics.default].context or ctx)
+                elif kind == "steer":
+                    ack(directory, payload["id"], False, "任务已结束，补充没有发出", refused=True)
+                elif kind == "answer":
+                    ack(directory, payload["id"], False, local=True)
+            except Exception as exc:  # noqa: BLE001 - one inbox item must not skip after_job or end_done
+                app.runtime.log(f"runner exit inbox item failed job=#{job.job_id}: {type(exc).__name__}")
+        queue_lost(app, job, ctx)
+        for label, step in (
+            ("after_job", lambda: after_job(gateway, app, job, ctx)),
+            ("take_left_relay", lambda: app.controls.take_left_relay(ctx, job)),
+        ):
+            try:
+                step()
+            except Exception as exc:  # noqa: BLE001 - always reach end_done cleanup
+                app.runtime.log(f"runner post-exit {label} failed job=#{job.job_id}: {type(exc).__name__}")
     finally:
-        _sync_turn_records(ctx.state_dir, job, app.runtime.log)
-        app.runtime.unregister_reply_job(job)
-    tell_page(gateway, job, ctx)
-    close_forms_sent_after_handoff(app, job, ctx, directory)
-    for payload in take(Path(directory) / INBOX):
-        # Requests that arrived as the runner exited: the card and record are the bridge's again.
-        kind = payload.get("kind")
-        if kind == "card_event":
-            gateway.handle_card_action_event(payload["event"], gateway.harnesses[gateway.topics.default].context or ctx)
-        elif kind == "steer":
-            ack(directory, payload["id"], False, "任务已结束，补充没有发出", refused=True)
-        elif kind == "answer":
-            ack(directory, payload["id"], False, local=True)
-    queue_lost(app, job, ctx)
-    after_job(gateway, app, job, ctx)
-    app.controls.take_left_relay(ctx, job)  # A 做完了 its runner left waiting for others of its chat: sent now.
-    end_done(ctx.state_dir, job.message_id)
+        end_done(ctx.state_dir, job.message_id)
     _compact_when_idle(gateway, app, job, ctx)
 
 

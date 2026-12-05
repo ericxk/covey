@@ -505,16 +505,19 @@ class StorageMaintenanceTest(unittest.TestCase):
                    {"key": "running", "status": "running", "updated_at": old},
                    {"key": "done", "status": "continued", "updated_at": old},
                    {"key": "fresh", "status": "waiting_workspace", "updated_at": recent}]
-        records.append({"key": "unsure", "status": "waiting_user", "updated_at": old})
+        records.append({"key": "unsure-fresh", "status": "waiting_user", "updated_at": old})
+        records.append({"key": "unsure-old", "status": "waiting_user", "updated_at": old})
         for token, key, status, created in (("q1", "asked", "pending", 1), ("q2", "recent-q", "pending", now - 60),
                                             ("q3", "running", "pending", 1), ("q4", "done", "uncertain", 1),
-                                            ("q5", "done", "answered", 1), ("q6", "unsure", "uncertain", 1)):
+                                            ("q5", "done", "answered", 1), ("q6", "unsure-fresh", "uncertain", now - 60),
+                                            ("q7", "unsure-old", "uncertain", 1)):
             self.write(f"questions/{token}.json", json.dumps({"token": token, "job_key": key, "status": status,
                                                               "created_at": created}))
         stale = stale_records(self.state, records, {"live"}, now)
-        # An answer whose delivery is unconfirmed is never closed as 未处理, nor the job it answers.
-        self.assertEqual((stale["jobs"], stale["questions"]), (["launch", "asked"], ["q1"]))
-        self.assertEqual(list(stale["since"]["questions"]), ["q1"])
+        # Fresh uncertain answers protect their waiting job; abandoned uncertain questions past STALE_DAYS are surfaced too.
+        self.assertEqual((stale["jobs"], sorted(stale["questions"])),
+                         (["launch", "asked", "unsure-old"], ["q1", "q4", "q7"]))
+        self.assertEqual(sorted(stale["since"]["questions"]), ["q1", "q4", "q7"])
         self.assertLess(stale["since"]["jobs"]["asked"], now - 7 * DAY)
 
     def test_a_waiting_message_whose_launch_card_never_arrived_is_stale_after_a_day(self):
