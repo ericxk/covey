@@ -182,10 +182,55 @@ test('页面接线：先问一句再更新，按钮走操作追踪；设置页�
   assert.doesNotMatch(panel, /日志 \{d\.(running|last)/u);
   assert.doesNotMatch(panel, /「全部更新」拉 Covey/u);
   assert.match(panel, /receiptShown\(run\.phase\)/u);
+  assert.match(panel, /upgrade-releases/u);
+  assert.match(panel, /upgrade-channel/u);
   const settings = read('Settings.tsx');
   assert.match(settings, /canDo\(snap\?\.data\.ops, 'upgrade'\)/u);
   assert.match(settings, /useUpgrade\(upgradable\)/u);
   const shell = shellSrc();
   assert.match(shell, /canDo\(ops, 'upgrade'\)/u);
   assert.match(shell, /useUpgrade\(on\)/u);
+});
+
+test('数据约定 v71：语义化版本号、更新通道与结构化发布说明清洗和展示，旧数据平滑兼容', () => {
+  const d = view({
+    live_version: 'v0.2.0',
+    latest_version: 'v0.3.0',
+    channel: 'stable',
+    releases: [
+      {
+        version: 'v0.3.0',
+        date: '2026-12-05',
+        title: '版本化发布与更新说明',
+        highlights: ['网页直接展示版本号与更新亮点', '支持按版本号升级与回滚'],
+        breaking: ['旧版配置项请按提示清理'],
+      },
+      { version: '', date: 'bad', highlights: [] }, // 缺版本号的条目丢弃
+    ],
+    last: { state: 'done', message: '升级好了', at: NOW - 60, version: 'v0.2.0' },
+  });
+  assert.equal(d.live_version, 'v0.2.0');
+  assert.equal(d.latest_version, 'v0.3.0');
+  assert.equal(d.channel, 'stable');
+  assert.equal(d.releases.length, 1);
+  assert.equal(d.releases[0].version, 'v0.3.0');
+  assert.deepEqual(d.releases[0].breaking, ['旧版配置项请按提示清理']);
+  assert.equal(d.last.version, 'v0.2.0');
+  assert.equal(U.channelLabel('stable'), '正式版');
+  assert.equal(U.channelLabel('master'), '开发版');
+  assert.equal(U.channelLabel('main'), '开发版');
+  assert.equal(U.upgradeHeadline(d), '有新版本 v0.3.0');
+  assert.equal(U.versionLine(d), '现在 v0.2.0 → 最新 v0.3.0');
+  assert.equal(U.releaseHashLine(d), '构建 606a55f9-dcd796d7 → 606a55f9-86030173');
+  const multi = view({
+    live_version: 'v0.2.0',
+    latest_version: 'v0.4.0',
+    releases: [
+      { version: 'v0.4.0', date: '2026-12-10', title: '四版', highlights: ['新功能 A'] },
+      { version: 'v0.3.0', date: '2026-12-05', title: '三版', highlights: ['新功能 B'] },
+    ],
+  });
+  assert.equal(U.upgradeHeadline(multi), '有 2 个新版本（最新 v0.4.0）');
+  // 没有版本号的旧数据不画构建辅助行
+  assert.equal(U.releaseHashLine(view()), '');
 });

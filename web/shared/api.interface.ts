@@ -4,7 +4,7 @@
 /** 这份网页（服务端和页面同一个构建）实现到的数据约定版本，同 docs/web.md「数据约定的版本」表的最新一行。
  * 服务端在 /openapi/sync/upsert、/openapi/sync/inbox 的响应里带上 contract（T1165，版本握手的第一步）：Covey 读到就记下对面是哪一版，
  * 退役旧约定的兼容分支前先看在用的网页都到了哪一版；旧服务端没有这个键，Covey 当它是不知道版本的旧网页。数据约定升版本时这里一起改 */
-export const CONTRACT_VERSION = 70;
+export const CONTRACT_VERSION = 71;
 
 /** memory_fix（v31）已下线：Covey 早就不认（T908），网页也不再发（T1161），服务端按不认识的 kind 拒收；upgrade（v39）：检查更新、全部更新，见 UpgradePayload；quota_refresh（v42）：账号与额度的「刷新」，不带 topic_key、project_key，payload 空；topic_pin（v59）：网页侧栏的「置顶」，见 TopicPinPayload；topic_rename（v60）：给话题改名，见 TopicRenamePayload；topic_move（v66）：跨专项调整话题归属或移出专项，见 TopicMovePayload；project_rename（v66）：给专项改名，见 ProjectRenamePayload；project_avatar（v66）：更换专项负责人头像，见 ProjectAvatarPayload；topic_fetch（v68）：把超过 30 天、网页上已经没有的话题取回网页，要 topic_key、payload 空；steps_fetch（v70）：按需拉取某一轮的完整执行步骤与进展说明（通过回执 data 一次性返回，不膨胀常规同步库）；v43：记忆中心与仓库（`memory:*` 键、MemoryEditPayloadV43、repos_* 设置操作、启动与换配置的 repos），全是可选字段，旧 Covey 不推新键时与 v42 行为相同 */
 export const OUTBOX_KINDS = ['say', 'answer', 'stop', 'reopen', 'seen', 'forget', 'tidy', 'tidy_decide', 'settings', 'dismiss', 'launch', 'switch', 'recover', 'project_finish', 'project_stop', 'memory_undo', 'revisit_cancel', 'memory_edit', 'upgrade', 'quota_refresh', 'schedule_save', 'schedule_remove', 'topic_pin', 'topic_rename', 'topic_move', 'project_rename', 'project_avatar', 'topic_fetch', 'steps_fetch'] as const;
@@ -1977,12 +1977,21 @@ export interface UpgradeRunning {
   started_at: number;
   log: string;
 }
+/** 正式版本条目（v71）：版本标签、发布日期、摘要标题、中文亮点与升级注意 */
+export interface UpgradeRelease {
+  version: string;
+  date: string;
+  title: string;
+  highlights: string[];
+  breaking?: string[];
+}
 /** 上一次从网页点的升级：done 全好；partial Bridge 升好了、网页没更新上；failed 没升成。tail 是升级输出最后几行 */
 export interface UpgradeLast {
   state: 'done' | 'partial' | 'failed' | string;
   message: string;
   at: number;
   release?: string;
+  version?: string;
   log?: string;
   tail?: string[];
 }
@@ -1991,6 +2000,14 @@ export interface UpgradeData {
   live: string;
   /** 升级会部署的 release；没查过、查不到是空串 */
   latest: string;
+  /** v71：现网语义化版本号（如 v0.2.0 或 v0.2.0+dev.7512d750）；旧 Covey 或无标签时省略/空串 */
+  live_version?: string;
+  /** v71：目标语义化版本号（如 v0.3.0） */
+  latest_version?: string;
+  /** v71：当前更新通道（stable 正式版 / master 或 main 开发版） */
+  channel?: string;
+  /** v71：本次升级跨越的正式版本发布说明（最新在前，至多 8 条） */
+  releases?: UpgradeRelease[];
   /** 升级会换东西（Bridge 或网页） */
   available: boolean;
   /** Bridge 会换 */

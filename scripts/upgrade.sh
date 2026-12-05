@@ -37,7 +37,7 @@ from pathlib import Path
 
 ROOT = Path(sys.argv[1])
 sys.path.insert(0, str(ROOT))
-from covey.core import upgrader  # noqa: E402
+from covey.core import upgrader, versions  # noqa: E402
 from covey.core.paths import data_home, main_checkout, service_root  # noqa: E402
 from covey.service import lark_cli_upgrade, personal_extensions, web_upgrade  # noqa: E402
 from covey.service.manager import persistable  # noqa: E402
@@ -68,7 +68,8 @@ PRE_WORDS = {
 
 CHANGES = 20  # The newest commits --status lists.
 NOISE = ("Test map rebuilt",)  # Commits that change no behaviour, left out of what --status says is new.
-outlook = {"live": "", "latest": "", "bridge": False, "web": None, "count": 0, "changes": [], "blocked": ""}  # --status
+outlook = {"live": "", "latest": "", "bridge": False, "web": None, "count": 0, "changes": [], "blocked": "",
+           "live_version": "", "latest_version": "", "channel": "", "releases": []}  # --status
 
 
 def say(text=""):
@@ -77,10 +78,19 @@ def say(text=""):
 
 def report():
     """--status's end: what it found in words, and with --json the line app/panels/self_upgrade.py reads."""
-    say(f"现网 {outlook['live'] or '?'}；升级会部署 {outlook['latest'] or '?'}" + ("" if outlook["bridge"] else "（Bridge 已经是这一版）"))
+    live_show = f"{outlook['live_version']}（{outlook['live']}）" if outlook["live_version"] else (outlook["live"] or "?")
+    latest_show = (f"{outlook['latest_version']}（{outlook['latest']}）"
+                   if outlook["latest_version"] else (outlook["latest"] or "?"))
+    ch = f" · 通道 {versions.channel_label(outlook['channel'])}" if outlook["channel"] else ""
+    say(f"现网 {live_show}{ch}；升级会部署 {latest_show}" + ("" if outlook["bridge"] else "（Bridge 已经是这一版）"))
     web = outlook["web"]
     if web:
         say("网页：" + ("不是 build.sh 建的，升级不动它" if web["manual"] else "已经是这一版" if web["current"] else "升级时会跟着更新"))
+    for rel in outlook["releases"][:3]:
+        head = f"    版本 {rel['version']}" + (f"（{rel['date']}）" if rel.get("date") else "")
+        say(head + (f"：{rel['title']}" if rel.get("title") else ""))
+        for item in (rel.get("highlights") or [])[:4]:
+            say(f"      - {item}")
     say(f"{outlook['count']} 个新提交" + ("：" if outlook["changes"] else ""))
     for row in outlook["changes"][:10]:
         say(f"    {row['sha']} {row['subject'][:100]}")
@@ -105,6 +115,8 @@ ap = argparse.ArgumentParser(prog="upgrade.sh", description="把 ./install 装�
 ap.add_argument("--dry-run", action="store_true", help="只取新提交、跑部署前的检查，不部署、不动检出")
 ap.add_argument("--state-dir", help="要升级的机器人的状态目录（服务根下只有一个机器人时不用给）")
 ap.add_argument("--ref", help="升级到哪个提交（默认当前分支的上游，没有上游时 origin/main）")
+ap.add_argument("--version", help="升级到指定正式版本号（如 v0.3.0，自动定位同名 tag）")
+ap.add_argument("--versions", action="store_true", help="列出近期正式版本并退出")
 ap.add_argument("--no-fetch", action="store_true", help="不 git fetch，只用本地已有的提交")
 ap.add_argument("--no-web", action="store_true", help="不动网页（默认：build.sh 自托管的网页跟着换成新 release 的）")
 ap.add_argument("--status", action="store_true", help="只查升级会换什么（git fetch，不部署、不动检出）")
@@ -143,14 +155,37 @@ if dirty:  # Each line is "XY path": the leading space of X matters, so the outp
     if not args.status:  # --status goes on: what an upgrade would deploy is still worth saying.
         stop(1, why, "先提交或 git stash，再运行 scripts/upgrade.sh（升级部署的是提交，不含没提交的改动）")
     outlook["blocked"] = why + "：先提交或 git stash"
+if args.versions:
+    if not args.no_fetch:
+        git("fetch", "--quiet", "--tags", "origin")
+    tags = versions.release_tags(repo)
+    if not tags:
+        say("当前仓库还没有正式版本标签（vX.Y.Z）。")
+        sys.exit(0)
+    head_sha = git("rev-parse", "HEAD").stdout.strip()
+    say("近期正式版本：")
+    for tag, sha in tags[:15]:
+        note = versions.tag_note(repo, tag, notes_dir="", changelog="CHANGELOG.md")
+        mark = "  ← 当前检出" if sha == head_sha else ""
+        date = f" ({note['date']})" if note.get("date") else ""
+        title = f"  {note['title']}" if note.get("title") else ""
+        say(f"  {tag:10s} {sha[:8]}{date}{title}{mark}")
+    sys.exit(0)
 ref = args.ref
+if args.version:
+    normalized = versions.normalize_tag(args.version)
+    if not normalized:
+        stop(2, f"版本号格式不对：{args.version}", "请写成 v0.3.0 这类语义化版本号")
+    ref = f"refs/tags/{normalized}"
+branch_now = git("rev-parse", "--abbrev-ref", "HEAD").stdout.strip()
+outlook["channel"] = "" if branch_now in ("", "HEAD") else branch_now
 if not ref:
     upstream = git("rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}")
     ref = upstream.stdout.strip() if upstream.returncode == 0 and upstream.stdout.strip() else "origin/main"
 if not args.no_fetch:
     remotes = git("remote").stdout.split()
     remote = ref.split("/", 1)[0] if "/" in ref and ref.split("/", 1)[0] in remotes else None
-    fetched = git("fetch", "--quiet", *([remote] if remote else []))
+    fetched = git("fetch", "--quiet", "--tags", *([remote] if remote else []))
     if fetched.returncode:
         stop(1, "git fetch 没成功：" + " ".join((fetched.stderr or fetched.stdout).split())[-300:],
              "检查网络或代理后再试；只用本地已有的提交时加 --no-fetch")
@@ -239,6 +274,10 @@ personal_changed = personal_now != personal_live
 outlook["bridge"] = live_commit != target or personal_changed
 rows = commits(live_commit, target)
 outlook["count"], outlook["changes"] = len(rows), rows[:CHANGES]
+live_manifest = versions.read_manifest(data / "releases" / live_id) if live_id else {}
+outlook["live_version"] = live_manifest.get("version") or versions.describe_commit(repo, live_commit)
+outlook["latest_version"] = versions.describe_commit(repo, target)
+outlook["releases"] = versions.releases_between(repo, live_commit, target, notes_dir="", changelog="CHANGELOG.md")
 if with_extensions:
     stop(1, f"这个机器人的现网 release（{live_id}）带着扩展",
          "按扩展自己的升级说明做（它底下也用 scripts/deploy_bridge.sh，要加 --ext-repo）")

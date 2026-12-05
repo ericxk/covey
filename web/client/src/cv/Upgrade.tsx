@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { ChevronDown, ChevronRight } from 'lucide-react';
-import type { SettingsRow, UpgradeChange, UpgradeData, UpgradePayload } from '@shared/api.interface';
+import type { SettingsRow, UpgradeChange, UpgradeData, UpgradePayload, UpgradeRelease } from '@shared/api.interface';
 import { newOpId, useUpgrade } from '@client/src/hooks/use-workbench';
 import { clock, shortTime } from './format';
 import { useOutboxOp, type OutboxOp } from './sendOp';
@@ -10,12 +10,14 @@ import { useTick } from './ui';
 import {
   blockedLine,
   canCheck,
+  channelLabel,
   checkedLine,
   confirmWords,
   lastLine,
   moreChanges,
   noPaths,
   receiptShown,
+  releaseHashLine,
   runState,
   summarizeChanges,
   upgradeHeadline,
@@ -24,9 +26,30 @@ import {
 } from './upgrade';
 import './upgrade.css';
 
-/* 设置页「更新」页签（数据约定 v39）：现网和最新的版本、更新内容、网页会不会跟着更新；「全部更新」把机器人和网页一起换成新版，
- * 「检查更新」叫 Covey 马上查一次。两颗按钮都发 upgrade 操作，按钮锁到回执（useOutboxOp），之后的进度看条目的 running、last。
- * 一件事只说一遍（T996）：不能更新的原因只在红字里，按钮不能点的原因只在悬停提示里，办成了的回执不再写。 */
+/* 设置页「更新」页签（数据约定 v39 / v71）：现网和最新的版本号、更新通道、结构化发布说明、网页会不会跟着更新；
+ * 「全部更新」把机器人和网页一起换成新版，「检查更新」叫 Covey 马上查一次。两颗按钮都发 upgrade 操作，按钮锁到回执（useOutboxOp），
+ * 之后的进度看条目的 running、last。一件事只说一遍：不能更新的原因只在红字里，按钮不能点的原因只在悬停提示里，办成了的回执不再写。 */
+
+const ReleaseBlock: React.FC<{ rel: UpgradeRelease }> = ({ rel }) => (
+  <div className="up-rel" data-testid="upgrade-release">
+    <div className="up-rel-h">
+      <span className="pill tone-result">{rel.version}</span>
+      {rel.date ? <span className="st-faint">{rel.date}</span> : null}
+      {rel.title ? <span className="up-rel-t">{rel.title}</span> : null}
+    </div>
+    {rel.highlights.length ? (
+      <ul className="up-rel-ul">
+        {rel.highlights.map((item: string, idx: number) => <li key={idx}>{item}</li>)}
+      </ul>
+    ) : null}
+    {rel.breaking?.length ? (
+      <div className="up-rel-brk">
+        <span className="up-rel-bl">升级注意：</span>
+        <span>{rel.breaking.join('；')}</span>
+      </div>
+    ) : null}
+  </div>
+);
 
 const ChangeRow: React.FC<{ c: UpgradeChange }> = ({ c }) => (
   <li className="up-ch">
@@ -106,6 +129,9 @@ export const UpgradePanel: React.FC<{ autoUpgrade?: SettingsRow; ops?: Ops }> = 
   const checked: string = checkedLine(d, now);
   const more: number = moreChanges(d);
   const summary: string = summarizeChanges(d);
+  const chText: string = channelLabel(d.channel);
+  const hashLine: string = releaseHashLine(d);
+  const releases: UpgradeRelease[] = d.releases ?? [];
   const said: string = receiptShown(run.phase) ? run.line : receiptShown(check.phase) ? check.line : '';
   const saidBad: boolean = run.phase === 'failed' || run.phase === 'unsent' || check.phase === 'failed' || check.phase === 'unsent';
   const webKindText: string = d.web ? (d.web.kind === 'miaoda' ? '妙搭网页' : d.web.kind === 'selfhost' ? '自托管网页' : '网页工作台') : '未启用网页同步';
@@ -116,6 +142,7 @@ export const UpgradePanel: React.FC<{ autoUpgrade?: SettingsRow; ops?: Ops }> = 
         <div className="st-r up-head">
           <div className="up-hl">
             <span className={`up-big${d.available || d.running ? ' on' : ''}`}>{upgradeHeadline(d)}</span>
+            {chText ? <span className="pill tone-idle" data-testid="upgrade-channel">{chText}通道</span> : null}
             {/* release 号里的连字符换成不断行的（U+2011），只在空格处换行 */}
             <span className="st-faint">{versionLine(d).replace(/-/g, '\u2011')}</span>
             {checked ? <span className="st-faint">{checked}</span> : null}
@@ -153,7 +180,10 @@ export const UpgradePanel: React.FC<{ autoUpgrade?: SettingsRow; ops?: Ops }> = 
             </span>
           </div>
           <div className="up-comp-v">{versionLine(d).replace(/-/g, '\u2011')}</div>
-          <div className="up-comp-s">{d.available && d.bridge ? '更新时将重启数秒，运行中的任务不会中断' : '当前运行版本正常'}</div>
+          <div className="up-comp-s">
+            {d.available && d.bridge ? '更新时将重启数秒，运行中的任务不会中断' : '当前运行版本正常'}
+            {hashLine ? ` · ${hashLine}` : ''}
+          </div>
         </div>
         <div className="up-comp">
           <div className="up-comp-h">
@@ -166,6 +196,12 @@ export const UpgradePanel: React.FC<{ autoUpgrade?: SettingsRow; ops?: Ops }> = 
           <div className="up-comp-s">{webStatusText}</div>
         </div>
       </div>
+
+      {releases.length ? (
+        <div className="up-rels" data-testid="upgrade-releases">
+          {releases.map((rel: UpgradeRelease) => <ReleaseBlock key={rel.version} rel={rel} />)}
+        </div>
+      ) : null}
 
       {d.changes.length ? (
         <>

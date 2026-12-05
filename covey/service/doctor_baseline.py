@@ -216,6 +216,9 @@ def upgrade_row(state_dir, release, environment=None) -> dict | None:
                         "checked_at": number(status.get("checked_at")),
                         # Checked before the release it runs now was deployed (a deploy that is no upgrade checks nothing).
                         "stale": bool(release and live and not same_release(release, live))}
+        for extra_key in ("live_version", "latest_version", "channel"):
+            if str(status.get(extra_key) or "").strip():
+                row["check"][extra_key] = str(status[extra_key]).strip()
     at = auto_at(state_dir)
     if auto or at:
         row["auto"] = {"at": at, **{key: auto.get(key) for key in ("day", "state", "why", "tries", "from", "to", "log")

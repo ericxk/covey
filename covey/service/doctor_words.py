@@ -187,20 +187,22 @@ def upgrade_rows(found) -> list:
     check = _dict(found.get("check"))
     when = f"（{clock(check.get('checked_at'))} 查的）" if clock(check.get("checked_at")) else ""
     live, latest, release = check.get("live") or "?", check.get("latest") or "?", found.get("release") or ""
+    live_show = f"{check['live_version']}（{live}）" if check.get("live_version") else live
+    latest_show = f"{check['latest_version']}（{latest}）" if check.get("latest_version") else latest
     if not check:
         pass
     elif check.get("stale"):
-        rows.append((INFO, f"上次检查新版本时现网还是 {live}，现在跑的是 {release}{when}：落后多少等下一次检查",
+        rows.append((INFO, f"上次检查新版本时现网还是 {live_show}，现在跑的是 {release}{when}：落后多少等下一次检查",
                      "现在就查：网页「设置 → 更新」"))
     elif check.get("error") and not check.get("latest"):
         rows.append((NOTE, f"上次检查新版本没查成{when}：{check['error']}", "网页「设置 → 更新」再查一次"))
     elif check.get("bridge"):
         behind = f"落后 {check['count']} 个提交" if check.get("count") else "有新版本"
         blocked = f"；现在不能升：{check['blocked']}" if check.get("blocked") else ""
-        rows.append((NOTE, f"版本{behind}：现网 {live}，最新 {latest}{when}{blocked}",
+        rows.append((NOTE, f"版本{behind}：现网 {live_show}，最新 {latest_show}{when}{blocked}",
                      "先处理上面说的，再升级" if blocked else UPGRADE_NEXT))
     else:
-        rows.append((OK, f"已是最新版本（{live}）{when}", ""))
+        rows.append((OK, f"已是最新版本（{live_show}）{when}", ""))
     auto = _dict(found.get("auto"))
     if auto:
         at = clock(auto.get("at_time"))

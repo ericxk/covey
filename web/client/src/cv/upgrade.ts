@@ -18,6 +18,14 @@ export function upgradeMark(d: UpgradeData | null | undefined): string {
   return d.available ? '有新版本' : '';
 }
 
+/** 更新通道的中文显示名；未知或未提供时返回原值或空串 */
+export function channelLabel(channel: string | null | undefined): string {
+  const c: string = (channel || '').trim();
+  if (c === 'stable') return '正式版';
+  if (c === 'master' || c === 'main') return '开发版';
+  return c;
+}
+
 /** 页面顶上那一句；被拦着时不说“已经是最新”（查不到上游，其实不知道），原因只在下面红字说一次 */
 export function upgradeHeadline(d: UpgradeData): string {
   if (d.running) return '正在更新';
@@ -25,13 +33,32 @@ export function upgradeHeadline(d: UpgradeData): string {
   if (!d.checked_at) return '尚未检查更新';
   if (d.blocked) return '暂不可更新';
   if (!d.available) return '已经是最新';
+  if (d.bridge && d.latest_version && d.releases?.length) {
+    return d.releases.length > 1 ? `有 ${d.releases.length} 个新版本（最新 ${d.latest_version}）` : `有新版本 ${d.latest_version}`;
+  }
   return d.count > 0 ? `有 ${d.count} 个更新` : '网页有新版本';
 }
 
-/** 现在 → 最新 的那一行 */
+/** 现在 → 最新 的那一行（有语义化版本号时优先显示版本号，没有时退回 release 哈希） */
 export function versionLine(d: UpgradeData): string {
+  const liveV: string = (d.live_version || '').trim();
+  const latestV: string = (d.latest_version || '').trim();
+  if (liveV || latestV) {
+    const cur: string = liveV || d.live;
+    const nxt: string = latestV || d.latest;
+    if (nxt && nxt !== cur) return `现在 ${cur} → 最新 ${nxt}`;
+    if (d.latest && d.latest !== d.live) return `现在 ${cur}（${d.live}） → 最新 ${d.latest}`;
+    return `现在 ${cur}`;
+  }
   if (d.latest && d.latest !== d.live) return `现在 ${d.live} → 最新 ${d.latest}`;
   return `现在 ${d.live}`;
+}
+
+/** 底层 release 提交对辅助行：主行已经显示版本号时才单独给出哈希，方便排障与追溯 */
+export function releaseHashLine(d: UpgradeData): string {
+  if (!d.live_version && !d.latest_version) return '';
+  if (d.latest && d.latest !== d.live) return `构建 ${d.live} → ${d.latest}`;
+  return `构建 ${d.live}`;
 }
 
 /** 网页会不会跟着更新：只在有更新、在更新时说；没有网页工作台是空串 */

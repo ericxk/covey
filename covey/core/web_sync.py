@@ -35,13 +35,13 @@ from covey.core import env as cenv, file_cache
 from covey.core.locks import resource_lock
 from covey.core.state import read_for_write, read_object, write_json
 
-# The data contract this Covey speaks (docs/web.md 数据约定 v70: on-demand ``steps_fetch`` returns full steps and progress notes
-# via ack result data without bloating routine sync; v69: timestamped ``progress_notes`` [{id, at, text}]; v68: ``topic_archive``,
-# ``topic_fetch`` and lead ``wake``):
+# The data contract this Covey speaks (docs/web.md 数据约定 v71: versioned release fields in ``upgrade`` — ``live_version``,
+# ``latest_version``, ``channel``, ``releases`` and ``last.version``, all optional; v70: on-demand ``steps_fetch`` returns
+# full steps and progress notes via ack result data without bloating routine sync; v69: timestamped ``progress_notes``):
 # pushed as ``contract`` in the ``settings`` item (app/web/web_settings.py);
 # a page's /sync answer may carry its own (``contract_of``), which app/web/web_sync.py logs when first heard and when it moves. The old
 # contracts' branches (``retire when`` in app/web_*.py and here) go once the pages in use say a new enough one (docs/compat.md 弃用预告).
-CONTRACT_VERSION = 70
+CONTRACT_VERSION = 71
 # 群里的话题 (docs/web.md 数据约定 v61): the topics of the groups the Bridge serves go to a page that says this contract or a
 # newer one (``contract_of``), never to an older page (it would list them as the private chat's and every operation on them would
 # fail), and only while the config does not say ``"groups": false``. The page does on such a topic all it does on one of the chat's

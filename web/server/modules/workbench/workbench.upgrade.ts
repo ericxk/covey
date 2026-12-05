@@ -1,14 +1,17 @@
-/* 数据约定 v39：版本与更新。Covey 推来的 settings 条目 upgrade（jsonb）理成页面要的形状，形状不对的字段当没有；
+/* 数据约定 v39 / v71：版本与更新。Covey 推来的 settings 条目 upgrade（jsonb）理成页面要的形状，形状不对的字段当没有；
  * 发件 upgrade 的 payload 校验。纯函数，单测在 scripts/upgrade.test.mjs。 */
-import { UPGRADE_ACTIONS, type UpgradeAction, type UpgradeChange, type UpgradeData, type UpgradeLast, type UpgradeRunning, type UpgradeWeb } from '@shared/api.interface';
+import { UPGRADE_ACTIONS, type UpgradeAction, type UpgradeChange, type UpgradeData, type UpgradeLast, type UpgradeRelease, type UpgradeRunning, type UpgradeWeb } from '@shared/api.interface';
 import { cut, isObj, obj, seconds, str } from './workbench.util';
 
 /** 正整数（提交数、行数这类），别的当 0：和 workbench.util.ts 的 count（非负）不同，0 也当没有 */
 const count = (v: unknown): number => (typeof v === 'number' && Number.isInteger(v) && v > 0 ? v : 0);
 
-/** 列出来的新提交最多几个，升级输出最后几行最多几行 */
+/** 列出来的新提交最多几个，升级输出最后几行最多几行，正式版本条目最多几条 */
 export const UPGRADE_CHANGES = 20;
 export const UPGRADE_TAIL = 20;
+export const UPGRADE_RELEASES = 8;
+export const UPGRADE_HIGHLIGHTS = 8;
+export const UPGRADE_BREAKING = 4;
 
 function webOf(v: unknown): UpgradeWeb | null {
   if (!isObj(v)) return null;
@@ -33,8 +36,33 @@ function lastOf(v: unknown): UpgradeLast | null {
     message: cut(l.message, 600),
     at: seconds(l.at),
     ...(str(l.release) ? { release: cut(l.release, 80) } : {}),
+    ...(str(l.version) ? { version: cut(l.version, 48) } : {}),
     ...(str(l.log) ? { log: cut(l.log, 500) } : {}),
     ...(tail.length ? { tail } : {}),
+  };
+}
+
+function releaseOf(v: unknown): UpgradeRelease | null {
+  if (!isObj(v)) return null;
+  const r: Record<string, unknown> = obj(v);
+  const version: string = cut(r.version, 48);
+  if (!version) return null;
+  const rawDate: string = str(r.date);
+  const date: string = /^\d{4}-\d{2}-\d{2}$/u.test(rawDate) ? rawDate : '';
+  const highlights: string[] = (Array.isArray(r.highlights) ? r.highlights : [])
+    .filter((x: unknown): x is string => typeof x === 'string' && x.trim().length > 0)
+    .slice(0, UPGRADE_HIGHLIGHTS)
+    .map((x: string) => cut(x, 200));
+  const breaking: string[] = (Array.isArray(r.breaking) ? r.breaking : [])
+    .filter((x: unknown): x is string => typeof x === 'string' && x.trim().length > 0)
+    .slice(0, UPGRADE_BREAKING)
+    .map((x: string) => cut(x, 200));
+  return {
+    version,
+    date,
+    title: cut(r.title, 140),
+    highlights,
+    ...(breaking.length ? { breaking } : {}),
   };
 }
 
@@ -56,9 +84,20 @@ export function upgradeOf(v: unknown): UpgradeData | undefined {
     .map(changeOf)
     .filter((c: UpgradeChange | null): c is UpgradeChange => c !== null)
     .slice(0, UPGRADE_CHANGES);
+  const releases: UpgradeRelease[] = (Array.isArray(d.releases) ? d.releases : [])
+    .map(releaseOf)
+    .filter((r: UpgradeRelease | null): r is UpgradeRelease => r !== null)
+    .slice(0, UPGRADE_RELEASES);
+  const liveVersion: string = cut(d.live_version, 48);
+  const latestVersion: string = cut(d.latest_version, 48);
+  const channel: string = cut(d.channel, 24);
   return {
     live,
     latest: cut(d.latest, 80),
+    ...(liveVersion ? { live_version: liveVersion } : {}),
+    ...(latestVersion ? { latest_version: latestVersion } : {}),
+    ...(channel ? { channel } : {}),
+    ...(releases.length ? { releases } : {}),
     available: d.available === true,
     bridge: d.bridge === true,
     web: webOf(d.web),

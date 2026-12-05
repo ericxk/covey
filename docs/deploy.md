@@ -117,9 +117,13 @@ Covey 现已取消用户面功能开关，将成熟能力统一打平为全员�
 - 后台的一问一答（同时做几件事的分流、整理专项等）现在经[辅助模型](configuration.md#辅助模型)，默认跟随管家；以前设过 `COVEY_JUDGE_GATEWAY`、`COVEY_TURN_EXPORT`、`COVEY_HARNESS_PROBE`、`COVEY_BOARD`、`COVEY_PROJECT_STYLE_KEEP` 的，清单里留着也不报错，见[已下线的功能与旧配置](legacy.md#已下线的功能)。
 - 任务卡上的“下载请求与结果”整块下线，已发出的卡上的旧按钮点了只回一句说明。
 
-### 稳定通道
+### 稳定通道与版本发布
 
-升级跟的是检出当前分支的上游：核心的 `scripts/upgrade.sh` 跟检出的分支（默认 `main`），扩展的安装器跟扩展检出的分支。部署频繁的仓库可以另维护一个稳定分支（比如 `stable`），只在新版本已在自己的机器人上跑稳之后才快进过去；使用者把检出切到这个分支（`git checkout stable`，上游是 `origin/stable`），网页上的升级和定时自动升级就只会升到稳定分支上的版本。扩展的安装器怎么切、谁来推进稳定分支，见扩展自己的说明。
+升级跟的是检出当前分支的上游：核心的 `scripts/upgrade.sh` 跟检出的分支（默认 `main`），扩展的安装器跟扩展检出的分支。部署频繁的仓库可以另维护一个稳定分支（比如 `stable`），并配合语义化版本标签（`vX.Y.Z`、`vX.Y.Z-ext.N`）正式发版：
+
+- 切核心正式版：`python3 -B scripts/release.py --version v0.3.0` 默认只做预演（校验版本号顺序、工作区干净和隐私词表，汇总上一版以来的提交）；确认无误加 `--apply` 更新 `pyproject.toml` 和 `CHANGELOG.md` 并打 annotated tag，加 `--push` 推到远端。
+- 按版本号查看与升级：`scripts/upgrade.sh --versions` 列出近期正式版本，`scripts/upgrade.sh --version v0.3.0` 升级到指定版本标签。`scripts/assemble_release.py` 会把解析出的版本号写进 `RELEASE_MANIFEST`（`version <版本号>`），网页「版本与更新」和定时自动升级通知优先展示可读版本号与发布说明。
+- 扩展的安装器如何对齐双仓版本号、切版并同步快进 `stable` 通道，见扩展自己的说明。
 
 ## 升级与回滚
 

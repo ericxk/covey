@@ -654,6 +654,7 @@
 | `core/updates.py` | Per-task coalesced UI updates, isolated from backend event handling |
 | `core/upgrader.py` | Where a bot's upgrader is |
 | `core/usage.py` | Numeric-only output throughput |
+| `core/versions.py` | Semantic release versions, git tag resolution and release notes parsing |
 | `core/web_backup.py` | 自托管网页的数据库备份与恢复: the page's own PGlite database in the daily backup and back out of it |
 | `core/web_profile.py` | 代答's Feishu web login (its browser profile) |
 | `core/web_sync.py` | 网页工作台同步的数据: the config, the four kinds of items pushed to the web page, the ledger of the operations fetched … |

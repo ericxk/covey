@@ -36,3 +36,12 @@
 .cv .sidelink .a-badge{margin-left:2px}
 .cv .mem-dot{position:absolute;top:14px;left:calc(50% - 11px);width:7px;height:7px;border-radius:50%;background:var(--wait)}
 .cv .nb-tabs .up-dot.l{left:auto;right:calc(50% + 6px)}
+
+/* v71：版本发布说明区块 */
+.cv .up-rels{display:flex;flex-direction:column;gap:10px;margin:12px 0}
+.cv .up-rel{padding:12px 16px;border:1px solid var(--line);border-radius:10px;background:var(--s1,transparent)}
+.cv .up-rel-h{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-bottom:6px}
+.cv .up-rel-t{font-size:13px;font-weight:600;color:var(--t1)}
+.cv .up-rel-ul{margin:4px 0 0;padding-left:16px;display:flex;flex-direction:column;gap:4px;font-size:13px;line-height:1.55;color:var(--t2)}
+.cv .up-rel-brk{margin-top:8px;padding:6px 10px;border-radius:6px;background:var(--s2,rgba(127,127,127,.08));font-size:12px;line-height:1.5;color:var(--t2)}
+.cv .up-rel-bl{font-weight:600;color:var(--wait)}

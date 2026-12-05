@@ -21,7 +21,7 @@ from pathlib import Path
 
 from covey.app.panels import self_upgrade
 from covey.app.turns import detached
-from covey.core import butler_settings, quiet_hours
+from covey.core import butler_settings, quiet_hours, versions
 from covey.core.locks import resource_lock
 from covey.core.upgrader import AUTO
 
@@ -151,9 +151,13 @@ class AutoUpgrade:
         except ValueError as exc:  # Blocked, newest, running: what the check before said, changed in between.
             return self.later(record, now, str(exc))
         changes = [str(row.get("subject") or "") for row in status.get("changes") or () if isinstance(row, dict)]
+        highlights = [str(item) for rel in status.get("releases") or () if isinstance(rel, dict)
+                      for item in rel.get("highlights") or () if isinstance(item, str) and item.strip()]
         self.write({**record, "state": STARTED, "op_id": op_id, "started_at": now, "from": status.get("live") or "",
-                    "to": status.get("latest") or "", "count": status.get("count") or len(changes),
-                    "changes": changes[:CHANGES_SAID]})
+                    "to": status.get("latest") or "", "from_version": status.get("live_version") or "",
+                    "to_version": status.get("latest_version") or "", "channel": status.get("channel") or "",
+                    "count": status.get("count") or len(changes), "changes": changes[:CHANGES_SAID],
+                    "highlights": highlights[:CHANGES_SAID]})
         self.log(f"auto upgrade: started {op_id} {status.get('live') or '?'} -> {status.get('latest') or '?'}")
         return STARTED
 
@@ -211,15 +215,23 @@ def words(record, clock) -> str:
     """The owner's message for a day's attempt that ended."""
     state, why, log = record.get("state"), str(record.get("why") or ""), str(record.get("log") or "")
     to = str(record.get("to") or "")
+    to_version = str(record.get("to_version") or "")
+    channel = versions.channel_label(str(record.get("channel") or ""))
+    target = f"{to_version}（{channel}）" if to_version and channel else (to_version or to)
     tail = f"\n日志：{log}" if log else ""
     later = f"明天 {clock} 再试；要现在升级：网页「设置 → 更新」，或在终端照安装说明升级。"
     if state == DONE:
-        changes = [f"- {subject[:80]}" for subject in record.get("changes") or () if subject]
+        highlights = [f"- {versions.clip(item, 100)}" for item in record.get("highlights") or () if item]
+        changes = [f"- {versions.clip(subject, 80)}" for subject in record.get("changes") or () if subject]
+        bullets = highlights or changes
         count = record.get("count") or len(changes)
-        head = f"定时自动升级好了：Bridge 和网页都到了 {to}" + (f"，{count} 个新提交" if count else "") + "。"
-        return head + ("\n" + "\n".join(changes) if changes else "")
+        if to_version:
+            head = f"定时自动升级好了：Bridge 和网页都到了 {target}。"
+        else:
+            head = f"定时自动升级好了：Bridge 和网页都到了 {to}" + (f"，{count} 个新提交" if count else "") + "。"
+        return head + ("\n" + "\n".join(bullets) if bullets else "")
     if state == PARTIAL:
-        return (f"定时自动升级：Bridge 已到 {to}，网页没更新上（{why}）。Bridge 不用回滚；网页在「设置 → 更新」或终端里再更新一次。"
+        return (f"定时自动升级：Bridge 已到 {target}，网页没更新上（{why}）。Bridge 不用回滚；网页在「设置 → 更新」或终端里再更新一次。"
                 + tail)
     if state == BLOCKED:
         return f"定时自动升级没做：{why}。要人处理一下；处理好后{later}"

@@ -30,7 +30,7 @@ import threading
 import time
 from pathlib import Path
 
-from covey.core import upgrader
+from covey.core import upgrader, versions
 from covey.core.paths import data_home
 from covey.core.state import write_json
 
@@ -179,6 +179,30 @@ def last_json(text) -> dict:
     return {}
 
 
+def clean_releases(items) -> list[dict]:
+    """Bounded structured release entries for the page (data contract v71), invalid entries dropped."""
+    out = []
+    for raw in items or ():
+        if not isinstance(raw, dict):
+            continue
+        ver = versions.clip(raw.get("version") or "", 48)
+        if not ver:
+            continue
+        date = str(raw.get("date") or "").strip()
+        highlights = [versions.clip(item, versions.HIGHLIGHT_CHARS) for item in (raw.get("highlights") or ())
+                      if isinstance(item, str) and item.strip()][:versions.MAX_HIGHLIGHTS]
+        breaking = [versions.clip(item, versions.HIGHLIGHT_CHARS) for item in (raw.get("breaking") or ())
+                    if isinstance(item, str) and item.strip()][:versions.MAX_BREAKING]
+        entry = {"version": ver, "date": date if versions.DATE_RE.fullmatch(date) else "",
+                 "title": versions.clip(raw.get("title") or "", versions.TITLE_CHARS), "highlights": highlights}
+        if breaking:
+            entry["breaking"] = breaking
+        out.append(entry)
+        if len(out) >= versions.MAX_RELEASES:
+            break
+    return out
+
+
 def clean_status(found) -> dict:
     """What the page reads of ``status``'s answer, each field of its type (a newer installer's extra fields are dropped)."""
     web = found.get("web") if isinstance(found.get("web"), dict) else None
@@ -186,16 +210,21 @@ def clean_status(found) -> dict:
     for each in found.get("changes") or ():
         if isinstance(each, dict) and each.get("subject"):
             at = each.get("at")
-            changes.append({"repo": str(each.get("repo") or "")[:60], "sha": str(each.get("sha") or "")[:12],
-                            "subject": str(each["subject"])[:300],
+            changes.append({"repo": versions.clip(each.get("repo") or "", 60), "sha": str(each.get("sha") or "")[:12],
+                            "subject": versions.clip(each["subject"], 300),
                             "at": at if isinstance(at, (int, float)) and not isinstance(at, bool) else 0})
     count = found.get("count")
-    return {"live": str(found.get("live") or ""), "latest": str(found.get("latest") or ""),
-            "bridge": found.get("bridge") is True,
-            "web": None if web is None else {"kind": str(web.get("kind") or ""), "current": web.get("current") is True,
-                                             "manual": web.get("manual") is True},
-            "count": count if isinstance(count, int) and not isinstance(count, bool) and count >= 0 else len(changes),
-            "changes": changes[:CHANGES], "blocked": str(found.get("blocked") or "")[:300]}
+    cleaned = {"live": str(found.get("live") or ""), "latest": str(found.get("latest") or ""),
+               "bridge": found.get("bridge") is True,
+               "web": None if web is None else {"kind": str(web.get("kind") or ""), "current": web.get("current") is True,
+                                                "manual": web.get("manual") is True},
+               "count": count if isinstance(count, int) and not isinstance(count, bool) and count >= 0 else len(changes),
+               "changes": changes[:CHANGES], "blocked": versions.clip(found.get("blocked") or "", 300),
+               "live_version": versions.clip(found.get("live_version") or "", 48),
+               "latest_version": versions.clip(found.get("latest_version") or "", 48),
+               "channel": versions.clip(found.get("channel") or "", 24),
+               "releases": clean_releases(found.get("releases"))}
+    return cleaned
 
 
 def no_paths(text) -> str:
@@ -369,7 +398,9 @@ class SelfUpgrade:
         stamp = time.strftime("%Y%m%d-%H%M%S", time.localtime(self.clock()))
         log = fresh((self.home or data_home()) / "deploy-runs", f"{stamp}-{'auto' if by == 'auto' else 'page'}") / "upgrade.log"
         record = {"state": RUNNING, "op_id": str(op_id), "by": str(by), "started_at": self.clock(), "log": str(log),
-                  "from": status.get("live") or "", "to": status.get("latest") or ""}
+                  "from": status.get("live") or "", "to": status.get("latest") or "",
+                  "from_version": status.get("live_version") or "", "to_version": status.get("latest_version") or "",
+                  "channel": status.get("channel") or ""}
         write(self.run_path, record)
         argv = [sys.executable, "-B", "-I", "-c", WRAPPER, str(self.run_path), str(log), *cfg["run"]]
         try:
@@ -381,7 +412,8 @@ class SelfUpgrade:
             raise ValueError(f"升级没能开始：{type(exc).__name__}") from None
         threading.Thread(target=process.wait, daemon=True, name="self-upgrade-reaper").start()
         self.log(f"self upgrade: started pid={process.pid} {record['from']} -> {record['to']}")
-        to = f" {record['to']}" if record["to"] else ""
+        target_label = record["to_version"] or record["to"]
+        to = f" {target_label}" if target_label else ""
         return f"开始升级到{to}：机器人会重启几秒（在跑的任务不中断），网页要重新部署，几分钟后刷新页面"
 
     # -- what the page reads ---------------------------------------------------------------------------------------------
@@ -399,10 +431,14 @@ class SelfUpgrade:
             state, message = outcome(run)
             last = {"state": state, "message": no_paths(message), "at": run.get("finished_at") or 0,
                     "release": run.get("to") or "", "log": log_name(run.get("log"), home),
-                    "tail": [no_paths(line)[:300] for line in run.get("tail") or ()][-TAIL:]}
+                    "tail": [versions.clip(no_paths(line), 300) for line in run.get("tail") or ()][-TAIL:]}
+            if run.get("to_version"):
+                last["version"] = str(run["to_version"])
         elif run.get("state") == RUNNING and running is None:
             last = {"state": FAILED, "message": "升级进程不见了，没有留下结果（结果不确定）：看日志", "at": run.get("started_at") or 0,
                     "release": run.get("to") or "", "log": log_name(run.get("log"), home), "tail": []}
+            if run.get("to_version"):
+                last["version"] = str(run["to_version"])
         if last is not None and last["state"] != DONE:
             checked_at = float(status.get("checked_at") or 0)
             run_at = float(last["at"] or 0)

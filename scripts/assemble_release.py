@@ -32,6 +32,11 @@ import subprocess
 import sys
 from pathlib import Path
 
+REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+from covey.core import versions  # noqa: E402
+
 ENABLED_HEADER = ("# Extensions the company deployment turns on by default (core/extensions.py); "
                   "COVEY_EXTENSIONS overrides this file.\n")
 
@@ -87,7 +92,7 @@ def enabled_of(repo: Path, sha: str, packages: list[str]) -> list[str]:
 
 
 def assemble(core: Path, core_ref: str, exts: list[tuple[Path, str]], out: Path,
-             personal: list[tuple[Path, str]] = ()) -> dict:
+             personal: list[tuple[Path, str]] = (), version: str = "", channel: str = "") -> dict:
     out = out.resolve()
     core_sha = resolve(core, core_ref)
     found = []
@@ -102,6 +107,14 @@ def assemble(core: Path, core_ref: str, exts: list[tuple[Path, str]], out: Path,
         raise AssembleError(f"{out} is not empty")
     extract(core, core_sha, out)
     manifest = [f"core {core_sha}"]
+    resolved_version = str(version or "").strip()
+    if not resolved_version:
+        first_ext = next(((repo, sha) for repo, sha, _, kind in found if kind == "extension"), None)
+        if first_ext is not None:
+            resolved_version = versions.describe_commit(first_ext[0], first_ext[1])
+        if not resolved_version:
+            resolved_version = versions.describe_commit(core, core_sha)
+    resolved_channel = str(channel or "").strip()
     if found:
         owners = {}
         for repo, _, packages, _ in found:
@@ -134,10 +147,20 @@ def assemble(core: Path, core_ref: str, exts: list[tuple[Path, str]], out: Path,
                 raise AssembleError(f"code_map.py --write failed: {(done.stderr or done.stdout).strip()[-300:]}")
         turned_on = [n for repo, sha, packages, _ in found for n in enabled_of(repo, sha, packages)]
         (out / "extensions" / "enabled").write_text(ENABLED_HEADER + "".join(f"{n}\n" for n in turned_on))
+    if resolved_version:
+        manifest.append(f"version {resolved_version}")
+    if resolved_channel:
+        manifest.append(f"channel {resolved_channel}")
+    if found or resolved_version or resolved_channel:
         (out / "RELEASE_MANIFEST").write_text("\n".join(manifest) + "\n")
-    return {"core": core_sha, "out": str(out),
+    info = {"core": core_sha, "out": str(out),
             "extensions": [{"repo": str(r), "commit": s, "packages": p} for r, s, p, kind in found if kind == "extension"],
             "personal": [{"repo": str(r), "commit": s, "packages": p} for r, s, p, kind in found if kind == "personal"]}
+    if resolved_version:
+        info["version"] = resolved_version
+    if resolved_channel:
+        info["channel"] = resolved_channel
+    return info
 
 
 def precompile(python: str, out: Path) -> dict:
@@ -163,6 +186,8 @@ def main(argv=None) -> int:
     ap.add_argument("--personal", action="append", default=[], type=Path)
     ap.add_argument("--personal-ref", action="append", default=[])
     ap.add_argument("--out", required=True, type=Path)
+    ap.add_argument("--version", default="", help="semantic release version written to RELEASE_MANIFEST")
+    ap.add_argument("--channel", default="", help="release channel name written to RELEASE_MANIFEST")
     ap.add_argument("--precompile", nargs="?", const=sys.executable, metavar="PYTHON",
                     help="afterwards write the release's .pyc files with this interpreter (default: this one)")
     args = ap.parse_args(argv)
@@ -171,7 +196,8 @@ def main(argv=None) -> int:
     refs = args.ext_ref + ["HEAD"] * (len(args.ext) - len(args.ext_ref))
     mine = args.personal_ref + ["HEAD"] * (len(args.personal) - len(args.personal_ref))
     try:
-        info = assemble(args.core, args.core_ref, list(zip(args.ext, refs)), args.out, list(zip(args.personal, mine)))
+        info = assemble(args.core, args.core_ref, list(zip(args.ext, refs)), args.out, list(zip(args.personal, mine)),
+                        version=args.version, channel=args.channel)
     except (AssembleError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
         print(f"assemble_release: {exc}", file=sys.stderr)
         return 1
