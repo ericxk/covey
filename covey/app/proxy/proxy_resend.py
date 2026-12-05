@@ -37,9 +37,9 @@ from covey.core.locks import resource_lock
 from covey.core.state import read_object, write_json
 from covey.feishu.cardkit import extract_card_id
 
-OWNER_ONLY = '⚠️ 仅机器人的使用者可以重新发送代答。'
-SUGGEST_OWNER_ONLY = '⚠️ 仅机器人的使用者可以按建议回复。'
-CHANGED = '⚠️ 卡片刚更新过，要发的内容已经换了，这次点击没有执行。请看卡上现在的内容再点。'
+OWNER_ONLY = '仅机器人的使用者可以重新发送代答。'
+SUGGEST_OWNER_ONLY = '仅机器人的使用者可以按建议回复。'
+CHANGED = '卡片刚更新过，要发的内容已经换了，这次点击没有执行。请看卡上现在的内容再点。'
 SETTLED = {'superseded': 'void', 'sent': 'sent', 'uncertain': 'uncertain'}
 
 
@@ -183,11 +183,11 @@ class ProxyResend:
         if why and why[0] == records.REMOVED:
             return {'state': 'dropped', 'notice': ''}, 'proxy_resend_refused', {**batch, 'reason': why[0]}
         if why:
-            return ({'state': state, 'notice': f'⚠️ 没有{verb}：{why[0]}。{why[1]}再点“{button}”。'},
+            return ({'state': state, 'notice': f'没有{verb}：{why[0]}。{why[1]}再点“{button}”。'},
                     'proxy_resend_refused', batch)
         if records.recent_sends(records.read_batches(ctx.state_dir, statuses=None), batch['contact'],
                                 time.time()) >= records.HOURLY_LIMIT:
-            return ({'state': state, 'notice': f'⚠️ 没有{verb}：一小时内已给对方代答 {records.HOURLY_LIMIT} 条，过一会儿再点。'},
+            return ({'state': state, 'notice': f'没有{verb}：一小时内已给对方代答 {records.HOURLY_LIMIT} 条，过一会儿再点。'},
                     'proxy_resend_refused', batch)
         asked.update(attempts=0, send_failed=True)
         records.write_batch(ctx.state_dir, asked)

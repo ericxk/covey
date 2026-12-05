@@ -36,12 +36,18 @@ APP_SCANNED = (
     REPO / "covey" / "app" / "launch" / "harness_switch.py",
     REPO / "covey" / "app" / "launch" / "launch.py",
     REPO / "covey" / "app" / "launch" / "launch_submit.py",
+    REPO / "covey" / "app" / "menu_panel.py",
+    REPO / "covey" / "app" / "panels" / "settings_hub.py",
     REPO / "covey" / "app" / "project" / "project_talk.py",
     REPO / "covey" / "app" / "project" / "project_slash.py",
+    REPO / "covey" / "app" / "proxy" / "proxy_resend.py",
     REPO / "covey" / "app" / "questions" / "question_display.py",
     REPO / "covey" / "app" / "steer" / "steer_forms.py",
     REPO / "covey" / "app" / "steer" / "steering.py",
+    REPO / "covey" / "app" / "turns" / "record_cards.py",
     REPO / "covey" / "app" / "turns" / "reply_docs.py",
+    REPO / "covey" / "app" / "turns" / "turn_settle.py",
+    REPO / "covey" / "app" / "web" / "web_switch.py",
     REPO / "covey" / "feishu" / "messenger.py",
 )
 
@@ -150,6 +156,7 @@ class BodyPaddingTest(unittest.TestCase):
 
     def test_sensitive_cards_disable_forwarding(self):
         settings = {"enabled": True, "group_chat_id": "oc_g", "user_profile": "me"}
+        project_rows = [{"id": "p1", "name": "专项A", "state": "进行中"}]
         sensitive = {
             "owner_send_top": owner_send.top_card("T1", "张三", "https://example.invalid/t"),
             "node_panel": node_panel.node_panel_card("t" * 24, {"revision": 1}, {"address": "127.0.0.1:9", "rows": []}),
@@ -159,6 +166,13 @@ class BodyPaddingTest(unittest.TestCase):
                                                       batches=[], choices={}, current=None, web="https://example.invalid/p"),
             "proxy_folded": proxy_panel.folded_card(),
             "proxy_expired": proxy_panel.expired_card(),
+            "project_slash_picker": project_slash.picker_card(project_rows),
+            "project_slash_picker_empty": project_slash.picker_card([]),
+            "project_slash_folded_picker": project_slash.folded_picker_card(),
+            "project_slash_disambig": project_slash.disambig_card("q", project_rows),
+            "project_slash_not_found": project_slash.not_found_card("q", project_rows),
+            "project_slash_not_found_empty": project_slash.not_found_card("q", []),
+            "project_slash_opened_pick": project_slash.opened_pick_card("专项A"),
         }
         for name, built in sensitive.items():
             with self.subTest(name=name):
@@ -182,7 +196,9 @@ class StatusMarksTest(unittest.TestCase):
 
     def test_proxy_panel_unsaved_fallback_strips_warning_emoji(self):
         from types import SimpleNamespace
+        from covey.app.menu_panel import MenuPanel
         from covey.app.proxy.proxy_panel import ProxyPanel
+        from covey.feishu.messenger import Voice
 
         sent = []
         panel = ProxyPanel(SimpleNamespace())
@@ -191,6 +207,23 @@ class StatusMarksTest(unittest.TestCase):
         self.assertEqual(len(sent), 1)
         self.assertIn("操作未完成：超时", sent[0])
         self.assertNotIn("⚠", sent[0])
+
+        generic_sent = []
+        via = SimpleNamespace(
+            voice=Voice("t", "COVEY_TEST"),
+            messenger=SimpleNamespace(send_message=lambda p, chat, text, key, **kw: generic_sent.append(text)),
+        )
+        MenuPanel(via, "settings-card", "settings-cards", "settings-card").unsaved(
+            SimpleNamespace(profile="p"), {"chat_id": "oc_1"}, "⚠️ 设置卡未能切换", "ev1")
+        self.assertEqual(generic_sent, ["设置卡未能切换"])
+
+    def test_node_panel_notice_renders_without_check_or_warning_emoji(self):
+        for notice in ("✓ gpu1 已装好节点并连上 Hub，之后不再经 ssh。", "⚠️ 经 ssh 安装 gpu1 超时。"):
+            built = node_panel.node_panel_card("t" * 24, {"revision": 1, "notice": notice},
+                                               {"address": "127.0.0.1:9", "rows": []})
+            dumped = json.dumps(built, ensure_ascii=False)
+            self.assertNotIn("✅", dumped)
+            self.assertNotIn("⚠", dumped)
 
     def test_receipt_and_problem_line_strip_warning_emoji_and_use_red_dot(self):
         for built in (ui.receipt("⚠️ 没有保存"), ui.problem_line("⚠️ 没有保存"), ui.problem_line("没有保存")):

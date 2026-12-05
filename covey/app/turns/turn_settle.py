@@ -167,7 +167,7 @@ def _settle_status(turn, result, job, outcome, reply, is_error):
     else:
         if is_error:
             turn.status, turn.status_message = "failed", "后端调用失败"
-        turn.final_text = reply if not is_error else f"⚠️ {reply}"
+        turn.final_text = reply
     # Waits only when there is something to ask (core/checkpoint.py needs_owner): ``requires_user`` with no question at all
     # stood 等你 with no card to answer.
     if turn.status == "done" and (turn.allow_resume or job.paused_question_delivery is not None) and needs_owner(read_checkpoint(Path(job.checkpoint_path))):

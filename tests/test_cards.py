@@ -1242,13 +1242,14 @@ class ForwardTest(unittest.TestCase):
 
     def test_the_sensitive_cards_say_enable_forward_false_in_every_state(self):
         import test_card_golden as golden
-        from covey.cards import node_panel, proxy_panel
+        from covey.cards import node_panel, project_slash, proxy_panel
         from covey.cards.owner_send import owner_send_card, top_card as owner_send_top_card
         sensitive = {**golden.web_login_cards(), **golden.app_setup_cards(),
                      **{name: card for name, card in golden.proxy_cards().items() if name.startswith("resend")}}
         sensitive.update({f"owner_send_{state}": owner_send_card({"id": "0" * 32, "text": "你好", "recipient": {"name": "张三"}},
                                                                 {"state": state}) for state in ("drafted", "sent", "declined")})
         settings = {"enabled": True, "group_chat_id": "oc_g", "user_profile": "me"}
+        project_rows = [{"id": "p1", "name": "专项A", "state": "进行中"}]
         sensitive.update({
             "owner_send_top": owner_send_top_card("T1", "张三", "https://example.invalid/t"),
             "node_panel": node_panel.node_panel_card("t" * 24, {"revision": 1}, {"address": "127.0.0.1:9", "rows": []}),
@@ -1259,6 +1260,13 @@ class ForwardTest(unittest.TestCase):
                                                             web="https://example.invalid/p"),
             "proxy_panel_folded": proxy_panel.folded_card(),
             "proxy_panel_expired": proxy_panel.expired_card(),
+            "project_slash_picker": project_slash.picker_card(project_rows),
+            "project_slash_picker_empty": project_slash.picker_card([]),
+            "project_slash_folded_picker": project_slash.folded_picker_card(),
+            "project_slash_disambig": project_slash.disambig_card("q", project_rows),
+            "project_slash_not_found": project_slash.not_found_card("q", project_rows),
+            "project_slash_not_found_empty": project_slash.not_found_card("q", []),
+            "project_slash_opened_pick": project_slash.opened_pick_card("专项A"),
         })
         self.assertTrue(sensitive)
         for name, card in sensitive.items():

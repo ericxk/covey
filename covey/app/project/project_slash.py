@@ -21,7 +21,7 @@ from types import SimpleNamespace
 
 from covey.app.card_actions import form_fields
 from covey.app.card_lanes import after_ack
-from covey.app.project.project_talk import browse_card_lock, card_url_of, repaint_card, update_card
+from covey.app.project.project_talk import browse_card_lock, card_url_of, repaint_card, write_card_locked
 from covey.cards import project_slash as cards
 from covey.cards.steer_form import project_talk_sent
 from covey.core import app_manifest, inbound_ledger, project_slash as core, projects, timing
@@ -35,6 +35,8 @@ from covey.feishu.message_parts import collect_message_parts, text_message_texts
 MESSAGE_TYPES = frozenset({"", "text", "post"})
 START_WAIT = 15  # Seconds after Bridge start before the first dynamic slash check.
 TICK = 15  # Lightweight digest check cadence (0 API calls when unchanged).
+TOP_ZERO_MAX_FAILURES = 6  # Stop background cleanup after consecutive failures when TOP=0.
+TOP_ZERO_MAX_WAIT = 300  # Max backoff seconds between failed TOP=0 cleanup retries.
 SYNC_MIN_SECONDS = 30  # Coalesce bursts of creates/renames/state changes.
 QUOTE_FALLBACK = "请看引用的消息"
 
@@ -95,16 +97,21 @@ class ProjectSlash:
 
     def fold_picker(self, ctx, chat_id, source, message_id) -> str:
         """Fold or unfold the newest ``/p`` picker card in place."""
+        if not message_id:
+            return ""
         state = Path(ctx.state_dir)
-        saved = self._read_card(state, message_id)
-        if saved.get("kind") != "project_picker" or saved.get("chat_id") != chat_id or saved.get("sent"):
-            return ""
-        folded = bool(saved.get("folded"))
-        built = cards.picker_card(_project_rows(projects.records(state, chat_id))) if folded else cards.folded_picker_card()
-        if not update_card(ctx, self.messenger, self.voice, message_id, built,
-                           tag="project-picker", updates={"folded": not folded}, require_unsent=True):
-            return ""
-        return "unfold" if folded else "fold"
+        path = self._card_path(state, message_id)
+        with browse_card_lock(state, self.voice, message_id):
+            saved = read_for_write(path) if path.exists() else {}
+            if saved.get("kind") != "project_picker" or saved.get("chat_id") != chat_id or saved.get("sent"):
+                return ""
+            folded = bool(saved.get("folded"))
+            built = (cards.picker_card(_project_rows(projects.records(state, chat_id)))
+                     if folded else cards.folded_picker_card())
+            if not write_card_locked(ctx, self.messenger, self.voice, message_id, saved, built,
+                                     tag="project-picker", updates={"folded": not folded}):
+                return ""
+            return "unfold" if folded else "fold"
 
     # Incoming slash message routing (before butler) ----------------------------------------------
 
@@ -435,16 +442,22 @@ class ProjectSlash:
             return
 
         preview = str(saved.get("preview") or "").strip()
-        if preview:
-            def on_pick_retry(notice, _running):
-                self._reset_card_sent(state, source)
-                retry_key = event_id or uuid.uuid4().hex[:12]
-                self.messenger.send_message(
-                    ctx.profile, chat, notice,
-                    self.voice.key("project-pick-retry", f"{source}-{retry_key}"), voice=self.voice)
+        if not preview:
+            self._reset_card_sent(state, source)
+            self.messenger.send_message(
+                ctx.profile, chat, "原消息内容已失效，请重新发送消息或重新打开专项选择卡。",
+                self.voice.key("project-pick-empty", f"{source}-{attempt}"), voice=self.voice)
+            return
 
-            self.project_talk.deliver_text(ctx, chat, record, source, preview,
-                                           on_retry=on_pick_retry, event_id=event_id)
+        def on_pick_retry(notice, _running):
+            self._reset_card_sent(state, source)
+            retry_key = event_id or uuid.uuid4().hex[:12]
+            self.messenger.send_message(
+                ctx.profile, chat, notice,
+                self.voice.key("project-pick-retry", f"{source}-{retry_key}"), voice=self.voice)
+
+        self.project_talk.deliver_text(ctx, chat, record, source, preview,
+                                       on_retry=on_pick_retry, event_id=event_id)
 
     def _repaint(self, ctx, chat: str, source: str, built: dict, *, fallback_text: str = "",
                  event_id: str = "") -> None:
@@ -478,18 +491,35 @@ class ProjectSlash:
 
     def sync_loop(self, ctx) -> None:
         wait = START_WAIT
+        failures = 0
         while not self.runtime.shutdown.wait(wait):
+            wait = TICK
+            failed = False
             try:
                 res = self.sync_dynamic(ctx)
-                if (core.top_limit() <= 0 and res.get("ok")
-                        and res.get("skipped") not in ("throttled", "busy")
-                        and not self.managed_map(ctx.state_dir)):
-                    saved = read_object(self.managed_path(ctx.state_dir))
-                    if not saved or (saved.get("ok") is True and saved.get("last_digest") == core.specs_digest([])):
-                        return
+                if core.top_limit() <= 0:
+                    if res.get("skipped") in ("throttled", "busy"):
+                        failures = 0
+                    elif res.get("ok"):
+                        failures = 0
+                        if not self.managed_map(ctx.state_dir):
+                            saved = read_object(self.managed_path(ctx.state_dir))
+                            if not saved or (saved.get("ok") is True
+                                             and saved.get("last_digest") == core.specs_digest([])):
+                                return
+                    else:
+                        failed = True
+                else:
+                    failures = 0
             except Exception as exc:  # noqa: BLE001 - safe degradation, never disrupts main loop
                 self.runtime.log(f"project slash sync failed: {type(exc).__name__}: {cut(str(exc), 160)}")
-            wait = TICK
+                failed = core.top_limit() <= 0
+            if failed:
+                failures += 1
+                if failures >= TOP_ZERO_MAX_FAILURES:
+                    self.runtime.log(f"project slash cleanup giving up after {failures} consecutive failures")
+                    return
+                wait = min(TICK * (2 ** failures), TOP_ZERO_MAX_WAIT)
 
     @staticmethod
     def managed_path(state_dir) -> Path:

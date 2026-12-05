@@ -84,18 +84,20 @@ class Questions:
       (late-bound: submitting a job acknowledges the answered question, so it sits above Questions).
     """
 
-    def __init__(self, harness, *, runtime, messenger, cards, enqueue_chat_job) -> None:
+    def __init__(self, harness, *, runtime, messenger, cards, enqueue_chat_job, artifacts=None) -> None:
         self.harness = harness
         self.runtime = runtime
         self.messenger = messenger
         self.voice = harness.voice
         self.cards = cards
         self.enqueue_chat_job = enqueue_chat_job
+        self.artifacts = artifacts
         # Questions whose saved answer is on its way: delivered to the task that asks, or queued after its click was
         # acknowledged. Another answer of them meanwhile is told one went (WAVE12 §5.4 R2).
         self.answering = set()
         self.notes = HeldNotes(harness, messenger=messenger, cards=cards, questions=self)
-        self.display = QuestionDisplay(harness, runtime=runtime, messenger=messenger, cards=cards, questions=self)
+        self.display = QuestionDisplay(harness, runtime=runtime, messenger=messenger, cards=cards, questions=self,
+                                       artifacts=artifacts)
         self.native = NativeQuestions(harness, runtime=runtime, cards=cards, questions=self)
         self.checkpoints = CheckpointQuestions(runtime=runtime, cards=cards, questions=self)
         self.triage = Triage(runtime=runtime, cards=cards)  # A project's topic's choice question goes to the lead first (app/project/triage.py).

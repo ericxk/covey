@@ -185,6 +185,24 @@ class ProjectTalkFlowTests(UnifiedCase):
         self.app.messenger.patch_card.assert_called_once()
         self.assertEqual(self.puts(), [])
 
+    def test_claim_without_event_id_uses_distinct_keys_across_repeated_clicks(self):
+        self.app.messenger.send_message.reset_mock()
+        # Missing project twice without event_id must not collide on message_id.
+        self.click({"kind": pc.TALK_KIND, "project_id": "no-such-project"}, message_id="om_same", event_id="")
+        self.click({"kind": pc.TALK_KIND, "project_id": "no-such-project"}, message_id="om_same", event_id="")
+        self.assertEqual(self.app.messenger.send_message.call_count, 2)
+        k1, k2 = [c.args[3] for c in self.app.messenger.send_message.call_args_list]
+        self.assertNotEqual(k1, k2)
+
+        # Cancelled project twice without event_id also generates distinct keys.
+        self.app.messenger.send_message.reset_mock()
+        projects.set_state(self.state, self.pid, projects.CANCELLED, "done")
+        self.click({"kind": pc.TALK_KIND, "project_id": self.pid}, message_id="om_same", event_id="")
+        self.click({"kind": pc.TALK_KIND, "project_id": self.pid}, message_id="om_same", event_id="")
+        self.assertEqual(self.app.messenger.send_message.call_count, 2)
+        c1, c2 = [c.args[3] for c in self.app.messenger.send_message.call_args_list]
+        self.assertNotEqual(c1, c2)
+
 
 class PanelDeadLinkAndOverviewProjectTests(UnifiedCase):
     """Digest passes card_message (no dead links), overview exposes active projects, lead wording points to cards."""

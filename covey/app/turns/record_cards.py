@@ -17,7 +17,7 @@ from covey.core.locks import resource_lock
 from covey.core.state import keyed_json_path, read_json
 from covey.core.topics import topic_label
 from covey.feishu.delivery import refused_outright
-from covey.feishu.transport import last_failure
+from covey.feishu.transport import CARD_EXPIRED, last_failure, reason
 
 
 RECORD_SUMMARY_CHARS = 40  # The most of a status line written from the record that its card's preview says.
@@ -84,15 +84,25 @@ class RecordCards:
             if progress:
                 progress.sequence = sequence  # Its live writer goes on from here, whatever this update's outcome.
             result = self.cards.messenger.write_card(ctx.profile, "PUT", cid, f"elements/{panel['element_id']}",
-                                               element_body(panel),
-                                               sequence=sequence, key=self.cards.voice.key("trace-page", mid))
-            if result is None:
-                raise ValueError("翻页更新失败，请在原卡片重试")
-            if progress:
-                note_element(progress, panel)
-            if progress and panel["element_id"] == "process_panel":
-                job.trace_rendered_panel = panel
-                job.trace_rendered_card = cid
+                                                     element_body(panel),
+                                                     sequence=sequence, key=self.cards.voice.key("trace-page", mid))
+            if result is not None:
+                if progress:
+                    note_element(progress, panel)
+                if progress and panel["element_id"] == "process_panel":
+                    job.trace_rendered_panel = panel
+                    job.trace_rendered_card = cid
+                return
+            failure = last_failure()
+            outcome = self.cards.messenger.last_outcome()
+        if getattr(failure, "code", "") == CARD_EXPIRED:
+            source = str(event.get("message_id") or "")
+            if not source:
+                source = str(record.get("card_message_id") or "")
+            self.cards.messenger.tell_not_updated(ctx.profile, source, failure, outcome,
+                                                  voice=self.cards.voice, chat_id=chat, what="卡片")
+            raise ValueError(f"{reason(failure)}，请前往网页工作台查看或重新打开新卡操作")
+        raise ValueError("翻页更新失败，请在原卡片重试")
 
     def repaint_browse_card(self, ctx, chat, mid, source, card):
         mapping = self._browse_file(ctx, source)

@@ -684,7 +684,7 @@ class WebSettingsTest(SettingsCase):
         from covey.core import nodes
         ran = []
         gateway = mock.Mock(tls=mock.Mock(spki="pin"), address="hub:7443")
-        panel = mock.Mock(gateway=gateway, ssh_join=lambda alias, args, command: ran.append((alias, args, command)) or f"✅ {alias} 已装好")
+        panel = mock.Mock(gateway=gateway, ssh_join=lambda alias, args, command: ran.append((alias, args, command)) or f"✓ {alias} 已装好")
         ctx = self.web.context()
         started = []
         with mock.patch.object(nodes, "open_join", return_value="tok") as opened:
@@ -696,6 +696,7 @@ class WebSettingsTest(SettingsCase):
         started[0]()
         self.assertEqual(ran[0][1], ["me@box1", "-p", "22"])
         self.assertEqual(web_panels.read_joins(ctx.state_dir)["box1"]["state"], "done")
+        self.assertEqual(web_panels.read_joins(ctx.state_dir)["box1"]["message"], "box1 已装好")
         with self.assertRaisesRegex(ValueError, "通过 SSH"):
             web_panels.node_add(ctx, panel, {"name": "box2", "ssh": ""})
         with self.assertRaisesRegex(ValueError, "本机执行命令"):

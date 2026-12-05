@@ -63,8 +63,8 @@ from covey.core.state import read_json
 
 MENU_KEY = 'bridge_settings'
 KIND = 'settings-card'
-UNSAVED = '⚠️ 设置卡未能切换到「{}」，请重新点机器人菜单「设置」。'
-UNFOLDED = '⚠️ 设置卡未能{}，请再点一次「{}」。'
+UNSAVED = '设置卡未能切换到「{}」，请重新点机器人菜单「设置」。'
+UNFOLDED = '设置卡未能{}，请再点一次「{}」。'
 FAILED = '设置卡未能发送，请稍后再点机器人菜单「设置」。'
 HELD = (OPEN, EXPIRED)  # The record's statuses in which the card shows the tab row (EXPIRED: 代答's, app/proxy/proxy_panel.py).
 TURNS = 8  # The last tab clicks' event_ids the record keeps.

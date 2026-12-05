@@ -113,6 +113,7 @@ class BridgeApp:
                                    enqueue_chat_job=enqueue_chat_job)
         self.artifacts = Artifacts(harness, runtime=runtime, messenger=messenger, cards=self.cards,
                                    copies=self.questions)
+        self.questions.artifacts = self.questions.display.artifacts = self.artifacts
         self.stuck_check = StuckCheck(harness, runtime=runtime, messenger=messenger)
         self.diag_summary = DiagSummary(harness, runtime=runtime, messenger=messenger)
         self.switch = SwitchHandoff(harness, runtime=runtime, cards=self.cards, topics=topics)

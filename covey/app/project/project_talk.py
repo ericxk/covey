@@ -45,6 +45,26 @@ def browse_card_lock(state_dir, voice, message_id: str):
     return resource_lock("browse-card", str(Path(state_dir) / "browse-cards" / (voice.safe_key(message_id) + ".json")))
 
 
+def write_card_locked(ctx, messenger, voice, source: str, current: dict, built: dict, *,
+                      tag: str = "project-talk", updates: dict | None = None) -> bool:
+    """Write ``built`` to card ``source`` while the caller holds ``browse_card_lock``."""
+    path = Path(ctx.state_dir) / "browse-cards" / (voice.safe_key(source) + ".json")
+    card_id = str(current.get("card_id") or "")
+    if card_id:
+        seq = reserve(file_card(path, current, shared=False))
+        ok = messenger.put_card(
+            ctx.profile, card_id, built, sequence=seq,
+            key=voice.safe_key(voice.key(f"{tag}-put", f"{source}-{seq}")),
+        ) is not None
+        if ok and updates:
+            write_json(path, {**read_for_write(path), **updates})
+        return ok
+    ok = bool(messenger.patch_card(ctx.profile, source, built))
+    if ok and updates and current:
+        write_json(path, {**current, **updates})
+    return ok
+
+
 def update_card(ctx, messenger, voice, source: str, built: dict, *, tag: str = "project-talk",
                 updates: dict | None = None, require_unsent: bool = False) -> bool:
     """Replace card ``source`` in place via CardKit when ``browse-cards/`` holds its ``card_id``, or via
@@ -57,20 +77,7 @@ def update_card(ctx, messenger, voice, source: str, built: dict, *, tag: str = "
         current = read_for_write(path) if path.exists() else {}
         if require_unsent and current.get("sent"):
             return False
-        card_id = str(current.get("card_id") or "")
-        if card_id:
-            seq = reserve(file_card(path, current, shared=False))
-            ok = messenger.put_card(
-                ctx.profile, card_id, built, sequence=seq,
-                key=voice.safe_key(voice.key(f"{tag}-put", f"{source}-{seq}")),
-            ) is not None
-            if ok and updates:
-                write_json(path, {**read_for_write(path), **updates})
-            return ok
-        ok = bool(messenger.patch_card(ctx.profile, source, built))
-        if ok and updates and current:
-            write_json(path, {**current, **updates})
-        return ok
+        return write_card_locked(ctx, messenger, voice, source, current, built, tag=tag, updates=updates)
 
 
 def repaint_card(ctx, messenger, voice, chat: str, source: str, built: dict, *,
@@ -131,9 +138,9 @@ class ProjectTalk:
             return "owner_only"
         chat = str(event.get("chat_id") or "")
         pid = str(raw.get("project_id") or "")
-        event_id = str(event.get("event_id") or "")
+        event_id = str(event.get("event_id") or "").strip()
         if not event_id:
-            event_id = str(event.get("message_id") or "")
+            event_id = f"{event.get('message_id') or 'click'}-{uuid.uuid4().hex[:12]}"
         record = projects.read_record(ctx.state_dir, pid) if pid else None
         if not record or not chat or record.get("chat_id") != chat:
             if chat and event_id:

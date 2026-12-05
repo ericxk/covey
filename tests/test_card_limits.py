@@ -366,6 +366,39 @@ class MessengerCheckTest(_MessengerCase):
                                                          voice=VOICE, update_only=False))
             self.assertEqual(len(self.lark.sent), 1)
 
+    def test_record_cards_update_record_panel_230031_tells_expired_without_retry_hint(self):
+        import tempfile
+        from pathlib import Path
+        from types import SimpleNamespace
+        from covey.app.turns.record_cards import RecordCards
+        from covey.core.jobs import upsert_job_record
+
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp)
+            record = upsert_job_record(state, "k_old", job_id=9, topic_id="t" * 32, chat_id="oc_1",
+                                       card_id="c_old", card_message_id="om_old", card_sequence=1)
+            cards_holder = SimpleNamespace(
+                messenger=self.messenger, voice=VOICE,
+                runtime=SimpleNamespace(jobs=SimpleNamespace(topic_jobs=lambda *_: [])),
+            )
+            rc = RecordCards(cards_holder)
+            ctx = SimpleNamespace(state_dir=state, topic_id="t" * 32, profile="p")
+            panel = {"tag": "markdown", "element_id": "process_panel", "content": "第 2 页"}
+            self.lark.answer, self.lark.failure = None, Failure("api_rejected", code="230031", detail="expired")
+            with self.assertRaisesRegex(ValueError, "卡片已超过 14 天无法更新（230031）") as caught:
+                rc.update_record_panel(ctx, "oc_1", "click1", {"message_id": "om_old"}, record, panel)
+            self.assertNotIn("重试", str(caught.exception))
+            self.assertIn("网页工作台", str(caught.exception))
+            self.assertEqual(self.messenger.last_outcome(), NOT_SENT)
+            self.assertEqual(len(self.lark.sent), 1)
+            self.assertIn("卡片已超过 14 天无法更新（230031）", self.lark.sent[0]["text"])
+            self.assertNotIn("稍后再点一次", self.lark.sent[0]["text"])
+
+            # Other errors keep the normal retry prompt.
+            self.lark.answer, self.lark.failure = None, Failure("network_timeout", True, True)
+            with self.assertRaisesRegex(ValueError, "翻页更新失败，请在原卡片重试"):
+                rc.update_record_panel(ctx, "oc_1", "click2", {"message_id": "om_old"}, record, panel)
+
 
 class PatchOrTellTest(_MessengerCase):
     def test_a_card_that_did_not_take_says_so_under_itself_once(self):

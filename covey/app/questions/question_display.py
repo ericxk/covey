@@ -151,13 +151,14 @@ class QuestionDisplay:
     """A Harness's question cards. Questions methods it uses are called through ``questions`` (the
     facade), so an override on the Questions instance still intercepts them."""
 
-    def __init__(self, harness, *, runtime, messenger, cards, questions) -> None:
+    def __init__(self, harness, *, runtime, messenger, cards, questions, artifacts=None) -> None:
         self.harness = harness
         self.runtime = runtime
         self.messenger = messenger
         self.voice = harness.voice
         self.cards = cards
         self.questions = questions
+        self.artifacts = artifacts
 
     def commit_display(self, ctx, path, shown, **fields):
         """Record whether the form went out. A question cancelled or answered while it was being
@@ -396,7 +397,7 @@ class QuestionDisplay:
             if len(cut.pages) > MAX_PAGES:
                 # Past MAX_PAGES cards (docs/ui.md U10): send the full output as a file first so the
                 # capped conclusion card never leaves a dangling file pointer.
-                artifacts = getattr(self.harness, "artifacts", None)
+                artifacts = self.artifacts or (self.questions.artifacts if self.questions is not None else None)
                 file_sent = False
                 if artifacts is not None and callable(getattr(artifacts, "send_result_file", None)):
                     file_ctx = (dataclasses.replace(ctx, reply_to_message_id=reply_to)

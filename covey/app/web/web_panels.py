@@ -438,8 +438,8 @@ def node_add(ctx, panel, payload, start=None) -> str:
             notice = panel.ssh_join(alias, args, command)
         except Exception:  # noqa: BLE001 - said on the page
             notice = f"⚠️ 经 SSH 安装 {alias} 失败"
-        ok = notice.startswith("✅")
-        write_join(ctx.state_dir, alias, state="done" if ok else "failed", message=notice.lstrip("✅⚠️ ").strip())
+        ok = notice.startswith(("✓", "✅"))
+        write_join(ctx.state_dir, alias, state="done" if ok else "failed", message=notice.lstrip("✓✅⚠️ ").strip())
 
     (start or (lambda work: threading.Thread(target=work, name=f"web-node-join-{alias}", daemon=True).start()))(join)
     from covey.app.nodes.node_panel import SSH_SECONDS

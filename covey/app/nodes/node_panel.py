@@ -188,6 +188,6 @@ class NodePanel:
         tail = (out.stdout.strip().splitlines() or [''])[-1]
         self.runtime.log(f'node ssh join alias={alias} rc={out.returncode}')
         if out.returncode == 0 and '"ok": true' in tail:
-            return f'✅ {alias} 已装好节点并连上 Hub，之后不再经 ssh。'
+            return f'✓ {alias} 已装好节点并连上 Hub，之后不再经 ssh。'
         reason = (out.stderr.strip().splitlines() or [tail or f'退出码 {out.returncode}'])[-1][:200]
         return f'⚠️ 经 ssh 安装 {alias} 没成功：{reason}'

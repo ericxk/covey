@@ -23,6 +23,7 @@ import re
 
 from covey.app.form_cards import click_token, publish_form, settle
 from covey.cards.settings_hub import LABELS, MEMORY, NODES, PROXY, RETIRED, tab_row
+from covey.cards.ui import strip_problem_mark
 from covey.core import memory, nodes
 from covey.core.locks import resource_lock
 from covey.core.state import read_json
@@ -240,5 +241,6 @@ class MenuPanel:
     def unsaved(self, ctx, record, text, suffix, **reply):
         """``text`` in the card's chat: what happened, which the card could not be redrawn to show."""
         voice = self.via.voice
-        self.via.messenger.send_message(ctx.profile, record['chat_id'], text, voice.key(self.kind + '-unsaved', suffix),
-                                        voice=voice, **reply)
+        _, clean = strip_problem_mark(text)
+        self.via.messenger.send_message(ctx.profile, record['chat_id'], clean or str(text or ''),
+                                        voice.key(self.kind + '-unsaved', suffix), voice=voice, **reply)

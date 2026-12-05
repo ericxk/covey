@@ -269,7 +269,7 @@ def switch(env, op_id, chat, topic_id, payload) -> str:
         update_repos(state, target.topic_id, lambda entries: merged_repos(entries, repos))
     if same:  # Only the repositories: topic.json's, no rebind (binding_revision and the session stay).
         set_repos()
-        after_ack(functools.partial(_note, env, app, target, chat, f"🔁 网页上改了用到的仓库：{moved[3:]}（会话不变）", op_id, topic_id))
+        after_ack(functools.partial(_note, env, app, target, chat, f"网页上改了用到的仓库：{moved[3:]}（会话不变）", op_id, topic_id))
         return f"已换配置：{moved}，会话不变"
     if key == current["model"] and budget == current["effort"]:
         model, effort = str(topic.get("model") or ""), str(topic.get("effort") or "")  # The topic's own, untouched (a preset, a default).

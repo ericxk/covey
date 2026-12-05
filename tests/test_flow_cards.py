@@ -444,11 +444,11 @@ class LongReplyCapTest(unittest.TestCase):
                         sent.append((key, text, kw.get("card")))
                         return True
 
-                    harness = SimpleNamespace(voice=Voice("t", "COVEY_TEST"),
-                                              artifacts=SimpleNamespace(send_result_file=send_file))
+                    harness = SimpleNamespace(voice=Voice("t", "COVEY_TEST"))
                     messenger = SimpleNamespace(send_message=send_msg)
                     display = QuestionDisplay(harness, runtime=SimpleNamespace(state_dir=state, log=lambda *_: None),
-                                              messenger=messenger, cards=None, questions=None)
+                                              messenger=messenger, cards=None, questions=None,
+                                              artifacts=SimpleNamespace(send_result_file=send_file))
                     calls = []
 
                     def fake_pages(text, *args, **kw):
@@ -467,6 +467,71 @@ class LongReplyCapTest(unittest.TestCase):
                     self.assertIn("核心改动已完成", sent[0][1])
                     self.assertIn(expected_cue, sent[0][1])
                     self.assertNotIn("全文见话题里的文件", sent[0][1])
+
+
+class QuestionOutputApartWiringTest(QuestionFixture, unittest.TestCase):
+    """Real BridgeApp -> Questions -> QuestionDisplay -> Artifacts wiring for >MAX_PAGES top-level output."""
+
+    def test_real_bridge_app_wires_artifacts_and_sends_result_file_before_capped_card(self):
+        from covey.cards.pages import MAX_PAGES, Page, Paged
+
+        self.assertIs(self.app.questions.artifacts, self.app.artifacts)
+        self.assertIs(self.app.questions.display.artifacts, self.app.artifacts)
+        self.assertFalse(hasattr(self.app.harness, "artifacts"))
+
+        long_text = "# 结论\n核心改动已完成。\n\n" + "\n\n".join(f"## 第 {i} 节\n" + "细节。" * 400 for i in range(80))
+        rec = {"chat_id": "oc_chat", "token": "tok_wired_1234", "topic_id": self.ctx_topic.topic_id, "job_id": 7}
+
+        for upload_effect, expected_cue, expected_order in (
+            ("file_k1", "完整内容已作为文件发在上方", ["upload", "file_msg", "card"]),
+            (OSError("disk"), "文件未能发出", ["upload", "card"]),
+        ):
+            with self.subTest(expected_cue=expected_cue):
+                events = []
+                sent_cards = []
+
+                def fake_upload(profile, filename, temp_path):
+                    events.append(("upload", filename, Path(temp_path).read_text(encoding="utf-8")))
+                    if isinstance(upload_effect, Exception):
+                        raise upload_effect
+                    return upload_effect
+
+                def fake_cardkit(profile, method, path, body, **kw):
+                    events.append(("file_msg", path, body))
+                    return {"code": 0}
+
+                def fake_send_message(profile, chat, text, key, **kw):
+                    events.append(("card", chat, key))
+                    sent_cards.append(text)
+                    return True
+
+                calls = []
+
+                def fake_pages(text, *args, **kw):
+                    calls.append(text)
+                    if len(calls) == 1:
+                        return Paged(tuple(Page({"schema": "2.0", "body": {"elements": []}}, f"p{i}")
+                                           for i in range(MAX_PAGES + 2)))
+                    return Paged((Page({"schema": "2.0", "body": {"elements": []}}, text),))
+
+                rec_case = {**rec, "token": f"tok_wired_{len(expected_order)}"}
+                with mock.patch("covey.app.artifacts.upload_chat_file", side_effect=fake_upload), \
+                        mock.patch.object(self.app.messenger, "cardkit", side_effect=fake_cardkit), \
+                        mock.patch.object(self.app.messenger, "send_message", side_effect=fake_send_message), \
+                        mock.patch("covey.app.questions.question_display.output_pages", side_effect=fake_pages), \
+                        mock.patch("covey.app.butler.relay_send.linked", side_effect=lambda *a, **kw: (a[2], a[3])), \
+                        mock.patch("covey.app.butler.relay_send.remember_sent"):
+                    self.app.questions.display.output_apart(self.ctx_topic, rec_case, long_text, None, "")
+
+                self.assertEqual([e[0] for e in events], expected_order)
+                self.assertIn("核心改动已完成", events[0][2])
+                if expected_order[1] == "file_msg":
+                    self.assertEqual(events[1][1], "/open-apis/im/v1/messages")
+                    self.assertEqual(events[1][2]["msg_type"], "file")
+                self.assertEqual(len(sent_cards), 1)
+                self.assertIn("核心改动已完成", sent_cards[0])
+                self.assertIn(expected_cue, sent_cards[0])
+                self.assertNotIn("全文见话题里的文件", sent_cards[0])
 
 
 if __name__ == "__main__":

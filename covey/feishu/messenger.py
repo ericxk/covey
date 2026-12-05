@@ -278,8 +278,8 @@ class Messenger:
         return self._noted(self._bot(profile, "im", "messages", "patch", "--params", json.dumps({"message_id": message_id}),
                                      "--data", json.dumps(data, ensure_ascii=False)) is not None)
 
-    def _tell_not_updated(self, profile, message_id, failure, how, *, voice: Voice | None, chat_id="",
-                          what="卡片", where="") -> None:
+    def tell_not_updated(self, profile, message_id, failure, how, *, voice: Voice | None, chat_id="",
+                         what="卡片", where="") -> None:
         """Send one deduped plain-text explanation under ``message_id`` when a card update failed."""
         self.log(f"card not updated what={what} outcome={how} category={getattr(failure, 'category', '-') or '-'} "
                  f"code={getattr(failure, 'code', '') or '-'}")
@@ -307,8 +307,8 @@ class Messenger:
         a line; ``voice`` None: the log line only. Whether the card was replaced; ``last_outcome`` is the card's."""
         if self.patch_card(profile, message_id, card):
             return True
-        self._tell_not_updated(profile, message_id, last_failure(), self.last_outcome(),
-                               voice=voice, chat_id=chat_id, what=what, where=where)
+        self.tell_not_updated(profile, message_id, last_failure(), self.last_outcome(),
+                              voice=voice, chat_id=chat_id, what=what, where=where)
         return False
 
     def pin(self, profile, message_id) -> bool:
@@ -472,10 +472,14 @@ class Messenger:
         """One write to ``part`` of a card (``elements``, ``elements/<id>``, ``settings``,
         ``batch_update``): ``body`` plus the write's sequence and key. None, not sent, when the part alone is over a
         card's limits (``refused``)."""
+        self._set_outcome(UNCERTAIN)
         if self.refused(body, step="write", whole=False):
+            self._set_outcome(NOT_SENT)
             return None
-        return self.cardkit(profile, method, f"{CARDS}/{card_id}/{part}",
-                            {**body, "sequence": sequence, "uuid": key}, **kwargs)
+        res = self.cardkit(profile, method, f"{CARDS}/{card_id}/{part}",
+                           {**body, "sequence": sequence, "uuid": key}, **kwargs)
+        self._noted(res is not None)
+        return res
 
     def publish_card(self, ctx, chat_id, event_id, card, source_message="", *, voice: Voice, update_only=False,
                      on_sent=None, card_id="", on_created=None, about=None):
@@ -504,9 +508,9 @@ class Messenger:
                     return True
                 failure = last_failure()
                 if getattr(failure, "code", "") == CARD_EXPIRED:
-                    self._tell_not_updated(ctx.profile, source_message, failure, self.last_outcome(),
-                                           voice=voice, chat_id=chat_id,
-                                           what=(about.what if about else "") or "卡片")
+                    self.tell_not_updated(ctx.profile, source_message, failure, self.last_outcome(),
+                                          voice=voice, chat_id=chat_id,
+                                          what=(about.what if about else "") or "卡片")
                     if update_only:
                         raise ValueError(f"{reason(failure)}，请前往网页工作台查看或重新打开新卡操作")
                     return False

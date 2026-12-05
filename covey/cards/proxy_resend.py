@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from covey.core.text import literal
 from covey.cards.elements import markdown_panel, panel_card
+from covey.cards.ui import problem_line
 from covey.core.proxy import digest, unsent
 
 RESEND = 'bridge_proxy_resend'
@@ -75,5 +76,5 @@ def resend_card(view, batch, who, chat=''):
             '点“重新发送”原样再发这条，不重新生成。也可以在本话题 @机器人 说“重新回复”，或直接说怎么回，那一轮的回复会发给对方。'
             + (LOGIN_HINT if '登录' in reason else ''))})
     if view.get('notice'):
-        elements.append({'tag': 'markdown', 'content': view['notice']})
+        elements.append(problem_line(view['notice']))
     return panel_card(elements, heading, forward=False)  # The reply is the owner's alone: no forwarding.

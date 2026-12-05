@@ -716,6 +716,7 @@ class PanelTest(unittest.TestCase):
             run.return_value = subprocess.CompletedProcess([], 0, '{"ok": true, "alias": "gpu1"}\n', "")
             notice = self.panel.ssh_join("gpu1", ["me@host", "-p", "2222"], "curl x | python3 -")
         self.assertIn("已装好", notice)
+        self.assertNotIn("✅", notice)
         argv = run.call_args.args[0]
         self.assertEqual(argv[:5], ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=15"])
         self.assertEqual(argv[-1], "curl x | python3 -")

@@ -574,6 +574,64 @@ class ProjectSlashEndToEndTests(UnifiedCase):
         self.assertEqual(calls, [1, 2])
         self.assertNotIn("/board", json.dumps(slash_cards.not_found_card("无", []), ensure_ascii=False))
 
+    def test_fold_picker_rereads_folded_state_under_lock_and_empty_preview_resets_sent(self):
+        from covey.app.project import project_slash as ps_mod
+        from covey.app.project.project_talk import browse_card_lock
+
+        self.send("/p", mid="m_race")
+        _, card_mid, _ = self.sent_cards[0]
+        real_lock = browse_card_lock
+
+        # Flip saved folded=True right before entering browse_card_lock to prove fold_picker re-reads under lock.
+        def lock_after_flip(state, voice, mid):
+            ctx_mgr = real_lock(state, voice, mid)
+            path = self.app.project_slash._card_path(state, mid)
+            doc = json.loads(path.read_text(encoding="utf-8"))
+            doc["folded"] = True
+            write_json(path, doc)
+            return ctx_mgr
+
+        with mock.patch.object(ps_mod, "browse_card_lock", side_effect=lock_after_flip):
+            self.assertEqual(self.app.project_slash.fold_picker(self.ctx, CHAT, "m_race2", card_mid), "unfold")
+        self.assertFalse(self.app.project_slash._read_card(self.ctx.state_dir, card_mid).get("folded"))
+
+        # _pick_submit with has_body=True, source_event=None, and empty preview resets sent=False and notifies.
+        self.app.messenger.send_message.reset_mock()
+        empty_mid = "om_pick_empty_preview"
+        self.app.project_slash._save_card(self.ctx.state_dir, empty_mid, {
+            "kind": "project_pick", "chat_id": CHAT, "card_id": "cid_empty", "sequence": 0,
+            "query": "Covey", "has_body": True, "preview": "   ", "source_event": None,
+            "source_message_id": "om_orig_e", "has_media": False, "has_quote": False, "sent": False,
+        })
+        self.click({"kind": slash_cards.PICK_SEND_KIND, "project_id": self.p1["id"]}, mid=empty_mid, event_id="ev_e1")
+        self.assertFalse(self.app.project_slash._read_card(self.ctx.state_dir, empty_mid).get("sent"))
+        self.assertEqual(self.app.messenger.send_message.call_count, 1)
+        self.assertIn("已失效", self.app.messenger.send_message.call_args.args[2])
+
+    def test_top_limit_zero_sync_loop_backs_off_and_stops_after_max_failures(self):
+        from covey.app.project import project_slash as ps_mod
+
+        waits = []
+        calls = []
+
+        def fake_wait(timeout):
+            waits.append(timeout)
+            return False
+
+        def always_fail(ctx):
+            calls.append(len(calls) + 1)
+            return {"ok": False, "error": "network", "synced": [], "unchanged": [], "deleted": [], "failed": []}
+
+        write_json(self.app.project_slash.managed_path(self.ctx.state_dir), {
+            "managed": {"p_old": {"project_id": "p1"}}, "ok": False, "last_digest": "x", "last_sync_at": 0,
+        })
+        with mock.patch.dict(os.environ, {core.TOP_ENV: "0"}), \
+                mock.patch.object(self.app.project_slash, "sync_dynamic", side_effect=always_fail), \
+                mock.patch.object(self.app.runtime.shutdown, "wait", side_effect=fake_wait):
+            self.app.project_slash.sync_loop(self.ctx)
+        self.assertEqual(len(calls), ps_mod.TOP_ZERO_MAX_FAILURES)
+        self.assertEqual(waits, [ps_mod.START_WAIT, 30, 60, 120, 240, 300])
+
 
 if __name__ == "__main__":
     unittest.main()
