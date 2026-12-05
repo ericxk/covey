@@ -29,6 +29,8 @@ const CHUNK = 4;
 const INBOX_STEP_MS = 200;
 /** K1（T1082）：推来的一批什么都没写进库（rev 都没变）时，last_sync（页面上的 synced_at）最多多久刷新一次。页面 3 分钟没同步才提示 */
 export const SYNCED_EMPTY_MS = 30_000;
+/** v70：过期 steps_fetch 缓存（payload._data）的异步清理节流间隔（毫秒） */
+const STEPS_DATA_CLEAN_MS = 5 * 60_000;
 /** 整批写的类型和先后：话题先于轮次（话题的 last_seq 先删掉推丢了的旧轮次，再写新的轮次） */
 const BATCH_ORDER: SyncType[] = ['project', 'topic', 'turn', 'question', 'collab'];
 
@@ -70,6 +72,9 @@ export class WorkbenchSyncService {
   private noBatch = false;
   /** 这个进程上次写 last_sync 的时刻（毫秒）：空批 SYNCED_EMPTY_MS 内不再写 */
   private lastSyncWrite = 0;
+  /** v70：上次异步清理过期 steps_fetch._data 的时刻（毫秒）与并发锁 */
+  private lastStepsClean = 0;
+  private cleaningStepsData = false;
   /** data_rev 欠着一次加一：写库中途出错（可能已经写进去一部分）、加一那条语句没成功时记下，下一次推送不管写没写都补加。
    *  进程刚起来也算欠着（上一个进程可能死在写完数据、加一之前） */
   private pendingBump = true;
@@ -104,6 +109,7 @@ export class WorkbenchSyncService {
       throw e;
     }
     await this.touchSynced(wrote.n + removed > 0, snap);
+    void this.maybeCleanStepsData();
     return { ok: true, upserted: wrote.n, skipped: items.length - wrote.n, deleted: removed };
   }
 
@@ -503,17 +509,26 @@ export class WorkbenchSyncService {
     if (results.length) {
       const prepared = results.map((r: AckResult) => {
         let data: Record<string, unknown> | null = null;
+        let state: 'done' | 'failed' = r.state;
+        let message: string = str(r.message);
         if (r.data !== undefined && r.data !== null) {
           if (typeof r.data === 'object' && !Array.isArray(r.data)) {
             const bytes: number = Buffer.byteLength(JSON.stringify(r.data), 'utf8');
-            if (bytes <= ACK_DATA_MAX_BYTES) data = r.data as Record<string, unknown>;
-            else this.logger.warn(`回执 ${str(r.op_id)} 的 data 超过 ${ACK_DATA_MAX_BYTES} 字节（${bytes}），已跳过`);
+            if (bytes <= ACK_DATA_MAX_BYTES) {
+              data = r.data as Record<string, unknown>;
+            } else {
+              this.logger.warn(`回执 ${str(r.op_id)} 的 data 超过 ${ACK_DATA_MAX_BYTES} 字节（${bytes}），置为 failed`);
+              state = 'failed';
+              message = '这一轮的步骤数据超过单次传输上限，暂时只能查看已同步步骤';
+            }
           } else {
-            this.logger.warn(`回执 ${str(r.op_id)} 的 data 不是对象，已跳过`);
+            this.logger.warn(`回执 ${str(r.op_id)} 的 data 不是对象，置为 failed`);
+            state = 'failed';
+            message = '回执数据格式异常，请稍后重试';
           }
         }
         if (data) hasData = true;
-        return { op_id: str(r.op_id), state: r.state, message: str(r.message), data };
+        return { op_id: str(r.op_id), state, message, data };
       });
       const rows: string = JSON.stringify(prepared);
       const patchedExpr = patched ? sql` || jsonb_build_object('_patched', ${JSON.stringify(patched)}::jsonb)` : sql``;
@@ -522,22 +537,32 @@ export class WorkbenchSyncService {
       updated = await this.write(sql`update outbox set state = x.state, message = x.message, acked_at = now(), _updated_at = now()${extra}
         from jsonb_to_recordset(${rows}::jsonb) as x(op_id text, state text, message text, data jsonb)
         where outbox.op_id = x.op_id and outbox.state = 'new' returning 1 as n`);
-      if (hasData && updated > 0) {
-        // 清理 10 分钟前已消费的按需步骤数据，避免大回包长期滞留 outbox 表
-        await this.db.execute(sql`update outbox set payload = payload - '_data'
-          where kind = 'steps_fetch' and payload->'_data' is not null and acked_at < now() - interval '10 minutes'`).catch((e: unknown) => {
-          this.logger.warn(`清理过期 steps_fetch 缓存失败：${(e as Error)?.message || String(e)}`);
-        });
-      }
     }
     // 叫醒挂着等这条回执的浏览器请求（GET /api/outbox/:opId?wait=）
     if (updated > 0) wake('ack');
+    if (hasData && updated > 0) void this.maybeCleanStepsData();
     return {
       ok: true,
       updated,
       ...(itemsUpserted !== undefined ? { items_upserted: itemsUpserted } : {}),
       ...(itemsError ? { items_error: itemsError } : {}),
     };
+  }
+
+  /** v70：异步节流清理 10 分钟前已消费的 steps_fetch._data，避免最后一批大回包长期滞留库中 */
+  private async maybeCleanStepsData(): Promise<void> {
+    const now: number = Date.now();
+    if (this.cleaningStepsData || now - this.lastStepsClean < STEPS_DATA_CLEAN_MS) return;
+    this.cleaningStepsData = true;
+    this.lastStepsClean = now;
+    try {
+      await this.db.execute(sql`update outbox set payload = payload - '_data'
+        where kind = 'steps_fetch' and payload->'_data' is not null and acked_at < now() - interval '10 minutes'`);
+    } catch (e: unknown) {
+      this.logger.warn(`清理过期 steps_fetch 缓存失败：${(e as Error)?.message || String(e)}`);
+    } finally {
+      this.cleaningStepsData = false;
+    }
   }
 
   /** K5：回执随带的条目合不合规矩；不合返回原因（不抛：回执本身照记） */

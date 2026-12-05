@@ -302,14 +302,14 @@ export class WorkbenchController {
     return this.uploads.done(id);
   }
 
-  /** K5（T1082）：Covey 回执随带了条目时，响应带 patched（哪些条目已经在库里），页面取一次增量就够 */
+  /** K5（T1082）：Covey 回执随带了条目时，响应带 patched；v70 steps_fetch 随带最大 2 MiB 步骤 data，走 respond() 流式写出避免平台日志拦截器二次序列化 */
   @Get('outbox/:opId')
-  outboxStatus(@Req() req: Request, @Res({ passthrough: true }) res: Response, @Param('opId') opId: string, @Query('wait') wait?: string): Promise<OutboxStatus> {
+  outboxStatus(@Req() req: Request, @Res() res: Response, @Param('opId') opId: string, @Query('wait') wait?: string): Promise<void> {
     mustBeOwner(req);
     // wait（秒，可选，≤8）：还没有回执就挂着等；页面断开了就不再等
     let closed = false;
     res.once('close', () => { closed = true; });
-    return timed(res, () => this.svc.outboxStatus(opId, waitSeconds(wait, OUTBOX_WAIT_MAX) * 1000, () => closed));
+    return respond<OutboxStatus>(req, res, () => this.svc.outboxStatus(opId, waitSeconds(wait, OUTBOX_WAIT_MAX) * 1000, () => closed));
   }
 
   @Post('outbox')

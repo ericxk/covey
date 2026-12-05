@@ -1,6 +1,7 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { ChevronDown, ChevronRight } from 'lucide-react';
 import type { SnapshotTopic, StepView, TurnAnswer, TurnImage, TurnView } from '@shared/api.interface';
+import { useWebOps } from '@client/src/hooks/use-workbench';
 import { AnswerFoot } from './AnswerFoot';
 import { answerBrief, routeBreaks } from './answerBrief';
 import { ArtifactFold } from './ArtifactFold';
@@ -8,6 +9,7 @@ import { Md } from './Md';
 import { QuoteButton } from './RoomBits';
 import { ProcessStream } from './Waterfall';
 import { Pill, useTick } from './ui';
+import { canDo } from './webOps';
 import { ctxLimitOk, turnStats } from './lib';
 import { fmtDur, fmtTok, fmtWindow, shortWhen } from './format';
 import { isAnswerBody, progressNote, saidLabel, shownText } from './topicText';
@@ -140,18 +142,34 @@ export const AgentTurn = React.memo(function AgentTurn({ turn, hl, who, avatar, 
   /** 运行中所属话题快照：把底部等待提示收进同一张轻量过程卡里，消除三层割裂 */
   liveTopic?: SnapshotTopic;
 }) {
+  const ops = useWebOps();
   const live: boolean = turn.status === 'running';
   const now: number = useTick(live ? 1000 : 3600000);
   const [open, setOpen] = useState<boolean>(false);
   const [whole, setWhole] = useState<boolean>(false);
+  const [loadedMeta, setLoadedMeta] = useState<{ totalSteps: number; toolSec: number } | null>(null);
+  useEffect(() => {
+    setLoadedMeta(null);
+  }, [turn.key, turn.job_id]);
+  const onStepsLoaded = useCallback((summary: { totalSteps: number; toolSec: number }): void => {
+    setLoadedMeta((prev) => (
+      prev && prev.totalSteps === summary.totalSteps && Math.round(prev.toolSec) === Math.round(summary.toolSec)
+        ? prev
+        : summary
+    ));
+  }, []);
   const folded = useMemo(() => (brief ? answerBrief(turn.body) : null), [brief, turn.body]);
   const st = turnStats(turn);
   const elapsed: number | null = live && turn.started_at ? now - turn.started_at : (st?.seconds ?? turn.seconds ?? null);
+  const chipElapsed: number | null = elapsed ?? (loadedMeta && loadedMeta.toolSec > 0 ? loadedMeta.toolSec : null);
   const hasFigs: boolean = !!(turn.usage || turn.speed || turn.context);
   const hasProgressNotes: boolean = !!(turn.progress_notes && turn.progress_notes.length);
   const hasLiveNotes: boolean = live && !hideBody && (hasProgressNotes || !!turn.body?.trim());
-  const chip: boolean = !live && !!(st || hasFigs || hasProgressNotes);
-  const showProcess: boolean = open && (!!turn.steps?.length || hasFigs || hasProgressNotes);
+  const effectiveTopicKey: string | undefined = turn.topic_key ?? topicKey;
+  const hasSteps: boolean = !!(turn.steps?.length || (turn.total_steps ?? 0) > 0);
+  const canLoadOlderSteps: boolean = !live && !hasSteps && !!effectiveTopicKey && !!turn.job_id && (ops === undefined || canDo(ops, 'steps_fetch'));
+  const chip: boolean = !live && !!(st || hasFigs || hasProgressNotes || canLoadOlderSteps);
+  const showProcess: boolean = open && (!!turn.steps?.length || hasFigs || hasProgressNotes || canLoadOlderSteps);
   const cur: StepView | undefined = live && turn.steps?.length ? ([...turn.steps].reverse().find((s: StepView) => s.status === 'running') ?? turn.steps[turn.steps.length - 1]) : undefined;
   const liveNote = live && liveTopic ? progressNote(liveTopic.progress, now) : null;
   const liveHeadline: string = turn.stopping
@@ -175,8 +193,16 @@ export const AgentTurn = React.memo(function AgentTurn({ turn, hl, who, avatar, 
       {chip ? (
         <button type="button" className="fold" onClick={() => setOpen(!open)} aria-expanded={open} style={{ border: 0, cursor: 'pointer' }}>
           {open ? <ChevronDown /> : <ChevronRight />}
-          {st ? <>工具 {st.tools}{st.thinks ? ` · 思考 ${st.thinks}` : ''}</> : hasProgressNotes ? `进展 ${turn.progress_notes!.length}` : '过程'}
-          {elapsed ? ` · ${fmtDur(elapsed)}` : ''}
+          {st
+            ? <>工具 {st.tools}{st.thinks ? ` · 思考 ${st.thinks}` : ''}</>
+            : loadedMeta && loadedMeta.totalSteps > 0
+              ? <>工具 {loadedMeta.totalSteps}</>
+              : hasProgressNotes
+                ? `进展 ${turn.progress_notes!.length}`
+                : canLoadOlderSteps
+                  ? '查看执行过程'
+                  : '过程'}
+          {chipElapsed ? ` · ${fmtDur(chipElapsed)}` : ''}
         </button>
       ) : null}
       {hasLiveCard ? (
@@ -199,7 +225,7 @@ export const AgentTurn = React.memo(function AgentTurn({ turn, hl, who, avatar, 
       ) : null}
       {!live && showProcess ? (
         <ProcessStream
-          topicKey={turn.topic_key ?? topicKey}
+          topicKey={effectiveTopicKey}
           jobId={turn.job_id}
           steps={turn.steps}
           totalSteps={turn.total_steps}
@@ -209,6 +235,7 @@ export const AgentTurn = React.memo(function AgentTurn({ turn, hl, who, avatar, 
           startedAt={turn.started_at}
           elapsed={elapsed}
           collapsible={false}
+          onStepsLoaded={onStepsLoaded}
           footer={<Figures turn={turn} />}
         />
       ) : null}

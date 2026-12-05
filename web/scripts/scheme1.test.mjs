@@ -657,9 +657,120 @@ test('长任务按需加载（v70 steps_fetch）：664 步实时合并、真实�
   // 6. 前端接线守卫：chatTurn 传 topicKey/jobId，Waterfall 具备按需拉取、降级文案与 content-visibility
   const ct = readCv('chatTurn.tsx');
   const wf = readCv('Waterfall.tsx');
-  assert.match(ct, /<ProcessStream[\s\S]*?topicKey=\{turn\.topic_key \?\? topicKey\}[\s\S]*?jobId=\{turn\.job_id\}/u);
+  assert.match(ct, /<ProcessStream[\s\S]*?topicKey=\{effectiveTopicKey\}[\s\S]*?jobId=\{turn\.job_id\}/u);
   assert.match(wf, /kind: 'steps_fetch'/u);
   assert.match(wf, /canDo\(ops, 'steps_fetch'\)/u);
   assert.match(wf, /当前 Covey 版本暂不支持加载更早步骤/u);
   assert.match(readCv('scheme1.css'), /content-visibility:\s*auto/u);
+});
+
+test('第四轮审查修复守卫：>80 步断层不漂移序号、无 id 步骤去重、叙事总预算、状态机/滚屏锚定/无指标旧轮与 CSS 变量', async () => {
+  const PS = await import('../client/src/cv/processStream.ts');
+  const T0 = 1776100000;
+  const mkStep = (i, withId = true, status = 'done') => ({
+    ...(withId ? { id: `s${i}` } : {}),
+    kind: i % 2 === 0 ? 'command' : 'read',
+    label: `执行命令：步骤 ${i}`,
+    started_at: T0 + i * 2,
+    ended_at: status === 'running' ? null : T0 + i * 2 + 1,
+    status,
+  });
+
+  // 1. 运行态在全量 1..664 之后推进超 80 步（synced 仅剩 681..760，totalSteps=760）：识别中间断层，绝不跨断层拼接或漂移第 1 步序号
+  const fetched664 = {
+    steps: Array.from({ length: 664 }, (_, i) => mkStep(i + 1)),
+    total_steps: 664,
+    complete: true,
+  };
+  const syncedTail80 = Array.from({ length: 80 }, (_, i) => mkStep(681 + i, true, i === 79 ? 'running' : 'done'));
+  const gapped = PS.mergeFullProcess(fetched664, syncedTail80, 760, undefined);
+  assert.equal(gapped.gap, true);
+  assert.equal(gapped.staleNewCount, 96);
+  assert.equal(gapped.startIndex, 1);
+  assert.equal(gapped.steps.length, 664, '不把 681..760 跨断层拼到 664 后面');
+  assert.equal(gapped.totalSteps, 760);
+  const gapModel = PS.buildProcessModel({
+    steps: gapped.steps,
+    totalSteps: gapped.totalSteps,
+    startIndex: gapped.startIndex,
+    live: true,
+    now: T0 + 2000,
+  });
+  assert.equal(gapModel.truncated, true);
+  assert.equal(gapModel.steps[0].index, 1, '第 1 步保持序号 1，绝不漂移为 17');
+  assert.equal(gapModel.steps[663].index, 664);
+
+  // 2. 缺少可选 StepView.id 的步骤通过 stepMatchKey 稳定去重与就地更新状态，零重复行
+  const noIdFetched = {
+    steps: Array.from({ length: 10 }, (_, i) => mkStep(i + 1, false, i === 9 ? 'running' : 'done')),
+    total_steps: 10,
+    complete: true,
+  };
+  const noIdSynced = [
+    mkStep(8, false, 'done'),
+    mkStep(9, false, 'done'),
+    mkStep(10, false, 'done'),
+    mkStep(11, false, 'running'),
+  ];
+  const mergedNoId = PS.mergeFullProcess(noIdFetched, noIdSynced, 11, undefined);
+  assert.equal(mergedNoId.gap, false);
+  assert.equal(mergedNoId.steps.length, 11, '缺 id 步骤不产生重复行');
+  assert.equal(mergedNoId.steps[9].status, 'done');
+  assert.equal(mergedNoId.steps[10].status, 'running');
+
+  // 3. 叙事模式 16 章 × 80 步 = 1,280 步受 NARRATIVE_TOTAL_STEP_BUDGET (160) 约束，不再一次挂载 1,280 行
+  const heavySteps = [];
+  const heavyNotes = [];
+  for (let c = 0; c < 16; c++) {
+    const chStart = T0 + c * 200;
+    heavyNotes.push({ id: `ch-${c + 1}`, at: chStart, text: `第 ${c + 1} 阶段` });
+    for (let s = 0; s < 80; s++) {
+      heavySteps.push({
+        id: `c${c}-s${s}`,
+        kind: 'command',
+        label: `执行命令：c${c}-s${s}`,
+        started_at: chStart + 1 + s * 2,
+        ended_at: chStart + 2 + s * 2,
+        status: 'done',
+      });
+    }
+  }
+  const heavyModel = PS.buildProcessModel({
+    steps: heavySteps,
+    totalSteps: heavySteps.length,
+    progressNotes: heavyNotes,
+    live: false,
+  });
+  const budgeted = PS.sliceChapters(heavyModel.chapters, {
+    live: false,
+    expandedEarlier: true,
+    slowOnly: false,
+    maxShown: 16,
+    stepBudget: PS.NARRATIVE_TOTAL_STEP_BUDGET,
+  });
+  const mountedRows = budgeted.shown.reduce((sum, ch) => sum + Math.min(ch.steps.length, PS.CHAPTER_STEP_PAGE), 0);
+  assert.ok(mountedRows <= PS.NARRATIVE_TOTAL_STEP_BUDGET + PS.CHAPTER_STEP_PAGE, `初始挂载受预算控制，实测 ${mountedRows}`);
+  assert.ok(budgeted.earlierCount > 0, '超出预算的较早章节保持折起');
+
+  // 4. 源码守卫：加载中禁点、retryable:false 不重发、滚屏锚定与 unfollow、hlTimer 独立、无指标旧轮与外层摘要刷新、sendOp 跟踪去重 op_id、CSS 变量修正
+  const wf = readCv('Waterfall.tsx');
+  assert.match(wf, /disabled=\{fetchState\.status === 'loading'\}/u);
+  assert.match(wf, /const blockedFallback: boolean = fetchState\.status === 'fallback' && !fetchState\.retryable;/u);
+  assert.match(wf, /covey:feed-unfollow/u);
+  assert.match(wf, /LIVE_CACHE_TTL_MS/u);
+  assert.match(wf, /onStepsLoaded\(/u);
+  assert.match(readCv('useFeedScroll.ts'), /addEventListener\('covey:feed-unfollow'/u);
+  assert.match(readCv('useFeedWindow.ts'), /hlTimer/u);
+  const ct = readCv('chatTurn.tsx');
+  assert.match(ct, /canLoadOlderSteps/u);
+  assert.match(ct, /onStepsLoaded=\{onStepsLoaded\}/u);
+  assert.match(ct, /查看执行过程/u);
+  assert.match(readCv('sendOp.ts'), /posted\?\.op_id/u);
+  const css = readCv('scheme1.css');
+  assert.doesNotMatch(css, /var\(--ac\)/u);
+  assert.doesNotMatch(css, /var\(--bg-surface\)/u);
+  assert.match(css, /minmax\(56px,\s*max-content\)/u);
+  assert.match(css, /minmax\(52px,\s*max-content\)/u);
+  assert.match(css, /\.ps-fold-btn\s*\{[^}]*text-align:\s*left/u);
+  assert.match(css, /contain-intrinsic-size:\s*auto 44px/u);
 });

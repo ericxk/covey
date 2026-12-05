@@ -1922,6 +1922,72 @@ class ExtrasTest(WebCase):
         self.sync.inbox_once()
         self.assertEqual(self.web.acks[-1]["state"], "failed")
 
+    def test_steps_fetch_ack_replay_live_book_non_ascii_and_byte_cap(self):
+        from covey.core.trace_store import save_trace, trace_path
+        self.runtime.access.is_owner = lambda open_id: open_id == "ou_owner"
+        self.topic(status="running", lines=(("user", "跑长任务复验"),))
+        job_key = f"k-{TOPIC[:4]}"
+        write_job(self.state, job_key, job_id=1400, status="running", timings={"backend_started": T0})
+
+        # 1. Non-ASCII digit job_id (e.g. superscript or Arabic-Indic digits) is rejected cleanly.
+        for seq, bad_id in ((1, "²"), (2, "١٢")):
+            self.web.op("steps_fetch", seq, f"op-sf-nonascii-{seq}", TOPIC, job_id=bad_id)
+        self.sync.inbox_once()
+        self.assertEqual([a["state"] for a in self.web.acks[-2:]], ["failed", "failed"])
+
+        # 2. Live memory channel (live.book()) is preferred even before trace hits disk.
+        live_steps = {f"ls{i}": {"title": "执行命令", "detail": f"echo live {i}", "status": "done", "started": T0 + i, "ended": T0 + i + 0.4}
+                      for i in range(120)}
+        live_snap = {"steps": live_steps, "step_order": [f"ls{i}" for i in range(120)], "started_at": T0}
+        stem = trace_path(self.state, job_key).stem
+        fake_book = SimpleNamespace(trace=lambda name: live_snap if name == stem else None)
+        with mock.patch.object(web_ops.live, "book", return_value=fake_book):
+            self.web.op("steps_fetch", 3, "op-sf-live", TOPIC, job_id="1400")
+            self.sync.inbox_once()
+        live_ack = self.web.acks[-1]
+        self.assertEqual((live_ack["op_id"], live_ack["state"]), ("op-sf-live", "done"))
+        self.assertEqual(len(live_ack["data"]["steps"]), 120)
+        self.assertEqual((live_ack["data"]["steps"][0]["id"], live_ack["data"]["steps"][-1]["id"]), ("ls0", "ls119"))
+
+        # 3. First ack failure for steps_fetch replays read-only steps_fetch with full data (never data-less done).
+        write_job(self.state, job_key, job_id=1400, status="done", timings={"backend_started": T0, "execution_finished": T0 + 200})
+        save_trace(self.state, job_key, live_snap)
+        self.web.op("steps_fetch", 4, "op-sf-retry", TOPIC, job_id="1400")
+        real_request = self.sync.client.request
+
+        def fail_ack(method, path, body=None, **kw):
+            if path == "/sync/ack":
+                raise WebError("HTTP 502", status=502)
+            return real_request(method, path, body, **kw)
+
+        with mock.patch.object(app_web, "ACK_RETRY_WAIT", 0), mock.patch.object(self.sync.client, "request", side_effect=fail_ack):
+            self.sync.inbox_once()
+        self.assertEqual(self.sync.ledger.ops["op-sf-retry"]["state"], "done")
+        self.sync.inbox_once()
+        retry_ack = self.web.acks[-1]
+        self.assertEqual((retry_ack["op_id"], retry_ack["state"]), ("op-sf-retry", "done"))
+        self.assertEqual(len(retry_ack["data"]["steps"]), 120)
+
+        # 4. If trace was purged before ack replay, replay downgrades cleanly to failed instead of empty done.
+        self.web.op("steps_fetch", 5, "op-sf-retry-gone", TOPIC, job_id="1400")
+        with mock.patch.object(app_web, "ACK_RETRY_WAIT", 0), mock.patch.object(self.sync.client, "request", side_effect=fail_ack):
+            self.sync.inbox_once()
+        trace_path(self.state, job_key).unlink()
+        self.sync.inbox_once()
+        gone_replay = self.web.acks[-1]
+        self.assertEqual((gone_replay["op_id"], gone_replay["state"]), ("op-sf-retry-gone", "failed"))
+        self.assertNotIn("data", gone_replay)
+        self.assertEqual(self.sync.ledger.ops["op-sf-retry-gone"]["state"], "failed")
+
+        # 5. Byte budget cap in web_turns.full_process keeps newest steps and marks complete=False.
+        huge_steps = {f"h{i}": {"title": "执行命令", "detail": "x" * 1600, "status": "done", "started": T0 + i, "ended": T0 + i + 0.5}
+                      for i in range(120)}
+        capped = web_turns.full_process({"steps": huge_steps, "step_order": [f"h{i}" for i in range(120)], "started_at": T0}, max_bytes=64_000)
+        self.assertFalse(capped["complete"])
+        self.assertEqual(capped["total_steps"], 120)
+        self.assertLess(len(capped["steps"]), 120)
+        self.assertEqual(capped["steps"][-1]["id"], "h119")
+
     def test_live_turn_unescapes_committed_notes_and_keeps_newest_within_budget(self):
         from covey.app.web.web_collect import live_notes_body
         from covey.core.text import safe_text

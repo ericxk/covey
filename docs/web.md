@@ -762,9 +762,9 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
 
 常规同步与网页数据库继续只保留每轮最近 80 步与最近 40 条进展说明（保持首屏与同步轻量）；当用户主动点击「全部工具」或「加载全部 N 步」（以及查看本地仍保留轨迹的较早轮次）时，通过只读发件 `steps_fetch` 一次性向 Bridge 拉取完整步骤与进展说明：
 
-- **发件与回执**：`POST /api/outbox` 发 `{kind: "steps_fetch", topic_key, payload: {job_id}}`；Bridge 在只读车道执行 `Ops.steps_fetch`，优先读取运行态内存轨迹（`live.book()`），否则通过 `load_trace` 读取本地 `.jsonl` / `.jsonl.gz` 或归档轨迹，经 `web_turns.full_process` 组装 `{steps, total_steps, progress_notes?, complete}` 后随 `POST /openapi/sync/ack` 的 `results[].data` 传回，不改写 `turns` 表也不触发话题重推。
-- **服务端透传与清理**：`ack` 将合法且不超过 `ACK_DATA_MAX_BYTES`（2 MiB）的 `data` 暂存到该发件行的 `payload._data`，并在下次按需回执时清理 10 分钟前已消费的 `_data`；`outboxOf` 等常规列表查询自动剥离 `_data` 并跳过 `steps_fetch` 行，仅 `GET /api/outbox/:opId` 返回经过整形的 `OutboxStatus.data`。
-- **前端体验与兼容**：点击「全部工具」或「加载全部 N 步」后显示加载态并在客户端按 `topicKey:jobId` 轻量缓存、与运行态实时同步增量合并，面对数百步长任务按分段流畅展开；遇到旧版 Bridge（`settings.ops` 不含 `steps_fetch`）、本机离线或轨迹已清理时，平滑退回继续展示已同步的最近 80 步并给出温和提示。
+- **发件与回执**：`POST /api/outbox` 发 `{kind: "steps_fetch", topic_key, payload: {job_id}}`（`topic_key` / `project_key` 不超过 128 UTF-8 字节，同 `(topic_key, job_id)` 20 秒内并发请求去重、15 秒内已完成且带数据的回执直接复用）；Bridge 在只读车道执行 `Ops.steps_fetch`（校验 ASCII 数字 `job_id`），优先读取运行态内存轨迹（`live.book()`），否则通过 `load_trace` 读取本地 `.jsonl` / `.jsonl.gz` 或归档轨迹，经 `web_turns.full_process` 组装 `{steps, total_steps, progress_notes?, complete}` 后随 `POST /openapi/sync/ack` 的 `results[].data` 传回，不改写 `turns` 表也不触发话题重推；若首次回执失败重放，重跑只读 `steps_fetch` 而不发空 `done`。
+- **服务端透传与清理**：`ack` 校验 `data` 须为合法对象且不超过 `ACK_DATA_MAX_BYTES`（2 MiB，超限记为 `failed` 并附可读原因），暂存到该发件行的 `payload._data`；唤醒长轮询后在 `ack` 与 `upsert` 入口按 5 分钟节流异步清理 10 分钟前已消费的 `_data`（配部分索引避免全表扫）；`outboxOf` 等常规列表查询自动剥离 `_data` 并跳过 `steps_fetch` 行，仅 `GET /api/outbox/:opId` 经 `respond()` 流式返回经过整形的 `OutboxStatus.data`。
+- **前端体验与兼容**：点击「全部工具」或「加载全部 N 步」（含无用量指标但保留本地轨迹的较早轮次）后显示加载态并在客户端按 `topicKey:jobId` 轻量缓存（运行中 45 秒短 TTL 并与实时同步连续合并，遇 >80 步中间断层不跨断层拼接并静默重拉），叙事模式按总步骤预算分段展开并锚定视口；遇到旧版 Bridge（`settings.ops` 不含 `steps_fetch`）、本机离线或轨迹已清理时，平滑退回继续展示已同步步骤并给出温和提示。
 
 ### 协作与三层记忆（契约，开发中）
 

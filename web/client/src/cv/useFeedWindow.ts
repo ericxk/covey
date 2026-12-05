@@ -189,6 +189,10 @@ export function useFeedWindow({ topicKey, desktop, groups, hall, anchor, roomTur
   const wantRawRoomSeq: boolean = !!wantTarget?.raw;
   const doneFor = useRef<string>('');
   const roomFetchedFor = useRef<string>('');
+  const hlTimer = useRef<number | null>(null);
+  useEffect(() => () => {
+    if (hlTimer.current !== null) window.clearTimeout(hlTimer.current);
+  }, []);
   useEffect(() => {
     // 第 0 帧只画问题卡（hold）时对话还没画：先不定位，也不记成定位过；hold 在依赖里，放开那一下再来（T1120 F1）
     if (wantSeq === null || hold || !loaded) return;
@@ -224,8 +228,11 @@ export function useFeedWindow({ topicKey, desktop, groups, hall, anchor, roomTur
     fs.current = F.unfollow(fs.current);
     syncLatest();
     setHl({ seq: targetSeq, topicKey: wantTopicKey ?? undefined });
-    const t: number = window.setTimeout(() => setHl(null), 3000);
-    return () => window.clearTimeout(t);
+    if (hlTimer.current !== null) window.clearTimeout(hlTimer.current);
+    hlTimer.current = window.setTimeout(() => {
+      hlTimer.current = null;
+      setHl(null);
+    }, 3000);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [wantSeq, loaded, turns, roomTurns, location.key, jump, start, hold]);
 

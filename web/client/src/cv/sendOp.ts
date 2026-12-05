@@ -190,13 +190,17 @@ export function sendQuiet(qc: QueryClient, body: OutboxRequest): void {
 
 /** 发一条操作并等回执；onSent 在请求发出去（写进网页库）以后调一次（界面从“发送中”换成“等 Covey”） */
 export async function sendOp(body: OutboxRequest, qc: QueryClient, onSent?: () => void, gone?: () => boolean, ms?: number): Promise<OpResult> {
+  let posted: OutboxResponse;
   try {
-    await postOutbox(body);
+    posted = await postOutbox(body);
   } catch (e) {
     return { phase: 'unsent', message: errorText(e) };
   }
   onSent?.();
-  return trackOp(qc, body, { gone, ms });
+  const trackedBody: OutboxRequest = posted?.op_id && posted.op_id !== body.op_id
+    ? { ...body, op_id: posted.op_id }
+    : body;
+  return trackOp(qc, trackedBody, { gone, ms });
 }
 
 /**

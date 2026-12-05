@@ -111,6 +111,8 @@ COMMENT ON TABLE outbox IS '网页发出的操作（说一句、答题、停止�
 CREATE INDEX IF NOT EXISTS idx_outbox_seq ON outbox(seq);
 CREATE INDEX IF NOT EXISTS idx_outbox_state ON outbox(state);
 CREATE INDEX IF NOT EXISTS idx_outbox_topic_key ON outbox(topic_key);
+CREATE INDEX IF NOT EXISTS idx_outbox_steps_data ON outbox(acked_at) WHERE kind = 'steps_fetch' AND payload->'_data' IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_outbox_steps_lookup ON outbox(topic_key, (payload->>'job_id'), seq DESC) WHERE kind = 'steps_fetch';
 
 CREATE TABLE IF NOT EXISTS sync_state (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),

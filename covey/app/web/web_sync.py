@@ -1936,7 +1936,18 @@ class WebSync:
             if known.get("state") == "received":
                 ledger.finish(op_id, "failed", "这条执行到一半没有结果（Covey 重启或卡住了），结果不确定，没有重发")
             saved = ledger.get(op_id)
-            late.append({"seq": seq, "op_id": op_id, "state": saved["state"], "message": saved["message"]})
+            entry = {"seq": seq, "op_id": op_id, "state": saved["state"], "message": saved["message"]}
+            if row.get("kind") == "steps_fetch" and saved["state"] == "done":
+                re_state, re_msg = self.ops.run(row)
+                re_data = self.ops.pop_op_data(op_id)
+                if re_state == "done" and re_data is not None:
+                    entry["data"] = re_data
+                    entry["message"] = re_msg
+                else:
+                    entry["state"] = "failed"
+                    entry["message"] = re_msg if re_state == "failed" else "刚才发送完整步骤时网络波动，请重试"
+                    ledger.finish(op_id, entry["state"], entry["message"])
+            late.append(entry)
         # Held by the page until an operation came: ask again at once. Not when it answered because of one still being done here (it is
         # new on the page until its ack): that would ask without a pause until it ends.
         self.inbox_waited = data.get("waited") is True and not busy

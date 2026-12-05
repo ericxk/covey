@@ -271,10 +271,20 @@ export function useFeedScroll({ topicKey, mode, desktop, hold, loaded, dataReady
       }
       syncLatest();
     });
+    const onExpandUnfollow = (): void => {
+      clickAt.current = Date.now();
+      pendingTop.current = null;
+      fs.current = F.unfollow(fs.current);
+      syncLatest();
+    };
+    el.addEventListener('covey:feed-unfollow', onExpandUnfollow);
     ro.observe(el);
     const col: Element | null = el.firstElementChild;
     if (col) ro.observe(col);
-    return () => ro.disconnect();
+    return () => {
+      el.removeEventListener('covey:feed-unfollow', onExpandUnfollow);
+      ro.disconnect();
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [loaded, dataReady, errorNoData, paneActive]);
 

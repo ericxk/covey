@@ -782,7 +782,7 @@ class Ops:
         job_id = str(payload.get("job_id") or "").strip()
         if not TOPIC_ID.fullmatch(topic):
             raise ValueError("没有话题编号")
-        if not job_id.isdigit():
+        if not (job_id.isascii() and job_id.isdigit()):
             raise ValueError("缺少有效的任务编号")
         if not is_butler_root(topic, chat):
             data = read_object(topic_file(state, topic))

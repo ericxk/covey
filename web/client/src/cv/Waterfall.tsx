@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { Bot, ChevronDown, ChevronRight, Circle, FileText, Globe, Lightbulb, Pencil, Search, Terminal } from 'lucide-react';
 import type { StepView, StepsFetchResult, TurnProgressNote } from '@shared/api.interface';
@@ -13,6 +13,7 @@ import { canDo } from './webOps';
 import {
   CHAPTERS_PAGE_SIZE,
   CHAPTER_STEP_PAGE,
+  NARRATIVE_TOTAL_STEP_BUDGET,
   PILL_SLOW_TAG_SEC,
   SLOW_STEP_SEC,
   STEPS_PAGE_SIZE,
@@ -32,21 +33,35 @@ export { stepParts } from './processStream';
 
 const STEPS_FETCH_WAIT_MS = 12000;
 const FULL_STEPS_CACHE_MAX = 16;
-const fullStepsCache = new Map<string, StepsFetchResult>();
+/** 运行中轮次的客户端按需缓存短有效期，避免切出久留后再回来看命中过旧快照产生断层 */
+const LIVE_CACHE_TTL_MS = 45000;
+/** 运行中轮次出现 >80 步断层时的静默重拉节流间隔 */
+const AUTO_REFRESH_GAP_MS = 15000;
 
-function readCachedSteps(key: string): StepsFetchResult | null {
+interface CachedStepsEntry {
+  data: StepsFetchResult;
+  cachedAt: number;
+  live: boolean;
+}
+const fullStepsCache = new Map<string, CachedStepsEntry>();
+
+function readCachedSteps(key: string, live: boolean): StepsFetchResult | null {
   if (!key) return null;
-  const hit: StepsFetchResult | undefined = fullStepsCache.get(key);
+  const hit: CachedStepsEntry | undefined = fullStepsCache.get(key);
   if (!hit) return null;
+  if (live && Date.now() - hit.cachedAt > LIVE_CACHE_TTL_MS) {
+    fullStepsCache.delete(key);
+    return null;
+  }
   fullStepsCache.delete(key);
   fullStepsCache.set(key, hit);
-  return hit;
+  return hit.data;
 }
 
-function writeCachedSteps(key: string, data: StepsFetchResult): void {
+function writeCachedSteps(key: string, data: StepsFetchResult, live: boolean): void {
   if (!key) return;
   fullStepsCache.delete(key);
-  fullStepsCache.set(key, data);
+  fullStepsCache.set(key, { data, cachedAt: Date.now(), live });
   while (fullStepsCache.size > FULL_STEPS_CACHE_MAX) {
     const oldest: string | undefined = fullStepsCache.keys().next().value;
     if (oldest !== undefined) fullStepsCache.delete(oldest);
@@ -169,6 +184,8 @@ export interface ProcessStreamProps {
   stuck?: boolean;
   /** 是否允许顶栏整体折叠成一行（运行态启用；已完成轮次由外层按钮控制显隐时设为 false） */
   collapsible?: boolean;
+  /** 旧轮次按需加载完步骤后回传摘要，供外层折叠钮即时刷新步数与耗时 */
+  onStepsLoaded?: (summary: { totalSteps: number; toolSec: number }) => void;
   footer?: React.ReactNode;
 }
 
@@ -176,7 +193,7 @@ export interface ProcessStreamProps {
  * 方案 1「叙事主线交织流」（对标 Claude Extended Thinking + Perplexity Steps）：
  * - 整块对齐 740px 对话阅读列宽，彻底淘汰空旷横向甘特与 280px 固定高度嵌套滚框；
  * - 中文进展为主时间线章节，每段触发的工具收成轻胶囊挂在对应章节下方，点击原地展开全宽步骤行与 64px 耗时微条；
- * - 常规同步保持最近 80 步轻量；点「全部工具」或「加载全部 N 步」时经 steps_fetch（v70）按需补齐完整步骤与进展，并分段展开保流畅。
+ * - 常规同步保持最近 80 步轻量；点「全部工具」或「加载全部 N 步」时经 steps_fetch（v70）按需补齐完整步骤与进展，并按总预算分段展开、锚定视口防拽回底部。
  */
 export const ProcessStream: React.FC<ProcessStreamProps> = ({
   topicKey,
@@ -193,6 +210,7 @@ export const ProcessStream: React.FC<ProcessStreamProps> = ({
   liveWaitSub,
   stuck,
   collapsible = false,
+  onStepsLoaded,
   footer,
 }) => {
   const qc = useQueryClient();
@@ -200,13 +218,39 @@ export const ProcessStream: React.FC<ProcessStreamProps> = ({
   const now: number = useTick(live ? 1000 : 3600000);
   const cacheKey: string = topicKey && jobId ? `${topicKey}:${jobId}` : '';
 
-  const [fetched, setFetched] = useState<StepsFetchResult | null>(() => readCachedSteps(cacheKey));
+  const [fetched, setFetched] = useState<StepsFetchResult | null>(() => readCachedSteps(cacheKey, live));
   const [fetchState, setFetchState] = useState<FetchState>(() => {
-    const cached: StepsFetchResult | null = readCachedSteps(cacheKey);
+    const cached: StepsFetchResult | null = readCachedSteps(cacheKey, live);
     return cached ? { status: 'loaded', complete: cached.complete !== false } : { status: 'idle' };
   });
+  const cardRef = useRef<HTMLDivElement | null>(null);
+  const pendingAnchorRef = useRef<{ feed: HTMLElement; el: HTMLElement; top: number } | null>(null);
   const goneRef = useRef<boolean>(false);
   const fetchingRef = useRef<boolean>(false);
+  const lastAutoRefreshRef = useRef<number>(0);
+  const reportedSummaryRef = useRef<string>('');
+
+  const notifyExpandUnfollow = useCallback((): void => {
+    cardRef.current?.dispatchEvent(new CustomEvent('covey:feed-unfollow', { bubbles: true }));
+  }, []);
+
+  const captureViewportAnchor = useCallback((): void => {
+    const card: HTMLDivElement | null = cardRef.current;
+    const feed: HTMLElement | null = card?.closest<HTMLElement>('.feed') ?? null;
+    if (card && feed) {
+      const feedTop: number = feed.getBoundingClientRect().top;
+      const candidates: NodeListOf<HTMLElement> = card.querySelectorAll<HTMLElement>('.ps-ch, .ps-sitem');
+      let anchor: HTMLElement = card;
+      for (const el of candidates) {
+        if (el.getBoundingClientRect().bottom > feedTop + 8) {
+          anchor = el;
+          break;
+        }
+      }
+      pendingAnchorRef.current = { feed, el: anchor, top: anchor.getBoundingClientRect().top };
+    }
+    notifyExpandUnfollow();
+  }, [notifyExpandUnfollow]);
 
   useEffect(() => {
     goneRef.current = false;
@@ -216,22 +260,36 @@ export const ProcessStream: React.FC<ProcessStreamProps> = ({
   }, []);
 
   useEffect(() => {
-    const cached: StepsFetchResult | null = readCachedSteps(cacheKey);
+    const cached: StepsFetchResult | null = readCachedSteps(cacheKey, live);
     setFetched(cached);
     setFetchState(cached ? { status: 'loaded', complete: cached.complete !== false } : { status: 'idle' });
     fetchingRef.current = false;
-  }, [cacheKey]);
+    reportedSummaryRef.current = '';
+  }, [cacheKey, live]);
 
   const merged = useMemo(
     () => mergeFullProcess(fetched, steps, totalSteps, progressNotes),
     [fetched, steps, totalSteps, progressNotes],
   );
 
+  // 运行中连续合并推进后同步刷新内存缓存，切走再回来时不会命中落后快照产生断层
+  useEffect(() => {
+    if (!cacheKey || !fetched || merged.gap || !merged.steps?.length) return;
+    if (merged.steps.length <= fetched.steps.length && (merged.totalSteps ?? 0) <= fetched.total_steps) return;
+    writeCachedSteps(cacheKey, {
+      steps: merged.steps,
+      total_steps: merged.totalSteps ?? merged.steps.length,
+      ...(merged.progressNotes?.length ? { progress_notes: merged.progressNotes } : {}),
+      complete: fetched.complete,
+    }, live);
+  }, [cacheKey, fetched, merged.gap, merged.steps, merged.totalSteps, merged.progressNotes, live]);
+
   const model = useMemo(
     () =>
       buildProcessModel({
         steps: merged.steps,
         totalSteps: merged.totalSteps,
+        startIndex: merged.startIndex,
         progressNotes: merged.progressNotes,
         liveBody,
         live,
@@ -239,20 +297,42 @@ export const ProcessStream: React.FC<ProcessStreamProps> = ({
         elapsed,
         now,
       }),
-    [merged.steps, merged.totalSteps, merged.progressNotes, liveBody, live, startedAt, elapsed, now],
+    [merged.steps, merged.totalSteps, merged.startIndex, merged.progressNotes, liveBody, live, startedAt, elapsed, now],
   );
+
+  // 旧轮次按需拉回步骤后同步刷新外层折叠钮摘要
+  useEffect(() => {
+    if (!fetched || !onStepsLoaded || model.totalSteps <= 0) return;
+    const sig = `${cacheKey}:${model.totalSteps}:${Math.round(model.toolSec)}`;
+    if (reportedSummaryRef.current === sig) return;
+    reportedSummaryRef.current = sig;
+    onStepsLoaded({ totalSteps: model.totalSteps, toolSec: model.toolSec });
+  }, [fetched, onStepsLoaded, cacheKey, model.totalSteps, model.toolSec]);
 
   const hasNarrative: boolean = model.mode === 'narrative' && model.chapters.some((c: ProcessChapter) => !!c.text);
   const [cardOpen, setCardOpen] = useState<boolean>(() => !collapsible || hasNarrative);
   const [userToggledCard, setUserToggledCard] = useState<boolean>(false);
   const [earlierOpen, setEarlierOpen] = useState<boolean>(false);
   const [chapterLimit, setChapterLimit] = useState<number>(CHAPTERS_PAGE_SIZE);
+  const [chapterStepBudget, setChapterStepBudget] = useState<number | null>(NARRATIVE_TOTAL_STEP_BUDGET);
   const [plainLimit, setPlainLimit] = useState<number>(STEPS_PAGE_SIZE);
   const [chStepLimits, setChStepLimits] = useState<Record<string, number>>({});
   const [slowOnly, setSlowOnly] = useState<boolean>(false);
   const [allToolsOpen, setAllToolsOpen] = useState<boolean>(false);
   const [chOpenMap, setChOpenMap] = useState<Record<string, boolean>>({});
   const [openStepKey, setOpenStepKey] = useState<string>('');
+
+  // DOM 向上插入较早步骤/章节后立即补偿 scrollTop，锚定展开前视口并保持 unfollow
+  useLayoutEffect(() => {
+    const anchor = pendingAnchorRef.current;
+    if (!anchor) return;
+    pendingAnchorRef.current = null;
+    if (anchor.feed.isConnected && anchor.el.isConnected) {
+      const delta: number = anchor.el.getBoundingClientRect().top - anchor.top;
+      if (Math.abs(delta) > 1) anchor.feed.scrollTop += Math.round(delta);
+    }
+    notifyExpandUnfollow();
+  }, [fetched, earlierOpen, chapterLimit, chapterStepBudget, plainLimit, chStepLimits, notifyExpandUnfollow]);
 
   // 运行中刚出现第一条中文进展时，如用户未手动收起，自动平滑露出最新叙事流
   useEffect(() => {
@@ -270,14 +350,17 @@ export const ProcessStream: React.FC<ProcessStreamProps> = ({
   const supportsFetch: boolean = canDo(ops, 'steps_fetch');
   const canRequestFetch: boolean = !!cacheKey && (!opsKnown || supportsFetch);
 
-  const triggerFetchFull = useCallback(async (): Promise<void> => {
+  const triggerFetchFull = useCallback(async (opts: { silent?: boolean } = {}): Promise<void> => {
     if (!topicKey || !jobId || fetchingRef.current) return;
     if (ops !== undefined && !canDo(ops, 'steps_fetch')) {
       setFetchState({ status: 'unsupported' });
       return;
     }
     fetchingRef.current = true;
-    setFetchState({ status: 'loading' });
+    if (!opts.silent) {
+      notifyExpandUnfollow();
+      setFetchState({ status: 'loading' });
+    }
     const r: OpResult = await sendOp(
       { op_id: newOpId(), kind: 'steps_fetch', topic_key: topicKey, payload: { job_id: jobId } },
       qc,
@@ -288,19 +371,24 @@ export const ProcessStream: React.FC<ProcessStreamProps> = ({
     fetchingRef.current = false;
     if (goneRef.current) return;
     if (r.phase === 'done' && r.data && (r.data.steps.length > 0 || (r.data.progress_notes?.length ?? 0) > 0)) {
-      writeCachedSteps(cacheKey, r.data);
+      captureViewportAnchor();
+      writeCachedSteps(cacheKey, r.data, live);
       setFetched(r.data);
       setFetchState({ status: 'loaded', complete: r.data.complete !== false });
-      setEarlierOpen(true);
-      setChapterLimit((n: number) => Math.max(n, CHAPTERS_PAGE_SIZE));
-      setPlainLimit((n: number) => Math.max(n, STEPS_PAGE_SIZE));
+      if (!opts.silent) {
+        setEarlierOpen(true);
+        setChapterLimit((n: number) => Math.max(n, CHAPTERS_PAGE_SIZE));
+        setChapterStepBudget((b: number | null) => (b === null ? null : Math.max(b, NARRATIVE_TOTAL_STEP_BUDGET)));
+        setPlainLimit((n: number) => Math.max(n, STEPS_PAGE_SIZE));
+      }
       return;
     }
+    if (opts.silent) return;
     if (r.phase === 'done') {
       setFetchState({
         status: 'fallback',
-        note: '当前网页服务版本暂未返回更早步骤，继续展示已同步步骤',
-        retryable: false,
+        note: '本次回执未带回完整步骤，请重试',
+        retryable: true,
       });
       return;
     }
@@ -324,9 +412,20 @@ export const ProcessStream: React.FC<ProcessStreamProps> = ({
     setFetchState({
       status: 'fallback',
       note: reason || '暂时无法加载更早步骤，继续展示最近步骤',
-      retryable: !/已清理|不认识|没有可展示|只有机器人的使用者/u.test(reason),
+      retryable: !/已清理|不认识|没有可展示|只有机器人的使用者|超过单次传输上限/u.test(reason),
     });
-  }, [topicKey, jobId, cacheKey, ops, qc]);
+  }, [topicKey, jobId, cacheKey, ops, qc, live, notifyExpandUnfollow, captureViewportAnchor]);
+
+  // 运行中任务推进超 80 步出现中间断层时，自动静默补拉最新全量以保持 1..N 连续无断层
+  useEffect(() => {
+    if (!live || !merged.gap || !cacheKey || fetchingRef.current) return;
+    if (opsKnown && !supportsFetch) return;
+    if (fetchState.status === 'unsupported' || (fetchState.status === 'fallback' && !fetchState.retryable)) return;
+    const t: number = Date.now();
+    if (t - lastAutoRefreshRef.current < AUTO_REFRESH_GAP_MS) return;
+    lastAutoRefreshRef.current = t;
+    void triggerFetchFull({ silent: true });
+  }, [live, merged.gap, cacheKey, opsKnown, supportsFetch, fetchState, triggerFetchFull]);
 
   const filteredChapters: ProcessChapter[] = useMemo(
     () => filterChaptersSlow(model.chapters, slowOnly),
@@ -340,8 +439,9 @@ export const ProcessStream: React.FC<ProcessStreamProps> = ({
         expandedEarlier: earlierOpen,
         slowOnly,
         maxShown: earlierOpen ? chapterLimit : undefined,
+        stepBudget: earlierOpen && allToolsOpen && chapterStepBudget !== null ? chapterStepBudget : undefined,
       }),
-    [filteredChapters, live, brief, earlierOpen, slowOnly, chapterLimit],
+    [filteredChapters, live, brief, earlierOpen, slowOnly, chapterLimit, allToolsOpen, chapterStepBudget],
   );
 
   const plainFilteredSteps: ProcessStepItem[] = useMemo(
@@ -379,19 +479,23 @@ export const ProcessStream: React.FC<ProcessStreamProps> = ({
   }, []);
 
   const handleAllToolsClick = (): void => {
+    if (fetchState.status === 'loading') return;
     const next: boolean = !allToolsOpen;
     setAllToolsOpen(next);
     setChOpenMap({});
     if (next) {
+      notifyExpandUnfollow();
       if (model.mode === 'steps-only') {
+        captureViewportAnchor();
         setEarlierOpen(true);
         setPlainLimit((n: number) => Math.max(n, STEPS_PAGE_SIZE));
       }
-      const alreadyCapped: boolean = fetchState.status === 'loaded' && !fetchState.complete;
-      if (model.truncated && cacheKey && fetchState.status !== 'loading' && !alreadyCapped) {
+      const alreadyCapped: boolean = fetchState.status === 'loaded' && !fetchState.complete && !merged.gap;
+      const blockedFallback: boolean = fetchState.status === 'fallback' && !fetchState.retryable;
+      if (model.truncated && cacheKey && !alreadyCapped && !blockedFallback) {
         if (opsKnown && !supportsFetch) {
           setFetchState({ status: 'unsupported' });
-        } else {
+        } else if (fetchState.status !== 'unsupported') {
           void triggerFetchFull();
         }
       }
@@ -406,6 +510,7 @@ export const ProcessStream: React.FC<ProcessStreamProps> = ({
 
   return (
     <div
+      ref={cardRef}
       className={`ps-card${live ? ' is-live' : ''}${stuck ? ' stuck' : ''}${!cardOpen ? ' folded' : ''}`}
       data-testid={live ? 'live-process-card' : 'process-stream-card'}
     >
@@ -454,6 +559,7 @@ export const ProcessStream: React.FC<ProcessStreamProps> = ({
                 className={`ps-chip${allToolsOpen ? ' active' : ''}`}
                 aria-pressed={allToolsOpen}
                 aria-busy={fetchState.status === 'loading'}
+                disabled={fetchState.status === 'loading'}
                 data-testid="process-all-tools-toggle"
                 onClick={handleAllToolsClick}
               >
@@ -485,6 +591,10 @@ export const ProcessStream: React.FC<ProcessStreamProps> = ({
                     <Dot tone="running" />
                     <span data-testid="steps-fetch-loading">正在加载全部 {model.totalSteps} 步…</span>
                   </>
+                ) : merged.gap ? (
+                  <span data-testid="steps-gap-note">
+                    已展示第 1–{model.shownSteps} 步，后面新增约 {merged.staleNewCount} 步（共 {model.totalSteps} 步）
+                  </span>
                 ) : fetchState.status === 'loaded' && !fetchState.complete ? (
                   <span>已加载最近 {model.shownSteps} 步（共 {model.totalSteps} 步，已达单次拉取上限）</span>
                 ) : fetchState.status === 'unsupported' || (opsKnown && !supportsFetch && !!cacheKey) ? (
@@ -504,9 +614,24 @@ export const ProcessStream: React.FC<ProcessStreamProps> = ({
                   type="button"
                   className="ps-trunc-btn"
                   data-testid="load-full-steps-btn"
-                  onClick={() => void triggerFetchFull()}
+                  onClick={() => {
+                    setAllToolsOpen(true);
+                    void triggerFetchFull();
+                  }}
                 >
                   重试
+                </button>
+              ) : merged.gap && canRequestFetch ? (
+                <button
+                  type="button"
+                  className="ps-trunc-btn"
+                  data-testid="load-full-steps-btn"
+                  onClick={() => {
+                    setAllToolsOpen(true);
+                    void triggerFetchFull();
+                  }}
+                >
+                  补齐最新 {model.totalSteps} 步
                 </button>
               ) : fetchState.status === 'idle' && canRequestFetch ? (
                 <button
@@ -525,7 +650,10 @@ export const ProcessStream: React.FC<ProcessStreamProps> = ({
                   type="button"
                   className="ps-trunc-btn"
                   data-testid="load-full-steps-btn"
-                  onClick={() => void triggerFetchFull()}
+                  onClick={() => {
+                    setAllToolsOpen(true);
+                    void triggerFetchFull();
+                  }}
                 >
                   补齐最新 {model.totalSteps} 步
                 </button>
@@ -552,7 +680,10 @@ export const ProcessStream: React.FC<ProcessStreamProps> = ({
                   type="button"
                   className="ps-trunc-btn"
                   data-testid="load-full-steps-btn"
-                  onClick={() => void triggerFetchFull()}
+                  onClick={() => {
+                    setAllToolsOpen(true);
+                    void triggerFetchFull();
+                  }}
                 >
                   重试
                 </button>
@@ -582,27 +713,32 @@ export const ProcessStream: React.FC<ProcessStreamProps> = ({
                     aria-expanded={earlierOpen}
                     data-testid="live-progress-toggle"
                     onClick={() => {
+                      captureViewportAnchor();
                       if (!earlierOpen) {
                         setEarlierOpen(true);
                         setChapterLimit(Math.max(CHAPTERS_PAGE_SIZE, chapterSlice.shown.length + CHAPTERS_PAGE_SIZE));
+                        setChapterStepBudget(NARRATIVE_TOTAL_STEP_BUDGET);
                       } else {
                         setChapterLimit((n: number) => n + CHAPTERS_PAGE_SIZE);
+                        setChapterStepBudget((b: number | null) => (b === null ? null : b + NARRATIVE_TOTAL_STEP_BUDGET));
                       }
                     }}
                   >
                     <ChevronRight />
                     {chapterSlice.earlierCount > CHAPTERS_PAGE_SIZE
                       ? `${earlierOpen ? '再展开' : '展开'}较早 ${CHAPTERS_PAGE_SIZE} 段进展（还剩 ${chapterSlice.earlierCount} 段 · ${chapterSlice.earlierSteps} 步）`
-                      : `展开较早 ${chapterSlice.earlierCount} 段进展${chapterSlice.earlierSteps > 0 ? `（含 ${chapterSlice.earlierSteps} 个步骤）` : ''}`}
+                      : `${earlierOpen ? '再展开' : '展开'}较早 ${chapterSlice.earlierCount} 段进展${chapterSlice.earlierSteps > 0 ? `（含 ${chapterSlice.earlierSteps} 个步骤）` : ''}`}
                   </button>
-                  {chapterSlice.earlierCount > CHAPTERS_PAGE_SIZE ? (
+                  {chapterSlice.earlierCount > CHAPTERS_PAGE_SIZE || (allToolsOpen && chapterStepBudget !== null && chapterSlice.earlierSteps > NARRATIVE_TOTAL_STEP_BUDGET) ? (
                     <button
                       type="button"
                       className="ps-more-btn"
                       data-testid="expand-all-chapters-btn"
                       onClick={() => {
+                        captureViewportAnchor();
                         setEarlierOpen(true);
                         setChapterLimit(filteredChapters.length);
+                        setChapterStepBudget(null);
                       }}
                     >
                       一次展开全部
@@ -618,6 +754,7 @@ export const ProcessStream: React.FC<ProcessStreamProps> = ({
                   onClick={() => {
                     setEarlierOpen(false);
                     setChapterLimit(CHAPTERS_PAGE_SIZE);
+                    setChapterStepBudget(NARRATIVE_TOTAL_STEP_BUDGET);
                   }}
                 >
                   <ChevronDown />
@@ -674,12 +811,13 @@ export const ProcessStream: React.FC<ProcessStreamProps> = ({
                                     type="button"
                                     className="ps-more-btn"
                                     data-testid="chapter-more-steps-btn"
-                                    onClick={() =>
+                                    onClick={() => {
+                                      captureViewportAnchor();
                                       setChStepLimits((prev: Record<string, number>) => ({
                                         ...prev,
                                         [ch.id]: (prev[ch.id] ?? CHAPTER_STEP_PAGE) + STEPS_PAGE_SIZE,
-                                      }))
-                                    }
+                                      }));
+                                    }}
                                   >
                                     再展开较早 {Math.min(STEPS_PAGE_SIZE, chSteps.hidden)} 步（本段还剩 {chSteps.hidden} 步）
                                   </button>
@@ -687,12 +825,13 @@ export const ProcessStream: React.FC<ProcessStreamProps> = ({
                                     type="button"
                                     className="ps-more-btn"
                                     data-testid="chapter-all-steps-btn"
-                                    onClick={() =>
+                                    onClick={() => {
+                                      captureViewportAnchor();
                                       setChStepLimits((prev: Record<string, number>) => ({
                                         ...prev,
                                         [ch.id]: ch.steps.length,
-                                      }))
-                                    }
+                                      }));
+                                    }}
                                   >
                                     本段全展开
                                   </button>
@@ -749,6 +888,7 @@ export const ProcessStream: React.FC<ProcessStreamProps> = ({
                     aria-expanded={earlierOpen}
                     data-testid="live-progress-toggle"
                     onClick={() => {
+                      captureViewportAnchor();
                       if (!earlierOpen) {
                         setEarlierOpen(true);
                         setPlainLimit(STEPS_PAGE_SIZE);
@@ -759,7 +899,7 @@ export const ProcessStream: React.FC<ProcessStreamProps> = ({
                   >
                     <ChevronRight />
                     {plainSlice.earlierCount > STEPS_PAGE_SIZE
-                      ? `展开较早 ${STEPS_PAGE_SIZE} 步（还剩 ${plainSlice.earlierCount} 步 / 共 ${plainFilteredSteps.length} 步）`
+                      ? `${earlierOpen ? '再展开' : '展开'}较早 ${STEPS_PAGE_SIZE} 步（还剩 ${plainSlice.earlierCount} 步 / 共 ${plainFilteredSteps.length} 步）`
                       : `展开较早 ${plainSlice.earlierCount} 步（共 ${plainFilteredSteps.length} 步）`}
                   </button>
                   {plainSlice.earlierCount > STEPS_PAGE_SIZE ? (
@@ -768,6 +908,7 @@ export const ProcessStream: React.FC<ProcessStreamProps> = ({
                       className="ps-more-btn"
                       data-testid="expand-all-steps-btn"
                       onClick={() => {
+                        captureViewportAnchor();
                         setEarlierOpen(true);
                         setPlainLimit(plainFilteredSteps.length);
                       }}

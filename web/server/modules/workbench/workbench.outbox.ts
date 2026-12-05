@@ -60,7 +60,24 @@ export class OutboxStore {
     if (!opId || opId.length > 64) throw new BadRequestException('op_id 不合法');
     if (!isOutboxKind(str(req?.kind))) throw new BadRequestException('kind 不合法');
     const payload: Record<string, unknown> = obj(req.payload);
+    const topicKey: string = str(req.topic_key);
+    const projectKey: string = str(req.project_key);
+    if (topicKey && Buffer.byteLength(topicKey, 'utf8') > 128) throw new BadRequestException('topic_key 太长');
+    if (projectKey && Buffer.byteLength(projectKey, 'utf8') > 128) throw new BadRequestException('project_key 太长');
     checkOutbox(req.kind, payload, req);
+    // v70：同 (topic_key, job_id) 在途去重与短时缓存复用（15 秒内已拿到的完整步骤直接复用，不重复打 Bridge）
+    if (req.kind === 'steps_fetch') {
+      const jobId: string = str(payload.job_id);
+      const reuse = asRows<OutboxResponse>(await this.db.execute(sql`select seq::int as seq, op_id, state
+        from outbox
+        where kind = 'steps_fetch' and topic_key = ${topicKey} and payload->>'job_id' = ${jobId}
+          and (
+            (state = 'new' and _created_at > now() - interval '20 seconds')
+            or (state = 'done' and payload->'_data' is not null and acked_at > now() - interval '15 seconds')
+          )
+        order by seq desc limit 1`))[0];
+      if (reuse) return reuse;
+    }
     // 敏感词脱敏已下线：旧页面还带着的 redaction 直接丢掉，不报错也不往下传
     if (req.kind === 'launch' || req.kind === 'switch') delete payload.redaction;
     // v25：开新话题也能带附件，同 say

@@ -65,9 +65,10 @@ export function sayFiles(v: unknown): SayFile[] {
   });
 }
 
-/** v70：按需拉取某一轮的完整步骤：要 topic_key、不带 project_key，payload 只有任务号 job_id */
+/** v70：按需拉取某一轮的完整步骤：要 topic_key（≤128 字节）、不带 project_key，payload 只有任务号 job_id */
 export function stepsFetchShape(payload: Record<string, unknown>, topicKey: string, projectKey: string): { job_id: string } | { error: string } {
   if (!topicKey || projectKey) return { error: 'steps_fetch 要 topic_key、不带 project_key' };
+  if (Buffer.byteLength(topicKey, 'utf8') > 128) return { error: 'steps_fetch 的 topic_key 太长（最多 128 字节）' };
   const extra = Object.keys(payload).filter((k: string) => k !== 'job_id');
   if (extra.length) return { error: `steps_fetch 不认识 ${extra[0]}` };
   const job: string = typeof payload.job_id === 'number' && Number.isInteger(payload.job_id) ? String(payload.job_id) : str(payload.job_id).trim();

@@ -43,6 +43,8 @@ export const SCHEMA: string[] = [
     acked_at timestamptz(3), _created_at ${TS}, _updated_at ${TS})`,
   'CREATE INDEX IF NOT EXISTS idx_outbox_seq ON outbox(seq)',
   'CREATE INDEX IF NOT EXISTS idx_outbox_state ON outbox(state)',
+  "CREATE INDEX IF NOT EXISTS idx_outbox_steps_data ON outbox(acked_at) WHERE kind = 'steps_fetch' AND payload->'_data' IS NOT NULL",
+  "CREATE INDEX IF NOT EXISTS idx_outbox_steps_lookup ON outbox(topic_key, (payload->>'job_id'), seq DESC) WHERE kind = 'steps_fetch'",
   `CREATE TABLE IF NOT EXISTS sync_state (
     name varchar(64) PRIMARY KEY, value jsonb NOT NULL DEFAULT '{}'::jsonb, _created_at ${TS}, _updated_at ${TS})`,
   `CREATE TABLE IF NOT EXISTS images (

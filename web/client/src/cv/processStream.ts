@@ -23,7 +23,9 @@ export const STEPS_PAGE_SIZE = 80;
 /** 叙事模式下单次多展开的章节数 */
 export const CHAPTERS_PAGE_SIZE = 16;
 /** 单一章节内部工具过多时，单次展示的步骤数 */
-export const CHAPTER_STEP_PAGE = 80;
+export const CHAPTER_STEP_PAGE = 60;
+/** 叙事模式点「全部工具」时单次展开的跨章节总步骤预算，防止 16×80 一次挂载上千行 */
+export const NARRATIVE_TOTAL_STEP_BUDGET = 160;
 
 /** 旧版 Covey 推的是卡片用的转义文本（&amp;、COVEY\_CORE）；这里再还原一次反斜杠和漏网的实体 */
 export const plainStepText = (s: string): string =>
@@ -157,43 +159,84 @@ function finalizeChapter(id: string, at: number | null, text: string, steps: Pro
  * 2. 旧运行态只有 turn.body 无 progress_notes 时，自动拆成进展章节并把 steps 挂在末章（100% 向后兼容）；
  * 3. 无中文进展的纯工具轮次进入 steps-only 紧凑全宽列表，彻底取代横向甘特与嵌套滚框。
  */
+/** 步骤去重键：优先用 StepView.id，缺省时按类型+开始时刻+标题生成稳定指纹，避免无 id 时重复追加 */
+export function stepMatchKey(step: StepView): string {
+  if (step.id) return `id:${step.id}`;
+  return `fp:${step.kind}|${step.started_at ?? ''}|${step.label}`;
+}
+
+export interface MergedProcess {
+  steps: StepView[] | undefined;
+  totalSteps: number | undefined;
+  progressNotes: TurnProgressNote[] | undefined;
+  /** 常规同步窗口已跑出已拉取快照 80 步以上导致中间出现断层：不硬拼错编序号，保留前段 1..N 真序号并提示补齐 */
+  gap: boolean;
+  /** 断层时尾部大约新增的未拉取步数 */
+  staleNewCount: number;
+  /** steps[0] 对应的 1-based 起始序号（用于断层时锁定前段真实序号不被 totalSteps 右移） */
+  startIndex?: number;
+}
+
 /**
  * 将按需拉取的完整步骤与进展说明（v70 steps_fetch）同常规实时同步数据合并：
- * - 历史步骤 1..N 全部保留；
- * - 运行中轮次新推来的步骤按 id 原地刷新状态并追加到末尾，持续实时跳动；
- * - 进展说明同理按 id 去重合并，保持时间先后顺序。
+ * - 先检测 syncedSteps 与 fetched.steps 是否存在交集或步数连续；
+ * - 连续时按 stepMatchKey 原地刷新状态并追加末尾新步，保持 1..N 完整连续；
+ * - 一旦发现中间断层（如运行中又推进超 80 步或命中旧缓存），绝不硬拼错编前段序号，而是保持原 1..F 编号并标明 gap 触发静默补齐。
  */
 export function mergeFullProcess(
   fetched: StepsFetchResult | null | undefined,
   syncedSteps?: StepView[],
   syncedTotalSteps?: number,
   syncedNotes?: TurnProgressNote[],
-): {
-  steps: StepView[] | undefined;
-  totalSteps: number | undefined;
-  progressNotes: TurnProgressNote[] | undefined;
-} {
+): MergedProcess {
   if (!fetched) {
-    return { steps: syncedSteps, totalSteps: syncedTotalSteps, progressNotes: syncedNotes };
+    return {
+      steps: syncedSteps,
+      totalSteps: syncedTotalSteps,
+      progressNotes: syncedNotes,
+      gap: false,
+      staleNewCount: 0,
+    };
   }
+  const fetchedComplete: boolean = fetched.complete !== false && fetched.steps.length >= fetched.total_steps;
+  const startIndex: number = fetchedComplete ? 1 : Math.max(1, fetched.total_steps - fetched.steps.length + 1);
+  const byKey = new Map<string, number>();
+  for (let i = 0; i < fetched.steps.length; i += 1) {
+    byKey.set(stepMatchKey(fetched.steps[i]), i);
+  }
+  const syncedCount: number = syncedSteps?.length ?? 0;
+  const liveTotal: number = Math.max(syncedTotalSteps ?? 0, syncedCount);
+  const hasOverlap: boolean = syncedCount > 0 && syncedSteps!.some((s: StepView) => byKey.has(stepMatchKey(s)));
+  const isContiguous: boolean =
+    syncedCount === 0
+    || hasOverlap
+    || (liveTotal <= fetched.total_steps + syncedCount && fetched.steps.length > 0);
+
+  if (!isContiguous) {
+    return {
+      steps: fetched.steps,
+      totalSteps: Math.max(fetched.total_steps, liveTotal),
+      progressNotes: fetched.progress_notes ?? syncedNotes,
+      gap: true,
+      staleNewCount: Math.max(1, liveTotal - fetched.total_steps),
+      startIndex,
+    };
+  }
+
   const mergedSteps: StepView[] = fetched.steps.slice();
-  const byId = new Map<string, number>();
-  for (let i = 0; i < mergedSteps.length; i += 1) {
-    const id: string | undefined = mergedSteps[i].id;
-    if (id) byId.set(id, i);
-  }
   if (syncedSteps?.length) {
     for (const s of syncedSteps) {
-      const idx: number | undefined = s.id ? byId.get(s.id) : undefined;
+      const k: string = stepMatchKey(s);
+      const idx: number | undefined = byKey.get(k);
       if (idx !== undefined) {
         mergedSteps[idx] = s;
       } else {
-        if (s.id) byId.set(s.id, mergedSteps.length);
+        byKey.set(k, mergedSteps.length);
         mergedSteps.push(s);
       }
     }
   }
-  const totalSteps: number = Math.max(fetched.total_steps, mergedSteps.length, syncedTotalSteps ?? 0);
+  const totalSteps: number = Math.max(fetched.total_steps, startIndex - 1 + mergedSteps.length, liveTotal);
 
   let progressNotes: TurnProgressNote[] | undefined;
   if (fetched.progress_notes?.length || syncedNotes?.length) {
@@ -213,12 +256,20 @@ export function mergeFullProcess(
     }
     progressNotes = mergedNotes;
   }
-  return { steps: mergedSteps, totalSteps, progressNotes };
+  return {
+    steps: mergedSteps,
+    totalSteps,
+    progressNotes,
+    gap: false,
+    staleNewCount: 0,
+    startIndex,
+  };
 }
 
 export function buildProcessModel(input: {
   steps?: StepView[];
   totalSteps?: number;
+  startIndex?: number;
   progressNotes?: TurnProgressNote[];
   liveBody?: string;
   live: boolean;
@@ -228,7 +279,9 @@ export function buildProcessModel(input: {
 }): ProcessModel {
   const rawSteps: StepView[] = input.steps ?? [];
   const totalSteps: number = turnTotalSteps({ steps: rawSteps, total_steps: input.totalSteps });
-  const indexOffset: number = Math.max(0, totalSteps - rawSteps.length);
+  const indexOffset: number = typeof input.startIndex === 'number' && Number.isFinite(input.startIndex) && input.startIndex >= 1
+    ? Math.round(input.startIndex) - 1
+    : Math.max(0, totalSteps - rawSteps.length);
   const stepItems: ProcessStepItem[] = rawSteps.map((s: StepView, idx: number): ProcessStepItem => {
     const running: boolean = s.status === 'running';
     const failed: boolean = s.status === 'failed';
@@ -370,23 +423,35 @@ export function filterChaptersSlow(chapters: ProcessChapter[], slowOnly: boolean
   return out;
 }
 
-/** 叙事章节折叠计算（零嵌套滚框：点击展开后按 maxShown 分段流畅展开） */
+/** 叙事章节折叠计算（零嵌套滚框：点击展开后按 maxShown 与跨章节总步数预算 stepBudget 分段流畅展开） */
 export function sliceChapters(
   chapters: ProcessChapter[],
-  opts: { live: boolean; brief?: boolean; expandedEarlier: boolean; slowOnly: boolean; maxShown?: number },
+  opts: { live: boolean; brief?: boolean; expandedEarlier: boolean; slowOnly: boolean; maxShown?: number; stepBudget?: number },
 ): { shown: ProcessChapter[]; earlierCount: number; earlierSteps: number } {
   if (opts.slowOnly) {
     return { shown: chapters, earlierCount: 0, earlierSteps: 0 };
   }
   if (opts.expandedEarlier) {
-    const cap: number | undefined = opts.maxShown;
-    if (!cap || chapters.length <= cap) {
+    const cap: number = opts.maxShown && opts.maxShown > 0 ? Math.min(chapters.length, opts.maxShown) : chapters.length;
+    let take: number = cap;
+    if (opts.stepBudget && opts.stepBudget > 0 && chapters.length > 2) {
+      let acc = 0;
+      let count = 0;
+      for (let i = chapters.length - 1; i >= Math.max(0, chapters.length - cap); i -= 1) {
+        const chSteps: number = Math.min(chapters[i].steps.length, CHAPTER_STEP_PAGE);
+        if (count >= 2 && acc + chSteps > opts.stepBudget) break;
+        acc += chSteps;
+        count += 1;
+      }
+      take = Math.max(2, count);
+    }
+    if (chapters.length <= take) {
       return { shown: chapters, earlierCount: 0, earlierSteps: 0 };
     }
-    const hidden: ProcessChapter[] = chapters.slice(0, chapters.length - cap);
+    const hidden: ProcessChapter[] = chapters.slice(0, chapters.length - take);
     const earlierSteps: number = hidden.reduce((sum: number, c: ProcessChapter) => sum + c.steps.length, 0);
     return {
-      shown: chapters.slice(chapters.length - cap),
+      shown: chapters.slice(chapters.length - take),
       earlierCount: hidden.length,
       earlierSteps,
     };

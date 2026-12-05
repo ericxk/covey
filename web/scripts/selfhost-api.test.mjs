@@ -672,6 +672,77 @@ test('数据约定 v70（steps_fetch）：按需拉取 664 步经回执 data 返
   const turnsRes = await (await api('/api/topics/t9/turns', { cookie })).json();
   assert.equal(turnsRes.outbox.some((o) => o.op_id === opId || o.kind === 'steps_fetch'), false);
   assert.doesNotMatch(JSON.stringify(turnsRes.outbox), /_data|step-664/u);
+
+  // GET /api/outbox/:opId 经 respond() 流式响应，带 server-timing 头
+  assert.ok(stRes.headers.get('server-timing'), 'GET /api/outbox/:opId 应返回 server-timing');
+
+  // 15 秒内同 (topic_key, job_id) 重复发 steps_fetch 直接复用已完成回执，不重入 inbox
+  const reusePost = await api('/api/outbox', { method: 'POST', cookie, body: { op_id: 'sf-reuse-attempt', kind: 'steps_fetch', topic_key: 't9', payload: { job_id: '1325' } } });
+  assert.equal(reusePost.status, 201);
+  const reused = await reusePost.json();
+  assert.equal(reused.op_id, opId, '15 秒内直接复用已有 done op_id');
+  const inboxAfterReuse = await (await open('inbox?after=0&limit=50', { key: SECOND_KEY })).json();
+  assert.equal(inboxAfterReuse.items.some((x) => x.op_id === 'sf-reuse-attempt'), false);
+  const reusedStatus = await (await api(`/api/outbox/${reused.op_id}`, { cookie })).json();
+  assert.equal(reusedStatus.data.steps.length, 664);
+
+  // 20 秒内在飞（new）同 (topic_key, job_id) 并发发件直接去重返回同一 op_id
+  const inflight1 = await (await api('/api/outbox', { method: 'POST', cookie, body: { op_id: 'sf-dedup-1', kind: 'steps_fetch', topic_key: 't9', payload: { job_id: '1326' } } })).json();
+  const inflight2 = await (await api('/api/outbox', { method: 'POST', cookie, body: { op_id: 'sf-dedup-2', kind: 'steps_fetch', topic_key: 't9', payload: { job_id: '1326' } } })).json();
+  assert.equal(inflight1.op_id, 'sf-dedup-1');
+  assert.equal(inflight2.op_id, 'sf-dedup-1', '在飞 steps_fetch 应直接去重');
+  const inboxDedup = await (await open('inbox?after=0&limit=50', { key: SECOND_KEY })).json();
+  assert.equal(inboxDedup.items.filter((x) => x.kind === 'steps_fetch' && x.payload?.job_id === '1326').length, 1);
+
+  // topic_key / project_key 超 128 UTF-8 字节返回 400（不落数据库报 500）
+  for (const longBad of [
+    { op_id: 'sf-long-tk', kind: 'steps_fetch', topic_key: 'a'.repeat(129), payload: { job_id: '42' } },
+    { op_id: 'sf-long-utf8', kind: 'steps_fetch', topic_key: '话'.repeat(43), payload: { job_id: '42' } },
+    { op_id: 'say-long-pk', kind: 'say', topic_key: 't1', project_key: 'p'.repeat(129), payload: { text: 'hi' } },
+  ]) {
+    const r = await api('/api/outbox', { method: 'POST', cookie, body: longBad });
+    assert.equal(r.status, 400, JSON.stringify(longBad));
+  }
+
+  // ack 超过 2 MiB（ACK_DATA_MAX_BYTES）或非对象 data 时服务端必须置为 failed，不写空 done
+  const hugeRow = inboxDedup.items.find((x) => x.op_id === 'sf-dedup-1');
+  const bigPad = 'z'.repeat(2200);
+  const hugeSteps = Array.from({ length: 1050 }, (_, i) => ({
+    id: `b${i}`, kind: 'command', label: `大步骤 ${i}`, detail: bigPad, started_at: t0 + i, ended_at: t0 + i + 1, status: 'done',
+  }));
+  const hugeAck = await open('ack', {
+    method: 'POST',
+    key: SECOND_KEY,
+    body: {
+      results: [{
+        seq: hugeRow.seq,
+        op_id: 'sf-dedup-1',
+        state: 'done',
+        message: '已加载',
+        data: { steps: hugeSteps, total_steps: 1050, complete: true },
+      }],
+    },
+  });
+  assert.equal(hugeAck.status, 201);
+  const hugeSt = await (await api('/api/outbox/sf-dedup-1', { cookie })).json();
+  assert.equal(hugeSt.state, 'failed');
+  assert.match(hugeSt.message, /上限/u);
+  assert.equal(hugeSt.data, undefined);
+
+  // 非对象 data（如数组）也必须置为 failed
+  const nonObjPost = await api('/api/outbox', { method: 'POST', cookie, body: { op_id: 'sf-nonobj-1', kind: 'steps_fetch', topic_key: 't9', payload: { job_id: '1327' } } });
+  assert.equal(nonObjPost.status, 201);
+  const nonObjInbox = await (await open('inbox?after=0&limit=50', { key: SECOND_KEY })).json();
+  const nonObjRow = nonObjInbox.items.find((x) => x.op_id === 'sf-nonobj-1');
+  const nonObjAck = await open('ack', {
+    method: 'POST',
+    key: SECOND_KEY,
+    body: { results: [{ seq: nonObjRow.seq, op_id: 'sf-nonobj-1', state: 'done', message: 'ok', data: [1, 2, 3] }] },
+  });
+  assert.equal(nonObjAck.status, 201);
+  const nonObjSt = await (await api('/api/outbox/sf-nonobj-1', { cookie })).json();
+  assert.equal(nonObjSt.state, 'failed');
+  assert.equal(nonObjSt.data, undefined);
 });
 
 test('专项页的负责人对话（T1144）：/api/room?project= 只取这个专项的那部分来分页、增量；大厅最近几条全是别人的也照样有', async () => {
