@@ -277,7 +277,7 @@ def approved(env, pid, record, request, topic, words) -> tuple:
     if not given:
         return None, ""
     row, why = project_approvals.check(record, given, project_approvals.named_commits(*words), topic=topic,
-                                       request=str(getattr(request, "id", "") or ""))
+                                       request=str(getattr(request, "id", "") or ""), state_dir=env.state_dir)
     if row is None:
         raise ValueError(why)
     return row, project_approvals.line(row)
@@ -561,6 +561,9 @@ def project_topic_fork(env, request):
     if bad:
         return reply(False, f"没有分叉：派活说明带有禁用的旧称呼、施压词或黑话（{'、'.join(bad)}），请改成平实的日常中文后再派。",
                      refused="tone")
+    if " ".join(str(request.args.get("approval") or "").split()):
+        return reply(False, "没有分叉：project_topic_fork 不支持带授权凭证，请用 project_topic_send 给已授权话题派活，或用 project_topic_start 另开话题。",
+                     refused="approval")
     place = place_of(record, request.args)
     chat = env.chat()
     found = butler_topics.find_topic(env, chat, request.args.get("thread"))

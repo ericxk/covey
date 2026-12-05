@@ -20,9 +20,12 @@ from __future__ import annotations
 
 import re
 import time
+from pathlib import Path
 
 from covey.core import ask_kinds, projects, turn_source
+from covey.core.state import read_object
 from covey.core.text import cut, stamp
+from covey.core.topics import topic_file
 
 FIELD = "approvals"
 KEPT = 20
@@ -33,6 +36,9 @@ DEPLOY = "deploy"
 KIND_LABELS = {kind.key: kind.short for kind in ask_kinds.KINDS}
 SEQ = "approval_seq"  # The record's counter of approval ids (A1, A2…): an id is never given twice in a project.
 COMMIT = re.compile(r"(?<![0-9A-Za-z])[0-9a-f]{7,40}(?![0-9A-Za-z])")  # A commit id as a task names it (7 to 40 hex digits).
+_TOPIC_SHORT_RE = re.compile(r"[Tt](\d+)")
+_TOPIC_NUM_RE = re.compile(r"\d{1,10}")
+_TOPIC_ID_RE = re.compile(r"[0-9a-fA-F]{16,128}")
 TEXT = 200
 _ROW_DEFAULTS = {"id": "", "kind": "", "target": "", "topics": None, "commits": None, "used_by": None,
                  "approved_at": 0, "expires_at": 0, "revoked_at": 0, "state": ""}
@@ -216,14 +222,57 @@ def named_commits(*texts) -> list:
     return found
 
 
-def replayed(row, request, topic) -> bool:
+def _topic_token(value) -> str:
+    """Normalize a topic ref: short topic number -> canonical T<N>; hex topic_id -> lowercase; others stripped."""
+    raw = str(value or "").strip()
+    if not raw:
+        return ""
+    match = _TOPIC_SHORT_RE.fullmatch(raw) or _TOPIC_NUM_RE.fullmatch(raw)
+    if match:
+        number = int(match.group(1) if match.lastindex else raw)
+        return f"T{number}" if number > 0 else raw.lower()
+    if _TOPIC_ID_RE.fullmatch(raw):
+        return raw.lower()
+    return raw
+
+
+def _topic_keys(value, state_dir=None) -> set[str]:
+    """Canonical matching keys for ``value``: its normalized form plus its T-number when ``value`` is a topic_id."""
+    raw = str(value or "").strip()
+    token = _topic_token(raw)
+    if not token:
+        return set()
+    keys = {token}
+    if state_dir and _TOPIC_ID_RE.fullmatch(raw):
+        number = read_object(topic_file(Path(state_dir), raw.lower())).get("topic_number")
+        if type(number) is int and number > 0:
+            keys.add(f"T{number}")
+    return keys
+
+
+def _topic_allowed(topics, topic, state_dir=None) -> bool:
+    """Whether ``topic`` (a 64-hex topic_id or short label) matches any entry in ``topics``."""
+    target_keys = _topic_keys(topic, state_dir=state_dir)
+    if not target_keys:
+        return False
+    allowed_keys = set()
+    for item in topics:
+        allowed_keys.update(_topic_keys(item, state_dir=state_dir))
+    return bool(target_keys & allowed_keys)
+
+
+def replayed(row, request, topic, state_dir=None) -> bool:
     """Whether ``row`` was consumed by the tool request ``request`` itself (for ``topic``, when given): the same call again
     (app/butler_requests.py answers a request once; a replay comes back with its id), not another hand-on."""
-    return bool(request) and any(isinstance(item, dict) and item.get("request") == request
-                                 and (not topic or item.get("topic") == topic) for item in row.get("used_by") or ())
+    if not request:
+        return False
+    target_keys = _topic_keys(topic, state_dir=state_dir) if topic else set()
+    return any(isinstance(item, dict) and item.get("request") == request
+               and (not target_keys or bool(target_keys & _topic_keys(item.get("topic"), state_dir=state_dir)))
+               for item in row.get("used_by") or ())
 
 
-def check(record, approval_id, commits, *, topic="", request="", now=None) -> tuple:
+def check(record, approval_id, commits, *, topic="", request="", now=None, state_dir=None) -> tuple:
     """(the approval row, '') when ``approval_id`` is good for handing on an approved high-risk action (with deploy
     commit batch check) to ``topic``; (None, why) else: not of this project, revoked, consumed (but by the request
     ``request`` itself: ``replayed``), expired, for other topics (or topic-restricted on a new topic start), or a commit
@@ -237,7 +286,7 @@ def check(record, approval_id, commits, *, topic="", request="", now=None) -> tu
     label = KIND_LABELS.get(kind, "高风险操作")
     ttl_hours = (TTL if kind == DEPLOY else ACTION_TTL) // 3600
     state = state_of(row, now)
-    if state == CONSUMED and replayed(row, request, topic):
+    if state == CONSUMED and replayed(row, request, topic, state_dir=state_dir):
         state = ACTIVE
     if state == REVOKED:
         return None, f"授权凭证 {row['id']} 已撤销：用户后来对这项{label}说了不同意。要继续就用 project_ask 重新问用户。"
@@ -247,9 +296,9 @@ def check(record, approval_id, commits, *, topic="", request="", now=None) -> tu
         return None, f"授权凭证 {row['id']} 已过期（{ttl_hours} 小时内有效）。要{label}就用 project_ask 重新问用户。"
     topics = _strings(view["topics"])
     if topics:
-        if not topic:
+        if not str(topic or "").strip():
             return None, f"授权凭证 {row['id']} 限定只能给 {'、'.join(topics)} 执行{label}，不能用来新开话题。"
-        if topic not in topics:
+        if not _topic_allowed(topics, topic, state_dir=state_dir):
             return None, f"授权凭证 {row['id']} 只给 {'、'.join(topics)} 执行{label}，不包括这个话题。"
     if kind == DEPLOY:
         batch = _strings(view["commits"])
@@ -269,11 +318,11 @@ def claim(state_dir, project_id, approval_id, commits=(), *, topic="", job="", r
     outcome: list[tuple[dict | None, str]] = []
 
     def change(record):
-        row, why = check(record, approval_id, commits, topic=topic, request=request, now=now)
+        row, why = check(record, approval_id, commits, topic=topic, request=request, now=now, state_dir=state_dir)
         if row is None:
             outcome.append((None, why))
             return
-        if not (state_of(row, now) == CONSUMED and replayed(row, request, topic)):
+        if not (state_of(row, now) == CONSUMED and replayed(row, request, topic, state_dir=state_dir)):
             row["used_by"] = [*(item for item in row.get("used_by") or () if isinstance(item, dict)),
                               {"topic": str(topic or ""), "job": str(job or ""), "request": str(request or ""), "at": now}]
             row["state"] = CONSUMED

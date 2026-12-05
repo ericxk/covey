@@ -356,6 +356,60 @@ class HandoffTest(ToolsCase):
         self.assertEqual(self.reload()["approvals"][0]["state"], "consumed")
         self.assertIn("已经用过", self.refused("project_topic_send", thread=data["label"], text="再删一次", approval=approval_id))
 
+    def test_topic_scoped_approval_matches_short_label_and_topic_id_while_refusing_other_and_new_topics(self):
+        first = self.opened()
+        second = self.tool("project_topic_start", request_id="open-2", title="另一条线", prompt="先查一下",
+                           readonly=True, why="独立任务")["data"]
+        third = self.tool("project_topic_start", request_id="open-3", title="第三条线", prompt="也查一下",
+                          readonly=True, why="独立任务")["data"]
+
+        # 1. Approval stored with short label (case/whitespace variant, e.g. " t1 ") allows matching 64-hex topic_id.
+        q_short = {
+            "id": "del_short", "header": "清理旧轮次", "question": "删旧轮次？", "kind": "delete",
+            "options": [{"label": "删除（推荐）", "grants_approval": True}, {"label": "保留", "grants_approval": False}],
+            "approval": {"topics": [f" {first['label'].lower()} "], "target": "清理 30 天外残留轮次"},
+        }
+        q_rec = question_record("tok_short", questions=[q_short], status="submitting",
+                                answers={"del_short": {"answers": ["删除（推荐）"]}})
+        aid_short = project_approvals.note(self.state, q_rec, AnswerBy("owner", "card", open_id="ou_user"))["granted"][0]
+
+        # Dispatching to another topic or starting a new topic or forking with approval is refused, approval stays active.
+        self.assertIn("不包括这个话题", self.refused("project_topic_send", request_id="bad-other",
+                                                thread=second["label"], text="删旧轮次", approval=aid_short))
+        self.assertIn("不能用来新开话题", self.refused("project_topic_start", request_id="bad-new", title="清理",
+                                                 prompt="删旧轮次", readonly=False, why="清理", approval=aid_short))
+        self.assertIn("不支持带授权凭证", self.refused("project_topic_fork", request_id="bad-fork",
+                                                 thread=first["label"], title="分叉清理", prompt="删旧轮次",
+                                                 approval=aid_short))
+        self.assertEqual(project_approvals.find(self.reload(), aid_short)["state"], "active")
+
+        # Dispatching to the listed short-label topic succeeds even though project_topic_send passes 64-hex topic_id.
+        ok = self.tool("project_topic_send", request_id="ok-short", thread=first["label"],
+                       text="按授权清理 30 天外残留轮次", approval=aid_short)
+        self.assertTrue(ok["ok"], ok)
+        self.assertIn(f"已带上删除授权（凭证 {aid_short}", ok["text"])
+        self.assertEqual(project_approvals.find(self.reload(), aid_short)["state"], "consumed")
+
+        # 2. Mixed topics list ([short_label, 64-hex topic_id]) matches either listed topic and refuses unlisted ones.
+        q_mixed = deploy_question(commits=(COMMIT,), deploy={
+            "commits": [COMMIT], "topics": [first["label"], second["topic_id"].upper()], "target": "用户本机",
+        })
+        q_rec2 = question_record("tok_mixed", questions=[q_mixed], status="submitting",
+                                 answers={"dep": {"answers": ["部署"]}})
+        aid_mixed = project_approvals.note(self.state, q_rec2, AnswerBy("owner", "card", open_id="ou_user"))["granted"][0]
+
+        # Direct check supports both 64-hex topic_id against short label and short label against 64-hex topic_id.
+        self.assertEqual(project_approvals.check(self.reload(), aid_mixed, [COMMIT[:8]],
+                                                 topic=first["topic_id"], state_dir=self.state)[1], "")
+        self.assertEqual(project_approvals.check(self.reload(), aid_mixed, [COMMIT[:8]],
+                                                 topic=second["label"], state_dir=self.state)[1], "")
+        self.assertIn("不包括这个话题", project_approvals.check(self.reload(), aid_mixed, [COMMIT[:8]],
+                                                            topic=third["topic_id"], state_dir=self.state)[1])
+        ok2 = self.tool("project_topic_send", request_id="ok-hex", thread=second["label"],
+                        text=f"部署 {COMMIT[:8]}", approval=aid_mixed)
+        self.assertTrue(ok2["ok"], ok2)
+        self.assertEqual(project_approvals.find(self.reload(), aid_mixed)["state"], "consumed")
+
 
 class MemberDeployNoteTest(unittest.TestCase):
     """The note a project's topic gets: the core's deploy rule and the extension's deploy_notes; none of either read-only."""
