@@ -1,6 +1,6 @@
 [project]
 name = "covey"
-version = "0.2.0"
+version = "0.3.0"
 description = "Covey (formerly Harness Bridge): one person, a whole team of coding agents — drive Claude Code, Codex, Antigravity, DeepSeek Harness (dsh) and ACP agents from the web workbench and Feishu."
 readme = "README.en.md"
 license = {file = "LICENSE"}

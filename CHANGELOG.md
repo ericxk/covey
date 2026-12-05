@@ -5,62 +5,62 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Cha
 
 ## [Unreleased]
 
+
+## [0.3.0] - 2026-12-05
+
+### Added 新增
+
+- 语义化版本发布与按版本升级回滚：新增 `covey/core/versions.py` 与 `scripts/release.py`（支持 `--dry-run`、`--draft-notes`、`--apply`、`--push` 及发布前隐私与版本顺序检查）；`scripts/assemble_release.py` 在 `RELEASE_MANIFEST` 写入可选的 `version` 与 `channel`；`scripts/upgrade.sh` 新增 `--version`、`--versions`，并在 `--status --json` 返回 `live_version`、`latest_version`、`channel` 和跨越版本的更新说明 `releases`。
+- 网页工作台全面升级（数据约定至 v71）：常驻专项树、顶部多话题标签、进专项直达负责人对话、跨专项拖放、侧栏四档话题排序、⌘K 快捷切换与跨 30 天搜索、长任务完整执行步骤按需拉取与叙事交织过程流；「版本与更新」页支持展示版本通道、版本号、构建号与结构化版本更新记录，并兼容旧版 Bridge。
+- 飞书对话与富内容增强：私聊新增 `/p` 快捷找专项负责人及活跃专项动态斜杠同步；新增图解卡片（`covey figure`）与交互界面组件块（飞书卡片与网页工作台双端实时重算）；回复正文留给用户决定却未发卡时自动补成问题卡。
+- 进程组内存保护（`group_rss`）防止搜索或并发子进程群耗尽内存；新增多部署运维基线诊断与 Antigravity 外部带前缀供应商、多账号池共存支持。
+
 ### Changed 变更
 
+- 取消面向用户的功能开关概念，成熟能力改为默认一致生效，个人偏好统一收进网页设置页，依赖外部工具或登录的能力按就绪状态自动启用。
 - Harness 能力位合并成模式字段（`core/harness.py`）：提问 `question_mode`/`question_refusal`、补充 `steer`、系统级规则 `system_rules`、自动重试 `retry`、协作 `consult`（本身就是硬只读）、管家工具预算 `tool_budget`、图片 `images`，后端的可选方法显式登记在 `provides`；新的门控表 `core/gates.py` 一处说清每项功能要什么，任务卡、设置卡「能做什么」、开跑前的拒绝和场景矩阵都读它。`RosterEntry` 的提问方式收成 `question_mode`，加 `butler_rank`（管家默认顺序）。
-- 共享层不再按 Harness 名字分支：协作分叉看 `fork_at`、换配置摘要看 `handoff_summary`、策略拦截看 `policy_signals`、额度说明看 `quota_refine`、辅助模型的 Claude 单发看 `one_shot`；`app/` 不再直接导入后端（账号池经 `app/account_pools.py`，网关密钥读取挪到 `core/gateways.py`，一问一答信封的失败读法挪到 `core/result_row.py`）。设置没点名 Harness 时管家保存的模型写明属于哪个 Harness（`main-thread.json` 的 `model_harness`，旧文件照旧当默认顺序第一个的）。
-- 换配置前要的压缩请求（`compact-next.json`）写上 Harness 和会话，换过去、开新会话或切回来都不会被新会话取走。
-- Codex 去掉没有读者的 `session_files` 声明；额度恢复提醒对没有账号池的 Harness 用显示名（`Codex`，原来是 `codex`）；agy、dsh 的结果保存失败不再写成“Codex”。
-- 网页数据约定 v62（Harness 能力契约）：话题条目带 `harness_title`（Harness 声明的名字）和 `actions`（门控表按话题的模型和设备算出的能做什么），额度的 Harness 账号池带 `rotates`、标题取 Harness 的名字，开新话题菜单带 `compaction`；网页按它们写名字、画额度页，话题在做而它的 Harness 收不了补充时输入框明说“会排到下一轮”，不再按 Harness 名字或正则猜。旧 Covey 不推时网页照旧。
-- 设置卡上管家的压缩阈值只看菜单项的 `compaction`，缺字段不再按 Claude Code 当作会压缩；菜单里没有的 Harness 显示它声明的名字。
-- 真实模型冒烟的“只读拒写”“中途停止”在一轮报错（连不上模型）或没起进程时判失败，不再只凭文件没写出、状态是停止就算过。
-
-- 「不管了」不再跟飞书自动 Pin 的开关走：`COVEY_PINNED_TOPICS` 或 `COVEY_PINNED_OVERVIEW` 设了 `0` 时，网页看板和话题页的「不管了」、管家的“从看板撤下”照样撤得掉（以前回失败），撤下的话题在网页、菜单「看板」、手上的事、早晚汇总和管家快照里都不算；网页的看板分组（数据约定 v6 的 `board`）也照旧推，按看板卡那时的读法分组。以前关了 Pin 的部署网页退回“三天内停住的都算”，把负责人已接手的专项成员也画成红色「停住了」，又没有入口清掉。飞书卡片上的「不管了」按钮照旧只在两个开关都开着时画。
-- 已开放的群里，群成员点任务卡或派发卡上的停止，记录的 `cancel_requested_by` 记 `member`（原来和用户自己点的一样记 `card`），按“停住了”算，不再显示成用户自己停的“已停止”；任务记录另存点击人的 open_id（`cancel_requested_by_id`），群成员答的题在问题记录里另存 `answer_by_id`。用户自己点的、私聊里的记录和原来一样。
-- 飞书卡片的容量和窄屏：任务卡上的问题和执行过程面板共用 200 个节点，放不下的问题改发单独的问题卡；整理专项的提议卡和整理卡按目标值收（话题多了只列一部分，写“还有 N 个话题”），不再超过 30 KB 发不出去；看板、早晚汇总的行标题截到 30 字，“另有 N 个”只点名前 10 个；换配置卡、启动卡的模型列表按目标值收；专项卡成员行的元素 ID 取话题 id 前 12 位，不再撞 ID；应用待补卡的“连同需审核的一起申请”改叫“全部申请”，本周用量的磁贴窄屏两格一行，目录选择卡“使用此目录”放在“返回”前面，代答群那一行只有“同步成员”是主按钮；问题卡截断的长选项带“…”，退成文字作答时选项前加 A、B、C；补上两张卡缺的聊天列表摘要；题干、选项、标题缺字段时不再抛异常或画出“None”。
-- 点击在应答之后再做慢活：停止专项、停住卡的“停”、不要专项只在点击里改记录，停任务、搬消息和回话放到应答之后；问题卡“提交反馈”在任务进程活着时也放到应答之后交；补充表单、暂存消息的选择卡等新卡在应答之后发；开始任务等换模型发布时不在点击里等；带任务号的点击只重读那一个任务记录，不列 `jobs/` 目录。看原因、拆小再试排上后，原卡那一行按钮换成一行灰字，同一步不再重复排；撤回提示卡上的“停止”在它点名的任务结束后按当时的样子重画；应用待补、网页登录确认、清理 worktree 正在处理时再点，卡下回一句正在处理。
-- 任务卡的流式与限速：停止、取消排队先关流式再写卡；跑满 180 秒后才发的替换卡、补发卡不再开流式；结束时关流式并写上结局摘要，连续写失败停用的卡和被替换的旧卡也补关一次；按记录补写状态行后聊天列表摘要跟着改；任务卡每秒最多写 5 次、连着最多 3 次，停止、结局和问题的写不受限；卡上已经写明停止或取消排队时，不再另回一句重复的文字。
+- 共享层不再按 Harness 名字分支：五大 Harness 后端统一迁移至 `core` 共享进程、进程组停止、时限看门狗、一轮收尾与工具限制底座；`app/` 不再直接导入后端。
+- 网页数据约定 v62–v71：补齐 Harness 能力契约、群话题视图、图解与交互组件、按需步骤拉取及版本化更新字段；所有新增字段均保持向后兼容。
+- 决策透传与权限边界加固：提升决策透传预算，五类高危操作按类别授权；普通群、外部群和代答群不再往群顶层弹出图片与代发提示卡，并修复图片与附件多跳透传重复附带和路径泄漏。
+- 「不管了」不再跟飞书自动 Pin 开关绑定；已开放群里群成员点击停止记录为 `member` 并保留操作人 ID；飞书卡片统一 30 KB 容量与窄屏排版、点击慢活全部移到应答之后执行、优化任务卡流式与写卡限速。
+- 中英文 README 与架构图、深浅色网页截图全面翻新，并引入增量代码品味检查与批合入前端门禁。
 
 ### Deprecated 弃用
 
 - 能力位的旧名（`questions`、`steering`、`collab`、`system_instructions`、`system_refresh`、三个 `*_retry`、`command_stop`、`nudges`、`image_bytes`、`image_frame`）、manifest 的 `live_questions`/`paused_questions`、`HarnessSpec.refuses_questions`：再留一个版本，见 docs/compat.md 的「弃用预告」。
 
+### Removed 移除
+
+- `0.2.0` 预告的兼容和旧入口删掉了（见 0.2.0 的「弃用」）。升级前的检查对这个部署还在用的照样提示一句、不拦（`pre.deprecated_in_use`，标“已删（0.2.0 之后）”），升级后那一项不再起作用；怎么处理见 docs/compat.md 的「弃用预告」。
+  - 9 项已经没有数据要它的兼容：`codex-transport`、`codex-magpie-url`、`embedded-trace`、`local-state`、`removed-harness-runners`、`steer-refused`、`policy-event-runners`、`auto-retry-kind`、`fat-diff-index`。
+  - 扩展 manifest 里已下线的钩子名 `dashboard_entry`。
+  - 改名前的 17 个 `bin/` 旧入口名、仓库根的 `harness_bridge.py`、旧的 Manager 单元名 `lark-bridge-manager.service`、旧安装脚本 `scripts/setup_harness_bridge.sh`。
+  - 记忆为回滚到 `memory_v2` 之前版本做的持续同步与旧格式导出（首次一次性导入迁移保留）。
+  - `scripts/compat_report.py` 将上述 13 项移入“已删”（`REMOVED`）。
+
+### Added (English)
+
+- Semantic versioned releases and version-targeted upgrades/rollbacks: added `covey/core/versions.py` and `scripts/release.py` (`--dry-run`, `--draft-notes`, `--apply`, `--push` with version-order and privacy checks); `scripts/assemble_release.py` writes optional `version` and `channel` to `RELEASE_MANIFEST`; `scripts/upgrade.sh` adds `--version` and `--versions`, and exposes `live_version`, `latest_version`, `channel`, and crossed `releases` in `--status --json`.
+- Major Web Workbench overhaul (data contract up to v71): persistent project tree, multi-topic tab bar, direct project-lead chat, cross-project drag-and-drop, four sidebar sort modes, ⌘K quick switch and >30-day search, on-demand full step history and interleaved narrative activity stream, plus channel/version/build badges and structured release cards on the Version & Updates page.
+- Richer Feishu workflows: `/p` quick project-lead shortcut with active-project slash sync, embedded diagram figures (`covey figure`) and interactive UI blocks (live-evaluated on both Feishu cards and Web Workbench), and automatic question-card fallback when a reply leaves a decision to the owner.
+- Process-group memory guard (`group_rss`), multi-deployment operations baseline checks in doctor, and multi-account / prefixed external provider support for Antigravity.
+
 ### Changed (English)
 
-- Harness capabilities are mode fields (`core/harness.py`): `question_mode`/`question_refusal`, `steer`, `system_rules`, `retry`, `consult` (a hard read-only hold by itself), `tool_budget`, `images`, and the optional backend methods declared in `provides`. The gate table `core/gates.py` says in one place what each feature needs; the task card, the 设置 card's 能做什么, the refusals before a turn and the scenario matrix read it. `RosterEntry` names its questions with `question_mode` and gains `butler_rank` (the butler's default order).
-- The shared layer no longer branches on a Harness's name: a 协作 fork reads `fork_at`, the 换配置 summary `handoff_summary`, the policy guard `policy_signals`, the quota note `quota_refine`, the 辅助模型's Claude one-shot `one_shot`; `app/` imports no backend (account pools through `app/account_pools.py`, the gateway key read in `core/gateways.py`, the one-shot envelope's failure in `core/result_row.py`). A butler model saved with no Harness named says whose it is (`model_harness` in `main-thread.json`; an older file's is the default order's first, as before).
-- A compaction asked for before 🔁 换配置 (`compact-next.json`) names its Harness and session: neither the new Harness's session, a new session nor a switch back takes it.
-- Codex no longer declares the unread `session_files`; the quota-back line names a Harness without an account pool by its title (`Codex`, was `codex`); agy's and dsh's failed result saves no longer say "Codex".
-- Web data contract v62 (the Harness capability contract): a topic item carries `harness_title` (its Harness's declared title) and `actions` (what the gate table allows for its model and device), a Harness's account pool in 账号与额度 carries `rotates` and the Harness's title, a launch model carries `compaction`; the page names, draws and gates by them, and says a message will wait for the next turn when the running topic's Harness takes no supplement, instead of guessing by the Harness's name. An older Covey's data reads as before.
-- The 设置 card's butler compaction threshold reads the menu entries' `compaction` alone: a missing field no longer counts as Claude Code compacting; a Harness the menu does not list shows its declared title.
-- The real-model smoke's read-only and stop cases fail when the turn ended in an error (no model reached) or started no process, instead of passing on a missing file or a cancelled status alone.
-- 不管了 (taking a topic off the board) no longer follows the Feishu auto-pin switches: with `COVEY_PINNED_TOPICS` or `COVEY_PINNED_OVERVIEW` at `0`, the page's 不管了 on the 看板 and a topic page and the butler's remove still take a topic off (they failed before), and every reader (the page, the 看板 card, 手上的事, the digest, the butler's snapshot) leaves it out; the page still gets each topic's board group (data contract v6 `board`), read as the 看板 card reads the board then. Before, such a deployment's page fell back to "every stop of three days", drew a project's members their lead had taken over as red 停住了, and had no way to clear them. The cards' 不管了 buttons are still drawn only with both switches on.
-- In an open group, a member's click on 停止 (task card or 派发卡) records `cancel_requested_by` `member` (it was `card`, as the owner's own click): the task reads 停住了, not the owner's own 已停止. The job record keeps who clicked (`cancel_requested_by_id`), and a member's answer keeps that member's open_id on the question record (`answer_by_id`). The owner's clicks and private chats record as before.
-- Feishu card size and narrow screens: a question on a task card and its process panel share the card's 200 nodes, and a question that does not fit goes on a card of its own; the 整理专项 proposal and tidy cards are drawn within the targets (more topics: some listed, the rest counted as 还有 N 个话题), no longer refused over 30 KB; board and digest row titles are cut to 30 characters and 另有 N 个 names the first 10; the switch and launch cards' model lists are drawn within the targets; a project card's member rows take 12 characters of the topic id for their element IDs, which no longer collide; the app setup card's button reads 全部申请, the weekly usage tiles go two to a row on a narrow screen, the directory picker puts 使用此目录 before 返回, and a proxy group's row has 同步成员 alone as its primary button; a question card's cut options end with …, and options typed as text are lettered A, B, C; two cards get the chat-list summary they lacked; a missing title, question or option no longer raises or draws None.
-- Clicks do their slow part after the acknowledgement: 停止专项, a pause card's stop and 不要专项 change the record in the click and stop tasks, move messages and reply after it; 提交反馈 on a question card is handed to a live task runner after it too; new cards (补充 forms, the held-note chooser) are sent after it; 开始任务 no longer waits in the click for a model switch being published; a click naming a job reads that one record again instead of listing `jobs/`. 看原因 and 拆小再试 turn their row of buttons into one grey line once queued, and the same follow-up is not queued twice; a recalled-message line's 停止 is redrawn once the task it names is over; a click while the app setup, a web login decision or a worktree cleanup is under way gets one line saying so.
-- Task card streaming and pace: a stop or a queued task's cancel turns streaming off before writing the card; replacement and resent cards past 180 seconds start without streaming; the run's end turns streaming off with the outcome's summary, also on a card disabled by failed writes and on the cards it replaced; a status line written from the record updates the chat-list summary too; a task card is written at most 5 times a second, 3 back to back, never holding back a stop, an outcome or a question; a stop or cancel the card already shows gets no second reply in words.
+- Removed user-facing feature-toggle flags so mature capabilities behave consistently across deployments; personal preferences live in Web Settings and external integrations activate automatically when ready.
+- Harness capabilities are mode fields (`core/harness.py`) read through the single gate table `core/gates.py`, and all five harness backends now share the `core` process, process-group stop, deadline/watchdog, turn-outcome, and tool-limit foundation without `app/` importing backends directly.
+- Web data contract v62–v71 adds Harness capability contracts, group-topic views, figures/UI blocks, on-demand full steps, and versioned upgrade metadata while staying backward compatible with older Bridges.
+- Strengthened decision carry-over budgets and per-category high-risk authorization; blocked top-level image and proxy-draft cards from leaking into regular, external, and proxy group chats, and fixed duplicate attachment forwarding and path leaks across multi-hop handoffs.
+- Decoupled "dismiss from board" from Feishu auto-pin switches, distinguished member stop clicks in open groups, tightened Feishu card size/narrow-screen budgets, moved slow click work after acknowledgement, and refined task-card streaming and rate limits.
+- Refreshed bilingual READMEs, architecture diagram, and light/dark screenshots; wired incremental code-taste checks and web gates into batch landing.
 
 ### Deprecated (English)
 
 - The capability names before the mode fields, a manifest's `live_questions`/`paused_questions`, and `HarnessSpec.refuses_questions` stay one more release: 弃用预告 in docs/compat.md.
 
-### Removed 移除
-
-- `0.2.0` 预告的兼容和旧入口删掉了（见 0.2.0 的「弃用」）。升级前的检查对这个部署还在用的照样提示一句、不拦（`pre.deprecated_in_use`，标“已删（0.2.0 之后）”），升级后那一项不再起作用；怎么处理见 docs/compat.md 的「弃用预告」。
-  - 9 项已经没有数据要它的兼容：`codex-transport`、`codex-magpie-url`（Codex 的这两个旧选项不再解析，服务命令行还带着时起不来）、`embedded-trace`（旧记录迁移里把内嵌的执行过程写成 `traces/` 文件的一步）、`local-state`（代码目录和工作区里的 `.local-state` 不再读，`bin/covey_paths.py` 的 `--new`、`--legacy-root` 去掉）、`removed-harness-runners`、`steer-refused`、`policy-event-runners`、`auto-retry-kind`、`fat-diff-index`（每天的维护不再精简旧 `diff.json`）。
-  - 扩展 manifest 里已下线的钩子名 `dashboard_entry`：写着它的扩展加载时报错。
-  - 改名前的 17 个 `bin/` 旧入口名、仓库根的 `harness_bridge.py`（旧包名 `harness_bridge`）、旧的 Manager 单元名 `lark-bridge-manager.service`、旧安装脚本 `scripts/setup_harness_bridge.sh`（[手工安装](docs/manual-install.md)改成逐步的命令）。
-  - 记忆为回滚到 `memory_v2` 之前版本做的事：每次启动把旧版写的原则和知识条目再同步一遍（`core/memstore.py` 的 `sync_legacy` 改成只在第一次迁移时导入的 `import_legacy`），把新记的写回旧格式（`export_legacy`、`scripts/memory_migrate.py --export-legacy`）。回滚目标不能早于 `memory_v2`；第一次从 `principles.json`、`knowledge/` 导入的迁移照旧。
-  - `scripts/compat_report.py` 把这 13 项挪进“已删”（`REMOVED`）：计数不为 0 时退出码为 1，`--deprecated` 照样数它们。
-
 ### Removed (English)
 
-- The compatibility and old entry points `0.2.0` announced are removed (Deprecated of 0.2.0). The pre-upgrade check still names the ones this deployment uses, without stopping the upgrade (`pre.deprecated_in_use`, marked 已删（0.2.0 之后）); after the upgrade they no longer work. What to do: 弃用预告 in docs/compat.md.
-  - Nine compatibility branches no data needs: `codex-transport`, `codex-magpie-url` (Codex's two old options no longer parse; a service command line that still passes one does not start), `embedded-trace` (the record migration step that wrote an embedded process snapshot to its `traces/` file), `local-state` (a checkout's or a workspace's `.local-state` is no longer read; `--new` and `--legacy-root` of `bin/covey_paths.py` are gone), `removed-harness-runners`, `steer-refused`, `policy-event-runners`, `auto-retry-kind`, `fat-diff-index` (daily maintenance no longer slims an older `diff.json`).
-  - The retired hook name `dashboard_entry` in an extension manifest: an extension that still names it fails to load.
-  - The 17 `bin/` entry names from before the rename, `harness_bridge.py` at the repository root (the old package name `harness_bridge`), the Manager's old unit name `lark-bridge-manager.service`, and the old setup script `scripts/setup_harness_bridge.sh` ([manual install](docs/manual-install.md) now goes step by step).
-  - What the memory did for a rollback to a release before `memory_v2`: syncing what an older release wrote at every start (`sync_legacy` of `core/memstore.py` becomes `import_legacy`, run by the first migration only) and writing new entries back in the old format (`export_legacy`, `scripts/memory_migrate.py --export-legacy`). A rollback goes no further back than `memory_v2`; the one-time import from `principles.json` and `knowledge/` stays.
-  - `scripts/compat_report.py` moves these 13 checks to 已删 (`REMOVED`): a count makes its exit status 1, and `--deprecated` still counts them.
+- Removed the compatibility branches and legacy entry points announced in `0.2.0` (the nine unused compat branches, retired `dashboard_entry` hook, 17 pre-rename `bin/` wrappers, root `harness_bridge.py`, `lark-bridge-manager.service`, `scripts/setup_harness_bridge.sh`, and pre-`memory_v2` rollback sync/export). Pre-upgrade checks still report any item in use without blocking, and `scripts/compat_report.py` moves all 13 checks under `REMOVED`.
 
 ## [0.2.0] - 2026-12-02
 
