@@ -99,6 +99,13 @@ class RulesTest(unittest.TestCase):
         for text in ("", None, "看看昨天的日志", "部署到第 331 代"):
             self.assertEqual(images_note(text), "", text)
 
+    def test_images_rule_omits_urgent_from_default_example_and_reserves_it_for_expiring_prompts(self):
+        self.assertIn('show_images：[{"path":"绝对路径","note":"说明"}]', IMAGES_RULE)
+        self.assertNotIn('"note":"说明","urgent":true', IMAGES_RULE)
+        self.assertIn("登录二维码", IMAGES_RULE)
+        self.assertIn("普通验收截图", IMAGES_RULE)
+        self.assertIn("当前话题串", IMAGES_RULE)
+
     def test_the_rules_teach_how_to_mark_the_recommended_option(self):
         self.assertIn("label 末加“（推荐）”（一题只标一个）", CHECKPOINT_RULES)
         self.assertIn("不选它的代价", CHECKPOINT_RULES)

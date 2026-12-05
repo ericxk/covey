@@ -24,6 +24,7 @@ import hashlib
 import threading
 import time
 from pathlib import Path
+from typing import Any
 
 from covey.app.access import top_level_allowed
 from covey.app.butler.relay_targets import area_target
@@ -44,6 +45,19 @@ NOTE_CHARS = 200
 # saw it the same: one being written may be half there. A changed checkpoint was written after its images.
 SETTLE = 1.0
 DEVICE_EVERY = 10.0  # Seconds between two looks at a device's files while the checkpoint stays the same.
+TOP_URGENT_PER_BATCH = 1  # Non-butler urgent images mirrored to top level from one checkpoint reading.
+TOP_URGENT_PATHS = 2  # Distinct paths a non-butler turn may mirror as urgent (same-path QR refreshes stay allowed).
+
+
+@dataclasses.dataclass(frozen=True)
+class _SendItem:
+    path: Any
+    note: str
+    urgent: bool
+    mark: str
+    top_only: bool = False
+    throttled: bool = False
+    more: int = 0
 
 
 def wanted(checkpoint) -> list[tuple[Path, str, bool]]:
@@ -96,7 +110,9 @@ class TurnImages:
         self.key = job_key(job.message_id, job.job_id)
         self.sent = None  # Read from the job record at the first checkpoint (``_sent``).
         self.sent_top = set()  # Digests already sent to the top level during this turn (in-memory only).
+        self.top_paths = set()  # File path keys already mirrored to the top level (allows same-path QR refreshes).
         self.lock = threading.Lock()
+        self._send_lock = threading.Lock()  # Serializes sends so note + image pairs never interleave.
         # The last reading: its checkpoint, the digests of the files it found, and when a device's were looked at.
         self.last, self.seen, self.looked = None, set(), float("-inf")
 
@@ -134,36 +150,66 @@ class TurnImages:
                 promote = (place.row.question_copy == placement.TOP
                            and (not place.traits.relays or place.role == placement.MEMBER_ROLE
                                 or bool(area_target(self.ctx.state_dir, topic, chat))))
-            promoted = False
             before, self.seen = self.seen, set()
+            ready = []
             for path, note, urgent in found:
                 mark = digest(path)
                 self.seen.add(mark)
                 if not fresh and mark not in before and now - modified(path) < SETTLE:
                     continue  # Maybe still being written: the next reading takes it if it is the same then.
-                top_only = False
-                with self.lock:
-                    sent = self._sent()
+                ready.append((path, note, urgent, mark))
+            batch: list[_SendItem] = []
+            shown = None
+            with self.lock:
+                sent = self._sent()
+                has_new_urgent = any(urgent and mark not in sent for _, _, urgent, mark in ready)
+                batch_top = 0
+                throttled_count = 0
+                top_index = -1
+                for path, note, urgent, mark in ready:
+                    path_key = f"{path.alias}:{path.real}" if isinstance(path, device_files.RemoteImage) else str(path)
                     if mark in sent:
-                        if not (promote and not promoted and not urgent and not main and mark not in self.sent_top):
+                        if not (promote and not self.sent_top and batch_top == 0 and not has_new_urgent
+                                and not urgent and not main):
                             continue
                         self.sent_top.add(mark)
-                        promoted = True
-                        top_only = True
-                    else:
-                        sent.add(mark)
-                        shown = sorted(sent)
-                        if promote and not promoted and not urgent and not main and mark not in self.sent_top:
-                            urgent = True
-                            promoted = True
-                        if main or (top_ok and urgent):
-                            self.sent_top.add(mark)
-                if not top_only:
-                    try:
-                        upsert_job_record(self.ctx.state_dir, self.key, **{SHOWN: shown})
-                    except OSError as exc:
-                        self.log(f"shown image not recorded job=#{self.job.job_id}: {type(exc).__name__}")
-                background.start(background.CARD_UPDATES, self.send, path, note, urgent, mark, top_only)
+                        self.top_paths.add(path_key)
+                        batch_top += 1
+                        top_index = len(batch)
+                        batch.append(_SendItem(path, note, False, mark, top_only=True))
+                        continue
+                    sent.add(mark)
+                    shown = sorted(sent)
+                    send_top = False
+                    throttled = False
+                    if main:
+                        send_top = True
+                    elif top_ok:
+                        if urgent:
+                            same_path = path_key in self.top_paths
+                            if batch_top < TOP_URGENT_PER_BATCH and (same_path or len(self.top_paths) < TOP_URGENT_PATHS):
+                                send_top = True
+                            else:
+                                throttled = True
+                                throttled_count += 1
+                        elif promote and not self.sent_top and batch_top == 0 and not has_new_urgent:
+                            send_top = True
+                    if send_top:
+                        self.sent_top.add(mark)
+                        self.top_paths.add(path_key)
+                        batch_top += 1
+                        if top_index < 0:
+                            top_index = len(batch)
+                    batch.append(_SendItem(path, note, send_top and not main, mark, throttled=throttled))
+                if throttled_count and top_index >= 0:
+                    batch[top_index] = dataclasses.replace(batch[top_index], more=throttled_count)
+            if shown is not None:
+                try:
+                    upsert_job_record(self.ctx.state_dir, self.key, **{SHOWN: shown})
+                except OSError as exc:
+                    self.log(f"shown image not recorded job=#{self.job.job_id}: {type(exc).__name__}")
+            if batch:
+                background.start(background.CARD_UPDATES, self._send_batch, batch)
         except Exception as exc:  # noqa: BLE001 - the turn goes on; its 产物 still list the file
             self.log(f"images not sent job=#{self.job.job_id}: {type(exc).__name__}")
 
@@ -172,14 +218,28 @@ class TurnImages:
         return device_files.wanted_images(self.ctx, checkpoint, device_policy(), field=FIELD, suffixes=IMAGE_SUFFIXES,
                                           most=MOST, max_bytes=MAX_BYTES, note_chars=NOTE_CHARS)
 
-    def send(self, path, note, urgent, mark, top_only=False) -> None:
+    def _send_batch(self, batch: list[_SendItem]) -> None:
+        """Send one reading's images strictly in order under ``_send_lock`` so text notes and images stay paired."""
+        with self._send_lock:
+            fallback_used = 0
+            for item in batch:
+                did_fallback = self.send(item.path, item.note, item.urgent, item.mark, item.top_only,
+                                         more=item.more, throttled=item.throttled,
+                                         allow_fallback=fallback_used < TOP_URGENT_PER_BATCH)
+                if did_fallback:
+                    fallback_used += 1
+
+    def send(self, path, note, urgent, mark, top_only=False, *, more=0, throttled=False,
+             allow_fallback=True) -> bool:
         """One image: in the turn's thread (a topic's), then at the top level when it is urgent, promoted for a
-        waiting question (``top_only`` when its thread copy went earlier), the thread send failed or the turn is
-        the butler's. Each step's outcome is one log line. Never raises."""
+        waiting question (``top_only`` when its thread copy went earlier), the thread send failed (bounded by
+        ``allow_fallback``) or the turn is the butler's. Returns whether a thread-failure top fallback was used.
+        Each step's outcome is one log line. Never raises."""
         ctx, job, voice = self.ctx, self.job, self.voice
         chat, topic = str(job.chat_id or ""), str(job.topic_id or "")
         main = is_butler_topic(topic, chat)
         base = f"image-{job.message_id}-{mark}"
+        used_fallback = False
         try:
             if isinstance(path, device_files.RemoteImage):  # The hub's copy of the device's file is what is sent.
                 path = Path(path.fetch(ctx.state_dir, self.key))
@@ -190,21 +250,26 @@ class TurnImages:
                 thread = self.messenger.send_image(ctx.profile, chat, path, f"{base}-thread", voice=voice,
                                                    reply_to_message_id=ctx.reply_to_message_id)
             top = ""
-            if main or (top_level_allowed(ctx.state_dir, chat, ctx, self.access) and (urgent or top_only or not thread)):
+            fallback = not main and not top_only and not thread and allow_fallback
+            if main or (top_level_allowed(ctx.state_dir, chat, ctx, self.access) and (urgent or top_only or fallback)):
+                used_fallback = fallback and not (urgent or top_only)
                 with self.lock:
                     self.sent_top.add(mark)
                 label = topic_label(Path(ctx.state_dir), topic) if not main else ""
                 url = self.thread_link(topic) if label else ""
-                line = " · ".join(part for part in (label, note or "图片") if part)
+                extra = f"另有 {more} 张在话题里" if more > 0 and not main else ""
+                line = " · ".join(part for part in (label, note or "图片", extra) if part)
                 if url:
                     line += f"（[到话题里看 ›]({url})）"
                 top_ctx = dataclasses.replace(ctx, reply_to_message_id="")
                 self.messenger.send_message(top_ctx.profile, chat, line, f"{base}-top-note", voice=voice)
                 top = self.messenger.send_image(top_ctx.profile, chat, path, f"{base}-top", voice=voice)
+            suffix = " throttled=True" if throttled else ""
             self.log(f"turn image job=#{job.job_id} {path.name} thread={thread[-8:] or '-'} top={top[-8:] or '-'}"
-                     f" urgent={urgent}")
+                     f" urgent={urgent}{suffix}")
         except Exception as exc:  # noqa: BLE001 - logged; the checkpoint's file is still there
             self.log(f"turn image failed job=#{job.job_id} {path.name}: {type(exc).__name__}")
+        return used_fallback
 
     def thread_link(self, topic) -> str:
         if self.link is not None:

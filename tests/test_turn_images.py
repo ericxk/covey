@@ -281,6 +281,162 @@ class SendTest(Case):
                 {FIELD: [{"path": str(self.image), "note": "个人群样张"}], "requires_user": True}, final=True)
             self.assertEqual([where for where, _ in self.sent()], ["om_topic_root", "om_topic_root", "", ""])
 
+    def test_top_level_allowed_fails_closed_for_unknown_groups_stale_spaces_and_proxy_groups(self):
+        from covey.app.access import Access, OWNER_CHAT, OWNER_CHATS, top_level_allowed
+        from covey.core import groups, proxy, spaces
+
+        runtime = SimpleNamespace(state_dir=self.ctx.state_dir, owner_open_id="ou_owner", log=self.logs.append)
+        access = Access(runtime)
+        access.spaces = spaces.Settings(owner_accounts=frozenset({"ou_other"}))
+        access.remember_owner_chat(CHAT)
+        access.remember_account_chat("ou_other", "oc_alias_dm")
+
+        # 1. An unrecorded multi-person group (no groups/*.json or spaces/*.json yet) is blocked once owner chat exists.
+        unknown_group = "oc_new_topic_group"
+        self.assertFalse(top_level_allowed(self.ctx.state_dir, unknown_group, self.ctx, access))
+        self.assertFalse(top_level_allowed(self.ctx.state_dir, unknown_group, self.ctx, None))
+
+        # 2. The owner's primary and alias private chats stay allowed with or without Access.
+        self.assertTrue(top_level_allowed(self.ctx.state_dir, CHAT, self.ctx, access))
+        self.assertTrue(top_level_allowed(self.ctx.state_dir, CHAT, self.ctx, None))
+        self.assertTrue(top_level_allowed(self.ctx.state_dir, "oc_alias_dm", self.ctx, access))
+        self.assertTrue(top_level_allowed(self.ctx.state_dir, "oc_alias_dm", self.ctx, None))
+
+        # 3. A group removed from personal_groups is not allowed by a stale spaces/*.json personal record.
+        former = "oc_former_personal"
+        spaces.save_space(self.ctx.state_dir, former, spaces.PERSONAL, title="旧个人群")
+        self.assertFalse(top_level_allowed(self.ctx.state_dir, former, self.ctx, access))
+        # Even without owner_chat recorded yet, Access does not trust stale personal space records over settings.
+        (self.ctx.state_dir / OWNER_CHAT).unlink()
+        (self.ctx.state_dir / OWNER_CHATS).unlink()
+        access.files.clear()
+        groups.save_group(self.ctx.state_dir, former, lambda rec: {**rec, "active": True, "external": False})
+        self.assertFalse(top_level_allowed(self.ctx.state_dir, former, self.ctx, access))
+        self.assertFalse(top_level_allowed(self.ctx.state_dir, former, self.ctx, None))
+
+        # 4. Proxy groups are blocked even when Access is None and ctx is not a proxy_topic.
+        proxy.write_settings(self.ctx.state_dir, {"group_chat_id": "oc_proxy_group"})
+        self.assertFalse(top_level_allowed(self.ctx.state_dir, "oc_proxy_group", self.ctx, None))
+
+        # 5. Missing state_dir without an authoritative Access match fails closed.
+        self.assertFalse(top_level_allowed(None, CHAT, self.ctx, None))
+
+    def test_batch_urgent_images_send_in_order_and_throttle_top_level_to_one(self):
+        shots = []
+        for idx in range(1, 5):
+            shot = self.root / f"shot_{idx}.png"
+            shot.write_bytes(PNG + f" {idx}".encode())
+            shots.append(shot)
+
+        starts = []
+        with mock.patch.object(turn_images.background, "start",
+                               side_effect=lambda kind, fn, *args: (starts.append(kind), fn(*args))):
+            sender = self.images(message="om_batch_urgent")
+            sender({FIELD: [{"path": str(p), "note": f"验收图 {i}", "urgent": True}
+                            for i, p in enumerate(shots, 1)]})
+
+        # All 4 images go in one serialized background batch so note + image pairs stay strictly paired.
+        self.assertEqual(len(starts), 1)
+        sent = self.sent()
+        thread_items = [what for where, what in sent if where == "om_topic_root"]
+        self.assertEqual(thread_items, [
+            "note: 验收图 1", "shot_1.png",
+            "note: 验收图 2", "shot_2.png",
+            "note: 验收图 3", "shot_3.png",
+            "note: 验收图 4", "shot_4.png",
+        ])
+        top_items = [what for where, what in sent if where == ""]
+        self.assertEqual(len(top_items), 2)
+        self.assertIn("T476 · 验收图 1 · 另有 3 张在话题里", top_items[0])
+        self.assertEqual(top_items[1], "shot_1.png")
+        self.assertEqual(sum("throttled=True" in line for line in self.logs), 3)
+
+    def test_distinct_urgent_paths_are_capped_per_turn_while_same_path_refreshes_keep_going(self):
+        qr1 = self.root / "qr1.png"
+        qr2 = self.root / "qr2.png"
+        qr3 = self.root / "qr3.png"
+        for i, path in enumerate((qr1, qr2, qr3), 1):
+            path.write_bytes(PNG + f" p{i}".encode())
+
+        sender = self.images(message="om_urgent_cap")
+        sender({FIELD: [{"path": str(qr1), "note": "登录码 1", "urgent": True}]})
+        sender({FIELD: [{"path": str(qr2), "note": "登录码 2", "urgent": True}]})
+        sender({FIELD: [{"path": str(qr3), "note": "普通图误标急", "urgent": True}]})
+        top_before_refresh = [what for where, what in self.sent() if where == "" and not what.startswith("note: ")]
+        self.assertEqual(top_before_refresh, ["qr1.png", "qr2.png"])
+
+        # Refreshing qr1 in place (new digest, same path) still mirrors to top level so QR login stays usable.
+        qr1.write_bytes(PNG + b" refreshed")
+        at = time.time() - 5.0
+        os.utime(qr1, (at, at))
+        sender({FIELD: [{"path": str(qr1), "note": "登录码 1", "urgent": True}]})
+        top_after_refresh = [what for where, what in self.sent() if where == "" and not what.startswith("note: ")]
+        self.assertEqual(top_after_refresh, ["qr1.png", "qr2.png", "qr1.png"])
+
+    def test_explicit_urgent_wins_over_waiting_user_promotion_in_same_batch(self):
+        from covey.core import butler
+
+        qr = self.root / "login_qr.png"
+        qr.write_bytes(PNG + b" qr")
+        write_json(self.ctx.state_dir / "topics" / "t476" / "topic.json",
+                   {"chat_id": CHAT, "root_id": "om_topic_root", "topic_number": 476,
+                    "origin": {"kind": "main", "request": "req1", "job_key": "k1", "message_id": "om_owner"}})
+        prev = butler.configure_state(self.ctx.state_dir)
+        self.addCleanup(butler.configure_state, prev)
+        with mock.patch.dict(os.environ, {butler.ENV: "1"}):
+            self.images(message="om_prio")({FIELD: [
+                {"path": str(self.image), "note": "普通预览"},
+                {"path": str(qr), "note": "扫码登录", "urgent": True},
+            ], "requires_user": True}, final=True)
+        top_images = [what for where, what in self.sent() if where == "" and not what.startswith("note: ")]
+        self.assertEqual(top_images, ["login_qr.png"])
+
+    def test_thread_send_failures_cap_top_level_fallback_to_one_per_batch(self):
+        second = self.root / "second.png"
+        second.write_bytes(PNG + b" 2")
+        self.messenger.send_image.side_effect = lambda profile, chat, path, key, **kwargs: (
+            "" if kwargs.get("reply_to_message_id") else "om_top")
+        self.images(message="om_fallback_cap")({FIELD: [str(self.image), str(second)]})
+        top_images = [what for where, what in self.sent() if where == "" and not what.startswith("note: ")]
+        self.assertEqual(top_images, ["qr.png"])
+
+    def test_concurrent_batches_serialize_note_and_image_pairs(self):
+        import threading
+
+        second = self.root / "second.png"
+        second.write_bytes(PNG + b" 2")
+        events = []
+        entered_first = threading.Event()
+        release_first = threading.Event()
+
+        def slow_note(profile, chat, text, key, **kwargs):
+            events.append(("note", text))
+            if text == "第一张":
+                entered_first.set()
+                release_first.wait(timeout=2.0)
+
+        def record_image(profile, chat, path, key, **kwargs):
+            events.append(("image", path.name))
+            return "om_img"
+
+        self.messenger.send_message.side_effect = slow_note
+        self.messenger.send_image.side_effect = record_image
+        sender = self.images(message="om_serial")
+
+        threads = []
+        with mock.patch.object(turn_images.background, "start",
+                               side_effect=lambda kind, fn, *args: threads.append(
+                                   threading.Thread(target=fn, args=args)) or threads[-1].start()):
+            sender({FIELD: [{"path": str(self.image), "note": "第一张"}]})
+            self.assertTrue(entered_first.wait(timeout=2.0))
+            sender({FIELD: [{"path": str(second), "note": "第二张"}]})
+            time.sleep(0.02)
+            release_first.set()
+            for t in threads:
+                t.join(timeout=2.0)
+
+        self.assertEqual(events, [("note", "第一张"), ("image", "qr.png"), ("note", "第二张"), ("image", "second.png")])
+
 
 class MonitorTest(Case):
     def monitor(self, checkpoint, images):

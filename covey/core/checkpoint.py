@@ -209,7 +209,8 @@ DELIVERY_RULE = (
 ACCEPTANCE_RULE = ('改了界面或用户要验收时另写 acceptance：{"what":"30 字内可见变化","where":"回复里给过的链接","how":"怎么验"}。')
 DELIVERY_PART = DELIVERY_RULE + "\n- " + ACCEPTANCE_RULE
 IMAGES_RULE = (
-    '- 要用户马上看的图（登录二维码、确认截图）写进 show_images：[{"path":"绝对路径","note":"说明","urgent":true}]，'
+    '- 运行中要发给用户看的图写进 show_images：[{"path":"绝对路径","note":"说明"}]，默认只发在当前话题串里；'
+    '只有登录二维码这类不立刻扫就会过期、必须用户当下处理的图才加 "urgent":true（普通验收截图、样张对比图不加 urgent），'
     "仅本轮运行中生效，等用户扫码或确认时保持本轮运行。"
 )
 

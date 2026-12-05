@@ -47,6 +47,7 @@ import dataclasses
 import json
 import re
 import time
+from pathlib import Path
 
 from covey.core import devices, inbound_ledger
 from covey.core.locks import resource_lock  # owner-chats.json
@@ -73,6 +74,16 @@ class Admission:
     group: bool
 
 
+def _proxy_chat(state_dir, chat_id) -> bool:
+    """Whether ``chat_id`` is a proxy group recorded in ``state_dir``."""
+    if not chat_id or state_dir is None:
+        return False
+    if read_settings(state_dir).get('group_chat_id') == chat_id:
+        return True
+    return any(c.get('kind') == 'group' and chat_id in (c.get('chat_id'), c.get('target'))
+               for c in read_contacts(state_dir))
+
+
 def top_level_allowed(state_dir, chat_id, ctx=None, access=None) -> bool:
     """Whether a topic in ``chat_id`` may also send notices or images to the chat's top level: the owner's private
     chat and personal groups only, never a team, external or proxy group."""
@@ -84,14 +95,26 @@ def top_level_allowed(state_dir, chat_id, ctx=None, access=None) -> bool:
     if access is not None:
         if access.agent_chat(chat):
             return True
-        if access.proxy_chat(chat) or access.owner_chat():
+        if access.proxy_chat(chat) or access.owner_chat() or access.account_chats():
             return False
-    if state_dir is None:
+        if state_dir is None:
+            return False
+        return not read_group(state_dir, chat) and spaces.read_space(state_dir, chat).get('kind') not in (
+            spaces.TEAM, spaces.PROXY)
+    if state_dir is None or _proxy_chat(state_dir, chat):
+        return False
+    base = Path(state_dir)
+    owner_saved = read_object(base / OWNER_CHAT)
+    chats_saved = read_object(base / OWNER_CHATS).get('chats')
+    private = {c for c in (owner_saved.get('chat_id'), *(chats_saved.values() if isinstance(chats_saved, dict) else ()))
+               if isinstance(c, str) and CHAT_ID.fullmatch(c)}
+    if chat in private:
         return True
+    group = read_group(state_dir, chat)
     kind = spaces.read_space(state_dir, chat).get('kind')
-    if kind == spaces.PERSONAL:
+    if kind == spaces.PERSONAL and group.get('active') is not True:
         return True
-    if read_group(state_dir, chat) or kind in (spaces.TEAM, spaces.PROXY):
+    if group or kind in (spaces.TEAM, spaces.PROXY) or private:
         return False
     return True
 
@@ -233,12 +256,7 @@ class Access:
     def proxy_chat(self, chat_id) -> bool:
         """Whether the proxy uses group ``chat_id`` (its own group or a whitelisted one): it sends as the owner there,
         so a message without the @ there may be its reply rather than the owner's words."""
-        state = self.runtime.state_dir
-        if not chat_id or state is None:
-            return False
-        if read_settings(state).get('group_chat_id') == chat_id:
-            return True
-        return any(c.get('kind') == 'group' and chat_id in (c.get('chat_id'), c.get('target')) for c in read_contacts(state))
+        return _proxy_chat(self.runtime.state_dir, chat_id)
 
     def owner_turn(self, chat_id, sender_id) -> bool:
         """Whether a turn is the owner's own, so it reads the owner's 通用 principles (app/turns/runs.py): when the message
