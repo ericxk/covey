@@ -302,7 +302,10 @@ class SpoolTest(unittest.TestCase):
         seen = []
         process.consume(MESSAGE_EVENT_KEY, lambda event, ctx: seen.append(event['message_id']))
         self.assertTrue(wait_for(lambda: sorted(seen) == ['om_1', 'om_2']), seen)
-        self.assertTrue(wait_for(lambda: not self.files()), self.files())
+        self.assertTrue(
+            wait_for(lambda: not process.intake.spool.kept and process.intake.spool.queued == 0 and not self.files()),
+            self.files(),
+        )
 
     def test_queue_full_overflow_cap_drops_and_forgets_event_id(self):
         import queue
@@ -312,11 +315,14 @@ class SpoolTest(unittest.TestCase):
             process.take(message(1))  # In memory queue.
             process.take(message(2))  # Deferred in spool overflow (at cap 1).
             process.take(message(3))  # Over cap: dropped, spool cleaned, event_id forgotten.
-            self.assertNotIn('ev_msg_3', process.intake.seen)
+            self.assertNotIn('ev_message_3', process.intake.seen)
             seen = []
             process.consume(MESSAGE_EVENT_KEY, lambda event, ctx: seen.append(event['message_id']))
             self.assertTrue(wait_for(lambda: sorted(seen) == ['om_1', 'om_2']), seen)
-            self.assertTrue(wait_for(lambda: not self.files()), self.files())
+            self.assertTrue(
+                wait_for(lambda: not process.intake.spool.kept and process.intake.spool.queued == 0 and not self.files()),
+                self.files(),
+            )
             # Redelivery of message(3) after queue drains is accepted again because event_id was forgotten.
             process.take(message(3))
             self.assertTrue(wait_for(lambda: 'om_3' in seen), seen)
@@ -339,7 +345,10 @@ class SpoolTest(unittest.TestCase):
             process.take(message('poison'))
             self.assertTrue(wait_for(lambda: attempts.count('om_1') == 2), attempts)
             self.assertTrue(wait_for(lambda: attempts.count('om_poison') == event_spool.MAX_ATTEMPTS), attempts)
-            self.assertTrue(wait_for(lambda: not self.files()), self.files())
+            self.assertTrue(
+                wait_for(lambda: not process.intake.spool.kept and process.intake.spool.queued == 0 and not self.files()),
+                self.files(),
+            )
             self.assertTrue(any('dropped im.message.receive_v1 after 3 handler errors' in line for line in process.logs),
                             process.logs)
 
@@ -368,7 +377,10 @@ class SpoolTest(unittest.TestCase):
         spool.fail(MESSAGE_EVENT_KEY, name, ev)
         spool.done(name)
         release.set()
-        self.assertTrue(wait_for(lambda: not (self.state / FOLDER / name).exists()), self.files())
+        self.assertTrue(
+            wait_for(lambda: not spool.kept and spool.queued == 0 and not (self.state / FOLDER / name).exists()),
+            self.files(),
+        )
 
     def test_settling_non_exception_exit_leaves_file_untouched(self):
         settled, errored = [], []
