@@ -75,7 +75,8 @@ WHY_WORDS = {"no session": "原来的配置还没有会话", "not supported": "�
 # the code its job record says, in the words of the 交接 block and the card line.
 STOPPED_BY = {"authentication_error": "登录失效", "quota_exhausted": "额度用完", "model_unavailable": "所选模型用不了",
               "model_blocked": "账号被暂停使用这个模型", "policy_refusal": "官方安全拒绝", "transport_error": "连不上模型服务",
-              "request_hung": "模型请求一直没有回应", "server_fault": "模型服务故障", "rate_limited": "模型服务限流",
+              "request_hung": "模型请求一直没有回应", "runaway_loop": "触发防死循环保护",
+              "server_fault": "模型服务故障", "rate_limited": "模型服务限流",
               "process_exit": "进程异常退出", "root_failed": "模型返回了错误"}
 WHY_WORDS.update({f"last turn {code}": f"原会话上一轮因{words}停下" for code, words in STOPPED_BY.items()})
 REFUSED.update({why: f"{WHY_WORDS[why]}，不再请原模型写交接摘要，改为把最近 {HANDOFF_ROUNDS} 轮原文交给新模型。"

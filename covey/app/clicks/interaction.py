@@ -9,6 +9,7 @@ from covey.app import butler_reactions
 from covey.app.turns import policy_guard
 from covey.app.project import triage as triage_flow
 from covey.core import background, inbound_ledger, timing, triage
+from covey.core.loop_guard import LoopGuard
 from covey.core.butler_tool_specs import ALL_NAMES, BUTLER_PROJECT_NAMES, PROJECT_NAMES
 from covey.core import gates
 from covey.core.harness import backend_capabilities
@@ -243,6 +244,21 @@ class Interaction:
             if kind == "tool" and main and data.get("name") == "context_compaction" and data.get("status") == "done":
                 # The record's count of the turn's compactions (core/trace.py): the next turn's rules go whole (app/memory/rules_sent.py).
                 upsert_job_record(ctx.state_dir, job.message_id, compactions=trace.compactions())
+            if kind == "tool" and main and not job.cancel_event.is_set() and not getattr(job, "loop_stop", None):
+                guard = getattr(job, "loop_guard", None)
+                if guard is None:
+                    guard = job.loop_guard = LoopGuard()
+                verdict = guard.observe(data)
+                if verdict is not None:
+                    job.loop_stop = verdict
+                    self.runtime.log(f"runaway loop stopped job=#{job.job_id} reason={verdict['reason']} "
+                                     f"count={verdict['count']}: {verdict['detail']}")
+                    trace.note("loop-guard-stop",
+                               f"已触发防死循环保护：{verdict['detail']}，正在自动停止这一轮。",
+                               title=BRIDGE_NOTE, received_at=time.time())
+                    job.cancel_event.set()
+                    self.cards.queue_trace(ctx, job, True)
+                    return
             if kind == "agent_state":
                 job.agents = {**job.agents, data["id"]: {k:v for k,v in data.items() if k != "id"}}
             if kind == "tool":

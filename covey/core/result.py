@@ -20,7 +20,7 @@ ERROR_CODES = frozenset({"", "child_error", "child_aborted", "child_unknown", "s
     "protocol_error", "session_guard", "process_exit", "identity_mismatch", "output_missing", "storage_failed",
     "max_turns", "budget_exceeded", "authentication_error", "rate_limited", "workspace_routing_timeout",
     "workdir_missing", "background_timeout", "quota_exhausted", "model_blocked", "redaction_failed",
-    "read_only_refused", "server_fault", "request_hung", "model_unavailable"}) | POLICY_CODES
+    "read_only_refused", "server_fault", "request_hung", "model_unavailable", "runaway_loop"}) | POLICY_CODES
 # compat: ``redaction_failed`` is no new turn's (敏感词脱敏 was taken out, T947); a record from before still reads.
 
 
@@ -52,6 +52,9 @@ RECOVERY = {
     "model_unavailable": ("本轮没有产出回复。\n\n**怎么继续**\n"
                           "- 这个模型在当前账号里用不了，重试和“继续”都没用，我也不会自动重试。\n"
                           "- 点任务卡上的“换配置”换一个模型接着做。"),
+    "runaway_loop": ("本轮触发了防死循环保护，已自动停下，没有产出完整回复，也不会自动重试。\n\n**怎么继续**\n"
+                     "- 点“看原因”先排查异常压缩或重复失败的环节（常见于模型上下文窗口或压缩阈值异常）。\n"
+                     "- 点任务卡上的“换配置”换一个模型，或在本话题直接发一条消息开新会话接着做。"),
 }
 RECOVERY_DEFAULT = "未取得可交付的已验证公开回复，原生会话不可续接。"
 # The line before a saved reply sent despite the failure, where the default wording misleads.
@@ -73,6 +76,8 @@ STATUS_MESSAGES = {
     "request_hung": "模型请求长时间没有回应，我停下了这一轮",
     "policy_refusal": "模型服务的安全审查拒了这一轮，本轮没有产出回复",
     "model_unavailable": "所选模型在当前账号里用不了，本轮没有产出回复",
+    # Stopped by the Bridge: rapid auto-compactions or repeated identical failed steps (core/loop_guard.py).
+    "runaway_loop": "触发防死循环保护，已自动停下这一轮",
 }
 INCOMPLETE_STATUS = "本轮执行未全部完成，原生会话不可续接"
 # The detail after a failure's label (ExecutionOutcome.summary: Claude Code and the failure card), by error
@@ -110,6 +115,7 @@ DETAILS = {
     "redaction_failed": "本话题开着敏感词脱敏，但本轮没法脱敏，没有发给模型服务。",
     "request_hung": "模型请求长时间没有回应，而你后来发的消息在等它：我停下了这一轮，让那些消息先跑。",
     "read_only_refused": "这一轮只能只读，这个 Harness 做不到只读，后端没有启动。",
+    "runaway_loop": "这一轮连续触发高频压缩或重复失败步骤，触发防死循环保护，已自动停下。",
 }
 # The whole failure text of Codex and dsh by error code (core/reply_state.failure_text), the Harness that
 # failed named by {label}. The same codes are worded twice for now, in DETAILS and here.

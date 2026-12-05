@@ -89,6 +89,8 @@ OWN = {
                        (SPLIT, SWITCH_MODEL)),
     "model_unavailable": ("所选模型在当前账号里用不了（没有权限、已下线或不支持所选档位），重试也没用；换个模型接着做",
                           (SWITCH_MODEL,)),
+    "runaway_loop": ("这一轮触发了防死循环保护，我已自动停下，不会自动重试；建议先看原因或换个模型",
+                     (DIAGNOSE, SWITCH_MODEL)),
 }
 SAID_CHARS = 300  # Of a Harness's own words for a failure (``said_of``), on the card.
 LONG_RUN = re.compile(r"(?=[A-Za-z0-9_+/=-]*\d)[A-Za-z0-9_+/=-]{24,}")  # A key's or an id's run: long, with a digit.
@@ -112,7 +114,7 @@ def said_of(text) -> str:
 
 # Where the backend's own words (the record's failure_detail: its kind of error, what it said in its words of record)
 # go in the detail too: a failure whose title says no more than that the turn did not finish, or one of the two above.
-SAID_TOO = frozenset({"failed", "incomplete", "policy_refusal", "model_unavailable",
+SAID_TOO = frozenset({"failed", "incomplete", "policy_refusal", "model_unavailable", "runaway_loop",
                       "workdir_missing"})  # Which directory is gone, and whether it was the home the topic started in.
 
 

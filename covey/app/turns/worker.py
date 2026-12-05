@@ -24,7 +24,8 @@ from covey.app.nodes import devices as device_turns
 from covey.core.jobs import (DEVICE_LOST_STATUS, checkpoint_file, RECALLED, SIGTERM_STATUS, context_for_job, job_key, quick_held,
                              topic_job_records)
 from covey.core.progress import turn_seconds
-from covey.core import timing, topic_repos, turn_source
+from covey.core import loop_guard, timing, topic_repos, turn_source
+from covey.core.result import ExecutionOutcome
 from covey.core.metrics import mark, mark_first_output
 from covey.core.longtask import SEED_PHASE, TaskMonitor
 from covey.core.status_line import STARTING
@@ -338,6 +339,13 @@ def _turn_from_exception(exc, job, settling) -> dict:
         text = unstick.stopped_text(job)
         return {"status": "failed", "status_message": unstick.HUNG_STATUS,
                 "final_text": worded(f"任务 #{job.job_id}：{text}", job)}
+    if getattr(job, "loop_stop", None) and (isinstance(exc, JobCancelled) or (stopped and not settling)):
+        # Stopped by the Bridge, not the owner: rapid auto-compactions or repeated identical failed steps (core/loop_guard.py).
+        text = loop_guard.stopped_text(job)
+        return {"status": "failed", "status_message": loop_guard.LOOP_STATUS,
+                "final_text": worded(f"任务 #{job.job_id}：{text}", job),
+                "outcome": ExecutionOutcome("failed", "runaway_loop"),
+                "failure_detail": str(job.loop_stop.get("detail") or "")}
     if isinstance(exc, JobCancelled) or (stopped and not settling):
         # A stop before the backend finished cancels the turn whatever the backend raised as it stopped (its process
         # may have been stopped from outside, app/clicks/task_controls.py hard_stop_later). Like a finished card since P1: no "直接回复本话题即可继续" (repo review U10).

@@ -57,7 +57,7 @@ PASSING = frozenset({"timeout", "rate_limited", "server_fault", "request_hung"})
 REFUSED = frozenset({"policy_refusal", "refused"})
 # Of this call alone: the content, or what the model answered.
 ONE_OFF = frozenset({"too_long", "bad_output", "out_of_range", "model_error", "exit_nonzero", "root_failed", "error",
-                     "low_confidence"})
+                     "low_confidence", "runaway_loop"})
 # No model was asked: the setting says none, the one it names cannot take it now, or no Harness can.
 NOT_ASKED = frozenset({"none", "not_allowed", "no_backend", "broken", "cooling", "refusal_gate", "not_one_shot",
                        "unusable", "not_enabled"})
@@ -67,7 +67,7 @@ WORDS = {
     "authentication_error": "登录失效或没有权限", "not_signed_in": "没登录", "quota_exhausted": "额度用完了",
     "spawn_failed": "程序没起来", "transport_error": "连不上模型服务（网关断开）", "model_unavailable": "所选模型在账号里用不了",
     "model_blocked": "账号被模型服务暂停使用这个模型", "timeout": "超时了", "rate_limited": "模型服务限流",
-    "server_fault": "模型服务临时故障", "request_hung": "请求一直没有回应", "policy_refusal": "被官方内容安全拦了",
+    "server_fault": "模型服务临时故障", "request_hung": "请求一直没有回应", "runaway_loop": "触发防死循环保护", "policy_refusal": "被官方内容安全拦了",
     "refused": "被官方内容安全拦了", "too_long": "内容太长，一次读不完", "bad_output": "回答看不懂",
     "out_of_range": "回答看不懂", "model_error": "模型返回了错误", "exit_nonzero": "进程出错退出了", "root_failed": "模型返回了错误",
     "error": "出错了", "low_confidence": "模型拿不准", "none": "设置里选了不用模型", "not_allowed": "设置里选的用不了",

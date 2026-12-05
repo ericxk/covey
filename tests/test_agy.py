@@ -1519,6 +1519,42 @@ class AgyControlStagingTests(unittest.TestCase):
         adapter.accept({"event": "step_update", "step_update": sub}, 3.0)
         self.assertEqual(calls, [("start", "step-2", "pytest -q"), ("done", "step-2"), ("start", "step-3", "")])
 
+    def test_checkpoint_steps_emit_context_compaction_and_preserve_context_tokens(self):
+        from covey.core.trace import ToolTrace
+        events = []
+        adapter = AntigravityEventAdapter(lambda kind, data: events.append((kind, data)))
+        # Pre-compaction agent_response sets context_tokens and holds a progress line.
+        adapter.accept({"event": "step_update", "step_update": {
+            "conversation_id": SID, "step_index": 1, "step_type": "agent_response", "state": "DONE",
+            "text_delta": "先看下文件。", "duration_seconds": 1.2,
+            "usage": {"input_tokens": 20000, "cache_read_tokens": 40000, "output_tokens": 50},
+        }}, 10.0)
+        # Single DONE-only checkpoint row (as emitted by agy 1.5.24) plus a duplicate DONE row.
+        ckpt = {"conversation_id": SID, "step_index": 2, "step_type": "checkpoint", "state": "DONE",
+                "duration_seconds": 0.4, "usage": {"input_tokens": 58000, "cache_read_tokens": 4000, "output_tokens": 200}}
+        adapter.accept({"event": "step_update", "step_update": ckpt}, 20.0)
+        adapter.accept({"event": "step_update", "step_update": ckpt}, 20.5)
+        # ACTIVE then ERROR checkpoint row reports failed compaction without adding usage.
+        adapter.accept({"event": "step_update", "step_update": {
+            "conversation_id": SID, "step_index": 3, "step_type": "checkpoint", "state": "ACTIVE",
+        }}, 30.0)
+        adapter.accept({"event": "step_update", "step_update": {
+            "conversation_id": SID, "step_index": 3, "step_type": "checkpoint", "state": "ERROR",
+        }}, 31.0)
+        trace = ToolTrace()
+        for kind, data in events:
+            trace.accept(kind, data)
+        self.assertEqual(trace.compactions(), 1)
+        self.assertIn("Antigravity 自动压缩 · 压缩前上下文", trace.steps["step-2"]["detail"])
+        self.assertEqual(trace.steps["step-3"]["status"], "failed")
+        self.assertEqual(trace.steps["step-3"]["detail"], "Antigravity 自动压缩没有成功")
+        self.assertIn(("progress_note", "先看下文件。"), [(k, d.get("text")) for k, d in events])
+        usage_events = [d for k, d in events if k == "token_usage"]
+        # Checkpoint usage adds to turn totals once (duplicate DONE ignored) without overwriting context_tokens.
+        self.assertEqual(len(usage_events), 2)
+        self.assertNotIn("context_tokens", usage_events[1])
+        self.assertEqual(usage_events[1]["output_tokens"], 250)
+
 
 class EagerNamesTests(unittest.TestCase):
     def test_a_tool_too_big_for_the_room_is_left_out_and_the_small_ones_after_it_still_load(self):

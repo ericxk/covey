@@ -8,11 +8,12 @@ import logging
 import threading
 import time
 
+from covey.backends.agy.compaction import context_of
 from covey.backends.agy.custom_agents import BUILTIN_SUBAGENTS, custom_subagent
 from covey.backends.agy.trajectory import tool_summary
 from covey.core.harness import UUID_RE
 from covey.core.steps import AnswerNotes, Steps
-from covey.core.text import tool_detail
+from covey.core.text import short_count, tool_detail
 from covey.core.usage import TurnTokens
 
 # agy's tools by the step names the cards know (core/protocol.py STEP_TITLES); any other shows as it is. agy 1.5 renamed some
@@ -171,6 +172,21 @@ class AntigravityEventAdapter:
                 self.add_usage(step.get("usage"), seconds if isinstance(seconds, (int, float)) else None)
         elif kind == "system_message":
             self.notes.to_notes(now)  # A subagent came back: what the model wrote before it is a progress note.
+        elif kind == "checkpoint":
+            state = step.get("state")
+            if key not in self.steps:
+                self.notes.to_notes(now)
+                self.steps.start(key, "context_compaction", "Antigravity 自动压缩", now)
+            if ended(state) and (self.steps.get(key) or {}).get("status") == "running":
+                ok = state == "DONE"
+                usage = step.get("usage")
+                if ok:
+                    seconds = step.get("duration_seconds")
+                    self.add_usage(usage, seconds if isinstance(seconds, (int, float)) else None, context=False)
+                before = context_of(usage)
+                detail = (f"Antigravity 自动压缩 · 压缩前上下文 {short_count(before)} token" if before
+                          else "Antigravity 自动压缩") if ok else "Antigravity 自动压缩没有成功"
+                self.steps.finish(key, ok, now, detail=detail)
         elif kind in ("tool", "subagent"):
             info = step.get("tool_info") if isinstance(step.get("tool_info"), dict) else {}
             native = str(step.get("tool_name") or info.get("name") or "tool")

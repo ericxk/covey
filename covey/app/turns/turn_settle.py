@@ -68,6 +68,8 @@ def _turn_facts(turn, result, ctx, job, *, session_id, runtime, prefix):
         raise ValueError("公开回复缺少独立执行事实")
     # A SIGTERM after the backend finished (``finished_before``) leaves the turn as it ended.
     if job.cancel_event.is_set() and not job.interrupted:
+        if getattr(job, "loop_stop", None):
+            raise JobCancelled("触发防死循环保护，任务已停止")
         if outcome is None or result.public_reply is None:
             raise JobCancelled("任务已停止")
         if outcome.status == "cancelled" and owner_stop_drops_reply(job.topic_id, job.chat_id, job.cancel_requested_by):

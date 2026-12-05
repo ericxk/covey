@@ -683,7 +683,7 @@ class AgySteps(StepDriver):
 
     def stray(self):
         self.adapter.accept({"event": "step_update", "step_update": "not a step"}, self.tick())
-        self.adapter.accept({"event": "step_update", "step_update": {"step_index": 90, "step_type": "checkpoint",
+        self.adapter.accept({"event": "step_update", "step_update": {"step_index": 90, "step_type": "user_input",
                                                                       "state": "DONE"}}, self.tick())
         self.adapter.stopped(self.tick())
 

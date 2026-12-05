@@ -537,6 +537,7 @@
 | `core/logs.py` | Logs of a state directory |
 | `core/longtask.py` | Long-task status: the thread that watches a running turn (TaskMonitor) |
 | `core/look.py` | How a state looks on all three surfaces: the chat's cards, the bot menu's panels and the web page |
+| `core/loop_guard.py` | Single-turn runaway loop guard across Harnesses |
 | `core/loops.py` | The Bridge's background threads |
 | `core/maintenance.py` | Daily maintenance of a state directory: a verifiable backup, archival and bounded storage |
 | `core/maintenance_report.py` | How maintenance's --dry-run words what it would do |
