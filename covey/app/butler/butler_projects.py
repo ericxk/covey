@@ -171,6 +171,7 @@ def _send(env, request, chat, state, text, path, token):
     """project_send's work once its arguments are checked and no same call came first."""
     from covey.app.butler import butler_handoff, butler_topics
     from covey.core.history_storage import append_history
+    from covey.core.jobs import job_key
     from covey.core.steer import SteerRefused, SteerUncertain
 
     record = find_project(state, chat, request.args.get("pid"))
@@ -245,8 +246,10 @@ def _send(env, request, chat, state, text, path, token):
             return done(path, note, reply(False, f"没有送进专项「{name}」负责人正在跑的任务 #{job.job_id}：{exc}。没有发出；"
                                         "等这一轮结束后再转。", **data))
         relayed(state, record["id"], owner, mid, steer=True, items=items, log=env.runtime.log)
+        # ``job_key``: the running turn that took them, whose topics opened from here on are what came of it (app/web/web_room.py lead_turns).
         return done(path, note, reply(True, f"已转给专项「{name}」的负责人："
-                                          f"{butler_topics.steered_words(job, saved)}。{taken}", **data, steered=True))
+                                          f"{butler_topics.steered_words(job, saved)}。{taken}", **data, steered=True,
+                                      job_key=job_key(job.message_id, job.job_id)))
     if not (find_job_record(state, mid) or app.runtime.jobs.settling(mid)):
         append_history(ctx.history_path, "user", shown, {"message_id": mid})
         if app.submission.enqueue_chat_job(ctx, shown, chat, mid, prompt_content=sent, title=name,

@@ -230,6 +230,27 @@ test('专项负责人转交管家回执：负责人对话页保留全部状态�
   assert.match(convSrc, /<HandoverLine\b/u);
 });
 
+test('转交回执的去向（T1507）：交给的专项链到专项页，负责人开出的话题链到话题页并带此刻的状态', () => {
+  const receipt = {
+    handed: [
+      { key: 'lead2', kind: 'lead', number: 0, title: '旧名字', project_key: 'p2', how: 'send' },
+      { key: T, kind: 'topic', number: 12, title: '旧标题', project_key: 'p2', how: 'start' },
+      { key: 'gone', kind: 'topic', number: 40, title: '找不到的话题', project_key: '', how: 'send' },
+      { key: 'lead9', kind: 'lead', number: 0, title: '没有专项号', project_key: '', how: 'send' },
+    ],
+  };
+  const running = { ...snap, topics: snap.topics.map((x) => (x.key === T ? { ...x, state: '在做', tone: 'running' } : x)) };
+  assert.deepEqual(R.handoverGoes(receipt, running), [
+    { key: 'lead:lead2', to: '/projects/p2', tag: '专项', text: '旧专项', state: '', tone: '' },
+    { key: `topic:${T}`, to: `/topics/${T}`, tag: 'T12', text: '密度', state: '在做', tone: 'run' },
+    { key: 'topic:gone', to: '/topics/gone', tag: 'T40', text: '找不到的话题', state: '', tone: '' },
+  ]);
+  assert.deepEqual(R.handoverGoes({}, snap), [], '没有去向的回执（排队中、旧数据）不画');
+  const lineSrc = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'client', 'src', 'cv', 'HandoverLine.tsx'), 'utf8');
+  assert.match(lineSrc, /handoverGoes\(t, data\)/u);
+  assert.match(lineSrc, /<Link key=\{g\.key\} to=\{g\.to\}/u);
+});
+
 // 回答上面那一行“回你哪句”（docs/ui.md U30）：按归属对上，不串人
 import { replyExcerpt, replyRefs } from '../client/src/cv/replyRef.ts';
 

@@ -67,6 +67,23 @@ class Files:
         return out
 
 
+def lead_turns(record) -> list:
+    """[(job key, since)] of the lead's turns that took what the request ``record`` handed it (project_send), with the time their requests
+    count from: the next turn it queued (HANDED + the request's token), the turn its words were queued as again when the running one did
+    not read them (``requeued_message_id``, core/butler_opened.py record_requeued), and the running turn that took them (its answer's
+    ``job_key``, app/butler/butler_projects.py), from the hand-on on. Not followed: a turn the owner's answer or an automatic retry
+    went on with (finding those reads the job records)."""
+    data = (record.get("answer") or {}).get("data") or {}
+    found = []
+    if record.get("request"):
+        found.append((butler_opened.HANDED + butler_opened.id_token(record["request"]), 0.0))
+    if record.get("requeued_message_id"):
+        found.append((job_key(str(record["requeued_message_id"]), record.get("requeued_job_id") or ""), 0.0))
+    if data.get("steered") is True and data.get("job_key"):
+        found.append((str(data["job_key"]), float(record.get("at") or 0)))
+    return found
+
+
 class Room:
     """The two indexes of one Collector (one thread uses it); ``files`` the record files as last read (``Files``, shared)."""
 
@@ -107,27 +124,46 @@ class Room:
         start, send or fork) or "lead" (a project's lead, ``project_key`` its project; ``how`` send). ``label(topic)``, ``project(pid)``
         (its record) and ``member(topic)`` (its TopicProject) are board_read.topic_label, projects.read_record and
         projects.topic_project unless a caller keeps them (app/web/web_collect.py: the butler's turns are built every look it runs)."""
+        return self.targets(state, [job_key(str(job.get("message_id") or ""), job.get("job_id") or "")], label=label, project=project,
+                            member=member)
+
+    def targets(self, state, keys, *, follow=False, label=None, project=None, member=None) -> list:
+        """``handed`` of the turns ``keys``; with ``follow``, after each lead they handed the words to, what that lead's turns on them
+        (``lead_turns``) opened or handed on to. What a 转交回执 links to
+        (app/web/web_collect.py receipt_handed): the receipt says the words went to another project's lead and the lead's topic doing
+        it is where to look: without it the receipt led nowhere, and its asker never heard what came of it."""
         label = label or (lambda topic: board_read.topic_label(state, topic))
         project = project or (lambda pid: projects.read_record(state, pid))
         member = member or (lambda topic: projects.topic_project(state, topic))
         out, seen = [], set()
-        for record in self.opened.get(job_key(str(job.get("message_id") or ""), job.get("job_id") or ""), ()):
-            lead = str(record.get("lead_topic_id") or "")
-            if lead:
-                pid = str(record.get("project_id") or "")
-                if (lead, "lead") in seen:
+        todo = [(key, 0.0) for key in dict.fromkeys(keys)]  # (job key, the time its requests count from)
+        queued = {key for key, _ in todo}
+        for key, since in todo:  # Grows by the leads' turns it follows, each once.
+            for record in self.opened.get(key, ()):
+                if float(record.get("at") or 0) < since:
                     continue
-                seen.add((lead, "lead"))
-                found = project(pid) if pid else {}
-                out.append({"key": lead, "kind": "lead", "number": 0, "title": str(found.get("name") or ""),
-                            "project_key": pid, "how": butler_opened.SEND})
-                continue
-            topic = str(butler_opened.topic_of(record) or "")
-            if not topic or (topic, "topic") in seen:
-                continue
-            seen.add((topic, "topic"))
-            number, title = label(topic)
-            found = member(topic)
-            out.append({"key": topic, "kind": "topic", "number": int(number[1:]) if number[1:].isdigit() else 0, "title": title,
-                        "project_key": found.id if found is not None else "", "how": butler_opened.kind_of(record)})
+                # A project the butler opened for it keeps its lead in its answer alone (app/project/projects.py).
+                lead = str(record.get("lead_topic_id") or ("" if butler_opened.topic_of(record) else
+                                                           ((record.get("answer") or {}).get("data") or {}).get("lead_topic_id")) or "")
+                if lead:
+                    pid = str(record.get("project_id") or "")
+                    for turn, after in lead_turns(record) if follow else ():
+                        if turn not in queued:
+                            queued.add(turn)
+                            todo.append((turn, after))
+                    if (lead, "lead") in seen:
+                        continue
+                    seen.add((lead, "lead"))
+                    found = project(pid) if pid else {}
+                    out.append({"key": lead, "kind": "lead", "number": 0, "title": str(found.get("name") or ""),
+                                "project_key": pid, "how": butler_opened.SEND})
+                    continue
+                topic = str(butler_opened.topic_of(record) or "")
+                if not topic or (topic, "topic") in seen:
+                    continue
+                seen.add((topic, "topic"))
+                number, title = label(topic)
+                found = member(topic)
+                out.append({"key": topic, "kind": "topic", "number": int(number[1:]) if number[1:].isdigit() else 0, "title": title,
+                            "project_key": found.id if found is not None else "", "how": butler_opened.kind_of(record)})
         return out[:HANDED_KEPT]

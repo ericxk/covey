@@ -55,7 +55,7 @@ from covey.core.locks import resource_lock
 from covey.core.state import epoch_seconds, read_for_write, read_object, write_json
 from covey.core.statuses import OPEN_QUESTIONS, retry_pending, retry_queued
 from covey.core.store import directory_store
-from covey.core.text import cut
+from covey.core.text import cut, kept_lines
 from covey.core.topics import load_topic, remember_topic_message, route_message, topic_file, topic_label
 
 FIELD = "ask_butler"
@@ -1514,7 +1514,7 @@ def answered(gateway, job, ctx) -> None:
                 text = format_opened_topics(opened)
             if not text:
                 return
-            line = ANSWERED_LINE.format(label=label, text=cut(" ".join(text.split()), ANSWERED_CHARS))
+            line = ANSWERED_LINE.format(label=label, text=receipt_text(text))
             update_lifecycle(state, ask_key, topic, lifecycle="done", job_key_str=current_key, now=now,
                              receipt_line=line, detail={"opened_topics": opened}, answer_line=line)
             notify_web(gateway, topic)
@@ -1542,6 +1542,14 @@ def answered(gateway, job, ctx) -> None:
             except Exception as exc:  # noqa: BLE001 - reconcile stays isolated from turn ending
                 gateway.runtime.log(f"butler ask reconcile failed job=#{getattr(job, 'job_id', '?')}: "
                                     f"{type(exc).__name__}: {cut(str(exc), 160)}")
+
+
+def receipt_text(text) -> str:
+    """A reply's words as its receipt says them (``ANSWERED_LINE``, ``LEAD_ANSWERED_LINE``): its lines kept (core/text.py kept_lines), cut to
+    ANSWERED_CHARS with "…" at the end. The page draws a receipt as Markdown and Feishu keeps its line breaks: a reply's list put on
+    one line read "修复。 - 刚上线的… - 已把…"."""
+    text = kept_lines(text)
+    return text if len(text) <= ANSWERED_CHARS else text[:ANSWERED_CHARS - 1].rstrip() + "…"
 
 
 def saved_reply(gateway, record) -> str:

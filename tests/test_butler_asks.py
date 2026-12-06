@@ -722,6 +722,16 @@ class LeadHandOnTest(Case):
         entries = collector.lead_entries(self.state, self.lead, projects.read_record(self.state, self.PID), [], [], {})
         self.assertTrue(any(data["role"] == "event" and data["body"] == text for _, data, _ in entries))
 
+        # A reply's lines stay lines (T1507): its list was put on one line, "修复。 - 刚上线的… - 已把…".
+        self.send_message.reset_mock()
+        asks.write_json(asks.record_path(self.state, "om_lead_ans"), {**saved, "lifecycle": "running"})
+        reply = "已交给手机端专项紧急排查修复。\n\n- 刚上线的改动（T40）都在这个专项里。\n  - 同一位负责人统筹\n- 已把两处问题一并交过去。"
+        with mock.patch.object(asks, "saved_reply", return_value=reply):
+            asks.answered(self.gateway, SimpleNamespace(message_id="om_handed", job_id=12), self.ctx)
+        (_, _, text, _), _ = self.send_message.call_args
+        self.assertEqual(text, "↩ 管家回复（专项「迁移订单库」负责人 转的事）：" + reply)
+        self.assertEqual(asks.receipt_text("一" * 400), "一" * (asks.ANSWERED_CHARS - 1) + "…")
+
         # Without a Feishu card message yet, answered() still records for Web and skips Feishu send cleanly.
         self.send_message.reset_mock()
         projects.update(self.state, self.PID, lambda rec: rec.pop("card", None))

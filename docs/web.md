@@ -238,7 +238,7 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
 
 - `kind: butler`，`number` 为 0，标题“管家”，不属于专项，`unseen` 恒为 false，状态照话题的算（有任务在跑是“在做”，在等你答题是“等你”）。
 - 各轮来自它的历史：你在私聊顶层说的话（`owner`）和管家的回答（`agent`）；任务在跑时和话题一样推一条进行中的一轮。正文里照原样写 T 号，网页把 `T\d+` 链到那个话题。
-- **交给了谁**（v23）：管家回答的那一轮（在跑的也算）带 `handed`：`[{key, kind, number, title, project_key, how}]`，这一轮成功开、转、分叉的话题（`kind: topic`，`how` 是 start、send、fork）和转给的负责人（`kind: lead`，`key` 是负责人话题，`title` 是专项名，`project_key` 是专项 id，`how` 是 send），最多 8 个，来自 `main-thread/opened/` 里这一轮的请求记录（`app/web/web_room.py`）。网页在你那句话下面写“→ 管家 → T12”。
+- **交给了谁**（v23）：管家回答的那一轮（在跑的也算）带 `handed`：`[{key, kind, number, title, project_key, how}]`，这一轮成功开、转、分叉的话题（`kind: topic`，`how` 是 start、send、fork）和转给的负责人（`kind: lead`，`key` 是负责人话题，`title` 是专项名，`project_key` 是专项 id，`how` 是 send），最多 8 个，来自 `main-thread/opened/` 里这一轮的请求记录（`app/web/web_room.py`）。网页在你那句话下面写“→ 管家 → T12”。转交回执（`role: event`、带 `handover` 的那一行）也带同样形状的 `handed`，只在一次转交最新的那条回执上：管家或负责人处理这件事的几轮交给了谁，交给别的专项负责人的（管家为它新开的专项也算），再加上那位负责人接手这件事的那几轮开出、转到的话题（`web_room.py` 的 `lead_turns`）：新排的一轮（消息 id 是 `main-` 加转交请求的令牌）、在跑的那一轮没读到又重新排的一轮（请求记录的 `requeued_message_id`），以及负责人正忙、话送进在跑那一轮时，那一轮从这时起开出的话题（回答里的 `job_key`）；它等你回答后续上的一轮、自动重试的一轮不追。去向来自 `main-thread/opened/`，这些记录按临时文件 7 天后清掉，之后回执下面就不再有去向小卡，回执本身还在。去向一变（负责人后来才开出话题）这个话题就重推。网页在回执下面一排去向小卡：专项去专项页，话题去话题页并写它此刻的状态（在做、等你、有结果……），用户不用等谁回来报信就能点过去看后来怎样了。
 - 管家不在看板里，所以单独看：任务在跑或在等你答题时每秒看一次，被网页操作碰过之后看一次，每 60 秒全量对时再看一次；没有历史也没有任务就不推。
 
 **专项负责人**（专项开着且专项有负责人话题时）：

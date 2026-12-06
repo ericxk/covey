@@ -37,7 +37,13 @@ REQUEUE_HEX = re.compile(r"[0-9a-f]+")  # Delivery token prefix of ``requeue-<he
 
 def request_token(request) -> str:
     """The request's name in record files, send keys and synthetic message ids."""
-    return hashlib.sha256(str(request.id).encode()).hexdigest()[:32]
+    return id_token(request.id)
+
+
+def id_token(request_id) -> str:
+    """``request_token`` of the request whose id is ``request_id`` (a record keeps it, ``request``): HANDED + it is the job key of the
+    turn a hand-on queued (a lead's next turn on what project_send gave it)."""
+    return hashlib.sha256(str(request_id).encode()).hexdigest()[:32]  # taste: ignore[TASTE017]
 
 
 def handed_on(message_id) -> bool:

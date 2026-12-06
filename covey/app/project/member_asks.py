@@ -287,7 +287,7 @@ def answered(gateway, job, ctx) -> None:
                 if not body:
                     continue
                 line = butler_asks.LEAD_ANSWERED_LINE.format(
-                    project_name=pname, label=label, text=cut(" ".join(body.split()), butler_asks.ANSWERED_CHARS),
+                    project_name=pname, label=label, text=butler_asks.receipt_text(body),
                 )
                 butler_asks.update_lifecycle(
                     state, ask_key, topic, lifecycle="done", job_key_str=current_key, now=now,

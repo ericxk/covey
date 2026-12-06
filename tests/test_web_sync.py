@@ -8,6 +8,7 @@ from __future__ import annotations
 import base64
 import dataclasses
 import datetime
+import hashlib
 import json
 import os
 import threading
@@ -3978,6 +3979,58 @@ class RoomTest(WebCase):
             {"key": TOPIC, "kind": "topic", "number": 7, "title": "整理账单", "project_key": "", "how": "start"},
             {"key": LEAD, "kind": "lead", "number": 0, "title": "迁移账单", "project_key": PID, "how": "send"}])
         self.assertNotIn("handed", self.turn(BUTLER, 1))  # The owner's line: the answer's says it.
+
+    def test_a_handover_receipt_links_where_the_words_went_past_another_projects_lead(self):
+        """T1507: the butler handed a topic's ask to another project's lead (project_send: its record names no topic) and the receipt said
+        so, linking nowhere; the lead's next turn on it opened a topic nobody asking ever heard of. The receipt carries both now."""
+        from covey.app.butler import butler_asks
+        self.topic()
+        self.topic(OTHER, number=8, title="修内边距塌陷")
+        self.opened("r1", job_key="om_b9", request="req-1", lead_topic_id=LEAD, project_id=PID, at=T0)
+        self.opened("r2", job_key=butler_opened.HANDED + hashlib.sha256(b"req-1").hexdigest()[:32], request="req-2", topic_id=OTHER,
+                    plan={"title": "修内边距塌陷"}, at=T0 + 1)
+        self.opened("r3", job_key="om_b_other", topic_id=OTHER)  # Another butler turn's: not this receipt's.
+        line = butler_asks.ANSWERED_LINE.format(label="T7", text="已交给专项「迁移账单」的负责人。")
+        write_json(self.state / butler_asks.FOLDER / "ask1.json", {
+            "job_key": "om_t7", "topic_id": TOPIC, "chat_id": CHAT, "target": "butler", "state": "sent", "at": T0, "butler_job": "om_b9",
+            "lifecycle": "done", "lifecycle_at": T0 + 2, "lifecycle_job": "om_b9",
+            "status_receipts": [{"at": T0 + 1.5, "lifecycle": "running", "job": "om_b9", "line": "⏳ 管家正在处理（T7 转的事）：修内边距"},
+                                {"at": T0 + 2, "lifecycle": "done", "job": "om_b9", "line": line}]})
+        self.sync.push_once(T0 + 3)
+        receipts = {item["data"]["body"]: item["data"] for item in self.web.items("turn")
+                    if item["key"].startswith(TOPIC) and item["data"].get("handover")}
+        self.assertEqual(receipts[line]["handed"], [
+            {"key": LEAD, "kind": "lead", "number": 0, "title": "迁移账单", "project_key": PID, "how": "send"},
+            {"key": OTHER, "kind": "topic", "number": 8, "title": "修内边距塌陷", "project_key": "", "how": "start"}])
+        self.assertNotIn("handed", receipts["⏳ 管家正在处理（T7 转的事）：修内边距"])  # Only its newest receipt links.
+
+    def test_a_handover_receipt_follows_a_busy_lead_and_a_project_opened_for_it(self):
+        """The lead was running when the words came: the running turn took them (its topics from then on count, not those it opened
+        before), or it did not read them and they were queued again (``requeued_message_id``). A project the butler opened for the ask
+        keeps its lead in its answer alone."""
+        from covey.app.butler import butler_asks
+        third = "e" * 32
+        self.topic()
+        self.topic(OTHER, number=8, title="修内边距塌陷")
+        self.topic(third, number=9, title="补回归用例")
+        self.opened("r1", job_key="om_b9", request="req-1", lead_topic_id=LEAD, project_id=PID, at=T0,
+                    answer={"ok": True, "data": {"project_id": PID, "lead_topic_id": LEAD, "steered": True, "job_key": "om_lead_run"}})
+        self.opened("r2", job_key="om_lead_run", topic_id="f" * 32, plan={}, at=T0 - 5)  # Opened before the words came.
+        self.opened("r3", job_key="om_lead_run", topic_id=OTHER, plan={}, at=T0 + 1)
+        self.opened("r4", job_key="om_b9", request="req-4", lead_topic_id=LEAD, project_id=PID, at=T0 + 2,
+                    requeued_message_id="requeue-abc", requeued_job_id=31)
+        self.opened("r5", job_key="requeue-abc", topic_id=third, at=T0 + 3)
+        self.opened("r6", job_key="om_b9", request="req-6", project_id="p-new", at=T0 + 4,
+                    answer={"ok": True, "data": {"project_id": "p-new", "lead_topic_id": "lead-new"}})
+        line = butler_asks.ANSWERED_LINE.format(label="T7", text="交给负责人了。")
+        write_json(self.state / butler_asks.FOLDER / "ask1.json", {
+            "job_key": "om_t7", "topic_id": TOPIC, "chat_id": CHAT, "target": "butler", "state": "sent", "at": T0, "butler_job": "om_b9",
+            "lifecycle": "done", "lifecycle_at": T0 + 5, "lifecycle_job": "om_b9",
+            "status_receipts": [{"at": T0 + 5, "lifecycle": "done", "job": "om_b9", "line": line}]})
+        self.sync.push_once(T0 + 6)
+        receipt = next(item["data"] for item in self.web.items("turn") if item["data"].get("body") == line)
+        self.assertEqual([(row["kind"], row["key"]) for row in receipt["handed"]],
+                         [("lead", LEAD), ("lead", "lead-new"), ("topic", OTHER), ("topic", third)])
 
     def test_a_topic_turn_whose_conclusion_went_to_the_private_chat_says_when(self):
         self.topic()

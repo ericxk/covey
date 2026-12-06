@@ -1086,7 +1086,17 @@ class Collector:
         raw = self.folder(Path(state) / butler_asks.FOLDER, _ask_records_from_files)
         if len(self.done_handover_jobs) > DONE_HANDOVER_JOBS:
             self.done_handover_jobs.clear()
-        return build_ask_receipts(raw, state=Path(state), now=self.now or time.time(), done_jobs=self.done_handover_jobs)
+        return build_ask_receipts(raw, state=Path(state), now=self.now or time.time(), done_jobs=self.done_handover_jobs,
+                                  handed=lambda record: self.receipt_handed(state, record))
+
+    def receipt_handed(self, state, record) -> list:
+        """``handed`` of a 转交 (``record``, its butler-asks record): whom the butler's or the lead's turns on it handed the words to and,
+        past another project's lead, what that lead's turn on them opened (web_room.Room.targets). The page links its receipt to them
+        and shows where each stands, so the asker sees what came of it without a wake-up."""
+        keys = [str(record.get(field) or "") for field in ("butler_job", "lifecycle_job", "answered_by")]
+        return self.room.targets(state, [key for key in keys if key], follow=True, label=lambda topic: self.label_of(state, topic),
+                                 project=lambda pid: self.project_of(state, pid),
+                                 member=lambda topic: project_of(self.kept_json(topic_file(state, topic))[0]))
 
     def folder(self, path, make) -> dict:
         """``make(the folder's *.json files)``, made again only when the folder changed or FOLDER_SECONDS after it was last made (every
@@ -2184,6 +2194,7 @@ class Collector:
                 "ended_at": at,
                 "artifacts": [],
                 "handover": {"target": item["target"], "phase": item["phase"]},
+                **({"handed": item["handed"]} if item.get("handed") else {}),
             }, None))
         return out
 
@@ -2589,10 +2600,12 @@ def _ask_records_from_files(files) -> list:
     return out
 
 
-def build_ask_receipts(records, state: Path | None = None, now: float | None = None, done_jobs: set | None = None) -> dict:
+def build_ask_receipts(records, state: Path | None = None, now: float | None = None, done_jobs: set | None = None,
+                       handed=None) -> dict:
     """``{topic id: [{at, line, target, phase}, ...]}`` from ``<state>/butler-asks/`` records, sorted oldest first.
     Covers persisted status/answer/failure receipts plus active in-flight queued/running handovers when ``state`` is given
-    (``done_jobs``: butler_asks.live_receipt's, kept by the caller across looks)."""
+    (``done_jobs``: butler_asks.live_receipt's, kept by the caller across looks). ``handed(record)``: where the record's words went
+    (Collector.receipt_handed), kept as ``handed`` on its newest receipt, the one the page links from."""
     found = {}
     seen: dict[str, set[tuple[str, str]]] = {}
     for stem, record in records:
@@ -2606,6 +2619,7 @@ def build_ask_receipts(records, state: Path | None = None, now: float | None = N
         rec_id = f"{rec_key}:{rec_target}"
         rec_added = 0
         rec_max_at = 0.0
+        first = len(entries)
         for item in record.get("status_receipts") or ():
             if not isinstance(item, dict):
                 continue
@@ -2651,6 +2665,10 @@ def build_ask_receipts(records, state: Path | None = None, now: float | None = N
                 if (rec_id, live_line) not in topic_seen:
                     topic_seen.add((rec_id, live_line))
                     entries.append({"at": live_at, "line": live_line, "target": rec_target, "phase": live_phase})
+        if handed is not None and len(entries) > first:
+            went = handed(record)
+            if went:
+                max(entries[first:], key=lambda row: row["at"])["handed"] = went
     return {topic: sorted(rows, key=lambda row: row["at"]) for topic, rows in found.items() if rows}
 
 

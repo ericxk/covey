@@ -4,6 +4,7 @@
  */
 import type { HandedTarget, OutboxView, SnapshotProject, SnapshotResponse, SnapshotTopic, TurnHandoverPhase, TurnView } from '@shared/api.interface';
 import { turnAt } from '../data/feedPage';
+import { isRunning, isWaiting, toneOf, toneWord } from './lib';
 
 /** 成员栏和 @ 的一位：管家，或一个没结束的专项的负责人 */
 export interface Member {
@@ -153,6 +154,43 @@ export function parseHandoverLine(t: Pick<TurnView, 'body' | 'handover'>): Parse
   }
   const stripped: string = raw.replace(HANDOVER_PREFIX_STRIP, '').trim();
   return { target, phase, tone, badge, body: stripped || raw };
+}
+
+/** 转交回执下面的一个去向：交给的专项（去专项页），开出、转到的话题（去话题页，带它此刻的状态） */
+export interface HandoverGo {
+  key: string;
+  to: string;
+  /** 粗体的那个词：专项写“专项”，话题写 T 号（没有编号时为空） */
+  tag: string;
+  text: string;
+  /** 话题此刻的状态字（在做、等你、有结果……）；专项、快照里找不到的话题为空 */
+  state: string;
+  tone: 'run' | 'wait' | '';
+}
+
+/** 转交回执的去向（Covey 推来的 handed：管家或负责人把这件事交给了谁，交给别的专项负责人的，还有负责人接手后开出、转到的话题）。
+ * 以前回执只写“已交给某专项负责人”，卡片哪里都点不了，也看不出后来做没做完。专项名、话题标题和状态取快照里最新的。 */
+export function handoverGoes(t: Pick<TurnView, 'handed'>, snap: Pick<SnapshotResponse, 'projects' | 'topics'> | undefined): HandoverGo[] {
+  const out: HandoverGo[] = [];
+  for (const h of t.handed ?? []) {
+    if (h.kind === 'lead') {
+      if (!h.project_key) continue;
+      const p: SnapshotProject | undefined = snap?.projects.find((x: SnapshotProject) => x.key === h.project_key);
+      out.push({ key: `lead:${h.key}`, to: `/projects/${encodeURIComponent(h.project_key)}`, tag: '专项', text: p?.title || h.title, state: '', tone: '' });
+      continue;
+    }
+    const topic: SnapshotTopic | undefined = snap?.topics.find((x: SnapshotTopic) => x.key === h.key);
+    const number: number | null | undefined = topic?.number ?? h.number;
+    out.push({
+      key: `topic:${h.key}`,
+      to: `/topics/${encodeURIComponent(h.key)}`,
+      tag: number ? `T${number}` : '',
+      text: topic?.title || h.title || (number ? '' : '话题'),
+      state: topic ? toneWord(toneOf(topic)) : '',
+      tone: topic && isWaiting(topic) ? 'wait' : topic && isRunning(topic) ? 'run' : '',
+    });
+  }
+  return out;
 }
 
 /**
