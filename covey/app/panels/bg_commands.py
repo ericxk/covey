@@ -50,6 +50,11 @@ MAX_CMD_CHARS = 120
 HOPS = 8  # Automatic retry hops followed from a bg-wake turn.
 
 REMAINING_STOP_NOTE = "这个话题还有 {n} 条长命令在跑，跑完会叫醒；要停在网页上点停掉或在话题里说一声。"
+BG_RULE = (
+    "本机长命令：几分钟以上的本机命令用 covey bg start --label 名字 -- 命令 启动，"
+    "跑完后 Covey 会带退出码、用时和日志路径自动叫醒，不用写 revisit 或 sleep 死守。"
+    "查询和停止用 covey bg list / stop，盯已有外部进程用 watch。"
+)
 
 _LIVE_MANAGERS: weakref.WeakSet[BgCommands] = weakref.WeakSet()
 _LIVE_LOCK = threading.Lock()
@@ -650,6 +655,7 @@ class BgCommands:
         self._check_eligibility = True
         self._state_key = ""
         self._records: dict[str, bg.TopicBgRecord] = {}
+        self.on_change = None  # Optional callback(topic_id) when a topic's 长命令 record changes (e.g. WebSync).
         with _LIVE_LOCK:
             _LIVE_MANAGERS.add(self)
 
@@ -666,6 +672,12 @@ class BgCommands:
                 self._records.pop(topic_id, None)
             else:
                 self._records[topic_id] = record
+        hook = self.on_change
+        if hook is not None and topic_id:
+            try:
+                hook(topic_id)
+            except Exception as exc:  # noqa: BLE001 - web notification must not break bg supervision
+                self.runtime.log(f"bg on_change failed topic={str(topic_id)[-8:]}: {type(exc).__name__}")
 
     def sync_if_matching(self, resolved_state: str, topic_id: str, record: bg.TopicBgRecord | None) -> None:
         """Update in-memory cache when an out-of-band writer mutated the same state directory."""

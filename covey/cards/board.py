@@ -266,9 +266,10 @@ def project_line(project):
     return md((f"[{name}]({project['url']})" if project.get("url") else name) + " " + grey("· " + word), size="normal_v2")
 
 
-# How a 到点回来看 is called off, under its group: the page's 取消, or the butler's topic_stop (its put_off); the board's own
-# 取消 was taken off (T898).
+# How a 到点回来看 or 长命令 is called off, under the unified 在等什么 group: no retired small buttons (T898).
 REVISIT_CANCEL = "要取消，到网页上取消，或跟管家说停掉那个话题。"
+BG_STOP_HINT = "要停掉长命令，到网页上点停掉，或在话题里说一声。"
+WAITING_ON_HINT = "要停掉长命令或取消定时回看，到网页上操作，或在话题里说一声。"
 
 
 def unsent_words(labels) -> str:
@@ -277,20 +278,67 @@ def unsent_words(labels) -> str:
     return f"有 {len(labels)} 件等你的事，我补发了 3 次卡都没发出去：{shown}。到那个话题里看，或去网页看。"
 
 
-def revisit_blocks(rows, shown=SHOWN):
-    """到点回来看 (app/panels/revisits.py board_rows): each topic that asked to be looked at again, when and what;
-    one whose turn is queued already says it is being looked at."""
-    drawn = [{"tag": "markdown", "content": f"**Covey 定时回看**  <font color='grey'>{len(rows)}</font>", "text_size": "normal_v2",
-              "icon": {"tag": "standard_icon", "token": "time_outlined", "color": "grey"}}]
-    for row in rows[:shown]:
+def revisit_blocks(rows, shown=SHOWN, bg_rows=()):
+    """Unified 在等什么 group on the 看板: active 长命令 (app/panels/bg_commands.py) and 到点回来看
+    (app/panels/revisits.py board_rows), merged per topic without restoring retired small buttons."""
+    revisit_list = list(rows or ())
+    bg_list = list(bg_rows or ())
+    if not revisit_list and not bg_list:
+        return []
+    merged: list[dict] = []
+    by_topic: dict[str, dict] = {}
+    for row in bg_list:
+        count = int(row.get("count") or 0)
+        pending = int(row.get("pending") or 0)
+        since = str(row.get("since") or "")
+        if count > 0:
+            since_part = f"（最早 {since} 起）" if since else ""
+            extra = f"，另有 {pending} 条待叫醒" if pending > 0 else ""
+            bg_line = f"{count} 条长命令在跑{since_part}{extra}"
+        else:
+            bg_line = f"{max(1, pending)} 条长命令已结束，准备叫醒"
+        entry = {
+            "topic": row.get("topic") or "",
+            "label": row.get("label") or "",
+            "title": row.get("title") or "",
+            "url": row.get("url") or "",
+            "tone": "running",
+            "parts": [bg_line],
+        }
+        merged.append(entry)
+        if entry["topic"]:
+            by_topic[entry["topic"]] = entry
+    for row in revisit_list:
         what = f"：{row['look']}" if row.get("look") else ""
         nth = f"（第 {row['round']} 次）" if isinstance(row.get("round"), int) and row["round"] > 0 else ""
-        line = (f"Covey 正在自动回看{what}" if row.get("fired") else f"Covey 将于 {row.get('at') or ''} 自动回看{what}") + nth
-        drawn.append(ui.topic_row("running" if row.get("fired") else "queued", head_of(row), line, url=row.get("url") or ""))
-    if len(rows) > shown:
-        drawn.append(note(f"另有 {len(rows) - shown} 个：" + "、".join(row.get("label") or "话题" for row in rows[shown:])))
-    if rows:
-        drawn.append(note(REVISIT_CANCEL))
+        rev_line = (f"Covey 正在自动回看{what}" if row.get("fired") else f"Covey 将于 {row.get('at') or ''} 自动回看{what}") + nth
+        topic = row.get("topic") or ""
+        existing = by_topic.get(topic) if topic else None
+        if existing is not None:
+            existing["parts"].append(rev_line)
+            if not existing["url"] and row.get("url"):
+                existing["url"] = row["url"]
+            continue
+        entry = {
+            "topic": topic,
+            "label": row.get("label") or "",
+            "title": row.get("title") or "",
+            "url": row.get("url") or "",
+            "tone": "running" if row.get("fired") else "queued",
+            "parts": [rev_line],
+        }
+        merged.append(entry)
+        if topic:
+            by_topic[topic] = entry
+    drawn = [{"tag": "markdown", "content": f"**在等什么**  <font color='grey'>{len(merged)}</font>",
+              "text_size": "normal_v2",
+              "icon": {"tag": "standard_icon", "token": "time_outlined", "color": "grey"}}]
+    for entry in merged[:shown]:
+        drawn.append(ui.topic_row(entry["tone"], head_of(entry), "；".join(entry["parts"]), url=entry["url"]))
+    if len(merged) > shown:
+        drawn.append(note(f"另有 {len(merged) - shown} 个：" + "、".join(row.get("label") or "话题" for row in merged[shown:])))
+    hint = WAITING_ON_HINT if (bg_list and revisit_list) else (BG_STOP_HINT if bg_list else REVISIT_CANCEL)
+    drawn.append(note(hint))
     return drawn
 
 
@@ -340,7 +388,7 @@ def empty_state(view, found, now=None):
     """ui.empty_words for ``view``: 还没有话题 when it lists nothing and says the owner never had a topic (``first_use``,
     app/panels/digest.py board_view); a record as of its ``stamp`` when ``now`` is more than SNAPSHOT_AGE after it was drawn
     (``at``): the card redrawn from its saved view, 不管了 took a topic off it later. None otherwise."""
-    listed = any(found[key] for key in found) or view.get("cleared")
+    listed = any(found[key] for key in found) or any(view.get(key) for key in ("cleared", "revisits", "bg_commands"))
     first = bool(view.get("first_use")) and not listed and not view.get("projects")
     old = bool(now and view.get("at") and now - view["at"] > SNAPSHOT_AGE and view.get("stamp"))
     return ui.empty_words(first=first, when=view.get("stamp") if old else "")
@@ -408,8 +456,10 @@ def _drawn(view, now, shown, notice=""):
     if found["running"]:
         elements.append(heading("running", len(found["running"])))
         elements += blocks("running", found["running"], shown=shown)
-    if view.get("revisits"):
-        elements += revisit_blocks(view["revisits"], shown)
+    revisit_rows = view.get("revisits") or ()
+    bg_rows = view.get("bg_commands") or ()
+    if revisit_rows or bg_rows:
+        elements += revisit_blocks(revisit_rows, shown, bg_rows)
     elements += done_fold(found, view.get("done_since") or "", shown)
     if view.get("stamp"):
         # 刷新 redraws it here; a second click on the menu's 看板 folds it (the owner wanted fresh figures, not a fold).

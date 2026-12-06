@@ -4,10 +4,10 @@
 /** 这份网页（服务端和页面同一个构建）实现到的数据约定版本，同 docs/web.md「数据约定的版本」表的最新一行。
  * 服务端在 /openapi/sync/upsert、/openapi/sync/inbox 的响应里带上 contract（T1165，版本握手的第一步）：Covey 读到就记下对面是哪一版，
  * 退役旧约定的兼容分支前先看在用的网页都到了哪一版；旧服务端没有这个键，Covey 当它是不知道版本的旧网页。数据约定升版本时这里一起改 */
-export const CONTRACT_VERSION = 76;
+export const CONTRACT_VERSION = 77;
 
-/** memory_fix（v31）已下线：Covey 早就不认（T908），网页也不再发（T1161），服务端按不认识的 kind 拒收；upgrade（v39）：检查更新、全部更新，见 UpgradePayload；quota_refresh（v42）：账号与额度的「刷新」，不带 topic_key、project_key，payload 空；topic_pin（v59）：网页侧栏的「置顶」，见 TopicPinPayload；topic_rename（v60）：给话题改名，见 TopicRenamePayload；topic_move（v66）：跨专项调整话题归属或移出专项，见 TopicMovePayload；project_rename（v66）：给专项改名，见 ProjectRenamePayload；project_avatar（v66）：更换专项负责人头像，见 ProjectAvatarPayload；topic_fetch（v68）：把超过 30 天、网页上已经没有的话题取回网页，要 topic_key、payload 空；steps_fetch（v70）：按需拉取某一轮的完整执行步骤与进展说明（通过回执 data 一次性返回，不膨胀常规同步库）；share_doc（v73）：把勾选的对话正文导出为飞书云文档并通过回执 data 返回文档链接；queue_edit（v75）：原地修改未开始排队任务的正文并保留排序与附件；v43：记忆中心与仓库（`memory:*` 键、MemoryEditPayloadV43、repos_* 设置操作、启动与换配置的 repos），全是可选字段，旧 Covey 不推新键时与 v42 行为相同 */
-export const OUTBOX_KINDS = ['say', 'answer', 'stop', 'reopen', 'seen', 'forget', 'tidy', 'tidy_decide', 'settings', 'dismiss', 'launch', 'switch', 'recover', 'project_finish', 'project_stop', 'memory_undo', 'revisit_cancel', 'memory_edit', 'upgrade', 'quota_refresh', 'schedule_save', 'schedule_remove', 'topic_pin', 'topic_rename', 'topic_move', 'project_rename', 'project_avatar', 'topic_fetch', 'steps_fetch', 'share_doc', 'queue_edit'] as const;
+/** memory_fix（v31）已下线：Covey 早就不认（T908），网页也不再发（T1161），服务端按不认识的 kind 拒收；upgrade（v39）：检查更新、全部更新，见 UpgradePayload；quota_refresh（v42）：账号与额度的「刷新」，不带 topic_key、project_key，payload 空；topic_pin（v59）：网页侧栏的「置顶」，见 TopicPinPayload；topic_rename（v60）：给话题改名，见 TopicRenamePayload；topic_move（v66）：跨专项调整话题归属或移出专项，见 TopicMovePayload；project_rename（v66）：给专项改名，见 ProjectRenamePayload；project_avatar（v66）：更换专项负责人头像，见 ProjectAvatarPayload；topic_fetch（v68）：把超过 30 天、网页上已经没有的话题取回网页，要 topic_key、payload 空；steps_fetch（v70）：按需拉取某一轮的完整执行步骤与进展说明（通过回执 data 一次性返回，不膨胀常规同步库）；share_doc（v73）：把勾选的对话正文导出为飞书云文档并通过回执 data 返回文档链接；queue_edit（v75）：原地修改未开始排队任务的正文并保留排序与附件；bg_stop（v77）：停掉话题的受管本机长命令（payload 只有 bg_id），拒绝停外部 watch 进程；v43：记忆中心与仓库（`memory:*` 键、MemoryEditPayloadV43、repos_* 设置操作、启动与换配置的 repos），全是可选字段，旧 Covey 不推新键时与 v42 行为相同 */
+export const OUTBOX_KINDS = ['say', 'answer', 'stop', 'reopen', 'seen', 'forget', 'tidy', 'tidy_decide', 'settings', 'dismiss', 'launch', 'switch', 'recover', 'project_finish', 'project_stop', 'memory_undo', 'revisit_cancel', 'bg_stop', 'memory_edit', 'upgrade', 'quota_refresh', 'schedule_save', 'schedule_remove', 'topic_pin', 'topic_rename', 'topic_move', 'project_rename', 'project_avatar', 'topic_fetch', 'steps_fetch', 'share_doc', 'queue_edit'] as const;
 export type OutboxKind = (typeof OUTBOX_KINDS)[number];
 export const isOutboxKind = (v: string): v is OutboxKind =>
   (OUTBOX_KINDS as readonly string[]).includes(v);
@@ -725,6 +725,8 @@ export interface SnapshotTopic {
   config?: TopicConfig;
   /** v34：Covey 的定时回看（开了到点回来看、有预约才有）：几点（秒）、看什么；v35 起带 set_at（取消时核对）和 running（Covey 正在回看） */
   revisit?: TopicRevisit;
+  /** v77：本机长命令（covey bg）活跃列表，带纯 os.stat 日志活跃度与 can_stop（外部 watch 恒为 false） */
+  bg_commands?: TopicBgCommand[];
   /** v34：等你在飞书卡上确认的代发草稿（开了代发、有草稿才有）；网页只读，确认和发送都在飞书原卡上 */
   owner_send?: OwnerSendDraft[];
   /** v47 会话体检：管家（kind=butler）和负责人（kind=lead）的会话离压缩或新开还有多远；跑过一轮才有（covey app/web/web_session.py） */
@@ -1965,6 +1967,33 @@ export interface TopicRevisit {
   set_at?: number;
   /** v35：Covey 已经排出回看那一轮、正在回看（这时取消不了） */
   running?: boolean;
+}
+/* ---- v77：本机长命令（covey bg）展示与「停掉」操作 ---- */
+export interface BgLogActivity {
+  exists: boolean;
+  size_bytes?: number;
+  /** 最后写入时刻（秒），前端用当前时刻算距今多久 */
+  mtime?: number;
+}
+export type BgCommandKind = 'managed' | 'watch';
+export type BgCommandState = 'running' | 'exited' | 'abnormal';
+export interface TopicBgCommand {
+  id: string;
+  kind: BgCommandKind;
+  label: string;
+  command: string;
+  log_path: string;
+  log_activity: BgLogActivity;
+  started_at: number;
+  ended_at?: number;
+  state: BgCommandState;
+  rc?: number;
+  end_reason?: string;
+  /** 只有 managed 且 running 为 true；外部 watch 进程恒为 false */
+  can_stop: boolean;
+}
+export interface BgStopPayload {
+  bg_id: string;
 }
 export interface OwnerSendDraft {
   id: string;

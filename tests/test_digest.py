@@ -924,6 +924,74 @@ class BoardTests(UnifiedCase):
         self.app.messenger.recall.assert_called_with(self.ctx.profile, "om_board1")
         self.assertEqual(json.loads((self.state / RECORD).read_text()), self.saved)
 
+    def test_board_unifies_bg_commands_and_revisits_under_waiting_on(self):
+        from covey.cards.board import RETIRED_KINDS
+        from covey.core import bg, revisits as revisit_records
+
+        self.app.runtime.access.remember_owner_chat(CHAT)
+        now = datetime.datetime(2026, 12, 6, 15, 30, tzinfo=digest.ZONE).timestamp()
+        t_bg = "bg_topic_01"
+        t_both = "both_topic_02"
+        write_topic(self.state, {"chat_id": CHAT, "workdir": str(self.root),
+                                 "custom_title": "跑评测", "topic_number": 43}, topic_id=t_bg)
+        write_topic(self.state, {"chat_id": CHAT, "workdir": str(self.root),
+                                 "custom_title": "训模型", "topic_number": 44}, topic_id=t_both)
+        bg.change_topic_record(
+            self.state,
+            t_bg,
+            lambda _cur: bg.TopicBgRecord(
+                topic_id=t_bg,
+                chat_id=CHAT,
+                items=(
+                    bg.BgCommand(
+                        id="bg-111111", kind=bg.KIND_MANAGED, label="eval-1", command=("python3", "a.py"),
+                        command_text="python3 a.py", cwd=str(self.root), log_path="", task_dir="",
+                        pid=101, start_ticks="10", boot_id="b", pgid=102, started_at=now - 600,
+                    ),
+                    bg.BgCommand(
+                        id="bg-222222", kind=bg.KIND_MANAGED, label="eval-2", command=("python3", "b.py"),
+                        command_text="python3 b.py", cwd=str(self.root), log_path="", task_dir="",
+                        pid=103, start_ticks="11", boot_id="b", pgid=104, started_at=now - 300,
+                    ),
+                ),
+            ),
+        )
+        bg.change_topic_record(
+            self.state,
+            t_both,
+            lambda _cur: bg.TopicBgRecord(
+                topic_id=t_both,
+                chat_id=CHAT,
+                items=(
+                    bg.BgCommand(
+                        id="bg-333333", kind=bg.KIND_MANAGED, label="train", command=("python3", "t.py"),
+                        command_text="python3 t.py", cwd=str(self.root), log_path="", task_dir="",
+                        pid=105, start_ticks="12", boot_id="b", pgid=106, started_at=now - 120,
+                    ),
+                ),
+            ),
+        )
+        revisit_records.change(
+            self.state,
+            t_both,
+            lambda _cur: {"topic_id": t_both, "chat_id": CHAT, "state": revisit_records.PENDING,
+                          "due_at": now + 1800, "set_at": now - 60, "look": "看指标", "round": 1},
+        )
+        with mock.patch.dict(os.environ, {revisit_records.SWITCH: "1"}), \
+                mock.patch.object(self.app.digest, "url", side_effect=lambda _ctx, tid, card="": f"https://applink.feishu.cn/t/{tid}"):
+            view = self.app.digest.board_view(self.ctx, CHAT, now=now)
+        self.assertEqual(len(view["bg_commands"]), 2)
+        self.assertEqual(view["bg_commands"][0]["count"], 2)
+        self.assertEqual(view["bg_commands"][0]["since"], "15:20")
+        card = json.dumps(board_card(view), ensure_ascii=False)
+        self.assertIn("**在等什么**  <font color='grey'>2</font>", card)
+        self.assertIn("2 条长命令在跑（最早 15:20 起）", card)
+        self.assertIn("1 条长命令在跑（最早 15:28 起）；Covey 将于 16:00 自动回看：看指标（第 1 次）", card)
+        self.assertIn(f"https://applink.feishu.cn/t/{t_bg}", card)
+        self.assertIn(f"https://applink.feishu.cn/t/{t_both}", card)
+        for retired in RETIRED_KINDS:
+            self.assertNotIn(retired, card)
+
 
 
 class WorktreeTests(UnifiedCase):

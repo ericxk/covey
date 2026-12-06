@@ -24,7 +24,7 @@ from covey.backends.codex import gateway as gateway_models
 from covey.backends.codex.appserver import QUESTION_TOOL, topic_data, run_appserver, sandbox_mode
 from covey.backends.codex.consult import ConsultHome, ReadingHome
 from covey.backends.codex import device_home
-from covey.core import device_access, device_native, devices, topic_repos
+from covey.core import device_access, device_native, devices, topic_repos, topic_wake
 from covey.core.topics import update_repos
 from covey.core.harness import CONSULT, EXTERNAL, LEAD, READ, TOOL_LIMIT
 from covey.backends.gateway.catalog import turn_relay
@@ -250,6 +250,14 @@ class CodexBackend(BackendRuntime):
 
     def prompt_runtime_note(self, ctx: BridgeContext) -> str:
         return f"Codex 沙箱模式：{self.sandbox(ctx)}"
+
+    def prompt_notes(self, ctx: BridgeContext) -> tuple[str, ...]:
+        if not topic_wake.bg_hint_allowed(ctx):
+            return ()
+        if self.sandbox(ctx) == "workspace-write":
+            return ("当前处于 workspace-write 沙箱（独立 PID 命名空间），covey bg 不可用；"
+                    "不要用后台 PTY 或 sleep_tool 死守，跨轮等待改用检查点 revisit。",)
+        return ("几分钟以上的本机长命令用 covey bg start，不要用后台 PTY 或 sleep_tool 死守。",)
 
     def startup_lines(self, ctx: BridgeContext) -> list[str]:
         return [

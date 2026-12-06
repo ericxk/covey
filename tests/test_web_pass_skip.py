@@ -427,7 +427,7 @@ class GuardTest(SkipCase):
 
     INPUTS = ("jobs(/.*)?", "questions(/.*)?",  # The records, as the stores hold them.
               "topics/{t}/(history\\.jsonl|topic\\.json|gist\\.json)",  # Stats of its own files.
-              "revisits(/{t}\\.json)?", "owner-send(/[^/]+\\.json)?")  # The folders the look reads whole.
+              "revisits(/{t}\\.json)?", "bg(/{t}\\.json)?", "owner-send(/[^/]+\\.json)?")  # The folders the look reads whole.
     SETTLED = ("", "topics", "topics/{t}",  # The folders on the way.
                "checkpoints(/.*)?",  # A job's own checkpoint, its 产物 beside it: written by its task, which has ended.
                "traces(/.*)?",  # A job's process record: read keyed by the job's record (ended_extras).

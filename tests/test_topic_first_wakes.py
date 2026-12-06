@@ -17,7 +17,7 @@ from support.records import write_job, write_topic
 from covey.app.butler import butler_relay
 from covey.app.panels import revisits
 from covey.app.project import project_lead, project_loop
-from covey.app.prompts import WAIT_LEAD, WAIT_REVISIT
+from covey.app.prompts import WAIT_BG, WAIT_BG_REVISIT, WAIT_LEAD
 from covey.app.turns.runs import Runs
 from covey.core import projects, topic_first
 from covey.core import revisits as records
@@ -83,11 +83,11 @@ class MemberRevisitTest(RevisitCase):
             # The rules at the system level (one session keeps them) have the same note, the turn's message then none.
             self.assertIn(revisits.REVISIT_RULE, app.runs._system_notes(ctx, job))
             self.assertEqual(Runs._revisit_note(self.ctx, job, system=True), "")
-            self.assertEqual(Runs.waits_of(self.ctx, job), WAIT_REVISIT)
+            self.assertEqual(Runs.waits_of(self.ctx, job), WAIT_BG_REVISIT)
             self.assertTrue(revisits.may_revisit(self.state, self.topic, "chat"))
             self.assertFalse(revisits.ordinary(self.state, self.topic, "chat"))  # 周期任务 still go by ``ordinary``.
             with mock.patch.dict(os.environ, {records.SWITCH: "0"}):
-                self.assertEqual(Runs.waits_of(self.ctx, job), WAIT_LEAD)  # No 到点回来看: its lead's next turn, as before.
+                self.assertEqual(Runs.waits_of(self.ctx, job), WAIT_BG)  # No 到点回来看: local 长命令 still available for 话题优先 members.
 
     def test_a_lead_the_butlers_topic_and_a_proxy_topic_still_may_not(self):
         first_on(self)

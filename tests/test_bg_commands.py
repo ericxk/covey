@@ -775,6 +775,57 @@ class OwnerStopPolicyAndApiTest(BgCase):
         self.assertEqual(bg.read_topic_record(self.state, self.topic).items, ())
         self.assertTrue(bg.probe_identity(live)[0])
 
+    def test_web_collect_includes_bg_commands_and_ops_bg_stop_enforces_verification(self):
+        from covey.app.web import web_collect, web_ops
+
+        # No active bg commands -> topic item omits bg_commands for old-frontend compatibility.
+        self.assertEqual(web_collect.bg_commands_of(self.state, self.topic), [])
+
+        tdir = self.task_dir_of(self.first)
+        live = self.track_item(_spawn_managed_bg(
+            self.state, tdir, self.topic, "chat", [sys.executable, "-c", "import time; time.sleep(60)"],
+            label="web-eval", bg_id="bg-910001",
+        ))
+        Path(live.log_path).write_text("epoch 1\n", encoding="utf-8")
+        ext = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"],
+                               stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.addCleanup(lambda p=ext: (p.kill() if p.poll() is None else None, p.wait()))
+        ident = process_identity(ext.pid)
+        watch_item = bg.BgCommand(
+            id="bg-910002", kind=bg.KIND_WATCH, label="ext-watch", command=("python3",), command_text="python3",
+            cwd=str(tdir), log_path="", task_dir=str(tdir),
+            pid=ext.pid, start_ticks=str(ident["start_ticks"]), boot_id=str(ident["boot_id"]),
+            pgid=0, started_at=time.time(),
+        )
+        bg.write_bg_meta(bg.run_bg_dir(tdir, watch_item.id), watch_item)
+        self.end_job(self.first)
+
+        rows = web_collect.bg_commands_of(self.state, self.topic)
+        by_id = {row["id"]: row for row in rows}
+        self.assertEqual(set(by_id), {"bg-910001", "bg-910002"})
+        self.assertTrue(by_id["bg-910001"]["can_stop"])
+        self.assertTrue(by_id["bg-910001"]["log_activity"]["exists"])
+        self.assertGreater(by_id["bg-910001"]["log_activity"]["size_bytes"], 0)
+        self.assertFalse(by_id["bg-910002"]["can_stop"])
+
+        self.app.runtime.owner_open_id = "ou_owner"
+        self.app.runtime.access.is_owner = lambda open_id: open_id == "ou_owner"
+        self.app.runtime.access.remember_owner_chat("chat")
+        ops = web_ops.Ops(self.app.butler_env)
+
+        # External watch process is refused by bg_stop.
+        state_w, msg_w = ops.run({"kind": "bg_stop", "topic_key": self.topic, "payload": {"bg_id": "bg-910002"}})
+        self.assertEqual(state_w, web_ops.FAILED)
+        self.assertIn("外部进程", msg_w)
+        self.assertIsNone(ext.poll())
+
+        # Managed bg command stops cleanly through 4-point verification and is removed from records.
+        state_m, msg_m = ops.run({"kind": "bg_stop", "topic_key": self.topic, "payload": {"bg_id": "bg-910001"}})
+        self.assertEqual(state_m, web_ops.DONE)
+        self.assertIn("停", msg_m)
+        after = {row["id"] for row in web_collect.bg_commands_of(self.state, self.topic)}
+        self.assertEqual(after, {"bg-910002"})
+
 
 if __name__ == "__main__":
     unittest.main()

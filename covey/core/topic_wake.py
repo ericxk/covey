@@ -32,6 +32,9 @@ def _is_butler_or_lead(state_dir, topic_id, chat_id) -> bool:
         return True
     if not state_dir:
         return False
+    found = project_records.topic_project(state_dir, topic_id)
+    if found is None or getattr(found, "role", None) != project_records.LEAD:
+        return False
     return project_records.is_lead_topic(state_dir, topic_id, str(chat_id or "") or None)
 
 
@@ -105,3 +108,25 @@ def bg_refusal(state_dir, topic_id, chat_id, job_record=None) -> str:
     if not may_revisit(state_dir, topic_id, chat_id):
         return "当前话题类型不能用长命令"
     return ""
+
+
+def bg_hint_allowed(ctx) -> bool:
+    """Whether ``ctx``'s turn should receive Harness-specific ``covey bg`` boundary hints."""
+    from covey.core.harness import CONSULT, LEAD, PROXY, READ, TOOL_LIMIT
+    from covey.core.process import device_of
+
+    options = getattr(ctx, "options", None) or {}
+    if options.get(TOOL_LIMIT) in (CONSULT, LEAD, READ, PROXY) or device_of(ctx):
+        return False
+    state_dir = getattr(ctx, "state_dir", None)
+    topic_id = str(getattr(ctx, "topic_id", "") or "")
+    if not state_dir or not topic_id:
+        return True
+    try:
+        data = load_topic(Path(state_dir), topic_id)
+    except (OSError, ValueError):
+        return True
+    chat_id = str(data.get("chat_id") or "")
+    if not chat_id:
+        return not any(data.get(flag) for flag in ("main_thread", "proxy"))
+    return not bg_refusal(state_dir, topic_id, chat_id)

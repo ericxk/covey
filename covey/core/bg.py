@@ -18,6 +18,7 @@ import secrets
 import signal
 import stat
 import time
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -804,6 +805,59 @@ def refresh_item(item: BgCommand, current_boot: str | None = None) -> BgCommand:
     exit_read = read_exit_steady(run_bg_dir(item.task_dir, item.id)) if item.task_dir else ExitRead(READ_MISSING)
     state, reason, rc, ended_at = classify_exit(KIND_MANAGED, exit_read, rebooted=rebooted)
     return dataclasses.replace(item, state=state, end_reason=reason, rc=rc, ended_at=ended_at)
+
+
+def normalize_task_dir(path: Path | str) -> Path:
+    """Canonical path for comparing ``runs/<key>`` directories across symlinks and relative forms."""
+    target = Path(path)
+    try:
+        return target.resolve()
+    except OSError:
+        return target.absolute()
+
+
+def active_turn_commands(task_dir: Path | str, current_boot: str | None = None) -> list[BgCommand]:
+    """Running 长命令 started in ``task_dir`` that were not seen/stopped and whose process identity is still alive."""
+    snap = scan_turn_bg(task_dir)
+    if not snap.started:
+        return []
+    seen_set = set(snap.seen_ids)
+    stopped_set = {mark.id for mark in snap.stop_marks if mark.stopped or mark.pending_bridge}
+    try:
+        boot = procfs.boot_id() if current_boot is None else current_boot
+    except OSError:
+        boot = ""
+    active: list[BgCommand] = []
+    for item in snap.started:
+        if (item.state != STATE_RUNNING or item.seen or item.stopped
+                or item.id in seen_set or item.id in stopped_set):
+            continue
+        alive, _ = probe_identity(item, boot)
+        if alive:
+            active.append(item)
+    return active
+
+
+def managed_sessions(items: Iterable[BgCommand]) -> set[int]:
+    """Session IDs (wrapper PID == SID) of live managed 长命令 in ``items``, for leftover-scan exclusion."""
+    sessions: set[int] = set()
+    for item in items:
+        if item.kind != KIND_MANAGED:
+            continue
+        info = procfs.stat(item.pid)
+        if info is not None and info.state != "Z" and info.session == item.pid:
+            sessions.add(item.pid)
+    return sessions
+
+
+def active_run_dirs(state_dir: Path | str) -> set[Path]:
+    """Canonical ``runs/<key>`` directories referenced by at least one running 长命令 in Bridge's topic records."""
+    protected: set[Path] = set()
+    for record in all_topic_records(state_dir):
+        for item in record.items:
+            if item.state == STATE_RUNNING and not item.seen and not item.stopped and item.task_dir:
+                protected.add(normalize_task_dir(item.task_dir))
+    return protected
 
 
 def _group_members(pgid: int) -> list[tuple[int, procfs.Stat]]:

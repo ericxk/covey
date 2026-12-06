@@ -155,16 +155,19 @@ SHORT_WAIT_MINUTES = 5  # Where a short wait (polled with short commands) ends a
 
 
 # What a turn waiting longer than SHORT_WAIT_MINUTES does (``long_wait``), by its topic (app/turns/runs.py waits_of).
-WAIT_REVISIT, WAIT_LEAD = "revisit", "lead"
+WAIT_REVISIT, WAIT_BG_REVISIT, WAIT_BG, WAIT_LEAD = "revisit", "bg_revisit", "bg", "lead"
 
 
 def long_wait(waits: str = "") -> str:
-    """What a wait longer than SHORT_WAIT_MINUTES is for a topic (WAVE12 W2-B): an ordinary one's ``revisit`` with 到点回来看
-    on (WAIT_REVISIT: app/panels/revisits.py ordinary, the rule its turns get), a project's thread's end of the turn for its lead's
-    next (WAIT_LEAD); any other turn ends saying when to look again, no revisit named."""
+    """What a wait longer than SHORT_WAIT_MINUTES is for a topic: ``bg_revisit`` (local 长命令 + 到点回来看),
+    ``revisit`` (到点回来看 only), ``bg`` (local 长命令 only), ``lead`` (hand back to project lead), or plain."""
     head = f"预计 {SHORT_WAIT_MINUTES} 分钟内出结果的才这样轮询；"
+    if waits == WAIT_BG_REVISIT:
+        return head + "本机跑几分钟以上的命令用 covey bg，等外面的事更久的在检查点写 revisit 到点回来看。"
     if waits == WAIT_REVISIT:
         return head + "更久的在检查点写 revisit 到点回来看。"
+    if waits == WAIT_BG:
+        return head + "本机跑几分钟以上的命令用 covey bg，等外面的事更久的先告诉用户现状和预计什么时候有结果再结束这一轮。"
     if waits == WAIT_LEAD:
         return head + "更久的就结束这一轮，交给负责人下一轮再看。"
     return head + "更久的，先告诉用户现状和预计什么时候有结果，然后结束这一轮。"

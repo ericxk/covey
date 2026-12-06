@@ -193,6 +193,16 @@ export function expectation(body: Pick<OutboxRequest, 'op_id' | 'kind' | 'topic_
       const num: number = Number(/T(\d+)/u.exec(receipt)?.[1] ?? 0);
       return num ? (v: View): boolean => !!v.snap?.topics.some((t) => t.number === num && t.kind === 'topic') : null;
     }
+    case 'bg_stop': {
+      const bgId: string = bodyOf(p, 'bg_id');
+      const key: string = body.topic_key ?? '';
+      if (!bgId) return null;
+      return (v: View): boolean => {
+        if (v.turns) return !(v.turns.topic.bg_commands ?? []).some((c) => c.id === bgId);
+        const t = v.snap?.topics.find((x) => x.key === key);
+        return !!v.snap && !(t?.bg_commands ?? []).some((c) => c.id === bgId);
+      };
+    }
     default:
       return null;
   }

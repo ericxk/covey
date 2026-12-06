@@ -69,7 +69,7 @@ from covey.backends.agy.trajectory import CONVERSATIONS, left_out, tool_summary
 from covey.backends.agy.words import SWITCH_RESUMED, stall_words, user_line
 from covey.core.harness import (BackendConfig, BackendRuntime, HARNESS_REGISTRY, HarnessCapabilities, HarnessSpec,
                                 EXTERNAL, LEAD, UUID_RE, for_device)
-from covey.core import env as cenv, gates
+from covey.core import env as cenv, gates, topic_wake
 from covey.core import home as covey_home
 from covey.core import extensions
 from covey.core.agy_home import ScratchHome
@@ -393,8 +393,12 @@ class AntigravityBackend(BackendRuntime):
             return ()
         if tool_limit(ctx) == LEAD:
             return ("负责人不写检查点；跨轮等待依靠话题回执和下一轮唤醒，不要调用原生 schedule 工具。",)
+        if topic_wake.bg_hint_allowed(ctx):
+            return ("只读并行调研照用 invoke_subagent，派发后不要循环调 manage_subagents 忙轮询，等系统异步唤醒交回结果；"
+                    "几分钟以上的本机长命令用 covey bg start，不要用 run_command 异步后台或 schedule 工具；"
+                    "等外部任务写检查点 revisit。",)
         return ("调 invoke_subagent 派发只读子代理后，不要循环调 manage_subagents 忙轮询，等系统异步唤醒交回结果；"
-                "跨轮等待只写检查点 revisit，不要调用原生 schedule 工具。",)
+                "不要调用原生 schedule 工具。",)
 
     def startup_lines(self, ctx):
         return [f"agy_cmd={ctx.backend_cmd} model={ctx.model or '(agy default)'} effort={ctx.effort or '(default)'} "

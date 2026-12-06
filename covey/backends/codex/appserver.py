@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+from pathlib import Path
 import subprocess
 import sys
 import time
@@ -20,7 +21,7 @@ from covey.backends.codex.rpc import AppServer, RpcError, failed
 from covey.backends.codex.turn import close_turn, logged_words, paused_question_end, read_turn, said_words
 from covey.backends.codex.usage import CodexTurnUsage
 from covey.backends.codex import consult
-from covey.core import device_tools, repomap, topic_repos, turn_outcome
+from covey.core import device_tools, home, repomap, topic_repos, turn_outcome
 from covey.core.attachments import referenced_files
 from covey.core.butler_tool_specs import LEAD_ASK_TOOL
 from covey.core import env as cenv
@@ -172,6 +173,27 @@ def lock_roots() -> list:
     return [root] if root and os.path.isdir(root) else []  # The services made it: a sandbox root must be there.
 
 
+def outputs_roots(ctx, data) -> list[str]:
+    """Topic outputs directory for ``workspace-write`` when configured outside ``ctx.workdir``."""
+    outputs = home.outputs_for(ctx, data) or str((ctx.options.get(EXTERNAL) or {}).get("dir") or "")
+    if not outputs:
+        return []
+    target = Path(outputs)
+    if not target.is_absolute():
+        return []
+    try:
+        if target.resolve().is_relative_to(Path(ctx.workdir).resolve()):
+            return []
+    except OSError:
+        pass
+    if data.get("home_start") is True or ctx.options.get(EXTERNAL):
+        try:
+            target.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            return []
+    return [str(target)] if target.is_dir() else []
+
+
 def reader_roots(ctx, data) -> list:
     """The workspace reader's ``--extra-root`` for the topic's repositories outside its workdir (a worktree under a data
     root that is not in the home): each repository's directory the topic works in."""
@@ -215,7 +237,7 @@ def thread_params(ctx, session_id, instructions="", process=None, prompt=""):
         writable = [str(ctx.state_dir / "checkpoints")]
         data = topic_data(ctx)
         if sandbox_mode(ctx) == "workspace-write":
-            writable += repo_roots(ctx, data) + lock_roots()
+            writable = list(dict.fromkeys([*writable, *repo_roots(ctx, data), *outputs_roots(ctx, data), *lock_roots()]))
         command = sys.executable
         # Attachments of this topic are downloaded outside the workspace, and so is
         # the transcript a model switch hands over (app/launch/switch_handoff.py).

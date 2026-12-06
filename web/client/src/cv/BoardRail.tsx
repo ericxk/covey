@@ -10,6 +10,7 @@ import { TopicBadge } from './RoleAvatar';
 import { useTick } from './ui';
 import { canDo } from './webOps';
 import { RevisitPanel } from './LaterBits';
+import { BgCommandPanel } from './BgCommandBits';
 import { DEVICES_AT, WORKSPACE_TO } from './pathsDevices';
 import { pctText } from './deviceMonitor';
 import './boardrail.css';
@@ -146,6 +147,7 @@ export const BoardRail: React.FC<{ st: StatsResponse | undefined; topics: Snapsh
   return (
     <>
       <Deliveries st={st} />
+      <BgCommandPanel topics={topics} />
       <RevisitPanel topics={topics} />
       <Machines />
       <Usage />

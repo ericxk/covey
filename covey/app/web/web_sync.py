@@ -124,7 +124,7 @@ REREAD_MAX_LEFT = 2
 PACED = ("push",)  # The loops whose step times are logged by loop(); a touch logs its own (from its wake, not its wait).
 # The operations whose pushes go before their ack (WebSync.before_ack), and those whose topic item is put right with it (patch_topic).
 BEFORE_ACK = ("settings", "launch", "tidy_decide", "memory_edit", "upgrade", "quota_refresh", "schedule_save", "schedule_remove")
-PATCHES = ("seen", "dismiss", "topic_pin", "topic_rename", "topic_move")
+PATCHES = ("seen", "dismiss", "topic_pin", "topic_rename", "topic_move", "bg_stop")
 
 
 class PersistentVerClock(web_sync.VerClock):
@@ -1003,6 +1003,15 @@ class WebSync:
             if topic:
                 self.collector.touch(str(topic))
         self.wake.set()
+
+    def bg_changed(self, topic) -> None:
+        """A topic's 长命令 changed (app/panels/bg_commands.py): rebuild and push the topic soon."""
+        if not topic or not web_sync.enabled():
+            return
+        tid = str(topic)
+        self.collector.touch(tid)
+        self.wake.set()
+        self.touch_soon([tid])
 
     def touch_soon(self, topics) -> None:
         """The page acted on ``topics``: the touch thread builds and pushes them at once (touch_once)."""

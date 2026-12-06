@@ -493,6 +493,17 @@ class AntigravityConsultTest(unittest.TestCase):
             self.assertEqual(json.loads(lead[lead.index("--settings") + 1]), READ_ONLY_SETTINGS)
         self.assertIn("只读咨询", backend.prompt_runtime_note(self.ctx(**{TOOL_LIMIT: CONSULT})))
         self.assertEqual(backend.prompt_notes(self.ctx(**{TOOL_LIMIT: CONSULT})), ())
+        lead_note, = backend.prompt_notes(self.ctx(**{TOOL_LIMIT: LEAD}))
+        self.assertNotIn("covey bg", lead_note)
+        self.assertIn("schedule", lead_note)
+        ordinary_note, = backend.prompt_notes(self.ctx())
+        for token in ("invoke_subagent", "covey bg start", "run_command", "schedule", "revisit"):
+            self.assertIn(token, ordinary_note)
+        from covey.core.harness import PROXY, READ
+        for limit in (READ, PROXY):
+            blocked_note, = backend.prompt_notes(self.ctx(**{TOOL_LIMIT: limit}))
+            self.assertNotIn("covey bg", blocked_note)
+            self.assertIn("schedule", blocked_note)
 
     def test_its_home_has_the_login_and_the_allow_list_and_none_of_the_owners_servers_hooks_or_conversations(self):
         import json

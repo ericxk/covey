@@ -22,7 +22,7 @@ from covey.core.file_lock import runtime_locks_enabled
 from covey.core.locks import LOCK, remove_unused_lock
 from covey.core.maintenance_report import mib, stale_lines, tree_bytes
 from covey.core.process import paths_in_use
-from covey.core import job_archive, memstore, project_library, project_memory
+from covey.core import bg, job_archive, memstore, project_library, project_memory
 from covey.core.projects import CANCELLED, DONE, valid_id
 from covey.core.proxy import BATCH_TRANSITIONS
 from covey.core.run_dir import RUNS, runner_alive, runner_info
@@ -411,18 +411,22 @@ class Temporary(Rule):
 
 
 class Runs(Rule):
-    """The runs/ directory of a task runner that is no longer alive, unchanged that long: removed."""
+    """The runs/ directory of a task runner that is no longer alive and has no running 长命令, unchanged that long: removed."""
     keys = ("remove_runs",)
     days = TEMPORARY_DAYS
     title = "删除已结束任务进程的 runs/ 目录"
 
     def select(self, run):
         cutoff = run.cutoff(self.days)
-        return [str(folder) for folder, newest in run.runners[1] if newest < cutoff]
+        protected = bg.active_run_dirs(run.state)
+        return [str(folder) for folder, newest in run.runners[1]
+                if newest < cutoff and bg.normalize_task_dir(folder) not in protected]
 
     def apply(self, run, plan):
+        protected = bg.active_run_dirs(run.state)
         for name in plan[self.keys[0]]:
-            if not runner_alive(Path(name)):
+            folder = Path(name)
+            if not runner_alive(folder) and bg.normalize_task_dir(folder) not in protected:
                 shutil.rmtree(name, ignore_errors=True)
 
 

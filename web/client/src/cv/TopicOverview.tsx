@@ -5,6 +5,7 @@ import type { PlanItem, SnapshotProject, SnapshotTopic, StepView, TopicProgress,
 import { useSnapshot, useSnapshotLive, useTurns } from '@client/src/hooks/use-workbench';
 import { DismissButton, RecoverActions, useBoardOn } from './RecoverBits';
 import { DraftLines, LaterLine } from './LaterBits';
+import { BgCommandList } from './BgCommandBits';
 import { Dot, useTick } from './ui';
 import { STOPPING_WORD } from './opWords';
 import { toneWord, type ToneKey } from './lib';
@@ -276,8 +277,10 @@ export const TopicOverview: React.FC<{ topicKey: string; mobile?: boolean; compa
             </div>
           ) : null
         ) : wait && v.failed ? <div className="ov2-act">{wait}</div> : null}
-        {t.revisit || t.owner_send?.length ? (
+        {t.revisit || t.owner_send?.length || t.bg_commands?.length ? (
           <div className="ov2-later">
+            {t.revisit || t.bg_commands?.length ? <div className="ov2-later-head">在等什么</div> : null}
+            <BgCommandList t={t} />
             <LaterLine t={t} />
             <DraftLines drafts={t.owner_send} />
           </div>

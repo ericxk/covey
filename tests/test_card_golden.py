@@ -1715,6 +1715,13 @@ def digest_cards():
                                                         "url": "https://applink.feishu.cn/t/40", "fired": False},
                                                        {"topic": "x", "label": "T41", "title": "等 CI", "at": "08:00",
                                                         "look": "", "set_at": 1795000001.0, "url": "", "fired": True}]}),
+            "board_bg_commands": board_card({"waiting": [], "stale": [], "done": [], "running": [], "stamp": "15:30",
+                                             "bg_commands": [{"topic": "b1", "label": "T43", "title": "跑评测", "count": 2,
+                                                              "pending": 0, "since": "15:20",
+                                                              "url": "https://applink.feishu.cn/t/43"}],
+                                             "revisits": [{"topic": "w", "label": "T40", "title": "盯训练", "at": "16:00",
+                                                           "look": "看结果", "set_at": 1795000000.5,
+                                                           "url": "https://applink.feishu.cn/t/40", "fired": False}]}),
             # 整理专项 on (cards/project_proposal.py board_rows): the projects and the 整理专项 button.
             "tidy": digest_card({**view, "tidy": {"projects": ["账号额度运行台", "DataLab Prompt 优化"]}}),
             "tidy_none": digest_card({**view, "tidy": {"projects": []}}),

@@ -260,6 +260,85 @@ class WordingTest(unittest.TestCase):
             self.assertEqual(Runs.waits_of(ctx, job), prompts.WAIT_LEAD)
         self.assertEqual(Runs.waits_of(ctx, None), "")
 
+    def test_bg_rule_and_wait_line_follow_topic_wake_gate(self):
+        import tempfile
+        from types import SimpleNamespace
+        from covey.app.panels import bg_commands, revisits
+        from covey.app.turns.runs import Runs
+        from covey.core import projects, topic_first
+        from covey.core.butler import butler_topic_id
+        from covey.core.harness import CONSULT, LEAD, PROXY, READ, TOOL_LIMIT
+        from covey.core.state import write_json
+        from covey.core.topics import set_topic_project, topic_file
+
+        # Prompt rule stays concise (~110 chars) and never leaks into disallowed topic types.
+        self.assertLessEqual(len(bg_commands.BG_RULE), 160)
+        for token in ("covey bg start", "list", "stop", "watch"):
+            self.assertIn(token, bg_commands.BG_RULE)
+
+        bg_and_rev = prompts.constraints("claude", waits=prompts.WAIT_BG_REVISIT)
+        bg_only = prompts.constraints("claude", waits=prompts.WAIT_BG)
+        self.assertIn("covey bg", bg_and_rev)
+        self.assertIn("revisit", bg_and_rev)
+        self.assertIn("covey bg", bg_only)
+        self.assertNotIn("revisit", bg_only)
+        self.assertIn("covey bg", checkpoint.PARALLEL_RULE)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp) / "state"
+            work = Path(tmp) / "work"
+            work.mkdir()
+            write_json(state / "owner-chat.json", {"chat_id": "oc_dm"})
+
+            def make_topic(tid, chat="oc_dm", **extra):
+                write_json(topic_file(state, tid), {"topic_id": tid, "chat_id": chat, "workdir": str(work), **extra})
+                return (
+                    SimpleNamespace(state_dir=state, topic_id=tid, device="", options={}),
+                    SimpleNamespace(topic_id=tid, chat_id=chat),
+                )
+
+            # Ordinary owner DM local topic -> allowed.
+            ctx_ord, job_ord = make_topic("t_ord")
+            with mock.patch.object(revisits.records, "enabled", return_value=True):
+                self.assertEqual(Runs._bg_note(ctx_ord, job_ord), "\n\n" + bg_commands.BG_RULE)
+                self.assertEqual(Runs.waits_of(ctx_ord, job_ord), prompts.WAIT_BG_REVISIT)
+            with mock.patch.object(revisits.records, "enabled", return_value=False):
+                self.assertEqual(Runs.waits_of(ctx_ord, job_ord), prompts.WAIT_BG)
+
+            # Member topic with topic_first=1 -> allowed; with topic_first=0 -> denied.
+            ctx_mem, job_mem = make_topic("t_mem")
+            set_topic_project(state, "t_mem", "proj1234", projects.MEMBER)
+            with mock.patch.object(topic_first, "enabled", return_value=True):
+                self.assertEqual(Runs._bg_note(ctx_mem, job_mem), "\n\n" + bg_commands.BG_RULE)
+            with mock.patch.object(topic_first, "enabled", return_value=False):
+                self.assertEqual(Runs._bg_note(ctx_mem, job_mem), "")
+
+            # Disallowed topics & turns: butler, lead, group chat, read-only, consult, proxy, device.
+            ctx_butler, job_butler = make_topic(butler_topic_id("oc_dm"))
+            ctx_lead, job_lead = make_topic("t_lead")
+            set_topic_project(state, "t_lead", "proj1234", projects.LEAD)
+            ctx_group, job_group = make_topic("t_grp", chat="oc_group")
+            ctx_proxy, job_proxy = make_topic("t_proxy", proxy=True)
+            ctx_read = SimpleNamespace(state_dir=state, topic_id="t_ord", device="", options={TOOL_LIMIT: READ})
+            ctx_consult = SimpleNamespace(state_dir=state, topic_id="t_ord", device="", options={TOOL_LIMIT: CONSULT})
+            ctx_proxy_opt = SimpleNamespace(state_dir=state, topic_id="t_ord", device="", options={TOOL_LIMIT: PROXY})
+            ctx_lead_opt = SimpleNamespace(state_dir=state, topic_id="t_ord", device="", options={TOOL_LIMIT: LEAD})
+            ctx_device = SimpleNamespace(state_dir=state, topic_id="t_ord", device="gpu1", options={})
+
+            for label, ctx_item, job_item in (
+                ("butler", ctx_butler, job_butler),
+                ("lead", ctx_lead, job_lead),
+                ("group", ctx_group, job_group),
+                ("proxy_flag", ctx_proxy, job_proxy),
+                ("read", ctx_read, job_ord),
+                ("consult", ctx_consult, job_ord),
+                ("proxy_opt", ctx_proxy_opt, job_ord),
+                ("lead_opt", ctx_lead_opt, job_ord),
+                ("device", ctx_device, job_ord),
+            ):
+                with self.subTest(case=label):
+                    self.assertEqual(Runs._bg_note(ctx_item, job_item), "")
+
 
 if __name__ == "__main__":
     unittest.main()

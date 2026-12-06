@@ -346,6 +346,7 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
             self.revisits = Revisits(self.runtime, self.topics)
             # 长命令 (app/panels/bg_commands.py): single-thread /proc monitor and 3 s batched BRIDGE_WAKE dispatcher.
             self.bg_commands = BgCommands(self.runtime, self.topics)
+            self.bg_commands.on_change = self.web_sync.bg_changed
             # 周期任务 (app/panels/schedules.py): the thread that starts a turn of the butler or a topic at each time a schedule's rule
             # names, unless COVEY_SCHEDULES=0.
             self.schedules = Schedules(self.runtime, self.topics, self.messenger, self.voice, self.butler)

@@ -200,6 +200,17 @@ export function revisitCancelShape(payload: Record<string, unknown>, topicKey: s
   return { set_at: at };
 }
 
+const BG_ID_RE = /^bg-[0-9a-f]{6,16}$/u;
+
+/** v77：停掉一条受管本机长命令：要 topic_key、不带 project_key，payload 只有 bg_id */
+export function bgStopShape(payload: Record<string, unknown>, topicKey: string, projectKey: string): { bg_id: string } | { error: string } {
+  if (!topicKey || projectKey) return { error: 'bg_stop 要 topic_key、不带 project_key' };
+  if (Object.keys(payload).some((k: string) => k !== 'bg_id')) return { error: 'bg_stop 只有 bg_id' };
+  const id: string = str(payload.bg_id).trim();
+  if (!BG_ID_RE.test(id)) return { error: 'bg_stop 的 bg_id 不合法' };
+  return { bg_id: id };
+}
+
 /** settings 发件的 what 和各自的字段 */
 export function checkSettings(payload: Record<string, unknown>): void {
   const what: string = str(payload.what);
@@ -475,6 +486,13 @@ export function checkOutbox(kind: string, payload: Record<string, unknown>, req:
     const shape = revisitCancelShape(payload, str(req.topic_key), str(req.project_key));
     if ('error' in shape) throw new BadRequestException(shape.error);
     payload.set_at = shape.set_at;
+    return;
+  }
+  if (kind === 'bg_stop') {
+    // v77：停掉话题的一条受管本机长命令（外部 watch 由 Covey 侧与 can_stop 双重拒绝）
+    const shape = bgStopShape(payload, str(req.topic_key), str(req.project_key));
+    if ('error' in shape) throw new BadRequestException(shape.error);
+    payload.bg_id = shape.bg_id;
     return;
   }
   if (kind === 'recover') {

@@ -17,13 +17,13 @@ from pathlib import Path
 from covey.app import topic_links
 from covey.app.butler import butler_asks
 from covey.app.butler.butler_handoff import MERGED
-from covey.app.panels import owner_ledger, pins, revisits as revisit_rules
+from covey.app.panels import bg_commands, owner_ledger, pins, revisits as revisit_rules
 from covey.app.turns import live
 from covey.app.web import web_images, web_pairing, web_room, web_said, web_session, web_switch, web_turns
 from covey.app.project import project_lead, project_loop
 from covey.app.proxy import owner_send
 from covey.app.project.project_facts import checkpoint_next, progress_line, rebound
-from covey.core import board_read, collab, collab_records, failure, file_cache, look, memory_words, project_actions, project_checklist, project_library, project_memory, projects, revisits, store, topic_first, turn_source, waiting, web_sync
+from covey.core import bg, board_read, collab, collab_records, failure, file_cache, look, memory_words, project_actions, project_checklist, project_library, project_memory, projects, revisits, store, topic_first, turn_source, waiting, web_sync
 from covey.core import owner_send as owner_send_records
 from covey.core import topic_pins
 from covey.core import memory as core_memory
@@ -581,6 +581,7 @@ class Collector:
         # What this look of the pass read for every topic's inputs (``look_inputs``): its share of them (a hash), the 到点回来看 by topic
         # and the 代发 drafts by topic (``folder``: path -> (the folder's stamp, when listed, what was made of it)).
         self.look_rev, self.later, self.drafts, self.butler_answers, self.folders = "", {}, {}, None, {}
+        self.bg_files, self.bg_stat_bucket = {}, -1
         self.pinned = {}  # This look's 置顶 of the chat (core/topic_pins.py read): topic id -> when it was pinned.
         # The old topics the page fetched back (topic_fetch, v68; core/web_sync.py fetched): kept on the page as the pinned ones are.
         self.fetched = {}
@@ -877,6 +878,14 @@ class Collector:
         with self.shared.lock:
             asked = set(self.shared.dirty)  # Taken off once this look went through: one given up leaves them to the next.
         touched = asked | back
+        bg_files = self.folder(Path(state) / bg.FOLDER, stamps_by_name)
+        if bg_files:
+            bucket = int(now // BG_STAT_SECONDS)
+            if bucket != self.bg_stat_bucket:
+                self.bg_stat_bucket = bucket
+                touched |= set(bg_files)
+        else:
+            self.bg_stat_bucket = -1
         # Not only when topics come and go: one that runs, asks and runs on (answered on its card) stays hot all along (``board_marks``).
         if (self.board_due or hot != self.hot or marks != self.marks or touched
                 or now - self.shared.board_at >= BOARD_SECONDS):
@@ -1050,6 +1059,7 @@ class Collector:
                                       turn_source.enabled(), pins.laid(), self.images is not None, self.menu(), self.shared.page_figures,
                                       self.shared.page_ui])
         self.later = self.folder(Path(state) / revisits.FOLDER, stamps_by_name) if revisits.enabled() else {}
+        self.bg_files = self.folder(Path(state) / bg.FOLDER, stamps_by_name)
         self.drafts = self.folder(owner_send_records.folder(state), drafts_by_topic) if owner_send.enabled() else {}
         self.butler_answers = self.folder(Path(state) / butler_asks.FOLDER, ask_answers_by_topic) if butler_asks.enabled() else {}
 
@@ -1101,7 +1111,9 @@ class Collector:
         return web_sync.rev([records, questions, files, involved, joined, lead_mark,
                              [self.room.relayed_at(record) for record in records],
                              self.board.get(topic, "") if self.board is not None else None, topic in self.unseen,
-                             self.later.get(topic), self.drafts.get(topic),
+                             self.later.get(topic),
+                             (self.bg_files.get(topic), int(self.now // BG_STAT_SECONDS)) if self.bg_files.get(topic) else None,
+                             self.drafts.get(topic),
                              self.butler_answers.get(topic) if self.butler_answers is not None else None,
                              self.pinned.get(topic), self.look_rev,
                              self.scope.get(chat) if chat in self.scope else None])
@@ -1147,7 +1159,9 @@ class Collector:
         return web_sync.rev([records, questions, files, involved, joined, lead_mark,
                              [self.room.relayed_at(record) for record in records],
                              self.board.get(topic, "") if self.board is not None else None, topic in self.unseen,
-                             self.later.get(topic), self.drafts.get(topic),
+                             self.later.get(topic),
+                             (self.bg_files.get(topic), int(self.now // BG_STAT_SECONDS)) if self.bg_files.get(topic) else None,
+                             self.drafts.get(topic),
                              self.butler_answers.get(topic) if self.butler_answers is not None else None,
                              self.pinned.get(topic), self.look_rev,
                              self.scope.get(chat) if chat in self.scope else None])
@@ -1422,6 +1436,9 @@ class Collector:
             body["gist"] = gist
         if not (butler or project):  # Data contract v34: what comes back to it at a time it set, and what waits for the owner to send.
             body.update(self.later_of(state, topic, stamp))
+            bg_rows = bg_commands_of(state, topic, now=now)
+            if bg_rows:
+                body["bg_commands"] = bg_rows
         # The page drops this topic's turns past it (data contract v12): a turn pushed as running at count + 1 whose answer came in
         # at a lower seq (the answer's row and a stale "running" row of the same task) was never replaced,
         # so the 专项报告 counted that task's tokens twice and drew it as still running.
@@ -2699,6 +2716,54 @@ def later_and_drafts(state, topic) -> dict:
 
 DRAFT_WAITS = ("drafted", "unsent")  # A draft that waits for the owner's 确认 on its card (app/proxy/owner_send.py decide).
 DRAFTS_SHOWN = 5
+BG_SHOWN = 20
+BG_CMD_CHARS = 160
+BG_PATH_CHARS = 260
+BG_STAT_SECONDS = 15.0  # Refresh stat-only log activity at most once per 15 s for topics with active 长命令.
+
+
+def bg_commands_of(state, topic, now=None) -> list[dict]:
+    """A topic's optional ``bg_commands`` list (data contract v77): active 长命令 with stat-only ``log_activity``
+    (never reading log contents) and ``can_stop``. Empty list when none are active or the topic is ineligible."""
+    views = bg_commands.list_topic_commands(state, topic, now=now)
+    if not views:
+        return []
+    rows: list[dict] = []
+    for view in views[:BG_SHOWN]:
+        item = view.item
+        act = view.log_activity
+        log_act: dict = {"exists": bool(act.exists)}
+        if act.exists:
+            log_act["size_bytes"] = int(act.size_bytes)
+            if act.mtime is not None:
+                log_act["mtime"] = round(float(act.mtime), 1)
+        cmd_text = " ".join(web_images.scrub(item.command_text or " ".join(item.command)).split())
+        if len(cmd_text) > BG_CMD_CHARS:
+            cmd_text = cmd_text[:BG_CMD_CHARS - 1] + "…"
+        log_path = web_images.scrub(item.log_path).strip()
+        if len(log_path) > BG_PATH_CHARS:
+            log_path = "…" + log_path[-(BG_PATH_CHARS - 1):]
+        raw_label = str(item.label or "")
+        label_text = raw_label if len(raw_label) <= 80 else raw_label[:79] + "…"
+        entry: dict = {
+            "id": item.id,
+            "kind": item.kind,
+            "label": label_text,
+            "command": cmd_text,
+            "log_path": log_path,
+            "log_activity": log_act,
+            "started_at": round(float(item.started_at)),
+            "state": item.state,
+            "can_stop": bool(view.can_stop),
+        }
+        if item.ended_at is not None and item.ended_at > 0:
+            entry["ended_at"] = round(float(item.ended_at))
+        if item.rc is not None:
+            entry["rc"] = int(item.rc)
+        if item.end_reason:
+            entry["end_reason"] = str(item.end_reason)
+        rows.append(entry)
+    return rows
 
 
 def topic_view(tone: str, *, kind: str = "topic", board: str | None = None, by_member: bool = False) -> dict:

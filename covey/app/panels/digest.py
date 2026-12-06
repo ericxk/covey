@@ -70,7 +70,7 @@ from covey.app.panels import weekly_usage
 from covey.app.panels.overview import dismissable
 from covey.app.panels.pins import board_look, kept, laid, record_path, taken_off as taken_off_now
 from covey.app import topic_links, worktrees
-from covey.app.panels import owner_ledger, revisits
+from covey.app.panels import bg_commands, owner_ledger, revisits
 from covey.core import owner_ledger as ledger_record
 from covey.app.project import project_facts
 from covey.app.topic_links import link_for, linkify
@@ -80,7 +80,7 @@ from covey.app.card_lanes import after_ack
 from covey.app.worktrees import remove_worktree, still_prunable, worktree_target, worktrees_page
 from covey.cards.board import KINDS as BOARD_KINDS, OPEN_KIND, RETIRED_KINDS, board_card
 from covey.cards.digest import MEMORY_KIND, ORIGIN, WORKTREE_KIND, digest_card, digest_text, folded_board
-from covey.core import board_read, knowledge, look, memory, projects, quiet_hours, topic_first, turn_words, web_sync
+from covey.core import bg, board_read, knowledge, look, memory, projects, quiet_hours, topic_first, turn_words, web_sync
 from covey.core import project_proposals
 from covey.core import progress as turn_progress
 from covey.core.board_read import ended_at, order, started_at, unrun
@@ -524,7 +524,8 @@ class Digest:
                 **({"first_use": True} if first else {}),
                 "done_since": clock_words(view["since"], now) if view.get("since") else "",
                 **self.where(chat), **self.tidy(ctx, chat), **web_view(),
-                **self.projects_view(ctx, chat, view), **self.revisit_view(ctx, chat, now)}
+                **self.projects_view(ctx, chat, view), **self.revisit_view(ctx, chat, now),
+                **self.bg_view(ctx, chat, now)}
 
     def link_rows(self, ctx, view):
         """Each row of ``view``'s 等你, 在做, 做完 and old questions with the link that opens it (``url``): a 等我's the card it
@@ -548,6 +549,33 @@ class Digest:
         for row in rows:
             row["url"] = urls.get((row["topic"], ""), "")
         return {"revisits": rows}
+
+    def bg_view(self, ctx, chat, now):
+        """长命令's rows on the 看板 (app/panels/bg_commands.py list_active), each topic with its link; {} without any."""
+        grouped = bg_commands.list_active(ctx.state_dir, chat_id=chat, now=now)
+        if not grouped:
+            return {}
+        rows = []
+        for topic_id, views in grouped.items():
+            label, title = topic_label(ctx.state_dir, topic_id)
+            running = [view for view in views if view.item.state == bg.STATE_RUNNING]
+            ended = [view for view in views if view.item.state != bg.STATE_RUNNING]
+            earliest = min(view.item.started_at for view in (running or views))
+            rows.append({
+                "topic": topic_id,
+                "label": label,
+                "title": title,
+                "count": len(running),
+                "pending": len(ended),
+                "since": clock_words(earliest, now),
+                "started_at": earliest,
+            })
+        rows.sort(key=lambda row: row["started_at"])
+        urls = self.urls(ctx, [(row["topic"], "") for row in rows])
+        for row in rows:
+            row["url"] = urls.get((row["topic"], ""), "")
+            row.pop("started_at", None)
+        return {"bg_commands": rows}
 
     def urls(self, ctx, pairs) -> dict:
         """{(topic, card): ``url``} for each pair with a topic, read in parallel (a Feishu read each when the link is

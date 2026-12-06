@@ -320,7 +320,7 @@ class FlowTest(RevisitCase):
         [row] = view["revisits"]
         self.assertEqual((row["topic"], row["look"], row["fired"]), (self.topic, "看 CI", False))
         card = json.dumps(board_card(view), ensure_ascii=False)
-        self.assertIn("Covey 定时回看", card)
+        self.assertIn("在等什么", card)
         self.assertIn("Covey 将于", card)
         self.assertIn("自动回看：看 CI", card)
         self.assertNotIn("约好回来看", card)

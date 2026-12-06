@@ -21,7 +21,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from covey.core import extensions, gates, home
+from covey.core import extensions, gates, home, topic_wake
 from covey.core.defaults import EFFORT_ORDER, ORCHESTRATION_MODES, recommended_effort
 from covey.core.harness import BackendRuntime, HarnessCapabilities, HARNESS_REGISTRY, for_device
 
@@ -439,14 +439,18 @@ class ClaudeBackend(BackendRuntime):
             [f"任务超时（{_duration(ctx.timeout)}）"] if ctx.timeout > 0 else [])
         # A reply that only says "still waiting" would stand as the answer once the work has ended.
         last_reply = ("你的最后一条回复就是用户留下的答案，所以每条回复都要能单独成立；"
-                      "答案要用到后台工作的结果时，等它出来再结束这一轮。")
+                      "答案要用到本轮后台工作的结果时，等它出来再结束这一轮。")
+        bg_boundary = ("几分钟以上的本机长命令用 covey bg start，不要用 run_in_background 或 Monitor 挂着这一轮。"
+                       if topic_wake.bg_hint_allowed(ctx) else "")
         if not limits:
             return ("回复之后还在跑的后台命令或 Agent 会让这个任务一直开着，直到它们结束，没有时限，在那之前用户看到的都是在做。"
-                    "只为会自己结束的事（等待、构建、检查）开后台任务，用不上了就停掉，不要在后台留下服务或 `tail -f`。"
+                    + bg_boundary
+                    + "只为本轮内会自己结束的事（等待、构建、检查）开后台任务，用不上了就停掉，不要在后台留下服务或 `tail -f`。"
                     + last_reply,)
         return ("回复之后还在跑的后台命令或 Agent 会让这个任务一直开着。"
                 f"桥接器最多等到{'或'.join(limits)}；之后停掉 Claude 和这些任务，把你最后一条完整的回复连同一条说明发出去。"
-                "不要开预计会超过这个时间的后台等待，改在回复里说用户什么时候再问。" + last_reply,)
+                + bg_boundary
+                + "不要开预计会超过这个时间的后台等待，改在回复里说用户什么时候再问。" + last_reply,)
 
     def startup_lines(self, ctx: BridgeContext) -> list[str]:
         window, between = ctx.options.get("auto_compact_window"), ctx.options.get("compact_between_turns")

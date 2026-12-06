@@ -1661,6 +1661,17 @@ class CodexRootsTest(Sandbox):
         self.assertEqual(self.params("workspace-write"), before + [str(self.root / "locks")])
         self.assertEqual(self.params("danger-full-access"), [str(self.state / "checkpoints")])
 
+    def test_workspace_write_includes_topic_outputs_dir_when_outside_workdir(self):
+        outputs_base = self.root / "external-runs"
+        home.write(self.state, home.HomeConfig(runs_template=str(outputs_base) + "/{date}-T{no}-{slug}/{run}"))
+        self.topic(home_start=True, started_at=1764201600, slug="demo")
+        os.environ[TASK_DIR_ENV] = str(self.state / "runs" / "om_1")
+        expected = outputs_base / "20251127-T7-demo"
+        roots = self.params("workspace-write")
+        self.assertIn(str(expected), roots)
+        self.assertTrue(expected.is_dir())
+        self.assertEqual(self.params("danger-full-access"), [str(self.state / "checkpoints")])
+
 
 if __name__ == "__main__":
     unittest.main()

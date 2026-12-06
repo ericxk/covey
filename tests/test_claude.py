@@ -595,6 +595,13 @@ class ClaudeAlignmentTests(unittest.TestCase):
         self.assertIn("每条回复都要能单独成立", note)
         configured = dataclasses.replace(native, options={"transport": "stream-json", "completion_wait_seconds": 7200})
         self.assertIn("桥接器最多等到每次回复后 2 小时", self.backend.prompt_notes(configured)[0])
+        self.assertIn("covey bg start", self.backend.prompt_notes(native)[0])
+        self.assertIn("run_in_background", self.backend.prompt_notes(native)[0])
+        self.assertIn("Monitor", self.backend.prompt_notes(native)[0])
+        from covey.core.harness import CONSULT, LEAD, PROXY, READ, TOOL_LIMIT
+        for limit in (CONSULT, LEAD, READ, PROXY):
+            blocked = dataclasses.replace(native, options={**native.options, TOOL_LIMIT: limit})
+            self.assertNotIn("covey bg start", self.backend.prompt_notes(blocked)[0], limit)
 
     def test_native_child_text_does_not_replace_root(self):
         answer = self.run_native("child")

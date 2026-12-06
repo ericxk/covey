@@ -9,6 +9,9 @@ import {
   FAILURE_HOWS,
   HARNESS_ACTIONS,
   type ActionStoredState,
+  type BgCommandKind,
+  type BgCommandState,
+  type BgLogActivity,
   type BriefAction,
   type ChecklistItem,
   type ChecklistState,
@@ -28,6 +31,7 @@ import {
   type StepView,
   type StepsFetchResult,
   type ShareDocResult,
+  type TopicBgCommand,
   type TopicRevisit,
   type TurnCriterion,
   type TurnDelivery,
@@ -378,6 +382,58 @@ export function revisitOf(v: unknown): TopicRevisit | undefined {
   if (at === undefined || at <= 0) return undefined;
   const setAt: number | undefined = finite(d.set_at);
   return { at, what: clip(d.what, 200), ...(setAt !== undefined && setAt > 0 ? { set_at: setAt } : {}), ...(d.running === true ? { running: true } : {}) };
+}
+
+const BG_ID_RE = /^bg-[0-9a-f]{6,16}$/u;
+const BG_STATES: readonly BgCommandState[] = ['running', 'exited', 'abnormal'];
+const BG_MAX = 20;
+
+/** v77：话题活跃长命令列表；只留认得的字段，外部 watch 与已结束条目强制 can_stop=false */
+export function bgCommandsOf(v: unknown): TopicBgCommand[] | undefined {
+  if (!Array.isArray(v)) return undefined;
+  const out: TopicBgCommand[] = [];
+  for (const raw of v) {
+    if (!isObj(raw)) continue;
+    const d: Record<string, unknown> = obj(raw);
+    const id: string = clip(d.id, 32);
+    if (!BG_ID_RE.test(id)) continue;
+    const kind: BgCommandKind | null = d.kind === 'managed' || d.kind === 'watch' ? d.kind : null;
+    if (!kind) continue;
+    const state: BgCommandState | null = typeof d.state === 'string' && (BG_STATES as readonly string[]).includes(d.state) ? d.state as BgCommandState : null;
+    if (!state) continue;
+    const startedAt: number | undefined = finite(d.started_at);
+    if (startedAt === undefined || startedAt <= 0) continue;
+    const actRaw: Record<string, unknown> = isObj(d.log_activity) ? obj(d.log_activity) : {};
+    const exists: boolean = actRaw.exists === true;
+    const sizeBytes: number | undefined = finite(actRaw.size_bytes);
+    const mtime: number | undefined = finite(actRaw.mtime);
+    const logActivity: BgLogActivity = exists
+      ? {
+        exists: true,
+        ...(sizeBytes !== undefined && sizeBytes >= 0 ? { size_bytes: Math.floor(sizeBytes) } : {}),
+        ...(mtime !== undefined && mtime > 0 ? { mtime } : {}),
+      }
+      : { exists: false };
+    const endedAt: number | undefined = finite(d.ended_at);
+    const rc: number | undefined = finite(d.rc);
+    const endReason: string = clip(d.end_reason, 40);
+    out.push({
+      id,
+      kind,
+      label: clip(d.label, 80),
+      command: clip(d.command, 160),
+      log_path: clip(d.log_path, 260),
+      log_activity: logActivity,
+      started_at: startedAt,
+      ...(endedAt !== undefined && endedAt > 0 ? { ended_at: endedAt } : {}),
+      state,
+      ...(rc !== undefined && Number.isInteger(rc) ? { rc } : {}),
+      ...(endReason ? { end_reason: endReason } : {}),
+      can_stop: d.can_stop === true && kind === 'managed' && state === 'running',
+    });
+    if (out.length >= BG_MAX) break;
+  }
+  return out.length ? out : undefined;
 }
 
 const SESSION_MODES: readonly string[] = ['compact', 'rebuild', 'window'];

@@ -105,11 +105,11 @@ from covey.app.answers import WEB, AnswerBy, AnswerIncomplete, answer_fields, sk
 from covey.app.binding import stale_job_card
 from covey.app.card_lanes import after_ack
 from covey.app.runtime import job_stage, supplement_target_of
-from covey.app.panels import quota_watch, schedules, self_upgrade
+from covey.app.panels import bg_commands, quota_watch, schedules, self_upgrade
 from covey.app.web import web_files, web_memory, web_quota, web_turns
 from covey.app.web.web_settings import WebSettings
 from covey.app.web.web_turns import STOP_AUTO_RETRY
-from covey.core import board_read, by_line, inbound_ledger, collab, collab_records, failure, home_files, memstore, project_memory, projects, revisits, triage, turn_source, web_sync
+from covey.core import bg, board_read, by_line, inbound_ledger, collab, collab_records, failure, home_files, memstore, project_memory, projects, revisits, triage, turn_source, web_sync
 from covey.core import avatars, spaces, topic_pins
 from covey.core.attachments import message_words, split_message_words
 from covey.core.butler import is_butler_root
@@ -276,6 +276,7 @@ class Ops:
                        "switch": self.switch, "recover": self.recover,
                        "login": self.login, "project_finish": self.project_finish, "project_stop": self.project_stop,
                        "memory_undo": self.memory_undo, "revisit_cancel": self.revisit_cancel,
+                       "bg_stop": self.bg_stop,
                        "memory_edit": self.memory_edit, "upgrade": self.upgrade,
                        "quota_refresh": self.quota_refresh, "schedule_save": self.schedule_save,
                        "schedule_remove": self.schedule_remove,
@@ -1599,6 +1600,31 @@ class Ops:
             return "这条定时回看已经没有了（已经回看过，或已取消）"
         self.runtime.log(f"revisit cancelled from the page topic={topic[-8:]}")
         return "已取消定时回看"
+
+    # -- 长命令的「停掉」 (data contract v77) ---------------------------------------------------------------------------------
+
+    def bg_stop(self, state, chat, row, payload) -> str:
+        """停掉 on a topic's managed 长命令 (app/panels/bg_commands.py stop_command): runs 4-point ownership
+        verification and stops the command process group, refusing external ``watch`` processes."""
+        topic = str(row.get("topic_key") or "")
+        if not TOPIC_ID.fullmatch(topic):
+            raise ValueError("没有话题编号")
+        if set(payload) - {"bg_id"}:
+            raise ValueError("bg_stop 只有 bg_id")
+        bg_id = str(payload.get("bg_id") or "").strip()
+        if not bg.valid_id(bg_id):
+            raise ValueError("长命令编号不合法")
+        if self.runtime.access.is_owner(self.runtime.owner_open_id or "") is not True:
+            raise ValueError("只有机器人的使用者能停掉长命令")
+        owner = self.runtime.access.owner_chat()
+        if not owner or chat != owner:
+            raise ValueError("只有用户私聊里的话题能停掉长命令")
+        self.topic(state, chat, topic)
+        result = bg_commands.stop_command(state, topic, bg_id, log=self.runtime.log)
+        if not result.ok:
+            raise ValueError(result.message or "无法停掉这条长命令")
+        self.runtime.log(f"bg command stopped from the page topic={topic[-8:]} id={bg_id}")
+        return result.message or "已停掉"
 
     def schedule_owner(self, row, kind) -> None:
         if row.get("topic_key") or row.get("project_key"):

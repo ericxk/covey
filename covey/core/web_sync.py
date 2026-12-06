@@ -36,7 +36,9 @@ from covey.core import env as cenv, file_cache
 from covey.core.locks import resource_lock
 from covey.core.state import read_for_write, read_object, write_json
 
-# The data contract this Covey speaks (docs/web.md 数据约定 v76: synced items and deletions carry a monotonic ``ver`` stamped at
+# The data contract this Covey speaks (docs/web.md 数据约定 v77: topics carry optional ``bg_commands`` with stat-only
+# ``log_activity`` and ``can_stop``, and outbox adds ``bg_stop`` calling BgCommands.stop_command with 4-point
+# verification while refusing external ``watch`` processes; v76: synced items and deletions carry a monotonic ``ver`` stamped at
 # disk-read start to guard out-of-order writes, topic deletion cascades turns/questions with sync tombstones, compact first-screen
 # snapshots keep every topic key with light fields, and IndexedDB cold boot resumes incrementally via confirmed cursor;
 # v75: ``queue_edit`` edits an unstarted queued follow-up in place
@@ -52,7 +54,7 @@ from covey.core.state import read_for_write, read_object, write_json
 # pushed as ``contract`` in the ``settings`` item (app/web/web_settings.py);
 # a page's /sync answer may carry its own (``contract_of``), which app/web/web_sync.py logs when first heard and when it moves. The old
 # contracts' branches (``retire when`` in app/web_*.py and here) go once the pages in use say a new enough one (docs/compat.md 弃用预告).
-CONTRACT_VERSION = 76
+CONTRACT_VERSION = 77
 # 群里的话题 (docs/web.md 数据约定 v61): the topics of the groups the Bridge serves go to a page that says this contract or a
 # newer one (``contract_of``), never to an older page (it would list them as the private chat's and every operation on them would
 # fail), and only while the config does not say ``"groups": false``. The page does on such a topic all it does on one of the chat's
@@ -87,7 +89,7 @@ BODY_BYTES = 64 * 1024
 CUT_NOTE = "\n\n（内容太长，已截断）"
 LEDGER_KEPT = 2000
 KINDS = ("say", "answer", "stop", "reopen", "seen", "forget", "tidy", "settings", "dismiss", "tidy_decide", "launch", "switch",
-         "recover", "login", "project_finish", "project_stop", "memory_undo", "revisit_cancel", "memory_edit", "upgrade",
+         "recover", "login", "project_finish", "project_stop", "memory_undo", "revisit_cancel", "bg_stop", "memory_edit", "upgrade",
          "quota_refresh", "schedule_save", "schedule_remove", "topic_pin", "topic_rename", "topic_move", "project_rename",
          "project_avatar", "topic_fetch", "steps_fetch", "share_doc", "queue_edit")
 TYPES = ("project", "topic", "turn", "question", "settings", "collab")

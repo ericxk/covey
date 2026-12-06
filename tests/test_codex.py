@@ -1148,3 +1148,18 @@ class CodexHandoffSummaryTests(unittest.TestCase):
         with mock.patch.object(handoff, "AppServer") as server:
             self.assertEqual(CodexBackend().handoff_summary(self.ctx, "not-a-thread", "写"), ("", "原会话标识不对"))
         server.assert_not_called()
+
+    def test_prompt_notes_align_bg_boundary_with_sandbox_and_topic_gate(self):
+        from covey.core.harness import CONSULT, LEAD, PROXY, READ, TOOL_LIMIT
+
+        backend = CodexBackend()
+        full_note, = backend.prompt_notes(dataclasses.replace(self.ctx, options={"sandbox": "danger-full-access"}))
+        self.assertIn("covey bg start", full_note)
+        self.assertIn("sleep_tool", full_note)
+        ws_note, = backend.prompt_notes(dataclasses.replace(self.ctx, options={"sandbox": "workspace-write"}))
+        self.assertIn("workspace-write", ws_note)
+        self.assertIn("covey bg 不可用", ws_note)
+        self.assertIn("revisit", ws_note)
+        for limit in (CONSULT, LEAD, READ, PROXY):
+            self.assertEqual(backend.prompt_notes(dataclasses.replace(self.ctx, options={TOOL_LIMIT: limit})), (), limit)
+        self.assertEqual(backend.prompt_notes(dataclasses.replace(self.ctx, device="gpu1")), ())

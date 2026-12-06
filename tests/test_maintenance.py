@@ -718,6 +718,74 @@ class StorageMaintenanceTest(unittest.TestCase):
         self.assertEqual((len(plan["archive"]), plan["stale_jobs"]), (1, ["asked"]))
         self.assertTrue(old.exists())
 
+    def test_runs_with_running_bg_command_are_skipped_in_select_and_apply(self):
+        import time
+        from covey.core import bg, maintenance_rules
+
+        stale = time.time() - 8 * DAY
+        active_run = self.write("runs/with_bg/exit.json", "{}").parent
+        ended_bg_run = self.write("runs/ended_bg/exit.json", "{}").parent
+        plain_run = self.write("runs/plain_old/exit.json", "{}").parent
+        for folder in (active_run, ended_bg_run, plain_run):
+            os.utime(folder / "exit.json", (stale, stale))
+            os.utime(folder, (stale, stale))
+
+        running_item = bg.BgCommand(
+            id="bg-aaa111",
+            kind=bg.KIND_MANAGED,
+            label="train",
+            command=("python3", "train.py"),
+            command_text="python3 train.py",
+            cwd="/tmp",
+            log_path=str(active_run / "bg" / "bg-aaa111" / "out.log"),
+            task_dir=str(active_run),
+            pid=99991,
+            start_ticks="1234",
+            boot_id="boot-1",
+            pgid=99992,
+            started_at=stale,
+            state=bg.STATE_RUNNING,
+        )
+        ended_item = bg.BgCommand(
+            id="bg-bbb222",
+            kind=bg.KIND_MANAGED,
+            label="done-job",
+            command=("python3", "eval.py"),
+            command_text="python3 eval.py",
+            cwd="/tmp",
+            log_path=str(ended_bg_run / "bg" / "bg-bbb222" / "out.log"),
+            task_dir=str(ended_bg_run),
+            pid=99993,
+            start_ticks="1235",
+            boot_id="boot-1",
+            pgid=99994,
+            started_at=stale,
+            state=bg.STATE_EXITED,
+            rc=0,
+            ended_at=stale + 10,
+            end_reason=bg.END_OK,
+        )
+        bg.change_topic_record(
+            self.state,
+            "topic_bg",
+            lambda _cur: bg.TopicBgRecord(topic_id="topic_bg", chat_id="oc_owner", items=(running_item, ended_item)),
+        )
+
+        plan = maintain(self.state)
+        self.assertNotIn(str(active_run), plan["remove_runs"])
+        self.assertIn(str(ended_bg_run), plan["remove_runs"])
+        self.assertIn(str(plain_run), plan["remove_runs"])
+
+        # apply() also re-checks bg records even if an older plan still lists active_run.
+        run_obj = maintenance_rules.Run(self.state, time.time(), 30)
+        maintenance_rules.RUNS_DIRS.apply(
+            run_obj,
+            {"remove_runs": [str(active_run), str(ended_bg_run), str(plain_run)]},
+        )
+        self.assertTrue(active_run.exists())
+        self.assertFalse(ended_bg_run.exists())
+        self.assertFalse(plain_run.exists())
+
 
 def listed_entries():
     """The top-level names docs/operations.md's 状态目录 lists, as written there ("bridge.log*", "<网关名>")."""

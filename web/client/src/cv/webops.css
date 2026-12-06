@@ -20,6 +20,23 @@
 .cv .v34-row .a-tbadge{flex:none}
 .cv .v34-tt{font-size:14px;font-weight:500;color:var(--t1);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0;max-width:40%}
 .cv .ov2-later{display:flex;flex-direction:column;gap:4px;margin-top:8px}
+.cv .ov2-later-head{font-size:11px;font-weight:500;color:var(--t3);letter-spacing:.02em}
+.cv .bg-list{display:flex;flex-direction:column;gap:6px;min-width:0}
+.cv .bg-row{display:flex;flex-direction:column;gap:2px;min-width:0;font-size:12px;color:var(--t2)}
+.cv .bg-head{display:flex;align-items:center;gap:6px;min-width:0;flex-wrap:wrap}
+.cv .bg-head svg{width:13px;height:13px;flex:none;color:var(--t3)}
+.cv .bg-name{font-weight:500;color:var(--t1);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:180px}
+.cv .bg-id{font-family:var(--mono,ui-monospace,monospace);font-size:11px;color:var(--t3);flex:none}
+.cv .bg-st{color:var(--t2);flex:none}
+.cv .bg-watch-tag{font-size:11px;color:var(--t3);border:1px solid var(--line);border-radius:4px;padding:0 4px;line-height:1.5;flex:none}
+.cv .bg-stop-btn:hover{color:var(--fail)}
+.cv .bg-cmd{font-family:var(--mono,ui-monospace,monospace);font-size:11px;color:var(--t2);padding-left:20px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.cv .bg-meta{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding-left:20px;font-size:11px;color:var(--t3)}
+.cv .bg-logp{font-family:var(--mono,ui-monospace,monospace);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:220px}
+.cv .bg-row.compact .bg-meta{padding-left:20px}
+.cv.m .bg-cmd,.cv.m .bg-meta{padding-left:0}
+.cv.m .bg-name{max-width:100%}
+.cv.m .bg-cmd{white-space:normal;overflow-wrap:anywhere}
 /* 回答底栏的完成标准、改动两行（AnswerFoot.tsx） */
 .cv .afoot-crit{background:none;border:0;padding:0;color:var(--t2);font:inherit;cursor:pointer}
 .cv .afoot-crit.unmet{color:var(--t1)}

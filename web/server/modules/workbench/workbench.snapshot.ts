@@ -40,7 +40,7 @@ import { turnMemoryOf } from './workbench.memory-edit';
 import { outboxOf } from './workbench.outbox';
 import { REV_SQL, syncedOf } from './workbench.rev';
 import {
-  actionsOf, answersOf, asksOf, backgroundOf, chatOf, checklistOf, configOf, criteriaOf, deliveryOf, failureOf, gapsOf, gistOf, harnessActionsOf, opsOf, ownerSendOf, progressOf,
+  actionsOf, answersOf, asksOf, backgroundOf, bgCommandsOf, chatOf, checklistOf, configOf, criteriaOf, deliveryOf, failureOf, gapsOf, gistOf, harnessActionsOf, opsOf, ownerSendOf, progressOf,
   projectNotesOf, progressNotesOf, queuedJobsOf, quoteOf, reposOf, revisitOf, sessionOf, starterOf, topicViewOf, wakeOf,
 } from './workbench.shapes';
 import { arr, asRows, jsonRows, missingColumn, missingTable, num, obj, oneLine, safeJson, setHash, str, unescapeHtml, verOf } from './workbench.util';
@@ -92,6 +92,7 @@ interface SnapTopicRow {
   joined_at: number | string | null;
   config: unknown;
   revisit: unknown;
+  bg_commands?: unknown;
   owner_send: unknown;
   session: unknown;
   pinned_at: number | string | null;
@@ -196,7 +197,7 @@ function snapTopicsSql(preview: number, compact: boolean, withVer = true): Retur
   ${repos} as repos,
   t.data->'chat' as chat, t.data->'started_by' as started_by, t.data->'ops' as ops,
   t.data->>'harness_title' as harness_title, ${actions} as harness_actions, ${queuedJobs} as queued_jobs, ${queuedTotal} as queued_total,
-  t.data->'revisit' as revisit, t.data->'owner_send' as owner_send, ${session} as session, r.data as rdata
+  t.data->'revisit' as revisit, t.data->'bg_commands' as bg_commands, t.data->'owner_send' as owner_send, ${session} as session, r.data as rdata
   from topics t left join lateral (
     ${LATEST_OWN(`(coalesce(nullif(u.data->>'display', ''), u.body) || '') as body, u.role, u.status, u.key as lkey, u.data->>'job_id' as ljob, u.data->'failure' as failure`)}
   ) l on true
@@ -330,6 +331,9 @@ function topicExtras(r: SnapTopicRow): Partial<SnapshotTopic> {
   // v34：约好到点回来看、等你确认的代发草稿（Covey 开关关着或没有时不推，这里也就没有）
   const revisit = revisitOf(r.revisit);
   if (revisit) out.revisit = revisit;
+  // v77：本机长命令列表（带 os.stat 日志活跃度与 can_stop）
+  const bgCommands = bgCommandsOf(r.bg_commands);
+  if (bgCommands) out.bg_commands = bgCommands;
   const drafts = ownerSendOf(r.owner_send);
   if (drafts) out.owner_send = drafts;
   // v47 / v71 会话状态：管家、负责人与普通话题均透传

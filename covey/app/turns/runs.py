@@ -223,23 +223,40 @@ class Runs:
         return text
 
     @staticmethod
+    def _bg_allowed(ctx: BridgeContext, job: ReplyJob | None) -> bool:
+        """Whether ``job``'s topic passes core/topic_wake.py's gate for local 长命令 (covey bg)."""
+        from covey.core import topic_wake
+
+        topic = (job.topic_id if job is not None else "") or ctx.topic_id
+        if (job is None or not topic or getattr(ctx, "device", "") or proxy_topic(ctx)
+                or not topic_wake.bg_hint_allowed(ctx)):
+            return False
+        try:
+            return not topic_wake.bg_refusal(ctx.state_dir, topic, job.chat_id, job_record=job)
+        except (OSError, ValueError):
+            return False
+
+    @staticmethod
     def waits_of(ctx: BridgeContext, job: ReplyJob | None) -> str:
-        """What a wait past app/prompts.py SHORT_WAIT_MINUTES is in ``job``'s topic (prompts.long_wait, WAVE12 W2-B): a revisit in a
-        topic that may have one (app/panels/revisits.py may_revisit: an ordinary one, with 话题优先 on a project's member topic too) with
-        到点回来看 on (its turns get the rule, ``_revisit_note``), the lead's next turn in a project's thread otherwise; '' for
-        any other (the butler's family, 代答, no job)."""
+        """What a wait past app/prompts.py SHORT_WAIT_MINUTES is in ``job``'s topic (prompts.long_wait): combines
+        到点回来看 (revisits.may_revisit) and local 长命令 (core/topic_wake.py bg_refusal), or the lead's next turn."""
         from covey.app.panels import revisits
-        from covey.app.prompts import WAIT_LEAD, WAIT_REVISIT
+        from covey.app.prompts import WAIT_BG, WAIT_BG_REVISIT, WAIT_LEAD, WAIT_REVISIT
         from covey.core.projects import topic_project
 
         topic = (job.topic_id if job is not None else "") or ctx.topic_id
         if job is None or not topic:
             return ""
+        bg_ok = Runs._bg_allowed(ctx, job)
         try:
             if revisits.ordinary(ctx.state_dir, topic, job.chat_id):
-                return WAIT_REVISIT if revisits.records.enabled() else ""
+                if revisits.records.enabled():
+                    return WAIT_BG_REVISIT if bg_ok else WAIT_REVISIT
+                return WAIT_BG if bg_ok else ""
             if revisits.records.enabled() and revisits.may_revisit(ctx.state_dir, topic, job.chat_id):
-                return WAIT_REVISIT  # 话题优先: a member's line waits on its own.
+                return WAIT_BG_REVISIT if bg_ok else WAIT_REVISIT
+            if bg_ok:
+                return WAIT_BG
             if not is_butler_topic(topic, job.chat_id) and topic_project(ctx.state_dir, topic) is not None:
                 return WAIT_LEAD
         except (OSError, ValueError):
@@ -732,7 +749,8 @@ class Runs:
             return "\n\n" + told if told else ""
         system = rules_sent.at_system(job)  # The notes' fixed rules are there with the bridge rules (``_system_notes``).
         return ("\n\n" + checkpoint_note(Path(job.checkpoint_path), prior, shown=shown) + self._gist_note(ctx, job, system=system)
-                + self._revisit_note(ctx, job, system=system) + self._ask_note(ctx, job, system=system)
+                + self._revisit_note(ctx, job, system=system) + self._bg_note(ctx, job, system=system)
+                + self._ask_note(ctx, job, system=system)
                 + self._collab_note(ctx, job)
                 + self._criteria_note(ctx, job) + self._images_note(ctx, job, resumed=resumed))
 
@@ -816,6 +834,15 @@ class Runs:
         checks_too = revisits.checks.enabled() and not revisits.checks_allowed(ctx.state_dir, topic, job.chat_id)
         return "\n\n" + revisits.revisit_rule(checks_too)
 
+    @staticmethod
+    def _bg_note(ctx: BridgeContext, job: ReplyJob, system: bool = False) -> str:
+        """长命令 (covey bg) rule, injected only when core/topic_wake.py allows this topic and not already at system level."""
+        from covey.app.panels import bg_commands
+
+        if system or not Runs._bg_allowed(ctx, job):
+            return ""
+        return "\n\n" + bg_commands.BG_RULE
+
     def _ask_note(self, ctx: BridgeContext, job: ReplyJob, *, system: bool = False) -> str:
         """话题转交管家与子话题直交负责人的规则 (app/butler/butler_asks.py: COVEY_PROJECTS=1 with the butler on, the
         owner's own turn of a topic in a chat with a butler), '' otherwise and when it is at the system level."""
@@ -828,10 +855,10 @@ class Runs:
         return "\n\n" + butler_asks.rule(member=member)
 
     def _system_notes(self, ctx: BridgeContext, job: ReplyJob) -> str:
-        """The rules of the notes above that are the same every turn (话题要点, 到点回来看, 话题转交管家), for the rules at the
+        """The rules of the notes above that are the same every turn (话题要点, 到点回来看, 长命令, 话题转交管家), for the rules at the
         system level (WAVE12 C9: they were in every turn's message); '' for none."""
         rules = [TOPIC_GIST_RULE if self._gist_note(ctx, job) else "", self._revisit_note(ctx, job).strip(),
-                 self._ask_note(ctx, job).strip()]
+                 self._bg_note(ctx, job).strip(), self._ask_note(ctx, job).strip()]
         return "\n\n".join(rule for rule in rules if rule)
 
     def _collab_note(self, ctx: BridgeContext, job: ReplyJob) -> str:
