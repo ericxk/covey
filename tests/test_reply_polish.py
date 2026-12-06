@@ -171,6 +171,31 @@ class PolishTextTest(unittest.TestCase):
         self.assertFalse(out.text.startswith("好的"))
         self.assertIn("55.6%", out.text)
 
+    def test_build_polish_payload_controls_mid_and_long_lengths_and_flags_local_links(self):
+        mid_raw = (
+            "**结论：这一轮核验 0 报错。**\n\n"
+            "详细记录见 [report.md](file:///abs/runs/demo/report.md)。\n\n"
+            + ("\n".join(f"- 第 {i} 条补充事实说明，交代范围和来源，方便继续追踪核对。" for i in range(1, 48)))
+        )
+        self.assertTrue(1200 < len(mid_raw) <= 2200)
+        mid_triage = reply_polish.reply_check.triage_reply(mid_raw)
+        mid_payload = reply_polish.build_polish_payload("讲清楚结论", mid_raw, mid_triage)
+        self.assertIn("总字数不超过原稿", mid_payload)
+        self.assertIn("本地文件链接", mid_payload)
+
+        long_raw = mid_raw + "\n\n" + ("附表细账记录行内容。" * 100)
+        self.assertGreater(len(long_raw), 2200)
+        long_triage = reply_polish.reply_check.triage_reply(long_raw)
+        long_payload = reply_polish.build_polish_payload("讲清楚结论", long_raw, long_triage)
+        self.assertIn("1,200 到 1,600 字", long_payload)
+        self.assertIn("绝不超过 1,800 字", long_payload)
+
+        img_only = mid_raw.replace("[report.md](file:///abs/runs/demo/report.md)", "![chart](/abs/runs/demo/chart.png)")
+        img_payload = reply_polish.build_polish_payload("讲清楚结论", img_only, reply_polish.reply_check.triage_reply(img_only))
+        self.assertNotIn("本地文件链接", img_payload)
+        self.assertIn("同一列单位必须统一", reply_polish.POLISH_SYSTEM)
+        self.assertIn("file://", reply_polish.POLISH_SYSTEM)
+
 
 class DeliveryIntegrationTest(unittest.TestCase):
     def setUp(self):

@@ -416,8 +416,8 @@ class RuleWritingTest(unittest.TestCase):
     says back what its rules say: 口径 in 7 places of them, in 13 % of the replies)."""
 
     # The rules' own words that replies took up. A word the owner may say himself, quoted (“收口”), is what to look for.
-    ECHOED = re.compile("收口|闭环|口径|终态|回读|摸底|墙钟|收官|零缺漏|拆线|咬合|攒批|状态包|主任务回复|问题控件|落盘|兜底|闪断|阻断|快闸"
-                        "|边车|幽灵背离|幽灵缺口|机队护栏|新鲜隔离|首验|终验")
+    ECHOED = re.compile(r"收口|闭环|口径|终态|回读|摸底|墙钟|收官|零缺漏|拆线|咬合|攒批|状态包|主任务回复|问题控件|落盘|兜底|闪断|阻断|快闸"
+                        r"|边车|幽灵背离|幽灵缺口|机队护栏|新鲜隔离|首验|(?<!最)终验(?!收)")
     OLD_LAYOUT = ("短小节", "一眼能扫完", "每项一行", "排成一眼")
 
     def texts(self):

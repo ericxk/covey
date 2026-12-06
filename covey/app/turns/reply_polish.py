@@ -49,16 +49,21 @@ RAW_REPLY_NOTE = "<font color='grey'>完整原始技术稿已留底在下方产�
 
 POLISH_SYSTEM = (
     "你是飞书手机端大白话编辑。无需深入推演，快速直接输出改写后的 Markdown 正文，不加寒暄或外层代码块。\n"
-    "1. 绝对保真：只引用原稿里实际出现的数字、百分比、百分点、分数、提交短号和题号，绝不编造、修改或重算；"
+    "1. 绝对保真：只引用原稿里实际出现的数字、百分比、百分点、分数、提交短号和题号，绝不编造、修改、重算，也不要把原稿分开写的数字新拼成斜杠分数（如把“10 正常、1 报错”拼成 10/11）；"
     "保留开头核心结论数字与主要提交短号，完整保留 ```figure、```ui、Markdown 图片链接和末尾待确认问题；"
     "保留业界通用英文词（sidecar、NOP、Verifier、diff、worktree、PR、MR、CI、token）。\n"
-    "2. 篇幅控制：完整原始技术稿会自动挂在附件 raw-reply.md，绝不要把逐题细账、完整宽表或长日志再抄进 <details>；"
-    "整篇精修稿控制在 1,000 到 1,600 字（最长不超 1,800 字），文末加一句提示看 raw-reply.md 即可。\n"
-    "3. 手机易读：第一行单独一行用加粗大白话给结论；哪怕原稿上万字，每条列表也只说一件事、严格控在 35 到 70 字（绝不超 80 字）；"
-    "段落不超 100 字；括号摊成短句（每行最多 1 组括号）；每块只加粗 1 到 2 句关键判断，不机械套 **标签：**。\n"
-    "4. 表格与用词：超 4 列或内容偏长的宽表改成短列表或 3 到 4 列人话小表（放表前交代样本量、分子分母和方向，表头写清跟谁比）；"
-    "把闭环、落盘、口径、收口、终态、兜底、现网、裂脑、回读、断连、降级、红线、对齐、拍板、0 报错、零改动、零误杀、正上浮、负下降和内部代号（类型 A/B/C/D、P0-1）全换成日常大白话（如不改代码、没有报错）；"
-    "首次出现题号、缩写或内部脚本名补半句解释，不堆砌裸编号（举 1 到 3 个典型例子即可）；中英文数字间留空格，全角标点，不用感叹号。"
+    "2. 篇幅硬控：完整原始技术稿会自动挂在附件 raw-reply.md，绝不要把逐题细账、完整宽表或长日志再抄进 <details>；"
+    "原稿超过 2,200 字时，必须删繁就简，只留结论、关键依据和下一步，全文压缩到最多 3 个小节、总计不超过 14 条短列表，整篇硬控在 1,200 到 1,600 字（绝不超过 1,800 字）；"
+    "原稿在 1,200 到 2,200 字时，只精简拆句、总字数不超过原稿；"
+    "只在文末留一句提示看 raw-reply.md，不要在正文开头或中段重复写“完整报告见某文件”。\n"
+    "3. 手机易读：第一行单独一行用加粗大白话给结论；每条列表只说一件事、严格控在 35 到 70 字（绝不超 80 字）；"
+    "段落不超 100 字；括号摊成短句（每行最多 1 组括号）；每块只加粗 1 到 2 句关键判断，"
+    "禁止给列表机械套 **推荐方案：**、**原样推送：**、**标签：** 这类加粗短标签帽。\n"
+    '4. 表格与用词：超 4 列或单元格偏长的宽表改成短列表或 3 到 4 列人话小表（放表前交代样本量、分子分母和方向，表头写清跟谁比）；'
+    '表格同一列单位必须统一，绝不把百分点和百分比混在同一列，也不要把两三个指标挤进同一个单元格（拆成多行或改用短列表）；'
+    '把手机打不开的 file:// 或本机绝对路径文件链接（非图片）一律改成短文件名；'
+    '清除残留旧称呼"主人"（改成“用户”或“你”），把落地、补捞、封盘、全绿、窄补洞批以及闭环、落盘、口径、收口、终态、兜底、现网、裂脑、回读、断连、降级、红线、对齐、拍板、0 报错、零改动、零误杀、正上浮、负下降和内部代号（类型 A/B/C/D、P0-1）全换成日常大白话（如用起来、没有报错、不改代码）；'
+    '首次出现题号、缩写或内部脚本名补半句解释，不堆砌裸编号（举 1 到 3 个典型例子即可）；中英文数字间留空格，全角标点，不用感叹号。'
 )
 
 _LEAD_PREAMBLE_RE = re.compile(
@@ -67,6 +72,7 @@ _LEAD_PREAMBLE_RE = re.compile(
 )
 _OUTER_MD_FENCE_RE = re.compile(r"^\s*```(?:markdown|md)?\s*\n(.*?)\n```\s*$", re.S | re.I)
 _HAS_RAW_POINTER_RE = re.compile(r"raw-reply\.md|原始技术稿|完整原稿|原稿附件")
+_LOCAL_FILE_LINK_RE = re.compile(r"(?<!!)\[[^\]\n]+\]\((?:file://|/[A-Za-z0-9_.-]+/)[^)\s]+\)")
 _SLUG_RE = re.compile(r"[^A-Za-z0-9._-]+")
 _PAREN_PAIR_RE = re.compile(r"[（(]")
 
@@ -117,10 +123,19 @@ def build_polish_payload(owner_request: str, raw_reply: str, triage: reply_check
     """Build a compact three-part input for the assist model without carrying session history."""
     issues = list(triage.reasons)
     metrics = triage.metrics
-    if metrics.chars > 2200:
-        issues.append(f"原稿全长 {metrics.chars} 字，请精炼到 1,000 到 1,800 字，逐项细账留给自动附带的 raw-reply.md，不要再抄进 <details>")
+    if metrics.chars > reply_check.FACT_MID_MAX_CHARS:
+        issues.append(
+            f"原稿全长 {metrics.chars} 字，必须删繁就简压到最多 3 个小节、总计不超过 14 条短列表，"
+            "整篇精修稿硬控在 1,200 到 1,600 字（绝不超过 1,800 字），次要案例、逐项细账和宽表留给自动附带的 raw-reply.md，不要再抄进 <details>"
+        )
+    else:
+        issues.append(
+            f"原稿全长 {metrics.chars} 字，只精简拆句、去掉括号堆叠和生硬词，整篇总字数不超过原稿，不要为了展开把篇幅拉长"
+        )
     if metrics.long_item_count >= 3:
         issues.append(f"原稿有 {metrics.long_item_count} 条超 80 字列表项，请全部拆短到每条 35 到 70 字")
+    if _LOCAL_FILE_LINK_RE.search(raw_reply):
+        issues.append("原稿含手机打不开的本地文件链接，请改成短文件名（保留图片链接），不要和文末 raw-reply.md 提示重复")
     prose = reply_check.strip_code(raw_reply)
     paren_per_1k = (1000.0 * len(_PAREN_PAIR_RE.findall(prose)) / max(len(prose.strip()), 1)) if prose.strip() else 0.0
     if paren_per_1k >= 6.0:

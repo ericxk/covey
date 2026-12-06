@@ -69,6 +69,31 @@ class GuardsTest(unittest.TestCase):
         )
         self.assertEqual(reply_check.report_fix(explained), "")
 
+    def test_plain_word_replacements_never_self_match_and_final_acceptance_is_exempt(self):
+        for bad, good in reply_check.PLAIN_WORDS.items():
+            with self.subTest(bad=bad, good=good):
+                self.assertEqual(reply_check.plain_word_swaps(good), [])
+                self.assertEqual(reply_check.tone_fix(good), "")
+                self.assertEqual(reply_check.handoff_fix((good,), prompt_text=good), "")
+                self.assertEqual(reply_check.report_fix(good), "")
+                self.assertEqual(reply_check.match_terms(good), {"jargon": [], "calque": [], "zero_hype": []})
+
+        for clean in ("最终验收", "通过最终验收", "独立最终验收已经通过"):
+            self.assertEqual(reply_check.plain_word_swaps(clean), [], clean)
+            self.assertEqual(reply_check.tone_fix(clean), "", clean)
+            self.assertEqual(reply_check.match_terms(clean)["calque"], [], clean)
+
+        for hit in ("终验", "单机终验", "独立终验"):
+            self.assertIn("“终验”写“最终验收”", reply_check.plain_word_swaps(hit), hit)
+            self.assertTrue(reply_check.match_terms(hit)["calque"], hit)
+
+        long_clean = (
+            "**结论：本轮改动已通过最终验收，线上运行稳定。**\n\n"
+            + "\n".join(f"- 第 {i} 项最终验收核查通过，关键指标和日志都没有异常。" for i in range(1, 45))
+        )
+        self.assertGreater(len(long_clean), reply_check.TRIAGE_MIN_CHARS)
+        self.assertFalse(reply_check.triage_reply(long_clean).needs_polish)
+
 
 class TriageTest(unittest.TestCase):
     def test_skips_short_code_diff_and_error_fallback(self):
@@ -142,6 +167,49 @@ class TriageTest(unittest.TestCase):
         triaged = reply_check.triage_reply(folded)
         self.assertFalse(triaged.needs_polish, triaged.reasons)
         self.assertFalse(triaged.metrics.wide_table)
+
+    def test_detects_old_address_on_long_reply_only(self):
+        filler = "\n".join(f"- 第 {i} 项核查确认接口行为一致，关键结果留在本地报告里。" for i in range(1, 45))
+        with_old = "**结论：权限策略已补齐。**\n\n- 同步记录补齐了主人只读权限，验证通过。\n\n" + filler
+        self.assertGreater(len(with_old), reply_check.TRIAGE_MIN_CHARS)
+        triaged = reply_check.triage_reply(with_old)
+        self.assertTrue(triaged.needs_polish)
+        self.assertIn("old_address", {sig.kind for sig in triaged.signals})
+
+        quoted_or_noun = "**结论：文案检查已通过。**\n\n- 原文引用了“主人”并讨论了女主人角色设定。\n\n" + filler
+        self.assertFalse(reply_check.triage_reply(quoted_or_noun).needs_polish)
+
+        short_old = "已经给主人处理好了。"
+        short_t = reply_check.triage_reply(short_old)
+        self.assertFalse(short_t.needs_polish)
+        self.assertEqual(short_t.skipped_reason, "short")
+
+    def test_soft_wrapped_lines_and_markdown_link_urls_do_not_trigger_long_para(self):
+        filler = "\n".join(f"- 第 {i} 项核查确认接口返回顺序一致，没有出现超时或异常。" for i in range(1, 35))
+        clean = (
+            "**建议：开发机可以升级，但先做隔离验证。**\n\n"
+            "先说一个前提，下面按三点展开说明：\n"
+            "- 第一点核对接口返回结构与旧版本一致，没有破坏字段兼容。\n"
+            "- 第二点核对任务取消后进程正常退出，没有残留后台命令。\n"
+            "- 第三点核对搜索忽略规则在隔离仓库里正常生效。\n\n"
+            "1. 确有恶意扩展通报，但指向的是外部扩展市场的旧版本。  \n"
+            "   官方通报没有提供命令行工具被植入后门的证据。  \n"
+            "   研究文章也已经更正，官方渠道不在受影响范围内。\n\n"
+            "   补充说明第一行，长度控制在七十字以内，方便手机快速扫读。  \n"
+            "   补充说明第二行，同样用软换行拆成短句，避免出现整面文字墙。\n\n"
+            "[完整评估报告已保存本地](/mnt/data/workspace/runs/20261103-1112-review-f6311b53/outputs/very-long-assessment-report-name.md)，"
+            "最终验收已通过。\n\n"
+            + filler
+        )
+        self.assertGreater(len(clean), reply_check.TRIAGE_MIN_CHARS)
+        triaged = reply_check.triage_reply(clean)
+        self.assertFalse(triaged.needs_polish, triaged.reasons)
+        self.assertFalse(triaged.metrics.long_para)
+
+        real_wall = clean + "\n\n" + ("这是一段没有任何换行且真正超过一百五十个可见汉字的连续长段落用来确认真实的文字墙依然会被分诊准确拦下。" * 4)
+        wall_t = reply_check.triage_reply(real_wall)
+        self.assertTrue(wall_t.needs_polish)
+        self.assertIn("long_block", {sig.kind for sig in wall_t.signals})
 
 
 class FactPreservationTest(unittest.TestCase):
@@ -236,6 +304,52 @@ class FactPreservationTest(unittest.TestCase):
         r_fig = reply_check.check_fact_preservation(orig, lost_fig)
         self.assertFalse(r_fig.ok)
         self.assertEqual(r_fig.reason, "rich_block_lost")
+
+    def test_mid_length_growth_allowance_and_parallel_version_numbers(self):
+        mid_orig = "**结论：线上核验通过，版本通过率 93.3%。**\n\n" + ("- 本条交代实测数字与核验依据，方便手机快速查看。\n" * 68)
+        self.assertTrue(1750 <= len(mid_orig) <= 1900)
+        # Expanding by ~470 chars (e.g. splitting long lists/parens) stays inside mid-length max(1.25x, +500).
+        mid_cand_ok = mid_orig + ("- 拆成更短的一句补充说明。\n" * 32)
+        self.assertTrue(400 < len(mid_cand_ok) - len(mid_orig) < 500)
+        self.assertTrue(reply_check.check_fact_preservation(mid_orig, mid_cand_ok).ok)
+
+        mid_cand_too_long = mid_orig + ("- 额外展开的冗余说明。\n" * 50)
+        res_mid_long = reply_check.check_fact_preservation(mid_orig, mid_cand_too_long)
+        self.assertFalse(res_mid_long.ok)
+        self.assertEqual(res_mid_long.reason, "too_long")
+
+        # Over-2200 originals keep the stricter 1.15x / +400 growth cap.
+        long_orig = "**结论：线上核验通过，版本通过率 93.3%。**\n\n" + ("- 本条交代实测数字与核验依据，方便手机快速查看。\n" * 100)
+        self.assertGreater(len(long_orig), reply_check.FACT_MID_MAX_CHARS)
+        long_cand_bloat = long_orig + ("- 额外展开的冗余说明。\n" * 38)
+        self.assertGreater(len(long_cand_bloat), max(int(len(long_orig) * 1.15), len(long_orig) + 400))
+        self.assertLess(len(long_cand_bloat), int(len(long_orig) * 1.25))
+        res_long = reply_check.check_fact_preservation(long_orig, long_cand_bloat)
+        self.assertFalse(res_long.ok)
+        self.assertEqual(res_long.reason, "too_long")
+
+        # Parallel 3+ digit version numbers (e.g. 314/316) rewritten as "314 和 316" count as preserved.
+        ver_orig = (
+            "官方通报没有提供 CLI 314/316 被植入后门的证据，建议开发机先验证 317。\n"
+            + ("这是补充说明与验证步骤，交代各版本差异和隔离检查范围。" * 6)
+        )
+        ver_cand = (
+            "**结论：官方通报没有提供 CLI 314 和 316 被植入后门的证据，建议开发机先验证 317。**\n"
+            + ("- 按隔离仓库验证搜索与权限规则，确认没有异常。" * 4)
+        )
+        self.assertTrue(reply_check.check_fact_preservation(ver_orig, ver_cand).ok)
+
+        ver_dropped = ver_cand.replace("314 和 316", "314")
+        res_ver_drop = reply_check.check_fact_preservation(ver_orig, ver_dropped)
+        self.assertFalse(res_ver_drop.ok)
+        self.assertEqual(res_ver_drop.reason, "critical_loss")
+
+        # Real 2-digit ratio like 14/18 must not pass if turned into prose "14 和 18".
+        ratio_orig = "核心对照批通过 14/18。\n" + ("补充核查背景说明与范围。" * 8)
+        ratio_broken = "**结论：核心对照批涉及 14 和 18。**\n" + ("- 补充说明留在原稿里。" * 5)
+        res_ratio = reply_check.check_fact_preservation(ratio_orig, ratio_broken)
+        self.assertFalse(res_ratio.ok)
+        self.assertEqual(res_ratio.reason, "critical_loss")
 
 
 if __name__ == "__main__":

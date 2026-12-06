@@ -13,6 +13,7 @@ INLINE_CODE_RE = re.compile(r"`[^`\n]+`")
 QUOTED_RE = re.compile(r"“[^”\n]*”|「[^」\n]*」|\"[^\"\n]*\"")
 LINK_TARGET_RE = re.compile(r"\]\([^)\s]*\)|https?://\S+")
 LINK_FULL_RE = re.compile(r"!?\[[^\]]*\]\([^)]*\)|https?://\S+")
+_MD_LINK_LABEL_RE = re.compile(r"!?\[([^\]]*)\]\([^)]*\)")
 DETAILS_RE = re.compile(r"<details\b[^>]*>.*?</details>", re.I | re.S)
 PATH_RE = re.compile(
     r"(?<![\w\u4e00-\u9fff])(?:~|\.{1,2})?(?:/[A-Za-z0-9_.+-]*[A-Za-z][A-Za-z0-9_.+-]*)(?:/[A-Za-z0-9_.+-]+)+/?(?![\w-])"
@@ -40,7 +41,7 @@ CALQUE_NON_HYPE_RE = re.compile(
     r"|闪断|阻断|落盘|兜底|断连|整体运行平稳|运行平稳"
     r"|边车|新鲜隔离|原地卡死|(?:外置|动态|自治|分级|机队)护栏|外置机队|动态机队"
     r"|幽灵(?:背离|缺口|节点|实例|任务|告警)"
-    r"|(?:未解释|混合|接流)背离|(?:单机|双机|边车|实机|独立|联合)?(?:首验|终验)"
+    r"|(?:未解释|混合|接流)背离|(?:单机|双机|边车|实机|独立|联合)?(?:首验|(?<!最)终验(?!收))"
 )
 PLAIN_WORDS: dict[str, str] = {
     "现网": "线上",
@@ -57,7 +58,8 @@ PLAIN_WORDS: dict[str, str] = {
     "落盘": "存好文件",
     "断连": "连接断开",
 }
-PLAIN_RE = re.compile("|".join(PLAIN_WORDS))
+_PLAIN_PATTERNS: dict[str, str] = {"终验": r"(?<!最)终验(?!收)"}
+PLAIN_RE = re.compile("|".join(_PLAIN_PATTERNS.get(word, re.escape(word)) for word in PLAIN_WORDS))
 
 # Handoff length & forced wide-table/matrix demand guard.
 HANDOFF_LONG_ZI = 1000
@@ -469,6 +471,26 @@ def _skip_reason(reply: str) -> str:
     return ""
 
 
+def _prose_paragraphs(text: str) -> list[str]:
+    """Return visible prose lines outside block-prefixed lines, splitting soft breaks and stripping link URLs."""
+    out: list[str] = []
+    for block in re.split(r"\n\s*\n", text):
+        block = block.strip()
+        if not block or BLOCK_START_RE.match(block):
+            continue
+        for line in block.splitlines():
+            stripped = line.strip()
+            if not stripped or BLOCK_START_RE.match(stripped):
+                continue
+            out.append(_MD_LINK_LABEL_RE.sub(r"\1", stripped))
+    return out
+
+
+def _visible_list_items(text: str) -> list[str]:
+    """Return visible list item lines with Markdown link targets replaced by their link labels."""
+    return [_MD_LINK_LABEL_RE.sub(r"\1", line.strip()) for line in text.splitlines() if LIST_ITEM_RE.match(line)]
+
+
 def _triage_signals(reply: str) -> tuple[list[Signal], TableSummary, bool, int]:
     """Compute readability signals for a reply (shared between ``triage_reply`` and ``analyze_reply``)."""
     has_details = "<details" in reply.lower()
@@ -485,6 +507,15 @@ def _triage_signals(reply: str) -> tuple[list[Signal], TableSummary, bool, int]:
         signals.append(Signal(kind="wide_table", summary=summary, count=tables.wide_table_count))
 
     prose_clean = clean_prose(visible, keep_newlines=True, strip_quotes=True)
+    old_owner_hits = [m.group(0) for m in OLD_OWNER_RE.finditer(prose_clean)]
+    if old_owner_hits:
+        signals.append(Signal(
+            kind="old_address",
+            summary='正文出现旧称呼"主人"，请改成“用户”或“你”',
+            count=len(old_owner_hits),
+            samples=tuple(dict.fromkeys(old_owner_hits))[:4],
+        ))
+
     hype_matches = [m.group(0) for m in HYPE_RE.finditer(prose_clean)]
     if len(hype_matches) >= ZERO_HYPE_THRESHOLD:
         uniq = tuple(dict.fromkeys(hype_matches))
@@ -514,9 +545,8 @@ def _triage_signals(reply: str) -> tuple[list[Signal], TableSummary, bool, int]:
             samples=uniq[:6],
         ))
 
-    paras = [p.strip() for p in re.split(r"\n\s*\n", visible) if p.strip()]
-    long_paras = [p for p in paras if not BLOCK_START_RE.match(p) and len(p) > TRIAGE_LONG_PARA_CHARS]
-    long_items = [line.strip() for line in visible.splitlines() if LIST_ITEM_RE.match(line) and len(line.strip()) > TRIAGE_LONG_ITEM_CHARS]
+    long_paras = [p for p in _prose_paragraphs(visible) if len(p) > TRIAGE_LONG_PARA_CHARS]
+    long_items = [item for item in _visible_list_items(visible) if len(item) > TRIAGE_LONG_ITEM_CHARS]
     if long_paras or len(long_items) >= TRIAGE_LONG_ITEM_COUNT:
         bits = []
         if long_paras:
@@ -564,10 +594,9 @@ def _analyze_with_signals(text: str, request: str = "") -> tuple[ReplyMetrics, s
     prose = strip_code(reply)
     terms = match_terms(reply)
     multi_paren = any((para.count("（") + para.count("(")) >= 4 for para in prose.split("\n") if para.strip())
-    paras = [p.strip() for p in re.split(r"\n\s*\n", no_fence) if p.strip()]
-    long_para = any(len(p) > 120 for p in paras if not BLOCK_START_RE.match(p))
+    long_para = any(len(p) > 120 for p in _prose_paragraphs(no_fence))
     no_fence_lines = no_fence.splitlines()
-    long_items_80 = [line for line in no_fence_lines if LIST_ITEM_RE.match(line) and len(line.strip()) > 80]
+    long_items_80 = [item for item in _visible_list_items(no_fence) if len(item) > 80]
     flat_long = len(prose.strip()) >= 250 and not BOLD_SPAN_RE.search(no_fence) and not HEADING_LINE_RE.search(no_fence)
     glued_heading = any(
         LIST_ITEM_RE.match(no_fence_lines[i]) and CN_SECTION_LINE_RE.match(no_fence_lines[i + 1])
@@ -635,6 +664,9 @@ def triage_reply(text: str, request: str = "") -> ReplyTriage:
 FACT_LEAD_CHARS = 800
 FACT_MIN_CANDIDATE_CHARS = 80
 FACT_MIN_LONG_CANDIDATE_CHARS = 150
+FACT_MID_MAX_CHARS = 2200
+FACT_MID_GROWTH_RATIO = 1.25
+FACT_MID_GROWTH_EXTRA = 500
 FACT_MAX_GROWTH_RATIO = 1.15
 FACT_MAX_GROWTH_EXTRA = 400
 FACT_MIN_RATE_SMALL = 1.0  # 1-2 critical anchors: keep all of them.
@@ -648,7 +680,6 @@ FACT_MIN_LEAD_DENSE_COUNT = 4
 
 _UUID_RE = re.compile(r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b", re.I)
 _DATE_TIME_RE = re.compile(r"\b20\d{2}[-/]\d{1,2}[-/]\d{1,2}\b|\b\d{1,2}:\d{2}(?::\d{2})?\b")
-_MD_LINK_LABEL_RE = re.compile(r"!?\[([^\]]*)\]\([^)]*\)")
 _PCT_RE = re.compile(
     r"(?<![0-9A-Za-z_.])([+-]?\d{1,3}(?:,\d{3})*(?:\.\d+)?|[+-]?\d+(?:\.\d+)?)[ \t]*(%|％|pp\b|个?百分点)",
     re.I,
@@ -855,6 +886,8 @@ def _critical_present(anchor: str, cand: FactAnchors) -> bool:
         num_s, den_s = anchor.split("/", 1)
         if num_s == den_s and num_s in cand.numbers:
             return True
+        if len(num_s) >= 3 and len(den_s) >= 3 and num_s in cand.numbers and den_s in cand.numbers:
+            return True
     if anchor.endswith("pp") or anchor.endswith("%"):
         unit = "pp" if anchor.endswith("pp") else "%"
         core = anchor[:-len(unit)]
@@ -871,7 +904,10 @@ def check_fact_preservation(original: str, candidate: str, request: str = "") ->
     min_len = FACT_MIN_LONG_CANDIDATE_CHARS if len(orig_text) >= TRIAGE_MIN_CHARS else FACT_MIN_CANDIDATE_CHARS
     if len(cand_text) < min_len:
         return FactCheckResult(False, "too_short", f"改写稿过短（{len(cand_text)} 字）", 0.0, 0, 0)
-    max_len = max(int(len(orig_text) * FACT_MAX_GROWTH_RATIO), len(orig_text) + FACT_MAX_GROWTH_EXTRA)
+    if TRIAGE_MIN_CHARS <= len(orig_text) <= FACT_MID_MAX_CHARS:
+        max_len = max(int(len(orig_text) * FACT_MID_GROWTH_RATIO), len(orig_text) + FACT_MID_GROWTH_EXTRA)
+    else:
+        max_len = max(int(len(orig_text) * FACT_MAX_GROWTH_RATIO), len(orig_text) + FACT_MAX_GROWTH_EXTRA)
     if orig_text and len(cand_text) > max_len:
         return FactCheckResult(False, "too_long", f"改写稿反而膨胀（{len(orig_text)} -> {len(cand_text)} 字）", 1.0, 0, 0)
 
