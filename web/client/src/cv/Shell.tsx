@@ -1,4 +1,7 @@
 /// <reference types="vite/client" />
+// 样式的层序和设计令牌最先引入（手机端重构第 1 批，docs/ui.md 样式分层与设计令牌）：先定死各层先后，后面的样式表再往层里放
+import './layers.css';
+import './tokens.css';
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Outlet, useLocation, useNavigate, useNavigationType, useMatch } from 'react-router-dom';
 import { Button } from '@/components/ui/button';

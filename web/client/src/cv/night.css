@@ -1,19 +1,5 @@
-/* 夜航（covey docs/ui.md）：颜色全部来自 look.gen.css（由 look.json 生成）；这里只做排版和动效。叠在 covey.css、layout-a.css 之上 */
+/* 夜航（covey docs/ui.md）：颜色令牌在 tokens.css；这里只做排版和动效。叠在 covey.css、layout-a.css 之上 */
 .cv{
-/* ---------- token：深色就是规范的网页色，浅色保留原来的浅色变体，只换品牌和结论带 ---------- */
-&{
-  --bg:var(--lk-surface);--side:var(--lk-surface);--s1:var(--lk-panel);
-  --s2:color-mix(in srgb,var(--lk-panel) 82%,#fff 3%);--s3:color-mix(in srgb,var(--lk-panel) 88%,#fff 6%);--s4:color-mix(in srgb,var(--lk-panel) 84%,#fff 10%);
-  --line:var(--lk-line);--line2:color-mix(in srgb,var(--lk-line) 70%,#fff 12%);
-  --t1:var(--lk-ink);--t2:color-mix(in srgb,var(--lk-ink) 55%,var(--lk-muted));--t3:var(--lk-muted);
-  --a1:var(--lk-brand);--a2:var(--lk-brand);--accent-t:var(--lk-brand);
-  --wait:var(--st-waiting);--run:var(--st-running);--done:var(--st-result);--fail:var(--st-stopped);--stop:var(--st-done);
-}
-&.light{
-  --a1:#4B52E0;--a2:#4B52E0;--accent-t:#4B52E0;
-  --st-waiting:var(--wait);--st-stuck:var(--wait);--st-stopped:var(--fail);--st-result:var(--done);--st-running:var(--run);
-  --st-queued:var(--stop);--st-done:var(--stop);--st-cancelled:var(--stop);--st-idle:var(--stop);
-}
 .side{width:248px}
 .btn.pri{background:var(--a1);border:none;color:#fff;box-shadow:none}
 .btn.pri:hover{filter:brightness(1.08)}
@@ -120,7 +106,7 @@
   .cv .mcomp{margin-bottom:calc(8px + 58px + env(safe-area-inset-bottom))}
   .cv .scroll{padding-bottom:calc(24px + 58px + env(safe-area-inset-bottom))}
 }
-/* 底部标签栏跟着手机布局走（.cv.m，JS 断点 <1024px，T1002）：以前只在 <768px 显示，768~1023（iPad 竖屏、小窗口）挂上了却看不见，只剩左上的汉堡 */
+/* 底部标签栏跟着手机外壳走（.cv.m，和 use-breakpoint.ts 同一个断点 <768px）：768px 起是电脑外壳，侧栏导航，没有标签栏 */
 .cv.m .nb-tabs{display:flex;position:fixed;left:0;right:0;bottom:0;z-index:40;height:calc(58px + env(safe-area-inset-bottom));padding-bottom:env(safe-area-inset-bottom);
   background:color-mix(in srgb,var(--s1) 97%,transparent);border-top:1px solid var(--line)}
 .cv.m .nb-tabs a,.cv.m .nb-tabs button{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;font-size:11px;color:var(--t3);background:none;border:0;position:relative;min-height:44px}

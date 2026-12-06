@@ -1,7 +1,6 @@
 /* 去掉界面里的彩色光晕与装饰竖条（Shell.tsx 末尾导入；只去光晕和竖条，不动颜色、尺寸和排版）。 */
 
-/* 主栏顶上的蓝紫光晕（电脑 covey.css 的 radial-gradient、手机 .m .main）：光晕的透明度归零，只留底色和细网格 */
-.cv.cv,.cv.cv.light{--glow:0}
+/* 主栏顶上的蓝紫光晕（电脑 covey.css 的 radial-gradient、手机 .m .main）：光晕的透明度 --glow 归零（tokens.css），只留底色和细网格 */
 
 /* 按钮、选中的页签、可选中的格子：彩色外发光去掉，留细边或实心底 */
 .cv.cv .tabs a.on{box-shadow:var(--hi),0 0 0 1px var(--line2)}

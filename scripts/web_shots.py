@@ -27,9 +27,11 @@ sideways (the demo has 代发 drafts longer than a phone is wide, ``demo_drafts`
 16px (iOS zooms the page into anything smaller), a phone's topic page has no tab bar, and the page cannot be zoomed;
 stability.json in --out says what was measured, and the exit code is 1 when a check fails.
 ``--against <an older build>`` checks that a change of styles changed nothing on the page (docs/testing.md 改样式不改样子):
-each of --pages at each size and theme, as the older build's files draw it and as --build's do, on the same server and
-data with the page's clock held, animations held still; every pixel of the two screenshots and every element's computed
-style are compared (a pair that differs is shot again, up to twice, the order turned round: only what differs every time counts),
+each of --pages at each of AGAINST_SIZES (1440, 1024, 390 and 402 wide) and theme, as the older build's files draw it and as
+--build's do, on the same server and data with the page's clock held, animations held still; every pixel of the two
+screenshots and every element's computed style are compared, leaving out custom properties only the newer page has (a new
+token nothing reads draws nothing; one that is read shows in the properties reading it) (a pair that differs is shot
+again, up to twice, the order turned round: only what differs every time counts),
 compare.json and diff-*.png in --out say what differs, and the exit code is 1 when anything does.
 ``--variants`` shoots the samples of docs/ui.md 第 12 节 too (VARIANTS: A is the page as built, B and C are drawn
 over it in the browser only, never in the page's code): web-<page>-<variant>-<size>-<theme>.png.
@@ -43,6 +45,7 @@ import argparse
 import contextlib
 import json
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -1745,17 +1748,25 @@ PHONE_WHY = ("手机矩阵的红灯基线：探针 → 页@视口 → 处数（�
              "多了退出码 1；改好了加 --write-known 收紧（docs/testing.md 手机矩阵）")
 
 
-# 改前改后对比（--against，docs/testing.md 改样式不改样子）：同一个服务、同一份演示数据、钉住的时钟，改前那份只换前端静态文件
-# Every element's computed style (and of its ::before/::after when drawn), hashed: index -> [what it is, hash].
-STYLE_PRINT = """() => { const h = (s) => { let x = 2166136261; for (let i = 0; i < s.length; i += 1) { x ^= s.charCodeAt(i);
+# 改前改后对比（--against，docs/testing.md 改样式不改样子）：同一个服务、同一份演示数据、钉住的时钟，改前那份只换前端静态文件。
+# 四档宽度：电脑 1440、窄电脑 1024、手机 390（iPhone 14–16）和 402（iPhone 18 Pro，手机矩阵的主基准）
+AGAINST_SIZES = {"desktop": SIZES["desktop"], "narrow": SCALE_SIZES["narrow"], "phone": SIZES["phone"], "402x874": MATRIX_SIZES["402x874"]}
+# The custom properties on the page (the root's and every element's in the body): those only the newer page has are left
+# out of the comparison (a token added and read nowhere draws nothing; one that is read shows in what reads it).
+CUSTOM_NAMES = """() => { const out = new Set(); for (const el of [document.documentElement, ...document.body.querySelectorAll('*')]) {
+    const st = getComputedStyle(el); for (let i = 0; i < st.length; i += 1) if (st[i].startsWith('--')) out.add(st[i]); }
+  return [...out]; }"""
+# Every element's computed style (and of its ::before/::after when drawn) but the custom properties in ``skip``, hashed:
+# index -> [what it is, hash].
+STYLE_PRINT = """(skip) => { const leave = new Set(skip); const h = (s) => { let x = 2166136261; for (let i = 0; i < s.length; i += 1) { x ^= s.charCodeAt(i);
     x = Math.imul(x, 16777619); } return (x >>> 0).toString(36); };
-  const one = (st) => { const names = []; for (let i = 0; i < st.length; i += 1) names.push(st[i]);  // custom properties come in no set order
+  const one = (st) => { const names = []; for (let i = 0; i < st.length; i += 1) if (!leave.has(st[i])) names.push(st[i]);  // custom properties come in no set order
     return names.sort().map((n) => n + ':' + st.getPropertyValue(n)).join(';'); };
   return [...document.body.querySelectorAll('*')].map((el) => { let s = one(getComputedStyle(el));
     for (const p of ['::before', '::after']) { const st = getComputedStyle(el, p); if (st.content && st.content !== 'none') s += p + one(st); }
     return [el.tagName.toLowerCase() + (typeof el.className === 'string' && el.className ? '.' + el.className.trim().split(/\\s+/).join('.') : ''), h(s)]; }); }"""
-STYLE_OF = """(at) => { const els = [...document.body.querySelectorAll('*')]; const one = (st, p, o) => {
-    for (let k = 0; k < st.length; k += 1) o[p + st[k]] = st.getPropertyValue(st[k]); return o; };
+STYLE_OF = """([at, skip]) => { const leave = new Set(skip); const els = [...document.body.querySelectorAll('*')]; const one = (st, p, o) => {
+    for (let k = 0; k < st.length; k += 1) if (!leave.has(st[k])) o[p + st[k]] = st.getPropertyValue(st[k]); return o; };
   return at.map((i) => { const o = one(getComputedStyle(els[i]), '', {});
     for (const p of ['::before', '::after']) { const st = getComputedStyle(els[i], p); if (st.content && st.content !== 'none') one(st, p, o); }
     return o; }); }"""
@@ -1765,9 +1776,14 @@ HOLD = """() => { for (const a of document.getAnimations()) { try { const end = 
     if (Number.isFinite(end)) a.finish(); else { a.pause(); a.currentTime = 0; } } catch (e) {} } }"""
 
 
-def static_router(before):
+# The build's moment in its index.html (web/vite-web-build.ts): a page older than the server's shows 网页有新版本.
+BUILD_META = re.compile(r'(<meta name="covey-web-build" content=")(\d+)(")')
+
+
+def static_router(before, build):
     """A Playwright route handler that serves the page's own files (index.html, /assets, the public ones) from ``before``
-    (an older build's dist-selfhost/client) and lets the API through to the running server."""
+    (an older build's dist-selfhost/client) and lets the API through to the running server. index.html says it was built
+    at ``build`` (the server's own build's moment), so the older page is not taken for one opened before a release."""
     import urllib.parse
 
     def serve(route):
@@ -1779,6 +1795,9 @@ def static_router(before):
             if path.startswith("/assets/"):
                 return route.fulfill(status=404, body="")
             file = before / "index.html"  # The page's routes, as the server's view controller answers them.
+        if file.name == "index.html" and file.parent == before:
+            html = BUILD_META.sub(lambda m: m.group(1) + build + m.group(3), file.read_text(encoding="utf-8"))
+            return route.fulfill(body=html, content_type="text/html; charset=utf-8")
         return route.fulfill(path=str(file))
     return serve
 
@@ -1834,8 +1853,8 @@ def text_change(before, after):
     return [f"{len(one)} 行", f"{len(two)} 行"]
 
 
-def compare(base, cookie, out, browser, pages, against, current, now):
-    """Each page at each size and theme, as ``against``'s files draw it and as ``current``'s (this build's) do, on the same
+def compare(base, cookie, out, browser, pages, against, current, now, sizes):
+    """Each page at each of ``sizes`` (AGAINST_SIZES' names) and theme, as ``against``'s files draw it and as ``current``'s (this build's) do, on the same
     server and data, both pages' files from their directory the same way, the page's clock (Date) held at the demo's
     ``now``: their screenshots pixel by pixel and every element's computed style. A pair that differs is shot again, the
     other one first, and once more: only what differs every time is a change (the first, when a later one agrees, is noted
@@ -1844,6 +1863,7 @@ def compare(base, cookie, out, browser, pages, against, current, now):
     from playwright.sync_api import sync_playwright
     paths = {**PAGES, **EXTRA, "running": STABLE_PAGES["running"]}
     report, bad = {}, []
+    build = BUILD_META.search((current / "index.html").read_text(encoding="utf-8")).group(2)
 
     def take(page, name, path):
         page.goto(base + paths[name], wait_until="networkidle")
@@ -1856,10 +1876,10 @@ def compare(base, cookie, out, browser, pages, against, current, now):
             focus.scroll_into_view_if_needed()
         page.evaluate("() => document.fonts.ready")
         page.evaluate(HOLD)
-        prints = page.evaluate(STYLE_PRINT)
+        names = set(page.evaluate(CUSTOM_NAMES))
         words = page.evaluate("() => document.body.innerText")
         page.screenshot(path=str(path), animations="disabled", caret="hide")
-        return path, prints, words
+        return path, names, words
 
     with sync_playwright() as pw:
         # Text antialiased one way everywhere (grayscale), on a layer of its own or not: else a block that is a layer in one
@@ -1873,10 +1893,11 @@ def compare(base, cookie, out, browser, pages, against, current, now):
             context.add_cookies([{"name": cookie[0], "value": cookie[1], "url": base}])
             context.add_init_script(f"try {{ localStorage.setItem('covey.theme', '{theme}'); }} catch (e) {{}}")
             context.clock.set_fixed_time(now)  # Seconds: relative times read the same in both.
-            context.route("**/*", static_router(files))
+            context.route("**/*", static_router(files, build))
             return context.new_page()
 
-        for size, options in SIZES.items():
+        for size in sizes:
+            options = AGAINST_SIZES[size]
             for theme in ("dark", "light"):
                 for name in pages:
                     key = f"{name}-{size}-{theme}"
@@ -1887,9 +1908,12 @@ def compare(base, cookie, out, browser, pages, against, current, now):
                         pairs = {"before": fresh(options, theme, against), "after": fresh(options, theme, current)}
                         shot = {side: take(pairs[side], name, out / f"{side}-{key}.png") for side in order}
                         seen = picture_change(shot["before"][0], shot["after"][0])
-                        styles = style_changes(shot["before"][1], shot["after"][1],
-                                               lambda at: pairs["before"].evaluate(STYLE_OF, at),
-                                               lambda at: pairs["after"].evaluate(STYLE_OF, at))
+                        added = sorted(shot["after"][1] - shot["before"][1])
+                        # The screenshot let the endless animations run again: held still once more before the styles are read
+                        prints = {side: pairs[side].evaluate(HOLD) or pairs[side].evaluate(STYLE_PRINT, added) for side in pairs}
+                        styles = style_changes(prints["before"], prints["after"],
+                                               lambda at: pairs["before"].evaluate(STYLE_OF, [at, added]),
+                                               lambda at: pairs["after"].evaluate(STYLE_OF, [at, added]))
                         moved = text_change(shot["before"][2], shot["after"][2])
                         # Same elements, same styles, other words (a time, a list read a moment later): the pixels follow
                         # the words, not the styles.
@@ -1900,6 +1924,7 @@ def compare(base, cookie, out, browser, pages, against, current, now):
                             break
                         unsteady = unsteady or "，".join(said)
                     report[key] = {"pixels": 0 if seen is None else seen[0], "box": None if seen is None else seen[1], **styles,
+                                   **({"added": added} if added else {}),
                                    **({"unsteady": unsteady} if unsteady and not said else {}),
                                    **({"words": moved} if moved and seen and not said else {})}
                     if seen is not None and seen[2] is not None:
@@ -1948,7 +1973,8 @@ def main(argv=None):
     parser.add_argument("--stability", action="store_true",
                         help="shoot nothing: check the page holds still (first-screen shift, title height, no page scroll or zoom, 16px phone input); exit 1 when it does not")
     parser.add_argument("--sizes", default="",
-                        help=f"--stability's phone matrix at only these sizes (default all: {', '.join(MATRIX_SIZES)})")
+                        help=f"--stability's phone matrix at only these sizes (default all: {', '.join(MATRIX_SIZES)}); "
+                             f"--against's at only these (default all: {', '.join(AGAINST_SIZES)})")
     parser.add_argument("--write-known", action="store_true",
                         help="--stability: write the phone matrix's red lights as the baseline (tests/golden/phone-probes.json) instead of checking against it")
     parser.add_argument("--scale", action="store_true",
@@ -2029,9 +2055,13 @@ def main(argv=None):
                 older = older / "dist-selfhost" / "client" if (older / "dist-selfhost" / "client").is_dir() else older
                 if not (older / "index.html").is_file():
                     raise SystemExit(f"no index.html in {older}: --against takes an older build (bash web/deploy/selfhost/build.sh <dir>)")
+                sizes = [size for size in args.sizes.split(",") if size] if args.sizes else list(AGAINST_SIZES)
+                unknown = set(sizes) - set(AGAINST_SIZES)
+                if unknown:
+                    raise SystemExit(f"--sizes: no {', '.join(sorted(unknown))} (have {', '.join(AGAINST_SIZES)})")
                 bad = compare(base, login(base, key_file.read_text().strip()), out, args.browser, pages, older,
-                              main_js.parents[2] / "client", now)
-                print("\n".join(bad) if bad else f"改前改后一样：{len(pages)} 页 × 电脑、手机 × 深浅色，像素和每个元素的样式都没变",
+                              main_js.parents[2] / "client", now, sizes)
+                print("\n".join(bad) if bad else f"改前改后一样：{len(pages)} 页 × {'、'.join(sizes)} × 深浅色，像素和每个元素的样式都没变",
                       out / "compare.json")
                 return 1 if bad else 0
             shoot(base, login(base, key_file.read_text().strip()), out, args.browser, pages, args.variants)

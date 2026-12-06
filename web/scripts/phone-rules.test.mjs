@@ -3,13 +3,19 @@
 // 免得以后悄悄退回去）。改好之后跑 `node web/scripts/phone-rules.test.mjs --write` 重写基线，和改动一起提交；
 // `--list` 列出现在每一处，带文件和行号。
 // 解析沿用 phone-overflow.test.mjs 的做法：PostCSS 读样式表，嵌套写法（.cv{ & .x{} }）展开成完整选择器，
-// 祖先里的 @media 决定这条规则在不在手机上生效。真浏览器里量的是 scripts/web_shots.py --stability 的手机矩阵。
+// 祖先里的 @media 决定这条规则在不在手机上生效。旧样式表名单里的文件先按构建的样子整个包进 @layer legacy
+// （scripts/wrap-legacy-layer.cjs），量的是浏览器拿到的样子。真浏览器里量的是 scripts/web_shots.py --stability 的手机矩阵。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import postcss from 'postcss';
+
+const require = createRequire(import.meta.url);
+const { LEGACY, wrapLegacy } = require('./wrap-legacy-layer.cjs');
+const LEGACY_FILES = new Set(LEGACY);
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const SRC = path.resolve(HERE, '..', 'client', 'src');
@@ -27,10 +33,13 @@ export const RULES = {
   'global-svg': '不对所有 svg 写死宽高和描边（.cv svg{width;stroke}）：会把显式给了尺寸的图标和图表里的 svg 一起改掉',
   nowrap: 'white-space:nowrap 要配省略号（text-overflow:ellipsis），或者是 tags.css 短标签表里的类、HScroll 横滑框里的东西',
   actions: 'cv/actions.ts 里每个动作写明手机上从哪进（phone），或者写明只在电脑上有和理由（desktopOnly）',
+  tokens: 'cv/tokens.css 里有的变量别处不在同一处（:root，或 .cv、.cv.light、.cv:not(.light) 这类）再定义一份：旧样式表的层在令牌上面，一定义就把令牌盖了',
 };
 
 const ALLOWED_WIDTHS = { max: new Set([767, 767.98, 1023, 1023.98]), min: new Set([768, 1024]) };
-const SAFE_AREA_HOME = 'cv/tokens.css';
+const TOKENS = 'cv/tokens.css';
+/** 令牌挂在哪：:root（和主题无关的尺寸）或 .cv 元素自己身上（.cv、.cv.light、.cv:not(.m):not(.light)，不带后代）；别的是 null */
+const tokenHome = (sel) => (/^(:root|html)$/u.test(sel) ? 'root' : /^\.cv(?:\.[\w-]+|:not\([^()]*\)|\[[^\]]*\])*$/u.test(sel) ? 'cv' : null);
 const BARE_VH = /(?<![\w-])(\d+(?:\.\d+)?)vh\b/gu;
 const ROOTS = new Set(['.cv', '.cv.m', '.cv.narrow', '.cv.light', '.cv.dark', '.cv.m.notabs', 'html', 'body', ':root', '#root']);
 
@@ -119,7 +128,16 @@ export function cssFindings(files) {
   const out = [];
   const tagsFile = files.find(([name]) => name === 'cv/tags.css');
   const shorts = tagsFile ? shortTags(tagsFile[1]) : new Set();
-  const parsed = files.map(([name, css]) => [name, postcss.parse(css, { from: name })]);
+  const parsed = files.map(([name, css]) => {
+    const root = postcss.parse(css, { from: name });
+    return [name, LEGACY_FILES.has(name) ? wrapLegacy(root, postcss.AtRule, name) : root];
+  });
+  // tokens.css 定义的变量和它挂在哪（变量 → 'root:--sp-2'、'cv:--s1'）：别处在同一处再定义就算
+  const tokens = new Set();
+  for (const [name, root] of parsed) {
+    if (name !== TOKENS) continue;
+    root.walkDecls(/^--/u, (decl) => { for (const s of fullSelectors(decl.parent)) tokens.add(`${tokenHome(s.trim())}:${decl.prop}`); });
+  }
   // 哪些盒子在别处配了省略号（同一个类的 nowrap 和 ellipsis 常分两条写）
   const ellipsis = new Set();
   for (const [, root] of parsed) {
@@ -133,7 +151,7 @@ export function cssFindings(files) {
       for (const w of badWidths(at.params)) out.push(finding('breakpoint', name, at, `@media ${at.params.trim()}（${w}）`));
     });
     root.walkDecls((decl) => {
-      if (name !== SAFE_AREA_HOME && /env\(\s*safe-area-inset-/u.test(decl.value)) out.push(finding('safe-area', name, decl, `${decl.prop}: ${decl.value}`));
+      if (name !== TOKENS && /env\(\s*safe-area-inset-/u.test(decl.value)) out.push(finding('safe-area', name, decl, `${decl.prop}: ${decl.value}`));
       if (/--badge-(lift|safe)\b/u.test(decl.prop + decl.value)) out.push(finding('badge-lift', name, decl, `${decl.prop}: ${decl.value}`));
     });
     root.walkRules((rule) => {
@@ -143,6 +161,12 @@ export function cssFindings(files) {
       const decls = declsOf(rule);
       const hasDecls = Object.keys(decls).length > 0;
       if (hasDecls && !ancestors(rule).some((p) => p.type === 'atrule' && p.name === 'layer')) out.push(finding('layer', name, rule, sel));
+      if (name !== TOKENS) {
+        const homes = new Set(sels.map((s) => tokenHome(s.trim())).filter(Boolean));
+        rule.each((n) => {
+          if (n.type === 'decl' && [...homes].some((h) => tokens.has(`${h}:${n.prop}`))) out.push(finding('tokens', name, n, `${sel} { ${n.prop}: ${n.value} }`));
+        });
+      }
       const phone = sels.some((s) => onPhone(rule, s));
       if (phone) {
         rule.each((n) => {
@@ -259,10 +283,28 @@ test('@layer：层外的每条样式规则都算，层里的、@keyframes 里的
   assert.deepEqual(cssFindings([['cv/x.css', css]]).filter((f) => f.rule === 'layer').map((f) => f.line), [2, 4]);
 });
 
+test('旧样式表名单里的文件按构建的样子先包进 legacy：它们层外的规则不算，名单外的新文件照算；名单里的自己写 @layer 报错', () => {
+  const css = '.cv .a{color:red}\n@media (max-width:767px){.cv .b{color:red}}';
+  assert.equal(cssFindings([['cv/covey.css', css]]).filter((f) => f.rule === 'layer').length, 0);
+  assert.deepEqual(cssFindings([['cv/m/x.css', css]]).filter((f) => f.rule === 'layer').map((f) => f.line), [1, 2]);
+  assert.throws(() => cssFindings([['cv/mobile.css', '@layer phone{.cv .a{color:red}}']]), /不能自己写 @layer/u);
+});
+
+test('令牌只在 tokens.css 定义：别的样式表在 .cv 自己身上再定义就算，后代上局部改、tokens.css 里没有的变量不算', () => {
+  const tokens = '@layer theme{:root{--sp-2:8px}.cv{--s1:#14161a;--t1:#f3f4f6}.cv.light{--s1:#fff}}';
+  const css = ['.cv{--s1:#000}', '.cv.light{--t1:#111}', '.cv:not(.m):not(.light){--s1:#222}', '.cv .main{--s1:#333}',
+    '.cv{--sx-track:#262b36}', '.cv{& .x{color:red}; &.light{--s1:#eee}}', ':root{--sp-2:6px;--s1:#000}', '.cv{--sp-2:6px}'].join('\n');
+  const found = cssFindings([['cv/tokens.css', tokens], ['cv/v3.css', css]]).filter((f) => f.rule === 'tokens');
+  assert.deepEqual(found.map((f) => [f.line, f.what.replace(/^.*\{ /u, '')]), [[1, '--s1: #000 }'], [2, '--t1: #111 }'], [3, '--s1: #222 }'], [6, '--s1: #eee }'], [7, '--sp-2: 6px }']],
+    ':root 上的 --s1（look.gen.css 那种 .cv 外面的默认）、.cv 上的 --sp-2（局部改尺寸）不算');
+  assert.equal(cssFindings([['cv/tokens.css', tokens]]).filter((f) => f.rule === 'tokens').length, 0);
+});
+
 test('safe-area 只在 tokens.css 里读：别的样式表和行内样式里读都算', () => {
   const css = '@layer phone{.cv .a{padding-bottom:calc(8px + env(safe-area-inset-bottom))}}';
   assert.equal(cssFindings([['cv/tokens.css', css]]).filter((f) => f.rule === 'safe-area').length, 0);
-  assert.equal(cssFindings([['cv/feel.css', css]]).filter((f) => f.rule === 'safe-area').length, 1);
+  assert.equal(cssFindings([['cv/m/x.css', css]]).filter((f) => f.rule === 'safe-area').length, 1);
+  assert.equal(cssFindings([['cv/feel.css', '.cv .a{padding-bottom:env(safe-area-inset-bottom)}']]).filter((f) => f.rule === 'safe-area').length, 1);
   assert.equal(codeFindings([['cv/A.tsx', "style={{ paddingBottom: 'env(safe-area-inset-bottom)' }}"]]).filter((f) => f.rule === 'safe-area').length, 1);
 });
 
@@ -281,7 +323,7 @@ test('固定宽：手机上 ≥360px 又没有 max-width 才算', () => {
 });
 
 test('平台浮标抬高：样式表和代码里的 --badge-lift、--badge-safe、usePlatformBadge 都算', () => {
-  const css = '@layer x{.cv.m.notabs .mcomp{margin-bottom:calc(8px + var(--badge-lift, 0px))}}';
+  const css = '.cv.m.notabs .mcomp{margin-bottom:calc(8px + var(--badge-lift, 0px))}';
   assert.equal(cssFindings([['cv/feel.css', css]]).filter((f) => f.rule === 'badge-lift').length, 1);
   const code = "const badge = usePlatformBadge();\nconst s = { '--badge-safe': '40px' };";
   assert.deepEqual(codeFindings([['cv/Shell.tsx', code]]).filter((f) => f.rule === 'badge-lift').map((f) => f.line), [1, 2]);
@@ -293,7 +335,7 @@ test('全局 svg：.cv 下所有 svg 写死宽高或描边才算，按钮里的�
   assert.ok(!globalSvg('.cv .btn svg'));
   assert.ok(!globalSvg('.cv svg.lucide'));
   assert.ok(!globalSvg('.cv :where(svg.lucide:not([width]))'));
-  const css = '@layer x{.cv{svg{width:16px;stroke:currentColor}}\n.cv .btn svg{width:14px}\n.cv svg{color:red}}';
+  const css = '.cv{svg{width:16px;stroke:currentColor}}\n.cv .btn svg{width:14px}\n.cv svg{color:red}';
   assert.deepEqual(cssFindings([['cv/covey.css', css]]).filter((f) => f.rule === 'global-svg').map((f) => f.line), [1]);
 });
 

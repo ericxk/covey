@@ -1285,11 +1285,13 @@ class QuietLookTest(unittest.TestCase):
     def read(self, name):
         return (self.WEB_CV / name).read_text(encoding="utf-8")
 
-    def test_the_paper_and_the_graphite(self):
-        v3 = self.read("v3.css")
-        self.assertIn("--side:#F1EFEA;--bg:#F7F5F1;", v3)
-        self.assertIn("--s1:#FDFCFA;--s2:#F4F2ED;--s3:#ECE9E3;--s4:#E2DED6;", v3)
-        self.assertIn("--lk-surface:#111113;--lk-panel:#18181B;--lk-raised:#202024;", v3)
+    def test_the_graphite_and_the_cold_white(self):
+        # The colour tokens are all in tokens.css (the web's phone rebuild, batch 1); the dark panels keep the graphite,
+        # the light one has been 方案 1's cold white (U42) since 12-04.
+        tokens = self.read("tokens.css")
+        self.assertIn("--s1: #14161a; --s2: #1F1F23; --s3: #27272C; --s4: #303036;", tokens)
+        self.assertIn("--lk-surface: #111113; --lk-panel: #18181B; --lk-raised: #202024;", tokens)
+        self.assertIn("--s1: #ffffff; --s2: #f7f8fa; --s3: #eceef2; --s4: #e5e8ee;", tokens)
 
     def test_topics_keep_their_colours(self):
         self.assertIn("background:var(--tc);color:#fff", self.read("badge.css"))

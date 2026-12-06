@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import postcss from 'postcss';
 import { createPrefetchQueue } from '../client/src/lib/prefetchQueue.ts';
 import { topicSig, syncTopicIndex, useTopicIndexStore } from '../client/src/lib/topicIndex.ts';
 import * as N from '../client/src/lib/navIntent.ts';
@@ -560,7 +561,14 @@ test('网页工作台体检 A 类（T1253）：链接里的状态、字重、动
   // 对比度和热区补齐在最后加载的 a11y.css
   assert.match(read('cv/Shell.tsx'), /import '\.\/snappy\.css';\nimport '\.\/a11y\.css';/u);
   const a11y = read('cv/a11y.css');
-  for (const rule of ['.cv.light{--done:#166534}', '.cv.light .tl-filters em.wait', '::placeholder{color:var(--t3);opacity:1}', 'width:max(100%,24px)', 'width:max(100%,44px)']) assert.ok(a11y.includes(rule), rule);
+  // 浅色的绿字（有结果、做完）在白底和浅绿底上都 ≥4.5:1；颜色令牌在 tokens.css
+  const lightTokens = {};
+  postcss.parse(read('cv/tokens.css')).walkRules('.cv.light', (r) => r.walkDecls((d) => { lightTokens[d.prop] = d.value; }));
+  const lum = (hex) => { const c = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255).map((v) => (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4));
+    return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]; };
+  const ratio = (a, b) => { const [x, y] = [lum(a), lum(b)].sort((m, n) => n - m); return (x + 0.05) / (y + 0.05); };
+  for (const bg of ['#ffffff', lightTokens['--ok-bg']]) assert.ok(ratio(lightTokens['--done'], bg) >= 4.5, `浅色绿字 ${lightTokens['--done']} 在 ${bg} 上`);
+  for (const rule of ['.cv.light .tl-filters em.wait', '::placeholder{color:var(--t3);opacity:1}', 'width:max(100%,24px)', 'width:max(100%,44px)']) assert.ok(a11y.includes(rule), rule);
   // 断网有提示；冷启动不白屏；读不到数据时说中文、说影响和下一步
   assert.match(read('cv/Shell.tsx'), /<OfflineBar \/>/u);
   assert.match(read('cv/Shell.tsx'), /loadErrorText\(error\)/u);
@@ -583,7 +591,10 @@ test('网页工作台 B1–B3（T1253，用户 12-04 定）：窄电脑外壳、
   assert.match(read('cv/chatTurn.tsx'), /\{live && \(roomKey \|\| brief\) \? <Pill tone="running" \/> : null\}/u, '话题页的轮次不再标在做');
   assert.match(read('cv/Shell.tsx'), /import '\.\/a11y\.css';\nimport '\.\/plain\.css';/u);
   const plain = read('cv/plain.css');
-  for (const rule of ['.cv.cv,.cv.cv.light{--glow:0}', '.cv.cv .send{box-shadow:none}', '.cv.cv .qc{box-shadow:none}', '.cv.cv .composer::before{display:none}', '.cv.cv .nb-act{border-left:1px solid var(--line)}']) assert.ok(plain.includes(rule), rule);
+  const glow = [];
+  postcss.parse(read('cv/tokens.css')).walkDecls('--glow', (d) => glow.push(`${d.parent.selector}{--glow:${d.value}}`));
+  assert.deepEqual(glow, ['.cv{--glow:0}'], '光晕透明度归零，深浅都是（只在 .cv 上定义，浅色不另写）');
+  for (const rule of ['.cv.cv .send{box-shadow:none}', '.cv.cv .qc{box-shadow:none}', '.cv.cv .composer::before{display:none}', '.cv.cv .nb-act{border-left:1px solid var(--line)}']) assert.ok(plain.includes(rule), rule);
   assert.doesNotMatch(read('cv/scheme1.css'), /background-clip:\s*text/u, '方案 1 看板结论数字已去掉渐变');
 });
 

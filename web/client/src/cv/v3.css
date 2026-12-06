@@ -2,21 +2,7 @@
    （侧栏状态分组 StatusGroups.tsx、在跑一轮的过程折成一行 chatTurn.tsx、输入框上沿的运行胶囊 Conversation.tsx）；
    这张表管颜色和排版：中性灰配色、结论带改成浅灰底简报、回答窄栏大字、你说的话不画边、看板改成收件箱列表。放在所有样式表最后。 */
 .cv{
-/* ---------- 颜色：深色是石墨、浅色是纸面（T1157，用户 12-02 选的样张 A、B：同一套组件，只换底色和字色）。
-   品牌色只给选中、主按钮和“要你处理”；状态色不变（和飞书卡片同一张表） ---------- */
-&.light{
-  --side:#F1EFEA;--bg:#F7F5F1;
-  --s1:#FDFCFA;--s2:#F4F2ED;--s3:#ECE9E3;--s4:#E2DED6;
-  --line:rgba(40,30,10,.08);--line2:rgba(40,30,10,.14);
-  --t1:#1D1C1A;--t2:#393731;--t3:#5F5C55;--t4:#858178;--read:#21201D;
-  --hover:rgba(40,30,10,.045);--sel:rgba(40,30,10,.07);
-}
-&:not(.light){
-  --lk-surface:#111113;--lk-panel:#18181B;--lk-raised:#202024;--lk-line:#26262A;--lk-line2:#323238;
-  --lk-ink:#EDEDF0;--lk-read:#D6D6DB;--lk-body:#ABABB3;--lk-muted:#7B7B84;
-  --s2:#1F1F23;--s3:#27272C;--s4:#303036;
-}
-&:not(.m):not(.light){--side:#0C0C0E}
+/* ---------- 颜色：深色是石墨、浅色是纸面（T1157，用户 12-02 选的样张 A、B），令牌在 tokens.css ---------- */
 &:not(.m) .main{border-radius:14px}
 &.light:not(.m) .main{box-shadow:0 0 0 1px rgba(28,28,20,.06),0 1px 2px rgba(28,28,20,.04),0 16px 40px -24px rgba(28,28,20,.28)}
 
@@ -56,9 +42,8 @@
 &:not(.m) .nb-act :is(.nb-btns,.rc-acts){grid-area:b;justify-content:flex-end}
 }
 
-/* 对比度（CUA 验收，WCAG AA）：深色下的次要字 --t3（look.json 的 muted #7A7F8C，在凸起面板上只有约 4.2:1）和更淡的 --t4（faint #4E535F，只有约 2.4:1）调亮；
+/* 对比度（CUA 验收，WCAG AA）：深色下的次要字 --t3、--t4 调亮（tokens.css）；
    主按钮白字在品牌色 #7C83FF 上只有 3.2:1，深色下底色压深到 #5B61C8（5.3:1）。look.json 来自 Python 侧（core/look.py），这里只在网页覆盖，不动它。 */
-.cv:not(.light){--t3:#9A9AA3;--t4:#8A8A93}
 .cv:not(.light) .btn.pri,.cv:not(.light) .mc-btn.pri{background:#5b61c8;border-color:#5b61c8}
 
 /* 手机点按区（CUA 验收 ≥40px）：顶栏的菜单按钮 34px 加到 40px，不挪位置 */
@@ -70,9 +55,7 @@
 .cv .a-tbadge.none{background:var(--s3)}
 .cv:not(.light) .pill:is(.tone-done,.tone-queued,.tone-cancelled,.tone-idle){color:var(--t3)}
 
-/* 浅色下的对比度：--t4（#9AA0AD 只有 2.2–2.6:1）、在做蓝、等你的橙、停住红在浅底和 13% 淡底上都不到 4.5:1，各压深一档，色相不变。
-   深色下“暗着”的话题头像（opacity .55）白字只有 3.0:1，提到 .8。 */
-.cv.light{--t4:#67635a;--run:#1d4ed8;--wait:#9a3f08;--fail:#b91c1c}
+/* 深色下“暗着”的话题头像（opacity .55）白字只有 3.0:1，提到 .8。 */
 .cv .a-tp.dim .a-tbadge{opacity:.8}
 
 /* 看板“要你处理”收件箱行：窄桌面下按钮列按内容撑开会把中间标题列压到 0 宽，

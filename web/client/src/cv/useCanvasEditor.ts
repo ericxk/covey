@@ -9,6 +9,7 @@ import { CanvasKeys } from './canvasKeys';
 import { MemDoc, MemSection, MemText, docJSON } from './canvasSection';
 import { MemItem } from './canvasItem';
 import { SYS, type CanvasBus } from './canvasBase';
+import './editor-base.css';
 
 
 /**
@@ -53,6 +54,7 @@ export function useCanvasEditor({ groups, pool, baseline, parked, server, sigOf,
     content: initial,
     immediatelyRender: true,
     shouldRerenderOnTransaction: false,
+    injectCSS: false, // 基础样式在 editor-base.css（base 层），不让 tiptap 往 head 里插一段没进层的
     editorProps: { attributes: { class: 'mcv-doc', 'aria-label': '规矩与资料', spellcheck: 'false', 'data-testid': 'memory-canvas' } },
     onUpdate: ({ transaction }) => {
       if (transaction.getMeta(SYS)) return;

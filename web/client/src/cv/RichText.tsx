@@ -9,6 +9,7 @@ import { enterAction } from './composerText';
 import { mentionAt, OBJ } from './room';
 import { Mention } from './MentionNode';
 import type { MentionAttrs } from './mention';
+import './editor-base.css';
 
 /** 空段落在 Markdown 里是一串空行：代码块外连着的空行并成一个，结尾的空行去掉，同时清理编辑器给词中下划线多加的转义（发出去、存草稿都用这份） */
 export function tidyMarkdown(md: string): string {
@@ -153,6 +154,7 @@ export const RichText = forwardRef<
     // 正好赶上，后面再碰它就报 view 不可用、commands 读不到，整块退回文本框，第一次点进来的焦点和打的字都丢了
     immediatelyRender: false,
     shouldRerenderOnTransaction: false,
+    injectCSS: false, // 基础样式在 editor-base.css（base 层）：tiptap 自己插的那段没进层，会压过 .cv .cp-rich 的折行和空白
     editorProps: {
       attributes: { class: 'cp-rich prose max-w-none', 'aria-label': placeholder, 'aria-multiline': 'true', role: 'textbox', spellcheck: 'false' },
       handleDOMEvents: {

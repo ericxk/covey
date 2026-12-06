@@ -30,9 +30,8 @@ svg.rot{transform:rotate(90deg)}
 
 /* ---------- 内嵌画布（T753，只在电脑上） ----------
    侧栏直接铺在外槽上，主区是一块四周留 8px 的圆角画布，右栏并进画布、只留一条发丝线；不再三栏平铺、从顶到底直线硬切。
-   画布是面板色 --s1（浅色白、深色 #0d0f13），深色电脑上外槽压暗到 #060709，比画布暗一截、再加一圈细亮边。画布里的 --bg 换成画布色，
+   画布是面板色 --s1，外槽是侧栏色 --side（颜色见 tokens.css），再加一圈细亮边。画布里的 --bg 换成画布色，
    拿 --bg 当遮罩的（时间线的点、滚动区的淡出）跟着换；手机（.m）照旧铺满 */
-&:not(.m):not(.light){--side:#060709}
 &:not(.m) .app{background:var(--side)}
 &:not(.m) .side{background:transparent;border-right:0}
 &:not(.m) .main{--bg:var(--s1);margin:8px 8px 8px 0;border-radius:12px;overflow:clip;background:var(--bg);

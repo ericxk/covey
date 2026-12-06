@@ -54,9 +54,9 @@ export function topicColor(number: number | null | undefined): string | null {
 `;
 
 const stateVars = keys.map((k) => `--st-${k}:${look.states[k].web};`).join('');
+// 只出 :root（.cv 外面挂在 body 上的弹层读它）；工作台 .cv 里深浅两套颜色在 tokens.css（手机端重构第 1 批收到一处）
 const css = `/* ${HEAD} */
 :root{--lk-brand:${look.brand.web};${Object.entries(look.web).map(([k, v]) => `--lk-${k}:${v};`).join('')}${stateVars}--st-project:${look.project.web};--band-top:${rgba(b.dark_rgb, b.top * b.dark)};--band-bottom:${rgba(b.dark_rgb, b.floor * b.dark)};--band-line:${rgba(b.dark_rgb, b.line[0])}}
-.cv.light{--band-top:${rgba(b.rgb, b.top)};--band-bottom:${rgba(b.rgb, b.floor)};--band-line:${rgba(b.rgb, b.line[0])}}
 ${[...keys, 'project'].map((k) => `.tone-${k},.cv .dot.tone-${k}{--c:var(--st-${k})}`).join('\n')}
 `;
 

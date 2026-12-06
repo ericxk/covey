@@ -37,7 +37,7 @@ export function useUpgradeMark(): string {
   return on ? upgradeMark(up.data?.data) : '';
 }
 
-/** 手机（<1024px）底部标签栏：看板、大厅、专项、话题、设置。专项是专项一览页（/projects），话题是话题页（/topics，T1022：
+/** 手机（<768px）底部标签栏：看板、大厅、专项、话题、设置。专项是专项一览页（/projects），话题是话题页（/topics，T1022：
  *  一整页列全部话题，不再打开侧栏抽屉滚到「最近话题」那一段）。手机上没有侧栏抽屉，导航只在这一排 */
 export const onBoard = (p: string): boolean => p === '/';
 

@@ -25,13 +25,6 @@ html.cv-on{touch-action:pan-x pan-y}
   .cv :is(input:not([type=checkbox]):not([type=radio]):not([type=range]),textarea,select,[contenteditable=true]){font-size:16px}
 }
 
-/* 5. 768~1023px（iPad 竖屏、小窗口）也有底部标签栏（night.css 的 .cv.m .nb-tabs）：主区让出标签栏的高度，
-   输入框下面不再白留给标签栏的 54px。<768px 的各页已经各自留了底边，这里不动 */
-@media (min-width:768px){
-  .cv.m .main{padding-bottom:calc(58px + env(safe-area-inset-bottom))}
-  .cv.m :is(.composer,.mcomp){margin-bottom:10px}
-}
-
 /* 6. 遮罩渐显（手机上贴底弹层后面那一层，mobile.css）。手机侧栏抽屉已经去掉（T1022：导航只在底部标签栏） */
 @keyframes cv-fade-in{from{opacity:0}to{opacity:1}}
 
@@ -47,7 +40,6 @@ html.cv-on{touch-action:pan-x pan-y}
 /* 手机进了话题页（二级页）不画底部标签栏（用户定的，Shell 给 .cv 加 notabs）：输入框贴底，不再给标签栏留 58px；
    妙搭的“妙搭生成”角标在时（--badge-lift，Shell 量出来的），输入框抬到它上面，不让它压住发送键 */
 .cv.m.notabs .mcomp{margin-bottom:calc(8px + env(safe-area-inset-bottom) + var(--badge-lift, 0px))}
-@media (min-width:768px){.cv.m.notabs .main{padding-bottom:0}}
 
 /* 9. 手机弹出软键盘：工作台固定贴合可视区（pageMotion.ts 的 useKeyboardFit 写 --app-h、--app-top 并挂 kb-open；键盘收起就去掉），
    留出顶部安全区防状态栏/灵动岛裁切页头与「回到最新」，软键盘弹起时临时收起底部导航栏与次级导航条，保住对话阅读区 */

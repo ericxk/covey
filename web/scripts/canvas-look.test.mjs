@@ -53,8 +53,8 @@ test('浅色不用 antialiased：Mac 上它削细浅底深字的常规体；深�
   assert.equal(white.decls['-webkit-font-smoothing'], 'antialiased');
 });
 
-test('浅色界面正文灰（--t2）加深到 #353a46', () => {
-  assert.equal(at(rules('covey.css'), '.cv.light')['--t2'], '#353a46');
+test('浅色界面正文灰（--t2）是方案 1 的 #3f4552：颜色令牌只在 tokens.css 定义', () => {
+  assert.equal(at(rules('tokens.css'), '.cv.light')['--t2'], '#3f4552');
 });
 
 test('句子和标题里的数字用比例数字，表格和代码里的仍等宽；根上默认还是等宽', () => {
@@ -74,8 +74,9 @@ test('电脑上主区是一块圆角画布：四周留 8px、圆角 12px、--bg 
   assert.equal(main.overflow, 'clip', '画布里铺满的东西（页头的渐变）不越过圆角');
   assert.equal(main.background, 'var(--bg)');
   assert.equal(main['--bg'], 'var(--s1)', '画布是面板色，画布里拿 --bg 当遮罩的跟着换');
-  assert.equal(at(rules('covey.css'), '.cv.light')['--s1'], '#ffffff', '浅色是白画布');
-  assert.equal(at(css, '.cv:not(.m):not(.light)')['--side'], '#060709', '深色电脑上外槽压暗，比画布暗一截');
+  const tokens = rules('tokens.css');
+  assert.equal(at(tokens, '.cv.light')['--s1'], '#ffffff', '浅色是白画布');
+  assert.deepEqual([at(tokens, '.cv')['--side'], at(tokens, '.cv')['--s1']], ['#0e1013', '#14161a'], '深色的外槽（侧栏色）比画布暗一截');
   assert.equal(at(css, '.cv:not(.m) .app').background, 'var(--side)', '外槽就是侧栏的底色，侧栏状态点的遮罩（--side）对得上');
   const side = at(css, '.cv:not(.m) .side');
   assert.equal(side.background, 'transparent');

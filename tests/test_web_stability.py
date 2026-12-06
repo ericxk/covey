@@ -240,7 +240,10 @@ class RouteSpy:
         self.done = ("server",)
 
     def fulfill(self, **how):
-        self.done = ("file", Path(how["path"]).name) if "path" in how else ("status", how["status"])
+        if "path" in how:
+            self.done = ("file", Path(how["path"]).name)
+        else:
+            self.done = ("status", how["status"]) if "status" in how else ("html", how["body"])
 
 
 class CompareTest(unittest.TestCase):
@@ -251,19 +254,27 @@ class CompareTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as older:
             older = Path(older).resolve()
             (older / "assets").mkdir()
-            (older / "index.html").write_text("<!doctype html>")
+            (older / "index.html").write_text('<!doctype html><meta name="covey-web-build" content="100">')
             (older / "assets" / "index-old.css").write_text("")
             (older / "manifest.webmanifest").write_text("{}")
-            serve = web_shots.static_router(older)
+            # index.html says it was built when the server's build was: the older page shows no 网页有新版本
+            page = ("html", '<!doctype html><meta name="covey-web-build" content="200">')
+            serve = web_shots.static_router(older, "200")
             for url, done in (("http://127.0.0.1:1/api/snapshot", ("server",)), ("http://127.0.0.1:1/openapi/sync/upsert", ("server",)),
                               ("http://127.0.0.1:1/healthz", ("server",)), ("http://127.0.0.1:1/assets/index-old.css", ("file", "index-old.css")),
                               ("http://127.0.0.1:1/manifest.webmanifest", ("file", "manifest.webmanifest")),
-                              ("http://127.0.0.1:1/topics/abc?x=1", ("file", "index.html")), ("http://127.0.0.1:1/", ("file", "index.html")),
+                              ("http://127.0.0.1:1/topics/abc?x=1", page), ("http://127.0.0.1:1/", page),
+                              ("http://127.0.0.1:1/index.html", page),
                               ("http://127.0.0.1:1/assets/index-new.js", ("status", 404)),
-                              ("http://127.0.0.1:1/../../etc/passwd", ("file", "index.html"))):
+                              ("http://127.0.0.1:1/../../etc/passwd", page)):
                 route = RouteSpy(url)
                 serve(route)
                 self.assertEqual(route.done, done, url)
+
+    def test_four_widths_two_computers_and_two_phones(self):
+        widths = {name: options["viewport"]["width"] for name, options in web_shots.AGAINST_SIZES.items()}
+        self.assertEqual(widths, {"desktop": 1440, "narrow": 1024, "phone": 390, "402x874": 402})
+        self.assertTrue(web_shots.AGAINST_SIZES["402x874"]["has_touch"])
 
     def test_the_same_styles_are_no_change_and_a_different_one_says_which_property(self):
         prints = [["div.cv", "a1"], ["i.dot", "b2"]]

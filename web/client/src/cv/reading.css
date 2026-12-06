@@ -45,8 +45,7 @@
 @media (max-width:767px){.cv .to-latest{height:40px;padding:0 16px;border-radius:20px;font-size:13px}}
 
 /* ---------- 你说的话（T621）：靠右、品牌色底，和 Covey 的回答一眼分开 ---------- */
-/* 大厅的气泡和话题页展开一轮里的“你说”用同一种底色、边线和字号（T623） */
-.cv{--said-bg:color-mix(in srgb,var(--a1) 10%,var(--s1));--said-line:color-mix(in srgb,var(--a1) 30%,transparent)}
+/* 大厅的气泡和话题页展开一轮里的“你说”用同一种底色、边线和字号（T623）：--said-bg、--said-line 在 tokens.css */
 .cv .feed .um{width:fit-content;max-width:min(86%,640px);min-width:min(200px,86%);margin:40px 0 12px auto;padding:8px 12px;
   background:var(--said-bg);border:1px solid var(--said-line);
   border-radius:12px 12px 4px 12px;box-shadow:none;color:var(--t1);font-size:14px}

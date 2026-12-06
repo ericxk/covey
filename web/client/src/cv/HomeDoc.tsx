@@ -18,6 +18,7 @@ import * as H from './homeDoc';
 import * as W from './workspace';
 import { homeOp, failWords } from './homeOps';
 import { SideBySide, HistoryPanel } from './HomeHistory';
+import './editor-base.css';
 import { EnvCard } from './EnvCard';
 
 /* 工作空间里「主目录的 AGENTS.md」一块（B2，DESIGN 3.3）：顶上是 AGENTS.md 建议（待审核 type env），下面是整份文件的文档块编辑器。
@@ -95,6 +96,7 @@ const DocEditor = forwardRef<DocHandle, { placeholder: string; editable: boolean
       editable,
       immediatelyRender: true,
       shouldRerenderOnTransaction: false,
+      injectCSS: false, // 基础样式在 editor-base.css（base 层）：tiptap 自己插的那段没进层，会压过 .cv .ws-pm 的折行
       editorProps: {
         attributes: { class: 'ws-pm', 'aria-label': 'AGENTS.md', role: 'textbox', 'aria-multiline': 'true', spellcheck: 'false', 'data-testid': 'home-doc-editor' },
         handleKeyDown: (_v, e: KeyboardEvent): boolean => {
