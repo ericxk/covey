@@ -6,6 +6,47 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Cha
 ## [Unreleased]
 
 
+
+## [0.3.1] - 2026-12-06
+
+### Added 新增
+
+- 本机长命令托管与回调唤醒（`covey bg`，数据约定 v77）：新增 `core/bg.py`、`core/bg_cli.py`、`bin/covey_bg.py` 与 `app/panels/bg_commands.py`，支持脱离当前会话启动耗时长的本机命令、基于文件状态的日志活跃度监测、四项身份核验停进程与合并回调唤醒；轮尾检查与 7 天运行目录清理自动跳过仍在运行的长命令，飞书看板与网页工作台「在等什么」同步展示并支持一键停止。
+- 网页工作台对话排队、分享与会话构成（数据约定 v72–v75）：支持 `Cmd + 回车` 排队发送、对话区待执行气泡原地与放大编辑以及单条撤回；新增发送前图片标注、复用已同步图片与对话一键导出飞书云文档；普通话题与专项负责人均接入分层会话状态浮层与上下文构成展示。
+- 专项负责人支持在用户亲自发消息的那一轮转交管家；前端新增离线单测与跨视图状态一致性静态检查，并接入 `scripts/land.py` 批量合入检查。
+
+### Changed 变更
+
+- 网页同步引擎升级（数据约定 v76）：Bridge 推送与删除携带单调递增版本号 `ver` 防止旧批次覆盖新状态，删除话题在单条 CTE 内一并删除轮次与问题并写入 `sync_tombstones` 删除记录表经增量接口下发；新增 `idx_turns_ended_at` 索引；首屏改用轻量快照配合 IndexedDB v3 增量冷启动，不再因缓存预算裁掉老话题。
+- 网页工作台状态显示与交互整理：统一侧栏、看板、顶部标签与搜索的「等你 / 在做 / 可能卡住」显示规则（负责人等你同步计入在做）；把设置页改成单层分组左栏，优化侧栏分组折叠与快切检索；统一前端发送与 `op_id` 对账并持久化未确认发件。
+- 网页自动发版、迁移与诊断改进：飞书全栈应用部署脚本自动复用已有密钥、增量合并配置、按顺序执行幂等迁移并在发布到线上库后再写入 `migrations_applied`，服务端补齐缺列（`42703`）与缺表（`42P01`）平滑降级；网页同步持续失联时诊断命令和诊断卡明确告警；升级包装脚本与失败分支同步写回最终状态，自托管构建改为在暂存目录编过再原子替换。
+- 默认模型治理与负责人会话策略：停用旧 `model-settings` 磁盘文件覆盖，省略模型开 Claude 时直接下发配置主模型与思考档位；专项负责人取消固定 token 硬重建，与普通话题一致由各 CLI 按真实窗口原生管理压缩；飞书写卡统一出口，在任务记录内嵌结构化交接信息。
+
+### Fixed 修复
+
+- 手机网页 5 处修复：修复专项简报时间轴与长链接撑宽整页导致可左右横拖、飞书深链打开话题后返回键来回打转、结论带恢复按钮被裁切、回答底部操作按钮触控高度被裁成 20px，以及专项一览检查表计数多出 `$` 符号的问题。
+- 飞书卡片与转交链路修复：顶层回复正文已直接发在聊天区时，紧随其后的顶层问题卡不再重复贴整段正文；取消纯合并转发的 18 秒选人卡并补齐无引用消息的防劫持时间窗；修复专项子话题转交路由冲突、原话截断校验失败、重复改交漏网，以及经问题卡或直接打字回复后误判转交失败与等待确认卡死的问题。
+- 媒体附件、同步与后台稳定性修复：补齐入站媒体防重复下载、内容指纹去重、出站图片上传缓存、跨跳附件去重、设备暂存防重复上传与顶层发图防重复；修复沙箱软链绕过锁产生孤儿内存看门狗、入站三态认领与出队锁竞态、网页连发清空与排队消息乱序、窄桌面问题卡选项折行、看板右栏周用完长文本溢出及模型设置页展示名等问题。
+
+### Added (English)
+
+- Managed local background commands with Bridge callback wakeup (`covey bg`, data contract v77): detached launcher, `stat`-based log activity tracking, verified process-group stop, batched wakeups, cleanup/leftover guards, and board/Web Workbench status & stop controls.
+- Web Workbench queued send (`Cmd+Enter`), inline/expanded queued-message editing, pre-send image annotation, synced-image reuse, one-click Feishu Doc conversation sharing, and layered session/context breakdown for both regular topics and project leads (data contract v72–v75).
+- Project leads can hand off to the butler during direct owner turns; added offline Web test suites and cross-view selector guards to batch landing.
+
+### Changed (English)
+
+- Monotonic-version Web sync and deletion tombstones (data contract v76): `ver` write guards prevent stale batches from overwriting newer state, topic deletions cascade with `sync_tombstones` incremental propagation, added `idx_turns_ended_at`, and switched cold start to compact snapshots with IndexedDB v3 incremental catch-up.
+- Unified cross-view status semantics (including counting waiting leads as active), reorganized Web Settings into a single-level grouped sidebar, refined sidebar grouping and quick-switch scoping, and unified optimistic send reconciliation via `op_id`.
+- Hardened automated web deployment and schema migrations (automatic idempotent migration execution recorded only after online publish, graceful `42703`/`42P01` fallback, doctor sync-outage alerts, terminal upgrade state persistence, and atomic self-hosted staging builds).
+- Retired legacy `model-settings` disk overrides so omitted Claude models explicitly receive configured defaults, aligned project-lead session compaction with native CLI context windows, and unified Feishu card writing with structured turn handoff metadata.
+
+### Fixed (English)
+
+- Five mobile Web fixes: prevented project-brief horizontal overflow, fixed deep-link back navigation loops, prevented recovery buttons from clipping, restored 44px touch height for reply footer actions, and removed a stray `$` in checklist counts.
+- Eliminated duplicate reply-body rendering on top-level question cards, removed the 18s picker card for plain forwarded messages, and fixed sub-topic handoff routing, verbatim quote checks, direct-reply continuation tracking, and waiting-state deadlocks.
+- Hardened inbound/outbound media deduplication, upload caching, and device attachment staging; fixed symlink-bypassed orphan memory watchdogs, inbound claim races, queued message ordering/draft loss, narrow-desktop option wrapping, and board overflow glitches.
+
 ## [0.3.0] - 2026-12-05
 
 ### Added 新增
