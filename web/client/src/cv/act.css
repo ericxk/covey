@@ -121,6 +121,10 @@
     color: var(--st-stopped);
   }
 
+  .cv .act-st.is-run {
+    color: var(--st-running);
+  }
+
   .cv .act-wait {
     color: var(--st-waiting);
     font-size: var(--fs-note);

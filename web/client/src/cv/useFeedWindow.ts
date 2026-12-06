@@ -187,22 +187,27 @@ export function useFeedWindow({ topicKey, desktop, groups, hall, anchor, roomTur
   const wantSeq: number | null = wantTarget?.seq ?? null;
   const wantTopicKey: string | null = wantTarget?.topicKey ?? null;
   const wantRawRoomSeq: boolean = !!wantTarget?.raw;
+  const seqId: string = wantSeq !== null ? `${location.key}:${wantTopicKey ?? ''}:${wantSeq}:${jumpNow ? jump?.id : ''}` : '';
+  const fetchTopicKey: string = wantTopicKey ?? topicKey;
+  const resolved = wantSeq !== null && wantRawRoomSeq ? resolveRoomSeqTarget(roomTurns, fetchTopicKey, wantSeq) : null;
+  const targetSeq: number | null = wantSeq !== null ? (resolved ? resolved.displaySeq : wantSeq) : null;
+  const [doneSeqId, setDoneSeqId] = useState<string>('');
+  const pendingTarget: HlTarget | null = wantSeq !== null && !hold && loaded && targetSeq !== null && doneSeqId !== seqId
+    ? { seq: targetSeq, topicKey: wantTopicKey ?? undefined }
+    : null;
   const doneFor = useRef<string>('');
   const roomFetchedFor = useRef<string>('');
   const hlTimer = useRef<number | null>(null);
   useEffect(() => () => {
     if (hlTimer.current !== null) window.clearTimeout(hlTimer.current);
   }, []);
-  useEffect(() => {
-    // 第 0 帧只画问题卡（hold）时对话还没画：先不定位，也不记成定位过；hold 在依赖里，放开那一下再来（T1120 F1）
+  useLayoutEffect(() => {
+    // 第 0 帧只画问题卡（hold）时对话还没画：先不定位，也不记成定位过；hold 在依赖里，放开那一下再来
     if (wantSeq === null || hold || !loaded) return;
-    const id = `${location.key}:${wantTopicKey ?? ''}:${wantSeq}:${jumpNow ? jump?.id : ''}`;
+    const id: string = seqId;
     if (doneFor.current === id) return;
-    const fetchTopicKey: string = wantTopicKey ?? topicKey;
-    const resolved = wantRawRoomSeq ? resolveRoomSeqTarget(roomTurns, fetchTopicKey, wantSeq) : null;
-    const targetSeq: number | null = resolved ? resolved.displaySeq : wantSeq;
     const el: Element | null = targetSeq !== null ? findSeqElement(box.current, targetSeq, wantTopicKey) : null;
-    // 不在画出来的那一段（末屏窗口化）：在更早的组里就把窗口放到它；还没取到就往前取到它（K2/K3），取到了再来
+    // 不在画出来的那一段（末屏窗口化）：在更早的组里就把窗口放到它；还没取到就往前取到它，取到了再来
     const matchTurn = (t: TurnView): boolean => t.seq === targetSeq && (!wantTopicKey || t.topic_key === wantTopicKey);
     const gi: number = el || targetSeq === null ? -1 : groups.findIndex((g: Group) => g.owner.some(matchTurn) || (!!g.agent && matchTurn(g.agent)));
     const canFetchRoom: boolean = !!room && wantRawRoomSeq && older && !!roomTurns.length && roomFetchedFor.current !== id
@@ -221,6 +226,7 @@ export function useFeedWindow({ topicKey, desktop, groups, hall, anchor, roomTur
     }
     if (act !== 'scroll' || !el || targetSeq === null) return;
     doneFor.current = id;
+    setDoneSeqId(id);
     // 长的一轮居中会把开头滚出去（看着像被上面的概览卡盖住）：比半屏高就从开头露出来
     const feed: Element | null | undefined = box.current;
     const tall: boolean = !!feed && el.getBoundingClientRect().height > feed.clientHeight / 2;
@@ -234,13 +240,13 @@ export function useFeedWindow({ topicKey, desktop, groups, hall, anchor, roomTur
       setHl(null);
     }, 3000);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [wantSeq, loaded, turns, roomTurns, location.key, jump, start, hold]);
+  }, [wantSeq, targetSeq, loaded, turns, roomTurns, location.key, jump, start, hold, seqId]);
 
-  // 链接里的 ?collab=：滚到那次协作的往返（或回执），展开、闪一下
+  // 链接里的 ?collab=：滚到那次协作的往返（或回执），先展开所在动态组与协作块，再在同一提交后滚过去
   const focusCollab: string | null = new URLSearchParams(location.search).get('collab');
   const collabFor = useRef<string>('');
-  useEffect(() => {
-    // 同 ?seq=：hold 那一帧不定位、不记成定位过，hold 在依赖里（T1120 F1）
+  useLayoutEffect(() => {
+    // 同 ?seq=：hold 那一帧不定位、不记成定位过，hold 在依赖里
     if (!focusCollab || hold || !loaded) return;
     const id = `${location.key}:${focusCollab}`;
     if (collabFor.current === id) return;
@@ -255,5 +261,5 @@ export function useFeedWindow({ topicKey, desktop, groups, hall, anchor, roomTur
     syncLatest();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [focusCollab, loaded, groups, location.key, start, hold]);
-  return { start, shown, canEarlier, earlier, fetchingOlder, olderRef, setJump, focusCollab };
+  return { start, shown, canEarlier, earlier, fetchingOlder, olderRef, setJump, focusCollab, pendingTarget };
 }

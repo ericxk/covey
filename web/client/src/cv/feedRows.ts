@@ -1,7 +1,7 @@
 /**
  * 对话流三层分层与并组（docs/ui.md 5.5 节）：纯函数，把分组后的轮次（Group[]）收束为三种行：
  *   1. dialog（对话块）：用户本人说的话、回你的话、本房间主角自己醒来的汇报；
- *   2. act（动作行）：单条二级/三级动态，或不可并组的“等你 / 出错 / 卡住 / 进行中协作”；
+ *   2. act（动作行）：单条二级/三级动态，或不可并组的“等你 / 出错 / 卡住 / 在做协作”；
  *   3. cluster（动态组）：相邻两条及以上可并组的非对话条目自动合并成一行，点开原地展开。
  *
  * 判断“回你的”还是“自己醒来”优先读结构化字段（source、auto、event），老数据保留前缀兜底。
@@ -11,9 +11,9 @@ import { ASK_LIVE } from '@shared/collab';
 import type { Group } from './collab';
 import { dayKey, shortWhen } from './format';
 import type { ReplyRef } from './replyRef';
-import { isHandoverReceipt, parseHandoverLine, type RoomTurn } from './room';
+import { handoverGoes, isHandoverReceipt, parseHandoverLine, type RoomTurn } from './room';
 import { asSystemEvent, isSystemOwner } from './systemTurn';
-import { isFailedTurn, isRunningTurn } from './topicSelectors';
+import { isFailedTurn, isRunningTurn, isStuckTurn } from './topicSelectors';
 
 /** 动作行的细分种类，决定图标、文案与展开后的呈现 */
 export type ActKind =
@@ -53,12 +53,12 @@ export interface ActRowItem {
   key: string;
   actKind: ActKind;
   tier: 2 | 3;
-  /** 等你、出错/卡住、进行中协作绝不并组 */
+  /** 等你、出错/卡住、在做协作绝不并组 */
   pinned: boolean;
   bucket: ActBucket;
   turn: RoomTurn;
   group: Group;
-  /** 涉及的话题短标（如 T1486），用于动态组摘要 */
+  /** 涉及的话题短标（如 T12），用于动态组摘要 */
   topicTag?: string;
   at: number | null;
 }
@@ -114,7 +114,7 @@ function isSystemEvent(t: Pick<TurnView, 'source' | 'body'>): boolean {
 function isLiveReceipt(rt: RoomTurn, c: CollabView | undefined, here: string): boolean {
   const rows: TurnView[] = rt.rows ?? [];
   const lastAgent: TurnView | undefined = [...rows].reverse().find((x: TurnView) => x.role !== 'owner' && x.role !== 'event');
-  if (lastAgent && (isRunningTurn(lastAgent) || isFailedTurn(lastAgent.status))) return true;
+  if (lastAgent && (isRunningTurn(lastAgent) || isFailedTurn(lastAgent.status) || isStuckTurn(lastAgent.status))) return true;
   const mine = (c?.asks ?? []).filter((a) => a.to === here);
   const lastAsk = mine[mine.length - 1];
   return Boolean(lastAsk && (ASK_LIVE.has(lastAsk.state) || lastAsk.state === 'failed' || lastAsk.state === 'not_taken'));
@@ -133,6 +133,21 @@ function topicTagOf(topicKey: string, topics: ReadonlyMap<string, SnapshotTopic>
   return t.number ? `T${t.number}` : (t.title ? t.title.slice(0, 12) : undefined);
 }
 
+function systemOwnerRow(o: TurnView, fallbackTopicKey: string): ActRowItem {
+  const ev: RoomTurn = toRoomTurn(asSystemEvent(o), fallbackTopicKey);
+  return {
+    kind: 'act',
+    key: ev.key,
+    actKind: 'system',
+    tier: 2,
+    pinned: isFailedTurn(ev.status) || isStuckTurn(ev.status) || Boolean(ev.failure),
+    bucket: 'system',
+    turn: ev,
+    group: { owner: [], agent: ev, n: 0 },
+    at: ev.started_at ?? ev.ended_at ?? (ev.room_at || null),
+  };
+}
+
 /** 将单个 Group 归类为对话块（dialog）或动作行（act） */
 export function classifyGroup(
   g: Group,
@@ -144,18 +159,7 @@ export function classifyGroup(
   // 用户本人原话永远是一级对话块、绝不并组；若调用方绕过 groupTurns 直接传入纯系统 owner 组，兜底转系统动作行
   if (g.owner.length > 0) {
     if (!g.agent && g.owner.every((o: TurnView) => isSystemOwner(o))) {
-      const ev: RoomTurn = toRoomTurn(asSystemEvent(g.owner[0]), ctx.topicKey);
-      return {
-        kind: 'act',
-        key: ev.key,
-        actKind: 'system',
-        tier: 2,
-        pinned: false,
-        bucket: 'system',
-        turn: ev,
-        group: { owner: [], agent: ev, n: 0 },
-        at,
-      };
+      return systemOwnerRow(g.owner[0], ctx.topicKey);
     }
     return {
       kind: 'dialog',
@@ -181,7 +185,7 @@ export function classifyGroup(
         .filter((k): k is string => Boolean(k)),
     );
 
-  // 事件行（role === 'event'）全部归入动作行，其中等你、出错/卡住、进行中协作标记 pinned 绝不并组
+  // 事件行（role === 'event'）全部归入动作行，其中等你、出错/卡住、在做协作标记 pinned 绝不并组
   if (rt.role === 'event') {
     if (rt.synth === 'question') {
       return {
@@ -244,7 +248,7 @@ export function classifyGroup(
         key: rt.key,
         actKind: 'wake',
         tier: 3,
-        pinned: false,
+        pinned: isFailedTurn(rt.status) || isStuckTurn(rt.status) || Boolean(rt.failure),
         bucket: 'wake',
         turn: rt,
         group: g,
@@ -253,7 +257,15 @@ export function classifyGroup(
     }
     if (rt.event === 'handover' || isHandoverReceipt(rt)) {
       const parsed = parseHandoverLine(rt);
-      const pinned: boolean = parsed.phase === 'waiting_user' || parsed.phase === 'failed';
+      const hasGoes: boolean = handoverGoes(rt, ctx.snap).length > 0;
+      const pinned: boolean = parsed.phase === 'waiting_user'
+        || parsed.phase === 'failed'
+        || parsed.phase === 'queued'
+        || parsed.phase === 'running'
+        || hasGoes
+        || isFailedTurn(rt.status)
+        || isStuckTurn(rt.status)
+        || Boolean(rt.failure);
       return {
         kind: 'act',
         key: rt.key,
@@ -272,7 +284,7 @@ export function classifyGroup(
         key: rt.key,
         actKind: 'system',
         tier: 2,
-        pinned: isFailedTurn(rt.status),
+        pinned: isFailedTurn(rt.status) || isStuckTurn(rt.status) || Boolean(rt.failure),
         bucket: 'system',
         turn: rt,
         group: g,
@@ -284,7 +296,7 @@ export function classifyGroup(
       key: rt.key,
       actKind: 'event',
       tier: 3,
-      pinned: isFailedTurn(rt.status),
+      pinned: isFailedTurn(rt.status) || isStuckTurn(rt.status) || Boolean(rt.failure),
       bucket: 'other',
       turn: rt,
       group: g,
@@ -295,7 +307,7 @@ export function classifyGroup(
   // 非事件回答行（role === 'agent' / 'assistant'）按房间归属区分主角对话 vs 二级动态
   const ref: ReplyRef | undefined = ctx.replyMap?.get(rt.key);
   const auto: boolean = isAutoAgentTurn(rt, ref);
-  const urgent: boolean = isFailedTurn(rt.status) || isRunningTurn(rt) || Boolean(rt.failure);
+  const urgent: boolean = isFailedTurn(rt.status) || isRunningTurn(rt) || isStuckTurn(rt.status) || Boolean(rt.failure);
 
   // 普通话题页：本话题自己的回答始终是一级对话块
   if (!ctx.room) {
@@ -356,7 +368,7 @@ export function classifyGroup(
   };
 }
 
-/** 动态组一行摘要，如「期间 11 条动态 · T1486、T1481、T1484 等交回 5 次 · 调度 6 次」 */
+/** 动态组一行摘要，如「期间 11 条动态 · T12、T18、T21 等交回 5 次 · 调度 6 次」 */
 export function buildClusterSummary(items: readonly ActRowItem[]): string {
   const counts: Record<ActBucket, number> = {
     relay: 0,
@@ -406,7 +418,7 @@ export function clusterTimeText(fromAt: number | null, toAt: number | null, now?
 
 /**
  * 将对话分组归整为三种行：相邻 >=2 条可并组动作行（同一天内）自动合并为一个可展开动态组；
- * 对话块与 pinned（等你、出错/卡住、进行中协作）自动打断并组，绝不被吞进动态组。
+ * 对话块与 pinned（等你、出错/卡住、在做协作）自动打断并组，绝不被吞进动态组。
  */
 export function buildFeedRows(groups: readonly Group[], ctx: FeedRowContext): FeedRow[] {
   if (!groups.length) return [];
@@ -443,18 +455,22 @@ export function buildFeedRows(groups: readonly Group[], ctx: FeedRowContext): Fe
   };
 
   for (const g of groups) {
-    const row: DialogRow | ActRowItem = classifyGroup(g, ctx, leads, topics);
-    if (row.kind === 'dialog' || row.pinned) {
-      flush();
-      out.push(row);
-      continue;
+    const batch: (DialogRow | ActRowItem)[] = g.owner.length > 1 && !g.agent && g.owner.every((o: TurnView) => isSystemOwner(o))
+      ? g.owner.map((o: TurnView) => systemOwnerRow(o, ctx.topicKey))
+      : [classifyGroup(g, ctx, leads, topics)];
+    for (const row of batch) {
+      if (row.kind === 'dialog' || row.pinned) {
+        flush();
+        out.push(row);
+        continue;
+      }
+      const curDay: string = row.at ? dayKey(row.at) : '';
+      if (buf.length && bufDay && curDay && curDay !== bufDay) {
+        flush();
+      }
+      buf.push(row);
+      if (curDay) bufDay = curDay;
     }
-    const curDay: string = row.at ? dayKey(row.at) : '';
-    if (buf.length && bufDay && curDay && curDay !== bufDay) {
-      flush();
-    }
-    buf.push(row);
-    if (curDay) bufDay = curDay;
   }
   flush();
   return out;

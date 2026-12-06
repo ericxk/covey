@@ -4,23 +4,28 @@
  * 系统自动触发、专项进出、协作往返与回执、其他事件），以及相邻 >=2 条非对话条目自动合并的动态组。
  * 转交回执完整保留原始换行正文与下方可点专项/话题去向小卡。
  */
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { ChevronDown, ChevronRight, CornerUpLeft } from 'lucide-react';
 import type { CollabView, SnapshotProject, SnapshotResponse, SnapshotTopic } from '@shared/api.interface';
 import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
+import { useWebOps } from '@client/src/hooks/use-workbench';
 import { AnswerFoot, TurnAttachments } from './AnswerFoot';
 import { CollabBlock, CollabReceipt } from './CollabBits';
 import { receiptOf, type QuoteRef } from './collab';
 import { clusterTimeText, rowMatchesTarget, type ActRowItem, type ClusterRow } from './feedRows';
-import { shortWhen } from './format';
+import { fmtDur, shortWhen } from './format';
+import { turnStats } from './lib';
 import { Md } from './Md';
 import { RoleAvatar } from './RoomBits';
 import { TopicBadge } from './RoleAvatar';
 import { handoverGoes, parseHandoverLine, speaker, type HandoverGo, type ParsedHandover, type RoomTurn, type Speaker } from './room';
+import { isFailedTurn, isRunningTurn } from './topicSelectors';
 import { firstParagraph } from './topicText';
 import { StartedChips } from './turnBits';
 import type { HlTarget } from './useFeedWindow';
+import { ProcessStream } from './Waterfall';
+import { canDo } from './webOps';
 import './act.css';
 
 function systemTagAndText(t: RoomTurn): { label: string; summary: string; hasMore: boolean } {
@@ -81,11 +86,25 @@ export const ActRow = React.memo(function ActRow({
   inCluster = false,
 }: ActRowProps) {
   const desktop: boolean = useIsDesktop();
+  const ops = useWebOps();
   const t: RoomTurn = item.turn;
   const [open, setOpen] = useState<boolean>(hl);
-  useEffect(() => {
-    if (hl) setOpen(true);
-  }, [hl]);
+  const [autoOpen, setAutoOpen] = useState<boolean>(hl);
+  const [procOpen, setProcOpen] = useState<boolean>(false);
+  const [loadedMeta, setLoadedMeta] = useState<{ totalSteps: number; toolSec: number } | null>(null);
+  if (hl && !autoOpen) {
+    setAutoOpen(true);
+    if (!open) setOpen(true);
+  } else if (!hl && autoOpen) {
+    setAutoOpen(false);
+  }
+  const onStepsLoaded = useCallback((summary: { totalSteps: number; toolSec: number }): void => {
+    setLoadedMeta((prev) => (
+      prev && prev.totalSteps === summary.totalSteps && Math.round(prev.toolSec) === Math.round(summary.toolSec)
+        ? prev
+        : summary
+    ));
+  }, []);
 
   const atText: string = shortWhen(t.room_at || t.started_at || t.ended_at, now);
 
@@ -95,6 +114,7 @@ export const ActRow = React.memo(function ActRow({
         <CollabBlock
           c={collabMap.get(t.ref ?? '')}
           seq={t.seq}
+          topicKey={t.topic_key}
           snap={snap}
           butler={butlerKey}
           focus={focusCollab === t.ref}
@@ -111,6 +131,7 @@ export const ActRow = React.memo(function ActRow({
         <CollabReceipt
           r={receiptOf(t, c, topicKey, snap, butlerKey)}
           rows={t.rows ?? []}
+          topicKey={t.topic_key}
           c={c}
           snap={snap}
           butler={butlerKey}
@@ -226,14 +247,32 @@ export const ActRow = React.memo(function ActRow({
       ? snap?.projects.find((p: SnapshotProject) => p.lead_topic_key === t.topic_key)
       : undefined;
     const title: string = isRelay ? (topic?.title || '话题') : sp.name;
-    const failed: boolean = t.status === 'failed';
+    const running: boolean = isRunningTurn(t);
+    const failed: boolean = isFailedTurn(t.status);
     const stopped: boolean = t.status === 'stopped';
-    const statusWord: string = stopped ? '已停止' : failed ? '停住了' : isRelay ? '交回' : '同步进展';
+    const statusWord: string = running ? '在做' : stopped ? '已停止' : failed ? '停住了' : isRelay ? '交回' : '同步进展';
     const goHref: string = isRelay
       ? `/topics/${encodeURIComponent(t.topic_key)}`
       : proj ? `/projects/${encodeURIComponent(proj.key)}` : '';
     const goLabel: string = isRelay ? '打开话题 ›' : '进专项 ›';
     const quoteTurn = onQuote ? () => onQuote(t) : undefined;
+    const st = turnStats(t);
+    const elapsed: number | null = st?.seconds ?? t.seconds ?? (loadedMeta && loadedMeta.toolSec > 0 ? loadedMeta.toolSec : null);
+    const hasProgressNotes: boolean = Boolean(t.progress_notes && t.progress_notes.length);
+    const hasSteps: boolean = Boolean(t.steps?.length || (t.total_steps ?? 0) > 0);
+    const effectiveTopicKey: string = t.topic_key || topicKey;
+    const canLoadOlderSteps: boolean = !running && !hasSteps && Boolean(effectiveTopicKey && t.job_id) && (ops === undefined || canDo(ops, 'steps_fetch'));
+    const hasProcess: boolean = !running && Boolean(st || hasProgressNotes || canLoadOlderSteps);
+    const processLabel: string = st
+      ? `工具 ${st.tools}${st.thinks ? ` · 思考 ${st.thinks}` : ''}${elapsed ? ` · ${fmtDur(elapsed)}` : ''}`
+      : loadedMeta && loadedMeta.totalSteps > 0
+        ? `工具 ${loadedMeta.totalSteps}${elapsed ? ` · ${fmtDur(elapsed)}` : ''}`
+        : hasProgressNotes
+          ? `进展 ${t.progress_notes!.length}${elapsed ? ` · ${fmtDur(elapsed)}` : ''}`
+          : `查看执行过程${elapsed ? ` · ${fmtDur(elapsed)}` : ''}`;
+    const processEntry = hasProcess
+      ? { label: processLabel, open: procOpen, onToggle: () => setProcOpen((v: boolean) => !v) }
+      : undefined;
     return (
       <div
         className={`act act-turn${open ? ' open' : ''}${hl ? ' hl' : ''}${inCluster ? ' in-cl' : ''}`}
@@ -255,7 +294,7 @@ export const ActRow = React.memo(function ActRow({
               {isRelay ? <TopicBadge number={topic?.number} /> : <RoleAvatar who={{ kind: 'lead', avatar: sp.avatar }} />}
             </span>
             <b className="act-who">{title}</b>
-            <span className={`act-st${failed ? ' is-bad' : ''} short`}>{statusWord}</span>
+            <span className={`act-st${failed ? ' is-bad' : running ? ' is-run' : ''} short`}>{statusWord}</span>
             <span className="act-first">{open ? '' : firstParagraph(t.body, 120)}</span>
             <span className="act-at short">{atText}</span>
           </button>
@@ -284,7 +323,22 @@ export const ActRow = React.memo(function ActRow({
                 {goHref ? <Link className="act-btn short" to={goHref}>{goLabel}</Link> : null}
               </div>
             ) : null}
-            <AnswerFoot turn={t} onQuote={quoteTurn} />
+            <AnswerFoot turn={t} process={processEntry} onQuote={quoteTurn} />
+            {!running && procOpen && hasProcess ? (
+              <ProcessStream
+                topicKey={effectiveTopicKey}
+                jobId={t.job_id}
+                steps={t.steps}
+                totalSteps={t.total_steps}
+                progressNotes={t.progress_notes}
+                live={false}
+                brief
+                startedAt={t.started_at}
+                elapsed={elapsed}
+                collapsible={false}
+                onStepsLoaded={onStepsLoaded}
+              />
+            ) : null}
           </div>
         ) : null}
       </div>
@@ -346,6 +400,7 @@ export interface ActClusterProps {
   cluster: ClusterRow;
   now: number;
   hl: HlTarget | null;
+  pendingTarget?: HlTarget | null;
   focusCollab: string | null;
   snap: SnapshotResponse | undefined;
   topicMap: ReadonlyMap<string, SnapshotTopic>;
@@ -359,11 +414,12 @@ export interface ActClusterProps {
   askingLeadKey?: string | null;
 }
 
-/** 动态组：相邻 >=2 条非对话条目自动合并为一行，点击原地展开 */
+/** 动态组：相邻 >=2 条非对话条目自动合并为一行，点击原地展开；深链定位命中时同步展开以便布局后立即滚至子行 */
 export const ActCluster = React.memo(function ActCluster({
   cluster,
   now,
   hl,
+  pendingTarget = null,
   focusCollab,
   snap,
   topicMap,
@@ -376,16 +432,27 @@ export const ActCluster = React.memo(function ActCluster({
   onAnswerHere,
   askingLeadKey,
 }: ActClusterProps) {
-  const hasTarget: boolean = rowMatchesTarget(cluster, hl, focusCollab);
+  const matchPending: boolean = Boolean(pendingTarget && rowMatchesTarget(cluster, pendingTarget, null));
+  const matchHl: boolean = rowMatchesTarget(cluster, hl, focusCollab);
+  const targetSig: string = matchPending && pendingTarget
+    ? `p:${pendingTarget.topicKey ?? ''}:${pendingTarget.seq}`
+    : hl && rowMatchesTarget(cluster, hl, null)
+      ? `h:${hl.topicKey ?? ''}:${hl.seq}`
+      : focusCollab && rowMatchesTarget(cluster, null, focusCollab)
+        ? `c:${focusCollab}`
+        : '';
+  const hasTarget: boolean = matchPending || matchHl;
   const [open, setOpen] = useState<boolean>(hasTarget);
-  useEffect(() => {
-    if (hasTarget) setOpen(true);
-  }, [hasTarget]);
+  const [openedFor, setOpenedFor] = useState<string>(targetSig);
+  if (targetSig && targetSig !== openedFor) {
+    setOpenedFor(targetSig);
+    if (!open) setOpen(true);
+  }
 
   const timeRange: string = clusterTimeText(cluster.fromAt, cluster.toAt, now);
   return (
     <div
-      className={`act-cl${open ? ' open' : ''}${hasTarget ? ' hl' : ''}`}
+      className={`act-cl${open ? ' open' : ''}${matchHl ? ' hl' : ''}`}
       data-testid="act-cluster"
       data-count={cluster.items.length}
     >

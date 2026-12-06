@@ -84,7 +84,16 @@ export function columnWraps(files) {
   return [...bad];
 }
 
-const sheets = () => fs.readdirSync(CV).filter((f) => f.endsWith('.css')).sort().map((f) => [f, fs.readFileSync(path.join(CV, f), 'utf8')]);
+function walkCss(dir = CV, prefix = '') {
+  const out = [];
+  for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+    const rel = prefix ? `${prefix}/${e.name}` : e.name;
+    if (e.isDirectory()) out.push(...walkCss(path.join(dir, e.name), rel));
+    else if (e.name.endsWith('.css')) out.push(rel);
+  }
+  return out.sort();
+}
+const sheets = () => walkCss().map((f) => [f, fs.readFileSync(path.join(CV, f), 'utf8')]);
 
 test('优先级：类、元素、:is() 取最高、:where() 不算', () => {
   assert.deepEqual(specificity('.cv .a'), [0, 2, 0]);

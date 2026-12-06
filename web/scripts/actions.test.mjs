@@ -146,6 +146,8 @@ test('TabBar.tsx：准确区分对话页与非对话浏览页，角标按 waitin
   assert.equal(tabBarMod.isPhoneChatRoute('/butler'), true);
   assert.equal(tabBarMod.isPhoneChatRoute('/butler', { hasButler: false }), false);
   assert.equal(tabBarMod.isPhoneChatRoute('/topics/abc'), true);
+  assert.equal(tabBarMod.isPhoneChatRoute('/topics/abc', { search: '?fetch=1', hasTopic: () => false }), false);
+  assert.equal(tabBarMod.isPhoneChatRoute('/topics/abc', { search: '?fetch=1', hasTopic: () => true }), true);
   assert.equal(tabBarMod.isPhoneChatRoute('/projects/p1'), true);
   assert.equal(tabBarMod.isPhoneChatRoute('/projects/p1/chat'), true);
   assert.equal(tabBarMod.isPhoneChatRoute('/projects/p1', { hasProjectLead: () => false }), false);
@@ -162,4 +164,56 @@ test('TabBar.tsx：准确区分对话页与非对话浏览页，角标按 waitin
   assert.deepEqual(tabBarMod.computeSwitchBadge(105, 0, 0), { count: 105, dotOnly: false, text: '99+' });
   assert.deepEqual(tabBarMod.computeSwitchBadge(0, 0, 2), { count: 0, dotOnly: true, text: '' });
   assert.deepEqual(tabBarMod.computeSwitchBadge(0, 0, 0), { count: 0, dotOnly: false, text: '' });
+});
+
+test('actions.ts：buildActionHref 始终基于当前页面 origin 与 CLIENT_BASE_PATH，不被 CDN 绝对 BASE_URL 污染', () => {
+  const prevWindow = globalThis.window;
+  const prevBasePath = process.env.CLIENT_BASE_PATH;
+  try {
+    globalThis.window = { location: { origin: 'https://app.miaoda.cn' } };
+    // 托管构建（BASE_URL 指向静态 CDN，CLIENT_BASE_PATH 为挂载子路径）
+    process.env.CLIENT_BASE_PATH = '/app/app_demo';
+    const cdnActions = loadTsModule(path.join(CV, 'actions.ts'), {
+      react: { useSyncExternalStore: () => null },
+      sonner: { toast: { message: () => {}, error: () => {} } },
+      './topicSelectors': { selectProjectStatus: () => ({ canEditMeta: true, canCreateTopic: true }) },
+      '@client/src/hooks/use-workbench': { useSettings: () => ({ data: undefined }) },
+      './groups': { topicAllows: () => true },
+      './PinBits': { useCanPin: () => true },
+      './TitleEdit': {
+        useCanProjectAvatar: () => true,
+        useCanProjectRename: () => true,
+        useCanRename: () => true,
+        useCanTopicMove: () => true,
+      },
+    });
+    assert.equal(cdnActions.buildActionHref('/topics/t1'), 'https://app.miaoda.cn/app/app_demo/topics/t1');
+    assert.equal(cdnActions.buildActionHref('/butler'), 'https://app.miaoda.cn/app/app_demo/butler');
+
+    // 自托管根路径部署
+    process.env.CLIENT_BASE_PATH = '/';
+    assert.equal(cdnActions.buildActionHref('/topics/t1'), 'https://app.miaoda.cn/topics/t1');
+
+    // 即使 CLIENT_BASE_PATH 意外为完整绝对地址（如静态 CDN），也忽略之并直接拼回当前页面 origin 根路径
+    process.env.CLIENT_BASE_PATH = 'https://lf-cdn.miaoda.cn/static/app_demo/';
+    assert.equal(cdnActions.buildActionHref('/projects/p1'), 'https://app.miaoda.cn/projects/p1');
+  } finally {
+    if (prevWindow === undefined) delete globalThis.window;
+    else globalThis.window = prevWindow;
+    if (prevBasePath === undefined) delete process.env.CLIENT_BASE_PATH;
+    else process.env.CLIENT_BASE_PATH = prevBasePath;
+  }
+});
+
+test('workTabs.ts：isWorkPathValid 正确识别已删除的话题与专项，避免冷启恢复落入无效页面', () => {
+  const topics = new Set(['t1']);
+  const projects = new Set(['p1']);
+  assert.equal(workTabs.isWorkPathValid('/', topics, projects, undefined, true), true);
+  assert.equal(workTabs.isWorkPathValid('/butler', topics, projects, undefined, true), true);
+  assert.equal(workTabs.isWorkPathValid('/butler', topics, projects, undefined, false), false);
+  assert.equal(workTabs.isWorkPathValid('/topics/t1', topics, projects, undefined, true), true);
+  assert.equal(workTabs.isWorkPathValid('/topics/gone', topics, projects, undefined, true), false);
+  assert.equal(workTabs.isWorkPathValid('/topics/gone', topics, projects, new Set(['gone']), true), true);
+  assert.equal(workTabs.isWorkPathValid('/projects/p1/brief', topics, projects, undefined, true), true);
+  assert.equal(workTabs.isWorkPathValid('/projects/gone', topics, projects, undefined, true), false);
 });

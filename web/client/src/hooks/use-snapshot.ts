@@ -221,9 +221,10 @@ export const setPollPath = (pathname: string): void => {
 /** 取数一律“上一次还没回来就跳过”，不取消在途的请求（同 cv/sendOp.ts） */
 const no = { cancelRefetch: false } as const;
 
-function watchPage(qc: QueryClient): () => void {
+export function watchPage(qc: QueryClient): () => void {
   watchers += 1;
   if (watchers === 1 && typeof document !== 'undefined') {
+    pageUnloading = false;
     const pull = (): void => {
       void qc.refetchQueries({ queryKey: SNAPSHOT_KEY, type: 'active' }, no);
       void qc.refetchQueries({ queryKey: ['turns'], type: 'active' }, no);
@@ -234,11 +235,13 @@ function watchPage(qc: QueryClient): () => void {
         calib = calibHidden(calib, Date.now());
         return;
       }
+      pageUnloading = false;
       calib = calibVisible(calib, Date.now());
       touchedAt = Date.now();
       pull();
     };
     const onOnline = (): void => {
+      pageUnloading = false;
       calib = calibOnline(calib, Date.now());
       void qc.refetchQueries({ queryKey: SNAPSHOT_KEY, type: 'active' }, no);
     };
@@ -246,6 +249,7 @@ function watchPage(qc: QueryClient): () => void {
       calib = calibOffline(calib, Date.now());
     };
     const onTouch = (): void => {
+      pageUnloading = false;
       touchedAt = Date.now();
       // 放慢以后一碰页面、离上次取到超过 2 秒就马上补取一次（不等那一拍）
       if (touchedAt - lastSnapAt > 2000) void qc.refetchQueries({ queryKey: SNAPSHOT_KEY, type: 'active' }, no);
@@ -263,7 +267,6 @@ function watchPage(qc: QueryClient): () => void {
     window.addEventListener('online', onOnline);
     window.addEventListener('offline', onOffline);
     window.addEventListener('pagehide', onPageHide);
-    window.addEventListener('beforeunload', onPageHide);
     window.addEventListener('pageshow', onPageShow);
     document.addEventListener('pointerdown', onTouch, opts);
     document.addEventListener('keydown', onTouch, opts);
@@ -273,7 +276,6 @@ function watchPage(qc: QueryClient): () => void {
       window.removeEventListener('online', onOnline);
       window.removeEventListener('offline', onOffline);
       window.removeEventListener('pagehide', onPageHide);
-      window.removeEventListener('beforeunload', onPageHide);
       window.removeEventListener('pageshow', onPageShow);
       document.removeEventListener('pointerdown', onTouch, opts);
       document.removeEventListener('keydown', onTouch, opts);
@@ -283,6 +285,7 @@ function watchPage(qc: QueryClient): () => void {
   return (): void => {
     watchers -= 1;
     if (watchers === 0) {
+      pageUnloading = false;
       unwatch?.();
       unwatch = null;
     }

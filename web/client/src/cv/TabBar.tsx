@@ -24,10 +24,26 @@ export interface SwitchBadgeState {
 /** 根据当前手机路由判断页面底部是否存在对话输入框（有则用输入左嵌圆钮，否则显示左下悬浮圆钮） */
 export function isPhoneChatRoute(
   pathname: string,
-  opts?: { hasButler?: boolean; hasLaunch?: boolean; hasProjectLead?: (projectKey: string) => boolean },
+  opts?: {
+    hasButler?: boolean;
+    hasLaunch?: boolean;
+    hasProjectLead?: (projectKey: string) => boolean;
+    search?: string;
+    hasTopic?: (topicKey: string) => boolean;
+  },
 ): boolean {
   if (pathname === '/butler') return opts?.hasButler !== false;
-  if (/^\/topics\/[^/]+$/u.test(pathname)) return true;
+  const tm: RegExpMatchArray | null = /^\/topics\/([^/]+)$/u.exec(pathname);
+  if (tm) {
+    if (opts?.search && new URLSearchParams(opts.search).get('fetch') === '1' && opts.hasTopic) {
+      try {
+        if (!opts.hasTopic(decodeURIComponent(tm[1]))) return false;
+      } catch {
+        return false;
+      }
+    }
+    return true;
+  }
   if (pathname === '/new') return opts?.hasLaunch !== false;
   const pm: RegExpMatchArray | null = /^\/projects\/([^/]+)(\/.*)?$/u.exec(pathname);
   if (pm) {
@@ -165,13 +181,15 @@ export const TabBar: React.FC = () => {
       isPhoneChatRoute(loc.pathname, {
         hasButler: snap ? Boolean(snap.butler_key) : true,
         hasLaunch: true,
+        search: loc.search,
+        hasTopic: (key: string): boolean => (snap ? (snap as SnapshotResponse).topics.some((t) => t.key === key) : true),
         hasProjectLead: (key: string): boolean => {
           if (!snap) return true;
           const p = (snap as SnapshotResponse).projects.find((x) => x.key === key);
           return p ? Boolean(leadOf(snap, p)) : false;
         },
       }),
-    [loc.pathname, snap],
+    [loc.pathname, loc.search, snap],
   );
   if (loc.pathname === '/new') return <NewRouteTabBar />;
   if (inChat) return null;

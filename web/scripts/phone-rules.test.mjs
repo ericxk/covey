@@ -485,6 +485,7 @@ test('actions.ts 双端对等：共用操作清单存在、覆盖话题/专项/�
     'TopicsPage.tsx',
     'TopicPage.tsx',
     'ProjectPage.tsx',
+    'ButlerPage.tsx',
     'm/SwitcherSheet.tsx',
     'm/PhoneActionSheet.tsx',
   ];
@@ -515,4 +516,16 @@ test('网页的样式表和页面代码对得上棘轮基线（tests/golden/phon
   assert.equal(lines.length, 0, `比基线多了，新写法要守规则：\n${lines.join('\n')}`);
   const tighter = fewer.map(({ rule, file, now, base }) => `  ${rule} ${file}：${base} → ${now}`);
   assert.equal(tighter.length, 0, `改好了几处，跑 node web/scripts/phone-rules.test.mjs --write 把基线收紧再提交：\n${tighter.join('\n')}`);
+});
+
+test('托管窄屏运行双按钮、桌面专项页头防挤压与新话题下拉热区回归守卫', () => {
+  const convCss = fs.readFileSync(path.join(CV, 'm', 'conversation.css'), 'utf8');
+  const shellCss = fs.readFileSync(path.join(CV, 'm', 'shell.css'), 'utf8');
+  const composerTsx = fs.readFileSync(path.join(CV, 'Composer.tsx'), 'utf8');
+  assert.match(composerTsx, /className="mcomp-runbar"/u, '托管运行态双按钮需拆入 mcomp-runbar 保住输入胶囊宽');
+  assert.match(convCss, /\.cv\.m\.has-plat-badge \.mdock\.has-runbar \.mcomp \.mcomp-bar\s*\{[^}]*margin-right:\s*0/u, '托管运行态输入胶囊不再缩窄右侧边距');
+  assert.match(convCss, /\.cv\.m\.has-plat-badge \.mdock\s*\{[^}]*var\(--sa-b\) - 28px/u, '高底安全区且带平台浮标时底栏需留出与浮标的垂直间距');
+  assert.match(shellCss, /\.cv\.m \.lx-scope-sel\s*\{[^}]*min-height:\s*var\(--hit\)[^}]*font-size:\s*var\(--fs-input\)/u, '新话题归属下拉须保 44px 热区与 16px 字号');
+  assert.match(shellCss, /\.cv:not\(\.m\) \.hd:has\(\.tabs\) \.goal\s*\{[^}]*flex:\s*1 999 0px/u, '桌面专项页头副文须优先收缩，不压死 h1');
+  assert.match(shellCss, /@container \(max-width:\s*960px\)\s*\{[\s\S]*?\.cv:not\(\.m\) \.hd:has\(\.tabs\) \.goal[\s\S]*?display:\s*none/u, '窄桌面专项页头按容器宽度隐藏次要副文保住标题净宽');
 });

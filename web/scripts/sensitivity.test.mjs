@@ -438,6 +438,7 @@ test('T1120 F1：有开着的题、地址带 ?seq=/?turn=/?collab= 时不进 hol
   assert.equal(locateAction({ hold: false, loaded: false, found: false, groupIndex: -1, start: 0, canFetchOlder: true }), 'wait');
   assert.equal(locateAction({ hold: false, loaded: true, found: true, groupIndex: -1, start: 0, canFetchOlder: false }), 'scroll');
   assert.equal(locateAction({ hold: false, loaded: true, found: false, groupIndex: 2, start: 10, canFetchOlder: false }), 'expand');
+  assert.equal(locateAction({ hold: false, loaded: true, found: false, groupIndex: 12, start: 10, canFetchOlder: false }), 'reveal');
   assert.equal(locateAction({ hold: false, loaded: true, found: false, groupIndex: -1, start: 0, canFetchOlder: true }), 'fetch');
   assert.equal(locateAction({ hold: false, loaded: true, found: false, groupIndex: -1, start: 0, canFetchOlder: false }), 'none');
   // 照 React effect 的规则跑一遍：依赖数组有变化才重跑。hold 帧（对话没画）→ 放开（画出来）
@@ -458,10 +459,10 @@ test('T1120 F1：有开着的题、地址带 ?seq=/?turn=/?collab= 时不进 hol
   };
   assert.equal(run(false), false, '依赖里没有 hold：放开后不再跑，落到页底（就是 F1）');
   assert.equal(run(true), true, '依赖里有 hold：放开那一下再跑，定位到目标');
-  // 两个定位 effect 都在 hold 时返回、依赖里有 hold
+  // 两个定位 effect 都在 hold 时返回、依赖里有 hold（改用 useLayoutEffect 配合折叠动态组同帧展开后直接滚动）
   const conv = convAll();
   assert.match(conv, /if \(wantSeq === null \|\| hold \|\| !loaded\) return;/u);
-  assert.match(conv, /\}, \[wantSeq, loaded, turns, roomTurns, location\.key, jump, start, hold\]\);/u);
+  assert.match(conv, /\}, \[wantSeq, targetSeq, loaded, turns, roomTurns, location\.key, jump, start, hold, seqId\]\);/u);
   assert.match(conv, /if \(!focusCollab \|\| hold \|\| !loaded\) return;/u);
   assert.match(conv, /\}, \[focusCollab, loaded, groups, location\.key, start, hold\]\);/u);
   assert.match(read('cv/TopicPage.tsx'), /const holdNow: boolean = enterHold\(asking, loc\.search\);/u);
@@ -533,8 +534,16 @@ test('T1120 F2/F3：点的就是当前这一页用 replace（不多压历史）�
 
 test('网页工作台体检 A 类（T1253）：链接里的状态、字重、动效、悬停兜底、对比度、断网和冷启动、停止钮', async () => {
   const { readdirSync } = await import('node:fs');
-  const allCss = [...readdirSync(join(SRC, 'cv')).filter((f) => f.endsWith('.css') && f !== 'look.gen.css').map((f) => `cv/${f}`),
-    ...readdirSync(join(SRC, 'selfhost')).filter((f) => f.endsWith('.css')).map((f) => `selfhost/${f}`)];
+  const walkCss = (dir, prefix) => {
+    const out = [];
+    for (const e of readdirSync(dir, { withFileTypes: true })) {
+      const rel = `${prefix}/${e.name}`;
+      if (e.isDirectory()) out.push(...walkCss(join(dir, e.name), rel));
+      else if (e.name.endsWith('.css') && e.name !== 'look.gen.css') out.push(rel);
+    }
+    return out.sort();
+  };
+  const allCss = [...walkCss(join(SRC, 'cv'), 'cv'), ...walkCss(join(SRC, 'selfhost'), 'selfhost')];
   // 筛选和页签写进链接，刷新、分享、卡片直达回到同一处
   assert.match(read('cv/TopicsPage.tsx'), /params\.get\('f'\)/u, '话题列表筛选 ?f=');
   assert.match(read('cv/TopicOverview.tsx'), /params\.get\('rail'\)/u, '话题页右栏 ?rail=');
@@ -600,8 +609,16 @@ test('网页工作台 B1–B3（T1253，用户 12-04 定）：窄电脑外壳、
 
 test('网页工作台 B4（T1253，用户 12-04 定）：字号收到刻度、间距 4 的倍数（2/6/10 是半档，1px 是对齐微调）', async () => {
   const { readdirSync } = await import('node:fs');
-  const files = [...readdirSync(join(SRC, 'cv')).filter((f) => f.endsWith('.css') && f !== 'look.gen.css').map((f) => `cv/${f}`),
-    ...readdirSync(join(SRC, 'selfhost')).filter((f) => f.endsWith('.css')).map((f) => `selfhost/${f}`)];
+  const walkCss = (dir, prefix) => {
+    const out = [];
+    for (const e of readdirSync(dir, { withFileTypes: true })) {
+      const rel = `${prefix}/${e.name}`;
+      if (e.isDirectory()) out.push(...walkCss(join(dir, e.name), rel));
+      else if (e.name.endsWith('.css') && e.name !== 'look.gen.css') out.push(rel);
+    }
+    return out.sort();
+  };
+  const files = [...walkCss(join(SRC, 'cv'), 'cv'), ...walkCss(join(SRC, 'selfhost'), 'selfhost')];
   const sizes = new Set([11, 12, 13, 14, 15, 16, 18, 20, 28, 44, 48, 72]);
   for (const f of files) {
     const css = read(f).replace(/\/\*[\s\S]*?\*\//gu, '');

@@ -62,7 +62,7 @@ import {
 
 export { closeSwitcher, openSwitcher, toggleSwitcher, useSwitcherOpen };
 
-/* ---------- 触屏长按 500ms 呼出共用操作面板（移动 > 10px 自动取消，不干扰滚动） ---------- */
+/* ---------- 触屏长按 500ms 呼出共用操作面板（组件级 useRef 托管定时器，轮询重渲染与卸载不泄漏） ---------- */
 
 interface LongPressHandlers {
   onPointerDown: (e: React.PointerEvent) => void;
@@ -73,49 +73,62 @@ interface LongPressHandlers {
   onContextMenu: (e: React.MouseEvent) => void;
 }
 
-function makeLongPress(target: PhoneActionTarget): LongPressHandlers {
-  let timer = 0;
-  let fired = false;
-  let startX = 0;
-  let startY = 0;
+function useLongPress(target: PhoneActionTarget | undefined): Partial<LongPressHandlers> {
+  const timerRef = useRef<number>(0);
+  const firedRef = useRef<boolean>(false);
+  const startRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
+  const targetRef = useRef<PhoneActionTarget | undefined>(target);
+  targetRef.current = target;
+
+  useEffect(() => () => {
+    if (timerRef.current) {
+      window.clearTimeout(timerRef.current);
+      timerRef.current = 0;
+    }
+  }, []);
+
   const clear = (): void => {
-    if (timer) {
-      window.clearTimeout(timer);
-      timer = 0;
+    if (timerRef.current) {
+      window.clearTimeout(timerRef.current);
+      timerRef.current = 0;
     }
   };
-  return {
-    onPointerDown: (e: React.PointerEvent): void => {
-      if (e.pointerType === 'mouse' && e.button !== 0) return;
-      fired = false;
-      startX = e.clientX;
-      startY = e.clientY;
-      clear();
-      timer = window.setTimeout(() => {
-        timer = 0;
-        fired = true;
-        openPhoneAction(target);
-      }, 500);
-    },
-    onPointerMove: (e: React.PointerEvent): void => {
-      if (!timer) return;
-      if (Math.hypot(e.clientX - startX, e.clientY - startY) > 10) clear();
-    },
-    onPointerUp: (): void => clear(),
-    onPointerCancel: (): void => clear(),
-    onClickCapture: (e: React.MouseEvent): void => {
-      if (fired) {
-        fired = false;
+
+  return useMemo<Partial<LongPressHandlers>>(() => {
+    if (!target) return {};
+    return {
+      onPointerDown: (e: React.PointerEvent): void => {
+        if (e.pointerType === 'mouse' && e.button !== 0) return;
+        firedRef.current = false;
+        startRef.current = { x: e.clientX, y: e.clientY };
+        clear();
+        timerRef.current = window.setTimeout(() => {
+          timerRef.current = 0;
+          firedRef.current = true;
+          if (targetRef.current) openPhoneAction(targetRef.current);
+        }, 500);
+      },
+      onPointerMove: (e: React.PointerEvent): void => {
+        if (!timerRef.current) return;
+        if (Math.hypot(e.clientX - startRef.current.x, e.clientY - startRef.current.y) > 10) clear();
+      },
+      onPointerUp: (): void => clear(),
+      onPointerCancel: (): void => clear(),
+      onClickCapture: (e: React.MouseEvent): void => {
+        if (firedRef.current) {
+          firedRef.current = false;
+          e.preventDefault();
+          e.stopPropagation();
+        }
+      },
+      onContextMenu: (e: React.MouseEvent): void => {
+        if (!targetRef.current) return;
         e.preventDefault();
-        e.stopPropagation();
-      }
-    },
-    onContextMenu: (e: React.MouseEvent): void => {
-      e.preventDefault();
-      clear();
-      openPhoneAction(target);
-    },
-  };
+        clear();
+        openPhoneAction(targetRef.current);
+      },
+    };
+  }, [Boolean(target)]);
 }
 
 const QS_ICONS: Record<QuickItem['kind'], React.ReactNode> = {
@@ -174,12 +187,12 @@ function buildAskRows(
     out.push({
       id: `w:${t.key}`,
       to,
-      title: isButler ? '管家' : proj ? proj.title : (t.title || '等你回答'),
+      title: isButler ? '管家' : proj ? proj.title : (t.title || '等你'),
       number: t.kind === 'topic' ? t.number : undefined,
       avatar: isButler ? 'butler' : proj?.avatar,
       tone: 'waiting',
       word: '等你',
-      target: t.kind === 'topic' ? { kind: 'topic', topic: t } : proj ? { kind: 'project', project: proj } : undefined,
+      target: isButler ? { kind: 'butler' } : t.kind === 'topic' ? { kind: 'topic', topic: t } : proj ? { kind: 'project', project: proj } : undefined,
     });
   }
   for (const prop of found.proposals) {
@@ -239,6 +252,88 @@ function buildAskRows(
   return out;
 }
 
+const SwitcherAskRow: React.FC<{ row: AskRowItem; first: boolean }> = ({ row, first }) => {
+  const lp = useLongPress(row.target);
+  return (
+    <Link
+      to={row.to}
+      className={`sw-row${first && row.tone === 'waiting' ? ' ask-first' : ''}`}
+      data-testid="switcher-ask-row"
+      onClick={closeSwitcher}
+      {...lp}
+    >
+      <span className={`sw-dot ${row.tone}`} aria-hidden="true" />
+      {row.avatar ? <RoleAvatar name={row.avatar} size={18} /> : null}
+      {row.number ? <TopicBadge number={row.number} /> : null}
+      <span className="sw-row-t">{row.title}</span>
+      <span className={`sw-tag ${row.tone}`}>{row.word}</span>
+    </Link>
+  );
+};
+
+const SwitcherProjectRow: React.FC<{
+  g: SwitcherProjectGroup;
+  isCurrentProj: boolean;
+  isOpen: boolean;
+  canNewTopic: boolean;
+  onToggle: () => void;
+  children?: React.ReactNode;
+}> = ({ g, isCurrentProj, isOpen, canNewTopic, onToggle, children }) => {
+  const base = `/projects/${encodeURIComponent(g.p.key)}`;
+  const actCount: number = g.waiting + g.stopped + g.stuck + (isHalted(g.p) ? 1 : 0);
+  const metaText: string = g.waiting > 0
+    ? `${g.waiting} 等你`
+    : actCount > 0
+      ? `${actCount} 待处理`
+      : g.running > 0
+        ? `${g.running} 活跃`
+        : g.topics.length > 0
+          ? `${g.topics.length}`
+          : '';
+  const lp = useLongPress({ kind: 'project', project: g.p });
+  return (
+    <div data-testid="switcher-project-group">
+      <div className="sw-grp-line">
+        <Link
+          to={base}
+          className={`sw-grp-link${isCurrentProj ? ' on' : ''}`}
+          data-testid="switcher-project-link"
+          onClick={closeSwitcher}
+          {...lp}
+        >
+          <RoleAvatar name={g.p.avatar} size={22} />
+          <span className="sw-row-t">{g.p.title}</span>
+          {metaText ? <span className={`sw-grp-meta${actCount > 0 ? ' warn' : ''}`}>{metaText}</span> : null}
+        </Link>
+        {canNewTopic ? (
+          <Link
+            to={`/new?project=${encodeURIComponent(g.p.key)}`}
+            className="sw-grp-btn"
+            aria-label={`在「${g.p.title}」新建话题`}
+            data-testid="switcher-project-new"
+            onClick={closeSwitcher}
+          >
+            <Plus aria-hidden="true" />
+          </Link>
+        ) : null}
+        {g.topics.length > 0 ? (
+          <button
+            type="button"
+            className={`sw-grp-btn${isOpen ? ' open' : ''}`}
+            aria-label={isOpen ? `收起「${g.p.title}」子话题` : `展开「${g.p.title}」子话题`}
+            aria-expanded={isOpen}
+            data-testid="switcher-project-expand"
+            onClick={onToggle}
+          >
+            <ChevronRight className="sw-chev" aria-hidden="true" />
+          </button>
+        ) : null}
+      </div>
+      {children}
+    </div>
+  );
+};
+
 const SwitcherTopicRow: React.FC<{
   t: SnapshotTopic;
   activeKey: string;
@@ -247,7 +342,7 @@ const SwitcherTopicRow: React.FC<{
   snapLive: boolean;
   calm?: boolean;
 }> = ({ t, activeKey, stoppedKeys, qKeys, snapLive, calm = false }) => {
-  const lp = useMemo(() => makeLongPress({ kind: 'topic', topic: t }), [t]);
+  const lp = useLongPress({ kind: 'topic', topic: t });
   const v = selectTopicView(t, { qKeys, live: snapLive });
   const tn: ToneKey = stoppedKeys.has(t.key) ? 'stopped' : v.tone;
   const loud: boolean = tn === 'waiting' || tn === 'stopped' || tn === 'stuck' || tn === 'running' || tn === 'result';
@@ -450,7 +545,7 @@ const SwitcherBody: React.FC = () => {
   }, [snap, stoppedKeys, qKeys, snapLive, now, sideOrder.projects, topicMap]);
 
   const sortCtx = useMemo(() => ({ qKeys, stoppedKeys, now, live: snapLive }), [qKeys, stoppedKeys, now, snapLive]);
-  const butlerLp = useMemo(() => makeLongPress({ kind: 'butler' }), []);
+  const butlerLp = useLongPress({ kind: 'butler' });
 
   const renderOrderedTopics = (
     groupId: string,
@@ -512,65 +607,24 @@ const SwitcherBody: React.FC = () => {
   };
 
   const renderProjectRow = (g: SwitcherProjectGroup): React.ReactNode => {
-    const base = `/projects/${encodeURIComponent(g.p.key)}`;
     const isCurrentProj: boolean = currentTab?.type === 'project' && currentTab.key === g.p.key;
     const isOpen: boolean = Boolean(expandedProj[g.p.key]);
     const pFlags = projectActionFlags(g.p, caps);
-    const actCount: number = g.waiting + g.stopped + g.stuck + (isHalted(g.p) ? 1 : 0);
-    const metaText: string = g.waiting > 0
-      ? `${g.waiting} 等你`
-      : actCount > 0
-        ? `${actCount} 待处理`
-        : g.running > 0
-          ? `${g.running} 活跃`
-          : g.topics.length > 0
-            ? `${g.topics.length}`
-            : '';
-    const lp = makeLongPress({ kind: 'project', project: g.p });
     return (
-      <div key={g.p.key} data-testid="switcher-project-group">
-        <div className="sw-grp-line">
-          <Link
-            to={base}
-            className={`sw-grp-link${isCurrentProj ? ' on' : ''}`}
-            data-testid="switcher-project-link"
-            onClick={closeSwitcher}
-            {...lp}
-          >
-            <RoleAvatar name={g.p.avatar} size={22} />
-            <span className="sw-row-t">{g.p.title}</span>
-            {metaText ? <span className={`sw-grp-meta${actCount > 0 ? ' warn' : ''}`}>{metaText}</span> : null}
-          </Link>
-          {pFlags.newTopic ? (
-            <Link
-              to={`/new?project=${encodeURIComponent(g.p.key)}`}
-              className="sw-grp-btn"
-              aria-label={`在「${g.p.title}」新建话题`}
-              data-testid="switcher-project-new"
-              onClick={closeSwitcher}
-            >
-              <Plus aria-hidden="true" />
-            </Link>
-          ) : null}
-          {g.topics.length > 0 ? (
-            <button
-              type="button"
-              className={`sw-grp-btn${isOpen ? ' open' : ''}`}
-              aria-label={isOpen ? `收起「${g.p.title}」子话题` : `展开「${g.p.title}」子话题`}
-              aria-expanded={isOpen}
-              data-testid="switcher-project-expand"
-              onClick={() => toggleProject(g.p.key)}
-            >
-              <ChevronRight className="sw-chev" aria-hidden="true" />
-            </button>
-          ) : null}
-        </div>
+      <SwitcherProjectRow
+        key={g.p.key}
+        g={g}
+        isCurrentProj={isCurrentProj}
+        isOpen={isOpen}
+        canNewTopic={pFlags.newTopic}
+        onToggle={() => toggleProject(g.p.key)}
+      >
         {isOpen && g.topics.length > 0 ? (
           <div className="sw-sub">
             {renderOrderedTopics(`p:${g.p.key}`, g.topics, sideOrder.topics[g.p.key])}
           </div>
         ) : null}
-      </div>
+      </SwitcherProjectRow>
     );
   };
 
@@ -600,7 +654,7 @@ const SwitcherBody: React.FC = () => {
                   </button>
                 );
               }) : (
-                <span className="sw-sec-cnt">没有匹配的负责人 “@{qs.parsed.prefix}”</span>
+                <span className="sw-empty-hint">没有匹配的负责人 “@{qs.parsed.prefix}”</span>
               )}
             </div>
           </HScroll>
@@ -683,25 +737,9 @@ const SwitcherBody: React.FC = () => {
                     <span>要你处理</span>
                     <span className="sw-sec-cnt warn">{askRows.length}</span>
                   </div>
-                  {askRows.map((row: AskRowItem, idx: number) => {
-                    const lp = row.target ? makeLongPress(row.target) : undefined;
-                    return (
-                      <Link
-                        key={row.id}
-                        to={row.to}
-                        className={`sw-row${idx === 0 && row.tone === 'waiting' ? ' ask-first' : ''}`}
-                        data-testid="switcher-ask-row"
-                        onClick={closeSwitcher}
-                        {...(lp ?? {})}
-                      >
-                        <span className={`sw-dot ${row.tone}`} aria-hidden="true" />
-                        {row.avatar ? <RoleAvatar name={row.avatar} size={18} /> : null}
-                        {row.number ? <TopicBadge number={row.number} /> : null}
-                        <span className="sw-row-t">{row.title}</span>
-                        <span className={`sw-tag ${row.tone}`}>{row.word}</span>
-                      </Link>
-                    );
-                  })}
+                  {askRows.map((row: AskRowItem, idx: number) => (
+                    <SwitcherAskRow key={row.id} row={row} first={idx === 0} />
+                  ))}
                 </section>
               ) : null}
 
@@ -763,7 +801,7 @@ const SwitcherBody: React.FC = () => {
                 <section className="sw-sec" aria-label="群聊与独立话题" data-testid="switcher-chats-loose">
                   <div className="sw-sec-h">
                     <span>群聊与独立话题</span>
-                    <Link to="/topics" className="sw-sec-cnt" onClick={closeSwitcher} style={{ textDecoration: 'none' }}>
+                    <Link to="/topics" className="sw-sec-link" onClick={closeSwitcher}>
                       全部话题 ›
                     </Link>
                   </div>
@@ -811,7 +849,7 @@ const SwitcherBody: React.FC = () => {
       </div>
 
       {/* 区 5：吸底 60px 拇指区固定栏（左 16px 搜索框 + 右「看板」「设置」无框按钮，无 Esc 键帽） */}
-      <div className="sw-foot" data-testid="switcher-foot">
+      <div className={`sw-foot${searching ? ' is-searching' : ''}`} data-testid="switcher-foot">
         <label className="sw-search">
           <Search aria-hidden="true" />
           {qs.activeScopeOpt ? (

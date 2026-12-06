@@ -292,7 +292,8 @@
   .cv.m .tm-rename-box .rn-edit {
     display: flex;
     flex-direction: column;
-    gap: 6px;
+    align-items: stretch;
+    gap: 8px;
     width: 100%;
   }
   .cv.m .tm-rename-box .rn-input {
@@ -357,10 +358,30 @@
   .cv.m .mcomp:focus-within .mcomp-bar {
     border-color: color-mix(in srgb, var(--a1) 55%, var(--line2));
   }
-  /* 平台浮标未关且 Home 条不够高时，在单行内右侧横向让位，零纵向高度损耗 */
+  /* 平台浮标未关且 Home 条不够高时，空闲态在单行内右侧横向让位；带 Home 条（--sa-b >= 32px）时补 6px 底部间距避免发送钮底沿轻压浮标 */
+  .cv.m.has-plat-badge .mdock {
+    padding-bottom: calc(8px + clamp(0px, calc((var(--sa-b) - 28px) * 100), 6px));
+  }
   .cv.m.has-plat-badge .mcomp .mcomp-bar {
     margin-right: clamp(0px, calc((32px - var(--sa-b)) * 100), 104px);
     padding-right: 4px;
+  }
+  /* 托管运行态：停止/排队沉入紧贴底部的紧凑动作行左侧，与右下角浮标错位同行；上方输入胶囊恢复满宽（375/402px 均稳超 200px） */
+  .cv.m.has-plat-badge .mdock.has-runbar {
+    gap: 4px;
+    padding-bottom: calc(4px + clamp(0px, calc((var(--sa-b) - 28px) * 100), 10px));
+  }
+  .cv.m.has-plat-badge .mdock.has-runbar .mcomp .mcomp-bar {
+    margin-right: 0;
+  }
+  .cv.m .mcomp-runbar {
+    display: flex;
+    align-items: center;
+    justify-content: flex-start;
+    gap: var(--hit-gap);
+    padding-right: clamp(0px, calc((32px - var(--sa-b)) * 100), 108px);
+    min-height: var(--hit);
+    box-sizing: border-box;
   }
   .cv.m .mcomp .mcomp-bar .cp-left {
     position: absolute;
@@ -426,13 +447,15 @@
   }
   /* 运行态停止与排队按钮：保持 44px 真实触控高与 ≥44px 宽，内缩为 28px 高轻量胶囊，为左侧输入框留出充裕打字宽 */
   .cv.m .mcomp .mcomp-bar .stopb,
-  .cv.m .mcomp .mcomp-bar .cp-qbtn.m {
+  .cv.m .mcomp .mcomp-bar .cp-qbtn.m,
+  .cv.m .mcomp-runbar .stopb,
+  .cv.m .mcomp-runbar .cp-qbtn.m {
     position: relative;
     isolation: isolate;
     height: var(--hit);
     min-width: var(--hit);
-    padding: 0 5px;
-    gap: 3px;
+    padding: 0 8px;
+    gap: 4px;
     border: 0;
     border-radius: 0;
     background: transparent;
@@ -441,9 +464,18 @@
     font-weight: 500;
     line-height: 1;
     flex: none;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .cv.m .mcomp .mcomp-bar .stopb,
+  .cv.m .mcomp .mcomp-bar .cp-qbtn.m {
+    padding: 0 4px;
   }
   .cv.m .mcomp .mcomp-bar .stopb::before,
-  .cv.m .mcomp .mcomp-bar .cp-qbtn.m::before {
+  .cv.m .mcomp .mcomp-bar .cp-qbtn.m::before,
+  .cv.m .mcomp-runbar .stopb::before,
+  .cv.m .mcomp-runbar .cp-qbtn.m::before {
     content: "";
     position: absolute;
     left: 1px;
@@ -455,21 +487,36 @@
     pointer-events: none;
     z-index: -1;
   }
-  .cv.m .mcomp .mcomp-bar .stopb::before {
+  .cv.m .mcomp .mcomp-bar .stopb::before,
+  .cv.m .mcomp-runbar .stopb::before {
     background: color-mix(in srgb, var(--fail) 10%, transparent);
     box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--fail) 38%, transparent);
   }
-  .cv.m .mcomp .mcomp-bar .cp-qbtn.m::before {
+  .cv.m .mcomp .mcomp-bar .cp-qbtn.m::before,
+  .cv.m .mcomp-runbar .cp-qbtn.m::before {
     background: var(--s3);
     box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--line2) 50%, transparent);
   }
-  .cv.m .mcomp .mcomp-bar .stopb svg {
+  .cv.m .mcomp .mcomp-bar .stopb svg,
+  .cv.m .mcomp-runbar .stopb svg {
     width: 10px;
     height: 10px;
   }
-  .cv.m .mcomp .mcomp-bar .cp-qbtn.m svg {
+  .cv.m .mcomp .mcomp-bar .cp-qbtn.m svg,
+  .cv.m .mcomp-runbar .cp-qbtn.m svg {
     width: 12px;
     height: 12px;
+  }
+  /* 只读话题底栏：手机端左端挂载 44px 切换圆钮，保证只读页同样一键切走 */
+  .cv.m .g-ro {
+    margin: 8px;
+    padding: 8px 12px;
+    gap: 8px;
+  }
+  .cv.m .g-ro-sw {
+    flex: none;
+    display: inline-flex;
+    align-items: center;
   }
   /* 发送钮真实热区 44×44px，内嵌 34×34px 实心视觉圆钮，防热区不足且紧致贴合 44px 胶囊 */
   .cv.m .mcomp .mcomp-bar .send {
@@ -673,7 +720,7 @@
     justify-content: center;
     gap: 4px;
     height: 28px;
-    padding: 0 11px;
+    padding: 0 12px;
     border-radius: var(--r-pill);
     background: color-mix(in srgb, var(--s2) 94%, transparent);
     border: 1px solid color-mix(in srgb, var(--line2) 70%, transparent);
@@ -853,7 +900,7 @@
     align-items: center;
     justify-content: center;
     height: 26px;
-    padding: 0 7px;
+    padding: 0 8px;
     border-radius: 6px;
     border: 1px solid color-mix(in srgb, var(--line) 85%, transparent);
     background: color-mix(in srgb, var(--bg-canvas) 75%, transparent);
@@ -915,7 +962,7 @@
     font-size: 12px;
     font-weight: 500;
     line-height: 1.3;
-    gap: 3px;
+    gap: 4px;
     white-space: normal;
     text-align: left;
   }
@@ -957,7 +1004,7 @@
     column-gap: 8px;
   }
   .cv.m .ps-rail {
-    padding-top: 5px;
+    padding-top: 4px;
   }
   .cv.m .ps-ch-body {
     padding-bottom: 8px;
@@ -998,9 +1045,9 @@
     display: inline-flex;
     align-items: center;
     flex-wrap: wrap;
-    gap: 5px;
+    gap: 4px;
     min-height: 26px;
-    padding: 3px 8px;
+    padding: 4px 8px;
     border-radius: 6px;
     border: 1px solid color-mix(in srgb, var(--line) 85%, transparent);
     background: color-mix(in srgb, var(--s2) 85%, transparent);

@@ -75,6 +75,24 @@
     line-height: 16px;
     color: var(--t3);
   }
+  .cv.m .sw-sec-h:has(.sw-sec-link) {
+    min-height: var(--hit);
+    padding: 0 4px;
+  }
+  .cv.m .sw-sec-link {
+    display: inline-flex;
+    align-items: center;
+    min-height: var(--hit);
+    padding: 0 4px;
+    font-family: var(--font);
+    font-size: var(--fs-note);
+    font-weight: 500;
+    color: var(--t3);
+    text-decoration: none;
+  }
+  .cv.m .sw-sec-link:active {
+    color: var(--accent-t);
+  }
   .cv.m .sw-sec-cnt {
     font-family: var(--mono);
     font-size: 11px;
@@ -174,10 +192,7 @@
     font-weight: 400;
   }
   .cv.m .sw-row.ask-first {
-    background: rgba(251, 191, 36, 0.08);
-  }
-  .cv.m.light .sw-row.ask-first {
-    background: #fffbeb;
+    background: var(--wait-tint);
   }
   .cv.m .sw-dot {
     flex: none;
@@ -438,6 +453,10 @@
     white-space: nowrap;
     text-overflow: ellipsis;
   }
+  .cv.m .sw-empty-hint {
+    font-size: 12px;
+    color: var(--t3);
+  }
   .cv.m .sw-empty {
     padding: 20px 12px;
     margin: 0;
@@ -457,10 +476,19 @@
     border-top: 1px solid var(--line);
     box-sizing: border-box;
   }
-  /* 平台浮标未关且 Home 条不够高时（如 SE2 / Android），右侧横向让出浮标宽，防「看板/设置」被「妙搭生成」压住 */
+  /* 平台浮标未关且 Home 条不够高时（如 SE2 / Android），平时右侧横向让出浮标宽；带 Home 条时补 4px 余量防底沿轻压；
+     进入搜索/选 @负责人 时隐藏右两颗导航并切到底部避让浮标，让 375px 搜索框保持 200px+ 满宽打字区 */
   .cv.m.has-plat-badge .sw-foot {
-    gap: 6px;
+    gap: 8px;
     padding-right: calc(12px + clamp(0px, calc((32px - var(--sa-b)) * 100), 108px));
+    padding-bottom: calc(10px + var(--sa-b) + clamp(0px, calc((var(--sa-b) - 28px) * 100), 4px));
+  }
+  .cv.m .sw-foot.is-searching .sw-nav-btn {
+    display: none;
+  }
+  .cv.m.has-plat-badge .sw-foot.is-searching {
+    padding-right: 12px;
+    padding-bottom: calc(10px + var(--sa-b) + clamp(0px, calc((32px - var(--sa-b)) * 100), 40px));
   }
   .cv.m .sw-search {
     flex: 1 1 auto;
@@ -577,9 +605,6 @@
     width: 7px;
     height: 7px;
     border-radius: var(--r-pill);
-    background: #ea580c;
-  }
-  .cv.m.light .sw-nav-dot {
-    background: #d95f02;
+    background: var(--badge-bg);
   }
 }

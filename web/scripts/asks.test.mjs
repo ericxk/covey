@@ -122,8 +122,17 @@ test('先放着并成不管了：计数只看 Covey 推的看板分组，isStopp
   assert.equal(T.isStopped.length, 2);
   assert.equal(P.asks.length, 3);  // 快照、此刻、整理专项的建议（T978）：没有本机记的轮次
   // 页面代码里不再有只记在本机的“先放着”（useLater、putLater、covey.later 只剩清理旧缓存那一处）
+  const walkTs = (dir = CV, prefix = '') => {
+    const out = [];
+    for (const e of readdirSync(dir, { withFileTypes: true })) {
+      const rel = prefix ? `${prefix}/${e.name}` : e.name;
+      if (e.isDirectory()) out.push(...walkTs(join(dir, e.name), rel));
+      else if (/\.(ts|tsx)$/u.test(e.name)) out.push(rel);
+    }
+    return out.sort();
+  };
   const hits = [];
-  for (const f of readdirSync(CV).filter((n) => /\.(ts|tsx)$/u.test(n))) {
+  for (const f of walkTs()) {
     const src = readFileSync(join(CV, f), 'utf8');
     if (/\b(useLater|putLater)\b|['"]先放着['"]|>先放着</u.test(src)) hits.push(f);
   }

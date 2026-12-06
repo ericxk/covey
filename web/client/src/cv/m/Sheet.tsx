@@ -88,7 +88,7 @@ export const Sheet: React.FC<{
           <div className="m-sheet-bar" {...grip}>
             <button type="button" className="m-sheet-x" onClick={onClose}>取消</button>
             <h2 id={titleId}>{title}</h2>
-            <button type="button" className="m-sheet-done" onClick={done.onClick} disabled={done.disabled}>{done.label ?? '完成'}</button>
+            <button type="button" className="m-sheet-done" onClick={done.onClick} disabled={done.disabled}>{done.label ?? '确定'}</button>
           </div>
         ) : title ? (
           <h2 className="m-sheet-title" id={titleId} {...grip}>{title}</h2>

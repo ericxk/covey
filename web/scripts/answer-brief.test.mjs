@@ -1,7 +1,7 @@
 // 大厅里管家、负责人的长回答先收起一部分（docs/ui.md U30：1200 字以内整段给，更长的留结论和第一节要点）的纯函数。跑：npm run test:brief-answer
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { BRIEF_MIN, aboutChars, answerBrief, blocksOf, routeBreaks } from '../client/src/cv/answerBrief.ts';
+import { AUTO_BRIEF_MIN, BRIEF_MIN, aboutChars, answerBrief, answerBriefAuto, blocksOf, routeBreaks } from '../client/src/cv/answerBrief.ts';
 
 const long = (n) => '依据'.repeat(n);
 
@@ -72,4 +72,36 @@ test('连着的几行去向各占一行（补硬换行），别的单个换行�
   assert.equal(routeBreaks('→ T7 接着做：甲\n→ T9 开工：乙'), '→ T7 接着做：甲  \n→ T9 开工：乙');
   assert.equal(routeBreaks('结论一句\n接着一句'), '结论一句\n接着一句');
   assert.equal(routeBreaks('结论\n\n→ T7 开工：甲'), '结论\n\n→ T7 开工：甲');
+});
+
+test('自醒汇报折叠：280~1200 字与超过 1200 字均走紧凑折叠，不再出现长文反而不收的倒挂', () => {
+  assert.equal(AUTO_BRIEF_MIN, 280);
+  const medium = `**第一段自醒汇报结论，本轮巡检与状态同步已经完成。**\n\n${long(100)}\n\n${long(100)}`;
+  assert.ok(medium.length >= AUTO_BRIEF_MIN && medium.length < BRIEF_MIN);
+  const mb = answerBriefAuto(medium);
+  assert.ok(mb, '400+ 字自醒汇报应能收起');
+  assert.ok(mb.head.startsWith('**第一段自醒汇报结论，本轮巡检与状态同步已经完成。**') && mb.rest > 0);
+
+  const huge = `**超长自醒汇报结论，各子话题已完成全部回归与产物核验。**\n\n${long(350)}\n\n${long(350)}`;
+  assert.ok(huge.length > BRIEF_MIN);
+  const hb = answerBriefAuto(huge);
+  assert.ok(hb, '1400+ 字自醒汇报也应按紧凑阈值收起');
+  assert.equal(hb.head, '**超长自醒汇报结论，各子话题已完成全部回归与产物核验。**');
+});
+
+test('紧排无空行列表与单块多行文本可按条目/换行边界折叠，不再整块折不动', () => {
+  const tightList = [
+    '调度记录：',
+    ...Array.from({ length: 12 }, (_, i) => `- 第 ${i + 1} 项：${long(18)}`),
+  ].join('\n');
+  const b = answerBriefAuto(tightList);
+  assert.ok(b, '紧排无空行长列表应能折叠');
+  assert.ok(b.head.startsWith('调度记录：\n- 第 1 项：'));
+  assert.ok(b.rest > 0 && b.head.length < tightList.length);
+
+  const singleBlock = Array.from({ length: 10 }, (_, i) => `第 ${i + 1} 行进展：${long(20)}。`).join('\n');
+  const sb = answerBriefAuto(singleBlock);
+  assert.ok(sb, '单块多行长文应按行边界折叠');
+  assert.ok(sb.head.startsWith('第 1 行进展：'));
+  assert.ok(sb.rest > 0 && sb.head.length < singleBlock.length);
 });

@@ -1178,7 +1178,7 @@ class PhoneNavTest(unittest.TestCase):
         self.assertIn("@container (max-width:519px){\n  .cv .st-gr.cfg{grid-template-columns:minmax(0,1fr)}", self.read("settings.css"))
 
     def test_the_composer_is_one_dock(self):
-        self.assertIn('<div className="mdock">', self.read("Composer.tsx"))
+        self.assertIn("className={`mdock${splitRunBar ? ' has-runbar' : ''}`}", self.read("Composer.tsx"))
         self.assertIn(".cv.m .mdock {", (self.WEB_CV / "m" / "conversation.css").read_text(encoding="utf-8"))
         self.assertIn(".cv.m .sw-btn.inline {", (self.WEB_CV / "m" / "shell.css").read_text(encoding="utf-8"))
 
@@ -1256,16 +1256,17 @@ class HallBriefTest(unittest.TestCase):
         self.assertIn("const isOpener = (block: string): boolean => /[：:]\\s*$/.test(block.trim());", brief)
         self.assertIn("const isRoute = (block: string): boolean => block.split('\\n').every((line: string) => /^\\s*(→|->)\\s*\\S/.test(line));", brief)
         turn = (self.WEB_CV / "chatTurn.tsx").read_text(encoding="utf-8")
-        self.assertIn("const folded = useMemo(() => (brief ? answerBrief(turn.body) : null), [brief, turn.body]);", turn)
-        self.assertIn("展开剩余全文 · 约 {aboutChars(folded.rest)} 字", turn)
+        self.assertIn("if (!brief) return null;", turn)
+        self.assertIn("autoReport ? (answerBriefAuto(turn.body) ?? answerBrief(turn.body)) : answerBrief(turn.body)", turn)
+        self.assertIn("展开剩余全文 · 约 {aboutChars(activeFold.rest)} 字", turn)
         self.assertIn('data-testid="reply-ref"', turn)
 
     def test_only_the_room_folds(self):
         room = (self.WEB_CV / "Conversation.tsx").read_text(encoding="utf-8")
         self.assertEqual(room.count("                          brief\n"), 1)  # The room's AgentTurn alone.
         self.assertIn("replyRefs(", room)
-        self.assertIn("<AgentTurn turn={agent} hl={hl === agent.seq} who={who} avatar={avatar} fail={fail} hideBody={hideBody} topicKey={topicKey} liveTopic={liveTopic} replyRef={replyRef} />",
-                      (self.WEB_CV / "chatTurn.tsx").read_text(encoding="utf-8"))  # A topic's page (ChatRound) does not.
+        self.assertIn("<AgentTurn turn={agent} hl={hl === agent.seq} who={who} avatar={avatar} fail={fail} hideBody={hideBody} topicKey={topicKey} liveTopic={liveTopic} replyRef={replyRef} autoReport={autoReport} />",
+                      (self.WEB_CV / "chatTurn.tsx").read_text(encoding="utf-8"))  # A topic's page (ChatRound) never passes brief.
 
 class RoleRulesPageTest(unittest.TestCase):
     """U31: the roles' rules live on 设置's 工作空间 page as the owner's chosen sample C has it (2026-12-01): a line at its head,
@@ -1503,7 +1504,7 @@ class WebColourRulesTest(unittest.TestCase):
     def test_web_css_avoids_red_text_on_solid_red_and_red_page_headers(self):
         offending = []
         red_headers = []
-        for css_path in sorted(self.WEB_CV.glob("*.css")):
+        for css_path in sorted(self.WEB_CV.rglob("*.css")):
             raw = re.sub(r"/\*.*?\*/", "", css_path.read_text(encoding="utf-8"), flags=re.S)
             for match in re.finditer(r"([^{}@;]+)\{([^{}]*)\}", raw):
                 selector = " ".join(match.group(1).split())
@@ -1520,9 +1521,9 @@ class WebColourRulesTest(unittest.TestCase):
                 solid_red_bg = any(self.RED_TOKEN.search(v) and not self.SOFT_TINT.search(v) for v in bg_vals)
                 red_fg = any(self.RED_TOKEN.search(v) for v in color_vals)
                 if solid_red_bg and red_fg:
-                    offending.append(f"{css_path.name}: {selector}")
+                    offending.append(f"{css_path.relative_to(self.WEB_CV)}: {selector}")
                 if self.HEADER_SEL.search(selector) and any(self.RED_TOKEN.search(v) for v in bg_vals):
-                    red_headers.append(f"{css_path.name}: {selector}")
+                    red_headers.append(f"{css_path.relative_to(self.WEB_CV)}: {selector}")
         self.assertEqual(offending, [], f"红底配红字规则: {offending}")
         self.assertEqual(red_headers, [], f"红色页头规则: {red_headers}")
 
@@ -1596,7 +1597,11 @@ class FeedTiersTest(unittest.TestCase):
         self.assertIn("if (row.kind === 'dialog' || row.pinned)", feed)
         self.assertIn("if (rt.synth === 'question')", feed)
         self.assertIn("pinned: true,", feed)
-        self.assertIn("parsed.phase === 'waiting_user' || parsed.phase === 'failed'", feed)
+        self.assertIn("parsed.phase === 'queued'", feed)
+        self.assertIn("parsed.phase === 'running'", feed)
+        self.assertIn("parsed.phase === 'waiting_user'", feed)
+        self.assertIn("parsed.phase === 'failed'", feed)
+        self.assertIn("isStuckTurn(", feed)
 
     def test_unified_act_row_and_simplified_conversation(self):
         act = self.read("ActRow.tsx")
@@ -1613,6 +1618,7 @@ class FeedTiersTest(unittest.TestCase):
         self.assertIn("buildFeedRows(", conv)
         self.assertIn("<ActRow", conv)
         self.assertIn("<ActCluster", conv)
+        self.assertIn("autoReport={row.autoReport}", conv)
         self.assertNotIn("foldBelow", conv)
         self.assertNotIn("rm-scope-bar", conv)
         self.assertNotIn("这一轮没有做完", conv)

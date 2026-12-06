@@ -1160,6 +1160,15 @@ PAGE_SCROLLERS = ".cv :is(.nb-scroll, .tl-page, .pl-page, .feed, .st-wrap, .st-m
 SETTINGS_CONTROLS = ".cv :is(.st-wrap, .st-shell) :is(input, select, textarea, button)"
 LOOK = """() => { const PAGE_SCROLLERS = '""" + PAGE_SCROLLERS + """'; const de = document.documentElement;
     const h1 = [...document.querySelectorAll('.cv .main .hd h1')].find((e) => !e.closest('.kp-off')) || null;
+    const hd = h1 ? h1.closest('.hd') : null;
+    const hdPill = hd ? hd.querySelector('.l1 .pill') : null;
+    const hdGoal = hd ? hd.querySelector('.goal') : null;
+    const rectsHit = (a, b) => {
+      if (!a || !b || !a.checkVisibility() || !b.checkVisibility()) return false;
+      const r1 = a.getBoundingClientRect(), r2 = b.getBoundingClientRect();
+      return Math.min(r1.right, r2.right) - Math.max(r1.left, r2.left) > 1
+        && Math.min(r1.bottom, r2.bottom) - Math.max(r1.top, r2.top) > 1;
+    };
     const cut = (e) => { const r = e.getBoundingClientRect(); if (r.width < 1) return true;
       for (let p = e.parentElement; p && p !== document.body; p = p.parentElement) { const o = getComputedStyle(p).overflowX;
         if (o !== 'hidden' && o !== 'clip') continue; const q = p.getBoundingClientRect();
@@ -1176,7 +1185,11 @@ LOOK = """() => { const PAGE_SCROLLERS = '""" + PAGE_SCROLLERS + """'; const de 
              cut: [...document.querySelectorAll('""" + SETTINGS_CONTROLS + """')].filter((e) => e.getClientRects().length && cut(e))
                .map((e) => e.tagName.toLowerCase() + (e.getAttribute('aria-label') ? '「' + e.getAttribute('aria-label') + '」' : '')
                  + ' ' + Math.round(e.getBoundingClientRect().width) + 'px').slice(0, 8),
-             title_y: h1 ? Math.round(h1.getBoundingClientRect().top) : null, tabs: !!document.querySelector('.cv .nb-tabs a'),
+             title_y: h1 ? Math.round(h1.getBoundingClientRect().top) : null,
+              title_w: h1 ? Math.round(h1.getBoundingClientRect().width) : null,
+              title_cut: !!(h1 && h1.scrollWidth > h1.clientWidth + 1 && h1.getBoundingClientRect().width < 120),
+              hd_overlap: rectsHit(hdPill, hdGoal) ? 'pill×goal' : '',
+              tabs: !!document.querySelector('.cv .nb-tabs a'),
              switcher: !!document.querySelector('[data-testid="phone-switch-inline"], [data-testid="phone-switch-float"], [data-testid="mtop-switcher-btn"]'),
              input_px: box ? parseFloat(getComputedStyle(box).fontSize) : null,
              viewport: (document.querySelector('meta[name=viewport]') || {}).content || '',
@@ -1207,6 +1220,11 @@ def stability_problems(looks):
                   if not name.startswith("switch_") and look["title_y"] is not None}
             if ys and max(ys.values()) - min(ys.values()) > 1:
                 bad.append(f"{size}: 各页标题高度不一样 {ys}")
+            for name, look in pages.items():
+                if look.get("title_cut"):
+                    bad.append(f"{size} {name}: 页头标题被挤成 {look.get('title_w')}px（小于 120px）")
+                if look.get("hd_overlap"):
+                    bad.append(f"{size} {name}: 页头状态胶囊与副文重叠（{look['hd_overlap']}）")
         if size == "phone":
             for name, look in pages.items():
                 if look["tabs"]:
@@ -1475,10 +1493,13 @@ PROBE = """(o) => {
       if (!floating) read += 2; }
     if (o.keyboard && read < o.minRead) add('keyboard', '键盘弹起后对话区只剩 ' + read + 'px（要 ≥ ' + o.minRead + 'px；页头 ' + (bars.top || 0) + 'px、底部 ' + (bars.dock || 0) + 'px）' + (document.querySelector('.cv.kb-open') ? '' : '，页面没进键盘态')); }
 
-  // ⑧ 右下角浮标区
+  // ⑧ 右下角浮标区（自托管无平台浮标时，对话发送键贴底右属设计如此；带平台浮标时照量）
+  const badgeOn = !!document.querySelector('.cv.has-plat-badge');
   const zone = { l: vw - o.corner[0], t: vh - o.corner[1], r: vw, b: vh };
   for (const e of document.querySelectorAll('.btn.pri, button.pri, [data-testid=switch-confirm], button[type=submit], .send')) {
-    if (e.closest('.kp-off') || !shown(e)) continue; const r = R(e.getBoundingClientRect()); const a = area(r); if (!a) continue;
+    if (e.closest('.kp-off') || !shown(e)) continue;
+    if (e.classList.contains('send') && e.closest('.mcomp') && !badgeOn) continue;
+    const r = R(e.getBoundingClientRect()); const a = area(r); if (!a) continue;
     const cx = (r.l + r.r) / 2, cy = (r.t + r.b) / 2; const covered = area(cap(r, zone)) / a;
     if ((cx >= zone.l && cy >= zone.t && cx <= vw && cy <= vh) || covered >= 0.5) add('corner', name(e) + ' 在右下角浮标区，被盖 ' + Math.round(covered * 100) + '%'); }
 
@@ -1841,6 +1862,139 @@ PHONE_WHY = ("手机矩阵的红灯基线：探针 → 页@视口 → 处数（�
              "多了退出码 1；改好了加 --write-known 收紧（docs/testing.md 手机矩阵）")
 
 
+def hosted_guard_problems(rows):
+    """托管手机运行态（含 97×33 平台浮标与停止/排队双按钮）回归判定。"""
+    bad = []
+    for row in rows:
+        size = row["size"]
+        if not row.get("badge"):
+            bad.append(f"托管浮标守卫 {size}: 注入平台浮标后未激活 .has-plat-badge")
+        if not row.get("has_stop") or not row.get("has_queue"):
+            bad.append(f"托管浮标守卫 {size}: 运行中话题未同时展示停止与排队双按钮")
+        in_w = row.get("in_w", 0)
+        if in_w < 120:
+            bad.append(f"托管浮标守卫 {size}: 输入胶囊仅宽 {in_w}px（小于 120px）")
+        if row.get("overlaps"):
+            bad.append(f"托管浮标守卫 {size}: 底部按钮与平台浮标重叠（{'；'.join(row['overlaps'])}）")
+    return bad
+
+
+def header_guard_problems(rows):
+    """桌面专项页头（1440/1024 挂「+ 新话题」与同步副文）防挤压回归判定。"""
+    bad = []
+    for row in rows:
+        size = row["size"]
+        if not row.get("has_new_btn"):
+            bad.append(f"桌面专项页头守卫 {size}: 未挂载「+ 新话题」按钮")
+        h1_w = row.get("h1_w", 0)
+        if h1_w < 120:
+            bad.append(f"桌面专项页头守卫 {size}: 长专项标题 h1 仅宽 {h1_w}px（小于 120px）")
+        if row.get("overlap"):
+            bad.append(f"桌面专项页头守卫 {size}: 状态胶囊与副文重叠（{row['overlap']}）")
+    return bad
+
+
+def hosted_and_header_guards(base, cookie, out, browser, now):
+    """两项真实场景专项回归：托管带浮标窄屏运行双按钮（375/402）+ 桌面专项页头防挤压（1440/1024）。"""
+    from playwright.sync_api import sync_playwright
+    hosted_rows, header_rows = [], []
+    with sync_playwright() as pw:
+        chromium = pw.chromium.launch(**({"executable_path": browser} if browser else {}))
+        try:
+            for size in ("375x667", "402x874"):
+                safe = SAFE_AREAS[size]
+                ctx = chromium.new_context(locale="zh-CN", timezone_id="Asia/Shanghai", **MATRIX_SIZES[size])
+                ctx.add_cookies([{"name": cookie[0], "value": cookie[1], "url": base}])
+                ctx.add_init_script(MATRIX_INIT % json.dumps({"theme": "dark", "tabs": [], "safe": safe}))
+                ctx.clock.set_fixed_time(now)
+                page = ctx.new_page()
+                if any(safe):
+                    ctx.new_cdp_session(page).send("Emulation.setSafeAreaInsetsOverride",
+                                                   {"insets": {"top": safe[0], "bottom": safe[1], "left": 0, "right": 0}})
+                def _with_contract(route):
+                    resp = route.fetch()
+                    body = json.loads(resp.body().decode("utf-8"))
+                    if isinstance(body, dict) and isinstance(body.get("data"), dict):
+                        body["data"]["contract"] = max(int(body["data"].get("contract") or 0), 78)
+                    route.fulfill(response=resp, body=json.dumps(body, ensure_ascii=False))
+                page.route("**/api/settings", _with_contract)
+                visit(page, base + "/topics/" + "8" * 32)
+                settle(page, talk=True)
+                page.evaluate("""() => {
+                  const host = document.querySelector('#root') || document.body;
+                  const el = document.createElement('div');
+                  el.setAttribute('data-custom-element', 'miaoda-watermark-mobile');
+                  el.style.cssText = 'position:fixed;right:12px;bottom:12px;width:97px;height:33px;z-index:9999;pointer-events:auto;';
+                  el.textContent = '妙搭';
+                  host.appendChild(el);
+                }""")
+                page.wait_for_timeout(350)
+                row = page.evaluate("""() => {
+                  const wm = document.querySelector('[data-custom-element="miaoda-watermark-mobile"]');
+                  const wr = wm ? wm.getBoundingClientRect() : null;
+                  const inp = document.querySelector('.cv.m .mcomp-bar .in');
+                  const stop = document.querySelector('.cv.m .stopb');
+                  const queue = document.querySelector('.cv.m [data-testid="composer-queue-send"]');
+                  const send = document.querySelector('.cv.m .mcomp .send');
+                  const overlaps = [];
+                  const hit = (label, el) => {
+                    if (!wr || !el || !el.checkVisibility()) return;
+                    const r = el.getBoundingClientRect();
+                    const ow = Math.min(r.right, wr.right) - Math.max(r.left, wr.left);
+                    const oh = Math.min(r.bottom, wr.bottom) - Math.max(r.top, wr.top);
+                    if (ow > 1 && oh > 1) overlaps.push(label + ' 叠 ' + Math.round(ow) + '×' + Math.round(oh));
+                  };
+                  hit('发送', send); hit('停止', stop); hit('排队', queue);
+                  return {
+                    badge: !!document.querySelector('.cv.m.has-plat-badge'),
+                    in_w: inp ? Math.round(inp.getBoundingClientRect().width) : 0,
+                    has_stop: !!(stop && stop.checkVisibility()),
+                    has_queue: !!(queue && queue.checkVisibility()),
+                    overlaps,
+                  };
+                }""")
+                hosted_rows.append({"size": size, **row})
+                ctx.close()
+            for size, opts in (("desktop", SIZES["desktop"]), ("narrow", SCALE_SIZES["narrow"])):
+                ctx = chromium.new_context(locale="zh-CN", timezone_id="Asia/Shanghai", **opts)
+                ctx.add_cookies([{"name": cookie[0], "value": cookie[1], "url": base}])
+                ctx.add_init_script("try { localStorage.setItem('covey.theme', 'dark'); localStorage.setItem('covey.lastWorkPath.v1', '/'); } catch (e) {}")
+                ctx.clock.set_fixed_time(now)
+                page = ctx.new_page()
+                visit(page, base + f"/projects/{STRESS_PID}")
+                settle(page, talk=True)
+                row = page.evaluate("""() => {
+                  const hd = [...document.querySelectorAll('.cv .main .hd')].find((e) => !e.closest('.kp-off'));
+                  const h1 = hd ? hd.querySelector('h1') : null;
+                  const pill = hd ? hd.querySelector('.l1 .pill') : null;
+                  const goal = hd ? hd.querySelector('.goal') : null;
+                  const newBtn = hd ? hd.querySelector('[data-testid="project-new-topic-btn"]') : null;
+                  if (goal && !goal.textContent.includes('正在同步')) goal.textContent = '正在同步 · ' + goal.textContent;
+                  const overlap = (() => {
+                    if (!pill || !goal || !pill.checkVisibility() || !goal.checkVisibility()) return '';
+                    const r1 = pill.getBoundingClientRect(), r2 = goal.getBoundingClientRect();
+                    const ow = Math.min(r1.right, r2.right) - Math.max(r1.left, r2.left);
+                    const oh = Math.min(r1.bottom, r2.bottom) - Math.max(r1.top, r2.top);
+                    return ow > 1 && oh > 1 ? 'pill×goal ' + Math.round(ow) + '×' + Math.round(oh) : '';
+                  })();
+                  return {
+                    h1_w: h1 ? Math.round(h1.getBoundingClientRect().width) : 0,
+                    has_new_btn: !!(newBtn && newBtn.checkVisibility()),
+                    overlap,
+                  };
+                }""")
+                header_rows.append({"size": size, **row})
+                ctx.close()
+        finally:
+            chromium.close()
+    bad = [*hosted_guard_problems(hosted_rows), *header_guard_problems(header_rows)]
+    (out / "guards.json").write_text(
+        json.dumps({"hosted": hosted_rows, "header": header_rows, "problems": bad}, ensure_ascii=False, indent=1),
+        encoding="utf-8",
+    )
+    return bad
+
+
 # 改前改后对比（--against，docs/testing.md 改样式不改样子）：同一个服务、同一份演示数据、钉住的时钟，改前那份只换前端静态文件。
 # 四档宽度：电脑 1440、窄电脑 1024、手机 390（iPhone 14–16）和 402（iPhone 18 Pro，手机矩阵的主基准）
 AGAINST_SIZES = {"desktop": SIZES["desktop"], "narrow": SCALE_SIZES["narrow"], "phone": SIZES["phone"], "402x874": MATRIX_SIZES["402x874"]}
@@ -2141,7 +2295,10 @@ def main(argv=None):
                 if unknown:
                     raise SystemExit(f"--sizes: no {', '.join(sorted(unknown))} (have {', '.join(MATRIX_SIZES)})")
                 more = phone_matrix(base, cookie, out, args.browser, now, sizes, write_known=args.write_known)
-                print("\n".join(more) if more else "手机矩阵没有比基线多出来的红灯")
+                guards = hosted_and_header_guards(base, cookie, out, args.browser, now)
+                if guards:
+                    more = [*more, *guards]
+                print("\n".join(more) if more else "手机矩阵与托管/页头守卫全部通过")
                 return 1 if bad or more else 0
             if args.against:
                 older = Path(args.against).expanduser().resolve()

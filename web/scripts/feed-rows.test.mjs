@@ -210,3 +210,57 @@ test('目标定位：rowMatchesTarget 与 rowHasTurnKey 能穿透动态组识别
   const ownerCount = hallRows.filter((r) => r.kind === 'dialog').flatMap((r) => r.group.owner).length;
   assert.equal(ownerCount, 1);
 });
+
+test('handover 全相位、stuck 轮次、失败 wake 与纯系统多 owner 组保护不丢行', () => {
+  const ctx = { mode: 'chat', room: { lead: { key: L1, project: 'p1' } }, topicKey: L1, butlerKey: B, snap };
+  const raw = [
+    // queued / running 转交回执绝不并组
+    mk(L1, 1, 'event', 10, { event: 'handover', body: '已转给管家，排队处理中', handover: { target: 'butler', phase: 'queued' } }),
+    mk(L1, 2, 'event', 20, { event: 'handover', body: '管家正在处理', handover: { target: 'butler', phase: 'running' } }),
+    // 带去向小卡的 done 转交回执（handed 非空）绝不并组
+    mk(L1, 3, 'event', 30, {
+      event: 'handover',
+      body: '已转给夜航改版处理',
+      handover: { target: 'butler', phase: 'done' },
+      handed: [{ key: T1, kind: 'topic', number: 1486, title: '字体校准', how: 'send' }],
+    }),
+    // 两条不带去向的普通 done 转交回执允许正常并组
+    mk(L1, 4, 'event', 40, { event: 'handover', body: '已办结一', handover: { target: 'butler', phase: 'done' } }),
+    mk(L1, 5, 'event', 50, { event: 'handover', body: '已办结二', handover: { target: 'butler', phase: 'done' } }),
+    // 可能卡住（stuck）的子话题交回绝不并组
+    mk(T1, 6, 'agent', 60, { status: 'stuck', relayed_at: BASE + 60, body: '等待外部接口响应超时' }),
+    // 出错与卡住的调度（wake）绝不并组
+    mk(L1, 7, 'event', 70, { event: 'wake', status: 'failed', wake: { why: '巡检', text: '失败' } }),
+    mk(L1, 8, 'event', 80, { event: 'wake', status: 'stuck', wake: { why: '巡检', text: '卡住' } }),
+  ];
+  const rows = F.buildFeedRows(C.groupTurns(raw), ctx);
+  assert.deepEqual(
+    rows.map((r) => (r.kind === 'act' ? `act:${r.actKind}:pin=${r.pinned}` : r.kind)),
+    [
+      'act:handover:pin=true',
+      'act:handover:pin=true',
+      'act:handover:pin=true',
+      'cluster',
+      'act:relay:pin=true',
+      'act:wake:pin=true',
+      'act:wake:pin=true',
+    ],
+  );
+  assert.equal(rows[3].items.length, 2);
+
+  // 直接传入包含多条系统 owner 且无 agent 的组时，buildFeedRows 全量展开，不丢弃第 2..N 条
+  const multiSysGroup = {
+    owner: [
+      mk(T1, 10, 'owner', 100, { body: '[Bridge 叫醒] 第一条叫醒' }),
+      mk(T1, 11, 'owner', 110, { body: '⏰ 周期任务：第二条巡检' }),
+      mk(T1, 12, 'owner', 120, { body: '[Bridge 叫醒] 第三条叫醒' }),
+    ],
+    agent: null,
+    n: 0,
+  };
+  const sysRows = F.buildFeedRows([multiSysGroup], { mode: 'topic', topicKey: T1, snap });
+  assert.equal(sysRows.length, 1);
+  assert.equal(sysRows[0].kind, 'cluster');
+  assert.equal(sysRows[0].items.length, 3);
+  assert.deepEqual(sysRows[0].items.map((x) => x.turn.seq), [10, 11, 12]);
+});

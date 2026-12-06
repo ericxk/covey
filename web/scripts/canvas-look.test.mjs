@@ -119,7 +119,16 @@ const clips = (prop, value) => (prop === 'contain' ? /paint|strict|content/u.tes
 /** 选择器最后一段（真正被选中的那个元素）带哪些 class */
 const lastClasses = (selector) => (selector.split(/[\s>+~]+/u).filter(Boolean).pop() ?? '').replace(/:not\([^)]*\)/gu, '').match(/\.[\w-]+/gu)?.map((c) => c.slice(1)) ?? [];
 test('输入框和底座不裁往外浮的面板（T789：换配置面板被 .composer 的 overflow:hidden 裁掉）', () => {
-  const files = readdirSync(cv).filter((f) => f.endsWith('.css'));
+  const walkCss = (dir = cv, prefix = '') => {
+    const out = [];
+    for (const e of readdirSync(dir, { withFileTypes: true })) {
+      const rel = prefix ? `${prefix}/${e.name}` : e.name;
+      if (e.isDirectory()) out.push(...walkCss(join(dir, e.name), rel));
+      else if (e.name.endsWith('.css')) out.push(rel);
+    }
+    return out.sort();
+  };
+  const files = walkCss();
   const bad = [];
   for (const f of files) {
     for (const r of rules(f)) {

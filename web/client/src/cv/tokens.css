@@ -41,9 +41,11 @@
     --a1: #60a5fa; --a2: #60a5fa; --accent-t: #60a5fa; --accent-bg: rgba(96, 165, 250, 0.14); --btn-pri: #f3f4f6;
     --btn-pri-hover: #ffffff; --btn-pri-ink: #0e1013;
     /* 状态：等你、在做、有结果、停住、闲置，和各自的淡底 */
-    --wait: #fbbf24; --wait-bg: rgba(251, 191, 36, 0.14); --run: #60a5fa; --run-bg: rgba(96, 165, 250, 0.15); --done: #34d399;
+    --wait: #fbbf24; --wait-bg: rgba(251, 191, 36, 0.14); --wait-tint: rgba(251, 191, 36, 0.08); --run: #60a5fa; --run-bg: rgba(96, 165, 250, 0.15); --done: #34d399;
     --ok-bg: rgba(52, 211, 153, 0.14); --fail: #f87171; --fail-t: #f6656a; --stop-bg: rgba(248, 113, 113, 0.15); --stop: #94a3b8;
     --mute-bg: rgba(148, 163, 184, 0.14); --step-done: #8A8F9C;
+    /* 提醒角标与报告实际条 */
+    --badge-bg: #ea580c; --badge-ink: #ffffff; --bar-actual: #6f7a99;
     /* 状态词表（和飞书卡片同一张表，look.json 的状态名） */
     --st-waiting: #fbbf24; --st-stuck: #fbbf24; --st-running: #60a5fa; --st-result: #34d399; --st-stopped: #f87171;
     --st-queued: #94a3b8; --st-done: #94a3b8; --st-cancelled: #94a3b8; --st-idle: #94a3b8; --st-project: var(--t3);
@@ -84,8 +86,10 @@
     --a1: #2563eb; --a2: #2563eb; --accent-t: #1d4ed8; --accent-bg: #eff6ff; --btn-pri: #111318; --btn-pri-hover: #272b36;
     --btn-pri-ink: #ffffff;
     /* 状态：等你、在做、有结果、停住、闲置，和各自的淡底 */
-    --wait: #b45309; --wait-bg: #fef3c7; --run: #1d4ed8; --run-bg: #dbeafe; --done: #15803d; --ok-bg: #dcfce7; --fail: #c81e1e;
+    --wait: #b45309; --wait-bg: #fef3c7; --wait-tint: #fffbeb; --run: #1d4ed8; --run-bg: #dbeafe; --done: #15803d; --ok-bg: #dcfce7; --fail: #c81e1e;
     --fail-t: #c81e1e; --stop-bg: #fee2e2; --stop: #526071; --mute-bg: #f1f5f9; --step-done: #9AA0AD;
+    /* 提醒角标 */
+    --badge-bg: #d95f02; --badge-ink: #ffffff;
     /* 状态词表（和飞书卡片同一张表，look.json 的状态名） */
     --st-waiting: #b45309; --st-stuck: #b45309; --st-running: #1d4ed8; --st-result: #15803d; --st-stopped: #c81e1e;
     --st-queued: #526071; --st-done: #526071; --st-cancelled: #526071; --st-idle: #526071;

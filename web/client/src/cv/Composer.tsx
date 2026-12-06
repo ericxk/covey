@@ -28,6 +28,7 @@ import { useComposerFiles } from './ComposerFiles';
 import { useComposerKeys } from './useComposerKeys';
 import { Sheet } from './m/Sheet';
 import { SwitchButton } from './TabBar';
+import { useBadgeOn } from './platformBadge';
 
 /* 富文本编辑器（TipTap 3）按需加载（T1081 LiteComposer）：手机默认用原生文本框（挂上不到 1 毫秒，@、附件、贴图都在），
  * 电脑先画文本框、浏览器空闲时换成编辑器（在打字就等失焦再换）；编辑器的代码单独一个包，用到才下载。 */
@@ -174,6 +175,7 @@ export const Composer: React.FC<{
   const hint: React.ReactNode = words ? words.hint : givenHint;
   const canSubmit: boolean | undefined = canSubmitFor ? canSubmitFor(text) : givenCan;
   const desktop: boolean = useIsDesktop();
+  const badgeOn: boolean = useBadgeOn();
   const say = useSay(topicKey);
   const att = useAttachments(topicKey);
   const [big, setBig] = useState<boolean>(false);
@@ -546,9 +548,21 @@ export const Composer: React.FC<{
     const cfgLabel: string = (cfgBtn?.querySelector('.cfg-tx')?.textContent || cfgRo?.textContent || '').trim();
     const cfgBusy: boolean = !!cfgBtn?.querySelector('[data-testid="config-busy-note"]');
     const slotNode: React.ReactNode = leading !== undefined ? leading : <SwitchButton variant="inline" />;
+    const stopBtn: React.ReactNode = onStop ? (
+      <button type="button" className="stopb" onClick={onStop} disabled={stopping} aria-label={stopping ? (stopLabel || '正在停') : '停止'} title={stopping && stopTitle ? stopTitle : undefined}>
+        <Square /> {stopping ? (stopLabel || STOPPING_WORD) : '停止'}
+      </button>
+    ) : null;
+    const queueBtn: React.ReactNode = showQueueBtn ? (
+      <button type="button" className="cp-qbtn m" onClick={() => submit('queue')} disabled={!sendable} aria-label="排到下一轮" title={route?.blocked || '排到下一轮执行'} data-testid="composer-queue-send">
+        <ListEnd aria-hidden="true" /> 排队
+      </button>
+    ) : null;
+    // 托管态带右下浮标时，运行按钮沉入底行左侧与浮标同行错位，上方输入胶囊保持满宽（375/402px 均稳超 200px）
+    const splitRunBar: boolean = badgeOn && Boolean(stopBtn || queueBtn);
     // 手机单行 60px 紧凑输入底座：左端挂载 44×44 切换圆钮槽位，右侧一体化圆角输入胶囊（输入 +「+」工具抽屉 + 发送）
     return (
-      <div className="mdock">
+      <div className={`mdock${splitRunBar ? ' has-runbar' : ''}`}>
         {box && !launchOnly ? <LaunchLine box={box} /> : null}
         {box && fresh && !launchOnly && box.open ? <LaunchPanel box={box} /> : null}
         {box && fresh && !launchOnly ? <LaunchNote box={box} /> : null}
@@ -578,22 +592,20 @@ export const Composer: React.FC<{
               >
                 <Plus />
               </button>
-              {onStop ? (
-                <button type="button" className="stopb" onClick={onStop} disabled={stopping} aria-label={stopping ? (stopLabel || '正在停') : '停止'} title={stopping && stopTitle ? stopTitle : undefined}>
-                  <Square /> {stopping ? (stopLabel || STOPPING_WORD) : '停止'}
-                </button>
-              ) : null}
-              {showQueueBtn ? (
-                <button type="button" className="cp-qbtn m" onClick={() => submit('queue')} disabled={!sendable} aria-label="排到下一轮" title={route?.blocked || '排到下一轮执行'} data-testid="composer-queue-send">
-                  <ListEnd aria-hidden="true" /> 排队
-                </button>
-              ) : null}
+              {!splitRunBar ? stopBtn : null}
+              {!splitRunBar ? queueBtn : null}
               <button type="button" className="send" onClick={() => submit('steer')} disabled={!sendable} aria-label={sendLabel} title={route?.blocked || route?.title || (showQueueBtn ? '补充到当前轮' : autoQueue ? '排到下一轮' : sendLabel)} style={{ border: 0 }}>
                 <span className="send-ic" aria-hidden="true"><ArrowUp /></span>
               </button>
             </div>
           </div>
         </div>
+        {splitRunBar ? (
+          <div className="mcomp-runbar" data-testid="mobile-composer-runbar">
+            {stopBtn}
+            {queueBtn}
+          </div>
+        ) : null}
         <Sheet open={plusOpen} onClose={() => setPlusOpen(false)} title="输入工具">
           <div className="tm-list">
             <button

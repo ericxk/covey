@@ -240,3 +240,130 @@ test('v76 单调 ver 与删除墓碑：低 ver 绝不覆盖高 ver，墓碑按 v
   assert.equal(S.revEpochConflict('abc.10-1000', 'abc.5-2000'), true, '同库序号倒退说明恢复备份');
   assert.equal(S.revEpochConflict('abc.10-1000', 'abc.10-1000'), false);
 });
+
+test('离页中止保护：不监听 beforeunload（取消离页不锁死轮询），pagehide 中止在途并在回前台/交互/pageshow 后自愈', async () => {
+  const hookPath = join(dirname(fileURLToPath(import.meta.url)), '..', 'client', 'src', 'hooks', 'use-snapshot.ts');
+  const src = readFileSync(hookPath, 'utf8');
+  assert.doesNotMatch(src, /addEventListener\(['"]beforeunload['"]/u, '不应在 beforeunload 永久锁死轮询');
+  assert.match(src, /addEventListener\(['"]pagehide['"]/u, '保留 pagehide 中止在途请求');
+
+  const ts = (await import('typescript')).default;
+  const { outputText } = ts.transpileModule(src, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  });
+  const docListeners = new Map();
+  const winListeners = new Map();
+  const addL = (map) => (ev, fn) => {
+    if (!map.has(ev)) map.set(ev, new Set());
+    map.get(ev).add(fn);
+  };
+  const rmL = (map) => (ev, fn) => { map.get(ev)?.delete(fn); };
+  const fire = (map, ev) => { for (const fn of [...(map.get(ev) ?? [])]) fn(); };
+
+  let fetchCalls = 0;
+  let lastSignal = null;
+  let holdPending = null;
+  const okReply = { synced_at: '2026-12-07T00:00:00Z', butler_key: null, projects: [], topics: [], questions: [], cursor: 'c1', data_rev: 'r1' };
+
+  const stubs = {
+    '@tanstack/react-query': { keepPreviousData: {}, useQuery: () => ({}), useQueryClient: () => ({}) },
+    react: { useEffect: () => {}, useMemo: (f) => f(), useSyncExternalStore: (_, g) => g() },
+    '@client/src/api/workbench': {
+      fetchMe: async () => ({ name: null }),
+      fetchReport: async () => ({}),
+      fetchSearchResult: async () => ({}),
+      fetchStats: async () => ({}),
+      fetchUsage: async () => null,
+      fetchUsageDetail: async () => null,
+      fetchSnapshot: (_since, opts) => {
+        fetchCalls += 1;
+        lastSignal = opts?.signal ?? null;
+        if (opts?.signal?.aborted) {
+          const err = new Error('aborted');
+          err.name = 'AbortError';
+          return Promise.reject(err);
+        }
+        if (holdPending) {
+          const trigger = holdPending;
+          holdPending = null;
+          return new Promise((resolve, reject) => {
+            opts?.signal?.addEventListener('abort', () => {
+              const err = new Error('aborted');
+              err.name = 'AbortError';
+              reject(err);
+            }, { once: true });
+            trigger(resolve);
+          });
+        }
+        return Promise.resolve(okReply);
+      },
+    },
+    '@shared/api.interface': { isSnapshotUnchanged: (r) => Boolean(r && r.unchanged) },
+    '@client/src/data/snapCache': { bootEntry: () => null, validBootSync: () => null },
+    '@client/src/data/snapshotMerge': S,
+    '@client/src/lib/syncMeta': { setSyncedAt: () => {} },
+    '@client/src/lib/topicIndex': { syncTopicIndex: () => {} },
+    '@client/src/data/pendingOps': { overlaySnapshot: (d) => d, pendingOps: { reconcileSnapshot: () => {}, subscribeSnapshot: () => () => {}, snapshotOps: () => [] } },
+    '@client/src/lib/keepAlive': { usePaneActive: () => true },
+    '@client/src/lib/compactSnap': { isCompactSnap: () => false, markCompactSnap: () => {}, subscribeCompactSnap: () => () => {} },
+    './query-shared': { KEEP_MS: 60000, SNAPSHOT_KEY: ['snapshot'], quietWhenHidden: () => ({}), ROOM_KEY: ['room'], projectKey: (k) => ['project', k] },
+  };
+
+  const prevDoc = globalThis.document;
+  const prevWin = globalThis.window;
+  const fakeDoc = { visibilityState: 'visible', addEventListener: addL(docListeners), removeEventListener: rmL(docListeners) };
+  const fakeWin = { addEventListener: addL(winListeners), removeEventListener: rmL(winListeners) };
+  try {
+    globalThis.document = fakeDoc;
+    globalThis.window = fakeWin;
+    const mod = { exports: {} };
+    new Function('require', 'module', 'exports', outputText)((id) => {
+      if (id in stubs) return stubs[id];
+      throw new Error(`未提供 stub 的依赖：${id}`);
+    }, mod, mod.exports);
+
+    const qc = { getQueryData: () => undefined, invalidateQueries: () => Promise.resolve(), refetchQueries: () => Promise.resolve() };
+    const stopWatch = mod.exports.watchPage(qc);
+
+    // 1. 触发 beforeunload（例如用户取消离页确认框）绝不能锁死后续快照轮询
+    fire(winListeners, 'beforeunload');
+    const r1 = await mod.exports.fetchSnapshotMerged(qc, 'poll');
+    assert.ok(r1 && Array.isArray(r1.topics));
+    assert.equal(lastSignal?.aborted, false);
+
+    // 2. pagehide 中止在途请求并暂时阻止后续拉取
+    let release;
+    holdPending = (res) => { release = res; };
+    const inflight = mod.exports.fetchSnapshotMerged(qc, 'poll');
+    assert.equal(typeof release, 'function');
+    fire(winListeners, 'pagehide');
+    await assert.rejects(inflight, { name: 'AbortError' });
+    assert.equal(lastSignal?.aborted, true);
+    await assert.rejects(mod.exports.fetchSnapshotMerged(qc, 'poll'), { name: 'AbortError' });
+
+    // 3. 回前台（visibilitychange -> visible）自愈重置，轮询立即恢复
+    fakeDoc.visibilityState = 'visible';
+    fire(docListeners, 'visibilitychange');
+    const r2 = await mod.exports.fetchSnapshotMerged(qc, 'poll');
+    assert.ok(r2 && Array.isArray(r2.topics));
+    assert.equal(lastSignal?.aborted, false);
+
+    // 4. 再次 pagehide 后，页面交互（pointerdown）和 pageshow 同样可自愈
+    fire(winListeners, 'pagehide');
+    fire(docListeners, 'pointerdown');
+    const r3 = await mod.exports.fetchSnapshotMerged(qc, 'poll');
+    assert.ok(r3 && Array.isArray(r3.topics));
+
+    fire(winListeners, 'pagehide');
+    fire(winListeners, 'pageshow');
+    const r4 = await mod.exports.fetchSnapshotMerged(qc, 'poll');
+    assert.ok(r4 && Array.isArray(r4.topics));
+    assert.ok(fetchCalls >= 5);
+    stopWatch();
+  } finally {
+    if (prevDoc === undefined) delete globalThis.document;
+    else globalThis.document = prevDoc;
+    if (prevWin === undefined) delete globalThis.window;
+    else globalThis.window = prevWin;
+  }
+});

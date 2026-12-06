@@ -45,43 +45,14 @@
    "topic@820x1180": 1,
    "topics@820x1180": 1
   },
-  "overlap": {
-   "brief2@820x1180": 1
-  },
+  "overlap": {},
   "hit-size": {
-   "new@375x667": 1,
-   "new@390x844": 1,
-   "new@402x432": 1,
-   "new@402x768": 1,
-   "new@402x874": 1,
-   "new@430x932": 1,
    "proxy@430x932": 1
   },
   "hit-overlap": {},
   "safe-area": {},
   "keyboard": {},
-  "corner": {
-   "answer@375x667": 1,
-   "answer@402x432": 1,
-   "cfg_pop@375x667": 1,
-   "cfg_pop@402x432": 1,
-   "hall@375x667": 1,
-   "hall@402x432": 1,
-   "idle@375x667": 1,
-   "idle@402x432": 1,
-   "longcmd@375x667": 1,
-   "longcmd@402x432": 1,
-   "project2@375x667": 1,
-   "project2@402x432": 1,
-   "project@375x667": 1,
-   "project@402x432": 1,
-   "running@375x667": 1,
-   "running@402x432": 1,
-   "stopped@375x667": 1,
-   "stopped@402x432": 1,
-   "topic@375x667": 1,
-   "topic@402x432": 1
-  },
+  "corner": {},
   "align": {},
   "cold-start": {},
   "deep-link": {}

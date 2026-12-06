@@ -1,8 +1,9 @@
 import React, { useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { MoreHorizontal, Plus } from 'lucide-react';
+import { Link2, MoreHorizontal, Plus } from 'lucide-react';
 import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
-import { useSettings, useSnapshot } from '@client/src/hooks/use-workbench';
+import { useSnapshot } from '@client/src/hooks/use-workbench';
+import { butlerActionFlags, butlerHref, copyActionLink, useActionCaps } from './actions';
 import { Conversation } from './Conversation';
 import { Head } from './Shell';
 import { MemberMenu } from './MemberMenu';
@@ -15,13 +16,15 @@ import { engineText, isRunning, isWaiting, toneOf } from './lib';
 const ButlerPage: React.FC = () => {
   const desktop: boolean = useIsDesktop();
   const { data } = useSnapshot();
-  const launchOn: boolean = !!useSettings().data?.data?.launch;
+  const caps = useActionCaps();
+  const flags = butlerActionFlags(caps);
   const [moreOpen, setMoreOpen] = useState<boolean>(false);
 
   const room = useMemo(() => ({}), []);
   const key: string | null = data?.butler_key ?? null;
   const t = data?.topics.find((x) => x.key === key);
   const busy: boolean = !!t && (isRunning(t) || isWaiting(t));
+  const hasMoreMenu: boolean = Boolean(t?.session || flags.newTopic || flags.copyLink);
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}>
@@ -39,21 +42,23 @@ const ButlerPage: React.FC = () => {
           ) : (
             <>
               <MemberMenu />
-              <button
-                type="button"
-                className="mtop-more"
-                aria-label="管家更多操作"
-                aria-expanded={moreOpen}
-                onClick={() => setMoreOpen(true)}
-                data-testid="butler-more-btn"
-              >
-                <MoreHorizontal aria-hidden="true" />
-              </button>
+              {hasMoreMenu ? (
+                <button
+                  type="button"
+                  className="mtop-more"
+                  aria-label="管家更多操作"
+                  aria-expanded={moreOpen}
+                  onClick={() => setMoreOpen(true)}
+                  data-testid="butler-more-btn"
+                >
+                  <MoreHorizontal aria-hidden="true" />
+                </button>
+              ) : null}
             </>
           )
         ) : undefined}
       />
-      {!desktop && key ? (
+      {!desktop && key && hasMoreMenu ? (
         <Sheet open={moreOpen} onClose={() => setMoreOpen(false)} title="管家大厅">
           {t?.session ? (
             <div className="tm-meta">
@@ -64,7 +69,7 @@ const ButlerPage: React.FC = () => {
             </div>
           ) : null}
           <div className="tm-list">
-            {launchOn ? (
+            {flags.newTopic ? (
               <Link to="/new" className="tm-item" onClick={() => setMoreOpen(false)} data-testid="butler-mobile-new-btn">
                 <Plus aria-hidden="true" />
                 <span className="tm-item-tx">
@@ -72,6 +77,22 @@ const ButlerPage: React.FC = () => {
                   <span className="tm-item-sub">直接开启一条独立话题或专项子话题</span>
                 </span>
               </Link>
+            ) : null}
+            {flags.copyLink ? (
+              <button
+                type="button"
+                className="tm-item"
+                data-testid="butler-more-copy-link"
+                onClick={() => {
+                  copyActionLink(butlerHref());
+                  setMoreOpen(false);
+                }}
+              >
+                <Link2 aria-hidden="true" />
+                <span className="tm-item-tx">
+                  <span>复制链接</span>
+                </span>
+              </button>
             ) : null}
           </div>
         </Sheet>

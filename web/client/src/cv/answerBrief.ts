@@ -50,47 +50,114 @@ const isRoute = (block: string): boolean => block.split('\n').every((line: strin
 /** 列表的一块（“- ”“1. ”开头）：松散列表的几项之间有空行，切出来是几块，要一起留或一起不留 */
 const isList = (block: string): boolean => /^\s*([-*+]|\d+[.)])\s/u.test(block);
 
+interface BriefPart {
+  text: string;
+  join: '\n\n' | '\n';
+  tightList?: boolean;
+}
+
+/** 将无空行紧排的「开场 + 列表」或单块多行文本拆成可折叠子块，保留原换行连接符 */
+function expandTightBlocks(blocks: string[]): BriefPart[] {
+  const out: BriefPart[] = [];
+  for (const block of blocks) {
+    const trimmed: string = block.trim();
+    if (trimmed.startsWith('```') || isRoute(block) || !block.includes('\n')) {
+      out.push({ text: block, join: '\n\n' });
+      continue;
+    }
+    const lines: string[] = block.split('\n');
+    if (lines.some((line: string) => isList(line))) {
+      const sub: BriefPart[] = [];
+      let prose: string[] = [];
+      let item: string[] = [];
+      const flushProse = (): void => {
+        if (!prose.length) return;
+        sub.push({ text: prose.join('\n'), join: sub.length ? '\n' : '\n\n' });
+        prose = [];
+      };
+      const flushItem = (): void => {
+        if (!item.length) return;
+        sub.push({ text: item.join('\n'), join: sub.length ? '\n' : '\n\n', tightList: true });
+        item = [];
+      };
+      for (const line of lines) {
+        if (isList(line)) {
+          flushProse();
+          flushItem();
+          item.push(line);
+        } else if (item.length) {
+          item.push(line);
+        } else {
+          prose.push(line);
+        }
+      }
+      flushProse();
+      flushItem();
+      out.push(...sub);
+      continue;
+    }
+    if (blocks.length === 1 && lines.length >= 2) {
+      lines.forEach((line: string, idx: number) => {
+        out.push({ text: line, join: idx === 0 ? '\n\n' : '\n' });
+      });
+      continue;
+    }
+    out.push({ text: block, join: '\n\n' });
+  }
+  return out;
+}
+
+function joinParts(parts: readonly BriefPart[]): string {
+  let out = '';
+  for (let i = 0; i < parts.length; i += 1) {
+    out += i === 0 ? parts[i].text : `${parts[i].join}${parts[i].text}`;
+  }
+  return out;
+}
+
 function cutBrief(body: string | null | undefined, minChars: number, headAim: number, headCap: number): AnswerBrief | null {
   const text: string = (body ?? '').trim();
   if (text.length <= minChars) return null;
   const blocks: string[] = blocksOf(text);
-  if (blocks.length < 2 || blocks[0].trim().startsWith('```')) return null;
-  const head: string[] = [blocks[0]];
+  const parts: BriefPart[] = expandTightBlocks(blocks);
+  if (parts.length < 2 || parts[0].text.trim().startsWith('```')) return null;
+  const head: BriefPart[] = [parts[0]];
   let i = 0;
-  if (!isRoute(blocks[0])) {
+  if (!isRoute(parts[0].text)) {
     // 标题、空开场、太短：带上下一段（最多再带两段，标题后面紧跟空开场也带过去）
-    while (i < 2 && i + 1 < blocks.length && (isHeading(blocks[i]) || isOpener(blocks[i]) || blocks[i].trim().length < HEAD_SHORT)) {
+    while (i < 2 && i + 1 < parts.length && (isHeading(parts[i].text) || isOpener(parts[i].text) || parts[i].text.trim().length < HEAD_SHORT)) {
       i += 1;
-      head.push(blocks[i]);
+      head.push(parts[i]);
     }
   }
-  const size = (): number => head.join('\n\n').length;
-  // 结论之后接着带第一节的要点，到大约 headAim 字停在段落边界；下一节的小标题来了就停
-  while (i + 1 < blocks.length && size() < headAim) {
-    const next: string = blocks[i + 1];
-    if (isHeading(next) && head.some((b: string) => !isHeading(b) && !isRoute(b)) && head.length > 1) break;
-    if (size() + next.length + 2 > headCap) break;
+  const size = (): number => joinParts(head).length;
+  // 结论之后接着带第一节的要点，到大约 headAim 字停在段落或完整列表项边界；下一节的小标题来了就停
+  while (i + 1 < parts.length && size() < headAim) {
+    const next: BriefPart = parts[i + 1];
+    if (isHeading(next.text) && head.some((b: BriefPart) => !isHeading(b.text) && !isRoute(b.text)) && head.length > 1) break;
+    if (size() + next.text.length + next.join.length > headCap) break;
     i += 1;
     head.push(next);
   }
-  // 停在一个松散列表中间：后面几项一起带上（放得下的话），放不下就把这个列表整个退回去
-  if (isList(head[head.length - 1]) && i + 1 < blocks.length && isList(blocks[i + 1])) {
+  // 停在一个列表中间：放得下整个带上；若前面已有独立正文结论段且放不下，把列表整个退回，否则保留已装下的完整列表项
+  if (isList(head[head.length - 1].text) && i + 1 < parts.length && isList(parts[i + 1].text)) {
     let j: number = i;
     let extra = 0;
-    while (j + 1 < blocks.length && isList(blocks[j + 1])) {
-      extra += blocks[j + 1].length + 2;
+    while (j + 1 < parts.length && isList(parts[j + 1].text)) {
+      extra += parts[j + 1].text.length + parts[j + 1].join.length;
       j += 1;
     }
+    const hasLeadProse: boolean = head.some((b: BriefPart) => !isList(b.text) && !isHeading(b.text) && !isOpener(b.text) && !isRoute(b.text));
     if (size() + extra <= headCap) {
-      head.push(...blocks.slice(i + 1, j + 1));
-    } else {
-      while (head.length > 1 && isList(head[head.length - 1])) head.pop();
+      head.push(...parts.slice(i + 1, j + 1));
+    } else if (hasLeadProse) {
+      while (head.length > 1 && isList(head[head.length - 1].text)) head.pop();
     }
   }
   // 不以光秃秃的小标题收尾
-  while (head.length > 1 && isHeading(head[head.length - 1])) head.pop();
-  const shown: string = head.join('\n\n');
-  if (shown.length > text.length * KEEP_MAX || head.length >= blocks.length) return null;
+  while (head.length > 1 && isHeading(head[head.length - 1].text)) head.pop();
+  const shown: string = joinParts(head);
+  if (shown.length > text.length * KEEP_MAX || head.length >= parts.length) return null;
   return { head: shown, total: text.length, rest: text.length - shown.length };
 }
 

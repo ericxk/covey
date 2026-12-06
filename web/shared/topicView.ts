@@ -277,6 +277,7 @@ export const isManualStoppedTurn = (status: string | null | undefined): boolean 
   status === 'stopped' || status === 'cancelled';
 export const isFailedTurn = (status: string | null | undefined): boolean =>
   status === 'failed' || status === 'interrupted';
+export const isStuckTurn = (status: string | null | undefined): boolean => status === 'stuck';
 export const isWaitingTurn = (status: string | null | undefined): boolean => status === 'waiting';
 export const isEndedTurn = (status: string | null | undefined): boolean =>
   typeof status === 'string' && ENDED_TURN_STATUSES.has(status);

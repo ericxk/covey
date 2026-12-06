@@ -21,6 +21,7 @@ import {
   isManualStoppedTurn,
   isOpenQuestion,
   isRunningTurnStatus,
+  isStuckTurn,
   isWaitingTurn,
   resolveProjectStatus,
   resolveTopicView,
@@ -41,6 +42,7 @@ export {
   isOpenQuestion,
   isRunningTurnStatus,
   isRunningTurnStatus as isRunningTurn,
+  isStuckTurn,
   isWaitingTurn,
   type ResolvedProjectStatus,
 };

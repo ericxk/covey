@@ -22,6 +22,7 @@ import { usePinTopic } from '../PinBits';
 import { openAvatarPicker } from '../ProjectAvatarPicker';
 import { moveTopicToProject, ProjectRenameInput, RenameInput } from '../TitleEdit';
 import { Sheet } from './Sheet';
+import { closeSwitcher } from './switcherStore';
 
 export const PhoneActionSheet: React.FC = () => {
   const target = usePhoneActionTarget();
@@ -54,6 +55,7 @@ export const PhoneActionSheet: React.FC = () => {
               className="tm-item"
               data-testid="phone-action-butler-new"
               onClick={() => {
+                closeSwitcher();
                 done();
                 void nav('/new');
               }}
@@ -98,6 +100,7 @@ export const PhoneActionSheet: React.FC = () => {
               className="tm-item"
               data-testid="phone-action-project-new"
               onClick={() => {
+                closeSwitcher();
                 done();
                 void nav(`/new?project=${encodeURIComponent(p.key)}`);
               }}
@@ -123,6 +126,7 @@ export const PhoneActionSheet: React.FC = () => {
               className="tm-item"
               data-testid="phone-action-project-avatar"
               onClick={() => {
+                closeSwitcher();
                 done();
                 const rect = document.querySelector('.cv .mtop')?.getBoundingClientRect() ?? new DOMRect(0, 0, 0, 46);
                 openAvatarPicker(p.key, { left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom }, true);
@@ -194,10 +198,11 @@ export const PhoneActionSheet: React.FC = () => {
             type="button"
             className="tm-item"
             data-testid="phone-action-topic-project"
-            onClick={() => {
-              done();
-              void nav(`/projects/${encodeURIComponent(t.project_key!)}`);
-            }}
+              onClick={() => {
+                closeSwitcher();
+                done();
+                void nav(`/projects/${encodeURIComponent(t.project_key!)}`);
+              }}
           >
             <Share2 aria-hidden="true" />
             <span className="tm-item-tx"><span>在专项里看</span></span>

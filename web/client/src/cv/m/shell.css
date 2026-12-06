@@ -2,17 +2,56 @@
    严格遵循样式分层与令牌刻度：手机样式全部在 @layer phone / @layer state 下并限定 .cv.m，桌面仅专项页头防溢在 @layer desktop。 */
 
 @layer desktop {
-  /* 桌面专项页头（全站仅专项页头含 .tabs）：标题过长时在 h1 内省略、状态胶囊不收缩，既防 macOS 1440px 压到「目标：」，也清掉 820px 窄桌面标题重叠 */
-  .cv:not(.m) .hd:has(.tabs) .l1 {
+  /* 桌面专项页头（全站仅专项页头含 .tabs）：标题优先保底可读宽度，次要副文与起止时间按容器宽度让位，杜绝 1440/1024 标题归零与状态胶囊重叠 */
+  .cv:not(.m) .hd:has(.tabs) {
+    container-type: inline-size;
+  }
+  .cv:not(.m) .hd:has(.tabs) .sp {
+    display: none;
+  }
+  .cv:not(.m) .hd:has(.tabs) .ttl {
+    flex: 1 1 0%;
     min-width: 0;
+    gap: 12px;
+  }
+  .cv:not(.m) .hd:has(.tabs) .l1 {
+    flex: 0 1 auto;
+    min-width: 0;
+    max-width: 100%;
+    overflow: hidden;
   }
   .cv:not(.m) .hd:has(.tabs) h1 {
+    flex: 0 1 auto;
     min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
   }
   .cv:not(.m) .hd:has(.tabs) .l1 .pill {
     flex-shrink: 0;
+  }
+  .cv:not(.m) .hd:has(.tabs) .goal {
+    flex: 1 999 0px;
+    min-width: 0;
+  }
+  .cv:not(.m) .hd:has(.tabs) > .t2,
+  .cv:not(.m) .hd:has(.tabs) > .tag,
+  .cv:not(.m) .hd:has(.tabs) > .tabs,
+  .cv:not(.m) .hd:has(.tabs) > .btn,
+  .cv:not(.m) .hd:has(.tabs) > .pj-menu {
+    flex-shrink: 0;
+  }
+  @container (max-width: 960px) {
+    .cv:not(.m) .hd:has(.tabs) .goal,
+    .cv:not(.m) .hd:has(.tabs) .pj-hd-when,
+    .cv:not(.m) .hd:has(.tabs) .pj-hd-gap {
+      display: none;
+    }
+  }
+  @media (max-width: 1023px) {
+    .cv:not(.m) .hd:has(.tabs) {
+      gap: 8px;
+      padding: 0 12px;
+    }
   }
 }
 
@@ -152,6 +191,11 @@
   .cv.m .lx-page {
     padding-bottom: 16px;
   }
+  .cv.m .lx-scope-sel {
+    min-height: var(--hit);
+    height: var(--hit);
+    font-size: var(--fs-input);
+  }
   /* 取消常驻底栏后周期任务露出更多操作行，补足行尾操作按钮 44px 触控热区 */
   .cv.m .sc-acts .mc-link {
     min-height: var(--hit);
@@ -213,17 +257,17 @@
     opacity: 0.35;
   }
 
-  /* 5. 切换圆钮右上角等你/停住角标（浅 #d95f02 / 深 #ea580c，全 0 隐藏，仅 stuck 退 8px 橙点） */
+  /* 5. 切换圆钮右上角等你/停住角标（全 0 隐藏，仅 stuck 退 8px 橙点） */
   .cv.m .sw-badge {
     position: absolute;
-    top: -3px;
-    right: -3px;
+    top: -4px;
+    right: -4px;
     min-width: 18px;
     height: 18px;
     padding: 0 4px;
     border-radius: var(--r-pill);
-    background: #ea580c;
-    color: #ffffff;
+    background: var(--badge-bg);
+    color: var(--badge-ink);
     font-family: var(--mono);
     font-size: 11px;
     font-weight: 600;
@@ -232,9 +276,6 @@
     box-shadow: 0 0 0 2px var(--bg);
     box-sizing: border-box;
     pointer-events: none;
-  }
-  .cv.m.light .sw-badge {
-    background: #d95f02;
   }
   .cv.m .sw-badge.dot-only {
     top: 0;

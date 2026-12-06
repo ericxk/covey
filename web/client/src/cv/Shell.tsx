@@ -51,7 +51,8 @@ import { SideArea } from './Sidebar';
 import { TabBar } from './TabBar';
 import { useBadgeOn } from './platformBadge';
 import { WorkTabBar } from './WorkTabBar';
-import { isSettingsPath, parseWorkRoute, readSavedWorkPath, resolvePhoneBootRoute, syncRouteToWorkTabs, tabId, useWorkTabs, type WorkTab } from './workTabs';
+import { fetchWanted } from './ArchiveFetch';
+import { isSettingsPath, parseWorkRoute, pruneWorkTabs, readSavedWorkPath, resolvePhoneBootRoute, syncRouteToWorkTabs, tabId, useWorkTabs, type WorkTab } from './workTabs';
 import { ProjectAvatarPicker } from './ProjectAvatarPicker';
 import { QuickSwitch } from './QuickSwitch';
 import { usePhoneActionTarget } from './actions';
@@ -231,10 +232,12 @@ const Shell: React.FC = () => {
     return () => window.clearTimeout(t);
   }, [booting, fetched]);
   useScrollMemory();
-  // 手机冷启动：新设备首次打开根路径 `/` 默认进入管家 `/butler`，同设备再开恢复上次停留路由（存 localStorage）
+  // 手机冷启动：新设备首次打开根路径 `/` 默认进入管家 `/butler`，同设备再开恢复上次停留路由（存 localStorage）；
+  // 仅在首挂载即为手机壳时生效，桌面拖窄窗口中途不误触发跳转
+  const initDesktop = useRef<boolean>(desktop);
   const bootRedirecting = useRef<boolean>(false);
   useLayoutEffect(() => {
-    if (desktop || phoneBootDone) return;
+    if (desktop || initDesktop.current || phoneBootDone) return;
     phoneBootDone = true;
     const target: string | null = resolvePhoneBootRoute(loc.pathname, loc.search, loc.hash, readSavedWorkPath());
     if (target) {
@@ -242,13 +245,29 @@ const Shell: React.FC = () => {
       void navigate(target, { replace: true });
     }
   }, [desktop, loc.pathname, loc.search, loc.hash, navigate]);
-  // 手机端同步写入最近打开（workTabs.ts）与上次停留路由；桌面端由 WorkTabBar 负责（保留刚关闭防回弹逻辑）
+  // 线上快照落地后双端统一清理已删除的话题/专项标签与失效的冷启恢复路径（?fetch=1 正在取回归档话题时豁免）
+  useEffect(() => {
+    if (!fetched || !data || (!data.topics.length && !data.projects.length)) return;
+    const active: WorkTab | null = parseWorkRoute(loc.pathname);
+    const keep: ReadonlySet<string> | undefined = active?.type === 'topic' && fetchWanted(loc.search) ? new Set([active.key]) : undefined;
+    pruneWorkTabs(
+      new Set(data.topics.map((t) => t.key)),
+      new Set(data.projects.map((p) => p.key)),
+      keep,
+      Boolean(data.butler_key),
+    );
+  }, [fetched, data, loc.pathname, loc.search]);
+  // 手机端同步写入最近打开（workTabs.ts）与上次停留路由；已确认不存在的失效话题不写回，避免下次冷启陷入死循环
   useEffect(() => {
     if (desktop) return;
     if (bootRedirecting.current && loc.pathname === '/') return;
     bootRedirecting.current = false;
+    const parsed: WorkTab | null = parseWorkRoute(loc.pathname);
+    if (fetched && data && parsed?.type === 'topic' && !fetchWanted(loc.search) && !data.topics.some((t) => t.key === parsed.key)) {
+      return;
+    }
     syncRouteToWorkTabs(loc.pathname, loc.search);
-  }, [desktop, loc.pathname, loc.search]);
+  }, [desktop, fetched, data, loc.pathname, loc.search]);
   // 切页按方向动一下（手机进出二级页左右推、一级页之间淡入；电脑轻轻淡入），手机键盘开着时工作台对齐可视区（pageMotion.ts）
   const pageRef = usePageMotion<HTMLElement>(!desktop);
   useKeyboardFit(!desktop);

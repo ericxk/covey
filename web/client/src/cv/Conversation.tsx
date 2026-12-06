@@ -61,6 +61,7 @@ import { useConvRoute } from './useConvRoute';
 import { runningTargetJobId, useConvStop } from './useConvStop';
 import { scrollBehavior } from './scrollMotion';
 import { TurnActionsCtx } from './AnswerFoot';
+import { SwitchButton } from './TabBar';
 import type { ShareRound } from './shareFormat';
 
 const ShareModalLazy = React.lazy(() => import('./ShareModal').then((m) => ({ default: m.ShareModal })));
@@ -249,7 +250,7 @@ export const Conversation: React.FC<{
     [groups, room, topicKey],
   );
   const older: boolean = room ? hasOlder(rq.data) : hasOlder(tq.data);
-  const { start, shown, canEarlier, earlier, fetchingOlder, olderRef, setJump, focusCollab } = useFeedWindow({
+  const { start, shown, canEarlier, earlier, fetchingOlder, olderRef, setJump, focusCollab, pendingTarget } = useFeedWindow({
     topicKey, desktop, groups, hall, anchor, roomTurns, room, roomProject, older, qc, box, fs, userAt, hold, loaded, paneActive, turns, location, syncLatest, setHl,
   });
   // 条目三层收拢与动态组自动合并：对话块 / 动作行 / 动态组
@@ -417,6 +418,7 @@ export const Conversation: React.FC<{
           <p style={{ color: 'var(--t3)', margin: '0 0 10px' }}>话题本身照常在 Covey 里，点“重试”再读一次。</p>
           <button type="button" className="btn" onClick={() => refetch()}>重试</button>
         </div>
+        {desktop ? null : <SwitchButton variant="float" />}
       </div>
     );
   }
@@ -570,6 +572,7 @@ export const Conversation: React.FC<{
                     cluster={row}
                     now={now}
                     hl={hl}
+                    pendingTarget={pendingTarget}
                     focusCollab={focusCollab}
                     snap={snap}
                     topicMap={topicMap}
@@ -612,6 +615,7 @@ export const Conversation: React.FC<{
                     topicKey={topicKey}
                     liveTopic={g.agent && isRunningTurn(g.agent) ? topic : undefined}
                     replyRef={g.agent ? replyMap.get(g.agent.key) : undefined}
+                    autoReport={row.autoReport}
                     opNotes={recentOps.length ? recentOps : undefined}
                     lastOwnerKey={lastOwnerKey}
                   />
@@ -663,7 +667,7 @@ export const Conversation: React.FC<{
                     })() : null}
                   </>
                 ) : (
-                  <ChatRound owner={g.owner} agent={g.agent} hl={hl?.seq ?? null} who={who} opNotes={recentOps.length ? recentOps : undefined} lastOwnerKey={lastOwnerKey} />
+                  <ChatRound owner={g.owner} agent={g.agent} hl={hl?.seq ?? null} who={who} autoReport={row.autoReport} opNotes={recentOps.length ? recentOps : undefined} lastOwnerKey={lastOwnerKey} />
                 )}
               </React.Fragment>
             );

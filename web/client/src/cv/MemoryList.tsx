@@ -31,7 +31,7 @@ export function useV43TopicEntries(topicKey: string | null | undefined, enabled 
   const q = useMemoryKey<MemoryTopicsData>(rev && enabled ? 'memory:topics' : null, rev);
   if (!index || !index.on) return idx.isLoading ? undefined : null;
   if (!rev) return [];
-  const t = q.data?.data?.topics.find((x) => x.topic_key === topicKey);
+  const t = q.data?.data?.topics?.find((x) => x.topic_key === topicKey);
   return t ? t.entries : q.isLoading ? undefined : [];
 }
 

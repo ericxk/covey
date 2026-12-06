@@ -1,5 +1,5 @@
 import React, { startTransition, useEffect, useMemo, useState } from 'react';
-import { Link, useLocation, useNavigate } from 'react-router-dom';
+import { Link, Navigate, useLocation, useNavigate } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import { BookOpen, ExternalLink, FolderInput, FolderOutput, Link2, ListOrdered, MoreHorizontal, PanelRight, Pencil, Pin, Share2, UserPlus, X } from 'lucide-react';
 import type { SnapshotProject, SnapshotTopic, TurnView } from '@shared/api.interface';
@@ -8,6 +8,8 @@ import { useSettings, useSnapshot, useSnapshotLive, useTurns } from '@client/src
 import { shortTime } from './format';
 import { Conversation } from './Conversation';
 import { Head } from './Shell';
+import { SwitchButton } from './TabBar';
+import { clearInvalidLastWorkPath } from './workTabs';
 import { Pill } from './ui';
 import { Sheet } from './m/Sheet';
 import { engineText, harnessTitle, toneWord, type ToneKey } from './lib';
@@ -38,17 +40,21 @@ import { MemoryList, useV43TopicEntries } from './MemoryList';
 import { briefOf } from './memoryCenter';
 import { useTopicOverlayOps } from './sendOp';
 
-/** 网页上只能看的话题（如机器人已不在该群）：说明原因，仍支持置顶、改名与记为看过 */
-const ReadOnlyBar: React.FC<{ t: SnapshotTopic }> = ({ t }) => (
-  <div className="g-ro" role="note" data-testid="topic-readonly-bar">
-    <span>{readonlyWords(t)}</span>
-    {t.chat?.open_url ? (
-      <a className="btn sm" href={t.chat.open_url} target="_blank" rel="noreferrer">
-        {isLeftGroup(t) ? '打开原群查看' : '在飞书打开'}
-      </a>
-    ) : null}
-  </div>
-);
+/** 网页上只能看的话题（如机器人已不在该群）：说明原因，仍支持置顶、改名与记为看过；手机端左端保留 44px 切换圆钮 */
+const ReadOnlyBar: React.FC<{ t: SnapshotTopic }> = ({ t }) => {
+  const desktop: boolean = useIsDesktop();
+  return (
+    <div className="g-ro" role="note" data-testid="topic-readonly-bar">
+      {desktop ? null : <span className="g-ro-sw"><SwitchButton variant="inline" /></span>}
+      <span>{readonlyWords(t)}</span>
+      {t.chat?.open_url ? (
+        <a className="btn sm" href={t.chat.open_url} target="_blank" rel="noreferrer">
+          {isLeftGroup(t) ? '打开原群查看' : '在飞书打开'}
+        </a>
+      ) : null}
+    </div>
+  );
+};
 
 /** 页头：桌面保留元信息、专项入口、抽屉钮与主按钮；手机瘦身为 3 槽（← ｜ T 号 + 单行标题 ｜ ⋯ 面板） */
 const TopicHead: React.FC<{
@@ -369,7 +375,8 @@ const TopicPage: React.FC = () => {
   const wide: boolean = useIsWide();
   const desktop: boolean = useIsDesktop();
   const { data: snap } = useSnapshot();
-  const { data, isPlaceholderData } = useTurns(key);
+  const snapLive: boolean = useSnapshotLive();
+  const { data, isPlaceholderData, isLoading: turnsLoading, isError: turnsError } = useTurns(key);
   // “去回答”第 0 帧（T1081 三期）：进一个有题在等的话题时，先只画页头、问题卡（快照里的题，能直接点答）和输入框；
   // 对话、总览、配置栏、右栏下一帧（rAF + 低优先级）再补。只在进这个话题的那一下决定，停在页里时来了新题不再“先收起来”
   // 地址带 ?seq=、?turn=、?collab=（要定位到某一轮）时不先收起对话（T1120 F1：收起的那一帧定位找不到目标，放开后落到页底）
@@ -405,6 +412,10 @@ const TopicPage: React.FC = () => {
   const qKeys: Set<string> = openQuestionKeys(snap);
   // 精简快照里归档话题没有 config：退回轮次接口回的完整 topic.config（换配置栏照旧有东西画）
   const t: SnapshotTopic | undefined = withTurnsConfig(snap?.topics.find((x: SnapshotTopic) => x.key === key), data?.topic);
+  const missingTopic: boolean = Boolean(snap && snapLive && !t && !fetchWanted(loc.search) && !turnsLoading && (turnsError || !data?.topic));
+  useEffect(() => {
+    if (missingTopic) clearInvalidLastWorkPath(loc.pathname);
+  }, [missingTopic, loc.pathname]);
   const turnsReady: boolean = !!data && !isPlaceholderData;
   const turns: TurnView[] = turnsReady ? (data?.turns ?? []) : [];
   const last: TurnView | undefined = lastAgent(turns);
@@ -421,15 +432,20 @@ const TopicPage: React.FC = () => {
   const drawerCount: string = t?.progress?.plan_total
     ? `${t.progress.plan_done ?? 0}/${t.progress.plan_total}`
     : '';
-  // 超过 30 天、网页上没有的话题（搜索里点了带 ?fetch=1 来）：先取回，有了再画对话
+  // 超过 30 天、网页上没有的话题（搜索里点了带 ?fetch=1 来）：先取回，有了再画对话；手机保留页头与切换入口
   if (!t && fetchWanted(loc.search)) {
     return (
       <div className="a-topic">
         <div className="a-center">
+          <Head title="归档话题" back="/search" />
           <ArchiveFetch topicKey={key} here={false} />
         </div>
       </div>
     );
+  }
+  // 线上快照与轮次接口均确认话题已不存在：清理失效记录并回到看板，避免手机冷启恢复时陷入错误死循环
+  if (missingTopic) {
+    return <Navigate to="/" replace />;
   }
   return (
     <div className="a-topic">

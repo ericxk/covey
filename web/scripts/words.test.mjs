@@ -14,6 +14,17 @@ const require = createRequire(import.meta.url);
 const ts = require('typescript');
 const CV = join(dirname(fileURLToPath(import.meta.url)), '..', 'client', 'src', 'cv');
 
+/** 递归收集 cv/ 下全部 .ts/.tsx 文件（返回相对 CV 的 POSIX 路径，防止 cv/m/ 等子目录漏扫） */
+function walkTs(dir = CV, prefix = '') {
+  const out = [];
+  for (const e of readdirSync(dir, { withFileTypes: true })) {
+    const rel = prefix ? `${prefix}/${e.name}` : e.name;
+    if (e.isDirectory()) out.push(...walkTs(join(dir, e.name), rel));
+    else if (/\.(ts|tsx)$/u.test(e.name)) out.push(rel);
+  }
+  return out.sort();
+}
+
 /* ---------- P1-C1：Covey 停推 ---------- */
 test('停推灰字：3 分钟内不说；之后“N 分钟没同步”，再久说小时、天；从没同步过是“还没同步”', () => {
   const now = Date.parse('2026-11-22T23:00:00+08:00');
@@ -69,7 +80,7 @@ test('话题页的动作结果行：同一套说法；换配置、恢复办好�
 
 test('各处发件都走 opWords 或 sendOp，不再各写一套“没有回应”“没有成功”', () => {
   const offenders = [];
-  for (const f of readdirSync(CV).filter((n) => /\.(ts|tsx)$/u.test(n))) {
+  for (const f of walkTs()) {
     const src = strings(f).join('\n');
     if (/Covey 没有回应|没有成功|没开看板），先只记|已发出，等 Covey 执行|已提交，等 Covey 执行/u.test(src)) offenders.push(f);
   }
@@ -124,7 +135,7 @@ function strings(file) {
 test('页面代码里给人看的字没有退役的状态词（covey look.RETIRED + 网页旧说法）', () => {
   const words = [...Object.values(RETIRED).flat(), ...WEB_RETIRED];
   const hits = [];
-  for (const f of readdirSync(CV).filter((n) => /\.(ts|tsx)$/u.test(n) && n !== 'look.gen.ts')) {
+  for (const f of walkTs().filter((n) => n !== 'look.gen.ts')) {
     for (const s of strings(f)) {
       for (const w of words) {
         const bad = SHORT.has(w) ? s === w || s.startsWith(`${w}：`) || s.startsWith(`${w}:`) : s.includes(w);
@@ -230,7 +241,7 @@ const GLOSSARY_OK = new Map([]);
 test('页面代码里给人看的字没有名词表的旧词（核心 glossary_words 的口径）', () => {
   const find = glossaryRetired();
   const hits = [];
-  for (const f of readdirSync(CV).filter((n) => /\.(ts|tsx)$/u.test(n) && n !== 'look.gen.ts')) {
+  for (const f of walkTs().filter((n) => n !== 'look.gen.ts')) {
     for (const s of strings(f)) {
       const m = find(s);
       if (m && !(GLOSSARY_OK.get(f) ?? []).includes(m[0])) hits.push(`${f}: “${s.slice(0, 40)}” 含 ${m[0]}`);
@@ -244,7 +255,7 @@ const ZANWU_OK = new Set(['暂无待处理']);
 
 test('空状态不写“暂无”：说为什么空、下一步做什么（ui.md 第 7 节；“暂无待处理”是看板结论带定下的说法）', () => {
   const hits = [];
-  for (const f of readdirSync(CV).filter((n) => /\.(ts|tsx)$/u.test(n) && n !== 'look.gen.ts')) {
+  for (const f of walkTs().filter((n) => n !== 'look.gen.ts')) {
     for (const s of strings(f)) if (s.includes('暂无') && !ZANWU_OK.has(s)) hits.push(`${f}: “${s.slice(0, 40)}”`);
   }
   assert.deepEqual(hits, []);

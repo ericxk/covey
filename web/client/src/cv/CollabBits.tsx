@@ -98,19 +98,24 @@ const AskRow: React.FC<{
 export const CollabBlock: React.FC<{
   c: CollabView | undefined;
   seq: number;
+  topicKey?: string;
   snap: SnapshotResponse | undefined;
   butler: string | null;
   /** 链接里的 ?collab= 指着它：展开、闪一下 */
   focus?: boolean;
   onQuote?: (q: QuoteRef) => void;
-}> = ({ c, seq, snap, butler, focus = false, onQuote }) => {
+}> = ({ c, seq, topicKey, snap, butler, focus = false, onQuote }) => {
   const [open, setOpen] = useState<boolean>(() => focus || c?.state === 'open');
+  const [autoFocus, setAutoFocus] = useState<boolean>(focus);
   const [stopping, setStopping] = useState<boolean>(false);
   const sendWait = useSendAndWait();
   const stopTimer = useRef<number>(0);
-  useEffect(() => {
-    if (focus) setOpen(true);
-  }, [focus]);
+  if (focus && !autoFocus) {
+    setAutoFocus(true);
+    if (!open) setOpen(true);
+  } else if (!focus && autoFocus) {
+    setAutoFocus(false);
+  }
   // 协作停下了（停止钮没了）或组件卸了：等着放开的定时器一并收掉
   const ended: boolean = !c || !stoppable(c);
   useEffect(() => {
@@ -138,7 +143,7 @@ export const CollabBlock: React.FC<{
     who: `${l.ask.reply ? l.to : l.from}（协作往返）`, text: l.ask.reply?.text || l.text,
   });
   return (
-    <div className={`cb${open ? ' open' : ''}${focus ? ' hl' : ''}`} data-seq={seq} data-collab={c.key} data-testid="collab-block">
+    <div className={`cb${open ? ' open' : ''}${focus ? ' hl' : ''}`} data-seq={seq} data-topic-key={topicKey || undefined} data-collab={c.key} data-testid="collab-block">
       <div className="cb-top">
         <button type="button" className="cb-head" onClick={() => setOpen(!open)} aria-expanded={open}>
           {open ? <ChevronDown /> : <ChevronRight />}
@@ -175,18 +180,19 @@ const PHASE_WORD: Record<Receipt['phase'], string> = { done: '已协助', live: 
 export const CollabReceipt: React.FC<{
   r: Receipt;
   rows: TurnView[];
+  topicKey?: string;
   c: CollabView | undefined;
   snap: SnapshotResponse | undefined;
   butler: string | null;
   onReply: () => void;
-}> = ({ r, rows, c, snap, butler, onReply }) => {
+}> = ({ r, rows, topicKey, c, snap, butler, onReply }) => {
   const [open, setOpen] = useState<boolean>(false);
   const said: string = rows.find((t: TurnView) => t.role === 'event')?.body ?? '';
   const title: React.ReactNode = r.name && r.integrator
     ? <>{PHASE_WORD[r.phase]} <WhoKey k={r.integrator} snap={snap} butler={butler} /></>
     : r.name ? `${PHASE_WORD[r.phase]} ${r.name}` : said || PHASE_WORD[r.phase];
   return (
-    <div className={`cb-rcpt ph-${r.phase}`} data-seq={r.seq || undefined} data-collab={r.collab} data-testid="collab-receipt">
+    <div className={`cb-rcpt ph-${r.phase}`} data-seq={r.seq || undefined} data-topic-key={topicKey || undefined} data-collab={r.collab} data-testid="collab-receipt">
       <div className="cb-rline">
         <span className={`cb-dot ph-${r.phase}`} />
         <b>{title}</b>

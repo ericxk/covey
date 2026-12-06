@@ -160,6 +160,22 @@ export function reorderTabs(tabs: readonly WorkTab[], fromId: string, toIdx: num
   return next;
 }
 
+/** 校验单条持久化路径在最新快照下是否仍然有效（清理失效话题/专项冷启死循环） */
+export function isWorkPathValid(
+  path: string,
+  topicKeys: ReadonlySet<string>,
+  projectKeys: ReadonlySet<string>,
+  keepTopicKeys?: ReadonlySet<string>,
+  hasButler = true,
+): boolean {
+  const pathname: string = path.split(/[?#]/u)[0] || '/';
+  const tab: WorkTab | null = parseWorkRoute(pathname);
+  if (!tab) return true;
+  if (tab.type === 'butler') return hasButler;
+  if (tab.type === 'topic') return topicKeys.has(tab.key) || !!keepTopicKeys?.has(tab.key);
+  return projectKeys.has(tab.key);
+}
+
 /** 快照加载后清理已不存在的话题、专项或管家标签（正在 ?fetch=1 取回的老话题按 keepTopicKeys 豁免） */
 export function pruneTabs(
   tabs: readonly WorkTab[],
@@ -304,9 +320,19 @@ export function pruneWorkTabs(
   keepTopicKeys?: ReadonlySet<string>,
   hasButler = true,
 ): void {
-  if (!tabsState.length) return;
-  const next: WorkTab[] = pruneTabs(tabsState, topicKeys, projectKeys, keepTopicKeys, hasButler);
-  if (next !== tabsState) saveTabs(next);
+  if (tabsState.length) {
+    const next: WorkTab[] = pruneTabs(tabsState, topicKeys, projectKeys, keepTopicKeys, hasButler);
+    if (next !== tabsState) saveTabs(next);
+  }
+  if (lastWorkPersisted && !isWorkPathValid(lastWorkPathState, topicKeys, projectKeys, keepTopicKeys, hasButler)) {
+    saveLastWorkPath('/');
+  }
+}
+
+/** 确认当前话题已不存在时立即清掉上次停留路径，避免下次手机冷启再次落入失效死页 */
+export function clearInvalidLastWorkPath(pathname: string): void {
+  const curPath: string = lastWorkPathState.split(/[?#]/u)[0] || '/';
+  if (curPath === pathname) saveLastWorkPath('/');
 }
 
 export const getLastWorkPath = (): string => lastWorkPathState;

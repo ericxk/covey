@@ -160,7 +160,7 @@ test('大厅与负责人页外部 ?seq= 按原始 orig_seq + topic_key 映射到
 
 test('手机窄屏下统一动作行 .act-head 与动态组 .act-cl-head 保 44px 触控高度且摘要单行截断', () => {
   const actSrc = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'client', 'src', 'cv', 'ActRow.tsx'), 'utf8');
-  assert.match(actSrc, /act-st\$\{failed \? ' is-bad' : ''\}/u);
+  assert.match(actSrc, /act-st\$\{failed \? ' is-bad' : running \? ' is-run' : ''\}/u);
   const css = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'client', 'src', 'cv', 'act.css'), 'utf8');
   const phone = css.slice(css.indexOf('@layer phone'));
   assert.match(phone, /\.cv\.m \.act-head,\s*\.cv\.m \.act-cl-head\s*\{[^}]*min-height:\s*var\(--hit\)/u);

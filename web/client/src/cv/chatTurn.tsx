@@ -14,7 +14,7 @@ import { fmtDur, fmtTok, fmtWindow, shortWhen } from './format';
 import { isAnswerBody, liveProgressNote, quotePreview, saidLabel, shownText } from './topicText';
 import { Notes } from './turnBits';
 import { opLine, STOPPING_WORD } from './opWords';
-import { isOutboxFailed } from './topicSelectors';
+import { isFailedTurn, isOutboxFailed } from './topicSelectors';
 import { SentImages, ShownImages, withoutImageLine, type DrawnImage } from './TurnImages';
 import { useLocalImages, type LocalImage } from '@client/src/lib/conv-store';
 
@@ -198,9 +198,10 @@ export const AgentTurn = React.memo(function AgentTurn({ turn, hl, who, avatar, 
         : summary
     ));
   }, []);
-  const folded = useMemo(() => (brief ? answerBrief(turn.body) : null), [brief, turn.body]);
-  const autoFolded = useMemo(() => (!folded && autoReport ? answerBriefAuto(turn.body) : null), [folded, autoReport, turn.body]);
-  const activeFold = folded ?? autoFolded;
+  const activeFold = useMemo(() => {
+    if (!brief) return null;
+    return autoReport ? (answerBriefAuto(turn.body) ?? answerBrief(turn.body)) : answerBrief(turn.body);
+  }, [brief, autoReport, turn.body]);
   const st = turnStats(turn);
   const elapsed: number | null = live && turn.started_at ? now - turn.started_at : (st?.seconds ?? turn.seconds ?? null);
   const chipElapsed: number | null = elapsed ?? (loadedMeta && loadedMeta.toolSec > 0 ? loadedMeta.toolSec : null);
@@ -237,8 +238,10 @@ export const AgentTurn = React.memo(function AgentTurn({ turn, hl, who, avatar, 
     : undefined;
 
   const showNormalFoot: boolean = !live && ((Boolean(turn.body) && !hideBody) || Boolean(processEntry));
-  const showFailedFoot: boolean = !live && Boolean(hideBody) && turn.status === 'failed';
+  const showFailedFoot: boolean = !live && Boolean(hideBody) && isFailedTurn(turn.status);
   const bodySource: string = activeFold && !whole ? activeFold.head : turn.body;
+  const headTime: string = shortWhen(turn.ended_at || turn.started_at);
+  const syncRefTime: string = replyRef?.kind === 'sync' && replyRef.at ? shortWhen(replyRef.at) : '';
 
   return (
     <div className="msg" data-seq={turn.seq} data-topic-key={turn.topic_key || topicKey || undefined} data-room-key={roomKey} style={ring}>
@@ -246,7 +249,7 @@ export const AgentTurn = React.memo(function AgentTurn({ turn, hl, who, avatar, 
       <div className="who">
         {avatar ?? <span className="avc">{who.slice(0, 1)}</span>}
         <b>{who}</b>
-        <span>{shortWhen(turn.ended_at || turn.started_at)}</span>
+        <span>{headTime}</span>
         {live && (roomKey || brief) ? <Pill tone="running" /> : null}
       </div>
       {replyRef ? (
@@ -255,7 +258,7 @@ export const AgentTurn = React.memo(function AgentTurn({ turn, hl, who, avatar, 
           <span>
             {replyRef.kind === 'reply'
               ? `回你${replyRef.at ? ` ${shortWhen(replyRef.at)}` : ''}${replyRef.text ? `「${replyRef.text}」` : ''}`
-              : `${autoReport ? '自己醒来 · 同步进展' : '同步进展'}${replyRef.at ? ` · ${shortWhen(replyRef.at)}` : ''}`}
+              : `${autoReport ? '自己醒来 · 同步进展' : '同步进展'}${syncRefTime && syncRefTime !== headTime ? ` · ${syncRefTime}` : ''}`}
           </span>
         </div>
       ) : autoReport ? (
@@ -284,15 +287,10 @@ export const AgentTurn = React.memo(function AgentTurn({ turn, hl, who, avatar, 
         />
       ) : null}
       {turn.body && !live && !hideBody ? <Md body={brief ? routeBreaks(bodySource) : bodySource} dim={false} /> : null}
-      {folded && !whole && !live && !hideBody ? (
+      {activeFold && !whole && !live && !hideBody ? (
         <button type="button" className="brief-more" onClick={() => setWhole(true)} aria-expanded={false} data-testid="brief-more">
           <ChevronDown aria-hidden="true" />
-          展开剩余全文 · 约 {aboutChars(folded.rest)} 字
-        </button>
-      ) : autoFolded && !whole && !live && !hideBody ? (
-        <button type="button" className="brief-more" onClick={() => setWhole(true)} aria-expanded={false} data-testid="brief-more">
-          <ChevronDown aria-hidden="true" />
-          展开剩余全文 · 约 {aboutChars(autoFolded.rest)} 字
+          展开剩余全文 · 约 {aboutChars(activeFold.rest)} 字
         </button>
       ) : null}
       {turn.images?.length ? <ShownImages images={turn.images} /> : null}
@@ -334,14 +332,14 @@ export const AgentTurn = React.memo(function AgentTurn({ turn, hl, who, avatar, 
           footer={<Figures turn={turn} />}
         />
       ) : null}
-      {turn.status === 'failed' ? fail ?? <p style={{ color: 'var(--fail)', fontSize: 12 }}>这一轮停住了</p> : null}
+      {isFailedTurn(turn.status) ? fail ?? <p style={{ color: 'var(--fail)', fontSize: 12 }}>这一轮停住了</p> : null}
       {turn.status === 'stopped' ? <p className="t3" style={{ fontSize: 12 }}>这一轮已停止</p> : null}
     </div>
   );
 });
 
 /** 一轮：你说的几句（气泡）和回答 */
-export const ChatRound = React.memo(function ChatRound({ owner, agent, hl, who, avatar, fail, hideBody, topicKey, liveTopic, replyRef, opNotes, lastOwnerKey }: {
+export const ChatRound = React.memo(function ChatRound({ owner, agent, hl, who, avatar, fail, hideBody, topicKey, liveTopic, replyRef, autoReport, opNotes, lastOwnerKey }: {
   owner: TurnView[];
   agent: TurnView | null;
   hl: number | null;
@@ -352,6 +350,7 @@ export const ChatRound = React.memo(function ChatRound({ owner, agent, hl, who, 
   topicKey?: string;
   liveTopic?: SnapshotTopic;
   replyRef?: ReplyRef;
+  autoReport?: boolean;
   opNotes?: OutboxView[];
   lastOwnerKey?: string | null;
 }) {
@@ -366,7 +365,7 @@ export const ChatRound = React.memo(function ChatRound({ owner, agent, hl, who, 
           opNotes={opNotes?.length && o.key === lastOwnerKey ? opNotes : undefined}
         />
       ))}
-      {agent ? <AgentTurn turn={agent} hl={hl === agent.seq} who={who} avatar={avatar} fail={fail} hideBody={hideBody} topicKey={topicKey} liveTopic={liveTopic} replyRef={replyRef} /> : null}
+      {agent ? <AgentTurn turn={agent} hl={hl === agent.seq} who={who} avatar={avatar} fail={fail} hideBody={hideBody} topicKey={topicKey} liveTopic={liveTopic} replyRef={replyRef} autoReport={autoReport} /> : null}
     </>
   );
 });

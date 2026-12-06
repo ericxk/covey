@@ -29,14 +29,17 @@ export function hasDeepLink(search: string): boolean {
 /** 进一个话题时第 0 帧要不要先只画问题卡：有开着的题、而且地址里没带要定位的那一轮 */
 export const enterHold = (asking: boolean, search: string): boolean => asking && !hasDeepLink(search);
 
-/** 深链定位（?seq=、?collab=）这一次该做什么（Conversation 的两个定位 effect 共用，T1120 F1）：
+/** 深链定位（?seq=、?collab=）这一次该做什么（Conversation 的两个定位 effect 共用）：
  *  wait 是还不能定位（第 0 帧只画问题卡的那一帧、轮次还没到）：不记成“定位过”，放开后再来；
- *  scroll 是目标已画出来，滚过去；expand 是在窗口外更早的组里，放大窗口；fetch 是还没取到，往前取；none 是找不到也没法取 */
-export type LocateAction = 'wait' | 'scroll' | 'expand' | 'fetch' | 'none';
+ *  scroll 是目标已画出来，滚过去；expand 是在窗口外更早的组里，放大窗口；
+ *  reveal 是目标已在当前窗口内但藏在折叠动态组中尚未挂载 DOM，需先展开动态组再滚动；
+ *  fetch 是还没取到，往前取；none 是找不到也没法取 */
+export type LocateAction = 'wait' | 'scroll' | 'expand' | 'reveal' | 'fetch' | 'none';
 export function locateAction(o: { hold: boolean; loaded: boolean; found: boolean; groupIndex: number; start: number; canFetchOlder: boolean }): LocateAction {
   if (o.hold || !o.loaded) return 'wait';
   if (o.found) return 'scroll';
   if (o.groupIndex >= 0 && o.groupIndex < o.start) return 'expand';
+  if (o.groupIndex >= 0 && o.groupIndex >= o.start) return 'reveal';
   if (o.groupIndex < 0 && o.canFetchOlder) return 'fetch';
   return 'none';
 }

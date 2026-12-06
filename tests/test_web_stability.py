@@ -121,6 +121,34 @@ class StabilityRulesTest(unittest.TestCase):
         self.assertEqual(len(problems), 1)
         self.assertIn("控制台有 1 条报错", problems[0])
 
+    def test_squeezed_desktop_header_and_pill_goal_overlap_fail_stability(self):
+        looks = steady()
+        looks["desktop"]["project"] = look(title_w=13, title_cut=True, hd_overlap="pill×goal")
+        problems = web_shots.stability_problems(looks)
+        self.assertEqual(len(problems), 2)
+        self.assertIn("页头标题被挤成 13px", problems[0])
+        self.assertIn("状态胶囊与副文重叠", problems[1])
+
+    def test_hosted_watermark_and_desktop_header_guard_rules(self):
+        ok_hosted = [{"size": "375x667", "badge": True, "in_w": 203, "has_stop": True, "has_queue": True, "overlaps": []}]
+        self.assertEqual(web_shots.hosted_guard_problems(ok_hosted), [])
+        bad_hosted = [{"size": "375x667", "badge": False, "in_w": 0, "has_stop": True, "has_queue": False, "overlaps": ["发送 叠 20×3"]}]
+        probs = web_shots.hosted_guard_problems(bad_hosted)
+        self.assertEqual(len(probs), 4)
+        self.assertIn(".has-plat-badge", probs[0])
+        self.assertIn("停止与排队双按钮", probs[1])
+        self.assertIn("小于 120px", probs[2])
+        self.assertIn("平台浮标重叠", probs[3])
+
+        ok_header = [{"size": "1024x768", "h1_w": 218, "has_new_btn": True, "overlap": ""}]
+        self.assertEqual(web_shots.header_guard_problems(ok_header), [])
+        bad_header = [{"size": "1440x900", "h1_w": 13, "has_new_btn": False, "overlap": "pill×goal 18×12"}]
+        hprobs = web_shots.header_guard_problems(bad_header)
+        self.assertEqual(len(hprobs), 3)
+        self.assertIn("+ 新话题", hprobs[0])
+        self.assertIn("小于 120px", hprobs[1])
+        self.assertIn("重叠", hprobs[2])
+
     def test_scale_fixture_matches_target_cardinality(self):
         items = web_shots.demo_scale_items(1_796_000_000.0)
         projects = [it for it in items if it["type"] == "project"]

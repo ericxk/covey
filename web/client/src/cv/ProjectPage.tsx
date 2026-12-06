@@ -365,7 +365,7 @@ const ProjectPage: React.FC = () => {
     </Suspense>
   ) : null;
   const panelWord: string = view === 'rail' ? '子话题与文件' : view === 'memory' ? '记忆' : '';
-  const phoneTitle: React.ReactNode = panelWord
+  const phoneTitle: React.ReactNode = panelWord && !renaming
     ? <>{panelWord}<span className="pj-ttl-p"> · {p.title}</span></>
     : view === 'brief' && !renaming
       ? <>{p.title}<span className="pj-ttl-suf"> · 简报</span></>
@@ -399,9 +399,9 @@ const ProjectPage: React.FC = () => {
         right={
           desktop ? (
             <>
-              {p.counts.running ? <span className="t2 short" style={{ fontSize: 12 }}>{p.counts.running} 在做</span> : null}
-              {started ? <span className="tag t">{started}</span> : null}
-              <span style={{ width: 8 }} />
+              {p.counts.running ? <span className="t2 short pj-hd-run" style={{ fontSize: 12 }}>{p.counts.running} 在做</span> : null}
+              {started ? <span className="tag t pj-hd-when">{started}</span> : null}
+              <span className="pj-hd-gap" style={{ width: 8 }} />
               <ProjectTabs base={base} view={view} />
               {view === 'chat' && lead ? (
                 <button

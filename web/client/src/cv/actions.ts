@@ -139,12 +139,14 @@ export function butlerActionFlags(caps: ActionCaps): ButlerActionFlags {
   };
 }
 
-/** 将应用内路径拼成完整绝对链接（兼容子路径部署） */
-export function buildActionHref(appPath: string): string {
-  if (typeof window === 'undefined') return appPath;
-  const base: string = (import.meta.env.BASE_URL || '/').replace(/\/+$/u, '');
+/** 将应用内路径拼成完整绝对链接（兼容子路径部署；不使用 import.meta.env.BASE_URL，避免托管 CDN 域名拼坏链接） */
+export function buildActionHref(appPath: string, basePath: string = process.env.CLIENT_BASE_PATH || ''): string {
   const clean: string = appPath.startsWith('/') ? appPath : `/${appPath}`;
-  return `${window.location.origin}${base}${clean}`;
+  if (typeof window === 'undefined') return clean;
+  const rawBase: string = basePath.trim();
+  const base: string = /^https?:\/\//iu.test(rawBase) ? '' : rawBase.replace(/\/+$/u, '');
+  const prefixed: string = base ? `${base.startsWith('/') ? base : `/${base}`}${clean}` : clean;
+  return new URL(prefixed, window.location.origin).toString();
 }
 
 export const topicHref = (key: string): string => buildActionHref(`/topics/${encodeURIComponent(key)}`);
