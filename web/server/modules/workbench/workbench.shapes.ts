@@ -43,6 +43,8 @@ import {
   type TopicGist,
   type TopicProgress,
   type TopicRepo,
+  type TurnHandover,
+  type TurnHandoverPhase,
   type TopicStarter,
   type TopicSlowStep,
   type TopicView,
@@ -164,6 +166,19 @@ export function wakeOf(v: unknown): TurnWake | undefined {
   if (!isObj(v)) return undefined;
   const o: Record<string, unknown> = obj(v);
   return { why: str(o.why), text: str(o.text) };
+}
+
+const HANDOVER_PHASES = new Set<TurnHandoverPhase>(['queued', 'running', 'waiting_user', 'done', 'failed']);
+
+/** 转交状态回执（event 行）的 handover：{ target, phase }；形状不对就没有 */
+export function handoverOf(v: unknown): TurnHandover | undefined {
+  if (!isObj(v)) return undefined;
+  const o: Record<string, unknown> = obj(v);
+  const target = o.target === 'lead' ? 'lead' : o.target === 'butler' ? 'butler' : null;
+  const phase = typeof o.phase === 'string' && HANDOVER_PHASES.has(o.phase as TurnHandoverPhase)
+    ? (o.phase as TurnHandoverPhase)
+    : null;
+  return target && phase ? { target, phase } : undefined;
 }
 
 const QUOTE_TEXT_MAX = 8000;

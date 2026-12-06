@@ -581,6 +581,7 @@ class Collector:
         # What this look of the pass read for every topic's inputs (``look_inputs``): its share of them (a hash), the 到点回来看 by topic
         # and the 代发 drafts by topic (``folder``: path -> (the folder's stamp, when listed, what was made of it)).
         self.look_rev, self.later, self.drafts, self.butler_answers, self.folders = "", {}, {}, None, {}
+        self._handover_revs = None
         self.bg_files, self.bg_stat_bucket = {}, -1
         self.pinned = {}  # This look's 置顶 of the chat (core/topic_pins.py read): topic id -> when it was pinned.
         # The old topics the page fetched back (topic_fetch, v68; core/web_sync.py fetched): kept on the page as the pinned ones are.
@@ -886,6 +887,12 @@ class Collector:
                 touched |= set(bg_files)
         else:
             self.bg_stat_bucket = -1
+        handover_revs = {tid: web_sync.rev(rows) for tid, rows in (self.butler_answers or {}).items()}
+        if self._handover_revs is not None:
+            for tid in set(handover_revs) | set(self._handover_revs):
+                if handover_revs.get(tid) != self._handover_revs.get(tid):
+                    touched.add(tid)
+        self._handover_revs = handover_revs
         # Not only when topics come and go: one that runs, asks and runs on (answered on its card) stays hot all along (``board_marks``).
         if (self.board_due or hot != self.hot or marks != self.marks or touched
                 or now - self.shared.board_at >= BOARD_SECONDS):
@@ -1061,7 +1068,14 @@ class Collector:
         self.later = self.folder(Path(state) / revisits.FOLDER, stamps_by_name) if revisits.enabled() else {}
         self.bg_files = self.folder(Path(state) / bg.FOLDER, stamps_by_name)
         self.drafts = self.folder(owner_send_records.folder(state), drafts_by_topic) if owner_send.enabled() else {}
-        self.butler_answers = self.folder(Path(state) / butler_asks.FOLDER, ask_answers_by_topic) if butler_asks.enabled() else {}
+        self.butler_answers = self.read_butler_answers(state)
+
+    def read_butler_answers(self, state) -> dict:
+        """Read ``<state>/butler-asks/*.json`` (cached by folder stamp) and derive live handover receipts per topic."""
+        if not projects.enabled():
+            return {}
+        raw = self.folder(Path(state) / butler_asks.FOLDER, _ask_records_from_files)
+        return build_ask_receipts(raw, state=Path(state), now=self.now or time.time())
 
     def folder(self, path, make) -> dict:
         """``make(the folder's *.json files)``, made again only when the folder changed or FOLDER_SECONDS after it was last made (every
@@ -1709,7 +1723,7 @@ class Collector:
                     if hidden:
                         rows = [row for row in rows if str(row.get("message_id") or "") not in hidden]
                     entries = (self.lead_entries(state, topic, project, rows, records, wakes, answered, questions) if project is not None
-                               else self.entries(rows, records, answered, questions, topic=topic))
+                               else self.entries(rows, records, answered, questions, topic=topic, state=state))
         # Prefer an actively running task (LIVE) over one merely queued behind it (e.g. a wake-up
         # queued while a lead turn runs), and never emit a second live_turn when this job already
         # produced an assistant turn in entries/history (running about to flip, or waiting_user
@@ -1921,10 +1935,9 @@ class Collector:
             out.append((at, data, job))
         base = state if state is not None else getattr(self.env, "state_dir", None)
         if topic and base:
-            extra = self.butler_ask_answers(base, topic)
+            extra = self.butler_ask_entries(base, topic)
             if extra:
-                for at, words in extra:
-                    out.append((at, {"role": "event", "body": words, "status": "done", "job_id": "", "started_at": at, "ended_at": at, "artifacts": []}, None))
+                out.extend(extra)
                 out.sort(key=lambda entry: entry[0])
         return out
 
@@ -2092,18 +2105,37 @@ class Collector:
                              "artifacts": [], "started_topics": started}, None))
         for at, words in self.member_ends(state, project):
             out.append((at, {"role": "event", "body": words, "status": "done", "job_id": "", "started_at": at, "ended_at": at, "artifacts": []}, None))
-        for at, words in self.butler_ask_answers(state, topic):
-            out.append((at, {"role": "event", "body": words, "status": "done", "job_id": "", "started_at": at, "ended_at": at, "artifacts": []}, None))
+        out.extend(self.butler_ask_entries(state, topic))
         out.sort(key=lambda entry: entry[0])
+        return out
+
+    def butler_ask_receipts(self, state, topic) -> list:
+        """Structured handover receipts ``[{at, line, target, phase}]`` for ``topic`` (ordinary topic or project lead)."""
+        if not topic or not projects.enabled():
+            return []
+        rows = self.butler_answers if self.butler_answers is not None else self.read_butler_answers(state)
+        return list(rows.get(topic) or ())
+
+    def butler_ask_entries(self, state, topic) -> list:
+        """``[(at, turn_data, None)]`` handover receipt event entries shared by ordinary topics and project leads."""
+        out = []
+        for item in self.butler_ask_receipts(state, topic):
+            at = item["at"]
+            out.append((at, {
+                "role": "event",
+                "body": item["line"],
+                "status": "done",
+                "job_id": "",
+                "started_at": at,
+                "ended_at": at,
+                "artifacts": [],
+                "handover": {"target": item["target"], "phase": item["phase"]},
+            }, None))
         return out
 
     def butler_ask_answers(self, state, topic) -> list:
         """[(time, '↩ 管家回复（...）：...')] saved by app/butler/butler_asks.py answered for ``topic``."""
-        if not topic or not butler_asks.enabled():
-            return []
-        rows = (self.butler_answers if self.butler_answers is not None
-                else self.folder(Path(state) / butler_asks.FOLDER, ask_answers_by_topic))
-        return list(rows.get(topic) or ())
+        return [(item["at"], item["line"]) for item in self.butler_ask_receipts(state, topic)]
 
     @staticmethod
     def reported_by(state, topic, project):
@@ -2475,23 +2507,49 @@ def drafts_by_topic(files) -> dict:
     return {topic: web_sync.rev(rows) for topic, rows in found.items()}
 
 
-def ask_answers_by_topic(files) -> dict:
-    """{topic id: [(at, line), ...]} of <state>/butler-asks/ (app/butler/butler_asks.py answered &
-    app/project/member_asks.py answered): lifecycle status and reply receipts saved on handover asks, sorted oldest first."""
-    found = {}
-    seen: dict[str, set[tuple[str, str]]] = {}
+_HANDOVER_PHASES = frozenset({"queued", "running", "waiting_user", "done", "failed"})
+
+
+def _handover_phase(raw_phase, line: str) -> str:
+    phase = str(raw_phase or "").strip()
+    if phase in _HANDOVER_PHASES:
+        return phase
+    if line.startswith("↩ "):
+        return "done"
+    if line.startswith("⚠️ "):
+        return "failed"
+    if line.startswith("⏳ "):
+        return "waiting_user"
+    if line.startswith("↪ "):
+        return "queued"
+    return "done"
+
+
+def _ask_records_from_files(files) -> list:
+    out = []
     for file in files:
         record = read_object(file)
+        if record and record.get("topic_id"):
+            out.append((file.stem, record))
+    return out
+
+
+def build_ask_receipts(records, state: Path | None = None, now: float | None = None) -> dict:
+    """``{topic id: [{at, line, target, phase}, ...]}`` from ``<state>/butler-asks/`` records, sorted oldest first.
+    Covers persisted status/answer/failure receipts plus active in-flight queued/running handovers when ``state`` is given."""
+    found = {}
+    seen: dict[str, set[tuple[str, str]]] = {}
+    for stem, record in records:
         topic = str(record.get("topic_id") or "")
         if not topic:
             continue
         entries = found.setdefault(topic, [])
         topic_seen = seen.setdefault(topic, set())
-        rec_key = str(record.get("job_key") or "")
-        if not rec_key:
-            rec_key = file.stem
+        rec_key = str(record.get("job_key") or "") or str(stem)
         rec_target = str(record.get("target") or butler_asks.TARGET_BUTLER)
         rec_id = f"{rec_key}:{rec_target}"
+        rec_added = 0
+        rec_max_at = 0.0
         for item in record.get("status_receipts") or ():
             if not isinstance(item, dict):
                 continue
@@ -2499,13 +2557,52 @@ def ask_answers_by_topic(files) -> dict:
             at = float(item.get("at") or 0)
             if line and at > 0 and (rec_id, line) not in topic_seen:
                 topic_seen.add((rec_id, line))
-                entries.append((at, line))
+                entries.append({"at": at, "line": line, "target": rec_target,
+                                "phase": _handover_phase(item.get("lifecycle"), line)})
+                rec_added += 1
+                rec_max_at = max(rec_max_at, at)
         line = str(record.get("answered_line") or "").strip()
         at = float(record.get("answered_at") or 0)
         if line and at > 0 and (rec_id, line) not in topic_seen:
             topic_seen.add((rec_id, line))
-            entries.append((at, line))
-    return {topic: sorted(rows, key=lambda row: row[0]) for topic, rows in found.items() if rows}
+            entries.append({"at": at, "line": line, "target": rec_target, "phase": "done"})
+            rec_added += 1
+            rec_max_at = max(rec_max_at, at)
+        rec_state = str(record.get("state") or "")
+        if not rec_added and rec_state in butler_asks.NOT_HANDED:
+            raw_at = record.get("lifecycle_at")
+            if not (isinstance(raw_at, (int, float)) and raw_at > 0):
+                raw_at = record.get("at")
+            fail_at = float(raw_at) if isinstance(raw_at, (int, float)) and raw_at > 0 else 0.0
+            if fail_at > 0:
+                if record.get("from_lead") and record.get("project_name"):
+                    label = f"专项「{record['project_name']}」负责人"
+                elif state is not None:
+                    label = butler_asks.asker_label(state, topic, str(record.get("chat_id") or ""))
+                else:
+                    label = topic[:8]
+                fail_line = butler_asks.NOT_HANDED[rec_state].format(label=label)
+                if (rec_id, fail_line) not in topic_seen:
+                    topic_seen.add((rec_id, fail_line))
+                    entries.append({"at": fail_at, "line": fail_line, "target": rec_target, "phase": "failed"})
+                    rec_max_at = max(rec_max_at, fail_at)
+        if state is not None:
+            live = butler_asks.live_receipt(state, record, now=now)
+            if live is not None:
+                live_at, live_line, live_phase = live
+                if rec_max_at > 0 and live_at <= rec_max_at:
+                    live_at = rec_max_at + 0.001
+                if (rec_id, live_line) not in topic_seen:
+                    topic_seen.add((rec_id, live_line))
+                    entries.append({"at": live_at, "line": live_line, "target": rec_target, "phase": live_phase})
+    return {topic: sorted(rows, key=lambda row: row["at"]) for topic, rows in found.items() if rows}
+
+
+def ask_answers_by_topic(files) -> dict:
+    """{topic id: [(at, line), ...]} of <state>/butler-asks/ (app/butler/butler_asks.py answered &
+    app/project/member_asks.py answered): persisted lifecycle status and reply receipts, sorted oldest first."""
+    grouped = build_ask_receipts(_ask_records_from_files(files), state=None)
+    return {topic: [(row["at"], row["line"]) for row in rows] for topic, rows in grouped.items()}
 
 
 def parties(record) -> set:

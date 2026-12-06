@@ -1013,6 +1013,15 @@ class WebSync:
         self.wake.set()
         self.touch_soon([tid])
 
+    def handover_changed(self, topic) -> None:
+        """A topic's or project lead's handover receipt changed: rebuild and push it right away."""
+        if not topic or not web_sync.enabled():
+            return
+        tid = str(topic)
+        self.collector.touch(tid)
+        self.wake.set()
+        self.touch_soon([tid])
+
     def touch_soon(self, topics) -> None:
         """The page acted on ``topics``: the touch thread builds and pushes them at once (touch_once)."""
         with self.touch_lock:

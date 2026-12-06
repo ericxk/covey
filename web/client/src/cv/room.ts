@@ -2,7 +2,7 @@
  * 大厅（T624）：你、管家和各专项的负责人在一条时间线上，和飞书私聊顶层一样。
  * 这里是纯函数：把 /api/room 的几路轮次排成一条线、补上专项的进出和等你回答的问题、算出每句话交给了谁、拼出发出去的话。
  */
-import type { HandedTarget, OutboxView, SnapshotProject, SnapshotResponse, SnapshotTopic, TurnView } from '@shared/api.interface';
+import type { HandedTarget, OutboxView, SnapshotProject, SnapshotResponse, SnapshotTopic, TurnHandoverPhase, TurnView } from '@shared/api.interface';
 import { turnAt } from '../data/feedPage';
 
 /** 成员栏和 @ 的一位：管家，或一个没结束的专项的负责人 */
@@ -97,11 +97,67 @@ interface Build {
   wakes?: boolean;
 }
 
+const LEGACY_HANDOVER_PREFIX = /^(?:↩ |⏳ |↪ |⚠️? )/u;
+const LEAD_HANDOVER_HINT = /(?:^|\s|↪|↩|⏳|⚠️?)(?:已交给本专项|专项「[^」]+」负责人(?:已处理|正在等你确认|处理未完成|正在处理))/u;
+const HANDOVER_PREFIX_STRIP = /^(?:↩|⏳|↪|⚠️?)\s*(?:(?:管家回复|管家正在等你确认|管家处理未完成|管家正在处理|已转交管家，排队处理中|已交给本专项「[^」]+」负责人(?:，排队处理中|处理)|专项「[^」]+」负责人(?:已处理|正在等你确认|处理未完成|正在处理))(?:（[^）]*转的事）)?\s*[：:，,]\s*)?/u;
+
+export interface ParsedHandover {
+  target: 'butler' | 'lead';
+  phase: TurnHandoverPhase;
+  tone: 'run' | 'wait' | 'done' | 'fail';
+  badge: string;
+  body: string;
+}
+
+/** 是否为转交管家或本专项负责人的状态回执行（新数据带结构化 handover 字段，兼容旧库未重推的带前缀回执） */
+export function isHandoverReceipt(t: Pick<TurnView, 'role' | 'handover' | 'body'>): boolean {
+  return t.role === 'event' && (Boolean(t.handover) || LEGACY_HANDOVER_PREFIX.test(t.body));
+}
+
+function inferHandoverPhase(body: string): TurnHandoverPhase {
+  if (body.startsWith('↩ ')) return 'done';
+  if (body.startsWith('⚠️ ')) return 'failed';
+  if (body.startsWith('↪ ')) return 'queued';
+  if (body.startsWith('⏳ ')) {
+    if (/排队处理中/u.test(body)) return 'queued';
+    if (/正在处理/u.test(body)) return 'running';
+    return 'waiting_user';
+  }
+  return 'done';
+}
+
+/** 解析转交回执的接收方、状态标签与去掉重复前缀后的正文，供普通话题与专项负责人对话页统一渲染 */
+export function parseHandoverLine(t: Pick<TurnView, 'body' | 'handover'>): ParsedHandover {
+  const raw: string = (t.body ?? '').trim();
+  const target: 'butler' | 'lead' = t.handover?.target ?? (LEAD_HANDOVER_HINT.test(raw) ? 'lead' : 'butler');
+  const phase: TurnHandoverPhase = t.handover?.phase ?? inferHandoverPhase(raw);
+  const who: string = target === 'lead' ? '负责人' : '管家';
+  let tone: ParsedHandover['tone'] = 'done';
+  let badge = `${who}回执`;
+  if (phase === 'queued') {
+    tone = 'run';
+    badge = `转交${who} · 排队中`;
+  } else if (phase === 'running') {
+    tone = 'run';
+    badge = `${who}处理中`;
+  } else if (phase === 'waiting_user') {
+    tone = 'wait';
+    badge = `${who}等你确认`;
+  } else if (phase === 'failed') {
+    tone = 'fail';
+    badge = raw.includes('没能交给') || raw.includes('没排上') || raw.includes('可能没发出去')
+      ? '转交未成功'
+      : `${who}未完成`;
+  }
+  const stripped: string = raw.replace(HANDOVER_PREFIX_STRIP, '').trim();
+  return { target, phase, tone, badge, body: stripped || raw };
+}
+
 /**
  * 排成一条线：
  * - 管家：全部轮次；你说的那句后面写交给了谁（取它后面紧跟的那条管家回答的 handed）。
- * - 负责人：它的回答；你直接对它说的（不经管家）也在，写“→ X 负责人”；经管家转来的那句和管家那边是同一句，不再画；回执行（role=event）不画，
- *   只有专项页（wakes）画负责人调度那一行（v68，带 wake 的 event）。
+ * - 负责人：它的回答；你直接对它说的（不经管家）也在，写“→ X 负责人”；经管家转来的那句和管家那边是同一句，不再画；内部事件行（派出了、做完了）不画，
+ *   只有专项页（wakes）画负责人调度行（带 wake）和转交回执行（handover）。
  * - 普通话题：只有结论发到私聊的那一轮。
  * - 补上：专项建好（负责人加入）、专项做完或降级（负责人离开）、等你回答的问题、引用转给话题的那句话（发件箱里的）。
  * 时刻相同按话题内的 seq；最后从 1 重新编号（刻度、跳转、刚发出的气泡都按它）。
@@ -131,7 +187,7 @@ export function buildRoom({ turns, outbox, snap, butler, wakes = false }: Build)
         }
         out.push(row);
       } else if (lead) {
-        if (t.role === 'event' && !(wakes && t.wake)) return;
+        if (t.role === 'event' && !(wakes && (t.wake || isHandoverReceipt(t)))) return;
         if (t.role === 'owner') {
           if (t.via === 'butler' || (t.by && t.by !== 'owner')) return;
           row.route = `→ ${leadName(lead.title)}`;

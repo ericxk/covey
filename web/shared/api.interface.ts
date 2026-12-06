@@ -455,6 +455,13 @@ export interface TurnQuote {
   text: string;
 }
 
+export type TurnHandoverPhase = 'queued' | 'running' | 'waiting_user' | 'done' | 'failed';
+
+export interface TurnHandover {
+  target: 'butler' | 'lead';
+  phase: TurnHandoverPhase;
+}
+
 export interface TurnView {
   /** v58：在跑的这一轮已请求停止、还没停下（同话题 progress.stopping）：这一轮的“在做”写成“正在停…” */
   stopping?: boolean;
@@ -499,6 +506,8 @@ export interface TurnView {
   started_topics?: StartedTopic[];
   /** v68：负责人没对外汇报的一轮唤醒（role 是 event）：body 是一行摘要，这里是为什么醒、调度记录原文（展开才看） */
   wake?: TurnWake;
+  /** 转交管家或本专项负责人后的状态与回复回执（role 是 event）：指明接收方与阶段，供普通话题和负责人对话页一致展示 */
+  handover?: TurnHandover;
   /** v23：管家这一轮把你的话交给了谁（开的、转的话题，转给的负责人） */
   handed?: HandedTarget[];
   /** v23：普通话题这一轮的结论发到私聊顶层的时刻（秒） */

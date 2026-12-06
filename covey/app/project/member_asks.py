@@ -157,6 +157,7 @@ def hand_on_lead(gateway, job, ctx, record: dict, proj: dict, ask: dict, *, redi
     except (KeyError, ValueError, OSError) as exc:
         gateway.runtime.log(f"member ask project bump failed project={pid[:8]}: {type(exc).__name__}")
 
+    butler_asks.notify_web(gateway, topic)
     notice = butler_asks.LEAD_HANDED_LINE.format(project_name=pname, ask=cut(ask["ask"], 80))
     try:
         butler_asks.send_topic_receipt(
@@ -271,6 +272,7 @@ def answered(gateway, job, ctx) -> None:
                     receipt_line=line, detail={"opened_topics": opened, "waiting_question": wq},
                     target=butler_asks.TARGET_LEAD,
                 )
+                butler_asks.notify_web(gateway, topic)
                 butler_asks.send_topic_receipt(
                     gateway, state, job, ctx, topic, chat, line,
                     gateway.voice.key("lead-ask-waiting", f"{ask_key[:16]}-{current_key[:16]}"),
@@ -292,6 +294,7 @@ def answered(gateway, job, ctx) -> None:
                     receipt_line=line, detail={"opened_topics": opened}, answer_line=line,
                     target=butler_asks.TARGET_LEAD,
                 )
+                butler_asks.notify_web(gateway, topic)
                 butler_asks.send_topic_receipt(
                     gateway, state, job, ctx, topic, chat, line,
                     gateway.voice.key("lead-ask-answered", f"{ask_key[:16]}-{current_key[:16]}"),
@@ -306,6 +309,7 @@ def answered(gateway, job, ctx) -> None:
                     receipt_line=line, detail={"opened_topics": opened, "failure_reason": reason},
                     target=butler_asks.TARGET_LEAD,
                 )
+                butler_asks.notify_web(gateway, topic)
                 butler_asks.send_topic_receipt(
                     gateway, state, job, ctx, topic, chat, line,
                     gateway.voice.key("lead-ask-failed", f"{ask_key[:16]}-{current_key[:16]}"),

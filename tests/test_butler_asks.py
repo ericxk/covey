@@ -1667,6 +1667,210 @@ class LifecycleSyncAndProjectVisibilityTest(Case):
         timeline = web_collect.ask_answers_by_topic(list((self.state / asks.FOLDER).glob("*.json"))).get(TOPIC, [])
         self.assertEqual([line for _, line in timeline], [same_wait, same_done, same_wait])
 
+    def test_lead_handover_failure_routes_to_project_card_and_persists_web_receipt(self):
+        from covey.app.web import web_collect
+        from covey.core.topics import message_topic, routed_topic
+
+        projects.update_card(self.state, self.PID, card_id="c_fail", message_id="om_proj_card_fail")
+        notify = mock.Mock()
+        self.gateway.web_sync = SimpleNamespace(handover_changed=notify)
+        self.app_for.return_value = None
+        sent_callbacks = []
+
+        def fake_send(*args, **kw):
+            cb = kw.get("on_sent")
+            if cb is not None:
+                cb("om_lead_fail_notice")
+                sent_callbacks.append("om_lead_fail_notice")
+            return True
+
+        self.send_message.side_effect = fake_send
+        cp = self.state / "om_lead_fail.cp.json"
+        cp.write_text(json.dumps({asks.FIELD: {"ask": "另开新专项做故障止血", "why": "跨专项"}}, ensure_ascii=False))
+        upsert_job_record(
+            self.state, "om_lead_fail", status="done", verified_reply_authorized=True, job_id=101,
+            topic_id=self.lead, chat_id=CHAT, message_id="om_lead_fail", sender_id=OWNER,
+            user_text="请转给管家另开新专项", checkpoint_path=str(cp),
+        )
+        lead_ctx = SimpleNamespace(state_dir=self.state, topic_id=self.lead, profile="p", reply_to_message_id="om_lead_fail")
+        asks.collect(self.gateway, SimpleNamespace(message_id="om_lead_fail", job_id=101, topic_id=self.lead, chat_id=CHAT), lead_ctx)
+
+        (_, chat, text, _), kw = self.send_message.call_args
+        self.assertEqual((chat, kw["reply_to_message_id"]), (CHAT, "om_proj_card_fail"))
+        self.assertIn("没能交给管家", text)
+        self.assertEqual(sent_callbacks, ["om_lead_fail_notice"])
+        self.assertEqual(message_topic(self.state, CHAT, "om_lead_fail_notice"), self.lead)
+        self.assertEqual(routed_topic(self.state, CHAT, "om_lead_fail_notice"), self.lead)
+        notify.assert_called_with(self.lead)
+
+        saved = read_object(asks.record_path(self.state, "om_lead_fail"))
+        self.assertEqual(saved["lifecycle"], "failed")
+        self.assertEqual(len(saved["status_receipts"]), 1)
+        self.assertEqual(saved["status_receipts"][0]["lifecycle"], "failed")
+
+        collector = web_collect.Collector(SimpleNamespace(state_dir=self.state))
+        entries = collector.lead_entries(self.state, self.lead, projects.read_record(self.state, self.PID), [], [], {})
+        handovers = [data for _, data, _ in entries if data.get("handover")]
+        self.assertEqual(len(handovers), 1)
+        self.assertEqual(handovers[0]["handover"], {"target": "butler", "phase": "failed"})
+        self.assertIn("没能交给管家", handovers[0]["body"])
+
+    def test_all_handover_phases_visible_consistently_on_topic_and_lead_web_entries(self):
+        from covey.app.project import member_asks
+        from covey.app.web import web_collect
+
+        butler_tid = butler.butler_topic_id(CHAT)
+        projects.update_card(self.state, self.PID, card_id="c_all", message_id="om_proj_card_all")
+        notify = mock.Mock()
+        self.gateway.web_sync = SimpleNamespace(handover_changed=notify)
+
+        # 1. Lead -> butler transitions through queued -> running -> waiting_user -> done.
+        cp = self.state / "om_lead_flow.cp.json"
+        cp.write_text(json.dumps({asks.FIELD: {"ask": "转交另一专项紧急修复线上样式", "why": "跨专项"}}, ensure_ascii=False))
+        upsert_job_record(
+            self.state, "om_lead_flow", status="done", verified_reply_authorized=True, job_id=110,
+            topic_id=self.lead, chat_id=CHAT, message_id="om_lead_flow", sender_id=OWNER,
+            user_text="手机端边距塌了", checkpoint_path=str(cp),
+        )
+        self.send_text.return_value = "om_b_lead_flow"
+        asks.collect(self.gateway, SimpleNamespace(message_id="om_lead_flow", job_id=110, topic_id=self.lead, chat_id=CHAT), self.ctx)
+        _, kw = self.enqueue.call_args
+        notify.assert_called_with(self.lead)
+        upsert_job_record(self.state, "om_b_lead_flow", status="queued", job_id=111, topic_id=butler_tid, chat_id=CHAT,
+                          message_id="om_b_lead_flow", turn_source=kw["source"])
+
+        def lead_handovers():
+            c = web_collect.Collector(SimpleNamespace(state_dir=self.state))
+            return [d for _, d, _ in c.lead_entries(self.state, self.lead, projects.read_record(self.state, self.PID), [], [], {}) if d.get("handover")]
+
+        queued = lead_handovers()
+        self.assertEqual([h["handover"] for h in queued], [{"target": "butler", "phase": "queued"}])
+        self.assertIn("排队处理中", queued[0]["body"])
+
+        upsert_job_record(self.state, "om_b_lead_flow", status="running")
+        running = lead_handovers()
+        self.assertEqual([h["handover"] for h in running], [{"target": "butler", "phase": "running"}])
+        self.assertIn("管家正在处理", running[0]["body"])
+
+        qdir = self.state / "questions"
+        qdir.mkdir(parents=True, exist_ok=True)
+        (qdir / "qleadflow.json").write_text(json.dumps({
+            "token": "qleadflow", "topic_id": butler_tid, "chat_id": CHAT, "job_key": "om_b_lead_flow",
+            "status": "pending", "created_at": time.time(),
+            "questions": [{"id": "q1", "header": "确认路由专项", "question": "是否转给手机端改造专项？"}],
+        }, ensure_ascii=False))
+        upsert_job_record(self.state, "om_b_lead_flow", status="waiting_user")
+        notify.reset_mock()
+        asks.answered(self.gateway, SimpleNamespace(message_id="om_b_lead_flow", job_id=111), self.ctx)
+        notify.assert_called_with(self.lead)
+        waiting = lead_handovers()
+        self.assertEqual([h["handover"] for h in waiting], [{"target": "butler", "phase": "waiting_user"}])
+
+        (qdir / "qleadflow.json").write_text(json.dumps({
+            "token": "qleadflow", "topic_id": butler_tid, "chat_id": CHAT, "job_key": "om_b_lead_flow",
+            "status": "answered", "answer_event": "evt-lead-flow", "created_at": time.time(),
+            "questions": [{"id": "q1", "header": "确认路由专项", "question": "是否转给手机端改造专项？"}],
+        }, ensure_ascii=False))
+        upsert_job_record(self.state, "om_b_lead_flow", status="continued", resumed_by="answer-qleadflow")
+        upsert_job_record(
+            self.state, "answer-qleadflow", status="done", verified_reply_authorized=True, job_id=114,
+            topic_id=butler_tid, chat_id=CHAT, message_id="answer-qleadflow",
+            turn_source=turn_source.make(
+                turn_source.ANSWER, asserted_by=turn_source.PARTY_OWNER, origin={"question": "qleadflow"}, via="card",
+            ),
+        )
+        with mock.patch.object(asks, "saved_reply", return_value="已转交手机端改造专项紧急处理。"):
+            asks.answered(self.gateway, SimpleNamespace(message_id="answer-qleadflow", job_id=114), self.ctx)
+        done = lead_handovers()
+        self.assertEqual([h["handover"]["phase"] for h in done], ["waiting_user", "done"])
+        self.assertIn("已转交手机端改造专项紧急处理", done[-1]["body"])
+
+        # 2. Ordinary/member topic -> lead (ask_lead) shows queued -> running -> done with identical handover contract.
+        cp_m = self.state / "om_mem_flow.cp.json"
+        cp_m.write_text(json.dumps({asks.LEAD_FIELD: {"ask": "请开只读话题复核", "why": "同专项协作"}}, ensure_ascii=False))
+        upsert_job_record(
+            self.state, "om_mem_flow", status="done", verified_reply_authorized=True, job_id=112,
+            topic_id=TOPIC, chat_id=CHAT, message_id="om_mem_flow", sender_id=OWNER,
+            user_text="请开个只读话题复核", checkpoint_path=str(cp_m),
+        )
+        notify.reset_mock()
+        self.assertTrue(member_asks.collect(self.gateway, SimpleNamespace(message_id="om_mem_flow", job_id=112, topic_id=TOPIC, chat_id=CHAT), self.ctx))
+        notify.assert_called_with(TOPIC)
+
+        def topic_handovers():
+            c = web_collect.Collector(SimpleNamespace(state_dir=self.state))
+            return [d for _, d, _ in c.entries([], [], topic=TOPIC, state=self.state) if d.get("handover")]
+
+        m_queued = topic_handovers()
+        self.assertEqual([h["handover"] for h in m_queued], [{"target": "lead", "phase": "queued"}])
+        self.assertIn("排队处理中", m_queued[0]["body"])
+
+        # Lead takes inbox receipt and runs -> live phase flips to running.
+        from covey.app.project import project_lead
+        lead_job = projects.wake_id(self.PID, 7)
+        upsert_job_record(self.state, lead_job, status="running", job_id=113, topic_id=self.lead, chat_id=CHAT, message_id=lead_job)
+        project_lead.take_receipts(self.state, self.PID, lead_job)
+        m_running = topic_handovers()
+        self.assertEqual([h["handover"] for h in m_running], [{"target": "lead", "phase": "running"}])
+        self.assertIn("负责人正在处理", m_running[0]["body"])
+
+        # 3. Legacy pre-lifecycle record without a live job must never show phantom queued; legacy failed/answered still surface.
+        now = time.time()
+        asks.write_json(asks.record_path(self.state, "om_legacy_orphan"), {
+            "job_key": "om_legacy_orphan", "topic_id": self.lead, "chat_id": CHAT, "state": "sent",
+            "at": now - 600, "butler_job": "om_purged_job",
+        })
+        asks.write_json(asks.record_path(self.state, "om_legacy_fail"), {
+            "job_key": "om_legacy_fail", "topic_id": TOPIC, "chat_id": CHAT, "state": "failed", "at": now - 500,
+        })
+        self.assertEqual([h["handover"]["phase"] for h in lead_handovers()], ["waiting_user", "done"])
+        topic_phases = [h["handover"]["phase"] for h in topic_handovers()]
+        self.assertIn("failed", topic_phases)
+
+    def test_collect_hot_rebuilds_idle_lead_and_topic_when_handover_changes(self):
+        from covey.app.web import web_collect
+
+        butler_tid = butler.butler_topic_id(CHAT)
+        now = time.time()
+        upsert_job_record(self.state, "om_idle_lead", status="done", verified_reply_authorized=True, job_id=120,
+                          topic_id=self.lead, chat_id=CHAT, message_id="om_idle_lead", updated_at=now - 120)
+        env = SimpleNamespace(state_dir=str(self.state), runtime=SimpleNamespace(access=self.access),
+                              topics=SimpleNamespace(apps={}, default=""))
+        col = web_collect.Collector(env, None, lambda _msg: None)
+        col.collect_hot(CHAT, now)
+        # First quick look saw no handover; lead is idle and not built.
+        self.assertNotIn(self.lead, [t for t, _, _ in col.groups])
+
+        # Butler handover record appears with queued job -> next quick look immediately touches and builds idle lead.
+        upsert_job_record(self.state, "om_b_hot", status="queued", job_id=121, topic_id=butler_tid, chat_id=CHAT,
+                          message_id="om_b_hot")
+        asks.write_json(asks.record_path(self.state, "om_idle_lead"), {
+            "job_key": "om_idle_lead", "topic_id": self.lead, "chat_id": CHAT, "from_lead": True,
+            "project_id": self.PID, "project_name": "退出唤醒重构", "target": asks.TARGET_BUTLER,
+            "ask": "跨专项紧急修样式", "state": "sent", "lifecycle": "queued",
+            "butler_job": "om_b_hot", "lifecycle_job": "om_b_hot", "at": now, "lifecycle_at": now,
+        })
+        items_q = col.collect_hot(CHAT, now + 1)
+        lead_turns_q = [it["data"] for it in items_q if it["type"] == "turn" and it["data"].get("topic_key") == self.lead]
+        self.assertTrue(any(t.get("handover") == {"target": "butler", "phase": "queued"} for t in lead_turns_q))
+
+        # Butler job flips queued -> running (without rewriting butler-asks json) -> quick look detects live phase change!
+        upsert_job_record(self.state, "om_b_hot", status="running")
+        items_r = col.collect_hot(CHAT, now + 2)
+        lead_turns_r = [it["data"] for it in items_r if it["type"] == "turn" and it["data"].get("topic_key") == self.lead]
+        self.assertTrue(any(t.get("handover") == {"target": "butler", "phase": "running"} for t in lead_turns_r))
+
+        # Butler finishes and writes done receipt -> quick look immediately builds and pushes idle lead with done receipt!
+        asks.update_lifecycle(
+            self.state, "om_idle_lead", self.lead, lifecycle="done", job_key_str="om_b_hot", now=now + 3,
+            receipt_line="↩ 管家回复（专项「退出唤醒重构」负责人 转的事）：已交由对应专项处理。",
+            answer_line="↩ 管家回复（专项「退出唤醒重构」负责人 转的事）：已交由对应专项处理。",
+        )
+        items_d = col.collect_hot(CHAT, now + 4)
+        lead_turns_d = [it["data"] for it in items_d if it["type"] == "turn" and it["data"].get("topic_key") == self.lead]
+        self.assertTrue(any(t.get("handover") == {"target": "butler", "phase": "done"} and "已交由对应专项处理" in t["body"]
+                            for t in lead_turns_d))
+
 
 if __name__ == "__main__":
     unittest.main()

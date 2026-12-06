@@ -65,8 +65,11 @@ function collabIn(keys: string[]): Frag {
     then data->'helpers' else '[]'::jsonb end) h(k) where h.k in (${keyList(keys)})))`;
 }
 
-/** 专项页的负责人对话取哪些行：不要事件行（派出了、做完了这类回执页面不画），只留负责人调度那一行（v68：没对外汇报的唤醒轮，data.wake 是对象） */
-const LEAD_ROW: Frag = sql.raw(`(u.role <> 'event' or jsonb_typeof(u.data->'wake') = 'object')`);
+/** 专项页的负责人对话取哪些行：保留普通对话、负责人调度行（wake）和转交管家回执行（handover，兼容旧库未带 handover 字段的已落盘回执）；
+ * 仍过滤掉“派出了”“做完了”等内部事件行 */
+const LEAD_ROW: Frag = sql.raw(
+  `(u.role <> 'event' or jsonb_typeof(u.data->'wake') = 'object' or jsonb_typeof(u.data->'handover') = 'object' or u.body like '↩ %' or u.body like '⏳ %' or u.body like '↪ %' or u.body like '⚠️ %')`,
+);
 
 /** 大厅的读：门面类（workbench.query.service.ts）转过来 */
 export class RoomReads {

@@ -143,7 +143,11 @@ ANSWERED_LINE = "↩ 管家回复（{label} 转的事）：{text}"
 WAITING_LINE = "⏳ 管家正在等你确认（{label} 转的事）：{text}（请在私聊问题卡确认）"
 WAITING_PLAIN = "⏳ 管家正在等你确认（{label} 转的事），请在私聊问题卡确认。"
 FAILED_LINE = "⚠️ 管家处理未完成（{label} 转的事）：{text}"
+BUTLER_QUEUED_LINE = "⏳ 已转交管家，排队处理中：{ask}"
+BUTLER_RUNNING_LINE = "⏳ 管家正在处理（{label} 转的事）：{ask}"
 LEAD_HANDED_LINE = "↪ 已交给本专项「{project_name}」负责人处理：{ask}"
+LEAD_QUEUED_LINE = "⏳ 已交给本专项「{project_name}」负责人，排队处理中：{ask}"
+LEAD_RUNNING_LINE = "⏳ 专项「{project_name}」负责人正在处理（{label} 转的事）：{ask}"
 LEAD_ANSWERED_LINE = "↩ 专项「{project_name}」负责人已处理（{label} 转的事）：{text}"
 LEAD_WAITING_LINE = "⏳ 专项「{project_name}」负责人正在等你确认（{label} 转的事）：{text}（请在问题卡确认）"
 LEAD_WAITING_PLAIN = "⏳ 专项「{project_name}」负责人正在等你确认（{label} 转的事），请在问题卡确认。"
@@ -688,6 +692,7 @@ def hand_on(gateway, job, ctx, record, ask) -> None:
             merged["lifecycle_at"] = time.time()
             merged["lifecycle_job"] = queued
         write_json(path, merged, ensure_ascii=False, indent=2)
+    notify_web(gateway, topic)
     gateway.runtime.log(f"butler ask handed on job=#{record.get('job_id')} topic={topic[-8:]} "
                         f"message={mine['message_id'][-8:]}")
 
@@ -714,12 +719,32 @@ def queue_turn(gateway, base, app, chat, message, text, owner, origin, *, prompt
     return None if job is None else str(getattr(job, "message_id", "") or message)
 
 
+def notify_web(gateway, topic: str) -> None:
+    """Wake web sync right away for ``topic`` so handover receipts show without waiting for a full pass."""
+    sync = getattr(gateway, "web_sync", None)
+    if sync is None or not topic:
+        return
+    fn = getattr(sync, "handover_changed", None) or getattr(sync, "task_ended", None)
+    if callable(fn):
+        try:
+            fn(topic)
+        except Exception as exc:  # noqa: BLE001 - handover record is already persisted on disk
+            gateway.runtime.log(f"butler ask web notify failed topic={str(topic)[-8:]}: {type(exc).__name__}")
+
+
 def settle(gateway, job, ctx, record, path, mine, outcome, label) -> None:
-    """Not handed on: the record says why, and a line in the topic's thread tells the owner to say it himself."""
+    """Not handed on: the record says why (including a failed receipt for web), and the thread tells the owner."""
+    now = time.time()
+    line = NOT_HANDED[outcome].format(label=label)
     with resource_lock("butler-ask", str(path)):
         current = read_for_write(path) if path.exists() else {}
-        write_json(path, {**mine, **current, "state": outcome, "lifecycle": "failed", "lifecycle_at": time.time(),
-                          "failure_reason": outcome}, ensure_ascii=False, indent=2)
+        receipts = [row for row in current.get("status_receipts") or () if isinstance(row, dict)]
+        if not any(row.get("lifecycle") == "failed" and row.get("line") == line for row in receipts):
+            receipts.append({"at": now, "lifecycle": "failed", "job": str(record.get("key") or ""), "line": line})
+            receipts = receipts[-STATUS_RECEIPTS_KEPT:]
+        write_json(path, {**mine, **current, "state": outcome, "lifecycle": "failed", "lifecycle_at": now,
+                          "failure_reason": outcome, "status_receipts": receipts}, ensure_ascii=False, indent=2)
+    notify_web(gateway, str(record.get("topic_id") or ""))
     gateway.runtime.log(f"butler ask not handed on job=#{record.get('job_id')}: {outcome}")
     tell(gateway, job, ctx, record, outcome, label)
 
@@ -727,12 +752,13 @@ def settle(gateway, job, ctx, record, path, mine, outcome, label) -> None:
 def tell(gateway, job, ctx, record, outcome, label) -> None:
     jctx = context_for_job(ctx, job)
     chat, topic = str(record.get("chat_id") or ""), str(record.get("topic_id") or "")
-    reply_to = jctx.reply_to_message_id
-    if not reply_to and is_lead_topic(ctx.state_dir, topic, chat):
-        reply_to, _ = reply_root(ctx.state_dir, topic, chat)
-    gateway.messenger.send_message(jctx.profile, chat, NOT_HANDED[outcome].format(label=label),
-                                   gateway.voice.key("butler-ask-" + outcome, record.get("key") or ""), voice=gateway.voice,
-                                   reply_to_message_id=reply_to)
+    line = NOT_HANDED[outcome].format(label=label)
+    voice_key = gateway.voice.key("butler-ask-" + outcome, record.get("key") or "")
+    if is_lead_topic(ctx.state_dir, topic, chat):
+        send_topic_receipt(gateway, Path(ctx.state_dir), job, ctx, topic, chat, line, voice_key, from_lead=True)
+        return
+    gateway.messenger.send_message(jctx.profile, chat, line, voice_key, voice=gateway.voice,
+                                   reply_to_message_id=jctx.reply_to_message_id)
 
 
 def _question_prior_job(state: Path, record: dict) -> str:
@@ -1191,6 +1217,75 @@ def live_lifecycle(state_dir, record: dict) -> tuple[str, dict]:
     return "queued", {"opened": opened}
 
 
+def _lead_inbox_job(state: Path, record: dict) -> str:
+    """Job key of the project lead turn that took a ``member_ask`` inbox receipt; '' while still queued."""
+    pid = str(record.get("project_id") or "")
+    rid = str(record.get("receipt_id") or "")
+    if not pid or not rid or "/" in pid or "/" in rid or rid.startswith("."):
+        return ""
+    inbox_file = projects.folder(state) / pid / "inbox" / f"{rid}.json"
+    if not inbox_file.exists():
+        return ""
+    return str(read_object(inbox_file).get("taken_by") or "")
+
+
+def live_receipt(state_dir, record: dict, now: float | None = None) -> tuple[float, str, str] | None:
+    """Live in-flight ``(at, line, phase)`` for a recent handover still queued or running; None once settled
+    or for legacy records without lifecycle tracking whose backing job is no longer active."""
+    if not state_dir or not isinstance(record, dict) or str(record.get("state") or "") != "sent":
+        return None
+    saved = str(record.get("lifecycle") or "")
+    if saved in ("done", "failed", "skipped") or record.get("answered_line"):
+        return None
+    now = time.time() if now is None else now
+    at = 0.0
+    for field in ("lifecycle_at", "sent_at", "at"):
+        raw = record.get(field)
+        if isinstance(raw, (int, float)) and raw > 0:
+            at = float(raw)
+            break
+    if at <= 0 or now - at > SAME_DAYS * 86400:
+        return None
+    state = Path(state_dir)
+    target = str(record.get("target") or TARGET_BUTLER)
+    topic = str(record.get("topic_id") or "")
+    chat = str(record.get("chat_id") or "")
+    ask_text = cut(" ".join(str(record.get("ask") or "").split()), 80) or "转交事项"
+    if target == TARGET_LEAD:
+        if saved not in ("queued", "running", "waiting_user"):
+            return None
+        lead_job = str(record.get("lifecycle_job") or "") or _lead_inbox_job(state, record)
+        if lead_job:
+            phase, _ = live_lifecycle(state, {**record, "lifecycle_job": lead_job})
+        elif saved == "queued":
+            pid = str(record.get("project_id") or "")
+            rid = str(record.get("receipt_id") or "")
+            inbox_ok = bool(pid and rid and (projects.folder(state) / pid / "inbox" / f"{rid}.json").exists())
+            phase = "queued" if inbox_ok else ""
+        else:
+            phase = ""
+        if phase not in ("queued", "running"):
+            return None
+        pname = cut(" ".join(str(record.get("project_name") or "").split()), projects.NAME_CHARS) or "专项"
+        label = asker_label(state, topic, chat)
+        line = (LEAD_RUNNING_LINE.format(project_name=pname, label=label, ask=ask_text) if phase == "running"
+                else LEAD_QUEUED_LINE.format(project_name=pname, ask=ask_text))
+        return at, line, phase
+    # Butler target: avoid turning old pre-lifecycle records with missing/purged jobs into phantom queued lines.
+    cur_key = str(record.get("lifecycle_job") or "") or str(record.get("butler_job") or "")
+    if not saved and not (cur_key and find_job_record(state, cur_key)):
+        return None
+    phase, _ = live_lifecycle(state, record)
+    if phase == "queued" and cur_key and find_job_record(state, cur_key) is None and now - at > 3600:
+        return None
+    if phase not in ("queued", "running"):
+        return None
+    label = asker_label(state, topic, chat)
+    line = (BUTLER_RUNNING_LINE.format(label=label, ask=ask_text) if phase == "running"
+            else BUTLER_QUEUED_LINE.format(ask=ask_text))
+    return at, line, phase
+
+
 def project_handovers(state_dir, project_record: dict, now: float | None = None, limit: int = 6) -> HandoverList:
     """Active (queued / running / waiting_user) and recent (within 24h) butler handovers belonging to ``project_record``
     (originated by its lead or any of its member topics), newest first, for surfacing in the project lead's state pack."""
@@ -1311,6 +1406,7 @@ def reconcile_waiting(gateway, ctx, *, target_job: str = "", target: str = "") -
                 state, ask_key, topic, lifecycle="done", job_key_str=terminal_job, now=now,
                 detail={"opened_topics": detail.get("opened")}, target=rec_target,
             )
+            notify_web(gateway, topic)
             settled += 1
             continue
         label = asker_label(state, topic, chat)
@@ -1330,6 +1426,7 @@ def reconcile_waiting(gateway, ctx, *, target_job: str = "", target: str = "") -
             target=rec_target,
         )
         if changed:
+            notify_web(gateway, topic)
             send_topic_receipt(gateway, state, None, ctx, topic, chat, line, voice_key, from_lead=from_lead)
             settled += 1
     return settled
@@ -1390,6 +1487,7 @@ def answered(gateway, job, ctx) -> None:
                     else WAITING_PLAIN.format(label=label))
             update_lifecycle(state, ask_key, topic, lifecycle="waiting_user", job_key_str=current_key, now=now,
                              receipt_line=line, detail={"opened_topics": opened, "waiting_question": wq})
+            notify_web(gateway, topic)
             send_topic_receipt(gateway, state, job, ctx, topic, chat, line,
                                gateway.voice.key("butler-waiting", current_key), from_lead=from_lead)
             return
@@ -1403,6 +1501,7 @@ def answered(gateway, job, ctx) -> None:
             line = ANSWERED_LINE.format(label=label, text=cut(" ".join(text.split()), ANSWERED_CHARS))
             update_lifecycle(state, ask_key, topic, lifecycle="done", job_key_str=current_key, now=now,
                              receipt_line=line, detail={"opened_topics": opened}, answer_line=line)
+            notify_web(gateway, topic)
             send_topic_receipt(gateway, state, job, ctx, topic, chat, line,
                                gateway.voice.key("butler-answered", current_key), from_lead=from_lead)
             return
@@ -1414,6 +1513,7 @@ def answered(gateway, job, ctx) -> None:
             line = FAILED_LINE.format(label=label, text=reason)
             update_lifecycle(state, ask_key, topic, lifecycle="failed", job_key_str=current_key, now=now,
                              receipt_line=line, detail={"opened_topics": opened, "failure_reason": reason})
+            notify_web(gateway, topic)
             send_topic_receipt(gateway, state, job, ctx, topic, chat, line,
                                gateway.voice.key("butler-failed", current_key), from_lead=from_lead)
     except Exception as exc:  # noqa: BLE001 - the top level has the answer all the same

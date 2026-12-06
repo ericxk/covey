@@ -968,6 +968,66 @@ test('专项页的负责人对话（T1144）：/api/room?project= 只取这个�
   assert.equal((await api(`/api/room?project=${'x'.repeat(129)}`, { cookie })).status, 400);
 });
 
+test('专项负责人对话页返回转交管家回执（分页与增量均透传结构化 handover 与存量旧回执，继续过滤普通事件行）', async () => {
+  const cookie = approved.session;
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const t3 = 1764700000;
+  const mk = (key, seq, role, at, body, extra = {}) => ({
+    type: 'turn',
+    key,
+    rev: `r-${key}`,
+    data: { topic_key: 'leadHO', seq, role, status: 'done', body, started_at: at, ended_at: at, ...extra },
+  });
+  await open('upsert', {
+    method: 'POST',
+    key: SECOND_KEY,
+    body: {
+      items: [
+        { type: 'project', key: 'pHO', rev: 'r1', data: { title: '回执专项', status: '在做', lead_topic_key: 'leadHO', updated_at: t3 } },
+        { type: 'topic', key: 'leadHO', rev: 'r1', data: { title: '负责人', state: '做完', kind: 'lead', project_key: 'pHO', updated_at: t3 } },
+        mk('leadHO:1', 1, 'owner', t3 + 10, '把这两个线上问题转给管家'),
+        mk('leadHO:2', 2, 'agent', t3 + 20, '已转交管家，管家安排好后会把回执发回这里。'),
+        mk('leadHO:3', 3, 'event', t3 + 22, 'T9 做完了'),
+        mk('leadHO:4', 4, 'event', t3 + 25, '⏳ 已转交管家，排队处理中：线上样式修复', { handover: { target: 'butler', phase: 'queued' } }),
+        // 存量旧库里没有 handover 字段的已落盘管家回执，也必须立即可见
+        mk('leadHO:5', 5, 'event', t3 + 30, '↩ 管家回复（专项「回执专项」负责人 转的事）：已交由对应专项紧急处理。'),
+      ],
+    },
+  });
+
+  const paged = await (await api('/api/room?project=pHO&limit=20', { cookie })).json();
+  assert.deepEqual(
+    paged.turns.map((t) => t.key),
+    ['leadHO:5', 'leadHO:4', 'leadHO:2', 'leadHO:1'],
+    '分页查询必须返回结构化与存量转交回执，且继续过滤内部事件行 T9 做完了',
+  );
+  const queued = paged.turns.find((t) => t.key === 'leadHO:4');
+  assert.deepEqual(queued?.handover, { target: 'butler', phase: 'queued' });
+
+  // 增量查询同样返回新落盘的等确认、完成与失败回执，过滤普通事件行
+  const cursor = paged.cursor;
+  await sleep(50);
+  await open('upsert', {
+    method: 'POST',
+    key: SECOND_KEY,
+    body: {
+      items: [
+        mk('leadHO:6', 6, 'event', t3 + 35, 'T10 做完了'),
+        mk('leadHO:7', 7, 'event', t3 + 40, '⏳ 管家正在等你确认（专项「回执专项」负责人 转的事）：确认修复范围', {
+          handover: { target: 'butler', phase: 'waiting_user' },
+        }),
+        mk('leadHO:8', 8, 'event', t3 + 45, '⚠️ 管家处理未完成（专项「回执专项」负责人 转的事）：管家那边这件事没做完', {
+          handover: { target: 'butler', phase: 'failed' },
+        }),
+      ],
+    },
+  });
+  const inc = await (await api(`/api/room?project=pHO&after=${encodeURIComponent(cursor)}`, { cookie })).json();
+  assert.deepEqual(inc.turns.map((t) => t.key).sort(), ['leadHO:7', 'leadHO:8']);
+  assert.deepEqual(inc.turns.find((t) => t.key === 'leadHO:7')?.handover, { target: 'butler', phase: 'waiting_user' });
+  assert.deepEqual(inc.turns.find((t) => t.key === 'leadHO:8')?.handover, { target: 'butler', phase: 'failed' });
+});
+
 test('大厅刷爆以后安静专项的负责人对话一条不少（T1144 防回归）：别的话题 100 条加管家 30 问 30 答，/api/room?project= 照样全在，再刷 100 条增量里只有它新的那句，页面合成也全', async () => {
   const cookie = approved.session;
   const t2 = 1764700000;

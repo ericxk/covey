@@ -1,0 +1,77 @@
+/* 转交管家或本专项负责人后的状态回执：统一用于普通子话题与专项负责人对话页 */
+@layer ui {
+  .cv .ho {
+    margin: var(--sp-2) 0;
+    padding: var(--sp-2) var(--sp-3);
+    border: 1px solid var(--line);
+    border-radius: var(--r-sm);
+    background: var(--s2);
+    color: var(--t2);
+    font-size: var(--fs-sub);
+    line-height: 1.55;
+  }
+
+  .cv .ho.hl {
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--a1) 70%, transparent);
+  }
+
+  .cv .ho-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-2);
+    margin-bottom: var(--sp-1);
+  }
+
+  .cv .ho-label {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px 8px;
+    border-radius: var(--r-xs);
+    font-size: var(--fs-note);
+    font-weight: var(--fw-medium);
+    line-height: var(--lh-note);
+  }
+
+  .cv .ho-done .ho-label {
+    background: var(--ok-bg);
+    color: var(--done);
+  }
+
+  .cv .ho-wait .ho-label {
+    background: var(--wait-bg);
+    color: var(--wait);
+  }
+
+  .cv .ho-run .ho-label {
+    background: var(--run-bg);
+    color: var(--run);
+  }
+
+  .cv .ho-fail .ho-label {
+    background: var(--stop-bg);
+    color: var(--fail);
+  }
+
+  .cv .ho-at {
+    font-family: var(--mono);
+    font-size: 11px;
+    color: var(--t3);
+    flex: none;
+  }
+
+  .cv .ho-body {
+    color: var(--read);
+    font-size: var(--fs-sub);
+    line-height: 1.55;
+    word-break: break-word;
+  }
+
+  .cv .ho-body p {
+    margin: 0;
+  }
+
+  .cv .ho-body p + p {
+    margin-top: var(--sp-1);
+  }
+}

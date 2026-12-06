@@ -185,3 +185,46 @@ test('手机窄屏下专项中继行 .rm-rhead 拆成两行：首行编号标题
   assert.match(phone, /\.rm-rhead \.rm-first\{[^}]*order:10;flex:1 0 100%/u);
   assert.match(phone, /\.rm-rhead \.rm-first:empty\{display:none\}/u);
 });
+
+test('专项负责人转交管家回执：负责人对话页保留全部状态回执（结构化与旧库前缀兼容），仍过滤内部事件行；大厅不重复画', () => {
+  const turns = [
+    turn(L, 1, 'agent', 100, { body: '已转交管家，管家安排好后会把回执发回这里。' }),
+    turn(L, 2, 'event', 110, { body: 'T9 做完了' }),
+    turn(L, 3, 'event', 115, { body: '⏳ 已转交管家，排队处理中：修复手机端样式', handover: { target: 'butler', phase: 'queued' } }),
+    turn(L, 4, 'event', 118, { body: '⏳ 管家正在处理（专项「夜航改版」负责人 转的事）：修复手机端样式', handover: { target: 'butler', phase: 'running' } }),
+    turn(L, 5, 'event', 120, { body: '⏳ 管家正在等你确认（专项「夜航改版」负责人 转的事）：确认修复范围', handover: { target: 'butler', phase: 'waiting_user' } }),
+    turn(L, 6, 'event', 130, { body: '↩ 管家回复（专项「夜航改版」负责人 转的事）：已交给手机端专项紧急处理。', handover: { target: 'butler', phase: 'done' } }),
+    turn(L, 7, 'event', 135, { body: '⚠️ 管家处理未完成（专项「夜航改版」负责人 转的事）：管家那边这件事没做完', handover: { target: 'butler', phase: 'failed' } }),
+    // 旧库尚未重推结构化 handover 字段的存量回执也必须展示
+    turn(L, 8, 'event', 140, { body: '↩ 管家回复（专项「夜航改版」负责人 转的事）：历史回执照常可见。' }),
+  ];
+  const mine = (rows) => rows.filter((r) => r.topic_key === L && !r.synth);
+  const project = R.buildRoom({ turns, outbox: [], snap, butler: B, wakes: true });
+  const leadPage = R.onlyLead(project, L, 'p1', snap, B);
+  assert.deepEqual(
+    mine(leadPage).map((r) => r.orig_seq),
+    [1, 3, 4, 5, 6, 7, 8],
+    '负责人对话页必须保留全部转交回执，并继续过滤 T9 做完了 这类内部事件行',
+  );
+  const hall = R.buildRoom({ turns, outbox: [], snap, butler: B });
+  assert.deepEqual(mine(hall).map((r) => r.orig_seq), [1], '大厅已有管家本体回复，不重复画负责人侧转交回执');
+
+  // 解析器：统一提取状态标签与去掉重复前缀的正文
+  const doneParsed = R.parseHandoverLine(turns[5]);
+  assert.deepEqual([doneParsed.target, doneParsed.phase, doneParsed.tone, doneParsed.badge], ['butler', 'done', 'done', '管家回执']);
+  assert.equal(doneParsed.body, '已交给手机端专项紧急处理。');
+  const legacyParsed = R.parseHandoverLine(turns[7]);
+  assert.deepEqual([legacyParsed.target, legacyParsed.phase, legacyParsed.badge], ['butler', 'done', '管家回执']);
+  assert.equal(legacyParsed.body, '历史回执照常可见。');
+  const waitParsed = R.parseHandoverLine(turns[4]);
+  assert.deepEqual([waitParsed.phase, waitParsed.tone, waitParsed.badge], ['waiting_user', 'wait', '管家等你确认']);
+  const notHanded = R.parseHandoverLine({ body: '⚠️ 这件事没能交给管家：消息没发出去。' });
+  assert.deepEqual([notHanded.phase, notHanded.tone, notHanded.badge], ['failed', 'fail', '转交未成功']);
+  const leadTarget = R.parseHandoverLine({ body: '↩ 专项「夜航改版」负责人已处理（T12 转的事）：已开 T40', handover: { target: 'lead', phase: 'done' } });
+  assert.deepEqual([leadTarget.target, leadTarget.badge, leadTarget.body], ['lead', '负责人回执', '已开 T40']);
+
+  // Conversation.tsx 将所有转交回执统一路由到 HandoverLine 渲染（普通话题与负责人对话一致）
+  const convSrc = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'client', 'src', 'cv', 'Conversation.tsx'), 'utf8');
+  assert.match(convSrc, /isHandoverReceipt\(g\.agent\)/u);
+  assert.match(convSrc, /<HandoverLine\b/u);
+});

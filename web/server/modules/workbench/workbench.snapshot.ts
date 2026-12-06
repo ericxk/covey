@@ -40,7 +40,7 @@ import { turnMemoryOf } from './workbench.memory-edit';
 import { outboxOf } from './workbench.outbox';
 import { REV_SQL, syncedOf } from './workbench.rev';
 import {
-  actionsOf, answersOf, asksOf, backgroundOf, bgCommandsOf, chatOf, checklistOf, configOf, criteriaOf, deliveryOf, failureOf, gapsOf, gistOf, harnessActionsOf, opsOf, ownerSendOf, progressOf,
+  actionsOf, answersOf, asksOf, backgroundOf, bgCommandsOf, chatOf, checklistOf, configOf, criteriaOf, deliveryOf, failureOf, gapsOf, gistOf, handoverOf, harnessActionsOf, opsOf, ownerSendOf, progressOf,
   projectNotesOf, progressNotesOf, queuedJobsOf, quoteOf, reposOf, revisitOf, sessionOf, starterOf, topicViewOf, wakeOf,
 } from './workbench.shapes';
 import { arr, asRows, jsonRows, missingColumn, missingTable, num, obj, oneLine, safeJson, setHash, str, unescapeHtml, verOf } from './workbench.util';
@@ -509,6 +509,7 @@ export function turnView(r: TurnRow): TurnView {
     ...(Array.isArray(d.images) ? { images: turnImages(d.images) } : {}),
     // v68：负责人没对外汇报的唤醒轮（event 行）：为什么醒、调度记录原文
     ...(wakeOf(d.wake) ? { wake: wakeOf(d.wake) } : {}),
+    ...(handoverOf(d.handover) ? { handover: handoverOf(d.handover) } : {}),
     // v58：在跑的这一轮已请求停止、还没停下
     ...(d.stopping === true ? { stopping: true } : {}),
     ...turnExtras(d),

@@ -41,7 +41,7 @@ import { type Mark } from './jumpMarks';
 import * as U from './unread';
 import './images.css';
 import './unread.css';
-import { buildRoom, onlyButler, onlyLead, roomQuestion, speaker, type RoomTurn, type Speaker } from './room';
+import { buildRoom, isHandoverReceipt, onlyButler, onlyLead, roomQuestion, speaker, type RoomTurn, type Speaker } from './room';
 import { ProjectEvent, QuestionRow, RelayTurn, RoleAvatar, RouteWho, SelectionQuote, toQuestion } from './RoomBits';
 import { CollabBlock, CollabReceipt } from './CollabBits';
 import { pickQuestion } from './topicSlot';
@@ -57,6 +57,7 @@ import { useConvRoute } from './useConvRoute';
 import { runningTargetJobId, useConvStop } from './useConvStop';
 import { scrollBehavior } from './scrollMotion';
 import { WakeLine } from './WakeLine';
+import { HandoverLine } from './HandoverLine';
 import { TurnActionsCtx } from './AnswerFoot';
 import type { ShareRound } from './shareFormat';
 
@@ -563,6 +564,9 @@ export const Conversation: React.FC<{
             }
             if (g.agent && g.agent.role === 'event' && g.agent.wake) {
               return <React.Fragment key={g.agent.key}>{daySep}<WakeLine t={g.agent} now={now} hl={isHlMatch(hl, g.agent)} /></React.Fragment>;
+            }
+            if (g.agent && isHandoverReceipt(g.agent)) {
+              return <React.Fragment key={g.agent.key}>{daySep}<HandoverLine t={g.agent} now={now} hl={isHlMatch(hl, g.agent)} /></React.Fragment>;
             }
             if (g.agent && g.agent.role === 'event') {
               return (
