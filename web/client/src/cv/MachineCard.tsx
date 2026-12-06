@@ -8,10 +8,14 @@ import * as DM from './deviceMonitor';
 import * as W from './workspace';
 import { DeviceMonitor } from './DeviceMonitor';
 import { PathAdd, PathRow, Prunable } from './PathRows';
+import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
+import { copyText } from '@client/src/lib/clipboard';
+import { Sheet } from './m/Sheet';
+import './m/board-settings.css';
 
 /* 工作空间「本机与设备」的一台机器一张卡（B2，DESIGN 3.5）：机器头（状态点、名字、别名、运行 Covey / 只读 / 可写、用途，右边只读 / 可写切换、
    检查连接、安装监控节点、改、移除；手机上操作换到第二行）→ 一行事实（本机：主目录在这台机器上 · 监控更新于几分钟前；设备：ssh、连得上没有、上次体检，
-   体检没过整行标红）→ T1007 的监控图原样（DeviceMonitor；没装监控是一行灰底和「安装监控节点」）→ 这台上的常用路径（超过 8 条收起、
+   体检没过整行标红；手机上 ssh 那串常常带 -F 配置文件路径、一折好几行，收成一颗「ssh 地址」，点开底部弹层看全、一键复制）→ T1007 的监控图原样（DeviceMonitor；没装监控是一行灰底和「安装监控节点」）→ 这台上的常用路径（超过 8 条收起、
    已冻结的折成一行，「＋ 添加路径」）→ 本机卡底部可清理的 worktree。不在设备名单里的常用路径单列一张橙头卡。 */
 
 /** 监控图看近 1 小时还是近 24 小时：记在这台浏览器上（键沿用 T1007 的 cv.devices.range） */
@@ -68,9 +72,23 @@ export interface MachineCtx {
   onPeek: (name: string) => void;
 }
 
+/** 手机上的「ssh 地址」：底部弹层里整串照原样（等宽、能折行），主按钮「复制」贴左 */
+const SshSheet: React.FC<{ title: string; ssh: string; onClose: () => void }> = ({ title, ssh, onClose }) => {
+  const [done, setDone] = useState<boolean>(false);
+  const cmd: string = `ssh ${ssh}`;
+  return (
+    <Sheet open onClose={onClose} title={`连接 ${title}`} foot={{ primary: { label: done ? '已复制' : '复制', onClick: () => void copyText(cmd, { readonly: true }).then((ok: boolean) => setDone(ok)) }, cancel: '关闭' }}>
+      <pre className="ws-sshcmd" data-testid="machine-ssh-full">{cmd}</pre>
+      <p className="ws-hint">在 Covey 所在的机器上用这一串连过去；改地址点卡上的「改」</p>
+    </Sheet>
+  );
+};
+
 export const MachineCard: React.FC<{ m: W.Machine; c: MachineCtx }> = ({ m, c }) => {
   const { ops, now } = c;
   const r: SettingsDeviceRow | null = m.row;
+  const desktop: boolean = useIsDesktop();
+  const [sshOpen, setSshOpen] = useState<boolean>(false);
   const [ask, setAsk] = useState<boolean>(false);
   const [edit, setEdit] = useState<boolean>(false);
   const [adding, setAdding] = useState<boolean>(false);
@@ -85,7 +103,10 @@ export const MachineCard: React.FC<{ m: W.Machine; c: MachineCtx }> = ({ m, c })
   const nid = `device:node:${alias}`;
   const charted: boolean = !!r && DM.showMonitor(r);
   const check = r ? DV.checkLine(r, now, ago) : { text: '', bad: false };
-  const facts: string = m.local ? W.localFacts(r, now, ago) : r ? [DV.linkLine(r), DV.nodeLine(r, charted), check.bad ? '' : check.text].filter(Boolean).join(' · ') : '';
+  // 手机上 ssh 那串不写进这一行（点「ssh 地址」看），只留连得上没有、监控和上次体检
+  const sshHere: boolean = !desktop && !!r?.runs && !!r.ssh;
+  const link: string = r ? (sshHere ? r.link?.text ?? '' : DV.linkLine(r)) : '';
+  const facts: string = m.local ? W.localFacts(r, now, ago) : r ? [link, DV.nodeLine(r, charted), check.bad ? '' : check.text].filter(Boolean).join(' · ') : '';
   const payload = r ? DV.deviceSetPayload(r, d) : null;
   const removable: boolean = !!r && !r.local && (r.listed || !!r.node);
   const fold: W.Folded = W.foldPaths(m.paths, { open, frozenOpen, focus: c.focusPath });
@@ -115,7 +136,13 @@ export const MachineCard: React.FC<{ m: W.Machine; c: MachineCtx }> = ({ m, c })
           </div>
         ) : null}
       </div>
-      {facts ? <div className="ws-mm">{facts}</div> : null}
+      {sshHere ? (
+        <div className="ws-mm ws-mssh">
+          <span>{facts}</span>
+          <button type="button" className="ws-sshb" onClick={() => setSshOpen(true)} data-testid="machine-ssh">ssh 地址</button>
+        </div>
+      ) : facts ? <div className="ws-mm">{facts}</div> : null}
+      {sshOpen && r ? <SshSheet title={m.title} ssh={r.ssh} onClose={() => setSshOpen(false)} /> : null}
       {check.bad ? <div className="ws-mm bad">{check.text}</div> : null}
       {edit && r ? (
         <div className="rp-edit ws-medit">

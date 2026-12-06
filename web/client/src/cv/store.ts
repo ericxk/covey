@@ -5,9 +5,17 @@ import { createSubscribers } from '@client/src/lib/subscribers';
 /** 界面小状态：主题、侧栏收起。主题和收起记在本地。手机没有侧栏抽屉（T1022：导航只在底部标签栏，「话题」是一整页） */
 interface UiState {
   light: boolean;
+  /** 跟随系统的深浅色（设置里「外观」选了跟随系统）；light 是按系统解析出来的那一种 */
+  auto: boolean;
   collapsed: boolean;
 }
-let state: UiState = { light: pref('theme', 'dark') === 'light', collapsed: pref('collapsed', '0') === '1' };
+/* 跟随系统：covey.themeAuto 记着选了它；covey.theme 照旧写当下解析出来的深浅，入口页的骨架和自托管登录页只读 covey.theme，
+ * 不用各自再判断一遍系统设置（只在离开期间系统换了深浅时，下次打开的骨架闪一下旧颜色） */
+const SYSTEM_LIGHT = '(prefers-color-scheme: light)';
+const systemLight = (): boolean => typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia(SYSTEM_LIGHT).matches;
+const auto0: boolean = pref('themeAuto', '0') === '1';
+let state: UiState = { light: auto0 ? systemLight() : pref('theme', 'dark') === 'light', auto: auto0, collapsed: pref('collapsed', '0') === '1' };
+if (auto0) setPref('theme', state.light ? 'light' : 'dark');
 const { subscribe, emit } = createSubscribers();
 const set = (p: Partial<UiState>): void => {
   state = { ...state, ...p };
@@ -42,14 +50,29 @@ export function applyChrome(light: boolean): void {
  * 按钮、行的颜色过渡照常起（二三十个元素）：试过两帧内点名这几类不过渡、把起了的过渡逐个走完，切主题本身快约 100 毫秒，
  * 但都让紧接着的下一下（收起侧栏）INP 从约 70 涨到 250 毫秒，不划算
  */
-export const setLight = (v: boolean): void => {
+function paint(v: boolean, auto: boolean): void {
   setPref('theme', v ? 'light' : 'dark');
   if (typeof document !== 'undefined') {
     document.querySelectorAll('.cv').forEach((el: Element) => el.classList.toggle('light', v));
     applyChrome(v);
   }
-  set({ light: v });
+  set({ light: v, auto });
+}
+/** 选定深色或浅色（不再跟随系统） */
+export const setLight = (v: boolean): void => {
+  setPref('themeAuto', '0');
+  paint(v, false);
 };
+/** 跟随系统：现在按系统的深浅画，系统换了页面跟着换 */
+export const followSystem = (): void => {
+  setPref('themeAuto', '1');
+  paint(systemLight(), true);
+};
+if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+  window.matchMedia(SYSTEM_LIGHT).addEventListener('change', (e: MediaQueryListEvent) => {
+    if (state.auto) paint(e.matches, true);
+  });
+}
 export const setCollapsed = (v: boolean): void => {
   setPref('collapsed', v ? '1' : '0');
   set({ collapsed: v });

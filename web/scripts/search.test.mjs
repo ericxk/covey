@@ -7,6 +7,24 @@ import { PgDialect } from 'drizzle-orm/pg-core';
 import { markParts, searchTerms, termsHitTopic, SEARCH_TERMS_MOST } from '../shared/search.ts';
 import { SCHEMA } from '../server/selfhost/schema.ts';
 import { SearchReads } from '../server/modules/workbench/workbench.search.ts';
+import { snippetText } from '../client/src/cv/searchIndex.ts';
+
+test('命中片段只留读者看到的字：链接和图片留方括号里的字，截断的半截链接去掉网址，去掉记号和豆腐块', () => {
+  assert.equal(
+    snippetText('部署按 [部署文档](https://example.com/docs/deploy) 走，出事按 [回滚手册](https://example.com/docs/rollback) 回退。'),
+    '部署按 部署文档 走，出事按 回滚手册 回退。',
+  );
+  assert.equal(snippetText('档](https://example.com/docs/deploy) 走，出事按'), '档 走，出事按', '片段从链接中间截起');
+  assert.equal(snippetText('出事按 [回滚手册](https://example.com/docs/rol'), '出事按 回滚手册', '片段截在网址中间');
+  assert.equal(snippetText('看图 ![架构图](https://x.test/a.png "图") 和 [T1426](https://x.test/t/1426)'), '看图 架构图 和 T1426');
+  assert.equal(snippetText('## 结论 **已上线** `abc1234` > 引用'), '结论 已上线 abc1234 引用');
+  assert.equal(snippetText('前▯后�​，全角，标点：保留'), '前后，全角，标点：保留', '豆腐块、零宽和私用区去掉，全角标点不动');
+  assert.equal(snippetText('[a](b) [c](d)'), 'a c');
+  assert.equal(snippetText('https://example.com/docs/deploy) 走，出事按 [回滚手册](https://example.com/docs/rollback) 回退。'), '走，出事按 回滚手册 回退。', '片段从网址中间截起');
+  assert.equal(snippetText('回退。| 第1列 | 第2列 |\n|---|:---:|'), '回退。 第1列 第2列', '表格的竖线和分隔线');
+  assert.equal(snippetText('步骤 1) 先停服务'), '步骤 1) 先停服务', '不带 / 的不当网址');
+  assert.equal(snippetText('数组 a[0] 和 b[1] 不是链接'), '数组 a[0] 和 b[1] 不是链接');
+});
 
 const words = (q) => searchTerms(q).map((t) => [t.text, t.number, t.code]);
 

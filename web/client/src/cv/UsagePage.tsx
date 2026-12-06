@@ -6,6 +6,8 @@ import type { UsageDetailDay, UsageDetailResponse, UsageResponse } from '@shared
 import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
 import { useUsage, useUsageDetail } from '@client/src/hooks/use-workbench';
 import { portalRoot, useFloatingPop } from './useFloatingPop';
+import { Sheet } from './m/Sheet';
+import './m/board-settings.css';
 import { pref, setPref } from './lib';
 import { fmtTok, shortWhen } from './format';
 import { UsageBars } from './UsageBars';
@@ -32,20 +34,29 @@ function rangeWords(r: Range, today: string): string {
   return `${mmdd(r.from)} – ${mmdd(r.to)}`;
 }
 
-/** 月历：点一天是这一天，再点一天是这两天之间；「用这段日期」才换 */
-const Calendar: React.FC<{ b: Bounds; r: Range; onDone: (r: Range) => void; onClose: () => void; popRef?: React.RefObject<HTMLDivElement | null>; style?: React.CSSProperties }> = ({ b, r, onDone, onClose, popRef, style }) => {
+/** 月历里选着的那一段：点一天是这一天，再点一天是这两天之间 */
+function useCalPick(r: Range): { lo: string; hi: string; click: (d: string) => void; ym: [number, number]; go: (by: number) => void } {
   const [pick, setPick] = useState<{ a: string; z: string | null }>({ a: r.from, z: isOneDay(r) ? null : r.to });
   const [ym, setYm] = useState<[number, number]>([Number(r.to.slice(0, 4)), Number(r.to.slice(5, 7))]);
-  const lo: string = pick.z && pick.z < pick.a ? pick.z : pick.a;
-  const hi: string = pick.z && pick.z > pick.a ? pick.z : pick.a;
-  const click = (d: string): void => setPick(pick.z === null && d !== pick.a ? { a: pick.a, z: d } : { a: d, z: null });
+  return {
+    lo: pick.z && pick.z < pick.a ? pick.z : pick.a,
+    hi: pick.z && pick.z > pick.a ? pick.z : pick.a,
+    click: (d: string): void => setPick(pick.z === null && d !== pick.a ? { a: pick.a, z: d } : { a: d, z: null }),
+    ym,
+    go: (by: number): void => setYm(shiftMonth(ym[0], ym[1], by)),
+  };
+}
+
+const pickWords = (lo: string, hi: string): string => (lo === hi ? dayWords(lo) : `${mmdd(lo)} – ${mmdd(hi)} · ${spanDays(lo, hi)} 天`);
+
+/** 月份一行和日子的格子（电脑上的浮层、手机上的底部弹层共用） */
+const MonthGrid: React.FC<{ b: Bounds; c: ReturnType<typeof useCalPick> }> = ({ b, c }) => {
+  const { lo, hi, click, ym, go } = c;
   const minYm: string = b.min.slice(0, 7);
   const maxYm: string = b.max.slice(0, 7);
   const at: string = `${ym[0]}-${String(ym[1]).padStart(2, '0')}`;
-  const go = (by: number): void => setYm(shiftMonth(ym[0], ym[1], by));
-  const days: number = spanDays(lo, hi);
   return (
-    <div ref={popRef} className="us-cal" role="dialog" aria-label="选日期" style={style}>
+    <>
       <div className="us-cal-h">
         <button type="button" className="us-ico" aria-label="上个月" disabled={at <= minYm} onClick={() => go(-1)}><ChevronLeft size={16} /></button>
         <b>{ym[0]} 年 {ym[1]} 月</b>
@@ -63,12 +74,42 @@ const Calendar: React.FC<{ b: Bounds; r: Range; onDone: (r: Range) => void; onCl
           );
         })}
       </div>
+    </>
+  );
+};
+
+/** 电脑上的月历浮层：「用这段日期」才换 */
+const Calendar: React.FC<{ b: Bounds; r: Range; onDone: (r: Range) => void; onClose: () => void; popRef?: React.RefObject<HTMLDivElement | null>; style?: React.CSSProperties }> = ({ b, r, onDone, onClose, popRef, style }) => {
+  const c = useCalPick(r);
+  return (
+    <div ref={popRef} className="us-cal" role="dialog" aria-label="选日期" style={style}>
+      <MonthGrid b={b} c={c} />
       <div className="us-cal-f">
-        <span>{lo === hi ? dayWords(lo) : `${mmdd(lo)} – ${mmdd(hi)} · ${days} 天`}</span>
+        <span>{pickWords(c.lo, c.hi)}</span>
         <button type="button" className="btn sm txt" onClick={onClose}>取消</button>
-        <button type="button" className="btn sm pri" onClick={() => { const next = customRange(lo, hi, b); if (next) onDone(next); }}>用这段日期</button>
+        <button type="button" className="btn sm pri" onClick={() => { const next = customRange(c.lo, c.hi, b); if (next) onDone(next); }}>用这段日期</button>
       </div>
     </div>
+  );
+};
+
+/** 手机上的月历：统一的底部弹层，主按钮「用这段日期」在底部一行贴左、「取消」紧跟在右，右下角空着
+ * （右下角的平台浮标没点掉时也挡不到两个按钮），选着的日子写在格子下面 */
+const CalendarSheet: React.FC<{ b: Bounds; r: Range; onDone: (r: Range) => void; onClose: () => void }> = ({ b, r, onDone, onClose }) => {
+  const c = useCalPick(r);
+  return (
+    <Sheet
+      open
+      onClose={onClose}
+      title="选日期"
+      className="us-csheet"
+      foot={{ primary: { label: '用这段日期', onClick: () => { const next = customRange(c.lo, c.hi, b); if (next) onDone(next); } } }}
+    >
+      <div className="us-cal us-cal-in">
+        <MonthGrid b={b} c={c} />
+        <p className="us-cal-pick" aria-live="polite">{pickWords(c.lo, c.hi)}</p>
+      </div>
+    </Sheet>
   );
 };
 
@@ -89,21 +130,6 @@ const RangeBar: React.FC<{ r: Range; b: Bounds; asOf: string; onChange: (r: Rang
     align: 'left',
     onClose: close,
   });
-  useEffect(() => {
-    if (!open || desktop) return undefined;
-    const away = (e: MouseEvent): void => {
-      if (box.current && !box.current.contains(e.target as Node)) setOpen(false);
-    };
-    const esc = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape') setOpen(false);
-    };
-    document.addEventListener('mousedown', away);
-    document.addEventListener('keydown', esc);
-    return () => {
-      document.removeEventListener('mousedown', away);
-      document.removeEventListener('keydown', esc);
-    };
-  }, [open, desktop]);
   const custom: boolean = r.preset === null;
   const prev: Range | null = isOneDay(r) ? stepDay(r, -1, b) : null;
   const next: Range | null = isOneDay(r) ? stepDay(r, 1, b) : null;
@@ -129,12 +155,7 @@ const RangeBar: React.FC<{ r: Range; b: Bounds; asOf: string; onChange: (r: Rang
                 />,
                 portalRoot(),
               )
-            : (
-              <>
-                <div className="st-scrim" aria-hidden="true" onClick={() => setOpen(false)} />
-                <Calendar b={b} r={r} onClose={() => setOpen(false)} onDone={(x: Range) => { setOpen(false); onChange(x); }} />
-              </>
-            )
+            : <CalendarSheet b={b} r={r} onClose={close} onDone={(x: Range) => { setOpen(false); onChange(x); }} />
           : null}
       </div>
       <span className="us-when" title={asOf ? `更新于 ${asOf}` : undefined}>
@@ -316,7 +337,7 @@ export const UsagePanel: React.FC = () => {
         </div>
       ) : d ? <Body d={d} detailed={!!detail} u={u} desktop={desktop} /> : (
         <p className="us-empty">
-          尚未收到每日用量数据：Covey 更新后通常 1 分钟内同步。<br /><Link to="/">回看板</Link>
+          尚未收到每日用量数据：Covey 更新后通常 1 分钟内同步。<br /><Link className="btn us-back" to="/">回看板</Link>
         </p>
       )}
     </div>

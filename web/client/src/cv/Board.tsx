@@ -27,6 +27,8 @@ import { DraftPanel, RevisitPanel } from './LaterBits';
 import { ProjectOps } from './ProjectOps';
 import { BoardRail } from './BoardRail';
 import { useFlip } from './flip';
+import { topicPath } from './topicsList';
+import './m/board-settings.css';
 
 /** 看板 300 ms 切换门闸：首帧即出；运行中若分组结构抖动，在门闸窗口内吸收瞬态翻转，满 300 ms 稳定后一次性落定 */
 function useBoardSwitchGate<T>(value: T, sig: string, gateMs: number = BOARD_SWITCH_GATE_MS): T {
@@ -58,13 +60,6 @@ function useBoardSwitchGate<T>(value: T, sig: string, gateMs: number = BOARD_SWI
   return shown.sig === sig ? value : shown.value;
 }
 
-const topicPath = (t: SnapshotTopic): string => (
-  t.kind === 'butler'
-    ? '/butler'
-    : isLeadTopic(t) && t.project_key
-      ? `/projects/${encodeURIComponent(t.project_key)}/chat`
-      : `/topics/${encodeURIComponent(t.key)}`
-);
 const tno = (t: SnapshotTopic): string => (t.number ? `T${t.number}` : '');
 /** 卡上写谁：话题是 T 号头像加标题，负责人是专项头像加“专项名 · 负责人”，管家是管家头像（和侧栏、大厅一套） */
 const whoName = (t: SnapshotTopic, p: SnapshotProject | undefined): string =>
@@ -86,6 +81,9 @@ const GroupTag: React.FC<{ t: SnapshotTopic }> = ({ t }) =>
 const ActCard: React.FC<{ t: SnapshotTopic; tone: ToneKey; snap: SnapshotResponse; q?: QuestionView }> = ({ t, tone, snap, q }) => {
   const nav = useNavigate();
   const qc = useQueryClient();
+  const desktop: boolean = useIsDesktop();
+  // 手机上快速答题先选后交：点选项只是选中，选中后卡底出来「提交所选」，点它才发出去（单手上下滑看板时误碰一下不会直接替你答了）
+  const [picked, setPicked] = useState<string | null>(null);
   const now: number = useTick(30000);
   // 看板上的快速答题（T765 F2）：点了就锁，写“已发出，等 Covey 处理…”，到回执才放开；办好了按钮一直锁着，等快照里这张卡消失
   const quickOp = useOutboxOp();
@@ -120,6 +118,68 @@ const ActCard: React.FC<{ t: SnapshotTopic; tone: ToneKey; snap: SnapshotRespons
   const open = (): void => { void nav(where); };
   // 不管了：告诉 Covey 把话题从看板拿掉（同飞书看板卡），推回来 board 为空就不算要你处理了；不再在本机另记（P1-C3）
   const dismissBtn: React.ReactNode = board && t.kind === 'topic' ? <DismissButton topicKey={t.key} /> : null;
+  const quickLocked: boolean = quickOp.busy || quickOp.phase === 'done' || quickOp.phase === 'timeout';
+  const answer = (label: string): void => {
+    if (!q || !item) return;
+    void quickOp.run({ op_id: newOpId(), kind: 'answer', topic_key: t.key, payload: { token: q.token, answers: { [item.id]: label }, note: '' } });
+  };
+  const said: React.ReactNode = quickOp.line ? <span className={`rc-said${quickOp.phase === 'failed' || quickOp.phase === 'unsent' ? ' bad' : ''}`} role={quickOp.phase === 'failed' || quickOp.phase === 'unsent' ? 'alert' : 'status'} title={quickOp.title || undefined}>{quickOp.line}</span> : null;
+  if (!desktop) {
+    // 手机：一张卡一个主动作。打开话题退到右上角一行轻字；停住了只露「检查并继续」，别的收进「更多」；可能卡住的主按钮就是打开看看
+    const openWord: string = butler ? '打开大厅' : '打开话题';
+    const pickedOpt = item?.options.find((o) => o.label === picked);
+    return (
+      <article className={`nb-act nb-mact tone-${tone}`}>
+        <div className="nb-acth">
+          <Pill tone={tone} />
+          <span className="nb-meta">{p && t.kind === 'topic' ? `${meta} · ${p.title}` : meta}</span>
+          {tone === 'stuck' ? null : <Link to={where} className="nb-mopen">{openWord} ›</Link>}
+        </div>
+        <div className="nb-actt"><Who t={t} p={p} /></div>
+        <p className="nb-clamp2">{line}</p>
+        {quick && q && item ? (
+          <>
+            <div className="nb-mopts" role="radiogroup" aria-label="选一个">
+              {item.options.map((o) => (
+                <button type="button" key={o.label} role="radio" aria-checked={picked === o.label} className={`nb-mopt${picked === o.label ? ' on' : ''}`} disabled={quickLocked} onClick={() => setPicked(o.label)}>
+                  <span className="nb-mol">{cleanLabel(o)}</span>
+                  {isRec(o) ? <em className="nb-rec">推荐</em> : null}
+                </button>
+              ))}
+            </div>
+            {pickedOpt ? (
+              <button type="button" className="btn pri nb-msub" disabled={quickLocked} onClick={() => answer(pickedOpt.label)}>
+                提交所选：{cleanLabel(pickedOpt)}
+              </button>
+            ) : null}
+            {said}
+          </>
+        ) : tone === 'stopped' && canRecover ? (
+          <RecoverActions
+            className="nb-btns"
+            fold
+            failure={f ?? FALLBACK_FAILURE}
+            topicKey={t.key}
+            jobId={t.latest_job_id}
+            canSwitch={canSwitch}
+            noJob={open}
+            onSwitch={() => { void nav(`${topicPath(t)}?switch=1`); }}
+            extra={dismissBtn}
+          />
+        ) : tone === 'stopped' ? (
+          dismissBtn ? <div className="nb-btns">{dismissBtn}</div> : null
+        ) : tone === 'waiting' ? (
+          butler ? (
+            feishu ? <div className="nb-btns"><a className="btn pri nb-mmain" href={feishu} target="_blank" rel="noopener noreferrer">去飞书回答</a></div> : null
+          ) : canAnswer ? (
+            <div className="nb-btns"><button type="button" className="btn pri nb-mmain" {...intentButton(where, open)}>去回答</button></div>
+          ) : null
+        ) : (
+          <div className="nb-btns"><button type="button" className="btn pri nb-mmain" {...intentButton(where, open)}>打开话题</button></div>
+        )}
+      </article>
+    );
+  }
   return (
     <article className={`nb-act tone-${tone}`} {...hoverPrefetch(qc, t.key)}>
       <div className="nb-acth">
@@ -131,11 +191,11 @@ const ActCard: React.FC<{ t: SnapshotTopic; tone: ToneKey; snap: SnapshotRespons
       {quick && q && item ? (
         <div className="nb-opts">
           {item.options.map((o) => (
-            <button type="button" key={o.label} className={`btn sm${isRec(o) ? ' pri' : ''}`} disabled={quickOp.busy || quickOp.phase === 'done' || quickOp.phase === 'timeout'} onClick={() => void quickOp.run({ op_id: newOpId(), kind: 'answer', topic_key: t.key, payload: { token: q.token, answers: { [item.id]: o.label }, note: '' } })}>
+            <button type="button" key={o.label} className={`btn sm${isRec(o) ? ' pri' : ''}`} disabled={quickOp.busy || quickOp.phase === 'done' || quickOp.phase === 'timeout'} onClick={() => answer(o.label)}>
               {cleanLabel(o)}
             </button>
           ))}
-          {quickOp.line ? <span className={`rc-said${quickOp.phase === 'failed' || quickOp.phase === 'unsent' ? ' bad' : ''}`} role={quickOp.phase === 'failed' || quickOp.phase === 'unsent' ? 'alert' : 'status'} title={quickOp.title || undefined}>{quickOp.line}</span> : null}
+          {said}
         </div>
       ) : null}
       {tone === 'stopped' && canRecover ? (
@@ -217,6 +277,7 @@ const HaltCard: React.FC<{ p: SnapshotProject }> = ({ p }) => {
 const RunRow: React.FC<{ t: SnapshotTopic; p?: SnapshotProject; qKeys: ReadonlySet<string> }> = ({ t, p, qKeys }) => {
   const nav = useNavigate();
   const qc = useQueryClient();
+  const desktop: boolean = useIsDesktop();
   const now: number = useTick(30000);
   const live: boolean = useSnapshotLive();
   const v = selectTopicView(t, { qKeys, live });
@@ -232,6 +293,32 @@ const RunRow: React.FC<{ t: SnapshotTopic; p?: SnapshotProject; qKeys: ReadonlyS
   const eta: string = etaText(prog?.eta_seconds);
   const isLead: boolean = isLeadTopic(t);
   const where: string = topicPath(t);
+  // 正在停（v58）时没有阶段就只写“正在停…”，不拼成“在做 · 正在停…”
+  const step: string = v.waiting || !note ? phase : prog?.stopping && !(prog?.phase || r?.plan_doing) ? note : `${phase} · ${note}`;
+  if (!desktop) {
+    // 手机两行：第一行状态点、T 号和完整标题（最多两行）；第二行这一步在做什么，右边几步里第几步和已经跑了多久。
+    // 步骤格和预计时长不挤在标题那一行，430 宽的屏上标题也不被截
+    const took: string = r?.started_at ? waitText(Math.max(60, now - r.started_at)) : '';
+    return (
+      <div
+        className="nb-trow nb-mrun tone-running"
+        role="link"
+        tabIndex={0}
+        onClick={() => nav(where)}
+        onKeyDown={(e: React.KeyboardEvent) => { if (e.key === 'Enter') nav(where); }}
+      >
+        <span className="nb-mr1">
+          <Dot tone={v.queued ? 'queued' : 'running'} />
+          {isLead ? <RoleAvatar name={p?.avatar} size={22} /> : <TopicBadge number={t.number} />}
+          <b className="nb-mrt">{isLead ? whoName(t, p) : t.title}<GroupTag t={t} /></b>
+        </span>
+        <span className="nb-mr2">
+          <span className="nb-mrs">{step}</span>
+          {total || took ? <span className="nb-mrp">{[total ? `${done}/${total}` : '', took].filter(Boolean).join(' · ')}</span> : null}
+        </span>
+      </div>
+    );
+  }
   return (
     <div
       className="nb-trow tone-running"
@@ -245,8 +332,7 @@ const RunRow: React.FC<{ t: SnapshotTopic; p?: SnapshotProject; qKeys: ReadonlyS
       {isLead ? <RoleAvatar name={p?.avatar} size={22} /> : <TopicBadge number={t.number} />}
       <span className="nb-tt">
         <b>{isLead ? whoName(t, p) : t.title}<GroupTag t={t} /></b>
-        {/* 正在停（v58）时没有阶段就只写“正在停…”，不拼成“在做 · 正在停…” */}
-        <small>{v.waiting || !note ? phase : prog?.stopping && !(prog?.phase || r?.plan_doing) ? note : `${phase} · ${note}`}</small>
+        <small>{step}</small>
       </span>
       <span className="nb-eta">{eta}</span>
       {total ? <StepCells done={done} total={total} /> : <span />}
@@ -287,11 +373,14 @@ const ResultRow: React.FC<{ t: SnapshotTopic }> = ({ t }) => {
 
 /** 线上快照到达前替代同步时刻显示：避免拿上次关页时的旧缓存算“几小时没同步” */
 const SYNCING = '正在同步最新状态…';
+/** 有结果没看最多列几条，多出来的写明还有几条、去话题页的「有结果」看全 */
+const UNREAD_SHOWN = 12;
 
-/** 最后同步的时刻；超过 3 分钟后面跟一句灰字“N 分钟没同步”；线上快照到达前只显示正在同步 */
-const Updated: React.FC<{ at: string | null | undefined; live: boolean }> = ({ at, live }) => {
+/** 最后同步的时刻；超过 3 分钟后面跟一句灰字“N 分钟没同步”；线上快照到达前电脑上写正在同步，
+ * 手机上不写（quiet）：外壳顶上那条同步提示（OfflineBar.tsx）是唯一一处，页头和底部不再各说一遍 */
+const Updated: React.FC<{ at: string | null | undefined; live: boolean; quiet: boolean }> = ({ at, live, quiet }) => {
   const now: number = useTick(15000);
-  if (!live) return <p className="nb-updated" role="status">{SYNCING}</p>;
+  if (!live) return quiet ? null : <p className="nb-updated" role="status">{SYNCING}</p>;
   const stale: string = staleWords(at, now * 1000);
   const t: string = at ? shortWhen(Date.parse(at) / 1000, now) : '';
   return <p className={`nb-updated${stale && at ? ' stale' : ''}`}>{t ? `更新于 ${t}${stale ? ` · ${stale}` : ''}` : '还没同步'}</p>;
@@ -391,7 +480,7 @@ const Board: React.FC = () => {
   if (!n) {
     if (stale) words = syncedAt ? `${shortWhen(syncedAt)} 时没有事要你处理` : '还没同步';
     else if (live) sub.push('现在没有在等你的事');
-    else sub.push(SYNCING);
+    else if (desktop) sub.push(SYNCING);
   }
   if (!act && n) sub.unshift('暂无待处理');
   // 停推的那句单独一行在最前（灰字），不和件数挤在一句里折行
@@ -422,7 +511,7 @@ const Board: React.FC = () => {
           title="看板"
           right={live
             ? <span className={`nb-synced${stale ? ' stale' : ''}`}><SyncDot at={syncedAtIso} />{stale || (desktop ? '已同步' : '')}</span>
-            : <span className="nb-synced" role="status">{SYNCING}</span>}
+            : desktop ? <span className="nb-synced" role="status">{SYNCING}</span> : undefined}
         />
         <div className="a-scroll nb-scroll" ref={flipMain}>
           {tidyReady ? (
@@ -443,7 +532,8 @@ const Board: React.FC = () => {
               {unread.length ? (
                 <>
                   <h2 className="nb-sh">{STATES.result.heading}<em>{unread.length}</em></h2>
-                  <div className="nb-rows">{unread.slice(0, 12).map((t: SnapshotTopic) => <ResultRow key={t.key} t={t} />)}</div>
+                  <div className="nb-rows">{unread.slice(0, UNREAD_SHOWN).map((t: SnapshotTopic) => <ResultRow key={t.key} t={t} />)}</div>
+                  {unread.length > UNREAD_SHOWN ? <Link className="nb-more" to="/topics?f=result">还有 {unread.length - UNREAD_SHOWN} 条，去话题页看全部 ›</Link> : null}
                 </>
               ) : null}
               {running.length ? (
@@ -456,10 +546,10 @@ const Board: React.FC = () => {
               {!topics.length ? (
                 <div className="nb-empty">
                   <b>还没有话题</b>
-                  <span>在飞书发一条任务，或点左侧新建话题。</span>
+                  <span>{desktop ? '在飞书发一条任务，或点左侧新建话题。' : '在飞书发一条任务，或在大厅跟管家说一句。'}</span>
                 </div>
               ) : null}
-              <Updated at={syncedAtIso} live={live} />
+              <Updated at={syncedAtIso} live={live} quiet={!desktop} />
             </>
           ) : null}
         </div>

@@ -1,16 +1,18 @@
 import React, { useState, useSyncExternalStore } from 'react';
-import { RotateCcw } from 'lucide-react';
+import { ChevronDown, RotateCcw } from 'lucide-react';
 import { toast } from 'sonner';
 import type { FailureButton, TurnFailure } from '@shared/api.interface';
 import { newOpId, useSettings, useSnapshot } from '@client/src/hooks/use-workbench';
 import { boardOn } from './lib';
 import { useTick } from './ui';
-import { autoRetryWords, recoverPayload, recoverPlan, type RecoverButton, type RecoverPlan } from './recover';
+import { autoRetryWords, foldButtons, recoverPayload, recoverPlan, type RecoverButton, type RecoverPlan } from './recover';
 import { isOverlayPhase, type PendingOp } from '@client/src/data/pendingOps';
 import { useOutboxOp, useTopicOverlayOps, type OpResult } from './sendOp';
 import { AWAITING_CONFIRM_WORD, opWords } from './opWords';
 import { openSwitch } from './switchOpen';
+import { Sheet } from './m/Sheet';
 import './recover.css';
+import './m/board-settings.css';
 
 /* 点过的那一颗的回执记在这一页里（内存，不存本机）：点了检查并继续，新的一轮一开，停住的那一轮就不再给按钮，回执还留在它下面 */
 interface Said {
@@ -54,6 +56,8 @@ function feishuHint(feishu: string): void {
  * - switch：展开同页的换配置面板；feishu：说去飞书；
  * - 排着自动重试：写倒计时，只给“现在重试”“停止自动重试”，不做主按钮。
  * topicKey 是这一轮所在的话题（管家、负责人也行）；jobId 是这一轮的任务号，没有（旧数据）时点了走 noJob（看板：进话题）。
+ * fold（手机看板的停住卡）：一行只露主按钮（检查并继续；排着自动重试时是现在重试），其余按钮和 extra 收进「更多」，
+ * 从底部弹层里一行一个点；一张卡不再横着排满七八个按钮。
  */
 export const RecoverActions: React.FC<{
   failure: TurnFailure;
@@ -67,14 +71,17 @@ export const RecoverActions: React.FC<{
   noJob?: () => void;
   /** 这一页没有换配置面板时「换个模型」怎么办（看板：进话题页并展开它）；不给就说去飞书 */
   onSwitch?: () => void;
+  /** 只露主按钮，其余收进「更多」（手机看板） */
+  fold?: boolean;
   className?: string;
-}> = ({ failure, topicKey, jobId, canSwitch, extra, noJob, onSwitch, className }) => {
+}> = ({ failure, topicKey, jobId, canSwitch, extra, noJob, onSwitch, fold, className }) => {
   // 停住的一轮、右栏总览、看板卡各有一组按钮：点一处，处处锁住（同一个话题同一时刻只有一条恢复操作在等）
   const op = useOutboxOp(`recover:${topicKey}`);
   const feishu: string = useSettings().data?.data?.feishu ?? '';
   const now: number = useTick(15000);
   const plan: RecoverPlan = recoverPlan(failure, { canSwitch: canSwitch ?? true });
   const [pressed, setPressed] = useState<FailureButton | null>(null);
+  const [more, setMore] = useState<boolean>(false);
   // 办好了就收起按钮（新的一轮会接着出来）；停止自动重试例外：推回来的这一轮不再排着自动重试时，照新的 failure 再给按钮（检查并继续）
   const done: boolean = op.phase === 'done' && (pressed !== 'stop_auto_retry' || !!plan.auto);
   const press = (b: RecoverButton): void => {
@@ -102,6 +109,38 @@ export const RecoverActions: React.FC<{
   };
   const shown: RecoverButton[] = plan.buttons.filter((b: RecoverButton) => b.how !== 'recover' || !!recoverPayload(jobId, b.key) || !!noJob);
   const autoLine: string = plan.auto ? autoRetryWords(plan.auto, now, failure.title) : '';
+  const icon = (b: RecoverButton): React.ReactNode => (b.primary && (b.key === 'continue' || b.key === 'retry') ? <RotateCcw /> : null);
+  if (fold) {
+    const { main, rest } = foldButtons(shown);
+    return (
+      <div className={`rc-acts rc-fold${className ? ` ${className}` : ''}`}>
+        {autoLine ? <span className="rc-auto" role="status">{autoLine}</span> : null}
+        {done ? null : (
+          <span className="rc-btns">
+            {main ? (
+              <button type="button" className={`btn${main.primary ? ' pri' : ''} rc-main`} disabled={op.busy} onClick={() => press(main)}>{icon(main)}{main.label}</button>
+            ) : null}
+            {rest.length || extra ? (
+              <button type="button" className="btn rc-more" aria-haspopup="dialog" disabled={op.busy} onClick={() => setMore(true)}>更多<ChevronDown aria-hidden="true" /></button>
+            ) : null}
+          </span>
+        )}
+        {op.line ? (
+          <span className={`rc-said${op.phase === 'failed' || op.phase === 'unsent' ? ' bad' : ''}`} role={op.phase === 'failed' || op.phase === 'unsent' ? 'alert' : 'status'} title={op.title || undefined}>
+            {op.line}
+          </span>
+        ) : null}
+        <Sheet open={more && !done} onClose={() => setMore(false)} title="还能怎么处理">
+          <div className="rc-sheet">
+            {rest.map((b: RecoverButton) => (
+              <button type="button" key={b.key} className="btn rc-srow" disabled={op.busy} onClick={() => { setMore(false); press(b); }}>{b.label}</button>
+            ))}
+            {extra}
+          </div>
+        </Sheet>
+      </div>
+    );
+  }
   return (
     <div className={`rc-acts${className ? ` ${className}` : ''}`}>
       {autoLine ? <span className="rc-auto" role="status">{autoLine}</span> : null}
@@ -109,7 +148,7 @@ export const RecoverActions: React.FC<{
         <span className="rc-btns">
           {shown.map((b: RecoverButton) => (
             <button type="button" key={b.key} className={`btn sm${b.primary ? ' pri' : ''}`} disabled={op.busy} onClick={() => press(b)}>
-              {b.primary && (b.key === 'continue' || b.key === 'retry') ? <RotateCcw /> : null}
+              {icon(b)}
               {b.label}
             </button>
           ))}

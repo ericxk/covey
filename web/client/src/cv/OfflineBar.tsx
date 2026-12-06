@@ -37,6 +37,7 @@ const clock = (iso: string | null): string => {
  * 顶部状态浮条（不占布局高度，零 CLS）：
  * - 断网或连不上网页服务超过 5 秒时，温和说明当前展示的是何时的数据；
  * - 缓存态（boot）下在没有工作标签栏的页面（手机端、桌面设置页）温和提示“正在同步最新状态…”，不亮红警。
+ *   手机上这是唯一一处：看板的页头、结论带和页底不再各写一遍（Board.tsx），这一条浮在页头下面（m/board-settings.css），不压标题、不在右边被截。
  */
 export const OfflineBar: React.FC = () => {
   const online: boolean = useOnline();

@@ -14,10 +14,11 @@ import { Marked } from './Marked';
 import { archivePath, convPath, daysAgo } from './quickSwitch';
 import { codeHref, hrefIn, KIND_WORD, kindOf, type TitleHit } from './memoryCenter';
 import { deviceHref, nodesOf, pathHref, reposOf, searchDevices, searchPaths, type DeviceHit, type PathHit } from './pathsDevices';
-import { getSearchIndex, searchMemoryIndexed } from './searchIndex';
+import { getSearchIndex, searchMemoryIndexed, snippetText } from './searchIndex';
 import { isLeadTopic, openQuestionKeys, selectTopicView, type SelectedTopicView } from './topicSelectors';
 import { isMacPlatform } from './workTabs';
 import './search.css';
+import './m/board-settings.css';
 
 /** 一轮是谁说的：你、负责人或管家替你说的；Agent 的回答不写 */
 const whoSaid = (h: SearchTurnHit): string => (h.role !== 'owner' ? '' : h.by === 'lead' ? '负责人' : h.by === 'butler' ? '管家' : '你');
@@ -47,7 +48,7 @@ const GroupCard: React.FC<{ g: SearchGroup; terms: SearchTerm[]; view?: Selected
       {g.hits.map((h: SearchTurnHit) => (
         <Link key={h.seq} to={convPath(g.kind, g.topic_key, g.project_key, h.seq)} className="sr-hit" data-testid="search-hit">
           <span className="sr-who">{whoSaid(h) || '回答'}<em>{shortWhen(h.at, now)}</em></span>
-          <span className="sr-snip"><Marked text={h.snippet.replace(/[*`#>]+/gu, '')} terms={terms} /></span>
+          <span className="sr-snip"><Marked text={snippetText(h.snippet)} terms={terms} /></span>
         </Link>
       ))}
       {more > 0 ? (
@@ -141,6 +142,7 @@ const SearchPage: React.FC = () => {
           <label className="sr-in">
             <SearchIcon aria-hidden="true" />
             <input
+              enterKeyHint="search"
               value={draft}
               autoFocus={!term}
               placeholder="搜话题、专项、T 号或对话里的话，空格分开几个词"

@@ -3,6 +3,8 @@
  *  第二行写它属于哪个专项。顶上几个筛选：全部、要你处理、在做、有结果（做完还没看）、群聊；搜索框先按标题和 T 号筛，回车去对话全文搜索。
  *  v61（UI 拍板 U36，样张 A）：群里 @ 机器人开的话题不进“其余话题”，在「群聊」一节里一个群一行（点了是 ?group= 那个群的话题）；
  *  要你处理、在做里照样有它们，第二行先写“# 群名”。
+ *  其余话题能按专项分组（一个专项一节，不在专项里的收在最后「独立话题」，专项的先后跟电脑侧栏拖出来的顺序）或平铺成一节；
+ *  两种都按侧栏「话题排序」那一项排（sidePrefs.ts，电脑和手机同一份），不另设一套。
  *  纯函数，单测在 scripts/topics-list.test.mjs。 */
 import type { SnapshotProject, SnapshotResponse, SnapshotTopic } from '@shared/api.interface';
 import type { Asks } from './projectData';
@@ -10,8 +12,18 @@ import { statusGroups, type StatusRow } from './statusGroups';
 import { plainPreview } from './briefOne';
 import { pinnedTopics } from '@client/src/data/topicPins';
 import { steadyAt } from './lib';
+import { applySavedOrder, sortSideTopics, type SideTopicSort } from './sidePrefs';
 import { byMember, groupSub, groupTag, groupTo, sideGroups, starterWords, type SideGroup } from './groups';
-import { openQuestionKeys, selectTopicView } from './topicSelectors';
+import { isLeadTopic, openQuestionKeys, selectTopicView } from './topicSelectors';
+
+/** 点一个话题去哪：管家去大厅，专项负责人去专项的对话，别的去话题页。看板的卡和行、右栏最近交付都用这一个，三种话题的去处不各写一份 */
+export const topicPath = (t: Pick<SnapshotTopic, 'key' | 'kind' | 'project_key'>): string => (
+  t.kind === 'butler'
+    ? '/butler'
+    : isLeadTopic(t) && t.project_key
+      ? `/projects/${encodeURIComponent(t.project_key)}/chat`
+      : `/topics/${encodeURIComponent(t.key)}`
+);
 
 export type TopicFilter = 'all' | 'act' | 'running' | 'result' | 'groups';
 export const FILTERS: { key: TopicFilter; label: string }[] = [
@@ -40,9 +52,23 @@ export interface ListRow {
   unseen: boolean;
 }
 
+/** 其余话题怎么摆：按专项分组，或平铺成一节 */
+export type TopicsLayout = 'project' | 'flat';
+export const LAYOUTS: readonly { key: TopicsLayout; label: string }[] = [
+  { key: 'project', label: '按专项' },
+  { key: 'flat', label: '平铺' },
+];
+
+/** 其余话题的摆法和先后。不给 sort 时按最近活动排（旧行为）；projectOrder 是侧栏拖出来的专项顺序 */
+export interface ListShape {
+  layout?: TopicsLayout;
+  sort?: SideTopicSort;
+  projectOrder?: readonly string[];
+}
+
 export interface ListSection {
-  key: 'pinned' | 'act' | 'running' | 'recent' | 'found' | 'groups' | 'group';
-  /** key 是 group 时：哪个群（一个群一组，React 的 key 用它区分） */
+  key: 'pinned' | 'act' | 'running' | 'recent' | 'found' | 'groups' | 'group' | 'project' | 'loose';
+  /** key 是 group、project 时：哪个群、哪个专项（一个一组，React 的 key 用它区分） */
   group?: string;
   label: string;
   rows: ListRow[];
@@ -79,6 +105,7 @@ export function recentSub(t: SnapshotTopic, projects: readonly SnapshotProject[]
 /**
  * 整页的分组。running 和侧栏一样由调用方给（toneOf 为 running 的普通话题）；toneOf/wordOf 给其余话题上色、写状态词（lib.ts 的 listTone、toneWord）。
  * 有搜索词时只出一组「找到的话题」：所有普通话题里标题或 T 号对得上的，按最近排。
+ * shape 管筛选是“全部”时其余话题怎么摆（按专项分组或平铺）、按什么排。
  */
 export function topicsView(
   snap: Snap,
@@ -89,6 +116,7 @@ export function topicsView(
   toneOf: (t: SnapshotTopic) => string,
   wordOf: (t: SnapshotTopic) => string,
   group = '',
+  shape: ListShape = {},
 ): TopicsView {
   const g = statusGroups(a, snap, running);
   const qKeys: Set<string> = openQuestionKeys(snap);
@@ -108,6 +136,8 @@ export function topicsView(
     key: t.key, to: `/topics/${encodeURIComponent(t.key)}`, kind: 'topic', tone: toneOf(t), title: t.title,
     sub: recentSub(t, snap.projects, wordOf(t)), number: t.number, at: t.updated_at, unseen: unreadOf(t),
   });
+  // 专项那一节里的行：第二行不再写专项名（节标题就是）
+  const projectRow = (t: SnapshotTopic): ListRow => ({ ...recentRow(t), sub: recentSub(t, [], wordOf(t)) });
   const byRecent = (x: SnapshotTopic, y: SnapshotTopic): number => y.updated_at - x.updated_at || (y.number ?? 0) - (x.number ?? 0);
   // v61：群里的话题按群分（groups.ts sideGroups，要紧的群在前），不进其余话题
   const actKeys = new Set<string>(a.waiting.map((t: SnapshotTopic) => t.key));
@@ -125,7 +155,8 @@ export function topicsView(
     key: `g:${g.key}`, to: groupTo(g.key), kind: 'group', tone: g.waiting ? 'waiting' : g.stopped ? 'stopped' : g.running ? 'running' : 'idle',
     title: g.name, sub: groupSub(g, wordOf, hotOf), number: null, at: g.steady || undefined, unseen: g.topics.some((t: SnapshotTopic) => unreadOf(t)),
   });
-  const rest: SnapshotTopic[] = topics.filter((t: SnapshotTopic) => !listed.has(t.key) && !t.chat).sort(byRecent);
+  const loose: SnapshotTopic[] = topics.filter((t: SnapshotTopic) => !listed.has(t.key) && !t.chat);
+  const rest: SnapshotTopic[] = shape.sort ? sortSideTopics(loose, shape.sort, { qKeys }) : loose.sort(byRecent);
   const results: SnapshotTopic[] = topics.filter((t: SnapshotTopic) => unreadOf(t)).sort(byRecent);
   const counts: Record<TopicFilter, number> = {
     all: topics.length, act: act.length, running: run.length, result: results.length, groups: topics.filter((t: SnapshotTopic) => !!t.chat).length,
@@ -150,6 +181,25 @@ export function topicsView(
   if (act.length) sections.push({ key: 'act', label: '要你处理', rows: act });
   if (run.length) sections.push({ key: 'running', label: '在做', rows: run });
   if (chats.length) sections.push({ key: 'groups', label: '群聊', rows: chats.map(groupRow) });
-  sections.push({ key: 'recent', label: sections.length ? '其余话题' : '全部话题', rows: rest.map(recentRow) });
+  if (shape.layout !== 'project') {
+    sections.push({ key: 'recent', label: sections.length ? '其余话题' : '全部话题', rows: rest.map(recentRow) });
+    return { sections, counts };
+  }
+  // 按专项分组：rest 已经排好，按专项分桶时保持各自的先后；专项按侧栏顺序，没排过的按最近一个话题的动静
+  const byProject = new Map<string, SnapshotTopic[]>();
+  const alone: SnapshotTopic[] = [];
+  for (const t of rest) {
+    const bucket: SnapshotTopic[] | undefined = t.project_key ? byProject.get(t.project_key) : undefined;
+    if (bucket) bucket.push(t);
+    else if (t.project_key && snap.projects.some((p: SnapshotProject) => p.key === t.project_key)) byProject.set(t.project_key, [t]);
+    else alone.push(t);
+  }
+  const lastOf = (key: string): number => Math.max(...(byProject.get(key) ?? []).map(steadyAt));
+  const keys: string[] = applySavedOrder([...byProject.keys()].sort((x: string, y: string) => lastOf(y) - lastOf(x)), (k: string) => k, shape.projectOrder, { newFirst: true });
+  for (const k of keys) {
+    const p: SnapshotProject | undefined = snap.projects.find((x: SnapshotProject) => x.key === k);
+    sections.push({ key: 'project', group: k, label: p?.title ?? '专项', rows: (byProject.get(k) ?? []).map(projectRow) });
+  }
+  if (alone.length || !keys.length) sections.push({ key: 'loose', label: keys.length ? '独立话题' : sections.length ? '其余话题' : '全部话题', rows: alone.map(recentRow) });
   return { sections, counts };
 }

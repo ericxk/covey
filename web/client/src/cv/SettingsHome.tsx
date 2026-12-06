@@ -1,11 +1,14 @@
 import React from 'react';
 import { Link } from 'react-router-dom';
 import {
-  BarChart3, Bot, BookMarked, CalendarClock, ChevronRight, Download, FolderTree, Gauge, Info, MessageSquareReply, Settings2, SlidersHorizontal,
+  BarChart3, Bot, BookMarked, CalendarClock, ChevronRight, Download, FolderTree, Gauge, Info, MessageSquareReply, Palette, Settings2, SlidersHorizontal,
 } from 'lucide-react';
 import type { SettingsNavGroup } from './settingsNav';
+import { ThemeSeg } from './settings/GeneralTab';
+import './m/board-settings.css';
 
-/** 手机设置首页（方案 A）：与电脑左栏 100% 同构的 3 大组列表（常规与偏好 / 环境与记忆 / 运行与系统），加自动化「周期任务」入口。 */
+/** 手机设置首页（方案 A）：与电脑左栏 100% 同构的 3 大组列表（常规与偏好 / 环境与记忆 / 运行与系统），加自动化「周期任务」入口。
+ *  最上面两行最常用的不用点进去：外观（深色、浅色、跟随系统，当场换）和额度概览（各来源几个号能用，点了进「账号额度」）。 */
 const ICONS: Record<string, React.FC<{ 'aria-hidden'?: boolean }>> = {
   general: SlidersHorizontal,
   config: Bot,
@@ -25,17 +28,42 @@ interface HomeMarks {
   quota: boolean;
 }
 
+/** 外观一行：三选一和「通用」页是同一个组件，选了当场换 */
+const Looks: React.FC = () => (
+  <div className="shome-row shome-look" data-testid="settings-home-look">
+    <Palette aria-hidden />
+    <span className="shome-t">外观</span>
+    <ThemeSeg className="shome-seg" />
+  </div>
+);
+
 export const SettingsHome: React.FC<{
   groups: SettingsNavGroup[];
   marks: HomeMarks;
   schedules: boolean;
+  /** 额度概览一行（quota.ts quotaSummary）；没有额度来源是空串，不画那一行 */
+  quota: string;
   search: React.ReactNode;
   results: React.ReactNode | null;
-}> = ({ groups, marks, schedules, search, results }) => (
+}> = ({ groups, marks, schedules, quota, search, results }) => (
   <div className="shome">
     {search}
     {results ?? (
       <>
+        <section className="shome-sec shome-top" aria-label="常用">
+          <div className="shome-list">
+            <Looks />
+            {quota ? (
+              <Link to="/settings/quota" className="shome-row shome-quota" data-testid="settings-home-quota">
+                <Gauge aria-hidden />
+                <span className="shome-t">额度</span>
+                <span className="shome-qs">{quota}</span>
+                {marks.quota ? <i className="q-tabdot" aria-label="有账号待处理" /> : null}
+                <ChevronRight className="shome-go" aria-hidden />
+              </Link>
+            ) : null}
+          </div>
+        </section>
         {groups.map((grp) => (
           <section key={grp.key} className="shome-sec" data-testid={`settings-home-group-${grp.key}`}>
             <h3 className="shome-h">{grp.label}</h3>

@@ -1,7 +1,7 @@
 import React from 'react';
 import { Link } from 'react-router-dom';
 import type { DeliveryItem, QuotaSource, SettingsDeviceRow, SettingsNodesPage, SnapshotTopic, StatsResponse } from '@shared/api.interface';
-import { useQuota, useSettings, useUsage } from '@client/src/hooks/use-workbench';
+import { useQuota, useSettings, useSnapshot, useUsage } from '@client/src/hooks/use-workbench';
 import { fmtTok, shortWhen } from './format';
 import { sourceAlert } from './quota';
 import { selectQuotaRowDisplay, selectQuotaSources, type SelectedQuotaGroup, type SelectedQuotaRow } from './quotaSelectors';
@@ -13,6 +13,7 @@ import { RevisitPanel } from './LaterBits';
 import { BgCommandPanel } from './BgCommandBits';
 import { DEVICES_AT, WORKSPACE_TO } from './pathsDevices';
 import { pctText } from './deviceMonitor';
+import { topicPath } from './topicsList';
 import './boardrail.css';
 
 /* 看板右栏：最近交付 → Covey 定时回看 → 机器 → 用量一行 → 额度。
@@ -27,9 +28,12 @@ const Head: React.FC<{ title: string; sub?: string; to?: string; more?: string }
   </h3>
 );
 
-/** 最近交付：近 24 小时每个话题最近做完的一轮，一行是 T 号和结论第一句，下一行状态（已上线、已合主干、几个产物）和时刻 */
+/** 最近交付：近 24 小时每个话题最近做完的一轮，一行是 T 号和结论第一句，下一行状态（已上线、已合主干、几个产物）和时刻。
+ * 点了去哪和看板的卡、行同一个算法（topicsList.ts topicPath）：负责人做的交付进专项的对话、管家的进大厅；
+ * 快照里还没有这个话题（刚交付、快照没追上）时照普通话题走 */
 const Deliveries: React.FC<{ st: StatsResponse | undefined }> = ({ st }) => {
   const d = st?.deliveries;
+  const all: SnapshotTopic[] = useSnapshot().data?.topics ?? [];
   if (!d || !d.items.length) return null;
   return (
     <section className="br-card br-del">
@@ -37,7 +41,7 @@ const Deliveries: React.FC<{ st: StatsResponse | undefined }> = ({ st }) => {
       {d.items.slice(0, 6).map((it: DeliveryItem) => {
         const s = deliveryState(it);
         return (
-          <Link key={it.topic_key} className="br-drow" to={`/topics/${encodeURIComponent(it.topic_key)}`} title={it.title}>
+          <Link key={it.topic_key} className="br-drow" to={topicPath(all.find((t: SnapshotTopic) => t.key === it.topic_key) ?? { key: it.topic_key, kind: 'topic', project_key: null })} title={it.title}>
             <TopicBadge number={it.number} />
             <span className="br-dc">
               <span className="br-dh">{deliveryHead(it.head) || it.title}</span>

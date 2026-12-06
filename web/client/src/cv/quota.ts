@@ -211,6 +211,16 @@ export function cellOf(source: QuotaSource, pool: QuotaPool, kind: QuotaCol, now
 /** 账号的名字：登录的邮箱（完整），读不到才用来源给的名字 */
 export const nameOf = (a: QuotaAccount): string => a.login || a.name;
 
+/** 手机上账号默认脱敏：邮箱留 @ 前的头两个字（只有一两个字时留一个）和整个域名，中间换成 ***（er***@gmail.com）；
+ * 不是邮箱的名字（“工作号”“账号 2”）不算个人信息，原样。截屏发群、旁边有人时不直接露出完整邮箱，点一下账号行再看全的 */
+export function maskEmail(name: string): string {
+  const at: number = name.lastIndexOf('@');
+  if (at <= 0 || at === name.length - 1) return name;
+  const local: string = name.slice(0, at);
+  const keep: number = [...local].length > 2 ? 2 : 1;
+  return `${[...local].slice(0, keep).join('')}***${name.slice(at)}`;
+}
+
 /** 整行的话（要重新登录、暂停、到期）；有读数可画的是空串 */
 export function rowNote(a: QuotaAccount): string {
   if (a.state === 'login_required') return '要重新登录';
@@ -375,6 +385,17 @@ export function capsuleOf(data: QuotaData | null | undefined): string {
 }
 
 /** 表上方的红条：哪个来源的哪个号要重新登录；没有是空串 */
+/** 手机设置首页的额度概览一行：有来源见底或要重新登录时就说那一件（同侧栏胶囊）；否则每个来源“名字 k/n 可用”，读不到的写读不到。
+ * 没有来源是空串（不画这一行） */
+export function quotaSummary(data: QuotaData | null | undefined): string {
+  if (!data || !data.sources.length) return '';
+  const urgent: string = capsuleOf(data);
+  if (urgent) return urgent;
+  return data.sources
+    .map((s: QuotaSource) => (s.failing ? `${s.title} 读不到` : s.total > 0 ? `${s.title} ${s.usable}/${s.total} 可用` : s.title))
+    .join(' · ');
+}
+
 export const reloginLine = (data: QuotaData): string => data.relogin.map((r: { source: string; name: string }) => `${r.source} · ${r.name} 要重新登录`).join('；');
 
 /** 标题行右边的读数时刻；没有读过是空串 */

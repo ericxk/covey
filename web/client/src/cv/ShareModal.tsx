@@ -23,6 +23,9 @@ import {
   type ShareRound,
 } from './shareFormat';
 import './share.css';
+import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
+import { Sheet } from './m/Sheet';
+import './m/board-settings.css';
 
 /** 妙搭下 CLIENT_BASE_PATH 为 /app/<appId>，自托管下为 /；拼分享链接时保留应用基准路径 */
 const CLIENT_BASE = (process.env.CLIENT_BASE_PATH || '').replace(/\/+$/u, '');
@@ -77,6 +80,8 @@ export const ShareModal: React.FC<ShareModalProps> = ({
   onClose,
 }) => {
   const qc = useQueryClient();
+  // 手机上是统一的底部弹层（m/Sheet.tsx）：不再整屏 100vh 盖住，键盘开着也不落到键盘后面
+  const desktop: boolean = useIsDesktop();
   const [tab, setTab] = useState<ShareTab>('image');
   const [selectedKeys, setSelectedKeys] = useState<string[]>(() => [initialRoundKey]);
   const [pickingRounds, setPickingRounds] = useState<boolean>(false);
@@ -263,27 +268,20 @@ export const ShareModal: React.FC<ShareModalProps> = ({
     }
   };
 
-  return (
-    <div className="shm-mask" role="dialog" aria-modal="true" aria-label="分享对话" onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}>
-      <div className="shm-card">
-        <div className="shm-head">
-          <h3>分享对话</h3>
-          <div className="shm-tabs" role="tablist">
-            <button type="button" role="tab" aria-selected={tab === 'image'} className={`shm-tab${tab === 'image' ? ' on' : ''}`} onClick={() => setTab('image')}>
-              <ImageIcon /> 长图
-            </button>
-            <button type="button" role="tab" aria-selected={tab === 'doc'} className={`shm-tab${tab === 'doc' ? ' on' : ''}`} onClick={() => setTab('doc')}>
-              <FileText /> 飞书文档
-            </button>
-            <button type="button" role="tab" aria-selected={tab === 'web'} className={`shm-tab${tab === 'web' ? ' on' : ''}`} onClick={() => setTab('web')}>
-              <Globe /> 网页
-            </button>
-          </div>
-          <button type="button" className="shm-x" onClick={onClose} aria-label="关闭">
-            <X />
-          </button>
-        </div>
-
+  const tabs = (
+    <div className="shm-tabs" role="tablist">
+      <button type="button" role="tab" aria-selected={tab === 'image'} className={`shm-tab${tab === 'image' ? ' on' : ''}`} onClick={() => setTab('image')}>
+        <ImageIcon /> 长图
+      </button>
+      <button type="button" role="tab" aria-selected={tab === 'doc'} className={`shm-tab${tab === 'doc' ? ' on' : ''}`} onClick={() => setTab('doc')}>
+        <FileText /> 飞书文档
+      </button>
+      <button type="button" role="tab" aria-selected={tab === 'web'} className={`shm-tab${tab === 'web' ? ' on' : ''}`} onClick={() => setTab('web')}>
+        <Globe /> 网页
+      </button>
+    </div>
+  );
+  const body = (
         <div className="shm-body">
           <div className="shm-field">
             <label className="shm-label" htmlFor="shm-title">分享标题</label>
@@ -414,42 +412,42 @@ export const ShareModal: React.FC<ShareModalProps> = ({
             </>
           ) : null}
         </div>
-
-        <div className="shm-foot">
-          {tab === 'image' ? (
-            <>
-              <button type="button" className="shm-btn" disabled={!imgBlob || imgBusy} onClick={downloadLongImage}>
-                <Download /> 下载 PNG
-              </button>
-              <button type="button" className="shm-btn pri" disabled={!imgBlob || imgBusy} onClick={() => void copyLongImage()}>
-                <Check /> 复制长图
-              </button>
-            </>
-          ) : null}
-          {tab === 'doc' ? (
-            <>
-              <button type="button" className="shm-btn" onClick={() => void copyText(markdown, { readonly: true }).then((ok) => ok && toast.success('Markdown 已复制'))}>
-                <Copy /> 复制 Markdown
-              </button>
-              <button type="button" className="shm-btn pri" disabled={docBusy} onClick={() => void exportFeishuDoc()}>
-                <FileText /> {docBusy ? '生成中…' : docResult ? '重新生成飞书文档' : '生成飞书文档'}
-              </button>
-            </>
-          ) : null}
-          {tab === 'web' ? (
-            <>
-              <button type="button" className="shm-btn" onClick={() => void downloadOfflineHtml(true)}>
-                <ExternalLink /> 预览网页
-              </button>
-              <button type="button" className="shm-btn" onClick={() => void downloadOfflineHtml(false)}>
-                <Download /> 下载离线网页 (.html)
-              </button>
-              <button type="button" className="shm-btn pri" disabled={webBusy} onClick={() => void buildOnlineWebShare()}>
-                <Globe /> {webBusy ? '生成中…' : '生成在线分享链接'}
-              </button>
-            </>
-          ) : null}
+  );
+  /** 这一页签的几个按钮：最后一个是主按钮。电脑上照原样主按钮在右；手机上倒过来，主按钮在最左（右下角可能有平台浮标） */
+  const acts: { key: string; node: React.ReactNode }[] = tab === 'image' ? [
+    { key: 'png', node: <button type="button" className="shm-btn" disabled={!imgBlob || imgBusy} onClick={downloadLongImage}><Download /> 下载 PNG</button> },
+    { key: 'copy', node: <button type="button" className="shm-btn pri" disabled={!imgBlob || imgBusy} onClick={() => void copyLongImage()}><Check /> 复制长图</button> },
+  ] : tab === 'doc' ? [
+    { key: 'md', node: <button type="button" className="shm-btn" onClick={() => void copyText(markdown, { readonly: true }).then((ok) => ok && toast.success('Markdown 已复制'))}><Copy /> 复制 Markdown</button> },
+    { key: 'doc', node: <button type="button" className="shm-btn pri" disabled={docBusy} onClick={() => void exportFeishuDoc()}><FileText /> {docBusy ? '生成中…' : docResult ? '重新生成飞书文档' : '生成飞书文档'}</button> },
+  ] : [
+    { key: 'see', node: <button type="button" className="shm-btn" onClick={() => void downloadOfflineHtml(true)}><ExternalLink /> 预览网页</button> },
+    { key: 'html', node: <button type="button" className="shm-btn" onClick={() => void downloadOfflineHtml(false)}><Download /> 下载离线网页 (.html)</button> },
+    { key: 'web', node: <button type="button" className="shm-btn pri" disabled={webBusy} onClick={() => void buildOnlineWebShare()}><Globe /> {webBusy ? '生成中…' : '生成在线分享链接'}</button> },
+  ];
+  if (!desktop) {
+    return (
+      <Sheet open onClose={onClose} title="分享对话" className="shm-sheet">
+        {tabs}
+        {body}
+        <div className="shm-mfoot">{[...acts].reverse().map((a) => <React.Fragment key={a.key}>{a.node}</React.Fragment>)}</div>
+      </Sheet>
+    );
+  }
+  return (
+    <div className="shm-mask" role="dialog" aria-modal="true" aria-label="分享对话" onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}>
+      <div className="shm-card">
+        <div className="shm-head">
+          <h3>分享对话</h3>
+          {tabs}
+          <button type="button" className="shm-x" onClick={onClose} aria-label="关闭">
+            <X />
+          </button>
         </div>
+
+        {body}
+
+        <div className="shm-foot">{acts.map((a) => <React.Fragment key={a.key}>{a.node}</React.Fragment>)}</div>
       </div>
     </div>
   );

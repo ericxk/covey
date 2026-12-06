@@ -250,6 +250,9 @@ test('发出 quota_refresh 以后重取条目（Covey 回执前推了“正在�
   assert.equal(K.pullId({ t: 'quota' }), 'quota');
 });
 
+/** 额度页上的操作按钮：手机上折起来源（mq-pt）、看完整账号（mq-pn）是看法上的开关，不算 */
+const opButtons = (src) => (src.match(/<button[^>]*>/gu) ?? []).filter((b) => !/className="mq-(?:pt|pn)\b/u.test(b)).length;
+
 test('页面接线：只有一个「刷新」按钮，没有暂停、只用这个号、查全部账号；设置页和侧栏只在 Covey 认 quota_refresh 时取条目', () => {
   const panel = read('Quota.tsx');
   assert.match(panel, /kind: 'quota_refresh', payload: \{\}/u);
@@ -258,7 +261,7 @@ test('页面接线：只有一个「刷新」按钮，没有暂停、只用这�
   for (const word of ['暂停', '只用这个号', '查全部账号', '运维台 <ExternalLink']) {
     assert.equal(panel.includes(word), word === '运维台 <ExternalLink', word);
   }
-  assert.equal((panel.match(/<button/gu) ?? []).length, 1);
+  assert.equal(opButtons(panel), 1, '只有「刷新」一个操作；手机上折起来源、看完整账号是看法上的开关，不算操作');
   assert.match(panel, /rel="noopener noreferrer"/u); // 运维台链接
   const qcss = read('quota.css');
   assert.match(qcss, /\.cv \.mq-link\{[^}]*display:inline-flex;[^}]*align-items:center/u);
@@ -473,6 +476,27 @@ test('额度页细节收口：同池伴生窗口耗尽标灰受限、红点与�
   assert.match(panel, /mq-alias/u);
   assert.match(panel, /mq-off short/u);
   assert.match(panel, /sourceInlineHints\(/u);
-  assert.equal((panel.match(/<button/gu) ?? []).length, 1);
+  assert.equal(opButtons(panel), 1, '只有「刷新」一个操作；手机上折起来源、看完整账号是看法上的开关，不算操作');
   assert.match(read('quota.css'), /\.cv \.qb\.off i\{/u);
+});
+
+test('手机上账号默认脱敏：邮箱留头两个字和域名，名字不是邮箱的原样', () => {
+  assert.equal(Q.maskEmail('demo.user@example.com'), 'de***@example.com');
+  assert.equal(Q.maskEmail('ab@example.com'), 'a***@example.com', '@ 前只有两个字时留一个，免得一眼看全');
+  assert.equal(Q.maskEmail('a@example.com'), 'a***@example.com');
+  assert.equal(Q.maskEmail('张三丰@例子.test'), '张三***@例子.test', '按字算，不按字节');
+  assert.equal(Q.maskEmail('工作号'), '工作号');
+  assert.equal(Q.maskEmail('@example.com'), '@example.com', '@ 打头、结尾不是邮箱');
+  assert.equal(Q.maskEmail('me@'), 'me@');
+});
+
+test('手机设置首页的额度概览一行：见底或要重新登录先说那件事，否则每个来源几个号可用，读不到写读不到', () => {
+  const src = (over) => ({ id: 'a', kind: 'agy', title: 'Antigravity', collected_at: 1, ttl: 60, stale_after: 600, read_at: 1, failing: false, why: '',
+    usable: 2, total: 2, next_available_at: null, low: false, dry: false, expand: true, accounts: [], ...over });
+  const data = (sources) => ({ sources, relogin: [], read_at: 1, refresh: { busy: false } });
+  assert.equal(Q.quotaSummary(null), '');
+  assert.equal(Q.quotaSummary(data([])), '');
+  assert.equal(Q.quotaSummary(data([src({}), src({ id: 'g', kind: 'gateway', title: 'Claude 网关', usable: 5, total: 6 }), src({ id: 'v', title: '我的 VPS', failing: true })])),
+    'Antigravity 2/2 可用 · Claude 网关 5/6 可用 · 我的 VPS 读不到');
+  assert.equal(Q.quotaSummary(data([src({ low: true })])), 'Antigravity 额度见底');
 });

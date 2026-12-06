@@ -2,7 +2,7 @@
 // 先是要你处理、在做两组（和侧栏、看板同一口径），再是其余按最近；筛选和搜索。跑：npm run test:topics
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { FILTERS, matches, recentSub, topicsView } from '../client/src/cv/topicsList.ts';
+import { FILTERS, LAYOUTS, matches, recentSub, topicsView } from '../client/src/cv/topicsList.ts';
 
 const topic = (key, n, tone, extra = {}) => ({ key, kind: 'topic', number: n, title: `话题${n}`, tone, state: tone, unseen: false, latest: '', updated_at: 1000 + n, project_key: null, ...extra });
 const projects = [{ key: 'p1', title: '账单专项', avatar: 'fox', status_reason: '', updated_at: 900 }];
@@ -109,4 +109,33 @@ test('v61 筛选“群聊”：一个群一组，组里按最近；?group= 只�
 
 test('v61 没有群话题时和以前一样：没有「群聊」一节', () => {
   assert.ok(!view().sections.some((s) => s.key === 'groups'));
+});
+
+test('按专项分组：其余话题一个专项一节（节里第二行不再写专项名），不在专项里的收进最后的「独立话题」', () => {
+  const p2 = { key: 'p2', title: '发布专项', avatar: 'owl', status_reason: '', updated_at: 950 };
+  const inP2 = topic('k4', 4, 'done', { project_key: 'p2', updated_at: 3000 });
+  const lost = topic('k6', 6, 'done', { project_key: 'gone', updated_at: 2500 });
+  const g = { ...snap, projects: [...projects, p2], topics: [...snap.topics, inP2, lost] };
+  const v = topicsView(g, a, [running], 'all', '', toneOf, wordOf, '', { layout: 'project' });
+  assert.deepEqual(v.sections.map((s) => [s.key, s.label]), [['act', '要你处理'], ['running', '在做'], ['project', '发布专项'], ['project', '账单专项'], ['loose', '独立话题']],
+    '专项按最近一个话题的动静排；专项已经不在了的话题算独立话题');
+  const by = Object.fromEntries(v.sections.map((s) => [s.group ?? s.key, s.rows.map((r) => r.key)]));
+  assert.deepEqual(by.p1, ['k9']);
+  assert.deepEqual(by.loose, ['k6', 'k3', 'k2']);
+  assert.equal(v.sections[3].rows[0].sub, '做完 · 结论：邮件模板做完了', '节标题已经是专项名');
+  const ordered = topicsView(g, a, [running], 'all', '', toneOf, wordOf, '', { layout: 'project', projectOrder: ['p1', 'p2'] });
+  assert.deepEqual(ordered.sections.filter((s) => s.key === 'project').map((s) => s.group), ['p1', 'p2'], '跟侧栏拖出来的专项顺序');
+  const flat = topicsView(g, a, [running], 'all', '', toneOf, wordOf, '', { layout: 'flat' });
+  assert.deepEqual(flat.sections.map((s) => s.key), ['act', 'running', 'recent']);
+  assert.deepEqual(LAYOUTS.map((l) => l.key), ['project', 'flat']);
+});
+
+test('其余话题按侧栏「话题排序」排：编号倒序、编号正序和最近活动都认，没给时照旧按最近', () => {
+  const keys = (sort) => topicsView(snap, a, [running], 'all', '', toneOf, wordOf, '', { layout: 'flat', sort }).sections.at(-1).rows.map((r) => r.key);
+  assert.deepEqual(keys('number_desc'), ['k9', 'k3', 'k2']);
+  assert.deepEqual(keys('number_asc'), ['k2', 'k3', 'k9']);
+  assert.deepEqual(keys('recent'), ['k9', 'k3', 'k2']);
+  assert.deepEqual(keys(undefined), ['k9', 'k3', 'k2']);
+  const none = topicsView({ ...snap, topics: [old] }, { waiting: [], stopped: [], stuck: [], projects: [], proposals: [] }, [], 'all', '', toneOf, wordOf, '', { layout: 'project' });
+  assert.deepEqual(none.sections.map((s) => [s.key, s.label]), [['loose', '全部话题']], '没有专项也没有别的组时只一节「全部话题」');
 });

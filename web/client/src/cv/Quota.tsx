@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
-import { ChevronRight, ExternalLink } from 'lucide-react';
+import { ChevronRight, ExternalLink, Eye, EyeOff } from 'lucide-react';
+import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
 import type { QuotaAccount, QuotaData, QuotaPool, QuotaSource } from '@shared/api.interface';
 import { newOpId, useQuota } from '@client/src/hooks/use-workbench';
 import { useOutboxOp, type OutboxOp } from './sendOp';
@@ -12,6 +13,7 @@ import {
   cellOf,
   groupNote,
   isOpen,
+  maskEmail,
   nameOf,
   readWords,
   reloginLine,
@@ -28,6 +30,7 @@ import {
   type QuotaTable,
 } from './quota';
 import './quota.css';
+import './m/board-settings.css';
 
 /* 设置页「账号与额度」页签（数据约定 v42，样张 F）：账号｜5 小时剩余｜周剩余一张表，格里只有百分比、细条、时刻；只有日窗口的来源
  * （比如每个模型一份每日额度）另起一张表，账号｜日剩余（tablesOf）。agy 展开（一个号一行，只画这个号近 7 天跑过的模型池）；网关和外接来源
@@ -101,6 +104,87 @@ const AccountRow: React.FC<{ s: QuotaSource; a: QuotaAccount; cols: QuotaCol[]; 
   );
 };
 
+/* ---------- 手机 ----------
+ * 电脑上的表一行一个号、一列一种窗口，手机屏窄，两列并排时一个号两个池的格子上下错开（有的格是“—”、有的有条），读起来对不齐。
+ * 手机上改成一个来源一张卡、一个号一块：号名一行，下面每个池一组，组里 5 小时、7 天（只有日窗口的是日）上下两行，
+ * 每行同样四段：窗口｜细条｜剩余｜恢复时刻。读不到的那一行也照样占一行写“—”，每个号的行数一样。
+ * 号名是邮箱时默认只露头两个字和域名（quota.ts maskEmail），点号名那一行看全的，再点收回。 */
+const MLAB: Record<QuotaCol, string> = { '5h': '5 小时', '7d': '7 天', day: '日' };
+
+const Meter: React.FC<{ c: Cell; kind: QuotaCol }> = ({ c, kind }) => (
+  <div className={`mq-m${c.kind === 'out' ? ' out' : c.tight ? ' tight' : ''}${c.stale ? ' stale' : ''}${c.off ? ' off' : ''}${c.kind === 'none' ? ' none' : ''}`} title={c.title || undefined}>
+    <span className="lab">{MLAB[kind]}</span>
+    <span className="b">{c.kind === 'none' ? <span className="qb" /> : <Bar c={c} />}</span>
+    <span className="n">{c.kind === 'none' ? '—' : c.kind === 'out' ? '用完' : `${c.pct}%`}</span>
+    <span className="t">{c.off ? '受限 · ' : ''}{c.at}</span>
+  </div>
+);
+
+const PhoneAccount: React.FC<{ s: QuotaSource; a: QuotaAccount; cols: QuotaCol[]; now: number }> = ({ s, a, cols, now }) => {
+  const [full, setFull] = useState<boolean>(false);
+  const note: string = rowNote(a);
+  const red: boolean = a.state === 'login_required' || (!rotatesOf(s) && accountWarn(s, a, now));
+  const active: boolean = accountActive(a);
+  const login: string = nameOf(a);
+  const masked: string = maskEmail(login);
+  const alias: string = a.login && a.name && a.name !== a.login ? a.name : '';
+  const head: React.ReactNode = (
+    <>
+      <i className={red ? 'reddot' : active ? 'dot' : 'nodot'} aria-label={red ? '额度偏低或冷却' : active ? '当前在用' : undefined} />
+      {alias ? <span className="mq-alias">{alias}</span> : null}
+      <span className="mq-login">{full ? login : masked}</span>
+    </>
+  );
+  return (
+    <div className="mq-pa" data-testid="quota-account">
+      {masked === login ? (
+        <div className="mq-pn">{head}</div>
+      ) : (
+        <button type="button" className="mq-pn" aria-pressed={full} aria-label={full ? `收起完整账号 ${login}` : '看完整账号'} onClick={() => setFull(!full)}>
+          {head}
+          {full ? <EyeOff aria-hidden="true" /> : <Eye aria-hidden="true" />}
+        </button>
+      )}
+      {note ? <p className="mq-pmsg">{note}</p> : (a.pools.length ? a.pools : [null]).map((p: QuotaPool | null) => (
+        <div key={p?.key ?? '-'} className="mq-pp">
+          {p && a.pools.length > 1 ? <span className="mq-ppn">{p.active ? <i className="mq-pdot" aria-label="在用" /> : null}{p.label}</span> : null}
+          {cols.map((k: QuotaCol) => <Meter key={k} kind={k} c={p ? cellOf(s, p, k, now, a) : { kind: 'none', pct: null, at: '', stale: false, tight: false, off: false, title: '' }} />)}
+        </div>
+      ))}
+    </div>
+  );
+};
+
+const PhoneSource: React.FC<{ s: QuotaSource; cols: QuotaCol[]; now: number }> = ({ s, cols, now }) => {
+  const [picked, setPicked] = useState<boolean | undefined>(undefined);
+  const rotates: boolean = rotatesOf(s);
+  const open: boolean = rotates || isOpen(s, picked);
+  const note: string = groupNote(s, open);
+  const alert: string = sourceAlert(s, now);
+  const warn: boolean = sourceWarn(s, now);
+  const sums: boolean = !rotates && sumsOf(s) && (!open || s.kind === 'gateway') && s.accounts.length > 0;
+  const hints = sourceInlineHints(s, cols, now, sums);
+  return (
+    <section className="mq-pc" data-testid="quota-source">
+      <div className="mq-ph">
+        {rotates ? (
+          <b className="mq-pt">{s.title}</b>
+        ) : (
+          <button type="button" className="mq-pt mq-fold" aria-expanded={open} onClick={() => setPicked(!open)}>
+            <ChevronRight className={`mq-chev${open ? ' open' : ''}`} aria-hidden="true" />{s.title}
+          </button>
+        )}
+        {warn && !rotates ? <i className="reddot" aria-label="有号冷却或额度偏低" /> : null}
+        {s.link ? <a className="mq-plink" href={s.link} target="_blank" rel="noopener noreferrer">运维台<ExternalLink size={12} aria-hidden="true" /></a> : null}
+      </div>
+      {note || hints.note ? <p className="mq-pnote" title={usableTitle(s) || undefined}>{[note, alert ? '' : hints.note].filter(Boolean).join(' · ')}</p> : null}
+      {alert ? <p className="mq-pwhy" role="status">{alert}</p> : null}
+      {sums ? <div className="mq-pp mq-pavg">{cols.map((k: QuotaCol) => <Meter key={k} kind={k} c={avgCell(s, k, now)} />)}</div> : null}
+      {open ? s.accounts.map((a: QuotaAccount, i: number) => <PhoneAccount key={`${a.name}:${i}`} s={s} a={a} cols={cols} now={now} />) : null}
+    </section>
+  );
+};
+
 const SourceBlock: React.FC<{ s: QuotaSource; cols: QuotaCol[]; now: number }> = ({ s, cols, now }) => {
   const [picked, setPicked] = useState<boolean | undefined>(undefined);
   // Harness 的账号池一直展开、不能折起（每个号在用哪一池要看得见）
@@ -139,6 +223,7 @@ const SourceBlock: React.FC<{ s: QuotaSource; cols: QuotaCol[]; now: number }> =
 
 export const QuotaPanel: React.FC = () => {
   const q = useQuota();
+  const desktop: boolean = useIsDesktop();
   const now: number = useTick(30000);
   const refresh: OutboxOp = useOutboxOp('quota:refresh');
   const d: QuotaData | undefined = q.data?.data;
@@ -173,7 +258,8 @@ export const QuotaPanel: React.FC = () => {
       {said ? <div className={`st-rc${bad ? ' bad' : ''}`} role={bad ? 'alert' : 'status'}>{said}</div> : null}
       {relogin ? <div className="mq-alert" role="alert"><i />{relogin}</div> : null}
       {!d.sources.length ? <p className="st-faint">当前未配置额度来源，配置后将自动同步。</p> : null}
-      {tablesOf(d.sources).map((t: QuotaTable) => (
+      {desktop ? null : tablesOf(d.sources).flatMap((t: QuotaTable) => t.sources.map((s: QuotaSource) => <PhoneSource key={s.id} s={s} cols={t.cols} now={now} />))}
+      {desktop ? <>{tablesOf(d.sources).map((t: QuotaTable) => (
         <div className={`mq mq-n${t.cols.length}`} key={t.cols.join()}>
           <div className="mq-row mq-head">
             <span>账号</span>
@@ -181,7 +267,7 @@ export const QuotaPanel: React.FC = () => {
           </div>
           {t.sources.map((s: QuotaSource) => <SourceBlock key={s.id} s={s} cols={t.cols} now={now} />)}
         </div>
-      ))}
+      ))}</> : null}
     </>
   );
 };

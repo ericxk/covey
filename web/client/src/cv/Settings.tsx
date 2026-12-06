@@ -23,7 +23,7 @@ import { MainMemory } from './MainMemory';
 import { UsagePanel } from './UsagePage';
 import { UpgradePanel } from './Upgrade';
 import { QuotaPanel } from './Quota';
-import { QUOTA_TAB, capsuleOf, quotaOn } from './quota';
+import { QUOTA_TAB, capsuleOf, quotaOn, quotaSummary } from './quota';
 import { UPGRADE_TAB, upgradeMark, upgradeOn } from './upgrade';
 import { ABOUT_TAB, aboutOf } from './about';
 import { AboutTab } from './settings/AboutTab';
@@ -239,6 +239,7 @@ const SettingsPage: React.FC = () => {
                 groups={groups}
                 marks={{ pending, workspace: oldWorkspace ? 0 : wsPending, upgrade: mark, quota: qMark }}
                 schedules={schedOn}
+                quota={quotaShown && quotable ? quotaSummary(qt.data?.data) : ''}
                 search={<SearchBox q={query} onChange={setQuery} showShortcut={false} />}
                 results={searching ? (
                   <div className="st-body">

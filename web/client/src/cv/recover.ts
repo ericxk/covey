@@ -71,6 +71,12 @@ export function recoverPlan(f: TurnFailure, ctx: PlanContext): RecoverPlan {
   return { buttons, auto };
 }
 
+/** 手机看板的停住卡只露一颗（fold）：有主按钮露主按钮，排着自动重试（没有主按钮）时露第一颗（现在重试）；其余收进「更多」 */
+export function foldButtons(buttons: readonly RecoverButton[]): { main: RecoverButton | null; rest: RecoverButton[] } {
+  const main: RecoverButton | null = buttons.find((b: RecoverButton) => b.primary) ?? buttons[0] ?? null;
+  return { main, rest: buttons.filter((b: RecoverButton) => b !== main) };
+}
+
 /** 自动重试的倒计时：“约 3 分钟后自动重试（第 2/5 次）”；时间到了还没开始是“马上自动重试”。at 是秒。
  * title：那一轮的原因那句，Covey 已经在里面写了第几次时就不再重复 */
 export function autoRetryWords(a: TurnAutoRetry, now: number, title = ''): string {

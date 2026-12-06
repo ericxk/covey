@@ -81,8 +81,15 @@ test('手机（T1022）与设置「通用」页：顶栏不放切换按钮，外
   assert.match(general, /role="radiogroup" aria-label="外观"/u);
 });
 
-test('设置页其余子页不重复放外观切换（仅「通用」页承载）', () => {
-  const src = ['Settings.tsx', 'SettingsHome.tsx', 'settings/parts.tsx', 'settings/ModelPicker.tsx', 'settings/ConfigTab.tsx', 'settings/LegacyTabs.tsx', 'settings/ProxyTab.tsx', 'settings/SearchResults.tsx'].map(read).join('\n');
+test('外观切换只有一份（通用页的 ThemeSeg）：手机设置首页顶上复用它，设置页其余子页不另放', () => {
+  const home = read('SettingsHome.tsx');
+  assert.match(home, /import \{ ThemeSeg \} from '\.\/settings\/GeneralTab';/u);
+  assert.match(home, /<ThemeSeg className="shome-seg" \/>/u);
+  assert.doesNotMatch(home, /setLight|followSystem/u, '首页不另写一份切换逻辑');
+  const general = read('settings/GeneralTab.tsx');
+  assert.match(general, /<ThemeSeg className="st-seg" \/>/u);
+  assert.match(general, /onClick=\{\(\) => followSystem\(\)\}[\s\S]*?>\s*跟随系统\s*<\/button>/u);
+  const src = ['Settings.tsx', 'settings/parts.tsx', 'settings/ModelPicker.tsx', 'settings/ConfigTab.tsx', 'settings/LegacyTabs.tsx', 'settings/ProxyTab.tsx', 'settings/SearchResults.tsx'].map(read).join('\n');
   assert.doesNotMatch(src, /Appearance/u);
   assert.doesNotMatch(src, /ThemeToggle/u);
   assert.doesNotMatch(src, /setLight/u);

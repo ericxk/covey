@@ -147,3 +147,20 @@ test('服务端：recover 是认得的操作，形状照 docs/web.md（topic_key
   assert.match(C.recoverShape({ job_id: '1', action: 'switch_model' }, 't1', '').error, /action/u);
   assert.match(C.recoverShape({ job_id: '1', action: 'retry', text: '继续' }, 't1', '').error, /只有/u);
 });
+
+test('手机看板的停住卡只露一颗：主按钮（检查并继续）露在外面，其余收进「更多」；排着自动重试时露现在重试', () => {
+  const plain = R.recoverPlan({ title: '执行进程没有正常退出', actions: ['diagnose', 'continue', 'split', 'switch_model'] }, { canSwitch: true });
+  const a = R.foldButtons(plain.buttons);
+  assert.equal(a.main.key, 'continue');
+  assert.equal(a.main.primary, true);
+  assert.deepEqual(a.rest.map((b) => b.key), ['diagnose', 'split', 'switch_model']);
+  const auto = R.recoverPlan({
+    title: '额度用完了', actions: ['continue', 'retry', 'diagnose'],
+    auto_retry: { state: 'pending', kind: 'limit', at: 2000, now: 'retry', attempt: 1, total: 3 },
+  }, { canSwitch: true });
+  const b = R.foldButtons(auto.buttons);
+  assert.equal(b.main.key, 'retry');
+  assert.equal(b.main.primary, false, '排着自动重试时没有主按钮');
+  assert.deepEqual(b.rest.map((x) => x.key), ['stop_auto_retry', 'diagnose']);
+  assert.deepEqual(R.foldButtons([]), { main: null, rest: [] });
+});

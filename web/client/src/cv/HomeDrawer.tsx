@@ -8,12 +8,21 @@ import { sendOp, type OpResult } from './sendOp';
 import { opWords } from './opWords';
 import { useTick } from './ui';
 import * as W from './workspace';
+import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
+import { Sheet } from './m/Sheet';
+import './m/board-settings.css';
 
-/* 「更改主目录」抽屉（B2，DESIGN 3.2，样张 s2、s2b）：电脑上右侧 520px，手机上从底部弹出、高 92%。
+/* 「更改主目录」抽屉（B2，DESIGN 3.2，样张 s2、s2b）：电脑上右侧 520px；手机上是统一的底部弹层（m/Sheet.tsx），
+   最高到可视区往下 48px、键盘开着也不落到键盘后面，主按钮「保存并重启 Covey」在底部一行贴左。
    停笔 400ms 发一次 home_check（只读：Covey 在父目录写个探针再删），结果在设置快照 home.switch（state checked）里，逐条绿勾、红叉、蓝色说明；
    「Covey 新建」「接管已有目录」两张单选卡按检查结果自动选、选不了的变淡；接管下面一个默认不勾的「在 AGENTS.md 开头加上 Covey 标准段」；
    产物目录、缓存和临时文件带着现在的值；重启提示固定在按钮上方。检查没通过主按钮变灰、左边写「路径不对，先改路径」。
    「保存并重启 Covey」发 home_set（v54）：回执后 Covey 等到没有会被打断的任务再重启，页首横幅跟着走。 */
+
+/** 可用的模板变量一个一块（.ws-var 不从中间折开，{这一轮} 不会断成两行）；工作空间页的产物目录也用 */
+export const TplVars: React.FC = () => (
+  <>{W.TEMPLATE_VARS.map((v: string, i: number) => <React.Fragment key={v}>{i ? ' ' : ''}<span className="ws-var">{`{${W.VAR_WORDS[v]}}`}</span></React.Fragment>)}</>
+);
 
 const CHECK_MS = 400;
 interface Result { input: string; check: HomeCheck | null; error: string; at: number }
@@ -35,15 +44,18 @@ export const HomeDrawer: React.FC<{ home: SettingsHomePage; running: number; sta
   const [err, setErr] = useState<string>('');
   const latest = useRef<string>('');
   const box = useRef<HTMLInputElement | null>(null);
+  const desktop: boolean = useIsDesktop();
 
+  // 底部弹层自己管 Esc 和聚焦；电脑上的抽屉在这里管
   useEffect(() => {
+    if (!desktop) return undefined;
     box.current?.focus();
     const key = (e: KeyboardEvent): void => {
       if (e.key === 'Escape') onClose();
     };
     window.addEventListener('keydown', key);
     return () => window.removeEventListener('keydown', key);
-  }, [onClose]);
+  }, [onClose, desktop]);
 
   // 停笔 400ms 查一次；后来又改了的，之前那次的结果不要
   useEffect(() => {
@@ -102,15 +114,8 @@ export const HomeDrawer: React.FC<{ home: SettingsHomePage; running: number; sta
   const foot: string = err || res?.error || W.drawerFoot({ input, checking, check, at: res?.at ?? 0, now, can: home.can.switch, why });
   const bad: boolean = !!err || !!res?.error || (!!check && !check.ok) || !home.can.switch;
   const example: string = W.shortExample(W.templateExample(W.templateIn(runs), { home: input.trim() || home.path, scope: home.config.run_scope, now }), input.trim() || home.path);
-  const ui = (
+  const fields = (
     <>
-      <div className="ws-scrim" onClick={onClose} aria-hidden="true" />
-      <aside className="ws-drawer" role="dialog" aria-modal="true" aria-label="更改主目录" data-testid="home-drawer">
-        <div className="ws-dh">
-          <h3>更改主目录</h3>
-          <button type="button" className="x" onClick={onClose} aria-label="关闭"><X /></button>
-        </div>
-        <div className="ws-db">
           <div className="ws-f">
             <span className="l">当前</span>
             <div className="now"><span className="mono">{home.path}</span><span className="pill tone-result">{W.KIND_WORD[home.kind]}</span></div>
@@ -155,7 +160,7 @@ export const HomeDrawer: React.FC<{ home: SettingsHomePage; running: number; sta
           <div className="ws-f">
             <label className="l" htmlFor="ws-new-runs">产物目录</label>
             <input id="ws-new-runs" className={`ws-inp${tplErr ? ' bad' : ''}`} value={runs} spellCheck={false} onChange={(e: React.ChangeEvent<HTMLInputElement>) => setRuns(e.target.value)} />
-            <div className={`ws-hint${tplErr ? ' bad' : ''}`}>{tplErr || <>例：<span className="mono">{example}</span> · 可用变量 {W.TEMPLATE_VARS.map((v: string) => `{${W.VAR_WORDS[v]}}`).join(' ')}，必须在主目录下</>}</div>
+            <div className={`ws-hint${tplErr ? ' bad' : ''}`}>{tplErr || <>例：<span className="mono">{example}</span> · 可用变量 <TplVars />，必须在主目录下</>}</div>
           </div>
           <div className="ws-f">
             <span className="l">缓存和临时文件</span>
@@ -166,11 +171,41 @@ export const HomeDrawer: React.FC<{ home: SettingsHomePage; running: number; sta
             </div>
             <div className="ws-hint">{W.CACHE_WORDS[cache ? 'on' : 'off']}</div>
           </div>
+    </>
+  );
+  const warn = (
+    <div className="ws-warn ws-dwarn" data-testid="home-drawer-restart">
+      <AlertTriangle aria-hidden="true" />
+      <span><b>保存后 Covey 重启一次，十几秒。</b>{W.restartWords(running)}</span>
+    </div>
+  );
+  if (!desktop) {
+    return (
+      <Sheet
+        open
+        onClose={onClose}
+        title="更改主目录"
+        className="ws-dsheet"
+        foot={{ primary: { label: sending ? '保存中…' : '保存并重启 Covey', onClick: () => void save(), disabled: !ok } }}
+      >
+        <div className="ws-db" data-testid="home-drawer">
+          {fields}
+          {warn}
+          <p className={`ws-dnote${bad ? ' bad' : ''}`} data-testid="home-drawer-foot">{foot}</p>
         </div>
-        <div className="ws-warn ws-dwarn" data-testid="home-drawer-restart">
-          <AlertTriangle aria-hidden="true" />
-          <span><b>保存后 Covey 重启一次，十几秒。</b>{W.restartWords(running)}</span>
+      </Sheet>
+    );
+  }
+  const ui = (
+    <>
+      <div className="ws-scrim" onClick={onClose} aria-hidden="true" />
+      <aside className="ws-drawer" role="dialog" aria-modal="true" aria-label="更改主目录" data-testid="home-drawer">
+        <div className="ws-dh">
+          <h3>更改主目录</h3>
+          <button type="button" className="x" onClick={onClose} aria-label="关闭"><X /></button>
         </div>
+        <div className="ws-db">{fields}</div>
+        {warn}
         <div className="ws-df">
           <span className={`n${bad ? ' bad' : ''}`} data-testid="home-drawer-foot">{foot}</span>
           <button type="button" className="btn" onClick={onClose}>取消</button>

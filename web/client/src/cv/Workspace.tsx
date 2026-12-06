@@ -25,7 +25,7 @@ import { isRunning } from './lib';
 import { useTick } from './ui';
 import { HomeDocBlock, useHomeFilesLive } from './HomeDoc';
 import { HistoryPanel } from './HomeHistory';
-import { HomeDrawer } from './HomeDrawer';
+import { HomeDrawer, TplVars } from './HomeDrawer';
 import { RoleRulesBlock, TurnSummary } from './RoleRules';
 import { DeviceAdd, MachineCard, Pending, RangeSwitch, useRange, type MachineCtx } from './MachineCard';
 import * as PD from './pathsDevices';
@@ -36,6 +36,8 @@ import './repos.css';
 import './memorycenter.css';
 import './workspace.css';
 import { scrollBehavior } from './scrollMotion';
+import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
+import './m/board-settings.css';
 
 /* 设置左侧目录里的「工作空间」（/settings/workspace，B1 拆出来，B2 照定稿样张 s1、s2、s2b 建成整页，DESIGN 3.1–3.6）：
    页首一句说明 → 换主目录的状态横幅（v54 home.switch）→ 这一轮会带什么（v57，管家 / 负责人 / 话题各约多少字，展开分层，RoleRules.tsx）→
@@ -161,7 +163,7 @@ const HomeBlock: React.FC<{ home: SettingsHomePage; ops: Ops; running: number; o
                   <button key={o.value} type="button" role="radio" aria-checked={d.scope === o.value} className={`st-opt sm${d.scope === o.value ? ' on' : ''}`} onClick={() => setD({ ...d, scope: o.value })}>{o.text}</button>
                 ))}
               </div>
-              <span className="ws-hint">可用变量 {W.TEMPLATE_VARS.map((v: string) => `{${W.VAR_WORDS[v]}}`).join(' ')}，必须在 {'{主目录}'}/ 下。改动只影响之后新开的话题</span>
+              <span className="ws-hint">可用变量 <TplVars />，必须在 <span className="ws-var">{'{主目录}'}</span>/ 下。改动只影响之后新开的话题</span>
               <div className="rp-f">
                 <button type="button" className="btn pri sm" disabled={!payload} onClick={save} data-testid="home-runs-save">保存</button>
                 <button type="button" className="btn sm st-quiet" onClick={() => setEdit(false)}>取消</button>
@@ -283,15 +285,27 @@ const MachinesBlock: React.FC<{ nodes: SettingsNodesPage | null; nodesErr: strin
   const c: MachineCtx = { ops, now, range, repos, canNode: !!nodes?.can_add, focusPath: link.path, focusDevice: link.device, peeks, peekSt, onPeek };
   const rs: Phase | undefined = ops.st['node:refresh'];
   const can: boolean = PD.canAddDevice(nodes);
+  const desktop: boolean = useIsDesktop();
+  const range1: React.ReactNode = DM.anyMonitor(rows) ? <RangeSwitch range={range} onPick={setRange} /> : null;
+  const refresh: React.ReactNode = nodes ? <button type="button" className="st-link" disabled={rs?.phase === 'saving'} onClick={() => void ops.run('node:refresh', { what: 'refresh' })}>刷新</button> : null;
   return (
     <section className="pd-sec ws-sec" id="ws-devices" aria-label="本机与设备" data-testid="machines">
-      <div className="pd-h">
-        <h3 className="pd-t">本机与设备</h3>
-        <span className="pd-n" data-testid="machines-head">{W.machinesHead(ms)}</span>
-        <span className="ws-end" />
-        {DM.anyMonitor(rows) ? <RangeSwitch range={range} onPick={setRange} /> : null}
-        {nodes ? <button type="button" className="st-link" disabled={rs?.phase === 'saving'} onClick={() => void ops.run('node:refresh', { what: 'refresh' })}>刷新</button> : null}
-      </div>
+      {desktop ? (
+        <div className="pd-h">
+          <h3 className="pd-t">本机与设备</h3>
+          <span className="pd-n" data-testid="machines-head">{W.machinesHead(ms)}</span>
+          <span className="ws-end" />
+          {range1}
+          {refresh}
+        </div>
+      ) : (
+        // 手机：标题和右边一组操作（时间范围、刷新）一行，台数另起一行小字；「刷新」不再单独掉到下一行
+        <div className="pd-h ws-mh2">
+          <h3 className="pd-t">本机与设备</h3>
+          <span className="ws-hact">{range1}{refresh}</span>
+          <span className="pd-n" data-testid="machines-head">{W.machinesHead(ms)}</span>
+        </div>
+      )}
       <Receipt s={rs} />
       {nodesErr ? <p className="pd-err">设备信息读取失败：{nodesErr}</p> : null}
       {nodes?.error ? <p className="pd-err">设备配置解析失败：{nodes.error}</p> : null}

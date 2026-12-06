@@ -1,7 +1,7 @@
 /** 设置页「通用」页签（方案 A）：收口外观、话题排序、提醒与定时、对话行为与自托管账号安全，彻底拆掉旧“模型”杂物筐。 */
 import React from 'react';
 import type { SettingsConfigPage, SettingsRow } from '@shared/api.interface';
-import { setLight, useUi } from '../store';
+import { followSystem, setLight, useUi } from '../store';
 import { saveTopicSort, SIDE_TOPIC_SORT_OPTIONS, useSideTopicSort, type SideTopicSort } from '../sidePrefs';
 import type { Ops } from '../settingsOps';
 import { Item, LineView, TimeRow, isModelRow } from './parts';
@@ -14,6 +14,42 @@ const REMINDER_DESC: Record<string, string> = {
 
 const TOPIC_BEHAVIOR_DESC: Record<string, string> = {
   reply_doc: '飞书里超长回复的展示方式',
+};
+
+/** 外观三选一（深色、浅色、跟随系统，store.ts）：通用页和手机设置首页顶上用的是这同一份 */
+export const ThemeSeg: React.FC<{ className: string }> = ({ className }) => {
+  const ui = useUi();
+  return (
+    <div className={className} role="radiogroup" aria-label="外观">
+      <button
+        type="button"
+        role="radio"
+        aria-checked={!ui.auto && !ui.light}
+        className={ui.auto || ui.light ? '' : 'on'}
+        onClick={() => setLight(false)}
+      >
+        深色
+      </button>
+      <button
+        type="button"
+        role="radio"
+        aria-checked={!ui.auto && ui.light}
+        className={!ui.auto && ui.light ? 'on' : ''}
+        onClick={() => setLight(true)}
+      >
+        浅色
+      </button>
+      <button
+        type="button"
+        role="radio"
+        aria-checked={ui.auto}
+        className={ui.auto ? 'on' : ''}
+        onClick={() => followSystem()}
+      >
+        跟随系统
+      </button>
+    </div>
+  );
 };
 
 export const GeneralTab: React.FC<{
@@ -34,26 +70,7 @@ export const GeneralTab: React.FC<{
         <h3 className="st-h">外观与浏览</h3>
         <div className="st-list st-card">
           <Item label="外观" desc="立即切换当前浏览器主题">
-            <div className="st-seg" role="radiogroup" aria-label="外观">
-              <button
-                type="button"
-                role="radio"
-                aria-checked={!ui.light}
-                className={ui.light ? '' : 'on'}
-                onClick={() => setLight(false)}
-              >
-                深色
-              </button>
-              <button
-                type="button"
-                role="radio"
-                aria-checked={ui.light}
-                className={ui.light ? 'on' : ''}
-                onClick={() => setLight(true)}
-              >
-                浅色
-              </button>
-            </div>
+            <ThemeSeg className="st-seg" />
           </Item>
           <Item label="话题排序" desc={`侧栏与列表默认排序：${SIDE_TOPIC_SORT_OPTIONS.find((o) => o.key === topicSort)?.desc ?? '按状态优先'}`}>
             <div className="st-selc">
