@@ -11,9 +11,11 @@ equal ones, as they did when each scanned the folder itself.
 """
 from __future__ import annotations
 
+import collections
 import hashlib
 import json
 import re
+import threading
 import time
 from pathlib import Path
 
@@ -68,10 +70,38 @@ def folder(state_dir) -> Path:
     return Path(state_dir) / OPENED
 
 
-def records(state_dir) -> list[tuple[str, dict]]:
-    """Every record as (its request token, the record), in the folder's order; [] without the folder."""
+# The folder holds every request ever made (900+ on a busy deployment) and every reader scans it whole: each file is parsed
+# once and kept by its stamp (inode, mtime_ns, size; a writer renames a new file in), so a scan reads only what changed
+# since the last one. Kept for the last few state folders (tests make many).
+_PARSED: collections.OrderedDict = collections.OrderedDict()  # str(folder) -> {name: (stamp, record)}
+_PARSED_FOLDERS = 4
+_PARSED_LOCK = threading.Lock()
+
+
+def _parsed(state_dir) -> list[tuple[str, dict]]:
+    """(token, record) of every file in the folder, in sorted name order; the kept record itself, not a copy."""
     where = folder(state_dir)
-    return [(path.stem, read_object(path)) for path in file_cache.paths(where)]  # Kept listing on the page's threads.
+    key = str(where)
+    found = file_cache.stamps(where, dots=True)
+    with _PARSED_LOCK:
+        kept = _PARSED.get(key) or {}
+    fresh = {}
+    for name, stamp in found.items():
+        row = kept.get(name)
+        if row is None or row[0] != stamp:
+            row = (stamp, read_object(where / name))
+        fresh[name] = row
+    with _PARSED_LOCK:
+        _PARSED[key] = fresh
+        _PARSED.move_to_end(key)
+        while len(_PARSED) > _PARSED_FOLDERS:
+            _PARSED.popitem(last=False)
+    return [(name[:-len(".json")], record) for name, (_, record) in fresh.items()]
+
+
+def records(state_dir) -> list[tuple[str, dict]]:
+    """Every record as (its request token, a copy of the record), in the folder's order; [] without the folder."""
+    return [(token, dict(record)) for token, record in _parsed(state_dir)]
 
 
 def by_token(state_dir, token) -> dict:
@@ -81,7 +111,7 @@ def by_token(state_dir, token) -> dict:
 
 def by_job(state_dir, job_key) -> list[tuple[str, dict]]:
     """The records the butler job ``job_key`` wrote, whatever their answer, in the folder's order."""
-    return [(token, record) for token, record in records(state_dir) if record.get("job_key") == job_key]
+    return [(token, dict(record)) for token, record in _parsed(state_dir) if record.get("job_key") == job_key]
 
 
 def answered(record) -> bool:

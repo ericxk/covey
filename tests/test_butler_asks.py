@@ -1872,5 +1872,115 @@ class LifecycleSyncAndProjectVisibilityTest(Case):
                             for t in lead_turns_d))
 
 
+class HandoverReceiptScanTest(Case):
+    """Web sync builds every topic's handover receipts on each look (web_collect.build_ask_receipts → live_receipt): with
+    1,000+ requests in main-thread/opened/ and a backlog of pre-lifecycle handovers whose butler turn is done, a look must
+    not read main-thread/opened/ at all, and a done handover must cost nothing on the next look (12-06: 38 s a look on
+    the live data left the web sync threads stuck and the page stopped updating)."""
+
+    OPENED_FILES = 1200
+    LEGACY = 30
+
+    def setUp(self):
+        super().setUp()
+        from covey.core import butler_opened
+
+        self.butler_opened = butler_opened
+        butler_tid = butler.butler_topic_id(CHAT)
+        opened = self.state / butler_opened.OPENED
+        opened.mkdir(parents=True)
+        for idx in range(self.OPENED_FILES):
+            (opened / f"{idx:032x}.json").write_text(json.dumps({
+                "job_key": f"om_legacy_{idx % self.LEGACY}", "topic_id": f"{idx:032x}", "title": f"话题 {idx}",
+                "answer": {"ok": True, "data": {"label": f"T{idx}"}}, "at": 1000.0 + idx}), encoding="utf-8")
+        now = time.time()
+        self.now = now
+        for idx in range(self.LEGACY):  # Handed on before lifecycle tracking: state sent, no lifecycle, the butler turn done.
+            key = f"om_legacy_{idx}"
+            upsert_job_record(self.state, key, status="done", topic_id=butler_tid, chat_id=CHAT, message_id=key)
+            asks.write_json(asks.record_path(self.state, f"om_ask_legacy_{idx}"), {
+                "job_key": f"om_ask_legacy_{idx}", "topic_id": TOPIC, "chat_id": CHAT, "state": "sent",
+                "butler_job": key, "ask": f"旧事项 {idx}", "at": now - 3600})
+        for idx in range(20):  # Settled long ago or answered: never looked up.
+            asks.write_json(asks.record_path(self.state, f"om_ask_done_{idx}"), {
+                "job_key": f"om_ask_done_{idx}", "topic_id": TOPIC, "chat_id": CHAT, "state": "sent",
+                "target": asks.TARGET_BUTLER, "lifecycle": "done", "lifecycle_job": f"om_gone_{idx}",
+                "at": now - 600, "lifecycle_at": now - 600})
+        for key, status in (("om_live_q", "queued"), ("om_live_r", "running")):
+            upsert_job_record(self.state, key, status=status, topic_id=butler_tid, chat_id=CHAT, message_id=key)
+            asks.write_json(asks.record_path(self.state, f"om_ask_{key}"), {
+                "job_key": f"om_ask_{key}", "topic_id": TOPIC, "chat_id": CHAT, "state": "sent",
+                "target": asks.TARGET_BUTLER, "lifecycle": "queued", "butler_job": key, "lifecycle_job": key,
+                "ask": f"在跑的事 {status}", "at": now - 30, "lifecycle_at": now - 30})
+
+    def raw(self):
+        from covey.app.web import web_collect
+
+        return web_collect._ask_records_from_files(sorted((self.state / asks.FOLDER).glob("*.json")))
+
+    def opened_reads(self):
+        real = self.butler_opened.read_object
+        calls = []
+
+        def spy(path, *args, **kwargs):
+            calls.append(path)
+            return real(path, *args, **kwargs)
+
+        self.enterContext(mock.patch.object(self.butler_opened, "read_object", side_effect=spy))
+        return calls
+
+    def test_web_receipts_never_scan_opened_and_skip_done_handovers_next_look(self):
+        from covey.app.web import web_collect
+
+        raw = self.raw()
+        reads = self.opened_reads()
+        done_jobs = set()
+        begun = time.perf_counter()
+        first = web_collect.build_ask_receipts(raw, state=self.state, now=self.now, done_jobs=done_jobs)
+        first_s = time.perf_counter() - begun
+        self.assertEqual(reads, [])
+        self.assertEqual(done_jobs, {f"om_legacy_{idx}" for idx in range(self.LEGACY)})
+        phases = sorted(row["phase"] for row in first.get(TOPIC, ()))
+        self.assertEqual(phases, ["queued", "running"])
+        self.assertLess(first_s, 2.0)
+
+        real_find = asks.find_job_record
+        looked = []
+        with mock.patch.object(asks, "find_job_record", side_effect=lambda st, ref: looked.append(ref) or real_find(st, ref)):
+            begun = time.perf_counter()
+            again = web_collect.build_ask_receipts(raw, state=self.state, now=self.now, done_jobs=done_jobs)
+            again_s = time.perf_counter() - begun
+        self.assertEqual(again, first)
+        self.assertEqual(sorted(set(looked)), ["om_live_q", "om_live_r"])  # O(handovers in flight), not O(all records).
+        self.assertLess(again_s, 0.2)
+        self.assertEqual(reads, [])
+
+    def test_live_receipt_never_walks_opened_topics(self):
+        with mock.patch.object(asks, "opened_topics_for_chain", side_effect=AssertionError("scanned main-thread/opened")):
+            for _, record in self.raw():
+                asks.live_receipt(self.state, record, now=self.now)
+        # Whoever wants the opened topics of a done handover (reconcile, the lead's state pack) still gets them.
+        record = read_object(asks.record_path(self.state, "om_ask_legacy_3"))
+        phase, detail = asks.live_lifecycle(self.state, record)
+        self.assertEqual(phase, "done")
+        self.assertEqual(len(detail["opened"]), self.OPENED_FILES // self.LEGACY)
+
+    def test_opened_scans_parse_each_file_once_until_it_changes(self):
+        reads = self.opened_reads()
+        self.assertEqual(len(self.butler_opened.by_job(self.state, "om_legacy_1")), self.OPENED_FILES // self.LEGACY)
+        self.assertEqual(len(reads), self.OPENED_FILES)
+        reads.clear()
+        rows = self.butler_opened.by_job(self.state, "om_legacy_1")
+        self.assertEqual(reads, [])
+        rows[0][1]["title"] = "调用方改了自己的那份"
+        token = rows[1][0]
+        path = self.state / self.butler_opened.OPENED / f"{token}.json"
+        self.butler_opened.save(path, {**read_object(path), "title": "改过的标题"})
+        rows = dict(self.butler_opened.by_job(self.state, "om_legacy_1"))
+        self.assertEqual([p.name for p in reads], [f"{token}.json"])
+        self.assertEqual(rows[token]["title"], "改过的标题")
+        self.assertNotEqual(rows[next(iter(rows))]["title"], "调用方改了自己的那份")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -1107,11 +1107,13 @@ def _closed_question_info(state: Path, token: str, job_key_str: str) -> tuple[bo
     return True, _question_close_reason(latest), _record_time(latest)
 
 
-def live_lifecycle(state_dir, record: dict) -> tuple[str, dict]:
+def live_lifecycle(state_dir, record: dict, with_opened: bool = True) -> tuple[str, dict]:
     """Derive current live lifecycle ``(phase, detail)`` of a ``butler-asks`` record without writing anything:
     ``phase`` is one of ``queued``, ``running``, ``waiting_user``, ``done``, ``failed``; ``detail`` carries
     ``headers`` (when waiting_user), ``opened`` (list of opened topic dicts), ``reason`` (when failed), and
-    optional ``closed_at`` / ``terminal_job`` when an in-flight waiting turn ended without a final sync."""
+    optional ``closed_at`` / ``terminal_job`` when an in-flight waiting turn ended without a final sync.
+    ``with_opened=False``: the phase alone matters (live_receipt, on every web sync look), so a finished turn's
+    opened topics are not walked out of main-thread/opened/ and ``opened`` stays what the record saved."""
     state = Path(state_dir)
     if str(record.get("state") or "") != "sent":
         reason = str(record.get("failure_reason") or "")
@@ -1122,7 +1124,7 @@ def live_lifecycle(state_dir, record: dict) -> tuple[str, dict]:
     target = str(record.get("target") or TARGET_BUTLER)
     opened = [row for row in record.get("opened_topics") or () if isinstance(row, dict)]
     if saved == "done" or record.get("answered_line"):
-        if not opened and record.get("lifecycle_job"):
+        if with_opened and not opened and record.get("lifecycle_job"):
             _, _, chain = handover_chain(state, record.get("lifecycle_job"))
             opened = opened_topics_for_chain(state, [k for k, _ in chain])
         return "done", {"opened": opened}
@@ -1161,6 +1163,8 @@ def live_lifecycle(state_dir, record: dict) -> tuple[str, dict]:
         if jstatus in ("running", "cancel_requested"):
             return "running", {"opened": opened}
         if jstatus == "done":
+            if not with_opened:
+                return "done", {"opened": opened, "closed_at": _record_time(job), "terminal_job": job_k}
             _, _, chain = handover_chain(state, job_k)
             keys = list(dict.fromkeys([*(k for k, _ in chain), *reversed(walked)]))
             return "done", {"opened": opened_topics_for_chain(state, keys) or opened,
@@ -1229,9 +1233,13 @@ def _lead_inbox_job(state: Path, record: dict) -> str:
     return str(read_object(inbox_file).get("taken_by") or "")
 
 
-def live_receipt(state_dir, record: dict, now: float | None = None) -> tuple[float, str, str] | None:
+def live_receipt(state_dir, record: dict, now: float | None = None, *,
+                 done_jobs: set | None = None) -> tuple[float, str, str] | None:
     """Live in-flight ``(at, line, phase)`` for a recent handover still queued or running; None once settled
-    or for legacy records without lifecycle tracking whose backing job is no longer active."""
+    or for legacy records without lifecycle tracking whose backing job is no longer active.
+    Called for every record on every web sync look: it walks only the record's own job chain (never
+    main-thread/opened/). ``done_jobs``: the caller's set of start jobs whose chain already ended done (a done
+    turn stays done), filled here and skipped without a read the next time."""
     if not state_dir or not isinstance(record, dict) or str(record.get("state") or "") != "sent":
         return None
     saved = str(record.get("lifecycle") or "")
@@ -1255,8 +1263,12 @@ def live_receipt(state_dir, record: dict, now: float | None = None) -> tuple[flo
         if saved not in ("queued", "running", "waiting_user"):
             return None
         lead_job = str(record.get("lifecycle_job") or "") or _lead_inbox_job(state, record)
+        if lead_job and done_jobs is not None and lead_job in done_jobs:
+            return None
         if lead_job:
-            phase, _ = live_lifecycle(state, {**record, "lifecycle_job": lead_job})
+            phase, _ = live_lifecycle(state, {**record, "lifecycle_job": lead_job}, with_opened=False)
+            if phase == "done" and done_jobs is not None:
+                done_jobs.add(lead_job)
         elif saved == "queued":
             pid = str(record.get("project_id") or "")
             rid = str(record.get("receipt_id") or "")
@@ -1273,9 +1285,13 @@ def live_receipt(state_dir, record: dict, now: float | None = None) -> tuple[flo
         return at, line, phase
     # Butler target: avoid turning old pre-lifecycle records with missing/purged jobs into phantom queued lines.
     cur_key = str(record.get("lifecycle_job") or "") or str(record.get("butler_job") or "")
+    if cur_key and done_jobs is not None and cur_key in done_jobs:
+        return None
     if not saved and not (cur_key and find_job_record(state, cur_key)):
         return None
-    phase, _ = live_lifecycle(state, record)
+    phase, _ = live_lifecycle(state, record, with_opened=False)
+    if phase == "done" and cur_key and done_jobs is not None:
+        done_jobs.add(cur_key)
     if phase == "queued" and cur_key and find_job_record(state, cur_key) is None and now - at > 3600:
         return None
     if phase not in ("queued", "running"):

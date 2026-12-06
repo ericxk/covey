@@ -54,6 +54,7 @@ TOPIC_DAYS = 30  # A full look takes the topics with a job written within this m
 REBUILD_SECONDS = 1800.0
 CLOSED_REBUILD_SECONDS = 6 * 3600.0  # Closed (done/cancelled) projects skip forced rebuilds every 15-30 min unless inputs move.
 CLOSED_PROJECT_STATES = frozenset({projects.CANCELLED, projects.DONE})
+DONE_HANDOVER_JOBS = 4096  # Collector.done_handover_jobs is cleared past this many (each look reads its records again).
 FOLDER_SECONDS = 60.0  # A folder the pass reads whole (Collector.folder) is listed again at least this often, changed or not.
 MENU_SECONDS = 60.0  # How long the model menu a topic's ``config`` reads is kept (Collector.menu).
 # The quick look reads the board again at least this often (``Shared.board_at``), whatever its indexes say: 可能卡住 comes with time,
@@ -582,6 +583,7 @@ class Collector:
         # and the 代发 drafts by topic (``folder``: path -> (the folder's stamp, when listed, what was made of it)).
         self.look_rev, self.later, self.drafts, self.butler_answers, self.folders = "", {}, {}, None, {}
         self._handover_revs = None
+        self.done_handover_jobs = set()  # Start jobs of handovers whose chain ended done (butler_asks.live_receipt done_jobs).
         self.bg_files, self.bg_stat_bucket = {}, -1
         self.pinned = {}  # This look's 置顶 of the chat (core/topic_pins.py read): topic id -> when it was pinned.
         # The old topics the page fetched back (topic_fetch, v68; core/web_sync.py fetched): kept on the page as the pinned ones are.
@@ -1075,7 +1077,9 @@ class Collector:
         if not projects.enabled():
             return {}
         raw = self.folder(Path(state) / butler_asks.FOLDER, _ask_records_from_files)
-        return build_ask_receipts(raw, state=Path(state), now=self.now or time.time())
+        if len(self.done_handover_jobs) > DONE_HANDOVER_JOBS:
+            self.done_handover_jobs.clear()
+        return build_ask_receipts(raw, state=Path(state), now=self.now or time.time(), done_jobs=self.done_handover_jobs)
 
     def folder(self, path, make) -> dict:
         """``make(the folder's *.json files)``, made again only when the folder changed or FOLDER_SECONDS after it was last made (every
@@ -2534,9 +2538,10 @@ def _ask_records_from_files(files) -> list:
     return out
 
 
-def build_ask_receipts(records, state: Path | None = None, now: float | None = None) -> dict:
+def build_ask_receipts(records, state: Path | None = None, now: float | None = None, done_jobs: set | None = None) -> dict:
     """``{topic id: [{at, line, target, phase}, ...]}`` from ``<state>/butler-asks/`` records, sorted oldest first.
-    Covers persisted status/answer/failure receipts plus active in-flight queued/running handovers when ``state`` is given."""
+    Covers persisted status/answer/failure receipts plus active in-flight queued/running handovers when ``state`` is given
+    (``done_jobs``: butler_asks.live_receipt's, kept by the caller across looks)."""
     found = {}
     seen: dict[str, set[tuple[str, str]]] = {}
     for stem, record in records:
@@ -2587,7 +2592,7 @@ def build_ask_receipts(records, state: Path | None = None, now: float | None = N
                     entries.append({"at": fail_at, "line": fail_line, "target": rec_target, "phase": "failed"})
                     rec_max_at = max(rec_max_at, fail_at)
         if state is not None:
-            live = butler_asks.live_receipt(state, record, now=now)
+            live = butler_asks.live_receipt(state, record, now=now, done_jobs=done_jobs)
             if live is not None:
                 live_at, live_line, live_phase = live
                 if rec_max_at > 0 and live_at <= rec_max_at:
