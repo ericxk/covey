@@ -4,7 +4,9 @@
  *   串行的条目同一行用 → 连着，做完的是低对比小胶囊，没做完的高亮，只画传递约简后的线。看哪种只记在页面上，不进地址。
  *   两种都能悬停或点选一项：它的整条上下游主线亮起、其余压暗；点选打开上下游抽屉。
  * - FlowDrawer：上下游抽屉。上游前置 → 当前交付 → 下游解锁，关联的条目、话题点了就换成看它；顶上「打开话题」才离开简报。
- * 宽度跟着容器走（电脑、手机一样），没有横向拖动。条目一律写名字（没有短标题时截短完成标准，全文另起一行），不露编号。 */
+ * 宽度跟着容器走（电脑、手机一样），没有横向拖动。条目一律写名字（没有短标题时截短完成标准，全文另起一行），不露编号。
+ * 手机（手机端重构第 3 批）：脉络是按状态分组、能折起来的一列（PhoneFlow，每行 48px 起，点了打开上下游），不画做完的小圆点、不靠悬停；
+ * 上下游抽屉换成标准的底部面板（Sheet，带把手、能往下拖关）。 */
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { ChevronDown, ChevronRight, X } from 'lucide-react';
@@ -18,6 +20,8 @@ import { listTone } from './topicText';
 import { topicHref } from './lib';
 import { byId, cut } from './progressData';
 import { StateIcon } from './StateIcon';
+import { Sheet } from './m/Sheet';
+import { flowGroups, type FlowGroup } from './briefOne';
 
 /** 话题的 T 号，带状态色；给了 onPick 就是按钮（点了看它的上下游） */
 export const TChip: React.FC<{ t: SnapshotTopic; onPick?: (f: Focus) => void }> = ({ t, onPick }) => {
@@ -532,6 +536,49 @@ export const FlowView: React.FC<FlowProps> = (props: FlowProps) => {
   return pan ? <CompactMap {...props} onBack={() => setPan(false)} /> : <FrontierView {...props} onPan={() => setPan(true)} />;
 };
 
+/* ---- 手机的脉络：按状态分组的阶段列表 ---- */
+export const PhoneFlow: React.FC<{ b: Brief; onPick: (f: Focus) => void }> = ({ b, onPick }) => {
+  const groups: FlowGroup[] = useMemo(() => flowGroups(b), [b]);
+  const [shut, setShut] = useState<Set<ItemState>>(() => new Set<ItemState>(['done', 'gone']));
+  if (!b.ctx.items.size) return <div className="bo-muted bf-none">负责人还没写目标检查表，脉络里没有可排的条目</div>;
+  const toggle = (st: ItemState): void => setShut((prev: Set<ItemState>) => {
+    const next = new Set<ItemState>(prev);
+    if (next.has(st)) next.delete(st);
+    else next.add(st);
+    return next;
+  });
+  return (
+    <div className="pf" data-testid="brief-phone-flow">
+      {groups.map((g: FlowGroup) => {
+        const open: boolean = !shut.has(g.state);
+        return (
+          <section key={g.state} className={`pf-g st-${g.state}`}>
+            <button type="button" className="pf-gh" aria-expanded={open} onClick={() => toggle(g.state)}>
+              {open ? <ChevronDown aria-hidden="true" /> : <ChevronRight aria-hidden="true" />}
+              <b>{STATE_WORD[g.state]}</b>
+              <em>{g.ids.length}</em>
+            </button>
+            {open ? g.ids.map((id: string) => {
+              const it: FlowItem = flowItem(b, id);
+              const ts: string = it.topics.slice(0, 2).map((t: SnapshotTopic) => `T${t.number}`).join('、') + (it.topics.length > 2 ? ` 等 ${it.topics.length} 个` : '');
+              return (
+                <button key={id} type="button" className="pf-it" onClick={() => onPick({ item: id })}>
+                  <span className={`pf-ic pb-k-${it.kind}`} aria-hidden="true"><StateIcon k={it.kind} size={12} /></span>
+                  <span className="pf-tx">
+                    <b>{it.name}</b>
+                    <small>{[ts, g.state === 'done' ? '' : relLine(b, id)].filter(Boolean).join(' · ')}</small>
+                  </span>
+                  <ChevronRight className="pf-chev" aria-hidden="true" />
+                </button>
+              );
+            }) : null}
+          </section>
+        );
+      })}
+    </div>
+  );
+};
+
 /* ---- 上下游抽屉 ---- */
 const ItemRow: React.FC<{ it: FlowItem; onPick: (f: Focus) => void; current?: boolean }> = ({ it, onPick, current }) => (
   <div className={`bf-it pb-k-${it.kind}${current ? ' cur' : ''}`}>
@@ -546,17 +593,52 @@ const ItemRow: React.FC<{ it: FlowItem; onPick: (f: Focus) => void; current?: bo
   </div>
 );
 
-export const FlowDrawer: React.FC<{ b: Brief; focus: Focus; onPick: (f: Focus) => void; onClose: () => void }> = ({ b, focus, onPick, onClose }) => {
+export const FlowDrawer: React.FC<{ b: Brief; focus: Focus; onPick: (f: Focus) => void; onClose: () => void; sheet?: boolean }> = ({ b, focus, onPick, onClose, sheet }) => {
   const f: Flow = useMemo(() => flowOf(b, focus), [b, focus]);
   const panel = useRef<HTMLElement>(null);
   useEffect(() => {
+    if (sheet) return undefined;
     const key = (e: KeyboardEvent): void => { if (e.key === 'Escape') onClose(); };
     window.addEventListener('keydown', key);
     return () => window.removeEventListener('keydown', key);
-  }, [onClose]);
+  }, [onClose, sheet]);
   useEffect(() => { panel.current?.focus(); }, [focus]);
   const t: SnapshotTopic | undefined = f.topic;
   const now: string = t ? [stepLine(t), phaseOf(t)].filter(Boolean).join(' · ') || lastWord(t) : '';
+  const sections = (
+    <>
+      <section className="bf-sec">
+        <h4>前置依赖</h4>
+        {f.up.length ? f.up.map((it: FlowItem) => <ItemRow key={it.id} it={it} onPick={onPick} />) : <p className="bo-muted">{f.self.length ? '无前置依赖' : '—'}</p>}
+        {f.upMore ? <p className="bo-muted">更上游还有 {f.upMore} 项</p> : null}
+      </section>
+      <section className="bf-sec cur">
+        <h4>当前目标</h4>
+        {f.self.map((it: FlowItem) => <ItemRow key={it.id} it={it} onPick={onPick} current={!t || f.self.length === 1} />)}
+        {t && !f.self.length ? <p className="bo-muted">该话题暂未关联检查表条目</p> : null}
+        {f.acts.length ? (
+          <p className="bf-acts">动作：{f.acts.map((a, i: number) => <span key={i} className={`pb-s-${ACT_CLS[a.state]}`}>「{a.title}」<em>{a.word}</em></span>)}</p>
+        ) : null}
+        {t && now ? <p className="bf-now">{cut(now, 120)}</p> : null}
+      </section>
+      <section className="bf-sec">
+        <h4>后续影响</h4>
+        {f.down.length ? f.down.map((it: FlowItem) => <ItemRow key={it.id} it={it} onPick={onPick} />) : <p className="bo-muted">{f.self.length ? '无后续依赖' : '—'}</p>}
+        {f.downMore ? <p className="bo-muted">后续还有 {f.downMore} 项</p> : null}
+      </section>
+    </>
+  );
+  // 手机：标准底部面板，标题是这一项（话题写 T 号和名字），「打开话题」在面板最上面整行；里面点关联的条目、话题就换成看它
+  if (sheet) {
+    const title: string = t ? `T${t.number} ${t.title}` : f.item ? f.item.name : '找不到这一项';
+    return (
+      <Sheet open onClose={onClose} title={title} className="bf-sheet">
+        <p className="bf-sw">{t ? toneWordOf(t) : f.item?.word ?? ''}</p>
+        {t ? <Link className="btn pri bf-open" to={topicHref(t)}>打开话题</Link> : null}
+        {sections}
+      </Sheet>
+    );
+  }
   return (
     <div className="bf-scrim" onClick={onClose} role="presentation">
       <aside className="bf-drawer" ref={panel} tabIndex={-1} role="dialog" aria-label="上下游" onClick={(e: React.MouseEvent) => e.stopPropagation()}>
@@ -567,25 +649,7 @@ export const FlowDrawer: React.FC<{ b: Brief; focus: Focus; onPick: (f: Focus) =
           {t ? <Link className="btn sm pri" to={topicHref(t)}>打开话题</Link> : null}
           <button type="button" className="btn sm" onClick={onClose} aria-label="关上"><X size={14} aria-hidden="true" /></button>
         </header>
-        <section className="bf-sec">
-          <h4>前置依赖</h4>
-          {f.up.length ? f.up.map((it: FlowItem) => <ItemRow key={it.id} it={it} onPick={onPick} />) : <p className="bo-muted">{f.self.length ? '无前置依赖' : '—'}</p>}
-          {f.upMore ? <p className="bo-muted">更上游还有 {f.upMore} 项</p> : null}
-        </section>
-        <section className="bf-sec cur">
-          <h4>当前目标</h4>
-          {f.self.map((it: FlowItem) => <ItemRow key={it.id} it={it} onPick={onPick} current={!t || f.self.length === 1} />)}
-          {t && !f.self.length ? <p className="bo-muted">该话题暂未关联检查表条目</p> : null}
-          {f.acts.length ? (
-            <p className="bf-acts">动作：{f.acts.map((a, i: number) => <span key={i} className={`pb-s-${ACT_CLS[a.state]}`}>「{a.title}」<em>{a.word}</em></span>)}</p>
-          ) : null}
-          {t && now ? <p className="bf-now">{cut(now, 120)}</p> : null}
-        </section>
-        <section className="bf-sec">
-          <h4>后续影响</h4>
-          {f.down.length ? f.down.map((it: FlowItem) => <ItemRow key={it.id} it={it} onPick={onPick} />) : <p className="bo-muted">{f.self.length ? '无后续依赖' : '—'}</p>}
-          {f.downMore ? <p className="bo-muted">后续还有 {f.downMore} 项</p> : null}
-        </section>
+        {sections}
       </aside>
     </div>
   );

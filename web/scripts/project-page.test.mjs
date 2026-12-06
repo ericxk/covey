@@ -6,6 +6,7 @@ import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as O from '../client/src/cv/briefOne.ts';
+import * as S from '../client/src/data/snapCache.ts';
 
 const CV = join(dirname(fileURLToPath(import.meta.url)), '..', 'client', 'src', 'cv');
 const src = (name) => readFileSync(join(CV, name), 'utf8');
@@ -73,7 +74,7 @@ test('复盘 · 时间轴直接在简报里（主人 11-29：时间轴和明细�
   // 摘要在时间轴卡片前面，两块明细在时间轴后面直接画（不包在开关里）
   assert.ok(tl.indexOf('rpt-sum') < tl.indexOf('<b>时间轴</b>'));
   assert.ok(tl.indexOf('<b>时间轴</b>') < tl.indexOf('<TokenTable model='));
-  assert.match(tl, /\{rep && model\.rounds\.length \? \(\s*<div className="rgrid bo-tl-more"[^>]*>\s*<TokenTable model=\{model\} desktop=\{desktop\} overs=\{overs\} \/>\s*\{noTopics \? null : <PlanVsActual model=\{model\} sum=\{sum\} \/>\}/u);
+  assert.match(tl, /\{rep && model\.rounds\.length \? \(\s*<div className="rgrid bo-tl-more"[^>]*>\s*<TokenTable model=\{model\} desktop=\{desktop\} overs=\{overs\} \/>\s*\{noTopics \? null : <PlanVsActual model=\{model\} sum=\{sum\} desktop=\{desktop\} \/>\}/u);
   // 没有话题：一行说明，不画空的时间轴卡片
   assert.match(tl, /noTopics \? \(\s*<p className="bo-muted bo-tl-empty">还没有话题/u);
 });
@@ -86,10 +87,81 @@ test('复盘摘要的数：和简报复盘条同一个 retroOf；开张至今按
   assert.equal(O.waited(28 * H), '1 天 4 小时');
 });
 
-test('专项页顶部已有对话/简报/记忆页签栏时，二级栏不再重复渲染“查看简报 ›”', () => {
+test('专项页顶部已有对话/简报/记忆页签栏时，二级栏不再重复渲染“查看简报 ›”；手机上没有那一排三段页签', () => {
   const page = src('ProjectPage.tsx');
   assert.doesNotMatch(page, /查看简报/u);
   assert.match(page, /前往管家 ›/u);
   assert.match(page, /<ProjectTabs base=\{base\} view=\{view\} \/>/u);
-  assert.match(page, /<ProjectTabs base=\{base\} view=\{view\} mobile \/>/u);
+  assert.doesNotMatch(page, /mseg|<ProjectTabs [^>]*mobile/u);
+});
+
+/* ---------- 手机端重构第 3 批：专项页的手机样子、冷启动、专项一览 ---------- */
+
+test('对话最上面那条简报摘要：等你 / 待核对 / 在做 / 做完几个动作；什么都没有要动的时候不画', () => {
+  const v = (n) => Array.from({ length: n }, (_, i) => ({ i }));
+  assert.equal(O.stripWords({ actions: v(7) }, { you: v(1), lead: [], run: v(2), open: v(4), done: v(3) }), '等你 1 · 在做 2 · 做完 3/7');
+  assert.equal(O.stripWords({ actions: v(2) }, { you: [], lead: [], run: [], open: [], done: v(2) }), '', '动作都做完了不画');
+  assert.equal(O.stripWords({ actions: [] }, { you: [], lead: [], run: [], open: [], done: [] }), '', '还没拆动作、也没有在做的不画');
+  assert.equal(O.stripWords({ actions: [] }, { you: [], lead: v(1), run: [], open: [], done: [] }), '待核对 1');
+});
+
+test('手机专项卡：动作按要紧排（等你、待核对、在做、将要做、做完），只露 3 条，其余数出来', () => {
+  const a = (n, state) => ({ n, state, action: { id: `a${n}`, title: `动作${n}` } });
+  const b = { actions: [a(1, 'done'), a(2, 'next'), a(3, 'doing'), a(4, 'owner'), a(5, 'check'), a(6, 'doing')] };
+  const r = O.phoneActs(b, false);
+  assert.deepEqual(r.shown.map((x) => x.n), [4, 5, 3]);
+  assert.equal(r.rest, 3);
+  assert.deepEqual(O.phoneActs(b, true).shown.map((x) => x.n), [4, 5, 3, 6, 2, 1]);
+  const list = src('ProjectsPage.tsx');
+  assert.match(list, /desktop \? <BriefBlock b=\{brief\} base=\{base\} \/> : <PhoneBriefBlock b=\{brief\} base=\{base\} \/>/u);
+  const phone = list.slice(list.indexOf('const PhoneBriefBlock'), list.indexOf('/** 管家卡与专项卡共用'));
+  assert.doesNotMatch(phone, /pb-on/u, '手机卡不写动作编号');
+  assert.match(phone, /`其余 \$\{rest\} 条`/u);
+});
+
+test('手机专项页：一行页头（返回 · 专项名 · 简报/对话胶囊 · ⋯），没有三段页签和负责人那一条；⋯ 面板里四个去处、当前那处标出来', () => {
+  const page = src('ProjectPage.tsx');
+  assert.match(page, /head=\{desktop \? sessionHead : room\.data \? null : <div className="pj-skelbox"><ChatSkel \/><\/div>\}/u, '手机上对话上面没有负责人那一条（前往管家、上下文进 ⋯）；骨架浮着，拿掉时对话不跳');
+  assert.match(page, /lead=\{desktop \? undefined : <BriefStrip p=\{p\} snap=\{snap\} base=\{base\} \/>\}/u, '简报摘要条在对话滚动区最上面，跟着滚走');
+  assert.match(page, /<SwitchCap to=\{view === 'brief' \? base : `\$\{base\}\/brief`\} brief=\{view === 'brief'\} \/>/u);
+  for (const v of ['chat', 'brief', 'memory', 'rail']) assert.match(page, new RegExp(`on=\\{view === '${v}'\\}`, 'u'), `面板里 ${v} 那一处会标成当前`);
+  assert.match(page, /<Sheet open=\{open\} onClose=\{onClose\} title=\{p\.title\} className="pj-sheet">/u);
+  assert.match(page, /<ProjectOps p=\{p\} className="pj-sh-ops" \/>/u, '收尾、停止也在面板里');
+  // /rail、/memory 在手机上有自己的标题（不再是三颗页签都不亮的一页），返回回到对话
+  assert.match(page, /const panelWord: string = view === 'rail' \? '子话题与文件' : view === 'memory' \? '记忆' : '';/u);
+  const css = src('m/project-brief.css');
+  assert.match(css, /\.cv\.m \.pj-strip-in\{[^}]*height:34px/u, '摘要条 34px');
+  assert.match(css, /\.cv\.m \.pj-strip\{[^}]*min-height:var\(--hit\)/u, '整条能点、44px 高');
+  assert.doesNotMatch(css.replace(/\/\*[\s\S]*?\*\//gu, ''), /(?<![\w-])\d+vh\b|env\(safe-area/u);
+});
+
+test('冷启动：专项页本身很轻（对话、简报、记忆、子话题按需载入），对话没到时画骨架（类名带 skel），不再空白干挂「载入对话…」', () => {
+  const page = src('ProjectPage.tsx');
+  for (const m of ['Conversation', 'ProjectBriefOne', 'ProjectRail', 'ProjectMemory', 'SessionChip']) {
+    assert.match(page, new RegExp(`const ${m} = React\\.lazy\\(`, 'u'), `${m} 按需载入`);
+    assert.doesNotMatch(page, new RegExp(`^import [^;]*\\b${m}\\b[^;]*from '\\./${m}';`, 'mu'), `${m} 不静态引入`);
+  }
+  assert.doesNotMatch(page, /from '\.\/ProjectReport'/u, '时间轴的锚点常量从 reportView.ts 拿，不为它载入整个时间轴');
+  assert.match(page, /className="pj-skel"/u);
+  assert.match(page, /<Suspense fallback=\{view === 'chat' \? <ChatSkel \/>/u);
+});
+
+test('专项负责人对话的尾巴：最近打开的几个专项各存最后 25 轮（去掉游标），本页取到的盖过冷启动读到的，最近的在前；读回来时过期、形状不对的丢掉', () => {
+  const NOW_MS = 1_800_000_000_000;
+  const turns = (n, p) => Array.from({ length: n }, (_, i) => ({ key: `${p}${i}`, seq: i + 1, role: 'agent', body: 'x', started_at: i, ended_at: i, status: 'done', topic_key: 'lead' }));
+  const room = (p, n = 40) => ({ butler_key: 'b', turns: turns(n, p), outbox: [], cursor: 'c' });
+  const stored = Object.fromEntries(['p1', 'p2', 'p3', 'p4', 'p5', 'p6'].map((p, i) => [p, { at: NOW_MS - (10 - i) * 1000, data: room(p, 5) }]));
+  const seen = new Map([['p1', { at: NOW_MS, data: room('p1') }], ['p9', { at: NOW_MS - 1, data: room('p9') }]]);
+  const kept = S.keepRooms(stored, seen);
+  assert.deepEqual(Object.keys(kept), ['p1', 'p9', 'p6', 'p5', 'p4', 'p3'], '最近的 6 个，本页取到的 p1 盖过存着的');
+  assert.equal(kept.p1.data.turns.length, 25, '只留最后 25 轮');
+  assert.equal('cursor' in kept.p1.data, false, '不带游标：下次一定取一整段再并');
+  const back = S.checkRooms({ ...kept, bad: { at: NOW_MS, data: { turns: 'x' } }, old: { at: NOW_MS - 40 * 86400 * 1000, data: room('o', 1) } }, NOW_MS);
+  assert.deepEqual(Object.keys(back).sort(), ['p1', 'p3', 'p4', 'p5', 'p6', 'p9']);
+  assert.equal(S.bootRoom('p1'), null, '没读过就没有');
+  const hook = readFileSync(join(CV, '..', 'hooks', 'use-turns.ts'), 'utf8');
+  assert.match(hook, /initialData: \(\): RoomWire \| undefined => bootRoom\(project\)\?\.data/u, '专项的负责人对话拿它做初始数据');
+  assert.match(hook, /if \(project\) rememberRoom\(project, merged\);/u);
+  const cache = readFileSync(join(CV, '..', 'data', 'snapCache.ts'), 'utf8');
+  assert.match(cache, /if \(k !== mine && k !== rooms\) await idbDel\(k, st\);/u, '清别的身份时不删自己的专项尾巴');
 });

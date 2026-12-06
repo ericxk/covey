@@ -1,9 +1,12 @@
 import type { Lane, Plan, ReportModel, Round } from './reportData';
-import { dayKey, hhmm, mmdd } from './format';
+import { dayKey, hhmm, mmdd, shortWhen } from './format';
 import { isManualStoppedTurn, selectTopicView } from './topicSelectors';
 import type { ToneKey } from './look.gen';
 
 /** 报告页三块要显示什么，从 buildReport 的结果再算一层（纯函数）：时间轴的窗口、分组和合并的段，预计 vs 实际的结论，token 的结论 */
+
+/** 简报里「复盘 · 时间轴」那一块的锚点（旧的 /report 链接跳回简报时滚到这里）：放在这个纯数据模块里，专项页不为一个常量载入整个时间轴 */
+export const TIMELINE_ID = 'bo-timeline';
 
 /** 连着的两轮隔不到这么久算同一段 */
 const MERGE_GAP = 180;
@@ -188,4 +191,91 @@ export function planSummary(model: ReportModel): PlanSummary {
     overSec: over.reduce((s: number, r) => s + r.d, 0),
     underSec: -under.reduce((s: number, r) => s + r.d, 0),
   };
+}
+
+/* ---- 手机上的时间轴（手机端重构第 3 批）：时间范围不再是一天一项的长条，完成勾按时刻聚在一起，点一行看那一处的时间 ---- */
+
+/** 手机的时间范围：「今天」「7 天」「全部」三个常用的（专项跨的时间不够长的不重复列），其余每一天收进「日期」面板 */
+export interface PhoneWindows {
+  quick: Window[];
+  days: Window[];
+}
+export function phoneWindows(t0: number, now: number): PhoneWindows {
+  const today: number = dayStart(now);
+  const quick: Window[] = [{ key: 'today', label: '今天', w0: Math.max(t0, today), w1: now }];
+  if (t0 < today) quick.push({ key: '7d', label: '7 天', w0: Math.max(t0, now - 7 * DAY), w1: now });
+  if (t0 < now - 7 * DAY) quick.push({ key: 'all', label: '全部', w0: t0, w1: now });
+  // 日期面板：最近的一天在最上面（今天已经是快捷项，不再列）
+  const days: Window[] = windows(t0, now).filter((o: Window) => o.key.startsWith('d') && o.w0 < today).reverse();
+  return { quick, days };
+}
+
+/** 手机一打开看哪一段：今天有话题在做或动过看今天；没有就看 7 天；7 天里也没有就看全部（同 defaultWindow 的意思：不一打开先看一片空的） */
+export function phoneDefault(lanes: Lane[], o: PhoneWindows): string {
+  for (const w of o.quick) {
+    const g: TimelineGroups = groupLanes(lanes, w);
+    if (g.live.length || g.done.length) return w.key;
+  }
+  return o.quick[o.quick.length - 1].key;
+}
+
+/** 一组做完的话题的勾按时刻聚在一起：离上一个勾不到 MARK_GAP（轨道宽的百分比，手机上约 36px，够放下一个「✓×N」）的并进上一个，
+ *  合成一个勾（带 ×N），位置按这一堆里最晚做完的那个；在窗口外的不画。这样手机上两个勾、两个角标不会叠在一起 */
+export interface DoneMark {
+  /** 勾的位置（0–100） */
+  pct: number;
+  at: number;
+  lanes: Lane[];
+}
+const MARK_GAP = 12;
+export function doneMarks(lanes: Lane[], w: Window): DoneMark[] {
+  const span: number = Math.max(w.w1 - w.w0, 60);
+  const done: { l: Lane; at: number }[] = lanes
+    .filter((l: Lane) => l.rounds.length && selectTopicView({ tone: l.tone, state: l.state }).finished)
+    .map((l: Lane) => ({ l, at: lastAt(l) }))
+    .filter((x) => x.at >= w.w0 && x.at <= w.w1)
+    .sort((a, b) => a.at - b.at);
+  const out: DoneMark[] = [];
+  for (const { l, at } of done) {
+    const pct: number = Math.min(100, Math.max(0, ((at - w.w0) / span) * 100));
+    const last: DoneMark | undefined = out[out.length - 1];
+    if (last && pct - last.pct < MARK_GAP) {
+      last.lanes.push(l);
+      Object.assign(last, { at, pct });
+    } else out.push({ pct, at, lanes: [l] });
+  }
+  return out;
+}
+
+/** 手机点时间轴的一行，弹出来的那张小卡写什么：离点的位置最近的一处（一段轮次、等你的一段、做完、预计做完），写清起止时刻。
+ *  pct 是点在轨道上的位置（0–100）；这一行在窗口里什么都没有时说一句 */
+export function laneTip(l: Lane, w: Window, pct: number, now: number): string {
+  const span: number = Math.max(w.w1 - w.w0, 60);
+  const at: number = w.w0 + (Math.min(100, Math.max(0, pct)) / 100) * span;
+  const when = (v: number): string => shortWhen(v, now);
+  const until = (s: number, e: number): string => (dayKey(s) === dayKey(e) ? hhmm(e) : when(e));
+  const name: string = l.lead ? '负责人' : l.label;
+  const near: { d: number; text: string }[] = [];
+  const dist = (s: number, e: number): number => (at < s ? s - at : at > e ? at - e : 0);
+  // 一样近时先说做完、预计做完（点在那个勾上就是想看它），再说等你、轮次
+  const done: number | null = !l.lead && l.rounds.length && selectTopicView({ tone: l.tone, state: l.state }).finished ? lastAt(l) : null;
+  if (done && done >= w.w0 && done <= w.w1) near.push({ d: Math.abs(at - done), text: `${name} · ${when(done)} 做完` });
+  if (l.due && l.due <= w.w1 + 3600) near.push({ d: Math.abs(at - Math.min(l.due, w.w1)), text: `${name} · 预计 ${when(l.due)} 做完` });
+  for (const x of l.waits) {
+    if (x.e < w.w0 || x.s > w.w1) continue;
+    near.push({ d: dist(x.s, x.e), text: `${name} · ${x.open ? '还在等你' : '等过你'} ${waitWords(x.e - x.s)}（${when(x.s)} 起）` });
+  }
+  for (const g of segments(l.rounds)) {
+    if (g.e < w.w0 || g.s > w.w1) continue;
+    near.push({ d: dist(g.s, g.e), text: `${name} · ${g.k} 轮 · ${when(g.s)}–${g.live ? '现在' : until(g.s, g.e)}${g.failed ? ' · 停住了' : ''}` });
+  }
+  if (!near.length) return `${name} · 这段时间没有动静`;
+  return near.reduce((a, b) => (b.d < a.d ? b : a)).text;
+}
+
+/** 等了多久：时间轴小卡里用，到分钟（“2 小时 5 分”） */
+function waitWords(sec: number): string {
+  const m: number = Math.max(1, Math.round(sec / 60));
+  const h: number = Math.floor(m / 60);
+  return h ? `${h} 小时${m % 60 ? ` ${m % 60} 分` : ''}` : `${m} 分`;
 }

@@ -354,3 +354,29 @@ test('范围：「挪到…」的去处跟着页面走——专项页是本专�
   assert.deepEqual(V.sectionPlace('p:zz9zz9:note'), { kind: 'note', place: { scope: 'project', project_key: 'zz9zz9' } });
   assert.deepEqual(V.sectionPlace('t:rule'), { kind: 'rule', place: null });
 });
+
+/* ---------- 手机端重构第 3 批：专项记忆在手机上 ---------- */
+test('「负责人记的」小字：电脑写可拖入确认；手机拖不动，专项页（上面有「待你确认」）不写，别处说点开一条确认', () => {
+  assert.equal(V.leadHint(false, true), '可拖入「你定的规矩」确认');
+  assert.equal(V.leadHint(true, true), '');
+  assert.equal(V.leadHint(true, false), '点开一条可确认是你定的');
+  // 测试里没有 window：按电脑画，分节标题旁照旧是“可拖入”
+  const g = V.buildCanvas(pool(), ['demo01'], {}, {}, 'p:demo01');
+  const lead = g[0].sections.find((s) => s.id.endsWith(':lead'));
+  if (lead) assert.equal(lead.hint, '可拖入「你定的规矩」确认');
+});
+
+test('手机「待你确认」：这个专项在用的、负责人记的规矩，去掉点过「忽略」的；你定的、资料、收起了的、别的专项的不列', () => {
+  const es = [
+    entry({ key: 'project:p1:a', scope: 'project', project_key: 'p1', said: 'summary', by: 'lead' }),
+    entry({ key: 'project:p1:b', scope: 'project', project_key: 'p1', said: 'owner' }),
+    entry({ key: 'project:p1:c', scope: 'project', project_key: 'p1', said: 'summary', kind: 'note' }),
+    entry({ key: 'project:p1:d', scope: 'project', project_key: 'p1', said: 'summary', status: 'archived' }),
+    entry({ key: 'project:p2:e', scope: 'project', project_key: 'p2', said: 'summary' }),
+    entry({ key: 'project:p1:f', scope: 'project', project_key: 'p1', said: 'summary' }),
+  ];
+  assert.deepEqual(V.pendingConfirm(es, 'p1', new Set(['project:p1:f'])).map((e) => e.key), ['project:p1:a']);
+  const page = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'client', 'src', 'cv', 'ProjectMemory.tsx'), 'utf8');
+  assert.match(page, /batchOp\(\[\{ action: 'confirm', key: e\.key, base: e\.rev \}\]\)/u, '确认发 confirm，带条目 rev');
+  assert.match(page, />确认入规矩<\/button>[\s\S]*?>忽略<\/button>/u);
+});

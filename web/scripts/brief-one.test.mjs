@@ -89,7 +89,8 @@ test('页面：电脑右栏的负责人小面板能直接发（useSay），手�
   assert.match(src, /say\(text, lastSeq\)/u);
   assert.match(src, /最长等待/u);
   assert.match(src, /个比平时慢/u);
-  assert.match(src, /to=\{`\$\{base\}\/rail`\}>规矩、资料和文件 ›/u);
+  // 手机上这个入口叫「子话题与文件」（和页头 ⋯ 面板里同一处），电脑窄屏照旧
+  assert.match(src, /to=\{`\$\{base\}\/rail`\}>\{desktop \? '规矩、资料和文件 ›' : '子话题与文件 ›'\}/u);
   // 复盘 · 时间轴直接在简报主栏里、进展下面（电脑上右栏负责人面板一路跟着），只画一处，时间用简报的 30 秒一跳；
   // 手机上和负责人说、规矩和文件的入口在进展和时间轴之间
   assert.equal((src.match(/<ProjectTimeline /gu) || []).length, 1);
@@ -101,8 +102,8 @@ test('页面：电脑右栏的负责人小面板能直接发（useSay），手�
   assert.match(src, /useState<'list' \| 'flow'>\(\(\) => \(pref\('bo\.view', 'list'\) === 'flow' \? 'flow' : 'list'\)\)/u);
   assert.match(src, /setPref\('bo\.view', v\)/u);
   assert.doesNotMatch(src, /RetroStrip|\/report`/u);
-  // 在你手上、在负责人手上、在跑：是 0 就不画卡片（顶上那行有数）
-  assert.match(src, /\{o\.you\.length \? <Block title="等你处理"/u);
+  // 在你手上、在负责人手上、在跑：是 0 就不画卡片（顶上那行有数）；手机上要你处理的是摘要下面的行动卡，不再另起一块写一遍数
+  assert.match(src, /\{o\.you\.length \? \(desktop\s*\? <Block title="等你处理"[\s\S]*?: <section className="bo-you" aria-label="要你处理">/u);
   assert.match(src, /\{o\.lead\.length \? <Block title="待负责人核对"/u);
   assert.match(src, /\{o\.run\.length \? <Block title="在做"/u);
   assert.doesNotMatch(src, /bo-band/u);
@@ -222,7 +223,9 @@ test('页面：进展有「列表 | 脉络」切换、默认列表；点 T 号�
   assert.match(page, /pref\('bo\.view', 'list'\) === 'flow' \? 'flow' : 'list'/u);  // 默认列表，记住上次选的
   assert.match(page, />列表<\/button>[\s\S]*>脉络<\/button>/u);
   assert.match(page, /<FlowView b=\{b\} picked=/u);
-  assert.match(page, /<FlowDrawer b=\{b\} focus=\{focus\} onPick=\{setFocus\} onClose=\{close\} \/>/u);
+  // 手机上抽屉是标准底部面板（sheet），脉络是按状态分组的列表（PhoneFlow）
+  assert.match(page, /<FlowDrawer b=\{b\} focus=\{focus\} onPick=\{setFocus\} onClose=\{close\} sheet=\{!desktop\} \/>/u);
+  assert.match(page, /: <PhoneFlow b=\{b\} onPick=\{setFocus\} \/>/u);
   assert.match(page, /plainPreview\(reply\?\.body \? firstParagraph\(reply\.body\) : lead\.latest\)/u);
   assert.match(page, /className="bo-why"/u);
   const flow = readFileSync(join(CV, 'BriefFlow.tsx'), 'utf8');
@@ -368,4 +371,32 @@ test('脉络全部依赖连通子图与 ALAP 靠右阶段列（真实 17 条拓�
   for (const e of fg.active[0].edges) {
     assert.equal(colOf.get(e.to) - colOf.get(e.from), 1, `边 ${e.from}->${e.to} 不应跨列`);
   }
+});
+
+/* ---------- 手机端重构第 3 批：简报的手机样子 ---------- */
+test('手机脉络按状态分组：等你、卡住、在做、待核对、可开始、等待前置、做完、不做了；空的组不出现，做完的最近做完在上', () => {
+  const ts = [topic('k1', 1, 'running'), topic('k2', 2, 'done')];
+  const b = shaped([
+    it('c1', [], { state: 'blocked' }), it('c2', [], { waiting_on: 'owner', gap: '等主人定' }), it('c3', [], { topic: 'k1' }),
+    it('c5', [], { topic: 'k2' }), it('c6'), it('c7', [], { state: 'done', done_at: NOW - 900 }), it('c8', [], { state: 'done', done_at: NOW - 100 }),
+  ], [], ts);
+  const g = O.flowGroups(b);
+  assert.deepEqual(g.map((x) => x.state), ['wait', 'stop', 'run', 'check', 'ready', 'done']);
+  assert.deepEqual(g.find((x) => x.state === 'done').ids, ['c8', 'c7'], '最近做完的在上');
+  assert.equal(g.reduce((n, x) => n + x.ids.length, 0), 7, '每个条目只在一组里');
+});
+
+test('手机简报页：摘要只数一次（不再三次“等你 1”），要你处理的是行动卡；脉络不画小圆点、不靠悬停，上下游是底部面板', () => {
+  const page = readFileSync(join(CV, 'ProjectBriefOne.tsx'), 'utf8');
+  assert.match(page, /const Summary: React\.FC/u);
+  assert.match(page, /line\('待负责人核对', <span/u, '收起的那一行不再写数（摘要里有）');
+  const flow = readFileSync(join(CV, 'BriefFlow.tsx'), 'utf8');
+  const phone = flow.slice(flow.indexOf('export const PhoneFlow'), flow.indexOf('/* ---- 上下游抽屉 ---- */'));
+  assert.ok(phone.length > 200);
+  assert.doesNotMatch(phone, /fd-dot|onMouseEnter|hoverOf/u);
+  assert.match(phone, /className="pf-it" onClick=\{\(\) => onPick\(\{ item: id \}\)\}/u);
+  assert.match(flow, /<Sheet open onClose=\{onClose\} title=\{title\} className="bf-sheet">/u);
+  const css = readFileSync(join(CV, 'm', 'project-brief.css'), 'utf8');
+  assert.match(css, /\.cv\.m \.pf-it\{[^}]*min-height:48px/u, '脉络每行至少 48px');
+  assert.match(css, /\.cv\.m \.pf-gh\{[^}]*min-height:48px/u);
 });

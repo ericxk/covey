@@ -5,6 +5,8 @@ import { isDoing, itemName, type ActionView, type Brief, type OwnerRow } from '.
 import { ownerSince, ownerTopic } from './progressData';
 import { openQuestionKeys, openQuestionMap, selectProjectStatus, selectTopicView } from './topicSelectors';
 import type { Lane, ReportModel } from './reportData';
+import { STATE_RANK, doneOrder, itemState, type ItemState } from './briefLinks';
+import { byId } from './progressData';
 
 /** 在你手上的一件：要你做什么、从什么时候等起、按钮去哪 */
 export interface YouRow {
@@ -106,6 +108,49 @@ export function oneBrief(b: Brief, p: Pick<SnapshotProject, 'key' | 'status' | '
   const hold: Hold = you.length ? 'you' : lead.length ? 'lead' : run.length ? 'run' : open.length || empty ? 'idle' : 'done';
   const holdWords: string = hold === 'you' ? `等你 ${you.length}` : hold === 'lead' ? `待核对 ${lead.length}` : hold === 'run' ? `${run.length} 在做` : hold === 'idle' ? (empty ? '还没开始' : '空闲') : '已做完';
   return { you, lead, run, open, done, hold, holdWords };
+}
+
+/** 专项对话最上面那条简报摘要的字（手机）：等你 / 待核对 / 在做 / 做完几个动作；等你、待核对、在做都是 0，
+ * 动作也都做完（或还没拆动作）时是空串，那一条不画 */
+export function stripWords(b: Pick<Brief, 'actions'>, o: Pick<OneBrief, 'you' | 'lead' | 'run' | 'open' | 'done'>): string {
+  if (!o.you.length && !o.lead.length && !o.run.length && !o.open.length) return '';
+  return [
+    o.you.length ? `等你 ${o.you.length}` : '',
+    o.lead.length ? `待核对 ${o.lead.length}` : '',
+    o.run.length ? `在做 ${o.run.length}` : '',
+    b.actions.length ? `做完 ${o.done.length}/${b.actions.length}` : '',
+  ].filter(Boolean).join(' · ') || '空闲';
+}
+
+/** 手机专项卡露哪几条动作：按要紧排（等你、待核对、在做、将要做、做完），同样要紧的按动作先后；只露前 PHONE_ACTS 条，all 时全露。
+ *  rest 是前 PHONE_ACTS 条以外的条数（收着时写“其余 N 条”，展开了照样给，好画「收起」） */
+export const PHONE_ACTS = 3;
+const URGENT: Record<ActionView['state'], number> = { owner: 0, check: 1, doing: 2, next: 3, done: 4 };
+export function phoneActs(b: Pick<Brief, 'actions'>, all: boolean): { shown: ActionView[]; rest: number } {
+  const acts: ActionView[] = [...b.actions].sort((x: ActionView, y: ActionView) => URGENT[x.state] - URGENT[y.state] || x.n - y.n);
+  return { shown: all ? acts : acts.slice(0, PHONE_ACTS), rest: Math.max(0, acts.length - PHONE_ACTS) };
+}
+
+/** 手机脉络的一组：等你、卡住、在做、待核对、可开始、等待前置、做完、不做了（顺序同电脑前沿卡片的先后），空的组不出现。
+ *  做完的按完成先后、最近做完的在上；其余按所在动作、再按条目先后（BriefFlow.tsx PhoneFlow 画成能折起来的一列） */
+export interface FlowGroup {
+  state: ItemState;
+  ids: string[];
+}
+export function flowGroups(b: Brief): FlowGroup[] {
+  const by = new Map<ItemState, string[]>();
+  for (const id of b.ctx.items.keys()) {
+    const st: ItemState = itemState(b, id);
+    by.set(st, [...(by.get(st) ?? []), id]);
+  }
+  const actN = (id: string): number => b.actions.find((v: ActionView) => v.action.items.includes(id))?.n ?? Number.MAX_SAFE_INTEGER;
+  const done: string[] = doneOrder(b);
+  return [...by.entries()]
+    .sort((x, y) => STATE_RANK[x[0]] - STATE_RANK[y[0]])
+    .map(([state, ids]) => ({
+      state,
+      ids: state === 'done' ? done.filter((id: string) => ids.includes(id)).reverse() : [...ids].sort((x: string, y: string) => actN(x) - actN(y) || byId(x, y)),
+    }));
 }
 
 /** “2 小时 59 分”“3 天 2 小时”：等了多久，到分钟 */

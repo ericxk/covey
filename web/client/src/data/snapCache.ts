@@ -448,7 +448,8 @@ export async function pruneIdb(site: string, who: string): Promise<void> {
   if (!st) return;
   try {
     const mine: string = keyOf(site, who);
-    for (const k of await idbKeys(st)) if (k !== mine) await idbDel(k, st);
+    const rooms: string = roomsKey(site, who);
+    for (const k of await idbKeys(st)) if (k !== mine && k !== rooms) await idbDel(k, st);
   } catch {
     /* 读不了就算了 */
   }
@@ -487,6 +488,11 @@ export async function primeBoot(waitMs: number = BOOT_WAIT_MS): Promise<void> {
   }
   const st: UseStore | null = idb();
   if (st) {
+    // 专项负责人对话的尾巴另存一个键：读到就收下（来得晚也收，专项页挂上时用得上），不和快照一起等
+    const owner: string = who;
+    void idbGet(roomsKey(site, owner), st).then((v: unknown) => {
+      if (!dropped) bootRooms = checkRooms(v, Date.now());
+    }, () => undefined);
     try {
       const reading: Promise<unknown> = idbGet(keyOf(site, who), st);
       const got: unknown = await Promise.race([reading, new Promise<'late'>((r) => window.setTimeout(() => r('late'), waitMs))]);
@@ -531,8 +537,85 @@ let dropped = false;
 export function dropBoot(): void {
   boot = null;
   late = null;
+  bootRooms = {};
+  seenRooms.clear();
   dropped = true;
 }
+/* -- 专项负责人对话的尾巴（冷启动当场画出上一屏） ------------------------------------------------------------ */
+/*
+ * 快照只带大厅（管家那一路）最近一段，专项页的负责人对话一直是现取：冷启动、关了网页再开，专项页先是一片空白再出“载入对话…”。
+ * 这里另存最近打开过的 ROOMS_KEEP 个专项各自最后 ROOM_TAIL 轮（同大厅的裁法：去掉游标，下次一定取一整段再按 key 并），
+ * 存在同一个 IndexedDB 里、键是快照键加 .rooms（同站点、同身份才认，退出登录时 clearStored 一起清）。
+ * 什么时候写：专项页每次从线上取到负责人对话就记一笔，最多每 ROOMS_SAVE_MS 写一次，切到后台、关页面时马上写；身份还没验过（没有 covey.snap.who）不写。
+ */
+const ROOMS_KEEP = 6;
+const ROOMS_SAVE_MS = 15_000;
+export const roomsKey = (site: string, who: string): string => `${keyOf(site, who)}.rooms`;
+/** 一个专项负责人对话的尾巴：存下的时刻（毫秒）和裁过的那一段 */
+export interface RoomTail {
+  at: number;
+  data: RoomResponse;
+}
+/** 冷启动读到的各专项尾巴（读一次）；本页取到过的另在 seenRooms，写盘时两份合起来，最近的在前留 ROOMS_KEEP 个 */
+let bootRooms: Record<string, RoomTail> = {};
+const seenRooms = new Map<string, RoomTail>();
+
+/** 读回来的那份：每个专项的尾巴形状对、没过期才留 */
+export function checkRooms(v: unknown, now: number): Record<string, RoomTail> {
+  const out: Record<string, RoomTail> = {};
+  if (!v || typeof v !== 'object') return out;
+  for (const [k, t] of Object.entries(v as Record<string, Partial<RoomTail>>)) {
+    const fresh: boolean = typeof t?.at === 'number' && t.at <= now + 60000 && now - t.at <= SNAP_TTL_MS;
+    if (k && fresh && t.data && isArr(t.data.turns) && isArr(t.data.outbox)) out[k] = t as RoomTail;
+  }
+  return out;
+}
+
+/** 要存的那份：本页取到的盖过冷启动读到的，按时刻最近的在前留 ROOMS_KEEP 个，每个裁成最后 ROOM_TAIL 轮 */
+export function keepRooms(stored: Record<string, RoomTail>, seen: ReadonlyMap<string, RoomTail>): Record<string, RoomTail> {
+  const all = new Map<string, RoomTail>(Object.entries(stored));
+  for (const [k, t] of seen) all.set(k, t);
+  const out: Record<string, RoomTail> = {};
+  [...all.entries()].sort((a, b) => b[1].at - a[1].at).slice(0, ROOMS_KEEP).forEach(([k, t]) => {
+    out[k] = { at: t.at, data: trimRoom(t.data, IDB_LIMITS) };
+  });
+  return out;
+}
+
+/** 冷启动读到的这个专项负责人对话的尾巴（本页已经取到过的不算：那份在查询缓存里） */
+export function bootRoom(project: string): RoomTail | null {
+  return bootRooms[project] ?? null;
+}
+
+let roomsTimer: number | undefined;
+let roomsHooked = false;
+function writeRooms(): void {
+  if (roomsTimer !== undefined) window.clearTimeout(roomsTimer);
+  roomsTimer = undefined;
+  const st: UseStore | null = idb();
+  let who: string | null = null;
+  try {
+    who = browserStore()?.getItem(SNAP_WHO) ?? null;
+  } catch {
+    who = null;
+  }
+  if (!st || !who || dropped || !seenRooms.size) return;
+  const kept: Record<string, RoomTail> = keepRooms(bootRooms, seenRooms);
+  void idbSet(roomsKey(siteOf(window.location), who), kept, st).catch(() => undefined);
+}
+
+/** 专项页从线上取到负责人对话：记下，最多每 ROOMS_SAVE_MS 写一次盘；第一次记时挂上切后台、关页面马上写 */
+export function rememberRoom(project: string, data: RoomResponse, at: number = Date.now()): void {
+  if (typeof window === 'undefined' || !project) return;
+  seenRooms.set(project, { at, data });
+  if (!roomsHooked) {
+    roomsHooked = true;
+    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') writeRooms(); });
+    window.addEventListener('pagehide', writeRooms);
+  }
+  if (roomsTimer === undefined) roomsTimer = window.setTimeout(writeRooms, ROOMS_SAVE_MS);
+}
+
 /** 整份清掉：localStorage 的和 IndexedDB 的 */
 export const clearStored = (): void => {
   clearAll(browserStore());

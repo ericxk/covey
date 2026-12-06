@@ -7,7 +7,9 @@ import { newOpId, useTopicByNumber, useProjectFull } from '@client/src/hooks/use
 import { toDate, fmtDur, fmtTok } from './format';
 import { useSendAndWait } from './sendOp';
 import { useTick } from './ui';
-import { isRunning, topicHref } from './lib';
+import { byRecent, isRunning, topicHref } from './lib';
+import { TopicBadge } from './RoleAvatar';
+import { selectTopicView, type SelectedTopicView } from './topicSelectors';
 import { isLayered } from './memoryLayers';
 import { MemoryPanel } from './MemoryPanel';
 import { MemoryList, useV43ProjectEntries } from './MemoryList';
@@ -114,6 +116,39 @@ const MemRow: React.FC<{ m: MemoryItem; open: boolean; onToggle: () => void; onF
           </div>
         </div>
       ) : null}
+    </div>
+  );
+};
+
+/** 手机「子话题与文件」的子话题一块：这个专项的话题，要你处理、在做的排前面（同专项一览的口径），其余按最近动过的；先露 TOPIC_FIRST 个，
+ *  “全部 N 个”原地展开。每行 48px，点了进话题。手机以前没有地方看一个专项下面有哪些话题（只有“此刻”在做的那几个） */
+const TOPIC_FIRST = 8;
+const TopicBlock: React.FC<{ topics: SnapshotTopic[] }> = ({ topics }) => {
+  const now: number = useTick(30000);
+  const [all, setAll] = useState<boolean>(false);
+  const views = new Map<string, SelectedTopicView>(topics.map((t: SnapshotTopic) => [t.key, selectTopicView(t, { now })]));
+  const list: SnapshotTopic[] = [...topics].sort((a: SnapshotTopic, b: SnapshotTopic) => {
+    const va = views.get(a.key) as SelectedTopicView;
+    const vb = views.get(b.key) as SelectedTopicView;
+    return Number(vb.live) - Number(va.live) || (va.live ? va.sortKey - vb.sortKey : 0) || byRecent(a, b);
+  });
+  const shown: SnapshotTopic[] = all ? list : list.slice(0, TOPIC_FIRST);
+  return (
+    <div className="rps a-rblk a-rtopics" data-testid="project-rail-topics">
+      <div className="sh"><b>子话题</b><span className="n">{list.length}</span></div>
+      {list.length ? shown.map((t: SnapshotTopic) => {
+        const v = views.get(t.key) as SelectedTopicView;
+        const step: string = v.doing ? (t.progress?.stopping ? STOPPING_WORD : t.running?.step_label || '') : '';
+        return (
+          <Link key={t.key} to={topicHref(t)} className="a-trow">
+            <i className={`dot tone-${v.tone}`} aria-hidden="true" />
+            <TopicBadge number={t.number} />
+            <span className="tx"><b>{t.title}</b>{step ? <small>{step}</small> : null}</span>
+            <span className={`st tone-${v.tone}`}>{v.doing && t.running?.started_at ? fmtDur(now - t.running.started_at, false) : v.word}</span>
+          </Link>
+        );
+      }) : <p className="t3 a-rempty">这个专项还没有话题。</p>}
+      {list.length > TOPIC_FIRST ? <Fold open={all} total={list.length} unit="个" onToggle={() => setAll(!all)} /> : null}
     </div>
   );
 };
@@ -233,9 +268,13 @@ const ProjectRail: React.FC<{ p: SnapshotProject; topics: SnapshotTopic[]; mobil
   return (
     <aside className={mobile ? 'a-prail a-prmob' : 'rp a-prail'}>
       {mobile && p.goal ? <div className="a-pgoal"><b>目标</b>{p.goal.replace(/^\s*目标\s*[:：]\s*/u, '')}</div> : null}
-      <div className="rph"><h2>此刻</h2>{live.length ? <><span className="a-rcnt">{live.length} 在做</span><span className="live"><i />实时</span></> : mobile ? <span className="a-rnone">现在没有在做的话题</span> : null}</div>
-      {/* 手机上没有在做的就只占标题这一行，不再单独一块“现在没有话题在跑。” */}
-      {mobile && !live.length ? null : <NowBlock live={live} />}
+      {/* 手机：子话题一整块（在做的排前面、带当前步骤），代替电脑右栏的“此刻” */}
+      {mobile ? <TopicBlock topics={topics} /> : (
+        <>
+          <div className="rph"><h2>此刻</h2>{live.length ? <><span className="a-rcnt">{live.length} 在做</span><span className="live"><i />实时</span></> : null}</div>
+          <NowBlock live={live} />
+        </>
+      )}
       {/* v31：记忆分了层就按长期约定｜当前决定｜历史记录画；旧数据照旧（MemBlock） */}
       {Array.isArray(v43) ? <div className="rps a-rblk"><MemoryList entries={v43} scope={`p:${p.key}`} /></div>
         : loading ? <RailWait title="记忆" /> : isLayered(p.memory) ? <MemoryPanel items={p.memory} scope={{ project_key: p.key }} version={p.memory_version} /> : <MemBlock p={p} />}

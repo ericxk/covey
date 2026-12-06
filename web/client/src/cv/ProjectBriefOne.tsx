@@ -5,7 +5,9 @@
  * 紧凑：没事的块不画（数在顶上那行），做完的动作收起；进展下面直接是复盘 · 时间轴和两块明细（用户 11-29：不要再点一下才出来，
  * ProjectReport.tsx ProjectTimeline），在主栏里、右栏负责人面板一路跟着，顶上「时间轴 ↓」一下滚过去；进展的列表 / 脉络记住上次选的；
  * 电脑右栏是负责人小面板（状态、最近一句、直接发出的输入框，发出后就地看它在想和回复）；
- * 手机第一屏把“在负责人手上”“在跑”各收成一行，点开再看，页尾是和负责人说、规矩和文件的入口。 */
+ * 手机第一屏把“在负责人手上”“在跑”各收成一行，点开再看，页尾是和负责人说、子话题与文件的入口。
+ * 手机（手机端重构第 3 批）：顶上一句状态摘要（等你 / 待核对 / 在做的数只写这一次）加要你处理的行动卡，块和块之间是发丝线不是卡片；
+ * 脉络是按状态分组的列表，上下游是底部面板（BriefFlow.tsx）；时间轴、两块明细的手机样子在 ProjectReport.tsx。 */
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import type { MemoryIndex, ReportResponse, SnapshotProject, SnapshotResponse, SnapshotTopic, TurnView } from '@shared/api.interface';
@@ -19,10 +21,12 @@ import { shortWhen } from './format';
 import { etaText, firstParagraph, liveProgressNote } from './topicText';
 import { ACT_CLS, ACT_WORD, briefOf, isDoing, phaseOf, type ActionView, type Brief } from './briefData';
 import { named, oneBrief, plainPreview, waited, type LeadRow, type OneBrief, type RunRow, type YouRow } from './briefOne';
+import './m/project-brief.css';
 import { actionHint, hintOf, topicHint, type Focus } from './briefLinks';
-import { FlowDrawer, FlowView, TChip } from './BriefFlow';
+import { FlowDrawer, FlowView, PhoneFlow, TChip } from './BriefFlow';
 import { ownerQuote, withQuote } from './progressData';
-import { ProjectTimeline, TIMELINE_ID } from './ProjectReport';
+import { ProjectTimeline } from './ProjectReport';
+import { TIMELINE_ID } from './reportView';
 import { useSay } from './Composer';
 import { scrollBehavior } from './scrollMotion';
 import { isMacPlatform } from './workTabs';
@@ -121,6 +125,31 @@ const ActRow: React.FC<{ v: ActionView; now: number; b: Brief; onPick: (f: Focus
         ) : null}
       </span>
     </div>
+  );
+};
+
+/** 手机简报的第一块：一句状态摘要（球在谁手上、等你 / 待核对 / 在做各几个，数只写这一次）、做完几个动作的进度条、跳到时间轴；
+ *  下面紧跟着要你处理的行动卡（不再另起一块再写一遍“等你处理 1”，用户 12-06 看到首屏三次“等你 1”） */
+const Summary: React.FC<{ o: OneBrief; b: Brief; onJump: () => void }> = ({ o, b, onJump }) => {
+  const counts: string = [
+    o.you.length ? `等你 ${o.you.length}` : '',
+    o.lead.length ? `待核对 ${o.lead.length}` : '',
+    o.run.length ? `在做 ${o.run.length}` : '',
+  ].filter(Boolean).join(' · ');
+  return (
+    <header className={`bo-sum h-${o.hold}`}>
+      <div className="bo-sum1">
+        <i className="bo-sumdot" aria-hidden="true" />
+        <b>{counts || o.holdWords}</b>
+        <button type="button" className="bo-jump" onClick={onJump}>时间轴 ↓</button>
+      </div>
+      {b.actions.length ? (
+        <div className="bo-sum2">
+          <span>做完 {o.done.length}/{b.actions.length} 个动作</span>
+          <span className="bo-bar" aria-hidden="true">{(['owner', 'check', 'doing', 'next', 'done'] as const).map((k) => (b.counts[k] ? <i key={k} className={`pb-s-${ACT_CLS[k]}`} style={{ flex: b.counts[k] }} /> : null))}</span>
+        </div>
+      ) : null}
+    </header>
   );
 };
 
@@ -236,10 +265,10 @@ export const ProjectBriefOne: React.FC<{ p: SnapshotProject; snap: SnapshotRespo
   };
   const longestLead: number = live ? o.lead.reduce((m: number, r: LeadRow) => Math.max(m, r.since ? now - r.since : 0), 0) : 0;
   const slowN: number = live ? o.run.filter((r: RunRow) => r.slow).length : 0;
-  // 手机：负责人手上、在跑各收成一行，点开再看；电脑：有事就展开，两样都没有时压成一行
-  const line = (title: string, n: number, hint: React.ReactNode, open: boolean, toggle: () => void, tone: string, body: React.ReactNode): React.ReactNode => (
+  // 手机：负责人手上、在跑各收成一行，点开再看（几个已经写在顶上的摘要里，这一行不再重复数）；电脑：有事就展开，两样都没有时压成一行
+  const line = (title: string, hint: React.ReactNode, open: boolean, toggle: () => void, tone: string, body: React.ReactNode): React.ReactNode => (
     <section className={`bo-blk ${tone}${open ? '' : ' empty'}`}>
-      <button type="button" className="bo-line" onClick={toggle}><b>{title} {n}</b>{hint}<i>{open ? '收起' : '›'}</i></button>
+      <button type="button" className="bo-line" aria-expanded={open} onClick={toggle}><b>{title}</b>{hint}<i>{open ? '收起' : '›'}</i></button>
       {open ? body : null}
     </section>
   );
@@ -251,20 +280,24 @@ export const ProjectBriefOne: React.FC<{ p: SnapshotProject; snap: SnapshotRespo
     </>
   ) : (
     <>
-      {o.lead.length ? line('待负责人核对', o.lead.length, <span className="bo-muted">{longestLead ? `最长等待 ${waited(longestLead)}` : ''}</span>, openLead, () => setOpenLead(!openLead), 'lead', <LeadRows rows={o.lead} now={now} live={live} go={go} />) : null}
-      {o.run.length ? line('在做', o.run.length, <span className={slowN ? 'bo-since warn' : 'bo-muted'}>{slowN ? `${slowN} 个比平时慢` : '正常'}</span>, openRun, () => setOpenRun(!openRun), 'run', <RunRows rows={o.run} now={now} live={live} b={b} />) : null}
+      {o.lead.length ? line('待负责人核对', <span className="bo-muted">{longestLead ? `最长等待 ${waited(longestLead)}` : ''}</span>, openLead, () => setOpenLead(!openLead), 'lead', <LeadRows rows={o.lead} now={now} live={live} go={go} />) : null}
+      {o.run.length ? line('在做的话题', <span className={slowN ? 'bo-since warn' : 'bo-muted'}>{slowN ? `${slowN} 个比平时慢` : '正常'}</span>, openRun, () => setOpenRun(!openRun), 'run', <RunRows rows={o.run} now={now} live={live} b={b} />) : null}
     </>
   );
   return (
     <div className="bo-page">
       <div className="bo">
         <div className="bo-main">
-          <header className="bo-head">
-            <span className={`bo-hold ${o.hold}`}>● {o.holdWords}</span>
-            <span className="bo-goal">等你 {o.you.length} · 待核对 {o.lead.length} · 在做 {o.run.length}{b.actions.length ? ` · 做完 ${o.done.length}/${b.actions.length}` : ''}</span>
-            <button type="button" className="bo-jump" onClick={() => jump(true)}>时间轴 ↓</button>
-          </header>
-          {o.you.length ? <Block title="等你处理" n={o.you.length} tone="you" empty=""><YouRows rows={o.you} now={now} live={live} go={go} b={b} /></Block> : null}
+          {desktop ? (
+            <header className="bo-head">
+              <span className={`bo-hold ${o.hold}`}>● {o.holdWords}</span>
+              <span className="bo-goal">等你 {o.you.length} · 待核对 {o.lead.length} · 在做 {o.run.length}{b.actions.length ? ` · 做完 ${o.done.length}/${b.actions.length}` : ''}</span>
+              <button type="button" className="bo-jump" onClick={() => jump(true)}>时间轴 ↓</button>
+            </header>
+          ) : <Summary o={o} b={b} onJump={() => jump(true)} />}
+          {o.you.length ? (desktop
+            ? <Block title="等你处理" n={o.you.length} tone="you" empty=""><YouRows rows={o.you} now={now} live={live} go={go} b={b} /></Block>
+            : <section className="bo-you" aria-label="要你处理"><YouRows rows={o.you} now={now} live={live} go={go} b={b} /></section>) : null}
           {middle}
           <section className="bo-blk prog">
             <h3>进展{b.actions.length ? <em>{o.done.length}/{b.actions.length} 做完</em> : null}
@@ -276,8 +309,9 @@ export const ProjectBriefOne: React.FC<{ p: SnapshotProject; snap: SnapshotRespo
                 </span>
               ) : null}
             </h3>
-            {view === 'flow' ? (
-              <FlowView b={b} picked={focus && 'item' in focus ? focus.item : ''} onPick={setFocus} />
+            {view === 'flow' ? (desktop
+              ? <FlowView b={b} picked={focus && 'item' in focus ? focus.item : ''} onPick={setFocus} />
+              : <PhoneFlow b={b} onPick={setFocus} />
             ) : (
               <>
                 {!b.actions.length ? <div className="bo-muted">负责人还没把目标拆成动作{b.members.length ? `；专项里有 ${b.members.length} 个话题` : ''}</div> : null}
@@ -291,8 +325,8 @@ export const ProjectBriefOne: React.FC<{ p: SnapshotProject; snap: SnapshotRespo
           {/* 手机：和负责人说、规矩和文件的入口在进展下面、时间轴前面（不压在时间轴和两张明细最底下） */}
           {desktop && wide ? null : (
             <div className="bo-foot">
-              <Link className="bo-say" to={`${base}/chat`}>对负责人说一句…</Link>
-              {lead ? <Link className="bo-more" to={`${base}/rail`}>规矩、资料和文件 ›</Link> : null}
+              <Link className="bo-say" to={`${base}/chat`}>{desktop ? '对负责人说一句…' : '和负责人说…'}</Link>
+              {lead ? <Link className="bo-more" to={`${base}/rail`}>{desktop ? '规矩、资料和文件 ›' : '子话题与文件 ›'}</Link> : null}
             </div>
           )}
           {/* 复盘 · 时间轴在主栏里：电脑上滚到这里时右栏负责人面板还跟着 */}
@@ -300,7 +334,7 @@ export const ProjectBriefOne: React.FC<{ p: SnapshotProject; snap: SnapshotRespo
         </div>
         {desktop && lead ? <LeadPanel lead={lead} p={p} base={base} now={now} /> : null}
       </div>
-      {focus ? <FlowDrawer b={b} focus={focus} onPick={setFocus} onClose={close} /> : null}
+      {focus ? <FlowDrawer b={b} focus={focus} onPick={setFocus} onClose={close} sheet={!desktop} /> : null}
     </div>
   );
 };

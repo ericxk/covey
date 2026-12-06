@@ -2,7 +2,7 @@ import { useCallback, useMemo, useSyncExternalStore } from 'react';
 import { replaceEqualDeep, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
 import type { RoomResponse, SnapshotProject, SnapshotResponse, SnapshotTopic, TurnView, TurnsResponse } from '@shared/api.interface';
 import { fetchRoom, fetchTurns, ROOM_FIRST, TURNS_FIRST, TURNS_PAGE, type Intent, type RoomWire, type TurnsWire } from '@client/src/api/workbench';
-import { bootEntry } from '@client/src/data/snapCache';
+import { bootEntry, bootRoom, rememberRoom } from '@client/src/data/snapCache';
 import { hasOlder, mergeRoomInc, mergeRoomOlder, mergeTurnsInc, mergeTurnsOlder, olderRoomBefore, olderTurnsBefore, roomNeedsFullRefetch } from '@client/src/data/feedPage';
 import { overlayTurns, pendingOps, type PendingOp } from '@client/src/data/pendingOps';
 import { usePaneActive } from '@client/src/lib/keepAlive';
@@ -161,8 +161,12 @@ export function useRoomTurns(enabled = true, project: string | null = null, view
   const live: boolean = usePaneActive();
   const phone: boolean = !useIsDesktop();
   const key: readonly unknown[] = roomKey(project);
-  // 同上：大厅最近的一段（游标没存，所以第一次取最近一段，和快照里的轮次按 key 合并）。本地快照只存大厅，专项的那份现取
-  const boot = project ? {} : {
+  // 同上：大厅最近的一段（游标没存，所以第一次取最近一段，和快照里的轮次按 key 合并）。专项的负责人对话另存了最近几个专项的尾巴
+  // （snapCache.ts bootRoom）：冷启动、关了再开时先画上次的那一屏，同一刻照常取线上的一整段并进去
+  const boot = project ? {
+    initialData: (): RoomWire | undefined => bootRoom(project)?.data,
+    initialDataUpdatedAt: (): number | undefined => bootRoom(project)?.at,
+  } : {
     initialData: (): RoomWire | undefined => bootEntry()?.room ?? undefined,
     initialDataUpdatedAt: (): number | undefined => bootEntry()?.roomAt || undefined,
   };
@@ -179,10 +183,12 @@ export function useRoomTurns(enabled = true, project: string | null = null, view
         const latest: RoomWire | undefined = qc.getQueryData<RoomWire>(key) ?? cur;
         const mergedFull: RoomWire = mergeRoomInc(latest, full);
         pendingOps.reconcileRoom(mergedFull, roomViewKeys(mergedFull, project, qc.getQueryData<SnapshotResponse>(SNAPSHOT_KEY), viewKey));
+        if (project) rememberRoom(project, mergedFull);
         return withCursor(mergedFull, full.cursor ?? res.cursor ?? null);
       }
       const merged: RoomWire = mergeRoomInc(cur, res);
       pendingOps.reconcileRoom(merged, roomViewKeys(merged, project, qc.getQueryData<SnapshotResponse>(SNAPSHOT_KEY), viewKey));
+      if (project) rememberRoom(project, merged);
       return withCursor(merged, res.cursor ?? after);
     },
     structuralSharing: keepCursor,

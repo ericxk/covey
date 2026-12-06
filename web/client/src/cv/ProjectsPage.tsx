@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import { ChevronRight, Plus, Sparkles } from 'lucide-react';
 import type { SnapshotProject, SnapshotResponse, SnapshotTopic } from '@shared/api.interface';
 import { useSettings, useSnapshot, useSnapshotLive, useTidy } from '@client/src/hooks/use-workbench';
+import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
 import { Head } from './Shell';
 import { TidyButton } from './Tidy';
 import { Dot, Pill, useTick } from './ui';
@@ -12,6 +13,7 @@ import { fmtDur, shortWhen } from './format';
 import { asks, isHalted, leadOf, projectNote, projectPill, stoppedSet, toneCounts } from './projectData';
 import { ACT_CLS, ACT_WORD, briefOf, type ActionView, type ActState, type Brief } from './briefData';
 import { cut } from './progressData';
+import { phoneActs } from './briefOne';
 import { RoleAvatar, TopicBadge } from './RoleAvatar';
 import { countScopeLive, GROUP_EXPAND_STEP, selectGroupTopics } from './sideGroupTopics';
 import {
@@ -23,6 +25,7 @@ import {
 } from './topicSelectors';
 import './projects.css';
 import './brief.css';
+import './m/project-brief.css';
 import { StateIcon } from './StateIcon';
 
 /** 动作的状态胶囊（简报卡每个动作一行用）：图标加字，颜色同简报 */
@@ -84,6 +87,32 @@ const BriefBlock: React.FC<{ b: Brief; base: string }> = ({ b, base }) => {
       ))}
       <div className="pb-ocf">{b.actions.length} 个动作 · {foot}<span className="pb-ogo short">查看简报 ›</span></div>
     </Link>
+  );
+};
+
+/** 手机的简报卡：动作按要紧排（等你、待核对、在做、将要做、做完），只露最前面 PHONE_ACTS 条，其余收成一行「其余 N 条」原地展开；
+ *  不写动作编号（以前一张卡倒出十来条跳号的动作，超过一屏）。每一行点了进简报（briefOne.ts phoneActs 排序和截取） */
+const PhoneBriefBlock: React.FC<{ b: Brief; base: string }> = ({ b, base }) => {
+  const [all, setAll] = useState<boolean>(false);
+  if (!b.has) {
+    return b.total ? <Link to={base} className="pb-oc pb-ocm"><div className="pb-ocf">检查表 {b.met}/{b.total} 项 · 还没有简报</div></Link> : null;
+  }
+  const { shown, rest } = phoneActs(b, all);
+  return (
+    <div className="pb-oc pb-ocm">
+      {shown.map((v: ActionView) => (
+        <Link key={v.action.id} to={`${base}/brief`} className="pb-orow">
+          <span className="pb-otx">{v.action.title}</span>
+          <ActPill state={v.state} />
+        </Link>
+      ))}
+      {rest ? (
+        <button type="button" className="pb-omore" aria-expanded={all} onClick={() => setAll(!all)} data-testid="projects-card-acts-more">
+          {all ? '收起' : `其余 ${rest} 条`}
+        </button>
+      ) : null}
+      <Link to={`${base}/brief`} className="pb-ocf">{b.members.length} 个话题（{b.liveN} 在做）{b.total ? ` · 检查表 ${b.met}/${b.total} 项` : ''}<span className="pb-ogo short">查看简报 ›</span></Link>
+    </div>
   );
 };
 
@@ -253,7 +282,7 @@ const ButlerCard: React.FC<{
   );
 };
 
-const ProjectCard: React.FC<{ x: View; now: number; snap: SnapshotResponse; canNew: boolean; activeOnly: boolean }> = ({ x, now, snap, canNew, activeOnly }) => {
+const ProjectCard: React.FC<{ x: View; now: number; snap: SnapshotResponse; canNew: boolean; activeOnly: boolean; desktop: boolean }> = ({ x, now, snap, canNew, activeOnly, desktop }) => {
   const { p, lead } = x;
   const brief: Brief = briefOf(p, snap, now);
   const base: string = `/projects/${encodeURIComponent(p.key)}`;
@@ -293,7 +322,7 @@ const ProjectCard: React.FC<{ x: View; now: number; snap: SnapshotResponse; canN
           </Link>
         ) : null}
       </div>
-      {!activeOnly ? <BriefBlock b={brief} base={base} /> : null}
+      {activeOnly ? null : desktop ? <BriefBlock b={brief} base={base} /> : <PhoneBriefBlock b={brief} base={base} />}
       <CardTopicList
         ordered={x.ordered}
         views={x.views}
@@ -323,6 +352,7 @@ const ProjectsPage: React.FC = () => {
   const now: number = useTick(30000);
   const [oldOpen, setOldOpen] = useState<boolean>(() => pref('grp.old', '0') === '1');
   const [activeOnly, setActiveOnly] = useState<boolean>(false);
+  const desktop: boolean = useIsDesktop();
   if (!snap) return null;
   const topics: SnapshotTopic[] = snap.topics.filter((t: SnapshotTopic) => t.kind === 'topic');
   const qKeys: Set<string> = openQuestionKeys(snap);
@@ -433,7 +463,7 @@ const ProjectsPage: React.FC = () => {
           {!views.length && !activeOnly ? (
             <p className="pl-empty">{tidyOn ? '还没有专项。向管家交代长期任务会自动建立专项，也可点击右上角「整理」归类现有话题。' : '还没有专项。向管家交代长期任务会自动建立专项。'}</p>
           ) : null}
-          {visibleLive.map((x: View) => <ProjectCard key={x.p.key} x={x} now={now} snap={snap} canNew={canProjectNew} activeOnly={activeOnly} />)}
+          {visibleLive.map((x: View) => <ProjectCard key={x.p.key} x={x} now={now} snap={snap} canNew={canProjectNew} activeOnly={activeOnly} desktop={desktop} />)}
           {activeEmpty ? (
             <div className="pl-empty" data-testid="projects-active-empty">
               <p>当前没有活跃话题</p>

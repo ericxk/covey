@@ -196,12 +196,24 @@ const shelved = (e: MemoryEntry): boolean => (e.kind === 'rule' || e.kind === 'n
 /** 能画进画布的：在用的规矩和资料（决定只在搜索里出现） */
 const onCanvas = live;
 const LEAD_OPEN = 6;
+/** 手机外壳（< 768px，同 Shell 的 .cv.m）：拖不动条目，「负责人记的」那一节不写“可拖入”；专项页的记忆在上面另有一块「待你确认」逐条确认（ProjectMemory.tsx） */
+const phoneNow = (): boolean => typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia('(max-width: 767px)').matches;
+/** 「负责人记的」那一节标题旁的小字：电脑拖进「你定的规矩」就确认；手机拖不动，专项页（only）上面有「待你确认」，别处点开一条用「确认是你定的」 */
+export function leadHint(phone: boolean, only: boolean): string {
+  if (!phone) return '可拖入「你定的规矩」确认';
+  return only ? '' : '点开一条可确认是你定的';
+}
 
 export function sec(id: string, group: string, kind: CanvasKind, place: Place | null, said: CanvasSection['said'], title: string, hint: string, rows: MemoryEntry[], pool: Pick<Pool, 'topics'>, open = true): CanvasSection {
   return { id, group, kind, place, said, title, hint, open, items: rows.sort(byOld).map((e) => itemOf(e, pool)) };
 }
 /** 一节的标题加条数（数的是有字的行） */
 export const sectionTitle = (s: Pick<CanvasSection, 'title'>, n: number): string => `${s.title} · ${n} 条`;
+
+/** 专项页手机上「待你确认」那几条：这个专项在用的、负责人记的（不是你定的）规矩，去掉这台设备上点过「忽略」的；按记下的先后 */
+export function pendingConfirm(entries: readonly MemoryEntry[], project: string, ignored: ReadonlySet<string>): MemoryEntry[] {
+  return entries.filter((e) => e.scope === 'project' && e.project_key === project && live(e) && e.kind === 'rule' && e.said !== 'owner' && !ignored.has(e.key));
+}
 
 /* ---------- 画布按页面范围画（B3） ---------- */
 /** 画布画哪些：all 全部（旧的一页式）；global 设置里的「记忆」，只画全局两节和底部的话题组；p:<专项> 专项页的「记忆」页签，只画这个专项 */
@@ -260,7 +272,7 @@ export function buildCanvas(pool: Pool, order: string[] = [], updated: Record<st
     const key = `p:${id}`;
     const name: string = pool.projects[id] || extra[id] || '专项';
     const sections: CanvasSection[] = [sec(`${key}:rule`, key, 'rule', place, 'owner', '你定的规矩', '仅本专项生效', owner, pool)];
-    if (others.length) sections.push(sec(`${key}:lead`, key, 'rule', place, 'summary', '负责人记的', '可拖入「你定的规矩」确认', others, pool, others.length <= LEAD_OPEN));
+    if (others.length) sections.push(sec(`${key}:lead`, key, 'rule', place, 'summary', '负责人记的', leadHint(phoneNow(), !!only), others, pool, others.length <= LEAD_OPEN));
     sections.push(sec(`${key}:note`, key, 'note', place, '', '专项资料', '按需带入', notes, pool));
     out.push({ key, kind: 'project', name, title: only ? '' : `专项「${name}」`, open: only ? true : opened < 2, sections, shelf: mine.filter(shelved) });
     opened += 1;

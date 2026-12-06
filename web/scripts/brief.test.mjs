@@ -393,17 +393,20 @@ test('专项页（对话优先）：「对话」「简报」「记忆」三个�
   assert.match(list, /还没有简报/u);
 });
 
-test('/report 跳回简报的复盘 · 时间轴（时间轴直接在简报里了）；页签只亮当前的；手机头部返回去专项列表', () => {
+test('/report 跳回简报的复盘 · 时间轴（时间轴直接在简报里了）；页签只亮当前的；手机头部返回去专项列表（面板页回对话）', () => {
   const page = src('ProjectPage.tsx');
   assert.match(page, /if \(rest\.startsWith\('\/report'\)\) return <Navigate to=\{\{ pathname: `\$\{base\}\/brief`, hash: `#\$\{TIMELINE_ID\}` \}\} replace \/>;/u);
   assert.match(page, /type View = 'chat' \| 'brief' \| 'rail' \| 'memory';/u);
   assert.match(page, /const on = \(v: View\): string => \(view === v \? 'on' : ''\);/u);
-  assert.match(page, /back=\{desktop \? undefined : '\/projects'\}/u);
+  // 手机返回：对话、简报回专项列表；子话题与文件、记忆这两处面板回这个专项的对话
+  assert.match(page, /back=\{desktop \? undefined : panelWord \? base : '\/projects'\}/u);
   assert.doesNotMatch(page, /<ProjectReport\b|view === 'report'/u);
   const brief = src('ProjectBriefOne.tsx');
   // 带着 #bo-timeline 来的滚到那块；顶上「时间轴 ↓」一下滚过去
   assert.match(brief, /if \(loc\.hash !== `#\$\{TIMELINE_ID\}`\) return undefined;/u);
   assert.match(brief, /className="bo-jump" onClick=\{\(\) => jump\(true\)\}>时间轴 ↓<\/button>/u);
+  // 手机的那颗在状态摘要里（Summary 的 onJump）
+  assert.match(brief, /<Summary o=\{o\} b=\{b\} onJump=\{\(\) => jump\(true\)\} \/>/u);
 });
 
 test('等你的条目带主人去哪（T971）：挂的话题（topic、topics，写 key 或 T 号）只认出一个就去它；认不出或不止一个时退回和负责人说；等了多久从 waiting_since 算', async () => {

@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { buildReport, ticks } from '../client/src/cv/reportData.ts';
-import { defaultWindow, firstSentence, groupLanes, planSummary, segments, windows } from '../client/src/cv/reportView.ts';
+import { defaultWindow, doneMarks, firstSentence, groupLanes, laneTip, phoneDefault, phoneWindows, planSummary, segments, windows } from '../client/src/cv/reportView.ts';
 
 const NOW = 1_800_000_000;
 const H = 3600;
@@ -141,4 +141,56 @@ test('跨周时间轴刻度：按跨度与最大格数选择 2d/3d/5d/7d/14d 步
   assert.ok(span120d.length <= 6, `超长 120 天刻度数 ${span120d.length}`);
   const hours = ticks(t1 - 3 * H, t1);
   assert.equal(hours[1] - hours[0], 1800);
+});
+
+/* ---------- 手机端重构第 3 批：手机上的时间轴 ---------- */
+test('手机时间范围：今天 / 7 天 / 全部三个常用的，跨不到的不列；其余每一天进「日期」面板（最近的在上，今天不重复）', () => {
+  const D = 86400;
+  const long = phoneWindows(NOW - 18 * D, NOW);
+  assert.deepEqual(long.quick.map((w) => w.label), ['今天', '7 天', '全部']);
+  assert.ok(long.days.length >= 17 && long.days.length <= 18, `日期 ${long.days.length} 天`);
+  assert.ok(long.days[0].w0 > long.days[1].w0, '最近的一天在最上面');
+  assert.ok(long.days.every((d) => d.w0 < long.quick[0].w0), '今天只在快捷项里');
+  const short = phoneWindows(NOW - 3 * H, NOW);
+  assert.ok(short.quick.length <= 2 && short.days.length <= 1, '不到一天的专项最多今天、7 天两个');
+  const week = phoneWindows(NOW - 3 * D, NOW);
+  assert.deepEqual(week.quick.map((w) => w.label), ['今天', '7 天']);
+});
+
+test('手机一打开看哪一段：今天有动静看今天，没有看 7 天，7 天也没有看全部', () => {
+  const D = 86400;
+  const t0 = NOW - 20 * D;
+  const today = buildReport({ project_key: 'p', turns: [turn('a', 1, { e: NOW - 600, seconds: 300 })], questions: [] }, [topic('a', 1, '做完')], undefined, NOW, t0);
+  assert.equal(phoneDefault(today.lanes, phoneWindows(t0, NOW)), 'today');
+  const old = buildReport({ project_key: 'p', turns: [turn('a', 1, { e: NOW - 15 * D, seconds: 300 })], questions: [] }, [topic('a', 1, '做完')], undefined, NOW, t0);
+  assert.equal(phoneDefault(old.lanes, phoneWindows(t0, NOW)), 'all');
+});
+
+test('做完的勾按时刻聚在一起：挨得近的几个（不到轨道宽 12%）合成一个（带个数），窗口外的不画；位置在 0–100 之间', () => {
+  const m = buildReport({ project_key: 'p', turns: [
+    turn('a', 1, { e: NOW - 120, seconds: 600 }), turn('b', 2, { e: NOW - 100, seconds: 600 }), turn('c', 3, { e: NOW - 12 * H, seconds: 600 }),
+    turn('d', 4, { e: NOW - 40 * H, seconds: 600 }),
+  ], questions: [] }, [topic('a', 1, '做完'), topic('b', 2, '做完'), topic('c', 3, '做完'), topic('d', 4, '做完')], undefined, NOW, NOW - 48 * H);
+  const day = { key: '24h', label: '', w0: NOW - 24 * H, w1: NOW };
+  const marks = doneMarks(m.lanes, day);
+  assert.deepEqual(marks.map((x) => x.lanes.map((l) => l.key).sort()), [['c'], ['a', 'b']]);
+  assert.ok(marks.every((x) => x.pct >= 0 && x.pct <= 100));
+  assert.equal(marks[1].at, NOW - 100, '一堆里按最晚做完的那个');
+  // 一串挨着做完的（每隔 1 小时一个，24 小时窗口里约 4%）：并成几个勾，相邻两个至少隔 12%，手机上勾和角标不叠
+  const many = buildReport({ project_key: 'p', turns: Array.from({ length: 10 }, (_, i) => turn(`m${i}`, 10 + i, { e: NOW - (i + 1) * H, seconds: 60 })), questions: [] },
+    Array.from({ length: 10 }, (_, i) => topic(`m${i}`, 10 + i, '做完')), undefined, NOW, NOW - 48 * H);
+  const ms = doneMarks(many.lanes, day);
+  assert.equal(ms.reduce((n, x) => n + x.lanes.length, 0), 10);
+  for (let i = 1; i < ms.length; i += 1) assert.ok(ms[i].pct - ms[i - 1].pct >= 12, `第 ${i} 个勾离上一个 ${ms[i].pct - ms[i - 1].pct}%`);
+});
+
+test('点时间轴一行的小卡：写离点的位置最近的那一处（一段轮次的起止、做完、预计做完）', () => {
+  const m = buildReport({ project_key: 'p', turns: [turn('a', 1, { e: NOW - 10 * H, seconds: 1800 }), turn('a', 2, { e: NOW - 600, seconds: 300 })], questions: [] },
+    [topic('a', 1, '做完')], undefined, NOW, NOW - 24 * H);
+  const lane = m.lanes.find((l) => l.key === 'a');
+  const w = { key: '24h', label: '', w0: NOW - 24 * H, w1: NOW };
+  assert.match(laneTip(lane, w, 40, NOW), /^T1 · 1 轮 · /u);
+  assert.match(laneTip(lane, w, 100, NOW), /做完$/u);
+  const empty = { ...lane, rounds: [], waits: [], due: null };
+  assert.match(laneTip(empty, w, 50, NOW), /这段时间没有动静/u);
 });
