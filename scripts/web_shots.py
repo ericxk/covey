@@ -1923,14 +1923,14 @@ def hosted_and_header_guards(base, cookie, out, browser, now):
                 page.evaluate("""() => {
                   const host = document.querySelector('#root') || document.body;
                   const el = document.createElement('div');
-                  el.setAttribute('data-custom-element', 'miaoda-watermark-mobile');
+                  el.setAttribute('data-custom-element', 'platform-watermark-mobile');
                   el.style.cssText = 'position:fixed;right:12px;bottom:12px;width:97px;height:33px;z-index:9999;pointer-events:auto;';
-                  el.textContent = '妙搭';
+                  el.textContent = '平台浮标';
                   host.appendChild(el);
                 }""")
                 page.wait_for_timeout(350)
                 row = page.evaluate("""() => {
-                  const wm = document.querySelector('[data-custom-element="miaoda-watermark-mobile"]');
+                  const wm = document.querySelector('[data-custom-element="platform-watermark-mobile"]');
                   const wr = wm ? wm.getBoundingClientRect() : null;
                   const inp = document.querySelector('.cv.m .mcomp-bar .in');
                   const stop = document.querySelector('.cv.m .stopb');

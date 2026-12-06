@@ -170,7 +170,7 @@ test('actions.ts：buildActionHref 始终基于当前页面 origin 与 CLIENT_BA
   const prevWindow = globalThis.window;
   const prevBasePath = process.env.CLIENT_BASE_PATH;
   try {
-    globalThis.window = { location: { origin: 'https://app.miaoda.cn' } };
+    globalThis.window = { location: { origin: 'https://app.example.com' } };
     // 托管构建（BASE_URL 指向静态 CDN，CLIENT_BASE_PATH 为挂载子路径）
     process.env.CLIENT_BASE_PATH = '/app/app_demo';
     const cdnActions = loadTsModule(path.join(CV, 'actions.ts'), {
@@ -187,16 +187,16 @@ test('actions.ts：buildActionHref 始终基于当前页面 origin 与 CLIENT_BA
         useCanTopicMove: () => true,
       },
     });
-    assert.equal(cdnActions.buildActionHref('/topics/t1'), 'https://app.miaoda.cn/app/app_demo/topics/t1');
-    assert.equal(cdnActions.buildActionHref('/butler'), 'https://app.miaoda.cn/app/app_demo/butler');
+    assert.equal(cdnActions.buildActionHref('/topics/t1'), 'https://app.example.com/app/app_demo/topics/t1');
+    assert.equal(cdnActions.buildActionHref('/butler'), 'https://app.example.com/app/app_demo/butler');
 
     // 自托管根路径部署
     process.env.CLIENT_BASE_PATH = '/';
-    assert.equal(cdnActions.buildActionHref('/topics/t1'), 'https://app.miaoda.cn/topics/t1');
+    assert.equal(cdnActions.buildActionHref('/topics/t1'), 'https://app.example.com/topics/t1');
 
     // 即使 CLIENT_BASE_PATH 意外为完整绝对地址（如静态 CDN），也忽略之并直接拼回当前页面 origin 根路径
-    process.env.CLIENT_BASE_PATH = 'https://lf-cdn.miaoda.cn/static/app_demo/';
-    assert.equal(cdnActions.buildActionHref('/projects/p1'), 'https://app.miaoda.cn/projects/p1');
+    process.env.CLIENT_BASE_PATH = 'https://cdn.example.com/static/app_demo/';
+    assert.equal(cdnActions.buildActionHref('/projects/p1'), 'https://app.example.com/projects/p1');
   } finally {
     if (prevWindow === undefined) delete globalThis.window;
     else globalThis.window = prevWindow;
