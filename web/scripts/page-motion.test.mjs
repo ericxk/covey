@@ -1,7 +1,7 @@
 // 切页的方向（T1002 第二期，cv/pageMotion.ts 的 motionOf）：手机进出二级页左右推、一级页之间瞬切（T1081），电脑只淡入，同一页换页签不动。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { backStep, FADE_MS, FRAMES, hidePhoneTabs, keyboardFitState, motionOf, nextKeyboardBaseline, PUSH_MS } from '../client/src/cv/pageMotion.ts';
+import { backStep, FADE_MS, FRAMES, hidePhoneTabs, kbPreOpen, KB_PRE_MS, keyboardFitState, motionOf, nextKeyboardBaseline, PUSH_MS } from '../client/src/cv/pageMotion.ts';
 import { composerMaxHeight } from '../client/src/cv/composerText.ts';
 
 const T = '/topics/abc';
@@ -71,6 +71,10 @@ test('手机二级聊天页隐藏底栏（话题页与专项详情页，不含 /
   assert.equal(hidePhoneTabs('/projects'), false);
   assert.equal(hidePhoneTabs('/butler'), false);
   assert.equal(hidePhoneTabs('/'), false);
+  // 有返回键的二级页都不画底栏：设置的各页、周期任务、搜索、新话题（以前带着返回键还挂着 5 项底栏）
+  for (const p of ['/settings/general', '/settings/memory/paths', '/schedules', '/search', '/new']) assert.equal(hidePhoneTabs(p), true, p);
+  // 一级页照旧有：设置首页、话题列表、专项一览
+  for (const p of ['/settings', '/topics', '/projects', '/newer', '/searching']) assert.equal(hidePhoneTabs(p), false, p);
 
   // 软键盘弹起、收起、捏合缩放（iOS visualViewport 缩小）
   assert.deepEqual(keyboardFitState(true, 844, { height: 420, offsetTop: 18, scale: 1 }), { open: true, height: '420px', top: '18px' });
@@ -116,4 +120,17 @@ test('页头返回键：站内有上一页就后退，从链接直接打开的�
   const first = backStep(0, '/projects/p1');
   assert.ok('to' in first);
   assert.deepEqual(backStep(0, '/projects'), { to: '/projects' });
+});
+
+test('手机：新话题也是二级页，进去推入', () => {
+  assert.equal(motionOf('/butler', '/new', false, true), 'push');
+  assert.equal(motionOf('/new', '/butler', true, true), 'back');
+});
+
+test('键盘：点进输入框后一小会儿，可视区还没变矮也先按键盘开着收起底栏；过了这会儿还没弹出来就放回来', () => {
+  assert.equal(kbPreOpen(true, 0), true);
+  assert.equal(kbPreOpen(true, KB_PRE_MS - 1), true);
+  assert.equal(kbPreOpen(true, KB_PRE_MS), false);
+  assert.equal(kbPreOpen(false, 10), false, '没在打字');
+  assert.equal(kbPreOpen(true, -1), false, '还没聚焦过');
 });

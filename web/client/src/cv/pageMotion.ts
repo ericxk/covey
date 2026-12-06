@@ -18,9 +18,9 @@ type Motion = 'push' | 'back' | 'fade' | 'none';
 /** 二级页：有返回键的话题页和专项详情（`/projects/<key>` 和它下面的页签） */
 const SECOND = /^\/(topics|projects)\/[^/]+/u;
 
-/** 手机上另有几种二级页（T1022：手机的设置首页是一张列表，点一类进去是带返回键的一页；周期任务从设置列表进；搜索从话题页进）。
- *  电脑上设置是左边一列分类、右边内容，换分类是同一页换页签，不算 */
-const PHONE_SECOND = /^\/(settings\/[^/]+|schedules|search)/u;
+/** 手机上另有几种二级页（T1022：手机的设置首页是一张列表，点一类进去是带返回键的一页；周期任务从设置列表进；搜索从话题页进；
+ *  新话题从管家和专项进）。电脑上设置是左边一列分类、右边内容，换分类是同一页换页签，不算 */
+const PHONE_SECOND = /^\/(settings\/[^/]+|schedules|search|new)(?=\/|$)/u;
 
 /** 同一页（不动）的判断用的“哪一页”：二级页按到 key 为止，一级页按第一段 */
 function pageOf(path: string, phone: boolean): string {
@@ -90,8 +90,18 @@ export function usePageMotion<T extends HTMLElement>(phone: boolean): RefObject<
 
 const EDITABLE = 'input:not([type=checkbox]):not([type=radio]):not([type=range]):not([type=button]):not([type=submit]), textarea, select, [contenteditable=true], [contenteditable=""]';
 
-/** 手机端二级聊天页（带返回键的话题页与专项详情页，不含 /projects 列表页）隐藏底部导航栏，释放输入与对话高度 */
-export const hidePhoneTabs = (pathname: string): boolean => pathname.startsWith('/topics/') || pathname.startsWith('/projects/');
+/** 手机上有返回键的二级页（话题、专项详情，设置的各页、周期任务、搜索、新话题）不画底部标签栏：返回键回上一级，
+ *  底部全留给内容和输入框。一级页（看板、管家、专项一览、话题列表、设置首页）照旧有 */
+export const hidePhoneTabs = (pathname: string): boolean => isSecond(pathname, true);
+
+/** 聚焦输入框后多久之内，可视区还没变矮也先当键盘开着（iOS 键盘往上弹的那几帧可视区还是原来的高）：
+ *  底栏、次要页头在点下去那一刻就收起，不等键盘弹完再跳一下；过了这么久键盘还没出来（接了实体键盘）就放回来 */
+export const KB_PRE_MS = 600;
+
+/** 键盘还没把可视区压矮时，要不要先按键盘开着处理（纯函数，单测见 web/scripts/page-motion.test.mjs） */
+export function kbPreOpen(typing: boolean, sinceFocusMs: number): boolean {
+  return typing && sinceFocusMs >= 0 && sinceFocusMs < KB_PRE_MS;
+}
 
 /** 页头返回键往哪走（Head.tsx）：站内有上一页就后退；从链接直接打开的（history.state.idx 是 0 或没有）换成页面给的上一级。
  *  换（replace）而不是压一页：从飞书卡片打开专项里的话题，压一页去专项页以后专项页的 idx 是 1，再按返回又退回话题，两页来回打转出不去 */
@@ -165,6 +175,9 @@ export function useKeyboardFit(phone: boolean): void {
     let kbWas = false;
     let raf = 0;
     let settleTimer = 0;
+    let preTimer = 0;
+    // 最近一次聚焦输入框的时刻（kbPreOpen）：-1 是还没聚焦过
+    let focusAt = -1;
     const notifyKb = (nextOpen: boolean): void => {
       if (nextOpen === kbWas) return;
       kbWas = nextOpen;
@@ -199,6 +212,12 @@ export function useKeyboardFit(phone: boolean): void {
       }
       const st: KeyboardFitResult = keyboardFitState(typing, window.innerHeight, view, baseline.height);
       if (!st.open) {
+        const since: number = focusAt < 0 ? -1 : performance.now() - focusAt;
+        if (kbPreOpen(typing, since)) {
+          // 键盘还在往上弹：底栏先收着（focusIn 挂的 kb-open），到点再看一次
+          if (!preTimer) preTimer = window.setTimeout(() => { preTimer = 0; fit(); }, KB_PRE_MS - since + 16);
+          return;
+        }
         clear();
         return;
       }
@@ -215,20 +234,30 @@ export function useKeyboardFit(phone: boolean): void {
     const fit = (): void => {
       if (!raf) raf = window.requestAnimationFrame(apply);
     };
+    // 点进输入框的那一刻就收起底栏和次要页头（同一帧，不等可视区变矮）：键盘弹起的第一帧对话区就是收好的样子
+    const focusIn = (e: FocusEvent): void => {
+      const t: EventTarget | null = e.target;
+      if (t instanceof Element && t.matches(EDITABLE)) {
+        focusAt = performance.now();
+        host()?.classList.add('kb-open');
+      }
+      fit();
+    };
     vv?.addEventListener('resize', fit);
     vv?.addEventListener('scroll', fit);
     window.addEventListener('resize', fit);
-    document.addEventListener('focusin', fit);
+    document.addEventListener('focusin', focusIn);
     document.addEventListener('focusout', fit);
     fit();
     return () => {
       vv?.removeEventListener('resize', fit);
       vv?.removeEventListener('scroll', fit);
       window.removeEventListener('resize', fit);
-      document.removeEventListener('focusin', fit);
+      document.removeEventListener('focusin', focusIn);
       document.removeEventListener('focusout', fit);
       if (raf) window.cancelAnimationFrame(raf);
       if (settleTimer) window.clearTimeout(settleTimer);
+      if (preTimer) window.clearTimeout(preTimer);
       clear();
     };
   }, [phone]);

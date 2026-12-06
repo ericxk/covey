@@ -28,7 +28,13 @@
    SF Pro 的等宽“1”两边各空一块，“11/24”“T741”在句子里看着松 */
 :is(.mdans .prose,.um-tx,.ov2-goal,.ov2-head,.ov2-rest,.ov2-nowt,.hd h1,.a-hmeta,.a-tt,.a-gtitle){font-variant-numeric:normal}
 .mdans .prose :is(table,pre,code){font-variant-numeric:tabular-nums}
-svg{width:16px;height:16px;flex:none;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round}
+/* 图标的默认样子只给 lucide 图标（手机端重构第 2 批）：没给尺寸的（lucide 默认写 24）画成 16px，描边统一 1.75。
+   显式给了尺寸的（<Check size={9}>）照它自己的尺寸画，不再被放大；图表这类自己画的 svg（UiBlock 的图、用量柱状图、设备监控、简报脉络）
+   不套描边，里面的字不再被描粗（线头和拐角的圆角照旧给所有 svg：只影响描了边的线，自绘图表的线和以前画得一样）。
+   写成 svg:where(…) 和原来的 svg 一样的权重，原来压得过它的规则照样压得过 */
+svg{flex:none;stroke-linecap:round;stroke-linejoin:round}
+svg:where(.lucide){fill:none;stroke:currentColor;stroke-width:1.75}
+svg:where(.lucide[width="24"]){width:16px;height:16px}
 b,strong{font-weight:600}
 .mono{font-family:var(--mono)}
 .t2{color:var(--t2)}.t3{color:var(--t3)}

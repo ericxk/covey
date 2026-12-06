@@ -1280,6 +1280,10 @@ MIN_READ = 240
 MATRIX_SETTLE = 600  # 页面放开动画（外壳去掉 cv-boot）、同步提示条收起以后，再等这么久量（ms）
 # 页面拿到线上快照了：外壳去掉 cv-boot（首份快照落地后 600ms），“正在同步最新状态”的提示条和专项页的同步占位都收起
 SETTLED = "() => !!document.querySelector('.cv') && !document.querySelector('.cv.cv-boot, [data-testid=boot-sync-bar], .cv .sync-wait')"
+# 量之前把会结束的动画直接放完（一直转的转圈不动）：开着安全区模拟（CDP 的 Emulation.setSafeAreaInsetsOverride）时，无头 Chromium
+# 偶尔不推进动画，刚挂上的淡入（工作空间页的 .ws）卡在第一帧、整块透明度 0，截图发暗、探针当它看不见；改前的构建强制打开模拟也一样
+FINISH = """() => { for (const a of document.getAnimations()) { const t = a.effect && a.effect.getComputedTiming();
+  if (t && Number.isFinite(t.endTime) && a.playState !== 'finished') a.finish(); } }"""
 # 对话页另要对话区出来、「载入对话…」收起
 TALK_SETTLED = "() => !!document.querySelector('.cv .feed') && !document.querySelector('.cv .feed.wait, .cv .feed-wait')"
 # 各个竖着滚的区域停住了：对话载入后会自己滚到最新，量的时候不能还在滚
@@ -1400,8 +1404,12 @@ PROBE = """(o) => {
     const r = e.getBoundingClientRect(); const x = (r.left + r.right) / 2, y = (r.top + r.bottom) / 2; return r.width > 0 && r.height > 0 && x >= 0 && x < vw && y >= 0 && y < vh; });
   const inText = (e) => cs(e).display === 'inline' && !!e.parentElement && !!e.parentElement.closest('p, li, td, th, blockquote');
   const coarse = matchMedia('(pointer: coarse)').matches;  // 44px 只对手指；鼠标（窄电脑外壳）不量
+  // 只量整个露在外面的：一部分滚出了滚动区、或上下沿被底栏、吸顶页头这类别的固定层盖住的，量出来的是露出来那截，不是它自己的大小
+  const whole = (e, r) => { const c = clipOf(e); if (r.left < c.l - 1 || r.top < c.t - 1 || r.right > c.r + 1 || r.bottom > c.b + 1) return false;
+    const lay = layer(e), cx = (r.left + r.right) / 2;
+    return [r.top + 1, r.bottom - 1].every((y) => { const hit = document.elementFromPoint(cx, y); return !hit || e.contains(hit) || hit.contains(e) || layer(hit) === lay; }); };
   for (const e of coarse ? ctrls : []) { if (inText(e)) continue;
-    const r = e.getBoundingClientRect(); const cx = (r.left + r.right) / 2, cy = (r.top + r.bottom) / 2;
+    const r = e.getBoundingClientRect(); if (!whole(e, r)) continue; const cx = (r.left + r.right) / 2, cy = (r.top + r.bottom) / 2;
     let lo = Infinity, hi = -Infinity;
     for (let x = Math.max(0, r.left - 24); x <= Math.min(vw - 1, r.right + 24); x += 2) if (act(document.elementFromPoint(x, cy)) === e) { lo = Math.min(lo, x); hi = Math.max(hi, x); }
     const w = hi >= lo ? hi - lo + 2 : 0; lo = Infinity; hi = -Infinity;
@@ -1423,13 +1431,15 @@ PROBE = """(o) => {
     const who = act(document.elementFromPoint((ov.l + ov.r) / 2, (ov.t + ov.b) / 2));
     add('hit-overlap', name(a) + ' × ' + name(b) + ' 叠 ' + Math.round(w) + '×' + Math.round(h) + '，点中间算' + (who === a ? '前一个' : who === b ? '后一个' : '别的')); }
 
-  // ⑥ 安全区
+  // ⑥ 安全区：只算真画在那一条里的（那一条里打点点中的是它自己）；被底部标签栏盖住、被滚动区裁掉的不在那里，不算
   const meta = (document.querySelector('meta[name=viewport]') || {}).content || '';
   const cover = /viewport-fit\\s*=\\s*cover/.test(meta);
+  const exposed = (e, t, b) => { const c = cap(cap(R(e.getBoundingClientRect()), clipOf(e)), { l: 0, t, r: vw, b }); if (c.r - c.l < 1 || c.b - c.t < 1) return false;
+    const x = (c.l + c.r) / 2; return [c.t + 0.5, (c.t + c.b) / 2, c.b - 0.5].some((y) => act(document.elementFromPoint(x, y)) === e); };
   if (o.safe[0] || o.safe[1]) { if (!cover) add('safe-area', 'viewport 没写 viewport-fit=cover：iPhone 上 env(safe-area-*) 一直是 0，刘海和 Home 条那块由系统空着');
-    else for (const e of ctrls) { const r = e.getBoundingClientRect();
-      if (o.safe[0] && r.top < o.safe[0] && r.bottom > 0) add('safe-area', name(e) + ' 压在状态栏下面');
-      else if (o.safe[1] && r.bottom > vh - o.safe[1] && r.top < vh) add('safe-area', name(e) + ' 压在 Home 条上'); } }
+    else for (const e of ctrls) {
+      if (o.safe[0] && exposed(e, 0, o.safe[0])) add('safe-area', name(e) + ' 压在状态栏下面');
+      else if (o.safe[1] && exposed(e, vh - o.safe[1], vh)) add('safe-area', name(e) + ' 压在 Home 条上'); } }
 
   // ⑦ 对话区净高：沿对话区中线逐 2px 打点，点中的是对话本身（不是叠在上面的回到最新、等你跳转条、吸顶或固定的东西）才算
   let read = null; const bars = {};
@@ -1556,6 +1566,7 @@ def cold_start(fresh, base):
 
 def deep_link(fresh, base):
     """⑩ 从链接直接打开专项里的话题，按页头返回两次内要到一级页；从一个专项到另一个专项两次点击内要到。返回 {counts, lists, steps}。"""
+    from playwright.sync_api import TimeoutError as PlaywrightTimeout
     found = []
     context, page = fresh()
     visit(page, base + "/topics/" + "7" * 32)
@@ -1563,7 +1574,9 @@ def deep_link(fresh, base):
     went = []
     for _ in range(2):
         back = page.locator(BACK).first
-        if not back.count() or not back.is_visible():
+        try:  # 冷启动时页面可能还在载入：等返回键出来，最多 8 秒
+            back.wait_for(state="visible", timeout=8000)
+        except PlaywrightTimeout:
             break
         back.click()
         page.wait_for_timeout(1200)
@@ -1645,6 +1658,7 @@ def matrix_run(job):
                     page.keyboard.insert_text(TYPED)
                 page.set_viewport_size({"width": width, "height": height})
                 page.wait_for_timeout(500)
+            page.evaluate(FINISH)
             found[name] = page.evaluate(PROBE, {"safe": list(safe), "corner": list(CORNER), "minHit": MIN_HIT, "minRead": MIN_READ,
                                                 "conv": name in CONVERSATIONS, "keyboard": size == KEYBOARD})
             found[name]["settled"] = settled

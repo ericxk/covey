@@ -1,0 +1,121 @@
+/* 手机布局原语（手机端重构第 2 批，docs/ui.md 手机布局原语）：MScreen、HScroll、Sheet、Media、Row/Stack 的样式，
+   手机页头（Head.tsx）、页面滚动根、键盘态这几条公共约定也在这里。尺寸、间距、层级、安全区都读 tokens.css 的令牌，
+   不写裸 vh，不直接读 env(safe-area-*)。
+   - ui 层：原语本身的样子，电脑、手机都一样（只在手机上用的原语也写这里，选择器带 .cv）。
+   - phone 层：只在手机外壳（.cv.m）上的约定，压过旧样式表（legacy）里同一处的写法。
+   - state 层：键盘开着这类状态，压过各页自己的手机样式。
+   Shell.tsx 引入本文件；第 3、5、6 批各页的手机样式写在 cv/m/<页>.css 的 phone 层，不改这里。 */
+
+@layer ui {
+  /* MScreen：页头 + 唯一竖着滚的内容区 + 可选贴底区 */
+  .cv .m-screen{display:flex;flex-direction:column;flex:1 1 auto;min-width:0;min-height:0}
+  .cv .m-screen>.m-body{flex:1 1 auto;min-width:0;min-height:0;overflow-x:clip;overflow-y:auto;overscroll-behavior-y:contain}
+  .cv .m-screen>.m-foot{flex:none;min-width:0}
+
+  /* HScroll：横滑框，两头还有内容时那一头渐隐（data-fade 由 HScroll.tsx 写） */
+  .cv .m-hs{min-width:0;max-width:100%;overflow-x:auto;overflow-y:hidden;overscroll-behavior-x:contain;scrollbar-width:none;
+    --fade-l:0px;--fade-r:0px;
+    -webkit-mask-image:linear-gradient(to right,transparent,#000 var(--fade-l),#000 calc(100% - var(--fade-r)),transparent);
+    mask-image:linear-gradient(to right,transparent,#000 var(--fade-l),#000 calc(100% - var(--fade-r)),transparent)}
+  .cv .m-hs::-webkit-scrollbar{display:none}
+  .cv .m-hs[data-fade~="start"]{--fade-l:var(--sp-6)}
+  .cv .m-hs[data-fade~="end"]{--fade-r:var(--sp-6)}
+
+  /* Media：图最宽到盒子宽、按比例缩，说明在图下面 */
+  .cv .m-media{margin:0;min-width:0;max-width:100%}
+  .cv .m-media-box{position:relative;max-width:100%;overflow:hidden;border-radius:var(--r-sm)}
+  .cv .m-media-box>:is(img,svg,video,canvas){display:block;max-width:100%;height:auto}
+  .cv .m-media-box[style*="aspect-ratio"]>:is(img,video,canvas){width:100%;height:100%;object-fit:contain}
+  .cv .m-media-cap{margin-top:var(--sp-1);font-size:var(--fs-note);line-height:var(--lh-note);color:var(--t3);overflow-wrap:anywhere}
+
+  /* Row、Stack：子项能缩到 0 宽，Row 默认折行，间距默认 8px */
+  .cv .m-row{display:flex;flex-wrap:wrap;align-items:center;gap:var(--hit-gap);min-width:0}
+  .cv .m-row.nowrap{flex-wrap:nowrap}
+  .cv .m-row.spread{justify-content:space-between}
+  .cv .m-stack{display:flex;flex-direction:column;gap:var(--hit-gap);min-width:0}
+  .cv :is(.m-row,.m-stack)>*{min-width:0}
+  .cv :is(.m-row,.m-stack)[data-gap="1"]{gap:var(--sp-1)}
+  .cv :is(.m-row,.m-stack)[data-gap="2"]{gap:var(--sp-2)}
+  .cv :is(.m-row,.m-stack)[data-gap="3"]{gap:var(--sp-3)}
+  .cv :is(.m-row,.m-stack)[data-gap="4"]{gap:var(--sp-4)}
+
+  /* Sheet：遮罩 + 从底下升起的面板；底部只让出 Home 条，主按钮贴左或在顶栏右上 */
+  .cv .m-scrim{position:fixed;inset:0;z-index:var(--z-mask);background:rgba(0,0,0,.45);animation:cv-fade-in .18s ease both}
+  .cv.light .m-scrim{background:rgba(15,18,30,.28)}
+  .cv .m-sheet{position:fixed;left:0;right:0;bottom:0;z-index:var(--z-sheet);display:flex;flex-direction:column;
+    max-height:calc(var(--app-h,100dvh) - 48px);padding:0 var(--sa-r) var(--sa-b) var(--sa-l);border-top:1px solid var(--line2);
+    border-radius:var(--r-lg) var(--r-lg) 0 0;background:var(--s1);color:var(--t1);box-shadow:0 -18px 48px -12px rgba(0,0,0,.5);
+    outline:none;animation:m-sheet-in .22s var(--ease) both}
+  .cv .m-sheet-grip{flex:none;display:grid;place-items:center;height:var(--sp-5);touch-action:none;cursor:grab}
+  .cv .m-sheet-grip::before{content:"";width:36px;height:4px;border-radius:2px;background:var(--line2)}
+  .cv .m-sheet-bar{flex:none;display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:var(--sp-2);
+    min-height:var(--hit);padding:0 var(--sp-2);touch-action:none}
+  .cv .m-sheet-bar h2,.cv .m-sheet-title{margin:0;min-width:0;font-size:var(--fs-body);line-height:var(--lh-body);font-weight:var(--fw-semibold);
+    overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+  .cv .m-sheet-bar h2{text-align:center}
+  .cv .m-sheet-title{flex:none;padding:0 var(--sp-4) var(--sp-2);touch-action:none}
+  .cv .m-sheet-bar button{min-width:var(--hit);height:var(--hit);padding:0 var(--sp-3);border:0;border-radius:var(--r-sm);background:none;
+    font-size:var(--fs-ui);color:var(--t2);cursor:pointer}
+  .cv .m-sheet-bar .m-sheet-done{color:var(--accent-t);font-weight:var(--fw-semibold)}
+  .cv .m-sheet-bar .m-sheet-done:disabled{color:var(--t4);cursor:default}
+  .cv .m-sheet-body{flex:1 1 auto;min-height:0;overflow-x:hidden;overflow-y:auto;overscroll-behavior:contain;padding:var(--sp-2) var(--sp-4) var(--sp-4)}
+  .cv .m-sheet-foot{flex:none;display:flex;align-items:center;justify-content:flex-start;gap:var(--hit-gap);padding:var(--sp-2) var(--sp-4) var(--sp-3);
+    border-top:1px solid var(--line)}
+  .cv .m-sheet-foot .btn{height:var(--hit);min-width:88px;padding:0 var(--sp-4);font-size:var(--fs-ui)}
+
+  /* 孤立的小图标（四周至少空 12px，旁边没有别的能点的）：透明的一圈把能点的地方撑到 44px，看上去不变。
+     挨着别的按钮的不用它，用真实尺寸（--hit）和间距（--hit-gap），免得两个看不见的热区叠在一起 */
+  .cv .hit-x{position:relative}
+  .cv .hit-x::after{content:"";position:absolute;left:50%;top:50%;width:max(100%,var(--hit));height:max(100%,var(--hit));transform:translate(-50%,-50%)}
+}
+
+@keyframes m-sheet-in{from{transform:translate3d(0,100%,0)}to{transform:none}}
+
+@layer phone {
+  /* 手机页头（Head.tsx）：单行 46px，三个槽——左边返回键（44px 见方，一级页没有）、中间标题、右边操作。
+     标题是一整行字（T 号、名字都排在同一行里），放不下末尾省略号；以前 h1 是 flex，直接写的字成了匿名项，省略号管不到，硬裁成半个字 */
+  .cv.m .mtop{height:46px;min-height:46px;gap:var(--sp-1);padding:0 var(--sp-2) 0 var(--sp-1)}
+  .cv.m .mtop.top1{padding-left:var(--sp-4)}
+  .cv.m .mtop .ib{width:var(--hit);height:var(--hit);flex:none;border-radius:var(--r-md)}
+  .cv.m .mtop .tt{flex:1 1 0%;min-width:0;align-self:stretch;display:flex;flex-direction:column;justify-content:center}
+  /* 省略号要 overflow:hidden，它会把标题里「点一下改名」透明撑大的热区裁成一行字高（20px）：裁切框上下各放 12px、再用负外边距收回，
+     排版高度不变，能点的高度回到 44px 左右 */
+  .cv.m .mtop h1{display:block;min-width:0;margin:-12px 0;padding:12px 0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;
+    font-size:var(--fs-body);line-height:var(--lh-ui);font-weight:var(--fw-semibold);color:var(--t1)}
+  .cv.m .mtop.top1 h1{font-size:var(--fs-title);line-height:var(--lh-title)}
+  .cv.m .mtop h1 .rn-name{display:inline;font:inherit;color:inherit}
+  .cv.m .mtop h1:has(.rn-edit){display:flex;align-items:center;gap:6px;overflow:visible;margin:0;padding:0}
+  .cv.m .mtop h1 .rn-edit{flex:1 1 auto;min-width:0}
+  /* 操作槽按自己的宽度画、不被压（压了会把最右边的按钮挤出屏幕），标题拿剩下的宽度 */
+  .cv.m .mtop-act{display:flex;align-items:center;gap:var(--sp-2);flex:none}
+  /* 点标题展开副标题（专项的目标）：几行字，页头跟着长高 */
+  .cv.m .mtop.open{height:auto;min-height:46px;padding-top:var(--sp-2);padding-bottom:var(--sp-2);align-items:flex-start}
+  .cv.m .mtop.open h1{white-space:normal;overflow:visible;margin:0;padding:0}
+
+  /* 页面滚动根：MScreen 的内容区，和还没换成它的旧滚动区（看板、话题列表、专项一览、对话、专项简报、专项页的几栏、
+     搜索这类 .scroll）。横向一律不滚（T1093：overflow-y:auto 会把没写的 overflow-x 也算成 auto，哪一行没收住宽度整页就能被左右拖），
+     滚到头不把手势传出去。越界的行照样要在它自己那里收住，--stability 量的是这几个滚动区的 scrollWidth。 */
+  .cv.m :is([data-mscroll],.nb-scroll,.tl-page,.pl-page,.feed,.bo-page,.a-prmob,.pm-scroll,.scroll){overflow-x:hidden;overscroll-behavior-y:contain}
+  /* Home 条：有返回键的二级页没有底部标签栏，由主栏整块让出 Home 条（feel.css 的 .cv.m.notabs .main），页面里的东西都不画在它下面；
+     有标签栏的页，标签栏自己连着 Home 条，内容底部让出两者 */
+  .cv.m .m-screen:not(.has-foot)>.m-body{padding-bottom:calc(var(--sp-5) + var(--tabbar-h) + var(--sa-b))}
+  .cv.m.notabs .m-screen:not(.has-foot)>.m-body{padding-bottom:var(--sp-5)}
+  .cv.m.notabs .scroll{padding-bottom:var(--sp-6)}
+}
+
+@layer state {
+  /* 键盘开着（pageMotion.ts 的 useKeyboardFit 挂 kb-open，点进输入框那一刻就挂）：只留页头和输入框。
+     页头压到 44px（里面的按钮还是 44px 见方，点得到）、副标题收起；底部标签栏、专项的分段和负责人条、回到最新、等你跳转条、在做的胶囊、输入框上面那一行（请人一起看这类）都收起 */
+  .cv.m.kb-open :is(.nb-tabs,.mseg,.rm-lead-head,.to-latest,.ask-jump-wrap,.livepill,.mdock .mcroute){display:none}
+  .cv.m.kb-open .mtop{height:var(--hit);min-height:var(--hit);padding-top:0;padding-bottom:0;align-items:center}
+  .cv.m.kb-open .mtop h1{white-space:nowrap;overflow:hidden}
+  .cv.m.kb-open .mtop .tt .ms{display:none}
+  .cv.m.kb-open .main{padding-bottom:0}
+  .cv.m.kb-open .mcomp{margin-bottom:6px}
+}
+
+@media (prefers-reduced-motion:reduce){
+  @layer ui {
+    .cv :is(.m-scrim,.m-sheet){animation:none}
+  }
+}

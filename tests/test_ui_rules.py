@@ -999,8 +999,9 @@ class MemoryCanvasTest(unittest.TestCase):
 
 class AppFeelTest(unittest.TestCase):
     """U24: the web page holds still. A topic's 总览 is the conversation's first block on the computer too and scrolls away with
-    it (it no longer folds while you scroll, which made the conversation jump); on a phone a topic page (a page with a back
-    key) has no tab bar; the 等你 and 停住了 dots do not breathe, only the running ring turns."""
+    it (it no longer folds while you scroll, which made the conversation jump); on a phone a page with a back key (a topic, a
+    project, a page of 设置, 周期任务, 搜索, 新话题) has no tab bar, and nothing is lifted for the platform's badge at the
+    bottom right; the 等你 and 停住了 dots do not breathe, only the running ring turns."""
 
     WEB_CV = REPO / "web" / "client" / "src" / "cv"
 
@@ -1014,20 +1015,26 @@ class AppFeelTest(unittest.TestCase):
 
     def test_a_topic_page_on_a_phone_has_no_tab_bar(self):
         shell = shell_tsx()
-        self.assertIn("const noTabs: boolean = !desktop && loc.pathname.startsWith('/topics/');", shell)
-        self.assertIn("const hideTabs: boolean = noTabs || (!desktop && hidePhoneTabs(loc.pathname));", shell)
-        self.assertIn("{desktop || noTabs ? null : <TabBar />}", shell)
-        self.assertIn("export const hidePhoneTabs = (pathname: string): boolean => "
-                      "pathname.startsWith('/topics/') || pathname.startsWith('/projects/');",
-                      (self.WEB_CV / "pageMotion.ts").read_text(encoding="utf-8"))
-        self.assertIn("if (hidePhoneTabs(loc.pathname)) return null;",
-                      (self.WEB_CV / "TabBar.tsx").read_text(encoding="utf-8"))
-        self.assertIn(".cv.m.notabs .mcomp{margin-bottom:calc(8px + env(safe-area-inset-bottom) + var(--badge-lift, 0px))}",
-                      (self.WEB_CV / "feel.css").read_text(encoding="utf-8"))
+        self.assertIn("const hideTabs: boolean = !desktop && hidePhoneTabs(loc.pathname);", shell)
+        self.assertIn("{desktop || hideTabs ? null : <TabBar />}", shell)
+        motion = (self.WEB_CV / "pageMotion.ts").read_text(encoding="utf-8")
+        self.assertIn("export const hidePhoneTabs = (pathname: string): boolean => isSecond(pathname, true);", motion)
+        self.assertIn("const PHONE_SECOND = /^\\/(settings\\/[^/]+|schedules|search|new)(?=\\/|$)/u;", motion)
+        feel = (self.WEB_CV / "feel.css").read_text(encoding="utf-8")
+        self.assertIn(".cv.m.notabs .main{padding-bottom:var(--sa-b)}", feel)
+        self.assertIn(".cv.m.notabs .mcomp{margin-bottom:8px}", feel)
+        # 右下角的平台浮标不再抬高输入框、不再挤底栏（用户 12-06 定的）：浮标在时只在输入框底栏那一行里往左让
+        for name in ("Shell.tsx", "TabBar.tsx", "feel.css"):
+            text = (self.WEB_CV / name).read_text(encoding="utf-8")
+            for gone in ("--badge-lift", "usePlatformBadge", "paddingRight"):
+                with self.subTest(name=name, gone=gone):
+                    self.assertNotIn(gone, text)
+        self.assertIn(".cv.m.notabs.has-plat-badge .mcomp .mcomp-bar{padding-right:", feel)
 
     def test_the_page_does_not_zoom(self):
         for html in (REPO / "web" / "client" / "index.html", REPO / "web" / "client" / "selfhost" / "index.html"):
-            self.assertIn('content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no"', html.read_text(encoding="utf-8"))
+            self.assertIn('content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover"',
+                          html.read_text(encoding="utf-8"))
         self.assertIn("html:has(.cv){touch-action:pan-x pan-y}", (self.WEB_CV / "feel.css").read_text(encoding="utf-8"))
         self.assertIn("useNoZoom();", shell_tsx())
 

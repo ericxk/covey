@@ -103,11 +103,13 @@ const target = (sel) => {
   return (/\.([\w-]+)/u.exec(last.replace(/:(is|not|has|where)\([^()]*\)/gu, '')) || [])[1] || '';
 };
 
-/** 选择器是不是只落在“所有 svg”上：最后一段是不带类和属性的 svg，前面只有 .cv、html 这类根 */
+/** 选择器是不是只落在“所有 svg”上：最后一段是不带类和属性的 svg，前面只有 .cv、html 这类根。
+ *  svg:where(.lucide)、svg:is([width]) 这种在括号里收窄到某一类的不算（权重和 svg 一样，只管那一类） */
 export function globalSvg(sel) {
   const parts = sel.trim().replace(/\s*([>+~])\s*/gu, ' ').split(/\s+/u);
   const last = parts.pop() || '';
   if (!/^svg(:[\w-]+(\([^()]*\))?)*$/u.test(last)) return false;
+  if (/:(where|is)\([^()]*[.[]/u.test(last)) return false;
   return parts.every((p) => ROOTS.has(p));
 }
 
@@ -335,6 +337,9 @@ test('全局 svg：.cv 下所有 svg 写死宽高或描边才算，按钮里的�
   assert.ok(!globalSvg('.cv .btn svg'));
   assert.ok(!globalSvg('.cv svg.lucide'));
   assert.ok(!globalSvg('.cv :where(svg.lucide:not([width]))'));
+  assert.ok(!globalSvg('.cv svg:where(.lucide)'));
+  assert.ok(!globalSvg('.cv svg:where(.lucide[width="24"])'));
+  assert.ok(globalSvg('.cv svg:not(:hover)'));
   const css = '.cv{svg{width:16px;stroke:currentColor}}\n.cv .btn svg{width:14px}\n.cv svg{color:red}';
   assert.deepEqual(cssFindings([['cv/covey.css', css]]).filter((f) => f.rule === 'global-svg').map((f) => f.line), [1]);
 });

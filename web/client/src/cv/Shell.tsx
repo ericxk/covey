@@ -2,6 +2,8 @@
 // 样式的层序和设计令牌最先引入（手机端重构第 1 批，docs/ui.md 样式分层与设计令牌）：先定死各层先后，后面的样式表再往层里放
 import './layers.css';
 import './tokens.css';
+// 手机布局原语和页头、滚动根、键盘态的公共约定（手机端重构第 2 批，cv/m/）：自己写了 @layer，引入的先后不影响层序
+import './m/primitives.css';
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Outlet, useLocation, useNavigate, useNavigationType, useMatch } from 'react-router-dom';
 import { Button } from '@/components/ui/button';
@@ -44,7 +46,8 @@ import './a11y.css';
 import './plain.css';
 import './scheme1.css';
 import { SideArea } from './Sidebar';
-import { usePlatformBadge, TabBar } from './TabBar';
+import { TabBar } from './TabBar';
+import { useBadgeOn } from './platformBadge';
 import { WorkTabBar } from './WorkTabBar';
 import { isSettingsPath, parseWorkRoute, tabId, useWorkTabs, type WorkTab } from './workTabs';
 import { ProjectAvatarPicker } from './ProjectAvatarPicker';
@@ -185,9 +188,8 @@ const Shell: React.FC = () => {
   useKeyboardFit(!desktop);
   // 不让整页捏合、双击放大（pageMotion.ts）
   useNoZoom();
-  // 手机进了话题页、专项详情页（有返回键的二级页，不含 /projects 列表页）不画底部标签栏：输入框贴底，返回键回上一级
-  const noTabs: boolean = !desktop && loc.pathname.startsWith('/topics/');
-  const hideTabs: boolean = noTabs || (!desktop && hidePhoneTabs(loc.pathname));
+  // 手机上有返回键的二级页（话题、专项详情，设置的各页、周期任务、搜索、新话题）不画底部标签栏：底部全给内容和输入框，返回键回上一级
+  const hideTabs: boolean = !desktop && hidePhoneTabs(loc.pathname);
   const inSettings: boolean = isSettingsPath(loc.pathname);
   const showSide: boolean = desktop && !inSettings;
   // 页面在后台时常驻动画停下（.bg）。深浅色不在这里订阅（换主题由 store.ts 直接切 .cv 的 class，外壳不重画），画 className 时现读一次
@@ -197,10 +199,9 @@ const Shell: React.FC = () => {
     document.addEventListener('visibilitychange', on);
     return () => document.removeEventListener('visibilitychange', on);
   }, []);
-  const cls: string = `cv${getUi().light ? ' light' : ''}${desktop ? '' : ' m'}${desktop && !wide ? ' narrow' : ''}${hideTabs ? ' notabs' : ''}${booting ? ' cv-boot' : ''}${bg ? ' bg' : ''}`;
-  // 没有标签栏时平台角标会压在输入框的发送键上：把输入框抬到它上面（feel.css 的 --badge-lift）
-  const badge = usePlatformBadge();
-  const lift: React.CSSProperties | undefined = hideTabs && badge.lift ? ({ '--badge-lift': `${badge.lift}px` } as React.CSSProperties) : undefined;
+  // 平台浮标在页面右下角时挂 has-plat-badge（platformBadge.ts）：贴在右下角的按钮在自己那一行里往左让，不为它抬高任何东西
+  const badgeOn: boolean = useBadgeOn();
+  const cls: string = `cv${getUi().light ? ' light' : ''}${desktop ? '' : ' m'}${desktop && !wide ? ' narrow' : ''}${hideTabs ? ' notabs' : ''}${badgeOn ? ' has-plat-badge' : ''}${booting ? ' cv-boot' : ''}${bg ? ' bg' : ''}`;
   const workTabs: readonly WorkTab[] = useWorkTabs();
   const dynamicKeep = useMemo<KeepDynamicSpec | undefined>(() => {
     if (!desktop) return undefined;
@@ -259,7 +260,7 @@ const Shell: React.FC = () => {
     );
   }
   return (
-    <div className={cls} style={lift}>
+    <div className={cls}>
       <div className="app">
         {showSide ? <SideArea /> : null}
         <main className="main" ref={pageRef}>
@@ -268,7 +269,7 @@ const Shell: React.FC = () => {
           <OfflineBar />
           <KeepAlivePool specs={desktop ? KEEP_DESKTOP : KEEP_PHONE} dynamic={dynamicKeep} location={loc} how={how} fallback={<Outlet />} />
         </main>
-        {desktop || noTabs ? null : <TabBar />}
+        {desktop || hideTabs ? null : <TabBar />}
       </div>
       <ProjectAvatarPicker />
       <QuickSwitch />

@@ -37,17 +37,20 @@ html.cv-on{touch-action:pan-x pan-y}
 /* 电脑话题页的总览卡（最新结论那块）是对话最上面的一块、随对话滚走（用户定的）：以前它在对话区外面，往下滚就收起，对话区跟着窜 */
 .cv .feed .a-ovlead{padding:12px 0 6px}
 
-/* 手机进了话题页（二级页）不画底部标签栏（用户定的，Shell 给 .cv 加 notabs）：输入框贴底，不再给标签栏留 58px；
-   妙搭的“妙搭生成”角标在时（--badge-lift，Shell 量出来的），输入框抬到它上面，不让它压住发送键 */
-.cv.m.notabs .mcomp{margin-bottom:calc(8px + env(safe-area-inset-bottom) + var(--badge-lift, 0px))}
+/* 手机进了有返回键的二级页不画底部标签栏（用户定的，Shell 给 .cv 加 notabs）：主栏整块让出 Home 条，输入框、列表都不画在它下面，
+   输入框贴着它，不再给标签栏留 58px。
+   右下角的平台浮标不再把输入框整块抬高（用户点一下就能永久关掉它，抬高却一直白占 52px）。它还在的时候（Shell 挂 has-plat-badge）
+   只在输入框底栏那一行里往左让：浮标贴着屏幕底边（下 12px、高 34px、宽 98px、右 12px），Home 条够高（≥32px）时发送键本来就在它上面，
+   不让；不够高时底栏右边空出浮标那一块，零高度。点掉浮标，类摘了，当场回到满宽 */
+.cv.m.notabs .main{padding-bottom:var(--sa-b)}
+.cv.m.notabs .mcomp{margin-bottom:8px}
+.cv.m.notabs.has-plat-badge .mcomp .mcomp-bar{padding-right:clamp(8px,calc((32px - var(--sa-b)) * 100),108px)}
 
-/* 9. 手机弹出软键盘：工作台固定贴合可视区（pageMotion.ts 的 useKeyboardFit 写 --app-h、--app-top 并挂 kb-open；键盘收起就去掉），
-   留出顶部安全区防状态栏/灵动岛裁切页头与「回到最新」，软键盘弹起时临时收起底部导航栏与次级导航条，保住对话阅读区 */
-.cv.m{position:fixed;left:0;right:0;top:var(--app-top,0px);height:var(--app-h,100dvh);padding-top:env(safe-area-inset-top,0px)}
+/* 9. 手机弹出软键盘：工作台固定贴合可视区（pageMotion.ts 的 useKeyboardFit 写 --app-h、--app-top 并挂 kb-open；点进输入框那一刻就先挂上，
+   键盘收起就去掉），留出顶部安全区防状态栏/灵动岛裁切页头与「回到最新」。键盘开着时收起哪些东西写在 m/primitives.css 的 state 层：
+   它是状态，要压过各页自己的手机样式 */
+.cv.m{position:fixed;left:0;right:0;top:var(--app-top,0px);height:var(--app-h,100dvh);padding-top:var(--sa-t)}
 .cv .app{height:100%}
-.cv.m.kb-open :is(.nb-tabs,.mseg,.rm-lead-head){display:none}
-.cv.m.kb-open .main{padding-bottom:0}
-.cv.m.kb-open .mcomp{margin-bottom:6px}
 
 /* 8. 冷启动骨架：手机是顶栏 + 几块卡片 + 标签栏，和成品同样的位置（以前手机上也画电脑侧栏） */
 .cv .boot{display:grid;gap:12px;padding:12px}

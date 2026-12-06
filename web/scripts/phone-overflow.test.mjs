@@ -138,8 +138,9 @@ test('网页的样式表里没有竖排又允许换列的 flex 盒子', () => {
   assert.deepEqual(columnWraps(sheets()), []);
 });
 
-test('手机上各页竖着滚的滚动区（看板、话题、专项一览、对话、专项简报、规矩与文件、专项记忆、没有负责人时的话题列表）横向一律不滚', () => {
-  const css = fs.readFileSync(path.join(CV, 'mobile.css'), 'utf8');
+test('手机上各页竖着滚的滚动区（MScreen 的内容区，和还没换成它的看板、话题、专项一览、对话、专项简报、规矩与文件、专项记忆、没有负责人时的话题列表）横向一律不滚', () => {
+  // 手机端重构第 2 批起这条约定在 m/primitives.css 的 phone 层（以前在 mobile.css 第 8 节）
+  const css = fs.readFileSync(path.join(CV, 'm', 'primitives.css'), 'utf8');
   const held = new Set();
   postcss.parse(css).walkRules((rule) => {
     let hidden = false;
@@ -147,8 +148,8 @@ test('手机上各页竖着滚的滚动区（看板、话题、专项一览、�
     if (!hidden) return;
     for (const sel of rule.selectors) {
       if (!/^\.cv\.m\b/u.test(sel.trim())) continue;
-      for (const m of sel.matchAll(/\.([\w-]+)/gu)) held.add(m[1]);
+      for (const m of sel.matchAll(/\.([\w-]+)|\[(data-mscroll)\]/gu)) held.add(m[1] || m[2]);
     }
   });
-  for (const box of ['nb-scroll', 'tl-page', 'pl-page', 'feed', 'bo-page', 'a-prmob', 'pm-scroll', 'scroll']) assert.ok(held.has(box), `${box} 在手机上没有 overflow-x:hidden`);
+  for (const box of ['data-mscroll', 'nb-scroll', 'tl-page', 'pl-page', 'feed', 'bo-page', 'a-prmob', 'pm-scroll', 'scroll']) assert.ok(held.has(box), `${box} 在手机上没有 overflow-x:hidden`);
 });

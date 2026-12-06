@@ -21,10 +21,7 @@
   "safe-area": {
    "cv/briefone.css": 1,
    "cv/composer.css": 1,
-   "cv/feel.css": 2,
    "cv/imageAnnotator.css": 1,
-   "cv/mobile.css": 3,
-   "cv/night.css": 4,
    "cv/queuedBubbles.css": 1,
    "cv/session.css": 1,
    "cv/usage.css": 1,
@@ -37,7 +34,6 @@
    "cv/imageAnnotator.css": 1,
    "cv/launch.css": 1,
    "cv/memorycanvas.css": 1,
-   "cv/mobile.css": 1,
    "cv/Question.tsx": 1,
    "cv/queuedBubbles.css": 1,
    "cv/quickswitch.css": 1,
@@ -51,18 +47,12 @@
    "cv/SessionChip.tsx": 2,
    "cv/settings/ModelPicker.tsx": 2
   },
-  "badge-lift": {
-   "cv/feel.css": 1,
-   "cv/Shell.tsx": 4,
-   "cv/TabBar.tsx": 2
-  },
-  "global-svg": {
-   "cv/covey.css": 1
-  },
+  "badge-lift": {},
+  "global-svg": {},
   "nowrap": {
    "cv/boardrail.css": 5,
    "cv/briefone.css": 5,
-   "cv/collab.css": 8,
+   "cv/collab.css": 7,
    "cv/composer.css": 5,
    "cv/covey.css": 10,
    "cv/devicemonitor.css": 1,

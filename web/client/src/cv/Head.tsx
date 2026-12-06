@@ -12,7 +12,8 @@ function goBack(nav: ReturnType<typeof useNavigate>, fallback: string): void {
   else nav(step.to, { replace: true });
 }
 
-/** 页面头：电脑一行标题；手机是顶栏（汉堡或返回）。expand：手机上点标题区把副标题（专项的目标）展开成几行，再点收起 */
+/** 页面头：电脑一行标题；手机是单行 46px 的顶栏，三个槽：左边返回键（一级页没有）、中间标题（放不下末尾省略号）、右边操作（badge、right）。
+ *  expand：手机上点标题区把副标题（专项的目标）展开成几行，再点收起。样式在 m/primitives.css 的页头一节 */
 export const Head: React.FC<{
   title: React.ReactNode;
   sub?: React.ReactNode;
@@ -64,8 +65,12 @@ export const Head: React.FC<{
           </span>
         ) : null}
       </div>
-      {badge}
-      {right}
+      {badge || right ? (
+        <div className="mtop-act">
+          {badge}
+          {right}
+        </div>
+      ) : null}
     </div>
   );
 };
