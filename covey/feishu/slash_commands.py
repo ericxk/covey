@@ -9,6 +9,7 @@ and never removes other commands on the app.
 from __future__ import annotations
 
 import subprocess
+import time
 
 from covey.core import app_manifest
 from covey.core.text import cut
@@ -16,6 +17,7 @@ from covey.feishu.app_config import ApiError
 from covey.feishu.transport import CliFailed, cli_json, lark_argv, last_json
 
 TIMEOUT = 30
+CREATE_STEP_SECONDS = 1.1  # Space creates across Feishu's 1-second create_time resolution so order stays exact.
 UNSUPPORTED_HINTS = ("unknown command", "unknown flag", "unknown shorthand")
 
 
@@ -100,44 +102,105 @@ def delete_command(profile, command_id, runner=None):
         raise
 
 
-def sync_dynamic(profile, desired_specs, managed_commands, *, fixed_names=(), runner=None):
+def _recreate_count(desired_order: list[str], online_order: list[str], by_name: dict[str, dict],
+                    bottom_anchor: str = "") -> tuple[int, list[str]]:
+    """Smallest prefix of ``desired_order`` that must be created/recreated so Feishu's ``create_time``-desc list
+    matches ``desired_order`` (and sits above ``bottom_anchor`` when present online), plus the untouched suffix."""
+    anchor_online = bool(bottom_anchor and bottom_anchor in by_name)
+    target = [*desired_order, bottom_anchor] if anchor_online else list(desired_order)
+    for idx in range(len(target)):
+        suffix = target[idx:]
+        if not all(cmd in by_name for cmd in suffix):
+            continue
+        suffix_set = set(suffix)
+        if [cmd for cmd in online_order if cmd in suffix_set] == suffix:
+            return min(idx, len(desired_order)), suffix
+    return len(desired_order), []
+
+
+def sync_dynamic(profile, desired_specs, managed_commands, *, fixed_names=(), bottom_anchor="", runner=None):
     """Incrementally sync dynamic project slash commands without touching fixed or unrelated commands.
 
-    Creates/updates missing or drifted commands in ``desired_specs`` and removes stale commands only when
-    they appear in ``managed_commands`` and not in ``fixed_names``. Never raises."""
+    Aligns Feishu's ``create_time``-desc list to ``desired_specs`` order (and keeps dynamic commands above
+    ``bottom_anchor`` when present online) by recreating only the minimal missing or out-of-order prefix from
+    oldest to newest, updating drifted descriptions in place on the aligned suffix, and removing stale commands
+    only when they appear in ``managed_commands`` and not in ``fixed_names``. Never raises."""
     fixed = frozenset(str(name) for name in fixed_names)
     managed_set = frozenset(str(name) for name in managed_commands)
     specs = [spec for spec in desired_specs if spec.command and spec.command not in fixed]
     try:
         current = list_commands(profile, runner=runner)
     except ApiError as exc:
-        return {**_error_result(specs, "no_scope" if exc.scope else "failed", exc), "deleted": [], "ids": {}}
+        return {**_error_result(specs, "no_scope" if exc.scope else "failed", exc), "reordered": [], "deleted": [], "ids": {}}
     except UnsupportedError as exc:
-        return {**_error_result(specs, "unsupported", exc), "deleted": [], "ids": {}}
+        return {**_error_result(specs, "unsupported", exc), "reordered": [], "deleted": [], "ids": {}}
     except (CliFailed, ValueError, OSError, subprocess.SubprocessError) as exc:
         detail = exc.reason() if isinstance(exc, CliFailed) else f"{type(exc).__name__}: {exc}"
-        return {**_error_result(specs, "failed", detail), "deleted": [], "ids": {}}
+        return {**_error_result(specs, "failed", detail), "reordered": [], "deleted": [], "ids": {}}
 
     by_name = {str(item.get("command") or ""): item for item in current if item.get("command")}
+    online_order = [str(item.get("command") or "") for item in current if item.get("command")]
     desired_names = {spec.command for spec in specs}
-    synced_set, unchanged_set, deleted, failed = set(), set(), [], []
+    recreate_n, untouched_cmds = _recreate_count(
+        [spec.command for spec in specs], online_order, by_name, bottom_anchor=str(bottom_anchor or ""),
+    )
+    recreate_specs = specs[:recreate_n]
+    aligned_specs = specs[recreate_n:]
+
+    synced_set, unchanged_set, reordered_set, deleted, failed = set(), set(), set(), [], []
     ids: dict[str, str] = {}
     scope_missing = False
 
-    # Create missing commands from oldest-activity to newest-activity so Feishu's create_time-desc list puts
-    # fresher projects first on initial registration, without deleting/recreating already-matching commands.
-    for spec in reversed(specs):
+    max_untouched_ts = 0
+    for cmd in untouched_cmds:
+        item = by_name.get(cmd)
+        if item:
+            try:
+                ts = int(item.get("create_time") or 0)
+            except (TypeError, ValueError):
+                ts = 0
+            if ts > max_untouched_ts:
+                max_untouched_ts = ts
+    if recreate_specs and max_untouched_ts > 0:
+        wait = max_untouched_ts + CREATE_STEP_SECONDS - time.time()
+        if 0 < wait <= CREATE_STEP_SECONDS + 1.0:
+            time.sleep(wait)
+
+    # Create or recreate the minimal out-of-order/missing prefix from oldest-desired to newest-desired so
+    # Feishu's create_time-desc list places fresher projects on top above the untouched aligned suffix.
+    last_create_mono: float | None = None
+    for spec in reversed(recreate_specs):
         existing = by_name.get(spec.command)
-        if existing is not None and matches(existing, spec):
-            unchanged_set.add(spec.command)
-            if existing.get("command_id"):
-                ids[spec.command] = str(existing["command_id"])
-            continue
+        recreating = existing is not None
+        if recreating:
+            cid = str(existing.get("command_id") or "")
+            if cid:
+                try:
+                    delete_command(profile, cid, runner=runner)
+                except ApiError as exc:
+                    if exc.scope:
+                        scope_missing = True
+                    failed.append((spec.command, cut(str(exc), 200)))
+                    continue
+                except UnsupportedError as exc:
+                    reordered = [s.command for s in specs if s.command in reordered_set]
+                    return {**_error_result(specs, "unsupported", exc), "reordered": reordered, "deleted": deleted, "ids": ids}
+                except (CliFailed, ValueError, OSError, subprocess.SubprocessError) as exc:
+                    detail = exc.reason() if isinstance(exc, CliFailed) else f"{type(exc).__name__}: {exc}"
+                    failed.append((spec.command, cut(detail, 200)))
+                    continue
+        if last_create_mono is not None:
+            gap = CREATE_STEP_SECONDS - (time.monotonic() - last_create_mono)
+            if gap > 0:
+                time.sleep(gap)
         try:
             data = upsert_command(profile, spec, runner=runner)
+            last_create_mono = time.monotonic()
             synced_set.add(spec.command)
+            if recreating:
+                reordered_set.add(spec.command)
             cid = str(data.get("command_id") or "")
-            if not cid and existing is not None:
+            if not cid and existing is not None and not recreating:
                 cid = str(existing.get("command_id") or "")
             if cid:
                 ids[spec.command] = cid
@@ -146,13 +209,42 @@ def sync_dynamic(profile, desired_specs, managed_commands, *, fixed_names=(), ru
                 scope_missing = True
             failed.append((spec.command, cut(str(exc), 200)))
         except UnsupportedError as exc:
-            return {**_error_result(specs, "unsupported", exc), "deleted": deleted, "ids": ids}
+            reordered = [s.command for s in specs if s.command in reordered_set]
+            return {**_error_result(specs, "unsupported", exc), "reordered": reordered, "deleted": deleted, "ids": ids}
+        except (CliFailed, ValueError, OSError, subprocess.SubprocessError) as exc:
+            detail = exc.reason() if isinstance(exc, CliFailed) else f"{type(exc).__name__}: {exc}"
+            failed.append((spec.command, cut(detail, 200)))
+
+    # Keep already-aligned suffix items in place; --force updates drifted descriptions without touching create_time.
+    for spec in aligned_specs:
+        existing = by_name[spec.command]
+        if matches(existing, spec):
+            unchanged_set.add(spec.command)
+            if existing.get("command_id"):
+                ids[spec.command] = str(existing["command_id"])
+            continue
+        try:
+            data = upsert_command(profile, spec, runner=runner)
+            synced_set.add(spec.command)
+            cid = str(data.get("command_id") or "")
+            if not cid:
+                cid = str(existing.get("command_id") or "")
+            if cid:
+                ids[spec.command] = cid
+        except ApiError as exc:
+            if exc.scope:
+                scope_missing = True
+            failed.append((spec.command, cut(str(exc), 200)))
+        except UnsupportedError as exc:
+            reordered = [s.command for s in specs if s.command in reordered_set]
+            return {**_error_result(specs, "unsupported", exc), "reordered": reordered, "deleted": deleted, "ids": ids}
         except (CliFailed, ValueError, OSError, subprocess.SubprocessError) as exc:
             detail = exc.reason() if isinstance(exc, CliFailed) else f"{type(exc).__name__}: {exc}"
             failed.append((spec.command, cut(detail, 200)))
 
     synced = [spec.command for spec in specs if spec.command in synced_set]
     unchanged = [spec.command for spec in specs if spec.command in unchanged_set]
+    reordered = [spec.command for spec in specs if spec.command in reordered_set]
 
     for cmd, item in by_name.items():
         if cmd in fixed or cmd in desired_names or cmd not in managed_set:
@@ -168,7 +260,7 @@ def sync_dynamic(profile, desired_specs, managed_commands, *, fixed_names=(), ru
                 scope_missing = True
             failed.append((cmd, cut(str(exc), 200)))
         except UnsupportedError as exc:
-            return {**_error_result(specs, "unsupported", exc), "deleted": deleted, "ids": ids}
+            return {**_error_result(specs, "unsupported", exc), "reordered": reordered, "deleted": deleted, "ids": ids}
         except (CliFailed, ValueError, OSError, subprocess.SubprocessError) as exc:
             detail = exc.reason() if isinstance(exc, CliFailed) else f"{type(exc).__name__}: {exc}"
             failed.append((cmd, cut(detail, 200)))
@@ -176,7 +268,8 @@ def sync_dynamic(profile, desired_specs, managed_commands, *, fixed_names=(), ru
     error = "no_scope" if scope_missing else ("failed" if failed else "")
     detail = cut("; ".join(f"/{cmd}: {msg}" for cmd, msg in failed[:4]), 200)
     return {"ok": not failed, "error": error, "detail": detail, "wanted": [s.command for s in specs],
-            "synced": synced, "unchanged": unchanged, "deleted": deleted, "failed": failed, "ids": ids}
+            "synced": synced, "unchanged": unchanged, "reordered": reordered, "deleted": deleted,
+            "failed": failed, "ids": ids}
 
 
 def _error_result(wanted, error, detail):

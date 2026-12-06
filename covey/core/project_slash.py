@@ -3,16 +3,18 @@
 1. Fixed entry ``/p`` (aliases ``/lead``, ``/负责人``, ``/专项``):
    - ``/p`` alone opens a minimal picker card (recent activity quick buttons + dropdown inline send).
    - ``/p <keyword> <message>`` fuzzy-matches the chat's usable projects (active, paused, folded, and recently
-     finished within ``projects.DONE_SHOWN``) ordered strictly by latest real activity, and delivers straight
-     to the matched lead (auto-reopening paused/folded/done), or opens a lightweight pick card on ambiguity /
-     miss while preserving the owner's text, quote and attachments.
-2. Dynamic Top-N project commands (``COVEY_PROJECT_SLASH_TOP``, default 10):
-   - Registered on Feishu's official ``/`` panel under deterministic ASCII names ``p_<slug>_<id4>`` (or
-     ``p_<id6>`` for pure-Chinese names) with full Chinese project names (and state tags for non-active
-     projects) in ``description`` (verified server limits: up to 100 commands per app, command
-     ``^[a-z][a-z0-9_-]{0,31}$``, description ``<= 100`` chars, icon ``chat_outlined``).
-   - Embedding the project's short hex id suffix makes routing immune to Feishu's ~5-minute client menu cache
-     and guarantees stale clicks never misdeliver to a different project.
+     finished within ``projects.DONE_SHOWN``) with active/paused projects always ahead of recently finished and
+     strictly ordered by latest real activity descending within each group, delivering straight to the matched
+     lead (auto-reopening paused/folded/done), or opens a lightweight pick card on ambiguity / miss while
+     preserving the owner's text, quote and attachments.
+2. Dynamic Top-10 project commands:
+   - Registered on Feishu's official ``/`` panel under compact 5-char ASCII names ``p<id4>`` (auto-expanding to
+     5–6+ hex chars when 4-char prefixes collide in the same list) with clean Chinese project names in
+     ``description`` (and concise state tags for non-active projects; verified server limits: up to 100 commands
+     per app, command ``^[a-z][a-z0-9_-]{0,31}$``, description ``<= 100`` chars, icon ``chat_outlined``).
+   - Embedding the project's short hex id makes routing immune to Feishu's ~5-minute client menu cache and
+     guarantees stale clicks (including legacy ``/p_<slug>_<id4>`` and ``/p_<id6>`` commands during upgrades)
+     never misdeliver to a different project.
 
 Standard library and core only."""
 from __future__ import annotations
@@ -30,6 +32,7 @@ from covey.core.text import cut
 
 DEFAULT_TOP = 10
 MAX_TOP = 10
+SHORT_ID_MIN = 4
 ICON_KEY = "chat_outlined"
 FIXED_KEY = "project_talk_picker"
 FIXED_COMMAND = "p"
@@ -38,7 +41,8 @@ ALIASES_LOWER = frozenset(a.lower() for a in ALIASES)
 MANAGED_FILE = "project-slash.json"
 
 VALID_CMD_RE = re.compile(r"^[a-z][a-z0-9_-]{0,31}$")
-DYNAMIC_RE = re.compile(r"^p_(?:[a-z0-9_]+_)?([0-9a-f]{4,12})$")
+# Matches compact ``p<id4..12>`` plus legacy ``p_<slug>_<id4>`` / ``p_<id6>`` cached on Feishu clients.
+DYNAMIC_RE = re.compile(r"^p(?:_(?:[a-z0-9_]+_)?)?([0-9a-f]{4,12})$")
 DESC_MAX = 100
 SLUG_MAX = 14
 
@@ -130,8 +134,10 @@ def is_recent_done(record: dict[str, Any], now: float | None = None,
 
 def usable_projects(records: list[dict[str, Any]], now: float | None = None,
                     topic_activity: dict[str, float] | None = None) -> list[dict[str, Any]]:
-    """Projects the owner can target via ``/p``: active, paused, folded, and recently finished (within 14 days),
-    strictly ordered by latest real activity descending (excluding cancelled/downgraded and older finished)."""
+    """Projects the owner can target via ``/p``: active, paused, folded, and recently finished (within 14 days).
+
+    Active and paused/folded projects always rank ahead of recently finished projects; within each group,
+    records are strictly ordered by latest real activity descending (excluding cancelled and older finished)."""
     ref = time.time() if now is None else float(now)
     kept = []
     for record in records:
@@ -140,26 +146,40 @@ def usable_projects(records: list[dict[str, Any]], now: float | None = None,
             kept.append(record)
         elif state == projects.DONE and is_recent_done(record, now=ref, topic_activity=topic_activity):
             kept.append(record)
-    kept.sort(key=lambda r: (-activity_at(r, topic_activity), str(r.get("id") or "")))
+    kept.sort(key=lambda r: (
+        1 if projects.state_of(r) == projects.DONE else 0,
+        -activity_at(r, topic_activity),
+        str(r.get("id") or ""),
+    ))
     return kept
 
 
 def top_projects(records: list[dict[str, Any]], limit: int | None = None, *, now: float | None = None,
                  topic_activity: dict[str, float] | None = None) -> list[dict[str, Any]]:
-    """Top-N recently active non-cancelled projects (including paused, folded, and recently finished within 14 days)
-    strictly ordered by latest real activity, for Feishu's ``/`` command panel."""
+    """Top-N projects for Feishu's ``/`` command panel: active and paused/folded first, then recently finished
+    within 14 days, strictly ordered by latest real activity descending within each group."""
     cap = top_limit() if limit is None else max(0, min(MAX_TOP, int(limit)))
     if cap <= 0:
         return []
     return usable_projects(records, now=now, topic_activity=topic_activity)[:cap]
 
 
-def command_name(record: dict[str, Any]) -> str:
-    """Deterministic ASCII Feishu slash command name for ``record`` (``^[a-z][a-z0-9_-]{0,31}$``).
+def command_name(record: dict[str, Any], id_len: int = SHORT_ID_MIN) -> str:
+    """Compact deterministic ASCII Feishu slash command name for ``record`` (``p<id4>`` by default).
 
-    Includes ASCII tokens from the project name when present plus a 4-char project id suffix
-    (``p_<slug>_<id4>``), or ``p_<id6>`` for pure-Chinese names. Embedding the id suffix prevents
-    cross-project misdelivery during Feishu's ~5-minute client menu cache."""
+    Uses ``id_len`` leading chars of the project hex id (minimum 4) so mobile ``/`` rows leave width for
+    Chinese titles while staying immune to Feishu's ~5-minute client menu cache."""
+    pid = str(record.get("id") or "").strip().lower()
+    if not pid:
+        return ""
+    length = max(SHORT_ID_MIN, int(id_len))
+    cmd = f"p{pid[:length]}"
+    return cmd if VALID_CMD_RE.fullmatch(cmd) else ""
+
+
+def legacy_command_name(record: dict[str, Any]) -> str:
+    """Previous ``p_<slug>_<id4>`` / ``p_<id6>`` name, kept for managed cleanup and cache-window fallback."""
+    # compat: feishu-slash-client-cache until v0.4
     pid = str(record.get("id") or "").strip().lower()
     if not pid:
         return ""
@@ -171,34 +191,51 @@ def command_name(record: dict[str, Any]) -> str:
         add = len(piece) + (1 if slug_parts else 0)
         if slug_parts and total + add > SLUG_MAX:
             break
-        if not slug_parts:
-            piece = piece[:SLUG_MAX]
-            add = len(piece)
         slug_parts.append(piece)
         total += add
     slug = "_".join(slug_parts).strip("_")
     cmd = f"p_{slug}_{pid[:4]}" if slug else f"p_{pid[:6]}"
     if not VALID_CMD_RE.fullmatch(cmd):
         cmd = f"p_{pid[:6]}"
-    return cmd
+    return cmd if VALID_CMD_RE.fullmatch(cmd) else ""
 
 
-def command_spec(record: dict[str, Any]) -> app_manifest.SlashCommand:
-    """``SlashCommand`` spec to register ``record`` on Feishu's ``/`` panel (labels non-active states clearly)."""
+def command_names(records: list[dict[str, Any]]) -> dict[str, str]:
+    """Map each distinct project id in ``records`` to ``p<id4>``, expanding colliding prefixes to 5–6+ chars."""
+    pids: list[str] = []
+    seen: set[str] = set()
+    for record in records:
+        pid = str(record.get("id") or "").strip().lower()
+        if pid and pid not in seen:
+            seen.add(pid)
+            pids.append(pid)
+    names: dict[str, str] = {}
+    for pid in pids:
+        length = SHORT_ID_MIN
+        while length < len(pid) and any(other != pid and other.startswith(pid[:length]) for other in pids):
+            length += 1
+        cmd = f"p{pid[:length]}"
+        if VALID_CMD_RE.fullmatch(cmd):
+            names[pid] = cmd
+    return names
+
+
+def command_spec(record: dict[str, Any], command: str = "") -> app_manifest.SlashCommand:
+    """``SlashCommand`` spec to register ``record`` on Feishu's ``/`` panel (clean name, concise non-active tag)."""
     pid = str(record.get("id") or "")
     name = cut(record.get("name"), 36) or "专项"
     state = projects.state_of(record)
     if state == projects.ACTIVE:
-        desc = f"{name} · 负责人"[:DESC_MAX]
-        en_desc = f"{name} · Lead"[:DESC_MAX]
+        desc = cut(name, DESC_MAX)
+        en_desc = cut(name, DESC_MAX)
     else:
         tag = state_word(record)
         en_tag = _EN_STATE.get(tag, "Ended")
-        desc = f"{name} · {tag} · 负责人"[:DESC_MAX]
-        en_desc = f"{name} · {en_tag} · Lead"[:DESC_MAX]
+        desc = cut(f"{name} · {tag}", DESC_MAX)
+        en_desc = cut(f"{name} · {en_tag}", DESC_MAX)
     return app_manifest.SlashCommand(
         key=f"project:{pid}",
-        command=command_name(record),
+        command=command or command_name(record),
         label=name,
         description=desc,
         en_description=en_desc,
@@ -206,9 +243,29 @@ def command_spec(record: dict[str, Any]) -> app_manifest.SlashCommand:
     )
 
 
+def command_specs(records: list[dict[str, Any]]) -> list[app_manifest.SlashCommand]:
+    """Build ``SlashCommand`` specs for ``records`` in order with automatic short-id collision expansion."""
+    names = command_names(records)
+    specs: list[app_manifest.SlashCommand] = []
+    seen_cmds: set[str] = set()
+    for record in records:
+        pid = str(record.get("id") or "").strip().lower()
+        cmd = names.get(pid, "")
+        if not cmd or cmd in seen_cmds:
+            continue
+        seen_cmds.add(cmd)
+        specs.append(command_spec(record, command=cmd))
+    return specs
+
+
 def specs_digest(specs: list[app_manifest.SlashCommand]) -> str:
-    """Order-insensitive fingerprint of dynamic slash specs so activity swaps among already-registered commands
-    make 0 API calls while membership, rename, or state-label changes trigger an incremental sync."""
+    """Order-sensitive fingerprint of dynamic slash specs so membership, rename, state, or rank changes sync."""
+    payload = [[s.command, s.description, s.en_description, s.icon_key] for s in specs]
+    return hashlib.sha256(json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()[:16]
+
+
+def specs_content_digest(specs: list[app_manifest.SlashCommand]) -> str:
+    """Order-insensitive fingerprint of dynamic slash specs to distinguish pure rank swaps from content changes."""
     payload = sorted([s.command, s.description, s.en_description, s.icon_key] for s in specs)
     return hashlib.sha256(json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()[:16]
 
@@ -217,8 +274,8 @@ def parse_slash(text: str) -> tuple[str, str, str] | None:
     """Parse a leading project slash command in ``text``.
 
     Returns ``("fixed", raw_cmd, rest)`` for ``/p`` / ``/lead`` / ``/负责人`` / ``/专项``,
-    ``("dynamic", low_cmd, rest)`` for ``/p_<...>``, or ``None`` for any other text (including paths
-    like ``/p/foo`` or unrelated commands like ``/projects`` or ``/proxy``)."""
+    ``("dynamic", low_cmd, rest)`` for ``/p<id4..12>`` or legacy ``/p_<...>``, or ``None`` for any other text
+    (including paths like ``/p/foo`` or unrelated commands like ``/projects`` or ``/proxy``)."""
     if not isinstance(text, str):
         return None
     m = _LEAD_TOKEN.match(text)
@@ -402,12 +459,13 @@ def strip_command_content(content: str, kw_tokens: int = 0) -> str:
 
 
 def resolve_dynamic(records: list[dict[str, Any]], managed: dict[str, Any], cmd: str) -> dict[str, Any] | None:
-    """Resolve a dynamic ``/p_<...>`` command to a project record in ``records`` (same chat).
+    """Resolve a dynamic ``/p<id>`` (or legacy ``/p_<...>``) command to a project record in ``records`` (same chat).
 
-    Checks the managed map first, then current deterministic command names, then the embedded short hex
-    id suffix so clicks made during Feishu's 5-minute client menu cache still hit the exact right project."""
+    Checks the managed map first, then current collision-aware short names, then the embedded hex id suffix
+    (with legacy slug tie-breaking) so clicks made during Feishu's 5-minute client menu cache still route right."""
     low = str(cmd or "").strip().lower()
-    if not DYNAMIC_RE.fullmatch(low):
+    m = DYNAMIC_RE.fullmatch(low)
+    if m is None:
         return None
     by_id = {str(r.get("id") or "").lower(): r for r in records if r.get("id")}
     entry = managed.get(low) if isinstance(managed, dict) else None
@@ -415,15 +473,18 @@ def resolve_dynamic(records: list[dict[str, Any]], managed: dict[str, Any], cmd:
         pid = str(entry.get("project_id") or "").lower()
         if pid in by_id:
             return by_id[pid]
-    for record in records:
-        if command_name(record) == low:
-            return record
-    m = DYNAMIC_RE.fullmatch(low)
-    suffix = m.group(1) if m else ""
+    for pid, name in command_names(records).items():
+        if name == low and pid in by_id:
+            return by_id[pid]
+    suffix = m.group(1)
     if suffix:
         hits = [r for pid, r in by_id.items() if pid.startswith(suffix)]
         if len(hits) == 1:
             return hits[0]
+        if len(hits) > 1:
+            legacy_hits = [r for r in hits if legacy_command_name(r) == low]
+            if len(legacy_hits) == 1:
+                return legacy_hits[0]
     return None
 
 

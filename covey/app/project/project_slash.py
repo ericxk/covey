@@ -7,10 +7,12 @@
     the lead via ``app.handle_event(..., routed=True)`` (preserving quotes, images, files, reactions, and
     top-level replies without a butler hop). Ambiguous or missing matches open a lightweight pick card that
     preserves the original event for 1-click delivery.
-- Option 2: throttled incremental background sync of the top ``COVEY_PROJECT_SLASH_TOP`` (default 5) active
-  projects onto Feishu's official ``/`` panel under deterministic ``p_<slug>_<id4>`` / ``p_<id6>`` names.
-  Triggering a dynamic command delivers straight to that lead (with body/quote/attachments) or opens its
-  ``ProjectTalk`` direct form (when sent bare)."""
+- Option 2: throttled incremental background sync of the top 10 projects (active and paused/folded first, then
+  recently finished within 14 days, descending by real activity) onto Feishu's official ``/`` panel under
+  compact ``p<id4>`` short names (with order-aware minimal recreate and ``/p`` anchored at the bottom).
+  Triggering a dynamic command (including legacy ``/p_<slug>_<id4>`` / ``/p_<id6>`` during client cache)
+  delivers straight to that lead (with body/quote/attachments) or opens its ``ProjectTalk`` direct form
+  (when sent bare)."""
 from __future__ import annotations
 
 import threading
@@ -39,6 +41,7 @@ TICK = 15  # Lightweight digest check cadence (0 API calls when unchanged).
 TOP_ZERO_MAX_FAILURES = 6  # Stop background cleanup after consecutive failures when TOP=0.
 TOP_ZERO_MAX_WAIT = 300  # Max backoff seconds between failed TOP=0 cleanup retries.
 SYNC_MIN_SECONDS = 30  # Coalesce bursts of creates/renames/state changes.
+REORDER_MIN_SECONDS = 180  # Debounce pure activity-rank swaps so Feishu's ~5-min client cache is not hammered.
 QUOTE_FALLBACK = "请看引用的消息"
 
 
@@ -132,7 +135,7 @@ class ProjectSlash:
     # Incoming slash message routing (before butler) ----------------------------------------------
 
     def handle_event(self, ctx, event, admitted, *, personal_group: bool = False, menu=None) -> bool:
-        """Handle top-level ``/p`` (plus aliases) and dynamic ``/p_<...>`` commands from the owner.
+        """Handle top-level ``/p`` (plus aliases) and dynamic ``/p<id>`` (and legacy ``/p_<...>``) commands.
         Returns True when handled, False to continue normal routing."""
         if not projects.enabled() or not getattr(admitted, "owner", False):
             return False
@@ -564,7 +567,7 @@ class ProjectSlash:
 
     def threads(self):
         """Background sync thread when dynamic Top-N slash sync is on, or once to clean up stale managed
-        ``/p_*`` commands after ``COVEY_PROJECT_SLASH_TOP`` is set to 0."""
+        dynamic project commands when projects are turned off."""
         if core.top_limit() > 0:
             return (("project-slash", self.sync_loop),)
         state = getattr(self.runtime, "state_dir", None)
@@ -615,22 +618,24 @@ class ProjectSlash:
         return managed if isinstance(managed, dict) else {}
 
     def desired_specs(self, state_dir, limit: int | None = None) -> tuple[list, dict[str, dict]]:
-        """``(specs, by_command_record)`` for the owner's private chat recently active Top-N projects."""
+        """``(specs, by_command_record)`` for the owner's private chat Top-N projects (active/paused ahead of
+        recently finished, descending by real activity, with collision-aware ``p<id4>`` short names)."""
         owner_chat = self.runtime.access.owner_chat()
         all_records, activity = _load_projects(Path(state_dir), owner_chat or None)
         if not owner_chat and not all_records:
             return [], {}
         chosen = core.top_projects(all_records, limit=limit, topic_activity=activity)
-        specs, by_cmd = [], {}
-        for rec in chosen:
-            spec = core.command_spec(rec)
-            if spec.command and spec.command not in by_cmd:
-                specs.append(spec)
-                by_cmd[spec.command] = rec
+        specs = core.command_specs(chosen)
+        by_id = {str(rec.get("id") or ""): rec for rec in chosen if rec.get("id")}
+        by_cmd = {
+            spec.command: by_id[spec.key.removeprefix("project:")]
+            for spec in specs
+            if spec.key.removeprefix("project:") in by_id
+        }
         return specs, by_cmd
 
     def sync_dynamic(self, ctx, force: bool = False, now: float | None = None) -> dict:
-        """Incrementally sync active Top-N projects to Feishu's ``/`` panel; throttled & failure-safe."""
+        """Incrementally sync Top-N projects to Feishu's ``/`` panel; order-aware, throttled & failure-safe."""
         cap = core.top_limit()
         state = Path(ctx.state_dir)
         path = self.managed_path(state)
@@ -638,31 +643,50 @@ class ProjectSlash:
         prev_managed = saved.get("managed") if isinstance(saved.get("managed"), dict) else {}
         specs, by_cmd = self.desired_specs(state, limit=cap) if cap > 0 else ([], {})
         digest = core.specs_digest(specs)
+        content_digest = core.specs_content_digest(specs)
         stamp = time.time() if now is None else float(now)
+        content_changed = saved.get("last_content_digest") != content_digest
 
         if not force:
             if saved.get("ok") is True and saved.get("last_digest") == digest:
                 return {"ok": True, "skipped": "unchanged", "synced": [], "unchanged": [s.command for s in specs],
-                        "deleted": [], "failed": []}
+                        "reordered": [], "deleted": [], "failed": []}
             last_at = saved.get("last_sync_at")
             if isinstance(last_at, (int, float)) and stamp - last_at < SYNC_MIN_SECONDS:
-                return {"ok": True, "skipped": "throttled", "synced": [], "unchanged": [], "deleted": [], "failed": []}
+                return {"ok": True, "skipped": "throttled", "synced": [], "unchanged": [],
+                        "reordered": [], "deleted": [], "failed": []}
+            if not content_changed:
+                last_reorder = saved.get("last_reorder_at")
+                if not isinstance(last_reorder, (int, float)):
+                    last_reorder = last_at
+                if isinstance(last_reorder, (int, float)) and stamp - last_reorder < REORDER_MIN_SECONDS:
+                    return {"ok": True, "skipped": "throttled", "synced": [], "unchanged": [],
+                            "reordered": [], "deleted": [], "failed": []}
 
         if not self._sync_lock.acquire(blocking=False):
-            return {"ok": True, "skipped": "busy", "synced": [], "unchanged": [], "deleted": [], "failed": []}
+            return {"ok": True, "skipped": "busy", "synced": [], "unchanged": [],
+                    "reordered": [], "deleted": [], "failed": []}
         try:
             fixed_names = {item.command for item in app_manifest.SLASH_COMMANDS}
-            # Include any previously managed dynamic commands plus deterministic names of inactive projects
-            # in case a previous process died before writing project-slash.json.
+            # Include previously managed commands plus current and legacy deterministic names of all projects
+            # so upgrades and crash recovery still clean up stale Covey commands without touching unrelated ones.
             candidate_managed = set(prev_managed.keys())
-            for rec in projects.records(state):
-                cmd = core.command_name(rec)
+            all_recs = projects.records(state)
+            for rec in all_recs:
+                for cmd in (core.command_name(rec), core.legacy_command_name(rec)):
+                    if cmd and cmd not in fixed_names:
+                        candidate_managed.add(cmd)
+            for cmd in core.command_names(all_recs).values():
                 if cmd and cmd not in fixed_names:
                     candidate_managed.add(cmd)
             runner_fn = self._sync_fn or slash_commands.sync_dynamic
-            result = runner_fn(ctx.profile, specs, candidate_managed, fixed_names=fixed_names)
+            result = runner_fn(
+                ctx.profile, specs, candidate_managed,
+                fixed_names=fixed_names, bottom_anchor=core.FIXED_COMMAND,
+            )
             ids = result.get("ids") if isinstance(result.get("ids"), dict) else {}
             deleted = set(result.get("deleted") or ())
+            reordered = list(result.get("reordered") or ())
             new_managed = {}
             for spec in specs:
                 rec = by_cmd.get(spec.command)
@@ -683,12 +707,19 @@ class ProjectSlash:
                 if cmd not in new_managed and cmd not in deleted and isinstance(entry, dict):
                     if any(item[0] == cmd for item in (result.get("failed") or ())):
                         new_managed[cmd] = entry
+            did_reorder = bool(reordered) or not content_changed
             with resource_lock("project-slash", str(path)):
                 existing_doc = read_for_write(path)
+                prev_reorder_at = existing_doc.get("last_reorder_at")
+                next_reorder_at = stamp if did_reorder or not isinstance(prev_reorder_at, (int, float)) else prev_reorder_at
                 write_json(path, {
                     "managed": new_managed,
                     "last_digest": digest if result.get("ok") else str(existing_doc.get("last_digest") or ""),
+                    "last_content_digest": (
+                        content_digest if result.get("ok") else str(existing_doc.get("last_content_digest") or "")
+                    ),
                     "last_sync_at": stamp,
+                    "last_reorder_at": next_reorder_at,
                     "updated_at": utc_now_iso(),
                     "ok": bool(result.get("ok")),
                     "error": str(result.get("error") or ""),
@@ -699,7 +730,7 @@ class ProjectSlash:
             if synced_n or deleted or not result.get("ok"):
                 self.runtime.log(
                     f"project slash sync ok={bool(result.get('ok'))} synced={synced_n} "
-                    f"unchanged={unchanged_n} deleted={len(deleted)} "
+                    f"reordered={len(reordered)} unchanged={unchanged_n} deleted={len(deleted)} "
                     f"error={result.get('error') or '-'}"
                 )
             return result

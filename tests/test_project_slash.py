@@ -64,55 +64,92 @@ class CoreProjectSlashTests(unittest.TestCase):
         folded = self._rec("222233334444", "收起的专项", state=projects.PAUSED, reason=projects.IDLE)
         done = self._rec("333344445555", "刚收尾专项", state=projects.DONE, reason="已完成")
 
-        self.assertEqual(core.command_name(mixed), "p_cua_covey_2837")
-        self.assertEqual(core.command_name(pure_cn), "p_be0179")
-        long_cmd = core.command_name(long_en)
-        self.assertRegex(long_cmd, core.VALID_CMD_RE)
-        self.assertLessEqual(len(long_cmd), 32)
-        self.assertTrue(long_cmd.endswith("_abcd"))
+        self.assertEqual(core.command_name(mixed), "p2837")
+        self.assertEqual(core.command_name(pure_cn), "pbe01")
+        self.assertEqual(core.command_name(long_en), "pabcd")
+        self.assertEqual(core.legacy_command_name(mixed), "p_cua_covey_2837")
+        self.assertEqual(core.legacy_command_name(pure_cn), "p_be0179")
 
         for rec in (mixed, pure_cn, long_en, paused, folded, done):
             spec = core.command_spec(rec)
             self.assertRegex(spec.command, core.VALID_CMD_RE)
+            self.assertEqual(len(spec.command), 5)
             self.assertLessEqual(len(spec.description), core.DESC_MAX)
             self.assertEqual(spec.icon_key, core.ICON_KEY)
-        self.assertEqual(core.command_spec(mixed).description, "产品打磨与CUA全面优化Covey · 负责人")
-        self.assertEqual(core.command_spec(paused).description, "停住的专项 · 停住 · 负责人")
-        self.assertEqual(core.command_spec(folded).description, "收起的专项 · 收起 · 负责人")
-        self.assertEqual(core.command_spec(done).description, "刚收尾专项 · 已收尾 · 负责人")
-        self.assertEqual(core.command_spec(done).en_description, "刚收尾专项 · Done · Lead")
+        self.assertEqual(core.command_spec(mixed).description, "产品打磨与CUA全面优化Covey")
+        self.assertEqual(core.command_spec(mixed).en_description, "产品打磨与CUA全面优化Covey")
+        self.assertEqual(core.command_spec(paused).description, "停住的专项 · 停住")
+        self.assertEqual(core.command_spec(paused).en_description, "停住的专项 · Paused")
+        self.assertEqual(core.command_spec(folded).description, "收起的专项 · 收起")
+        self.assertEqual(core.command_spec(folded).en_description, "收起的专项 · Folded")
+        self.assertEqual(core.command_spec(done).description, "刚收尾专项 · 已收尾")
+        self.assertEqual(core.command_spec(done).en_description, "刚收尾专项 · Done")
 
-    def test_parse_slash_accepts_fixed_aliases_and_dynamic_only(self):
+    def test_command_names_auto_expand_on_four_char_prefix_collision(self):
+        recs = [
+            self._rec("2837148da5c3", "正常不冲突专项"),
+            self._rec("dead1a000001", "碰撞A"),
+            self._rec("dead1b000002", "碰撞B"),
+            self._rec("dead2c000003", "碰撞C"),
+        ]
+        names = core.command_names(recs)
+        self.assertEqual(names, {
+            "2837148da5c3": "p2837",
+            "dead1a000001": "pdead1a",
+            "dead1b000002": "pdead1b",
+            "dead2c000003": "pdead2",
+        })
+        specs = core.command_specs(recs)
+        self.assertEqual([s.command for s in specs], ["p2837", "pdead1a", "pdead1b", "pdead2"])
+        for spec in specs:
+            self.assertRegex(spec.command, core.VALID_CMD_RE)
+            self.assertRegex(spec.command, core.DYNAMIC_RE)
+
+    def test_specs_digest_tracks_order_while_content_digest_ignores_order(self):
+        s1 = core.command_spec(self._rec("2837148da5c3", "专项一"))
+        s2 = core.command_spec(self._rec("ef9e621aba53", "专项二"))
+        self.assertNotEqual(core.specs_digest([s1, s2]), core.specs_digest([s2, s1]))
+        self.assertEqual(core.specs_content_digest([s1, s2]), core.specs_content_digest([s2, s1]))
+        s2_done = core.command_spec(self._rec("ef9e621aba53", "专项二", state=projects.DONE))
+        self.assertNotEqual(core.specs_content_digest([s1, s2]), core.specs_content_digest([s1, s2_done]))
+
+    def test_parse_slash_accepts_fixed_aliases_compact_and_legacy_dynamic_only(self):
         self.assertEqual(core.parse_slash("/p"), ("fixed", "p", ""))
         self.assertEqual(core.parse_slash("/P 产品打磨 改下按钮"), ("fixed", "P", "产品打磨 改下按钮"))
         self.assertEqual(core.parse_slash(" /lead\u200b 推理 看看"), ("fixed", "lead", "推理 看看"))
         self.assertEqual(core.parse_slash("/负责人：产品打磨：看看"), ("fixed", "负责人", "产品打磨：看看"))
         self.assertEqual(core.parse_slash("/专项 推理"), ("fixed", "专项", "推理"))
+        self.assertEqual(core.parse_slash("/p2837 改一下"), ("dynamic", "p2837", "改一下"))
+        self.assertEqual(core.parse_slash("/P28371"), ("dynamic", "p28371", ""))
+        self.assertEqual(core.parse_slash("/pdead1a 看看"), ("dynamic", "pdead1a", "看看"))
         self.assertEqual(core.parse_slash("/p_cua_covey_2837 改一下"), ("dynamic", "p_cua_covey_2837", "改一下"))
         self.assertEqual(core.parse_slash("/p_be0179"), ("dynamic", "p_be0179", ""))
 
-        for nope in ("", "/", "/proxy", "/projects 1", "/p/sub/path", "/mnt/work/a", "帮我发 /p 产品", "/board"):
+        for nope in ("", "/", "/proxy", "/pair 123456", "/plan", "/projects 1", "/p123",
+                     "/p/sub/path", "/mnt/work/a", "帮我发 /p 产品", "/board"):
             with self.subTest(nope=nope):
                 self.assertIsNone(core.parse_slash(nope))
 
-    def test_match_query_and_split_args_rank_by_recent_activity_and_include_recent_done(self):
+    def test_match_query_and_split_args_rank_active_and_paused_before_recent_done(self):
         now = 1_800_000_000.0
         recs = [
             self._rec("2837148da5c3", "产品打磨与CUA全面优化Covey", updated=now - 500),
             self._rec("ea55a7eddec8", "优化Covey回复去AI味", updated=now - 400),
             self._rec("be0179bd853b", "推理服务快速部署与扩缩容", state=projects.PAUSED, updated=now - 100),
-            self._rec("791b8d521111", "Covey体验与同事痛点", state=projects.DONE, updated=now - 200),
+            self._rec("791b8d521111", "Covey体验与同事痛点", state=projects.DONE, updated=now - 50),
+            self._rec("e0d47d6a2222", "Covey近期收尾第二", state=projects.DONE, updated=now - 200),
             self._rec("500812394853", "Covey体验优化归档", state=projects.DONE, updated=now - projects.DONE_SHOWN - 3600),
             self._rec("deadbeef1234", "Covey已取消专项", state=projects.CANCELLED, updated=now - 10),
         ]
-        # Strict recent-activity order (no ACTIVE > PAUSED > FOLDED bucketing); excludes old DONE & CANCELLED.
+        # Active & paused always rank ahead of recent DONE even when DONE has a fresher timestamp;
+        # within each group, records are ordered by latest real activity descending.
         self.assertEqual(
             [r["id"] for r in core.usable_projects(recs, now=now)],
-            ["be0179bd853b", "791b8d521111", "ea55a7eddec8", "2837148da5c3"],
+            ["be0179bd853b", "ea55a7eddec8", "2837148da5c3", "791b8d521111", "e0d47d6a2222"],
         )
         self.assertEqual(
-            [r["id"] for r in core.top_projects(recs, limit=3, now=now)],
-            ["be0179bd853b", "791b8d521111", "ea55a7eddec8"],
+            [r["id"] for r in core.top_projects(recs, limit=4, now=now)],
+            ["be0179bd853b", "ea55a7eddec8", "2837148da5c3", "791b8d521111"],
         )
 
         # Unique substring hit.
@@ -120,13 +157,13 @@ class CoreProjectSlashTests(unittest.TestCase):
         self.assertEqual((status, kw, [r["id"] for r in hits], body, ntok),
                          ("unique", "产品打磨", ["2837148da5c3"], "把清其余改掉", 1))
 
-        # Ambiguous Covey includes recent DONE (within 14 days) in strict activity order; excludes old DONE & CANCELLED.
+        # Ambiguous Covey keeps active projects before recent DONE, excludes old DONE & CANCELLED.
         status, kw, hits, body, ntok = core.split_fixed_args(recs, "Covey 改一下", now=now)
         self.assertEqual(status, "ambiguous")
-        self.assertEqual([r["id"] for r in hits], ["791b8d521111", "ea55a7eddec8", "2837148da5c3"])
+        self.assertEqual([r["id"] for r in hits], ["ea55a7eddec8", "2837148da5c3", "791b8d521111", "e0d47d6a2222"])
         self.assertEqual((body, ntok), ("改一下", 1))
 
-        # Recent DONE is also reachable by hex id prefix and multi-token match.
+        # Recent DONE is still reachable by hex id prefix and multi-token match.
         self.assertEqual(core.match_query(recs, "791b8d", now=now)[1][0]["id"], "791b8d521111")
         self.assertEqual(core.match_query(recs, "Covey 痛点", now=now)[1][0]["id"], "791b8d521111")
 
@@ -159,26 +196,47 @@ class CoreProjectSlashTests(unittest.TestCase):
         self.assertEqual(stripped["zh_cn"]["content"][0][1]["image_key"], "img_v3_abc")
         self.assertEqual(stripped["zh_cn"]["content"][1][0]["text"], "第二段补充")
 
-    def test_resolve_dynamic_survives_rename_via_id_suffix(self):
+    def test_resolve_dynamic_supports_compact_expanded_and_legacy_commands(self):
         rec = self._rec("2837148da5c3", "全新改名后的专项")
-        # Old cached command name from before rename still carries _2837.
+        pure_cn = self._rec("be0179bd853b", "推理服务快速部署与扩缩容")
+        self.assertEqual(core.resolve_dynamic([rec], {}, "p2837")["id"], "2837148da5c3")
+        # Old cached legacy commands during Feishu's 5-min client cache window still route right.
         self.assertEqual(core.resolve_dynamic([rec], {}, "p_cua_covey_2837")["id"], "2837148da5c3")
+        self.assertEqual(core.resolve_dynamic([pure_cn], {}, "p_be0179")["id"], "be0179bd853b")
+        # Collision-expanded short names and legacy slug tie-breaking both resolve cleanly.
+        c1 = self._rec("dead1111aaaa", "Alpha专项")
+        c2 = self._rec("dead2222bbbb", "Beta专项")
+        self.assertEqual(core.resolve_dynamic([c1, c2], {}, "pdead1")["id"], "dead1111aaaa")
+        self.assertEqual(core.resolve_dynamic([c1, c2], {}, "pdead2")["id"], "dead2222bbbb")
+        self.assertEqual(core.resolve_dynamic([c1, c2], {}, "p_alpha_dead")["id"], "dead1111aaaa")
+        self.assertIsNone(core.resolve_dynamic([c1, c2], {}, "pdead"))
 
 
 class DynamicSlashApiTests(unittest.TestCase):
+    def _spec(self, pid, cmd, name, desc=None, en_desc=None):
+        text = name if desc is None else desc
+        en = name if en_desc is None else en_desc
+        return app_manifest.SlashCommand(f"project:{pid}", cmd, name, text, en, icon_key=core.ICON_KEY)
+
+    def _item(self, cid, cmd, desc, en_desc=None, create_time=100):
+        en = desc if en_desc is None else en_desc
+        return {
+            "command_id": cid,
+            "command": cmd,
+            "create_time": str(create_time),
+            "description": {"default_value": desc, "i18n": {"zh_cn": desc, "en_us": en}},
+            "icon": {"icon_key": core.ICON_KEY},
+        }
+
     def test_sync_dynamic_creates_updates_deletes_only_managed_and_preserves_fixed_and_custom(self):
-        spec_keep = app_manifest.SlashCommand("project:111111", "p_keep_1111", "Keep", "Keep · 负责人", "Keep · Lead",
-                                              icon_key=core.ICON_KEY)
-        spec_new = app_manifest.SlashCommand("project:222222", "p_new_2222", "New", "New · 负责人", "New · Lead",
-                                             icon_key=core.ICON_KEY)
+        spec_new = self._spec("222222", "p2222", "New")
+        spec_keep = self._spec("111111", "p1111", "Keep")
         existing = [
-            {"command_id": "c_board", "command": "board", "description": {"default_value": "看板"}},
-            {"command_id": "c_p", "command": "p", "description": {"default_value": "负责人"}},
-            {"command_id": "c_custom", "command": "custom_tool", "description": {"default_value": "别的应用命令"}},
-            {"command_id": "c_keep", "command": "p_keep_1111",
-             "description": {"default_value": "Keep · 负责人", "i18n": {"zh_cn": "Keep · 负责人", "en_us": "Keep · Lead"}},
-             "icon": {"icon_key": core.ICON_KEY}},
-            {"command_id": "c_old", "command": "p_old_9999", "description": {"default_value": "旧专项 · 负责人"}},
+            {"command_id": "c_board", "command": "board", "create_time": "50", "description": {"default_value": "看板"}},
+            {"command_id": "c_custom", "command": "custom_tool", "create_time": "40", "description": {"default_value": "别的应用命令"}},
+            self._item("c_keep", "p1111", "Keep", create_time=30),
+            {"command_id": "c_old", "command": "p_old_9999", "create_time": "20", "description": {"default_value": "旧专项 · 负责人"}},
+            {"command_id": "c_p", "command": "p", "create_time": "10", "description": {"default_value": "负责人"}},
         ]
         calls = []
 
@@ -194,38 +252,111 @@ class DynamicSlashApiTests(unittest.TestCase):
                 return subprocess.CompletedProcess(argv, 0, json.dumps({"ok": True, "data": {"action": "deleted", "command_id": cid}}), "")
             raise AssertionError(f"unexpected argv: {argv}")
 
-        res = slash_commands.sync_dynamic(
-            "covey",
-            [spec_keep, spec_new],
-            managed_commands={"p_keep_1111", "p_old_9999"},
-            fixed_names={"usage", "board", "proxy", "settings", "p"},
-            runner=runner,
-        )
+        with mock.patch.object(slash_commands.time, "sleep"):
+            res = slash_commands.sync_dynamic(
+                "covey",
+                [spec_new, spec_keep],
+                managed_commands={"p1111", "p_old_9999"},
+                fixed_names={"usage", "board", "proxy", "settings", "p"},
+                bottom_anchor="p",
+                runner=runner,
+            )
         self.assertTrue(res["ok"])
-        self.assertEqual(res["unchanged"], ["p_keep_1111"])
-        self.assertEqual(res["synced"], ["p_new_2222"])
+        self.assertEqual(res["unchanged"], ["p1111"])
+        self.assertEqual(res["synced"], ["p2222"])
+        self.assertEqual(res["reordered"], [])
         self.assertEqual(res["deleted"], ["p_old_9999"])
-        self.assertEqual(res["ids"], {"p_keep_1111": "c_keep", "p_new_2222": "new_p_new_2222"})
-        # Never touched board, p or custom_tool.
+        self.assertEqual(res["ids"], {"p1111": "c_keep", "p2222": "new_p2222"})
         deleted_ids = [argv[argv.index("--command-id") + 1] for argv in calls if "+slash-command-delete" in argv]
         self.assertEqual(deleted_ids, ["c_old"])
 
-    def test_sync_dynamic_registers_ten_commands_oldest_first_without_recreating_existing(self):
-        specs = [
-            app_manifest.SlashCommand(f"project:{i:06x}", f"p_proj_{i:04x}", f"专项{i}", f"专项{i} · 负责人",
-                                      f"专项{i} · Lead", icon_key=core.ICON_KEY)
-            for i in range(10)
+    def test_sync_dynamic_minimally_recreates_misordered_prefix_and_keeps_fixed_p_at_bottom(self):
+        # Simulate Feishu's create_time-desc server store to prove real display order aligns after every sync.
+        clock = [100]
+        online = [
+            self._item("c_1", "p1111", "专项一", create_time=90),
+            {"command_id": "c_p", "command": "p", "create_time": "80", "description": {"default_value": "负责人"}},
+            self._item("c_2", "p2222", "专项二", create_time=70),
+            self._item("c_3", "p3333", "专项三", create_time=60),
         ]
-        # Existing 4 legacy menu commands + /p + 1 already matching dynamic command (= 15 total after sync).
+        ops = []
+
+        def runner(argv, **kw):
+            if "+slash-command-list" in argv:
+                ordered = sorted(online, key=lambda r: int(r["create_time"]), reverse=True)
+                return subprocess.CompletedProcess(argv, 0, json.dumps({"ok": True, "data": {"items": ordered}}), "")
+            if "+slash-command-delete" in argv:
+                cid = argv[argv.index("--command-id") + 1]
+                row = next((r for r in online if r["command_id"] == cid), None)
+                ops.append(("delete", row["command"] if row else cid))
+                online[:] = [r for r in online if r["command_id"] != cid]
+                return subprocess.CompletedProcess(argv, 0, json.dumps({"ok": True, "data": {"action": "deleted", "command_id": cid}}), "")
+            if "+slash-command-create" in argv:
+                cmd = argv[argv.index("--command") + 1]
+                desc = argv[argv.index("--description") + 1]
+                en_args = [argv[i + 1] for i, a in enumerate(argv) if a == "--description-i18n" and argv[i + 1].startswith("en_us=")]
+                en_desc = en_args[0].split("=", 1)[1] if en_args else desc
+                ops.append(("create", cmd))
+                existing = next((r for r in online if r["command"] == cmd), None)
+                if existing is not None:
+                    existing["description"] = {"default_value": desc, "i18n": {"zh_cn": desc, "en_us": en_desc}}
+                    return subprocess.CompletedProcess(argv, 0, json.dumps({"ok": True, "data": {"command_id": existing["command_id"]}}), "")
+                clock[0] += 2
+                cid = f"c_{cmd}_{clock[0]}"
+                online.append(self._item(cid, cmd, desc, en_desc, create_time=clock[0]))
+                return subprocess.CompletedProcess(argv, 0, json.dumps({"ok": True, "data": {"command_id": cid}}), "")
+            raise AssertionError(f"unexpected argv: {argv}")
+
+        s1 = self._spec("111111", "p1111", "专项一")
+        s2 = self._spec("222222", "p2222", "专项二")
+        s3 = self._spec("333333", "p3333", "专项三")
+        managed = {"p1111", "p2222", "p3333"}
+        fixed = {"p"}
+
+        # 1. /p is sandwiched in the middle: recreate dynamic items oldest-first above /p without touching /p.
+        with mock.patch.object(slash_commands.time, "sleep") as sleep_mock:
+            r1 = slash_commands.sync_dynamic("covey", [s1, s2, s3], managed, fixed_names=fixed, bottom_anchor="p", runner=runner)
+        self.assertTrue(r1["ok"])
+        self.assertEqual(r1["reordered"], ["p1111", "p2222", "p3333"])
+        self.assertEqual([r["command"] for r in sorted(online, key=lambda r: int(r["create_time"]), reverse=True)],
+                         ["p1111", "p2222", "p3333", "p"])
+        self.assertFalse(any(op == ("delete", "p") for op in ops))
+        self.assertGreaterEqual(sleep_mock.call_count, 2)  # Spaced across Feishu's 1s create_time resolution.
+
+        # 2. MRU jump (p3333 jumps to #1): only p3333 is deleted and recreated; p1111, p2222, p stay untouched!
+        ops.clear()
+        with mock.patch.object(slash_commands.time, "sleep"):
+            r2 = slash_commands.sync_dynamic("covey", [s3, s1, s2], managed, fixed_names=fixed, bottom_anchor="p", runner=runner)
+        self.assertTrue(r2["ok"])
+        self.assertEqual(r2["reordered"], ["p3333"])
+        self.assertEqual(r2["unchanged"], ["p1111", "p2222"])
+        self.assertEqual(ops, [("delete", "p3333"), ("create", "p3333")])
+        self.assertEqual([r["command"] for r in sorted(online, key=lambda r: int(r["create_time"]), reverse=True)],
+                         ["p3333", "p1111", "p2222", "p"])
+
+        # 3. p3333 finishes (moves below p1111/p2222 and changes description): p3333 stays in place with --force
+        # update while only p1111 and p2222 recreate above it.
+        ops.clear()
+        s3_done = self._spec("333333", "p3333", "专项三", "专项三 · 已收尾", "专项三 · Done")
+        with mock.patch.object(slash_commands.time, "sleep"):
+            r3 = slash_commands.sync_dynamic("covey", [s1, s2, s3_done], managed, fixed_names=fixed, bottom_anchor="p", runner=runner)
+        self.assertTrue(r3["ok"])
+        self.assertEqual(r3["reordered"], ["p1111", "p2222"])
+        self.assertEqual(r3["synced"], ["p1111", "p2222", "p3333"])
+        self.assertEqual(ops, [
+            ("delete", "p2222"), ("create", "p2222"),
+            ("delete", "p1111"), ("create", "p1111"),
+            ("create", "p3333"),  # --force in-place update without delete
+        ])
+        self.assertEqual([r["command"] for r in sorted(online, key=lambda r: int(r["create_time"]), reverse=True)],
+                         ["p1111", "p2222", "p3333", "p"])
+
+    def test_sync_dynamic_registers_ten_commands_oldest_first_preserving_aligned_bottom_suffix(self):
+        specs = [self._spec(f"{i:06x}", f"p{i:04x}", f"专项{i}") for i in range(10)]
+        # Bottom dynamic command p0009 already sits above /p, so only p0008..p0000 are created oldest-first.
         existing = [
-            {"command_id": "c_u", "command": "usage", "description": {"default_value": "用量"}},
-            {"command_id": "c_b", "command": "board", "description": {"default_value": "看板"}},
-            {"command_id": "c_px", "command": "proxy", "description": {"default_value": "代答"}},
-            {"command_id": "c_s", "command": "settings", "description": {"default_value": "设置"}},
-            {"command_id": "c_p", "command": "p", "description": {"default_value": "负责人"}},
-            {"command_id": "c_0", "command": "p_proj_0000",
-             "description": {"default_value": "专项0 · 负责人", "i18n": {"zh_cn": "专项0 · 负责人", "en_us": "专项0 · Lead"}},
-             "icon": {"icon_key": core.ICON_KEY}},
+            self._item("c_9", "p0009", "专项9", create_time=20),
+            {"command_id": "c_p", "command": "p", "create_time": "10", "description": {"default_value": "负责人"}},
         ]
         created_order = []
 
@@ -238,19 +369,19 @@ class DynamicSlashApiTests(unittest.TestCase):
                 return subprocess.CompletedProcess(argv, 0, json.dumps({"ok": True, "data": {"command_id": "cid_" + cmd}}), "")
             raise AssertionError(f"unexpected argv: {argv}")
 
-        res = slash_commands.sync_dynamic(
-            "covey", specs, managed_commands={"p_proj_0000"},
-            fixed_names={"usage", "board", "proxy", "settings", "p"}, runner=runner,
-        )
+        with mock.patch.object(slash_commands.time, "sleep"):
+            res = slash_commands.sync_dynamic(
+                "covey", specs, managed_commands={"p0009"},
+                fixed_names={"usage", "board", "proxy", "settings", "p"}, bottom_anchor="p", runner=runner,
+            )
         self.assertTrue(res["ok"])
         self.assertEqual(len(res["wanted"]), 10)
-        self.assertEqual(res["unchanged"], ["p_proj_0000"])
+        self.assertEqual(res["unchanged"], ["p0009"])
         self.assertEqual(len(res["synced"]), 9)
+        self.assertEqual(res["reordered"], [])
         self.assertEqual(res["deleted"], [])
-        # Created oldest-activity first so Feishu's create_time-desc list places fresher projects higher.
-        self.assertEqual(created_order, [f"p_proj_{i:04x}" for i in range(9, 0, -1)])
-        # Result lists preserve desired activity order.
-        self.assertEqual(res["synced"], [f"p_proj_{i:04x}" for i in range(1, 10)])
+        self.assertEqual(created_order, [f"p{i:04x}" for i in range(8, -1, -1)])
+        self.assertEqual(res["synced"], [f"p{i:04x}" for i in range(0, 9)])
 
     def test_delete_command_treats_not_found_as_idempotent_success(self):
         not_found = lambda argv, **kw: subprocess.CompletedProcess(
@@ -432,49 +563,67 @@ class ProjectSlashEndToEndTests(UnifiedCase):
     def test_dynamic_project_slash_delivers_with_body_opens_form_bare_and_syncs_with_throttle(self):
         synced_calls = []
 
-        def fake_sync(profile, specs, managed, *, fixed_names=()):
-            synced_calls.append(([s.command for s in specs], set(managed), set(fixed_names)))
+        def fake_sync(profile, specs, managed, *, fixed_names=(), bottom_anchor=""):
+            synced_calls.append(([s.command for s in specs], set(managed), set(fixed_names), bottom_anchor))
             return {"ok": True, "error": "", "detail": "", "wanted": [s.command for s in specs],
-                    "synced": [s.command for s in specs], "unchanged": [], "deleted": [], "failed": [],
+                    "synced": [s.command for s in specs], "unchanged": [], "reordered": [], "deleted": [], "failed": [],
                     "ids": {s.command: "cid_" + s.command for s in specs}}
 
         self.app.project_slash._sync_fn = fake_sync
         r1 = self.app.project_slash.sync_dynamic(self.ctx, now=1000.0)
         self.assertTrue(r1["ok"])
         self.assertEqual(len(synced_calls), 1)
-        # Non-cancelled projects (active p1, p2 and idle-folded p3) all compete by recent activity; fixed protected.
-        self.assertEqual(synced_calls[0][0], ["p_cua_covey_2837", "p_covey_ai_ea55", "p_be0179"])
+        # Compact 5-char short codes in real activity order; legacy names included in candidate managed set for cleanup.
+        self.assertEqual(synced_calls[0][0], ["p2837", "pea55", "pbe01"])
+        self.assertIn("p_cua_covey_2837", synced_calls[0][1])
+        self.assertIn("p_be0179", synced_calls[0][1])
         self.assertIn("p", synced_calls[0][2])
-        self.assertIn("board", synced_calls[0][2])
+        self.assertEqual(synced_calls[0][3], "p")
 
         # Unchanged digest makes 0 calls.
         r2 = self.app.project_slash.sync_dynamic(self.ctx, now=1050.0)
         self.assertEqual(r2.get("skipped"), "unchanged")
         self.assertEqual(len(synced_calls), 1)
 
-        # Rename within throttle window is throttled; after 30s syncs incrementally.
-        projects.set_name(self.ctx.state_dir, self.p1["id"], "产品打磨NewName")
-        r3 = self.app.project_slash.sync_dynamic(self.ctx, now=1010.0)
-        self.assertEqual(r3.get("skipped"), "throttled")
-        r4 = self.app.project_slash.sync_dynamic(self.ctx, now=1040.0)
-        self.assertTrue(r4["ok"])
+        # Pure order swap (p2 jumps ahead of p1) respects REORDER_MIN_SECONDS (180s) cooldown, then syncs.
+        write_json(projects.record_path(self.ctx.state_dir, self.p2["id"]), {
+            **projects.read_record(self.ctx.state_dir, self.p2["id"]),
+            "updated_at": time.time() + 120,
+        })
+        r_order_early = self.app.project_slash.sync_dynamic(self.ctx, now=1060.0)
+        self.assertEqual(r_order_early.get("skipped"), "throttled")
+        self.assertEqual(len(synced_calls), 1)
+        r_order_due = self.app.project_slash.sync_dynamic(self.ctx, now=1185.0)
+        self.assertTrue(r_order_due["ok"])
         self.assertEqual(len(synced_calls), 2)
-        self.assertIn("p_cua_covey_2837", synced_calls[1][1])  # Old name included in managed set for cleanup.
+        self.assertEqual(synced_calls[1][0], ["pea55", "p2837", "pbe01"])
 
-        # Dynamic command with body delivers directly (even old cached name still hits p1!).
+        # Content change (rename) within 30s is throttled; after 30s syncs without waiting 180s.
+        projects.set_name(self.ctx.state_dir, self.p1["id"], "产品打磨NewName")
+        r3 = self.app.project_slash.sync_dynamic(self.ctx, now=1200.0)
+        self.assertEqual(r3.get("skipped"), "throttled")
+        r4 = self.app.project_slash.sync_dynamic(self.ctx, now=1220.0)
+        self.assertTrue(r4["ok"])
+        self.assertEqual(len(synced_calls), 3)
+
+        # Compact dynamic command and legacy cached command both deliver straight to p1's lead.
+        self.send("/p2837 新短码测试", mid="om_dyn_new")
         self.send("/p_cua_covey_2837 请看这个", mid="om_dyn_1")
-        self.assertEqual(len(self.lead_events), 1)
+        self.assertEqual(len(self.lead_events), 2)
         self.assertEqual(self.lead_events[0][0], self.p1["lead_topic_id"])
-        self.assertEqual(self.lead_events[0][1]["content"], "请看这个")
+        self.assertEqual(self.lead_events[0][1]["content"], "新短码测试")
+        self.assertEqual(self.lead_events[1][0], self.p1["lead_topic_id"])
+        self.assertEqual(self.lead_events[1][1]["content"], "请看这个")
 
-        # Bare dynamic command opens direct talk form.
-        self.send("/p_covey_ai_ea55", mid="om_dyn_2")
+        # Bare compact dynamic command opens direct talk form.
+        self.send("/pea55", mid="om_dyn_2")
         self.assertEqual(len(self.sent_cards), 1)
         self.assertIn("发给「优化Covey回复去AI味」负责人", json.dumps(self.sent_cards[0][2], ensure_ascii=False))
 
-        # Persisted managed state exists.
+        # Persisted managed state records order-sensitive and content digests.
         state_doc = read_object(self.app.project_slash.managed_path(self.ctx.state_dir))
         self.assertTrue(state_doc.get("ok"))
+        self.assertTrue(state_doc.get("last_content_digest"))
 
     def test_thread_team_group_and_stranger_are_never_intercepted_while_personal_group_works(self):
         # Thread reply is never intercepted (routes to thread's own topic, not project lead).
@@ -557,7 +706,7 @@ class ProjectSlashEndToEndTests(UnifiedCase):
         synced_calls = []
         online = set()
 
-        def fake_sync(profile, specs, managed, *, fixed_names=()):
+        def fake_sync(profile, specs, managed, *, fixed_names=(), bottom_anchor=""):
             wanted = {s.command for s in specs}
             synced_calls.append(([s.command for s in specs], set(managed)))
             deleted = sorted((online & set(managed)) - wanted)
@@ -565,7 +714,7 @@ class ProjectSlashEndToEndTests(UnifiedCase):
             created = sorted(wanted - online)
             online.update(wanted)
             return {"ok": True, "error": "", "detail": "", "wanted": [s.command for s in specs],
-                    "synced": created, "unchanged": sorted(wanted - set(created)), "deleted": deleted, "failed": [],
+                    "synced": created, "unchanged": sorted(wanted - set(created)), "reordered": [], "deleted": deleted, "failed": [],
                     "ids": {s.command: "cid_" + s.command for s in specs}}
 
         self.app.project_slash._sync_fn = fake_sync
@@ -741,14 +890,14 @@ class ProjectSlashEndToEndTests(UnifiedCase):
                           chat_id=CHAT, status="running")
 
         specs, _ = self.app.project_slash.desired_specs(self.ctx.state_dir, limit=3)
-        self.assertEqual([s.command for s in specs], ["p_be0179", "p_cua_covey_2837", "p_covey_ai_ea55"])
+        self.assertEqual([s.command for s in specs], ["pbe01", "p2837", "pea55"])
 
         self.send("/p", mid="m_fresh_order")
         _, _, picker = self.sent_cards[0]
         btns = [b for b in _buttons(picker) if (b.get("behaviors") or [{}])[0].get("value", {}).get("project_id")]
         self.assertEqual(btns[0]["behaviors"][0]["value"]["project_id"], self.p3["id"])
 
-    def test_recent_done_project_appears_labeled_and_auto_reopens_across_all_three_paths(self):
+    def test_recent_done_project_ranks_after_active_and_auto_reopens_across_all_three_paths(self):
         from covey.app.project import project_loop
 
         now = time.time()
@@ -759,7 +908,8 @@ class ProjectSlashEndToEndTests(UnifiedCase):
         cancelled = self._make_project("deadbeef0000", "已降级专项", state=projects.CANCELLED,
                                        reason=projects.DOWNGRADED, updated=now + 120)
 
-        # 1. /p picker card ranks recent_done first with “已收尾”, keeps ACTIVE clean (no “在做”), omits old/cancelled.
+        # 1. /p picker card keeps active/paused p1..p3 ahead of recent_done (even with fresher updated_at),
+        # labels recent_done as “已收尾”, keeps ACTIVE clean (no “在做”), and omits old/cancelled.
         self.send("/p", mid="m_done_picker")
         _, picker_mid, picker = self.sent_cards[0]
         dumped = json.dumps(picker, ensure_ascii=False)
@@ -769,11 +919,15 @@ class ProjectSlashEndToEndTests(UnifiedCase):
         self.assertNotIn("在做", dumped)
         self.assertNotIn(old_done["name"], dumped)
         self.assertNotIn(cancelled["name"], dumped)
+        btns = [b for b in _buttons(picker) if (b.get("behaviors") or [{}])[0].get("value", {}).get("project_id")]
+        self.assertEqual([b["behaviors"][0]["value"]["project_id"] for b in btns],
+                         [self.p1["id"], self.p2["id"], self.p3["id"], recent_done["id"]])
 
-        # 2. desired_specs (/) Top-N includes recent_done with “已收尾 · 负责人” and excludes old/cancelled.
+        # 2. desired_specs (/) Top-N keeps active/paused first, recent_done after with clean “· 已收尾” (no “· 负责人”).
         specs, _ = self.app.project_slash.desired_specs(self.ctx.state_dir, limit=10)
-        self.assertEqual(specs[0].command, "p_seed_e0d4")
-        self.assertEqual(specs[0].description, "Seed接入网关与扩缩 · 已收尾 · 负责人")
+        self.assertEqual([s.command for s in specs], ["p2837", "pea55", "pbe01", "pe0d4"])
+        self.assertEqual(specs[0].description, "产品打磨与CUA全面优化Covey")
+        self.assertEqual(specs[3].description, "Seed接入网关与扩缩 · 已收尾")
         self.assertNotIn(core.command_name(old_done), [s.command for s in specs])
         self.assertNotIn(core.command_name(cancelled), [s.command for s in specs])
 
@@ -807,8 +961,13 @@ class ProjectSlashEndToEndTests(UnifiedCase):
         self.assertEqual(projects.read_record(self.ctx.state_dir, recent_done["id"])["state"], projects.ACTIVE)
         self.assertIn("img_reopen", self.lead_events[-1][1]["content"])
 
-        # Path C: dynamic /p_<...> command reopens DONE -> ACTIVE.
+        # Path C: both compact /pe0d4 and legacy /p_seed_e0d4 reopen DONE -> ACTIVE.
         projects.set_state(self.ctx.state_dir, recent_done["id"], projects.DONE, "三次收尾")
+        self.send("/pe0d4 短码唤醒", mid="om_reopen_dyn_new")
+        self.assertEqual(projects.read_record(self.ctx.state_dir, recent_done["id"])["state"], projects.ACTIVE)
+        self.assertEqual(self.lead_events[-1][1]["content"], "短码唤醒")
+
+        projects.set_state(self.ctx.state_dir, recent_done["id"], projects.DONE, "四次收尾")
         self.send("/p_seed_e0d4 再查一下", mid="om_reopen_dyn")
         self.assertEqual(projects.read_record(self.ctx.state_dir, recent_done["id"])["state"], projects.ACTIVE)
         self.assertEqual(self.lead_events[-1][1]["content"], "再查一下")
