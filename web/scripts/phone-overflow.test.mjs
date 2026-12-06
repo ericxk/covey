@@ -138,7 +138,7 @@ test('网页的样式表里没有竖排又允许换列的 flex 盒子', () => {
   assert.deepEqual(columnWraps(sheets()), []);
 });
 
-test('手机一级页竖着滚的滚动区（看板、话题、专项一览、对话）横向一律不滚', () => {
+test('手机上各页竖着滚的滚动区（看板、话题、专项一览、对话、专项简报、规矩与文件、专项记忆、没有负责人时的话题列表）横向一律不滚', () => {
   const css = fs.readFileSync(path.join(CV, 'mobile.css'), 'utf8');
   const held = new Set();
   postcss.parse(css).walkRules((rule) => {
@@ -150,5 +150,5 @@ test('手机一级页竖着滚的滚动区（看板、话题、专项一览、�
       for (const m of sel.matchAll(/\.([\w-]+)/gu)) held.add(m[1]);
     }
   });
-  for (const box of ['nb-scroll', 'tl-page', 'pl-page', 'feed']) assert.ok(held.has(box), `${box} 在手机上没有 overflow-x:hidden`);
+  for (const box of ['nb-scroll', 'tl-page', 'pl-page', 'feed', 'bo-page', 'a-prmob', 'pm-scroll', 'scroll']) assert.ok(held.has(box), `${box} 在手机上没有 overflow-x:hidden`);
 });

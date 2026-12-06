@@ -3,12 +3,13 @@ import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { ArrowLeft, ChevronDown } from 'lucide-react';
 import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
+import { backStep } from './pageMotion';
 
-/** 返回键：站内有上一页就后退（回到你来的那一页、那个滚动位置，像 App 的返回）；从链接直接打开的没有上一页，去页面给的上一级 */
+/** 返回键：站内有上一页就后退（回到你来的那一页、那个滚动位置，像 App 的返回）；从链接直接打开的没有上一页，换成页面给的上一级（pageMotion.ts 的 backStep） */
 function goBack(nav: ReturnType<typeof useNavigate>, fallback: string): void {
-  const idx: unknown = (window.history.state as { idx?: unknown } | null)?.idx;
-  if (typeof idx === 'number' && idx > 0) nav(-1);
-  else nav(fallback);
+  const step = backStep((window.history.state as { idx?: unknown } | null)?.idx, fallback);
+  if ('delta' in step) nav(step.delta);
+  else nav(step.to, { replace: true });
 }
 
 /** 页面头：电脑一行标题；手机是顶栏（汉堡或返回）。expand：手机上点标题区把副标题（专项的目标）展开成几行，再点收起 */

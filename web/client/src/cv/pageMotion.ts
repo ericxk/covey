@@ -93,6 +93,12 @@ const EDITABLE = 'input:not([type=checkbox]):not([type=radio]):not([type=range])
 /** 手机端二级聊天页（带返回键的话题页与专项详情页，不含 /projects 列表页）隐藏底部导航栏，释放输入与对话高度 */
 export const hidePhoneTabs = (pathname: string): boolean => pathname.startsWith('/topics/') || pathname.startsWith('/projects/');
 
+/** 页头返回键往哪走（Head.tsx）：站内有上一页就后退；从链接直接打开的（history.state.idx 是 0 或没有）换成页面给的上一级。
+ *  换（replace）而不是压一页：从飞书卡片打开专项里的话题，压一页去专项页以后专项页的 idx 是 1，再按返回又退回话题，两页来回打转出不去 */
+export function backStep(idx: unknown, fallback: string): { delta: number } | { to: string } {
+  return typeof idx === 'number' && idx > 0 ? { delta: -1 } : { to: fallback };
+}
+
 export interface KeyboardFitView {
   height: number;
   offsetTop: number;

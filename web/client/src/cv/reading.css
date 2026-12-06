@@ -82,8 +82,10 @@
 .cv .afoot{display:flex;flex-direction:column;align-items:flex-start;gap:2px;margin:8px 0 0;font-size:12px;line-height:20px;color:var(--t3)}
 .cv .afoot-row{display:flex;align-items:flex-start;gap:0 8px;min-width:0;max-width:100%}
 .cv .afoot-row>b{flex:none;font-weight:500;color:var(--t2)}
-.cv .afoot-bits{display:inline-flex;flex-wrap:wrap;align-items:center;gap:0 20px;min-width:0;overflow:hidden}
-/* 每项前一道细竖线，画在前面的空里；折到下一行的那项，竖线落在框外被裁掉，行首不会多出一道 */
+.cv .afoot-bits{display:inline-flex;flex-wrap:wrap;align-items:center;gap:0 20px;min-width:0;overflow:hidden;overflow-x:clip;overflow-y:visible}
+/* 每项前一道细竖线，画在前面的空里；折到下一行的那项，竖线落在框外被裁掉，行首不会多出一道。
+   只横着裁（overflow-x:clip，不认 clip 的老浏览器退回上面的 hidden）：竖线在左边框外，横着裁就够；
+   竖着不裁，复制、分享、转负责人、详情在触屏上由 a11y.css 撑到 44px 高的点击范围才不被裁成 20px */
 .cv .afoot-bits>span{position:relative}
 .cv .afoot-bits>span::before{content:"";position:absolute;left:-11px;top:50%;width:1px;height:11px;margin-top:-4px;background:var(--line2)}
 .cv .afoot-copy{flex:none;display:inline-flex;align-items:center;gap:4px;height:20px;padding:0 6px;margin-left:-8px;border:0;border-radius:6px;background:none;color:var(--t3);cursor:pointer;font-size:12px}

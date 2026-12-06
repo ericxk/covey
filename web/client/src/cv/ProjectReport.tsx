@@ -22,6 +22,12 @@ const when = (v: number, now: number): string => shortWhen(v, now);
 /** 一段的结束：和开始同一天只写钟点，跨了天照 when 写 */
 const until = (s: number, e: number, now: number): string => (dayKey(s) === dayKey(e) ? hhmm(e) : when(e, now));
 
+/** 等你那段上面的“等你 N 小时”：一律收在这一行的轨道里，放不下的截成省略号。从左半边开始的贴着起点往右写，
+ *  从右半边开始的（“还在等”的那段终点就是现在，总在最右）贴着终点往左写；以前一律从起点往右写、不换行，
+ *  手机上轨道只有两三百像素，字画出卡片，把简报整页撑得能左右拖 */
+const waitLabelBox = (a: number, b: number): React.CSSProperties =>
+  a > 50 ? { right: `calc(${100 - b}% + 2px)`, maxWidth: `calc(${b}% - 2px)` } : { left: `calc(${a}% + 2px)`, maxWidth: `calc(${100 - a}% - 2px)` };
+
 /** 一行：话题名 | 段、等你的细线、做完的勾 | 几轮 · 用时 · 等你 */
 const LaneRow: React.FC<{ l: Lane; w: Window; now: number; desktop: boolean; onOpen: (key: string) => void }> = ({ l, w, now, desktop, onOpen }) => {
   const span: number = Math.max(w.w1 - w.w0, 60);
@@ -56,7 +62,7 @@ const LaneRow: React.FC<{ l: Lane; w: Window; now: number; desktop: boolean; onO
           return (
             <React.Fragment key={`w${i}`}>
               <i className="rtl-wait" style={{ left: `${a}%`, width: `${b - a}%` }} title={`${x.open ? '还在等你' : '等过你'} ${fmtDur(x.e - x.s, false)}（${when(x.s, now)} 起）`} />
-              {x === longest && x.e - x.s >= WAIT_LABEL ? <span className="rtl-wt" style={{ left: `calc(${a}% + 2px)` }}>等你 {fmtDur(x.e - x.s, false)}{x.open ? '（还在等）' : ''}</span> : null}
+              {x === longest && x.e - x.s >= WAIT_LABEL ? <span className="rtl-wt" style={waitLabelBox(a, b)}>等你 {fmtDur(x.e - x.s, false)}{x.open ? '（还在等）' : ''}</span> : null}
             </React.Fragment>
           );
         })}
@@ -128,7 +134,7 @@ const Timeline: React.FC<{ model: ReportModel; lead: Lane | undefined; now: numb
       <div className="rtl-body">
         <div className="rtl-ax">
           {axis.map((v: number, i: number) => (
-            <span key={v} style={{ left: `${pct(v)}%` }}>{axisText[i]}</span>
+            <span key={v} style={{ left: `${pct(v)}%`, transform: pct(v) > 85 ? 'translateX(-100%)' : undefined }}>{axisText[i]}</span>
           ))}
           {nowIn ? <span className="nowt" style={{ left: `${pct(now)}%`, transform: pct(now) > 85 ? 'translateX(-100%)' : undefined }}>现在 {hhmm(now)}</span> : null}
         </div>
@@ -455,7 +461,7 @@ export const ProjectTimeline: React.FC<{ p: SnapshotProject; topics: SnapshotTop
           {noTopics ? null : <PlanVsActual model={model} sum={sum} />}
         </div>
       ) : null}
-      {p.status_reason ? <p className="t3" style={{ fontSize: 12, margin: 0 }}>{p.status_reason}</p> : null}
+      {p.status_reason ? <p className="t3" style={{ fontSize: 12, margin: 0, overflowWrap: 'anywhere' }}>{p.status_reason}</p> : null}
     </section>
   );
 };

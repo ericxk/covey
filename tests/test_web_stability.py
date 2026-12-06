@@ -101,7 +101,9 @@ class StabilityRulesTest(unittest.TestCase):
 
     def test_every_route_of_the_page_is_measured(self):
         self.assertTrue({"topics", "settings", "projects", "search", "new", "schedules"} <= set(web_shots.STABLE_PAGES))
-        self.assertTrue({"topic", "running", "hall", "lead"} <= set(web_shots.STABLE_PAGES))
+        self.assertTrue({"topic", "running", "hall", "lead", "brief"} <= set(web_shots.STABLE_PAGES))
+        # 专项简报自己竖着滚（.bo-page）：手机上它横向越界过，整页能左右拖
+        self.assertIn(".bo-page", web_shots.PAGE_SCROLLERS)
         self.assertTrue(set(web_shots.PHONE_FIRST) <= set(web_shots.STABLE_PAGES))
 
     def test_console_errors_and_narrow_viewport_fail_stability(self):

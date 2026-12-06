@@ -948,7 +948,7 @@ def shoot(base, cookie, out, browser, pages, variants=False):
 MAX_SHIFT = 0.1
 # 对话不满一屏时，第一块离对话区上沿最多这么远（px；对话区自己的上边距 16px，T1070：以前贴底排，上面空一大块）
 MAX_FEED_GAP = 48
-STABLE_PAGES = {**PAGES, "running": "/topics/" + "8" * 32, "lead": f"/projects/{PID}/chat",
+STABLE_PAGES = {**PAGES, "running": "/topics/" + "8" * 32, "lead": f"/projects/{PID}/chat", "brief": f"/projects/{PID}/brief",
                 # Every other route (U27): 话题 as a page, 设置 (a list on a phone) and its pages, 专项一览, 搜索, 新话题, 周期任务
                 "topics": "/topics", "settings": "/settings", "config": "/settings/config", "usage": "/settings/usage?r=7",
                 "projects": "/projects", "search": "/search", "new": "/new", "schedules": "/schedules"}
@@ -993,7 +993,7 @@ SHIFTS = """(() => { window.__shifts = []; try { new PerformanceObserver((list) 
     if (!e.hadRecentInput) window.__shifts.push({ v: e.value, n: (e.sources || []).map((s) => s.node && s.node.className
     ? String(s.node.className).slice(0, 40) : '').slice(0, 3) }); }).observe({ type: 'layout-shift', buffered: true }); } catch (e) {} })();"""
 # 各页自己竖着滚的那个滚动区（html、body 不滚，T1093）：横向越界时手指能把整页左右拖，露出右边一大块空白
-PAGE_SCROLLERS = ".cv :is(.nb-scroll, .tl-page, .pl-page, .feed, .st-wrap, .st-main, .st-gnav, .lx-page, .scroll, .a-prmob)"
+PAGE_SCROLLERS = ".cv :is(.nb-scroll, .tl-page, .pl-page, .feed, .st-wrap, .st-main, .st-gnav, .lx-page, .scroll, .a-prmob, .bo-page, .pm-scroll)"
 # 设置页的控件（T1237：扩展一节的几行套在量成 0 宽的盒子里，控件全被裁掉，那一节只剩大片空白）：画出来了的每个控件都要有宽度，
 # 也不被外面 overflow 是 hidden、clip 的盒子横着裁掉（auto、scroll 的能滚过去看，不算）
 SETTINGS_CONTROLS = ".cv :is(.st-wrap, .st-shell) :is(input, select, textarea, button)"

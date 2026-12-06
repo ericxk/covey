@@ -119,7 +119,8 @@ b,strong{font-weight:600}
 .ov2-head{margin:4px 0 2px;font-size:18px;line-height:26px;font-weight:600;color:var(--t1);max-width:720px}
 .ov2-rest{margin:0;max-width:680px;font-size:13px;line-height:22px;color:var(--t2);display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
 .ov2-act{margin-top:10px;display:flex;flex-wrap:wrap;align-items:center;gap:8px}
-.ov2-act .a-wb{display:flex;gap:8px;flex-wrap:wrap}
+/* 恢复按钮那一组（layout-a.css 的 .a-wb 是 flex:none）在结论带里可以收窄、自己折行：不然按一行排开定宽，窄屏上右边的按钮被带子的 overflow:hidden 裁掉 */
+.ov2-act .a-wb{display:flex;gap:8px;flex-wrap:wrap;flex:0 1 auto;min-width:0;max-width:100%}
 .ov2-now{display:flex;align-items:baseline;gap:8px;margin-top:10px;padding-top:8px;border-top:1px solid rgba(124,131,255,.14);font-size:13px;color:var(--t2);min-width:0}
 .ov2-now .dot{align-self:center;flex:none}
 .ov2-nowl{color:var(--t3);flex:none}

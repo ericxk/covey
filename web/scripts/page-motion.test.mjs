@@ -1,7 +1,7 @@
 // 切页的方向（T1002 第二期，cv/pageMotion.ts 的 motionOf）：手机进出二级页左右推、一级页之间瞬切（T1081），电脑只淡入，同一页换页签不动。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { FADE_MS, FRAMES, hidePhoneTabs, keyboardFitState, motionOf, nextKeyboardBaseline, PUSH_MS } from '../client/src/cv/pageMotion.ts';
+import { backStep, FADE_MS, FRAMES, hidePhoneTabs, keyboardFitState, motionOf, nextKeyboardBaseline, PUSH_MS } from '../client/src/cv/pageMotion.ts';
 import { composerMaxHeight } from '../client/src/cv/composerText.ts';
 
 const T = '/topics/abc';
@@ -106,4 +106,14 @@ test('手机二级聊天页隐藏底栏（话题页与专项详情页，不含 /
     chromeHeight: 80, belowHeight: 40, elTop: 500, inConv: true,
   });
   assert.equal(normalH, 360);
+});
+
+test('页头返回键：站内有上一页就后退，从链接直接打开的换成上一级、不压新页', () => {
+  assert.deepEqual(backStep(3, '/projects/p1'), { delta: -1 });
+  assert.deepEqual(backStep(0, '/projects/p1'), { to: '/projects/p1' });
+  assert.deepEqual(backStep(undefined, '/projects'), { to: '/projects' });
+  // 从飞书卡片打开专项里的话题：话题（idx 0）→ 换成专项页（仍是 idx 0）→ 再按返回换成专项一览，不再退回话题
+  const first = backStep(0, '/projects/p1');
+  assert.ok('to' in first);
+  assert.deepEqual(backStep(0, '/projects'), { to: '/projects' });
 });

@@ -122,11 +122,11 @@
 .cv.m .st-body>.st-ph{display:none}
 .cv.m .st-in.st-flat{padding-top:12px}
 
-/* 8. 一级页不左右拖（T1093）：看板、话题、专项一览、对话这几个竖着滚的页，横向一律不滚。
+/* 8. 手机上各页不左右拖（T1093）：看板、话题、专项一览、对话，以及专项页的简报、规矩与文件、记忆、没有负责人时的话题列表，横向一律不滚。
    overflow-y:auto 会把没写的 overflow-x 也算成 auto：里面哪一行没收住宽度，整页就能被手指左右拖、露出右边一大块空白。
    这里只是兜底，越界的行照样要在它自己那里收住（web_shots.py --stability 量的是这几个滚动区的 scrollWidth，越界照样报）。
    表格、代码块、筛选条这些要横着滑的，各有自己的横向滚动框，不受影响 */
-.cv.m :is(.nb-scroll,.tl-page,.pl-page,.feed){overflow-x:hidden}
+.cv.m :is(.nb-scroll,.tl-page,.pl-page,.feed,.bo-page,.a-prmob,.pm-scroll,.scroll){overflow-x:hidden}
 /* 等你卡上那句“要你定：…”两行截断：里面有一长串不带空格的（链接、路径）也照常折行、截在第二行末尾，不被裁掉半截 */
 .cv.m .nb-act .nb-clamp2{overflow-wrap:anywhere}
 /* 看板上快速答题的选项按钮：选项字长的，按钮里折行，不顶出卡片 */

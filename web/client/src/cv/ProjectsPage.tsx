@@ -69,7 +69,7 @@ interface View {
 const BriefBlock: React.FC<{ b: Brief; base: string }> = ({ b, base }) => {
   const foot: string = `${b.members.length} 个话题（${b.liveN} 在做）${b.total ? ` · 检查表 ${b.met}/${b.total} 项` : ''}`;
   if (!b.has) {
-    return b.total ? <Link to={base} className="pb-oc"><div className="pb-ocf">检查表 {b.met}/${b.total} 项 · 还没有简报</div></Link> : null;
+    return b.total ? <Link to={base} className="pb-oc"><div className="pb-ocf">检查表 {b.met}/{b.total} 项 · 还没有简报</div></Link> : null;
   }
   return (
     <Link to={`${base}/brief`} className="pb-oc">
