@@ -6,6 +6,7 @@
  * 换成别的实现（或退回全画）只改这个文件。 */
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useVirtualizer, type Virtualizer } from '@tanstack/react-virtual';
+import { measureShown, observeRectShown, shown } from './virtualHidden';
 
 export interface RowProps {
   /** 挂到行的根元素上：量高度 */
@@ -68,6 +69,9 @@ function Virtual<T>({
     overscan,
     scrollMargin: margin,
     initialRect: { width: 0, height: typeof window === 'undefined' ? 800 : window.innerHeight },
+    // 保活池藏起来的页里不量尺寸（virtualHidden.ts）：量出来全是 0，虚拟器会连着几十轮重画，手机上 React #185 白屏
+    measureElement: measureShown,
+    observeElementRect: observeRectShown,
   });
   // 列表在滚动区里的位置（scrollMargin）。T1222：以前只在挂上时的 layout effect 里量一次，可滚动区的 ref 挂在父元素上，
   // React 先跑子组件的 layout effect、后挂父元素的 ref，那时 scroller.current 还是 null，于是一直是 0、也没挂 ResizeObserver：
@@ -78,7 +82,8 @@ function Virtual<T>({
   const watch = (): void => {
     const el: HTMLDivElement | null = box.current;
     const sc: HTMLElement | null = scroller.current;
-    if (!el || !sc) return;
+    // 藏着（保活池 display:none）时量出来是 0，不当真：露出来时下面的尺寸监听会再量
+    if (!el || !sc || !shown(sc)) return;
     const m: number = Math.round(offsetIn(el, sc));
     setMargin((cur: number) => (Math.abs(cur - m) < 1 ? cur : m));
     if (typeof ResizeObserver === 'undefined') return;
@@ -86,7 +91,7 @@ function Virtual<T>({
       ro.current = new ResizeObserver(() => {
         const b: HTMLDivElement | null = box.current;
         const s: HTMLElement | null = scroller.current;
-        if (!b || !s) return;
+        if (!b || !s || !shown(s)) return;
         const n: number = Math.round(offsetIn(b, s));
         setMargin((cur: number) => (Math.abs(cur - n) < 1 ? cur : n));
       });
@@ -105,14 +110,19 @@ function Virtual<T>({
     onVirtualizer?.(v);
     return () => onVirtualizer?.(null);
   }, [v, onVirtualizer]);
+  // 每行的 ref 和序号按序号留着同一个对象：虚拟器自己重画（量到新高度、滚动）时行的属性不变，React.memo 的行跳过重画，
+  // 行里的 Link 不换 ref、不重新量。以前每次都是新对象，看得见的每一行每次提交都重挂一次 ref、再量一次
+  const rowProps = useRef<Map<number, RowProps>>(new Map());
   const vis = v.getVirtualItems();
   const top: number = vis.length ? vis[0].start - margin : 0;
   return (
     <div ref={box} className={className} style={{ ...style, height: v.getTotalSize(), position: 'relative' }}>
       <div style={{ position: 'absolute', top: 0, left: 0, right: 0, transform: `translateY(${top}px)`, display: 'flex', flexDirection: 'column' }}>
-        {vis.map((vi) => (
-          <React.Fragment key={vi.key}>{row(items[vi.index], vi.index, { ref: v.measureElement, 'data-index': vi.index })}</React.Fragment>
-        ))}
+        {vis.map((vi) => {
+          let p: RowProps | undefined = rowProps.current.get(vi.index);
+          if (!p) rowProps.current.set(vi.index, (p = { ref: v.measureElement, 'data-index': vi.index }));
+          return <React.Fragment key={vi.key}>{row(items[vi.index], vi.index, p)}</React.Fragment>;
+        })}
       </div>
     </div>
   );

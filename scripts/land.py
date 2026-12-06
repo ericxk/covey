@@ -81,6 +81,8 @@ WEB_CORE_TESTS = (
     "harness-actions.test.mjs",
     "phone-rules.test.mjs",
     "wrap-legacy-layer.test.mjs",
+    "layer-order.test.mjs",
+    "virtual-hidden.test.mjs",
 )
 WEB_VIEW_GUARD_TESTS = (
     "cross-view-consistency.test.mjs",

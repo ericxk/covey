@@ -5,6 +5,7 @@ import react from '@vitejs/plugin-react';
 import { defineConfig } from 'vite';
 import { vendorChunk } from './vite-vendor-chunks';
 import { webBuildMeta } from './vite-web-build';
+import { layerOrder } from './vite-layer-order';
 
 const shim = (name: string): string => path.resolve(__dirname, 'client/src/selfhost', name);
 
@@ -12,7 +13,7 @@ export default defineConfig({
   root: path.resolve(__dirname, 'client/selfhost'),
   publicDir: path.resolve(__dirname, 'client/public'),
   base: '/',
-  plugins: [react(), webBuildMeta()],
+  plugins: [react(), webBuildMeta(), layerOrder()],
   define: {
     __SELFHOST__: 'true',
     'process.env.CLIENT_BASE_PATH': JSON.stringify('/'),

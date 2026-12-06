@@ -56,7 +56,8 @@ test('和悬停插件一起按 postcss.config.js 的先后跑：包进 hover:hov
   assert.equal(out, squash('@layer legacy{ @media (hover:hover){ .row:hover{background:red} } .row{color:blue} }'));
   const config = fs.readFileSync(path.resolve(HERE, '..', 'postcss.config.js'), 'utf8');
   const order = [...config.matchAll(/require\('([^']+)'\)/gu)].map((m) => m[1]);
-  assert.equal(order.at(-1), './scripts/wrap-legacy-layer.cjs', `postcss.config.js 里包层要放在最后（现在是 ${order.join('、')}）`);
+  // 包层在别的插件后面（它们加的 @media 等也包进去），只排在写层序声明的插件（layer-order.cjs，声明要留在 legacy 外面）前面
+  assert.deepEqual(order.slice(-2), ['./scripts/wrap-legacy-layer.cjs', './scripts/layer-order.cjs'], `postcss.config.js 的插件先后不对（现在是 ${order.join('、')}）`);
 });
 
 test('名单和 cv/ 对得上：每个名字都有文件，没有重复，只减不增', () => {

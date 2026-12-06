@@ -55,6 +55,8 @@
     "test:phonewide": "node --test scripts/phone-overflow.test.mjs",
     "test:phonerules": "node --test scripts/phone-rules.test.mjs",
     "test:wraplayer": "node --test scripts/wrap-legacy-layer.test.mjs",
+    "test:layerorder": "node --import ./scripts/alias.mjs --test scripts/layer-order.test.mjs",
+    "test:virtualhidden": "node --import ./scripts/alias.mjs --test scripts/virtual-hidden.test.mjs",
     "test:flip": "node --import ./scripts/alias.mjs --test scripts/flip.test.mjs",
     "test:pagemotion": "node --import ./scripts/alias.mjs --test scripts/page-motion.test.mjs",
     "test:zoom": "node --import ./scripts/alias.mjs --test scripts/image-zoom.test.mjs",
