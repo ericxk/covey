@@ -613,6 +613,81 @@ class TopLevelQuestionsTest(OverviewCase):
         rows = collect(self.state, "oc_dm", NOW, NOW - 3600, NOW)["waiting"]
         self.assertEqual([row["label"] for row in rows], ["管家", "T395"])
 
+    def test_waiting_project_lead_counts_in_running_on_feishu_board_and_overview(self):
+        import os
+        from covey.app.panels import digest, pins
+        from covey.cards.overview import overview_card, sizes, split
+        from covey.core import butler, projects, topic_seen
+        from covey.core.state import write_json
+        from support.records import write_topic
+
+        prev = butler.configure_state(self.state)
+        self.addCleanup(butler.configure_state, prev)
+        pid = "a1b2c3d4e5f6"
+        lead = projects.lead_topic_id("oc_dm", pid)
+        member = "m1" * 16
+        cancelled_pid = "f6e5d4c3b2a1"
+        cancelled_lead = projects.lead_topic_id("oc_dm", cancelled_pid)
+        paused_pid = "112233445566"
+        paused_lead = projects.lead_topic_id("oc_dm", paused_pid)
+        with mock.patch.dict(os.environ, {butler.ENV: "1", projects.ENV: "1", topic_seen.PINNED_TOPICS_ENV: "1"}):
+            projects.create(self.state, {
+                **projects.new_record(chat_id="oc_dm", name="核心收口", project_id=pid),
+                "threads": [member],
+            })
+            projects.create(self.state, {
+                **projects.new_record(chat_id="oc_dm", name="已取消专项", project_id=cancelled_pid),
+                "state": projects.CANCELLED,
+            })
+            projects.create(self.state, {
+                **projects.new_record(chat_id="oc_dm", name="已暂停专项", project_id=paused_pid),
+                "state": projects.PAUSED,
+            })
+            write_topic(self.state, topic_id=lead, chat_id="oc_dm", harness_id="claude",
+                        project=projects.project_field(pid, projects.LEAD))
+            write_topic(self.state, topic_id=member, chat_id="oc_dm", harness_id="claude", topic_number=401,
+                        root_id="om_root_m", project=projects.project_field(pid, projects.MEMBER))
+            write_topic(self.state, topic_id=cancelled_lead, chat_id="oc_dm", harness_id="claude",
+                        project=projects.project_field(cancelled_pid, projects.LEAD))
+            write_topic(self.state, topic_id=paused_lead, chat_id="oc_dm", harness_id="claude",
+                        project=projects.project_field(paused_pid, projects.LEAD))
+            write_json(self.state / pins.RECORD, {
+                "schema_version": 1, "chat_id": "oc_dm", "since": NOW - 86400,
+                "keep_since": NOW - 86400, "stopped_since": NOW - 86400, "pins": [], "dismissed": {}, "results": {},
+            })
+            # Waiting active lead + ordinary waiting topic + waiting butler + cancelled/paused leads:
+            # only the active project's waiting lead increments 在做.
+            self.question("1" * 16, topic=lead, created_at=NOW - 30,
+                          questions=[{"id": "q", "header": "拍板", "question": "合入吗？"}])
+            self.question("2" * 16, topic="t1", created_at=NOW - 60)
+            self.question("3" * 16, topic=butler.butler_topic_id("oc_dm"), created_at=NOW - 45)
+            self.question("4" * 16, topic=cancelled_lead, created_at=NOW - 50)
+            self.question("5" * 16, topic=paused_lead, created_at=NOW - 40)
+
+            view = self.overview.view(self.ctx, "oc_dm", NOW)
+            self.assertEqual(view["board"]["counts"]["waiting"], 5)
+            self.assertEqual(view["board"]["counts"]["running"], 1)
+            # Non-board sizes() agrees: only the active lead row carries lead=True and increments running.
+            self.assertEqual(sizes(split(view))["waiting"], 5)
+            self.assertEqual(sizes(split(view))["running"], 1)
+            card_text = json.dumps(overview_card({k: v for k, v in view.items() if k != "board"}, NOW), ensure_ascii=False)
+            self.assertIn("5 等你", card_text)
+            self.assertIn("1 在做", card_text)
+
+            # With a running member topic in the same project, both the member and the waiting lead count as 在做.
+            self.job("om_mem", 2, topic=member, card_message_id="om_card_mem", timings={"backend_started": NOW - 60})
+            view_with_member = self.overview.view(self.ctx, "oc_dm", NOW)
+            self.assertEqual(view_with_member["board"]["counts"]["running"], 2)
+            self.assertEqual(sizes(split(view_with_member))["running"], 2)
+
+            # Feishu menu 看板 project block counts only active waiting lead in running, never paused ones.
+            collected = digest.collect(self.state, "oc_dm", NOW, NOW - 3600, NOW)
+            pview = self.app.digest.projects_view(self.ctx, "oc_dm", collected)
+            proj_row = next(item for item in pview["projects"] if item["id"] == pid)
+            paused_row = next(item for item in pview["projects"] if item["id"] == paused_pid)
+            self.assertEqual((proj_row["waiting"], proj_row["running"]), (1, 2))
+            self.assertEqual((paused_row["waiting"], paused_row["running"]), (1, 0))
+
 
 class SpeakerTest(unittest.TestCase):
     def test_the_words_of_each_speaker(self):

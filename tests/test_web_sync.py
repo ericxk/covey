@@ -2634,7 +2634,9 @@ class ExtrasTest(WebCase):
         self.topic()
         self.question(questions=[{"id": "q1", "question": "用哪个库？", "context": "决定依赖", "options": [{"label": "A"}]}],
                       asked_first={"at": T0 + 3, "text": "A 稳吗？", "event": "om_x"})
-        self.question("tok-live-0001", native_live_question=True, created_at=T0 + 1)
+        write_job(self.state, "k-live", topic_id=TOPIC, chat_id=CHAT, job_id=8, status="running", model="opus",
+                  card_message_id="om_card_live")
+        self.question("tok-live-0001", native_live_question=True, job_key="k-live", created_at=T0 + 1)
         self.question("tok-aside-001", status="set_aside", set_aside_at=T0 + 20, created_at=T0 + 2,
                       answers={"q1": {"answers": ["用户选择不回答此题（不表示同意或授权）"]}})
         self.sync.push_once(T0 + 40)

@@ -90,23 +90,6 @@ def classify_question(
     raw_status = question.get("status", "pending")
     status = raw_status if isinstance(raw_status, str) else ""
     triage_state = triage.state(question)
-    triage_held = status == "pending" and triage_state == triage.HELD
-    asks_owner = (
-        status == "pending"
-        and not question.get("display_pending")
-        and (not question.get("body_delivery_required") or question.get("body_delivery_confirmed") is True)
-        and bool(question.get("question_message_id"))
-        and bool(question.get("topic_id"))
-    )
-    unshown_for_owner = (
-        status == "pending"
-        and not asks_owner
-        and bool(question.get("topic_id"))
-        and triage_state not in (triage.HELD, triage.ANSWERED)
-    )
-    in_flight = status == "submitting"
-    uncertain = status == "uncertain"
-    is_set_aside = status == SET_ASIDE
     orphaned_live = False
     if question.get("native_live_question") is True:
         q_key = str(question.get("job_key") or "")
@@ -114,6 +97,25 @@ def classify_question(
             orphaned_live = True
         elif job_checked:
             orphaned_live = (job or {}).get("status") not in RUNNING
+    triage_held = not orphaned_live and status == "pending" and triage_state == triage.HELD
+    asks_owner = (
+        not orphaned_live
+        and status == "pending"
+        and not question.get("display_pending")
+        and (not question.get("body_delivery_required") or question.get("body_delivery_confirmed") is True)
+        and bool(question.get("question_message_id"))
+        and bool(question.get("topic_id"))
+    )
+    unshown_for_owner = (
+        not orphaned_live
+        and status == "pending"
+        and not asks_owner
+        and bool(question.get("topic_id"))
+        and triage_state not in (triage.HELD, triage.ANSWERED)
+    )
+    in_flight = status == "submitting"
+    uncertain = status == "uncertain"
+    is_set_aside = status == SET_ASIDE
     blocks_queue = (
         status in OPEN_QUESTIONS
         and question.get("blocking", True) is not False
@@ -148,7 +150,10 @@ def job_set_aside(record: Mapping[str, Any], questions: Iterable[Mapping[str, An
     if record.get("status") != "waiting_user":
         return False
     mine = [q for q in questions if question_for_job(q, record)]
-    return any(q.get("status") == SET_ASIDE for q in mine) and not any(classify_question(q).asks_owner for q in mine)
+    return (
+        any(q.get("status") == SET_ASIDE for q in mine)
+        and not any(classify_question(q, job=record, job_checked=True).asks_owner for q in mine)
+    )
 
 
 def _timestamp(record: Mapping[str, Any], *fields: str) -> float:

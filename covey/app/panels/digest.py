@@ -318,6 +318,10 @@ def collect(state, chat, slot, since, now, *, board=False, asked=False):
             waiting.append({**row(topic, turn_words.DIGEST_START, took), "kind": "start", "card": wait.card,
                             "line": turn_words.START_LINE, "meta": [waited]})
             continue
+        if wait.kind == "plain_wait":
+            waiting.append({**row(topic, turn_words.PLAIN_WAIT_LINE, took), "kind": "plain_wait", "card": wait.card,
+                            "line": turn_words.PLAIN_WAIT_LINE, "meta": [waited]})
+            continue
         ask = turn_words.ask_words(record)
         waiting.append({**row(topic, f"{turn_words.BOARD['waiting']}：{ask}" if ask else turn_words.BOARD["waiting"], took),
                         "kind": "question", "card": wait.card,
@@ -583,10 +587,19 @@ class Digest:
             # Its own state when it is not at work (core/projects.py pause_tone): 停住了 and why for a guard's pause (继续 on
             # its block), 已停止 for the owner's stop, 收起 for one folded away.
             paused = projects.pause_tone(record)
+            lead = record.get("lead_topic_id") or ""
+            topic_set = set(topics)
+            running_count = len(rows["running"] & topic_set)
+            if (record.get("state") == projects.ACTIVE and not projects.folded(record)
+                    and lead and lead in rows["waiting"] and lead not in rows["running"]):
+                running_count += 1
             found.append({"id": str(record.get("id") or ""), "name": record.get("name") or "",
                           "goal": record.get("goal") or "", "topics": topics,
-                          **{key: len(rows[key] & set(topics)) for key in ("waiting", "stopped", "stuck", "running")},
-                          "lead": record.get("lead_topic_id") or "", "_card": projects.card_message(record),
+                          "waiting": len(rows["waiting"] & topic_set),
+                          "stopped": len(rows["stopped"] & topic_set),
+                          "stuck": len(rows["stuck"] & topic_set),
+                          "running": running_count,
+                          "lead": lead, "_card": projects.card_message(record),
                           **({"folded": True} if paused == "idle" else
                              {"halted": projects.stop_reason(record) or True} if paused == "stopped" else
                              {"cancelled": True} if paused == "cancelled" else {}),

@@ -526,6 +526,136 @@ class ReceiptWakeCleanupTest(unittest.TestCase):
         self.assertEqual(Collector.tone([job], job, [qrow], False, None), "running")
         self.assertNotIn(topic, [item.topic for item in board_read.waits(state, chat, now).all])
 
+    def test_plain_wait_downstream_copy_and_ledger_classification(self):
+        from covey.app.butler import butler as butler_app
+        from covey.app.panels import digest, overview, pins
+        from covey.core import owner_ledger as ledger_core, turn_words
+        from support.records import write_topic
+
+        state = Path(_support_state_dir(self))
+        chat = "oc_pw_copy"
+        now = 1796500000.0
+        t_plain, t_start = "t_plain_copy", "t_start_copy"
+        write_topic(state, topic_id=t_plain, chat_id=chat, topic_number=11, harness_id="claude", root_id="om_r11", title="核对账单")
+        write_topic(state, topic_id=t_start, chat_id=chat, topic_number=12, harness_id="claude", root_id="om_r12", title="等待开工")
+        k_plain = job_key("om_pw_copy", 31)
+        k_start = job_key("om_st_copy", 32)
+        upsert_job_record(
+            state, k_plain, job_id=31, message_id="om_pw_copy", chat_id=chat, topic_id=t_plain,
+            status="waiting_user", card_message_id="om_card_pw", updated_at="2026-12-06T04:00:00Z",
+        )
+        upsert_job_record(
+            state, k_start, job_id=32, message_id="om_st_copy", chat_id=chat, topic_id=t_start,
+            status="waiting_workspace", timings={"received": now - 60},
+        )
+        write_json(state / "launch-forms" / "lf1.json", {
+            "topic_id": t_start, "chat_id": chat, "status": "ready", "message_id": "om_launch_12", "harness_id": "claude",
+        })
+        invalidate_directory(state / "launch-forms")
+
+        waits = board_read.waits(state, chat, now)
+        by_topic = {item.topic: item for item in waits.all}
+        self.assertEqual(by_topic[t_plain].kind, waiting.KIND_PLAIN_WAIT)
+        self.assertEqual(by_topic[t_start].kind, waiting.KIND_START)
+
+        # 1. Butler snapshot: plain_wait uses PLAIN_WAIT_LINE, never START_LINE.
+        groups = butler_app.snapshot_groups(SimpleNamespace(state_dir=state), chat, now)
+        self.assertIn(turn_words.PLAIN_WAIT_LINE, groups["waiting"][t_plain])
+        self.assertNotIn(turn_words.START_LINE, groups["waiting"][t_plain])
+        self.assertIn(turn_words.START_LINE, groups["waiting"][t_start])
+
+        # 2. Overview waiting_row: plain_wait uses PLAIN_WAIT_LINE, start keeps START_LINE.
+        ov = overview.Overview.__new__(overview.Overview)
+        ov.topics = {}
+        ov.links = {}
+        ov.profile = None
+        ov.link = lambda *a, **kw: ""
+        plain_row = ov.waiting_row(state, by_topic[t_plain])
+        start_row = ov.waiting_row(state, by_topic[t_start])
+        self.assertEqual(plain_row["ask"], turn_words.PLAIN_WAIT_LINE)
+        self.assertNotEqual(plain_row["ask"], turn_words.START_LINE)
+        self.assertEqual(start_row["ask"], turn_words.START_LINE)
+
+        # 3. Owner ledger classifies plain_wait as PLAIN_WAIT (still state=waiting), not START.
+        looked = pins.PinnedTopics(None, None)
+        looked.look(state, chat, now)
+        ledger = owner_ledger.of(state, chat, now, looked)
+        by_key = {entry.key: entry for entry in ledger.entries()}
+        self.assertIn(f"{ledger_core.PLAIN_WAIT}:{k_plain}", by_key)
+        self.assertEqual(by_key[f"{ledger_core.PLAIN_WAIT}:{k_plain}"].state, "waiting")
+        self.assertNotIn(f"{ledger_core.START}:{k_plain}", by_key)
+        self.assertIn(f"{ledger_core.START}:{k_start}", by_key)
+        self.assertEqual(ledger.counts()["waiting"], 2)
+
+        # 4. Digest / Feishu 看板 collect & link_rows: plain_wait has its own kind and copy, no 去开始 button.
+        collected = digest.collect(state, chat, now, now - 3600, now)
+        d_rows = {item["topic"]: item for item in collected["waiting"]}
+        self.assertEqual(d_rows[t_plain]["kind"], waiting.KIND_PLAIN_WAIT)
+        self.assertEqual(d_rows[t_plain]["state"], turn_words.PLAIN_WAIT_LINE)
+        self.assertEqual(d_rows[t_plain]["line"], turn_words.PLAIN_WAIT_LINE)
+        self.assertNotIn(turn_words.START_LINE, d_rows[t_plain]["line"])
+        self.assertEqual(d_rows[t_start]["kind"], "start")
+        self.assertEqual(d_rows[t_start]["line"], turn_words.START_LINE)
+        dg = digest.Digest.__new__(digest.Digest)
+        dg.urls = lambda ctx, pairs: {pair: f"https://example.invalid/{pair[0]}" for pair in pairs}
+        dg.link_rows(SimpleNamespace(state_dir=state), collected)
+        self.assertNotIn("act", d_rows[t_plain])
+        self.assertEqual(d_rows[t_start]["act"], turn_words.START_ACT)
+
+    def test_orphaned_native_live_question_never_counts_as_waiting_across_waiting_on_and_board_read(self):
+        state = Path(_support_state_dir(self))
+        chat = "oc_orphan"
+        now = 1796500000.0
+        k_done = job_key("om_done_orphan", 41)
+        k_run = job_key("om_run_live", 42)
+        done_job = upsert_job_record(
+            state, k_done, job_id=41, message_id="om_done_orphan", chat_id=chat, topic_id="t_orphan", status="done",
+        )
+        run_job = upsert_job_record(
+            state, k_run, job_id=42, message_id="om_run_live", chat_id=chat, topic_id="t_live", status="running",
+        )
+        q_orphan = {
+            "token": "b" * 16, "topic_id": "t_orphan", "chat_id": chat, "job_key": k_done, "status": "pending",
+            "native_live_question": True, "question_message_id": "om_q_orphan", "created_at": now - 300,
+            "questions": [{"id": "q0", "question": "孤儿题"}],
+        }
+        q_no_key = {
+            "token": "c" * 16, "topic_id": "t_nokey", "chat_id": chat, "job_key": "", "status": "pending",
+            "native_live_question": True, "question_message_id": "om_q_nokey", "created_at": now - 300,
+            "questions": [{"id": "q0", "question": "无键孤儿题"}],
+        }
+        q_live = {
+            "token": "d" * 16, "topic_id": "t_live", "chat_id": chat, "job_key": k_run, "status": "pending",
+            "native_live_question": True, "question_message_id": "om_q_live", "created_at": now - 300,
+            "questions": [{"id": "q0", "question": "活跃原生题"}],
+        }
+        # classify_question: orphaned_live must clear asks_owner, unshown_for_owner, triage_held, and blocks_queue.
+        st_orphan = waiting.classify_question(q_orphan, job=done_job, job_checked=True)
+        self.assertEqual(
+            (st_orphan.orphaned_live, st_orphan.asks_owner, st_orphan.unshown_for_owner, st_orphan.blocks_queue, st_orphan.party),
+            (True, False, False, False, waiting.NONE),
+        )
+        st_nokey = waiting.classify_question(q_no_key)
+        self.assertEqual((st_nokey.orphaned_live, st_nokey.asks_owner, st_nokey.unshown_for_owner), (True, False, False))
+        st_live = waiting.classify_question(q_live, job=run_job, job_checked=True)
+        self.assertEqual((st_live.orphaned_live, st_live.asks_owner, st_live.party), (False, True, waiting.OWNER))
+
+        # On disk: board_read.waits, pending_questions, topic_questions, and owner_ledger.unshown all exclude orphans.
+        qdir = state / "questions"
+        qdir.mkdir(parents=True, exist_ok=True)
+        for row in (q_orphan, q_no_key, q_live):
+            write_json(qdir / f"{row['token']}.json", row)
+        invalidate_directory(qdir)
+
+        self.assertEqual(waiting.waiting_on([done_job], [q_orphan]).party, waiting.NONE)
+        self.assertEqual([w.topic for w in board_read.waits(state, chat, now).all], ["t_live"])
+        self.assertEqual([r["topic_id"] for r in board_read.pending_questions(state, chat)], ["t_live"])
+        self.assertEqual(list(board_read.topic_questions(state, chat).keys()), ["t_live"])
+        self.assertEqual(owner_ledger.unshown(state, chat, now), [])
+        self.assertFalse(Ops.asking(state, chat, "t_orphan"))
+        self.assertFalse(Ops.asking(state, chat, "t_nokey"))
+        self.assertTrue(Ops.asking(state, chat, "t_live"))
+
     def test_web_ops_asking_and_answer_with_words_ignore_unshown_question_cards(self):
         state = Path(_support_state_dir(self))
         chat, topic = "oc_ops", "t_ops"

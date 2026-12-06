@@ -114,10 +114,20 @@ def may_be_read(fields, now, keep, chat) -> bool:
     return listed(topic, chat)
 
 
+def question_state(state, row) -> waiting.QuestionState:
+    """Classify one question record against its owning job when it is a native live question."""
+    if row.get("native_live_question") is True:
+        q_key = str(row.get("job_key") or "")
+        owner_job = find_job_record(Path(state), q_key) if q_key else None
+        return waiting.classify_question(row, job=owner_job, job_checked=True)
+    return waiting.classify_question(row)
+
+
 def pending_questions(state, chat) -> list:
     """``chat``'s pending questions shown, of the topics ``listed``, in the index's order."""
     return [row for _, row in directory_store(Path(state) / "questions").query(chat_id=chat, status="pending")
-            if not row.get("display_pending") and listed(row.get("topic_id"), chat)]
+            if not row.get("display_pending") and listed(row.get("topic_id"), chat)
+            and not question_state(state, row).orphaned_live]
 
 
 def speaker_of(state, topic_id, chat) -> str:
@@ -238,12 +248,7 @@ def waits(state, chat, now, off=()) -> Waits:
     found = {}
     for _, row in directory_store(Path(state) / "questions").query(chat_id=chat, status="pending"):
         topic, at = row.get("topic_id") or "", row.get("created_at")
-        if row.get("native_live_question") is True:
-            q_key = str(row.get("job_key") or "")
-            owner_job = find_job_record(Path(state), q_key) if q_key else None
-            asks_owner = waiting.classify_question(row, job=owner_job, job_checked=True).asks_owner
-        else:
-            asks_owner = asks(row)
+        asks_owner = question_state(state, row).asks_owner
         if (asks_owner and topic not in off and isinstance(at, (int, float))
                 and at > (found[topic].since if topic in found else -1)):
             # Its copy at the private chat's top level when it has one (app/questions/question_display.py mirror), else its card.
@@ -327,7 +332,7 @@ def topic_questions(state, chat, include_held=False) -> dict:
     found = {}
     rows = directory_store(Path(state) / "questions").query(chat_id=chat, status="pending")
     for _, row in sorted(rows, key=lambda item: item[1].get("created_at") or 0):
-        qstate = waiting.classify_question(row)
+        qstate = question_state(state, row)
         if qstate.asks_owner or (include_held and qstate.triage_held):  # As 等我 counts a question (``waits``).
             found.setdefault(row["topic_id"], []).append(row)
     return found
@@ -692,6 +697,27 @@ def waiting_proposals(state) -> dict:
     found = {str(record.get("id") or ""): record for record in project_proposals.waiting(state) if record.get("id")}
     _proposals_read[key] = (stamp, now, found)
     return dict(found)
+
+
+def waiting_leads(state, chat, found_waits: Waits) -> frozenset[str]:
+    """Active project lead topics waiting for the owner (``found_waits``): counted in both 等你 and 在做."""
+    if not projects.enabled() or not found_waits.all:
+        return frozenset()
+    inactive: set[str] = set()
+    active_leads: set[str] = set()
+    for record in projects.records(state, chat):
+        lead = str(record.get("lead_topic_id") or "")
+        if not lead:
+            continue
+        if record.get("state") == projects.ACTIVE and not projects.folded(record):
+            active_leads.add(lead)
+        else:
+            inactive.add(lead)
+    return frozenset(
+        wait.topic for wait in found_waits.all
+        if wait.topic and wait.topic not in inactive
+        and (wait.topic in active_leads or projects.is_lead_topic(state, wait.topic, chat))
+    )
 
 
 def asking(found_waits: Waits, found: Groups, now, off=(), halted=None, proposals=None, handled=()) -> Asks:

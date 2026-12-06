@@ -361,6 +361,74 @@ class StateMachineConcurrencyTest(unittest.TestCase):
             self.assertNotIn("delivered", after.get("timings", {}))
             self.assertEqual(after["memory_notes"], ["保留业务字段"])
 
+    def test_illegal_transition_reverts_final_text_cancel_retry_and_updated_at(self):
+        # Late illegal transition onto a delivered job must not clobber final_text, cancel/retry flags, or updated_at.
+        delivered_at = "2026-12-06T01:00:00Z"
+        current = {
+            "key": "k_done",
+            "status": "done",
+            "execution_status": "done",
+            "status_message": "已完成交付",
+            "final_text": "已交付的完整结论",
+            "auto_retry_state": "none",
+            "updated_at": delivered_at,
+        }
+        with self.assertLogs("covey.core.statuses", level="WARNING") as cm:
+            merged = merge_job_record(
+                current,
+                {
+                    "status": "cancelled",
+                    "status_message": "已停止",
+                    "final_text": "已停止（覆盖正文）",
+                    "auto_retry_state": "cancelled",
+                    "cancel_requested_at": "2026-12-06T09:00:00Z",
+                    "cancel_requested_by": "member",
+                    "cancel_requested_by_id": "ou_member",
+                    "cancel_reason": "timeout",
+                    "never_started": True,
+                    "updated_at": "2026-12-06T09:00:00Z",
+                    "memory_notes": ["业务备注照常保留"],
+                },
+            )
+        self.assertEqual(merged["status"], "done")
+        self.assertEqual(merged["final_text"], "已交付的完整结论")
+        self.assertEqual(merged["auto_retry_state"], "none")
+        self.assertEqual(merged["updated_at"], delivered_at)
+        for field in ("cancel_requested_at", "cancel_requested_by", "cancel_requested_by_id", "cancel_reason", "never_started"):
+            self.assertNotIn(field, merged)
+        self.assertEqual(merged["memory_notes"], ["业务备注照常保留"])
+        self.assertTrue(any("final_text" in msg and "updated_at" in msg for msg in cm.output))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            state_dir = Path(tmp)
+            saved = upsert_job_record(
+                state_dir,
+                "k_done_disk",
+                status="done",
+                final_text="盘上已交付正文",
+                auto_retry_state="none",
+            )
+            original_updated = saved["updated_at"]
+            with self.assertLogs("covey.core.statuses", level="WARNING"):
+                after = upsert_job_record(
+                    state_dir,
+                    "k_done_disk",
+                    status="cancelled",
+                    final_text="晚到停止正文",
+                    auto_retry_state="cancelled",
+                    cancel_requested_by="card",
+                    cancel_reason="late_stop",
+                    never_started=True,
+                    memory_notes=["保留"],
+                )
+            self.assertEqual(after["status"], "done")
+            self.assertEqual(after["final_text"], "盘上已交付正文")
+            self.assertEqual(after["auto_retry_state"], "none")
+            self.assertEqual(after["updated_at"], original_updated)
+            for field in ("cancel_requested_by", "cancel_reason", "never_started"):
+                self.assertNotIn(field, after)
+            self.assertEqual(after["memory_notes"], ["保留"])
+
     def test_set_aside_restore_before_dispatch_must_block_queued_job_batch2(self):
         # Batch 2 state-machine line (waiting_on() + locked recheck in JobDispatch):
         # User set_aside question Q -> scheduler dequeues queued job B -> before JobDispatch runs B,

@@ -229,7 +229,10 @@ class Overview:
                                        "line": board_read.ended_line(record), "url": self.link(state, row["topic"], card)}
         self.seen = running
         self.ended = {key: row for key, row in self.ended.items() if now - row["at"] < RECENT and key not in running}
-        waiting = [self.waiting_row(state, wait) for wait in found.all]
+        waiting_leads = board_read.waiting_leads(state, chat, found)
+        running_topics = {row["topic"] for row in running.values() if row.get("topic")}
+        waiting = [self.waiting_row(state, wait, lead=wait.topic in waiting_leads and wait.topic not in running_topics)
+                   for wait in found.all]
         stopped = self.stopped_rows(state, asks)
         # A topic that runs again, asks or stopped: its row there says enough.
         busy = {row["topic"] for row in (*running.values(), *waiting, *stopped)}
@@ -352,8 +355,10 @@ class Overview:
                       result=[row for row in results if row["tone"] not in ("stopped", "cancelled")])
         tones = [board_row_tone(row, self.pins.unseen) for row in rows if row["group"] == "result"]
         stuck = sum(row["group"] == "running" and (row.get("record") or {}).get("topic_id") in asks.stuck for row in rows)
+        waiting_leads = board_read.waiting_leads(state, chat, found)
+        running_job_topics = {(row.get("record") or {}).get("topic_id") for row in rows if row["group"] == "running"}
         counts = {**asks.counts(), "result": tones.count("result"),
-                  "running": sum(row["group"] == "running" for row in rows) - stuck}
+                  "running": sum(row["group"] == "running" for row in rows) - stuck + len(waiting_leads - running_job_topics)}
         undo = last_click(off, self.now)  # 撤销最近一次: his latest 不管了 click, if still on.
         proposals = self.proposal_rows(state, asks)  # Never pinned: each is a row here.
         return {"counts": counts, "pinned": sum(row["topic"] in held for row in rows), **listed, "stale": old,
@@ -372,7 +377,7 @@ class Overview:
                 "tone": board_row_tone(row, self.pins.unseen), "line": board_read.ended_line(record),
                 "url": self.link(state, row["topic"], card)}
 
-    def waiting_row(self, state, wait):
+    def waiting_row(self, state, wait, lead=False):
         """The row of ``wait`` (core/board_read.py Wait): who asks, what (or that it waits for 开始), since when, and
         the link that opens the card it is acted on (``url``, '' while it cannot be read)."""
         record, topic = wait.record, wait.topic
@@ -382,10 +387,15 @@ class Overview:
         else:
             label, title = self.topic(state, topic)
         # The question itself: most headers are the generic 补充信息.
-        ask = turn_words.ask_words(record) if wait.kind == "question" else turn_words.START_LINE
+        if wait.kind == "question":
+            ask = turn_words.ask_words(record)
+        elif wait.kind == "start":
+            ask = turn_words.START_LINE
+        else:
+            ask = turn_words.PLAIN_WAIT_LINE
         ask = memory_words.for_chat(ask, state, chat, url="")  # Titles for memory short codes (core/memory_words.py).
         return {"label": label, "title": title, "topic": topic, "ask": ask, "since": wait.since,
-                "url": self.link(state, topic, wait.card)}
+                "url": self.link(state, topic, wait.card), **({"lead": True} if lead else {})}
 
     def link(self, state, topic, card):
         """The applink of ``card`` in ``topic`` (app/topic_links.py link_for: one read of the message, then kept), else

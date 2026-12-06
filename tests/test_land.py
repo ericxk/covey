@@ -466,10 +466,21 @@ class LandTest(unittest.TestCase):
         self.assertEqual(bad_res["reason"], "extension")
 
     def test_web_gate_discovers_non_build_package_tests_and_triggers_view_guards_on_backend_view_edits(self):
+        for expected in (
+            "covey/app/web/web_collect.py",
+            "covey/app/web/web_ops.py",
+            "covey/core/board_read.py",
+            "covey/core/look.py",
+            "covey/core/waiting.py",
+        ):
+            self.assertIn(expected, land.WEB_BRIDGE_GUARD_PATHS)
         self.commit(
             self.clone, "add web package tests and backend view modules",
             **{
                 "covey__app__web__web_collect.py": "VIEW = 'ok'\n",
+                "covey__app__web__web_ops.py": "OPS = 'ok'\n",
+                "covey__core__board_read.py": "BOARD = 'ok'\n",
+                "covey__core__look.py": "LOOK = 'ok'\n",
                 "covey__core__waiting.py": "WAIT = 'ok'\n",
                 "web__package.json": (
                     '{"name":"w","type":"module","scripts":{'
@@ -480,6 +491,7 @@ class LandTest(unittest.TestCase):
                     '"test:selfhost-api":"npm run build:selfhost:server && node --test scripts/selfhost-api.test.mjs"'
                     '}}\n'
                 ),
+                "web__scripts__gen-look.mjs": "process.exit(0);\n",
                 "web__scripts__cross-view-consistency.test.mjs": (
                     "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport fs from 'node:fs';\n"
                     "test('consistency', () => { assert.ok(!fs.existsSync(new URL('../../BREAK_CONSISTENCY', import.meta.url))); });\n"
@@ -500,6 +512,15 @@ class LandTest(unittest.TestCase):
         dep.mkdir(parents=True)
         (dep / "ok").write_text("1\n")
 
+        # 0. Positive path: editing web/ passes gen-look, all non-build test:* (skipping selfhost-api), and lint.
+        wt_web_pass = self.topic("web-pass", **{"web__ok.txt": "clean\n"})
+        with mock.patch.dict(land.os.environ, {"COVEY_WEB_NODE_MODULES": "", "COVEY_WEB_SELFHOST_DIR": ""}):
+            ran, failed, _, env_err, _ = land.run_web_checks(wt_web_pass, "origin/main")
+            self.assertEqual((ran, failed, env_err), (["web_gen_look", "web_core_tests", "web_lint"], {}, ""))
+            self.hand_in(wt_web_pass)
+            self.assertEqual(land.drive(cwd=self.clone), 0)
+        self.assertEqual(self.result("web-pass")["state"], "merged")
+
         # 1. Editing web/ runs all non-build test:* scripts (including newly added test:extra) and skips selfhost-api.
         wt_extra = self.topic("web-extra", **{"web__BREAK_EXTRA": "1\n"})
         with mock.patch.dict(land.os.environ, {"COVEY_WEB_NODE_MODULES": "", "COVEY_WEB_SELFHOST_DIR": ""}):
@@ -507,15 +528,19 @@ class LandTest(unittest.TestCase):
                 land.gate(cwd=wt_extra)
         self.assertIn("web_core_tests", str(ctx_extra.exception))
 
-        # 2. Editing only covey/app/web/web_collect.py triggers web_view_guards (consistency + view guard).
-        wt_collect_bad = self.topic("collect-bad", **{
-            "covey__app__web__web_collect.py": "VIEW = 'changed'\n",
-            "BREAK_CONSISTENCY": "1\n",
-        })
-        with mock.patch.dict(land.os.environ, {"COVEY_WEB_NODE_MODULES": "", "COVEY_WEB_SELFHOST_DIR": ""}):
-            with self.assertRaises(land.LandError) as ctx_collect:
-                land.gate(cwd=wt_collect_bad)
-        self.assertIn("web_view_guards", str(ctx_collect.exception))
+        # 2. Editing only any backend view-contract file triggers web_view_guards (consistency + view guard).
+        for tag, rel_key in (
+            ("collect-bad", "covey__app__web__web_collect.py"),
+            ("ops-bad", "covey__app__web__web_ops.py"),
+            ("board-bad", "covey__core__board_read.py"),
+            ("look-bad", "covey__core__look.py"),
+        ):
+            with self.subTest(tag=tag):
+                wt_bad = self.topic(tag, **{rel_key: "CHANGED = 1\n", "BREAK_CONSISTENCY": "1\n"})
+                with mock.patch.dict(land.os.environ, {"COVEY_WEB_NODE_MODULES": "", "COVEY_WEB_SELFHOST_DIR": ""}):
+                    with self.assertRaises(land.LandError) as ctx_guard:
+                        land.gate(cwd=wt_bad)
+                self.assertIn("web_view_guards", str(ctx_guard.exception))
 
         # 3. Editing only covey/core/waiting.py or web_collect.py triggers web_view_guards and drive() bisects/kicks failures.
         wt_wait_ok = self.topic("wait-ok", **{"covey__core__waiting.py": "WAIT = 'ok2'\n"})

@@ -238,7 +238,8 @@ def sizes(found):
     kinds = [ended_kind(row) for row in found["ended"]]
     return {"waiting": len(found["waiting"]) + len(found.get("proposals") or ()), "stopped": len(found["stopped"]),
             "stuck": len(found["stuck"]),
-            "result": kinds.count("result"), "running": len(found["running"])}
+            "result": kinds.count("result"),
+            "running": len(found["running"]) + sum(bool(row.get("lead")) for row in found["waiting"])}
 
 
 def band(found, now, empty=None):

@@ -4,9 +4,11 @@
 import type { QuestionView, SnapshotProject, SnapshotResponse, SnapshotTopic, TidyProposal } from '@shared/api.interface';
 import type { Asks } from './projectData';
 import { byNumberDesc } from './lib';
+import { STATES } from './look.gen';
 import { splitTitle } from './topicText';
 import { STOPPING_WORD } from './opWords';
 import { withGroup } from './groups';
+import { isButlerTopic, isLeadTopic, openQuestionKeys, openQuestionMap, selectTopicView } from './topicSelectors';
 
 type GroupTone = 'waiting' | 'stopped' | 'stuck' | 'running';
 
@@ -36,11 +38,17 @@ export interface StatusGroups {
 type Snap = Pick<SnapshotResponse, 'topics' | 'projects' | 'questions'>;
 
 const topicTo = (t: SnapshotTopic): string =>
-  t.kind === 'butler' ? '/butler' : t.kind === 'lead' && t.project_key ? `/projects/${encodeURIComponent(t.project_key)}/chat` : `/topics/${encodeURIComponent(t.key)}`;
+  isButlerTopic(t) ? '/butler' : isLeadTopic(t) && t.project_key ? `/projects/${encodeURIComponent(t.project_key)}/chat` : `/topics/${encodeURIComponent(t.key)}`;
 
-function row(t: SnapshotTopic, tone: GroupTone, snap: Snap, qBy: Map<string, QuestionView>): StatusRow {
+function row(
+  t: SnapshotTopic,
+  tone: GroupTone,
+  snap: Snap,
+  qBy: Map<string, QuestionView>,
+  qKeys: ReadonlySet<string>,
+): StatusRow {
   const p: SnapshotProject | undefined = snap.projects.find((x: SnapshotProject) => x.key === t.project_key);
-  const kind = t.kind === 'butler' ? 'butler' : t.kind === 'lead' ? 'lead' : 'topic';
+  const kind = isButlerTopic(t) ? 'butler' : isLeadTopic(t) ? 'lead' : 'topic';
   const title: string = kind === 'butler' ? '管家' : kind === 'lead' ? `${p?.title ?? '专项'} · 负责人` : t.title;
   const q: QuestionView | undefined = qBy.get(t.key);
   const phase: string = t.progress?.phase ?? '';
@@ -55,8 +63,9 @@ function row(t: SnapshotTopic, tone: GroupTone, snap: Snap, qBy: Map<string, Que
     sub = t.progress?.stopping ? STOPPING_WORD : phase ? `可能卡住 · ${phase}` : '可能卡住';
     since = t.progress?.last_activity_at ?? t.updated_at;
   } else {
-    // 已请求停止、还没停下（v58，T1130）：状态照旧是在做，小字写正在停
-    sub = t.progress?.stopping ? STOPPING_WORD : phase || '在做';
+    // 负责人等你时同时计入在做，第二行照实写“等你”；已请求停止但还没停下写正在停
+    const waiting: boolean = kind === 'lead' && selectTopicView(t, { qKeys }).waiting;
+    sub = waiting ? STATES.waiting.word : t.progress?.stopping ? STOPPING_WORD : phase || STATES.running.word;
     since = undefined;
   }
   const plan: string | undefined = tone === 'running' && t.progress?.plan_total ? `${t.progress.plan_done ?? 0}/${t.progress.plan_total}` : undefined;
@@ -67,7 +76,8 @@ function row(t: SnapshotTopic, tone: GroupTone, snap: Snap, qBy: Map<string, Que
 /** 两组的行。running 由调用方给（话题自己的状态口径在 lib.ts toneOf，这里不重算）。
  *  在做按编号大的在前（同看板）：快照按 updated_at 排，在跑的话题每次同步都变，照它排一秒一换位，鼠标点不准（T779） */
 export function statusGroups(a: Asks, snap: Snap, running: SnapshotTopic[]): StatusGroups {
-  const qBy = new Map<string, QuestionView>(snap.questions.filter((q: QuestionView) => q.state === 'open').map((q: QuestionView) => [q.topic_key, q]));
+  const qBy = openQuestionMap(snap);
+  const qKeys = openQuestionKeys(snap);
   const halted: StatusRow[] = a.projects.map((p: SnapshotProject): StatusRow => ({
     key: `p:${p.key}`, to: `/projects/${encodeURIComponent(p.key)}`, kind: 'project', tone: 'stopped', title: p.title,
     sub: `停住了：${p.status_reason || '已自动暂停'}`, number: null, avatar: p.avatar, since: p.updated_at,
@@ -79,13 +89,16 @@ export function statusGroups(a: Asks, snap: Snap, running: SnapshotTopic[]): Sta
   }));
   return {
     act: [
-      ...a.waiting.map((t: SnapshotTopic) => row(t, 'waiting', snap, qBy)),
+      ...a.waiting.map((t: SnapshotTopic) => row(t, 'waiting', snap, qBy, qKeys)),
       ...proposals,
-      ...a.stopped.map((t: SnapshotTopic) => row(t, 'stopped', snap, qBy)),
+      ...a.stopped.map((t: SnapshotTopic) => row(t, 'stopped', snap, qBy, qKeys)),
       ...halted,
-      ...a.stuck.map((t: SnapshotTopic) => row(t, 'stuck', snap, qBy)),
+      ...a.stuck.map((t: SnapshotTopic) => row(t, 'stuck', snap, qBy, qKeys)),
     ],
-    running: running.filter((t: SnapshotTopic) => !qBy.has(t.key)).sort(byNumberDesc).map((t: SnapshotTopic) => row(t, 'running', snap, qBy)),
+    running: running
+      .filter((t: SnapshotTopic) => isLeadTopic(t) || !qKeys.has(t.key))
+      .sort(byNumberDesc)
+      .map((t: SnapshotTopic) => row(t, 'running', snap, qBy, qKeys)),
   };
 }
 

@@ -48,6 +48,7 @@ RESULTS = {"done": "做完", "failed": "停住了", "interrupted": "停住了", 
 DIGEST_START = "等你开工"
 START_LINE = "等你在启动卡上点开始"
 START_ACT = "去开始"
+PLAIN_WAIT_LINE = "在等你回复"
 # The butler's groups say the board's words (docs/ui.md 3, core/look.py STATES and GROUP_WORDS): the words the butler
 # reads are the words it says back (#48).
 GROUP_NAMES = {"waiting": "等你", "result": "有结果没看", "running": "在做", "recent": "最近", "": "更早"}

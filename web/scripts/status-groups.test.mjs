@@ -53,13 +53,17 @@ test('谁：话题带 T 号去话题页，管家去大厅，负责人写专项�
   assert.deepEqual([by['p:p2'].kind, by['p:p2'].to, by['p:p2'].avatar], ['project', '/projects/p2', 'owl']);
 });
 
-test('在做：写现在这一步和第几步，有开着的题的不算在做', () => {
+test('在做：写现在这一步和第几步，有开着的题的普通话题不算在做，等你的负责人留在在做并写“等你”', () => {
   const asked = topic('k31', 'running');
-  const g = statusGroups({ waiting: [], stopped: [], stuck: [], projects: [], proposals: [] }, snap, [k586, asked]);
-  assert.deepEqual(g.running.map((r) => r.key), ['k586']);
+  const leadViewOnly = { key: 'L2', kind: 'lead', number: 0, title: '负责人', tone: 'waiting', updated_at: 980, project_key: 'p2' };
+  const leadNewQuestion = { key: 'L1', kind: 'lead', number: 0, title: '负责人', tone: 'running', progress: { phase: '核对方案' }, updated_at: 990, project_key: 'p1' };
+  const g = statusGroups({ waiting: [], stopped: [], stuck: [], projects: [], proposals: [] }, snap, [k586, asked, leadNewQuestion, leadViewOnly]);
+  assert.deepEqual(g.running.map((r) => r.key), ['k586', 'L1', 'L2']);
   assert.equal(g.running[0].sub, '等新版组第 1 轮评审');
   assert.equal(g.running[0].plan, '1/4');
   assert.equal(g.running[0].since, undefined);
+  assert.equal(g.running[1].sub, '等你', '带开着题目的负责人在做行第二行写“等你”，不落回旧阶段');
+  assert.equal(g.running[2].sub, '等你', '仅由视图判等你的负责人在做行第二行也写“等你”，不写“在做”');
 });
 
 test('在做按编号大的在前，同步改了 updated_at 也不换位（T779：快照按 updated_at 排，照它排一秒一换位）', () => {

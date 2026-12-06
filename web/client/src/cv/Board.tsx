@@ -214,12 +214,12 @@ const HaltCard: React.FC<{ p: SnapshotProject }> = ({ p }) => {
 };
 
 /** 话题行 topic_row（在做，含排队与在跑、排队或等你的专项负责人）：状态点、头像、标题和一行“现在”，右边预计、步骤格和步数 */
-const RunRow: React.FC<{ t: SnapshotTopic; p?: SnapshotProject }> = ({ t, p }) => {
+const RunRow: React.FC<{ t: SnapshotTopic; p?: SnapshotProject; qKeys: ReadonlySet<string> }> = ({ t, p, qKeys }) => {
   const nav = useNavigate();
   const qc = useQueryClient();
   const now: number = useTick(30000);
   const live: boolean = useSnapshotLive();
-  const v = selectTopicView(t, { live });
+  const v = selectTopicView(t, { qKeys, live });
   const r = t.running;
   const prog = t.progress;
   const total: number = prog?.plan_total ?? r?.plan_total ?? 0;
@@ -246,7 +246,7 @@ const RunRow: React.FC<{ t: SnapshotTopic; p?: SnapshotProject }> = ({ t, p }) =
       <span className="nb-tt">
         <b>{isLead ? whoName(t, p) : t.title}<GroupTag t={t} /></b>
         {/* 正在停（v58）时没有阶段就只写“正在停…”，不拼成“在做 · 正在停…” */}
-        <small>{note ? (prog?.stopping && !(prog?.phase || r?.plan_doing) ? note : `${phase} · ${note}`) : phase}</small>
+        <small>{v.waiting || !note ? phase : prog?.stopping && !(prog?.phase || r?.plan_doing) ? note : `${phase} · ${note}`}</small>
       </span>
       <span className="nb-eta">{eta}</span>
       {total ? <StepCells done={done} total={total} /> : <span />}
@@ -348,6 +348,7 @@ const Board: React.FC = () => {
     return {
       snap,
       topics,
+      qKeys,
       qBy,
       projectMap,
       a,
@@ -358,7 +359,7 @@ const Board: React.FC = () => {
   }, [snap, now, tidy, live]);
   const gated = useBoardSwitchGate(computed, computed?.sig ?? '');
   if (!gated) return null;
-  const { snap: viewSnap, topics, qBy, projectMap, a, running, unread } = gated;
+  const { snap: viewSnap, topics, qKeys, qBy, projectMap, a, running, unread } = gated;
   const { waiting, stopped, stuck, projects: halted } = a;
   // 数就是下面画出来的卡片数加整理面板里要你定的建议数（askCounts），不拿 Covey 另推的 asks 条目盖
   const c = askCounts(a);
@@ -448,7 +449,7 @@ const Board: React.FC = () => {
               {running.length ? (
                 <>
                   <h2 className="nb-sh">{STATES.running.heading}<em><RollNum value={running.length} /></em></h2>
-                  <div className="nb-rows">{running.map((t: SnapshotTopic) => <RunRow key={t.key} t={t} p={t.project_key ? projectMap.get(t.project_key) : undefined} />)}</div>
+                  <div className="nb-rows">{running.map((t: SnapshotTopic) => <RunRow key={t.key} t={t} p={t.project_key ? projectMap.get(t.project_key) : undefined} qKeys={qKeys} />)}</div>
                 </>
               ) : null}
               {!desktop || !wide ? <div className="nb-mrail">{rail}</div> : null}

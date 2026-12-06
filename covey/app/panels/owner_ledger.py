@@ -22,9 +22,9 @@ from __future__ import annotations
 import dataclasses
 from pathlib import Path
 
-from covey.core import board_read, owner_ledger, placement, triage, waiting
+from covey.core import board_read, owner_ledger, placement, triage
 from covey.core.jobs import find_job_record
-from covey.core.owner_ledger import MIRROR, PROJECT, PROPOSAL, QUESTION, RESULT, START, STOP, STUCK, Entry
+from covey.core.owner_ledger import MIRROR, PLAIN_WAIT, PROJECT, PROPOSAL, QUESTION, RESULT, START, STOP, STUCK, Entry
 from covey.core.store import directory_store
 from covey.core.text import cut
 
@@ -54,8 +54,9 @@ class Ledger:
                 seen.add(entry.key)
                 found.append(entry)
         for wait in self.waits.all:
-            add(Entry(QUESTION if wait.kind == "question" else START,
-                      str(wait.record.get("token") if wait.kind == "question" else wait.record.get("key") or ""),
+            what = QUESTION if wait.kind == "question" else START if wait.kind == "start" else PLAIN_WAIT
+            add(Entry(what,
+                      str(wait.record.get("token") or "") if wait.kind == "question" else job_key(wait.record),
                       wait.topic, wait.since, wait.card))
         for key, record in self.asks.proposals.items():
             add(Entry(PROPOSAL, str(key), "", float(record.get("created_at") or 0), card_of(record)))
@@ -118,7 +119,7 @@ def unshown(state, chat, now) -> list:
     found = []
     for _, row in rows:
         at = row.get("created_at")
-        if (not waiting.classify_question(row).unshown_for_owner or not isinstance(at, (int, float))
+        if (not board_read.question_state(state, row).unshown_for_owner or not isinstance(at, (int, float))
                 or not GRACE <= now - at <= MISSING_AGE):
             continue
         found.append(row)
@@ -140,7 +141,7 @@ def unmirrored(state, chat, now) -> list:
     for _, row in rows:
         at = row.get("created_at")
         topic = str(row.get("topic_id") or "")
-        if (not waiting.classify_question(row).asks_owner or not topic or not isinstance(at, (int, float))
+        if (not board_read.question_state(state, row).asks_owner or not topic or not isinstance(at, (int, float))
                 or not GRACE <= now - at <= MISSING_AGE or triage.state(row) in (triage.HELD, triage.ANSWERED)
                 or any(row.get(key) for key in ("at_top", "mirror_message_id", "mirror_state"))):
             continue

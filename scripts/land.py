@@ -86,6 +86,9 @@ WEB_VIEW_GUARD_TESTS = (
 )
 WEB_BRIDGE_GUARD_PATHS = (
     "covey/app/web/web_collect.py",
+    "covey/app/web/web_ops.py",
+    "covey/core/board_read.py",
+    "covey/core/look.py",
     "covey/core/waiting.py",
 )
 WEB_BUILD_TEST_FILES = frozenset({

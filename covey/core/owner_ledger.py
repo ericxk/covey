@@ -28,10 +28,10 @@ from covey.core.state import read_for_write, read_object, write_json
 RECORD = "owner-ledger.json"
 VERSION = 1
 # What an entry is, and the core/look.py state it is shown under.
-QUESTION, MIRROR, START, PROPOSAL, STOP, PROJECT, STUCK, RESULT = (
-    "question", "mirror", "start", "proposal", "stop", "project", "stuck", "result")
-WHATS = {QUESTION: "waiting", MIRROR: "waiting", START: "waiting", PROPOSAL: "waiting", STOP: "stopped",
-         PROJECT: "stopped", STUCK: "stuck", RESULT: "result"}
+QUESTION, MIRROR, START, PLAIN_WAIT, PROPOSAL, STOP, PROJECT, STUCK, RESULT = (
+    "question", "mirror", "start", "plain_wait", "proposal", "stop", "project", "stuck", "result")
+WHATS = {QUESTION: "waiting", MIRROR: "waiting", START: "waiting", PLAIN_WAIT: "waiting", PROPOSAL: "waiting",
+         STOP: "stopped", PROJECT: "stopped", STUCK: "stuck", RESULT: "result"}
 STATES = ("waiting", "stopped", "stuck", "result")
 TRIES = 3  # A missing card is sent again at most this often.
 RESEND_EVERY = 600  # Seconds between two tries at one card.

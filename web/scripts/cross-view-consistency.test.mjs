@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { countProjectTopics, resolveTopicView } from '../shared/topicView.ts';
@@ -18,6 +18,7 @@ import {
 import { asks, askCounts, BOARD_SWITCH_GATE_MS, boardLayoutSignature, stoppedSet } from '../client/src/cv/projectData.ts';
 import { countScopeLive, isLiveTopic, leadActivity, projectGroupCounts } from '../client/src/cv/sideGroupTopics.ts';
 import { topicsView } from '../client/src/cv/topicsList.ts';
+import { statusGroups } from '../client/src/cv/statusGroups.ts';
 import { quickSections } from '../client/src/cv/quickSwitch.ts';
 import { getSearchIndex } from '../client/src/cv/searchIndex.ts';
 import { briefOf } from '../client/src/cv/briefData.ts';
@@ -245,23 +246,23 @@ for (const mode of [
       '全站只看活跃 = 8 个活跃普通话题 + 3 个活跃负责人（在跑/排队/等你）',
     );
 
-    // 4. 话题列表页 topicsView
+    // 4. 话题列表页 topicsView 与 statusGroups（与 TopicsPage 一样直接传完整的 runningLive，含在跑/排队/等你的负责人）
     const tv = topicsView(
       snap,
       aLive,
-      runningLive.filter((t) => t.kind === 'topic'),
+      runningLive,
       'all',
       '',
       (t) => selectTopicView(t, { qKeys, stoppedKeys }).tone,
       (t) => selectTopicView(t, { qKeys, stoppedKeys }).word,
     );
     assert.equal(tv.counts.act, askCounts(aLive).waiting + askCounts(aLive).stopped + askCounts(aLive).stuck);
-    assert.equal(tv.counts.running, 2, '话题列表「在做」含 t_run 与 t_queue');
+    assert.equal(tv.counts.running, runningLive.length, '话题列表「在做」与看板一致，含普通在做和在跑/排队/等你的负责人');
     assert.equal(tv.counts.result, 1, '话题列表「有结果没看」只有 t_result，不含停住未读');
     const tvResult = topicsView(
       snap,
       aLive,
-      runningLive.filter((t) => t.kind === 'topic'),
+      runningLive,
       'result',
       '',
       (t) => selectTopicView(t, { qKeys, stoppedKeys }).tone,
@@ -269,7 +270,12 @@ for (const mode of [
     );
     assert.deepEqual(tvResult.sections[0].rows.map((r) => r.key), ['t_result']);
     const runSec = tv.sections.find((s) => s.key === 'running');
-    assert.deepEqual(runSec.rows.map((r) => r.key).sort(), ['t_queue', 't_run']);
+    assert.deepEqual(runSec.rows.map((r) => r.key).sort(), ['lead_queue', 'lead_run', 'lead_wait', 't_queue', 't_run']);
+    const leadWaitRunRow = runSec.rows.find((r) => r.key === 'lead_wait');
+    assert.equal(leadWaitRunRow?.sub, '等你', '话题页在做分组中带开着题目的负责人第二行必须写“等你”');
+    const sg = statusGroups(aLive, snap, runningLive);
+    assert.deepEqual(sg.running.map((r) => r.key).sort(), ['lead_queue', 'lead_run', 'lead_wait', 't_queue', 't_run']);
+    assert.equal(sg.running.find((r) => r.key === 'lead_wait')?.sub, '等你');
 
     // 5. ⌘K 预建索引与空态「等你和在做」与活跃口径一致（索引 live 包含全部 8 个活跃话题，空态按 QUICK_MOST.live=6 截取）
     const sIdx = getSearchIndex(snap.topics, snap.projects, qKeys, NOW);
@@ -419,6 +425,66 @@ test('看板 300 ms 切换门闸配置与结构签名稳定性', () => {
   // 增减条目立即改变签名
   const sig3 = boardLayoutSignature(a, unseen, running.slice(0, -1));
   assert.notEqual(sig1, sig3);
+});
+
+test('负责人因新冒出题目等你时，看板在做行、话题页在做分组与侧栏全部一致显示“等你”', () => {
+  const projects = [
+    makeProject('p_open_q', '新题等你专项', '在做'),
+    makeProject('p_view_wait', '纯视图等你专项', '在做'),
+  ];
+  // 场景 A：负责人快照仍停在 running + 阶段，但刚冒出一道 open 题；场景 B：负责人仅靠 view 判等你、无 open 题
+  const leadOpenQ = makeTopic({
+    key: 'lead_open_q', kind: 'lead', number: null, title: '负责人', project_key: 'p_open_q',
+    state: '在做', tone: 'running', progress: { phase: '汇总阶段' }, updated_at: NOW - 20,
+  });
+  const leadViewWait = makeTopic({
+    key: 'lead_view_wait', kind: 'lead', number: null, title: '负责人', project_key: 'p_view_wait',
+    state: '等你', tone: 'waiting', updated_at: NOW - 15,
+  });
+  const snap = {
+    topics: [leadOpenQ, leadViewWait],
+    projects,
+    questions: [
+      { token: 'q_lead_new', topic_key: 'lead_open_q', state: 'open', questions: [{ id: 'a', question: '确认上线吗' }], asked_at: NOW - 10 },
+    ],
+    butler_key: null,
+    asks: [],
+    synced_at: new Date(NOW * 1000).toISOString(),
+  };
+  const qKeys = openQuestionKeys(snap);
+  // 1. 看板在做行取视图带上 qKeys 时，即使快照仍为 running，v.waiting 也必为 true（从而行标签写“等你”）
+  assert.equal(selectTopicView(leadOpenQ, { qKeys, live: true }).waiting, true);
+  assert.equal(selectTopicView(leadViewWait, { qKeys, live: true }).waiting, true);
+  const boardSrc = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'client', 'src', 'cv', 'Board.tsx'), 'utf8');
+  assert.match(boardSrc, /selectTopicView\(t,\s*\{\s*qKeys,\s*live\s*\}\)/u, 'Board.tsx RunRow 取视图必须传入 qKeys');
+
+  // 2. 看板在做列表、话题页在做分组、侧栏与服务端计数全部同时计入两个等你的负责人
+  const aLive = asks(snap, NOW);
+  const runningLive = selectRunningTopics(snap, { qKeys, now: NOW, live: true });
+  assert.deepEqual(aLive.waiting.map((t) => t.key).sort(), ['lead_open_q', 'lead_view_wait']);
+  assert.deepEqual(runningLive.map((t) => t.key).sort(), ['lead_open_q', 'lead_view_wait']);
+  const sg = statusGroups(aLive, snap, runningLive);
+  assert.deepEqual(sg.running.map((r) => [r.key, r.sub]).sort(), [
+    ['lead_open_q', '等你'],
+    ['lead_view_wait', '等你'],
+  ]);
+  const tv = topicsView(
+    snap,
+    aLive,
+    runningLive,
+    'all',
+    '',
+    (t) => selectTopicView(t, { qKeys }).tone,
+    (t) => selectTopicView(t, { qKeys }).word,
+  );
+  assert.equal(tv.counts.running, 2);
+  const runRows = tv.sections.find((s) => s.key === 'running')?.rows ?? [];
+  assert.deepEqual(runRows.map((r) => [r.key, r.sub]).sort(), [
+    ['lead_open_q', '等你'],
+    ['lead_view_wait', '等你'],
+  ]);
+  assert.deepEqual(countProjectTopics(snap.topics, 'p_open_q', qKeys), { topics: 0, waiting: 1, running: 1 });
+  assert.deepEqual(countProjectTopics(snap.topics, 'p_view_wait', qKeys), { topics: 0, waiting: 1, running: 1 });
 });
 
 test('跨端真值对照：Python topic_view 与 TS resolveTopicView 全部 240 组输入逐键一致', (ctx) => {
