@@ -71,7 +71,7 @@ from covey.app.butler import butler_asks, butler_topics
 from covey.app.project import lead_thread, project_approvals, project_end, project_lead, triage as triage_flow
 from covey.app.butler.butler_handoff import choice_error
 from covey.app.butler.butler_env import reply
-from covey.core import ask_kinds, butler, memory, memory_gate, memstore, project_actions, project_memory, projects, quota_hold, triage
+from covey.core import ask_kinds, butler, memory, memory_gate, memstore, project_actions, project_memory, projects, quota_hold, reply_check, triage
 from covey.core import topic_first
 from covey.core import turn_source
 from covey.core import project_checklist as checklist
@@ -330,89 +330,27 @@ def hang(env, pid, topic, request, place) -> str:
     return (f" 已挂到 {'、'.join(done)}。" if done else "") + (f" 没挂上：{'；'.join(full)}。" if full else "")
 
 
-_FENCE_RE = re.compile(r"```.*?```|~~~.*?~~~", re.S)
-_INLINE_CODE_RE = re.compile(r"`[^`\n]+`")
-_QUOTED_RE = re.compile(r"“[^”\n]*”|「[^」\n]*」|\"[^\"\n]*\"")
-_OLD_OWNER_RE = re.compile(r"(?<![物女男])主人")
-_HARD_JARGON_RE = re.compile(r"闭环|体检|摸底|墙钟|收官|零缺漏")
-_PRESSURE_RE = re.compile(r"严禁|务必|红线")
-
-
-def _bad_tone_words(texts, check_pressure: bool = False) -> list[str]:
-    """Ultra-narrow check for lead reports and handoffs: strip code and quotes first; never flag Tnnn, paths or hashes."""
-    hits = []
-    patterns = (_OLD_OWNER_RE, _HARD_JARGON_RE, *((_PRESSURE_RE,) if check_pressure else ()))
-    for raw in texts:
-        cleaned = _QUOTED_RE.sub(" ", _INLINE_CODE_RE.sub(" ", _FENCE_RE.sub(" ", str(raw or ""))))
-        for pattern in patterns:
-            for match in pattern.finditer(cleaned):
-                word = match.group(0)
-                if word not in hits:
-                    hits.append(word)
-    return hits
-
-
-# A report (project_note, report=True) goes to the owner as the lead's own words, so it says the result, what changed and what
-# is next. Leads squeezed a member topic's long delivery into one: line after line of deployment and contract ids, figures of
-# each load test and parentheses inside parentheses, in the words of the repositories and logs ("现网", "零报错"). Such a
-# report is refused with where it is dense and the everyday words to use; the details stay in the topic it came from.
-REPORT_LINE_ZI = 90  # A line longer than this, holding REPORT_LINE_DETAILS ids and figures or REPORT_LINE_BRACKETS parentheses,
-REPORT_LINE_DETAILS = 8  # reads as a topic's figures pasted in, not as a sentence.
-REPORT_LINE_BRACKETS = 3
-REPORT_DETAILS = 20  # A report as a whole: this many ids and figures, or this many parentheses, however its lines are cut.
-REPORT_BRACKETS = 5
-# One id or figure: a commit hash, a number with its separators (10,559, 616/768, 08:00, 87.70%), a version, #24378, !565.
-_DETAIL_RE = re.compile(r"(?<![0-9A-Za-z])[0-9a-f]{7,40}(?![0-9A-Za-z])|[vV#!]?\d+(?:[.,/:：-]\d+)*%?")
-_TOPIC_REF_RE = re.compile(r"(?<![0-9A-Za-z])T\d+")  # "明细在 T12" is what the report is asked to say: not counted.
-_LINK_RE = re.compile(r"\]\([^)\s]*\)|https?://\S+")
-# "零" before a failure word squeezes "nothing failed" into a slogan; 清零、零碎、零点 and the like are not matched.
-_HYPE_RE = re.compile(r"零(失败|报错|错误|抢占|漂移|丢失|缺漏|异常|中断|告警|超时|回退|触碰|误报|故障|污染|偏差|占卡|生产变更|改动)")
-PLAIN_WORDS = {
-    "现网": "线上", "裂脑": "多机冲突", "回读": "读回来核对", "主检出": "本地主分支",
-    "收口": "收尾", "终态": "跑完", "口径": "标准或做法", "边车": "sidecar",
-    "首验": "首次验证", "终验": "最终验收", "兜底": "备选方案", "落盘": "存好文件",
-}
-_PLAIN_RE = re.compile("|".join(PLAIN_WORDS))
-
-
-def plain_word_swaps(text) -> list[str]:
-    """Everyday-speech replacements for stiff jargon or literal translations in ``text`` (ignoring code and quotes)."""
-    body = _FENCE_RE.sub(lambda match: "\n" * match.group(0).count("\n"), str(text or ""))
-    words = _QUOTED_RE.sub(" ", _INLINE_CODE_RE.sub(" ", body))
-    swaps = [f"“{match.group(0)}”写“没有{match.group(1)}”" for match in _HYPE_RE.finditer(words)]
-    swaps += [f"“{match.group(0)}”写“{PLAIN_WORDS[match.group(0)]}”" for match in _PLAIN_RE.finditer(words)]
-    return list(dict.fromkeys(swaps))
-
-
-def report_fix(text) -> str:
-    """What a report the owner is to read has to change before it is kept, in a sentence or two the lead can act on at once;
-    '' when it reads as a short sync. Code and quoted words are left alone, as in ``_bad_tone_words``."""
-    body = _FENCE_RE.sub(lambda match: "\n" * match.group(0).count("\n"), str(text or ""))
-    swaps = plain_word_swaps(body)
-    counted = _TOPIC_REF_RE.sub(" ", _LINK_RE.sub(" ", _QUOTED_RE.sub(" ", _INLINE_CODE_RE.sub(" 0 ", body))))
-    rows, details, brackets = [], 0, 0
-    for at, (line, seen) in enumerate(zip(counted.split("\n"), body.split("\n")), 1):
-        found, opened = len(_DETAIL_RE.findall(line)), line.count("（") + line.count("(")
-        details, brackets = details + found, brackets + opened
-        if zi_count(seen) > REPORT_LINE_ZI and (found >= REPORT_LINE_DETAILS or opened >= REPORT_LINE_BRACKETS):
-            rows.append(f"第 {at} 行 {zi_count(seen)} 字里有 {found} 个编号和数字、{opened} 组括号")
-    parts = []
-    if rows or details >= REPORT_DETAILS or brackets >= REPORT_BRACKETS:
-        where = "；".join(rows) or f"整条有 {details} 个编号和数字、{brackets} 组括号"
-        parts.append(f"这条塞了太多细账（{where}）。主动发给用户的只写结论、关键变化和下一步：结论单独一行，下面两三条短列表，"
-                     "每条一句话；部署号、合约号、各档测试数和括号注释留在话题里，写一句“明细在 T12”。")
-    if swaps:
-        parts.append("换成日常说法：" + "，".join(swaps) + "。")
-    return "".join(parts)
+REPORT_LINE_ZI = reply_check.REPORT_LINE_ZI
+REPORT_LINE_DETAILS = reply_check.REPORT_LINE_DETAILS
+REPORT_LINE_BRACKETS = reply_check.REPORT_LINE_BRACKETS
+REPORT_DETAILS = reply_check.REPORT_DETAILS
+REPORT_BRACKETS = reply_check.REPORT_BRACKETS
+PLAIN_WORDS = reply_check.PLAIN_WORDS
+_bad_tone_words = reply_check.bad_tone_words
+plain_word_swaps = reply_check.plain_word_swaps
+report_fix = reply_check.report_fix
 
 
 def project_topic_start(env, request):
     pid, record = lead(env, request)
     active(record, "开新话题")
-    bad = _bad_tone_words((request.args.get("prompt"), request.args.get("title")), check_pressure=True)
-    if bad:
-        return reply(False, f"没有开出话题：派活说明带有禁用的旧称呼、施压词或黑话（{'、'.join(bad)}），请改成平实的日常中文后再派。",
-                     refused="tone")
+    tone = reply_check.handoff_fix(
+        (request.args.get("prompt"), request.args.get("title")),
+        prompt_text=str(request.args.get("prompt") or ""),
+        check_pressure=True,
+    )
+    if tone:
+        return reply(False, f"没有开出话题：{tone}", refused="tone")
     place = place_of(record, request.args)
     req_id = str(getattr(request, "id", "") or "")
     try:
@@ -483,10 +421,13 @@ def _reuse_guard(env, app, ctx, chat, topic, delivery, reuse) -> str:
 def project_topic_send(env, request):
     pid, record = lead(env, request)
     active(record, "给话题加话")
-    bad = _bad_tone_words((request.args.get("text"), request.args.get("note")), check_pressure=True)
-    if bad:
-        return reply(False, f"没有转：派活说明带有禁用的旧称呼、施压词或黑话（{'、'.join(bad)}），请改成平实的日常中文后再发。",
-                     refused="tone")
+    tone = reply_check.handoff_fix(
+        (request.args.get("text"), request.args.get("note")),
+        prompt_text=str(request.args.get("text") or ""),
+        check_pressure=True,
+    )
+    if tone:
+        return reply(False, f"没有转：{tone}", refused="tone")
     raw_delivery = str(request.args.get("delivery") or "").strip().lower()
     delivery = raw_delivery or "queue"
     if delivery not in SEND_DELIVERIES:
@@ -553,10 +494,13 @@ def project_topic_send(env, request):
 def project_topic_fork(env, request):
     pid, record = lead(env, request)
     active(record, "分叉话题")
-    bad = _bad_tone_words((request.args.get("prompt"), request.args.get("title")), check_pressure=True)
-    if bad:
-        return reply(False, f"没有分叉：派活说明带有禁用的旧称呼、施压词或黑话（{'、'.join(bad)}），请改成平实的日常中文后再派。",
-                     refused="tone")
+    tone = reply_check.handoff_fix(
+        (request.args.get("prompt"), request.args.get("title")),
+        prompt_text=str(request.args.get("prompt") or ""),
+        check_pressure=True,
+    )
+    if tone:
+        return reply(False, f"没有分叉：{tone}", refused="tone")
     if " ".join(str(request.args.get("approval") or "").split()):
         return reply(False, "没有分叉：project_topic_fork 不支持带授权凭证，请用 project_topic_send 给已授权话题派活，或用 project_topic_start 另开话题。",
                      refused="approval")
@@ -896,6 +840,14 @@ def project_ask(env, request):
     older = pending_asks(state, str(job.get("topic_id") or ""))
     path = checkpoint_file(state, request.job_key)
     summary = _words(request.args.get("summary"), 200)
+    ask_texts = [summary]
+    for item in asked:
+        ask_texts.extend((item.get("header"), item.get("question"), item.get("context")))
+        for opt in item.get("options") or ():
+            ask_texts.extend((opt.get("label"), opt.get("description")))
+    tone = reply_check.tone_fix(ask_texts, check_pressure=False)
+    if tone:
+        return reply(False, f"没有记下问题：{tone}改好再调一次。", refused="tone")
     with resource_lock("checkpoint", path):
         cp = read_checkpoint(path)
         current = [q for q in cp.get("questions") or () if isinstance(q, dict)] if cp.get("origin") == ASK_ORIGIN else []
@@ -1008,6 +960,9 @@ def project_goal(env, request):
     if turn_source.enabled() and not background and not str(request.args.get("text") or "").strip():
         raise ValueError("text（目标）和 background（背景）至少给一个")
     text = text_of(request.args, limit=project_lead.TEXT, strict=True) if not background or str(request.args.get("text") or "").strip() else ""
+    tone = reply_check.tone_fix((text, background), check_pressure=False)
+    if tone:
+        return reply(False, f"没有记下专项目标或背景：{tone}改好再调一次。", refused="tone")
     stamp = {"at": time.time(), "job": str(request.job_key or "")}
 
     def change(data):
@@ -1037,6 +992,9 @@ def project_remember(env, request):
         raise ValueError("用户删掉过这条专项记忆，不再记回去。")
     if SNAPSHOT.search(text):
         raise ValueError(snapshot_refused())
+    tone = reply_check.tone_fix((request.args.get("title"), text), check_pressure=False)
+    if tone:
+        return reply(False, f"没有记进专项记忆：{tone}改好再调一次。", refused="tone")
     result = remember_new(state, pid, kind, text, request)
     if result["data"]["new"]:
         acted(env, pid, request, "memory")
@@ -1188,6 +1146,10 @@ def project_memory_revise(env, request):
     text = " ".join(str(args.get("text") or "").split())
     if text and SNAPSHOT.search(text):
         raise ValueError(snapshot_refused())
+    if text:
+        tone = reply_check.tone_fix((text,), check_pressure=False)
+        if tone:
+            return reply(False, f"没有改专项记忆：{tone}改好再调一次。", refused="tone")
     common = {"why": why, "origin": {"job": str(request.job_key or "")}, "allow": revise_refusal}
     state = Path(env.state_dir)
     entry_id, decision = memory_key(state, pid, entry_id)
@@ -1254,11 +1216,10 @@ def project_finish(env, request):
     # The finish note keeps the summary's lines, as project_note's does; the record's state_reason (the 专项卡's line, the
     # reopened summary) and this reply have it on one line.
     written = text_of(request.args, "summary", limit=project_lead.NOTE_TEXT, strict=True, lines=True)
-    bad, swaps = _bad_tone_words((written,), check_pressure=False), plain_word_swaps(written)
-    if bad or swaps:
+    bad, fix = _bad_tone_words((written,), check_pressure=False), report_fix(written)
+    if bad or fix:
         said = f"正文带有禁用的旧称呼或黑话（{'、'.join(bad)}），请改成平实的日常中文。" if bad else ""
-        swap_hint = f"换成日常说法：{'，'.join(swaps)}。" if swaps else ""
-        return reply(False, f"没有收尾：{said}{swap_hint}改好再调一次。", refused="tone")
+        return reply(False, f"没有收尾：{said}{fix}改好再调一次。", refused="tone")
     summary = " ".join(written.split())
     live = project_lead.live_members(env.state_dir, record)
     if live:
@@ -1381,6 +1342,16 @@ def project_checklist(env, request):
     what = ("目标检查表和简报" if rows or close else "简报") if acts else "目标检查表"
     if rows or close or acts:
         active(record, "改目标检查表")
+        check_texts = []
+        for row in rows:
+            if isinstance(row, dict):
+                check_texts.extend((row.get("title"), row.get("criterion"), row.get("gap")))
+        for act in acts:
+            if isinstance(act, dict):
+                check_texts.extend((act.get("title"), act.get("note")))
+        tone = reply_check.tone_fix(check_texts, check_pressure=False)
+        if tone:
+            return reply(False, f"{what}没有改：{tone}改好再调一次。", refused="tone")
         try:
             wanted, wanted_actions = topic_rows(env, record, rows, "新条目"), topic_rows(env, record, acts, "新动作")
         except ValueError as exc:

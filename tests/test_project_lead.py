@@ -1066,7 +1066,7 @@ class OwnerThereTest(ToolsCase):
         self.assertEqual(len(owner.attachments), 1)
 
     def start(self, request_id, **args):
-        fields = dict(title="记忆 P0 止血", prompt="修记忆 P0 的两个 Bug，清现网脏记忆", workspace="project", readonly=False,
+        fields = dict(title="记忆 P0 止血", prompt="修记忆 P0 的两个 Bug，清线上脏记忆", workspace="project", readonly=False,
                       why="记忆代码在这个仓库")
         fields.update(args)
         answer = self.tool("project_topic_start", request_id=request_id, **fields)
@@ -1096,7 +1096,7 @@ class OwnerThereTest(ToolsCase):
         for words in (OWNER_WORDS, OWNER_MORE, "用户原话", "用户随后补充"):
             self.assertNotIn(words, job.prompt_text)
             self.assertNotIn(words, job.user_text)
-        self.assertIn("任务说明（负责人整理）：\n修记忆 P0 的两个 Bug，清现网脏记忆", job.prompt_text)
+        self.assertIn("任务说明（负责人整理）：\n修记忆 P0 的两个 Bug，清线上脏记忆", job.prompt_text)
         self.assertIn("负责人转给你的附件：图片 1 张", job.prompt_text)
         second, other = self.start("r2", title="研读两篇文档", prompt="读两篇文档，评估取消工作区的方案", readonly=True,
                                    attachments=["none"])
@@ -1126,7 +1126,7 @@ class OwnerThereTest(ToolsCase):
         self.assertFalse((media / self.image.name).exists())  # Nothing copied into the topic.
         for words in (OWNER_WORDS, OWNER_MORE, "用户原话"):
             self.assertNotIn(words, job.prompt_text)
-        task = "修记忆 P0 的两个 Bug，清现网脏记忆"
+        task = "修记忆 P0 的两个 Bug，清线上脏记忆"
         self.assertEqual(job.user_text, task + "\n附件：图片 1 张")
         self.assertEqual(json.loads(job.history_path.read_text().splitlines()[-1])["content"], job.user_text)
         self.assertNotIn("没有转给它", self.answer["text"])
@@ -1148,7 +1148,7 @@ class OwnerThereTest(ToolsCase):
 
     def test_an_empty_list_names_none_and_says_nothing_of_them(self):
         _, job = self.start("r1", attachments=[])
-        self.assert_the_leads_alone(job, "修记忆 P0 的两个 Bug，清现网脏记忆")
+        self.assert_the_leads_alone(job, "修记忆 P0 的两个 Bug，清线上脏记忆")
         self.assertNotIn("没有转给它", self.answer["text"])
 
     def test_words_the_lead_adds_to_a_topic_are_its_own_in_the_thread_the_turn_and_the_history(self):
@@ -1195,7 +1195,7 @@ class OwnerThereTest(ToolsCase):
         # and its line still has them: his, handed on by the lead, as the page had it.
         write_json(self.state / "main-thread" / "opened" / "old.json", {"job_key": "lead-job", "chat_id": CHAT})
         self.assertEqual(web_said.Origins(self.state, CHAT).of("main-old"), ("owner", "lead"))
-        row = {"role": "user", "content": "修记忆 P0 的两个 Bug，清现网脏记忆", "message_id": "main-" + butler_topics_token("r1")}
+        row = {"role": "user", "content": "修记忆 P0 的两个 Bug，清线上脏记忆", "message_id": "main-" + butler_topics_token("r1")}
         self.assertEqual(web_said.said(row, None, origins), {"by": "lead"})
 
     def test_what_the_owner_waits_for_still_comes_back_to_his_message(self):
@@ -1213,7 +1213,7 @@ class OwnerThereTest(ToolsCase):
         write_job(self.state, "lead-job", message_id="lead-pid-1", reply_to_message_id="", user_text="收件箱：T41 做完了",
                   prompt_text="收件箱：T41 做完了")
         data, job = self.start("w1")
-        self.assert_the_leads_alone(job, "修记忆 P0 的两个 Bug，清现网脏记忆")
+        self.assert_the_leads_alone(job, "修记忆 P0 的两个 Bug，清线上脏记忆")
         from covey.app.butler import relay_targets
         self.assertIsNone(relay_targets.awaited_target(self.state, job))  # The lead's to tell, as before.
 
@@ -1349,8 +1349,17 @@ class RecordToolsTest(ToolsCase):
         self.assertEqual((len(logged), logged[-1], logged[:-1]), (project_lead.TEXT, "…", dense[:project_lead.TEXT - 1]))
         over_finish = self.refused("project_finish", summary="完" * (project_lead.NOTE_TEXT + 1))
         self.assertIn(f"最多 {project_lead.NOTE_TEXT} 字", over_finish)
-        self.assertTrue(self.tool("project_finish", summary=dense)["ok"])
-        self.assertEqual(self.reload()["notes"][-1]["text"], dense)
+        # project_finish runs report_fix density checks too: a dense dump is refused, while a long plain summary up to NOTE_TEXT is kept.
+        dense_finish = self.tool("project_finish", summary=dense)
+        self.assertFalse(dense_finish["ok"])
+        self.assertEqual(dense_finish["data"].get("refused"), "tone")
+        plain_finish = ("第一批账单已经迁完，新旧两路对账结果完全一致。\n"
+                        "- 导入模块去掉了旧字段并补齐缺失值处理，明细留在 T153\n"
+                        "- 核对脚本已经按五类场景跑完，结果都在本地报告里\n") + "整体变更影响已经确认无误，可以收尾。" * 12
+        self.assertGreater(len(plain_finish), project_lead.TEXT)
+        self.assertLessEqual(zi_count(plain_finish), project_lead.NOTE_TEXT)
+        self.assertTrue(self.tool("project_finish", summary=plain_finish)["ok"])
+        self.assertEqual(self.reload()["notes"][-1]["text"], plain_finish)
 
     def test_a_note_is_held_to_its_zi_as_the_lead_counts_them_and_an_overlong_one_says_what_to_cut(self):
         """T1129: told only "最多 600 字（这次 739 字）", a lead rewrote the whole note and guessed again, 739 → 662 → 618, each
@@ -1380,10 +1389,16 @@ class RecordToolsTest(ToolsCase):
         many = self.refused("project_note", text="\n".join(rows))
         named = re.findall(r"第 (\d+) 行 (\d+) 字", many)
         self.assertEqual(named, [("1", "150"), ("4", "150"), ("6", "120"), ("3", "100"), ("7", "100")])
-        # The finish summary is held the same way: one longer than NOTE_TEXT characters but within it in 字 is kept whole.
-        answer = self.tool("project_finish", summary=dense)
+        # The finish summary is held the same way: one longer than NOTE_TEXT characters (due to ASCII) but within it in 字 is kept whole.
+        plain_ascii = "第一批账单迁完，对账一致。\n" + "\n".join(
+            f"- service check note for bill module batch part {chr(65 + n)} ok ok ok ok ok ok ok"
+            for n in range(12)
+        )
+        self.assertGreater(len(plain_ascii), project_lead.NOTE_TEXT)
+        self.assertLessEqual(zi_count(plain_ascii), project_lead.NOTE_TEXT)
+        answer = self.tool("project_finish", summary=plain_ascii)
         self.assertTrue(answer["ok"], answer)
-        self.assertEqual(self.reload()["notes"][-1]["text"], dense)
+        self.assertEqual(self.reload()["notes"][-1]["text"], plain_ascii)
 
     def test_a_note_and_finish_summary_keep_their_lines_and_one_line_readers_press_them(self):
         """T1101 (2026-12-01): a lead's report of its findings, figures and next steps reached the owner as one lump: the note
@@ -1465,14 +1480,14 @@ class RecordToolsTest(ToolsCase):
         return {row["id"]: row for row in project_memory.live(self.state, self.reload())}
 
     def test_the_lead_updates_replaces_and_retires_its_own_lines(self):
-        one = self.remembered(kind="note", text="现网用 11170f")
-        self.tool("project_memory_revise", op="update", id=one, text="现网用 11170f，仅 A 区", why="补范围")
-        self.assertEqual(self.entries()[one]["text"], "现网用 11170f，仅 A 区")
-        data = self.tool("project_memory_revise", op="supersede", id=one, text="现网用 22281a")["data"]
+        one = self.remembered(kind="note", text="线上用 11170f")
+        self.tool("project_memory_revise", op="update", id=one, text="线上用 11170f，仅 A 区", why="补范围")
+        self.assertEqual(self.entries()[one]["text"], "线上用 11170f，仅 A 区")
+        data = self.tool("project_memory_revise", op="supersede", id=one, text="线上用 22281a")["data"]
         self.assertEqual((data["old"], data["new"]), (one, True))
         self.assertEqual(self.entries()[one]["valid"], "superseded")
         pack = project_lead.state_pack(self.state, self.reload(), "lead-1", full=True)
-        self.assertIn("现网用 22281a", pack)
+        self.assertIn("线上用 22281a", pack)
         self.assertNotIn("11170f", pack)
         code = project_lead.memory_codes(self.state, PID)[data["id"]]
         self.assertIn(f"〔{code}〕", pack)  # The lead sees the short codes it passes to the tool.
@@ -1488,8 +1503,8 @@ class RecordToolsTest(ToolsCase):
         self.assertEqual(rows[2]["undo_token"], rows[3]["undo_token"])  # The new line and the old one put away: one step (T1039).
 
     def test_one_undo_takes_a_leads_supersede_back_whole(self):
-        one = self.remembered(kind="note", text="现网用 11170f")
-        data = self.tool("project_memory_revise", op="supersede", id=one, text="现网用 22281a")["data"]
+        one = self.remembered(kind="note", text="线上用 11170f")
+        data = self.tool("project_memory_revise", op="supersede", id=one, text="线上用 22281a")["data"]
         token = memstore.log_read(self.state)[0]["undo_token"]
         memstore.undo(self.state, token)
         self.assertNotIn("valid", self.entries()[one])  # The old line in use again.
@@ -2125,6 +2140,117 @@ class ToneGuardTest(ToolsCase):
         ok = self.tool("project_finish", summary="模型已按 0 节点待命配好，单机 sidecar 首次验证通过，本地主分支文档已存好。")
         self.assertTrue(ok["ok"], ok)
 
+    def test_handoffs_guard_plain_swaps_zero_hype_and_overlong_wide_table_demands(self):
+        member = "bc" * 32
+        write_topic(self.state, topic_id=member, chat_id=CHAT, topic_number=42, title="查问题",
+                    project=projects.project_field(PID, projects.MEMBER))
+        projects.add_member(self.state, PID, member)
+
+        # project_topic_start / send / fork all enforce PLAIN_WORDS, 降级/断连, and Arabic 0+failure words.
+        bad_start = self.tool("project_topic_start", title="核对线上", prompt="先把现网日志落盘，确保 0 报错且 0 断连。")
+        self.assertFalse(bad_start["ok"])
+        self.assertEqual(bad_start["data"].get("refused"), "tone")
+        for expected in ("“现网”写“线上”", "“落盘”写“存好文件”", "“0 报错”写“没有报错”", "“0 断连”写“没有断开连接”"):
+            self.assertIn(expected, bad_start["text"])
+
+        bad_send = self.tool("project_topic_send", thread="T42", text="确认 0 失败、0 误杀、零降级后再收口。")
+        self.assertFalse(bad_send["ok"])
+        self.assertEqual(bad_send["data"].get("refused"), "tone")
+        for expected in ("“0 失败”写“没有失败”", "“0 误杀”写“没有误杀”", "“零降级”写“没有降级”", "“收口”写“收尾”"):
+            self.assertIn(expected, bad_send["text"])
+
+        bad_fork = self.tool("project_topic_fork", thread="T42", title="另查方案", prompt="换一套兜底思路排查网络断连。")
+        self.assertFalse(bad_fork["ok"])
+        self.assertEqual(bad_fork["data"].get("refused"), "tone")
+        self.assertIn("“兜底”写“备选方案”", bad_fork["text"])
+        self.assertIn("“断连”写“连接断开”", bad_fork["text"])
+
+        # Over 1,000 zi + wide-table demand is refused with guidance to shorten and use file paths.
+        filler = "请结合指定仓库文件核对每个步骤的实际输入输出，并将完整证据整理到本次运行的产物目录里。" * 28
+        overlong_table = self.tool(
+            "project_topic_start",
+            title="汇总对比",
+            prompt=filler + "最后给出一份 5-6 维对比表和分类量化表。",
+        )
+        self.assertFalse(overlong_table["ok"])
+        self.assertEqual(overlong_table["data"].get("refused"), "tone")
+        self.assertIn("超过 1000 字", overlong_table["text"])
+        self.assertIn("文件路径", overlong_table["text"])
+
+        # Over 1,000 zi with clean everyday prose and no forced wide table is allowed (no false block).
+        clean_long = self.tool("project_topic_start", title="复杂多文件改造", prompt=filler)
+        self.assertTrue(clean_long["ok"], clean_long)
+
+    def test_goal_checklist_remember_revise_and_ask_enforce_plain_words_with_exemptions(self):
+        bad_goal = self.tool("project_goal", text="完成全链路闭环，确保 0 报错")
+        self.assertFalse(bad_goal["ok"])
+        self.assertEqual(bad_goal["data"].get("refused"), "tone")
+        self.assertIn("闭环", bad_goal["text"])
+        self.assertIn("“0 报错”写“没有报错”", bad_goal["text"])
+
+        ok_goal = self.tool(
+            "project_goal",
+            text="按 /mnt/work/covey/reply_check.py 核对 `plain_word_swaps`，参考用户原话“闭环”改清文案",
+        )
+        self.assertTrue(ok_goal["ok"], ok_goal)
+
+        with mock.patch.dict(os.environ, {"COVEY_COLLAB": "1"}):
+            bad_check = self.tool(
+                "project_checklist",
+                items=[{"id": "I1", "title": "统一口径", "criterion": "验证 0 误杀后落盘"}],
+            )
+            self.assertFalse(bad_check["ok"])
+            self.assertEqual(bad_check["data"].get("refused"), "tone")
+            self.assertIn("“口径”写“标准或做法”", bad_check["text"])
+            self.assertIn("“0 误杀”写“没有误杀”", bad_check["text"])
+
+            bad_action = self.tool(
+                "project_checklist",
+                actions=[{"id": "A1", "title": "线上排查", "note": "核对网络断连与兜底策略"}],
+            )
+            self.assertFalse(bad_action["ok"])
+            self.assertEqual(bad_action["data"].get("refused"), "tone")
+
+        bad_mem = self.tool("project_remember", kind="rule", title="按闭环验收", text="修改后确保 0 失败并落盘")
+        self.assertFalse(bad_mem["ok"])
+        self.assertEqual(bad_mem["data"].get("refused"), "tone")
+        self.assertIn("闭环", bad_mem["text"])
+
+        mem_id = self.tool("project_remember", kind="note", title="核对方式", text="先看本地测试日志再改")["data"]["ref"].rsplit(":", 1)[-1]
+        bad_revise = self.tool("project_memory_revise", op="update", id=mem_id, text="先核对现网口径")
+        self.assertFalse(bad_revise["ok"])
+        self.assertEqual(bad_revise["data"].get("refused"), "tone")
+
+        bad_ask = self.tool(
+            "project_ask",
+            summary="确认是否按新口径推进",
+            questions=[{
+                "id": "q1",
+                "header": "策略选择",
+                "question": "要不要启用兜底方案？",
+                "kind": "other",
+                "options": [{"label": "按方案 A（推荐）", "description": "保证 0 报错"}],
+            }],
+        )
+        self.assertFalse(bad_ask["ok"])
+        self.assertEqual(bad_ask["data"].get("refused"), "tone")
+        self.assertIn("“口径”写“标准或做法”", bad_ask["text"])
+        self.assertIn("“兜底”写“备选方案”", bad_ask["text"])
+        self.assertIn("“0 报错”写“没有报错”", bad_ask["text"])
+
+        ok_ask = self.tool(
+            "project_ask",
+            summary="确认是否采用备选方案",
+            questions=[{
+                "id": "q1",
+                "header": "策略选择",
+                "question": "查看 `covey/core/reply_check.py` 后，是否按方案 A 执行？",
+                "kind": "other",
+                "options": [{"label": "按方案 A（推荐）", "description": "能直接避免报错"}],
+            }],
+        )
+        self.assertTrue(ok_ask["ok"], ok_ask)
+
 
 class ReportShapeTest(ToolsCase):
     """A report the owner reads (project_note, report=True) says the result, what changed and what is next; the ids, figures
@@ -2164,6 +2290,27 @@ class ReportShapeTest(ToolsCase):
         text = project_tools.report_fix("第一批迁完。\n" + rows)
         self.assertIn("整条有", text)
         self.assertIn("明细在 T12", text)
+
+    def test_report_fix_and_project_finish_catch_unparenthesized_bare_code_stacks(self):
+        bare_stack = (
+            "本轮补齐了权限与超时处理。\n"
+            "- 拦住 r13 降级交部分包、067 凭据、b1/008 跨机误拒和 b2/013 意图反转\n"
+            "- 后续继续核对验证结果"
+        )
+        fix = project_tools.report_fix(bare_stack)
+        self.assertIn("堆了太多题号或编号", fix)
+        self.assertIn("明细在 T12", fix)
+        refused_note = self.tool("project_note", text=bare_stack, report=True, kind="milestone")
+        self.assertFalse(refused_note["ok"])
+        self.assertEqual(refused_note["data"].get("refused"), "tone")
+        refused_finish = self.tool("project_finish", summary=bare_stack)
+        self.assertFalse(refused_finish["ok"])
+        self.assertEqual(refused_finish["data"].get("refused"), "tone")
+
+        # Mentioning 1-2 case IDs with plain explanation is still allowed.
+        mild = "本轮修完两类边界问题：case027 仿真环境缺行人已补齐，case036 权限校验已生效，完整清单在 T12。"
+        self.assertEqual(project_tools.report_fix(mild), "")
+        self.assertTrue(self.tool("project_note", text=mild, report=True, kind="milestone")["ok"])
 
     def test_short_syncs_and_everyday_words_go_through(self):
         for text in (self.PLAIN,

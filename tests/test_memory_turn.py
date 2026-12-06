@@ -362,6 +362,8 @@ class ReadingM5Test(Case):
         self.rule("回复用户用中文")
         text = self.block(T1)
         self.assertIn("听范围小的", text.splitlines()[0])
+        self.assertIn("不能覆盖全局的大白话表达要求", text.splitlines()[0])
+        self.assertIn("不能覆盖全局大白话表达要求", prompts.RULES_GUIDE)
         self.assertIn(ASK_SHORT, prompts.RULES_GUIDE)
         self.assertIn("要问用户之前，先查一下他答过没有", text)
         self.assertLess(len(prompts.RULES_GUIDE), 160)  # Shorter than the 191 characters it had.

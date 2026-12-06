@@ -540,8 +540,10 @@ class RuleWritingTest(unittest.TestCase):
         joined = "".join(prompts.WRITING_RULES)
         for words in ("第一句写结论", "单独成行", "逐句短列表", "视觉重心", "机械套", "只取里面的事实和数字",
                       "7 到 8 位短号", "本机绝对路径", "宽对齐表", "引用块", "“第一轮快测”", "“几组方案”", "“拦下来”", "“线上”",
-                      "MR/PR", "sidecar", "四到七字生造词"):
+                      "MR/PR", "sidecar", "四到七字生造词", "参照基准", "单位统一", "分子分母", "读者视角反问"):
             self.assertIn(words, joined)
+        self.assertIn("分两层交付", rules)
+        self.assertIn("本话题产物报告", butler_handoff.PLAIN_DELIVERY_ANCHOR)
         # The words to avoid are named by the report check (project_tools.report_fix), never in the rules a model copies.
         for words in ("现网", "裂脑", "零报错", "快闸", "三臂", "闪断", "阻断", "落盘", "兜底",
                       "边车", "幽灵背离", "机队护栏", "新鲜隔离", "首验", "终验"):

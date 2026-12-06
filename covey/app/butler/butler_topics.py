@@ -54,7 +54,7 @@ from covey.app.butler.butler_model_choice import resolve
 from covey.app.launch_models import available_models
 from covey.cards.topic_card import topic_card
 from covey.app.butler.relay_targets import said_message as said_message_of
-from covey.core import criteria, devices, butler, butler_settings, dispatch_records, projects, triage, turn_source
+from covey.core import criteria, devices, butler, butler_settings, dispatch_records, projects, reply_check, triage, turn_source
 from covey.core import placement, topic_first
 from covey.core.store import directory_store
 from covey.core.attachments import attachment_block
@@ -1072,6 +1072,10 @@ def topic_start(env, request):
     why = arg_text(args.get("why"), limits.TOPIC_WHY_CHARS)
     if not title or not prompt:
         return reply(False, "title 和 prompt 都不能为空。")
+    if lead_of(env, request) is None:
+        tone = reply_check.handoff_fix((title, prompt, why), prompt_text=prompt, check_pressure=True)
+        if tone:
+            return reply(False, f"没有开话题：{tone}", refused="tone")
     if butler_handoff.choice_error(args.get("attachments")):
         return reply(False, butler_handoff.choice_error(args.get("attachments")))
     if message_refusal(env, request):
@@ -1421,6 +1425,10 @@ def topic_send(env, request):
     text, note = arg_text(request.args.get("text")), arg_text(request.args.get("note"), limits.SEND_NOTE_CHARS)
     if not text:
         return reply(False, "text 不能为空：写这次交给它的事。")
+    if lead_of(env, request) is None:
+        tone = reply_check.handoff_fix((text, note), prompt_text=text, check_pressure=True)
+        if tone:
+            return reply(False, f"没有转：{tone}", refused="tone")
     if butler_handoff.choice_error(request.args.get("attachments")):
         return reply(False, butler_handoff.choice_error(request.args.get("attachments")))
     if message_refusal(env, request):
@@ -1606,6 +1614,10 @@ def topic_fork(env, request):
     title, prompt = arg_text(request.args.get("title"), limits.TOPIC_TITLE_CHARS), arg_text(request.args.get("prompt"))
     if not title or not prompt:
         return reply(False, "title 和 prompt 都不能为空。")
+    if lead_of(env, request) is None:
+        tone = reply_check.handoff_fix((title, prompt), prompt_text=prompt, check_pressure=True)
+        if tone:
+            return reply(False, f"没有分叉：{tone}", refused="tone")
     if butler_handoff.choice_error(request.args.get("attachments")):
         return reply(False, butler_handoff.choice_error(request.args.get("attachments")))
     if message_refusal(env, request):

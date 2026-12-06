@@ -280,6 +280,37 @@ class ReplyTasteStatsTest(unittest.TestCase):
         self.assertEqual(data["git_commits"]["calque_pct"], 50.0)
         self.assertEqual(len(data["git_commits"]["samples"]), 1)
 
+    def test_tracks_zero_hype_wide_table_opaque_codes_and_needs_polish(self):
+        filler = "\n".join(f"- 第 {i} 条补充事实说明，用来撑满长分析回复字数门槛。" for i in range(1, 50))
+        dense_analysis = (
+            "先给结论。\n\n"
+            "| 维度 | 248 | 249-A | 249-B | 方向 |\n"
+            "| --- | --- | --- | --- | --- |\n"
+            "| 表现 | +2.79 pp | +1.2 pp | +0.8 pp | 高好 |\n\n"
+            "本轮 0 报错、0 误杀，涉及类型 A/B/C/D、case027、case036、case051/060/013。\n\n"
+            + filler
+        )
+        self.write_job("dense1", topic_id="cc" * 32, chat_id="oc_dm", user_text="帮我分析差异", final_text=dense_analysis)
+        self.write_job("short1", topic_id="dd" * 32, chat_id="oc_dm", user_text="看下状态", final_text="已经跑完，没有报错。")
+
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = stats.main(["--state", str(self.state), "--days", "7", "--json"])
+        self.assertEqual(code, 0)
+        ov = json.loads(out.getvalue())["overall"]
+        self.assertEqual(ov["zero_hype_pct"], 50.0)
+        self.assertEqual(ov["wide_table_pct"], 50.0)
+        self.assertEqual(ov["opaque_codes_pct"], 50.0)
+        self.assertEqual(ov["needs_polish_pct"], 50.0)
+
+        text_out = io.StringIO()
+        with contextlib.redirect_stdout(text_out):
+            code = stats.main(["--state", str(self.state), "--days", "7"])
+        self.assertEqual(code, 0)
+        rendered = text_out.getvalue()
+        for label in ("零/0词=", "宽表=", "密代号=", "需精修="):
+            self.assertIn(label, rendered)
+
 
 if __name__ == "__main__":
     unittest.main()

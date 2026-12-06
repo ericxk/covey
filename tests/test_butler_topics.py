@@ -1545,3 +1545,67 @@ class TitleAndCatalogFallbackTest(ButlerTopicsCase):
         self.assertTrue(ans["ok"], ans)
         queued = self.app.apps["codex"].runtime.jobs.queue.get_nowait()
         self.assertEqual(len(queued.title), 20)
+
+
+class ButlerToneAndAnchorTest(ButlerTopicsCase):
+    MENU = TopicDefaultsTest.MENU
+
+    def test_butler_topic_start_send_and_fork_guard_jargon_zero_hype_and_overlong_wide_table(self):
+        import time
+        from covey.core import butler_requests
+
+        bad_start = self.call("topic_start", "t1", title="核对服务", prompt="把现网日志落盘并确认 0 报错和 0 断连。")
+        self.assertFalse(bad_start["ok"])
+        self.assertEqual(bad_start["data"].get("refused"), "tone")
+        for expected in ("“现网”写“线上”", "“落盘”写“存好文件”", "“0 报错”写“没有报错”", "“0 断连”写“没有断开连接”"):
+            self.assertIn(expected, bad_start["text"])
+
+        filler = "请按仓库里的测试步骤核对接口行为，并把完整数据放进本地运行产物报告里。" * 35
+        overlong_table = self.call("topic_start", "t2", title="方案比较", prompt=filler + "并整理一份 5-6 维对比表。")
+        self.assertFalse(overlong_table["ok"])
+        self.assertEqual(overlong_table["data"].get("refused"), "tone")
+        self.assertIn("超过 1000 字", overlong_table["text"])
+
+        with mock.patch("covey.app.butler.butler_model_choice.available_models", return_value=self.MENU):
+            ok_long = self.start("t3", title="复杂多模块核对", prompt=filler, harness="codex", model="gpt", effort="high")
+        self.assertTrue(ok_long["ok"], ok_long)
+        tid = ok_long["data"]["topic_id"]
+
+        bad_send = butler_topics.topic_send(
+            self.env,
+            butler_requests.Request("t4", "topic_send", {"topic": tid, "text": "务必核对 0 误杀后收口。"},
+                                    created_at=time.time(), job_key="main-job"),
+        )
+        self.assertFalse(bad_send["ok"])
+        self.assertEqual(bad_send["data"].get("refused"), "tone")
+
+        bad_fork = butler_topics.topic_fork(
+            self.env,
+            butler_requests.Request("t5", "topic_fork", {"topic": tid, "title": "新分支", "prompt": "按兜底方案查网络断连"},
+                                    created_at=time.time(), job_key="main-job"),
+        )
+        self.assertFalse(bad_fork["ok"])
+        self.assertEqual(bad_fork["data"].get("refused"), "tone")
+
+        # Code blocks, quotes, paths and identifiers are exempt.
+        exempt_prompt = "查看 `/mnt/work/covey/reply_check.py` 和 `plain_word_swaps`，用户原话写“现网 0 报错”。"
+        with mock.patch("covey.app.butler.butler_model_choice.available_models", return_value=self.MENU):
+            ok_exempt = self.start("t6", title="豁免验证", prompt=exempt_prompt, harness="codex", model="gpt", effort="high")
+        self.assertTrue(ok_exempt["ok"], ok_exempt)
+
+    def test_handoff_prompt_appends_plain_delivery_anchor_for_dispatches_and_keeps_quotes_intact(self):
+        from covey.app.butler import butler_handoff
+
+        owner = butler_handoff.Asked(said=(("帮我看下这次改动原因", 1793790000.0),))
+        lead = butler_handoff.Asked(lead="回复优化", said=(("大白话讲清楚", 1793790000.0),))
+        for kind in (butler_handoff.START, butler_handoff.NEXT, butler_handoff.FORK):
+            for who in (owner, lead):
+                text = butler_handoff.handoff_prompt(kind, label="T12", title="分析", task="核对两个版本差异", owner=who, source="T3")
+                self.assertTrue(text.endswith(butler_handoff.PLAIN_DELIVERY_ANCHOR), (kind, bool(who.lead)))
+                self.assertIn("对比表写清跟谁比", text)
+                self.assertIn("首次提题号或术语带半句解释", text)
+        self.assertEqual(butler_handoff.quoted_words(
+            butler_handoff.handoff_prompt(butler_handoff.START, label="T12", title="分析", task="核对差异", owner=owner)
+        ), "帮我看下这次改动原因")
+        steer = butler_handoff.handoff_prompt(butler_handoff.STEER, label="T12", title="分析", task="顺便看下日志", owner=lead)
+        self.assertNotIn(butler_handoff.PLAIN_DELIVERY_ANCHOR, steer)

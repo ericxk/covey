@@ -604,6 +604,7 @@
 | `core/quota_hold.py` | A model gateway's spent daily quota, held until it resets so that new requests on it fail here at once |
 | `core/quota_sources.py` | 额度来源: who gives the snapshots core/quota.py keeps, and reading one |
 | `core/recovery.py` | What a failed, interrupted or stopped task's record allows next, decided in one place |
+| `core/reply_check.py` | Deterministic readability triage, jargon/calque guards, and report density checks |
 | `core/reply_state.py` | The verified reply and the outcome of one turn of Codex or dsh |
 | `core/repo_check.py` | 仓库出口检查: what a turn wrote into repositories that are not Covey's own, read for Covey's inside words |
 | `core/repo_words.py` | Covey's inside words in what is written into a repository: the patterns 仓库出口检查 and its commit guard share |

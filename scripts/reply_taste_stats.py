@@ -17,36 +17,37 @@ import subprocess
 import sys
 from collections import Counter
 
+_REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if _REPO_ROOT not in sys.path:
+    sys.path.insert(0, _REPO_ROOT)
+
+from covey.core import reply_check  # noqa: E402
+
 BUTLER_TRACK_SLOTS = 4
 
-FENCE_RE = re.compile(r"```.*?```|~~~.*?~~~", re.S)
-INLINE_RE = re.compile(r"`[^`\n]+`")
-LINK_RE = re.compile(r"!?\[[^\]]*\]\([^)]*\)|https?://\S+")
-JARGON_RE = re.compile(r"收口|闭环|口径|终态|摸底|墙钟|收官|零缺漏|回读|体检|抓手|赋能|拉齐")
-CALQUE_RE = re.compile(
-    r"快闸|慢闸|门闸"
-    r"|(?:单|双|三|四|五|全量|基线|对照|实验|重构|改动|处理|测试)臂"
-    r"|闪断|阻断|落盘|兜底|整体运行平稳|运行平稳"
-    r"|零(?:报错|异常|失败|回归|告警|冲突|污染|偏差|占卡|生产变更|改动)"
-    r"|边车|新鲜隔离|原地卡死|(?:外置|动态|自治|分级|机队)护栏|外置机队|动态机队"
-    r"|幽灵(?:背离|缺口|节点|实例|任务|告警)"
-    r"|(?:未解释|混合|接流)背离|(?:单机|双机|边车|实机|独立|联合)?(?:首验|终验)"
+FENCE_RE = reply_check.FENCE_RE
+INLINE_RE = reply_check.INLINE_CODE_RE
+LINK_RE = reply_check.LINK_FULL_RE
+JARGON_RE = reply_check.JARGON_RE
+CALQUE_RE = re.compile(f"{reply_check.CALQUE_NON_HYPE_RE.pattern}|{reply_check.HYPE_RE.pattern}")
+BOLD_LIST_RE = reply_check.BOLD_LIST_RE
+BOLD_SPAN_RE = reply_check.BOLD_SPAN_RE
+HEADING_LINE_RE = reply_check.HEADING_LINE_RE
+CN_SECTION_LINE_RE = reply_check.CN_SECTION_LINE_RE
+BOOKKEEPING_RE = reply_check.BOOKKEEPING_RE
+OLD_ADDRESS_RE = reply_check.OLD_OWNER_RE
+CJK_RE = reply_check.CJK_RE
+ASCII_LETTER_RE = reply_check.ASCII_LETTER_RE
+WANT_ENGLISH_RE = reply_check.WANT_ENGLISH_RE
+LIST_ITEM_RE = reply_check.LIST_ITEM_RE
+BLOCK_START_RE = reply_check.BLOCK_START_RE
+FULL_SHA_RE = reply_check.FULL_SHA_RE
+RAW_ABS_PATH_RE = reply_check.RAW_ABS_PATH_RE
+METRICS = (
+    "jargon", "calque", "zero_hype", "bold_list", "bookkeeping", "multi_paren",
+    "old_address", "english_drift", "long_para", "long_item", "flat_long",
+    "glued_heading", "details", "raw_path_sha", "wide_table", "opaque_codes", "needs_polish",
 )
-BOLD_LIST_RE = re.compile(r"^\s*[-*]\s+\*\*[^*\n：:，。！？；（）()0-9]{1,6}\*\*[：:]", re.M)
-BOLD_SPAN_RE = re.compile(r"\*\*[^*\n]+\*\*")
-HEADING_LINE_RE = re.compile(r"^\s*#{1,6}\s+\S", re.M)
-CN_SECTION_LINE_RE = re.compile(r"^\s{0,3}[一二三四五六七八九十]+、\S")
-BOOKKEEPING_RE = re.compile(r"已按规则|未改动其他|零改动|全程未|需要说明的是|仅供参考|特此说明")
-OLD_ADDRESS_RE = re.compile(r"(?<![物女男])主人")
-CJK_RE = re.compile(r"[\u4e00-\u9fff]")
-ASCII_LETTER_RE = re.compile(r"[A-Za-z]")
-WANT_ENGLISH_RE = re.compile(r"用英文|写英文|英文版|翻译成英|in\s+english|english\s+version", re.I)
-LIST_ITEM_RE = re.compile(r"^\s*(?:[-*]|\d+[.)])\s+")
-BLOCK_START_RE = re.compile(r"^\s*(?:[-*]|\d+[.)]|#|>\s|<details|\|)")
-FULL_SHA_RE = re.compile(r"(?<![0-9a-f/_=:-])[0-9a-f]{40}(?![0-9a-f/_=:-])")
-RAW_ABS_PATH_RE = re.compile(r"(?<![\w.~:/-])/(?:[^\s/'\"|;&<>()`$]+/){3,}[^\s/'\"|;&<>()`$]*")
-METRICS = ("jargon", "calque", "bold_list", "bookkeeping", "multi_paren", "old_address", "english_drift",
-           "long_para", "long_item", "flat_long", "glued_heading", "details", "raw_path_sha")
 
 
 def epoch(value) -> float | None:
@@ -147,61 +148,19 @@ def role_of(record: dict, lead_ids: frozenset[str] = frozenset(),
 
 
 def strip_code(text: str) -> str:
-    return LINK_RE.sub(" ", INLINE_RE.sub(" ", FENCE_RE.sub(" ", text)))
+    return reply_check.strip_code(text)
 
 
 def match_terms(text: str) -> dict:
-    prose = strip_code(str(text or ""))
-    return {
-        "jargon": sorted({m.group(0) for m in JARGON_RE.finditer(prose)}),
-        "calque": sorted({m.group(0) for m in CALQUE_RE.finditer(prose)}),
-    }
+    return reply_check.match_terms(text)
 
 
 def english_drift(request: str, reply: str) -> bool:
-    if len(CJK_RE.findall(request)) < 2 or WANT_ENGLISH_RE.search(request):
-        return False
-    prose = "".join(strip_code(reply).split())
-    if len(prose) < 200:
-        return False
-    return (len(CJK_RE.findall(prose)) / len(prose)) < 0.15 and (len(ASCII_LETTER_RE.findall(prose)) / len(prose)) > 0.50
+    return reply_check.english_drift(request, reply)
 
 
 def measure_text(text: str, request: str = "") -> dict:
-    reply = str(text or "")
-    no_fence = FENCE_RE.sub(" ", reply)
-    prose = strip_code(reply)
-    terms = match_terms(reply)
-    multi_paren = any((para.count("（") + para.count("(")) >= 4 for para in prose.split("\n") if para.strip())
-    paras = [p.strip() for p in re.split(r"\n\s*\n", no_fence) if p.strip()]
-    long_para = any(len(p) > 120 for p in paras if not BLOCK_START_RE.match(p))
-    no_fence_lines = no_fence.splitlines()
-    long_item = any(len(line.strip()) > 80 for line in no_fence_lines if LIST_ITEM_RE.match(line))
-    flat_long = (len(prose.strip()) >= 250 and not BOLD_SPAN_RE.search(no_fence) and not HEADING_LINE_RE.search(no_fence))
-    glued_heading = any(
-        LIST_ITEM_RE.match(no_fence_lines[i]) and CN_SECTION_LINE_RE.match(no_fence_lines[i + 1])
-        for i in range(len(no_fence_lines) - 1)
-    )
-    no_links = LINK_RE.sub(" ", no_fence)
-    has_sha = any(any(c.isdigit() for c in m.group(0)) and any("a" <= c <= "f" for c in m.group(0))
-                  for m in FULL_SHA_RE.finditer(no_links))
-    has_raw_path = any(len(m.group(0)) >= 45 for m in RAW_ABS_PATH_RE.finditer(no_links))
-    return {
-        "chars": len(reply),
-        "jargon": bool(terms["jargon"]),
-        "calque": bool(terms["calque"]),
-        "bold_list": bool(BOLD_LIST_RE.search(reply)),
-        "bookkeeping": bool(BOOKKEEPING_RE.search(prose)),
-        "multi_paren": multi_paren,
-        "old_address": bool(OLD_ADDRESS_RE.search(prose)),
-        "english_drift": english_drift(request, reply),
-        "long_para": long_para,
-        "long_item": long_item,
-        "flat_long": flat_long,
-        "glued_heading": glued_heading,
-        "details": "<details" in reply.lower(),
-        "raw_path_sha": has_sha or has_raw_path,
-    }
+    return reply_check.analyze_reply(text, request=request).to_dict()
 
 
 def measure_reply(record: dict) -> dict:
@@ -436,12 +395,13 @@ def analyze_git_commits(repo_path: str, limit: int = 20) -> dict:
 def render_table(report: dict, days: int) -> str:
     def row(label: str, s: dict) -> str:
         return (f"  {label:22s} n={s['replies']:4d} avg={s['avg_chars']:4d}字 "
-                f"黑话={s['jargon_pct']:4.1f}% 硬译={s['calque_pct']:4.1f}% 粗冒列表={s['bold_list_pct']:4.1f}% "
-                f"簿记={s['bookkeeping_pct']:4.1f}% 多括号={s['multi_paren_pct']:4.1f}% "
+                f"黑话={s['jargon_pct']:4.1f}% 硬译={s['calque_pct']:4.1f}% 零/0词={s['zero_hype_pct']:4.1f}% "
+                f"粗冒列表={s['bold_list_pct']:4.1f}% 簿记={s['bookkeeping_pct']:4.1f}% 多括号={s['multi_paren_pct']:4.1f}% "
                 f"旧称呼={s['old_address_pct']:4.1f}% 英文漂移={s['english_drift_pct']:4.1f}% "
                 f"长段={s['long_para_pct']:4.1f}% 长条={s['long_item_pct']:4.1f}% "
                 f"平长={s['flat_long_pct']:4.1f}% 粘行={s['glued_heading_pct']:4.1f}% "
-                f"折叠={s['details_pct']:4.1f}% 长径哈希={s['raw_path_sha_pct']:4.1f}%")
+                f"折叠={s['details_pct']:4.1f}% 长径哈希={s['raw_path_sha_pct']:4.1f}% "
+                f"宽表={s['wide_table_pct']:4.1f}% 密代号={s['opaque_codes_pct']:4.1f}% 需精修={s['needs_polish_pct']:4.1f}%")
 
     lines = []
     if "overall" in report:

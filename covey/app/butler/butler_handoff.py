@@ -593,6 +593,12 @@ def quote_lines(owner: Asked) -> list:
     return quoted + parted
 
 
+PLAIN_DELIVERY_ANCHOR = (
+    "交付提醒：完整证据、分题宽表和逐文件清单写进本话题产物报告；"
+    "发到飞书的正文用大白话讲结论、关键事实和下一步，对比表写清跟谁比，首次提题号或术语带半句解释。"
+)
+
+
 def handoff_prompt(kind, *, label, title, task, owner: Asked, items=(), extra="", source="") -> str:
     """What the topic's model gets: the Bridge's ``note``, the butler's task (its ``extra`` line after it), the owner's
     words quoted, and the attachments block of ``items`` (those handed on, by their paths: ``carry``). A lead's (``owner.lead``) hands on
@@ -612,6 +618,8 @@ def handoff_prompt(kind, *, label, title, task, owner: Asked, items=(), extra=""
         parts.append("\n".join(quoted))
     if items:
         parts.append("\n".join(attachment_block(items)))
+    if kind != STEER:
+        parts.append(PLAIN_DELIVERY_ANCHOR)
     return "\n\n".join(parts)
 
 

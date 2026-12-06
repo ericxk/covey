@@ -31,7 +31,7 @@ from covey.core.state import write_json
 from covey.core.topics import remember_topic_message
 
 ON = {topic_first.SWITCH: "1"}
-TASK = "修记忆 P0 的两个 Bug，清现网脏记忆"
+TASK = "修记忆 P0 的两个 Bug，清线上脏记忆"
 WORDS = "都按你的推荐来；两篇文档也看看，工作区我也没怎么用了"
 MORE = "对了同样的，你也让 Neon 一起把关看哈"
 BUTLER_WORDS = "账单导出那个专项，让负责人先修 P0"
