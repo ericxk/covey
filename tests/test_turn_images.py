@@ -86,6 +86,18 @@ class WantedTest(Case):
         self.assertEqual(wanted({FIELD: "x"}), [])
         self.assertEqual(wanted({}), [])
 
+    def test_card_fallback_rocket_placeholder_image_is_filtered_out(self):
+        import hashlib
+        from covey.feishu import message_parts
+
+        rocket = self.root / "rocket.png"
+        rocket_bytes = b"\x89PNG\r\n\x1a\nrocket-fallback"
+        rocket.write_bytes(rocket_bytes)
+        rocket_sha = hashlib.sha256(rocket_bytes).hexdigest()
+        with (mock.patch.object(message_parts, "CARD_FALLBACK_IMAGE_SIZES", frozenset({len(rocket_bytes)})),
+              mock.patch.object(message_parts, "CARD_FALLBACK_IMAGE_SHA256S", frozenset({rocket_sha}))):
+            self.assertEqual(wanted({FIELD: [str(rocket), str(self.image)]}), [(self.image, "", False)])
+
 
 class SendTest(Case):
     def test_a_topic_turns_image_goes_to_its_thread_with_its_line(self):
@@ -436,6 +448,55 @@ class SendTest(Case):
                 t.join(timeout=2.0)
 
         self.assertEqual(events, [("note", "第一张"), ("image", "qr.png"), ("note", "第二张"), ("image", "second.png")])
+
+    def test_top_level_sent_state_persists_across_restarts_and_thread_fallback_writes_sent_top(self):
+        from covey.core import butler
+
+        write_json(self.ctx.state_dir / "topics" / "t476" / "topic.json",
+                   {"chat_id": CHAT, "root_id": "om_topic_root", "topic_number": 476,
+                    "origin": {"kind": "main", "request": "req1", "job_key": "k1", "message_id": "om_owner"}})
+        prev = butler.configure_state(self.ctx.state_dir)
+        self.addCleanup(butler.configure_state, prev)
+
+        # 1. Urgent mirror persists shown_images_top & shown_images_top_paths; a restarted runner restores both.
+        qr1 = self.root / "qr_p1.png"
+        qr2 = self.root / "qr_p2.png"
+        qr3 = self.root / "qr_p3.png"
+        for idx, path in enumerate((qr1, qr2, qr3), 1):
+            path.write_bytes(PNG + f" r{idx}".encode())
+        with mock.patch.dict(os.environ, {butler.ENV: "1"}):
+            sender1 = self.images(message="om_persist_top")
+            sender1({FIELD: [{"path": str(qr1), "note": "登录 1", "urgent": True}]})
+            sender1({FIELD: [{"path": str(qr2), "note": "登录 2", "urgent": True}]})
+            rec = find_job_record(self.ctx.state_dir, job_key("om_persist_top", 3690))
+            self.assertEqual(len(rec[turn_images.SHOWN_TOP]), 2)
+            self.assertEqual(set(rec[turn_images.SHOWN_TOP_PATHS]), {str(qr1), str(qr2)})
+
+            self.messenger.reset_mock()
+            restarted = self.images(message="om_persist_top")
+            restarted({FIELD: [{"path": str(qr3), "note": "第 3 路径被限流", "urgent": True}]})
+            self.assertEqual([where for where, _ in self.sent() if where == ""], [],
+                             "restarted runner must keep TOP_URGENT_PATHS cap from disk")
+            restarted({FIELD: [{"path": str(qr1), "note": "登录 1"}], "requires_user": True}, final=True)
+            self.assertEqual([where for where, _ in self.sent() if where == ""], [],
+                             "restarted runner must not re-promote when sent_top is already persisted")
+
+            # 2. Thread-send failure top-level fallback in send() persists sent_top so a restarted runner does not re-promote.
+            self.messenger.reset_mock()
+            self.messenger.send_image.side_effect = lambda profile, chat, path, key, **kwargs: (
+                "" if kwargs.get("reply_to_message_id") else "om_top_fb")
+            fb_sender = self.images(message="om_fb_persist")
+            fb_sender({FIELD: [{"path": str(self.image), "note": "普通预览"}]})
+            fb_rec = find_job_record(self.ctx.state_dir, job_key("om_fb_persist", 3690))
+            mark = turn_images.digest(self.image)
+            self.assertIn(mark, fb_rec.get(turn_images.SHOWN_TOP, []))
+
+            self.messenger.reset_mock()
+            self.messenger.send_image.side_effect = lambda profile, chat, path, key, **kwargs: "om_img_ok"
+            fb_restarted = self.images(message="om_fb_persist")
+            fb_restarted({FIELD: [{"path": str(self.image), "note": "普通预览"}], "requires_user": True}, final=True)
+            self.assertEqual([where for where, _ in self.sent() if where == ""], [],
+                             "persisted sent_top from send() fallback must block duplicate top-level promotion")
 
 
 class MonitorTest(Case):

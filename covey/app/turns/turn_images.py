@@ -34,10 +34,13 @@ from covey.core import background, placement
 from covey.core.jobs import find_job_record, job_key, upsert_job_record
 from covey.core.butler import is_butler_topic
 from covey.core.topics import topic_label
+from covey.feishu.message_parts import is_card_fallback_image_file
 from covey.feishu.outgoing_images import IMAGE_SUFFIXES
 
 FIELD = "show_images"
 SHOWN = "shown_images"  # The job record's digests of the images sent.
+SHOWN_TOP = "shown_images_top"  # Digests mirrored to the chat's top level during this turn.
+SHOWN_TOP_PATHS = "shown_images_top_paths"  # File path keys mirrored to the top level during this turn.
 MOST = 5  # Images taken from one reading of the checkpoint.
 MAX_BYTES = 10 * 1024 * 1024  # Feishu's limit for an image message.
 NOTE_CHARS = 200
@@ -62,7 +65,8 @@ class _SendItem:
 
 def wanted(checkpoint) -> list[tuple[Path, str, bool]]:
     """(path, note, urgent) of each image ``checkpoint``'s ``show_images`` lists: a path, or {"path", "note",
-    "urgent"}; only an absolute path to an image file there, at most MAX_BYTES, at most MOST of them. Never raises."""
+    "urgent"}; only an absolute path to an image file there, at most MAX_BYTES, at most MOST of them, excluding
+    Feishu's legacy card-fallback rocket placeholder image. Never raises."""
     found = []
     entries = checkpoint.get(FIELD) if isinstance(checkpoint, dict) else None
     for entry in entries if isinstance(entries, list) else []:
@@ -73,7 +77,7 @@ def wanted(checkpoint) -> list[tuple[Path, str, bool]]:
         path = Path(entry["path"])
         try:
             ok = (path.is_absolute() and path.suffix.lower() in IMAGE_SUFFIXES and path.is_file()
-                  and 0 < path.stat().st_size <= MAX_BYTES)
+                  and 0 < path.stat().st_size <= MAX_BYTES and not is_card_fallback_image_file(path))
         except OSError:
             ok = False
         if ok:
@@ -109,7 +113,7 @@ class TurnImages:
         self.access = access
         self.key = job_key(job.message_id, job.job_id)
         self.sent = None  # Read from the job record at the first checkpoint (``_sent``).
-        self.sent_top = set()  # Digests already sent to the top level during this turn (in-memory only).
+        self.sent_top = set()  # Digests already sent to the top level during this turn (persisted alongside ``shown_images``).
         self.top_paths = set()  # File path keys already mirrored to the top level (allows same-path QR refreshes).
         self.lock = threading.Lock()
         self._send_lock = threading.Lock()  # Serializes sends so note + image pairs never interleave.
@@ -117,12 +121,26 @@ class TurnImages:
         self.last, self.seen, self.looked = None, set(), float("-inf")
 
     def _sent(self) -> set:
-        """The digests sent this turn, the job record's ``shown_images`` read once (a restarted runner's too).
-        The caller holds the lock."""
+        """The digests sent this turn, the job record's ``shown_images`` (and top-level mirror state) read once
+        (a restarted or adopted runner's too). The caller holds the lock."""
         if self.sent is None:
-            kept = (find_job_record(self.ctx.state_dir, self.key) or {}).get(SHOWN)
+            record = find_job_record(self.ctx.state_dir, self.key) or {}
+            kept = record.get(SHOWN)
             self.sent = set(kept) if isinstance(kept, list) else set()
+            kept_top = record.get(SHOWN_TOP)
+            if isinstance(kept_top, list):
+                self.sent_top.update(kept_top)
+            kept_paths = record.get(SHOWN_TOP_PATHS)
+            if isinstance(kept_paths, list):
+                self.top_paths.update(kept_paths)
         return self.sent
+
+    def _persist_record(self, fields: dict[str, Any]) -> None:
+        """Persist updated image-tracking fields to the job record without holding ``self.lock``."""
+        try:
+            upsert_job_record(self.ctx.state_dir, self.key, **fields)
+        except OSError as exc:
+            self.log(f"shown image not recorded job=#{self.job.job_id}: {type(exc).__name__}")
 
     def __call__(self, checkpoint, final=False) -> None:
         """Start sending the images ``checkpoint`` lists that were not sent; each is claimed first, so two
@@ -160,6 +178,7 @@ class TurnImages:
                 ready.append((path, note, urgent, mark))
             batch: list[_SendItem] = []
             shown = None
+            top_changed = False
             with self.lock:
                 sent = self._sent()
                 has_new_urgent = any(urgent and mark not in sent for _, _, urgent, mark in ready)
@@ -174,6 +193,7 @@ class TurnImages:
                             continue
                         self.sent_top.add(mark)
                         self.top_paths.add(path_key)
+                        top_changed = True
                         batch_top += 1
                         top_index = len(batch)
                         batch.append(_SendItem(path, note, False, mark, top_only=True))
@@ -197,17 +217,22 @@ class TurnImages:
                     if send_top:
                         self.sent_top.add(mark)
                         self.top_paths.add(path_key)
+                        top_changed = True
                         batch_top += 1
                         if top_index < 0:
                             top_index = len(batch)
                     batch.append(_SendItem(path, note, send_top and not main, mark, throttled=throttled))
                 if throttled_count and top_index >= 0:
                     batch[top_index] = dataclasses.replace(batch[top_index], more=throttled_count)
-            if shown is not None:
-                try:
-                    upsert_job_record(self.ctx.state_dir, self.key, **{SHOWN: shown})
-                except OSError as exc:
-                    self.log(f"shown image not recorded job=#{self.job.job_id}: {type(exc).__name__}")
+                persist_top = (sorted(self.sent_top), sorted(self.top_paths)) if top_changed else None
+            if shown is not None or persist_top is not None:
+                fields: dict[str, Any] = {}
+                if shown is not None:
+                    fields[SHOWN] = shown
+                if persist_top is not None:
+                    fields[SHOWN_TOP] = persist_top[0]
+                    fields[SHOWN_TOP_PATHS] = persist_top[1]
+                self._persist_record(fields)
             if batch:
                 background.start(background.CARD_UPDATES, self._send_batch, batch)
         except Exception as exc:  # noqa: BLE001 - the turn goes on; its 产物 still list the file
@@ -253,8 +278,14 @@ class TurnImages:
             fallback = not main and not top_only and not thread and allow_fallback
             if main or (top_level_allowed(ctx.state_dir, chat, ctx, self.access) and (urgent or top_only or fallback)):
                 used_fallback = fallback and not (urgent or top_only)
+                persist_top = None
                 with self.lock:
-                    self.sent_top.add(mark)
+                    self._sent()
+                    if mark not in self.sent_top:
+                        self.sent_top.add(mark)
+                        persist_top = sorted(self.sent_top)
+                if persist_top is not None:
+                    self._persist_record({SHOWN_TOP: persist_top})
                 label = topic_label(Path(ctx.state_dir), topic) if not main else ""
                 url = self.thread_link(topic) if label else ""
                 extra = f"另有 {more} 张在话题里" if more > 0 and not main else ""

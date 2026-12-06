@@ -16,6 +16,7 @@ from pathlib import Path
 
 from covey.app import topic_links
 from covey.app.butler import butler_asks
+from covey.app.butler.butler_handoff import MERGED
 from covey.app.panels import owner_ledger, pins, revisits as revisit_rules
 from covey.app.turns import live
 from covey.app.web import web_images, web_pairing, web_room, web_said, web_session, web_switch, web_turns
@@ -27,7 +28,7 @@ from covey.core import owner_send as owner_send_records
 from covey.core import topic_pins
 from covey.core import memory as core_memory
 from covey.core import progress as turn_progress
-from covey.core.attachments import split_message_words
+from covey.core.attachments import split_message_words, strip_topic_root
 from covey.core.history_storage import history_lines
 from covey.core.butler import butler_topic_id
 from covey.core.butler import enabled as butler_on
@@ -1976,16 +1977,18 @@ class Collector:
         content = str(row.get("content") or "")
         own = job is not None and row.get("message_id") and str(job.get("message_id") or "") == str(row.get("message_id"))
         prompt = str(job.get("prompt_text") or "") if own else ""
+        first_prompt = strip_topic_root(prompt.split(MERGED, 1)[0]) if prompt else ""
+        has_inline_media = "/" + web_images.MEDIA + "/" in content
+        can_fallback = own and not has_inline_media and ("附件：" in content or "图片: /" in first_prompt)
         images: list = []
         dropped = 0
         if self.images is not None:
             images, dropped = self.images.sent_with_dropped(content, topic, at, self.now)
-            if not images and not dropped and own and ("附件：" in content or "图片: /" in prompt):
-                images, dropped = self.images.sent_with_dropped(web_images.listed(prompt), topic, at, self.now)
+            if not images and not dropped and can_fallback:
+                images, dropped = self.images.sent_with_dropped(web_images.listed(first_prompt), topic, at, self.now)
         else:
             from covey.feishu.message_parts import is_card_fallback_image_file
-            source = (content if "/" + web_images.MEDIA + "/" in content
-                      else web_images.listed(prompt) if own and ("附件：" in content or "图片: /" in prompt) else "")
+            source = content if has_inline_media else (web_images.listed(first_prompt) if can_fallback else "")
             if source:
                 dropped = sum(1 for path in web_images.media_paths(source, self.state) if is_card_fallback_image_file(path))
         clean = {**row, "content": web_images.clean_card_fallback(web_images.scrub(content), dropped)}

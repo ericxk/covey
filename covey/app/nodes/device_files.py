@@ -29,7 +29,7 @@ from pathlib import Path, PurePosixPath
 
 from covey.core import device_transport as dt
 from covey.core import devices
-from covey.core.attachments import referenced_files
+from covey.core.attachments import MEDIA_DIR, referenced_files
 from covey.core.jobs import job_key
 from covey.core.run_dir import run_dir
 from covey.core.state import atomic_write_bytes
@@ -99,24 +99,33 @@ def _safe_name(name):
     return name[:120]
 
 
-def stage(ctx, job, prompt, attachments=()):
-    """Put the files ``prompt`` names under the topic's ``incoming_media`` (or another the Bridge saved, handed on by its path)
-    on the device of ``ctx`` and return the turn's
-    ``Staged``: the prompt with their device paths in place of the hub's (a path of those directories that is left over
-    is replaced too), ``attachments`` (the image items) with a ``device_path`` each and a ``shown`` (what the prompt says
-    for it). Never raises: a file that cannot be put is skipped with its reason; once the device does not answer, the
-    rest are skipped without trying."""
-    roots = [Path(ctx.history_path).parent / "incoming_media", Path(ctx.state_dir) / "incoming_media"]
+def _stage_texts(ctx, job, texts, *, source_texts=None, attachments=()):
+    """Stage files named by ``source_texts`` (default: ``texts``) onto ``ctx.device`` once, returning
+    ``(staged_texts, Staged)``. Leftover hub incoming_media paths (including cross-topic directories under ``state_dir``)
+    are swept in every string even when nothing is uploaded; any skipped-files note is appended only to ``staged_texts[0]``
+    and ``Staged.prompt``, never to companion strings."""
+    roots = [Path(ctx.history_path).parent / MEDIA_DIR, Path(ctx.state_dir) / MEDIA_DIR]
+    scans = texts if source_texts is None else source_texts
     # Another topic's files too, handed on by their paths (app/butler/butler_handoff.py carry): put on the device as the topic's own.
-    found = referenced_files(prompt, *roots, state_dir=ctx.state_dir)
+    merged_found: dict[Path, list[str]] = {}
+    for scan in scans:
+        if not scan:
+            continue
+        for path, words in referenced_files(scan, *roots, state_dir=ctx.state_dir):
+            bucket = merged_found.setdefault(path, [])
+            for word in words:
+                if word not in bucket:
+                    bucket.append(word)
+    found = list(merged_found.items())
     if not found:
-        return Staged(prompt, list(attachments))
+        swept = [_sweep(part, roots, ctx.state_dir) for part in texts]
+        return swept, Staged(swept[0] if swept else "", list(attachments))
     roots = list(dict.fromkeys([*roots, *(path.parent for path, _ in found)]))
     alias, key = ctx.device, job_key(job.message_id, job.job_id)
-    result = Staged(prompt, [])
+    result = Staged(texts[0] if texts else "", [])
     where, used, names, down = {}, 0, {}, ""
     link = directory = None
-    for path, words in found:
+    for path, _words in found:
         try:
             size = path.stat().st_size
         except OSError:
@@ -151,36 +160,48 @@ def stage(ctx, job, prompt, attachments=()):
     for path, words in found:
         for word in words:
             replacements[word] = where.get(path, NOT_PUT)
-    text = _replace(prompt, replacements)
-    text = _sweep(text, roots)
-    if result.skipped:
-        text += "\n\n[这些附件没有传到设备 %s，那里读不到：\n%s]" % (alias, "\n".join(
+    staged_texts = [_sweep(_replace(part, replacements), roots, ctx.state_dir) for part in texts]
+    if result.skipped and staged_texts:
+        note = "[这些附件没有传到设备 %s，那里读不到：\n%s]" % (alias, "\n".join(
             "- %s（%s，%s）" % (name, _megabytes(size), why) for name, size, why in result.skipped))
-    result.prompt = text
+        staged_texts[0] = (staged_texts[0] + "\n\n" + note) if staged_texts[0] else note
+    result.prompt = staged_texts[0] if staged_texts else ""
     for item in attachments:
         mine = where.get(Path(item["path"]).resolve())
         result.attachments.append({**item, "device_path": mine, "shown": mine or NOT_PUT} if mine
                                   else {**item, "shown": NOT_PUT})
+    return staged_texts, result
+
+
+def stage(ctx, job, prompt, attachments=(), *, source_text: str | None = None):
+    """Put the files ``source_text`` (default: ``prompt``) names under the topic's ``incoming_media`` (or another the
+    Bridge saved, handed on by its path) on the device of ``ctx`` and return the turn's ``Staged``: the prompt with
+    their device paths in place of the hub's (any leftover path under this topic's or another topic's ``incoming_media``
+    is replaced too, including when nothing was uploaded), ``attachments`` (the image items) with a ``device_path`` each
+    and a ``shown`` (what the prompt says for it). Never raises: a file that cannot be put is skipped with its reason;
+    once the device does not answer, the rest are skipped without trying."""
+    scans = [prompt if source_text is None else source_text]
+    _, result = _stage_texts(ctx, job, [prompt], source_texts=scans, attachments=attachments)
     return result
 
 
-def stage_message(ctx, job, text, *, log=None, say=None):
-    """``text`` as it goes into a turn that is already running on a device (a supplement, the riders of a native answer):
-    the files it names under ``incoming_media`` are put on the device as ``stage`` does for a first turn, and the text
-    names the copies (a file that cannot be put is left out, with the same lines). ``text`` itself for a job on this
-    machine and for a text with no such file; it never raises. ``log(line)`` gets the one log line, ``say(line)`` the line
-    for the user about the files left out."""
+def stage_messages(ctx, job, text, extras=(), *, log=None, say=None) -> tuple[str, list[str]]:
+    """Stage ``text`` together with companion strings ``extras`` (for example, the riders on the last answer of a native
+    question) in one pass so each file is uploaded once and every string shares the same device-path mapping. Any
+    skipped-files summary note is appended only to ``text``, never to ``extras``; ``log(line)`` and ``say(line)`` are
+    called at most once."""
+    extra_list = list(extras)
     device = str(getattr(job, "device", "") or getattr(ctx, "device", "") or "")
-    if not device or not text:
-        return text
+    if not device or (not text and not any(extra_list)):
+        return text, extra_list
     if getattr(ctx, "device", "") != device:
         ctx = dataclasses.replace(ctx, device=device, remote_workdir=getattr(job, "remote_workdir", ""))
     try:
-        staged = stage(ctx, job, text)
+        staged_texts, staged = _stage_texts(ctx, job, [text, *extra_list])
     except Exception as exc:  # noqa: BLE001 - the message is sent as it is rather than not at all
         if log:
             log("device supplement files not staged: %s" % type(exc).__name__)
-        return text
+        return text, extra_list
     if log and (staged.put or staged.skipped):
         log("device attachments job=#%s device=%s put=%d skipped=%d bytes=%d (a message into the running turn)" % (
             job.job_id, device, len(staged.put), len(staged.skipped), sum(size for _, size, _ in staged.put)))
@@ -191,7 +212,16 @@ def stage_message(ctx, job, text, *, log=None, say=None):
         except Exception as exc:  # noqa: BLE001 - the message goes on; only the line failed
             if log:
                 log("device attachments note not shown: %s" % type(exc).__name__)
-    return staged.prompt
+    return staged_texts[0], staged_texts[1:]
+
+
+def stage_message(ctx, job, text, *, log=None, say=None):
+    """``text`` as it goes into a turn that is already running on a device (a supplement, the riders of a native answer):
+    the files it names under ``incoming_media`` are put on the device as ``stage`` does for a first turn, and the text
+    names the copies (a file that cannot be put is left out, with the same lines). ``text`` itself for a job on this
+    machine and for a text with no such file; it never raises. ``log(line)`` gets the one log line, ``say(line)`` the line
+    for the user about the files left out."""
+    return stage_messages(ctx, job, text, (), log=log, say=say)[0]
 
 
 def _replace(text, replacements):
@@ -203,12 +233,19 @@ def _replace(text, replacements):
     return pattern.sub(lambda found: replacements[found.group(0)], text)
 
 
-def _sweep(text, roots):
+def _sweep(text, roots, state_dir=None):
     """``text`` without a path of the directories the attachments are kept in on the hub that the words did not name as
-    one (a path written bare, a spelling of the directory ``referenced_files`` does not read): the device has no such
-    file, and the hub's own directory is nothing to show it."""
+    one (a path written bare, a spelling of the directory ``referenced_files`` does not read, or a path under another
+    topic's ``incoming_media`` in ``state_dir``): the device has no such file, and the hub's own directory is nothing to
+    show it."""
+    tail = r"(?:/(?:[^\s`\]）)\"']|\([^\s`\]）)\"']+\)|（[^\s`\]）)\"']+）)*)?"
     for root in {str(root) for root in roots} | {str(root.resolve()) for root in roots}:
-        text = re.sub(re.escape(root) + r"(?:/[^\s`\]）)\"']*)?", NOT_PUT, text)
+        text = re.sub(re.escape(root) + tail, NOT_PUT, text)
+    if state_dir:
+        base = Path(state_dir)
+        for topics_root in {str(base / "topics"), str(base.resolve() / "topics")}:
+            pattern = re.escape(topics_root) + r"/[^/\s`\]）)\"']+/" + re.escape(MEDIA_DIR) + tail
+            text = re.sub(pattern, NOT_PUT, text)
     return text
 
 

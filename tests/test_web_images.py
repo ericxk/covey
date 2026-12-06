@@ -519,6 +519,44 @@ class HandOnTest(ImagesCase):
         self.assertNotIn("（2）.png", scrubbed)
         self.assertEqual(scrubbed, "看 （图片） 和 （图片）\n（见 （图片））")
 
+    def test_owner_row_fallback_ignores_merged_supplements_topic_root_and_inline_media(self):
+        from covey.app.butler.butler_handoff import MERGED
+        from covey.app.web.web_collect import Collector
+
+        sup_only = png(self.media / "sup-only.png")
+        root_only = png(self.media / "root-only.png")
+        inline_only = png(self.media / "inline-only.png")
+        col = Collector.__new__(Collector)
+        col.state = self.state
+        col.now = T0 + 300
+        seen_srcs = []
+
+        class FakeImages:
+            def sent_with_dropped(self, txt, *_args, **_kwargs):
+                seen_srcs.append(txt)
+                return [], 0
+
+        col.images = FakeImages()
+        col.owner_row(
+            {"message_id": "om_wc", "content": "纯文字回复"},
+            TOPIC, T0 + 299,
+            job={"message_id": "om_wc",
+                 "prompt_text": (f"纯文字回复\n\n话题起始消息（背景参考）：\n[被回复图片: {root_only}]"
+                                 f"{MERGED}补充图\n\n{ATTACHMENTS_HEADER}\n{attachment_line('image', 1, sup_only)}")},
+        )
+        self.assertFalse(any(str(sup_only) in s or str(root_only) in s for s in seen_srcs), seen_srcs)
+
+        # When content already carries inline /incoming_media/ paths (e.g. still pending upload),
+        # owner_row must not fall back to re-scanning prompt_text.
+        seen_srcs.clear()
+        col.owner_row(
+            {"message_id": "om_wc2", "content": f"看图\n附件：图片 1 张\n`{inline_only}`"},
+            TOPIC, T0 + 299,
+            job={"message_id": "om_wc2",
+                 "prompt_text": f"看图\n\n{ATTACHMENTS_HEADER}\n{attachment_line('image', 1, inline_only)}"},
+        )
+        self.assertEqual(len(seen_srcs), 1, "inline media line must not trigger fallback scan of prompt_text")
+
 
 class CardFallbackDisplayTest(ImagesCase):
     """Web workbench display filters Feishu card downgrade copy and default rocket placeholder images
@@ -592,3 +630,26 @@ class CardFallbackDisplayTest(ImagesCase):
             self.assertEqual([each["id"] for each in second["images"]], [web_images.file_id(chart)])
             self.assertNotIn((rocket_id, "thumb"), self.web.images)
             self.assertNotIn((rocket_id, "full"), self.web.images)
+
+    def test_cached_image_id_skips_disk_fallback_check(self):
+        import hashlib
+        from covey.feishu import message_parts
+
+        chart = png(self.media / "om_cached-1-chart.png", size=(64, 32), color=(20, 120, 220))
+        rocket = png(self.media / "om_cached-2-rocket.png", size=(64, 32), color=(180, 180, 180))
+        chart_id = web_images.file_id(chart)
+        rocket_bytes = rocket.read_bytes()
+        rocket_sha = hashlib.sha256(rocket_bytes).hexdigest()
+        rocket_id = rocket_sha[:web_images.ID_CHARS]
+
+        images = web_images.WebImages(self.state)
+        images.files[str(chart.resolve())] = [chart.stat().st_size, chart.stat().st_mtime_ns, chart_id]
+        images.files[str(rocket.resolve())] = [rocket.stat().st_size, rocket.stat().st_mtime_ns, rocket_id]
+        images.ids[chart_id] = [64, 32, int(T0 + 86400)]
+
+        with (mock.patch.object(message_parts, "CARD_FALLBACK_IMAGE_IDS", frozenset({rocket_id})),
+              mock.patch.object(web_images, "is_card_fallback_image_file",
+                                side_effect=AssertionError("cached ident must not re-stat disk"))):
+            refs, dropped = images.sent_with_dropped(f"`{chart}` `{rocket}`", TOPIC, T0, T0)
+        self.assertEqual([ref["id"] for ref in refs], [chart_id])
+        self.assertEqual(dropped, 1)

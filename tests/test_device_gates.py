@@ -516,6 +516,27 @@ class DeviceTurn:
         self.assertIn("1 个附件没有传到设备 gpu1：spec.pdf", self.notes[0][1])
         self.guard.assert_untouched(self)
 
+    def test_historical_images_in_earlier_history_are_not_uploaded_to_device_and_paths_are_swept(self):
+        from covey.core.history_storage import append_history
+
+        pic, _doc, text = self.attachments()
+        other_media = self.state / "topics" / "other-topic" / "incoming_media"
+        other_media.mkdir(parents=True, exist_ok=True)
+        cross = other_media / "cross.png"
+        cross.write_bytes(pic.read_bytes())
+        append_history(self.ctx.history_path, "user", f"{text}\n另见 `{cross}`", {"message_id": "om_hist_1"})
+        append_history(self.ctx.history_path, "assistant", "看过了", {"message_id": "om_hist_a"})
+
+        record = self.play_with_attachments("本轮纯文字追问")
+        self.ran_on_the_device(record)
+        self.assertEqual(self.puts, [], "historical images in earlier_history must not be re-uploaded")
+        self.assertEqual([item for batch in self.read_images_seen for item in batch], [])
+        self.assertIn("看过了", self.prompts[0])
+        self.assertNotIn("incoming_media", self.prompts[0])
+        self.assertNotIn(str(pic), self.prompts[0])
+        self.assertNotIn(str(cross), self.prompts[0])
+        self.guard.assert_untouched(self)
+
     def test_the_image_the_hub_reads_for_claude_has_its_device_path_for_codex(self):
         pic, doc, text = self.attachments()
         record = self.play_with_attachments(text)
@@ -621,6 +642,52 @@ class DeviceTurn:
         self.assertIn("/.covey/incoming/", json.dumps(staged))
         self.assertEqual(staged["q1"]["answers"][0], "A")
         self.assertEqual(self.said, [])
+
+    def test_native_answer_with_skipped_attachment_keeps_notice_out_of_last_answer_and_uploads_once(self):
+        from covey.app.answers import answer_message
+
+        pic, doc, text = self.attachments()
+        files = text.split("\n", 1)[1]
+        record = {"questions": [{"id": "q1", "question": "Which?"}], "attachments": files, "supplement": "see " + files}
+        answers = {"q1": {"answers": ["A"]}}
+        notes = [{"text": "another note\n" + files, "display": "another note"}]
+        _shown, said, delivered = answer_message(record, answers, "", notes)
+        job = self.running()
+
+        puts = []
+        real_put = self.device.transport.put
+
+        def tracked_put(path, *args, **kwargs):
+            puts.append(path)
+            return real_put(path, *args, **kwargs)
+
+        with (mock.patch.object(device_files, "MAX_FILE", pic.stat().st_size),
+              mock.patch.object(self.device.transport, "put", tracked_put)):
+            sent, staged = self.app.questions._device_message(self.ctx, "oc_dm", job, "tok", record, said, delivered)
+        self.assertEqual(len(puts), 1, "matching attachment across text and riders must upload once")
+        self.assertIn("这些附件没有传到设备 gpu1", sent)
+        self.assertIn(doc.name, sent)
+        self.assertNotIn("incoming_media", sent + json.dumps(staged))
+        self.assertEqual(staged["q1"]["answers"][0], "A")
+        for item in staged["q1"]["answers"]:
+            self.assertNotIn("这些附件没有传到设备", item)
+        self.assertIn(device_files.NOT_PUT, staged["q1"]["answers"][-1])
+        self.assertEqual(len(self.said), 1)
+        self.assertIn("1 个附件没有传到设备 gpu1：spec.pdf", self.said[0])
+
+        # Even when the last native answer is a plain choice and only text carries the oversized file,
+        # the skipped-file notice stays on text and never contaminates delivered[last]["answers"][-1].
+        self.said.clear()
+        puts.clear()
+        plain_delivered = {"q1": {"answers": ["A"]}}
+        with (mock.patch.object(device_files, "MAX_FILE", pic.stat().st_size),
+              mock.patch.object(self.device.transport, "put", tracked_put)):
+            sent2, staged2 = self.app.questions._device_message(
+                self.ctx, "oc_dm", job, "tok2", {"questions": [{"id": "q1"}]}, said, plain_delivered)
+        self.assertEqual(len(puts), 1)
+        self.assertIn("这些附件没有传到设备 gpu1", sent2)
+        self.assertEqual(staged2["q1"]["answers"], ["A"])
+        self.assertEqual(len(self.said), 1)
 
     def test_the_seed_and_the_mirror_go_into_the_spawn_request(self):
         job = self.job(self.ctx)

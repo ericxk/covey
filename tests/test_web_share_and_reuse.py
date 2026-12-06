@@ -120,6 +120,26 @@ class ReuseImagesAndLeadArchiveTest(unittest.TestCase):
         self.assertEqual(copied_path.read_bytes(), b"\x89PNG\r\n\x1a\nfake-png-bytes")
         self.assertEqual(copied_path.parent, dest_dir)
 
+    def test_resolve_local_files_filters_card_fallback_image_id(self):
+        from covey.feishu import message_parts
+
+        keep_id = "0123456789abcdef0123456789abcdef"
+        rocket_id = "931bf7a54fa7ccf25a2bbdc23118e580"
+        keep_path = self.state / "topics" / "src_topic" / "incoming_media" / "keep.png"
+        rocket_path = self.state / "topics" / "src_topic" / "incoming_media" / "rocket.png"
+        keep_path.parent.mkdir(parents=True, exist_ok=True)
+        keep_path.write_bytes(b"\x89PNG\r\n\x1a\nkeep")
+        rocket_path.write_bytes(b"\x89PNG\r\n\x1a\nrocket")
+        write_json(self.state / "web" / "images.json", {
+            "files": {
+                str(keep_path): [keep_path.stat().st_size, int(keep_path.stat().st_mtime), keep_id],
+                str(rocket_path): [rocket_path.stat().st_size, int(rocket_path.stat().st_mtime), rocket_id],
+            },
+        })
+        with mock.patch.object(message_parts, "CARD_FALLBACK_IMAGE_IDS", frozenset({rocket_id})):
+            resolved = web_images.resolve_local_files(self.state, [rocket_id, keep_id])
+        self.assertEqual(resolved, [(keep_id, keep_path.resolve())])
+
     def test_listed_reuse_images_validates_format_and_cap(self):
         valid = "abcdef0123456789abcdef01"
         self.assertEqual(web_files.listed_reuse_images([valid, valid.upper()]), [valid])

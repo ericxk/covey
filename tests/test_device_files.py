@@ -228,6 +228,70 @@ class StageTest(Fixture):
         self.assertEqual(image_paths(ctx, items), ["/dev/a.png"])
         self.assertEqual(image_paths(make_context(self.root), items), ["/hub/a.png", "/hub/b.png"])
 
+    def test_source_text_scans_only_current_turn_and_sweeps_cross_topic_paths_when_empty(self):
+        own_old = self.media_file("old-own.png", PNG)
+        other_media = self.state / "topics" / "other-topic" / "incoming_media"
+        other_media.mkdir(parents=True)
+        cross_old = other_media / "cross.png"
+        cross_old.write_bytes(PNG)
+        cross_paren = other_media / "shot(1).png"
+        cross_paren.write_bytes(PNG)
+        shared_media = self.state / "incoming_media"
+        shared_media.mkdir(parents=True)
+        shared_old = shared_media / "shared.png"
+        shared_old.write_bytes(PNG)
+        non_media = self.state / "topics" / "other-topic" / "notes.md"
+        non_media.write_text("keep")
+
+        # Empty found branch: pure-text current turn uploads nothing, yet sweeps own, shared and cross-topic media paths.
+        full_prompt = (
+            f"历史：`{own_old}`、`{cross_old}`、`{cross_paren}`、{shared_old}\n"
+            f"保留普通路径：`{non_media}`\n\n本轮：纯文字"
+        )
+        staged = device_files.stage(self.ctx, self.job, full_prompt, (), source_text="纯文字")
+        self.assertEqual(self.calls, [])
+        self.assertEqual(self.device.transport.log, [])
+        self.assertEqual((staged.put, staged.skipped, staged.directory), ([], [], ""))
+        self.assertNotIn("incoming_media", staged.prompt)
+        self.assertNotIn("shot(1).png", staged.prompt)
+        self.assertIn(device_files.NOT_PUT, staged.prompt)
+        self.assertIn(str(non_media), staged.prompt)
+
+        # Non-empty found branch: only current turn's file is uploaded; historical cross-topic path is swept without upload.
+        fresh = self.media_file("fresh.png", PNG + b" new")
+        turn_source = self.message(fresh)
+        mixed_prompt = f"历史：`{cross_old}`\n\n{turn_source}"
+        staged2 = device_files.stage(self.ctx, self.job, mixed_prompt, [{"path": str(fresh), "mime": "image/png"}],
+                                     source_text=turn_source)
+        self.assertEqual([name for name, _, _ in staged2.put], ["fresh.png"])
+        self.assertEqual(len(self.calls), 1)
+        self.assertNotIn("incoming_media", staged2.prompt)
+        self.assertIn(f"历史：`{device_files.NOT_PUT}`", staged2.prompt)
+        self.assertIn(staged2.put[0][2], staged2.prompt)
+
+    def test_stage_messages_uploads_once_and_keeps_skipped_note_out_of_extras(self):
+        small = self.media_file("small.txt", b"1234")
+        big = self.media_file("big.bin", b"x" * 20)
+        text = "主回答\n" + self.message(small, big)
+        extras = ["A", "附言：\n" + self.message(small, big)]
+        logs, said = [], []
+        with mock.patch.object(device_files, "MAX_FILE", 10):
+            staged_text, staged_extras = device_files.stage_messages(
+                self.ctx, self.job, text, extras, log=logs.append, say=said.append)
+        self.assertEqual(len(self.calls), 1, "shared file across text and extras must be uploaded once")
+        dev_small = self.calls[0][1]
+        self.assertIn(dev_small, staged_text)
+        self.assertIn(dev_small, staged_extras[1])
+        self.assertIn("这些附件没有传到设备 gpu1", staged_text)
+        self.assertIn("big.bin", staged_text)
+        self.assertEqual(staged_extras[0], "A")
+        for extra in staged_extras:
+            self.assertNotIn("这些附件没有传到设备", extra)
+            self.assertNotIn("incoming_media", extra)
+        self.assertIn(device_files.NOT_PUT, staged_extras[1])
+        self.assertEqual(len(logs), 1)
+        self.assertEqual(len(said), 1)
+
 
 class ArtifactTest(Fixture):
     def setUp(self):

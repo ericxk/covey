@@ -474,17 +474,18 @@ class Questions:
         text, and the riders on the last answer of a native question (the attachments, the 补充说明 and the held notes)."""
         say = lambda line: self.messenger.reply(ctx, chat, line, self.voice.key("device-answer-files", token),  # noqa: E731
                                                 voice=self.voice)
-
-        def stage(value):
-            return device_files.stage_message(ctx, job, value, log=self.runtime.log, say=say)
-        text = stage(text)
         if delivered is not None and record.get("questions"):
             last = record["questions"][-1]["id"]
             given = (delivered.get(last) or {}).get("answers")
             if isinstance(given, list):
-                delivered = {**delivered, last: {**delivered[last], "answers": [stage(item) if isinstance(item, str) else item
-                                                                                  for item in given]}}
-        return text, delivered
+                extras = [item for item in given if isinstance(item, str)]
+                text, staged_extras = device_files.stage_messages(
+                    ctx, job, text, extras, log=self.runtime.log, say=say)
+                staged_iter = iter(staged_extras)
+                delivered = {**delivered, last: {**delivered[last], "answers": [
+                    next(staged_iter) if isinstance(item, str) else item for item in given]}}
+                return text, delivered
+        return device_files.stage_message(ctx, job, text, log=self.runtime.log, say=say), delivered
 
     def _queue_continuation(self, ctx, chat, token, record, path, answers, feedback, prior, title, policy_retry=None,
                             sender_id="", *, top=""):

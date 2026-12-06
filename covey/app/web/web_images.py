@@ -149,7 +149,9 @@ def listed(text) -> str:
 
 
 def _is_fallback_sent(path, ident="") -> bool:
-    return (bool(ident) and is_card_fallback_image_id(ident)) or is_card_fallback_image_file(path)
+    if ident:
+        return is_card_fallback_image_id(ident)
+    return is_card_fallback_image_file(path)
 
 
 def media_paths(text, state) -> list[Path]:
@@ -230,7 +232,10 @@ def file_id(path) -> str:
 def resolve_local_files(state_dir, image_ids) -> list[tuple[str, Path]]:
     """Resolve previously synced web image ids back to readable local files inside ``state_dir`` via
     ``<state>/web/images.json`` (used when forwarding a turn's existing images to a project lead without re-uploading)."""
-    wanted_ids = list(dict.fromkeys(str(x).strip().lower() for x in (image_ids or ()) if str(x).strip()))[:PER_TURN]
+    wanted_ids = list(dict.fromkeys(
+        ident for x in (image_ids or ())
+        if (ident := str(x).strip().lower()) and not is_card_fallback_image_id(ident)
+    ))[:PER_TURN]
     if not wanted_ids:
         return []
     state = Path(state_dir).resolve()

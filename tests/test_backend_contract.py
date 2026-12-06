@@ -450,6 +450,28 @@ class HarnessContractTests(unittest.TestCase):
             self.assertEqual([received_dir(path, state) for path in (image, shared, stray, nested)], [True, True, False, False])
             self.assertFalse(received_dir(image, None))
 
+    def test_runs_image_attachments_filters_card_fallback_placeholder_image(self):
+        import hashlib
+        from types import SimpleNamespace
+        from covey.app.turns.runs import Runs
+        from covey.feishu import message_parts
+
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp).resolve() / "state"
+            media = state / "topics" / "t1" / "incoming_media"
+            media.mkdir(parents=True)
+            rocket = media / "rocket.png"
+            real = media / "chart.png"
+            rocket_bytes = b"\x89PNG\r\n\x1a\nrocket-placeholder"
+            rocket.write_bytes(rocket_bytes)
+            real.write_bytes(b"\x89PNG\r\n\x1a\nreal-chart")
+            rocket_sha = hashlib.sha256(rocket_bytes).hexdigest()
+            ctx = SimpleNamespace(history_path=media.parent / "history.jsonl", state_dir=state)
+            text = f"`{rocket}` `{real}`"
+            with (mock.patch.object(message_parts, "CARD_FALLBACK_IMAGE_SIZES", frozenset({len(rocket_bytes)})),
+                  mock.patch.object(message_parts, "CARD_FALLBACK_IMAGE_SHA256S", frozenset({rocket_sha}))):
+                self.assertEqual(Runs._image_attachments(ctx, text), [{"path": str(real), "mime": "image/png"}])
+
     def test_the_files_of_a_forward_and_of_a_quoted_message_are_listed_and_the_topic_roots_are_not(self):
         # T1186: a merged forward's images and the quoted message's are lines of their own in the text, not under
         # 收到的附件; the topic's first message, which every reply in a thread quotes, is the topic's.

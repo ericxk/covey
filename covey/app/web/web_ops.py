@@ -541,13 +541,21 @@ class Ops:
             from covey.core.butler import butler_topic_id
             names = "、".join(label(key) for key in route.helpers)
             note = f"（用户在网页上点了 {names}，想请他们办这件事：先找出这件事归谁，再按他的意思办。）\n"
-            return self.tell_butler(chat, row, self.attach(state, butler_topic_id(chat), note + text, web_files.listed(payload.get("files"))))
+            router_reuse = web_files.listed_reuse_images(payload.get("reuse_images"))
+            return self.tell_butler(chat, row, self.attach(
+                state, butler_topic_id(chat), note + text, web_files.listed(payload.get("files")),
+                **({"reuse_ids": router_reuse} if router_reuse else {}),
+            ))
         ctx = self.collab_ctx(state, chat, route.owner)
         if route.collab and not picked:  # His words to the collaboration, no one picked: its integrator takes them as it takes his words.
             return self.say(state, chat, {**row, "topic_key": route.owner}, plain)
         files = web_files.listed(payload.get("files"))
-        if files:
-            text = self.attach(state, route.owner or topic or ctx.topic_id, text, files)
+        reuse_ids = web_files.listed_reuse_images(payload.get("reuse_images"))
+        if files or reuse_ids:
+            text = self.attach(
+                state, route.owner or topic or ctx.topic_id, text, files,
+                **({"reuse_ids": reuse_ids} if reuse_ids else {}),
+            )
         if route.collab:
             said, refused = [], []
             for key in picked:

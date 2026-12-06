@@ -458,10 +458,11 @@ class Runs:
         return prompt, rules, system, attachments
 
     def _stage_attachments(self, ctx: BridgeContext, job: ReplyJob, prompt: str, attachments):
-        """(prompt, attachments, context) of a device turn with the files the prompt names put on the device (app/nodes/device_files.py):
-        the prompt names the copies, an image gains its ``device_path``, and the directory they are in is the context's
-        ``device_incoming`` (Codex's workspace reader may read it). Files left out are one line on the task card and in the log."""
-        staged = device_files.stage(ctx, job, prompt, attachments)
+        """(prompt, attachments, context) of a device turn with the files this turn's own message names put on the device
+        (app/nodes/device_files.py): the prompt names the copies, any leftover hub incoming_media path is swept, an image
+        gains its ``device_path``, and the directory they are in is the context's ``device_incoming`` (Codex's workspace
+        reader may read it). Files left out are one line on the task card and in the log."""
+        staged = device_files.stage(ctx, job, prompt, attachments, source_text=job.prompt_text or job.user_text)
         if staged.put or staged.skipped:
             self.runtime.log(f"device attachments job=#{job.job_id} device={ctx.device} put={len(staged.put)} "
                              f"skipped={len(staged.skipped)} bytes={sum(size for _, size, _ in staged.put)}")
@@ -863,8 +864,12 @@ class Runs:
     @staticmethod
     def _image_attachments(ctx: BridgeContext, prompt: str) -> list[dict[str, str]]:
         """The images the prompt names that the Harness hands its model: the topic's own and any other the Bridge saved in
-        this state directory (a file handed on by its path, core/attachments.py received_dir), in the order named."""
-        return native_image_attachments(prompt, ctx.history_path.parent / 'incoming_media', state_dir=ctx.state_dir)
+        this state directory (a file handed on by its path, core/attachments.py received_dir), in the order named,
+        excluding Feishu's legacy card-fallback rocket placeholder image."""
+        from covey.feishu.message_parts import is_card_fallback_image_file
+
+        items = native_image_attachments(prompt, ctx.history_path.parent / 'incoming_media', state_dir=ctx.state_dir)
+        return [item for item in items if not is_card_fallback_image_file(Path(item["path"]))]
 
     def _fit_images(self, ctx: BridgeContext, job: ReplyJob, caps, prompt: str, attachments: list[dict[str, str]]):
         """(prompt, attachments): the images the Harness takes whole go with the prompt. One over its limits

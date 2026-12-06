@@ -1216,6 +1216,58 @@ class AttachmentPassthroughRegressionTest(ToolsCase):
         self.assertIn(shot.path, collab_calls[0][0]["words"])
         self.assertIn(shot.path, collab_calls[0][1][0]["question"])
 
+    def test_web_say_collab_passes_reuse_ids_on_router_and_collab_paths(self):
+        from covey.app.web.web_ops import Ops
+        from covey.core import collab
+
+        reuse_id = "0123456789abcdef0123456789abcdef"
+        shot = self.make_media(THREAD, "web-reused-shot.png")[0]
+        block = f"{ATTACHMENTS_HEADER}\n- 图片 1: `{shot.path}`"
+
+        ops = Ops.__new__(Ops)
+        ops.env = SimpleNamespace(state_dir=self.state)
+        ops.picked = lambda p: ["t_helper"]
+        ops.quoted_collab = lambda p: ""
+        ops.collab_ctx = lambda state, chat, owner: SimpleNamespace(topic_id=owner)
+
+        # 1. collab.ROUTER branch forwards reuse_ids to tell_butler via attach().
+        attach_calls = []
+        butler_calls = []
+        ops.attach = lambda state, topic, text, files, *, reuse_ids=(): (
+            attach_calls.append((topic, files, list(reuse_ids))) or f"{text}\n\n{block}"
+        )
+        ops.tell_butler = lambda chat, row, text: butler_calls.append(text) or "已交给管家"
+        ops.collab_ready = lambda: SimpleNamespace()
+        router_route = SimpleNamespace(to=collab.ROUTER, reason="", owner="", helpers=("t_helper",), collab="")
+        with (mock.patch("covey.app.collab.collab_checks.participant", side_effect=lambda s, c, k: SimpleNamespace(key=k)),
+              mock.patch("covey.app.collab.collab_checks.label", return_value="T9"),
+              mock.patch("covey.core.collab.route", return_value=router_route)):
+            ops.say_collab(self.state, CHAT, {"topic_key": THREAD, "op_id": "op_r1"},
+                           {"text": "帮我看看旧图", "to": ["t_helper"], "reuse_images": [reuse_id]})
+        self.assertEqual(len(attach_calls), 1)
+        self.assertEqual(attach_calls[0][1], [])
+        self.assertEqual(attach_calls[0][2], [reuse_id])
+        self.assertEqual(len(butler_calls), 1)
+        self.assertIn(shot.path, butler_calls[0])
+
+        # 2. Direct collaboration branch attaches reuse_ids even without new uploaded files.
+        attach_calls.clear()
+        collab_calls = []
+        ops.collab_ready = lambda: SimpleNamespace(
+            start=lambda ctx, chat, root, integrator, asks, **kw: collab_calls.append((root, asks)) or {"ok": True},
+        )
+        collab_route = SimpleNamespace(to="collab", reason="", owner=THREAD, helpers=("t_helper",), collab="")
+        with (mock.patch("covey.app.collab.collab_checks.participant", side_effect=lambda s, c, k: SimpleNamespace(key=k)),
+              mock.patch("covey.app.collab.collab_checks.label", return_value="T9"),
+              mock.patch("covey.core.collab.route", return_value=collab_route)):
+            ops.say_collab(self.state, CHAT, {"topic_key": THREAD, "op_id": "op_c1"},
+                           {"text": "复用旧图问协作", "to": ["t_helper"], "reuse_images": [reuse_id]})
+        self.assertEqual(len(attach_calls), 1)
+        self.assertEqual(attach_calls[0][2], [reuse_id])
+        self.assertEqual(len(collab_calls), 1)
+        self.assertIn(shot.path, collab_calls[0][0]["words"])
+        self.assertIn(shot.path, collab_calls[0][1][0]["question"])
+
     def test_wake_fallback_wildcard_all_started_interrupted_held_notes_and_single_asked_call(self):
         from covey.core.attachments import native_image_attachments
 
