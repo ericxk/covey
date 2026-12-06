@@ -46,17 +46,31 @@ const keyList = (keys: string[]): Frag => sql.join(keys.map((k: string) => sql`$
 const inKeys = (col: Frag, keys: string[]): Frag => (keys.length ? sql`${col} in (${keyList(keys)})` : sql`false`);
 /** 专项相关的发件、协作认的话题：负责人和专项里的话题 */
 const scopeKeys = (s: RoomScope): string[] => (s.lead ? [s.lead, ...s.topics] : s.topics);
+/** 多路并行的轨号（0 为主轨，1..N 为并行槽位）与轨内顺序号（主轨按 seq，并行槽位按 track_seq） */
+const turnTrack = (a: string): string =>
+  `coalesce(case when jsonb_typeof(${a}.data->'track') = 'number' then (${a}.data->>'track')::int end, 0)`;
+const turnTrackSeq = (a: string): string =>
+  `coalesce(case when jsonb_typeof(${a}.data->'track_seq') = 'number' then (${a}.data->>'track_seq')::int end, 0)`;
+const turnPos = (a: string): string =>
+  `case when ${turnTrack(a)} > 0 then coalesce(case when jsonb_typeof(${a}.data->'track_seq') = 'number' then (${a}.data->>'track_seq')::int end, ${a}.seq) else ${a}.seq end`;
+
 /**
- * 管家交给这位负责人的那几轮，同页面 buildRoom 的配对：你说的那句跟它后面第一条不是你说的（回答），回答的 handed 里有这位负责人。
- * 取回答本身和它前面（上一条回答之后）你说的那几句；你说的那句要靠回答才认得出去向，所以页面拿到你说的一定也拿得到它的回答。
+ * 管家交给这位负责人的那几轮，同页面 buildRoom 的配对：你说的那句跟它后面同一轨里第一条不是你说的（回答），回答的 handed 里有这位负责人。
+ * 取回答本身和它前面（同一轨上一条回答之后）你说的那几句；并行槽位（track > 0）按 track_seq 比较，避免同 seq 或 0 号槽穿插导致漏配或错配。
  * 是 from 后面那段，轮次的别名是 u，ans.at 是配对的回答最后一次改动的时刻
  */
 function butlerToLead(butler: string, lead: string): Frag {
   const handed: Frag = sql`jsonb_build_array(jsonb_build_object('key', ${lead}::text))`;
-  return sql`turns u join (select a.key, a.seq, a._updated_at as at,
-        (select max(p.seq) from turns p where p.topic_key = ${butler} and p.role <> 'owner' and p.seq < a.seq) as prev
+  const aTrack: Frag = sql.raw(turnTrack('a'));
+  const aPos: Frag = sql.raw(turnPos('a'));
+  const pTrack: Frag = sql.raw(turnTrack('p'));
+  const pPos: Frag = sql.raw(turnPos('p'));
+  const uTrack: Frag = sql.raw(turnTrack('u'));
+  const uPos: Frag = sql.raw(turnPos('u'));
+  return sql`turns u join (select a.key, a.seq, ${aTrack} as track, ${aPos} as pos, a._updated_at as at,
+        (select max(${pPos}) from turns p where p.topic_key = ${butler} and p.role <> 'owner' and ${pTrack} = ${aTrack} and ${pPos} < ${aPos}) as prev
       from turns a where a.topic_key = ${butler} and a.role <> 'owner' and a.data->'handed' @> ${handed}) ans
-    on u.topic_key = ${butler} and (u.key = ans.key or (u.role = 'owner' and u.seq < ans.seq and u.seq > coalesce(ans.prev, -1)))`;
+    on u.topic_key = ${butler} and (u.key = ans.key or (u.role = 'owner' and ${uTrack} = ans.track and ${uPos} < ans.pos and ${uPos} > coalesce(ans.prev, -1)))`;
 }
 /** 协作：汇总方或协助方是这几位之一 */
 function collabIn(keys: string[]): Frag {
@@ -68,7 +82,7 @@ function collabIn(keys: string[]): Frag {
 /** 专项页的负责人对话取哪些行：保留普通对话、负责人调度行（wake）和转交管家回执行（handover，兼容旧库未带 handover 字段的已落盘回执）；
  * 仍过滤掉“派出了”“做完了”等内部事件行 */
 const LEAD_ROW: Frag = sql.raw(
-  `(u.role <> 'event' or jsonb_typeof(u.data->'wake') = 'object' or jsonb_typeof(u.data->'handover') = 'object' or u.body like '↩ %' or u.body like '⏳ %' or u.body like '↪ %' or u.body like '⚠️ %')`,
+  `(u.role <> 'event' or jsonb_typeof(u.data->'wake') = 'object' or jsonb_typeof(u.data->'handover') = 'object' or u.body like '↩ %' or u.body like '⏳ %' or u.body like '↪ %' or u.body like '⚠️ %' or u.body like '⚠ %')`,
 );
 
 /** 大厅的读：门面类（workbench.query.service.ts）转过来 */
@@ -108,23 +122,24 @@ export class RoomReads {
         : sql`u.topic_key, u.key, u.seq, u.role, u.status, u.body, u.data, u._updated_at as at`;
       const butlerTurns = (): Promise<unknown> => {
         if (!butler || (scope && !scope.lead)) return Promise.resolve([]);
+        const seqOrder: Frag = sql.raw(`u.seq desc, ${turnTrack('u')} desc, ${turnTrackSeq('u')} desc, u.key desc`);
         // 专项：你说的那句没变、它的回答刚交给这位负责人时，你说的那句也要带上（页面靠回答认出它的去向）
         if (scope) {
           return this.db.execute(sql`select ${cols} from ${butlerToLead(butler, scope.lead)}
             ${since ? sql`where (u._updated_at > ${since}::timestamptz or ans.at > ${since}::timestamptz or u.status = 'running')` : sql``}
-            order by u.seq desc limit ${ROOM_BUTLER}`);
+            order by ${seqOrder} limit ${ROOM_BUTLER}`);
         }
-        return this.db.execute(sql`select * from (select ${cols} from turns u where u.topic_key = ${butler} ${fresh} order by u.seq desc limit ${ROOM_BUTLER}) x`);
+        return this.db.execute(sql`select * from (select ${cols} from turns u where u.topic_key = ${butler} ${fresh} order by ${seqOrder} limit ${ROOM_BUTLER}) x`);
       };
       return Promise.all([
         butlerTurns(),
         scope
           ? this.db.execute(sql`select ${cols} from turns u where u.topic_key = ${scope.lead} and ${LEAD_ROW} ${fresh}
-              order by u.seq desc limit ${ROOM_LEAD}`)
-          : this.db.execute(sql`select * from (select ${cols}, row_number() over (partition by u.topic_key order by u.seq desc) as rn
+              order by u.seq desc, u.key desc limit ${ROOM_LEAD}`)
+          : this.db.execute(sql`select * from (select ${cols}, row_number() over (partition by u.topic_key order by u.seq desc, u.key desc) as rn
               from turns u where u.topic_key in (select key from topics where data->>'kind' = 'lead') and u.role <> 'event' ${fresh}) x where x.rn <= ${ROOM_LEAD}`),
         this.db.execute(sql`select ${cols} from turns u
-            where ${RELAYED}${scope ? sql` and ${inKeys(sql`u.topic_key`, scope.topics)}` : sql``} ${fresh} order by ${RELAYED_AT} desc limit ${ROOM_RELAYED}`),
+            where ${RELAYED}${scope ? sql` and ${inKeys(sql`u.topic_key`, scope.topics)}` : sql``} ${fresh} order by ${RELAYED_AT} desc, u.key desc limit ${ROOM_RELAYED}`),
         this.db.execute(sql`select seq::int as seq, op_id, kind, topic_key, project_key, ${OUT_PAYLOAD}, state, message, _created_at as created_at
             from outbox where kind = 'say' and (payload->>'room' = 'true' or topic_key = ${butler ?? ''})${scope ? sql` and ${inKeys(sql`topic_key`, keys)}` : sql``}
             order by seq desc limit 40`),

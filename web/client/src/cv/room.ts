@@ -119,7 +119,7 @@ export function isHandoverReceipt(t: Pick<TurnView, 'role' | 'handover' | 'body'
 
 function inferHandoverPhase(body: string): TurnHandoverPhase {
   if (body.startsWith('↩ ')) return 'done';
-  if (body.startsWith('⚠️ ')) return 'failed';
+  if (body.startsWith('⚠️ ') || body.startsWith('⚠ ')) return 'failed';
   if (body.startsWith('↪ ')) return 'queued';
   if (body.startsWith('⏳ ')) {
     if (/排队处理中/u.test(body)) return 'queued';
@@ -193,10 +193,49 @@ export function handoverGoes(t: Pick<TurnView, 'handed'>, snap: Pick<SnapshotRes
   return out;
 }
 
+/** 管家转交给负责人的原话配对窗：允许少量时钟抖动与负责人排队等待时间，避免跨页或历史老化时被无关新轮误隐藏 */
+const HANDOFF_CLOCK_SLACK_S = 60;
+const HANDOFF_MATCH_WINDOW_S = 6 * 3600;
+
+interface ButlerHandedSlot {
+  at: number;
+  ansAt: number;
+  text: string;
+  used: boolean;
+}
+
+/** 仅当当前视图里确实存在指向该负责人的配对管家原话时，才隐藏负责人侧的转交副本 */
+function matchButlerHanded(slots: ButlerHandedSlot[] | undefined, at: number, text: string): boolean {
+  if (!slots?.length) return false;
+  let bestIdx = -1;
+  let bestTextHit = false;
+  let bestDelta = Infinity;
+  for (let idx = 0; idx < slots.length; idx += 1) {
+    const slot: ButlerHandedSlot = slots[idx];
+    if (slot.used) continue;
+    if (at < slot.at - HANDOFF_CLOCK_SLACK_S) continue;
+    if (at > Math.max(slot.at, slot.ansAt) + HANDOFF_MATCH_WINDOW_S) continue;
+    const textHit: boolean = Boolean(text && slot.text && (text === slot.text || text.includes(slot.text) || slot.text.includes(text)));
+    const delta: number = Math.abs(at - slot.at);
+    if (bestIdx === -1 || (textHit && !bestTextHit) || (textHit === bestTextHit && delta < bestDelta)) {
+      bestIdx = idx;
+      bestTextHit = textHit;
+      bestDelta = delta;
+    }
+  }
+  if (bestIdx >= 0) {
+    slots[bestIdx].used = true;
+    return true;
+  }
+  // 同一轮管家对同一负责人连续转发多条时，仍落在该轮执行区间内的副本由该管家原话覆盖
+  return slots.some((slot: ButlerHandedSlot) => slot.used && at >= slot.at - HANDOFF_CLOCK_SLACK_S && at <= slot.ansAt + HANDOFF_CLOCK_SLACK_S);
+}
+
 /**
  * 排成一条线：
  * - 管家：全部轮次；你说的那句后面写交给了谁（取它后面紧跟的那条管家回答的 handed）。
- * - 负责人：它的回答；你直接对它说的（不经管家）也在，写“→ X 负责人”；经管家转来的那句和管家那边是同一句，不再画；内部事件行（派出了、做完了）不画，
+ * - 负责人：它的回答；你直接对它说的（不经管家）也在，写“→ X 负责人”；经管家转来的那句仅在同视图确有管家配对原话时不再重画，
+ *   管家滚出百轮、opened 清理、失败缺 handed 或分页跨页时保留原话兜底；内部事件行（派出了、做完了）不画，
  *   只有专项页（wakes）画负责人调度行（带 wake）和转交回执行（handover）。
  * - 普通话题：只有结论发到私聊的那一轮。
  * - 补上：专项建好（负责人加入）、专项做完或降级（负责人离开）、等你回答的问题、引用转给话题的那句话（发件箱里的）。
@@ -212,8 +251,12 @@ export function buildRoom({ turns, outbox, snap, butler, wakes = false }: Build)
     if (!byTopic.has(k)) byTopic.set(k, []);
     byTopic.get(k)!.push(t);
   }
+  const handedFromButler = new Map<string, ButlerHandedSlot[]>();
+  const topicOrder: [string, TurnView[]][] = [...byTopic.entries()];
+  // 先处理管家桶以收齐每个负责人对应的管家配对原话，再处理各负责人桶决定是否隐藏转交副本
+  topicOrder.sort((a: [string, TurnView[]], b: [string, TurnView[]]) => (a[0] === butler ? -1 : b[0] === butler ? 1 : 0));
   const out: RoomTurn[] = [];
-  for (const [key, list] of byTopic) {
+  for (const [key, list] of topicOrder) {
     // 管家其余几路的行和管家自己的行可能同号（seq 是它前面管家有几条）：同号时管家自己的在前，几路按路、按那一路里的先后
     list.sort((a: TurnView, b: TurnView) => a.seq - b.seq || (a.track ?? 0) - (b.track ?? 0) || (a.track_seq ?? 0) - (b.track_seq ?? 0));
     const lead: SnapshotProject | undefined = leads.get(key);
@@ -226,15 +269,33 @@ export function buildRoom({ turns, outbox, snap, butler, wakes = false }: Build)
           row.targets = (answer?.handed ?? []).map((h: HandedTarget) => h.key);
           row.routeView = { via: 'butler', to: row.targets };
           row.answer_key = answerKey(list, i);
+          if (!t.merged && answer?.handed?.length) {
+            const ansAt: number = Math.max(row.room_at, turnAt(answer));
+            const text: string = (t.display || t.body || '').trim();
+            for (const h of answer.handed) {
+              if (!handedFromButler.has(h.key)) handedFromButler.set(h.key, []);
+              handedFromButler.get(h.key)!.push({ at: row.room_at, ansAt, text, used: false });
+            }
+          }
         }
         out.push(row);
       } else if (lead) {
         if (t.role === 'event' && !(wakes && (t.wake || isHandoverReceipt(t)))) return;
         if (t.role === 'owner') {
-          if (t.via === 'butler' || t.source === 'relay' || (t.by && t.by !== 'owner')) return;
-          row.route = `→ ${leadName(lead.title)}`;
-          row.targets = [key];
-          row.routeView = { to: [key] };
+          if (t.by && t.by !== 'owner') return;
+          const viaButler: boolean = t.via === 'butler' || t.source === 'relay';
+          if (viaButler) {
+            if (t.merged) return;
+            const lText: string = (t.display || t.body || '').trim();
+            if (matchButlerHanded(handedFromButler.get(key), row.room_at, lText)) return;
+            row.route = `→ 管家 → ${leadName(lead.title)}`;
+            row.targets = [key];
+            row.routeView = { via: 'butler', to: [key] };
+          } else {
+            row.route = `→ ${leadName(lead.title)}`;
+            row.targets = [key];
+            row.routeView = { to: [key] };
+          }
           row.answer_key = answerKey(list, i);
         }
         out.push(row);

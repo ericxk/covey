@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import os
 import threading
+import time
 from pathlib import Path
 
 from covey.app.butler.relay_send import RELAYS
@@ -20,6 +21,14 @@ from covey.core.state import read_object
 
 SENT = "sent"  # A relay record whose message went out (app/butler/relay_send.py): its turn is in the private chat.
 HANDED_KEPT = 8  # The topics one butler turn is said to have handed on to, at most.
+SETTLE_SECONDS = 2.0  # A folder stamp younger than this may still take another rename in the same tick.
+
+
+def settled(stamp, now=None) -> bool:
+    """Whether a folder's ``stamp`` is at least SETTLE_SECONDS old so a same-tick rename cannot hide behind it."""
+    if not stamp:
+        return True
+    return (time.time() if now is None else now) - stamp[1] / 1e9 >= SETTLE_SECONDS
 
 
 def folder_stamp(path) -> tuple:
@@ -89,31 +98,33 @@ class Room:
 
     def __init__(self, files=None) -> None:
         self.files = Files() if files is None else files
-        self.opened_at, self.opened = (), {}  # folder stamp, {butler job key: [records it wrote, in ``at`` order]}
-        self.relays_at, self.relays = (), {}  # folder stamp, {job key: sent_at} of the relays that went out
+        self.opened_at, self.opened, self.opened_settled = (), {}, False  # folder stamp, {butler job key: [records]}, settled flag
+        self.relays_at, self.relays, self.relays_settled = (), {}, False  # folder stamp, {job key: sent_at}, settled flag
+        self.opened_rev = 0  # Incremented whenever ``opened`` is refreshed so downstream caches notice same-tick updates.
 
     def refresh(self, state) -> None:
-        """Index both folders again when they changed since the last look (the folder's stamp is taken before its files are listed:
-        one written to meanwhile is looked at again next time)."""
+        """Index both folders again when they changed since the last look or were not yet settled (the folder's stamp
+        is taken before its files are listed: one written to meanwhile is looked at again next time)."""
         state = Path(state)
         where = butler_opened.folder(state)
         stamp = folder_stamp(where)
-        if stamp != self.opened_at:
+        if stamp != self.opened_at or not self.opened_settled:
             found = {}
             for _, record in self.files.records(where):
                 if butler_opened.answered(record) and record.get("job_key"):
                     found.setdefault(str(record["job_key"]), []).append(record)
             for rows in found.values():
                 rows.sort(key=lambda row: float(row.get("at") or 0))
-            self.opened_at, self.opened = stamp, found
+            self.opened_at, self.opened, self.opened_settled = stamp, found, settled(stamp)
+            self.opened_rev += 1
         where = state / RELAYS
         stamp = folder_stamp(where)
-        if stamp != self.relays_at:
+        if stamp != self.relays_at or not self.relays_settled:
             found = {}
             for _, record in self.files.records(where):
                 if record.get("state") == SENT and record.get("job_key"):
                     found[str(record["job_key"])] = float(record.get("sent_at") or record.get("at") or 0)
-            self.relays_at, self.relays = stamp, found
+            self.relays_at, self.relays, self.relays_settled = stamp, found, settled(stamp)
 
     def relayed_at(self, job) -> float:
         """When ``job``'s conclusion went to the top level of the private chat (seconds); 0 when it did not."""
@@ -142,11 +153,13 @@ class Room:
             for record in self.opened.get(key, ()):
                 if float(record.get("at") or 0) < since:
                     continue
-                # A project the butler opened for it keeps its lead in its answer alone (app/project/projects.py).
-                lead = str(record.get("lead_topic_id") or ("" if butler_opened.topic_of(record) else
-                                                           ((record.get("answer") or {}).get("data") or {}).get("lead_topic_id")) or "")
+                answer_data = (record.get("answer") or {}).get("data") or {}
+                # A project the butler opened for it keeps its lead and project_id in its answer alone (app/project/projects.py).
+                lead = str(record["lead_topic_id"]) if record.get("lead_topic_id") else (
+                    "" if butler_opened.topic_of(record) else str(answer_data.get("lead_topic_id") or "")
+                )
                 if lead:
-                    pid = str(record.get("project_id") or "")
+                    pid = str(record["project_id"]) if record.get("project_id") else str(answer_data.get("project_id") or "")
                     for turn, after in lead_turns(record) if follow else ():
                         if turn not in queued:
                             queued.add(turn)

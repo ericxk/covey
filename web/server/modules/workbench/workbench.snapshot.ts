@@ -135,8 +135,11 @@ const ownTurn = (a: string): ReturnType<typeof sql> => sql.raw(`(${a}.role <> 'e
  * 选了“位图扫描全部候选 + 排序”，现网 982 个话题每个解压十来行，只读 EXPLAIN 实测这一段约 265 毫秒，改完约 80 毫秒。
  * 末尾的 limit 1 是栅栏：不让 planner 把这个 lateral 拍平成对整张 turns 的哈希连接（那样更慢，试过约 130 毫秒）。
  */
+const turnTrackOrder = (a: string, dir: 'asc' | 'desc'): string =>
+  `coalesce(case when jsonb_typeof(${a}.data->'track') = 'number' then (${a}.data->>'track')::int end, 0) ${dir}, coalesce(case when jsonb_typeof(${a}.data->'track_seq') = 'number' then (${a}.data->>'track_seq')::int end, 0) ${dir}`;
+
 export const LATEST_OWN = (cols: string): ReturnType<typeof sql> => sql`select ${sql.raw(cols)} from turns u
-    where u.key = (select w.key from turns w where w.topic_key = t.key and ${ownTurn('w')} order by w.seq desc limit 1)
+    where u.key = (select w.key from turns w where w.topic_key = t.key and ${ownTurn('w')} order by w.seq desc, ${sql.raw(turnTrackOrder('w', 'desc'))}, w.key desc limit 1)
     limit 1`;
 
 /**
@@ -208,7 +211,7 @@ function snapTopicsSql(preview: number, compact: boolean, withVer = true): Retur
   left join lateral (
     select ${RUNNING_DATA} as data from turns w where (t.data->'view'->>'group' = 'running' or t.state = '在做' or t.data->>'tone' in ('running', 'stuck', 'queued'))
       and w.topic_key = t.key and w.status = 'running' and w.role <> 'owner'
-      order by w.seq desc limit 1
+      order by w.seq desc, ${sql.raw(turnTrackOrder('w', 'desc'))}, w.key desc limit 1
   ) r on true`;
 }
 
@@ -370,8 +373,8 @@ function turnExtras(d: Record<string, unknown>): Partial<TurnView> {
   if (typeof d.source === 'string' && (TURN_SOURCES as readonly string[]).includes(d.source)) out.source = d.source as TurnSource;
   if (d.auto === true) out.auto = true;
   if (typeof d.event === 'string' && (TURN_EVENTS as readonly string[]).includes(d.event)) out.event = d.event as TurnEvent;
-  // 管家同时做几件事时其余几路（1–4 号槽）的行并在管家这一个对话里：第几路、那一路里的第几条
-  if (typeof d.track === 'number' && Number.isInteger(d.track) && d.track >= 1 && d.track <= 4) out.track = d.track;
+  // 管家同时做几件事时其余并行槽位的行并在管家这一个对话里：第几路、那一路里的第几条
+  if (typeof d.track === 'number' && Number.isInteger(d.track) && d.track >= 1 && d.track <= 32) out.track = d.track;
   if (typeof d.track_seq === 'number' && Number.isInteger(d.track_seq) && d.track_seq >= 1) out.track_seq = d.track_seq;
   const ran: TurnRanWith = ranWithOf(d.ran_with);
   if (Object.keys(ran).length) out.ran_with = ran;
@@ -792,9 +795,9 @@ export class SnapshotReads {
         after === null
           ? this.db.execute(sql`select ${turnCols} from turns where topic_key = ${key} and seq in (
                 select distinct seq from turns where topic_key = ${key}${older} order by seq desc limit ${limit + 1})
-              order by seq asc, key asc`)
+              order by seq asc, ${sql.raw(turnTrackOrder('turns', 'asc'))}, key asc`)
           : this.db.execute(sql`select ${turnCols} from turns where topic_key = ${key}
-              and (seq > ${after} or status = 'running'${changed}) order by seq asc limit 500`),
+              and (seq > ${after} or status = 'running'${changed}) order by seq asc, ${sql.raw(turnTrackOrder('turns', 'asc'))}, key asc limit 500`),
         this.db.execute(qSql),
         outboxOf(this.db, 'topic_key', key, 20),
       ]);

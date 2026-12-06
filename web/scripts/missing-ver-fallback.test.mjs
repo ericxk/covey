@@ -226,3 +226,71 @@ exit 0
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('多路并行 1–4 号槽同 seq 与 0 号槽穿插时 butlerToLead 按同轨 track_seq 精准配对，LEAD_ROW 兼容无变体符警告标且同 seq 排序稳定', async () => {
+  const { pg, db } = await makeLegacyDb();
+  try {
+    const nowS = 1_700_000_000;
+    await pg.query(
+      "INSERT INTO projects(key, title, status, rev, data, updated_at) VALUES ($1, $2, '在做', 'pr1', $3::jsonb, $4)",
+      ['p1', '数据专项', JSON.stringify({ title: '数据专项', lead_topic_key: 'lead1', updated_at: nowS }), nowS],
+    );
+    await pg.query(
+      "INSERT INTO topics(key, project_key, number, title, state, unseen, rev, data, updated_at) VALUES ($1, NULL, NULL, '管家', '空闲', false, 'b1', $2::jsonb, $3)",
+      ['butler1', JSON.stringify({ kind: 'butler', title: '管家', state: '空闲', updated_at: nowS }), nowS],
+    );
+    await pg.query(
+      "INSERT INTO topics(key, project_key, number, title, state, unseen, rev, data, updated_at) VALUES ($1, 'p1', NULL, '负责人', '空闲', false, 'l1', $2::jsonb, $3)",
+      ['lead1', JSON.stringify({ kind: 'lead', project_key: 'p1', title: '负责人', state: '空闲', updated_at: nowS }), nowS],
+    );
+    const insertTurn = (key, topic, seq, role, body, data) => pg.query(
+      "INSERT INTO turns(key, topic_key, seq, role, status, body, rev, data) VALUES ($1, $2, $3, $4, 'done', $5, $6, $7::jsonb)",
+      [key, topic, seq, role, body, `rev-${key}`, JSON.stringify(data)],
+    );
+    const handedLead = [{ key: 'lead1', kind: 'lead', number: 0, title: '数据专项', project_key: 'p1', how: 'send' }];
+    // 0 号槽常规两轮（均未转交 lead1）
+    await insertTurn('butler1:1', 'butler1', 1, 'owner', '0号槽闲聊1', { started_at: nowS + 10, ended_at: nowS + 10 });
+    await insertTurn('butler1:2', 'butler1', 2, 'agent', '0号槽回复1', { started_at: nowS + 15, ended_at: nowS + 20 });
+    // 场景 A：1 号槽 owner 与 agent 同 seq=2（0 号槽期间无新行），agent 转交 lead1
+    await insertTurn('butler1:t1-1', 'butler1', 2, 'owner', '1号槽同seq原话', { started_at: nowS + 25, ended_at: nowS + 25, track: 1, track_seq: 1 });
+    await insertTurn('butler1:t1-2', 'butler1', 2, 'agent', '1号槽已转交', { started_at: nowS + 26, ended_at: nowS + 28, track: 1, track_seq: 2, handed: handedLead });
+    // 场景 B：2 号槽 owner 拿到 seq=1，期间 0 号槽有 seq=2 穿插回复，2 号槽 agent 拿到 seq=2 并转交 lead1
+    await insertTurn('butler1:t2-1', 'butler1', 1, 'owner', '2号槽穿插前原话', { started_at: nowS + 12, ended_at: nowS + 12, track: 2, track_seq: 1 });
+    await insertTurn('butler1:t2-2', 'butler1', 2, 'agent', '2号槽穿插后转交', { started_at: nowS + 30, ended_at: nowS + 32, track: 2, track_seq: 2, handed: handedLead });
+    // 场景 C：1 号槽更晚一轮未转交 lead1，也不应被误拉；同时作为同 seq=2 下最新一条供 LATEST_OWN 检查稳定排序
+    await insertTurn('butler1:t1-3', 'butler1', 2, 'owner', '1号槽无关追问', { started_at: nowS + 40, ended_at: nowS + 40, track: 1, track_seq: 3 });
+    await insertTurn('butler1:t1-10', 'butler1', 2, 'agent', '1号槽最新回复', { started_at: nowS + 45, ended_at: nowS + 46, track: 1, track_seq: 10 });
+    // 负责人侧：含无变体符 ⚠ （U+26A0 无 U+FE0F）的旧库回执行与普通内部事件行
+    await insertTurn('lead1:1', 'lead1', 1, 'event', '⚠ 管家处理未完成：超时', { started_at: nowS + 50, ended_at: nowS + 50 });
+    await insertTurn('lead1:2', 'lead1', 2, 'event', 'T9 做完了', { started_at: nowS + 51, ended_at: nowS + 51 });
+
+    const rooms = new RoomReads(db);
+    // 分页模式（project=p1）
+    const paged = await rooms.room(null, { limit: 40 }, 'p1');
+    const pagedKeys = new Set(paged.turns.map((u) => u.key));
+    assert.equal(pagedKeys.has('butler1:t1-1'), true, '1 号槽同 seq 的 owner 原话必须返回');
+    assert.equal(pagedKeys.has('butler1:t1-2'), true, '1 号槽同 seq 的 agent 回复必须返回');
+    assert.equal(pagedKeys.has('butler1:t2-1'), true, '被 0 号槽回复穿插的 2 号槽 owner 原话必须返回');
+    assert.equal(pagedKeys.has('butler1:t2-2'), true, '2 号槽 agent 回复必须返回');
+    assert.equal(pagedKeys.has('butler1:1'), false, '0 号槽无关 owner 行不能被误拉进负责人页');
+    assert.equal(pagedKeys.has('butler1:t1-3'), false, '1 号槽未转交该负责人的 owner 行不能被误拉');
+    assert.equal(pagedKeys.has('lead1:1'), true, 'LEAD_ROW 必须保留无变体符 ⚠ 的回执行');
+    assert.equal(pagedKeys.has('lead1:2'), false, 'LEAD_ROW 仍须过滤普通内部事件行');
+
+    // 增量模式（带 after）也走 butlerToLead 与 LEAD_ROW
+    const delta = await rooms.room(new Date(Date.now() - 3600_000).toISOString(), {}, 'p1');
+    const deltaKeys = new Set(delta.turns.map((u) => u.key));
+    assert.equal(deltaKeys.has('butler1:t1-1'), true, '增量查询下 1 号槽同 seq 原话也必须返回');
+    assert.equal(deltaKeys.has('butler1:t2-1'), true, '增量查询下 2 号槽穿插原话也必须返回');
+    assert.equal(deltaKeys.has('butler1:1'), false, '增量查询下 0 号槽无关原话不能被误拉');
+    assert.equal(deltaKeys.has('lead1:1'), true, '增量查询下无变体符 ⚠ 回执行也必须返回');
+
+    // LATEST_OWN 在同 seq 下必须按 track / track_seq 稳定选出最新行（而非受字典序或物理扫描序影响）
+    const snaps = new SnapshotReads(db);
+    const snap = await snaps.snapshotFor(null, { compact: false });
+    const butlerTopic = snap.topics.find((t) => t.key === 'butler1');
+    assert.equal(butlerTopic?.latest_key, 'butler1:t2-2', '同 seq 下按 (track desc, track_seq desc) 稳定确定最新行');
+  } finally {
+    await pg.close();
+  }
+});

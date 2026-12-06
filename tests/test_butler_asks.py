@@ -1991,6 +1991,80 @@ class HandoverReceiptScanTest(Case):
         self.assertEqual(rows[token]["title"], "改过的标题")
         self.assertNotEqual(rows[next(iter(rows))]["title"], "调用方改了自己的那份")
 
+    def test_steady_build_ask_receipts_caches_settled_records_and_runs_in_milliseconds(self):
+        """With 100 settled history handovers plus 2 active handovers, steady-state build_ask_receipts must reuse cached
+        entries for settled records (zero receipt_handed calls or topic.json deepcopies) and stay within milliseconds,
+        while invalidating immediately when opened_at moves or a record changes."""
+        from types import SimpleNamespace
+        from covey.app.web import web_collect
+        from covey.core import projects
+
+        pid = "pcache01"
+        lead = "leadcache01"
+        rec = projects.new_record(chat_id=CHAT, name="缓存验证专项", goal="验证热同步缓存")
+        rec["id"] = pid
+        rec["lead_topic_id"] = lead
+        projects.create(self.state, rec)
+        for idx in range(100):
+            bjob = f"om_done_b_{idx}"
+            asks.write_json(self.state / self.butler_opened.OPENED / f"done_{idx:03d}.json", {
+                "job_key": bjob, "chat_id": CHAT, "lead_topic_id": lead, "project_id": pid,
+                "answer": {"ok": True, "data": {"project_id": pid, "lead_topic_id": lead}},
+                "at": self.now - 1000 + idx,
+            })
+            asks.write_json(asks.record_path(self.state, f"om_settled_{idx}"), {
+                "job_key": f"om_settled_{idx}", "topic_id": TOPIC, "chat_id": CHAT, "state": "sent",
+                "target": asks.TARGET_BUTLER, "lifecycle": "done", "butler_job": bjob, "lifecycle_job": bjob,
+                "answered_line": f"↩ 管家回复：已完成 {idx}", "answered_at": self.now - 500 + idx,
+                "at": self.now - 600 + idx, "lifecycle_at": self.now - 500 + idx,
+            })
+        asks_dir = self.state / asks.FOLDER
+        old_ns = int((self.now - 10.0) * 1e9)
+        os.utime(asks_dir, ns=(old_ns, old_ns))
+        os.utime(self.state / self.butler_opened.OPENED, ns=(old_ns, old_ns))
+
+        env = SimpleNamespace(state_dir=str(self.state), runtime=None, topics=SimpleNamespace(apps={}))
+        collector = web_collect.Collector(env)
+        # 1. Cold look_begins must load projects BEFORE look_inputs/read_butler_answers so project_of uses memory, not disk.
+        disk_project_reads = []
+        real_read_record = projects.read_record
+        with mock.patch.object(projects, "read_record", side_effect=lambda st, p: disk_project_reads.append(p) or real_read_record(st, p)):
+            collector.look_begins(CHAT, self.now)
+        self.assertIn(pid, collector.projects)
+        self.assertEqual(disk_project_reads, [], "look_begins must read_projects before receipt_handed so project_of does not fall back to disk")
+
+        # 2. Steady-state read_butler_answers: settled 100 records must NOT rerun receipt_handed; only active records run.
+        handed_calls = []
+        real_rh = collector.receipt_handed
+        with mock.patch.object(collector, "receipt_handed", side_effect=lambda st, r: handed_calls.append(r.get("job_key")) or real_rh(st, r)):
+            begun = time.perf_counter()
+            steady = collector.read_butler_answers(self.state)
+            steady_ms = (time.perf_counter() - begun) * 1000.0
+        self.assertEqual([k for k in handed_calls if str(k).startswith("om_settled_")], [],
+                         "settled records must not rerun receipt_handed on steady ticks")
+        self.assertLess(steady_ms, 50.0, f"steady read_butler_answers took {steady_ms:.2f} ms")
+        settled_rows = [r for r in steady.get(TOPIC, ()) if "已完成 0" in r.get("line", "")]
+        self.assertTrue(settled_rows and settled_rows[0].get("handed"), "cached settled receipt must preserve handed targets")
+
+        # 3. Moving opened folder invalidates settled handed cache and picks up newly added targets.
+        asks.write_json(self.state / self.butler_opened.OPENED / "new_open.json", {
+            "job_key": "om_done_b_0", "chat_id": CHAT, "topic_id": "t_extra_99",
+            "answer": {"ok": True, "data": {"label": "T99"}}, "at": self.now,
+        })
+        new_ns = int((self.now - 5.0) * 1e9)
+        os.utime(self.state / self.butler_opened.OPENED, ns=(new_ns, new_ns))
+        collector.room.refresh(self.state)
+        refreshed = collector.read_butler_answers(self.state)
+        row0 = next(r for r in refreshed.get(TOPIC, ()) if "已完成 0" in r.get("line", ""))
+        self.assertIn("t_extra_99", [h["key"] for h in row0.get("handed") or ()])
+
+        # 4. collect_pass must call look_inputs at most once (no duplicate call when sent is given).
+        calls = []
+        real_li = collector.look_inputs
+        with mock.patch.object(collector, "look_inputs", side_effect=lambda *a, **kw: calls.append(1) or real_li(*a, **kw)):
+            collector.collect_pass(CHAT, self.now + 1, full=True, sent={})
+        self.assertEqual(len(calls), 1, "collect_pass must not call look_inputs twice in one step")
+
 
 if __name__ == "__main__":
     unittest.main()

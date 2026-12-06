@@ -77,6 +77,7 @@ class Origins:
     def __init__(self, state, chat) -> None:
         self.state, self.chat = Path(state), str(chat or "")
         self.known = {}
+        self.origin_mids = {}
 
     def of(self, message_id) -> tuple:
         message_id = str(message_id or "")
@@ -85,6 +86,28 @@ class Origins:
                 self.known.clear()
             self.known[message_id] = self.read(message_id)
         return self.known[message_id]
+
+    def origin_message_id(self, message_id) -> str:
+        """The owner's original message id behind a hand-on ``main-*`` row, including steers that have no job record."""
+        message_id = str(message_id or "")
+        if not message_id:
+            return ""
+        if message_id not in self.origin_mids:
+            if len(self.origin_mids) > 2048:
+                self.origin_mids.clear()
+            from covey.app.butler.relay_targets import said_message
+
+            found = ""
+            job = find_job_record(self.state, message_id)
+            if job:
+                found = str(turn_source.origin(job).get("message_id") or "")
+            if not found and message_id.startswith(HANDED):
+                record = butler_opened.by_token(self.state, message_id[len(HANDED):])
+                found = str(record.get("origin_message_id") or "")
+                if not found and record.get("job_key"):
+                    found = str(said_message(self.state, str(record["job_key"]), record.get("message")) or "")
+            self.origin_mids[message_id] = found
+        return self.origin_mids[message_id]
 
     def stamped(self, message_id) -> tuple | None:
         """(by, via) of a hand-on whose job record carries a ``turn_source`` of a relay or a lead's (core/turn_source.py): a

@@ -354,3 +354,73 @@ test('管家转给负责人的原话不画两遍（via=butler 或 source=relay�
     [[`${B}:1`, '答了 1 题：立即下线'], [`${L}:3`, '好的'], [`${L}:5`, '好的']],
   );
 });
+
+test('负责人侧 via=butler/source=relay 仅在同视图确有管家配对原话时隐藏：100 轮老化、opened 清理、失败缺 handed 与分页跨页均保底不丢原话', () => {
+  // 1. 管家滚出 100 轮：视图里只有今天的新一轮指向 L，十天前的历史 via=butler 原话必须保底保留
+  const agedTurns = [
+    turn(L, 1, 'owner', 1000, { body: '十天前经管家转来的原话', by: 'owner', via: 'butler' }),
+    turn(L, 2, 'agent', 1010, { body: '十天前负责人回复' }),
+    turn(B, 99, 'owner', 900_000, { body: '今天的新任务' }),
+    turn(B, 100, 'agent', 900_005, { handed: [{ key: L, kind: 'lead', number: 0, title: '夜航改版', project_key: 'p1', how: 'send' }] }),
+    turn(L, 3, 'owner', 900_006, { body: '今天的新任务', by: 'owner', via: 'butler' }),
+    turn(L, 4, 'agent', 900_020, { body: '今天负责人回复' }),
+  ];
+  const agedHall = R.buildRoom({ turns: agedTurns, outbox: [], snap, butler: B });
+  const agedLead = R.onlyLead(agedHall, L, 'p1', snap, B);
+  const agedOwners = agedLead.filter((r) => r.role === 'owner' && !r.synth);
+  assert.deepEqual(
+    agedOwners.map((r) => [r.key, r.body, r.route]),
+    [
+      [`${L}:1`, '十天前经管家转来的原话', '→ 管家 → 夜航改版 负责人'],
+      [`${B}:99`, '今天的新任务', '→ 管家 → 夜航改版 负责人'],
+    ],
+    '十天前管家侧已滚出时保底展示负责人侧原话，今天同视图已配对时不重复画',
+  );
+
+  // 2. opened 7 天老化清理或管家失败/取消老数据无 handed：管家侧 targets 为空，负责人侧原话必须保留
+  const noHandedTurns = [
+    turn(B, 1, 'owner', 200, { body: '转交后管家中断' }),
+    turn(B, 2, 'agent', 205, { status: 'failed' }),
+    turn(L, 1, 'owner', 206, { body: '转交后管家中断', by: 'owner', source: 'relay' }),
+    turn(L, 2, 'agent', 220, { body: '负责人照常做完了' }),
+  ];
+  const noHandedLead = R.onlyLead(R.buildRoom({ turns: noHandedTurns, outbox: [], snap, butler: B }), L, 'p1', snap, B);
+  assert.deepEqual(
+    noHandedLead.filter((r) => r.role === 'owner' && !r.synth).map((r) => r.key),
+    [`${L}:1`],
+    '管家侧缺 handed 时，负责人页仍保留该轮原话',
+  );
+
+  // 3. 分页跨页：管家在 t=100 转发但落入更早页，首页仅有负责人排队至 t=400 执行的原话与更晚一轮 t=500
+  const page1Turns = [
+    turn(L, 1, 'owner', 400, { body: '排队很久的跨页原话', by: 'owner', via: 'butler' }),
+    turn(L, 2, 'agent', 420, { body: '跨页原话的回复' }),
+    turn(B, 3, 'owner', 500, { body: '本页新一轮' }),
+    turn(B, 4, 'agent', 505, { handed: [{ key: L, kind: 'lead', number: 0, title: '夜航改版', project_key: 'p1', how: 'send' }] }),
+    turn(L, 3, 'owner', 506, { body: '本页新一轮', by: 'owner', via: 'butler' }),
+    turn(L, 4, 'agent', 520, { body: '本页回复' }),
+  ];
+  const page1Owners = R.buildRoom({ turns: page1Turns, outbox: [], snap, butler: B }).filter((r) => r.role === 'owner' && !r.synth);
+  assert.deepEqual(
+    page1Owners.map((r) => r.key),
+    [`${L}:1`, `${B}:3`],
+    '首页未拉到 t=100 管家原话时，t=400 负责人侧原话不能被 t=500 新一轮误删',
+  );
+  // 翻早页合入 t=100 管家原话与回答后，自动恢复去重只保留管家侧一份
+  const mergedTurns = [
+    turn(B, 1, 'owner', 100, { body: '排队很久的跨页原话' }),
+    turn(B, 2, 'agent', 105, { handed: [{ key: L, kind: 'lead', number: 0, title: '夜航改版', project_key: 'p1', how: 'send' }] }),
+    ...page1Turns,
+  ];
+  const mergedOwners = R.buildRoom({ turns: mergedTurns, outbox: [], snap, butler: B }).filter((r) => r.role === 'owner' && !r.synth);
+  assert.deepEqual(
+    mergedOwners.map((r) => r.key),
+    [`${B}:1`, `${B}:3`],
+    '合入更早页后管家原话与负责人原话重新配对并去重',
+  );
+
+  // 4. 无变体符 ⚠ （U+26A0 不带 U+FE0F）的旧回执行解析阶段也必须判为 failed
+  const plainWarn = R.parseHandoverLine({ body: '⚠ 管家处理未完成：超时了' });
+  assert.equal(plainWarn.phase, 'failed');
+  assert.equal(plainWarn.tone, 'fail');
+});

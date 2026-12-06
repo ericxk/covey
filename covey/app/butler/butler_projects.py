@@ -190,18 +190,21 @@ def _send(env, request, chat, state, text, path, token):
             return reply(False, f"专项「{name}」已收尾，重开没有成功，这次没有转。")
         avatars.reopen_lead(state, str(record.get("chat_id") or chat), record["id"])
     joined, unjoined = take_topics(env, chat, record, request.args.get("topics"))
-    # No ``topic_id``: the readers of main-thread/opened (core/butler_opened.py) take a record with one for a topic the request handed
-    # on to, and the lead is not one (it is not relayed, has no T number and no thread of its own).
-    note = {"request": request.id, "job_key": request.job_key, "chat_id": chat, "lead_topic_id": lead, "project_id": record["id"],
-            "at": time.time(), **said_number(request)}
-    butler_opened.save(path, note)
-    # His files go to the lead with his words (T856): it sees them, and by default hands them on to the topics it opens or
-    # feeds unless it narrows or suppresses ``attachments``. Those the call names (``attachments``, all by default): one
-    # message for two projects, or a project and a topic (W2-B). A call that names one of the turn's messages (``message``,
-    # T957) hands on that message's words and files alone.
     chosen_arg = request.args.get("attachments")
     owner, chosen = butler_handoff.chosen(butler_topics._asked_chain(state, request.job_key), request.args.get("message"),
                                           chosen_arg)
+    # No ``topic_id``: the readers of main-thread/opened (core/butler_opened.py) take a record with one for a topic the request handed
+    # on to, and the lead is not one (it is not relayed, has no T number and no thread of its own).
+    # Keep ``origin_message_id`` on the request record so steers (which have no job record of their own) still link back to
+    # the owner's Feishu message for edit merging on the web page.
+    note = {"request": request.id, "job_key": request.job_key, "chat_id": chat, "lead_topic_id": lead, "project_id": record["id"],
+            "at": time.time(), **said_number(request),
+            **({"origin_message_id": owner.message_id} if owner.message_id else {})}
+    butler_opened.save(path, note)
+    # His files go to the lead with his words: it sees them, and by default hands them on to the topics it opens or
+    # feeds unless it narrows or suppresses ``attachments``. Those the call names (``attachments``, all by default): one
+    # message for two projects, or a project and a topic. A call that names one of the turn's messages (``message``)
+    # hands on that message's words and files alone.
     items = butler_handoff.carry(chosen, owner.roots) if chosen else []
     if items and chosen_arg is None:
         items = butler_topics._filter_undelivered(state, (ctx,), items)

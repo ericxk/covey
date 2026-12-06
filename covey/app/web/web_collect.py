@@ -585,6 +585,8 @@ class Collector:
         self.look_rev, self.later, self.drafts, self.butler_answers, self.folders = "", {}, {}, None, {}
         self._handover_revs = None
         self.done_handover_jobs = set()  # Start jobs of handovers whose chain ended done (butler_asks.live_receipt done_jobs).
+        self.ask_receipt_cache = {}  # Folder-stamp and settled-record cache for build_ask_receipts.
+        self._looked_projects = ([], [])  # (records, family) loaded by look_begins before look_inputs.
         self.bg_files, self.bg_stat_bucket = {}, -1
         self.pinned = {}  # This look's 置顶 of the chat (core/topic_pins.py read): topic id -> when it was pinned.
         # The old topics the page fetched back (topic_fetch, v68; core/web_sync.py fetched): kept on the page as the pinned ones are.
@@ -638,6 +640,8 @@ class Collector:
         if self.origins is None or self.origins.chat != str(chat):
             self.origins = web_said.Origins(state, chat)
         self.room.refresh(state)
+        # Load projects before look_inputs so receipt_handed reads project names from memory instead of falling back to disk.
+        self._looked_projects = self.read_projects(state, chat, reuse=reuse)
         self.look_inputs(state, chat)  # The 定时回看 and drafts by topic (two folders' stamps), the 置顶, the switches and the menu: once a look.
         with self.shared.lock:
             kept, generation = self.shared.looked_collabs, self.shared.generation
@@ -876,7 +880,7 @@ class Collector:
         running = board_read.running_jobs(state, chat)
         asking = board_read.pending_questions(state, chat)
         starting = board_read.starts(state, chat)
-        records, family = self.read_projects(state, chat)
+        records, family = self._looked_projects
         hot = {row.get("topic_id") for row in (*running, *asking) if row.get("topic_id")}
         hot |= set(starting)  # Waiting for 开始 on a launch card: 等我 as a question is.
         live, family_marks = self.family_live(state, chat, family)
@@ -957,8 +961,6 @@ class Collector:
         it is at most TOUCH_REUSE_SECONDS old (``reuse``): a touch reads the topics it builds, not every project and collaboration
         again (2026-12-01 T1083). ``groups`` says whose each item is and when it was read."""
         state = self.look_begins(chat, now, reuse=True)
-        self.mark("projects")
-        self.read_projects(state, chat, reuse=True)
         groups, _, _ = self.build_each(state, chat, [topic for topic in topics if topic not in skip], now)
         self.shared.built([topic for topic, _, _ in groups])
         self.groups = groups
@@ -982,9 +984,7 @@ class Collector:
         self.left = out
         skip = set(skip)
         self.mark("indexes")
-        records, family = self.read_projects(state, chat)
-        if sent is not None:
-            self.look_inputs(state, chat)
+        records, family = self._looked_projects
         if start:
             self.mark("board")
             self.read_board(state, chat, now)
@@ -1083,11 +1083,19 @@ class Collector:
         """Read ``<state>/butler-asks/*.json`` (cached by folder stamp) and derive live handover receipts per topic."""
         if not projects.enabled():
             return {}
-        raw = self.folder(Path(state) / butler_asks.FOLDER, _ask_records_from_files)
+        folder_path = Path(state) / butler_asks.FOLDER
+        raw = self.folder(folder_path, _ask_records_from_files)
         if len(self.done_handover_jobs) > DONE_HANDOVER_JOBS:
             self.done_handover_jobs.clear()
+        kept_folder = self.folders.get(str(folder_path))
+        folder_stamp = kept_folder[0] if (kept_folder is not None and kept_folder[3]) else None
+        opened_token = (
+            self.room.opened_rev,
+            tuple((pid, str(rec.get("name") or "")) for pid, rec in self.projects.items()),
+        )
         return build_ask_receipts(raw, state=Path(state), now=self.now or time.time(), done_jobs=self.done_handover_jobs,
-                                  handed=lambda record: self.receipt_handed(state, record))
+                                  handed=lambda record: self.receipt_handed(state, record),
+                                  cache=self.ask_receipt_cache, folder_stamp=folder_stamp, opened_at=opened_token)
 
     def receipt_handed(self, state, record) -> list:
         """``handed`` of a 转交 (``record``, its butler-asks record): whom the butler's or the lead's turns on it handed the words to and,
@@ -1796,6 +1804,7 @@ class Collector:
             fail = web_turns.failure_of(latest)
             if fail:  # A stop the owner did not make (官方拒绝, a guard) did not succeed either (data contract v10).
                 ended["failure"], ended["status"] = fail, "failed"
+            self.room_fields(state, ended, latest, butler=butler, lead=project is not None)
             web_turns.put_source(ended, latest)
             self.mark_collab(ended, latest.get("message_id"))
             out.append(ended)
@@ -1935,7 +1944,11 @@ class Collector:
         web_turns.put_source(data, job if own else None, mid)
         self.spoke(data, row, job, topic)
         web_pairing.put_images(data, row.get("images"))
-        origin_mid = str(turn_source.origin(job).get("message_id") or "") if own else ""
+        origin_mid = (
+            str(row.get("origin_message_id") or "")
+            or (str(turn_source.origin(job).get("message_id") or "") if own else "")
+            or (self.origins.origin_message_id(mid) if mid.startswith(web_said.HANDED) and self.origins is not None else "")
+        )
         self.merge_edit(data, mid, by_message, origin_message_id=origin_mid)
         self.mark_collab(data, mid, prompt=True)
         web_pairing.put_answers(data, answered, job, True)
@@ -2144,7 +2157,11 @@ class Collector:
                         data["via"] = "butler"
                     web_turns.put_source(data, job if own else None, mid)
                     web_pairing.put_images(data, row.get("images"))
-                    origin_mid = str(turn_source.origin(job).get("message_id") or "") if own else ""
+                    origin_mid = (
+                        str(row.get("origin_message_id") or "")
+                        or (str(turn_source.origin(job).get("message_id") or "") if own else "")
+                        or (self.origins.origin_message_id(mid) if mid.startswith(web_said.HANDED) and self.origins is not None else "")
+                    )
                     self.merge_edit(data, mid, by_message, origin_message_id=origin_mid)
                     web_pairing.put_answers(data, answered, job, True)
                     self.mark_collab(data, mid, prompt=True)
@@ -2615,12 +2632,45 @@ def _ask_records_from_files(files) -> list:
     return out
 
 
+def _ask_settled(record: dict, now: float, done_jobs: set | None = None) -> bool:
+    """Whether a handover record can no longer emit a changing live_receipt."""
+    if str(record.get("state") or "") != "sent":
+        return True
+    saved = str(record.get("lifecycle") or "")
+    if saved in ("done", "failed", "skipped") or record.get("answered_line"):
+        return True
+    at = 0.0
+    for field in ("lifecycle_at", "sent_at", "at"):
+        raw = record.get(field)
+        if isinstance(raw, (int, float)) and raw > 0:
+            at = float(raw)
+            break
+    if at <= 0 or now - at > butler_asks.SAME_DAYS * 86400:
+        return True
+    if done_jobs is not None:
+        cur_key = str(record.get("lifecycle_job") or "") or str(record.get("butler_job") or "")
+        if cur_key and cur_key in done_jobs:
+            return True
+    return False
+
+
 def build_ask_receipts(records, state: Path | None = None, now: float | None = None, done_jobs: set | None = None,
-                       handed=None) -> dict:
+                       handed=None, *, cache: dict | None = None, folder_stamp=None, opened_at=None) -> dict:
     """``{topic id: [{at, line, target, phase}, ...]}`` from ``<state>/butler-asks/`` records, sorted oldest first.
     Covers persisted status/answer/failure receipts plus active in-flight queued/running handovers when ``state`` is given
     (``done_jobs``: butler_asks.live_receipt's, kept by the caller across looks). ``handed(record)``: where the record's words went
-    (Collector.receipt_handed), kept as ``handed`` on its newest receipt, the one the page links from."""
+    (Collector.receipt_handed), kept as ``handed`` on its newest receipt, the one the page links from.
+    When ``cache`` is given, settled records are cached by ``(record, opened_at)`` so steady ticks only recompute active
+    handovers, and a settled folder with no active handovers returns in O(1)."""
+    has_handed = handed is not None
+    if (cache is not None and folder_stamp is not None and not cache.get("active")
+            and cache.get("folder_stamp") == folder_stamp and cache.get("opened_at") == opened_at
+            and cache.get("has_handed") == has_handed and "result" in cache):
+        return cache["result"]
+    now_ts = time.time() if now is None else now
+    prev_settled = cache.get("settled") if cache is not None else None
+    next_settled = {} if cache is not None else None
+    active_count = 0
     found = {}
     seen: dict[str, set[tuple[str, str]]] = {}
     for stem, record in records:
@@ -2632,25 +2682,38 @@ def build_ask_receipts(records, state: Path | None = None, now: float | None = N
         rec_key = str(record.get("job_key") or "") or str(stem)
         rec_target = str(record.get("target") or butler_asks.TARGET_BUTLER)
         rec_id = f"{rec_key}:{rec_target}"
+        is_settled = state is None or _ask_settled(record, now_ts, done_jobs)
+        if is_settled and prev_settled is not None:
+            cached = prev_settled.get(stem)
+            if (cached is not None and cached[1] == opened_at and cached[2] == has_handed
+                    and (cached[0] is record or cached[0] == record)):
+                next_settled[stem] = cached
+                for row in cached[3]:
+                    key = (rec_id, row["line"])
+                    if key not in topic_seen:
+                        topic_seen.add(key)
+                        entries.append(row)
+                continue
+        rec_rows = []
+        rec_seen = set()
         rec_added = 0
         rec_max_at = 0.0
-        first = len(entries)
         for item in record.get("status_receipts") or ():
             if not isinstance(item, dict):
                 continue
             line = str(item.get("line") or "").strip()
             at = float(item.get("at") or 0)
-            if line and at > 0 and (rec_id, line) not in topic_seen:
-                topic_seen.add((rec_id, line))
-                entries.append({"at": at, "line": line, "target": rec_target,
-                                "phase": _handover_phase(item.get("lifecycle"), line)})
+            if line and at > 0 and line not in rec_seen:
+                rec_seen.add(line)
+                rec_rows.append({"at": at, "line": line, "target": rec_target,
+                                 "phase": _handover_phase(item.get("lifecycle"), line)})
                 rec_added += 1
                 rec_max_at = max(rec_max_at, at)
         line = str(record.get("answered_line") or "").strip()
         at = float(record.get("answered_at") or 0)
-        if line and at > 0 and (rec_id, line) not in topic_seen:
-            topic_seen.add((rec_id, line))
-            entries.append({"at": at, "line": line, "target": rec_target, "phase": "done"})
+        if line and at > 0 and line not in rec_seen:
+            rec_seen.add(line)
+            rec_rows.append({"at": at, "line": line, "target": rec_target, "phase": "done"})
             rec_added += 1
             rec_max_at = max(rec_max_at, at)
         rec_state = str(record.get("state") or "")
@@ -2667,24 +2730,43 @@ def build_ask_receipts(records, state: Path | None = None, now: float | None = N
                 else:
                     label = topic[:8]
                 fail_line = butler_asks.NOT_HANDED[rec_state].format(label=label)
-                if (rec_id, fail_line) not in topic_seen:
-                    topic_seen.add((rec_id, fail_line))
-                    entries.append({"at": fail_at, "line": fail_line, "target": rec_target, "phase": "failed"})
+                if fail_line not in rec_seen:
+                    rec_seen.add(fail_line)
+                    rec_rows.append({"at": fail_at, "line": fail_line, "target": rec_target, "phase": "failed"})
                     rec_max_at = max(rec_max_at, fail_at)
-        if state is not None:
-            live = butler_asks.live_receipt(state, record, now=now, done_jobs=done_jobs)
+        if state is not None and not is_settled:
+            live = butler_asks.live_receipt(state, record, now=now_ts, done_jobs=done_jobs)
             if live is not None:
                 live_at, live_line, live_phase = live
                 if rec_max_at > 0 and live_at <= rec_max_at:
                     live_at = rec_max_at + 0.001
-                if (rec_id, live_line) not in topic_seen:
-                    topic_seen.add((rec_id, live_line))
-                    entries.append({"at": live_at, "line": live_line, "target": rec_target, "phase": live_phase})
-        if handed is not None and len(entries) > first:
+                if live_line not in rec_seen:
+                    rec_seen.add(live_line)
+                    rec_rows.append({"at": live_at, "line": live_line, "target": rec_target, "phase": live_phase})
+            # Re-check after live_receipt may have added a finished legacy job into done_jobs.
+            is_settled = _ask_settled(record, now_ts, done_jobs)
+        if not is_settled:
+            active_count += 1
+        if handed is not None and rec_rows:
             went = handed(record)
             if went:
-                max(entries[first:], key=lambda row: row["at"])["handed"] = went
-    return {topic: sorted(rows, key=lambda row: row["at"]) for topic, rows in found.items() if rows}
+                max(rec_rows, key=lambda row: row["at"])["handed"] = went
+        if next_settled is not None and is_settled:
+            next_settled[stem] = (record, opened_at, has_handed, tuple(rec_rows))
+        for row in rec_rows:
+            key = (rec_id, row["line"])
+            if key not in topic_seen:
+                topic_seen.add(key)
+                entries.append(row)
+    result = {topic: sorted(rows, key=lambda row: row["at"]) for topic, rows in found.items() if rows}
+    if cache is not None:
+        cache["folder_stamp"] = folder_stamp
+        cache["opened_at"] = opened_at
+        cache["has_handed"] = has_handed
+        cache["active"] = active_count > 0
+        cache["settled"] = next_settled
+        cache["result"] = result
+    return result
 
 
 def ask_answers_by_topic(files) -> dict:

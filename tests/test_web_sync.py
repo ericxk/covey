@@ -3039,6 +3039,94 @@ class LeadTest(WebCase):
                          ("owner", None, True, "历史直发改后"))
         self.assertEqual((legacy_edit.get("merged"), legacy_edit.get("via")), (True, None))
 
+    def test_steered_project_send_records_origin_and_merges_subsequent_edits(self):
+        """A butler hand-on delivered via deliver_steer into a running lead turn has no job record of its own; it still
+        exposes the owner's origin message id so a later edit merges onto it instead of rendering a duplicate bubble."""
+        from covey.app.butler import butler_projects
+        from covey.app.butler.butler_handoff import Asked
+        from covey.core import butler_requests
+
+        now = self.conversation()
+        # Running lead turn with its own message id; the butler steers a follow-up main-<tok> into it.
+        live_job = SimpleNamespace(job_id=20, message_id="om_lead_running", topic_id=LEAD, chat_id=CHAT)
+        self.lead_job("om_lead_running", job_id=20, status="running", message_id="om_lead_running",
+                      timings={"backend_started": now - 20})
+        claude = self.app
+        claude.steering = SimpleNamespace(
+            steer_stage=lambda job: "running",
+            deliver_steer=lambda ctx, job, text, mid, **kw: (
+                append_history(ctx.history_path, "user", kw.get("shown") or text, {"message_id": mid})
+                or {"status": "sent", "mid": mid}
+            ),
+        )
+        claude.submission.event_context = lambda ctx, ev: SimpleNamespace(
+            state_dir=self.state, history_path=self.state / "topics" / LEAD / "history.jsonl",
+            topic_id=LEAD, chat_id=CHAT,
+        )
+        self.env.topics.apps = {"claude": claude}
+        self.env.chat = lambda: CHAT
+        req = butler_requests.Request(id="req-steer-edit", tool="project_send", args={"pid": PID, "text": "补充一项校验"},
+                                      job_key="om_butler_turn", created_at=now)
+        owner = Asked(said=(("再帮我核对一下导出字段", now - 10),), message_id="om_owner_steer_1")
+        with mock.patch("covey.app.butler.butler_topics.live_turn", return_value=live_job), \
+                mock.patch("covey.app.butler.butler_handoff.chosen", return_value=(owner, [])):
+            ans = butler_projects.project_send(self.env, req)
+        self.assertTrue(ans["ok"], ans)
+        token = butler_opened.request_token(req)
+        saved_opened = butler_opened.by_token(self.state, token)
+        self.assertEqual(saved_opened.get("origin_message_id"), "om_owner_steer_1")
+
+        # Owner edits the original Feishu message after the steer landed in the lead's history.
+        append_history(self.state / "topics" / LEAD / "history.jsonl", "user",
+                       source_watch.edited_text("再帮我核对一下导出字段与排序"),
+                       {"message_id": "edit-om_owner_steer_1-1796520500000"})
+        # Also verify legacy opened records without origin_message_id fall back via the butler job record.
+        write_job(self.state, "om_butler_legacy", job_id=21, topic_id=BUTLER, chat_id=CHAT,
+                  message_id="om_butler_legacy", status="done")
+        butler_opened.save(self.state / butler_opened.OPENED / "legacytok.json", {
+            "request": "req-legacy", "job_key": "om_butler_legacy", "chat_id": CHAT,
+            "lead_topic_id": LEAD, "project_id": PID, "at": now - 5,
+            "answer": {"ok": True, "data": {"steered": True}},
+        })
+        append_history(self.state / "topics" / LEAD / "history.jsonl", "user", "老补发原话",
+                       {"message_id": "main-legacytok"})
+        append_history(self.state / "topics" / LEAD / "history.jsonl", "user",
+                       source_watch.edited_text("老补发改后"),
+                       {"message_id": "edit-om_butler_legacy-1796520500001"})
+
+        self.sync.push_once(T0)
+        owners = [item["data"] for item in self.web.items("turn")
+                  if item["data"]["topic_key"] == LEAD and item["data"]["role"] == "owner"]
+        steered_orig = next(t for t in owners if t["body"] == "再帮我核对一下导出字段")
+        steered_edit = next(t for t in owners if "导出字段与排序" in t["body"])
+        self.assertEqual((steered_orig["by"], steered_orig.get("via"), steered_orig.get("edited"), steered_orig.get("display")),
+                         ("owner", "butler", True, "再帮我核对一下导出字段与排序"))
+        self.assertEqual((steered_edit.get("merged"), steered_edit.get("via")), (True, "butler"))
+        legacy_orig = next(t for t in owners if t["body"] == "老补发原话")
+        legacy_edit = next(t for t in owners if "老补发改后" in t["body"])
+        self.assertEqual((legacy_orig.get("edited"), legacy_orig.get("display")), (True, "老补发改后"))
+        self.assertEqual((legacy_edit.get("merged"), legacy_edit.get("via")), (True, "butler"))
+
+    def test_ended_butler_turn_after_cancel_or_failure_keeps_handed_targets(self):
+        """A butler turn that already handed work to a lead before failing or being cancelled keeps ``handed`` on its
+        synthesized ended agent turn so the room can still pair the owner's words."""
+        self.conversation()
+        self.butler_topic(lines=())
+        write_json(self.state / butler_opened.OPENED / "endtok.json", {
+            "request": "req-end", "job_key": "om_b_fail", "chat_id": CHAT,
+            "lead_topic_id": LEAD, "project_id": PID, "at": T0,
+            "answer": {"ok": True, "data": {"project_id": PID, "lead_topic_id": LEAD}},
+        })
+        write_job(self.state, "om_b_fail", job_id=30, topic_id=BUTLER, chat_id=CHAT,
+                  message_id="om_b_fail", status="failed", status_message="网络中断", updated_at=T0 + 5)
+        append_history(self.state / "topics" / BUTLER / "history.jsonl", "user", "帮我转给专项负责人",
+                       {"message_id": "om_b_fail"})
+        self.sync.push_once(T0 + 10)
+        butler_agents = [item["data"] for item in self.web.items("turn")
+                         if item["data"]["topic_key"] == BUTLER and item["data"]["role"] == "agent"]
+        failed_agent = next(t for t in butler_agents if t["status"] == "failed" and t["body"] == "网络中断")
+        self.assertEqual([h["key"] for h in failed_agent.get("handed") or ()], [LEAD])
+
     def test_a_wake_up_reply_the_lead_meant_for_the_owner_is_its_answer(self):
         self.conversation()
         with mock.patch.object(app_collect.project_loop, "report_rows", return_value=[{"kind": "report", "text": "已派出 T831"}]):
@@ -4191,6 +4279,31 @@ class RoomFilesTest(RoomTest):
         self.assertIs(self.sync.collector.room.files, self.sync.toucher.room.files)
         self.sync.start_over_touch()
         self.assertIs(self.sync.toucher.room.files, self.sync.shared.room_files)
+
+    def test_room_refresh_rescans_unsettled_folder_even_with_unchanged_mtime_then_skips_once_settled(self):
+        """A folder modified within SETTLE_SECONDS can receive a second cross-process atomic rename in the same clock
+        tick without changing directory mtime; Room.refresh must rescan until settled, then skip scans in steady state."""
+        from covey.app.web import web_room
+
+        folder = self.state / butler_opened.OPENED
+        self.opened("r1", job_key="om_b1", topic_id=TOPIC)
+        now = time.time()
+        fresh_ns = int((now - 0.1) * 1e9)
+        os.utime(folder, ns=(fresh_ns, fresh_ns))
+        room = web_room.Room(web_room.Files())
+        room.refresh(self.state)
+        self.assertEqual(list(room.opened), ["om_b1"])
+        # Simulate another process adding r2 within the same filesystem timestamp tick (folder mtime unchanged).
+        self.opened("r2", job_key="om_b2", topic_id=OTHER)
+        os.utime(folder, ns=(fresh_ns, fresh_ns))
+        room.refresh(self.state)
+        self.assertEqual(sorted(room.opened), ["om_b1", "om_b2"])
+        # Once the folder stamp is older than SETTLE_SECONDS, refresh settles and stops listing files on steady calls.
+        old_ns = int((now - 10.0) * 1e9)
+        os.utime(folder, ns=(old_ns, old_ns))
+        room.refresh(self.state)
+        with mock.patch.object(room.files, "records", side_effect=AssertionError("steady settled folder must not rescan")):
+            room.refresh(self.state)
 
 
 class OpLaneTest(WebCase):
